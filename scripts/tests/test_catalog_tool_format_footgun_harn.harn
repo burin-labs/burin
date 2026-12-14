@@ -1,0 +1,192 @@
+import { assert_error_contains } from "std/testing"
+import { check_committed_footguns, find_footguns } from "../check-catalog-tool-format-footgun"
+
+/**
+ * Unit tests for the tool-format footgun gate (check-catalog-tool-format-footgun.harn).
+ *
+ * The gate's job: flag an alias that OVERRIDES the model's `preferred_format`
+ * onto a format the model's `parity` verdict forbids — the `di-qwen3.6`
+ * `tool_format = "native"`-on-a-`native_unreliable`-model class. These tests
+ * lock the divergence rule (a pin equal to preferred is never a footgun, an
+ * override onto a forbidden format is), the #5094 empty-corpus guard, and assert
+ * the committed catalog is clean.
+ * A single-model, single-alias catalog. Passing nil for a field is equivalent to
+ * omitting it: the gate reads `?? "unknown"` / `?? ""` either way.
+ */
+fn catalog(model: dict, alias: dict) -> dict {
+  return {
+    models: [
+      {id: model.id, tool_support: {parity: model?.parity, preferred_format: model?.preferred}},
+    ],
+    aliases: [
+      {
+        name: alias.name,
+        model_id: alias?.model_id ?? model.id,
+        provider: "test",
+        tool_format: alias?.tool_format,
+      },
+    ],
+  }
+}
+
+/**
+ * The #5094 evidence guard makes `find_footguns` throw when a corpus contains
+ * zero evaluable aliases (no parity carrying a forbidden-format rule), so a
+ * fixture built ONLY from non-judging verdicts would trip it. Append one sentinel
+ * evaluable-but-clean alias (text_only, inheriting its own safe preferred) so the
+ * original no-false-flag assertion still measures something.
+ */
+fn with_sentinel_evidence(c: dict) -> dict {
+  return {
+    models: (c?.models ?? [])
+      + [{id: "sentinel-model", tool_support: {parity: "text_only", preferred_format: "text"}}],
+    aliases: (c?.aliases ?? [])
+      + [{name: "sentinel-alias", model_id: "sentinel-model", provider: "test"}],
+  }
+}
+
+/** --- the di-qwen3.6 footgun class ---------------------------------------- */
+pipeline test_flags_native_pin_on_native_unreliable() {
+  const fg = find_footguns(
+    catalog(
+      {id: "m", parity: "native_unreliable", preferred: "text"},
+      {name: "di-qwen3.6-like", tool_format: "native"},
+    ),
+  )
+  assert(len(fg) == 1, "one footgun expected")
+  assert(fg[0].alias == "di-qwen3.6-like", "alias name carried through")
+  assert(fg[0].effective == "native", "effective format is the native pin")
+  assert(fg[0].source == "alias pin", "source is the alias pin")
+}
+
+pipeline test_flags_json_pin_on_text_only() {
+  const fg = find_footguns(
+    catalog(
+      {id: "m", parity: "text_only", preferred: "text"},
+      {name: "local-qwen", tool_format: "json"},
+    ),
+  )
+  assert(len(fg) == 1, "one footgun expected")
+  assert(fg[0].effective == "json", "effective format is the json pin")
+}
+
+pipeline test_flags_text_pin_on_native_only() {
+  // native_only forbids text/json; a text pin diverges from preferred=native.
+  const fg = find_footguns(
+    catalog(
+      {id: "m", parity: "native_only", preferred: "native"},
+      {name: "native-only-route", tool_format: "text"},
+    ),
+  )
+  assert(len(fg) == 1, "one footgun expected")
+  assert(fg[0].effective == "text", "effective format is the text pin")
+}
+
+/** --- divergence clause: a pin EQUAL to preferred is never a footgun ------- */
+pipeline test_does_not_flag_json_pin_equal_to_preferred() {
+  // GLM-5.2 / moonshot-kimi-k2.7-code class: native is unreliable but the model's
+  // own measured-best is json; pinning json is correct, not a footgun.
+  const fg = find_footguns(
+    catalog(
+      {id: "m", parity: "native_unreliable", preferred: "json"},
+      {name: "json-preferred-route", tool_format: "json"},
+    ),
+  )
+  assert(len(fg) == 0, "a json pin equal to preferred is not a footgun")
+}
+
+pipeline test_does_not_flag_unset_alias_inheriting_safe_preferred() {
+  const fg = find_footguns(
+    catalog({id: "m", parity: "native_unreliable", preferred: "text"}, {name: "inherits-text"}),
+  )
+  assert(len(fg) == 0, "inheriting a safe preferred is not a footgun")
+}
+
+pipeline test_does_not_flag_text_pin_on_native_unreliable() {
+  const fg = find_footguns(
+    catalog(
+      {id: "m", parity: "native_unreliable", preferred: "text"},
+      {name: "text-pinned", tool_format: "text"},
+    ),
+  )
+  assert(len(fg) == 0, "text is always safe")
+}
+
+/** --- non-judging verdicts are skipped (sentinel supplies the evidence) ---- */
+pipeline test_does_not_flag_any_format_on_unknown_parity() {
+  for tf in ["native", "json", "text"] {
+    const fg = find_footguns(
+      with_sentinel_evidence(
+        catalog({id: "m", parity: "unknown", preferred: "native"}, {name: "u", tool_format: tf}),
+      ),
+    )
+    assert(len(fg) == 0, "unknown parity flagged tool_format=" + tf)
+  }
+}
+
+pipeline test_does_not_flag_native_or_text_on_interchangeable() {
+  for tf in ["native", "text"] {
+    const fg = find_footguns(
+      with_sentinel_evidence(
+        catalog(
+          {id: "m", parity: "interchangeable", preferred: "native"},
+          {name: "i", tool_format: tf},
+        ),
+      ),
+    )
+    assert(len(fg) == 0, "interchangeable flagged tool_format=" + tf)
+  }
+}
+
+pipeline test_does_not_flag_native_parity_running_native() {
+  const fg = find_footguns(
+    with_sentinel_evidence(
+      catalog({id: "m", parity: "native", preferred: "native"}, {name: "n", tool_format: "native"}),
+    ),
+  )
+  assert(len(fg) == 0, "native parity running native is not a footgun")
+}
+
+/** --- dangling alias + missing data are ignored, not crashes --------------- */
+pipeline test_ignores_alias_whose_model_is_absent() {
+  const fg = find_footguns(
+    with_sentinel_evidence(
+      {
+        models: [],
+        aliases: [{name: "dangling", model_id: "gone", provider: "test", tool_format: "native"}],
+      },
+    ),
+  )
+  assert(len(fg) == 0, "a dangling alias is ignored")
+}
+
+pipeline test_ignores_model_with_neither_pin_nor_preferred() {
+  const fg = find_footguns(
+    {
+      models: [{id: "m", tool_support: {parity: "native_unreliable"}}],
+      aliases: [{name: "no-format", model_id: "m", provider: "test"}],
+    },
+  )
+  assert(len(fg) == 0, "no resolvable format means no footgun")
+}
+
+/** --- evidence guard: a corpus that judges nothing is a gate defect -------- */
+pipeline test_throws_when_no_alias_carries_a_judging_verdict() {
+  assert_error_contains(
+    { ->
+      find_footguns(
+        catalog(
+          {id: "m", parity: "unknown", preferred: "native"},
+          {name: "u", tool_format: "native"},
+        ),
+      )
+    },
+    "discovered no aliases with a known parity verdict",
+  )
+}
+
+/** --- regression lock: the committed catalog is footgun-free --------------- */
+pipeline test_committed_catalog_has_zero_footguns(harness: Harness) {
+  const fg = check_committed_footguns(harness.fs)
+  assert(len(fg) == 0, "committed catalog has footguns")
+}

@@ -1,0 +1,215 @@
+import { assert_no_throw, assert_throws, with_temp_dir } from "std/testing"
+import {
+  detect_regressions,
+  fake_measurement,
+  median,
+  parse_harn_profile,
+  profile_to_measurement,
+  run_bench_with_measurement,
+  validate_harn_run_json_stream,
+} from "../lib/bench-pipeline"
+import { read_json_or } from "../lib/json-object"
+
+fn bench_args(
+  baselines_file: string,
+  mode: string,
+  pipeline_name: string = "oneshot/ghost-text.harn",
+) {
+  return {
+    pipeline: pipeline_name,
+    mode: mode,
+    budgetPct: 10.0,
+    runs: 1,
+    baselinesFile: baselines_file,
+    harn: "unused-by-injected-measurement",
+    output: "json",
+  }
+}
+
+pipeline test_profile_to_measurement_and_regressions() {
+  const profile = parse_harn_profile(
+    {
+      total_wall_ms: 42,
+      first_token_ms: 33,
+      by_kind: [{kind: "llm", count: 3}, {kind: "tool", count: 5}],
+      top_llm_calls: [],
+      top_tool_calls: [],
+    },
+  )
+  const measurement = profile_to_measurement(profile)
+  assert(measurement.wall_ms == 42, "profileToMeasurement extracts wall_ms")
+  assert(measurement.first_token_ms == 33, "profileToMeasurement extracts first_token_ms")
+  assert(measurement.llm_calls == 3, "profileToMeasurement extracts llm_calls from by_kind")
+  assert(measurement.tool_calls == 5, "profileToMeasurement extracts tool_calls from by_kind")
+  const top_measurement = profile_to_measurement(
+    parse_harn_profile(
+      {
+        total_wall_ms: 7,
+        first_token_ms: 11,
+        by_kind: [{kind: "llm", count: 99}, {kind: "tool", count: 99}],
+        top_llm_calls: [{id: "a"}, {id: "b"}],
+        top_tool_calls: [{id: "c"}],
+      },
+    ),
+  )
+  assert(top_measurement.llm_calls == 2, "top_llm_calls length wins when populated")
+  assert(top_measurement.tool_calls == 1, "top_tool_calls length wins when populated")
+  const baseline = {wall_ms: 100, first_token_ms: 50, llm_calls: 2, tool_calls: 1}
+  const ok = detect_regressions(
+    baseline,
+    {wall_ms: 109, first_token_ms: 55, llm_calls: 2, tool_calls: 1},
+    10,
+  )
+  assert(len(ok) == 0, "detect_regressions tolerates within-budget drift")
+  const bad = detect_regressions(
+    baseline,
+    {wall_ms: 125, first_token_ms: 50, llm_calls: 2, tool_calls: 1},
+    10,
+  )
+  assert(len(bad) == 1, "detect_regressions flags wall_ms regression")
+  assert(bad[0].metric == "wall_ms", "regression finding identifies metric")
+  const first_token_bad = detect_regressions(
+    baseline,
+    {wall_ms: 100, first_token_ms: 62, llm_calls: 2, tool_calls: 1},
+    10,
+  )
+  assert(len(first_token_bad) == 1, "detect_regressions flags first_token_ms regression")
+  assert(first_token_bad[0].metric == "first_token_ms", "regression identifies first_token_ms")
+  const zero_bad = detect_regressions(
+    {wall_ms: 50, first_token_ms: 0, llm_calls: 0, tool_calls: 0},
+    {wall_ms: 50, first_token_ms: 0, llm_calls: 1, tool_calls: 0},
+    10,
+  )
+  assert(len(zero_bad) == 1, "emergent calls regress against zero baseline")
+}
+
+pipeline test_json_stream_validation_and_median() {
+  const ok_stream = json_stringify(
+    {
+      schemaVersion: 1,
+      ok: true,
+      data: {event_type: "result", exit_code: 0},
+      error: nil,
+      warnings: [],
+    },
+  )
+  assert_no_throw({ -> validate_harn_run_json_stream(ok_stream) }, "valid harn JSON stream passes")
+  assert_throws(
+    { -> validate_harn_run_json_stream("{not-json") },
+    "malformed harn JSON stream fails",
+  )
+  assert_throws(
+    { ->
+      validate_harn_run_json_stream(
+        json_stringify(
+          {
+            schemaVersion: 1,
+            ok: true,
+            data: {event_type: "result", exit_code: 3},
+            error: nil,
+            warnings: [],
+          },
+        ),
+      )
+    },
+    "non-zero harn result event fails validation",
+  )
+  assert(median([30, 10, 20]) == 20, "median uses sorted middle sample")
+  assert(median([10, 20]) == 15.0, "median averages even sample count")
+}
+
+pipeline test_fake_mode_deterministic(harness: Harness) {
+  const first = fake_measurement(harness.env, "")
+  const second = fake_measurement(harness.env, "")
+  assert(first.wall_ms == second.wall_ms, "fake wall_ms stable")
+  assert(first.first_token_ms == second.first_token_ms, "fake first_token_ms stable")
+  assert(first.llm_calls == second.llm_calls, "fake llm_calls stable")
+  const overridden = fake_measurement(
+    harness.env,
+    "",
+    "{\"wall_ms\":12,\"first_token_ms\":4,\"llm_calls\":2,\"tool_calls\":3}",
+  )
+  assert(
+    overridden == {wall_ms: 12.0, first_token_ms: 4.0, llm_calls: 2.0, tool_calls: 3.0},
+    "fake override parsed",
+  )
+}
+
+pipeline test_baseline_check_and_missing_baseline_in_process(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { tmp ->
+      const baselines_file = path_join(tmp, "pipeline-baselines.json")
+      const baseline_measurement = {wall_ms: 100, first_token_ms: 50, llm_calls: 2, tool_calls: 3}
+      const baseline = run_bench_with_measurement(
+        harness,
+        bench_args(baselines_file, "baseline"),
+        baseline_measurement,
+      )
+      assert(baseline?.exit_code == 0, "baseline exits 0")
+      assert(baseline.measurement == baseline_measurement, "baseline reports injected measurement")
+      assert(harness.fs.exists(baselines_file), "--baseline writes baselines file")
+      const file = read_json_or(harness.fs, baselines_file, {})
+      assert(file.schema_version == 1, "baselines file has schema_version=1")
+      assert(
+        file.baselines["oneshot/ghost-text.harn"].measurement.wall_ms == 100,
+        "baseline measurement recorded",
+      )
+      assert(
+        file.baselines["oneshot/ghost-text.harn"].measurement.first_token_ms == 50,
+        "baseline first_token_ms recorded",
+      )
+      assert(
+        type_of(file.baselines["oneshot/ghost-text.harn"].recorded_at) == "string",
+        "recorded_at is string",
+      )
+      const same = run_bench_with_measurement(
+        harness,
+        bench_args(baselines_file, "check"),
+        baseline_measurement,
+      )
+      assert(same?.exit_code == 0, "--check exits 0 when equal")
+      assert(len(same.regressions) == 0, "equal check has no regressions")
+      const drift = run_bench_with_measurement(
+        harness,
+        bench_args(baselines_file, "check"),
+        {wall_ms: 109, first_token_ms: 55, llm_calls: 2, tool_calls: 3},
+      )
+      assert(drift?.exit_code == 0, "--check exits 0 on 9 percent wall drift")
+      const regression = run_bench_with_measurement(
+        harness,
+        bench_args(baselines_file, "check"),
+        {wall_ms: 125, first_token_ms: 50, llm_calls: 2, tool_calls: 3},
+      )
+      assert(regression?.exit_code == 1, "--check exits 1 on wall regression")
+      assert(len(regression.regressions) == 1, "regression output has one finding")
+      assert(regression.regressions[0].metric == "wall_ms", "regression identifies wall_ms")
+      const first_token_regression = run_bench_with_measurement(
+        harness,
+        bench_args(baselines_file, "check"),
+        {wall_ms: 100, first_token_ms: 62, llm_calls: 2, tool_calls: 3},
+      )
+      assert(first_token_regression?.exit_code == 1, "--check exits 1 on first_token_ms regression")
+      assert(
+        len(first_token_regression.regressions) == 1,
+        "first_token regression output has one finding",
+      )
+      assert(
+        first_token_regression.regressions[0].metric == "first_token_ms",
+        "regression identifies first_token_ms",
+      )
+      const llm_regression = run_bench_with_measurement(
+        harness,
+        bench_args(baselines_file, "check"),
+        {wall_ms: 100, first_token_ms: 50, llm_calls: 5, tool_calls: 3},
+      )
+      assert(llm_regression?.exit_code == 1, "--check exits 1 on llm_calls regression")
+      const missing = run_bench_with_measurement(
+        harness,
+        bench_args(baselines_file, "check", "missing.harn"),
+        {wall_ms: 1, first_token_ms: 0, llm_calls: 0, tool_calls: 0},
+      )
+      assert(missing?.exit_code == 2, "--check exits 2 when baseline is missing")
+    },
+  )
+}

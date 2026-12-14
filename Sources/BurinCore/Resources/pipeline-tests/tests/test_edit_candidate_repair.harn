@@ -1,0 +1,491 @@
+// tests/test_edit_candidate_repair.harn
+//
+// harn#5033 RC2: candidate-space rejection recovery. The authoritative syntax
+// check renders the offending line in the candidate's own coordinates and
+// retains the rejected candidate as a region-repair scratch buffer, so a
+// one-line syntax fix mutates only the failing span. Retention is fail-closed:
+// whole post-image only, identified session only, and pinned to the reverted
+// base so a promote can never clobber an intervening edit.
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_codeindex_release_current_agent } from "../../pipelines/lib/host/codeindex"
+import {
+  clear_rejected_candidate,
+  rejected_candidate_content,
+  render_candidate_error_excerpt,
+  repair_against_candidate,
+  retain_rejected_candidate,
+} from "../../pipelines/lib/tools/edit-candidate-repair"
+import {
+  edit_patch_workflow,
+  promote_repaired_candidate,
+} from "../../pipelines/lib/tools/edit-patch"
+
+fn agent_mocks(agent_id: int) -> list<CapabilityFixture> {
+  return [
+    {capability: "code_index", method: "current_agent_id", result: agent_id},
+    {capability: "code_index", method: "agent_register", result: agent_id},
+    {capability: "code_index", method: "agent_unregister", result: true},
+  ]
+}
+
+fn candidate_mocks() -> list {
+  return agent_mocks(42)
+}
+
+fn clean_check() {
+  return { _ -> {available: true, error_count: 0, diagnostics: []} }
+}
+
+pipeline test_render_candidate_excerpt_names_offending_line_in_candidate_coords(task: any) {
+  // The failing line only exists in the discarded candidate (line 2 here); the
+  // excerpt must show it, marked, in the candidate's own line numbers.
+  const candidate = "const a = 1;\nlet x = ;\nconst b = 2;"
+  const post_check = {
+    provenance: "authoritative-check (zig)",
+    diagnostics: [{line: 2, column: 9, message: "expected expression"}],
+  }
+  const excerpt = render_candidate_error_excerpt(candidate, post_check)
+  assert(
+    excerpt.contains("> 2 | let x = ;"),
+    "excerpt must show the literal offending candidate line: ${excerpt}",
+  )
+  assert(
+    excerpt.contains("expected expression"),
+    "excerpt must carry the diagnostic message: ${excerpt}",
+  )
+  assert(excerpt.contains("^"), "excerpt must render a caret at the reported column: ${excerpt}")
+  // Context lines are included but not marked.
+  assert(excerpt.contains("  1 | const a = 1;"), "context above must be shown unmarked: ${excerpt}")
+}
+
+pipeline test_render_candidate_excerpt_empty_without_diagnostics(task: any) {
+  assert(
+    render_candidate_error_excerpt("a\nb", {diagnostics: []}) == "",
+    "no diagnostics => no excerpt",
+  )
+  assert(
+    render_candidate_error_excerpt("a\nb", {diagnostics: [{line: 99, message: "x"}]}) == "",
+    "an out-of-range diagnostic line yields no excerpt",
+  )
+}
+
+pipeline test_candidate_retention_roundtrip(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    candidate_mocks(),
+    { _ ->
+      retain_rejected_candidate(
+        pick(harness, ["code_index", "runtime"]),
+        "x.zig",
+        "some\ncandidate\nbytes",
+        "base",
+      )
+      assert(
+        rejected_candidate_content(pick(harness, ["code_index", "runtime"]), "x.zig")
+          == "some\ncandidate\nbytes",
+        "retained candidate must round-trip",
+      )
+      clear_rejected_candidate(pick(harness, ["code_index", "runtime"]), "x.zig")
+      assert(
+        rejected_candidate_content(pick(harness, ["code_index", "runtime"]), "x.zig")
+          == "",
+        "cleared candidate must be empty",
+      )
+    },
+  )
+}
+
+pipeline test_oversize_candidate_is_not_retained_fail_closed(harness: Harness, task: any) {
+  // A candidate larger than the retention cap must NOT be stored as a prefix:
+  // promotion writes the retained bytes as the whole file, so a truncated
+  // prefix would be silent data loss. Oversize fails closed — no retention.
+  with_capability_fixtures(
+    harness.testing,
+    candidate_mocks(),
+    { _ ->
+      let big = "a"
+      while len(big) <= 200000 {
+        big = big + big
+      }
+      assert(len(big) > 200000, "fixture must exceed the retention cap; got ${to_string(len(big))}")
+      retain_rejected_candidate(pick(harness, ["code_index", "runtime"]), "huge.zig", big, "base")
+      assert(
+        rejected_candidate_content(pick(harness, ["code_index", "runtime"]), "huge.zig")
+          == "",
+        "an oversize candidate must not be retained",
+      )
+      const repair = repair_against_candidate(
+        pick(harness, ["code_index", "runtime"]),
+        "huge.zig",
+        "aa",
+        "b",
+        clean_check(),
+        "base",
+      )
+      assert(!(repair?.handled ?? false), "no retained candidate => region-repair must not fire")
+    },
+  )
+}
+
+pipeline test_stale_base_candidate_does_not_clobber_intervening_edit(harness: Harness, task: any) {
+  // The candidate was captured against base "ORIGINAL"; the file has since been
+  // changed to "NEWER EDIT" by another edit. Region-repair must refuse (base
+  // mismatch) and drop the candidate rather than promote stale full-candidate
+  // bytes over the newer file.
+  with_capability_fixtures(
+    harness.testing,
+    candidate_mocks(),
+    { _ ->
+      retain_rejected_candidate(
+        pick(harness, ["code_index", "runtime"]),
+        "stale.zig",
+        "keep a\nSPAN(\nkeep b",
+        "ORIGINAL\n",
+      )
+      assert(
+        rejected_candidate_content(pick(harness, ["code_index", "runtime"]), "stale.zig")
+          == "keep a\nSPAN(\nkeep b",
+        "precondition: candidate retained",
+      )
+      const repair = repair_against_candidate(
+        pick(harness, ["code_index", "runtime"]),
+        "stale.zig",
+        "SPAN(",
+        "fixed()",
+        clean_check(),
+        "NEWER EDIT\n",
+      )
+      assert(!(repair?.handled ?? false), "a base-mismatch repair must not fire (no clobber)")
+      assert(
+        rejected_candidate_content(pick(harness, ["code_index", "runtime"]), "stale.zig")
+          == "",
+        "a stale candidate must be dropped so it cannot be promoted later",
+      )
+    },
+  )
+}
+
+pipeline test_agent_zero_identity_does_not_retain_or_cross_contaminate(
+  harness: Harness,
+  task: any,
+) {
+  // An unavailable agent id (0) must not retain — otherwise every anonymous
+  // session collapses into one shared bucket. And distinct sessions must not see
+  // each other's candidates.
+  with_capability_fixtures(
+    harness.testing,
+    agent_mocks(0),
+    { _ ->
+      // Clear the per-VM id cache so the mocked identity takes effect fresh.
+      host_codeindex_release_current_agent(harness.code_index)
+      retain_rejected_candidate(
+        pick(harness, ["code_index", "runtime"]),
+        "k.zig",
+        "anon candidate",
+        "base",
+      )
+      assert(
+        rejected_candidate_content(pick(harness, ["code_index", "runtime"]), "k.zig")
+          == "",
+        "agent-0 must not retain",
+      )
+    },
+  )
+  with_capability_fixtures(
+    harness.testing,
+    agent_mocks(1),
+    { _ ->
+      host_codeindex_release_current_agent(harness.code_index)
+      retain_rejected_candidate(
+        pick(harness, ["code_index", "runtime"]),
+        "shared.zig",
+        "AGENT1CANDIDATE",
+        "base",
+      )
+    },
+  )
+  with_capability_fixtures(
+    harness.testing,
+    agent_mocks(2),
+    { _ ->
+      host_codeindex_release_current_agent(harness.code_index)
+      assert(
+        rejected_candidate_content(pick(harness, ["code_index", "runtime"]), "shared.zig")
+          == "",
+        "agent 2 must not see agent 1's retained candidate",
+      )
+    },
+  )
+}
+
+pipeline test_region_repair_promotes_span_fix_without_full_reemit(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    candidate_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "writer.txt")
+          const base = "// reverted baseline\n"
+          harness.fs.write_text(path, base)
+          const candidate = "const a = 1;\nconst b = 2;\nBROKEN(\nconst c = 3;\nconst d = 4;"
+          retain_rejected_candidate(pick(harness, ["code_index", "runtime"]), path, candidate, base)
+          const check = { c ->
+            if c.contains("BROKEN(") {
+              {available: true, error_count: 1, diagnostics: [{line: 3, column: 1, message: "err"}]}
+            } else {
+              {available: true, error_count: 0, diagnostics: []}
+            }
+          }
+          const result = repair_against_candidate(
+            pick(harness, ["code_index", "runtime"]),
+            path,
+            "BROKEN(",
+            "fixed()",
+            check,
+            base,
+          )
+          assert(result?.handled, "a candidate-matching span must be handled: ${to_string(result)}")
+          assert(result?.promote, "a clean repair must be ready to promote: ${to_string(result)}")
+          assert(
+            (harness.fs.read_text(path) ?? "") == base,
+            "repair_against_candidate must not write directly; disk stays reverted until promote",
+          )
+          const repaired = to_string(result?.repaired ?? "")
+          assert(repaired.contains("fixed()"), "the returned bytes carry the span fix")
+          const promoted = promote_repaired_candidate(
+            harness,
+            path,
+            base,
+            repaired,
+            "BROKEN(",
+            "fixed()",
+          )
+          assert(
+            promoted?.success,
+            "the guarded promote of a clean, small-delta repair must succeed: ${to_string(promoted)}",
+          )
+          const on_disk = harness.fs.read_text(path) ?? ""
+          assert(on_disk.contains("fixed()"), "the span fix must land on disk: ${on_disk}")
+          assert(
+            on_disk.contains("const a = 1;") && on_disk.contains("const d = 4;"),
+            "untouched candidate lines must survive WITHOUT the model re-emitting them: ${on_disk}",
+          )
+          assert(
+            !on_disk.contains("reverted baseline"),
+            "the repaired candidate must replace the reverted file: ${on_disk}",
+          )
+          assert(
+            rejected_candidate_content(pick(harness, ["code_index", "runtime"]), path)
+              == "",
+            "the buffer must be cleared after a successful promote",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_region_repair_still_broken_reretains_and_does_not_promote(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    candidate_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "writer.zig")
+          const base = "// reverted baseline\n"
+          harness.fs.write_text(path, base)
+          retain_rejected_candidate(
+            pick(harness, ["code_index", "runtime"]),
+            path,
+            "x = 1;\nBAD1(\nBAD2(\ny = 2;",
+            base,
+          )
+          const check = { c ->
+            if c.contains("BAD2(") {
+              {
+                available: true,
+                error_count: 1,
+                diagnostics: [{line: 3, column: 1, message: "still broken"}],
+              }
+            } else {
+              {available: true, error_count: 0, diagnostics: []}
+            }
+          }
+          const result = repair_against_candidate(
+            pick(harness, ["code_index", "runtime"]),
+            path,
+            "BAD1(",
+            "ok1()",
+            check,
+            base,
+          )
+          assert(result?.handled, "the span still matches the candidate, so it is handled")
+          assert(!(result?.success ?? true), "a still-broken repair must NOT promote")
+          assert(!(result?.promote ?? true), "a still-broken repair must not signal promote")
+          const on_disk = harness.fs.read_text(path) ?? ""
+          assert(
+            on_disk == base,
+            "disk must be untouched while the candidate is still broken: ${on_disk}",
+          )
+          assert(
+            rejected_candidate_content(pick(harness, ["code_index", "runtime"]), path).contains(
+              "ok1()",
+            ),
+            "the partially-repaired candidate must be re-retained",
+          )
+          assert(
+            result?.message.contains("BAD2("),
+            "the re-reject must show the remaining failing span: ${result?.message}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_candidate_promote_routes_through_edit_guard_battery(harness: Harness, task: any) {
+  // The region-repair promote must NOT bypass the guard battery: a span delta
+  // that trips the growth guardrail is rejected at promotion instead of being
+  // written unguarded. Uses a .txt file so the deterministic growth guard is the
+  // arbiter (the content validator is skipped for unsupported languages, and
+  // fires additionally for supported ones).
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "big.txt")
+      let base: list = []
+      let i: int = 0
+      while i < 40 {
+        base = base + ["line ${i}"]
+        i = i + 1
+      }
+      const current = join(base, "\n")
+      harness.fs.write_text(path, current)
+      // Span fix balloons one line into a 200-line non-preserving block.
+      let blk: list = []
+      let j: int = 0
+      while j < 200 {
+        blk = blk + ["blk ${j}"]
+        j = j + 1
+      }
+      const new_string = join(blk, "\n")
+      const repaired = current.replace("line 20", new_string)
+      const result = promote_repaired_candidate(
+        harness,
+        path,
+        current,
+        repaired,
+        "line 20",
+        new_string,
+      )
+      assert(
+        !(result?.success ?? false),
+        "a growth-violating promote must be rejected by the guard battery",
+      )
+      assert(
+        (result?.message ?? "").contains("Patch rejected"),
+        "the promote must surface the growth-guard rejection, not write unguarded: ${result?.message}",
+      )
+      assert(
+        (harness.fs.read_text(path) ?? "") == current,
+        "a guard-rejected promote must leave the file unchanged",
+      )
+    },
+  )
+}
+
+pipeline test_edit_patch_workflow_routes_stale_anchor_through_candidate_rung(
+  harness: Harness,
+  task: any,
+) {
+  // Live wiring: edit_patch_workflow consults the retained candidate when the
+  // old_string is absent from the current file. For a `.txt` file there is no
+  // authoritative checker, so authoritative_check_candidate reports unavailable
+  // and the rung declines (handled: false) — the workflow must fall through to
+  // the normal stale-anchor message without erroring on the closure/check path.
+  with_capability_fixtures(
+    harness.testing,
+    candidate_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "notes.txt")
+          const base = "current reverted file\n"
+          harness.fs.write_text(path, base)
+          retain_rejected_candidate(
+            pick(harness, ["code_index", "runtime"]),
+            path,
+            "alpha\nSPAN_ONLY_IN_CANDIDATE\nomega",
+            base,
+          )
+          const result = edit_patch_workflow(harness, path, "SPAN_ONLY_IN_CANDIDATE", "fixed")
+          assert(
+            !(result?.success ?? false),
+            "unsupported-language candidate repair must not promote",
+          )
+          assert(
+            (result?.message ?? "").contains("old_string not found"),
+            "must fall through to the stale-anchor path without erroring: ${result?.message}",
+          )
+          const on_disk = harness.fs.read_text(path) ?? ""
+          assert(on_disk == base, "disk must be untouched: ${on_disk}")
+          clear_rejected_candidate(pick(harness, ["code_index", "runtime"]), path)
+        },
+      )
+    },
+  )
+}
+
+pipeline test_region_repair_not_handled_without_unique_candidate_match(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    candidate_mocks(),
+    { _ ->
+      // No retained candidate at all.
+      clear_rejected_candidate(pick(harness, ["code_index", "runtime"]), "y.zig")
+      assert(
+        !(repair_against_candidate(
+          pick(harness, ["code_index", "runtime"]),
+          "y.zig",
+          "anything",
+          "x",
+          clean_check(),
+          "base",
+        )?.handled
+          ?? false),
+        "no retained candidate => fall through to the normal stale-anchor path",
+      )
+      // Retained, but the span is ambiguous in the candidate.
+      retain_rejected_candidate(
+        pick(harness, ["code_index", "runtime"]),
+        "y.zig",
+        "dup\ndup\ntail",
+        "base",
+      )
+      assert(
+        !(repair_against_candidate(
+          pick(harness, ["code_index", "runtime"]),
+          "y.zig",
+          "dup",
+          "z",
+          clean_check(),
+          "base",
+        )?.handled
+          ?? false),
+        "an ambiguous old_string in the candidate must not be auto-repaired",
+      )
+      clear_rejected_candidate(pick(harness, ["code_index", "runtime"]), "y.zig")
+    },
+  )
+}

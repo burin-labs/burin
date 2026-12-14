@@ -1,0 +1,1215 @@
+import { host_find_file_stem, host_parallel_read } from "../../host/context"
+import { host_find_siblings } from "../../host/explore"
+import { ContextDigestSkill, host_find_skill, host_metadata_get } from "../../host/metadata"
+import { host_set_tool_guard } from "../../host/runtime"
+import { host_list_entries } from "../../host/workspace"
+import { is_test_file_path } from "../../lang/runtime"
+import { execution_contract } from "../../runtime/pipeline"
+import "path-evidence-core"
+import "path-evidence-discovery"
+import { resolved_verification_command } from "verification-command"
+
+/** Target/source resolution and final task evidence assembly. */
+fn is_test_file(harness: Harness, path: string) -> bool {
+  return is_test_file_path(harness, path)
+}
+
+/** Return the ordered list of directories to search for metadata. */
+pub fn metadata_lookup_dirs(target_dir: string, project_dir: string) -> list {
+  let dirs: list = []
+  dirs = append_unique(dirs, target_dir)
+  dirs = append_unique(dirs, project_dir)
+  dirs = append_unique(dirs, ".")
+  dirs = append_unique(dirs, "")
+  return dirs
+}
+
+/** Walk the directory lineage from target up to project root for metadata resolution. */
+pub fn metadata_lineage_dirs(target_dir: string, project_dir: string) -> list {
+  let dirs: list = []
+  let current = target_dir
+  while current {
+    dirs = append_unique(dirs, current)
+    if current == project_dir || current == "." {
+      break
+    }
+    const parent = dirname(current)
+    if !parent || parent == current {
+      break
+    }
+    current = parent
+  }
+  dirs = append_unique(dirs, project_dir)
+  dirs = append_unique(dirs, ".")
+  dirs = append_unique(dirs, "")
+  return dirs
+}
+
+/** Collect source file candidates from metadata facts along the directory lineage. */
+pub fn metadata_source_candidates(
+  harness: Harness,
+  target_dir: string,
+  project_dir: string,
+) -> dict {
+  let candidates: list = []
+  let provenance: list = []
+  for dir in metadata_lineage_dirs(target_dir, project_dir) {
+    const facts = host_metadata_get(harness.project, dir, "facts") ?? {}
+    let dir_hits: list = []
+    for candidate in facts?.sourceCandidates ?? [] {
+      if candidate && !is_test_file(harness, candidate) {
+        candidates = append_unique(candidates, candidate)
+        dir_hits = append_unique(dir_hits, candidate)
+      }
+    }
+    const resolved_json = json_stringify(facts?.resolvedImports ?? {})
+    if resolved_json {
+      const captures = regex_captures(":\\s*\"([^\"]+)\"", resolved_json)
+      for capture in captures {
+        const candidate = capture?.groups[0]
+        if candidate && !is_test_file(harness, candidate) {
+          candidates = append_unique(candidates, candidate)
+          dir_hits = append_unique(dir_hits, candidate)
+        }
+      }
+    }
+    if (dir_hits.count ?? 0) > 0 {
+      provenance = provenance + ["${dir}:${join(dir_hits, ", ")}"]
+    }
+  }
+  return {candidates: candidates, provenance: provenance}
+}
+
+fn target_source_stem(path: string) -> string {
+  let base = basename(path ?? "")
+  base = base.replace("test_", "").replace("_test", "").replace(".test", "").replace(".spec", "")
+  const name_parts = base.split(".")
+  if (name_parts.count ?? 0) > 0 {
+    base = name_parts[0] ?? ""
+  }
+  return (base ?? "").lower()
+}
+
+fn candidate_matches_target_stem(harness: Harness, target_path: string, candidate: string) -> bool {
+  if !candidate || looks_like_directory_path(candidate)
+    || !workspace_file_exists(harness, candidate)
+    || is_test_file(harness, candidate) {
+    return false
+  }
+  const target_stem = target_source_stem(target_path)
+  const candidate_stem = basename(candidate).replace(extname(candidate), "").lower()
+  guard target_stem && candidate_stem else {
+    return false
+  }
+  return candidate_stem == target_stem
+    || candidate_stem.ends_with(target_stem)
+    || target_stem.ends_with(candidate_stem)
+}
+
+fn preferred_source_candidates_for_target(
+  harness: Harness,
+  target_path: string,
+  candidates: list,
+) -> list {
+  let exactish: list = []
+  for candidate in candidates ?? [] {
+    if !candidate || looks_like_directory_path(candidate)
+      || !workspace_file_exists(harness, candidate)
+      || is_test_file(harness, candidate) {
+      continue
+    }
+    if candidate_matches_target_stem(harness, target_path, candidate) {
+      exactish = append_unique(exactish, candidate)
+    }
+  }
+  return exactish
+}
+
+/** Find source files that map to a test file via metadata test mappings. */
+pub fn mapped_sources_for_test(
+  harness: Harness,
+  target_path: string,
+  target_dir: string,
+  project_dir: string,
+) -> list {
+  let sources: list = []
+  guard target_path else {
+    return sources
+  }
+  const escaped_target = regex_escape_literal(target_path)
+  const lookup_dirs = metadata_lookup_dirs(target_dir, project_dir)
+  for dir in lookup_dirs {
+    const facts = host_metadata_get(harness.project, dir, "facts") ?? {}
+    const mapping_json = json_stringify(facts?.testMapping ?? {})
+    if !mapping_json {
+      continue
+    }
+    const captures = regex_captures("\"([^\"]+)\"\\s*:\\s*\"${escaped_target}\"", mapping_json)
+    for capture in captures {
+      const source_path = capture?.groups[0]
+      if source_path && !is_test_file(harness, source_path) {
+        sources = append_unique(sources, source_path)
+      }
+    }
+  }
+  return sources
+}
+
+/** Normalize a relative path against a base directory, resolving parent refs. */
+pub fn normalized_relative_path(base_dir: string, relative_path: string) -> string {
+  let parts: list = []
+  for part in base_dir.split("/") {
+    if part && part != "." {
+      parts = parts + [part]
+    }
+  }
+  for part in relative_path.split("/") {
+    if !part || part == "." {
+      continue
+    }
+    if part == ".." {
+      if (parts.count ?? 0) > 0 {
+        parts = parts[0:(parts.count ?? 0) - 1]
+      }
+    } else {
+      parts = parts + [part]
+    }
+  }
+  return join(parts, "/")
+}
+
+/** Append a candidate path if it exists, is not a test file, and is not already present. */
+pub fn append_existing_candidate(harness: Harness, candidates: list, candidate: string) -> list {
+  if !candidate || is_test_file(harness, candidate) || candidates.contains(candidate) {
+    return candidates
+  }
+  if workspace_file_exists(harness, candidate) {
+    return candidates + [candidate]
+  }
+  return candidates
+}
+
+/** Append an existing path without filtering by file role. */
+pub fn append_existing_path(harness: Harness, candidates: list, candidate: string) -> list {
+  if !candidate || candidates.contains(candidate) {
+    return candidates
+  }
+  const file_name = basename(candidate).lower()
+  const lower = candidate.lower()
+  if file_name == "__pycache__" || file_name == ".pytest_cache" || file_name == "node_modules" {
+    return candidates
+  }
+  if lower.contains("/__pycache__/") || lower.ends_with(".pyc") || lower.ends_with(".pyo")
+    || lower.ends_with(".class") {
+    return candidates
+  }
+  if workspace_file_exists(harness, candidate) {
+    return candidates + [candidate]
+  }
+  return candidates
+}
+
+/** Walk up from target directory to find nearby non-test source files. */
+pub fn nearby_existing_context_candidates(
+  harness: Harness,
+  target_dir: string,
+  project_dir: string,
+) -> list {
+  let candidates: list = []
+  let current_dir = target_dir
+  while current_dir {
+    const entries = host_list_entries(harness, current_dir)
+    for entry in entries {
+      const name = entry.name
+      const candidate = entry.path
+      const is_dir = entry.is_dir
+      if !is_dir {
+        candidates = append_existing_candidate(harness, candidates, candidate)
+      }
+    }
+    if has_list_items(candidates) || current_dir == project_dir || current_dir == "." {
+      break
+    }
+    const parent_dir = dirname(current_dir)
+    if !parent_dir || parent_dir == current_dir {
+      break
+    }
+    current_dir = parent_dir
+  }
+  return candidates
+}
+
+@complexity(allow)
+/** Find local exemplar files near a target path for style reference. */
+pub fn local_exemplar_candidates(
+  harness: Harness,
+  target_path: string,
+  project_dir: string,
+) -> list {
+  let candidates: list = []
+  guard target_path else {
+    return candidates
+  }
+  const target_is_test = is_test_file(harness, target_path)
+  let preferred_siblings: list = []
+  let fallback_siblings: list = []
+  for candidate in host_find_siblings(harness, target_path) {
+    if is_test_file(harness, candidate) == target_is_test {
+      preferred_siblings = append_existing_path(harness, preferred_siblings, candidate)
+    } else {
+      fallback_siblings = append_existing_path(harness, fallback_siblings, candidate)
+    }
+  }
+  if has_list_items(preferred_siblings) {
+    return preferred_siblings
+  }
+  if has_list_items(fallback_siblings) {
+    return fallback_siblings
+  }
+  if has_list_items(candidates) {
+    return candidates
+  }
+  const target_ext = extname(target_path)
+  let current_dir = dirname(target_path)
+  while current_dir {
+    let same_kind_same_ext: list = []
+    let same_kind_other: list = []
+    let other_kind_same_ext: list = []
+    let other_kind_other: list = []
+    for name in directory_entry_names(harness, current_dir) {
+      const candidate = if current_dir == "." {
+        name
+      } else {
+        "${current_dir}/${name}"
+      }
+      if candidate == target_path || !workspace_file_exists(harness, candidate) {
+        continue
+      }
+      const candidate_is_test = is_test_file(harness, candidate)
+      const same_kind = candidate_is_test == target_is_test
+      const same_ext = target_ext && extname(candidate) == target_ext
+      if same_kind && same_ext {
+        same_kind_same_ext = append_existing_path(harness, same_kind_same_ext, candidate)
+      } else if same_kind {
+        same_kind_other = append_existing_path(harness, same_kind_other, candidate)
+      } else if same_ext {
+        other_kind_same_ext = append_existing_path(harness, other_kind_same_ext, candidate)
+      } else {
+        other_kind_other = append_existing_path(harness, other_kind_other, candidate)
+      }
+    }
+    for candidate in same_kind_same_ext {
+      candidates = append_unique(candidates, candidate)
+    }
+    for candidate in same_kind_other {
+      candidates = append_unique(candidates, candidate)
+    }
+    for candidate in other_kind_same_ext {
+      candidates = append_unique(candidates, candidate)
+    }
+    for candidate in other_kind_other {
+      candidates = append_unique(candidates, candidate)
+    }
+    if has_list_items(candidates) || current_dir == project_dir || current_dir == "." {
+      break
+    }
+    const parent_dir = dirname(current_dir)
+    if !parent_dir || parent_dir == current_dir {
+      break
+    }
+    current_dir = parent_dir
+  }
+  return candidates
+}
+
+/** Collect exemplar candidates across multiple target paths. */
+pub fn resolve_exemplar_candidates(harness: Harness, paths: list, project_dir: string) -> list {
+  let candidates: list = []
+  for target_path in paths ?? [] {
+    for candidate in local_exemplar_candidates(harness, target_path, project_dir) {
+      candidates = append_unique(candidates, candidate)
+      if (candidates.count ?? 0) >= 6 {
+        return candidates
+      }
+    }
+  }
+  return candidates
+}
+
+/** Build a mapping from each target path to its local exemplar files. */
+pub fn resolve_path_exemplar_map(harness: Harness, paths: list, project_dir: string) -> list {
+  let mappings: list = []
+  for target_path in paths ?? [] {
+    const exemplars = local_exemplar_candidates(harness, target_path, project_dir)
+    mappings = mappings + [{target_path: target_path, exemplars: exemplars}]
+  }
+  return mappings
+}
+
+/** Preload context files into the host cache for later use. */
+pub fn preload_context_files(harness: Harness, paths: list, evidence: list, siblings: list) {
+  let preload_paths: list = []
+  fn append_preload_path(current: list, candidate: string) -> list {
+    if !candidate || looks_like_directory_path(candidate) {
+      return current
+    }
+    if workspace_file_exists(harness, candidate) {
+      return append_unique(current, candidate)
+    }
+    return current
+  }
+  for path in paths ?? [] {
+    preload_paths = append_preload_path(preload_paths, path)
+  }
+  for path in evidence_source_candidates(harness.clock, evidence) {
+    preload_paths = append_preload_path(preload_paths, path)
+    if (preload_paths.count ?? 0) >= 4 {
+      break
+    }
+  }
+  for path in evidence_exemplar_candidates(harness.clock, evidence) {
+    preload_paths = append_preload_path(preload_paths, path)
+    if (preload_paths.count ?? 0) >= 6 {
+      break
+    }
+  }
+  for mapping in evidence_exemplar_mappings(harness.clock, evidence) {
+    for exemplar in mapping?.exemplars ?? [] {
+      preload_paths = append_preload_path(preload_paths, exemplar)
+      if (preload_paths.count ?? 0) >= 8 {
+        break
+      }
+    }
+    if (preload_paths.count ?? 0) >= 8 {
+      break
+    }
+  }
+  if (siblings.count ?? 0) > 0 {
+    preload_paths = append_preload_path(preload_paths, siblings[0])
+  }
+  if (preload_paths.count ?? 0) > 0 {
+    host_parallel_read(preload_paths)
+  }
+}
+
+/** Install the runtime tool guard that vetoes tool calls violating the current workflow policy. */
+pub fn register_runtime_tool_guard(runtime: HarnessRuntime, paths: list, evidence: list) {
+  host_set_tool_guard(runtime, {mode: "off"})
+  return nil
+}
+
+/**
+ * Resolve the preferred skill for a language, output role, and directory.
+ * For test output roles, tries "test" first then falls back to "source".
+ */
+pub fn preferred_skill(
+  harness: Harness,
+  lang: string,
+  output_role: string,
+  dir: string,
+) -> ContextDigestSkill? {
+  guard dir else {
+    return nil
+  }
+  const local_skill = host_find_skill(harness, lang, output_role, dir)
+  if local_skill.body {
+    return local_skill
+  }
+  if output_role == "test" {
+    const source_skill = host_find_skill(harness, lang, "source", dir)
+    if source_skill.body {
+      return source_skill
+    }
+  }
+  return nil
+}
+
+/** Extract source file candidates from a skill's import declarations. */
+pub fn skill_source_candidates(
+  harness: Harness,
+  output_role: string,
+  target_dir: string,
+  lang: string,
+  skill_dir: string,
+) -> list {
+  let candidates: list = []
+  guard skill_dir else {
+    return candidates
+  }
+  const template = preferred_skill(harness, lang, output_role, skill_dir)
+  const skill_body = template?.body ?? ""
+  guard skill_body else {
+    return candidates
+  }
+  const import_caps = regex_captures("from ['\"](\\.[^'\"]+)['\"]", skill_body)
+  for capture in import_caps {
+    const import_path = capture?.groups[0]
+    if !import_path {
+      continue
+    }
+    const resolved = normalized_relative_path(target_dir, import_path)
+    for candidate in [
+      resolved,
+      "${resolved}.ts",
+      "${resolved}.tsx",
+      "${resolved}.js",
+      "${resolved}.jsx",
+      "${resolved}.mjs",
+      "${resolved}/index.ts",
+      "${resolved}/index.tsx",
+      "${resolved}/index.js",
+      "${resolved}/index.jsx",
+    ] {
+      candidates = append_existing_candidate(harness, candidates, candidate)
+    }
+  }
+  return candidates
+}
+
+/** Try common file extension variants for a path and return those that exist. */
+pub fn existing_source_variants(harness: Harness, path_without_ext: string) -> list {
+  let candidates: list = []
+  for candidate in [
+    path_without_ext,
+    "${path_without_ext}.ts",
+    "${path_without_ext}.tsx",
+    "${path_without_ext}.js",
+    "${path_without_ext}.jsx",
+    "${path_without_ext}.mjs",
+    "${path_without_ext}.mts",
+    "${path_without_ext}/index.ts",
+    "${path_without_ext}/index.tsx",
+    "${path_without_ext}/index.js",
+    "${path_without_ext}/index.jsx",
+  ] {
+    candidates = append_existing_candidate(harness, candidates, candidate)
+  }
+  return candidates
+}
+
+/** Derive source file candidates by stripping test directory and suffix patterns. */
+pub fn structural_source_candidates(
+  harness: Harness,
+  target_path: string,
+  project_dir: string,
+) -> list {
+  let candidates: list = []
+  guard target_path else {
+    return candidates
+  }
+  let source_like = target_path
+  source_like = source_like.replace("/__tests__/", "/")
+  source_like = source_like.replace("/tests/", "/")
+  source_like = source_like.replace("/test/", "/")
+  source_like = source_like.replace("/spec/", "/")
+  source_like = source_like.replace(".test.", ".")
+  source_like = source_like.replace(".spec.", ".")
+  source_like = source_like.replace("_test.", ".")
+  source_like = source_like.replace("_spec.", ".")
+  source_like = source_like.replace("/test_", "/")
+  const dot_parts = source_like.split(".")
+  let stem_path = source_like
+  if (dot_parts.count ?? 0) > 1 {
+    stem_path = join(dot_parts[0:(dot_parts.count ?? 0) - 1], ".")
+  }
+  for candidate in existing_source_variants(harness, stem_path) {
+    candidates = append_unique(candidates, candidate)
+  }
+  const desired_dir = dirname(stem_path)
+  let stem_matches_preferred: list = []
+  let stem_matches_other: list = []
+  for candidate in host_find_file_stem(target_source_stem(target_path)) {
+    guard candidate && !is_test_file(harness, candidate)
+      && workspace_file_exists(harness, candidate) else {
+      continue
+    }
+    if desired_dir && dirname(candidate).ends_with(desired_dir) {
+      stem_matches_preferred = append_unique(stem_matches_preferred, candidate)
+    } else {
+      stem_matches_other = append_unique(stem_matches_other, candidate)
+    }
+  }
+  for candidate in stem_matches_preferred {
+    candidates = append_unique(candidates, candidate)
+  }
+  for candidate in stem_matches_other {
+    candidates = append_unique(candidates, candidate)
+  }
+  let current_dir = dirname(stem_path)
+  while current_dir && current_dir != "." {
+    for candidate in existing_source_variants(harness, "${current_dir}/index") {
+      candidates = append_unique(candidates, candidate)
+    }
+    if project_dir && project_dir != "." && current_dir == project_dir {
+      break
+    }
+    const parent_dir = dirname(current_dir)
+    if !parent_dir || parent_dir == current_dir {
+      break
+    }
+    current_dir = parent_dir
+  }
+  return candidates
+}
+
+/** Select the best target path from a list, preferring explicit test files. */
+pub fn preferred_target_path(harness: Harness, paths: list) -> string {
+  for path in paths ?? [] {
+    if is_test_file(harness, path) && !workspace_file_exists(harness, path) {
+      return path
+    }
+  }
+  for path in paths ?? [] {
+    if is_test_file(harness, path) {
+      return path
+    }
+  }
+  if (paths.count ?? 0) > 0 {
+    return paths[0]
+  }
+  return ""
+}
+
+/** Find an explicitly provided source path distinct from the target. */
+pub fn preferred_explicit_source_path(
+  harness: Harness,
+  paths: list,
+  target_path: string,
+) -> string {
+  for path in paths ?? [] {
+    if path && path != target_path && workspace_file_exists(harness, path)
+      && !is_test_file(harness, path) {
+      return path
+    }
+  }
+  return ""
+}
+
+/** Check whether the fast path for explicit test targets can be used. */
+pub fn can_use_explicit_test_fast_path(harness: Harness, target_path: string) -> bool {
+  // Fast path whenever the task explicitly names a test target file, with or
+  // without an explicit source path. The whole point of the slow path is to
+  // discover candidate sources/exemplars via filesystem walks — but for a
+  // test-creation task in a large repo (e.g. a JS/TS monorepo with
+  // node_modules), those walks can balloon into thousands of file_exists
+  // calls and hang context assembly. When the target is known, the agent can
+  // discover what to test via its own `lookup` calls in ground phase,
+  // which is cheaper and more accurate than guessing from paths.
+  return is_test_file(harness, target_path) && target_path
+}
+
+/**
+ * Resolve cheap source evidence for a known test target without falling back to
+ * broader directory walks or exemplar discovery.
+ */
+pub fn fast_test_source_evidence(
+  harness: Harness,
+  target_path: string,
+  target_dir: string,
+  project_dir: string,
+  explicit_source_path: string = "",
+) -> dict {
+  if explicit_source_path {
+    return {candidates: [explicit_source_path], provenance: ["task_explicit_source"]}
+  }
+  const metadata_sources = metadata_source_candidates(harness, target_dir, project_dir)
+  const preferred_metadata_sources = preferred_source_candidates_for_target(
+    harness,
+    target_path,
+    metadata_sources?.candidates ?? [],
+  )
+  if has_list_items(preferred_metadata_sources) {
+    return {
+      candidates: preferred_metadata_sources,
+      provenance: metadata_sources?.provenance ?? ["metadata"],
+    }
+  }
+  const mapped_sources = mapped_sources_for_test(harness, target_path, target_dir, project_dir)
+  if has_list_items(mapped_sources) {
+    return {candidates: mapped_sources, provenance: ["facts.testMapping"]}
+  }
+  const structural_sources = structural_source_candidates(harness, target_path, project_dir)
+  if has_list_items(structural_sources) {
+    return {candidates: structural_sources, provenance: ["structural"]}
+  }
+  const skill_sources = skill_source_candidates(
+    harness,
+    "test",
+    target_dir,
+    extname(target_path),
+    target_dir,
+  )
+  if has_list_items(skill_sources) {
+    return {candidates: skill_sources, provenance: ["skill:${target_dir}"]}
+  }
+  return {candidates: [], provenance: ["target_only_fast_path"]}
+}
+
+/**
+ * Map a source-resolution provenance label to the canonical authority tier.
+ * Deterministic facts (task path, file-existence) → tier0; structural / facts /
+ * skill scans → tier1; LLM-derived heuristics → tier3 (with explanation).
+ */
+fn provenance_authority_for_source(label: string) -> string {
+  if label == "task_explicit_source" || label == "target_path" || label == "task_path" {
+    return "tier0_deterministic"
+  }
+  if label == "structural" || label == "nearby_existing" || label == "local_exemplar"
+    || label
+      == "target_only_fast_path"
+    || label.starts_with("facts.")
+    || label.starts_with("skill:")
+    || label.starts_with("metadata") {
+    return "tier1_scan"
+  }
+  return "tier1_scan"
+}
+
+/** Append the typed evidence items for one companion-source candidate. */
+fn companion_source_items(
+  clock: HarnessClock,
+  source_candidates: list,
+  source_provenance: list,
+) -> list {
+  let items: list = []
+  const primary_label = if (source_provenance.count ?? 0) > 0 {
+    source_provenance[0]
+  } else {
+    "metadata"
+  }
+  const primary_authority = provenance_authority_for_source(primary_label ?? "")
+  for candidate in source_candidates ?? [] {
+    if !candidate {
+      continue
+    }
+    items = items
+      + [
+        typed_evidence_item(
+          clock,
+          "companion_source",
+          candidate,
+          primary_authority,
+          evidence_provenance(clock, primary_label, source_provenance),
+          "fresh",
+          nil,
+          "",
+        ),
+      ]
+  }
+  return items
+}
+
+@complexity(allow)
+/**
+ * Resolve typed evidence items for a task.
+ *
+ * Returns a list of `typed_evidence_item` records covering target file,
+ * companion sources, verification command, test/skill/project directories
+ * (as `discovery_surface` items with role tags), style exemplars, sibling
+ * patterns, and discovery candidate areas. Consumers MUST go through
+ * typed accessors (evidence_target_path, etc.) or `select_evidence`.
+ */
+pub fn resolve_task_evidence(
+  harness: Harness,
+  paths: list,
+  project: string,
+  task_type: string,
+  task: string = "",
+) -> list {
+  const target_path = preferred_target_path(harness, paths)
+  const explicit_source_path = preferred_explicit_source_path(harness, paths, target_path)
+  if can_use_explicit_test_fast_path(harness, target_path) {
+    const target_dir = dirname(target_path)
+    const project_dir = if target_dir {
+      "."
+    } else {
+      project
+    }
+    let verification_command = resolved_verification_command(harness, target_path)
+    if !verification_command && explicit_source_path {
+      verification_command = resolved_verification_command(harness, explicit_source_path)
+    }
+    const source_resolution = fast_test_source_evidence(
+      harness,
+      target_path,
+      target_dir,
+      project_dir,
+      explicit_source_path,
+    )
+    const {candidates: source_candidates = [], provenance: source_provenance = []} =
+      source_resolution
+      ?? {}
+    const primary_source = if has_list_items(source_candidates) {
+      source_candidates[0]
+    } else {
+      ""
+    }
+    const fast_source_dir = if primary_source {
+      dirname(primary_source)
+    } else {
+      ""
+    }
+    harness.obs.log_info(
+      "EVIDENCE_FAST_PATH: task_type=${task_type} target=${target_path} source=${primary_source ?? explicit_source_path ?? "<agent-discovered>"} test_dir=${target_dir} project_dir=${project_dir} provenance=${join(source_provenance, "|")}",
+    )
+    let items: list = [
+      typed_evidence_item(
+        harness.clock,
+        "target_file",
+        target_path,
+        "tier0_deterministic",
+        evidence_provenance(harness.clock, "task_path"),
+        "fresh",
+        nil,
+        "",
+      ),
+    ]
+    items = items + companion_source_items(harness.clock, source_candidates, source_provenance)
+    if verification_command {
+      items = items
+        + [
+          typed_evidence_item(
+            harness.clock,
+            "verification_command",
+            verification_command,
+            "tier0_deterministic",
+            evidence_provenance(harness.clock, "host_scope"),
+            "fresh",
+            nil,
+            "",
+          ),
+        ]
+    }
+    const skill_dir = if target_dir {
+      target_dir
+    } else if fast_source_dir {
+      fast_source_dir
+    } else {
+      project_dir
+    }
+    items = items
+      + [
+        typed_evidence_item(
+          harness.clock,
+          "discovery_surface",
+          {role: "test_dir", dir: target_dir},
+          "tier0_deterministic",
+          evidence_provenance(harness.clock, "is_test_file"),
+          "fresh",
+          nil,
+          "",
+        ),
+        typed_evidence_item(
+          harness.clock,
+          "discovery_surface",
+          {role: "skill_dir", dir: skill_dir},
+          "tier1_scan",
+          evidence_provenance(harness.clock, "fast_path_skill"),
+          "fresh",
+          nil,
+          "",
+        ),
+        typed_evidence_item(
+          harness.clock,
+          "discovery_surface",
+          {role: "project_dir", dir: project_dir},
+          "tier0_deterministic",
+          evidence_provenance(harness.clock, "topology"),
+          "fresh",
+          nil,
+          "",
+        ),
+      ]
+    items = items
+      + convention_fact_items_for(pick(harness, ["clock", "project"]), target_dir, project_dir)
+    return items
+  }
+  const target_dir = if target_path {
+    dirname(target_path)
+  } else {
+    ""
+  }
+  const topology = resolved_topology(harness.project)
+  const project_dir = best_project_dir(target_path, topology)
+  const lang = if target_path {
+    extname(target_path)
+  } else {
+    ""
+  }
+  // Derive output_role from task_type + path shape for skill lookups.
+  const output_role = if task_type == "tests" || task_type == "test"
+    || (target_path
+      && is_test_file(harness, target_path)) {
+    "test"
+  } else {
+    "source"
+  }
+  let skill_dir = ""
+  const skill_task_evidence = {
+    target_path: target_path,
+    target_paths: if target_path {
+      [target_path]
+    } else {
+      []
+    },
+    candidate_dirs: [target_dir, project_dir],
+    task_type: task_type,
+  }
+  for candidate_dir in [target_dir, project_dir] {
+    if !candidate_dir || skill_dir {
+      continue
+    }
+    const template = host_find_skill(harness, lang, output_role, candidate_dir, skill_task_evidence)
+    if template.body {
+      skill_dir = candidate_dir
+    }
+  }
+  let source_candidates: list = []
+  let source_provenance: list = []
+  if target_path {
+    if is_test_file(harness, target_path) {
+      if explicit_source_path {
+        source_candidates = append_unique(source_candidates, explicit_source_path)
+        source_provenance = ["task_explicit_source"]
+      }
+      const metadata_sources = metadata_source_candidates(harness, target_dir, project_dir)
+      for candidate in preferred_source_candidates_for_target(
+        harness,
+        target_path,
+        metadata_sources?.candidates ?? [],
+      ) {
+        source_candidates = append_unique(source_candidates, candidate)
+      }
+      if !has_list_items(source_provenance) && has_list_items(metadata_sources?.provenance ?? []) {
+        source_provenance = metadata_sources?.provenance ?? []
+      }
+      if !has_list_items(source_candidates) {
+        source_candidates = mapped_sources_for_test(harness, target_path, target_dir, project_dir)
+        if has_list_items(source_candidates) {
+          source_provenance = ["facts.testMapping"]
+        }
+      }
+      if !has_list_items(source_candidates) {
+        source_candidates = skill_source_candidates(
+          harness,
+          output_role,
+          target_dir,
+          lang,
+          skill_dir,
+        )
+        if has_list_items(source_candidates) {
+          source_provenance = ["skill:${skill_dir}"]
+        }
+      }
+      if !has_list_items(source_candidates) {
+        source_candidates = structural_source_candidates(harness, target_path, project_dir)
+        if has_list_items(source_candidates) {
+          source_provenance = ["structural"]
+        }
+      }
+    } else if workspace_file_exists(harness, target_path) {
+      source_candidates = append_unique(source_candidates, target_path)
+      source_provenance = ["target_path"]
+      if output_role == "test" {
+        for candidate in nearby_existing_context_candidates(harness, target_dir, project_dir) {
+          source_candidates = append_unique(source_candidates, candidate)
+          if (source_candidates.count ?? 0) >= 3 {
+            break
+          }
+        }
+      }
+    } else {
+      source_candidates = nearby_existing_context_candidates(harness, target_dir, project_dir)
+      if has_list_items(source_candidates) {
+        source_provenance = ["nearby_existing"]
+      }
+    }
+  }
+  const primary_source = if has_list_items(source_candidates) {
+    source_candidates[0]
+  } else {
+    ""
+  }
+  const source_dir = if primary_source {
+    dirname(primary_source)
+  } else {
+    ""
+  }
+  let test_dir = ""
+  if target_path {
+    if is_test_file(harness, target_path) {
+      test_dir = target_dir
+    } else {
+      const target_facts = host_metadata_get(harness.project, target_dir, "facts") ?? {}
+      const project_facts = host_metadata_get(harness.project, project_dir, "facts") ?? {}
+      const root_facts = host_metadata_get(harness.project, "", "facts") ?? {}
+      const target_mapping = target_facts?.testMapping ?? {}
+      const project_mapping = project_facts?.testMapping ?? {}
+      const root_mapping = root_facts?.testMapping ?? {}
+      const mapped_test = target_mapping[target_path] ?? project_mapping[target_path]
+        ?? root_mapping[target_path]
+        ?? ""
+      if mapped_test {
+        test_dir = dirname(mapped_test)
+      }
+    }
+  }
+  if !test_dir && target_dir {
+    test_dir = target_dir
+  }
+  let verification_command = ""
+  verification_command = if target_path {
+    resolved_verification_command(harness, target_path)
+  } else {
+    resolved_verification_command(harness, "")
+  }
+  if !verification_command {
+    for path in paths {
+      const scoped = resolved_verification_command(harness, path)
+      if scoped {
+        verification_command = scoped
+        break
+      }
+    }
+  }
+  for candidate_dir in [test_dir, source_dir, project_dir, target_dir] {
+    if !candidate_dir || skill_dir {
+      continue
+    }
+    const template = preferred_skill(harness, lang, output_role, candidate_dir)
+    if template?.body {
+      skill_dir = candidate_dir
+    }
+  }
+  if !skill_dir {
+    skill_dir = test_dir ?? source_dir ?? project_dir ?? target_dir ?? ""
+  }
+  const discovery_contract = if task {
+    execution_contract(harness, task, task_type, verification_command)
+  } else {
+    {}
+  }
+  const discovery = if task && (discovery_contract?.discovery_required ?? false) {
+    discovery_surface(harness, task, task_type)
+  } else {
+    {}
+  }
+  const path_exemplar_map = resolve_path_exemplar_map(harness, paths, project_dir)
+  const exemplar_candidates = resolve_exemplar_candidates(harness, paths, project_dir)
+  if !primary_source && (exemplar_candidates.count ?? 0) > 0
+    && !is_test_file(harness, exemplar_candidates[0] ?? "") {
+    const exemplar_source = exemplar_candidates[0]
+    source_candidates = append_unique(source_candidates, exemplar_source)
+    source_provenance = ["local_exemplar"] + source_provenance
+  }
+  const primary_display = if primary_source {
+    primary_source
+  } else {
+    exemplar_candidates[0] ?? ""
+  }
+  const provenance_display = if has_list_items(source_provenance) {
+    join(source_provenance, " | ")
+  } else {
+    "<none>"
+  }
+  harness.obs.log_info(
+    "EVIDENCE: task_type=${task_type} target=${target_path} target_dir=${target_dir} project_dir=${project_dir} test_dir=${test_dir} primary_source=${primary_display} skill_dir=${skill_dir} source_candidates=${source_candidates.count ?? 0} exemplar_candidates=${exemplar_candidates.count ?? 0} path_exemplar_map=${path_exemplar_map.count ?? 0} discovery_dirs=${discovery?.candidate_dirs?.count ?? 0} source_provenance=${provenance_display} topology_projects=${topology?.project_count ?? 0}",
+  )
+  let items: list = []
+  if target_path {
+    items = items
+      + [
+        typed_evidence_item(
+          harness.clock,
+          "target_file",
+          target_path,
+          "tier0_deterministic",
+          evidence_provenance(harness.clock, "task_path"),
+          "fresh",
+          nil,
+          "",
+        ),
+      ]
+  }
+  items = items + companion_source_items(harness.clock, source_candidates, source_provenance)
+  if verification_command {
+    items = items
+      + [
+        typed_evidence_item(
+          harness.clock,
+          "verification_command",
+          verification_command,
+          "tier0_deterministic",
+          evidence_provenance(harness.clock, "host_scope"),
+          "fresh",
+          nil,
+          "",
+        ),
+      ]
+  }
+  if test_dir {
+    const test_dir_authority = if target_path && is_test_file(harness, target_path) {
+      "tier0_deterministic"
+    } else {
+      "tier1_scan"
+    }
+    const test_dir_source = if target_path && is_test_file(harness, target_path) {
+      "is_test_file"
+    } else {
+      "test_dir_resolution"
+    }
+    items = items
+      + [
+        typed_evidence_item(
+          harness.clock,
+          "discovery_surface",
+          {role: "test_dir", dir: test_dir},
+          test_dir_authority,
+          evidence_provenance(harness.clock, test_dir_source),
+          "fresh",
+          nil,
+          "",
+        ),
+      ]
+  }
+  if skill_dir {
+    items = items
+      + [
+        typed_evidence_item(
+          harness.clock,
+          "discovery_surface",
+          {role: "skill_dir", dir: skill_dir},
+          "tier1_scan",
+          evidence_provenance(harness.clock, "skill_resolution"),
+          "fresh",
+          nil,
+          "",
+        ),
+      ]
+  }
+  if project_dir {
+    items = items
+      + [
+        typed_evidence_item(
+          harness.clock,
+          "discovery_surface",
+          {role: "project_dir", dir: project_dir},
+          "tier0_deterministic",
+          evidence_provenance(harness.clock, "topology"),
+          "fresh",
+          nil,
+          "",
+        ),
+      ]
+  }
+  for mapping in path_exemplar_map ?? [] {
+    const mapping_target = mapping?.target_path ?? ""
+    for exemplar in mapping?.exemplars ?? [] {
+      if !exemplar {
+        continue
+      }
+      items = items
+        + [
+          typed_evidence_item(
+            harness.clock,
+            "style_exemplar",
+            exemplar,
+            "tier1_scan",
+            evidence_provenance(harness.clock, "local_exemplar", [mapping_target]),
+            "fresh",
+            nil,
+            "",
+          ),
+        ]
+    }
+  }
+  for exemplar in exemplar_candidates ?? [] {
+    let already_present = false
+    for existing in select_evidence(harness.clock, items, "style_exemplar") {
+      if existing?.value == exemplar {
+        already_present = true
+        break
+      }
+    }
+    if already_present {
+      continue
+    }
+    items = items
+      + [
+        typed_evidence_item(
+          harness.clock,
+          "style_exemplar",
+          exemplar,
+          "tier1_scan",
+          evidence_provenance(harness.clock, "local_exemplar"),
+          "fresh",
+          nil,
+          "",
+        ),
+      ]
+  }
+  if (discovery?.candidate_dirs?.count ?? 0) > 0 {
+    const {triage_dirs = [], task_shape = "", keywords = [], sample_paths = []} = discovery ?? {}
+    const triage_explanation =
+      "LLM triage selected dirs from candidate surface; task_shape=${task_shape}"
+    items = items
+      + [
+        typed_evidence_item(
+          harness.clock,
+          "discovery_surface",
+          {
+            role: "discovery_meta",
+            task_shape: task_shape,
+            keywords: keywords,
+            sample_paths: sample_paths,
+            triage_dirs: triage_dirs,
+            debug_scores: discovery?.debug_scores ?? [],
+            all_dirs_preview: discovery?.all_dirs_preview ?? [],
+            candidate_cards_preview: discovery?.candidate_cards_preview ?? [],
+            candidate_cards_count: discovery?.candidate_cards_count ?? 0,
+            candidate_surface: discovery?.candidate_surface ?? "",
+            triage_raw: discovery?.triage_raw ?? "",
+            candidate_dirs_debug: discovery?.candidate_dirs_debug ?? "",
+            triage_dirs_debug: discovery?.triage_dirs_debug ?? "",
+          },
+          "tier3_heuristic",
+          evidence_provenance(harness.clock, "llm_discovery"),
+          "unknown",
+          0.5,
+          triage_explanation,
+        ),
+      ]
+    for dir in discovery?.candidate_dirs ?? [] {
+      if !dir {
+        continue
+      }
+      const in_triage = triage_dirs.contains(dir)
+      const dir_authority = if in_triage {
+        "tier3_heuristic"
+      } else {
+        "tier3_heuristic"
+      }
+      const dir_explanation = if in_triage {
+        "LLM triage selected this dir for task_shape=${task_shape}"
+      } else {
+        "ranked candidate from structural / affinity scoring fallback"
+      }
+      items = items
+        + [
+          typed_evidence_item(
+            harness.clock,
+            "discovery_surface",
+            {role: "candidate_dir", dir: dir},
+            dir_authority,
+            evidence_provenance(harness.clock, "llm_discovery", [task_shape]),
+            "unknown",
+            0.5,
+            dir_explanation,
+          ),
+        ]
+    }
+  }
+  items = items
+    + convention_fact_items_for(pick(harness, ["clock", "project"]), target_dir, project_dir)
+  return items
+}

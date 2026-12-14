@@ -1,0 +1,1 @@
+Error: {{ verb }} blocked: `{{ file_name }}` configures how the tests run, and `{{ first_missing }}`, the program the verifier needs, is missing on this host, so no change here can be checked. Nothing was written. Report that verification could not run.

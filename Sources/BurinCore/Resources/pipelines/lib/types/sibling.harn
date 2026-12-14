@@ -1,0 +1,19 @@
+/** One reusable helper: its signature line plus a short body excerpt. */
+pub struct SiblingHelperBody {
+  signature: string
+  body: string
+}
+
+/** Reusable local patterns mined from a sibling file's content. */
+pub struct SiblingPatterns {
+  setup_pattern: string
+  helper_signatures: list<string>
+  helper_bodies: list<SiblingHelperBody>
+}
+
+/** Gathered sibling context: rendered excerpt, raw content, and mined patterns. */
+pub struct SiblingGather {
+  content: string
+  raw_content: string
+  patterns: SiblingPatterns
+}

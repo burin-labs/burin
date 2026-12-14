@@ -1,0 +1,65 @@
+/**
+ * bc#9410 — every option Burin hands `agent_loop` is one the loop reads.
+ *
+ * A census found Burin passing `persist_path`, `resume_path`, and
+ * `reminders.append_only`, which the loop accepted and never applied, beside
+ * `tool_precheck`, which Harn dropped before dispatch. A run configured with a
+ * key nothing reads reports exactly what a run without it reports, so the
+ * mistake is silent until someone measures the feature.
+ *
+ * Harn's option-key check is the owner of "what the loop reads". This test
+ * runs each mode's built options through that same check, so a key Burin adds
+ * that Harn does not declare fails here, before any run, and a nested key
+ * fails as soon as Harn types the dict that holds it.
+ */
+import { __validate_agent_loop_option_keys } from "std/agent/options_surface"
+import { with_scenario } from "std/testing"
+import { loop_options_for_subagent_mode } from "../../pipelines/lib/runtime/agent-loop"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+/** The modes whose options this builder produces without a host review block. */
+fn modes() -> list<string> {
+  return ["agent", "plan", "ask", "architect"]
+}
+
+fn built_options(harness: Harness, mode: string) -> dict {
+  return with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks({selected_tool_format: "native"}), llm: []},
+    { _ -> loop_options_for_subagent_mode(harness, mode, "") },
+  )
+}
+
+pipeline test_every_mode_passes_only_options_the_loop_reads(harness: Harness) {
+  for mode in modes() {
+    const options = built_options(harness, mode)
+    assert(len(keys(options)) > 0, "the ${mode} builder must produce options to check")
+    const checked = try {
+      __validate_agent_loop_option_keys(options)
+    }
+    assert(is_ok(checked), "${mode} passes an option the loop never reads: ${to_string(checked)}")
+  }
+}
+
+/** NEGATIVE CONTROL: the check refuses a key nothing reads, so a pass above means something. */
+pipeline test_the_check_refuses_an_unread_key(harness: Harness) {
+  const options = built_options(harness, "agent") + {persist_state_to: "/tmp/nowhere.json"}
+  const checked = try {
+    __validate_agent_loop_option_keys(options)
+  }
+  assert(!is_ok(checked), "an option nothing reads must be refused")
+}
+
+/** The keys this census removed stay removed. */
+pipeline test_removed_keys_stay_removed(harness: Harness) {
+  for mode in modes() {
+    const options = built_options(harness, mode)
+    for key in ["persist_path", "resume_path"] {
+      assert(options[key] == nil, "${mode} must not pass `${key}`; resume goes through session_id")
+    }
+    assert(
+      options?.reminders?.append_only == nil,
+      "${mode} must not pass the removed `reminders.append_only` option",
+    )
+  }
+}

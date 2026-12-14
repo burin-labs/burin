@@ -1,0 +1,27 @@
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { code_index_agent_id_mock } from "./test_fixtures"
+
+/** Keep post-edit diagnostics deterministic without replacing the real AST builtins. */
+pub fn deterministic_edit_mocks() -> list<CapabilityFixture> {
+  return [
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    code_index_agent_id_mock(),
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {capability: "process", method: "exec", result: {exit_code: 0, stdout: "", stderr: ""}},
+    {
+      capability: "workspace",
+      method: "invalidate_caches",
+      unregistered_ok: true,
+      result: {success: true},
+    },
+  ]
+}
+
+/** Delete the staged files before leaving their capability-fixture scope, including on throw. */
+pub fn with_edit_workspace(
+  harness: {fs: HarnessFs, testing: HarnessTesting},
+  mocks: list<CapabilityFixture>,
+  body: fn(string) -> nil,
+) -> nil {
+  with_capability_fixtures(harness.testing, mocks, { _ -> with_temp_dir(harness.fs, body) })
+}

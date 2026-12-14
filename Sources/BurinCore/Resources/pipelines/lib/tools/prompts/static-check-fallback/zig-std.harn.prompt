@@ -1,0 +1,1 @@
+`zig test $TARGET` runs this file as a standalone module, so package import `@import("$IMPORT")` is unavailable here (`no module named`). Use sibling file imports such as `@import("parser.zig")` / `@import("root.zig")`, or make the directly-tested file self-contained.

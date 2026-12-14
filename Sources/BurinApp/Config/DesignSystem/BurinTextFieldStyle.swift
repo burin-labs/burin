@@ -1,0 +1,30 @@
+import SwiftUI
+
+/// The one bordered text-entry chrome for the IDE. Forms use `.textFieldStyle(.burin)` for
+/// `TextField` and `SecureField`; `.controlSize` picks the compact metrics. The system
+/// `.roundedBorder` style is owned by this directory, and `lint:swift` rejects it elsewhere.
+/// Inline editors and search chrome that draw their own container keep `.plain`.
+struct BurinTextFieldStyle: TextFieldStyle {
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.isEnabled) private var isEnabled
+
+    // SwiftUI's `TextFieldStyle` requirement is underscore-named.
+    // swiftlint:disable:next identifier_name
+    func _body(configuration: TextField<_Label>) -> some View {
+        let isCompact = controlSize == .small || controlSize == .mini
+        let shape = RoundedRectangle(cornerRadius: BurinCornerRadius.md, style: .continuous)
+        configuration
+            .textFieldStyle(.plain)
+            .font(.burin(isCompact ? BurinFontSize.bodyLarge : BurinFontSize.subheadline))
+            .padding(.horizontal, isCompact ? BurinControlTokens.fieldCompactHorizontalInset : BurinControlTokens.fieldHorizontalInset)
+            .padding(.vertical, isCompact ? BurinControlTokens.entryCompactVerticalInset : BurinControlTokens.entryVerticalInset)
+            .background(shape.fill(BurinColors.surfaceSubtle))
+            .overlay(shape.stroke(BurinColors.border, lineWidth: BurinControlTokens.borderWidth))
+            .contentShape(shape)
+            .opacity(isEnabled ? 1 : BurinControlTokens.disabledOpacity)
+    }
+}
+
+extension TextFieldStyle where Self == BurinTextFieldStyle {
+    static var burin: BurinTextFieldStyle { BurinTextFieldStyle() }
+}

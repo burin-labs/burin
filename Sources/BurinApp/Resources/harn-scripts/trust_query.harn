@@ -1,0 +1,21 @@
+import { parse } from "std/cli/argparse"
+
+pipeline default(harness: Harness) {
+  const args = try {
+    unwrap(
+      parse(
+        {name: "trust_query", args: [{name: "since", kind: "positional", required: false}]},
+        argv,
+      ),
+    ).options
+  } catch {
+    {}
+  }
+  const filters = if args?.since != nil && args.since != "" {
+    {since: args.since}
+  } else {
+    {}
+  }
+  const records = harness.runtime.trust_query(filters)
+  harness.stdio.println(json_stringify(records))
+}

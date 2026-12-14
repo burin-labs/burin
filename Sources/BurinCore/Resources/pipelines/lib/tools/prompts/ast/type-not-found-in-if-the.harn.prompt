@@ -1,0 +1,1 @@
+Type '{{ class_name }}' not found in {{ path }}.{{ available_symbol_hint }} If the class is correct but unseen, use edit({ action: "replace_range", ... }) over its current line span instead.

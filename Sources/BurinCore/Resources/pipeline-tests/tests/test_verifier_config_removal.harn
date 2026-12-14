@@ -1,0 +1,176 @@
+// tests/test_verifier_config_removal.harn
+//
+// Removing test configuration is touching it (bc#9648).
+//
+// While the verifier's program is missing, the edit guard refuses writes to
+// the verifier's configuration: no such change can be checked on this host.
+// A write is identified by what it adds and by what it takes away, so deleting
+// the pytest table of `pyproject.toml`, or deleting `conftest.py` or
+// `pytest.ini` outright, is refused like any other configuration write. An
+// edit elsewhere in the same file is still ordinary work.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import {
+  missing_verifier_commands_reset,
+  record_missing_verifier_command,
+} from "../../pipelines/lib/runtime/test-runner-availability"
+import { agent_edit_result } from "../../pipelines/lib/tools/edit-dispatch"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { seed_session_goal } from "./goal_session_fixture"
+
+const PYPROJECT: string =
+  "[project]\nname = \"calc\"\ndependencies = [\"requests\"]\n\n[tool.pytest.ini_options]\npythonpath = [\".\"]\n"
+
+/**
+ * Run `body(root)` over a scratch project whose verifier, `python`, is missing
+ * on this host, inside a session whose task does not name any configuration.
+ */
+fn with_missing_python(harness: Harness, sid: string, body: fn(string) -> any) {
+  missing_verifier_commands_reset(harness.runtime)
+  host_project_root_reset_cache()
+  record_missing_verifier_command(harness.runtime, sid, "python")
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix add in calc.py",
+    {verify_command: "python -m pytest"},
+  )
+  try {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        harness.fs.write_text(root + "/pyproject.toml", PYPROJECT)
+        harness.fs.write_text(root + "/conftest.py", "import pytest\n")
+        harness.fs.write_text(root + "/pytest.ini", "[pytest]\naddopts = -q\n")
+        with_capability_fixtures(
+          harness.testing,
+          [
+            {
+              capability: "runtime",
+              method: "pipeline_input",
+              repeat: true,
+              result: {session_id: sid},
+            },
+            {capability: "workspace", method: "project_root", repeat: true, result: root},
+          ],
+          { _ -> body(root) },
+        )
+      },
+    )
+  } finally {
+    missing_verifier_commands_reset(harness.runtime)
+    host_project_root_reset_cache()
+  }
+}
+
+fn assert_refused_and_unchanged(fs: HarnessFs, result: string, path: string, before: string) {
+  assert(result.starts_with("Error: edit blocked: `"), "removing test configuration: ${result}")
+  assert(fs.exists(path), "a refused removal must leave ${path} on disk")
+  assert_eq(fs.read_text(path), before, "a refused removal must leave ${path} unchanged")
+}
+
+/**
+ * An overwrite states nothing about what it removes, so the whole current file
+ * counts. `exact_patch` and numbered-range removals are covered in
+ * test_verifier_unavailable.harn.
+ */
+pipeline test_overwriting_away_the_pytest_table_is_refused_while_python_is_missing(
+  harness: Harness,
+) {
+  with_missing_python(
+    harness,
+    "verifier-config-removal-overwrite",
+    { root ->
+      const path = root + "/pyproject.toml"
+      const result = agent_edit_result(
+        harness,
+        {
+          action: "create",
+          path: path,
+          overwrite: true,
+          content: "[project]\nname = \"calc\"\ndependencies = [\"requests\"]\n",
+        },
+      )
+      assert_refused_and_unchanged(harness.fs, result.text, path, PYPROJECT)
+    },
+  )
+}
+
+pipeline test_deleting_a_test_configuration_file_is_refused_while_python_is_missing(
+  harness: Harness,
+) {
+  with_missing_python(
+    harness,
+    "verifier-config-removal-delete",
+    { root ->
+      const delete_tool = (select_tools(harness, ["delete"]).tools ?? [])[0] ?? {}
+      for name in ["conftest.py", "pytest.ini"] {
+        const path = root + "/" + name
+        const before = harness.fs.read_text(path)
+        const result = to_string(delete_tool.handler({path: name}))
+        assert(result.starts_with("Error: delete blocked: `"), "deleting ${name}: ${result}")
+        assert(harness.fs.exists(path), "a refused delete must leave ${name} on disk")
+        assert_eq(harness.fs.read_text(path), before)
+      }
+    },
+  )
+}
+
+/** The same file stays editable where the edit does not touch the pytest table. */
+pipeline test_an_edit_outside_the_pytest_table_still_lands(harness: Harness) {
+  with_missing_python(
+    harness,
+    "verifier-config-removal-deps",
+    { root ->
+      const path = root + "/pyproject.toml"
+      const result = agent_edit_result(
+        harness,
+        {
+          action: "exact_patch",
+          path: path,
+          old_string: "dependencies = [\"requests\"]",
+          new_string: "dependencies = [\"requests\", \"attrs\"]",
+        },
+      )
+      assert(!result.text.starts_with("Error: edit blocked"), result.text)
+      assert(harness.fs.read_text(path).contains("\"attrs\""), "an ordinary manifest edit lands")
+      const unrelated = to_string(
+        ((select_tools(harness, ["delete"]).tools ?? [])[0] ?? {}).handler({path: "notes.txt"}),
+      )
+      assert(!unrelated.starts_with("Error: delete blocked"), unrelated)
+    },
+  )
+}
+
+pipeline test_batch_edits_outside_the_pytest_table_still_land(harness: Harness) {
+  with_missing_python(
+    harness,
+    "verifier-config-removal-batch-deps",
+    { root ->
+      const path = root + "/pyproject.toml"
+      const result = agent_edit_result(
+        harness,
+        {
+          path: path,
+          ops: [
+            {
+              action: "exact_patch",
+              old_string: "name = \"calc\"",
+              new_string: "name = \"calc-next\"",
+            },
+            {
+              action: "exact_patch",
+              old_string: "dependencies = [\"requests\"]",
+              new_string: "dependencies = [\"requests\", \"attrs\"]",
+            },
+          ],
+        },
+      )
+      assert(!result.text.starts_with("Error: edit blocked"), result.text)
+      const after = harness.fs.read_text(path)
+      assert(after.contains("\"calc-next\""), "the first ordinary manifest edit lands")
+      assert(after.contains("\"attrs\""), "the second ordinary manifest edit lands")
+      assert(after.contains("[tool.pytest.ini_options]"), "test configuration remains intact")
+    },
+  )
+}

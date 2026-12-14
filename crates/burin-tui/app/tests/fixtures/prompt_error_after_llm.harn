@@ -1,0 +1,26 @@
+import { host_task } from "../../../../../Sources/BurinCore/Resources/pipelines/lib/host/runtime"
+import {
+  run_turn,
+} from "../../../../../Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop"
+import {
+  maybe_install_llm_mock_fixture,
+} from "../../../../../Sources/BurinCore/Resources/pipelines/lib/runtime/llm-mock-fixtures"
+
+/**
+ * Failure-injection pipeline for the headless prompt-error telemetry contract.
+ *
+ * The real agent loop completes one measured provider turn before a typed
+ * resource-contention error escapes the ACP prompt boundary. This keeps the
+ * product-path regression independent of provider spend and proves that a
+ * failed prompt can return evidence accumulated before the terminal error.
+ */
+pipeline default(harness: Harness) {
+  const _ = maybe_install_llm_mock_fixture(harness)
+  const _ = run_turn(harness, {}, host_task(harness.env), "agent")
+  throw {
+    category: "resource_busy",
+    kind: "terminal",
+    reason: "resource_busy",
+    message: "fixture resource contention after one measured provider turn",
+  }
+}

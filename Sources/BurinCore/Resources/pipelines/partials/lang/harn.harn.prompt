@@ -1,0 +1,22 @@
+### Harn guidance
+
+- Harn modules live in `.harn` files; prompt templates in `.harn.prompt`. Keep orchestration (pipelines, host bridges) in `.harn` and host capability wiring in Swift.
+- Tests use the bundled Harn test harness (`pnpm run test:harn`). Test files live in the `tests/` folder next to the pipeline they exercise.
+- Format with `harn fmt`; lint with `pnpm run lint:harn`. Static preflight via `harn check <file.harn>` (or `harn check --workspace` when a `harn.toml` exists) surfaces template errors, unknown filters, and missing imports before runtime.
+- Prefer the bundled stdlib (`import { … } from "std/…"`) and existing helpers under `lib/` over introducing parallel utilities.
+- Prompt templates are Jinja-like: `{{ expr }}`, `{{ if cond }}…{{ end }}`, `{{ for item in xs }}…{{ end }}`, includes like {{ raw }}`{{ include "other.harn.prompt" }}`{{ endraw }}, filters like {{ raw }}`{{ var | filter }}`{{ endraw }}. Comments use `{{# … #}}`, raw blocks use `{{ raw }}…{{ endraw }}`.
+
+The full LLM-targeted Harn syntax + stdlib reference follows. Use it when you need to write or repair Harn code; do not invent syntax that isn't documented here.
+
+{{ include "harn-quickref.harn.prompt" }}
+
+Example edit — update a single Harn function body:
+
+{{ raw }}
+<tool_call>
+edit({ action: "replace_body", path: "lib/agent/identity.harn", function_name: "agent_name", new_body: <<EOF
+return "Burin"
+EOF
+})
+</tool_call>
+{{ endraw }}

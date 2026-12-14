@@ -1,0 +1,32 @@
+//! Later reviews re-decide carried findings and raise only new blockers.
+import { ReviewFinding, ReviewFindingRejection } from "./review-finding"
+import { PREVIOUS_ROUND_NONE, PreviousReviewRound } from "./review-prior-findings"
+
+pub type ReviewRoundScope = {kept: list<ReviewFinding>, left_out: list<ReviewFindingRejection>}
+
+/** Filter submitted findings before evidence and round-budget decisions can demote them. */
+pub fn review_findings_in_round_scope(
+  round: PreviousReviewRound,
+  carried_rules: list<string>,
+  findings: list<ReviewFinding>,
+) -> ReviewRoundScope {
+  let kept: list<ReviewFinding> = []
+  let left_out: list<ReviewFindingRejection> = []
+  const first_round = round.status == PREVIOUS_ROUND_NONE && len(round.reviewed_heads) == 0
+  for finding in findings {
+    if first_round || finding.blocking || carried_rules.contains(finding.rule) {
+      kept = kept + [finding]
+    } else {
+      left_out = left_out
+        + [
+          ReviewFindingRejection {
+            file: finding.file,
+            quote: finding.quote,
+            claim: finding.claim,
+            reason: "new non-blocking finding after the first review round",
+          },
+        ]
+    }
+  }
+  return {kept: kept, left_out: left_out}
+}

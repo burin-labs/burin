@@ -1,0 +1,11 @@
+/**
+ * Project Burin's typed per-call deadline onto Harn's canonical request option.
+ * Omission deliberately preserves the provider catalog's route-specific policy.
+ */
+pub fn with_pipeline_llm_timeout(model_policy: dict, input: dict = {}) -> dict {
+  const timeout_ms = to_int(input?.llm_timeout_ms)
+  if timeout_ms != nil && timeout_ms > 0 {
+    return model_policy + {timeout_ms: timeout_ms}
+  }
+  return model_policy
+}

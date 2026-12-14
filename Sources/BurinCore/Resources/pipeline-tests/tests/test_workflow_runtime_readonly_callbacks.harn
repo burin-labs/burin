@@ -1,0 +1,644 @@
+import { agent_capture_events } from "std/agent/events"
+import {
+  llm_text,
+  with_capability_fixtures,
+  with_llm_mocks,
+  with_llm_script,
+  with_scenario,
+  with_temp_dir,
+} from "std/testing"
+import "../../pipelines/lib/context/prompt-format"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { install_llm_mock_fixture_text } from "../../pipelines/lib/runtime/llm-mock-fixtures"
+import {
+  burin_agent_post_turn_callback,
+  readonly_agent_task_requested,
+} from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  read_only_task_intent_fixture,
+  write_task_intent_fixture,
+} from "./task_intent_test_helpers"
+import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+
+fn classifier_fixture_input(random: HarnessRandom, task: string) -> dict {
+  return {
+    task: "${task}\nfixture-id:${random.uuid()}",
+    task_intent_classifier: {
+      llm: {
+        provider: "mock",
+        model: "mock-model",
+        cache: {disable: true},
+        schema_retries: 0,
+        repair: {enabled: false},
+      },
+    },
+  }
+}
+
+pipeline test_agent_readonly_callback_never_forces_the_answer_after_bounded_reads(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        repeat: true,
+        result: {
+          task: "Without editing files or running shell commands, inspect the repo.",
+          task_intent: read_only_task_intent_fixture(),
+          selected_provider: "anthropic",
+          selected_model: "claude-sonnet-4-20250514",
+          selected_tool_format: "text",
+        },
+      },
+    ],
+    { _ ->
+      const result = burin_agent_post_turn_callback(
+        harness,
+        {
+          iteration: 2,
+          tool_names: ["look"],
+          session_successful_tools: ["search", "look"],
+          session_has_edit: false,
+          last_assistant_text: "I found the relevant files and should summarize them.",
+          tool_results: [],
+          consecutive_single_tool_turns: 0,
+        },
+      )
+      // The loop may only prevent a premature stop, never cause one: a model
+      // still reading gets no "answer now, do not call more tools" steer.
+      const message = to_string(result?.message ?? result ?? "")
+      assert(!message.contains("Do not call more tools"), "no forced answer: ${message}")
+      assert(
+        !to_string(result?.prefill ?? "").contains("<user_response>"),
+        "no forced answer prefill",
+      )
+      assert(!(result?.stop ?? false), "a model still reading is not stopped")
+    },
+  )
+}
+
+/**
+ * Pin text so the `<user_response>` text-tag prefill is exercised on the
+ * path it belongs to; the shared resolver otherwise backstops the empty
+ * format to the model's native catalog default and suppresses the tag.
+ */
+pipeline test_agent_readonly_callback_ignores_denied_shell_attempts(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task: "Without editing files or running shell commands, inspect the repo.",
+          task_intent: read_only_task_intent_fixture(),
+          selected_provider: "anthropic",
+          selected_model: "claude-sonnet-4-20250514",
+          selected_tool_format: "text",
+        },
+      },
+    ],
+    { _ ->
+      const result = burin_agent_post_turn_callback(
+        harness,
+        {
+          iteration: 2,
+          tool_names: [],
+          session_successful_tools: ["search", "look"],
+          session_has_edit: false,
+          last_assistant_text: "<user_response>The files answer the question.</user_response>",
+          tool_results: [],
+          consecutive_single_tool_turns: 0,
+        },
+      )
+      // Recognition is observable through the model's own answer: a read-only
+      // task's `<user_response>` ends the turn. Nothing forces that answer.
+      assert(
+        type_of(result) == "dict" && (result?.stop ?? false),
+        "${"test_agent_readonly_callback_ignores_denied_shell_attempts"} must end on the model's own answer; got ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+/**
+ * Pin text so the `<user_response>` text-tag prefill is exercised on the
+ * path it belongs to; the shared resolver otherwise backstops the empty
+ * format to the model's native catalog default and suppresses the tag.
+ */
+pipeline test_agent_readonly_callback_recognizes_eval_do_not_run_tests_or_shell_wording(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task:
+            "Investigate the bug. Do not edit project files and do not run tests or shell commands.",
+          task_intent: read_only_task_intent_fixture(),
+          selected_provider: "anthropic",
+          selected_model: "claude-sonnet-4-20250514",
+          selected_tool_format: "text",
+        },
+      },
+    ],
+    { _ ->
+      const result = burin_agent_post_turn_callback(
+        harness,
+        {
+          iteration: 2,
+          tool_names: [],
+          session_successful_tools: ["search", "look"],
+          session_has_edit: false,
+          last_assistant_text: "<user_response>The files answer the question.</user_response>",
+          tool_results: [],
+          consecutive_single_tool_turns: 0,
+        },
+      )
+      // Recognition is observable through the model's own answer: a read-only
+      // task's `<user_response>` ends the turn. Nothing forces that answer.
+      assert(
+        type_of(result) == "dict" && (result?.stop ?? false),
+        "${"test_agent_readonly_callback_recognizes_eval_do_not_run_tests_or_shell_wording"} must end on the model's own answer; got ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+pipeline test_agent_readonly_callback_recognizes_global_do_not_modify_files(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task:
+            "Inspect README.md and answer with the document heading and the answer marker. Do not modify files.",
+          task_intent: read_only_task_intent_fixture(),
+          selected_provider: "anthropic",
+          selected_model: "claude-sonnet-4-20250514",
+          selected_tool_format: "text",
+        },
+      },
+    ],
+    { _ ->
+      assert(
+        readonly_agent_task_requested(harness),
+        "global do-not-modify-files wording should request read-only mode",
+      )
+      const result = burin_agent_post_turn_callback(
+        harness,
+        {
+          iteration: 1,
+          tool_names: [],
+          session_successful_tools: ["look"],
+          session_has_edit: false,
+          last_assistant_text: "<user_response>The files answer the question.</user_response>",
+          tool_results: [],
+          consecutive_single_tool_turns: 0,
+        },
+      )
+      // Recognition is observable through the model's own answer: a read-only
+      // task's `<user_response>` ends the turn. Nothing forces that answer.
+      assert(
+        type_of(result) == "dict" && (result?.stop ?? false),
+        "${"test_agent_readonly_callback_recognizes_global_do_not_modify_files"} must end on the model's own answer; got ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+pipeline test_agent_readonly_callback_honors_structured_global_no_write_intent(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task:
+            "Read AGENTS.md and README.md just enough to answer the release question. Do not edit files. Keep the answer short.",
+          task_intent: read_only_task_intent_fixture(),
+          selected_provider: "anthropic",
+          selected_model: "claude-sonnet-4-20250514",
+          selected_tool_format: "text",
+        },
+      },
+    ],
+    { _ ->
+      assert(
+        readonly_agent_task_requested(harness),
+        "structured global no-write intent should request read-only mode without also requiring a no-shell phrase",
+      )
+      const result = burin_agent_post_turn_callback(
+        harness,
+        {
+          iteration: 1,
+          tool_names: [],
+          session_successful_tools: ["look"],
+          session_has_edit: false,
+          last_assistant_text: "<user_response>The files answer the question.</user_response>",
+          tool_results: [],
+          consecutive_single_tool_turns: 0,
+        },
+      )
+      // Recognition is observable through the model's own answer: a read-only
+      // task's `<user_response>` ends the turn. Nothing forces that answer.
+      assert(
+        type_of(result) == "dict" && (result?.stop ?? false),
+        "${"test_agent_readonly_callback_honors_structured_global_no_write_intent"} must end on the model's own answer; got ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+pipeline test_agent_readonly_callback_does_not_treat_scoped_no_modify_as_global(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task: "Fix the CLI bug, but do not modify README.md.",
+          task_intent: write_task_intent_fixture(),
+        },
+      },
+    ],
+    { _ ->
+      assert(
+        !readonly_agent_task_requested(harness),
+        "path-scoped no-modify constraints must not disable edits elsewhere",
+      )
+    },
+  )
+}
+
+pipeline test_agent_readonly_callback_keeps_path_scoped_report_task_writable(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task: "Fix the report export bug, but do not edit reports/generated-summary.md.",
+          task_intent: write_task_intent_fixture(),
+        },
+      },
+    ],
+    { _ ->
+      assert(
+        !readonly_agent_task_requested(harness),
+        "structured write intent must not disable edits for a report path-scoped restriction",
+      )
+    },
+  )
+}
+
+/**
+ * Pin text so the `<user_response>` text-tag prefill is exercised on the
+ * path it belongs to; the shared resolver otherwise backstops the empty
+ * format to the model's native catalog default and suppresses the tag.
+ */
+pipeline test_agent_readonly_callback_stops_on_user_response(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task: "read-only, do not run commands",
+          task_intent: read_only_task_intent_fixture(),
+        },
+      },
+    ],
+    { _ ->
+      const result = burin_agent_post_turn_callback(
+        harness,
+        {
+          iteration: 3,
+          tool_names: [],
+          session_successful_tools: ["search", "look"],
+          session_has_edit: false,
+          last_assistant_text:
+            "<user_response>The TUI checks providers through model-info and local preflight helpers.</user_response>",
+          tool_results: [],
+          consecutive_single_tool_turns: 0,
+        },
+      )
+      assert(type_of(result) == "dict", "read-only user_response branch should return a dict")
+      assert(result?.stop ?? false, "read-only user_response branch should stop the loop")
+    },
+  )
+}
+
+/** Automatic keeps Agent mode while context selection can still classify the task. */
+fn run_production_automatic_answer_turn(harness: Harness, root: string, response: string) -> dict {
+  const session_id = "automatic-ask-production-loop-" + harness.random.uuid()
+  const task = "Reply with the fixture marker only. Run " + harness.random.uuid()
+  const project_root = path_join(root, "project")
+  const burin_dir = path_join(project_root, ".burin")
+  harness.fs.mkdir(project_root)
+  harness.fs.mkdir(burin_dir)
+  const fixture = """{"schemaVersion":1,"strictScopes":false}
+{"id":"task-intent","scope":"burin.classify.task_intent","consume":"sticky","match":"*","text":"{\"deliverable\":\"answer\",\"requires_workspace_write\":false,\"forbids_workspace_write\":false,\"should_use_read_only_agent\":true,\"confidence\":0.99,\"language\":\"en\",\"reasons\":[\"direct_reply\"],\"required_tool_directives\":[],\"execution_requirements\":{\"delegation\":\"unspecified\",\"parallelism\":\"unspecified\"},\"verification_profile\":\"none\",\"verification_scope\":[]}"}
+{"id":"reply","scope":"agent.main","consume":"sticky","match":"*","text": """
+    + json_stringify(response)
+    + """}
+"""
+  harness.fs.write_text(path_join(burin_dir, "automatic-answer.jsonl"), fixture)
+  // Automatic preserves the mode the composer selected.
+  const pipeline_input = {
+    task: task,
+    turn_authority: "automatic",
+    selected_provider: "ollama",
+    selected_model: "devstral-small-2:24b",
+    selected_tool_format: "json",
+    task_intent_classifier: {
+      llm: {provider: "mock", model: "mock-model", schema_retries: 0, repair: {enabled: false}},
+    },
+    completion_judge_provider: nil,
+    completion_judge_model: nil,
+  }
+  return with_scenario(
+    harness,
+    {capabilities: unified_loop_project_mocks(project_root, pipeline_input)},
+    { _ ->
+      with_llm_mocks(
+        harness.llm,
+        [],
+        { _ ->
+          const contents = harness.fs.read_text(path_join(burin_dir, "automatic-answer.jsonl"))
+          const installed = install_llm_mock_fixture_text(
+            pick(harness, ["obs", "llm"]),
+            to_string(contents?.content ?? contents ?? ""),
+          )
+          assert_eq(
+            installed,
+            2,
+            "Automatic answer fixture should install classifier and actor responses",
+          )
+          const captured = agent_capture_events(
+            harness.agent,
+            session_id,
+            fn() { return run_turn(harness, {session_id: session_id}, task, "agent") },
+          )
+          let call_scopes: list<string> = []
+          let unique_scopes: list<string> = []
+          for call in harness.llm.mock_calls() {
+            const scope = to_string(call?.mock_scope ?? "")
+            call_scopes = call_scopes + [scope]
+            if !unique_scopes.contains(scope) {
+              unique_scopes = unique_scopes + [scope]
+            }
+          }
+          return {captured: captured, calls: call_scopes, unique_scopes: unique_scopes}
+        },
+      )
+    },
+  )
+}
+
+pipeline test_automatic_answer_keeps_agent_mode_through_the_production_callback(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const with_sentinel = run_production_automatic_answer_turn(
+        harness,
+        root,
+        "<user_response>UI_SMOKE_FIXTURE_OWNED_REPLY</user_response><done>##DONE##</done>",
+      )
+      assert(
+        len(with_sentinel.calls) == 2
+          && len(with_sentinel.unique_scopes) == 2
+          && with_sentinel.unique_scopes.contains("burin.classify.task_intent")
+          && with_sentinel.unique_scopes.contains("agent.main"),
+        "Automatic route should make exactly one classifier and actor call: ${json_stringify(with_sentinel.calls)}",
+      )
+      assert(
+        json_stringify(with_sentinel.captured?.result).contains("UI_SMOKE_FIXTURE_OWNED_REPLY"),
+        "the native Automatic actor response should reach the turn result",
+      )
+      assert(
+        with_sentinel.captured?.result?.last_run?.terminal?.kind == "natural",
+        "Automatic sentinel answer should seal naturally: ${json_stringify(with_sentinel.captured?.result)}",
+      )
+      assert_eq(
+        with_sentinel.captured?.result?.mode,
+        "agent",
+        "a classifier label must not replace the selected Agent mode",
+      )
+      const callback_only = run_production_automatic_answer_turn(
+        harness,
+        root,
+        "<user_response>UI_SMOKE_FIXTURE_OWNED_REPLY</user_response>",
+      )
+      assert(
+        len(callback_only.calls) == 2
+          && len(callback_only.unique_scopes) == 2
+          && callback_only.unique_scopes.contains("burin.classify.task_intent")
+          && callback_only.unique_scopes.contains("agent.main"),
+        "Automatic route should make exactly one classifier and actor call: ${json_stringify(callback_only.calls)}",
+      )
+      assert(
+        json_stringify(callback_only.captured?.result).contains("UI_SMOKE_FIXTURE_OWNED_REPLY"),
+        "the native Automatic actor response should reach the callback-only turn result",
+      )
+      assert(
+        callback_only.captured?.result?.last_run?.terminal?.kind == "natural",
+        "Automatic callback-only answer should seal naturally: ${json_stringify(callback_only.captured?.result)}",
+      )
+      assert_eq(
+        callback_only.captured?.result?.mode,
+        "agent",
+        "a callback-only answer must retain the selected Agent mode",
+      )
+    },
+  )
+}
+
+pipeline test_agent_readonly_callback_ignores_normal_coding_tasks(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task: "Fix the provider preflight bug and run tests.",
+          task_intent: write_task_intent_fixture(),
+        },
+      },
+    ],
+    { _ ->
+      const result = burin_agent_post_turn_callback(
+        harness,
+        {
+          iteration: 3,
+          tool_names: ["look"],
+          session_successful_tools: ["search", "look"],
+          session_has_edit: false,
+          last_assistant_text: "Progress noted.",
+          tool_results: [],
+          consecutive_single_tool_turns: 0,
+        },
+      )
+      assert(
+        type_of(result) != "dict" || !to_string(result?.prefill ?? "").contains("<user_response>"),
+        "normal coding tasks must not use the read-only final-answer prefill",
+      )
+    },
+  )
+}
+
+pipeline test_agent_readonly_classifier_handles_non_english_no_write_task(
+  harness: Harness,
+  task: any,
+) {
+  with_llm_script(
+    harness.llm,
+    [
+      llm_text(
+        json_stringify(
+          {
+            deliverable: "answer",
+            requires_workspace_write: false,
+            forbids_workspace_write: true,
+            should_use_read_only_agent: true,
+            confidence: 0.91,
+            language: "es",
+            reasons: ["global_no_write_request"],
+            execution_requirements: {delegation: "unspecified", parallelism: "unspecified"},
+          },
+        ),
+      ),
+    ],
+    { _ ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: classifier_fixture_input(
+              harness.random,
+              "Lee AGENTS.md y responde la pregunta de lanzamiento. No cambies ningun archivo.",
+            ),
+          },
+        ],
+        { _ ->
+          const before_calls = len(harness.llm.mock_calls())
+          assert(
+            readonly_agent_task_requested(harness),
+            "non-English no-write task should route through classifier",
+          )
+          const after_calls = len(harness.llm.mock_calls())
+          assert(
+            after_calls == before_calls + 1,
+            "classifier should spend exactly one mocked LLM call; before=${before_calls} after=${after_calls}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_agent_readonly_classifier_handles_typo_no_write_task(harness: Harness, task: any) {
+  with_llm_script(
+    harness.llm,
+    [
+      llm_text(
+        json_stringify(
+          {
+            deliverable: "answer",
+            requires_workspace_write: false,
+            forbids_workspace_write: true,
+            should_use_read_only_agent: true,
+            confidence: 0.88,
+            language: "en",
+            reasons: ["typo_tolerant_no_write"],
+            execution_requirements: {delegation: "unspecified", parallelism: "unspecified"},
+          },
+        ),
+      ),
+    ],
+    { _ ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: classifier_fixture_input(
+              harness.random,
+              "Read the release notes and answer only. Do not edti fils or touch the workspace.",
+            ),
+          },
+        ],
+        { _ ->
+          const before_calls = len(harness.llm.mock_calls())
+          assert(
+            readonly_agent_task_requested(harness),
+            "typoed no-write task should route through classifier",
+          )
+          const after_calls = len(harness.llm.mock_calls())
+          assert(
+            after_calls == before_calls + 1,
+            "classifier should spend exactly one mocked LLM call; before=${before_calls} after=${after_calls}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_agent_readonly_classifier_fails_open_on_malformed_output(
+  harness: Harness,
+  task: any,
+) {
+  with_llm_script(
+    harness.llm,
+    [llm_text("not json")],
+    { _ ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: classifier_fixture_input(harness.random, "Do whatever is needed."),
+          },
+        ],
+        { _ ->
+          assert(
+            !readonly_agent_task_requested(harness),
+            "malformed classifier output must not disable write tools",
+          )
+        },
+      )
+    },
+  )
+}

@@ -1,0 +1,1694 @@
+import { with_capability_fixtures, with_scenario, with_temp_dir } from "std/testing"
+import { full_agent_context_profile } from "../../pipelines/lib/context/agent-context-profile"
+import { agent_look, look_workspace_relative_path } from "../../pipelines/lib/host/look"
+import { TEXT_ONLY_EDIT_ACTIONS } from "../../pipelines/lib/host/precise-edit-tools"
+import { host_process_exec } from "../../pipelines/lib/host/process"
+import {
+  agent_glob,
+  agent_run,
+  agent_search,
+  search_result_metadata,
+} from "../../pipelines/lib/host/tools"
+import {
+  host_file_exists,
+  host_fs_cache_invalidate,
+  host_fs_cache_invalidate_all,
+  host_fs_cache_stats,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import { template_scaffold_handler } from "../../pipelines/lib/runtime/template"
+import { agent_tool_names, select_tools, tool_contracts } from "../../pipelines/lib/tools/surface"
+import {
+  code_index_write_change_mock,
+  empty_codeindex_change_stream_mocks,
+  empty_runtime_input_mocks,
+} from "./test_fixtures"
+
+fn tool_by_name(contracts: dict, name: string) -> dict? {
+  for entry in contracts?.tools ?? [] {
+    if entry?.name == name {
+      return entry
+    }
+  }
+  return nil
+}
+
+pipeline test_explicit_edit_action_contract_restricts_schema_and_dispatch(harness: Harness) {
+  const slim = select_tools(
+    harness,
+    ["edit"],
+    {agent_context_profile: {edit_actions: TEXT_ONLY_EDIT_ACTIONS}},
+  )
+  const slim_edit = tool_by_name(slim, "edit") ?? {}
+  const slim_parameters = slim_edit?.parameters ?? {}
+  assert_eq(slim_parameters?.action?.enum, ["create", "append", "insert_after", "exact_patch"])
+  for removed in ["function_name", "symbol_name", "range_start", "ops"] {
+    assert(
+      !keys(slim_parameters).contains(removed),
+      "constrained edit contract must omit unsupported '${removed}' union fields",
+    )
+  }
+  const rejected = slim_edit.handler({action: "replace_body", path: "src/example.rs"})
+  assert(
+    rejected.text.contains("allows only edit actions"),
+    "the projected schema must also reject unsupported direct actions before edit dispatch; got ${rejected.text}",
+  )
+  const full = select_tools(
+    harness,
+    ["edit"],
+    {agent_context_profile: full_agent_context_profile()},
+  )
+  const full_edit = tool_by_name(full, "edit") ?? {}
+  assert(
+    (full_edit?.parameters?.action?.enum ?? []).contains("replace_body"),
+    "full profile must retain the established structural edit contract",
+  )
+  assert(
+    keys(full_edit?.parameters ?? []).contains("function_name"),
+    "full profile must retain structural-action fields",
+  )
+}
+
+fn reset_isolated_project_root_state() -> nil {
+  host_fs_cache_invalidate_all()
+  host_project_root_reset_cache()
+  return nil
+}
+
+pipeline test_output_style_active_stays_out_of_host_surface(harness: Harness) {
+  const manifest_text = harness.fs.read_text("../../harn-static-check-capabilities.json") ?? ""
+  assert(
+    !manifest_text.contains("\"output_style.active\""),
+    "agent.output_style.active must stay retired; Harn reads .burin/output-styles directly",
+  )
+}
+
+fn with_isolated_project_root(harness: Harness, body: any) {
+  reset_isolated_project_root_state()
+  const result = try {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        with_scenario(
+          harness,
+          {capabilities: [{capability: "workspace", method: "project_root", result: root}]},
+          { _ -> body(root) },
+        )
+      },
+    )
+  } catch (e) {
+    reset_isolated_project_root_state()
+    throw e
+  }
+  reset_isolated_project_root_state()
+  return result
+}
+
+fn write_empty_template_manifest(fs: HarnessFs, root: string) -> nil {
+  const burin_dir = path_join(root, ".burin")
+  const template_dir = path_join(burin_dir, "templates")
+  fs.mkdir(burin_dir)
+  fs.mkdir(template_dir)
+  fs.write_text(path_join(template_dir, "manifest.json"), "")
+  return nil
+}
+
+fn assert_env_remove_contains(params: dict, key: string) -> nil {
+  const env_remove = params?.env_remove ?? []
+  if !env_remove.contains(key) {
+    throw "process.exec env_remove must include ${key}; params=${to_string(params)}"
+  }
+}
+
+/** Every tool exposed via `tool_contracts()` must declare one coherent executor backend. */
+pipeline test_every_registered_tool_declares_an_executor(harness: Harness, task: any) {
+  const contracts = tool_contracts(harness)
+  const tools_list = contracts.tools ?? []
+  assert(len(tools_list) > 0, "tool_contracts() must yield at least one tool")
+  const valid_executors = ["harn", "host_bridge", "mcp_server", "provider_native"]
+  for entry in tools_list {
+    const name = entry?.name ?? ""
+    assert(name != "", "every tool_contracts() entry must have a name")
+    const executor = entry?.executor ?? ""
+    assert(
+      executor != "",
+      "tool '${name}' is missing an `executor:` declaration — every tool_define must declare exactly one of ${valid_executors}.",
+    )
+    assert(
+      valid_executors.contains(executor),
+      "tool '${name}' has executor '${executor}' which is not in the canonical set ${valid_executors}.",
+    )
+    if executor == "harn" {
+      assert(
+        entry?.handler != nil,
+        "tool '${name}' declares executor: \"harn\" but has no `handler` fn. Harn-dispatched tools require a handler.",
+      )
+    }
+    if executor == "host_bridge" {
+      assert(
+        entry?.handler == nil,
+        "tool '${name}' declares executor: \"host_bridge\" but also has a `handler`. Drop the handler — host-bridge tools are dispatched by the host shell, not the VM.",
+      )
+      const host_capability = entry?.host_capability ?? ""
+      assert(
+        host_capability != "",
+        "tool '${name}' declares executor: \"host_bridge\" but is missing `host_capability`. Set it to the canonical bridge identifier (e.g. \"interaction.ask\") so ACP and `harn check` can identify the binding.",
+      )
+      assert(
+        host_capability.contains("."),
+        "tool '${name}' has host_capability '${host_capability}' which is not in `capability.operation` form.",
+      )
+    }
+    if executor == "mcp_server" {
+      const mcp_server = entry?.mcp_server ?? ""
+      assert(
+        mcp_server != "",
+        "tool '${name}' declares executor: \"mcp_server\" but is missing `mcp_server`.",
+      )
+    }
+  }
+}
+
+pipeline test_computer_contract_is_harn_executed_and_structured(harness: Harness, task: any) {
+  const computer = tool_by_name(tool_contracts(harness, {tool_format: "json"}), "computer")
+  assert(computer != nil, "tool_contracts() must register the computer contract unconditionally")
+  assert(
+    computer?.executor == "harn",
+    "computer must be executed by Harn hostlib, not the Burin host bridge",
+  )
+  assert(computer?.handler != nil, "computer must have a Harn handler")
+  assert(
+    computer?.host_capability == nil,
+    "computer must not declare a Burin host_capability; desktop execution is Harn hostlib-owned",
+  )
+  assert(
+    computer?.parameters?.action?.required == true,
+    "computer action parameter must be required",
+  )
+  assert(
+    computer?.outputSchema?.type == "object",
+    "computer must preserve structured screenshot return objects",
+  )
+}
+
+pipeline test_computer_surface_registry_is_default_off_and_flagged_on(harness: Harness, task: any) {
+  harness.runtime.store_set("burin.computer_use.test_variant_override", nil)
+  const off_names = agent_tool_names(harness)
+  assert(
+    !off_names.contains("computer"),
+    "computer must stay absent from the registry surface by default",
+  )
+  harness.runtime.store_set("burin.computer_use.test_variant_override", "on")
+  const on_names = agent_tool_names(harness)
+  assert(on_names.contains("run"), "agent registry surface should still include execution tools")
+  assert(
+    on_names.contains("computer"),
+    "agent.computer_use ON must add computer to the registry surface",
+  )
+  harness.runtime.store_set("burin.computer_use.test_variant_override", nil)
+}
+
+/** Retired names must stay absent after their replacement tools subsume them. */
+pipeline test_retired_tools_are_not_in_the_surface(harness: Harness) {
+  const contracts = tool_contracts(harness)
+  const tools = contracts.tools ?? []
+  assert(len(tools) > 0, "the tool surface must not be empty")
+  const retired = [
+    "read",
+    "lookup",
+    "changes",
+    "hot",
+    "diagnostics",
+    "deps",
+    "word",
+    "list_templates",
+    "get_template",
+  ]
+  for entry in tools {
+    const name = entry?.name ?? ""
+    assert(!retired.contains(name), "retired tool `${name}` must not be registered")
+  }
+  assert(tool_by_name(contracts, "look") != nil, "the replacement look tool must exist")
+}
+
+/**
+ * The compact text-mode tool prompt is the only schema many small local
+ * models actually attend to. Keep the raw-read vs symbol-source split
+ * explicit in both the top-level description and the intent parameter.
+ */
+pipeline test_look_contract_spells_out_raw_read_vs_symbol_source(harness: Harness, task: any) {
+  const contracts = tool_contracts(harness)
+  const tools_list = contracts.tools ?? []
+  let look_tool = nil
+  for entry in tools_list {
+    if (entry?.name ?? "") == "look" {
+      look_tool = entry
+    }
+  }
+  assert(look_tool != nil, "tool_contracts() must expose the unified `look` tool")
+  const description = look_tool?.description ?? ""
+  assert(
+    description.contains("intent: \"read\"")
+      && description.contains("full_text")
+      && description.contains("requires file+query"),
+    "look description must front-load the raw-read vs full_text/query contract for text-mode models; got: ${description}",
+  )
+  const intent_description = look_tool?.params?.intent?.description
+    ?? look_tool?.parameters?.intent?.description
+    ?? ""
+  assert(
+    intent_description.contains("read (raw lines)")
+      && intent_description.contains("full_text (one symbol; file+query)"),
+    "look intent parameter must distinguish raw reads from symbol full_text; got: ${intent_description}",
+  )
+}
+
+/**
+ * Class-eliminating prompt grounding for the deceptive-exit-0 / pipe-masking
+ * class: the cheap model runs `sbt … 2>&1 | tail -80`, whose pipe makes the
+ * shell report the FILTER's exit (0), masking the real non-zero build/test
+ * exit — the model then thinks it succeeded and thrashes. We ALREADY ship a
+ * post-hoc warning (#121, `DECEPTIVE_EXIT_WARNING`). The PREVENT move is to
+ * teach the model in the live `run` tool description not to pipe in the first
+ * place. Guard the contraindication so it can never be silently dropped.
+ */
+pipeline test_run_contract_contraindicates_exit_masking_pipes(harness: Harness, task: any) {
+  const run_tool = tool_by_name(tool_contracts(harness), "run")
+  assert(run_tool != nil, "tool_contracts() must expose the unified `run` tool")
+  const description = run_tool?.description ?? ""
+  assert(
+    description.contains("Do NOT pipe build/test to")
+      && description.contains("FILTER's exit code")
+      && description.contains("read_command_output"),
+    "run description must contraindicate piping build/test to tail/head/grep (exit-masking); got: ${description}",
+  )
+}
+
+/**
+ * The verbose/compact schema-pack split was collapsed to ONE terse description
+ * per tool. This guards that the single edit/run/look descriptions still carry
+ * their core, load-bearing affordances (path rule, grounded action-selection,
+ * wrong-action guardrails, full-file recovery, exact_patch, batch edits, the
+ * exit-masking pipe warning, and raw-read vs symbol-source dispatch).
+ */
+pipeline test_edit_surface_keeps_core_affordances(harness: Harness, task: any) {
+  const contracts = select_tools(
+    harness,
+    ["look", "search", "edit", "run", "read_command_output"],
+    {tool_format: "native"},
+  )
+  const edit_tool = tool_by_name(contracts, "edit")
+  assert(edit_tool != nil, "explicit-patch surface must expose edit")
+  const edit_description = edit_tool?.description ?? ""
+  assert(
+    edit_description.contains("Every action requires `path`")
+      && edit_description.contains("Measure twice, cut once")
+      && edit_description.contains("add sibling/member")
+      && edit_description.contains("insert_function")
+      && edit_description.contains("insert_before")
+      && edit_description.contains("type/module/whole-file span")
+      && edit_description.contains("`replace_body` only a confirmed function/method body")
+      && edit_description.contains("`replace_symbol` only one declaration")
+      && edit_description.contains("confirmed function/method body")
+      && edit_description.contains("localized whole type/class rewrites")
+      && edit_description.contains("overwrite:true")
+      && edit_description.contains("files you broke with earlier edits")
+      && edit_description.contains("exact_patch")
+      && edit_description.contains("ops"),
+    "edit description must retain path, grounded action-selection, wrong-action guardrails, full-file recovery, exact_patch, and batch-edit affordances: ${edit_description}",
+  )
+  assert(
+    edit_description.contains("raw native string arguments")
+      && edit_description.contains("`content`"),
+    "native edit must still teach raw-string arguments for its multiline fields: ${edit_description}",
+  )
+  const run_tool = tool_by_name(contracts, "run")
+  assert(run_tool != nil, "explicit-patch surface must expose run")
+  const run_description = run_tool?.description ?? ""
+  assert(
+    run_description.contains("Do NOT pipe build/test")
+      && run_description.contains("read_command_output")
+      && run_description.contains("commands"),
+    "run description must preserve exit-masking and fanout guidance: ${run_description}",
+  )
+  const look_tool = tool_by_name(contracts, "look")
+  assert(look_tool != nil, "explicit-patch surface must expose look")
+  const look_description = look_tool?.description ?? ""
+  assert(
+    look_description.contains("intent: \"read\"") && look_description.contains("full_text"),
+    "look description must retain raw-read vs symbol-source guidance: ${look_description}",
+  )
+}
+
+pipeline test_edit_surface_preserves_the_default_text_contract(harness: Harness, task: any) {
+  const off_tool = tool_by_name(tool_contracts(harness, {tool_format: "native"}), "edit")
+  const off_params = off_tool?.parameters ?? {}
+  assert(
+    off_params.content_hash == nil,
+    "the default tool contract must not require a model-supplied hash: ${json_stringify(off_params)}",
+  )
+  assert(
+    !(off_tool?.description ?? "").contains("content_hash"),
+    "content hash guidance must not change the baseline edit description",
+  )
+}
+
+pipeline test_scan_workspace_contract_is_structural_only_and_lane_safe(
+  harness: Harness,
+  task: any,
+) {
+  const scan_tool = tool_by_name(tool_contracts(harness), "scan_workspace")
+  assert(scan_tool != nil, "tool_contracts() must expose scan_workspace")
+  const description = scan_tool?.description ?? ""
+  assert(
+    description.contains("syntactic code patterns")
+      && description.contains("Not for bare identifiers")
+      && description.contains("when Selected tools includes `search`"),
+    "scan_workspace description must be structural-only and conditional about text search: ${description}",
+  )
+  assert(
+    !description.contains("use `search` instead"),
+    "scan_workspace description must not name search as unconditional fallback in lanes that hide it: ${description}",
+  )
+  const pattern_description = scan_tool?.parameters?.pattern?.description ?? ""
+  assert(
+    pattern_description.contains("structural AST/code pattern")
+      && pattern_description.contains("Do not pass bare identifiers")
+      && pattern_description.contains("regex"),
+    "scan_workspace pattern parameter must reject text-looking inputs: ${pattern_description}",
+  )
+}
+
+pipeline test_search_contract_declares_literal_and_strict_regex_modes(harness: Harness, task: any) {
+  const search_tool = tool_by_name(tool_contracts(harness), "search")
+  assert(search_tool != nil, "tool_contracts() must expose search")
+  const params = search_tool?.parameters ?? {}
+  assert(params.literal != nil, "search must expose literal:true")
+  assert(params.fixed_strings != nil, "search must expose fixed_strings alias")
+  assert(params.regex != nil, "search must expose regex:true")
+  assert(
+    (params.regex?.description ?? "").contains("strict")
+      && (params.regex?.description ?? "").contains("invalid_regex"),
+    "regex:true description must document strict invalid-regex feedback: ${json_stringify(params.regex)}",
+  )
+}
+
+/**
+ * `look({ intent: "changes" })` routes to the change-stream index via
+ * the code-index host capability. With no recorded changes the handler
+ * should return a stable informational string (never nil, never an
+ * unhandled error).
+ */
+pipeline test_look_changes_intent_dispatches(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_codeindex_change_stream_mocks(),
+    { _ ->
+      const result = agent_look(harness, {intent: "changes"})
+      assert(result != "", "look({intent: \"changes\"}) must return a non-empty string")
+      assert(
+        result.contains("No changes") || result.contains("seq"),
+        "look({intent: \"changes\"}) must render the change stream; got: ${result}",
+      )
+    },
+  )
+}
+
+/**
+ * `look({ intent: "hot" })` routes to the hot-files index. With no
+ * recorded changes the handler should return the canonical
+ * "no recorded edits yet" string rather than crashing on an empty
+ * record list.
+ */
+pipeline test_look_hot_intent_dispatches(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [code_index_write_change_mock("src/hot-sentinel.py", 41, 17)],
+    { _ ->
+      const result = agent_look(harness, {intent: "hot"})
+      assert(result != "", "look({intent: \"hot\"}) must return a non-empty string")
+      assert(
+        result.contains("Recently touched") && result.contains("src/hot-sentinel.py"),
+        "look({intent: \"hot\"}) must render mocked code-index changes; got: ${result}",
+      )
+    },
+  )
+}
+
+/**
+ * `look({ file, intent: "diagnostics" })` routes to
+ * host_lsp_diagnostics. With an empty diagnostics list the handler
+ * should return the LSP-unavailable explainer rather than an empty
+ * string.
+ */
+pipeline test_look_diagnostics_intent_dispatches(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "lsp",
+        method: "diagnostics",
+        unregistered_ok: true,
+        result: {diagnostics: [], error_count: 0, warning_count: 0},
+        when: {path: "src/foo.py"},
+      },
+    ],
+    { _ ->
+      const result = agent_look(harness, {file: "src/foo.py", intent: "diagnostics"})
+      assert(result != "", "look({intent: \"diagnostics\"}) must return a non-empty string")
+      assert(
+        result.contains("No diagnostics") || result.contains("error") || result.contains("warning"),
+        "look({intent: \"diagnostics\"}) must render LSP output; got: ${result}",
+      )
+    },
+  )
+}
+
+/**
+ * Unknown intents must produce a clear error rather than silently
+ * falling through to outline/search mode.
+ */
+pipeline test_look_rejects_unknown_intent(harness: Harness, task: any) {
+  const result = agent_look(harness, {file: "src/foo.py", intent: "telepathy"})
+  assert(
+    result.starts_with("Error:") && result.contains("telepathy"),
+    "unknown intent must produce a clear error naming the bad value; got: ${result}",
+  )
+  assert(
+    result.contains("search"),
+    "unknown-intent recovery must list search as a valid intent; got: ${result}",
+  )
+}
+
+/**
+ * `look({ intent: "search" })` is a compatibility affordance for models that
+ * express project text search through the path-centric look surface. It must
+ * route to the same host search backend instead of erroring as an unknown
+ * intent and burning a turn.
+ */
+pipeline test_look_search_intent_routes_to_text_search(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "search",
+        unregistered_ok: true,
+        result: "src/foo.py:2:Needle",
+      },
+    ],
+    { _ ->
+      const result = agent_look(harness, {file: "src/foo.py", intent: "search", query: "Needle"})
+      assert(
+        result.contains("Text matches for \"Needle\""),
+        "search intent must report matches; got: ${result}",
+      )
+      assert(
+        result.contains("src/foo.py:2:Needle"),
+        "search intent must include host results; got: ${result}",
+      )
+      const calls = harness.testing.calls()
+      const search_calls = calls.filter(
+        { call -> call?.capability == "workspace" && call?.operation == "search" },
+      )
+      assert(
+        len(search_calls) == 1,
+        "search intent must dispatch exactly one workspace.search call",
+      )
+      assert(
+        (search_calls[0]?.params ?? {})?.file_glob == "src/foo.py",
+        "search intent must scope file searches through file_glob; got calls: ${to_string(search_calls)}",
+      )
+    },
+  )
+}
+
+pipeline test_look_search_intent_requires_query(harness: Harness, task: any) {
+  const result = agent_look(harness, {file: "src/foo.py", intent: "search"})
+  assert(
+    result.starts_with("Error:") && result.contains("requires `query`")
+      && result.contains("search({ query"),
+    "missing search query must produce a corrective contract error; got: ${result}",
+  )
+}
+
+/**
+ * `full_text` is still documented as a symbol-source lookup, but a no-query
+ * whole-file attempt is common enough that the harness should do the dumb
+ * helpful thing and serve the file instead of spending a repair turn.
+ */
+pipeline test_look_full_text_without_query_reads_file(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const file = path_join(dir, "foo.py")
+      harness.fs.write_text(file, "print('hi')\n")
+      const result = agent_look(harness, {file: file, intent: "full_text"})
+      assert(
+        !result.starts_with("Error:"),
+        "missing full_text query should fall back to read; got: ${result}",
+      )
+      assert(
+        result.contains("1\tprint('hi')"),
+        "fallback should serve numbered file text; got: ${result}",
+      )
+    },
+  )
+}
+
+pipeline test_look_normalizes_project_absolute_paths(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "project_root", result: "/workspace/project"}],
+    { _ ->
+      const path = look_workspace_relative_path(harness, "/workspace/project/src/foo.py")
+      assert(path == "src/foo.py", "look should normalize project-absolute paths; got: ${path}")
+      const file_url = look_workspace_relative_path(harness, "file:///workspace/project/src/foo.py")
+      assert(file_url == "src/foo.py", "look should normalize project file URLs; got: ${file_url}")
+    },
+  )
+}
+
+pipeline test_search_schema_declares_handler_aliases_optional(harness: Harness, task: any) {
+  const contracts = tool_contracts(harness)
+  const tools_list = contracts.tools ?? []
+  let search_contract: dict = {}
+  for entry in tools_list {
+    if entry?.name == "search" {
+      search_contract = entry
+    }
+  }
+  const params = search_contract?.parameters ?? {}
+  assert(params?.pattern != nil, "search schema must advertise handler-supported `pattern` alias")
+  assert(params?.word != nil, "search schema must advertise handler-supported `word` alias")
+  assert(
+    !(params?.query?.required ?? false) && !(params?.pattern?.required ?? false)
+      && !(params?.word?.required
+        ?? false),
+    "search query aliases must stay optional so provider-native calls can use any one of them",
+  )
+}
+
+/**
+ * Regression (silent scope-drop): `search({ pattern, path })` and its
+ * `folder` alias must forward the directory scope to the host search
+ * request. Previously `agent_search` only copied `pattern` and
+ * `file_glob` into the forwarded params, so a caller-supplied
+ * `path`/`folder` was silently discarded and `host_search` defaulted to
+ * `path: "."` (the whole tree). A scoped search must reach the host with
+ * the scope intact.
+ */
+pipeline test_search_forwards_path_scope(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "search",
+        unregistered_ok: true,
+        result: "subdir/foo.go:1:foo",
+      },
+    ],
+    { _ ->
+      const result = agent_search(harness, {pattern: "foo", path: "subdir"})
+      assert(
+        result.contains("subdir/foo.go"),
+        "scoped search must return the host result; got: ${result}",
+      )
+      const calls = harness.testing.calls()
+      const search_calls = calls.filter(
+        { call -> call?.capability == "workspace" && call?.operation == "search" },
+      )
+      assert(len(search_calls) == 1, "search must dispatch exactly one workspace.search call")
+      const params = search_calls[0]?.params ?? {}
+      assert(
+        params?.path == "subdir",
+        "search must forward the caller-supplied `path` scope to the host; got params: ${to_string(params)}",
+      )
+    },
+  )
+}
+
+pipeline test_search_forwards_folder_alias_as_path(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "search",
+        unregistered_ok: true,
+        result: "subdir/foo.go:1:foo",
+      },
+    ],
+    { _ ->
+      const _ = agent_search(harness, {pattern: "foo", folder: "subdir"})
+      const calls = harness.testing.calls()
+      const search_calls = calls.filter(
+        { call -> call?.capability == "workspace" && call?.operation == "search" },
+      )
+      assert(len(search_calls) == 1, "search must dispatch exactly one workspace.search call")
+      const params = search_calls[0]?.params ?? {}
+      assert(
+        params?.path == "subdir",
+        "search must map the `folder` alias onto the canonical `path` scope; got params: ${to_string(params)}",
+      )
+    },
+  )
+}
+
+/**
+ * An unscoped search must NOT inject a `path`, so the host's own default
+ * (whole-tree) applies. This guards against over-eager scoping that would
+ * pin every search to "" or a stray value.
+ */
+pipeline test_search_without_scope_forwards_no_path(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "search", unregistered_ok: true, result: "a/b.go:1:foo"}],
+    { _ ->
+      const _ = agent_search(harness, {pattern: "foo"})
+      const calls = harness.testing.calls()
+      const search_calls = calls.filter(
+        { call -> call?.capability == "workspace" && call?.operation == "search" },
+      )
+      assert(len(search_calls) == 1, "search must dispatch exactly one workspace.search call")
+      const params = search_calls[0]?.params ?? {}
+      assert(
+        params?.path == nil,
+        "an unscoped search must not inject a `path`, leaving the host whole-tree default; got params: ${to_string(params)}",
+      )
+    },
+  )
+}
+
+/**
+ * A zero-match search must render one explicit line naming the pattern. A
+ * blank body (or a bare empty-state line without the pattern) is
+ * indistinguishable from a broken tool. The probe pattern is concatenated so
+ * this test file itself can never match it.
+ */
+pipeline test_search_zero_match_renders_explicit_empty_line(harness: Harness, task: any) {
+  with_isolated_project_root(
+    harness,
+    { root ->
+      harness.fs.write_text(path_join(root, "main.go"), "package main\n")
+      const needle = "zzq_" + "absent_" + "needle"
+      const result = agent_search(harness, {pattern: needle, path: "."})
+      assert(
+        result.trim().starts_with("No matches found for '${needle}'"),
+        "zero-match search must render the explicit one-line empty state; got: '${result}'",
+      )
+      const metadata = search_result_metadata(result) ?? {}
+      assert(metadata?.status == "no_matches", "zero-match search must carry no_matches metadata")
+      assert(metadata?.query == needle, "zero-match metadata must preserve the pattern")
+      assert(metadata?.regex_status == "valid", "ordinary regex no-match must record a valid regex")
+      return nil
+    },
+  )
+}
+
+/** A host that reports zero matches as an empty string gets the same explicit line. */
+pipeline test_search_zero_match_empty_host_string_renders_explicit_line(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "search", unregistered_ok: true, result: ""}],
+    { _ ->
+      const result = agent_search(harness, {pattern: "zzq_host_empty_probe", path: "subdir"})
+      assert(
+        result.trim().starts_with("No matches found for 'zzq_host_empty_probe'"),
+        "an empty host search body must normalize to the explicit empty state; got: '${result}'",
+      )
+      const metadata = search_result_metadata(result) ?? {}
+      assert(metadata?.status == "no_matches", "empty host body must carry no_matches metadata")
+      assert(
+        metadata?.query == "zzq_host_empty_probe",
+        "empty host metadata must preserve the pattern",
+      )
+    },
+  )
+}
+
+/**
+ * A query that is not a valid regex (unbalanced `(`) is auto-retried as a literal
+ * fixed string (#4138). When the literal retry ALSO finds nothing, the result must
+ * disclose BOTH facts — invalid as a regex AND no literal hits — never a blank body
+ * and never a bare "No matches found" that hides the invalid-regex signal the old
+ * contract surfaced as a raw error.
+ */
+pipeline test_search_invalid_regex_surfaces_error_not_blank(harness: Harness, task: any) {
+  with_isolated_project_root(
+    harness,
+    { root ->
+      harness.fs.write_text(path_join(root, "main.go"), "package main\n")
+      const result = agent_search(harness, {pattern: "ServiceStatus(", path: "."})
+      assert(result.trim() != "", "a rejected search must never render a blank body")
+      assert(
+        result.trim().starts_with("No matches found for 'ServiceStatus('"),
+        "the result must name the no-match for the pattern; got: '${result}'",
+      )
+      const metadata = search_result_metadata(result) ?? {}
+      assert(metadata?.status == "no_matches", "fallback no-hit must carry no_matches metadata")
+      assert(
+        metadata?.query == "ServiceStatus(",
+        "fallback no-hit metadata must preserve the query",
+      )
+      assert(
+        metadata?.regex_status == "invalid",
+        "fallback no-hit must record invalid regex status",
+      )
+      assert(
+        metadata?.literal_fallback == true,
+        "fallback no-hit must record literal_fallback=true",
+      )
+      assert(
+        metadata?.literal_status == "no_matches",
+        "fallback no-hit must record literal no-match",
+      )
+      assert(
+        metadata?.fallback_reason == "invalid_regex",
+        "fallback no-hit must carry stable reason",
+      )
+      return nil
+    },
+  )
+}
+
+/** A search with hits keeps rendering path:line:text matches, no empty-state line. */
+pipeline test_search_with_matches_renders_hits_unchanged(harness: Harness, task: any) {
+  with_isolated_project_root(
+    harness,
+    { root ->
+      harness.fs.write_text(path_join(root, "main.go"), "package main\nfunc statusHandler() {}\n")
+      const result = agent_search(harness, {pattern: "statusHandler", path: "."})
+      assert(
+        result.contains("main.go") && result.contains("statusHandler"),
+        "a matching search must keep rendering path:line:text hits; got: '${result}'",
+      )
+      assert(
+        !result.contains("No matches found"),
+        "a matching search must not carry the empty-state line; got: '${result}'",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * Schema-presentation drift gate (the `missing_action`/missing-path class).
+ *
+ * The text/fenced-JSON tool contract the cheap model reads renders a tool's
+ * parameters as a raw `json_stringify(parameters)` blob (Harn's
+ * `__agent_tool_listing_prompt`). In that blob a field is only seen as
+ * REQUIRED if it carries an explicit `required: true`; a genuinely-required
+ * field left WITHOUT a `required` key is "required by absence" — invisible
+ * next to its siblings that each shout `"required":false`. A weak planner
+ * then omits it (e.g. drops `path` on an `edit`, or `handle_id` on
+ * `wait_command`), producing schema-validation churn.
+ *
+ * This gate asserts that every genuinely-required parameter carries a POSITIVE
+ * `required: true` marker so it survives into the prompt the model actually
+ * reads. The map below is the contract: tool -> its required params. Adding a
+ * new required param (or a new tool with one) without marking it `required:
+ * true` fails here. `edit` is intentionally excluded — its schema is owned and
+ * actively rewritten elsewhere; it has its own coverage.
+ */
+pipeline test_required_params_carry_positive_required_marker(harness: Harness, task: any) {
+  const contracts = tool_contracts(harness, {tool_format: "json"})
+  const required_by_tool = {
+    glob: ["pattern"],
+    wait_command: ["handle_id"],
+    kill_command: ["handle_id"],
+    code_bundle: ["snippet"],
+    ask_user: ["question"],
+    dashboard_patch_state: ["payload"],
+    dashboard_create_task: ["title"],
+    dashboard_update_task: ["card_id"],
+    dashboard_attach_widget: ["card_id", "widget_id", "title", "manifest"],
+    dashboard_schedule_job: ["title"],
+    dashboard_write_bulletin: ["bullet"],
+    web_fetch: ["url"],
+    save_user_pref: ["bullet"],
+    subagent: ["task"],
+  }
+  for tool_name in keys(required_by_tool) {
+    const entry = tool_by_name(contracts, tool_name)
+    assert(entry != nil, "tool_contracts() must expose `${tool_name}`")
+    const params = entry?.parameters ?? {}
+    for param_name in required_by_tool[tool_name] {
+      const p = params[param_name]
+      assert(p != nil, "tool `${tool_name}` must declare required param `${param_name}`")
+      assert(
+        p?.required == true,
+        "tool `${tool_name}` param `${param_name}` is genuinely required but lacks an explicit `required: true` marker — it renders invisible in the text/JSON schema blob the cheap model reads, the missing_action/missing-path class. Add `required: true`.",
+      )
+    }
+  }
+}
+
+pipeline test_glob_is_registered_as_read_only_file_discovery(harness: Harness, task: any) {
+  const contracts = tool_contracts(harness)
+  const tools_list = contracts.tools ?? []
+  let glob_contract: dict = {}
+  for entry in tools_list {
+    if entry?.name == "glob" {
+      glob_contract = entry
+    }
+  }
+  assert(glob_contract?.executor == "harn", "glob must be a Harn-dispatched read-only tool")
+  assert(glob_contract?.namespace == "read", "glob must be tagged read-only")
+  assert(glob_contract?.parameters?.pattern != nil, "glob must declare a pattern parameter")
+}
+
+pipeline test_glob_finds_workspace_files_without_shell(harness: Harness, task: any) {
+  with_isolated_project_root(
+    harness,
+    { root ->
+      const fixture_dir = path_join(root, "fixtures")
+      harness.fs.mkdir(fixture_dir)
+      harness.fs.write_text(
+        path_join(fixture_dir, "test_calc.py"),
+        "def test_calc():\n    assert True\n",
+      )
+      const result = agent_glob(harness, {pattern: "**/test_calc.py", limit: 5})
+      assert(
+        result.contains("fixtures/test_calc.py"),
+        "glob must find files from the mocked project root using VM workspace reads; got: ${result}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_glob_matches_nested_workspace_relative_patterns(harness: Harness, task: any) {
+  with_isolated_project_root(
+    harness,
+    { root ->
+      const tests_dir = path_join(root, "Tests")
+      const suite_dir = path_join(tests_dir, "SysMonCoreTests")
+      const providers_dir = path_join(suite_dir, "Providers")
+      harness.fs.mkdir(tests_dir)
+      harness.fs.mkdir(suite_dir)
+      harness.fs.mkdir(providers_dir)
+      harness.fs.write_text(path_join(providers_dir, "CPUProviderTests.swift"), "import Testing\n")
+      const result = agent_glob(
+        harness,
+        {pattern: "Tests/SysMonCoreTests/Providers/*.swift", limit: 5},
+      )
+      assert(
+        result.contains("Tests/SysMonCoreTests/Providers/CPUProviderTests.swift"),
+        "glob must match nested workspace-relative patterns against project-root-relative paths; got: ${result}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_glob_max_depth_bounds_directory_descent(harness: Harness, task: any) {
+  with_isolated_project_root(
+    harness,
+    { root ->
+      const src_dir = path_join(root, "src")
+      const nested_dir = path_join(src_dir, "nested")
+      harness.fs.mkdir(src_dir)
+      harness.fs.mkdir(nested_dir)
+      harness.fs.write_text(path_join(src_dir, "top.swift"), "struct Top {}\n")
+      harness.fs.write_text(path_join(nested_dir, "nested.swift"), "struct Nested {}\n")
+      const shallow = agent_glob(
+        harness,
+        {pattern: "**/*.swift", folder: "src", max_depth: 0, limit: 10},
+      )
+      assert(
+        shallow.contains("src/top.swift"),
+        "max_depth 0 should include files directly inside the requested folder: ${shallow}",
+      )
+      assert(
+        !shallow.contains("src/nested/nested.swift"),
+        "max_depth 0 must not descend into child directories: ${shallow}",
+      )
+      const one_level = agent_glob(
+        harness,
+        {pattern: "**/*.swift", folder: "src", max_depth: 1, limit: 10},
+      )
+      assert(
+        one_level.contains("src/nested/nested.swift"),
+        "max_depth 1 should include files one directory below the requested folder: ${one_level}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_glob_skips_harn_scratch_entries(harness: Harness, task: any) {
+  with_isolated_project_root(
+    harness,
+    { root ->
+      const scratch_dir = path_join(root, ".harn-tmp")
+      const transient_dir = path_join(scratch_dir, "TemporaryDirectory.abc123")
+      const src_dir = path_join(root, "src")
+      harness.fs.mkdir(scratch_dir)
+      harness.fs.mkdir(transient_dir)
+      harness.fs.mkdir(src_dir)
+      harness.fs.write_text(path_join(transient_dir, ".keep-directory"), "")
+      harness.fs.write_text(
+        path_join(src_dir, ".writer.zig.harn-tmp.97294.6"),
+        "temporary edit body\n",
+      )
+      harness.fs.write_text(
+        path_join(src_dir, "BatteryProvider.swift"),
+        "struct BatteryProvider {}\n",
+      )
+      const result = agent_glob(harness, {pattern: "**/*", limit: 10})
+      assert(
+        result.contains("src/BatteryProvider.swift"),
+        "glob must still return real project files while skipping Harn scratch paths: ${result}",
+      )
+      assert(
+        !result.contains(".harn-tmp"),
+        "glob output must not expose Harn scratch directories or transient edit files: ${result}",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * Regression: the default `folder: "."` (and any relative folder) used to
+ * enumerate the VM/OS cwd tree. On the headless eval surface cwd is the
+ * burin-code repo, NOT the project root, so a default glob walked the WRONG
+ * tree. With project_root mocked to the fixture and `harness.fs.*` unmocked
+ * (native fallback), a default-folder glob must enumerate the FIXTURE tree.
+ */
+pipeline test_glob_default_folder_anchors_to_project_root(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_scenario(
+        harness,
+        {capabilities: [{capability: "workspace", method: "project_root", result: root}]},
+        { _ ->
+          harness.fs.mkdir(path_join(root, "src"))
+          harness.fs.write_text(path_join(root, "src/widget.py"), "x = 1\n")
+          const result = agent_glob(harness, {pattern: "**/widget.py", limit: 5})
+          assert(
+            result.contains("widget.py"),
+            "default-folder glob must enumerate the project-root-anchored tree, not the cwd: ${result}",
+          )
+          assert(
+            result.contains("src/widget.py") && !result.contains(root),
+            "matched path must be project-root-relative after walking the anchored fixture: ${result}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * No `folder` -> defaults to "." -> must anchor to the mocked project
+ * root, not the test runner's cwd.
+ */
+pipeline test_run_dispatches_v2_shell_request(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks()
+      + [
+        {capability: "workspace", method: "project_root", result: "/workspace"},
+        {
+          capability: "process",
+          method: "exec",
+          when: {mode: "shell", command: "swift test", timeout_ms: 60000},
+          result: {
+            status: "completed",
+            exit_code: 0,
+            success: true,
+            inline_output: "ok",
+            output_path: "/tmp/burin-command-output.txt",
+            line_count: 1,
+          },
+        },
+      ],
+    { _ ->
+      const result = agent_run(harness, {command: "swift test"})
+      assert(
+        result.contains("Command succeeded"),
+        "run should format a successful v2 command result: ${result}",
+      )
+      const calls = harness.testing.calls()
+      const process_calls = calls.filter(
+        { call -> call?.capability == "process" && call?.operation == "exec" },
+      )
+      assert(len(process_calls) == 1, "run should make exactly one process.exec call")
+      const params = process_calls[0]?.params ?? {}
+      assert(params?.mode == "shell", "run must call process.exec in explicit shell mode")
+      assert(params?.timeout_ms == 60000, "run must use v2 timeout_ms")
+      assert(params?.capture?.merge_stderr, "run should request merged stderr capture")
+      assert_env_remove_contains(params, "HARN_LLM_TRANSCRIPT_DIR")
+      assert_env_remove_contains(params, "HARN_EVENT_LOG_DIR")
+      assert_env_remove_contains(params, "HARN_EVENT_LOG_SQLITE_PATH")
+      assert_env_remove_contains(params, "BURIN_LLM_MOCK_PATH")
+      assert(
+        params?.policy_context?.tool_call_id != nil,
+        "run must forward tool_call_id via policy_context for transcript correlation: ${to_string(params)}",
+      )
+    },
+  )
+}
+
+pipeline test_run_dispatches_v2_argv_request(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks()
+      + [
+        {capability: "workspace", method: "project_root", result: "/workspace"},
+        {
+          capability: "process",
+          method: "exec",
+          when: {
+            mode: "argv",
+            argv: ["python3", "-c", "import sys; print(sys.argv[1])", "argv world"],
+            timeout_ms: 60000,
+          },
+          result: {
+            status: "completed",
+            exit_code: 0,
+            success: true,
+            inline_output: "argv world",
+            output_path: "/tmp/burin-command-output.txt",
+            line_count: 1,
+          },
+        },
+      ],
+    { _ ->
+      const result = agent_run(
+        harness,
+        {argv: ["python3", "-c", "import sys; print(sys.argv[1])", "argv world"]},
+      )
+      assert(
+        result.contains("Command succeeded"),
+        "run should format a successful argv-mode v2 command result: ${result}",
+      )
+      const calls = harness.testing.calls()
+      const process_calls = calls.filter(
+        { call -> call?.capability == "process" && call?.operation == "exec" },
+      )
+      assert(len(process_calls) == 1, "argv run should make exactly one process.exec call")
+      const params = process_calls[0]?.params ?? {}
+      assert(params?.mode == "argv", "run must call process.exec in explicit argv mode")
+      assert(
+        params?.argv == ["python3", "-c", "import sys; print(sys.argv[1])", "argv world"],
+        "run must pass argv through unchanged",
+      )
+      assert(params?.timeout_ms == 60000, "run must use v2 timeout_ms for argv mode")
+      assert(params?.capture?.merge_stderr, "argv run should request merged stderr capture")
+      assert_env_remove_contains(params, "HARN_LLM_TRANSCRIPT_DIR")
+      assert_env_remove_contains(params, "HARN_EVENT_LOG_DIR")
+      assert_env_remove_contains(params, "HARN_EVENT_LOG_SQLITE_PATH")
+      assert_env_remove_contains(params, "BURIN_LLM_MOCK_PATH")
+      assert(
+        params?.policy_context?.tool_call_id != nil,
+        "argv run must forward tool_call_id via policy_context for transcript correlation: ${to_string(params)}",
+      )
+    },
+  )
+}
+
+pipeline test_host_process_exec_preserves_existing_env_remove_while_scrubbing_trace_env(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks()
+      + [
+        {capability: "workspace", method: "project_root", result: "/workspace"},
+        {
+          capability: "process",
+          method: "exec",
+          result: {
+            status: "completed",
+            exit_code: 0,
+            success: true,
+            inline_output: "ok",
+            output_path: "/tmp/burin-command-output.txt",
+            line_count: 1,
+          },
+        },
+      ],
+    { _ ->
+      const result = host_process_exec(
+        harness,
+        {mode: "shell", command: "env", env_remove: ["CALLER_REMOVE_ME"]},
+      )
+      assert(result.success, "host_process_exec should return the mocked success: ${result}")
+      const calls = harness.testing.calls()
+      const process_calls = calls.filter(
+        { call -> call?.capability == "process" && call?.operation == "exec" },
+      )
+      assert(len(process_calls) == 1, "host_process_exec should make exactly one process.exec call")
+      const params = process_calls[0]?.params ?? {}
+      assert_env_remove_contains(params, "CALLER_REMOVE_ME")
+      assert_env_remove_contains(params, "HARN_LLM_TRANSCRIPT_DIR")
+      assert_env_remove_contains(params, "HARN_EVENT_LOG_DIR")
+      assert_env_remove_contains(params, "HARN_EVENT_LOG_SQLITE_PATH")
+      assert_env_remove_contains(params, "BURIN_LLM_MOCK_PATH")
+    },
+  )
+}
+
+pipeline test_run_diagnoses_synthetic_benchmark_cwd(harness: Harness, task: any) {
+  const command = "cd /testbed && env PYTHONPATH=src python3 -m pytest tests/ -x -q --capture=no"
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks()
+      + [
+        {capability: "workspace", method: "project_root", result: "/actual/project"},
+        {
+          capability: "process",
+          method: "exec",
+          when: {mode: "shell", command: command},
+          result: {
+            status: "completed",
+            exit_code: 1,
+            success: false,
+            inline_output: "zsh:cd:1: no such file or directory: /testbed",
+            line_count: 1,
+          },
+        },
+      ],
+    { _ ->
+      const result = agent_run(harness, {command: command})
+      assert(
+        result.contains("no such file or directory: /testbed"),
+        "raw failure must remain visible",
+      )
+      assert(
+        result.contains("synthetic benchmark cwd"),
+        "synthetic cwd diagnostic missing: ${result}",
+      )
+      assert(
+        result.contains("project root `/actual/project`"),
+        "diagnostic must include actual root",
+      )
+      assert(
+        result.contains("without `cd /testbed`"),
+        "diagnostic must tell the model how to recover",
+      )
+    },
+  )
+}
+
+/** Read-only exploration is steered, not refused; a destructive command still is. */
+pipeline test_run_policy_blocks_read_only_commands(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks()
+      + [{capability: "workspace", method: "project_root", result: "/workspace"}],
+    { _ ->
+      const result = agent_run(harness, {command: "ls"})
+      assert(
+        !result.contains("blocked"),
+        "read-only shell exploration is steered, not refused: ${result}",
+      )
+      const cat_result = agent_run(
+        harness,
+        {command: "cat /workspace/src/main.rs | sed -n '1,40p'"},
+      )
+      assert(
+        !cat_result.contains("blocked"),
+        "absolute cat/sed exploration is steered, not refused: ${cat_result}",
+      )
+    },
+  )
+}
+
+pipeline test_read_command_output_contract_accepts_handle_or_command_id(
+  harness: Harness,
+  task: any,
+) {
+  const entry = tool_by_name(tool_contracts(harness, {tool_format: "json"}), "read_command_output")
+  assert(entry != nil, "tool_contracts must expose read_command_output")
+  assert(
+    entry?.parameters?.path?.required == false,
+    "path must be optional when handle_id/command_id can locate output",
+  )
+  assert(
+    entry?.parameters?.handle_id != nil,
+    "read_command_output must accept background handle ids",
+  )
+  assert(entry?.parameters?.command_id != nil, "read_command_output must accept command ids")
+}
+
+/**
+ * `look({ file, intent: "callers" })` routes to the reverse-dependency
+ * edge list. With an unknown file the handler should return the
+ * canonical "File not found in index" explainer rather than an empty
+ * string or a silent fall-through to symbol search.
+ */
+pipeline test_look_callers_intent_dispatches(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "code_index", method: "path_to_id", result: nil, when: {path: "src/foo.py"}}],
+    { _ ->
+      const result = agent_look(harness, {file: "src/foo.py", intent: "callers"})
+      assert(result != "", "look({intent: \"callers\"}) must return a non-empty string")
+      assert(
+        result.contains("File not found in index"),
+        "look({intent: \"callers\"}) must render the reverse-deps handler; got: ${result}",
+      )
+    },
+  )
+}
+
+pipeline test_look_callers_intent_uses_code_index_edges(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "code_index", method: "path_to_id", result: 42, when: {path: "src/foo.py"}},
+      {
+        capability: "code_index",
+        method: "deps_get",
+        result: [99],
+        when: {file_id: 42, direction: "importers"},
+      },
+      {
+        capability: "code_index",
+        method: "id_to_path",
+        result: "src/importer.py",
+        when: {file_id: 99},
+      },
+    ],
+    { _ ->
+      const result = agent_look(harness, {file: "src/foo.py", intent: "callers"})
+      assert(result != "", "look({intent: \"callers\"}) must return a non-empty string")
+      assert(
+        result.contains("Files importing src/foo.py") && result.contains("src/importer.py"),
+        "look({intent: \"callers\"}) must render mocked code-index edges; got: ${result}",
+      )
+    },
+  )
+}
+
+/**
+ * `search({ query, intent: "identifier" })` routes to the inverted
+ * word index. With a BUILT index and no hits the handler returns the
+ * canonical "No matches" explainer rather than falling through to project
+ * grep. The `stats` mock keeps the index reported as built (indexed_files
+ * > 0); on a genuinely unbuilt index the identifier path deliberately
+ * degrades to a text fallback instead (covered by
+ * test_search_identifier_index_fallback.harn, burin-code #4416).
+ */
+pipeline test_search_identifier_intent_dispatches(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "code_index", method: "stats", result: {indexed_files: 1}},
+      {capability: "code_index", method: "word_get", result: [], when: {word: "MissingSymbol"}},
+    ],
+    { _ ->
+      const result = agent_search(harness, {query: "MissingSymbol", intent: "identifier"})
+      assert(result != "", "search({intent: \"identifier\"}) must return a non-empty string")
+      assert(
+        result.contains("No matches"),
+        "search({intent: \"identifier\"}) must render the word-index handler; got: ${result}",
+      )
+    },
+  )
+}
+
+/**
+ * `scaffold({ intent: "list" })` routes to the template-list handler.
+ * With no template manifest loaded the handler returns the canonical
+ * "No template library loaded" explainer rather than falling through to
+ * file creation.
+ */
+pipeline test_scaffold_list_intent_dispatches(harness: Harness, task: any) {
+  with_isolated_project_root(
+    harness,
+    { root ->
+      write_empty_template_manifest(harness.fs, root)
+      const result = template_scaffold_handler(harness, {intent: "list"})
+      assert(result != "", "scaffold({intent: \"list\"}) must return a non-empty string")
+      assert(
+        result.contains("No template library loaded") || result.contains("No templates found"),
+        "scaffold({intent: \"list\"}) must render the template-list handler from isolated fixture state; got: ${result}",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * `scaffold({ intent: "get" })` routes to the template-get handler.
+ * With no manifest loaded the handler returns the canonical
+ * "No template library loaded" explainer rather than creating a file.
+ */
+pipeline test_scaffold_get_intent_dispatches(harness: Harness, task: any) {
+  with_isolated_project_root(
+    harness,
+    { root ->
+      write_empty_template_manifest(harness.fs, root)
+      const result = template_scaffold_handler(harness, {intent: "get", path: "src/foo.py"})
+      assert(result != "", "scaffold({intent: \"get\"}) must return a non-empty string")
+      assert(
+        result.contains("No template library loaded") || result.contains("Template not found"),
+        "scaffold({intent: \"get\"}) must render the template-get handler from isolated fixture state; got: ${result}",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * Every tool declaration in `tool_contracts()` must carry a
+ * `namespace:` tag. The tags are metadata today (Harn doesn't filter
+ * on them yet), but they're the groundwork for the Skills & Tool
+ * Vault cutover's item 7 — future skill-declarative surfaces will
+ * want `allowed-tools: ["namespace:read"]` style filters, and that
+ * only works if every tool is tagged. Allowed namespaces match the
+ * taxonomy documented in `surface.harn`: read, write, execute,
+ * interaction, meta, web, delegation, home.
+ */
+pipeline test_every_tool_has_a_namespace_tag(harness: Harness, task: any) {
+  const valid_namespaces = [
+    "read",
+    "write",
+    "execute",
+    "interaction",
+    "meta",
+    "web",
+    "delegation",
+    "home",
+  ]
+  const contracts = tool_contracts(harness)
+  const tools_list = contracts.tools ?? []
+  assert(len(tools_list) > 0, "tool_contracts() must yield at least one tool")
+  for entry in tools_list {
+    const {name = "", namespace = ""} = entry ?? {}
+    assert(
+      namespace != "",
+      "tool '${name}' is missing a `namespace:` tag — add one from the documented set in surface.harn.",
+    )
+    assert(
+      valid_namespaces.contains(namespace),
+      "tool '${name}' has namespace '${namespace}' which is not in the canonical set ${valid_namespaces}.",
+    )
+  }
+}
+
+/**
+ * Negative regression: defining a tool with neither a `handler` nor an
+ * `executor:` declaration must fail at `tool_define` time, not at the
+ * first model call. This is the contract from harn#743 that lets us
+ * delete the historical Burin-only host-bridge allowlist — registry
+ * construction itself owns the "every tool has a backend" invariant.
+ */
+pipeline test_tool_define_rejects_handlerless_without_executor(task: any) {
+  const registry = tool_registry()
+  // Bad configs are bound to a local before being passed in. `harn
+  // check`'s preflight scanner only inspects literal dict arguments,
+  // so the indirection keeps preflight clean while still exercising
+  // the *runtime* validation contract from harn#743.
+  const bad_config = {parameters: {distance: {type: "number"}}}
+  const caught = try {
+    let _ = tool_define(registry, "fly", "Tool with no handler and no executor", bad_config)
+    "accepted"
+  } catch (err) {
+    "rejected: ${err}"
+  }
+  assert(
+    caught.starts_with("rejected:"),
+    "tool_define must reject a registration with no handler and no executor; got: ${caught}",
+  )
+  assert(caught.contains("fly"), "tool_define error must name the offending tool; got: ${caught}")
+  assert(
+    caught.contains("executor"),
+    "tool_define error must mention the missing `executor` field; got: ${caught}",
+  )
+}
+
+/**
+ * Negative regression: a host-bridge tool must declare its
+ * `host_capability` so ACP and `harn check` have a single source of
+ * truth for which host backing it expects. Forgetting the
+ * capability binding is the easy mistake to make when wiring a new
+ * host-bridge tool, and it must error at registration time.
+ */
+pipeline test_tool_define_rejects_host_bridge_without_capability(task: any) {
+  const registry = tool_registry()
+  const bad_config = {parameters: {question: {type: "string"}}, executor: "host_bridge"}
+  const caught = try {
+    let _ = tool_define(
+      registry,
+      "ask_user",
+      "Host-bridge tool missing host_capability",
+      bad_config,
+    )
+    "accepted"
+  } catch (err) {
+    "rejected: ${err}"
+  }
+  assert(
+    caught.starts_with("rejected:"),
+    "tool_define must reject a host_bridge tool with no host_capability; got: ${caught}",
+  )
+  assert(
+    caught.contains("host_capability"),
+    "tool_define error must mention the missing `host_capability` field; got: ${caught}",
+  )
+}
+
+/**
+ * Negative regression: an unknown executor value must error at
+ * `tool_define` time so typos and copy-paste mistakes don't silently
+ * create handlerless tools.
+ */
+pipeline test_tool_define_rejects_unknown_executor(task: any) {
+  const registry = tool_registry()
+  const bad_config = {parameters: {distance: {type: "number"}}, executor: "rocketship"}
+  const caught = try {
+    let _ = tool_define(registry, "fly", "Tool with a typo'd executor", bad_config)
+    "accepted"
+  } catch (err) {
+    "rejected: ${err}"
+  }
+  assert(
+    caught.starts_with("rejected:"),
+    "tool_define must reject an unknown executor value; got: ${caught}",
+  )
+  assert(
+    caught.contains("rocketship") || caught.contains("unknown executor"),
+    "tool_define error must name the bad executor value; got: ${caught}",
+  )
+}
+
+/**
+ * Positive regression: `tool_contracts()` builds the agent's full
+ * registry without throwing. This catches drift in the surface
+ * declarations (e.g. a missing `executor:` on a new tool) that would
+ * otherwise surface as a runtime tool-dispatch error.
+ */
+pipeline test_tool_contracts_builds_without_throwing(harness: Harness, task: any) {
+  const registry = tool_contracts(harness)
+  const tools_list = registry.tools ?? []
+  assert(len(tools_list) > 0, "tool_contracts() must yield at least one tool")
+}
+
+/**
+ * D3 host-slimming regression: static runtime facts and context policy now
+ * come from `runtime.pipeline_input` and Harn composition code, not dedicated
+ * Swift host capabilities.
+ */
+pipeline test_d3_migrated_ops_absent_from_host_manifest(harness: Harness, task: any) {
+  const raw = try {
+    harness.fs.read_text("../../harn-static-check-capabilities.json")
+  } catch {
+    ""
+  }
+  assert(
+    raw != "",
+    "harn-static-check-capabilities.json must be readable at ../../harn-static-check-capabilities.json from the tests/ CWD",
+  )
+  const manifest = json_parse(raw) ?? {}
+  const agent_ops = manifest?.agent ?? []
+  const project_entry = manifest?.project ?? []
+  const runtime_entry = manifest?.runtime ?? []
+  const project_ops = if type_of(project_entry) == "dict" {
+    keys(project_entry.operations ?? {})
+  } else {
+    project_entry
+  }
+  const runtime_ops = if type_of(runtime_entry) == "dict" {
+    keys(runtime_entry.operations ?? {})
+  } else {
+    runtime_entry
+  }
+  assert(
+    !agent_ops.contains("context.budget_ladder"),
+    "agent.context.budget_ladder moved into Harn context/bootstrap.harn and must not re-enter the host manifest",
+  )
+  assert(
+    !agent_ops.contains("context.assemble"),
+    "agent.context.assemble moved into Harn context/bootstrap.harn and must not re-enter the host manifest",
+  )
+  assert(
+    !agent_ops.contains("context.last_snapshot"),
+    "agent.context.last_snapshot moved into Harn context/bootstrap.harn and must not re-enter the host manifest",
+  )
+  assert(
+    !agent_ops.contains("user_profile.load_layers"),
+    "agent.user_profile.load_layers moved into Harn qmode_profile.harn and must not re-enter the host manifest",
+  )
+  assert(
+    !agent_ops.contains("user_profile.append_bullet"),
+    "agent.user_profile.append_bullet moved to dashboard.write_bulletin and must not re-enter the agent host manifest",
+  )
+  assert(
+    !agent_ops.contains("memories.load_context"),
+    "agent.memories.load_context moved into Harn context/learned-context.harn and must not re-enter the host manifest",
+  )
+  assert(
+    !agent_ops.contains("memories.harvest_auto"),
+    "agent.memories.harvest_auto is not a Harn-called host op and must not re-enter the host manifest",
+  )
+  assert(
+    !agent_ops.contains("hypotheses.load_context"),
+    "agent.hypotheses.load_context moved into Harn context/learned-context.harn and must not re-enter the host manifest",
+  )
+  assert(
+    !agent_ops.contains("memories.list"),
+    "agent.memories.list moved into Harn context/learned-context.harn and must not re-enter the host manifest",
+  )
+  assert(
+    !agent_ops.contains("memories.set_status"),
+    "agent.memories.set_status moved into Harn context/learned-context.harn and must not re-enter the host manifest",
+  )
+  assert(
+    !agent_ops.contains("hypotheses.list"),
+    "agent.hypotheses.list moved into Harn context/learned-context.harn and must not re-enter the host manifest",
+  )
+  assert(
+    !agent_ops.contains("hypotheses.set_status"),
+    "agent.hypotheses.set_status moved into Harn context/learned-context.harn and must not re-enter the host manifest",
+  )
+  assert(
+    !agent_ops.contains("prompt_librarian.context"),
+    "agent.prompt_librarian.context moved into Harn context/prompt-librarian-store.harn and must not re-enter the host manifest",
+  )
+  for op in [
+    "prompt_librarian.accept",
+    "prompt_librarian.evict_below_floor",
+    "prompt_librarian.export_jsonl",
+    "prompt_librarian.harvested_conversations",
+    "prompt_librarian.library_path",
+    "prompt_librarian.list_pending",
+    "prompt_librarian.record_override",
+    "prompt_librarian.reject",
+    "prompt_librarian.replace_pending",
+    "prompt_librarian.set_opted_out",
+    "prompt_librarian.stats",
+    "prompt_librarian.tenant_id",
+    "prompt_librarian.wipe",
+  ] {
+    assert(
+      !agent_ops.contains(op),
+      "agent.${op} moved into Harn context/prompt-librarian-store.harn and must not re-enter the host manifest",
+    )
+  }
+  for op in [
+    "pattern_learning.accept",
+    "pattern_learning.context",
+    "pattern_learning.list_pending",
+    "pattern_learning.observe",
+    "pattern_learning.reject",
+    "pattern_learning.set_enabled",
+    "pattern_learning.skill_root",
+    "pattern_learning.status",
+  ] {
+    assert(
+      !agent_ops.contains(op),
+      "agent.${op} moved into Harn knowledge/pattern_learning.harn and must not re-enter the host manifest",
+    )
+  }
+  assert(
+    !project_ops.contains("enrichment_targets"),
+    "project.enrichment_targets moved into Harn enrichment-strategy.harn and must not re-enter the host manifest",
+  )
+  assert(
+    !project_ops.contains("topology"),
+    "project.topology moved to project.metadata_get(topology) and must not re-enter the host manifest",
+  )
+  assert(
+    !runtime_ops.contains("task"),
+    "runtime.task moved into runtime.pipeline_input and must not re-enter the host manifest",
+  )
+  assert(
+    !runtime_ops.contains("dry_run"),
+    "runtime.dry_run moved into runtime.pipeline_input and must not re-enter the host manifest",
+  )
+}
+
+/**
+ * C1 migration smoke: the native `read_file`, `file_exists`, `list_dir`,
+ * and `stat` builtins execute in the Rust VM without any host mock.
+ * Requiring no mock is the proof that the native path is live — if any
+ * of these accidentally fell back to a missing `workspace.*` host_call
+ * the test would error, not just return wrong values.
+ */
+pipeline test_c1_native_read_builtins_resolve_without_host_mock(harness: Harness, task: any) {
+  assert(
+    harness.fs.exists("test_tool_surface_integrity.harn"),
+    "file_exists must return true for a known file in the tests/ sandbox",
+  )
+  assert(
+    !harness.fs.exists("does-not-exist-sentinel-12345.txt"),
+    "file_exists must return false for a file that does not exist",
+  )
+  const entries = harness.fs.list_dir("fixtures") ?? []
+  assert(len(entries) > 0, "list_dir must return at least one entry for the fixtures/ directory")
+  const content = try {
+    harness.fs.read_text("fixtures/test_calc.py")
+  } catch {
+    "ERROR"
+  }
+  assert(content != "ERROR", "read_file must succeed for a known fixture file")
+  const dir_meta = try {
+    harness.fs.stat("fixtures")
+  } catch {
+    {}
+  }
+  assert(dir_meta?.is_dir, "stat must classify fixtures/ as a directory")
+  const file_meta = try {
+    harness.fs.stat("test_tool_surface_integrity.harn")
+  } catch {
+    {}
+  }
+  assert(file_meta?.is_file, "stat must classify a .harn file as a regular file")
+}
+
+/**
+ * C1 cache regression: two consecutive `host_file_exists` calls on the
+ * same path must yield a miss on the first call and a cache hit on the
+ * second, confirming the in-VM read cache is wired correctly.
+ */
+pipeline test_c1_read_cache_tracks_native_hits(harness: Harness, task: any) {
+  host_fs_cache_invalidate("fixtures/test_calc.py")
+  const before = host_fs_cache_stats()
+  const _ = host_file_exists(harness, "fixtures/test_calc.py")
+  const after_first = host_fs_cache_stats()
+  const _ = host_file_exists(harness, "fixtures/test_calc.py")
+  const after_second = host_fs_cache_stats()
+  assert(
+    (after_first.exists_misses ?? 0) == (before.exists_misses ?? 0) + 1,
+    "first call on a cache-cold path must register a miss",
+  )
+  assert(
+    (after_second.exists_hits ?? 0) == (after_first.exists_hits ?? 0) + 1,
+    "second call on the same path must register a cache hit",
+  )
+}

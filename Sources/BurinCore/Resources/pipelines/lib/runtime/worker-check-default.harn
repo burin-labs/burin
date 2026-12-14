@@ -1,0 +1,66 @@
+/**
+ * The check a worker proves its unit with when the coordinator names none.
+ *
+ * Only a check the project states counts: one the user set or told Burin, or
+ * wrote in the agent guidance, or one the repository declares (a task-runner
+ * target, CI, a test framework's config). A learned command or a manifest
+ * recipe is a guess, and a worker given a guess could be held to the wrong bar,
+ * so with no stated check the worker starts without one and hands back
+ * `unverified`.
+ */
+import {
+  CheckSource,
+  project_check_candidates,
+  project_check_candidates_for,
+} from "../project/checks"
+import { command_matches_hidden_oracle } from "./completion-judge-shards/project-verify-command"
+
+const STATED_CHECK_SOURCES: list<CheckSource> = ["user_stated", "repo_declared"]
+
+/** The project's stated verify (or test) check for `folder`, or "" when it states none. */
+pub fn declared_worker_check(harness: Harness, folder: string = "") -> string {
+  const candidates = try {
+    project_check_candidates(harness, folder)
+  } catch {
+    []
+  }
+  for item in project_check_candidates_for(candidates, "verify") {
+    // A check scoped to a subfolder would run from the wrong place at the
+    // worktree root.
+    if STATED_CHECK_SOURCES.contains(item.source) && item.cwd == "" && item.command {
+      return item.command
+    }
+  }
+  return ""
+}
+
+fn without_verify_command(args: dict) -> dict {
+  let kept = {}
+  for key in args.keys() {
+    if key != "verify_command" {
+      kept = kept + {[key]: args[key]}
+    }
+  }
+  return kept
+}
+
+/**
+ * `start_worker` arguments with the check the worker proves its unit with: the
+ * one given, else the project's stated check. A worker's check is run and its
+ * output shown to the worker's model, so a command that repeats a hidden
+ * pipeline-input oracle is never handed on, whether the model passed it or the
+ * project states it. A verifier the task or the project named is not hidden.
+ */
+pub fn start_worker_args_with_declared_check(harness: Harness, args: dict) -> dict {
+  const given = type_of(args?.verify_command) == "string" ? args.verify_command.trim() : ""
+  if given && !command_matches_hidden_oracle(pick(harness, ["env", "agent"]), given) {
+    return args
+  }
+  const rest = without_verify_command(args)
+  const folder = type_of(args?.folder) == "string" ? args.folder.trim() : ""
+  const command = declared_worker_check(harness, folder)
+  if command && !command_matches_hidden_oracle(pick(harness, ["env", "agent"]), command) {
+    return rest + {verify_command: command}
+  }
+  return rest
+}

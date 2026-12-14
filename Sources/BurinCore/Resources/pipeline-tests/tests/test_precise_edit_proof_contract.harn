@@ -1,0 +1,128 @@
+import { codeindex_normalize_edit_result } from "../../pipelines/lib/host/codeindex"
+import {
+  PreciseEditProof,
+  precise_edit_proof_from_value,
+} from "../../pipelines/lib/types/precise-edit-proof"
+import {
+  TOOL_HANDLER_OUTPUT_SCHEMA,
+  tool_handler_completed,
+  tool_handler_envelope,
+} from "../../pipelines/lib/types/tool-handler-result"
+
+fn measured_proof() -> PreciseEditProof {
+  return {
+    schema: "harn.edit_proof.v1",
+    files: [
+      {
+        path: "src/widget.rs",
+        site_kind: "edits",
+        site_count: 2,
+        sites: [{before_line: 1, after_line: 1, before: "Old", after: "New"}],
+        omitted_sites: 1,
+        syntax: {status: "passed", engine: "tree-sitter", detail: ""},
+      },
+    ],
+    file_count: 1,
+    site_count: 2,
+    preserved: {
+      status: "checked",
+      site_count: 1,
+      sites: [{path: "src/other.rs", line: 1, text: "Old", reason: "different binding"}],
+      omitted_sites: 0,
+    },
+    semantics: {
+      status: "not_run",
+      engine: "none",
+      elapsed_ms: nil,
+      detail: "no semantic check requested",
+    },
+  }
+}
+
+/** A measured result stays typed, including omitted sites and honest check status. */
+pipeline test_precise_edit_proof_decodes_measured_totals() {
+  const proof = precise_edit_proof_from_value(measured_proof())
+  assert(proof != nil, "the complete known schema is accepted")
+  const file = proof.files[0]
+  assert(file != nil, "the file sample is present")
+  assert_eq(file.site_count, 2, "the total includes omitted excerpts")
+  assert_eq(proof.preserved.site_count, 1, "namesakes have a measured count")
+  assert_eq(proof.semantics.status, "not_run", "syntax proof is not semantic proof")
+}
+
+/** Partial or contradictory totals must never become trusted proof. */
+pipeline test_precise_edit_proof_rejects_inconsistent_claims() {
+  const proof = measured_proof()
+  const file = proof.files[0]
+  assert(file != nil, "the fixture has one file")
+  const invalid: list<unknown> = [
+    nil,
+    {},
+    proof + {schema: "harn.edit_proof.v2"},
+    proof + {file_count: 0},
+    proof + {site_count: 1},
+    proof + {files: [file + {site_count: -1}]},
+    proof + {files: [file + {omitted_sites: 0}]},
+    proof + {files: [file + {sites: [{before_line: 0, after_line: 1, before: "a", after: "b"}]}]},
+    proof + {files: [file + {syntax: {status: "green", engine: "tree-sitter", detail: ""}}]},
+    proof + {files: [file, file], file_count: 2, site_count: 4},
+    proof + {preserved: proof.preserved + {site_count: 0}},
+    proof + {preserved: {status: "checked", site_count: nil, sites: [], omitted_sites: 0}},
+    proof + {preserved: {status: "unavailable", site_count: 0, sites: [], omitted_sites: 0}},
+    proof + {semantics: {status: "passed", engine: "tsc", elapsed_ms: -1, detail: ""}},
+    proof + {semantics: {status: "passed", engine: "", elapsed_ms: 1, detail: ""}},
+    proof + {files: [file + {syntax: {status: "passed", engine: "", detail: ""}}]},
+  ]
+  for value in invalid {
+    assert_eq(precise_edit_proof_from_value(value), nil, "contradictory proof is rejected")
+  }
+  assert(
+    precise_edit_proof_from_value(
+      proof + {preserved: {status: "unavailable", site_count: nil, sites: [], omitted_sites: 0}},
+    )
+      != nil,
+    "an unmeasured namesake census remains explicitly unavailable",
+  )
+}
+
+/** The real shared edit decoder keeps mutation truth when optional proof is unreadable. */
+pipeline test_bad_precise_edit_proof_preserves_applied_edit(harness: Harness) {
+  const fixtures = json_parse(
+    harness.fs.read_text("../fixtures/code-index-refactor-responses.json"),
+  )
+  const applied = fixtures.change_signature.applied
+  for optional in [{}, {proof: measured_proof()}, {proof: {schema: "unknown"}}] {
+    const result = codeindex_normalize_edit_result("change_signature", applied + optional)
+    assert(result != nil && result.applied, "proof failure cannot erase an applied mutation")
+    assert_eq(result.result, "applied", "the backend outcome survives")
+  }
+  const valid = codeindex_normalize_edit_result(
+    "change_signature",
+    applied + {proof: measured_proof()},
+  )
+  assert(valid.proof != nil, "validated proof crosses the transport boundary")
+  const malformed = codeindex_normalize_edit_result(
+    "change_signature",
+    applied + {proof: {schema: "unknown"}},
+  )
+  assert_eq(malformed.proof, nil, "unknown proof stays unavailable")
+}
+
+/** Untrusted object results cannot trade a real mutation for malformed proof. */
+pipeline test_tool_handler_transports_only_valid_proof() {
+  const mutation = {mutation_status: "applied", changed_paths: ["src/widget.rs"]}
+  for proof in [nil, {schema: "unknown"}, measured_proof()] {
+    const envelope = tool_handler_envelope(tool_handler_completed("Applied", mutation, proof))
+    assert_eq(envelope.data.mutation_status, "applied", "proof cannot erase mutation truth")
+    assert_eq(envelope.data.changed_paths, mutation.changed_paths, "changed paths survive")
+    assert(
+      schema_is(envelope.data, schema_from_json_schema(TOOL_HANDLER_OUTPUT_SCHEMA)),
+      "the public output schema includes the same proof contract",
+    )
+    if precise_edit_proof_from_value(proof) == nil {
+      assert(!envelope.data.keys().contains("proof"), "absent or invalid proof adds no key")
+    } else {
+      assert_eq(envelope.data.proof, proof, "valid proof crosses the machine boundary intact")
+    }
+  }
+}

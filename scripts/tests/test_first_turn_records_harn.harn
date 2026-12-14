@@ -1,0 +1,335 @@
+import { session_store_append } from "std/session-store"
+import { with_temp_dir } from "std/testing"
+import {
+  tool_result_run_outcome_typed_read,
+  tool_run_outcome_from_facts,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/tools/run-result-fields"
+import { FIRST_TURN_PROMPTS } from "../lib/first-turn-prompts"
+import { first_turn_wasted_calls } from "../lib/first-turn-prompts"
+import { first_turn_session_record, first_turn_tool } from "../lib/first-turn-records"
+
+const REPLY: string = "SSEParser buffers events; parse_sse_lines yields parsed events."
+
+pipeline test_durable_failed_command_cannot_become_a_successful_call(harness: Harness) {
+  const outcome = json_parse(
+    json_stringify(tool_run_outcome_from_facts("failed", 7, "printf witness")),
+  )
+  for envelope in [
+    {_harn: {data: {run_outcome: outcome}}},
+    {raw_output: {outcome: "ok", data: {run_outcome: outcome}}},
+    {data: {run_outcome: outcome}},
+  ] {
+    const tool = first_turn_tool({tool_name: "run", status: "completed"} + envelope)
+    assert_eq(tool.exit_code, 7)
+    assert_eq(len(first_turn_wasted_calls([tool])), 1)
+  }
+  const expected = json_parse(json_stringify(tool_run_outcome_from_facts("failed", 1, "make test")))
+  const test_call = first_turn_tool(
+    {tool_name: "run", status: "completed", _harn: {data: {run_outcome: expected}}},
+  )
+  assert_eq(
+    first_turn_wasted_calls([test_call]),
+    [],
+    "an observed failing test is expected before repair",
+  )
+  const missing = first_turn_tool({tool_name: "run", status: "completed"})
+  assert_eq(
+    len(first_turn_wasted_calls([missing])),
+    1,
+    "missing command facts cannot prove success",
+  )
+  const running = json_parse(
+    json_stringify(
+      tool_run_outcome_from_facts("running", nil, "sleep 30", "", nil, "owned-handle"),
+    ),
+  )
+  const acknowledged = first_turn_tool(
+    {tool_name: "run", status: "completed", _harn: {data: {run_outcome: running}}},
+  )
+  assert_eq(
+    first_turn_wasted_calls([acknowledged]),
+    [],
+    "an acknowledged background start is not a failed dispatch",
+  )
+}
+
+fn fixture(
+  harness: Harness,
+  project: string,
+  publish: bool = true,
+  steer: string? = nil,
+  tool: dict? = nil,
+) -> dict {
+  const prompt = FIRST_TURN_PROMPTS.filter({ row -> row.id == "explain" }).to_list()[0]
+  const sid = "expected-session"
+  if tool != nil {
+    session_store_append(
+      harness.agent,
+      sid,
+      {
+        record: "transcript",
+        transcript_event: {kind: "tool_call_update", role: "tool", text: "", metadata: tool},
+      },
+      {root: project, kind_type: "tool_call_update"},
+    )
+  }
+  if steer != nil {
+    session_store_append(
+      harness.agent,
+      sid,
+      {
+        record: "transcript",
+        raw_message: {role: "user", injectedMode: "finish_step"},
+        transcript_event: {kind: "message", role: "user", text: steer},
+      },
+      {root: project, kind_type: "message"},
+    )
+  }
+  if publish {
+    session_store_append(
+      harness.agent,
+      sid,
+      {
+        record: "transcript",
+        transcript_event: {
+          kind: "assistant_publication",
+          role: "assistant",
+          text: REPLY,
+          metadata: {schema: "harn.assistant_publication.v1"},
+        },
+      },
+      {root: project, kind_type: "assistant_publication"},
+    )
+  }
+  session_store_append(
+    harness.agent,
+    sid,
+    {
+      record: "transcript",
+      transcript_event: {
+        kind: "agent_run_terminal",
+        role: "assistant",
+        text: "",
+        metadata: {
+          terminal: {kind: "natural", owner: "agent", reason: "natural"},
+          visible_reply: REPLY,
+        },
+      },
+    },
+    {root: project, kind_type: "agent_run_terminal"},
+  )
+  const db = harness.sqlite.open(path_join(project, ".harn", "session-store.sqlite"))
+  sqlite_execute(db, "update sessions set cwd = ? where id = ?", [project, sid])
+  sqlite_close(db)
+  return {
+    session_id: sid,
+    project: project,
+    prompt: prompt.prompt,
+    surface: "ide",
+    outcome: "completed",
+    error_notice: false,
+    visible_reply_observed: true,
+    progress_observed: true,
+    cleanup: {pending: 0, observed: 1, scope: "recorded-identities"},
+    view: {
+      run: {session_id: sid, status: "completed", task: prompt.prompt},
+      usage: {call_count: 1, cost_usd: 0.0, usage_unknown_calls: 0, unpriced_calls: 0},
+    },
+  }
+}
+
+pipeline test_canonical_failed_command_retains_exit_and_waste(harness: Harness) {
+  const prompt = FIRST_TURN_PROMPTS.filter({ row -> row.id == "explain" }).to_list()[0]
+  const outcome = json_parse(
+    json_stringify(
+      tool_run_outcome_from_facts("failed", 7, "printf witness", "", 12, "", "", false),
+    ),
+  )
+  const event = {tool_name: "run", status: "completed", _harn: {data: {run_outcome: outcome}}}
+  const typed = tool_result_run_outcome_typed_read(event)
+  assert_eq(typed.status, "established")
+  assert_eq(typed.outcome?.signal, "")
+  assert_eq(typed.outcome?.timed_out, false)
+  for delta in [{schema: "invalid"}, {exit_code: "7"}, {signal: 9}, {timed_out: "false"}] {
+    assert_eq(
+      tool_result_run_outcome_typed_read({_harn: {data: {run_outcome: outcome + delta}}}).status,
+      "rejected",
+    )
+  }
+  assert_eq(tool_result_run_outcome_typed_read({}).status, "absent")
+  assert_eq(
+    tool_result_run_outcome_typed_read({_harn: {data: {run_outcome: {command_status: "unknown"}}}})
+      .status,
+    "absent",
+  )
+  with_temp_dir(
+    harness.fs,
+    { project ->
+      const capture = fixture(harness, project, true, nil, event)
+      const record = first_turn_session_record(
+        pick(harness, ["fs", "sqlite"]),
+        capture,
+        prompt,
+        project,
+        "ide",
+      )
+      assert_eq(record.unmeasured, [])
+      assert_eq(len(record.tools), 1)
+      assert_eq(record.tools[0]?.exit_code, 7)
+      assert_eq(len(first_turn_wasted_calls(record.tools)), 1)
+    },
+  )
+}
+
+pipeline test_deferred_call_is_not_a_wasted_call(harness: Harness) {
+  const prompt = FIRST_TURN_PROMPTS.filter({ row -> row.id == "explain" }).to_list()[0]
+  const deferred = {tool_call_id: "deferred-run", tool_name: "run", status: "failed"}
+  with_temp_dir(
+    harness.fs,
+    { project ->
+      const capture = fixture(harness, project, true, nil, deferred)
+      let record = first_turn_session_record(
+        pick(harness, ["fs", "sqlite"]),
+        capture,
+        prompt,
+        project,
+        "ide",
+      )
+      assert_eq(len(first_turn_wasted_calls(record.tools)), 1, "an unexplained failure is wasted")
+      session_store_append(
+        harness.agent,
+        capture.session_id,
+        {
+          record: "transcript",
+          transcript_event: {
+            kind: "tool_batch_disposition",
+            role: "tool",
+            text: "",
+            metadata: {
+              receipt: {
+                schema: "harn.agent_tool_batch_disposition.v1",
+                disposition: "deferred",
+                tool_call_id: "deferred-run",
+              },
+            },
+          },
+        },
+        {root: project, kind_type: "tool_batch_disposition"},
+      )
+      record = first_turn_session_record(
+        pick(harness, ["fs", "sqlite"]),
+        capture,
+        prompt,
+        project,
+        "ide",
+      )
+      assert_eq(record.tools, [], "a deferred call never ran")
+    },
+  )
+}
+
+pipeline test_interactive_reader_requires_the_exact_session_and_publication(harness: Harness) {
+  const prompt = FIRST_TURN_PROMPTS.filter({ row -> row.id == "explain" }).to_list()[0]
+  with_temp_dir(
+    harness.fs,
+    { project ->
+      const caps = pick(harness, ["fs", "sqlite"])
+      const capture = fixture(harness, project)
+      const measured = first_turn_session_record(caps, capture, prompt, project, "ide")
+      assert_eq(measured.unmeasured, [])
+      assert_eq(measured.settled, true)
+      assert_eq(measured.final_text, REPLY)
+      assert_eq(measured.cost_usd, 0.0, "a priced zero is a measured value")
+      for delta in [
+        {session_id: "wrong-session"},
+        {session_id: ""},
+        {surface: "headless"},
+        {project: "another-project"},
+        {prompt: "another request"},
+        {cleanup: {pending: 1, observed: 1}},
+        {cleanup: {pending: nil, observed: 1}},
+        {cleanup: {pending: 0, observed: 0}},
+        {cleanup: {pending: 0, observed: 1, scope: "unstated"}},
+        {progress_observed: false},
+        {visible_reply_observed: false},
+        {view: capture.view + {usage: {call_count: 0}}},
+      ] {
+        const refused = first_turn_session_record(caps, capture + delta, prompt, project, "ide")
+        assert(len(refused.unmeasured) > 0, "incomplete capture must remain unmeasured: ${delta}")
+      }
+    },
+  )
+}
+
+pipeline test_terminal_prose_without_a_publication_cannot_become_a_reply(harness: Harness) {
+  const prompt = FIRST_TURN_PROMPTS.filter({ row -> row.id == "explain" }).to_list()[0]
+  with_temp_dir(
+    harness.fs,
+    { project ->
+      const caps = pick(harness, ["fs", "sqlite"])
+      const capture = fixture(harness, project, false)
+      const record = first_turn_session_record(caps, capture, prompt, project, "ide")
+      assert_eq(record.settled, false)
+      assert_eq(record.final_text, "")
+      assert(record.unmeasured.contains("published terminal reply"))
+    },
+  )
+}
+
+pipeline test_mid_run_direction_must_have_reached_the_canonical_session(harness: Harness) {
+  const base = FIRST_TURN_PROMPTS.filter({ row -> row.id == "explain" }).to_list()[0]
+  const steer = "Actually, do not change any code. Just tell me which test fails and why."
+  const prompt = base + {steer: steer}
+  with_temp_dir(
+    harness.fs,
+    { project ->
+      const capture = fixture(harness, project)
+      const absent = first_turn_session_record(
+        pick(harness, ["fs", "sqlite"]),
+        capture,
+        prompt,
+        project,
+        "ide",
+      )
+      assert(absent.unmeasured.contains("applied mid-run direction"))
+    },
+  )
+  with_temp_dir(
+    harness.fs,
+    { project ->
+      const capture = fixture(harness, project, true, steer)
+      const applied = first_turn_session_record(
+        pick(harness, ["fs", "sqlite"]),
+        capture,
+        prompt,
+        project,
+        "ide",
+      )
+      assert_eq(applied.unmeasured, [])
+    },
+  )
+}
+
+pipeline test_missing_or_corrupt_store_is_never_a_clean_empty_run(harness: Harness) {
+  const prompt = FIRST_TURN_PROMPTS.filter({ row -> row.id == "explain" }).to_list()[0]
+  with_temp_dir(
+    harness.fs,
+    { project ->
+      const caps = pick(harness, ["fs", "sqlite"])
+      const capture = {
+        session_id: "absent",
+        project: project,
+        prompt: prompt.prompt,
+        surface: "ide",
+      }
+      const absent = first_turn_session_record(caps, capture, prompt, project, "ide")
+      assert(absent.unmeasured.contains("canonical session"))
+      assert_eq(absent.settled, false)
+      harness.fs.mkdir(path_join(project, ".harn"), true)
+      harness.fs.write_text(path_join(project, ".harn", "session-store.sqlite"), "corrupt")
+      const corrupt = first_turn_session_record(caps, capture, prompt, project, "ide")
+      assert(corrupt.unmeasured.contains("canonical session"))
+      assert_eq(corrupt.settled, false)
+    },
+  )
+}

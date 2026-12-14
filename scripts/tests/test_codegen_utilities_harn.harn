@@ -1,0 +1,176 @@
+import { project_headless_arguments } from "../generate-headless-cli-arguments"
+import { project_host_capabilities } from "../generate-host-capability-surface"
+import { command_catalog, command_projections, command_tree } from "../lib/command-catalog"
+import { sync_artifacts } from "../lib/repository-scripts"
+
+pipeline test_command_catalog_reads_the_native_contract_and_preserves_both_shipped_tables(
+  harness: Harness,
+) {
+  const root = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const native = harness.process.run(
+    {program: path_join(root, "scripts/harnw"), args: ["--argument-schema"], cwd: root},
+  )
+  assert(native.success, native.stderr)
+  const catalog = command_catalog(
+    json_parse(harness.fs.read_text(path_join(root, "spec/slash-command-catalog.json"))),
+  )
+  const files = command_projections(catalog, command_tree(json_parse(native.stdout)))
+  assert_eq(len(files), 2)
+  for file in files {
+    assert_eq(file.content, harness.fs.read_text(path_join(root, file.path)))
+  }
+  for invalid in [
+    catalog + {commands: []},
+    catalog + {commands: [catalog.commands[0], catalog.commands[0]]},
+  ] {
+    assert(
+      is_err(
+        try {
+          command_catalog(invalid)
+        },
+      ),
+    )
+  }
+  for invalid in [{}, {ok: true, schemaVersion: 1, data: {name: "harn", subcommands: []}}] {
+    assert(
+      is_err(
+        try {
+          command_tree(invalid)
+        },
+      ),
+    )
+  }
+}
+
+pipeline test_host_capabilities_project_dispositions_and_optional_methods() {
+  const files = project_host_capabilities(
+    {
+      schemaVersion: "burin.host-capability-surface/v1",
+      capabilities: [
+        {
+          namespace: "editor",
+          headless: {supported: false, reason: "native only"},
+          methods: [{name: "open"}],
+        },
+        {
+          namespace: "workspace",
+          headless: {supported: true},
+          methods: [
+            {name: "read"},
+            {name: "edit", optional: true, headless: {supported: false, reason: "read only"}},
+          ],
+        },
+      ],
+    },
+  )
+  assert_eq(len(files), 2)
+  const canonical = files[0]
+  const headless = files[1]
+  assert(canonical != nil && headless != nil, "both host projections must be present")
+  assert_eq(
+    json_parse(canonical.content),
+    {editor: ["open"], workspace: {operations: {edit: {optional: true}, read: {}}}},
+  )
+  assert_eq(
+    json_parse(headless.content),
+    {
+      schemaVersion: "burin.headless-host-surface/v1",
+      supported: {workspace: ["read"]},
+      unsupportedCapabilities: {editor: "native only"},
+      unsupportedOperations: {"workspace.edit": "read only"},
+    },
+  )
+}
+
+pipeline test_host_capabilities_reject_empty_missing_duplicate_and_malformed_dispositions() {
+  const invalid: list<unknown> = [
+    [],
+    [{namespace: "files", methods: []}],
+    [{namespace: "files", methods: [{name: "read"}]}],
+    [{namespace: "files", headless: {supported: true, reason: "wrong"}, methods: [{name: "read"}]}],
+    [{namespace: "files", headless: {supported: false, reason: " "}, methods: [{name: "read"}]}],
+    [{namespace: "files", headless: {supported: true}, methods: [{name: "read"}, {name: "read"}]}],
+    [
+      {
+        namespace: "files",
+        headless: {supported: true},
+        methods: [{name: "read", optional: "true"}],
+      },
+    ],
+  ]
+  for capabilities in invalid {
+    const result = try {
+      project_host_capabilities(
+        {schemaVersion: "burin.host-capability-surface/v1", capabilities: capabilities},
+      )
+    }
+    assert(is_err(result), "invalid registry must fail: ${json_stringify(capabilities)}")
+  }
+}
+
+pipeline test_headless_arguments_preserve_parser_fields_and_strip_inherited_help() {
+  const inherited = {
+    id: "manifest",
+    global: true,
+    action: "set",
+    long: "manifest",
+    possibleValues: ["a"],
+  }
+  const local = {id: "name", global: false, action: "set", index: 1}
+  const help = {id: "help", global: false, action: "help"}
+  const commands = ["persona", "merge-captain", "crystallize"].map(
+    { name ->
+      {
+        name: name,
+        aliases: ["alias"],
+        subcommandRequired: true,
+        arguments: [inherited, help],
+        subcommands: [
+          {name: "show", arguments: [inherited, local, help], subcommands: []},
+          {name: "help", arguments: [], subcommands: []},
+        ],
+      }
+    },
+  )
+    .to_list()
+  const file = project_headless_arguments(
+    {ok: true, schemaVersion: 1, data: {name: "harn", arguments: [], subcommands: commands}},
+    "v1.2.3",
+  )
+  const output = json_parse(file.content)
+  assert_eq(output.commands.persona.aliases, ["alias"])
+  assert_eq(output.commands.persona.arguments, [inherited])
+  assert_eq(
+    output.commands.persona.subcommands,
+    [{name: "show", arguments: [local], subcommands: []}],
+  )
+  assert(
+    is_err(
+      try {
+        project_headless_arguments(
+          {ok: true, schemaVersion: 1, data: {name: "harn", arguments: [], subcommands: []}},
+          "v1",
+        )
+      },
+    ),
+  )
+}
+
+pipeline test_generator_writes_checks_detects_drift_and_recovers(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("codegen-")
+  defer {
+    harness.fs.delete(root)
+  }
+  const file = {path: "nested/generated.json", content: "{\"answer\":42}\n"}
+  const files = [file]
+  const output = pick(harness, ["fs", "stdio"])
+  assert(!sync_artifacts(output, files, true, root))
+  assert(sync_artifacts(output, files, false, root))
+  assert_eq(harness.fs.read_text(path_join(root, file.path)), file.content)
+  assert(sync_artifacts(output, files, true, root))
+  harness.fs.write_text(path_join(root, file.path), "tampered\n")
+  assert(!sync_artifacts(output, files, true, root))
+  assert(sync_artifacts(output, files, false, root))
+  assert(sync_artifacts(output, files, true, root))
+  assert(!sync_artifacts(output, [{path: "missing.txt", content: ""}], true, root))
+}

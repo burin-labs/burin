@@ -1,0 +1,247 @@
+import { stage_deliverable, staged_deliverable } from "./deliverable-loop"
+import { ReviewFinding } from "./review-finding"
+import { normalize_review_rule, review_rule_refusal } from "./review-finding-distinction"
+
+pub type ReviewCandidateCorrection = {
+  candidate_id: string,
+  original_rule: string,
+  original_claim: string,
+  replacement_rule: string,
+  replacement_claim: string,
+}
+
+type CorrectionRequest = {candidate_id: string, replacement_rule: string}
+
+type CorrectionRequests = list<CorrectionRequest>
+
+type CorrectionHistory = list<ReviewCandidateCorrection>
+
+type CorrectionStage = {candidate_corrections?: CorrectionHistory}
+
+pub type ReviewCandidateHistory = {rows: CorrectionHistory, invalid: bool}
+
+pub type ReviewCandidateResolution = {
+  findings: list<ReviewFinding>,
+  candidate_corrections: list<ReviewCandidateCorrection>,
+}
+
+pub type ReviewCandidatePreparationError = {kind: "invalid" | "write_failed", message: string}
+
+/**
+ * Hex digits of the candidate digest the model copies back.
+ *
+ * The whole 64-digit digest was not copyable: on #11292 the reviewer retyped it
+ * with one digit dropped or swapped on most of 17 corrections, and each was
+ * refused as naming no pending candidate. Twelve digits keep a collision among
+ * one review's handful of candidates out of reach.
+ */
+const CANDIDATE_ID_DIGITS: int = 12
+
+/** Identity names one exact staged candidate at this review head, not semantic similarity. */
+pub fn review_candidate_id(identity: string, finding: ReviewFinding) -> string {
+  const digest = sha256_hex(
+    json_stringify(
+      {
+        identity: identity,
+        file: finding.file,
+        rule: finding.rule,
+        quote: finding.quote,
+        claim: finding.claim,
+      },
+    ),
+  )
+  return "candidate-${digest.substring(0, CANDIDATE_ID_DIGITS)}"
+}
+
+/** Omission retains candidates. Existing exact rule/claim corrections remain supported. */
+pub fn retain_review_candidates(
+  previous: list<ReviewFinding>,
+  current: list<ReviewFinding>,
+) -> list<ReviewFinding> {
+  let retained = current
+  for candidate in previous {
+    const named = review_rule_refusal(candidate.rule) == ""
+    if !current.any(
+      { finding -> named ? finding.rule == candidate.rule : finding.claim == candidate.claim },
+    ) {
+      retained = retained + [candidate]
+    }
+  }
+  return retained
+}
+
+pub fn review_candidate_correction_history(raw: unknown) -> ReviewCandidateHistory {
+  if raw == nil {
+    return {rows: [], invalid: false}
+  }
+  if !schema_is(raw, CorrectionStage) {
+    return {rows: [], invalid: true}
+  }
+  return {
+    rows: schema_expect(raw, schema_of(CorrectionStage)).candidate_corrections ?? [],
+    invalid: false,
+  }
+}
+
+/**
+ * Keep malformed staging intact for a named partial recovery instead of overwriting its findings.
+ */
+pub fn stage_review_candidates(
+  fs: HarnessFs,
+  destination: string,
+  identity: string,
+  findings: list<ReviewFinding>,
+) -> bool {
+  const history = review_candidate_correction_history(staged_deliverable(fs, destination, identity))
+  if history.invalid {
+    return false
+  }
+  return stage_deliverable(
+    fs,
+    destination,
+    identity,
+    {findings: findings, candidate_corrections: history.rows},
+  )
+}
+
+/**
+ * Why one correction request cannot apply, or `""` when it can.
+ *
+ * Each refusal names the one thing to change. A single sentence for every
+ * cause left the reviewer guessing which part was wrong, and on #11277 and
+ * #11292 it guessed for 21 calls until the review ended partial.
+ */
+fn correction_request_refusal(
+  identity: string,
+  previous: list<ReviewFinding>,
+  current: list<ReviewFinding>,
+  request: CorrectionRequest,
+  recorded: bool,
+  consumed: list<string>,
+  replacement_rules: list<string>,
+) -> string {
+  const rule = request.replacement_rule
+  if consumed.contains(request.candidate_id) {
+    return "it names the same candidate as an earlier correction in this call"
+  }
+  if replacement_rules.contains(rule) {
+    return "`${rule}` is already the replacement for another correction in this call"
+  }
+  const shape = review_rule_refusal(rule)
+  if shape != "" {
+    return "replacement_rule ${shape}"
+  }
+  const replacements = current.filter({ finding -> finding.rule == rule })
+  if len(replacements) != 1 {
+    return "exactly one finding in this call must carry rule `${rule}`; ${len(replacements)} do"
+  }
+  if replacements[0]?.severity == "praise" {
+    return "the finding carrying `${rule}` is praise; a replacement must be substantive"
+  }
+  if recorded {
+    return ""
+  }
+  for candidate in previous {
+    const holder: string = review_candidate_id(identity, candidate)
+    if candidate.rule != rule || holder == request.candidate_id {
+      continue
+    }
+    return "pending candidate `${holder}` already carries rule `${rule}`. Submit the finding with "
+      + "that rule and no correction, or name `${holder}` if it is the one being replaced"
+  }
+  return ""
+}
+
+/** Explicit replacements preserve both claims; no request can drop or merge candidates. */
+pub fn correct_review_candidates(
+  identity: string,
+  previous: list<ReviewFinding>,
+  current: list<ReviewFinding>,
+  history: list<ReviewCandidateCorrection>,
+  raw: unknown,
+) -> Result<ReviewCandidateResolution, string> {
+  if !schema_is(raw, CorrectionRequests) {
+    return Err("corrections must be {candidate_id, replacement_rule} records")
+  }
+  const requests: CorrectionRequests = schema_expect(raw, schema_of(CorrectionRequests)).map(
+    { request ->
+      {
+        candidate_id: request.candidate_id.trim(),
+        replacement_rule: normalize_review_rule(request.replacement_rule),
+      }
+    },
+  )
+  let consumed: list<string> = []
+  let replacement_rules: list<string> = []
+  let audit = history
+  for request in requests {
+    const applied = history.filter({ row -> row.candidate_id == request.candidate_id })
+    const refusal = correction_request_refusal(
+      identity,
+      previous,
+      current,
+      request,
+      len(applied) > 0,
+      consumed,
+      replacement_rules,
+    )
+    if refusal != "" {
+      return Err("correction for `${request.candidate_id}` refused: ${refusal}")
+    }
+    const candidates = previous.filter(
+      { finding -> review_candidate_id(identity, finding) == request.candidate_id },
+    )
+    if len(applied) > 1
+      || (len(applied) == 1 && applied[0]?.replacement_rule != request.replacement_rule) {
+      return Err("a recorded correction cannot be duplicated or retargeted")
+    }
+    if len(candidates) != 1 {
+      if len(candidates) != 0 || len(applied) != 1 {
+        return Err(
+          "correction for `${request.candidate_id}` refused: it names no single pending "
+            + "candidate at this review head; copy an id from the pending list",
+        )
+      }
+      // A repeated correction is idempotent; it cannot retarget or remove another candidate.
+    } else if len(applied) == 0 {
+      const candidate = candidates[0]
+      const replacement = current.filter({ finding -> finding.rule == request.replacement_rule })[0]
+      audit = audit
+        + [
+          {
+            candidate_id: request.candidate_id,
+            original_rule: candidate.rule,
+            original_claim: candidate.claim,
+            replacement_rule: replacement.rule,
+            replacement_claim: replacement.claim,
+          },
+        ]
+    }
+    consumed = consumed + [request.candidate_id]
+    replacement_rules = replacement_rules + [request.replacement_rule]
+  }
+  const remaining = previous.filter(
+    { finding -> !consumed.contains(review_candidate_id(identity, finding)) },
+  )
+  return Ok({findings: retain_review_candidates(remaining, current), candidate_corrections: audit})
+}
+
+pub fn review_candidate_correction_feedback(
+  identity: string,
+  findings: list<ReviewFinding>,
+) -> string {
+  const candidates = findings.map(
+    { finding ->
+      {
+        candidate_id: review_candidate_id(identity, finding),
+        rule: finding.rule,
+        file: finding.file,
+        claim: finding.claim,
+      }
+    },
+  )
+  return " To reword a candidate while correcting its identity, include corrections: "
+    + "[{candidate_id, replacement_rule}] and exactly one substantive finding with that rule. "
+    + "Omission does not settle a candidate. Pending candidate identities: "
+    + json_stringify(candidates)
+}

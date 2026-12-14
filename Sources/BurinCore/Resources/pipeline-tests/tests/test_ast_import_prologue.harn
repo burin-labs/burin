@@ -1,0 +1,273 @@
+// tests/test_ast_import_prologue.harn
+//
+// Regression guards for #2238: when the bundled language catalog resolved
+// EMPTY in the headless eval host, `language_profile_for_path` returned an
+// empty profile and `find_import_insertion_point` degraded to line-1
+// insertion — `ast_add_import` spliced `use ...` ABOVE `<?php` (php-test t4
+// hard FAIL: every pest test died with "strict_types declaration must be the
+// very first statement") and `import ...` above Kotlin's `package` line.
+// The corrupting write then sailed through unchecked because add_import
+// bypassed the tree-sitter delta gate the line-range paths use.
+//
+// Contracts pinned here:
+//   1. The prologue floor: an EMPTY profile (the exact empty-catalog
+//      degradation shape) must never place an import above a shebang,
+//      `<?php`, `declare(...)`, or `package`/`namespace`/`module` line.
+//   2. A loaded profile is still clamped to the same floor.
+//   3. `find_end_of_preamble` (the `position=start` insertion seam) honors
+//      the same floor.
+//   4. `ast_add_import` end-to-end places a PHP `use` below the prologue and
+//      leaves `<?php` as line 1.
+//   5. A syntax-breaking import shares the line-range edits' validate seam, so
+//      under the default-ON advisory pre-apply architecture (#2906) it APPLIES
+//      (the compiler is the sole syntax authority at verify time) while the
+//      LEGACY tree-sitter gate (flag OFF) still hard-rejects it with the
+//      canonical `[Edit rejected]` envelope (repair-budget exempt), file
+//      unchanged.
+//   6. The catalog itself resolves non-empty under the test runner, with the
+//      php `use ` prefix the headless host lost before the
+//      runtime.read_resource fix (the part-1 harn-side pin).
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { language_profile_for_path } from "../../pipelines/lib/lang/runtime"
+import {
+  ast_add_import,
+  find_end_of_preamble,
+  find_import_insertion_point,
+  import_insertion_floor,
+} from "../../pipelines/lib/tools/ast"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import { validate_edit_content } from "../../pipelines/lib/tools/edit-validate"
+import { code_index_agent_id_mock, with_checked_host_mocks } from "./test_fixtures"
+
+/**
+ * Deterministic post-edit tiers (LSP off, no formatter shell-out). The
+ * tree-sitter splice/validate paths run through the REAL in-process hostlib
+ * builtins — the same surface that let the corruption through on headless.
+ */
+fn deterministic_mocks() -> list<CapabilityFixture> {
+  return [
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    code_index_agent_id_mock(),
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {capability: "process", method: "exec", result: {exit_code: 0, stdout: "", stderr: ""}},
+    {
+      capability: "workspace",
+      method: "invalidate_caches",
+      unregistered_ok: true,
+      result: {success: true},
+    },
+  ]
+}
+
+/** The php-test t4 repro shape: prologue + namespace + one existing use. */
+fn php_model_lines() -> list {
+  return [
+    "<?php",
+    "",
+    "declare(strict_types=1);",
+    "",
+    "namespace App\\Models;",
+    "",
+    "use App\\Models\\Concerns\\HasUuid;",
+    "",
+    "class FieldValue",
+    "{",
+    "}",
+  ]
+}
+
+pipeline test_php_prologue_floor_with_empty_profile(task: any) {
+  // An EMPTY profile is exactly what an empty language catalog produces
+  // (language_profile_for_path returns {} when no entry matches) — the #2238
+  // degradation. The floor must hold anyway: never above <?php / declare /
+  // namespace.
+  const lines = php_model_lines()
+  assert(
+    import_insertion_floor(lines) == 5,
+    "the PHP prologue floor must sit just past the namespace line; got ${to_string(import_insertion_floor(lines))}",
+  )
+  const empty_profile_point = find_import_insertion_point(lines, {})
+  assert(
+    empty_profile_point == 5,
+    "an artificially-empty profile must clamp to the prologue floor, not line 0 (#2238); got ${to_string(empty_profile_point)}",
+  )
+  const loaded_profile_point = find_import_insertion_point(lines, {importPrefixes: ["use "]})
+  assert(
+    loaded_profile_point == 7,
+    "a loaded php profile must insert after the existing use block; got ${to_string(loaded_profile_point)}",
+  )
+}
+
+pipeline test_kotlin_and_shebang_prologue_floors(task: any) {
+  // kotlin-test t4: 7 existing imports, empty catalog -> import spliced above
+  // `package`. The floor forbids that even with no prefixes.
+  const kotlin_lines = [
+    "package com.burinexample",
+    "",
+    "import kotlin.test.Test",
+    "import kotlin.test.assertEquals",
+    "",
+    "class TaskServiceExtraTest",
+  ]
+  assert(
+    find_import_insertion_point(kotlin_lines, {}) == 1,
+    "an empty profile must never place an import above `package`; got ${to_string(find_import_insertion_point(kotlin_lines, {}))}",
+  )
+  assert(
+    find_import_insertion_point(kotlin_lines, {importPrefixes: ["import "]}) == 4,
+    "a loaded kotlin profile inserts after the import block",
+  )
+  const script_lines = ["#!/usr/bin/env python3", "", "import os"]
+  assert(
+    find_import_insertion_point(script_lines, {}) == 1,
+    "a shebang is prologue: insertion floor is the line after it",
+  )
+  // A shebang-looking line NOT at line 1 is ordinary content, and a file with
+  // no prologue keeps the top-of-file insertion point.
+  assert(
+    import_insertion_floor(["import os", "#!/not/a/shebang"]) == 0,
+    "only a line-1 shebang counts as prologue",
+  )
+  assert(
+    find_import_insertion_point(["import x", "code()"], {}) == 0,
+    "files without a prologue keep top-of-file insertion under an empty profile",
+  )
+}
+
+pipeline test_end_of_preamble_honors_prologue_floor(task: any) {
+  // `position=start` insertions share the corruption class: with an empty
+  // profile find_end_of_preamble used to return an index above `declare(...)`.
+  const lines = php_model_lines()
+  const preamble_end = find_end_of_preamble(lines, {})
+  assert(
+    preamble_end >= 5,
+    "position=start must never land above the PHP prologue; got ${to_string(preamble_end)}",
+  )
+}
+
+pipeline test_language_catalog_php_profile_pins_use_prefix(harness: Harness, task: any) {
+  // Part-1 harn-side pin: the catalog must resolve non-empty here, with the
+  // `use ` prefix whose loss produced the line-1 splice on headless.
+  const profile = language_profile_for_path(harness, "app/Models/FieldValue.php")
+  const prefixes = profile?.importPrefixes ?? profile?.import_prefixes ?? []
+  assert(
+    prefixes.contains("use "),
+    "the bundled catalog must resolve and carry php importPrefixes ['use ']; got ${to_string(prefixes)}",
+  )
+}
+
+pipeline test_add_import_php_lands_below_prologue(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "FieldValue.php")
+          const original = join(php_model_lines(), "\n")
+          harness.fs.write_text(path, original)
+          const result = ast_add_import(
+            harness,
+            {
+              path: path,
+              import_statement: "use Illuminate\\Database\\Eloquent\\Factories\\HasFactory;",
+            },
+          )
+          assert(
+            result?.success,
+            "a well-formed php import must be accepted; got ${to_string(result)}",
+          )
+          assert(
+            (result?.line ?? 0) != 1,
+            "the import must NOT land at line 1 (#2238); got ${to_string(result)}",
+          )
+          const after_lines = (harness.fs.read_text(path) ?? "").split("\n")
+          assert(
+            after_lines[0] == "<?php",
+            "`<?php` must remain the very first line; got ${to_string(after_lines[0])}",
+          )
+          assert(
+            after_lines[2] == "declare(strict_types=1);",
+            "the declare prologue must keep its position; got ${to_string(after_lines[2])}",
+          )
+          let new_import_index = -1
+          let namespace_index = -1
+          let index = 0
+          for line in after_lines {
+            if line.contains("HasFactory") {
+              new_import_index = index
+            }
+            if line.starts_with("namespace ") {
+              namespace_index = index
+            }
+            index += 1
+          }
+          assert(
+            new_import_index > namespace_index && namespace_index >= 0,
+            "the new use line must land BELOW the namespace declaration; import at ${to_string(new_import_index)}, namespace at ${to_string(namespace_index)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_incomplete_import_defers_to_the_installed_compiler(harness: Harness, task: any) {
+  with_checked_host_mocks(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const original = join(
+            [
+              "package engine",
+              "",
+              "import (",
+              "\t\"fmt\"",
+              ")",
+              "",
+              "func Run() {",
+              "\tfmt.Println(\"ok\")",
+              "}",
+            ],
+            "\n",
+          )
+          const default_path = path_join(dir, "engine_default.go")
+          harness.fs.write_text(default_path, original)
+          const default_result = ast_add_import(
+            harness,
+            {path: default_path, import_statement: "import ((("},
+          )
+          assert(
+            default_result?.success,
+            "under the default flag a syntax-breaking import must APPLY (compiler is the authority), not be parse-gate-rejected; got ${to_string(default_result)}",
+          )
+          assert(
+            !(default_result?.message ?? "").contains("[Edit rejected]"),
+            "the default apply path must not emit a hard-reject envelope; got ${to_string(default_result?.message)}",
+          )
+          const default_after = harness.fs.read_text(default_path) ?? ""
+          assert(
+            default_after.contains("import ((("),
+            "the default-applied import must be written to disk; got: ${default_after}",
+          )
+          assert(
+            validate_edit_content(harness, original, default_after, "go") == "",
+            "the default validator must apply the syntax-breaking import silently (no parse-gate)",
+          )
+          const default_dispatched = agent_edit(
+            harness,
+            {action: "add_import", path: default_path, import_statement: "import ((("},
+          )
+          assert(
+            !to_string(default_dispatched).starts_with("Error:"),
+            "the dispatched add_import under default must NOT surface as an Error; got ${to_string(default_dispatched)}",
+          )
+        },
+      )
+    },
+  )
+}

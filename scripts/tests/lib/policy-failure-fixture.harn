@@ -1,0 +1,37 @@
+/** Shape retained from the native Rust trial's canonical terminal, event 1489. */
+pub fn policy_completion_fixture() -> dict {
+  const terminal = {
+    kind: "policy_thrash",
+    lifecycle_state: "stopped",
+    owner: "policy",
+    reason: "thrash_hard_stop",
+  }
+  return {
+    passed: false,
+    final_stop_reason: terminal.reason,
+    final_stop_reason_source: "canonical_event_log",
+    terminal_event: {
+      schema: "harn.agent_terminal.v1",
+      source: "canonical_event_log",
+      event_id: 1489,
+      stop_reason: terminal.reason,
+      terminal: terminal,
+    },
+    harness_termination: {
+      imposed: true,
+      policy_imposed: true,
+      owner: terminal.owner,
+      kind: terminal.kind,
+      reason: terminal.reason,
+    },
+    product_session: {
+      measured: true,
+      passed: false,
+      process_measured: true,
+      process_succeeded: false,
+      process_exit_code: 1,
+      process_signal: nil,
+    },
+    completion_receipt: {required_checks: []},
+  }
+}

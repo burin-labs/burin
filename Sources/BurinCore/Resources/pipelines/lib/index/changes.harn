@@ -1,0 +1,28 @@
+/**
+ * lib/index/changes.harn
+ *
+ * Change stream: what has been written to the workspace since a given
+ * sequence number. Lets the agent catch up turn-to-turn without re-reading
+ * files. The `since=0` form returns the full available history.
+ */
+import { host_codeindex_changes_since, host_codeindex_current_seq } from "../host/codeindex"
+
+/** Return workspace changes since a given sequence number. */
+pub fn index_changes(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  since: int?,
+  limit: int?,
+) -> string {
+  const s = since ?? 0
+  const records = host_codeindex_changes_since(harness, s, limit ?? 0)
+  if records.count == 0 {
+    return "No changes since seq ${s}."
+  }
+  let lines_out: list = []
+  for rec in records {
+    lines_out = lines_out
+      + ["[${rec.seq}] ${rec.op} ${rec.path} (${rec.size}B)"]
+  }
+  const tail = host_codeindex_current_seq(harness)
+  return "Changes (current seq ${tail}):\n${lines_out.join("\n")}"
+}

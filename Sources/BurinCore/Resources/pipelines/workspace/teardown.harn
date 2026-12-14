@@ -1,0 +1,35 @@
+import { host_set_result } from "../lib/host/runtime"
+// workspace/teardown.harn
+//
+// Ports `burin headless teardown` from Swift to a Harn pipeline. The Swift
+// dispatcher (in `PipelineSubcommands.swift`) reads the rendered text
+// back from `pipeline_result` and emits it on stdout. The real work
+// happens in `workspace.service_stop`, which wraps
+// `WorkspaceServiceController.stopIfRunning` in BurinCore.
+import {
+  WorkspaceServiceStopOutcome,
+  host_workspace_service_stop,
+} from "../lib/host/workspace-service"
+import "../lib/runtime/one-shot"
+
+fn render_outcome(outcome: WorkspaceServiceStopOutcome, format: string) -> string {
+  if format == "json" || format == "jsonl" {
+    return json_stringify({action: "teardown", ok: true, outcome: outcome})
+  }
+  const kind = outcome.outcome
+  if kind == "stopped" {
+    return "Workspace service stopped"
+  }
+  if kind == "killed" {
+    return "Workspace service killed (PID ${outcome.pid})"
+  }
+  return "No workspace service running for this project"
+}
+
+/** Pipeline entry point. Reads `{output_format}` from `pipeline_input`. */
+pipeline workspace_teardown(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const outcome = host_workspace_service_stop()
+  const output_format = (input?.output_format ?? "text").lower()
+  host_set_result(harness, render_outcome(outcome, output_format))
+}

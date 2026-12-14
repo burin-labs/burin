@@ -1,0 +1,234 @@
+import { host_codeindex_file_hash } from "../../host/codeindex"
+import { host_compute_content_hash } from "../../host/enrichment"
+import { host_list_entries, host_resolve_workspace_path } from "../../host/workspace"
+import { normalize_runtime_path } from "../../lang/runtime"
+
+const REPO_HUD_PATH_FACT_NAMESPACE = "burin:repo_hud_path_facts"
+
+const REPO_HUD_PATH_FACT_SCHEMA_VERSION = 1
+
+const REPO_HUD_PATH_FACT_PROMPT_VERSION = "repo_hud_path_facts_v1"
+
+const MAX_EXACT_FILE_HASH_BYTES = 1048576
+
+/** Namespace used for Project HUD facts in Harn's generic path metadata store. */
+pub fn repo_hud_path_fact_namespace() -> string {
+  return REPO_HUD_PATH_FACT_NAMESPACE
+}
+
+/** Current path-fact record schema version. */
+pub fn repo_hud_path_fact_schema_version() -> int {
+  return REPO_HUD_PATH_FACT_SCHEMA_VERSION
+}
+
+/** Prompt version required for path facts to render as fresh HUD annotations. */
+pub fn repo_hud_path_fact_prompt_version() -> string {
+  return REPO_HUD_PATH_FACT_PROMPT_VERSION
+}
+
+/** Normalize a workspace path to the stable relative key used by path metadata. */
+pub fn repo_hud_normalize_path(path: string) -> string {
+  const normalized = normalize_runtime_path(path)
+  if normalized == "" {
+    return "."
+  }
+  return normalized
+}
+
+/** Convert directory metadata into the path metadata kind vocabulary. */
+pub fn repo_hud_path_fact_kind(is_dir: bool) -> string {
+  if is_dir {
+    return "dir"
+  }
+  return "file"
+}
+
+fn repo_hud_file_content_hash(harness: Harness, path: string) -> string {
+  const indexed = host_codeindex_file_hash(harness.code_index, path) ?? ""
+  if indexed {
+    return indexed
+  }
+  const anchored = host_resolve_workspace_path(harness, path)
+  const candidates = if anchored == path {
+    [path]
+  } else {
+    [anchored, path]
+  }
+  for candidate in candidates {
+    const stat = try {
+      harness.fs.stat(candidate)
+    } catch {
+      nil
+    }
+    if !(stat?.is_file ?? false) {
+      continue
+    }
+    // A text read can fail for a binary file and silently hash an empty
+    // string. Large assets use filesystem identity so a freshness check never
+    // reads gigabytes for an identity-based caption or path fact.
+    if (to_int(stat?.size) ?? 0) > MAX_EXACT_FILE_HASH_BYTES {
+      return sha256("${stat?.size}:${stat?.modified}")
+    }
+    return try {
+      sha256(harness.fs.read_bytes(candidate))
+    } catch {
+      ""
+    }
+  }
+  return ""
+}
+
+fn repo_hud_dir_listing_hash(harness: Harness, path: string) -> string {
+  let parts: list = []
+  for entry in host_list_entries(harness, path) {
+    const name = entry.name
+    if name {
+      parts = parts + ["${name}:${if entry.is_dir { "dir" } else { "file" }}"]
+    }
+  }
+  if len(parts) == 0 {
+    return ""
+  }
+  return sha256(join(parts.sorted(), "\n"))
+}
+
+/** Compute the current file content hash or directory scan hash for freshness checks. */
+pub fn repo_hud_current_path_hash(harness: Harness, path: string, kind: string) -> string {
+  const normalized = repo_hud_normalize_path(path)
+  const lookup_path = path ?? normalized
+  if kind == "dir" {
+    const content_hash = try {
+      host_compute_content_hash(lookup_path)
+    } catch {
+      ""
+    }
+    if content_hash {
+      return content_hash
+    }
+    const listing_hash = repo_hud_dir_listing_hash(harness, lookup_path)
+    if listing_hash {
+      return listing_hash
+    }
+    return repo_hud_dir_listing_hash(harness, normalized)
+  }
+  const content_hash = repo_hud_file_content_hash(harness, lookup_path)
+  if content_hash {
+    return content_hash
+  }
+  return repo_hud_file_content_hash(harness, normalized)
+}
+
+fn repo_hud_non_empty_string(value: unknown) -> string {
+  return to_string(value ?? "").replace("\n", " ").replace("\t", " ").trim()
+}
+
+/** Return bounded, non-empty fact strings from a stored path-fact record. */
+pub fn repo_hud_path_fact_strings(record: dict, max_items: int = 2) -> list {
+  let facts: list = []
+  const raw = record?.facts
+  if type_of(raw) == "list" {
+    for fact in raw ?? [] {
+      const text = repo_hud_non_empty_string(fact)
+      if text {
+        facts = facts + [text]
+      }
+      if len(facts) >= max_items {
+        break
+      }
+    }
+  } else {
+    const text = repo_hud_non_empty_string(raw)
+    if text {
+      facts = facts + [text]
+    }
+  }
+  return facts
+}
+
+fn repo_hud_has_required_record_fields(record: dict, kind: string) -> bool {
+  if (record?.schema_version ?? 0) != REPO_HUD_PATH_FACT_SCHEMA_VERSION {
+    return false
+  }
+  if record?.kind != kind {
+    return false
+  }
+  if !repo_hud_non_empty_string(record?.source) {
+    return false
+  }
+  if !repo_hud_non_empty_string(record?.model) {
+    return false
+  }
+  if record?.prompt_version != REPO_HUD_PATH_FACT_PROMPT_VERSION {
+    return false
+  }
+  if !repo_hud_non_empty_string(record?.updated_at) {
+    return false
+  }
+  if !repo_hud_non_empty_string(record?.evidence) {
+    return false
+  }
+  return len(repo_hud_path_fact_strings(record, 1)) > 0
+}
+
+/** Classify whether a stored path fact is fresh enough to render. */
+pub fn repo_hud_path_fact_freshness(
+  harness: Harness,
+  path: string,
+  kind: string,
+  record: dict?,
+) -> string {
+  guard record else {
+    return "missing"
+  }
+  const normalized = repo_hud_normalize_path(path)
+  if !repo_hud_has_required_record_fields(record ?? {}, kind) {
+    return "stale_schema"
+  }
+  const record_path = repo_hud_normalize_path(record?.path ?? "")
+  if record_path != normalized {
+    return "stale_path"
+  }
+  if kind == "dir" {
+    const expected = record?.scan_hash ?? record?.content_hash ?? ""
+    if !expected {
+      return "stale_hash"
+    }
+    const live = repo_hud_current_path_hash(harness, path, "dir")
+    if live && live != expected {
+      return "stale_hash"
+    }
+    return "fresh"
+  }
+  const expected = record?.content_hash ?? ""
+  if !expected {
+    return "stale_hash"
+  }
+  const live = repo_hud_current_path_hash(harness, path, "file")
+  if live && live != expected {
+    return "stale_hash"
+  }
+  return "fresh"
+}
+
+/** Load a path fact and suppress the record unless it passes freshness checks. */
+pub fn repo_hud_lookup_path_fact(harness: Harness, path: string, kind: string) -> dict {
+  const normalized = repo_hud_normalize_path(path)
+  const record = try {
+    harness.project.path_metadata_get(
+      {path: normalized, namespace: REPO_HUD_PATH_FACT_NAMESPACE, options: {kind: kind}},
+    )
+  } catch {
+    nil
+  }
+  const freshness = repo_hud_path_fact_freshness(harness, path, kind, record)
+  return {
+    path: normalized,
+    kind: kind,
+    freshness: freshness,
+    record: if freshness == "fresh" {
+      record
+    } else {
+      nil
+    },
+  }
+}

@@ -1,0 +1,29 @@
+/** Pure shell-string helpers shared by host-backed and standalone pipelines. */
+fn shell_quote_posix(value: string) -> string {
+  const escaped = (value ?? "").split("'").join("'\\''")
+  return "'${escaped}'"
+}
+
+/** Quote one shell argument for verify commands. */
+pub fn shell_quote_arg(system: HarnessSystem, value: string) -> string {
+  if (system.platform().os ?? "").lower().contains("windows") {
+    return "\"${value ?? ""}\""
+  }
+  return shell_quote_posix(value)
+}
+
+/** Render an argument vector for the selected analyzable shell. */
+pub fn shell_quote_argv(
+  system: HarnessSystem,
+  argv: list<string>,
+  shell_dialect: string = "",
+) -> string {
+  if shell_dialect == "powershell" {
+    const quoted = argv.map({ arg -> "'" + (arg ?? "").replace("'", "''") + "'" }).to_list()
+    return "& " + join(quoted, " ")
+  }
+  if shell_dialect == "posix" {
+    return join(argv.map({ arg -> shell_quote_posix(arg) }).to_list(), " ")
+  }
+  return join(argv.map({ arg -> shell_quote_arg(system, arg) }).to_list(), " ")
+}

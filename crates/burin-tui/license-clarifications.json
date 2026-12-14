@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "crates": [
+    {
+      "name": "aws-lc-sys",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "versions": ["0.45.0"],
+      "license": "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)",
+      "files": [{
+        "path": "aws-lc/third_party/fiat/LICENSE",
+        "checksum": "43e358d7b6eb109d0f51f7b3a090fd82607965767c25fadee39e922475de2061",
+        "license": "MIT"
+      }]
+    },
+    {
+      "name": "windows",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "versions": ["0.61.3", "0.62.2"],
+      "license": "MIT OR Apache-2.0",
+      "files": [{
+        "path": "license-mit",
+        "checksum": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+        "license": "MIT"
+      }]
+    },
+    {
+      "name": "windows-sys",
+      "source": "registry+https://github.com/rust-lang/crates.io-index",
+      "versions": ["0.52.0", "0.59.0", "0.60.2", "0.61.2"],
+      "license": "MIT OR Apache-2.0",
+      "files": [{
+        "path": "license-mit",
+        "checksum": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+        "license": "MIT"
+      }]
+    }
+  ]
+}

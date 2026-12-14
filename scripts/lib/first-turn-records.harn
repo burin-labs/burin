@@ -1,0 +1,164 @@
+import { read_session } from "../../Sources/BurinCore/Resources/pipelines/forensics/session-read"
+import {
+  tool_result_policy_denial_from_record,
+  tool_result_run_outcome_typed_read,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/tools/run-result-fields"
+import { FirstTurnPrompt, FirstTurnRecord, FirstTurnTool } from "./first-turn-prompts"
+
+/** The same typed tool update reaches headless JSON and the canonical journal. */
+pub fn first_turn_tool(event: dict) -> FirstTurnTool {
+  const raw = event?.raw_output ?? {}
+  const data = raw?.data ?? event?.data ?? {}
+  const read = tool_result_run_outcome_typed_read(event)
+  const outcome = read.outcome
+  const name = to_string(event?.tool_name ?? "")
+  const command_measured = !["run", "verify"].contains(name)
+    || (read.status == "established"
+      && ["succeeded", "failed", "running"].contains(outcome?.command_status))
+  return {
+    name: name,
+    ok: event?.status == "completed" && (raw?.outcome == nil || raw?.outcome == "ok")
+      && data?.dispatch_error != true
+      && command_measured
+      && read.status != "rejected",
+    exit_code: outcome?.exit_code,
+    command: to_string(outcome?.command ?? ""),
+    refused: tool_result_policy_denial_from_record(event) != nil,
+  }
+}
+
+fn capture_problems(
+  capture: dict,
+  prompt: FirstTurnPrompt,
+  project: string,
+  surface: string,
+) -> list<string> {
+  let unmeasured: list<string> = []
+  const sid = trim(to_string(capture?.session_id ?? ""))
+  if sid == "" || capture?.project != project || capture?.prompt != prompt.prompt
+    || capture?.surface != surface {
+    unmeasured.push("capture identity")
+  }
+  const cleanup = capture?.cleanup ?? {}
+  if cleanup?.scope != "recorded-identities" || cleanup?.pending != 0
+    || (cleanup?.observed ?? 0) <= 0 {
+    unmeasured.push("recorded process cleanup")
+  }
+  const view = capture?.view ?? {}
+  const view_id = view?.run?.session_id ?? view?.run?.run_id ?? ""
+  if view_id != sid || view?.run?.task != prompt.prompt || view?.run?.status != "completed" {
+    unmeasured.push("canonical run binding")
+  }
+  const usage = view?.usage
+  if usage == nil || usage?.call_count == nil || usage.call_count <= 0
+    || usage?.cost_usd == nil
+    || usage?.usage_unknown_calls != 0
+    || usage?.unpriced_calls != 0 {
+    unmeasured.push("canonical usage")
+  }
+  if capture?.visible_reply_observed != true || capture?.progress_observed != true {
+    unmeasured.push("interactive presentation")
+  }
+  return unmeasured
+}
+
+/**
+ * Bind one interactive capture to its exact canonical session and terminal.
+ * Every tool call that ran to an outcome.
+ */
+fn finished_tools(events: list) -> list<FirstTurnTool> {
+  // Harn defers a call that crosses an effect-phase boundary without running it;
+  // the model re-proposes it, so the deferral is scheduling, not a failed call.
+  const deferred = events.filter(
+    { event ->
+      event.name == "tool_batch_disposition"
+        && event.metadata?.receipt?.disposition == "deferred"
+    },
+  )
+    .map({ event -> event.metadata.receipt.tool_call_id })
+    .to_list()
+  return events.filter(
+    { event ->
+      event.name == "tool_call_update"
+        && ["completed", "failed"].contains(event.metadata?.status)
+        && !deferred.contains(event.metadata?.tool_call_id)
+    },
+  )
+    .map({ event -> first_turn_tool(event.metadata) })
+    .to_list()
+}
+
+pub fn first_turn_session_record(
+  harness: {fs: HarnessFs, sqlite: HarnessSqlite},
+  capture: dict,
+  prompt: FirstTurnPrompt,
+  project: string,
+  surface: string,
+) -> FirstTurnRecord {
+  let unmeasured = capture_problems(capture, prompt, project, surface)
+  const sid = trim(to_string(capture?.session_id ?? ""))
+  if sid == "" {
+    return {
+      surface: surface,
+      settled: false,
+      error_notice: true,
+      final_text: "",
+      tools: [],
+      cost_usd: 0.0,
+      unmeasured: unmeasured,
+    }
+  }
+  const read = read_session(harness, path_join(project, ".harn", "session-store.sqlite"), sid)
+  if sid == "" || !read.ok || read.session?.id != sid || read.session?.cwd != project {
+    unmeasured.push("canonical session")
+  }
+  const terminals = read.events.filter({ event -> event.name == "agent_run_terminal" }).to_list()
+  const publications = read.events.filter(
+    { event -> event.metadata?.schema == "harn.assistant_publication.v1" },
+  )
+    .to_list()
+  const terminal = if len(terminals) == 1 {
+    terminals[0]
+  } else {
+    nil
+  }
+  const publication = if len(publications) > 0 {
+    publications[len(publications) - 1]
+  } else {
+    nil
+  }
+  const natural = terminal?.metadata?.terminal?.kind == "natural"
+  const published = publication != nil && terminal != nil
+    && publication.event_id < terminal.event_id
+    && publication.text == terminal.metadata?.visible_reply
+    && trim(publication.text) != ""
+  if terminal == nil || !natural || !published {
+    unmeasured.push("published terminal reply")
+  }
+  if prompt.steer != nil {
+    const injected = read.events.filter(
+      { event ->
+        event.role == "user" && event.text == prompt.steer
+          && event.raw_message?.injectedMode != nil
+          && event.event_id < terminal?.event_id
+      },
+    )
+      .to_list()
+    if len(injected) != 1 {
+      unmeasured.push("applied mid-run direction")
+    }
+  }
+  return {
+    surface: surface,
+    settled: natural && published && capture?.outcome == "completed",
+    error_notice: capture?.error_notice != false,
+    final_text: if published {
+      publication.text
+    } else {
+      ""
+    },
+    tools: finished_tools(read.events),
+    cost_usd: to_float(capture?.view?.usage?.cost_usd ?? 0.0),
+    unmeasured: unmeasured,
+  }
+}

@@ -1,0 +1,74 @@
+import {
+  environment_tool_categories,
+  environment_tool_facts,
+} from "../../pipelines/lib/host/environment_catalog_generated"
+
+const REGISTRY_PATH = "Sources/BurinCore/Resources/environment-tool-catalog.json"
+
+fn registry(fs: HarnessFs) -> dict {
+  const root = path_normalize(path_join(fs.cwd(), "../../../../.."))
+  return json_parse(fs.read_text(path_join(root, REGISTRY_PATH)) ?? "")
+}
+
+/**
+ * The positive control for every comparison below. A projection of nothing
+ * compares equal to a registry of nothing, so the counts are asserted before
+ * any field is, and both sides are asserted non-empty.
+ */
+pipeline test_the_projection_carries_every_row_the_registry_states(harness: Harness) {
+  const document = registry(harness.fs)
+  const facts = environment_tool_facts()
+  assert(len(document.tools) > 0, "the registry itself carries no tools")
+  assert_eq(len(facts), len(document.tools), "the projection dropped rows")
+  assert(len(environment_tool_categories()) > 0, "the projection carries no categories")
+  assert_eq(len(environment_tool_categories()), len(document.categories))
+}
+
+/**
+ * Field-for-field, in order. This is the falsifier for a projection that
+ * silently loses a field: an absent install hint or version pattern looks
+ * like a tool that simply has none.
+ */
+pipeline test_the_projection_carries_every_field_the_registry_states(harness: Harness) {
+  const document = registry(harness.fs)
+  const facts = environment_tool_facts()
+  let index = 0
+  for row in document.tools {
+    const fact = facts[index]
+    const id = to_string(row?.id ?? "")
+    assert_eq(fact.id, id, "row order must match the registry")
+    assert_eq(fact.display_name, to_string(row?.displayName ?? ""), id)
+    assert_eq(fact.category, to_string(row?.category ?? ""), id)
+    assert_eq(fact.check_command, to_string(row?.checkCommand ?? ""), id)
+    assert_eq(fact.version_regex, to_string(row?.versionRegex ?? ""), id)
+    assert_eq(fact.install_hint, row?.installHint, id)
+    assert_eq(fact.docs_url, row?.docsURL, id)
+    assert_eq(fact.binary_name, row?.binaryName, id)
+    const commands = row?.installCommands ?? {}
+    assert_eq(fact.install_commands.macos, commands["macOS"], id)
+    assert_eq(fact.install_commands.linux_apt, commands["linuxApt"], id)
+    assert_eq(fact.install_commands.linux_pacman, commands["linuxPacman"], id)
+    assert_eq(fact.install_commands.windows_winget, commands["windowsWinget"], id)
+    assert_eq(fact.install_commands.generic, commands["generic"], id)
+    index = index + 1
+  }
+}
+
+/**
+ * A check command that reaches the network stalls under egress denial rather
+ * than answering: `pnpm --version` fetches the registry and takes 70 seconds
+ * to fail confined, against milliseconds unconfined (bc#8991). Detection is
+ * only useful if every probe is a local read.
+ */
+pipeline test_no_check_command_reaches_the_network(harness: Harness) {
+  const remote_markers = ["http://", "https://", "curl ", "wget ", "npm view", "npm info"]
+  let offenders = []
+  for fact in environment_tool_facts() {
+    for marker in remote_markers {
+      if contains(fact.check_command, marker) {
+        offenders = offenders + [fact.id + ": " + fact.check_command]
+      }
+    }
+  }
+  assert_eq(offenders, [], "a check command must be a local read")
+}

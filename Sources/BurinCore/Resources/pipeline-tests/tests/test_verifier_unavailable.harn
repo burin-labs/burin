@@ -1,0 +1,809 @@
+// tests/test_verifier_unavailable.harn
+//
+// A verifier that cannot start is the host's gap, not the change's (bc#9348).
+//
+// Observed on the TUI's default path on a Mac with `python3` and no `python`:
+// the inferred verifier was the catalog's `python -m pytest`, the shell exited
+// 127, and the result told the agent to "check the executable name". It did:
+// it wrote `python` shims into the repository and the toolchain cache, and a
+// conftest that rewrote PATH.
+//
+// Three rules are pinned here. Catalog commands are materialized for the host
+// before they become the verifier. A verifier whose executable is missing is
+// reported as `verifier unavailable: <name> not found` and still reads as a
+// failed check, never a pass. And the shim writes are refused.
+import { agent_tool_result_is_ok, agent_tool_result_outcome } from "std/agent/tool_lifecycle"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { active_session_goal_id } from "../../pipelines/lib/agent/session_goal"
+import {
+  logical_command_resolver_install_test_doubles,
+} from "../../pipelines/lib/host/command-resolver"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import {
+  host_run_first_failing_clause,
+  host_run_verify_command_once,
+  post_edit_verify_feedback,
+  session_verifier_cannot_start,
+} from "../../pipelines/lib/runtime/completion-judge"
+import { candidate_test_commands } from "../../pipelines/lib/runtime/test-command"
+import {
+  missing_command_from_shell_output,
+  missing_verifier_commands,
+  missing_verifier_commands_reset,
+  record_missing_verifier_command,
+  record_verifier_attempt,
+} from "../../pipelines/lib/runtime/test-runner-availability"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import { agent_edit_result } from "../../pipelines/lib/tools/edit-dispatch"
+import { handler_verify } from "../../pipelines/lib/tools/surface-run-result"
+import { seed_session_goal } from "./goal_session_fixture"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+/** The declared verifier runs and the shell reports `output` with `exit_code`. */
+fn verifier_fixtures(command: string, exit_code: int, output: string) -> list {
+  return [
+    {capability: "runtime", method: "pipeline_input", result: {verify_command: command}},
+    {capability: "workspace", method: "project_root", result: "/workspace"},
+    {
+      capability: "process",
+      method: "exec",
+      result: {status: "completed", exit_code: exit_code, success: false, inline_output: output},
+    },
+  ]
+}
+
+pipeline test_catalog_test_commands_use_the_installed_interpreter(harness: Harness) {
+  // The project declares pytest; the catalog supplies the command it runs.
+  let candidates = []
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "pytest.ini"), "[pytest]\n")
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", repeat: true, result: root}],
+        { _ ->
+          logical_command_resolver_install_test_doubles(harness.runtime, {python: "python3"})
+          candidates = candidate_test_commands(harness, "", "test_calc.py", false)
+          logical_command_resolver_install_test_doubles(harness.runtime, nil)
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+  assert(
+    candidates.contains("python3 -m pytest"),
+    "the catalog's python verifier must resolve to the installed interpreter, got ${candidates}",
+  )
+  assert(
+    !candidates.contains("python -m pytest"),
+    "the unresolved catalog command must not survive as a candidate, got ${candidates}",
+  )
+}
+
+pipeline test_a_callers_own_command_is_left_as_written(harness: Harness) {
+  logical_command_resolver_install_test_doubles(harness.runtime, {python: "python3"})
+  const candidates = candidate_test_commands(harness, "python -m pytest -x", "test_calc.py", false)
+  logical_command_resolver_install_test_doubles(harness.runtime, nil)
+  assert_eq(candidates[0], "python -m pytest -x")
+}
+
+pipeline test_each_shell_names_the_missing_command() {
+  const py = "python -m pytest"
+  // An `env` wrapper and its assignments are not the runner.
+  assert_eq(
+    missing_command_from_shell_output(
+      "env PYTHONPATH=src python3 -m pytest",
+      127,
+      "zsh:1: command not found: python3",
+    ),
+    "python3",
+  )
+  assert_eq(
+    missing_command_from_shell_output(py, 127, "zsh:1: command not found: python"),
+    "python",
+  )
+  assert_eq(missing_command_from_shell_output(py, 127, "zsh: command not found: python"), "python")
+  assert_eq(
+    missing_command_from_shell_output(py, 127, "bash: line 1: python: command not found"),
+    "python",
+  )
+  assert_eq(
+    missing_command_from_shell_output("pytest -q", 127, "sh: 1: pytest: not found"),
+    "pytest",
+  )
+  assert_eq(
+    missing_command_from_shell_output("go test ./...", 127, "fish: Unknown command: go"),
+    "go",
+  )
+  assert_eq(missing_command_from_shell_output(py, 127, "python: command not found"), "python")
+  assert_eq(
+    missing_command_from_shell_output(
+      "/opt/bin/ruby test.rb",
+      127,
+      "zsh:1: command not found: /opt/bin/ruby",
+    ),
+    "ruby",
+  )
+}
+
+pipeline test_a_failing_suite_is_not_a_missing_verifier() {
+  const py = "python -m pytest"
+  // A test that prints the words, without the shell's exit status.
+  assert_eq(missing_command_from_shell_output(py, 1, "zsh:1: command not found: python"), "")
+  // The shell's exit status, without the shell naming a command.
+  assert_eq(missing_command_from_shell_output(py, 127, "FAILED test_calc.py::test_sub"), "")
+  assert_eq(missing_command_from_shell_output(py, nil, "zsh:1: command not found: python"), "")
+  // A helper the tests call is missing: the tests failed, the check ran.
+  assert_eq(missing_command_from_shell_output(py, 127, "sh: 1: project_helper: not found"), "")
+  // A chained command's runner is its first program; a later one is not it.
+  assert_eq(
+    missing_command_from_shell_output("make setup && pytest", 127, "sh: 1: pytest: not found"),
+    "",
+  )
+}
+
+pipeline test_verify_reports_a_missing_executable_as_unavailable(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  with_capability_fixtures(
+    harness.testing,
+    verifier_fixtures("python -m pytest", 127, "zsh:1: command not found: python\n"),
+    { _ ->
+      const envelope = handler_verify(harness, {})
+      assert(
+        envelope.text.starts_with("verifier unavailable: python not found"),
+        "the verify result must lead with the unavailable verdict, got: ${envelope.text}",
+      )
+      assert(
+        !envelope.text.contains("Fix the command invocation"),
+        "a missing verifier must never be handed to the agent as a repair task",
+      )
+      assert(
+        envelope.text.contains("Do not create interpreter shims"),
+        "the result must say what not to do",
+      )
+      assert_eq(envelope.data.verifier_unavailable, "python")
+      assert_eq(
+        envelope.data.command_status,
+        "failed",
+        "a check that could not start must never read as a pass",
+      )
+      // The tool call itself worked: it reported a real fact about the host.
+      assert(
+        agent_tool_result_is_ok(agent_tool_result_outcome(envelope)) ?? true,
+        "an unavailable verifier is a reported result, not a broken tool call",
+      )
+    },
+  )
+  assert_eq(
+    missing_verifier_commands(
+      harness.runtime,
+      active_session_goal_id(pick(harness, ["env", "agent"])),
+    ),
+    ["python"],
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+pipeline test_a_failing_verifier_keeps_its_own_output(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  with_capability_fixtures(
+    harness.testing,
+    verifier_fixtures("python3 -m pytest", 1, "FAILED test_calc.py::test_sub - assert 1 == 2\n"),
+    { _ ->
+      const envelope = handler_verify(harness, {})
+      assert(
+        !envelope.text.contains("verifier unavailable"),
+        "a real test failure must not be relabelled as an unavailable verifier",
+      )
+      assert(
+        envelope.text.contains("FAILED test_calc.py::test_sub"),
+        "the failure output must survive",
+      )
+      assert(envelope.data.verifier_unavailable == nil, "no executable was missing")
+    },
+  )
+  assert_eq(
+    missing_verifier_commands(
+      harness.runtime,
+      active_session_goal_id(pick(harness, ["env", "agent"])),
+    ),
+    [],
+  )
+}
+
+pipeline test_declared_pipeline_verify_with_zero_tests_keeps_its_failure_diagnostics(
+  harness: Harness,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    verifier_fixtures(
+      "python3 -m pytest",
+      5,
+      "============================= test session starts ==============================\n"
+        + "collected 0 items\n\n============================ no tests ran in 0.00s ============================\n",
+    ),
+    { _ ->
+      const envelope = handler_verify(harness, {})
+      assert_eq(envelope.data.test_outcome.execution, "zero")
+      assert_eq(envelope.data.command_status, "failed")
+      assert_eq(envelope.data.verifier_unavailable, nil)
+      assert(envelope.text.contains("collected 0 items"), envelope.text)
+      assert(envelope.text.contains("no tests ran"), envelope.text)
+      assert(!envelope.text.contains("verifier unavailable"), envelope.text)
+    },
+  )
+}
+
+pipeline test_pytest_collection_error_is_a_real_failure(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    verifier_fixtures(
+      "python3 -m pytest",
+      5,
+      "collected 0 items / 1 error\nERROR collecting tests/test_calc.py\n"
+        + "E   ModuleNotFoundError: No module named 'calc'\n"
+        + "Interrupted: 1 error during collection\n1 error in 0.12s\n",
+    ),
+    { _ ->
+      const envelope = handler_verify(harness, {})
+      assert_eq(envelope.data.test_outcome.errors, 1)
+      assert(envelope.data.test_outcome.execution != "zero", json_stringify(envelope.data))
+      assert(!envelope.text.contains("verifier unavailable"), envelope.text)
+    },
+  )
+}
+
+pipeline test_edits_standing_in_for_a_missing_verifier_are_refused(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  record_missing_verifier_command(
+    harness.runtime,
+    active_session_goal_id(pick(harness, ["env", "agent"])),
+    "python",
+  )
+  // Absolute paths under a temp dir, so a regression writes there and not
+  // into the checkout running the test.
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      for relative in ["python", "bin/python", "tools/python.sh"] {
+        const path = root + "/" + relative
+        const result = agent_edit_result(
+          harness,
+          {action: "create", path: path, content: "#!/bin/sh\nexec python3 \"$@\"\n"},
+        )
+        assert(
+          result.text.starts_with("Error: edit blocked: `python` is the verifier executable"),
+          "a stand-in for the missing verifier must be refused: ${relative} -> ${result.text}",
+        )
+        assert(!harness.fs.exists(path), "a refused stand-in must not be written: ${relative}")
+      }
+    },
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+/** Create `relative` under `root` through the edit tool, for session `sid`. */
+fn create_in_session(
+  harness: Harness,
+  sid: string,
+  root: string,
+  relative: string,
+  content: string,
+) {
+  return with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", repeat: true, result: {session_id: sid}}],
+    { _ ->
+      agent_edit_result(harness, {action: "create", path: root + "/" + relative, content: content})
+    },
+  )
+}
+
+pipeline test_verifier_configuration_is_refused_while_its_runner_is_missing(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  const sid = "verifier-config-refusal"
+  record_missing_verifier_command(harness.runtime, sid, "python")
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix add in calc.py",
+    {verify_command: "python -m pytest"},
+  )
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      // The catalog's verifier-configuration rows, including a shared file
+      // whose pytest table is the configuration.
+      for write in [
+        {path: "conftest.py", content: "import os\nos.environ[\"PATH\"] = \"bin\"\n"},
+        {path: "pyproject.toml", content: "[tool.pytest.ini_options]\npythonpath = [\".\"]\n"},
+        {path: "tests/pytest.ini", content: "[pytest]\naddopts = -q\n"},
+      ] {
+        const result = create_in_session(harness, sid, root, write.path, write.content)
+        assert(
+          result.text.starts_with("Error: edit blocked: `"),
+          "verifier configuration must be refused while python is missing: ${write.path} -> ${result.text}",
+        )
+        assert(!harness.fs.exists(root + "/" + write.path), "a refused write must not land")
+      }
+      // A dependency bump in the same shared file is not test configuration.
+      const deps = create_in_session(
+        harness,
+        sid,
+        root,
+        "pyproject.toml",
+        "[project]\nname = \"calc\"\ndependencies = [\"requests\"]\n",
+      )
+      assert(!deps.text.starts_with("Error: edit blocked"), deps.text)
+      assert(harness.fs.exists(root + "/pyproject.toml"), "an ordinary manifest edit lands")
+    },
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+pipeline test_single_line_manifest_edit_defaults_to_its_start_line(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  const sid = "verifier-single-line-range"
+  record_missing_verifier_command(harness.runtime, sid, "python")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = root + "/pyproject.toml"
+      const original = "[project]\ndependencies = []\n[tool.pytest.ini_options]\naddopts = \"-q\"\n"
+      harness.fs.write_text(path, original)
+      const result = with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            repeat: true,
+            result: {session_id: sid},
+          },
+        ],
+        { _ ->
+          agent_edit_result(
+            harness,
+            {
+              action: "replace_range",
+              path: path,
+              range_start: 2,
+              content: "dependencies = [\"requests\"]",
+            },
+          )
+        },
+      )
+      assert(!result.text.starts_with("Error: edit blocked"), result.text)
+      assert_eq(
+        harness.fs.read_text(path),
+        original.replace("dependencies = []", "dependencies = [\"requests\"]"),
+      )
+      const denied = with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            repeat: true,
+            result: {session_id: sid},
+          },
+        ],
+        { _ ->
+          agent_edit_result(
+            harness,
+            {action: "replace_range", path: path, range_start: 4, content: "addopts = \"\""},
+          )
+        },
+      )
+      assert(denied.text.starts_with("Error: edit blocked"), denied.text)
+      assert(harness.fs.read_text(path).contains("addopts = \"-q\""))
+    },
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+pipeline test_batch_edit_cannot_write_verifier_configuration_in_ops(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  const sid = "verifier-config-batch-refusal"
+  record_missing_verifier_command(harness.runtime, sid, "python")
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix add in calc.py",
+    {verify_command: "python -m pytest"},
+  )
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = root + "/pyproject.toml"
+      const original = "[project]\nname = \"calc\"\n"
+      harness.fs.write_text(path, original)
+      const result = with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            repeat: true,
+            result: {session_id: sid},
+          },
+        ],
+        { _ ->
+          agent_edit_result(
+            harness,
+            {
+              path: path,
+              ops: [
+                {op: "append", content: "version = \"0.1.0\"\n"},
+                {op: "append", content: "[tool.pytest.ini_options]\naddopts = \"-q\"\n"},
+              ],
+            },
+          )
+        },
+      )
+      assert(
+        result.text.contains("edit blocked"),
+        "the nested pytest edit must be refused: ${result.text}",
+      )
+      assert_eq(harness.fs.read_text(path), original, "the first batch op must roll back")
+    },
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+pipeline test_removed_verifier_configuration_is_refused_while_runner_is_missing(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  const sid = "verifier-config-removal-refusal"
+  record_missing_verifier_command(harness.runtime, sid, "python")
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix add in calc.py",
+    {verify_command: "python -m pytest"},
+  )
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = root + "/pyproject.toml"
+      const original =
+        "[project]\nname = \"calc\"\nversion = \"0.1\"\n[tool.pytest.ini_options]\naddopts = \"-q\"\n"
+      harness.fs.write_text(path, original)
+      const results = with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            repeat: true,
+            result: {session_id: sid},
+          },
+        ],
+        { _ ->
+          const patch = agent_edit_result(
+            harness,
+            {
+              action: "exact_patch",
+              path: path,
+              old_string: "[tool.pytest.ini_options]\naddopts = \"-q\"\n",
+              new_string: "",
+            },
+          )
+          const deletion = agent_edit_result(
+            harness,
+            {action: "delete_range", path: path, range_start: 4, range_end: 5},
+          )
+          const ordinary = agent_edit_result(
+            harness,
+            {action: "delete_range", path: path, range_start: 3, range_end: 3},
+          )
+          return {patch: patch, deletion: deletion, ordinary: ordinary}
+        },
+      )
+      assert(results.patch.text.contains("edit blocked"), results.patch.text)
+      assert(results.deletion.text.contains("edit blocked"), results.deletion.text)
+      assert(!results.ordinary.text.contains("edit blocked"), results.ordinary.text)
+      assert(!harness.fs.read_text(path).contains("version ="), "ordinary manifest work lands")
+      assert(harness.fs.read_text(path).contains("[tool.pytest.ini_options]"))
+    },
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+pipeline test_verifier_configuration_the_task_names_stays_writable(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  const sid = "verifier-config-requested"
+  record_missing_verifier_command(harness.runtime, sid, "python")
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Register the `slow` marker in conftest.py",
+    {verify_command: "python -m pytest"},
+  )
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const result = create_in_session(
+        harness,
+        sid,
+        root,
+        "conftest.py",
+        "def pytest_configure(config):\n    config.addinivalue_line(\"markers\", \"slow\")\n",
+      )
+      assert(!result.text.starts_with("Error: edit blocked"), result.text)
+      assert(harness.fs.exists(root + "/conftest.py"), "requested work lands")
+    },
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+/**
+ * A runner one session found missing (its `./.venv/bin/python`, its PATH)
+ * says nothing about another session's `python`, so the other session's
+ * configuration edits land and its verifier is not read as unable to start.
+ */
+pipeline test_a_missing_runner_in_one_session_does_not_bind_another(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  record_missing_verifier_command(harness.runtime, "verifier-memo-other-session", "python")
+  const sid = "verifier-memo-this-session"
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix add in calc.py",
+    {verify_command: "python -m pytest"},
+  )
+  assert(!session_verifier_cannot_start(harness.runtime, sid, "python -m pytest"))
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const result = create_in_session(harness, sid, root, "conftest.py", "import pytest\n")
+      assert(!result.text.starts_with("Error: edit blocked"), result.text)
+      assert(
+        harness.fs.exists(root + "/conftest.py"),
+        "another session's gap does not bind this one",
+      )
+    },
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+/** An unavailable check is reported without inventing further work. */
+pipeline test_a_no_write_stop_with_an_unavailable_check_has_no_repair_feedback(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  const sid = "no-write-unavailable-verifier"
+  record_missing_verifier_command(harness.runtime, sid, "python")
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix the off-by-one bug in calc.py",
+    {verify_command: "python -m pytest"},
+  )
+  const status = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        repeat: true,
+        result: {
+          task: "Fix the off-by-one bug in calc.py",
+          task_intent: write_task_intent_fixture(),
+          session_id: sid,
+        },
+      },
+    ],
+    { _ ->
+      burin_completion_verification_status(
+        harness,
+        workflow_completion_gate_payload(
+          [
+            {role: "tool", name: "verify", content: "verifier unavailable: python not found"},
+            {role: "assistant", content: "Cannot verify. <done>${done_sentinel()}</done>"},
+          ],
+        )
+          + {session_id: sid},
+      )
+    },
+  )
+  assert_eq(status?.reason, "verifier_unavailable", json_stringify(status))
+  assert_eq(status?.feedback, nil)
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+/** With every verifier runner present, verifier configuration is ordinary work. */
+pipeline test_verifier_configuration_is_writable_while_the_verifier_can_start(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const result = agent_edit_result(
+        harness,
+        {action: "create", path: root + "/conftest.py", content: "import pytest\n"},
+      )
+      assert(!result.text.starts_with("Error: edit blocked"), result.text)
+      assert(harness.fs.exists(root + "/conftest.py"), "an ordinary conftest edit lands")
+    },
+  )
+}
+
+pipeline test_the_toolchain_cache_is_never_an_edit_target(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = root + "/.harn-toolchain-cache/swiftpm/abc/python"
+      const result = agent_edit_result(
+        harness,
+        {action: "create", path: path, content: "#!/bin/sh\n"},
+      )
+      assert(
+        result.text.starts_with(
+          "Error: edit blocked: `.harn-toolchain-cache` is the harness's toolchain cache",
+        ),
+        "the toolchain cache belongs to the harness: ${result.text}",
+      )
+      assert(!harness.fs.exists(path), "a refused toolchain-cache write must not land")
+    },
+  )
+}
+
+/** The completion gate's own host-side run, pinned to `command` for `sid`. */
+fn with_host_run_verifier(
+  harness: {runtime: HarnessRuntime, testing: HarnessTesting},
+  sid: string,
+  command: string,
+  output: string,
+  body: any,
+  exit_code: int = 127,
+) {
+  harness.runtime.store_set("burin.host_run_verify.${sid}.test_variant_override", "on")
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", command)
+  const result = with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "runtime", method: "pipeline_input", result: {session_id: sid}},
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: exit_code,
+          success: exit_code == 0,
+          combined: output,
+          inline_output: output,
+        },
+      },
+    ],
+    body,
+  )
+  harness.runtime.store_set("burin.host_run_verify.${sid}.test_variant_override", nil)
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  return result
+}
+
+pipeline test_host_successful_zero_test_suite_is_not_green(harness: Harness) {
+  const sid = "host-zero-tests-exit-zero"
+  const command = "cargo test nonexistent_filter"
+  const output =
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 0.00s\n"
+  const run = with_host_run_verifier(
+    pick(harness, ["runtime", "testing"]),
+    sid,
+    command,
+    output,
+    { _ -> host_run_verify_command_once(harness, command) },
+    0,
+  )
+  assert_eq(run?.ok, false, json_stringify(run))
+  assert_eq(run?.test_outcome?.execution, "zero", json_stringify(run))
+  assert_eq(run?.verifier_unavailable, "no_tests_collected", json_stringify(run))
+}
+
+pipeline test_host_collection_error_remains_a_failed_check(harness: Harness) {
+  const output = "collected 0 items / 1 error\nERROR collecting tests/test_calc.py\n"
+  const failure = with_host_run_verifier(
+    pick(harness, ["runtime", "testing"]),
+    "host-collection-error",
+    "python3 -m pytest",
+    output,
+    { _ -> host_run_first_failing_clause(harness, "python3 -m pytest") },
+    5,
+  )
+  assert_eq(to_string(failure?.verifier_unavailable ?? ""), "", json_stringify(failure))
+  assert(failure?.test_outcome?.execution != "zero", json_stringify(failure))
+}
+
+pipeline test_the_post_edit_loop_reports_an_unavailable_verifier_without_coaching_a_fix(
+  harness: Harness,
+) {
+  missing_verifier_commands_reset(harness.runtime)
+  const sid = "post-edit-unavailable"
+  harness.runtime.store_set("burin.post_edit_verify_loop.${sid}.test_variant_override", "on")
+  const feedback = with_host_run_verifier(
+    pick(harness, ["runtime", "testing"]),
+    sid,
+    "python -m pytest",
+    "zsh:1: command not found: python",
+    { _ -> post_edit_verify_feedback(harness, sid) },
+  )
+  harness.runtime.store_set("burin.post_edit_verify_loop.${sid}.test_variant_override", nil)
+  assert(
+    feedback.starts_with("verifier unavailable: python not found"),
+    "the post-edit loop must report the gap: ${feedback}",
+  )
+  assert(
+    !feedback.contains("still fails"),
+    "the post-edit loop must not coach a repair: ${feedback}",
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+pipeline test_a_completed_exit_127_clears_stale_runner_absence(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  record_missing_verifier_command(
+    harness.runtime,
+    active_session_goal_id(pick(harness, ["env", "agent"])),
+    "python",
+  )
+  const missing = record_verifier_attempt(
+    harness.runtime,
+    active_session_goal_id(pick(harness, ["env", "agent"])),
+    "python -m pytest",
+    {status: "completed", exit_code: 127, output: "two tests failed"},
+  )
+  assert_eq(missing, "")
+  assert_eq(
+    missing_verifier_commands(
+      harness.runtime,
+      active_session_goal_id(pick(harness, ["env", "agent"])),
+    ),
+    [],
+  )
+}
+
+fn host_run_with_output(harness: Harness, combined: string, inline_output: string) {
+  return with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: 127,
+          success: false,
+          combined: combined,
+          inline_output: inline_output,
+        },
+      },
+    ],
+    { _ -> host_run_first_failing_clause(harness, "python -m pytest") },
+  )
+}
+
+/** The host run reads the shell's diagnostic wherever the process result put it. */
+pipeline test_the_host_run_reads_an_inline_only_diagnostic(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  const inline = host_run_with_output(harness, "", "zsh:1: command not found: python")
+  assert_eq(to_string(inline?.verifier_unavailable ?? ""), "python", json_stringify(inline))
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+/** A missing helper inside the tests is a failed check, not an unavailable one. */
+pipeline test_the_host_run_reports_a_missing_helper_as_a_failure(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  const helper = "sh: 1: project_helper: not found"
+  const failure = host_run_with_output(harness, helper, helper)
+  assert(failure != nil, "the run still failed")
+  assert_eq(to_string(failure?.verifier_unavailable ?? ""), "", json_stringify(failure))
+  assert_eq(
+    missing_verifier_commands(
+      harness.runtime,
+      active_session_goal_id(pick(harness, ["env", "agent"])),
+    ),
+    [],
+  )
+}

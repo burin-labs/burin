@@ -1,0 +1,31 @@
+version = 1
+id = "composition-workflows-crystallization"
+name = "composition_read_trace crystallization shadow evals"
+
+[package]
+name = "composition-workflows"
+version = "0.1.0"
+
+[[fixtures]]
+id = "composition_a"
+kind = "jsonl-trace"
+trace_id = "composition_a"
+
+[[fixtures]]
+id = "composition_b"
+kind = "jsonl-trace"
+trace_id = "composition_b"
+
+[[rubrics]]
+id = "shadow-determinism"
+kind = "deterministic"
+
+[[rubrics.assertions]]
+kind = "crystallization-shadow"
+expected = { candidate_id = "candidate_1201396ee4fe9c9a", pass = true }
+
+[[cases]]
+id = "composition_read_trace-shadow"
+name = "composition_read_trace shadow replay"
+rubrics = ["shadow-determinism"]
+severity = "blocking"

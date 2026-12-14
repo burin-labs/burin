@@ -1,0 +1,426 @@
+/**
+ * bc#8098 items 1 and 5 — the review receipt is an output contract, not a
+ * caller precondition, and the tool that writes it is on the ordinary agent
+ * surface.
+ *
+ * Before this, `emit_review` refused whenever the host had projected no
+ * `receipt_path`, and it appeared only on the review-mode surface. Together
+ * those made a review-shaped instruction to an ordinary session unable to
+ * record anything: the skill can scope a surface DOWN but never add a tool, so
+ * the agent could be taught the procedure and then have no way to finish it.
+ */
+import { AGENT_TOOL_NAMES } from "../../pipelines/lib/runtime/agent-tool-vocabulary"
+import { REVIEW_STOP_AFTER_TOOLS } from "../../pipelines/lib/runtime/mode-tool-surface"
+import { review_loop_policy } from "../../pipelines/lib/runtime/review-policy"
+import {
+  REVIEW_PRIOR_FINDINGS_SCHEMA,
+  normalize_prior_finding_resolutions,
+  validate_prior_review_findings,
+} from "../../pipelines/lib/runtime/review-prior-findings"
+import {
+  REVIEW_RECEIPT_DEFAULT_DIR,
+  REVIEW_RECEIPT_DEFAULT_NAME,
+  REVIEW_RECEIPT_SCHEMA,
+  anchor_review_findings,
+  normalize_review_finding,
+  normalize_review_findings,
+  review_context,
+  review_context_for_input,
+  review_diff_facts,
+} from "../../pipelines/lib/runtime/review-receipt"
+
+const HEAD = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+const FINGERPRINT = "0123456789abcdef"
+
+pipeline test_receipt_evidence_uses_the_complete_patch_not_the_prompt_cut(harness: Harness) {
+  const complete = "diff --git a/fixture.harn b/fixture.harn\n"
+    + "--- a/fixture.harn\n+++ b/fixture.harn\n@@ -1 +1 @@\n-old_call()\n+new_call()\n"
+  const cut = complete.slice(0, 20)
+  const context = unwrap(
+    review_context_for_input({review: {diff: cut, full_diff: complete}}, "/root"),
+  )
+  assert_eq(context.diff, complete)
+  assert_eq(review_diff_facts(context.diff).hunks, 1)
+  const findings = normalize_review_findings(
+    [
+      {
+        file: "fixture.harn",
+        line: 1,
+        quote: "new_call()",
+        rule: "changed-call",
+        claim: "The call changed.",
+      },
+    ],
+  )
+  const anchored = anchor_review_findings(harness.fs, context.diff, findings)
+  assert_eq(len(anchored.findings), 1)
+  assert_eq(anchored.findings.first()?.line, 1)
+  assert_eq(anchored.rejected, [])
+  for input in [{review: {diff: cut}}, {review: {diff: cut, full_diff: ""}}] {
+    assert_eq(unwrap(review_context_for_input(input, "/root")).diff, cut)
+  }
+}
+
+pipeline test_emit_review_is_on_the_ordinary_agent_surface(harness: Harness) {
+  assert(
+    AGENT_TOOL_NAMES.contains("emit_review"),
+    "a review-shaped request in a read-write session must reach the same receipt "
+      + "tool as `--mode review`, and a skill cannot add a tool the mode withholds",
+  )
+}
+
+pipeline test_emit_review_does_not_end_an_ordinary_turn(harness: Harness) {
+  assert(
+    REVIEW_STOP_AFTER_TOOLS.contains("emit_review"),
+    "review mode still terminates on the receipt, which is that mode's deliverable",
+  )
+  assert(
+    !REVIEW_STOP_AFTER_TOOLS.contains("look"),
+    "the review stop list is the terminal tool only",
+  )
+}
+
+pipeline test_a_run_with_no_projected_path_still_has_a_destination(harness: Harness) {
+  // No host projected a `review` block into this run, which is exactly the
+  // shape of an ordinary session that decided to review something. Before the
+  // default, `receipt_path` read empty here and `emit_review` answered "no
+  // review receipt path was configured for this run".
+  const context = unwrap(review_context(harness))
+  assert(
+    context.receipt_path != "",
+    "a review with no caller-named destination must still have one",
+  )
+  assert(
+    context.receipt_path.ends_with("/${REVIEW_RECEIPT_DEFAULT_DIR}/${REVIEW_RECEIPT_DEFAULT_NAME}"),
+    "the default must be the one both the writer and the completion gate "
+      + "resolve, got ${context.receipt_path}",
+  )
+}
+
+pipeline test_a_caller_named_path_still_wins(harness: Harness) {
+  const named = "/tmp/named-review.json"
+  const context = unwrap(review_context_for_input({review: {receipt_path: named}}, "/root"))
+  assert(
+    context.receipt_path == named,
+    "the default is a fallback, never an override, got ${context.receipt_path}",
+  )
+}
+
+pipeline test_local_diff_host_input_preserves_absent_pr_identity(harness: Harness) {
+  const context = unwrap(
+    review_context_for_input(
+      {
+        review: {
+          receipt_path: "/tmp/local-review.json",
+          repository: "",
+          pr: "",
+          head_sha: "",
+          prior_findings: {
+            schema: REVIEW_PRIOR_FINDINGS_SCHEMA,
+            repository: "",
+            pr: 0,
+            head_sha: "",
+            findings: [],
+          },
+        },
+      },
+      "/workspace",
+    ),
+  )
+  assert(context.pr == "", "a local diff must not invent a pull request number")
+  assert(context.receipt_path == "/tmp/local-review.json", "the host owns the receipt path")
+  assert(len(context.prior_findings) == 0, "the host's empty prior packet must validate")
+}
+
+pipeline test_attribution_and_prior_resolution_are_one_versioned_contract(harness: Harness) {
+  assert(REVIEW_RECEIPT_SCHEMA == "burin.review_findings.v4", "the producer schema is v4")
+  const attributed = normalize_review_finding(
+    {
+      claim: "the diff makes a bad branch reachable",
+      file: "src/a.ts",
+      quote: "bad()",
+      blocking: true,
+      evidence_command: "pnpm test",
+      verified: true,
+      attribution: {cause: "change_caused", reason: "new caller", evidence: "diff hunk"},
+    },
+  )
+  assert(
+    attributed?.attribution?.cause == "change_caused"
+      && attributed?.attribution?.reason == "new caller"
+      && attributed?.attribution?.evidence == "diff hunk",
+    "the receipt preserves causality separately from its quote anchor",
+  )
+  const unknown = normalize_review_finding({claim: "uncertain", attribution: {cause: "guessed"}})
+  assert(unknown?.attribution?.cause == "unknown", "an open attribution word fails to unknown")
+  const unsupported_cause = normalize_review_finding(
+    {claim: "unsupported", attribution: {cause: "change_caused", reason: "", evidence: ""}},
+  )
+  assert(
+    unsupported_cause?.attribution?.cause == "unknown",
+    "a causality label without reason and evidence cannot withhold approval",
+  )
+  const prior_packet = unwrap(
+    validate_prior_review_findings(
+      {
+        schema: REVIEW_PRIOR_FINDINGS_SCHEMA,
+        repository: "example-org/example-repo",
+        pr: 8474,
+        head_sha: HEAD,
+        findings: [
+          {
+            fingerprint: FINGERPRINT,
+            thread_ids: ["T1"],
+            file: "src/a.ts",
+            body: "prior defect",
+            evidence_command: "",
+            original_heads: ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+          },
+        ],
+      },
+      "example-org/example-repo",
+      8474,
+      HEAD,
+    ),
+  )
+  const prior = prior_packet.findings
+  assert(len(prior) == 1, "the typed prior-finding packet reaches the producer")
+  assert(
+    prior[0].author_response == nil,
+    "a packet from a gatherer that predates the author's reply admits with no reply",
+  )
+  const answered = unwrap(
+    validate_prior_review_findings(
+      {
+        schema: REVIEW_PRIOR_FINDINGS_SCHEMA,
+        repository: "example-org/example-repo",
+        pr: 8474,
+        head_sha: HEAD,
+        findings: [
+          {
+            fingerprint: FINGERPRINT,
+            thread_ids: ["T1"],
+            file: "src/a.ts",
+            body: "prior defect",
+            evidence_command: "",
+            original_heads: ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+            author_response: "Fixed at this head; see the new regression.",
+          },
+        ],
+      },
+      "example-org/example-repo",
+      8474,
+      HEAD,
+    ),
+  )
+  assert(
+    answered.findings[0].author_response == "Fixed at this head; see the new regression.",
+    "the author's reply reaches the producer beside the finding it answers",
+  )
+  assert(
+    is_err(
+      validate_prior_review_findings(
+        {
+          schema: REVIEW_PRIOR_FINDINGS_SCHEMA,
+          repository: "example-org/example-repo",
+          pr: 8474,
+          head_sha: HEAD,
+          findings: [
+            {
+              fingerprint: FINGERPRINT,
+              thread_ids: ["T1"],
+              file: "src/a.ts",
+              body: "prior defect",
+              evidence_command: "",
+              original_heads: ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+              author_response: ["not", "a", "string"],
+            },
+          ],
+        },
+        "example-org/example-repo",
+        8474,
+        HEAD,
+      ),
+    ),
+    "a reply that is not text fails closed instead of being stringified into the prompt",
+  )
+  assert(
+    prior_packet.previous_round == nil,
+    "a packet from a gatherer that predates the round delta admits with no round",
+  )
+  const round_packet = fn(round: unknown) { return validate_prior_review_findings(
+    {
+      schema: REVIEW_PRIOR_FINDINGS_SCHEMA,
+      repository: "example-org/example-repo",
+      pr: 8474,
+      head_sha: HEAD,
+      findings: [],
+      previous_round: round,
+    },
+    "example-org/example-repo",
+    8474,
+    HEAD,
+  ) }
+  const computed = {
+    status: "computed",
+    head_sha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    base_sha: "cccccccccccccccccccccccccccccccccccccccc",
+    summary: "LGTM with one nit.",
+    reason: "",
+    files: [{path: "src/a.ts", change: "changed", base_moved: false}],
+    reviewed_heads: ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+  }
+  assert(
+    unwrap(round_packet(computed)).previous_round?.files[0]?.change == "changed",
+    "a computed round reaches the producer with its files",
+  )
+  assert(
+    is_err(round_packet({...computed, status: "guessed"})),
+    "a round status outside the three the contract names fails closed",
+  )
+  assert(
+    is_err(round_packet({...computed, head_sha: "short"})),
+    "a round that cannot name the head it reviewed fails closed",
+  )
+  assert(
+    is_err(
+      round_packet({...computed, files: [{path: "../x", change: "changed", base_moved: false}]}),
+    ),
+    "a round file outside the tree fails closed",
+  )
+  assert(
+    is_err(
+      round_packet(
+        {...computed, files: [{path: "src/a.ts", change: "rebased", base_moved: false}]},
+      ),
+    ),
+    "a round file with an unknown change kind fails closed",
+  )
+  assert(
+    is_ok(
+      round_packet(
+        {
+          ...computed,
+          files: [{path: "src/a.ts", change: "changed", base_moved: false, touched: [[3, 5]]}],
+        },
+      ),
+    )
+      && is_err(
+        round_packet(
+          {
+            ...computed,
+            files: [{path: "src/a.ts", change: "changed", base_moved: false, touched: [[5, 3]]}],
+          },
+        ),
+      ),
+    "a touched span is admitted as a [start, end] pair and an inverted one fails closed",
+  )
+  assert(
+    is_err(round_packet({...computed, status: "unavailable", reason: ""})),
+    "an unavailable round without a reason fails closed",
+  )
+  assert(
+    is_err(round_packet({...computed, status: "none"})),
+    "a round that never happened cannot list files",
+  )
+  assert(
+    is_err(round_packet({...computed, reviewed_heads: ["bbbb"]})),
+    "a reviewed head that is not a full commit id fails closed",
+  )
+  assert(
+    is_err(
+      validate_prior_review_findings(
+        prior_packet,
+        "example-org/example-repo",
+        8474,
+        "dddddddddddddddddddddddddddddddddddddddd",
+      ),
+    ),
+    "a prior-finding packet from another head fails closed with a typed error",
+  )
+  const silent = normalize_prior_finding_resolutions([], prior, HEAD)
+  assert(
+    len(silent) == 1 && silent[0]?.verdict == "unverified",
+    "omission is an explicit unverified row, never proof by silence",
+  )
+  const fixed = normalize_prior_finding_resolutions(
+    [
+      {
+        fingerprint: FINGERPRINT,
+        verdict: "fixed_at",
+        head_sha: HEAD,
+        evidence: "targeted regression passes",
+      },
+    ],
+    prior,
+    HEAD,
+  )
+  assert(
+    fixed[0]?.verdict == "fixed_at" && fixed[0]?.head_sha == HEAD,
+    "fixed_at binds concrete evidence to the exact reviewed head",
+  )
+  const substituted = normalize_prior_finding_resolutions(
+    [
+      {
+        fingerprint: FINGERPRINT,
+        verdict: "fixed_at",
+        head_sha: "cccccccccccccccccccccccccccccccccccccccc",
+        evidence: "proof from another head",
+      },
+    ],
+    prior,
+    HEAD,
+  )
+  assert(substituted[0]?.verdict == "unverified", "proof from another head cannot resolve")
+  const unsupported = normalize_prior_finding_resolutions(
+    [{fingerprint: FINGERPRINT, verdict: "no_longer_applies", head_sha: "", evidence: ""}],
+    prior,
+    HEAD,
+  )
+  assert(unsupported[0]?.verdict == "unverified", "no-longer-applies needs specific evidence")
+  const duplicate = normalize_prior_finding_resolutions(
+    [
+      {fingerprint: FINGERPRINT, verdict: "fixed_at", head_sha: HEAD, evidence: "one"},
+      {fingerprint: FINGERPRINT, verdict: "fixed_at", head_sha: HEAD, evidence: "two"},
+    ],
+    prior,
+    HEAD,
+  )
+  assert(duplicate[0]?.verdict == "unverified", "ambiguous duplicate verdicts fail closed")
+}
+
+pipeline test_review_reproduction_uses_the_exact_production_argv(harness: Harness) {
+  const prompt = harness.fs.read_text("../../pipelines/mode/review-system.harn.prompt")
+  assert(
+    prompt.contains("Reproduce the exact command or argv that production runs"),
+    "the reviewer must not mutate argv to manufacture a failure",
+  )
+  // bc#8542 calibration: this extra separator produced a false positive. The
+  // actual hook command is the second string and is the only valid reproduction.
+  const wrong = "pnpm run check:all -- --group precommit"
+  const actual = "pnpm run --silent check:all --group precommit"
+  assert(
+    wrong.contains(" -- --group") && !actual.contains(" -- --group"),
+    "the fixture pins the exact argv pair",
+  )
+}
+
+pipeline test_the_review_loop_policy_belongs_to_the_receipt(harness: Harness) {
+  // Item 4: the mode word is a caller, not the owner. The numbers that decide
+  // when a review is finished are reachable without being `--mode review`.
+  const policy = review_loop_policy(harness)
+  assert(
+    policy?.loop_until_done,
+    "a review runs until its deliverable exists, not until the model feels done",
+  )
+  assert(
+    to_string(policy?.stop_after_successful_tools ?? []).contains("emit_review"),
+    "the receipt is the only acceptable terminal, got ${to_string(policy?.stop_after_successful_tools)}",
+  )
+  const source = harness.fs.read_text("../../pipelines/lib/runtime/agent-loop.harn")
+  assert(
+    !source.contains("REVIEW_STOP_AFTER_TOOLS"),
+    "the agent loop must reach the review policy by calling it, not by naming its constants",
+  )
+}

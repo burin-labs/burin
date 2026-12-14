@@ -1,0 +1,404 @@
+import {
+  begin_session_goal_turn,
+  clear_session_goal,
+  get_session_goal,
+  merge_session_goal_into_pipeline_input,
+  render_session_goal_acceptance_checklist,
+  render_session_goal_text,
+  set_session_goal,
+} from "../../pipelines/lib/agent/session_goal"
+import { lane_options_from_pipeline_input } from "../../pipelines/lib/runtime/agent-loop"
+import { task_requirement_acceptance_items } from "../../pipelines/lib/runtime/task-requirements"
+import { session_goal_command_result } from "../../pipelines/session/goal"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+
+fn reset_goal_fixture(agent: HarnessAgent, session_id: string) -> nil {
+  reset_session_goal(agent, session_id)
+  return nil
+}
+
+/** Legacy run-store goals cannot shadow or resurrect a canonical journal goal. */
+pipeline test_legacy_store_goal_is_ignored(harness: Harness) {
+  const sid = "legacy-goal-cutover-" + harness.random.uuid()
+  const key = "burin.agent.session_goal.${sid}"
+  harness.runtime.store_set(key, {objective: "Legacy objective"})
+  const initial = session_goal_command_result(harness.agent, {session_goal_id: sid, args: ["show"]})
+  assert_eq(initial.goal, nil)
+  seed_session_goal(harness.agent, sid, "Canonical objective")
+  const current = session_goal_command_result(harness.agent, {session_goal_id: sid, args: ["show"]})
+  assert_eq(current.goal.objective, "Canonical objective")
+  session_goal_command_result(harness.agent, {session_goal_id: sid, args: ["clear"]})
+  const cleared = session_goal_command_result(harness.agent, {session_goal_id: sid, args: ["show"]})
+  assert_eq(cleared.goal, nil)
+  assert_eq(harness.runtime.store_get(key).objective, "Legacy objective")
+  harness.runtime.store_delete(key)
+}
+
+/** Reopening a saved session must preserve its frozen criteria and verifier authority. */
+pipeline test_a_cold_goal_update_preserves_prior_authority(harness: Harness) {
+  const sid = "cold-goal-update-" + harness.random.uuid()
+  seed_session_goal(
+    harness.agent,
+    sid,
+    "Original",
+    {
+      acceptance_items: [{id: "one", text: "Keep this", source: "user"}],
+      verify_command: "npm test",
+      verify_command_source: "project_scan",
+    },
+  )
+  harness.agent.close(sid)
+  const next = set_session_goal(harness.agent, sid, "Updated", {verify_command: "npm test"})
+  assert_eq(next.acceptance_items[0]?.text, "Keep this")
+  assert_eq(next.verify_command_source, "project_scan")
+  reset_session_goal(harness.agent, sid)
+  harness.agent.close(sid)
+}
+
+/** A different live turn must read the saved goal before constructing its managed goal. */
+pipeline test_cold_goal_is_available_to_a_different_live_turn(harness: Harness) {
+  const goal_id = "cold-goal-read-" + harness.random.uuid()
+  const turn_id = "cold-goal-turn-" + harness.random.uuid()
+  seed_session_goal(
+    harness.agent,
+    goal_id,
+    "Original",
+    {
+      acceptance_items: [{id: "known-original", text: "Keep this", source: "user"}],
+      verify_command: "npm test",
+      verify_command_source: "user",
+    },
+  )
+  harness.agent.close(goal_id)
+  for i in 0..128 {
+    harness.agent.session_store_append(goal_id, {value: i})
+  }
+  const stored = harness.agent.session_store_events(goal_id)
+  assert_eq(stored.state, "present", "the persisted-session probe must find the seeded goal")
+  assert(len(stored.value) > 128, "the saved goal must sit in a real long journal")
+  harness.agent.open(turn_id)
+  harness.agent.with_run(
+    turn_id,
+    {session_id: turn_id},
+    { ->
+      const presence = harness.agent.session_store_presence(goal_id)
+      assert_eq(presence.state, "present")
+      assert(presence.has_events, "the owning journal must contain the saved goal")
+      assert_eq(get_session_goal(harness.agent, "missing-${goal_id}"), nil)
+      const goal = get_session_goal(harness.agent, goal_id)
+      assert_eq(goal?.objective, "Original")
+      assert_eq(goal?.acceptance_items[0]?.id, "known-original")
+      assert_eq(goal?.verify_command, "npm test")
+    },
+  )
+  assert(!harness.agent.exists(goal_id), "reading a cold goal must not leave its session open")
+  reset_session_goal(harness.agent, goal_id)
+  harness.agent.close(goal_id)
+  harness.agent.close(turn_id)
+}
+
+/** A read of an unknown session must not create a session or a journal. */
+pipeline test_missing_goal_read_does_not_create_a_session_or_run(harness: Harness) {
+  const sid = "missing-goal-read-" + harness.random.uuid()
+  const before = harness.agent.session_store_events(sid)
+  const presence = harness.agent.session_store_presence(sid)
+  assert(!harness.agent.exists(sid))
+  assert_eq(get_session_goal(harness.agent, sid), nil)
+  assert(!harness.agent.exists(sid), "reading a missing goal must not open a session")
+  assert_eq(harness.agent.session_store_presence(sid), presence)
+  assert_eq(
+    harness.agent.session_store_events(sid),
+    before,
+    "reading a missing goal must not record a run",
+  )
+}
+
+pipeline test_session_goal_set_show_clear_round_trips(harness: Harness, task: any) {
+  const session_id = "test-session-goal-round-trip"
+  reset_goal_fixture(harness.agent, session_id)
+  const set_result = session_goal_command_result(
+    harness.agent,
+    {
+      session_goal_id: session_id,
+      args: ["set", "Ship", "the", "goal", "--verify", "npm", "test"],
+      source: "test",
+    },
+  )
+  assert(set_result.ok, "goal set should succeed")
+  const goal = get_session_goal(harness.agent, session_id)
+  assert(goal?.objective == "Ship the goal", "objective should round-trip")
+  assert(goal?.verify_command == "npm test", "verify command should round-trip")
+  const show_result = session_goal_command_result(
+    harness.agent,
+    {session_goal_id: session_id, args: ["show"]},
+  )
+  assert(
+    show_result.text == render_session_goal_text(goal),
+    "/goal show should use shared rendering",
+  )
+  // Where the runtime stored the goal is a trace fact, not something to read.
+  assert(!show_result.text.contains("Source:"), show_result.text)
+  assert(
+    regex_match(r"Last changed \d{4}-\d{2}-\d{2} at \d{2}:\d{2} UTC", show_result.text) != nil,
+    show_result.text,
+  )
+  const clear_result = session_goal_command_result(
+    harness.agent,
+    {session_goal_id: session_id, args: ["clear"]},
+  )
+  assert(clear_result.ok, "goal clear should succeed")
+  assert(get_session_goal(harness.agent, session_id) == nil, "goal should be absent after clear")
+}
+
+pipeline test_session_goal_merges_verifier_into_lane_options(harness: Harness, task: any) {
+  const session_id = "test-session-goal-lane"
+  reset_goal_fixture(harness.agent, session_id)
+  const _ = session_goal_command_result(
+    harness.agent,
+    {
+      session_goal_id: session_id,
+      args: ["set", "Create", "the", "artifact", "--verify", "test", "-f", "out/result.txt"],
+      source: "test",
+    },
+  )
+  const merged = merge_session_goal_into_pipeline_input(
+    harness.agent,
+    {session_goal_id: session_id},
+    "",
+  )
+  assert(
+    merged?.verify_command == "test -f out/result.txt",
+    "goal verifier should feed pipeline input",
+  )
+  const lane_options = lane_options_from_pipeline_input(merged)
+  assert(
+    lane_options?.verify_command == "test -f out/result.txt",
+    "lane options should see goal verifier",
+  )
+  assert(
+    len(lane_options?.target_paths ?? []) == 0
+      && merged?.verification_artifact_paths == ["out/result.txt"],
+    "verification existence guards are verification paths, not the edit scope or success criteria",
+  )
+  assert(
+    len(merged?.required_output_paths ?? []) == 0,
+    "verification existence guards must not become required outputs",
+  )
+  const explicit = merge_session_goal_into_pipeline_input(
+    harness.agent,
+    {session_goal_id: session_id, verify_command: "cargo test"},
+    "",
+  )
+  assert(explicit?.verify_command == "cargo test", "explicit host verifier should not be clobbered")
+  assert(
+    len(explicit?.target_paths ?? []) == 0,
+    "explicit host verifier should not inherit stale target hints from the session goal verifier",
+  )
+}
+
+pipeline test_lane_options_reads_nested_localization_targets(task: any) {
+  const options = lane_options_from_pipeline_input(
+    {
+      task: "Add the provider fallback regression test.",
+      verify_command: "swift test --filter ProviderFallbackTests/testRecoversAfterTimeout",
+      localization: {targets: {files: ["Tests/BurinCoreTests/ProviderFallbackTests.swift"]}},
+    },
+  )
+  assert(
+    options?.target_paths == ["Tests/BurinCoreTests/ProviderFallbackTests.swift"],
+    "nested localization.targets.files should project into lane target paths",
+  )
+  assert(
+    options?.verify_command == "swift test --filter ProviderFallbackTests/testRecoversAfterTimeout",
+    "lane options should preserve the scoped verifier",
+  )
+}
+
+pipeline test_session_goal_freezes_acceptance_items(harness: Harness, task: any) {
+  const session_id = "test-session-goal-acceptance-items"
+  reset_goal_fixture(harness.agent, session_id)
+  const _ = seed_session_goal(
+    harness.agent,
+    session_id,
+    "Ship the goal",
+    {
+      verify_command: "npm test",
+      source: "test",
+      acceptance_items: [
+        {text: "Add the CLI command", source: "task"},
+        {text: "Add the CLI command", source: "task"},
+        {text: "Run the focused test", source: "acceptance"},
+      ],
+    },
+  )
+  const first_goal = get_session_goal(harness.agent, session_id)
+  assert(len(first_goal?.acceptance_items ?? []) == 2, "duplicate checklist items should collapse")
+  const _ = seed_session_goal(
+    harness.agent,
+    session_id,
+    "Ship the goal again",
+    {verify_command: "npm test", source: "test"},
+  )
+  const second_goal = get_session_goal(harness.agent, session_id)
+  assert(
+    len(second_goal?.acceptance_items ?? []) == 2,
+    "goal updates without explicit items should preserve the frozen checklist",
+  )
+  const rendered = render_session_goal_acceptance_checklist(second_goal)
+  assert(
+    rendered.contains("Add the CLI command"),
+    "shared checklist renderer should include item text",
+  )
+  assert(
+    render_session_goal_text(second_goal).contains("Frozen acceptance checklist"),
+    "/goal show should surface it",
+  )
+  reset_goal_fixture(harness.agent, session_id)
+}
+
+pipeline test_task_requirement_acceptance_items_preserve_short_acceptance_text(
+  harness: Harness,
+  task: any,
+) {
+  const items = task_requirement_acceptance_items(
+    harness,
+    "Test: add the `status` CLI command.",
+    "Ship.",
+    {},
+  )
+  let found_short_acceptance = false
+  for item in items {
+    if to_string(item?.source ?? "") == "acceptance" && to_string(item?.text ?? "") == "Ship." {
+      found_short_acceptance = true
+    }
+  }
+  assert(
+    found_short_acceptance,
+    "short acceptance text should not be dropped when task text already produced checklist items: "
+      + json_stringify(items),
+  )
+}
+
+/**
+ * A served ACP session in its default `ask` mode runs under a `read_only` ceiling
+ * for the whole turn. The goal and its turn mark are session bookkeeping, so a
+ * turn must still open its mark and set its goal there, and the run store a
+ * pipeline keeps its own state in must stay writable. Writing the goal to the run
+ * store failed the first turn of every `ask` session.
+ */
+pipeline test_goal_bookkeeping_survives_the_read_only_ceiling_of_ask_mode(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "test-session-goal-ask-ceiling"
+  reset_goal_fixture(harness.agent, sid)
+  harness.runtime.with_execution_policy(
+    {side_effect_level: "read_only"},
+    { ->
+      harness.agent.with_run(
+        sid,
+        {session_id: sid},
+        { ->
+          begin_session_goal_turn(harness.agent, sid)
+          const saved = set_session_goal(
+            harness.agent,
+            sid,
+            "Answer from the code",
+            {verify_command: "npm test"},
+          )
+          assert_eq(saved.objective, "Answer from the code")
+          harness.runtime.store_set("test-session-goal-ask-ceiling.scratch", 1)
+          harness.runtime.store_delete("test-session-goal-ask-ceiling.scratch")
+          const refused = try {
+            harness.fs.write_text("ask-ceiling-probe.txt", "must not write")
+          }
+          assert(is_err(refused), "the ceiling must still refuse a workspace write")
+        },
+      )
+    },
+  )
+  assert_eq(get_session_goal(harness.agent, sid)?.verify_command, "npm test")
+  reset_goal_fixture(harness.agent, sid)
+}
+
+/** Under the ask ceiling, a turn can write a goal its host keys apart from the turn's session. */
+pipeline test_ask_ceiling_allows_a_goal_write_keyed_apart_from_the_turn(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "test-session-goal-ask-turn-" + harness.random.uuid()
+  const goal_id = "test-session-goal-ask-host-" + harness.random.uuid()
+  harness.agent.open(sid)
+  harness.runtime.with_execution_policy(
+    {side_effect_level: "read_only"},
+    { ->
+      harness.agent.with_run(
+        sid,
+        {session_id: sid},
+        { ->
+          const saved = set_session_goal(harness.agent, goal_id, "Answer from the code")
+          assert_eq(saved.objective, "Answer from the code")
+          const refused = try {
+            harness.fs.write_text("ask-ceiling-cross-session-probe.txt", "must not write")
+          }
+          assert(is_err(refused), "the ceiling must still refuse a workspace write")
+        },
+      )
+    },
+  )
+  assert_eq(get_session_goal(harness.agent, goal_id)?.objective, "Answer from the code")
+  reset_goal_fixture(harness.agent, goal_id)
+}
+
+/**
+ * Under the ask ceiling, a goal write missing its session or objective is refused and stores nothing.
+ */
+pipeline test_ask_ceiling_refuses_a_missing_or_malformed_goal_write(harness: Harness, task: any) {
+  const sid = "test-session-goal-ask-ceiling-input"
+  reset_goal_fixture(harness.agent, sid)
+  harness.runtime.with_execution_policy(
+    {side_effect_level: "read_only"},
+    { ->
+      harness.agent.with_run(
+        sid,
+        {session_id: sid},
+        { ->
+          const missing = try {
+            set_session_goal(harness.agent, "  ", "Answer from the code")
+          }
+          assert(is_err(missing), "a goal write with no session id must be refused")
+          assert(to_string(unwrap_err(missing)).contains("requires session_id"))
+          const malformed = try {
+            set_session_goal(harness.agent, sid, " \n ")
+          }
+          assert(is_err(malformed), "a blank objective must be refused")
+          assert(to_string(unwrap_err(malformed)).contains("requires objective"))
+          assert(!clear_session_goal(harness.agent, ""), "clearing no session changes nothing")
+        },
+      )
+    },
+  )
+  assert_eq(get_session_goal(harness.agent, sid), nil)
+}
+
+/**
+ * `/goal show` reads the goal while the session's turn is live. The goal lives in
+ * the turn's own session, whose writer lease that turn holds.
+ */
+pipeline test_goal_show_reads_while_the_sessions_turn_holds_it(harness: Harness, task: any) {
+  const sid = "test-session-goal-live-show-" + harness.random.uuid()
+  seed_session_goal(harness.agent, sid, "Live objective")
+  harness.agent.with_run(
+    sid,
+    {session_id: sid},
+    { ->
+      const shown = session_goal_command_result(
+        harness.agent,
+        {session_goal_id: sid, args: ["show"]},
+      )
+      assert(shown.ok, "a read during the live turn must not need the turn's lease")
+      assert_eq(shown.goal?.objective, "Live objective")
+    },
+  )
+  reset_goal_fixture(harness.agent, sid)
+}

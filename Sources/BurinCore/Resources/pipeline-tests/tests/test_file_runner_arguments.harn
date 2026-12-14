@@ -1,0 +1,18 @@
+import { shell_quote_arg } from "../../pipelines/lib/lang/shell"
+import { candidate_test_commands } from "../../pipelines/lib/runtime/test-command"
+
+pipeline test_targeted_file_candidates_preserve_one_path_argument(harness: Harness) {
+  for fixture in [
+    {path: "tests/example 'quoted';.bats", runner: "bats"},
+    {path: "tests/a space_test.sh", runner: "bash"},
+    {path: "tests/basic_test.sh", runner: "bash"},
+  ] {
+    const candidates = candidate_test_commands(harness, "", fixture.path, false)
+    assert(len(candidates) > 0, "the catalog must actually supply a per-file command")
+    assert_eq(
+      candidates[0],
+      "${fixture.runner} ${shell_quote_arg(harness.system, fixture.path)}",
+      "a test file path must remain one argument: ${json_stringify(candidates)}",
+    )
+  }
+}

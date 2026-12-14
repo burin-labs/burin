@@ -1,0 +1,309 @@
+{
+  "schema": "harn.crystallization.candidate.bundle",
+  "schema_version": 2,
+  "generated_at": "1793580730",
+  "generator": {
+    "tool": "harn",
+    "version": "0.10.183"
+  },
+  "kind": "candidate",
+  "candidate_id": "candidate_53abbe5eb3c11b6d",
+  "external_key": "version-bump",
+  "title": "version_bump (3 steps)",
+  "team": "platform",
+  "repo": "burin-labs/harn",
+  "risk_level": "high",
+  "workflow": {
+    "path": "workflow.harn",
+    "name": "version_bump",
+    "package_name": "release-workflows",
+    "package_version": "0.1.0"
+  },
+  "source_trace_hashes": [
+    "sha256:50af4b09d88cc8e952514cec6bc70690094373bf4c92aef2459bd824c03ba174",
+    "sha256:5227e2380e7823269379f5711d432eeda37ac09e873ae0d2c16ec16e6b96627c",
+    "sha256:6680766139a3f6dd61a25e2b36f4a94c724cf3ee201ccabf40373df6f0605a1c",
+    "sha256:bb4c6a65da1c48a24af45e539d54d956b278d8546bf197447965217248d2ffde",
+    "sha256:f32c14f6dde606bc9761883243a47b31f6e1ba59ab374e50e9da53050f044a7a"
+  ],
+  "source_traces": [
+    {
+      "trace_id": "trace_release_0",
+      "source_hash": "sha256:50af4b09d88cc8e952514cec6bc70690094373bf4c92aef2459bd824c03ba174",
+      "source_url": "/work/harn-0/runs/release-0.json",
+      "source_receipt_id": null,
+      "fixture_path": "fixtures/trace_release_0.json"
+    },
+    {
+      "trace_id": "trace_release_1",
+      "source_hash": "sha256:6680766139a3f6dd61a25e2b36f4a94c724cf3ee201ccabf40373df6f0605a1c",
+      "source_url": "/work/harn-1/runs/release-1.json",
+      "source_receipt_id": null,
+      "fixture_path": "fixtures/trace_release_1.json"
+    },
+    {
+      "trace_id": "trace_release_2",
+      "source_hash": "sha256:f32c14f6dde606bc9761883243a47b31f6e1ba59ab374e50e9da53050f044a7a",
+      "source_url": "/work/harn-2/runs/release-2.json",
+      "source_receipt_id": null,
+      "fixture_path": "fixtures/trace_release_2.json"
+    },
+    {
+      "trace_id": "trace_release_3",
+      "source_hash": "sha256:5227e2380e7823269379f5711d432eeda37ac09e873ae0d2c16ec16e6b96627c",
+      "source_url": "/work/harn-3/runs/release-3.json",
+      "source_receipt_id": null,
+      "fixture_path": "fixtures/trace_release_3.json"
+    },
+    {
+      "trace_id": "trace_release_4",
+      "source_hash": "sha256:bb4c6a65da1c48a24af45e539d54d956b278d8546bf197447965217248d2ffde",
+      "source_url": "/work/harn-4/runs/release-4.json",
+      "source_receipt_id": null,
+      "fixture_path": "fixtures/trace_release_4.json"
+    }
+  ],
+  "deterministic_steps": [
+    {
+      "index": 1,
+      "kind": "tool_call",
+      "name": "git.checkout_branch",
+      "segment": "deterministic",
+      "parameter_refs": [
+        "branch_name",
+        "repo_path"
+      ],
+      "side_effects_known": false,
+      "side_effects": [
+        {
+          "kind": "git_ref",
+          "target": "release-branch",
+          "capability": "git.write",
+          "mutation": null,
+          "metadata": {}
+        }
+      ],
+      "capabilities": [
+        "git.write"
+      ],
+      "required_secrets": [],
+      "approval": null,
+      "review_notes": []
+    },
+    {
+      "index": 2,
+      "kind": "file_mutation",
+      "name": "update_manifest_version",
+      "segment": "deterministic",
+      "parameter_refs": [
+        "path",
+        "version"
+      ],
+      "side_effects_known": false,
+      "side_effects": [
+        {
+          "kind": "file_write",
+          "target": "harn.toml",
+          "capability": "fs.write",
+          "mutation": null,
+          "metadata": {}
+        }
+      ],
+      "capabilities": [
+        "fs.write"
+      ],
+      "required_secrets": [
+        "CRATES_IO_TOKEN"
+      ],
+      "approval": null,
+      "review_notes": []
+    },
+    {
+      "index": 3,
+      "kind": "tool_call",
+      "name": "prepare_release_notes",
+      "segment": "deterministic",
+      "parameter_refs": [
+        "release_target",
+        "version"
+      ],
+      "side_effects_known": false,
+      "side_effects": [],
+      "capabilities": [],
+      "required_secrets": [],
+      "approval": null,
+      "review_notes": []
+    }
+  ],
+  "fuzzy_steps": [],
+  "side_effects": [
+    {
+      "kind": "file_write",
+      "target": "harn.toml",
+      "capability": "fs.write",
+      "mutation": null,
+      "metadata": {}
+    },
+    {
+      "kind": "git_ref",
+      "target": "release-branch",
+      "capability": "git.write",
+      "mutation": null,
+      "metadata": {}
+    }
+  ],
+  "capabilities": [
+    "fs.write",
+    "git.write"
+  ],
+  "required_secrets": [
+    "CRATES_IO_TOKEN"
+  ],
+  "savings": {
+    "model_calls_avoided": 0,
+    "input_tokens_avoided": 0,
+    "output_tokens_avoided": 0,
+    "estimated_cost_usd_avoided": 0.0,
+    "wall_ms_avoided": 0,
+    "cpu_runtime_cost_usd": 0.0,
+    "remaining_model_calls": 0
+  },
+  "shadow": {
+    "pass": true,
+    "compared_traces": 5,
+    "failures": [],
+    "traces": [
+      {
+        "trace_id": "trace_release_0",
+        "source_hash": "sha256:50af4b09d88cc8e952514cec6bc70690094373bf4c92aef2459bd824c03ba174",
+        "pass": true,
+        "details": [],
+        "compared_receipts": 0,
+        "replay_oracle": null
+      },
+      {
+        "trace_id": "trace_release_1",
+        "source_hash": "sha256:6680766139a3f6dd61a25e2b36f4a94c724cf3ee201ccabf40373df6f0605a1c",
+        "pass": true,
+        "details": [],
+        "compared_receipts": 0,
+        "replay_oracle": null
+      },
+      {
+        "trace_id": "trace_release_2",
+        "source_hash": "sha256:f32c14f6dde606bc9761883243a47b31f6e1ba59ab374e50e9da53050f044a7a",
+        "pass": true,
+        "details": [],
+        "compared_receipts": 0,
+        "replay_oracle": null
+      },
+      {
+        "trace_id": "trace_release_3",
+        "source_hash": "sha256:5227e2380e7823269379f5711d432eeda37ac09e873ae0d2c16ec16e6b96627c",
+        "pass": true,
+        "details": [],
+        "compared_receipts": 0,
+        "replay_oracle": null
+      },
+      {
+        "trace_id": "trace_release_4",
+        "source_hash": "sha256:bb4c6a65da1c48a24af45e539d54d956b278d8546bf197447965217248d2ffde",
+        "pass": true,
+        "details": [],
+        "compared_receipts": 0,
+        "replay_oracle": null
+      }
+    ]
+  },
+  "eval_pack": {
+    "path": "harn.eval.toml",
+    "link": null
+  },
+  "skill": null,
+  "fixtures": [
+    {
+      "path": "fixtures/trace_release_0.json",
+      "trace_id": "trace_release_0",
+      "source_hash": "sha256:50af4b09d88cc8e952514cec6bc70690094373bf4c92aef2459bd824c03ba174",
+      "redacted": true
+    },
+    {
+      "path": "fixtures/trace_release_1.json",
+      "trace_id": "trace_release_1",
+      "source_hash": "sha256:6680766139a3f6dd61a25e2b36f4a94c724cf3ee201ccabf40373df6f0605a1c",
+      "redacted": true
+    },
+    {
+      "path": "fixtures/trace_release_2.json",
+      "trace_id": "trace_release_2",
+      "source_hash": "sha256:f32c14f6dde606bc9761883243a47b31f6e1ba59ab374e50e9da53050f044a7a",
+      "redacted": true
+    },
+    {
+      "path": "fixtures/trace_release_3.json",
+      "trace_id": "trace_release_3",
+      "source_hash": "sha256:5227e2380e7823269379f5711d432eeda37ac09e873ae0d2c16ec16e6b96627c",
+      "redacted": true
+    },
+    {
+      "path": "fixtures/trace_release_4.json",
+      "trace_id": "trace_release_4",
+      "source_hash": "sha256:bb4c6a65da1c48a24af45e539d54d956b278d8546bf197447965217248d2ffde",
+      "redacted": true
+    }
+  ],
+  "promotion": {
+    "owner": "ops@example.com",
+    "approver": "lead@example.com",
+    "author": "ops@example.com",
+    "rollout_policy": "shadow_then_canary",
+    "rollback_target": "keep source traces and previous package version",
+    "created_at": "1793580730",
+    "workflow_version": "0.1.0",
+    "package_name": "release-workflows",
+    "sample_count": 5,
+    "confidence": 0.99,
+    "shadow_success_count": 5,
+    "shadow_failure_count": 0,
+    "divergence_history": [],
+    "approval_history": [
+      {
+        "actor": "lead@example.com",
+        "decision": "approved_for_shadow_promotion",
+        "recorded_at": "1793580730",
+        "reason": "approver supplied in crystallization options"
+      }
+    ],
+    "criteria": {
+      "min_examples": 2,
+      "min_confidence": 0.8,
+      "requires_shadow_pass": true,
+      "requires_no_rejections": true,
+      "requires_human_approval": true,
+      "approval_reason": "workflow candidates start in shadow mode and require explicit human approval before promotion",
+      "status": "ready",
+      "reasons": []
+    },
+    "estimated_time_token_savings": {
+      "model_calls_avoided": 0,
+      "input_tokens_avoided": 0,
+      "output_tokens_avoided": 0,
+      "estimated_cost_usd_avoided": 0.0,
+      "wall_ms_avoided": 0,
+      "cpu_runtime_cost_usd": 0.0,
+      "remaining_model_calls": 0
+    }
+  },
+  "redaction": {
+    "applied": true,
+    "rules": [
+      "sensitive_keys",
+      "secret_value_heuristic"
+    ],
+    "summary": "fixture payloads scrubbed of secret-like values and sensitive keys before write",
+    "fixture_count": 5
+  },
+  "confidence": 0.99,
+  "rejection_reasons": [],
+  "warnings": []
+}

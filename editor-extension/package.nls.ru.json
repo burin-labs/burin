@@ -1,0 +1,21 @@
+{
+  "description": "Начинайте кодовые сеансы Burin/Harn или подключайтесь к ним из редакторов, совместимых с VS Code.",
+  "burin.startOrAttach.title": "Burin: Начать сеанс или подключиться",
+  "burin.newSession.title": "Burin: Новый сеанс",
+  "burin.attachSession.title": "Burin: Подключиться к сеансу",
+  "burin.sendSelectedContext.title": "Burin: Отправить выделенный контекст",
+  "burin.approveRequest.title": "Burin: Одобрить ожидающий запрос",
+  "burin.denyRequest.title": "Burin: Отклонить ожидающий запрос",
+  "burin.copySessionLink.title": "Burin: Скопировать ссылку на сеанс",
+  "burin.shareSession.title": "Burin: Поделиться идентификатором сеанса",
+  "burin.exportSession.title": "Burin: Экспортировать JSON сеанса",
+  "burin.showWorkflowTriggerRuns.title": "Burin: Показать запуски триггеров рабочих процессов",
+  "burin.openNative.title": "Burin: Открыть в нативном приложении",
+  "burin.refreshStatus.title": "Burin: Обновить статус",
+  "burin.serverUrl.description": "Базовый URL локального API агентов Harn/Burin.",
+  "burin.serverToken.description": "Bearer-токен для локального API агентов. Оставьте пустым для localhost-серверов без аутентификации.",
+  "burin.command.description": "Команда, используемая при переходе на встроенный терминал.",
+  "burin.nativeUriScheme.description": "URI-схема, используемая нативным приложением Burin Code.",
+  "burin.statusPollIntervalSeconds.description": "Интервал в секундах между обновлениями строки состояния. Установите 0, чтобы отключить опрос.",
+  "burin.includeOpenTabPaths.description": "Включать пути к видимым вкладкам редактора при отправке контекста. Содержимое файлов включается только при его выделении."
+}

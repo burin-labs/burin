@@ -1,0 +1,167 @@
+import { with_capability_fixtures } from "std/testing"
+import {
+  agent_memories_project_records,
+  agent_memories_prompt_records,
+  agent_memories_upsert,
+} from "../../pipelines/lib/context/learned-context"
+import { project_learning_record_turn } from "../../pipelines/lib/context/project-learning"
+import { agent_run_result } from "../../pipelines/lib/host/agent-run-tools"
+import { project_check } from "../../pipelines/lib/project/checks"
+import { intent_resolve_command } from "../../pipelines/lib/tools/intent"
+import { NOW, ran, user_row, with_roots } from "./project-learning-fixtures"
+
+pipeline test_a_codegen_lesson_reaches_the_next_sessions_resolver(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const command = "cargo xtask generate-bindings"
+      assert_eq(project_check(harness, root, "codegen", root).state, "unknown")
+      const failed = with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "workspace", method: "project_root", repeat: true, result: root},
+          {
+            capability: "process",
+            method: "exec",
+            result: {
+              status: "completed",
+              exit_code: 127,
+              success: false,
+              inline_output: "unknown subcommand",
+              line_count: 1,
+            },
+          },
+        ],
+        { _ ->
+          agent_run_result(harness, {command: "cargo codegen", intent: "codegen", cwd: root})
+        },
+      )
+      assert_eq(failed.run_outcome.intent, "codegen")
+      assert_eq(failed.run_outcome.command_status, "failed")
+      const taught = project_learning_record_turn(
+        harness,
+        root,
+        "one",
+        [
+          user_row,
+          {
+            role: "tool_result",
+            content: failed.text,
+            _harn: {
+              kind: "tool_result",
+              tool_name: "run",
+              outcome: "ok",
+              origin: "dispatch",
+              data: failed,
+            },
+          },
+          ran(command, "codegen", 0, nil),
+        ],
+        [],
+        NOW,
+      )
+      assert_eq(taught.learned, ["learned-command-codegen"])
+      const stored = agent_memories_project_records(harness, root)[0]
+      assert_eq(stored.kind, "command")
+      assert_eq(stored.intent, "codegen")
+      assert_eq(project_check(harness, root, "codegen", root).check?.command, command)
+      assert_eq(intent_resolve_command(harness, "codegen", root, {}).command, command)
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "process",
+            method: "exec",
+            result: {
+              status: "completed",
+              exit_code: 0,
+              success: true,
+              inline_output: "generated",
+              line_count: 1,
+            },
+          },
+        ],
+        { _ ->
+          const executed = agent_run_result(harness, {intent: "codegen", cwd: root})
+          assert_eq(executed.run_outcome.intent, "codegen")
+          assert_eq(executed.run_outcome.command, command)
+          return nil
+        },
+      )
+      assert_eq(project_check(harness, root, "migrate", root).state, "unknown")
+      return nil
+    },
+  )
+}
+
+pipeline test_an_unparsed_custom_runner_failure_does_not_demote_its_command(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      agent_memories_upsert(
+        harness,
+        {
+          id: "custom-test",
+          scope: "project",
+          kind: "command",
+          intent: "test",
+          command: "just test",
+          text: "Use `just test`.",
+          status: "accepted",
+          source: "transcript_derived",
+          trust: "observed",
+          evidence: [],
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+        root,
+      )
+      const failed = ran("just test", "test", 1, nil)
+      const unknown = failed
+        + {_harn: failed._harn + {data: {run_outcome: failed._harn.data.run_outcome}}}
+      const given = agent_memories_prompt_records(harness, root)
+      const receipt = project_learning_record_turn(
+        harness,
+        root,
+        "two",
+        [user_row, unknown],
+        given,
+        NOW,
+      )
+      assert_eq(receipt.demoted, [])
+      assert_eq(agent_memories_prompt_records(harness, root)[0].id, "custom-test")
+      const broken = project_learning_record_turn(
+        harness,
+        root,
+        "three",
+        [user_row, failed],
+        given,
+        NOW,
+      )
+      assert_eq(broken.demoted, ["custom-test"])
+      assert_eq(agent_memories_prompt_records(harness, root), [])
+      agent_memories_upsert(harness, given[0], root)
+      const unstarted_row = failed
+        + {
+          _harn: failed._harn
+            + {
+              outcome: "error",
+              data: {
+                run_outcome: failed._harn.data.run_outcome
+                  + {command_status: "spawn_failed", exit_code: nil},
+              },
+            },
+        }
+      const unstarted = project_learning_record_turn(
+        harness,
+        root,
+        "four",
+        [user_row, unstarted_row],
+        given,
+        NOW,
+      )
+      assert_eq(unstarted.demoted, ["custom-test"])
+      return nil
+    },
+  )
+}

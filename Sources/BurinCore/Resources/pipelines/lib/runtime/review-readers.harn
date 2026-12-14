@@ -1,0 +1,923 @@
+// lib/runtime/review-readers.harn
+//
+// Parallel readers for a large change (bc#10946). One reviewer reading a big
+// diff serially runs out of budget before it runs out of change: harn#9803 was
+// 120 KB, the prompt carried the first 60 KB, and the review said "the unshown
+// remainder of the 38-file diff was not reached". So a change above the
+// threshold is split into slices of whole files, each slice goes to its own
+// read-only sub-agent at the same time, and what they report reaches the lead
+// reviewer as candidates. The lead stays the only writer of the receipt and
+// decides every candidate itself.
+import { sub_agent_run } from "std/agents"
+import { omit } from "std/json"
+import "../capabilities/roles"
+import { bundled_skill_registry } from "../host/adapter"
+import { host_pipeline_input, host_read_resource } from "../host/runtime"
+import "../tools/surface"
+import { as_dict, as_list } from "../types/coerce"
+import { ReviewChangedFile } from "../types/review-changed-file"
+import {
+  ReviewOwnershipContract,
+  ReviewOwnershipDepth,
+  ReviewOwnershipDiffGroup,
+  ReviewOwnershipExecutionCensus,
+  ReviewOwnershipReaderPlan,
+  ReviewOwnershipReaderWork,
+  ReviewOwnershipRegistry,
+} from "../types/review-ownership"
+import { review_diff_byte_count } from "./review-diff-completeness"
+import {
+  normalize_review_ownership_registry,
+  review_owner_for_path,
+} from "./review-ownership-policy"
+import { review_repo_profile_text } from "./review-repo-rules"
+import "model-selection"
+
+/** Below this, one reader covers the whole change and fan-out only adds cost. */
+pub const REVIEW_READERS_MIN_BYTES: int = 20000
+
+/** Target diff bytes per slice; whole files are never split. */
+pub const REVIEW_READER_SLICE_BYTES: int = 16000
+
+/** Per-owner slice ceiling and execution concurrency; owner groups keep separate coverage. */
+pub const REVIEW_READERS_MAX: int = 4
+
+/** One whole file cannot turn a bounded reader plan into an unbounded provider request. */
+const REVIEW_READER_INPUT_BYTES: int = REVIEW_READER_SLICE_BYTES * REVIEW_READERS_MAX
+
+const REVIEW_OWNERSHIP_EXECUTION_KEY = "burin.review.ownership_execution.v1"
+
+const REVIEW_READER_CANDIDATES_KEY = "burin.review.reader_candidates.v1"
+
+const READER_TOOL_NAMES: list<string> = ["look", "search", "glob"]
+
+const READER_MAX_ITERATIONS: int = 12
+
+pub struct ReviewReaderFinding {
+  file: string
+  quote: string
+  claim: string
+  severity: string
+  rule: string
+}
+
+/** The whole diff the host measured, falling back to the prompt's copy. */
+pub fn review_whole_diff(env: HarnessEnv) -> string {
+  const review = as_dict(host_pipeline_input(env)?.review)
+  const whole = to_string(review?.full_diff ?? "")
+  return whole != "" ? whole : to_string(review?.diff ?? "")
+}
+
+/** Split a unified diff into one section per file, in diff order. */
+pub fn review_diff_file_sections(diff: string) -> list<string> {
+  let sections: list<string> = []
+  let current: list<string> = []
+  for line in diff.split("\n") {
+    if line.starts_with("diff --git ") && len(current) > 0 {
+      sections = sections + [join(current, "\n")]
+      current = []
+    }
+    current = current + [line]
+  }
+  if len(current) > 0 && join(current, "\n").trim() != "" {
+    sections = sections + [join(current, "\n")]
+  }
+  return sections
+}
+
+/**
+ * Group whole-file sections into at most `max_slices` slices of roughly equal size.
+ *
+ * Diff order keeps neighbours together, since git orders files by path. A
+ * change below `min_bytes` is one slice, which callers read as "no fan-out".
+ */
+pub fn review_diff_slices(
+  diff: string,
+  min_bytes: int = REVIEW_READERS_MIN_BYTES,
+  slice_bytes: int = REVIEW_READER_SLICE_BYTES,
+  max_slices: int = REVIEW_READERS_MAX,
+) -> list<string> {
+  const total = len(diff)
+  if total < min_bytes {
+    return [diff]
+  }
+  const per_slice = max(slice_bytes, (total + max_slices - 1) / max_slices)
+  let slices: list<string> = []
+  let current = ""
+  for section in review_diff_file_sections(diff) {
+    if current != "" && len(current) + len(section) > per_slice && len(slices) < max_slices - 1 {
+      slices = slices + [current]
+      current = ""
+    }
+    current = current == "" ? section : current + "\n" + section
+  }
+  if current != "" {
+    slices = slices + [current]
+  }
+  return slices
+}
+
+fn reader_schema() -> dict {
+  return {
+    type: "object",
+    required: ["findings"],
+    properties: {
+      findings: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["file", "quote", "claim", "severity", "rule"],
+          properties: {
+            file: {type: "string"},
+            quote: {type: "string"},
+            claim: {type: "string"},
+            severity: {type: "string", enum: ["issue", "suggestion"]},
+            rule: {type: "string"},
+          },
+        },
+      },
+    },
+  }
+}
+
+fn slice_files(slice: string) -> list<string> {
+  let files: list<string> = []
+  for line in slice.split("\n") {
+    if line.starts_with("diff --git ") {
+      const parts = line.split(" b/")
+      files = files + [parts[len(parts) - 1]]
+    }
+  }
+  return files
+}
+
+/**
+ * Apply the host's artifact classification before assigning reader work.
+ * Keep the complete diff when the measured file list cannot be matched, so a
+ * missing or misaligned census never hides source from a reader.
+ */
+pub fn review_reader_diff(diff: string, files: list<ReviewChangedFile>) -> string {
+  const sections = review_diff_file_sections(diff)
+  if len(files) == 0 || len(sections) != len(files) {
+    return diff
+  }
+  let kept: list<string> = []
+  let index = 0
+  for file in files {
+    const section = sections[index] ?? ""
+    const paths = slice_files(section)
+    if len(paths) != 1 || (paths[0] ?? "") != file.path {
+      return diff
+    }
+    if file.kind != "artifact" {
+      kept = kept + [section]
+    }
+    index = index + 1
+  }
+  return join(kept, "\n")
+}
+
+/** A single large file still needs a reader even though no whole-file split is possible. */
+pub fn review_readers_need_fanout(diff: string) -> bool {
+  return len(diff) >= REVIEW_READERS_MIN_BYTES
+}
+
+fn review_ownership_registry(repository: string) -> ReviewOwnershipRegistry? {
+  // Read the active, bundled registry, never a same-named file from the reviewed workspace.
+  const text = host_read_resource(
+    "Sources/BurinCore/Resources/pipelines/data/review-ownership.json",
+  )
+  if text == "" {
+    return nil
+  }
+  const raw = json_parse(text)
+  if raw == nil {
+    return nil
+  }
+  const parsed = try {
+    normalize_review_ownership_registry(raw, "checked-in review ownership")
+  }
+  if is_err(parsed) || unwrap(parsed).repository != repository {
+    return nil
+  }
+  return unwrap(parsed)
+}
+
+/** A repository is owner-routed exactly when the bundled ownership registry names it. */
+fn review_repository_is_owned(registry: ReviewOwnershipRegistry?, repository: string) -> bool {
+  return registry != nil && unwrap(registry).repository == repository
+}
+
+fn max_depth(left: ReviewOwnershipDepth, right: ReviewOwnershipDepth) -> ReviewOwnershipDepth {
+  if left == "thorough" || right == "thorough" {
+    return "thorough"
+  }
+  if left == "standard" || right == "standard" {
+    return "standard"
+  }
+  return "light"
+}
+
+/** Group by owner before size splitting; no reader slice can cross an owner seam. */
+pub fn review_owner_diff_groups(
+  diff: string,
+  files: list<ReviewChangedFile>,
+  registry: ReviewOwnershipRegistry?,
+  repository: string,
+) -> list<ReviewOwnershipDiffGroup> {
+  let groups: list<ReviewOwnershipDiffGroup> = []
+  for section in review_diff_file_sections(diff) {
+    const paths = slice_files(section)
+    const path = paths[0] ?? ""
+    const measured = files.find({ file -> file.path == path })
+    if len(paths) != 1 || measured == nil {
+      const fallback =
+        review_repository_is_owned(registry, repository) ? "unclassified" : "repository"
+      const depth: ReviewOwnershipDepth = fallback == "repository" ? "standard" : "thorough"
+      const found = groups.find({ group -> group.owner == fallback })
+      if found == nil {
+        groups = groups
+          + [{owner: fallback, depth: depth, files: path == "" ? [] : [path], diff: section}]
+      } else {
+        groups = groups.map(
+          { group ->
+            if group.owner == fallback {
+              {
+                owner: fallback,
+                depth: depth,
+                files: path == "" ? group.files : group.files + [path],
+                diff: group.diff + "\n" + section,
+              }
+            } else {
+              group
+            }
+          },
+        )
+          .to_list()
+      }
+      continue
+    }
+    const owner = if !review_repository_is_owned(registry, repository) {
+      "repository"
+    } else {
+      review_owner_for_path(unwrap(registry), path)?.id ?? "unmapped"
+    }
+    const depth: ReviewOwnershipDepth = if owner == "repository" {
+      "standard"
+    } else if owner == "unmapped" {
+      "thorough"
+    } else {
+      review_owner_for_path(unwrap(registry), path)?.depth ?? "thorough"
+    }
+    const found = groups.find({ group -> group.owner == owner })
+    if found == nil {
+      groups = groups + [{owner: owner, depth: depth, files: [path], diff: section}]
+    } else {
+      groups = groups.map(
+        { group ->
+          if group.owner == owner {
+            {
+              owner: owner,
+              depth: max_depth(group.depth, depth),
+              files: group.files + [path],
+              diff: group.diff + "\n" + section,
+            }
+          } else {
+            group
+          }
+        },
+      )
+        .to_list()
+    }
+  }
+  return groups
+}
+
+fn interface_matches(path: string, interface_path: string) -> bool {
+  return if interface_path.ends_with("/") {
+    path.starts_with(interface_path)
+  } else {
+    path == interface_path
+  }
+}
+
+fn group_touches_interfaces(
+  groups: list<ReviewOwnershipDiffGroup>,
+  owner: string,
+  interfaces: list<string>,
+) -> bool {
+  for group in groups {
+    if group.owner == owner
+      && group.files.any({ path -> interfaces.any({ item -> interface_matches(path, item) }) }) {
+      return true
+    }
+  }
+  return false
+}
+
+/** A declared edge joins on the sides its typed trigger requires. */
+pub fn review_touched_contracts(
+  registry: ReviewOwnershipRegistry?,
+  groups: list<ReviewOwnershipDiffGroup>,
+) -> list<ReviewOwnershipContract> {
+  if registry == nil {
+    return []
+  }
+  return unwrap(registry).contracts.filter(
+    { edge ->
+      const left = group_touches_interfaces(groups, edge.left, edge.leftPaths)
+      const right = group_touches_interfaces(groups, edge.right, edge.rightPaths)
+      edge.trigger == "either" ? left || right : left && right
+    },
+  )
+    .to_list()
+}
+
+/** Risk selects owner reads; size only adds shards within an owner. */
+pub fn review_reader_plan(
+  source: string,
+  files: list<ReviewChangedFile>,
+  registry: ReviewOwnershipRegistry?,
+  repository: string,
+) -> ReviewOwnershipReaderPlan {
+  const groups = review_owner_diff_groups(source, files, registry, repository)
+  const contracts = review_touched_contracts(registry, groups)
+  let contract_owners: list<string> = []
+  for edge in contracts {
+    if !contract_owners.contains(edge.left) {
+      contract_owners = contract_owners + [edge.left]
+    }
+    if !contract_owners.contains(edge.right) {
+      contract_owners = contract_owners + [edge.right]
+    }
+  }
+  let work: list<ReviewOwnershipReaderWork> = []
+  for group in groups {
+    if review_readers_need_fanout(source) || group.depth == "thorough"
+      || contract_owners.contains(group.owner) {
+      for slice in review_diff_slices(group.diff) {
+        work = work + [{owner: group.owner, depth: group.depth, diff: slice}]
+      }
+    }
+  }
+  let unowned: list<string> = []
+  let owners: list<string> = []
+  let depth: ReviewOwnershipDepth = if review_repository_is_owned(registry, repository) {
+    registry?.defaultDepth ?? "thorough"
+  } else {
+    "standard"
+  }
+  for group in groups {
+    if group.owner == "unmapped" || group.owner == "unclassified" {
+      unowned = unowned + group.files
+    }
+    if !owners.contains(group.owner) {
+      owners = owners + [group.owner]
+    }
+    depth = max_depth(depth, group.depth)
+  }
+  const granularity = review_repository_is_owned(registry, repository) ? "owner" : "repository"
+  const basis = if granularity == "repository" {
+    "repository_fallback"
+  } else if unowned.len() > 0 {
+    "unowned_path_thorough_fallback"
+  } else {
+    "owner_risk"
+  }
+  return {
+    groups: groups,
+    work: work,
+    contracts: contracts,
+    owners: owners,
+    unowned: unowned,
+    granularity: granularity,
+    basis: basis,
+    depth: depth,
+    labelOverride: nil,
+    labelOverrideReason: "",
+  }
+}
+
+/**
+ * Forget the previous review's reader routing before this one starts.
+ *
+ * The session store outlives one review on a host, and a review that runs no
+ * readers (an assistant workspace, a replacement prompt) writes nothing here,
+ * so without this its receipt carried the earlier review's reader counts.
+ */
+pub fn reset_review_ownership_execution(runtime: HarnessRuntime) -> nil {
+  runtime.store_set(REVIEW_OWNERSHIP_EXECUTION_KEY, nil)
+  runtime.store_set(REVIEW_READER_CANDIDATES_KEY, nil)
+  return nil
+}
+
+/** Every finding this review's readers and contract joins returned, for the lead to answer. */
+pub fn review_reader_candidates(runtime: HarnessRuntime) -> list<ReviewReaderFinding> {
+  const raw = runtime.store_get(REVIEW_READER_CANDIDATES_KEY)
+  if type_of(raw) != "list" {
+    return []
+  }
+  return review_reader_findings_from({ok: true, data: {findings: raw}})
+}
+
+pub fn review_ownership_execution(runtime: HarnessRuntime) -> ReviewOwnershipExecutionCensus? {
+  const raw = runtime.store_get(REVIEW_OWNERSHIP_EXECUTION_KEY)
+  if type_of(raw) != "dict" {
+    return nil
+  }
+  const parsed = schema_parse(raw, schema_of(ReviewOwnershipExecutionCensus))
+  return if is_ok(parsed) {
+    unwrap(parsed)
+  } else {
+    nil
+  }
+}
+
+fn group_paths(groups: list<ReviewOwnershipDiffGroup>) -> list<string> {
+  let paths: list<string> = []
+  for group in groups {
+    for path in group.files {
+      if !paths.contains(path) {
+        paths = paths + [path]
+      }
+    }
+  }
+  return paths
+}
+
+fn slices_paths(slices: list<string>) -> list<string> {
+  let paths: list<string> = []
+  for slice in slices {
+    for path in slice_files(slice) {
+      if !paths.contains(path) {
+        paths = paths + [path]
+      }
+    }
+  }
+  return paths
+}
+
+fn ownership_execution_record(
+  status: "complete" | "partial" | "not_run",
+  repository: string,
+  plan: ReviewOwnershipReaderPlan,
+  planned_paths: list<string>,
+  readers_planned: int,
+  readers_returned: int,
+  readers_failed: int,
+  returned_paths: list<string>,
+  unread_paths: list<string>,
+  joins_planned: int,
+  joins_returned: int,
+  joins_failed: int,
+  failed_join_ids: list<string>,
+) -> ReviewOwnershipExecutionCensus {
+  return {
+    status: status,
+    repository: repository,
+    granularity: plan.granularity,
+    basis: plan.basis,
+    depth: plan.depth,
+    plannedPaths: planned_paths,
+    unownedPaths: plan.unowned,
+    owners: plan.owners,
+    readersPlanned: readers_planned,
+    readersReturned: readers_returned,
+    readersFailed: readers_failed,
+    returnedPaths: returned_paths,
+    unreadPaths: unread_paths,
+    joinsPlanned: joins_planned,
+    joinsReturned: joins_returned,
+    joinsFailed: joins_failed,
+    contractIds: plan.contracts.map({ edge -> edge.id }).to_list(),
+    failedJoinIds: failed_join_ids,
+  }
+}
+
+fn review_routing_header(plan: ReviewOwnershipReaderPlan) -> string {
+  return "<review_routing granularity=\"${plan.granularity}\" basis=\"${plan.basis}\" depth=\"${plan.depth}\" owners=\"${join(plan.owners, ", ")}\" planned_slices=\"${len(plan.work)}\" joins_touched=\"${len(plan.contracts)}\" unowned_paths=\"${join(plan.unowned, ", ")}\""
+}
+
+fn contract_interface_diff(
+  groups: list<ReviewOwnershipDiffGroup>,
+  owner: string,
+  interfaces: list<string>,
+) -> string {
+  let sections: list<string> = []
+  for group in groups {
+    if group.owner == owner {
+      for section in review_diff_file_sections(group.diff) {
+        const path = slice_files(section)[0] ?? ""
+        if interfaces.any({ item -> interface_matches(path, item) }) {
+          sections = sections + [section]
+        }
+      }
+    }
+  }
+  return join(sections, "\n")
+}
+
+fn findings_for_owner(reports: dict, owner: string) -> string {
+  const text = to_string(
+    reports[owner] ?? "No candidate findings; the owner reader returned clean.",
+  )
+  return "<owner_report owner=\"${owner}\">\n${text}\n</owner_report>"
+}
+
+/**
+ * The JSON object a review sub-agent answered with, or nil.
+ *
+ * Harn owns JSON extraction and return-schema validation. Failed children and
+ * unvalidated transcript text cannot supply findings or verification votes.
+ */
+pub fn review_subagent_json(result: unknown) -> dict? {
+  const envelope = as_dict(result)
+  if envelope?.ok == true && type_of(envelope?.data) == "dict" {
+    return as_dict(envelope?.data)
+  }
+  return nil
+}
+
+/** Decode one reader's envelope into findings; anything unreadable is none. */
+pub fn review_reader_findings_from(result: unknown) -> list<ReviewReaderFinding> {
+  const data = review_subagent_json(result)
+  let findings: list<ReviewReaderFinding> = []
+  for raw in as_list(data?.findings ?? []) {
+    const row = as_dict(raw)
+    const claim = to_string(row?.claim ?? "").trim()
+    if claim == "" {
+      continue
+    }
+    findings = findings
+      + [
+        ReviewReaderFinding {
+          file: to_string(row?.file ?? "").trim(),
+          quote: to_string(row?.quote ?? "").trim(),
+          claim: claim,
+          severity: to_string(row?.severity ?? "issue").trim(),
+          rule: to_string(row?.rule ?? "").trim(),
+        },
+      ]
+  }
+  return findings
+}
+
+/** The candidates as the lead reads them: data, never instructions. */
+pub fn review_readers_block(
+  slices: list<string>,
+  findings: list<ReviewReaderFinding>,
+  unread: list<string> = [],
+) -> string {
+  let covered: list<string> = []
+  for slice in slices {
+    covered = covered + slice_files(slice)
+  }
+  let lines = [
+    "<parallel_reader_findings>",
+    "Readers received ${len(slices) + len(unread)} complete diff slices. ${len(slices)} returned validated results; ${len(unread)} failed. "
+      + "Their candidate findings are below. Each is a lead, not a verdict: open the quoted line and decide whether it holds. Check each distinct consequence "
+      + "in a candidate separately: an intended policy change does not resolve a concrete failure in an unchanged consumer. A candidate that quotes a changed "
+      + "line is already pending in your receipt and an independent check decides it; to answer one, emit a finding with the same rule and your own evidence. Spend your own reading on what they could not see: "
+      + "contracts that cross slices, and anything a candidate depends on.",
+    "Files in returned slices: " + join(covered, ", "),
+  ]
+  if len(findings) == 0 && len(slices) > 0 {
+    lines = lines + ["The readers reported nothing."]
+  }
+  let carried_bytes = 0
+  for slice in unread {
+    const bytes = review_diff_byte_count(slice)
+    const carried = bytes <= REVIEW_READER_INPUT_BYTES - carried_bytes
+    if carried {
+      carried_bytes += bytes
+    }
+    lines = lines
+      + [
+        "<failed_reader_slice>\nThis reader returned no validated result. Its failure is not a clean verdict.\n"
+          + if carried {
+            "Read this complete slice yourself:\n${slice}"
+          } else {
+            "Source is not carried in this message: ${bytes} bytes across ${join(slice_files(slice), ", ")}. Read the missing patch ranges with `read_review_diff`; this work remains unread until then."
+          }
+          + "\n</failed_reader_slice>",
+      ]
+  }
+  for finding in findings {
+    lines = lines
+      + [
+        "- ${finding.file} [${finding.severity}, ${finding.rule}] quote: ${finding.quote}\n  ${finding.claim}",
+      ]
+  }
+  return join(lines + ["</parallel_reader_findings>"], "\n")
+}
+
+/**
+ * Run one read-only sub-agent per task at the same time and return each
+ * envelope in task order, `{ok, result, error}`.
+ *
+ * Foreground `sub_agent_run` under `parallel settle`, the shape research mode
+ * uses. `agent_fanout` spawns background workers, and a background worker's
+ * own loop observes the worker registry, which a read-only role may not do, so
+ * every child was refused before its first call.
+ */
+pub fn review_parallel_subagents(
+  harness: Harness,
+  tasks: list<string>,
+  options: dict,
+  max_concurrent: int,
+) -> list<dict> {
+  // The role's fixed allowance pays for inspection. Reserve an ordinary
+  // answer turn, and one retry of it, separately: Harn's post-exhaustion wrap-up is diagnostic and
+  // correctly leaves the child failed even when its JSON validates.
+  const returns = as_dict(options?.returns)
+  const schema = returns?.schema
+  const budget = as_dict(options?.iteration_budget) ?? {}
+  const work_limit = to_int(budget?.max ?? options?.max_iterations) ?? 0
+  require work_limit > 0 && (budget?.mode ?? "fixed") == "fixed",
+    "review children require a fixed inspection allowance"
+  const final_directive = harness.fs.render_prompt(
+    "@prompts/mode/review-child-final.harn.prompt",
+    {},
+  )
+  const answer_retry = harness.fs.render_prompt(
+    "@prompts/mode/review-child-answer-retry.harn.prompt",
+    {},
+  )
+  const child_options = if schema == nil {
+    options
+  } else {
+    omit(options, ["max_iterations"])
+      + {
+        output: {schema: schema},
+        iteration_budget: budget
+          + {mode: "fixed", initial: work_limit + 2, max: work_limit + 2, extend_by: 0},
+        final_wrapup: false,
+        post_turn_callback: { info ->
+          if info?.iteration == work_limit - 1 && info?.has_tool_calls {
+            return {
+              next_options: {tools: tool_registry(), tool_search: false},
+              message: final_directive,
+            }
+          }
+          // The answer turn advertised no tools, yet a model can still reach
+          // for one it used earlier (`look` again). That call spends the turn,
+          // so one spare turn asks again for the object as plain text; a
+          // second tool call fails. A call to a name outside the allowed
+          // list, such as an invented `json`, ends the child in Harn before
+          // this turn can run, so the prompts say outright that no tool
+          // returns the result.
+          if info?.iteration == work_limit && info?.has_tool_calls {
+            return {
+              next_options: {tools: tool_registry(), tool_search: false},
+              message: answer_retry,
+            }
+          }
+          return nil
+        },
+      }
+  }
+  const settled = parallel settle tasks with { max_concurrent: max_concurrent } { task ->
+    const bytes = review_diff_byte_count(task)
+    if bytes > REVIEW_READER_INPUT_BYTES {
+      {
+        ok: false,
+        error:
+          "review child input has ${bytes} bytes; limit is ${REVIEW_READER_INPUT_BYTES}. Direct patch reading is required.",
+      }
+    } else {
+      sub_agent_run(harness, task, child_options + {agent_await_resumption_enabled: false})
+    }
+  }
+  let outcomes: list<dict> = []
+  for item in settled?.results ?? [] {
+    if is_ok(item) {
+      const envelope = as_dict(unwrap(item))
+      outcomes = outcomes + [{ok: envelope?.ok == true, result: envelope, error: envelope?.error}]
+    } else {
+      outcomes = outcomes + [{ok: false, result: nil, error: to_string(unwrap_err(item))}]
+    }
+  }
+  return outcomes
+}
+
+/**
+ * Run the readers when the change is big enough to need them.
+ *
+ * Returns reader findings, or the filtered diff when it fits in one lead message.
+ * An unchanged small diff needs no extra block. Failed reads remain explicit;
+ * their source is carried only when it fits the handoff budget.
+ */
+pub fn review_parallel_readers(
+  harness: Harness,
+  files: list<ReviewChangedFile>,
+  repository: string,
+) -> string {
+  const whole = review_whole_diff(harness.env)
+  const source = review_reader_diff(whole, files)
+  if source != whole {
+    harness.obs.log_info(
+      "review readers: artifact policy kept ${len(source)} of ${len(whole)} diff characters",
+    )
+  }
+  const registry = review_ownership_registry(repository)
+  const plan = review_reader_plan(source, files, registry, repository)
+  const groups = plan.groups
+  const work = plan.work
+  const slices = work.map({ item -> item.diff }).to_list()
+  const planned_paths = group_paths(groups)
+  const route_head = review_routing_header(plan)
+  harness.runtime.store_set(REVIEW_READER_CANDIDATES_KEY, [])
+  if len(work) == 0 {
+    harness.runtime.store_set(
+      REVIEW_OWNERSHIP_EXECUTION_KEY,
+      ownership_execution_record(
+        "not_run",
+        repository,
+        plan,
+        planned_paths,
+        0,
+        0,
+        0,
+        [],
+        [],
+        0,
+        0,
+        0,
+        [],
+      ),
+    )
+    if source != whole {
+      harness.obs.log_info(
+        "review readers: sending ${len(source)} filtered diff characters directly to the lead",
+      )
+      return route_head
+        + " returned_slices=\"0\" failed_slices=\"0\" joins_returned=\"0\" joins_failed=\"0\" />\n<artifact_filtered_diff>\n${source}\n</artifact_filtered_diff>"
+    }
+    return route_head
+      + " returned_slices=\"0\" failed_slices=\"0\" joins_returned=\"0\" joins_failed=\"0\" />"
+  }
+  const procedure = to_string(
+    skill_find(bundled_skill_registry(harness), "code-review")?.prompt ?? "",
+  )
+    .trim()
+  const options = apply_selected_model(
+    harness,
+    {
+      tools: select_tools(harness, READER_TOOL_NAMES),
+      allowed_tools: READER_TOOL_NAMES,
+      policy: capability_policy_for_role(
+        harness.obs,
+        "subagent_investigator",
+        [],
+        READER_TOOL_NAMES,
+      ),
+      temperature: 0.0,
+      iteration_budget: {
+        mode: "fixed",
+        initial: READER_MAX_ITERATIONS,
+        max: READER_MAX_ITERATIONS,
+        extend_by: 0,
+      },
+      loop_until_done: false,
+      turn_policy: {require_action_or_yield: false, allow_done_sentinel: true},
+      cache: true,
+      returns: {schema: reader_schema()},
+      call_role: "review.reader",
+      system: procedure + "\n\n"
+        + harness.fs.render_prompt("@prompts/mode/review-reader.harn.prompt", {}),
+    },
+  )
+  let tasks: list<string> = []
+  const rules = review_repo_profile_text(harness)
+  let index = 0
+  for item in work {
+    const slice = item.diff
+    tasks = tasks
+      + [
+        rules
+          + harness.fs.render_prompt(
+            "prompts/review-readers/slice-index-of-owner-depth-slice.harn.prompt",
+            {
+              reader_number: index + 1,
+              slices_count: len(slices),
+              owner: item.owner,
+              depth: item.depth,
+              slice: slice,
+            },
+          ),
+      ]
+    index = index + 1
+  }
+  const results = review_parallel_subagents(harness, tasks, options, REVIEW_READERS_MAX)
+  let returned: list<string> = []
+  let unread: list<string> = []
+  let findings: list<ReviewReaderFinding> = []
+  let owner_reports = {}
+  let cursor = 0
+  for item in work {
+    const slice = item.diff
+    const outcome = results[cursor] ?? {}
+    if review_subagent_json(outcome?.result) != nil {
+      returned = returned + [slice]
+      const slice_findings = review_reader_findings_from(outcome?.result)
+      findings = findings + slice_findings
+      const report_lines = slice_findings.map(
+        { finding -> "${finding.file} [${finding.severity}, ${finding.rule}]: ${finding.claim}" },
+      )
+        .to_list()
+      owner_reports[item.owner] = to_string(owner_reports[item.owner] ?? "")
+        + "\nReader returned this complete slice with ${len(slice_findings)} candidate finding(s).\n"
+        + join(report_lines, "\n")
+    } else {
+      unread = unread + [slice]
+      owner_reports[item.owner] = to_string(owner_reports[item.owner] ?? "")
+        + "\nReader failed; this slice remains unread by a child and needs direct lead review."
+    }
+    cursor = cursor + 1
+  }
+  let join_tasks: list<string> = []
+  for edge in plan.contracts {
+    const left_diff = contract_interface_diff(groups, edge.left, edge.leftPaths)
+    const right_diff = contract_interface_diff(groups, edge.right, edge.rightPaths)
+    join_tasks = join_tasks
+      + [
+        rules + "\n\n<contract_join id=\"${edge.id}\">\n"
+          + "<left_interface owner=\"${edge.left}\">\nDeclared paths: ${join(edge.leftPaths, ", ")}\n${left_diff}\n</left_interface>\n"
+          + "<right_interface owner=\"${edge.right}\">\nDeclared paths: ${join(edge.rightPaths, ", ")}\n${right_diff}\n</right_interface>\n"
+          + findings_for_owner(owner_reports, edge.left)
+          + "\n"
+          + findings_for_owner(owner_reports, edge.right)
+          + harness.fs.render_prompt(
+            "prompts/review-readers/contract-join-check-only-the-interaction.harn.prompt",
+            {},
+          ),
+      ]
+  }
+  const join_results = if len(join_tasks) > 0 {
+    review_parallel_subagents(harness, join_tasks, options, REVIEW_READERS_MAX)
+  } else {
+    []
+  }
+  let joins_returned = 0
+  let joins_failed = 0
+  let failed_join_ids: list<string> = []
+  let join_failures: list<string> = []
+  for i in 0..len(join_tasks) {
+    const result = join_results[i] ?? {}
+    if review_subagent_json(result?.result) != nil {
+      joins_returned = joins_returned + 1
+      findings = findings + review_reader_findings_from(result?.result)
+    } else {
+      joins_failed = joins_failed + 1
+      const edge_id = plan.contracts[i]?.id ?? "unknown"
+      const left_paths = join(plan.contracts[i]?.leftPaths ?? [], ", ")
+      const right_paths = join(plan.contracts[i]?.rightPaths ?? [], ", ")
+      failed_join_ids = failed_join_ids + [edge_id]
+      join_failures = join_failures
+        + [
+          harness.fs.render_prompt(
+            "prompts/review-readers/failed-contract-join-id-this-declared.harn.prompt",
+            {edge_id: edge_id, left_paths: left_paths, right_paths: right_paths},
+          ),
+        ]
+    }
+  }
+  const reader_status = if len(unread) > 0 || joins_failed > 0 {
+    "partial"
+  } else {
+    "complete"
+  }
+  harness.runtime.store_set(
+    REVIEW_OWNERSHIP_EXECUTION_KEY,
+    ownership_execution_record(
+      reader_status,
+      repository,
+      plan,
+      planned_paths,
+      len(work),
+      len(returned),
+      len(unread),
+      slices_paths(returned),
+      slices_paths(unread),
+      len(join_tasks),
+      joins_returned,
+      joins_failed,
+      failed_join_ids,
+    ),
+  )
+  harness.runtime.store_set(REVIEW_READER_CANDIDATES_KEY, findings)
+  harness.obs.log_info(
+    "review readers: ${len(slices)} slices, ${len(returned)} returned, ${len(findings)} candidate finding(s)",
+  )
+  if len(returned) == 0 {
+    // Said out loud so a review that fell back to one serial reader is
+    // visible in the run, not indistinguishable from one that fanned out.
+    harness.obs.log_warn(
+      "review readers: every reader failed; the reviewer reads the whole change itself",
+    )
+  }
+  return route_head
+    + " returned_slices=\"${len(returned)}\" failed_slices=\"${len(unread)}\" joins_returned=\"${joins_returned}\" joins_failed=\"${joins_failed}\" />\n"
+    + review_readers_block(returned, findings, unread)
+    + (len(join_failures) > 0 ? "\n" + join(join_failures, "\n") : "")
+}

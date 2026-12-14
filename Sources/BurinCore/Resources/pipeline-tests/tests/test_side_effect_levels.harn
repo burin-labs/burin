@@ -1,0 +1,29 @@
+import { side_effect_level_allows_network } from "../../pipelines/lib/capabilities/roles"
+import {
+  SIDE_EFFECT_LEVELS,
+  side_effect_level_rank,
+} from "../../pipelines/lib/capabilities/side_effect_levels_generated"
+import { CompositionSideEffectLevel } from "../../pipelines/lib/index/code_bundle"
+
+pipeline test_network_read_is_ranked_without_granting_child_sockets(harness: Harness) {
+  assert(SIDE_EFFECT_LEVELS.contains("network_read"))
+  assert(side_effect_level_rank("network_read") > side_effect_level_rank("process_exec"))
+  assert(side_effect_level_rank("network_read") < side_effect_level_rank("network"))
+  assert_eq(side_effect_level_allows_network("network_read"), false)
+  assert_eq(side_effect_level_allows_network("network"), true)
+  assert_eq(side_effect_level_allows_network("desktop_control"), true)
+  assert_eq(side_effect_level_allows_network("invented_effect"), nil)
+  assert_eq(side_effect_level_allows_network(nil), nil)
+  assert_eq(side_effect_level_rank("invented_effect"), nil)
+}
+
+pipeline test_composition_accepts_the_whole_protocol_ladder_and_refuses_unknown(harness: Harness) {
+  assert(len(SIDE_EFFECT_LEVELS) > 0, "the measured protocol vocabulary must be nonempty")
+  for level in SIDE_EFFECT_LEVELS {
+    const parsed = schema_parse(level, schema_of(CompositionSideEffectLevel))
+    assert(is_ok(parsed), "composition must accept protocol level " + level)
+    assert_eq(unwrap(parsed), level)
+  }
+  const invalid = schema_parse("invented_effect", schema_of(CompositionSideEffectLevel))
+  assert(is_err(invalid), "unknown composition effects must be refused")
+}

@@ -1,0 +1,376 @@
+import "./execution"
+import { as_dict, as_list } from "coerce"
+
+/** One path/role fact grounding the workflow-owned first-order plan. */
+pub struct WorkflowPlanGrounding {
+  path: string
+  role: string
+  why: string
+}
+
+/** Closed first-order plan projection persisted in workflow checkpoints. */
+pub struct WorkflowCheckpointPlan {
+  mode: string
+  direction: string
+  targets: list<string>
+  grounding: list<WorkflowPlanGrounding>
+  tasks: list<string>
+  verification: list<string>
+  unknowns: list<string>
+  ready: bool
+}
+
+/** One normalized agenda item retained in the durable checkpoint. */
+pub struct WorkflowCheckpointAgendaItem {
+  id: string
+  question_kind: string
+  question_text: string
+  priority: string
+  required_for_lanes: list<string>
+  stop_condition: string
+  suggested_evidence_sources: list<string>
+  status: string
+  answer: string
+  evidence_ref: string
+  tool_calls_used: int
+  user_question: string
+}
+
+/** Bounded agenda budget retained in the durable checkpoint. */
+pub struct WorkflowCheckpointAgendaBudget {
+  max_tool_calls: int
+  max_seconds: int
+}
+
+/** Agenda facts checkpoint persistence consumes as execution authority. */
+pub struct WorkflowCheckpointAgenda {
+  task: string
+  lane: string
+  item_count: int
+  blocking_count: int
+  answered_count: int
+  needs_user_count: int
+  items: list<WorkflowCheckpointAgendaItem>
+  tool_calls_used: int
+  budget: WorkflowCheckpointAgendaBudget
+  completed: bool
+  stopped_reason: string
+  parse_ok: bool
+  has_clarifying_question: bool
+  clarifying_question: string
+}
+
+/** Typed evidence projection written to the durable checkpoint series. */
+pub struct WorkflowCheckpointEvidence {
+  kind: string
+  value: string
+  authority: string
+  freshness: string
+  confidence: float?
+  explanation: string
+}
+
+/** Fixed workflow state used to decide which checkpoint artifacts are authoritative. */
+pub struct WorkflowCheckpointState {
+  task: string
+  task_type: string
+  planning_route: string
+  planning_route_reason: string
+  planning_targets: list<string>
+  execution_targets: list<string>
+  parsed_plan: WorkflowCheckpointPlan?
+  verify_command: string
+  evidence: list<WorkflowCheckpointEvidence>
+  agenda: WorkflowCheckpointAgenda?
+}
+
+/** Typed options supplied while writing durable workflow checkpoints. */
+pub struct WorkflowCheckpointOptions {
+  execution_frame: ExecutionFrame
+  checkpoint_state: WorkflowCheckpointState
+}
+
+/** Common metadata every checkpoint artifact carries. */
+pub struct WorkflowCheckpointCommon {
+  run_id: string
+  lane: string
+  stage: string
+  at: string
+  schema_version: int
+  workflow: string
+  run_record_path: string
+}
+
+/** Stable summary for a workflow stage in checkpoint artifacts. */
+pub struct WorkflowStageSummary {
+  name: string
+  node_id: string
+  kind: string
+  mode: string
+  outcome: string
+  status: string
+  command: string
+  result: WorkflowStageResult
+}
+
+/** Stable fields projected from heterogeneous stage execution results. */
+pub struct WorkflowStageResult {
+  exit_code: int?
+  success: bool?
+  status: string
+  stdout: string
+  stderr: string
+  output: string
+  error: string
+}
+
+/** Stable summary for arbitrary run artifacts persisted in checkpoints. */
+pub struct WorkflowArtifactSummary {
+  kind: string
+  title: string
+  source: string
+  freshness: string
+  relevance: float?
+  text: string
+}
+
+fn checkpoint_string_list(raw: unknown) -> list<string> {
+  let values: list<string> = []
+  for value in as_list(raw) {
+    if type_of(value) == "string" && value.trim() {
+      values = values + [value.trim()]
+    }
+  }
+  return values
+}
+
+fn checkpoint_optional_bool(raw: unknown) -> bool? {
+  return type_of(raw) == "bool" ? raw : nil
+}
+
+fn workflow_plan_grounding_from_value(raw: unknown) -> WorkflowPlanGrounding? {
+  const record = as_dict(raw)
+  const path = to_string(record?.path ?? "").trim()
+  guard path else {
+    return nil
+  }
+  return WorkflowPlanGrounding {
+    path: path,
+    role: to_string(record?.role ?? "").trim(),
+    why: to_string(record?.why ?? "").trim(),
+  }
+}
+
+fn workflow_checkpoint_plan_from_value(raw: unknown) -> WorkflowCheckpointPlan? {
+  guard type_of(raw) == "dict" || type_of(raw) == "struct" else {
+    return nil
+  }
+  const record = as_dict(raw)
+  guard len(keys(record)) > 0 else {
+    return nil
+  }
+  let grounding: list<WorkflowPlanGrounding> = []
+  for value in as_list(record?.grounding) {
+    const item = workflow_plan_grounding_from_value(value)
+    if item {
+      grounding = grounding + [item]
+    }
+  }
+  return WorkflowCheckpointPlan {
+    mode: to_string(record?.mode ?? ""),
+    direction: to_string(record?.direction ?? ""),
+    targets: checkpoint_string_list(record?.targets),
+    grounding: grounding,
+    tasks: checkpoint_string_list(record?.tasks),
+    verification: checkpoint_string_list(record?.verification),
+    unknowns: checkpoint_string_list(record?.unknowns),
+    ready: record?.ready != false,
+  }
+}
+
+fn workflow_checkpoint_agenda_from_value(raw: unknown) -> WorkflowCheckpointAgenda? {
+  guard type_of(raw) == "dict" || type_of(raw) == "struct" else {
+    return nil
+  }
+  const record = as_dict(raw)
+  guard len(keys(record)) > 0 else {
+    return nil
+  }
+  let items: list<WorkflowCheckpointAgendaItem> = []
+  for value in as_list(record?.items) {
+    guard type_of(value) == "dict" || type_of(value) == "struct" else {
+      continue
+    }
+    const item = as_dict(value)
+    items = items
+      + [
+        WorkflowCheckpointAgendaItem {
+          id: to_string(item?.id ?? ""),
+          question_kind: to_string(item?.question_kind ?? ""),
+          question_text: to_string(item?.question_text ?? ""),
+          priority: to_string(item?.priority ?? ""),
+          required_for_lanes: checkpoint_string_list(item?.required_for_lanes),
+          stop_condition: to_string(item?.stop_condition ?? ""),
+          suggested_evidence_sources: checkpoint_string_list(item?.suggested_evidence_sources),
+          status: to_string(item?.status ?? ""),
+          answer: to_string(item?.answer ?? ""),
+          evidence_ref: to_string(item?.evidence_ref ?? ""),
+          tool_calls_used: to_int(item?.tool_calls_used) ?? 0,
+          user_question: to_string(item?.user_question ?? ""),
+        },
+      ]
+  }
+  const budget = as_dict(record?.budget)
+  return WorkflowCheckpointAgenda {
+    task: to_string(record?.task ?? ""),
+    lane: to_string(record?.lane ?? ""),
+    item_count: to_int(record?.item_count) ?? len(items),
+    blocking_count: to_int(record?.blocking_count) ?? 0,
+    answered_count: to_int(record?.answered_count) ?? 0,
+    needs_user_count: to_int(record?.needs_user_count) ?? 0,
+    items: items,
+    tool_calls_used: to_int(record?.tool_calls_used) ?? 0,
+    budget: WorkflowCheckpointAgendaBudget {
+      max_tool_calls: to_int(budget?.max_tool_calls) ?? 0,
+      max_seconds: to_int(budget?.max_seconds) ?? 0,
+    },
+    completed: record?.completed == true,
+    stopped_reason: to_string(record?.stopped_reason ?? ""),
+    parse_ok: record?.parse_ok == true,
+    has_clarifying_question: record?.has_clarifying_question == true,
+    clarifying_question: to_string(record?.clarifying_question ?? ""),
+  }
+}
+
+fn workflow_checkpoint_evidence_from_value(raw: unknown) -> WorkflowCheckpointEvidence? {
+  guard type_of(raw) == "dict" || type_of(raw) == "struct" else {
+    return nil
+  }
+  const record = as_dict(raw)
+  return WorkflowCheckpointEvidence {
+    kind: to_string(record?.kind ?? ""),
+    value: artifact_text_from_value(record?.value),
+    authority: to_string(record?.authority ?? ""),
+    freshness: to_string(record?.freshness ?? ""),
+    confidence: to_float(record?.confidence),
+    explanation: to_string(record?.explanation ?? ""),
+  }
+}
+
+fn workflow_checkpoint_state_from_value(raw: unknown) -> WorkflowCheckpointState {
+  const record = as_dict(raw)
+  let evidence: list<WorkflowCheckpointEvidence> = []
+  for value in as_list(record?.evidence) {
+    const item = workflow_checkpoint_evidence_from_value(value)
+    if item {
+      evidence = evidence + [item]
+    }
+  }
+  return WorkflowCheckpointState {
+    task: to_string(record?.task ?? ""),
+    task_type: to_string(record?.task_type ?? ""),
+    planning_route: to_string(record?.planning_route ?? ""),
+    planning_route_reason: to_string(record?.planning_route_reason ?? ""),
+    planning_targets: checkpoint_string_list(record?.planning_targets),
+    execution_targets: checkpoint_string_list(record?.execution_targets),
+    parsed_plan: workflow_checkpoint_plan_from_value(record?.parsed_plan),
+    verify_command: to_string(record?.verify_command ?? ""),
+    evidence: evidence,
+    agenda: workflow_checkpoint_agenda_from_value(record?.agenda),
+  }
+}
+
+fn workflow_stage_result_from_value(raw: unknown) -> WorkflowStageResult {
+  const record = as_dict(raw)
+  return WorkflowStageResult {
+    exit_code: to_int(record?.exit_code ?? record?.exitCode),
+    success: checkpoint_optional_bool(record?.success),
+    status: to_string(record?.status ?? ""),
+    stdout: to_string(record?.stdout ?? ""),
+    stderr: to_string(record?.stderr ?? ""),
+    output: to_string(record?.output ?? record?.text ?? ""),
+    error: to_string(record?.error ?? record?.message ?? ""),
+  }
+}
+
+fn stage_node_id_from_value(stage: unknown) -> string {
+  const record = as_dict(stage)
+  return to_string(record?.node_id ?? record?.name ?? record?.node ?? record?.stage ?? "")
+}
+
+fn artifact_text_from_value(value: unknown) -> string {
+  if type_of(value) == "string" {
+    return to_string(value)
+  }
+  const record = as_dict(value)
+  const explicit = to_string(record?.text ?? record?.content ?? record?.summary ?? "").trim()
+  if explicit {
+    return explicit
+  }
+  return try {
+    json_stringify(value)
+  } catch {
+    to_string(value ?? "")
+  }
+}
+
+/** Coerce raw checkpoint options into the typed options envelope. */
+pub fn workflow_checkpoint_options_from_value(raw: dict) -> WorkflowCheckpointOptions {
+  const source = as_dict(raw)
+  return WorkflowCheckpointOptions {
+    execution_frame: execution_frame_from_value(source?.execution_frame ?? {}),
+    checkpoint_state: workflow_checkpoint_state_from_value(source?.checkpoint_state ?? {}),
+  }
+}
+
+/** Build the common checkpoint metadata record. */
+pub fn workflow_checkpoint_common(
+  clock: HarnessClock,
+  run_id: string,
+  lane: string,
+  stage: string,
+  workflow_name: string,
+  run_record_path: string,
+  schema_version: int,
+) -> WorkflowCheckpointCommon {
+  return WorkflowCheckpointCommon {
+    run_id: run_id ?? "",
+    lane: lane ?? "",
+    stage: stage ?? "",
+    at: to_string(clock.timestamp()),
+    schema_version: schema_version,
+    workflow: workflow_name ?? "",
+    run_record_path: run_record_path ?? "",
+  }
+}
+
+/** Coerce a raw workflow stage into a stable checkpoint summary. */
+pub fn workflow_stage_summary_from_value(stage: unknown) -> WorkflowStageSummary {
+  const record = as_dict(stage)
+  const verify = as_dict(record?.verify)
+  return WorkflowStageSummary {
+    name: to_string(record?.name ?? record?.stage ?? ""),
+    node_id: stage_node_id_from_value(stage),
+    kind: to_string(record?.kind ?? ""),
+    mode: to_string(record?.mode ?? ""),
+    outcome: to_string(record?.outcome ?? ""),
+    status: to_string(record?.status ?? ""),
+    command: to_string(verify?.command ?? record?.command ?? ""),
+    result: workflow_stage_result_from_value(
+      record?.result ?? record?.verification_result ?? record?.test_result ?? {},
+    ),
+  }
+}
+
+/** Coerce an arbitrary artifact into the stable checkpoint artifact summary. */
+pub fn workflow_artifact_summary_from_value(value: unknown) -> WorkflowArtifactSummary {
+  const record = as_dict(value)
+  return WorkflowArtifactSummary {
+    kind: to_string(record?.kind ?? ""),
+    title: to_string(record?.title ?? ""),
+    source: to_string(record?.source ?? ""),
+    freshness: to_string(record?.freshness ?? ""),
+    relevance: to_float(record?.relevance),
+    text: artifact_text_from_value(value),
+  }
+}

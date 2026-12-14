@@ -1,0 +1,44 @@
+// Adversarial contract tests for the raw static-check callback decoder.
+import { static_check_envelope_from_value } from "../../pipelines/lib/tools/static-check-contract"
+
+/** Malformed rows retain a conservative finding while infrastructure wins crossed data. */
+pipeline test_static_check_envelope_normalizes_malformed_and_crossed_values(task: any) {
+  const malformed = static_check_envelope_from_value(
+    {
+      available: true,
+      error_count: "not-a-number",
+      provenance: 42,
+      diagnostics: [
+        {line: "not-a-line", column: true, message: 7, severity_label: "BROKEN", source: nil},
+      ],
+    },
+  )
+  assert(
+    malformed.available && !malformed.infrastructure,
+    "available callback value stays available",
+  )
+  assert_eq(malformed.error_count, 1, "malformed count cannot hide a retained diagnostic")
+  const diagnostic = malformed.diagnostics[0]
+  guard diagnostic else {
+    throw "expected normalized diagnostic"
+  }
+  assert_eq(diagnostic.line, 0, "malformed line normalizes once at the boundary")
+  assert_eq(diagnostic.severity_label, "ERROR", "unknown severities use the closed error fallback")
+  assert_eq(diagnostic.source, "static-check", "missing source gets the boundary owner")
+  const crossed = static_check_envelope_from_value(
+    {
+      available: true,
+      infrastructure: true,
+      error_count: 9,
+      diagnostics: [
+        {line: 3, column: 1, message: "cache denied", severity_label: "ERROR", source: "go vet"},
+      ],
+    },
+  )
+  assert(
+    !crossed.available && crossed.infrastructure,
+    "infrastructure wins over crossed availability",
+  )
+  assert_eq(crossed.error_count, 0, "blocked checker cannot report code errors")
+  assert_eq(crossed.diagnostics.count, 0, "blocked checker drops untrustworthy diagnostics")
+}

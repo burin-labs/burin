@@ -1,0 +1,331 @@
+// A run that skips every instructed step after the code change must not report
+// an unqualified completion.
+//
+// Replays the shape measured in the READINESS 8 headless run (bc#8440). The task
+// spelled out what to do after the change — commit it, write the pull request
+// body from the template, title it, reference the issue — and the run produced a
+// correct diff, passed its declared verifier, and stopped on its own completion
+// sentinel with `gate_passed: true`. Its 32 tool calls were `bundle`, `look`,
+// `edit`, `verify` and `search`, and nothing else. There was no commit and no
+// pull request, and the receipt said none of that, so the shortfall was
+// invisible to exactly the automation that would have caught it.
+//
+// The gate's original question was answered correctly: a declared verification
+// did pass after a write. It is simply not the only question the task asked.
+import { with_capability_fixtures } from "std/testing"
+import { set_session_goal } from "../../pipelines/lib/agent/session_goal"
+import { completion_receipt_for_session } from "../../pipelines/lib/runtime/completion-receipt"
+import {
+  burin_completion_verification_gate,
+  burin_completion_verification_status,
+} from "../../pipelines/lib/runtime/workflow/mod"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+const SHIP_TASK: string =
+  "Fix the status command so it prints the exit code. Then commit the change with a signed"
+  + " commit, and open a pull request whose body follows the template and references the issue."
+
+/** The run's actual tool calls: a landed edit and a green verifier, no shell. */
+fn verified_diff_messages() -> list {
+  return [
+    {role: "tool", name: "bundle", content: "[result of bundle]\ncmd/oxctl/status.go"},
+    {role: "tool", name: "edit", content: "[result of edit]\nUpdated cmd/oxctl/status.go"},
+    {
+      role: "tool",
+      name: "verify",
+      content: "[result of verify]\nCommand succeeded (exit 0)\n3 passed, 0 failed",
+    },
+    {role: "assistant", content: "Implemented and verified the change."},
+  ]
+}
+
+/**
+ * The classifier's typed answer for this task, supplied as a host override so no
+ * model call is made. `run` is the instructed step the run never attempted.
+ */
+fn ship_intent(directives: list) -> dict {
+  return {
+    deliverable: "workspace_change",
+    requires_workspace_write: true,
+    forbids_workspace_write: false,
+    should_use_read_only_agent: false,
+    confidence: 0.95,
+    language: "en",
+    reasons: ["write_code"],
+    required_tool_directives: directives,
+    execution_requirements: {delegation: "unspecified", parallelism: "unspecified"},
+  }
+}
+
+/**
+ * The gate's receipt and a later status read of the same evidence.
+ *
+ * Both read INSIDE the capability scope on purpose. The receipt's store write is
+ * try-wrapped, so a read taken after the fixtures are torn down would answer nil
+ * whether the gate wrote nothing or the store was simply gone — absence reading
+ * as a clean result, in the very test for the field that exists to stop that.
+ */
+fn gate_result(
+  harness: Harness,
+  directives: list,
+  messages: list,
+  session_id: string = "instructed-steps",
+  declared_verify_command: string = "",
+) -> dict {
+  return with_capability_fixtures(
+    harness.testing,
+    unified_loop_host_mocks({task: SHIP_TASK, task_intent_result: ship_intent(directives)}),
+    { _ ->
+      if declared_verify_command {
+        set_session_goal(
+          harness.agent,
+          session_id,
+          "Fix addition and run the tests",
+          {verify_command: declared_verify_command},
+        )
+      }
+      const payload = workflow_completion_gate_payload(messages)
+        + {session_id: session_id, declared_verify_command: declared_verify_command}
+      burin_completion_verification_gate(harness, payload)
+      const status = burin_completion_verification_status(harness, payload)
+      {status: status, receipt: completion_receipt_for_session(harness.runtime, session_id)}
+    },
+  )
+}
+
+/**
+ * The live default-route trial verified the fix, then rejected a real closing
+ * answer solely because "run the tests" had been mapped to the run tool.
+ */
+pipeline test_declared_verification_serves_the_requested_testing_outcome(harness: Harness) {
+  const result = gate_result(
+    harness,
+    [{tool: "run", quote: "run the tests", kind: "verification"}],
+    verified_diff_messages(),
+    "verified-testing-outcome",
+    "python3 -m unittest test_calculator.py",
+  )
+  assert(
+    result?.status?.ok,
+    "an executed declared verifier fulfills the testing outcome: ${json_stringify(result)}",
+  )
+  assert_eq([], result?.receipt?.instructed_steps_unattempted)
+}
+
+pipeline test_verification_obligation_requires_an_exited_matching_declared_verifier(
+  harness: Harness,
+) {
+  for case in [
+    {name: "missing", messages: [{role: "tool", name: "edit", content: "Updated calculator.py"}]},
+    {
+      name: "pending",
+      messages: [
+        {role: "tool", name: "edit", content: "Updated calculator.py"},
+        {role: "tool", name: "verify", content: "Command running in background. Handle: h-1"},
+      ],
+    },
+    {
+      name: "mismatch",
+      messages: [
+        {role: "tool", name: "edit", content: "Updated calculator.py"},
+        {
+          role: "tool",
+          name: "verify",
+          command: "echo ready",
+          content: "Command succeeded (exit 0)",
+        },
+      ],
+    },
+    {
+      name: "failed",
+      messages: [
+        {role: "tool", name: "edit", content: "Updated calculator.py"},
+        {role: "tool", name: "verify", content: "Command failed (exit 1)\n1 failed, 0 passed"},
+      ],
+    },
+  ] {
+    const result = gate_result(
+      harness,
+      [{tool: "run", quote: "run the tests", kind: "verification"}],
+      case.messages,
+      "verifier-${case.name}",
+      "python3 -m unittest test_calculator.py",
+    )
+    assert(!(result.status.ok ?? false), "${case.name} cannot produce completed success")
+    assert_eq(
+      if case.name == "failed" {
+        []
+      } else {
+        ["run"]
+      },
+      result.receipt.instructed_steps_unattempted,
+    )
+  }
+  const undeclared = gate_result(
+    harness,
+    [{tool: "run", quote: "run the tests", kind: "verification"}],
+    verified_diff_messages(),
+    "no-declared-verifier",
+  )
+  assert_eq(["run"], undeclared.receipt.instructed_steps_unattempted)
+}
+
+pipeline test_an_actual_named_run_preserves_manual_verification_without_a_declaration(
+  harness: Harness,
+) {
+  const result = gate_result(
+    harness,
+    [{tool: "run", quote: "run the tests", kind: "verification"}],
+    verified_diff_messages()
+      + [{role: "tool", name: "run", content: "Command succeeded (exit 0)\n1 passed"}],
+    "manual-testing-outcome",
+  )
+  assert_eq([], result.receipt.instructed_steps_unattempted)
+}
+
+fn gate_status(harness: Harness, directives: list, messages: list) -> dict {
+  return gate_result(harness, directives, messages)?.status ?? {}
+}
+
+/**
+ * DIRECTION CONTROL. The gate must not have become a second verification gate.
+ * A run that DID attempt the instructed step still completes on the original
+ * question, even though the attempt's outcome is not this gate's to judge.
+ */
+pipeline test_an_attempted_instructed_step_still_completes(harness: Harness) {
+  const status = gate_status(
+    harness,
+    [{tool: "run", quote: "commit the change with a signed commit"}],
+    verified_diff_messages()
+      + [
+        {
+          role: "tool",
+          name: "run",
+          content: "[result of run]\n[main 1a2b3c4] Fix status exit code",
+        },
+      ],
+  )
+  assert(
+    status?.ok,
+    "attempting the instructed step must restore the ordinary verified completion; got ${json_stringify(status)}",
+  )
+  assert_eq("verified_after_write", status?.reason)
+}
+
+/**
+ * The live Rust rename trial made a verified atomic edit, then the classifier's
+ * generic `edit` directive forced an unnecessary second write. That write
+ * changed a comment the task explicitly required preserving.
+ */
+pipeline test_semantic_rename_fulfills_generic_edit_instruction(harness: Harness) {
+  const messages = [
+    {
+      role: "tool",
+      name: "rename_symbol",
+      content:
+        "[result of rename_symbol]\n{applied: true, status: applied, touched_files: [src/record.rs]}",
+    },
+    {
+      role: "tool",
+      name: "verify",
+      content: "[result of verify]\nCommand succeeded (exit 0)\n3 passed, 0 failed",
+    },
+    {role: "assistant", content: "Renamed the type and verified the crate."},
+  ]
+  const result = gate_result(
+    harness,
+    [{tool: "edit", quote: "rename the type across the whole crate"}],
+    messages,
+    "semantic-rename-instructed-edit",
+  )
+  assert(
+    result?.status?.ok && result?.status?.reason == "verified_after_write",
+    "an applied semantic rename must satisfy the generic edit outcome: ${json_stringify(result?.status)}",
+  )
+  assert_eq([], result?.receipt?.instructed_steps_unattempted)
+}
+
+/**
+ * DIRECTION CONTROL. A task that named no tool must complete exactly as before.
+ * Without this the new question would turn every ordinary coding task into a
+ * blocked one.
+ */
+pipeline test_a_task_naming_no_step_is_unaffected(harness: Harness) {
+  const status = gate_status(harness, [], verified_diff_messages())
+  assert(
+    (status?.ok ?? false) && status?.reason == "verified_after_write",
+    "a task with no instructed steps must keep today's verdict; got ${json_stringify(status)}",
+  )
+}
+
+/**
+ * The receipt must carry the answer on EVERY completion, passing ones included.
+ *
+ * `instructed_steps_measured` is the discriminator. A task that instructed
+ * nothing and a receipt nobody checked both project an empty required list, and
+ * only the second is a receipt that proves nothing — which is the failure that
+ * made bc#8440 invisible in the first place.
+ */
+pipeline test_the_receipt_records_the_instructed_steps_either_way(harness: Harness) {
+  const skipped = gate_result(
+    harness,
+    [{tool: "run", quote: "commit the change with a signed commit"}],
+    verified_diff_messages(),
+    "instructed-steps-skipped",
+  )
+  const skipped_receipt = skipped?.receipt
+  assert(
+    (skipped_receipt?.instructed_steps_measured ?? false)
+      && (skipped_receipt?.instructed_steps_unattempted ?? []).contains("run"),
+    "a receipt for a run that skipped a step must name it; got ${json_stringify(skipped_receipt)}",
+  )
+  const clean = gate_result(harness, [], verified_diff_messages(), "instructed-steps-clean")
+  const clean_receipt = clean?.receipt
+  assert(
+    (clean_receipt?.instructed_steps_measured ?? false)
+      && len(clean_receipt?.instructed_steps_unattempted ?? []) == 0,
+    "a clean run's receipt must say the check RAN and found nothing, not stay silent; got ${json_stringify(clean_receipt)}",
+  )
+}
+
+/**
+ * The two source-control phrasings measured alongside the ones above, and the
+ * reason they are not in that list.
+ *
+ * Both models answered `git` for "commit the change once it passes" and "open a
+ * pull request when you are done". `git` is annotated and contract-defined, and
+ * the unified agent loop never offers it: source control goes through `run`.
+ * The accessor therefore drops the directive, and the gate requires nothing.
+ *
+ * That is the correct behavior and not a satisfying one. Requiring a step the
+ * agent has no tool to attempt would hold every such run open forever, which is
+ * strictly worse than not tracking it. The residual is a product gap, not a gate
+ * bug: until the loop offers a source-control capability, an instruction to
+ * commit or open a pull request cannot be tracked as a step.
+ */
+fn source_control_phrasings() -> list {
+  return [
+    {phrasing: "commit the change once it passes", tool: "git"},
+    {phrasing: "open a pull request when you are done", tool: "git"},
+  ]
+}
+
+pipeline test_a_directive_naming_an_unofferable_tool_requires_nothing(harness: Harness) {
+  for case in source_control_phrasings() {
+    const result = gate_result(
+      harness,
+      [{tool: case.tool, quote: case.phrasing}],
+      verified_diff_messages(),
+      "unofferable-${to_string(len(case.phrasing))}",
+    )
+    assert(
+      result?.status?.ok,
+      "a step the agent cannot attempt must not hold the run open; got ${json_stringify(result?.status)}",
+    )
+    assert(
+      len(result?.receipt?.instructed_steps_required ?? []) == 0,
+      "the receipt must record that nothing was required, since `${case.tool}` is never offered; got ${json_stringify(result?.receipt)}",
+    )
+  }
+}

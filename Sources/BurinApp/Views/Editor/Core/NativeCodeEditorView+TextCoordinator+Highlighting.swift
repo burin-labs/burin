@@ -1,0 +1,363 @@
+//
+//  NativeCodeEditorView+TextCoordinator+Highlighting.swift
+//  burin
+//
+//  Syntax-coloring, diagnostic underlines, diff-line tints, and code-fold
+//  rendering. Includes the NSLayoutManagerDelegate hooks that collapse
+//  hidden fold ranges to zero-height line fragments.
+//
+
+import AppKit
+import SwiftUI
+
+extension NativeCodeEditorView.Coordinator {
+    func invalidateHighlighting(resetTokens: Bool = false) {
+        if resetTokens {
+            cachedLineStarts = nil
+        }
+        highlightGeneration &+= 1
+        lastAppliedHighlightGeneration = -1
+        lastHighlightedWorkRange = nil
+    }
+
+    func scheduleHighlighting() {
+        scheduleHighlighting(delay: 0)
+    }
+
+    func scheduleHighlighting(delay: TimeInterval) {
+        let token = UUID()
+        highlightScheduleToken = token
+        let work: @MainActor @Sendable () -> Void = { [weak self] in
+            guard let self, self.highlightScheduleToken == token else { return }
+            self.applyHighlighting()
+        }
+
+        if delay <= 0 {
+            DispatchQueue.main.async(execute: work)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    }
+
+    func applyHighlighting() {
+        let signpostState = EditorPerfSignposts.begin("ApplyHighlighting")
+        defer { EditorPerfSignposts.end("ApplyHighlighting", signpostState) }
+        guard !isHighlighting,
+              let textView,
+              let layoutManager = textView.layoutManager
+        else { return }
+
+        let fullText = textView.string
+        let nsText = fullText as NSString
+        let textLength = nsText.length
+        let workRange = visibleCharacterRange(in: textView) ?? NSRange(location: 0, length: textLength)
+        let viewportNeedsRefresh = !highlightedRangeCoversViewport(workRange)
+        guard highlightGeneration != lastAppliedHighlightGeneration
+                || viewportNeedsRefresh
+        else { return }
+        lastAppliedHighlightGeneration = highlightGeneration
+        lastHighlightedWorkRange = workRange
+
+        isHighlighting = true
+        defer { isHighlighting = false }
+
+        clearTemporaryAttributes(layoutManager: layoutManager, range: workRange)
+        let hiddenRanges = hiddenCharacterRanges(in: nsText)
+        let lineStarts = lineStarts(for: fullText)
+        applySyntaxColoring(
+            fullText: fullText,
+            workRange: workRange,
+            hiddenRanges: hiddenRanges,
+            layoutManager: layoutManager
+        )
+        applyDiagnosticUnderlines(
+            workRange: workRange,
+            lineStarts: lineStarts,
+            hiddenRanges: hiddenRanges,
+            layoutManager: layoutManager,
+            fullText: fullText
+        )
+        applyDiffHighlights(workRange: workRange, hiddenRanges: hiddenRanges, layoutManager: layoutManager, fullText: fullText)
+    }
+
+    func applyFoldVisuals() {
+        guard let textView,
+              let textStorage = textView.textStorage,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else { return }
+
+        let nsString = textStorage.string as NSString
+        guard nsString.length > 0 else { return }
+
+        let fullRange = NSRange(location: 0, length: nsString.length)
+
+        // Update cached hidden ranges — the layout manager delegate reads these
+        // to zero line fragment heights and suppress glyph drawing.
+        cachedHiddenRanges = hiddenCharacterRanges(in: nsString)
+
+        // Reset text attributes to visible defaults (highlighting will re-apply colors).
+        isUpdatingFromTextView = true
+        textStorage.beginEditing()
+        textStorage.removeAttribute(.paragraphStyle, range: fullRange)
+        textStorage.addAttribute(.font, value: currentFont, range: fullRange)
+        textStorage.addAttribute(.foregroundColor, value: defaultTextColor, range: fullRange)
+        textStorage.endEditing()
+        isUpdatingFromTextView = false
+
+        // Invalidate layout — the delegate will:
+        //   1. Zero line fragment heights during layout (shouldSetLineFragmentRect)
+        //   2. Mark hidden glyphs as notShown after layout (didCompleteLayoutFor)
+        // Order matters: notShown must be set AFTER layout, because invalidateLayout
+        // regenerates glyphs and wipes any previously set notShown flags.
+        layoutManager.invalidateLayout(forCharacterRange: fullRange, actualCharacterRange: nil)
+        layoutManager.ensureLayout(for: textContainer)
+
+        invalidateHighlighting()
+        DispatchQueue.main.async { [weak self] in
+            self?.documentView?.syncLayoutToViewport()
+            self?.applyHighlighting()
+            self?.gutterView?.needsDisplay = true
+        }
+    }
+
+    // MARK: - NSLayoutManagerDelegate (code folding)
+
+    // swiftlint:disable:next function_parameter_count
+    func layoutManager(
+        _ layoutManager: NSLayoutManager,
+        shouldSetLineFragmentRect lineFragmentRect: UnsafeMutablePointer<NSRect>,
+        lineFragmentUsedRect: UnsafeMutablePointer<NSRect>,
+        baselineOffset: UnsafeMutablePointer<CGFloat>,
+        in textContainer: NSTextContainer,
+        forGlyphRange glyphRange: NSRange
+    ) -> Bool {
+        guard !cachedHiddenRanges.isEmpty else { return false }
+
+        let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+
+        for hiddenRange in cachedHiddenRanges {
+            if charRange.location >= hiddenRange.location
+                && NSMaxRange(charRange) <= NSMaxRange(hiddenRange) {
+                // This line fragment is entirely within a collapsed fold — zero it out.
+                lineFragmentRect.pointee.size.height = 0
+                lineFragmentUsedRect.pointee.size.height = 0
+                baselineOffset.pointee = 0
+                return true
+            }
+        }
+
+        return false
+    }
+
+    func layoutManager(
+        _ layoutManager: NSLayoutManager,
+        didCompleteLayoutFor textContainer: NSTextContainer?,
+        atEnd layoutFinishedFlag: Bool
+    ) {
+        // After layout completes, mark hidden fold glyphs as notShown to prevent
+        // drawing. This MUST happen after layout because invalidateLayout regenerates
+        // glyphs and clears any previously set notShown flags.
+        guard !cachedHiddenRanges.isEmpty else { return }
+
+        for hiddenRange in cachedHiddenRanges {
+            let glyphRange = layoutManager.glyphRange(
+                forCharacterRange: hiddenRange, actualCharacterRange: nil
+            )
+            guard glyphRange.length > 0 else { continue }
+            for i in glyphRange.location..<NSMaxRange(glyphRange) {
+                layoutManager.setNotShownAttribute(true, forGlyphAt: i)
+            }
+        }
+    }
+
+    func visibleCharacterRange(in textView: NSTextView, buffer: Int = 3000) -> NSRange? {
+        guard let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer,
+              let scrollView = textView.enclosingScrollView else { return nil }
+
+        let visibleRect = scrollView.contentView.bounds
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
+        let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+        let textLength = (textView.string as NSString).length
+        let expandedStart = max(0, charRange.location - buffer)
+        let expandedEnd = min(textLength, charRange.location + charRange.length + buffer)
+        return NSRange(location: expandedStart, length: expandedEnd - expandedStart)
+    }
+
+    func highlightedRangeCoversViewport(_ viewportRange: NSRange) -> Bool {
+        guard let lastHighlightedWorkRange else { return false }
+        return NSLocationInRange(viewportRange.location, lastHighlightedWorkRange)
+            && NSMaxRange(viewportRange) <= NSMaxRange(lastHighlightedWorkRange)
+    }
+
+    private func hiddenCharacterRange(for fold: FoldRange, in nsString: NSString) -> NSRange? {
+        let bodyStartLine = fold.startLine + 1
+        let bodyEndLine = fold.hidesTrailingBoundaryLine ? fold.endLine : fold.endLine - 1
+        guard bodyStartLine <= bodyEndLine else { return nil }
+
+        let bodyStart = charOffsetForStartOfLine(bodyStartLine, in: nsString)
+        let bodyEnd = charOffsetForFoldBoundary(line: bodyEndLine, in: nsString)
+        guard bodyStart < bodyEnd, bodyEnd <= nsString.length else { return nil }
+        return NSRange(location: bodyStart, length: bodyEnd - bodyStart)
+    }
+
+    private func hiddenCharacterRanges(in nsString: NSString) -> [NSRange] {
+        foldedLines.compactMap { startLine in
+            guard let fold = foldRanges.first(where: { $0.startLine == startLine }) else { return nil }
+            return hiddenCharacterRange(for: fold, in: nsString)
+        }
+    }
+
+    func hiddenFoldBodyLines() -> Set<Int> {
+        var hiddenLines: Set<Int> = []
+        for startLine in foldedLines {
+            guard let fold = foldRanges.first(where: { $0.startLine == startLine }) else { continue }
+            let bodyStartLine = fold.startLine + 1
+            let bodyEndLine = fold.hidesTrailingBoundaryLine ? fold.endLine : fold.endLine - 1
+            guard bodyStartLine <= bodyEndLine else { continue }
+            for line in bodyStartLine...bodyEndLine {
+                hiddenLines.insert(line)
+            }
+        }
+        return hiddenLines
+    }
+
+    private func charOffsetForStartOfLine(_ line: Int, in nsString: NSString) -> Int {
+        var offset = 0
+        var currentLine = 0
+        while currentLine < line && offset < nsString.length {
+            let lineRange = nsString.lineRange(for: NSRange(location: offset, length: 0))
+            offset = NSMaxRange(lineRange)
+            currentLine += 1
+        }
+        return min(offset, nsString.length)
+    }
+
+    private func charOffsetForFoldBoundary(line: Int, in nsString: NSString) -> Int {
+        var offset = 0
+        var currentLine = 0
+        while currentLine <= line && offset < nsString.length {
+            let lineRange = nsString.lineRange(for: NSRange(location: offset, length: 0))
+            if currentLine == line {
+                // Include the full line (with its trailing newline) so the paragraph
+                // style collapse covers the entire line fragment.
+                return NSMaxRange(lineRange)
+            }
+            offset = NSMaxRange(lineRange)
+            currentLine += 1
+        }
+        return min(offset, nsString.length)
+    }
+
+    private func clearTemporaryAttributes(layoutManager: NSLayoutManager, range: NSRange) {
+        layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: range)
+        layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: range)
+        layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: range)
+        layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: range)
+        layoutManager.removeTemporaryAttribute(.toolTip, forCharacterRange: range)
+    }
+
+    /// Colors only the work range. The highlight session reparses just the
+    /// edited region and queries just this window, so a keystroke in a large
+    /// file costs about the same as one in a small file.
+    private func applySyntaxColoring(
+        fullText: String,
+        workRange: NSRange,
+        hiddenRanges: [NSRange],
+        layoutManager: NSLayoutManager
+    ) {
+        guard let colors = themeColors else { return }
+        for span in highlighter.spans(for: fullText, language: language, in: workRange)
+        where !intersectsHiddenFold(span.range, hiddenRanges: hiddenRanges) {
+            layoutManager.addTemporaryAttribute(
+                .foregroundColor,
+                value: highlighter.colorForTokenType(span.token, colors: colors),
+                forCharacterRange: span.range
+            )
+        }
+    }
+
+    private func applyDiagnosticUnderlines(
+        workRange: NSRange,
+        lineStarts: [Int],
+        hiddenRanges: [NSRange],
+        layoutManager: NSLayoutManager,
+        fullText: String
+    ) {
+        guard !diagnostics.isEmpty else { return }
+        let nsText = fullText as NSString
+        let workEnd = workRange.location + workRange.length
+
+        for diagnostic in diagnostics {
+            guard diagnostic.line < lineStarts.count else { continue }
+            let lineStart = lineStarts[diagnostic.line]
+            let lineEnd = diagnostic.line + 1 < lineStarts.count ? lineStarts[diagnostic.line + 1] - 1 : nsText.length
+            if lineEnd < workRange.location || lineStart > workEnd { continue }
+
+            let lineLength = lineEnd - lineStart
+            let startChar = min(diagnostic.startCharacter, lineLength)
+            let endChar = min(diagnostic.endCharacter, lineLength)
+            guard endChar > startChar else { continue }
+
+            let range = NSRange(location: lineStart + startChar, length: endChar - startChar)
+            guard NSMaxRange(range) <= nsText.length,
+                  !intersectsHiddenFold(range, hiddenRanges: hiddenRanges) else { continue }
+
+            let style = NSUnderlineStyle.thick.rawValue | NSUnderlineStyle.patternDot.rawValue
+            layoutManager.addTemporaryAttribute(.underlineStyle, value: style, forCharacterRange: range)
+            layoutManager.addTemporaryAttribute(.underlineColor, value: diagnostic.severity.color.withAlphaComponent(0.95), forCharacterRange: range)
+            layoutManager.addTemporaryAttribute(.toolTip, value: diagnostic.message, forCharacterRange: range)
+        }
+    }
+
+    private func applyDiffHighlights(
+        workRange: NSRange,
+        hiddenRanges: [NSRange],
+        layoutManager: NSLayoutManager,
+        fullText: String
+    ) {
+        guard !diffHighlightLines.isEmpty else { return }
+
+        let nsString = fullText as NSString
+        let addedBackground = BurinColors.AppKit.diffAdded
+        let deletedBackground = BurinColors.AppKit.diffRemoved
+        let workEnd = workRange.location + workRange.length
+        var charIndex = 0
+        var lineNumber = 1
+
+        while charIndex < nsString.length {
+            let lineRange = nsString.lineRange(for: NSRange(location: charIndex, length: 0))
+            if NSMaxRange(lineRange) >= workRange.location && charIndex <= workEnd {
+                if intersectsHiddenFold(lineRange, hiddenRanges: hiddenRanges) {
+                    charIndex = NSMaxRange(lineRange)
+                    lineNumber += 1
+                    if charIndex > workEnd { break }
+                    continue
+                }
+                switch diffHighlightLines[lineNumber] {
+                case .added:
+                    layoutManager.addTemporaryAttribute(.backgroundColor, value: addedBackground, forCharacterRange: lineRange)
+                case .deleted:
+                    layoutManager.addTemporaryAttribute(.backgroundColor, value: deletedBackground, forCharacterRange: lineRange)
+                case .none:
+                    break
+                }
+            }
+
+            charIndex = NSMaxRange(lineRange)
+            lineNumber += 1
+            if charIndex > workEnd { break }
+        }
+    }
+
+    private func intersectsHiddenFold(_ range: NSRange, hiddenRanges: [NSRange]) -> Bool {
+        hiddenRanges.contains { NSIntersectionRange($0, range).length > 0 }
+    }
+
+    private func lineStarts(for text: String) -> [Int] {
+        if cachedLineStarts == nil {
+            cachedLineStarts = NativeEditorSelectionEngine.lineStarts(in: text as NSString)
+        }
+        return cachedLineStarts ?? [0]
+    }
+}

@@ -1,0 +1,30 @@
+import { ToolRegistry } from "std/tools"
+
+type InputPreparation = fn(dict) -> dict
+
+fn input_preparation(input: dict, prepare: InputPreparation?) -> InputPreparation {
+  return { args ->
+    const facts = if prepare == nil {
+      {operation: args}
+    } else {
+      prepare(args)
+    }
+    return facts + {burin_pipeline_input: input}
+  }
+}
+
+/** Carry entry input through Harn's private invocation facts. */
+pub fn bind_tool_pipeline_input(registry: ToolRegistry, input: dict) -> ToolRegistry {
+  let bound: list = []
+  for entry in registry.tools {
+    bound = bound
+      + [
+        if entry?.executor == "harn" && entry?.handler != nil {
+          entry + {prepare: input_preparation(input, entry?.prepare)}
+        } else {
+          entry
+        },
+      ]
+  }
+  return registry + {tools: bound}
+}

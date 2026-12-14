@@ -1,0 +1,1 @@
+Give one self-contained final {{ if mode == "ask" }}answer{{ elif mode == "architect" }}design or recommendation (or call `emit_plan`){{ else }}summary of the result and actual verification{{ end }}. Cite only key sources. Keep trivial answers to one line. Suggest a next step only when work remains.

@@ -1,0 +1,211 @@
+// Independent verification diagnostics are explicitly declared as data. Shell
+// commands are never parsed or executed by this module.
+import { search_evidence } from "std/fs"
+import { HostVerifyFailedClause, NativeVerificationObservation } from "../types/host-verification"
+import { harden_verify_command, verify_command_clause_count } from "./verify-command"
+
+pub type NativeVerificationPredicate = {
+  index: int,
+  total: int,
+  kind: "file_exists" | "files_match" | "tree_excludes_symbols",
+  paths: list<string>,
+  pattern: string,
+  symbols: list<string>,
+  label: string,
+}
+
+pub type NativeVerificationPlan = {
+  command: string,
+  source_command: string,
+  predicates: list<NativeVerificationPredicate>,
+}
+
+/** Bind every position to the safely parsed source and its hardened verifier. */
+pub fn native_verification_plan_matches(plan: NativeVerificationPlan, command: string) -> bool {
+  const total = verify_command_clause_count(plan.source_command)
+  return total != nil && plan.command == command
+    && harden_verify_command(plan.source_command) == command
+    && native_verification_plan_valid(plan.predicates)
+    && plan.predicates[0]?.total == total
+}
+
+fn safe_relative_path(path: string) -> bool {
+  if !path || path.starts_with("/") || path.contains("\\") {
+    return false
+  }
+  for part in path.split("/") {
+    if part == "" || part == "." || part == ".." {
+      return false
+    }
+  }
+  return true
+}
+
+/** Reject incomplete or ambiguous plans instead of manufacturing an empty pass. */
+pub fn native_verification_plan_valid(plan: list<NativeVerificationPredicate>) -> bool {
+  if len(plan) == 0 {
+    return false
+  }
+  let previous = 0
+  const total = plan[0]?.total ?? 0
+  for item in plan {
+    if item.index <= previous || item.total != total || item.index > total || !item.label
+      || len(item.paths) == 0 {
+      return false
+    }
+    if item.kind == "file_exists" && (len(item.paths) != 1 || item.pattern != "") {
+      return false
+    }
+    if item.kind == "tree_excludes_symbols" && (len(item.paths) != 1 || len(item.symbols) == 0) {
+      return false
+    }
+    if item.kind == "files_match" && !item.pattern {
+      return false
+    }
+    for path in item.paths {
+      if !safe_relative_path(path) {
+        return false
+      }
+    }
+    for symbol in item.symbols {
+      if regex_match(r"^[A-Za-z_][A-Za-z0-9_]*$", symbol) == nil {
+        return false
+      }
+    }
+    previous = item.index
+  }
+  return true
+}
+
+fn native_file_exists(fs: HarnessFs, path: string) -> string {
+  const stat = try {
+    fs.stat(path)
+  }
+  if is_ok(stat) {
+    return if unwrap(stat)?.is_file ?? false {
+      "pass"
+    } else {
+      "fail"
+    }
+  }
+  const read = fs.read_text_result(path)
+  if is_err(read) && unwrap_err(read).kind == "not_found" {
+    return "fail"
+  }
+  return "unmeasured"
+}
+
+fn native_files_match(fs: HarnessFs, root: string, item: NativeVerificationPredicate) -> string {
+  for relative in item.paths {
+    const read = fs.read_text_result(path_join(root, relative))
+    if is_err(read) {
+      if unwrap_err(read).kind == "not_found" {
+        continue
+      }
+      return "unmeasured"
+    }
+    for line in unwrap(read).split("\n") {
+      const matched = try {
+        regex_match(item.pattern, line) != nil
+      }
+      if is_err(matched) {
+        return "unmeasured"
+      }
+      if unwrap(matched) {
+        return "pass"
+      }
+    }
+  }
+  return "fail"
+}
+
+fn native_tree_excludes(fs: HarnessFs, root: string, item: NativeVerificationPredicate) -> string {
+  const directory = path_join(root, item.paths[0])
+  let patterns = []
+  for symbol in item.symbols {
+    patterns = patterns + [{id: symbol, text: symbol}]
+  }
+  const evidence = try {
+    search_evidence(
+      fs,
+      [{id: "tree", path: directory}],
+      patterns,
+      {include: ["**/*.rs"], include_hidden: true, ignore_policy: "none", follow_symlinks: true},
+    )
+  }
+  if is_err(evidence) {
+    return "unmeasured"
+  }
+  const receipt = unwrap(evidence)
+  let complete = receipt.complete && !receipt.truncated && receipt.failed_root_count == 0
+    && receipt.root_count == 1
+    && len(receipt.roots) == 1
+  for found_root in receipt.roots {
+    complete = complete && found_root.complete && !found_root.truncated
+      && len(found_root.patterns) == len(item.symbols)
+    let seen_patterns: list<string> = []
+    for pattern in found_root.patterns {
+      complete = complete && !pattern.truncated && item.symbols.contains(pattern.id)
+        && !seen_patterns.contains(pattern.id)
+      seen_patterns = seen_patterns + [pattern.id]
+      for hit in pattern.hits {
+        const matched = try {
+          regex_match(r"\b" + pattern.id + r"\b", hit.text) != nil
+        }
+        if is_err(matched) {
+          return "unmeasured"
+        }
+        if unwrap(matched) {
+          return "fail"
+        }
+      }
+    }
+  }
+  return if complete {
+    "pass"
+  } else {
+    "unmeasured"
+  }
+}
+
+/** Evaluate each declared predicate independently, keeping missing evidence visible. */
+pub fn evaluate_native_verification_predicates(
+  fs: HarnessFs,
+  root: string,
+  plan: list<NativeVerificationPredicate>,
+) -> NativeVerificationObservation {
+  if !root || !native_verification_plan_valid(plan) {
+    return {status: "incomplete", checked: 0, unmeasured: ["invalid predicate plan"], failures: []}
+  }
+  let failures: list<HostVerifyFailedClause> = []
+  let unmeasured: list<string> = []
+  let checked = 0
+  for item in plan {
+    const verdict = if item.kind == "file_exists" {
+      native_file_exists(fs, path_join(root, item.paths[0]))
+    } else if item.kind == "files_match" {
+      native_files_match(fs, root, item)
+    } else {
+      native_tree_excludes(fs, root, item)
+    }
+    if verdict == "unmeasured" {
+      unmeasured = unmeasured + [item.label]
+    } else {
+      checked = checked + 1
+      if verdict == "fail" {
+        failures = failures
+          + [{index: item.index, total: item.total, clause: item.label, source: "native_predicate"}]
+      }
+    }
+  }
+  return {
+    status: if len(unmeasured) == 0 {
+      "complete"
+    } else {
+      "incomplete"
+    },
+    checked: checked,
+    unmeasured: unmeasured,
+    failures: failures,
+  }
+}

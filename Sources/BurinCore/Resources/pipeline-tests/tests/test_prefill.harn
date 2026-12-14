@@ -1,0 +1,617 @@
+import { with_capability_fixtures } from "std/testing"
+import {
+  assistant_prefill_supported,
+  gated_prefill_text,
+  json_schema_prefill_opener,
+  with_call_prefill,
+  with_prefill,
+  with_structured_prefill,
+} from "../../pipelines/lib/runtime/prefill"
+
+/**
+ * Helper: run `body` with `selected_provider` / `selected_model` mocked on
+ * pipeline_input. The `assistant_prefill_supported()` lookup reads these
+ * exact keys, so we test the full path including the host hop.
+ */
+fn with_active_model(testing: HarnessTesting, provider: string, model: string, body: any) {
+  with_capability_fixtures(
+    testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {selected_provider: provider, selected_model: model},
+      },
+    ],
+    body,
+  )
+}
+
+pipeline test_assistant_prefill_supported_true_for_anthropic_legacy_claude(
+  harness: Harness,
+  task: any,
+) {
+  // Claude Sonnet (2024-05-14) is the pre-4.6 Anthropic surface that
+  // still honours assistant-prefill. Harn's capability matrix marks it
+  // `supports_assistant_prefill = true`; everything downstream depends on
+  // that, so pin it here as a load-bearing fact.
+  with_active_model(
+    harness.testing,
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    { _ ->
+      assert(
+        assistant_prefill_supported(pick(harness, ["env", "llm"])),
+        "anthropic claude-sonnet-4-20250514 must support assistant prefill",
+      )
+    },
+  )
+}
+
+pipeline test_assistant_prefill_supported_false_for_claude_4_7(harness: Harness, task: any) {
+  // Anthropic 4.6+ deprecated assistant-prefill; the capability matrix
+  // pins these to false so callers no-op cleanly instead of sending a
+  // request that Anthropic will reject with HTTP 400.
+  with_active_model(
+    harness.testing,
+    "anthropic",
+    "claude-opus-4-7",
+    { _ ->
+      assert(
+        !assistant_prefill_supported(pick(harness, ["env", "llm"])),
+        "claude-opus-4-7 must report supports_assistant_prefill=false",
+      )
+    },
+  )
+}
+
+pipeline test_assistant_prefill_supported_false_for_openai(harness: Harness, task: any) {
+  // OpenAI's chat-completions API has no assistant-prefill surface; the
+  // matrix is the only gate, and it must say false here so burin never
+  // tries to append a trailing assistant message that OpenAI silently
+  // echoes back as new model output.
+  with_active_model(
+    harness.testing,
+    "openai",
+    "gpt-5",
+    { _ ->
+      assert(
+        !assistant_prefill_supported(pick(harness, ["env", "llm"])),
+        "openai gpt-5 must not be gated as prefill-supporting",
+      )
+    },
+  )
+}
+
+pipeline test_assistant_prefill_supported_false_for_gemini(harness: Harness, task: any) {
+  with_active_model(
+    harness.testing,
+    "google",
+    "gemini-2.5-flash",
+    { _ ->
+      assert(
+        !assistant_prefill_supported(pick(harness, ["env", "llm"])),
+        "gemini must not be gated as prefill-supporting",
+      )
+    },
+  )
+}
+
+pipeline test_assistant_prefill_supported_false_when_no_model_selected(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", result: {}}],
+    { _ ->
+      assert(
+        !assistant_prefill_supported(pick(harness, ["env", "llm"])),
+        "absent selected_provider/selected_model must read as unsupported (no false positives)",
+      )
+    },
+  )
+}
+
+/**
+ * Mock a prefill-supporting model AND pin the active tool format, so we can
+ * exercise the format gate inside `gated_prefill_text` (which only matters when
+ * the model supports prefill at all).
+ */
+fn with_active_model_and_format(
+  testing: HarnessTesting,
+  provider: string,
+  model: string,
+  format: string,
+  body: any,
+) {
+  with_capability_fixtures(
+    testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {selected_provider: provider, selected_model: model, selected_tool_format: format},
+      },
+    ],
+    body,
+  )
+}
+
+/**
+ * The literal `<tool_call>\n` text tag must never reach a non-text channel on a
+ * prefill-supporting model. On `native` there is no in-content call channel at
+ * all, so the opener collapses to the empty string; on `json` it is PROJECTED to
+ * the fenced opener instead (see the projection tests below) — what must never
+ * happen on either route is the text tag surviving verbatim.
+ *
+ * Reverting the format gate in `gated_prefill_text` makes this return the tag
+ * verbatim and fails the assertion.
+ */
+pipeline test_gated_prefill_text_suppresses_tool_call_tag_off_text_format(
+  harness: Harness,
+  task: any,
+) {
+  for format in ["json", "native"] {
+    with_active_model_and_format(
+      harness.testing,
+      "anthropic",
+      "claude-sonnet-4-20250514",
+      format,
+      { _ ->
+        assert(
+          !gated_prefill_text(harness, "<tool_call>\n").contains("<tool_call>"),
+          "tool_call text tag must never survive on format=${format} (text-tag in a non-text channel)",
+        )
+      },
+    )
+  }
+  with_active_model_and_format(
+    harness.testing,
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    "native",
+    { _ ->
+      assert(
+        gated_prefill_text(harness, "<tool_call>\n") == "",
+        "native routes carry calls out of band, so the opener prefill collapses entirely",
+      )
+    },
+  )
+}
+
+/**
+ * F2 — the json-route projection. A json-pinned route on a prefill-supporting
+ * model must receive the FENCED opener, not the empty string.
+ *
+ * This is the defect the projection fixes: before it, `gated_prefill_text`
+ * suppressed the opener on every non-text format, so the anti-narration prefill
+ * silently vanished on exactly the grammar the catalog prefers for many routes.
+ *
+ * The expected bytes are pinned to Harn's own fenced-JSON contract
+ * (`agent/prompts/tool_contract_json.harn.prompt`, harn v0.10.102): "a line that
+ * is exactly ```tool". Any other info string — ```json, ```tool_code — does NOT
+ * open a call, so this literal is load-bearing and is spelled out here rather
+ * than imported from the module under test.
+ */
+pipeline test_gated_prefill_projects_bare_opener_to_fenced_json(harness: Harness, task: any) {
+  with_active_model_and_format(
+    harness.testing,
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    "json",
+    { _ ->
+      assert(
+        gated_prefill_text(harness, "<tool_call>\n") == "```tool",
+        "json route must receive the canonical fenced call opener, not an empty prefill",
+      )
+    },
+  )
+}
+
+/**
+ * F2b — the name-bearing pivot openers (`<tool_call>\nedit(`,
+ * `<tool_call>\nask_user(`, `<tool_call>\nverify({})`) carry a second intent
+ * beyond "open a call": they pin WHICH tool the next turn calls. The projection
+ * must preserve the tool identity in the json grammar's own shape, and must stop
+ * at the `args` key — the text grammar's argument syntax (bare expression,
+ * `<<EOF` heredoc) has no byte-compatible JSON analogue, so the model fills the
+ * arguments in the grammar it was actually taught.
+ */
+pipeline test_gated_prefill_projects_named_call_opener_to_fenced_json(harness: Harness, task: any) {
+  with_active_model_and_format(
+    harness.testing,
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    "json",
+    { _ ->
+      assert(
+        gated_prefill_text(harness, "<tool_call>\nedit(")
+          == "```tool\n{\"name\": \"edit\", \"args\":",
+        "the edit pivot must keep pinning `edit` in the fenced-JSON shape",
+      )
+      assert(
+        gated_prefill_text(harness, "<tool_call>\nverify({})")
+          == "```tool\n{\"name\": \"verify\", \"args\":",
+        "a fully-applied text call projects to the name anchor; args are re-expressed by the model",
+      )
+      assert(
+        gated_prefill_text(harness, "<tool_call>\nask_user(")
+          == "```tool\n{\"name\": \"ask_user\", \"args\":",
+        "ask_user pivot must survive the projection",
+      )
+    },
+  )
+}
+
+/**
+ * F2c — cross-grammar leakage guard, both directions. This is the invariant that
+ * matters more than any single spelling: a prefill physically teaches the model
+ * what its next token should look like, so an opener from the wrong grammar
+ * teaches a shape the active parser cannot read (the mutually-drifted-shapes
+ * class).
+ */
+pipeline test_gated_prefill_never_leaks_an_opener_across_grammars(harness: Harness, task: any) {
+  for opener in ["<tool_call>\n", "<tool_call>\nedit(", "<user_response>\n"] {
+    with_active_model_and_format(
+      harness.testing,
+      "anthropic",
+      "claude-sonnet-4-20250514",
+      "json",
+      { _ ->
+        const projected = gated_prefill_text(harness, opener)
+        assert(
+          !projected.contains("<tool_call>") && !projected.contains("<user_response>"),
+          "json route must never receive text-grammar vocabulary (opener=${opener})",
+        )
+      },
+    )
+    with_active_model_and_format(
+      harness.testing,
+      "anthropic",
+      "claude-sonnet-4-20250514",
+      "text",
+      { _ ->
+        assert(
+          !gated_prefill_text(harness, opener).contains("```"),
+          "text route must never receive a fenced json opener (opener=${opener})",
+        )
+      },
+    )
+  }
+}
+
+/**
+ * F2d — `<user_response>` has no fenced-JSON analogue. Harn's json contract says
+ * the final user-facing answer is PLAIN TEXT outside every ```tool block, so
+ * there is no opener to project onto; the prefill must stay suppressed rather
+ * than invent a tag the parser would read as content.
+ */
+pipeline test_gated_prefill_suppresses_user_response_tag_on_json_route(
+  harness: Harness,
+  task: any,
+) {
+  with_active_model_and_format(
+    harness.testing,
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    "json",
+    { _ ->
+      assert(
+        gated_prefill_text(harness, "<user_response>\n") == "",
+        "the json grammar answers in bare prose, so a user_response opener has nothing to project to",
+      )
+    },
+  )
+}
+
+/**
+ * F2e — the capability gate still dominates the projection. A model that does
+ * not declare `supports_assistant_prefill` gets NO prefill on any grammar; the
+ * projection must not become a back door around the capability lookup. This is
+ * the currently-shipping behavior for the primary local route and must not
+ * change.
+ */
+pipeline test_gated_prefill_projection_stays_behind_the_capability_gate(
+  harness: Harness,
+  task: any,
+) {
+  for format in ["text", "json", "native"] {
+    with_active_model_and_format(
+      harness.testing,
+      "openai",
+      "gpt-5",
+      format,
+      { _ ->
+        assert(
+          gated_prefill_text(harness, "<tool_call>\n") == "",
+          "prefill-incapable model must get no opener on format=${format}",
+        )
+        assert(
+          gated_prefill_text(harness, "<tool_call>\nedit(") == "",
+          "prefill-incapable model must get no named opener on format=${format}",
+        )
+      },
+    )
+  }
+}
+
+/**
+ * F2f — the projection is carried by the public wrappers, not just the raw
+ * string helper. `with_prefill` is what all 27 pipeline call sites actually use,
+ * so the verdict-carrier path is where the product behavior lives.
+ */
+pipeline test_with_prefill_carries_the_projected_opener_on_json_route(harness: Harness, task: any) {
+  with_active_model_and_format(
+    harness.testing,
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    "json",
+    { _ ->
+      const verdict = with_prefill(harness, {message: "call a tool"}, "<tool_call>\n")
+      assert(verdict?.message == "call a tool", "verdict message must be preserved")
+      assert(
+        verdict?.prefill == "```tool",
+        "with_prefill must merge the PROJECTED opener on a json route, not drop the field",
+      )
+      const options = with_call_prefill(harness, {temperature: 0.0}, "<tool_call>\nedit(")
+      assert(
+        options?.prefill == "```tool\n{\"name\": \"edit\", \"args\":",
+        "with_call_prefill must carry the projected named opener too",
+      )
+    },
+  )
+}
+
+/**
+ * F1 catalog-backstop guard. With NO explicit tool_format pinned and NO runtime
+ * introspection fact (only `selected_model`), `prefill_tool_format` must resolve
+ * the model's catalog default through the SAME shared resolver the tool schema
+ * and edit-error examples use. `claude-sonnet-4-20250514` resolves to native, so
+ * both text-tag prefills (`<tool_call>` / `<user_response>`) must be SUPPRESSED —
+ * otherwise a native model receives a literal text tag in its native channel.
+ *
+ * Before F1, `prefill_tool_format` lacked the catalog leg: the empty format fell
+ * through `format != "text"` and the tags leaked. Reverting the backstop (so
+ * `resolve_tool_format` returns "" for an unpinned native model) makes these
+ * pass-through and FAILS the assertions.
+ */
+pipeline test_gated_prefill_text_suppresses_text_tags_via_catalog_backstop(
+  harness: Harness,
+  task: any,
+) {
+  for tag in ["<tool_call>\n", "<user_response>\n"] {
+    with_active_model(
+      harness.testing,
+      "anthropic",
+      "claude-sonnet-4-20250514",
+      { _ ->
+        assert(
+          gated_prefill_text(harness, tag) == "",
+          "text tag ${tag} must be suppressed when the model's catalog format (native) is resolved via the backstop, not left as empty",
+        )
+      },
+    )
+  }
+}
+
+/**
+ * The same `<tool_call>` prefill must keep its text-format spelling while the
+ * provider boundary removes the trailing newline Anthropic rejects.
+ */
+pipeline test_gated_prefill_text_keeps_tool_call_tag_on_text_format(harness: Harness, task: any) {
+  with_active_model_and_format(
+    harness.testing,
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    "text",
+    { _ ->
+      assert(
+        gated_prefill_text(harness, "<tool_call>\n") == "<tool_call>",
+        "tool_call prefill must keep its text spelling without trailing whitespace",
+      )
+    },
+  )
+}
+
+/**
+ * Format-neutral prefills — the `{` / `[` structured openers and the `<done>`
+ * stop sentinel — must pass through on EVERY format on a supporting model. They
+ * are not text-tag vocabulary, so the format gate must leave them alone.
+ */
+pipeline test_gated_prefill_text_keeps_format_neutral_openers(harness: Harness, task: any) {
+  for format in ["text", "json", "native"] {
+    with_active_model_and_format(
+      harness.testing,
+      "anthropic",
+      "claude-sonnet-4-20250514",
+      format,
+      { _ ->
+        assert(
+          gated_prefill_text(harness, "{") == "{",
+          "structured `{` opener must survive on format=${format}",
+        )
+        assert(
+          gated_prefill_text(harness, "<done>") == "<done>",
+          "the `<done>` stop sentinel must survive on format=${format}",
+        )
+      },
+    )
+  }
+}
+
+/**
+ * A `<tool_call>` text-tag prefill passes through only on the TEXT
+ * path. `format` is pinned to "text" here because the model's catalog default
+ * (resolved via the shared `resolve_tool_format` backstop) is native, and a
+ * text tag is suppressed off the text path — see the suppression test above.
+ */
+pipeline test_gated_prefill_text_passes_through_on_supporting_model(harness: Harness, task: any) {
+  with_active_model_and_format(
+    harness.testing,
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    "text",
+    { _ ->
+      assert(
+        gated_prefill_text(harness, "<tool_call>\n") == "<tool_call>",
+        "supporting text-format model must return a provider-safe prefill",
+      )
+    },
+  )
+}
+
+/**
+ * Anthropic rejects the final assistant message when its content ends in
+ * whitespace. Normalize every prefill at this provider-facing boundary,
+ * including format-neutral values that do not pass through grammar projection.
+ */
+pipeline test_gated_prefill_text_removes_all_trailing_whitespace(harness: Harness, task: any) {
+  with_active_model_and_format(
+    harness.testing,
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    "text",
+    { _ ->
+      assert(
+        gated_prefill_text(harness, "continue here \t\r\n") == "continue here",
+        "provider-facing prefill must remove trailing spaces, tabs, and newlines",
+      )
+    },
+  )
+}
+
+pipeline test_gated_prefill_text_empty_on_unsupported_model(harness: Harness, task: any) {
+  with_active_model(
+    harness.testing,
+    "openai",
+    "gpt-5",
+    { _ ->
+      assert(
+        gated_prefill_text(harness, "<tool_call>\n") == "",
+        "unsupported model must collapse the prefill to the empty string",
+      )
+    },
+  )
+}
+
+/**
+ * Pinned to the text format because the `<tool_call>` text-tag would otherwise
+ * be suppressed once the shared resolver backstops the empty format to the
+ * model's native catalog default.
+ */
+pipeline test_with_prefill_appends_field_on_supporting_model(harness: Harness, task: any) {
+  with_active_model_and_format(
+    harness.testing,
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    "text",
+    { _ ->
+      const result = with_prefill(harness, {message: "do the thing"}, "<tool_call>\n")
+      assert(result?.message == "do the thing", "verdict message must be preserved")
+      assert(
+        result?.prefill == "<tool_call>",
+        "prefill must be merged without trailing whitespace on supporting text-format models",
+      )
+    },
+  )
+}
+
+pipeline test_with_prefill_no_op_on_unsupported_model(harness: Harness, task: any) {
+  with_active_model(
+    harness.testing,
+    "openai",
+    "gpt-5",
+    { _ ->
+      const result = with_prefill(harness, {message: "do the thing"}, "<tool_call>\n")
+      assert(result?.message == "do the thing", "verdict message must be preserved")
+      assert(
+        result?.prefill == nil,
+        "unsupported model must produce a verdict with no `prefill` field at all",
+      )
+    },
+  )
+}
+
+pipeline test_with_call_prefill_no_op_on_unsupported_model(harness: Harness, task: any) {
+  with_active_model(
+    harness.testing,
+    "openai",
+    "gpt-5",
+    { _ ->
+      const opts = with_call_prefill(harness, {temperature: 0.0}, "{")
+      assert(opts?.temperature == 0.0, "call options must be preserved unchanged")
+      assert(opts?.prefill == nil, "unsupported model must not pollute call options with prefill")
+    },
+  )
+}
+
+pipeline test_with_call_prefill_appends_on_supporting_model(harness: Harness, task: any) {
+  with_active_model(
+    harness.testing,
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    { _ ->
+      const opts = with_call_prefill(harness, {temperature: 0.0}, "{")
+      assert(opts?.temperature == 0.0, "call options must be preserved")
+      assert(
+        opts?.prefill == "{",
+        "supporting model must receive the JSON-object opener as prefill",
+      )
+    },
+  )
+}
+
+pipeline test_json_schema_prefill_opener_picks_brace_for_object_schema(task: any) {
+  const schema = {type: "object", properties: {answer: {type: "string"}}}
+  assert(json_schema_prefill_opener(schema) == "{", "object schema must open at `{`")
+}
+
+pipeline test_json_schema_prefill_opener_picks_bracket_for_array_schema(task: any) {
+  const schema = {type: "array", items: {type: "string"}}
+  assert(json_schema_prefill_opener(schema) == "[", "array schema must open at `[`")
+}
+
+pipeline test_json_schema_prefill_opener_empty_for_scalar_schema(task: any) {
+  for kind in ["string", "number", "boolean", "null", ""] {
+    const opener = json_schema_prefill_opener({type: kind})
+    assert(opener == "", "${kind} schema must produce an empty opener (no prefill)")
+  }
+}
+
+pipeline test_with_structured_prefill_combines_capability_and_schema_gates(
+  harness: Harness,
+  task: any,
+) {
+  const object_schema = {type: "object", properties: {x: {type: "string"}}}
+  const scalar_schema = {type: "string"}
+  with_active_model(
+    harness.testing,
+    "anthropic",
+    "claude-sonnet-4-20250514",
+    { _ ->
+      const supported_object = with_structured_prefill(harness, {temperature: 0.0}, object_schema)
+      assert(
+        supported_object?.prefill == "{",
+        "supporting model + object schema must yield prefill=`{`",
+      )
+      const supported_scalar = with_structured_prefill(harness, {temperature: 0.0}, scalar_schema)
+      assert(
+        supported_scalar?.prefill == nil,
+        "scalar schema produces no opener even on a supporting model",
+      )
+    },
+  )
+  with_active_model(
+    harness.testing,
+    "openai",
+    "gpt-5",
+    { _ ->
+      const unsupported_object = with_structured_prefill(harness, {temperature: 0.0}, object_schema)
+      assert(
+        unsupported_object?.prefill == nil,
+        "unsupported model must drop prefill even when the schema has an opener",
+      )
+    },
+  )
+}

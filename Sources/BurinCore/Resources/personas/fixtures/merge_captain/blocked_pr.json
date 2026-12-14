@@ -1,0 +1,15 @@
+{
+  "provider": "github",
+  "kind": "check_run",
+  "metadata": {
+    "approvals": "1",
+    "check_name": "ci/lint",
+    "check_status": "failed",
+    "head_sha": "feedfacef00dba11",
+    "pr_number": "1012",
+    "repo": "burin-labs/harn",
+    "review_decision": "APPROVED"
+  },
+  "estimated_cost_usd": 0.0,
+  "estimated_tokens": 0
+}

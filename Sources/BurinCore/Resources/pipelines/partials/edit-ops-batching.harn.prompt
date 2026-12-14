@@ -1,0 +1,25 @@
+{{# // tool-name-lint: ignore-start — canonical tool names below are intentional prompt copy, not bare refs #}}
+{{#
+  The one place the same-file `ops` batching rule is written.
+
+  Three prompts stated this rule and two of them leaned the opposite way: the
+  action catalog said to prefer a batch over piecemeal edits, while both stage
+  overrides said to use one "only when one file truly needs several coordinated
+  edits and you are certain of the exact schema".
+
+  The owning contract settles it, and it favours the batch. `agent_edit` treats
+  `ops: [...]` as one transaction (lib/tools/edit-dispatch.harn): it snapshots
+  the file first, applies every op apply-only with the parse-reject
+  and structural-postcondition gates self-suppressed while
+  `_edit_batch_op_depth > 0`, then re-runs both exactly once against the
+  final state and rolls the whole batch back to the snapshot on a genuine
+  failure. Piecemeal calls are each gated on their own, so an intermediate state
+  that a later edit would have repaired gets rejected mid-sequence and leaves
+  the file half-changed.
+
+  The overrides' schema caution was the sound half of their wording, so it
+  survives here as a concrete instruction rather than as a reason to avoid
+  batching.
+#}}
+- When several related changes land in the same file, prefer one same-file `ops` batch — `edit({ path: "src/file.ext", ops: [{ op: "replace_body", ... }, { op: "exact_patch", ... }] })` — over separate piecemeal edit calls. A batch is one transaction: the gates run once against the final state and a genuine failure rolls the whole batch back, so an intermediate state a later op repairs is fine. Separate calls are each gated on their own and can reject mid-sequence, leaving the file half-changed. Use `ops` only for coordinated edits to that single `path`, and give each op exactly the fields its action declares.
+{{# // tool-name-lint: ignore-end #}}

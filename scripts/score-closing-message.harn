@@ -1,0 +1,110 @@
+// scripts/score-closing-message.harn
+//
+// Turn one run into the closing-message baseline table's inputs.
+//
+// Usage: ./scripts/harnw run scripts/score-closing-message.harn -- <session-store> [session-id]
+//
+// This reads the DISPLAY projection only. A session store keeps two public
+// assistant spans per turn; the one carrying `raw_message` is the unparsed model
+// output that no renderer paints. Measuring it and calling it user-facing
+// produced a wrong baseline once, and the discriminator lives in
+// `display_span_texts` so no caller has to remember that again.
+//
+// What this can decide, and what it cannot:
+//   - control-plane self-reference (class F) is MECHANICAL, from the same
+//     generated vocabulary the gate uses, and is reported as a verdict;
+//   - a runtime protocol marker in a user-facing span is mechanical;
+//   - correction shape (C), business context (D), value judgement (E), and
+//     filler (G) are JUDGEMENT. This script prints the spans and their word
+//     counts and says so. It does not guess, because a scorer that quietly
+//     assigns a judgement class produces a table nobody can audit.
+import { read_session } from "../Sources/BurinCore/Resources/pipelines/forensics/session-read"
+import {
+  control_plane_violations,
+  control_plane_vocabulary,
+  display_span_texts,
+} from "./lib/user-facing-prose"
+
+const DONE_SENTINEL = "##DONE##"
+
+fn word_count(text: string) -> int {
+  let n = 0
+  for piece in split(text, " ") {
+    if trim(piece) != "" {
+      n = n + 1
+    }
+  }
+  return n
+}
+
+fn main(harness: Harness) {
+  const args = argv ?? []
+  if len(args) == 0 {
+    harness.stdio.eprintln(
+      "usage: harnw run scripts/score-closing-message.harn -- <session-store.sqlite> [session-id]",
+    )
+    harness.runtime.exit(2)
+  }
+  const store_path = to_string(args[0] ?? "")
+  const session_id = to_string(args[1] ?? "")
+  const root = harness.fs.cwd()
+  const read = read_session(pick(harness, ["fs", "sqlite"]), store_path, session_id)
+  if !read.ok {
+    // An unreadable store must never read as a clean run.
+    harness.stdio.eprintln("could not read ${store_path}: ${read.error}")
+    harness.runtime.exit(1)
+  }
+  const spans = display_span_texts(pick(harness, ["fs", "sqlite"]), read)
+  if len(spans) == 0 {
+    harness.stdio.eprintln(
+      "no user-facing display spans in ${store_path}; the run produced no closing message, "
+        + "which is a finding rather than a clean score",
+    )
+    harness.runtime.exit(1)
+  }
+  const vocabulary = control_plane_vocabulary(harness.fs, root)
+  let total_words = 0
+  let flagged_spans = 0
+  let flagged_words = 0
+  let marker_spans = 0
+  let index = 0
+  for span in spans {
+    index = index + 1
+    const words = word_count(span)
+    total_words = total_words + words
+    const hits = control_plane_violations(span, vocabulary)
+    const marker = span.contains(DONE_SENTINEL)
+    if marker {
+      marker_spans = marker_spans + 1
+    }
+    harness.stdio.println("")
+    harness.stdio.println(
+      "--- span ${to_string(index)} of ${to_string(len(spans))}: ${to_string(words)} word(s)"
+        + if marker {
+          ", CARRIES THE COMPLETION MARKER"
+        } else {
+          ""
+        },
+    )
+    if len(hits) > 0 {
+      flagged_spans = flagged_spans + 1
+      flagged_words = flagged_words + words
+      for hit in hits {
+        harness.stdio.println("    class F: names `${hit.term}` (owner: ${hit.source})")
+      }
+    }
+    harness.stdio.println(span)
+  }
+  harness.stdio.println("")
+  harness.stdio.println(
+    "closing-message score: ${to_string(len(spans))} display span(s), "
+      + "${to_string(total_words)} word(s); class F reaches "
+      + "${to_string(flagged_spans)} span(s) / ${to_string(flagged_words)} word(s); "
+      + "${to_string(marker_spans)} span(s) carry the completion marker.",
+  )
+  harness.stdio.println(
+    "  undecided by this script: correction shape (C), business context (D), value "
+      + "judgement (E), and filler (G) are judgement calls. Classify the spans above by "
+      + "hand or with a judge; do not report a table with those columns left at zero.",
+  )
+}

@@ -1,0 +1,190 @@
+// test_personas.harn
+//
+// Coverage for `personas/persona.harn` — the render-and-envelope layer
+// over `PersonaSupervisionHost`'s `harn persona` payloads. These tests
+// assert that the pipeline's renderers + JSON envelopes match the
+// persona-supervision contract the Rust TUI parses.
+import {
+  json_envelope,
+  json_error_envelope,
+  render_control,
+  render_inspect,
+  render_list,
+  render_run,
+  render_status,
+  render_transcript,
+  render_trigger,
+} from "../../pipelines/personas/persona"
+
+/** `render_list` enumerates personas with tier and owner tail. */
+pipeline test_persona_list_renders_each_entry(task: any) {
+  const text = render_list(
+    [
+      {name: "merge_captain", autonomy_tier: "auto", owner: "team-platform"},
+      {name: "oncall_captain", autonomy_tier: "manual", owner: ""},
+    ],
+  )
+  assert(contains(text, "merge_captain"), "expected 'merge_captain' in output")
+  assert(contains(text, "tier=auto"), "expected 'tier=auto' tag")
+  assert(contains(text, "owner=team-platform"), "expected owner tag for merge_captain")
+  assert(contains(text, "oncall_captain"), "expected 'oncall_captain' in output")
+}
+
+/** Empty persona list renders the same banner the Swift formatter emitted. */
+pipeline test_persona_list_empty_yields_banner(task: any) {
+  const text = render_list([])
+  assert(text == "No personas registered.", "expected empty-state banner, got '${text}'")
+}
+
+/** `render_inspect` covers description, triggers, schedules, and model policy. */
+pipeline test_persona_inspect_emits_full_card(task: any) {
+  const payload = {
+    name: "merge_captain",
+    description: "Adjudicate merge readiness.",
+    autonomy_tier: "auto",
+    receipt_policy: "per_action",
+    entry_workflow: "merge_review",
+    triggers: ["pr_opened", "pr_updated"],
+    schedules: ["daily"],
+    model_policy: {default_model: "gpt-5", escalation_model: "claude-4.7"},
+  }
+  const text = render_inspect(payload)
+  assert(contains(text, "== merge_captain =="), "expected header banner")
+  assert(contains(text, "Adjudicate merge readiness."), "expected description body")
+  assert(contains(text, "Autonomy: auto"), "expected autonomy line")
+  assert(contains(text, "Entry: merge_review"), "expected entry workflow")
+  assert(contains(text, "Triggers: pr_opened, pr_updated"), "expected triggers list")
+  assert(contains(text, "Schedules: daily"), "expected schedules list")
+  assert(contains(text, "Model: default=gpt-5 escalation=claude-4.7"), "expected model policy")
+}
+
+/** `render_status` shows state, queue, budget, and loop-control summary. */
+pipeline test_persona_status_with_budget_and_decisions(task: any) {
+  const payload = {
+    name: "oncall_captain",
+    state: "idle",
+    queued_events: 2,
+    last_run: "2026-05-17T10:00:00Z",
+    next_scheduled_run: "2026-05-17T11:00:00Z",
+    budget: {remaining_today_usd: 1.25, max_tokens: 10000, tokens_today: 4200, exhausted: false},
+    handoff_inbox: [{handoff: "review_captain", occurred_at: "2026-05-17T09:30:00Z"}],
+    recent_loop_decisions: [
+      {action: "extend", iteration: 3, old_limit: 5, new_limit: 8, reason: "more evidence needed"},
+    ],
+    value_receipts: [],
+  }
+  const text = render_status(payload)
+  assert(contains(text, "State: idle"), "expected state line")
+  assert(contains(text, "Queued: 2"), "expected queued count")
+  assert(contains(text, "Last run: 2026-05-17T10:00:00Z"), "expected last-run timestamp")
+  assert(contains(text, "remaining_today=$1.25"), "expected remaining-today budget")
+  assert(contains(text, "tokens_today=4200/10000"), "expected token usage")
+  assert(contains(text, "Handoff inbox: 1 item"), "expected handoff inbox header")
+  assert(contains(text, "Loop control: 1 decision"), "expected loop-control summary")
+  assert(contains(text, "limit=5→8"), "expected limit transition")
+}
+
+/** Loop decisions can fall back to `value_receipt.metadata.loop_decisions`. */
+pipeline test_persona_loop_decisions_metadata_fallback(task: any) {
+  const payload = {
+    name: "merge_captain",
+    state: "running",
+    queued_events: 0,
+    value_receipts: [
+      {
+        kind: "loop_control",
+        metadata: {
+          loop_decisions: [
+            {action: "early_stop", iteration: 4, old_limit: 8, new_limit: 4, reason: "converged"},
+          ],
+        },
+      },
+    ],
+  }
+  const text = render_status(payload)
+  assert(contains(text, "last=early_stop"), "expected early_stop decision")
+  assert(contains(text, "limit=8→4"), "expected receipt-derived limit transition")
+}
+
+/** `render_control` capitalizes the action verb. */
+pipeline test_persona_control_capitalizes_action(task: any) {
+  const text = render_control("pause", {name: "merge_captain", state: "paused"})
+  assert(text == "Pause merge_captain: state=paused", "got '${text}'")
+}
+
+/** `render_trigger` surfaces work key and budget receipt when present. */
+pipeline test_persona_trigger_emits_status_and_receipt(task: any) {
+  const payload = {
+    status: "queued",
+    run_id: "run-42",
+    queued: true,
+    work_key: "wk-abc",
+    budget_receipt_id: "rcpt-99",
+  }
+  const text = render_trigger(payload)
+  assert(contains(text, "Trigger: status=queued run=run-42 (queued)"), "expected primary line")
+  assert(contains(text, "work_key: wk-abc"), "expected work_key line")
+  assert(contains(text, "budget_receipt: rcpt-99"), "expected budget receipt id")
+}
+
+/** Trigger error messages bubble through into the rendered output. */
+pipeline test_persona_trigger_renders_error(task: any) {
+  const text = render_trigger({status: "rejected", run_id: "run-x", error: "budget_exhausted"})
+  assert(contains(text, "Trigger: status=rejected"), "expected status line")
+  assert(contains(text, "error: budget_exhausted"), "expected error suffix")
+}
+
+/** `render_transcript` shows receipts with run and paid cost. */
+pipeline test_persona_transcript_lists_receipts(task: any) {
+  const receipts = [
+    {kind: "approval", run_id: "run-1", occurred_at: "2026-05-17T08:00:00Z", paid_cost_usd: 0.0123},
+    {kind: "handoff", run_id: "run-2", occurred_at: "2026-05-17T08:01:00Z", paid_cost_usd: 0.0},
+  ]
+  const text = render_transcript("oncall_captain", receipts, {recent_loop_decisions: []})
+  assert(contains(text, "== transcript: oncall_captain =="), "expected transcript header")
+  assert(contains(text, "approval"), "expected kind=approval line")
+  assert(contains(text, "run=run-1"), "expected run id 1")
+  assert(contains(text, "run=run-2"), "expected run id 2")
+}
+
+/** Empty transcript still renders the "no receipts" line. */
+pipeline test_persona_transcript_handles_empty(task: any) {
+  const text = render_transcript("oncall_captain", [], {})
+  assert(contains(text, "(no receipts yet)"), "expected 'no receipts' line")
+}
+
+/** `render_run` composes persona + fixture + trigger + status. */
+pipeline test_persona_run_renders_combined_card(task: any) {
+  const payload = {
+    persona: "merge_captain",
+    fixture: "happy_path",
+    fixture_payload: {provider: "github", kind: "pr_opened"},
+    trigger_receipt: {status: "accepted", run_id: "run-7"},
+    status: {name: "merge_captain", state: "running", queued_events: 0},
+  }
+  const text = render_run(payload)
+  assert(contains(text, "== persona run =="), "expected run banner")
+  assert(
+    contains(text, "Persona: merge_captain   Fixture: happy_path"),
+    "expected persona+fixture line",
+  )
+  assert(contains(text, "Trigger: provider=github kind=pr_opened"), "expected trigger source line")
+  assert(contains(text, "Trigger: status=accepted run=run-7"), "expected receipt status line")
+  assert(contains(text, "State: running"), "expected nested status block")
+}
+
+/** `json_envelope` prefixes every envelope with `schema_version: 1`. */
+pipeline test_persona_envelope_carries_schema_version(task: any) {
+  const envelope = json_envelope({personas: [{name: "merge_captain"}]})
+  assert(envelope?.schema_version == 1, "envelope must carry schema_version=1")
+  const personas = envelope?.personas
+  assert(personas != nil && len(personas) == 1, "envelope must carry personas array")
+}
+
+/** `json_error_envelope` returns the canonical {schema_version, ok, error} shape. */
+pipeline test_persona_envelope_renders_error_shape(task: any) {
+  const envelope = json_error_envelope("budget_exhausted")
+  assert(envelope?.schema_version == 1, "error envelope must carry schema_version=1")
+  assert(!envelope?.ok, "error envelope must be {ok: false}")
+  assert(envelope?.error == "budget_exhausted", "error message must round-trip")
+}

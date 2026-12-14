@@ -1,0 +1,99 @@
+/**
+ * Sync the LLM-targeted Harn reference into burin-code so the bundled system
+ * prompt always reflects the current Harn release. Run after updating
+ * ~/projects/harn or before cutting a Burin release.
+ *
+ * Source of truth:  ~/projects/harn/docs/llm/harn-quickref.md
+ * Destination:      Sources/BurinCore/Resources/pipelines/partials/lang/harn-quickref.harn.prompt
+ */
+fn repo_root(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), ".."))
+}
+
+fn default_harn_repo(fs: HarnessFs) -> string {
+  const home = trim(fs.home_dir())
+  if home == "" {
+    throw "HOME is not set; set BURIN_HARN_REPO_ROOT if your harn checkout lives elsewhere"
+  }
+  return path_join(home, "projects", "harn")
+}
+
+fn harn_repo(harness: {fs: HarnessFs, env: HarnessEnv}) -> string {
+  const from_env = trim(harness.env.get("BURIN_HARN_REPO_ROOT") ?? "")
+  if from_env != "" {
+    return from_env
+  }
+  return default_harn_repo(harness.fs)
+}
+
+fn line_count(text: string) -> int {
+  return len(split(text, "\n"))
+}
+
+/**
+ * Line-1 header prepended to the synced prompt copy. It suppresses the
+ * tool-name lint (every flagged word in the quickref is a harn CLI verb,
+ * builtin, reserved keyword, or language-example literal — not a Burin
+ * agent-tool reference) as a template comment, which the prompt renderer
+ * strips, so the text reaching the model is unchanged. Prepending here keeps
+ * the published upstream markdown clean and makes the suppression survive
+ * every re-sync.
+ */
+fn dest_header() -> string {
+  return "{{# // tool-name-lint: ignore-start — Harn LANGUAGE quickref: flagged \"run\"/\"search\"/\"edit\"/\"glob\"/\"ask_user\"/\"bundle\" hits are harn CLI verbs, builtins, reserved keywords, or language-example literals, not Burin agent-tool references. This line is prepended by scripts/sync-harn-docs.harn on every sync — edit it there. #}}\n"
+}
+
+fn dest_footer() -> string {
+  return "{{# // tool-name-lint: ignore-end #}}\n"
+}
+
+fn prompt_literal(text: string) -> string {
+  const escaped = replace(text, "{{ endraw }}", "{{ endraw }}{{ \"{{ endraw }}\" }}{{ raw }}")
+  return "{{ raw }}" + escaped + "{{ endraw }}\n"
+}
+
+fn main(harness: Harness) {
+  const source = path_join(
+    harn_repo(pick(harness, ["fs", "env"])),
+    "docs",
+    "llm",
+    "harn-quickref.md",
+  )
+  const dest = path_join(
+    repo_root(harness.fs),
+    "Sources",
+    "BurinCore",
+    "Resources",
+    "pipelines",
+    "partials",
+    "lang",
+    "harn-quickref.harn.prompt",
+  )
+  if !harness.fs.exists(source) {
+    harness.stdio.eprintln("error: source missing - " + source)
+    harness.stdio.eprintln("set BURIN_HARN_REPO_ROOT if your harn checkout lives elsewhere")
+    throw "source missing"
+  }
+  const source_text = harness.fs.read_text(source)
+  const dest_text = dest_header() + prompt_literal(source_text) + dest_footer()
+  const existing = if harness.fs.exists(dest) {
+    harness.fs.read_text(dest)
+  } else {
+    ""
+  }
+  if dest_text == existing {
+    harness.stdio.println(
+      "up-to-date - no changes (" + to_string(line_count(dest_text)) + " lines)",
+    )
+    return nil
+  }
+  harness.fs.write_text(dest, dest_text)
+  harness.stdio.println(
+    "synced "
+      + to_string(line_count(dest_text))
+      + " lines: "
+      + source
+      + " -> "
+      + dest,
+  )
+}

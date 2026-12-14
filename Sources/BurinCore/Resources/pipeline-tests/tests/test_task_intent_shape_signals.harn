@@ -1,0 +1,146 @@
+// The task-intent classifier must survive a model that answers the required
+// fields and skips the advisory ones.
+//
+// `authors_tests` and `requires_production_change` (#8370) are read by the
+// test-authoring guards, but they are NOT part of the classifier's required
+// schema. The classifier has one failure path and it is total: any unusable
+// response — a schema refusal included — collapses the whole verdict to
+// `unclassified_task_intent`, taking the deliverable, read-only routing, skill
+// selection, and required tool directives with it. Requiring two advisory
+// booleans would put that entire verdict at the mercy of whether a cheap model
+// remembered to emit them.
+//
+// The other half is that an ABSENT boolean must not be read as a false one.
+// `structured_test_authoring_signal` treats a literal `false` as an
+// authoritative "this task authors no tests" and switches the guards off, so
+// defaulting an unanswered key to false would silently disarm them on every run
+// where the model stayed quiet. Absent means unclassified, and unclassified
+// leaves the prose fallback in charge.
+import { llm_text, with_llm_script } from "std/testing"
+import { classify_task_intent } from "../../pipelines/lib/runtime/task-intent"
+import {
+  test_authoring_only_intent_from_input,
+} from "../../pipelines/lib/runtime/test-authoring-intent"
+
+const ANSWERED_TASK: string =
+  "Create internal/runtime/retry.go with a Retry function and add tests in internal/runtime/retry_test.go."
+
+const SHAPE_TASK: string =
+  "Add a generic retry-with-exponential-backoff helper to the runtime package and use it."
+
+fn classifier_input() -> dict {
+  return {
+    task_intent_classifier: {
+      llm: {provider: "mock", model: "mock-model", schema_retries: 0, repair: {enabled: false}},
+    },
+  }
+}
+
+/** A well-formed answer that omits both advisory booleans and nothing else. */
+fn reply_without_shape_signals() -> dict {
+  return llm_text(
+    json_stringify(
+      {
+        deliverable: "workspace_change",
+        requires_workspace_write: true,
+        forbids_workspace_write: false,
+        should_use_read_only_agent: false,
+        confidence: 0.94,
+        language: "en",
+        reasons: ["write_code"],
+        execution_requirements: {delegation: "unspecified", parallelism: "unspecified"},
+      },
+    ),
+  )
+}
+
+/**
+ * FALSIFIER. Put `authors_tests` and `requires_production_change` back into
+ * `base_required` in `task_intent_schema` and this case goes red: the reply
+ * below fails schema validation, the envelope comes back not-ok, and the
+ * verdict is the `classifier_failed` fallback instead of the model's answer.
+ */
+pipeline test_a_reply_without_the_shape_booleans_still_classifies(harness: Harness) {
+  with_llm_script(
+    harness.llm,
+    [reply_without_shape_signals()],
+    { _ ->
+      const intent = classify_task_intent(harness, SHAPE_TASK, classifier_input())
+      assert(
+        intent?.source == "llm",
+        "an answer missing only the advisory booleans must be accepted, not refused; got source=${to_string(intent?.source ?? "")} reasons=${json_stringify(intent?.reasons ?? [])}",
+      )
+      assert(
+        intent?.deliverable == "workspace_change" && (intent?.requires_workspace_write ?? false),
+        "the rest of the verdict must survive intact; got ${json_stringify(intent)}",
+      )
+    },
+  )
+}
+
+/**
+ * The unanswered key must stay unanswered. `bool_value` would have turned both
+ * into `false` here, and a false `authors_tests` reads as an authoritative "no"
+ * at the guard, so this case goes red the moment the normalizer defaults them.
+ */
+pipeline test_an_unanswered_shape_boolean_is_absent_not_false(harness: Harness) {
+  with_llm_script(
+    harness.llm,
+    [reply_without_shape_signals()],
+    { _ ->
+      const intent = classify_task_intent(harness, SHAPE_TASK, classifier_input())
+      assert(
+        intent?.authors_tests == nil && intent?.requires_production_change == nil,
+        "an unanswered advisory boolean must be absent, never false; got ${json_stringify(intent)}",
+      )
+      const tests_only_task = "Add tests for the existing parser covering the empty-input case."
+      assert(
+        test_authoring_only_intent_from_input({task: tests_only_task}, intent),
+        "a verdict that never answered must leave the prose fallback armed, not disarm the guard",
+      )
+    },
+  )
+}
+
+/**
+ * DIRECTION CONTROL: an answered boolean is still authoritative.
+ *
+ * A distinct task string on purpose. The classifier memoizes on the task text
+ * plus the resolved options, and every case here shares one runtime, so reusing
+ * `SHAPE_TASK` would hand this case the earlier case's cached row and prove
+ * nothing about this reply.
+ */
+pipeline test_an_answered_shape_boolean_is_carried_through(harness: Harness) {
+  with_llm_script(
+    harness.llm,
+    [
+      llm_text(
+        json_stringify(
+          {
+            deliverable: "workspace_change",
+            requires_workspace_write: true,
+            authors_tests: true,
+            requires_production_change: true,
+            forbids_workspace_write: false,
+            should_use_read_only_agent: false,
+            confidence: 0.94,
+            language: "en",
+            reasons: ["create_file", "write_code", "run_tests"],
+            execution_requirements: {delegation: "unspecified", parallelism: "unspecified"},
+          },
+        ),
+      ),
+    ],
+    { _ ->
+      const intent = classify_task_intent(harness, ANSWERED_TASK, classifier_input())
+      assert(
+        (intent?.authors_tests ?? false) && (intent?.requires_production_change ?? false),
+        "an answered pair must survive normalization; got ${json_stringify(intent)}",
+      )
+      assert(
+        !test_authoring_only_intent_from_input({task: ANSWERED_TASK}, intent),
+        "a create-production-plus-tests verdict must not read as test-authoring only",
+      )
+    },
+  )
+}

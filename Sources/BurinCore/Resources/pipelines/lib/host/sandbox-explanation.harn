@@ -1,0 +1,45 @@
+import {
+  ProcessEgressPosture,
+  network_failure_is_ssh,
+  sandbox_denial_side_channel,
+} from "../tools/run-dispatch-result"
+import { as_dict } from "../types/coerce"
+import { ProcessSandboxRefusal } from "../types/process-sandbox"
+import { RunDispatchResult } from "../types/run-dispatch"
+
+/**
+ * Keep policy facts intact while making an environment block understandable.
+ *
+ * A tool that goes around the proxy never reaches it, so the proxy has no refusal
+ * to report, and the tool's own words blame DNS or, for SSH, a key or a remote.
+ */
+pub fn explain_sandbox_refusal(
+  fs: HarnessFs,
+  dispatch: RunDispatchResult,
+  refusal: ProcessSandboxRefusal?,
+  egress: ProcessEgressPosture = "unknown",
+) -> RunDispatchResult {
+  const denial = dispatch.denial
+  if denial != nil && denial.gate == "sandbox_denial" && denial.risk_class == "network_denied"
+    && egress == "proxied" {
+    const note = fs.render_prompt(
+      "prompts/sandbox-proxy-bypass.harn.prompt",
+      {host: denial.resource ?? "", over_ssh: network_failure_is_ssh(dispatch.text)},
+    )
+    return dispatch + {text: "${note.trim()}\n\n${dispatch.text}"}
+  }
+  if refusal == nil || denial == nil || denial.gate != "sandbox_denial"
+    || denial.risk_class != "permission_denied"
+    || sandbox_denial_side_channel(as_dict(denial)) != "" {
+    return dispatch
+  }
+  const note = fs.render_prompt(
+    "prompts/sandbox-file-access.harn.prompt",
+    {
+      resource: denial.resource ?? "",
+      inferred: refusal.observability == "inferred",
+      mechanism: refusal.mechanism,
+    },
+  )
+  return dispatch + {text: "${note.trim()}\n\n${dispatch.text}"}
+}

@@ -1,0 +1,677 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/package-scripts.harn#PackageScripts.commands:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/host/package-scripts.harn",
+      "reason": "Harn discovers arbitrary package script names from the manifest; the package boundary validates every normalized command as a string without restricting the upstream script keyspace.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_package_script_verification.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/workspace-census.harn#CensusListing.paths:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, bool>",
+      "owner": "lib/host/workspace-census.harn",
+      "reason": "Keys are the project-relative paths git status lists, an open keyspace; every value is whether that path still exists.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_workspace_census.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/workspace-census.harn#WorkspaceCensus.files:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/host/workspace-census.harn",
+      "reason": "Keys are the project-relative dirty paths one census hashed, an open keyspace; every value is a git content hash or `-` for a deleted path.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_workspace_census.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/context/enrich/enrich-manifest.harn#manifest_declared_language_servers:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/context/enrich/enrich-manifest.harn",
+      "reason": "Preserves untrusted model-extracted metadata after grounding executable names against the manifest. Host language-server registries validate executable configuration before use.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_enrichment_catalog.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/context/enrich/enrich-manifest.harn#merge_manifest_language_servers:return",
+      "kind": "opaque_payload",
+      "returnType": "list<unknown>",
+      "owner": "lib/context/enrich/enrich-manifest.harn",
+      "reason": "Combines grounded but untrusted model suggestions across manifests without duplicating host registry validation of executable configuration.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_enrichment_catalog.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/captain/envelope.harn#MergeCommand.response:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/captain/envelope.harn",
+      "reason": "Merge commands preserve the selected GitHub or repair action's independently versioned response while the action, status, approval, and validation envelope remains closed.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_captain_supervise.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/captain/envelope.harn#MergeEvidence.classifier:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/captain/envelope.harn",
+      "reason": "The merge classifier is a keyed evidence namespace owned by the classifier implementation; merge authority consumes the separately typed observation snapshot and classification result.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_captain_supervise.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/captain/envelope.harn#MergeRepairRunLink.agent_loop:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/captain/envelope.harn",
+      "reason": "The repair link transports Harn's independently versioned agent-loop receipt; merge-captain owns the typed linkage, approval, validation, and output-summary fields around it.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_captain_supervise.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/captain/envelope.harn#MergeSweepSummary.by_action:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, int>",
+      "owner": "lib/captain/envelope.harn",
+      "reason": "Merge actions are an extensible classifier vocabulary; the sweep summary closes every dynamically keyed aggregate value to an integer count.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_captain_supervise.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/captain/envelope.harn#MergeSweepSummary.by_repo:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, int>",
+      "owner": "lib/captain/envelope.harn",
+      "reason": "Repository names are dynamic keys discovered by each sweep; the summary guarantees that every repository aggregate is an integer count.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_captain_supervise.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/captain/envelope.harn#MergeSweepSummary.by_state:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, int>",
+      "owner": "lib/captain/envelope.harn",
+      "reason": "Merge states are classifier-defined dynamic keys; the sweep summary validates the aggregate value contract as integer counts.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_captain_supervise.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/adapter.harn#bundled_skill_registry:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/adapter.harn",
+      "reason": "Bundled skills are keyed by SKILL.md ids and preserve extensible Harn skill configuration rather than flattening it into a Burin record.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_bundled_skill_fallback.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/project-facts.harn#derived_build_commands:return",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/host/adapter.harn",
+      "reason": "Scanner-discovered build roles form a dynamic keyspace, while ScanProjectFacts validates every command value as a string before this projection returns it.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_metadata_adapter_contracts.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/project-facts.harn#derived_test_commands:return",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/host/adapter.harn",
+      "reason": "Scanner-discovered test runner ids are dynamic keys, while ScanProjectFacts validates each command value as a string at the owning scan boundary.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_metadata_adapter_contracts.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/adapter.harn#runtime_skill_registry:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/adapter.harn",
+      "reason": "The ambient Harn registry is keyed by independently packaged skill ids and each SKILL.md may add schema fields outside Burin's ownership.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_bundled_skill_fallback.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/adapter.harn#skill_config_from_markdown:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/adapter.harn",
+      "reason": "The parsed skill_define config accepts new SKILL.md frontmatter fields over time, same as the registries it feeds; it is not a Burin-closed record.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_skill_frontmatter_block_scalar.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/adapter.harn#skill_registry_from_entries:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/adapter.harn",
+      "reason": "Host skill catalogs are keyed by skill id and deliberately pass through future SKILL.md configuration fields to Harn's registry owner.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_skill_registry_from_host.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/adapter.harn#skill_registry_from_host:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/adapter.harn",
+      "reason": "The host-provided skill registry retains dynamic skill ids and forward-compatible SKILL.md fields under Harn's registry semantics.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_skill_registry_from_host.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/context.harn#host_get_preread_files:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/context.harn",
+      "reason": "The session preread cache is keyed by project-relative paths and each value is an opaque host-owned cache payload; only the outer path map is owned here.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_host_fact_result_contracts.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/context.harn#host_parallel_read:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/context.harn",
+      "reason": "Parallel preread returns the same project-path keyed cache contract, with opaque per-path values owned by the session host.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_host_fact_result_contracts.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/env-profile.harn#EnvironmentConcurrencyGuard.environment:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/host/env-profile.harn",
+      "reason": "Concurrency guards carry arbitrary environment-variable names selected by the guarded build system; the boundary normalizes every key and string value while preserving that dynamic keyspace.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_env_profile.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/env-profile.harn#EnvironmentProfileCommand.environment:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/host/env-profile.harn",
+      "reason": "Repository commands may declare arbitrary process environment-variable names; the profile owner validates them into a string-to-string map rather than pretending the key set is closed.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_env_profile.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flag-variants.harn#HostFeatureFlagVariants.requested:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/host/feature-flag-variants.harn",
+      "reason": "Local requests have arbitrary feature ids; the boundary validates the complete map before exposing string variants.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_feature_flags.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn#requested_overlay_flag_map:return",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/host/feature-flags.harn",
+      "reason": "Projects the boundary-validated local request map from the frozen host snapshot, preserving arbitrary feature ids.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_feature_flags.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flag-variants.harn#HostFeatureFlagVariants.variants:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/host/feature-flag-variants.harn",
+      "reason": "Feature ids are registry-defined dynamic keys; the host boundary drops invalid values and normalizes every retained variant to a string.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_feature_flags.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/metadata-snapshot.harn#host_metadata_directory_snapshot:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>?",
+      "owner": "lib/host/metadata-snapshot.harn",
+      "reason": "A directory snapshot is the metadata namespace registry itself; independent enrichers own both the namespace keys and their value schemas.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_host_metadata_builtins_cutover.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/metadata-snapshot.harn#host_metadata_snapshot_get:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>?",
+      "owner": "lib/host/metadata-snapshot.harn",
+      "reason": "This boundary returns either one independently authored metadata namespace or the namespace registry; neither dynamic key set belongs to Burin's cache layer.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_host_metadata_builtins_cutover.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/metadata.harn#ContextDigestArtifact.raw:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/metadata.harn",
+      "reason": "Context digest producers may add independently versioned selection metadata; fixed fields are projected alongside the original producer payload for forward-compatible inspection.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_metadata_adapter_contracts.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/metadata.harn#MetadataDirectoryContract.cross_file_conventions:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/metadata.harn",
+      "reason": "Cross-file conventions are a metadata namespace authored by independent enrichers; consumers use the dynamic metadata registry rather than a Burin-owned fixed record.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_metadata_adapter_contracts.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/metadata.harn#MetadataDirectoryContract.source_conventions:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/metadata.harn",
+      "reason": "Source conventions are extensible metadata facts supplied by independent project enrichers, so their field set is intentionally not product-closed.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_metadata_adapter_contracts.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/metadata.harn#MetadataDirectoryContract.test_conventions:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/metadata.harn",
+      "reason": "Test conventions are extensible metadata facts supplied by independent project enrichers, so their field set is intentionally not product-closed.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_metadata_adapter_contracts.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/metadata.harn#MetadataInspectResult.resolved:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/metadata.harn",
+      "reason": "A metadata inspection resolves an arbitrary namespace or key selected by the caller; provenance is closed while the independently authored resolved payload remains extensible.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_metadata_adapter_contracts.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/metadata.harn#MetadataNamespaceContract.fields:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/metadata.harn",
+      "reason": "Metadata namespace field names and value schemas belong to independent enrichers; this contract closes provenance and freshness without claiming their registry.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_metadata_adapter_contracts.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/metadata.harn#host_metadata_get:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>?",
+      "owner": "lib/host/metadata.harn",
+      "reason": "Metadata namespaces and their fields are independently authored by enrichers; an empty namespace read is itself a namespace registry, so neither key set is product-closed.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_host_metadata_builtins_cutover.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/process-policy.harn#ProcessEnvironmentPolicy.env:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/host/process-policy.harn",
+      "reason": "Child-process environments are keyed by arbitrary platform and tool variable names; this owner trims keys and admits only string values before returning the typed map.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_process_environment_policy.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/run-trust.harn#run_command_policy:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/run-trust.harn",
+      "reason": "The Harn VM owns the extensible command-policy keyspace and callable hook values; Burin selects a policy but does not reinterpret the VM's protocol document.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_trusted_verifier_policy.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/runtime.harn#HostHookStats.per_event:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, HostHookTelemetry>",
+      "owner": "lib/host/runtime.harn",
+      "reason": "Hook telemetry is keyed by lifecycle event spelling while each value is normalized into the closed HostHookTelemetry record at the runtime boundary.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_lifecycle_hook_delegation.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/runtime.harn#host_environment_pipeline_input:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/runtime.harn",
+      "reason": "The standalone transport decodes the same mode-owned pipeline input envelope as the host transport. Each mode normalizes only the fixed facts it consumes.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_injected_pipelines_root.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/runtime.harn#host_pipeline_input:return",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/runtime.harn",
+      "reason": "The runtime transport carries a mode-owned input envelope. Mode and surface dispatchers introduce independent fields, while each mode must normalize only the fixed facts it consumes.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_missing_input_honesty.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/runtime.harn#host_run_pipeline:return",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/host/runtime.harn",
+      "reason": "A runtime sub-pipeline may return its own independently versioned result format; this transport wrapper does not own or inspect that payload schema.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_auto_mode_entry.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/workflow.harn#WorkflowInspectResult.json:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/host/workflow.harn",
+      "reason": "Workflow inspection transports the independently versioned Harn workflow preview document; Burin owns the stable validity and text envelope but does not redefine Harn's JSON schema.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/workflow.harn#WorkflowPatchResult.json:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/host/workflow.harn",
+      "reason": "Workflow patch preview and validation reports are independently versioned Harn documents; Burin owns the stable action envelope and preserves the Harn payload verbatim.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/index/code_bundle.harn#CodeBundleManifest.metadata:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/index/code_bundle.harn",
+      "reason": "Composition owns forward-compatible manifest metadata; Burin closes binding policy and capability fields without duplicating composition's metadata schema.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_code_bundle.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/index/code_bundle.harn#CodeBundleManifest.state:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown?",
+      "owner": "lib/index/code_bundle.harn",
+      "reason": "The optional composition state is a VM-owned continuation payload; the manifest transports it without using it as Burin policy or authority.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_code_bundle.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/index/code_bundle.harn#CodeBundleManifestEntry.annotations:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/index/code_bundle.harn",
+      "reason": "Tool annotations are an extensible registry document owned by each binding; code_bundle consumes the separately typed side-effect and policy projections.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_code_bundle.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/index/code_bundle.harn#CodeBundleManifestEntry.capabilities:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, list<string>>",
+      "owner": "lib/index/code_bundle.harn",
+      "reason": "Capability names are registry-defined dynamic keys, while code_bundle normalizes every capability value to a closed list of strings.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_code_bundle.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/index/code_bundle.harn#CodeBundleManifestEntry.examples:field",
+      "kind": "opaque_payload",
+      "returnType": "list<unknown>",
+      "owner": "lib/index/code_bundle.harn",
+      "reason": "Binding examples are JSON-shaped tool-owned samples with per-binding schemas; the surrounding manifest entry fixes their owner, binding, policy, and capabilities.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_code_bundle.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/index/code_bundle.harn#CodeBundleManifestEntry.input_schema:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/index/code_bundle.harn",
+      "reason": "Each registered tool owns its extensible JSON Schema input document; code_bundle preserves it under a closed binding identity and policy envelope.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_code_bundle.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/index/code_bundle.harn#CodeBundleManifestEntry.metadata:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/index/code_bundle.harn",
+      "reason": "Per-binding metadata belongs to the registered composition binding and may evolve independently of Burin's closed policy projection.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_code_bundle.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/index/code_bundle.harn#CodeBundleManifestEntry.output_schema:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown?",
+      "owner": "lib/index/code_bundle.harn",
+      "reason": "Each registered tool owns its optional JSON Schema output document; consumers dispatch results through the binding owner rather than field-reading this schema.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_code_bundle.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-receipt.harn#CompletionReceipt.terminal:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/runtime/completion-receipt.harn",
+      "reason": "Harn's typed terminal checkpoint, carried through verbatim. Harn owns that record and adds kinds to it; mirroring its shape here would be a parallel wire enum that silently drops a field the next time Burin re-encodes the receipt.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_completion_receipt.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-receipt.harn#completion_receipt_contract_for_session:return",
+      "kind": "opaque_payload",
+      "returnType": "unknown?",
+      "owner": "lib/runtime/completion-receipt.harn",
+      "reason": "This reads back the requirement contract exactly as the judge policy stored it, so the receipt can describe the ledger the gate applied rather than one rebuilt later. The contract's shape is owned by lib/runtime/task-requirements.harn; re-declaring it here would be a second copy that can disagree, and the value round-trips through an untyped session store, so a struct return would be a claim the checker cannot verify.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_completion_receipt.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/runtime/feature-audit.harn#expected_active_manifest_from_input:return",
+      "kind": "keyed_map",
+      "returnType": "dict<string, bool>",
+      "owner": "lib/runtime/feature-audit.harn",
+      "reason": "Feature ids are an extensible registry keyspace and normalize_expected_manifest closes every declared value to a boolean before the host-input projection returns it.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_feature_audit.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/tools/surface-delegation.harn#DispatchChildReceipt.usage:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/tools/surface-delegation.harn",
+      "reason": "Delegated model providers expose different usage counters; the receipt closes child identity, status, write truth, token total, and blocker fields around the provider payload.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_dispatch_write_integrity.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/artifact.harn#BurinArtifact.data:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown?",
+      "owner": "lib/types/artifact.harn",
+      "reason": "Artifact kind selects the independently typed data payload; the canonical artifact owner closes identity, provenance, freshness, lineage, stage, and presentation fields around it.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_typed_artifacts_contract.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/artifact.harn#BurinArtifact.metadata:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/types/artifact.harn",
+      "reason": "Artifact metadata keys are selected by the artifact kind's producer; the canonical artifact record separately closes identity, content role, provenance, freshness, lineage, and stage.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_typed_artifacts_contract.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/edit-dispatch.harn#EditDispatchRequest.raw:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/types/edit-dispatch.harn",
+      "reason": "The edit request retains the registered tool's original argument payload so alias inference and feedback can inspect forward-compatible tool-owned keys; all fixed dispatch fields and recursive operations are normalized alongside it.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/edit-dispatch.harn#EditFailureReceipt.facts:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/types/edit-dispatch.harn",
+      "reason": "Edit detectors attach independently versioned rejection evidence under detector-specific keys; the receipt closes mutation and rollback truth while preserving those detector-owned facts for diagnosis.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/evidence.harn#EvidenceItem.confidence:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/types/evidence.harn",
+      "reason": "Evidence providers own their confidence scale: deterministic facts may omit it, statistical providers use floats, and qualitative convention sources use named levels; authority and freshness remain closed separately.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/evidence.harn#EvidenceItem.value:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/types/evidence.harn",
+      "reason": "Evidence kind selects the owning value contract: paths are strings, discovery surfaces are records, and future evidence providers may add independently typed values; the surrounding authority and provenance remain closed.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/execution.harn#ExecutionFrame.input:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/types/execution.harn",
+      "reason": "ExecutionFrame transports the mode-owned pipeline input without claiming the independent input fields of every IDE, TUI, headless, and eval surface; execution policy owns and types classification, intake, evidence, and lane facts separately.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_execution_frame.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/feature-flags.harn#FlagArmingReceipt.requested_flags:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/types/feature-flags.harn",
+      "reason": "Flag ids are registry-defined dynamic keys; the receipt builder requires every requested variant value to be a string before binding it to resolved evidence.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_feature_flags.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/feature-flags.harn#FlagArmingReceipt.resolved_flags:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/types/feature-flags.harn",
+      "reason": "Resolved flag ids are registry-defined dynamic keys; the receipt stores only normalized string variants and separately types every mismatch and authority outcome.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_feature_flags.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#ScanProjectFacts.build_commands:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "Build roles and tool ids are scanner-discovered keys; normalization rejects non-string commands before the map reaches consumers.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_metadata_adapter_contracts.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#ScanProjectFacts.test_commands:field",
+      "kind": "keyed_map",
+      "returnType": "dict<string, string>",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "Workspace scanners discover runner ids dynamically, while this owner closes and validates every registry value as a command string.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_metadata_adapter_contracts.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowRunRecord.metadata:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "Workflow providers may attach independently versioned run metadata keys; the adapter types the stage, artifact, transcript, trace, and recording collections while preserving that extension namespace.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowRunRecord.raw:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "The raw run document is retained only for forward-compatible provenance such as replay fixture identity; all fields used as checkpoint authority are separately normalized.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowRunRecord.test_result:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "Test frameworks own their parsed result schemas; the durable run record preserves the selected framework payload while stable checkpoint authority fields are normalized separately.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowRunRecord.usage:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "Usage keys vary by model provider and Harn runtime version; checkpoint projection retains the provider-owned map without claiming one fixed billing schema.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowRunRecord.verification_result:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "Verification adapters emit language- and runner-specific parsed output; the workflow record transports it to the independently typed checkpoint result owner.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowToolRecording.arguments:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "Recorded arguments follow the selected tool's input contract; the recording itself closes tool identity, status, and rejection truth.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowToolRecording.result:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "Recorded results are a union over registered tool output contracts; checkpoint code consumes the closed recording envelope and leaves result interpretation with the tool owner.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowTraceSpan.arguments:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "Trace span arguments retain the invoked tool's independently owned input payload under a closed tool-call span envelope.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowTraceSpan.metadata:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "Trace metadata is an extensible observability namespace selected by span kind; stable tool-call span fields are normalized outside it.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowTraceSpan.result:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "A trace span can carry any registered tool result; workflow checkpoint code consumes the closed span status and preserves the tool-owned payload.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowTranscriptEvent.arguments:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "Transcript arguments follow the invoked tool's registered input contract rather than one workflow-wide record schema.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowTranscriptEvent.metadata:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "Transcript event metadata is keyed by event and tool kind; the event envelope and collection are closed while each registered producer owns its metadata payload.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowTranscriptEvent.result:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/types/host-adapter.harn",
+      "reason": "Transcript results are the heterogeneous outputs of registered tools; checkpoint collection reads only the closed status envelope and preserves the tool-owned result.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/tool-call.harn#ToolCallResult.args:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/types/tool-call.harn",
+      "reason": "The canonical result envelope preserves the invoked tool's argument payload for replay while leaving its per-tool schema with that tool owner.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/types/tool-call.harn#ToolCallResult.result:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown",
+      "owner": "lib/types/tool-call.harn",
+      "reason": "ToolCallResult is a transport union over all registered tool result contracts; consumers use status and dispatch the independently typed result to the owning tool projection.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/agent-run-tools.harn#PreparedRun.arguments:field",
+      "kind": "opaque_payload",
+      "returnType": "dict<string, unknown>",
+      "owner": "lib/host/agent-run-tools.harn",
+      "reason": "The model's validated tool arguments, bound unchanged so dispatch runs exactly what was approved. The run tool's parameter schema owns their shape.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_run_prepared_approval.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/agent-run-tools.harn#PreparedRun.goal:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown?",
+      "owner": "lib/host/agent-run-tools.harn",
+      "reason": "The active session goal record as stored, bound so a goal change after approval requires new consent. The session goal store owns its shape.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_run_prepared_approval.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/agent-run-tools.harn#PreparedRun.run_resolution:field",
+      "kind": "opaque_payload",
+      "returnType": "unknown?",
+      "owner": "lib/host/agent-run-tools.harn",
+      "reason": "The command resolver's result, bound so dispatch reuses the approved argv, intent and ecosystem instead of resolving again. The run resolver owns its shape.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_run_prepared_approval.harn"
+    },
+    {
+      "id": "Sources/BurinCore/Resources/pipelines/lib/host/agent-run-tools.harn#PreparedRunOperation.commands:field",
+      "kind": "opaque_payload",
+      "returnType": "list<unknown>",
+      "owner": "lib/host/agent-run-tools.harn",
+      "reason": "Each validated fanout entry with its resolved working directory, shown on the approval card and bound for dispatch. The run tool's fanout schema owns the entry shape.",
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_run_prepared_approval.harn"
+    }
+  ]
+}

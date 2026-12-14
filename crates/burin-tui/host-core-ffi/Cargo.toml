@@ -1,0 +1,26 @@
+[package]
+name = "burin-host-core-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+burin-monitor = { path = "../monitor" }
+tokio.workspace = true
+burin-feature-flags = { path = "../burin-feature-flags-rs" }
+burin-host-core = { path = "../host-core" }
+burin-tui-host = { path = "../host" }
+burin-tui-permissions = { path = "../permissions" }
+burin-tui-util = { path = "../util" }
+harn-vm = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", default-features = false }
+serde_json = { workspace = true }
+uniffi.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+burin-tui-util = { path = "../util", features = ["test-support"] }
+burin-tui-protocol = { path = "../protocol" }

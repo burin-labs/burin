@@ -1,0 +1,69 @@
+import {
+  delegate_post_tool_use,
+  delegate_pre_tool_use,
+} from "Sources/BurinCore/Resources/pipelines/lib/hooks/host-delegates"
+import {
+  gate_allows_tool,
+  stage_gate_from_session_prompt,
+  tool_gate_denial,
+} from "Sources/BurinCore/Resources/pipelines/lib/runtime/workflow/tool-gating"
+
+fn current_session_key() -> string {
+  return "burin.hooks.current_session_id"
+}
+
+/** Track the active session so later hook phases can inspect its synced prompt surface. */
+pub fn remember_current_session(harness: Harness, event: any) -> nil {
+  const session_id = (event?.session?.id ?? "").trim()
+  if session_id {
+    harness.runtime.store_set(current_session_key(), session_id)
+  }
+  return nil
+}
+
+/**
+ * Lane × stage tool gating belongs in a PreToolUse hook so it composes
+ * with capability-policy path allowlists instead of replacing them.
+ */
+/**
+ * Hooks receive the full `Harness` carrier under v0.10.58; a structural
+ * `{agent, runtime}` parameter rejects that value at the call boundary.
+ */
+pub fn enforce_stage_tool_gate(harness: Harness, event: any) {
+  const current_session = (harness.agent.current_id() ?? "").trim()
+  const session_id = current_session ? current_session : (harness.runtime.store_get(
+    current_session_key(),
+  )
+    ?? "")
+    .trim()
+  guard session_id else {
+    return nil
+  }
+  const gate = stage_gate_from_session_prompt(harness.agent, session_id)
+  guard len(keys(gate)) > 0 else {
+    return nil
+  }
+  const tool_name = (event?.tool?.name ?? "").trim()
+  guard tool_name else {
+    return nil
+  }
+  if gate_allows_tool(gate, tool_name) {
+    return nil
+  }
+  return {deny: tool_gate_denial(gate, tool_name)}
+}
+
+/**
+ * Manifest-resolvable thin wrappers around the pipeline-internal hook
+ * delegates. The package's `[[hooks]]` entries reference these by their
+ * `burin_code::...` name; the real logic lives in
+ * `lib/hooks/host-delegates.harn` so tests can import it directly.
+ */
+pub fn delegate_pre_tool_use_to_host(harness: Harness, event: any) {
+  return delegate_pre_tool_use(harness.runtime, event)
+}
+
+/** Manifest-resolvable wrapper for Burin's host-side PostToolUse delegate. */
+pub fn delegate_post_tool_use_to_host(harness: Harness, event: any) {
+  return delegate_post_tool_use(harness.runtime, event)
+}

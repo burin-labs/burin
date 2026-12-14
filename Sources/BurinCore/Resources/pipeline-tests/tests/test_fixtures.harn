@@ -1,0 +1,242 @@
+import { CapabilityFixture, with_capability_fixtures, with_scenario } from "std/testing"
+
+// tests/test_fixtures.harn — reusable host-mock fixture entries for
+// Burin pipeline tests built on Harn's scoped fixture helpers
+// (`with_host_mocks`, `with_llm_mocks`, `with_mocks` from std/testing).
+//
+// Each helper returns a list of `{capability, operation, result, params?}`
+// dicts ready to drop into `with_host_mocks(...)`. Bundles cover the
+// host calls every Burin pipeline silently expects to succeed before it
+// can do anything interesting (`runtime.pipeline_input`,
+// `project.skills`, codeindex change stream, etc.). Tests concatenate
+// them with `+` to bolt their own scenario-specific entries on top.
+//
+// Patterns:
+//
+//   with_host_mocks(empty_runtime_input_mocks(), { _ ->
+//     let registry = skill_registry_from_host()
+//     assert(...)
+//   })
+//
+//   with_host_mocks(
+//     empty_runtime_input_mocks() + [{capability: "agent", method: "request_planner_question", unregistered_ok: true, result: {answer: "..."}}],
+//     { _ -> ... },
+//   )
+//
+// Add a new bundle here when two or more tests would otherwise duplicate
+// the same `{capability, operation, result}` literal verbatim — keep
+// one-off entries inline at the call site.
+const CODE_INDEX_AGENT_ID_SENTINEL: int = -731
+
+/**
+ * Non-default identity probe used by edit-path fixtures. The negative value
+ * keeps lock-free fixture behavior while the mock call log proves interception.
+ */
+pub fn code_index_agent_id_mock() -> CapabilityFixture {
+  return {
+    capability: "code_index",
+    method: "current_agent_id",
+    result: CODE_INDEX_AGENT_ID_SENTINEL,
+  }
+}
+
+/** One schema-complete code-index write record for change-stream fixtures. */
+pub fn code_index_write_change(path: string, seq: int, size: int) -> dict {
+  return {
+    path: path,
+    seq: seq,
+    agent_id: 731,
+    op: "write",
+    hash: to_string(size),
+    size: size,
+    timestamp_ms: 1700000000000,
+  }
+}
+
+/** Schema-complete `changes_since` capability fixture for one write. */
+pub fn code_index_write_change_mock(path: string, seq: int, size: int) -> CapabilityFixture {
+  return {
+    capability: "code_index",
+    method: "changes_since",
+    result: [code_index_write_change(path, seq, size)],
+    when: {seq: 0},
+  }
+}
+
+fn has_code_index_agent_id_mock(mocks: list) -> bool {
+  return mocks.any(
+    { mock ->
+      mock?.capability == "code_index" && mock?.method == "current_agent_id"
+        && mock?.result
+          == CODE_INDEX_AGENT_ID_SENTINEL
+    },
+  )
+}
+
+fn assert_code_index_agent_id_was_read(testing: HarnessTesting) -> nil {
+  // An edit path that needs the agent identity reads it through the canonical
+  // code_index adapter, never the legacy `codeindex` one.
+  const legacy = testing.calls().filter(
+    { call -> call?.capability == "codeindex" && call?.operation == "current_agent_id" },
+  )
+    .to_list()
+  if len(legacy) > 0 {
+    throw "the edit path must not read the legacy codeindex agent id"
+  }
+  return nil
+}
+
+/**
+ * Run ordinary host mocks and require consumption when the canonical code-index
+ * identity fixture is present. Lists without that fixture retain normal
+ * `with_host_mocks` behavior.
+ */
+pub fn with_checked_host_mocks(testing: HarnessTesting, mocks: list, body: any) -> any {
+  return with_capability_fixtures(
+    testing,
+    mocks,
+    { scope ->
+      const result = body(scope)
+      if has_code_index_agent_id_mock(mocks) {
+        assert_code_index_agent_id_was_read(testing)
+      }
+      return result
+    },
+  )
+}
+
+/** `with_checked_host_mocks` counterpart for tests that also install LLM fixtures. */
+pub fn with_checked_mocks(harness: Harness, config: dict, body: any) -> any {
+  const mocks = config?.host_mocks ?? []
+  return with_scenario(
+    harness,
+    {capabilities: mocks, llm: config?.llm_mocks ?? []},
+    { scope ->
+      const result = body(scope)
+      if has_code_index_agent_id_mock(mocks) {
+        assert_code_index_agent_id_was_read(harness.testing)
+      }
+      return result
+    },
+  )
+}
+
+/**
+ * Empty runtime input + empty project skill catalog. The two host
+ * calls every Burin pipeline test makes implicitly during
+ * `agent_loop` setup, the workflow runtime's pipeline-input lookup,
+ * or `skill_registry_from_host()` — pre-populating them keeps the
+ * pipeline from raising on a missing host capability before the test
+ * gets to its assertion.
+ */
+pub fn runtime_input_mocks(input: dict = {}) -> list<CapabilityFixture> {
+  return [
+    {capability: "runtime", method: "pipeline_input", result: input},
+    {capability: "project", method: "skills", unregistered_ok: true, result: []},
+  ]
+}
+
+pub fn empty_runtime_input_mocks() -> list {
+  return runtime_input_mocks({})
+}
+
+pub fn feature_flag_input_mocks(variants: dict<string, string>) -> list<CapabilityFixture> {
+  return runtime_input_mocks(
+    {feature_flag_variants: variants, feature_flag_requests: {variants: variants, valid: true}},
+  )
+}
+
+/**
+ * Session-bound tests run with sandbox roots narrowed to this test tree, so a
+ * post-session `std/testing::with_temp_dir` under `/tmp` is intentionally
+ * rejected. Use this for scratch files that must be read while a session is
+ * active.
+ */
+pub fn with_pipeline_test_temp_dir(
+  harness: {fs: HarnessFs, random: HarnessRandom},
+  label: string,
+  body: any,
+) -> any {
+  const root = path_join(
+    harness.fs.cwd(),
+    "Sources/BurinCore/Resources/pipeline-tests/tests",
+    ".tmp",
+  )
+  const dir = path_join(root, "${label}-${harness.random.uuid_v7()}")
+  harness.fs.mkdir(dir, true)
+  try {
+    const result = body(dir)
+    harness.fs.delete(dir)
+    return result
+  } catch (e) {
+    harness.fs.delete(dir)
+    throw e
+  }
+}
+
+/**
+ * Empty code-index change-stream mocks. Used by `look({intent:
+ * "changes"})` / `look({intent: "hot"})` and any helper that walks
+ * the change feed. Returns an empty list now: the live workspace state
+ * moved into `harn-hostlib` in #403 and pipelines call
+ * `hostlib_code_index_*` builtins directly (which `with_host_mocks`
+ * cannot intercept), but the wrappers gracefully degrade to empty
+ * defaults whenever the index has not been initialised — which is
+ * exactly the no-recorded-edits state these tests want. Kept around
+ * (rather than deleted) so callers stay readable when they layer
+ * scenario-specific mocks on top.
+ */
+pub fn empty_codeindex_change_stream_mocks() -> list {
+  return []
+}
+
+/**
+ * Workspace mocks `build_system_prompt` quietly assumes are present:
+ * the project root, the active session roots, and the catch-all
+ * `read_text` fallback used when the prompt builder pulls
+ * language-catalog / scan-result fixtures off disk. Tests that need a
+ * specific catalog or scan payload concatenate their own
+ * path-specific `read_text` mocks AFTER this bundle so the
+ * params-based dispatcher prefers them over the empty default.
+ */
+pub fn build_system_prompt_mocks() -> list<CapabilityFixture> {
+  return [
+    {capability: "workspace", method: "project_root", result: "."},
+    {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+  ]
+}
+
+/**
+ * The anchor id used to prove Burin's provider overlay reached this process.
+ *
+ * Any overlay-owned id would do. The probe reads only whether a value came
+ * back, never which value, so a wrong default still fails at the assertion
+ * that owns it rather than here.
+ */
+const PROVIDER_OVERLAY_ANCHOR: string = "qwen/qwen3.6-plus"
+
+/**
+ * Force a known non-null read through the same path the caller is about to
+ * assert on, and abort as infrastructure when it comes back empty.
+ *
+ * Burin's provider overlay (Sources/BurinCore/Resources/providers.toml) reaches
+ * harn only through `HARN_HOST_PROVIDERS_CONFIG`, which `scripts/harnw`
+ * exports. Run the suite under a bare `harn`, or with a stale inherited value,
+ * and every model-defaults and catalog lookup comes back empty — which reads as
+ * six separate product regressions in three files rather than as one missing
+ * launcher. A measured empty and an unmeasured one are not the same fact, so
+ * the probe states which one this is.
+ */
+pub fn assert_provider_overlay_loaded(llm: any) {
+  // Read a FIELD, not the container: an unloaded overlay still answers
+  // model_defaults with an empty result, so a nil-container check would pass
+  // while measuring nothing.
+  if llm.model_defaults(PROVIDER_OVERLAY_ANCHOR)?.temperature == nil {
+    throw {
+      error: "provider_overlay_not_loaded",
+      message:
+        "Burin's provider overlay did not reach this process, so every model-defaults and catalog lookup comes back empty. This is a launcher problem, not a product failure: run the suite through ./scripts/harnw, and unset any HARN_HOST_PROVIDERS_CONFIG inherited from another checkout.",
+      anchor_model_id: PROVIDER_OVERLAY_ANCHOR,
+    }
+  }
+}

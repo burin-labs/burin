@@ -1,0 +1,105 @@
+// lib/context/prompt-format.harn — Prompt formatting helpers
+//
+// Keep long prompt text readable in source while rendering deterministic
+// strings for LLM consumption.
+import { agent_render_tool_call_exemplar } from "std/agent/preflight"
+import { explicit_tool_format } from "../tools/surface-descriptions"
+
+/**
+ * Resolve the options dict the Harn exemplar seam expects from whatever format
+ * the caller threaded in (or the live runtime fact). We hand the seam an
+ * explicit `tool_format` so it renders the active paradigm; an empty string
+ * falls through to the seam's own global default (fenced-JSON today).
+ */
+fn prompt_exemplar_opts(harness: Harness, options: dict = {}) -> dict {
+  return {tool_format: explicit_tool_format(harness, options)}
+}
+
+/** Render a lookup tool call string for a given path in the active tool format. */
+pub fn prompt_read(harness: Harness, path: string, options: dict = {}) -> string {
+  return agent_render_tool_call_exemplar(
+    harness.llm,
+    "look",
+    [{key: "file", value: path}],
+    prompt_exemplar_opts(harness, options),
+  )
+}
+
+/** Render a scaffold tool call string for a given path and optional source path. */
+pub fn prompt_scaffold(
+  harness: Harness,
+  path: string,
+  source_path: string? = nil,
+  options: dict = {},
+) -> string {
+  let args = [{key: "path", value: path}]
+  if source_path {
+    args = args + [{key: "source_path", value: source_path}]
+  }
+  return agent_render_tool_call_exemplar(
+    harness.llm,
+    "scaffold",
+    args,
+    prompt_exemplar_opts(harness, options),
+  )
+}
+
+/** Render an edit create tool call string for a given path in the active format. */
+pub fn prompt_edit_create(
+  harness: Harness,
+  path: string,
+  content_placeholder: string = "...",
+  options: dict = {},
+) -> string {
+  // `content` rides the paradigm's escape-free body channel (heredoc for text).
+  return agent_render_tool_call_exemplar(
+    harness.llm,
+    "edit",
+    [
+      {key: "action", value: "create"},
+      {key: "path", value: path},
+      {key: "content", value: content_placeholder, body: true},
+    ],
+    prompt_exemplar_opts(harness, options),
+  )
+}
+
+/** Render an edit existing tool call string for a given path in the active format. */
+pub fn prompt_edit_existing(harness: Harness, path: string = "...", options: dict = {}) -> string {
+  const opts = prompt_exemplar_opts(harness, options)
+  const exact_patch = agent_render_tool_call_exemplar(
+    harness.llm,
+    "edit",
+    [
+      {key: "action", value: "exact_patch"},
+      {key: "path", value: path},
+      {key: "old_string", value: "...", body: true},
+      {key: "new_string", value: "...", body: true},
+    ],
+    opts,
+  )
+  const replace_range = agent_render_tool_call_exemplar(
+    harness.llm,
+    "edit",
+    [
+      {key: "action", value: "replace_range"},
+      {key: "path", value: path},
+      {key: "range_start", value: "N"},
+      {key: "range_end", value: "M"},
+      {key: "content", value: "...", body: true},
+    ],
+    opts,
+  )
+  const create_overwrite = agent_render_tool_call_exemplar(
+    harness.llm,
+    "edit",
+    [
+      {key: "action", value: "create"},
+      {key: "path", value: path},
+      {key: "overwrite", value: true},
+      {key: "content", value: "...", body: true},
+    ],
+    opts,
+  )
+  return "${exact_patch} or ${replace_range} or ${create_overwrite} when you are intentionally rewriting the whole attached file."
+}

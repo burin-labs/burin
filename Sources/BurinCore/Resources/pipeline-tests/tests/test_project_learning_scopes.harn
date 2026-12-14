@@ -1,0 +1,322 @@
+import { with_capability_fixtures } from "std/testing"
+import {
+  agent_memories_forget,
+  agent_memories_project_records,
+  agent_memories_prompt_records,
+} from "../../pipelines/lib/context/learned-context"
+import { project_learning_record_turn } from "../../pipelines/lib/context/project-learning"
+import { agent_run_result } from "../../pipelines/lib/host/agent-run-tools"
+import { host_pipeline_input } from "../../pipelines/lib/host/runtime"
+import { project_check, project_check_set } from "../../pipelines/lib/project/checks"
+import { intent_resolve_command } from "../../pipelines/lib/tools/intent"
+import { NOW, ran, user_row, with_roots } from "./project-learning-fixtures"
+
+fn in_directory(row: dict, cwd: string) -> dict {
+  return row
+    + {
+      _harn: row._harn
+        + {data: row._harn.data + {run_outcome: row._harn.data.run_outcome + {cwd: cwd}}},
+    }
+}
+
+fn next_test_session(harness: Harness, root: string, needs_retry: bool) -> list<string> {
+  const first = {
+    capability: "process",
+    method: "exec",
+    result: {
+      status: "completed",
+      exit_code: needs_retry ? 1 : 0,
+      success: !needs_retry,
+      inline_output: needs_retry ? "stale target failed" : "Ran 3 tests\nOK\n",
+      line_count: 2,
+    },
+  }
+  const recovery = first
+    + {result: first.result + {exit_code: 0, success: true, inline_output: "Ran 3 tests\nOK\n"}}
+  return with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "workspace", method: "project_root", repeat: true, result: root},
+      {capability: "runtime", method: "pipeline_input", repeat: true, result: {}},
+      first,
+    ]
+      + (needs_retry ? [recovery] : []),
+    { _ ->
+      const run = agent_run_result(harness, {intent: "test", cwd: root})
+      assert_eq(run.run_outcome.command_status, needs_retry ? "failed" : "succeeded")
+      if needs_retry {
+        const recovered = agent_run_result(
+          harness,
+          {command: "make check", intent: "test", cwd: root},
+        )
+        assert_eq(recovered.run_outcome.command_status, "succeeded")
+      }
+      return harness.testing.calls().filter(
+        { call -> call?.capability == "process" && call?.operation == "exec" },
+      )
+        .map({ call -> to_string(call?.params?.command ?? "") })
+        .to_list()
+    },
+  )
+}
+
+pipeline test_two_packages_keep_their_commands_and_receive_only_their_own_lesson(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const input = host_pipeline_input(harness.env)
+      harness.fs.mkdir(path_join(root, "packages/api"))
+      harness.fs.mkdir(path_join(root, "crates/core"))
+      for scope in [
+        {cwd: "packages/api", command: "pnpm --filter api test"},
+        {cwd: "crates/core", command: "cargo test -p core"},
+      ] {
+        project_learning_record_turn(
+          harness,
+          root,
+          scope.cwd,
+          [
+            user_row,
+            in_directory(ran("make test", "test", 127, nil), path_join(root, scope.cwd)),
+            in_directory(ran(scope.command, "test", 0, [3, 0]), path_join(root, scope.cwd)),
+          ],
+          [],
+          NOW,
+        )
+      }
+      const records = agent_memories_project_records(harness, root)
+      assert_eq(len(records), 2)
+      assert(records[0].id != records[1].id)
+      project_learning_record_turn(
+        harness,
+        root,
+        "root",
+        [
+          user_row,
+          ran("make old-test", "test", 127, nil),
+          ran("make root-test", "test", 0, [3, 0]),
+        ],
+        [],
+        NOW,
+      )
+      for scope in [
+        {cwd: "packages/api", command: "pnpm --filter api test"},
+        {cwd: "crates/core", command: "cargo test -p core"},
+      ] {
+        with_capability_fixtures(
+          harness.testing,
+          [
+            {capability: "workspace", method: "project_root", repeat: true, result: root},
+            {
+              capability: "runtime",
+              method: "pipeline_input",
+              repeat: true,
+              result: input + {execution: {cwd: path_join(root, scope.cwd)}},
+            },
+          ],
+          { _ ->
+            const given = agent_memories_prompt_records(harness, root)
+            assert_eq(len(given), 1)
+            assert_eq(given[0].command, scope.command)
+            assert_eq(
+              project_check(harness, path_join(root, scope.cwd), "test", root).check?.command,
+              scope.command,
+            )
+            const resolved = intent_resolve_command(harness, "test", path_join(root, scope.cwd), {})
+            assert(resolved.ok, "${scope}: ${resolved}")
+            assert_eq(resolved.command, scope.command)
+            return nil
+          },
+        )
+      }
+      assert_eq(project_check(harness, root, "test", root).check?.command, "make root-test")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "workspace", method: "project_root", repeat: true, result: root},
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            repeat: true,
+            result: input + {task: "Fix packages/api", execution: {cwd: root}},
+          },
+        ],
+        { _ ->
+          const given = agent_memories_prompt_records(harness, root)
+          assert_eq(len(given), 3, "a root-only host input cannot hide package instructions")
+          assert(
+            given.any(
+              { record ->
+                record.command == "pnpm --filter api test"
+                  && record.text.contains("`packages/api/`")
+              },
+            ),
+          )
+          assert(
+            given.any(
+              { record ->
+                record.command == "cargo test -p core" && record.text.contains("`crates/core/`")
+              },
+            ),
+          )
+          assert(given.any({ record -> record.command == "make root-test" }))
+          return nil
+        },
+      )
+      const outside = project_learning_record_turn(
+        harness,
+        root,
+        "outside",
+        [
+          user_row,
+          in_directory(ran("bad", "test", 127, nil), "../outside"),
+          in_directory(ran("good", "test", 0, [3, 0]), "../outside"),
+        ],
+        [],
+        NOW,
+      )
+      assert_eq(outside.learned, [])
+      assert_eq(len(agent_memories_project_records(harness, root)), 3)
+      return nil
+    },
+  )
+}
+
+pipeline test_a_first_try_discovery_beats_a_misleading_readme_next_session(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      harness.fs.write_text(path_join(root, "README.md"), "Run tests with `make stale-tests`.\n")
+      harness.fs.write_text(
+        path_join(root, "Makefile"),
+        "stale-tests:\n\tfalse\ncheck:\n\tpython3 -m unittest\n",
+      )
+      const unlearned = project_check(harness, root, "test", root)
+      assert_eq(unlearned.check?.command, "make stale-tests")
+      const taught = project_learning_record_turn(
+        harness,
+        root,
+        "first",
+        [user_row, ran("make check", "test", 0, [3, 0])],
+        [],
+        NOW,
+      )
+      assert_eq(taught.learned, ["learned-command-test"])
+      const record = agent_memories_project_records(harness, root)[0]
+      assert_eq(record.command_source, "repo_declared")
+      assert_eq(record.command_origin, "Makefile")
+      assert_eq(record.baseline.command, "make stale-tests")
+      assert_eq(intent_resolve_command(harness, "test", root, {}).command, "make check")
+      assert_eq(next_test_session(harness, root, false), ["make check"])
+      assert_eq(agent_memories_forget(harness, record.id, "project", root).forgotten, true)
+      assert_eq(next_test_session(harness, root, true), ["make stale-tests", "make check"])
+      return nil
+    },
+  )
+}
+
+pipeline test_first_try_learning_preserves_the_users_explicit_check(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      harness.fs.write_text(path_join(root, "README.md"), "Run tests with `make stale-tests`.\n")
+      harness.fs.write_text(
+        path_join(root, "Makefile"),
+        "stale-tests:\n\tfalse\nchosen-check:\n\ttrue\nobserved-check:\n\ttrue\n",
+      )
+      assert_eq(project_check(harness, root, "test", root).check?.command, "make stale-tests")
+      assert(
+        is_ok(
+          project_check_set(
+            harness,
+            root,
+            {intent: "test", command: "make chosen-check", cwd: "", gate: false},
+          ),
+        ),
+      )
+      for command in ["make chosen-check", "make observed-check"] {
+        const receipt = project_learning_record_turn(
+          harness,
+          root,
+          command,
+          [user_row, ran(command, "test", 0, [3, 0])],
+          [],
+          NOW,
+        )
+        assert_eq(
+          receipt.learned,
+          [],
+          "a first-try run must not add a rule beside an explicit check",
+        )
+      }
+      const resolved = project_check(harness, root, "test", root).check
+      assert_eq(resolved?.source, "user_stated")
+      assert_eq(resolved?.command, "make chosen-check")
+      assert(
+        !agent_memories_project_records(harness, root).any({ record -> record.kind == "command" }),
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_a_dispatched_command_keeps_its_directory_through_learning(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      harness.fs.mkdir(path_join(root, "packages/api"))
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "workspace", method: "project_root", repeat: true, result: root},
+          {
+            capability: "process",
+            method: "exec",
+            result: {
+              status: "completed",
+              exit_code: 0,
+              success: true,
+              inline_output: "generated",
+              line_count: 1,
+            },
+          },
+        ],
+        { _ ->
+          const executed = agent_run_result(
+            harness,
+            {command: "make generate-api", intent: "codegen", cwd: "packages/api"},
+          )
+          assert_eq(executed.run_outcome.cwd, "packages/api")
+          const receipt = project_learning_record_turn(
+            harness,
+            root,
+            "api",
+            [
+              user_row,
+              in_directory(ran("make codegen", "codegen", 127, nil), "packages/api"),
+              {
+                role: "tool_result",
+                content: executed.text,
+                _harn: {
+                  kind: "tool_result",
+                  tool_name: "run",
+                  outcome: "ok",
+                  origin: "dispatch",
+                  data: executed,
+                },
+              },
+            ],
+            [],
+            NOW,
+          )
+          assert_eq(len(receipt.learned), 1)
+          const record = agent_memories_project_records(harness, root)[0]
+          assert_eq(record.cwd, "packages/api")
+          assert_eq(record.command, "make generate-api")
+          return nil
+        },
+      )
+      return nil
+    },
+  )
+}

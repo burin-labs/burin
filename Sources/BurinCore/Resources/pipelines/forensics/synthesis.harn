@@ -1,0 +1,119 @@
+// forensics/synthesis.harn
+//
+// The one model call in the forensics mode.
+//
+// Everything the model is asked to do here is explanation of facts it is
+// handed. It is never asked to count, to enumerate calls, or to decide whether
+// something was measured. That separation is what makes the report checkable:
+// a claim in the five-whys chain either cites an event id present in the
+// record or is marked inferred, and both are verifiable without rerunning the
+// model.
+import { FORENSICS_CAUSAL_CHAIN_CALL_ROLE, with_call_role } from "../lib/runtime/call-roles"
+import { cached_structured_call } from "../lib/runtime/llm-caller"
+import { ForensicsWhy, ForensicsWhyLens } from "./report"
+
+const WHY_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["chain", "deepest_cause", "unproven", "blind_spots"],
+  properties: {
+    chain: {
+      type: "array",
+      minItems: 1,
+      maxItems: 7,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["question", "answer", "basis", "event_ids"],
+        properties: {
+          question: {type: "string"},
+          answer: {type: "string"},
+          basis: {type: "string", enum: ["observed", "inferred"]},
+          event_ids: {type: "array", items: {type: "integer"}},
+        },
+      },
+    },
+    deepest_cause: {type: "string"},
+    unproven: {type: "array", items: {type: "string"}},
+    blind_spots: {type: "array", items: {type: "string"}},
+  },
+}
+
+/** The synthesized chain plus the blind spots the model was asked to name. */
+pub type ForensicsSynthesis = {why: ForensicsWhyLens, blind_spots: list<string>}
+
+fn __empty_synthesis(reason: string) -> ForensicsSynthesis {
+  return {
+    why: {chain: [], deepest_cause: "no causal chain was synthesized: ${reason}", unproven: []},
+    blind_spots: ["the five-whys synthesis did not run: ${reason}"],
+  }
+}
+
+/**
+ * Ask the model to explain the computed record.
+ *
+ * A failed or empty model call returns an empty chain that says so. It never
+ * returns a chain the model did not produce, because a fabricated causal story
+ * is worse than a report that admits it has none.
+ */
+pub fn synthesize(harness: Harness, facts_json: string, model: string = "") -> ForensicsSynthesis {
+  const prompt = harness.fs.render_prompt("synthesis.harn.prompt", {facts: facts_json})
+  const selected = if model == "" {
+    {}
+  } else {
+    {model: model}
+  }
+  // Name the purpose here rather than taking the seam's wrong-but-safe default.
+  // The role is the fixture bucket under `--llm-mock` and the line eval
+  // telemetry attributes this call to, so an undeclared site is one a fixture
+  // authored for something else can silently serve.
+  const opts = with_call_role(selected, FORENSICS_CAUSAL_CHAIN_CALL_ROLE)
+  const called = try {
+    cached_structured_call(harness, prompt, WHY_SCHEMA, opts)
+  }
+  guard is_ok(called) else {
+    return __empty_synthesis(to_string(unwrap_err(called)))
+  }
+  const result = unwrap(called)
+  const data = result?.value ?? result?.data ?? result
+  if type_of(data) != "dict" {
+    return __empty_synthesis("the model returned no structured object")
+  }
+  let chain: list<ForensicsWhy> = []
+  for raw in data?.chain ?? [] {
+    let ids: list<int> = []
+    for id in raw?.event_ids ?? [] {
+      ids = ids + [to_int(id)]
+    }
+    chain = chain
+      + [
+        {
+          question: to_string(raw?.question ?? ""),
+          answer: to_string(raw?.answer ?? ""),
+          basis: if to_string(raw?.basis ?? "") == "observed" {
+            "observed"
+          } else {
+            "inferred"
+          },
+          event_ids: ids,
+        },
+      ]
+  }
+  let unproven: list<string> = []
+  for item in data?.unproven ?? [] {
+    unproven = unproven + [to_string(item)]
+  }
+  let blind_spots: list<string> = []
+  for item in data?.blind_spots ?? [] {
+    blind_spots = blind_spots + [to_string(item)]
+  }
+  if len(chain) == 0 {
+    return __empty_synthesis(
+      "the model returned an empty chain (status ${to_string(result?.status ?? "unknown")}: ${to_string(result?.error ?? "")})",
+    )
+  }
+  return {
+    why: {chain: chain, deepest_cause: to_string(data?.deepest_cause ?? ""), unproven: unproven},
+    blind_spots: blind_spots,
+  }
+}

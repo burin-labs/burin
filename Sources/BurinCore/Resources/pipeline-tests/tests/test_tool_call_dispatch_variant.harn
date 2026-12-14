@@ -1,0 +1,97 @@
+// Coverage for the `agent.dispatch.parallel_tool_calls` VARIANT flag wired into
+// the unified loop's tool-call discipline footer (lib/runtime/agent-loop.harn).
+//
+// The flag ablates serial-vs-parallel tool dispatch for cheap models. Tool-call
+// FAN-OUT itself is owned by harn-vm's `agent_loop` (there is no burin-side
+// dispatch concurrency knob), so the flag gates the PROMPT GUIDANCE: `off`
+// (DEFAULT) allows fan-out within one effect phase; `serial` swaps it for a
+// one-call-per-turn directive.
+//
+// We assert against the asset-backed `tool_call_discipline_footer_for_dispatch`
+// builder because conformance tests cannot mutate `harness.env.get`, so the
+// env-resolved overlay path (`feature_variant`) is not reachable from inside the
+// VM. The env-resolution + freeze layer is covered by test_feature_flags.harn;
+// here we pin the prompt-shaping behavior of each resolved variant.
+import {
+  tool_call_discipline_footer_for_dispatch,
+  tool_call_dispatch_policy_for_variant,
+} from "../../pipelines/lib/agent/prompt-floor"
+
+const PHASE_PARALLEL_LINE: string =
+  "- Batch independent tool calls only within one effect phase. After observation calls, inspect their results before proposing later-phase mutation, process-verification, or terminal calls."
+
+const SERIAL_LINE: string =
+  "- Emit exactly one tool call per turn, even when calls look independent. Wait for its result before deciding the next call."
+
+// The exact bytes of the canonical footer. The `off` / default / unrecognized
+// arms MUST reproduce this verbatim. Harn's loop contract owns turn-ending
+// grammar, so this Burin projection deliberately contains no second completion
+// instruction.
+const EXPECTED_OFF_FOOTER: string = join(
+  [
+    "Tool-call discipline:",
+    PHASE_PARALLEL_LINE,
+    "- Use only supplied schemas. There is no `read` or `read_file` tool; read text with `look` and `intent: \"read\"`.",
+    "- Inspect single facts with `look` / `search`, not shell; `scan_workspace` needs a structural `pattern` and `language`.",
+  ],
+  "\n",
+)
+
+/** The `off` (DEFAULT) variant renders the canonical phase-parallel footer. */
+pipeline test_dispatch_off_footer_is_canonical_phase_parallel_policy(harness: Harness) {
+  const footer = tool_call_discipline_footer_for_dispatch(harness.fs, "off")
+  assert(
+    footer == EXPECTED_OFF_FOOTER,
+    "the off/default footer must equal the canonical phase-parallel footer, got:\n" + footer,
+  )
+  assert(
+    footer.contains(PHASE_PARALLEL_LINE),
+    "the off footer keeps the phase-aware parallel-dispatch line",
+  )
+  assert(!footer.contains(SERIAL_LINE), "the off footer must NOT contain the serial directive")
+  assert(
+    !footer.contains("final user-facing response"),
+    "Burin's tool-discipline footer must not duplicate Harn's turn-ending contract",
+  )
+}
+
+/**
+ * The `serial` variant swaps ONLY the dispatch line — the model is told to emit
+ * one tool call per turn, and every other discipline line is untouched.
+ */
+pipeline test_dispatch_serial_footer_swaps_only_the_dispatch_line(harness: Harness) {
+  const footer = tool_call_discipline_footer_for_dispatch(harness.fs, "serial")
+  assert(footer.contains(SERIAL_LINE), "the serial footer must instruct one tool call per turn")
+  assert(
+    !footer.contains(PHASE_PARALLEL_LINE),
+    "the serial footer must drop the phase-parallel directive",
+  )
+  // The serial footer differs from the off footer ONLY by the dispatch line:
+  // rewriting the serial line back to the parallel line must reproduce the
+  // off footer exactly. This proves no other discipline line drifted.
+  const rebuilt = replace(footer, SERIAL_LINE, PHASE_PARALLEL_LINE)
+  assert(
+    rebuilt == EXPECTED_OFF_FOOTER,
+    "serial differs from off ONLY by the dispatch line; got after rewrite:\n" + rebuilt,
+  )
+  assert(
+    footer != EXPECTED_OFF_FOOTER,
+    "the serial footer must actually differ from the off footer",
+  )
+}
+
+/**
+ * Any unrecognized / stray variant falls back to the parallel default so a
+ * sloppy overlay value can never silently degrade behavior.
+ */
+pipeline test_dispatch_unknown_variant_falls_back_to_parallel(harness: Harness) {
+  const footer = tool_call_discipline_footer_for_dispatch(harness.fs, "bogus-value")
+  assert(
+    footer == EXPECTED_OFF_FOOTER,
+    "an unrecognized dispatch variant falls back to the canonical default footer",
+  )
+  assert(
+    tool_call_dispatch_policy_for_variant("bogus-value") == "phase_parallel",
+    "the open flag value must normalize once into the closed phase-parallel policy",
+  )
+}

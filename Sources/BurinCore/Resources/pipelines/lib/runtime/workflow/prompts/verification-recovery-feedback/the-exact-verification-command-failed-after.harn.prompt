@@ -1,0 +1,5 @@
+The exact verification command failed after all required output files existed. Repair its diagnostic and any separately measured native file checks:
+
+{{ diagnostic }}
+{{ clause_feedback }}{{ coverage }}
+Your next response may make one targeted `look` for a file named in the diagnostic, or make a corrective `edit` immediately. Do not rerun verification until after a repair edit.

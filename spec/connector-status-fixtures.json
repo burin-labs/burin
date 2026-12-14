@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "manifest": "/workspace/harn.toml",
+  "connectors": [
+    {
+      "id": "github",
+      "installed": true,
+      "usable": true,
+      "status": "healthy",
+      "reason": "connector is installed and credentials are present",
+      "auth_type": "github_app",
+      "flow": "browser",
+      "required_scopes": ["issues:read", "pull_requests:read"],
+      "missing_scopes": [],
+      "required_secrets": [],
+      "missing_secrets": [],
+      "health_checks": [],
+      "recovery": {
+        "missing_auth": "Install the GitHub App and store its installation metadata with `harn connect github`.",
+        "missing_scopes": "Reinstall or reconfigure the GitHub App with the permissions listed in required_scopes.",
+        "inaccessible_resource": "Confirm the GitHub App installation can access the target organization or repository.",
+        "transient_provider_outage": "Retry after GitHub or the local credential backend is reachable."
+      }
+    },
+    {
+      "id": "slack",
+      "installed": true,
+      "usable": false,
+      "status": "missing_auth",
+      "reason": "no stored credentials found for connector 'slack'",
+      "auth_type": "oauth2",
+      "flow": "browser",
+      "required_scopes": ["channels:read", "chat:write"],
+      "missing_scopes": [],
+      "required_secrets": [],
+      "missing_secrets": [],
+      "health_checks": [],
+      "recovery": {
+        "missing_auth": "Run `harn connect slack` with the app client credentials.",
+        "missing_scopes": "Reinstall the Slack app with the scopes listed in required_scopes.",
+        "inaccessible_resource": "Confirm the Slack app is installed in the target workspace and channel.",
+        "transient_provider_outage": "Retry after Slack or the local credential backend is reachable."
+      }
+    },
+    {
+      "id": "linear",
+      "installed": true,
+      "usable": false,
+      "status": "missing_scopes",
+      "reason": "stored credentials are missing scopes: issues:read",
+      "auth_type": "oauth2",
+      "flow": "browser",
+      "required_scopes": ["issues:read"],
+      "missing_scopes": ["issues:read"],
+      "required_secrets": [],
+      "missing_secrets": [],
+      "health_checks": [],
+      "recovery": {
+        "missing_auth": "Run `harn connect linear` with the Linear OAuth client credentials.",
+        "missing_scopes": "Reconnect Linear with the scopes listed in required_scopes.",
+        "inaccessible_resource": "Confirm the Linear token can access the target workspace, team, or project.",
+        "transient_provider_outage": "Retry after Linear or the local credential backend is reachable."
+      }
+    },
+    {
+      "id": "gitlab",
+      "installed": true,
+      "usable": false,
+      "status": "revoked_credentials",
+      "reason": "credential index points at missing secret 'gitlab/access-token'",
+      "auth_type": "oauth2",
+      "flow": "browser",
+      "required_scopes": [],
+      "missing_scopes": [],
+      "required_secrets": [],
+      "missing_secrets": [],
+      "health_checks": [],
+      "recovery": {
+        "missing_auth": "Run `harn connect gitlab` with the GitLab OAuth client credentials.",
+        "revoked_credentials": "Remove stale GitLab credentials with `harn connect --revoke gitlab`, then reconnect.",
+        "missing_scopes": "Reconnect GitLab with the scopes listed in required_scopes.",
+        "inaccessible_resource": "Confirm the GitLab token can access the target group or project.",
+        "transient_provider_outage": "Retry after GitLab or the local credential backend is reachable."
+      }
+    },
+    {
+      "id": "render-logs",
+      "installed": true,
+      "usable": false,
+      "status": "transient_provider_outage",
+      "reason": "credential backend was unavailable: timeout",
+      "auth_type": "api_key",
+      "flow": "paste_api_key",
+      "required_scopes": [],
+      "missing_scopes": [],
+      "required_secrets": ["render/api-key"],
+      "missing_secrets": [],
+      "health_checks": [],
+      "recovery": {
+        "missing_auth": "Store a Render API key as render/api-key before enabling log ingestion.",
+        "revoked_credentials": "Replace the revoked Render API key in render/api-key.",
+        "missing_scopes": "Create a Render API key with read access to the services whose logs Harn ingests.",
+        "inaccessible_resource": "Confirm the API key can read the target Render service or log stream.",
+        "transient_provider_outage": "Retry after Render or the local credential backend is reachable."
+      }
+    },
+    {
+      "id": "logging",
+      "installed": false,
+      "usable": false,
+      "status": "missing_install",
+      "reason": "connector 'logging' is not declared in the nearest harn.toml",
+      "required_scopes": [],
+      "missing_scopes": [],
+      "required_secrets": [],
+      "missing_secrets": [],
+      "health_checks": [],
+      "recovery": {
+        "missing_install": "Add a package or [[providers]] entry for connector 'logging'."
+      }
+    },
+    {
+      "id": "github-private-repo",
+      "installed": true,
+      "usable": false,
+      "status": "inaccessible_resource",
+      "reason": "repository burin-labs/private-demo is not accessible",
+      "auth_type": "github_app",
+      "flow": "browser",
+      "required_scopes": ["contents:read"],
+      "missing_scopes": [],
+      "required_secrets": [],
+      "missing_secrets": [],
+      "health_checks": [
+        {
+          "id": "repo-access",
+          "kind": "command",
+          "status": "inaccessible_resource",
+          "detail": "repository burin-labs/private-demo is not accessible"
+        }
+      ],
+      "recovery": {
+        "missing_auth": "Install the GitHub App and store its installation metadata with `harn connect github`.",
+        "missing_scopes": "Reinstall or reconfigure the GitHub App with the permissions listed in required_scopes.",
+        "inaccessible_resource": "Confirm the GitHub App installation can access the target organization or repository.",
+        "transient_provider_outage": "Retry after GitHub or the local credential backend is reachable."
+      }
+    }
+  ]
+}

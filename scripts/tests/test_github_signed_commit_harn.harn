@@ -1,0 +1,549 @@
+import { read_yaml } from "std/fs"
+import { shell_quote } from "std/runtime"
+import {
+  PublicationTokens,
+  publish_selected,
+  select_publication_token,
+} from "../lib/github-signed-commit"
+import { GithubWorktreeCommitRequest } from "harn-github-connector/worktree"
+
+const API = "https://api.github.com"
+
+const COMMIT = "1111111111111111111111111111111111111111"
+
+pipeline test_package_manager_workflows_select_only_generated_files_and_stop_on_refusal(
+  harness: Harness,
+) {
+  const cases = [
+    {
+      workflow: "bump-homebrew.yml",
+      checkout: "tap",
+      files: ["Casks/burin-code.rb", "Formula/burin.rb", "README.md"],
+      repository: "homebrew-burin",
+    },
+    {
+      workflow: "bump-scoop.yml",
+      checkout: "bucket",
+      files: ["bucket/burin.json"],
+      repository: "scoop-burin",
+    },
+  ]
+  for item in cases {
+    const workflow = read_yaml(harness.fs, "../../.github/workflows/" + item.workflow)
+    const steps = workflow.jobs.bump.steps
+    const install = steps.find(fn(step) { step.name == "Install released publication runtime" })
+    assert(install != nil, "the consumer must install the released runtime")
+    assert_eq(install.uses, "./.github/actions/fetch-harn")
+    assert_eq(install.with.precompile, "false")
+    assert_eq(install.with["allow-source-revision"], "false")
+    const gate = steps.find(fn(step) { step.name == "Wait until every download is anonymous" })
+    const publish = steps.find(
+      fn(step) { step.name == "Create or refresh tap PR" || step.name == "Create or refresh bucket PR" },
+    )
+    const regenerate = steps.find(
+      fn(step) { step.name == "Regenerate tap files" || step.name == "Regenerate bucket manifest" },
+    )
+    assert(steps.index_of(gate) < steps.index_of(publish))
+    for mode in [
+      "changed",
+      "unchanged",
+      "staged",
+      "refused",
+      "existing",
+      "existing_changed",
+      "orphan",
+    ] {
+      const root = harness.fs.mkdtemp_in_workspace("package-publication-")
+      const source = repo(pick(harness, ["fs", "process"]))
+      git(harness.process, root, ["clone", "--quiet", source, item.checkout])
+      const checkout = root + "/" + item.checkout
+      for file in item.files {
+        const path = checkout + "/" + file
+        harness.fs.mkdir(dirname(path))
+        harness.fs.write_text(path, "original\n")
+      }
+      git(harness.process, checkout, ["config", "user.name", "Fixture"])
+      git(harness.process, checkout, ["config", "user.email", "fixture@example.test"])
+      git(harness.process, checkout, ["config", "commit.gpgsign", "false"])
+      git(harness.process, checkout, ["config", "core.hooksPath", ".git/absent-hooks"])
+      git(harness.process, checkout, ["add", "-A"])
+      git(harness.process, checkout, ["commit", "-qm", "generated baseline"])
+      const main = git(harness.process, checkout, ["rev-parse", "HEAD"])
+      git(harness.process, checkout, ["update-ref", "refs/remotes/origin/main", main])
+      harness.fs.write_text(checkout + "/remote-head.txt", "retain the existing publication\n")
+      git(harness.process, checkout, ["add", "remote-head.txt"])
+      git(harness.process, checkout, ["commit", "-qm", "earlier publication"])
+      const base = git(harness.process, checkout, ["rev-parse", "HEAD"])
+      if mode == "unchanged" {
+        git(harness.process, checkout, ["update-ref", "refs/remotes/origin/main", base])
+      }
+      git(
+        harness.process,
+        checkout,
+        ["update-ref", "refs/remotes/origin/automation/bump-burin-code-v0.2.6", base],
+      )
+      git(harness.process, checkout, ["checkout", "--quiet", "--detach", main])
+      harness.fs.write_text(root + "/node", "#!/bin/sh\nexit 0\n")
+      assert(harness.process.run({program: "chmod", args: ["755", root + "/node"]}).success)
+      const tarball = {
+        path: "burin-cli-0.2.6.tgz",
+        sha256: "b".repeat(64),
+        url:
+          "https://github.com/burin-labs/burin-releases/releases/download/v0.2.6/burin-cli-0.2.6.tgz",
+      }
+      if item.checkout == "bucket" {
+        const source_root = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+        harness.fs.mkdir(root + "/scripts/release")
+        for file in ["generate-scoop-manifest.harn", "public-repository.json"] {
+          harness.fs.write_text(
+            "${root}/scripts/release/${file}",
+            harness.fs.read_text("${source_root}/scripts/release/${file}"),
+          )
+        }
+        harness.fs.write_text(
+          root + "/scripts/harnw",
+          "#!/bin/sh\nexec ${shell_quote(source_root + "/scripts/harnw")} \"$@\"\n",
+        )
+        assert(
+          harness.process.run({program: "chmod", args: ["755", root + "/scripts/harnw"]}).success,
+        )
+        harness.fs.write_text(
+          root + "/manifest.json",
+          json_stringify({version: "0.2.6", artifacts: {"cli-npm-tarball": tarball}}),
+        )
+      }
+      harness.fs.write_text(root + "/regenerate.sh", regenerate.run)
+      const generated = harness.process.run(
+        {
+          program: "bash",
+          args: [root + "/regenerate.sh"],
+          cwd: root,
+          env: {
+            PATH: root + ":" + (harness.env.get("PATH") ?? ""),
+            TAG: "v0.2.6",
+            MANIFEST: root + "/manifest.json",
+          },
+        },
+      )
+      assert(generated.success, generated.stderr)
+      if item.checkout == "bucket" {
+        const manifest = json_parse(harness.fs.read_text(checkout + "/bucket/burin.json"))
+        assert_eq(manifest.version, "0.2.6")
+        assert_eq(manifest.url, tarball.url)
+        assert_eq(manifest.hash, "sha256:${tarball.sha256}")
+        // Each publication case controls whether the selected files changed.
+        git(harness.process, checkout, ["restore", "--worktree", "--"] + item.files)
+      }
+      assert_eq(
+        git(harness.process, checkout, ["rev-parse", "HEAD"]),
+        base,
+        "regeneration must retain the earlier publication rather than resetting to main",
+      )
+      if !["unchanged", "existing", "orphan"].contains(mode) {
+        for file in item.files {
+          harness.fs.write_text(checkout + "/" + file, "release bytes\n")
+        }
+      }
+      harness.fs.write_text(checkout + "/unrelated.txt", "never publish\n")
+      if mode == "staged" {
+        git(harness.process, checkout, ["add", "unrelated.txt"])
+      }
+      harness.fs.mkdir(root + "/scripts/lib")
+      harness.fs.write_text(
+        root + "/scripts/lib/github-signed-commit.sh",
+        harness.fs.read_text("../lib/github-signed-commit.sh"),
+      )
+      const capture = root + "/request.json"
+      harness.fs.write_text(
+        root + "/harn",
+        """#!/usr/bin/env python3
+import json, os, subprocess, sys
+request = json.load(sys.stdin)
+paths = subprocess.check_output(['git', '-C', request['repo_dir'], 'diff', '--cached', '--name-only'], text=True).splitlines()
+request['observed_paths'] = sorted(paths)
+request['observed_bytes'] = {p: subprocess.check_output(['git', '-C', request['repo_dir'], 'show', ':' + p], text=True) for p in paths}
+with open(os.environ['CAPTURE'], 'w') as out:
+    json.dump(request, out)
+if os.environ['MODE'] == 'refused':
+    sys.exit(7)
+print('1111111111111111111111111111111111111111')
+""",
+      )
+      harness.fs.write_text(
+        root + "/gh",
+        """#!/bin/bash
+set -eu
+printf '%s\n' "$*" >> "$GH_CALLS"
+test "$1" = pr
+if [ "$2" = create ]; then touch "$GH_CALLS.created"; fi
+if [ "$2" = list ]; then
+  if [ "$MODE" = existing ] || [ "$MODE" = existing_changed ] || [ -e "$GH_CALLS.created" ]; then printf '7\n'; fi
+fi
+""",
+      )
+      const executable = harness.process.run(
+        {program: "chmod", args: ["755", root + "/harn", root + "/gh"]},
+      )
+      assert(executable.success)
+      harness.fs.write_text(root + "/publish.sh", publish.run)
+      const result = harness.process.run(
+        {
+          program: "bash",
+          args: [root + "/publish.sh"],
+          cwd: root,
+          env: {
+            PATH: root + ":" + (harness.env.get("PATH") ?? ""),
+            GITHUB_WORKSPACE: root,
+            HARN_BIN: root + "/harn",
+            TAG: "v0.2.6",
+            VERSION: "0.2.6",
+            GH_TOKEN: "fixture-only",
+            GITHUB_STEP_SUMMARY: root + "/summary",
+            CAPTURE: capture,
+            MODE: mode,
+            GH_CALLS: root + "/gh-calls",
+          },
+        },
+      )
+      assert_eq(result.success, ["changed", "unchanged", "existing"].contains(mode), result.stderr)
+      assert_eq(harness.fs.exists(capture), ["changed", "refused"].contains(mode))
+      assert_eq(harness.fs.exists(root + "/gh-calls"), mode != "staged")
+      if mode != "changed" && harness.fs.exists(root + "/gh-calls") {
+        const calls = harness.fs.read_text(root + "/gh-calls")
+        assert(
+          !calls.contains("pr create") && !calls.contains("pr edit") && !calls.contains("pr merge"),
+          "a refused or already-owned publication must perform no PR or auto-merge mutation",
+        )
+      }
+      if harness.fs.exists(capture) {
+        const request = json_parse(harness.fs.read_text(capture))
+        assert_eq(request.owner, "burin-labs")
+        assert_eq(request.repo, item.repository)
+        assert_eq(request.branch, "automation/bump-burin-code-v0.2.6")
+        assert_eq(request.base_oid, base)
+        assert_eq(request.source, "index")
+        assert_eq(request.create_branch, true)
+        assert_eq(request.reset_branch, false)
+        assert_eq(request.observed_paths, item.files.sorted())
+        assert(values(request.observed_bytes).all({ bytes -> bytes == "release bytes\n" }))
+      }
+      assert_eq(harness.fs.read_text(checkout + "/unrelated.txt"), "never publish\n")
+      assert_eq(git(harness.process, checkout, ["rev-parse", "HEAD"]), base)
+      harness.fs.delete(root)
+      harness.fs.delete(source)
+    }
+  }
+}
+
+pipeline test_signed_publication_workflows_install_the_pinned_runtime(harness: Harness) {
+  for path in [
+    "../../.github/workflows/main-red-controller.yml",
+    "../../.github/workflows/review-false-positive-harvest.yml",
+  ] {
+    const workflow = read_yaml(harness.fs, path)
+    for job in values(workflow.jobs) {
+      const installers = job.steps.filter(fn(step) { step.uses == "./.github/actions/fetch-harn" })
+      assert_eq(len(installers), 1, path)
+      assert_eq(installers[0].with.precompile, "false", path)
+      assert_eq(installers[0].with["allow-source-revision"], "false", path)
+      assert(job.steps.index_of(installers[0]) < len(job.steps) - 1, path)
+    }
+  }
+}
+
+pipeline test_signed_publication_has_one_credential_precedence_owner() {
+  const empty: PublicationTokens = {
+    gh_token: nil,
+    github_token: nil,
+    installation_token: nil,
+    workflow_token: nil,
+  }
+  const cases: list<{tokens: PublicationTokens, cli: string?, expected: string?, reads: int}> = [
+    {
+      tokens: empty
+        + {
+          gh_token: "caller",
+          github_token: "job",
+          installation_token: "app",
+          workflow_token: "workflow",
+        },
+      cli: nil,
+      expected: "caller",
+      reads: 0,
+    },
+    {
+      tokens: empty + {gh_token: "", github_token: "job", installation_token: "app"},
+      cli: nil,
+      expected: "job",
+      reads: 0,
+    },
+    {tokens: empty + {installation_token: "app"}, cli: nil, expected: "app", reads: 0},
+    {tokens: empty + {workflow_token: "workflow"}, cli: "cli", expected: "cli", reads: 1},
+    {tokens: empty + {workflow_token: "workflow"}, cli: "", expected: "workflow", reads: 1},
+    {tokens: empty + {workflow_token: "workflow"}, cli: nil, expected: "workflow", reads: 1},
+    {tokens: empty, cli: nil, expected: nil, reads: 1},
+  ]
+  for row in cases {
+    let reads = 0
+    const result = select_publication_token(
+      row.tokens,
+      { ->
+        reads = reads + 1
+        if row.cli == nil {
+          throw "synthetic unavailable CLI"
+        }
+        return row.cli ?? ""
+      },
+    )
+    assert_eq(reads, row.reads)
+    assert_eq(is_ok(result), row.expected != nil)
+    if row.expected != nil {
+      assert_eq(unwrap(result), row.expected)
+    } else {
+      assert_eq(unwrap_err(result).code, "missing_credentials")
+    }
+  }
+}
+
+pipeline test_signed_action_delegates_credential_selection_to_the_harn_owner(harness: Harness) {
+  const action = read_yaml(harness.fs, "../../.github/actions/burin-pr-agent/action.yml")
+  const step = action.runs.steps.find(fn(row) { row.id == "run" })
+  const root = harness.fs.mkdtemp_in_workspace("signed-action-")
+  const run_script = root + "/run.sh"
+  harness.fs.write_text(run_script, step.run)
+  const action_path = root + "/.github/actions/burin-pr-agent"
+  harness.fs.mkdir(action_path)
+  harness.fs.mkdir(root + "/scripts/lib")
+  harness.fs.write_text(
+    root + "/scripts/lib/github-signed-commit.sh",
+    harness.fs.read_text("../lib/github-signed-commit.sh"),
+  )
+  harness.fs.write_text(
+    root + "/scripts/github-pr-agent.sh",
+    "#!/bin/bash\nprintf '%s' \"$GH_TOKEN\"\n",
+  )
+  harness.fs.write_text(
+    root + "/harn",
+    "#!/usr/bin/env python3\nimport sys\nassert sys.argv[-2:] == ['--', '--resolve-token']\nprint('owner-fixture', end='')\n",
+  )
+  const executable = harness.process.run(
+    {program: "chmod", args: ["755", root + "/harn", root + "/scripts/github-pr-agent.sh"]},
+  )
+  assert(executable.success)
+  const defaults = {
+    GITHUB_ACTION_PATH: action_path,
+    HARN_BIN: root + "/harn",
+    BURIN_PR_AGENT_SIGNED_PUSH: "true",
+    BURIN_PR_AGENT_WORKFLOW_TOKEN: "workflow-fixture",
+    GH_TOKEN: "",
+    GITHUB_TOKEN: "",
+    GITHUB_INSTALLATION_TOKEN: "",
+  }
+  const cases: list<{env: dict, expected: string, ok: bool}> = [
+    {env: {}, expected: "owner-fixture", ok: true},
+    {env: {GH_TOKEN: "caller-fixture"}, expected: "owner-fixture", ok: true},
+    {env: {BURIN_PR_AGENT_SIGNED_PUSH: "false"}, expected: "", ok: true},
+  ]
+  for row in cases {
+    const result = harness.process.run(
+      {program: "bash", args: ["-euo", "pipefail", run_script], env: defaults + row.env},
+    )
+    assert_eq(result.success, row.ok)
+    assert_eq(result.stdout, row.expected)
+  }
+}
+
+pipeline test_shell_token_adapter_reaches_the_real_harn_selector_without_host_credentials(
+  harness: Harness,
+) {
+  const repo = dirname(dirname(harness.fs.cwd())) ?? ""
+  const root = harness.fs.mkdtemp_in_workspace("publication-token-")
+  const script = root + "/resolve.sh"
+  harness.fs.write_text(
+    script,
+    ". '" + repo + "/scripts/lib/github-signed-commit.sh'\ngithub_signed_commit_resolve_token\n",
+  )
+  const defaults = {
+    HARN_BIN: repo + "/Sources/BurinCore/Resources/bin/harn",
+    HARN_SECRET_PROVIDERS: "env",
+    HARN_STATE_DIR: root + "/state",
+    GH_CONFIG_DIR: root + "/gh",
+    HOME: root,
+    GH_TOKEN: "caller-fixture",
+    GITHUB_TOKEN: "job-fixture",
+    GITHUB_INSTALLATION_TOKEN: "app-fixture",
+    BURIN_PR_AGENT_WORKFLOW_TOKEN: "workflow-fixture",
+  }
+  const cases: list<{env: dict, expected: string?}> = [
+    {env: {}, expected: "caller-fixture"},
+    {env: {GH_TOKEN: ""}, expected: "job-fixture"},
+    {env: {GH_TOKEN: "", GITHUB_TOKEN: ""}, expected: "app-fixture"},
+    {
+      env: {GH_TOKEN: "", GITHUB_TOKEN: "", GITHUB_INSTALLATION_TOKEN: ""},
+      expected: "workflow-fixture",
+    },
+    {
+      env: {
+        GH_TOKEN: "",
+        GITHUB_TOKEN: "",
+        GITHUB_INSTALLATION_TOKEN: "",
+        BURIN_PR_AGENT_WORKFLOW_TOKEN: "",
+      },
+      expected: nil,
+    },
+  ]
+  for row in cases {
+    const result = harness.process.run(
+      {program: "bash", args: ["-euo", "pipefail", script], cwd: repo, env: defaults + row.env},
+    )
+    assert_eq(result.success, row.expected != nil, result.stderr)
+    assert_eq(trim(result.stdout), row.expected ?? "")
+  }
+}
+
+fn git(process: HarnessProcess, dir: string, args: list<string>) -> string {
+  const result = process.run({program: "git", args: args, cwd: dir})
+  require result.success, result.stderr
+  return trim(result.stdout)
+}
+
+fn repo(harness: {fs: HarnessFs, process: HarnessProcess}) -> string {
+  const dir = harness.fs.mkdtemp_in_workspace("signed-publication-")
+  git(harness.process, dir, ["init", "-q", "-b", "main"])
+  git(harness.process, dir, ["config", "user.name", "Fixture"])
+  git(harness.process, dir, ["config", "user.email", "fixture@example.test"])
+  git(harness.process, dir, ["config", "commit.gpgsign", "false"])
+  git(harness.process, dir, ["config", "core.hooksPath", ".git/absent-hooks"])
+  git(harness.process, dir, ["config", "gc.auto", "0"])
+  harness.fs.write_text(dir + "/old.txt", "rename this original content\n")
+  harness.fs.write_text(dir + "/gone.txt", "delete\n")
+  git(harness.process, dir, ["add", "-A"])
+  git(harness.process, dir, ["commit", "-qm", "base"])
+  return dir
+}
+
+fn request(process: HarnessProcess, dir: string, source: string) -> GithubWorktreeCommitRequest {
+  return {
+    owner: "example-org",
+    repo: "example-repo",
+    branch: "automation/fixture",
+    headline: "Fixture publication",
+    base_oid: git(process, dir, ["rev-parse", "HEAD"]),
+    repo_dir: dir,
+    source: source,
+    create_branch: true,
+    reset_branch: false,
+    options: {installation_token: "fixture-token"},
+  }
+}
+
+fn state(process: HarnessProcess, dir: string) -> list<string> {
+  return [
+    git(process, dir, ["rev-parse", "HEAD"]),
+    git(process, dir, ["symbolic-ref", "HEAD"]),
+    git(process, dir, ["ls-files", "-s"]),
+    git(process, dir, ["status", "--porcelain"]),
+  ]
+}
+
+fn mock(testing: HarnessTesting, head: string?, signed: bool) {
+  require head != nil, "the fixture must measure a branch head"
+  testing.http_mock_clear()
+  testing.http_mock(
+    "GET",
+    API + "/repos/example-org/example-repo/git/ref/heads/automation/fixture",
+    {status: 200, body: json_stringify({object: {sha: head}})},
+  )
+  testing.http_mock(
+    "POST",
+    API + "/graphql",
+    {
+      status: 200,
+      body: json_stringify(
+        {
+          data: {
+            createCommitOnBranch: {
+              commit: {
+                oid: COMMIT,
+                url: "https://github.com/example-org/example-repo/commit/" + COMMIT,
+                signature: {isValid: signed, state: "VALID", wasSignedByGitHub: signed},
+              },
+              ref: {name: "automation/fixture", target: {oid: COMMIT}},
+            },
+          },
+        },
+      ),
+    },
+  )
+}
+
+pipeline test_selected_tree_equals_publication_and_caller_state_is_preserved(harness: Harness) {
+  const dir = repo(pick(harness, ["fs", "process"]))
+  harness.fs.rename(dir + "/old.txt", dir + "/new.txt")
+  harness.fs.delete(dir + "/gone.txt")
+  harness.fs.write_bytes(dir + "/binary.bin", bytes_from_base64("AAH//g0K"))
+  harness.fs.write_text(dir + "/empty.txt", "")
+  git(harness.process, dir, ["add", "-A"])
+  const selected = git(harness.process, dir, ["write-tree"])
+  // An unstaged edit must not enter the selected index publication.
+  harness.fs.write_text(dir + "/new.txt", "not selected\n")
+  const before = state(harness.process, dir)
+  const input = request(harness.process, dir, "index")
+  mock(harness.testing, input.base_oid, true)
+  const receipt = unwrap(publish_selected(harness, input))
+  assert_eq(receipt.commit_oid, COMMIT)
+  assert(receipt.signature.verified && receipt.signature.signed_by_github)
+  assert_eq(state(harness.process, dir), before)
+  const calls = harness.testing.http_mock_calls().filter(fn(call) { call.url == API + "/graphql" })
+  assert_eq(len(calls), 1)
+  const payload: {
+    variables: {
+      input: {
+        fileChanges: {
+          additions: list<{path: string, contents: string}>,
+          deletions: list<{path: string}>,
+        },
+      },
+    },
+  } = json_parse(calls[0].body)
+  // Replay the transport's published bytes onto HEAD in a separate checkout.
+  const published = harness.fs.mkdtemp_in_workspace("signed-published-")
+  git(harness.process, published, ["clone", "--quiet", "--shared", dir, "."])
+  for deleted in payload.variables.input.fileChanges.deletions {
+    harness.fs.delete(published + "/" + deleted.path)
+  }
+  for added in payload.variables.input.fileChanges.additions {
+    harness.fs.write_bytes(published + "/" + added.path, bytes_from_base64(added.contents))
+  }
+  git(harness.process, published, ["add", "-A"])
+  assert_eq(git(harness.process, published, ["write-tree"]), selected)
+}
+
+pipeline test_refusals_preserve_caller_and_stop_publication(harness: Harness) {
+  const dir = repo(pick(harness, ["fs", "process"]))
+  harness.fs.write_text(dir + "/added.txt", "new\n")
+  const input = request(harness.process, dir, "worktree")
+  const before = state(harness.process, dir)
+  mock(harness.testing, "2222222222222222222222222222222222222222", true)
+  const stale = publish_selected(harness, input)
+  assert_eq(unwrap_err(stale).code, "stale_head")
+  assert_eq(len(harness.testing.http_mock_calls()), 1)
+  assert_eq(state(harness.process, dir), before)
+  mock(harness.testing, input.base_oid, false)
+  const unsigned = publish_selected(harness, input)
+  assert_eq(unwrap_err(unsigned).code, "signature_invalid")
+  assert_eq(state(harness.process, dir), before)
+  harness.fs.delete(dir + "/added.txt")
+  const link = harness.process.run({program: "ln", args: ["-s", "old.txt", dir + "/new-link"]})
+  assert(link.success)
+  const linked = state(harness.process, dir)
+  mock(harness.testing, input.base_oid, true)
+  assert_eq(unwrap_err(publish_selected(harness, input)).code, "unsupported_file_mode")
+  assert_eq(len(harness.testing.http_mock_calls()), 0)
+  assert_eq(state(harness.process, dir), linked)
+  harness.fs.delete(dir + "/new-link")
+  const executable = harness.process.run({program: "chmod", args: ["755", dir + "/old.txt"]})
+  assert(executable.success)
+  assert_eq(unwrap_err(publish_selected(harness, input)).code, "unsupported_mode_change")
+  assert_eq(len(harness.testing.http_mock_calls()), 0)
+}

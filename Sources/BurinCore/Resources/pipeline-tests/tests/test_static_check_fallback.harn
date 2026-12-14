@@ -1,0 +1,1913 @@
+import { with_capability_fixtures, with_scenario, with_temp_dir } from "std/testing"
+import { language_for_manifest_filename } from "../../pipelines/lib/lang/catalog"
+import { harn_check_envelope } from "../../pipelines/lib/tools/harn-check-diagnostics"
+import {
+  append_diagnostics_to_result,
+  diagnostics_coverage,
+} from "../../pipelines/lib/tools/post-edit-diagnostics"
+import {
+  authoritative_check_fallback,
+  fallback_timeout_seconds,
+  forbidden_import_diagnostics,
+  manifest_unresolved_diagnostics,
+  parse_php_lint_errors,
+  parse_scala3_errors,
+  semantic_tier_timeout_seconds,
+  static_check_fallback,
+  staticcheck_command,
+} from "../../pipelines/lib/tools/static-check-fallback"
+import {
+  checker_call_starts_with,
+  exec_calls,
+  exec_mock,
+  file_exists_mock,
+} from "./static_check_fallback_test_helpers"
+
+/**
+ * When a language has no registered fallback, `static_check_fallback`
+ * must return an `available: false` envelope with a descriptive
+ * provenance string rather than shelling out or crashing.
+ */
+pipeline test_static_check_fallback_no_registry_entry(harness: Harness, task: any) {
+  const result = static_check_fallback(harness, "foo.rb", "ruby")
+  assert(!(result.available ?? true), "ruby has no registered fallback — available must be false")
+  assert(result.error_count == 0, "no findings without a fallback; got ${result.error_count ?? -1}")
+  assert(
+    (result.provenance ?? "").contains("no cheap fallback"),
+    "provenance must explain why no check ran; got '${result.provenance ?? ""}'",
+  )
+}
+
+pipeline test_static_check_fallback_rejects_empty_path(harness: Harness, task: any) {
+  const result = static_check_fallback(harness, "", "")
+  assert(!(result.available ?? true), "empty path must be rejected without shelling out")
+}
+
+/** A typed missing-program result makes the Ruff check unavailable. */
+pipeline test_static_check_fallback_python_missing_tool(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: -1,
+          status: "spawn_failed",
+          success: false,
+          missing_program: "ruff",
+          output_path: "",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const result = static_check_fallback(harness, "foo.py", "python")
+      assert(!(result.available ?? true), "missing ruff must set available=false")
+      assert(
+        (result.provenance ?? "").contains("not installed"),
+        "provenance must flag the missing tool; got '${result.provenance ?? ""}'",
+      )
+    },
+  )
+}
+
+/**
+ * ruff adapter: parse a minimal JSON body covering undefined-name and
+ * syntax errors into the LSP-compatible envelope. Mirrors the py-smoke
+ * failure mode from the issue (broken imports, undefined symbols).
+ */
+pipeline test_static_check_fallback_python_parses_ruff_json(harness: Harness, task: any) {
+  const ruff_output = "["
+    + "{\"code\":\"F821\",\"message\":\"Undefined name `multiply`\",\"location\":{\"row\":5,\"column\":1}},"
+    + "{\"code\":\"F821\",\"message\":\"Undefined name `pytest`\",\"location\":{\"row\":1,\"column\":1}}"
+    + "]"
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: 0,
+          status: 0,
+          success: true,
+          stdout: ruff_output,
+          output_path: "",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const result = static_check_fallback(harness, "broken.py", "python")
+      assert(result.available, "ruff ran — available must be true")
+      assert(result.error_count == 2, "two F821 findings expected; got ${result.error_count ?? -1}")
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert(
+        first?.line == 5,
+        "first finding's line number must round-trip; got ${first?.line ?? -1}",
+      )
+      assert(
+        (first?.message ?? "").contains("F821"),
+        "message must surface the ruff rule code; got '${first?.message ?? ""}'",
+      )
+      assert(
+        (result.provenance ?? "") == "ruff",
+        "provenance must name ruff; got '${result.provenance ?? ""}'",
+      )
+    },
+  )
+}
+
+/**
+ * shellcheck adapter: filter to `error` findings only and render the
+ * SCnnnn rule code in the message so the agent can look up the rule.
+ */
+pipeline test_static_check_fallback_shell_errors_only(harness: Harness, task: any) {
+  const shellcheck_output = "["
+    + "{\"level\":\"error\",\"code\":2148,\"message\":\"Tips depend on target shell\",\"line\":1,\"column\":1},"
+    + "{\"level\":\"warning\",\"code\":2034,\"message\":\"Unused variable\",\"line\":5,\"column\":1}"
+    + "]"
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: 1,
+          status: 1,
+          success: false,
+          inline_output: shellcheck_output,
+          output_path: "",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const result = static_check_fallback(harness, "deploy.sh", "shell")
+      assert(result.available, "shellcheck ran — available must be true")
+      assert(
+        result.error_count == 1,
+        "warnings must be filtered out; got error_count=${result.error_count ?? -1}",
+      )
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert(
+        (first?.message ?? "").contains("SC2148"),
+        "message must prefix the shellcheck rule code; got '${first?.message ?? ""}'",
+      )
+    },
+  )
+}
+
+/**
+ * Positional-output adapters must use capture groups from
+ * `regex_captures`; `regex_match` only returns whole matches and would
+ * silently drop Go/Clang/Swift/Rust diagnostics.
+ */
+pipeline test_static_check_fallback_parses_positional_diagnostics(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: 1,
+          status: 1,
+          success: false,
+          inline_output: "./main.go:12:3: undefined: Handler\n",
+          output_path: "",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const result = static_check_fallback(harness, "src/main.go", "go")
+      assert(result.available, "go vet ran — available must be true")
+      assert(
+        result.error_count == 1,
+        "one positional diagnostic expected; got ${result.error_count ?? -1}",
+      )
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert(first?.line == 12, "line capture must parse as 12; got ${first?.line ?? -1}")
+      assert(first?.column == 3, "column capture must parse as 3; got ${first?.column ?? -1}")
+      assert(
+        (first?.message ?? "").contains("undefined: Handler"),
+        "message capture must keep diagnostic body; got '${first?.message ?? ""}'",
+      )
+    },
+  )
+}
+
+pipeline test_authoritative_check_fallback_reads_stderr_when_inline_output_empty(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: 1,
+          status: 1,
+          success: false,
+          inline_output: "",
+          combined: "",
+          stdout: "",
+          stderr: "/tmp/F.swift:7:1: error: extraneous '}' at top level\n",
+          output_path: "",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const result = authoritative_check_fallback(harness, "/tmp/F.swift", "swift")
+      assert(result.available, "authoritative checker ran — available must be true")
+      assert(result.error_count == 1, "stderr-only compiler error must not be false-clean")
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert(first?.line == 7, "line number must parse from stderr; got ${first?.line ?? -1}")
+      assert(
+        (first?.message ?? "").contains("extraneous"),
+        "diagnostic must keep stderr compiler message; got '${first?.message ?? ""}'",
+      )
+    },
+  )
+}
+
+pipeline test_authoritative_check_fallback_nonzero_unparsed_output_is_not_clean(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: 2,
+          status: "completed",
+          success: false,
+          inline_output: "compiler failed before rendering a located diagnostic\n",
+          output_path: "",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const result = authoritative_check_fallback(harness, "/tmp/F.swift", "swift")
+      assert(result.available, "completed nonzero checker run remains available")
+      assert(
+        result.error_count == 1,
+        "a nonzero authoritative checker with unparsed output must not look clean",
+      )
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert(
+        (first?.message ?? "").contains("without parseable diagnostics")
+          && (first?.message ?? "").contains("compiler failed"),
+        "generic diagnostic must explain the unparsed nonzero result; got '${first?.message ?? ""}'",
+      )
+    },
+  )
+}
+
+/**
+ * Harn checker parser: keep only real `severity: "error"` diagnostics from
+ * `harn check --json`. Lint/type warnings can be useful in an IDE, but the
+ * post-edit fallback is an agent repair rung and must not promote style noise
+ * into a blocking diagnostic.
+ */
+pipeline test_harn_check_diagnostics_filters_warnings_and_maps_lines(task: any) {
+  const parsed = {
+    data: {
+      files: [
+        {
+          diagnostics: [
+            {
+              source: "type",
+              severity: "error",
+              code: "HARN-NAM-002",
+              message: "call target `missing` is not defined or imported",
+              span: {start: 18, end: 25},
+            },
+            {
+              source: "lint",
+              severity: "warning",
+              code: "HARN-LNT-019",
+              message: "function is declared but never used",
+              span: {start: 0, end: 29},
+            },
+          ],
+        },
+      ],
+    },
+  }
+  const findings = harn_check_envelope(parsed, "fn a() {\n  return missing()\n}\n", "").diagnostics
+  assert(len(findings) == 1, "only the error diagnostic should surface; got ${to_string(findings)}")
+  const first = findings[0] ?? {}
+  assert(first?.line == 2, "byte span start should map to 1-based line 2; got ${first?.line ?? -1}")
+  assert(
+    (first?.message ?? "").contains("HARN-NAM-002"),
+    "message should include the Harn checker code; got '${first?.message ?? ""}'",
+  )
+  assert((first?.source ?? "") == "harn check", "source should identify harn check")
+}
+
+/**
+ * Harn source edits route to `harn check --json` and parse its structured
+ * diagnostics. This is the bootstrap language path for pipeline edits, so it
+ * must be a first-class static fallback, not an unavailable extension.
+ */
+pipeline test_static_check_fallback_harn_check_json(harness: Harness, task: any) {
+  const check_output =
+    "{\"schemaVersion\":1,\"ok\":false,\"data\":{\"files\":[{\"path\":\"broken.harn\",\"status\":\"error\",\"diagnostics\":[{\"source\":\"type\",\"severity\":\"error\",\"code\":\"HARN-NAM-002\",\"message\":\"call target `missing` is not defined or imported\",\"span\":{\"start\":18,\"end\":25}},{\"source\":\"lint\",\"severity\":\"warning\",\"code\":\"HARN-LNT-019\",\"message\":\"unused\",\"span\":{\"start\":0,\"end\":29}}]}],\"summary\":{\"errors\":1,\"diagnostics\":2}}}"
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "broken.harn")
+      harness.fs.write_text(path, "fn a() {\n  return missing()\n}\n")
+      with_scenario(
+        harness,
+        {capabilities: [exec_mock(check_output.replace("broken.harn", path), 1)], llm: []},
+        { _ ->
+          const result = static_check_fallback(harness, path, "harn")
+          assert(result.available, "harn check ran — available must be true")
+          assert(result.error_count == 1, "only error-severity harn diagnostics should count")
+          assert((result.provenance ?? "") == "harn check", "provenance must identify harn check")
+          const first = (result.diagnostics ?? [])[0] ?? {}
+          assert(first?.line == 2, "diagnostic should map to the missing call line")
+        },
+      )
+    },
+  )
+}
+
+/** Missing harn binary degrades to unavailable instead of blocking edits. */
+pipeline test_static_check_fallback_harn_missing_tool(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("harn: command not found", 127)], llm: []},
+    { _ ->
+      const result = static_check_fallback(harness, "broken.harn", "harn")
+      assert(!(result.available ?? true), "missing harn checker must be unavailable")
+      assert(
+        (result.provenance ?? "").contains("not installed"),
+        "missing-tool provenance should be explicit; got '${result.provenance ?? ""}'",
+      )
+    },
+  )
+}
+
+/**
+ * C++ sources must be checked with `clang++` (not `clang`) and the
+ * provenance must reflect the compiler that ran, so a C++ syntax error is
+ * surfaced with the right tooling identity.
+ */
+pipeline test_static_check_fallback_cpp_uses_clangpp(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: 1,
+          status: 1,
+          success: false,
+          inline_output: "src/widget.cpp:7:11: error: expected ';' after expression\n",
+          output_path: "",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const result = static_check_fallback(harness, "src/widget.cpp", "cpp")
+      assert(result.available, "clang++ ran — available must be true")
+      assert(
+        result.error_count == 1,
+        "one C++ diagnostic expected; got ${result.error_count ?? -1}",
+      )
+      assert(
+        (result.provenance ?? "") == "clang++",
+        "C++ files must report clang++ provenance; got '${result.provenance ?? ""}'",
+      )
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert(first?.line == 7, "line capture must parse as 7; got ${first?.line ?? -1}")
+    },
+  )
+}
+
+/**
+ * The core silent-drop bug: a `fatal error:` line (here a non-include
+ * fatal, mixed with a real error) must be captured — the old `: error:`
+ * filter and `error:` regex both missed `fatal error:`, leaving the model
+ * with zero feedback on a broken file.
+ */
+pipeline test_static_check_fallback_captures_fatal_error(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: 1,
+          status: 1,
+          success: false,
+          inline_output:
+            "src/main.c:3:1: error: expected expression\nsrc/main.c:9:1: fatal error: too many errors emitted, stopping now\n",
+          output_path: "",
+          line_count: 2,
+        },
+      },
+    ],
+    { _ ->
+      const result = static_check_fallback(harness, "src/main.c", "c")
+      assert(result.available, "clang ran — available must be true")
+      assert(
+        result.error_count == 2,
+        "both error: and fatal error: lines must be captured; got ${result.error_count ?? -1}",
+      )
+      const messages = (result.diagnostics ?? []).map({ d -> d.message ?? "" })
+      assert(
+        join(messages, " | ").contains("too many errors"),
+        "the fatal error body must reach the agent; got '${join(messages, " | ")}'",
+      )
+    },
+  )
+}
+
+/**
+ * An unresolved-`#include` fatal with no `compile_commands.json` to resolve
+ * project headers must SKIP rather than emit a misleading finding — the
+ * single-file check simply can't see the project. Mirrors `rust_fallback`'s
+ * workspace skip.
+ */
+pipeline test_static_check_fallback_skips_unresolved_include(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: 1,
+          status: 1,
+          success: false,
+          inline_output: "src/app.c:1:10: fatal error: 'project/config.h' file not found\n",
+          output_path: "",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const result = static_check_fallback(harness, "src/app.c", "c")
+      assert(
+        !(result.available ?? true),
+        "unresolved-include-only check must skip (available=false); got ${to_string(result)}",
+      )
+      assert(
+        (result.provenance ?? "").contains("project includes unresolved"),
+        "skip provenance must explain the unresolved-include skip; got '${result.provenance ?? ""}'",
+      )
+    },
+  )
+}
+
+pipeline test_append_diagnostics_preserves_syntax_only_coverage(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "app.ts")
+      harness.fs.write_text(path, "export const add = (a: number, b: number): number => a + b\n")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "lsp",
+            method: "diagnostics",
+            unregistered_ok: true,
+            result: {diagnostics: [], error_count: 0, warning_count: 0, available: true},
+          },
+        ],
+        { _ ->
+          const result = append_diagnostics_to_result(harness, "Edited app.ts", path)
+          const lsp_calls = harness.testing.calls().filter(
+            { call -> call?.capability == "lsp" && call?.operation == "diagnostics" },
+          )
+          assert(
+            len(lsp_calls) == 0,
+            "post-edit feedback must not call LSP; got: ${to_string(lsp_calls)}",
+          )
+          assert(
+            result.contains("Coverage: syntactic_only"),
+            "clean parse-only coverage must stay visible; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** Local checker errors remain visible without a language server. */
+pipeline test_append_diagnostics_uses_static_checker(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: 0,
+          status: 0,
+          success: true,
+          stdout:
+            "[{\"code\":\"F821\",\"message\":\"Undefined name `multiply`\",\"location\":{\"row\":3,\"column\":8}}]",
+          output_path: "",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const result = append_diagnostics_to_result(harness, "Edited src/broken.py", "src/broken.py")
+      assert(result.contains("## Diagnostics"), "local checker errors must render; got: ${result}")
+      assert(
+        result.contains("via ruff"),
+        "diagnostics header must name ruff so debugging is easy; got: ${result}",
+      )
+      assert(result.contains("F821"), "the ruff rule code must reach the agent; got: ${result}")
+    },
+  )
+}
+
+/**
+ * End-to-end live caller path for `.harn`: LSP unavailable, source parses, then
+ * the Harn checker fallback surfaces the semantic error in the rendered edit
+ * result. This protects Burin's own pipeline language from silently deferring a
+ * checker error until a broader CI run.
+ */
+pipeline test_append_diagnostics_live_harn_surfaces_checker_error(harness: Harness, task: any) {
+  const check_output =
+    "{\"schemaVersion\":1,\"ok\":false,\"data\":{\"files\":[{\"path\":\"broken.harn\",\"status\":\"error\",\"diagnostics\":[{\"source\":\"type\",\"severity\":\"error\",\"code\":\"HARN-NAM-002\",\"message\":\"call target `missing` is not defined or imported\",\"span\":{\"start\":18,\"end\":25}}]}],\"summary\":{\"errors\":1,\"diagnostics\":1}}}"
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "broken.harn")
+      harness.fs.write_text(path, "fn a() {\n  return missing()\n}\n")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "lsp",
+            method: "diagnostics",
+            unregistered_ok: true,
+            result: {diagnostics: [], error_count: 0, available: false},
+          },
+          exec_mock(check_output.replace("broken.harn", path), 1),
+        ],
+        { _ ->
+          const result = append_diagnostics_to_result(harness, "Edited broken.harn", path)
+          assert(
+            result.contains("## Diagnostics"),
+            "harn checker errors must render; got: ${result}",
+          )
+          assert(
+            result.contains("via harn check"),
+            "header should identify harn check; got: ${result}",
+          )
+          assert(
+            result.contains("HARN-NAM-002"),
+            "checker code must reach the agent; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// Phase 1 — per-tier timeout budgets (BLOCKER A).
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * The cheap syntactic ladder and the semantic tier MUST use different budgets:
+ * a whole-target/compiler check cannot finish in the cheap 3s, so sharing it
+ * would time every semantic tier out to a false clean. The semantic budget is
+ * larger than the cheap one.
+ */
+pipeline test_tier_timeouts_are_split(task: any) {
+  assert(
+    fallback_timeout_seconds() == 3,
+    "cheap ladder keeps the 3s budget; got ${fallback_timeout_seconds()}",
+  )
+  assert(
+    semantic_tier_timeout_seconds() >= 30,
+    "the semantic tier needs a real (>=30s) budget; got ${semantic_tier_timeout_seconds()}",
+  )
+  assert(
+    semantic_tier_timeout_seconds() > fallback_timeout_seconds(),
+    "the semantic tier MUST out-budget the cheap ladder",
+  )
+}
+
+pipeline test_static_check_fallback_go_reads_combined_process_output(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: 1,
+          status: 1,
+          success: false,
+          inline_output: "",
+          combined: "./engine.go:42:8: expected declaration, found '}'\n",
+          output_path: "",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const result = static_check_fallback(harness, "internal/engine/engine.go", "go")
+      assert(result.available, "go vet ran — available must be true")
+      assert(
+        result.error_count == 1,
+        "combined process output must feed Go positional diagnostics; got ${result.error_count ?? -1}",
+      )
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert(
+        first?.line == 42,
+        "line capture must parse combined output as 42; got ${first?.line ?? -1}",
+      )
+      assert(
+        first?.column == 8,
+        "column capture must parse combined output as 8; got ${first?.column ?? -1}",
+      )
+      assert(
+        (first?.message ?? "").contains("expected declaration"),
+        "message capture must keep the Go diagnostic body; got '${first?.message ?? ""}'",
+      )
+    },
+  )
+}
+
+pipeline test_static_check_fallback_go_reads_stderr_process_output(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: 1,
+          status: 1,
+          success: false,
+          inline_output: "",
+          stdout: "",
+          stderr: "./engine.go:7:1: syntax error: unexpected }\n",
+          output_path: "",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const result = static_check_fallback(harness, "internal/engine/engine.go", "go")
+      assert(result.available, "go vet ran — available must be true")
+      assert(
+        result.error_count == 1,
+        "stderr process output must feed Go positional diagnostics; got ${result.error_count ?? -1}",
+      )
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert(
+        first?.line == 7,
+        "line capture must parse stderr output as 7; got ${first?.line ?? -1}",
+      )
+      assert(
+        first?.column == 1,
+        "column capture must parse stderr output as 1; got ${first?.column ?? -1}",
+      )
+      assert(
+        (first?.message ?? "").contains("unexpected }"),
+        "message capture must keep the Go stderr diagnostic body; got '${first?.message ?? ""}'",
+      )
+    },
+  )
+}
+
+/**
+ * The go semantic tier (`go vet ./...`) must pass the LARGER semantic
+ * `timeout_ms` to process.exec — NOT the inherited cheap 3s — or a real vet
+ * over a module would time out into a false clean.
+ */
+pipeline test_go_tier_uses_semantic_timeout(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("./main.go:12:3: undefined: Handler\n", 1)], llm: []},
+    { _ ->
+      const result = static_check_fallback(harness, "src/main.go", "go")
+      assert(result.available, "go vet ran — available must be true")
+      const calls = exec_calls(harness.testing)
+      assert(len(calls) >= 1, "go vet must shell out exactly once")
+      const vet = calls[0] ?? {}
+      assert(
+        (vet?.params?.command ?? "").contains("go vet ./..."),
+        "go semantic tier must run `go vet ./...` (module-aware), NOT a second `go build`; got '${vet?.params?.command ?? ""}'",
+      )
+      assert(
+        !(vet?.params?.command ?? "").contains("go build"),
+        "go must NOT add a second `go build` subprocess (BLOCKER B); got '${vet?.params?.command ?? ""}'",
+      )
+      assert(
+        vet?.params?.timeout_ms == semantic_tier_timeout_seconds() * 1000,
+        "go vet must use the SEMANTIC timeout (${semantic_tier_timeout_seconds() * 1000}ms), not the cheap 3000ms; got ${vet?.params?.timeout_ms ?? -1}",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// Phase 1 — swift package-membership skip-guard + standalone typecheck (CONFIRMED C).
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * A CORRECT swift file that is a PACKAGE MEMBER (a `Package.swift` exists at or
+ * above it) MUST NOT hit the phantom-prone SEMANTIC `swiftc -typecheck` (which
+ * emits cross-module "cannot find X in scope" false positives for a member
+ * compiled alone). The cheap AUTHORITATIVE `swiftc -parse` SYNTAX rung is
+ * classpath-INDEPENDENT (parse-only, no symbol resolution), so it DOES run even
+ * for a package member without any cross-module phantom risk; on a syntactically
+ * correct file it returns clean, and the semantic `-typecheck` stays skipped, so
+ * the overall result is `unavailable` (deferred to the build) with ZERO errors.
+ */
+pipeline test_swift_package_member_runs_parse_only_then_skips_typecheck(
+  harness: Harness,
+  task: any,
+) {
+  with_scenario(
+    harness,
+    {
+      // file_exists -> true: the Package.swift probe finds a manifest, so the
+      // file is a package member. The parse rung (fast 3s budget) returns CLEAN
+      // for the correct file; if the SEMANTIC -typecheck rung ran it would be on
+      // the 45s budget and inject the cross-module phantom — assert it does not.
+      capabilities: [
+        file_exists_mock(true),
+        {
+          capability: "process",
+          method: "exec",
+          when: {timeout_ms: fallback_timeout_seconds() * 1000},
+          result: {
+            exit_code: 0,
+            status: 0,
+            success: true,
+            inline_output: "",
+            output_path: "",
+            line_count: 1,
+          },
+        },
+        {
+          capability: "process",
+          method: "exec",
+          when: {timeout_ms: semantic_tier_timeout_seconds() * 1000},
+          result: {
+            exit_code: 1,
+            status: 1,
+            success: false,
+            inline_output: "/tmp/Foo.swift:3:5: error: cannot find 'Bar' in scope\n",
+            output_path: "",
+            line_count: 1,
+          },
+        },
+      ],
+      llm: [],
+    },
+    { _ ->
+      const result = static_check_fallback(harness, "Sources/Foo/Foo.swift", "swift")
+      assert(
+        !(result.available ?? true),
+        "a clean package member must end unavailable (semantic typecheck skipped); got ${to_string(result)}",
+      )
+      assert(
+        result.error_count == 0,
+        "no cross-module phantom error must surface; got ${result.error_count ?? -1}",
+      )
+      assert(
+        (result.provenance ?? "").contains("package member"),
+        "skip provenance must explain the package-member skip; got '${result.provenance ?? ""}'",
+      )
+      const calls = exec_calls(harness.testing)
+      assert(
+        len(calls) == 1,
+        "only the cheap parse rung runs for a package member; got ${len(calls)}",
+      )
+      assert(
+        checker_call_starts_with(harness.system, calls[0], ["swiftc", "-parse"]),
+        "the only exec must be `swiftc -parse`",
+      )
+    },
+  )
+}
+
+// EXACTLY the cheap parse rung ran; the phantom-prone semantic -typecheck did NOT.
+/**
+ * A genuinely STANDALONE swift file (no Package.swift anywhere above it) gets a
+ * real semantic `swiftc -typecheck` pass under the SEMANTIC timeout, and a type
+ * error is surfaced. `-typecheck` (not the old `-parse`) is the semantic tier.
+ */
+pipeline test_swift_standalone_typechecks_under_semantic_timeout(harness: Harness, task: any) {
+  // Swift now runs the cheap AUTHORITATIVE `swiftc -parse` SYNTAX rung first
+  // (catalog authoritativeCheck), then the SEMANTIC `swiftc -typecheck` rung. A
+  // pure TYPE error (`cannot find 'X' in scope`) produces NO parse error, so the
+  // parse rung returns clean (mocked on the fast 3s budget) and the type error
+  // surfaces from the semantic tier (mocked on the 45s budget) — exactly the
+  // realistic two-rung flow. Mocks are keyed on `timeout_ms` to distinguish the
+  // two execs (parse = fast budget, typecheck = semantic budget).
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        file_exists_mock(false),
+        {
+          capability: "process",
+          method: "exec",
+          when: {timeout_ms: fallback_timeout_seconds() * 1000},
+          result: {
+            exit_code: 0,
+            status: 0,
+            success: true,
+            inline_output: "",
+            output_path: "",
+            line_count: 1,
+          },
+        },
+        {
+          capability: "process",
+          method: "exec",
+          when: {timeout_ms: semantic_tier_timeout_seconds() * 1000},
+          result: {
+            exit_code: 1,
+            status: 1,
+            success: false,
+            inline_output: "/tmp/scratch.swift:2:9: error: cannot find 'IOKitMissing' in scope\n",
+            output_path: "",
+            line_count: 1,
+          },
+        },
+      ],
+      llm: [],
+    },
+    { _ ->
+      const result = static_check_fallback(harness, "/tmp/scratch.swift", "swift")
+      assert(result.available, "standalone swift must run swiftc — available must be true")
+      assert(
+        result.error_count == 1,
+        "the type error must surface; got ${result.error_count ?? -1}",
+      )
+      assert(
+        (result.provenance ?? "") == "swiftc",
+        "a pure type error must surface from the semantic swiftc tier; got '${result.provenance ?? ""}'",
+      )
+      const calls = exec_calls(harness.testing)
+      assert(len(calls) == 2, "standalone swift runs the parse rung then the typecheck rung")
+      const parse_call = calls[0] ?? {}
+      assert(
+        checker_call_starts_with(harness.system, parse_call, ["swiftc", "-parse"]),
+        "the FIRST rung must be the cheap `swiftc -parse`",
+      )
+      assert(
+        parse_call?.params?.timeout_ms == fallback_timeout_seconds() * 1000,
+        "swiftc -parse must use the FAST budget; got ${parse_call?.params?.timeout_ms ?? -1}",
+      )
+      const tc = calls[1] ?? {}
+      assert(
+        (tc?.params?.command ?? "").contains("swiftc -typecheck"),
+        "the SECOND rung must run `swiftc -typecheck`; got '${tc?.params?.command ?? ""}'",
+      )
+      assert(
+        tc?.params?.timeout_ms == semantic_tier_timeout_seconds() * 1000,
+        "swiftc -typecheck must use the SEMANTIC timeout; got ${tc?.params?.timeout_ms ?? -1}",
+      )
+    },
+  )
+}
+
+/** Two execs now: the cheap parse rung (clean) then the semantic typecheck. */
+pipeline test_swift_parse_rung_surfaces_syntax_error_before_typecheck(harness: Harness, task: any) {
+  // A real SYNTAX error is caught by the cheap `swiftc -parse` rung FIRST, so the
+  // expensive semantic `-typecheck` never runs — the located syntax error is
+  // surfaced with the authoritative-check provenance. This is the phantom escape:
+  // the lagging tree-sitter grammar never gets to mis-storm valid modern Swift.
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        file_exists_mock(false),
+        {
+          capability: "process",
+          method: "exec",
+          when: {timeout_ms: fallback_timeout_seconds() * 1000},
+          result: {
+            exit_code: 1,
+            status: 1,
+            success: false,
+            inline_output: "/tmp/scratch.swift:2:10: error: expected initial value after '='\n",
+            output_path: "",
+            line_count: 1,
+          },
+        },
+      ],
+      llm: [],
+    },
+    { _ ->
+      const result = static_check_fallback(harness, "/tmp/scratch.swift", "swift")
+      assert(result.available, "the parse rung must surface the syntax error")
+      assert(result.error_count == 1, "exactly one syntax error; got ${result.error_count ?? -1}")
+      assert(
+        (result.provenance ?? "").contains("authoritative-check"),
+        "a syntax error must carry the authoritative-check provenance; got '${result.provenance ?? ""}'",
+      )
+      const calls = exec_calls(harness.testing)
+      assert(
+        len(calls) == 1,
+        "a syntax error short-circuits before -typecheck; got ${len(calls)} execs",
+      )
+      assert(
+        checker_call_starts_with(harness.system, calls[0], ["swiftc", "-parse"]),
+        "the only exec must be `swiftc -parse`",
+      )
+    },
+  )
+}
+
+pipeline test_authoritative_check_timeout_is_unavailable_not_clean(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "process",
+          method: "exec",
+          when: {timeout_ms: fallback_timeout_seconds() * 1000},
+          result: {
+            status: "timed_out",
+            exit_code: -1,
+            success: false,
+            inline_output: "Command timed out after 3000ms",
+            output_path: "",
+            line_count: 1,
+          },
+        },
+      ],
+      llm: [],
+    },
+    { _ ->
+      const result = authoritative_check_fallback(harness, "/tmp/scratch.swift", "swift")
+      assert(
+        !(result.available ?? true),
+        "a timed-out authoritative checker must be unavailable, not a clean parse: ${to_string(result)}",
+      )
+      assert(result.error_count == 0, "timeout must not invent diagnostics: ${to_string(result)}")
+      assert(
+        (result.provenance ?? "").contains("timed out"),
+        "timeout provenance must explain why the checker is unavailable: ${result.provenance ?? ""}",
+      )
+      const calls = exec_calls(harness.testing)
+      assert(len(calls) == 1, "authoritative check should issue exactly one process exec")
+      assert(
+        checker_call_starts_with(harness.system, calls[0], ["swiftc", "-parse"]),
+        "the timeout regression must exercise the catalog authoritative checker",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// Phase 1 — TypeScript stays a deliberate skip (BLOCKER B).
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * TS must remain `unavailable` (deferred to the agent-driven verify), NOT a new
+ * reactive `tsc` tier. It must not shell out.
+ */
+pipeline test_ts_stays_unavailable_no_tsc_tier(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("anything", 0)], llm: []},
+    { _ ->
+      const result = static_check_fallback(harness, "src/app.ts", "typescript")
+      assert(
+        !(result.available ?? true),
+        "ts must stay unavailable (deferred to verify); got ${to_string(result)}",
+      )
+      assert(
+        len(exec_calls(harness.testing)) == 0,
+        "ts must NOT add a reactive tsc subprocess; got ${len(exec_calls(harness.testing))} exec calls",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// Phase 1 — Move A: coverage derivation (pure function of provenance, item D).
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_diagnostics_coverage_classification(task: any) {
+  assert(diagnostics_coverage("lsp") == "semantic", "lsp is semantic")
+  assert(diagnostics_coverage("ruff") == "semantic", "a static-check tool is semantic")
+  assert(diagnostics_coverage("swiftc") == "semantic", "swiftc -typecheck is semantic")
+  assert(diagnostics_coverage("go vet") == "semantic", "go vet is semantic")
+  assert(diagnostics_coverage("tree-sitter") == "syntactic_only", "tree-sitter is syntax-only")
+  assert(
+    diagnostics_coverage("tree-sitter-parse") == "syntactic_only",
+    "tree-sitter-parse is syntax-only",
+  )
+  assert(
+    diagnostics_coverage("swiftc -parse") == "syntactic_only",
+    "the legacy swiftc -parse is syntax-only",
+  )
+  assert(
+    diagnostics_coverage("") == "unavailable",
+    "empty provenance -> no tier ran -> unavailable",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// Phase 1 — Move A: honest notes on the CLEAN-but-non-semantic and ALL-UNAVAILABLE
+// paths — the real F5 false-clean leak (item #6). NEVER a silent clean.
+
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * LSP absent, file PARSES CLEAN, and no semantic tool ran (ts has no fallback):
+ * the result must carry the honest `syntactic_only` coverage note, NOT a silent
+ * clean. A clean parse does not prove type-correctness.
+ */
+pipeline test_clean_parse_only_emits_syntactic_note(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "app.ts")
+      harness.fs.write_text(path, "export const add = (a: number, b: number): number => a + b\n")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "lsp",
+            method: "diagnostics",
+            unregistered_ok: true,
+            result: {diagnostics: [], error_count: 0, available: false},
+          },
+        ],
+        { _ ->
+          const result = append_diagnostics_to_result(harness, "Edited app.ts", path)
+          assert(
+            result.contains("Coverage: syntactic_only"),
+            "a clean parse with no semantic tier must announce syntactic_only coverage; got: ${result}",
+          )
+          assert(
+            result.contains("does NOT prove type-correctness") && result.contains("run(...)"),
+            "the honest note must warn + point at run(...); got: ${result}",
+          )
+          assert(
+            !result.contains("## Diagnostics ("),
+            "no errors were found, so no error block should render; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_semantic_diagnostics_keep_fix_before_verify_tone(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "app.py")
+      harness.fs.write_text(path, "missing_value\n")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          exec_mock(
+            json_stringify(
+              [
+                {
+                  code: "F821",
+                  message: "undefined name missing_value",
+                  location: {row: 1, column: 1},
+                },
+              ],
+            ),
+            0,
+          ),
+        ],
+        { _ ->
+          const result = append_diagnostics_to_result(harness, "Edited app.py", path)
+          assert(
+            result.contains("## Diagnostics (1 errors, via ruff)"),
+            "semantic diagnostics should still render the ordinary diagnostics block; got: ${result}",
+          )
+          assert(
+            result.contains("-> Fix these errors before running verification."),
+            "semantic diagnostics must keep the strong fix-before-verify tone; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// A real, syntactically VALID TS file: tree-sitter parses it clean, and
+// ts has no semantic fallback, so the only tier that ran is syntax-level.
+/**
+ * Bottom path: LSP absent AND every tier reports unavailable (a language with no
+ * static-check tool whose file also fails to parse-load). The result must label
+ * coverage `unavailable` with the honest note — NOT a silent clean (the exact F5
+ * leak the original early-return produced).
+ */
+pipeline test_all_unavailable_emits_unavailable_note(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "lsp",
+        method: "diagnostics",
+        unregistered_ok: true,
+        result: {diagnostics: [], error_count: 0, available: false},
+      },
+    ],
+    { _ ->
+      const result = append_diagnostics_to_result(
+        harness,
+        "Edited lib/__nonexistent_phase1__.rb",
+        "lib/__nonexistent_phase1__.rb",
+      )
+      assert(
+        result.contains("Coverage: unavailable"),
+        "all-tiers-unavailable must label coverage unavailable, never a silent clean; got: ${result}",
+      )
+      assert(
+        result.contains("does NOT prove type-correctness"),
+        "the all-unavailable path must carry the honest note; got: ${result}",
+      )
+    },
+  )
+}
+
+// A non-existent ruby file: tree-sitter parse has no content (unavailable),
+// ruby has no static-check fallback (unavailable), and the undefined-name
+// pass is unavailable -> NO tier ran. The bottom path must stay honest.
+/**
+ * Regression guard: when a REAL semantic tier (LSP or a static-check tool) runs
+ * CLEAN, the result is returned UNCHANGED — no coverage note noise on the
+ * trustworthy path.
+ */
+pipeline test_semantic_clean_stays_silent(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("[]", 0)],
+    { _ ->
+      const result = append_diagnostics_to_result(harness, "Edited src/foo.py", "src/foo.py")
+      assert(
+        result == "Edited src/foo.py",
+        "a real semantic clean must add nothing; got: ${result}",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// Shell-based static checks read their command from the language catalog. The
+// Python checker uses catalog-owned argv and typed missing-program evidence.
+
+// -------------------------------------------------------------------------------------------------
+
+/** The exact command the next process.exec was asked to run, or "" when none. */
+fn last_exec_command(testing: HarnessTesting) -> string {
+  const calls = exec_calls(testing)
+  guard len(calls) >= 1 else {
+    return ""
+  }
+  return to_string((calls[len(calls) - 1] ?? {})?.params?.command ?? "")
+}
+
+/** The Python checker receives the catalog's arguments and the unquoted path. */
+pipeline test_python_command_uses_catalog_argv(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("[]", 0)], llm: []},
+    { _ ->
+      const path = "/work/not recognized.py"
+      const _ = static_check_fallback(harness, path, "python")
+      const calls = exec_calls(harness.testing)
+      assert(len(calls) == 1, "the Python checker must run once")
+      const argv = calls[0]?.params?.argv ?? []
+      assert(
+        calls[0]?.params?.mode == "argv"
+          && len(argv) > 1
+          && argv[0] == "ruff"
+          && argv[len(argv) - 1] == path,
+        "the Python checker must receive the catalog's argv and the raw file path",
+      )
+    },
+  )
+}
+
+/** GOLDEN: shell (cheap tier) resolves to the EXACT shellcheck command. */
+pipeline test_golden_shell_command_byte_identical(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("[]", 0)], llm: []},
+    { _ ->
+      const _ = static_check_fallback(harness, "/work/deploy.sh", "shell")
+      assert(
+        last_exec_command(harness.testing)
+          == "shellcheck --format=json '/work/deploy.sh' 2>/dev/null",
+        "shell command must be byte-identical; got '${last_exec_command(harness.testing)}'",
+      )
+    },
+  )
+}
+
+/** GOLDEN: go (semantic tier) resolves to `cd $DIR && go vet ./... 2>&1`. */
+pipeline test_golden_go_command_byte_identical(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("", 0)], llm: []},
+    { _ ->
+      const _ = static_check_fallback(harness, "/work/pkg/main.go", "go")
+      assert(
+        last_exec_command(harness.testing) == "cd '/work/pkg' && go vet ./... 2>&1",
+        "go command must be byte-identical; got '${last_exec_command(harness.testing)}'",
+      )
+    },
+  )
+}
+
+/** GOLDEN: swift standalone (semantic tier) resolves to the EXACT swiftc command. */
+pipeline test_golden_swift_command_byte_identical(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {capabilities: [file_exists_mock(false), exec_mock("", 0)], llm: []},
+    { _ ->
+      const _ = static_check_fallback(harness, "/tmp/scratch.swift", "swift")
+      assert(
+        last_exec_command(harness.testing)
+          == "swiftc -typecheck -suppress-warnings '/tmp/scratch.swift' 2>&1",
+        "swift command must be byte-identical; got '${last_exec_command(harness.testing)}'",
+      )
+    },
+  )
+}
+
+/** GOLDEN: rust standalone (semantic tier) resolves to the EXACT rustc command. */
+pipeline test_golden_rust_command_byte_identical(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("single", 0), exec_mock("", 0)], llm: []},
+    { _ ->
+      const _ = static_check_fallback(harness, "/tmp/scratch.rs", "rust")
+      assert(
+        last_exec_command(harness.testing)
+          == "rustc --emit=metadata --error-format=short '/tmp/scratch.rs' -o /dev/null 2>&1",
+        "rust command must be byte-identical; got '${last_exec_command(harness.testing)}'",
+      )
+    },
+  )
+}
+
+/** GOLDEN: c (semantic tier) resolves to `clang -fsyntax-only -Wall <file> 2>&1`. */
+pipeline test_golden_c_command_byte_identical(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("", 0)], llm: []},
+    { _ ->
+      const _ = static_check_fallback(harness, "/tmp/scratch.c", "c")
+      assert(
+        last_exec_command(harness.testing) == "clang -fsyntax-only -Wall '/tmp/scratch.c' 2>&1",
+        "c command must be byte-identical (no project flags); got '${last_exec_command(harness.testing)}'",
+      )
+    },
+  )
+}
+
+/** GOLDEN: cpp (semantic tier) resolves to `clang++ -fsyntax-only -Wall <file> 2>&1`. */
+pipeline test_golden_cpp_command_byte_identical(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("", 0)], llm: []},
+    { _ ->
+      const _ = static_check_fallback(harness, "/tmp/scratch.cpp", "cpp")
+      assert(
+        last_exec_command(harness.testing) == "clang++ -fsyntax-only -Wall '/tmp/scratch.cpp' 2>&1",
+        "cpp command must use clang++ and be byte-identical; got '${last_exec_command(harness.testing)}'",
+      )
+    },
+  )
+}
+
+/** GOLDEN: harn source resolves to the canonical single-file checker command. */
+pipeline test_golden_harn_command_byte_identical(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [exec_mock("{\"schemaVersion\":1,\"ok\":true,\"data\":{\"files\":[]}}", 0)],
+      llm: [],
+    },
+    { _ ->
+      const _ = static_check_fallback(harness, "/work/pipeline.harn", "harn")
+      assert(
+        last_exec_command(harness.testing) == "harn check --json '/work/pipeline.harn'",
+        "harn command must use the canonical JSON checker; got '${last_exec_command(harness.testing)}'",
+      )
+    },
+  )
+}
+
+/**
+ * EMPTY-CATALOG SAFETY: when the catalog cannot be read (no `staticCheck` entry
+ * resolves), `staticcheck_command` returns the in-code default template verbatim
+ * with placeholders substituted — the catalog read is a DRY consolidation, never
+ * a new failure mode on a degraded host.
+ */
+pipeline test_staticcheck_command_falls_back_to_default(harness: Harness, task: any) {
+  // A language with NO staticCheck entry forces the default path.
+  const resolved = staticcheck_command(
+    harness,
+    "language-with-no-static-check-entry",
+    "mytool $FILE 2>/dev/null",
+    "/q/path.x",
+  )
+  assert(
+    resolved == "mytool /q/path.x 2>/dev/null",
+    "empty/missing catalog entry must use the default template verbatim; got '${resolved}'",
+  )
+}
+
+/**
+ * Placeholder substitution covers every runtime hole: $FILE, $DIR, $COMPILER,
+ * $FLAGS — proving the catalog template can express each adapter's command shape.
+ */
+pipeline test_staticcheck_command_substitutes_all_placeholders(harness: Harness, task: any) {
+  const resolved = staticcheck_command(
+    harness,
+    "language-with-no-static-check-entry",
+    "$COMPILER -c $FLAGS$FILE in $DIR",
+    "FILEQ",
+    "DIRQ",
+    "COMP",
+    "FLAGS ",
+  )
+  assert(
+    resolved == "COMP -c FLAGS FILEQ in DIRQ",
+    "all placeholders must substitute; got '${resolved}'",
+  )
+}
+
+/**
+ * Dependency-manifest resolution (advise-never-block). The parser surfaces an
+ * unresolvable coordinate from an sbt resolver dump — the exact scala-feat
+ * failure mode (a hallucinated/nonexistent Maven version that only 404s at
+ * build time). Pure parser → no model, no network, no catalog.
+ */
+pipeline test_manifest_unresolved_diagnostics_parses_sbt(task: any) {
+  const raw = "[info] welcome to sbt\n"
+    + "[warn] unresolved dependency: com.lihaoyi#ujson_3;2.2.0: not found\n"
+    + "[error] sbt.librarymanagement.ResolveException\n"
+  const findings = manifest_unresolved_diagnostics(raw, "dependency-resolution")
+  assert(len(findings) == 1, "one unresolved-dependency line expected; got ${len(findings)}")
+  const first = findings[0] ?? {}
+  assert(
+    (first?.message ?? "").contains("ujson_3;2.2.0"),
+    "message keeps the offending coordinate; got '${first?.message ?? ""}'",
+  )
+  assert((first?.source ?? "") == "dependency-resolution", "source identifies the rung")
+  assert(first?.line == 0, "manifest errors are not line-anchored (line 0)")
+}
+
+/** npm 404 (nonexistent package) is surfaced the same way, cross-ecosystem. */
+pipeline test_manifest_unresolved_diagnostics_parses_npm_404(task: any) {
+  const raw =
+    "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/leftpadx - Not found\n"
+  const findings = manifest_unresolved_diagnostics(raw, "dependency-resolution")
+  assert(len(findings) >= 1, "npm 404 must surface as a diagnostic; got ${len(findings)}")
+}
+
+/** A clean resolver run (all deps resolve) yields ZERO diagnostics — no false alarm. */
+pipeline test_manifest_unresolved_diagnostics_clean(task: any) {
+  const raw = "[info] Updating...\n[info] Resolved dependencies\n[success] Total time: 3 s\n"
+  const findings = manifest_unresolved_diagnostics(raw, "dependency-resolution")
+  assert(len(findings) == 0, "a clean resolve must produce no findings; got ${len(findings)}")
+}
+
+/**
+ * Integration: editing a scala `build.sbt` routes through the catalog's
+ * `dependencyResolve` (sbt update) and surfaces a hallucinated coordinate as
+ * an advisory diagnostic — the end-to-end scala-feat recovery path. Resolver
+ * output is mocked so the test needs no real sbt / network.
+ */
+pipeline test_manifest_resolution_scala_surfaces_unresolved(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("[warn] unresolved dependency: com.lihaoyi#ujson_3;2.2.0: not found\n", 1)],
+    { _ ->
+      const result = static_check_fallback(harness, "build.sbt", "scala")
+      assert(result.available, "scala resolver runs via catalog → available")
+      assert(
+        result.error_count >= 1,
+        "unresolved coordinate must surface; got ${result.error_count ?? -1}",
+      )
+      assert(
+        (result.provenance ?? "") == "dependency-resolution",
+        "provenance identifies the dependency rung; got '${result.provenance ?? ""}'",
+      )
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert((first?.message ?? "").contains("ujson_3;2.2.0"), "keeps the offending coordinate")
+    },
+  )
+}
+
+/**
+ * Advise-never-block + best-effort: a manifest whose resolver isn't installed
+ * (exit 127) falls through to `unavailable` rather than blocking the edit or
+ * crashing — the no-overfit invariant.
+ */
+pipeline test_manifest_resolution_missing_resolver_falls_through(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("sbt: command not found", 127)],
+    { _ ->
+      const result = static_check_fallback(harness, "build.sbt", "scala")
+      assert(!(result.available ?? true), "missing resolver → unavailable, never a hard block")
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// LIVE-PATH LIVENESS (#38): the dependency-resolution rung was DEAD on the real
+// post-edit path because the live caller passes language="" (see
+// `append_diagnostics_to_result` → `static_check_fallback(path, "")`), and a
+// manifest BASENAME's extension (`build.sbt`→`.sbt`, `Cargo.toml`→`.toml`,
+// `go.mod`→`.mod`, `Gemfile`→none) never resolves to its owning language via
+// `language_for_path`. The pre-existing integration tests above masked the bug
+// by passing the language ("scala") DIRECTLY. These reproduce the live
+// signature (empty language + manifest basename) and prove the rung now fires.
+
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * The basename→language reverse map: a manifest filename resolves to its
+ * OWNING language via the catalog's `dependencyResolve.manifests`, even though
+ * the filename's extension does NOT (`.sbt`/`.toml`/`.mod` are not language
+ * extensions; `Gemfile` has none). A non-manifest filename resolves to "" so
+ * callers stay best-effort.
+ */
+pipeline test_language_for_manifest_filename_reverse_map(harness: Harness, task: any) {
+  assert(
+    language_for_manifest_filename(harness, "build.sbt") == "scala",
+    "build.sbt must reverse-map to scala; got '${language_for_manifest_filename(harness, "build.sbt")}'",
+  )
+  assert(
+    language_for_manifest_filename(harness, "Cargo.toml") == "rust",
+    "Cargo.toml must reverse-map to rust; got '${language_for_manifest_filename(harness, "Cargo.toml")}'",
+  )
+  assert(
+    language_for_manifest_filename(harness, "go.mod") == "go",
+    "go.mod must reverse-map to go; got '${language_for_manifest_filename(harness, "go.mod")}'",
+  )
+  assert(
+    language_for_manifest_filename(harness, "Gemfile") == "ruby",
+    "Gemfile (no extension) must reverse-map to ruby; got '${language_for_manifest_filename(harness, "Gemfile")}'",
+  )
+  // A nested path must reverse-map on its BASENAME, not the full path.
+  assert(
+    language_for_manifest_filename(harness, "services/api/Cargo.toml") == "rust",
+    "nested Cargo.toml must reverse-map on basename; got '${language_for_manifest_filename(harness, "services/api/Cargo.toml")}'",
+  )
+  // A source file (not a manifest) must NOT reverse-map.
+  assert(
+    language_for_manifest_filename(harness, "src/main.rs") == "",
+    "a non-manifest source file must reverse-map to ''; got '${language_for_manifest_filename(harness, "src/main.rs")}'",
+  )
+}
+
+/**
+ * REPRODUCES THE DEAD-PATH BUG (#38): the LIVE signature — empty/unprovided
+ * language + a `build.sbt` basename, exactly what `append_diagnostics_to_result`
+ * passes — must now route to the dependency-resolution rung and surface the
+ * hallucinated coordinate. Before the fix this returned `available:false`
+ * ("no cheap fallback for language 'sbt'") because the extension-derived `sbt`
+ * id has no resolver, so the scala-feat hallucinated-deps gap got NO help.
+ * The language is NOT mocked/passed directly (that masking is what hid the bug);
+ * the basename-derivation path is exercised end to end.
+ */
+pipeline test_manifest_resolution_live_empty_language_fires(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("[warn] unresolved dependency: com.lihaoyi#ujson_3;2.2.0: not found\n", 1)],
+    { _ ->
+      const result = static_check_fallback(harness, "build.sbt", "")
+      assert(
+        result.available,
+        "LIVE empty-language build.sbt must route to dependency resolution (was DEAD); got ${to_string(result)}",
+      )
+      assert(
+        (result.provenance ?? "") == "dependency-resolution",
+        "provenance must identify the dependency rung on the live path; got '${result.provenance ?? ""}'",
+      )
+      assert(
+        result.error_count >= 1,
+        "the unresolved coordinate must surface on the live path; got ${result.error_count ?? -1}",
+      )
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert(
+        (first?.message ?? "").contains("ujson_3;2.2.0"),
+        "the offending coordinate must reach the agent on the live path; got '${first?.message ?? ""}'",
+      )
+    },
+  )
+}
+
+/**
+ * Cross-ecosystem liveness: a non-scala manifest (`Cargo.toml`) with the LIVE
+ * empty-language signature also fires the resolver — the fix is catalog-driven,
+ * not scala-specific. `cargo metadata` 404s a nonexistent crate version.
+ */
+pipeline test_manifest_resolution_live_cargo_toml_fires(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      exec_mock(
+        "error: failed to resolve dependencies\n  no matching package named `leftpadxyz` found\n",
+        1,
+      ),
+    ],
+    { _ ->
+      const result = static_check_fallback(harness, "Cargo.toml", "")
+      assert(
+        result.available,
+        "LIVE empty-language Cargo.toml must route to dependency resolution; got ${to_string(result)}",
+      )
+      assert(
+        (result.provenance ?? "") == "dependency-resolution",
+        "Cargo.toml live path must report the dependency rung; got '${result.provenance ?? ""}'",
+      )
+      assert(
+        result.error_count >= 1,
+        "the unresolved crate must surface; got ${result.error_count ?? -1}",
+      )
+    },
+  )
+}
+
+/**
+ * End-to-end through `append_diagnostics_to_result` — the REAL live caller (it
+ * passes language=""). LSP unavailable, file is `build.sbt`, resolver surfaces a
+ * 404. The rendered result must carry the dependency-resolution diagnostic, NOT
+ * a false-clean coverage note. This is the exact path the agent sees in-loop.
+ */
+pipeline test_append_diagnostics_live_manifest_surfaces_unresolved(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "lsp",
+        method: "diagnostics",
+        unregistered_ok: true,
+        result: {diagnostics: [], error_count: 0, available: false},
+        when: {path: "build.sbt"},
+      },
+      exec_mock("[warn] unresolved dependency: com.lihaoyi#ujson_3;2.2.0: not found\n", 1),
+    ],
+    { _ ->
+      const result = append_diagnostics_to_result(harness, "Edited build.sbt", "build.sbt")
+      assert(
+        result.contains("## Diagnostics"),
+        "the live manifest edit must render a diagnostic block, not a clean; got: ${result}",
+      )
+      assert(
+        result.contains("dependency-resolution"),
+        "the diagnostic must name the dependency-resolution rung; got: ${result}",
+      )
+      assert(
+        result.contains("ujson_3;2.2.0"),
+        "the offending coordinate must reach the agent; got: ${result}",
+      )
+    },
+  )
+}
+
+/**
+ * Best-effort preserved: the LIVE empty-language signature on a NON-manifest
+ * file (a plain source extension with no cheap fallback) must NOT spuriously
+ * fire the resolver — it falls through to `unavailable` exactly as before, so
+ * the basename derivation never blocks or misroutes a normal edit.
+ */
+pipeline test_manifest_resolution_live_non_manifest_unaffected(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("should-not-run", 0)], llm: []},
+    { _ ->
+      const result = static_check_fallback(harness, "src/Main.kt", "")
+      assert(
+        !(result.available ?? true),
+        "a non-manifest live edit must stay unavailable, not fire the resolver; got ${to_string(result)}",
+      )
+      assert(
+        len(exec_calls(harness.testing)) == 0,
+        "a non-manifest live edit must not shell out at all; got ${len(exec_calls(harness.testing))} exec calls",
+      )
+    },
+  )
+}
+
+// .kt has no cheap source fallback and is not a dependency manifest.
+
+// -------------------------------------------------------------------------------------------------
+
+// Per-language pre-verify (roadmap #2 + verifier-advisory #27): SCALA forbidden-import scan + ZIG
+// AstGen coverage. The two languages with no cheap static *type* check still get a FAST, actionable
+// pre-verify signal so the model self-corrects next turn instead of only after the slow E2 oracle
+// (the timeouts seen in the meter-holdout gate). Advise-never-block; additive; both directions.
+
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Pure parser seam: the dominant live scala-feat failure mode — `import
+ * scala.util.parsing.json.*` (44 occurrences in the meter-holdout transcripts;
+ * removed from the Scala 3 stdlib, not on the scalatest-only classpath) — must
+ * be detected, line-anchored, and carry actionable Scala-dialect advice. No host
+ * call, no scalac, no network.
+ */
+pipeline test_scala_forbidden_import_diagnostics_detects_parsing_json(harness: Harness, task: any) {
+  const content = "package rulekit\n"
+    + "\n"
+    + "import scala.util.parsing.json.JSON\n"
+    + "\n"
+    + "object RuleSerializer:\n"
+    + "  def toJson(r: Rule): String = \"\"\n"
+  const findings = forbidden_import_diagnostics(harness, content, "scala")
+  assert(
+    len(findings) == 1,
+    "the forbidden parsing.json import must be detected; got ${len(findings)}",
+  )
+  const first = findings[0] ?? {}
+  assert(first?.line == 3, "the import must be line-anchored to line 3; got ${first?.line ?? -1}")
+  assert(
+    (first?.source ?? "") == "scala-forbidden-import",
+    "source must identify the rung; got '${first?.source ?? ""}'",
+  )
+  assert(
+    (first?.message ?? "").contains("removed from the Scala standard library"),
+    "advice must explain WHY it fails (advise-never-block); got '${first?.message ?? ""}'",
+  )
+  assert(
+    (first?.message ?? "").contains("Hand-roll"),
+    "advice must tell the model what to do instead; got '${first?.message ?? ""}'",
+  )
+}
+
+/** The parser-combinators artifact import is the second forbidden marker. */
+pipeline test_scala_forbidden_import_diagnostics_detects_combinator(harness: Harness, task: any) {
+  const content = "import scala.util.parsing.combinator.RegexParsers\n"
+  const findings = forbidden_import_diagnostics(harness, content, "scala")
+  assert(len(findings) == 1, "the combinator import must be detected; got ${len(findings)}")
+  const msg = to_string((findings[0] ?? {})?.message ?? "")
+  assert(
+    msg.contains("scala-parser-combinators"),
+    "advice must name the missing artifact; got '${msg}'",
+  )
+}
+
+/**
+ * NO FALSE POSITIVE (the other direction): a correct scala file that hand-rolls
+ * JSON with only stdlib + scalatest imports must produce ZERO findings, AND an
+ * incidental mention of the forbidden name inside a NON-import line (a comment)
+ * must NOT trip the rule — only `import `-prefixed lines are scanned.
+ */
+pipeline test_scala_forbidden_import_diagnostics_clean_no_false_positive(
+  harness: Harness,
+  task: any,
+) {
+  const content = "package rulekit\n"
+    + "\n"
+    + "import scala.collection.mutable\n"
+    + "// NB: we deliberately do NOT use scala.util.parsing.json (removed in Scala 3)\n"
+    + "object RuleSerializer:\n"
+    + "  def toJson(r: Rule): String = s\"{}\"\n"
+  const findings = forbidden_import_diagnostics(harness, content, "scala")
+  assert(
+    len(findings) == 0,
+    "a clean file (forbidden name only in a comment) must NOT trip the rule; got ${len(findings)} findings: ${to_string(findings)}",
+  )
+}
+
+/**
+ * Integration through `static_check_fallback`: a `.scala` source edit with a
+ * forbidden import routes to the scala adapter and yields a diagnostic envelope
+ * (`available == true`) with the advisory finding. Uses a real temp file so the
+ * `host_read_text_best_effort` read exercises the live read path.
+ */
+pipeline test_scala_fallback_surfaces_forbidden_import(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "RuleSerializer.scala")
+      harness.fs.write_text(
+        path,
+        "package rulekit\nimport scala.util.parsing.json.JSON\nobject RuleSerializer\n",
+      )
+      const result = static_check_fallback(harness, path, "scala")
+      assert(result.available, "a forbidden import must make the scala check available")
+      assert(
+        result.error_count == 1,
+        "one advisory finding expected; got ${result.error_count ?? -1}",
+      )
+      assert(
+        (result.provenance ?? "") == "scala-forbidden-import",
+        "provenance must identify the forbidden-import rung; got '${result.provenance ?? ""}'",
+      )
+      assert(
+        diagnostics_coverage(result.provenance ?? "") == "semantic",
+        "the forbidden-import advisory must classify as semantic; got '${diagnostics_coverage(result.provenance ?? "")}'",
+      )
+    },
+  )
+}
+
+// The advisory must classify as `semantic` (a known-unresolvable import is a
+// high-confidence build failure, not a mere syntax hint), so the model is not
+// told to also "run the build to catch type errors" for a guaranteed failure.
+/**
+ * NO FALSE CLEAN (the other direction): a CORRECT `.scala` source file with no
+ * forbidden import must NOT report a clean — Scala type errors still need the
+ * real build — so the adapter stays `unavailable` and the caller keeps the
+ * honest coverage note. It must NOT emit `available:true` with zero findings.
+ */
+pipeline test_scala_fallback_clean_file_stays_unavailable(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "Clean.scala")
+      harness.fs.write_text(
+        path,
+        "package rulekit\nimport scala.collection.mutable.ListBuffer\nobject Clean\n",
+      )
+      const result = static_check_fallback(harness, path, "scala")
+      assert(
+        !(result.available ?? true),
+        "a clean scala file must stay unavailable (no false clean — type check deferred to build); got ${to_string(result)}",
+      )
+      assert(
+        (result.provenance ?? "").contains("no forbidden import"),
+        "provenance must explain the deferral; got '${result.provenance ?? ""}'",
+      )
+    },
+  )
+}
+
+/**
+ * ADVISE-NEVER-BLOCK end-to-end: editing a `.scala` source with a forbidden
+ * import through `append_diagnostics_to_result` (the REAL live caller, which
+ * passes language="") must render the advisory in the `## Diagnostics` block —
+ * NOT a false-clean coverage note — so the model sees it next turn. The edit is
+ * never hard-blocked; the advisory is appended to the edit result.
+ */
+pipeline test_append_diagnostics_scala_forbidden_import_advises(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "RuleSerializer.scala")
+      harness.fs.write_text(
+        path,
+        "package rulekit\nimport scala.util.parsing.json.JSON\nobject RuleSerializer\n",
+      )
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "lsp",
+            method: "diagnostics",
+            unregistered_ok: true,
+            result: {diagnostics: [], error_count: 0, available: false},
+          },
+        ],
+        { _ ->
+          const result = append_diagnostics_to_result(harness, "Edited RuleSerializer.scala", path)
+          assert(
+            result.contains("## Diagnostics"),
+            "a forbidden scala import must render a diagnostic block, not a clean; got: ${result}",
+          )
+          assert(
+            result.contains("scala-forbidden-import"),
+            "the diagnostic must name the forbidden-import rung; got: ${result}",
+          )
+          assert(
+            result.contains("removed from the Scala standard library"),
+            "the actionable advice must reach the agent; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// Scala 3 authoritative-check banner parser. `scalac -Ystop-after:parser` (the
+// scala authoritativeCheck command) emits a MULTI-LINE banner diagnostic; the
+// `file:line:col` triple lives on the `-- [Exxx] ... Error: file:line:col ---`
+// banner line, not the standard single-line positional shape. `parse_scala3_errors`
+// must extract it (and stay empty on a clean parse).
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_parse_scala3_errors_extracts_located_banner(task: any) {
+  // The real `scalac -Ystop-after:parser -color:never` output shape.
+  const raw = "-- [E018] Syntax Error: Foo.scala:2:26 -----------------------------------------\n"
+    + "2 |  def f(x: Int): Int = x +\n"
+    + "  |                          ^\n"
+    + "  |                          expression expected but unindent found\n"
+  const findings = parse_scala3_errors(raw, "authoritative-check (scala)")
+  assert(len(findings) == 1, "exactly one located error must be parsed; got ${len(findings)}")
+  const first = findings[0] ?? {}
+  assert((first?.line ?? 0) == 2, "the error line must be 2; got ${first?.line ?? 0}")
+  assert((first?.column ?? 0) == 26, "the error column must be 26; got ${first?.column ?? 0}")
+  assert(
+    (first?.severity_label ?? "") == "ERROR",
+    "a parser-stage syntax error is an ERROR; got '${first?.severity_label ?? ""}'",
+  )
+}
+
+pipeline test_parse_scala3_errors_empty_on_clean_parse(task: any) {
+  // A clean `-Ystop-after:parser` run prints nothing on stdout/stderr → no banner.
+  assert(
+    len(parse_scala3_errors("", "authoritative-check (scala)")) == 0,
+    "empty output => no findings",
+  )
+  assert(
+    len(parse_scala3_errors("compiling 1 file to target\n", "authoritative-check (scala)")) == 0,
+    "non-banner output must not be mistaken for an error",
+  )
+}
+
+pipeline test_parse_php_lint_errors_extracts_parse_error(task: any) {
+  const raw =
+    "PHP Parse error:  syntax error, unexpected token \"}\", expecting end of file in /tmp/Broken.php on line 7\n"
+    + "Errors parsing /tmp/Broken.php\n"
+  const findings = parse_php_lint_errors(raw, "authoritative-check (php)")
+  assert(len(findings) == 1, "exactly one php -l parse error must be parsed; got ${len(findings)}")
+  const first = findings[0] ?? {}
+  assert((first?.line ?? 0) == 7, "the PHP error line must be 7; got ${first?.line ?? 0}")
+  assert((first?.column ?? -1) == 0, "php -l does not report columns; got ${first?.column ?? -1}")
+  assert(
+    (first?.message ?? "").contains("unexpected token"),
+    "message must preserve the php -l syntax text; got '${first?.message ?? ""}'",
+  )
+}
+
+pipeline test_parse_php_lint_errors_empty_on_clean_parse(task: any) {
+  assert(
+    len(
+      parse_php_lint_errors(
+        "No syntax errors detected in /tmp/Clean.php\n",
+        "authoritative-check (php)",
+      ),
+    )
+      == 0,
+    "clean php -l output must not produce findings",
+  )
+}
+
+pipeline test_static_check_fallback_php_uses_catalog_authoritative_parser(
+  harness: Harness,
+  task: any,
+) {
+  const raw =
+    "PHP Parse error:  syntax error, unexpected token \"}\", expecting end of file in src/Broken.php on line 7\n"
+    + "Errors parsing src/Broken.php\n"
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock(raw, 255)],
+    { _ ->
+      const result = static_check_fallback(harness, "src/Broken.php", "php")
+      assert(result.available, "php authoritative checker must be available")
+      assert(result.error_count == 1, "php lint parse error must surface; got ${to_string(result)}")
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert(first?.line == 7, "php lint parser must recover the line; got ${first?.line ?? -1}")
+      assert(
+        (first?.source ?? "") == "authoritative-check (php)",
+        "php lint diagnostics must preserve authoritative-check provenance; got '${first?.source ?? ""}'",
+      )
+      const call = exec_calls(harness.testing)[0] ?? {}
+      assert(checker_call_starts_with(harness.system, call, ["php", "-l"]), "php must run php -l")
+      assert(to_string(call?.params?.command ?? "").contains("src/Broken.php"), "file path")
+    },
+  )
+}

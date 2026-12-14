@@ -1,0 +1,77 @@
+//! Messages from background workers to the single-threaded UI frame loop.
+//!
+//! Keeping this transport contract outside [`super::App`] prevents unrelated
+//! worker-facing types from growing the already large application state module.
+
+/// An update posted by background work (for example, a connected service's
+/// sign-in) back to the frame loop. The loop drains these on the main thread, so
+/// commands can perform long-running work without blocking the UI.
+#[derive(Debug)]
+pub enum BackgroundUpdate {
+    /// Goal cleanup for a cleared conversation completed off the UI thread.
+    SessionGoalCleared {
+        session_id: String,
+        result: Result<(), String>,
+    },
+    /// Append a notice to the transcript and status bar.
+    Notice(String),
+    /// A connected-service setup process finished successfully. Apply the
+    /// durable enablement choice and refresh the host's next-turn projection on
+    /// the UI thread; the background worker never mutates application state.
+    ConnectedServiceReady {
+        service: burin_tui_util::connected_services::ConnectedService,
+        message: String,
+    },
+    /// A background-driven program runner (`/run`) needs an approval decision.
+    /// The loop parks `request` on the existing approval modal; the user's
+    /// choice is sent back through `reply` so the runner's own engine transport
+    /// can answer its `session/request_permission`.
+    ApprovalRequested {
+        request: Box<burin_tui_render::ApprovalRequest>,
+        reply: std::sync::mpsc::Sender<crate::commands::run_program::ProgramApprovalDecision>,
+    },
+    /// The pre-turn Git checkpoint for a submitted prompt finished. The loop
+    /// releases [`PendingCheckpointSubmission`] to the engine (or reports why
+    /// it could not). Carried as an update rather than done inline because
+    /// checkpointing shells out to Git across the whole worktree, which is
+    /// seconds of work the input/render thread must not spend.
+    ///
+    /// `ticket` names the submission the worker was started for. A worker
+    /// outlives an Esc, so by the time it reports a newer prompt may be parked
+    /// on its own checkpoint; only the matching submission may be released.
+    PromptCheckpointReady {
+        ticket: u64,
+        outcome: PromptCheckpointOutcome,
+    },
+}
+
+/// A submitted prompt held while its pre-turn checkpoint is being taken.
+#[derive(Debug, Clone)]
+pub struct PendingCheckpointSubmission {
+    /// The prompt text as it will be sent (an images-only turn carries its
+    /// generated label here).
+    pub text: String,
+    /// The ACP content blocks built from the composer's chips and images.
+    pub blocks: Vec<serde_json::Value>,
+    /// The raw line the user typed, restored to the composer if the checkpoint
+    /// fails or the user cancels, so a failure never eats their prompt.
+    pub typed_prompt: String,
+    /// The transcript bubble echoed on Enter, retracted if the turn never
+    /// starts.
+    pub echoed_message_id: String,
+    /// Which checkpoint worker this submission waits on. Unique per submit.
+    pub ticket: u64,
+}
+
+/// What the checkpoint worker found.
+#[derive(Debug)]
+pub enum PromptCheckpointOutcome {
+    /// A checkpoint exists; its id is the undo point for this run.
+    Created(String),
+    /// This workspace is not a Git worktree, so there is nothing to snapshot.
+    /// An ordinary state, not a failure: the prompt still goes out.
+    Unavailable,
+    /// Git is present but the snapshot failed. The prompt is not sent, because
+    /// the user asked for a safety net and does not have one.
+    Failed(String),
+}

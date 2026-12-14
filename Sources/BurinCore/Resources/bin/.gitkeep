@@ -1,0 +1,2 @@
+# Keeps Resources/bin present so SwiftPM resolves .copy("Resources/bin") before
+# scripts/fetch-harn.sh populates the real harn binaries (which are gitignored).

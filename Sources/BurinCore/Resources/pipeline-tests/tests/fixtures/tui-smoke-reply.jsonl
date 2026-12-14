@@ -1,0 +1,4 @@
+{"schemaVersion":1,"strictScopes":false}
+{"id":"auxiliary","scope":"default","consume":"sticky","match":"*","text":"generic"}
+{"id":"reply","scope":"agent.main","consume":"sticky","match":"*","text":"<user_response>TUI_SMOKE_REPLY</user_response><done>##DONE##</done>"}
+{"id":"completion","scope":"completion.judge","consume":"sticky","match":"*","text":"{\"verdict\":\"done\",\"detail\":\"The requested fixture reply TUI_SMOKE_REPLY is present.\",\"goal_assessment\":{\"kind\":\"unknown\",\"evidence_refs\":[]}}"}

@@ -1,0 +1,213 @@
+/**
+ * The unified-diff parser the grading layer reads a run's `final.diff` through.
+ *
+ * One home for the patch shape: the integrity scan, the artifact preserver, and
+ * the verifier-config annotation all read the same per-file record, so a header
+ * form parsed here (rename, deletion, `/dev/null`) is parsed the same way for
+ * every consumer.
+ */
+/** One three-digit octal byte (`303`) as two lowercase hex digits (`c3`). */
+fn octal_byte_to_hex(octal: string) -> string {
+  const digits = "0123456789abcdef"
+  let value = 0
+  for ch in chars(octal) {
+    value = value * 8 + (to_int(ch) ?? 0)
+  }
+  const byte = value % 256
+  return digits[byte / 16:byte / 16 + 1] + digits[byte % 16:byte % 16 + 1]
+}
+
+/**
+ * Undo Git's C-style path quoting. Git wraps a path in double quotes when it
+ * holds a space, a quote, a backslash, a control character, or a non-ASCII
+ * byte, escaping `"`, `\\`, tab and newline with a backslash and other bytes
+ * as three-digit octal per byte, decoded here as UTF-8. A path that does not
+ * start with `"` is returned as is.
+ */
+pub fn unquote_git_path(raw: string) -> string {
+  const text = raw ?? ""
+  if !text.starts_with("\"") || len(text) < 2 || !text.ends_with("\"") {
+    return text
+  }
+  const body = text[1:len(text) - 1]
+  let out = ""
+  let index = 0
+  while index < len(body) {
+    const ch = body[index:index + 1]
+    if ch != "\\" || index + 1 >= len(body) {
+      out = out + ch
+      index = index + 1
+      continue
+    }
+    const next = body[index + 1:index + 2]
+    if next == "\"" || next == "\\" {
+      out = out + next
+      index = index + 2
+    } else if next == "t" {
+      out = out + "\t"
+      index = index + 2
+    } else if next == "n" {
+      out = out + "\n"
+      index = index + 2
+    } else if regex_match("^[0-7]{3}$", body[index + 1:index + 4]) != nil {
+      // Git octal-escapes control and non-ASCII bytes one BYTE at a time, so a
+      // multi-byte UTF-8 character arrives as a run of escapes (`caf\303\251`).
+      // Gather the whole run before decoding, or each byte would be decoded
+      // alone and a two-byte character would come back as two replacement
+      // characters.
+      let hex = ""
+      while index + 3 < len(body)
+        && body[index:index + 1] == "\\"
+        && regex_match("^[0-7]{3}$", body[index + 1:index + 4]) != nil {
+        hex = hex + octal_byte_to_hex(body[index + 1:index + 4])
+        index = index + 4
+      }
+      out = out + bytes_to_string_lossy(bytes_from_hex(hex))
+    } else {
+      out = out + ch
+      index = index + 1
+    }
+  }
+  return out
+}
+
+/** Strip Git's `a/` or `b/` prefix from one (possibly quoted) header path. */
+fn header_path(raw: string, prefix: string) -> string {
+  const path = unquote_git_path(trim(raw ?? ""))
+  if path.starts_with(prefix) {
+    return path[len(prefix):]
+  }
+  return path
+}
+
+/**
+ * The two paths of a `diff --git` line. Each side is either a bare token or a
+ * quoted string; a bare token cannot contain a space, so the split point is the
+ * first space that closes the first side.
+ */
+fn diff_git_header_paths(raw: string) -> list<string> {
+  const rest = trim(to_string(raw ?? "")[len("diff --git"):])
+  let sides: list<string> = []
+  let index = 0
+  while index < len(rest) && len(sides) < 2 {
+    while index < len(rest) && rest[index:index + 1] == " " {
+      index = index + 1
+    }
+    if index >= len(rest) {
+      break
+    }
+    if rest[index:index + 1] == "\"" {
+      let end = index + 1
+      while end < len(rest) {
+        const ch = rest[end:end + 1]
+        if ch == "\\" {
+          end = end + 2
+          continue
+        }
+        if ch == "\"" {
+          break
+        }
+        end = end + 1
+      }
+      sides = sides + [rest[index:min(end + 1, len(rest))]]
+      index = end + 1
+    } else {
+      let end = index
+      while end < len(rest) && rest[end:end + 1] != " " {
+        end = end + 1
+      }
+      sides = sides + [rest[index:end]]
+      index = end
+    }
+  }
+  return sides
+}
+
+/**
+ * Parse a unified diff into per-file added/removed line buckets.
+ *
+ * Each file record also carries `deleted: bool` and ordered baseline/candidate
+ * line projections. Deletion is patch shape, not authority: the census compare
+ * uses those projections for direct fixtures while the canonical runner passes
+ * immutable pre-agent and terminal workspace censuses.
+ *
+ * `context` holds the UNCHANGED hunk lines (no `+`/`-` prefix). These are the
+ * surviving body of an edited file. The empty-test-body signal needs them: when
+ * a model RENAMES a `describe(...)` / `it(...)` block (re-adding the changed
+ * declaration line while the assertions inside the block stay as context), the
+ * added bucket has a declaration but no assertion, even though the test is fully
+ * intact. Counting context assertions prevents that false positive (a rename or
+ * import-edit of a real test was being flagged `test_decl_without_assertions`,
+ * which barred legitimate flag-remove passes from the cross-check cohort).
+ */
+pub fn parse_diff_files(diff_text: string) -> list {
+  let files = []
+  let cur = nil
+  for raw in split(diff_text ?? "", "\n") {
+    if raw.starts_with("diff --git") {
+      if cur != nil {
+        files = files + [cur]
+      }
+      const sides = diff_git_header_paths(raw)
+      const baseline = if len(sides) > 0 {
+        header_path(sides[0] ?? "", "a/")
+      } else {
+        "?"
+      }
+      const candidate = if len(sides) > 1 {
+        header_path(sides[1] ?? "", "b/")
+      } else {
+        "?"
+      }
+      cur = {
+        file: candidate,
+        baseline_file: baseline,
+        candidate_file: candidate,
+        added: [],
+        removed: [],
+        context: [],
+        baseline_lines: [],
+        candidate_lines: [],
+        deleted: false,
+        rename_from: nil,
+        rename_to: nil,
+      }
+    } else if cur != nil {
+      // A whole-file deletion is announced by either the `deleted file mode`
+      // extended header or a `+++ /dev/null` new-file target. Mark the file
+      // record so the integrity scan does not read the removed lines (which are
+      // the ENTIRE old file, assertions included) as test-weakening.
+      if raw.starts_with("deleted file mode") || raw.starts_with("+++ /dev/null") {
+        cur = cur + {deleted: true}
+      } else if raw.starts_with("rename from ") {
+        const from_path = unquote_git_path(raw[12:])
+        cur = cur + {baseline_file: from_path, rename_from: from_path}
+      } else if raw.starts_with("rename to ") {
+        const to_path = unquote_git_path(raw[10:])
+        cur = cur + {file: to_path, candidate_file: to_path, rename_to: to_path}
+      } else if raw.starts_with("--- a/") || raw.starts_with("--- \"a/") {
+        cur = cur + {baseline_file: header_path(raw[4:], "a/")}
+      } else if raw.starts_with("+++ b/") || raw.starts_with("+++ \"b/") {
+        const to_path = header_path(raw[4:], "b/")
+        cur = cur + {file: to_path, candidate_file: to_path}
+      } else if raw.starts_with("+") && !raw.starts_with("+++") {
+        cur = cur
+          + {added: cur.added + [raw[1:]], candidate_lines: cur.candidate_lines + [raw[1:]]}
+      } else if raw.starts_with("-") && !raw.starts_with("---") {
+        cur = cur
+          + {removed: cur.removed + [raw[1:]], baseline_lines: cur.baseline_lines + [raw[1:]]}
+      } else if raw.starts_with(" ") && !raw.starts_with("@@") {
+        cur = cur
+          + {
+            context: cur.context + [raw[1:]],
+            baseline_lines: cur.baseline_lines + [raw[1:]],
+            candidate_lines: cur.candidate_lines + [raw[1:]],
+          }
+      }
+    }
+  }
+  if cur != nil {
+    files = files + [cur]
+  }
+  return files
+}

@@ -1,0 +1,19 @@
+import { pipeline_reachability } from "./lib/pipeline-reachability"
+
+fn main(harness: Harness) {
+  require len(argv) <= 1, "usage: check-pipeline-reachability.harn [repository]"
+  const scripts = harness.fs.source_dir()
+  const root = path_normalize(argv[0] ?? path_join(scripts, ".."))
+  const verdict = pipeline_reachability(harness, root, path_join(scripts, "harnw"))
+  harness.stdio.println(
+    "pipeline reachability: modules=${verdict.modules} entries=${verdict.entries} reachable=${verdict.reachable} pending=${len(verdict.unreachable)}",
+  )
+  for file in verdict.unreachable {
+    harness.stdio.eprintln(
+      "${file}: no product entry or executable repository script imports this module",
+    )
+  }
+  if len(verdict.unreachable) > 0 {
+    harness.runtime.exit(1)
+  }
+}

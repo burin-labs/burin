@@ -1,0 +1,76 @@
+{
+  "title": "Connected-service admission cases",
+  "description": "The shared decision table for which connectors reach the agent's tool surface. Burin resolves this twice — Swift's ConnectedServicesSettings.admittedIdentifiers(usable:) for the IDE and headless Swift hosts, Rust's ConnectedServicesConfig::admitted_ids for the TUI and headless binaries — because the two hosts share no code. Both are tested against this table, so the surfaces cannot drift into disagreeing about what the agent can see (bc#6257, bc#6294). 'usable' is what Harn's connector registry reports; 'enabled' and 'disabled' are the user's explicit overrides in ~/.burin/config.json.",
+  "cases": [
+    {
+      "name": "a usable connector is admitted without a Burin enable",
+      "usable": ["duffel"],
+      "enabled": [],
+      "disabled": [],
+      "admitted": ["duffel"]
+    },
+    {
+      "name": "an explicit decline outranks a usable connector",
+      "usable": ["duffel", "google_workspace"],
+      "enabled": [],
+      "disabled": ["duffel"],
+      "admitted": ["google_workspace"]
+    },
+    {
+      "name": "an explicit enable survives an unavailable registry",
+      "usable": [],
+      "enabled": ["duffel"],
+      "disabled": [],
+      "admitted": ["duffel"]
+    },
+    {
+      "name": "a decline outranks the user's own earlier enable",
+      "usable": ["duffel"],
+      "enabled": ["duffel"],
+      "disabled": ["duffel"],
+      "admitted": []
+    },
+    {
+      "name": "the registry and the enable list are unioned, not intersected",
+      "usable": ["duffel"],
+      "enabled": ["google_workspace"],
+      "disabled": [],
+      "admitted": ["duffel", "google_workspace"]
+    },
+    {
+      "name": "a connector named by both sources is admitted once",
+      "usable": ["duffel"],
+      "enabled": ["duffel"],
+      "disabled": [],
+      "admitted": ["duffel"]
+    },
+    {
+      "name": "admission is ordered by connector id",
+      "usable": ["google_workspace", "duffel"],
+      "enabled": [],
+      "disabled": [],
+      "admitted": ["duffel", "google_workspace"]
+    },
+    {
+      "name": "a connector Burin has never heard of is admitted on Harn's word",
+      "usable": ["some_future_connector"],
+      "enabled": [],
+      "disabled": [],
+      "admitted": ["some_future_connector"]
+    },
+    {
+      "name": "a decline for a connector that is no longer usable is inert",
+      "usable": [],
+      "enabled": [],
+      "disabled": ["duffel"],
+      "admitted": []
+    },
+    {
+      "name": "nothing usable and nothing chosen admits nothing",
+      "usable": [],
+      "enabled": [],
+      "disabled": [],
+      "admitted": []
+    }
+  ]
+}

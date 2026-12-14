@@ -1,0 +1,147 @@
+// Honesty regressions for the post-edit diagnostics render header. The header
+// is what the model reads first, so it may not claim more authority than the
+// tier that produced the rows: an advisory-only result is never "N errors", a
+// mixed result counts each kind, and a capped row list says how much it hides.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { append_diagnostics_to_result } from "../../pipelines/lib/tools/post-edit-diagnostics"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import {
+  exec_mock,
+  pin_static_pattern_version_gate,
+  pin_toolchain_version,
+} from "./static_check_fallback_test_helpers"
+
+fn rendered_unchecked_edit(harness: Harness, input: dict) -> string {
+  return with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "answer.txt")
+      harness.fs.write_text(path, "answer\n")
+      return with_capability_fixtures(
+        harness.testing,
+        [{capability: "runtime", method: "pipeline_input", result: input, repeat: true}],
+        { _ -> append_diagnostics_to_result(harness, "Edited answer.txt", path) },
+      )
+    },
+  )
+}
+
+pipeline test_non_semantic_note_uses_explicit_active_verifier(harness: Harness, task: any) {
+  const result = rendered_unchecked_edit(harness, {verify_command: "npm test -- --runInBand"})
+  assert(result.contains("Use raw verify({}) to run the active verifier"), result)
+  assert(!result.contains("project's build/tests via run(...)"), result)
+}
+
+pipeline test_non_semantic_note_uses_session_goal_verifier(harness: Harness, task: any) {
+  const sid = "post-edit-session-goal-verifier"
+  reset_session_goal(harness.agent, sid)
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix the parser",
+    {verify_command: "npm test -- --runInBand"},
+  )
+  const result = rendered_unchecked_edit(harness, {session_id: sid})
+  assert(result.contains("Use raw verify({}) to run the active verifier"), result)
+  assert(!result.contains("project's build/tests via run(...)"), result)
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_non_semantic_note_keeps_run_fallback_without_verifier(harness: Harness, task: any) {
+  const result = rendered_unchecked_edit(harness, {})
+  assert(result.contains("project's build/tests via run(...)"), result)
+  assert(!result.contains("Use raw verify({})"), result)
+}
+
+/**
+ * The render shows at most 8 rows while the count stays uncapped, so a bare
+ * "23 errors" above 8 rows reads as the whole story. The header must name the
+ * truncation.
+ */
+pipeline test_diagnostics_header_names_row_truncation(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "app.ts")
+      let source = ""
+      for index in range(23) {
+        source = source + "const value${index} = ;\n"
+      }
+      harness.fs.write_text(path, source)
+      const result = append_diagnostics_to_result(harness, "Edited app.ts", path)
+      assert(
+        result.contains("## Diagnostics (23 errors, via tree-sitter-parse; showing 8 of 23)"),
+        "a capped row list must say how much it hides; got: ${result}",
+      )
+    },
+  )
+}
+
+/** An untruncated result must not grow a truncation note. */
+pipeline test_diagnostics_header_omits_truncation_when_complete(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "app.py")
+      harness.fs.write_text(path, "missing_value\n")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          exec_mock(
+            json_stringify(
+              [{code: "F821", message: "cannot find symbol", location: {row: 1, column: 1}}],
+            ),
+            0,
+          ),
+        ],
+        { _ ->
+          const result = append_diagnostics_to_result(harness, "Edited app.py", path)
+          assert(
+            result.contains("## Diagnostics (1 errors, via ruff)"),
+            "a complete row list keeps the plain header; got: ${result}",
+          )
+          assert(!result.contains("showing"), "nothing was hidden; got: ${result}")
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A mixed envelope — one version-gated ADVISORY plus one version-agnostic ERROR
+ * — must count each kind in the header and show both kinds of row. Before this,
+ * the header counted every finding as an error, and the ADVISORY rows were
+ * partitioned out of the render and then never emitted at all.
+ */
+pipeline test_mixed_severity_render_counts_each_kind(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "main.zig")
+      harness.fs.write_text(
+        path,
+        "var parser = std.json.Parser.init(allocator, false);\ndefer {\n"
+          + "    allocator.free(items);\n};\n",
+      )
+      pin_toolchain_version(harness, {zig: "0.13.0"})
+      pin_static_pattern_version_gate(harness.runtime, "on")
+      with_capability_fixtures(
+        harness.testing,
+        [exec_mock("zsh: command not found: zig", 127)],
+        { _ ->
+          const result = append_diagnostics_to_result(harness, "Edited main.zig", path)
+          assert(
+            result.contains("errors, via zig-static-catalog; 1 advisories"),
+            "a mixed envelope must count each kind separately; got: ${result}",
+          )
+          assert(
+            result.contains("ADVISORY: ") && result.contains("ERROR: "),
+            "both kinds of row must reach the receipt; got: ${result}",
+          )
+        },
+      )
+      pin_static_pattern_version_gate(harness.runtime, nil)
+      pin_toolchain_version(harness, nil)
+    },
+  )
+}

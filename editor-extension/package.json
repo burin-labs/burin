@@ -1,0 +1,200 @@
+{
+  "name": "burin-code",
+  "displayName": "Burin Code",
+  "description": "%description%",
+  "version": "0.1.0",
+  "publisher": "burin-labs",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/burin-labs/burin"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "keywords": [
+    "burin",
+    "harn",
+    "agent",
+    "coding"
+  ],
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "activationEvents": [
+    "onStartupFinished",
+    "onCommand:burin.startOrAttach",
+    "onCommand:burin.newSession",
+    "onCommand:burin.attachSession",
+    "onCommand:burin.sendSelectedContext",
+    "onCommand:burin.approveRequest",
+    "onCommand:burin.denyRequest",
+    "onCommand:burin.copySessionLink",
+    "onCommand:burin.shareSession",
+    "onCommand:burin.exportSession",
+    "onCommand:burin.showWorkflowTriggerRuns",
+    "onCommand:burin.openNative",
+    "onCommand:burin.refreshStatus"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "burin.startOrAttach",
+        "title": "%burin.startOrAttach.title%",
+        "category": "Burin"
+      },
+      {
+        "command": "burin.newSession",
+        "title": "%burin.newSession.title%",
+        "category": "Burin"
+      },
+      {
+        "command": "burin.attachSession",
+        "title": "%burin.attachSession.title%",
+        "category": "Burin"
+      },
+      {
+        "command": "burin.sendSelectedContext",
+        "title": "%burin.sendSelectedContext.title%",
+        "category": "Burin"
+      },
+      {
+        "command": "burin.approveRequest",
+        "title": "%burin.approveRequest.title%",
+        "category": "Burin"
+      },
+      {
+        "command": "burin.denyRequest",
+        "title": "%burin.denyRequest.title%",
+        "category": "Burin"
+      },
+      {
+        "command": "burin.copySessionLink",
+        "title": "%burin.copySessionLink.title%",
+        "category": "Burin"
+      },
+      {
+        "command": "burin.shareSession",
+        "title": "%burin.shareSession.title%",
+        "category": "Burin"
+      },
+      {
+        "command": "burin.exportSession",
+        "title": "%burin.exportSession.title%",
+        "category": "Burin"
+      },
+      {
+        "command": "burin.showWorkflowTriggerRuns",
+        "title": "%burin.showWorkflowTriggerRuns.title%",
+        "category": "Burin"
+      },
+      {
+        "command": "burin.openNative",
+        "title": "%burin.openNative.title%",
+        "category": "Burin"
+      },
+      {
+        "command": "burin.refreshStatus",
+        "title": "%burin.refreshStatus.title%",
+        "category": "Burin"
+      }
+    ],
+    "configuration": {
+      "title": "Burin",
+      "properties": {
+        "burin.serverUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8787",
+          "description": "%burin.serverUrl.description%"
+        },
+        "burin.serverToken": {
+          "type": "string",
+          "default": "",
+          "description": "%burin.serverToken.description%"
+        },
+        "burin.command": {
+          "type": "string",
+          "default": "burin",
+          "description": "%burin.command.description%"
+        },
+        "burin.nativeUriScheme": {
+          "type": "string",
+          "default": "burin",
+          "description": "%burin.nativeUriScheme.description%"
+        },
+        "burin.statusPollIntervalSeconds": {
+          "type": "number",
+          "default": 15,
+          "minimum": 0,
+          "description": "%burin.statusPollIntervalSeconds.description%"
+        },
+        "burin.includeOpenTabPaths": {
+          "type": "boolean",
+          "default": true,
+          "description": "%burin.includeOpenTabPaths.description%"
+        }
+      }
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "burin.startOrAttach"
+        },
+        {
+          "command": "burin.newSession"
+        },
+        {
+          "command": "burin.attachSession"
+        },
+        {
+          "command": "burin.sendSelectedContext"
+        },
+        {
+          "command": "burin.approveRequest"
+        },
+        {
+          "command": "burin.denyRequest"
+        },
+        {
+          "command": "burin.openNative"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "burin.sendSelectedContext",
+          "group": "navigation@50"
+        }
+      ]
+    }
+  },
+  "packageManager": "pnpm@11.14.0+sha512.66c1ac4c7d4762d6d7dde44c7f3e5a73591ed0a0806e751d4ed32d4f004f25b2285a906b1fd8a9e3e621df3b4e2858bf88e50e0cf626bedbe977fe434a5caf85",
+  "scripts": {
+    "clean": "rm -rf out *.vsix",
+    "compile": "tsc -p ./",
+    "typecheck": "tsc --noEmit -p ./",
+    "lint": "eslint 'src/**/*.ts'",
+    "lint:fix": "eslint --fix 'src/**/*.ts'",
+    "format": "prettier --write 'src/**/*.ts'",
+    "format:check": "prettier --check 'src/**/*.ts'",
+    "knip": "knip",
+    "test": "pnpm run compile && node --test test/*.test.js",
+    "build": "pnpm run lint && pnpm run typecheck && pnpm test",
+    "package": "pnpm run build && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.5",
+    "@types/vscode": "1.90.0",
+    "@vscode/vsce": "^4.0.0",
+    "eslint": "^10.13.0",
+    "eslint-config-prettier": "^10.1.8",
+    "knip": "^6.42.1",
+    "prettier": "^3.9.10",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.72.0"
+  },
+  "l10n": "./l10n"
+}

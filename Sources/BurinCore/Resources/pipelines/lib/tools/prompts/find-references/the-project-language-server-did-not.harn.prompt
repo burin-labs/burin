@@ -1,0 +1,1 @@
+The project language server did not return a usable answer, and the indexed graph found no references for `{{ symbol }}`. This does not establish that the symbol has no references; inspect the source or restore the language server before editing.

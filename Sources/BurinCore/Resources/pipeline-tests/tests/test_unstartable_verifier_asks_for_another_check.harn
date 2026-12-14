@@ -1,0 +1,210 @@
+// tests/test_unstartable_verifier_asks_for_another_check.harn
+//
+// The project check Burin inferred (`just test` from a Justfile) cannot start
+// on a host without its runner: exit 127. Three headless sessions on
+// sqlite-utils then edited source, ran nothing else, and stopped; the gate
+// accepted each stop as `verifier_unavailable` and the hidden tests failed.
+// When the agent fell back to the project's own test runner by itself, it
+// passed.
+//
+// The gate now asks once for another check when source changed and nothing
+// checked it since the last edit. The ask names the program that is missing,
+// forbids running or repairing that check, and names the resolver's next check
+// when there is one. A check after the last edit, or no edit at all, keeps the
+// `verifier_unavailable` acceptance, and a second stop over the same source is
+// accepted.
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { host_project_root } from "../../pipelines/lib/host/workspace"
+import {
+  burin_completion_verification_gate,
+  burin_completion_verification_status,
+} from "../../pipelines/lib/runtime/completion-judge"
+import {
+  retire_unavailable_project_verifier,
+} from "../../pipelines/lib/runtime/headless-verify-seed"
+import {
+  missing_verifier_commands_reset,
+  record_missing_verifier_command,
+} from "../../pipelines/lib/runtime/test-runner-availability"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+import {
+  with_empty_project,
+  workflow_command_result_fixture,
+} from "./workflow_runtime_test_helpers"
+
+/** A runner no host installs, so the shell answers "command not found" for real. */
+const RUNNER: string = "burin-missing-just-12990"
+
+const INFERRED: string = "burin-missing-just-12990 test"
+
+const EDIT: dict = {role: "tool", name: "edit", content: "Updated sqlite_utils/db.py"}
+
+const UNSTARTED: dict = {
+  role: "tool",
+  name: "run",
+  command: INFERRED,
+  content: "Command failed (exit 127): ${INFERRED}\nzsh:1: command not found: ${RUNNER}",
+}
+
+const DONE: dict = {role: "assistant", content: "<done>${done_sentinel()}</done>"}
+
+/** Every cue that would ask the model to make the unrunnable check start. */
+const REPAIR_COACHING: list<string> = [
+  "## Remaining verification failures",
+  "Repair the diagnostic below",
+  "Fix the command invocation",
+  "check the executable name",
+  "continue until it passes",
+]
+
+/**
+ * The state verifier discovery leaves after the inferred check found its
+ * runner missing: the scan-picked check retired and the runner recorded.
+ */
+fn retire_inferred_check(harness: Harness, sid: string) {
+  missing_verifier_commands_reset(harness.runtime)
+  harness.runtime.store_set("burin.completion_gate.${sid}.veto_count", nil)
+  harness.runtime.store_set("burin.completion_gate.${sid}.post_write_vetoes", nil)
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "fix the upsert bug in sqlite_utils/db.py",
+    {verify_command: INFERRED, verify_command_source: "project_scan", source: "project_scan"},
+  )
+  record_missing_verifier_command(harness.runtime, sid, RUNNER)
+  assert(
+    retire_unavailable_project_verifier(harness, sid, INFERRED, "project_verifier_runner_missing"),
+  )
+}
+
+fn cleanup(harness: {agent: HarnessAgent, runtime: HarnessRuntime}, sid: string) {
+  harness.runtime.store_set("burin.completion_gate.${sid}.veto_count", nil)
+  harness.runtime.store_set("burin.completion_gate.${sid}.post_write_vetoes", nil)
+  reset_session_goal(harness.agent, sid)
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+fn payload(sid: string, messages: list) -> dict {
+  return {
+    transcript: json_stringify(messages + [DONE]),
+    text: DONE.content,
+    stop_reason: "sentinel",
+    session_id: sid,
+  }
+}
+
+fn input_fixtures(sid: string) -> list {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      repeat: true,
+      // A typed intent keeps the gate off the live task-intent classifier.
+      result: {
+        session_id: sid,
+        task: "fix the upsert bug in sqlite_utils/db.py",
+        task_intent: write_task_intent_fixture(),
+      },
+    },
+  ]
+}
+
+/** Write, the inferred check fails to start, and nothing else runs: one ask. */
+pipeline test_unstartable_check_after_a_write_asks_once_for_another_check(harness: Harness) {
+  const sid = "unstartable-verifier-write-unchecked"
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    input_fixtures(sid),
+    { _ ->
+      retire_inferred_check(harness, sid)
+      const stop = payload(sid, [EDIT, UNSTARTED])
+      const first = burin_completion_verification_gate(harness, stop)
+      assert_eq(type_of(first), "string", "the first stop must be vetoed: ${json_stringify(first)}")
+      const ask = to_string(first)
+      assert(ask.contains("`${RUNNER}` is not installed on this host (exit 127)"), ask)
+      assert(ask.contains("Do not run that check again"), ask)
+      assert(ask.contains("run the project's own test runner directly"), ask)
+      assert(ask.contains("say plainly in your final answer that the change was not checked"), ask)
+      for cue in REPAIR_COACHING {
+        assert(!ask.contains(cue), "the ask coached a repair of the check: ${cue}")
+      }
+      const status = burin_completion_verification_status(harness, stop)
+      assert_eq(status.reason, "verifier_unavailable", json_stringify(status))
+      assert(!status.ok, json_stringify(status))
+      // Bounded: the same stop over the same source is accepted the second time.
+      assert_eq(burin_completion_verification_gate(harness, stop), nil)
+      cleanup(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+/** The ask names the resolver's next check when it has one this host can start. */
+pipeline test_unstartable_check_ask_names_the_next_project_check(harness: Harness) {
+  const sid = "unstartable-verifier-next-check"
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    input_fixtures(sid),
+    { _ ->
+      const root = host_project_root(harness)
+      harness.fs.write_text(path_join(root, "CONTRIBUTING.md"), "Run the tests with `make test`.\n")
+      harness.fs.write_text(path_join(root, "Makefile"), "test:\n\tpython3 -m pytest\n")
+      retire_inferred_check(harness, sid)
+      const ask = to_string(
+        burin_completion_verification_gate(harness, payload(sid, [EDIT, UNSTARTED])),
+      )
+      assert(
+        ask.contains(
+          "Run the project's next check instead: `make test` (declared in CONTRIBUTING.md line 1).",
+        ),
+        ask,
+      )
+      assert(!ask.contains("own test runner directly"), ask)
+      cleanup(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+/** A check that ran after the last write keeps today's acceptance and report. */
+pipeline test_unstartable_check_then_a_passing_fallback_is_accepted(harness: Harness) {
+  const sid = "unstartable-verifier-fallback-checked"
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    input_fixtures(sid),
+    { _ ->
+      retire_inferred_check(harness, sid)
+      const fallback = workflow_command_result_fixture(
+        harness,
+        ".venv/bin/python -m pytest tests/test_db.py",
+        "12 passed in 0.40s",
+        0,
+        "",
+      )
+      assert_eq(fallback.data.test_outcome.execution, "executed")
+      const stop = payload(sid, [EDIT, UNSTARTED, fallback])
+      const status = burin_completion_verification_status(harness, stop)
+      assert_eq(burin_completion_verification_gate(harness, stop), nil)
+      assert_eq(status.reason, "verifier_unavailable", json_stringify(status))
+      cleanup(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+/** With no write there is nothing to check, so the stop is accepted. */
+pipeline test_unstartable_check_without_a_write_is_accepted(harness: Harness) {
+  const sid = "unstartable-verifier-no-write"
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    input_fixtures(sid),
+    { _ ->
+      retire_inferred_check(harness, sid)
+      const stop = payload(sid, [UNSTARTED])
+      assert_eq(burin_completion_verification_gate(harness, stop), nil)
+      const status = burin_completion_verification_status(harness, stop)
+      assert_eq(status.reason, "verifier_unavailable", json_stringify(status))
+      cleanup(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}

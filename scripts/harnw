@@ -1,0 +1,1628 @@
+#!/bin/bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+BUNDLED_HARN="${ROOT_DIR}/Sources/BurinCore/Resources/bin/harn"
+PROVIDERS_CONFIG="${ROOT_DIR}/Sources/BurinCore/Resources/providers.toml"
+
+# shellcheck source=scripts/lib/harn-pin-status.sh
+. "${SCRIPT_DIR}/lib/harn-pin-status.sh"
+
+# Workspace scratch markers name this owner; nested harnw calls keep their
+# parent's. The host scratch launcher replaces it with the Harn process itself.
+export BURIN_SCRATCH_OWNER_PID="${BURIN_SCRATCH_OWNER_PID:-$$}"
+
+# Harn validates every HARN_* variable it sees and aborts with HARN-ENV-001 on
+# an unknown name. These are Burin-owned knobs that used to live under that
+# prefix; an older install or a stale shell profile can still export them, so
+# adopt the value under its BURIN_ owner and drop the rejected name before harn
+# ever sees it. Mirrors `crates/burin-tui/util/src/legacy_env.rs`.
+for legacy in \
+  HARN_PIPELINE_TESTS:BURIN_PIPELINE_TESTS \
+  HARN_PIPELINE:BURIN_PIPELINE \
+  HARN_PRECOMPILE:BURIN_HARN_PRECOMPILE \
+  HARN_FETCH_FORCE:BURIN_HARN_FETCH_FORCE \
+  HARN_FETCH_TOKEN:BURIN_HARN_FETCH_TOKEN \
+  HARN_FETCH_UPDATE_PATH:BURIN_HARN_FETCH_UPDATE_PATH \
+  HARN_RELEASE_ASSET_CACHE_DIR:BURIN_HARN_RELEASE_ASSET_CACHE_DIR \
+  HARN_RELEASE_ASSET_CACHE:BURIN_HARN_RELEASE_ASSET_CACHE; do
+  old="${legacy%%:*}"
+  new="${legacy##*:}"
+  if [[ -n "${!old:-}" ]]; then
+    if [[ -z "${!new:-}" ]]; then
+      export "${new}=${!old}"
+    fi
+    unset "${old}"
+  fi
+done
+unset legacy old new
+
+harn_pin_load_expected "${ROOT_DIR}"
+
+canonical_path() {
+  local target="$1"
+  local dir
+  dir="$(cd "$(dirname "${target}")" && pwd -P 2>/dev/null)" || return 1
+  printf '%s/%s\n' "${dir}" "$(basename "${target}")"
+}
+
+# The eval freshness handoff belongs only to this checkout's canonical entry
+# script. Inspect Harn's source position before `--` and compare resolved
+# paths so aliases cannot add another spelling table.
+eval_origin_main_handoff_targets_entry() {
+  local binary="$1"
+  shift
+  [[ "${1:-}" == "run" ]] || return 1
+  shift
+  # Use the same generated argument metadata the selected Harn binary exposes
+  # so an option value cannot masquerade as the source path. The common
+  # positional-first invocation needs no metadata subprocess.
+  local source="${1:-}" source_index=0
+  if [[ -z "${source}" || "${source}" == -* ]]; then
+    local selection
+    selection="$(env -u GH_TOKEN -u GITHUB_TOKEN "${binary}" --argument-schema | node "${SCRIPT_DIR}/lib/harn-run-source.js" "$@")" || return 1
+    source_index="${selection%%$'\t'*}"
+    source="${selection#*$'\t'}"
+    [[ "${source_index}" =~ ^[0-9]+$ ]] || return 1
+  fi
+  [[ -n "${source}" && "${source}" != -* && "${source}" != "--" ]] || return 1
+  local resolved
+  resolved="$(canonical_path "${source}" 2>/dev/null)" || return 1
+  if [[ "${resolved}" == "${ROOT_DIR}/scripts/compare-eval-baseline.harn" ]]; then
+    # This helper creates linked worktrees and launches nested evals, so its
+    # outer host process owns the receipt the children will receive.
+    return 0
+  fi
+  [[ "${resolved}" == "${ROOT_DIR}/scripts/run-eval.harn" ]] || return 1
+
+  # Re-entry mode comes only from the owner that created the child: run-eval.sh
+  # marks an admission-bound launch after parsing both target fields, and the
+  # worker spawner marks its child process. Harn owns its script-argument parser;
+  # an option value may look like a flag and a later `--` ends flag parsing.
+  case "${BURIN_EVAL_HOST_ORIGIN_HANDOFF_REENTRY:-}" in
+    worker_trial|admitted_checkout|nested_compare) return 1 ;;
+  esac
+  return 0
+}
+
+# A checkout's own providers.toml is the catalog this tree's results are
+# attributed to. An inherited HARN_HOST_PROVIDERS_CONFIG from a sibling
+# worktree used to win with only a warning, which is how three lanes ran
+# against a fourth tree's overlay. Override unless the caller opts in.
+if [[ -f "${PROVIDERS_CONFIG}" ]]; then
+  inherited_providers_config="${HARN_HOST_PROVIDERS_CONFIG:-}"
+  if [[ -z "${inherited_providers_config}" ]]; then
+    export HARN_HOST_PROVIDERS_CONFIG="${PROVIDERS_CONFIG}"
+  elif [[ "${inherited_providers_config}" != "${PROVIDERS_CONFIG}" ]]; then
+    case "${BURIN_HARNW_INHERIT_HOST_PROVIDERS_CONFIG:-0}" in
+      1)
+        printf 'harnw: using inherited HARN_HOST_PROVIDERS_CONFIG=%s (BURIN_HARNW_INHERIT_HOST_PROVIDERS_CONFIG=1)\n' \
+          "${inherited_providers_config}" >&2
+        ;;
+      *)
+        export HARN_HOST_PROVIDERS_CONFIG="${PROVIDERS_CONFIG}"
+        printf 'harnw: using checkout HARN_HOST_PROVIDERS_CONFIG=%s (ignored inherited %s)\n' \
+          "${PROVIDERS_CONFIG}" "${inherited_providers_config}" >&2
+        ;;
+    esac
+  fi
+fi
+
+configure_writable_harn_cache() {
+  # Harn's package and runtime-extension caches share HARN_CACHE_DIR. Keep the
+  # normal user cache when this process can actually write it, but fall back to
+  # the ignored worktree build tree in restricted agent sandboxes. A mode-bit
+  # check is insufficient: macOS sandbox policy can deny a path that is
+  # otherwise writable by the current user.
+  [[ -z "${HARN_CACHE_DIR:-}" ]] || return 0
+  local default_root=""
+  if [[ "$(uname -s)" == "Darwin" && -n "${HOME:-}" ]]; then
+    default_root="${HOME}/Library/Caches/harn"
+  elif [[ -n "${XDG_CACHE_HOME:-}" ]]; then
+    default_root="${XDG_CACHE_HOME}/harn"
+  elif [[ -n "${HOME:-}" ]]; then
+    default_root="${HOME}/.cache/harn"
+  fi
+
+  local probe=""
+  if [[ -n "${default_root}" ]] \
+    && mkdir -p "${default_root}" 2>/dev/null \
+    && probe="$(mktemp "${default_root}/.burin-write-probe.XXXXXX" 2>/dev/null)"; then
+    rm -f "${probe}"
+    # Resolve the host cache before Harn replaces HOME with its sandbox home.
+    # Nested repository tools (notably the focused test runner) then inherit
+    # one stable package cache instead of trying to fetch packages from inside
+    # the egress-disabled runtime sandbox.
+    export HARN_CACHE_DIR="${default_root}"
+    return 0
+  fi
+
+  export HARN_CACHE_DIR="${ROOT_DIR}/.build/harn-cache"
+  mkdir -p "${HARN_CACHE_DIR}"
+}
+
+configure_writable_harn_cache
+
+targets_forensics_llm() {
+  case "${1:-}" in
+    run) ;;
+    serve) [[ "${2:-}" == "mcp" ]] || return 1 ;;
+    *) return 1 ;;
+  esac
+  local arg normalized
+  for arg in "$@"; do
+    case "${arg}" in
+      scripts/transcript-playbyplay.harn|./scripts/transcript-playbyplay.harn|*/scripts/transcript-playbyplay.harn)
+        return 0
+        ;;
+      scripts/transcript-judge.harn|./scripts/transcript-judge.harn|*/scripts/transcript-judge.harn)
+        return 0
+        ;;
+      scripts/harness-debugger.mcp.harn|./scripts/harness-debugger.mcp.harn|*/scripts/harness-debugger.mcp.harn)
+        return 0
+        ;;
+    esac
+    normalized="${arg#${ROOT_DIR}/}"
+    case "${normalized}" in
+      scripts/transcript-playbyplay.harn|scripts/transcript-judge.harn|scripts/harness-debugger.mcp.harn)
+      return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+declare -a DOTENV_CANDIDATES=()
+
+add_dotenv_candidate() {
+  local candidate="${1:-}"
+  [[ -n "${candidate}" ]] || return 0
+  case "${candidate}" in
+    /*) ;;
+    *) candidate="${ROOT_DIR}/${candidate}" ;;
+  esac
+  local existing
+  if ((${#DOTENV_CANDIDATES[@]} > 0)); then
+    for existing in "${DOTENV_CANDIDATES[@]}"; do
+      [[ "${existing}" == "${candidate}" ]] && return 0
+    done
+  fi
+  DOTENV_CANDIDATES+=("${candidate}")
+}
+
+load_dotenv_without_overrides() {
+  local env_file="$1"
+  local line key value
+  [[ -f "${env_file}" ]] || return 0
+  while IFS= read -r line || [[ -n "${line}" ]]; do
+    [[ "${line}" =~ ^[[:space:]]*$ ]] && continue
+    [[ "${line}" =~ ^[[:space:]]*# ]] && continue
+    line="${line#export }"
+    [[ "${line}" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+    key="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    if [[ -z "${!key+x}" ]]; then
+      export "${key}=${value}"
+    fi
+  done < "${env_file}"
+}
+
+load_forensics_llm_dotenv() {
+  DOTENV_CANDIDATES=()
+  add_dotenv_candidate "${BURIN_EVAL_ENV_FILE:-${BURIN_EVAL_DOTENV_PATH:-}}"
+  add_dotenv_candidate "${ROOT_DIR}/.env"
+  if [[ -n "${HOME:-}" ]]; then
+    add_dotenv_candidate "${HOME}/projects/$(basename "${ROOT_DIR}")/.env"
+    add_dotenv_candidate "${HOME}/projects/burin-code/.env"
+  fi
+  local dotenv_file
+  if ((${#DOTENV_CANDIDATES[@]} > 0)); then
+    for dotenv_file in "${DOTENV_CANDIDATES[@]}"; do
+      load_dotenv_without_overrides "${dotenv_file}"
+    done
+  fi
+}
+
+if targets_forensics_llm "$@"; then
+  load_forensics_llm_dotenv
+fi
+
+targets_harn_test() {
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --*)
+        continue
+        ;;
+      test)
+        return 0
+        ;;
+      *)
+        return 1
+        ;;
+    esac
+  done
+  return 1
+}
+
+isolate_test_tmpdir() {
+  # The workspace-root write guard (pipelines/lib/host/workspace.harn) refuses a
+  # write outside the project root, which under bare `harn test` is the repo cwd.
+  # A test's own `with_temp_dir` files land in $TMPDIR; on macOS that defaults to
+  # /var/folders/... OUTSIDE the repo, so every edit-path test that writes then
+  # verifies fails LOCALLY (`Refusing to write outside the workspace root`) while
+  # passing in CI, where `test:harn` already points TMPDIR at a repo-local dir.
+  # Mirror that here so `harn test` agrees with CI regardless of the developer's
+  # system TMPDIR. An explicit repo-local TMPDIR (CI's own) is left untouched.
+  #
+  # The repoint is deliberate and load-bearing, but it also means NO test lane
+  # ever runs against a firmlinked temp dir, so path-alias defects are invisible
+  # to every normal route. bc#7218 was one: a stored path compared against git's
+  # own resolved answer, deterministically red on every Mac and permanently green
+  # in CI. BURIN_HARN_TEST_REAL_TMPDIR=1 is the single opt-out that lets the
+  # alias-canary lane run with the mask off. Nothing else should set it.
+  if [[ "${BURIN_HARN_TEST_REAL_TMPDIR:-}" == "1" ]]; then
+    return 0
+  fi
+  case "${TMPDIR:-}" in
+    "${ROOT_DIR}"/*)
+      return 0
+      ;;
+  esac
+  local repo_tmp="${ROOT_DIR}/.build/harn-test-tmp"
+  mkdir -p "${repo_tmp}" 2>/dev/null || return 0
+  export TMPDIR="${repo_tmp}"
+}
+
+isolate_test_feature_flags() {
+  local empty_root
+  empty_root="${TMPDIR:-/tmp}"
+  # Harn tests must be hermetic: a developer's ~/.burin/flags.local.json should
+  # not flip prompt/runtime branches and make local results disagree with CI.
+  # Explicit BURIN_FLAGS_* env values still win for tests that intentionally
+  # exercise the env override path.
+  export BURIN_FLAGS_FILE="${BURIN_FLAGS_FILE:-${empty_root}/burin-harnw-test-empty-flags-${$}-${RANDOM}.json}"
+  export BURIN_FLAGS_LOCAL_FILE="${BURIN_FLAGS_LOCAL_FILE:-${empty_root}/burin-harnw-test-empty-flags-local-${$}-${RANDOM}.json}"
+}
+
+isolate_test_user_state() {
+  # Learned context is persistent product state. A pipeline test must neither
+  # read a developer's real memories nor open a standalone Harn database whose
+  # schema may be newer than Burin's pinned embedded runtime. Keep one fresh
+  # root per wrapper invocation; tests that intentionally supply BURIN_HOME
+  # retain their explicit fixture.
+  local empty_root
+  empty_root="${TMPDIR:-/tmp}"
+  export BURIN_HOME="${BURIN_HOME:-${empty_root}/burin-harnw-test-home-${$}-${RANDOM}}"
+  export BURIN_EVAL_ARCHIVE_DIR="${BURIN_EVAL_ARCHIVE_DIR:-${BURIN_HOME}/eval-archives}"
+}
+
+# One owning ceiling for the Harn test body.
+#
+# `harn test --timeout` kills a test body at 30s by default, and nobody sized
+# that number, and the 36 groups that did set one set it by hand in argv on a
+# duration-limit census surface. Every one of this repository's 274
+# `test:script:*` entries now resolves its bound here instead: silence means
+# the default, and `--ceiling <tier>` names one of the registry's larger tiers.
+# Naming a constant per call site would be 274 edits and 274 hand-set limits on
+# a census surface, which moves the red rather than clearing it. One registry at
+# the wrapper covers every call site and puts no number on any census surface.
+#
+# Sizing, from measurement rather than preference. The two suites that forced
+# this measure 11.8s and 13.8s to 19.1s of execute phase locally, and 54.1s to
+# 64.4s of the same work on a self-hosted runner sharing its box with five
+# sibling workers — a 3.4x to 3.9x stretch under contention. A local tail near
+# 20s therefore lands near 80s on a loaded runner, and 240s holds roughly three
+# times that. It stays a wedge backstop, not a budget: nothing here is allowed
+# to pass because the ceiling is generous, and a kill still reports as a kill.
+#
+# `--ceiling <tier>` is how a check group asks for something other than the
+# default. A raw `--timeout` still wins in either spelling, for an interactive
+# run or a bisect, but no check group should carry one: that is the bare number
+# this registry replaced.
+BURIN_HARN_TEST_DEFAULT_EXECUTE_MS="${BURIN_HARN_TEST_DEFAULT_EXECUTE_MS:-240000}"
+
+# The ceiling registry. Every value a check group is allowed to ask for lives
+# here and nowhere else, so `package.json` names a tier and never a number.
+# Tiers exist only where a suite provably needs more than the default; there is
+# deliberately no tier below it, because a tighter bound that nobody measured is
+# the bare number this registry exists to delete.
+resolve_test_ceiling_tier() {
+  case "${1}" in
+    default)
+      printf '%s' "${BURIN_HARN_TEST_DEFAULT_EXECUTE_MS}"
+      ;;
+    long)
+      # run-eval resilience: repeated full run-eval subprocesses per case.
+      printf '%s' 600000
+      ;;
+    marathon)
+      # run-eval trial resume canary: a resume across a whole trial sequence.
+      printf '%s' 1200000
+      ;;
+    *)
+      echo "harnw: unknown test ceiling tier '${1}' (default|long|marathon)" >&2
+      return 1
+      ;;
+  esac
+}
+
+caller_set_test_timeout() {
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --timeout|--timeout=*)
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+# Decide whether this invocation needs the wrapper's `--timeout`.
+#
+# `--timeout` is the flag that KILLS a test body; `--max-execute-ms` only fails a
+# test that already passed. They are easy to confuse and only one of them stops
+# the red we are chasing. `--timeout` also has no environment variable, so the
+# ceiling has to be injected into argv; exporting anything is a no-op here.
+HARNW_INJECT_TEST_TIMEOUT=0
+HARNW_TEST_TIMEOUT_MS=""
+apply_test_execute_ceiling() {
+  if caller_set_test_timeout "$@"; then
+    echo "harnw: test timeout left to the caller's --timeout" >&2
+    return 0
+  fi
+  local tier="${HARNW_TEST_CEILING_TIER:-default}"
+  HARNW_TEST_TIMEOUT_MS="$(resolve_test_ceiling_tier "${tier}")" || exit 2
+  HARNW_INJECT_TEST_TIMEOUT=1
+  # A suite that bounds its own child processes has to size those bounds under
+  # the body's, or the body dies first and the suite's named diagnostic never
+  # prints. Publishing the resolved ceiling is what lets a suite derive them
+  # instead of hard-coding a number that the registry can silently outgrow.
+  export BURIN_HARN_TEST_BODY_CEILING_MS="${HARNW_TEST_TIMEOUT_MS}"
+  echo "harnw: test timeout ${HARNW_TEST_TIMEOUT_MS}ms (tier ${tier})" >&2
+}
+
+# Strip the wrapper-only `--ceiling <tier>` before Harn ever sees it.
+#
+# It has to be a wrapper flag rather than an environment variable because a
+# check group is one `package.json` argv string, and an inline `VAR=x` prefix
+# would sit outside the wrapper that owns the decision.
+HARNW_TEST_CEILING_TIER=""
+strip_test_ceiling_flag() {
+  HARNW_STRIPPED_ARGS=()
+  local expect_tier=0 arg
+  for arg in "$@"; do
+    if [[ "${expect_tier}" == "1" ]]; then
+      HARNW_TEST_CEILING_TIER="${arg}"
+      expect_tier=0
+      continue
+    fi
+    case "${arg}" in
+      --ceiling)
+        expect_tier=1
+        ;;
+      --ceiling=*)
+        HARNW_TEST_CEILING_TIER="${arg#--ceiling=}"
+        ;;
+      *)
+        HARNW_STRIPPED_ARGS+=("${arg}")
+        ;;
+    esac
+  done
+  if [[ "${expect_tier}" == "1" ]]; then
+    echo "harnw: --ceiling needs a tier (default|long|marathon)" >&2
+    exit 2
+  fi
+}
+
+# `harnw test-ceiling [--ceiling <tier>]` prints the milliseconds this wrapper
+# would inject and exits. It exists so a contract check can ask the registry
+# what a group's bound actually is instead of re-parsing argv and reaching a
+# different answer than the wrapper does.
+if [[ "${1:-}" == "test-ceiling" ]]; then
+  shift
+  strip_test_ceiling_flag "$@"
+  resolve_test_ceiling_tier "${HARNW_TEST_CEILING_TIER:-default}" || exit 2
+  echo
+  exit 0
+fi
+
+targets_harn_test_file_runner() {
+  [[ "${1:-}" == "run" ]] || return 1
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in
+      --) return 1 ;;
+      scripts/test-harn-file.harn|./scripts/test-harn-file.harn|*/scripts/test-harn-file.harn)
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+# Every script this wrapper starts is a standalone pipeline caller, so it gets
+# this checkout's pipelines root here. Without it a bundled resource such as the
+# language catalog resolves empty under `run` (bc#11252). A caller-supplied
+# `pipelines_root` stays authoritative. A bare wrapper fixture that copies only
+# this script has no pipelines tree to point at.
+if [[ -f "${SCRIPT_DIR}/lib/harn-test-pipeline-input.cjs" ]]; then
+  BURIN_PIPELINE_INPUT_JSON="$(node "${SCRIPT_DIR}/lib/harn-test-pipeline-input.cjs" "${ROOT_DIR}")"
+  export BURIN_PIPELINE_INPUT_JSON
+fi
+
+if targets_harn_test "$@" || targets_harn_test_file_runner "$@"; then
+  # Harn test processes and any TUI subprocesses they start must not consult
+  # the developer's login keychain. Production and general `run` commands keep
+  # the caller's selected provider policy.
+  export HARN_SECRET_PROVIDERS=env
+  strip_test_ceiling_flag "$@"
+  set -- ${HARNW_STRIPPED_ARGS+"${HARNW_STRIPPED_ARGS[@]}"}
+  # TMPDIR first: the flag-isolation files below place themselves under it, and a
+  # repo-local temp is exactly what CI uses, so both land inside the workspace.
+  isolate_test_tmpdir
+  isolate_test_feature_flags
+  isolate_test_user_state
+  # Only `test` accepts an execution ceiling. The focused script owns the
+  # bounds on its child test, and its own arguments must remain untouched.
+  if targets_harn_test "$@"; then
+    apply_test_execute_ceiling "$@"
+  fi
+elif [[ -z "${BURIN_EVAL_ARCHIVE_DIR:-}" && -n "${HOME:-}" ]]; then
+  # Harn deliberately sandboxes HOME. Resolve durable user-owned eval evidence
+  # at this host boundary so run/coverage commands do not silently read or
+  # write the runtime's synthetic home instead of ~/.burin/eval-archives.
+  export BURIN_EVAL_ARCHIVE_DIR="${HOME}/.burin/eval-archives"
+fi
+
+HARN_EXEC_ARGS=("$@")
+EVAL_ORIGIN_MAIN_HANDOFF_REQUESTED=0
+if [[ "${HARNW_INJECT_TEST_TIMEOUT:-0}" == "1" ]]; then
+  HARN_EXEC_ARGS+=("--timeout" "${HARNW_TEST_TIMEOUT_MS}")
+fi
+
+configure_eval_archive_sandbox() {
+  [[ "${1:-}" == "run" ]] || return 0
+
+  local arg
+  local archive_root="${BURIN_EVAL_ARCHIVE_DIR:-}"
+  local expects_archive_root=0
+  local is_eval_artifacts=0
+  local no_sandbox=0
+  local saw_separator=0
+  local verb=""
+  for arg in "$@"; do
+    if [[ "${expects_archive_root}" == "1" ]]; then
+      archive_root="${arg}"
+      expects_archive_root=0
+      continue
+    fi
+    case "${arg}" in
+      --no-sandbox)
+        no_sandbox=1
+        ;;
+      */eval-artifacts.harn|eval-artifacts.harn)
+        is_eval_artifacts=1
+        ;;
+      --)
+        saw_separator=1
+        ;;
+      --archive-root)
+        if [[ "${saw_separator}" == "1" ]]; then
+          expects_archive_root=1
+        fi
+        ;;
+      --*)
+        ;;
+      *)
+        if [[ "${saw_separator}" == "1" && -z "${verb}" ]]; then
+          verb="${arg}"
+        fi
+        ;;
+    esac
+  done
+
+  if [[ "${is_eval_artifacts}" != "1" || "${no_sandbox}" == "1" || -z "${archive_root}" ]]; then
+    return 0
+  fi
+  if [[ "${verb}" == "preserve" ]]; then
+    HARN_EXEC_ARGS=("run" "--write-root" "${archive_root}" "${@:2}")
+  else
+    HARN_EXEC_ARGS=("run" "--read-only-root" "${archive_root}" "${@:2}")
+  fi
+}
+
+# The archive is user-owned state outside the project sandbox. Grant only this
+# command the exact root it needs: read-only for inspection, writable for the
+# explicit preserve operation. Other Harn scripts retain the default jail.
+configure_eval_archive_sandbox "$@"
+
+configure_nested_harn_cache_sandbox() {
+  targets_harn_test_file_runner "$@" || return 0
+
+  local arg
+  local no_sandbox=0
+  for arg in "$@"; do
+    case "${arg}" in
+      --) break ;;
+      --no-sandbox)
+        no_sandbox=1
+        ;;
+    esac
+  done
+  if [[ "${no_sandbox}" != "1" ]]; then
+    # The focused runner launches the pinned Harn binary as a child. Its package
+    # cache needs both source reads and tiny lock writes; grant only that exact
+    # host-owned cache while leaving network and every other sandbox default on.
+    HARN_EXEC_ARGS=("run" "--write-root" "${HARN_CACHE_DIR}" "${@:2}")
+  fi
+}
+
+configure_nested_harn_cache_sandbox "$@"
+
+# Entry points that probe a local model runtime on loopback. Named one by one
+# rather than granted to every run: a blanket flag would widen what every
+# confined Harn script may open, and the probe cannot ask for the grant itself
+# because socket grants live on the process-sandbox axis and are host-owned
+# (#9028). External egress stays denied; this is loopback only.
+# `run-eval.harn` is the canonical eval entry point and probes the same local
+# runtime (#9083). Its own launcher still passes `--no-sandbox`, which suppresses
+# the grant, so listing it here readies the confined path rather than changing
+# today's behaviour. Measured: confined with this grant withheld and a live
+# loopback server, the probe reports `sandbox_denied`, not `unreachable`.
+LOCAL_RUNTIME_LOOPBACK_ENTRIES=(
+  "scripts/repro-eval.harn"
+  "scripts/preflight-harn-runtime.harn"
+  "scripts/preflight-fixture-toolchain.harn"
+  "scripts/run-eval.harn"
+)
+
+configure_local_runtime_loopback() {
+  [[ "${1:-}" == "run" ]] || return 0
+
+  local arg entry
+  local wants_loopback=0
+  local already_granted=0
+  local no_sandbox=0
+  local is_eval_runner=0
+  for arg in "$@"; do
+    case "${arg}" in
+      --no-sandbox)
+        no_sandbox=1
+        ;;
+      --allow-process-loopback)
+        already_granted=1
+        ;;
+      scripts/run-eval.harn|./scripts/run-eval.harn|*/scripts/run-eval.harn)
+        is_eval_runner=1
+        ;;
+    esac
+    for entry in "${LOCAL_RUNTIME_LOOPBACK_ENTRIES[@]}"; do
+      if [[ "${arg}" == "${entry}" || "${arg}" == "./${entry}" || "${arg}" == */"${entry}" ]]; then
+        wants_loopback=1
+      fi
+    done
+  done
+  if [[ "${wants_loopback}" == "1" && "${already_granted}" == "0" && "${no_sandbox}" == "0" ]]; then
+    LOCAL_RUNTIME_LOOPBACK_WANTED=1
+  fi
+  if [[ "${is_eval_runner}" == "1" && "$(uname -s)" == "Linux" ]]; then
+    EVAL_SOLVE_NETNS_WANTED=1
+  fi
+}
+
+LOCAL_RUNTIME_LOOPBACK_WANTED=0
+EVAL_SOLVE_NETNS_WANTED=0
+configure_local_runtime_loopback "$@"
+
+# GitHub acquisition stays with the host's authenticated, budgeted CLI.
+# Harn receives the resulting facts; only the Burin child receives a token.
+configure_grade_pr_host_auth() {
+  [[ "${1:-}" == "run" ]] || return 0
+  local arg selected=0 token config_dir script_args=0 requested_url=""
+  for arg in "$@"; do
+    if [[ "$script_args" == 1 ]]; then requested_url="$arg"; break; fi
+    case "${arg}" in
+      scripts/grade-pr.harn|./scripts/grade-pr.harn|*/scripts/grade-pr.harn) selected=1 ;;
+      --) [[ "$selected" == 0 ]] || script_args=1 ;;
+    esac
+  done
+  [[ "${selected}" == "1" ]] || return 0
+
+  if [[ -z "${GH_TOKEN:-}" && -n "${GITHUB_TOKEN:-}" ]]; then
+    export GH_TOKEN="${GITHUB_TOKEN}"
+  elif [[ -z "${GH_TOKEN:-}" ]]; then
+    if ! command -v gh >/dev/null 2>&1 || ! token="$(gh auth token 2>/dev/null)" || [[ -z "${token}" ]]; then
+      echo "harnw: grade-pr requires host GitHub authentication (GH_TOKEN, GITHUB_TOKEN, or gh auth token)." >&2
+      exit 78
+    fi
+    export GH_TOKEN="${token}"
+  fi
+  if [[ ! "$requested_url" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*/?$ ]]; then
+    echo "harnw: grade-pr requires an https://github.com pull-request URL after --." >&2
+    exit 64
+  fi
+  if [[ -L "${ROOT_DIR}/.burin" ]]; then
+    echo "harnw: grade-pr refuses a symlinked .burin config root." >&2
+    exit 78
+  fi
+  (umask 077; mkdir -p "${ROOT_DIR}/.burin")
+  # A new private directory per run stays empty at launch even if gh writes
+  # cache state later. Reusing one directory made the next run fail closed.
+  if ! config_dir="$(umask 077; mktemp -d "${ROOT_DIR}/.burin/grade-pr-gh-config.XXXXXXXX")"; then
+    echo "harnw: grade-pr could not create a private GitHub config directory." >&2
+    exit 78
+  fi
+  export GH_CONFIG_DIR="${config_dir}"
+  local gh_program policy implementation real_program state_directory
+  if ! gh_program="$(command -v gh)" || [[ ! -f "$gh_program" ]] \
+    || ! gh_program="$(realpath "$gh_program")"; then
+    echo "harnw: grade-pr GitHub CLI is unavailable." >&2
+    exit 78
+  fi
+  if [[ "$(head -c 2 "$gh_program")" == '#!' ]]; then
+    # The installed wrapper owns its executable and state contract. Consume
+    # those measured paths rather than guessing home or installation roots.
+    if ! policy="$(GH_BUDGET_PRINT_REAL=1 "$gh_program" --budget-subprocess-policy)" \
+      || ! jq -e --arg executable "$gh_program" '
+        type == "object" and
+        (keys == ["executable", "implementation", "real_executable", "schema", "state_directory"]) and
+        .schema == "gh-budget.subprocess-policy.v1" and .executable == $executable and
+        ([.executable, .implementation, .real_executable, .state_directory] |
+          all(type == "string" and startswith("/") and (explode | all(. >= 32))))
+      ' <<< "$policy" >/dev/null; then
+      echo "harnw: grade-pr GitHub wrapper subprocess policy unavailable or invalid." >&2
+      exit 78
+    fi
+    implementation="$(jq -r '.implementation' <<< "$policy")"
+    real_program="$(jq -r '.real_executable' <<< "$policy")"
+    state_directory="$(jq -r '.state_directory' <<< "$policy")"
+    if [[ ! -f "$implementation" || ! -f "$real_program" || ! -x "$real_program" ]]; then
+      echo "harnw: grade-pr GitHub wrapper policy files unavailable." >&2
+      exit 78
+    fi
+    export GH_BUDGET_REAL_GH="$real_program" GH_BUDGET_STATE_DIR="$state_directory"
+    mkdir -p "$state_directory"
+  fi
+  GRADE_PR_GH_PROGRAM="$gh_program"
+  GRADE_PR_REQUESTED_URL="$requested_url"
+  GRADE_PR_WANTED=1
+  # Linux cannot nest Burin's agent sandbox inside Harn's outer sandbox.
+  # Follow the eval launcher: trust this driver and let Burin confine its tools.
+  local already_unconfined=0
+  for arg in "$@"; do
+    if [[ "${arg}" == "--no-sandbox" ]]; then
+      already_unconfined=1
+    fi
+  done
+  if [[ "$(uname -s)" == "Linux" ]]; then
+    if [[ "${already_unconfined}" == "0" ]]; then
+      GRADE_PR_OUTER_UNCONFINED=1
+    fi
+    already_unconfined=1
+  fi
+}
+
+prepare_grade_pr_facts() {
+  local fields
+  fields='number,title,body,url,state,additions,deletions,changedFiles,headRefOid,baseRefName,headRefName,author,mergedAt'
+  if [[ -L "${ROOT_DIR}/.harn-tmp" ]]; then
+    echo "harnw: grade-pr refuses a symlinked input root." >&2
+    exit 78
+  fi
+  trap grade_pr_cleanup EXIT
+  trap 'grade_pr_forward_signal HUP 129' HUP
+  trap 'grade_pr_forward_signal INT 130' INT
+  trap 'grade_pr_forward_signal TERM 143' TERM
+  (umask 077; mkdir -p "${ROOT_DIR}/.harn-tmp")
+  GRADE_PR_API_FILE="$(umask 077; mktemp "${ROOT_DIR}/.harn-tmp/grade-pr-api.XXXXXXXX")"
+  GRADE_PR_FACTS_FILE="$(umask 077; mktemp "${ROOT_DIR}/.harn-tmp/grade-pr-facts.XXXXXXXX")"
+  if ! "$GRADE_PR_GH_PROGRAM" pr view "$GRADE_PR_REQUESTED_URL" --json "$fields" > "$GRADE_PR_API_FILE"; then
+    echo "harnw: grade-pr budgeted host GitHub read failed; no review was started." >&2
+    exit 78
+  fi
+  ((GRADE_PR_SIGNAL_STATUS == 0)) || exit "$GRADE_PR_SIGNAL_STATUS"
+  jq -n --arg url "$GRADE_PR_REQUESTED_URL" --slurpfile payload "$GRADE_PR_API_FILE" \
+    'if ($payload | length) == 1 then {schema:"burin.pr-grade.github-facts.v1",requestedURL:$url,payload:$payload[0]} else error("expected one GitHub response") end' > "$GRADE_PR_FACTS_FILE"
+  rm -f -- "$GRADE_PR_API_FILE"
+  export BURIN_GRADE_PR_FACTS_PATH="$GRADE_PR_FACTS_FILE"
+  BURIN_GRADE_PR_FACTS_SHA256="$(node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))' "$GRADE_PR_FACTS_FILE")"
+  export BURIN_GRADE_PR_FACTS_SHA256
+}
+
+grade_pr_cleanup() {
+  local status=$?
+  trap - EXIT
+  if [[ -n "$GRADE_PR_API_FILE" ]] && ! rm -f -- "$GRADE_PR_API_FILE"; then status=90; fi
+  if [[ -n "$GRADE_PR_FACTS_FILE" ]] && ! rm -f -- "$GRADE_PR_FACTS_FILE"; then status=90; fi
+  exit "$status"
+}
+
+grade_pr_forward_signal() {
+  GRADE_PR_SIGNAL="$1"
+  GRADE_PR_SIGNAL_STATUS="$2"
+  trap '' HUP INT TERM
+  if [[ -n "$GRADE_PR_CHILD_PID" ]]; then
+    kill -s "$1" "$GRADE_PR_CHILD_PID" 2>/dev/null || true
+  fi
+}
+
+run_grade_pr() {
+  local status=0
+  ((GRADE_PR_SIGNAL_STATUS == 0)) || exit "$GRADE_PR_SIGNAL_STATUS"
+  # The existing process owner settles descendants; this shell owns its inputs.
+  BURIN_OWNED_SCRATCH_CHECKOUT="${ROOT_DIR}" node --experimental-strip-types --no-warnings \
+    "${SCRIPT_DIR}/run-parallel-checks.ts" --harn-command --stdin-none \
+    "$(canonical_path "$1")" "${HARN_EXEC_ARGS[@]}" &
+  GRADE_PR_CHILD_PID=$!
+  if [[ -n "$GRADE_PR_SIGNAL" ]]; then
+    grade_pr_forward_signal "$GRADE_PR_SIGNAL" "$GRADE_PR_SIGNAL_STATUS"
+  fi
+  wait "$GRADE_PR_CHILD_PID" || status=$?
+  if ((GRADE_PR_SIGNAL_STATUS != 0)); then
+    wait "$GRADE_PR_CHILD_PID" || status=$?
+    ((status != 0)) || status="$GRADE_PR_SIGNAL_STATUS"
+  fi
+  exit "$status"
+}
+
+GRADE_PR_WANTED=0
+GRADE_PR_OUTER_UNCONFINED=0
+GRADE_PR_GH_PROGRAM=""
+GRADE_PR_REQUESTED_URL=""
+GRADE_PR_API_FILE=""
+GRADE_PR_FACTS_FILE=""
+GRADE_PR_CHILD_PID=""
+GRADE_PR_SIGNAL=""
+GRADE_PR_SIGNAL_STATUS=0
+configure_grade_pr_host_auth "$@"
+
+# Entry points that call a HOSTED model. Named one by one for the same reason
+# the loopback list is: a confined child has no external egress at all, and the
+# way that surfaces is not a refusal but a provider reported unreachable, which
+# is indistinguishable from an outage (#9088). Widening egress for every
+# confined run to fix four callers would trade a visible gap for an invisible
+# one.
+PROVIDER_EGRESS_ENTRIES=(
+  "scripts/grade-pr.harn"
+  "scripts/run-eval.harn"
+  "scripts/evaluator.harn"
+  "scripts/rubric-judge-calibration.harn"
+  "scripts/run-merge-captain-value-gate.harn"
+)
+
+# The hosts those entry points may reach, PROJECTED from the provider catalog
+# rather than kept here. A list in this file would drift the first time a
+# provider moved, and the drift would read as that provider being down.
+PROVIDER_EGRESS_ALLOWLIST_FILE="${ROOT_DIR}/scripts/config/provider-egress-allowlist.txt"
+
+configure_provider_egress() {
+  [[ "${1:-}" == "run" ]] || return 0
+
+  local arg entry
+  local wants_egress=0
+  local already_granted=0
+  local no_sandbox=0
+  for arg in "$@"; do
+    case "${arg}" in
+      --no-sandbox)
+        no_sandbox=1
+        ;;
+      --allow-process-network)
+        already_granted=1
+        ;;
+    esac
+    for entry in "${PROVIDER_EGRESS_ENTRIES[@]}"; do
+      if [[ "${arg}" == "${entry}" || "${arg}" == "./${entry}" || "${arg}" == */"${entry}" ]]; then
+        wants_egress=1
+      fi
+    done
+  done
+  [[ "${wants_egress}" == "1" && "${already_granted}" == "0" && "${no_sandbox}" == "0" && "${GRADE_PR_OUTER_UNCONFINED}" == "0" ]] || return 0
+
+  # An unreadable or empty allowlist is NOT a reason to proceed quietly. The
+  # run would then be confined with no egress, which is exactly the state this
+  # grant exists to end, and it would look identical to the grant working.
+  if [[ ! -r "${PROVIDER_EGRESS_ALLOWLIST_FILE}" ]]; then
+    echo "harnw: running without a provider egress grant: ${PROVIDER_EGRESS_ALLOWLIST_FILE} is not readable, so every hosted provider will read as unreachable. Run pnpm run codegen:provider-egress-allowlist." >&2
+    return 0
+  fi
+  local allow resolved_count=0
+  allow="$(grep -v '^#' "${PROVIDER_EGRESS_ALLOWLIST_FILE}" | grep -vE '^$|^override ' | paste -sd, -)"
+  if [[ -z "${allow}" ]]; then
+    echo "harnw: running without a provider egress grant: ${PROVIDER_EGRESS_ALLOWLIST_FILE} names no endpoints, so every hosted provider will read as unreachable." >&2
+    return 0
+  fi
+
+  # THE CATALOG ENDPOINT IS ONLY THE DEFAULT. Most providers accept a base URL
+  # from the environment, and three have no static host at all because their
+  # catalog endpoint is a template. A file generated at commit time cannot
+  # know where an operator pointed a provider, so the override variables it
+  # names are resolved HERE, against the same environment the run will carry.
+  # Without this, a run configured through one of those variables is denied
+  # and reads as that provider being down, which is the failure this whole
+  # grant exists to end.
+  local override_var override_value override_authority
+  while read -r override_var; do
+    [[ -n "${override_var}" ]] || continue
+    override_value="${!override_var:-}"
+    [[ -n "${override_value}" ]] || continue
+    # host:port only. A base URL may carry credentials in its userinfo, and
+    # this value is about to be printed.
+    override_authority="$(
+      printf '%s' "${override_value}" | sed -E \
+        -e 's#^([a-zA-Z][a-zA-Z0-9+.-]*)://##' \
+        -e 's#^[^/@]*@##' \
+        -e 's#[/?#].*$##'
+    )"
+    # The bracketed form allows dots as well as hex, because an IPv4-mapped
+    # address is written `[::ffff:127.0.0.1]`. Rejecting it here would send a
+    # loopback spelling down the refusal path instead of the loopback path,
+    # which refuses the run rather than declining the entry.
+    if [[ ! "${override_authority}" =~ ^[A-Za-z0-9._-]+(:[0-9]+)?$ && ! "${override_authority}" =~ ^\[[0-9A-Fa-f:.]+\](:[0-9]+)?$ ]]; then
+      # REFUSE rather than drop it. Continuing would deny the very endpoint the
+      # operator configured, and report it as unreachable.
+      echo "harnw: refusing to start a confined run: ${override_var} is set but does not parse to a host, so the provider it configures could not be added to the egress policy and would read as unreachable." >&2
+      exit 78
+    fi
+    # NORMALIZE BEFORE COMPARING, or the comparison is about typography.
+    # A host is case-insensitive and may carry a trailing root dot, so
+    # `HTTP://LOCALHOST:9` and `localhost.:9` name the same machine as
+    # `localhost:9`. The guard below decides whether an operator's endpoint
+    # widens loopback, and a guard that answers differently for the same host
+    # spelled differently is not a guard. Ports are digits and IPv6 hex is
+    # case-insensitive, so lowercasing the whole authority is safe.
+    override_authority="$(printf '%s' "${override_authority}" | tr '[:upper:]' '[:lower:]')"
+    local override_host override_port override_scheme
+    if [[ "${override_authority}" == \[*\]* ]]; then
+      override_host="${override_authority%%\]*}"
+      override_host="${override_host#\[}"
+      override_port="${override_authority#*\]}"
+      override_port="${override_port#:}"
+    else
+      override_host="${override_authority%%:*}"
+      override_port="${override_authority#*:}"
+      [[ "${override_port}" == "${override_host}" ]] && override_port=""
+    fi
+    override_host="${override_host%.}"
+    # An override pointed at loopback belongs to the OTHER grant. Adding it
+    # here would widen loopback through a door nobody reads as a loopback
+    # door, which is the same mistake the static projection avoids by
+    # dropping the local runtimes. Said out loud rather than dropped quietly,
+    # because a reader of this run's policy should see why it is absent.
+    #
+    # EVERY LOOPBACK FORM, not four literal spellings. The whole 127.0.0.0/8
+    # range is loopback, not only 127.0.0.1, and a short form like `127.1`
+    # resolves there too. `*.localhost` is reserved for it. The IPv4-mapped
+    # IPv6 forms reach it as well, in dotted and hex spellings.
+    local override_loopback=0
+    case "${override_host}" in
+      localhost|*.localhost|0.0.0.0|::|::1|0:0:0:0:0:0:0:1) override_loopback=1 ;;
+      ::ffff:127.*|::ffff:7f??|::ffff:7f??:*) override_loopback=1 ;;
+      *)
+        if [[ "${override_host}" =~ ^127(\.[0-9]+){1,3}$ ]]; then
+          override_loopback=1
+        fi
+        ;;
+    esac
+    if [[ "${override_loopback}" == 1 ]]; then
+      echo "harnw: provider egress: ${override_var} names ${override_host}, which is loopback; the loopback grant owns that and it is not added here" >&2
+      continue
+    fi
+    if [[ -z "${override_port}" ]]; then
+      # The scheme decides the default port, and a scheme is case-insensitive
+      # too: `HTTP://` is http.
+      override_scheme="$(printf '%s' "${override_value}" | sed -E 's#^([a-zA-Z][a-zA-Z0-9+.-]*)://.*#\1#' | tr '[:upper:]' '[:lower:]')"
+      case "${override_scheme}" in
+        http) override_port=80 ;;
+        *) override_port=443 ;;
+      esac
+    fi
+    if [[ "${override_host}" == *:* ]]; then
+      override_authority="[${override_host}]:${override_port}"
+    else
+      override_authority="${override_host}:${override_port}"
+    fi
+    allow="${allow},${override_authority}"
+    resolved_count=$((resolved_count + 1))
+    echo "harnw: provider egress: ${override_var} adds ${override_authority}" >&2
+  done < <(grep '^override ' "${PROVIDER_EGRESS_ALLOWLIST_FILE}" | cut -d' ' -f2)
+  if [[ "${GRADE_PR_WANTED}" == "1" ]]; then
+    allow="${allow},api.github.com:443"
+  fi
+  echo "harnw: provider egress policy armed: $(( $(printf '%s' "${allow}" | tr -cd ',' | wc -c) + 1 )) endpoints, ${resolved_count} from environment overrides." >&2
+
+  PROVIDER_EGRESS_WANTED=1
+  # An operator who already set either variable is steering deliberately; the
+  # projection is the default, not an override.
+  export HARN_EGRESS_DEFAULT="${HARN_EGRESS_DEFAULT:-deny}"
+  export HARN_EGRESS_ALLOW="${HARN_EGRESS_ALLOW:-${allow}}"
+}
+
+PROVIDER_EGRESS_WANTED=0
+configure_provider_egress "$@"
+
+
+# A source-linked evaluation attests one exact Harn source revision, and the
+# `harn` CLI carries that revision in its own `version --json` receipt. When the
+# operator names a CLI they built from the attested checkout, the revision is
+# the identity that matters and the release-version comparison below is asking
+# the wrong question: there is no published release for an unreleased candidate,
+# so `.harn-version` names the last release and can never equal it.
+#
+# This admits only the override, only against a receipt, and only on an exact
+# revision match. It is not an escape hatch: with no receipt nothing changes,
+# and a receipt that names a different revision is a hard failure naming both.
+source_linked_receipt_revision() {
+  local receipt_path="${BURIN_SOURCE_LINKED_EVAL_RECEIPT:-}"
+  [[ -n "${receipt_path}" && -f "${receipt_path}" ]] || return 1
+  local revision
+  revision="$(jq -er '.binary.linkedHarn.revision // empty' "${receipt_path}" 2>/dev/null)" || return 1
+  [[ "${revision}" =~ ^[0-9a-f]{40}$ ]] || return 1
+  printf '%s' "${revision}"
+}
+
+# The receipt's recorded digest for the CLI, when it recorded one.
+source_linked_receipt_cli_sha256() {
+  local receipt_path="${BURIN_SOURCE_LINKED_EVAL_RECEIPT:-}"
+  [[ -n "${receipt_path}" && -f "${receipt_path}" ]] || return 1
+  local sha
+  sha="$(jq -er '.harnCli.sha256 // empty' "${receipt_path}" 2>/dev/null)" || return 1
+  [[ "${sha}" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s' "${sha}"
+}
+
+# Only a release build stamps `source_revision`. A CLI built locally from the
+# attested checkout reports none, which is the ordinary case here, so the bind
+# falls to the digest the receipt recorded. Absence of both is refused: nothing
+# would then tie this file to the evaluation.
+assert_source_linked_override() {
+  local binary="$1"
+  local attested="$2"
+  if ! load_harn_provenance "${binary}"; then
+    echo "override harn runtime provenance is unavailable or malformed at ${binary}, so it cannot be matched against the source-linked receipt." >&2
+    exit 1
+  fi
+  local recorded_sha=""
+  recorded_sha="$(source_linked_receipt_cli_sha256 || true)"
+  if [[ -n "${HARN_RECEIPT_SOURCE_REVISION}" ]]; then
+    if [[ "${HARN_RECEIPT_SOURCE_REVISION}" != "${attested}" ]]; then
+      echo "override harn runtime does not match the source-linked receipt: receipt attests Harn revision ${attested}, the binary at ${binary} reports ${HARN_RECEIPT_SOURCE_REVISION}." >&2
+      echo "Rebuild the harn CLI from the attested checkout, or re-attest against the CLI you intend to use with ./scripts/attest-source-linked-eval.sh." >&2
+      exit 1
+    fi
+  elif [[ -z "${recorded_sha}" ]]; then
+    echo "override harn runtime at ${binary} reports no source revision (locally built CLIs do not stamp one) and the source-linked receipt recorded no digest for it, so nothing binds it to the attested Harn revision ${attested}." >&2
+    echo "Attest this CLI first: ./scripts/attest-source-linked-eval.sh --harn-cli <path> --harn-cli-sha256 <digest>." >&2
+    exit 1
+  fi
+  if [[ -n "${recorded_sha}" ]]; then
+    local live_sha=""
+    live_sha="$(harn_release_artifact_sha256 "${binary}" 2>/dev/null || true)"
+    if [[ "${live_sha}" != "${recorded_sha}" ]]; then
+      echo "override harn runtime at ${binary} is not the binary the source-linked receipt recorded: receipt records sha256 ${recorded_sha}, live binary is sha256 ${live_sha:-unreadable}." >&2
+      exit 1
+    fi
+  fi
+}
+
+assert_harn_compatible() {
+  local binary="$1"
+  local label="$2"
+  if [[ "${label}" == "override" ]]; then
+    local attested_revision
+    if attested_revision="$(source_linked_receipt_revision)"; then
+      assert_source_linked_override "${binary}" "${attested_revision}"
+      return 0
+    fi
+  fi
+  if release_artifact_required; then
+    if ! harn_release_receipt_verify "${binary}" "${EXPECTED_VERSION}"; then
+      echo "${label} harn runtime is not the verified ${EXPECTED_VERSION} release artifact at ${binary} (${BURIN_HARN_RELEASE_RECEIPT_STATUS})." >&2
+      echo "Run ./scripts/fetch-harn.sh from ${ROOT_DIR} to install the published runtime, or set BURIN_HARN_ALLOW_VERSION_ONLY_RUNTIME=1 to accept a version-only match." >&2
+      exit 1
+    fi
+  fi
+  if ! load_harn_provenance "${binary}"; then
+    echo "${label} harn runtime provenance is unavailable or malformed at ${binary}." >&2
+    echo "Run ./scripts/fetch-harn.sh from ${ROOT_DIR} or set BURIN_HARN_BINARY to a runtime with a valid 'harn version --json' receipt." >&2
+    exit 1
+  fi
+  local found_version="${HARN_RECEIPT_VERSION}"
+  if ! pin_version_matches "${found_version}"; then
+    echo "${label} harn runtime version mismatch: found ${found_version:-unknown} at ${binary}, expected ${EXPECTED_VERSION}." >&2
+    echo "Run ./scripts/fetch-harn.sh from ${ROOT_DIR} or set BURIN_HARN_BINARY to a compatible harn binary." >&2
+    exit 1
+  fi
+  if source_revision_required; then
+    local found_revision="${HARN_RECEIPT_SOURCE_REVISION}"
+    if [[ "${found_revision}" != "${EXPECTED_SOURCE_REVISION}" ]]; then
+      echo "${label} harn runtime source mismatch: found ${found_revision:-unknown} at ${binary}, expected ${EXPECTED_SOURCE_REVISION}." >&2
+      echo "Run ./scripts/fetch-harn.sh from ${ROOT_DIR} so the exact Harn commit is built and recorded." >&2
+      exit 1
+    fi
+  fi
+}
+
+
+# `harn_pin_status` already owns the classification of why a runtime is
+# unusable. The auto-fetch fallback used to discard it and print one generic
+# sentence, so a fresh checkout with no runtime and a checkout whose frozen Harn
+# install is broken read identically — the breakage was visible only as latency
+# (#6323). Render the classification the fallback is actually reacting to.
+harn_pin_reason() {
+  local status="$1"
+  case "${status}" in
+    missing)
+      printf 'is not installed at %s yet' "${BUNDLED_HARN}" ;;
+    not_executable)
+      printf 'at %s is not executable' "${BUNDLED_HARN}" ;;
+    provenance_unavailable)
+      printf 'at %s has no valid structured provenance receipt' "${BUNDLED_HARN}" ;;
+    version_mismatch:*)
+      printf 'at %s is %s, but this checkout pins %s' \
+        "${BUNDLED_HARN}" "${status#version_mismatch:}" "${EXPECTED_VERSION}" ;;
+    revision_mismatch:*)
+      printf 'at %s is source revision %s, but this checkout pins %s' \
+        "${BUNDLED_HARN}" "${status#revision_mismatch:}" "${EXPECTED_SOURCE_REVISION}" ;;
+    release_artifact_missing)
+      printf 'at %s has no verified-install receipt for released %s' \
+        "${BUNDLED_HARN}" "${EXPECTED_VERSION}" ;;
+    release_artifact_malformed)
+      printf 'at %s has a malformed verified-install receipt for released %s' \
+        "${BUNDLED_HARN}" "${EXPECTED_VERSION}" ;;
+    release_artifact_version_mismatch:*)
+      printf 'at %s has a receipt for v%s, but this checkout pins %s' \
+        "${BUNDLED_HARN}" "${status#release_artifact_version_mismatch:}" "${EXPECTED_VERSION}" ;;
+    release_artifact_binary_mismatch)
+      printf 'at %s does not match the verified %s release artifact' \
+        "${BUNDLED_HARN}" "${EXPECTED_VERSION}" ;;
+    release_artifact_*)
+      printf 'at %s cannot prove the verified %s release artifact (%s)' \
+        "${BUNDLED_HARN}" "${EXPECTED_VERSION}" "${status#release_artifact_}" ;;
+    *)
+      printf 'at %s does not match this checkout (%s)' "${BUNDLED_HARN}" "${status}" ;;
+  esac
+}
+
+# A fetch that exits 0 and still leaves the pin unmatched is a fail-open: the
+# next invocation sees the same state and pays the same download, forever.
+# Record that outcome, keyed by the pin status it left behind, so the cost is
+# paid once per broken state instead of once per command.
+AUTO_FETCH_DIAGNOSIS="${ROOT_DIR}/.harn/harnw-auto-fetch-diagnosis"
+
+read_auto_fetch_diagnosis() {
+  [[ -f "${AUTO_FETCH_DIAGNOSIS}" ]] || return 1
+  head -1 "${AUTO_FETCH_DIAGNOSIS}" 2>/dev/null
+}
+
+clear_auto_fetch_diagnosis() {
+  rm -f "${AUTO_FETCH_DIAGNOSIS}" 2>/dev/null || true
+}
+
+record_auto_fetch_diagnosis() {
+  local status="$1"
+  mkdir -p "$(dirname "${AUTO_FETCH_DIAGNOSIS}")" 2>/dev/null || return 0
+  {
+    printf '%s\n' "${status}"
+    printf 'recorded: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf unknown)"
+    printf './scripts/fetch-harn.sh reported success and left the bundled harn runtime %s\n' \
+      "$(harn_pin_reason "${status}")"
+    printf 'Delete this file, or run ./scripts/fetch-harn.sh directly, to retry the auto-fetch.\n'
+  } > "${AUTO_FETCH_DIAGNOSIS}" 2>/dev/null || true
+}
+
+auto_fetch_enabled() {
+  case "${BURIN_HARNW_AUTO_FETCH:-1}" in
+    0|false|FALSE|no|NO) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+maybe_fetch_bundled_harn() {
+  [[ -x "${ROOT_DIR}/scripts/fetch-harn.sh" ]] || return 1
+  auto_fetch_enabled || return 1
+  [[ "${BURIN_HARNW_AUTO_FETCH_ATTEMPTED:-}" != "1" ]] || return 1
+
+  local status recorded settled
+  status="$(harn_pin_status "${BUNDLED_HARN}")"
+  recorded="$(read_auto_fetch_diagnosis || true)"
+
+  # A fetch that already reported success from this exact state will report
+  # success from it again. Re-running it buys nothing but a download.
+  if [[ -n "${recorded}" && "${recorded}" == "${status}" ]]; then
+    echo "bundled harn runtime $(harn_pin_reason "${status}")." >&2
+    echo "./scripts/fetch-harn.sh already ran in this checkout and did not repair it; not re-running." >&2
+    echo "This checkout's frozen Harn install is broken. See ${AUTO_FETCH_DIAGNOSIS}." >&2
+    return 1
+  fi
+
+  export BURIN_HARNW_AUTO_FETCH_ATTEMPTED=1
+  echo "bundled harn runtime $(harn_pin_reason "${status}"); running ./scripts/fetch-harn.sh once..." >&2
+  if ! (
+    cd "${ROOT_DIR}"
+    # Repair availability; the requested command compiles only what it reaches.
+    # Explicit fetch/setup remains the owner of whole-tree prewarming.
+    BURIN_SKIP_HARN_PRECOMPILE=1 ./scripts/fetch-harn.sh
+  ) >&2; then
+    # A fetch that failed loudly is already legible, and is usually transient
+    # (a network blip). Leave the next invocation free to retry.
+    clear_auto_fetch_diagnosis
+    return 1
+  fi
+
+  settled="$(harn_pin_status "${BUNDLED_HARN}")"
+  if [[ "${settled}" == "matches" ]]; then
+    clear_auto_fetch_diagnosis
+    return 0
+  fi
+  record_auto_fetch_diagnosis "${settled}"
+  echo "./scripts/fetch-harn.sh reported success, but the bundled harn runtime $(harn_pin_reason "${settled}")." >&2
+  echo "That is a fail-open: this checkout's frozen Harn install is broken, not merely unbootstrapped." >&2
+  echo "Recorded at ${AUTO_FETCH_DIAGNOSIS}; later commands will report it instead of re-fetching." >&2
+  return 1
+}
+
+# The loopback grant is applied HERE rather than where it is decided, because it
+# names the helper that builds the private network namespace and that helper is
+# the runtime binary this wrapper is about to execute. On Linux, loopback-only
+# child networking can only be rendered by that helper, so a grant without
+# `--netns-launcher` is refused at sandbox setup and the entry point dies before
+# the run starts. On a host where the binary cannot be resolved to an executable
+# file the grant is withheld and said out loud, so the probe's loopback control
+# reads DENIED, which is a reading, instead of the command failing.
+# The installed launcher a managed Linux runner grants the namespace permission
+# to. Ubuntu refuses unprivileged namespaces by default and the refusal is
+# lifted per executable, so the fleet installs ONE copy of the pinned runtime at
+# a stable path and the profile names that path alone. Passing any other
+# executable there, including the runtime this wrapper is about to run, names a
+# process the profile does not authorize.
+# See docs/workflows/netns-launcher.md and scripts/fleet/netns-launcher.sh.
+INSTALLED_NETNS_LAUNCHER="/opt/burin/bin/harn-netns-launch"
+
+# Resolve the launcher before deciding anything about it: the authorized
+# installed copy when this host has one, an operator's override
+# when they name one, and otherwise the runtime binary itself, which carries the
+# same helper entry point.
+#
+# Resolution does not decide the grant; `netns_launcher_is_usable` does, and
+# that is deliberate. The obvious alternative is to refuse anything that is not
+# the installed path, on the grounds that only that path is authorized. A
+# wrapper-side path check asserts authorization from a NAME, and the host grants
+# it to a FILE: an installed copy left stale by a repin, or one whose policy
+# grant was never applied, passes the name check and then fails at sandbox
+# setup, which is the false green this probe exists to catch. Asking the
+# resolved launcher to do the work answers the same question from the host that
+# will answer it for real.
+#
+# It is not weaker on the case the path check was for. A relocated copy of the
+# installed launcher, byte-identical to the authorized one, is withheld, because
+# the host's grant names one path and no other and the probe reads that grant
+# rather than the bytes. So the fallback and the override below are kept and
+# measured rather than refused unmeasured.
+resolve_netns_launcher() {
+  local runtime="$1" override="${BURIN_HARN_NETNS_LAUNCHER:-}"
+  if [[ -n "${override}" ]]; then
+    if [[ -x "${override}" ]]; then
+      printf '%s' "${override}"
+    fi
+    return 0
+  fi
+  # Product versions do not describe this executable's namespace capability.
+  # The kernel-backed probe below owns admission, including after a repin.
+  if [[ -x "${INSTALLED_NETNS_LAUNCHER}" ]]; then
+    printf '%s' "${INSTALLED_NETNS_LAUNCHER}"
+    return 0
+  fi
+  printf '%s' "${runtime}"
+}
+
+# One "return allow" seccomp instruction, hex-encoded, for the readiness probe
+# below. The helper decodes the filter before it touches any host state and
+# refuses a malformed one, so a probe carrying none would measure the decoder
+# and never reach the permission it is asking about.
+NETNS_PROBE_SECCOMP_HEX="060000000000ff7f"
+
+# What the last readiness probe reported, so a withheld grant can name the
+# reason instead of asserting one.
+NETNS_LAUNCHER_PROBE_REPORT=""
+
+# Whether the RESOLVED launcher can perform the operation the grant depends on.
+#
+# That operation is not creating a namespace. A host that restricts
+# unprivileged namespaces lets the creation succeed and refuses the root
+# mapping, so `unshare --user --net` exits 0 there while the launcher's own
+# `uid_map` write is denied, and a probe of creation accepts a host state in
+# which the real work is refused. The restriction is also lifted per executable
+# rather than per host, so the question is whether THIS launcher may map root,
+# never whether some process may.
+#
+# Both halves are answered by running the launcher's own helper entry point
+# over a trivial payload: it creates the namespace, writes `uid_map`, raises
+# loopback and execs. Nothing else measures the same thing, because nothing
+# else runs as that executable. macOS renders loopback-only without a namespace
+# at all, so there is nothing to ask there.
+netns_launcher_is_usable() {
+  NETNS_LAUNCHER_PROBE_REPORT=""
+  case "$(uname -s)" in
+    Linux) ;;
+    *) return 0 ;;
+  esac
+  # THE KERNEL IS ASKED, NOT THE LAUNCHER. Every earlier shape of this probe
+  # took the launcher's word for the outcome in a slightly better disguise:
+  # first its exit status, then a namespace identifier it printed on its own
+  # stdout. An override may be any executable, so a script that prints a
+  # plausible identifier and creates nothing passed the string comparison, the
+  # grant was rendered, and the confined run then died at sandbox setup on a
+  # host where it would previously have proceeded without the grant. Printing
+  # is not evidence when the thing being measured is the printer.
+  #
+  # So the payload says only WHICH PROCESS it is, and this side reads that
+  # process's network namespace out of /proc itself. A launcher cannot forge
+  # the kernel's record of its own payload: one that creates no namespace
+  # leaves the payload in this process's namespace, and one that never starts a
+  # payload leaves nothing to read.
+  local own_namespace probe_dir pid_file error_file
+  local launcher_pid child_pid child_namespace report waited
+  own_namespace="$(readlink /proc/self/ns/net 2>/dev/null)"
+  if [[ -z "${own_namespace}" ]]; then
+    NETNS_LAUNCHER_PROBE_REPORT="this host does not report its own network namespace, so the launcher's could not be compared against it"
+    return 1
+  fi
+  probe_dir="$(mktemp -d)"
+  pid_file="${probe_dir}/pid"
+  error_file="${probe_dir}/err"
+  # The payload must still be alive when /proc is read, so it parks briefly
+  # rather than exiting. The park is short and both processes are signalled
+  # below: a probe that leaked a sleeping child on every invocation would be a
+  # worse defect than the one it fixes.
+  env -u GH_TOKEN -u GITHUB_TOKEN "$1" netns-launch --seccomp-hex "${NETNS_PROBE_SECCOMP_HEX}" \
+    -- /bin/sh -c "printf %s \$\$ > '${pid_file}'; exec sleep 3" \
+    >/dev/null 2>"${error_file}" &
+  launcher_pid=$!
+  waited=0
+  while [[ ! -s "${pid_file}" ]] && ((waited < 100)); do
+    kill -0 "${launcher_pid}" 2>/dev/null || break
+    sleep 0.05
+    waited=$((waited + 1))
+  done
+  child_pid="$(cat "${pid_file}" 2>/dev/null)"
+  if [[ "${child_pid}" =~ ^[0-9]+$ ]]; then
+    child_namespace="$(readlink "/proc/${child_pid}/ns/net" 2>/dev/null)"
+    kill "${child_pid}" 2>/dev/null
+  fi
+  kill "${launcher_pid}" 2>/dev/null
+  wait "${launcher_pid}" 2>/dev/null
+  report="$(cat "${error_file}" 2>/dev/null)"
+  rm -rf "${probe_dir}"
+
+  # No payload means no evidence. This is where a launcher that refuses, that
+  # exits successfully having done nothing, and that prints a namespace it
+  # invented all arrive together, because none of them leaves a running process
+  # for the kernel to answer about.
+  if [[ -z "${child_pid}" ]]; then
+    if [[ -n "${report}" ]]; then
+      NETNS_LAUNCHER_PROBE_REPORT="${report}"
+    else
+      NETNS_LAUNCHER_PROBE_REPORT="the launcher started no payload this side could observe, so nothing shows a namespace was created"
+    fi
+    return 1
+  fi
+  # A payload that ended before it could be read proves nothing either way, and
+  # must not be read as a success.
+  if [[ -z "${child_namespace}" ]]; then
+    NETNS_LAUNCHER_PROBE_REPORT="the launcher's payload (pid ${child_pid}) did not stay readable long enough for its network namespace to be read"
+    return 1
+  fi
+  if [[ "${child_namespace}" == "${own_namespace}" ]]; then
+    NETNS_LAUNCHER_PROBE_REPORT="the launcher's payload ran in this process's own network namespace (${child_namespace}), so no private one was created"
+    return 1
+  fi
+  return 0
+}
+
+exec_harn() {
+  local binary="$1"
+  # Introspection follows the same selection and admission as execution.
+  if [[ "${#HARN_EXEC_ARGS[@]}" == "1" && "${HARN_EXEC_ARGS[0]}" == "runtime-path" ]]; then
+    canonical_path "${binary}"
+    exit 0
+  fi
+  export HARN="$(canonical_path "${binary}")"
+  if [[ "${LOCAL_RUNTIME_LOOPBACK_WANTED}" == "1" || "${EVAL_SOLVE_NETNS_WANTED}" == "1" ]]; then
+    local launcher
+    launcher="$(resolve_netns_launcher "$(canonical_path "${binary}")")"
+    if [[ -n "${launcher}" && -x "${launcher}" ]] && netns_launcher_is_usable "${launcher}"; then
+      if [[ "${LOCAL_RUNTIME_LOOPBACK_WANTED}" == "1" ]]; then
+        HARN_EXEC_ARGS=(
+          "${HARN_EXEC_ARGS[0]}"
+          "--allow-process-loopback"
+          "--netns-launcher"
+          "${launcher}"
+          "${HARN_EXEC_ARGS[@]:1}"
+        )
+      fi
+      if [[ "${EVAL_SOLVE_NETNS_WANTED}" == "1" ]]; then
+        export BURIN_EVAL_NETNS_LAUNCHER="${launcher}"
+      fi
+    else
+      unset BURIN_EVAL_NETNS_LAUNCHER
+      local withheld="harnw: running without a loopback grant: ${launcher:-no launcher resolved} cannot build the private network namespace the grant is rendered with, so the run proceeds confined and a local runtime reads as unreachable rather than the command failing at sandbox setup."
+      if [[ -n "${NETNS_LAUNCHER_PROBE_REPORT}" ]]; then
+        withheld+=" The launcher reported: ${NETNS_LAUNCHER_PROBE_REPORT}"
+      fi
+      echo "${withheld}" >&2
+    fi
+  fi
+  # Applied LAST so it lands ahead of the loopback flags in argv and the two
+  # compose in one stable order whichever of them a caller earns. They are
+  # separate axes and neither substitutes for the other: this one permits the
+  # named external hosts and nothing on loopback, that one permits loopback
+  # and nothing external.
+  if [[ "${PROVIDER_EGRESS_WANTED}" == "1" ]]; then
+    HARN_EXEC_ARGS=(
+      "${HARN_EXEC_ARGS[0]}"
+      "--allow-process-network"
+      "${HARN_EXEC_ARGS[@]:1}"
+    )
+  fi
+  if [[ "${GRADE_PR_OUTER_UNCONFINED}" == "1" ]]; then
+    HARN_EXEC_ARGS=("${HARN_EXEC_ARGS[0]}" "--no-sandbox" "${HARN_EXEC_ARGS[@]:1}")
+  fi
+  if [[ "${GRADE_PR_WANTED}" == "1" ]]; then
+    prepare_grade_pr_facts
+    HARN_EXEC_ARGS=(
+      "${HARN_EXEC_ARGS[0]}"
+      "--environment-policy" "granted"
+      "--grant" "grade_gh_burin_token=env:GH_TOKEN,expose=GITHUB_TOKEN,for=burin"
+      "--grant" "grade_gh_burin_config=env:GH_CONFIG_DIR,expose=XDG_CONFIG_HOME,for=burin"
+      "--grant" "grade_pr_facts_path=env:BURIN_GRADE_PR_FACTS_PATH,expose=BURIN_GRADE_PR_FACTS_PATH,to=in_process"
+      "--grant" "grade_pr_facts_digest=env:BURIN_GRADE_PR_FACTS_SHA256,expose=BURIN_GRADE_PR_FACTS_SHA256,to=in_process"
+      "${HARN_EXEC_ARGS[@]:1}"
+    )
+    # The child runs the selected model. Project only credential names declared
+    # by the provider catalog, and expose each one only to the Burin process.
+    local credential_names credential_name provider_grant_count=0
+    if ! credential_names="$(jq -r '.providers[].auth.env[]?' "${ROOT_DIR}/Sources/BurinCore/Resources/provider-catalog/provider-catalog.json" | sort -u)"; then
+      echo "harnw: grade-pr could not read provider credential names from the catalog." >&2
+      exit 78
+    fi
+    while IFS= read -r credential_name; do
+      [[ -n "${credential_name}" ]] || continue
+      if [[ ! "${credential_name}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        echo "harnw: grade-pr found an invalid provider credential name in the catalog." >&2
+        exit 78
+      fi
+      [[ -n "${!credential_name:-}" ]] || continue
+      provider_grant_count=$((provider_grant_count + 1))
+      HARN_EXEC_ARGS=(
+        "${HARN_EXEC_ARGS[0]}"
+        "--grant" "grade_provider_${provider_grant_count}=env:${credential_name},expose=${credential_name},for=burin"
+        "${HARN_EXEC_ARGS[@]:1}"
+      )
+    done <<< "${credential_names}"
+  fi
+  EVAL_ORIGIN_MAIN_HANDOFF_REQUESTED=0
+  if [[ "$GRADE_PR_WANTED" != 1 ]] && eval_origin_main_handoff_targets_entry "${binary}" "${HARN_EXEC_ARGS[@]}"; then
+    EVAL_ORIGIN_MAIN_HANDOFF_REQUESTED=1
+  fi
+  # The marker is a one-hop projection from the owner that created this entry.
+  # Consume it here so Harn scripts and their unrelated children cannot inherit
+  # authority to suppress a later canonical launch's own freshness handoff.
+  unset BURIN_EVAL_HOST_ORIGIN_HANDOFF_REENTRY
+  if ((EVAL_ORIGIN_MAIN_HANDOFF_REQUESTED == 1)); then
+    # One host-side owner serves direct `harnw run` and the run-eval.sh adapter.
+    # Harn's confined command runner must not fetch a private GitHub origin.
+    # shellcheck source=scripts/lib/eval-origin-main-handoff.sh
+    . "${SCRIPT_DIR}/lib/eval-origin-main-handoff.sh"
+    # Reuse the process-group owner that also supervises run-eval children.
+    # shellcheck source=scripts/actions-runner-window-guard.sh
+    . "${SCRIPT_DIR}/actions-runner-window-guard.sh"
+    local child_pid="" child_signal="" child_signal_status=0 child_status=0
+    local controller_plan="${BURIN_PROCESS_CUSTODY_REPORT:-}" controller_plan_sha=""
+    local -a controller_phases=(admission launch)
+    # Invoked by the EXIT trap; ShellCheck cannot resolve trap strings.
+    # shellcheck disable=SC2329
+    eval_origin_main_handoff_on_exit() {
+      local status=$?
+      trap - EXIT
+      unset GH_TOKEN GITHUB_TOKEN
+      if [[ -n "${controller_plan_sha}" ]] && ! node --experimental-strip-types --no-warnings \
+        "${SCRIPT_DIR}/lib/process-custody.ts" --seal-controller-plan "${controller_plan}" "${controller_plan_sha}" >/dev/null; then
+        echo "harnw: could not seal eval controller custody plan" >&2
+        ((status != 0)) || status=90
+      fi
+      if ! eval_origin_main_handoff_cleanup; then
+        echo "harnw: could not prove eval origin/main handoff cleanup" >&2
+        ((status != 0)) || status=90
+      fi
+      exit "${status}"
+    }
+    eval_origin_main_handoff_forward_signal() {
+      child_signal="$1"
+      child_signal_status="$2"
+      trap '' HUP INT TERM
+      if [[ -n "${child_pid}" ]]; then
+        # The Node owner forwards the signal and proves descendant settlement.
+        # Killing that owner here would abandon its detached Harn process group.
+        kill -s "${child_signal}" "${child_pid}" 2>/dev/null || true
+      fi
+    }
+    trap eval_origin_main_handoff_on_exit EXIT
+    trap 'eval_origin_main_handoff_forward_signal HUP 129' HUP
+    trap 'eval_origin_main_handoff_forward_signal INT 130' INT
+    trap 'eval_origin_main_handoff_forward_signal TERM 143' TERM
+    if [[ -n "${controller_plan}" ]]; then
+      controller_plan_sha="$(node --experimental-strip-types --no-warnings \
+        "${SCRIPT_DIR}/lib/process-custody.ts" --begin-controller-plan "${controller_plan}" "${controller_phases[@]}")" || exit 90
+    fi
+    eval_origin_main_handoff_open || exit "$?"
+    if ((child_signal_status != 0)); then
+      exit "${child_signal_status}"
+    fi
+    local phase request_status monitor_was_enabled=0 controller_report controller_registration
+    for phase in "${controller_phases[@]}"; do
+      controller_report="${controller_plan}"
+      if [[ -n "${controller_plan_sha}" ]]; then
+        controller_registration="$(node --experimental-strip-types --no-warnings \
+          "${SCRIPT_DIR}/lib/process-custody.ts" --register-controller-report \
+          "${controller_plan}" "${controller_plan_sha}" "${phase}")" || exit 90
+        IFS=$'\t' read -r controller_plan_sha controller_report <<< "${controller_registration}"
+      fi
+      case "$-" in
+        *m*) monitor_was_enabled=1 ;;
+      esac
+      set -m
+      set +e
+      # GitHub credentials belong to the host fetch, never the eval runtime.
+      env -u GH_TOKEN -u GITHUB_TOKEN BURIN_PROCESS_CUSTODY_REPORT="${controller_report}" \
+        BURIN_OWNED_SCRATCH_CHECKOUT="${ROOT_DIR}" \
+        node --experimental-strip-types --no-warnings \
+        "${SCRIPT_DIR}/run-parallel-checks.ts" --harn-command --stdin-none \
+        "$(canonical_path "${binary}")" "${HARN_EXEC_ARGS[@]}" &
+      child_pid=$!
+      ((monitor_was_enabled == 1)) || set +m
+      if [[ -n "${child_signal}" ]]; then
+        eval_origin_main_handoff_forward_signal "${child_signal}" "${child_signal_status}"
+      fi
+      wait "${child_pid}"
+      child_status=$?
+      if ((child_signal_status != 0)); then
+        local reaped_status=0
+        wait "${child_pid}" 2>/dev/null
+        reaped_status=$?
+        if ((reaped_status != 127)); then
+          child_status="${reaped_status}"
+        fi
+        if ((child_status == child_signal_status || child_status == 0)); then
+          child_status="${child_signal_status}"
+        else
+          echo "harnw: eval process owner did not prove signal settlement" >&2
+          child_status=90
+        fi
+      fi
+      if ! actions_runner_guard_settle_process_group "${child_pid}"; then
+        child_status=90
+      fi
+      set -e
+      if ((child_status == 0)); then
+        request_status=0
+        eval_origin_main_handoff_requested || request_status=$?
+        if ((request_status == 0)); then
+          if [[ "${phase}" != "admission" ]]; then
+            echo "harnw: eval requested freshness again after its host handoff" >&2
+            exit 90
+          fi
+          eval_origin_main_handoff_prepare || request_status=$?
+          unset GH_TOKEN GITHUB_TOKEN
+          ((request_status == 0)) || exit "${request_status}"
+          continue
+        elif ((request_status != 1)); then
+          echo "harnw: could not read the eval freshness request" >&2
+          exit 90
+        fi
+      fi
+      exit "${child_status}"
+    done
+  fi
+  if [[ "$GRADE_PR_WANTED" == 1 ]]; then
+    run_grade_pr "${binary}"
+  fi
+  if harn_args_need_owned_scratch; then
+    BURIN_OWNED_SCRATCH_CHECKOUT="${ROOT_DIR}" exec node --experimental-strip-types --no-warnings \
+      "${SCRIPT_DIR}/run-parallel-checks.ts" --harn-command \
+      "$(canonical_path "${binary}")" "${HARN_EXEC_ARGS[@]}"
+  fi
+  # A stale export must not stand in for an allocation this host never made.
+  unset BURIN_OWNED_SCRATCH_ROOT BURIN_OWNED_SCRATCH_DEVICE BURIN_OWNED_SCRATCH_INODE \
+    BURIN_OWNED_PROCESS_GROUP BURIN_OWNED_SCRATCH_CHECKOUT
+  exec "${binary}" "${HARN_EXEC_ARGS[@]}"
+}
+
+# Only entrypoints that freeze judge evidence pay for the host scratch owner.
+# An unlisted caller that allocates is refused inside Harn, never placed in the
+# checkout, so a stale registry fails loudly instead of reintroducing the leak.
+OWNED_SCRATCH_ENTRYPOINTS="${ROOT_DIR}/scripts/config/owned-scratch-entrypoints.txt"
+harn_args_need_owned_scratch() {
+  case "${HARN_EXEC_ARGS[0]:-}" in run|test|coverage) ;; *) return 1 ;; esac
+  case "${HARN_EXEC_ARGS[1]:-}" in --help|-h) return 1 ;; esac
+  [[ -f "${OWNED_SCRATCH_ENTRYPOINTS}" ]] || return 1
+  local entries=() entry arg target root positional=0 skip_value=0
+  while IFS= read -r entry; do
+    [[ -z "${entry}" || "${entry}" == \#* ]] || entries+=("${entry}")
+  done < "${OWNED_SCRATCH_ENTRYPOINTS}"
+  root="$(cd "${ROOT_DIR}" && pwd -P)"
+  for arg in "${HARN_EXEC_ARGS[@]:1}"; do
+    [[ "${arg}" == -- ]] && break
+    if ((skip_value == 1)); then skip_value=0; continue; fi
+    case "${arg}" in
+      --spend-policy|--json-out|--junit|--timing-baseline|--coverage-out|--skill-dir|--write-root|--read-only-root)
+        skip_value=1; continue ;;
+      -*) continue ;;
+    esac
+    # Only an existing path is a target; option values such as filters are not.
+    if [[ -d "${arg}" ]]; then
+      target="$(cd "${arg}" && pwd -P)" || continue
+    elif [[ -e "${arg}" ]]; then
+      target="$(cd "$(dirname "${arg}")" && pwd -P)/$(basename "${arg}")" || continue
+    else
+      continue
+    fi
+    positional=1
+    [[ "${target}" == "${root}" ]] && return 0
+    [[ "${target}" == "${root}/"* ]] || continue
+    target="${target#"${root}"/}"
+    for entry in "${entries[@]}"; do
+      # An exact entrypoint, or a test directory that contains one.
+      [[ "${entry}" == "${target}" || "${entry}" == "${target}/"* ]] && return 0
+    done
+  done
+  # With no target, test and coverage run every harn.toml test root.
+  [[ "${HARN_EXEC_ARGS[0]}" != run ]] && ((positional == 0)) && return 0
+  return 1
+}
+
+if [[ -n "${BURIN_HARN_BINARY:-}" && -x "${BURIN_HARN_BINARY}" ]]; then
+  SELF_PATH="$(canonical_path "${BASH_SOURCE[0]}")"
+  OVERRIDE_PATH="$(canonical_path "${BURIN_HARN_BINARY}")"
+  if [[ "${OVERRIDE_PATH}" != "${SELF_PATH}" ]]; then
+    assert_harn_compatible "${BURIN_HARN_BINARY}" "override"
+    exec_harn "${BURIN_HARN_BINARY}"
+  fi
+fi
+
+if [[ -x "${BUNDLED_HARN}" ]]; then
+  if harn_pin_matches "${BUNDLED_HARN}"; then
+    exec_harn "${BUNDLED_HARN}"
+  fi
+  if maybe_fetch_bundled_harn "$@"; then
+    exec_harn "${BUNDLED_HARN}"
+  fi
+fi
+
+if command -v harn >/dev/null 2>&1; then
+  PATH_HARN="$(command -v harn)"
+  if harn_pin_matches "${PATH_HARN}"; then
+    exec_harn "${PATH_HARN}"
+  fi
+  if maybe_fetch_bundled_harn "$@"; then
+    exec_harn "${BUNDLED_HARN}"
+  fi
+  assert_harn_compatible "${PATH_HARN}" "PATH"
+fi
+
+if maybe_fetch_bundled_harn "$@"; then
+  exec_harn "${BUNDLED_HARN}"
+fi
+
+if [[ -e "${BUNDLED_HARN}" ]]; then
+  assert_harn_compatible "${BUNDLED_HARN}" "bundled"
+fi
+
+echo "harn runtime not found. Run ./scripts/fetch-harn.sh or set BURIN_HARN_BINARY." >&2
+# 127 is command-not-found: the agent shell guard reads it as "no runtime yet"
+# and stays open, so a fresh clone can still run the fetch above.
+exit 127

@@ -1,0 +1,1 @@
+- Write deterministic tests against that seam using fixture dictionaries or values that match the exact keys/schema the production code reads.

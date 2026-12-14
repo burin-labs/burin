@@ -1,0 +1,82 @@
+{
+  "task": "fix the failing test",
+  "session_id": "sess-golden-escalation",
+  "session_close": {
+    "status": "skipped"
+  },
+  "session_mode_id": null,
+  "assistant_text": "repaired",
+  "assistant_messages": [
+    "repaired"
+  ],
+  "transcript": {
+    "assistant_messages": [
+      "repaired"
+    ],
+    "tool_calls": []
+  },
+  "completed": true,
+  "tool_calls": [],
+  "tool_call_events": [],
+  "logs": [],
+  "logs_dropped": 0,
+  "stance_transitions": [],
+  "skill_states": [],
+  "control_requests": [
+    "session/prompt"
+  ],
+  "control_events": null,
+  "host_requests": [],
+  "tool_call_inactivity_extensions": 0,
+  "prompt_result": null,
+  "runtime_result": null,
+  "resolved_flags": null,
+  "feature_audit": null,
+  "peer_coordination": null,
+  "abandonment": null,
+  "completion_receipt": null,
+  "context_assembly": null,
+  "pipeline_root": null,
+  "phase_progress": {
+    "clock": "session_prompt",
+    "events": [],
+    "dropped": 0
+  },
+  "incomplete_reason": null,
+  "late_terminal": null,
+  "budget_exhausted": null,
+  "terminal": null,
+  "usage": {
+    "cost_and_token_coverage": "iteration_events_only",
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cost_usd": 0.0,
+    "known_cost_usd": 0.0,
+    "llm_calls": 0,
+    "llm_call_attempts": 0,
+    "iteration_attempts": 0,
+    "wall_clock_ms": 0,
+    "ttft_ms": null,
+    "total_known_cost_usd": 0.0,
+    "total_cost_usd": 0.0,
+    "requested_models": []
+  },
+  "escalation_receipt": {
+    "schema": "burin.escalation_receipt.v1",
+    "from_model": {
+      "provider": "local",
+      "model": "gemma"
+    },
+    "to_model": {
+      "provider": "anthropic",
+      "model": "claude-opus-4-8"
+    },
+    "turns_before_escalation": 5,
+    "cost": {
+      "actual_cost_usd": 0.04,
+      "dollars_saved_usd": 0.67
+    }
+  }
+}

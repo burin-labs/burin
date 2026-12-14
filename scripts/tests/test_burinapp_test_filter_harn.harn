@@ -1,0 +1,64 @@
+import {
+  SwiftTarget,
+  test_filter_errors,
+  test_filter_from_yaml,
+} from "../check-burinapp-test-filter"
+
+const TARGETS: list<SwiftTarget> = [
+  {name: "BurinApp", type: "executable", path: "Sources/BurinApp"},
+  {
+    name: "BurinAppTests",
+    type: "test",
+    path: "Tests/BurinAppTests",
+    dependencies: [{byName: ["BurinApp", nil]}],
+  },
+]
+
+const FILTER = [
+  "Sources/BurinApp/**",
+  "Tests/BurinAppTests/**",
+  "Package.swift",
+  "Package.resolved",
+]
+
+pipeline test_swiftpm_owns_the_trigger_inputs() {
+  assert_eq(test_filter_errors(TARGETS, FILTER), [])
+  assert_eq(
+    test_filter_errors(TARGETS, FILTER[1:]),
+    ["swift-burinapp-tests misses SwiftPM-owned input Sources/BurinApp/**"],
+  )
+  assert_eq(
+    test_filter_errors([unwrap(TARGETS[0]) + {path: "Sources/NewApp"}, TARGETS[1]], FILTER),
+    ["swift-burinapp-tests misses SwiftPM-owned input Sources/NewApp/**"],
+  )
+  assert_eq(
+    test_filter_errors([TARGETS[0], unwrap(TARGETS[1]) + {dependencies: []}], FILTER),
+    ["BurinAppTests must depend on the BurinApp product target"],
+  )
+  assert_eq(test_filter_errors([], FILTER), ["SwiftPM package has no target census"])
+  assert_eq(
+    test_filter_errors(TARGETS + [TARGETS[0]], FILTER),
+    ["SwiftPM must declare exactly one BurinApp and BurinAppTests target"],
+  )
+}
+
+pipeline test_filter_parser_refuses_missing_empty_and_aliased_blocks() {
+  assert_eq(
+    test_filter_from_yaml("swift-burinapp-tests:\n  - 'Sources/BurinApp/**'\nnext: []"),
+    ["Sources/BurinApp/**"],
+  )
+  for text in [
+    "other: []",
+    "swift-burinapp-tests:\nnext: []",
+    "swift-burinapp-tests: *swift-paths",
+    "swift-burinapp-tests:\n  - invalid",
+  ] {
+    assert(
+      is_err(
+        try {
+          test_filter_from_yaml(text)
+        },
+      ),
+    )
+  }
+}

@@ -1,0 +1,281 @@
+// Resolves the orchestrator action graph for a trigger trace and emits a JSON
+// snapshot consumable by the IDE's TriggerTimelineView. The snapshot mirrors
+// the Harn `RunActionGraphNodeRecord` / `RunActionGraphEdgeRecord` shapes, with
+// per-node `occurred_at_ms` derived from the most recent observability update.
+//
+// Usage:
+//   harn run trigger-timeline.harn -- --event-id <event_id>
+//   harn run trigger-timeline.harn -- --trace-id <trace_id>
+import { parse } from "std/cli/argparse"
+
+fn sql_quote(value: any) {
+  return "'" + value.replace("'", "''") + "'"
+}
+
+fn sqlite_rows(process: HarnessProcess, database_path: any, sql: any) {
+  const result = process.exec("/usr/bin/sqlite3", "-json", database_path, sql)
+  if !(result.success ?? false) {
+    const message = (result.stderr ?? result.stdout ?? "").trim()
+    throw if message == "" {
+      "sqlite3 query failed"
+    } else {
+      message
+    }
+  }
+  const parsed = try {
+    json_parse(result.stdout ?? "[]")
+  } catch {
+    nil
+  }
+  if type_of(parsed) == "list" {
+    return parsed
+  }
+  return []
+}
+
+fn resolve_trace_id(process: HarnessProcess, database_path: any, event_id: any) {
+  const rows = sqlite_rows(
+    process,
+    database_path,
+    """
+    SELECT json_extract(headers, '$.trace_id') AS trace_id
+    FROM events
+    WHERE json_extract(headers, '$.event_id') = ${sql_quote(event_id)}
+      AND json_extract(headers, '$.trace_id') IS NOT NULL
+    ORDER BY occurred_at_ms DESC
+    LIMIT 1
+    """
+      .trim(),
+  )
+  if len(rows) == 0 {
+    return nil
+  }
+  return rows[0]?.trace_id
+}
+
+fn latest_action_graph_row(process: HarnessProcess, database_path: any, trace_id: any) {
+  const rows = sqlite_rows(
+    process,
+    database_path,
+    """
+    SELECT
+      occurred_at_ms,
+      json_extract(payload, '$.run_id') AS run_id,
+      json_extract(payload, '$.workflow_id') AS workflow_id,
+      json_extract(payload, '$.status') AS status,
+      json_extract(payload, '$.persisted_path') AS persisted_path,
+      json_extract(payload, '$.observability') AS observability
+    FROM events
+    WHERE topic = 'observability.action_graph'
+      AND json_extract(headers, '$.trace_id') = ${sql_quote(trace_id)}
+    ORDER BY occurred_at_ms DESC
+    LIMIT 1
+    """
+      .trim(),
+  )
+  if len(rows) == 0 {
+    return nil
+  }
+  return rows[0]
+}
+
+fn observability_from_row(row: any) {
+  const raw = row?.observability
+  if type_of(raw) == "string" {
+    return try {
+      json_parse(raw)
+    } catch {
+      nil
+    }
+      ?? {}
+  }
+  if type_of(raw) == "dict" {
+    return raw
+  }
+  return {}
+}
+
+fn observability_from_disk(fs: HarnessFs, path: any) {
+  if path == nil {
+    return nil
+  }
+  const raw = fs.read_text(path)
+  const parsed = try {
+    json_parse(raw)
+  } catch {
+    nil
+  }
+  return parsed?.observability
+}
+
+fn int_or_nil(value: any) {
+  if value == nil {
+    return nil
+  }
+  return to_int(value)
+}
+
+fn string_or_nil(value: any) {
+  if value == nil {
+    return nil
+  }
+  if type_of(value) == "string" {
+    return value
+  }
+  return "${value}"
+}
+
+fn metadata_dict(node: any) {
+  const raw = node?.metadata
+  if type_of(raw) == "dict" {
+    return raw
+  }
+  return {}
+}
+
+fn normalize_node(node: any, fallback_occurred_at_ms: any) {
+  const metadata = metadata_dict(node)
+  return {
+    id: string_or_nil(node?.id) ?? "",
+    label: string_or_nil(node?.label) ?? "",
+    kind: string_or_nil(node?.kind) ?? "",
+    status: string_or_nil(node?.status) ?? "",
+    outcome: string_or_nil(node?.outcome) ?? "",
+    trace_id: string_or_nil(node?.trace_id),
+    stage_id: string_or_nil(node?.stage_id),
+    node_id: string_or_nil(node?.node_id),
+    worker_id: string_or_nil(node?.worker_id),
+    run_id: string_or_nil(node?.run_id),
+    run_path: string_or_nil(node?.run_path),
+    occurred_at_ms: int_or_nil(metadata["occurred_at_ms"]) ?? fallback_occurred_at_ms,
+    metadata: metadata,
+  }
+}
+
+fn normalize_edge(edge: any) {
+  return {
+    from_id: string_or_nil(edge?.from_id) ?? "",
+    to_id: string_or_nil(edge?.to_id) ?? "",
+    kind: string_or_nil(edge?.kind) ?? "",
+    label: string_or_nil(edge?.label),
+  }
+}
+
+fn extract_remote_pointer(node: any) {
+  const metadata = metadata_dict(node)
+  const pointer = string_or_nil(metadata["a2a.run_graph_ptr"])
+    ?? string_or_nil(metadata["run_graph_ptr"])
+    ?? string_or_nil(metadata["graph_ptr"])
+  if pointer == nil || pointer == "" {
+    return nil
+  }
+  return {
+    node_id: string_or_nil(node?.id) ?? "",
+    run_graph_ptr: pointer,
+    agent: string_or_nil(metadata["a2a.agent"]) ?? string_or_nil(metadata["agent"]),
+  }
+}
+
+pipeline default(harness: Harness) {
+  const paths = harness.fs.runtime_paths()
+  const state_root = paths.state_root ?? ""
+  const database_path = state_root + "/events.sqlite"
+  const args = try {
+    unwrap(
+      parse(
+        {
+          name: "trigger-timeline",
+          args: [
+            {name: "event_id", kind: "flag", long: "--event-id"},
+            {name: "trace_id_flag", kind: "flag", long: "--trace-id"},
+            {name: "trace_id", kind: "positional", required: false},
+          ],
+        },
+        argv,
+      ),
+    ).options
+  } catch {
+    {}
+  }
+  const event_id = args?.event_id
+  let trace_id = args?.trace_id_flag ?? args?.trace_id
+  if event_id != nil && trace_id == nil {
+    trace_id = resolve_trace_id(harness.process, database_path, event_id)
+  }
+  if trace_id == nil {
+    harness.stdio.println(
+      json_stringify({trace_id: nil, nodes: [], edges: [], remote_pointers: []}),
+    )
+    return
+  }
+  const row = latest_action_graph_row(harness.process, database_path, trace_id)
+  if row == nil {
+    harness.stdio.println(
+      json_stringify(
+        {
+          trace_id: trace_id,
+          run_id: nil,
+          workflow_id: nil,
+          status: nil,
+          last_updated_at_ms: nil,
+          nodes: [],
+          edges: [],
+          remote_pointers: [],
+        },
+      ),
+    )
+    return
+  }
+  const occurred_at_ms = int_or_nil(row?.occurred_at_ms)
+  const observability = observability_from_row(row)
+  const raw_nodes = if type_of(observability?.action_graph_nodes) == "list" {
+    observability?.action_graph_nodes
+  } else {
+    []
+  }
+  const raw_edges = if type_of(observability?.action_graph_edges) == "list" {
+    observability?.action_graph_edges
+  } else {
+    []
+  }
+  // Fall back to the persisted run record on disk if the event payload didn't
+  // include a full observability snapshot (older Harn releases stash only the
+  // run path).
+  const nodes = if len(raw_nodes) > 0 || len(raw_edges) > 0 {
+    raw_nodes
+  } else {
+    const disk = observability_from_disk(harness.fs, string_or_nil(row?.persisted_path))
+    if type_of(disk?.action_graph_nodes) == "list" {
+      disk?.action_graph_nodes
+    } else {
+      []
+    }
+  }
+  const edges = if len(raw_nodes) > 0 || len(raw_edges) > 0 {
+    raw_edges
+  } else {
+    const disk = observability_from_disk(harness.fs, string_or_nil(row?.persisted_path))
+    if type_of(disk?.action_graph_edges) == "list" {
+      disk?.action_graph_edges
+    } else {
+      []
+    }
+  }
+  const normalized_nodes = nodes.map(fn(node) { normalize_node(node, occurred_at_ms) })
+  const normalized_edges = edges.map(normalize_edge)
+  const remote_pointers = nodes.map(extract_remote_pointer).filter(fn(value) { value != nil })
+  harness.stdio.println(
+    json_stringify(
+      {
+        trace_id: trace_id,
+        run_id: string_or_nil(row?.run_id),
+        workflow_id: string_or_nil(row?.workflow_id),
+        status: string_or_nil(row?.status),
+        last_updated_at_ms: occurred_at_ms,
+        nodes: normalized_nodes,
+        edges: normalized_edges,
+        remote_pointers: remote_pointers,
+      },
+    ),
+  )
+}

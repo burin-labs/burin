@@ -1,0 +1,166 @@
+/**
+ * bc#10946: after round one, a re-review raises only new blocking findings.
+ * Driven through the emit
+ * handler and the forced partial receipt, the two owners that write a
+ * receipt, so the rule is proven where the review is recorded, not in a helper.
+ */
+import { with_temp_dir } from "std/testing"
+import {
+  partial_review_receipt_for_context,
+} from "../../pipelines/lib/runtime/review-forced-receipt"
+import { REVIEW_PRIOR_FINDINGS_SCHEMA } from "../../pipelines/lib/runtime/review-prior-findings"
+import {
+  emit_review_handler,
+  normalize_review_findings,
+  review_context_for_input,
+  stage_review_findings,
+} from "../../pipelines/lib/runtime/review-receipt"
+
+const HEAD: string = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+const EARLIER: string = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+// Line 1 is the function header the earlier round already reviewed; line 2
+// is the only line this round edited.
+const DIFF: string = "diff --git a/fixture.harn b/fixture.harn\n"
+  + "--- a/fixture.harn\n+++ b/fixture.harn\n@@ -1,3 +1,3 @@\n"
+  + " fn full_suite_check() {\n-  delete(copy)\n+  try { delete(copy) }\n }\n"
+
+const ROUND: dict = {
+  status: "computed",
+  head_sha: EARLIER,
+  base_sha: "cccccccccccccccccccccccccccccccccccccccc",
+  summary: "",
+  reason: "",
+  files: [{path: "fixture.harn", change: "changed", base_moved: false, touched: [[2, 2]]}],
+  reviewed_heads: [EARLIER],
+}
+
+fn finding(rule: string, quote: string, blocking: bool) -> dict {
+  return {
+    file: "fixture.harn",
+    rule: rule,
+    quote: quote,
+    claim: "The cleanup hides the failure (${rule}).",
+    severity: blocking ? "issue" : "suggestion",
+    blocking: blocking,
+    verified: false,
+    evidence_command: "",
+    attribution: {
+      cause: "change_caused",
+      reason: "The changed cleanup branch makes the failure reachable.",
+      evidence: "The base throws and the candidate returns.",
+      change: {
+        file: "fixture.harn",
+        removed_line: "delete(copy)",
+        added_line: "try { delete(copy) }",
+      },
+    },
+    acceptance: {
+      cases: [
+        {input: "cleanup throws", expected: "the failure surfaces"},
+        {input: "cleanup succeeds", expected: "no failure"},
+      ],
+      approach: "let the cleanup failure propagate",
+      tests: "one test per listed case",
+    },
+  }
+}
+
+/** A nit on the reviewed header, a blocker on it, and a nit on the edited line. */
+fn round_findings() -> list<dict> {
+  return [
+    finding("header-nit", "fn full_suite_check() {", false),
+    finding("header-blocker", "fn full_suite_check() {", true),
+    finding("edited-nit", "try { delete(copy) }", false),
+  ]
+}
+
+fn context_for(root: string, path: string, round: dict?) {
+  const prior = {
+    schema: REVIEW_PRIOR_FINDINGS_SCHEMA,
+    repository: "example-org/example-repo",
+    pr: 10949,
+    head_sha: HEAD,
+    findings: [],
+  }
+  return unwrap(
+    review_context_for_input(
+      {
+        review: {
+          receipt_path: path,
+          diff: DIFF,
+          repository: "example-org/example-repo",
+          pr: 10949,
+          head_sha: HEAD,
+          prior_findings: round == nil ? prior : prior + {previous_round: round},
+        },
+      },
+      root,
+    ),
+  )
+}
+
+fn rules(receipt: dict) -> list<string> {
+  return receipt.findings.map({ finding -> finding.rule }).to_list()
+}
+
+pipeline test_a_re_review_leaves_out_new_nits_even_on_edited_lines(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "round-two.json")
+      const reply = emit_review_handler(
+        harness,
+        context_for(root, path, ROUND),
+        {findings: round_findings(), summary: "Round two."},
+      )
+      const receipt = json_parse(harness.fs.read_text(path))
+      assert_eq(rules(receipt), ["header-blocker"])
+      assert_eq(
+        receipt.out_of_round.map({ row -> row.claim }).to_list(),
+        [
+          "The cleanup hides the failure (header-nit).",
+          "The cleanup hides the failure (edited-nit).",
+        ],
+      )
+      assert_eq(receipt.rejected, [], "a left-out nit is not a rejection that withholds approval")
+      assert(
+        to_string(reply).contains("Left out 2 non-blocking finding(s)"),
+        "the model is told what the round scope left out, got: " + to_string(reply),
+      )
+    },
+  )
+}
+
+pipeline test_a_first_review_keeps_every_finding(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "round-one.json")
+      emit_review_handler(
+        harness,
+        context_for(root, path, nil),
+        {findings: round_findings(), summary: "Round one."},
+      )
+      const receipt = json_parse(harness.fs.read_text(path))
+      assert_eq(rules(receipt), ["header-nit", "header-blocker", "edited-nit"])
+      assert_eq(receipt.out_of_round, [])
+    },
+  )
+}
+
+pipeline test_a_forced_partial_receipt_holds_the_same_scope(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "forced.json")
+      const context = context_for(root, path, ROUND)
+      stage_review_findings(harness.fs, context, normalize_review_findings(round_findings()))
+      assert(partial_review_receipt_for_context(harness.clock, harness.fs, context, "budget").ok)
+      const receipt = json_parse(harness.fs.read_text(path))
+      assert_eq(rules(receipt), ["header-blocker"])
+      assert_eq(len(receipt.out_of_round), 2)
+    },
+  )
+}

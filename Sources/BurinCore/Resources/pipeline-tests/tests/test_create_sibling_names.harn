@@ -1,0 +1,45 @@
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import { deterministic_edit_mocks, with_edit_workspace } from "./edit_test_fixtures"
+
+/**
+ * A name alone cannot decide whether two declarations collide. The compiler owns
+ * signatures and platform selection; creation must preserve the requested bytes.
+ */
+pipeline test_create_accepts_swift_overload_in_sibling(harness: Harness) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const existing = "func render(_ value: Int) -> String { String(value) }\n"
+      const proposed = "func render(_ value: String) -> String { value.uppercased() }\n"
+      const sibling = path_join(dir, "Existing.swift")
+      const path = path_join(dir, "New.swift")
+      harness.fs.write_text(sibling, existing)
+      const result = agent_edit(harness, {action: "create", path: path, content: proposed})
+      assert(result.contains("Created"), result)
+      assert(harness.fs.read_text(path) == proposed, "create must write the complete overload")
+      assert(harness.fs.read_text(sibling) == existing, "create must preserve its sibling")
+    },
+  )
+}
+
+pipeline test_create_accepts_go_platform_implementation_in_sibling(harness: Harness) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const existing = "package platform\n\nfunc Greeting() string { return \"linux\" }\n"
+      const proposed = "package platform\n\nfunc Greeting() string { return \"windows\" }\n"
+      const sibling = path_join(dir, "platform_linux.go")
+      const path = path_join(dir, "platform_windows.go")
+      harness.fs.write_text(sibling, existing)
+      const result = agent_edit(harness, {action: "create", path: path, content: proposed})
+      assert(result.contains("Created"), result)
+      assert(
+        harness.fs.read_text(path) == proposed,
+        "create must write the platform implementation",
+      )
+      assert(harness.fs.read_text(sibling) == existing, "create must preserve its sibling")
+    },
+  )
+}

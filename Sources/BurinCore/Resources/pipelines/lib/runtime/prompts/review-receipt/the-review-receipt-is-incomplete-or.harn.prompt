@@ -1,0 +1,1 @@
+The review receipt is incomplete or belongs to a different review. Read missing patch ranges with read_review_diff and call emit_review again. Current patch delivery: {{ delivered }}

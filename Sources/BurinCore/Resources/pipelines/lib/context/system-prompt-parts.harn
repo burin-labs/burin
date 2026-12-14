@@ -1,0 +1,19 @@
+/**
+ * The positional system text for a turn's parts.
+ *
+ * Harn arranges list-form `system` fragments around a primary block, and emits
+ * the leading fragment TWICE when that primary is blank (bc#6975). An
+ * experiment prompt override produces exactly that: it empties `body`, leaving
+ * the preamble as a leading fragment with nothing in the primary slot. So an
+ * empty body hands the primary slot to the preamble instead;
+ * `build_loop_options_base` sees that promotion and drops the leading fragment,
+ * leaving the composed bytes unchanged. A non-empty body returns verbatim.
+ */
+pub fn loop_system_text(parts: unknown) -> string {
+  const body = to_string(parts?.body ?? "")
+  return if body.trim() {
+    body
+  } else {
+    to_string(parts?.preamble ?? "")
+  }
+}

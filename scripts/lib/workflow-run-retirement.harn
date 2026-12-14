@@ -1,0 +1,249 @@
+pub const RETIREMENT_BUDGET_MS: int = 300000
+
+const CANCELLATION_GRACE_MS: int = 60000
+
+const POLL_MS: int = 5000
+
+pub type RetirementClock = {now_ms: fn() -> int, wait_ms: fn(int) -> nil}
+
+/** One deadline includes inventory reads, requests, observation and recovery. */
+pub type RetirementRecovery = {
+  now_ms: fn() -> int,
+  wait_ms: fn(int) -> nil,
+  deadline_ms: int,
+  force_cancel: fn(int) -> nil,
+}
+
+pub type RunControl = {
+  read: fn(string) -> unknown,
+  cancel: fn(int) -> nil,
+  recovery: RetirementRecovery,
+}
+
+pub type CancellationObservation = {
+  kind: "terminal" | "retained" | "pending" | "unreadable" | "rejected" | "contested",
+  requested: bool,
+  forced: bool,
+  error: string,
+}
+
+type RunLifecycle = {
+  status: "completed" | "requested" | "queued" | "pending" | "waiting" | "in_progress",
+}
+
+fn status(github: RunControl, repo: string, id: int) -> string {
+  if github.recovery.now_ms() >= github.recovery.deadline_ms {
+    throw "invocation deadline exhausted"
+  }
+  const run = github.read("repos/" + repo + "/actions/runs/" + to_string(id))
+  if !schema_is(run, RunLifecycle) {
+    throw "run " + to_string(id) + " has no recognized lifecycle status"
+  }
+  return run.status
+}
+
+fn eligible_now(github: RunControl, eligible: fn() -> bool) -> bool {
+  if github.recovery.now_ms() >= github.recovery.deadline_ms {
+    throw "invocation deadline exhausted"
+  }
+  const permitted = eligible()
+  if github.recovery.now_ms() >= github.recovery.deadline_ms {
+    throw "invocation deadline exhausted during ownership read"
+  }
+  return permitted
+}
+
+/** One run to stop, with the caller's ownership check rerun before each effect. */
+pub type RetirementTarget = {id: int, eligible: fn() -> bool}
+
+pub type RetirementOutcome = {id: int, observation: CancellationObservation}
+
+type TargetProgress = {
+  id: int,
+  eligible: fn() -> bool,
+  observation: CancellationObservation,
+  open: bool,
+}
+
+fn close(item: TargetProgress, change: dict) -> TargetProgress {
+  return item + {open: false, observation: item.observation + change}
+}
+
+fn interrupted(github: RunControl, item: TargetProgress, error: any) -> TargetProgress {
+  // GitHub accepted the request, so it owns termination from here; the
+  // budget ran out before we could watch it finish.
+  const accepted = item.observation.requested || item.observation.forced
+  if accepted && github.recovery.now_ms() >= github.recovery.deadline_ms {
+    return close(item, {kind: "pending", error: to_string(error)})
+  }
+  return close(item, {kind: "unreadable", error: to_string(error)})
+}
+
+fn request_phase(
+  github: RunControl,
+  repo: string,
+  item: TargetProgress,
+  force: bool,
+) -> TargetProgress {
+  const step = try {
+    if !eligible_now(github, item.eligible) {
+      if !item.observation.requested {
+        return close(item, {kind: "retained"})
+      }
+      if status(github, repo, item.id) == "completed" {
+        return close(item, {kind: "terminal"})
+      }
+      return close(
+        item,
+        {kind: "contested", error: "retirement eligibility changed; force refused"},
+      )
+    }
+    const request = try {
+      if force {
+        github.recovery.force_cancel(item.id)
+      } else {
+        github.cancel(item.id)
+      }
+    }
+    if is_ok(request) {
+      return item + {observation: item.observation + (force ? {forced: true} : {requested: true})}
+    }
+    // A rejected POST can race natural completion; it never authorizes the
+    // next phase.
+    if status(github, repo, item.id) == "completed" {
+      return close(item, {kind: "terminal"})
+    }
+    const error = to_string(unwrap_err(request))
+    // GitHub answers a force with 409 "not in progress" while the cancellation
+    // it already accepted is still stopping the run: pending, not a failure.
+    if force && item.observation.requested && error.contains("\"status\":\"409\"")
+      && error.contains("not in progress") {
+      return close(item, {kind: "pending", error: error})
+    }
+    return close(item, {kind: "rejected", error: error})
+  }
+  return is_ok(step) ? unwrap(step) : interrupted(github, item, unwrap_err(step))
+}
+
+fn poll(github: RunControl, repo: string, item: TargetProgress) -> TargetProgress {
+  if !item.open {
+    return item
+  }
+  const read = try {
+    status(github, repo, item.id)
+  }
+  if is_err(read) {
+    return interrupted(github, item, unwrap_err(read))
+  }
+  return unwrap(read) == "completed" ? close(item, {kind: "terminal"}) : item
+}
+
+/** Waits one grace period for every accepted request at once. */
+fn observe_all(
+  github: RunControl,
+  repo: string,
+  items: list<TargetProgress>,
+) -> list<TargetProgress> {
+  const until = min(github.recovery.deadline_ms, github.recovery.now_ms() + CANCELLATION_GRACE_MS)
+  let current = items
+  while true {
+    current = current.map({ item -> poll(github, repo, item) }).to_list()
+    const remaining = until - github.recovery.now_ms()
+    if !current.any({ item -> item.open }) || remaining <= 0 {
+      return current
+    }
+    github.recovery.wait_ms(min(POLL_MS, remaining))
+  }
+}
+
+/**
+ * Stop every target within one deadline. All ordinary requests go out before
+ * any grace wait, so one slow run cannot use up the deadline of the runs
+ * behind it. Only runs still measured pending after that shared grace get the
+ * single force request, and each effect rechecks the caller's eligibility.
+ * Outcomes come back in target order. The caller owns eligibility; this
+ * owner completes cancellation, never mere acceptance.
+ */
+pub fn cancel_and_observe_all(
+  github: RunControl,
+  repo: string,
+  targets: list<RetirementTarget>,
+) -> list<RetirementOutcome> {
+  let items: list<TargetProgress> = targets.map(
+    { target ->
+      {
+        id: target.id,
+        eligible: target.eligible,
+        observation: {kind: "pending", requested: false, forced: false, error: ""},
+        open: true,
+      }
+    },
+  )
+    .to_list()
+  for force in [false, true] {
+    items = items.map({ item -> item.open ? request_phase(github, repo, item, force) : item })
+      .to_list()
+    items = observe_all(github, repo, items)
+  }
+  return items.map(
+    { item ->
+      {
+        id: item.id,
+        observation: item.open ? item.observation
+          + {error: "force cancellation still pending"} : item.observation,
+      }
+    },
+  )
+    .to_list()
+}
+
+/** A single-run projection of `cancel_and_observe_all`. */
+pub fn cancel_and_observe(
+  github: RunControl,
+  repo: string,
+  id: int,
+  eligible: fn() -> bool,
+) -> CancellationObservation {
+  for outcome in cancel_and_observe_all(github, repo, [{id: id, eligible: eligible}]) {
+    return outcome.observation
+  }
+  throw "run " + to_string(id) + " left cancellation without an observation"
+}
+
+pub type CancellationReport = {
+  requested: list<int>,
+  forced: list<int>,
+  terminal: list<int>,
+  pending: list<int>,
+  unmeasured: list<int>,
+  failed: list<string>,
+}
+
+pub fn empty_cancellation_report() -> CancellationReport {
+  return {requested: [], forced: [], terminal: [], pending: [], unmeasured: [], failed: []}
+}
+
+pub fn record_observation(
+  report: CancellationReport,
+  id: int,
+  observation: CancellationObservation,
+) -> CancellationReport {
+  let next = report
+    + {
+      requested: observation.requested ? report.requested + [id] : report.requested,
+      forced: observation.forced ? report.forced + [id] : report.forced,
+    }
+  if observation.kind == "terminal" {
+    next = next + {terminal: next.terminal + [id]}
+  } else if observation.kind == "pending" {
+    next = next + {pending: next.pending + [id]}
+  } else if observation.kind == "unreadable" {
+    next = next + {unmeasured: next.unmeasured + [id]}
+  }
+  // A pending run had a cancellation GitHub accepted; it is still stopping, not
+  // a failed cleanup, so it is reported without failing the check.
+  if !["terminal", "retained", "pending"].contains(observation.kind) {
+    next = next + {failed: next.failed + [to_string(id) + ": " + observation.error]}
+  }
+  return next
+}

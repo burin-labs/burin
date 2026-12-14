@@ -1,0 +1,220 @@
+import { with_capability_fixtures } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+fn typed_mutation(status: string, paths: list) -> dict {
+  return {
+    role: "tool",
+    name: "repo-workflows__add_internal_api_endpoint",
+    content: "endpoint created",
+    data: {mutation_status: status, changed_paths: paths},
+  }
+}
+
+fn certified_mutation(paths: list, verified_paths: list) -> dict {
+  return {
+    role: "tool",
+    name: "repo-workflows__add_internal_api_endpoint",
+    content: "endpoint created and checked",
+    data: {
+      mutation_status: "applied",
+      changed_paths: paths,
+      verification: {
+        schema: "harn.agent_tool_postcondition.v1",
+        status: "passed",
+        verified_paths: verified_paths,
+      },
+    },
+  }
+}
+
+fn completion_status(harness: Harness, messages: list) -> dict {
+  return burin_completion_verification_status(
+    harness,
+    workflow_completion_gate_payload(
+      messages + [{role: "assistant", content: "<done>${done_sentinel()}</done>"}],
+    ),
+  )
+}
+
+pipeline test_typed_dynamic_mutation_completes_after_green_verification(
+  harness: Harness,
+  task: any,
+) {
+  const status = completion_status(
+    harness,
+    [
+      typed_mutation("applied", ["src/internal-api/handlers/health.ts"]),
+      {role: "tool", name: "run", content: "Command succeeded: npm test\nexit=0"},
+    ],
+  )
+  assert(status.ok && status.saw_write, "typed MCP mutation must count as a verified write")
+  assert(status.reason == "verified_after_write", "typed dynamic writes use the normal gate")
+}
+
+pipeline test_atomic_dynamic_mutation_completes_from_exact_postcondition_receipt(
+  harness: Harness,
+  task: any,
+) {
+  const paths = ["src/internal-api/handlers/health.ts", "src/internal-api/routes.ts"]
+  const status = completion_status(harness, [certified_mutation(paths, paths)])
+  assert(status.ok && status.saw_write, "a certified atomic mutation must count as verified")
+  assert_eq(status.reason, "verified_after_write")
+}
+
+pipeline test_atomic_dynamic_mutation_rejects_incomplete_postcondition_receipt(
+  harness: Harness,
+  task: any,
+) {
+  const status = completion_status(
+    harness,
+    [
+      certified_mutation(
+        ["src/internal-api/handlers/health.ts", "src/internal-api/routes.ts"],
+        ["src/internal-api/handlers/health.ts"],
+      ),
+    ],
+  )
+  assert(!status.ok, "a partial certificate must not bypass ordinary verification")
+  assert_eq(status.reason, "missing_verification")
+}
+
+pipeline test_atomic_dynamic_mutation_rejects_different_same_size_postcondition_receipt(
+  harness: Harness,
+  task: any,
+) {
+  const status = completion_status(
+    harness,
+    [
+      certified_mutation(
+        ["src/internal-api/handlers/health.ts", "src/internal-api/routes.ts"],
+        ["src/internal-api/handlers/health.ts", "src/internal-api/other.ts"],
+      ),
+    ],
+  )
+  assert(!status.ok, "same-size but different path coverage must fail closed")
+  assert_eq(status.reason, "missing_verification")
+}
+
+pipeline test_anthropic_native_results_complete_from_typed_facts(harness: Harness, task: any) {
+  const status = completion_status(
+    harness,
+    [
+      {
+        role: "tool_result",
+        tool_use_id: "mutation-1",
+        content: "[result of repo-workflows__add_internal_api_endpoint]\nendpoint created",
+        data: {mutation_status: "applied", changed_paths: ["src/internal-api/handlers/health.ts"]},
+      },
+      {
+        role: "tool_result",
+        tool_use_id: "verify-1",
+        content: "[result of run]\ntests passed",
+        data: {
+          command_status: "succeeded",
+          run_outcome: {
+            schema: "burin.tool_run_outcome.v1",
+            command_status: "succeeded",
+            exit_code: 0,
+            command: "npm test",
+            intent: "test",
+          },
+          test_outcome: {
+            total: 1,
+            passed: 1,
+            failed: 0,
+            skipped: 0,
+            errors: 0,
+            time: nil,
+            failures: [],
+            status: "passed",
+            execution: "executed",
+            scope: "test",
+          },
+        },
+      },
+    ],
+  )
+  assert(status.ok && status.saw_write, "Anthropic native results must be trusted host facts")
+  assert_eq(status.reason, "verified_after_write")
+}
+
+pipeline test_typed_dynamic_source_path_rearms_verification(harness: Harness, task: any) {
+  const status = completion_status(
+    harness,
+    [
+      {role: "tool", name: "edit", content: "Updated README.md"},
+      {role: "tool", name: "run", content: "Command succeeded: npm test\nexit=0"},
+      typed_mutation("applied", ["src/internal-api/handlers/health.ts"]),
+    ],
+  )
+  assert(!status.ok, "a typed dynamic source write must stale prior verification")
+  assert(status.reason == "missing_verification", "typed source paths must re-arm verification")
+}
+
+pipeline test_typed_not_applied_dynamic_result_remains_read_only(harness: Harness, task: any) {
+  const status = completion_status(harness, [typed_mutation("not_applied", [])])
+  assert(status.ok, "a typed not_applied result must remain read-only")
+  assert(!status.saw_write, "not_applied must override legacy name/text inference")
+}
+
+pipeline test_typed_unchanged_dynamic_result_completes_after_green_verification(
+  harness: Harness,
+  task: any,
+) {
+  const status = completion_status(
+    harness,
+    [
+      typed_mutation("unchanged", []),
+      {role: "tool", name: "run", content: "Command succeeded: npm test\nexit=0"},
+    ],
+  )
+  assert(status.ok, "an idempotent already-current result plus green verification must complete")
+  assert(!status.saw_write, "unchanged must not invent a workspace mutation")
+  assert_eq(status.reason, "no_workspace_write")
+}
+
+pipeline test_typed_unchanged_satisfies_a_write_task_after_green_verification(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        repeat: true,
+        result: {
+          task: "Add the internal endpoint and verify it.",
+          task_intent: {
+            deliverable: "workspace_change",
+            requires_workspace_write: true,
+            forbids_workspace_write: false,
+            should_use_read_only_agent: false,
+            confidence: 0.99,
+            language: "en",
+            reasons: ["endpoint_creation"],
+            required_tool_directives: [],
+            execution_requirements: {delegation: "unspecified", parallelism: "unspecified"},
+          },
+        },
+      },
+    ],
+    { _ ->
+      const status = completion_status(
+        harness,
+        [
+          typed_mutation("unchanged", []),
+          {role: "tool", name: "run", content: "Command succeeded: npm test\nexit=0"},
+        ],
+      )
+      assert(
+        status.ok,
+        "a typed already-current result plus green verification satisfies a write task",
+      )
+      assert(!status.saw_write, "idempotent satisfaction must remain distinct from a mutation")
+    },
+  )
+}

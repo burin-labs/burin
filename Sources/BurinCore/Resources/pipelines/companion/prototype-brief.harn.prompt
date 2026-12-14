@@ -1,0 +1,10 @@
+This message carries a **prototype request** from the iPad companion: a drawing the user wants turned into a working prototype they can tap through on the iPad. The attached page images are the drawing. The JSON that follows gives `path`, the one file to write, `previous_prototype_id` when this is a revision, and every page's strokes and recognized handwriting.
+
+Read the drawing as a UI wireframe with notes, not as architecture:
+
+1. **Read the screens.** Boxes are screens, panels, cards, or controls; handwriting inside a shape is its label or content; handwriting beside it, and arrows between screens, describe behavior ("tap → details", "swipe to delete", "shows total"). Say in two or three lines how you read it, including anything you had to guess.
+2. **Build one file.** Write a single self-contained HTML document to exactly `path` with your normal file-write tool. Put every style and script inline. Load nothing from the network: no external URLs, fonts, images, CDNs, or `fetch` calls; draw icons with inline SVG or CSS, and use `data:` URLs for any image. The device blocks every network request, so anything external will simply be missing.
+3. **Make it work.** Implement the interactions the notes describe with plain JavaScript and in-page state: navigation between screens, forms, lists that add and remove, toggles, totals that update. Fill it with realistic sample data, never "Lorem ipsum" or "Item 1". Size it for a tablet held in either orientation, with touch targets at least 44 points and no hover-only behavior. Give the document a short `<title>` naming what it is.
+4. **On a revision**, read the existing file at `path` first and edit it. The page images show the user's corrections drawn over a screenshot of the current prototype: change what they marked, keep everything else as it is.
+
+This is a throwaway prototype, so do not touch any other file in the project, do not run builds or tests, and do not ask questions unless the drawing is unreadable. When the file is written, reply in a few short lines: what you built, which interactions work, and anything from the drawing you left out.

@@ -1,0 +1,26 @@
+import { with_capability_fixtures } from "std/testing"
+import { with_agent_dynamic_tools } from "../../pipelines/lib/runtime/tool-surface-gates"
+
+/**
+ * The settings tools reach an editing surface only on a host that serves the
+ * settings file. The desktop app does not, and a tool it cannot serve would
+ * fail every call.
+ */
+pipeline test_settings_tools_follow_the_host_settings_capability(harness: Harness) {
+  const without = with_agent_dynamic_tools(harness, ["edit"])
+  assert(!without.contains("set_setting"), "a host without settings.set offers no settings tools")
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "settings", method: "list", unregistered_ok: true, result: {}},
+      {capability: "settings", method: "set", unregistered_ok: true, result: {}},
+    ],
+    { _ ->
+      const editing = with_agent_dynamic_tools(harness, ["edit"])
+      assert(editing.contains("list_settings"), "the editing surface lists settings")
+      assert(editing.contains("set_setting"), "the editing surface changes settings")
+      const reading = with_agent_dynamic_tools(harness, ["look"])
+      assert(!reading.contains("set_setting"), "a surface without edit gets no settings writes")
+    },
+  )
+}

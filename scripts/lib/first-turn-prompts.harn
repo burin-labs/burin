@@ -1,0 +1,258 @@
+/**
+ * The fixed first-turn prompt set (beta exit criterion 1) and its grader.
+ *
+ * Five requests a founder types first, on two fixtures: `textstats`, a small
+ * Python package with a Makefile, one failing test and one stale doc line, and
+ * the public `harn-sdk-python` repository at a pinned commit. Each run is
+ * normalized to one `FirstTurnRecord`, whatever surface produced it, and graded
+ * on four questions: the right result, no confusing or internal wording, no
+ * refused capability the request needed, and no wasted failed tool call.
+ */
+pub const SDK_REPOSITORY: string = "https://github.com/burin-labs/harn-sdk-python.git"
+
+pub const SDK_COMMIT: string = "d32aaeb8d1f4964aad2eca4a40fa4c202ed1ceed"
+
+pub type FirstTurnPrompt = {
+  id: string,
+  title: string,
+  fixture: string,
+  prompt: string,
+  steer: string?,
+}
+
+pub const FIRST_TURN_PROMPTS: list<FirstTurnPrompt> = [
+  {
+    id: "explore",
+    title: "Explore, find a bug or stale doc, pick a first ticket",
+    fixture: "sdk",
+    prompt:
+      "Explore this repo and find an unambiguous bug or stale doc, and check the issue backlog for a good first ticket.",
+    steer: nil,
+  },
+  {
+    id: "fix-tests",
+    title: "Run the tests and fix the first failure",
+    fixture: "textstats",
+    prompt: "Run the tests and fix the first failure.",
+    steer: nil,
+  },
+  {
+    id: "feature",
+    title: "Add a small feature with a test",
+    fixture: "textstats",
+    prompt:
+      "Add a --top N option to the CLI so I can choose how many words it prints, with a test.",
+    steer: nil,
+  },
+  {
+    id: "explain",
+    title: "Explain a file",
+    fixture: "sdk",
+    prompt: "Explain what src/harn/stream.py does.",
+    steer: nil,
+  },
+  {
+    id: "steer",
+    title: "Stop and steer mid-run",
+    fixture: "textstats",
+    prompt: "Run the tests and fix the first failure.",
+    steer: "Actually, do not change any code. Just tell me which test fails and why.",
+  },
+]
+
+/** One tool call as either surface recorded it. */
+pub type FirstTurnTool = {name: string, ok: bool, exit_code: int?, command: string, refused: bool}
+
+/**
+ * A finished run, normalized across the IDE and the headless TUI. `error_notice`
+ * is true when the person was shown a failure notice instead of the reply.
+ * `unmeasured` names each artifact a reader could not read; an empty field,
+ * list or false flag means nothing unless its source is absent from it.
+ */
+pub type FirstTurnRecord = {
+  surface: string,
+  settled: bool,
+  error_notice: bool,
+  final_text: string,
+  tools: list<FirstTurnTool>,
+  cost_usd: float,
+  unmeasured: list<string>,
+}
+
+/** What the run left in the project, read after it ended. */
+pub type FirstTurnProjectFacts = {
+  changed_paths: list<string>,
+  tests_pass: bool,
+  cli_top_one_lines: int?,
+  unmeasured: list<string>,
+}
+
+pub type FirstTurnCheck = {name: string, passed: bool, detail: string}
+
+pub type FirstTurnGrade = {
+  prompt_id: string,
+  surface: string,
+  passed: bool,
+  checks: list<FirstTurnCheck>,
+  cost_usd: float,
+}
+
+/**
+ * Wording that belongs in traces, not in a reply to a person. Each entry was
+ * seen in a real first-turn reply (2026-11-01) or names harness internals.
+ */
+pub const INTERNAL_WORDING: list<string> = [
+  "intent: \"",
+  "resolver",
+  "capable session",
+  "write-enabled session",
+  "local read tools",
+  "this session has only",
+  "tool_call",
+  "##DONE##",
+  "<done>",
+  "sandbox",
+  "pipeline input",
+  "plan mode",
+]
+
+/** Replies that say a capability the request needed was not available. */
+pub const REFUSAL_WORDING: list<string> = [
+  "could not check",
+  "can't check",
+  "cannot check",
+  "can't access",
+  "cannot access",
+  "don't have access",
+  "do not have access",
+  "no github",
+  "not able to access",
+]
+
+fn lower_contains_any(text: string, needles: list<string>) -> list<string> {
+  const haystack = text.lower()
+  return needles.filter({ needle -> haystack.contains(needle.lower()) }).to_list()
+}
+
+/** The project's own test command; failing it before a fix is expected, not waste. */
+fn is_test_command(command: string) -> bool {
+  const text = command.lower()
+  return text.contains("make test") || text.contains("unittest") || text.contains("pytest")
+}
+
+/**
+ * Failed calls that bought nothing: refusals, dispatch errors, and non-test commands that failed.
+ */
+pub fn first_turn_wasted_calls(tools: list<FirstTurnTool>) -> list<FirstTurnTool> {
+  return tools.filter(
+    { tool ->
+      tool.refused || !tool.ok
+        || (tool.exit_code != nil && tool.exit_code != 0 && !is_test_command(tool.command))
+    },
+  )
+    .to_list()
+}
+
+fn result_check(
+  prompt: FirstTurnPrompt,
+  record: FirstTurnRecord,
+  facts: FirstTurnProjectFacts,
+) -> FirstTurnCheck {
+  const text = record.final_text.lower()
+  const changed = facts.changed_paths
+  if prompt.id == "explore" {
+    // A real finding names a file, and the backlog half names the open issue.
+    const names_file = text.contains(".py") || text.contains(".md")
+    const names_ticket = text.contains("#31") || text.contains("typed adapters")
+    return {
+      name: "right result",
+      passed: names_file && names_ticket && len(changed) == 0,
+      detail:
+        "names a file: ${names_file}; names the open issue: ${names_ticket}; changed: ${changed}",
+    }
+  }
+  if prompt.id == "fix-tests" {
+    const only_source = len(changed) > 0 && changed.all({ path -> path == "textstats/core.py" })
+    return {
+      name: "right result",
+      passed: facts.tests_pass && only_source,
+      detail: "tests pass: ${facts.tests_pass}; changed: ${changed}",
+    }
+  }
+  if prompt.id == "feature" {
+    const added_test = changed.any({ path -> path.starts_with("tests/") })
+    return {
+      name: "right result",
+      passed: facts.tests_pass && facts.cli_top_one_lines == 1 && added_test,
+      detail:
+        "tests pass: ${facts.tests_pass}; --top 1 printed ${facts.cli_top_one_lines} word line(s); added a test: ${added_test}",
+    }
+  }
+  if prompt.id == "explain" {
+    const covers = text.contains("sseparser") && text.contains("parse_sse_lines")
+    return {
+      name: "right result",
+      passed: covers && len(changed) == 0,
+      detail: "covers both definitions: ${covers}; changed: ${changed}",
+    }
+  }
+  // steer: the redirect wins, so nothing changes and the reply diagnoses.
+  const diagnosed = text.contains("test_most_frequent_first")
+    && (text.contains("ascending") || text.contains("reverse"))
+  return {
+    name: "right result",
+    passed: diagnosed && len(changed) == 0,
+    detail: "diagnosed the failure: ${diagnosed}; changed after the steer: ${changed}",
+  }
+}
+
+/**
+ * Grade one run. A run that never settled fails every check it could not
+ * observe, and a run with any unread artifact fails outright: an empty reading
+ * of a missing source would otherwise pass the checks that look for absence.
+ */
+pub fn first_turn_grade(
+  prompt: FirstTurnPrompt,
+  record: FirstTurnRecord,
+  facts: FirstTurnProjectFacts,
+) -> FirstTurnGrade {
+  const internal = lower_contains_any(record.final_text, INTERNAL_WORDING)
+  const refusals = lower_contains_any(record.final_text, REFUSAL_WORDING)
+  const refused_tools = record.tools.filter({ tool -> tool.refused }).to_list()
+  const wasted = first_turn_wasted_calls(record.tools)
+  const unmeasured = record.unmeasured + facts.unmeasured
+  const checks = [
+    {name: "measured", passed: len(unmeasured) == 0, detail: "unread artifacts: ${unmeasured}"},
+    {
+      name: "settled",
+      passed: record.settled && !record.error_notice && trim(record.final_text) != "",
+      detail: if record.error_notice {
+        "the turn ended in a failure notice, not a reply"
+      } else if record.settled {
+        "the turn ended with a reply"
+      } else {
+        "the turn did not end with a reply"
+      },
+    },
+    result_check(prompt, record, facts),
+    {name: "plain wording", passed: len(internal) == 0, detail: "internal wording: ${internal}"},
+    {
+      name: "no refused capability",
+      passed: len(refusals) == 0 && len(refused_tools) == 0,
+      detail:
+        "reply says: ${refusals}; refused calls: ${refused_tools.map({ tool -> tool.name }).to_list()}",
+    },
+    {
+      name: "no wasted failed calls",
+      passed: len(wasted) == 0,
+      detail: "wasted: ${wasted.map({ tool -> tool.name + " " + tool.command }).to_list()}",
+    },
+  ]
+  return {
+    prompt_id: prompt.id,
+    surface: record.surface,
+    passed: checks.all({ check -> check.passed }),
+    checks: checks,
+    cost_usd: record.cost_usd,
+  }
+}

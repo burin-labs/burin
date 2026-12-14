@@ -1,0 +1,141 @@
+import { canonical_language_id } from "../lang/catalog"
+import { as_list, parse_json_or_nil } from "../types/coerce"
+import {
+  HostCommandMap,
+  ProjectTopology,
+  ScanResult,
+  project_topology_from_value,
+  scan_result_from_value,
+} from "../types/host-adapter"
+import { host_metadata_get } from "./metadata"
+import { host_read_text } from "./workspace"
+
+/** Project facts do not load prompt rendering or workflow policy. */
+pub fn load_scan_result(harness: Harness) -> ScanResult? {
+  const raw = try {
+    host_read_text(harness, ".burin/index/scan-result.json")
+  } catch {
+    ""
+  }
+  guard raw else {
+    return nil
+  }
+  return scan_result_from_value(parse_json_or_nil(raw))
+}
+
+/** Extract test commands from the scan result. */
+pub fn derived_test_commands(harness: Harness) -> HostCommandMap {
+  const scan = load_scan_result(harness)
+  if scan {
+    return scan.project.test_commands
+  }
+  return {}
+}
+
+/** Extract the scanner-detected test filter template from the scan result. */
+pub fn derived_test_filter_template(harness: Harness) -> string {
+  const scan = load_scan_result(harness)
+  if scan {
+    return scan.project.detected_test_filter_template
+  }
+  return ""
+}
+
+/** Extract build commands from the scan result. */
+pub fn derived_build_commands(harness: Harness) -> HostCommandMap {
+  const scan = load_scan_result(harness)
+  if scan {
+    return scan.project.build_commands
+  }
+  return {}
+}
+
+/** Resolve and normalize project topology from active roots and metadata. */
+pub fn resolved_project_topology(project: HarnessProject) -> ProjectTopology {
+  const active = try {
+    host_call("session.active_roots", {}) ?? []
+  } catch {
+    []
+  }
+  const metadata_topology = host_metadata_get(project, "", "topology") ?? {}
+  if len(as_list(metadata_topology?.projects ?? [])) > 0 {
+    return project_topology_from_value(metadata_topology + {active_roots: active})
+  }
+  return project_topology_from_value(
+    {
+      workspace_roots: ["."],
+      active_roots: active,
+      projects: [],
+      project_count: 0,
+      is_monorepo: false,
+    },
+  )
+}
+
+fn normalized_relative_dir(dir: string) -> string {
+  let value = (dir ?? "").trim()
+  while value.starts_with("./") {
+    value = value[2:]
+  }
+  while value.ends_with("/") {
+    value = value[0:len(value) - 1]
+  }
+  return value == "." ? "" : value
+}
+
+fn path_is_at_or_under(path: string, dir: string) -> bool {
+  return dir == "" || path == dir || path.starts_with("${dir}/")
+}
+
+fn with_language(languages: list<string>, harness: Harness, candidate: string) -> list<string> {
+  const id = canonical_language_id(harness, candidate ?? "")
+  guard id && !languages.contains(id) else {
+    return languages
+  }
+  return languages + [id]
+}
+
+/**
+ * The catalog languages present at or under the workspace-relative `dir`,
+ * sorted. Scanned files there are the evidence. With none, the marker language
+ * of each project root at or under `dir` is, then the marker of the nearest
+ * enclosing root. A workspace's dominant language never stands in for a
+ * subtree: a Swift repository with a Python tool directory reports `python`
+ * for that directory.
+ */
+pub fn languages_present_under(harness: Harness, dir: string = "") -> list<string> {
+  const scope = normalized_relative_dir(dir)
+  let languages: list<string> = []
+  const scan = load_scan_result(harness)
+  for file in scan?.files ?? [] {
+    if path_is_at_or_under(file.relative_path, scope) {
+      const scanned = canonical_language_id(harness, file.language)
+      const candidate = scanned ? scanned : extname(file.relative_path).replace(".", "")
+      languages = with_language(languages, harness, candidate)
+    }
+  }
+  if len(languages) > 0 {
+    return languages.sorted()
+  }
+  const projects = resolved_project_topology(harness.project).projects
+  let enclosing_language = ""
+  let enclosing_len = -1
+  for project in projects {
+    const root = normalized_relative_dir(project.path)
+    if path_is_at_or_under(root, scope) {
+      languages = with_language(languages, harness, project.marker_language)
+    } else if path_is_at_or_under(scope, root) && len(root) > enclosing_len {
+      enclosing_len = len(root)
+      enclosing_language = project.marker_language
+    }
+  }
+  if len(languages) == 0 {
+    languages = with_language(languages, harness, enclosing_language)
+  }
+  return languages.sorted()
+}
+
+/** Compute a content hash for a directory to detect changes. */
+pub fn host_compute_content_hash(dir: string = "") -> string {
+  return host_call("project.compute_content_hash", {dir: dir}) ?? ""
+}

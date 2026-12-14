@@ -1,0 +1,115 @@
+/**
+ * lib/project/check-intent.harn — which check a command or target name runs.
+ *
+ * Read from the words the project itself chose (`make lint`, `pnpm test`,
+ * a `Test:` label in AGENTS.md), never from the language of the files.
+ */
+/** A workflow name declared by the project or a command invocation. */
+pub type CheckIntent = string
+
+/** Command tokens that name an intent, by intent. */
+const TEST_TOKENS = [
+  "test",
+  "tests",
+  "pytest",
+  "jest",
+  "vitest",
+  "mocha",
+  "ctest",
+  "unittest",
+  "rspec",
+  "phpunit",
+  "pest",
+  "bats",
+  "tox",
+  "nox",
+]
+
+const LINT_TOKENS = [
+  "lint",
+  "clippy",
+  "vet",
+  "ruff",
+  "eslint",
+  "flake8",
+  "pylint",
+  "mypy",
+  "pyright",
+  "typecheck",
+  "golangci",
+  "swiftlint",
+  "rubocop",
+  "shellcheck",
+  "tsc",
+  "credo",
+  "hlint",
+]
+
+const BUILD_TOKENS = ["build", "compile"]
+
+const VERIFY_TOKENS = ["verify", "check", "checks", "ci"]
+
+/** Tokens that make a command narrower or slower than the default suite. */
+const VARIANT_TOKENS = [
+  "integration",
+  "e2e",
+  "bench",
+  "benchmark",
+  "watch",
+  "coverage",
+  "cov",
+  "perf",
+  "smoke",
+  "live",
+  "update",
+  "snapshot",
+]
+
+/** Words before a quoted command that turn it into a prohibition. */
+const NEGATION_PATTERN =
+  r"(?i)\b(do not|don't|dont|never|avoid|instead of|rather than|not|no longer|deprecated)\b"
+
+fn command_tokens(text: string) -> list<string> {
+  return regex_replace(r"[^a-z0-9]+", " ", text.lower()).split(" ").filter({ token -> token != "" })
+    .to_list()
+}
+
+/**
+ * The intent a command or a target name names by its own words, or nil.
+ * `named_target` admits verify words (`make check`, `just ci`); a bare CI line
+ * does not, because `cargo check` there is a compile step, not the suite.
+ */
+pub fn check_intent_of(text: string, named_target: bool = true) -> CheckIntent? {
+  const tokens = command_tokens(text)
+  if tokens.any({ token -> TEST_TOKENS.contains(token) }) {
+    return "test"
+  }
+  if tokens.any({ token -> LINT_TOKENS.contains(token) }) {
+    return "lint"
+  }
+  if tokens.contains("fmt") || tokens.contains("format") {
+    // A formatter rewrites files; only its check mode is a lint.
+    return if tokens.contains("check") {
+      "lint"
+    } else {
+      nil
+    }
+  }
+  if tokens.any({ token -> BUILD_TOKENS.contains(token) }) {
+    return "build"
+  }
+  if named_target && tokens.any({ token -> VERIFY_TOKENS.contains(token) }) {
+    return "verify"
+  }
+  return nil
+}
+
+/** True when a command runs a narrower or slower variant than the default suite. */
+pub fn check_is_variant(command: string) -> bool {
+  return command_tokens(command).any({ token -> VARIANT_TOKENS.contains(token) })
+}
+
+/** True when `text` forbids what follows it ("never run", "instead of"). */
+pub fn check_text_negates(text: string) -> bool {
+  return regex_match(NEGATION_PATTERN, text) != nil
+}

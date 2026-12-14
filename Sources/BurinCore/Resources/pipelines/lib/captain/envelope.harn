@@ -1,0 +1,849 @@
+// lib/captain/envelope.harn
+//
+// Composition + sorting helpers for the `merge_captain.supervision_envelope`
+// schema_version=1 contract every Burin surface (IDE, TUI, headless CI)
+// decodes. This module owns the stable derivation rules so every consumer
+// sees byte-equivalent JSON.
+//
+// Adding a field requires bumping `SCHEMA_VERSION` here and adding the
+// optional mirror field in
+// `Sources/BurinApp/Services/MergeCaptain/MergeCaptainSupervision.swift`.
+import {
+  SchemaContract,
+  SchemaContractFailure,
+  schema_contract,
+  schema_contract_check,
+  validation_issue,
+  validation_rule,
+} from "std/schema"
+
+const SCHEMA_VERSION = 1
+
+const PERSONA = "merge_captain"
+
+pub type MergeCaptainLifecycleState = "inactive" \
+  | "starting" \
+  | "idle" \
+  | "running" \
+  | "paused" \
+  | "draining" \
+  | "failed" \
+  | "disabled" \
+  | "unknown"
+
+pub type MergeCaptainPersonaState = {
+  name: "merge_captain",
+  state: string,
+  last_run: string?,
+  next_scheduled_run: string?,
+  active_lease: {id: string}?,
+  budget: {remaining_today_usd: float?, exhausted: bool},
+  last_error: string?,
+  queued_events: int,
+  disabled_events: int,
+}
+
+pub type MergeCaptainLifecycleEnvelope = {
+  state: MergeCaptainLifecycleState,
+  last_run: string?,
+  next_scheduled_run: string?,
+  queued_events: int,
+  disabled_events: int,
+  active_lease_id: string?,
+  last_error: string?,
+  remaining_today_usd: float?,
+  exhausted: bool,
+}
+
+pub type MergeClassification = {state: string, action: string, reason: string}
+
+pub type MergeObservationSnapshot = {
+  state: string,
+  draft: bool,
+  mergeable: bool?,
+  mergeable_state: string,
+  behind_by: int,
+  approvals: int,
+  labels: list<string>,
+  review_decision: string,
+  in_merge_queue: bool,
+  merge_group_active: bool,
+  failed_required_checks: list<string>,
+  missing_required_checks: list<string>,
+}
+
+pub type MergeEvidence = {classifier: dict<string, unknown>, snapshot: MergeObservationSnapshot}
+
+pub type MergeLocalVerifyResult = {
+  name: string,
+  command: string,
+  exit_code: int?,
+  status: string,
+  stdout: string,
+  stderr: string,
+}
+
+pub type MergeRepairOutputSummary = {
+  diagnosis?: string,
+  files_changed_count?: int,
+  tests_run_count?: int,
+  commits_created_count?: int,
+  pushed?: bool,
+  residual_risk?: string,
+}
+
+pub type MergeCommand = {
+  action: string,
+  label?: string,
+  body?: string,
+  response?: unknown,
+  bundle_kind?: string,
+  status?: string,
+  approval_state?: string,
+  blocking_actions?: list<string>,
+  validation_errors?: list<string>,
+  output_summary?: MergeRepairOutputSummary,
+  results?: list<MergeLocalVerifyResult>,
+}
+
+pub type MergeCheck = {name: string, status: string, conclusion: string?}
+
+pub type MergePolicySummary = {
+  merge_method: string,
+  merge_queue_enabled: bool,
+  required_review_count: int,
+  blocking_labels: list<string>,
+  required_checks: list<string>,
+}
+
+pub type MergeRepairParentRef = {
+  sweep_id?: string,
+  repo?: string,
+  pr_number?: int,
+  prior_state?: string,
+  classification_reason?: string,
+}
+
+pub type MergeRepairRunLink = {
+  _type: "merge_captain.repair_run_link",
+  version: 1,
+  parent_receipt_ref: MergeRepairParentRef?,
+  bundle_kind: string?,
+  bundle_repo: string?,
+  bundle_pr_number: int?,
+  approval_state: string?,
+  blocking_actions: list<string>,
+  status: string?,
+  validation_errors: list<string>,
+  agent_loop?: unknown,
+  output_summary: MergeRepairOutputSummary?,
+  started_at: int?,
+  finished_at: int?,
+}
+
+pub type MergeReceipt = {
+  _type: "merge_receipt",
+  version: 1,
+  persona: "merge_captain",
+  sweep_id: string,
+  observed_at: int,
+  repo: string,
+  pr_number: int,
+  pr_title: string,
+  head_sha: string,
+  prior_state: string,
+  classification: MergeClassification,
+  evidence: MergeEvidence,
+  approval_state: string,
+  commands_run: list<MergeCommand>,
+  checks_observed: list<MergeCheck>,
+  final_outcome: string,
+  repair_run: MergeRepairRunLink?,
+  policy_summary: MergePolicySummary,
+}
+
+pub type MergeSweepSummary = {
+  _type: "merge_sweep_summary",
+  version: 1,
+  persona: "merge_captain",
+  sweep_id: string,
+  started_at: int,
+  finished_at: int,
+  pr_count: int,
+  by_state: dict<string, int>,
+  by_action: dict<string, int>,
+  by_repo: dict<string, int>,
+  receipts: list<MergeReceipt>,
+}
+
+pub type MergeApprovalKind = "force_push" \
+  | "admin_merge" \
+  | "semantic_repair" \
+  | "release_tag" \
+  | "branch_delete" \
+  | "merge_conflict" \
+  | "missing_approval" \
+  | "ci_failure" \
+  | "blocked_label" \
+  | "other"
+
+pub type MergeApprovalEnvelope = {
+  kind: MergeApprovalKind,
+  kind_label: string,
+  repo: string,
+  pr_number: int,
+  pr_title: string,
+  approval_state: string,
+  classification_state: string,
+  classification_action: string,
+  classification_reason: string,
+}
+
+pub type MergeRepairWorkerEnvelope = {
+  repo: string,
+  pr_number: int,
+  pr_title: string,
+  bundle_kind: string?,
+  status: string?,
+  approval_state: string?,
+  blocking_actions: list<string>,
+  validation_errors: list<string>,
+  output_summary: MergeRepairOutputSummary?,
+}
+
+pub type MergeFinalReceiptEnvelope = {
+  repo: string,
+  pr_number: int,
+  pr_title: string,
+  final_outcome: string,
+  classification_state: string,
+  classification_action: string,
+  observed_at_ms: int,
+}
+
+pub type MergeCaptainSupervisionEnvelope = {
+  schema_version: 1,
+  persona: "merge_captain",
+  lifecycle: MergeCaptainLifecycleEnvelope,
+  sweep: MergeSweepSummary,
+  pending_approvals: list<MergeApprovalEnvelope>,
+  repair_workers: list<MergeRepairWorkerEnvelope>,
+  receipts: list<MergeFinalReceiptEnvelope>,
+}
+
+pub type MergeCaptainStatusEnvelope = {
+  schema_version: 1,
+  persona: "merge_captain",
+  lifecycle: MergeCaptainLifecycleEnvelope,
+}
+
+pub type MergeCaptainLifecycleAction = "pause" | "resume" | "stop"
+
+pub type MergeCaptainLifecycleActionEnvelope = {
+  schema_version: 1,
+  persona: "merge_captain",
+  action: MergeCaptainLifecycleAction,
+  lifecycle: MergeCaptainLifecycleEnvelope,
+}
+
+pub type MergeCaptainErrorEnvelope = {schema_version: 1, ok: bool, error: string}
+
+pub type MergeCaptainHostError = {error: string}
+
+const REPAIR_APPROVAL_KIND: dict = {
+  force_push: "force_push",
+  admin_merge: "admin_merge",
+  semantic_repair: "semantic_repair",
+  release_tag: "release_tag",
+  branch_delete: "branch_delete",
+}
+
+const APPROVAL_KIND_LABEL: dict = {
+  force_push: "Force push",
+  admin_merge: "Admin merge",
+  semantic_repair: "Semantic repair",
+  release_tag: "Release tag",
+  branch_delete: "Branch delete",
+  merge_conflict: "Merge conflict",
+  missing_approval: "Missing approval",
+  ci_failure: "CI failure",
+  blocked_label: "Blocked label",
+  other: "Approval",
+}
+
+const APPROVAL_KIND_RANK: dict = {
+  force_push: 0,
+  admin_merge: 1,
+  branch_delete: 2,
+  release_tag: 3,
+  semantic_repair: 4,
+  ci_failure: 5,
+  merge_conflict: 6,
+  missing_approval: 7,
+  blocked_label: 8,
+  other: 9,
+}
+
+const ACTION_DISPLAY_RANK: dict = {
+  enqueue_merge_queue: 0,
+  run_local_verification: 1,
+  request_review: 2,
+  comment: 3,
+  update_branch: 4,
+  add_label: 5,
+  escalate_human: 6,
+  wait: 7,
+  noop: 8,
+  mark_merged: 9,
+  archive: 10,
+}
+
+fn increment_count(counts: dict<string, int>, key: string) -> dict<string, int> {
+  let next = counts
+  next[key] = (next[key] ?? 0) + 1
+  return next
+}
+
+fn count_map_matches(actual: dict<string, int>, expected: dict<string, int>) -> bool {
+  if len(keys(actual)) != len(keys(expected)) {
+    return false
+  }
+  for key in keys(expected) {
+    if actual[key] != expected[key] {
+      return false
+    }
+  }
+  return true
+}
+
+/** Structural and relational owner for upstream merge-captain sweep summaries. */
+pub fn merge_sweep_summary_contract() -> SchemaContract<MergeSweepSummary> {
+  const consistent_summary = validation_rule(
+    "merge_sweep_summary_consistent",
+    fn(sweep: MergeSweepSummary) -> list<ValidationIssue> {
+      if sweep.pr_count != len(sweep.receipts) {
+        return [
+          validation_issue(
+            "merge_sweep_summary.pr_count_mismatch",
+            "pr_count must equal the number of receipts",
+            "pr_count",
+          ),
+        ]
+      }
+      if sweep.sweep_id.trim() == "" {
+        return [
+          validation_issue(
+            "merge_sweep_summary.sweep_id_missing",
+            "sweep_id must be non-empty",
+            "sweep_id",
+          ),
+        ]
+      }
+      let expected_by_state: dict<string, int> = {}
+      let expected_by_action: dict<string, int> = {}
+      let expected_by_repo: dict<string, int> = {}
+      for receipt in sweep.receipts {
+        if receipt.sweep_id != sweep.sweep_id {
+          return [
+            validation_issue(
+              "merge_sweep_summary.receipt_sweep_mismatch",
+              "every receipt sweep_id must match its summary",
+              "receipts",
+            ),
+          ]
+        }
+        expected_by_state = increment_count(expected_by_state, receipt.classification.state)
+        expected_by_action = increment_count(expected_by_action, receipt.classification.action)
+        expected_by_repo = increment_count(expected_by_repo, receipt.repo)
+      }
+      if !count_map_matches(sweep.by_state, expected_by_state)
+        || !count_map_matches(sweep.by_action, expected_by_action)
+        || !count_map_matches(sweep.by_repo, expected_by_repo) {
+        return [
+          validation_issue(
+            "merge_sweep_summary.aggregate_mismatch",
+            "by_state, by_action, and by_repo must be exact projections of receipts",
+            "receipts",
+          ),
+        ]
+      }
+      return []
+    },
+  )
+  return schema_contract(schema_of(MergeSweepSummary), [consistent_summary])
+}
+
+/** Validate one untrusted host sweep without leaking a partial projection. */
+pub fn validate_merge_sweep_summary(
+  value: unknown,
+) -> Result<MergeSweepSummary, SchemaContractFailure> {
+  return schema_contract_check(value, merge_sweep_summary_contract())
+}
+
+/** Preserve a host-declared failure before attempting success-contract decoding. */
+pub fn merge_captain_host_error(value: unknown) -> string? {
+  const contract = schema_contract(schema_of(MergeCaptainHostError), [])
+  const checked = schema_contract_check(value, contract)
+  if is_err(checked) {
+    return nil
+  }
+  return unwrap(checked).error
+}
+
+fn persona_state_contract() -> SchemaContract<MergeCaptainPersonaState> {
+  return schema_contract(schema_of(MergeCaptainPersonaState), [])
+}
+
+/** Validate and project one raw `harn persona status --json` payload. */
+pub fn validate_lifecycle_envelope(
+  value: unknown,
+) -> Result<MergeCaptainLifecycleEnvelope, SchemaContractFailure> {
+  const checked = schema_contract_check(value, persona_state_contract())
+  if is_err(checked) {
+    return Err(unwrap_err(checked))
+  }
+  const raw = unwrap(checked)
+  const known_states: list<string> = [
+    "inactive",
+    "starting",
+    "idle",
+    "running",
+    "paused",
+    "draining",
+    "failed",
+    "disabled",
+  ]
+  const state: MergeCaptainLifecycleState = if known_states.contains(raw.state) {
+    raw.state
+  } else {
+    "unknown"
+  }
+  const envelope: MergeCaptainLifecycleEnvelope = {
+    state: state,
+    last_run: raw.last_run,
+    next_scheduled_run: raw.next_scheduled_run,
+    queued_events: raw.queued_events,
+    disabled_events: raw.disabled_events,
+    active_lease_id: raw.active_lease?.id,
+    last_error: raw.last_error,
+    remaining_today_usd: raw.budget.remaining_today_usd,
+    exhausted: raw.budget.exhausted,
+  }
+  return Ok(envelope)
+}
+
+/** Complete degraded lifecycle used only when the best-effort status call fails. */
+pub fn unknown_lifecycle_envelope() -> MergeCaptainLifecycleEnvelope {
+  return {
+    state: "unknown",
+    last_run: nil,
+    next_scheduled_run: nil,
+    queued_events: 0,
+    disabled_events: 0,
+    active_lease_id: nil,
+    last_error: nil,
+    remaining_today_usd: nil,
+    exhausted: false,
+  }
+}
+
+/** Return the current supervision envelope schema version. */
+pub fn schema_version() -> 1 {
+  return SCHEMA_VERSION
+}
+
+/** Return the canonical persona name used in supervision payloads. */
+pub fn persona_name() -> "merge_captain" {
+  return PERSONA
+}
+
+/** Return the display label for a merge approval kind. */
+pub fn approval_kind_label(kind: MergeApprovalKind) -> string {
+  return APPROVAL_KIND_LABEL[kind]
+}
+
+/** Return the deterministic sort rank for a merge approval kind. */
+pub fn approval_kind_rank(kind: MergeApprovalKind) -> int {
+  return APPROVAL_KIND_RANK[kind]
+}
+
+/** Return the deterministic sort rank for a classified action. */
+pub fn action_display_rank(action: string) -> int {
+  return ACTION_DISPLAY_RANK[action] ?? 11
+}
+
+/**
+ * Classify a `needs_human` merge receipt into the approval kind the
+ * cross-surface envelope advertises. Repair-run blocking actions take
+ * precedence, then state/action keywords, with `other` as fallback.
+ */
+pub fn classify_approval(receipt: MergeReceipt) -> MergeApprovalKind {
+  const repair = receipt.repair_run
+  if repair != nil {
+    const actions = repair.blocking_actions
+    if len(actions) > 0 {
+      const head = actions[0]
+      const mapped = REPAIR_APPROVAL_KIND[head]
+      if mapped != nil {
+        return mapped
+      }
+    }
+  }
+  const {action, state} = receipt.classification
+  const mergeable_state = receipt.evidence.snapshot.mergeable_state
+  if state == "dirty" || (action == "comment" && mergeable_state == "dirty") {
+    return "merge_conflict"
+  }
+  if action == "request_review" {
+    return "missing_approval"
+  }
+  if state == "local_repair" || action == "run_local_verification" {
+    return "ci_failure"
+  }
+  if state == "blocked" {
+    return "blocked_label"
+  }
+  return "other"
+}
+
+/** Project a merge receipt into the pending-approval envelope shape. */
+pub fn approval_envelope(receipt: MergeReceipt, kind: MergeApprovalKind) -> MergeApprovalEnvelope {
+  const classification = receipt.classification
+  return {
+    kind: kind,
+    kind_label: approval_kind_label(kind),
+    repo: receipt.repo,
+    pr_number: receipt.pr_number,
+    pr_title: receipt.pr_title,
+    approval_state: receipt.approval_state,
+    classification_state: classification.state,
+    classification_action: classification.action,
+    classification_reason: classification.reason,
+  }
+}
+
+/** Project a repair-run receipt into the repair-worker envelope shape. */
+pub fn repair_worker_envelope(receipt: MergeReceipt) -> MergeRepairWorkerEnvelope {
+  const repair = receipt.repair_run
+  if repair == nil {
+    throw "repair_worker_envelope requires a repair_run"
+  }
+  return {
+    repo: receipt.repo,
+    pr_number: receipt.pr_number,
+    pr_title: receipt.pr_title,
+    bundle_kind: repair.bundle_kind,
+    status: repair.status,
+    approval_state: repair.approval_state,
+    blocking_actions: repair.blocking_actions,
+    validation_errors: repair.validation_errors,
+    output_summary: repair.output_summary,
+  }
+}
+
+/** Project a final merge receipt into the compact receipt envelope shape. */
+pub fn receipt_envelope(receipt: MergeReceipt) -> MergeFinalReceiptEnvelope {
+  const classification = receipt.classification
+  return {
+    repo: receipt.repo,
+    pr_number: receipt.pr_number,
+    pr_title: receipt.pr_title,
+    final_outcome: receipt.final_outcome,
+    classification_state: classification.state,
+    classification_action: classification.action,
+    observed_at_ms: receipt.observed_at,
+  }
+}
+
+/**
+ * Ordered repo list for the sweep: harn, then every other repo
+ * alphabetical.
+ */
+pub fn ordered_repos(receipts: list<MergeReceipt>) -> list<string> {
+  const priority = ["burin-labs/harn"]
+  const present = unique(receipts.map({ r -> r.repo }).filter({ r -> r != "" }))
+  const head = priority.filter({ r -> present.contains(r) })
+  const extras = present.filter({ r -> !priority.contains(r) }).sorted()
+  return head + extras
+}
+
+/** Return pending approval envelopes sorted by severity, repo, and PR number. */
+pub fn sorted_pending_approvals(receipts: list<MergeReceipt>) -> list<MergeApprovalEnvelope> {
+  let entries: list = []
+  for receipt in receipts {
+    if receipt.approval_state == "needs_human" {
+      const kind = classify_approval(receipt)
+      entries = entries
+        + [
+          {
+            kind: kind,
+            rank: approval_kind_rank(kind),
+            repo: receipt.repo,
+            pr_number: receipt.pr_number,
+            envelope: approval_envelope(receipt, kind),
+          },
+        ]
+    }
+  }
+  // Sort by (rank, repo, pr_number) ascending.
+  const n = len(entries)
+  let i = 0
+  while i < n {
+    let j = i + 1
+    while j < n {
+      const a = entries[i]
+      const b = entries[j]
+      let swap = false
+      if b.rank < a.rank {
+        swap = true
+      } else if b.rank == a.rank {
+        if b.repo < a.repo {
+          swap = true
+        } else if b.repo == a.repo {
+          if b.pr_number < a.pr_number {
+            swap = true
+          }
+        }
+      }
+      if swap {
+        entries = list_replace_at(entries, i, b)
+        entries = list_replace_at(entries, j, a)
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  let out: list<MergeApprovalEnvelope> = []
+  for entry in entries {
+    out = out + [entry.envelope]
+  }
+  return out
+}
+
+/** Return a copy of `values` with one element replaced. */
+fn list_replace_at(values: list, index: int, value: any) -> list {
+  let out: list = []
+  let cursor = 0
+  for item in values {
+    if cursor == index {
+      out = out + [value]
+    } else {
+      out = out + [item]
+    }
+    cursor = cursor + 1
+  }
+  return out
+}
+
+/** Return final receipt envelopes sorted newest first. */
+pub fn final_receipt_envelopes(receipts: list<MergeReceipt>) -> list<MergeFinalReceiptEnvelope> {
+  let matching: list<MergeReceipt> = []
+  for receipt in receipts {
+    const outcome = receipt.final_outcome
+    if outcome == "merged" || outcome == "closed" || outcome == "escalated" {
+      matching = matching + [receipt]
+    }
+  }
+  // Sort by observed_at_ms descending.
+  const n = len(matching)
+  let i = 0
+  while i < n {
+    let j = i + 1
+    while j < n {
+      const a_observed = matching[i]?.observed_at ?? 0
+      const b_observed = matching[j]?.observed_at ?? 0
+      if b_observed > a_observed {
+        const tmp = matching[i]
+        matching = list_replace_at(matching, i, matching[j])
+        matching = list_replace_at(matching, j, tmp)
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  let out: list<MergeFinalReceiptEnvelope> = []
+  for receipt in matching {
+    out = out + [receipt_envelope(receipt)]
+  }
+  return out
+}
+
+/** Return repair-worker envelopes for receipts that include repair-run state. */
+pub fn repair_worker_envelopes(receipts: list<MergeReceipt>) -> list<MergeRepairWorkerEnvelope> {
+  let out: list<MergeRepairWorkerEnvelope> = []
+  for receipt in receipts {
+    if receipt.repair_run != nil {
+      out = out + [repair_worker_envelope(receipt)]
+    }
+  }
+  return out
+}
+
+/** Return receipts for one repo sorted by action display rank and PR number. */
+pub fn sorted_receipts_for_repo(receipts: list<MergeReceipt>, repo: string) -> list<MergeReceipt> {
+  let filtered: list<MergeReceipt> = []
+  for receipt in receipts {
+    if receipt.repo == repo {
+      filtered = filtered + [receipt]
+    }
+  }
+  // Sort by (action_rank, pr_number) ascending.
+  const n = len(filtered)
+  let i = 0
+  while i < n {
+    let j = i + 1
+    while j < n {
+      const a_action = filtered[i]?.classification?.action ?? ""
+      const b_action = filtered[j]?.classification?.action ?? ""
+      let swap = false
+      if a_action != b_action {
+        if action_display_rank(b_action) < action_display_rank(a_action) {
+          swap = true
+        }
+      } else if (filtered[j]?.pr_number ?? 0) < (filtered[i]?.pr_number ?? 0) {
+        swap = true
+      }
+      if swap {
+        const tmp = filtered[i]
+        filtered = list_replace_at(filtered, i, filtered[j])
+        filtered = list_replace_at(filtered, j, tmp)
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return filtered
+}
+
+/** Format a floating-point dollar value as dollars and cents. */
+pub fn format_usd(value: float) -> string {
+  const cents = to_int(value * 100.0 + 0.5)
+  const dollars = cents / 100
+  const remainder = cents - dollars * 100
+  let tail = "${remainder}"
+  if remainder < 10 {
+    tail = "0${remainder}"
+  }
+  return "${dollars}.${tail}"
+}
+
+/** Assemble the stable supervision envelope from raw sweep + lifecycle payloads. */
+pub fn build_supervision_envelope(
+  sweep: MergeSweepSummary,
+  lifecycle: MergeCaptainLifecycleEnvelope,
+) -> MergeCaptainSupervisionEnvelope {
+  const receipts = sweep.receipts
+  return {
+    schema_version: SCHEMA_VERSION,
+    persona: sweep.persona,
+    lifecycle: lifecycle,
+    sweep: sweep,
+    pending_approvals: sorted_pending_approvals(receipts),
+    repair_workers: repair_worker_envelopes(receipts),
+    receipts: final_receipt_envelopes(receipts),
+  }
+}
+
+/** Build one lifecycle action result after enforcing the action/state invariant. */
+pub fn build_lifecycle_action_envelope(
+  action: MergeCaptainLifecycleAction,
+  lifecycle: MergeCaptainLifecycleEnvelope,
+) -> Result<MergeCaptainLifecycleActionEnvelope, string> {
+  const required_state: MergeCaptainLifecycleState? = if action == "pause" {
+    "paused"
+  } else if action == "stop" {
+    "disabled"
+  } else {
+    nil
+  }
+  if required_state != nil && lifecycle.state != required_state {
+    return Err(
+      "merge-captain ${action} returned state '${lifecycle.state}', expected '${required_state}'",
+    )
+  }
+  return Ok(
+    {schema_version: SCHEMA_VERSION, persona: PERSONA, action: action, lifecycle: lifecycle},
+  )
+}
+
+/** Render a text summary for a merge-captain sweep envelope. */
+pub fn render_sweep_text(envelope: MergeCaptainSupervisionEnvelope) -> string {
+  const {sweep, lifecycle} = envelope
+  const repos = ordered_repos(sweep.receipts)
+  let lines: list = ["merge_captain sweep"]
+  const {pr_count, sweep_id} = sweep
+  lines = lines + ["${pr_count} PRs across ${len(repos)} repos, sweep_id=${sweep_id}"]
+  lines = lines + ["Lifecycle: ${lifecycle.state}"]
+  const remaining = lifecycle.remaining_today_usd
+  if remaining != nil {
+    lines = lines + ["Budget remaining today: $${format_usd(remaining)}"]
+  }
+  const approvals = envelope.pending_approvals
+  if len(approvals) > 0 {
+    lines = lines + [""]
+    lines = lines + ["Pending approvals (${len(approvals)})"]
+    for approval in approvals {
+      const action = approval.classification_action.replace("_", " ")
+      lines = lines
+        + ["  • [${approval.kind}] ${approval.repo}#${approval.pr_number} — ${action}"]
+    }
+  }
+  const workers = envelope.repair_workers
+  if len(workers) > 0 {
+    lines = lines + [""]
+    lines = lines + ["Repair workers (${len(workers)})"]
+    for worker in workers {
+      const bundle = worker.bundle_kind ?? "?"
+      const status = worker.status ?? "?"
+      lines = lines
+        + ["  • [${bundle}] ${worker.repo}#${worker.pr_number} — ${status}"]
+    }
+  }
+  lines = lines + [""]
+  lines = lines + ["Pull requests"]
+  for repo in repos {
+    const receipts = sorted_receipts_for_repo(sweep.receipts, repo)
+    if len(receipts) == 0 {
+      continue
+    }
+    lines = lines + ["  ${repo}"]
+    for receipt in receipts {
+      const classification = receipt.classification
+      const action = classification.action.replace("_", " ")
+      lines = lines
+        + ["    #${receipt.pr_number} [${classification.state}] ${action} — ${receipt.pr_title}"]
+    }
+  }
+  return join(lines, "\n")
+}
+
+/** Render a text summary for merge-captain lifecycle status. */
+pub fn render_status_text(lifecycle: MergeCaptainLifecycleEnvelope) -> string {
+  let lines: list = ["merge_captain"]
+  lines = lines
+    + ["State: ${lifecycle.state}, Queued: ${lifecycle.queued_events}"]
+  const last_run = lifecycle.last_run
+  if last_run != nil && last_run != "" {
+    lines = lines + ["Last run: ${last_run}"]
+  }
+  const next_scheduled = lifecycle.next_scheduled_run
+  if next_scheduled != nil && next_scheduled != "" {
+    lines = lines + ["Next scheduled: ${next_scheduled}"]
+  }
+  let parts: list = []
+  const remaining = lifecycle.remaining_today_usd
+  if remaining != nil {
+    parts = parts + ["remaining_today=$${format_usd(remaining)}"]
+  }
+  if lifecycle.exhausted {
+    parts = parts + ["EXHAUSTED"]
+  }
+  if len(parts) > 0 {
+    lines = lines + ["Budget: ${join(parts, ", ")}"]
+  }
+  const last_error = lifecycle.last_error
+  if last_error != nil && last_error != "" {
+    lines = lines + ["Last error: ${last_error}"]
+  }
+  return join(lines, "\n")
+}

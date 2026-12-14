@@ -1,0 +1,21 @@
+{
+  "description": "Start or attach Burin/Harn coding sessions from VS Code-compatible editors.",
+  "burin.startOrAttach.title": "Burin: Start or Attach Session",
+  "burin.newSession.title": "Burin: New Session",
+  "burin.attachSession.title": "Burin: Attach Session",
+  "burin.sendSelectedContext.title": "Burin: Send Selected Context",
+  "burin.approveRequest.title": "Burin: Approve Pending Request",
+  "burin.denyRequest.title": "Burin: Deny Pending Request",
+  "burin.copySessionLink.title": "Burin: Copy Session Link",
+  "burin.shareSession.title": "Burin: Share Session Locator",
+  "burin.exportSession.title": "Burin: Export Session JSON",
+  "burin.showWorkflowTriggerRuns.title": "Burin: Show Workflow Trigger Runs",
+  "burin.openNative.title": "Burin: Open in Native App",
+  "burin.refreshStatus.title": "Burin: Refresh Status",
+  "burin.serverUrl.description": "Local Harn/Burin Agents API base URL.",
+  "burin.serverToken.description": "Bearer token for the local Agents API. Leave empty for localhost servers without auth.",
+  "burin.command.description": "Command used when falling back to the integrated terminal.",
+  "burin.nativeUriScheme.description": "URI scheme used by the native Burin Code app.",
+  "burin.statusPollIntervalSeconds.description": "Seconds between status bar refreshes. Set to 0 to disable polling.",
+  "burin.includeOpenTabPaths.description": "Include paths of currently visible editor tabs when sending context. File contents are not included unless selected."
+}

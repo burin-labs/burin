@@ -1,0 +1,724 @@
+/**
+ * lib/language-runtime.harn
+ *
+ * Data-driven language/path helpers backed by bundled language metadata.
+ * Keeps language policy out of ad hoc pipeline conditionals.
+ */
+import { resolve_logical_executable } from "../host/command-resolver"
+import { shell_quote_arg } from "./shell"
+import { language_profile_entries } from "catalog"
+
+/**
+ * Resolve bare logical executable prefixes in catalog commands. This is narrow
+ * by design: user-authored shell pipelines are left alone, while catalog-owned
+ * `python -m ...` commands share the same resolver as env diagnosis.
+ */
+pub fn resolve_catalog_command(harness: Harness, command: string) -> string {
+  const raw = to_string(command ?? "").trim()
+  if raw == "python" {
+    return resolve_logical_executable(harness, "python")
+  }
+  if raw.starts_with("python ") {
+    return resolve_logical_executable(harness, "python") + raw[len("python"):]
+  }
+  return raw
+}
+
+/** Return the full list of language catalog entries. */
+pub fn language_catalog_entries(harness: Harness) -> list {
+  return language_profile_entries(harness) ?? []
+}
+
+let _check_heads_memo: dict = {}
+
+/**
+ * The command heads the language catalog names for checking work: every
+ * language's test commands and aliases, and its build, lint, and typecheck
+ * commands, cut to the words that name the tool ("swift build", "cargo clippy",
+ * "python -m mypy", "npx tsc"). A compound catalog command contributes its last
+ * stage, the one that does the check.
+ */
+pub fn catalog_check_command_heads(harness: Harness) -> list<string> {
+  const entries = language_catalog_entries(harness)
+  const key = entries.map({ entry -> to_string(entry?.id ?? "") }).join(",")
+  const hit = _check_heads_memo[key]
+  if hit != nil {
+    return hit
+  }
+  let heads: list<string> = []
+  for entry in entries {
+    let commands: list = []
+    for field in [entry?.testCommands, entry?.buildCommands] {
+      if type_of(field) == "dict" {
+        commands = commands + field.values()
+      }
+    }
+    if type_of(entry?.testCommandAliases) == "list" {
+      commands = commands + entry.testCommandAliases
+    }
+    for command in commands {
+      const head = catalog_command_head(to_string(command ?? ""))
+      if head && !heads.contains(head) {
+        heads = heads + [head]
+      }
+    }
+  }
+  _check_heads_memo = _check_heads_memo + {[key]: heads}
+  return heads
+}
+
+fn catalog_command_head(command: string) -> string {
+  const stages = regex_split(command.trim(), r"\s*(?:&&|\|\||;)\s*")
+  const last = to_string(stages[len(stages) - 1] ?? "").trim().lower()
+  let words: list<string> = []
+  let keep_next = false
+  for word in last.split(" ") {
+    if word == "" {
+      continue
+    }
+    if keep_next {
+      words = words + [word]
+      keep_next = false
+      continue
+    }
+    if word == "-m" {
+      words = words + [word]
+      keep_next = true
+      continue
+    }
+    if len(words) > 0
+      && (word.starts_with("-") || word.starts_with(".") || word.contains("/") || word.contains("'")) {
+      break
+    }
+    words = words + [word]
+  }
+  return words.join(" ")
+}
+
+/** Normalize a language extension by trimming and lowering. */
+pub fn normalize_language_extension(value: string) -> string {
+  let normalized = (value ?? "").trim().lower()
+  while normalized.starts_with(".") {
+    normalized = normalized[1:]
+  }
+  return normalized
+}
+
+/** Normalize a runtime path by unifying separators and stripping prefixes. */
+pub fn normalize_runtime_path(value: string) -> string {
+  let normalized = (value ?? "").replace("\\", "/").trim()
+  while normalized.starts_with("./") {
+    normalized = normalized[2:]
+  }
+  while normalized.starts_with("/") {
+    normalized = normalized[1:]
+  }
+  while normalized.ends_with("/") {
+    normalized = normalized[0:len(normalized) - 1]
+  }
+  return normalized
+}
+
+/** Returns the language profile for a language id or extension. */
+pub fn language_profile_for_id(harness: Harness, language: string) -> dict {
+  const normalized = normalize_language_extension(language)
+  if !normalized {
+    return {}
+  }
+  for entry in language_catalog_entries(harness) {
+    const {id: entry_id = "", language: entry_language = ""} = entry ?? {}
+    if entry_id == normalized || entry_language == normalized {
+      return entry
+    }
+    for extension_value in entry?.extensions ?? [] {
+      if normalize_language_extension(extension_value) == normalized {
+        return entry
+      }
+    }
+    if normalize_language_extension(entry_language) == normalized
+      || normalize_language_extension(entry_id)
+        == normalized {
+      return entry
+    }
+  }
+  return {}
+}
+
+/** Resolve a language id from a file extension. */
+pub fn language_for_extension(harness: Harness, extension_value: string) -> string {
+  const normalized = normalize_language_extension(extension_value)
+  if !normalized {
+    return ""
+  }
+  for entry in language_catalog_entries(harness) {
+    for candidate in entry?.extensions ?? [] {
+      if normalize_language_extension(candidate) == normalized {
+        return entry?.id ?? entry?.language ?? normalized
+      }
+    }
+  }
+  return normalized
+}
+
+/** Resolve a language id from a path with an optional override. */
+pub fn resolved_language_for_path(
+  harness: Harness,
+  path: string,
+  language_override: string,
+) -> string {
+  const requested = normalize_language_extension(language_override ?? "")
+  if requested {
+    return requested
+  }
+  return language_for_extension(harness, extname(basename(path ?? "")))
+}
+
+/** Resolves a language id from a file path. */
+pub fn language_for_path(harness: Harness, path: string) -> string {
+  return resolved_language_for_path(harness, path, "")
+}
+
+/** Resolves a language id from a file path with an optional explicit override. */
+pub fn language_for_path_with_override(
+  harness: Harness,
+  path: string,
+  language_override: string,
+) -> string {
+  return resolved_language_for_path(harness, path, language_override)
+}
+
+/** Returns the language profile associated with a file path. */
+pub fn language_profile_for_path(harness: Harness, path: string) -> dict {
+  return language_profile_for_id(harness, resolved_language_for_path(harness, path, ""))
+}
+
+/** Inline tests are language/project policy, independent of a test directory's name. */
+pub fn path_has_inline_tests(harness: Harness, path: string, source: string) -> bool {
+  return (language_profile_for_path(harness, path)?.inlineTestSourcePatterns ?? []).any(
+    { pattern -> regex_match(to_string(pattern), source) != nil },
+  )
+}
+
+/**
+ * True when `line` opens a region that holds inline tests and their helpers, such as Rust's `#[cfg(test)]`.
+ */
+fn line_opens_inline_test_scope(harness: Harness, path: string, line: string) -> bool {
+  return (language_profile_for_path(harness, path)?.inlineTestScopePatterns ?? []).any(
+    { pattern -> regex_match(to_string(pattern), line) != nil },
+  )
+}
+
+/**
+ * The part of a source file with inline tests that can change what they mean:
+ * from a single scope opener above the first test (or that test) to the end.
+ * Separate test-only regions need the whole source: a preceding constant or
+ * helper can affect the later assertions, and line markers cannot bound it.
+ */
+pub fn inline_test_scope(harness: Harness, path: string, text: string) -> string {
+  const lines = split(text, "\n")
+  let opener = -1
+  let scopes = 0
+  for {index, value} in lines.enumerate() {
+    const line = to_string(value ?? "")
+    if line_opens_inline_test_scope(harness, path, line) {
+      opener = index
+      scopes = scopes + 1
+    }
+    if path_has_inline_tests(harness, path, line) {
+      if scopes > 1 {
+        return text
+      }
+      return lines[opener >= 0 ? opener : index:len(lines)].join("\n")
+    }
+  }
+  return text
+}
+
+/**
+ * True when the file at `path` is written in an indentation-sensitive
+ * language — one where LEADING whitespace is syntax (Scala 3, Python, …),
+ * sourced from the language catalog's `usesIndentation` flag. Edit guards
+ * use this so a whitespace-only repair (the only way to fix a Scala 3
+ * indentation error) is not rejected as a "non-meaningful" change.
+ */
+pub fn path_uses_indentation(harness: Harness, path: string) -> bool {
+  return language_profile_for_path(harness, path)?.usesIndentation ?? false
+}
+
+/**
+ * Return the fast-check shell command for a file path's language,
+ * materialized with these placeholder rules:
+ *
+ *   - `$FILE` / `{file}` placeholders are replaced with the path.
+ *   - Project-wide commands that take no path argument and contain no
+ *     placeholder are returned verbatim (e.g. `dotnet build --no-restore`,
+ *     `cargo check`, `npx tsc --noEmit`).
+ *   - Per-file commands without a placeholder have the path appended
+ *     (e.g. `python -m py_compile` → `python -m py_compile spec/foo.py`).
+ *
+ * Returns nil when the language has no `fast_check` entry. Used by the
+ * workflow verifier to catch scaffold compile errors before invoking
+ * slow test frameworks (`bundle exec rspec`, `dotnet test`).
+ */
+pub fn fast_check_command_for_path(harness: Harness, path: string) -> string? {
+  const normalized_path = (path ?? "").trim()
+  guard normalized_path else {
+    return nil
+  }
+  const quoted_path = shell_quote_arg(harness.system, normalized_path)
+  const profile = language_profile_for_path(harness, normalized_path)
+  const raw_command = profile?.fast_check ?? profile?.fastCheck ?? ""
+  guard raw_command else {
+    return nil
+  }
+  const resolved_command = resolve_catalog_command(harness, raw_command)
+  if resolved_command.contains("$FILE") || resolved_command.contains("{file}") {
+    return resolved_command.replace("$FILE", quoted_path).replace("{file}", quoted_path)
+  }
+  if fast_check_takes_path_argument(raw_command)
+    || fast_check_takes_path_argument(resolved_command) {
+    return "${resolved_command} ${quoted_path}"
+  }
+  return resolved_command
+}
+
+/**
+ * The catalog field that holds the command map for an `intent`. One generic
+ * table so `command_for` reads the catalog instead of branching per language.
+ *
+ *   - "test"      -> `testCommands`  (map keyed by runner/build tool)
+ *   - "build"     -> `buildCommands` (map keyed by build tool / role)
+ *   - "warm"      -> `warmBuild`     (map keyed by build tool)
+ *   - "fastCheck" -> `fastCheck`     (a single string, not a map)
+ */
+fn command_field_for_intent(intent: string) -> string {
+  match (intent ?? "").trim().lower() {
+    "test" -> { return "test_commands" }
+    "build" -> { return "build_commands" }
+    "warm" -> { return "warm_build" }
+    "warmbuild" -> { return "warm_build" }
+    "fastcheck" -> { return "fast_check" }
+    "fast_check" -> { return "fast_check" }
+    _ -> { return "" }
+  }
+}
+
+/**
+ * Resolve a deterministic shell command for `(intent, language_or_tool)` from
+ * the language catalog, with no per-language branching in code.
+ *
+ * `intent` is one of {test, build, warm, fastCheck}. `language_or_tool` may be a
+ * language id/extension (e.g. "rust", "rs"), or a specific build/runner tool key
+ * (e.g. "cmake", "gradle", "pytest") that appears inside a catalog command map.
+ *
+ * Resolution is generic and catalog-driven:
+ *   1. `fastCheck` is a single catalog string — returned directly.
+ *   2. For the map-valued intents, if `language_or_tool` names a TOOL key present
+ *      in ANY catalog entry's map (e.g. "cmake" lives under both c and cpp; "sbt"
+ *      under scala), that exact command is returned — so the caller can dispatch
+ *      on a verify command's leading tool without knowing the owning language.
+ *   3. Otherwise `language_or_tool` is treated as a language; the language's own
+ *      map is consulted and its first entry is returned as the deterministic
+ *      default (insertion order in the catalog is the intended preference order).
+ *
+ * Returns nil when nothing matches (the single generic fallback — no per-language
+ * guess). Callers that want a non-nil default supply their own.
+ */
+pub fn command_for(harness: Harness, intent: string, language_or_tool: string) -> string? {
+  const field = command_field_for_intent(intent)
+  guard field else {
+    return nil
+  }
+  const key = (language_or_tool ?? "").trim()
+  guard key else {
+    return nil
+  }
+  if field == "fast_check" {
+    const profile = language_profile_for_id(harness, key)
+    const raw = profile?.fast_check ?? profile?.fastCheck ?? ""
+    if raw {
+      return resolve_catalog_command(harness, raw)
+    }
+    return nil
+  }
+  // Tool-key match first: any catalog entry whose command map carries this exact
+  // tool key (cmake/gradle/sbt/cargo/...). This lets a verify-command dispatcher
+  // resolve a warm/build/test command by tool without owning a language.
+  const normalized_key = key.lower()
+  for entry in language_catalog_entries(harness) {
+    const command_map = entry?.[field] ?? {}
+    if type_of(command_map) == "dict" {
+      for tool_key in keys(command_map) {
+        if (tool_key ?? "").lower() == normalized_key {
+          const value = command_map[tool_key] ?? ""
+          if value {
+            return resolve_catalog_command(harness, value)
+          }
+        }
+      }
+    }
+  }
+  // Otherwise treat the key as a language and return its map's first command.
+  const profile = language_profile_for_id(harness, key)
+  const lang_map = profile[field] ?? {}
+  if type_of(lang_map) == "dict" {
+    for tool_key in keys(lang_map) {
+      const value = lang_map[tool_key] ?? ""
+      if value {
+        return resolve_catalog_command(harness, value)
+      }
+    }
+  }
+  return nil
+}
+
+/** Tokenize a shell-like command, honoring single/double quotes and backslash escapes. */
+pub fn shell_words(command: string) -> list<string> {
+  const source = command ?? ""
+  let words = []
+  let current = ""
+  let quote = ""
+  let i = 0
+  while i < len(source) {
+    const ch = source[i:i + 1]
+    if quote == "" && regex_match("^\\s$", ch) != nil {
+      if current != "" {
+        words = words + [current]
+        current = ""
+      }
+      i = i + 1
+      continue
+    }
+    if ch == "'" && quote != "\"" {
+      if quote == "'" {
+        quote = ""
+      } else {
+        quote = "'"
+      }
+      i = i + 1
+      continue
+    }
+    if ch == "\"" && quote != "'" {
+      if quote == "\"" {
+        quote = ""
+      } else {
+        quote = "\""
+      }
+      i = i + 1
+      continue
+    }
+    if ch == "\\" && quote != "'" && i + 1 < len(source) {
+      current = current + source[i + 1:i + 2]
+      i = i + 2
+      continue
+    }
+    current = current + ch
+    i = i + 1
+  }
+  if current != "" {
+    words = words + [current]
+  }
+  return words
+}
+
+/**
+ * Per-file fast checks (`ruby -c`, `python -m py_compile`, `php -l`)
+ * accept the file path as their final argument. Project-wide checks
+ * like `dotnet build --no-restore`, `cargo check`, or `npx tsc --noEmit`
+ * already cover the whole project and must not have a path appended.
+ *
+ * The catalog distinguishes the two by leaving project-wide commands
+ * placeholder-free with no implicit FILE arg; we recognize per-file
+ * tools by an explicit allow-list keyed on the leading binary so the
+ * decision stays catalog-driven without language-specific guesses.
+ */
+fn fast_check_takes_path_argument(command: string) -> bool {
+  const normalized = (command ?? "").trim()
+  for prefix in [
+    "ruby -c",
+    "python -m py_compile",
+    "python3 -m py_compile",
+    "php -l",
+    "luac -p",
+    "swiftc -typecheck",
+    "bash -n",
+  ] {
+    if normalized == prefix || normalized.starts_with(prefix + " ") {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Known file extensions that are legitimate task-path targets. Covers the common
+ * code and config/doc formats a user would reference in a task description.
+ * Kept as a hardcoded set (not catalog-backed) so extraction stays deterministic
+ * even when the language catalog resource is unavailable in the current host context.
+ */
+pub fn task_path_allowed_extensions() -> list {
+  return [
+    "c",
+    "cc",
+    "cjs",
+    "cpp",
+    "cs",
+    "css",
+    "cxx",
+    "dart",
+    "dockerfile",
+    "env",
+    "ex",
+    "exs",
+    "go",
+    "graphql",
+    "gql",
+    "h",
+    "hpp",
+    "hs",
+    "html",
+    "htm",
+    "ini",
+    "ipynb",
+    "java",
+    "js",
+    "json",
+    "jsonc",
+    "jsx",
+    "kt",
+    "kts",
+    "lock",
+    "lua",
+    "m",
+    "markdown",
+    "md",
+    "mjs",
+    "mm",
+    "php",
+    "pl",
+    "proto",
+    "py",
+    "pyx",
+    "r",
+    "rb",
+    "rs",
+    "rst",
+    "sass",
+    "sc",
+    "scala",
+    "scss",
+    "sh",
+    "sql",
+    "swift",
+    "tex",
+    "toml",
+    "ts",
+    "tsx",
+    "txt",
+    "vue",
+    "xml",
+    "yaml",
+    "yml",
+    "zig",
+    "zsh",
+  ]
+}
+
+/**
+ * Return true when a file extension is recognized as a real task-path target.
+ * Used to filter false positives like `pytest.raises` out of task path extraction.
+ */
+pub fn is_task_path_extension(extension_value: string) -> bool {
+  const normalized = normalize_language_extension(extension_value)
+  if !normalized {
+    return false
+  }
+  return task_path_allowed_extensions().contains(normalized)
+}
+
+/** Check if a file path matches a test file pattern. */
+pub fn matches_test_pattern(path: string, pattern: string) -> bool {
+  const normalized_path = (path ?? "").replace("\\", "/")
+  const lower_path = normalized_path.lower()
+  const file_name = basename(normalized_path)
+  const lower_file = file_name.lower()
+  const normalized_pattern = (pattern ?? "").trim()
+  if !normalized_pattern {
+    return false
+  }
+  const lower_pattern = normalized_pattern.lower()
+  if lower_pattern.starts_with("/") {
+    return lower_path.contains(lower_pattern)
+  }
+  if lower_pattern.contains("/") {
+    return lower_path.ends_with(lower_pattern) || lower_path.contains(lower_pattern)
+  }
+  // Catalog filename fragments name a prefix or suffix, not an arbitrary
+  // interior token: `test_` must not classify `contest_helper.py` as a test.
+  return lower_file.starts_with(lower_pattern) || lower_file.ends_with(lower_pattern)
+}
+
+/** Returns true when a file path matches known test-file conventions. */
+pub fn is_test_file_path(harness: Harness, path: string) -> bool {
+  const normalized_path = (path ?? "").replace("\\", "/")
+  if !normalized_path {
+    return false
+  }
+  const lower_path = normalized_path.lower()
+  const lower_file = basename(normalized_path).lower()
+  // Harn's std/testing::with_temp_dir deliberately creates fixtures under the
+  // workspace-local `.harn-tmp` sandbox.  That directory sits below the
+  // pipeline test tree, but its fixture files are production-shaped inputs
+  // (for example `writer.zig`), not test sources.  Ignore ancestor directory
+  // conventions after the sandbox boundary while retaining filename-based
+  // `*_test`/`*.spec` detection for an explicitly named test fixture.
+  const workspace_fixture = lower_path.contains("/.harn-tmp/")
+  for profile in language_catalog_entries(harness) {
+    for pattern in profile?.test_file_patterns ?? [] {
+      if matches_test_pattern(normalized_path, pattern) {
+        return true
+      }
+    }
+    if !workspace_fixture {
+      for directory_name in profile?.test_directory_names ?? [] {
+        const normalized_directory = directory_name.lower()
+        if normalized_directory
+          && (lower_path.contains("/${normalized_directory}/")
+            || lower_path.starts_with("${normalized_directory}/")) {
+          return true
+        }
+      }
+    }
+  }
+  if lower_file.starts_with("test_") || lower_file == "test"
+    || len(regex_match(r"^test[._-]", lower_file) ?? [])
+      > 0 {
+    return true
+  }
+  if !workspace_fixture
+    && (lower_path.contains("/__tests__/") || lower_path.contains("/tests/")
+      || lower_path.contains("/test/")
+      || lower_path.contains("/spec/")) {
+    return true
+  }
+  if lower_file.contains(".test.") || lower_file.contains(".spec.")
+    || lower_file.contains("_test.")
+    || lower_file.contains("_spec.") {
+    return true
+  }
+  return false
+}
+
+/** Strip known namespace roots from a directory path. */
+pub fn strip_namespace_root(directory: string, profile: dict) -> string {
+  const normalized_directory = normalize_runtime_path(directory)
+  if !normalized_directory {
+    return ""
+  }
+  for root in profile?.namespace_roots ?? [] {
+    const normalized_root = normalize_runtime_path(root)
+    if !normalized_root {
+      continue
+    }
+    if normalized_directory == normalized_root {
+      return ""
+    }
+    if normalized_directory.starts_with(normalized_root + "/") {
+      return normalized_directory[len(normalized_root) + 1:]
+    }
+  }
+  return normalized_directory
+}
+
+/** Derives a namespace string for a directory using the language profile rules. */
+pub fn namespace_for_directory(harness: Harness, directory: string, language: string) -> string {
+  const profile = language_profile_for_id(harness, language)
+  const derivation = profile?.namespace_derivation ?? profile?.namespaceDerivation ?? ""
+  const normalized_directory = normalize_runtime_path(directory)
+  if !derivation || !normalized_directory || normalized_directory == "." {
+    if derivation == "dirname" {
+      return "main"
+    }
+    return ""
+  }
+  if derivation == "dirname" {
+    return basename(normalized_directory).lower().replace("-", "_")
+  }
+  const stripped = strip_namespace_root(normalized_directory, profile)
+  if !stripped {
+    return ""
+  }
+  if derivation == "dotpath" {
+    return stripped.replace("/", ".")
+  }
+  if derivation == "backslash" {
+    return stripped.replace("/", "\\")
+  }
+  return ""
+}
+
+/** Returns the default scaffold body for a language profile. */
+pub fn scaffold_body_for_language(harness: Harness, language: string) -> string {
+  const profile = language_profile_for_id(harness, language)
+  if profile?.scaffold_stub {
+    return profile?.scaffold_stub
+  }
+  if profile?.scaffoldStub {
+    return profile?.scaffoldStub
+  }
+  if profile?.trivial_body {
+    return profile?.trivial_body
+  }
+  if profile?.trivialBody {
+    return profile?.trivialBody
+  }
+  return "{ }"
+}
+
+/** Returns the default test import block for a language profile. */
+pub fn default_test_import_block(harness: Harness, language: string) -> string {
+  const profile = language_profile_for_id(harness, language)
+  const imports = profile?.defaultTestImports ?? profile?.default_test_imports ?? []
+  return join(imports, "\n")
+}
+
+fn render_placeholder_declaration_template(template: string, name: string, body: string) -> string {
+  const dollar_name = "$" + "{name}"
+  const dollar_body = "$" + "{body}"
+  return to_string(template ?? "").replace(dollar_name, name ?? "").replace("{name}", name ?? "")
+    .replace(dollar_body, body ?? "")
+    .replace("{body}", body ?? "")
+}
+
+/** Returns a language-appropriate placeholder declaration. */
+pub fn placeholder_declaration(
+  harness: Harness,
+  name: string,
+  language: string,
+  body: string,
+  test_like: bool = false,
+) -> string {
+  if !name {
+    return ""
+  }
+  const profile = language_profile_for_id(harness, language)
+  const base_template = to_string(
+    profile?.placeholder_declaration ?? profile?.placeholderDeclaration ?? "",
+  )
+  const test_template = to_string(
+    profile?.test_placeholder_declaration ?? profile?.testPlaceholderDeclaration ?? "",
+  )
+  const template = if test_like && test_template {
+    test_template
+  } else {
+    base_template
+  }
+  if template {
+    return render_placeholder_declaration_template(template, name, body)
+  }
+  // Unknown language: emit NO declaration rather than guessing Python `def`
+  // syntax, which is actively wrong for every non-Python unknown (a Python stub
+  // injected into a Go/Rust/C file is a syntax error, not a graceful default).
+  // Callers treat "" as "no placeholder to insert".
+  return ""
+}

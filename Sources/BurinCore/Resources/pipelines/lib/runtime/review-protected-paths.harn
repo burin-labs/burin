@@ -1,0 +1,89 @@
+/**
+ * Owners whose safety findings cannot be softened by a declared tradeoff.
+ * Paths are repository-relative files or directory trees, never filename words.
+ */
+pub type ReviewProtectedPath = {path: string, scope: "file" | "tree"}
+
+pub const REVIEW_PROTECTED_PATHS: list<ReviewProtectedPath> = [
+  {path: "Sources/BurinCore/Permissions", scope: "tree"},
+  {path: "Sources/BurinCore/Security", scope: "tree"},
+  {path: "Sources/BurinCore/Tools", scope: "tree"},
+  {path: "Sources/BurinCore/Harn", scope: "tree"},
+  {path: "Sources/BurinCore/Services", scope: "tree"},
+  {path: "Sources/BurinCore/Telemetry", scope: "tree"},
+  {path: "Sources/BurinCore/FirstRun", scope: "tree"},
+  {path: "Sources/BurinCore/Platform", scope: "tree"},
+  {path: "Sources/BurinCore/Settings", scope: "tree"},
+  {path: "Sources/BurinCore/Dashboard", scope: "tree"},
+  {path: "Sources/BurinCore/Resources/pipelines/lib/tools", scope: "tree"},
+  {path: "Sources/BurinCore/Resources/pipelines/lib/host", scope: "tree"},
+  // The runtime files that grant or narrow authority, not the whole runtime
+  // tree: a task parser or a completion judge is not a safety path, and listing
+  // the tree kept every finding in it blocking forever under the round
+  // budget. The reviewer's own softening rules are here so a change cannot
+  // loosen what may be waved through about itself.
+  {
+    path: "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-capability-policy.harn",
+    scope: "file",
+  },
+  {path: "Sources/BurinCore/Resources/pipelines/lib/runtime/approval-reviewer.harn", scope: "file"},
+  {path: "Sources/BurinCore/Resources/pipelines/lib/runtime/mode-tool-surface.harn", scope: "file"},
+  {path: "Sources/BurinCore/Resources/pipelines/lib/runtime/turn-authority.harn", scope: "file"},
+  {
+    path: "Sources/BurinCore/Resources/pipelines/lib/runtime/review-round-budget.harn",
+    scope: "file",
+  },
+  {
+    path: "Sources/BurinCore/Resources/pipelines/lib/runtime/review-protected-paths.harn",
+    scope: "file",
+  },
+  {
+    path: "Sources/BurinCore/Resources/pipelines/lib/runtime/review-stated-tradeoffs.harn",
+    scope: "file",
+  },
+  {
+    path: "Sources/BurinCore/Resources/pipelines/partials/approval-review-guidance.harn.prompt",
+    scope: "file",
+  },
+  {path: "Sources/BurinApp/Services/Agent", scope: "tree"},
+  {path: "Sources/BurinApp/Services/Configuration", scope: "tree"},
+  {path: "Sources/BurinApp/Services/Environment", scope: "tree"},
+  {path: "Sources/BurinApp/Services/Sandbox", scope: "tree"},
+  {path: "Sources/BurinApp/Services/LLM", scope: "tree"},
+  {path: "Sources/BurinApp/Services/Security", scope: "tree"},
+  {path: "Sources/BurinApp/Services/Conversation", scope: "tree"},
+  {path: "Sources/BurinApp/Views/Settings", scope: "tree"},
+  {path: "Sources/BurinApp/Views/Dashboard/Widgets/DashboardWidgetWebView.swift", scope: "file"},
+  {path: "Sources/BurinApp/Views/Conversation/VegaLiteRendererView.swift", scope: "file"},
+  {path: "crates/burin-tui/permissions", scope: "tree"},
+  {path: "crates/burin-tui/host", scope: "tree"},
+  {path: "crates/burin-tui/engine", scope: "tree"},
+  {path: "crates/burin-tui/protocol", scope: "tree"},
+  {path: "crates/burin-tui/util", scope: "tree"},
+  {path: "crates/burin-tui/app/src/commands", scope: "tree"},
+  {path: "burin-portal/src/server", scope: "tree"},
+  {path: "spec/host-capability-surface.json", scope: "file"},
+  {path: "spec/sandbox-profile-mapping.toml", scope: "file"},
+  {path: "scripts/config/provider-egress-allowlist.txt", scope: "file"},
+  {path: "scripts/lib/sandbox-exceptions", scope: "tree"},
+  {path: "crates/harn-hostlib", scope: "tree"},
+  {path: "crates/harn-vm", scope: "tree"},
+  {path: "crates/harn-serve", scope: "tree"},
+  {path: "crates/harn-cli/src/cli/sandbox.rs", scope: "file"},
+  {path: "crates/harn-cli/src/commands/run", scope: "tree"},
+]
+
+/** Invalid paths cannot qualify for the advisory exception. */
+pub fn review_path_is_protected(path: string) -> bool {
+  const normalized = trim(path).replace("\\", "/")
+  if normalized == "" || normalized.starts_with("/") || normalized.contains(":")
+    || normalized.split("/").any({ part -> part == ".." || part == "." || part == "" }) {
+    return true
+  }
+  return REVIEW_PROTECTED_PATHS.any(
+    { entry ->
+      normalized == entry.path
+        || (entry.scope == "tree" && normalized.starts_with(entry.path + "/"))
+    },
+  )
+}

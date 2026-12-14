@@ -1,0 +1,5 @@
+{
+  "Burin couldn't confirm whether files were restored: the connection to the agent ended before it answered. Some files may have changed, so check them before you continue.": "에이전트가 응답하기 전에 연결이 끊겨 Burin이 파일 복원 여부를 확인하지 못했습니다. 일부 파일이 변경되었을 수 있으므로 계속하기 전에 확인하세요.",
+  "Could not restore the reviewed files. Open /doctor for details.": "검토한 파일을 복원하지 못했습니다. 자세한 내용은 /doctor를 여세요.",
+  "Files were not changed: Burin has no file checkpoint for this message.": "파일은 변경되지 않았습니다. 이 메시지에 대한 파일 복원 지점이 없습니다."
+}

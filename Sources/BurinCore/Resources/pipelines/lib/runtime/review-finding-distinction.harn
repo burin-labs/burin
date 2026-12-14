@@ -1,0 +1,176 @@
+/**
+ * Whether a new finding may open a second thread on a file.
+ *
+ * #9031 made a finding's identity a declared rule and folded a restatement of
+ * a rule the same emit re-decided as open. That closes the case where the
+ * reviewer re-declares the SAME slug. It does not close the one that generated
+ * #8882: nothing stopped the reviewer from inventing a NEW slug for a
+ * mechanism it was already carrying, and the fold only fires on a slug match,
+ * so a fresh name still bought a fresh fingerprint and a fresh thread.
+ *
+ * So a new rule on a file that already carries an open one has to say what it
+ * is not. Nothing is silently folded here: two genuinely different defects in
+ * one file both land, as soon as the second says how it differs.
+ *
+ * Its own module because the receipt is at the file-length cap, and because
+ * this is a question about identity rather than about writing a receipt.
+ */
+import {
+  PriorFindingResolution,
+  PriorReviewFinding,
+  prior_finding_rule,
+} from "./review-prior-findings"
+
+/**
+ * The shape a rule slug must have to be an identity.
+ *
+ * Narrow on purpose. Case, surrounding space, and word separators are
+ * normalized away rather than refused, because two spellings of one slug would
+ * defeat the whole point, but anything else is refused back to the model. A
+ * slug carrying a line number, a head SHA, or a sentence is a slug that will
+ * not repeat, and a fingerprint over it is the claim hash again under a new
+ * name.
+ */
+pub const REVIEW_RULE_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+
+/**
+ * Trim, case-fold, and hyphenate a model-supplied rule slug; validity is
+ * checked separately.
+ *
+ * Spaces and underscores become single hyphens. On #11277 the reviewer named
+ * its rule `stale spill-policy documentation`, was refused for the shape, and
+ * spent the rest of its budget renaming it in prose until the review ended
+ * partial. The name was a usable slug in every way that matters.
+ */
+pub fn normalize_review_rule(raw: unknown) -> string {
+  return regex_replace(r"[\s_]+", "-", to_string(raw ?? "").trim().lower())
+}
+
+/** Why this rule slug cannot be an identity, or `""` when it can. */
+pub fn review_rule_refusal(rule: string) -> string {
+  if rule == "" {
+    return "every finding needs a `rule`: a short kebab-case name for the mechanism "
+      + "(for example `watcher-omits-imported-paths`), reused verbatim whenever you report "
+      + "this same defect again. It is the finding's identity across pushes; the claim is not"
+  }
+  if len(rule) > 64 {
+    return "`rule` must be at most 64 characters; it names the mechanism, and the sentence "
+      + "describing it belongs in `claim`"
+  }
+  if regex_match(REVIEW_RULE_PATTERN, rule) == nil {
+    return "`rule` must be lower-case kebab-case, letters and digits separated by single "
+      + "hyphens (for example `watcher-omits-imported-paths`). It must carry no line number, "
+      + "head, or punctuation, so that the same mechanism yields the same slug on every head"
+  }
+  return ""
+}
+
+/**
+ * One open finding this new rule says it is not.
+ *
+ * A new slug on a file that already carries an open one has to name what it is
+ * distinct from. Without that, inventing a name is free, and a mechanism the
+ * review is already carrying comes back as a fresh fingerprint and a fresh
+ * thread under a fresh word — which is what #8882 was, one level below the
+ * wording fix.
+ */
+pub struct ReviewFindingDistinction {
+  rule: string
+  reason: string
+}
+
+/**
+ * The rules still open on each file, keyed by the file the prior named.
+ *
+ * Read from this emit's own resolutions rather than from the packet alone: a
+ * prior the review has just closed is not something a new finding has to
+ * distinguish itself from.
+ */
+pub fn open_rules_by_file(
+  priors: list<PriorReviewFinding>,
+  resolutions: list<PriorFindingResolution>,
+) -> dict<string, list<string>> {
+  let by_file: dict<string, list<string>> = {}
+  for prior in priors {
+    const rule = prior_finding_rule(prior.body)
+    if rule == "" {
+      continue
+    }
+    // Walked from the priors rather than from the resolutions, so a prior
+    // nothing decided still counts as open. On the emit path that case cannot
+    // arise: an undecided fingerprint is refused before this runs. On the
+    // forced-partial path there are no resolutions at all, and reading
+    // "no verdict" as "closed" would admit through the terminal exactly the
+    // finding the emit path had just refused.
+    let closed = false
+    for resolution in resolutions {
+      if resolution.fingerprint != prior.fingerprint {
+        continue
+      }
+      if resolution.verdict != "still_open" && resolution.verdict != "unverified" {
+        closed = true
+      }
+    }
+    if closed {
+      continue
+    }
+    const seen = by_file[prior.file] ?? []
+    if !seen.contains(rule) {
+      by_file[prior.file] = seen + [rule]
+    }
+  }
+  return by_file
+}
+
+/**
+ * Why this finding may not open a second thread on its file, or `""`.
+ *
+ * The file already carries one or more open rules. The finding either reuses
+ * one of them, which says "the one you just re-decided" and is folded, or it
+ * names every one of them in `distinct_from` with a reason. A finding that
+ * does neither is refused and returned for correction, the same way a missing
+ * rule and a bad anchor are, because otherwise a new name is free and the
+ * mechanism the review is already carrying comes back under a new word.
+ */
+pub fn distinct_from_refusal(finding: ReviewFinding, open_rules: list<string>) -> string {
+  if len(open_rules) == 0 {
+    return ""
+  }
+  if open_rules.contains(finding.rule) {
+    return ""
+  }
+  let named: list<string> = []
+  for distinction in finding.distinct_from {
+    const shape = review_rule_refusal(distinction.rule)
+    if shape != "" {
+      return "`distinct_from` names a rule that is not a usable slug: " + shape
+    }
+    if !open_rules.contains(distinction.rule) {
+      return "`distinct_from` names `" + distinction.rule
+        + "`, which is not open on "
+        + finding.file
+        + ". The open rule(s) here are: "
+        + join(open_rules, ", ")
+        + ". Name what this finding is actually distinct from, not an unrelated slug"
+    }
+    if distinction.reason == "" {
+      return "`distinct_from` entry for `" + distinction.rule
+        + "` needs a `reason` saying how this defect differs from it. Naming the rule without "
+        + "saying why is the same free new name this check exists to stop"
+    }
+    named = named + [distinction.rule]
+  }
+  let missing: list<string> = []
+  for rule in open_rules {
+    if !named.contains(rule) {
+      missing = missing + [rule]
+    }
+  }
+  if len(missing) == 0 {
+    return ""
+  }
+  return finding.file + " already has an open finding under `" + join(missing, "`, `")
+    + "`. Either reuse that rule as this finding\\'s `rule`, if it is the same mechanism, or add a "
+    + "`distinct_from` entry naming it with a `reason` saying how this defect differs. A new rule "
+    + "on a file that already has an open one has to say which it is"
+}

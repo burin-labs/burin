@@ -1,0 +1,52 @@
+/**
+ * Per-stage post-turn callbacks, workflow sink installation, and the write-turn verdict projection they share.
+ */
+import { install_learned_card_feedback } from "../../../grounding/learned-card-feedback"
+import { install_grounding_sink } from "../../../grounding/mod"
+import { begin_recovery_scope } from "../../recovery/saved-action"
+import { install_tool_outcome_sink } from "../tool-outcome-sink"
+import { post_write_touched_targets_key } from "./write-recovery"
+
+/**
+ * lib/runtime/workflow/stage-policies.harn
+ *
+ * Post-turn callbacks, session sinks, tool examples, and stage model policies.
+ */
+/**
+ * Clears the per-session post-write touched-targets store so a pipeline test
+ * that drives several callbacks under a fixed session id starts from a hermetic
+ * store on every run. The runtime `store` persists across `harnw test`
+ * invocations, so a test that touches a task-named non-required target in one
+ * callback would otherwise observe that target as already-touched on the next
+ * run, defeating the wait-on-named-target ordering this seam enforces.
+ */
+pub fn post_write_reset_session_state(runtime: HarnessRuntime, session_id: string) -> nil {
+  const sid = (session_id ?? "").trim()
+  if !sid {
+    return nil
+  }
+  runtime.store_set(post_write_touched_targets_key(sid), [])
+}
+
+/**
+ * Install the standard stage-scoped sinks under `session_id`. Returns
+ * `session_id` so the call site can thread it back into the agent-loop
+ * options dict with `{session_id: session_id}`.
+ *
+ * When several stages share one session id, the grounding + repeat-tool
+ * sinks install exactly once — they self-gate via session-keyed store
+ * flags. Stage-specific post-turn callbacks are passed directly to
+ * `agent_loop` in each model policy.
+ */
+pub fn install_workflow_stage_sinks(harness: Harness, session_id: string, stage: string) -> string {
+  begin_recovery_scope(harness.runtime, session_id)
+  const callback_flag_key = "burin.workflow.${session_id}.${stage}.post_turn_installed"
+  if harness.runtime.store_get(callback_flag_key) {
+    return session_id
+  }
+  harness.runtime.store_set(callback_flag_key, true)
+  install_grounding_sink(harness, session_id)
+  install_learned_card_feedback(harness, session_id)
+  install_tool_outcome_sink(harness, session_id)
+  return session_id
+}

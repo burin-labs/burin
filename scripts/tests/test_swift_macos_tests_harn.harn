@@ -1,0 +1,208 @@
+import {
+  macos_swift_census,
+  platform_condition,
+  selector_covered,
+} from "../check-swift-macos-tests"
+
+pipeline test_compound_condition_is_inventoried_without_claiming_mac_only_execution(
+  harness: Harness,
+) {
+  const census = macos_swift_census(
+    harness.ast,
+    """
+import XCTest
+final class SharedTests: XCTestCase {
+  #if os(macOS) || os(Linux)
+  func testBoth() { XCTAssertTrue(true) }
+  #endif
+}
+""",
+  )
+  assert(census.conditions == ["os(macOS)||os(Linux)"])
+  assert(census.selectors == [])
+  assert(census.declaredTests == ["SharedTests/testBoth"])
+  assert(selector_covered(census.declaredTests[0] ?? "", ["SharedTests"]))
+  assert(!selector_covered(census.declaredTests[0] ?? "", ["MissingTests"]))
+  assert(!selector_covered(census.declaredTests[0] ?? "", ["SharedTests/testMissing"]))
+}
+
+pipeline test_unknown_directive_in_multiline_string_is_not_policy(harness: Harness) {
+  const quotes = "\"\"\""
+  const source = "import XCTest\nlet note = " + quotes + "\n#if CUSTOM_BUILD_FLAG\n" + quotes
+    + "\nfinal class SharedTests: XCTestCase { func testShared() { XCTAssertTrue(true) } }\n"
+  const census = macos_swift_census(harness.ast, source)
+  assert(census.conditions == [])
+  assert(census.unknownConditions == [])
+  assert(census.selectors == [])
+}
+
+pipeline test_platform_boolean_rules_include_inverse_linux_and_neutral_windows(harness: Harness) {
+  assert(platform_condition("!os(Linux)") == {macos: true, linux: false, known: true})
+  assert(platform_condition("!os(Windows)") == {macos: true, linux: true, known: true})
+  assert(platform_condition("os(macOS)||os(Linux)") == {macos: true, linux: true, known: true})
+  assert(
+    platform_condition("canImport(Combine)&&!os(Linux)")
+      == {macos: true, linux: false, known: true},
+  )
+}
+
+pipeline test_inverse_linux_branch_retains_only_the_mac_case(harness: Harness) {
+  const census = macos_swift_census(
+    harness.ast,
+    """
+import XCTest
+final class NativeTests: XCTestCase {
+  func testSocket() {
+    #if canImport(Glibc)
+    XCTAssertTrue(true)
+    #else
+    XCTAssertFalse(false)
+    #endif
+  }
+  func testGeneric() { XCTAssertTrue(true) }
+}
+""",
+  )
+  assert(census.selectors == ["NativeTests/testSocket"])
+  assert(!selector_covered(census.selectors[0] ?? "", ["NativeTests/testGeneric"]))
+}
+
+pipeline test_linux_only_class_does_not_claim_mac_coverage(harness: Harness) {
+  const census = macos_swift_census(
+    harness.ast,
+    """
+import XCTest
+#if canImport(Glibc)
+final class LinuxTests: XCTestCase {
+  func testLinux() { XCTAssertTrue(true) }
+}
+#endif
+""",
+  )
+  assert(census.selectors == [])
+}
+
+pipeline test_combine_only_case_is_registered(harness: Harness) {
+  const census = macos_swift_census(
+    harness.ast,
+    """
+import XCTest
+final class NativeTests: XCTestCase {
+  #if canImport(Combine)
+  func testPublication() { XCTAssertTrue(true) }
+  #endif
+}
+""",
+  )
+  assert(selector_covered("NativeTests/testPublication", census.selectors))
+  assert(!selector_covered("NativeTests/testPublication", ["OtherTests"]))
+}
+
+pipeline test_unknown_condition_retains_class_and_names_reason(harness: Harness) {
+  const census = macos_swift_census(
+    harness.ast,
+    """
+import XCTest
+final class NativeTests: XCTestCase {
+  #if CUSTOM_BUILD_FLAG
+  func testUnknown() { XCTAssertTrue(true) }
+  #endif
+}
+""",
+  )
+  assert(census.selectors == ["NativeTests"])
+  assert(census.unknownConditions == ["CUSTOM_BUILD_FLAG"])
+}
+
+pipeline test_native_selector_refuses_dropping_the_registered_case(harness: Harness) {
+  const census = macos_swift_census(
+    harness.ast,
+    """
+import XCTest
+final class NativeTests: XCTestCase {
+  func testMacBranch() {
+    #if os(macOS)
+    XCTAssertTrue(true)
+    #endif
+  }
+  func testGeneric() { XCTAssertTrue(true) }
+}
+""",
+  )
+  assert(census.selectors == ["NativeTests/testMacBranch"])
+  assert(selector_covered(census.selectors[0] ?? "", ["NativeTests/testMacBranch"]))
+  assert(!selector_covered(census.selectors[0] ?? "", ["NativeTests/testGeneric"]))
+}
+
+pipeline test_conditional_imports_comments_and_strings_do_not_select_generic_tests(
+  harness: Harness,
+) {
+  const census = macos_swift_census(
+    harness.ast,
+    """
+#if canImport(Darwin)
+import Darwin
+#endif
+import XCTest
+final class GenericTests: XCTestCase {
+  // #if os(macOS)
+  func testGeneric() { let example = "#if os(macOS)" }
+}
+""",
+  )
+  assert(census.selectors == [])
+}
+
+pipeline test_guarded_class_is_retained_and_missing_registry_fails(harness: Harness) {
+  const census = macos_swift_census(
+    harness.ast,
+    """
+#if canImport(Security)
+import XCTest
+final class KeychainTests: XCTestCase {
+  func testNativeType() { XCTAssertTrue(true) }
+}
+#endif
+""",
+  )
+  assert(census.selectors == ["KeychainTests"])
+  assert(selector_covered("KeychainTests", ["KeychainTests"]))
+  assert(!selector_covered("KeychainTests", ["GenericTests"]))
+}
+
+pipeline test_damaged_conditional_class_is_kept_in_full(harness: Harness) {
+  const census = macos_swift_census(
+    harness.ast,
+    """
+import XCTest
+final class WatcherTests: XCTestCase {
+  #if canImport(Darwin)
+  private class Owner {}
+  #endif
+  func testGeneric() { XCTAssertTrue(true) }
+  #if canImport(Darwin)
+  func testNative() { let owner = }
+  #endif
+}
+""",
+  )
+  assert(census.selectors == ["WatcherTests"])
+  assert(census.damaged)
+}
+
+pipeline test_native_tests_added_in_an_extension_are_not_omitted(harness: Harness) {
+  const census = macos_swift_census(
+    harness.ast,
+    """
+import XCTest
+extension NativeTests {
+  func testMacExtension() {
+    #if os(macOS)
+    XCTAssertTrue(true)
+    #endif
+  }
+}
+""",
+  )
+  assert(census.selectors == ["NativeTests/testMacExtension"])
+}

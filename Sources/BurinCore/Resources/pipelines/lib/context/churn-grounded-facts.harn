@@ -1,0 +1,368 @@
+import { parse_model_id } from "std/config"
+import {
+  host_codeindex_deps_get,
+  host_codeindex_ensure_initialised,
+  host_codeindex_file_hash,
+  host_codeindex_id_to_path,
+  host_codeindex_outline_get,
+  host_codeindex_path_to_id,
+} from "../host/codeindex"
+import { load_scan_result_for_enrichment } from "../host/enrichment-strategy"
+import { host_read_text } from "../host/workspace"
+import { CHURN_FACTS_CALL_ROLE } from "../runtime/call-roles"
+import { cached_structured_call } from "../runtime/llm-caller"
+import { grounded_facts_model } from "../runtime/model-selection"
+import { ScanFileFact, ScanResult, scan_result_from_value } from "../types/host-adapter"
+
+const CHURN_GROUNDED_NAMESPACE = "churn_grounded_facts"
+
+const CHURN_GROUNDED_SCHEMA_VERSION = 1
+
+const CHURN_GROUNDED_PROMPT_VERSION = "churn_grounded_facts_v1"
+
+/** Metadata namespace used for churn-scoped grounded fact blocks. */
+pub fn churn_grounded_namespace() -> string {
+  return CHURN_GROUNDED_NAMESPACE
+}
+
+fn path_is_in_dir(path: string, dir: string) -> bool {
+  const normalized = if dir && dir != "" {
+    dir
+  } else {
+    "."
+  }
+  if normalized == "." {
+    return true
+  }
+  return path == normalized || path.starts_with("${normalized}/")
+}
+
+/** Churn score normalized once from the scanner artifact. */
+pub fn churn_grounded_file_churn(file: ScanFileFact) -> float {
+  return file.churn_score
+}
+
+/** Sum git-history churn for a target directory subtree. */
+pub fn churn_grounded_dir_churn(scan: ScanResult?, dir: string) -> float {
+  guard scan else {
+    return 0.0
+  }
+  let score: float = 0.0
+  for file in scan.files {
+    const path = file.relative_path
+    if path && path_is_in_dir(path, dir) {
+      score = score + churn_grounded_file_churn(file)
+    }
+  }
+  return score
+}
+
+fn zero_pad(value: int, width: int) -> string {
+  let out = to_string(value)
+  while len(out) < width {
+    out = "0" + out
+  }
+  return out
+}
+
+fn churn_sort_key(item: dict) -> string {
+  const scaled = to_int(round((to_float(item?.churn_score) ?? 0.0) * 1000.0)) ?? 0
+  return zero_pad(999999999 - scaled, 12) + ":" + (item?.dir ?? ".")
+}
+
+/**
+ * Rank candidate enrichment entries, keeping only directories whose scanner
+ * git-history churn is above `min_score`.
+ */
+pub fn churn_grounded_high_churn_targets(
+  scan: ScanResult?,
+  entries: list,
+  limit: int = 5,
+  min_score: float = 1.0,
+) -> list {
+  let ranked: list = []
+  for entry in entries ?? [] {
+    const dir = entry?.dir ?? "."
+    const score = churn_grounded_dir_churn(scan, dir)
+    if score >= min_score {
+      ranked = ranked + [entry + {churn_score: score}]
+    }
+  }
+  return ranked.sorted_by({ item -> churn_sort_key(item) })[:limit]
+}
+
+fn top_churn_files(scan: ScanResult?, dir: string, max_files: int) -> list<ScanFileFact> {
+  guard scan else {
+    return []
+  }
+  let files: list<ScanFileFact> = []
+  for file in scan.files {
+    const path = file.relative_path
+    if path && path_is_in_dir(path, dir) && churn_grounded_file_churn(file) > 0.0 {
+      files = files + [file]
+    }
+  }
+  const ordered = files.sorted_by(
+    { file ->
+      churn_sort_key({dir: file.relative_path, churn_score: churn_grounded_file_churn(file)})
+    },
+  )
+  return ordered[:max_files]
+}
+
+fn paths_for_ids(code_index: HarnessCodeIndex, ids: list, max_items: int = 8) -> list {
+  let paths: list = []
+  for id in ids ?? [] {
+    if len(paths) >= max_items {
+      break
+    }
+    const path = host_codeindex_id_to_path(code_index, to_int(id) ?? 0) ?? ""
+    if path && !paths.contains(path) {
+      paths = paths + [path]
+    }
+  }
+  return paths
+}
+
+fn outline_symbols(code_index: HarnessCodeIndex, file_id: int, max_items: int = 8) -> list {
+  let symbols: list = []
+  for item in host_codeindex_outline_get(code_index, file_id) {
+    const name = item.name
+    if name && !symbols.contains(name) {
+      symbols = symbols + [name]
+    }
+    if len(symbols) >= max_items {
+      break
+    }
+  }
+  return symbols
+}
+
+/** Build one code-index-backed anchor for a file, or nil when the index cannot verify it. */
+pub fn churn_grounded_anchor_for_file(harness: Harness, path: string) -> dict? {
+  const file_id = host_codeindex_path_to_id(pick(harness, ["env", "code_index"]), path)
+  if file_id == nil {
+    return nil
+  }
+  const id: int = file_id ?? 0
+  const content_hash = host_codeindex_file_hash(harness.code_index, path) ?? ""
+  if !content_hash {
+    return nil
+  }
+  return {
+    file: path,
+    file_id: id,
+    content_hash: content_hash,
+    symbols: outline_symbols(harness.code_index, id),
+    imports: paths_for_ids(
+      harness.code_index,
+      host_codeindex_deps_get(harness.code_index, id, "imports"),
+    ),
+    importers: paths_for_ids(
+      harness.code_index,
+      host_codeindex_deps_get(harness.code_index, id, "importers"),
+    ),
+    sample: (host_read_text(harness, path) ?? "")[:1200],
+  }
+}
+
+/** Build bounded anchors for the highest-churn files under a directory. */
+pub fn churn_grounded_anchors_for_dir(
+  harness: Harness,
+  scan: ScanResult?,
+  dir: string,
+  max_files: int = 3,
+) -> list {
+  host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]))
+  let anchors: list = []
+  for file in top_churn_files(scan, dir, max_files) {
+    const path = file.relative_path
+    const anchor = churn_grounded_anchor_for_file(harness, path)
+    if anchor != nil {
+      anchors = anchors + [anchor]
+    }
+  }
+  return anchors
+}
+
+fn fact_schema() -> dict {
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: ["facts"],
+    properties: {
+      facts: {
+        type: "array",
+        maxItems: 4,
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["claim", "anchor_file", "confidence"],
+          properties: {
+            claim: {type: "string", minLength: 4, maxLength: 180},
+            anchor_file: {type: "string", minLength: 1, maxLength: 240},
+            symbol: {type: "string", maxLength: 120},
+            links: {type: "array", maxItems: 8, items: {type: "string", maxLength: 240}},
+            confidence: {type: "number", minimum: 0, maximum: 1},
+          },
+        },
+      },
+    },
+  }
+}
+
+fn prompt_for_target(target: dict, anchors: list) -> string {
+  const dir = target?.dir ?? "."
+  const anchor_payload = anchors.map(
+    { anchor ->
+      {
+        file: anchor?.file,
+        content_hash: anchor?.content_hash,
+        symbols: anchor?.symbols ?? [],
+        imports: anchor?.imports ?? [],
+        importers: anchor?.importers ?? [],
+        sample: anchor?.sample ?? "",
+      }
+    },
+  )
+  return "Directory: `${dir}`\n"
+    + "Git churn score: ${to_string(target?.churn_score ?? 0.0)}\n"
+    + "Code-index anchors:\n${json_stringify(anchor_payload)}\n\n"
+    + "Extract compact fact blocks for this exact high-churn directory. "
+    + "Every claim must be a grounded fact, not narrative prose. Use only the listed anchor_file values, "
+    + "and link only files from the imports/importers lists."
+}
+
+fn anchor_lookup(anchors: list) -> dict {
+  let lookup: dict = {}
+  for anchor in anchors ?? [] {
+    const file = anchor?.file ?? ""
+    if file {
+      lookup = lookup + {[file]: anchor}
+    }
+  }
+  return lookup
+}
+
+fn allowed_links(anchor: dict, links: list) -> list {
+  const allowed = (anchor?.imports ?? []) + (anchor?.importers ?? [])
+  let cleaned: list = []
+  for link in links ?? [] {
+    const path = to_string(link ?? "").trim()
+    if path && allowed.contains(path) && !cleaned.contains(path) {
+      cleaned = cleaned + [path]
+    }
+  }
+  return cleaned
+}
+
+fn clean_claim(value: unknown) -> string {
+  return to_string(value ?? "").replace("\n", " ").replace("\t", " ").trim()
+}
+
+/**
+ * Build a stored record, dropping any LLM fact that is not anchored to live code-index evidence.
+ */
+pub fn churn_grounded_record_from_llm(
+  target: dict,
+  anchors: list,
+  llm_value: dict,
+  model: string,
+  generated_at: string,
+) -> dict {
+  const lookup = anchor_lookup(anchors)
+  let facts: list = []
+  for raw in llm_value?.facts ?? [] {
+    const file = raw?.anchor_file ?? ""
+    const anchor = lookup[file]
+    const claim = clean_claim(raw?.claim)
+    if anchor == nil || !claim {
+      continue
+    }
+    facts = facts
+      + [
+        {
+          claim: claim,
+          anchor: {
+            file: file,
+            file_id: anchor?.file_id ?? 0,
+            content_hash: anchor?.content_hash ?? "",
+            symbol: raw?.symbol ?? "",
+          },
+          links: allowed_links(anchor, raw?.links ?? []),
+          confidence: to_float(raw?.confidence) ?? 0.0,
+        },
+      ]
+  }
+  return {
+    schema_version: CHURN_GROUNDED_SCHEMA_VERSION,
+    prompt_version: CHURN_GROUNDED_PROMPT_VERSION,
+    source: "llm:churn-grounded-refresh",
+    model: model,
+    generated_at: generated_at,
+    dir: target?.dir ?? ".",
+    churn_score: target?.churn_score ?? 0.0,
+    facts: facts,
+  }
+}
+
+/** Run the bounded LLM enrichment for one ranked target. */
+pub fn churn_grounded_refresh_target(
+  harness: Harness,
+  target: dict,
+  args: dict,
+  generated_at: string,
+) -> dict {
+  const scan = if args?.scan != nil {
+    scan_result_from_value(args.scan)
+  } else {
+    load_scan_result_for_enrichment(harness)
+  }
+  const anchors = churn_grounded_anchors_for_dir(
+    harness,
+    scan,
+    target?.dir ?? ".",
+    args?.max_anchor_files ?? 3,
+  )
+  if len(anchors) == 0 {
+    return {ok: false, dir: target?.dir ?? ".", reason: "no_code_index_anchors"}
+  }
+  const model = grounded_facts_model(harness.env, args)
+  const routing = parse_model_id(model)
+  const max_tokens = to_int(args?.max_output_tokens) ?? 360
+  const timeout = to_int(args?.timeout_seconds) ?? 60
+  const envelope = cached_structured_call(
+    harness,
+    prompt_for_target(target, anchors),
+    fact_schema(),
+    {
+      call_role: CHURN_FACTS_CALL_ROLE,
+      provider: routing.provider,
+      model: routing.model,
+      system: "You extract compact code-index-grounded fact blocks.",
+      temperature: 0.1,
+      max_tokens: max_tokens,
+      timeout_ms: timeout * 1000,
+      schema_retries: 2,
+      repair: {enabled: true, max_tokens: max_tokens, timeout_ms: timeout * 1000, temperature: 0.0},
+    },
+  )
+  if !(envelope?.ok ?? false) {
+    return {
+      ok: false,
+      dir: target?.dir ?? ".",
+      reason: envelope?.error_category ?? envelope?.status ?? "llm_call_failed",
+    }
+  }
+  const record = churn_grounded_record_from_llm(
+    target,
+    anchors,
+    envelope?.value ?? {},
+    model,
+    generated_at,
+  )
+  if len(record?.facts ?? []) == 0 {
+    return {ok: false, dir: target?.dir ?? ".", reason: "no_grounded_facts"}
+  }
+  return {ok: true, dir: target?.dir ?? ".", record: record, facts: len(record?.facts ?? [])}
+}

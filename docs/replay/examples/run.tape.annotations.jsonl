@@ -1,0 +1,19 @@
+# All-kinds reference fixture for the tape annotation format.
+# Tape: run.tape (5 events, seqs 0..4) — borrowed from
+# harn/conformance/tests/testbench/testbench_replay_fidelity.testbench-tape
+# so the fixture validates against the canonical harn-vm runtime.
+{"type":"header","schema_version":1,"tape_path":"run.tape","tape_content_hash":"8c94f141a9671088d29f1ec2a5a6ff1ade45eee599e05bc4b54a44890d3899d0","harn_version":"0.8.7"}
+# Operator authored from the IDE replay pane — covers correct + marker.
+{"type":"annotation","id":"ann_001_correct","event_id":0,"kind":"correct","evidence":"mock clock read returned the pinned start instant","author":{"id":"alice@example.com","kind":"human","surface":"burin-code"},"timestamp":"2026-05-10T17:00:00Z"}
+{"type":"annotation","id":"ann_002_marker","event_id":0,"kind":"marker","evidence":"presenter: pause here and explain the deterministic clock pin","span":{"start_event_id":0,"end_event_id":2},"author":{"id":"alice@example.com","kind":"human","surface":"burin-code"},"timestamp":"2026-05-10T17:00:05Z","metadata":{"presenter":{"pause":true,"voice_over":{"path":"voice/intro.m4a","media_type":"audio/m4a","anchor_ms":0}}}}
+# Friction + crystallize + alternative attached to the llm_call event.
+{"type":"annotation","id":"ann_003_friction","event_id":1,"kind":"friction","friction_kind":"expensive_model_used_for_deterministic_step","evidence":"deterministic transform — context-pack candidate","author":{"id":"context-pack-bot","kind":"agent","surface":"cli"},"timestamp":"2026-05-10T17:00:10Z","links":[{"label":"runbook","url":"https://example.com/runbooks/llm-cost","reference":"INGEST-321"}],"metadata":{"capability":"llm.call"}}
+{"type":"annotation","id":"ann_004_crystallize","event_id":1,"kind":"crystallize_here","evidence":"llm_call -> sleep -> re-read pattern repeats across runs","span":{"start_event_id":1,"end_event_id":3},"author":{"id":"alice@example.com","kind":"human","surface":"burin-code"},"timestamp":"2026-05-10T17:00:15Z"}
+{"type":"annotation","id":"ann_005_alternative","event_id":1,"kind":"alternative","evidence":"could have hit the cheap deterministic transform handler instead of the frontier model","suggested_fix":{"context_pack_entry":"prefer deterministic transform handler for fidelity-response","handler":"std/llm/handlers/deterministic-transform"},"author":{"id":"alice@example.com","kind":"human","surface":"burin-code"},"timestamp":"2026-05-10T17:00:20Z"}
+# Sleep event — flagged incorrect.
+{"type":"annotation","id":"ann_006_incorrect","event_id":2,"kind":"incorrect","evidence":"1 s sleep is wasteful when the next clock_read is deterministic","author":{"id":"alice@example.com","kind":"human","surface":"burin-code"},"timestamp":"2026-05-10T17:00:25Z"}
+# Re-read after sleep — human hypothesis.
+{"type":"annotation","id":"ann_007_hypothesis","event_id":3,"kind":"hypothesis","hypothesis_status":"active","evidence":"the re-read is redundant — verify that replay-for-teaching can mute one","author":{"id":"alice@example.com","kind":"human","surface":"burin-code"},"timestamp":"2026-05-10T17:00:30Z","links":[{"label":"hypothesis-loop","reference":"example-org/example-repo#277"}]}
+# Last event — silence a known flake and add free-text commentary.
+{"type":"annotation","id":"ann_008_mute","event_id":4,"kind":"mute","evidence":"known clock-read flake on slow CI runners — do not page","author":{"id":"on-call","kind":"human","surface":"cli"},"timestamp":"2026-05-10T17:00:35Z"}
+{"type":"annotation","id":"ann_009_note","event_id":4,"kind":"note","evidence":"final clock_read consistent with the second; safe to fold into the crystallization span","author":{"id":"replay-import","kind":"system","surface":"cli"},"timestamp":"2026-05-10T17:00:40Z"}

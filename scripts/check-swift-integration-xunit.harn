@@ -1,0 +1,25 @@
+import {
+  PolicyTable,
+  execution_defects,
+  parse_swift_report,
+  print_verdict,
+  read_execution_policy,
+  read_xctest_receipts,
+  reconcile_xctest_receipts,
+} from "./lib/swift-test-receipts"
+
+fn main(harness: Harness) {
+  require len(argv) == 3,
+    "usage: check-swift-integration-xunit.harn <report.xml> <policy-table> <receipt-directory>"
+  const table = schema_expect(argv[1] ?? "swift_subprocess_macos", schema_of(PolicyTable))
+  const root = path_normalize(path_join(harness.fs.source_dir(), ".."))
+  const policy = read_execution_policy(
+    harness.fs.read_text(path_join(root, "scripts/ci-policy.toml")),
+    table,
+  )
+  const cases = reconcile_xctest_receipts(
+    parse_swift_report(harness.fs.read_text(argv[0] ?? "")),
+    read_xctest_receipts(harness.fs, argv[2] ?? ""),
+  )
+  harness.runtime.exit(print_verdict(harness.stdio, cases, execution_defects(cases, policy)))
+}

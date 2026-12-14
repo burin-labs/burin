@@ -1,0 +1,229 @@
+[
+  {
+    "default": "learned",
+    "evidence": "Context-tier selection now resolves through the frozen flag vector at the bootstrap and outline owners; bc#8997.",
+    "expiry": "2026-10-22",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.context_tier",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/context/ablation-policy.harn",
+        "reader": "CONTEXT_TIER_FLAG"
+      }
+    ],
+    "reason": "One tracked context regime for ablation identity and runtime assembly replaces the unfingerprinted environment toggle.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off through treatment/feature resolver unless explicit override; source-only",
+    "evidence": "STATIC ONLY. Direct production key read found in scoped resolver-call census. Enclosing caller reachability not individually established. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.crystallization_curator",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/context/pattern_learning.harn",
+        "reader": "treatment_enabled"
+      }
+    ],
+    "reason": "Active product flag read; keep until its owning policy is explicitly decided. Absence from the former central file does not mean absence from the product.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "budget",
+    "evidence": "STATIC ONLY. No confirmed call site in the module import closure; dynamic selection and reexports need owner review. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.digest_injection",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "treatment_variant"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "DIGEST_INJECTION_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.goal_scoped_context",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/context/bootstrap.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "GOAL_SCOPED_CONTEXT_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.learned_gotcha_cards",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/grounding/learned-card-feedback.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/grounding/learned-cards.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "LEARNED_GOTCHA_CARDS_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. No confirmed call site in the module import closure; dynamic selection and reexports need owner review. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.reflection_write",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/reflection.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "REFLECTION_WRITE_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.repair_source_view",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/output.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/tools/edit-rejection-feedback.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "REPAIR_SOURCE_VIEW_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.structural_repo_map_context",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/context/bootstrap.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "STRUCTURAL_REPO_MAP_CONTEXT_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "stop decision",
+    "name": "harness.compaction.no_compact_pin",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "feature_flag"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "NO_COMPACT_PIN_FLAG"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "harness.compaction.observation_mask_tuning",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/compaction-policy.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "OBSERVATION_MASK_TUNING_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off; absent reads as off",
+    "evidence": "Pipeline regressions in Sources/BurinCore/Resources/pipeline-tests/tests/test_user_guidance.harn drive the first-turn prompt: without the setting another agent's personal rules stay out while the project's rules load; with it they load once, labelled with their path. One live run per arm on a fixture task (claude-sonnet-5-5) delivered no ~/.codex/AGENTS.md and cut first-call billed input from 24,933 to 21,144 tokens.",
+    "expiry": null,
+    "kind": "pipeline/native option",
+    "layer": "runner",
+    "name": "user_rules_include_other_agents",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Settings/AgentSettings.swift",
+        "reader": "burin-host-agent-settings"
+      }
+    ],
+    "reason": "The person's opt-in to load other coding agents' personal rules files (~/.codex/AGENTS.md, ~/.claude/CLAUDE.md, ~/.agents/AGENTS.md) into Project Rules (bc#10141). Those files are written for other agents, so the default is Burin's own rules only.",
+    "verdict": "PROMOTE-TO-DEFAULT"
+  }
+]

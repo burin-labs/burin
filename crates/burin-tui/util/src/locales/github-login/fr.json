@@ -1,0 +1,8 @@
+{
+  "GitHub access used your gh login": "L’accès à GitHub a utilisé votre connexion gh",
+  "Let the agent use your GitHub login?": "Autoriser l'agent à utiliser votre connexion GitHub ?",
+  "Read-only gh commands, like listing issues, would use your gh login and can see your private repositories. Burin keeps it in memory and gives it to gh alone. Commands that change anything never get it.": "Les commandes gh en lecture seule, comme lister les tickets, utiliseraient votre connexion gh et pourraient voir vos dépôts privés. Burin la garde en mémoire et ne la donne qu'à gh. Les commandes qui modifient quelque chose ne la reçoivent jamais.",
+  "Not now": "Pas maintenant",
+  "GitHub login": "Connexion GitHub",
+  "Could not save your answer. The agent will not use your GitHub login.": "Impossible d'enregistrer votre réponse. L'agent n'utilisera pas votre connexion GitHub."
+}

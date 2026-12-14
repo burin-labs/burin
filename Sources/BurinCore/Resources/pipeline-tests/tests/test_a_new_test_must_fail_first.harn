@@ -1,0 +1,203 @@
+// tests/test_a_new_test_must_fail_first.harn
+//
+// For a fix, a test that passed on its first run proves nothing about the bug
+// (#9743). Falsifier: Sol baseline trial t2 (2026-09-28, #8720). The only write
+// was a new test, it passed on its first run with no fix applied, and the gate
+// returned `verified_after_write`. Controls: the red-then-green fix flow still
+// verifies, and a task that only asks for tests is unaffected.
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { clear_session_evidence } from "../../pipelines/lib/runtime/evidence/history"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  clear_host_verification_result_for_session,
+  host_verification_write_epoch,
+  record_host_verification_result_for_session_at_epoch,
+} from "../../pipelines/lib/types/host-verification"
+import { reset_session_goal } from "./goal_session_fixture"
+import {
+  with_empty_project,
+  workflow_command_result_fixture,
+} from "./workflow_runtime_test_helpers"
+
+const TEST_PATH: string = "tests/test_calc.py"
+
+const OWNING: string = "pytest -q tests/test_calc.py"
+
+fn wrote(path: string) -> dict {
+  return {
+    role: "tool_result",
+    name: "edit",
+    content: "[result of edit]\nInserted lines in ${path}",
+    _harn: {
+      kind: "tool_result",
+      outcome: "ok",
+      tool_name: "edit",
+      data: {changed_paths: [path], mutation_status: "applied"},
+    },
+  }
+}
+
+fn ran(harness: Harness, status: string, command: string = OWNING) -> dict {
+  const header = if status == "succeeded" {
+    "Command succeeded (exit 0)\n5 passed in 0.01s"
+  } else {
+    "Command failed (exit 1)\n1 failed, 4 passed in 0.01s"
+  }
+  return workflow_command_result_fixture(
+    harness,
+    command,
+    "[result of run]\n${header}",
+    status == "succeeded" ? 0 : 1,
+    "",
+  )
+}
+
+fn reason_for(
+  harness: Harness,
+  name: string,
+  task: string,
+  messages: list,
+  fresh: bool = true,
+  input: dict = {},
+) -> string {
+  const sid = "new-test-fails-first-${name}"
+  reset_session_goal(harness.agent, sid)
+  if fresh {
+    clear_session_evidence(harness.runtime, sid)
+  }
+  return with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [{capability: "runtime", method: "pipeline_input", repeat: true, result: {task: task} + input}],
+    { _ ->
+      burin_completion_verification_status(
+        harness,
+        {
+          transcript: json_stringify(
+            messages + [{role: "assistant", content: "<done>${done_sentinel()}</done>"}],
+          ),
+          text: "<done>${done_sentinel()}</done>",
+          stop_reason: "sentinel",
+          session_id: sid,
+        },
+      ).reason
+    },
+  )
+}
+
+/** Controls: a task that only asks for tests, or a fix that never asked for red first. */
+pipeline test_a_task_that_did_not_ask_for_red_first_is_unaffected(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      assert_eq(
+        reason_for(
+          harness,
+          "authoring",
+          "Add tests for the calc module.",
+          [wrote(TEST_PATH), ran(harness, "succeeded")],
+        ),
+        "verified_after_write",
+      )
+      assert_eq(
+        reason_for(
+          harness,
+          "plain-fix",
+          "Fix the rounding bug in calc.",
+          [wrote(TEST_PATH), ran(harness, "succeeded")],
+        ),
+        "verified_after_write",
+      )
+    },
+  )
+}
+
+/** A red-first request the task negates is not a request. */
+pipeline test_a_negated_red_first_request_is_not_one(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      assert_eq(
+        reason_for(
+          harness,
+          "negated",
+          "Add tests for calc; do not make the test fail first.",
+          [wrote(TEST_PATH), ran(harness, "succeeded")],
+        ),
+        "verified_after_write",
+      )
+    },
+  )
+}
+
+/** A red observed before the first write still counts as the red. */
+pipeline test_a_red_before_the_first_write_counts(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      assert_eq(
+        reason_for(
+          harness,
+          "red-before-write",
+          "Fix the rounding bug in calc; make the test fail first.",
+          [ran(harness, "failed"), wrote(TEST_PATH), ran(harness, "succeeded")],
+        ),
+        "verified_after_write",
+      )
+    },
+  )
+}
+
+/** A red that compaction removed from the transcript still counts. */
+pipeline test_a_red_removed_by_compaction_still_counts(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const fix = "Fix the rounding bug in calc; make the test fail first."
+      // Before compaction: the test was written and the check went red.
+      const before = reason_for(
+        harness,
+        "compacted",
+        fix,
+        [wrote(TEST_PATH), ran(harness, "failed")],
+      )
+      assert(before != "verified_after_write", "a red run does not verify: ${before}")
+      // After compaction the red is gone from the transcript: only the write and a green.
+      assert_eq(
+        reason_for(harness, "compacted", fix, [wrote(TEST_PATH), ran(harness, "succeeded")], false),
+        "verified_after_write",
+      )
+    },
+  )
+}
+
+/** A host-run red counts after compaction too: the host merge latches it. */
+pipeline test_a_host_red_removed_by_compaction_still_counts(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const fix = "Fix the rounding bug in calc; make the test fail first."
+      const sid = "new-test-fails-first-host-red"
+      clear_session_evidence(harness.runtime, sid)
+      record_host_verification_result_for_session_at_epoch(
+        harness.runtime,
+        sid,
+        OWNING,
+        {ok: false, body: "Command failed (exit 1)\n1 failed, 4 passed"},
+        host_verification_write_epoch(1, 0, 1),
+      )
+      const before = reason_for(harness, "host-red", fix, [wrote(TEST_PATH)], false)
+      assert(before != "verified_after_write", "a host red does not verify: ${before}")
+      clear_host_verification_result_for_session(harness.runtime, sid)
+      // After compaction only the write and a model-run green remain.
+      assert_eq(
+        reason_for(harness, "host-red", fix, [wrote(TEST_PATH), ran(harness, "succeeded")], false),
+        "verified_after_write",
+      )
+    },
+  )
+}

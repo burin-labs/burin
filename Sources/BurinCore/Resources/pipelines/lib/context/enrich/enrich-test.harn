@@ -1,0 +1,504 @@
+import { filter_nil } from "std/collections"
+import { host_compute_content_hash } from "../../host/enrichment"
+import { host_metadata_get, host_metadata_set } from "../../host/metadata"
+import {
+  assertion_apis_for_line,
+  framework_name_for_assertion_api,
+  framework_name_for_command,
+} from "../../lang/catalog"
+import {
+  complete_directory_enrichment,
+  record_enrichment_skip,
+  record_enrichment_success,
+} from "shared"
+
+/**
+ * lib/context/enrich/enrich-test.harn
+ *
+ * Test-focused enrichment prompt builders and persistence helpers.
+ */
+fn test_enrichment_schema() -> dict {
+  return {
+    type: "object",
+    properties: {
+      testFramework: {type: "string"},
+      testFunctionTemplate: {type: "string"},
+      importConventions: {type: "array", items: {type: "string"}},
+      namingConvention: {type: "string"},
+      assertionAPI: {type: "array", items: {type: "string"}},
+      instantiationExamples: {type: "array", items: {type: "string"}},
+      mockLibrary: {type: "string"},
+      testDataPatterns: {type: "string"},
+      setupFunction: {type: "string"},
+      teardownFunction: {type: "string"},
+      testRunnerPlugins: {type: "array", items: {type: "string"}},
+      moduleUnderTestImport: {type: "string"},
+      testFileTemplate: {type: "string"},
+    },
+  }
+}
+
+/** Build an LLM prompt to analyze test files and extract conventions. */
+pub fn build_test_enrichment_prompt(fs: HarnessFs, dir: string, samples: list) -> string {
+  const file_ext: string = len(samples) > 0 ? extname(samples[0]?.path) : ""
+  let samples_block: string = ""
+  for sample in samples {
+    samples_block = "${samples_block}### ${sample?.path}\n\\`\\`\\`${file_ext}\n${sample?.content}\n\\`\\`\\`\n\n"
+  }
+  return fs.render_prompt(
+    "@prompts/lib/context/enrichment.harn.prompt",
+    {kind: "test", dir: dir, samples: samples, samples_block: samples_block},
+  )
+}
+
+fn append_unique_string(items: list, value: string) -> list {
+  guard value else {
+    return items
+  }
+  if items.contains(value) {
+    return items
+  }
+  return items + [value]
+}
+
+fn observed_assertion_api(harness: Harness, samples: list) -> list {
+  let apis: list = []
+  for sample in samples ?? [] {
+    for line in (sample?.content ?? "").split("\n") {
+      const trimmed = trim(line)
+      guard trimmed else {
+        continue
+      }
+      for api in assertion_apis_for_line(harness, trimmed) {
+        apis = append_unique_string(apis, api ?? "")
+      }
+    }
+  }
+  return apis
+}
+
+fn observed_invocation_examples(samples: list) -> list {
+  let examples: list = []
+  for sample in samples ?? [] {
+    for line in (sample?.content ?? "").split("\n") {
+      const trimmed = trim(line)
+      guard trimmed else {
+        continue
+      }
+      if !(trimmed.starts_with("assert ") || trimmed.contains("raises(")
+        || trimmed.contains("expect(")) {
+        continue
+      }
+      const caps = regex_captures(r"([A-Za-z_][A-Za-z0-9_\.]*\([^)]*\))", trimmed)
+      if (caps.count ?? 0) > 0 {
+        examples = append_unique_string(examples, caps[0]?.match ?? "")
+      }
+    }
+  }
+  return examples[0:min(len(examples), 3)]
+}
+
+fn observed_module_under_test_import(test_imports: string, framework: string = "") -> string {
+  const framework_lower = lowercase(framework ?? "")
+  for line in (test_imports ?? "").split("\n") {
+    const trimmed = trim(line)
+    guard trimmed else {
+      continue
+    }
+    if trimmed == "import (" || trimmed == "import{" || trimmed == "import {" || trimmed == ")" {
+      continue
+    }
+    if framework_lower && lowercase(trimmed).contains(framework_lower) {
+      continue
+    }
+    if trimmed.starts_with("import ") || trimmed.starts_with("from ")
+      || trimmed.starts_with("require ")
+      || trimmed.starts_with("use ") {
+      return trimmed
+    }
+  }
+  return ""
+}
+
+fn deterministic_framework_name(
+  harness: Harness,
+  test_command: string,
+  assertion_api: list,
+) -> string {
+  // was: per-framework branch, moved to lib/lang/catalog.harn
+  const from_command = framework_name_for_command(harness, test_command)
+  if from_command {
+    return from_command
+  }
+  return framework_name_for_assertion_api(harness, assertion_api)
+}
+
+fn test_contract_satisfied_values(
+  framework: string,
+  assertion_api: list,
+  instantiation_examples: list,
+  module_under_test_import: string,
+  test_file_template: string,
+  helper_imports: list,
+  fixture_patterns: list,
+) -> bool {
+  const has_grounding = (instantiation_examples.count ?? 0) > 0 || module_under_test_import
+    || test_file_template
+    || (helper_imports.count ?? 0) > 0
+    || (fixture_patterns.count ?? 0) > 0
+  return framework && (assertion_api.count ?? 0) > 0 && has_grounding
+}
+
+/** Return import lines extracted from helper/setup files. */
+pub fn helper_imports_from_helpers(helpers: list) -> list {
+  let helper_imports: list = []
+  for helper in helpers ?? [] {
+    const helper_content = helper?.content ?? ""
+    guard helper_content else {
+      continue
+    }
+    for line in helper_content.split("\n") {
+      const trimmed = line.trim()
+      if trimmed.starts_with("import ") || trimmed.starts_with("from ")
+        || trimmed.starts_with("require ")
+        || trimmed.starts_with("require(")
+        || trimmed.starts_with("use ") {
+        helper_imports = helper_imports + [trimmed]
+      }
+    }
+  }
+  return helper_imports.unique()
+}
+
+/** Return fixture/helper markers extracted from helper/setup files. */
+pub fn fixture_patterns_from_helpers(helpers: list) -> list {
+  let fixture_names: list = []
+  for helper in helpers ?? [] {
+    const helper_content = helper?.content ?? ""
+    guard helper_content else {
+      continue
+    }
+    for line in helper_content.split("\n") {
+      const trimmed = line.trim()
+      if trimmed.contains("@pytest.fixture") || trimmed.contains("def fixture_")
+        || trimmed.contains("let_it_be")
+        || trimmed.contains("factory :")
+        || trimmed.starts_with("beforeEach(")
+        || trimmed.starts_with("afterEach(")
+        || trimmed.starts_with("test.beforeEach(")
+        || trimmed.starts_with("test.afterEach(") {
+        fixture_names = fixture_names + [trimmed]
+      }
+    }
+  }
+  return fixture_names.unique()
+}
+
+fn helper_signature_line(trimmed: string, previous: string) -> bool {
+  guard trimmed else {
+    return false
+  }
+  if trimmed.starts_with("@") {
+    return true
+  }
+  if trimmed.starts_with("beforeEach(") || trimmed.starts_with("afterEach(")
+    || trimmed.starts_with("test.beforeEach(")
+    || trimmed.starts_with("test.afterEach(")
+    || trimmed.starts_with("setup(")
+    || trimmed.starts_with("teardown(")
+    || trimmed.starts_with("let_it_be")
+    || trimmed.starts_with("factory :") {
+    return true
+  }
+  if (regex_captures(r"^(?:async\s+)?def\s+\w+\(", trimmed).count ?? 0) > 0 {
+    return true
+  }
+  if (regex_captures(
+      r"^(?:public\s+|private\s+|internal\s+|fileprivate\s+)?func\s+\w+\(",
+      trimmed,
+    ).count
+      ?? 0)
+    > 0 {
+    return true
+  }
+  if (regex_captures(r"^(?:const|let|var)\s+\w+\s*=", trimmed).count ?? 0) > 0 {
+    return true
+  }
+  if previous.contains("@pytest.fixture")
+    && (regex_captures(r"^(?:async\s+)?def\s+\w+\(", trimmed).count
+        ?? 0)
+      > 0 {
+    return true
+  }
+  return false
+}
+
+/** Build deterministic setup grounding from helper/setup file contents. */
+pub fn setup_grounding_from_helpers(helpers: list) -> string {
+  let sections: list = []
+  for helper in helpers ?? [] {
+    const helper_path = helper?.path ?? ""
+    const helper_content = helper?.content ?? ""
+    guard helper_content else {
+      continue
+    }
+    let selected: list = []
+    let previous = ""
+    for line in helper_content.split("\n") {
+      const trimmed = line.trim()
+      if helper_signature_line(trimmed, previous) {
+        selected = selected + [trimmed]
+      }
+      previous = trimmed
+    }
+    const unique_selected = selected.unique()
+    guard (unique_selected?.count ?? 0) > 0 else {
+      continue
+    }
+    const heading = if helper_path {
+      "# ${helper_path}"
+    } else {
+      "# setup"
+    }
+    sections = sections + ["${heading}\n${join(unique_selected, "\n")}"]
+  }
+  return join(sections, "\n\n")
+}
+
+/** Enrich a test directory and persist extracted conventions. */
+pub fn enrich_test_dir(harness: Harness, dir_info: dict) -> bool {
+  return enrich_test_batch(harness, [dir_info])[dir_info?.dir ?? "."]
+}
+
+/** Build a single LLM prompt that asks for test conventions across multiple dirs. */
+pub fn build_batched_test_enrichment_prompt(fs: HarnessFs, batch: list) -> string {
+  let dirs_block: string = ""
+  for dir_info in batch {
+    const dir = dir_info?.dir ?? "."
+    const samples = dir_info?.samples ?? []
+    const file_ext: string = len(samples) > 0 ? extname(samples[0]?.path) : ""
+    dirs_block = dirs_block + "=== dir: ${dir} ===\n"
+    for sample in samples {
+      dirs_block = "${dirs_block}### ${sample?.path}\n\\`\\`\\`${file_ext}\n${sample?.content}\n\\`\\`\\`\n\n"
+    }
+    dirs_block = dirs_block + "\n"
+  }
+  return fs.render_prompt(
+    "@prompts/lib/context/enrichment.harn.prompt",
+    {kind: "batched_test", batch: batch, batch_count: batch.count ?? 0, dirs_block: dirs_block},
+  )
+}
+
+fn apply_batched_test_result(harness: Harness, dir_info: dict, enrichment: dict) -> bool {
+  const dir = dir_info?.dir ?? "."
+  host_metadata_set(harness.project, dir, "classification", {isTestDirectory: true})
+  const facts = host_metadata_get(harness.project, dir, "facts") ?? {}
+  const existing_test = host_metadata_get(harness.project, dir, "test") ?? {}
+  const deterministic_setup_grounding = setup_grounding_from_helpers(dir_info?.helpers ?? [])
+  const helper_imports = helper_imports_from_helpers(dir_info?.helpers ?? [])
+  const fixture_names = fixture_patterns_from_helpers(dir_info?.helpers ?? [])
+  const assertion_api = observed_assertion_api(harness, dir_info?.samples ?? [])
+  const instantiation_examples = observed_invocation_examples(dir_info?.samples ?? [])
+  const framework = deterministic_framework_name(
+    harness,
+    to_string(existing_test?.command ?? ""),
+    assertion_api,
+  )
+  const module_under_test_import = observed_module_under_test_import(
+    to_string(facts?.testImports ?? ""),
+    framework,
+  )
+  const result = enrichment ?? {}
+  host_metadata_set(
+    harness.project,
+    dir,
+    "test",
+    filter_nil(
+      {
+        framework: if result?.testFramework {
+          result?.testFramework
+        } else if framework {
+          framework
+        } else {
+          nil
+        },
+        functionTemplate: result?.testFunctionTemplate,
+        mockLibrary: result?.mockLibrary,
+        dataPatterns: result?.testDataPatterns,
+        setupFunction: result?.setupFunction,
+        teardownFunction: result?.teardownFunction,
+        runnerPlugins: result?.testRunnerPlugins,
+        assertionAPI: if (result?.assertionAPI?.count ?? 0) > 0 {
+          result?.assertionAPI
+        } else {
+          assertion_api
+        },
+        instantiationExamples: if (result?.instantiationExamples?.count ?? 0) > 0 {
+          result?.instantiationExamples
+        } else {
+          instantiation_examples
+        },
+      },
+    ),
+  )
+  host_metadata_set(
+    harness.project,
+    dir,
+    "conventions",
+    filter_nil(
+      {importConventions: result?.importConventions, namingConvention: result?.namingConvention},
+    ),
+  )
+  if deterministic_setup_grounding || result?.moduleUnderTestImport || result?.testFileTemplate
+    || (helper_imports.count
+        ?? 0)
+      > 0
+    || (fixture_names.count ?? 0) > 0 {
+    host_metadata_set(
+      harness.project,
+      dir,
+      "test",
+      filter_nil(
+        {
+          setupFileContents: if deterministic_setup_grounding {
+            deterministic_setup_grounding
+          } else {
+            nil
+          },
+          moduleUnderTestImport: if result?.moduleUnderTestImport {
+            result?.moduleUnderTestImport
+          } else if module_under_test_import {
+            module_under_test_import
+          } else {
+            nil
+          },
+          testFileTemplate: result?.testFileTemplate,
+          helperImports: helper_imports,
+          fixturePatterns: fixture_names,
+        },
+      ),
+    )
+  }
+  const hash = host_compute_content_hash(dir)
+  host_metadata_set(harness.project, dir, "classification", {contentHash: hash, testEnriched: true})
+  record_enrichment_success(harness.project, dir, "test")
+  return true
+}
+
+@complexity(allow)
+/**
+ * Enrich a batch of test directories with a single LLM call.
+ * Returns a dict mapping dir path -> bool (success/failure).
+ * Falls back to per-dir enrichment for any dir whose batched result is missing.
+ */
+pub fn enrich_test_batch(harness: Harness, batch: list) -> dict {
+  let results: dict = {}
+  let need_llm: list = []
+  for dir_info in batch {
+    const dir = dir_info?.dir ?? "."
+    host_metadata_set(harness.project, dir, "classification", {isTestDirectory: true})
+    const facts = host_metadata_get(harness.project, dir, "facts") ?? {}
+    const existing_test = host_metadata_get(harness.project, dir, "test") ?? {}
+    const helper_imports = helper_imports_from_helpers(dir_info?.helpers ?? [])
+    const fixture_names = fixture_patterns_from_helpers(dir_info?.helpers ?? [])
+    const assertion_api = observed_assertion_api(harness, dir_info?.samples ?? [])
+    const instantiation_examples = observed_invocation_examples(dir_info?.samples ?? [])
+    const framework = deterministic_framework_name(
+      harness,
+      to_string(existing_test?.command ?? ""),
+      assertion_api,
+    )
+    const module_under_test_import = observed_module_under_test_import(
+      to_string(facts?.testImports ?? ""),
+      framework,
+    )
+    const deterministic_setup_grounding = setup_grounding_from_helpers(dir_info?.helpers ?? [])
+    if framework || (assertion_api.count ?? 0) > 0 || (instantiation_examples.count ?? 0) > 0
+      || module_under_test_import
+      || deterministic_setup_grounding
+      || (helper_imports.count ?? 0) > 0
+      || (fixture_names.count ?? 0) > 0 {
+      host_metadata_set(
+        harness.project,
+        dir,
+        "test",
+        filter_nil(
+          {
+            framework: framework ? framework : nil,
+            assertionAPI: assertion_api,
+            instantiationExamples: instantiation_examples,
+            setupFileContents: deterministic_setup_grounding ? deterministic_setup_grounding : nil,
+            moduleUnderTestImport: module_under_test_import ? module_under_test_import : nil,
+            helperImports: helper_imports,
+            fixturePatterns: fixture_names,
+          },
+        ),
+      )
+    }
+    if (dir_info?.samples?.count ?? 0) <= 0 {
+      const hash = host_compute_content_hash(dir)
+      host_metadata_set(
+        harness.project,
+        dir,
+        "classification",
+        {contentHash: hash, testEnriched: true},
+      )
+      record_enrichment_skip(
+        harness.project,
+        dir,
+        "test",
+        "No direct test samples; treated as structural container",
+      )
+      results = results + {[dir]: true}
+      continue
+    }
+    if test_contract_satisfied_values(
+      framework,
+      assertion_api,
+      instantiation_examples,
+      module_under_test_import,
+      "",
+      helper_imports,
+      fixture_names,
+    ) {
+      const hash = host_compute_content_hash(dir)
+      host_metadata_set(
+        harness.project,
+        dir,
+        "classification",
+        {contentHash: hash, testEnriched: true},
+      )
+      record_enrichment_skip(
+        harness.project,
+        dir,
+        "test",
+        "Deterministic signals satisfied test contract",
+      )
+      results = results + {[dir]: true}
+      continue
+    }
+    need_llm = need_llm + [dir_info]
+  }
+  return complete_directory_enrichment(
+    harness,
+    need_llm,
+    results,
+    {
+      stage: "test",
+      schema: test_enrichment_schema(),
+      tokens_per_dir: 600,
+      prompt: { directories ->
+        if len(directories) == 1 {
+          build_test_enrichment_prompt(
+            harness.fs,
+            directories[0]?.dir ?? ".",
+            directories[0]?.samples ?? [],
+          )
+        } else {
+          build_batched_test_enrichment_prompt(harness.fs, directories)
+        }
+      },
+      persist: { directory, value -> apply_batched_test_result(harness, directory, value) },
+    },
+  )
+}

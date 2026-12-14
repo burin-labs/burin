@@ -1,0 +1,292 @@
+// Coverage for the Burin-owned half of lib/runtime/smart-escalation.harn: the
+// explicit operator override that always wins, and its route diagnostic the
+// eval preflight fails loud on. Ranking the stronger model is Harn's
+// `escalation_target` and is tested there.
+//
+// The tests load a temp-dir catalog FIXTURE through the same JSON boundary
+// production uses (`escalation_read_catalog_from`); pipeline tests cannot
+// mutate `harness.env` from inside the VM.
+import { with_temp_dir } from "std/testing"
+import {
+  escalation_read_catalog_from,
+  resolve_smart_escalation_override_in,
+  smart_escalation_env_truthy,
+  smart_escalation_route_diagnostic_in,
+} from "../../pipelines/lib/runtime/smart-escalation"
+
+const CHEAP_PROVIDER: string = "fireworks"
+
+/** The catalog rows an override resolves against: two aliased Claude routes. */
+fn fixture_catalog() -> dict {
+  return {
+    providers: [
+      {id: "fireworks", classification: "hosted", auth: {required: true, env: ["TEST_FW_KEY"]}},
+      {
+        id: "anthropic",
+        classification: "hosted",
+        auth: {required: true, env: ["TEST_ANTHROPIC_KEY"]},
+      },
+      {id: "openrouter", classification: "hosted", auth: {required: true, env: ["TEST_OR_KEY"]}},
+    ],
+    models: [
+      {
+        id: "claude-sonnet-4-7",
+        provider: "anthropic",
+        tier: "frontier",
+        tool_support: {native: true, preferred_format: "native"},
+      },
+      {
+        id: "anthropic/claude-sonnet-4.6",
+        provider: "openrouter",
+        tier: "frontier",
+        tool_support: {native: true, preferred_format: "native"},
+      },
+    ],
+    aliases: [
+      {
+        name: "or-sonnet46",
+        model_id: "anthropic/claude-sonnet-4.6",
+        provider: "openrouter",
+        tool_format: "native",
+      },
+    ],
+  }
+}
+
+/**
+ * Round-trip the fixture through a temp-dir JSON file and the production JSON
+ * boundary (`escalation_read_catalog_from`), then hand the parsed catalog to
+ * `body`. This is the pipeline-test analog of pointing
+ * `BURIN_PROVIDER_CATALOG` at a fixture (env is not writable from the VM).
+ */
+fn with_fixture_catalog(fs: HarnessFs, body: any) -> any {
+  return with_temp_dir(
+    fs,
+    { dir ->
+      const path = "${dir}/provider-catalog.json"
+      fs.write_text(path, json_stringify(fixture_catalog()))
+      body(escalation_read_catalog_from(fs, [path]))
+    },
+  )
+}
+
+/** An alias override resolves its provider from the CATALOG, not the cheap primary. */
+pipeline test_alias_override_resolves_provider_from_catalog(harness: Harness) {
+  with_fixture_catalog(
+    harness.fs,
+    { catalog ->
+      const target = resolve_smart_escalation_override_in(
+        catalog,
+        CHEAP_PROVIDER,
+        {model: "or-sonnet46"},
+      )
+      assert(
+        target.provider == "openrouter",
+        "alias override provider must come from the catalog, not the cheap primary; got ${json_stringify(target)}",
+      )
+      assert(
+        target.model == "anthropic/claude-sonnet-4.6",
+        "the alias must resolve to its concrete model id",
+      )
+      assert(
+        target.options?.tool_format == "native",
+        "the alias's pinned tool_format must thread through",
+      )
+    },
+  )
+}
+
+// Guards the silent-404 class (#3336): a bare alias override
+// (`or-sonnet46`, no explicit provider) must dispatch to the alias's
+// catalog provider, never fall back to the fireworks primary.
+/** An unknown override selector falls back to the primary provider, verbatim. */
+pipeline test_unknown_override_falls_back_to_primary_provider(harness: Harness) {
+  with_fixture_catalog(
+    harness.fs,
+    { catalog ->
+      const target = resolve_smart_escalation_override_in(
+        catalog,
+        CHEAP_PROVIDER,
+        {model: "totally-unknown-model"},
+      )
+      assert(
+        target.provider == CHEAP_PROVIDER,
+        "an unknown selector keeps the documented fallback (primary provider), never a local passthrough; got ${json_stringify(target)}",
+      )
+      assert(
+        target.model == "totally-unknown-model",
+        "the unknown selector passes through verbatim",
+      )
+    },
+  )
+}
+
+/** An explicit provider override wins even when the alias resolves differently. */
+pipeline test_explicit_provider_override_wins(harness: Harness) {
+  with_fixture_catalog(
+    harness.fs,
+    { catalog ->
+      const target = resolve_smart_escalation_override_in(
+        catalog,
+        CHEAP_PROVIDER,
+        {model: "or-sonnet46", provider: "fireworks"},
+      )
+      assert(
+        target.provider == "fireworks",
+        "an explicit provider pin is the decisive-eval escape hatch and must win; got ${json_stringify(target)}",
+      )
+    },
+  )
+}
+
+/** An explicit override backfills provider + tool_format from the model's catalog entry. */
+pipeline test_explicit_override_backfills_from_catalog_model(harness: Harness) {
+  with_fixture_catalog(
+    harness.fs,
+    { catalog ->
+      const target = resolve_smart_escalation_override_in(
+        catalog,
+        CHEAP_PROVIDER,
+        {model: "claude-sonnet-4-7"},
+      )
+      assert(target.model == "claude-sonnet-4-7", "a concrete model id passes through")
+      assert(target.provider == "anthropic", "provider is backfilled from the catalog entry")
+      assert(
+        target.options?.tool_format == "native",
+        "tool_format is backfilled from the catalog entry",
+      )
+    },
+  )
+}
+
+/** The BURIN_SMART_ESCALATION truthy contract: 1/true/yes/on, case/whitespace-insensitive. */
+pipeline test_smart_escalation_env_truthy_contract() {
+  for value in ["1", "true", "YES", " on ", "On", "tRuE"] {
+    assert(smart_escalation_env_truthy(value), "'${value}' must arm the ladder")
+  }
+  for value in ["", "0", "false", "off", "no", nil, "escalate_single"] {
+    assert(
+      !smart_escalation_env_truthy(value),
+      "'${to_string(value ?? "<nil>")}' must NOT arm the ladder",
+    )
+  }
+}
+
+/** A malformed catalog file degrades to an empty catalog instead of crashing. */
+pipeline test_malformed_catalog_degrades_to_nil(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = "${dir}/provider-catalog.json"
+      harness.fs.write_text(path, "not-json{{{")
+      const catalog = escalation_read_catalog_from(harness.fs, [path, "${dir}/missing.json"])
+      assert_eq(catalog, {models: []})
+      const diag = smart_escalation_route_diagnostic_in(catalog, CHEAP_PROVIDER, {model: "x"})
+      assert(diag?.borrowed_primary_provider, "an unreadable catalog resolves nothing")
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// Route diagnostic: the self-speaking seam the eval preflight fails loud on so
+// a non-catalog BURIN_EVAL_SMART_MODEL can never silently mis-route the frontier
+// arm to the cheap primary's provider (the `gpt-5.5` -> `fireworks:gpt-5.5`
+// foot-gun that read as a false low pass@1).
+
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * An UNKNOWN selector with NO pinned provider borrows the cheap primary's
+ * provider — the exact silent mis-route. The diagnostic flags it so the
+ * preflight can fail loud.
+ */
+pipeline test_route_diagnostic_flags_borrowed_primary_provider(harness: Harness) {
+  with_fixture_catalog(
+    harness.fs,
+    { catalog ->
+      const diag = smart_escalation_route_diagnostic_in(
+        catalog,
+        CHEAP_PROVIDER,
+        {model: "gpt-5.5", provider: ""},
+      )
+      assert(!(diag?.catalog_known ?? true), "gpt-5.5 is not a catalog alias/model")
+      assert(
+        diag?.borrowed_primary_provider,
+        "an unknown selector with no pinned provider must flag borrowed_primary_provider; got ${json_stringify(diag)}",
+      )
+      assert(
+        diag?.provider == CHEAP_PROVIDER && diag?.model == "gpt-5.5",
+        "the borrowed route is the cheap primary's provider + the raw selector; got ${json_stringify(diag)}",
+      )
+    },
+  )
+}
+
+/**
+ * The SAME unknown selector WITH an explicit provider is a valid pin: no borrow,
+ * the pinned provider wins, and the preflight passes.
+ */
+pipeline test_route_diagnostic_explicit_provider_is_not_a_borrow(harness: Harness) {
+  with_fixture_catalog(
+    harness.fs,
+    { catalog ->
+      const diag = smart_escalation_route_diagnostic_in(
+        catalog,
+        CHEAP_PROVIDER,
+        {model: "gpt-5.5", provider: "openai"},
+      )
+      assert(
+        !(diag?.borrowed_primary_provider ?? true) && (diag?.explicit_provider ?? false),
+        "an explicitly-pinned provider must never count as a borrow; got ${json_stringify(diag)}",
+      )
+      assert(
+        diag?.provider == "openai" && diag?.model == "gpt-5.5",
+        "the explicit provider wins; got ${json_stringify(diag)}",
+      )
+    },
+  )
+}
+
+/** A catalog ALIAS resolves cleanly: catalog_known, no borrow, catalog provider. */
+pipeline test_route_diagnostic_catalog_alias_resolves_clean(harness: Harness) {
+  with_fixture_catalog(
+    harness.fs,
+    { catalog ->
+      const diag = smart_escalation_route_diagnostic_in(
+        catalog,
+        CHEAP_PROVIDER,
+        {model: "or-sonnet46", provider: ""},
+      )
+      assert(diag?.catalog_known, "or-sonnet46 is a catalog alias")
+      assert(
+        !(diag?.borrowed_primary_provider ?? true),
+        "a catalog alias must never borrow the primary provider; got ${json_stringify(diag)}",
+      )
+      assert(
+        diag?.provider == "openrouter" && diag?.model == "anthropic/claude-sonnet-4.6",
+        "the alias resolves to its own catalog provider + model id; got ${json_stringify(diag)}",
+      )
+    },
+  )
+}
+
+/**
+ * The diagnostic is the SAME resolver `resolve_smart_escalation_override_in` dispatches
+ * through: `resolve_smart_escalation_override_in` returns the borrowed route byte-for-byte, so the preflight validates exactly what the
+ * ladder would dispatch (no forked truth source).
+ */
+pipeline test_route_diagnostic_matches_dispatched_override(harness: Harness) {
+  with_fixture_catalog(
+    harness.fs,
+    { catalog ->
+      const over = {model: "gpt-5.5", provider: ""}
+      const diag = smart_escalation_route_diagnostic_in(catalog, CHEAP_PROVIDER, over)
+      const dispatched = resolve_smart_escalation_override_in(catalog, CHEAP_PROVIDER, over)
+      assert(
+        dispatched.provider == diag?.provider && dispatched.model == diag?.model,
+        "the dispatched override route must equal the diagnostic route; dispatched=${json_stringify(dispatched)} diag=${json_stringify(diag)}",
+      )
+    },
+  )
+}

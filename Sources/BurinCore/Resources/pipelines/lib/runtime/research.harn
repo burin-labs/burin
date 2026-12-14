@@ -1,0 +1,825 @@
+import { sub_agent_run } from "std/agents"
+import "../capabilities/roles"
+import "../context/primitives/mod"
+import { build_task_artifacts_from_base_ctx } from "../context/task-context"
+import "../host/adapter"
+import "../host/runtime"
+import "../tools/surface"
+import { parse_json_or_nil } from "../types/coerce"
+import { final_response_marker } from "completion-final-response"
+import "model-selection"
+import "pipeline"
+import "workflow/mod"
+
+/**
+ * Explicit DFS research-mode runtime.
+ *
+ * Configuration is intentionally small and boring:
+ * - `BURIN_RESEARCH_MAX_DEPTH` / `input.research.max_depth` cap child follow-up depth.
+ * - `BURIN_RESEARCH_MAX_ACTIONS` / `input.research.max_actions` cap total worker runs.
+ * - `BURIN_RESEARCH_MAX_ROOT_ACTIONS` / `input.research.max_root_actions` cap seed questions.
+ * - `BURIN_RESEARCH_MAX_FOLLOW_UPS` / `input.research.max_follow_ups` cap child-spawned follow-ups.
+ * - `BURIN_RESEARCH_MAX_WORKER_ITERATIONS` / `input.research.max_worker_iterations` cap each child loop.
+ */
+fn research_int_option(
+  env: HarnessEnv,
+  options: dict,
+  key: string,
+  env_name: string,
+  fallback: int,
+) -> int {
+  const research = options?.research ?? {}
+  const configured = if key == "max_depth" {
+    research?.max_depth ?? options?.max_depth
+  } else if key == "max_actions" {
+    research?.max_actions ?? options?.max_actions
+  } else if key == "max_root_actions" {
+    research?.max_root_actions ?? options?.max_root_actions
+  } else if key == "max_follow_ups" {
+    research?.max_follow_ups ?? options?.max_follow_ups
+  } else if key == "max_worker_iterations" {
+    research?.max_worker_iterations ?? options?.max_worker_iterations
+  } else {
+    nil
+  }
+  if configured != nil {
+    return max(to_int(configured) ?? fallback, 0)
+  }
+  const env_value = env.get(env_name) ?? ""
+  if env_value {
+    return max(to_int(env_value) ?? fallback, 0)
+  }
+  return fallback
+}
+
+fn research_mode_config(env: HarnessEnv, options: dict) -> dict {
+  return {
+    max_depth: max(
+      research_int_option(env, options, "max_depth", "BURIN_RESEARCH_MAX_DEPTH", 2),
+      1,
+    ),
+    max_actions: max(
+      research_int_option(env, options, "max_actions", "BURIN_RESEARCH_MAX_ACTIONS", 8),
+      1,
+    ),
+    max_root_actions: max(
+      research_int_option(env, options, "max_root_actions", "BURIN_RESEARCH_MAX_ROOT_ACTIONS", 2),
+      1,
+    ),
+    max_follow_ups: max(
+      research_int_option(env, options, "max_follow_ups", "BURIN_RESEARCH_MAX_FOLLOW_UPS", 2),
+      0,
+    ),
+    max_worker_iterations: max(
+      research_int_option(
+        env,
+        options,
+        "max_worker_iterations",
+        "BURIN_RESEARCH_MAX_WORKER_ITERATIONS",
+        5,
+      ),
+      1,
+    ),
+  }
+}
+
+fn research_trimmed_string(value: unknown) -> string {
+  return to_string(value ?? "").trim()
+}
+
+fn research_parse_json(raw: string) -> dict {
+  const text = research_trimmed_string(raw)
+  if !text {
+    return {}
+  }
+  const parsed = parse_json_or_nil(text)
+  if parsed != nil {
+    return parsed ?? {}
+  }
+  const extracted = try {
+    json_extract(text)
+  }
+  if is_ok(extracted) {
+    return unwrap(extracted) ?? {}
+  }
+  const tagged = regex_captures("(?s)<user_response>(.*?)</user_response>", text) ?? []
+  if len(tagged) > 0 {
+    const body = (tagged[0]?.groups ?? [])[0] ?? tagged[0]?.match ?? ""
+    const tagged_parsed = parse_json_or_nil(body)
+    if tagged_parsed != nil {
+      return tagged_parsed ?? {}
+    }
+    const tagged_extracted = try {
+      json_extract(body)
+    }
+    if is_ok(tagged_extracted) {
+      return unwrap(tagged_extracted) ?? {}
+    }
+  }
+  return {}
+}
+
+fn research_string_list(value: unknown) -> list {
+  if type_of(value) == "string" {
+    const text = research_trimmed_string(value)
+    if text {
+      return [text]
+    }
+    return []
+  }
+  if type_of(value) != "list" {
+    return []
+  }
+  let items: list = []
+  for item in value ?? [] {
+    const text = research_trimmed_string(item)
+    if text && !items.contains(text) {
+      items = items + [text]
+    }
+  }
+  return items
+}
+
+fn research_append_unique(items: list, values: unknown) -> list {
+  let next = research_string_list(items)
+  for value in research_string_list(values) {
+    if value && !next.contains(value) {
+      next = next + [value]
+    }
+  }
+  return next
+}
+
+fn research_render_list(items: list) -> string {
+  if len(items ?? []) == 0 {
+    return "(none)"
+  }
+  let lines: list = []
+  for item in items ?? [] {
+    lines = lines + ["- ${item}"]
+  }
+  return join(lines, "\n")
+}
+
+fn research_render_facts(facts: list) -> string {
+  if len(facts ?? []) == 0 {
+    return "- no grounded facts yet"
+  }
+  let lines: list = []
+  for fact in facts ?? [] {
+    const question = fact?.question ?? fact?.title ?? fact?.id ?? "fact"
+    const answer = fact?.answer ?? ""
+    lines = lines + ["- ${question}: ${answer}"]
+    const evidence_paths = fact?.evidence_paths ?? []
+    if len(evidence_paths) > 0 {
+      lines = lines + ["  evidence: ${join(evidence_paths, ", ")}"]
+    }
+  }
+  return join(lines, "\n")
+}
+
+fn research_render_trace(trace: list) -> string {
+  if len(trace ?? []) == 0 {
+    return "- queue never ran"
+  }
+  let lines: list = []
+  for step in trace ?? [] {
+    const {depth = 0, id: action_id = ""} = step ?? {}
+    const title = step?.title ?? step?.instruction ?? action_id
+    lines = lines + ["- depth ${depth}: ${action_id} - ${title}"]
+  }
+  return join(lines, "\n")
+}
+
+fn research_task_requires_grounding(task: string) -> bool {
+  const normalized = research_trimmed_string(task).lower()
+  return normalized.contains("trace ")
+    || normalized.contains("trace the")
+    || normalized.contains("path#symbol")
+    || normalized.contains("exact path")
+    || normalized.contains("exact `path#symbol`")
+    || normalized.contains("files involved")
+    || normalized.contains("list the files")
+    || normalized.contains("key functions")
+}
+
+fn research_planning_targets(clock: HarnessClock, base_ctx: dict) -> list {
+  const evidence = base_ctx?.evidence ?? []
+  let targets: list = []
+  targets = research_append_unique(targets, base_ctx?.paths ?? [])
+  targets = research_append_unique(targets, evidence_source_candidates(clock, evidence))
+  targets = research_append_unique(targets, evidence_discovery_sample_paths(clock, evidence))
+  targets = research_append_unique(targets, evidence_candidate_dirs(clock, evidence))
+  return targets
+}
+
+fn research_action_artifact(action: dict, fact: dict) -> dict {
+  const evidence_paths = fact?.evidence_paths ?? []
+  return artifact(
+    {
+      kind: "summary",
+      title: "Research fact: ${action?.id ?? fact?.question ?? "research"}",
+      text:
+        "${fact?.question ?? action?.instruction ?? action?.title ?? ""}\n\n${fact?.answer ?? ""}",
+      source: "research_mode",
+      freshness: "fresh",
+      relevance: 0.95,
+      metadata: {
+        question: fact?.question ?? "",
+        action_id: action?.id ?? "",
+        depth: to_string(fact?.depth ?? 0),
+        evidence_paths: evidence_paths,
+      },
+    },
+  )
+}
+
+fn research_summary_artifact(queue_result: dict) -> dict {
+  return artifact(
+    {
+      kind: "analysis_note",
+      title: "Research queue summary",
+      text:
+        "Plan summary: ${queue_result?.plan_summary ?? ""}\n\nQueue trace:\n${research_render_trace(queue_result?.queue_trace ?? [])}\n\nFacts:\n${research_render_facts(queue_result?.facts ?? [])}",
+      source: "research_mode",
+      freshness: "fresh",
+      relevance: 0.9,
+    },
+  )
+}
+
+fn limited_research_actions(actions: list, max_actions: int) -> list {
+  const cap = max(max_actions, 0)
+  if len(actions ?? []) <= cap {
+    return actions ?? []
+  }
+  return (actions ?? [])[0:cap]
+}
+
+fn fallback_research_root_actions(
+  harness: Harness,
+  task: string,
+  planning_targets: list,
+  config: dict,
+) -> list {
+  let seed_actions: list = []
+  let index = 0
+  for target in planning_targets ?? [] {
+    if index >= (config?.max_root_actions ?? 0) {
+      break
+    }
+    const label = research_trimmed_string(target)
+    if !label {
+      continue
+    }
+    seed_actions = seed_actions
+      + [
+        {
+          id: "inspect_${index + 1}",
+          title: "Inspect ${label}",
+          task: "Inspect `${label}` and extract exact grounded facts needed to answer: ${task}",
+          allowed_tools: ["look", "search"],
+          target_paths: [label],
+        },
+      ]
+    index = index + 1
+  }
+  const graph = normalize_planner_action_graph(harness, task, {actions: seed_actions}, "")
+  return limited_research_actions(graph?.research_actions ?? [], config?.max_root_actions ?? 0)
+}
+
+fn research_worker_schema() -> dict {
+  return {
+    type: "object",
+    properties: {
+      question: {type: "string"},
+      answer: {type: "string"},
+      evidence_paths: {type: "array", items: {type: "string"}},
+      follow_ups: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            id: {type: "string"},
+            title: {type: "string"},
+            task: {type: "string"},
+            allowed_tools: {type: "array", items: {type: "string"}},
+            target_paths: {type: "array", items: {type: "string"}},
+          },
+        },
+      },
+    },
+  }
+}
+
+fn research_coordinator_schema() -> dict {
+  return {
+    type: "object",
+    properties: {
+      ready: {type: "boolean"},
+      plan_summary: {type: "string"},
+      final_response: {type: "string"},
+      actions: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            id: {type: "string"},
+            title: {type: "string"},
+            task: {type: "string"},
+            allowed_tools: {type: "array", items: {type: "string"}},
+            target_paths: {type: "array", items: {type: "string"}},
+          },
+        },
+      },
+    },
+  }
+}
+
+fn research_synthesis_schema() -> dict {
+  return {type: "object", properties: {final_response: {type: "string"}}}
+}
+
+fn research_queue_node(action: dict, depth: int, parent_id: string = "", trail: list = []) -> dict {
+  const action_id = research_trimmed_string(action?.id)
+  const next_trail = research_append_unique(trail, action_id)
+  return action
+    + {depth: depth, parent_id: parent_id, trail: next_trail}
+}
+
+fn research_push_nodes(
+  stack: list,
+  actions: list,
+  depth: int,
+  parent_id: string = "",
+  trail: list = [],
+) -> list {
+  let next = stack ?? []
+  let i = len(actions ?? []) - 1
+  while i >= 0 {
+    const action = actions[i] ?? {}
+    next = next + [research_queue_node(action, depth, parent_id, trail)]
+    i = i - 1
+  }
+  return next
+}
+
+fn research_pop_node(stack: list) -> dict {
+  guard len(stack ?? []) > 0 else {
+    return {stack: [], node: nil}
+  }
+  return {stack: (stack ?? [])[0:len(stack ?? []) - 1], node: (stack ?? [])[len(stack ?? []) - 1]}
+}
+
+fn research_worker_tool_names(action: dict) -> list {
+  let tools: list = []
+  for tool_name in action?.tools ?? action?.allowed_tools ?? [] {
+    const normalized = research_trimmed_string(tool_name).lower()
+    if normalized == "look" || normalized == "search" {
+      if !tools.contains(normalized) {
+        tools = tools + [normalized]
+      }
+    }
+  }
+  if len(tools) == 0 {
+    return ["look", "search"]
+  }
+  return tools
+}
+
+fn research_worker_prompt(task: string, action: dict, facts: list, config: dict) -> string {
+  return "[research-worker][id=${action?.id ?? ""}][depth=${action?.depth ?? 1}]\n"
+    + "Original task: ${task}\n"
+    + "Current question: ${action?.instruction ?? action?.title ?? ""}\n"
+    + "Parent action: ${action?.parent_id ?? "(root)"}\n"
+    + "Path hint: ${join(action?.target_paths ?? [], ", ")}\n"
+    + "Allowed tools: ${join(research_worker_tool_names(action), ", ")}\n"
+    + "Facts gathered so far:\n${research_render_facts(facts)}\n"
+    + "Queue trail: ${join(action?.trail ?? [], " -> ")}\n"
+    + "Follow-up budget at this node: ${config?.max_follow_ups ?? 0}\n"
+    + "When you finish, emit exactly one `<user_response>` block containing only a JSON object with keys: question, answer, evidence_paths, follow_ups; then emit `${final_response_marker()}`.\n"
+    + "Use at least one read-only tool call before answering unless the prompt already contains the exact grounded answer.\n"
+    + "Populate evidence_paths with concrete inspected files or directories.\n"
+    + "Each follow_up must be a narrower read-only child investigation.\n"
+    + "If the current answer is already sufficient, return an empty follow_ups array.\n"
+}
+
+fn research_worker_system(config: dict) -> string {
+  return "You are a narrow read-only research worker inside a DFS queue.\n"
+    + "Use only the allowed read-only tools.\n"
+    + "Gather exactly enough evidence to answer the current question.\n"
+    + "Do not broaden scope into a general repo tour.\n"
+    + "Do not answer from generic framework priors; inspect the repo first.\n"
+    + "Only emit follow_ups when a concrete missing fact still blocks a grounded answer.\n"
+    + "Follow_ups must be smaller than the current question and capped at ${config?.max_follow_ups ?? 0} items.\n"
+    + "Ground every claim in this run's tool results.\n"
+    + "Before evidence is gathered, prefer `<tool_call>` blocks over prose.\n"
+    + "When you are done, return the final JSON object inside exactly one `<user_response>` block, then `${final_response_marker()}`."
+}
+
+fn research_coordinator_prompt(task: string, planning_targets: list, config: dict) -> string {
+  return "[research-coordinator][seed]\n"
+    + "Task: ${task}\n"
+    + "Grounded paths from intake:\n${research_render_list(planning_targets)}\n"
+    + "Research depth limit: ${config?.max_depth ?? 0}\n"
+    + "Worker budget: ${config?.max_actions ?? 0}\n"
+    + "Return exactly one `<user_response>` block containing only a JSON object with keys: ready, plan_summary, final_response, actions; then emit `${final_response_marker()}`.\n"
+    + "If research is needed, emit ${config?.max_root_actions ?? 0} or fewer read-only root actions.\n"
+    + "Each action must use only look/search and must investigate one concrete subsystem, path, or symbol family.\n"
+    + "If the task asks for exact path traces, exact `path#symbol` values, or explicit file/function lists, do not set ready=true unless those exact grounded facts are already present in the prompt.\n"
+    + "If the task is answerable without further investigation, set ready=true and fill final_response.\n"
+}
+
+fn research_coordinator_system() -> string {
+  return "You are the seed planner for an explicit research-only DFS queue.\n"
+    + "Do not solve the task directly unless it is already obvious from the task text itself.\n"
+    + "Prefer a tiny root frontier over a long upfront checklist.\n"
+    + "When the user asks for exact code-path traces or exact file/function identifiers, default to investigation rather than generic priors.\n"
+    + "Do not emit write or run actions.\n"
+    + "Do not call tools in this step.\n"
+    + "Return the final JSON object inside exactly one `<user_response>` block, then `${final_response_marker()}`."
+}
+
+fn research_synthesis_prompt(task: string, queue_result: dict) -> string {
+  return "[research-synthesis]\n"
+    + "Original task: ${task}\n"
+    + "Plan summary: ${queue_result?.plan_summary ?? ""}\n"
+    + "Queue trace:\n${research_render_trace(queue_result?.queue_trace ?? [])}\n"
+    + "Grounded facts:\n${research_render_facts(queue_result?.facts ?? [])}\n"
+    + "Return exactly one `<user_response>` block containing only a JSON object with key: final_response; then emit `${final_response_marker()}`.\n"
+    + "The final response must answer the original task directly and only claim facts grounded above.\n"
+}
+
+fn research_synthesis_system() -> string {
+  return "You are the final synthesis step for a read-only research mode.\n"
+    + "Answer the user's question directly from the grounded facts.\n"
+    + "Do not invent missing implementation details.\n"
+    + "Do not call tools.\n"
+    + "Return the final JSON object inside exactly one `<user_response>` block, then `${final_response_marker()}`."
+}
+
+fn run_research_coordinator(
+  harness: Harness,
+  task: string,
+  planning_targets: list,
+  config: dict,
+) -> dict {
+  const coordinator_options: any = apply_selected_model(
+    harness,
+    apply_model_role_defaults(
+      {
+        tools: select_tools(harness, []),
+        policy: capability_policy_for_role(harness.obs, "planner_synthesis", [], []),
+        temperature: 0.0,
+        iteration_budget: {mode: "fixed", initial: 2, max: 2, extend_by: 0},
+        turn_policy: {require_action_or_yield: false, allow_done_sentinel: true},
+        cache: true,
+        timeout_ms: 15000,
+        returns: {schema: research_coordinator_schema()},
+      },
+      "research",
+      "small",
+    ),
+  )
+    + {system: research_coordinator_system()}
+  const result = sub_agent_run(
+    harness,
+    research_coordinator_prompt(task, planning_targets, config),
+    coordinator_options,
+  )
+  if result?.ok ?? false {
+    return {ok: true, data: result?.data ?? research_parse_json(result?.summary ?? ""), error: nil}
+  }
+  const recovered = research_parse_json(result?.summary ?? "")
+  if type_of(recovered?.ready) == "bool" || len(recovered?.actions ?? []) > 0
+    || research_trimmed_string(recovered?.plan_summary)
+    || research_trimmed_string(recovered?.final_response) {
+    return {ok: true, data: recovered, error: nil}
+  }
+  return {
+    ok: false,
+    data: {},
+    error: result.error ?? {message: result?.summary ?? "research seed failed"},
+  }
+}
+
+fn run_research_worker(
+  harness: Harness,
+  task: string,
+  action: dict,
+  facts: list,
+  config: dict,
+  options: dict,
+) -> dict {
+  const tool_names = research_worker_tool_names(action)
+  const worker_tools = options?.worker_tools ?? select_tools(harness, tool_names)
+  const worker_options: any = apply_selected_model(
+    harness,
+    apply_model_role_defaults(
+      {
+        tools: worker_tools,
+        allowed_tools: tool_names,
+        policy: capability_policy_for_role(
+          harness.obs,
+          options?.worker_capability_role ?? "subagent_investigator",
+          [],
+          tool_names,
+        ),
+        temperature: 0.0,
+        iteration_budget: {
+          mode: "adaptive",
+          initial: min(3, config?.max_worker_iterations ?? 5),
+          max: config?.max_worker_iterations ?? 5,
+          extend_by: 1,
+        },
+        loop_until_done: true,
+        auto_compact: false,
+        compact_keep_last: 10,
+        turn_policy: {require_action_or_yield: false, allow_done_sentinel: true},
+        cache: true,
+        timeout_ms: 15000,
+        skills: skill_registry_from_host(),
+        returns: {schema: research_worker_schema()},
+      },
+      "research",
+      "small",
+    ),
+  )
+    + {system: research_worker_system(config)}
+  const result = sub_agent_run(
+    harness,
+    research_worker_prompt(task, action, facts, config),
+    worker_options,
+  )
+  if result?.ok ?? false {
+    return {ok: true, data: result?.data ?? research_parse_json(result?.summary ?? ""), error: nil}
+  }
+  const recovered = research_parse_json(result?.summary ?? "")
+  if research_trimmed_string(recovered?.question) || research_trimmed_string(recovered?.answer)
+    || len(recovered?.evidence_paths ?? [])
+      > 0
+    || len(recovered?.follow_ups ?? []) > 0 {
+    return {ok: true, data: recovered, error: nil}
+  }
+  return {
+    ok: false,
+    data: {},
+    error: result.error ?? {message: result?.summary ?? "research worker failed"},
+  }
+}
+
+fn run_research_synthesis(harness: Harness, task: string, queue_result: dict) -> string {
+  if research_trimmed_string(queue_result?.final_response) {
+    return queue_result?.final_response ?? ""
+  }
+  const synthesis_options: any = apply_selected_model(
+    harness,
+    apply_model_role_defaults(
+      {
+        tools: select_tools(harness, []),
+        policy: capability_policy_for_role(harness.obs, "planner_synthesis", [], []),
+        temperature: 0.0,
+        iteration_budget: {mode: "fixed", initial: 2, max: 2, extend_by: 0},
+        turn_policy: {require_action_or_yield: false, allow_done_sentinel: true},
+        cache: true,
+        timeout_ms: 15000,
+        returns: {schema: research_synthesis_schema()},
+      },
+      "research_synthesis",
+      "small",
+    ),
+  )
+    + {system: research_synthesis_system()}
+  const result = sub_agent_run(
+    harness,
+    research_synthesis_prompt(task, queue_result),
+    synthesis_options,
+  )
+  if result?.ok ?? false {
+    const synthesis_data = result?.data ?? research_parse_json(result?.summary ?? "")
+    const final_response = research_trimmed_string(synthesis_data?.final_response ?? "")
+    if final_response {
+      return final_response
+    }
+  }
+  return research_render_facts(queue_result?.facts ?? [])
+}
+
+fn normalize_research_fact(action: dict, worker_data: dict) -> dict {
+  return {
+    id: action?.id ?? "",
+    title: action?.title ?? "",
+    question: research_trimmed_string(
+      worker_data?.question ?? action?.instruction ?? action?.title ?? "",
+    ),
+    answer: research_trimmed_string(worker_data?.answer),
+    evidence_paths: research_string_list(worker_data?.evidence_paths),
+    depth: action?.depth ?? 1,
+    parent_id: action?.parent_id ?? "",
+    trail: action?.trail ?? [],
+  }
+}
+
+fn normalize_follow_up_actions(
+  harness: Harness,
+  task: string,
+  follow_ups: list,
+  max_actions: int,
+) -> list {
+  if len(follow_ups ?? []) == 0 {
+    return []
+  }
+  const graph = normalize_planner_action_graph(harness, task, {actions: follow_ups}, "")
+  return limited_research_actions(graph?.research_actions ?? [], max_actions)
+}
+
+/** Run the DFS research queue without persisting. */
+pub fn run_dfs_research_queue(
+  harness: Harness,
+  task: string,
+  planning_targets: list = [],
+  options: dict = {},
+) -> dict {
+  const config = research_mode_config(harness.env, options)
+  const seed = run_research_coordinator(harness, task, planning_targets, config)
+  const seed_data = seed?.data ?? {}
+  const seed_graph = normalize_planner_action_graph(harness, task, seed_data, "")
+  const requires_grounding = research_task_requires_grounding(task)
+  const root_actions = if len(seed_graph?.research_actions ?? []) > 0 {
+    limited_research_actions(seed_graph?.research_actions ?? [], config?.max_root_actions ?? 0)
+  } else if requires_grounding {
+    fallback_research_root_actions(harness, task, planning_targets, config)
+  } else {
+    []
+  }
+  let stack = research_push_nodes([], root_actions, 1, "", [])
+  let facts: list = []
+  let trace: list = []
+  let actions_run: int = 0
+  let stopped_reason = if seed?.ok ?? false {
+    ""
+  } else {
+    "seed_failed"
+  }
+  while len(stack) > 0 && actions_run < (config?.max_actions ?? 0) {
+    const popped = research_pop_node(stack)
+    stack = popped?.stack ?? []
+    const action = popped?.node ?? {}
+    trace = trace
+      + [
+        {
+          id: action?.id ?? "",
+          title: action?.title ?? "",
+          instruction: action?.instruction ?? "",
+          depth: action?.depth ?? 1,
+          parent_id: action?.parent_id ?? "",
+        },
+      ]
+    const worker_result = run_research_worker(harness, task, action, facts, config, options)
+    actions_run = actions_run + 1
+    if !(worker_result?.ok ?? false) {
+      stopped_reason = "worker_failed"
+      facts = facts
+        + [
+          {
+            id: action?.id ?? "",
+            title: action?.title ?? "",
+            question: action?.instruction ?? action?.title ?? "",
+            answer: "Research worker failed: ${worker_result?.error?.message ?? "unknown failure"}",
+            evidence_paths: [],
+            depth: action?.depth ?? 1,
+            parent_id: action?.parent_id ?? "",
+            trail: action?.trail ?? [],
+          },
+        ]
+      continue
+    }
+    const fact = normalize_research_fact(action, worker_result?.data ?? {})
+    facts = facts + [fact]
+    const depth = action?.depth ?? 1
+    if depth >= (config?.max_depth ?? 0) {
+      continue
+    }
+    const follow_up_limit = config?.max_follow_ups ?? 0
+    if follow_up_limit <= 0 {
+      continue
+    }
+    const follow_ups = normalize_follow_up_actions(
+      harness,
+      task,
+      limited_research_actions(worker_result?.data?.follow_ups ?? [], follow_up_limit),
+      follow_up_limit,
+    )
+    if len(follow_ups) == 0 {
+      continue
+    }
+    stack = research_push_nodes(stack, follow_ups, depth + 1, action?.id ?? "", action?.trail ?? [])
+  }
+  if !stopped_reason && len(stack) > 0 && actions_run >= (config?.max_actions ?? 0) {
+    stopped_reason = "budget_actions"
+  }
+  if !stopped_reason && len(stack) == 0 {
+    stopped_reason = "queue_exhausted"
+  }
+  const seed_final_response = if len(seed_graph?.research_actions ?? []) == 0 {
+    if len(root_actions) == 0 {
+      seed_data?.final_response ?? ""
+    } else {
+      ""
+    }
+  } else {
+    ""
+  }
+  const final_response = run_research_synthesis(
+    harness,
+    task,
+    {
+      plan_summary: seed_graph?.summary ?? seed_data?.plan_summary ?? "",
+      final_response: seed_final_response,
+      facts: facts,
+      queue_trace: trace,
+    },
+  )
+  return {
+    task: task,
+    plan_summary: seed_graph?.summary ?? seed_data?.plan_summary ?? "",
+    final_response: final_response,
+    facts: facts,
+    queue_trace: trace,
+    seed_graph: seed_graph,
+    seed_data: seed_data,
+    config: config,
+    actions_run: actions_run,
+    remaining_queue: stack,
+    stopped_reason: stopped_reason,
+    coordinator_ok: seed?.ok ?? false,
+    coordinator_error: seed?.error,
+  }
+}
+
+/** Persist a completed research-mode queue result as an inline workflow record. */
+pub fn persist_research_mode_result(
+  harness: Harness,
+  workflow_name: string,
+  task: string,
+  queue_result: dict,
+  artifacts: list = [],
+) -> dict {
+  let result_artifacts = artifacts ?? []
+  for fact in queue_result?.facts ?? [] {
+    result_artifacts = result_artifacts
+      + [research_action_artifact({id: fact?.id, title: fact?.title}, fact)]
+  }
+  result_artifacts = result_artifacts + [research_summary_artifact(queue_result)]
+  return persist_inline_result(
+    harness,
+    workflow_name,
+    task,
+    queue_result?.final_response ?? "",
+    result_artifacts,
+    "completed",
+    {
+      task_type: "research",
+      route: "dfs_research_queue",
+      plan_summary: queue_result?.plan_summary ?? "",
+      research_actions_run: to_string(queue_result?.actions_run ?? 0),
+      research_stopped_reason: queue_result?.stopped_reason ?? "",
+      research_config: queue_result?.config ?? {},
+      research_facts: queue_result?.facts ?? [],
+      research_queue_trace: queue_result?.queue_trace ?? [],
+    },
+  )
+}
+
+/** Execute explicit research mode end-to-end and return the persisted run. */
+pub fn execute_research_mode(
+  harness: Harness,
+  task: string,
+  project: string,
+  input: dict = {},
+) -> dict {
+  const ctx: dict = gather_base_context_with_options(
+    harness,
+    task,
+    project,
+    {skip_tool_guard: true},
+  )
+  const frame = materialize_execution_frame(
+    harness,
+    task,
+    input
+      + {raw_class: "summary", base_ctx: ctx + {task_type: "summary"}},
+  )
+  const artifacts = build_task_artifacts_from_base_ctx(harness, "summary", task, ctx)
+  const planning_targets = research_append_unique(
+    research_planning_targets(harness.clock, ctx),
+    frame.paths,
+  )
+  const queue_result = run_dfs_research_queue(
+    harness,
+    task,
+    planning_targets,
+    {research: input?.research ?? {}},
+  )
+  return persist_research_mode_result(harness, "research_mode", task, queue_result, artifacts)
+}

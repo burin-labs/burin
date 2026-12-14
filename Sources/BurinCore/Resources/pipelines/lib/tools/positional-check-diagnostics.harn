@@ -1,0 +1,103 @@
+import {
+  STATIC_CHECK_DIAGNOSTIC_LIMIT,
+  StaticCheckDiagnostic,
+  StaticCheckEnvelope,
+  checker_infrastructure_result,
+  diagnostic,
+  envelope,
+} from "./static-check-contract"
+
+pub type PositionalRows = {findings: list<StaticCheckDiagnostic>, external: bool}
+
+pub type PositionalCheck = {
+  raw: string,
+  source: string,
+  pattern: string,
+  target: string,
+  base: string,
+}
+
+pub fn diagnostic_path_matches(file: string, target: string, base: string) -> bool {
+  const resolved = if file.starts_with("/") {
+    file
+  } else {
+    path_join(base, file)
+  }
+  return !target || resolved == target
+}
+
+pub fn positional_error_rows(check: PositionalCheck) -> PositionalRows {
+  let findings: list<StaticCheckDiagnostic> = []
+  let external = false
+  for line in check.raw.split("\n") {
+    const groups = (regex_captures(check.pattern, line) ?? [])[0]?.groups ?? []
+    if len(groups) < 4 {
+      continue
+    }
+    const file = to_string(groups[0] ?? "")
+    if !diagnostic_path_matches(file, check.target, check.base) {
+      external = true
+      continue
+    }
+    if len(findings) >= STATIC_CHECK_DIAGNOSTIC_LIMIT {
+      continue
+    }
+    findings = findings
+      + [
+        diagnostic(
+          to_int(groups[1] ?? "0"),
+          to_int(groups[2] ?? "0"),
+          (groups[3] ?? "").trim(),
+          "ERROR",
+          check.source,
+        ),
+      ]
+  }
+  return {findings: findings, external: external}
+}
+
+pub fn positional_error_envelope(check: PositionalCheck) -> StaticCheckEnvelope {
+  const rows = positional_error_rows(check)
+  if len(rows.findings) == 0 && rows.external {
+    return checker_infrastructure_result(check.source)
+  }
+  return envelope(rows.findings, check.source)
+}
+
+/** Parse PHP's line diagnostic using the requested file before splitting message text. */
+pub fn parse_php_lint_errors(
+  raw: string,
+  source: string,
+  target: string = "",
+  base: string = "",
+) -> list<StaticCheckDiagnostic> {
+  let findings: list<StaticCheckDiagnostic> = []
+  const pattern = r"^(?:PHP\s+)?Parse error:\s*(.+)\s+in\s+(.+)\s+on\s+line\s+(\d+)\s*$"
+  for line in (raw ?? "").split("\n") {
+    if len(findings) >= STATIC_CHECK_DIAGNOSTIC_LIMIT {
+      break
+    }
+    const exact = if target {
+      line.split(" in ${target} on line ")
+    } else {
+      []
+    }
+    if len(exact) == 2 {
+      const groups = (regex_captures(r"^(?:PHP\s+)?Parse error:\s*(.+)$", exact[0]) ?? [])[0]
+        ?.groups
+        ?? []
+      const number = to_int(exact[1].trim())
+      if len(groups) > 0 && number != nil && (number ?? 0) > 0 {
+        findings = findings + [diagnostic(number, 0, (groups[0] ?? "").trim(), "ERROR", source)]
+        continue
+      }
+    }
+    const groups = (regex_captures(pattern, line) ?? [])[0]?.groups ?? []
+    if len(groups) < 3 || !diagnostic_path_matches(to_string(groups[1] ?? ""), target, base) {
+      continue
+    }
+    findings = findings
+      + [diagnostic(to_int(groups[2]) ?? 0, 0, (groups[0] ?? "").trim(), "ERROR", source)]
+  }
+  return findings
+}

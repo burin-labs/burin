@@ -1,0 +1,125 @@
+import { parse } from "std/cli/argparse"
+import { filter_nil } from "std/collections"
+
+/**
+ * Forward inline-completion accept/reject decisions into the trust
+ * graph. Invoked by `InlineCompletionTrustGraphSyncer` with a single
+ * argument: a JSON array of normalized completion decision payloads.
+ * Burin owns the editor decision and its trust projection; Harn owns the
+ * trust-graph storage capability used at the final host boundary.
+ */
+fn harn_completion_kind(kind: any) -> string {
+  if kind == "next_edit" {
+    return "next_edit"
+  }
+  return "inline_insert"
+}
+
+fn completion_trust_outcome(decision: any) -> string {
+  if decision == "accepted" {
+    return "success"
+  }
+  if decision == "timed_out" {
+    return "timeout"
+  }
+  return "denied"
+}
+
+pub fn burin_completion_trust_record(
+  clock: HarnessClock,
+  random: HarnessRandom,
+  entry: any,
+) -> dict {
+  const provider = trim(to_string(entry?.provider ?? "unknown"))
+  const model = trim(to_string(entry?.model_id ?? "unknown"))
+  const decision = entry?.decision ?? "dismissed"
+  const kind = harn_completion_kind(entry?.completion_kind)
+  return filter_nil(
+    {
+      actor_id: "inline-completion/" + provider + "/" + model,
+      action: "inline_completion." + kind,
+      approver: "user",
+      outcome: completion_trust_outcome(decision),
+      evidence_refs: [
+        filter_nil(
+          {
+            kind: "completion_event",
+            record_id: entry?.record_id,
+            context_hash: entry?.context_hash,
+            tape_path: entry?.tape_path,
+            decision: decision,
+          },
+        ),
+      ],
+      trace_id: entry?.record_id ?? random.uuid_v7(),
+      timestamp: entry?.timestamp ?? clock.date_iso(),
+      autonomy_tier_at_time: "suggest",
+    },
+  )
+}
+
+pub fn burin_completion_decision_record(
+  clock: HarnessClock,
+  random: HarnessRandom,
+  entry: any,
+) -> dict {
+  const metadata = {
+    session_id: entry?.session_id,
+    record_id: entry?.record_id,
+    language: entry?.language,
+    completion_kind: harn_completion_kind(entry?.completion_kind),
+    chain_id: entry?.chain_id,
+    candidate_index: entry?.candidate_index,
+    context_hash: entry?.context_hash,
+    local: entry?.local,
+    latency_ms: entry?.latency_ms,
+    decision_latency_ms: entry?.decision_latency_ms,
+    tape_path: entry?.tape_path,
+    known_cost_usd: entry?.known_cost_usd,
+    unpriced_calls: entry?.unpriced_calls,
+    usage_unknown_calls: entry?.usage_unknown_calls,
+  }
+  const trust = burin_completion_trust_record(clock, random, entry)
+  return {
+    agent: trust.actor_id,
+    action: entry?.decision ?? "dismissed",
+    outcome: trust.outcome,
+    autonomy_tier: trust.autonomy_tier_at_time,
+    cost_usd: entry?.cost_usd,
+    metadata: metadata + {harn_completion_trust: trust},
+  }
+}
+
+pipeline default(harness: Harness) {
+  const args = try {
+    unwrap(
+      parse(
+        {
+          name: "inline_completion_trust",
+          args: [{name: "payload", kind: "positional", required: false}],
+        },
+        argv,
+      ),
+    ).options
+  } catch {
+    {}
+  }
+  const raw = args?.payload ?? "[]"
+  const payload = try {
+    json_parse(raw)
+  } catch {
+    nil
+  }
+  const entries = if type_of(payload) == "list" {
+    payload
+  } else {
+    []
+  }
+  let emitted = 0
+  for entry in entries {
+    const record = burin_completion_decision_record(harness.clock, harness.random, entry)
+    const _ = harness.runtime.trust_graph_record(record)
+    emitted = emitted + 1
+  }
+  harness.stdio.println(json_stringify({emitted: emitted}))
+}

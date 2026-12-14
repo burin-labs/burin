@@ -1,0 +1,175 @@
+// tests/test_edit_recovery_format_aware.harn
+//
+// Pins the format-aware multi-line example in the edit RECOVERY / ERROR
+// messages. PR #2088 made tool-call guidance format-aware (text/json/native)
+// across the system prompt, tool-param descriptions, agent context, and
+// prefill — but the edit recovery/error strings still hardcoded the `<<EOF`
+// heredoc. Those fire right after a cheap model mis-shapes an edit call, so a
+// json-format model (the default for `local-qwen3.6`, the model the eval sweep
+// targets) was coached to use a heredoc, which is INVALID in fenced-JSON mode.
+//
+// `multiline_field_example` is the shared seam that closes the gap:
+//   - text   → the heredoc weak text-channel models need (`<<EOF\n...\nEOF`)
+//   - json   → a plain JSON string with \n escapes, explicitly NOT a heredoc
+//   - native → the raw string value, no wrapper delimiters
+//
+// Each assertion below FAILS if the gating is reverted (the heredoc would leak
+// into the json/native examples).
+import { with_scenario } from "std/testing"
+import { ast_replace_symbol } from "../../pipelines/lib/tools/ast"
+import { agent_edit_range } from "../../pipelines/lib/tools/edit-dispatch"
+import {
+  multiline_field_example,
+  patch_growth_rejection,
+} from "../../pipelines/lib/tools/edit-error-messages"
+
+// --- The shared seam, across all three wire formats ---
+/** text format keeps the exact heredoc coaching weak text models rely on. */
+pipeline test_field_example_text_is_heredoc(harness: Harness, task: any) {
+  const example = multiline_field_example(harness, "content", "text")
+  assert(
+    example.contains("<<EOF") && example.contains("EOF"),
+    "text format must keep the heredoc example; got '${example}'",
+  )
+  assert(example == "content: <<EOF\\n...\\nEOF", "text example byte-for-byte; got '${example}'")
+}
+
+/** json format emits a plain JSON string with \n escapes — never a heredoc. */
+pipeline test_field_example_json_is_json_string(harness: Harness, task: any) {
+  const example = multiline_field_example(harness, "content", "json")
+  assert(
+    !example.contains("<<EOF") && !example.contains("<<"),
+    "json format must NOT emit a heredoc; got '${example}'",
+  )
+  assert(
+    example.contains("\"line1\\nline2\""),
+    "json format must show a plain JSON string with \\n escapes; got '${example}'",
+  )
+}
+
+/** native format emits the raw string value with no wrapper delimiters. */
+pipeline test_field_example_native_is_raw(harness: Harness, task: any) {
+  const example = multiline_field_example(harness, "new_text", "native")
+  assert(
+    !example.contains("<<EOF") && !example.contains("<<"),
+    "native format must NOT emit a heredoc; got '${example}'",
+  )
+  assert(
+    !example.contains("\""),
+    "native format must NOT wrap the value in quotes; got '${example}'",
+  )
+  assert(
+    example.contains("new_text:") && example.contains("multiline string"),
+    "native format must name the field and pass the raw value; got '${example}'",
+  )
+}
+
+/** The field name threads through to the rendered example. */
+pipeline test_field_example_uses_field_name(harness: Harness, task: any) {
+  assert(
+    multiline_field_example(harness, "new_text", "text").starts_with("new_text:"),
+    "the example must lead with the requested field name",
+  )
+}
+
+// --- The real recovery builders embed the seam ---
+// Pin text explicitly where the heredoc matters: an otherwise unspecified
+// server route can resolve to a native model even before its first call.
+/** insert_after missing-content recovery coaches a text-format model. */
+pipeline test_insert_after_missing_content_uses_seam(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "runtime",
+          method: "pipeline_input",
+          repeat: true,
+          result: {selected_model: "fixture", selected_tool_format: "text"},
+        },
+      ],
+    },
+    { _ ->
+      const message = agent_edit_range(
+        harness,
+        "insert_after",
+        "foo.go",
+        {action: "insert_after", path: "foo.go", range_start: 12},
+      )
+      assert(
+        message.starts_with("Error: missing content"),
+        "expected the missing-content recovery; got '${message}'",
+      )
+      assert(
+        message.contains(multiline_field_example(harness, "content", "")),
+        "the recovery must embed the format-aware example; got '${message}'",
+      )
+      assert(message.contains("<<EOF"), "the text route must keep the heredoc; got '${message}'")
+    },
+  )
+}
+
+/** replace_range missing-range_start recovery routes through the seam. */
+pipeline test_replace_range_missing_range_uses_seam(harness: Harness, task: any) {
+  const message = agent_edit_range(
+    harness,
+    "replace_range",
+    "foo.go",
+    {action: "replace_range", path: "foo.go"},
+  )
+  assert(
+    message.starts_with("Error: missing range_start"),
+    "expected the missing-range recovery; got '${message}'",
+  )
+  assert(
+    message.contains(multiline_field_example(harness, "content", "")),
+    "the recovery must embed the format-aware example; got '${message}'",
+  )
+}
+
+/** replace_symbol missing-new_text recovery routes through the seam. */
+pipeline test_replace_symbol_missing_new_text_uses_seam(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "runtime",
+          method: "pipeline_input",
+          repeat: true,
+          result: {selected_model: "fixture", selected_tool_format: "text"},
+        },
+      ],
+    },
+    { _ ->
+      const result = ast_replace_symbol(harness, {path: "foo.go", symbol_name: "Foo"})
+      const message = to_string(result?.message ?? "")
+      assert(
+        message.starts_with("missing new_text"),
+        "expected the missing-new_text recovery; got '${message}'",
+      )
+      assert(
+        message.contains(multiline_field_example(harness, "new_text", "")),
+        "the recovery must embed the format-aware new_text example; got '${message}'",
+      )
+      assert(message.contains("<<EOF"), "the text route must keep the heredoc; got '${message}'")
+    },
+  )
+}
+
+/** The patch-growth (full-file-rewrite) rejection routes through the seam. */
+pipeline test_patch_growth_rejection_uses_seam(harness: Harness, task: any) {
+  const message = patch_growth_rejection(harness, "foo.go", 10, 200, 3, 193)
+  assert(
+    message.starts_with("Error: Patch rejected"),
+    "expected the patch-growth rejection; got '${message}'",
+  )
+  assert(
+    message.contains(multiline_field_example(harness, "content", "")),
+    "the rejection must embed the format-aware example; got '${message}'",
+  )
+  assert(
+    message.contains(", overwrite: true })"),
+    "the rejection must keep the overwrite hint; got '${message}'",
+  )
+}

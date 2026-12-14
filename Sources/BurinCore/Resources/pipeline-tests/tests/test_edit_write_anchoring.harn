@@ -1,0 +1,830 @@
+// tests/test_edit_write_anchoring.harn
+//
+// Regression + guardrail for the read/write anchoring desync that produced a
+// silent no-op edit plus a phantom file on the headless eval surface
+// (CONFIRMED REAL, reproduced end-to-end with harn 0.8.92):
+//
+//   A line-range edit READ the target file through the project-root-anchored
+//   code index / `host_read_text_state`, but WROTE it through the raw,
+//   cwd-relative `harness.fs.write_text` (native_write_file_result). When the VM
+//   cwd != project root — the normal eval invocation, where the runner spawns
+//   `burin headless agent` with cwd = repo root but --project = the fixture dir
+//   — the read anchored to the fixture file while the write landed at a phantom
+//   cwd-relative path. `replace_range` / `insert_after` / `delete_range`
+//   reported "Replaced/Inserted/Deleted lines in <path>" with a re-grounding
+//   window, but the REAL file was unchanged: a silent no-op that misleads the
+//   model and manufactures a false-negative eval outcome.
+//
+// The contract pinned here: a relative-path write must hit the SAME
+// project-root-anchored on-disk file that the read side resolves, so a
+// successful-looking edit actually mutates the intended file and never writes a
+// phantom cwd-relative file.
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import {
+  host_delete_file,
+  host_file_exists,
+  host_project_root_reset_cache,
+  host_read_text,
+  host_read_text_state,
+  host_write_file,
+} from "../../pipelines/lib/host/workspace"
+import { index_edit_range } from "../../pipelines/lib/index/edit"
+import { template_scaffold_result } from "../../pipelines/lib/runtime/template"
+import {
+  agent_edit,
+  agent_edit_range,
+  agent_edit_result,
+} from "../../pipelines/lib/tools/edit-dispatch"
+import { resolve_multiline_anchor } from "../../pipelines/lib/tools/edit-multiline-anchor"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { handler_edit_result } from "../../pipelines/lib/tools/surface-edit-result"
+import { code_index_agent_id_mock, with_checked_mocks } from "./test_fixtures"
+
+/**
+ * Mock `workspace.project_root` to the temp dir so the wrapper anchors a
+ * relative path to the fixture root. The native fs fallback resolves a relative
+ * path against the VM cwd (here the test runner's cwd, NOT the temp dir), so
+ * without anchoring the write would escape the fixture root entirely. The
+ * workspace.write_text / read_text / exists host capabilities are intentionally
+ * UNMOCKED so the wrappers take the native `harness.fs.*` fallback — exactly the
+ * headless / standalone-Rust path where the bug lives.
+ */
+fn relative_root_mocks(root: string) -> list<CapabilityFixture> {
+  return [{capability: "workspace", method: "project_root", result: root}]
+}
+
+/** Applied edit receipts expose the complete path set in repo-relative form. */
+pipeline test_mutation_results_report_repo_relative_changed_paths(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          const source_dir = path_join(dir, "src")
+          const absolute_path = path_join(source_dir, "receipt.py")
+          harness.fs.mkdir(source_dir)
+          const result = agent_edit_result(
+            harness,
+            {action: "create", path: absolute_path, content: "value = 1\n"},
+          )
+          assert_eq(result.edit_outcome.mutation_status, "applied")
+          assert_eq(
+            result.changed_paths,
+            ["src/receipt.py"],
+            "the producer must normalize an in-workspace absolute path exactly once",
+          )
+          const handler = handler_edit_result(result)
+          assert_eq(
+            handler.data.changed_paths,
+            ["src/receipt.py"],
+            "the handler envelope must carry every changed path into Harn dispatch",
+          )
+          const scaffold_path = path_join(dir, "scaffolded.py")
+          const scaffold = template_scaffold_result(
+            harness,
+            {intent: "create", path: scaffold_path, body: "return 1"},
+          )
+          assert_eq(scaffold.edit_outcome.mutation_status, "applied")
+          assert_eq(
+            scaffold.changed_paths,
+            ["scaffolded.py"],
+            "the sibling scaffold producer must use the same path-normalization owner",
+          )
+          assert_eq(handler_edit_result(scaffold).data.changed_paths, ["scaffolded.py"])
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * host_write_file over a RELATIVE path must mutate the project-root-anchored
+ * on-disk file, not a phantom cwd-relative file. This is the primitive at the
+ * heart of the desync (native_write_file_result -> harness.fs.write_text).
+ */
+pipeline test_relative_write_anchors_to_project_root(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          const abs = path_join(dir, "src/foo.py")
+          harness.fs.mkdir(path_join(dir, "src"))
+          harness.fs.write_text(abs, "line1\nline2\nline3\n")
+          const result = host_write_file(harness, "src/foo.py", "patched1\npatched2\n", true)
+          assert(result.success, "relative write must succeed; got: ${to_string(result)}")
+          const on_disk = harness.fs.read_text(abs) ?? ""
+          assert(
+            on_disk.contains("patched1"),
+            "the write must hit the project-root-anchored file, not a phantom cwd-relative path; intended file now: ${on_disk}",
+          )
+          assert(
+            !on_disk.contains("line1"),
+            "the original content must be replaced on the intended file; got: ${on_disk}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * The end-to-end line-range edit: index_edit_range with no registered agent
+ * (agent_id <= 0, the default headless case) falls to fallback_edit_range, which
+ * READS via the project-root-anchored host_read_text_state and WRITES via
+ * host_write_file. Before the fix the read saw the fixture file but the write
+ * landed elsewhere, so the op reported success while the intended file was
+ * unchanged. After the fix the same anchored file is read AND written.
+ */
+pipeline test_index_edit_range_relative_path_mutates_intended_file(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          const abs = path_join(dir, "src/foo.py")
+          harness.fs.mkdir(path_join(dir, "src"))
+          harness.fs.write_text(abs, "line1\nline2\nline3\nline4\nline5\n")
+          const edited = index_edit_range(harness, 0, "replace_range", "src/foo.py", 5, 5, "FIVE")
+          assert(
+            edited?.error == nil,
+            "the relative-path line-range edit must not error; got: ${to_string(edited)}",
+          )
+          const on_disk = harness.fs.read_text(abs) ?? ""
+          assert(
+            on_disk.contains("FIVE"),
+            "index_edit_range must mutate the INTENDED project-root file, not a phantom cwd-relative one; intended file now: ${on_disk}",
+          )
+          assert(on_disk.contains("line1"), "untouched lines must survive; got: ${on_disk}")
+          assert(
+            !on_disk.contains("line5"),
+            "line 5 must have been replaced on the intended file; got: ${on_disk}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * A non-canonical relative write that escapes the project root must fail before
+ * either the host workspace capability or the native fs fallback can create
+ * parent directories outside the workspace.
+ */
+pipeline test_user_visible_relative_write_cannot_escape_project_root(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          const outside = "${dir}-escape.txt"
+          const relative_escape = "../${path_basename(dir)}-escape.txt"
+          const _ = try {
+            harness.fs.delete(outside)
+            true
+          } catch {
+            false
+          }
+          const result = host_write_file(harness, relative_escape, "escape\n", true)
+          assert(
+            !(result.success ?? false),
+            "relative parent escapes must be rejected before writing; got: ${to_string(result)}",
+          )
+          assert(
+            (result.code ?? "") == "outside_workspace_root",
+            "rejection should carry the typed workspace-boundary code; got: ${to_string(result)}",
+          )
+          assert(
+            !harness.fs.exists(outside),
+            "relative parent escape must not create a file outside the project root",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * Absolute user-visible writes outside the project root are workspace edits, not
+ * artifact writes, so they must fail closed. Absolute paths inside the project
+ * root remain valid for callers that already resolved a workspace file.
+ */
+pipeline test_user_visible_absolute_write_scope(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          const outside_dir = "${dir}-outside"
+          const outside = path_join(outside_dir, "escape.txt")
+          const inside_dir = path_join(dir, "src")
+          const inside = path_join(inside_dir, "inside.py")
+          const _ = try {
+            harness.fs.delete(outside_dir)
+            true
+          } catch {
+            false
+          }
+          harness.fs.mkdir(outside_dir)
+          harness.fs.mkdir(inside_dir)
+          const rejected = host_write_file(harness, outside, "escape\n", true)
+          assert(
+            !(rejected.success ?? false),
+            "absolute paths outside the project root must be rejected; got: ${to_string(rejected)}",
+          )
+          assert(!harness.fs.exists(outside), "outside absolute write must not touch disk")
+          const accepted = host_write_file(harness, inside, "inside\n", true)
+          assert(
+            accepted.success,
+            "absolute paths inside the project root must still be writable; got: ${to_string(accepted)}",
+          )
+          assert(harness.fs.read_text(inside) == "inside\n", "inside absolute write must persist")
+          const _ = try {
+            harness.fs.delete(outside_dir)
+            true
+          } catch {
+            false
+          }
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * A non-canonical relative delete that escapes the project root must fail
+ * before either the host workspace capability or native fs fallback can remove
+ * a file outside the workspace.
+ */
+pipeline test_user_visible_relative_delete_cannot_escape_project_root(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          const outside = "${dir}-escape.txt"
+          const relative_escape = "../${path_basename(dir)}-escape.txt"
+          const _ = try {
+            harness.fs.delete(outside)
+            true
+          } catch {
+            false
+          }
+          harness.fs.write_text(outside, "keep\n")
+          const result = host_delete_file(harness, relative_escape)
+          assert(
+            !(result.success ?? false),
+            "relative parent deletes must be rejected before deleting; got: ${to_string(result)}",
+          )
+          assert(
+            (result.code ?? "") == "outside_workspace_root",
+            "rejection should carry the typed workspace-boundary code; got: ${to_string(result)}",
+          )
+          assert(
+            harness.fs.exists(outside),
+            "relative parent delete must not remove a file outside the project root",
+          )
+          const _ = try {
+            harness.fs.delete(outside)
+            true
+          } catch {
+            false
+          }
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * Absolute user-visible deletes outside the project root are workspace edits,
+ * not artifact cleanup, so they must fail closed. Absolute paths inside the
+ * project root remain valid for callers that already resolved a workspace file.
+ */
+pipeline test_user_visible_absolute_delete_scope(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          const outside_dir = "${dir}-outside"
+          const outside = path_join(outside_dir, "escape.txt")
+          const inside_dir = path_join(dir, "src")
+          const inside = path_join(inside_dir, "old.py")
+          const _ = try {
+            harness.fs.delete(outside_dir)
+            true
+          } catch {
+            false
+          }
+          harness.fs.mkdir(outside_dir)
+          harness.fs.mkdir(inside_dir)
+          harness.fs.write_text(outside, "keep\n")
+          harness.fs.write_text(inside, "remove\n")
+          const rejected = host_delete_file(harness, outside)
+          assert(
+            !(rejected.success ?? false),
+            "absolute paths outside the project root must be rejected; got: ${to_string(rejected)}",
+          )
+          assert(harness.fs.exists(outside), "outside absolute delete must not remove the file")
+          const accepted = host_delete_file(harness, inside)
+          assert(
+            accepted.success,
+            "absolute paths inside the project root must still be deletable; got: ${to_string(accepted)}",
+          )
+          assert(!harness.fs.exists(inside), "inside absolute delete must remove the file")
+          const _ = try {
+            harness.fs.delete(outside_dir)
+            true
+          } catch {
+            false
+          }
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * Infrastructure writes use `emit_marker: false` and may target run artifacts,
+ * summaries, or state files outside the project root. The user-visible edit
+ * scope guard must not break those non-edit writes.
+ */
+pipeline test_internal_absolute_write_can_target_artifact_path(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          const artifact_dir = "${dir}-artifact"
+          const artifact = path_join(artifact_dir, "summary.json")
+          const _ = try {
+            harness.fs.delete(artifact_dir)
+            true
+          } catch {
+            false
+          }
+          harness.fs.mkdir(artifact_dir)
+          const result = host_write_file(harness, artifact, "{\"ok\":true}\n", true, false)
+          assert(
+            result.success,
+            "internal artifact writes outside the project root must remain supported; got: ${to_string(result)}",
+          )
+          assert(harness.fs.read_text(artifact) == "{\"ok\":true}\n", "artifact write must persist")
+          const _ = try {
+            harness.fs.delete(artifact_dir)
+            true
+          } catch {
+            false
+          }
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * Infrastructure deletes may target command-output artifacts outside the
+ * project root. The user-visible edit scope guard must not break that cleanup.
+ */
+pipeline test_internal_absolute_delete_can_target_artifact_path(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          const artifact_dir = "${dir}-artifact-delete"
+          const artifact = path_join(artifact_dir, "output.txt")
+          const _ = try {
+            harness.fs.delete(artifact_dir)
+            true
+          } catch {
+            false
+          }
+          harness.fs.mkdir(artifact_dir)
+          harness.fs.write_text(artifact, "delete me\n")
+          const result = host_delete_file(harness, artifact, false)
+          assert(
+            result.success,
+            "internal artifact deletes outside the project root must remain supported; got: ${to_string(result)}",
+          )
+          assert(!harness.fs.exists(artifact), "artifact delete must remove the file")
+          const _ = try {
+            harness.fs.delete(artifact_dir)
+            true
+          } catch {
+            false
+          }
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * Standalone Harn tests and scripts often stage editable fixtures in absolute
+ * temp paths without binding a product workspace. Those paths must remain
+ * governed by the VM filesystem policy instead of Burin's product-root guard.
+ */
+pipeline test_standalone_absolute_temp_path_uses_native_harn_scope(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const file = path_join(dir, "fixture.txt")
+      const wrote = host_write_file(harness, file, "ok\n", true)
+      assert(
+        wrote.success,
+        "standalone absolute temp writes must use native Harn scope; got: ${to_string(wrote)}",
+      )
+      assert(harness.fs.read_text(file) == "ok\n", "standalone absolute write must persist")
+      const deleted = host_delete_file(harness, file)
+      assert(
+        deleted.success,
+        "standalone absolute temp deletes must use native Harn scope; got: ${to_string(deleted)}",
+      )
+      assert(!harness.fs.exists(file), "standalone absolute delete must remove the file")
+      return nil
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * host_file_exists over a relative path must agree with the project-root-anchored
+ * on-disk reality (matching the read/write anchoring), so existence-gated edit
+ * branches don't mis-fire on the headless surface.
+ */
+pipeline test_relative_exists_anchors_to_project_root(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          const abs = path_join(dir, "src/bar.py")
+          harness.fs.mkdir(path_join(dir, "src"))
+          harness.fs.write_text(abs, "x = 1\n")
+          assert(
+            host_file_exists(harness, "src/bar.py"),
+            "a project-root file must read as existing through a relative path",
+          )
+          assert(
+            !host_file_exists(harness, "src/does_not_exist.py"),
+            "a truly-absent relative path must read as missing",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * host_delete_file over a relative path must delete the project-root-anchored
+ * on-disk file, not a phantom cwd-relative path that would leave the real file.
+ */
+pipeline test_relative_delete_anchors_to_project_root(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          const abs = path_join(dir, "src/baz.py")
+          harness.fs.mkdir(path_join(dir, "src"))
+          harness.fs.write_text(abs, "y = 2\n")
+          assert(harness.fs.exists(abs), "fixture file must exist before delete")
+          const result = host_delete_file(harness, "src/baz.py")
+          assert(result.success, "relative delete must succeed; got: ${to_string(result)}")
+          assert(
+            !harness.fs.exists(abs),
+            "the delete must remove the project-root-anchored file, not a phantom cwd-relative one",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_delete_tool_handler_removes_project_root_file(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          const abs = path_join(dir, "src/old.test.ts")
+          harness.fs.mkdir(path_join(dir, "src"))
+          harness.fs.write_text(abs, "stale test\n")
+          const delete_tool = (select_tools(harness, ["delete"]).tools ?? [])[0] ?? {}
+          const result = delete_tool.handler({path: "src/old.test.ts"})
+          assert(
+            to_string(result).contains("Deleted src/old.test.ts"),
+            "delete handler must report success; got: ${to_string(result)}",
+          )
+          assert(!harness.fs.exists(abs), "delete tool must remove the project-root-anchored file")
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+// ─── relative READS probe the project root first, not the OS cwd ───
+// A bare top-level filename (README.md, package.json, go.mod, Cargo.toml) can
+// exist at the SAME relative location in BOTH the OS cwd (the burin-code repo on
+// the headless surface) and the fixture project root. The reads below force the
+// collision: a DIFFERENT file with the same relative name is planted in BOTH the
+// cwd and the mocked project root, and the read must surface the PROJECT-ROOT
+// file. A cwd-first probe (the prior behavior) would silently return the wrong
+// tree's content and corrupt grounding / an edit's prior state. The cwd plant is
+// always cleaned up so the runner working tree is left untouched.
+/**
+ * host_read_text over a relative name that collides with a cwd file must read
+ * the project-root-anchored file. Reverting to a cwd-first probe returns the
+ * cwd content and fails this.
+ */
+pipeline test_relative_read_prefers_project_root_on_collision(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  const rel = "collision_read_probe.txt"
+  // Plant the cwd-relative decoy (resolved against the runner OS cwd).
+  harness.fs.write_text(rel, "CWD_TREE_CONTENT")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          harness.fs.write_text(path_join(dir, rel), "PROJECT_ROOT_CONTENT")
+          const got = host_read_text(harness, rel)
+          assert(
+            got.contains("PROJECT_ROOT_CONTENT"),
+            "relative read must surface the project-root file on a name collision; got: ${got}",
+          )
+          assert(
+            !got.contains("CWD_TREE_CONTENT"),
+            "relative read must not surface the cwd-tree file on a collision; got: ${got}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  const _ = try {
+    harness.fs.delete(rel)
+  }
+  host_project_root_reset_cache()
+}
+
+/**
+ * F2: an EMPTY anchored project-root file must STILL win over a same-named
+ * non-empty cwd file. host_read_text now keys the anchored-vs-cwd choice on
+ * EXISTENCE (mirroring host_read_text_state), not on whether the read returned
+ * content. Keying on content (the prior behavior) made an empty anchored file
+ * fall through to the cwd read and surface the wrong tree's content. Reverting
+ * to the content-truthiness check returns "CWD_TREE_CONTENT" and fails this.
+ */
+pipeline test_relative_read_prefers_empty_project_root_over_cwd(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  const rel = "collision_empty_read_probe.txt"
+  // Plant a NON-empty cwd-relative decoy (resolved against the runner OS cwd).
+  harness.fs.write_text(rel, "CWD_TREE_CONTENT")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          harness.fs.write_text(path_join(dir, rel), "")
+          const got = host_read_text(harness, rel)
+          assert(
+            got == "",
+            "an empty anchored project-root file must win over a non-empty cwd file (existence-keyed, not content-keyed); got: ${got}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  const _ = try {
+    harness.fs.delete(rel)
+  }
+  host_project_root_reset_cache()
+}
+
+// Anchored project-root file exists but is genuinely EMPTY.
+/**
+ * host_read_text_state (the edit dispatcher's existence + prior-content source)
+ * must report the project-root file on a name collision, so a create→edit
+ * rollback never restores the wrong tree's content.
+ */
+pipeline test_relative_read_state_prefers_project_root_on_collision(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  const rel = "collision_state_probe.txt"
+  harness.fs.write_text(rel, "CWD_TREE_STATE")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          harness.fs.write_text(path_join(dir, rel), "PROJECT_ROOT_STATE")
+          const state = host_read_text_state(harness, rel)
+          assert(
+            state.exists,
+            "the project-root file must read as existing; got: ${to_string(state)}",
+          )
+          assert(
+            state.content.contains("PROJECT_ROOT_STATE"),
+            "prior-state read must surface the project-root file on a collision; got: ${to_string(state)}",
+          )
+          assert(
+            !state.content.contains("CWD_TREE_STATE"),
+            "prior-state read must not surface the cwd-tree file on a collision; got: ${to_string(state)}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  const _ = try {
+    harness.fs.delete(rel)
+  }
+  host_project_root_reset_cache()
+}
+
+/** --- RC3(d): multi-line anchors resolve to a block instead of hard-rejecting. */
+pipeline test_resolve_multiline_anchor_unique_block(task: any) {
+  const text = "fn a() {}\n\ntest \"x\" {\n    try expect(true);\n}\n\nfn b() {}"
+  // The two-line closing span of the test block appears once.
+  const resolved = resolve_multiline_anchor(text, "    try expect(true);\n}")
+  assert(resolved.line == 5, "last line of the unique block is 5; got ${to_string(resolved.line)}")
+  assert(
+    resolved.first_line == 4,
+    "first line of the block is 4; got ${to_string(resolved.first_line)}",
+  )
+}
+
+pipeline test_resolve_multiline_anchor_ambiguous(task: any) {
+  const text = "a\nb\nc\na\nb\nc"
+  const resolved = resolve_multiline_anchor(text, "a\nb")
+  assert(resolved.line == -2, "duplicate block is ambiguous; got ${to_string(resolved.line)}")
+  assert(
+    len(resolved.candidates ?? []) == 2,
+    "two candidate blocks; got ${to_string(resolved.candidates)}",
+  )
+}
+
+pipeline test_resolve_multiline_anchor_not_found(task: any) {
+  const resolved = resolve_multiline_anchor("a\nb\nc", "x\ny")
+  assert(resolved.line == -1, "no match reports -1; got ${to_string(resolved.line)}")
+}
+
+pipeline test_append_action_accepts_large_body(harness: Harness, task: any) {
+  // RC3(c): the append action is the blessed guard-light path for the commonest
+  // test-authoring shape (add a big suite at EOF). A 900-line append to an
+  // existing file must be accepted, never growth-rejected.
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_checked_mocks(
+        harness,
+        {host_mocks: relative_root_mocks(dir) + [code_index_agent_id_mock()]},
+        { _ ->
+          const abs = path_join(dir, "suite.txt")
+          let orig: list = []
+          let i: int = 0
+          while i < 40 {
+            orig = orig + ["line ${i}"]
+            i = i + 1
+          }
+          harness.fs.write_text(abs, join(orig, "\n"))
+          let added: list = []
+          let j: int = 0
+          while j < 900 {
+            added = added + ["appended ${j}"]
+            j = j + 1
+          }
+          const message = agent_edit(
+            harness,
+            {
+              action: "append",
+              path: "suite.txt",
+              content: "\n${join(added, "\n")}",
+              content_present: true,
+            },
+          )
+          assert(
+            !message.contains("Patch rejected") && !message.contains("would grow"),
+            "a 900-line append must not be growth-rejected: ${message}",
+          )
+          const on_disk = harness.fs.read_text(abs) ?? ""
+          assert(on_disk.contains("appended 899"), "the appended body must land: ${on_disk}")
+          assert(on_disk.contains("line 0"), "original content must survive: ${on_disk}")
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_insert_after_multiline_anchor_applies_at_eof(harness: Harness, task: any) {
+  // tc_17/tc_19 shape: insert_after a 2-line closing span (the last two lines of
+  // the file) must apply after the block rather than reject the multi-line anchor.
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_root_mocks(dir)},
+        { _ ->
+          const abs = path_join(dir, "writer.txt")
+          harness.fs.write_text(abs, "line a\nline b\n    keep me;\n}")
+          const message = agent_edit_range(
+            harness,
+            "insert_after",
+            "writer.txt",
+            {
+              action: "insert_after",
+              path: "writer.txt",
+              anchor: "    keep me;\n}",
+              content: "\nappended one\nappended two",
+              content_present: true,
+            },
+          )
+          assert(
+            !message.contains("unsafe line-range anchor") && !message.contains("multi-line anchor"),
+            "multi-line insert_after anchor must resolve, not reject: ${message}",
+          )
+          const on_disk = harness.fs.read_text(abs) ?? ""
+          assert(on_disk.contains("appended one"), "inserted content must land: ${on_disk}")
+          assert(on_disk.contains("keep me"), "original block must survive: ${on_disk}")
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}

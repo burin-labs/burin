@@ -1,0 +1,298 @@
+import { command_run } from "std/command"
+
+/**
+ * Select the `harn` CLI a source-linked evaluation runs its own pipelines with.
+ *
+ * The eval driver needs two different Harns and they are easy to confuse. The
+ * product runtime is linked into the `burin` executable and is covered by the
+ * source-linked attestation receipt. The `harn` CLI in this module is the one
+ * that executes the eval driver's `.harn` scripts, and it is normally fetched
+ * as a release asset by `scripts/fetch-harn.sh`.
+ *
+ * For a candidate built from unreleased Harn source there is no release asset
+ * to fetch, so that fetch fails and the run never starts. The fix is not to
+ * relax the fetch: it is to let an operator name the CLI they built from the
+ * same source, and to bind that CLI's identity to the receipt so naming it
+ * cannot smuggle in an unrelated build.
+ *
+ * The bind is the Harn source revision the CLI carries in its own
+ * `version --json` receipt, checked against the revision the evaluation
+ * receipt attests. `harn --version` prints only `harn <version>`, so the
+ * revision has to come from the structured receipt. The file digest is
+ * compared too when the receipt recorded one, because a revision records what
+ * someone meant to build while a digest fixes the bytes that will run.
+ */
+pub type SourceLinkedHarnCli = {path: string, version: string, revision: string, sha256: string}
+
+/** The operator-selected `harn` CLI path, or `""` when none is named. */
+pub fn source_linked_harn_cli_path(env: HarnessEnv) -> string {
+  return trim(to_string(env.get("BURIN_HARN_BINARY") ?? ""))
+}
+
+/**
+ * Read the CLI's own structured provenance receipt.
+ *
+ * `harn version --json` carries `data.version` and `data.source_revision`; the
+ * plain `--version` flag carries neither in a machine-readable form.
+ */
+fn cli_provenance(tools: HarnessTools, path: string) -> {version: string, revision: string} {
+  const child = command_run(
+    tools,
+    {
+      argv: [path, "version", "--json"],
+      cwd: dirname(path) ?? ".",
+      capture: {max_inline_bytes: 100000},
+    },
+    {timeout_ms: 30000},
+  )
+  if !(child?.success ?? false) {
+    throw {
+      error: "source_linked_harn_cli_unusable",
+      message: "the harn CLI at " + path + " did not report a version receipt",
+      path: path,
+    }
+  }
+  const parsed = try {
+    json_parse(trim(to_string(child?.stdout ?? child?.combined ?? "")))
+  }
+  if is_err(parsed) || type_of(unwrap(parsed)) != "dict" {
+    throw {
+      error: "source_linked_harn_cli_unusable",
+      message: "the harn CLI at " + path + " returned an unreadable version receipt",
+      path: path,
+    }
+  }
+  const data = unwrap(parsed)?.data
+  const version = trim(to_string(data?.version ?? ""))
+  const revision = trim(to_string(data?.source_revision ?? ""))
+  if version == "" {
+    throw {
+      error: "source_linked_harn_cli_unusable",
+      message: "the harn CLI at " + path + " reports no version in its receipt",
+      path: path,
+    }
+  }
+  return {version: version, revision: revision}
+}
+
+/** Measure the identity of the `harn` CLI at `path`. */
+pub fn measure_source_linked_harn_cli(
+  harness: {fs: HarnessFs, tools: HarnessTools},
+  path: string,
+  sha256_of: fn(string) -> string,
+) -> SourceLinkedHarnCli {
+  const normalized = path_normalize(path)
+  if !harness.fs.exists(normalized) {
+    throw {
+      error: "source_linked_harn_cli_missing",
+      message: "BURIN_HARN_BINARY names no file: " + normalized,
+      path: normalized,
+    }
+  }
+  const provenance = cli_provenance(harness.tools, normalized)
+  return {
+    path: normalized,
+    version: provenance.version,
+    revision: provenance.revision,
+    sha256: sha256_of(normalized),
+  }
+}
+
+/**
+ * The digest a CLI admission must match, given what the operator stated and what
+ * a receipt already attests.
+ *
+ * The bootstrap rule is "no receipt, no admission": before a receipt exists the
+ * operator states the digest out of band, because nothing else can vouch for the
+ * file. Once a receipt EXISTS, the receipt is that statement — it recorded the
+ * digest under the same attestation, so demanding the operator restate it asks
+ * for a fact already on disk.
+ *
+ * That gap is not theoretical. `attest-source-linked-eval.sh` writes a valid
+ * receipt and then re-inspects it to prove it is admissible, and the re-inspection
+ * carried no digest, so the command that PRODUCES a receipt failed its own
+ * read-back with `source_linked_harn_cli_unattested` every single time.
+ *
+ * Still fail-closed in every direction. Neither source present is refused, not
+ * defaulted. A stated digest that CONTRADICTS the attested one is refused naming
+ * both, rather than letting either silently win: those are two claims about the
+ * same bytes and their disagreement is the finding.
+ */
+pub fn expected_harn_cli_digest(stated: string?, attested: string?) -> string {
+  const stated_digest = trim(to_string(stated ?? "")).lower()
+  const attested_digest = trim(to_string(attested ?? "")).lower()
+  if stated_digest != "" && attested_digest != "" && stated_digest != attested_digest {
+    throw {
+      error: "source_linked_harn_cli_mismatch",
+      message: "the stated --harn-cli-sha256 does not match the digest the receipt attests: "
+        + "stated "
+        + stated_digest
+        + ", attested "
+        + attested_digest
+        + ". One of them describes a different file.",
+      expectedSha256: stated_digest,
+      attestedSha256: attested_digest,
+    }
+  }
+  if stated_digest != "" {
+    return stated_digest
+  }
+  return attested_digest
+}
+
+/** A stamped CLI revision must name the Harn source the binary links. */
+fn require_harn_cli_source_revision(attested_revision: string, live: SourceLinkedHarnCli) -> nil {
+  if live.revision != "" && live.revision != attested_revision {
+    throw {
+      error: "source_linked_harn_cli_mismatch",
+      message: "the harn CLI at " + live.path
+        + " was not built from the attested Harn source: receipt attests revision "
+        + attested_revision
+        + ", the binary reports "
+        + live.revision
+        + " (harn "
+        + live.version
+        + ")",
+      attestedRevision: attested_revision,
+      liveRevision: live.revision,
+      liveVersion: live.version,
+      livePath: live.path,
+    }
+  }
+}
+
+/**
+ * Admit a `harn` CLI before any receipt exists, against a digest the operator states.
+ *
+ * Every other admission in this file binds a CLI to a receipt. The first
+ * attestation cannot: it is the command that produces the receipt, and once a
+ * candidate's pipelines import a stdlib module only the linked runtime has, the
+ * released CLI cannot even load the attest script. Nothing can break that cycle
+ * from inside the receipt.
+ *
+ * So the bootstrap trusts one thing the operator supplies out of band: the
+ * digest of the exact file they intend to run. Naming a path is not enough,
+ * because a path is whatever is at it now; naming the bytes is a claim that
+ * fails loudly the moment the file is not the one that was meant. The measured
+ * digest is what lands in the receipt, so every later run binds to the same
+ * bytes this one admitted. When the CLI carries a stamped source revision, it
+ * must also match the Harn checkout linked into the candidate; a matching
+ * version string does not make a different source revision equivalent.
+ *
+ * Fail-closed in both directions: a missing or malformed digest is refused
+ * rather than defaulted, and a digest that does not match is refused naming
+ * both values. There is no path here that admits a CLI on the strength of
+ * having been pointed at.
+ */
+pub fn admit_bootstrap_harn_cli(
+  expected_sha256: any,
+  attested_revision: string,
+  live: SourceLinkedHarnCli,
+) -> SourceLinkedHarnCli {
+  require_harn_cli_source_revision(attested_revision, live)
+  const expected = trim(to_string(expected_sha256 ?? ""))
+  if regex_captures("^[0-9a-f]{64}$", expected) == [] {
+    throw {
+      error: "source_linked_harn_cli_unattested",
+      message: "--harn-cli requires --harn-cli-sha256 with the 64-character digest of the "
+        + "CLI to admit; got "
+        + if expected == "" {
+          "no digest"
+        } else {
+          "\"" + expected + "\""
+        }
+        + ". Measure it with `shasum -a 256 "
+        + live.path
+        + "`.",
+      livePath: live.path,
+      liveSha256: live.sha256,
+    }
+  }
+  if live.sha256 != expected {
+    throw {
+      error: "source_linked_harn_cli_mismatch",
+      message: "the harn CLI at " + live.path + " is not the file that was attested: "
+        + "expected digest "
+        + expected
+        + ", the file on disk is "
+        + live.sha256
+        + ".",
+      expectedSha256: expected,
+      liveSha256: live.sha256,
+      livePath: live.path,
+    }
+  }
+  return live
+}
+
+/**
+ * Admit the selected `harn` CLI against the identity the receipt attests.
+ *
+ * Two binds, and which one applies is decided by what the CLI can actually
+ * report — never by which one happens to pass.
+ *
+ * A *released* CLI stamps its source revision into `version --json`, and the
+ * revision is then the identity: a CLI built from a different commit than the
+ * evaluation is measuring is the wrong CLI whatever version it claims.
+ *
+ * A CLI built locally from a git checkout reports `source_revision: null`,
+ * because only the release build stamps one. That is the ordinary case for a
+ * source-linked candidate — there is no release to build from — so refusing on
+ * a blank revision would reject the exact binary this path exists to admit.
+ * The bind then falls to the digest the receipt recorded, which is the stronger
+ * fact anyway: it fixes the bytes rather than the intent.
+ *
+ * Absence never reads as success. If the CLI reports no revision *and* the
+ * receipt recorded no digest, there is nothing binding the file to the
+ * evaluation and it is refused, saying so.
+ */
+pub fn require_source_linked_harn_cli(
+  attested_revision: string,
+  recorded: dict?,
+  live: SourceLinkedHarnCli,
+) -> SourceLinkedHarnCli {
+  const attested = trim(to_string(attested_revision ?? ""))
+  if regex_captures("^[0-9a-f]{40}$", attested) == [] {
+    throw {
+      error: "source_linked_harn_cli_unattested",
+      message: "the source-linked receipt attests no Harn revision, so the CLI at " + live.path
+        + " cannot be admitted.",
+      livePath: live.path,
+      liveRevision: live.revision,
+    }
+  }
+  const recorded_sha = trim(to_string(recorded?.sha256 ?? ""))
+  require_harn_cli_source_revision(attested, live)
+  if live.revision == "" && recorded_sha == "" {
+    throw {
+      error: "source_linked_harn_cli_unattested",
+      message: "the harn CLI at " + live.path
+        + " reports no source revision (locally built CLIs do not stamp one) and the receipt "
+        + "recorded no digest for it, so nothing binds this binary to the attested Harn "
+        + "revision "
+        + attested
+        + ". Re-run scripts/attest-source-linked-eval.harn with "
+        + "BURIN_HARN_BINARY set to this CLI.",
+      attestedRevision: attested,
+      livePath: live.path,
+      liveVersion: live.version,
+    }
+  }
+  // The digest decides when the CLI carries no revision, and is a second check
+  // when it does: two builds of one commit can still differ, and bytes run.
+  if recorded_sha != "" && recorded_sha != live.sha256 {
+    throw {
+      error: "source_linked_harn_cli_mismatch",
+      message: "the harn CLI at " + live.path + " is not the binary the receipt recorded: "
+        + "receipt records sha256 "
+        + recorded_sha
+        + ", live binary is sha256 "
+        + live.sha256,
+      attestedRevision: attested,
+      recordedSha256: recorded_sha,
+      liveSha256: live.sha256,
+      livePath: live.path,
+    }
+  }
+  return live
+}

@@ -1,0 +1,14 @@
+/** Harn's `sandbox.network` for one spawn: the routes the child was granted. */
+pub type SandboxNetworkGrants = {direct_network: bool, managed_proxy: bool}
+
+/** Harn's refusal facts, preserved without inferring paths from diagnostic text. */
+pub type ProcessSandboxRefusal = {
+  schema: "harn.process.sandbox_refusal.v1",
+  gate: "process_sandbox",
+  capability: "process.run",
+  mechanism: string,
+  reason: string,
+  resource: string?,
+  observability: string,
+  refused_paths: list<string>,
+}

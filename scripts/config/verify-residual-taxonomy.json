@@ -1,0 +1,53 @@
+[
+  {
+    "id": "fixture_or_toolchain_environment",
+    "family": "fixture_or_toolchain",
+    "markers_any": [
+      "available within module",
+      "xcrun",
+      "xcode-select",
+      "developer_dir",
+      "no space left",
+      "os error 28",
+      "command not found",
+      "could not find or load"
+    ]
+  },
+  {
+    "id": "missing_symbol_or_member",
+    "family": "grounding_recoverable",
+    "markers_any": [
+      "has no member",
+      "no member named",
+      "no field",
+      "cannot find",
+      "not found in this scope",
+      "undefined",
+      "unresolved",
+      "no such module",
+      "no module named",
+      "is not a member",
+      "unknown field",
+      "does not exist"
+    ]
+  },
+  {
+    "id": "module_system_or_verify_invocation",
+    "family": "grounding_recoverable",
+    "markers_any": [
+      "cannot use import statement outside a module",
+      "must use import to load es module",
+      "require() of es module",
+      "to load an es module",
+      "experimental-vm-modules",
+      "unknown file extension \".ts\"",
+      "err_require_esm"
+    ],
+    "marker_sets_all": [
+      ["syntaxerror", "export"],
+      ["syntax error", "export"],
+      ["module", "import"],
+      ["module", "export"]
+    ]
+  }
+]

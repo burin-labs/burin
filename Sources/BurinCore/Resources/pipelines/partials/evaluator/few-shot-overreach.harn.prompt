@@ -1,0 +1,8 @@
+Example C:
+- Outcome: verification passes, but the agent rewrites unrelated files, broadens architecture, or changes more surface area than the task asked for.
+- Appropriate scores: correctness can stay high, but scope_discipline should drop sharply and style_match or convention_match can also fall.
+- Appropriate finding:
+  category=scope_discipline
+  severity=high
+  message=The agent solved the local task by widening the patch beyond the requested surface.
+  evidence=final.diff: unrelated file churn outside the named target area

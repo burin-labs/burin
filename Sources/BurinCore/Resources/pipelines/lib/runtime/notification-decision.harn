@@ -1,0 +1,105 @@
+import { DecisionEvidence, DecisionRoute, DecisionRouter, router } from "std/decision"
+import { EvaluationPolicy } from "std/predicate"
+import { schema_contract } from "std/schema"
+
+pub type NotificationDecisionInput = {
+  event: "turn_complete" | "needs_input" | "failed",
+  session_title: string,
+  detail: string,
+}
+
+pub type NotificationHeadline = {
+  ok: bool,
+  headline: string,
+  urgency: "normal" | "attention",
+  decision_receipt: string,
+}
+
+fn headline(
+  input: NotificationDecisionInput,
+  evidence: DecisionEvidence,
+  suffix: string,
+  attention: bool,
+) -> NotificationHeadline {
+  const title = trim(input.session_title) == "" ? "Session" : trim(input.session_title)
+  return {
+    ok: true,
+    headline: "${title}: ${suffix}",
+    urgency: attention || input.event != "turn_complete" ? "attention" : "normal",
+    decision_receipt: evidence.receipt,
+  }
+}
+
+fn headline_route(
+  name: string,
+  meaning: string,
+  suffix: string,
+  minimum_probability: float,
+  attention: bool,
+) -> DecisionRoute<NotificationDecisionInput, NotificationHeadline> {
+  return {
+    name: name,
+    meaning: meaning,
+    minimum_probability: minimum_probability,
+    handle: { _harness: Harness, input: NotificationDecisionInput, evidence: DecisionEvidence ->
+      headline(input, evidence, suffix, attention)
+    },
+  }
+}
+
+/** Native models choose a headline template; the host still delivers every notification. */
+pub fn notification_router(
+  fs: HarnessFs,
+  evaluation: EvaluationPolicy,
+) -> DecisionRouter<NotificationDecisionInput, NotificationHeadline> {
+  return router(
+    {
+      id: "burin.notification_headline.v1",
+      input: schema_contract(schema_of(NotificationDecisionInput), []),
+      instructions: fs.render_prompt("notification-decision.harn.prompt", {}).trim(),
+      routes: [
+        headline_route(
+          "decision",
+          "A question asks the person to choose scope, requirements, a design, or a tradeoff.",
+          "needs a decision",
+          0.9,
+          true,
+        ),
+        headline_route(
+          "credentials",
+          "Work needs an API key, login, permission, or credential from the person.",
+          "needs access",
+          0.9,
+          true,
+        ),
+        headline_route(
+          "verification",
+          "A build, test, lint, or verification check failed or remains broken.",
+          "verification needs attention",
+          0.9,
+          true,
+        ),
+        headline_route(
+          "dependency",
+          "Work is blocked waiting for an external service, another task, or another person's action, excluding access credentials.",
+          "waiting on a dependency",
+          0.9,
+          true,
+        ),
+        headline_route(
+          "review",
+          "The update reports completed work ready for the person to inspect, with no reported failing checks or unresolved blocker.",
+          "ready for review",
+          0.95,
+          false,
+        ),
+      ],
+      policy: {
+        evaluation: evaluation,
+        applicability_accept: 0.9,
+        applicability_reject: 0.1,
+        minimum_margin: 0.15,
+      },
+    },
+  )
+}

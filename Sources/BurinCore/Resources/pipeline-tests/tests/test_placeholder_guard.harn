@@ -1,0 +1,103 @@
+// tests/test_placeholder_guard.harn
+//
+// The placeholder guard rolls back an edit that leaves a file with nothing but
+// stub or trivial content. It must never reject an edit to real code merely
+// because that code also contains a bare `pass`, a `# TODO` comment, or a
+// `NotImplementedError` elsewhere.
+import { scaffold_text_has_placeholder_body } from "../../pipelines/lib/runtime/template"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import { deterministic_edit_mocks, with_edit_workspace } from "./edit_test_fixtures"
+
+/** A real module shaped like the one a live run was refused on: logic plus a `pass` and a TODO. */
+fn real_python_module() -> string {
+  return join(
+    [
+      "import time",
+      "",
+      "class TimestampSigner:",
+      "    def unsign(self, value, max_age=None):",
+      "        try:",
+      "            ts_int = int(value)",
+      "        except ValueError:",
+      "            pass",
+      "        if max_age is not None:",
+      "            age = ts_int - int(time.time())",
+      "            if age > max_age:",
+      "                raise ValueError(\"expired\")",
+      "        return value",
+      "",
+      "    # TODO: Signature is incompatible because parameters were added",
+      "    def loads(self, s):",
+      "        raise NotImplementedError()",
+      "",
+    ],
+    "\n",
+  )
+}
+
+pipeline test_exact_patch_to_real_code_with_pass_and_todo_applies(harness: Harness) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "timed.py")
+      harness.fs.write_text(path, real_python_module())
+      const text = to_string(
+        agent_edit(
+          harness,
+          {
+            action: "exact_patch",
+            path: path,
+            old_string: "age = ts_int - int(time.time())",
+            new_string: "age = int(time.time()) - ts_int",
+          },
+        ),
+      )
+      assert(
+        !text.contains("placeholder or trivial content"),
+        "real code is not a stub; got: ${text}",
+      )
+      assert(
+        harness.fs.read_text(path).contains("age = int(time.time()) - ts_int"),
+        "the one-line fix must land on disk; got: ${text}",
+      )
+    },
+  )
+}
+
+pipeline test_create_of_stub_only_file_is_rolled_back_with_trigger_line(harness: Harness) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "service.py")
+      const text = to_string(
+        agent_edit(
+          harness,
+          {
+            action: "create",
+            path: path,
+            content:
+              "class Service:\n    def run(self):\n        # TODO: implement\n        pass\n",
+          },
+        ),
+      )
+      assert(
+        text.contains("placeholder or trivial content"),
+        "a stub-only file is refused; got: ${text}",
+      )
+      assert(text.contains("at line 3"), "the refusal names the first trigger line; got: ${text}")
+    },
+  )
+}
+
+pipeline test_trivial_assertion_is_not_substantive(harness: Harness) {
+  assert(
+    scaffold_text_has_placeholder_body(
+      harness,
+      "tests/test_service.py",
+      "def test_service():\n    assert True\n",
+    ),
+    "a test whose only assertion is `assert True` is still a placeholder",
+  )
+}

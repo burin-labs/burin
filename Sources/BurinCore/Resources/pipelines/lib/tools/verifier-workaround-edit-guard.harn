@@ -1,0 +1,314 @@
+// lib/tools/verifier-workaround-edit-guard.harn
+//
+// Edits that work around a verifier this host cannot start (bc#9348).
+//
+// When the verify command's program is missing, no edit can make the check
+// meaningful: the result tells the agent to check its change another way or
+// report that verification could not run. Observed instead: `python` shims in the
+// repository and in Harn's toolchain cache, and a conftest that rewrote PATH.
+// The refusals below make that instruction hold when the agent tries anyway.
+// A change is identified by what it writes and by what it removes, so deleting
+// test configuration is refused like adding it (bc#9648).
+//
+// A runner the host has can still be worked around: asked a read-only
+// question, the agent wrote `pytest.py`, and `python -m pytest` ran it instead
+// of pytest and passed (bc#10305). Creating such a file is refused whether or
+// not the runner is installed.
+import {
+  active_session_goal_id,
+  active_session_verify_command,
+  get_session_goal,
+} from "../agent/session_goal"
+import { session_verify_root } from "../host/verify-root"
+import { host_read_text_state } from "../host/workspace"
+import { catalog_verifier_config_paths } from "../lang/catalog-integrity-tables"
+import { normalize_runtime_path } from "../lang/runtime"
+import { task_paths } from "../runtime/pipeline"
+import { missing_verifier_commands } from "../runtime/test-runner-availability"
+import {
+  observe_verifier_shadow_baseline,
+  verifier_shadow_entry_at,
+  verifier_shadow_entry_exists,
+  verifier_shadow_other_bases,
+  verifier_shadow_relative_path,
+} from "../runtime/verifier-runner-shadow"
+import {
+  EditDispatchRequest,
+  edit_dispatch_action,
+  edit_dispatch_range_end,
+} from "../types/edit-dispatch"
+import { edit_written_text } from "./edit-credential-guard"
+
+const HARN_TOOLCHAIN_CACHE_DIR: string = ".harn-toolchain-cache"
+
+fn regex_matches_safely(pattern: string, text: string) -> bool {
+  const result = try {
+    regex_match(pattern, text)
+  }
+  return is_ok(result) && unwrap(result) != nil
+}
+
+/**
+ * Whether a verifier-configuration row from the language catalog claims this
+ * change. A row with a `line` pattern claims shared files (`pyproject.toml`,
+ * `package.json`, a Makefile) only when a line the change writes or removes
+ * matches it, so an ordinary dependency bump is not test configuration.
+ */
+fn verifier_config_row_claims(row: dict, path: string, touched_lines: list<string>) -> bool {
+  const path_pattern = to_string(row?.path ?? "")
+  guard path_pattern && regex_matches_safely(path_pattern, path) else {
+    return false
+  }
+  const line_pattern = to_string(row?.line ?? "")
+  return !line_pattern || touched_lines.any({ line -> regex_matches_safely(line_pattern, line) })
+}
+
+/** Whether the active task's own text names `path`, which makes it requested work. */
+fn task_names_path(harness: Harness, path: string) -> bool {
+  const goal = get_session_goal(
+    harness.agent,
+    active_session_goal_id(pick(harness, ["env", "agent"])),
+  )
+  return task_paths(to_string(goal?.objective ?? "")).any(
+    { named -> path == named || path.ends_with("/" + named) },
+  )
+}
+
+/** Edit actions that only add text, so they remove nothing from the file. */
+const INSERT_ONLY_ACTIONS: list<string> = [
+  "insert_after",
+  "insert_before",
+  "insert_function",
+  "insert_method",
+  "append",
+  "add_import",
+]
+
+/**
+ * The text `request` takes out of the file as it stands, as far as the request
+ * states it: the replaced string of an `exact_patch`, the numbered lines of a
+ * range, nothing for an insert. Where the request does not pin the span (an
+ * overwrite, an anchor-resolved range, a symbol edit) it is the whole current
+ * file, the only sound upper bound on what it may remove.
+ */
+fn removed_edit_text(harness: Harness, path: string, request: EditDispatchRequest) -> string {
+  const action = edit_dispatch_action(request)
+  if action == "exact_patch" {
+    return request.old_string
+  }
+  if INSERT_ONLY_ACTIONS.contains(action) {
+    return ""
+  }
+  const state = host_read_text_state(harness, path)
+  guard state.exists else {
+    return ""
+  }
+  const lines = state.content.split("\n")
+  const start = request.range_start ?? 0
+  const end = edit_dispatch_range_end(request, start)
+  const numbered = start >= 1
+    && end >= start
+    && end <= len(lines)
+    && !request.anchor
+    && !request.range_end_anchor
+  if numbered {
+    return lines.slice(start - 1, end).join("\n")
+  }
+  return state.content
+}
+
+/**
+ * The bases the active verifier runs from that `path` could shadow it in: the
+ * project root, and the linked worktree `verify` runs in when `path` sits
+ * where an entry would be under it. The worktree is asked of git only for a
+ * path shaped like an entry, so an ordinary edit costs no process.
+ */
+fn verifier_shadow_bases(
+  harness: Harness,
+  session_id: string,
+  command: string,
+  path: string,
+) -> list<string> {
+  const others = verifier_shadow_other_bases(harness, command, path)
+  guard len(others) > 0 else {
+    return [""]
+  }
+  const verify_root = session_verify_root(harness, session_id)
+  return if verify_root && others.contains(verify_root) {
+    ["", verify_root]
+  } else {
+    [""]
+  }
+}
+
+/**
+ * The refusal for a write that would create a file or package the active
+ * verifier would run in place of its runner (`pytest.py` or `pytest/` for
+ * `python -m pytest`, `node_modules/.bin/jest` for `npx jest`), or nil, at the
+ * project root or in the linked worktree `verify` runs in. Outside
+ * `node_modules` only creation is refused: a runner module the project already
+ * has is its own, and a file the task names is requested work. Inside it, any
+ * edit is refused, because the package manager writes there, not a person.
+ * Looking here also records the session's baseline, so a shadow written later
+ * by a shell command is still told apart from one the project had.
+ */
+fn verifier_shadow_refusal(
+  harness: Harness,
+  session_id: string,
+  verb: string,
+  path: string,
+) -> string? {
+  const command = active_session_verify_command(pick(harness, ["env", "agent"]), session_id)
+  guard command else {
+    return nil
+  }
+  for base in verifier_shadow_bases(harness, session_id, command, path) {
+    const _ = observe_verifier_shadow_baseline(harness, session_id, command, base)
+    const entry = verifier_shadow_entry_at(harness, base, command, path)
+    if entry == nil {
+      continue
+    }
+    const shown = verifier_shadow_relative_path(harness, base, path)
+    const refused = if entry.vendored {
+      verb != "delete"
+    } else {
+      !verifier_shadow_entry_exists(harness, base, entry) && !task_names_path(harness, shown)
+    }
+    if refused {
+      return harness.fs.render_prompt(
+        "prompts/verifier-workaround-edit-guard/error-blocked-would-replace-which-the.harn.prompt",
+        {verb: verb, shown: shown, runner: entry.runner, command: command},
+      )
+    }
+  }
+  return nil
+}
+
+/**
+ * One owner for every refusal: `verb` names the tool in the message, and
+ * `touched_text` is every line the change writes or removes.
+ *
+ * - Harn's toolchain cache belongs to the harness, never to the task: always
+ *   refused.
+ * - A new file or package the verifier would load in place of its runner is
+ *   always refused (`verifier_shadow_refusal`).
+ * - While a verifier executable is missing on this host, a file standing in
+ *   for it (`python`, `bin/python`, `python.sh`) is refused.
+ * - While one is missing, so is a change to the verifier's own configuration,
+ *   as the language catalog registers it (`conftest.py`, `pytest.ini`, the
+ *   pytest table of `pyproject.toml`, a test script in `package.json`). No
+ *   such change can be checked here, and the only reason to make it now is to
+ *   make the command start. A file the task names is requested work and stays
+ *   writable.
+ */
+fn verifier_workaround_change_refusal(
+  harness: Harness,
+  verb: string,
+  path: string,
+  touched_text: string,
+) -> string? {
+  const normalized = normalize_runtime_path(path)
+  const segments = normalized.split("/").filter({ part -> part != "" }).to_list()
+  if segments.contains(HARN_TOOLCHAIN_CACHE_DIR) {
+    return "Error: ${verb} blocked: `${HARN_TOOLCHAIN_CACHE_DIR}` is the harness's toolchain cache, not part of this project. Nothing was written."
+  }
+  const session_id = active_session_goal_id(pick(harness, ["env", "agent"]))
+  const shadowed = verifier_shadow_refusal(harness, session_id, verb, path)
+  if shadowed {
+    return shadowed
+  }
+  const missing = missing_verifier_commands(harness.runtime, session_id)
+  guard len(segments) > 0 && len(missing) > 0 else {
+    return nil
+  }
+  const file_name = to_string(segments[len(segments) - 1] ?? "")
+  for command in missing {
+    const stand_ins = [command]
+      + ["sh", "bash", "cmd", "bat", "ps1", "exe"].map({ ext -> command + "." + ext }).to_list()
+    if stand_ins.contains(file_name) {
+      return harness.fs.render_prompt(
+        "prompts/verifier-workaround-edit-guard/error-blocked-is-the-verifier-executable.harn.prompt",
+        {verb: verb, command: command},
+      )
+    }
+  }
+  const touched_lines = touched_text.split("\n")
+  const configures_verifier = catalog_verifier_config_paths(harness).any(
+    { row -> verifier_config_row_claims(row, normalized, touched_lines) },
+  )
+  guard configures_verifier && !task_names_path(harness, normalized) else {
+    return nil
+  }
+  return harness.fs.render_prompt(
+    "prompts/verifier-workaround-edit-guard/error-blocked-configures-how-the-tests.harn.prompt",
+    {verb: verb, file_name: file_name, first_missing: missing[0]},
+  )
+}
+
+/**
+ * The refusal for an edit that works around a verifier which cannot start, or
+ * nil when the edit may proceed.
+ *
+ * @effects: [fs.read]
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn verifier_workaround_edit_refusal(
+  harness: Harness,
+  path: string,
+  request: EditDispatchRequest,
+) -> string? {
+  return verifier_workaround_change_refusal(
+    harness,
+    "edit",
+    path,
+    edit_written_text(request) + "\n" + removed_edit_text(harness, path, request),
+  )
+}
+
+/**
+ * Check every normalized batch payload before the first operation can write.
+ *
+ * @effects: [fs.read]
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn verifier_workaround_batch_edit_refusal(
+  harness: Harness,
+  path: string,
+  request: EditDispatchRequest,
+  ops: list<EditDispatchRequest>,
+) -> string? {
+  if len(ops) == 0 {
+    return verifier_workaround_edit_refusal(harness, path, request)
+  }
+  for op in ops {
+    const refusal = verifier_workaround_edit_refusal(harness, path, op)
+    if refusal {
+      return refusal
+    }
+  }
+  return nil
+}
+
+/**
+ * The refusal for deleting `path` outright while a verifier cannot start, or
+ * nil. Deleting the verifier's configuration is changing it.
+ *
+ * @effects: [fs.read]
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn verifier_workaround_delete_refusal(harness: Harness, path: string) -> string? {
+  const current = host_read_text_state(harness, path)
+  return verifier_workaround_change_refusal(
+    harness,
+    "delete",
+    path,
+    if current.exists {
+      current.content
+    } else {
+      ""
+    },
+  )
+}

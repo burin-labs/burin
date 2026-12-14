@@ -1,0 +1,80 @@
+/** Normalize bundled and project language profiles at their shared boundary. */
+pub fn alias_language_field(entry: dict, snake_key: string, camel_key: string) -> dict {
+  let aliased = entry ?? {}
+  if !aliased[snake_key] && aliased[camel_key] {
+    aliased[snake_key] = aliased[camel_key]
+  }
+  if !aliased[camel_key] && aliased[snake_key] {
+    aliased[camel_key] = aliased[snake_key]
+  }
+  return aliased
+}
+
+/** Alias the language profile's supported snake_case and camelCase fields once. */
+pub fn normalized_language_entry(entry: dict) -> dict {
+  let normalized = entry ?? {}
+  for pair in [
+    {snake: "test_file_patterns", camel: "testFilePatterns"},
+    {snake: "import_prefixes", camel: "importPrefixes"},
+    {snake: "import_path_regex", camel: "importPathRegex"},
+    {snake: "test_frameworks", camel: "testFrameworks"},
+    {snake: "test_helper_names", camel: "testHelperNames"},
+    {snake: "resolve_extensions", camel: "resolveExtensions"},
+    {snake: "test_commands", camel: "testCommands"},
+    {snake: "test_file_command", camel: "testFileCommand"},
+    {snake: "build_commands", camel: "buildCommands"},
+    {snake: "warm_build", camel: "warmBuild"},
+    {snake: "fast_check", camel: "fastCheck"},
+    {snake: "static_check", camel: "staticCheck"},
+    {snake: "coverage_check", camel: "coverageCheck"},
+    {snake: "authoritative_check", camel: "authoritativeCheck"},
+    {snake: "dependency_resolve", camel: "dependencyResolve"},
+    {snake: "default_test_imports", camel: "defaultTestImports"},
+    {snake: "assertion_patterns", camel: "assertionPatterns"},
+    {snake: "inline_test_source_patterns", camel: "inlineTestSourcePatterns"},
+    {snake: "inline_test_scope_patterns", camel: "inlineTestScopePatterns"},
+    {snake: "assertion_matchers", camel: "assertionMatchers"},
+    {snake: "skip_vectors", camel: "skipVectors"},
+    {snake: "trivial_assertion_patterns", camel: "trivialAssertionPatterns"},
+    {snake: "test_runner_stub_names", camel: "testRunnerStubNames"},
+    {snake: "workspace_test_commands", camel: "workspaceTestCommands"},
+    {snake: "scaffold_stub", camel: "scaffoldStub"},
+    {snake: "trivial_body", camel: "trivialBody"},
+    {snake: "placeholder_declaration", camel: "placeholderDeclaration"},
+    {snake: "test_placeholder_declaration", camel: "testPlaceholderDeclaration"},
+    {snake: "compile_error_patterns", camel: "compileErrorPatterns"},
+    {snake: "test_filter_template", camel: "testFilterTemplate"},
+    {snake: "test_filter_disabled", camel: "testFilterDisabled"},
+    {snake: "passed_count_patterns", camel: "passedCountPatterns"},
+    {snake: "failed_count_patterns", camel: "failedCountPatterns"},
+    {snake: "test_pass_indicators", camel: "testPassIndicators"},
+    {snake: "namespace_pattern", camel: "namespacePattern"},
+    {snake: "namespace_template", camel: "namespaceTemplate"},
+    {snake: "namespace_derivation", camel: "namespaceDerivation"},
+    {snake: "test_namespace_sharing", camel: "testNamespaceSharing"},
+    {snake: "namespace_warning", camel: "namespaceWarning"},
+    {snake: "failed_test_name_patterns", camel: "failedTestNamePatterns"},
+    {snake: "test_framework_parsers", camel: "testFrameworkParsers"},
+    {snake: "toolchain_version", camel: "toolchainVersion"},
+    {snake: "entry_point_files", camel: "entryPointFiles"},
+    {snake: "package_manifests", camel: "packageManifests"},
+    {snake: "project_checks", camel: "projectChecks"},
+    {snake: "source_corroborated_manifests", camel: "sourceCorroboratedManifests"},
+    {snake: "build_integration", camel: "buildIntegration"},
+    {snake: "test_directory_names", camel: "testDirectoryNames"},
+    {snake: "test_scoping_hint", camel: "testScopingHint"},
+    {snake: "namespace_roots", camel: "namespaceRoots"},
+    {snake: "forbidden_import_rules", camel: "forbiddenImportRules"},
+    {snake: "missing_dependency_recovery_clause", camel: "missingDependencyRecoveryClause"},
+    {snake: "manifest_build_thrash_advisory", camel: "manifestBuildThrashAdvisory"},
+    {snake: "multiline_string", camel: "multilineString"},
+    {snake: "task_intent_aliases", camel: "taskIntentAliases"},
+    {snake: "test_symbol_prefix", camel: "testSymbolPrefix"},
+    {snake: "test_symbol_case", camel: "testSymbolCase"},
+    {snake: "line_comment", camel: "lineComment"},
+    {snake: "diagnostic_categories", camel: "diagnosticCategories"},
+  ] {
+    normalized = alias_language_field(normalized, pair.snake ?? "", pair.camel ?? "")
+  }
+  return normalized
+}

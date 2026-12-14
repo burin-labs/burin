@@ -1,0 +1,576 @@
+// lib/eval/runner.harn
+//
+// Pipeline-side port of `Sources/BurinCore/Harn/HarnEvalRunner.swift`
+// (deleted in #824 / P8). Resolves an eval selector, builds the harn
+// argv for the matching backend, drives the run via `process.exec`
+// (with mode `argv`), persists the canonical artifact set under
+// `<output_root>/<run_id>/`, and returns the same envelope shape the
+// Swift runner emitted so `burin headless eval` callers, the burin-portal,
+// and the `release-fixture --shadow` consumers see no contract drift.
+//
+// Selector resolution mirrors the Swift implementation:
+//   • If `kind` is explicit: trust it; look up the path under the
+//     project root or among the known fixture roots.
+//   • If `kind` is missing: existing path on disk → infer (directory
+//     → release-crystallization when manifest.json mentions
+//     `release_harn.crystallization_input`, else merge-captain;
+//     `harn.eval.toml` / `*.toml` file → eval-pack; other file → merge-captain
+//     replay).
+//   • Otherwise: search `$BURIN_HARN_REPO_ROOT`, `~/projects/harn`,
+//     `<project_root>/../harn` for the named fixture in this order:
+//       crates/harn-vm/tests/fixtures/<sel>/manifest.json
+//         → release-crystallization
+//       examples/merge_captain/<sel>             → merge-captain mock
+//       examples/personas/merge_captain/transcripts/<sel>.jsonl
+//         → merge-captain replay
+import { run_artifact_path, run_artifacts_from_dir } from "std/run_artifacts"
+import { host_process_run } from "../host/process"
+import { host_file_exists, host_read_text, host_write_file } from "../host/workspace"
+
+/** Canonical selector kind for merge-captain fixture and transcript runs. */
+pub fn kind_merge_captain() -> string {
+  return "merge_captain"
+}
+
+/** Canonical selector kind for harn eval-pack TOML files. */
+pub fn kind_eval_pack() -> string {
+  return "eval_pack"
+}
+
+/** Canonical selector kind for release crystallization fixture directories. */
+pub fn kind_release_crystallization() -> string {
+  return "release_crystallization"
+}
+
+/** Normalize the human-friendly `--kind` value to the canonical token. */
+pub fn normalize_kind(raw: string) -> string {
+  const value = raw.lower()
+  if value == "merge-captain" || value == "merge_captain" || value == "merge" {
+    return kind_merge_captain()
+  }
+  if value == "eval-pack" || value == "eval_pack" || value == "pack" {
+    return kind_eval_pack()
+  }
+  if value == "release" || value == "release-crystallization"
+    || value == "release_crystallization"
+    || value == "crystallization" {
+    return kind_release_crystallization()
+  }
+  return ""
+}
+
+// ─── Path helpers ───────────────────────────────────────────────────
+/** Replace a leading `~` with `$HOME` if set. */
+pub fn expand_tilde(env: HarnessEnv, path: string) -> string {
+  guard path else {
+    return ""
+  }
+  if path == "~" {
+    return env.get("HOME") ?? "~"
+  }
+  if path.starts_with("~/") {
+    const home = env.get("HOME") ?? ""
+    if home {
+      return home + path[1:]
+    }
+  }
+  return path
+}
+
+/** Resolve a path relative to `base` when it is not already absolute. */
+pub fn resolve_path(env: HarnessEnv, path: string, base: string) -> string {
+  const expanded = expand_tilde(env, path)
+  if expanded.starts_with("/") {
+    return expanded
+  }
+  if base {
+    return path_join(base, expanded) ?? expanded
+  }
+  return expanded
+}
+
+/** Sanitize a path component (allowlist [a-zA-Z0-9._-]; fallback "run"). */
+pub fn sanitize_component(raw: string) -> string {
+  const trimmed = raw.trim()
+  guard trimmed else {
+    return "run"
+  }
+  const bytes = trimmed.split("")
+  let out: list = []
+  for ch in bytes {
+    const lower = ch.lower()
+    const is_alpha = lower >= "a" && lower <= "z"
+    const is_digit = ch >= "0" && ch <= "9"
+    const is_safe = ch == "." || ch == "_" || ch == "-"
+    if is_alpha || is_digit || is_safe {
+      out = out + [ch]
+    } else {
+      out = out + ["-"]
+    }
+  }
+  const joined = join(out, "")
+  const stripped = strip_trailing_punct(strip_leading_punct(joined))
+  if stripped == "" {
+    return "run"
+  }
+  return stripped
+}
+
+fn strip_leading_punct(value: string) -> string {
+  let result = value
+  while result.starts_with(".") || result.starts_with("_") || result.starts_with("-") {
+    result = result[1:]
+  }
+  return result
+}
+
+fn strip_trailing_punct(value: string) -> string {
+  let result = value
+  while result.ends_with(".") || result.ends_with("_") || result.ends_with("-") {
+    result = result[:len(result) - 1]
+  }
+  return result
+}
+
+/** Search roots for known fixture selectors, deduplicated and standardized. */
+pub fn candidate_harn_roots(env: HarnessEnv, project_root: string) -> list {
+  let seen: dict = {}
+  let out: list = []
+  const env_root = (env.get("BURIN_HARN_REPO_ROOT") ?? "").trim()
+  if env_root {
+    const resolved = resolve_path(env, env_root, project_root)
+    if !seen[resolved] {
+      seen = seen + {[resolved]: true}
+      out = out + [resolved]
+    }
+  }
+  const home = env.get("HOME") ?? ""
+  if home {
+    const p = path_join(home, "projects/harn") ?? ""
+    if p && !seen[p] {
+      seen = seen + {[p]: true}
+      out = out + [p]
+    }
+  }
+  if project_root {
+    const p = path_join(project_root, "../harn") ?? ""
+    if p && !seen[p] {
+      seen = seen + {[p]: true}
+      out = out + [p]
+    }
+  }
+  return out
+}
+
+/**
+ * ─── Resolved-selector shape ────────────────────────────────────────
+ */
+pub type EvalRunArtifactPaths = {
+  command: string,
+  stdout: string,
+  stderr: string,
+  summary: string,
+  harn_summary: string,
+  transcript: string,
+  receipt: string,
+  state_machine_report: string,
+  bundle: string,
+  workflow: string,
+  report: string,
+  eval_pack: string,
+}
+
+/**
+ * `kind` is one of the kind_* constants; `backend` is "mock" / "replay"
+ * / "" (only meaningful for merge-captain runs); `display_name` is what
+ * we sanitize into the default run id; `source_path` is what we pass
+ * to the harn binary.
+ */
+fn make_resolved(kind: string, source_path: string, backend: string, display_name: string) -> dict {
+  return {kind: kind, source_path: source_path, backend: backend, display_name: display_name}
+}
+
+/** Infer (kind, backend) from a path that exists on disk. */
+pub fn infer_from_existing_path(harness: Harness, path: string) -> dict {
+  if host_is_dir(harness, path) {
+    const manifest = path_join(path, "manifest.json") ?? ""
+    if manifest && host_file_exists(harness, manifest) {
+      const text = host_read_text(harness, manifest)
+      if text && text.contains("release_harn.crystallization_input") {
+        return {kind: kind_release_crystallization(), backend: ""}
+      }
+    }
+    return {kind: kind_merge_captain(), backend: "mock"}
+  }
+  const lower = path.lower()
+  if lower.ends_with("harn.eval.toml") || lower.ends_with(".toml") {
+    return {kind: kind_eval_pack(), backend: ""}
+  }
+  return {kind: kind_merge_captain(), backend: "replay"}
+}
+
+fn host_is_dir(harness: Harness, path: string) -> bool {
+  if !host_file_exists(harness, path) {
+    return false
+  }
+  // A file-path with file_exists==true and an empty list-dir result is
+  // unambiguous: it's a file, not a directory. list_dir on a file
+  // throws (caught below), giving an empty list. To disambiguate, try
+  // stat() via the native Rust builtin.
+  const meta = try {
+    harness.fs.stat(path)
+  } catch {
+    {}
+  }
+  return meta?.is_dir ?? false
+}
+
+/** Try to resolve a known fixture selector under the harn roots. */
+pub fn resolve_known_selector(harness: Harness, selector: string, project_root: string) -> dict {
+  for root in candidate_harn_roots(harness.env, project_root) {
+    const release_fixture = path_join(root, "crates/harn-vm/tests/fixtures/" + selector) ?? ""
+    const release_manifest = path_join(release_fixture, "manifest.json") ?? ""
+    if release_manifest && host_file_exists(harness, release_manifest) {
+      return make_resolved(kind_release_crystallization(), release_fixture, "", selector)
+    }
+    const playground = path_join(root, "examples/merge_captain/" + selector) ?? ""
+    if playground && host_file_exists(harness, playground) {
+      return make_resolved(kind_merge_captain(), playground, "mock", selector)
+    }
+    const transcript = path_join(
+      root,
+      "examples/personas/merge_captain/transcripts/" + selector + ".jsonl",
+    )
+      ?? ""
+    if transcript && host_file_exists(harness, transcript) {
+      return make_resolved(kind_merge_captain(), transcript, "replay", selector)
+    }
+  }
+  return {}
+}
+
+/**
+ * Full selector → resolved-selector resolution matching the Swift
+ * `HarnEvalRunner.resolveSelector`. `explicit_kind` is the empty
+ * string when the caller didn't pass `--kind`.
+ */
+pub fn resolve_selector(
+  harness: Harness,
+  selector: string,
+  explicit_kind: string,
+  project_root: string,
+) -> dict {
+  const trimmed = selector.trim()
+  guard trimmed else {
+    return {}
+  }
+  const source_path = resolve_path(harness.env, trimmed, project_root)
+  if explicit_kind {
+    if host_file_exists(harness, source_path) {
+      const inferred = infer_from_existing_path(harness, source_path)
+      const backend = backend_for_explicit_kind(
+        harness,
+        explicit_kind,
+        source_path,
+        inferred?.backend ?? "",
+      )
+      return make_resolved(explicit_kind, source_path, backend, basename(source_path) ?? trimmed)
+    }
+    const known = resolve_known_selector(harness, trimmed, project_root)
+    if len(keys(known)) > 0 {
+      const backend = backend_for_explicit_kind(
+        harness,
+        explicit_kind,
+        known?.source_path ?? "",
+        known?.backend ?? "",
+      )
+      return make_resolved(
+        explicit_kind,
+        known?.source_path ?? "",
+        backend,
+        known?.display_name ?? trimmed,
+      )
+    }
+    return {}
+  }
+  if host_file_exists(harness, source_path) {
+    const inferred = infer_from_existing_path(harness, source_path)
+    return make_resolved(
+      inferred?.kind ?? kind_merge_captain(),
+      source_path,
+      inferred?.backend ?? "",
+      basename(source_path) ?? trimmed,
+    )
+  }
+  const known = resolve_known_selector(harness, trimmed, project_root)
+  if len(keys(known)) > 0 {
+    return known
+  }
+  return {}
+}
+
+fn backend_for_explicit_kind(
+  harness: Harness,
+  kind: string,
+  source_path: string,
+  default_backend: string,
+) -> string {
+  if kind != kind_merge_captain() {
+    return ""
+  }
+  if default_backend {
+    return default_backend
+  }
+  if !source_path {
+    return ""
+  }
+  const inferred = infer_from_existing_path(harness, source_path)
+  return inferred?.backend ?? ""
+}
+
+// ─── Run-directory + artifact paths ─────────────────────────────────
+/** Default run id: `<kind>-<sanitized-display-name>-<isoish-utc>`. */
+pub fn default_run_id(clock: HarnessClock, kind: string, display_name: string) -> string {
+  const stamp = date_format(clock.timestamp(), "%Y%m%dT%H%M%SZ") ?? ""
+  return kind + "-" + sanitize_component(display_name) + "-" + stamp
+}
+
+/**
+ * Resolve the output root (defaults to `<project>/.burin/harn-evals`)
+ * and the run directory beneath it, creating both. Returns
+ * `{output_root, run_directory}`.
+ */
+pub fn ensure_run_directory(
+  harness: {clock: HarnessClock, env: HarnessEnv},
+  project_root: string,
+  output_root_override: string,
+  run_id: string,
+  kind: string,
+  display_name: string,
+) -> dict {
+  const default_root = path_join(project_root, ".burin/harn-evals") ?? ""
+  const root = if output_root_override {
+    resolve_path(harness.env, output_root_override, project_root)
+  } else {
+    default_root
+  }
+  host_call("workspace.create_directory", {path: root})
+  const final_run_id = if run_id {
+    run_id
+  } else {
+    default_run_id(harness.clock, kind, display_name)
+  }
+  const run_directory = path_join(root, sanitize_component(final_run_id)) ?? ""
+  host_call("workspace.create_directory", {path: run_directory})
+  return {output_root: root, run_directory: run_directory, run_id: final_run_id}
+}
+
+/**
+ * Build the artifact-path dict matching `HarnEvalRunArtifacts`.
+ *
+ * Path construction routes through `std/run_artifacts::run_artifact_path`
+ * (added in burin-labs/harn#2089, available since Harn v0.8.28). The
+ * stdlib helper applies the same `path_join`/`path_normalize` logic the
+ * inline version did, and additionally rejects absolute paths and `..`
+ * traversal in the artifact name segment. The artifact-name dictionary
+ * is kept Burin-specific (HarnEvalRunArtifacts compatibility) — the
+ * canonical Burin output contract is unchanged.
+ */
+pub fn artifact_paths(run_directory: string, kind: string) -> EvalRunArtifactPaths {
+  // `run_artifacts_from_dir` returns a fully-typed `RunArtifactsRun` that
+  // `run_artifact_path` accepts. The derived `root`/`paths` aren't used here
+  // — we only need `.dir` for the path-join + traversal-guard logic — but
+  // satisfying the public type lets us keep the safety check the stdlib
+  // helper performs on the artifact-name segment.
+  const run = run_artifacts_from_dir(kind, run_directory)
+  const mc = kind == kind_merge_captain()
+  const rc = kind == kind_release_crystallization()
+  return {
+    command: run_artifact_path(run, "command.json"),
+    stdout: run_artifact_path(run, "stdout.txt"),
+    stderr: run_artifact_path(run, "stderr.txt"),
+    summary: run_artifact_path(run, "run.json"),
+    harn_summary: if mc {
+      run_artifact_path(run, "harn-summary.json")
+    } else {
+      ""
+    },
+    transcript: if mc {
+      run_artifact_path(run, "event_log.jsonl")
+    } else {
+      ""
+    },
+    receipt: if mc {
+      run_artifact_path(run, "receipt.json")
+    } else {
+      ""
+    },
+    state_machine_report: if mc {
+      run_artifact_path(run, "state-machine-report.json")
+    } else {
+      ""
+    },
+    bundle: if rc {
+      run_artifact_path(run, "candidate-bundle")
+    } else {
+      ""
+    },
+    workflow: if rc {
+      run_artifact_path(run, "workflow.harn")
+    } else {
+      ""
+    },
+    report: if rc {
+      run_artifact_path(run, "report.json")
+    } else {
+      ""
+    },
+    eval_pack: if rc {
+      run_artifact_path(run, "harn.eval.toml")
+    } else {
+      ""
+    },
+  }
+}
+
+// ─── Command building ───────────────────────────────────────────────
+/** Build the `argv` list to pass to `host_process_run`. */
+pub fn build_command(
+  harn_binary: string,
+  resolved: dict,
+  request: dict,
+  artifacts: EvalRunArtifactPaths,
+) -> list {
+  const {kind = "", source_path = ""} = resolved ?? {}
+  if kind == kind_merge_captain() {
+    const backend = if resolved?.backend ?? "" {
+      resolved?.backend
+    } else {
+      "replay"
+    }
+    const watch = request?.watch ?? false
+    const max_sweeps_raw = to_int(request?.max_sweeps) ?? 1
+    const max_sweeps = if max_sweeps_raw < 1 {
+      1
+    } else {
+      max_sweeps_raw
+    }
+    let args: list = [
+      harn_binary,
+      "merge-captain",
+      "run",
+      "--backend",
+      backend,
+      source_path,
+      if watch {
+        "--watch"
+      } else {
+        "--once"
+      },
+      "--max-sweeps",
+      to_string(max_sweeps),
+      "--transcript-out",
+      artifacts.transcript,
+      "--receipt-out",
+      artifacts.receipt,
+      "--summary-out",
+      artifacts.harn_summary,
+      "--no-stdout",
+    ]
+    const route = request?.model_route ?? ""
+    if route {
+      args = args + ["--model-route", route]
+    }
+    const tier = request?.timeout_tier ?? ""
+    if tier {
+      args = args + ["--timeout-tier", tier]
+    }
+    return args
+  }
+  if kind == kind_eval_pack() {
+    return [harn_binary, "test", "package", "--evals", "--json"]
+  }
+  if kind == kind_release_crystallization() {
+    let args: list = [
+      harn_binary,
+      "crystallize",
+      "ingest",
+      "--from",
+      source_path,
+      "--bundle",
+      artifacts.bundle,
+      "--out",
+      artifacts.workflow,
+      "--report",
+      artifacts.report,
+      "--eval-pack",
+      artifacts.eval_pack,
+    ]
+    if request?.shadow ?? false {
+      args = args + ["--shadow"]
+    }
+    return args
+  }
+  return [harn_binary]
+}
+
+// ─── Audit re-run (merge-captain) ──────────────────────────────────
+/**
+ * Re-run `merge-captain audit` against the transcript a successful
+ * (or partially successful) merge-captain run wrote and persist the
+ * JSON report alongside the rest of the artifacts. Mirrors the Swift
+ * `runMergeCaptainAudit` helper — the audit only runs when the
+ * transcript file exists, and `--json` is forwarded so the report
+ * parses as a structured payload.
+ */
+pub fn run_merge_captain_audit(
+  harness: Harness,
+  harn_binary: string,
+  transcript_path: string,
+  report_path: string,
+  project_root: string,
+  timeout_seconds: int,
+) -> dict {
+  guard transcript_path && report_path else {
+    return {success: false, exit_code: -1, body: ""}
+  }
+  if !host_file_exists(harness, transcript_path) {
+    return {success: false, exit_code: -1, body: ""}
+  }
+  const result = host_process_run(
+    harness,
+    [harn_binary, "merge-captain", "audit", transcript_path, "--json"],
+    project_root,
+    "inherit",
+    timeout_seconds * 1000,
+  )
+  const {stdout = "", stderr = ""} = result ?? {}
+  const body = if stdout {
+    stdout
+  } else {
+    stderr
+  }
+  host_write_file(harness, report_path, body, true, false)
+  return {success: result.exit_code == 0, exit_code: result.exit_code, body: body}
+}
+
+// ─── Notes ───────────────────────────────────────────────────────────
+/**
+ * The human-friendly hint we attach to the run.json envelope when an
+ * eval run fails. Mirrors `HarnEvalRunner.note(for:processResult:)`.
+ */
+pub fn failure_note(kind: string, exit_code: int) -> string {
+  if exit_code == 0 {
+    return ""
+  }
+  if kind == kind_merge_captain() {
+    return "Open event_log.jsonl and state-machine-report.json in the artifact directory to inspect the failed Merge Captain run."
+  }
+  if kind == kind_eval_pack() {
+    return "Open stdout.txt and stderr.txt in the artifact directory to inspect the failed eval pack run."
+  }
+  if kind == kind_release_crystallization() {
+    return "Open report.json and candidate-bundle in the artifact directory to inspect the failed crystallization import."
+  }
+  return ""
+}

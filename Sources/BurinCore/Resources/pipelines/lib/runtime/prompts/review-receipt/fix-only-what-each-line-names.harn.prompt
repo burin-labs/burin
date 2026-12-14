@@ -1,0 +1,2 @@
+
+Fix only what each line names and call emit_review again with the SAME findings and summary; nothing else has to be redone. A resolution row is {fingerprint, verdict, head_sha, evidence}, plus `dispute: {verdict: does_not_hold, reason}` on a still_open row for a finding the author replied to, or `dispute: {verdict: holds, reason}` on a no_longer_applies row when the reply is right; verdict is one of fixed_at, no_longer_applies, still_open, unverified, and head_sha is {{ head_sha }}. If you genuinely cannot re-check one, send `unverified` for it with the reason.

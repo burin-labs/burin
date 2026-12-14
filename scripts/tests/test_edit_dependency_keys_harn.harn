@@ -1,0 +1,67 @@
+import {
+  edit_arg_aliases,
+  edit_dependency_key_params,
+  edit_dependency_range_params,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/tools/dependency-keys"
+
+pipeline test_edit_dependency_keys_track_dispatch_target_aliases() {
+  const keys = edit_dependency_key_params()
+  for key in [
+    "anchor",
+    "old_string",
+    "function_name",
+    "symbol_name",
+    "name",
+    "class",
+    "signature",
+    "import_statement",
+  ] {
+    assert(contains(keys, key), "edit dependency key params include `${key}`")
+  }
+  for key in [
+    "action",
+    "content",
+    "new_string",
+    "new",
+    "new_text",
+    "new_body",
+    "body",
+    "range_start",
+    "range_end",
+    "position",
+    "class_name",
+    "type",
+    "enclosing",
+    "owner",
+    "statement",
+    "import",
+    "old",
+  ] {
+    assert(
+      !contains(keys, key),
+      "edit dependency key params exclude replacement/control key `${key}`",
+    )
+  }
+  const ranges = edit_dependency_range_params()
+  assert(len(ranges) == 1, "edit dependency exposes one canonical range interval")
+  assert(ranges[0].start == "range_start", "range interval start is canonical range_start")
+  assert(ranges[0].end == "range_end", "range interval end is canonical range_end")
+  const aliases = edit_arg_aliases()
+  for entry in [
+    {alias: "old", canonical: "old_string"},
+    {alias: "statement", canonical: "import_statement"},
+    {alias: "import", canonical: "import_statement"},
+    {alias: "class_name", canonical: "class"},
+    {alias: "type", canonical: "class"},
+    {alias: "enclosing", canonical: "class"},
+    {alias: "owner", canonical: "class"},
+    {alias: "start", canonical: "range_start"},
+    {alias: "end", canonical: "range_end"},
+    {alias: "line", canonical: "range_start"},
+  ] {
+    assert(
+      aliases[entry.alias] == entry.canonical,
+      "edit arg alias `${entry.alias}` folds to `${entry.canonical}`",
+    )
+  }
+}

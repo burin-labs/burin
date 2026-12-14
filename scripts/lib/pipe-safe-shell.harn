@@ -1,0 +1,180 @@
+// scripts/lib/pipe-safe-shell.harn
+//
+// PIPE-SAFE foreground shell execution for build/verify commands.
+//
+// WHY: `command_run` captures a child's stdout/stderr through PIPES and only
+// returns once those pipes reach EOF. A build/verify command that spawns helper
+// processes (SwiftPM build helpers, JVM/Gradle daemons, dotnet build servers,
+// test runners) hands the pipe write-ends to those children; if any of them
+// outlives the direct shell — or survives the timeout kill, which cannot
+// reliably reach detached grandchildren — the pipe never sees EOF and the eval
+// driver blocks inside the hostlib drain forever, `timeout_ms` notwithstanding.
+//
+// THE FIX: never hand the harness pipes to the command tree at all. The wrapped
+// command's FIRST action is `exec > <sink-file> 2>&1`, which atomically replaces
+// the shell's stdout/stderr with a temp file, closing the pipe write-ends. Every
+// descendant inherits the FILE, not the pipe, so:
+//   - the harness pipes hit EOF the instant the direct shell exits (or is
+//     killed on timeout), making `timeout_ms` reliable again, and
+//   - a leftover daemon can at worst keep appending to an unlinked temp file —
+//     it can never wedge the eval driver.
+// After the run the sink is read back (bounded, whole lines) and substituted
+// into the result dict as `stdout`/`combined`, so callers keep reading the same
+// fields they always did. Exit code / status / timed_out are untouched.
+import { command_run } from "std/command"
+
+/** Source bytes are exact sink custody; retained bytes describe returned UTF-8 text. */
+pub type PipeSafeSinkRead = {
+  kind: "observed",
+  output: string,
+  source_byte_count: int,
+  retained_byte_count: int,
+  clipped: bool,
+} \
+  | {kind: "missing", error: string} \
+  | {kind: "unreadable", error: string} \
+  | {kind: "cleanup_failed", error: string}
+
+pub fn pipe_safe_text_byte_count(text: string) -> int {
+  return bytes_len(bytes_from_string(text))
+}
+
+fn shell_quote(value: string) -> string {
+  return "'" + replace(value ?? "", "'", "'\\''") + "'"
+}
+
+/**
+ * Wrap `command` so ALL of its output (and its descendants' output) goes to
+ * `sink_path` instead of the harness capture pipes. POSIX `exec` with only
+ * redirections rebinds the current shell's fds; the original command then runs
+ * unchanged with the file as fd 1/2.
+ */
+pub fn pipe_safe_command(command: string, sink_path: string) -> string {
+  return "exec >" + shell_quote(sink_path) + " 2>&1\n" + to_string(command ?? "")
+}
+
+/** A unique sink inside the process sandbox's writable workspace temp root. */
+pub fn pipe_safe_output_sink(harness: {fs: HarnessFs, random: HarnessRandom}) -> string {
+  return path_join(
+    harness.fs.workspace_temp_dir(),
+    "burin-pipe-safe-" + harness.random.uuid() + ".log",
+  )
+}
+
+/**
+ * Read and delete the sink, clipping to at most `max_bytes` WHOLE lines (a
+ * truncated tail line is dropped rather than cut mid-line). `max_bytes <= 0`
+ * means unbounded. The closed result keeps an observed zero-byte file distinct
+ * from a missing or unreadable measurement instrument.
+ */
+pub fn read_pipe_safe_sink(fs: HarnessFs, sink_path: string, max_bytes: int) -> PipeSafeSinkRead {
+  const presence = try {
+    fs.exists(sink_path)
+  }
+  if is_err(presence) {
+    return {
+      kind: "unreadable",
+      error: "pipe-safe sink presence check failed: " + to_string(unwrap_err(presence)),
+    }
+  }
+  if !unwrap(presence) {
+    return {kind: "missing", error: "pipe-safe sink was not created"}
+  }
+  const bytes = try {
+    fs.read_bytes(sink_path)
+  }
+  if is_err(bytes) {
+    return {
+      kind: "unreadable",
+      error: "pipe-safe sink read failed: " + to_string(unwrap_err(bytes)),
+    }
+  }
+  const source_bytes = unwrap(bytes)
+  const source_byte_count = len(source_bytes)
+  const text = bytes_to_string_lossy(source_bytes)
+  const decoded_byte_count = pipe_safe_text_byte_count(text)
+  const cleanup = try {
+    fs.delete(sink_path)
+  }
+  if is_err(cleanup) {
+    return {
+      kind: "cleanup_failed",
+      error: "pipe-safe sink cleanup failed: " + to_string(unwrap_err(cleanup)),
+    }
+  }
+  if max_bytes <= 0 || decoded_byte_count <= max_bytes {
+    return {
+      kind: "observed",
+      output: text,
+      source_byte_count: source_byte_count,
+      retained_byte_count: decoded_byte_count,
+      clipped: false,
+    }
+  }
+  let kept = []
+  let used = 0
+  for line in split(text, "\n") {
+    const separator_bytes = if len(kept) == 0 {
+      0
+    } else {
+      1
+    }
+    const cost = separator_bytes + pipe_safe_text_byte_count(line)
+    if used + cost > max_bytes {
+      break
+    }
+    kept = kept + [line]
+    used = used + cost
+  }
+  const retained = join(kept, "\n")
+  return {
+    kind: "observed",
+    output: retained,
+    source_byte_count: source_byte_count,
+    retained_byte_count: pipe_safe_text_byte_count(retained),
+    clipped: true,
+  }
+}
+
+pub fn pipe_safe_result_output_observed(result: dict) -> bool {
+  const custody = result?.output_custody
+  return custody?.kind == "observed"
+}
+
+pub fn pipe_safe_result_custody_reason(result: dict) -> string {
+  const custody = result?.output_custody
+  if custody == nil {
+    return "missing_custody_receipt: pipe-safe result carried no output custody receipt"
+  }
+  if custody?.kind == "observed" {
+    return ""
+  }
+  return to_string(custody?.kind ?? "unknown") + ": " + to_string(custody?.error ?? "")
+}
+
+/**
+ * Drop-in replacement for a foreground `command_run` in shell mode. Takes the
+ * SAME spec/options, redirects the command tree's output to a temp sink, and
+ * returns the command_run result with `stdout`/`combined` filled from the sink
+ * (`stderr` is folded into it — the sink is a 2>&1 merge, matching how verify
+ * callers already concatenate the two). `capture.max_inline_bytes` bounds the
+ * inlined text exactly as it bounded the piped capture.
+ */
+pub fn run_pipe_safe_shell(harness: Harness, spec: dict, options: dict) -> dict {
+  const sink = pipe_safe_output_sink(pick(harness, ["fs", "random"]))
+  const raw_command = to_string(spec?.command ?? "")
+  const child = command_run(
+    harness.tools,
+    spec + {command: pipe_safe_command(raw_command, sink)},
+    options,
+  )
+  const max_bytes = to_int(spec?.capture?.max_inline_bytes) ?? 0
+  const custody = read_pipe_safe_sink(harness.fs, sink, max_bytes)
+  const output = if custody.kind == "observed" {
+    custody.output
+  } else {
+    ""
+  }
+  return (child ?? {})
+    + {stdout: output, stderr: "", combined: output, output_custody: custody}
+}

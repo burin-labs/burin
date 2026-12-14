@@ -1,0 +1,210 @@
+  {
+    "id": "zig",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)build\\.zig$",
+        "line": "addTest|test_step|test_filters",
+        "note": "build.zig is shared; only its test-step configuration counts."
+      }
+    ],
+    "testRunnerStubNames": [
+      "zig"
+    ],
+    "workspaceTestCommands": [
+      "zig build test(\\s|$)"
+    ],
+    "name": "Zig",
+    "extensions": [
+      "zig",
+      "zon"
+    ],
+    "testFilePatterns": [
+      "test.zig",
+      "_test.zig"
+    ],
+    "importPrefixes": [
+      "@import("
+    ],
+    "importPathRegex": "@import\\(\"([^\"]+)\"\\)",
+    "multilineString": {
+      "style": "linePrefix",
+      "bodyLinePrefix": "\\\\"
+    },
+    "diagnosticCategories": {
+      "patterns": [
+        {
+          "pattern": "\\b(expected (?:type expression|expression|statement|declaration|';')|syntax error|unexpected token|invalid token)",
+          "category": "syntax"
+        },
+        {
+          "pattern": "\\b(no member named|cannot find symbol|undeclared identifier|no module named|file exists in modules)\\b",
+          "category": "resolution"
+        },
+        {
+          "pattern": "\\b(type mismatch|expected type|incompatible type|cannot coerce)\\b",
+          "category": "type"
+        }
+      ]
+    },
+    "standaloneFileImportPolicy": {
+      "allowedBareImports": [
+        "std",
+        "builtin",
+        "root"
+      ],
+      "diagnostic": "`zig test $TARGET` runs this file as a standalone module, so package import `@import(\"$IMPORT\")` is unavailable here (`no module named`). Use sibling file imports such as `@import(\"parser.zig\")` / `@import(\"root.zig\")`, or make the directly-tested file self-contained."
+    },
+    "buildIntegration": {
+      "createdTestVerifySurface": "build"
+    },
+    "staticPatternDiagnostics": [
+      {
+        "id": "zig-json-parser-removed",
+        "pattern": "\\bstd\\.json\\.Parser\\b",
+        "targets": ">=0.16",
+        "message": "`std.json.Parser` is removed in Zig 0.16. Use `std.json.parseFromSlice(T, allocator, bytes, .{})` or `std.json.parseFromSliceLeaky(...)`; for dynamic object keys use `std.json.ArrayHashMap`, not `std.StringHashMap`."
+      },
+      {
+        "id": "zig-arraylist-managed-init-removed",
+        "pattern": "\\bstd\\.ArrayList\\([^\\n]+\\)\\.init\\s*\\(",
+        "targets": ">=0.16",
+        "message": "`std.ArrayList(T).init(allocator)` is the old managed API and does not compile in Zig 0.16. Use `var list: std.ArrayList(T) = .empty`, then pass the allocator to calls such as `list.append(allocator, item)`, `list.toOwnedSlice(allocator)`, and `list.deinit(allocator)`."
+      }
+    ],
+    "staticBlockDiagnostics": [
+      {
+        "id": "zig-defer-block-semicolon",
+        "openerPattern": "^\\s*defer\\s*\\{\\s*$",
+        "badCloserPattern": "^\\s*\\};\\s*$",
+        "goodCloserPattern": "^\\s*\\}\\s*$",
+        "message": "A Zig `defer { ... }` block is a statement; close it with `}` only. `};` after a defer block is a syntax error (`expected statement, found ';'`)."
+      }
+    ],
+    "testFrameworks": [],
+    "testFrameworkParsers": {
+      "zig": {
+        "formats": [
+          {
+            "kind": "unstructured",
+          "detectContainsAny": [
+            "All ",
+            " passed; ",
+            " failed.",
+            " tests passed"
+          ],
+          "totalPatterns": [
+            "All\\s+(\\d+)\\s+tests passed",
+            "(\\d+) passed;\\s+\\d+ skipped;\\s+\\d+ failed\\.",
+            "\\d+/(\\d+) tests passed"
+          ],
+          "passedPatterns": [
+            "All\\s+(\\d+)\\s+tests passed",
+            "(\\d+) passed;\\s+\\d+ skipped;\\s+\\d+ failed\\.",
+            "(\\d+)/\\d+ tests passed"
+            ],
+            "failedPatterns": [
+              "\\d+ passed;\\s+\\d+ skipped;\\s+(\\d+) failed\\."
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "FAIL.*test\\s+\"([^\"]+)\"",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [],
+    "resolveExtensions": [
+      "zig"
+    ],
+    "testCommands": {
+      "zig": "zig build test --summary all"
+    },
+    "buildCommands": {
+      "build": "zig build",
+      "lint": "zig fmt --check ."
+    },
+    "warmBuild": {
+      "zig": "zig build"
+    },
+    "fastCheck": "zig build",
+    "authoritativeCheck": {
+      "argv": ["zig", "ast-check", "$FILE"],
+      "outputFormat": "positional",
+      "tier": "semantic",
+      "firstErrorOnly": true,
+      "note": "Authoritative fast single-file checker PREFERRED over the bundled tree-sitter grammar on the post-edit advisory (agent.post_edit_authoritative_checker). `zig ast-check` is a real single-file AstGen pass (parse + early semantic checks) that reports the ONE real error where the lagging tree-sitter grammar (1.1.2) mis-lexes valid `\\` multiline strings into a phantom 'unexpected ...' storm. Single-file, runs nothing, never touches the grader oracle. firstErrorOnly ground-truthed against zig 0.16 through the declared command: a file with two independent missing-`;` defects reports exactly one error, so error_count is structurally capped at 1 and count-decrease gates can never observe a partial improvement."
+    },
+    "coverageCheck": {
+      "command": "zig test -fno-emit-bin $FILE 2>&1",
+      "tier": "semantic",
+      "note": "Sema-complete single-file type-check used by the changed-file verify-coverage backstop (NOT the fast per-edit ast-check). -fno-emit-bin compiles the file incl its inline test blocks for full type errors (e.g. 'cannot dereference non-pointer json.dynamic.Value') that the parse-only 'zig ast-check' misses, while emitting no binary and RUNNING nothing — it never executes the file's tests and never touches the grader oracle/expected output."
+    },
+    "defaultTestImports": [],
+    "assertionPatterns": [
+      "try std.testing.expect(condition)",
+      "try std.testing.expectEqual(expected, actual)"
+    ],
+    "scaffoldStub": "unreachable",
+    "trivialBody": "    unreachable;",
+    "compileErrorPatterns": [
+      "error:",
+      "error("
+    ],
+    "compileErrorExitCode": 1,
+    "passedCountPatterns": [
+      "(\\d+)\\s+passed",
+      "All\\s+(\\d+)\\s+tests passed"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "passed",
+      "All \\d+ tests passed"
+    ],
+    "failedTestNamePatterns": [
+      "FAIL.*test\\s+\"([^\"]+)\""
+    ],
+    "formatters": [
+      {
+        "name": "zig fmt",
+        "kind": "deterministic_in_place",
+        "check": "zig fmt --check $FILE",
+        "apply": "zig fmt $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "toolchainVersion": {
+      "manifests": [
+        {
+          "path": "build.zig.zon",
+          "patterns": [
+            "\\.minimum_zig_version\\s*=\\s*\"([^\"]+)\""
+          ]
+        }
+      ],
+      "toolVersionsTool": "zig",
+      "commands": [
+        [
+          "zig",
+          "version"
+        ]
+      ]
+    },
+    "entryPointFiles": [
+      "main.zig"
+    ],
+    "projectChecks": [{"manifest": "build.zig", "test": "zig build test --summary all", "build": "zig build", "lint": "zig fmt --check ."}],
+    "packageManifests": [
+      "build.zig",
+      "build.zig.zon"
+    ],
+    "testDirectoryNames": [
+      "test"
+    ],
+    "testScopingHint": "Zig tests are inline (test \"name\" { } blocks inside source files). Run 'zig build test' to run all tests. Use 'zig test src/file.zig --test-filter \"name\"' to scope to specific tests."
+  }

@@ -1,0 +1,114 @@
+import {
+  apply_host_auto_compact_overrides,
+  observation_mask_tuned_keep_last,
+  observation_mask_tuned_tool_output_max_chars,
+} from "../../pipelines/lib/runtime/compaction-policy"
+import {
+  unified_loop_auto_compact_policy_for_mode,
+} from "../../pipelines/lib/runtime/compaction-policy"
+import { structural_tool_output_max_chars } from "../../pipelines/lib/runtime/structural-compaction"
+
+fn policy(harness: Harness, window: int, extra: dict = {}) -> dict {
+  return unified_loop_auto_compact_policy_for_mode(
+    harness,
+    "agent",
+    {selected_model_context_window: window} + extra,
+  )
+}
+
+fn structural_threshold(base: int) -> int {
+  if base <= 1200 {
+    return base
+  }
+  return max(1200, to_int(to_float(base) * 0.75))
+}
+
+pipeline test_default_compaction_scales_to_structural_threshold(harness: Harness) {
+  const p = policy(harness, 131072)
+  const base_soft = to_int(131072 * 0.45)
+  assert(
+    p.token_threshold == structural_threshold(base_soft),
+    "default soft threshold is the structural 75% lowering of the 45% window threshold",
+  )
+  assert(
+    p.token_threshold < base_soft,
+    "structural compaction fires earlier than the raw window threshold",
+  )
+  assert(p.hard_limit_tokens == to_int(131072 * 0.55), "default hard limit is 55% of the window")
+  assert(p.compact_strategy == "observation_mask", "the loop compacts with observation_mask")
+}
+
+pipeline test_basic_baseline_fraction_still_threads_through_structural_policy(harness: Harness) {
+  // The host may raise the base fraction, but structural compaction is baked in
+  // and still lowers the resulting trigger so the live working set is preserved.
+  const p = policy(harness, 131072, {compact_threshold_fraction: 0.92, hard_limit_fraction: 0.99})
+  const base_soft = to_int(131072 * 0.92)
+  assert(
+    p.token_threshold == structural_threshold(base_soft),
+    "soft threshold tracks the host fraction before structural lowering",
+  )
+  assert(
+    p.token_threshold > structural_threshold(to_int(131072 * 0.45)),
+    "raised host fraction still increases the effective trigger above the default",
+  )
+  assert(p.hard_limit_tokens > p.token_threshold, "the hard limit stays above the soft threshold")
+}
+
+pipeline test_compaction_fractions_clamp_to_a_sane_band(harness: Harness) {
+  // Out-of-range or inverted host fractions clamp; the hard limit never sits
+  // below the soft threshold (it is always at least threshold + 2000).
+  const p = policy(harness, 131072, {compact_threshold_fraction: 5.0, hard_limit_fraction: 0.1})
+  assert(
+    p.token_threshold == structural_threshold(to_int(131072 * 0.98)),
+    "an over-range soft fraction clamps before structural lowering",
+  )
+  assert(
+    p.hard_limit_tokens >= p.token_threshold + 2000,
+    "the hard limit never drops below the soft threshold",
+  )
+}
+
+pipeline test_observation_mask_tuning_preserves_more_tail_and_trims_tool_output(harness: Harness) {
+  harness.runtime.store_set("burin.compaction.observation_mask_tuning.test_variant_override", "on")
+  const p = policy(harness, 131072)
+  harness.runtime.store_set("burin.compaction.observation_mask_tuning.test_variant_override", nil)
+  assert(
+    p.keep_last == observation_mask_tuned_keep_last(),
+    "tuned observation_mask should keep the longer live tail",
+  )
+  assert(
+    p.compact_keep_last == observation_mask_tuned_keep_last(),
+    "compact_keep_last must mirror tuned keep_last",
+  )
+  assert(
+    p.tool_output_max_chars
+      == min(observation_mask_tuned_tool_output_max_chars(), structural_tool_output_max_chars()),
+    "structural compaction should preserve the stricter composed tool-output cap",
+  )
+}
+
+pipeline test_observation_mask_tuning_respects_explicit_host_knobs(harness: Harness) {
+  harness.runtime.store_set("burin.compaction.observation_mask_tuning.test_variant_override", "on")
+  const p = policy(harness, 131072, {auto_compact: {keep_last: 4, tool_output_max_chars: 1200}})
+  harness.runtime.store_set("burin.compaction.observation_mask_tuning.test_variant_override", nil)
+  assert(p.keep_last == 4, "explicit host keep_last must win over tuning")
+  assert(p.compact_keep_last == 4, "compact_keep_last should mirror explicit host keep_last")
+  assert(p.tool_output_max_chars == 1200, "explicit host tool-output cap must win over tuning")
+}
+
+pipeline test_disabled_host_auto_compact_drops_summarize_prompt(harness: Harness) {
+  const p = apply_host_auto_compact_overrides(
+    harness,
+    {
+      enabled: true,
+      compact_strategy: "llm",
+      summarize_prompt: "lib/runtime/compaction-summary.harn.prompt",
+    },
+    {auto_compact: {enabled: false}},
+  )
+  assert(!p.enabled, "host override must disable auto-compaction")
+  assert(
+    !contains(keys(p), "summarize_prompt"),
+    "disabled auto-compaction policy must not retain summarize_prompt",
+  )
+}

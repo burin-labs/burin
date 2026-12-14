@@ -1,0 +1,85 @@
+// Regression cover for the cleanup contract `with_host_mocks` /
+// `with_llm_mocks` give Burin pipeline tests: a body that throws must
+// still pop its mock scope so the NEXT test starts with whatever state
+// existed before the failing body ran. Without this, a single failing
+// assertion mid-body would leak its mocks into every subsequent test
+// that runs in the same `harn test` invocation, and ordering would
+// silently determine pass/fail.
+//
+// The two cases below model the exact pattern that used to fail with
+// hand-rolled `host_mock_clear()` pairs: a test seeds a mock, throws
+// before the trailing `host_mock_clear()` could run, and the next test
+// inherits the leaked mock. The asserts after the `try { ... }` blocks
+// are the actual regression — they prove cleanup happened despite the
+// thrown body, so the fixtures are safe to layer.
+import { llm_call_count, with_capability_fixtures, with_llm_mocks } from "std/testing"
+
+fn body_throws_after_seeding_host_mock() {
+  const _ = host_call("session.changed_paths", {})
+  throw "regression: body throws inside with_host_mocks"
+}
+
+/**
+ * A `with_host_mocks` body that throws must restore the prior empty
+ * state — `host_call_count()` outside the scope should NOT see the
+ * call the failing body made, and `host_call("session.changed_paths", …)`
+ * outside the scope must error with "no mock registered" rather than
+ * reusing the inner mock.
+ */
+pipeline test_with_host_mocks_cleans_up_when_body_throws(harness: Harness, task: any) {
+  const caught = try {
+    with_capability_fixtures(
+      harness.testing,
+      [{capability: "session", method: "changed_paths", unregistered_ok: true, result: "leaked"}],
+      body_throws_after_seeding_host_mock,
+    )
+    "unreachable"
+  } catch (e) {
+    e
+  }
+  assert(
+    caught == "regression: body throws inside with_host_mocks",
+    "thrown error must be re-raised",
+  )
+  // Outside the scope: the call log was popped, and the mock for
+  // `session.changed_paths` is gone — a fresh `host_call` must
+  // raise an "unmocked" error, NOT silently reuse the leaked entry.
+  assert(len(harness.testing.calls()) == 0, "scope must restore the outer host call log on throw")
+  const leaked = try {
+    let _ = harness.session.changed_paths({})
+    "leaked"
+  } catch {
+    "rejected"
+  }
+  assert(leaked == "rejected", "host mock must not survive a thrown body; got '${leaked}'")
+}
+
+/**
+ * Sibling guarantee for `with_llm_mocks`: a thrown body still pops the
+ * pushed LLM-mock scope, so the FIFO queue we seeded inside the failing
+ * test does not bleed into the next `llm_call` outside the scope.
+ */
+pipeline test_with_llm_mocks_cleans_up_when_body_throws(harness: Harness, task: any) {
+  const caught = try {
+    with_llm_mocks(
+      harness.llm,
+      [{text: "leaked"}],
+      { _ ->
+        const _ = harness.llm.call("ping", nil, {provider: "mock"})
+        throw "regression: body throws inside with_llm_mocks"
+      },
+    )
+    "unreachable"
+  } catch (e) {
+    e
+  }
+  assert(
+    caught == "regression: body throws inside with_llm_mocks",
+    "thrown error must be re-raised",
+  )
+  // The inner llm_call drained the queued entry already; the failure
+  // path then pops the scope. If cleanup didn't fire we would see a
+  // queued entry leak — but with cleanup, the outer call log is empty
+  // and the queue is empty too.
+  assert(llm_call_count(harness.llm) == 0, "scope must restore the outer LLM call log on throw")
+}

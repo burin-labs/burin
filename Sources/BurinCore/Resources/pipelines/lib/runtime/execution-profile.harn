@@ -1,0 +1,20 @@
+import { explicit_lane_targets_for_task_with_options } from "./lane-targets"
+pub import "agent-tool-vocabulary"
+
+/** Named files provide context; every Agent task gets the complete tool surface. */
+pub fn agent_lane_for_task_with_options(
+  harness: Harness,
+  task: string,
+  target_options: dict = {},
+) -> dict {
+  return {
+    lane: "general",
+    reason: "full_agent_surface",
+    target_paths: explicit_lane_targets_for_task_with_options(harness, task, target_options),
+    tool_names: AGENT_TOOL_NAMES,
+  }
+}
+
+pub fn agent_lane_for_task(harness: Harness, task: string) -> dict {
+  return agent_lane_for_task_with_options(harness, task)
+}

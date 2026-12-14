@@ -1,0 +1,1 @@
+ — it printed nothing because its own `var=$(...)` capture swallowed the diagnostics; run the inner command directly (`{{ inner }}`) to see the real failure

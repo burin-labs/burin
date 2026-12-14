@@ -1,0 +1,1 @@
+Error: missing content for replace_range. Minimal shape: edit({ action: "replace_range", path: "{{ path }}", range_start: {{ range_start }}, range_end: {{ range_end }}, {{ multiline_field_example }} }). The replacement text field is `content` (aliases: new_string/new_text/new_body).

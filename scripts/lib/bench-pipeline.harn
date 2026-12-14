@@ -1,0 +1,707 @@
+import { command_run } from "std/command"
+import { write_json } from "std/fs"
+import { read_json_or } from "./json-object"
+import { utc_timestamp_label } from "./time"
+
+const PIPELINE_ROOT = "Sources/BurinCore/Resources/pipelines"
+
+const DEFAULT_BUDGET_PCT = 10.0
+
+fn is_number(value: any) -> bool {
+  const kind = type_of(value)
+  return kind == "int" || kind == "float" || kind == "number"
+}
+
+fn number_or_nil(value: any) {
+  if !is_number(value) {
+    return nil
+  }
+  return to_float(value)
+}
+
+fn non_negative_number(value: any, label: string) {
+  const parsed = number_or_nil(value)
+  if parsed == nil || parsed < 0.0 {
+    throw label + " must be a non-negative number, got " + json_stringify(value)
+  }
+  return parsed
+}
+
+fn is_absolute_path(path: string) -> bool {
+  const normalized = replace(path ?? "", "\\", "/")
+  return starts_with(normalized, "/")
+    || (len(normalized) >= 3 && normalized[1:2] == ":"
+      && normalized[2:3]
+        == "/")
+}
+
+/** Resolve `path` relative to `base`, preserving already-absolute paths. */
+pub fn resolve_path(fs: HarnessFs, path: string, base: string = fs.cwd()) -> string {
+  if is_absolute_path(path) {
+    return path_normalize(path)
+  }
+  return path_normalize(path_join(base, path))
+}
+
+/** Return the repository root for `start` without shelling out under the Harn sandbox. */
+pub fn git_toplevel(fs: HarnessFs, start: string = fs.cwd()) -> string {
+  let dir = path_normalize(start)
+  let depth = 0
+  while depth < 12 {
+    if fs.exists(path_join(dir, "scripts", "harnw"))
+      && fs.exists(path_join(dir, PIPELINE_ROOT)) {
+      return dir
+    }
+    const parent = dirname(dir) ?? dir
+    if parent == dir {
+      break
+    }
+    dir = parent
+    depth = depth + 1
+  }
+  throw "could not resolve repository root from " + start
+}
+
+/** Default pipeline baseline file path for the repository. */
+pub fn default_baselines_path(fs: HarnessFs, repo_root: string = git_toplevel(fs)) -> string {
+  return path_join(repo_root, "bench", "pipeline-baselines.json")
+}
+
+/** Default Harn runner path for the repository. */
+pub fn default_harn_path(fs: HarnessFs, repo_root: string = git_toplevel(fs)) -> string {
+  return path_join(repo_root, "scripts", "harnw")
+}
+
+fn string_list(raw: any) -> list<string> {
+  let out = []
+  if type_of(raw) != "list" {
+    return out
+  }
+  for value in raw {
+    if type_of(value) == "string" {
+      out = out + [value]
+    }
+  }
+  return out
+}
+
+/** Validate and normalize a Harn CLI JSON envelope. */
+pub fn parse_json_envelope(raw: any) -> dict {
+  if type_of(raw) != "dict" {
+    throw "harn JSON envelope must be an object"
+  }
+  if !is_number(raw?.schemaVersion) {
+    throw "harn JSON envelope is missing numeric schemaVersion"
+  }
+  if type_of(raw?.ok) != "bool" {
+    throw "harn JSON envelope is missing boolean ok"
+  }
+  let error = nil
+  if type_of(raw?.error) == "dict" {
+    error = {
+      code: if type_of(raw.error?.code) == "string" {
+        raw.error.code
+      } else {
+        nil
+      },
+      message: if type_of(raw.error?.message) == "string" {
+        raw.error.message
+      } else {
+        nil
+      },
+    }
+  }
+  return {
+    schemaVersion: raw.schemaVersion,
+    ok: raw.ok,
+    data: raw?.data,
+    error: error,
+    warnings: string_list(raw?.warnings),
+  }
+}
+
+/** Validate and normalize one `harn run --json` event payload. */
+pub fn parse_harn_run_event(raw: any) -> dict {
+  if type_of(raw) != "dict" {
+    throw "harn run event data must be an object"
+  }
+  if type_of(raw?.event_type) != "string" {
+    throw "harn run event is missing event_type"
+  }
+  let error = nil
+  if type_of(raw?.error) == "dict" {
+    error = {
+      code: if type_of(raw.error?.code) == "string" {
+        raw.error.code
+      } else {
+        nil
+      },
+      message: if type_of(raw.error?.message) == "string" {
+        raw.error.message
+      } else {
+        nil
+      },
+    }
+  }
+  return {
+    event_type: raw.event_type,
+    seq: if is_number(raw?.seq) {
+      raw.seq
+    } else {
+      nil
+    },
+    exit_code: if is_number(raw?.exit_code) {
+      raw.exit_code
+    } else {
+      nil
+    },
+    value: raw?.value,
+    error: error,
+  }
+}
+
+/** Fail if `harn run --json` emitted malformed envelopes or error/result failures. */
+pub fn validate_harn_run_json_stream(stdout: string) -> nil {
+  let lines = []
+  for line in split(stdout ?? "", "\n") {
+    const trimmed = trim(line)
+    if trimmed != "" {
+      lines = lines + [trimmed]
+    }
+  }
+  if len(lines) == 0 {
+    throw "harn run --json emitted no JSON envelopes"
+  }
+  for line in lines {
+    const parsed_result = try {
+      json_parse(line)
+    }
+    if is_err(parsed_result) {
+      throw "harn run --json emitted malformed JSON: " + to_string(unwrap_err(parsed_result))
+    }
+    const envelope = parse_json_envelope(unwrap(parsed_result))
+    if !(envelope?.ok ?? false) {
+      const message = envelope?.error?.message ?? envelope?.error?.code ?? "unknown harn run error"
+      throw "harn run --json returned ok=false: " + to_string(message)
+    }
+    const event = parse_harn_run_event(envelope?.data)
+    if event.event_type == "error" {
+      const message = event?.error?.message ?? event?.error?.code ?? "unknown harn run error event"
+      throw "harn run emitted error event: " + to_string(message)
+    }
+    if event.event_type == "result" && is_number(event?.exit_code) && event.exit_code != 0 {
+      throw "harn run result event reported exit_code=" + to_string(event.exit_code)
+    }
+  }
+  return nil
+}
+
+fn parse_by_kind(raw: any) -> list<dict> {
+  let by_kind = []
+  if type_of(raw) != "list" {
+    return by_kind
+  }
+  for entry in raw {
+    if type_of(entry) != "dict" || type_of(entry?.kind) != "string" {
+      continue
+    }
+    by_kind = by_kind
+      + [
+        {
+          kind: entry.kind,
+          count: if is_number(entry?.count) {
+            entry.count
+          } else {
+            nil
+          },
+          total_ms: if is_number(entry?.total_ms) {
+            entry.total_ms
+          } else {
+            nil
+          },
+        },
+      ]
+  }
+  return by_kind
+}
+
+/** Validate and normalize a `--profile-json` object emitted by Harn. */
+pub fn parse_harn_profile(raw: any) -> dict {
+  if type_of(raw) != "dict" {
+    throw "harn profile JSON must be an object, got " + type_of(raw)
+  }
+  const total_wall_ms = non_negative_number(raw?.total_wall_ms ?? 0, "harn profile total_wall_ms")
+  const first_token_ms = non_negative_number(
+    raw?.first_token_ms ?? 0,
+    "harn profile first_token_ms",
+  )
+  return {
+    total_wall_ms: total_wall_ms,
+    first_token_ms: first_token_ms,
+    by_kind: parse_by_kind(raw?.by_kind),
+    top_llm_calls: if type_of(raw?.top_llm_calls) == "list" {
+      raw.top_llm_calls
+    } else {
+      []
+    },
+    top_tool_calls: if type_of(raw?.top_tool_calls) == "list" {
+      raw.top_tool_calls
+    } else {
+      []
+    },
+  }
+}
+
+/** Validate and normalize a benchmark measurement. */
+pub fn parse_bench_measurement(raw: any) -> dict {
+  if type_of(raw) != "dict" {
+    throw "bench measurement must be an object"
+  }
+  return {
+    wall_ms: non_negative_number(raw?.wall_ms, "wall_ms"),
+    first_token_ms: non_negative_number(raw?.first_token_ms ?? 0, "first_token_ms"),
+    llm_calls: non_negative_number(raw?.llm_calls, "llm_calls"),
+    tool_calls: non_negative_number(raw?.tool_calls, "tool_calls"),
+  }
+}
+
+/** Validate and normalize a pipeline baselines file. */
+pub fn parse_baselines_file(raw: any) -> dict {
+  if type_of(raw) != "dict" {
+    throw "baselines file must be an object"
+  }
+  if raw?.schema_version != 1 {
+    throw "unsupported baselines schema_version: " + to_string(raw?.schema_version)
+  }
+  let baselines = {}
+  const raw_baselines = if type_of(raw?.baselines) == "dict" {
+    raw.baselines
+  } else {
+    {}
+  }
+  for key in keys(raw_baselines).sorted() {
+    const value = raw_baselines[key]
+    if type_of(value) != "dict" {
+      continue
+    }
+    if type_of(value?.pipeline) != "string" || type_of(value?.recorded_at) != "string" {
+      throw "baseline entry " + key + " missing required fields"
+    }
+    baselines = baselines
+      + {
+        [key]: {
+          pipeline: value.pipeline,
+          measurement: parse_bench_measurement(value?.measurement),
+          recorded_at: value.recorded_at,
+        },
+      }
+  }
+  return {schema_version: 1, baselines: baselines}
+}
+
+/**
+ * Resolve a pipeline path like the TypeScript harness: repo path first, pipeline-root path second.
+ */
+pub fn resolve_pipeline_path(
+  fs: HarnessFs,
+  pipeline_name: string,
+  repo_root: string = git_toplevel(fs),
+) -> string {
+  if is_absolute_path(pipeline_name) {
+    return path_normalize(pipeline_name)
+  }
+  const direct = path_join(repo_root, pipeline_name)
+  if fs.exists(direct) {
+    return path_normalize(direct)
+  }
+  return path_normalize(path_join(repo_root, PIPELINE_ROOT, pipeline_name))
+}
+
+/** Read a baselines file, returning an empty v1 object when it is absent. */
+pub fn read_baselines(fs: HarnessFs, path: string) -> dict {
+  if !fs.exists(path) {
+    return {schema_version: 1, baselines: {}}
+  }
+  return parse_baselines_file(read_json_or(fs, path, nil))
+}
+
+/** Write baselines with stable alphabetical key order. */
+pub fn write_baselines(fs: HarnessFs, path: string, file: dict) -> nil {
+  fs.mkdir(dirname(path) ?? ".")
+  let baselines = {}
+  for key in keys(file?.baselines ?? {}).sorted() {
+    baselines = baselines + {[key]: file.baselines[key]}
+  }
+  write_json(fs, path, {schema_version: 1, baselines: baselines}, {pretty: true})
+  return nil
+}
+
+/** Return the median of a numeric list, or zero for an empty list. */
+pub fn median(values: list) {
+  if len(values) == 0 {
+    return 0.0
+  }
+  const sorted = values.sorted()
+  const mid = to_int(len(sorted) / 2) ?? 0
+  if len(sorted) % 2 == 1 {
+    return sorted[mid] ?? 0.0
+  }
+  const lower = to_float(sorted[mid - 1]) ?? 0.0
+  const upper = to_float(sorted[mid]) ?? 0.0
+  return (lower + upper) / 2.0
+}
+
+fn count_calls_by_kind(profile: dict, needle: string) -> int {
+  let total = 0
+  for entry in profile?.by_kind ?? [] {
+    if !to_string(entry?.kind ?? "").lower().contains(needle) {
+      continue
+    }
+    if is_number(entry?.count) {
+      total = total + (to_int(entry.count) ?? 0)
+    } else {
+      total = total + 1
+    }
+  }
+  return total
+}
+
+/** Convert Harn profile JSON into the benchmark metric shape. */
+pub fn profile_to_measurement(profile: dict) -> dict {
+  const llm_from_top = len(profile?.top_llm_calls ?? [])
+  const tool_from_top = len(profile?.top_tool_calls ?? [])
+  const llm_from_kinds = count_calls_by_kind(profile, "llm")
+  const tool_from_kinds = count_calls_by_kind(profile, "tool")
+  return {
+    wall_ms: profile?.total_wall_ms ?? 0,
+    first_token_ms: profile?.first_token_ms ?? 0,
+    llm_calls: if llm_from_top > 0 {
+      llm_from_top
+    } else {
+      llm_from_kinds
+    },
+    tool_calls: if tool_from_top > 0 {
+      tool_from_top
+    } else {
+      tool_from_kinds
+    },
+  }
+}
+
+fn char_position(text: string, needle: string) -> int {
+  let index = 0
+  while index < len(text ?? "") {
+    if text[index:index + 1] == needle {
+      return index
+    }
+    index = index + 1
+  }
+  return 0
+}
+
+fn deterministic_fake_hash(text: string) -> int {
+  let hash = 0
+  let index = 0
+  while index < len(text ?? "") {
+    const ch = text[index:index + 1]
+    const code = if ch >= "0" && ch <= "9" {
+      48 + (to_int(ch) ?? 0)
+    } else if ch >= "A" && ch <= "Z" {
+      65 + char_position("ABCDEFGHIJKLMNOPQRSTUVWXYZ", ch)
+    } else if ch >= "a" && ch <= "z" {
+      97 + char_position("abcdefghijklmnopqrstuvwxyz", ch)
+    } else {
+      31 + index
+    }
+    hash = (hash * 31 + code) % 2147483647
+    index = index + 1
+  }
+  return hash
+}
+
+/** Deterministic fake measurement used by tests and offline harness checks. */
+pub fn fake_measurement(
+  env: HarnessEnv,
+  pipeline_name: string,
+  override_text: string = env.get("BURIN_BENCH_FAKE_RESULT") ?? "",
+) -> dict {
+  if trim(override_text ?? "") != "" {
+    return parse_bench_measurement(json_parse(override_text))
+  }
+  const hash = deterministic_fake_hash(pipeline_name)
+  return {
+    wall_ms: to_float(hash % 1000 + 1) ?? 1.0,
+    first_token_ms: to_float((to_int(hash / 3) ?? 0) % 250 + 1) ?? 1.0,
+    llm_calls: hash % 5,
+    tool_calls: (to_int(hash / 8) ?? 0) % 7,
+  }
+}
+
+/** Run the target pipeline once and return one benchmark measurement. */
+pub fn run_once(
+  harness: Harness,
+  args: dict,
+  repo_root: string = git_toplevel(harness.fs),
+) -> dict {
+  if harness.env.get("BURIN_BENCH_FAKE") == "1" {
+    return fake_measurement(harness.env, args.pipeline)
+  }
+  const pipeline_path = resolve_pipeline_path(harness.fs, args.pipeline, repo_root)
+  if !harness.fs.exists(pipeline_path) {
+    throw "pipeline not found: " + pipeline_path
+  }
+  const profile_out = path_join(
+    repo_root,
+    "bench",
+    ".bench-profile-" + harness.random.uuid() + ".json",
+  )
+  harness.fs.mkdir(dirname(profile_out) ?? ".")
+  let measurement = nil
+  try {
+    const child = command_run(
+      harness.tools,
+      [args.harn, "run", "--json", "--quiet", "--profile-json", profile_out, pipeline_path],
+      {cwd: repo_root, timeout_ms: 600000, capture: {max_inline_bytes: 12000000}},
+    )
+    if !(child?.success ?? false) {
+      throw "harn run exited with " + to_string(child?.exit_code ?? 1) + ": "
+        + to_string(child?.stderr ?? "")
+    }
+    const stdout = trim(to_string(child?.stdout ?? ""))
+    if stdout != "" {
+      validate_harn_run_json_stream(stdout)
+    }
+    const profile = parse_harn_profile(read_json_or(harness.fs, profile_out, nil))
+    measurement = profile_to_measurement(profile)
+  } finally {
+    if harness.fs.exists(profile_out) {
+      harness.fs.delete(profile_out)
+    }
+  }
+  if measurement == nil {
+    throw "harn run produced no benchmark measurement"
+  }
+  return measurement
+}
+
+/** Run the target pipeline N times, using median wall time and max call counts. */
+pub fn measure_multiple(
+  harness: Harness,
+  args: dict,
+  repo_root: string = git_toplevel(harness.fs),
+) -> dict {
+  let wall_samples = []
+  let first_token_samples = []
+  let llm_calls = 0
+  let tool_calls = 0
+  let index = 0
+  const runs = args?.runs ?? 1
+  while index < runs {
+    const measurement = run_once(harness, args, repo_root)
+    wall_samples = wall_samples + [measurement.wall_ms]
+    first_token_samples = first_token_samples + [measurement.first_token_ms]
+    llm_calls = max(llm_calls, to_int(measurement.llm_calls) ?? 0)
+    tool_calls = max(tool_calls, to_int(measurement.tool_calls) ?? 0)
+    index = index + 1
+  }
+  return {
+    wall_ms: median(wall_samples),
+    first_token_ms: median(first_token_samples),
+    llm_calls: llm_calls,
+    tool_calls: tool_calls,
+  }
+}
+
+/** Return regression findings for metrics exceeding the budget. */
+pub fn detect_regressions(baseline: dict, current: dict, budget_pct: any) -> list<dict> {
+  let findings = []
+  for metric in ["wall_ms", "first_token_ms", "llm_calls", "tool_calls"] {
+    const base_value = to_float(baseline[metric]) ?? 0.0
+    const current_value = to_float(current[metric]) ?? 0.0
+    if base_value <= 0.0 {
+      if current_value > 0.0 {
+        findings = findings
+          + [
+            {
+              metric: metric,
+              baseline: base_value,
+              current: current_value,
+              budget_pct: budget_pct,
+              delta_pct: nil,
+            },
+          ]
+      }
+      continue
+    }
+    const delta_pct = (current_value - base_value) / base_value * 100.0
+    const budget = to_float(budget_pct) ?? DEFAULT_BUDGET_PCT
+    if delta_pct > budget {
+      findings = findings
+        + [
+          {
+            metric: metric,
+            baseline: base_value,
+            current: current_value,
+            budget_pct: budget_pct,
+            delta_pct: delta_pct,
+          },
+        ]
+    }
+  }
+  return findings
+}
+
+/** Emit a one-line JSON envelope compatible with the TypeScript harness. */
+pub fn emit_json_envelope(stdio: HarnessStdio, data: any, ok: bool, error: any) -> nil {
+  stdio.print(
+    json_stringify({schemaVersion: 1, ok: ok, data: data, error: error, warnings: []}) + "\n",
+  )
+  return nil
+}
+
+fn pow10_int(digits: int) -> int {
+  let factor = 1
+  let index = 0
+  while index < digits {
+    factor = factor * 10
+    index = index + 1
+  }
+  return factor
+}
+
+fn format_fixed(value: any, digits: int) -> string {
+  if value == nil {
+    return "Infinity"
+  }
+  const factor = pow10_int(digits)
+  const raw = to_float(value) ?? 0.0
+  const sign = if raw < 0.0 {
+    "-"
+  } else {
+    ""
+  }
+  const abs_value = if raw < 0.0 {
+    0.0 - raw
+  } else {
+    raw
+  }
+  const scaled = to_int(round(abs_value * (to_float(factor) ?? 1.0))) ?? 0
+  const whole = to_int(scaled / factor) ?? 0
+  const frac = scaled % factor
+  if digits <= 0 {
+    return sign + to_string(whole)
+  }
+  let frac_text = to_string(frac)
+  while len(frac_text) < digits {
+    frac_text = "0" + frac_text
+  }
+  return sign + to_string(whole) + "." + frac_text
+}
+
+/** Emit human-readable benchmark output. */
+pub fn emit_human(stdio: HarnessStdio, result: dict, args: dict) -> nil {
+  const measurement = result.measurement
+  stdio.print("pipeline: " + to_string(result.pipeline) + "\n")
+  stdio.print("mode: " + to_string(result.mode) + "\n")
+  stdio.print("wall_ms: " + to_string(measurement.wall_ms) + "\n")
+  stdio.print("first_token_ms: " + to_string(measurement.first_token_ms) + "\n")
+  stdio.print("llm_calls: " + to_string(measurement.llm_calls) + "\n")
+  stdio.print("tool_calls: " + to_string(measurement.tool_calls) + "\n")
+  if result?.baseline != nil {
+    stdio.print("baseline.wall_ms: " + to_string(result.baseline.wall_ms) + "\n")
+    stdio.print("baseline.first_token_ms: " + to_string(result.baseline.first_token_ms) + "\n")
+    stdio.print("baseline.llm_calls: " + to_string(result.baseline.llm_calls) + "\n")
+    stdio.print("baseline.tool_calls: " + to_string(result.baseline.tool_calls) + "\n")
+  }
+  if len(result?.regressions ?? []) > 0 {
+    stdio.print("REGRESSIONS (budget " + to_string(args.budgetPct) + "%):\n")
+    for finding in result.regressions {
+      stdio.print(
+        "  " + finding.metric + ": " + to_string(finding.baseline) + " -> "
+          + to_string(finding.current)
+          + " (+"
+          + format_fixed(finding?.delta_pct, 2)
+          + "%)\n",
+      )
+    }
+  }
+  return nil
+}
+
+/** Emit benchmark output in the requested mode. */
+pub fn emit_result(stdio: HarnessStdio, result: dict, args: dict) -> nil {
+  if args.output == "json" {
+    emit_json_envelope(stdio, result, true, nil)
+    return nil
+  }
+  emit_human(stdio, result, args)
+  return nil
+}
+
+/** Apply baseline/check/measure policy to one already-observed measurement. */
+pub fn run_bench_with_measurement(harness: Harness, args: dict, measurement: dict) -> dict {
+  const normalized_measurement = parse_bench_measurement(measurement)
+  let result = {
+    pipeline: args.pipeline,
+    mode: args.mode,
+    measurement: normalized_measurement,
+    regressions: [],
+    exit_code: 0,
+  }
+  if args.mode == "baseline" {
+    const file = read_baselines(harness.fs, args.baselinesFile)
+    const baselines = (file?.baselines ?? {})
+      + {
+        [args.pipeline]: {
+          pipeline: args.pipeline,
+          measurement: measurement,
+          recorded_at: utc_timestamp_label(harness.clock),
+        },
+      }
+    write_baselines(harness.fs, args.baselinesFile, {schema_version: 1, baselines: baselines})
+    emit_result(harness.stdio, result, args)
+    return result
+  }
+  if args.mode == "check" {
+    const file = read_baselines(harness.fs, args.baselinesFile)
+    const recorded = file?.baselines[args.pipeline]
+    if recorded == nil {
+      if args.output == "json" {
+        emit_json_envelope(
+          harness.stdio,
+          nil,
+          false,
+          {code: "missing_baseline", message: "no baseline recorded for " + args.pipeline},
+        )
+      }
+      harness.stdio.eprintln(
+        "no baseline recorded for " + args.pipeline + " - run with --baseline first",
+      )
+      return result + {exit_code: 2}
+    }
+    const regressions = detect_regressions(recorded.measurement, measurement, args.budgetPct)
+    result = result
+      + {
+        baseline: recorded.measurement,
+        regressions: regressions,
+        exit_code: if len(regressions) > 0 {
+          1
+        } else {
+          0
+        },
+      }
+    emit_result(harness.stdio, result, args)
+    return result
+  }
+  emit_result(harness.stdio, result, args)
+  return result
+}
+
+/** Measure a pipeline, then apply the baseline/check/measure policy. */
+pub fn run_bench(
+  harness: Harness,
+  args: dict,
+  repo_root: string = git_toplevel(harness.fs),
+) -> dict {
+  return run_bench_with_measurement(harness, args, measure_multiple(harness, args, repo_root))
+}

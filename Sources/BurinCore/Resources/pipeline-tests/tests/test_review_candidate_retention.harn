@@ -1,0 +1,723 @@
+import { agent_loop } from "std/agent/loop"
+import { with_capability_fixtures, with_llm_script, with_temp_dir } from "std/testing"
+import {
+  burin_loop_mode_completion_policy,
+} from "../../pipelines/lib/runtime/agent-loop-completion-policy"
+import { DELIVERABLE_STAGING_SCHEMA } from "../../pipelines/lib/runtime/deliverable-loop"
+import { review_candidate_id } from "../../pipelines/lib/runtime/review-candidates"
+import { review_loop_policy } from "../../pipelines/lib/runtime/review-policy"
+import { REVIEW_PRIOR_FINDINGS_SCHEMA } from "../../pipelines/lib/runtime/review-prior-findings"
+import {
+  normalize_review_finding,
+  review_context_for_input,
+  review_staging_path,
+  staged_review_findings,
+} from "../../pipelines/lib/runtime/review-receipt"
+import { define_review_tool } from "../../pipelines/lib/tools/review-tool"
+import { measured_review_diff_fields } from "./review_diff_test_helpers"
+
+const CLAIM = "A failed reservation write leaves the admission stuck. Reconcile its durable state."
+
+const DIFF = "diff --git a/reservation.txt b/reservation.txt\n"
+  + "--- a/reservation.txt\n+++ b/reservation.txt\n@@ -1 +1 @@\n"
+  + "-retry()\n+return unknown\n"
+
+/**
+ * Exercise correction retries through the registered terminal tool and its real completion policy.
+ */
+fn review_retry(
+  harness: Harness,
+  root: string,
+  first: dict,
+  second: dict,
+  third: dict? = nil,
+  prior: dict? = nil,
+) -> dict {
+  const receipt = path_join(root, "review.json")
+  let result: dict = {}
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          mode: "review",
+          review: {pr: "11081", head_sha: "same-head", receipt_path: receipt, diff: DIFF}
+            + measured_review_diff_fields(DIFF)
+            + (prior == nil ? {} : {prior_findings: prior}),
+        },
+      },
+    ],
+    { _ ->
+      with_llm_script(
+        harness.llm,
+        [
+          {tool_calls: [{id: "first", name: "emit_review", arguments: first}]},
+          {tool_calls: [{id: "retry", name: "emit_review", arguments: second}]},
+        ]
+          + (third == nil ? [] : [
+            {tool_calls: [{id: "repeat", name: "emit_review", arguments: third}]},
+          ]),
+        { ->
+          const session = "review-candidate-retention-" + harness.random.uuid()
+          const options = review_loop_policy(harness)
+            + burin_loop_mode_completion_policy(harness, session, "review")
+            + {
+              provider: "mock",
+              tools: define_review_tool(tool_registry(), harness),
+              tool_format: "native",
+              session_id: session,
+              iteration_budget: {
+                mode: "fixed",
+                initial: third == nil ? 2 : 3,
+                max: third == nil ? 2 : 3,
+              },
+              final_wrapup: false,
+            }
+          const _ = agent_loop(harness, "Review the reservation change.", nil, options)
+          let emit_results = []
+          for message in harness.agent.session_messages(session) {
+            if message?._harn?.kind == "tool_result" && message?._harn?.tool_name == "emit_review" {
+              emit_results = emit_results + [to_string(message?.content ?? "")]
+            }
+          }
+          require harness.fs.exists(receipt),
+            "missing review receipt; last emit: "
+            + (len(emit_results) > 0 ? to_string(emit_results[len(emit_results) - 1]) : "none")
+          result = {receipt: json_parse(harness.fs.read_text(receipt)), emit_results: emit_results}
+        },
+      )
+    },
+  )
+  return result
+}
+
+pipeline test_a_distinction_refusal_names_the_candidate_it_preserves(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const full_file = path_join(root, "reservation.txt")
+      harness.fs.write_text(full_file, "return unknown\n")
+      const prefix = harness.fs.cwd() + "/"
+      assert(full_file.starts_with(prefix), "fixture path ${full_file} must be under ${prefix}")
+      const file = full_file[len(prefix):]
+      const finding = {
+        claim: CLAIM,
+        severity: "issue",
+        rule: "reservation-loses-retry",
+        file: file,
+        quote: "return unknown",
+      }
+      const candidate_id = review_candidate_id(
+        "11081@same-head",
+        unwrap(normalize_review_finding(finding)),
+      )
+      const resolutions = [
+        {
+          fingerprint: "a".repeat(16),
+          verdict: "unverified",
+          head_sha: "same-head",
+          evidence: "The earlier failure cannot be rechecked here.",
+        },
+      ]
+      const run = review_retry(
+        harness,
+        root,
+        {findings: [finding], resolutions: resolutions, summary: CLAIM},
+        {
+          findings: [
+            finding
+              + {
+                claim: "The reservation failure skips reconciliation before retrying.",
+                distinct_from: [
+                  {
+                    rule: "reservation-writes-wrong-state",
+                    reason: "This loses retry recovery rather than writing incorrect state.",
+                  },
+                ],
+              },
+          ],
+          corrections: [{candidate_id: candidate_id, replacement_rule: finding.rule}],
+          resolutions: resolutions,
+          summary: CLAIM,
+        },
+        nil,
+        {
+          schema: REVIEW_PRIOR_FINDINGS_SCHEMA,
+          repository: "",
+          pr: 11081,
+          head_sha: "same-head",
+          findings: [
+            {
+              fingerprint: "a".repeat(16),
+              thread_ids: ["old-thread"],
+              file: file,
+              body: "An earlier defect.\n<!-- burin-rule:reservation-writes-wrong-state -->",
+              evidence_command: "",
+              original_heads: ["a".repeat(40)],
+            },
+          ],
+        },
+      )
+      assert(len(run.emit_results) == 2, "the distinction correction must reach both real emits")
+      assert(
+        to_string(run.emit_results[0]).contains("distinct_from"),
+        "the actual distinction refusal must fire",
+      )
+      assert(
+        to_string(run.emit_results[0]).contains(candidate_id),
+        "the distinction refusal must expose the exact staged identity",
+      )
+      assert(run.receipt.partial == false, "a corrected distinction can write the complete receipt")
+      assert(len(run.receipt.findings) == 1, "the distinct replacement must survive")
+    },
+  )
+}
+
+pipeline test_malformed_correction_history_still_writes_a_named_partial_receipt(harness: Harness) {
+  for kind in ["history", "payload"] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        const payload = kind == "payload" ? 42 : {
+          findings: [{claim: CLAIM, severity: "issue"}],
+          candidate_corrections: "malformed",
+        }
+        harness.fs.write_text(
+          review_staging_path(path_join(root, "review.json")),
+          json_stringify(
+            {schema: DELIVERABLE_STAGING_SCHEMA, identity: "11081@same-head", payload: payload},
+          ),
+        )
+        const emit = {findings: [], resolutions: [], summary: "The change is clean."}
+        const run = review_retry(harness, root, emit, emit)
+        assert(run.receipt.partial == true, "malformed staging cannot become a complete review")
+        assert(
+          to_string(run.receipt.terminal).contains("invalid_candidate_corrections"),
+          "the recovery must name the malformed staging",
+        )
+        assert(
+          run.receipt.candidate_corrections == [],
+          "malformed history cannot fabricate provenance",
+        )
+        if kind == "history" {
+          assert(
+            run.receipt.rejected.any({ finding -> finding.claim == CLAIM }),
+            "recoverable staged findings must survive",
+          )
+        }
+      },
+    )
+  }
+}
+
+pipeline test_a_rejected_candidate_cannot_be_erased_by_an_empty_retry(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const run = review_retry(
+        harness,
+        root,
+        {findings: [{claim: CLAIM, severity: "issue"}], resolutions: [], summary: CLAIM},
+        {findings: [], resolutions: [], summary: "The reservation change is clean."},
+      )
+      assert(
+        len(run.emit_results) >= 2,
+        "both the malformed emit and empty retry must reach the real tool",
+      )
+      assert(
+        to_string(run.emit_results[0]).contains("rule"),
+        "the actual missing-rule refusal must fire",
+      )
+      assert(
+        run.receipt.partial == true,
+        "an unresolved submitted candidate cannot become a complete clean receipt",
+      )
+      assert(
+        len(run.receipt.rejected) == 1,
+        "the terminal receipt must preserve the unresolved candidate",
+      )
+      assert(
+        run.receipt.rejected[0].claim == CLAIM,
+        "the retained claim must be the submitted defect",
+      )
+    },
+  )
+}
+
+pipeline test_a_corrected_candidate_can_complete_the_review(harness: Harness) {
+  for rule in [
+    "",
+    "reservation_loses_retry",
+    "reservation-loses-retry-with-a-rule-name-that-is-longer-than-the-sixty-four-character-bound",
+  ] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        const file = path_join(root, "reservation.txt")
+        harness.fs.write_text(file, "return unknown\n")
+        const run = review_retry(
+          harness,
+          root,
+          {
+            findings: [{claim: CLAIM, severity: "issue", rule: rule}],
+            resolutions: [],
+            summary: CLAIM,
+          },
+          {
+            findings: [
+              {
+                claim: CLAIM,
+                severity: "issue",
+                rule: "reservation-loses-retry",
+                file: file,
+                quote: "return unknown",
+              },
+            ],
+            resolutions: [],
+            summary: CLAIM,
+          },
+        )
+        assert(
+          len(run.emit_results) == 2,
+          "the corrected retry must finish without consuming the loop budget for '${rule}'",
+        )
+        assert(run.receipt.partial == false, "a corrected candidate can complete normally")
+        assert(
+          len(run.receipt.findings) == 1,
+          "the corrected candidate must reach the receipt for verification",
+        )
+        assert(
+          run.receipt.findings[0].rule == "reservation-loses-retry",
+          "the corrected identity must be retained",
+        )
+      },
+    )
+  }
+}
+
+pipeline test_a_reworded_correction_names_the_candidate_it_replaces(harness: Harness) {
+  for summary in [CLAIM, "I reviewed the diff. " + CLAIM] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        const file = path_join(root, "reservation.txt")
+        harness.fs.write_text(file, "return unknown\n")
+        const candidate_id = review_candidate_id(
+          "11081@same-head",
+          unwrap(normalize_review_finding({claim: CLAIM, severity: "issue"})),
+        )
+        const corrected_claim =
+          "The reservation error skips recovery. Reconcile the durable admission before retrying."
+        const run = review_retry(
+          harness,
+          root,
+          {findings: [{claim: CLAIM, severity: "issue"}], resolutions: [], summary: summary},
+          {
+            findings: [
+              {
+                claim: corrected_claim,
+                severity: "issue",
+                rule: "reservation-loses-retry",
+                file: file,
+                quote: "return unknown",
+              },
+            ],
+            corrections: [
+              {candidate_id: candidate_id, replacement_rule: "reservation-loses-retry"},
+            ],
+            resolutions: [],
+            summary: corrected_claim,
+          },
+        )
+        assert(
+          run.receipt.partial == false,
+          "an explicit reworded correction must complete the real reviewer",
+        )
+        assert(len(run.receipt.findings) == 1, "the replacement remains a substantive finding")
+        assert(
+          run.receipt.findings[0].claim == corrected_claim,
+          "the corrected claim reaches verification",
+        )
+        assert(
+          to_string(run.emit_results[0]).contains(candidate_id),
+          "the real refusal must expose its correction identity",
+        )
+        assert(
+          run.receipt.candidate_corrections[0].candidate_id == candidate_id,
+          "the receipt retains the explicit replacement",
+        )
+        assert(
+          run.receipt.candidate_corrections[0].original_claim == CLAIM,
+          "the original claim remains inspectable",
+        )
+        assert(
+          run.receipt.candidate_corrections[0].replacement_claim == corrected_claim,
+          "the replacement claim remains inspectable",
+        )
+      },
+    )
+  }
+}
+
+pipeline test_a_repeated_correction_records_one_replacement(harness: Harness) {
+  for corrected_claim in [
+    CLAIM,
+    "A reservation failure cannot be retried. Reconcile it before returning.",
+  ] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        const file = path_join(root, "reservation.txt")
+        harness.fs.write_text(file, "return unknown\n")
+        const finding = {
+          claim: CLAIM,
+          severity: "issue",
+          rule: "reservation-loses-retry",
+          file: file,
+          quote: "return unknown",
+        }
+        const candidate_id = review_candidate_id(
+          "11081@same-head",
+          unwrap(normalize_review_finding(finding)),
+        )
+        const correction = {candidate_id: candidate_id, replacement_rule: finding.rule}
+        const corrected = finding + {claim: corrected_claim}
+        const bad_summary = "I reviewed the diff. " + CLAIM
+        const run = review_retry(
+          harness,
+          root,
+          {findings: [finding], resolutions: [], summary: bad_summary},
+          {findings: [corrected], corrections: [correction], resolutions: [], summary: bad_summary},
+          {findings: [corrected], corrections: [correction], resolutions: [], summary: CLAIM},
+        )
+        assert(
+          len(run.emit_results) == 3,
+          "both refused emits and the repeated correction must reach the tool",
+        )
+        assert(run.receipt.partial == false, "the repeated correction must complete normally")
+        assert(
+          len(run.receipt.candidate_corrections) == 1,
+          "repeating an explicit identity must not duplicate its audit",
+        )
+        assert(
+          run.receipt.candidate_corrections[0].candidate_id == candidate_id,
+          "the one audit belongs to the named candidate",
+        )
+      },
+    )
+  }
+}
+
+/**
+ * #11277's actual sequence: a sentence for a rule, then a correction naming
+ * the candidate with a prose replacement rule. The replacement is a usable
+ * slug once its spaces are hyphens, so the second call completes the review
+ * instead of opening a 21-call rename loop.
+ */
+pipeline test_a_prose_rule_correction_completes_the_review(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const file = path_join(root, "reservation.txt")
+      harness.fs.write_text(file, "return unknown\n")
+      const first = {
+        claim: CLAIM,
+        severity: "issue",
+        rule: "The reservation path must reconcile durable state before it retries.",
+        file: file,
+        quote: "return unknown",
+      }
+      const staged = review_candidate_id("11081@same-head", unwrap(normalize_review_finding(first)))
+      const reworded = "A failed reservation returns before reconciling. Reconcile it first."
+      const run = review_retry(
+        harness,
+        root,
+        {findings: [first], resolutions: [], summary: CLAIM},
+        {
+          findings: [first + {claim: reworded, rule: "Reservation loses_retry"}],
+          corrections: [{candidate_id: staged, replacement_rule: "reservation loses retry"}],
+          resolutions: [],
+          summary: reworded,
+        },
+      )
+      assert(len(staged) == len("candidate-") + 12, "the id the model copies back is short")
+      assert(to_string(run.emit_results[0]).contains(staged), "the refusal exposes the id")
+      assert(run.receipt.partial == false, "the prose-named correction completes the review")
+      assert(run.receipt.findings[0]?.rule == "reservation-loses-retry", "the slug is normalized")
+      assert(
+        run.receipt.candidate_corrections[0]?.replacement_claim == reworded,
+        "the replacement stays inspectable",
+      )
+    },
+  )
+}
+
+/** Each refused correction names its own cause, so the reviewer knows what to change. */
+const REFUSALS: dict<string, string> = {
+  "foreign-head": "names no single pending candidate",
+  "missing-replacement": "exactly one finding in this call must carry rule",
+  duplicate: "same candidate as an earlier correction",
+  "invalid-rule": "must be lower-case kebab-case",
+  praise: "a replacement must be substantive",
+  "occupied-rule": "already carries rule `reservation-loses-retry`",
+}
+
+pipeline test_invalid_corrections_cannot_erase_a_staged_candidate(harness: Harness) {
+  const original = normalize_review_finding({claim: CLAIM, severity: "issue"})
+  assert(original != nil, "the original candidate must normalize")
+  const staged_id = review_candidate_id("11081@same-head", original)
+  for variant in [
+    "foreign-head",
+    "missing-replacement",
+    "duplicate",
+    "invalid-rule",
+    "praise",
+    "occupied-rule",
+  ] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        const file = path_join(root, "reservation.txt")
+        harness.fs.write_text(file, "return unknown\n")
+        const candidate_id = variant == "foreign-head" ? review_candidate_id(
+          "11081@foreign-head",
+          original,
+        ) : staged_id
+        const rule = variant == "invalid-rule" ? "invalid.rule" : "reservation-loses-retry"
+        const correction = {candidate_id: candidate_id, replacement_rule: rule}
+        const finding = {
+          claim: "Reworded recovery defect.",
+          severity: variant == "praise" ? "praise" : "issue",
+          rule: rule,
+          file: file,
+          quote: "return unknown",
+        }
+        const run = review_retry(
+          harness,
+          root,
+          {
+            findings: [{claim: CLAIM, severity: "issue"}]
+              + (variant != "occupied-rule" ? [] : [
+                finding + {claim: "An independently submitted defect."},
+              ]),
+            resolutions: [],
+            summary: CLAIM,
+          },
+          {
+            findings: variant == "missing-replacement" ? [] : [finding],
+            corrections: variant == "duplicate" ? [correction, correction] : [correction],
+            resolutions: [],
+            summary: "The recovery needs correction.",
+          },
+        )
+        assert(
+          len(run.emit_results) == 2,
+          "both correction emits must execute for ${variant}; observed ${len(run.emit_results)}",
+        )
+        assert(
+          to_string(run.emit_results[0]).contains(staged_id),
+          "the first refusal must expose its staged candidate: " + variant,
+        )
+        assert(
+          to_string(run.emit_results[1]).contains(REFUSALS[variant]),
+          "the actual correction guard must refuse the retry: " + variant,
+        )
+        assert(run.receipt.partial == true, "invalid correction cannot complete: " + variant)
+        assert(
+          run.receipt.rejected.any({ row -> row.claim == CLAIM }),
+          "the original candidate survives: " + variant,
+        )
+        assert(
+          run.receipt.candidate_corrections == [],
+          "an invalid transaction cannot record a replacement: " + variant,
+        )
+      },
+    )
+  }
+}
+
+pipeline test_a_comment_shape_retry_keeps_its_submitted_candidate(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const file = path_join(root, "reservation.txt")
+      harness.fs.write_text(file, "return unknown\n")
+      const run = review_retry(
+        harness,
+        root,
+        {
+          findings: [
+            {
+              claim: CLAIM,
+              severity: "issue",
+              rule: "reservation-loses-retry",
+              file: file,
+              quote: "return unknown",
+            },
+          ],
+          resolutions: [],
+          summary: "Reviewed at head, and the reservation is broken.",
+        },
+        {findings: [], resolutions: [], summary: "The reservation change is clean."},
+      )
+      assert(
+        to_string(run.emit_results[0]).contains("text a person reads"),
+        "the actual comment-shape refusal must fire",
+      )
+      assert(run.receipt.partial == false, "a usable retained candidate can complete normally")
+      assert(
+        len(run.receipt.findings) == 1,
+        "an empty wording retry cannot erase its substantive candidate",
+      )
+      assert(
+        run.receipt.findings[0].claim == CLAIM,
+        "the independent verifier must receive the submitted claim",
+      )
+    },
+  )
+}
+
+pipeline test_a_clean_first_emit_still_completes_without_findings(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const clean = {findings: [], resolutions: [], summary: "The reservation change is clean."}
+      const run = review_retry(harness, root, clean, clean)
+      assert(len(run.emit_results) == 1, "a clean first emit needs no correction")
+      assert(
+        run.receipt.partial == false,
+        "the retention guard cannot make an ordinary clean review partial",
+      )
+      assert(run.receipt.findings == [], "an observed clean review still has no candidates")
+    },
+  )
+}
+
+pipeline test_a_successful_review_retires_its_staged_candidates(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const file = path_join(root, "reservation.txt")
+      harness.fs.write_text(file, "return unknown\n")
+      const finding = {
+        claim: CLAIM,
+        severity: "issue",
+        rule: "reservation-loses-retry",
+        file: file,
+        quote: "return unknown",
+      }
+      const first = review_retry(
+        harness,
+        root,
+        {findings: [finding], resolutions: [], summary: CLAIM},
+        {findings: [finding], resolutions: [], summary: CLAIM},
+      )
+      assert(
+        len(first.receipt.findings) == 1,
+        "the initial review must actually publish its candidate",
+      )
+      const context = unwrap(
+        review_context_for_input(
+          {
+            review: {
+              pr: "11081",
+              head_sha: "same-head",
+              receipt_path: path_join(root, "review.json"),
+              diff: DIFF,
+            }
+              + measured_review_diff_fields(DIFF),
+          },
+          root,
+        ),
+      )
+      assert(
+        staged_review_findings(harness.fs, context) == [],
+        "successful publication must retire the pending candidates",
+      )
+      harness.fs.delete(path_join(root, "review.json"))
+      const clean = {findings: [], resolutions: [], summary: "The reservation change is clean."}
+      const rerun = review_retry(harness, root, clean, clean)
+      assert(rerun.receipt.partial == false, "a new same-head review can complete normally")
+      assert(
+        rerun.receipt.findings == [],
+        "a new same-head review cannot inherit a completed run's candidates",
+      )
+    },
+  )
+}
+
+/**
+ * #8768's falsifier: a review whose provider throws after a refused emit still
+ * leaves a receipt. Harn notifies the terminal callback on every loop exit
+ * (harn#8506), so the forced receipt runs on a throw too; this pins that the
+ * staged finding reaches it and the cause names the failure, not `natural`.
+ */
+pipeline test_a_review_that_throws_still_writes_its_partial_receipt(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const receipt = path_join(root, "review.json")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {
+              mode: "review",
+              review: {pr: "11081", head_sha: "same-head", receipt_path: receipt}
+                + measured_review_diff_fields(DIFF),
+            },
+          },
+        ],
+        { _ ->
+          with_llm_script(
+            harness.llm,
+            [
+              {
+                tool_calls: [
+                  {
+                    id: "first",
+                    name: "emit_review",
+                    arguments: {
+                      findings: [{claim: CLAIM, severity: "issue"}],
+                      resolutions: [],
+                      summary: CLAIM,
+                    },
+                  },
+                ],
+              },
+              {error: {category: "generic", message: "provider failed mid-review"}},
+            ],
+            { ->
+              const session = "review-throw-" + harness.random.uuid()
+              const options = review_loop_policy(harness)
+                + burin_loop_mode_completion_policy(harness, session, "review")
+                + {
+                  provider: "mock",
+                  tools: define_review_tool(tool_registry(), harness),
+                  tool_format: "native",
+                  session_id: session,
+                  iteration_budget: {mode: "fixed", initial: 4, max: 4},
+                  final_wrapup: false,
+                }
+              const _ = try {
+                agent_loop(harness, "Review the reservation change.", nil, options)
+              }
+              require harness.fs.exists(receipt), "a review that threw must still leave a receipt"
+              const written: dict = json_parse(harness.fs.read_text(receipt))
+              assert(written.partial == true, "a thrown review is partial")
+              assert_eq(to_string(written.terminal), "provider_error")
+              assert(
+                written.rejected.any({ row -> row.claim == CLAIM }),
+                "the staged finding reaches the forced receipt",
+              )
+            },
+          )
+        },
+      )
+    },
+  )
+}

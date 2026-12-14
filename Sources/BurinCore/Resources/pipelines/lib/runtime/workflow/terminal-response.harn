@@ -1,0 +1,24 @@
+/** Canonical user-visible response text from Harn's post-turn wire payload. */
+pub fn post_turn_visible_response_text(info: dict) -> string {
+  return to_string(info?.visible_text ?? info?.text ?? info?.last_assistant_text ?? "").trim()
+}
+
+/** A typed callback stop owned by the model's natural response boundary. */
+pub fn natural_post_turn_stop(kind: string) -> dict {
+  return {kind: kind, stop: true, stop_reason: "natural"}
+}
+
+/**
+ * Stop after a green verifier and one non-empty user-facing response. A rich
+ * callback stop defaults to policy_stop, so the natural class is explicit.
+ *
+ * The stop still goes through the completion gate, which is the only writer of
+ * the stop decision. Skipping it with `needs_verify: false` left the host a
+ * receipt with no decision, read as an incomplete run (#13476).
+ */
+pub fn verified_final_response_stop(info: dict, visible_text: string) -> dict? {
+  if visible_text && len(info?.tool_names ?? []) == 0 {
+    return natural_post_turn_stop("verified_final_response_stop")
+  }
+  return nil
+}

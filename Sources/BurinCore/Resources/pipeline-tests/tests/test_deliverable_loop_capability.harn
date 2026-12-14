@@ -1,0 +1,214 @@
+/**
+ * The artifact-terminal loop capability is generic, and this file is the proof.
+ *
+ * Nothing here mentions a review. A second deliverable is declared from scratch
+ * — its own terminal tool, its own cost shape, its own writer — and gets the
+ * same two guarantees review gets: a budget sized from its input, and an
+ * artifact that exists even when the loop dies before the model can write one.
+ *
+ * That matters more than it looks. The first version of this was review-only
+ * code, so a second mode with the same defect would have needed a second copy
+ * of the fix, and the two would have drifted on the question that actually
+ * decides the outcome: what happens at the boundary.
+ */
+import { with_temp_dir } from "std/testing"
+import {
+  DeliverableBudgetShape,
+  DeliverableWorkload,
+  deliverable_budget,
+  deliverable_iteration_budget,
+  deliverable_loop_policy,
+  deliverable_staging_path,
+  stage_deliverable,
+  staged_deliverable,
+  terminal_landing_reason,
+} from "../../pipelines/lib/runtime/deliverable-loop"
+
+/** A made-up deliverable: cheap per scope, expensive per site. */
+fn survey_shape() -> DeliverableBudgetShape {
+  return DeliverableBudgetShape {
+    base: 6,
+    per_scope: 1,
+    per_site: 4,
+    ceiling: 60,
+    extend_by: 5,
+    base_nudges: 2,
+    nudge_ceiling: 7,
+  }
+}
+
+pub const SURVEY_TERMINAL_TOOLS: list = ["emit_survey"]
+
+pipeline test_a_second_deliverable_gets_its_own_cost_curve() {
+  const small = deliverable_budget(DeliverableWorkload {scopes: 1, sites: 1}, survey_shape())
+  const wide = deliverable_budget(DeliverableWorkload {scopes: 10, sites: 1}, survey_shape())
+  const deep = deliverable_budget(DeliverableWorkload {scopes: 1, sites: 10}, survey_shape())
+  assert(small.initial_iterations == 11, "6 + 1 + 4, got ${to_string(small.initial_iterations)}")
+  assert(
+    deep.initial_iterations > wide.initial_iterations,
+    "this deliverable declared sites dearer than scopes, so depth must cost more; got "
+      + "${to_string(deep.initial_iterations)} vs ${to_string(wide.initial_iterations)}",
+  )
+  // The shape is the whole difference between two deliverables. Review's shape
+  // makes scopes dearer than sites; this one is the other way round, and the
+  // same function serves both.
+  assert(
+    wide.max_nudges == 7,
+    "nudges grow with scopes and stop at the declared ceiling, got ${to_string(wide.max_nudges)}",
+  )
+}
+
+/**
+ * The declared ceiling is the bound, for every deliverable, at every size.
+ *
+ * The generic half of bc#8768. `max_iterations` used to be
+ * `min(initial * 2, ceiling)`, so a shape's owner could raise the ceiling and
+ * change nothing for any workload wanting less than half of it — which is
+ * every small input, the ones with the least room to begin with. Review is
+ * where that was measured; the rule is not review's.
+ */
+pipeline test_the_declared_ceiling_bounds_every_size() {
+  const shape = survey_shape()
+  const small = deliverable_budget(DeliverableWorkload {scopes: 1, sites: 1}, shape)
+  const huge = deliverable_budget(DeliverableWorkload {scopes: 400, sites: 400}, shape)
+  assert(
+    small.initial_iterations == 11,
+    "the opening grant is still sized from the input, got ${to_string(small.initial_iterations)}",
+  )
+  assert(
+    small.max_iterations == shape.ceiling,
+    "a small input reaches the same declared ceiling a large one does; got "
+      + "${to_string(small.max_iterations)} against a declared ${to_string(shape.ceiling)}",
+  )
+  assert(
+    small.max_iterations != small.initial_iterations * 2,
+    "the bound must not be derived from the opening grant, which is what made the "
+      + "ceiling inert",
+  )
+  // And the ceiling is still a ceiling in the other direction.
+  assert(
+    huge.initial_iterations == shape.ceiling && huge.max_iterations == shape.ceiling,
+    "sizing widens a budget up to the ceiling and never past it; got "
+      + "${to_string(huge.initial_iterations)}/${to_string(huge.max_iterations)}",
+  )
+}
+
+pipeline test_the_budget_is_declared_not_metered() {
+  const budget = deliverable_budget(DeliverableWorkload {scopes: 3, sites: 3}, survey_shape())
+  const projected = deliverable_iteration_budget(budget)
+  assert(
+    to_string(projected?.mode ?? "") == "adaptive",
+    "the runtime owns enforcement, so the budget is handed over as its record",
+  )
+  assert(
+    projected?.expose_decisions == true,
+    "a budget nobody can see extended or refused is a cut with no explanation",
+  )
+  assert(
+    to_int(projected?.max ?? 0) >= to_int(projected?.initial ?? 0),
+    "an extension ceiling below the opening grant is not a ceiling",
+  )
+}
+
+/**
+ * A hard cap is an operator's stated ceiling. Sizing widens a default; it must
+ * never override a decision somebody made on purpose.
+ */
+pipeline test_a_pinned_hard_cap_withholds_the_sizing() {
+  const budget = deliverable_budget(DeliverableWorkload {scopes: 4, sites: 4}, survey_shape())
+  const sized = deliverable_loop_policy(SURVEY_TERMINAL_TOOLS, budget, 0, nil, { _ -> nil })
+  const capped = deliverable_loop_policy(SURVEY_TERMINAL_TOOLS, budget, 12, nil, { _ -> nil })
+  assert(sized?.iteration_budget != nil, "an unpinned run is sized from its workload")
+  assert(
+    capped?.iteration_budget == nil,
+    "a pinned run keeps the ceiling the operator asked for, not one this module computed",
+  )
+  assert(
+    to_string(capped?.stop_after_successful_tools ?? []).contains("emit_survey"),
+    "the terminal tool is the caller's, whatever the budget did",
+  )
+}
+
+/** THE FALSIFIER, for a deliverable that is not a review. */
+pipeline test_a_terminal_writes_the_artifact_for_any_deliverable(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const destination = path_join(root, "survey.json")
+      assert(
+        stage_deliverable(harness.fs, destination, "run-1", {rows: ["a", "b"]}),
+        "the tool that would have written the artifact stages its payload first",
+      )
+      // Stand in for the loop terminal: the harness's own last act, driven by
+      // the same policy wiring review uses.
+      let landed = ""
+      const policy = deliverable_loop_policy(
+        SURVEY_TERMINAL_TOOLS,
+        deliverable_budget(DeliverableWorkload {scopes: 1, sites: 1}, survey_shape()),
+        0,
+        nil,
+        { landing ->
+          landed = landing
+          const recovered = staged_deliverable(harness.fs, destination, "run-1")
+          harness.fs.write_text(
+            destination,
+            json_stringify({partial: true, terminal: landing, rows: recovered?.rows ?? []}) + "\n",
+          )
+        },
+      )
+      const terminal = policy?.terminal_callback
+      const _ = terminal({stop_reason: "policy_no_progress"})
+      assert(landed == "policy_no_progress", "the writer is told which terminal forced it")
+      const raw = harness.fs.read_text_result(destination)
+      assert(is_ok(raw), "the artifact must exist even though the model never wrote one")
+      const written = json_parse(to_string(unwrap(raw) ?? ""))
+      assert(written?.partial == true, "an artifact the harness wrote says so")
+      assert(
+        to_string(written?.terminal ?? "") == "policy_no_progress",
+        "and names the terminal, got ${to_string(written?.terminal)}",
+      )
+      assert(
+        len(written?.rows ?? []) == 2,
+        "it carries what the run staged, got ${to_string(len(written?.rows ?? []))}",
+      )
+    },
+  )
+}
+
+/** NEGATIVE CONTROL: another run's staged payload is never adopted. */
+pipeline test_staging_is_matched_on_identity_not_on_path(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const destination = path_join(root, "survey.json")
+      stage_deliverable(harness.fs, destination, "run-1", {rows: ["a"]})
+      assert(
+        staged_deliverable(harness.fs, destination, "run-1") != nil,
+        "this run's own staged payload must read back",
+      )
+      assert(
+        staged_deliverable(harness.fs, destination, "run-2") == nil,
+        "a different run's payload at the same destination must not be adopted",
+      )
+      assert(
+        deliverable_staging_path(destination) != destination,
+        "staging must never be written over the artifact it exists to protect",
+      )
+    },
+  )
+}
+
+pipeline test_a_landing_reason_is_never_empty() {
+  assert(
+    terminal_landing_reason({stop_reason: "policy_budget"}) == "policy_budget",
+    "the stop reason is the first answer",
+  )
+  assert(
+    terminal_landing_reason({final_status: "budget_exhausted"}) == "budget_exhausted",
+    "a terminal carrying only a status is still named",
+  )
+  assert(
+    terminal_landing_reason({}) == "terminal",
+    "an unnamed terminal reads as `terminal`; a reader must never be handed a blank",
+  )
+}

@@ -1,0 +1,226 @@
+  {
+    "id": "scala",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)build\\.sbt$",
+        "line": "\\bTest\\s*/|testOptions|testFrameworks",
+        "note": "build.sbt is shared; only its Test-scoped settings count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "sbt"
+    ],
+    "workspaceTestCommands": [
+      "sbt(\\s+-batch)?(\\s+-no-colors)?\\s+(test|testonly)\\b"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "^\\s*ignore\\s*\\(",
+        "caseSensitive": true,
+        "note": "ScalaTest ignore(\"...\") { ... } - the flip of a failing test(...) to ignore(...). Anchored at line start like the RSpec pending/skip row so identifiers merely CONTAINING \"ignore\" (ignoreCase(x), parser.ignoreErrors) and prose comments never match."
+      }
+    ],
+    "name": "Scala",
+    "usesIndentation": true,
+    "extensions": [
+      "scala",
+      "sc"
+    ],
+    "testFilePatterns": [
+      "Spec.scala",
+      "Test.scala",
+      "Suite.scala"
+    ],
+    "importPrefixes": [
+      "import "
+    ],
+    "importPathRegex": "import\\s+([\\w.]+(?:\\._|\\{[^}]+\\})?)",
+    "testFrameworks": [
+      "scalatest",
+      "specs2",
+      "munit"
+    ],
+    "testFrameworkParsers": {
+      "scalatest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "Tests: succeeded",
+              "*** FAILED ***",
+              "All tests passed"
+            ],
+            "passedPatterns": [
+              "Tests:\\s+succeeded\\s+(\\d+)"
+            ],
+            "failedPatterns": [
+              "Tests:.*?failed\\s+(\\d+)"
+            ],
+            "skippedPatterns": [
+              "Tests:.*?ignored\\s+(\\d+)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*-\\s+(.+?)\\s+\\*\\*\\* FAILED \\*\\*\\*",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "specs2": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              " examples, ",
+              " failures",
+              " errors"
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+examples?,"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+failures?"
+            ],
+            "errorPatterns": [
+              "(\\d+)\\s+errors?"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+skipped"
+            ]
+          }
+        ]
+      },
+      "munit": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "==> ",
+              " tests, ",
+              " passed, "
+            ],
+            "totalPatterns": [
+              "==>\\s+(\\d+)\\s+tests?,",
+              "(\\d+)\\s+tests?,\\s+\\d+\\s+passed"
+            ],
+            "passedPatterns": [
+              "(\\d+)\\s+passed"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+failed"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^==>\\s+X\\s+(.+?)\\s*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "TestBase.scala",
+      "TestHelper.scala",
+      "BaseSpec.scala"
+    ],
+    "resolveExtensions": [
+      "scala",
+      "sc"
+    ],
+    "testCommands": {
+      "sbt": "sbt test",
+      "mill": "mill _.test"
+    },
+    "buildCommands": {
+      "build": "sbt compile",
+      "lint": "sbt scalafmtCheckAll"
+    },
+    "warmBuild": {
+      "sbt": "sbt -batch -no-colors Test/compile"
+    },
+    "fastCheck": "sbt compile",
+    "authoritativeCheck": {
+      "argv": ["scalac", "-Ystop-after:parser", "-color:never", "$FILE"],
+      "outputFormat": "scala3",
+      "tier": "syntactic",
+      "note": "Authoritative fast single-file SYNTAX checker PREFERRED over the bundled tree-sitter grammar on the post-edit advisory (agent.post_edit_authoritative_checker). `scalac -Ystop-after:parser` runs the Scala 3 compiler's PARSER stage only (stops before typer/symbol resolution), so it reports located syntax errors where the lagging tree-sitter grammar (0.26.0) under-models Scala 3 indentation/`given`/`enum` and storms valid source with phantoms. Parse-only, so it tolerates unresolved imports and needs no classpath; single-file, side-effect-free (writes no .tasty/.class), runs nothing, never touches the grader oracle. Scala 3 emits `-- [Exxx] ... Error: file:line:col`-shaped diagnostics, parsed by the authoritative-check rung."
+    },
+    "defaultTestImports": [
+      "import org.scalatest.flatspec.AnyFlatSpec"
+    ],
+    "assertionPatterns": [
+      "x shouldBe y",
+      "x should equal(y)"
+    ],
+    "scaffoldStub": "{ ??? }",
+    "trivialBody": "    ???",
+    "compileErrorPatterns": [
+      "error:",
+      "not found:",
+      "Compilation failed"
+    ],
+    "compileErrorExitCode": 1,
+    "formatters": [
+      {
+        "name": "scalafmt",
+        "kind": "deterministic_in_place",
+        "check": "scalafmt --test $FILE",
+        "apply": "scalafmt $FILE",
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [
+            ".scalafmt.conf"
+          ],
+          "manifestKeys": []
+        }
+      }
+    ],
+    "toolchainVersion": {
+      "manifests": [
+        {
+          "path": "build.sbt",
+          "patterns": [
+            "scalaVersion\\s*:=\\s*\"([^\"]+)\"",
+            "(?:val|let)\\s+scala\\w*[Vv]ersion\\s*=\\s*\"([^\"]+)\""
+          ]
+        }
+      ],
+      "toolVersionsTool": "scala"
+    },
+    "entryPointFiles": [
+      "Main.scala",
+      "App.scala"
+    ],
+    "projectChecks": [{"manifest": "build.sbt", "test": "sbt -batch -no-colors test", "build": "sbt -batch -no-colors compile"}],
+    "packageManifests": [
+      "build.sbt"
+    ],
+    "testDirectoryNames": [
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "Run 'sbt testOnly *ClassName' to scope to a specific test class.",
+    "forbiddenImportRules": [
+      {
+        "marker": "scala.util.parsing.json",
+        "advice": "`scala.util.parsing.json` was removed from the Scala standard library and is not on this project's classpath (build.sbt depends only on scalatest), so this import fails to compile (`value parsing is not a member of util`). Hand-roll the simple JSON format with plain String building / pattern matching instead of pulling in a parser library."
+      },
+      {
+        "marker": "scala.util.parsing.combinator",
+        "advice": "`scala.util.parsing.combinator` lives in the separate `scala-parser-combinators` artifact, which is NOT a dependency of this project (build.sbt has only scalatest). This import will not compile. Implement the parsing by hand rather than adding a dependency."
+      }
+    ],
+    "missingDependencyRecoveryClause": "hand-roll the functionality with the standard library and already-declared dependencies when the task only needs a simple JSON format rather than reaching for a library that is not declared",
+    "manifestBuildThrashAdvisory": "[repeated dependency-resolution failure] You have now edited the build manifest and re-run the build at least twice, and the build STILL fails with the same missing-dependency error - the dependency you are adding is not resolving onto the classpath in this environment, and editing the manifest again will keep failing the same way. Stop trying to add or reconfigure an external dependency. Solve the task with ONLY the standard library and the dependencies the project ALREADY declares: hand-roll the functionality (for a simple JSON format, build the encoding/decoding by hand with plain string handling) instead of pulling in a new library.",
+    "dependencyResolve": {
+      "command": "cd $DIR && sbt -batch update 2>&1",
+      "manifests": [
+        "build.sbt"
+      ]
+    }
+  }

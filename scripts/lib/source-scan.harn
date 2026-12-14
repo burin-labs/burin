@@ -1,0 +1,124 @@
+// scripts/lib/source-scan.harn
+//
+// Shared predicates for repository source walkers.
+//
+// Every scanner in this repo collects files by extension and then reads them as
+// text. That pairing has one reliable way to fail: a file whose NAME matches the
+// extension while its BYTES are not source at all.
+/**
+ * Whether a path is an AppleDouble sidecar rather than a real source file.
+ *
+ * macOS writes `._<name>` next to `<name>` when it stores resource forks and
+ * extended attributes on a filesystem that has nowhere else to put them, which
+ * happens on network shares, non-APFS volumes, and archives unpacked on a Mac.
+ * The sidecar keeps the original extension, so `._Watcher.swift` matches a
+ * `.swift` walk, and its contents are binary. Reading one as text throws
+ * `invalid_data: stream did not contain valid UTF-8` and takes down the whole
+ * scan.
+ *
+ * These files are also invisible in the two places a person would look. They are
+ * gitignored, so `git status` shows nothing, and CI never sees them because they
+ * are created by a Mac touching a checkout, not by the repo. Observed on a Linux
+ * eval host on 2026-08-20, where two sidecars under `Sources/BurinCore/Daemon`
+ * and `Tests/BurinCoreTests` failed the whole runtime preflight and cost a run.
+ *
+ * SKIP BY NAME, not by catching the read error. A sidecar is never a source
+ * file, so including it is wrong even when its bytes happen to decode: it would
+ * then contribute phantom matches to whatever the caller greps for. A source
+ * file that genuinely cannot be decoded is a real defect and must still fail
+ * loudly.
+ */
+pub fn is_apple_double_sidecar(file_path: string) -> bool {
+  return starts_with(basename(file_path), "._")
+}
+
+fn has_source_extension(file_path: string, extensions: list<string>) -> bool {
+  for ext in extensions {
+    if ends_with(file_path, ext) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Dependency and build directories excluded from authored fixture and environment scans. */
+pub fn source_scan_skip_dirs() -> list<string> {
+  return [
+    ".build",
+    ".burin",
+    ".burin-evals",
+    ".burin-live-evals",
+    ".git",
+    ".gradle",
+    ".harn",
+    ".next",
+    ".venv",
+    "__pycache__",
+    "build",
+    "dist",
+    "node_modules",
+    "target",
+    "vendor",
+    "venv",
+  ]
+}
+
+/**
+ * Every file under `root` whose name ends with one of `extensions`, sorted.
+ *
+ * Three repository scanners grew their own copy of this walk and two of them
+ * were byte-identical. A duplicated walk is a duplicated exclusion policy: the
+ * AppleDouble incident had to be fixed in three places, and the fourth scanner
+ * someone writes next would reintroduce it. This is the one owner.
+ *
+ * `skip_dirs` names directory entries to prune, matched on the entry's own name
+ * rather than a path suffix, so a caller cannot accidentally prune `src/target`
+ * while meaning `target`. Sidecars are pruned at the same point, which is
+ * strictly better than filtering them out of the results: a sidecar is never
+ * stat'ed, opened, or read.
+ *
+ * Generated toolchain caches are not repository source. Prune them before
+ * stat can follow their system-library links outside the source roots.
+ * A file matching two extensions is returned once.
+ */
+pub fn collect_source_files(
+  fs: HarnessFs,
+  root: string,
+  extensions: list<string>,
+  skip_dirs: list<string>,
+) -> list<string> {
+  let files: list<string> = []
+  let stack: list<string> = [root]
+  while len(stack) > 0 {
+    const current = stack[len(stack) - 1] ?? ""
+    stack = stack.slice(0, len(stack) - 1)
+    // A sibling check's atomic write (temp file, then rename) can remove an
+    // entry between the listing and this stat (bc#9585). An entry that is gone
+    // was never source, so not_found skips it; every other stat error still
+    // fails the scan.
+    const stat = try {
+      fs.stat(current)
+    }
+    if !is_ok(stat) {
+      const failure = unwrap_err(stat)
+      if type_of(failure) == "dict" && failure?.kind == "not_found" {
+        continue
+      }
+      throw failure
+    }
+    if unwrap(stat)?.is_dir ?? false {
+      for entry in fs.list_dir(current) ?? [] {
+        if contains(skip_dirs, entry) || entry == ".harn-toolchain-cache"
+          || is_apple_double_sidecar(entry) {
+          continue
+        }
+        stack = stack + [path_join(current, entry)]
+      }
+      continue
+    }
+    if has_source_extension(current, extensions) {
+      files = files + [current]
+    }
+  }
+  return files.sorted()
+}

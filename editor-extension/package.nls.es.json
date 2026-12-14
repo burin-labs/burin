@@ -1,0 +1,21 @@
+{
+  "description": "Inicia o adjunta sesiones de programación Burin/Harn desde editores compatibles con VS Code.",
+  "burin.startOrAttach.title": "Burin: Iniciar o adjuntar sesión",
+  "burin.newSession.title": "Burin: Nueva sesión",
+  "burin.attachSession.title": "Burin: Adjuntar sesión",
+  "burin.sendSelectedContext.title": "Burin: Enviar contexto seleccionado",
+  "burin.approveRequest.title": "Burin: Aprobar solicitud pendiente",
+  "burin.denyRequest.title": "Burin: Denegar solicitud pendiente",
+  "burin.copySessionLink.title": "Burin: Copiar enlace de la sesión",
+  "burin.shareSession.title": "Burin: Compartir localizador de la sesión",
+  "burin.exportSession.title": "Burin: Exportar JSON de la sesión",
+  "burin.showWorkflowTriggerRuns.title": "Burin: Mostrar ejecuciones del desencadenador del flujo de trabajo",
+  "burin.openNative.title": "Burin: Abrir en la app nativa",
+  "burin.refreshStatus.title": "Burin: Actualizar estado",
+  "burin.serverUrl.description": "URL base de la API local de agentes Harn/Burin.",
+  "burin.serverToken.description": "Token Bearer para la API local de Agents. Déjalo vacío para servidores localhost sin autenticación.",
+  "burin.command.description": "Comando usado al recurrir al terminal integrado.",
+  "burin.nativeUriScheme.description": "Esquema de URI usado por la app nativa Burin Code.",
+  "burin.statusPollIntervalSeconds.description": "Segundos entre actualizaciones de la barra de estado. Establece 0 para desactivar el sondeo.",
+  "burin.includeOpenTabPaths.description": "Incluye las rutas de las pestañas del editor actualmente visibles al enviar contexto. El contenido de los archivos no se incluye salvo que se seleccione."
+}

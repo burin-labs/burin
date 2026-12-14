@@ -1,0 +1,452 @@
+// test_captain_supervise.harn
+//
+// Coverage for `lib/captain/envelope.harn` — the supervision envelope
+// composition + sorting helpers that replace
+// `Sources/BurinCore/MergeCaptain/MergeCaptainSupervisionEnvelope.swift`
+// + `MergeCaptainSupervisionState.swift` in issue #821. Tests run the
+// helpers against fixture sweep summaries and lifecycle payloads so the
+// stable schema_version=1 contract every Burin surface decodes stays
+// byte-equivalent across the port.
+import {
+  MergeCaptainLifecycleEnvelope,
+  MergeCaptainPersonaState,
+  MergeCommand,
+  MergeEvidence,
+  MergeReceipt,
+  MergeRepairRunLink,
+  MergeSweepSummary,
+  action_display_rank,
+  approval_kind_label,
+  approval_kind_rank,
+  build_lifecycle_action_envelope,
+  build_supervision_envelope,
+  classify_approval,
+  final_receipt_envelopes,
+  merge_captain_host_error,
+  ordered_repos,
+  render_status_text,
+  render_sweep_text,
+  repair_worker_envelopes,
+  schema_version,
+  sorted_pending_approvals,
+  validate_lifecycle_envelope,
+  validate_merge_sweep_summary,
+} from "../../pipelines/lib/captain/envelope"
+
+pipeline test_merge_receipt_open_payloads_keep_typed_owners() {
+  const evidence: MergeEvidence = SWEEP_TWO_PR.receipts[0].evidence
+  assert(type_of(evidence.classifier) == "dict", "classifier details stay in their typed owner")
+  const command: MergeCommand = {action: "inspect", response: {state: "ready"}}
+  assert(command.response?.state == "ready", "command responses preserve provider-owned payloads")
+  const repair: MergeRepairRunLink = {
+    _type: "merge_captain.repair_run_link",
+    version: 1,
+    parent_receipt_ref: nil,
+    bundle_kind: nil,
+    bundle_repo: nil,
+    bundle_pr_number: nil,
+    approval_state: nil,
+    blocking_actions: [],
+    status: nil,
+    validation_errors: [],
+    agent_loop: {status: "completed"},
+    output_summary: nil,
+    started_at: nil,
+    finished_at: nil,
+  }
+  assert(repair.agent_loop?.status == "completed", "repair links retain the agent-loop receipt")
+}
+
+// Two-PR sweep — one autopilot (queued / enqueue_merge_queue) and one
+// blocked-label escalation. Asserts the envelope derives the right
+// pending_approvals + final_receipts collections + repo ordering.
+const SWEEP_TWO_PR: MergeSweepSummary = {
+  _type: "merge_sweep_summary",
+  version: 1,
+  persona: "merge_captain",
+  sweep_id: "smoke",
+  started_at: 0,
+  finished_at: 1,
+  pr_count: 2,
+  by_state: {queued: 1, blocked: 1},
+  by_action: {enqueue_merge_queue: 1, escalate_human: 1},
+  by_repo: {"burin-labs/harn": 1, "example-org/example-repo": 1},
+  receipts: [
+    {
+      _type: "merge_receipt",
+      version: 1,
+      persona: "merge_captain",
+      sweep_id: "smoke",
+      observed_at: 1,
+      repo: "burin-labs/harn",
+      pr_number: 1,
+      pr_title: "Greenlit",
+      head_sha: "abcdef01",
+      prior_state: "discovered",
+      classification: {state: "queued", action: "enqueue_merge_queue", reason: "all gates passed"},
+      evidence: {
+        classifier: {},
+        snapshot: {
+          state: "open",
+          draft: false,
+          mergeable: true,
+          mergeable_state: "clean",
+          behind_by: 0,
+          approvals: 1,
+          labels: [],
+          review_decision: "APPROVED",
+          in_merge_queue: false,
+          merge_group_active: false,
+          failed_required_checks: [],
+          missing_required_checks: [],
+        },
+      },
+      approval_state: "dry_run",
+      commands_run: [],
+      checks_observed: [],
+      final_outcome: "dry_run",
+      repair_run: nil,
+      policy_summary: {
+        merge_method: "squash",
+        merge_queue_enabled: true,
+        required_review_count: 1,
+        blocking_labels: [],
+        required_checks: [],
+      },
+    },
+    {
+      _type: "merge_receipt",
+      version: 1,
+      persona: "merge_captain",
+      sweep_id: "smoke",
+      observed_at: 2,
+      repo: "example-org/example-repo",
+      pr_number: 42,
+      pr_title: "Held",
+      head_sha: "01234567",
+      prior_state: "discovered",
+      classification: {state: "blocked", action: "escalate_human", reason: "blocked by label"},
+      evidence: {
+        classifier: {labels: ["do-not-merge"]},
+        snapshot: {
+          state: "open",
+          draft: false,
+          mergeable: true,
+          mergeable_state: "clean",
+          behind_by: 0,
+          approvals: 1,
+          labels: ["do-not-merge"],
+          review_decision: "APPROVED",
+          in_merge_queue: false,
+          merge_group_active: false,
+          failed_required_checks: [],
+          missing_required_checks: [],
+        },
+      },
+      approval_state: "needs_human",
+      commands_run: [],
+      checks_observed: [],
+      final_outcome: "escalated",
+      repair_run: nil,
+      policy_summary: {
+        merge_method: "squash",
+        merge_queue_enabled: false,
+        required_review_count: 1,
+        blocking_labels: ["do-not-merge"],
+        required_checks: [],
+      },
+    },
+  ],
+}
+
+const LIFECYCLE_IDLE: MergeCaptainPersonaState = {
+  name: "merge_captain",
+  state: "idle",
+  queued_events: 0,
+  disabled_events: 0,
+  last_run: "2026-04-29T00:00:01Z",
+  next_scheduled_run: "2026-04-29T00:10:00Z",
+  active_lease: nil,
+  last_error: nil,
+  budget: {
+    daily_usd: 12.0,
+    spent_today_usd: 0.0,
+    remaining_today_usd: 12.0,
+    max_tokens: 80000,
+    tokens_today: 0,
+    exhausted: false,
+  },
+  value_receipts: [],
+}
+
+fn fixture_receipt(index: int) -> MergeReceipt {
+  const receipt = SWEEP_TWO_PR.receipts[index]
+  if receipt == nil {
+    throw "missing fixture receipt at index ${index}"
+  }
+  return receipt
+}
+
+fn fixture_lifecycle() -> MergeCaptainLifecycleEnvelope {
+  const checked = validate_lifecycle_envelope(LIFECYCLE_IDLE)
+  if is_err(checked) {
+    throw "valid lifecycle fixture failed its owner contract"
+  }
+  return unwrap(checked)
+}
+
+/** schema_version=1 stays pinned so old decoders don't trip a version error. */
+pipeline test_envelope_schema_version_pinned(task: any) {
+  assert(schema_version() == 1, "schema_version must remain 1; got ${schema_version()}")
+}
+
+/** Crossed summary counts and schema versions fail before envelope construction. */
+pipeline test_sweep_contract_rejects_crossed_or_wrong_schema_summary(task: any) {
+  let crossed = json_parse(json_stringify(SWEEP_TWO_PR))
+  crossed.pr_count = 3
+  assert(
+    is_err(validate_merge_sweep_summary(crossed)),
+    "crossed pr_count must reject the whole sweep",
+  )
+  let wrong_schema = json_parse(json_stringify(SWEEP_TWO_PR))
+  wrong_schema.version = 2
+  assert(
+    is_err(validate_merge_sweep_summary(wrong_schema)),
+    "wrong schema version must reject the whole sweep",
+  )
+  let crossed_aggregate = json_parse(json_stringify(SWEEP_TWO_PR))
+  crossed_aggregate.by_state = {queued: 2}
+  assert(
+    is_err(validate_merge_sweep_summary(crossed_aggregate)),
+    "crossed aggregate maps must reject the whole sweep",
+  )
+}
+
+/** Host-declared errors retain their operator-facing message at the owner boundary. */
+pipeline test_host_error_contract_preserves_message(task: any) {
+  assert(
+    merge_captain_host_error({error: "persona registration missing"})
+      == "persona registration missing",
+    "typed host error message survives",
+  )
+  assert(merge_captain_host_error(SWEEP_TWO_PR) == nil, "success is not an error envelope")
+}
+
+/** The stable upstream sweep survives JSON and drives the exact typed v1 envelope. */
+pipeline test_sweep_contract_roundtrip_preserves_supervision_authority(task: any) {
+  const checked = validate_merge_sweep_summary(json_parse(json_stringify(SWEEP_TWO_PR)))
+  assert(is_ok(checked), "valid sweep must survive JSON roundtrip")
+  const envelope = build_supervision_envelope(unwrap(checked), fixture_lifecycle())
+  assert(envelope.schema_version == 1, "supervision schema survives")
+  assert(envelope.sweep.pr_count == len(envelope.sweep.receipts), "count authority survives")
+  assert(
+    envelope.pending_approvals[0]?.repo == "example-org/example-repo",
+    "derived approval survives",
+  )
+  assert(envelope.receipts[0]?.final_outcome == "escalated", "final outcome survives")
+}
+
+/** Approval-kind rank reflects the documented severity order. */
+pipeline test_approval_kind_rank_order(task: any) {
+  assert(approval_kind_rank("force_push") == 0, "force_push is rank 0")
+  assert(approval_kind_rank("admin_merge") == 1, "admin_merge is rank 1")
+  assert(approval_kind_rank("blocked_label") == 8, "blocked_label is rank 8")
+  assert(approval_kind_rank("other") == 9, "other is rank 9")
+}
+
+/** Approval-kind labels are human-readable strings, not raw identifiers. */
+pipeline test_approval_kind_label_rendering(task: any) {
+  assert(approval_kind_label("force_push") == "Force push", "force_push label")
+  assert(approval_kind_label("merge_conflict") == "Merge conflict", "merge_conflict label")
+  assert(approval_kind_label("blocked_label") == "Blocked label", "blocked_label label")
+}
+
+/** Action display rank picks enqueue first, archive last. */
+pipeline test_action_display_rank_order(task: any) {
+  assert(action_display_rank("enqueue_merge_queue") == 0, "enqueue first")
+  assert(action_display_rank("archive") == 10, "archive last")
+  assert(action_display_rank("unknown_action") == 11, "unknown after archive")
+}
+
+/** classify_approval maps state/action keywords onto kinds. */
+pipeline test_classify_approval_state_action_rules(task: any) {
+  const blocked = fixture_receipt(1)
+  assert(classify_approval(blocked) == "blocked_label", "blocked → blocked_label")
+  let dirty = fixture_receipt(1)
+  dirty.classification = {state: "dirty", action: "comment", reason: "merge conflict"}
+  dirty.evidence.snapshot.mergeable_state = "dirty"
+  assert(classify_approval(dirty) == "merge_conflict", "dirty → merge_conflict")
+  let missing_review = fixture_receipt(1)
+  missing_review.classification = {
+    state: "blocked",
+    action: "request_review",
+    reason: "need 1 more",
+  }
+  assert(
+    classify_approval(missing_review) == "missing_approval",
+    "request_review → missing_approval",
+  )
+  let local_repair = fixture_receipt(1)
+  local_repair.classification = {
+    state: "local_repair",
+    action: "run_local_verification",
+    reason: "ci failed",
+  }
+  assert(classify_approval(local_repair) == "ci_failure", "local_repair → ci_failure")
+}
+
+/** classify_approval prefers repair_run blocking_actions when present. */
+pipeline test_classify_approval_prefers_repair_run(task: any) {
+  let with_force_push = fixture_receipt(1)
+  with_force_push.repair_run = {
+    _type: "merge_captain.repair_run_link",
+    version: 1,
+    parent_receipt_ref: nil,
+    bundle_kind: nil,
+    bundle_repo: nil,
+    bundle_pr_number: nil,
+    approval_state: "needs_human",
+    blocking_actions: ["force_push"],
+    status: "blocked",
+    validation_errors: [],
+    output_summary: nil,
+    started_at: nil,
+    finished_at: nil,
+  }
+  assert(
+    classify_approval(with_force_push) == "force_push",
+    "repair_run blocking_actions[0] takes precedence over state classification",
+  )
+  let with_admin_merge = fixture_receipt(1)
+  with_admin_merge.repair_run = {
+    _type: "merge_captain.repair_run_link",
+    version: 1,
+    parent_receipt_ref: nil,
+    bundle_kind: nil,
+    bundle_repo: nil,
+    bundle_pr_number: nil,
+    approval_state: "needs_human",
+    blocking_actions: ["admin_merge", "force_push"],
+    status: "blocked",
+    validation_errors: [],
+    output_summary: nil,
+    started_at: nil,
+    finished_at: nil,
+  }
+  assert(classify_approval(with_admin_merge) == "admin_merge", "first blocking_action wins")
+}
+
+/** Lifecycle envelope projects the persona-status payload onto the typed shape. */
+pipeline test_lifecycle_envelope_projects_status(task: any) {
+  const envelope = fixture_lifecycle()
+  assert(envelope.state == "idle", "state")
+  assert(envelope.queued_events == 0, "queued_events")
+  assert(envelope.last_run == "2026-04-29T00:00:01Z", "last_run")
+  assert(!envelope.exhausted, "exhausted")
+  const remaining = envelope.remaining_today_usd
+  assert(
+    type_of(remaining) == "float" || type_of(remaining) == "int",
+    "remaining_today_usd surfaces from budget",
+  )
+}
+
+/** Partial host lifecycle payloads fail instead of silently defaulting. */
+pipeline test_lifecycle_contract_rejects_partial_payload(task: any) {
+  assert(is_err(validate_lifecycle_envelope({})), "host boundary rejects partial lifecycle")
+  let crossed = json_parse(json_stringify(LIFECYCLE_IDLE))
+  crossed.name = "another_persona"
+  assert(
+    is_err(validate_lifecycle_envelope(crossed)),
+    "host boundary rejects lifecycle data for another persona",
+  )
+}
+
+/** Action result envelopes reject crossed lifecycle states before emission. */
+pipeline test_lifecycle_action_contract_rejects_crossed_state(task: any) {
+  let lifecycle = fixture_lifecycle()
+  lifecycle.state = "running"
+  assert(
+    is_err(build_lifecycle_action_envelope("pause", lifecycle)),
+    "pause cannot emit a non-paused lifecycle",
+  )
+  lifecycle.state = "disabled"
+  const stopped = build_lifecycle_action_envelope("stop", lifecycle)
+  assert(is_ok(stopped), "stop accepts disabled lifecycle")
+  assert(unwrap(stopped).action == "stop", "typed action survives")
+}
+
+/** ordered_repos puts harn first, then the other repos alphabetically. */
+pipeline test_ordered_repos_primary_then_alpha(task: any) {
+  const repos = ordered_repos(SWEEP_TWO_PR.receipts)
+  assert(len(repos) == 2, "expected 2 repos; got ${len(repos)}")
+  assert(repos[0] == "burin-labs/harn", "harn first")
+  assert(repos[1] == "example-org/example-repo", "other repos follow harn")
+  let primary = fixture_receipt(0)
+  primary.repo = "burin-labs/harn"
+  let extra_z = fixture_receipt(0)
+  extra_z.repo = "burin-labs/example-z"
+  let extra_a = fixture_receipt(0)
+  extra_a.repo = "burin-labs/example-a"
+  const ordered_with_extras = ordered_repos([primary, extra_z, extra_a])
+  assert(ordered_with_extras[0] == "burin-labs/harn", "primary first")
+  assert(ordered_with_extras[1] == "burin-labs/example-a", "extras sort alphabetical")
+  assert(ordered_with_extras[2] == "burin-labs/example-z", "extras sort alphabetical")
+}
+
+/** sorted_pending_approvals only keeps needs_human receipts and classifies them. */
+pipeline test_sorted_pending_approvals_derives_kinds(task: any) {
+  const approvals = sorted_pending_approvals(SWEEP_TWO_PR.receipts)
+  assert(len(approvals) == 1, "expected 1 pending approval; got ${len(approvals)}")
+  const approval = approvals[0]
+  assert(approval?.kind == "blocked_label", "blocked → blocked_label")
+  assert(approval?.repo == "example-org/example-repo", "approval repo")
+  assert(approval?.pr_number == 42, "approval pr_number")
+  assert(approval?.kind_label == "Blocked label", "kind_label rendering")
+}
+
+/** final_receipt_envelopes filters merged/closed/escalated outcomes, newest first. */
+pipeline test_final_receipts_collect_escalated(task: any) {
+  const final = final_receipt_envelopes(SWEEP_TWO_PR.receipts)
+  assert(len(final) == 1, "expected 1 final receipt")
+  assert(final[0]?.final_outcome == "escalated", "final outcome")
+  assert(final[0]?.repo == "example-org/example-repo", "repo")
+}
+
+/** repair_worker_envelopes filters receipts whose repair_run is non-nil. */
+pipeline test_repair_workers_empty_without_repair_run(task: any) {
+  const workers = repair_worker_envelopes(SWEEP_TWO_PR.receipts)
+  assert(len(workers) == 0, "fixture has no repair_run entries")
+}
+
+/** Supervision envelope wires all collections together. */
+pipeline test_build_supervision_envelope_combines_inputs(task: any) {
+  const envelope = build_supervision_envelope(SWEEP_TWO_PR, fixture_lifecycle())
+  assert(envelope.schema_version == 1, "schema_version")
+  assert(envelope.persona == "merge_captain", "persona")
+  assert(envelope.lifecycle.state == "idle", "lifecycle")
+  assert(envelope.sweep.pr_count == 2, "sweep payload")
+  assert(len(envelope.pending_approvals) == 1, "pending_approvals derived")
+  assert(len(envelope.receipts) == 1, "final receipts derived")
+  assert(len(envelope.repair_workers) == 0, "repair_workers derived")
+}
+
+/** Sweep text renderer produces the operator-friendly banner. */
+pipeline test_render_sweep_text_includes_repo_sections(task: any) {
+  const envelope = build_supervision_envelope(SWEEP_TWO_PR, fixture_lifecycle())
+  const body = render_sweep_text(envelope)
+  assert(body.contains("merge_captain sweep"), "header missing")
+  assert(body.contains("Pending approvals (1)"), "pending approval count missing")
+  assert(body.contains("burin-labs/harn"), "primary repo missing")
+  assert(body.contains("example-org/example-repo"), "secondary repo missing")
+  assert(body.contains("#42"), "PR number missing")
+}
+
+/** Status text renderer surfaces lifecycle state + budget banner. */
+pipeline test_render_status_text_summarizes_lifecycle(task: any) {
+  const lifecycle = fixture_lifecycle()
+  const body = render_status_text(lifecycle)
+  assert(body.contains("merge_captain"), "header missing")
+  assert(body.contains("State: idle"), "state line missing")
+  assert(body.contains("Queued: 0"), "queue line missing")
+  assert(body.contains("remaining_today=$12.00"), "budget line missing")
+}

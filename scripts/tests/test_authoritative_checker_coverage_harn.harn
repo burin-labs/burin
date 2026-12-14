@@ -1,0 +1,455 @@
+import { read_yaml } from "std/fs"
+import {
+  authoritative_command_probe_specs,
+  authoritative_coverage_check_failures,
+  authoritative_coverage_probe_ids,
+  authoritative_coverage_unknown_requirements,
+  authoritative_coverage_unrequired_skips,
+  authoritative_probe_error_outcome,
+  authoritative_probe_outcome,
+  command_presence_probe,
+  command_probe,
+  probe_duration_note,
+  render_authoritative_coverage_markdown,
+  summarize_authoritative_coverage,
+  summarize_authoritative_presence,
+} from "../lib/authoritative-checker-coverage"
+
+fn workflow_step(job: dict, name: string) -> dict {
+  for step in job?.steps ?? [] {
+    if to_string(step?.name ?? "") == name {
+      return step
+    }
+  }
+  return {}
+}
+
+/**
+ * The live probe covers the same declared case/probe table regardless of which
+ * test shard invokes it. The provisioned CLIs still install and validate on
+ * every shard because Harn may assign their real tests to any shard; only the
+ * broad coverage report is single-authority.
+ */
+pipeline test_authoritative_coverage_workflow_has_one_probe_authority(harness: Harness) {
+  const workflow = read_yaml(
+    harness.fs,
+    path_join(harness.fs.project_root() ?? harness.fs.cwd(), ".github", "workflows", "ci.yml"),
+    {},
+  )
+  const jobs = workflow?.jobs ?? {}
+  const job = jobs["harn-pipeline-tests"] ?? {}
+  const zig = workflow_step(job, "Install Zig for authoritative pipeline checks")
+  const reporter = workflow_step(job, "Summarize authoritative checker coverage")
+  const presence = workflow_step(job, "Record runner-local authoritative checker presence")
+  assert(len(keys(zig)) > 0, "every pipeline shard must provision Zig")
+  assert_eq(zig["if"], nil, "Zig provisioning must remain unconditional on every shard")
+  assert(len(keys(presence)) > 0, "every runner must emit its own cheap checker presence receipt")
+  assert_eq(
+    to_string(presence["if"] ?? ""),
+    "always()",
+    "runner-local presence must be recorded on every shard, even after a test failure",
+  )
+  assert(len(keys(reporter)) > 0, "the pipeline job must retain the live coverage authority")
+  assert_eq(
+    to_string(reporter["if"] ?? ""),
+    "always() && matrix.shard_index == 1",
+    "the broad live probe must run once, on shard 1, including after a test failure",
+  )
+}
+
+/** A Harn pull request's pipeline-test leg must provision the toolchains CI's shards do. */
+pipeline test_harn_pull_request_leg_provisions_the_ci_toolchains(harness: Harness) {
+  const root = harness.fs.project_root() ?? harness.fs.cwd()
+  const ci = read_yaml(harness.fs, path_join(root, ".github", "workflows", "ci.yml"), {})
+  const rehearsal = read_yaml(
+    harness.fs,
+    path_join(root, ".github", "workflows", "harn-repin-rehearsal.yml"),
+    {},
+  )
+  const ci_jobs = ci?.jobs ?? {}
+  const rehearsal_jobs = rehearsal?.jobs ?? {}
+  const shards = ci_jobs["harn-pipeline-tests"] ?? {}
+  const leg = rehearsal_jobs["harn-pr-check"] ?? {}
+  for name in [
+    "Install Go for authoritative formatter checks",
+    "Install Zig for authoritative pipeline checks",
+  ] {
+    const expected = workflow_step(shards, name)
+    assert(len(keys(expected)) > 0, "ci.yml lost " + name)
+    const actual = workflow_step(leg, name)
+    assert_eq(actual["with"], expected["with"], name + " must match ci.yml's pins")
+  }
+}
+
+pipeline test_runner_receipt_reuses_checker_roster_without_claiming_coverage(harness: Harness) {
+  const specs = authoritative_command_probe_specs()
+  assert_eq(len(specs), 1, "the command checker roster covers the remaining Swift cases")
+  const shell = harness.system.platform().os == "windows" ? "cmd" : "sh"
+  const present = command_presence_probe(
+    pick(harness, ["system", "tools"]),
+    {id: "shell", binary: shell},
+  )
+  assert_eq(present?.available, true, "the presence probe resolves an executable on PATH")
+  assert(to_string(present?.path ?? "") != "", "the receipt carries the exact resolved path")
+  const absent = command_presence_probe(
+    pick(harness, ["system", "tools"]),
+    {id: "missing", binary: "burin-definitely-missing-checker"},
+  )
+  assert_eq(absent?.available, false, "a missing executable is recorded as absent")
+  assert_eq(absent?.outcome, "absent", "presence absence is explicit, not indeterminate coverage")
+  const receipt = summarize_authoritative_presence([present, absent])
+  assert_eq(
+    receipt?.schema,
+    "burin.authoritative_checker_presence.v1",
+    "runner evidence has a distinct schema from functional coverage",
+  )
+  assert_eq(receipt?.available_count, 1, "presence totals are derived from probe facts")
+  assert_eq(receipt?.absent_count, 1, "absent totals are derived from probe facts")
+}
+
+/**
+ * A summary with `skipped` cases behind an unavailable probe, and `covered`
+ * behind a live one. `outcome` is how the skipped probe knows the toolchain is
+ * gone — "absent" is the benign fact; anything else means it could not tell.
+ */
+fn coverage_summary(skipped: int, covered: int, outcome: string = "absent") -> dict {
+  return summarize_authoritative_coverage(
+    [
+      {id: "scala-group", probe: "scalac_parse", count: skipped, note: "scala"},
+      {id: "zig-group", probe: "zig_ast_check", count: covered, note: "zig"},
+    ],
+    [
+      {
+        id: "scalac_parse",
+        available: false,
+        outcome: outcome,
+        reason: "scalac parser mode unavailable",
+      },
+      {id: "zig_ast_check", available: true, outcome: "available", reason: "zig available"},
+    ],
+  )
+}
+
+pipeline test_authoritative_coverage_counts_skipped_cases() {
+  const cases = [
+    {id: "swift-group", probe: "swiftc_parse", count: 3, note: "swift"},
+    {id: "zig-group", probe: "zig_ast_check", count: 2, note: "zig"},
+  ]
+  const probes = [
+    {id: "swiftc_parse", available: false, reason: "swiftc unavailable"},
+    {id: "zig_ast_check", available: true, reason: "zig available"},
+  ]
+  const summary = summarize_authoritative_coverage(cases, probes)
+  assert(summary.total_cases == 5, "total cases are weighted")
+  assert(summary.covered_cases == 2, "available probes count as covered")
+  assert(summary.skipped_cases == 3, "unavailable probes count as skipped")
+  const rendered = render_authoritative_coverage_markdown(summary)
+  assert(rendered.contains("Covered cases: 2 / 5; skipped cases: 3."), "summary line is visible")
+  assert(
+    rendered.contains("| swift-group | swiftc_parse | 3 | skipped |"),
+    "skipped row is visible",
+  )
+}
+
+pipeline test_authoritative_coverage_missing_probe_is_skipped() {
+  const summary = summarize_authoritative_coverage(
+    [{id: "missing-group", probe: "missing_probe", count: 4, note: "missing"}],
+    [],
+  )
+  assert(summary.covered_cases == 0, "missing probes cannot claim coverage")
+  assert(summary.skipped_cases == 4, "missing probes are counted as skipped")
+  const rendered = render_authoritative_coverage_markdown(summary)
+  assert(rendered.contains("probe missing"), "missing probe reason is visible")
+}
+
+/**
+ * The real shape this gate exists for: CI reported `Covered cases: 30 / 35;
+ * skipped cases: 5` on every run for weeks — the five scala cases reporting PASS
+ * without a scalac to run against — because the number lived in a step-summary
+ * table and nothing asserted on it.
+ */
+pipeline test_authoritative_coverage_check_rejects_required_vacuous_cases() {
+  const summary = coverage_summary(5, 30)
+  assert(summary.skipped_cases == 5, "the fixture reproduces the observed CI state")
+  const failures = authoritative_coverage_check_failures(summary, ["scalac_parse"])
+  assert(len(failures) == 1, "a REQUIRED probe that is unavailable must be rejected")
+  assert(
+    to_string(failures[0]?.id ?? "") == "scala-group",
+    "the failure must name the group that never ran, not the covered one",
+  )
+}
+
+/**
+ * swiftc is not provisioned on the Linux shards and its availability is
+ * non-deterministic across them, so its cases must WARN rather than fail — but
+ * they must never be silent, which is the whole defect this gate exists for.
+ */
+pipeline test_authoritative_coverage_unrequired_skips_warn_not_fail() {
+  const summary = coverage_summary(5, 30)
+  assert(
+    len(authoritative_coverage_check_failures(summary, ["zig_ast_check"])) == 0,
+    "a skipped probe that is NOT required must not fail the gate",
+  )
+  const warned = authoritative_coverage_unrequired_skips(summary, ["zig_ast_check"])
+  assert(len(warned) == 1, "an unrequired skip is still reported, never silent")
+  assert(to_string(warned[0]?.id ?? "") == "scala-group", "the warning names the vacuous group")
+  assert(
+    len(authoritative_coverage_unrequired_skips(summary, ["scalac_parse"])) == 0,
+    "a required skip is a failure, not a warning — it must not be double-reported",
+  )
+}
+
+/**
+ * `run_command` reports a missing binary, a deadline kill and a policy refusal
+ * ALL as `success: false` with empty output, so a probe that reads only
+ * `success` cannot tell them apart. It has to, because only one of them is a
+ * defensible reason to skip a case.
+ */
+pipeline test_authoritative_probe_outcome_separates_absent_from_unknown() {
+  assert(
+    authoritative_probe_outcome({success: true, status: "completed", exit_code: 0}) == "available",
+    "a clean exit means the toolchain is there",
+  )
+  assert(
+    authoritative_probe_outcome({success: false, status: "spawn_failed", exit_code: nil})
+      == "absent",
+    "a binary that never spawned is genuinely absent",
+  )
+  assert(
+    authoritative_probe_outcome({success: false, status: "completed", exit_code: 127}) == "absent",
+    "exit 127 is the shell's own 'command not found'",
+  )
+  // The case that started this: a 10s budget against a cold compiler. The child
+  // is killed and reported with empty output — indistinguishable from a missing
+  // binary unless `timed_out`/`status` is actually read.
+  assert(
+    authoritative_probe_outcome(
+      {success: false, status: "timed_out", timed_out: true, exit_code: nil},
+    )
+      == "timed_out",
+    "a killed-on-deadline probe proves nothing about the toolchain",
+  )
+  assert(
+    authoritative_probe_outcome({success: false, status: "blocked", exit_code: nil}) == "blocked",
+    "a policy refusal proves nothing about the toolchain",
+  )
+  assert(
+    authoritative_probe_outcome({success: false, status: "completed", exit_code: 1}) == "failed",
+    "a probe that ran and failed for some other reason is still UNKNOWN, not absent",
+  )
+}
+
+/**
+ * The bug this rule exists for, reproduced: CI ran a 10s probe against a cold
+ * `swiftc`/`clang++`, the kill was reported as "unavailable", and three swift
+ * cases plus one cpp case reported PASS without running. Nobody required those
+ * toolchains, so under a require-only rule the whole thing stays green.
+ */
+pipeline test_authoritative_coverage_indeterminate_probe_fails_even_when_unrequired() {
+  const summary = coverage_summary(5, 30, "timed_out")
+  const failures = authoritative_coverage_check_failures(summary, [])
+  assert(
+    len(failures) == 1,
+    "a probe that could not tell whether the toolchain exists must never buy a green tick",
+  )
+  assert(
+    to_string(failures[0]?.id ?? "") == "scala-group",
+    "the failure names the unmeasured group",
+  )
+  assert(
+    len(authoritative_coverage_unrequired_skips(summary, [])) == 0,
+    "an indeterminate probe is a failure, not a warning — it must not be double-reported",
+  )
+}
+
+/**
+ * The gate is only as good as its requirement list, and a misspelled id
+ * requires NOTHING while still looking like success — the failure is invisible
+ * exactly because everything stays green.
+ */
+pipeline test_authoritative_coverage_rejects_unknown_requirement() {
+  const summary = coverage_summary(5, 30)
+  const unknown = authoritative_coverage_unknown_requirements(
+    summary,
+    ["scala_parse", "zig_ast_check"],
+  )
+  assert(len(unknown) == 1, "a probe id nothing reports on is a typo, not a requirement")
+  assert(to_string(unknown[0]) == "scala_parse", "the error names the misspelled id")
+  assert(
+    len(authoritative_coverage_unknown_requirements(summary, ["scalac_parse", "zig_ast_check"]))
+      == 0,
+    "correctly spelled ids are accepted",
+  )
+  assert(
+    authoritative_coverage_probe_ids(summary).contains("scalac_parse"),
+    "the known-probe vocabulary is reported so the error can suggest the fix",
+  )
+}
+
+/**
+ * A case referencing a probe nobody ran is not "the toolchain is absent"; it is
+ * a case nothing measured.
+ */
+pipeline test_authoritative_coverage_unprobed_case_is_indeterminate() {
+  const summary = summarize_authoritative_coverage(
+    [{id: "missing-group", probe: "missing_probe", count: 4, note: "missing"}],
+    [],
+  )
+  assert(
+    len(authoritative_coverage_check_failures(summary, [])) == 1,
+    "an unprobed case cannot claim a benign skip",
+  )
+}
+
+pipeline test_authoritative_coverage_check_report_only_and_covered() {
+  const summary = coverage_summary(5, 30)
+  assert(
+    len(authoritative_coverage_check_failures(summary, [])) == 0,
+    "an empty requirement list is report-only, so a local run lacking a toolchain passes",
+  )
+  // A run where the required probe IS available: the state this gate is meant to
+  // hold CI in once the toolchain is installed.
+  const covered = summarize_authoritative_coverage(
+    [{id: "scala-group", probe: "scalac_parse", count: 5, note: "scala"}],
+    [{id: "scalac_parse", available: true, reason: "scalac parser mode is available"}],
+  )
+  assert(covered.skipped_cases == 0, "the fixture is fully covered")
+  assert(
+    len(authoritative_coverage_check_failures(covered, ["scalac_parse"])) == 0,
+    "a fully covered run has nothing to reject",
+  )
+}
+
+/**
+ * A green probe must SAY what it cost. The duration was recorded only when a
+ * probe failed, so every passing run measured the one number that sizes the
+ * backstop and dropped it — which is how the backstop came to be a guess, and
+ * how the guess ended up 112ms under an honest cold `swiftc`.
+ */
+pipeline test_probe_duration_note_reports_cost_of_a_green_probe() {
+  assert(
+    probe_duration_note({duration_ms: 1200}) == " (probe 1200ms)",
+    "a green probe reports what it cost",
+  )
+}
+
+/**
+ * A probe past half the backstop is reported ON THE GREEN RUN. The alternative
+ * is learning about it when it crosses the line, at which point an installed
+ * toolchain has already been laundered into skipped cases.
+ */
+pipeline test_probe_duration_note_warns_before_the_backstop_bites() {
+  const note = probe_duration_note({duration_ms: 150000})
+  assert(note.contains("over half"), "a probe over half the budget is called out: ${note}")
+  assert(
+    note.contains("300000ms backstop"),
+    "the warning names the budget it is measured against: ${note}",
+  )
+  // 149999ms is under half of 300000 and must stay quiet: a warning that fires
+  // on healthy probes is noise, and noise is how the real one gets ignored.
+  assert(
+    !probe_duration_note({duration_ms: 149999}).contains("over half"),
+    "a probe under half the budget stays quiet",
+  )
+}
+
+/**
+ * No duration reported means no duration claimed. Inventing a number here would
+ * put a fabricated measurement on a row a human reads as evidence.
+ */
+pipeline test_probe_duration_note_omits_what_it_does_not_know() {
+  assert(probe_duration_note({}) == "", "a probe with no reported duration claims none")
+}
+
+/**
+ * The WIRING, not the helper. `probe_duration_note` being correct buys nothing
+ * unless the available path calls it, and a unit test of the note alone cannot
+ * tell the difference — deleting the call from `command_probe` leaves every
+ * note-level case green. So drive a real child process end to end.
+ */
+pipeline test_command_probe_records_duration_on_a_real_green_probe(harness: Harness) {
+  const probe = command_probe(
+    harness.tools,
+    "true_probe",
+    ["true"],
+    "true is available",
+    "true is unavailable",
+  )
+  assert(probe?.available == true, "`true` should probe as available: ${to_string(probe)}")
+  assert(
+    to_string(probe?.reason ?? "").contains("(probe "),
+    "a green probe's row must carry what it cost: ${to_string(probe?.reason)}",
+  )
+}
+
+pipeline test_probe_error_outcome_accepts_only_typed_executable_absence() {
+  assert_eq(
+    authoritative_probe_error_outcome(
+      {error: "io_error", operation: "process_spawn", kind: "not_found"},
+    ),
+    "absent",
+    "typed process-spawn not-found is established absence",
+  )
+  for error in [
+    {error: "io_error", operation: "process_spawn", kind: "permission_denied"},
+    {error: "io_error", operation: "process_spawn", kind: "timed_out"},
+    {error: "io_error", operation: "filesystem", kind: "not_found"},
+    {error: "tool_rejected", operation: "process_spawn", kind: "not_found"},
+    {error: "runtime_error", operation: "process_spawn", kind: "not_found"},
+    "untyped runtime failure",
+  ] {
+    assert_eq(
+      authoritative_probe_error_outcome(error),
+      "rejected",
+      "permission, policy, unrelated, and untyped failures remain indeterminate",
+    )
+  }
+}
+
+pipeline test_command_probe_reports_missing_executable_as_absent_without_a_cost(harness: Harness) {
+  const probe = command_probe(
+    harness.tools,
+    "missing_probe",
+    ["burin-no-such-binary-probe"],
+    "present",
+    "absent",
+  )
+  assert(probe?.available == false, "a missing binary is not available")
+  assert_eq(probe?.outcome, "absent", "a typed missing executable is a benign absence")
+  assert(
+    to_string(probe?.reason ?? "").contains("not installed"),
+    "a missing checker is reported plainly: ${to_string(probe?.reason)}",
+  )
+  assert(
+    !to_string(probe?.reason ?? "").contains("ms)"),
+    "a probe that never ran must not report a duration: ${to_string(probe?.reason)}",
+  )
+  const summary = summarize_authoritative_coverage(
+    [{id: "optional-group", probe: "missing_probe", count: 2, note: "optional"}],
+    [probe],
+  )
+  assert_eq(
+    len(authoritative_coverage_check_failures(summary, [])),
+    0,
+    "an optional missing checker is a report-only skip",
+  )
+  assert_eq(
+    len(authoritative_coverage_check_failures(summary, ["missing_probe"])),
+    1,
+    "a required missing checker still fails through requirement policy",
+  )
+}
+
+pipeline test_command_probe_does_not_treat_real_exit_71_as_absence(harness: Harness) {
+  if harness.system.platform().os == "windows" {
+    return
+  }
+  const probe = command_probe(
+    harness.tools,
+    "exit_71_probe",
+    ["sh", "-c", "exit 71"],
+    "unexpected success",
+    "expected failure",
+  )
+  assert_eq(probe?.outcome, "failed", "a child exit status is not a spawn failure")
+}

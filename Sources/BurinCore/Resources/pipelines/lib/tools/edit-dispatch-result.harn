@@ -1,0 +1,61 @@
+import { host_project_root } from "../host/workspace"
+import "../types/edit-dispatch"
+import { workspace_relative_path } from "./path-utils"
+import { tool_edit_outcome_from_facts } from "./result-classify"
+
+fn no_post_edit_check() -> PostEditCheck {
+  return {
+    schema: "burin.post_edit_check.v1",
+    status: "none",
+    blocking_diagnostics: false,
+    diff_sanity_advisory: false,
+    needs_next_turn_before_verify: false,
+  }
+}
+
+pub fn edit_dispatch_result(
+  text: string,
+  mutation_status: EditMutationStatus,
+  rejection_class: string,
+  post_edit_check: PostEditCheck,
+  diagnostics_error_count: int? = nil,
+  changed_paths: list<string> = [],
+) -> EditDispatchResult {
+  return {
+    text: text,
+    edit_outcome: tool_edit_outcome_from_facts(mutation_status, rejection_class, post_edit_check),
+    diagnostics_error_count: diagnostics_error_count,
+    changed_paths: changed_paths,
+  }
+}
+
+pub fn rejected_edit_dispatch_result(
+  text: string,
+  rejection_class: string = "other",
+) -> EditDispatchResult {
+  return edit_dispatch_result(text, "not_applied", rejection_class, no_post_edit_check())
+}
+
+pub fn applied_edit_changed_paths(harness: Harness, path: string) -> list<string> {
+  const relative = workspace_relative_path(path, host_project_root(harness))
+  return if relative && relative != "." {
+    [relative]
+  } else {
+    []
+  }
+}
+
+pub fn applied_edit_dispatch_result(text: string) -> EditDispatchResult {
+  return edit_dispatch_result(text, "applied", "none", no_post_edit_check())
+}
+
+pub fn non_mutating_edit_dispatch_result(text: string) -> EditDispatchResult {
+  return edit_dispatch_result(text, "none", "none", no_post_edit_check())
+}
+
+pub fn edit_dispatch_result_from_value(value: unknown) -> EditDispatchResult {
+  if schema_is(value, EditDispatchResult) {
+    return schema_expect(value, schema_of(EditDispatchResult))
+  }
+  return rejected_edit_dispatch_result(to_string(value ?? ""))
+}

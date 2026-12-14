@@ -1,0 +1,214 @@
+// lib/runtime/workflow/verify-observation.harn
+//
+// One owner for the question "what did this completed tool result say about the
+// project's verification?" (#7154).
+//
+// It lives beside the cadence counters rather than inside the tool-outcome sink
+// because two different tool shapes answer it and neither is the loop
+// detector's concern:
+//
+//   * a direct `verify` result answers it inline;
+//   * a BACKGROUNDED `verify` returns a handle and answers it later, on the
+//     `wait_command` / `poll_command` that resolves that handle.
+//
+// The second shape is the one the transcript in #7154 actually had: the verify
+// at `tool_result` 202 backgrounded, and the red arrived at 216 on its wait
+// (exit 1). A guard that watched only the `verify` result would have read that
+// run as one that never learned anything, and never armed.
+import { run_is_exact_active_verifier } from "../../host/run-trust"
+import { tool_result_run_outcome_read } from "../../tools/run-result-classify"
+import { tool_result_workspace_mutation } from "../../tools/run-result-fields"
+import { RunCommandStatus, run_command_status_is_failure } from "../../types/run-dispatch"
+import { completion_gate_missing_required_outputs } from "../completion-required-outputs"
+import {
+  VerifyCadenceSnapshot,
+  VerifyObservation,
+  verify_cadence_clear_pending_verify_handle,
+  verify_cadence_note_uncertain_run,
+  verify_cadence_observe_verification,
+  verify_cadence_pending_verify_handle,
+  verify_cadence_pending_verify_is_current,
+  verify_cadence_record_check,
+  verify_cadence_set_pending_verify_handle,
+  verify_cadence_snapshot_is_current,
+} from "./verify-cadence"
+
+fn failed_tool_status(status: string) -> bool {
+  const normalized = (status ?? "").trim().lower()
+  return normalized == "failed"
+    || normalized == "error"
+    || normalized == "rejected"
+    || normalized == "cancelled"
+}
+
+/**
+ * Classify one completed command result from the runner's typed status.
+ *
+ * `running` and an absent result are both `pending`: a backgrounded verify has
+ * established nothing yet, and an unreported result makes no claim. Only
+ * `succeeded` is green; terminal failure and denial statuses are red.
+ */
+fn verification_observation_from_status(command_status: RunCommandStatus) -> VerifyObservation {
+  if command_status == "succeeded" {
+    return "green"
+  }
+  if run_command_status_is_failure(command_status) {
+    return "red"
+  }
+  return "pending"
+}
+
+/**
+ * Narrow a settled RED to `precondition_missing` when the run still owes a
+ * required output file.
+ *
+ * An eval verifier is routinely a compound command that opens by asserting its
+ * own inputs exist, for example
+ * `test -f crates/.../agg_extra_test.rs && ... && cargo test ...`. Before that
+ * file is written, the command exits non-zero having never reached the suite.
+ * The typed command status cannot tell the two apart, because both are a
+ * non-zero exit from one shell invocation, so the discriminator has to come
+ * from the deliverable contract the harness already tracks for its own
+ * post-write grounding.
+ *
+ * Only a HARD missing required output narrows the verdict. Everything else,
+ * including a genuine suite failure while every required file exists, stays
+ * RED and arms the bound exactly as before.
+ */
+fn settled_verify_observation(
+  harness: Harness,
+  session_id: string,
+  observation: VerifyObservation,
+) -> VerifyObservation {
+  guard observation == "red" else {
+    return observation
+  }
+  const missing = try {
+    completion_gate_missing_required_outputs(harness, nil, session_id)
+  }
+  if is_err(missing) {
+    return observation
+  }
+  const paths = unwrap(missing)
+  if type_of(paths) == "list" && len(paths) > 0 {
+    return "precondition_missing"
+  }
+  return observation
+}
+
+/**
+ * Record what one completed tool result says about verification: the cadence
+ * COUNTERS (how long since the agent looked) and the red-epoch OUTCOME (what it
+ * saw when it did).
+ *
+ * A settled `run` of the exact active verifier also answers the question. Other
+ * runs clear only check debt. Pending runs do not establish a verifier result;
+ * a wait on an unrelated background handle is ignored for the same reason.
+ */
+pub fn observe_verification(
+  harness: Harness,
+  session_id: string,
+  tool_name: string,
+  status: string,
+  raw_input: dict,
+  event: dict,
+  ran_without_overlapping_calls: bool,
+  snapshot: VerifyCadenceSnapshot?,
+  no_other_pending: bool,
+) -> nil {
+  const normalized_tool = (tool_name ?? "").trim().lower()
+  if normalized_tool == "run" {
+    const census = tool_result_workspace_mutation(event)
+    if census == nil || census.mutation_status != "not_applied"
+      || len(census.unobserved ?? []) > 0 {
+      verify_cadence_note_uncertain_run(harness.runtime, session_id)
+    }
+  }
+  if failed_tool_status(status) {
+    return nil
+  }
+  if normalized_tool == "run" {
+    const claim = tool_result_run_outcome_read(event, "")
+    const census = tool_result_workspace_mutation(event)
+    const command_status = claim.status == "established" ? claim.outcome?.command_status : "unknown"
+    const observation = verification_observation_from_status(command_status ?? "unknown")
+    const exact_verifier = ran_without_overlapping_calls && observation != "pending"
+      && census != nil
+      && census.mutation_status == "not_applied"
+      && len(census.unobserved ?? []) == 0
+      && to_string(claim.outcome?.command ?? "").trim()
+        == to_string(raw_input?.command ?? "").trim()
+      && run_is_exact_active_verifier(harness, raw_input, session_id)
+    verify_cadence_record_check(harness.runtime, session_id, exact_verifier)
+    if exact_verifier {
+      verify_cadence_clear_pending_verify_handle(harness.runtime, session_id)
+      return verify_cadence_observe_verification(
+        harness.runtime,
+        session_id,
+        settled_verify_observation(harness, session_id, observation),
+      )
+    }
+    return nil
+  }
+  if normalized_tool == "verify" {
+    verify_cadence_record_check(
+      harness.runtime,
+      session_id,
+      verify_cadence_snapshot_is_current(harness.runtime, session_id, snapshot),
+    )
+  }
+  if normalized_tool != "verify" && normalized_tool != "wait_command"
+    && normalized_tool
+      != "poll_command" {
+    return nil
+  }
+  const claim = tool_result_run_outcome_read(event, "")
+  const outcome = claim.status == "established" ? claim.outcome : nil
+  const command_status = outcome?.command_status ?? "unknown"
+  const observation = verification_observation_from_status(command_status)
+  if normalized_tool == "verify" {
+    if observation == "pending" {
+      return verify_cadence_set_pending_verify_handle(
+        harness.runtime,
+        session_id,
+        to_string(outcome?.handle_id ?? "").trim(),
+        snapshot,
+      )
+    }
+    verify_cadence_clear_pending_verify_handle(harness.runtime, session_id)
+    if observation != "red"
+      && !verify_cadence_snapshot_is_current(harness.runtime, session_id, snapshot) {
+      return nil
+    }
+    return verify_cadence_observe_verification(
+      harness.runtime,
+      session_id,
+      settled_verify_observation(harness, session_id, observation),
+    )
+  }
+  const outstanding = verify_cadence_pending_verify_handle(harness.runtime, session_id)
+  guard outstanding else {
+    return nil
+  }
+  guard to_string(raw_input?.handle_id ?? raw_input?.handle ?? "").trim() == outstanding else {
+    return nil
+  }
+  if observation == "pending" {
+    return nil
+  }
+  // The cadence COUNTERS already recorded this verification when the `verify`
+  // call itself came back (a backgrounded verify is still a verify the agent
+  // ran). Only the OUTCOME was missing, so counting it again here would inflate
+  // `verify_runs` and open a spurious cadence epoch.
+  const current = no_other_pending
+    && verify_cadence_pending_verify_is_current(harness.runtime, session_id)
+  verify_cadence_clear_pending_verify_handle(harness.runtime, session_id)
+  if observation != "red" && !current {
+    return nil
+  }
+  return verify_cadence_observe_verification(
+    harness.runtime,
+    session_id,
+    settled_verify_observation(harness, session_id, observation),
+  )
+}

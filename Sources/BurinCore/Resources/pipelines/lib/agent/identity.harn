@@ -1,0 +1,49 @@
+// lib/agent/identity.harn — single source of truth for the Burin agent's
+// product name and self-description.
+//
+// Every surface (the unified agent loop, the IDE ask/research/bootstrap
+// modes, notifications, delegated workers) MUST source the agent's product
+// name and persona wording from here. Do not hardcode "Burin" or persona
+// strings in Swift, Rust, or prompt literals — evolving the product voice
+// should be a one-line edit in this file.
+//
+// See docs/architecture/system-prompt.md for how these compose into the one
+// system-prompt assembler.
+/** Product display name for the agent. */
+pub fn agent_name() -> string {
+  return "Burin"
+}
+
+/**
+ * The unified agent loop's persona header — the first line of the stable
+ * system-prompt prefix.
+ *
+ * Kept BYTE-IDENTICAL to the historical `UNIFIED_LOOP_HEADER` literal (the
+ * meter-frozen cache prefix); only the product-name token is now sourced from
+ * `agent_name()`. Do not reword this line without a paired meter measurement
+ * (it sits at the head of the cacheable prefix — see
+ * docs/architecture/system-prompt.md, "prefix stability").
+ */
+pub fn unified_loop_persona_header() -> string {
+  return "You are the " + agent_name() + " assistant, the " + agent_name()
+    + " Code coding agent. One transcript, one loop, one turn at a time."
+}
+
+/**
+ * The one assistant's persona: coding and personal work in one voice, with the
+ * coordinator's way of working (plan, hand independent units to workers,
+ * verify, `remember`). It replaces the coding header for `--assistant`
+ * sessions. `workers_enabled` is whether the host runs the worker tools;
+ * without it the coordinator fans out with `dispatch`.
+ */
+pub fn assistant_persona(
+  fs: HarnessFs,
+  project_tools_enabled: bool,
+  workers_enabled: bool = false,
+) -> string {
+  return fs.render_prompt(
+    "@prompts/lib/agent/assistant-persona.harn.prompt",
+    {name: agent_name(), project_tools: project_tools_enabled, workers: workers_enabled},
+  )
+    .trim()
+}

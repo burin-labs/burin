@@ -1,0 +1,19 @@
+{
+  "enabled": true,
+  "events": {
+    "turnComplete": true,
+    "needsInput": false,
+    "failed": true
+  },
+  "channels": {
+    "desktop": true,
+    "sound": false,
+    "bell": true
+  },
+  "onlyWhenUnfocused": false,
+  "minTurnSeconds": 45,
+  "summary": {
+    "enabled": true,
+    "model": "claude-haiku"
+  }
+}

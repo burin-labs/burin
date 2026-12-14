@@ -1,0 +1,65 @@
+import { config_errors } from "./lib/documentation/config-reference"
+import { command_label_errors, keybinding_errors } from "./lib/documentation/keybinding-checks"
+import { read_bindings, read_key_catalog } from "./lib/documentation/keybindings"
+import { link_errors } from "./lib/documentation/links"
+import { package_examples } from "./lib/documentation/package-examples"
+import {
+  help_coverage_errors,
+  help_frontmatter_errors,
+  language_reference_errors,
+} from "./lib/documentation/pages"
+import { shortcut_errors } from "./lib/documentation/shortcut-reference"
+import { slash_errors } from "./lib/documentation/slash-reference"
+
+type ExportOverlays = {overlay: list<{from: string, to: string}>}
+
+fn main(harness: Harness) {
+  require len(argv) <= 1, "usage: check-documentation-contracts.harn [repository]"
+  const root = argv[0] ?? path_normalize(path_join(harness.fs.source_dir(), ".."))
+  const census = harness.process.run(
+    {
+      program: "git",
+      args: ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md", "*.mdx"],
+      cwd: root,
+    },
+  )
+  require census.success, "documentation file census failed: ${census.stderr}"
+  const files = census.stdout.split("\0").filter(
+    { file -> file != "" && harness.fs.exists(path_join(root, file)) },
+  )
+    .unique()
+    .to_list()
+  require len(files) > 0, "documentation census measured zero files"
+  const catalog = read_key_catalog(harness.fs, root)
+  const bindings = read_bindings(harness.fs, root)
+  const examples = package_examples(pick(harness, ["fs", "ast"]), root, files)
+  // Export overlays are written for the path they are published under. A
+  // repository without an open-source export has none.
+  const export_policy_path = path_join(root, "scripts/config/open-source-export.json")
+  let placed_at: dict<string, string> = {}
+  if harness.fs.exists(export_policy_path) {
+    const export_policy = schema_expect(
+      json_parse(harness.fs.read_text(export_policy_path)),
+      schema_of(ExportOverlays),
+    )
+    for overlay in export_policy.overlay {
+      placed_at = placed_at + {[overlay.from]: overlay.to}
+    }
+  }
+  const errors = examples.errors + link_errors(harness.fs, root, files, placed_at)
+    + help_frontmatter_errors(harness.fs, root)
+    + keybinding_errors(catalog, bindings)
+    + command_label_errors(harness.fs, root, catalog)
+    + shortcut_errors(harness.fs, root, catalog, bindings)
+    + slash_errors(harness.fs, root)
+    + language_reference_errors(harness.fs, root)
+    + config_errors(harness.fs, root)
+    + help_coverage_errors(harness.fs, root)
+  for error in errors {
+    harness.stdio.eprintln("documentation contract: ${error}")
+  }
+  harness.stdio.println(
+    "Documentation: files=${len(files)} packageExamples=${examples.checked} defects=${len(errors)}",
+  )
+  harness.runtime.exit(len(errors) == 0 ? 0 : 1)
+}

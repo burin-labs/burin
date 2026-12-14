@@ -1,0 +1,123 @@
+// Consent-specific coverage for lib/tools/run-policy-consent.harn.
+import { with_capability_fixtures } from "std/testing"
+import { burin_command_consent } from "../../pipelines/lib/tools/run-policy"
+
+/** Without a permission host, command consent fails closed. */
+pipeline test_consent_fails_closed_without_host() {
+  const v = burin_command_consent(
+    {
+      request: {mode: "shell", command: "sudo apt-get install x"},
+      consent: {reason: "sudo", risk_labels: ["sudo"]},
+    },
+  )
+  assert(v.decision == "denied", "consent must fail closed without host: ${to_string(v)}")
+}
+
+/** Host approval maps to an approved verdict. */
+pipeline test_consent_approves_when_host_approves(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "permission",
+        method: "request",
+        unregistered_ok: true,
+        result: {approved: true, reason: "user approved"},
+      },
+    ],
+    { _ ->
+      const v = burin_command_consent(
+        {
+          request: {mode: "shell", command: "git push --force origin main"},
+          consent: {reason: "git_force_push", risk_labels: ["git_force_push"]},
+        },
+      )
+      assert(v.decision == "approved", "host approval must map to approved: ${to_string(v)}")
+    },
+  )
+}
+
+/** Host denial maps to a denied verdict with the host's reason. */
+pipeline test_consent_denies_when_host_denies(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "permission",
+        method: "request",
+        unregistered_ok: true,
+        result: {approved: false, reason: "user declined"},
+      },
+    ],
+    { _ ->
+      const v = burin_command_consent(
+        {
+          request: {mode: "shell", command: "sudo rm -rf /etc/hosts"},
+          consent: {reason: "sudo", risk_labels: ["sudo"]},
+        },
+      )
+      assert(v.decision == "denied", "host denial must map to denied: ${to_string(v)}")
+      assert(
+        to_string(v.reason).contains("declined"),
+        "denial must carry the host reason: ${to_string(v.reason)}",
+      )
+    },
+  )
+}
+
+/** A fail-closed denial names the risk class that required consent. */
+pipeline test_consent_denial_names_its_risk_class() {
+  const v = burin_command_consent(
+    {
+      request: {mode: "shell", command: "pytest -q"},
+      consent: {
+        reason: "execution semantics unresolved",
+        risk_labels: ["execution_semantics_unresolved"],
+      },
+    },
+  )
+  assert(v.decision == "denied", "no host serves permission.request here: ${to_string(v)}")
+  assert_eq(
+    to_string(v.risk_class),
+    "execution_semantics_unresolved",
+    "the denial names the risk class it refused over",
+  )
+}
+
+/** With no labels the risk class is still stable and non-empty. */
+pipeline test_consent_denial_risk_class_is_never_empty() {
+  const v = burin_command_consent({request: {mode: "shell", command: "pytest -q"}, consent: {}})
+  assert(v.decision == "denied", "fail-closed with no host: ${to_string(v)}")
+  assert_eq(
+    to_string(v.risk_class),
+    "command_approval",
+    "an unlabelled consent denial still names a class",
+  )
+}
+
+/** A swallowed consent throw retains the prefix and names its cause. */
+pipeline test_consent_denial_names_the_failure_it_caught() {
+  const v = burin_command_consent(
+    {
+      request: {mode: "shell", command: "pytest -q"},
+      consent: {
+        reason: "execution semantics unresolved",
+        risk_labels: ["execution_semantics_unresolved"],
+      },
+    },
+  )
+  const reason = to_string(v.reason)
+  assert(v.decision == "denied", "no host serves permission.request here: ${to_string(v)}")
+  assert(
+    reason.starts_with("approval unavailable: "),
+    "downstream readers match on this prefix: ${reason}",
+  )
+  assert(
+    reason.contains("the host consent call failed: "),
+    "a swallowed throw must name itself, not collapse to the prefix: ${reason}",
+  )
+  assert(
+    len(reason) > len("approval unavailable: execution semantics unresolved"),
+    "the named failure must carry text, not an empty parenthetical: ${reason}",
+  )
+}

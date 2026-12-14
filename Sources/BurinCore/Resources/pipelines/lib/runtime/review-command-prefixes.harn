@@ -1,0 +1,92 @@
+//! Normalize command prefixes before review evidence classification.
+import { shell_words } from "../lang/runtime"
+
+const TIMEOUT_VALUE_OPTIONS: list<string> = ["-s", "--signal", "-k", "--kill-after"]
+
+/** Options consume values according to their owning program, not a shared flag list. */
+const PREFIX_VALUE_OPTIONS: dict<string, list<string>> = {
+  command: [],
+  env: ["-u", "--unset", "-C", "--chdir", "-S", "--split-string"],
+  exec: ["-a"],
+  nice: ["-n", "--adjustment"],
+  nohup: [],
+  sudo: [
+    "-u",
+    "--user",
+    "-g",
+    "--group",
+    "-p",
+    "--prompt",
+    "-h",
+    "--host",
+    "-C",
+    "--close-from",
+    "-R",
+    "--chroot",
+    "-D",
+    "--chdir",
+  ],
+  time: ["-f", "--format", "-o", "--output"],
+  timeout: TIMEOUT_VALUE_OPTIONS,
+  gtimeout: TIMEOUT_VALUE_OPTIONS,
+}
+
+/** The words of one segment with environment assignments and recognized prefixes removed. */
+pub fn review_command_words(segment: string) -> list<string> {
+  let words = shell_words(segment)
+  while len(words) > 0 {
+    if regex_match("^[A-Za-z_][A-Za-z0-9_]*=", words[0]) != nil {
+      words = words[1:]
+      continue
+    }
+    const program = basename(words[0])
+    const value_options = PREFIX_VALUE_OPTIONS.get(program)
+    if value_options == nil {
+      return words
+    }
+    let i = 1
+    while i < len(words) {
+      const word = words[i]
+      if word == "--" {
+        i += 1
+        break
+      }
+      if !word.starts_with("-") {
+        break
+      }
+      // These ask the shell about a command rather than executing it.
+      if program == "command" && (word == "-v" || word == "-V") {
+        return []
+      }
+      // env splits this option's value into argv before executing the command.
+      if program == "env" {
+        let split_string: string? = nil
+        let consumed = 1
+        if word == "-S" || word == "--split-string" {
+          split_string = words[i + 1]
+          if split_string == nil {
+            return []
+          }
+          consumed = 2
+        } else if word.starts_with("--split-string=") {
+          split_string = word[len("--split-string="):]
+        } else if word.starts_with("-S") {
+          split_string = word[2:]
+        }
+        if split_string != nil {
+          words = words[:i] + shell_words(split_string) + words[i + consumed:]
+          continue
+        }
+      }
+      i += value_options.contains(word) ? 2 : 1
+    }
+    if program == "timeout" || program == "gtimeout" {
+      i += 1
+    }
+    if i >= len(words) {
+      return []
+    }
+    words = words[i:]
+  }
+  return words
+}

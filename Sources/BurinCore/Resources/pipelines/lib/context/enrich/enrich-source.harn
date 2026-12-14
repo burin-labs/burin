@@ -1,0 +1,620 @@
+import { filter_nil } from "std/collections"
+import { host_compute_content_hash } from "../../host/enrichment"
+import { host_metadata_get, host_metadata_set } from "../../host/metadata"
+import { as_dict, as_list } from "../../types/coerce"
+import { refresh_repo_path_blurb } from "../path-blurbs"
+import {
+  complete_directory_enrichment,
+  record_enrichment_skip,
+  record_enrichment_success,
+} from "shared"
+
+/**
+ * lib/context/enrich/enrich-source.harn
+ *
+ * Source-focused enrichment prompt builders and persistence helpers.
+ */
+struct SourceDirectoryFacts {
+  function_signatures: list<string>
+  source_imports: string
+}
+
+/** Normalize the two metadata fact fields owned by source enrichment. */
+fn source_directory_facts_from_value(value: unknown) -> SourceDirectoryFacts {
+  const raw = as_dict(value)
+  let function_signatures: list<string> = []
+  for signature in as_list(raw.functionSignatures) {
+    if type_of(signature) == "string" {
+      function_signatures = function_signatures + [signature]
+    }
+  }
+  return SourceDirectoryFacts {
+    function_signatures: function_signatures,
+    source_imports: type_of(raw.sourceImports) == "string" ? raw.sourceImports : "",
+  }
+}
+
+fn source_enrichment_schema() -> dict {
+  return {
+    type: "object",
+    properties: {
+      internalModulePaths: {type: "array", items: {type: "string"}},
+      codePatterns: {type: "array", items: {type: "string"}},
+      antiPatterns: {type: "array", items: {type: "string"}},
+      fileCreationPattern: {type: "string"},
+    },
+  }
+}
+
+fn compact_non_empty_lines(text: string, max_lines: int) -> list {
+  let kept: list = []
+  for line in text.split("\n") {
+    const trimmed = trim(line)
+    if !trimmed {
+      continue
+    }
+    kept = kept + [trimmed]
+    if (kept.count ?? 0) >= max_lines {
+      break
+    }
+  }
+  return kept
+}
+
+fn source_signal_lines(text: string, max_lines: int = 8) -> list {
+  let kept: list = []
+  for line in text.split("\n") {
+    const trimmed = trim(line)
+    guard trimmed else {
+      continue
+    }
+    if trimmed.starts_with("import ") || trimmed.starts_with("from ")
+      || trimmed.starts_with("use ")
+      || trimmed.starts_with("package ")
+      || trimmed.starts_with("module ")
+      || trimmed.starts_with("require ")
+      || trimmed.starts_with("#include ")
+      || (regex_captures(
+          "^(?:pub\\s+|public\\s+|private\\s+|internal\\s+|fileprivate\\s+|async\\s+)?(?:def|class|struct|enum|interface|type|protocol|trait|impl|func|fn)\\s+",
+          trimmed,
+        ).count
+          ?? 0)
+        > 0
+      || trimmed.starts_with("\"\"\"")
+      || trimmed.starts_with("'''")
+      || trimmed.starts_with("//")
+      || trimmed.starts_with("#") {
+      kept = kept + [trimmed]
+      if (kept.count ?? 0) >= max_lines {
+        break
+      }
+    }
+  }
+  if (kept.count ?? 0) > 0 {
+    return kept
+  }
+  return compact_non_empty_lines(text, max_lines)
+}
+
+/**
+ * Render an evidence card for a source-file sample, listing up to eight
+ * "signal" lines (imports, declarations, comments) under a heading naming
+ * the file path. Used when feeding deterministic source samples to the
+ * enrichment LLM prompt.
+ */
+pub fn source_sample_evidence_card(sample: dict) -> string {
+  const path = sample?.path ?? "<unknown>"
+  const signals = source_signal_lines(sample?.content ?? "", 8)
+  const signal_block = if (signals.count ?? 0) > 0 {
+    join(signals, "\n")
+  } else {
+    "<no stable signal lines>"
+  }
+  return "### ${path}\n${signal_block}\n"
+}
+
+fn source_directory_facts_card(project: HarnessProject, dir: string) -> string {
+  const facts = source_directory_facts_from_value(host_metadata_get(project, dir, "facts"))
+  const codebase = host_metadata_get(project, dir, "codebase") ?? {}
+  const classification = host_metadata_get(project, dir, "classification") ?? {}
+  let lines: list = []
+  if facts.source_imports {
+    lines = lines + ["Resolved import examples:"]
+    for line in compact_non_empty_lines(facts.source_imports, 8) {
+      lines = lines + ["- ${line}"]
+    }
+  }
+  if len(facts.function_signatures) > 0 {
+    lines = lines + ["Function signatures:"]
+    for signature in facts.function_signatures[0:min(len(facts.function_signatures), 8)] {
+      lines = lines + ["- ${signature}"]
+    }
+  }
+  if codebase?.buildCommand {
+    lines = lines + ["Build command: ${codebase?.buildCommand}"]
+  }
+  if classification?.compileCheckCommand {
+    lines = lines + ["Compile check: ${classification?.compileCheckCommand}"]
+  }
+  if (lines.count ?? 0) == 0 {
+    return ""
+  }
+  return "## Deterministic directory facts\n${join(lines, "\n")}\n\n"
+}
+
+fn append_unique_string(items: list, value: string) -> list {
+  guard value else {
+    return items
+  }
+  if items.contains(value) {
+    return items
+  }
+  return items + [value]
+}
+
+fn trimmed_signal_lines(text: string, max_lines: int = 12) -> list {
+  let lines: list = []
+  for line in text.split("\n") {
+    const trimmed = trim(line)
+    guard trimmed else {
+      continue
+    }
+    lines = lines + [trimmed]
+    if (lines.count ?? 0) >= max_lines {
+      break
+    }
+  }
+  return lines
+}
+
+fn stripped_comment_payload(trimmed: string) -> string {
+  let candidate = trimmed ?? ""
+  if candidate.starts_with("\"\"\"") {
+    candidate = trim(candidate[3:])
+  }
+  if candidate.starts_with("'''") {
+    candidate = trim(candidate[3:])
+  }
+  if candidate.ends_with("\"\"\"") && len(candidate) >= 3 {
+    candidate = trim(candidate[0:len(candidate) - 3])
+  }
+  if candidate.ends_with("'''") && len(candidate) >= 3 {
+    candidate = trim(candidate[0:len(candidate) - 3])
+  }
+  if candidate.starts_with("//") {
+    candidate = trim(candidate[2:])
+  }
+  if candidate.starts_with("#") {
+    candidate = trim(candidate[1:])
+  }
+  if candidate.starts_with("/*") {
+    candidate = trim(candidate[2:])
+  }
+  if candidate.starts_with("*") {
+    candidate = trim(candidate[1:])
+  }
+  if candidate.ends_with("*/") && len(candidate) >= 2 {
+    candidate = trim(candidate[0:len(candidate) - 2])
+  }
+  if candidate.starts_with("<!--") {
+    candidate = trim(candidate[4:])
+  }
+  if candidate.ends_with("-->") && len(candidate) >= 3 {
+    candidate = trim(candidate[0:len(candidate) - 3])
+  }
+  return candidate
+}
+
+fn declaration_signal_line(trimmed: string) -> bool {
+  return (regex_captures(
+      "^(?:pub\\s+|public\\s+|private\\s+|internal\\s+|fileprivate\\s+|open\\s+|async\\s+)?(?:def|class|struct|enum|interface|type|protocol|trait|impl|func|fn)\\s+",
+      trimmed ?? "",
+    ).count
+      ?? 0)
+    > 0
+}
+
+/**
+ * Infer a one-line "purpose" string deterministically from the leading
+ * comment payload of the first sample, looking only at lines preceding the
+ * first import or top-level declaration. Returns an empty string when no
+ * commentary is found.
+ */
+pub fn deterministic_purpose_from_samples(samples: list) -> string {
+  for sample in samples ?? [] {
+    for line in trimmed_signal_lines(sample?.content ?? "", 12) {
+      if line.starts_with("import ") || line.starts_with("from ") || line.starts_with("use ")
+        || line.starts_with("package ")
+        || line.starts_with("module ")
+        || line.starts_with("require ")
+        || line.starts_with("#include ")
+        || declaration_signal_line(line) {
+        break
+      }
+      const payload = stripped_comment_payload(line)
+      if payload {
+        return payload
+      }
+    }
+  }
+  return ""
+}
+
+fn import_order_before_declaration(samples: list) -> bool {
+  for sample in samples ?? [] {
+    let saw_import = false
+    for line in trimmed_signal_lines(sample?.content ?? "", 20) {
+      if line.starts_with("import ") || line.starts_with("from ") || line.starts_with("use ")
+        || line.starts_with("package ")
+        || line.starts_with("module ")
+        || line.starts_with("require ")
+        || line.starts_with("#include ") {
+        saw_import = true
+        continue
+      }
+      if declaration_signal_line(line) {
+        return saw_import
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * Describe the high-level source-file layout pattern (e.g. "Imports, then
+ * declarations") observed in the supplied samples. Combines a purpose
+ * heuristic with import-vs-declaration ordering. Returns an empty string
+ * when no recognizable pattern is present.
+ */
+pub fn deterministic_source_file_creation_pattern(samples: list) -> string {
+  const purpose = deterministic_purpose_from_samples(samples)
+  const imports_first = import_order_before_declaration(samples)
+  let has_declaration = false
+  for sample in samples ?? [] {
+    for line in trimmed_signal_lines(sample?.content ?? "", 20) {
+      if declaration_signal_line(line) {
+        has_declaration = true
+        break
+      }
+    }
+    if has_declaration {
+      break
+    }
+  }
+  if purpose && imports_first && has_declaration {
+    return "Docstring/comment, imports, then declarations"
+  }
+  if imports_first && has_declaration {
+    return "Imports, then declarations"
+  }
+  if purpose && has_declaration {
+    return "Docstring/comment, then declarations"
+  }
+  if has_declaration {
+    return "Small top-level declarations"
+  }
+  return ""
+}
+
+/**
+ * Extract internal module paths referenced by `from ... import ...` /
+ * `import ...` statements in a raw import block. Yields a deduplicated
+ * list of dotted/slashed module identifiers in source order.
+ */
+pub fn deterministic_internal_module_paths(import_block: string) -> list {
+  let paths: list = []
+  for line in (import_block ?? "").split("\n") {
+    const trimmed = trim(line)
+    guard trimmed else {
+      continue
+    }
+    const from_caps = regex_captures(r"^from\s+([^\s]+)\s+import\s+", trimmed)
+    if (from_caps.count ?? 0) > 0 {
+      const module = from_caps[0]?.groups[0] ?? ""
+      if module.starts_with(".") || module.contains("/") {
+        paths = append_unique_string(paths, module)
+      }
+      continue
+    }
+    const import_caps = regex_captures(r"^import\s+([A-Za-z0-9_./]+)", trimmed)
+    if (import_caps.count ?? 0) > 0 {
+      const module = import_caps[0]?.groups[0] ?? ""
+      if module.starts_with(".") || module.contains("/") {
+        paths = append_unique_string(paths, module)
+      }
+    }
+  }
+  return paths
+}
+
+/**
+ * Summarize structural code-style patterns ("top-level docstring/comment",
+ * "typed declarations", "imports before declarations", ...) observed across
+ * a set of samples and optional function signatures. Used to seed enrichment
+ * metadata so the agent can match the existing house style.
+ */
+pub fn deterministic_source_code_patterns(samples: list, function_signatures: list = []) -> list {
+  let patterns: list = []
+  if deterministic_purpose_from_samples(samples) {
+    patterns = append_unique_string(patterns, "top-level docstring/comment")
+  }
+  for signature in function_signatures ?? [] {
+    const trimmed = trim(signature ?? "")
+    if trimmed.contains("->") || (regex_captures(r"\([^)]*:\s*[^)]*\)", trimmed).count ?? 0) > 0 {
+      patterns = append_unique_string(patterns, "typed declarations")
+      break
+    }
+  }
+  if import_order_before_declaration(samples) {
+    patterns = append_unique_string(patterns, "imports before declarations")
+  }
+  return patterns[0:min(len(patterns), 3)]
+}
+
+fn source_contract_satisfied_values(
+  purpose: string,
+  code_patterns: list,
+  file_creation_pattern: string,
+  internal_module_paths: list,
+  function_signatures: list,
+  source_imports: string,
+) -> bool {
+  const has_identity = purpose || (function_signatures.count ?? 0) > 0 || source_imports
+  const has_conventions = (code_patterns.count ?? 0) > 0 || file_creation_pattern
+    || (internal_module_paths.count
+        ?? 0)
+      > 0
+  return has_identity && has_conventions
+}
+
+/** Build an LLM prompt to analyze source files and extract patterns. */
+pub fn build_source_enrichment_prompt(
+  harness: {fs: HarnessFs, project: HarnessProject},
+  dir: string,
+  samples: list,
+) -> string {
+  let samples_block: string = ""
+  for sample in samples {
+    samples_block = samples_block + source_sample_evidence_card(sample) + "\n"
+  }
+  const facts_block = source_directory_facts_card(harness.project, dir)
+  return harness.fs.render_prompt(
+    "@prompts/lib/context/enrichment.harn.prompt",
+    {
+      kind: "source",
+      dir: dir,
+      samples: samples,
+      samples_block: samples_block,
+      facts_block: facts_block,
+    },
+  )
+}
+
+/** Enrich a source directory and persist extracted codebase metadata. */
+pub fn enrich_source_dir(harness: Harness, dir_info: dict) -> bool {
+  return enrich_source_batch(harness, [dir_info])[dir_info?.dir ?? "."]
+}
+
+/** Build a single LLM prompt that asks for source patterns across multiple dirs. */
+pub fn build_batched_source_enrichment_prompt(
+  harness: {fs: HarnessFs, project: HarnessProject},
+  batch: list,
+) -> string {
+  let dirs_block: string = ""
+  for dir_info in batch {
+    const dir = dir_info?.dir ?? "."
+    const samples = dir_info?.samples ?? []
+    dirs_block = dirs_block + "=== dir: ${dir} ===\n"
+    const facts_block = source_directory_facts_card(harness.project, dir)
+    if facts_block {
+      dirs_block = dirs_block + facts_block
+    }
+    for sample in samples {
+      dirs_block = dirs_block + source_sample_evidence_card(sample) + "\n"
+    }
+    dirs_block = dirs_block + "\n"
+  }
+  return harness.fs.render_prompt(
+    "@prompts/lib/context/enrichment.harn.prompt",
+    {kind: "batched_source", batch: batch, batch_count: batch.count ?? 0, dirs_block: dirs_block},
+  )
+}
+
+fn apply_batched_source_result(project: HarnessProject, dir_info: dict, enrichment: dict) -> bool {
+  const dir = dir_info?.dir ?? "."
+  const facts = source_directory_facts_from_value(host_metadata_get(project, dir, "facts"))
+  const function_signatures = facts.function_signatures
+  const source_imports = facts.source_imports
+  const deterministic_patterns = deterministic_source_code_patterns(
+    dir_info?.samples ?? [],
+    function_signatures,
+  )
+  const deterministic_file_creation_pattern = deterministic_source_file_creation_pattern(
+    dir_info?.samples ?? [],
+  )
+  const deterministic_module_paths = deterministic_internal_module_paths(source_imports)
+  const result = enrichment ?? {}
+  host_metadata_set(
+    project,
+    dir,
+    "codebase",
+    filter_nil(
+      {
+        codePatterns: if (result?.codePatterns?.count ?? 0) > 0 {
+          result?.codePatterns
+        } else {
+          deterministic_patterns
+        },
+        antiPatterns: result?.antiPatterns,
+        fileCreationPattern: if result?.fileCreationPattern {
+          result?.fileCreationPattern
+        } else if deterministic_file_creation_pattern {
+          deterministic_file_creation_pattern
+        } else {
+          nil
+        },
+      },
+    ),
+  )
+  if (result?.internalModulePaths?.count ?? 0) > 0 || (deterministic_module_paths.count ?? 0) > 0 {
+    host_metadata_set(
+      project,
+      dir,
+      "facts",
+      filter_nil(
+        {
+          internalModulePaths: if (result?.internalModulePaths?.count ?? 0) > 0 {
+            result?.internalModulePaths
+          } else {
+            deterministic_module_paths
+          },
+        },
+      ),
+    )
+  }
+  const source_hash = host_compute_content_hash(dir)
+  host_metadata_set(
+    project,
+    dir,
+    "classification",
+    {contentHash: source_hash, sourceEnriched: true},
+  )
+  record_enrichment_success(project, dir, "source")
+  return true
+}
+
+/**
+ * Enrich a batch of source directories with a single LLM call.
+ * Returns a dict mapping dir path -> bool (success/failure).
+ * Falls back to per-dir enrichment for any dir whose batched result is missing.
+ */
+pub fn enrich_source_batch(harness: Harness, batch: list) -> dict {
+  let results: dict = {}
+  let need_llm: list = []
+  for dir_info in batch {
+    const dir = dir_info?.dir ?? "."
+    const _ = refresh_repo_path_blurb(harness, dir, "dir")
+    const facts = source_directory_facts_from_value(
+      host_metadata_get(harness.project, dir, "facts"),
+    )
+    const function_signatures = facts.function_signatures
+    const source_imports = facts.source_imports
+    if (dir_info?.samples?.count ?? 0) <= 0 {
+      const source_hash = host_compute_content_hash(dir)
+      host_metadata_set(
+        harness.project,
+        dir,
+        "classification",
+        {contentHash: source_hash, sourceEnriched: true},
+      )
+      record_enrichment_skip(
+        harness.project,
+        dir,
+        "source",
+        "No direct source samples; treated as structural container",
+      )
+      results = results + {[dir]: true}
+      continue
+    }
+    if (function_signatures.count ?? 0) <= 0 && !source_imports
+      && (dir_info?.samples?.count ?? 0)
+        <= 1 {
+      const source_hash = host_compute_content_hash(dir)
+      host_metadata_set(
+        harness.project,
+        dir,
+        "classification",
+        {contentHash: source_hash, sourceEnriched: true},
+      )
+      record_enrichment_skip(
+        harness.project,
+        dir,
+        "source",
+        "No stable source signatures or imports; treated as structural container",
+      )
+      results = results + {[dir]: true}
+      continue
+    }
+    const deterministic_purpose = deterministic_purpose_from_samples(dir_info?.samples ?? [])
+    const deterministic_patterns = deterministic_source_code_patterns(
+      dir_info?.samples ?? [],
+      function_signatures,
+    )
+    const deterministic_file_creation_pattern = deterministic_source_file_creation_pattern(
+      dir_info?.samples ?? [],
+    )
+    const deterministic_module_paths = deterministic_internal_module_paths(source_imports)
+    host_metadata_set(
+      harness.project,
+      dir,
+      "codebase",
+      filter_nil(
+        {
+          codePatterns: deterministic_patterns,
+          fileCreationPattern: if deterministic_file_creation_pattern {
+            deterministic_file_creation_pattern
+          } else {
+            nil
+          },
+        },
+      ),
+    )
+    if (deterministic_module_paths.count ?? 0) > 0 {
+      host_metadata_set(
+        harness.project,
+        dir,
+        "facts",
+        filter_nil({internalModulePaths: deterministic_module_paths}),
+      )
+    }
+    if source_contract_satisfied_values(
+      deterministic_purpose,
+      deterministic_patterns,
+      deterministic_file_creation_pattern,
+      deterministic_module_paths,
+      function_signatures,
+      source_imports,
+    ) {
+      const source_hash = host_compute_content_hash(dir)
+      host_metadata_set(
+        harness.project,
+        dir,
+        "classification",
+        {contentHash: source_hash, sourceEnriched: true},
+      )
+      record_enrichment_skip(
+        harness.project,
+        dir,
+        "source",
+        "Deterministic signals satisfied source contract",
+      )
+      results = results + {[dir]: true}
+      continue
+    }
+    need_llm = need_llm + [dir_info]
+  }
+  return complete_directory_enrichment(
+    harness,
+    need_llm,
+    results,
+    {
+      stage: "source",
+      schema: source_enrichment_schema(),
+      tokens_per_dir: 220,
+      prompt: { directories ->
+        if len(directories) == 1 {
+          build_source_enrichment_prompt(
+            pick(harness, ["fs", "project"]),
+            directories[0]?.dir ?? ".",
+            directories[0]?.samples ?? [],
+          )
+        } else {
+          build_batched_source_enrichment_prompt(pick(harness, ["fs", "project"]), directories)
+        }
+      },
+      persist: { directory, value ->
+        apply_batched_source_result(harness.project, directory, value)
+      },
+    },
+  )
+}

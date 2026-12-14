@@ -1,0 +1,627 @@
+// Regression coverage for #1391 — `mode/auto.harn`'s unified loop returned
+// EMPTY assistant text with `stop_reason: end_turn` for trivial prompts when
+// `agent_loop` ended a turn cleanly without producing visible text. The guard
+// in `lib/runtime/agent-loop.harn` backstops that: a clean turn must always hand the
+// caller a non-empty reply, while cancelled / errored turns keep their empty
+// text so the host can surface the real stop reason.
+//
+// `agent_loop`'s own mock provider substitutes synthetic content for empty
+// mocked responses, so the empty-completion path cannot be reproduced through
+// `with_mocks`. These tests pin the deterministic gate logic directly, which
+// is the actual short-circuit the bug rode on.
+import { with_scenario } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { feature_flags_reset_freeze } from "../../pipelines/lib/host/feature-flags"
+import {
+  ensure_non_empty_turn_text,
+  extract_visible_text,
+  run_turn,
+  turn_ended_cleanly,
+} from "../../pipelines/lib/runtime/agent-loop"
+import { completion_judge_reply } from "./completion_judge_fixture"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+pipeline test_present_empty_reply_blocks_stale_cache_and_prior_turns() {
+  for tag in ["user_response", "assistant_prose"] {
+    for body in ["", "  \n "] {
+      const final = "<${tag}>${body}</${tag}><done>${done_sentinel()}</done>"
+      const stale = "Prior turn succeeded."
+      assert_eq(
+        extract_visible_text({visible_text: final}),
+        "",
+        "raw empty wrappers contain no reply",
+      )
+      assert_eq(
+        extract_visible_text(
+          {
+            visible_text: stale,
+            transcript: {
+              messages: [{role: "assistant", content: stale}, {role: "assistant", content: final}],
+            },
+          },
+        ),
+        "",
+        "a present empty final answer must not recover stale text",
+      )
+    }
+  }
+  assert_eq(extract_visible_text({visible_text: "ordinary answer"}), "ordinary answer")
+  assert_eq(
+    extract_visible_text(
+      {visible_text: "<user_response>ready</user_response><done>${done_sentinel()}</done>"},
+    ),
+    "ready",
+  )
+}
+
+pipeline test_harn_managed_publication_does_not_recover_withheld_drafts() {
+  const messages = [
+    {role: "assistant", content: "Unadmitted answer.", harn_assistant_publication: "withheld"},
+    {role: "assistant", content: "Unadmitted recovery.", harn_assistant_publication: "withheld"},
+  ]
+  assert_eq(extract_visible_text({visible_text: "", transcript: {messages: messages}}), "")
+  assert_eq(extract_visible_text({transcript: {messages: messages}}), "")
+  const literal_answer = "look({ file: \"Package.swift\" })"
+  assert_eq(
+    extract_visible_text(
+      {
+        visible_text: literal_answer,
+        transcript: {
+          messages: [
+            {role: "assistant", content: literal_answer, harn_assistant_publication: "published"},
+          ],
+        },
+      },
+    ),
+    literal_answer,
+    "a Harn-admitted answer must not be reinterpreted as tool syntax by the host",
+  )
+}
+
+pipeline test_harn_managed_settlement_never_returns_a_stale_cached_reply() {
+  const stale = "Prior turn succeeded."
+  // Review repro on #10309: a marker anywhere used to vouch for the cache.
+  assert_eq(
+    extract_visible_text(
+      {
+        visible_text: stale,
+        transcript: {
+          messages: [
+            {role: "assistant", content: stale, harn_assistant_publication: "withheld"},
+            {role: "assistant", content: "", harn_assistant_publication: "published"},
+          ],
+        },
+      },
+    ),
+    "",
+    "an empty published settlement must not return the cached prior reply",
+  )
+  const prior_turn = [
+    {role: "user", content: "first question"},
+    {role: "assistant", content: stale, harn_assistant_publication: "published"},
+    {role: "user", content: "second question"},
+  ]
+  assert_eq(
+    extract_visible_text({visible_text: stale, transcript: {messages: prior_turn}}),
+    "",
+    "no settlement after the newest user must not recover an earlier turn's reply",
+  )
+  for disposition in ["withheld", "pending"] {
+    for visibility in ["public", "internal"] {
+      assert_eq(
+        extract_visible_text(
+          {
+            visible_text: stale,
+            transcript: {
+              messages: prior_turn
+                + [
+                  {
+                    role: "assistant",
+                    content: "Unadmitted draft.",
+                    visibility: visibility,
+                    harn_assistant_publication: disposition,
+                  },
+                ],
+            },
+          },
+        ),
+        "",
+        "a ${visibility} ${disposition} draft must not fall back to a previous turn's published reply",
+      )
+    }
+  }
+  assert_eq(
+    extract_visible_text(
+      {
+        visible_text: stale,
+        transcript: {
+          messages: prior_turn
+            + [
+              {role: "assistant", content: "Reading.", harn_assistant_publication: "withheld"},
+              {role: "tool", content: "file body"},
+              {
+                role: "assistant",
+                content: [{type: "text", text: "Done."}, {type: "text", text: "Two files."}],
+                harn_assistant_publication: "published",
+              },
+              {role: "assistant", content: "placeholder", harn_bookkeeping_turn: true},
+            ],
+        },
+      },
+    ),
+    "Done.\n\nTwo files.",
+    "the current turn's published answer wins over the cache and the bookkeeping placeholder",
+  )
+  assert_eq(
+    extract_visible_text(
+      {
+        visible_text: "{\"tasks\":[]}",
+        source_run: {},
+        transcript: {
+          messages: [{role: "assistant", content: "", harn_assistant_publication: "published"}],
+        },
+      },
+    ),
+    "{\"tasks\":[]}",
+    "a plan-mode fold's authored text is current for this run",
+  )
+}
+
+pipeline test_published_reply_is_harns_admitted_text_not_the_raw_draft() {
+  // Shape captured from a live TUI turn (bc#8709): publication flips the
+  // marker but keeps the raw draft, sentinel included; the admitted text rides
+  // on Harn's assistant_publication event.
+  const admitted = "Added `subtract(a, b)` to `calc.py`.\n\nVerified with python3 assertions."
+  const draft = "${admitted}\n\n${done_sentinel()}"
+  const run = {
+    visible_text: "Prior turn succeeded.",
+    transcript: {
+      messages: [
+        {role: "user", content: "add subtract"},
+        {role: "assistant", content: "Reading.", harn_assistant_publication: "withheld"},
+        {role: "tool", content: "file body"},
+        {role: "assistant", content: draft, harn_assistant_publication: "published"},
+      ],
+      events: [
+        {
+          kind: "assistant_publication",
+          role: "assistant",
+          visibility: "public",
+          text: admitted,
+          metadata: {
+            schema: "harn.assistant_publication.v1",
+            changes: [
+              {message_index: 1, disposition: "withheld", source_hash: "a"},
+              {message_index: 3, disposition: "published", source_hash: "b"},
+            ],
+          },
+        },
+      ],
+    },
+  }
+  assert_eq(
+    extract_visible_text(run),
+    admitted,
+    "the turn's reply must equal the text Harn streamed, without the done sentinel",
+  )
+}
+
+pipeline test_raw_empty_final_entries_block_stale_reply() {
+  const stale = "Prior turn succeeded."
+  for body in ["", "  \n "] {
+    for field in ["visible_text", "text", "raw_text", "content"] {
+      const final = {role: "assistant", [field]: body}
+      for stream in ["messages", "events"] {
+        assert_eq(
+          extract_visible_text(
+            {
+              visible_text: stale,
+              transcript: {[stream]: [{role: "assistant", content: stale}, final]},
+            },
+          ),
+          "",
+          "a present empty ${field} in ${stream} must block stale reply recovery",
+        )
+      }
+    }
+    for field in ["text", "content"] {
+      assert_eq(
+        extract_visible_text(
+          {
+            visible_text: stale,
+            transcript: {
+              messages: [
+                {role: "assistant", content: stale},
+                {role: "assistant", content: [{[field]: body}]},
+              ],
+            },
+          },
+        ),
+        "",
+        "a present empty content block must block stale reply recovery",
+      )
+    }
+  }
+  assert_eq(
+    extract_visible_text(
+      {
+        visible_text: stale,
+        transcript: {
+          messages: [
+            {role: "assistant", content: stale},
+            {role: "assistant", visibility: "internal", content: ""},
+          ],
+        },
+      },
+    ),
+    stale,
+  )
+}
+
+pipeline test_final_projection_precedence_preserves_empty_replies() {
+  const stale = "Prior turn succeeded."
+  for body in ["", " \n ", "<user_response></user_response>", "<assistant_prose></assistant_prose>"] {
+    for final in [
+      {role: "assistant", visible_text: body, text: stale, raw_text: stale, content: stale},
+      {role: "assistant", text: body, raw_text: stale, content: stale},
+      {role: "assistant", raw_text: body, content: stale},
+      {role: "assistant", content: [{text: body, content: stale}]},
+      {role: "assistant", content: [{text: body}, {text: stale}, {text: body}]},
+    ] {
+      assert_eq(
+        extract_visible_text({visible_text: stale, transcript: {messages: [final]}}),
+        "",
+        "a present preferred projection must not recover a lower-priority alias",
+      )
+      assert_eq(
+        extract_visible_text(
+          {
+            visible_text: stale,
+            transcript: {messages: [final], events: [{role: "assistant", text: stale}]},
+          },
+        ),
+        "",
+        "a measured final message must not be overwritten by an unordered event mirror",
+      )
+      assert_eq(
+        extract_visible_text(
+          {
+            visible_text: stale,
+            transcript: {messages: [{role: "assistant", text: stale}], events: [final]},
+          },
+        ),
+        "",
+        "a measured empty final event must also veto a stale message mirror",
+      )
+    }
+  }
+  assert_eq(
+    extract_visible_text(
+      {
+        transcript: {
+          messages: [{role: "assistant", visible_text: "current", content: ""}],
+          events: [{role: "assistant", text: stale}],
+        },
+      },
+    ),
+    "current",
+    "the preferred nonempty projection retains precedence",
+  )
+}
+
+pipeline test_clean_empty_turn_gets_fallback_text(harness: Harness) {
+  // The exact bug: clean end_turn, no visible text -> caller must still get a reply.
+  const run = {status: "done", error: nil, visible_text: "", text: ""}
+  const guarded = ensure_non_empty_turn_text(harness, "", run, "end_turn")
+  assert(guarded.trim() != "", "a clean end_turn with empty text must yield a non-empty reply")
+}
+
+pipeline test_sentinel_empty_turn_gets_fallback_text(harness: Harness) {
+  const run = {status: "done", error: nil}
+  const guarded = ensure_non_empty_turn_text(harness, "", run, "sentinel")
+  assert(guarded.trim() != "", "a clean sentinel turn with empty text must yield a non-empty reply")
+}
+
+pipeline test_transcript_final_assistant_text_prevents_fallback(harness: Harness) {
+  const final_text =
+    "<user_response>Finished cleanly.</user_response><done>${done_sentinel()}</done>"
+  const run = {
+    status: "done",
+    error: nil,
+    visible_text: "",
+    text: "",
+    transcript: {
+      messages: [
+        {role: "assistant", content: "tool.exec({cmd: \"pytest\"})"},
+        {role: "tool", content: "ok"},
+        {role: "assistant", content: final_text},
+      ],
+    },
+  }
+  const visible = extract_visible_text(run)
+  assert(
+    visible == "Finished cleanly.",
+    "final assistant transcript prose must be recovered without protocol wrappers",
+  )
+  const guarded = ensure_non_empty_turn_text(harness, visible, run, "end_turn")
+  assert(
+    guarded == "Finished cleanly.",
+    "recovered final assistant text must not be replaced by fallback",
+  )
+}
+
+pipeline test_control_only_done_marker_gets_fallback_text(harness: Harness) {
+  const final_text = "<done>${done_sentinel()}</done>"
+  const run = {
+    status: "done",
+    error: nil,
+    visible_text: "",
+    text: "",
+    transcript: {messages: [{role: "assistant", content: final_text}]},
+  }
+  const visible = extract_visible_text(run)
+  assert(visible == "", "the terminal sentinel is control data, not user-visible prose")
+  const guarded = ensure_non_empty_turn_text(harness, visible, run, "end_turn")
+  assert(guarded.trim() != "", "control-only clean turns must receive the canonical fallback")
+  assert(!guarded.contains(done_sentinel()), "the user-facing fallback must not leak the sentinel")
+}
+
+pipeline test_tool_call_only_final_assistant_does_not_resurrect_prior_text(harness: Harness) {
+  const run = {
+    status: "done",
+    error: nil,
+    visible_text: "All requested tests have been added and verified to pass.",
+    text: "All requested tests have been added and verified to pass.",
+    transcript: {
+      messages: [
+        {role: "assistant", content: "All requested tests have been added and verified to pass."},
+        {
+          role: "assistant",
+          content: "<tool_call> search({ query: \"FieldValueFactory\" }) </tool_call>",
+        },
+      ],
+    },
+  }
+  const visible = extract_visible_text(run)
+  assert(visible == "", "a final tool-call-only assistant turn must block stale prior prose")
+  const guarded = ensure_non_empty_turn_text(harness, visible, run, "end_turn")
+  assert(guarded.trim() != "", "tool-call-only final turns still receive the empty-turn fallback")
+  assert(
+    !guarded.contains("verified to pass"),
+    "fallback must not resurrect the stale completion claim",
+  )
+}
+
+pipeline test_final_assistant_text_used_when_cached_text_is_empty() {
+  const run = {
+    status: "done",
+    error: nil,
+    visible_text: "",
+    text: "",
+    transcript: {
+      messages: [
+        {role: "assistant", content: "I need one more current-file read before completing."},
+      ],
+    },
+  }
+  assert(
+    extract_visible_text(run) == "I need one more current-file read before completing.",
+    "the latest visible assistant transcript text must beat cached stale text",
+  )
+}
+
+pipeline test_tool_only_transcript_still_gets_fallback(harness: Harness) {
+  const run = {
+    status: "done",
+    error: nil,
+    visible_text: "",
+    text: "",
+    transcript: {messages: [{role: "assistant", content: "tool.exec({cmd: \"pytest\"})"}]},
+  }
+  const visible = extract_visible_text(run)
+  assert(
+    visible == "",
+    "raw tool-call-only transcript text must not become visible assistant prose",
+  )
+  const guarded = ensure_non_empty_turn_text(harness, visible, run, "end_turn")
+  assert(guarded.trim() != "", "tool-call-only clean turns still receive the empty-turn fallback")
+  assert(!guarded.contains("tool.exec"), "fallback must not surface raw tool call syntax")
+}
+
+pipeline test_non_empty_text_is_preserved(harness: Harness) {
+  const run = {status: "done", error: nil}
+  const guarded = ensure_non_empty_turn_text(harness, "hello from rust", run, "end_turn")
+  assert(guarded == "hello from rust", "non-empty visible text must pass through unchanged")
+}
+
+pipeline test_cancelled_turn_keeps_empty_text(harness: Harness) {
+  // Cancellation carries its own stop reason; the host acts on it, so we must
+  // not paper over an empty cancelled turn with a generic reply.
+  const run = {status: "cancelled", error: nil}
+  const guarded = ensure_non_empty_turn_text(harness, "", run, "cancelled")
+  assert(guarded == "", "a cancelled turn must keep its empty text so the host sees the cancel")
+  assert(!turn_ended_cleanly(run, "cancelled"), "cancelled turns are not clean ends")
+}
+
+pipeline test_typed_user_cancellation_beats_clean_diagnostics_without_wrapup(harness: Harness) {
+  const run = {
+    status: "done",
+    error: nil,
+    terminal: {kind: "user_cancelled", reason: "session_cancel", owner: "user"},
+  }
+  assert(!turn_ended_cleanly(run, "end_turn"), "typed cancellation must beat clean diagnostics")
+  const guarded = ensure_non_empty_turn_text(harness, "", run, "end_turn")
+  assert(guarded == "", "Stop must neither invent a reply nor call a wrap-up model")
+}
+
+pipeline test_policy_stop_is_not_reclassified_as_clean_completion(harness: Harness) {
+  const run = {
+    status: "done",
+    error: nil,
+    terminal: {kind: "policy_stop", reason: "host policy stopped the loop", owner: "policy"},
+  }
+  assert(
+    !turn_ended_cleanly(run, "end_turn"),
+    "the producer-owned terminal must beat completion-looking diagnostics",
+  )
+  const guarded = with_scenario(
+    harness,
+    {
+      capabilities: [
+        {capability: "runtime", method: "pipeline_input", result: {terminal_wrapup_enabled: false}},
+      ],
+    },
+    { _ -> return ensure_non_empty_turn_text(harness, "", run, "end_turn") },
+  )
+  assert(
+    guarded == "",
+    "a policy stop without an owned closing message must not receive the natural fallback",
+  )
+}
+
+pipeline test_errored_turn_with_wrapup_disabled_keeps_empty_text(harness: Harness) {
+  const run = {status: "failed", error: {message: "boom"}}
+  const guarded = with_scenario(
+    harness,
+    {
+      capabilities: [
+        {capability: "runtime", method: "pipeline_input", result: {terminal_wrapup_enabled: false}},
+      ],
+    },
+    { _ -> ensure_non_empty_turn_text(harness, "", run, "end_turn") },
+  )
+  assert(
+    guarded == "",
+    "an errored turn must stay empty when the user disables terminal wrap-up so the host sees the failure",
+  )
+  assert(!turn_ended_cleanly(run, "end_turn"), "failed-status turns are not clean ends")
+}
+
+pipeline test_error_object_blocks_fallback() {
+  // A non-nil `error` on the run means the turn did not end on its own terms,
+  // even if the status string is benign.
+  const run = {status: "done", error: {reason: "stream_interrupt"}}
+  assert(!turn_ended_cleanly(run, "end_turn"), "a run carrying an error is not a clean end")
+}
+
+pipeline test_run_turn_propagates_model_reply(harness: Harness) {
+  // End-to-end through the unified loop: a trivial prompt with a well-behaved
+  // model still returns the model's text, and the guard is a no-op there.
+  reset_bootstrap_cache("")
+  feature_flags_reset_freeze()
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_tool_format: "text"}),
+      llm: [
+        {text: "<user_response>hello from rust</user_response><done>${done_sentinel()}</done>"},
+        completion_judge_reply({verdict: "done", detail: "The requested reply is present."}),
+      ],
+    },
+    { _ ->
+      const result = run_turn(
+        harness,
+        {},
+        "reply with exactly the three words: hello from rust",
+        "agent",
+      )
+      assert(
+        (result?.text ?? "").trim() != "",
+        "a trivial prompt must never yield empty assistant text",
+      )
+      assert(
+        result?.text == "hello from rust",
+        "the model's user-facing reply must reach the caller without protocol wrappers",
+      )
+      return nil
+    },
+  )
+  feature_flags_reset_freeze()
+  reset_bootstrap_cache("")
+}
+
+/**
+ * bc#7847 — the agent's own lifecycle bookkeeping must never become the user's
+ * reply. A live headless run that suspended pending workspace trust printed
+ * exactly one line, "Agent loop reached a terminal state", and nothing else:
+ * no cause, no path, nothing to act on. Harn had labelled that entry
+ * `visibility: "internal"`; the selection here read `role` alone and adopted it.
+ */
+pipeline test_internal_lifecycle_text_is_never_the_visible_reply(harness: Harness) {
+  // Shaped from the observed run: terminal kind `suspended`, owner `agent`, and
+  // a single assistant-role transcript event Harn marked internal.
+  const run = {
+    status: "suspended",
+    error: nil,
+    visible_text: "",
+    text: "",
+    terminal: {kind: "suspended", reason: "suspended", owner: "agent"},
+    transcript: {
+      events: [
+        {
+          kind: "agent_run_terminal",
+          role: "assistant",
+          visibility: "internal",
+          text: "Agent loop reached a terminal state",
+        },
+      ],
+    },
+  }
+  const visible = extract_visible_text(run)
+  assert(
+    visible.trim() == "",
+    "internal lifecycle text was adopted as the visible reply: ${visible}",
+  )
+  assert(!visible.contains("terminal state"), "the internal phrase reached the user: ${visible}")
+}
+
+/**
+ * The negative control. A public assistant entry is still the reply, so this
+ * narrows exactly the entries Harn marked internal and leaves every other
+ * terminal's prose alone.
+ */
+pipeline test_public_assistant_text_is_still_the_visible_reply(harness: Harness) {
+  const run = {
+    status: "done",
+    error: nil,
+    visible_text: "",
+    text: "",
+    transcript: {
+      events: [
+        {
+          kind: "assistant_message",
+          role: "assistant",
+          visibility: "public",
+          text: "I stopped after four reads because the edit was refused.",
+        },
+      ],
+    },
+  }
+  assert_eq(
+    extract_visible_text(run),
+    "I stopped after four reads because the edit was refused.",
+    "a public assistant entry must still be the visible reply",
+  )
+}
+
+/**
+ * Absent is not internal: an entry with no `visibility` keeps the treatment it
+ * had before this change, which is what every pre-existing caller relies on.
+ */
+pipeline test_absent_visibility_is_treated_as_public(harness: Harness) {
+  const run = {
+    status: "done",
+    error: nil,
+    visible_text: "",
+    text: "",
+    transcript: {
+      events: [{kind: "assistant_message", role: "assistant", text: "Unlabelled but visible."}],
+    },
+  }
+  assert_eq(
+    extract_visible_text(run),
+    "Unlabelled but visible.",
+    "an entry with no visibility must keep its existing treatment",
+  )
+}

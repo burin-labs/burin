@@ -1,0 +1,64 @@
+import { host_pipeline_input, host_set_result } from "../host/runtime"
+import { session_index_upsert } from "../host/session-index"
+import { host_project_root } from "../host/workspace"
+import { session_display_title } from "../runtime/session-naming"
+
+fn text_from_message(message: dict) -> string {
+  const role = to_string(message?.role ?? "").trim()
+  const text = to_string(message?.text ?? message?.content ?? "").trim()
+  guard text else {
+    return ""
+  }
+  return role ? "${role}: ${text}" : text
+}
+
+/** Build a compact dispatcher summary from prior summary text and recent visible turns. */
+pub fn summarize_session(input: dict) -> string {
+  const previous = to_string(input?.previous_summary ?? "").trim()
+  const messages = input?.messages ?? []
+  let rendered: list = []
+  for message in messages {
+    const line = text_from_message(message ?? {})
+    if line {
+      rendered = rendered + [line]
+    }
+  }
+  const recent = join(rendered.slice(max(len(rendered) - 6, 0)), "\n")
+  const title = to_string(input?.title ?? "").trim()
+  let parts: list = []
+  if title {
+    parts = parts + ["Title: ${title}"]
+  }
+  if previous {
+    parts = parts + ["Prior summary: ${previous}"]
+  }
+  if recent {
+    parts = parts + ["Recent turns:\n${recent}"]
+  }
+  const summary = join(parts, "\n\n").trim()
+  if len(summary) > 1200 {
+    return summary.substring(0, 1200)
+  }
+  return summary
+}
+
+pipeline summarize_session_pipeline(harness: Harness) {
+  const input: dict = host_pipeline_input(harness.env) ?? {}
+  const summary = summarize_session(input)
+  const project_root = host_project_root(harness)
+  if project_root && input?.session_id {
+    session_index_upsert(
+      harness,
+      project_root,
+      {
+        id: input?.session_id,
+        title: session_display_title(input?.title),
+        summary: summary,
+        last_user_message: input?.last_user_message ?? "",
+        updated_at: input?.updated_at ?? "",
+      },
+    )
+  }
+  host_set_result(harness, summary)
+  return summary
+}

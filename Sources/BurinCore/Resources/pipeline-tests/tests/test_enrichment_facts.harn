@@ -1,0 +1,331 @@
+// Tests for the LLM-enriched hierarchical convention facts pipeline
+//
+// Verifies the substrate properties downstream lane composers depend on:
+//   - per-facet prompt construction across five languages (pytest, vitest,
+//     go-test, cargo, swift-testing) keeps each prompt focused and self-
+//     contained
+//   - convention_fact is a recognized typed_evidence_item kind
+//   - convention_fact items round-trip through select_evidence
+//   - convention_fact_items_for projects persisted facets back into typed
+//     evidence with provenance / freshness / confidence intact
+import {
+  build_cross_file_conventions_prompt,
+  build_source_conventions_prompt,
+  build_test_conventions_prompt,
+} from "../../pipelines/lib/context/enrich/enrich-conventions"
+import "../../pipelines/lib/context/primitives/path-evidence"
+
+/**
+ * The Python (pytest) test_conventions prompt embeds helper + sample
+ * sources, asks for the five issue-defined facets, and pins the JSON
+ * structure to the `kind == "test_conventions"` branch in
+ * `enrichment.harn.prompt`.
+ */
+pipeline test_test_conventions_prompt_python(harness: Harness, task: any) {
+  const batch = [
+    {
+      dir: "tests",
+      helpers: [
+        {
+          path: "tests/conftest.py",
+          content:
+            "import pytest\nfrom myapp.db import Database\n\n@pytest.fixture\ndef database():\n    return Database.in_memory()\n",
+        },
+      ],
+      samples: [
+        {
+          path: "tests/test_users.py",
+          content:
+            "import pytest\n\nfrom myapp.users import UserService\n\n\ndef test_create_user(database):\n    svc = UserService(database)\n    user = svc.create(\"alice\")\n    assert user.name == \"alice\"\n\n\ndef test_create_user_rejects_blank():\n    with pytest.raises(ValueError):\n        UserService.validate_name(\"\")\n",
+        },
+      ],
+    },
+  ]
+  const prompt = build_test_conventions_prompt(harness.fs, batch)
+  assert(
+    prompt.contains("test conventions"),
+    "test_conventions prompt should describe the convention contract",
+  )
+  assert(
+    prompt.contains("assertion_style"),
+    "test_conventions prompt should request assertion_style",
+  )
+  assert(prompt.contains("fixture_style"), "test_conventions prompt should request fixture_style")
+  assert(prompt.contains("mocking_policy"), "test_conventions prompt should request mocking_policy")
+  assert(
+    prompt.contains("setup_requirements"),
+    "test_conventions prompt should request setup_requirements",
+  )
+  assert(prompt.contains("naming"), "test_conventions prompt should request naming")
+  assert(
+    prompt.contains("tests/conftest.py"),
+    "helper path should appear so the model can ground fixture_style on conftest",
+  )
+  assert(
+    prompt.contains("@pytest.fixture"),
+    "fixture decorator from the helper should be preserved as a signal line",
+  )
+  assert(
+    prompt.contains("def test_create_user_rejects_blank"),
+    "test signature line should appear in the prompt",
+  )
+}
+
+/**
+ * The TypeScript (vitest/jest) test_conventions prompt preserves
+ * `expect(...)` assertion signals from the sample so the model can
+ * derive an assertion_style without seeing per-line trivia.
+ */
+pipeline test_test_conventions_prompt_typescript(harness: Harness, task: any) {
+  const batch = [
+    {
+      dir: "src/__tests__",
+      helpers: [],
+      samples: [
+        {
+          path: "src/__tests__/users.test.ts",
+          content:
+            "import { describe, it, expect, beforeEach } from \"vitest\"\nimport { UserService } from \"../users\"\n\ndescribe(\"UserService\", () => {\n  let svc: UserService\n  beforeEach(() => {\n    svc = new UserService()\n  })\n  it(\"creates a user\", () => {\n    const u = svc.create(\"alice\")\n    expect(u.name).toBe(\"alice\")\n  })\n})\n",
+        },
+      ],
+    },
+  ]
+  const prompt = build_test_conventions_prompt(harness.fs, batch)
+  assert(
+    prompt.contains("src/__tests__/users.test.ts"),
+    "vitest sample path should appear in the prompt",
+  )
+  assert(prompt.contains("expect"), "expect() assertion signal should round-trip")
+  assert(prompt.contains("beforeEach"), "beforeEach hook should round-trip as a fixture signal")
+}
+
+/**
+ * The Go test_conventions prompt preserves `t.Run` / `assert.Equal`
+ * signals so the model can label the assertion_style as "testify-style"
+ * vs "table-driven t.Run" rather than guessing.
+ */
+pipeline test_test_conventions_prompt_go(harness: Harness, task: any) {
+  const batch = [
+    {
+      dir: "internal/users",
+      helpers: [],
+      samples: [
+        {
+          path: "internal/users/users_test.go",
+          content:
+            "package users\n\nimport (\n\t\"testing\"\n\n\t\"github.com/stretchr/testify/assert\"\n)\n\nfunc TestCreateUser(t *testing.T) {\n\tcases := []struct{ name string }{{\"alice\"}, {\"bob\"}}\n\tfor _, tc := range cases {\n\t\tt.Run(tc.name, func(t *testing.T) {\n\t\t\tu := Create(tc.name)\n\t\t\tassert.Equal(t, tc.name, u.Name)\n\t\t})\n\t}\n}\n",
+        },
+      ],
+    },
+  ]
+  const prompt = build_test_conventions_prompt(harness.fs, batch)
+  assert(
+    prompt.contains("internal/users/users_test.go"),
+    "go test sample path should appear in the prompt",
+  )
+  assert(prompt.contains("func TestCreateUser"), "go test function signature should round-trip")
+  assert(prompt.contains("assert.Equal"), "testify assert.Equal signal should round-trip")
+}
+
+/**
+ * The Rust (cargo test) test_conventions prompt preserves
+ * `#[test]` / `assert_eq!` signals so the assertion_style can be
+ * grounded as the cargo idiom rather than guessed.
+ */
+pipeline test_test_conventions_prompt_rust(harness: Harness, task: any) {
+  const batch = [
+    {
+      dir: "src",
+      helpers: [],
+      samples: [
+        {
+          path: "src/users.rs",
+          content:
+            "pub struct User { pub name: String }\n\nimpl User {\n    pub fn new(name: &str) -> Self { Self { name: name.to_string() } }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn creates_user() {\n        let u = User::new(\"alice\");\n        assert_eq!(u.name, \"alice\");\n    }\n}\n",
+        },
+      ],
+    },
+  ]
+  const prompt = build_test_conventions_prompt(harness.fs, batch)
+  assert(prompt.contains("src/users.rs"), "rust sample path should appear in the prompt")
+  assert(prompt.contains("#[test]"), "#[test] attribute should round-trip as a fixture signal")
+  assert(prompt.contains("assert_eq!"), "assert_eq! macro should round-trip as an assertion signal")
+}
+
+/**
+ * The Swift swift-testing test_conventions prompt preserves
+ * `@Test` / `#expect` signals so cargo-style assertions don't bleed
+ * into a Swift convention summary.
+ */
+pipeline test_test_conventions_prompt_swift(harness: Harness, task: any) {
+  const batch = [
+    {
+      dir: "Tests/UserKitTests",
+      helpers: [],
+      samples: [
+        {
+          path: "Tests/UserKitTests/UserTests.swift",
+          content:
+            "import Testing\n@testable import UserKit\n\n@Test func createsUser() {\n    let u = User(name: \"alice\")\n    #expect(u.name == \"alice\")\n}\n",
+        },
+      ],
+    },
+  ]
+  const prompt = build_test_conventions_prompt(harness.fs, batch)
+  assert(
+    prompt.contains("Tests/UserKitTests/UserTests.swift"),
+    "swift-testing sample path should appear",
+  )
+  assert(prompt.contains("@Test"), "@Test attribute should round-trip as a fixture signal")
+  assert(prompt.contains("#expect"), "#expect macro should round-trip as the assertion signal")
+}
+
+/**
+ * The source_conventions prompt asks for the four issue-defined
+ * facets and preserves observed import lines so the model can reason
+ * about layered import_style_by_layer (the eval-journal Run 4 root
+ * cause) rather than guessing.
+ */
+pipeline test_source_conventions_prompt_python(harness: Harness, task: any) {
+  const batch = [
+    {
+      dir: "src/users",
+      samples: [
+        {
+          path: "src/users/service.py",
+          content:
+            "from __future__ import annotations\nimport logging\nimport asyncio\n\nfrom myapp.db.models import User\nfrom myapp.errors import DomainError\n\nlog = logging.getLogger(__name__)\n\n\nclass UserService:\n    def __init__(self, db):\n        self.db = db\n\n    async def create(self, name: str) -> User:\n        if not name:\n            raise DomainError(\"name required\")\n        log.info(\"creating user\", extra={\"name\": name})\n        return await self.db.insert(User(name=name))\n",
+        },
+      ],
+    },
+  ]
+  const prompt = build_source_conventions_prompt(harness.fs, batch)
+  assert(
+    prompt.contains("source conventions"),
+    "source_conventions prompt should describe the convention contract",
+  )
+  assert(prompt.contains("error_style"), "source_conventions prompt should request error_style")
+  assert(
+    prompt.contains("import_style_by_layer"),
+    "source_conventions prompt should request import_style_by_layer",
+  )
+  assert(
+    prompt.contains("logging_pattern"),
+    "source_conventions prompt should request logging_pattern",
+  )
+  assert(prompt.contains("async_pattern"), "source_conventions prompt should request async_pattern")
+  assert(
+    prompt.contains("from myapp.db.models import User"),
+    "import lines must round-trip — they're the import_style_by_layer signal",
+  )
+  assert(
+    prompt.contains("raise DomainError"),
+    "domain error raise should be preserved for error_style grounding",
+  )
+}
+
+/**
+ * The cross_file_conventions prompt operates on a small set of
+ * representative dirs at repo root and asks for layering / dep
+ * direction / public-api-surface facets.
+ */
+pipeline test_cross_file_conventions_prompt(harness: Harness, task: any) {
+  const repo_info = {
+    dirs: [
+      {
+        dir: "src/api",
+        samples: [
+          {
+            path: "src/api/users.py",
+            content: "from src.services.users import UserService\n\nrouter = ...\n",
+          },
+        ],
+      },
+      {
+        dir: "src/services",
+        samples: [
+          {
+            path: "src/services/users.py",
+            content: "from src.repos.users import UserRepo\n\nclass UserService:\n    pass\n",
+          },
+        ],
+      },
+    ],
+  }
+  const prompt = build_cross_file_conventions_prompt(harness.fs, repo_info)
+  assert(
+    prompt.contains("cross-file conventions"),
+    "cross_file_conventions prompt should name itself",
+  )
+  assert(
+    prompt.contains("layering_rules"),
+    "cross_file_conventions prompt should request layering_rules",
+  )
+  assert(
+    prompt.contains("dependency_direction"),
+    "cross_file_conventions prompt should request dependency_direction",
+  )
+  assert(
+    prompt.contains("public_api_surface"),
+    "cross_file_conventions prompt should request public_api_surface",
+  )
+  assert(prompt.contains("src/api/users.py"), "api dir sample path should appear")
+  assert(prompt.contains("src/services/users.py"), "services dir sample path should appear")
+}
+
+/**
+ * convention_fact is a valid typed_evidence_item kind and survives
+ * round-tripping through select_evidence.
+ */
+pipeline test_convention_fact_kind_round_trip(harness: Harness, task: any) {
+  const test_item = typed_evidence_item(
+    harness.clock,
+    "convention_fact",
+    {
+      facet: "test_conventions",
+      field: "assertion_style",
+      value: "plain `assert` + `pytest.raises`",
+      sample_paths: ["tests/test_users.py"],
+      confidence: 0.85,
+      dir: "tests",
+    },
+    "tier2_enrichment",
+    evidence_provenance(harness.clock, "metadata:facts.test_conventions", ["tests"]),
+    "fresh",
+    0.85,
+    "",
+  )
+  const source_item = typed_evidence_item(
+    harness.clock,
+    "convention_fact",
+    {
+      facet: "source_conventions",
+      field: "import_style_by_layer",
+      value: "service modules import models directly; no HTTP wrappers",
+      sample_paths: ["src/users/service.py"],
+      confidence: 0.7,
+      dir: "src/users",
+    },
+    "tier2_enrichment",
+    evidence_provenance(harness.clock, "metadata:facts.source_conventions", ["src/users"]),
+    "fresh",
+    0.7,
+    "",
+  )
+  const unrelated = typed_evidence_item(
+    harness.clock,
+    "target_file",
+    "src/users/service.py",
+    "tier0_deterministic",
+    evidence_provenance(harness.clock, "task_path"),
+    "fresh",
+    nil,
+    "",
+  )
+  const items = [test_item, source_item, unrelated]
+  const all_facts = select_evidence(harness.clock, items, "convention_fact")
+  assert(
+    len(all_facts) == 2,
+    "all convention_fact items must surface; non-convention items must not",
+  )
+}

@@ -1,0 +1,10 @@
+---
+source: render/src/tool_call.rs
+expression: terminal.backend()
+---
+"OK Read src/lib.rs                                "
+"X Command failed exit 1                           "
+"... Searching pattern: TODO                       "
+"... Editing queued                                "
+"                                                  "
+"                                                  "

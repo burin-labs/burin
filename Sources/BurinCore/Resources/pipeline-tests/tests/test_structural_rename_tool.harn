@@ -1,0 +1,1247 @@
+// tests/test_structural_rename_tool.harn
+//
+// MECHANISM-FITNESS test for the `rename_symbol` agent tool (the Burin host
+// adapter over harn-hostlib's `hostlib_code_index_rename_symbol`).
+//
+// The deterministic rename itself is unit-tested in harn-hostlib
+// (crates/harn-hostlib/src/code_index/rename.rs). This suite proves the BURIN
+// dispatch + formatting + surface-gating path works end to end against the REAL
+// in-process code index over a temp workspace (no model, no network):
+//
+//   (a) a clean cross-file rename rewrites every identifier reference and the
+//       formatter reports the leverage (files changed + occurrence count);
+//   (b) a `new_name` that would shadow an existing identifier aborts with NO
+//       writes and an actionable shadow message;
+//   (c) a symbol that does not resolve returns an actionable not-found message
+//       (never a silent no-op);
+//   (d) the handler validates missing/!contradictory args before touching disk;
+//   (e) the tool is present on the editing surface over a rename-capable
+//       workspace and absent otherwise — and the contract is always well-formed.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  codeindex_normalize_edit_result,
+  host_codeindex_cypher,
+  host_codeindex_ensure_initialised,
+  host_codeindex_rename_symbol,
+  host_codeindex_reset_indexed_root,
+  host_codeindex_root_initialised,
+} from "../../pipelines/lib/host/codeindex"
+import {
+  RENAME_SUPPORT_UNKNOWN_COLD_INDEX,
+  RENAME_SUPPORT_UNSUPPORTED,
+  host_codeindex_workspace_rename_not_ruled_out,
+  host_codeindex_workspace_rename_support,
+  host_codeindex_workspace_supports_rename,
+  host_structural_operation_available,
+  workspace_supports_rename_override_key,
+} from "../../pipelines/lib/host/codeindex-rename-capability"
+import { treatment_override_key } from "../../pipelines/lib/host/feature-flags"
+import { agent_look, agent_look_with_options } from "../../pipelines/lib/host/look"
+import {
+  host_project_root_reset_cache,
+  host_session_edited_paths,
+  host_session_edited_paths_reset_for_tests,
+} from "../../pipelines/lib/host/workspace"
+import {
+  agent_lane_for_task_with_options,
+  tool_names_for_mode_and_task,
+} from "../../pipelines/lib/runtime/agent-loop"
+import { tool_contract_options_for_input } from "../../pipelines/lib/runtime/tool-contract-options"
+import { with_agent_dynamic_tools } from "../../pipelines/lib/runtime/tool-surface-gates"
+import { find_references_handler } from "../../pipelines/lib/tools/find-references"
+import {
+  format_rename_symbol_result,
+  rename_symbol_handler,
+  rename_symbol_handler_result,
+} from "../../pipelines/lib/tools/rename-symbol"
+import { run_codemod_handler } from "../../pipelines/lib/tools/rules"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { profile_edit_handler } from "../../pipelines/lib/tools/surface-edit-result"
+import {
+  CodeIndexRenameCandidate,
+  CodeIndexRenameEdit,
+  CodeIndexRenameResult,
+  CodeIndexRenameSymbol,
+  CodeIndexRenameTouchedFile,
+} from "../../pipelines/lib/types/codeindex"
+import { tool_handler_envelope } from "../../pipelines/lib/types/tool-handler-result"
+
+@serial(group: "codeindex-state")
+pipeline test_precise_edit_ablation_changes_offered_surface(harness: Harness) {
+  const key = treatment_override_key("agent.precise_edit_tools")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_widget_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const task = "Rename Widget to Gadget in src/lib.rs across the crate."
+      harness.runtime.store_set(key, "on")
+      const precise = tool_names_for_mode_and_task(
+        harness,
+        "agent",
+        task,
+        {target_paths: ["src/lib.rs"], allow_llm: false},
+      )
+      harness.runtime.store_set(key, "off")
+      const text_only = tool_names_for_mode_and_task(
+        harness,
+        "agent",
+        task,
+        {target_paths: ["src/lib.rs"], allow_llm: false},
+      )
+      const options = tool_contract_options_for_input(harness, {}, {id: "full", edit_actions: []})
+      const edit = select_tools(harness, ["edit"], options).tools[0]
+      const refactor_gate = with_agent_dynamic_tools(harness, ["edit"]).contains("rename_symbol")
+      harness.runtime.store_set(key, nil)
+      for name in ["rename_symbol", "find_references", "run_codemod"] {
+        assert(precise.contains(name), "precise arm must offer ${name}")
+        assert(!text_only.contains(name), "text-only arm must withhold ${name}")
+      }
+      for name in ["edit", "look", "search", "run"] {
+        assert(text_only.contains(name), "text-only arm must retain ${name}")
+      }
+      assert_eq(edit?.parameters?.action?.enum, ["create", "append", "insert_after", "exact_patch"])
+      assert(!refactor_gate, "text-only arm must close the shared refactor capability gate")
+      assert(
+        edit?.parameters?.function_name == nil,
+        "text-only edit schema must omit symbol fields",
+      )
+      assert(
+        to_string(edit?.description).contains("Workspace edit"),
+        "text-only arm must not describe generic patches as semantic edits",
+      )
+    },
+  )
+}
+
+@serial(group: "codeindex-state")
+pipeline test_precise_edit_ablation_refuses_hidden_handlers(harness: Harness) {
+  const key = treatment_override_key("agent.precise_edit_tools")
+  harness.runtime.store_set(key, "off")
+  const single = profile_edit_handler(
+    harness,
+    {action: "replace_symbol", path: "src/lib.rs", symbol_name: "Widget", new_text: "Gadget"},
+    [],
+  )
+  const batch = profile_edit_handler(
+    harness,
+    {path: "src/lib.rs", ops: [{op: "replace_symbol", symbol_name: "Widget", new_text: "Gadget"}]},
+    [],
+  )
+  const range = profile_edit_handler(
+    harness,
+    {action: "replace_range", path: "src/lib.rs", content: "bad"},
+    [],
+  )
+  const text_batch = profile_edit_handler(
+    harness,
+    {path: "src/lib.rs", ops: [{op: "exact_patch", old_string: "Widget", new_string: "Gadget"}]},
+    [],
+  )
+  const codemod = run_codemod_handler(harness, {pattern: "Widget", fix: "Gadget"})
+  harness.runtime.store_set(key, nil)
+  assert_eq(single?.data?.mutation_status, "not_applied")
+  assert(to_string(single?.text ?? "").contains("allows only edit actions"))
+  assert_eq(batch?.data?.mutation_status, "not_applied")
+  assert(to_string(batch?.text ?? "").contains("batches are not available"))
+  assert_eq(range?.data?.mutation_status, "not_applied")
+  assert(to_string(range?.text ?? "").contains("allows only edit actions"))
+  assert_eq(text_batch?.data?.mutation_status, "not_applied")
+  assert(to_string(text_batch?.text ?? "").contains("batches are not available"))
+  assert(codemod?.ok == false && to_string(codemod?.message ?? "").contains("not available"))
+}
+
+/**
+ * A two-file Rust workspace: `Widget` defined in lib.rs, used in main.rs, plus a
+ *  string literal and a comment that mention "Widget" as DATA (must be preserved).
+ */
+fn seed_widget_workspace(fs: HarnessFs, dir: string) -> nil {
+  fs.write_text(
+    path_join(dir, "Cargo.toml"),
+    "[package]\nname = \"rename-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+  )
+  fs.mkdir(path_join(dir, "src"))
+  fs.write_text(
+    path_join(dir, "src", "lib.rs"),
+    join(
+      [
+        "// Widget is the core record type.",
+        "pub struct Widget {",
+        "    pub size: u32,",
+        "}",
+        "",
+        "impl Widget {",
+        "    pub fn new() -> Widget { Widget { size: 0 } }",
+        "    pub fn tag() -> &'static str { \"Widget\" }",
+        "}",
+        "",
+      ],
+      "\n",
+    ),
+  )
+  fs.write_text(
+    path_join(dir, "src", "main.rs"),
+    join(
+      [
+        "use rename_fixture::Widget;",
+        "fn main() {",
+        "    let w: Widget = Widget::new();",
+        "    let _ = w.size;",
+        "}",
+        "",
+      ],
+      "\n",
+    ),
+  )
+  return nil
+}
+
+/**
+ * (a) Clean cross-file rename rewrites all identifier references and
+ *  the formatter surfaces the leverage; strings/comments are left untouched.
+ */
+@serial(group: "codeindex-state")
+pipeline test_rename_applies_across_files_and_reports_leverage(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_widget_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const raw = host_codeindex_rename_symbol(
+        harness.code_index,
+        {
+          symbol_ref: {name: "Widget", path: "src/lib.rs", kind: "Type"},
+          new_name: "Gadget",
+          scope: "workspace",
+          validate: true,
+        },
+      )
+      assert_eq(
+        to_string(raw.result),
+        "applied",
+        "cross-file rename applies: ${json_stringify(raw)}",
+      )
+      assert_eq(len(raw.touched_files ?? []), 2, "both files are rewritten in one call")
+      const lib = harness.fs.read_text(path_join(dir, "src", "lib.rs"))
+      const main = harness.fs.read_text(path_join(dir, "src", "main.rs"))
+      assert(to_string(lib).contains("struct Gadget"), "the definition is renamed")
+      assert(to_string(lib).contains("impl Gadget"), "the impl is renamed")
+      assert(to_string(main).contains("let w: Gadget = Gadget::new();"), "call sites are renamed")
+      assert(
+        to_string(lib).contains("\"Widget\""),
+        "string literal `Widget` is preserved (not a blind text replace)",
+      )
+      assert(
+        to_string(lib).contains("// Widget is the core record type."),
+        "comment text is preserved",
+      )
+      const formatted = format_rename_symbol_result(raw, "Widget", "Gadget", "workspace")
+      assert(formatted?.ok == true, "formatter marks a successful apply ok")
+      assert_eq(to_string(formatted?.status), "applied", "formatter status is applied")
+      assert(to_string(formatted?.message).contains("Renamed"), "the message reports the rename")
+      assert(
+        to_string(formatted?.message).contains("2 file(s)"),
+        "the message reports the file leverage",
+      )
+      assert(
+        !to_string(formatted?.message).contains("atomic"),
+        "the message cannot promise atomic writes",
+      )
+    },
+  )
+}
+
+/** A single semantic edit must still cover a larger cross-file binding graph. */
+@serial(group: "codeindex-state")
+pipeline test_rename_rewrites_ten_files_in_one_call(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_widget_workspace(harness.fs, dir)
+      const lib_path = path_join(dir, "src", "lib.rs")
+      let lib = to_string(harness.fs.read_text(lib_path))
+      for index in range(1, 9) {
+        const module = "extra" + to_string(index)
+        lib = lib + "pub mod " + module + ";\n"
+        harness.fs.write_text(
+          path_join(dir, "src", module + ".rs"),
+          "use crate::Widget;\npub fn sample() -> Widget { Widget::new() }\n",
+        )
+      }
+      harness.fs.write_text(lib_path, lib)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const raw = host_codeindex_rename_symbol(
+        harness.code_index,
+        {
+          symbol_ref: {name: "Widget", path: "src/lib.rs", kind: "Type"},
+          new_name: "Gadget",
+          scope: "workspace",
+          validate: true,
+        },
+      )
+      assert_eq(to_string(raw.result), "applied")
+      assert_eq(len(raw.touched_files ?? []), 10, "one tool call reaches every module")
+      for index in range(1, 9) {
+        const module = "extra" + to_string(index)
+        const content = to_string(harness.fs.read_text(path_join(dir, "src", module + ".rs")))
+        assert(content.contains("use crate::Gadget;"), "the import changes in " + module)
+        assert(content.contains("sample() -> Gadget { Gadget::new() }"), "uses change in " + module)
+      }
+      assert(
+        to_string(harness.fs.read_text(lib_path)).contains("\"Widget\""),
+        "data text stays intact",
+      )
+    },
+  )
+}
+
+@serial(group: "codeindex-state")
+pipeline test_semantic_rename_declares_applied_paths_and_preview_declares_no_write(
+  harness: Harness,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_widget_workspace(harness.fs, dir)
+      host_session_edited_paths_reset_for_tests()
+      const code_index = pick(harness, ["env", "code_index", "agent"])
+      host_codeindex_ensure_initialised(code_index, dir)
+      const source = path_join(dir, "src/lib.rs")
+      const before = agent_look(harness, {file: source, intent: "read"})
+      assert(before.contains("pub struct Widget"), "look serves the original source before rename")
+      const args = {symbol: "Widget", new_name: "Gadget", scope: "workspace", path: "src/lib.rs"}
+      const preview = rename_symbol_handler_result(harness, args + {dry_run: true})
+      assert_eq(preview.mutation?.mutation_status, "not_applied")
+      assert_eq(preview.mutation?.changed_paths, [])
+      assert_eq(tool_handler_envelope(preview)?.data?.mutation_status, "not_applied")
+      const applied = rename_symbol_handler_result(harness, args)
+      assert_eq(applied.mutation?.mutation_status, "applied")
+      assert_eq(applied.mutation?.changed_paths, ["src/lib.rs", "src/main.rs"])
+      assert(host_session_edited_paths().contains("src/lib.rs"), "rename enters the read ledger")
+      const after = agent_look(harness, {file: source, intent: "read"})
+      assert(after.contains("pub struct Gadget"), "look serves the new on-disk symbol after rename")
+      assert(!after.contains("pub struct Widget"), "look cannot replay the stale source")
+      const envelope = tool_handler_envelope(applied)
+      assert_eq(envelope?.data?.mutation_status, "applied")
+      assert_eq(envelope?.data?.changed_paths, ["src/lib.rs", "src/main.rs"])
+      host_session_edited_paths_reset_for_tests()
+    },
+  )
+}
+
+@serial(group: "codeindex-state")
+pipeline test_partial_rename_invalidates_reads_without_claiming_a_complete_mutation(
+  harness: Harness,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_widget_workspace(harness.fs, dir)
+      const code_index = pick(harness, ["env", "code_index", "agent"])
+      host_codeindex_ensure_initialised(code_index, dir)
+      const source = path_join(dir, "src/lib.rs")
+      const authored_before = host_session_edited_paths()
+      const before_stat = harness.fs.stat(source)
+      const before = agent_look_with_options(
+        harness,
+        {file: source, intent: "read"},
+        {conversation_id: source},
+      )
+      assert(before.contains("pub struct Widget"))
+      harness.fs.write_text(
+        source,
+        to_string(harness.fs.read_text(source)).replace("Widget", "Gadget"),
+      )
+      with_capability_fixtures(
+        harness.testing,
+        [
+          // A same-size write can retain its timestamp. Explicit invalidation
+          // must refresh the read even when the stat fingerprint is unchanged.
+          {capability: "fs", method: "stat", result: before_stat},
+          {
+            capability: "code_index",
+            method: "rename_symbol",
+            result: {
+              result: "applied",
+              applied: false,
+              dry_run: false,
+              scope: "workspace",
+              symbol: {name: "Widget", new_name: "Gadget", path: "src/lib.rs"},
+              touched_files: [{path: "src/lib.rs", edits: []}, {path: "src/main.rs", edits: []}],
+              conflicts: [],
+              warnings: [],
+              ambiguous_candidates: [],
+              failed_paths_with_reasons: [{path: "src/main.rs", reason: "write refused"}],
+              match_count: 2,
+              details: "rename partially applied",
+            },
+          },
+        ],
+        { _ ->
+          const result = rename_symbol_handler_result(
+            harness,
+            {symbol: "Widget", new_name: "Gadget", scope: "workspace", path: "src/lib.rs"},
+          )
+          assert(to_string(result.text).contains("partially applied"), "the partial producer fired")
+          assert(result.mutation == nil, "partial work cannot claim a complete mutation")
+          assert_eq(
+            host_session_edited_paths(),
+            authored_before,
+            "attempted paths are not completed edits",
+          )
+          const after = agent_look_with_options(
+            harness,
+            {file: source, intent: "read"},
+            {conversation_id: source},
+          )
+          assert(
+            harness.fs.read_text(source).contains("pub struct Gadget"),
+            "the partial write reached disk",
+          )
+          assert(after.contains("pub struct Gadget"), "partial writes invalidate memoized reads")
+          assert(!after.contains("pub struct Widget"), "the pre-rename source cannot be replayed")
+          const repeated = agent_look_with_options(
+            harness,
+            {file: source, intent: "read"},
+            {conversation_id: source},
+          )
+          assert(
+            repeated.contains("Identical to a read"),
+            "unchanged reads still deduplicate after refresh",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** Direct calls must enforce the same treatment as tool discovery. */
+@serial(group: "codeindex-state")
+pipeline test_text_only_refuses_direct_semantic_handlers_before_host_calls(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_widget_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const source = path_join(dir, "src/lib.rs")
+      const before = harness.fs.read_text(source)
+      const key = treatment_override_key("agent.precise_edit_tools")
+      harness.runtime.store_set(key, "off")
+      try {
+        const calls_before = len(harness.testing.calls())
+        const args = {symbol: "Widget", new_name: "Gadget", scope: "workspace", path: "src/lib.rs"}
+        const renamed = rename_symbol_handler_result(harness, args)
+        const references = find_references_handler(harness, args, harness.tools)
+        assert(to_string(renamed.text).contains("not available in this run"))
+        assert(references.ok == false)
+        assert(to_string(references.message).contains("not available in this run"))
+        assert_eq(renamed.mutation?.mutation_status, "not_applied")
+        assert_eq(renamed.mutation?.changed_paths, [])
+        assert_eq(len(harness.testing.calls()), calls_before, "refusal precedes host dispatch")
+        assert_eq(harness.fs.read_text(source), before, "the text-only direct call cannot rename")
+      } finally {
+        harness.runtime.store_set(key, nil)
+      }
+    },
+  )
+}
+
+/**
+ * A positioned workspace rename goes through Harn's code-index rename, which owns
+ * the language-server backend and its completion. A host that still answers raw
+ * `lsp.rename` is never asked, so its partial workspace edit cannot be applied.
+ */
+@serial(group: "codeindex-state")
+pipeline test_positioned_rename_uses_the_code_index_not_host_lsp(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_widget_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "lsp",
+            method: "rename",
+            unregistered_ok: true,
+            result: {
+              success: true,
+              result: "applied",
+              status: "applied",
+              dry_run: false,
+              applied: true,
+              touched_files: [{path: "src/lib.rs", edit_count: 1}],
+              match_count: 1,
+              details: "Applied a partial LSP rename",
+            },
+          },
+        ],
+        { _ ->
+          const receipt = rename_symbol_handler_result(
+            harness,
+            {
+              symbol: "Widget",
+              new_name: "Gadget",
+              scope: "workspace",
+              path: "src/lib.rs",
+              line: 2,
+              col: 12,
+            },
+          )
+          const lsp_calls = harness.testing.calls().filter(
+            { call -> call?.capability == "lsp" || call?.args?.[0] == "lsp.rename" },
+          )
+          assert_eq(len(lsp_calls), 0, "the raw host LSP rename is never reached")
+          assert_eq(receipt.mutation?.mutation_status, "applied")
+          assert_eq(receipt.mutation?.changed_paths, ["src/lib.rs", "src/main.rs"])
+          const main = harness.fs.read_text(path_join(dir, "src", "main.rs"))
+          assert(to_string(main).contains("let w: Gadget = Gadget::new();"), "uses are renamed")
+        },
+      )
+    },
+  )
+}
+
+/** (b) A shadowing new_name aborts the rename with NO disk writes. */
+@serial(group: "codeindex-state")
+pipeline test_rename_shadow_conflict_aborts_with_no_writes(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "src"))
+      const original = join(
+        [
+          "pub struct Widget {}",
+          "pub struct Gadget {}",
+          "fn main() { let _ = Widget {}; let _ = Gadget {}; }",
+          "",
+        ],
+        "\n",
+      )
+      harness.fs.write_text(path_join(dir, "src", "main.rs"), original)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const raw = host_codeindex_rename_symbol(
+        harness.code_index,
+        {
+          symbol_ref: {name: "Widget", path: "src/main.rs", kind: "Type"},
+          new_name: "Gadget",
+          scope: "workspace",
+          validate: true,
+        },
+      )
+      assert_eq(to_string(raw.result), "conflict", "a shadowing rename returns conflict")
+      const on_disk = harness.fs.read_text(path_join(dir, "src", "main.rs"))
+      assert_eq(to_string(on_disk), original, "the file is unchanged — conflict must not write")
+      const formatted = format_rename_symbol_result(raw, "Widget", "Gadget", "workspace")
+      assert(formatted?.ok == false, "formatter marks a conflict as not-ok")
+      assert_eq(
+        to_string(formatted?.status),
+        "shadow_conflict",
+        "formatter status is shadow_conflict",
+      )
+      assert(
+        to_string(formatted?.message).contains("shadow"),
+        "the message explains the shadow so the model can pick a different name",
+      )
+    },
+  )
+}
+
+/** A binding collision tells the model why narrowing the seed is insufficient. */
+pipeline test_rename_ambiguity_explains_binding_risk(harness: Harness) {
+  const raw = CodeIndexRenameResult {
+    result: "ambiguous_symbol",
+    applied: false,
+    dry_run: false,
+    scope: "workspace",
+    symbol: CodeIndexRenameSymbol {
+      name: "Reading",
+      new_name: "Measurement",
+      path: "src/target.rs",
+      line: nil,
+      kind: nil,
+    },
+    touched_files: [],
+    conflicts: [],
+    warnings: [],
+    ambiguous_candidates: [
+      CodeIndexRenameCandidate {path: "src/target.rs", line: 1, kind: "Type"},
+      CodeIndexRenameCandidate {path: "src/archive.rs", line: 1, kind: "Type"},
+    ],
+    failed_paths_with_reasons: [],
+    match_count: 0,
+    details: "Pinning the seed does not disambiguate references; use a binding-aware LSP rename.",
+    fallback_suggestion: nil,
+    language_server_fallback: nil,
+    language_server_warming: false,
+  }
+  const result = format_rename_symbol_result(raw, "Reading", "Measurement", "workspace")
+  assert(result?.ok == false, "ambiguous rewrite is not successful")
+  assert_eq(to_string(result?.status), "ambiguous", "ambiguity is preserved")
+  assert(
+    to_string(result?.message).contains("binding-aware LSP rename"),
+    "the model receives the backend's binding-safe recovery advice",
+  )
+  assert(
+    !to_string(result?.message).contains("Re-call with `line`"),
+    "pinning the seed must not be suggested for a binding collision",
+  )
+}
+
+fn ambiguous_span_envelope(backend: dict) -> dict {
+  return {
+    result: "ambiguous_symbol",
+    applied: false,
+    dry_run: false,
+    scope: "workspace",
+    symbol: {name: "Span", new_name: "TextSpan", path: "crates/core/src/span.rs", line: 7},
+    touched_files: [],
+    conflicts: [],
+    warnings: [
+      {path: "crates/core/src/legacy.rs", line: 6, kind: "Type"},
+      {path: "crates/core/src/span.rs", line: 7, kind: "Type"},
+    ],
+    failed_paths_with_reasons: [],
+    match_count: 0,
+    details:
+      "rename aborted without writes: the scope contains separate declarations with this name.",
+    backend: backend,
+  }
+}
+
+/**
+ * Harn tries a language-server rename before the syntax-tree engine, and only
+ * the syntax tree refuses a name declared twice. Its `backend.fallback_reason`
+ * is the one fact that says why the binding-aware path was skipped.
+ */
+pipeline test_rename_ambiguity_carries_the_language_server_fallback(harness: Harness) {
+  const reason = "no language server could start for rust"
+  const raw = codeindex_normalize_edit_result(
+    "rename_symbol",
+    ambiguous_span_envelope({name: "syntax_tree", fallback_reason: reason}),
+  )
+  assert(raw != nil, "the envelope normalizes")
+  assert_eq(raw.language_server_fallback, reason)
+  assert(!raw.language_server_warming, "a server that never started is not warming")
+  const result = format_rename_symbol_result(raw, "Span", "TextSpan", "workspace")
+  assert_eq(result?.language_server_fallback, reason, "the tool result keeps the reason")
+  assert(to_string(result?.message).contains(reason), "the model sees why: " + result?.message)
+}
+
+/**
+ * The backend Harn reported on a Linux eval host when rust-analyzer's cold
+ * start outlasted one call: the server started, so the next call reaches it warm.
+ */
+pipeline test_a_started_server_that_fell_back_is_warming(harness: Harness) {
+  const raw = codeindex_normalize_edit_result(
+    "rename_symbol",
+    ambiguous_span_envelope(
+      {
+        name: "syntax_tree",
+        server: "rust-analyzer",
+        server_start: "cold",
+        server_elapsed_ms: 30000,
+        fallback_reason:
+          "rust-analyzer was still loading the workspace after 30000 ms; it keeps warming for the next call",
+      },
+    ),
+  )
+  assert(raw != nil && raw.language_server_warming, "a started server that fell back is warming")
+  const answered = codeindex_normalize_edit_result(
+    "rename_symbol",
+    ambiguous_span_envelope(
+      {
+        name: "language_server",
+        server: "rust-analyzer",
+        server_start: "warm",
+        server_elapsed_ms: 3781,
+      },
+    ),
+  )
+  assert(answered != nil && !answered.language_server_warming, "an answering server is not warming")
+}
+
+pipeline test_rename_uncovered_workspace_does_not_claim_multiple_declarations(harness: Harness) {
+  const raw = CodeIndexRenameResult {
+    result: "ambiguous_symbol",
+    applied: false,
+    dry_run: false,
+    scope: "workspace",
+    symbol: CodeIndexRenameSymbol {
+      name: "Setup",
+      new_name: "Prepare",
+      path: "store.go",
+      line: nil,
+      kind: "Function",
+    },
+    touched_files: [],
+    conflicts: [],
+    warnings: [],
+    ambiguous_candidates: [CodeIndexRenameCandidate {path: "store.go", line: 3, kind: "Function"}],
+    failed_paths_with_reasons: [],
+    match_count: 0,
+    details: "a workspace symbolic link prevents Go coverage proof",
+    fallback_suggestion: nil,
+    language_server_fallback: nil,
+    language_server_warming: false,
+  }
+  const result = format_rename_symbol_result(raw, "Setup", "Prepare", "workspace")
+  assert(result?.ok == false && result?.applied == false)
+  assert(to_string(result?.message).contains(raw.details))
+  assert(!to_string(result?.message).contains("multiple declarations"))
+}
+
+/** (d) An unresolved symbol returns an actionable not-found message, never a no-op. */
+@serial(group: "codeindex-state")
+pipeline test_rename_not_found_is_actionable(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_widget_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const raw = host_codeindex_rename_symbol(
+        harness.code_index,
+        {
+          symbol_ref: {name: "NoSuchSymbol", path: "src/lib.rs"},
+          new_name: "RenamedThing",
+          scope: "workspace",
+          validate: true,
+        },
+      )
+      assert_eq(to_string(raw.result), "no_match", "an unknown symbol returns no_match")
+      const formatted = format_rename_symbol_result(
+        raw,
+        "NoSuchSymbol",
+        "RenamedThing",
+        "workspace",
+      )
+      assert(formatted?.ok == false, "formatter marks not-found as not-ok")
+      assert_eq(to_string(formatted?.status), "not_found", "formatter status is not_found")
+      assert(len(to_string(formatted?.message)) > 0, "not-found is never a silent no-op")
+      assert(
+        to_string(formatted?.message).contains("search")
+          || to_string(formatted?.message).contains("ground"),
+        "the message re-grounds the model toward locating the symbol",
+      )
+    },
+  )
+}
+
+/** (d) The handler validates args (never silently no-ops on a malformed call). */
+@serial(group: "codeindex-state")
+pipeline test_handler_rejects_invalid_args(harness: Harness) {
+  const no_symbol = rename_symbol_handler(
+    harness,
+    {new_name: "Y", scope: "workspace", path: "src/lib.rs"},
+  )
+  assert(no_symbol?.ok == false, "a missing symbol is rejected")
+  assert(
+    to_string(no_symbol?.message).contains("symbol"),
+    "the error names the missing `symbol` arg",
+  )
+  const no_new_name = rename_symbol_handler(
+    harness,
+    {symbol: "X", scope: "workspace", path: "src/lib.rs"},
+  )
+  assert(no_new_name?.ok == false, "a missing new_name is rejected")
+  const no_path = rename_symbol_handler(harness, {symbol: "X", new_name: "Y", scope: "workspace"})
+  assert(no_path?.ok == false, "a missing path is rejected")
+  assert(to_string(no_path?.message).contains("path"), "the error names the missing `path` arg")
+  const same = rename_symbol_handler(
+    harness,
+    {symbol: "X", new_name: "X", scope: "workspace", path: "src/lib.rs"},
+  )
+  assert(same?.ok == false, "renaming a symbol to itself is rejected")
+  const bad_scope = rename_symbol_handler(
+    harness,
+    {symbol: "X", new_name: "Y", scope: "galaxy", path: "src/lib.rs"},
+  )
+  assert(bad_scope?.ok == false, "an invalid scope is rejected")
+  assert(to_string(bad_scope?.message).contains("scope"), "the error names the bad `scope`")
+}
+
+/**
+ * (e) Surface gate over a REAL indexed workspace (#3082). Capability-gated and
+ *  keyed on the EDITING surface (`edit` present), not the fragile `subagent`
+ *  marker:
+ *    - an editing task over a rename-capable (Rust) workspace surfaces
+ *      `rename_symbol`;
+ *    - the EXPLICIT-PATCH lane (a named-target rename — the exact lane the dogfood
+ *      rename fell into) now ALSO carries it (the bug: that lane lacks `subagent`
+ *      so the old marker dropped the tool there);
+ *    - the read-only surface never carries it;
+ *    - the contract is always well-formed.
+ */
+@serial(group: "codeindex-state")
+pipeline test_tool_is_surface_gated_by_capability(harness: Harness) {
+  with_workspace(
+    pick(harness, ["fs", "testing"]),
+    { dir ->
+      seed_widget_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      assert(
+        host_codeindex_workspace_supports_rename(harness),
+        "a Rust workspace is rename-capable (TS/Go/Python/Swift/Rust all are)",
+      )
+      const default_names = tool_names_for_mode_and_task(
+        harness,
+        "agent",
+        "Refactor the Widget type across the project.",
+      )
+      assert(
+        default_names.contains("rename_symbol"),
+        "the tool surfaces on an editing task over a capable workspace",
+      )
+      const patch_lane = agent_lane_for_task_with_options(
+        harness,
+        "Rename Widget to Gadget in src/lib.rs",
+        {target_paths: ["src/lib.rs"], allow_llm: false},
+      )
+      assert_eq(to_string(patch_lane?.lane), "general", "a named-target rename keeps Agent mode")
+      const patch_names = tool_names_for_mode_and_task(
+        harness,
+        "agent",
+        "Rename Widget to Gadget in src/lib.rs",
+        {target_paths: ["src/lib.rs"], allow_llm: false},
+      )
+      assert(
+        patch_names.contains("rename_symbol"),
+        "the explicit_patch lane now carries rename_symbol (the dropped-on-rename-lane bug fix)",
+      )
+      const selected = select_tools(harness, ["rename_symbol"], {})
+      const entries = selected.tools ?? []
+      assert_eq(len(entries), 1, "rename_symbol resolves to exactly one contract")
+      assert_eq(
+        to_string(entries[0]?.name),
+        "rename_symbol",
+        "the selected contract is rename_symbol",
+      )
+      const readonly_names = tool_names_for_mode_and_task(
+        harness,
+        "ask",
+        "Refactor the Widget type across the project.",
+      )
+      assert(
+        !readonly_names.contains("rename_symbol"),
+        "a read-only surface never carries rename_symbol",
+      )
+    },
+  )
+}
+
+// A general editing task surfaces the tool.
+// THE BUG FIX: a named-target rename routes to the explicit_patch lane (no
+// `subagent` marker) yet must STILL carry rename_symbol now that the gate
+// keys on the editing surface + capability.
+// The contract is defined unconditionally; selecting it yields a usable tool.
+// The read-only surface (no `edit`) never carries it.
+/**
+ * An unsupported language is refused at the tool boundary without mutation.
+ * Surface selection need not scan the workspace to know whether to offer it.
+ */
+@serial(group: "codeindex-state")
+pipeline test_rename_refuses_unsupported_language_when_called(harness: Harness) {
+  with_workspace(
+    pick(harness, ["fs", "testing"]),
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "src"))
+      harness.fs.write_text(path_join(dir, "src", "legacy.c"), "int legacy(void) { return 1; }\n")
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const modules = host_codeindex_cypher(
+        pick(harness, ["env", "code_index"]),
+        "MATCH (m:Module) RETURN m.language AS language",
+      ).rows
+      assert(
+        modules.any({ row -> row["language"] == "c" }),
+        "negative control: a real C module was indexed",
+      )
+      assert(
+        !host_codeindex_workspace_supports_rename(harness),
+        "the indexed C-only workspace has no symbol rename projection",
+      )
+      const names = tool_names_for_mode_and_task(
+        harness,
+        "agent",
+        "Refactor the Widget type across the project.",
+      )
+      assert(names.contains("rename_symbol"), "a capable host offers rename")
+      const result = rename_symbol_handler(
+        harness,
+        {symbol: "legacy", new_name: "updated", path: "src/legacy.c", scope: "file"},
+      )
+      assert_eq(result.status, "unsupported_language", "the handler rejects unsupported C")
+      assert_eq(result.applied, false, "the refusal makes no change")
+    },
+  )
+}
+
+/**
+ * A project LSP can offer references regardless of the indexed workspace.
+ * The code index, not the LSP rename capability, owns renames.
+ */
+@serial(group: "codeindex-state")
+pipeline test_lsp_only_workspace_keeps_references_without_rename(harness: Harness) {
+  with_workspace(
+    pick(harness, ["fs", "testing"]),
+    { dir ->
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      assert_eq(
+        host_codeindex_workspace_rename_support(harness),
+        RENAME_SUPPORT_UNSUPPORTED,
+        "the indexed workspace has no AST rename backend",
+      )
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "lsp", method: "rename", unregistered_ok: true, result: {}},
+          {capability: "lsp", method: "references", unregistered_ok: true, result: {}},
+        ],
+        { _ ->
+          assert(
+            harness.runtime.host_has("lsp", "references"),
+            "LSP references fixture is available",
+          )
+          assert(
+            !host_structural_operation_available(harness, "rename"),
+            "a host LSP rename cannot stand in for a missing code-index rename route",
+          )
+          const names = tool_names_for_mode_and_task(
+            harness,
+            "agent",
+            "Rename a proprietary symbol across the project.",
+          )
+          assert(names.contains("rename_symbol"), "the supported code index offers rename")
+          assert(names.contains("find_references"), "LSP-only references reach the model")
+          const readonly = tool_names_for_mode_and_task(harness, "ask", "Find a symbol")
+          assert(!readonly.contains("rename_symbol"), "the read-only surface stays read-only")
+          return nil
+        },
+      )
+    },
+  )
+}
+
+/** A host with no AST rename backend may still offer language-server references. */
+pipeline test_lsp_references_do_not_require_an_ast_rename_backend(harness: Harness) {
+  const flag = treatment_override_key("agent.precise_edit_tools")
+  harness.runtime.store_set(flag, "on")
+  try {
+    with_capability_fixtures(
+      harness.testing,
+      [
+        {capability: "ast", method: "capabilities", result: {languages: []}, repeat: true},
+        {capability: "lsp", method: "references", unregistered_ok: true, result: {}},
+      ],
+      { _ ->
+        const names = with_agent_dynamic_tools(harness, ["edit"])
+        assert(!names.contains("rename_symbol"), "rename requires an AST backend")
+        assert(names.contains("find_references"), "LSP references remain available")
+      },
+    )
+  } finally {
+    harness.runtime.store_set(flag, nil)
+  }
+}
+
+// An empty workspace: ensure the index is initialised but seed no source.
+/**
+ * (g) COLD INDEX — the reachability falsifier for the headless tool surface.
+ *
+ *  Nothing has built the code index, which is the state the canonical
+ *  `burin headless agent` path composes its tool surface in: no bootstrap step
+ *  initialises the index, and the read path never cold-builds. The typed symbol
+ *  graph therefore returns zero `Module` rows, identical in shape to a workspace
+ *  with no rename-capable source.
+ *
+ *  The capability owner must report that as UNKNOWN, not as a NO, and the editing
+ *  surface must still offer `rename_symbol` and `find_references`. Before this
+ *  contract existed, a real headless run over a 7,004-module workspace served
+ *  twelve tools with both structural tools absent, and the model hand-edited.
+ *
+ *  Falsifier: revert the three-state capability owner and this fails on the
+ *  `rename_symbol` assertion, because a cold index reads as unsupported.
+ */
+@serial(group: "codeindex-state")
+pipeline test_tools_are_surfaced_before_any_index_build(harness: Harness) {
+  harness.runtime.store_set(workspace_supports_rename_override_key(), nil)
+  host_codeindex_reset_indexed_root()
+  assert_eq(
+    host_codeindex_root_initialised(),
+    false,
+    "precondition: no caller has built the index in this process",
+  )
+  assert_eq(
+    host_codeindex_workspace_rename_support(harness),
+    RENAME_SUPPORT_UNKNOWN_COLD_INDEX,
+    "a cold index is UNKNOWN, never a measured `unsupported`",
+  )
+  assert(
+    host_codeindex_workspace_rename_not_ruled_out(harness),
+    "unknown must not rule the structural tools out",
+  )
+  const names = tool_names_for_mode_and_task(
+    harness,
+    "agent",
+    "Rename the `Widget` type to `Gadget` across the whole module.",
+  )
+  assert(
+    names.contains("rename_symbol"),
+    "the editing surface offers rename_symbol before any index build",
+  )
+  assert(
+    names.contains("find_references"),
+    "the editing surface offers find_references before any index build",
+  )
+  // A source-less workspace stays eligible: later edits can add a supported
+  // file, and each tool checks its actual target before attempting a change.
+  with_workspace(
+    pick(harness, ["fs", "testing"]),
+    { dir ->
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      assert_eq(
+        host_codeindex_workspace_rename_support(harness),
+        RENAME_SUPPORT_UNSUPPORTED,
+        "an indexed, source-less workspace is a measured `unsupported`",
+      )
+      const empty_names = tool_names_for_mode_and_task(
+        harness,
+        "agent",
+        "Rename the `Widget` type to `Gadget` across the whole module.",
+      )
+      assert(
+        empty_names.contains("rename_symbol"),
+        "a supported host offers rename without scanning workspace files",
+      )
+      assert(
+        empty_names.contains("find_references"),
+        "a supported host offers references without scanning workspace files",
+      )
+    },
+  )
+}
+
+/** Bind the workspace capability to the same root the test indexes. */
+fn with_workspace(harness: {fs: HarnessFs, testing: HarnessTesting}, body: any) {
+  return with_temp_dir(
+    harness.fs,
+    { dir ->
+      host_project_root_reset_cache()
+      const result = with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: dir, repeat: true}],
+        { _ -> body(dir) },
+      )
+      host_project_root_reset_cache()
+      return result
+    },
+  )
+}
+
+fn codeindex_cypher_call_count(testing: HarnessTesting) -> int {
+  return len(
+    testing.calls().filter(
+      { call -> call?.capability == "code_index" && call?.operation == "cypher" },
+    )
+      .to_list(),
+  )
+}
+
+/** Composing a tool surface never refreshes the workspace index. */
+@serial(group: "codeindex-state")
+pipeline test_dynamic_surface_never_refreshes_workspace_index(harness: Harness) {
+  with_workspace(
+    pick(harness, ["fs", "testing"]),
+    { dir ->
+      seed_widget_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      harness.runtime.store_set(workspace_supports_rename_override_key(), nil)
+      assert_eq(
+        host_codeindex_workspace_rename_support(harness),
+        "supported",
+        "the test needs a warm supported workspace before mocking its observation",
+      )
+      const flag = treatment_override_key("agent.precise_edit_tools")
+      harness.runtime.store_set(flag, "on")
+      try {
+        with_capability_fixtures(
+          harness.testing,
+          [
+            {
+              capability: "code_index",
+              method: "cypher",
+              result: {rows: [{language: "rust"}]},
+              repeat: true,
+            },
+          ],
+          { _ ->
+            const before = codeindex_cypher_call_count(harness.testing)
+            const first = with_agent_dynamic_tools(harness, ["edit"])
+            assert(first.contains("rename_symbol"), "a supported workspace offers rename")
+            assert(first.contains("find_references"), "a supported workspace offers references")
+            const after_first = codeindex_cypher_call_count(harness.testing)
+            assert_eq(
+              after_first - before,
+              0,
+              "tool selection must not query the workspace index; got ${after_first - before}",
+            )
+            with_capability_fixtures(
+              harness.testing,
+              [{capability: "code_index", method: "cypher", result: {rows: []}, repeat: true}],
+              { _ ->
+                const before_second = codeindex_cypher_call_count(harness.testing)
+                const second = with_agent_dynamic_tools(harness, ["edit"])
+                assert(second.contains("rename_symbol"), "a supported runtime offers rename")
+                const after_second = codeindex_cypher_call_count(harness.testing)
+                assert_eq(
+                  after_second - before_second,
+                  0,
+                  "later compositions do not query the index",
+                )
+              },
+            )
+            const before_readonly = codeindex_cypher_call_count(harness.testing)
+            const readonly = with_agent_dynamic_tools(harness, ["look"])
+            assert(!readonly.contains("rename_symbol"), "read-only surfaces stay read-only")
+            const after_readonly = codeindex_cypher_call_count(harness.testing)
+            assert_eq(after_readonly, before_readonly, "an ineligible surface does not probe")
+          },
+        )
+      } finally {
+        harness.runtime.store_set(flag, nil)
+        host_codeindex_reset_indexed_root()
+      }
+    },
+  )
+}
+
+/** The result body lists every touched line, as a preview first and then as applied. */
+@serial(group: "codeindex-state")
+pipeline test_rename_result_tabulates_touched_lines_from_the_engine(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_widget_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: dir, repeat: true}],
+        { _ -> assert_rename_tables(harness) },
+      )
+    },
+  )
+}
+
+fn assert_rename_tables(harness: Harness) -> nil {
+  const args = {symbol: "Widget", new_name: "Gadget", scope: "workspace", path: "src/lib.rs"}
+  const preview = to_string(rename_symbol_handler(harness, args + {dry_run: true}).message)
+  assert(preview.contains("Preview, nothing written"), "a preview is labelled as one")
+  assert(
+    preview.contains(
+      "src/main.rs:3  let w: Widget = Widget::new();  ->  let w: Gadget = Gadget::new();",
+    ),
+    "the preview shows now and after for a line with two edits, got ${preview}",
+  )
+  const applied = to_string(rename_symbol_handler(harness, args).message)
+  assert(applied.contains("Changed lines (file:line  before  ->  after):"), "the table is headed")
+  assert(
+    applied.contains("src/lib.rs:2  pub struct Widget {  ->  pub struct Gadget {"),
+    "the declaration row shows both sides, got ${applied}",
+  )
+  assert(
+    applied.contains(
+      "src/main.rs:3  let w: Widget = Widget::new();  ->  let w: Gadget = Gadget::new();",
+    ),
+    "every edit on a line is reversed to recover the before text, got ${applied}",
+  )
+  assert(!applied.contains("src/lib.rs:8"), "the preserved string literal is not a row")
+  return nil
+}
+
+/** Past the row cap the table collapses per file; engine-reported leftovers are listed. */
+pipeline test_rename_table_caps_rows_and_reports_engine_leftovers() {
+  let edits: list<CodeIndexRenameEdit> = []
+  let text = ""
+  for row in range(0, 45) {
+    edits = edits
+      + [
+        CodeIndexRenameEdit {
+          start_byte: 0,
+          end_byte: 3,
+          start_row: row,
+          start_col: 4,
+          end_row: row,
+          end_col: 7,
+          before: "Old",
+          after: "New",
+        },
+      ]
+    text = text + "let New = 1;\n"
+  }
+  const evidence = {
+    schema: "harn.edit_proof.v1",
+    files: [],
+    file_count: 0,
+    site_count: 0,
+    preserved: {
+      status: "checked",
+      site_count: 1,
+      sites: [{path: "legacy.rs", line: 6, text: "struct Old", reason: "another binding"}],
+      omitted_sites: 0,
+    },
+    semantics: {status: "not_run", engine: "", elapsed_ms: nil, detail: ""},
+  }
+  const warning = "b.html (html file left unchanged; it may still reference `Old`, so review it)"
+  const build = { warnings, proof ->
+    CodeIndexRenameResult {
+      result: "applied",
+      applied: true,
+      dry_run: false,
+      scope: "workspace",
+      symbol: CodeIndexRenameSymbol {
+        name: "Old",
+        new_name: "New",
+        path: "a.rs",
+        line: nil,
+        kind: nil,
+      },
+      touched_files: [
+        CodeIndexRenameTouchedFile {
+          path: "a.rs",
+          language: "rust",
+          before_sha256: nil,
+          after_sha256: nil,
+          edits: edits,
+        },
+      ],
+      conflicts: [],
+      warnings: warnings,
+      ambiguous_candidates: [],
+      failed_paths_with_reasons: [],
+      match_count: 45,
+      details: "",
+      fallback_suggestion: nil,
+      language_server_fallback: nil,
+      language_server_warming: false,
+      proof: proof,
+    }
+  }
+  const raw = build([warning], evidence)
+  const message = to_string(
+    format_rename_symbol_result(raw, "Old", "New", "workspace", {"a.rs": text}).message,
+  )
+  assert(message.contains("a.rs:40  let Old = 1;  ->  let New = 1;"), "row 40 is shown")
+  assert(!message.contains("a.rs:41"), "rows past the cap are collapsed")
+  assert(message.contains("+5 more in a.rs"), "the overflow names its file and count")
+  assert(message.contains("legacy.rs:6 (another binding)"), "preserved sites are listed")
+  assert(message.contains("b.html (html file left unchanged"), "backend warnings are listed")
+  assert(
+    message.contains("Remaining mentions of `Old` the engine knows about: 1, all left unchanged."),
+    "the count comes from the engine's measurement",
+  )
+  const unmeasured = format_rename_symbol_result(build([], nil), "Old", "New", "workspace", {})
+  assert(!to_string(unmeasured.message).contains("Remaining mentions"), "no measurement, no count")
+  assert(!to_string(unmeasured.message).contains("Left unchanged"), "no evidence, no list")
+  assert(to_string(unmeasured.message).contains("a.rs:1  Old  ->  New"), "no source falls back")
+}

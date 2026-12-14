@@ -1,0 +1,202 @@
+// Harn-owned parity coverage for the oncall_captain supervision
+// projection consumed by Burin's Swift host.
+import {
+  oncall_supervision_events,
+  resolved_oncall_persona_id,
+  sanitize_project_name,
+} from "../../host-pipelines/oncall-captain-supervision"
+
+fn followup() -> dict {
+  return {
+    connectorId: "render-logs",
+    query: "level=error",
+    delaySeconds: 600,
+    service: "burin-code",
+    prompt: "Diagnose new errors.",
+  }
+}
+
+fn base_report(trigger: string, log_query_result: any) -> dict {
+  return {
+    bundle: {
+      id: "pr-1234",
+      repository: "example-org/example-repo",
+      pullRequestNumber: 1234,
+      title: "Test PR",
+      headRef: "octocat/test",
+      baseRef: "main",
+      projectRoot: "/tmp/burin-code",
+      verificationCommands: ["swift test"],
+      logQueryFollowup: followup(),
+      createdAt: "2026-05-10T18:00:00Z",
+    },
+    snapshot: {
+      pullRequestNumber: 1234,
+      title: "Test PR",
+      headRef: "octocat/test",
+      baseRef: "main",
+      isMerged: true,
+    },
+    status: "merged",
+    trigger: trigger,
+    worktree: nil,
+    events: [{kind: "snapshot", summary: "Loaded PR snapshot", timestamp: "2026-05-10T18:00:00Z"}],
+    receipts: if trigger == "delayed_log_check" {
+      [
+        {
+          id: "receipt-1",
+          kind: "log_query_executed",
+          status: "success",
+          summary: "log check ran",
+          timestamp: "2026-05-10T18:10:00Z",
+        },
+      ]
+    } else {
+      [
+        {
+          id: "receipt-1",
+          kind: "merge_completion",
+          status: "success",
+          summary: "PR merged",
+          timestamp: "2026-05-10T18:00:00Z",
+        },
+      ]
+    },
+    approvalRequests: [],
+    transcriptAwakenings: [],
+    commandResults: [],
+    logQueryResult: log_query_result,
+  }
+}
+
+fn config() -> dict {
+  return {
+    persona_version: "0.1.0",
+    escalation_target: "human:sre-rotation",
+    allowed_side_effects: ["external_api"],
+  }
+}
+
+pipeline test_oncall_persona_id_matches_swift_shape() {
+  assert(sanitize_project_name("Burin Code") == "burin_code", "project name sanitizer")
+  assert(
+    resolved_oncall_persona_id({}, "/tmp/Burin Code") == "oncall_captain_burin_code",
+    "derived persona id",
+  )
+  assert(
+    resolved_oncall_persona_id({persona_instance_id: "oncall_captain_v2"}, "/tmp/Burin Code")
+      == "oncall_captain_v2",
+    "explicit persona id wins",
+  )
+}
+
+pipeline test_merge_completion_emits_receipt_handoff_and_queue() {
+  const events = oncall_supervision_events(
+    {
+      report: base_report("mergeCompletion", nil),
+      config: config(),
+      project_root: "/tmp/burin-code",
+      base_event_id: 40,
+    },
+  )
+  assert(len(events) == 3, "expected merge receipt, handoff, and queue event")
+  assert(events[0]?.event_id == 41, "event ids honor base_event_id")
+  assert(events[0]?.persona_kind == "merge_captain", "merge receipt persona")
+  assert(events[0]?.update_kind == "receipt", "first event is receipt")
+  assert(events[0]?.payload?.kind == "merge_completed", "merge receipt kind")
+  assert(events[1]?.payload?.status == "open", "handoff is open")
+  assert(events[1]?.payload?.artifact?.to_persona == "oncall_captain", "handoff target")
+  assert(
+    (events[1]?.payload?.artifact?.evidence ?? []).contains("connector:render-logs"),
+    "handoff evidence",
+  )
+  assert(events[2]?.persona_kind == "oncall_captain", "queue event persona")
+  assert(events[2]?.update_kind == "queue_position", "queue event kind")
+  assert(events[2]?.payload?.queue_depth == 1, "queue depth")
+}
+
+pipeline test_merge_completion_without_followup_only_receipts() {
+  let report = base_report("mergeCompletion", nil)
+  report = report + {bundle: report?.bundle + {logQueryFollowup: nil}}
+  const events = oncall_supervision_events({report: report, config: config(), project_root: ""})
+  assert(len(events) == 1, "without log followup only the merge receipt is emitted")
+  assert(events[0]?.update_kind == "receipt", "receipt event")
+  assert(events[0]?.persona_id == "merge_captain_default", "empty project root uses default id")
+}
+
+pipeline test_healthy_log_check_emits_clean_receipt_and_resolves_handoff() {
+  const result = {
+    connectorId: "render-logs",
+    status: "healthy",
+    summary: "No matches",
+    matchingLines: 0,
+    queriedAt: "2026-05-10T18:00:00Z",
+  }
+  const events = oncall_supervision_events(
+    {
+      report: base_report("delayed_log_check", result),
+      config: config(),
+      project_root: "/tmp/burin-code",
+    },
+  )
+  assert(len(events) == 4, "expected running, clean receipt, succeeded worker, resolved handoff")
+  assert(events[0]?.update_kind == "repair_worker_status", "running worker")
+  assert(events[0]?.payload?.lifecycle == "running", "worker running")
+  assert(events[1]?.payload?.kind == "log_check_clean", "clean receipt")
+  assert(events[2]?.payload?.lifecycle == "succeeded", "worker succeeded")
+  assert(events[3]?.persona_kind == "merge_captain", "resolved handoff belongs to merge captain")
+  assert(events[3]?.payload?.status == "resolved", "handoff resolved")
+}
+
+pipeline test_anomaly_log_check_emits_pending_approval_and_escalation() {
+  const result = {
+    connectorId: "render-logs",
+    status: "anomalies_detected",
+    summary: "4 anomalous log lines",
+    matchingLines: 4,
+    detail: "replay loop after deploy",
+    queriedAt: "2026-05-10T18:00:00Z",
+  }
+  const events = oncall_supervision_events(
+    {report: base_report("delayed_log_check", result), config: config(), project_root: ""},
+  )
+  assert(len(events) == 4, "expected running, approval, receipt, handoff")
+  assert(events[1]?.update_kind == "approval", "pending approval")
+  assert(events[1]?.payload?.decision == "pending", "approval decision")
+  assert(events[1]?.payload?.side_effect_class == "external_api", "approval side effect")
+  assert(events[2]?.payload?.kind == "log_check_anomalies", "anomaly receipt")
+  assert(events[3]?.payload?.artifact?.to_persona == "human:sre-rotation", "escalation target")
+}
+
+pipeline test_missing_or_unavailable_provider_emits_dlq_shape() {
+  const missing = oncall_supervision_events(
+    {report: base_report("delayed_log_check", nil), config: config(), project_root: ""},
+  )
+  assert(len(missing) == 3, "missing provider emits running, failed, dlq")
+  assert(missing[1]?.payload?.lifecycle == "failed", "missing provider fails worker")
+  assert(missing[2]?.payload?.kind == "log_check_dlq", "missing provider dlq")
+  assert(
+    missing[2]?.payload?.deterministic_steps == 0,
+    "missing provider has zero deterministic steps",
+  )
+  const unavailable = {
+    connectorId: "render-logs",
+    status: "connector_unavailable",
+    summary: "Connector unauthorized",
+    matchingLines: 0,
+    recoveryHint: "Run setup",
+    queriedAt: "2026-05-10T18:00:00Z",
+  }
+  const unavailable_events = oncall_supervision_events(
+    {report: base_report("delayed_log_check", unavailable), config: config(), project_root: ""},
+  )
+  assert(
+    unavailable_events[1]?.payload?.lifecycle == "failed",
+    "unavailable connector fails worker",
+  )
+  assert(unavailable_events[2]?.payload?.kind == "log_check_dlq", "unavailable connector dlq")
+  assert(
+    unavailable_events[2]?.payload?.deterministic_steps == 1,
+    "connector call counts as deterministic",
+  )
+}

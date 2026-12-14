@@ -1,0 +1,61 @@
+import { CacheReport, report } from "std/llm/cache_conformance"
+
+/** Project Harn's cache evidence without copying full model responses into product reports. */
+pub fn prompt_cache_report(
+  llm: HarnessLlm,
+  provider: string,
+  model: string,
+  usages: list<unknown>,
+) -> CacheReport {
+  const result = report(llm, provider, model, usages)
+  return result + {runs: result.runs.map({ run -> run + {raw_usage: nil} })}
+}
+
+/** Count prompt-cache observation buckets for report rollups. */
+pub fn prompt_cache_observation_bucket_counts(classifications: list<string>) -> dict {
+  let out = {
+    cache_effective_run_count: 0,
+    cache_read_observed_run_count: 0,
+    cache_supported_miss_run_count: 0,
+    cache_unsupported_zero_read_run_count: 0,
+    cache_support_unknown_zero_read_run_count: 0,
+    cache_no_prompt_tokens_run_count: 0,
+    cache_usage_unreported_run_count: 0,
+    cache_provider_field_inconsistent_run_count: 0,
+    cache_insufficient_runs_run_count: 0,
+  }
+  for classification in classifications {
+    if classification == "cache_effective" {
+      out = out + {cache_effective_run_count: out.cache_effective_run_count + 1}
+    } else if classification == "cache_read_observed" {
+      out = out + {cache_read_observed_run_count: out.cache_read_observed_run_count + 1}
+    } else if classification == "cache_supported_miss" {
+      out = out + {cache_supported_miss_run_count: out.cache_supported_miss_run_count + 1}
+    } else if classification == "unsupported_zero" {
+      out = out
+        + {cache_unsupported_zero_read_run_count: out.cache_unsupported_zero_read_run_count + 1}
+    } else if classification == "support_unknown_zero" {
+      out = out
+        + {
+          cache_support_unknown_zero_read_run_count: out.cache_support_unknown_zero_read_run_count
+            + 1,
+        }
+    } else if classification == "no_prompt_tokens" {
+      out = out + {cache_no_prompt_tokens_run_count: out.cache_no_prompt_tokens_run_count + 1}
+    } else if classification == "usage_unreported" {
+      out = out + {cache_usage_unreported_run_count: out.cache_usage_unreported_run_count + 1}
+    } else if classification == "provider_field_inconsistent" {
+      out = out
+        + {
+          cache_provider_field_inconsistent_run_count: out
+            .cache_provider_field_inconsistent_run_count
+            + 1,
+        }
+    } else if classification == "insufficient_runs" {
+      out = out + {cache_insufficient_runs_run_count: out.cache_insufficient_runs_run_count + 1}
+    } else {
+      throw "unknown cache report verdict: " + classification
+    }
+  }
+  return out
+}

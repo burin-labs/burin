@@ -1,0 +1,46 @@
+import { intent_resolve_command } from "../../pipelines/lib/tools/intent"
+import { with_project } from "./intent-test-fixtures"
+
+/**
+ * Test-shaped files say which language a tree holds, never how its project
+ * runs tests: with no stated check every intent refuses and no runner is
+ * invented. The same files plus a `pytest.ini` resolve, so the refusals are
+ * not a resolver that refuses everything.
+ */
+pipeline test_test_files_alone_never_choose_a_command(harness: Harness) {
+  const layouts = [
+    [{name: "test_math.py", body: "def test_adds(): pass\n"}],
+    [{name: "tests/unit/arithmetic/test_math.py", body: "def test_adds(): pass\n"}],
+    [{name: "example.bats", body: "@test \"works\" { true; }\n"}],
+    [
+      {name: "test_math.py", body: "def test_adds(): pass\n"},
+      {name: "tests/unit/math_test.go", body: "package math\n"},
+    ],
+  ]
+  for files in layouts {
+    with_project(
+      harness.fs,
+      files,
+      { root ->
+        for intent in ["test", "build", "lint"] {
+          const result = intent_resolve_command(harness, intent, root, {})
+          assert(
+            !result.ok && result.command == "" && result.source == "unknown",
+            "${to_string(files)} states no ${intent} command: ${to_string(result)}",
+          )
+        }
+      },
+    )
+    with_project(
+      harness.fs,
+      files + [{name: "pytest.ini", body: "[pytest]\n"}],
+      { root ->
+        const result = intent_resolve_command(harness, "test", root, {})
+        assert(
+          result.ok && result.command.contains("pytest"),
+          "positive control: pytest.ini declares the runner: ${to_string(result)}",
+        )
+      },
+    )
+  }
+}

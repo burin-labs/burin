@@ -1,0 +1,244 @@
+import { with_scenario } from "std/testing"
+import { derived_build_commands, derived_test_commands } from "../../pipelines/lib/host/adapter"
+import {
+  ContextDigestArtifact,
+  MetadataDirectoryContract,
+  MetadataInspectResult,
+  MetadataNamespaceContract,
+  context_digest_manifest_from_value,
+  host_metadata_directory_contract,
+  host_metadata_inspect,
+  host_metadata_namespace_contract,
+} from "../../pipelines/lib/host/metadata"
+import {
+  ProjectStateSnapshot,
+  ScanProjectFacts,
+  project_state_from_value,
+  project_topology_from_value,
+  scan_result_from_value,
+} from "../../pipelines/lib/types/host-adapter"
+
+pipeline test_derived_command_projections_are_keyed_maps(harness: Harness) {
+  assert(type_of(derived_test_commands(harness)) == "dict", "test commands remain keyed by runner")
+  assert(
+    type_of(derived_build_commands(harness)) == "dict",
+    "build commands remain keyed by build role",
+  )
+}
+
+pipeline test_metadata_contracts_normalize_one_host_inspection(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "project",
+          method: "metadata_inspect",
+          unregistered_ok: true,
+          result: {
+            resolved: {
+              framework: "pytest",
+              command: "pytest -q",
+              helpers: ["make_client"],
+              mockLibrary: "unittest.mock",
+              assertionAPI: ["assert response.ok"],
+              instantiationExamples: ["client = make_client()"],
+              dataPatterns: "fixture factories",
+              setupFunction: "setup_method",
+              runnerPlugins: ["pytest-asyncio"],
+              setupFiles: ["tests/conftest.py"],
+              helperImports: ["from tests.helpers import make_client"],
+              fixturePatterns: ["client fixture"],
+              importConventions: ["from app import create_app"],
+              testImports: "import pytest",
+              sourceImports: "from app import create_app",
+              helperSignatures: ["def make_client() -> Client"],
+              internalModulePaths: ["app.services"],
+              availableDependencies: ["pytest"],
+            },
+            origin_dir: "tests",
+            inspected_dir: "tests/unit",
+            stale_tier1: false,
+            stale_tier2: false,
+          },
+        },
+      ],
+    },
+    { _ ->
+      const inspect: MetadataInspectResult = host_metadata_inspect(
+        harness.obs,
+        "tests/unit",
+        "test",
+        "framework",
+      )
+      assert(inspect.resolved["framework"] == "pytest", "inspection must retain dynamic fields")
+      assert(inspect.origin_dir == "tests", "inspection must expose direct origin facts")
+      const namespace: MetadataNamespaceContract = host_metadata_namespace_contract(
+        harness.obs,
+        "tests/unit",
+        "test",
+      )
+      assert(namespace.fields["command"] == "pytest -q", "namespace must retain its fields map")
+      assert(namespace.freshness == "fresh", "fresh host receipt must stay fresh")
+      const directory: MetadataDirectoryContract = host_metadata_directory_contract(
+        pick(harness, ["obs", "project"]),
+        "tests/unit",
+      )
+      assert(
+        directory.test_framework == "pytest",
+        "directory contract must expose fixed test facts",
+      )
+      assert(
+        directory.available_helpers[0] == "make_client",
+        "directory contract must expose helpers",
+      )
+      assert(
+        directory.mock_library == "unittest.mock"
+          && directory.assertion_api == ["assert response.ok"]
+          && directory.instantiation_examples
+            == ["client = make_client()"]
+          && directory.test_data_patterns == "fixture factories"
+          && directory.test_runner_plugins
+            == ["pytest-asyncio"],
+        "directory contract must normalize fixed test-enrichment facts",
+      )
+      assert(
+        directory.test_imports == "import pytest"
+          && directory.helper_signatures
+            == ["def make_client() -> Client"]
+          && directory.internal_module_paths
+            == ["app.services"]
+          && directory.available_dependencies
+            == ["pytest"],
+        "directory contract must normalize fixed cross-cutting facts",
+      )
+      assert(
+        len(keys(directory.test_conventions)) == 0
+          && len(keys(directory.source_conventions)) == 0
+          && len(keys(directory.cross_file_conventions))
+            == 0,
+        "independently authored convention payloads remain keyed metadata maps",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_context_digest_artifact_preserves_independently_versioned_raw_fields() {
+  const manifest = context_digest_manifest_from_value(
+    {
+      version: 1,
+      artifacts: [
+        {
+          id: "swift-test",
+          file: "swift-test.md",
+          freshness: "fresh",
+          producer_extension: {rank: 7},
+        },
+      ],
+    },
+  )
+  const artifact: ContextDigestArtifact? = manifest?.artifacts?.[0]
+  assert(
+    artifact?.raw?.["producer_extension"]?.rank == 7,
+    "ContextDigestArtifact.raw must preserve producer-owned extension fields",
+  )
+}
+
+pipeline test_metadata_contracts_fail_closed_for_crossed_host_fields(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "project",
+          method: "metadata_inspect",
+          unregistered_ok: true,
+          result: {
+            resolved: ["not-a-map"],
+            origin_dir: 42,
+            inspected_dir: false,
+            stale_tier1: "yes",
+            stale_tier2: 1,
+          },
+        },
+      ],
+    },
+    { _ ->
+      const inspect = host_metadata_inspect(harness.obs, "src", "facts")
+      assert(
+        len(keys(inspect.resolved)) == 0,
+        "non-map resolved values must not leak past boundary",
+      )
+      assert(inspect.origin_dir == "", "non-string origin must not become provenance")
+      assert(inspect.inspected_dir == "src", "invalid inspected dir must use the caller fallback")
+      assert(!inspect.stale_tier1 && !inspect.stale_tier2, "non-bools must not become stale flags")
+      return nil
+    },
+  )
+}
+
+pipeline test_scan_topology_and_snapshot_normalizers_reject_or_project_raw_payloads() {
+  const scan = scan_result_from_value(
+    {
+      project: {
+        totalFiles: 3,
+        totalLines: 19,
+        languages: [{name: "Harn", fileCount: 2, lineCount: 17}],
+        testCommands: {unit: "pnpm test"},
+        buildCommands: {check: "pnpm run typecheck"},
+        detectedTestFilterTemplate: "pnpm test -- {name}",
+      },
+      files: [{relativePath: "lib/example.harn", language: "harn", churnScore: 2.5}],
+    },
+  )
+  const project_facts: ScanProjectFacts = scan.project
+  assert(project_facts.total_files == 3, "scan normalizer must project fixed totals")
+  assert(
+    scan?.project?.languages?.[0]?.file_count == 2,
+    "scan normalizer must project language rows",
+  )
+  assert(project_facts.test_commands["unit"] == "pnpm test", "test_commands keep dynamic keys")
+  assert(
+    project_facts.build_commands["check"] == "pnpm run typecheck",
+    "build_commands keep dynamic keys with closed string values",
+  )
+  assert(scan?.files?.[0]?.churn_score == 2.5, "top-level file churn is typed once")
+  assert(!scan_result_from_value({files: []}), "scan without project facts must fail closed")
+  assert(
+    !scan_result_from_value({project: {totalFiles: 1}, files: [{relativePath: 7}]}),
+    "a malformed top-level file row must fail the complete scan artifact",
+  )
+  const topology = project_topology_from_value(
+    {
+      workspace_roots: [".", 7],
+      active_roots: ["packages/app"],
+      projects: [
+        {path: "packages/app", marker_language: "typescript", projectMarker: "package.json"},
+      ],
+    },
+  )
+  assert(topology.workspace_roots == ["."], "topology must discard non-string roots")
+  assert(
+    topology.projects[0]?.marker_language == "typescript",
+    "topology marker language normalizes once",
+  )
+  const snapshot: ProjectStateSnapshot = project_state_from_value(
+    {
+      project_root: "/workspace",
+      scan: {repoMap: "lib/example.harn", langSummary: "Harn", overview: "3 files"},
+      topology: {projects: [{path: ".", marker_language: "harn"}]},
+      test_commands: {unit: "pnpm test"},
+    },
+  )
+  assert(
+    snapshot.scan.repo_map == "lib/example.harn",
+    "snapshot consumers receive direct scan fields",
+  )
+  assert(
+    snapshot.topology.projects[0]?.path == ".",
+    "snapshot consumers receive direct topology fields",
+  )
+  assert(snapshot.test_commands["unit"] == "pnpm test", "snapshot test_commands stay keyed")
+  assert(len(keys(snapshot.build_commands)) == 0, "snapshot build_commands normalize once")
+}

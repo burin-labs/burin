@@ -1,0 +1,7 @@
+Execute commands for build/test/lint/format/git verification. NOT for read-only exploration (use `look`/`search`) and NOT for writing files (use `edit`).
+
+Prefer `intent: "test"|"build"|"lint"` over spelling the runner: it detects the project ecosystem in `cwd` and picks the project's own command; refine with `filter` (test) or `target`/`release` (build). Use `command` for a surgical shell invocation, `argv` for structured args with shell-sensitive whitespace/quotes (if both `argv` and `intent` are set, argv wins), or `commands` for a small independent fanout run in parallel (keep dependent commands out of one array).
+
+Keep build directories and redirected logs workspace-relative, such as `build/` and `configure.log`. For disposable scratch, use the shell's `TMPDIR` (POSIX) or `TEMP` (Windows), which points to the writable private temporary directory. Shared OS temporary paths such as `/tmp` are not generally writable.
+
+After edits, run the narrowest meaningful verification before declaring completion. Results carry the real exit code; small output is inline, large output goes to an artifact you page with `read_command_output({ path, offset, limit })`. Do NOT pipe build/test to `tail`/`head`/`grep` (or `&& grep …`) — the shell then reports the FILTER's exit code, masking pass/fail; the harness already surfaces errors failure-first, so use `read_command_output` instead.

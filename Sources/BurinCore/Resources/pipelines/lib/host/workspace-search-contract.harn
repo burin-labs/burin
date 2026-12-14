@@ -1,0 +1,292 @@
+// Closed workspace-search shapes and pure boundary normalizers.
+//
+// # What a workspace search covers
+//
+// This module is the single owner of *which files a search examines*. Every
+// surface that implements workspace search — the deterministic tool and the
+// native host capability alike — resolves the three questions below the same
+// way. They are stated here rather than left to each backend, because a search
+// that quietly examines a different set of files than the caller asked for
+// returns a confident answer about content that is really an answer about
+// scope (see bc#6865 and harn#7018).
+//
+// 1. **`path` scopes the walk.** A search examines files under `path` and
+//    nowhere else. This is the only reading under which the parameter means
+//    anything; a surface that accepts `path` and then searches the whole
+//    workspace is answering a different question than it was asked.
+//
+// 2. **A glob selects against the candidate's path relative to `path`, and the
+//    `path`-prefixed spelling of that glob selects the same files.** With
+//    `path: "src"`, both `registry.ts` and `src/registry.ts` name
+//    `<path>/registry.ts`. Callers reach for both spellings, and the
+//    path-prefixed one selecting nothing is indistinguishable from a genuine
+//    content miss. Accepting both keeps a real nested `src/src/...` layout
+//    reachable, at the cost that a path-qualified *exclude* also drops the
+//    nested spelling — which is the reading a caller who wrote it that way
+//    intended.
+//
+// 3. **The ignore policy is the repository's own ignore set, and nothing
+//    else.** Inside a repository, committed `.gitignore` rules apply. Outside
+//    one, no ignore filtering applies. Deliberately excluded are `.ignore` and
+//    `.rgignore` files, per-repository local configuration such as
+//    `.git/info/exclude`, and the user's global gitignore
+//    (`core.excludesFile`) — that last one especially, because it would let a
+//    developer's personal configuration silently decide what an agent can find,
+//    so the same search on two machines would return different answers with no
+//    signal that it had. Build and dependency output (`node_modules`,
+//    `.build`, `.git`) and hidden entries are skipped regardless, so an
+//    unmanaged directory outside a repository does not drag vendored trees
+//    into every result.
+//
+// A backend that cannot express all three of these does not qualify to run a
+// workspace search. Filtering its results after the fact is acceptable where
+// the semantics survive that treatment; silently returning a wider or narrower
+// set is not.
+//
+// ## Resolved: `.ignore`
+//
+// Both surfaces now honor the committed git ignore set and nothing else, so
+// they return the same file set on every input. This paragraph records why the
+// rule is what it is, because the reasoning still governs any future proposal
+// to add a second ignore source.
+//
+// The reason is not preference. `.gitignore` has an authoritative evaluator:
+// `git check-ignore --verbose` resolves precedence, negation, anchoring, and
+// directory rules, and names the file each rule came from. Any surface can
+// delegate to it and get the same answer. `.ignore` is a search-tool
+// convention rather than a git one and has no such evaluator, so a surface
+// built on git tooling can only approximate it — by reimplementing gitignore
+// matching, which is a second answer to the same question, or by passing the
+// file as `core.excludesFile`, which is correct for a root-level `.ignore`
+// and silently wrong for a nested one. A rule only one implementation can
+// follow exactly is not a shared contract, and a policy no implementation
+// fully honors is the defect this module exists to prevent.
+//
+// So this policy states the rule both surfaces can implement exactly. The
+// deterministic tool was brought to the same rule by harn#7062, which stopped
+// it honoring `.ignore`; before that pin the two could return different file
+// sets in a repository carrying an `.ignore` whose contents were not already
+// covered by `.gitignore`.
+//
+// # What a search reports
+//
+// A result carries the number of files the request selected, counted after
+// scoping, the glob, and the ignore policy. "Selected no files" and "examined
+// files and found nothing" are different outcomes and must stay
+// distinguishable: only the first means the request selected the wrong files.
+//
+// The count is a property of the request, not of the backend that served it.
+// Backends differ on incidentals — one skips what it judges to be a binary
+// file, another cannot decode it — and a count defined by those incidentals
+// would not be comparable across backends, which is most of what it is for.
+// A backend whose own tooling reports a different number reports this one.
+import { as_dict, as_list } from "../types/coerce"
+
+pub struct WorkspaceSearchRequest {
+  pattern: string
+  path: string
+  max_matches: int
+  rank_query: string
+  glob: string
+  case_insensitive: bool?
+  fixed_strings: bool?
+  include_hidden: bool?
+  exclude_globs: list<string>?
+  context_before: int?
+  context_after: int?
+}
+
+pub struct HostlibSearchRequest {
+  pattern: string
+  path: string
+  max_matches: int
+  glob: string
+  case_insensitive: bool?
+  fixed_strings: bool?
+  include_hidden: bool?
+  exclude_globs: list<string>?
+  context_before: int?
+  context_after: int?
+}
+
+pub struct HostSearchMatch {
+  path: string
+  line: int
+  text: string
+  context_before: list<string>
+  context_after: list<string>
+}
+
+/**
+ * A completed workspace search.
+ *
+ * `files_searched` is counted after path scoping, the glob, and the ignore
+ * policy, so zero means the request selected nothing to examine — a different
+ * outcome from examining files and matching none of them. Any human-readable
+ * rendering is derived from these fields rather than assembled alongside them,
+ * so prose and data cannot disagree.
+ *
+ * `backend` names which implementation scanned the bytes. It is diagnostic
+ * only: it must never change which files were in scope. Keeping it visible is
+ * what makes a future divergence-by-machine observable instead of silent.
+ */
+pub struct HostSearchResult {
+  matches: list<HostSearchMatch>
+  files_searched: int?
+  backend: string
+}
+
+const DEFAULT_CASUAL_SEARCH_EXCLUDE_GLOBS: list<string> = [
+  "lora-corpus/**",
+  ".burin-evals/**",
+  ".burin-live-evals/**",
+]
+
+pub fn workspace_search_strings(value: unknown) -> list<string> {
+  return as_list(value).map({ item -> to_string(item).trim() }).filter({ item -> item != "" })
+    .to_list()
+}
+
+fn workspace_search_exclude_globs(
+  params: dict,
+  raw_path: string,
+  negated: list<string>,
+) -> list<string>? {
+  const raw = params?.exclude_globs
+  const explicit = (type_of(raw) == "list" ? workspace_search_strings(
+      raw,
+    ) : raw != nil ? workspace_search_strings([raw]) : [])
+    + negated
+  return raw_path.trim() == "" || raw_path.trim() == "." ? DEFAULT_CASUAL_SEARCH_EXCLUDE_GLOBS
+    + explicit : len(explicit) > 0 ? explicit : nil
+}
+
+fn workspace_search_glob_names_hidden_path(glob: string) -> bool {
+  for component in glob.replace("\\", "/").split("/") {
+    if component.starts_with(".") && component != "." && component != ".." {
+      return true
+    }
+  }
+  return false
+}
+
+/** Normalize raw tool aliases after the owner has resolved its workspace path. */
+pub fn workspace_search_request_from_params(
+  params: dict,
+  resolved_path: string,
+) -> WorkspaceSearchRequest {
+  const raw_path = to_string(params?.path ?? ".")
+  const raw_glob = to_string(params?.glob ?? params?.file_glob ?? "")
+  // `!glob` is ripgrep's exclude spelling, and models write it meaning "everything
+  // but"; as an include glob it selects nothing.
+  const trimmed_glob = raw_glob.trim()
+  const is_negated = trimmed_glob.starts_with("!")
+  const negated = is_negated && len(trimmed_glob) > 1 ? [trimmed_glob[1:]] : []
+  const glob = is_negated ? "" : raw_glob
+  return WorkspaceSearchRequest {
+    pattern: to_string(params?.pattern ?? params?.query ?? ""),
+    path: resolved_path,
+    max_matches: to_int(params?.max_matches ?? params?.max_results) ?? 80,
+    rank_query: to_string(params?.rank_query ?? params?.reason ?? "").trim(),
+    glob: glob,
+    case_insensitive: params?.case_insensitive != nil ? params?.case_insensitive == true : nil,
+    fixed_strings: params?.fixed_strings != nil ? params?.fixed_strings == true : nil,
+    include_hidden: params?.include_hidden != nil ? params?.include_hidden == true : raw_path
+      != "."
+      || workspace_search_glob_names_hidden_path(glob) ? true : nil,
+    exclude_globs: workspace_search_exclude_globs(params, raw_path, negated),
+    context_before: params?.context_before != nil ? to_int(params?.context_before) : nil,
+    context_after: params?.context_after != nil ? to_int(params?.context_after) : nil,
+  }
+}
+
+/** Remove Burin-only ranking metadata before the hostlib transport. */
+pub fn workspace_search_hostlib_request(request: WorkspaceSearchRequest) -> HostlibSearchRequest {
+  return HostlibSearchRequest {
+    pattern: request.pattern,
+    path: request.path,
+    max_matches: request.max_matches,
+    glob: request.glob,
+    case_insensitive: request.case_insensitive,
+    fixed_strings: request.fixed_strings,
+    include_hidden: request.include_hidden,
+    exclude_globs: request.exclude_globs,
+    context_before: request.context_before,
+    context_after: request.context_after,
+  }
+}
+
+pub fn workspace_search_match_from_value(value: unknown) -> HostSearchMatch {
+  const raw = as_dict(value)
+  return HostSearchMatch {
+    path: to_string(raw?.path ?? ""),
+    line: to_int(raw?.line) ?? 0,
+    text: to_string(raw?.text ?? ""),
+    context_before: workspace_search_strings(raw?.context_before),
+    context_after: workspace_search_strings(raw?.context_after),
+  }
+}
+
+/**
+ * Read a host search response into the typed result.
+ *
+ * `files_searched` stays nil when the surface did not report one. Deriving a
+ * substitute from the matches would be worse than admitting ignorance: the
+ * number's whole job is to separate "examined nothing" from "found nothing",
+ * and a count derived from the matches reads zero in both cases. A nil says
+ * the surface cannot yet answer that question; a zero says it answered.
+ */
+pub fn workspace_search_result_from_value(value: unknown) -> HostSearchResult {
+  const raw = as_dict(value)
+  return HostSearchResult {
+    matches: workspace_search_matches_from_value(raw?.matches ?? value),
+    files_searched: to_int(raw?.files_searched),
+    backend: to_string(raw?.backend ?? "unknown"),
+  }
+}
+
+pub fn workspace_search_matches_from_value(value: unknown) -> list<HostSearchMatch> {
+  return as_list(value).filter({ item -> type_of(item) == "dict" }).map(
+    { item -> workspace_search_match_from_value(item) },
+  )
+    .to_list()
+}
+
+fn corpus_text(item: HostSearchMatch) -> string {
+  return join(item.context_before + [item.text] + item.context_after, "\n")
+}
+
+/** Rerank a typed lexical match list without changing its matching semantics. */
+pub fn workspace_search_hybrid_rerank_matches(
+  embed: HarnessEmbed,
+  matches: list<HostSearchMatch>,
+  pattern: string,
+  keep: int,
+) -> list<HostSearchMatch> {
+  if len(matches) <= keep {
+    return matches
+  }
+  const ranked = try {
+    embed.top_k(
+      {
+        query: pattern,
+        corpus: matches.map({ item -> corpus_text(item) }).to_list(),
+        k: len(matches),
+      },
+    )
+  } catch {
+    nil
+  }
+  const results = ranked?.results ?? []
+  if len(results) == 0 {
+    return matches[0:keep]
+  }
+  let out: list<HostSearchMatch> = []
+  for row in results[0:min(keep, len(results))] {
+    const index = to_int(row?.index) ?? -1
+    if index >= 0 && index < len(matches) {
+      out = out + [matches[index]]
+    }
+  }
+  return out
+}

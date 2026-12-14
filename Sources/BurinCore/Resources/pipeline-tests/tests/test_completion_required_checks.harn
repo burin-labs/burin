@@ -1,0 +1,308 @@
+// A run that declares a required check (`agent --required-check`) cannot end
+// on a stop the check refuses. The gate runs it at every stop through the
+// host's project-verifier path, vetoes with its output, and records what it
+// observed on the completion receipt the worker pool classifies from.
+import { with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { repository_gates_nudge_lines } from "../../pipelines/lib/runtime/agent-prompt-nudges"
+import {
+  shown_required_checks,
+} from "../../pipelines/lib/runtime/completion-judge-shards/required-checks"
+import { completion_receipt_for_session } from "../../pipelines/lib/runtime/completion-receipt"
+import { burin_completion_verification_gate } from "../../pipelines/lib/runtime/workflow/mod"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { fixture_repo, with_repository } from "./repository_commit_checks_test_helpers"
+
+const DELIVERABLE = "REQUIRED_CHECK_DELIVERABLE.txt"
+
+const CHECK = "cat ${DELIVERABLE}"
+
+/**
+ * A verified, otherwise acceptable stop: the agent wrote, then its test passed,
+ * `writes` times over, so each extra write is progress the gate can see.
+ */
+fn stop(harness: Harness, repo: string, sid: string, input: dict, writes: int = 1) -> any {
+  let messages: list = []
+  for _ in range(writes) {
+    messages = messages
+      + [
+        {role: "tool", name: "edit", content: "Updated src/app.py"},
+        {
+          role: "tool",
+          name: "run",
+          command: "python -m pytest -q",
+          content: "Command succeeded: python -m pytest -q\n1 passed, 0 failed",
+        },
+      ]
+  }
+  messages = messages
+    + [{role: "assistant", content: "Fixed the module. <done>${done_sentinel()}</done>"}]
+  return stop_with(harness, repo, sid, input, messages)
+}
+
+fn stop_with(harness: Harness, repo: string, sid: string, input: dict, messages: list) -> any {
+  return with_repository(
+    harness.testing,
+    repo,
+    input,
+    { ->
+      burin_completion_verification_gate(
+        harness,
+        {
+          transcript: json_stringify(messages),
+          text: "<done>${done_sentinel()}</done>",
+          stop_reason: "sentinel",
+          session_id: sid,
+        },
+      )
+    },
+  )
+}
+
+fn with_fixture(harness: Harness, sid: string, body: any) -> nil {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = fixture_repo(harness, root, "")
+      harness.fs.write_text(path_join(repo, "src/app.py"), "print('fixed')\n")
+      seed_session_goal(
+        harness.agent,
+        sid,
+        "Fix the module",
+        {verify_command: "python -m pytest -q"},
+      )
+      body(repo)
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+  return nil
+}
+
+pipeline test_a_failing_required_check_vetoes_with_its_output_then_a_pass_lands(harness: Harness) {
+  const sid = "required-check-fails-then-passes"
+  with_fixture(
+    harness,
+    sid,
+    { repo ->
+      const input = {required_checks: [CHECK]}
+      const refused = stop(harness, repo, sid, input)
+      assert_eq(type_of(refused), "string", to_string(refused))
+      assert(refused.contains(CHECK), refused)
+      // The check's own output reaches the agent, not just its name.
+      assert(refused.contains("No such file"), refused)
+      const red = completion_receipt_for_session(harness.runtime, sid)
+      assert_eq(red?.stop_decision?.accepted, false)
+      assert_eq(len(red?.required_checks ?? []), 1)
+      assert_eq(red.required_checks[0].name, CHECK)
+      assert_eq(red.required_checks[0].observed, "failed")
+      assert(red.required_checks[0].output.contains("No such file"), red.required_checks[0].output)
+      assert_eq(red.required_checks_verified, false)
+      assert_eq(red.gate_reason, "required_checks_failed")
+      harness.fs.write_text(path_join(repo, DELIVERABLE), "delivered\n")
+      const accepted = stop(harness, repo, sid, input)
+      assert(type_of(accepted) != "string" && accepted?.confirm != false, to_string(accepted))
+      const green = completion_receipt_for_session(harness.runtime, sid)
+      assert_eq(green?.stop_decision?.accepted, true)
+      assert_eq(green.required_checks[0].observed, "passed")
+      assert_eq(green.required_checks[0].exit_code, 0)
+      assert_eq(green.required_checks_verified, true)
+      assert_eq(green.gate_passed, true)
+    },
+  )
+}
+
+pipeline test_three_refused_stops_without_a_write_end_the_run_failed_with_output(harness: Harness) {
+  const sid = "required-check-stalled"
+  with_fixture(
+    harness,
+    sid,
+    { repo ->
+      const input = {required_checks: [CHECK]}
+      for _ in range(2) {
+        assert_eq(type_of(stop(harness, repo, sid, input)), "string")
+      }
+      // The check vetoes; it never forces a stop. The third refused stop with
+      // no write since ends the run unverified, and the receipt still carries
+      // the failed check and its output for the pool to hand back.
+      const terminal = stop(harness, repo, sid, input)
+      assert_eq(type_of(terminal), "dict", to_string(terminal))
+      assert_eq(terminal.confirm, false)
+      assert_eq(terminal.action, "stop_unverified")
+      assert_eq(terminal.reason, "required_checks_failed")
+      assert(terminal.message.contains("No such file"), terminal.message)
+      const receipt = completion_receipt_for_session(harness.runtime, sid)
+      assert_eq(receipt.stop_decision.accepted, false)
+      assert_eq(receipt.required_checks[0].observed, "failed")
+      assert(
+        receipt.required_checks[0].output.contains("No such file"),
+        receipt.required_checks[0].output,
+      )
+      assert_eq(receipt.gate_passed, false)
+      assert_eq(receipt.gate_reason, "required_checks_failed")
+    },
+  )
+}
+
+pipeline test_a_write_between_refused_stops_earns_another_veto(harness: Harness) {
+  const sid = "required-check-progress"
+  with_fixture(
+    harness,
+    sid,
+    { repo ->
+      const input = {required_checks: [CHECK]}
+      assert_eq(type_of(stop(harness, repo, sid, input)), "string")
+      assert_eq(type_of(stop(harness, repo, sid, input)), "string")
+      // A new write is progress: the count starts over and the check vetoes again.
+      for _ in range(2) {
+        const refused = stop(harness, repo, sid, input, 2)
+        assert_eq(type_of(refused), "string", to_string(refused))
+      }
+      assert_eq(type_of(stop(harness, repo, sid, input, 2)), "dict")
+    },
+  )
+}
+
+pipeline test_a_run_without_required_checks_is_unchanged(harness: Harness) {
+  const sid = "required-check-none-declared"
+  with_fixture(
+    harness,
+    sid,
+    { repo ->
+      const decision = stop(harness, repo, sid, {})
+      assert(type_of(decision) != "string" && decision?.confirm != false, to_string(decision))
+      const receipt = completion_receipt_for_session(harness.runtime, sid)
+      assert_eq(receipt?.stop_decision?.accepted, true)
+      assert_eq(receipt?.required_checks, [])
+      assert_eq(receipt?.required_checks_verified, nil)
+    },
+  )
+  // The prompt floor names declared checks and is byte-identical without them.
+  const plain = repository_gates_nudge_lines(harness.fs, true)
+  assert_eq(repository_gates_nudge_lines(harness.fs, true, []), plain)
+  const declared = repository_gates_nudge_lines(harness.fs, true, [CHECK])
+  assert_eq(len(declared), len(plain) + 1)
+  assert(declared[len(declared) - 1].contains("`${CHECK}`"), declared[len(declared) - 1])
+}
+
+/**
+ * Any workspace write is progress, not only a source edit: a README fix or a
+ * formatter run between refused stops starts the count over.
+ */
+pipeline test_a_non_source_write_between_refused_stops_earns_another_veto(harness: Harness) {
+  const sid = "required-check-docs-progress"
+  with_fixture(
+    harness,
+    sid,
+    { repo ->
+      const input = {required_checks: [CHECK]}
+      assert_eq(type_of(stop(harness, repo, sid, input)), "string")
+      assert_eq(type_of(stop(harness, repo, sid, input)), "string")
+      const with_readme = [
+        {role: "tool", name: "edit", content: "Updated src/app.py"},
+        {
+          role: "tool",
+          name: "run",
+          command: "python -m pytest -q",
+          content: "Command succeeded: python -m pytest -q\n1 passed, 0 failed",
+        },
+        {role: "tool", name: "edit", content: "Updated README.md"},
+        {role: "assistant", content: "Fixed the module. <done>${done_sentinel()}</done>"},
+      ]
+      for _ in range(2) {
+        const refused = stop_with(harness, repo, sid, input, with_readme)
+        assert_eq(type_of(refused), "string", to_string(refused))
+      }
+      assert_eq(type_of(stop_with(harness, repo, sid, input, with_readme)), "dict")
+    },
+  )
+}
+
+/**
+ * A required check that repeats the declared verifier is never run and never
+ * named to the model. It has nothing of its own to check: it does not block the
+ * stop, and on its own it never reads as a verified pass.
+ */
+pipeline test_a_required_check_matching_the_declared_verifier_is_skipped(harness: Harness) {
+  const sid = "required-check-oracle"
+  with_fixture(
+    harness,
+    sid,
+    { repo ->
+      const input = {required_checks: [CHECK], verify: CHECK}
+      const decision = stop(harness, repo, sid, input)
+      assert(type_of(decision) != "string" && decision?.confirm != false, to_string(decision))
+      const receipt = completion_receipt_for_session(harness.runtime, sid)
+      assert_eq(len(receipt.required_checks), 1)
+      assert_eq(receipt.required_checks[0].observed, "not_applicable")
+      assert_eq(receipt.required_checks[0].reason, "matches_declared_verifier")
+      assert_eq(receipt.required_checks[0].exit_code, nil)
+      assert_eq(receipt.required_checks[0].output, "")
+      assert_eq(receipt.required_checks_verified, nil)
+      const shown = with_repository(
+        harness.testing,
+        repo,
+        input,
+        { -> shown_required_checks(harness, input) },
+      )
+      assert_eq(shown, [])
+      const other = with_repository(
+        harness.testing,
+        repo,
+        {required_checks: [CHECK, "make lint"], verify: CHECK},
+        { ->
+          shown_required_checks(harness, {required_checks: [CHECK, "make lint"], verify: CHECK})
+        },
+      )
+      assert_eq(other, ["make lint"])
+    },
+  )
+}
+
+/**
+ * Only a hidden oracle skips a required check. A worker whose task text says
+ * "run `make test`" declares that verifier itself; the same command as its
+ * required check still runs and records what it saw. A goal verifier the
+ * launcher passed through pipeline input is hidden and still skips.
+ */
+pipeline test_a_required_check_equal_to_the_task_verifier_still_runs(harness: Harness) {
+  const sid = "required-check-task-verifier"
+  with_fixture(
+    harness,
+    sid,
+    { repo ->
+      seed_session_goal(
+        harness.agent,
+        sid,
+        "Fix the module",
+        {verify_command: CHECK, verify_command_source: "task"},
+      )
+      const input = {required_checks: [CHECK]}
+      assert_eq(type_of(stop(harness, repo, sid, input)), "string")
+      const red = completion_receipt_for_session(harness.runtime, sid)
+      assert_eq(red.required_checks[0].observed, "failed", json_stringify(red.required_checks))
+      assert_eq(red.required_checks[0].exit_code, 1)
+      harness.fs.write_text(path_join(repo, DELIVERABLE), "done\n")
+      stop(harness, repo, sid, input)
+      const green = completion_receipt_for_session(harness.runtime, sid)
+      assert_eq(green.required_checks[0].observed, "passed")
+      assert_eq(green.required_checks_verified, true)
+      const shown = with_repository(
+        harness.testing,
+        repo,
+        input,
+        { -> shown_required_checks(harness, input) },
+      )
+      assert_eq(shown, [CHECK])
+      seed_session_goal(
+        harness.agent,
+        sid,
+        "Fix the module",
+        {verify_command: CHECK, verify_command_source: "pipeline_input"},
+      )
+      stop(harness, repo, sid, input)
+      const hidden = completion_receipt_for_session(harness.runtime, sid)
+      assert_eq(hidden.required_checks[0].observed, "not_applicable")
+      assert_eq(hidden.required_checks[0].reason, "matches_declared_verifier")
+    },
+  )
+}

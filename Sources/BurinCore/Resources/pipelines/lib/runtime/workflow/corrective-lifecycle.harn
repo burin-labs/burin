@@ -1,0 +1,209 @@
+import { agent_session_inject_reminder, agent_session_revoke_reminder } from "std/agent/state"
+import { ContextFragment, context_fragment_reminder } from "../../context/fragment"
+
+// lib/runtime/workflow/corrective-lifecycle.harn — one owner for the lifetime
+// of a post-turn corrective (#6891).
+//
+// THE MEASURED GAP. A post-turn corrective is derived from a per-turn predicate
+// — it is a STEER, not a standing policy. Returning it as a bare string from
+// `burin_post_turn_callback` hands it to the durable corrective-directive path,
+// which has no ttl. The steer is injected once and then re-projected on every
+// later turn under one reminder id, long after its predicate went false.
+// Measured: 58-92 emissions per trial from ONE id, and a `!session_has_edit`
+// steer still live across nine successful edits, contradicting the harness's own
+// recovery verb issued the same turn.
+//
+// WHY TTL AND NOT REVOCATION. The obvious fix — revoke the steer when its
+// predicate flips — does not work, and fails silently. Measured against the
+// runtime: revoking an already-DELIVERED reminder leaves `remaining_count` at 1
+// and the ttl still counting down, so the steer keeps being carried; and the
+// call returns `unknown_reminder_id` (not the documented `already_delivered`)
+// for an id still present in the session, so a caller cannot even detect that
+// its retirement did nothing. Filed upstream as harn#7050. Until that lands,
+// revocation is a best-effort latency trim, never the guarantee.
+//
+// THE RULE, in three parts, each owned here:
+//   1. THE PREDICATE GATES EMISSION. A site emits only while its condition is
+//      unmet. Re-emitting a still-unmet steer is CORRECT — that is how carriage
+//      is sustained — so this module refreshes rather than refuses. The disease
+//      was carriage AFTER satisfaction, not repetition while still true.
+//   2. A SHORT FINITE TTL BOUNDS CARRIAGE. This is the actual guarantee, and it
+//      is what the runtime's own lint asks for (HARN-RMD-004: a reminder with no
+//      finite `ttl_turns` "can live forever"). Once the predicate is satisfied
+//      the site stops emitting, and the steer leaves the prompt within
+//      `retire_after_turns` turns. That is a deterministic staleness bound.
+//   3. REVOCATION TRIMS THE TAIL. Attempted on every retirement, its outcome
+//      RECORDED, never assumed — so a steer not yet delivered disappears at once
+//      and one that was delivered still expires on schedule.
+/** Retirement condition: any workspace write has landed this session. */
+pub fn corrective_retire_on_workspace_write() -> string {
+  return "workspace_write"
+}
+
+fn corrective_registry_key(session_id: string) -> string {
+  return "burin.corrective_lifecycle.${session_id}"
+}
+
+fn corrective_registry(runtime: HarnessRuntime, session_id: string) -> list {
+  return runtime.store_get(corrective_registry_key(session_id)) ?? []
+}
+
+fn corrective_registry_set(runtime: HarnessRuntime, session_id: string, entries: list) -> nil {
+  runtime.store_set(corrective_registry_key(session_id), entries)
+  return nil
+}
+
+fn corrective_retired_key(session_id: string) -> string {
+  return "burin.corrective_lifecycle.retired.${session_id}"
+}
+
+/**
+ * Emit one corrective as a bounded steer, refreshing it if already live.
+ *
+ * The caller emits only while its predicate is unmet, so a refresh here means
+ * "still true, keep showing it" — the reminder's `dedupe_key` keeps the model's
+ * view single while `ttl_turns` restarts, sustaining carriage for exactly as
+ * long as the condition holds and no longer.
+ *
+ * Callers return "" from the post-turn callback afterwards: an empty verdict is
+ * a no-op upstream, which is what keeps the steer off the durable path.
+ */
+pub fn corrective_emit(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  key: string,
+  message: string,
+  retire_on: string,
+  retire_after_turns: int = 2,
+) -> bool {
+  if session_id == "" || message == "" {
+    return false
+  }
+  // A steer is advisory by construction, so an undeliverable one degrades to
+  // "not shown" and never to a thrown post-turn callback. The reminder surface
+  // rejects a session the agent runtime has not opened, and a post-turn callback
+  // is reached for sessions that never registered one.
+  const injected = try {
+    agent_session_inject_reminder(
+      harness.agent,
+      session_id,
+      context_fragment_reminder(
+        ContextFragment {
+          emitter: "lib/runtime/workflow/corrective-lifecycle.harn",
+          reason: "steer/${key}",
+          family: "burin_corrective",
+          kind: key,
+          body: message,
+          dedupe_key: "burin_corrective/${key}",
+          ttl_turns: retire_after_turns,
+          authority: "corrective",
+          role_hint: "developer",
+        },
+      ),
+    )
+  }
+  if !is_ok(injected) {
+    return false
+  }
+  const reminder_id = unwrap(injected)
+  let kept: list = []
+  for entry in corrective_registry(harness.runtime, session_id) {
+    if to_string(entry?.key ?? "") != key {
+      kept = kept + [entry]
+    }
+  }
+  corrective_registry_set(
+    harness.runtime,
+    session_id,
+    kept + [{key: key, reminder_id: reminder_id, retire_on: retire_on}],
+  )
+  return true
+}
+
+/**
+ * Retire every live corrective whose retirement condition now holds.
+ *
+ * `satisfied` names the conditions that became true this turn. Returns the keys
+ * retired so a caller can assert the retirement fired rather than infer it from
+ * a missing re-emission — absence would pass vacuously if the steer had never
+ * been emitted at all.
+ *
+ * Revocation is attempted and its outcome recorded, but carriage ends on the
+ * ttl regardless; see the header for why the outcome cannot be trusted.
+ */
+pub fn corrective_retire_pass(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  satisfied: list,
+) -> list {
+  if session_id == "" {
+    return []
+  }
+  const entries = corrective_registry(harness.runtime, session_id)
+  if len(entries) == 0 {
+    return []
+  }
+  let kept: list = []
+  let retired: list = []
+  let outcomes: list = harness.runtime.store_get(corrective_retired_key(session_id)) ?? []
+  for entry in entries {
+    const retire_on = to_string(entry?.retire_on ?? "")
+    if retire_on != "" && contains(satisfied, retire_on) {
+      const key = to_string(entry?.key ?? "")
+      const outcome = try {
+        agent_session_revoke_reminder(
+          harness.agent,
+          session_id,
+          to_string(entry?.reminder_id ?? ""),
+        )
+      }
+      // Retirement proceeds either way — the ttl is what bounds carriage — but
+      // the recorded status distinguishes "the runtime answered" from "the call
+      // could not be made at all".
+      const status = is_ok(outcome) ? to_string(unwrap(outcome)?.status ?? "") : "unavailable"
+      outcomes = outcomes + [{key: key, status: status}]
+      retired = retired + [key]
+    } else {
+      kept = kept + [entry]
+    }
+  }
+  corrective_registry_set(harness.runtime, session_id, kept)
+  harness.runtime.store_set(corrective_retired_key(session_id), outcomes)
+  return retired
+}
+
+/**
+ * Run one turn's retirement pass from a post-turn callback.
+ *
+ * Called BEFORE any emission decision, and unconditionally: the emitting sites
+ * are guarded on the very predicates that retire their steers, so a retirement
+ * placed inside one of those guards would stop running the moment it became due.
+ */
+pub fn corrective_retire_for_turn(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  has_workspace_write: bool,
+) -> list {
+  return corrective_retire_pass(
+    pick(harness, ["agent", "runtime"]),
+    session_id,
+    has_workspace_write ? [corrective_retire_on_workspace_write()] : [],
+  )
+}
+
+/** Keys of the correctives still live for this session. */
+pub fn corrective_live_keys(runtime: HarnessRuntime, session_id: string) -> list {
+  return corrective_registry(runtime, session_id).map({ entry -> to_string(entry?.key ?? "") })
+}
+
+/**
+ * Recorded revoke outcomes, newest last: `{key, status}` per retirement.
+ *
+ * Retirement is verified from these, never assumed — the runtime reports
+ * `unknown_reminder_id` for a delivered reminder that is still being carried
+ * (harn#7050), so a caller that treated a revoke call as success would be
+ * asserting something measurably false.
+ */
+pub fn corrective_retire_outcomes(runtime: HarnessRuntime, session_id: string) -> list {
+  return runtime.store_get(corrective_retired_key(session_id)) ?? []
+}

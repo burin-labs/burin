@@ -1,0 +1,188 @@
+import { git_run } from "std/git"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_process_exec } from "../../pipelines/lib/host/process"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { agent_git_result } from "../../pipelines/lib/tools/git"
+
+fn fixture_repo(harness: {fs: HarnessFs, process: HarnessProcess}, root: string) -> string {
+  const repo = path_join(root, "repo")
+  const hooks = path_join(root, "empty-hooks")
+  harness.fs.mkdir(repo, true)
+  harness.fs.mkdir(hooks, true)
+  harness.fs.write_text(path_join(repo, "initial.txt"), "initial\n")
+  for args in [
+    ["init", "."],
+    ["config", "user.name", "Fixture"],
+    ["config", "user.email", "fixture@example.invalid"],
+    ["config", "commit.gpgsign", "false"],
+    ["config", "core.hooksPath", hooks],
+    ["add", "initial.txt"],
+    ["commit", "-m", "initial"],
+  ] {
+    const result = git_run(harness.process, args, {repo: repo})
+    assert(result.success, result.stderr)
+  }
+  return repo
+}
+
+/** The production tool must stage and commit literal data after host approval. */
+pipeline test_git_tool_commits_literal_arguments_through_the_real_runner(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = fixture_repo(pick(harness, ["fs", "process"]), root)
+      const path = "literal $(touch INJECTED); &name.txt"
+      const message = "literal $(touch INJECTED); `printf x` \"quoted\"\nsecond line"
+      harness.fs.write_text(path_join(repo, path), "literal data\n")
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "workspace", method: "project_root", result: repo},
+          {capability: "runtime", method: "pipeline_input", result: {}},
+          {
+            capability: "permission",
+            method: "request",
+            unregistered_ok: true,
+            result: {approved: true},
+          },
+        ],
+        { _ ->
+          const branch = agent_git_result(
+            harness,
+            {
+              operation: "branch",
+              name: "literal-arguments",
+              cwd: ".",
+              timeout_ms: 5000,
+              reason: "create fixture branch",
+            },
+          )
+          assert_eq(branch.status, "completed", branch.text)
+          assert(!branch.text.contains("Error:"), branch.text)
+          const stage = agent_git_result(harness, {operation: "add", paths: [path]})
+          assert_eq(stage.status, "completed", stage.text)
+          assert(!stage.text.contains("Error:"), stage.text)
+          const commit = agent_git_result(harness, {operation: "commit", message: message})
+          assert_eq(commit.status, "completed", commit.text)
+          assert(!commit.text.contains("Error:"), commit.text)
+          const worktrees = agent_git_result(harness, {operation: "worktree_list"})
+          assert_eq(worktrees.status, "completed", worktrees.text)
+          assert(worktrees.text.contains("Worktrees (1):"), worktrees.text)
+          assert(worktrees.text.contains("[literal-arguments]"), worktrees.text)
+          const approval_calls = harness.testing.calls().filter(
+            { call -> call.capability == "permission" && call.operation == "request" },
+          )
+          assert_eq(len(approval_calls), 3, "each mutation reached native approval")
+        },
+      )
+      host_project_root_reset_cache()
+      const recorded = host_process_exec(
+        harness,
+        {mode: "argv", argv: ["git", "log", "-1", "--format=%B"], cwd: repo},
+      )
+      assert(recorded.success, recorded.combined)
+      assert_eq(recorded.stdout.trim(), message)
+      const current_branch = host_process_exec(
+        harness,
+        {mode: "argv", argv: ["git", "symbolic-ref", "--short", "HEAD"], cwd: repo},
+      )
+      assert(current_branch.success, current_branch.combined)
+      assert_eq(current_branch.stdout.trim(), "literal-arguments")
+      const tracked = host_process_exec(
+        harness,
+        {mode: "argv", argv: ["git", "ls-files", "-z"], cwd: repo},
+      )
+      assert(tracked.success, tracked.combined)
+      assert(tracked.stdout.split("\0").contains(path), "the literal filename was committed")
+      assert(!harness.fs.exists(path_join(repo, "INJECTED")), "shell data never ran as code")
+    },
+  )
+}
+
+/** A denied mutation must ask, then leave Git state unchanged. */
+pipeline test_git_tool_denial_prevents_the_real_mutation(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = fixture_repo(pick(harness, ["fs", "process"]), root)
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "workspace", method: "project_root", result: repo},
+          {capability: "runtime", method: "pipeline_input", result: {}},
+          {
+            capability: "permission",
+            method: "request",
+            unregistered_ok: true,
+            result: {approved: false, reason: "declined"},
+          },
+        ],
+        { _ ->
+          const denied = agent_git_result(harness, {operation: "branch", name: "must-not-exist"})
+          assert_eq(denied.status, "rejected", denied.text)
+          assert_eq(denied.error_category, "permission_denied")
+          assert(denied.text.contains("declined"), denied.text)
+          const approval_calls = harness.testing.calls().filter(
+            { call -> call.capability == "permission" && call.operation == "request" },
+          )
+          assert_eq(len(approval_calls), 1, "denial was measured by the host approval path")
+        },
+      )
+      host_project_root_reset_cache()
+      const branch = host_process_exec(
+        harness,
+        {mode: "argv", argv: ["git", "branch", "--list", "must-not-exist"], cwd: repo},
+      )
+      assert(branch.success, branch.combined)
+      assert_eq(branch.stdout, "", "the denied branch was never created")
+    },
+  )
+}
+
+pipeline test_git_tool_refuses_escaped_and_invalid_requests_before_dispatch(harness: Harness) {
+  for params in [
+    {operation: "status", cwd: "../outside"},
+    {operation: "status", cwd: "C:\\outside"},
+    {operation: "worktree_add", path: "../outside"},
+    {operation: "worktree_remove", path: "/outside"},
+    {operation: "checkout", name: "-f"},
+    {operation: "push", branch: ":main"},
+    {operation: "issue_view", number: "not-a-number"},
+  ] {
+    const before = len(harness.testing.calls())
+    const refused = agent_git_result(harness, params)
+    assert_eq(refused.status, "rejected", refused.text)
+    assert_eq(refused.error_category, "schema_validation")
+    assert_eq(len(harness.testing.calls()), before, "invalid request never reached a capability")
+  }
+}
+
+/** Failed subprocesses remain visible negative observations, including old Git. */
+pipeline test_git_tool_preserves_an_unsupported_command_failure(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: 129,
+          stdout: "",
+          stderr: "error: unknown option z",
+        },
+      },
+    ],
+    { _ ->
+      const result = agent_git_result(harness, {operation: "worktree_list"})
+      assert_eq(result.status, "completed", result.text)
+      assert(result.text.contains("unknown option z"), result.text)
+      assert(
+        !result.text.contains("Worktrees ("),
+        "an unavailable listing is not an empty measured repository",
+      )
+    },
+  )
+}

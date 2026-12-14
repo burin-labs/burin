@@ -1,0 +1,20 @@
+import { edit_whitespace_change_is_rejectable } from "std/edit"
+import { path_uses_indentation } from "../lang/runtime"
+
+/** Exact source matches permit layout repair; Harn owns other whitespace semantics. */
+pub fn whitespace_only_change_is_rejectable(
+  harness: Harness,
+  path: string,
+  old_string: string,
+  new_string: string,
+  exact_match: bool = false,
+) -> bool {
+  if exact_match {
+    return old_string == new_string
+  }
+  return edit_whitespace_change_is_rejectable(
+    old_string,
+    new_string,
+    path_uses_indentation(harness, path),
+  )
+}

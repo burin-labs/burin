@@ -1,0 +1,275 @@
+import { agent_tool_is_read_only } from "std/agent/tool_annotations"
+import { active_session_verify_command } from "../agent/session_goal"
+// lib/runtime/tool-surface-gates.harn — one owner for the dynamic tool-name
+// gates the unified agent loop composes its surface from.
+//
+// Each gate takes the surface's tool NAMES and returns them with one tool added
+// or removed, keyed on a flag, a host capability, or a caller-declared contract.
+// Every gate is idempotent and returns `names` unchanged when its condition does
+// not hold, so a default surface comes out of the chain byte-identical.
+//
+// `with_agent_dynamic_tools` is the composition point and the only function here
+// that fixes an ORDER. That order is load-bearing: the caller-declared read-only
+// prune runs outermost so it also strips tools an inner gate just added.
+//
+// This module never imports the agent loop. It reads flags, host capabilities,
+// and pipeline input only, which is what keeps the loop's surface composition
+// inspectable without reading the loop.
+import {
+  CODE_INDEX_REFACTOR_OPS,
+  host_codeindex_refactor_available,
+} from "../host/codeindex-refactor"
+import { host_ast_capable_languages } from "../host/codeindex-rename-capability"
+import { PRECISE_EDIT_TOOL_NAMES, precise_edit_tools_enabled } from "../host/precise-edit-tools"
+import { tool_annotations_registry } from "../tools/annotations"
+import { FOLDER_TOOL_NAMES } from "../tools/folders"
+import { SETTINGS_TOOL_NAMES } from "../tools/settings"
+import { with_background_command_tools } from "../tools/surface-names"
+pub import { with_computer_tools } from "../tools/surface-names"
+import { canonical_burin_tool_name } from "../tools/tool-names"
+import { assistant_workers_available, workspace_gated_tool_names } from "./assistant"
+
+/**
+ * Whether `names` is an agent EDITING surface that a cross-file structural
+ * refactor can run on. Keyed on the actual editing predicate (`edit` is present): a
+ * cross-file rename with named targets routes to the `explicit_patch` lane, whose
+ * surface is `look/search/edit/run/read_command_output` — it carries `edit` but
+ * NOT `subagent`, so the old marker DROPPED the structural tools on the exact lane
+ * a rename lands in (the #3082 dogfood: 127 hand `edit`s, 0 `rename_symbol`,
+ * incomplete rename). The read-only / plan / ask / architect surfaces never carry
+ * `edit`, so they remain excluded — a read-only task is still never handed a
+ * whole-workspace rename/reference tool.
+ */
+fn is_structural_refactor_surface(names: list) -> bool {
+  return (names ?? []).contains("edit")
+}
+
+/**
+ * Offer structural tools when the host supports them. The tool validates the
+ * requested path and language when invoked; composing the surface must not
+ * force a workspace index refresh before the model can act.
+ */
+fn with_structural_tools(harness: Harness, names: list) -> list {
+  if !is_structural_refactor_surface(names) || !precise_edit_tools_enabled(harness) {
+    return names
+  }
+  const wants_rename = !names.contains("rename_symbol")
+  const wants_references = !names.contains("find_references")
+  let refactor_ops: list<string> = []
+  for op in CODE_INDEX_REFACTOR_OPS {
+    if !names.contains(op) && host_codeindex_refactor_available(harness.ast, op) {
+      refactor_ops = refactor_ops + [op]
+    }
+  }
+  if !wants_rename && !wants_references && len(refactor_ops) == 0 {
+    return names
+  }
+  const rename_available = len(host_ast_capable_languages(harness.ast, "rename_symbol")) > 0
+  let out = names
+  if wants_rename && rename_available {
+    out = out + ["rename_symbol"]
+  }
+  if wants_references
+    && (rename_available || harness.runtime.host_has("lsp", "references")) {
+    out = out + ["find_references"]
+  }
+  out = out + refactor_ops
+  return out
+}
+
+/**
+ * Offer the settings tools on an editing surface when this host serves the
+ * settings file. The desktop app keeps settings in its own Settings window and
+ * does not serve `settings.*`.
+ */
+fn with_settings_tools(runtime: HarnessRuntime, names: list) -> list {
+  if !names.contains("edit") || !runtime.host_has("settings", "set") {
+    return names
+  }
+  return unique(names + SETTINGS_TOOL_NAMES)
+}
+
+/**
+ * Offer the folder tools when this host serves the person's folder list,
+ * which it does only for the assistant. The host decides every change.
+ */
+fn with_folder_tools(runtime: HarnessRuntime, names: list) -> list {
+  if !runtime.host_has("folders", "add") {
+    return names
+  }
+  return unique(names + FOLDER_TOOL_NAMES)
+}
+
+/** Keep the text-only ablation on the same editing lane and remove only semantic tools. */
+fn without_precise_edit_tools(harness: Harness, names: list) -> list {
+  if precise_edit_tools_enabled(harness) {
+    return names
+  }
+  return (names ?? []).filter({ name -> !PRECISE_EDIT_TOOL_NAMES.contains(name) }).to_list()
+}
+
+pub fn web_tools_enabled_for_input(input: dict = {}) -> bool {
+  return input?.web_tools_enabled != false && input?.web_tools != false
+}
+
+/** Honor the host's web-tools setting before a tool reaches the model. */
+pub fn web_gated_tool_names(names: list, input: dict = {}) -> list {
+  if web_tools_enabled_for_input(input) {
+    return names
+  }
+  return (names ?? []).filter({ name -> name != "web_search" && name != "web_fetch" }).to_list()
+}
+
+pub fn product_gated_tool_names(
+  harness: Harness,
+  names: list,
+  input: dict,
+  read_only: bool = false,
+) -> list {
+  const selected = workspace_gated_tool_names(
+    with_computer_tools(harness, web_gated_tool_names(names, input)),
+    input,
+    read_only,
+    web_gated_tool_names(["web_search", "web_fetch"], input),
+    assistant_workers_available(harness.runtime),
+  )
+  if !read_only {
+    return selected
+  }
+  const annotations = tool_annotations_registry()
+  // Service admission can add actions. The final ceiling uses Harn's owning
+  // annotation classifier, after every addition, and fails closed on unknowns.
+  return selected.filter(
+    { name -> agent_tool_is_read_only({annotations: annotations[name] ?? {}}, nil, name) },
+  )
+    .to_list()
+}
+
+/**
+ * Expose the escape-free `verify` tool on an editing surface when (and only
+ * when) the task has an active verification command resolved.
+ *
+ * `verify` runs that exact command through the command runner WITHOUT the model
+ * retyping or shell-escaping it. The narrow `explicit_patch` / general agent
+ * lanes here intentionally omit `verify` from their base list, so without this
+ * gate a cheap model that wants to self-verify is forced to hand-author the
+ * declared command into `run({...})` — and a verifier carrying `$(...)`,
+ * backreferences (`\1`), or `&&`/`||` segments gets mangled the moment it is
+ * wrapped in `bash -lc "..."`, producing `sed: unescaped newline`-class errors
+ * and a multi-iteration thrash until the run times out (observed on
+ * fw-gpt-oss-120b against find-symbol-swift, #2633 follow-up).
+ *
+ * Gated on the same declared verifier the handler uses, so a cell with none
+ * never gets a tool it would only error out of. Idempotent.
+ */
+pub fn with_verify_tool(harness: Harness, names: list, input: dict = {}) -> list {
+  if names.contains("verify") || !names.contains("run") {
+    return names
+  }
+  if to_string(input?.verify_command ?? "").trim() == ""
+    && active_session_verify_command(pick(harness, ["env", "agent"])).trim()
+      == "" {
+    return names
+  }
+  return names + ["verify"]
+}
+
+fn host_unavailable_tool_names(input: dict = {}) -> list {
+  const raw = input?.host_unavailable_tools ?? input?.hostUnavailableTools ?? []
+  if type_of(raw) != "list" {
+    return []
+  }
+  return unique(raw.map({ value -> to_string(value ?? "").trim() }).filter({ name -> name != "" }))
+}
+
+fn without_host_unavailable_tools(names: list, input: dict = {}) -> list {
+  const unavailable = host_unavailable_tool_names(input)
+  if len(unavailable) == 0 {
+    return names
+  }
+  return names.filter({ name -> !unavailable.contains(name) }).to_list()
+}
+
+/**
+ * The read-only-lane forbidden tools the caller declared as a hard behavioral
+ * CONTRACT for this task (e.g. a read-only PR review / bug triage cell that
+ * forbids `run`, `edit`, `scaffold`, ...). Unlike `host_unavailable_tools`
+ * (an availability fact about THIS host) this is a per-task contract: when the
+ * task is explicitly read-only, the model must not even be HANDED the forbidden
+ * write/exec tools, so it cannot violate the contract and lose the trial on the
+ * post-hoc forbidden-tool veto. Read from pipeline_input under
+ * `read_only_lane_forbidden_tools` (camelCase alias accepted). Names are
+ * canonicalized so a caller's alias (e.g. `shell`) maps onto the Burin tool name.
+ */
+fn read_only_lane_forbidden_tool_names(input: dict = {}) -> list {
+  const raw = input?.read_only_lane_forbidden_tools ?? input?.readOnlyLaneForbiddenTools ?? []
+  if type_of(raw) != "list" {
+    return []
+  }
+  return unique(
+    raw.map({ value -> canonical_burin_tool_name(to_string(value ?? "").trim()) }).filter(
+      { name -> name != "" },
+    ),
+  )
+}
+
+// Tools that only exist to observe or drive a `run` command: the background
+// lifecycle handles and the command-output reader. They are meaningless — and
+// cannot be driven — without `run`, so a forbidden `run` forbids them too.
+const RUN_GATED_COMPANION_TOOL_NAMES: list = [
+  "poll_command",
+  "wait_command",
+  "kill_command",
+  "read_command_output",
+]
+
+/**
+ * Drop the caller-declared read-only-lane forbidden tools from the surface. This
+ * is a CONTRACT, not a treatment: a task that says "do not edit / do not run
+ * shell" should never be offered `run`/`edit`, so the prune is always applied
+ * when the list is present. A forbidden `run` also strips its run-gated
+ * companions (`poll_command`/`wait_command`/`kill_command`/`read_command_output`),
+ * which the base-ON background surface would otherwise leave stranded without the
+ * `run` that produces their handles. With no list (the default) this returns
+ * `names` unchanged — byte-identical to today.
+ */
+pub fn without_read_only_lane_forbidden_tools(names: list, input: dict = {}) -> list {
+  const forbidden = read_only_lane_forbidden_tool_names(input)
+  if len(forbidden) == 0 {
+    return names
+  }
+  const effective = if forbidden.contains("run") {
+    unique(forbidden + RUN_GATED_COMPANION_TOOL_NAMES)
+  } else {
+    forbidden
+  }
+  return names.filter({ name -> !effective.contains(name) }).to_list()
+}
+
+pub fn with_agent_dynamic_tools(harness: Harness, names: list, input: dict = {}) -> list {
+  // The read-only-lane forbidden-tool prune is the OUTERMOST filter so it strips
+  // every caller-declared forbidden tool from the FINAL surface — including any
+  // exec/background tool an inner stage (with_background_command_tools /
+  // with_verify_tool) might have just added. A read-only task that forbids `run`
+  // must never be offered `run`, `poll_command`, etc.
+  return without_read_only_lane_forbidden_tools(
+    without_precise_edit_tools(
+      harness,
+      without_host_unavailable_tools(
+        with_verify_tool(
+          harness,
+          with_background_command_tools(
+            harness,
+            with_folder_tools(
+              harness.runtime,
+              with_settings_tools(harness.runtime, with_structural_tools(harness, names)),
+            ),
+          ),
+          input,
+        ),
+        input,
+      ),
+    ),
+    input,
+  )
+}

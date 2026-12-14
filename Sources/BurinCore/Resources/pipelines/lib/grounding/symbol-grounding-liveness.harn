@@ -1,0 +1,175 @@
+import { agent_emit_event } from "std/agent/state"
+
+/**
+ * lib/grounding/symbol-grounding-liveness.harn
+ *
+ * SYMBOL-GROUNDING LIVENESS DECISION RECEIPT.
+ *
+ * `agent.symbol_grounding` (base-ON, lib/host/feature-flags.harn) is a reactive
+ * grounding lever: when a failed-verify body carries a missing-symbol compiler
+ * error, lib/runtime/completion-judge.harn appends one bounded grounding line per
+ * hallucinated symbol so the model stops reinventing nonexistent names.
+ *
+ * INVARIANT: the OPPORTUNITY (a missing-symbol diagnostic in the failed-verify
+ * body) is independent of the flag state and of whether a directive is delivered.
+ * A run can carry the opportunity while the lever is resolved OFF, or while the
+ * directive assembly produces nothing. This module owns ONE typed decision receipt
+ * correlating that independent opportunity with the delivered effect, so
+ * `mechanism_liveness` can distinguish three states that a fire-only or opportunity-
+ * only signal cannot:
+ *   - resolved on + opportunity + effect delivered   -> FIRED
+ *   - resolved on + opportunity + no effect delivered -> INERT_BUG (armed-but-inert)
+ *   - resolved off + opportunity                      -> MISCONFIGURED / SKIPPED (arm-drop)
+ * A single atomic receipt (never a split opportunity/effect pair) means a telemetry
+ * failure degrades to no-receipt / DORMANT, never a false INERT_BUG or false DORMANT.
+ *
+ * This module is the single source of truth for the receipt shape: the injection
+ * seam (record, called from completion-judge) and the eval artifact extractor
+ * (scripts/lib/run-eval/symbol-grounding-artifacts) share this schema and normalizer
+ * and cannot drift.
+ */
+pub type SymbolGroundingReason = "grounded" | "enabled_no_effect" | "resolved_off"
+
+/** Stable projection of one symbol-grounding opportunity and its delivered effect. */
+pub struct SymbolGroundingDecision {
+  schema: string
+  receipt_kind: string
+  session_id: string
+  requested: list<string>
+  symbol_count: int
+  opportunity: int
+  resolved: bool
+  effect: int
+  reason: SymbolGroundingReason
+  output_hash: string
+}
+
+fn symbol_grounding_names(value: unknown) -> list<string>? {
+  guard type_of(value) == "list" else {
+    return nil
+  }
+  let names: list<string> = []
+  for raw in value {
+    guard type_of(raw) == "string" && raw.trim() else {
+      return nil
+    }
+    const name = raw.trim()
+    if !names.contains(name) {
+      names = names + [name]
+    }
+  }
+  return names
+}
+
+pub fn symbol_grounding_decision_schema() -> string {
+  return "burin.symbol_grounding_decision.v1"
+}
+
+pub fn symbol_grounding_decision_kind() -> string {
+  return "symbol_grounding_decision"
+}
+
+pub fn normalize_symbol_grounding_reason(value: any) -> SymbolGroundingReason {
+  const reason = to_string(value ?? "").trim()
+  if reason == "grounded" || reason == "enabled_no_effect" || reason == "resolved_off" {
+    return reason
+  }
+  return "resolved_off"
+}
+
+/**
+ * Build the single correlated decision from the (flag-independent) opportunity and
+ * the delivered effect. Pure — no I/O — so the emit seam and its tests share the
+ * exact producer instead of a hand-authored dict. Returns nil without a session id
+ * or when no missing symbol was extracted (no opportunity, nothing to record).
+ * `resolved` is the lever's resolved-on state; `directive` is the grounding text the
+ * seam actually assembled — a non-empty directive under a resolved-on lever is the
+ * only shape that counts as an effect, so a suppressed assembly stays INERT-visible.
+ */
+pub fn symbol_grounding_decision(
+  session_id: string,
+  symbols: list<string>,
+  resolved: bool,
+  directive: string,
+) -> SymbolGroundingDecision? {
+  const sid = to_string(session_id ?? "").trim()
+  const names = symbol_grounding_names(symbols)
+  guard names else {
+    return nil
+  }
+  const opportunity = len(names)
+  guard sid && opportunity > 0 else {
+    return nil
+  }
+  const output = to_string(directive ?? "").trim()
+  const grounded = resolved && output != ""
+  const reason = if !resolved {
+    "resolved_off"
+  } else if grounded {
+    "grounded"
+  } else {
+    "enabled_no_effect"
+  }
+  return SymbolGroundingDecision {
+    schema: symbol_grounding_decision_schema(),
+    receipt_kind: symbol_grounding_decision_kind(),
+    session_id: sid,
+    requested: names,
+    symbol_count: opportunity,
+    opportunity: opportunity,
+    resolved: resolved,
+    effect: grounded ? 1 : 0,
+    reason: reason,
+    output_hash: grounded ? sha256(output) : "",
+  }
+}
+
+/** Normalize a persisted decision once at the producer-owned schema boundary. */
+pub fn normalize_symbol_grounding_decision(value: unknown) -> SymbolGroundingDecision? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  guard to_string(value?.schema ?? "") == symbol_grounding_decision_schema()
+    && to_string(value?.receipt_kind ?? "")
+      == symbol_grounding_decision_kind() else {
+    return nil
+  }
+  const names = symbol_grounding_names(value?.requested)
+  guard names else {
+    return nil
+  }
+  return SymbolGroundingDecision {
+    schema: symbol_grounding_decision_schema(),
+    receipt_kind: symbol_grounding_decision_kind(),
+    session_id: to_string(value?.session_id ?? ""),
+    requested: names,
+    symbol_count: to_int(value?.symbol_count) ?? len(names),
+    opportunity: to_int(value?.opportunity) ?? 0,
+    resolved: value?.resolved == true,
+    effect: to_int(value?.effect) ?? 0,
+    reason: normalize_symbol_grounding_reason(value?.reason),
+    output_hash: to_string(value?.output_hash ?? ""),
+  }
+}
+
+/**
+ * Emit the single decision receipt once the reactive symbol-grounding seam has
+ * derived its opportunity and assembled (or suppressed) its directive. Guarded so a
+ * telemetry failure never affects the injected feedback; a no-op without a session
+ * id or opportunity.
+ */
+pub fn record_symbol_grounding_decision(
+  agent: HarnessAgent,
+  session_id: string,
+  symbols: list<string>,
+  resolved: bool,
+  directive: string,
+) -> nil {
+  const decision = symbol_grounding_decision(session_id, symbols, resolved, directive)
+  if decision != nil {
+    const _ = try {
+      agent_emit_event(agent, decision.session_id, "typed_checkpoint", decision)
+    }
+  }
+  return nil
+}

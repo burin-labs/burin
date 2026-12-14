@@ -1,0 +1,193 @@
+import { crystallization_curate } from "std/agent/crystallization_curator"
+import { treatment_enabled } from "../host/feature-flags"
+import { host_project_root } from "../host/workspace"
+// lib/context/pattern_learning.harn
+//
+// Runtime glue for default-on repeated-work learning. Harn's canonical session
+// store owns evidence, eligibility, terminal classification, and tool-sequence
+// extraction; Burin only classifies its product run as foreground or control.
+import {
+  pattern_learning_context,
+  pattern_learning_import_session_records,
+  pattern_learning_status,
+} from "../knowledge/pattern_learning"
+
+const WORKFLOW_LEARNING_ELIGIBLE = "eligible"
+
+const WORKFLOW_LEARNING_EXCLUDED = "excluded"
+
+/**
+ * Why a curator review failed, or nil when it decided. A review that started
+ * and never submitted its batch decided nothing, so its empty proposal list
+ * must not read as "nothing to learn".
+ */
+pub fn curator_review_failure(outcome: dict) -> string? {
+  const agent_result = outcome?.agent_result
+  if agent_result == nil
+    || (agent_result?.tools?.successful ?? []).contains("submit_crystallization_batch") {
+    return nil
+  }
+  const error = agent_result?.error
+  const message = type_of(error) == "dict" ? error?.message : error
+  return to_string(
+    message ?? agent_result?.terminal?.message ?? "the curator did not submit a review",
+  )
+}
+
+/** Build the learned-context block injected into the next system prompt. */
+pub fn build_pattern_learning_block(
+  harness: Harness,
+  session_id: string,
+  message: string,
+) -> string {
+  const trimmed = (message ?? "").trim()
+  if !trimmed {
+    return ""
+  }
+  const result = pattern_learning_context(
+    harness,
+    session_id,
+    trimmed,
+    3,
+    {project_root: host_project_root(harness)},
+  )
+  return to_string(result?.body ?? "")
+}
+
+/**
+ * Classify one top-level product turn before Harn creates its durable agent
+ * session. Deterministic replays and mock-provider control runs are never
+ * reusable-workflow evidence, even when their simulated terminal is natural.
+ * Nested sessions stay excluded by Harn's fail-closed default.
+ */
+pub fn workflow_learning_eligibility(
+  env: HarnessEnv,
+  mode: string,
+  pipeline_input: dict,
+  agent_options: dict,
+) -> string {
+  if mode != "agent" {
+    return WORKFLOW_LEARNING_EXCLUDED
+  }
+  if to_string(env.get("BURIN_LLM_MOCK_PATH") ?? "").trim() != "" {
+    return WORKFLOW_LEARNING_EXCLUDED
+  }
+  if to_string(agent_options?.provider ?? "").trim() == "mock" {
+    return WORKFLOW_LEARNING_EXCLUDED
+  }
+  if to_string(pipeline_input?.replay_path ?? "").trim() != ""
+    || (pipeline_input?.replay_run ?? false)
+    || to_string(pipeline_input?.replay_mode ?? "").trim()
+      != "" {
+    return WORKFLOW_LEARNING_EXCLUDED
+  }
+  return WORKFLOW_LEARNING_ELIGIBLE
+}
+
+/**
+ * Project only Harn-owned, producer-eligible durable sessions into reusable
+ * workflow evidence. This replaces the former Burin-side transcript scraper,
+ * so recovery and the live write path share the same classification contract.
+ */
+pub fn sync_pattern_learning_evidence(harness: Harness, eligibility: string) -> dict {
+  if eligibility != WORKFLOW_LEARNING_ELIGIBLE {
+    return {
+      observed: false,
+      source: "canonical_session_store",
+      reason: "workflow_learning_excluded",
+    }
+  }
+  const options = {project_root: host_project_root(harness)}
+  const imported = try {
+    pattern_learning_import_session_records(harness, options)
+  }
+  if is_err(imported) {
+    // A session whose ceiling withholds project writes (the ACP `ask` mode) may not
+    // grow the learning store; anything else is a real failure.
+    if error_category(unwrap_err(imported)) != "tool_rejected" {
+      throw unwrap_err(imported)
+    }
+    return {
+      observed: false,
+      source: "canonical_session_store",
+      reason: "workflow_learning_withheld_by_session_ceiling",
+    }
+  }
+  const session_import = unwrap(imported)
+  const status = pattern_learning_status(harness, options)
+  const count = status?.observation_count ?? 0
+  const batch_size = 3
+  if (session_import?.imported_count ?? 0) > 0
+    && count >= batch_size
+    && count % batch_size == 0
+    && (status?.enabled ?? true)
+    && treatment_enabled(harness, "agent.crystallization_curator") {
+    return session_import
+      + {
+        observed: true,
+        source: "canonical_session_store",
+        observation_count: count,
+        curation_due: {
+          schema: "burin.crystallization.due.v1",
+          status: "pending_background_review",
+          evidence_limit: min(12, count),
+          observation_count: count,
+          batch_size: batch_size,
+          action: "/learn curate",
+        },
+      }
+  }
+  return session_import
+    + {
+      observed: (session_import?.imported_count ?? 0) > 0,
+      source: "canonical_session_store",
+      observation_count: count,
+    }
+}
+
+/**
+ * Execute the Harn-owned curator only for a newly due, feature-flagged batch.
+ *
+ * This runs only after the foreground agent loop has returned and its durable
+ * evidence is synchronized. Harn retains the evidence window, agent budget,
+ * candidate validation, and curator-session exclusion; Burin adds only the
+ * project-root fact and projects this compact receipt back to the product. A
+ * candidate is still inert until the user explicitly accepts and activates it
+ * through the native product boundary.
+ */
+pub fn curate_due_pattern_learning(
+  harness: Harness,
+  learning: dict,
+  curator_options: any = nil,
+) -> dict {
+  const due = learning?.curation_due ?? {}
+  if to_string(due?.status ?? "") != "pending_background_review" {
+    return {attempted: false, status: "not_due"}
+  }
+  const options = (curator_options ?? {})
+    + {project_root: host_project_root(harness), evidence_limit: due?.evidence_limit ?? 12}
+  return try {
+    const outcome = crystallization_curate(harness, options)
+    const failure = curator_review_failure(outcome)
+    if failure != nil {
+      return {
+        attempted: true,
+        status: "failed",
+        error: failure[0:1000],
+        curator_session_id: to_string(outcome?.curator_session_id ?? ""),
+        evidence_count: outcome?.evidence_count ?? 0,
+      }
+    }
+    return {
+      attempted: true,
+      status: to_string(outcome?.status ?? "unknown"),
+      proposal_count: outcome?.proposal_count ?? 0,
+      curator_session_id: to_string(outcome?.curator_session_id ?? ""),
+      evidence_count: outcome?.evidence_count ?? 0,
+    }
+  } catch (e) {
+    // Curation is an optimization after the foreground result is durable. Its
+    // bounded failure receipt must never rewrite the coding turn's terminal.
+    return {attempted: true, status: "failed", error: to_string(e)[0:1000]}
+  }
+}

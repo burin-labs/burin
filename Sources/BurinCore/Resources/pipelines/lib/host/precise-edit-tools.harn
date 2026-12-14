@@ -1,0 +1,38 @@
+import { treatment_enabled, treatment_variant } from "./feature-flags"
+
+/**
+ * The semantic write tools: each resolves a symbol or region through the code
+ * index and declares its own mutation. Every roster of workspace-write tool names
+ * extends this list rather than repeating its members.
+ */
+pub const SEMANTIC_WRITE_TOOL_NAMES: list<string> = [
+  "rename_symbol",
+  "move_symbol",
+  "extract_function",
+  "change_signature",
+]
+
+pub const PRECISE_EDIT_TOOL_NAMES: list<string> = SEMANTIC_WRITE_TOOL_NAMES
+  + ["find_references", "run_codemod"]
+
+pub const TEXT_ONLY_EDIT_ACTIONS: list = ["create", "append", "insert_after", "exact_patch"]
+
+/** Default-off description compression; edit arguments and dispatch stay unchanged. */
+pub fn precise_edit_schema_compact_enabled(harness: Harness) -> bool {
+  return treatment_enabled(harness, "agent.precise_edit_schema_compact")
+}
+
+/** Product default is the semantic edit surface; the text-only eval arm withholds it. */
+pub fn precise_edit_tools_enabled(harness: Harness) -> bool {
+  return treatment_variant(pick(harness, ["env", "runtime"]), "agent.precise_edit_tools") == "on"
+}
+
+/** Refuse a hidden precise capability even when a caller bypasses tool discovery. */
+pub fn withheld_precise_edit_refusal(harness: Harness, name: string) -> string? {
+  if precise_edit_tools_enabled(harness) || !PRECISE_EDIT_TOOL_NAMES.contains(name) {
+    return nil
+  }
+  return "Error: `${name}` is not available in this run. Use `edit` with "
+    + join(TEXT_ONLY_EDIT_ACTIONS, ", ")
+    + ". Nothing was written."
+}

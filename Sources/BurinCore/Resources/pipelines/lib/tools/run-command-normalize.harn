@@ -1,0 +1,130 @@
+import { shell_quote } from "std/runtime"
+
+const SYNTHETIC_BENCHMARK_ROOTS = ["/testbed", "/workspace", "/workspaces"]
+
+/**
+ * Normalize model/provider command shapes onto Burin's canonical `run` contract.
+ * Shell wrappers become a command string. Non-shell argv is preserved for
+ * structured execution and rendered into a shell-like label only for policy,
+ * logging, and listing dispatch.
+ *
+ * Harn's native-channel compat flattens `run` argv to a shell string at parse,
+ * but the text tool-call channel delivers `command:` argv lists and `cmd:` keys
+ * unnormalized, and `agent_run` execution (lib/host/tools.harn) consumes the
+ * structured `argv` contract this module produces — so this stays Burin-side.
+ */
+pub fn shell_command_from_cmd_list(values: list) -> string {
+  if len(values) >= 3 {
+    const shell = to_string(values[0] ?? "").trim()
+    const flag = to_string(values[1] ?? "").trim()
+    if shell_is_lc_compatible(shell) && shell_command_flag_invokes_script(flag) {
+      return to_string(values[2] ?? "").trim()
+    }
+  }
+  let parts: list = []
+  for value in values ?? [] {
+    parts = parts + [shell_quote_arg(to_string(value ?? ""))]
+  }
+  return join(parts, " ").trim()
+}
+
+fn shell_quote_arg(arg: string) -> string {
+  if arg == "" {
+    return "''"
+  }
+  if regex_match(r"^[A-Za-z0-9_./:+,=@%-]+$", arg) {
+    return arg
+  }
+  return shell_quote(arg)
+}
+
+fn shell_command_flag_invokes_script(flag: string) -> bool {
+  return flag == "-lc" || flag == "-c" || flag == "lc"
+}
+
+fn shell_is_lc_compatible(shell: string) -> bool {
+  return shell == "bash"
+    || shell.ends_with("/bash")
+    || shell == "sh"
+    || shell.ends_with("/sh")
+    || shell == "zsh"
+    || shell.ends_with("/zsh")
+}
+
+pub fn shell_command_from_value(value: any) -> string {
+  if type_of(value) == "string" {
+    return to_string(value ?? "").trim()
+  }
+  if type_of(value) == "list" {
+    return shell_command_from_cmd_list(value)
+  }
+  return ""
+}
+
+pub fn argv_command_from_cmd_list(values: list) {
+  let argv: list = []
+  for value in values ?? [] {
+    argv = argv + [to_string(value ?? "")]
+  }
+  if len(argv) == 0 || !to_string(argv[0] ?? "").trim() {
+    return nil
+  }
+  if len(argv) >= 3 {
+    const shell = to_string(argv[0] ?? "").trim()
+    const flag = to_string(argv[1] ?? "").trim()
+    if shell_is_lc_compatible(shell) && shell_command_flag_invokes_script(flag) {
+      return nil
+    }
+  }
+  return argv
+}
+
+pub fn argv_command_from_value(value: any) {
+  if type_of(value) == "list" {
+    return argv_command_from_cmd_list(value)
+  }
+  return nil
+}
+
+pub fn normalize_path_for_compare(path: string) -> string {
+  let out = (path ?? "").trim()
+  while len(out) > 1 && out.ends_with("/") {
+    out = out[0:len(out) - 1]
+  }
+  return out
+}
+
+/** Return a hallucinated benchmark root reached by an explicit shell `cd`. */
+pub fn synthetic_benchmark_cwd_for_command(command: string) -> string? {
+  const normalized = regex_replace(r"\s+", " ", (command ?? "").trim())
+  const captures = regex_captures("(?i)(^|[;&|]\\s*)cd\\s+['\\\"]?(/[^'\\\";&|\\s]+)", normalized)
+    ?? []
+  if len(captures) == 0 {
+    return nil
+  }
+  const groups = captures[0]?.groups ?? []
+  if len(groups) < 2 {
+    return nil
+  }
+  const target = normalize_path_for_compare(groups[1])
+  for root in SYNTHETIC_BENCHMARK_ROOTS {
+    if target == root || target.starts_with(root + "/") {
+      return target
+    }
+  }
+  return nil
+}
+
+/** Return a hallucinated benchmark root supplied through structured `cwd`. */
+pub fn synthetic_benchmark_cwd_param(cwd: string) -> string? {
+  const target = normalize_path_for_compare(cwd ?? "")
+  guard target else {
+    return nil
+  }
+  for root in SYNTHETIC_BENCHMARK_ROOTS {
+    if target == root || target.starts_with(root + "/") {
+      return target
+    }
+  }
+  return nil
+}

@@ -1,0 +1,382 @@
+// tests/test_edit_apply_fallback_ladder.harn
+//
+// EDIT-APPLY FALLBACK LADDER (GAP-4) + PER-EDIT-TARGET consecutive-mistake
+// counter. Two purely-additive RECOVERY mechanisms that only ever fire AFTER a
+// normal edit fails, so they ship default-ON. This suite pins the no-downside
+// property (a successful edit is byte-identical) plus the new recovery behavior.
+//
+// PART 1 — the fallback ladder's new LAST-RESORT rung: a short single-line
+//   `old_string` that exact + whitespace + structural matching all miss (the
+//   structural matcher refuses needles under 3 non-blank lines) now recovers via
+//   `unique_context_line_find` instead of dead-ending at the stale-anchor
+//   failure. We assert: (a) it recovers a whitespace-drifted 1-line anchor and a
+//   trailing-comment-fragment anchor; (b) it reports ambiguity (never silently
+//   splices) on a non-unique hit; (c) it refuses to anchor on a bare brace; (d)
+//   an EXACT-matching patch is unaffected (the higher rung applies it, the
+//   success message carries NO context-match suffix) — the no-downside proof.
+//
+// PART 2 — the per-target counter: a SUCCESS leaves the result byte-identical
+//   and resets the target's counter; K consecutive same-target failures escalate
+//   on the (K+1)th; distinct targets (different file OR different anchor) are
+//   independent; whole-file create (no location handle) is never counted.
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import {
+  edit_target_apply_failed,
+  edit_target_digest,
+  edit_target_mistake_observe,
+  edit_target_mistake_reset,
+} from "../../pipelines/lib/tools/edit-target-mistake-counter"
+
+/** Same host stubs the reliability matrix uses so the FULL edit path runs. */
+fn dispatch_mocks_for_agent(agent_id: int) -> list<CapabilityFixture> {
+  return [
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    {capability: "code_index", method: "current_agent_id", result: agent_id},
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {capability: "process", method: "exec", result: {exit_code: 0, stdout: "", stderr: ""}},
+    {
+      capability: "workspace",
+      method: "invalidate_caches",
+      unregistered_ok: true,
+      result: {success: true},
+    },
+  ]
+}
+
+fn dispatch_mocks() -> list {
+  return dispatch_mocks_for_agent(0)
+}
+
+fn call_count(calls: list, capability: string, operation: string) -> int {
+  let count = 0
+  for call in calls ?? [] {
+    if call?.capability == capability && call?.operation == operation {
+      count = count + 1
+    }
+  }
+  return count
+}
+
+// PART 1 (end-to-end) — exact_patch recovers via the context rung where it used
+// to dead-end, AND an exact-matching patch is unchanged (no-downside proof).
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_exact_patch_recovers_via_context_rung(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "calc.go")
+          const src =
+            "package calc\n\nfunc Total(items []int) int {\n\tsum := 0\n\tfor _, v := range items {\n\t\tsum += v\n\t}\n\treturn sum\n}\n"
+          const _ = agent_edit(harness, {action: "create", path: path, content: src})
+          const res = agent_edit(
+            harness,
+            {action: "exact_patch", path: path, old_string: "sum := 0", new_string: "sum := 100"},
+          )
+          assert(
+            to_string(res).contains("Patched"),
+            "exact_patch must recover a whitespace-drifted 1-line anchor via the context rung, not dead-end: ${to_string(res)}",
+          )
+          const after = harness.fs.read_text(path)
+          assert(
+            after.contains("sum := 100"),
+            "the recovered patch must apply the new content: ${after}",
+          )
+          assert(!after.contains("sum := 0\n"), "the old line must be gone: ${after}")
+        },
+      )
+    },
+  )
+}
+
+/**
+ * The file uses a TAB before `sum := 0`; the model's old_string has none
+ * and is a single line — exact + whitespace + structural all miss, the
+ * context rung recovers it.
+ */
+pipeline test_exact_patch_exact_match_is_unchanged_no_downside(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks_for_agent(731),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "calc2.go")
+          const src = "package calc\n\nfunc Total(items []int) int {\n\tsum := 0\n\treturn sum\n}\n"
+          const _ = agent_edit(harness, {action: "create", path: path, content: src})
+          const res = agent_edit(
+            harness,
+            {
+              action: "exact_patch",
+              path: path,
+              old_string: "\tsum := 0",
+              new_string: "\tsum := 42",
+            },
+          )
+          const s = to_string(res)
+          assert(s.contains("Patched"), "an exact patch must still apply: ${s}")
+          assert(
+            !s.contains("single-line context match"),
+            "an exact patch must NOT be tagged as a context-rung recovery (no-downside): ${s}",
+          )
+          assert(
+            !s.contains("fuzzy whitespace match") && !s.contains("fuzzy structural match"),
+            "an exact patch must carry no fuzzy suffix at all: ${s}",
+          )
+          const calls = harness.testing.calls()
+          assert(
+            call_count(calls, "codeindex", "current_agent_id") == 0,
+            "full edit dispatch must not call legacy codeindex current_agent_id; calls=${to_string(calls)}",
+          )
+          assert(harness.fs.read_text(path).contains("sum := 42"), "exact patch applied")
+        },
+      )
+    },
+  )
+}
+
+// An EXACT old_string (tab included) — the top rung applies it. The
+// success message must carry NO context-match suffix: the new rung was
+// never reached. This is the byte-identical-on-success proof.
+
+// -------------------------------------------------------------------------------------------------
+// PART 2 — per-target consecutive-mistake counter.
+// -------------------------------------------------------------------------------------------------
+
+/** A representative FAILED edit dispatch result (anchor not found). */
+fn failed_edit_result(message: string) -> dict {
+  return {observation: message, audit: {kind: "edit"}}
+}
+
+/** A representative SUCCESSFUL edit dispatch result. */
+fn success_edit_result(message: string) -> dict {
+  return {observation: message, audit: {kind: "edit"}}
+}
+
+pipeline test_counter_escalates_after_k_on_same_target(harness: Harness, task: any) {
+  const sid = "t-counter-escalate"
+  edit_target_mistake_reset(harness.runtime, sid)
+  const args = {path: "a.py", old_string: "value = compute_total(x)"}
+  const fail = failed_edit_result(
+    "Error: old_string not found in a.py. Make sure it matches exactly.",
+  )
+  // K=2: the first two same-target failures are NOT annotated.
+  const r1 = edit_target_mistake_observe(harness, sid, "edit", "edit", args, fail)
+  assert(
+    !to_string(r1?.observation ?? "").contains("repeated same-target edit failure"),
+    "the 1st same-target failure must not be annotated: ${to_string(r1)}",
+  )
+  const r2 = edit_target_mistake_observe(harness, sid, "edit", "edit", args, fail)
+  assert(
+    !to_string(r2?.observation ?? "").contains("repeated same-target edit failure"),
+    "the 2nd same-target failure (== K) must not be annotated: ${to_string(r2)}",
+  )
+  // The 3rd (> K) earns the advisory.
+  const r3 = edit_target_mistake_observe(harness, sid, "edit", "edit", args, fail)
+  assert(
+    to_string(r3?.observation ?? "").contains("repeated same-target edit failure"),
+    "the 3rd same-target failure (> K) MUST be annotated: ${to_string(r3)}",
+  )
+  // The original failure text is preserved (advisory is appended, not replaced).
+  assert(
+    to_string(r3?.observation ?? "").contains("old_string not found"),
+    "the advisory must be APPENDED to the original failure, not replace it: ${to_string(r3)}",
+  )
+  assert(
+    to_string(r3?.observation ?? "").contains("overwrite: true"),
+    "the advisory must include the full-file overwrite recovery path for broadly broken files: ${to_string(r3)}",
+  )
+}
+
+pipeline test_counter_success_resets_and_is_byte_identical(harness: Harness, task: any) {
+  const sid = "t-counter-reset"
+  edit_target_mistake_reset(harness.runtime, sid)
+  const args = {path: "b.py", old_string: "value = compute_total(x)"}
+  const fail = failed_edit_result("Error: old_string not found in b.py.")
+  const _ = edit_target_mistake_observe(harness, sid, "edit", "edit", args, fail)
+  const _ = edit_target_mistake_observe(harness, sid, "edit", "edit", args, fail)
+  // A SUCCESS on the same target must return the result BYTE-IDENTICAL and reset
+  // the counter. Byte-identical = the returned observation equals the input.
+  const success = success_edit_result("Patched b.py: replaced 1 lines with 1 lines")
+  const ok = edit_target_mistake_observe(harness, sid, "edit", "edit", args, success)
+  assert(
+    to_string(ok?.observation ?? "") == "Patched b.py: replaced 1 lines with 1 lines",
+    "a SUCCESS observation must be returned byte-for-byte unchanged: ${to_string(ok)}",
+  )
+  // After the reset, the counter is back to zero, so the NEXT two failures are
+  // again un-annotated (proves the success cleared the consecutive run).
+  const after1 = edit_target_mistake_observe(harness, sid, "edit", "edit", args, fail)
+  const after2 = edit_target_mistake_observe(harness, sid, "edit", "edit", args, fail)
+  assert(
+    !to_string(after1?.observation ?? "").contains("repeated same-target edit failure")
+      && !to_string(after2?.observation ?? "").contains("repeated same-target edit failure"),
+    "a success must reset the counter so the next K failures are un-annotated again",
+  )
+}
+
+pipeline test_counter_ignores_typed_post_hook_denials(harness: Harness, task: any) {
+  const sid = "t-counter-hook-denial"
+  edit_target_mistake_reset(harness.runtime, sid)
+  const args = {path: "blocked.py", old_string: "value = before()"}
+  const denial = {
+    observation: "Error: edit rejected by a PostToolUse hook",
+    audit: {kind: "edit"},
+    ok: false,
+    error_category: "tool_rejected",
+    denial: {kind: "host_hook_blocked", message: "edit rejected by a PostToolUse hook"},
+  }
+  assert(
+    !edit_target_apply_failed(harness, "edit", "edit", denial),
+    "the typed hook denial is not an edit-target failure despite its readable Error: text",
+  )
+  for _i in [1, 2, 3] {
+    const observed = edit_target_mistake_observe(harness, sid, "edit", "edit", args, denial)
+    assert(
+      observed == denial,
+      "a typed hook denial must remain unchanged and cannot earn an edit-target advisory",
+    )
+  }
+  const actual_miss = failed_edit_result("Error: old_string not found in blocked.py.")
+  const first_miss = edit_target_mistake_observe(harness, sid, "edit", "edit", args, actual_miss)
+  assert(
+    first_miss == actual_miss,
+    "hook denials must not count toward the next genuine edit-target miss",
+  )
+}
+
+pipeline test_counter_is_strictly_per_target(harness: Harness, task: any) {
+  const sid = "t-counter-distinct"
+  edit_target_mistake_reset(harness.runtime, sid)
+  const fail = failed_edit_result("Error: old_string not found.")
+  // Hammer THREE distinct targets once each (different anchor; one different
+  // file). None should ever escalate — the counter must not be a global cap that
+  // starves legitimate multi-edit work.
+  const a = {path: "f.py", old_string: "alpha = build_alpha()"}
+  const b = {path: "f.py", old_string: "beta = build_beta()"}
+  const c = {path: "g.py", old_string: "alpha = build_alpha()"}
+  // Hit each distinct target exactly K (=2) times. Because the counter is
+  // STRICTLY per-target, none reaches the > K escalation threshold even though
+  // there are 6 total failures across this multi-edit session. A GLOBAL cap
+  // would have tripped here — proving the per-target scoping prevents starving
+  // legitimate multi-edit work.
+  for _i in [1, 2] {
+    const ra = edit_target_mistake_observe(harness, sid, "edit", "edit", a, fail)
+    const rb = edit_target_mistake_observe(harness, sid, "edit", "edit", b, fail)
+    const rc = edit_target_mistake_observe(harness, sid, "edit", "edit", c, fail)
+    assert(
+      !to_string(ra?.observation ?? "").contains("repeated same-target edit failure"),
+      "target A must not escalate at <= K hits",
+    )
+    assert(
+      !to_string(rb?.observation ?? "").contains("repeated same-target edit failure"),
+      "target B must not escalate at <= K hits",
+    )
+    assert(
+      !to_string(rc?.observation ?? "").contains("repeated same-target edit failure"),
+      "target C must not escalate at <= K hits",
+    )
+  }
+  // Digests for distinct anchors / files must differ.
+  assert(
+    edit_target_digest(a) != edit_target_digest(b),
+    "distinct anchors in the same file are distinct targets",
+  )
+  assert(
+    edit_target_digest(a) != edit_target_digest(c),
+    "the same anchor in distinct files are distinct targets",
+  )
+}
+
+pipeline test_counter_consecutive_is_per_target_even_when_interleaved(harness: Harness, task: any) {
+  // Semantics: "consecutive on target T" means no SUCCESS on T in between — a
+  // failure on a DIFFERENT target does NOT reset T's run. So hammering target A
+  // four times, interleaved with failures on B, still escalates A on its 3rd
+  // (> K) failure. This is the Cline per-target-limit behavior.
+  const sid = "t-counter-interleaved"
+  edit_target_mistake_reset(harness.runtime, sid)
+  const fail = failed_edit_result("Error: old_string not found.")
+  const a = {path: "h.py", old_string: "alpha = build_alpha()"}
+  const b = {path: "h.py", old_string: "beta = build_beta()"}
+  const _ = edit_target_mistake_observe(harness, sid, "edit", "edit", a, fail)
+  const _ = edit_target_mistake_observe(harness, sid, "edit", "edit", b, fail)
+  const _ = edit_target_mistake_observe(harness, sid, "edit", "edit", a, fail)
+  const _ = edit_target_mistake_observe(harness, sid, "edit", "edit", b, fail)
+  const third_a = edit_target_mistake_observe(harness, sid, "edit", "edit", a, fail)
+  assert(
+    to_string(third_a?.observation ?? "").contains("repeated same-target edit failure"),
+    "A's 3rd failure (interleaved with B) must escalate — B does not reset A's run: ${to_string(third_a)}",
+  )
+}
+
+pipeline test_counter_ignores_create_and_non_edit(harness: Harness, task: any) {
+  const sid = "t-counter-create"
+  edit_target_mistake_reset(harness.runtime, sid)
+  // A whole-file create has no location handle -> empty digest -> never counted.
+  const create_args = {path: "new.py", content: "x = 1\n"}
+  assert(edit_target_digest(create_args) == "", "a whole-file create has no target handle")
+  const fail = failed_edit_result("Error: [Edit rejected] something.")
+  for _i in [1, 2, 3, 4, 5] {
+    const r = edit_target_mistake_observe(harness, sid, "edit", "edit", create_args, fail)
+    assert(
+      !to_string(r?.observation ?? "").contains("repeated same-target edit failure"),
+      "a create loop must NOT be throttled by the per-target counter: ${to_string(r)}",
+    )
+  }
+  // A non-edit tool is ignored entirely (returned unchanged).
+  const run_fail = {observation: "Error: boom", audit: {kind: "execute"}}
+  const run_args = {path: "x.py", old_string: "value = compute_total(x)"}
+  for _i in [1, 2, 3, 4] {
+    const r = edit_target_mistake_observe(harness, sid, "run", "execute", run_args, run_fail)
+    assert(
+      to_string(r?.observation ?? "") == "Error: boom",
+      "a non-edit result must be returned unchanged: ${to_string(r)}",
+    )
+  }
+}
+
+pipeline test_counter_failure_classifier(harness: Harness, task: any) {
+  // The failure classifier must recognize both the shared rejection vocabulary
+  // and the Error:-prefixed patch-workflow failures, and must NOT flag a success.
+  assert(
+    edit_target_apply_failed(
+      harness,
+      "edit",
+      "edit",
+      failed_edit_result("Error: old_string not found in a.py."),
+    ),
+    "an Error:-prefixed patch failure must classify as a failure",
+  )
+  assert(
+    edit_target_apply_failed(
+      harness,
+      "edit",
+      "edit",
+      failed_edit_result("Error: [Edit rejected] bad. Your edit was NOT applied."),
+    ),
+    "an [Edit rejected] banner must classify as a failure",
+  )
+  assert(
+    !edit_target_apply_failed(
+      harness,
+      "edit",
+      "edit",
+      success_edit_result("Patched a.py: replaced 1 lines with 1 lines"),
+    ),
+    "a successful Patched message must NOT classify as a failure",
+  )
+  assert(
+    !edit_target_apply_failed(harness, "edit", "edit", success_edit_result("Created a.py")),
+    "a successful Created message must NOT classify as a failure",
+  )
+  assert(
+    !edit_target_apply_failed(harness, "run", "execute", {observation: "Error: boom"}),
+    "a non-edit tool must never classify as an edit-apply failure",
+  )
+}

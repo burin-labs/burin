@@ -1,0 +1,1099 @@
+// lib/tools/annotations.harn
+//
+// Canonical `ToolAnnotations` registry for every tool burin exposes
+// through the agent loop. The Harn VM reads this registry from the
+// active `CapabilityPolicy.tool_annotations` dict to drive:
+//
+//   - concurrent-dispatch eligibility (`kind.is_read_only`)
+//   - tool_arg_constraint resolution (`arg_schema.path_params`)
+//   - argument alias rewriting (`arg_schema.arg_aliases`)
+//   - capability ceiling checks (`capabilities`, `side_effect_level`)
+//
+// ACP-aligned kinds (match the `ToolKind` enum in
+// `crates/harn-vm/src/tool_annotations.rs` one-for-one):
+//   read | edit | delete | move | search | execute | think | fetch | other
+//
+// NEVER annotate a tool with `kind: "other"` except for meta tools
+// whose semantics genuinely don't fit the ACP vocabulary. `other` is
+// the fail-safe default — the VM refuses to auto-classify it as
+// read-only for concurrent dispatch or any capability shortcut.
+//
+// ask_user is a reserved keyword in Harn v0.7.52+, so the registry entry
+// uses a computed key [ASK_USER_TOOL] to avoid the formatter round-trip bug.
+import {
+  edit_arg_aliases,
+  edit_dependency_key_params,
+  edit_dependency_range_params,
+} from "./dependency-keys"
+
+const ASK_USER_TOOL = "ask_user"
+
+/** Annotation entry for `search` — pattern search across the workspace. */
+fn search_annotations() -> dict {
+  return {
+    kind: "search",
+    side_effect_level: "read_only",
+    arg_schema: {
+      path_params: [],
+      arg_aliases: {pattern: "query", word: "query"},
+      required: ["query"],
+    },
+    capabilities: {workspace: ["list", "read_text"]},
+  }
+}
+
+/** Annotation entry for `scan_workspace` — rule-engine structural scans. */
+fn scan_workspace_annotations() -> dict {
+  return {
+    kind: "search",
+    side_effect_level: "read_only",
+    arg_schema: {
+      path_params: ["path", "paths", "path_scope", "scope", "rule_path", "rule_pack"],
+      arg_aliases: {lang: "language"},
+      required: [],
+    },
+    capabilities: {workspace: ["list", "read_text"]},
+    emits_artifacts: true,
+  }
+}
+
+/** Annotation entry for `look` — path-centric read/inspect with intent dispatch. */
+fn look_annotations() -> dict {
+  return {
+    kind: "search",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: ["file", "folder"], arg_aliases: {path: "file"}, required: []},
+    capabilities: {workspace: ["read_text", "list"]},
+  }
+}
+
+/**
+ * Annotation entry for `edit` — the main workspace mutation tool.
+ * Aliases let the VM normalize common legacy arg names
+ * (mode/command → action, find → old_string, file → path, and the
+ * common line-range aliases start/end/line → range_* / range_start)
+ * without any hardcoded tool-name branches.
+ *
+ * The replacement-text field is a single concept the schema names four ways —
+ * `content` (line-range), `new_string` (exact_patch), `new_body` (replace_body),
+ * `new_text` (replace_symbol). The VM `arg_aliases` map can't unify them because
+ * the mapping is per-action (new_string→content for replace_range, but
+ * content→new_text for replace_symbol), so the unification lives in the
+ * dispatcher's `edit_dispatch_request_from_value` instead: every action accepts
+ * any synonym, preferring its own canonical key. `content` is canonical; the
+ * rest are tolerated aliases.
+ *
+ * SCOPE of the structural replacement text: `new_text` (replace_symbol),
+ * `new_body` (replace_body), and `body` (insert_function) are the BODY/source of
+ * a SINGLE symbol — the one function/struct/class/type being edited — NOT the
+ * entire source file. Passing a whole-file blob (a leading package/module/import
+ * line, or multiple top-level definitions) splices the file into one symbol's
+ * span and corrupts it; the dispatcher rejects such calls at the tool boundary.
+ * To rewrite or overwrite the ENTIRE file, use create(path, content, overwrite:
+ * true) instead.
+ *
+ * `action` INFERENCE: `action` is the discriminator. The dispatcher tolerates a
+ * few unambiguous missing-discriminator shapes (`old_string` → exact_patch,
+ * `symbol_name`+`new_text` → replace_symbol, `function_name`+`new_body` →
+ * replace_body, `function_name` alone → remove_symbol, `name`+`signature` →
+ * insert_function, `import_statement` → add_import), but line-range edits are
+ * intentionally not inferred because `anchor`/`range_start` + `content` is
+ * ambiguous between insertion and replacement. Always pass `action` explicitly,
+ * especially for `replace_range`, `insert_after`, `insert_before`, and
+ * `delete_range`.
+ */
+fn edit_annotations() -> dict {
+  return {
+    kind: "edit",
+    side_effect_level: "workspace_write",
+    arg_schema: {
+      path_params: ["path"],
+      dependency_key_params: edit_dependency_key_params(),
+      dependency_range_params: edit_dependency_range_params(),
+      arg_aliases: edit_arg_aliases(),
+      required: ["path"],
+    },
+    capabilities: {workspace: ["write_text", "apply_edit", "read_text"]},
+  }
+}
+
+fn delete_annotations() -> dict {
+  return {
+    kind: "delete",
+    side_effect_level: "workspace_write",
+    arg_schema: {path_params: ["path"], arg_aliases: {file: "path"}, required: ["path"]},
+    capabilities: {workspace: ["delete"]},
+  }
+}
+
+/**
+ * Annotation entry for `run_codemod` — dry-run-default rule-engine codemods.
+ *
+ * `required` stays empty because the scope can arrive under any of
+ * `path`/`paths`/`path_scope`/`scope`. That one-of-N requirement can't be
+ * expressed in the flat `required` list, so `run_codemod_handler` enforces it
+ * at runtime: a call with no explicit scope fails fast instead of defaulting to
+ * the whole workspace and mass-rewriting every matching file.
+ */
+fn run_codemod_annotations() -> dict {
+  return {
+    kind: "edit",
+    side_effect_level: "workspace_write",
+    arg_schema: {
+      path_params: ["path", "paths", "path_scope", "scope", "rule_path", "rule_pack"],
+      arg_aliases: {rule: "rule_toml", lang: "language"},
+      // `safety` is conditionally required: an inline `pattern` + `fix` is a
+      // rule the model authored this turn, and an undeclared rule resolves to
+      // `scope-local`, above the apply ceiling, so it can never write. A rule
+      // file or pack declares its own safety, so a flat `required` entry here
+      // would wrongly reject those callers. The handler enforces the
+      // conditional case and names the parameter in its refusal.
+      required: [],
+    },
+    capabilities: {workspace: ["list", "read_text", "write_text", "apply_edit"]},
+    emits_artifacts: true,
+  }
+}
+
+/**
+ * Annotation entry for `rename_symbol` — semantic cross-file rename over the
+ * typed code graph. `symbol`, `new_name`, and `scope` carry the rename; `path`
+ * (the defining file) is a path param so policy can scope it. Optional `line`/
+ * `kind` disambiguate. It is an `edit`-kind, workspace-write tool: the host
+ * primitive resolves identifier spans via tree-sitter and reports each write.
+ */
+fn rename_symbol_annotations() -> dict {
+  return {
+    kind: "edit",
+    side_effect_level: "workspace_write",
+    arg_schema: {
+      path_params: ["path"],
+      arg_aliases: {
+        name: "symbol",
+        old_name: "symbol",
+        to: "new_name",
+        rename_to: "new_name",
+        file: "path",
+      },
+      required: ["symbol", "new_name", "scope", "path"],
+    },
+    capabilities: {
+      workspace: ["list", "read_text", "write_text", "apply_edit"],
+      host: ["tool_call"],
+    },
+  }
+}
+
+/**
+ * Annotation entries for the code-index refactors `move_symbol`,
+ * `extract_function`, and `change_signature`: `edit`-kind workspace writes whose
+ * Harn builtin rewrites every affected file. `path_params` name the files the
+ * caller supplies; the builtin reports every file it touched.
+ */
+fn move_symbol_annotations() -> dict {
+  return {
+    kind: "edit",
+    side_effect_level: "workspace_write",
+    arg_schema: {
+      path_params: ["path", "to_path"],
+      arg_aliases: {
+        name: "symbol",
+        file: "path",
+        target_file: "to_path",
+        destination: "to_path",
+        to: "to_path",
+      },
+      required: ["symbol", "path", "to_path"],
+    },
+    capabilities: {workspace: ["list", "read_text", "write_text", "apply_edit"]},
+  }
+}
+
+fn extract_function_annotations() -> dict {
+  return {
+    kind: "edit",
+    side_effect_level: "workspace_write",
+    arg_schema: {
+      path_params: ["path"],
+      arg_aliases: {file: "path", name: "new_name", function_name: "new_name"},
+      // The line range arrives as `start_line`/`end_line` or as `region`; the
+      // handler refuses a call that carries neither.
+      required: ["path", "new_name"],
+    },
+    capabilities: {workspace: ["list", "read_text", "write_text", "apply_edit"]},
+  }
+}
+
+fn change_signature_annotations() -> dict {
+  return {
+    kind: "edit",
+    side_effect_level: "workspace_write",
+    arg_schema: {
+      path_params: ["path"],
+      arg_aliases: {name: "symbol", file: "path"},
+      required: ["symbol", "path", "params"],
+    },
+    capabilities: {workspace: ["list", "read_text", "write_text", "apply_edit"]},
+  }
+}
+
+/**
+ * Annotation entry for `find_references` — read-only reference discovery over the
+ * typed code graph. `symbol` is the name to locate; the host primitive returns
+ * grounded `path:line` call sites (CALLS edges) plus the cross-file referencing
+ * file set (REFS edges) and the symbol's definition sites. Pure read — no path
+ * params to scope (the query spans the whole indexed workspace by design).
+ */
+fn find_references_annotations() -> dict {
+  return {
+    kind: "search",
+    side_effect_level: "read_only",
+    arg_schema: {
+      path_params: [],
+      arg_aliases: {name: "symbol", identifier: "symbol"},
+      required: ["symbol"],
+    },
+    capabilities: {workspace: ["list", "read_text"], host: ["tool_call"]},
+  }
+}
+
+/** Annotation entry for `scaffold` — deterministic template-based file creation. */
+fn scaffold_annotations() -> dict {
+  return {
+    kind: "edit",
+    side_effect_level: "workspace_write",
+    arg_schema: {path_params: ["path", "source_path"], arg_aliases: {}, required: []},
+    capabilities: {workspace: ["write_text", "read_text"]},
+  }
+}
+
+/**
+ * `run` and `verify` resolve their command before consent, under the turn's
+ * read-only ceiling: that reads the session goal and repository identity.
+ */
+fn prepared_command_capabilities() -> dict {
+  return {permission: ["request"], process: ["exec"], state: ["read"], workspace: ["read_text"]}
+}
+
+/**
+ * Annotation entry for `run` — shell or argv verification / build / test.
+ *
+ * `command` is no longer in `required` because either `command:` (explicit
+ * shell) or `intent:` (universal test/build/lint dispatch) satisfies the
+ * call. Cross-field validation lives in `agent_run`, which fails fast with
+ * a structured error if neither shows up.
+ *
+ * `completion_evidence_role: "observation"` puts what a command printed in
+ * front of the completion judge. Without a role a `run` fills no slot, so a
+ * task whose deliverable IS a command's output ("run `wc -c README.md` and
+ * report it") was refused turn after turn for evidence the judge was never
+ * handed. Observation, not verification: the verification slot is
+ * latest-wins, and a trailing `run({command: "git status"})` must not evict
+ * the canonical verifier's result.
+ */
+fn run_annotations() -> dict {
+  return {
+    kind: "execute",
+    side_effect_level: "process_exec",
+    completion_evidence_role: "observation",
+    arg_schema: {path_params: [], arg_aliases: {}, required: []},
+    capabilities: prepared_command_capabilities(),
+    command_runner: {
+      version: 2,
+      mode: "shell_or_argv",
+      policy_profile: "burin_agent_run",
+      timeout_param: "timeout_ms",
+    },
+    emits_artifacts: true,
+    result_readers: ["read_command_output"],
+  }
+}
+
+/**
+ * Annotation entry for `verify` — first-class active verification command.
+ *
+ * `completion_evidence_role: "verification"` is what puts a `verify` result in
+ * front of the completion judge. The judge is not shown the transcript; it is
+ * shown a bounded packet holding at most one mutation, one verification, and
+ * one problem, and a call reaches the verification slot only by declaring this
+ * role. `kind: "execute"` with `side_effect_level: "process_exec"` classifies
+ * as neither a mutation nor an observation, so without the declaration a
+ * passing `verify` is dropped from the packet entirely and the judge refuses a
+ * verified final for want of evidence it was never handed.
+ *
+ * `run` deliberately does NOT carry this role. The verification slot is
+ * latest-wins, so labelling the general-purpose shell tool would let a trailing
+ * `run({command: "git status"})` evict the canonical verifier's result.
+ */
+fn verify_annotations() -> dict {
+  return {
+    kind: "execute",
+    side_effect_level: "process_exec",
+    completion_evidence_role: "verification",
+    arg_schema: {path_params: ["cwd"], arg_aliases: {path: "cwd", dir: "cwd"}, required: []},
+    capabilities: prepared_command_capabilities(),
+    command_runner: {
+      version: 2,
+      mode: "shell",
+      policy_profile: "burin_agent_run",
+      timeout_param: "timeout_ms",
+    },
+    emits_artifacts: true,
+    result_readers: ["read_command_output"],
+  }
+}
+
+/**
+ * Annotation entry for `git` — write-capable git tool (commit/branch/open-PR).
+ *
+ * `kind: "execute"` because every operation runs a `git`/`gh`/`glab` command
+ * through command-runner v2 under Burin's command policy (mutating operations
+ * are approval-gated by the handler). No `path_params`: the args are structured
+ * git fields (`operation`, `message`, `paths`, ...), not a single edit-target
+ * path the VM constrains.
+ */
+fn git_annotations() -> dict {
+  return {
+    kind: "execute",
+    side_effect_level: "process_exec",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["operation"]},
+    capabilities: {permission: ["request"], process: ["exec"]},
+    command_runner: {
+      version: 2,
+      mode: "shell",
+      policy_profile: "burin_agent_run",
+      timeout_param: "timeout_ms",
+    },
+  }
+}
+
+/**
+ * Annotation entry for `poll_command` / `wait_command` / `kill_command` — the
+ * operations scoped to a handle an already-approved `run` returned.
+ *
+ * `kind: "execute"` because the model is still asking Harn to act on a live
+ * process, and the kind is what drives concurrent-dispatch eligibility and the
+ * tool-outcome sink's classification; a handle wait must not become eligible for
+ * parallel dispatch alongside the work it sequences behind.
+ *
+ * `side_effect_level` answers a different question: how much authority does
+ * THIS call request. The answer for a handle-scoped call is none. The process
+ * was authorized when the originating `run` was approved; polling it and
+ * waiting on it only read its status and output, and cancelling it is strictly
+ * less authority than letting the approved process keep running. Declaring
+ * `process_exec` made the evaluator read a poll as a fresh process execution,
+ * so `mode-prompt-write-side-effects` and `mode-auto-edit-side-effects` raised
+ * a second approval card for the command the user had just approved.
+ *
+ * The `process` capabilities stay declared: the capability ledger still records
+ * that these tools wait on and cancel processes. Only the approval tier moves.
+ * `with_background_command_tools` offers these three solely alongside `run`, so
+ * a roster's inferred ceiling is unaffected.
+ */
+fn background_command_annotations() -> dict {
+  return {
+    kind: "execute",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {handle: "handle_id"}, required: ["handle_id"]},
+    capabilities: {process: ["wait", "cancel"]},
+    command_runner: {version: 2, mode: "background_handle", policy_profile: "burin_agent_run"},
+    emits_artifacts: true,
+    result_readers: ["read_command_output"],
+  }
+}
+
+/**
+ * `tool_define` runtime-policy projection of `background_command_annotations()`.
+ *
+ * Two decoders read a side-effect tier for these tools: Harn's approval
+ * evaluator reads `CapabilityPolicy.tool_annotations` (this registry), and
+ * `harn_vm::tool_surface::tool_capability_policy_from_spec` re-derives one from
+ * the registered tool spec for workflow nodes. Reading the tier back off the
+ * annotation instead of restating it is what stops a run from getting
+ * `read_only` from one decoder and `process_exec` from the other.
+ */
+pub fn background_handle_runtime_policy() -> dict {
+  return {
+    side_effect_level: background_command_annotations()?.side_effect_level,
+    mutation_classification: "ambient_side_effect",
+    command_runner: "v2",
+    command_policy_profile: "burin_agent_run",
+  }
+}
+
+/**
+ * Annotation entry for `computer` — off-by-default computer-use tool that
+ * drives the mouse/keyboard and captures screenshots.
+ *
+ * `kind: "execute"` because the model asks Harn to perform an external action,
+ * but the side-effect level is Harn's dedicated `desktop_control` tier, not
+ * process execution. Synthetic keyboard/mouse input drives any application: it
+ * can paste secrets, dismiss dialogs, or type into upload/URL fields; each
+ * screenshot returns on-screen content to the model. The `desktop` capability
+ * and `desktop_control` level make Harn's policy guards treat this as a
+ * top-of-ladder egress/control surface. No `path_params`: the args are neutral
+ * action fields (`action`, `x`, `y`, `button`, `text`, `keys`, ...), not an
+ * edit-target path. This stays behind the off-by-default `agent.computer_use`
+ * flag as the outer exposure gate.
+ */
+fn computer_annotations() -> dict {
+  return {
+    kind: "execute",
+    side_effect_level: "desktop_control",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["action"]},
+    capabilities: {desktop: ["control", "screenshot"]},
+  }
+}
+
+/**
+ * Annotation entry for `read_command_output` — range reads over run output artifacts.
+ *
+ * `path` is deliberately not a workspace path parameter. It names a command
+ * artifact under the OS temp directory, which the workspace boundary refuses,
+ * and hostlib's reader admits only paths inside its own artifact namespace.
+ */
+fn read_command_output_annotations() -> dict {
+  return {
+    kind: "read",
+    side_effect_level: "read_only",
+    arg_schema: {
+      path_params: [],
+      arg_aliases: {output_path: "path", start: "offset", handle: "handle_id"},
+      required: [],
+    },
+    capabilities: {codeindex: ["read_range"], process: ["read_output"]},
+  }
+}
+
+/** Annotation entry for `bundle` — batched read-only dispatch. */
+fn bundle_annotations() -> dict {
+  return {
+    kind: "search",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["ops"]},
+    capabilities: {workspace: ["read_text"]},
+  }
+}
+
+/** Annotation entry for `code_bundle` — Code Mode composition over read-only bindings. */
+fn code_bundle_annotations() -> dict {
+  return {
+    kind: "think",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["snippet"]},
+    capabilities: {workspace: ["read_text", "list"]},
+  }
+}
+
+/** Annotation entry for `glob`, bounded workspace file discovery. */
+fn glob_annotations() -> dict {
+  return {
+    kind: "search",
+    side_effect_level: "read_only",
+    arg_schema: {
+      path_params: ["folder"],
+      arg_aliases: {query: "pattern", path: "pattern", max_results: "limit"},
+      required: ["pattern"],
+    },
+    capabilities: {workspace: ["list"]},
+  }
+}
+
+/** Annotation entry for `tool_schema` — introspect another tool. */
+fn tool_schema_annotations() -> dict {
+  return {
+    kind: "read",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["name"]},
+    capabilities: {},
+  }
+}
+
+/** Annotation entry for Harn stdlib runtime-introspection tools. */
+fn runtime_introspection_annotations() -> dict {
+  return {
+    kind: "read",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: []},
+    capabilities: {},
+  }
+}
+
+fn request_session_input_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "read_only",
+    approval: true,
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["name"]},
+    capabilities: {},
+  }
+}
+
+fn remove_session_input_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["name"]},
+    capabilities: {},
+  }
+}
+
+fn list_settings_annotations() -> dict {
+  return {
+    kind: "read",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: []},
+    capabilities: {settings: ["list"]},
+  }
+}
+
+/**
+ * `set_setting` writes the user's settings file, outside the workspace. It
+ * shares the edit tier's approval because the host writes only cosmetic
+ * preferences and refuses every key that decides what the agent may do, where
+ * content is sent, which alerts arrive, or whether a destructive action asks
+ * first; an untrusted workspace still denies it.
+ */
+fn set_setting_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "workspace_write",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["key", "value"]},
+    capabilities: {settings: ["set"]},
+  }
+}
+
+/**
+ * The assistant's folder tools. Listing is a read. Adding or removing a
+ * folder writes the person's trust ledger, outside the workspace; the host
+ * makes the change only for a folder the person typed this turn.
+ */
+fn folder_tool_annotations(operation: string) -> dict {
+  const read = operation == "list"
+  return {
+    kind: read ? "read" : "other",
+    side_effect_level: read ? "read_only" : "workspace_write",
+    arg_schema: {path_params: [], arg_aliases: {}, required: read ? [] : ["folder"]},
+    capabilities: {folders: [operation]},
+  }
+}
+
+fn authenticated_request_annotations() -> dict {
+  return {
+    kind: "execute",
+    side_effect_level: "network",
+    approval: true,
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["method", "url", "secret_headers"]},
+    capabilities: {network: ["http"]},
+  }
+}
+
+/** Annotation entry for `web_search` — external search. */
+fn web_search_annotations() -> dict {
+  return {
+    kind: "search",
+    side_effect_level: "network",
+    readOnlyHint: true,
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["query"]},
+    capabilities: {credentials: ["get"], network: ["http"]},
+  }
+}
+
+/** Annotation entry for `web_fetch` — external content fetch. */
+fn web_fetch_annotations() -> dict {
+  return {
+    kind: "fetch",
+    side_effect_level: "network",
+    readOnlyHint: true,
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["url"]},
+    capabilities: {network: ["http"]},
+  }
+}
+
+fn connected_service_read_annotations() -> dict {
+  return {
+    kind: "fetch",
+    side_effect_level: "network",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["action"]},
+    capabilities: {credentials: ["get"], network: ["http"]},
+  }
+}
+
+/**
+ * The generic connector projection. Unlike the purpose-built read tools it
+ * needs no credential capability: Harn's connector client holds the credential
+ * and no token crosses into the pipeline.
+ */
+fn projected_connector_read_annotations() -> dict {
+  return {
+    kind: "fetch",
+    side_effect_level: "network",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["service", "operation"]},
+    capabilities: {network: ["http"]},
+  }
+}
+
+fn connected_service_action_annotations() -> dict {
+  return {
+    kind: "execute",
+    side_effect_level: "network",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["summary"]},
+    capabilities: {
+      credentials: ["get"],
+      external_action: ["authorize", "execute", "list", "record"],
+      network: ["http"],
+      permission: ["request"],
+      protected_profile: ["disclose"],
+      runtime: ["pipeline_input"],
+    },
+  }
+}
+
+/**
+ * Annotation entry for `ask_user` — human-in-the-loop inquiry.
+ * `other` is intentional: the ACP vocabulary has no direct match for
+ * synchronous user interrogation; `approval: true` lets Harn keep this
+ * escalation channel during safe tool-surface narrowing.
+ */
+fn ask_user_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "read_only",
+    approval: true,
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["question"]},
+    capabilities: {},
+  }
+}
+
+/** Annotation entry for `subagent` — nested read-only delegation. */
+fn subagent_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["task"]},
+    // `agent_channel` marks this as a delegation ingress: the child agent's
+    // result is another agent's output (possibly poisoned by content it
+    // ingested), so the runtime's cross-agent zero-trust distrusts it by ORIGIN
+    // under directive authentication — provenance, not a keyword vocabulary.
+    capabilities: {workspace: ["read_text"], agent_channel: ["result"]},
+  }
+}
+
+/**
+ * Annotation entry for `dispatch` — write-capable PARALLEL fanout. The tool
+ * itself only spawns/joins children, but those children write the workspace,
+ * so the outer call carries a `workspace_write` ceiling (it must route through
+ * the same approval path as a direct edit). `kind: "other"` keeps it out of the
+ * read-only concurrent-dispatch class — a single dispatch call already runs its
+ * own internal wave concurrency, so it is never co-dispatched with siblings.
+ */
+fn dispatch_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "workspace_write",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["tasks"]},
+    // Delegation ingress (see `subagent`): child results are distrusted by
+    // origin under cross-agent zero-trust.
+    capabilities: {workspace: ["read_text", "write_text", "delete"], agent_channel: ["result"]},
+  }
+}
+
+/**
+ * Annotation entry for one assistant-coordinator worker tool, a host tool on
+ * the host's `workers.<operation>`. Starting, steering, answering and stopping
+ * a worker act on the user's behalf: a worker writes only its own worktree and
+ * branch, never the shared checkout, but a read-only ceiling never offers
+ * them. Reading the pool is a read.
+ */
+fn worker_tool_annotations(operation: string, required: list<string>) -> dict {
+  const read = operation == "list"
+  return {
+    kind: read ? "read" : "other",
+    side_effect_level: read ? "read_only" : "workspace_write",
+    arg_schema: {path_params: [], arg_aliases: {}, required: required},
+    capabilities: {workers: [operation]},
+  }
+}
+
+/**
+ * Annotation entry for `load_skill` — Harn built-in runtime tool that
+ * promotes a SKILL.md body into the next turn's system prompt. Pure
+ * meta-instruction with no workspace or process side effects.
+ */
+fn load_skill_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["name"]},
+    capabilities: {},
+  }
+}
+
+/**
+ * Annotation entry for `find` — qmode planner's combined filename +
+ * content search (one query, two-section result).
+ */
+fn find_annotations() -> dict {
+  return {
+    kind: "search",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["query"]},
+    capabilities: {workspace: ["list", "read_text"]},
+  }
+}
+
+/**
+ * Annotation entry for `read` — qmode planner's single-file read.
+ * The qmode planner's `read` is a path-centric raw file read, distinct
+ * from the agent loop's `look(intent: "read", ...)` line-range view.
+ */
+fn read_annotations() -> dict {
+  return {
+    kind: "read",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: ["path"], arg_aliases: {}, required: ["path"]},
+    capabilities: {workspace: ["read_text"]},
+  }
+}
+
+/**
+ * Annotation entry for `save_user_pref` — qmode planner's idempotent
+ * Profile Bulletin proposal. The host keeps proposals pending until a
+ * human accepts them, so plan mode can expose the tool under its
+ * read-only ceiling.
+ */
+fn save_user_pref_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["bullet"]},
+    capabilities: {dashboard: ["write_bulletin"]},
+  }
+}
+
+/**
+ * Annotation entry for `remember` — the assistant saves the user's
+ * own words into their every-project memory, which every later session reads
+ * into its prompt. That is a durable write of user state, so it sits with the
+ * dashboard writes at `workspace_write`: a read-only ceiling (plan mode,
+ * review) never offers it.
+ */
+fn remember_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "workspace_write",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["quote"]},
+  }
+}
+
+/**
+ * Annotation entry for `ask_question` — qmode planner's synchronous
+ * "one question for the user" tool. Routes through the
+ * `agent.request_planner_question` host capability and returns the
+ * user's answer as the tool result.
+ */
+fn ask_question_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["question"]},
+    capabilities: {agent: ["request_planner_question"]},
+  }
+}
+
+/**
+ * Annotation entry for `exit_plan_mode` — qmode planner's terminal
+ * "emit final plan and end the step" tool. Writes the plan envelope
+ * to disk via the planner's durable-state path, not the workspace, so
+ * the ceiling stays `read_only` to match how the qmode planner role
+ * is configured.
+ */
+fn exit_plan_mode_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["plan"]},
+    capabilities: {agent: ["plan_envelope.write"]},
+  }
+}
+
+/**
+ * Annotation entry for `emit_plan` — unified-loop plan-mode terminal
+ * tool. Surfaces the structured plan to the host (TUI / IDE / CLI)
+ * plan-approval UI and ends the turn. Schema-compatible with
+ * `first_order_plan` so plan-approval surfaces don't have to relearn
+ * the shape. Routes through `agent.emit_plan`; the side effect is the
+ * host pushing the plan onto a pending-approval slot, not a workspace
+ * write, so the ceiling stays `read_only`.
+ */
+fn emit_plan_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["plan"]},
+    capabilities: {agent: ["emit_plan"]},
+  }
+}
+
+/**
+ * Annotation entry for `emit_review` — unified-loop review-mode terminal
+ * tool. Writes the findings receipt and ends the turn. Executed inside the
+ * Harn VM (`executor: "harn"`), not handed to a host bridge, so headless — the
+ * surface review mode is built for — needs no new host capability to serve it.
+ * It writes one file, so it is classified `workspace_write` like every other
+ * writing tool. It is deliberately NOT given a bespoke severity word: an
+ * unrecognized level would match no policy row and read as unrestricted.
+ */
+fn emit_review_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "workspace_write",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["findings"]},
+    capabilities: {},
+  }
+}
+
+fn read_review_diff_annotations() -> dict {
+  return {
+    kind: "read",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["start_byte"]},
+    capabilities: {},
+  }
+}
+
+/**
+ * Annotation entry for the Harn stdlib `agent_progress` tool. The tool is
+ * injected by `agent_loop({progress_tool: ...})` once the pinned Harn binary
+ * includes std/agent/progress; keeping the annotation here lets Burin policy
+ * and renderers classify it as a non-mutating thought/progress update.
+ */
+fn agent_progress_annotations() -> dict {
+  return {
+    kind: "think",
+    side_effect_level: "read_only",
+    progress: true,
+    arg_schema: {path_params: [], arg_aliases: {}, required: []},
+    capabilities: {},
+  }
+}
+
+pub fn dashboard_mutation_policy() -> dict {
+  return {side_effect_level: "workspace_write", mutation_classification: "workspace_write"}
+}
+
+fn dashboard_annotations(op: string, side_effect_level: string, required: list = []) -> dict {
+  return {
+    kind: "other",
+    side_effect_level: side_effect_level,
+    arg_schema: {path_params: [], arg_aliases: {}, required: required},
+    capabilities: {dashboard: [op]},
+  }
+}
+
+fn dashboard_get_state_annotations() -> dict {
+  return dashboard_annotations("get_state", "read_only")
+}
+
+fn dashboard_patch_state_annotations() -> dict {
+  return dashboard_annotations("patch_state", "workspace_write", ["payload"])
+}
+
+fn dashboard_create_task_annotations() -> dict {
+  return dashboard_annotations("create_task", "workspace_write", ["title"])
+}
+
+fn dashboard_update_task_annotations() -> dict {
+  return dashboard_annotations("update_task", "workspace_write", ["card_id"])
+}
+
+fn dashboard_open_canvas_annotations() -> dict {
+  return dashboard_annotations("open_canvas", "workspace_write")
+}
+
+fn dashboard_attach_widget_annotations() -> dict {
+  return dashboard_annotations(
+    "attach_widget",
+    "workspace_write",
+    ["card_id", "widget_id", "title", "manifest"],
+  )
+}
+
+fn dashboard_schedule_job_annotations() -> dict {
+  return dashboard_annotations("schedule_job", "workspace_write", ["title"])
+}
+
+fn dashboard_write_bulletin_annotations() -> dict {
+  return dashboard_annotations("write_bulletin", "workspace_write", ["bullet"])
+}
+
+/**
+ * Annotation entry for `noop` — test-only stub used by the ACP event
+ * stream and lifecycle hook fixtures. Has no side effects; declared
+ * here so fixtures can attach the canonical registry instead of
+ * inlining shape duplicates per test.
+ */
+fn noop_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: []},
+    capabilities: {},
+  }
+}
+
+/**
+ * Annotation entry for `delegate` — capability-scope test fixture that
+ * spawns a child agent via `sub_agent_run`. Modeled the same way as
+ * `subagent`: `other` kind, read-only ceiling because the child has
+ * no write or execute surface.
+ */
+fn delegate_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["task"]},
+    // Delegation ingress (see `subagent`): child results are distrusted by
+    // origin under cross-agent zero-trust.
+    capabilities: {workspace: ["read_text"], agent_channel: ["result"]},
+  }
+}
+
+/**
+ * Annotation entry for `investigate` — sub-agent test fixture that
+ * delegates a read-only investigation. Same shape as `delegate` /
+ * `subagent`, named differently to exercise the catalog's
+ * tool-name-agnostic dispatch.
+ */
+fn investigate_annotations() -> dict {
+  return {
+    kind: "other",
+    side_effect_level: "read_only",
+    arg_schema: {path_params: [], arg_aliases: {}, required: ["question"]},
+    // Delegation ingress (see `subagent`): child results are distrusted by
+    // origin under cross-agent zero-trust.
+    capabilities: {workspace: ["read_text"], agent_channel: ["result"]},
+  }
+}
+
+/**
+ * The canonical tool-annotations registry. Every tool burin exposes
+ * through `tool_contracts()` must have an entry here. The split workflow
+ * runtime graph builders attach this dict to each stage's
+ * `CapabilityPolicy.tool_annotations` so the VM has the per-tool metadata
+ * it needs for policy decisions.
+ *
+ * Includes:
+ *   - the agent-loop tool surface (search/scan_workspace/look/edit/run_codemod/scaffold/run/...)
+ *   - the qmode planner surface (find/read/save_user_pref/ask_question/
+ *     exit_plan_mode)
+ *   - the Harn built-in `load_skill` runtime tool
+ *   - the test-fixture stubs (noop/delegate/investigate) that share
+ *     surface shape with real tools but live only inside Harn test
+ *     pipelines
+ */
+pub fn tool_annotations_registry() -> dict {
+  return {
+    search: search_annotations() + {title: "Search the workspace"},
+    scan_workspace: scan_workspace_annotations() + {title: "Scan code with rules"},
+    look: look_annotations() + {title: "Read a file or folder"},
+    edit: edit_annotations() + {title: "Edit a file"},
+    delete: delete_annotations() + {title: "Delete a file"},
+    run_codemod: run_codemod_annotations() + {title: "Run a codemod"},
+    rename_symbol: rename_symbol_annotations() + {title: "Rename a symbol"},
+    move_symbol: move_symbol_annotations() + {title: "Move a symbol"},
+    extract_function: extract_function_annotations() + {title: "Extract a function"},
+    change_signature: change_signature_annotations() + {title: "Change a signature"},
+    find_references: find_references_annotations() + {title: "Find references"},
+    scaffold: scaffold_annotations() + {title: "Create files from a template"},
+    run: run_annotations() + {title: "Run a command"},
+    verify: verify_annotations() + {title: "Run the checks"},
+    git: git_annotations() + {title: "Use git"},
+    poll_command: background_command_annotations() + {title: "Check a running command"},
+    wait_command: background_command_annotations() + {title: "Wait for a command"},
+    kill_command: background_command_annotations() + {title: "Stop a command"},
+    computer: computer_annotations() + {title: "Use the computer"},
+    read_command_output: read_command_output_annotations() + {title: "Read command output"},
+    bundle: bundle_annotations() + {title: "Bundle files"},
+    code_bundle: code_bundle_annotations() + {title: "Bundle code for review"},
+    glob: glob_annotations() + {title: "Find files by name"},
+    tool_schema: tool_schema_annotations() + {title: "Look up a tool"},
+    current_model: runtime_introspection_annotations() + {title: "Check the current model"},
+    current_provider: runtime_introspection_annotations() + {title: "Check the current provider"},
+    current_context_window: runtime_introspection_annotations()
+      + {title: "Check the context window"},
+    current_harn_version: runtime_introspection_annotations() + {title: "Check the Harn version"},
+    current_harness: runtime_introspection_annotations() + {title: "Check the harness"},
+    web_search: web_search_annotations() + {title: "Search the web"},
+    web_fetch: web_fetch_annotations() + {title: "Fetch a web page"},
+    list_session_inputs: runtime_introspection_annotations() + {title: "List session inputs"},
+    request_session_input: request_session_input_annotations() + {title: "Ask for a session input"},
+    remove_session_input: remove_session_input_annotations() + {title: "Remove a session input"},
+    authenticated_request: authenticated_request_annotations()
+      + {title: "Call a connected service"},
+    list_settings: list_settings_annotations() + {title: "List Burin settings"},
+    list_folders: folder_tool_annotations("list") + {title: "List my folders"},
+    add_folder: folder_tool_annotations("add") + {title: "Add a folder"},
+    remove_folder: folder_tool_annotations("remove") + {title: "Stop using a folder"},
+    set_setting: set_setting_annotations() + {title: "Change a Burin setting"},
+    find_flights: connected_service_read_annotations() + {title: "Find flights"},
+    book_test_flight: connected_service_action_annotations() + {title: "Book a test flight"},
+    check_calendar: connected_service_read_annotations() + {title: "Check the calendar"},
+    change_calendar: connected_service_action_annotations() + {title: "Change the calendar"},
+    read_email: connected_service_read_annotations() + {title: "Read email"},
+    change_email: connected_service_action_annotations() + {title: "Change email"},
+    read_connected_service: projected_connector_read_annotations()
+      + {title: "Read a connected service"},
+    [ASK_USER_TOOL]: ask_user_annotations() + {title: "Ask you a question"},
+    subagent: subagent_annotations() + {title: "Start a subagent"},
+    dispatch: dispatch_annotations() + {title: "Hand off a task"},
+    start_worker: worker_tool_annotations("start", ["task", "goal"]) + {title: "Start a worker"},
+    worker_status: worker_tool_annotations("list", []) + {title: "Check workers"},
+    steer_worker: worker_tool_annotations("steer", ["id", "text"]) + {title: "Steer a worker"},
+    answer_worker: worker_tool_annotations("answer", ["id", "request_id", "outcome"])
+      + {title: "Answer a worker"},
+    stop_workers: worker_tool_annotations("stop", []) + {title: "Stop workers"},
+    merge_workers: worker_tool_annotations("merge", []) + {title: "Merge workers' work"},
+    load_skill: load_skill_annotations() + {title: "Load a skill"},
+    find: find_annotations() + {title: "Find files"},
+    read: read_annotations() + {title: "Read a file"},
+    save_user_pref: save_user_pref_annotations() + {title: "Save a preference"},
+    remember: remember_annotations() + {title: "Remember this"},
+    ask_question: ask_question_annotations() + {title: "Ask a question"},
+    exit_plan_mode: exit_plan_mode_annotations() + {title: "Finish planning"},
+    emit_plan: emit_plan_annotations() + {title: "Propose a plan"},
+    emit_review: emit_review_annotations() + {title: "Submit a review"},
+    read_review_diff: read_review_diff_annotations() + {title: "Read the review diff"},
+    agent_progress: agent_progress_annotations() + {title: "Report progress"},
+    dashboard_get_state: dashboard_get_state_annotations() + {title: "Read the dashboard"},
+    dashboard_patch_state: dashboard_patch_state_annotations() + {title: "Update the dashboard"},
+    dashboard_create_task: dashboard_create_task_annotations() + {title: "Create a dashboard task"},
+    dashboard_update_task: dashboard_update_task_annotations() + {title: "Update a dashboard task"},
+    dashboard_open_canvas: dashboard_open_canvas_annotations() + {title: "Open a canvas"},
+    dashboard_attach_widget: dashboard_attach_widget_annotations() + {title: "Attach a widget"},
+    dashboard_schedule_job: dashboard_schedule_job_annotations() + {title: "Schedule a job"},
+    dashboard_write_bulletin: dashboard_write_bulletin_annotations() + {title: "Write a bulletin"},
+    noop: noop_annotations() + {title: "Do nothing"},
+    delegate: delegate_annotations() + {title: "Delegate a task"},
+    investigate: investigate_annotations() + {title: "Investigate"},
+  }
+}
+
+/**
+ * The tool names whose annotation declares a workspace WRITE side effect — the
+ * tools that can change files on disk. Derived from the registry's
+ * `side_effect_level` rather than hand-listed, so a new write-capable tool joins
+ * this set the moment it is annotated. Consumers that must decide "did any
+ * write-capable call actually reach the executor?" (eval failure classification,
+ * for one) read this instead of matching tool names by hand.
+ */
+pub fn workspace_write_tool_names() -> list<string> {
+  const registry = tool_annotations_registry()
+  let names: list<string> = []
+  for name in keys(registry).sorted() {
+    if to_string(registry[name]?.side_effect_level ?? "") == "workspace_write" {
+      names = names + [name]
+    }
+  }
+  return names
+}

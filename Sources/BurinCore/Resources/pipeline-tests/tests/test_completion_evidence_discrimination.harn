@@ -1,0 +1,103 @@
+// tests/test_completion_evidence_discrimination.harn
+//
+// The falsifier for lib/runtime/completion-evidence: a green-on-base verify must
+// not pin `done` from the first write.
+//
+// A declared verifier the model ran GREEN before touching anything was already
+// passing on the untouched tree. Running it again after the write returns the
+// same green, so honoring it as `verified_after_write` lets any write complete
+// the session. Each veto case here is paired with a control that must still
+// return `verified_after_write`, so the guard cannot pass by vetoing everything.
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/completion-judge"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+const DISCRIMINATION_VERIFY: string = "pytest -q tests/test_calc.py"
+
+fn green_run(command: string) -> dict {
+  return {
+    role: "tool",
+    name: "run",
+    content: "Command succeeded (exit 0): ${command}\n5 passed in 0.20s",
+  }
+}
+
+fn red_run(command: string) -> dict {
+  return {
+    role: "tool",
+    name: "run",
+    content: "Command failed (exit 1): ${command}\n4 passed, 1 failed in 0.21s",
+  }
+}
+
+fn source_edit() -> dict {
+  return {role: "tool", name: "edit", content: "Updated src/calc.py"}
+}
+
+fn done_message() -> dict {
+  return {role: "assistant", content: "<done>${done_sentinel()}</done>"}
+}
+
+/** Declare the verifier on a fresh session with an unspent veto budget. */
+fn discrimination_payload(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  messages: list,
+) -> dict {
+  reset_session_goal(harness.agent, session_id)
+  harness.runtime.store_set("burin.completion_gate.${session_id}.veto_count", nil)
+  harness.runtime.store_set("burin.completion_gate.${session_id}.no_write_veto_count", nil)
+  const _ = seed_session_goal(
+    harness.agent,
+    session_id,
+    "Fix the rounding bug in calc",
+    {verify_command: DISCRIMINATION_VERIFY},
+  )
+  return workflow_completion_gate_payload(messages) + {session_id: session_id}
+}
+
+fn discrimination_status(harness: Harness, session_id: string, messages: list) -> dict {
+  return burin_completion_verification_status(
+    harness,
+    discrimination_payload(pick(harness, ["agent", "runtime"]), session_id, messages),
+  )
+}
+
+pipeline test_verify_first_run_after_the_write_still_completes(harness: Harness, task: any) {
+  // CONTROL: no pre-write green was observed, so nothing changes.
+  const sid = "completion-evidence-verify-only-after-write"
+  const status = discrimination_status(
+    harness,
+    sid,
+    [source_edit(), green_run(DISCRIMINATION_VERIFY), done_message()],
+  )
+  assert(
+    status.ok && status.reason == "verified_after_write",
+    "a verify first run AFTER the write is unaffected by the guard: ${json_stringify(status)}",
+  )
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_one_observed_red_retires_the_pre_write_green(harness: Harness, task: any) {
+  // CONTROL: the verifier failed once, so it demonstrably discriminates on this
+  // task and its later green is real evidence.
+  const sid = "completion-evidence-red-retires-concern"
+  const status = discrimination_status(
+    harness,
+    sid,
+    [
+      green_run(DISCRIMINATION_VERIFY),
+      source_edit(),
+      red_run(DISCRIMINATION_VERIFY),
+      source_edit(),
+      green_run(DISCRIMINATION_VERIFY),
+      done_message(),
+    ],
+  )
+  assert(
+    status.ok && status.reason == "verified_after_write",
+    "an observed red proves the verifier discriminates, so the later green counts: ${json_stringify(status)}",
+  )
+  reset_session_goal(harness.agent, sid)
+}

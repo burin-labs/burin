@@ -1,0 +1,289 @@
+[package]
+name = "burin_code"
+version = "0.1.0"
+
+[lint.severity]
+unused-pipeline-input = "error"
+
+[rules]
+ruleDirs = ["scripts/harn-lint-rules"]
+
+# Checked projection of scripts/test-harn-file.harn's focused test owner.
+[tests]
+roots = [
+  { path = "scripts/tests", recursive = false, pattern = "test_*.harn", exclude = [] },
+  { path = "Sources/BurinCore/Resources/pipeline-tests/tests", recursive = false, pattern = "test_*.harn", exclude = ["test_fixtures.harn"] },
+]
+
+[workspace]
+pipelines = ["Sources/BurinCore/Resources/pipelines"]
+
+[skills]
+paths = ["Sources/BurinCore/Resources/pipelines/lib/skills"]
+
+[check]
+# Static type-check ceiling across all embedders. Runtime ACP clients must
+# advertise their concrete host surface instead.
+host_capabilities_path = "Sources/BurinCore/Resources/harn-static-check-capabilities.json"
+
+# Burin's production embedder owns the privileged `host_call` wiring. This is
+# a real capability grant consumed by file-backed check, test, run, ACP, MCP,
+# A2A, and site paths; each runtime still decides which host calls it provides.
+trusted_host_dispatch = true
+# Suppress preflight warnings for tool host_capability bindings whose
+# Swift backing lives in CoreToolExecutor.toolHandlers rather than
+# HarnHostServer's host_call dispatcher (web.search, web.fetch). These
+# tools declare executor: "host_bridge" so Harn ≥ v0.7.44 accepts the
+# handlerless registration; their capability label is metadata for ACP
+# tagging, not a host_call destination, and adding them to the host
+# capabilities manifest would mislead check-harn-host-surface.ts into
+# expecting a Swift host_call backing that doesn't (and shouldn't) exist.
+preflight_allow = ["web.search", "web.fetch"]
+
+# Refactor-safe roots for `.harn.prompt` assets — see harn#742.
+# `render_prompt("@partials/foo.harn.prompt", ...)` resolves to
+# `Sources/BurinCore/Resources/pipelines/partials/foo.harn.prompt` regardless
+# of where the calling shard lives, so moving a caller never silently breaks
+# its prompt references. `harn check` validates `@`-paths at preflight time.
+[asset_roots]
+partials = "Sources/BurinCore/Resources/pipelines/partials"
+prompts  = "Sources/BurinCore/Resources/pipelines"
+
+# Burin-private routes that are ahead of Harn's bundled capability matrix.
+# These rows are intentionally exact/narrow because Harn capability lookup is
+# first-match-wins, not a field-wise merge with built-in provider rules.
+# Burin's full edit union loses required fields on this exact Q4 route, even
+# though Harn's smaller native-tool fixtures pass. Keep native capability for
+# explicit probes, but select text for every ordinary alias/default/raw call.
+[[capabilities.provider.llamacpp]]
+model_match = "qwen3.6-35b-a3b-ud-q4-k-xl"
+extends = true
+preferred_tool_format = "text"
+tool_mode_parity = "native_unreliable"
+
+[[capabilities.provider.dashscope]]
+model_match = "qwen3.6-plus"
+extends = true
+native_tools = true
+preferred_tool_format = "native"
+structured_output = "native"
+thinking_modes = ["enabled"]
+auto_reasoning_overrides = { agent = "off", verify = "off", code = "off" }
+preserve_thinking = true
+vision_supported = true
+server_parser = "none"
+honors_chat_template_kwargs = true
+recommended_endpoint = "/v1/chat/completions"
+text_tool_wire_format_supported = true
+thinking_disable_directive = "/no_think"
+prefers_xml_scaffolding = false
+prefers_markdown_scaffolding = true
+structured_output_mode = "delimited"
+supports_assistant_prefill = false
+prefers_role_developer = false
+prefers_xml_tools = false
+thinking_block_style = "inline"
+
+# Older OpenRouter Claude families only. Newer families take Harn's measured
+# route values (Fable 5.2 is effort-only with native JSON output).
+[[capabilities.provider.openrouter]]
+model_match = ["anthropic/claude-opus-*", "anthropic/claude-sonnet-*", "anthropic/claude-haiku-*", "anthropic/claude-fable-5", "anthropic/claude-fable-5.1*"]
+extends = true
+native_tools = true
+preferred_tool_format = "native"
+prompt_caching = true
+vision_supported = true
+audio_supported = true
+pdf_supported = true
+structured_output = "tool_use"
+thinking_modes = ["adaptive"]
+text_tool_wire_format_supported = true
+prefers_xml_scaffolding = true
+prefers_markdown_scaffolding = false
+structured_output_mode = "xml_tagged"
+prefers_role_developer = false
+prefers_xml_tools = true
+thinking_block_style = "thinking_blocks"
+
+[[capabilities.provider.openrouter]]
+model_match = "qwen/qwen3.6-35b-a3b"
+extends = true
+native_tools = true
+preferred_tool_format = "native"
+structured_output = "native"
+thinking_modes = ["enabled"]
+reasoning_none_supported = true
+auto_reasoning_overrides = { agent = "off", verify = "off", code = "off" }
+preserve_thinking = true
+vision_supported = true
+server_parser = "none"
+honors_chat_template_kwargs = false
+recommended_endpoint = "/v1/chat/completions"
+text_tool_wire_format_supported = true
+thinking_disable_directive = "/no_think"
+prefers_xml_scaffolding = false
+prefers_markdown_scaffolding = true
+structured_output_mode = "delimited"
+supports_assistant_prefill = false
+prefers_role_developer = false
+prefers_xml_tools = false
+thinking_block_style = "inline"
+
+[[capabilities.provider.openrouter]]
+model_match = "qwen/qwen3.6-plus*"
+extends = true
+native_tools = true
+preferred_tool_format = "native"
+structured_output = "native"
+thinking_modes = ["enabled"]
+reasoning_none_supported = true
+auto_reasoning_overrides = { agent = "off", verify = "off", code = "off" }
+preserve_thinking = true
+vision_supported = true
+server_parser = "none"
+honors_chat_template_kwargs = false
+recommended_endpoint = "/v1/chat/completions"
+text_tool_wire_format_supported = true
+thinking_disable_directive = "/no_think"
+prefers_xml_scaffolding = false
+prefers_markdown_scaffolding = true
+structured_output_mode = "delimited"
+supports_assistant_prefill = false
+prefers_role_developer = false
+prefers_xml_tools = false
+thinking_block_style = "inline"
+
+# OpenRouter GPT-OSS 120B has NO Burin capability row on purpose. Harn's
+# `openai/gpt-oss-*` glob row owns it, and Harn's row is strictly better
+# specified: it declares `reasoning_disable_supported = false` (a 2026-06-13
+# live probe on this exact route found `reasoning {enabled:false}` returned 0
+# tool_calls and null completion_tokens, because gpt-oss emits tool calls inside
+# the Harmony reasoning channel), `reasoning_effort_supported = true` with
+# effort levels, `thinking_block_style = "reasoning_summary"`, the
+# `openrouter_provider_order = ["Cerebras","Groq"]` allowlist against the
+# sub-provider lottery, and `serving_precision = "trusted"`.
+#
+# Burin used to carry an exact `openai/gpt-oss-120b` row here. Capability lookup
+# is FIRST-MATCH-WINS with user overrides consulted before builtins and NO
+# field-wise merge, so that row beat Harn's glob outright and silently dropped
+# every field it did not restate — flipping `reasoning_disable_supported` back
+# to true, `reasoning_effort_supported` to false, `thinking_modes` to
+# ["enabled"], `thinking_block_style` to "none", and `serving_precision` to
+# "unverified". It re-permitted the exact directive Harn disabled to prevent
+# billed empty completions, on the route where that failure class was measured.
+# Deleting it changes no tool-format field (`native_tools = false`,
+# `preferred_tool_format = "text"` are identical either way) and restores the
+# rest. If you need a Burin-specific field on this route, add it with
+# `extends = true` so the other fields keep resolving from Harn.
+
+[[capabilities.provider.fireworks]]
+model_match = "accounts/fireworks/models/qwen3p6-plus"
+extends = true
+native_tools = true
+preferred_tool_format = "native"
+structured_output = "native"
+thinking_modes = ["enabled"]
+auto_reasoning_overrides = { agent = "off", verify = "off", code = "off" }
+preserve_thinking = true
+vision_supported = true
+server_parser = "none"
+honors_chat_template_kwargs = true
+recommended_endpoint = "/v1/chat/completions"
+text_tool_wire_format_supported = true
+thinking_disable_directive = "/no_think"
+prefers_xml_scaffolding = false
+prefers_markdown_scaffolding = true
+structured_output_mode = "delimited"
+supports_assistant_prefill = false
+prefers_role_developer = false
+prefers_xml_tools = false
+thinking_block_style = "inline"
+
+[[capabilities.provider.together]]
+model_match = "Qwen/Qwen3.6-Plus"
+extends = true
+native_tools = true
+preferred_tool_format = "native"
+structured_output = "native"
+thinking_modes = ["enabled"]
+auto_reasoning_overrides = { agent = "off", verify = "off", code = "off" }
+preserve_thinking = true
+vision_supported = true
+server_parser = "none"
+honors_chat_template_kwargs = true
+recommended_endpoint = "/v1/chat/completions"
+text_tool_wire_format_supported = true
+thinking_disable_directive = "/no_think"
+prefers_xml_scaffolding = false
+prefers_markdown_scaffolding = true
+structured_output_mode = "delimited"
+supports_assistant_prefill = false
+prefers_role_developer = false
+prefers_xml_tools = false
+thinking_block_style = "inline"
+
+# Ollama gemma4 has NO Burin capability row on purpose, for the same reason
+# gpt-oss-120b above does not: Harn's own rows already say everything Burin
+# wanted, and restating a Harn fact stops tracking it.
+#
+# Two full (non-`extends`) blocks matching `gemma4:12b*` and `gemma4*` used to
+# live here. They arrived in a bulk import that copied Harn's rows
+# field-for-field instead of declaring what Burin meant to change. Because a
+# block without `extends = true` restates every capability field and lookup is
+# first-match-wins with no field-wise merge, the copy froze Harn's June answer
+# on all ten `gemma4*` routes.
+#
+# It then went stale in a self-consistent way, which is why nothing noticed.
+# Harn measures these routes as not reasoning at all: `reasoning.modes = []`,
+# `effort_supported = false`, `preserve_thinking = false`, and therefore
+# `thinking_block_style = "none"`. The frozen copy asserted the opposite pair,
+# `thinking_modes = ["enabled"]` with `thinking_block_style = "inline"`, and no
+# measurement backing either appears anywhere in this tree. Only the
+# second of those two fields is inside the override gate's guarded set
+# (`tool_support` and `format_preferences`), so the gate reported the thinking
+# style and the reasoning-mode half stayed invisible.
+#
+# Deleting the blocks changes no tool-format field. Harn's rows independently
+# say `native = false`, `text = true`, `preferred_format = "text"`,
+# `parity = "text_only"` for all ten routes, so the `native_tools = false` and
+# `preferred_tool_format = "text"` the blocks pinned were already Harn's answer.
+# What deletion restores is the reasoning shape and the thinking style, and it
+# keeps `vision_supported` resolving from Harn per route rather than from one
+# hand-copied glob. If a gemma4 route ever needs a Burin-specific field, add it
+# with `extends = true` so the rest keeps resolving from Harn.
+
+[[hooks]]
+event = "PreAgentTurn"
+pattern = "session.id"
+handler = "burin_code::remember_current_session"
+
+[[hooks]]
+event = "PreToolUse"
+pattern = "*"
+handler = "burin_code::enforce_stage_tool_gate"
+
+# Delegate PreToolUse / PostToolUse to the Swift host hook engine for every
+# tool. Replaces the per-handler `hooked_*_handler` wrappers that previously
+# lived in lib/tools/surface.harn and called `host_execute_hook` from each
+# tool body. Registering once at the manifest level means the host hook
+# engine sees every tool dispatch — Harn-handled (search/edit/run/look/
+# scaffold/bundle/subagent) and host-bridged (web_search/web_fetch/ask_user)
+# alike — through the same code path.
+[[hooks]]
+event = "PreToolUse"
+pattern = "*"
+handler = "burin_code::delegate_pre_tool_use_to_host"
+
+[[hooks]]
+event = "PostToolUse"
+pattern = "*"
+handler = "burin_code::delegate_post_tool_use_to_host"
+
+[dependencies]
+burin-ci-checks = { git = "https://github.com/burin-labs/.github", rev = "833740396d995c2c4d29268eb35e3b7cf9fa1592" }
+harn-github-connector = { git = "https://github.com/burin-labs/harn-github-connector", tag = "v0.19.0", registry = "https://packages.harnlang.com/harn-package-index.toml", registry_name = "@burin/github-connector", registry_version = "0.19.0", registry_commit = "9b6eb87ddcd70b02c7dc1102e4f0d29a9f461a69", registry_provenance = "https://github.com/burin-labs/harn-github-connector/releases/tag/v0.19.0" }
+harn-duffel-connector = { git = "https://github.com/burin-labs/harn-duffel-connector", rev = "cab58af1e9026fd1e23494116069c45b93afa6c2" }
+harn-google-workspace-connector = { git = "https://github.com/burin-labs/harn-google-workspace-connector", rev = "fa5ee4967d1b5ca77d7ddca36d821131a68bf17b" }
+harn-gitlab-connector = { git = "https://github.com/burin-labs/harn-gitlab-connector", rev = "4c8833a6df51235bb48e14b71e986e9e39dd2ea1" }
+harn-buildkite-connector = { git = "https://github.com/burin-labs/harn-buildkite-connector", rev = "47d2da6a11dbebb236a7dc8922f5756511c50ff1" }
+harn-circleci-connector = { git = "https://github.com/burin-labs/harn-circleci-connector", rev = "398fda119ad5810de7becb91984d58d7fe15cfed" }

@@ -1,0 +1,14 @@
+/** Product identity for outbound agent HTTP requests. */
+pub const BURIN_USER_AGENT = "BurinCode/1.0"
+
+/** Preserve an explicitly supplied User-Agent regardless of header casing. */
+pub fn with_http_identity(headers: dict, secret_headers: dict) -> dict {
+  for group in [headers, secret_headers] {
+    for header in group {
+      if header.key.lower() == "user-agent" {
+        return headers
+      }
+    }
+  }
+  return headers + {"User-Agent": BURIN_USER_AGENT}
+}

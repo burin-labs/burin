@@ -1,0 +1,77 @@
+import { session_model_input } from "../../pipelines/lib/runtime/model-selection"
+
+pipeline test_server_route_fills_missing_model_selection() {
+  const input = {selected_provider: "", selected_model: ""}
+  const server = {provider: "anthropic", model: "claude-sonnet-5-5", tool_format: "native"}
+  const result = session_model_input(input, server)
+  assert(result.selected_provider == "anthropic", "server provider reaches the turn")
+  assert(result.selected_model == "claude-sonnet-5-5", "server model reaches the turn")
+  assert(result.selected_tool_format == "native", "server format reaches the turn")
+}
+
+pipeline test_explicit_session_selection_is_not_replaced_by_server_default() {
+  const input = {
+    selected_provider: "local",
+    selected_model: "local-model",
+    selected_tool_format: "json",
+  }
+  const server = {provider: "anthropic", model: "claude-sonnet-5-5", tool_format: "native"}
+  assert_eq(
+    session_model_input(input, server),
+    input,
+    "explicit host selection remains authoritative",
+  )
+}
+
+pipeline test_unresolved_server_route_does_not_fabricate_a_selection() {
+  const input = {selected_provider: "", selected_model: ""}
+  assert_eq(session_model_input(input, {}), input, "missing server route stays unresolved")
+}
+
+pipeline test_explicit_format_and_partial_host_selection_remain_authoritative() {
+  const server = {provider: "anthropic", model: "claude-sonnet-5-5", tool_format: "native"}
+  const pinned = session_model_input({selected_tool_format: "json"}, server)
+  assert(pinned.selected_tool_format == "json", "explicit format wins over the route default")
+  const partial = {selected_provider: "openai", selected_model: ""}
+  assert_eq(session_model_input(partial, server), partial, "do not combine two providers' routes")
+  const same_provider = session_model_input({selected_provider: "anthropic"}, server)
+  assert(same_provider.selected_model == "claude-sonnet-5-5", "fill a matching provider's model")
+}
+
+pipeline test_server_route_reaches_the_production_agent_turn(harness: Harness) {
+  const root = path_normalize(path_join(harness.fs.cwd(), "../../../../.."))
+  const home = harness.env.get("BURIN_HOME")
+    ?? path_join(harness.fs.workspace_temp_dir(), "served-model-route-home")
+  const empty_flags = path_join(home, "served-model-route-empty-flags.json")
+  const run = harness.process.run(
+    {
+      program: path_join(root, "Sources/BurinCore/Resources/bin/harn"),
+      args: [
+        "test",
+        "Sources/BurinCore/Resources/pipeline-tests/fixtures/served_model_route_probe.harn",
+      ],
+      cwd: root,
+      env_mode: "replace",
+      env: {
+        PATH: harness.env.get("PATH") ?? "/usr/bin:/bin",
+        HARN_LLM_PROVIDER: "anthropic",
+        HARN_LLM_CALLS_DISABLED: "1",
+        // The wrapper owns the prewarmed cache; a private cold graph can
+        // consume the subprocess deadline before its assertions execute.
+        HARN_CACHE_DIR: harness.env.get("HARN_CACHE_DIR")
+          ?? path_join(root, ".harn", "served-model-route-test-cache"),
+        BURIN_HOME: home,
+        BURIN_FLAGS_FILE: harness.env.get("BURIN_FLAGS_FILE") ?? empty_flags,
+        BURIN_FLAGS_LOCAL_FILE: harness.env.get("BURIN_FLAGS_LOCAL_FILE") ?? empty_flags,
+        TMPDIR: harness.env.get("TMPDIR") ?? harness.fs.workspace_temp_dir(),
+      },
+      timeout_ms: 90000,
+    },
+  )
+  assert(
+    run.success,
+    "server default-model route probe failed: "
+      + to_string(run.stdout ?? "")
+      + to_string(run.stderr ?? ""),
+  )
+}

@@ -1,0 +1,310 @@
+import { estimate_text_tokens } from "std/llm/budget"
+import { disclosure_skill_recovery } from "./disclosure"
+import { root_glob_has, root_has } from "./project-probe"
+
+// Short SKILL.md card rendering for `skill-activation.harn`.
+//
+// This module owns presentation, budget ordering, and optional `paths:`
+// relevance hints. Detection stays in `skill-activation.harn`; callers pass
+// already-selected skill entries in and receive a compact prompt block plus
+// structured diagnostics.
+// Header copy lives in one place so the bootstrap section, the legacy
+// system-prompt builder, and any future caller render exactly the same
+// "## Skill cards" block. The meta-instruction wording is the
+// load-bearing contract in #408 acceptance: the model has to recognize
+// `load_skill({ name: "<skill-id>" })` as the way to promote a full body.
+const LANGUAGE_CARDS_HEADER: string = "## Skill cards"
+
+const LANGUAGE_CARDS_INSTRUCTION: string =
+  "These compact cards match detected project languages, tools, and environment signals. If you need extended guidance for any of these, call `load_skill({ name: \"<skill-id>\" })`; the full body will appear in a subsequent turn. The user's instructions take precedence over a skill's guidance."
+
+const SKILL_CARD_PRIORITIES: dict = {
+  "zsh-scripting": 5,
+  "fish-scripting": 5,
+  "bash-scripting": 5,
+  "rust-scripting": 10,
+  "typescript-scripting": 10,
+  "python-scripting": 10,
+  "go-scripting": 10,
+  "swift-scripting": 10,
+  "scala-scripting": 10,
+  "kotlin-scripting": 10,
+  "zig-scripting": 10,
+  "environment-secrets": 15,
+  "remote-environment-ops": 18,
+  "codebase-etiquette": 20,
+  git: 20,
+  "git-worktrees": 20,
+  "github-pr-lifecycle": 25,
+  "pr-green": 25,
+  "review-feedback": 25,
+  "ci-workflows": 25,
+  "package-manager-workflows": 35,
+  "dependency-maintenance": 35,
+  "docker-workflows": 35,
+  "monorepo-workflows": 35,
+  "long-running-commands": 35,
+  "shell-scripting": 70,
+}
+
+fn render_card_block(entry: dict) -> string {
+  const name = (entry?.name ?? "").trim()
+  guard name else {
+    return ""
+  }
+  const description = if (entry?.short ?? "").trim() {
+    (entry?.short ?? "").trim()
+  } else {
+    (entry?.description ?? "").trim()
+  }
+  if description {
+    return "- `${name}`: ${description}"
+  }
+  return "- `${name}`"
+}
+
+fn omitted_skill_names_line(names: list) -> string {
+  let visible: list = []
+  let count: int = 0
+  for name in names ?? [] {
+    if count >= 8 {
+      break
+    }
+    const rendered = (name ?? "").trim()
+    if rendered {
+      visible = visible + ["`${rendered}`"]
+      count = count + 1
+    }
+  }
+  const suffix = if len(names ?? []) > count {
+    " +" + to_string(len(names ?? []) - count)
+  } else {
+    ""
+  }
+  const names_text = if len(visible) > 0 {
+    ": " + join(visible, ", ") + suffix
+  } else {
+    ""
+  }
+  // The omission line named the dropped skills but no retrieval action, even
+  // though the header instruction directly above already teaches `load_skill`.
+  // The trailer now closes that loop on the specific names that were cut.
+  const recovery = disclosure_skill_recovery(len(visible) > 0 ? [(names ?? [])[0]] : [])
+  const action = recovery ? "; full card: ${recovery}" : ""
+  return "... ${to_string(len(names ?? []))} more card(s) omitted to stay within budget${names_text}${action}."
+}
+
+fn skill_card_priority(name: string) -> int {
+  return to_int(SKILL_CARD_PRIORITIES[(name ?? "").trim()]) ?? 45
+}
+
+fn skill_card_entry_priority(entry: dict) -> int {
+  const explicit = to_int(entry?.card_priority)
+  if explicit != nil {
+    return explicit
+  }
+  return skill_card_priority(entry?.name ?? "")
+}
+
+fn skill_path_pattern_matches_project(harness: Harness, root: string, pattern: string) -> bool {
+  const raw = (pattern ?? "").trim()
+  if !raw || raw.starts_with("/") || raw.contains("..") {
+    return false
+  }
+  if raw.contains("*") || raw.contains("?") || raw.contains("[") {
+    return root_glob_has(harness.fs, root, raw)
+  }
+  return root_has(harness, root, raw)
+}
+
+fn skill_paths_match_project(harness: Harness, root: string, paths: list) -> bool {
+  for path in paths ?? [] {
+    if skill_path_pattern_matches_project(harness, root, to_string(path ?? "")) {
+      return true
+    }
+  }
+  return false
+}
+
+fn full_skill_paths(registry: dict, name: string, fallback_entry: dict) -> list {
+  const full = skill_find(registry, name ?? "")
+  if type_of(full?.paths) == "list" {
+    return full?.paths ?? []
+  }
+  if type_of(fallback_entry?.paths) == "list" {
+    return fallback_entry?.paths ?? []
+  }
+  return []
+}
+
+fn skill_path_hint(paths: list) -> string {
+  let rendered: list = []
+  let count: int = 0
+  for path in paths ?? [] {
+    if count >= 3 {
+      break
+    }
+    const value = to_string(path ?? "").trim()
+    if value {
+      rendered = rendered + ["`${value}`"]
+      count = count + 1
+    }
+  }
+  if len(rendered) == 0 {
+    return ""
+  }
+  const suffix = if len(paths ?? []) > count {
+    " +" + to_string(len(paths ?? []) - count)
+  } else {
+    ""
+  }
+  return " (" + join(rendered, ", ") + suffix + ")"
+}
+
+fn skill_path_card_reason(paths: list, matched: bool) -> string {
+  const result = if matched {
+    "matched"
+  } else {
+    "did not match"
+  }
+  return "paths metadata ${result} this workspace${skill_path_hint(paths)}"
+}
+
+pub fn external_skill_card_entry_for_project(
+  harness: Harness,
+  root: string,
+  registry: dict,
+  entry: dict,
+  intent_skill_ids: list = [],
+) -> dict {
+  const name = (entry?.name ?? "").trim()
+  const paths = full_skill_paths(registry, name, entry)
+  // A host skill is promoted because the task-intent classifier chose it, not
+  // because its description shares two tokens with the task. The token matcher
+  // this replaced could only agree with an English task, and it reached host
+  // skills through a different path than bundled ones, so the same request
+  // selected differently depending on where the skill happened to live.
+  if (intent_skill_ids ?? []).contains(name) {
+    return (entry ?? {})
+      + {
+        paths: paths,
+        card_priority: 4,
+        card_reason: "the task-intent classifier selected this skill",
+      }
+  }
+  if len(paths ?? []) == 0 {
+    return (entry ?? {})
+      + {card_reason: "project/user SKILL.md catalog entry has no paths metadata"}
+  }
+  const matched = skill_paths_match_project(harness, root, paths)
+  if !matched {
+    return (entry ?? {})
+      + {paths: paths, card_suppressed: true, card_reason: skill_path_card_reason(paths, matched)}
+  }
+  return (entry ?? {})
+    + {paths: paths, card_priority: 30, card_reason: skill_path_card_reason(paths, matched)}
+}
+
+fn rank_skill_card_entries(entries: list) -> list {
+  let ranked: list = []
+  let index: int = 0
+  for entry in entries ?? [] {
+    ranked = ranked
+      + [{entry: entry, sort_key: skill_card_entry_priority(entry ?? {}) * 100000 + index}]
+    index = index + 1
+  }
+  let out: list = []
+  for row in ranked.sorted_by({ item -> item?.sort_key ?? "" }) {
+    out = out + [row?.entry]
+  }
+  return out
+}
+
+fn add_card_reason(reasons: dict, skill_name: string, reason: string) -> dict {
+  const name = (skill_name ?? "").trim()
+  const cleaned = (reason ?? "").trim()
+  guard name && cleaned else {
+    return reasons ?? {}
+  }
+  const current = reasons[name] ?? []
+  if current.contains(cleaned) {
+    return reasons ?? {}
+  }
+  return (reasons ?? {}) + {[name]: current + [cleaned]}
+}
+
+pub fn skill_card_reasons(entries: list, activation_reasons: dict) -> dict {
+  let reasons = activation_reasons ?? {}
+  for entry in entries ?? [] {
+    const name = (entry?.name ?? "").trim()
+    const reason = (entry?.card_reason ?? "").trim()
+    if name && reason {
+      reasons = add_card_reason(reasons, name, reason)
+    }
+  }
+  return reasons
+}
+
+pub fn render_card_blocks_plan(entries: list, budget_tokens: int) -> dict {
+  const ordered_entries = rank_skill_card_entries(entries)
+  guard len(ordered_entries ?? []) > 0 else {
+    return {cards: "", visible_names: [], omitted_names: [], card_tokens: 0}
+  }
+  let blocks: list = []
+  for entry in ordered_entries {
+    const name = (entry?.name ?? "").trim()
+    const block = render_card_block(entry ?? {})
+    if name && block {
+      blocks = blocks + [{name: name, block: block}]
+    }
+  }
+  guard len(blocks) > 0 else {
+    return {cards: "", visible_names: [], omitted_names: [], card_tokens: 0}
+  }
+  const header = "${LANGUAGE_CARDS_HEADER}\n\n${LANGUAGE_CARDS_INSTRUCTION}\n\n"
+  const omission_tokens = estimate_text_tokens("\n\n" + omitted_skill_names_line(["skill"]))
+  const header_tokens = estimate_text_tokens(header)
+  const safe_budget = if budget_tokens > header_tokens + omission_tokens {
+    budget_tokens
+  } else {
+    header_tokens + omission_tokens
+  }
+  let visible_names: list = []
+  let rendered: string = header
+  let rendered_tokens: int = header_tokens
+  let visible: int = 0
+  while visible < len(blocks) {
+    const separator = if visible == 0 {
+      ""
+    } else {
+      "\n"
+    }
+    const block = blocks[visible]?.block ?? ""
+    const candidate_tokens = rendered_tokens + estimate_text_tokens(separator + block)
+    if candidate_tokens > safe_budget {
+      break
+    }
+    rendered = "${rendered}${separator}${block}"
+    rendered_tokens = candidate_tokens
+    visible_names = visible_names + [blocks[visible]?.name ?? ""]
+    visible = visible + 1
+  }
+  let omitted_names: list = []
+  let index = visible
+  while index < len(blocks) {
+    const name = blocks[index]?.name ?? ""
+    if name {
+      omitted_names = omitted_names + [name]
+    }
+    index = index + 1
+  }
+  if len(omitted_names) > 0 {
+    rendered = "${rendered}\n\n${omitted_skill_names_line(omitted_names)}"
+  }
+  return {
+    cards: rendered,
+    visible_names: visible_names,
+    omitted_names: omitted_names,
+    card_tokens: estimate_text_tokens(rendered),
+  }
+}

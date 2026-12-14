@@ -1,0 +1,3212 @@
+{
+  "schema": "burin.headless_cli_arguments.v3",
+  "globals": {
+    "--project": 1,
+    "-p": 1,
+    "--print-json": 0,
+    "--trust-workspace": 0,
+    "--workspace-as-data": 0,
+    "--ignore-workspace-config": 0,
+    "--help": 0,
+    "-h": 0
+  },
+  "commands": {
+    "help": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "version": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "resolve-model": {
+      "flags": {
+        "--model": 1,
+        "--require-credential": 0,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "echo": {
+      "flags": {
+        "--task": 1,
+        "--stdin": 0,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "agent": {
+      "flags": {
+        "--session-inputs": 1,
+        "--assistant": 0,
+        "--task": 1,
+        "--from-pr": 1,
+        "--from-issue": 1,
+        "--from-diff": 1,
+        "--review-pr": 1,
+        "--review-head-sha": 1,
+        "--review-base-rev": 1,
+        "--trigger-comment": 1,
+        "--pr-context-max-diff-bytes": 1,
+        "--goal": 1,
+        "--goal-acceptance": 1,
+        "--verify-command": 1,
+        "--required-check": 1,
+        "--needs-link": 1,
+        "--receipt": 1,
+        "--review-prior-findings": 1,
+        "--model": 1,
+        "-m": 1,
+        "--mode": 1,
+        "--approve": 1,
+        "--sandbox-profile": 1,
+        "--read-root": 1,
+        "--command-policy": 1,
+        "--max-spend-usd": 1,
+        "--timeout": 1,
+        "--inactivity-timeout": 1,
+        "--no-web": 0,
+        "--smart-model": 1,
+        "--smart-provider": 1,
+        "--smart-tool-format": 1,
+        "--thinking": 0,
+        "--effort": 1,
+        "--dry-run": 0,
+        "--checkpoint": 0,
+        "--llm-mock": 1,
+        "--llm-mock-record": 1,
+        "--record-tape": 1,
+        "--branch-from": 1,
+        "--prompt-edits": 1,
+        "--live-after": 1,
+        "--require-tool-call-events": 0,
+        "--control-events": 1,
+        "--control-socket": 1,
+        "--ask-timeout": 1,
+        "--exit-with-controller": 0,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "checkpoint": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "create": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "list": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "revert": {
+          "flags": {
+            "--confirm": 0,
+            "--expect-tree": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        }
+      },
+      "publicVisible": true
+    },
+    "attach": {
+      "flags": {
+        "--json": 0,
+        "--wait": 0,
+        "--url": 1,
+        "--api-key": 1,
+        "--session": 1,
+        "--task": 1,
+        "--timeout-ms": 1,
+        "--remote": 0,
+        "--include-payload": 0,
+        "--no-include-payload": 0,
+        "--websocket": 0,
+        "--sse": 0,
+        "--streamable-http": 0,
+        "--share": 1,
+        "--viewer-role": 1,
+        "--requested-role": 1,
+        "--transport": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "agents": {
+      "flags": {
+        "--manifest": 1,
+        "--state-dir": 1,
+        "--explain": 0,
+        "--parent-secret-stdin": 0,
+        "--spend-policy": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "new": {
+          "flags": {
+            "--template": 1,
+            "--from-prompt": 1,
+            "--name": 1,
+            "--provider": 1,
+            "--model": 1,
+            "--max-tokens": 1,
+            "--output-root": 1,
+            "--force": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "compile-prompt": {
+          "flags": {
+            "--prompt": 1,
+            "--name": 1,
+            "--provider": 1,
+            "--model": 1,
+            "--max-tokens": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "materialize": {
+          "flags": {
+            "--blueprint": 1,
+            "--compile-receipt": 1,
+            "--output-root": 1,
+            "--force": 0,
+            "--activate": 0,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "doctor": {
+          "flags": {
+            "--json": 0,
+            "--timeout-ms": 1,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "check": {
+          "flags": {
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "list": {
+          "flags": {
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "inspect": {
+          "flags": {
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "activate": {
+          "flags": {
+            "--autonomy-tier": 1,
+            "--tool": 1,
+            "--no-tools": 0,
+            "--capability": 1,
+            "--no-capabilities": 0,
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "deactivate": {
+          "flags": {
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "activations": {
+          "flags": {
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "status": {
+          "flags": {
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "pause": {
+          "flags": {
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "resume": {
+          "flags": {
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "disable": {
+          "flags": {
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "tick": {
+          "flags": {
+            "--at": 1,
+            "--cost-usd": 1,
+            "--tokens": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "trigger": {
+          "flags": {
+            "--provider": 1,
+            "--kind": 1,
+            "--metadata": 1,
+            "--at": 1,
+            "--cost-usd": 1,
+            "--tokens": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "spend": {
+          "flags": {
+            "--cost-usd": 1,
+            "--tokens": 1,
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "supervision": {
+          "flags": {
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {
+            "tail": {
+              "flags": {
+                "--persona": 1,
+                "--since-event-id": 1,
+                "--at": 1,
+                "--follow": 0,
+                "--json": 0,
+                "--limit": 1,
+                "--manifest": 1,
+                "--state-dir": 1,
+                "--explain": 0,
+                "--parent-secret-stdin": 0,
+                "--spend-policy": 1,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            }
+          }
+        }
+      },
+      "publicVisible": true
+    },
+    "approvals": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "list": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "ls": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "revoke": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "remove": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "rm": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        }
+      },
+      "publicVisible": true
+    },
+    "check": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "commands": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "channels": {
+      "flags": {
+        "--json": 0,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "list": {
+          "flags": {
+            "--session": 1,
+            "--limit": 1,
+            "--json": 0,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "ls": {
+          "flags": {
+            "--session": 1,
+            "--limit": 1,
+            "--json": 0,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "inspect": {
+          "flags": {
+            "--session": 1,
+            "--json": 0,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "show": {
+          "flags": {
+            "--session": 1,
+            "--json": 0,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "emit": {
+          "flags": {
+            "--payload": 1,
+            "--json": 0,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        }
+      },
+      "publicVisible": true
+    },
+    "context": {
+      "flags": {
+        "--json": 0,
+        "--jsonl": 0,
+        "--output": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "diagnose": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "env": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "eval": {
+      "flags": {
+        "--json": 0,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "gui": {
+      "flags": {
+        "--file": 1,
+        "-f": 1,
+        "--line": 1,
+        "-l": 1,
+        "--column": 1,
+        "--col": 1,
+        "-c": 1,
+        "--selection-start-line": 1,
+        "--start-line": 1,
+        "--selection-start-column": 1,
+        "--start-column": 1,
+        "--start-col": 1,
+        "--selection-end-line": 1,
+        "--end-line": 1,
+        "--selection-end-column": 1,
+        "--end-column": 1,
+        "--end-col": 1,
+        "--session": 1,
+        "--summary": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "keys": {
+      "flags": {
+        "--json": 0,
+        "--jsonl": 0,
+        "--output": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "list": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "status": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "get": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "set": {
+          "flags": {
+            "--from-env": 1,
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "add": {
+          "flags": {
+            "--from-env": 1,
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "delete": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "clear": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "remove": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        }
+      },
+      "publicVisible": true
+    },
+    "import": {
+      "flags": {
+        "--dry-run": 0,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "import-pack": {
+      "flags": {
+        "--allow-unsigned": 0,
+        "--remember-unsigned": 0,
+        "--trigger-id": 1,
+        "--event-id": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "learn": {
+      "flags": {
+        "--json": 0,
+        "--jsonl": 0,
+        "--output": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "status": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "list": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "ls": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "curate": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "crystallize": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "accept": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "reject": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "on": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "enable": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "off": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "disable": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        }
+      },
+      "publicVisible": true
+    },
+    "librarian": {
+      "flags": {
+        "--json": 0,
+        "--jsonl": 0,
+        "--output": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "stats": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "refresh": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "list": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "accept": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "reject": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "opt-out": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "opt-in": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "export": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "wipe": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        }
+      },
+      "publicVisible": true
+    },
+    "memory": {
+      "flags": {
+        "--json": 0,
+        "--jsonl": 0,
+        "--output": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "list": {
+          "flags": {
+            "--scope": 1,
+            "--status": 1,
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "ls": {
+          "flags": {
+            "--scope": 1,
+            "--status": 1,
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "add": {
+          "flags": {
+            "--scope": 1,
+            "--pin": 0,
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "forget": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "accept": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "reject": {
+          "flags": {
+            "--json": 0,
+            "--jsonl": 0,
+            "--output": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        }
+      },
+      "publicVisible": true
+    },
+    "merge-captain": {
+      "flags": {
+        "--explain": 0,
+        "--parent-secret-stdin": 0,
+        "--spend-policy": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "run": {
+          "flags": {
+            "--backend": 1,
+            "--once": 0,
+            "--watch": 0,
+            "--model-route": 1,
+            "--timeout-tier": 1,
+            "--transcript-out": 1,
+            "--receipt-out": 1,
+            "--summary-out": 1,
+            "--max-sweeps": 1,
+            "--watch-backoff-ms": 1,
+            "--no-stdout": 0,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "ladder": {
+          "flags": {
+            "--report-out": 1,
+            "--json": 0,
+            "--format": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "iterate": {
+          "flags": {
+            "--diff": 2,
+            "--report-out": 1,
+            "--markdown-out": 1,
+            "--json": 0,
+            "--format": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "audit": {
+          "flags": {
+            "--golden": 1,
+            "--format": 1,
+            "--json": 0,
+            "--strict": 0,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "mock": {
+          "flags": {
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {
+            "init": {
+              "flags": {
+                "--scenario": 1,
+                "--manifest": 1,
+                "--force": 0,
+                "--explain": 0,
+                "--parent-secret-stdin": 0,
+                "--spend-policy": 1,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            },
+            "step": {
+              "flags": {
+                "--name": 1,
+                "--action": 1,
+                "--json": 0,
+                "--explain": 0,
+                "--parent-secret-stdin": 0,
+                "--spend-policy": 1,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            },
+            "status": {
+              "flags": {
+                "--json": 0,
+                "--explain": 0,
+                "--parent-secret-stdin": 0,
+                "--spend-policy": 1,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            },
+            "serve": {
+              "flags": {
+                "--bind": 1,
+                "--print-addr": 0,
+                "--explain": 0,
+                "--parent-secret-stdin": 0,
+                "--spend-policy": 1,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            },
+            "cleanup": {
+              "flags": {
+                "--explain": 0,
+                "--parent-secret-stdin": 0,
+                "--spend-policy": 1,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            },
+            "scenarios": {
+              "flags": {
+                "--explain": 0,
+                "--parent-secret-stdin": 0,
+                "--spend-policy": 1,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            }
+          }
+        },
+        "sweep": {
+          "flags": {
+            "--backend": 1,
+            "--once": 0,
+            "--watch": 0,
+            "--model-route": 1,
+            "--timeout-tier": 1,
+            "--transcript-out": 1,
+            "--receipt-out": 1,
+            "--summary-out": 1,
+            "--max-sweeps": 1,
+            "--watch-backoff-ms": 1,
+            "--no-stdout": 0,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "status": {
+          "flags": {
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "plan": {
+          "flags": {
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        }
+      },
+      "publicVisible": false
+    },
+    "path-metadata": {
+      "flags": {
+        "--namespace": 1,
+        "--data": 1,
+        "--kind": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "permissions": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "list": {
+          "flags": {
+            "--layer": 1,
+            "--approval-mode": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "add": {
+          "flags": {
+            "--layer": 1,
+            "--id": 1,
+            "--reason": 1,
+            "--tool": 1,
+            "--tool-kind": 1,
+            "--side-effect": 1,
+            "--path": 1,
+            "--command": 1,
+            "--url": 1,
+            "--domain": 1,
+            "--mcp-server": 1,
+            "--mcp-tool": 1,
+            "--env-mode": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "remove": {
+          "flags": {
+            "--layer": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "rm": {
+          "flags": {
+            "--layer": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "explain": {
+          "flags": {
+            "--approval-mode": 1,
+            "--tool": 1,
+            "--tool-kind": 1,
+            "--side-effect": 1,
+            "--path": 1,
+            "--command": 1,
+            "--url": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "validate": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "trust": {
+          "flags": {
+            "--show": 0,
+            "--list": 0,
+            "--revoke": 0,
+            "--untrust": 0,
+            "--forget": 0,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "import-opencode": {
+          "flags": {
+            "--dry-run": 0,
+            "--layer": 1,
+            "--path": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "add-read-root": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "remove-read-root": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        }
+      },
+      "publicVisible": true
+    },
+    "persona": {
+      "flags": {
+        "--manifest": 1,
+        "--state-dir": 1,
+        "--explain": 0,
+        "--parent-secret-stdin": 0,
+        "--spend-policy": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "new": {
+          "flags": {
+            "--template": 1,
+            "--from-prompt": 1,
+            "--name": 1,
+            "--provider": 1,
+            "--model": 1,
+            "--max-tokens": 1,
+            "--output-root": 1,
+            "--force": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "compile-prompt": {
+          "flags": {
+            "--prompt": 1,
+            "--name": 1,
+            "--provider": 1,
+            "--model": 1,
+            "--max-tokens": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "materialize": {
+          "flags": {
+            "--blueprint": 1,
+            "--compile-receipt": 1,
+            "--output-root": 1,
+            "--force": 0,
+            "--activate": 0,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "doctor": {
+          "flags": {
+            "--json": 0,
+            "--timeout-ms": 1,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "check": {
+          "flags": {
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "list": {
+          "flags": {
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "inspect": {
+          "flags": {
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "activate": {
+          "flags": {
+            "--autonomy-tier": 1,
+            "--tool": 1,
+            "--no-tools": 0,
+            "--capability": 1,
+            "--no-capabilities": 0,
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "deactivate": {
+          "flags": {
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "activations": {
+          "flags": {
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "status": {
+          "flags": {
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "pause": {
+          "flags": {
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "resume": {
+          "flags": {
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "disable": {
+          "flags": {
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "tick": {
+          "flags": {
+            "--at": 1,
+            "--cost-usd": 1,
+            "--tokens": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "trigger": {
+          "flags": {
+            "--provider": 1,
+            "--kind": 1,
+            "--metadata": 1,
+            "--at": 1,
+            "--cost-usd": 1,
+            "--tokens": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "spend": {
+          "flags": {
+            "--cost-usd": 1,
+            "--tokens": 1,
+            "--at": 1,
+            "--json": 0,
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "supervision": {
+          "flags": {
+            "--manifest": 1,
+            "--state-dir": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {
+            "tail": {
+              "flags": {
+                "--persona": 1,
+                "--since-event-id": 1,
+                "--at": 1,
+                "--follow": 0,
+                "--json": 0,
+                "--limit": 1,
+                "--manifest": 1,
+                "--state-dir": 1,
+                "--explain": 0,
+                "--parent-secret-stdin": 0,
+                "--spend-policy": 1,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            }
+          }
+        }
+      },
+      "publicVisible": true
+    },
+    "preflight": {
+      "flags": {
+        "--model": 1,
+        "--timeout": 1,
+        "--verify-command": 1,
+        "--needs-link": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "plan-review": {
+      "flags": {
+        "--title": 1,
+        "--file": 1,
+        "--model": 1,
+        "-m": 1,
+        "--reviewer-model": 1,
+        "--reviewer-provider": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "pr-monitor": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "triage": {
+      "flags": {
+        "--feed": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "repo-hud": {
+      "flags": {
+        "--level": 1,
+        "--entry-limit": 1,
+        "--line-budget": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "repl": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "sandbox": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "probe": {
+          "flags": {
+            "--mode": 1,
+            "--python-environment": 0,
+            "--sandbox-profile": 1,
+            "--input": 1,
+            "--path": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "approve-project": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "revoke-project": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        }
+      },
+      "publicVisible": true
+    },
+    "scan": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "serve": {
+      "flags": {
+        "--bind": 1,
+        "--api-key": 1,
+        "--public-url": 1,
+        "--pipeline": 1,
+        "--transport": 1,
+        "--session-environment": 1,
+        "--json": 0,
+        "--dry-run": 0,
+        "--no-auth": 0,
+        "--no-web": 0,
+        "--runtime-child": 0,
+        "--web-bind": 1,
+        "--web-url": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "session": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "start": {
+          "flags": {
+            "--task": 1,
+            "--cwd": 1,
+            "--session-mode": 1,
+            "--acp-url": 1,
+            "--control-socket": 1,
+            "--api-key": 1,
+            "--timeout-ms": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "stop": {
+          "flags": {
+            "--acp-url": 1,
+            "--control-socket": 1,
+            "--api-key": 1,
+            "--timeout-ms": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "steer": {
+          "flags": {
+            "--text": 1,
+            "--goal": 1,
+            "--acp-url": 1,
+            "--control-socket": 1,
+            "--api-key": 1,
+            "--timeout-ms": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "resume": {
+          "flags": {
+            "--acp-url": 1,
+            "--control-socket": 1,
+            "--api-key": 1,
+            "--timeout-ms": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "status": {
+          "flags": {
+            "--acp-url": 1,
+            "--control-socket": 1,
+            "--api-key": 1,
+            "--timeout-ms": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        }
+      },
+      "publicVisible": true
+    },
+    "sessions": {
+      "flags": {
+        "--yes": 0,
+        "-y": 0,
+        "--out": 1,
+        "-o": 1,
+        "--mode": 1,
+        "--events-db": 1,
+        "--rubric": 1,
+        "--model": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "setup": {
+      "flags": {
+        "--scan-only": 0,
+        "--json": 0,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "status": {
+      "flags": {
+        "--json": 0,
+        "--jsonl": 0,
+        "--output": 1,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "subagents": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "list": {
+          "flags": {
+            "--status": 1,
+            "--session": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "pause": {
+          "flags": {
+            "--reason": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "resume": {
+          "flags": {
+            "--input": 1,
+            "--no-continue-transcript": 0,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "cancel": {
+          "flags": {
+            "--reason": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "stop": {
+          "flags": {
+            "--reason": 1,
+            "--hard": 0,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "graceful-stop": {
+          "flags": {
+            "--reason": 1,
+            "--hard": 0,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        },
+        "inspect": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {}
+        }
+      },
+      "publicVisible": true
+    },
+    "teardown": {
+      "flags": {
+        "--json": 0,
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {},
+      "publicVisible": true
+    },
+    "workflow": {
+      "flags": {
+        "--project": 1,
+        "-p": 1,
+        "--print-json": 0,
+        "--trust-workspace": 0,
+        "--workspace-as-data": 0,
+        "--ignore-workspace-config": 0,
+        "--help": 0,
+        "-h": 0
+      },
+      "subcommands": {
+        "supervisor": {
+          "flags": {
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {
+            "list": {
+              "flags": {
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            },
+            "status": {
+              "flags": {
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            },
+            "drain-dlq": {
+              "flags": {
+                "--force": 0,
+                "-f": 0,
+                "--discard": 0,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            },
+            "replay": {
+              "flags": {
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            },
+            "catchup": {
+              "flags": {
+                "--apply": 0,
+                "--replay": 0,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            }
+          }
+        },
+        "crystallize": {
+          "flags": {
+            "--from": 1,
+            "--out": 1,
+            "--report": 1,
+            "--eval-pack": 1,
+            "--bundle": 1,
+            "--bundle-external-key": 1,
+            "--bundle-title": 1,
+            "--bundle-team": 1,
+            "--bundle-repo": 1,
+            "--bundle-risk-level": 1,
+            "--bundle-rollout-policy": 1,
+            "--min-examples": 1,
+            "--shadow-from": 1,
+            "--promotion-min-confidence": 1,
+            "--workflow-name": 1,
+            "--package-name": 1,
+            "--author": 1,
+            "--approver": 1,
+            "--explain": 0,
+            "--parent-secret-stdin": 0,
+            "--spend-policy": 1,
+            "--project": 1,
+            "-p": 1,
+            "--print-json": 0,
+            "--trust-workspace": 0,
+            "--workspace-as-data": 0,
+            "--ignore-workspace-config": 0,
+            "--help": 0,
+            "-h": 0
+          },
+          "subcommands": {
+            "validate": {
+              "flags": {
+                "--explain": 0,
+                "--parent-secret-stdin": 0,
+                "--spend-policy": 1,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            },
+            "shadow": {
+              "flags": {
+                "--explain": 0,
+                "--parent-secret-stdin": 0,
+                "--spend-policy": 1,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            },
+            "ingest": {
+              "flags": {
+                "--from": 1,
+                "--bundle": 1,
+                "--out": 1,
+                "--report": 1,
+                "--eval-pack": 1,
+                "--workflow-name": 1,
+                "--package-name": 1,
+                "--author": 1,
+                "--approver": 1,
+                "--bundle-external-key": 1,
+                "--bundle-title": 1,
+                "--bundle-team": 1,
+                "--bundle-repo": 1,
+                "--bundle-risk-level": 1,
+                "--bundle-rollout-policy": 1,
+                "--shadow": 0,
+                "--explain": 0,
+                "--parent-secret-stdin": 0,
+                "--spend-policy": 1,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            },
+            "promote": {
+              "flags": {
+                "--run-check": 0,
+                "--explain": 0,
+                "--parent-secret-stdin": 0,
+                "--spend-policy": 1,
+                "--project": 1,
+                "-p": 1,
+                "--print-json": 0,
+                "--trust-workspace": 0,
+                "--workspace-as-data": 0,
+                "--ignore-workspace-config": 0,
+                "--help": 0,
+                "-h": 0
+              },
+              "subcommands": {}
+            }
+          }
+        }
+      },
+      "publicVisible": true
+    }
+  }
+}

@@ -1,0 +1,25 @@
+import "../lib/host/adapter"
+import { host_pipeline_input, host_set_result, host_task } from "../lib/host/runtime"
+import { host_project_root } from "../lib/host/workspace"
+import "../lib/runtime/llm-mock-fixtures"
+import "../lib/runtime/pipeline"
+import "../lib/runtime/research"
+import "../lib/runtime/workflow/mod"
+
+/**
+ * Research mode pipeline.
+ *
+ * Read-only DFS queue over nested `sub_agent_run(...)` workers. This mode is
+ * for explicit investigation: trace codepaths, unpack architecture, and answer
+ * grounded questions without editing the workspace.
+ */
+pipeline research(harness: Harness) {
+  const task: string = host_task(harness.env)
+  const project: string = host_project_root(harness)
+  const input: dict = host_pipeline_input(harness.env) ?? {}
+  const _ = maybe_install_llm_mock_fixture(harness)
+  const persisted = execute_research_mode(harness, task, project, input)
+  const result_text = visible_run_text(persisted)
+  host_set_result(harness, result_text)
+  return persisted
+}

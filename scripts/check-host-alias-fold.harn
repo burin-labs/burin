@@ -1,0 +1,327 @@
+import { git_run } from "std/git"
+import { regex_first_capture } from "std/text"
+import { source_files } from "./lib/repository-scripts"
+import {
+  SourceFunction,
+  SourceSyntax,
+  mask_source_comments,
+  source_function_at,
+  source_function_text,
+  source_syntax,
+} from "./lib/source-comments"
+
+pub type AliasViolation = {file: string, line: int, rule: "transform" | "literal", text: string}
+
+pub type AliasFileResult = {violations: list<AliasViolation>, parsed: bool, verified_fragments: int}
+
+type SourceContext = {code: string, offset: int, function: SourceFunction?, verified_fragment: bool}
+
+type GitCapture = {success: bool, stdout: string, stderr: string, stdout_utf8_valid: bool}
+
+const ROOTS = ["Sources", "scripts", "crates", "burin-portal", "Tests"]
+
+const EXTENSIONS = [".harn", ".rs", ".swift", ".ts", ".tsx", ".mjs", ".js", ".sh"]
+
+const SKIP_DIRS = [
+  ".build",
+  ".harn-tmp",
+  ".git",
+  "node_modules",
+  "dist",
+  "target",
+  "package-generations",
+]
+
+const SELF = ["scripts/check-host-alias-fold.harn", "scripts/tests/test_host_alias_fold_harn.harn"]
+
+const TRANSFORMS = [
+  r#"["'`]/private["'`]\s*\+"#,
+  r#"\+\s*["'`]/private"#,
+  r#"["'`]/private\\\("#,
+  r"`/private\$\{",
+  r#"["'`]/private["'`]\s*\.\s*count"#,
+  r#"["'`]/private["'`]\s*\.\s*(?:length|len)\b"#,
+  r#"(?:strip_prefix|removePrefix|trimPrefix|trim_start_matches)\s*\(\s*["'`]/private"#,
+  r#"(?:replace|replacingOccurrences|replace_all|regex_replace)\s*\(\s*["'`]/private[^"'`]*["'`]\s*,\s*["'`]["'`]"#,
+  r"\$\{[A-Za-z0-9_@*]+##?/private",
+]
+
+const OBSERVATIONS = [
+  "exists",
+  "canonicalize",
+  "canonicalPath",
+  "realpath",
+  "resolvingSymlinksInPath",
+  "standardizedFileURL",
+  "readlink -f",
+  "pwd -P",
+  "lstat",
+  "fstat",
+  "stat(",
+  "statSync",
+  "metadata(",
+]
+
+fn test_file(path: string) -> bool {
+  const base = basename(path)
+  return path.split("/").any({ part -> ["tests", "Tests", "pipeline-tests"].contains(part) })
+    || base.starts_with("test_")
+    || base.starts_with("test-")
+    || base.contains(".test.")
+    || base.ends_with("Tests.swift")
+}
+
+fn context_for_line(
+  ast: HarnessAst,
+  syntax: SourceSyntax,
+  source: string,
+  line: int,
+) -> SourceContext {
+  const function = source_function_at(syntax.functions, line)
+  const code = syntax.code
+  if code != nil {
+    return {code: code, offset: 0, function: function, verified_fragment: false}
+  }
+  if function == nil {
+    throw "line ${line + 1}: incomplete source has no independently verifiable function scope"
+  }
+  const fragment = "${source_function_text(source, function)}\n"
+  return {
+    code: mask_source_comments(ast, fragment, syntax.language),
+    offset: function.start_row,
+    function: function,
+    verified_fragment: true,
+  }
+}
+
+fn waiver_reason(raw: list<string>, code: list<string>, index: int, offset: int) -> string? {
+  const own = code[index - offset]
+  require own != nil, "alias waiver line was not observed"
+  if !own.contains("host-alias-ok:") {
+    const reason = regex_first_capture(r"host-alias-ok:\s*(\S.*)$", raw[index] ?? "")
+    if reason != nil {
+      return reason.trim()
+    }
+  }
+  let previous = index - 1
+  while previous >= offset {
+    const text = (raw[previous] ?? "").trim()
+    const visible = code[previous - offset]
+    require visible != nil, "alias waiver comment was not observed"
+    if visible.trim() != "" || !["//", "#", "*"].any({ prefix -> text.starts_with(prefix) }) {
+      return nil
+    }
+    const reason = regex_first_capture(r"host-alias-ok:\s*(\S.*)$", text)
+    if reason != nil {
+      return reason.trim()
+    }
+    previous -= 1
+  }
+  return nil
+}
+
+fn module_scope(lines: list<string>, functions: list<SourceFunction>, row: int) -> string {
+  let index = if row > 40 {
+    row - 40
+  } else {
+    0
+  }
+  const end = if row + 41 < len(lines) {
+    row + 41
+  } else {
+    len(lines)
+  }
+  let scope: list<string> = []
+  while index < end {
+    if !functions.any({ function -> function.start_row <= index && function.end_row >= index }) {
+      scope.push(lines[index] ?? "")
+    }
+    index += 1
+  }
+  return scope.join("\n")
+}
+
+fn source_scope(context: SourceContext, functions: list<SourceFunction>, row: int) -> string {
+  const function = context.function
+  if function == nil {
+    return module_scope(context.code.split("\n"), functions, row)
+  }
+  return if context.verified_fragment {
+    context.code
+  } else {
+    source_function_text(context.code, function)
+  }
+}
+
+fn symmetric_literal(scope: string, line: string) -> bool {
+  const roots = ["tmp", "var"].filter({ root -> regex_match("/private/${root}\\b", line) != nil })
+    .to_list()
+  const masked = regex_replace(r"/private/(?:tmp|var)", "/private-alias", scope)
+  return len(roots) > 0
+    && roots.all({ root -> regex_match("(?:^|[^a-zA-Z0-9_/-])/${root}(?:/|\\b)", masked) != nil })
+}
+
+/** Function-level observation is required; this does not prove that it guards each rewrite. */
+pub fn find_alias_folds(
+  harness: {fs: HarnessFs, ast: HarnessAst},
+  root: string,
+  path: string,
+) -> AliasFileResult {
+  const absolute = path_join(root, path)
+  const source = harness.fs.read_text(absolute)
+  const raw = source.split("\n")
+  const test = test_file(path)
+  let candidates: list<int> = []
+  let row = -1
+  for line in raw {
+    row += 1
+    if !line.contains("/private") {
+      continue
+    }
+    // A test's plain path literal is fixture data; transforms still need checking.
+    if test
+      && !["\"/private", "'/private", "`/private", "#/private"].any(
+        { token -> line.contains(token) },
+      ) {
+      continue
+    }
+    candidates.push(row)
+  }
+  if len(candidates) == 0 {
+    return {violations: [], parsed: false, verified_fragments: 0}
+  }
+  const syntax = source_syntax(harness.ast, absolute, source)
+  let violations: list<AliasViolation> = []
+  let fragments = 0
+  for index in candidates {
+    const context = context_for_line(harness.ast, syntax, source, index)
+    if context.verified_fragment {
+      fragments += 1
+    }
+    const lines = context.code.split("\n")
+    const line = lines[index - context.offset]
+    require line != nil, "${path}:${index + 1}: alias source line was not observed"
+    const transform = TRANSFORMS.any({ pattern -> regex_match(pattern, line) != nil })
+    const literal = regex_match(r"/private/(?:tmp|var)\b", line) != nil
+    if !transform && (!literal || test) {
+      continue
+    }
+    const reason = waiver_reason(raw, lines, index, context.offset)
+    const rule = if transform {
+      "transform"
+    } else {
+      "literal"
+    }
+    if reason != nil {
+      if len(reason) < 12 {
+        violations.push(
+          {
+            file: path,
+            line: index + 1,
+            rule: rule,
+            text: "alias waiver needs a reviewable reason: ${reason}",
+          },
+        )
+      }
+      continue
+    }
+    const scope = source_scope(context, syntax.functions, index)
+    const observed = scope.lower()
+    if OBSERVATIONS.any({ token -> observed.contains(token.lower()) }) {
+      continue
+    }
+    if !transform && symmetric_literal(scope, line) {
+      continue
+    }
+    violations.push(
+      {file: path, line: index + 1, rule: rule, text: (raw[index] ?? "").trim()[0:160]},
+    )
+  }
+  return {violations: violations, parsed: true, verified_fragments: fragments}
+}
+
+fn git_text(process: HarnessProcess, root: string, args: list<string>) -> string {
+  const result = schema_expect(git_run(process, args, {repo: root}), schema_of(GitCapture))
+  require result.success && result.stdout_utf8_valid && result.stderr.trim() == "",
+    "cannot enumerate alias-check sources: ${result.stderr}"
+  return result.stdout
+}
+
+fn included(path: string) -> bool {
+  return !SELF.contains(path) && EXTENSIONS.any({ extension -> path.ends_with(extension) })
+    && !path.split("/").any({ part -> SKIP_DIRS.contains(part) })
+}
+
+/** Git supplies the census; the filesystem must account for every tracked regular source. */
+pub fn host_alias_source_paths(
+  harness: {fs: HarnessFs, process: HarnessProcess},
+  root: string,
+) -> list<string> {
+  const records = git_text(harness.process, root, ["ls-files", "--stage", "-z", "--"] + ROOTS)
+  const deleted = set(
+    git_text(harness.process, root, ["diff", "--name-only", "--diff-filter=D", "-z", "--"] + ROOTS)
+      .split("\0"),
+  )
+  let expected: list<string> = []
+  for record in records.split("\0") {
+    if record == "" {
+      continue
+    }
+    const separator = record.index_of("\t")
+    require separator > 0, "Git returned an incomplete source record"
+    const mode = record[0:separator].split(" ")[0]
+    const path = record[separator + 1:]
+    if ["100644", "100755"].contains(mode) && included(path) && !deleted.contains(path) {
+      expected.push(path)
+    }
+  }
+  let observed: set<string> = set()
+  for directory in ROOTS {
+    const absolute = path_join(root, directory)
+    require harness.fs.exists(absolute) && harness.fs.stat(absolute).is_dir,
+      "missing alias-check source directory: ${directory}"
+    require expected.any({ path -> path.starts_with("${directory}/") }),
+      "alias source census measured no tracked files under ${directory}"
+    for file in source_files(harness.fs, absolute, EXTENSIONS) {
+      require file.starts_with("${root}/"), "source walk escaped the repository: ${file}"
+      observed.add(file[len(root) + 1:])
+    }
+  }
+  const missing = expected.filter({ path -> !observed.contains(path) }).to_list()
+  require len(missing) == 0,
+    "${len(missing)} tracked source files were unreadable, excluded or links: ${missing.join(", ")}"
+  require len(expected) > 0, "alias source census was empty"
+  return expected.unique().sorted()
+}
+
+fn main(harness: Harness) {
+  require len(argv) == 0, "check-host-alias-fold takes no arguments"
+  const root = path_to_posix(dirname(harness.fs.source_dir()))
+  const paths = host_alias_source_paths(pick(harness, ["fs", "process"]), root)
+  harness.stdio.println("check-host-alias-fold: inspecting ${len(paths)} tracked source files")
+  let violations: list<AliasViolation> = []
+  let parsed = 0
+  let fragments = 0
+  let inspected = 0
+  for path in paths {
+    const result = find_alias_folds(pick(harness, ["fs", "ast"]), root, path)
+    violations += result.violations
+    if result.parsed {
+      parsed += 1
+    }
+    fragments += result.verified_fragments
+    inspected += 1
+    if inspected % 1000 == 0 {
+      harness.stdio.println("check-host-alias-fold: inspected ${inspected} files")
+    }
+  }
+  harness.stdio.println(
+    "check-host-alias-fold: ${len(paths)} files, ${parsed} parsed candidates, ${fragments} independently verified fragments, ${len(violations)} problems",
+  )
+  for violation in violations {
+    harness.stdio.eprintln(
+      "${violation.file}:${violation.line}: ${violation.rule}: ${violation.text}",
+    )
+  }
+  require len(violations) == 0, "unobserved host path alias folds"
+}

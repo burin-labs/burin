@@ -1,0 +1,112 @@
+import { command_run } from "std/command"
+import { with_temp_dir } from "std/testing"
+
+fn repo_root(fs: HarnessFs) -> string {
+  let current = fs.cwd()
+  while !fs.exists(path_join(current, "scripts", "harnw")) {
+    const parent = dirname(current) ?? current
+    if parent == current {
+      throw "repository root not found"
+    }
+    current = parent
+  }
+  return current
+}
+
+/** A parent-relative PATH entry must not replace the project-visible compiler. */
+pipeline test_authoritative_checker_preserves_project_path_lookup(harness: Harness) {
+  const windows = to_string(harness.system.platform()?.os ?? "").lower().contains("windows")
+  const root = repo_root(harness.fs)
+  with_temp_dir(
+    harness.fs,
+    { temp ->
+      const caller = path_join(temp, "caller")
+      const project = path_join(temp, "project")
+      const parent_bin = path_join(caller, "relative-bin")
+      const fallback_bin = path_join(temp, "fallback-bin")
+      harness.fs.mkdir(caller)
+      harness.fs.mkdir(project)
+      harness.fs.mkdir(parent_bin)
+      harness.fs.mkdir(fallback_bin)
+      const executable = if windows {
+        "swiftc.cmd"
+      } else {
+        "swiftc"
+      }
+      const parent = path_join(parent_bin, executable)
+      const fallback = path_join(fallback_bin, executable)
+      const script_prefix = if windows {
+        "@echo off\necho "
+      } else {
+        "#!/bin/sh\nprintf '"
+      }
+      const script_suffix = if windows {
+        " 1>&2\nexit /b 1\n"
+      } else {
+        "\\n' >&2\nexit 1\n"
+      }
+      harness.fs.write_text(
+        parent,
+        script_prefix + "/tmp/F.swift:7:1: error: parent checker reached" + script_suffix,
+      )
+      harness.fs.write_text(
+        fallback,
+        script_prefix + "/tmp/F.swift:7:1: error: fallback checker reached" + script_suffix,
+      )
+      if !windows {
+        const chmod = command_run(harness.tools, ["/bin/chmod", "+x", parent, fallback])
+        assert(chmod.success, "fake compilers must be executable: ${json_stringify(chmod)}")
+      }
+      const separator = if windows {
+        ";"
+      } else {
+        ":"
+      }
+      const executable_name = if windows {
+        "harn.exe"
+      } else {
+        "harn"
+      }
+      const harn = path_join(root, "Sources", "BurinCore", "Resources", "bin", executable_name)
+      const fixture = path_join(
+        root,
+        "Sources",
+        "BurinCore",
+        "Resources",
+        "pipeline-tests",
+        "fixtures",
+        "authoritative_checker_relative_path.harn",
+      )
+      const report_path = path_join(temp, "checker-report.json")
+      const child = command_run(
+        harness.tools,
+        [harn, "test", fixture, "--json-out", report_path],
+        {
+          cwd: caller,
+          env: {
+            PATH: "relative-bin" + separator + fallback_bin + separator
+              + (harness.env.get("PATH") ?? ""),
+            BURIN_QUALITY_CHECKER_PROJECT: project,
+            HARN_STATE_DIR: path_join(temp, "state"),
+            SHELL: if windows {
+              ""
+            } else {
+              "/bin/sh"
+            },
+          },
+          timeout_ms: 30000,
+          capture: {max_inline_bytes: 200000},
+        },
+      )
+      assert(
+        child.success,
+        "the same project-visible compiler must run in both paths: ${json_stringify(child)}",
+      )
+      const report = json_parse(harness.fs.read_text(report_path))
+      assert_eq(report.summary.total, 1, json_stringify(report))
+      assert_eq(report.cases.len(), 1, json_stringify(report))
+      assert_eq(report.cases[0].name, "test_checker_uses_project_path", json_stringify(report))
+      assert_eq(report.cases[0].outcome, "passed", json_stringify(report))
+    },
+  )
+}

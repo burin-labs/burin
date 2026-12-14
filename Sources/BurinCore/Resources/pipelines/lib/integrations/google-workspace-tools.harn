@@ -1,0 +1,225 @@
+import { ToolRegistry } from "std/tools"
+import { tool_handler_object_envelope } from "../types/tool-handler-result"
+import {
+  array_field,
+  field,
+  integer_field,
+  invalid_action,
+  object_field,
+  operation_for,
+} from "./assistant-tool-fields"
+import {
+  ConnectedServiceCredential,
+  connected_service_action,
+  connected_service_read,
+} from "./connected-services"
+
+pub type CalendarReadAction = "availability" | "events" | "event"
+
+pub type CalendarChangeAction = "create" | "update" | "delete"
+
+pub type EmailReadAction = "drafts" | "draft"
+
+pub type EmailChangeAction = "create_draft" | "update_draft" | "send_draft" | "send_message"
+
+const CALENDAR_READ_METHODS: dict<string, string> = {
+  availability: "calendar.freebusy.query",
+  events: "calendar.events.list",
+  event: "calendar.events.get",
+}
+
+const CALENDAR_CHANGE_METHODS: dict<string, string> = {
+  create: "calendar.events.create",
+  update: "calendar.events.update",
+  delete: "calendar.events.delete",
+}
+
+const EMAIL_READ_METHODS: dict<string, string> = {
+  drafts: "gmail.drafts.list",
+  draft: "gmail.drafts.get",
+}
+
+const EMAIL_CHANGE_METHODS: dict<string, string> = {
+  create_draft: "gmail.drafts.create",
+  update_draft: "gmail.drafts.update",
+  send_draft: "gmail.drafts.send",
+  send_message: "gmail.messages.send",
+}
+
+pub fn check_calendar(
+  harness: Harness,
+  args: dict,
+  credential: ConnectedServiceCredential? = nil,
+) -> unknown {
+  const operation = operation_for(CALENDAR_READ_METHODS, to_string(args?.action ?? ""))
+  if operation == nil {
+    return invalid_action("Choose availability, events, or event.")
+  }
+  return connected_service_read(harness, "google_workspace", operation, args, credential)
+}
+
+pub fn change_calendar(
+  harness: Harness,
+  args: dict,
+  credential: ConnectedServiceCredential? = nil,
+) -> unknown {
+  const operation = operation_for(CALENDAR_CHANGE_METHODS, to_string(args?.action ?? ""))
+  if operation == nil {
+    return invalid_action("Choose create, update, or delete.")
+  }
+  return connected_service_action(
+    harness,
+    "google_workspace",
+    operation,
+    args,
+    to_string(args?.summary ?? ""),
+    nil,
+    nil,
+    [],
+    "",
+    credential,
+  )
+}
+
+pub fn read_email(
+  harness: Harness,
+  args: dict,
+  credential: ConnectedServiceCredential? = nil,
+) -> unknown {
+  const operation = operation_for(EMAIL_READ_METHODS, to_string(args?.action ?? ""))
+  if operation == nil {
+    return invalid_action("Choose drafts or draft.")
+  }
+  return connected_service_read(harness, "google_workspace", operation, args, credential)
+}
+
+pub fn change_email(
+  harness: Harness,
+  args: dict,
+  credential: ConnectedServiceCredential? = nil,
+) -> unknown {
+  const operation = operation_for(EMAIL_CHANGE_METHODS, to_string(args?.action ?? ""))
+  if operation == nil {
+    return invalid_action("Choose create_draft, update_draft, send_draft, or send_message.")
+  }
+  return connected_service_action(
+    harness,
+    "google_workspace",
+    operation,
+    args,
+    to_string(args?.summary ?? ""),
+    nil,
+    nil,
+    [],
+    "",
+    credential,
+  )
+}
+
+pub fn define_google_workspace_tools(
+  harness: Harness,
+  registry: ToolRegistry,
+  credential: ConnectedServiceCredential,
+) -> ToolRegistry {
+  let tools = tool_define(
+    registry,
+    "check_calendar",
+    "Check Google Calendar availability or read events. This never changes the calendar.",
+    {
+      namespace: "read",
+      executor: "harn",
+      handler: { args -> tool_handler_object_envelope(check_calendar(harness, args, credential)) },
+      parameters: {
+        action: {
+          type: "string",
+          enum: ["availability", "events", "event"],
+          description: "What to read.",
+          required: true,
+        },
+        calendar_id: field("Calendar ID; defaults to primary."),
+        event_id: field("Event ID for one event."),
+        time_min: field("Start time in RFC 3339 format."),
+        time_max: field("End time in RFC 3339 format."),
+        time_zone: field("IANA time zone."),
+        items: array_field("Calendars for an availability check."),
+      },
+      returns: {type: "object"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "change_calendar",
+    "Create, update, or delete one Google Calendar event through exact approval and a receipt.",
+    {
+      namespace: "write",
+      executor: "harn",
+      handler: { args -> tool_handler_object_envelope(change_calendar(harness, args, credential)) },
+      parameters: {
+        action: {
+          type: "string",
+          enum: ["create", "update", "delete"],
+          description: "Change to make.",
+          required: true,
+        },
+        calendar_id: field("Calendar ID; defaults to primary."),
+        event_id: field("Event ID for update or delete."),
+        event: object_field("Google event body for create or update."),
+        etag: field("Latest event version for a safe update or delete."),
+        retry_of_receipt_id: field(
+          "Prior terminal receipt ID when the user explicitly requests a corrected retry.",
+        ),
+        summary: field("Plain statement of the exact calendar change.", true),
+      },
+      returns: {type: "object"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "read_email",
+    "List or read Gmail drafts. This never sends mail.",
+    {
+      namespace: "read",
+      executor: "harn",
+      handler: { args -> tool_handler_object_envelope(read_email(harness, args, credential)) },
+      parameters: {
+        action: {
+          type: "string",
+          enum: ["drafts", "draft"],
+          description: "What to read.",
+          required: true,
+        },
+        draft_id: field("Draft ID for one draft."),
+        query: field("Gmail search query."),
+        max_results: integer_field("Maximum drafts to return."),
+      },
+      returns: {type: "object"},
+    },
+  )
+  return tool_define(
+    tools,
+    "change_email",
+    "Create or update a Gmail draft, or send one exact message through approval and a receipt.",
+    {
+      namespace: "write",
+      executor: "harn",
+      handler: { args -> tool_handler_object_envelope(change_email(harness, args, credential)) },
+      parameters: {
+        action: {
+          type: "string",
+          enum: ["create_draft", "update_draft", "send_draft", "send_message"],
+          description: "Change to make.",
+          required: true,
+        },
+        draft_id: field("Draft ID for update or send."),
+        raw: field("Base64url RFC 2822 message for draft or send."),
+        rfc822_message_id: field("Message-ID header value used for safe retry checks."),
+        thread_id: field("Existing Gmail thread ID, when replying."),
+        retry_of_receipt_id: field(
+          "Prior terminal receipt ID when the user explicitly requests a corrected retry.",
+        ),
+        summary: field("Plain statement of the exact draft or send.", true),
+      },
+      returns: {type: "object"},
+    },
+  )
+}

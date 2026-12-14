@@ -1,0 +1,47 @@
+// subagents/pause.harn
+//
+// Pause a specific subagent by handle. Wraps the harn#1837
+// `__host_worker_suspend(worker, reason, options?)` primitive
+// (S-01 epic) so the host can drive a pause from the
+// `/subagents` TUI modal + `burin subagents pause <handle>`
+// CLI (#944).
+//
+// Input envelope (passed in via `BURIN_PIPELINE_INPUT_JSON`):
+//
+//     {
+//       "handle": "wkr_a1f3",
+//       "reason": "operator-paused via CLI",
+//       "options": { ... }      // forwarded verbatim, optional
+//     }
+//
+// Output (host_set_result):
+//
+//     {
+//       "ok": true,
+//       "handle": "wkr_a1f3",
+//       "suspended_at": "2026-05-21T11:00:00Z"
+//     }
+//
+// On any error (unknown handle, already-suspended, etc.) the
+// pipeline returns `{ok: false, error: "..."}` so callers don't
+// need to disambiguate Harn errors from pipeline-side errors.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+pipeline default(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const handle = input?.handle ?? ""
+  if handle == "" {
+    host_set_result(
+      harness,
+      json_stringify({ok: false, error: "subagents pause: missing `handle`"}),
+    )
+    return
+  }
+  const {reason = "host-requested pause", options = {}} = input ?? {}
+  const result = __host_worker_suspend(handle, reason, options)
+  host_set_result(
+    harness,
+    json_stringify({ok: true, handle: handle, suspended_at: result?.suspended_at ?? ""}),
+  )
+}

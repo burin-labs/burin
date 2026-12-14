@@ -1,0 +1,109 @@
+import { agent_emit_event } from "std/agent/state"
+
+pub type BurinAgentDeadlineReceipt = {
+  schema_version: int,
+  kind: string,
+  source: string,
+  outer_timeout_ms: int,
+  cleanup_reserve_ms: int,
+  deadline_ms: int,
+}
+
+const AGENT_DEADLINE_KIND: string = "burin.agent_deadline.v1"
+
+const AGENT_DEADLINE_EXPLICIT_SOURCE: string = "headless_explicit_timeout"
+
+const AGENT_DEADLINE_DEFAULT_SOURCE: string = "headless_default_timeout"
+
+type AgentDeadlineCapabilities = {agent: HarnessAgent, clock: HarnessClock}
+
+/**
+ * Validate the headless wall-clock owner's typed deadline projection.
+ *
+ * `deadline_ms` is the cooperative duration projected from the outer wall.
+ * Burin never derives an absolute timestamp here, and malformed/open host
+ * input cannot arm a partial deadline contract.
+ */
+pub fn agent_deadline_receipt(input: dict) -> BurinAgentDeadlineReceipt? {
+  const raw = input?.agent_deadline
+  if type_of(raw) != "dict" {
+    return nil
+  }
+  if type_of(raw?.schema_version) != "int"
+    || type_of(raw?.kind) != "string"
+    || type_of(raw?.source) != "string"
+    || type_of(raw?.outer_timeout_ms) != "int"
+    || type_of(raw?.cleanup_reserve_ms) != "int"
+    || type_of(raw?.deadline_ms) != "int" {
+    return nil
+  }
+  const schema_version: int = raw.schema_version
+  const kind: string = raw.kind
+  const source: string = raw.source
+  const outer_timeout_ms: int = raw.outer_timeout_ms
+  const cleanup_reserve_ms: int = raw.cleanup_reserve_ms
+  const deadline_ms: int = raw.deadline_ms
+  if schema_version != 1
+    || kind != AGENT_DEADLINE_KIND
+    || !(source == AGENT_DEADLINE_EXPLICIT_SOURCE
+      || source
+        == AGENT_DEADLINE_DEFAULT_SOURCE)
+    || outer_timeout_ms <= 0
+    || cleanup_reserve_ms <= 0
+    || deadline_ms
+      != max(1, outer_timeout_ms - cleanup_reserve_ms) {
+    return nil
+  }
+  return {
+    schema_version: 1,
+    kind: AGENT_DEADLINE_KIND,
+    source: source,
+    outer_timeout_ms: outer_timeout_ms,
+    cleanup_reserve_ms: cleanup_reserve_ms,
+    deadline_ms: deadline_ms,
+  }
+}
+
+/**
+ * The cooperative wall budget this run was given, in milliseconds, or 0.
+ *
+ * `deadline_ms` reaches `agent_loop` as an option, but the runtime's only
+ * consumer of it is the completion judge's admission check: no loop iteration
+ * lands a terminal on it (harn v0.10.132,
+ * `stdlib/agent/judge_internals.harn` is the single reader of
+ * `_deadline_at_ms`). A mode whose product is an artifact therefore cannot
+ * rely on the option to rescue it at the wall, and must enforce the same
+ * number itself from its own post-turn seam. This accessor is how it reads the
+ * number without re-deriving the projection, so the two agree by construction
+ * rather than by two similar constants.
+ *
+ * Zero means "no wall was projected", which is a real answer: nothing should
+ * be armed on an absent budget.
+ */
+pub fn agent_deadline_duration_ms(input: dict) -> int {
+  const receipt = agent_deadline_receipt(input)
+  if receipt == nil {
+    return 0
+  }
+  return receipt.deadline_ms
+}
+
+/**
+ * Arm only the top-level Burin loop and emit the one replayable projection
+ * receipt before `agent_loop` starts.
+ */
+pub fn apply_agent_deadline(
+  capabilities: AgentDeadlineCapabilities,
+  session_id: string,
+  input: dict,
+  options: dict,
+  turn_started_ms: int,
+) -> dict {
+  const receipt = agent_deadline_receipt(input)
+  if receipt == nil {
+    return options
+  }
+  const _ = agent_emit_event(capabilities.agent, session_id, "typed_checkpoint", receipt)
+  const pre_loop_elapsed_ms = max(0, capabilities.clock.monotonic_ms() - turn_started_ms)
+  return options + {deadline_ms: max(1, receipt.deadline_ms - pre_loop_elapsed_ms)}
+}

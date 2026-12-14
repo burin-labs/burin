@@ -1,0 +1,66 @@
+{
+  "description": "The workspace record hosts put in pipeline input as `workspace`. The Rust writer (crates/burin-tui/util/src/workspace_mode.rs, with project_consented_roots for the assistant's consented folders) must emit each `record` exactly, and the Harn reader (lib/host/runtime.harn host_workspace) must read it as `expected`. `selected` overrides what the startup selection chose when the host's projection changes it.",
+  "vectors": [
+    {
+      "name": "project",
+      "record": {
+        "mode": "project",
+        "projectToolsEnabled": true,
+        "root": "/work/app",
+        "consentedRoots": []
+      },
+      "expected": {
+        "assistant": false,
+        "project_tools_enabled": true,
+        "root": "/work/app",
+        "consented_roots": []
+      }
+    },
+    {
+      "name": "assistant over a project",
+      "record": {
+        "mode": "assistant",
+        "projectToolsEnabled": true,
+        "root": "/work/app",
+        "consentedRoots": []
+      },
+      "expected": {
+        "assistant": true,
+        "project_tools_enabled": true,
+        "root": "/work/app",
+        "consented_roots": []
+      }
+    },
+    {
+      "name": "assistant in its private workspace",
+      "record": {
+        "mode": "assistant",
+        "projectToolsEnabled": false,
+        "root": "/home/user/.burin/assistant-workspace",
+        "consentedRoots": []
+      },
+      "expected": {
+        "assistant": true,
+        "project_tools_enabled": false,
+        "root": "/home/user/.burin/assistant-workspace",
+        "consented_roots": []
+      }
+    },
+    {
+      "name": "assistant in its private workspace with consented folders",
+      "selected": { "projectToolsEnabled": false },
+      "record": {
+        "mode": "assistant",
+        "projectToolsEnabled": true,
+        "root": "/home/user/.burin/assistant-workspace",
+        "consentedRoots": ["/home/user/projects/a", "/home/user/work/b"]
+      },
+      "expected": {
+        "assistant": true,
+        "project_tools_enabled": true,
+        "root": "/home/user/.burin/assistant-workspace",
+        "consented_roots": ["/home/user/projects/a", "/home/user/work/b"]
+      }
+    }
+  ]
+}

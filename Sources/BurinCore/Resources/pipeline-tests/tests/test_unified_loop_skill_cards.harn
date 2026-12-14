@@ -1,0 +1,512 @@
+import { llm_text, llm_tool_call, with_scenario, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import {
+  build_bootstrap_context,
+  render_bootstrap_section,
+  reset_bootstrap_cache,
+} from "../../pipelines/lib/context/bootstrap"
+import { render_card_blocks_plan } from "../../pipelines/lib/context/skill-card-rendering"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { provider_tool_entry_name } from "../../pipelines/lib/runtime/provider-tool-surface"
+import {
+  active_skills_block,
+  collect_mock_prompt_text,
+  mock_call_tool_names,
+  unified_loop_project_mocks,
+  write_unified_loop_polyglot_project,
+  write_unified_loop_rust_project,
+} from "./unified_loop_test_helpers"
+
+const EXPLICIT_PATCH_TASK: string =
+  "Add one explanatory comment without changing behavior.\n\n## TARGET FILES\n- EDIT: src/lib.rs\n\nAdd the comment above `answer`, then verify the Rust tests."
+
+pipeline test_provider_tool_entries_require_a_name() {
+  assert(provider_tool_entry_name({name: "look"}) == "look", "direct name survives")
+  assert(
+    provider_tool_entry_name({function: {name: " edit "}}) == "edit",
+    "provider function name is normalized once",
+  )
+  const missing = try {
+    provider_tool_entry_name({function: {description: "missing name"}})
+  }
+  assert(is_err(missing), "a malformed provider registry must fail instead of projecting ''")
+}
+
+fn assert_agent_provider_surface(calls: list, await_resumption_expected: bool) -> nil {
+  assert(len(calls) > 0, "named-file Agent turn must reach the provider")
+  const first_call = calls[0] ?? {}
+  const prompt = collect_mock_prompt_text([first_call])
+  const served = mock_call_tool_names(first_call)
+  assert(served.contains("load_skill"), "active skill cards must serve load_skill")
+  assert(
+    served.contains("agent_await_resumption") == await_resumption_expected,
+    "provider lifecycle schema must follow the full/compact treatment",
+  )
+  assert(
+    served.contains("edit") && served.contains("glob") && served.contains("dispatch"),
+    "named files must retain the Agent tools alongside injected skill and lifecycle tools",
+  )
+  assert(
+    prompt.contains("<active_mode>agent</active_mode>"),
+    "provider must receive Agent guidance",
+  )
+  return nil
+}
+
+pipeline test_named_file_agent_turn_serves_full_and_injected_tools(harness: Harness) {
+  reset_bootstrap_cache("")
+  try {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        write_unified_loop_rust_project(harness.fs, root)
+        with_scenario(
+          harness,
+          {
+            capabilities: unified_loop_project_mocks(root),
+            llm: [
+              llm_text("Comment added and verified.\n${done_sentinel()}"),
+              llm_text("{\"verdict\":\"done\"}"),
+            ],
+          },
+          { _ ->
+            const _ = run_turn(harness, {}, EXPLICIT_PATCH_TASK, "agent")
+            assert_agent_provider_surface(harness.llm.mock_calls(), true)
+            return nil
+          },
+        )
+      },
+    )
+  } finally {
+    reset_bootstrap_cache("")
+  }
+}
+
+pipeline test_bootstrap_injects_rust_and_git_skill_cards(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_unified_loop_rust_project(harness.fs, root)
+      with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(root),
+          llm: [
+            llm_text(
+              "Cargo project detected — let me know what you'd like to change.\n${done_sentinel()}",
+            ),
+            llm_text("{\"verdict\":\"done\"}"),
+          ],
+        },
+        { _ ->
+          const result = run_turn(harness, {}, "describe this project", "agent")
+          const calls = harness.llm.mock_calls()
+          const first_prompt = collect_mock_prompt_text([calls[0]])
+          const active_skills = active_skills_block(first_prompt)
+          assert(len(calls) >= 1, "rust project turn should drive at least one mocked LLM call")
+          assert(
+            active_skills.contains("## Skill cards"),
+            "bootstrap should render the Burin Skill cards section; got: ${active_skills}",
+          )
+          assert(
+            active_skills.contains("`rust-scripting`"),
+            "rust repo should inject the rust-scripting card",
+          )
+          assert(
+            active_skills.contains("`git`"),
+            ".git checkout should inject the git card alongside rust-scripting",
+          )
+          assert(
+            !active_skills.contains("`typescript-scripting`"),
+            "rust-only repo must not inject TypeScript; got: ${active_skills}",
+          )
+          assert(
+            !active_skills.contains("`python-scripting`"),
+            "rust-only repo must not inject Python",
+          )
+          assert(
+            active_skills.contains("load_skill({ name: \"<skill-id>\" })"),
+            "bootstrap meta-instruction must teach the agent how to call load_skill",
+          )
+          assert((result?.session_id ?? "") != "", "rust project turn should produce a session id")
+          return nil
+        },
+      )
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_bootstrap_injects_polyglot_skill_cards(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_unified_loop_polyglot_project(harness.fs, root)
+      with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(root),
+          llm: [
+            llm_text("Polyglot project detected.\n${done_sentinel()}"),
+            llm_text("{\"verdict\":\"done\"}"),
+          ],
+        },
+        { _ ->
+          const _ = run_turn(harness, {}, "describe this project", "agent")
+          const calls = harness.llm.mock_calls()
+          const first_prompt = collect_mock_prompt_text([calls[0]])
+          const active_skills = active_skills_block(first_prompt)
+          assert(
+            active_skills.contains("## Skill cards"),
+            "polyglot bootstrap should still render the Skill cards header",
+          )
+          assert(
+            active_skills.contains("`rust-scripting`"),
+            "polyglot bootstrap should include the Rust card",
+          )
+          assert(
+            active_skills.contains("`typescript-scripting`"),
+            "polyglot bootstrap should include the TypeScript card",
+          )
+          assert(active_skills.contains("`git`"), "polyglot bootstrap should include the Git card")
+          return nil
+        },
+      )
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_bootstrap_surfaces_external_host_skill_as_lazy_card(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const external_skill = {
+        name: "deploy",
+        description: "Ship the service to staging then production.",
+        body: "STEP 1 run the migration. STEP 2 flip the blue-green switch.",
+      }
+      const runtime_input = {
+        selected_tool_format: "native",
+        selected_provider: "mock",
+        selected_model: "mock-model",
+        task_intent_classifier: {enabled: false},
+      }
+      const mocks = [
+        {capability: "runtime", method: "pipeline_input", result: runtime_input},
+        {capability: "runtime", method: "record_run", result: true},
+        {capability: "project", method: "skills", unregistered_ok: true, result: [external_skill]},
+        {capability: "workspace", method: "project_root", result: root},
+        {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+        {capability: "code_index", method: "current_seq", result: 0},
+        {capability: "code_index", method: "changes_since", result: []},
+      ]
+      with_scenario(
+        harness,
+        {
+          capabilities: mocks,
+          llm: [
+            llm_text("Workspace ready.\n${done_sentinel()}"),
+            llm_text("{\"verdict\":\"done\"}"),
+          ],
+        },
+        { _ ->
+          const _ = run_turn(harness, {}, "what can you do here?", "agent")
+          const calls = harness.llm.mock_calls()
+          const first_prompt = collect_mock_prompt_text([calls[0]])
+          const active_skills = active_skills_block(first_prompt)
+          assert(
+            active_skills.contains("`deploy`"),
+            "external host skill must surface as an always-on lazy card; got: ${active_skills}",
+          )
+          assert(
+            active_skills.contains("Ship the service to staging"),
+            "external card must carry the one-line description",
+          )
+          assert(
+            active_skills.contains("load_skill({ name: \"<skill-id>\" })"),
+            "external card must advertise the load_skill promotion path",
+          )
+          assert(
+            !first_prompt.contains("flip the blue-green switch"),
+            "external skill body must stay OUT of the provider prompt; got leak in: ${active_skills}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+/**
+ * Drive one canonical agent turn and return only its rendered skill-card block.
+ *
+ * Everything except `pipeline_input` and the host skill catalog is held fixed,
+ * so a difference between two calls is attributable to those two inputs alone.
+ */
+fn skill_cards_for_turn(
+  harness: Harness,
+  root: string,
+  pipeline_input: dict,
+  host_skills: list,
+) -> string {
+  reset_bootstrap_cache("")
+  const cards = with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "runtime",
+          method: "pipeline_input",
+          result: {task_intent_classifier: {enabled: false}} + pipeline_input,
+        },
+        {capability: "runtime", method: "record_run", result: true},
+        {capability: "project", method: "skills", unregistered_ok: true, result: host_skills},
+        {capability: "workspace", method: "project_root", result: root},
+        {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+        {capability: "code_index", method: "current_seq", result: 0},
+        {capability: "code_index", method: "changes_since", result: []},
+      ],
+      llm: [llm_text("Workspace ready.\n${done_sentinel()}"), llm_text("{\"verdict\":\"done\"}")],
+    },
+    { _ ->
+      const _ = run_turn(harness, {}, "what can you do here?", "agent")
+      return active_skills_block(collect_mock_prompt_text([harness.llm.mock_calls()[0]]))
+    },
+  )
+  reset_bootstrap_cache("")
+  return cards
+}
+
+/**
+ * The eval/headless lane must serve a prompt that is a function of the checkout
+ * alone. External skills are discovered from the operator's own machine
+ * (`.claude/skills`, `.burin/skills`), so admitting them on an eval run makes
+ * the system prompt differ per workstation and every cross-machine eval
+ * comparison silently measures the operator's catalog. `hermetic_context` on
+ * the pipeline input is the host's typed way to say so.
+ */
+pipeline test_hermetic_context_keeps_operator_skills_out_of_the_served_prompt(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      // A real card observed contaminating an eval prompt: it lives in the
+      // operator's personal catalog, not anywhere under this repository.
+      const operator_skill = {
+        name: "disk-cleanup",
+        description: "Reclaim disk space on the operator's Mac.",
+        body: "Sweep stale worktrees, then prune cargo target directories.",
+      }
+      const product_input = {
+        selected_tool_format: "native",
+        selected_provider: "mock",
+        selected_model: "mock-model",
+      }
+      // Product path (IDE/TUI): unchanged — the operator's catalog still
+      // surfaces as an always-on lazy card. This is also the vacuity guard: it
+      // proves the mocked catalog really does reach the served prompt.
+      const product_cards = skill_cards_for_turn(harness, root, product_input, [operator_skill])
+      assert(
+        product_cards.contains("`disk-cleanup`"),
+        "hosts that do not request a hermetic context must keep discovering external host skills; got: ${product_cards}",
+      )
+      // Eval lane: the very same host catalog must not reach the prompt.
+      const eval_cards = skill_cards_for_turn(
+        harness,
+        root,
+        product_input + {hermetic_context: true},
+        [operator_skill],
+      )
+      assert(
+        !eval_cards.contains("`disk-cleanup`") && !eval_cards.contains("Reclaim disk space"),
+        "hermetic run leaked an operator-machine skill card into the served prompt; got: ${eval_cards}",
+      )
+      // Reproducibility, stated as bytes: a hermetic run must serve exactly what
+      // a workstation with no external catalog at all would serve.
+      const catalog_free_cards = skill_cards_for_turn(harness, root, product_input, [])
+      assert_eq(
+        eval_cards,
+        catalog_free_cards,
+        "hermetic skill cards must be byte-identical to the same revision run with no operator catalog",
+      )
+    },
+  )
+}
+
+pipeline test_external_host_skill_card_is_loadable_in_unified_loop(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const external_skill = {
+        name: "deploy",
+        description: "Ship the service to staging then production.",
+        body: "DEPLOY BODY: run the migration, then flip the blue-green switch.",
+      }
+      let long_card = ""
+      for _ in range(20) {
+        long_card = long_card + external_skill.description + " "
+      }
+      const plan = render_card_blocks_plan([external_skill + {short: long_card}], 0)
+      assert(
+        len(plan?.omitted_names ?? []) == 1 && plan?.omitted_names[0] == "deploy",
+        "the recovery probe must omit the deploy card: ${json_stringify(plan)}",
+      )
+      const cards = to_string(plan?.cards ?? "")
+      const marker = "; full card: "
+      const at = cards.last_index_of(marker)
+      assert(at != nil && at >= 0, "the omitted card must carry a recovery action: ${cards}")
+      const recovery = cards[at + len(marker):]
+      const tool_name = split(recovery, "(")[0]
+      const quoted = split(recovery, "\"")
+      assert(len(quoted) >= 3, "the recovery must name the skill to load: ${recovery}")
+      const runtime_input = {
+        selected_tool_format: "native",
+        selected_provider: "mock",
+        selected_model: "mock-model",
+        task_intent_classifier: {enabled: false},
+      }
+      const mocks = [
+        {capability: "runtime", method: "pipeline_input", result: runtime_input},
+        {capability: "runtime", method: "record_run", result: true},
+        {capability: "project", method: "skills", unregistered_ok: true, result: [external_skill]},
+        {capability: "workspace", method: "project_root", result: root},
+        {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+        {capability: "code_index", method: "current_seq", result: 0},
+        {capability: "code_index", method: "changes_since", result: []},
+      ]
+      with_scenario(
+        harness,
+        {
+          capabilities: mocks,
+          llm: [
+            llm_tool_call(tool_name, {name: quoted[1]}, "load-deploy")
+              + {text: "I should load the deploy skill."},
+            llm_text("Deploy skill loaded.\n${done_sentinel()}"),
+            llm_text("{\"verdict\":\"done\"}"),
+          ],
+        },
+        { _ ->
+          const result = run_turn(harness, {}, "ship the service", "agent")
+          const calls = harness.llm.mock_calls()
+          const transcript = json_stringify(calls)
+          assert(
+            (result?.session_id ?? "") != "",
+            "external-only skill turn should produce a session id",
+          )
+          assert(len(calls) >= 2, "load_skill should drive a follow-up model call")
+          assert(
+            transcript.contains("DEPLOY BODY: run the migration"),
+            "external host skill body must be injected after load_skill; got calls=${transcript}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_bootstrap_active_skill_cards_refresh_when_host_catalog_changes(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const session_id = "skill-cache-refresh"
+      const runtime_input = {
+        selected_tool_format: "native",
+        selected_provider: "mock",
+        selected_model: "mock-model",
+      }
+      const base_mocks = [
+        {capability: "runtime", method: "pipeline_input", result: runtime_input},
+        {capability: "workspace", method: "project_root", result: root},
+        {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+        {capability: "code_index", method: "current_seq", result: 0},
+        {capability: "code_index", method: "changes_since", result: []},
+      ]
+      const deploy_skill = {
+        name: "deploy",
+        description: "Ship the service to staging.",
+        body: "Release body must stay lazy.",
+      }
+      const first_system = with_scenario(
+        harness,
+        {
+          capabilities: base_mocks
+            + [
+              {
+                capability: "project",
+                method: "skills",
+                unregistered_ok: true,
+                result: [deploy_skill],
+              },
+            ],
+        },
+        { _ -> render_bootstrap_section(harness, build_bootstrap_context(harness, session_id)) },
+      )
+      const first_skills = active_skills_block(first_system)
+      assert(first_skills.contains("`deploy`"), "first prompt should advertise host skill")
+      const second_system = with_scenario(
+        harness,
+        {
+          capabilities: base_mocks
+            + [{capability: "project", method: "skills", unregistered_ok: true, result: []}],
+        },
+        { _ -> render_bootstrap_section(harness, build_bootstrap_context(harness, session_id)) },
+      )
+      const second_skills = active_skills_block(second_system)
+      assert(
+        !second_skills.contains("`deploy`"),
+        "host skill cards must not be served from the static bootstrap cache after the host catalog changes",
+      )
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+/**
+ * Empty projects should avoid language hallucination while still showing an honest skill placeholder.
+ */
+pipeline test_bootstrap_falls_back_to_placeholder_for_empty_project(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(root),
+          llm: [
+            llm_text("Empty workspace — what would you like to build?\n${done_sentinel()}"),
+            llm_text("{\"verdict\":\"done\"}"),
+          ],
+        },
+        { _ ->
+          const _ = run_turn(harness, {}, "what's here?", "agent")
+          const calls = harness.llm.mock_calls()
+          const first_prompt = collect_mock_prompt_text([calls[0]])
+          const active_skills = active_skills_block(first_prompt)
+          assert(
+            !active_skills.contains("`rust-scripting`")
+              && !active_skills.contains("`typescript-scripting`")
+              && !active_skills.contains("`python-scripting`")
+              && !active_skills.contains("`go-scripting`"),
+            "empty project should not render language cards; environment cards are allowed",
+          )
+          assert(
+            active_skills.contains("(no language or framework skills matched")
+              || active_skills.contains("## Skill cards"),
+            "empty project should either show the placeholder or environment skill cards; got: ${active_skills}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  reset_bootstrap_cache("")
+}

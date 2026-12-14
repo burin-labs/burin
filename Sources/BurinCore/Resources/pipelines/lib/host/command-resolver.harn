@@ -1,0 +1,67 @@
+// Host-specific executable resolution for catalog-owned logical commands.
+import { host_process_probe } from "./process-probe"
+
+const LOGICAL_COMMAND_RESOLVER_TEST_KEY = "burin.lang.runtime.logical_command_resolver.test"
+
+/**
+ * Detected executables, held in module memory. Resolving a catalog command runs
+ * during read-only invocation preparation, which refuses runtime store writes,
+ * so this memo must not live in the runtime store.
+ */
+let _resolved_executables: dict = {}
+
+fn detect_python_executable(harness: {env: HarnessEnv, tools: HarnessTools}) -> string {
+  const root = to_string(harness.env.get("HARN_PROJECT_ROOT") ?? "").trim()
+  for candidate in ["python3", "python"] {
+    const result = host_process_probe(
+      harness.tools,
+      root,
+      {mode: "argv", argv: [candidate, "--version"], timeout_ms: 5000},
+    )
+    if result.exit_code == 0 {
+      return candidate
+    }
+  }
+  return "python"
+}
+
+/**
+ * Resolve logical catalog executables to the command this host should actually
+ * run. Catalog rows intentionally stay platform-neutral; materialization owns
+ * host facts such as modern macOS providing `python3` but no bare `python`.
+ */
+pub fn resolve_logical_executable(harness: Harness, logical_name: string) -> string {
+  const normalized = to_string(logical_name ?? "").trim().lower()
+  if normalized != "python" {
+    return to_string(logical_name ?? "").trim()
+  }
+  const test_map = harness.runtime.store_get(LOGICAL_COMMAND_RESOLVER_TEST_KEY)
+  if type_of(test_map) == "dict" {
+    const mapped = to_string(test_map[normalized] ?? "").trim()
+    if mapped {
+      return mapped
+    }
+    return normalized
+  }
+  const cached = _resolved_executables[normalized]
+  if cached != nil {
+    const value = to_string(cached).trim()
+    return value ? value : normalized
+  }
+  const detected = detect_python_executable(pick(harness, ["env", "tools"]))
+  _resolved_executables = _resolved_executables + {[normalized]: detected}
+  return detected
+}
+
+pub fn logical_command_resolver_install_test_doubles(
+  runtime: HarnessRuntime,
+  commands: dict?,
+) -> nil {
+  if commands == nil {
+    runtime.store_delete(LOGICAL_COMMAND_RESOLVER_TEST_KEY)
+  } else {
+    runtime.store_set(LOGICAL_COMMAND_RESOLVER_TEST_KEY, commands)
+  }
+  _resolved_executables = {}
+  return nil
+}

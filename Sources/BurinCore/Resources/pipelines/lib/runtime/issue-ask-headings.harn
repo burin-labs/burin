@@ -1,0 +1,44 @@
+const PATTERNS: dict<string, string> = {
+  ask:
+    r"^(?:(?:required|requested|desired|remaining)\s+)?(?:(?:sub-?)?asks?\b.*|acceptance\s+(?:criteria|tests?)\b.*|(?:acceptance|scope|outcomes?)(?:\s+(?:and|for|of|on|to)\s+.+|\s*[:—–-]\s*.+|\s+\(.+\)|\s+#?\d+(?:[.)])?(?:\s*[:—–-]\s*.+|\s+.+)?)?)$",
+  acceptance: r"^acceptance\b",
+  scopeOutcome: r"^(?:(?:required|requested|desired|remaining)\s+)?(?:scope|outcomes?)\b",
+  evidence:
+    r"\b(?:evidence|observations?|results?|reports?|logs?|metrics?|measurements?|verification|validation|testing|reproduction|repro|falsifier)\b",
+  nested:
+    r"^(?:(?:required|requested)\s+)?(?:deliverables?|requirements?|implementation tasks|next steps|remaining work)$",
+  proseIntro:
+    r"^(?:the\s+)?(?:following\s+)?(?:acceptance\s+(?:criteria|tests?)|deliverables?|requirements?|scope|outcomes?|asks?)(?:\s+(?:are|includes?))?$",
+  obligation:
+    r"^(?:the\s+)?[a-z][a-z\s-]*\s+(?:should|must|shall|will|needs? to|is (?:required|expected) to)$",
+  plainLabel: r#"^[A-Za-z][^,":\n]*:\s*$"#,
+}
+
+/** The closeout checker projects the same patterns the product uses. */
+pub fn issue_ask_patterns() -> dict<string, string> {
+  return PATTERNS
+}
+
+fn matches(name: string, text: string) -> bool {
+  return regex_match("(?i)${unwrap(PATTERNS[name])}", text) != nil
+}
+
+pub fn issue_ask_heading_declares_asks(heading: string) -> bool {
+  const text = heading.trim()
+  if matches("scopeOutcome", text) && matches("evidence", text) {
+    return false
+  }
+  return matches("ask", text)
+    || (matches("acceptance", text) && !matches("evidence", text))
+    || matches("nested", text)
+    || matches("proseIntro", text)
+}
+
+pub fn issue_ask_obligation_intro(heading: string) -> bool {
+  const text = heading.trim()
+  return matches("obligation", text) && !matches("evidence", text)
+}
+
+pub fn issue_ask_plain_label(line: string) -> bool {
+  return matches("plainLabel", line.trim())
+}

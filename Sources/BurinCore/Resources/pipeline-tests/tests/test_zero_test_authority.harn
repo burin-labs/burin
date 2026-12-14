@@ -1,0 +1,78 @@
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { test_output_execution_state } from "../../pipelines/lib/host/test-authority"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { with_empty_project } from "./workflow_runtime_test_helpers"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+pipeline test_zero_test_state_uses_command_provenance_before_aggregate_output(harness: Harness) {
+  const ambiguous =
+    "1 passed in 0.01s\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+  assert_eq(test_output_execution_state(harness, ambiguous, "cargo test"), "zero")
+  assert_eq(test_output_execution_state(harness, ambiguous, "project-test"), "executed")
+  assert_eq(
+    test_output_execution_state(harness, ambiguous, "cargo test"),
+    "zero",
+    "the body-plus-command memo must not reuse aggregate fallback for a scoped classifier",
+  )
+}
+
+pipeline test_completion_gate_rejects_zero_test_declared_verify_exit0(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "completion-gate-zero-test-declared-verify"
+      reset_session_goal(harness.agent, sid)
+      const verify = "project-test"
+      const _ = seed_session_goal(harness.agent, sid, "Fix serializer", {verify_command: verify})
+      const payload = workflow_completion_gate_payload(
+        [
+          {role: "tool", name: "edit", content: "Updated src/serializer.ext"},
+          {
+            role: "tool",
+            name: "verify",
+            content:
+              "Command succeeded (exit 0): project-test --filter MissingSuite\nTest result: 0 passed, 0 failed (0 total)\n[test execution failed] 0 tests executed. This command is not verification evidence even though it exited 0.",
+          },
+          {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+        ],
+      )
+        + {session_id: sid}
+      const status = burin_completion_verification_status(harness, payload)
+      assert(!status.ok, "trusted verifier exit authority must not accept zero executed tests")
+      assert(status.failed_after_last_write, "zero execution must count as failed verification")
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}
+
+pipeline test_completion_gate_rejects_unproven_test_declared_verify_exit0(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "completion-gate-unproven-test-declared-verify"
+      reset_session_goal(harness.agent, sid)
+      const verify = "./gradlew test"
+      const _ = seed_session_goal(harness.agent, sid, "Fix serializer", {verify_command: verify})
+      const payload = workflow_completion_gate_payload(
+        [
+          {role: "tool", name: "edit", content: "Updated src/Serializer.java"},
+          {
+            role: "tool",
+            name: "verify",
+            content:
+              "Command succeeded (exit 0): ./gradlew test\nTest result: 0 passed, 0 failed (0 total)\n[test execution unproven] The runner exited 0 without authoritative evidence that any test executed. This command is NOT verification evidence.",
+          },
+          {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+        ],
+      )
+        + {session_id: sid}
+      const status = burin_completion_verification_status(harness, payload)
+      assert(!status.ok, "trusted verifier exit authority must not accept unproven execution")
+      assert(status.failed_after_last_write, "unproven execution must count as failed verification")
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}

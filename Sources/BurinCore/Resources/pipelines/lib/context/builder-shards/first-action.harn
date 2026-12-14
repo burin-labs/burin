@@ -1,0 +1,117 @@
+import "../../host/adapter"
+import { as_dict } from "../../types/coerce"
+import { lane_contract_from_value } from "../../types/execution"
+import "../primitives/mod"
+import "../prompt-format"
+import { builder_first_file_child_for_directory } from "cross-cutting-helpers"
+
+/** Render the workflow's first action using the active tool-call format. */
+pub fn builder_mandatory_first_action(
+  harness: Harness,
+  _task: string,
+  paths: list,
+  contract: unknown,
+  evidence: list,
+  options: dict = {},
+) -> string {
+  const typed_contract = lane_contract_from_value(as_dict(contract))
+  const action_class = typed_contract.first_action_class
+  const output_role = typed_contract.output_role
+  const target_path = evidence_target_path(harness.clock, evidence)
+  const source_path = evidence_source_primary_path(harness.clock, evidence)
+  const target_dir = evidence_target_dir(harness.clock, evidence)
+  const project_dir = evidence_project_dir(harness.clock, evidence)
+  const test_dir = evidence_test_dir(harness.clock, evidence)
+  if action_class == "scaffold_or_create" {
+    if target_path && !workspace_file_exists(harness, target_path) && source_path
+      && test_dir {
+      return prompt_scaffold(harness, target_path, source_path, options)
+        + " or "
+        + prompt_edit_create(harness, target_path, "...final file contents...", options)
+    }
+    harness.obs.log_info(
+      "MANDATORY_FIRST_ACTION: class=${action_class} output_role=${output_role} target=${target_path} source=${source_path ?? "<none>"} test_dir=${test_dir ?? "<none>"} resolved=<none>",
+    )
+    return ""
+  }
+  if action_class == "bounded_read_then_create" {
+    if source_path {
+      return prompt_read(harness, source_path, options)
+    }
+    if target_dir {
+      return prompt_read(harness, target_dir, options)
+    }
+  }
+  if action_class == "edit_existing" {
+    return builder_mandatory_patch_action(harness, paths, evidence, options)
+  }
+  if action_class == "read_then_edit" {
+    if (typed_contract.required_output_paths.count ?? 0) > 0 {
+      return ""
+    }
+    if source_path {
+      return prompt_read(harness, source_path, options)
+    }
+    for candidate_path in paths ?? [] {
+      if workspace_file_exists(harness, candidate_path) {
+        return prompt_read(harness, candidate_path, options)
+      }
+    }
+  }
+  if action_class == "clarify_or_discover" {
+    harness.obs.log_info("MANDATORY_FIRST_ACTION: class=clarify_or_discover resolved=<none>")
+    return ""
+  }
+  if source_path {
+    return prompt_read(harness, source_path, options)
+  }
+  for mapping in evidence_exemplar_mappings(harness.clock, evidence) {
+    for exemplar in mapping?.exemplars ?? [] {
+      if exemplar {
+        return prompt_read(harness, exemplar, options)
+      }
+    }
+  }
+  if target_dir {
+    return prompt_read(harness, target_dir, options)
+  }
+  if project_dir {
+    return prompt_read(harness, project_dir, options)
+  }
+  const discovery_dir = first_discovery_dir(harness.clock, evidence)
+  if discovery_dir {
+    return prompt_read(harness, discovery_dir, options)
+  }
+  harness.obs.log_info("MANDATORY_FIRST_ACTION: class=${action_class} resolved=<none>")
+  return ""
+}
+
+/** Render the first edit once a workflow's required outputs already exist. */
+pub fn builder_mandatory_patch_action(
+  harness: Harness,
+  paths: list,
+  evidence: list,
+  options: dict = {},
+) -> string {
+  const target_path = evidence_target_path(harness.clock, evidence)
+  if target_path && !looks_like_directory_path(target_path)
+    && workspace_file_exists(harness, target_path) {
+    return prompt_edit_existing(harness, target_path, options)
+  }
+  for candidate_path in paths ?? [] {
+    if candidate_path && !looks_like_directory_path(candidate_path)
+      && workspace_file_exists(harness, candidate_path) {
+      return prompt_edit_existing(harness, candidate_path, options)
+    }
+  }
+  for candidate_path in paths ?? [] {
+    const candidate = builder_first_file_child_for_directory(harness, candidate_path)
+    if candidate {
+      return prompt_edit_existing(harness, candidate, options)
+    }
+  }
+  harness.obs.log_info(
+    "MANDATORY_PATCH_ACTION: missing_edit_target target=${target_path ?? "<none>"} path_count=${len(paths ?? [])}",
+  )
+  return ""
+}

@@ -1,0 +1,43 @@
+import { host_set_result } from "../lib/host/runtime"
+// authoritative-reject-probe — a committed wrapper pipeline that drives the real
+// public `agent_edit` owner inside the in-process engine, so a Rust engine test
+// (crates/burin-tui/engine/tests/authoritative_reject_sandbox.rs) can exercise the
+// authoritative post-edit parse-reject gate under ENFORCED workspace_roots. The
+// pre-image scratch write is sandbox-governed here, so the gate must keep its
+// scratch inside the roots to stay live.
+//
+// Env contract (set by the test): `BURIN_REJECT_PROBE_TARGET` is the edit target
+// under the session project root. The default edit policy and a capability-faithful `zig` shim on PATH
+// makes `zig ast-check` exit 0 for the clean bytes and report one error for the
+// broken bytes. The wrapper emits the TYPED edit-failure receipt fields so the
+// test asserts the public contract, not a UI substring.
+import { agent_edit } from "../lib/tools/edit-dispatch"
+import { tool_result_edit_failure_receipt_from_text } from "../lib/tools/result-classify"
+
+const CLEAN_BYTES = "const std = @import(\"std\");\n"
+
+const BROKEN_APPEND = "fn broken( {\n"
+
+pipeline default(harness: Harness) {
+  const target = harness.env.get("BURIN_REJECT_PROBE_TARGET") ?? ""
+  // Fixture setup is direct; the breaking mutation uses the production edit path.
+  harness.fs.write_text(target, CLEAN_BYTES)
+  const result = agent_edit(harness, {action: "append", path: target, content: BROKEN_APPEND})
+  const receipt = tool_result_edit_failure_receipt_from_text(harness, result)
+  const final_bytes = try {
+    harness.fs.read_text(target)
+  } catch {
+    ""
+  }
+  const envelope = json_stringify(
+    {
+      reason_code: to_string(receipt?.reason_code ?? ""),
+      rollback: to_string(receipt?.rollback ?? ""),
+      rollback_error: to_string(receipt?.rollback_error ?? ""),
+      final_bytes: final_bytes,
+      result_text: result,
+    },
+  )
+  host_set_result(harness, envelope)
+  return envelope
+}

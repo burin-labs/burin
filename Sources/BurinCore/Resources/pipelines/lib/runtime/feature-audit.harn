@@ -1,0 +1,542 @@
+import {
+  FEATURE_AUDIT_TRAIL_FLAG_KEY,
+  escalation_target_configured,
+  resolved_overlay_flag_map,
+  stop_policy_resolved_variant,
+  treatment_enabled,
+  treatment_variant,
+} from "../host/feature-flags"
+// lib/runtime/feature-audit.harn — the RUN FEATURE AUDIT TRAIL (RFAT).
+//
+// THE CLASS THIS KILLS. A high-ROI feature can be shipped, flagged, and BELIEVED
+// active while being STRUCTURALLY INERT in the path that matters — undetected —
+// because we treat feature flags as fire-and-forget INPUTS, not observable
+// audited runtime FACTS bound to liveness evidence. This session that class was
+// confirmed twice: (a) the within-run escalation ladder was inert in the meter
+// gate because the escalation TARGET was never armed, so every hard-cell fail
+// batch ran the cheap model SOLO with the ladder dormant, and the ledger recorded
+// `agent_lane_escalated=false` — INDISTINGUISHABLE from "armed but not needed";
+// (b) the security provenance moat had all four flags reachable only under
+// `#[cfg(test)]` with no runtime install path.
+//
+// THE THREE GAPS RFAT closes that the existing `resolved_overlay_flag_map`
+// witness (lib/host/feature-flags.harn) does NOT:
+//
+//   1. CONDITIONAL-DEFAULT INVISIBILITY. `resolved_overlay_flag_map` enumerates
+//      only the OVERLAY's keys, and the eval subset-check
+//      (eval-flag-overlay.harn::requested_flags_missing_from_resolved) checks only
+//      REQUESTED armed flags. But `agent.stop_policy` defaults CONDITIONALLY on
+//      `escalation_target_configured()` — a meter run that never PINS them in the
+//      overlay resolves them by side-effect, so they are invisible to BOTH
+//      witnesses. RFAT audits them by RESOLVING them explicitly, whatever the
+//      overlay carried. This is the exact hole the ladder bug walked through.
+//
+//   2. NO EXPECTED-ACTIVE CONTRACT. Without a DECLARED set of features a run
+//      EXPECTS active, no gap is detectable — "resolved off" and "never wanted on"
+//      look identical. RFAT lets a caller (a meter/eval preset) declare
+//      `{escalation_ladder: armed, ...}` so an expected-but-off feature becomes a
+//      LOUD warning instead of a silent normal-looking FAIL.
+//
+//   3. RESOLVED-ON != FIRED. A resolved `escalate_single` does not prove a
+//      stuck_handoff -> smart-model dispatch ever happened. RFAT binds each
+//      expected feature to a transcript SIGNATURE that proves it FIRED (or that
+//      its trigger conditions were never met), via a feature-agnostic matcher
+//      REGISTRY so provenance/security flags can register their own signatures
+//      later.
+//
+// SHAPE. This module is PURE and deterministic — no LLM call, no live mutation.
+// It builds the flag-eval RECORDS (layer 1), reads the EXPECTED manifest a caller
+// supplies (layer 2), evaluates the evidence-binding REGISTRY against a run's
+// signals (layer 3), and computes the AUDIT — expected ∩ resolved ∩ fired, with a
+// structured warning for anything expected-but-off or resolved-on-but-never-fired
+// when its trigger fired (layer 4). It is entirely behind the default-OFF flag
+// `agent.feature_audit_trail`: with the flag OFF nothing calls
+// `emit_feature_audit_record`, so the run is byte-identical to today.
+import { host_pipeline_input } from "../host/runtime"
+
+pub type ExpectedFeatureManifest = dict<string, bool>
+
+// -------------------------------------------------------------------------------------------------
+// Layer 1 — flag-evaluation record (SOURCE)
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * The audit artifact schema version. Bump when the record/audit shape changes so a
+ * reader (`harn run features` / the harness-debugger `feature_audit` MCP tool) can
+ * tell an old artifact from a new one. A `pub fn` accessor because Harn has no
+ * `pub const` and imports resolve functions, not module-level `let`s.
+ */
+pub fn feature_audit_schema() -> string {
+  return "burin.feature_audit.v1"
+}
+
+/**
+ * The provenance vocabulary a resolved flag's value carries — WHERE it came from.
+ * A small, stable set so a downstream reader can filter on it. `conditional_default`
+ * is the high-signal origin: a flag that resolved ON/active NOT because anyone
+ * pinned it, but because a run-shape condition (an armed escalation target) flipped
+ * its default. That origin is exactly what the ladder bug hid behind. Module-local
+ * `let`s (used only within this file); not exported.
+ */
+const SOURCE_OVERLAY: string = "overlay"
+
+const SOURCE_DEFAULT: string = "default"
+
+const SOURCE_CONDITIONAL_DEFAULT: string = "conditional_default"
+
+/**
+ * Build one flag-evaluation record per AUDITED flag for this run. Each record is
+ * `{flag, resolved_value, source, reached_agent_path, first_eval_turn}`.
+ *
+ * Two producers, unioned so the CONDITIONAL-default flags the plain overlay witness
+ * misses are always present:
+ *
+ *   - EVERY key in the per-run frozen overlay, resolved through the same
+ *     `resolved_overlay_flag_map` path every gate reads (source=overlay). This is
+ *     the witness of what the run PINNED.
+ *
+ *   - The escalation-SHAPE flags whose default is CONDITIONAL on
+ *     `escalation_target_configured()` (`agent.stop_policy`) are resolved here whether or not the
+ *     overlay carried them, tagged `conditional_default` when they took the armed
+ *     default rather than an explicit pin. THIS is the record the ladder bug never
+ *     had: it makes "the ladder is armed by side-effect" and "the ladder is off
+ *     because nobody armed the target" two DIFFERENT, visible facts.
+ *
+ * `reached_agent_path` is `true` for every record because this function is invoked
+ * from the live agent-loop entry (mode/auto.harn::run_auto_mode) — the same seam the
+ * resolved-flags witness is emitted from — so a record's mere PRESENCE proves the
+ * resolution ran on the live path (this is the layer-1 reachability guarantee the
+ * `test_feature_audit_reachability.harn` probe asserts). `first_eval_turn` is the
+ * turn index at which the flag was first resolved for the run; RFAT resolves the
+ * whole set once at run entry, so it is 0 for every flag today. It is carried
+ * explicitly so a future per-turn re-resolution can record a non-zero turn without a
+ * schema change.
+ */
+pub fn feature_flag_eval_records(harness: Harness, first_eval_turn: int = 0) -> list<dict> {
+  let records = []
+  let seen = {}
+  // Producer 1: the pinned overlay, resolved the canonical way.
+  const overlay_map = resolved_overlay_flag_map(harness)
+  for key in keys(overlay_map) {
+    const flag = to_string(key)
+    records = records
+      + [
+        {
+          flag: flag,
+          resolved_value: to_string(overlay_map[key]),
+          source: SOURCE_OVERLAY,
+          reached_agent_path: true,
+          first_eval_turn: first_eval_turn,
+        },
+      ]
+    seen = seen + {[flag]: true}
+  }
+  // Producer 2: the conditional-default escalation-shape flags. Resolve them
+  // explicitly and tag the origin, but never DOUBLE-record one already produced by
+  // the overlay (an explicit pin wins and is already `source=overlay`).
+  for record in _conditional_default_records(harness, first_eval_turn) {
+    if seen[record.flag] == nil {
+      records = records + [record]
+      seen = seen + {[record.flag]: true}
+    }
+  }
+  return records
+}
+
+/**
+ * The conditional-default escalation-shape records — the flags whose default is a
+ * SIDE-EFFECT of `escalation_target_configured()` rather than an explicit pin.
+ * These are the records `resolved_overlay_flag_map` structurally cannot produce
+ * (it only sees overlay keys), and they are the whole reason the ladder bug was
+ * invisible. `source` is `conditional_default` when the value came from the armed
+ * default, `default` when the target is un-armed and the flag took its solo floor.
+ */
+fn _conditional_default_records(harness: Harness, first_eval_turn: int) -> list<dict> {
+  const armed = escalation_target_configured(harness.env)
+  const stop_explicit = treatment_variant(
+    pick(harness, ["env", "runtime"]),
+    "agent.stop_policy",
+    "",
+  )
+    .trim()
+  const stop_source = if stop_explicit != "" {
+    SOURCE_OVERLAY
+  } else if armed {
+    SOURCE_CONDITIONAL_DEFAULT
+  } else {
+    SOURCE_DEFAULT
+  }
+  return [
+    {
+      flag: "agent.stop_policy",
+      resolved_value: stop_policy_resolved_variant(harness),
+      source: stop_source,
+      reached_agent_path: true,
+      first_eval_turn: first_eval_turn,
+    },
+    {
+      flag: "escalation_target_configured",
+      resolved_value: armed ? "on" : "off",
+      source: SOURCE_CONDITIONAL_DEFAULT,
+      reached_agent_path: true,
+      first_eval_turn: first_eval_turn,
+    },
+  ]
+}
+
+/**
+ * The full flag-evaluation SOURCE artifact for this run: the schema tag, the
+ * records, and the caller's expected-active manifest. This is the object the run
+ * entry emits (folded into the resolved-flags witness) and the audit reader loads.
+ */
+pub fn feature_audit_source(
+  harness: Harness,
+  expected: dict = {},
+  first_eval_turn: int = 0,
+) -> dict {
+  return {
+    schema: feature_audit_schema(),
+    records: feature_flag_eval_records(harness, first_eval_turn),
+    expected: normalize_expected_manifest(expected),
+  }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Layer 2 — expected-active manifest (CONTRACT)
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * The canonical expected-active manifest keys are FEATURE names (not raw flag
+ * keys), so the same expectation composes over flags, capabilities, and future
+ * provenance moats without leaking flag-key spelling into the contract. A feature's
+ * mapping to concrete flags/signatures lives in the evidence registry below. Exported
+ * as `pub fn` accessors (the reader imports them) since Harn has no `pub const`.
+ */
+pub fn feature_escalation_ladder() -> string {
+  return "escalation_ladder"
+}
+
+pub fn feature_post_escalation_verify_probe() -> string {
+  return "post_escalation_verify_probe"
+}
+
+/**
+ * Normalize a caller-supplied expected-active manifest into `{feature: bool}`. The
+ * caller (a meter/eval preset) declares the features a run EXPECTS active, e.g.
+ *
+ *     { escalation_ladder: "armed" }
+ *
+ * A value of `armed`/`on`/`true`/`enabled`/bool-true means "expect active"; anything
+ * else means "not expected" (recorded, but never warned about). An EMPTY manifest is
+ * the default: RFAT still records what resolved and fired, but asserts nothing — so a
+ * run that declares no expectation can never produce a false warning. The
+ * meter-gate-specific expectation set is supplied by the caller, not hardcoded here,
+ * so this framework stays generalizable.
+ */
+pub fn normalize_expected_manifest(expected: unknown = {}) -> ExpectedFeatureManifest {
+  if type_of(expected) != "dict" {
+    return {}
+  }
+  let out: ExpectedFeatureManifest = {}
+  for key in keys(expected) {
+    out[to_string(key)] = _expect_truthy(expected[key])
+  }
+  return out
+}
+
+fn _expect_truthy(value: any) -> bool {
+  if type_of(value) == "bool" {
+    return value
+  }
+  const s = to_string(value ?? "").trim().lower()
+  return s == "armed" || s == "on" || s == "true" || s == "enabled" || s == "active"
+    || s == "expected"
+}
+
+/**
+ * Read the expected-active manifest the RUN declared, from the host pipeline input
+ * under `feature_audit_expected` (an eval/meter preset pins it there). Returns an
+ * empty manifest when absent, so a run that declares nothing asserts nothing.
+ */
+pub fn expected_active_manifest_from_input(env: HarnessEnv) -> ExpectedFeatureManifest {
+  const input = host_pipeline_input(env) ?? {}
+  const declared = input?.feature_audit_expected ?? {}
+  return normalize_expected_manifest(declared)
+}
+
+// -------------------------------------------------------------------------------------------------
+// Layer 3 — evidence binding (LIVENESS PROOF)
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * A FEATURE -> {flags, signature} binding. `flags` are the concrete flag keys whose
+ * resolution makes the feature RESOLVED-active; `signature` names the transcript
+ * signal that proves the feature FIRED. The registry is a plain list of these
+ * bindings so a new feature (a provenance moat, a security gate) registers by
+ * APPENDING one entry — the audit machinery below is entirely feature-agnostic.
+ *
+ * A `trigger` predicate distinguishes "resolved-on but never fired" (a real
+ * liveness gap) from "resolved-on but its trigger conditions were simply never met"
+ * (a healthy quiet run). Only the former warns. Each entry documents which run-signal
+ * KEY under `signals` (see `evaluate_feature_evidence`) it reads.
+ */
+pub fn evidence_registry() -> list<dict> {
+  return [
+    // ESCALATION LADDER. Resolved when the stop policy is escalate_single AND the
+    // ladder is armed. FIRED when the transcript shows >=1 stuck handoff followed
+    // by a smart-model dispatch (a recorded escalation receipt / agentLaneEscalated
+    // / a non-zero stuck-handoff escalation count). Trigger: the run actually got
+    // stuck at least once (a failing verify streak) — a run that converged cheaply
+    // and never got stuck legitimately never fires the ladder.
+    {
+      feature: feature_escalation_ladder(),
+      flags: ["agent.stop_policy"],
+      resolved_when: "stop_policy_escalate_single_and_armed",
+      fired_signal: "escalation_fired",
+      trigger_signal: "run_got_stuck",
+    },
+    // Preserve the firing signature for recorded runs; the live producer is retired.
+    {
+      feature: feature_post_escalation_verify_probe(),
+      flags: ["agent.post_escalation_verify_probe"],
+      resolved_when: "post_escalation_verify_probe_on",
+      fired_signal: "post_escalation_verify_probe_fired",
+      trigger_signal: "escalation_delivered_unverified_write",
+    },
+  ]
+}
+
+/**
+ * Resolve whether a registry entry's feature is RESOLVED-active for this run, from
+ * the live flag resolvers. Keyed on the entry's `resolved_when` tag so the registry
+ * stays declarative. A tag this function does not know resolves `false` (fail-safe:
+ * an unrecognized feature is never claimed active).
+ */
+pub fn feature_resolved_active(harness: Harness, resolved_when: string) -> bool {
+  if resolved_when == "stop_policy_escalate_single_and_armed" {
+    return stop_policy_resolved_variant(harness) == "escalate_single"
+      && escalation_target_configured(harness.env)
+  }
+  return false
+}
+
+/**
+ * Evaluate ONE registry entry against a run's SIGNALS map, returning
+ * `{feature, resolved, fired, trigger_fired}`.
+ *
+ * `signals` is a flat `{signal_key: bool}` map a reader assembles from the persisted
+ * run artifacts — the resolved-flags witness plus the transcript firing markers
+ * (escalation receipts, stuck-handoff counts, terminator-stop events). RFAT does not
+ * re-derive those here; it consumes the same first-class signals the eval trial
+ * summary already records (eval-trials.harn: agentLaneEscalated,
+ * agent_stuck_handoff_escalation_count, ...), so the audit agrees with the ledger by
+ * construction instead of reconstructing a parallel truth.
+ *
+ * `resolved` may be supplied by the reader (from the persisted flag-eval records) or
+ * recomputed live; when `live_resolve` is true the live resolver is used (the run-
+ * entry path, where the flags are actually resolved), else the reader passes the
+ * resolved bit in `signals` under `resolved:<feature>`.
+ */
+pub fn evaluate_feature_evidence(
+  harness: Harness,
+  entry: dict,
+  signals: dict,
+  live_resolve: bool = false,
+) -> dict {
+  const feature = to_string(entry?.feature ?? "")
+  const resolved = if live_resolve {
+    feature_resolved_active(harness, to_string(entry?.resolved_when ?? ""))
+  } else {
+    _signal_bool(signals, "resolved:" + feature)
+  }
+  const fired = _signal_bool(signals, to_string(entry?.fired_signal ?? ""))
+  const trigger_fired = _signal_bool(signals, to_string(entry?.trigger_signal ?? ""))
+  return {feature: feature, resolved: resolved, fired: fired, trigger_fired: trigger_fired}
+}
+
+fn _signal_bool(signals: dict, key: string) -> bool {
+  if key == "" {
+    return false
+  }
+  const v = signals[key]
+  if type_of(v) == "bool" {
+    return v
+  }
+  if type_of(v) == "int" {
+    return v > 0
+  }
+  return false
+}
+
+// -------------------------------------------------------------------------------------------------
+// Layer 4 — audit assertion (FAIL-LOUD, SELF-SPEAKING)
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Warning kinds. Stable strings so a run-summary renderer / CI gate can filter.
+ * Module-local `let`s (used only within this file); the literal strings are the
+ * stable contract a downstream consumer matches on.
+ */
+const WARN_EXPECTED_OFF: string = "expected_active_but_resolved_off"
+
+const WARN_RESOLVED_NEVER_FIRED: string = "resolved_on_but_never_fired"
+
+/**
+ * THE audit. Combine the caller's EXPECTED manifest, the RESOLVED evidence, and the
+ * FIRED signals into a per-feature manifest and a structured warning list.
+ *
+ * Per feature the manifest carries `{feature, expected, resolved, reached, fired,
+ * trigger_fired}`. A warning is raised for exactly two conditions, and NEVER a
+ * silent pass:
+ *
+ *   1. EXPECTED but resolved OFF — the run declared it wanted the feature active and
+ *      it did not resolve active. THIS is the ladder bug: the meter expected the
+ *      ladder armed, the target was never configured, `stop_policy` resolved `off`,
+ *      and today that read as a normal model FAIL. With an expected manifest it is a
+ *      LOUD `expected_active_but_resolved_off` instead.
+ *
+ *   2. RESOLVED ON but never FIRED when its TRIGGER conditions WERE met — the
+ *      feature was active and its trigger fired (the run got stuck / escalation
+ *      delivered an unverified write / a failure streak recurred) yet the liveness
+ *      signature never appeared. That is a structural dead-wire (the #cfg(test)-only
+ *      provenance-moat class). A resolved-on feature whose trigger never fired is
+ *      NOT warned — a quiet healthy run is not a bug.
+ *
+ * `reached` mirrors the layer-1 `reached_agent_path` bit for the feature's flags
+ * (true when a flag-eval record for the feature's flag exists with
+ * reached_agent_path=true), so a feature whose flag resolution never even reached
+ * the live path is visible as reached=false.
+ */
+pub fn compute_feature_audit(
+  harness: Harness,
+  source: dict,
+  signals: dict,
+  live_resolve: bool = false,
+) -> dict {
+  const expected = normalize_expected_manifest(source?.expected ?? {})
+  const reached_by_flag = _reached_by_flag(source?.records ?? [])
+  let features = []
+  let warnings = []
+  for entry in evidence_registry() {
+    const ev = evaluate_feature_evidence(harness, entry, signals, live_resolve)
+    const feature = to_string(ev.feature)
+    const is_expected = expected[feature] ?? false
+    const reached = _feature_reached(entry, reached_by_flag)
+    features = features
+      + [
+        {
+          feature: feature,
+          expected: is_expected,
+          resolved: ev.resolved,
+          reached: reached,
+          fired: ev.fired,
+          trigger_fired: ev.trigger_fired,
+        },
+      ]
+    if is_expected && !ev.resolved {
+      warnings = warnings
+        + [
+          {
+            kind: WARN_EXPECTED_OFF,
+            feature: feature,
+            detail:
+              "run expected `${feature}` active but it resolved OFF (reached_agent_path=${to_string(reached)})",
+          },
+        ]
+    } else if ev.resolved && ev.trigger_fired && !ev.fired {
+      warnings = warnings
+        + [
+          {
+            kind: WARN_RESOLVED_NEVER_FIRED,
+            feature: feature,
+            detail:
+              "`${feature}` resolved ON and its trigger fired, but the firing signature never appeared — structurally inert",
+          },
+        ]
+    }
+  }
+  return {
+    schema: feature_audit_schema(),
+    features: features,
+    warnings: warnings,
+    ok: len(warnings) == 0,
+    coverage: evidence_registry_coverage(),
+  }
+}
+
+/**
+ * The registry's OWN reach, carried beside every audit result.
+ *
+ * `features` is a manifest of what `evidence_registry()` knows how to witness,
+ * not a census of the agent loop, and the two are easy to confuse: a reader who
+ * sees three fired and the rest quiet concludes the loop ran three mechanisms.
+ * It did not — the registry only has evidence bindings for three, and every
+ * other mechanism is unobserved rather than dormant. Each binding needs a
+ * hand-authored transcript signature, so the registry cannot be generated and
+ * this number will stay well under the tracked-flag count.
+ *
+ * Emitting the denominator makes that unmistakable at the point of reading,
+ * which is the only place the confusion happens.
+ */
+pub fn evidence_registry_coverage() -> dict {
+  let flags = []
+  for entry in evidence_registry() {
+    for flag in entry?.flags ?? [] {
+      const key = to_string(flag)
+      if !flags.contains(key) {
+        flags = flags + [key]
+      }
+    }
+  }
+  return {
+    audited_features: len(evidence_registry()),
+    audited_flags: flags.sorted(),
+    note:
+      "an audit manifest of the features with a registered firing signature, NOT a census of the agent loop; every flag absent from `audited_flags` is UNOBSERVED, not dormant",
+  }
+}
+
+/** Map flag key -> reached_agent_path from the layer-1 records. */
+fn _reached_by_flag(records: list) -> dict {
+  let out = {}
+  for record in records {
+    if type_of(record) == "dict" {
+      out = out + {[to_string(record?.flag ?? "")]: record?.reached_agent_path ?? false}
+    }
+  }
+  return out
+}
+
+/** True when at least one of a feature's flags reached the live agent path. */
+fn _feature_reached(entry: dict, reached_by_flag: dict) -> bool {
+  for flag in entry?.flags ?? [] {
+    if reached_by_flag[to_string(flag)] ?? false {
+      return true
+    }
+  }
+  return false
+}
+
+// -------------------------------------------------------------------------------------------------
+// Run-entry emit (the ONE live-path hook, gated OFF)
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Build the run's feature-audit SOURCE artifact — but ONLY when the
+ * `agent.feature_audit_trail` flag is ON. With the flag OFF this returns nil and
+ * the caller (mode/auto.harn::run_auto_mode) does nothing, so the run is
+ * byte-identical to today. The caller folds the returned artifact into the
+ * resolved-flags witness (a separate `feature_audit` key) so the persisted run
+ * envelope carries it with NO new host capability — a reader reconstructs the audit
+ * from that plus the transcript firing signals, exactly as `dispatch_trace`
+ * reconstructs from existing transcript events.
+ *
+ * The expected manifest is read from the pipeline input, so a meter/eval preset can
+ * declare its expectations without any per-run wiring here.
+ */
+pub fn build_run_feature_audit_source(harness: Harness) -> dict? {
+  if !treatment_enabled(harness, FEATURE_AUDIT_TRAIL_FLAG_KEY) {
+    return nil
+  }
+  return feature_audit_source(harness, expected_active_manifest_from_input(harness.env), 0)
+}

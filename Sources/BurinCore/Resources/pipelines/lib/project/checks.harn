@@ -1,0 +1,939 @@
+/**
+ * lib/project/checks.harn — how this project is checked, and why.
+ *
+ * The repository says how it is tested, built and linted; Burin never guesses
+ * a command from the languages it sees. This module is the one owner of that
+ * answer. Every caller that needs a project command (the `run` tool's
+ * `intent:`, the verifier the completion gate runs, the "How Burin checks this
+ * project" view) reads it here, and every command carries the source that
+ * stated it so a trace or the UI can say why it ran.
+ *
+ * Precedence, highest first:
+ *   1. user_stated   a check the user set in the view or told Burin in chat
+ *                    (project memory), then AGENTS.md / CLAUDE.md;
+ *   2. learned       a promoted crystallized check, then a command this
+ *                    project's sessions observed working;
+ *   3. repo_declared a task-runner target that exists (Makefile, justfile,
+ *                    package.json scripts, pyproject task tables, cargo
+ *                    aliases), then CI workflow steps;
+ *   4. catalog       a recipe keyed on one strong, unambiguous manifest;
+ *   5. unknown       no command: the agent discovers it or asks.
+ *
+ * A change is verified against a check SET (`project_verify_set`), not one
+ * command: the source that wins precedence answers it. A repository's answer
+ * is every check it declares for a change (its CI check steps, an aggregate
+ * recipe, or the test and lint recipes its CI runs), so a lint the repository
+ * runs is never skipped because its tests passed.
+ *
+ * A command is guidance, not a gate, unless the user marked it as one.
+ */
+import {
+  agent_memories_forget,
+  agent_memories_live_project_records,
+  agent_memories_upsert,
+} from "../context/learned-context"
+import { project_package_scripts } from "../host/package-scripts"
+import { host_project_root, host_resolve_workspace_path } from "../host/workspace"
+import { framework_catalog } from "../lang/catalog"
+import { command_for, language_catalog_entries } from "../lang/runtime"
+import { CheckIntent, check_intent_of, check_is_variant, check_text_negates } from "./check-intent"
+import { command_directory, scoped_command_ids } from "./command-scope"
+import { learned_project_checks } from "./learned-checks"
+import {
+  PackageDecision,
+  ci_blocks_run_command,
+  ci_run_blocks,
+  make_target_undeclared,
+  origin_is_ci_workflow,
+  repo_declared_checks,
+} from "./repo-declared"
+
+pub type CheckSource = "user_stated" | "learned" | "repo_declared" | "catalog"
+
+/** One command and the place that stated it. `line` is 0 when unknown. */
+pub type ProjectCheck = {
+  intent: CheckIntent,
+  command: string,
+  source: CheckSource,
+  /** Project-relative file, memory id, or receipt path that stated it. */
+  origin: string,
+  line: int,
+  /** Directory the command runs in, relative to the project root; "" is the root. */
+  cwd: string,
+  /** Only a user-set check may block completion. */
+  gate: bool,
+}
+
+/** The chosen check for one intent, or `unknown` with no command. */
+pub type ProjectCheckResolution = {
+  intent: CheckIntent,
+  state: "resolved" | "unknown",
+  check: ProjectCheck?,
+  /** Every stated command for this intent, in precedence order. */
+  candidates: list<ProjectCheck>,
+}
+
+pub const PROJECT_CHECK_INTENTS: list<CheckIntent> = ["test", "build", "lint", "verify"]
+
+/** Instruction files the user writes for agents, read in this order. */
+const INSTRUCTION_FILES: list<string> = ["AGENTS.md", "CLAUDE.md"]
+
+/** Project docs that tell a contributor how to run the checks. */
+const PROJECT_DOC_FILES: list<string> = ["README.md", "CONTRIBUTING.md", "README"]
+
+/** Headings that list the project's commands without naming one check. */
+const COMMAND_SECTION_PATTERN = r"\b(commands?|scripts|tasks|development|workflow)\b"
+
+/** "Run (the) tests with <command>", the unquoted form a README uses. */
+const PLAIN_COMMAND_PATTERN =
+  r"(?i)\b(?:run|execute)\s+(?:the\s+)?(?:unit\s+)?(tests?|test suite|lint(?:er)?|checks?|build)\s+(?:with|using|via)\s*:?\s+(.+)$"
+
+/** Memory id prefix of a check the user set in the view. */
+const USER_CHECK_ID_PREFIX = "project-check-"
+
+/** True when quoted text has the shape of one runnable command, not a path or flag. */
+fn looks_like_command(text: string) -> bool {
+  const trimmed = text.trim()
+  guard trimmed && !trimmed.starts_with("-") else {
+    return false
+  }
+  // Placeholders mean the author elided part of the command.
+  if trimmed.contains("<") || trimmed.contains("...") || trimmed.contains("…") {
+    return false
+  }
+  const head = trimmed.split(" ")[0] ?? ""
+  // Executables are lowercase; `CI status` is a name, not a command.
+  if regex_match(r"^(\./)?[a-z0-9_][A-Za-z0-9_./-]*$", head) == nil {
+    return false
+  }
+  // `AGENTS.md`, `src/main.rs`: a file named in prose, not a command.
+  if !head.starts_with("./") && regex_match(r"\.[A-Za-z0-9]{1,5}$", head) != nil {
+    return false
+  }
+  // `internal/engine/  Orchestration engine`: a directory in a layout listing.
+  if head.ends_with("/") {
+    return false
+  }
+  return trimmed.contains(" ") || head.starts_with("./")
+}
+
+/** Resolve `cwd` to the absolute directory the checks belong to. */
+fn check_root(harness: Harness, cwd: string) -> string {
+  return host_resolve_workspace_path(harness, cwd.trim() ? cwd.trim() : ".")
+}
+
+fn read_text_or_empty(fs: HarnessFs, path: string) -> string {
+  return try {
+    fs.read_text(path)
+  } catch {
+    ""
+  }
+}
+
+/** `path` relative to the project root when the checks belong to a subdirectory of it. */
+fn relative_origin(root: string, project_root: string, path: string) -> string {
+  if project_root && root.starts_with(project_root + "/") {
+    const prefix = root[len(project_root) + 1:]
+    return path ? prefix + "/" + path : prefix
+  }
+  return path
+}
+
+fn check(
+  intent: CheckIntent,
+  command: string,
+  source: CheckSource,
+  origin: string,
+  line: int = 0,
+  gate: bool = false,
+  cwd: string = "",
+) -> ProjectCheck {
+  return {
+    intent: intent,
+    command: command.trim(),
+    source: source,
+    origin: origin,
+    line: line,
+    cwd: cwd,
+    gate: gate,
+  }
+}
+
+/**
+ * A command a sentence states without quoting it: "Run tests with
+ * python3 -m unittest -q." The sentence's own period ends the command.
+ */
+fn plain_sentence_checks(text: string, origin: string, line: int) -> list<ProjectCheck> {
+  const found = regex_captures(PLAIN_COMMAND_PATTERN, text) ?? []
+  guard len(found) > 0 else {
+    return []
+  }
+  const groups = found[0].groups
+  const sentence = to_string(groups[1] ?? "").split(". ")[0] ?? ""
+  const command = regex_replace(r"[.;,]+$", "", sentence.trim())
+  const intent: CheckIntent? = check_intent_of(to_string(groups[0] ?? ""))
+  if intent == nil || !looks_like_command(command) || check_text_negates(text) {
+    return []
+  }
+  return [check(intent ?? unreachable("checked above"), command, "user_stated", origin, line)]
+}
+
+fn explicit_instruction_intent(prefix: string) -> CheckIntent? {
+  const label = prefix.trim()
+  return if label.ends_with(":") && !label.contains("`") {
+    check_intent_of(label)
+  } else {
+    nil
+  }
+}
+
+/** Commands quoted on one instruction line, each with the intent it states. */
+fn instruction_line_checks(
+  text: string,
+  label: string,
+  origin: string,
+  line: int,
+) -> list<ProjectCheck> {
+  let out: list<ProjectCheck> = []
+  if !text.contains("`") {
+    return plain_sentence_checks(text, origin, line)
+  }
+  let cursor = 0
+  for span in regex_captures(r"`([^`\n]+)`", text) ?? [] {
+    const command = to_string(span.groups[0] ?? "").trim()
+    const at = text.substring(cursor).index_of("`" + command + "`")
+    const before = at >= 0 ? text.substring(0, cursor + at) : text
+    if at >= 0 {
+      cursor = cursor + at + len(command) + 2
+    }
+    if !looks_like_command(command) || check_text_negates(before) {
+      continue
+    }
+    // A command quoted in passing is not one the author says to run: the line
+    // words before it or its heading must name a check or a commands section.
+    const stated = check_intent_of(label + " " + before)
+    if stated == nil && regex_match(COMMAND_SECTION_PATTERN, label.lower()) == nil {
+      continue
+    }
+    const intent: CheckIntent? = explicit_instruction_intent(before) ?? check_intent_of(command)
+      ?? check_intent_of(before)
+    if intent != nil {
+      out = out + [check(intent, command, "user_stated", origin, line)]
+    }
+  }
+  return out
+}
+
+/**
+ * Checks an instruction file states: quoted commands on a line whose own words
+ * or label name an intent, and the first command of a fenced block under a
+ * heading that names one.
+ */
+pub fn instruction_file_checks(text: string, origin: string) -> list<ProjectCheck> {
+  let out: list<ProjectCheck> = []
+  let heading = ""
+  let in_fence = false
+  let fence_label = ""
+  let fence_taken = false
+  let previous_prose = ""
+  let number = 0
+  for raw in text.split("\n") {
+    number = number + 1
+    const line = raw.trim()
+    if line.starts_with("```") || line.starts_with("~~~") {
+      in_fence = !in_fence
+      fence_label = heading + " " + previous_prose
+      fence_taken = false
+      continue
+    }
+    if in_fence {
+      const command = regex_replace(r"^\$\s+", "", line)
+      if fence_taken || !command || command.starts_with("#") || !looks_like_command(command) {
+        continue
+      }
+      if check_text_negates(fence_label) {
+        continue
+      }
+      const intent: CheckIntent? = explicit_instruction_intent(previous_prose)
+        ?? check_intent_of(command)
+        ?? check_intent_of(fence_label)
+      if intent != nil {
+        out = out + [check(intent, command, "user_stated", origin, number)]
+        fence_taken = true
+      }
+      continue
+    }
+    if line.starts_with("#") {
+      heading = regex_replace(r"^#+\s*", "", line)
+      previous_prose = ""
+      continue
+    }
+    if line {
+      previous_prose = line
+    }
+    out = out + instruction_line_checks(line, heading, origin, number)
+  }
+  return out
+}
+
+/**
+ * Checks the user stated through project memory: one set in the view
+ * (`kind: "check"`), or a chat correction project learning kept that quotes a
+ * single command for an intent.
+ */
+fn memory_user_checks(records: list) -> list<ProjectCheck> {
+  let out: list<ProjectCheck> = []
+  for record in records {
+    if to_string(record?.trust ?? "") != "user_authored" {
+      continue
+    }
+    const id = to_string(record?.id ?? "")
+    const kind = to_string(record?.kind ?? "")
+    if kind == "check" {
+      const intent = to_string(record?.intent ?? "")
+      const command = to_string(record?.command ?? "").trim()
+      const stored_cwd = record?.cwd ?? ""
+      if type_of(stored_cwd) != "string" {
+        continue
+      }
+      const directory = project_check_directory(stored_cwd)
+      if PROJECT_CHECK_INTENTS.contains(intent) && command && directory != nil {
+        out = out
+          + [
+            check(
+              intent,
+              command,
+              "user_stated",
+              id,
+              0,
+              (record?.gate ?? false) == true,
+              directory ?? "",
+            ),
+          ]
+      }
+      continue
+    }
+    if kind != "correction" {
+      continue
+    }
+    const stated = instruction_line_checks(to_string(record?.text ?? ""), "commands", id, 0)
+    if len(stated) == 1 {
+      out = out + stated
+    }
+  }
+  return out
+}
+
+fn memory_learned_checks(records: list, cwd: string) -> list<ProjectCheck> {
+  let out: list<ProjectCheck> = []
+  const selected = scoped_command_ids(records, cwd)
+  for record in records.filter({ record -> selected.contains(record?.id ?? "") }).to_list() {
+    const intent = to_string(record?.intent ?? "")
+    const command = to_string(record?.command ?? "").trim()
+    if intent.trim() != "" && command {
+      out = out
+        + [
+          check(
+            intent,
+            command,
+            "learned",
+            to_string(record?.id ?? ""),
+            0,
+            false,
+            record?.cwd ?? "",
+          ),
+        ]
+    }
+  }
+  return out
+}
+
+fn manifest_present(fs: HarnessFs, root: string, entries: list<string>, manifest: string) -> bool {
+  if manifest.starts_with("*.") {
+    const suffix = manifest[1:]
+    return entries.any({ name -> name.ends_with(suffix) })
+  }
+  return entries.contains(manifest) && fs.exists(path_join(root, manifest))
+}
+
+/**
+ * Recipes for the one language whose strong manifest is in `root`. Two
+ * languages' manifests side by side are ambiguous, and give nothing.
+ */
+fn catalog_checks(harness: Harness, root: string) -> list<ProjectCheck> {
+  const entries = try {
+    harness.fs.list_dir(root)
+  } catch {
+    []
+  }
+  let matched_language = ""
+  let out: list<ProjectCheck> = []
+  for entry in language_catalog_entries(harness) {
+    for recipe in entry?.projectChecks ?? entry?.project_checks ?? [] {
+      const manifest = to_string(recipe?.manifest ?? "")
+      if !manifest || !manifest_present(harness.fs, root, entries, manifest) {
+        continue
+      }
+      const language = to_string(entry?.id ?? "")
+      if matched_language && matched_language != language {
+        return []
+      }
+      matched_language = language
+      for intent in ["test", "build", "lint"] {
+        const command = to_string(recipe[intent] ?? "").trim()
+        if command {
+          out = out + [check(intent, command, "catalog", manifest)]
+        }
+      }
+    }
+  }
+  return out
+}
+
+/** Files that name an ecosystem, never which test runner it uses. */
+const GENERIC_MANIFESTS: list<string> = [
+  "package.json",
+  "pyproject.toml",
+  "setup.py",
+  "setup.cfg",
+  "tox.ini",
+  "Gemfile",
+  "go.mod",
+  "Cargo.toml",
+  "Package.swift",
+  "CMakeLists.txt",
+  "build.gradle",
+  "build.gradle.kts",
+  "gradlew",
+  "build.sbt",
+  "build.zig",
+  "build.zig.zon",
+  "Directory.Build.props",
+  ".sln",
+]
+
+/** Sections inside a shared Python config file that configure pytest. */
+const PYTEST_SECTIONS: list<{file: string, pattern: string}> = [
+  {file: "pyproject.toml", pattern: r"(?m)^\[tool\.pytest\.ini_options\]"},
+  {file: "setup.cfg", pattern: r"(?m)^\[tool:pytest\]"},
+  {file: "tox.ini", pattern: r"(?m)^\[pytest\]"},
+]
+
+/** True when `path` is a regular file; a directory named like a config is not one. */
+fn is_file(fs: HarnessFs, path: string) -> bool {
+  const meta = try {
+    fs.stat(path)
+  }
+  return is_ok(meta) && unwrap(meta)?.is_file == true
+}
+
+/** The config file in `root` that configures `framework`, or "". */
+fn framework_config_file(fs: HarnessFs, root: string, framework: dict) -> string {
+  const name = to_string(framework?.name ?? "")
+  if name == "pytest" {
+    for section in PYTEST_SECTIONS {
+      if regex_match(section.pattern, read_text_or_empty(fs, path_join(root, section.file)))
+        != nil {
+        return section.file
+      }
+    }
+  }
+  for hint in framework?.hint_paths ?? [] {
+    const path = to_string(hint)
+    if path && !GENERIC_MANIFESTS.contains(path) && is_file(fs, path_join(root, path)) {
+      return path
+    }
+  }
+  return ""
+}
+
+/**
+ * The test runner a framework's own config file declares, such as
+ * `pytest.ini`, `vitest.config.ts` or `phpunit.xml`. Config files for two
+ * different frameworks side by side are ambiguous, and give nothing.
+ */
+fn framework_config_checks(harness: Harness, root: string) -> list<ProjectCheck> {
+  let found: list<ProjectCheck> = []
+  for framework in framework_catalog(harness) {
+    const file = framework_config_file(harness.fs, root, framework)
+    const command = file ? command_for(harness, "test", to_string(framework?.name ?? "")) ?? "" : ""
+    if command {
+      found = found + [check("test", command, "repo_declared", file)]
+    }
+  }
+  return len(found) == 1 ? found : []
+}
+
+/** Harn's package-manager decision for `root`, or `absent` without the capability. */
+fn package_decision(harness: Harness, root: string) -> PackageDecision {
+  const scripts = try {
+    project_package_scripts(harness, root)
+  }
+  guard is_ok(scripts) else {
+    return {state: "absent", manager: "", commands: {}}
+  }
+  const decision = unwrap(scripts)
+  return {state: decision.state, manager: decision.manager ?? "", commands: decision.commands ?? {}}
+}
+
+/**
+ * The checks `file` in `root` states. A line naming a Make target the
+ * project's Makefile does not declare is stale prose, not a check: it can only
+ * fail, so a target the Makefile does declare answers instead.
+ */
+fn file_stated_checks(
+  fs: HarnessFs,
+  root: string,
+  owner_root: string,
+  file: string,
+) -> list<ProjectCheck> {
+  const text = read_text_or_empty(fs, path_join(root, file))
+  guard text else {
+    return []
+  }
+  return instruction_file_checks(text, relative_origin(root, owner_root, file)).filter(
+    { item -> !make_target_undeclared(fs, root, item.command) },
+  )
+    .to_list()
+}
+
+/** Every stated check for the project at `cwd`, in precedence order. */
+pub fn project_check_candidates(
+  harness: Harness,
+  cwd: string = "",
+  project_root: string = "",
+) -> list<ProjectCheck> {
+  const root = check_root(harness, cwd)
+  const owner_root = project_root ? project_root : host_project_root(harness)
+  const store_root = owner_root ? owner_root : root
+  const records = try {
+    agent_memories_live_project_records(harness, store_root)
+  } catch {
+    []
+  }
+  // A check stated beside the scanned root runs there. Saved checks retain
+  // their own project-relative execution folder.
+  const here = relative_origin(root, owner_root, "")
+  let checks = memory_user_checks(records)
+  let found: list<ProjectCheck> = []
+  for file in INSTRUCTION_FILES {
+    found = found + file_stated_checks(harness.fs, root, owner_root, file)
+  }
+  for learned in learned_project_checks(pick(harness, ["fs", "workspace"]), root) {
+    found = found + [check(learned.intent, learned.command, "learned", learned.origin)]
+  }
+  checks = checks + found.map({ item -> item + {cwd: here} }).to_list()
+  checks = checks + memory_learned_checks(records, here)
+  // Project docs say how a contributor runs the checks: they are the
+  // repository's own declaration, ahead of task runners and CI.
+  for file in PROJECT_DOC_FILES {
+    checks = checks
+      + file_stated_checks(harness.fs, root, owner_root, file).map(
+        { item -> item + {source: "repo_declared", cwd: here} },
+      )
+        .to_list()
+  }
+  checks = checks
+    + repo_declared_checks(harness.fs, root, package_decision(harness, root)).map(
+      { declared ->
+        check(
+          declared.intent,
+          declared.command,
+          "repo_declared",
+          relative_origin(root, owner_root, declared.file),
+          declared.line,
+          false,
+          relative_origin(root, owner_root, declared.cwd),
+        )
+      },
+    )
+      .to_list()
+  checks = checks
+    + framework_config_checks(harness, root).map(
+      { item -> item + {origin: relative_origin(root, owner_root, item.origin), cwd: here} },
+    )
+      .to_list()
+  return checks + catalog_checks(harness, root).map({ item -> item + {cwd: here} }).to_list()
+}
+
+/**
+ * The candidates for `intent`. A verify check falls back to the test check of
+ * the same tier and a test check to its verify check, so a user-stated test
+ * outranks a repo-declared verify target and a declared `make check` outranks
+ * a manifest recipe.
+ * Within a tier a default-suite command outranks a variant such as an
+ * integration or watch run.
+ */
+pub fn project_check_candidates_for(
+  candidates: list<ProjectCheck>,
+  intent: CheckIntent,
+) -> list<ProjectCheck> {
+  let out: list<ProjectCheck> = []
+  let seen: dict = {}
+  for source in ["user_stated", "learned", "repo_declared", "catalog"] {
+    const tier = candidates.filter({ item -> item.source == source }).to_list()
+    let own = tier.filter({ item -> item.intent == intent }).to_list()
+    // Test and verify stand in for each other within a tier: a project's own
+    // `make check` beats a lower tier's guess at its test suite. A learned
+    // full chain never answers a test request: the fast check is learned
+    // separately, and the slow chain runs only where verify is asked for.
+    if intent == "verify" || (intent == "test" && source != "learned") {
+      const partner = intent == "verify" ? "test" : "verify"
+      own = own + tier.filter({ item -> item.intent == partner }).to_list()
+    }
+    const defaults = own.filter({ item -> !check_is_variant(item.command) }).to_list()
+    const variants = own.filter({ item -> check_is_variant(item.command) }).to_list()
+    for item in defaults + variants {
+      const key = "${item.cwd}\\u{0}${item.command}"
+      if seen[key] == nil {
+        seen[key] = true
+        out.push(item)
+      }
+    }
+  }
+  return out
+}
+
+/** Choose the check for one intent from an already-collected candidate list. */
+pub fn project_check_from(
+  candidates: list<ProjectCheck>,
+  intent: CheckIntent,
+) -> ProjectCheckResolution {
+  const ranked = project_check_candidates_for(candidates, intent)
+  if len(ranked) == 0 {
+    return {intent: intent, state: "unknown", check: nil, candidates: []}
+  }
+  return {intent: intent, state: "resolved", check: ranked[0], candidates: ranked}
+}
+
+/** The check for `intent` in the project at `cwd`, or `unknown`. */
+pub fn project_check(
+  harness: Harness,
+  cwd: string,
+  intent: CheckIntent,
+  project_root: string = "",
+) -> ProjectCheckResolution {
+  return project_check_from(project_check_candidates(harness, cwd, project_root), intent)
+}
+
+/**
+ * Why a check set holds the members it does. The first three are sets the
+ * repository declares; `single_check` is the one ranked check, used when the
+ * winning source states one command or the repository declares no set.
+ */
+pub type ProjectVerifySetBasis = "ci_steps" \
+  | "aggregate_recipe" \
+  | "ci_run_recipes" \
+  | "single_check" \
+  | "none"
+
+/**
+ * Every check a change must pass, as the project states them. A change counts
+ * as verified only when each member passed after the last edit.
+ */
+pub type ProjectVerifySet = {
+  state: "resolved" | "unknown",
+  basis: ProjectVerifySetBasis,
+  members: list<ProjectCheck>,
+}
+
+/**
+ * The most members a check set holds: the one test check the resolver would
+ * run anyway, plus the repository's lints. Every member runs after every
+ * edit, so the set costs at most the old single check and two lints.
+ */
+const MAX_CHECK_SET_MEMBERS: int = 3
+
+/**
+ * Words of a command that needs more than this checkout to run: a container, a cluster or a release.
+ */
+const NOT_LOCAL_WORDS: list<string> = ["docker", "podman", "kubectl", "publish", "deploy", "upload"]
+
+fn check_set(basis: ProjectVerifySetBasis, members: list<ProjectCheck>) -> ProjectVerifySet {
+  let unique: list<ProjectCheck> = []
+  for item in members {
+    if !unique.any({ seen -> seen.command == item.command && seen.cwd == item.cwd }) {
+      unique.push(item)
+    }
+  }
+  return {state: "resolved", basis: basis, members: unique.take(MAX_CHECK_SET_MEMBERS).to_list()}
+}
+
+/** True when a run in this checkout can reproduce the check, as far as its command says. */
+fn runs_locally(check: ProjectCheck) -> bool {
+  const words = check.command.lower().split(" ")
+  return !NOT_LOCAL_WORDS.any(
+    { word -> words.any({ part -> part == word || part.ends_with("-${word}") }) },
+  )
+}
+
+/**
+ * The bounded set for `checks`: the one test check the resolver ranks first
+ * (the same pick it makes for the session's single check), then the lints, in
+ * the order the repository states them. Nil when no test check runs locally.
+ */
+fn tests_and_lints(basis: ProjectVerifySetBasis, checks: list<ProjectCheck>) -> ProjectVerifySet? {
+  const local = checks.filter(runs_locally).to_list()
+  const test = project_check_candidates_for(local, "verify").take(1).to_list()
+  guard len(test) > 0 else {
+    return nil
+  }
+  return check_set(basis, test + local.filter({ item -> item.intent == "lint" }).to_list())
+}
+
+/**
+ * The check set the repository's own files declare, or nil:
+ *   1. one aggregate recipe (`just check`, `make check`, a `check` script);
+ *   2. else the test and lint steps its CI runs after a change;
+ *   3. else its separate test and lint recipes that a CI step invokes.
+ * A set must check the tests: a CI that only lints says nothing about them.
+ * Each set is one test check plus lints, capped at `MAX_CHECK_SET_MEMBERS`.
+ */
+fn repo_declared_verify_set(
+  candidates: list<ProjectCheck>,
+  ci_blocks: list<string>,
+) -> ProjectVerifySet? {
+  const declared = candidates.filter(
+    { item -> item.source == "repo_declared" && !check_is_variant(item.command) },
+  )
+    .to_list()
+  const recipes = declared.filter({ item -> !origin_is_ci_workflow(item.origin) }).to_list()
+  const aggregate = recipes.filter({ item -> item.intent == "verify" && runs_locally(item) })
+    .to_list()
+  if len(aggregate) > 0 {
+    return check_set("aggregate_recipe", aggregate.take(1).to_list())
+  }
+  const ci_steps = tests_and_lints(
+    "ci_steps",
+    declared.filter({ item -> origin_is_ci_workflow(item.origin) }).to_list(),
+  )
+  if ci_steps != nil {
+    return ci_steps
+  }
+  return tests_and_lints(
+    "ci_run_recipes",
+    recipes.filter(
+      { item ->
+        (item.intent == "test" || item.intent == "lint")
+          && ci_blocks_run_command(ci_blocks, item.command)
+      },
+    )
+      .to_list(),
+  )
+}
+
+/**
+ * The check set from already-collected candidates. Precedence is the
+ * resolver's own: the source of the ranked verify check wins. A user-stated,
+ * learned or manifest check is that one command; a repository declaration is
+ * the set its CI and task files declare, or its ranked check when they declare
+ * none. Nothing is guessed: every member is a stated candidate, and a recipe
+ * CI never runs joins no set.
+ */
+pub fn project_verify_set_from(
+  candidates: list<ProjectCheck>,
+  ci_blocks: list<string> = [],
+) -> ProjectVerifySet {
+  const ranked = project_check_candidates_for(candidates, "verify")
+  if len(ranked) == 0 {
+    return {state: "unknown", basis: "none", members: []}
+  }
+  const top = ranked[0] ?? unreachable("ranked is not empty")
+  if top.source == "repo_declared" {
+    const declared = repo_declared_verify_set(candidates, ci_blocks)
+    if declared != nil {
+      return declared ?? unreachable("checked above")
+    }
+  }
+  return check_set("single_check", [top])
+}
+
+/** The check set for the project at `cwd`: what a change there must pass. */
+pub fn project_verify_set(
+  harness: Harness,
+  cwd: string = "",
+  project_root: string = "",
+) -> ProjectVerifySet {
+  return project_verify_set_from(
+    project_check_candidates(harness, cwd, project_root),
+    ci_run_blocks(harness.fs, check_root(harness, cwd)),
+  )
+}
+
+/** True when the repository declared this set, rather than it being one ranked check. */
+pub fn project_verify_set_is_declared(set: ProjectVerifySet) -> bool {
+  return ["ci_steps", "aggregate_recipe", "ci_run_recipes"].contains(set.basis)
+}
+
+/** Every intent's check for the project at `cwd`: the "How Burin checks this project" view. */
+pub fn project_checks(
+  harness: Harness,
+  cwd: string = "",
+  project_root: string = "",
+) -> list<ProjectCheckResolution> {
+  const candidates = project_check_candidates(harness, cwd, project_root)
+  return PROJECT_CHECK_INTENTS.map({ intent -> project_check_from(candidates, intent) }).to_list()
+}
+
+/** Plain-language provenance for a trace or the UI: "AGENTS.md line 12". */
+pub fn project_check_origin_text(item: ProjectCheck) -> string {
+  const place = item.line > 0 ? "${item.origin} line ${item.line}" : item.origin
+  const where = item.cwd ? ", runs in ${item.cwd}/" : ""
+  if item.source == "user_stated" && item.origin.starts_with(USER_CHECK_ID_PREFIX) {
+    return "you set it${where}"
+  }
+  if item.source == "user_stated" && item.origin.starts_with("learned-correction-") {
+    return "you said so in chat${where}"
+  }
+  const said = match item.source {
+    "user_stated" -> { "stated in ${place}" }
+    "learned" -> { "learned from this project (${place})" }
+    "repo_declared" -> { "declared in ${place}" }
+    "catalog" -> { "default for a project with ${place}" }
+  }
+  return said + where
+}
+
+pub type ProjectCheckEdit = {intent: CheckIntent, command: string, cwd: string, gate: bool}
+
+pub type ProjectCheckWriteError = {
+  code: "empty_command" | "invalid_directory" | "store_refused",
+  message: string,
+}
+
+/** Canonical project-relative folder, or nil when it would escape the project. */
+fn project_check_directory(cwd: string) -> string? {
+  return command_directory(cwd)
+}
+
+/** The checked memory record a user-set command is stored as. */
+pub fn project_check_user_record(
+  edit: ProjectCheckEdit,
+  now: string,
+) -> Result<dict, ProjectCheckWriteError> {
+  if !edit.command.trim() {
+    return Err({code: "empty_command", message: "Enter a command for this check."})
+  }
+  const directory = project_check_directory(edit.cwd)
+  if directory == nil {
+    return Err(
+      {code: "invalid_directory", message: "The check folder must be inside this project."},
+    )
+  }
+  return Ok(
+    {
+      id: "${USER_CHECK_ID_PREFIX}${edit.intent}",
+      scope: "project",
+      kind: "check",
+      intent: edit.intent,
+      command: edit.command.trim(),
+      cwd: directory ?? "",
+      gate: edit.gate,
+      text: "Check this project's ${edit.intent} with `${edit.command.trim()}`.",
+      status: "accepted",
+      source: "user",
+      trust: "user_authored",
+      confidence: "high",
+      pinned: true,
+      createdAt: now,
+      updatedAt: now,
+    },
+  )
+}
+
+/** One row of the "How Burin checks this project" view, as every host renders it. */
+pub type ProjectCheckRow = {
+  intent: CheckIntent,
+  state: "resolved" | "unknown",
+  /** Empty when no command is known. */
+  command: string,
+  /** Project-relative execution folder; empty is the project root. */
+  cwd: string,
+  /** Empty when no command is known. */
+  source: string,
+  /** Plain-language provenance, or what Burin does without a command. */
+  origin_text: string,
+  /** The user set this command in the view, so it can be cleared there. */
+  user_set: bool,
+  gate: bool,
+}
+
+pub const PROJECT_CHECK_UNKNOWN_TEXT = "Unknown: Burin will look for it or ask"
+
+fn check_row(resolution: ProjectCheckResolution) -> ProjectCheckRow {
+  const chosen = resolution.check
+  if chosen == nil {
+    return {
+      intent: resolution.intent,
+      state: "unknown",
+      command: "",
+      cwd: "",
+      source: "",
+      origin_text: PROJECT_CHECK_UNKNOWN_TEXT,
+      user_set: false,
+      gate: false,
+    }
+  }
+  return {
+    intent: resolution.intent,
+    state: "resolved",
+    command: chosen.command,
+    cwd: chosen.cwd,
+    source: chosen.source,
+    origin_text: project_check_origin_text(chosen),
+    // A verify row showing the test command you set is cleared on the test row.
+    user_set: chosen.origin == "${USER_CHECK_ID_PREFIX}${resolution.intent}",
+    gate: chosen.gate,
+  }
+}
+
+/** The view's rows: one per intent, unknown ones included. */
+pub fn project_check_rows(
+  harness: Harness,
+  cwd: string = "",
+  project_root: string = "",
+) -> list<ProjectCheckRow> {
+  return project_checks(harness, cwd, project_root).map(check_row).to_list()
+}
+
+/**
+ * Set the user's command for `intent`. It outranks everything the repository
+ * states, and setting the same command again after clearing it is allowed.
+ */
+pub fn project_check_set(
+  harness: Harness,
+  workspace_root: string,
+  edit: ProjectCheckEdit,
+) -> Result<bool, ProjectCheckWriteError> {
+  const record = project_check_user_record(edit, harness.clock.date_iso())?
+  const saved = agent_memories_upsert(harness, record, workspace_root, true)
+  if !saved {
+    return Err({code: "store_refused", message: "Burin could not save the check command."})
+  }
+  return Ok(true)
+}
+
+/**
+ * Clear the user's command for `intent`, so the next source in precedence
+ * order applies again. Clearing one the user never set changes nothing.
+ * Returns `{cleared, error}`; `error` is empty unless the store refused.
+ */
+pub fn project_check_clear(
+  harness: Harness,
+  workspace_root: string,
+  intent: CheckIntent,
+) -> {cleared: bool, error: string} {
+  const outcome = agent_memories_forget(
+    harness,
+    "${USER_CHECK_ID_PREFIX}${intent}",
+    "project",
+    workspace_root,
+  )
+  if outcome?.forgotten ?? false {
+    return {cleared: true, error: ""}
+  }
+  if to_string(outcome?.code ?? "") == "not_found" {
+    return {cleared: false, error: ""}
+  }
+  return {cleared: false, error: to_string(outcome?.error ?? "the memory store refused")}
+}

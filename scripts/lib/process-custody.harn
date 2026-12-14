@@ -1,0 +1,365 @@
+import { command_cancel, command_output_range, command_run, command_wait } from "std/command"
+import { replace_text } from "std/fs"
+
+pub type Custody = {
+  status: "complete" | "unknown",
+  pending: int?,
+  reasons: list<string>,
+  root_pid: int?,
+}
+
+type NativeCleanup = {
+  guardian_custody_complete?: bool,
+  root_pid?: int,
+  survivor_count?: int,
+  omitted_child_count?: int,
+  surviving_children?: list<unknown>,
+}
+
+/** Native custody, not a sampled empty process table, owns this decision. */
+pub fn native_custody(value: unknown) -> Custody {
+  const parsed = schema_parse(value, schema_of(NativeCleanup))
+  if !is_ok(parsed) {
+    return {status: "unknown", pending: nil, reasons: ["native_cleanup_malformed"], root_pid: nil}
+  }
+  const proof: NativeCleanup = unwrap(parsed)
+  let reasons = []
+  if proof.guardian_custody_complete != true {
+    reasons.push("native_guardian_incomplete")
+  }
+  if proof.root_pid == nil || proof.root_pid <= 0 {
+    reasons.push("native_root_unmeasured")
+  }
+  if proof.survivor_count == nil || proof.survivor_count != 0 {
+    reasons.push("native_survivors_unsettled")
+  }
+  if proof.omitted_child_count == nil || proof.omitted_child_count != 0 {
+    reasons.push("native_membership_omitted")
+  }
+  if proof.surviving_children == nil || len(proof.surviving_children) != 0 {
+    reasons.push("native_membership_unsettled")
+  }
+  return {
+    status: len(reasons) == 0 ? "complete" : "unknown",
+    pending: len(reasons) == 0 ? 0 : nil,
+    reasons: reasons,
+    root_pid: proof.root_pid,
+  }
+}
+
+type Invocation = {
+  schema: "burin.process-invocation.v1",
+  directory: string,
+  source_sha256: string,
+  runtime_sha256: string,
+  runtime_path: string,
+  owner_identity: dict,
+  argv: list<string>,
+  cwd: string,
+  env: dict<string, string>,
+  stdin: string,
+  mode: "probe" | "job",
+  transport: "finite" | "inherited",
+  capability?: CustodyContext,
+  controller_path: string,
+  controller_sha256: string,
+  node_path: string,
+  guard_report_path: string?,
+  admission_path: string?,
+  requires_launch_root: bool,
+}
+
+pub type CustodyContext = {
+  directory: string,
+  request_sha256: string,
+  source_sha256: string,
+  runtime_sha256: string,
+  owner_identity: dict,
+  transport: "finite" | "inherited",
+  controller_path: string,
+  controller_sha256: string,
+  node_path: string,
+  guard_report_path: string?,
+  admission_path: string?,
+}
+
+type LaunchRoot = {context: CustodyContext, root_identity: {pid: int}, process_group_id: int}
+
+/** Join the waiting payload's registered identity, not the guardian's PID. */
+pub fn bound_native_custody(
+  cleanup: unknown,
+  registration: unknown,
+  context: CustodyContext,
+  process_group_id: int,
+) -> Custody {
+  const custody = native_custody(cleanup)
+  const parsed = schema_parse(registration, schema_of(LaunchRoot))
+  if !is_ok(parsed) {
+    return custody
+      + {status: "unknown", pending: nil, reasons: custody.reasons + ["payload_root_unregistered"]}
+  }
+  const root: LaunchRoot = unwrap(parsed)
+  if root.context != context || root.process_group_id != process_group_id
+    || root.root_identity.pid != custody.root_pid
+    || root.root_identity.pid <= 0 {
+    return custody
+      + {
+        status: "unknown",
+        pending: nil,
+        reasons: custody.reasons + ["payload_root_identity_mismatch"],
+      }
+  }
+  return custody
+}
+
+fn invocation_custody(
+  fs: HarnessFs,
+  request: Invocation,
+  context: CustodyContext,
+  started: dict,
+  cleanup: unknown,
+) -> Custody {
+  if !request.requires_launch_root {
+    return native_custody(cleanup)
+  }
+  const registration = try {
+    json_parse(fs.read_text(request.directory + "/launch-root.json"))
+  }
+  return bound_native_custody(
+    cleanup,
+    is_ok(registration) ? unwrap(registration) : nil,
+    context,
+    started.process_group_id,
+  )
+}
+
+fn put(
+  harness: {fs: HarnessFs, tools: HarnessTools},
+  context: CustodyContext,
+  path: string,
+  value: unknown,
+) {
+  const text = json_stringify(value)
+  if harness.fs.exists(path) {
+    require harness.fs.read_text(path) == text, "immutable process receipt differs"
+    const flushed = command_run(
+      harness.tools,
+      [
+        context.node_path,
+        "--experimental-strip-types",
+        "--no-warnings",
+        context.controller_path,
+        "--flush-receipt",
+        path,
+        sha256(text),
+      ],
+      {env_mode: "replace", env: {}},
+    )
+    require flushed.exit_code == 0, "immutable process receipt durability is unproven"
+    return
+  }
+  const receipt = replace_text(
+    harness.fs,
+    path,
+    text,
+    {create: true, overwrite: false, durability: "flush"},
+  )
+  require receipt.status == "created" && receipt.file_synced && receipt.namespace_synced,
+    "process custody receipt was not durably created"
+}
+
+fn output(
+  harness: {stdio: HarnessStdio, tools: HarnessTools},
+  started: dict,
+  source: string,
+  offset: int,
+) -> int {
+  const read = command_output_range(
+    harness.tools,
+    started,
+    {source: source, offset: offset, length: 65536},
+  )
+  if source == "stdout" {
+    harness.stdio.print(read.content)
+  } else {
+    harness.stdio.eprint(read.content)
+  }
+  return offset + read.bytes_read
+}
+
+fn probe_capability(tools: HarnessTools, request: Invocation) -> Custody {
+  const probe = command_run(
+    tools,
+    [request.runtime_path, "--version"],
+    {cwd: request.cwd, env_mode: "replace", env: {}, background: true, hard_timeout_ms: 10000},
+  )
+  let result = command_wait(tools, probe, {timeout_ms: 10000})
+  while result.status == "running" {
+    command_cancel(tools, probe, {wait_result_ms: 10000})
+    result = command_wait(tools, probe, {timeout_ms: 10000})
+  }
+  const capability = native_custody(result?.process_cleanup)
+  if request.transport == "inherited" {
+    return {
+      status: "unknown",
+      pending: nil,
+      reasons: ["inherited_input_transport_unsupported"],
+      root_pid: capability.root_pid,
+    }
+  }
+  return capability
+}
+
+fn main(harness: Harness) {
+  const request_path = argv[0]
+  let waiting = 0
+  while !harness.fs.exists(request_path) && waiting < 100 {
+    harness.clock.sleep_ms(100)
+    waiting = waiting + 1
+  }
+  require harness.fs.exists(request_path), "process invocation was not admitted"
+  const text = harness.fs.read_text(request_path)
+  const request = json_decode(text, schema_of(Invocation))?
+  require request.mode == "probe" || len(request.argv) > 0, "process invocation has no argv"
+  const context: CustodyContext = {
+    directory: request.directory,
+    request_sha256: sha256(text),
+    source_sha256: request.source_sha256,
+    runtime_sha256: request.runtime_sha256,
+    owner_identity: request.owner_identity,
+    transport: request.transport,
+    controller_path: request.controller_path,
+    controller_sha256: request.controller_sha256,
+    node_path: request.node_path,
+    guard_report_path: request.guard_report_path,
+    admission_path: request.admission_path,
+  }
+  // The only copy containing environment values is consumed before any child.
+  harness.fs.delete(request_path)
+  put(pick(harness, ["fs", "tools"]), context, request.directory + "/admitted.json", context)
+  let capability: Custody = {
+    status: "unknown",
+    pending: nil,
+    reasons: ["native_capability_unmeasured"],
+    root_pid: nil,
+  }
+  if request.mode == "probe" {
+    capability = probe_capability(harness.tools, request)
+  } else {
+    const proof_context = request.capability
+    require proof_context != nil, "native job lacks its capability proof"
+    require proof_context.source_sha256 == context.source_sha256
+      && proof_context.runtime_sha256 == context.runtime_sha256
+      && proof_context.transport == "finite",
+      "native capability source/runtime/transport differs"
+    const proof = json_parse(harness.fs.read_text(proof_context.directory + "/capability.json"))
+    require proof.context == proof_context, "native capability belongs to another probe"
+    capability = schema_expect(proof.custody, schema_of(Custody))
+    require capability.status == "complete" && capability.pending == 0,
+      "native job requires a measured positive capability"
+  }
+  put(
+    pick(harness, ["fs", "tools"]),
+    context,
+    request.directory + "/capability.json",
+    {context: context, custody: capability},
+  )
+  if request.mode == "probe" {
+    return
+  }
+  const started = command_run(
+    harness.tools,
+    request.argv,
+    {
+      cwd: request.cwd,
+      env_mode: "replace",
+      env: request.env + {BURIN_PROCESS_CUSTODY_CONTEXT: json_stringify(context)},
+      stdin: request.stdin,
+      background: true,
+    },
+  )
+  let result = started
+  let stdout_offset = 0
+  let stderr_offset = 0
+  let cancelled = false
+  let adapter_failed = false
+  try {
+    put(
+      pick(harness, ["fs", "tools"]),
+      context,
+      request.directory + "/started.json",
+      context
+        + {
+          command_id: started.command_id,
+          handle_id: started.handle_id,
+          pid: started.pid,
+          process_group_id: started.process_group_id,
+        },
+    )
+    while result.status == "running" {
+      if !cancelled && harness.fs.exists(request.directory + "/stop") {
+        command_cancel(harness.tools, started, {wait_result_ms: 10000})
+        cancelled = true
+      }
+      stdout_offset = output(pick(harness, ["stdio", "tools"]), started, "stdout", stdout_offset)
+      stderr_offset = output(pick(harness, ["stdio", "tools"]), started, "stderr", stderr_offset)
+      result = command_wait(harness.tools, started, {timeout_ms: 100})
+    }
+  } catch (_error) {
+    adapter_failed = true
+    command_cancel(harness.tools, started, {wait_result_ms: 10000})
+    result = command_wait(harness.tools, started, {timeout_ms: 10000})
+    cancelled = true
+  }
+  while result.status == "running" {
+    result = command_wait(harness.tools, started, {timeout_ms: 100})
+  }
+  while true {
+    const next = output(pick(harness, ["stdio", "tools"]), started, "stdout", stdout_offset)
+    if next == stdout_offset {
+      break
+    }
+    stdout_offset = next
+  }
+  while true {
+    const next = output(pick(harness, ["stdio", "tools"]), started, "stderr", stderr_offset)
+    if next == stderr_offset {
+      break
+    }
+    stderr_offset = next
+  }
+  // A write fault must not abandon the owner; retry the same immutable receipt.
+  let custody = invocation_custody(harness.fs, request, context, started, result?.process_cleanup)
+  const strict = harness.fs.exists(context.directory + "/measurement-required.json")
+    || (context.admission_path != nil && harness.fs.exists(context.admission_path))
+  while strict && custody.status != "complete" {
+    harness.clock.sleep_ms(100)
+    result = command_wait(harness.tools, started, {timeout_ms: 100})
+    custody = invocation_custody(harness.fs, request, context, started, result?.process_cleanup)
+  }
+  const terminal = {
+    schema: "burin.process-terminal.v1",
+    context: context,
+    command_id: result.command_id,
+    handle_id: result.handle_id,
+    process_group_id: started.process_group_id,
+    exit_code: result.exit_code,
+    status: result.status,
+    cancelled: cancelled,
+    adapter_failed: adapter_failed,
+    custody: custody,
+    native_cleanup: result?.process_cleanup,
+  }
+  while true {
+    const written = try {
+      put(pick(harness, ["fs", "tools"]), context, request.directory + "/terminal.json", terminal)
+      true
+    } catch (_error) {
+      false
+    }
+    if written {
+      break
+    }
+    harness.clock.sleep_ms(100)
+  }
+}

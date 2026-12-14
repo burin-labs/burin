@@ -1,0 +1,145 @@
+import {
+  SLASH_CATALOG,
+  SLASH_DATA,
+  SLASH_PAGE,
+  SLASH_TABLE,
+  command_usages,
+  slash_errors,
+  slash_projections,
+} from "../lib/documentation/slash-reference"
+import { sync_artifacts } from "../lib/repository-scripts"
+import { copy_files } from "./lib/documentation-fixture"
+
+pipeline test_slash_reference_detects_catalog_and_output_drift_then_regenerates(harness: Harness) {
+  const source = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const root = harness.fs.mkdtemp_in_workspace("slash-reference-")
+  defer {
+    harness.fs.delete(root)
+  }
+  copy_files(
+    harness.fs,
+    source,
+    root,
+    [
+      SLASH_CATALOG,
+      SLASH_TABLE,
+      SLASH_PAGE,
+      SLASH_DATA,
+      "spec/launch-surface-visibility.json",
+      "scripts/config/gate-read-scope.json",
+    ],
+  )
+  assert_eq(slash_errors(harness.fs, root), [])
+  let catalog = json_parse(harness.fs.read_text(path_join(root, SLASH_CATALOG)))
+  catalog.commands.push(
+    {
+      name: "/receipt-control",
+      aliases: [],
+      category: "diagnostics",
+      summary: "A measured command.",
+      usage: "/receipt-control [on|off]",
+      surfaces: {tui: {status: "supported"}},
+    },
+  )
+  harness.fs.write_text(path_join(root, SLASH_CATALOG), json_stringify(catalog))
+  assert_eq(len(slash_errors(harness.fs, root)), 1)
+  assert(sync_artifacts(pick(harness, ["fs", "stdio"]), slash_projections(harness.fs, root), false))
+  assert_eq(slash_errors(harness.fs, root), [])
+  const text = harness.fs.read_text(path_join(root, SLASH_DATA))
+  const assignment = text.split(" = ")[1]
+  assert(assignment != nil, "generated command data must contain its exported value")
+  const rows = json_parse(assignment.split(" as const")[0] ?? "")
+  assert(
+    rows.any({ row -> row.name == "/receipt-control" && row.usage == "/receipt-control [on|off]" }),
+  )
+  for path in [SLASH_PAGE, SLASH_DATA] {
+    const file = path_join(root, path)
+    const original = harness.fs.read_text(file)
+    harness.fs.write_text(
+      file,
+      original.replace("SlashCommandReference", "BrokenReference").replace(
+        "/receipt-control",
+        "/stale-control",
+      ),
+    )
+    assert(len(slash_errors(harness.fs, root)) > 0)
+    assert(
+      sync_artifacts(pick(harness, ["fs", "stdio"]), slash_projections(harness.fs, root), false),
+    )
+    assert_eq(slash_errors(harness.fs, root), [])
+  }
+  harness.fs.delete(path_join(root, SLASH_PAGE))
+  assert_eq(len(slash_errors(harness.fs, root)), 1)
+}
+
+pipeline test_invalid_visibility_is_refused_before_either_slash_projection_is_written(
+  harness: Harness,
+) {
+  const source = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const root = harness.fs.mkdtemp_in_workspace("slash-policy-")
+  defer {
+    harness.fs.delete(root)
+  }
+  copy_files(
+    harness.fs,
+    source,
+    root,
+    [
+      SLASH_CATALOG,
+      SLASH_TABLE,
+      SLASH_PAGE,
+      SLASH_DATA,
+      "spec/launch-surface-visibility.json",
+      "scripts/config/gate-read-scope.json",
+    ],
+  )
+  assert_eq(slash_errors(harness.fs, root), [])
+  const path = path_join(root, "spec/launch-surface-visibility.json")
+  const policy = json_parse(harness.fs.read_text(path))
+  const before = [SLASH_PAGE, SLASH_DATA].map(
+    { file -> harness.fs.read_text(path_join(root, file)) },
+  )
+    .to_list()
+  for invalid in [
+    policy + {unexpected: true},
+    policy + {surfaces: policy.surfaces + [policy.surfaces[0]]},
+    policy + {surfaces: [policy.surfaces[0] + {commands: ["/not-in-catalog"]}]},
+  ] {
+    harness.fs.write_text(path, json_stringify(invalid))
+    assert(
+      is_err(
+        try {
+          slash_projections(harness.fs, root)
+        },
+      ),
+      "invalid visibility must be refused",
+    )
+    assert_eq(
+      [SLASH_PAGE, SLASH_DATA].map({ file -> harness.fs.read_text(path_join(root, file)) })
+        .to_list(),
+      before,
+    )
+  }
+}
+
+pipeline test_command_usages_decode_escaped_quotes_and_refuse_partial_tables() {
+  assert_eq(
+    command_usages(
+      r#"SlashCommand { name: "/say", usage: "/say \"<text>\"" }, SlashCommand { name: "/plain", usage: "/plain" }"#,
+    ),
+    {"/say": "/say \"<text>\"", "/plain": "/plain"},
+  )
+  for source in [
+    "",
+    "SlashCommand { name: \"/missing\" }",
+    "SlashCommand { name: \"/a\", usage: \"/a\" } SlashCommand { name: \"/a\", usage: \"/b\" }",
+  ] {
+    assert(
+      is_err(
+        try {
+          command_usages(source)
+        },
+      ),
+    )
+  }
+}

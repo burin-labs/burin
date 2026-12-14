@@ -1,0 +1,1 @@
+↺ Identical to a read you issued {{ gap }} step(s) ago, and {{ file }} has not changed since — that content is already in the conversation above. Reuse it instead of re-reading; act on what you have (write/verify) rather than re-fetching the same thing. If you need one symbol's exact source, use {{ symbol_source_lookup_hint }}.

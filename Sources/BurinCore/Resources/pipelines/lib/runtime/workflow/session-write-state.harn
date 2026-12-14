@@ -1,0 +1,41 @@
+import { tool_result_changed_workspace } from "../../tools/run-result-fields"
+import { remember_session_write } from "../evidence/history"
+import { turn_has_successful_write } from "./turn-inspection"
+
+fn write_tools() -> list {
+  return ["edit", "scaffold", "delete"]
+}
+
+fn session_reported_write_tool(info: dict) -> bool {
+  for tool_name in info?.session_successful_tools ?? [] {
+    if write_tools().contains(tool_name ?? "") {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * True when a command this turn changed project files by its own census, whatever
+ * the command was and however it exited. Stays out of `turn_has_successful_write`,
+ * which answers "did an edit tool land" for stop and verification policy.
+ */
+fn turn_command_changed_workspace(info: dict) -> bool {
+  for result in info?.tool_results ?? [] {
+    if tool_result_changed_workspace(result) {
+      return true
+    }
+  }
+  return false
+}
+
+pub fn session_has_workspace_write(harness: Harness, info: dict) -> bool {
+  return remember_session_write(
+    harness.runtime,
+    to_string(info?.session_id ?? info?.turn?.session_id ?? ""),
+    (info?.session_has_edit ?? false)
+      || session_reported_write_tool(info)
+      || turn_command_changed_workspace(info)
+      || turn_has_successful_write(harness, info),
+  )
+}

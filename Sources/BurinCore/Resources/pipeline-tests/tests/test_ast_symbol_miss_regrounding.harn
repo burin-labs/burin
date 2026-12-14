@@ -1,0 +1,113 @@
+// tests/test_ast_symbol_miss_regrounding.harn
+//
+// Guards the symbol-mutation re-grounding fix: when `replace_symbol` /
+// `remove_symbol` miss the target symbol, the mutators return a bare "Symbol
+// not found" with no file path and no list of the symbols that DO exist when
+// the hostlib fuzzy matcher comes up empty — the canonical weak-model
+// near-miss modes (transpositions, wrong-char typos, longer-than-real,
+// hallucinated names). `replace_body` re-grounds the same miss via
+// `replace_function_body_error`; these two passthroughs did not, so the
+// asymmetry randomly punished whichever action the model picked.
+//
+// The fix routes both passthroughs through `enrich_symbol_miss`, which appends
+// the file path plus near-name suggestions, falling back to the outline-symbol
+// menu (`available_symbol_hint`) when suggestions are empty.
+//
+// These tests drive the REAL in-process `hostlib_ast_symbol_*` builtins over
+// genuine on-disk fixtures (no `host_call` mock), which is exactly the headless
+// `burin headless` surface where the `ast.*` host_call channel is dead. Before
+// the `lib/host/ast.harn` -> `hostlib_ast_*` migration the wrappers no-op'd on
+// headless and these mutators returned false "not available" feedback; now they
+// run the same tree-sitter mutation the IDE host does. We pin the re-grounding
+// error-string shape on both branches plus the happy-path success invariant.
+import { with_temp_dir } from "std/testing"
+import { ast_remove_symbol, ast_replace_symbol } from "../../pipelines/lib/tools/ast"
+
+/** Two-symbol TS fixture so misses can re-ground against a real outline. */
+fn write_config_fixture(fs: HarnessFs, dir: string) -> string {
+  const path = path_join(dir, "config.ts")
+  fs.write_text(
+    path,
+    "export function parseConfig(raw: string): object {\n  return JSON.parse(raw)\n}\n\nexport function loadConfig(): object {\n  return parseConfig(\"{}\")\n}\n",
+  )
+  return path
+}
+
+pipeline test_replace_symbol_miss_names_path_and_real_symbols(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = write_config_fixture(harness.fs, dir)
+      const result = ast_replace_symbol(
+        harness,
+        {path: path, symbol_name: "parseConifg", new_text: "export function parseConfig() {}"},
+      )
+      assert(!(result?.success ?? false), "a symbol miss must stay a failure")
+      const message = result?.message ?? ""
+      assert(message.contains(path), "re-grounding must name the file path; got '${message}'")
+      assert(
+        message.contains("parseConifg"),
+        "re-grounding must echo the missed name; got '${message}'",
+      )
+      assert(
+        message.contains("parseConfig") && message.contains("loadConfig"),
+        "re-grounding must surface the symbols that DO exist; got '${message}'",
+      )
+    },
+  )
+}
+
+/**
+ * A hallucinated name the strict fuzzy matcher cannot rank produces empty
+ * suggestions — the dead-end case; here the outline menu must rescue it by
+ * listing the symbols that DO exist.
+ */
+pipeline test_remove_symbol_miss_without_suggestions_falls_back_to_outline_menu(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = write_config_fixture(harness.fs, dir)
+      const result = ast_remove_symbol(harness, {path: path, function_name: "totallyMadeUpSymbol"})
+      assert(!(result?.success ?? false), "a symbol miss must stay a failure")
+      const message = result?.message ?? ""
+      assert(message.contains(path), "re-grounding must name the file path; got '${message}'")
+      assert(
+        message.contains("parseConfig") && message.contains("loadConfig"),
+        "an empty suggestion set must fall back to listing the real symbols; got '${message}'",
+      )
+    },
+  )
+}
+
+pipeline test_replace_symbol_success_rewrites_the_file(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = write_config_fixture(harness.fs, dir)
+      const result = ast_replace_symbol(
+        harness,
+        {
+          path: path,
+          symbol_name: "loadConfig",
+          new_text: "export function loadConfig(): number {\n  return 42\n}",
+        },
+      )
+      assert(
+        result?.success,
+        "replacing an existing symbol must succeed; got '${result?.message ?? ""}'",
+      )
+      const after = harness.fs.read_text(path)
+      assert(
+        after.contains("return 42"),
+        "the replacement body must be written to disk; file now: ${after}",
+      )
+      assert(
+        after.contains("parseConfig"),
+        "the untouched sibling symbol must remain; file now: ${after}",
+      )
+    },
+  )
+}

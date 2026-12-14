@@ -1,0 +1,89 @@
+// lib/host/verify-unavailable.harn
+//
+// The `verify` tool's answer when its check could not provide evidence.
+import { active_session_goal_id } from "../agent/session_goal"
+import {
+  project_verifier_zero_test_unavailable,
+  retire_unavailable_project_verifier,
+} from "../runtime/headless-verify-seed"
+import { clear_structural_remaining_failures_for } from "../runtime/structural-compaction"
+import {
+  record_verifier_attempt,
+  verifier_unavailable_text,
+  verifier_zero_tests_unavailable_text,
+} from "../runtime/test-runner-availability"
+import { verifier_shadowed_text, verifier_shadows_written } from "../runtime/verifier-runner-shadow"
+import { RunDispatchResult } from "../types/run-dispatch"
+
+/**
+ * A run that loaded a runner stand-in written this session is not counted:
+ * it reads as failed and names the file to delete (bc#10305).
+ * A verifier whose executable is missing or whose suite contains no tests is
+ * reported as unavailable, not as a failed check for the agent to repair.
+ * The command status stays `failed`.
+ * A check Burin chose is also retired; a check a person declared stays theirs
+ * to see. A missing executable vetoes no completion afterwards
+ * (`session_verifier_cannot_start`), and any "remaining verification failures"
+ * pinned while this run was starting is dropped, because it asks for a pass
+ * that can never come.
+ *
+ * `goal_session_id` is the id the verify preparation resolved from the host's
+ * input. A tool runs without that input, so the loop's own session id names a
+ * different session than the one that holds the goal, and retiring the
+ * scan-picked check under it would clear nothing. Attempt records stay under
+ * the loop's id, where the completion gate reads them.
+ */
+pub fn verify_result_failing_closed(
+  harness: Harness,
+  result: RunDispatchResult,
+  command: string,
+  verify_root: string = "",
+  goal_session_id: string = "",
+) -> RunDispatchResult {
+  const status = result.run_outcome.command_status
+  const session_id = active_session_goal_id(pick(harness, ["env", "agent"]))
+  const goal_id = goal_session_id ? goal_session_id : session_id
+  const shadows = verifier_shadows_written(harness, session_id, command, verify_root)
+  if len(shadows) > 0 {
+    return result
+      + {
+        text: verifier_shadowed_text(command, shadows),
+        run_outcome: result.run_outcome + {command_status: "failed"},
+        test_outcome: nil,
+        failed_clauses: [],
+      }
+  }
+  const missing = record_verifier_attempt(
+    harness.runtime,
+    session_id,
+    command,
+    {status: status, exit_code: result.run_outcome.exit_code, output: result.text},
+  )
+  if !missing && result.test_outcome?.execution == "zero" {
+    guard project_verifier_zero_test_unavailable(harness, goal_id, command) else {
+      return result
+    }
+    return result
+      + {
+        text: verifier_zero_tests_unavailable_text(command),
+        verifier_unavailable: "no_tests_collected",
+        failed_clauses: [],
+      }
+  }
+  guard missing else {
+    return result
+  }
+  const _ = retire_unavailable_project_verifier(
+    harness,
+    goal_id,
+    command,
+    "project_verifier_runner_missing",
+  )
+  clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), session_id)
+  return result
+    + {
+      text: verifier_unavailable_text(missing, command, status),
+      verifier_unavailable: missing,
+      failed_clauses: [],
+    }
+}

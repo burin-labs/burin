@@ -1,0 +1,178 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import {
+  collect_test_result_artifacts,
+  snapshot_test_result_artifacts,
+} from "../../pipelines/lib/host/test-result-artifacts"
+import { agent_run } from "../../pipelines/lib/host/tools"
+import { language_catalog } from "../../pipelines/lib/lang/catalog"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { empty_runtime_input_mocks } from "./test_fixtures"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+fn catalog_gradle_test_command(harness: Harness, language_id: string) -> string {
+  for profile in language_catalog(harness) {
+    if profile?.id == language_id {
+      return to_string((profile?.test_commands ?? {})?.gradle ?? "")
+    }
+  }
+  return ""
+}
+
+pipeline test_catalog_gradle_command_requires_process_owned_junit_artifact(
+  harness: Harness,
+  task: any,
+) {
+  const java_command = catalog_gradle_test_command(harness, "java")
+  const kotlin_command = catalog_gradle_test_command(harness, "kotlin")
+  assert(
+    java_command != "" && java_command == kotlin_command,
+    "Java and Kotlin must share one Gradle proof command",
+  )
+  assert(
+    java_command.contains("cleanTest test") && java_command.contains("--rerun-tasks"),
+    "catalog Gradle verification must make its structured result artifacts fresh: ${java_command}",
+  )
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const report_dir = path_join(dir, "build/test-results/test")
+      harness.fs.write_text(path_join(dir, "build.gradle"), "plugins { id 'java' }\n")
+      harness.fs.mkdir(path_join(dir, "build"))
+      harness.fs.mkdir(path_join(dir, "build/test-results"))
+      harness.fs.mkdir(report_dir)
+      harness.fs.write_text(
+        path_join(report_dir, "TEST-TaskServiceTest.xml"),
+        "<testsuite name=\"TaskServiceTest\" tests=\"2\" failures=\"0\" errors=\"0\" skipped=\"0\"></testsuite>",
+      )
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [
+            {capability: "workspace", method: "project_root", result: dir},
+            {
+              capability: "process",
+              method: "exec",
+              result: {
+                status: "completed",
+                exit_code: 0,
+                success: true,
+                inline_output: "BUILD SUCCESSFUL",
+                line_count: 1,
+              },
+            },
+          ],
+        { _ ->
+          const rendered = agent_run(harness, {command: java_command, intent: "test", cwd: dir})
+          assert(
+            rendered.contains("[test execution unproven]"),
+            "a matching command must not promote a report that predates its process boundary: ${rendered}",
+          )
+          const sid = "catalog-gradle-junit-proof"
+          reset_session_goal(harness.agent, sid)
+          const _ = seed_session_goal(
+            harness.agent,
+            sid,
+            "Fix TaskService",
+            {verify_command: java_command},
+          )
+          const payload = workflow_completion_gate_payload(
+            [
+              {role: "tool", name: "edit", content: "Updated src/main/java/TaskService.java"},
+              {role: "tool", name: "run", content: rendered},
+              {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+            ],
+          )
+            + {session_id: sid}
+          const status = burin_completion_verification_status(harness, payload)
+          assert(!status?.ok, "stale matching-command evidence must not satisfy completion")
+          reset_session_goal(harness.agent, sid)
+        },
+      )
+    },
+  )
+}
+
+pipeline test_gradle_artifact_provenance_accepts_created_and_changed_reports(
+  harness: Harness,
+  task: any,
+) {
+  const command = catalog_gradle_test_command(harness, "java")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const report_dir = path_join(dir, "build/test-results/test")
+      const report = path_join(report_dir, "TEST-TaskServiceTest.xml")
+      harness.fs.mkdir(path_join(dir, "build"))
+      harness.fs.mkdir(path_join(dir, "build/test-results"))
+      harness.fs.mkdir(report_dir)
+      const before_create = snapshot_test_result_artifacts(harness, command, dir)
+      harness.fs.write_text(
+        report,
+        "<testsuite name=\"TaskServiceTest\" tests=\"2\" failures=\"0\" errors=\"0\" skipped=\"0\"></testsuite>",
+      )
+      const created = collect_test_result_artifacts(harness, command, dir, before_create)
+      assert(
+        created.complete && len(created.paths) == 1,
+        "a report created by the process must be authoritative: ${to_string(created)}",
+      )
+      assert(created.text.contains("tests=\"2\""), created.text)
+      const before_change = snapshot_test_result_artifacts(harness, command, dir)
+      harness.fs.write_text(
+        report,
+        "<testsuite name=\"TaskServiceTest\" tests=\"3\" failures=\"0\" errors=\"0\" skipped=\"0\"></testsuite>",
+      )
+      const changed = collect_test_result_artifacts(harness, command, dir, before_change)
+      assert(
+        changed.complete && len(changed.paths) == 1,
+        "a report changed by the process must be authoritative: ${to_string(changed)}",
+      )
+      assert(changed.text.contains("tests=\"3\""), changed.text)
+    },
+  )
+}
+
+pipeline test_plain_gradle_success_does_not_consume_stale_junit_artifact(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const report_dir = path_join(dir, "build/test-results/test")
+      harness.fs.mkdir(path_join(dir, "build"))
+      harness.fs.mkdir(path_join(dir, "build/test-results"))
+      harness.fs.mkdir(report_dir)
+      harness.fs.write_text(
+        path_join(report_dir, "TEST-Stale.xml"),
+        "<testsuite name=\"Stale\" tests=\"9\" failures=\"0\" errors=\"0\" skipped=\"0\"></testsuite>",
+      )
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [
+            {capability: "workspace", method: "project_root", result: dir},
+            {
+              capability: "process",
+              method: "exec",
+              result: {
+                status: "completed",
+                exit_code: 0,
+                success: true,
+                inline_output: "BUILD SUCCESSFUL",
+                line_count: 1,
+              },
+            },
+          ],
+        { _ ->
+          const rendered = agent_run(harness, {command: "./gradlew test", intent: "test", cwd: dir})
+          assert(
+            rendered.contains("[test execution unproven]"),
+            "plain Gradle must not promote a stale report without the freshness contract: ${rendered}",
+          )
+        },
+      )
+    },
+  )
+}

@@ -1,0 +1,9 @@
+import { prepare_harn_sources } from "./lib/harn-source-maintenance"
+
+fn main(harness: Harness) {
+  require argv == [], "usage: prepare-harn-sources.harn"
+  const root = harness.fs.cwd()
+  const binary = harness.env.get("HARN") ?? path_join(root, "Sources/BurinCore/Resources/bin/harn")
+  const result = prepare_harn_sources(harness, root, binary)
+  harness.stdio.println("Harn source preparation: files=${result.files} repairs=${result.applied}")
+}

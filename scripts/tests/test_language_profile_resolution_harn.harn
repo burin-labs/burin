@@ -1,0 +1,238 @@
+import {
+  catalog_enrichment_manifest_names,
+  catalog_parse_descriptor,
+  catalog_source_extensions_with_dots,
+  framework_catalog,
+  framework_parser_catalog,
+  language_for_manifest_filename,
+  lookup_framework,
+  normalize_framework_name,
+  project_language_profile_entries,
+  source_extensions,
+  stack_profile_metadata_namespace,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/lang/catalog"
+import {
+  catalog_authoritative_check_argv,
+  catalog_authoritative_check_output_format,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/lang/catalog-authoritative-check"
+import {
+  command_for,
+  fast_check_command_for_path,
+  language_for_extension,
+  language_profile_for_id,
+  language_profile_for_path,
+  path_has_inline_tests,
+  placeholder_declaration,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/lang/runtime"
+
+fn clear_stack_profile(project: HarnessProject) -> nil {
+  set_stack_profiles(project, [])
+  return nil
+}
+
+fn set_stack_profiles(project: HarnessProject, profiles: list) -> nil {
+  const value = {schemaVersion: 1, languageProfiles: profiles}
+  const _ = try {
+    project.metadata_set({dir: "", namespace: stack_profile_metadata_namespace(), data: value})
+  }
+  const _ = try {
+    project.metadata_set({dir: ".", namespace: stack_profile_metadata_namespace(), data: value})
+  }
+  return nil
+}
+
+pipeline test_project_profile_declares_inline_tests_for_unknown_dialect(harness: Harness) {
+  set_stack_profiles(
+    harness.project,
+    [{id: "wisp", extensions: ["wisp"], inline_test_source_patterns: ["(?m)^scenario\\s"]}],
+  )
+  try {
+    assert(
+      path_has_inline_tests(
+        harness,
+        "src/main.wisp",
+        "scenario coverage\n    wisp_check(result.ok)",
+      ),
+    )
+    assert(
+      !path_has_inline_tests(
+        harness,
+        "src/main.wisp",
+        "function coverage\n    wisp_check(result.ok)",
+      ),
+    )
+    assert(
+      !path_has_inline_tests(harness, "src/main.py", "scenario coverage"),
+      "one project language cannot classify another language's files",
+    )
+  } finally {
+    clear_stack_profile(harness.project)
+  }
+}
+
+pipeline test_rust_inline_tests_use_the_generated_catalog_policy(harness: Harness) {
+  clear_stack_profile(harness.project)
+  const source = "#[tokio::test]\nasync fn checks_total() { assert_eq!(4, 4); }\n"
+  assert(path_has_inline_tests(harness, "src/lib.rs", source))
+  assert(!path_has_inline_tests(harness, "src/lib.rs", "pub fn total() -> i32 { 4 }\n"))
+}
+
+pipeline test_project_stack_profile_adds_unknown_language(harness: Harness) {
+  clear_stack_profile(harness.project)
+  set_stack_profiles(
+    harness.project,
+    [
+      {
+        id: "wisp",
+        extensions: ["wisp"],
+        testCommands: {wisp: "wisp test --report=json"},
+        dependencyResolve: {manifests: ["Wisp.toml"]},
+        fastCheck: "wisp check $FILE",
+        placeholderDeclaration: "task $" + "{name} =>\n$" + "{body}\nend",
+        testPlaceholderDeclaration: "spec {name} =>\n{body}\nend",
+        authoritativeCheck: {argv: ["wisp", "parse", "$FILE"], outputFormat: "positional"},
+        testFilePatterns: ["_spec.wisp"],
+        testFrameworkParsers: {
+          wisp: {
+            formats: [
+              {
+                kind: "unstructured",
+                totalPatterns: [r"(\d+) examples"],
+                passedPatterns: [r"(\d+) passed"],
+              },
+            ],
+          },
+        },
+      },
+    ],
+  )
+  assert(
+    len(project_language_profile_entries(harness.project)) == 1,
+    "project profile is loaded from stack_profile metadata",
+  )
+  assert(
+    language_profile_for_id(harness, "wisp")?.id == "wisp",
+    "new project language resolves by id",
+  )
+  assert(
+    language_profile_for_path(harness, "src/example.wisp")?.id == "wisp",
+    "new project language resolves by extension",
+  )
+  assert(
+    language_for_extension(harness, "wisp") == "wisp",
+    "extension resolves to the project language id",
+  )
+  assert(
+    command_for(harness, "test", "wisp") == "wisp test --report=json",
+    "test command comes from project profile",
+  )
+  assert(
+    fast_check_command_for_path(harness, "src/example.wisp") == "wisp check 'src/example.wisp'",
+    "fast check command comes from project profile",
+  )
+  assert(
+    placeholder_declaration(harness, "render_card", "wisp", "  ok", false)
+      == "task render_card =>\n  ok\nend",
+    "placeholder declaration comes from project profile",
+  )
+  assert(
+    placeholder_declaration(harness, "renders_card", "wisp", "  expect(ok)", true)
+      == "spec renders_card =>\n  expect(ok)\nend",
+    "test placeholder declaration comes from project profile",
+  )
+  assert(
+    catalog_authoritative_check_argv(harness, "wisp") == ["wisp", "parse", "$FILE"],
+    "authoritative checker comes from project profile",
+  )
+  assert(
+    catalog_authoritative_check_output_format(harness, "wisp") == "positional",
+    "authoritative checker output format comes from project profile",
+  )
+  assert(
+    language_for_manifest_filename(harness, "Wisp.toml") == "wisp",
+    "dependency manifest ownership comes from project profile",
+  )
+  assert(
+    catalog_parse_descriptor(harness, "wisp")?.formats?.[0]?.kind == "unstructured",
+    "test-output parser descriptor comes from project profile",
+  )
+  assert(
+    framework_parser_catalog(harness).map({ f -> f?.name ?? "" }).contains("wisp"),
+    "project test-output parser is listed for receipt parsing",
+  )
+  assert(
+    catalog_enrichment_manifest_names(harness).contains("Wisp.toml"),
+    "enrichment sees project manifests",
+  )
+  assert(
+    catalog_source_extensions_with_dots(harness).contains(".wisp"),
+    "enrichment sees project source extension",
+  )
+  assert(
+    source_extensions(harness).contains("wisp"),
+    "grounding extension set sees project source extension",
+  )
+  clear_stack_profile(harness.project)
+}
+
+pipeline test_project_stack_profile_overrides_static_language(harness: Harness) {
+  clear_stack_profile(harness.project)
+  set_stack_profiles(
+    harness.project,
+    [
+      {
+        id: "python",
+        extensions: ["py"],
+        testCommands: {custom: "uv run pytest --profile local"},
+        fastCheck: "custom-python-check $FILE",
+      },
+    ],
+  )
+  assert(
+    command_for(harness, "test", "python") == "uv run pytest --profile local",
+    "project test command wins",
+  )
+  assert(
+    fast_check_command_for_path(harness, "package/module.py")
+      == "custom-python-check 'package/module.py'",
+    "project fast check wins over static Python catalog",
+  )
+  clear_stack_profile(harness.project)
+}
+
+pipeline test_absent_stack_profile_preserves_static_and_generic_fallbacks(harness: Harness) {
+  clear_stack_profile(harness.project)
+  assert(
+    language_profile_for_id(harness, "python")?.id == "python",
+    "static catalog still resolves without project profile",
+  )
+  assert(
+    command_for(harness, "test", "python") != "",
+    "static Python test command remains available",
+  )
+  assert(
+    language_profile_for_id(harness, "not-a-real-language") == {},
+    "unknown id stays generic fallback",
+  )
+  assert(
+    language_for_extension(harness, "zzcustom") == "zzcustom",
+    "unknown extension still returns normalized generic id",
+  )
+}
+
+pipeline test_framework_catalog_rows_drive_aliases(harness: Harness) {
+  assert(
+    framework_catalog(harness).map({ f -> f?.name ?? "" }).contains("pest"),
+    "framework rows come from the shared catalog surface",
+  )
+  assert(normalize_framework_name(harness, "cargo-test") == "cargo", "cargo alias is row-driven")
+  assert(
+    normalize_framework_name(harness, "swift-test") == "xctest",
+    "swift test alias is row-driven",
+  )
+  assert(
+    lookup_framework(harness, "go-test-json")?.name == "go-test",
+    "go-test-json resolves through aliases",
+  )
+  assert(lookup_framework(harness, "xc-test")?.name == "xctest", "xc-test resolves through aliases")
+}

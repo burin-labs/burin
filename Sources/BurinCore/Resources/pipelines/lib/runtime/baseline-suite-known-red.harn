@@ -1,0 +1,129 @@
+import { host_pipeline_input } from "../host/runtime"
+import { baseline_verify_enabled } from "./completion-judge-flags"
+
+/**
+ * Standing-lane / suite known-red baseline attribution (bc#5160).
+ *
+ * Owns the shared baseline store key and the
+ * "report, don't fix" cue that composes with lane outbox ripcord termination
+ * (bc#5158). Capture-before-first-write still lives beside host-run verify in
+ * `completion-judge.harn`; this leaf keeps the known-red policy deep and the
+ * completion-judge file under its line ratchet.
+ */
+fn baseline_verify_key(session_id: string) -> string {
+  return "burin.baseline_verify.${session_id}.result"
+}
+
+/** Return the stored baseline verify result for `session_id`, or {} if absent. */
+pub fn baseline_verify_result_for_session(runtime: HarnessRuntime, session_id: string) -> dict {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return {}
+  }
+  const value = runtime.store_get(baseline_verify_key(sid))
+  if type_of(value) == "dict" {
+    return value
+  }
+  return {}
+}
+
+/** Persist a baseline verify result under the shared session store key. */
+pub fn baseline_verify_store_result(
+  runtime: HarnessRuntime,
+  session_id: string,
+  result: dict,
+) -> nil {
+  const sid = to_string(session_id ?? "").trim()
+  if sid {
+    runtime.store_set(baseline_verify_key(sid), result)
+  }
+  return nil
+}
+
+/** Whether the host projected standing `/lane` mode into pipeline input. */
+fn lane_mode_active(env: HarnessEnv) -> bool {
+  return host_pipeline_input(env)?.lane_mode == true
+}
+
+/** True when the stored baseline is a known red (captured and not ok). */
+fn baseline_verify_is_known_red(baseline: dict) -> bool {
+  return len(keys(baseline ?? {})) > 0 && !(baseline?.ok ?? true)
+}
+
+/**
+ * Whether the current host-verify failure matches the earlier red check.
+ * The complete captured output and command must match; a single repeated
+ * diagnostic can coexist with another, new failure.
+ */
+pub fn baseline_verify_failure_is_known_red(baseline: dict, failure: dict) -> bool {
+  if !baseline_verify_is_known_red(baseline) {
+    return false
+  }
+  const body = to_string(failure?.body ?? "").trim()
+  const baseline_body = to_string(baseline?.body ?? "").trim()
+  const command = to_string(failure?.command ?? "").trim()
+  return body != "" && body == baseline_body && command != ""
+    && command == to_string(baseline?.command ?? "").trim()
+}
+
+/**
+ * Actionable cue when verify is still red for a known baseline failure.
+ * Standing lanes compose with outbox ripcord termination (bc#5158).
+ */
+pub fn focused_changed_area_check_cue(fs: HarnessFs) -> string {
+  return fs.render_prompt("prompts/baseline-suite-known-red/focused-changed-area.harn.prompt", {})
+    .trim()
+}
+
+pub fn baseline_red_report_dont_fix_cue(
+  harness: {env: HarnessEnv, fs: HarnessFs},
+  baseline: dict,
+  command: string,
+) -> string {
+  const clause = to_string(baseline?.clause ?? command ?? "").trim()
+  const detail = to_string(baseline?.detail ?? "").trim()
+  const detail_clause = if detail {
+    " Baseline failure: ${detail}."
+  } else {
+    ""
+  }
+  const target = if clause {
+    "`${clause}`"
+  } else {
+    "the project verify command"
+  }
+  const ripcord = if lane_mode_active(harness.env) {
+    " Append one JSON line with type \"ripcord\" to .burin/lane-outbox.ndjson naming the failed check and the matching earlier output, then end the turn."
+  } else {
+    " Continue only with in-scope work and report the failed check. ${focused_changed_area_check_cue(harness.fs)} Do not report the project check as passed."
+  }
+  return "An earlier check at ${target}, before the first recorded edit, produced the same output.${detail_clause} The check may itself have changed the workspace, so this match alone does not prove when the failure began. Investigate whether the failure is in scope and report the evidence. Leave unrelated tests unchanged.${ripcord}"
+}
+
+pub fn baseline_verify_failure_context(
+  harness: Harness,
+  session_id: string,
+  command: string,
+) -> string {
+  if !baseline_verify_enabled(harness, session_id) {
+    return ""
+  }
+  const baseline = baseline_verify_result_for_session(harness.runtime, session_id)
+  if len(keys(baseline)) == 0 {
+    return "Baseline verify status is unknown because no pre-edit project verify was captured for this session."
+  }
+  if baseline?.ok ?? false {
+    return "An earlier project check passed before the first recorded edit. Investigate the later failure; the earlier check may itself have changed the workspace."
+  }
+  const clause = to_string(baseline?.clause ?? command ?? "").trim()
+  const detail = to_string(baseline?.detail ?? "").trim()
+  const suffix = if detail {
+    " Baseline failure: ${detail}."
+  } else {
+    ""
+  }
+  return harness.fs.render_prompt(
+    "prompts/baseline-suite-known-red/baseline-verify-was-already-failing-before.harn.prompt",
+    {clause: clause, suffix: suffix},
+  )
+}

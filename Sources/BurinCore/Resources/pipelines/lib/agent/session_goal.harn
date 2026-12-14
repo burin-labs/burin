@@ -1,0 +1,860 @@
+import { GoalSpec, goal_context_fragment } from "std/agent/goal"
+// lib/agent/session_goal.harn
+//
+// Session-scoped user goal state for the coding agent. The store is keyed by
+// the durable Harn/host session id so TUI, IDE, and the loop can share one
+// objective, one optional acceptance note, and one optional verifier.
+import { agent_emit_event } from "std/agent/state"
+import { schema_field, schema_list, schema_object, schema_string, schema_union } from "std/schema"
+import { host_pipeline_input } from "../host/runtime"
+import { verification_artifact_paths } from "../runtime/pipeline"
+import { runtime_verify_command_input_value } from "../runtime/verify-command"
+
+const SESSION_GOAL_OBSERVATION_SCHEMA = "burin.session_goal_observation.v1"
+
+pub type SessionGoalAcceptanceItem = {id: string, text: string, source: string}
+
+fn session_goal_slug(value: string) -> string {
+  let slug = ""
+  for ch in to_string(value ?? "").lower().split("") {
+    if regex_match(r"[a-z0-9]", ch) {
+      slug = slug + ch
+    } else if slug != "" && !slug.ends_with("-") {
+      slug = slug + "-"
+    }
+  }
+  while slug.ends_with("-") {
+    slug = slug[0:len(slug) - 1]
+  }
+  return slug
+}
+
+fn session_goal_acceptance_item_id(text: string, index: int) -> string {
+  const slug = session_goal_slug(text)
+  const prefix = if slug {
+    slug[0:min(len(slug), 32)]
+  } else {
+    "item"
+  }
+  return "${prefix}-${sha256(to_string(index) + ":" + to_string(text ?? ""))[0:8]}"
+}
+
+fn session_goal_acceptance_raw_object_schema() -> dict {
+  return schema_object(
+    {
+      id: schema_field(schema_string(), false),
+      text: schema_field(schema_string()),
+      source: schema_field(schema_string(), false),
+    },
+    {additional_properties: false},
+  )
+}
+
+fn session_goal_acceptance_raw_item_schema() -> dict {
+  return schema_union([schema_string(), session_goal_acceptance_raw_object_schema()])
+}
+
+fn session_goal_acceptance_raw_items_schema() -> dict {
+  return schema_list(session_goal_acceptance_raw_item_schema())
+}
+
+fn session_goal_acceptance_item_from(raw: unknown, index: int) -> SessionGoalAcceptanceItem? {
+  let text = ""
+  let source = ""
+  let explicit_id = ""
+  if schema_is(raw, schema_string()) {
+    text = clean_text(raw)
+  } else {
+    const record = schema_expect(raw, session_goal_acceptance_raw_object_schema())
+    text = clean_text(record.text)
+    source = clean_text(record.source ?? "")
+    explicit_id = clean_text(record.id ?? "")
+  }
+  if !text {
+    return nil
+  }
+  return {
+    id: explicit_id ? explicit_id : session_goal_acceptance_item_id(text, index),
+    text: text,
+    source: source ? source : "task",
+  }
+}
+
+fn normalize_session_goal_acceptance_items(raw_items: unknown) -> list<SessionGoalAcceptanceItem> {
+  let out: list<SessionGoalAcceptanceItem> = []
+  let seen: dict = {}
+  let index = 0
+  if !schema_is(raw_items, session_goal_acceptance_raw_items_schema()) {
+    return out
+  }
+  const typed_items = schema_expect(raw_items, session_goal_acceptance_raw_items_schema())
+  for raw in typed_items {
+    const item = session_goal_acceptance_item_from(raw, index)
+    if item == nil {
+      continue
+    }
+    const text = item.text
+    if seen[text] ?? false {
+      continue
+    }
+    seen = seen + {[text]: true}
+    out = out + [item]
+    index = index + 1
+  }
+  return out
+}
+
+/** Normalize raw acceptance checklist entries for storage on a session goal. */
+pub fn session_goal_acceptance_items_from(raw_items: unknown) -> list<SessionGoalAcceptanceItem> {
+  return normalize_session_goal_acceptance_items(raw_items)
+}
+
+/**
+ * A bare section label on its own line ("Task Success Checklist:",
+ * "Eval Runtime Contract:"). It introduces the block below it; it is not part
+ * of the objective and it is not itself a requirement.
+ */
+const SESSION_GOAL_SECTION_LABEL_PATTERN: string = r"^[A-Za-z][A-Za-z0-9 /'_-]*:$"
+
+/** True when this line is a bare section label rather than prose. */
+pub fn session_goal_is_section_label(line: string) -> bool {
+  return regex_match(SESSION_GOAL_SECTION_LABEL_PATTERN, to_string(line ?? "").trim()) != nil
+}
+
+/**
+ * Bound a structured task statement down to its objective.
+ *
+ * THE DEFECT THIS EXISTS TO KILL. Eval and headless task statements carry the
+ * objective, then labeled blocks ("Task Success Checklist:", "Eval Runtime
+ * Contract:" with a multi-KB verifier command). Storing the whole statement as
+ * the goal's `objective` made every renderer that prints "Objective: ..." reprint
+ * the entire task, so one re-anchor reminder shipped the checklist three times
+ * and the verifier command a fourth. The objective is the prose above the first
+ * labeled block; the blocks have their own owners.
+ */
+pub fn session_goal_objective_from_task(task_text: string) -> string {
+  const task = to_string(task_text ?? "")
+  guard task.trim() else {
+    return ""
+  }
+  let kept: list = []
+  for line in task.split("\n") {
+    if session_goal_is_section_label(line) {
+      break
+    }
+    kept = kept + [line]
+  }
+  const bounded = join(kept, "\n").trim()
+  return bounded ? bounded : task.trim()
+}
+
+fn clean_text(value: any) -> string {
+  return to_string(value ?? "").trim()
+}
+
+// The host may state the goal outright (`burin headless agent --goal ...`)
+// instead of leaving it to be re-derived from the task text. These are the
+// accepted spellings; the Rust headless surface writes the snake_case ones.
+const DECLARED_SESSION_GOAL_OBJECTIVE_INPUT_KEYS = [
+  "session_goal_objective",
+  "sessionGoalObjective",
+  "goal_objective",
+  "goalObjective",
+]
+
+const DECLARED_SESSION_GOAL_ACCEPTANCE_INPUT_KEYS = [
+  "session_goal_acceptance",
+  "sessionGoalAcceptance",
+  "goal_acceptance",
+  "goalAcceptance",
+]
+
+fn first_declared_session_goal_value(input: dict, keys: list) -> string {
+  if type_of(input) != "dict" {
+    return ""
+  }
+  for key in keys ?? [] {
+    const value = clean_text(input[key])
+    if value {
+      return value
+    }
+  }
+  return ""
+}
+
+/** The objective the host declared for this run, or "" when it left it open. */
+pub fn declared_session_goal_objective(input: dict = {}) -> string {
+  return first_declared_session_goal_value(input, DECLARED_SESSION_GOAL_OBJECTIVE_INPUT_KEYS)
+}
+
+/** The acceptance note the host declared alongside the objective. */
+pub fn declared_session_goal_acceptance(input: dict = {}) -> string {
+  return first_declared_session_goal_value(input, DECLARED_SESSION_GOAL_ACCEPTANCE_INPUT_KEYS)
+}
+
+/** Resolve the session id used for goal state from host input plus fallbacks. */
+pub fn session_goal_id_from(
+  agent: HarnessAgent,
+  input: dict = {},
+  fallback_session_id: string = "",
+) -> string {
+  for key in ["session_goal_id", "sessionGoalId", "goal_session_id", "goalSessionId"] {
+    const explicit = clean_text(input[key])
+    if explicit {
+      return explicit
+    }
+  }
+  const fallback = clean_text(fallback_session_id)
+  if fallback {
+    return fallback
+  }
+  const input_session = clean_text(input?.session_id ?? input?.sessionId ?? "")
+  if input_session {
+    return input_session
+  }
+  const current = clean_text(agent.current_id() ?? "")
+  if current {
+    return current
+  }
+  return ""
+}
+
+/** Resolve the active goal id for the current pipeline/agent frame. */
+pub fn active_session_goal_id(
+  harness: {env: HarnessEnv, agent: HarnessAgent},
+  fallback_session_id: string = "",
+  captured_input: dict? = nil,
+) -> string {
+  return session_goal_id_from(
+    harness.agent,
+    captured_input ?? host_pipeline_input(harness.env),
+    fallback_session_id,
+  )
+}
+
+/**
+ * Resolve the run's one active verifier from host input or durable goal state.
+ *
+ * Keep this beside session-goal ownership so tool feedback, workflow policy,
+ * and completion all agree without importing one another's higher-level
+ * modules. An explicit host verifier wins; the goal-scoped verifier is the
+ * durable fallback.
+ */
+pub fn active_session_verify_command(
+  harness: {env: HarnessEnv, agent: HarnessAgent},
+  fallback_session_id: string = "",
+  captured_input: dict? = nil,
+) -> string {
+  const input = captured_input ?? host_pipeline_input(harness.env)
+  return session_verify_command_from_input(harness.agent, input, fallback_session_id)
+}
+
+/** Resolve verifier authority when a caller already owns host input + session id. */
+pub fn session_verify_command_from_input(
+  agent: HarnessAgent,
+  input: dict,
+  session_id: string = "",
+) -> string {
+  return session_verification_command_from_input(agent, input, session_id).command
+}
+
+pub type SessionVerificationCommand = {
+  command: string,
+  source: string,
+  authority: "declared" | "recommended" | "none",
+}
+
+fn verification_command(command: string, source: string) -> SessionVerificationCommand {
+  const normalized = clean_text(command)
+  return {
+    command: normalized,
+    source: clean_text(source),
+    authority:
+      !normalized ? "none" : session_goal_verify_command_is_declared(source) ? "declared" : "recommended",
+  }
+}
+
+/** Resolve command and authority together before consumers choose a projection. */
+pub fn session_verification_command_from_input(
+  agent: HarnessAgent,
+  input: dict,
+  session_id: string = "",
+) -> SessionVerificationCommand {
+  const sid = session_goal_id_from(agent, input, session_id)
+  const goal = sid ? get_session_goal(agent, sid) : nil
+  if goal?.source == "steer" {
+    return verification_command(goal?.verify_command ?? "", goal?.verify_command_source ?? "")
+  }
+  const direct = runtime_verify_command_input_value(input)
+  if direct {
+    return verification_command(
+      direct,
+      clean_text(input?.verify_command_source ?? input?.verifyCommandSource ?? "pipeline_input"),
+    )
+  }
+  return verification_command(goal?.verify_command ?? "", goal?.verify_command_source ?? "")
+}
+
+/** A discovered check remains usable, but only a declared check is required. */
+pub fn required_session_verify_command_from_input(
+  agent: HarnessAgent,
+  input: dict,
+  session_id: string = "",
+) -> string {
+  const check = session_verification_command_from_input(agent, input, session_id)
+  return check.authority == "declared" ? check.command : ""
+}
+
+/**
+ * Project the canonical session goal onto the product's goal record. The session
+ * journal owns the state, so a goal survives restore and fork and is writable
+ * under a read-only ceiling; this is only the Burin-shaped view of it.
+ */
+fn session_goal_from_state(state: dict) -> dict? {
+  const objective = clean_text(state?.spec?.objective ?? "")
+  if !objective {
+    return nil
+  }
+  const meta = state.metadata
+  const sources = meta?.criterion_sources ?? {}
+  return {
+    objective: objective,
+    acceptance: clean_text(meta?.acceptance_note ?? ""),
+    acceptance_items: (state.spec.success_criteria ?? []).map(
+      { item -> {id: item.id, text: item.description, source: sources[item.id] ?? "task"} },
+    )
+      .to_list(),
+    verify_command: clean_text(meta?.verification?.command ?? ""),
+    verify_command_source: clean_text(meta?.verification?.source ?? ""),
+    created_at: state.created_at,
+    updated_at: state.updated_at,
+    generation: state.generation,
+    source: clean_text(meta?.source ?? ""),
+  }
+}
+
+/** Return the stored goal for a session, or nil when none is active. */
+pub fn get_session_goal(agent: HarnessAgent, session_id: string) -> dict? {
+  const resolved = clean_text(session_id)
+  if !resolved {
+    return nil
+  }
+  if agent.exists(resolved) {
+    return session_goal_from_state(agent.goal(resolved))
+  }
+  // A cold read must stay read-only: Run preparation forbids opening a
+  // session, and a hydrating run would journal lifecycle events on every read.
+  return session_goal_from_state(persisted_session_goal_state(agent, resolved) ?? {})
+}
+
+/**
+ * The goal state Harn's hydration would restore: the last `harn.session_goal.v1`
+ * record in the canonical journal. An unreadable record refuses the read rather
+ * than dropping the verifier it may carry.
+ */
+fn persisted_session_goal_state(agent: HarnessAgent, session_id: string) -> dict? {
+  const presence = agent.session_store_presence(session_id)
+  if presence.state == "absent" || presence.state == "missing"
+    || (presence.state == "present" && !presence.has_events) {
+    return nil
+  }
+  const stored = agent.session_store_events(session_id)
+  if stored.state == "absent" {
+    return nil
+  }
+  let state = nil
+  for event in stored.value ?? [] {
+    const metadata = event?.payload?.transcript_event?.metadata
+    if type_of(metadata) != "dict" || metadata.schema != "harn.session_goal.v1" {
+      continue
+    }
+    guard type_of(metadata.state) == "dict" else {
+      throw "cannot read the saved goal for session ${session_id}: its goal record has no state"
+    }
+    state = metadata.state
+  }
+  return state
+}
+
+/**
+ * Emit a value-free observation of the active objective from inside the live
+ * session runtime. Remote-control tests compare the before/after digests; the
+ * objective itself never crosses the observability boundary.
+ */
+pub fn emit_session_goal_observation(
+  agent: HarnessAgent,
+  session_id: string,
+  phase: string,
+) -> nil {
+  const goal = get_session_goal(agent, session_id)
+  const objective = clean_text(goal?.objective ?? "")
+  if !objective {
+    return nil
+  }
+  const _ = agent_emit_event(
+    agent,
+    session_id,
+    "typed_checkpoint",
+    {
+      schema: SESSION_GOAL_OBSERVATION_SCHEMA,
+      kind: "session_goal_observation",
+      phase: clean_text(phase),
+      objective_digest: sha256(objective),
+      generation: to_int(goal?.generation) ?? 0,
+    },
+  )
+  return nil
+}
+
+/** Resolve and emit the active objective observation for a pipeline frame. */
+pub fn emit_active_session_goal_observation(
+  agent: HarnessAgent,
+  input: dict,
+  fallback_session_id: string,
+  phase: string,
+) -> nil {
+  return emit_session_goal_observation(
+    agent,
+    session_goal_id_from(agent, input, fallback_session_id),
+    phase,
+  )
+}
+
+/** Create or replace the active goal for a session. */
+pub fn set_session_goal(
+  agent: HarnessAgent,
+  session_id: string,
+  objective: string,
+  options: dict = {},
+) -> dict {
+  const resolved = clean_text(session_id)
+  guard resolved else {
+    throw "set_session_goal requires session_id"
+  }
+  const clean_objective = clean_text(objective)
+  guard clean_objective else {
+    throw "set_session_goal requires objective"
+  }
+  // Hydrate a cold session before reading the prior goal. Otherwise an update
+  // outside its run drops frozen acceptance and verifier provenance.
+  return in_goal_session_run(
+    agent,
+    resolved,
+    { -> set_session_goal_in_run(agent, resolved, clean_objective, options) },
+  )
+}
+
+fn set_session_goal_in_run(
+  agent: HarnessAgent,
+  resolved: string,
+  clean_objective: string,
+  options: dict,
+) -> dict {
+  const existing = get_session_goal(agent, resolved)
+  const source = clean_text(options?.source ?? "")
+  const verify_command = clean_text(runtime_verify_command_input_value(options))
+  const stated_verify_command_source = clean_text(
+    options?.verify_command_source ?? options?.verifyCommandSource ?? "",
+  )
+  // Restating the same command preserves its provenance; a new command uses
+  // the caller's source. A scanner's guess must not become a user declaration.
+  const carried_forward = verify_command != ""
+    && verify_command == clean_text(existing?.verify_command ?? "")
+  const verify_command_source = if stated_verify_command_source {
+    stated_verify_command_source
+  } else if carried_forward {
+    clean_text(existing?.verify_command_source ?? "")
+  } else {
+    ""
+  }
+  const option_items = options?.acceptance_items ?? options?.acceptanceItems
+  const frozen_items = if option_items != nil {
+    normalize_session_goal_acceptance_items(option_items)
+  } else {
+    normalize_session_goal_acceptance_items(
+      existing?.acceptance_items ?? existing?.acceptanceItems ?? [],
+    )
+  }
+  const verify_source = if verify_command_source {
+    verify_command_source
+  } else if source {
+    source
+  } else {
+    "user"
+  }
+  const goal = {
+    spec: {
+      objective: clean_objective,
+      success_criteria: frozen_items.map({ item -> {id: item.id, description: item.text} })
+        .to_list(),
+      retired_criteria: [],
+      constraints: [],
+      budget: {},
+    },
+    metadata: {
+      acceptance_note: clean_text(options?.acceptance ?? ""),
+      criterion_sources: frozen_items.reduce({}, { acc, item -> acc + {[item.id]: item.source} }),
+      verification: if verify_command {
+        {command: verify_command, source: verify_source}
+      } else {
+        nil
+      },
+      source: if source {
+        source
+      } else {
+        "user"
+      },
+    },
+  }
+  const state = agent.set_goal(resolved, goal)
+  const stored = session_goal_from_state(state)
+  guard stored != nil else {
+    throw "set_session_goal stored no goal"
+  }
+  return stored ?? {}
+}
+
+/** Return the immutable acceptance checklist stored on a goal, if present. */
+pub fn session_goal_acceptance_items(goal: dict?) -> list<SessionGoalAcceptanceItem> {
+  return normalize_session_goal_acceptance_items(
+    goal?.acceptance_items ?? goal?.acceptanceItems ?? [],
+  )
+}
+
+/** Render a compact checklist section for prompt recitation and judge evidence. */
+pub fn render_session_goal_acceptance_checklist(goal: dict?, max_items: int = 8) -> string {
+  const items = session_goal_acceptance_items(goal)
+  if len(items) == 0 {
+    return ""
+  }
+  let lines: list = ["Frozen acceptance checklist:"]
+  let index = 0
+  for item in items {
+    if index >= max_items {
+      lines = lines + ["- ... ${to_string(len(items) - index)} more item(s) omitted"]
+      break
+    }
+    lines = lines + ["- [ ] ${to_string(item.text ?? "").trim()}"]
+    index = index + 1
+  }
+  return join(lines, "\n")
+}
+
+/**
+ * Run a goal write inside the goal session's own run. Harn refuses a goal
+ * write from another session's run, and a host may key the goal apart from the
+ * loop's session id; a write to a session never opened is dropped, so open it.
+ */
+fn in_goal_session_run(agent: HarnessAgent, goal_id: string, write: fn() -> any) -> any {
+  if agent.current_id() == goal_id {
+    return write()
+  }
+  if !agent.exists(goal_id) {
+    agent.open(goal_id)
+  }
+  return agent.with_run(goal_id, {session_id: goal_id}, write)
+}
+
+/** Update a goal's verifier without reconstructing or dropping its other state. */
+pub fn update_session_goal_verification(
+  agent: HarnessAgent,
+  session_id: string,
+  command: string,
+  source: string,
+) -> dict? {
+  const resolved = clean_text(session_id)
+  const verification = clean_text(command)
+  if !resolved || !verification {
+    return nil
+  }
+  return in_goal_session_run(
+    agent,
+    resolved,
+    { ->
+      const state = agent.goal(resolved)
+      if state?.spec == nil {
+        return nil
+      }
+      const updated = agent.set_goal(
+        resolved,
+        {
+          spec: state.spec,
+          metadata: state.metadata
+            + {verification: {command: verification, source: clean_text(source)}},
+        },
+      )
+      return session_goal_from_state(updated)
+    },
+  )
+}
+
+/** Clear the active goal for a session. Returns true when a goal existed. */
+pub fn clear_session_goal(agent: HarnessAgent, session_id: string) -> bool {
+  const resolved = clean_text(session_id)
+  if !resolved {
+    return false
+  }
+  return in_goal_session_run(agent, resolved, { -> agent.clear_goal(resolved) })
+}
+
+/**
+ * Mark a turn as started. Harn retires the goal of a previous turn that never
+ * returned: a stopped turn is dropped rather than finished, so nothing after its
+ * loop runs, and carrying its objective forward let the completion gate judge
+ * the next request against work the person had stopped. Harn also closes the
+ * mark at the run's terminal, clearing the goal when the turn was cancelled; a
+ * failed turn keeps it, so "try again" still means the same objective. Returns
+ * true when a stale goal was retired.
+ */
+pub fn begin_session_goal_turn(agent: HarnessAgent, session_id: string, input: dict = {}) -> bool {
+  const resolved = clean_text(session_id)
+  if !resolved {
+    return false
+  }
+  // An objective the runtime took from a request belongs to that request's
+  // turn. The person's latest words are the spec, so the next request sets its
+  // own objective; only a goal a person declared outlives its turn.
+  const goal_key = session_goal_id_from(agent, input, resolved)
+  const cleared_derived = session_goal_objective_is_turn_scoped(
+    get_session_goal(agent, goal_key)?.source ?? "",
+  )
+    && clear_session_goal(agent, goal_key)
+  const retired = agent.begin_goal_turn(resolved)
+  adopt_pending_session_goal(agent, resolved, input)
+  return retired || cleared_derived
+}
+
+/**
+ * Whether the runtime, not a person, chose this goal's objective: a delivered
+ * redirect, or the request text a verifier seed stored as the objective. An
+ * unrecorded source counts as declared, as it does for verifiers.
+ */
+pub fn session_goal_objective_is_turn_scoped(source: string) -> bool {
+  return ["steer", "task", "approved_plan"].contains(clean_text(source))
+    || session_goal_derived_verify_command_sources().contains(clean_text(source))
+}
+
+/**
+ * Move a goal a host saved before its conversation had a session onto the
+ * session this turn runs in. The goal then lives where the turn reads and
+ * writes it, so Harn's turn lifecycle governs it: a Stop clears the stopped
+ * turn's goal. A goal left under the host's own id was never cleared by a
+ * Stop, and every later request was rewritten with the stopped objective.
+ * The move clears the source, so a later turn cannot adopt it again.
+ */
+fn adopt_pending_session_goal(agent: HarnessAgent, session_id: string, input: dict) -> nil {
+  const pending = clean_text(input?.pending_session_goal_id ?? "")
+  if !pending || pending == session_id || agent.goal(session_id)?.spec != nil {
+    return nil
+  }
+  const state = if agent.exists(pending) {
+    agent.goal(pending)
+  } else {
+    persisted_session_goal_state(agent, pending)
+  }
+  if state?.spec == nil {
+    return nil
+  }
+  agent.set_goal(session_id, {spec: state.spec, metadata: state.metadata})
+  clear_session_goal(agent, pending)
+  return nil
+}
+
+/** Return the active goal's verify command, if any. */
+pub fn session_goal_verify_command(agent: HarnessAgent, session_id: string) -> string {
+  return clean_text(get_session_goal(agent, session_id)?.verify_command ?? "")
+}
+
+/** Return who supplied the active goal's verify command, if known. */
+pub fn session_goal_verify_command_source(agent: HarnessAgent, session_id: string) -> string {
+  return clean_text(get_session_goal(agent, session_id)?.verify_command_source ?? "")
+}
+
+/**
+ * Whether a person declared this verify command, as opposed to the runtime
+ * deriving one.
+ *
+ * The pin renders a declared verifier and an inferred one differently, and the
+ * difference is not cosmetic. On a headless run whose brief named no files and
+ * whose launcher declared no verifier, a derived command naming one test file
+ * reached the model as a bare contract-authority `Verify:` line. It was then the
+ * strongest scope signal in the prompt: the agent's second tool call was that
+ * exact path, it edited only that file, and it reported itself blocked by a
+ * patch scope nobody had imposed (bc#8067).
+ *
+ * Named sources only, and an unrecorded source counts as declared. Every writer
+ * that derives a command records which deriver it was; a goal set through a path
+ * that stores no source is far more likely to be a person typing `/goal` than a
+ * scanner, and demoting those would relabel real declarations as guesses.
+ *
+ * Completion consumes this same authority: a discovered command may run and
+ * supply verification evidence, but it does not impose an exact-command
+ * requirement or add a success criterion nobody declared.
+ */
+pub fn session_goal_verify_command_is_declared(source: string) -> bool {
+  return !contains(session_goal_derived_verify_command_sources(), clean_text(source ?? ""))
+}
+
+/**
+ * The source names that mean the PRODUCT derived this verifier.
+ *
+ * One owner for the set, so a new deriver is a one-line addition here rather
+ * than another `!=` in a predicate. Every writer that derives a verify command
+ * records one of these; anything else, including an unrecorded source, counts
+ * as declared.
+ */
+pub fn session_goal_derived_verify_command_sources() -> list<string> {
+  return ["project_scan", "learned_capability", "runtime_contract", "goal_refinement"]
+}
+
+/**
+ * Whether the host seeded this verifier from the project itself: the scanner's
+ * runner, or a promoted learned check. A seed is a candidate the run checks,
+ * not an external oracle, and not a commitment a person made.
+ */
+pub fn session_goal_verify_command_is_host_seeded(source: string) -> bool {
+  return ["project_scan", "learned_capability"].contains(clean_text(source ?? ""))
+}
+
+/** Select which verification facts belong in Harn's managed goal. */
+pub struct GoalPinOptions {
+  include_verify?: bool
+}
+
+/** Project the normalized product goal into Harn's goal contract. */
+pub fn session_goal_spec(goal: dict?, options: GoalPinOptions = GoalPinOptions {}) -> GoalSpec? {
+  if goal == nil {
+    return nil
+  }
+  let criteria = session_goal_acceptance_items(goal).map(
+    { item -> {id: item.id, description: item.text} },
+  )
+    .to_list()
+  const acceptance = clean_text(goal?.acceptance ?? "")
+  if acceptance && len(criteria) == 0 {
+    criteria = [{id: "operator_acceptance", description: acceptance}]
+  }
+  const check = verification_command(goal?.verify_command ?? "", goal?.verify_command_source ?? "")
+  if (options.include_verify ?? true) && check.authority == "declared"
+    && !to_string(goal.objective).contains(check.command)
+    && !criteria.any({ item -> item.description.contains(check.command) }) {
+    criteria = criteria
+      + [{id: "burin_goal_verifier", description: "Verify: `${check.command}`"}]
+  }
+  return {objective: goal.objective, success_criteria: criteria}
+}
+
+pub fn render_goal_pin_for(
+  fs: HarnessFs,
+  goal: dict?,
+  options: GoalPinOptions = GoalPinOptions {},
+) -> string {
+  const spec = session_goal_spec(goal, options)
+  if spec == nil {
+    return ""
+  }
+  const body = goal_context_fragment(spec).body
+  const check = verification_command(goal?.verify_command ?? "", goal?.verify_command_source ?? "")
+  if (options.include_verify ?? true) && check.authority == "recommended"
+    && !to_string(goal.objective).contains(check.command) {
+    return body + "\n"
+      + fs.render_prompt(
+        "prompts/session-goal/inferred-check.harn.prompt",
+        {command: check.command},
+      )
+  }
+  return body
+}
+
+/** Shared display text for `/goal show` across TUI and IDE. */
+pub fn render_session_goal_text(goal: dict?) -> string {
+  const objective = clean_text(goal?.objective ?? "")
+  if !objective {
+    return "No active goal."
+  }
+  let lines: list = ["Session goal:", "Objective: ${objective}"]
+  const acceptance = clean_text(goal?.acceptance ?? "")
+  if acceptance {
+    lines = lines + ["Acceptance: ${acceptance}"]
+  }
+  const checklist = render_session_goal_acceptance_checklist(goal)
+  if checklist {
+    lines = lines + [checklist]
+  }
+  const verify = clean_text(goal?.verify_command ?? "")
+  if verify {
+    const label =
+      session_goal_verify_command_is_declared(goal?.verify_command_source ?? "") ? "Verify" : "Suggested check"
+    lines = lines + ["${label}: ${verify}"]
+  }
+  // `source` says which runtime path stored the goal; it belongs in traces,
+  // not in what the person reads.
+  const updated = clean_text(goal?.updated_at ?? "")
+  const stamp = regex_match(r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})", updated)
+  if stamp != nil {
+    lines = lines + ["Last changed ${updated[0:10]} at ${updated[11:16]} UTC"]
+  }
+  return join(lines, "\n")
+}
+
+/** Add goal state to host pipeline input without clobbering an explicit verifier. */
+pub fn merge_session_goal_into_pipeline_input(
+  agent: HarnessAgent,
+  input: dict = {},
+  fallback_session_id: string = "",
+) -> dict {
+  const goal_id = session_goal_id_from(agent, input, fallback_session_id)
+  if !goal_id {
+    return input
+  }
+  const goal = get_session_goal(agent, goal_id)
+  if goal == nil {
+    return input + {session_goal_id: goal_id}
+  }
+  let merged = input + {session_goal_id: goal_id, session_goal: goal}
+  const explicit_verify = clean_text(runtime_verify_command_input_value(input))
+  const goal_verify = clean_text(goal?.verify_command ?? "")
+  if !explicit_verify && goal_verify {
+    merged = merged
+      + {
+        verify_command: goal_verify,
+        has_verification: true,
+        // Provenance travels with the command. Every reader downstream of this
+        // merge used to receive a scanner guess and an authored declaration in
+        // the same key, with nothing to tell them apart.
+        verify_command_source: clean_text(goal?.verify_command_source ?? ""),
+      }
+  }
+  const effective_verify = to_string(merged?.verify_command ?? "").trim()
+  // A verifier says how the work is CHECKED, not where it is. Its file-looking
+  // tokens used to become `target_paths`, which the agent lane presents to the
+  // model as the only files it may patch. A fix whose owning test is the
+  // declared verifier then read as "edit only the test": the agent wrote the
+  // regression, found the fix outside that scope, and stopped blocked by a scope
+  // nobody imposed (#8067 for a scanned verifier; the 2026-09-28 Sol baseline for
+  // a declared one). The paths stay available as `verification_artifact_paths`,
+  // the name `task_intake` already gives them; the edit scope comes only from
+  // the task and typed input.
+  const explicit_targets = input?.required_output_paths ?? input?.requiredOutputPaths
+    ?? input?.target_paths
+    ?? input?.targetPaths
+    ?? []
+  if len(explicit_targets ?? []) == 0 && effective_verify != "" {
+    const verifier_paths = verification_artifact_paths(effective_verify)
+    if len(verifier_paths) > 0 {
+      merged = merged + {verification_artifact_paths: verifier_paths}
+    }
+  }
+  return merged
+}
+
+/** Merge the active goal into pipeline input and witness it before the loop. */
+pub fn prepare_session_goal_pipeline_input(
+  agent: HarnessAgent,
+  input: dict,
+  fallback_session_id: string,
+) -> dict {
+  const merged = merge_session_goal_into_pipeline_input(agent, input, fallback_session_id)
+  emit_active_session_goal_observation(agent, merged, fallback_session_id, "before_loop")
+  return merged
+}

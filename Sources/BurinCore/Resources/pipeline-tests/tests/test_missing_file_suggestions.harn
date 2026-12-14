@@ -1,0 +1,47 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { agent_look_with_options_result } from "../../pipelines/lib/host/look"
+
+pipeline test_missing_workspace_file_suggests_matching_paths(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "crates/app"), true)
+      harness.fs.mkdir(path_join(dir, "crates/other/Cargo.toml"), true)
+      harness.fs.mkdir(path_join(dir, "crates/library"), true)
+      harness.fs.mkdir(path_join(dir, "node_modules/hidden"), true)
+      harness.fs.write_text(path_join(dir, "crates/app/Cargo.toml"), "[package]\nname = 'app'\n")
+      harness.fs.write_text(
+        path_join(dir, "crates/library/Cargo.toml"),
+        "[package]\nname = 'library'\n",
+      )
+      harness.fs.write_text(path_join(dir, "node_modules/hidden/Cargo.toml"), "not project source")
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const result = agent_look_with_options_result(
+            harness,
+            {file: "Cargo.toml", intent: "read"},
+          )
+          const text = to_string(result.text)
+          assert(
+            text.contains("crates/app/Cargo.toml"),
+            "missing read should suggest the existing path: ${text}",
+          )
+          assert(
+            text.contains("crates/library/Cargo.toml"),
+            "ambiguous matches must both be shown: ${text}",
+          )
+          assert(
+            !text.contains("crates/other/Cargo.toml"),
+            "a directory is not a readable file suggestion: ${text}",
+          )
+          assert(
+            !text.contains("node_modules/hidden/Cargo.toml"),
+            "ignored dependencies must not appear: ${text}",
+          )
+        },
+      )
+    },
+  )
+}

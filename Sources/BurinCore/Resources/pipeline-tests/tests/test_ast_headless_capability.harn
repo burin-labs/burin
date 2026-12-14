@@ -1,0 +1,406 @@
+// tests/test_ast_headless_capability.harn
+//
+// Proof that the structural AST capability is alive on the HEADLESS surface.
+//
+// The eval runs through the Rust `burin headless` binary, where the `ast.*`
+// host_call channel is dead (only the Swift IDE host bridges it). Before the
+// `lib/host/ast.harn` -> `hostlib_ast_*` migration, every AST wrapper fell
+// through to its `?? {}` / `?? []` default on headless, so the agent got false
+// "function not found" / "no outline" feedback and was pushed off structural
+// edits — the baseline measured a model fighting a broken tool surface.
+//
+// These tests drive the wrappers with NO `host_call` mock in scope, so the only
+// way they can succeed is the in-process `hostlib_ast_*` builtins
+// (`harn_hostlib::install_default`, which the headless engine calls). They are
+// the regression guard for the dead-capability blocker: real symbol outlines for
+// Go / Python / TypeScript, and a real `replace_body` over an existing function.
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import {
+  host_ast_extract_symbol,
+  host_ast_remove_symbol,
+  host_ast_replace_symbol,
+} from "../../pipelines/lib/host/ast"
+import { agent_look } from "../../pipelines/lib/host/look"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { ast_replace_function_body } from "../../pipelines/lib/tools/ast"
+
+/**
+ * Minimal host mocks so `agent_look` over a RELATIVE path can resolve the
+ * project root. `look`'s outline path hands the in-process `hostlib_ast_*`
+ * builtin the path it is given; the builtin reads the file off disk with
+ * `std::fs::read`, which resolves a relative path against the OS process cwd —
+ * and on headless that cwd is NOT the project root. Mocking
+ * `workspace.project_root` to the temp dir lets the wrapper anchor the path so
+ * the builtin reads the real file. `host_call("ast.*")` is intentionally
+ * unmocked: the only way these succeed is the in-process builtin.
+ */
+fn relative_path_project_mocks(root: string) -> list<CapabilityFixture> {
+  return [
+    {capability: "workspace", method: "project_root", result: root},
+    {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+    {capability: "code_index", method: "current_seq", result: 0},
+    {capability: "code_index", method: "changes_since", result: []},
+  ]
+}
+
+// The look-outline tests pass an explicit intent: "outline" because a bare
+// look({file}) on a small file now serves the full content instead (#2115);
+// the explicit intent is the seam that still drives host_get_file_outline.
+/**
+ * look({file, intent: "outline"}) over a real TS file returns a real symbol outline, not a redirect.
+ */
+pipeline test_look_outline_typescript_headless(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "service.ts")
+      harness.fs.write_text(path, "export class Service {\n  start(): void {\n    return\n  }\n}\n")
+      const result = agent_look(harness, {file: path, intent: "outline"})
+      assert(result.starts_with("Outline of"), "TS look must render a real outline; got: ${result}")
+      assert(
+        result.contains("Service"),
+        "the TS outline must list the class symbol; got: ${result}",
+      )
+      assert(
+        !result.contains("no symbol outline"),
+        "a supported language must NOT report a dead/empty outline; got: ${result}",
+      )
+    },
+  )
+}
+
+/** look({file, intent: "outline"}) over a real Python file returns a real symbol outline. */
+pipeline test_look_outline_python_headless(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "calc.py")
+      harness.fs.write_text(path, "def add(a, b):\n    return a + b\n\nclass Calc:\n    pass\n")
+      const result = agent_look(harness, {file: path, intent: "outline"})
+      assert(
+        result.starts_with("Outline of"),
+        "Python look must render a real outline; got: ${result}",
+      )
+      assert(
+        result.contains("add") && result.contains("Calc"),
+        "the Python outline must list both symbols; got: ${result}",
+      )
+    },
+  )
+}
+
+/** look({file, intent: "outline"}) over a real Go file returns a real symbol outline. */
+pipeline test_look_outline_go_headless(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "engine.go")
+      harness.fs.write_text(path, "package main\n\nfunc Run() {\n\tprintln(\"hello\")\n}\n")
+      const result = agent_look(harness, {file: path, intent: "outline"})
+      assert(result.starts_with("Outline of"), "Go look must render a real outline; got: ${result}")
+      assert(result.contains("Run"), "the Go outline must list the function symbol; got: ${result}")
+    },
+  )
+}
+
+/**
+ * replace_body over an existing function SUCCEEDS (not "function not found").
+ * Exercises the full `host_ast_function_bodies` merge + `host_ast_extract_function_body`
+ * verify path over the in-process hostlib builtins.
+ */
+pipeline test_replace_body_go_headless_succeeds(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "math.go")
+      harness.fs.write_text(path, "package main\n\nfunc Double(n int) int {\n\treturn n + n\n}\n")
+      const result = ast_replace_function_body(
+        harness,
+        {path: path, function_name: "Double", new_body: "\treturn n * 2"},
+      )
+      assert(
+        result?.success,
+        "replace_body over an existing function must succeed on headless; got '${result?.message ?? ""}'",
+      )
+      const after = harness.fs.read_text(path)
+      assert(
+        after.contains("return n * 2"),
+        "the new body must be written to disk; file now: ${after}",
+      )
+      assert(
+        after.contains("func Double(n int) int"),
+        "the signature must be preserved; file now: ${after}",
+      )
+    },
+  )
+}
+
+/** replace_body over a real TypeScript function succeeds (brace-based body). */
+pipeline test_replace_body_typescript_headless_succeeds(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "calc.ts")
+      harness.fs.write_text(
+        path,
+        "export function add(a: number, b: number): number {\n  return a + b\n}\n",
+      )
+      const result = ast_replace_function_body(
+        harness,
+        {path: path, function_name: "add", new_body: "  return a + b + 0"},
+      )
+      assert(
+        result?.success,
+        "replace_body over an existing TS function must succeed on headless; got '${result?.message ?? ""}'",
+      )
+      const after = harness.fs.read_text(path)
+      assert(
+        after.contains("a + b + 0"),
+        "the new body must be written to disk; file now: ${after}",
+      )
+      assert(
+        after.contains("export function add(a: number, b: number): number"),
+        "the signature must be preserved; file now: ${after}",
+      )
+    },
+  )
+}
+
+/**
+ * REGRESSION (dominant compiled-language failure class): look({file}) over a
+ * RELATIVE Rust path — the project-root-relative form `look` and the code index
+ * use — must resolve to the on-disk file and return a REAL struct/enum/fn
+ * outline, NOT the false "no symbol outline (the language has no tree-sitter
+ * outline support)" the in-process builtin emitted when it read the relative
+ * path against the wrong process cwd. The fixture mirrors the eval's
+ * `Aggregation` struct whose fields the model was forced to guess.
+ *
+ * The pre-existing absolute-path tests above never exercised this because
+ * `with_temp_dir` hands them an absolute path; the relative path here is what
+ * the eval actually passes.
+ */
+pipeline test_look_outline_rust_relative_path_headless(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_path_project_mocks(dir)},
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "src"))
+          const abs = path_join(dir, "src/parser.rs")
+          harness.fs.write_text(
+            abs,
+            "pub struct Aggregation {\n    pub function: String,\n    pub field: String,\n    pub group_by: Vec<String>,\n    pub interval: u64,\n}\n\npub fn parse_query(input: &str) -> Aggregation {\n    todo!()\n}\n",
+          )
+          const result = agent_look(harness, {file: "src/parser.rs", intent: "outline"})
+          assert(
+            result.starts_with("Outline of"),
+            "relative-path Rust look must render a real outline; got: ${result}",
+          )
+          assert(
+            result.contains("Aggregation"),
+            "the outline must list the struct so the model never guesses its fields; got: ${result}",
+          )
+          assert(
+            result.contains("parse_query"),
+            "the outline must list the parse function; got: ${result}",
+          )
+          assert(
+            !result.contains("no symbol outline"),
+            "a supported language read from a relative path must NOT report a dead/empty outline; got: ${result}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+// The RELATIVE path is the bug trigger: without project-root anchoring
+// the builtin reads `src/parser.rs` against the runner's cwd and fails.
+/**
+ * REGRESSION: the same relative-path resolution must hold for Go (the
+ * `go-engine` failure). A relative path must yield a real package/func outline.
+ */
+pipeline test_look_outline_go_relative_path_headless(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_path_project_mocks(dir)},
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "internal"))
+          const abs = path_join(dir, "internal/engine.go")
+          harness.fs.write_text(
+            abs,
+            "package engine\n\ntype Service struct {\n\tName string\n}\n\nfunc Reconcile() {\n\tprintln(\"go\")\n}\n",
+          )
+          const result = agent_look(harness, {file: "internal/engine.go", intent: "outline"})
+          assert(
+            result.starts_with("Outline of"),
+            "relative-path Go look must render a real outline; got: ${result}",
+          )
+          assert(
+            result.contains("Reconcile"),
+            "the Go outline must list the function symbol; got: ${result}",
+          )
+          assert(
+            !result.contains("no symbol outline"),
+            "a supported language read from a relative path must NOT report a dead/empty outline; got: ${result}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * REGRESSION: `replace_symbol` over a RELATIVE path must resolve to the on-disk
+ * file and WRITE the new symbol text — not report a false "File not found".
+ *
+ * The existence gate in `symbol_mutation_via_hostlib` previously called the raw
+ * `harness.fs.exists(path)`, which resolves a relative path against the VM cwd
+ * (NOT the project root on headless). So a project-root-relative path that
+ * `look` and the code index read fine read as "missing", the gate short-circuited
+ * with "File not found", and NOTHING was written — pushing the model off
+ * structural edits. The read on the very next line already anchored to the
+ * project root, so the gate and the read disagreed about the target file.
+ */
+pipeline test_replace_symbol_relative_path_headless_writes(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_path_project_mocks(dir)},
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "src"))
+          const abs = path_join(dir, "src/replace_target.rs")
+          harness.fs.write_text(
+            abs,
+            "fn alpha() -> i32 {\n    1\n}\n\nfn beta() -> i32 {\n    2\n}\n",
+          )
+          const result = host_ast_replace_symbol(
+            harness,
+            "src/replace_target.rs",
+            "beta",
+            "fn beta() -> i32 {\n    99\n}",
+          )
+          assert(
+            result.success,
+            "replace_symbol over a relative path must succeed on headless; got '${result.message}'",
+          )
+          const after = harness.fs.read_text(abs)
+          assert(
+            after.contains("99"),
+            "the new symbol body must be written to disk; file now: ${after}",
+          )
+          assert(
+            after.contains("fn alpha"),
+            "the untouched symbol must be preserved; file now: ${after}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/** REGRESSION: `extract_symbol` over a RELATIVE path must find the symbol, not 404. */
+pipeline test_extract_symbol_relative_path_headless_finds(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_path_project_mocks(dir)},
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "src"))
+          const abs = path_join(dir, "src/extract_target.rs")
+          harness.fs.write_text(
+            abs,
+            "fn alpha() -> i32 {\n    1\n}\n\nfn beta() -> i32 {\n    2\n}\n",
+          )
+          const result = host_ast_extract_symbol(harness, "src/extract_target.rs", "beta")
+          assert(
+            result.found,
+            "extract_symbol over a relative path must find an existing symbol; got '${result.message}'",
+          )
+          assert(
+            result.text.contains("beta"),
+            "the extracted text must contain the symbol; got: ${result.text}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/** REGRESSION: `remove_symbol` over a RELATIVE path must delete the symbol from disk. */
+pipeline test_remove_symbol_relative_path_headless_writes(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: relative_path_project_mocks(dir)},
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "src"))
+          const abs = path_join(dir, "src/remove_target.rs")
+          harness.fs.write_text(
+            abs,
+            "fn alpha() -> i32 {\n    1\n}\n\nfn beta() -> i32 {\n    2\n}\n",
+          )
+          const result = host_ast_remove_symbol(harness, "src/remove_target.rs", "beta")
+          assert(
+            result.success,
+            "remove_symbol over a relative path must succeed on headless; got '${result.message}'",
+          )
+          const after = harness.fs.read_text(abs)
+          assert(
+            !after.contains("fn beta"),
+            "the removed symbol must be gone from disk; file now: ${after}",
+          )
+          assert(
+            after.contains("fn alpha"),
+            "the untouched symbol must be preserved; file now: ${after}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/** A genuine miss still reports failure (not a false success) on headless. */
+pipeline test_replace_body_missing_function_still_fails(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "math.go")
+      harness.fs.write_text(path, "package main\n\nfunc Double(n int) int {\n\treturn n + n\n}\n")
+      const result = ast_replace_function_body(
+        harness,
+        {path: path, function_name: "Nonexistent", new_body: "\treturn 0"},
+      )
+      assert(
+        !(result?.success ?? false),
+        "replace_body on a missing function must fail, not falsely succeed; got '${result?.message ?? ""}'",
+      )
+    },
+  )
+}

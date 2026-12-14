@@ -1,0 +1,559 @@
+import { host_process_run } from "../host/process"
+import { host_file_exists, host_read_text } from "../host/workspace"
+import { language_catalog_profile } from "../lang/catalog"
+
+// lib/grounding/toolchain-version.harn
+//
+// Read-only, memoized-per-VM resolver for the repo's PINNED toolchain version
+// for a given language. This is the version side of version-aware grounding
+// (#2965): our language SKILL cards carry version-pinned API claims (e.g. the
+// Zig 0.16 `std.fs` → `std.Io` move, the Scala 3 JSON hard-ban, Swift 6
+// concurrency), which are CORRECT for the version we pinned but actively
+// MISLEADING on a repo using a different toolchain version. `lang-authoring.harn`
+// consults this resolver at injection time to decide whether a card's
+// version-specific notes match the repo, and if not, to prepend an advisory
+// provenance caveat (the version-agnostic 80% of the card still applies).
+//
+// ── Ownership / SSOT ─────────────────────────────────────────────────
+// Version detection is context-assembly POLICY — it belongs in Harn, not in an
+// IDE/host bridge. This is the natural sibling of `dependency-roots.harn`: it
+// reads the live toolchain read-only and is test-seamed the same way (canned
+// command output + manifest contents via `store_set`).
+//
+// ── Invariants ───────────────────────────────────────────────────────
+//   * READ-ONLY: never writes, only reads manifest files and runs `--version`.
+//   * Manifest-FIRST: the cheap, deterministic file read (build.zig.zon,
+//     Package.swift, build.sbt, Cargo.toml, go.mod, pyproject.toml,
+//     .tool-versions) is tried before any shell-out.
+//   * Tolerant: unknown / unparseable / missing toolchain → nil, NEVER throws.
+//     Unknown is the COMMON case and MUST degrade to today's behavior (the
+//     caller injects normally on a nil version).
+//   * Memoized per (language, project_root) for the lifetime of the VM, so the
+//     manifest read + any `--version` shell-out run at most once per language.
+// ── Test seams ───────────────────────────────────────────────────────
+// Production reads the real process + manifest files. Tests inject
+// deterministic command output / manifest contents per project root, so
+// parallel tests never stomp each other's fake toolchains. Keys are namespaced
+// under `burin.toolchain_version.test.*`.
+const TEST_CMD_KEY: string = "burin.toolchain_version.test.command_output"
+
+// `relative_manifest_path -> file_contents` map standing in for the real
+// manifest reads, so manifest-first detection can be unit-tested without a real
+// project tree.
+const TEST_MANIFEST_KEY: string = "burin.toolchain_version.test.manifest"
+
+// Optional direct `language -> detected_version` override. The SIMPLEST seam:
+// callers (e.g. lang-authoring tests) that only care about the compare-and-caveat
+// behavior pin the resolved version directly without modeling manifests at all.
+const TEST_VERSION_KEY: string = "burin.toolchain_version.test.version"
+
+fn scoped_test_key(base: string, project_root: string) -> string {
+  return "${base}.${to_string(project_root ?? "").trim()}"
+}
+
+/**
+ * Run `argv` and return trimmed stdout, or "" on any failure (non-zero exit,
+ * missing tool, spawn failure). Never throws. In tests, a `store_set` override
+ * keyed on the joined argv supplies canned stdout so no real process spawns.
+ */
+fn tv_run(harness: Harness, project_root: string, argv: list) -> string {
+  const canned_map = harness.runtime.store_get(scoped_test_key(TEST_CMD_KEY, project_root))
+  if canned_map != nil && type_of(canned_map) == "dict" {
+    const key = join(argv, " ")
+    const canned = canned_map[key]
+    if canned != nil {
+      return to_string(canned).trim()
+    }
+    // An override map is present but has no entry for this command: model a
+    // missing toolchain so tests can assert the no-shell-out path.
+    return ""
+  }
+  const result = try {
+    host_process_run(harness, argv)
+  } catch {
+    nil
+  }
+  if (result?.exit_code ?? -1) != 0 {
+    return ""
+  }
+  return to_string(result?.stdout ?? "").trim()
+}
+
+/**
+ * Read a manifest file relative to `project_root`, honoring a `store_set` test
+ * override map keyed on the relative path. Returns "" when absent / unreadable.
+ * Tolerant: any host failure (e.g. fs capability unavailable in a bare test VM)
+ * is treated as "absent".
+ */
+fn tv_manifest(harness: Harness, project_root: string, relative: string) -> string {
+  const manifest_map = harness.runtime.store_get(scoped_test_key(TEST_MANIFEST_KEY, project_root))
+  if manifest_map != nil && type_of(manifest_map) == "dict" {
+    return to_string(manifest_map[relative] ?? "")
+  }
+  const path = "${project_root}/${relative}"
+  const exists = try {
+    host_file_exists(harness, path)
+  } catch {
+    false
+  }
+  guard exists else {
+    return ""
+  }
+  return try {
+    to_string(host_read_text(harness, path) ?? "")
+  } catch {
+    ""
+  }
+}
+
+/**
+ * First capture-group match of `pattern` in `text`, or "" when there is no
+ * match. Trims the captured group. Never throws.
+ */
+fn first_capture(pattern: string, text: string) -> string {
+  const caps = try {
+    regex_captures(pattern, text ?? "") ?? []
+  } catch {
+    []
+  }
+  // `regex_captures` returns a list of MATCH objects; each carries a `groups`
+  // list of its capture groups. Take the first capture group of the first match.
+  if len(caps) > 0 {
+    return to_string(caps[0]?.groups[0] ?? "").trim()
+  }
+  return ""
+}
+
+/**
+ * Catalog-driven detector runtime.
+ *
+ * A language profile may declare:
+ *
+ * toolchainVersion: {
+ *   manifests: [{path: "build.zig.zon", patterns: ["...capture..."]}],
+ *   toolVersionsTool: "zig",
+ *   commands: [["zig", "version"]]
+ * }
+ *
+ * The resolver evaluates those rows in order: manifest captures first,
+ * optional `.tool-versions` pin, then argv-list command fallbacks. Unknown
+ * languages or missing specs return "".
+ */
+fn strings_from(raw: any) -> list {
+  if raw == nil {
+    return []
+  }
+  if type_of(raw) == "list" {
+    return (raw ?? []).map({ value -> to_string(value ?? "").trim() }).filter(
+      { value -> value != "" },
+    )
+      .to_list()
+  }
+  const value = to_string(raw ?? "").trim()
+  return value ? [value] : []
+}
+
+fn dicts_from(raw: any) -> list {
+  if raw == nil {
+    return []
+  }
+  if type_of(raw) == "dict" {
+    return [raw]
+  }
+  if type_of(raw) == "list" {
+    return (raw ?? []).filter({ value -> type_of(value) == "dict" }).to_list()
+  }
+  return []
+}
+
+fn toolchain_version_spec(harness: Harness, language: string) -> dict {
+  const profile = language_catalog_profile(harness, language ?? "")
+  const spec = profile?.toolchainVersion ?? profile?.toolchain_version
+  if type_of(spec) == "dict" {
+    return spec
+  }
+  return {}
+}
+
+fn manifest_specs(spec: dict) -> list {
+  return dicts_from(spec?.manifests ?? spec?.manifestDetectors ?? spec?.manifest_detectors)
+}
+
+fn manifest_patterns(spec: dict) -> list {
+  return strings_from(spec?.patterns ?? spec?.pattern ?? spec?.regex)
+}
+
+fn detect_from_manifest_spec(harness: Harness, project_root: string, spec: dict) -> string {
+  const path = to_string(spec?.path ?? spec?.manifest ?? "").trim()
+  guard path else {
+    return ""
+  }
+  const text = tv_manifest(harness, project_root, path)
+  guard text else {
+    return ""
+  }
+  for pattern in manifest_patterns(spec) {
+    const detected = first_capture(pattern, text)
+    if detected {
+      return detected
+    }
+  }
+  return ""
+}
+
+fn argv_from(raw: any) -> list {
+  if type_of(raw) == "list" {
+    return strings_from(raw)
+  }
+  if type_of(raw) == "dict" {
+    return strings_from(raw?.argv ?? raw?.args)
+  }
+  return []
+}
+
+fn command_specs(spec: dict) -> list {
+  const commands = spec?.commands ?? spec?.command
+  if type_of(commands) == "list" {
+    const first = (commands ?? [])[0]
+    if first != nil && type_of(first) != "list" && type_of(first) != "dict" {
+      return [commands]
+    }
+    return commands
+  }
+  if commands != nil {
+    return [commands]
+  }
+  return []
+}
+
+fn detect_from_spec(harness: Harness, project_root: string, spec: dict) -> string {
+  guard len(keys(spec ?? {})) > 0 else {
+    return ""
+  }
+  for manifest in manifest_specs(spec) {
+    const detected = detect_from_manifest_spec(harness, project_root, manifest)
+    if detected {
+      return detected
+    }
+  }
+  const tool_name = to_string(
+    spec?.toolVersionsTool ?? spec?.tool_versions_tool ?? spec?.toolVersionTool
+      ?? spec?.tool_version_tool
+      ?? "",
+  )
+    .trim()
+  if tool_name {
+    const pinned = tool_versions_pin(harness, project_root, tool_name)
+    if pinned {
+      return pinned
+    }
+  }
+  for command in command_specs(spec) {
+    const argv = argv_from(command)
+    if len(argv) > 0 {
+      const detected = tv_run(harness, project_root, argv)
+      if detected {
+        return detected
+      }
+    }
+  }
+  return ""
+}
+
+/**
+ * `.tool-versions` (asdf / mise) pin for `tool_name`. One `tool version` per
+ * line. Returns "" when the file or the tool line is absent.
+ */
+fn tool_versions_pin(harness: Harness, project_root: string, tool_name: string) -> string {
+  const contents = tv_manifest(harness, project_root, ".tool-versions")
+  guard contents else {
+    return ""
+  }
+  for raw in contents.split("\n") {
+    const line = to_string(raw ?? "").trim()
+    if line.starts_with("${tool_name} ") {
+      const rest = line[len(tool_name) + 1:len(line)].trim()
+      const first = first_capture(r"([0-9][0-9.]*)", rest)
+      if first {
+        return first
+      }
+    }
+  }
+  return ""
+}
+
+/**
+ * Dispatch the catalog/profile-backed detector. The language id is the
+ * canonical catalog id (`zig`, `scala`, `swift`, `rust`, `go`, `python`, or a
+ * repo-local stack profile id). Unknown languages return "".
+ */
+fn detect_for_language(harness: Harness, language: string, project_root: string) -> string {
+  const id = to_string(language ?? "").trim().lower()
+  return detect_from_spec(harness, project_root, toolchain_version_spec(harness, id))
+}
+
+// ── Memoization ──────────────────────────────────────────────────────
+// The manifest read + any `--version` shell-out are the expensive part, so
+// memoize the FINAL resolved version per (language, project_root) for the
+// lifetime of the VM. Stored under the `store_*` namespace.
+/** Per-(language, project_root) memo key for the resolved version. */
+fn memo_key(language: string, project_root: string) -> string {
+  return "burin.toolchain_version.memo.${language}.${project_root}"
+}
+
+/**
+ * Resolve the repo's PINNED toolchain version for `language` under
+ * `project_root`, manifest-first with a `--version` fallback. Returns the
+ * detected semver STRING, or nil when nothing is detected / the toolchain is
+ * absent. Memoized. Never throws.
+ *
+ * The optional direct test-version seam short-circuits detection for the same
+ * project root so a caller-test can pin the resolved version without modeling
+ * manifests; production never sets it.
+ */
+pub fn toolchain_version(harness: Harness, language: string, project_root: string) -> string? {
+  const id = to_string(language ?? "").trim().lower()
+  const root = to_string(project_root ?? "").trim()
+  guard id else {
+    return nil
+  }
+  const direct = harness.runtime.store_get(scoped_test_key(TEST_VERSION_KEY, root))
+  if direct != nil && type_of(direct) == "dict" {
+    const pinned = direct[id]
+    if pinned == nil {
+      return nil
+    }
+    const value = to_string(pinned).trim()
+    return value ? value : nil
+  }
+  const cached = harness.runtime.store_get(memo_key(id, root))
+  if cached != nil {
+    // Sentinel: a cached empty string means "resolved to nil"; re-return nil.
+    const value = to_string(cached).trim()
+    return value ? value : nil
+  }
+  const detected = detect_for_language(harness, id, root).trim()
+  harness.runtime.store_set(memo_key(id, root), detected)
+  return detected ? detected : nil
+}
+
+/**
+ * Reset the per-(language, project_root) memo. Tests that swap the
+ * toolchain/manifest between scenarios call this so a prior resolution doesn't
+ * leak.
+ */
+pub fn toolchain_version_reset_cache(
+  runtime: HarnessRuntime,
+  language: string,
+  project_root: string,
+) -> nil {
+  runtime.store_delete(
+    memo_key(to_string(language ?? "").trim().lower(), to_string(project_root ?? "").trim()),
+  )
+  return nil
+}
+
+/**
+ * Test seam: install canned `argv -> stdout` toolchain output and a
+ * `relative_manifest_path -> contents` manifest map for one project root. Pass
+ * `nil` for either to clear it. Production never calls this.
+ */
+pub fn toolchain_version_install_test_doubles_for_root(
+  runtime: HarnessRuntime,
+  project_root: string,
+  command_output: dict?,
+  manifests: dict?,
+) -> nil {
+  const command_key = scoped_test_key(TEST_CMD_KEY, project_root)
+  if command_output == nil {
+    runtime.store_delete(command_key)
+  } else {
+    runtime.store_set(command_key, command_output)
+  }
+  const manifest_key = scoped_test_key(TEST_MANIFEST_KEY, project_root)
+  if manifests == nil {
+    runtime.store_delete(manifest_key)
+  } else {
+    runtime.store_set(manifest_key, manifests)
+  }
+  return nil
+}
+
+/**
+ * Test seam: install a direct `language -> detected_version` map that
+ * `toolchain_version` returns for one project root instead of running any
+ * detection. Pass `nil` to clear. The simplest way for compare-and-caveat tests
+ * to pin a repo version without modeling manifests. Production never calls this.
+ */
+pub fn toolchain_version_install_version_double_for_root(
+  runtime: HarnessRuntime,
+  project_root: string,
+  versions: dict?,
+) -> nil {
+  const key = scoped_test_key(TEST_VERSION_KEY, project_root)
+  if versions == nil {
+    runtime.store_delete(key)
+  } else {
+    runtime.store_set(key, versions)
+  }
+  return nil
+}
+
+// ── Semver constraint parsing + comparison (deterministic, simple) ────
+// v1 supports exactly the constraint shapes the SKILL cards need:
+//   * `>=X.Y` / `>=X.Y.Z`     — at-least
+//   * `X.Y` / `X.Y.Z`         — exact-ish major.minor (Z ignored when absent)
+//   * bare `X` / `X.Y.Z`      — same as the exact-ish form
+// Be CONSERVATIVE: if either side cannot be parsed, the result is UNKNOWN
+// (never a mismatch), so the caller injects normally.
+/**
+ * Split a dotted version (possibly with a `-dev`/`+build` suffix) into its
+ * leading numeric components [major, minor, patch...]. Returns [] when no
+ * leading numeric component is present (unparseable).
+ */
+fn version_components(raw: string) -> list {
+  // Take only the leading `digits(.digits)*` run, dropping any `-dev.NN+abc`.
+  const core = first_capture(r"^v?([0-9]+(?:\.[0-9]+)*)", to_string(raw ?? "").trim())
+  guard core else {
+    return []
+  }
+  let parts: list = []
+  for piece in core.split(".") {
+    const n = try {
+      to_int(piece)
+    } catch {
+      nil
+    }
+    if n == nil {
+      return []
+    }
+    parts = parts + [n]
+  }
+  return parts
+}
+
+/**
+ * Compare two component lists numerically, padding the shorter with zeros.
+ * Returns -1 / 0 / 1 for a<b / a==b / a>b.
+ */
+fn compare_components(a: list, b: list) -> int {
+  const n = if len(a) > len(b) {
+    len(a)
+  } else {
+    len(b)
+  }
+  let i: int = 0
+  while i < n {
+    const av = if i < len(a) {
+      a[i]
+    } else {
+      0
+    }
+    const bv = if i < len(b) {
+      b[i]
+    } else {
+      0
+    }
+    if av < bv {
+      return -1
+    }
+    if av > bv {
+      return 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+/**
+ * Parse a `targets` constraint into `{ op, version }` where `op` is one of
+ * ">=" / "exact". Tolerant of a leading language word (e.g. `zig >=0.16`): the
+ * caller passes only the constraint part, but we also strip a leading
+ * non-numeric/non-operator token defensively. Returns nil when unparseable.
+ */
+fn parse_constraint(raw: string) -> dict? {
+  const text = to_string(raw ?? "").trim()
+  guard text else {
+    return nil
+  }
+  if text.starts_with(">=") {
+    const version = text[2:len(text)].trim()
+    const comps = version_components(version)
+    guard len(comps) > 0 else {
+      return nil
+    }
+    return {op: ">=", components: comps}
+  }
+  const comps = version_components(text)
+  guard len(comps) > 0 else {
+    return nil
+  }
+  return {op: "exact", components: comps}
+}
+
+/**
+ * Strip an optional leading language token from a `targets` value so the
+ * constraint parser sees only the version expression. `zig >=0.16` -> `>=0.16`;
+ * `>=0.16` -> `>=0.16`; `3.3` -> `3.3`.
+ */
+pub fn targets_constraint_text(targets: string) -> string {
+  const text = to_string(targets ?? "").trim()
+  guard text else {
+    return ""
+  }
+  const parts = text.split(" ")
+  // A leading bare word (no digit, not an operator) is the language label.
+  if len(parts) >= 2 {
+    const head = to_string(parts[0] ?? "").trim()
+    if head && !head.starts_with(">") && !head.starts_with("=")
+      && len(version_components(head)) == 0 {
+      return join(parts[1:], " ").trim()
+    }
+  }
+  return text
+}
+
+/**
+ * Decide whether `detected_version` satisfies the `targets` constraint.
+ * Returns one of:
+ *   "match"    — detected satisfies the constraint
+ *   "mismatch" — detected is OUTSIDE the constraint range
+ *   "unknown"  — detected is nil, or either side is unparseable (inject normally)
+ *
+ * `>=X.Y`: match iff detected >= X.Y. `X.Y` (exact-ish): match iff detected's
+ * major.minor equals X.Y (a detected patch is ignored when the constraint omits
+ * one). Conservative: any parse failure → "unknown", never "mismatch".
+ */
+pub fn version_targets_verdict(targets: string, detected_version: string?) -> string {
+  const detected = to_string(detected_version ?? "").trim()
+  guard detected else {
+    return "unknown"
+  }
+  const constraint = parse_constraint(targets_constraint_text(targets))
+  guard constraint else {
+    return "unknown"
+  }
+  const detected_comps = version_components(detected)
+  guard len(detected_comps) > 0 else {
+    return "unknown"
+  }
+  const target_comps = constraint?.components ?? []
+  if (constraint?.op ?? "") == ">=" {
+    if compare_components(detected_comps, target_comps) >= 0 {
+      return "match"
+    }
+    return "mismatch"
+  }
+  // Exact-ish: compare only as many leading components as the target specifies,
+  // so `0.16` matches `0.16.3` (patch ignored) but not `0.13`.
+  let truncated: list = []
+  let i: int = 0
+  while i < len(target_comps) && i < len(detected_comps) {
+    truncated = truncated + [detected_comps[i]]
+    i = i + 1
+  }
+  if compare_components(truncated, target_comps) == 0 && len(detected_comps) >= len(target_comps) {
+    return "match"
+  }
+  return "mismatch"
+}

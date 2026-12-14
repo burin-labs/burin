@@ -1,0 +1,42 @@
+{
+  "receiptId": "compaction-0198f2ac",
+  "schemaVersion": 1,
+  "mode": "auto",
+  "reason": "token_threshold",
+  "strategy": "observation_mask",
+  "engineStrategy": "observation_mask",
+  "requestedStrategy": "observation_mask",
+  "resolvedThresholdTokens": 80000,
+  "thresholdSource": "config",
+  "hardLimitTokens": 128000,
+  "archivedMessages": 14,
+  "estimatedTokensBefore": 91000,
+  "estimatedTokensAfter": 21500,
+  "snapshotAssetId": null,
+  "instructionMode": "extend",
+  "instructionSource": "project",
+  "compactionPolicy": {
+    "instructions": "Keep failing test names verbatim.",
+    "mode": "summarize",
+    "scope": "tool_results",
+    "preserve": ["system"],
+    "drop": ["tool_result"],
+    "extend_default_instructions": true,
+    "author": "project",
+    "instruction_mode": "extend",
+    "instruction_source": "project"
+  },
+  "recap": {
+    "recap_bytes": 1200,
+    "budget_bytes": 4096,
+    "kept_results_count": 3,
+    "dropped_count": 11,
+    "carried_prior_recap": false
+  },
+  "sourceMeasurement": {
+    "source_message_count": 14,
+    "source_bytes": 364000,
+    "summary_bytes": 1200,
+    "carried_source_bytes": 900
+  }
+}

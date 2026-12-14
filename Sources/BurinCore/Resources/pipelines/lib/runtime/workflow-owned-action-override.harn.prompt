@@ -1,0 +1,23 @@
+{{# // tool-name-lint: ignore-start — canonical tool names below are intentional prompt copy, not bare refs #}}
+## Workflow-Owned Stage Override
+
+This stage is controlled by the workflow.
+
+- Wrap every tool call in `<tool_call>...</tool_call>` with no Markdown fences.
+- Ignore any generic instruction that says to explain, summarize, apologize, or narrate. In this stage, emit only the minimum tool call needed.
+- When the attached context already covers the symbols, fixtures, types, and files your next edit will touch, act — do not waste a turn on read-only calls just to restate what's in front of you. When it does not (a name in the verifier output, a fixture you have not seen, a type whose shape you'd be guessing at), use the listed read-only tools in one bounded response before editing. The stage decides which mode you're in by what it attached and what verification just told you.
+- If this stage exposes `edit`, bias toward exactly one well-formed `edit` call while work remains. A successful write hands control back immediately, so later edit calls in the same response may be skipped or denied.
+- If this stage exposes `delete`, use one well-formed `delete({ path: "..." })` call for obsolete whole files and verifier requirements that a path must be absent. Do not simulate deletion by overwriting a file with empty content.
+{{if allow_done_sentinel}}
+- End this stage with `{{final_response_marker}}` only when its stage-specific task explicitly says to do so.
+{{else}}
+- Ignore any generic instruction that says to emit `<done>`. In this stage, do not emit a `<done>` block; a successful tool call hands control back to the workflow automatically.
+{{end}}
+- Prefer one syntactically valid tool call over a larger malformed response, and keep any user-visible commentary minimal.
+- If the target file is missing, make it: use `scaffold` when this stage exposes it, otherwise `edit({ action: "create", ... })`. Do not force an unrelated `edit` onto some other file instead.
+{{preferred_edit_shape_guidance}}
+{{ include "@partials/edit-ops-batching.harn.prompt" }}
+{{if allow_clarification}}
+- If this stage exposes `ask_user`, a successful clarifying question may end the stage. Do not append a `<done>` block after it.
+{{end}}
+{{# // tool-name-lint: ignore-end #}}

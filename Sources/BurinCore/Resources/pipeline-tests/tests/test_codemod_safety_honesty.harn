@@ -1,0 +1,217 @@
+// tests/test_codemod_safety_honesty.harn
+//
+// FALSIFIER for the `run_codemod` safety-honesty contract.
+//
+// THE MEASURED GAP (2026-09-02 precision-edit smoke, shipped v0.2.1). A cheap
+// model was steered to build itself a typed transformation. It authored a
+// CORRECT inline codemod on the first try:
+//
+//   pattern: "logState($TAG, $STATE)"
+//   fix:     "logState({ tag: $TAG, state: $STATE })"
+//
+// It passed no `safety`. An undeclared rule resolves to the engine's deliberate
+// conservative default `scope-local`, which sits ABOVE the apply ceiling of
+// `behavior-preserving` — so every rewrite was computed in full and then always
+// refused. The dry run nonetheless returned `ok: true` and told the model to
+// "pass `dry_run: false` ... to apply behavior-preserving changes", while its
+// own `safety_buckets` read `{scope-local: 7}`. The model obeyed and was
+// refused four times, never once told the one word that would have unblocked
+// it. The run failed at 3.5x the cost of the unsteered arm that passed.
+//
+// The invariant this suite pins: a codemod that CANNOT be applied must say so
+// BEFORE the model spends a turn trying, and must name the parameter that
+// would unblock it. Silence, or an invitation to apply, is the bug.
+//
+//   (a) an inline `pattern` + `fix` with no `safety` is refused up front, and
+//       the refusal names `safety` and both applicable classes;
+//   (b) the same call WITH `safety` clears that guard (it fails later, on the
+//       scope requirement, proving the guard is what moved — not the call);
+//   (c) a rule-FILE caller is never subject to the inline guard, because a
+//       rule file declares its own safety;
+//   (d) a scan (`pattern`, no `fix`) is never subject to it either.
+//
+// Deterministic: the inline guard runs before rule resolution and before any
+// filesystem or engine call, so this suite needs no workspace and no model.
+import { with_temp_dir } from "std/testing"
+import { run_codemod_handler } from "../../pipelines/lib/tools/rules"
+
+/** The refusal must name the parameter AND the values that work. */
+fn names_the_remedy(message: string) -> bool {
+  const m = (message ?? "").lower()
+  return m.contains("safety")
+    && m.contains("behavior-preserving")
+    && m.contains("format-only")
+}
+
+pipeline test_inline_codemod_without_safety_is_refused_up_front(harness: Harness) {
+  const result = run_codemod_handler(
+    harness,
+    {
+      pattern: "logState($TAG, $STATE)",
+      fix: "logState({ tag: $TAG, state: $STATE })",
+      language: "typescript",
+      paths: ["src"],
+      dry_run: true,
+    },
+  )
+  assert_eq(result?.ok ?? true, false, "an unappliable inline codemod must not report ok")
+  assert_eq(result?.status ?? "", "error", "it must be an error, not a dry_run")
+  assert(
+    names_the_remedy(to_string(result?.message ?? "")),
+    "the refusal must name `safety` and both applicable classes, so the model can self-correct in one step; got: ${to_string(result?.message ?? "")}",
+  )
+  // The pre-fix behaviour this test exists to forbid: inviting an apply.
+  assert(
+    !to_string(result?.message ?? "").contains("dry_run: false"),
+    "a refusal must never invite the apply it is refusing",
+  )
+}
+
+pipeline test_inline_codemod_with_safety_clears_the_guard(harness: Harness) {
+  // Same call, one field added. It must get PAST the safety guard and fail on
+  // the next contract instead — the scope requirement. If this returned the
+  // safety refusal, the guard would be firing on the wrong condition.
+  const result = run_codemod_handler(
+    harness,
+    {
+      pattern: "logState($TAG, $STATE)",
+      fix: "logState({ tag: $TAG, state: $STATE })",
+      language: "typescript",
+      safety: "behavior-preserving",
+      dry_run: true,
+    },
+  )
+  const message = to_string(result?.message ?? "")
+  assert(
+    !names_the_remedy(message),
+    "a call that declared `safety` must not be refused for missing `safety`; got: ${message}",
+  )
+  assert(
+    message.contains("explicit `path`"),
+    "it must fall through to the scope requirement, proving the guard moved and not the call; got: ${message}",
+  )
+}
+
+pipeline test_rule_file_caller_is_not_subject_to_the_inline_guard(harness: Harness) {
+  // A rule file declares its own safety, so requiring the parameter here would
+  // wrongly reject every workspace-rule caller.
+  const result = run_codemod_handler(
+    harness,
+    {rule_path: "rules/does-not-exist.toml", paths: ["src"], dry_run: true},
+  )
+  assert(
+    !names_the_remedy(to_string(result?.message ?? "")),
+    "a rule-file caller must never be refused for a missing inline `safety`; got: ${to_string(result?.message ?? "")}",
+  )
+}
+
+/**
+ * A DECLARED `scope-local` rule still previews — `test_run_codemod_blocks_scope_local_apply`
+ * in test_rule_engine_tools.harn pins `status == "dry_run"` plus `blocked_safety`,
+ * and a caller that declared it asked for exactly that. What must change is only
+ * the sentence: a preview where nothing can be applied must not tell the model to
+ * apply it. Pinning both halves here keeps the two contracts from drifting apart,
+ * which is how the first attempt at this fix broke the older test.
+ */
+@serial(group: "rules")
+pipeline test_unappliable_preview_states_it_instead_of_inviting_apply(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "a.js"), "console.log(1)\n")
+      const preview = run_codemod_handler(
+        harness,
+        {
+          pattern: "console.log($ARG)",
+          language: "javascript",
+          fix: "debug($ARG)",
+          safety: "scope-local",
+          path: root,
+        },
+      )
+      // The older contract survives.
+      assert_eq(
+        to_string(preview?.status ?? ""),
+        "dry_run",
+        "a declared unsafe rule still previews",
+      )
+      assert(len(preview?.diffs ?? []) > 0, "the preview still carries its diffs")
+      // The new one: the sentence must not invite the apply it cannot honor.
+      const message = to_string(preview?.message ?? "")
+      assert(
+        !message.contains("to apply them"),
+        "a preview where nothing is appliable must not invite the apply; got: ${message}",
+      )
+      assert(
+        message.contains("NONE can be applied") && message.contains("scope-local"),
+        "it must say nothing can apply and name the class that blocked it; got: ${message}",
+      )
+    },
+  )
+}
+
+/** A rule that fails to compile must say so, not offer an empty preview to apply. */
+pipeline test_rule_error_preview_names_the_error_instead_of_inviting_apply(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "A.java"), "class A { void f() { g(1); } }\n")
+      const preview = run_codemod_handler(
+        harness,
+        {
+          rule_toml:
+            "id = \"two-atoms\"\nlanguage = \"java\"\nsafety = \"behavior-preserving\"\nfix = \"h\"\n[rule]\nkind = \"identifier\"\nregex = \"^g$\"\n",
+          path: root,
+        },
+      )
+      const message = to_string(preview?.message ?? "")
+      assert(preview?.ok == false, "an errored rule must not report ok; got ${to_string(preview)}")
+      assert(
+        !message.contains("preview_id") && message.contains("did not run"),
+        "an errored rule must name the failure, not invite an apply; got: ${message}",
+      )
+    },
+  )
+}
+
+pipeline test_mixed_preview_says_applying_is_partial(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "a.ts"), "function f() { g(1); }\n")
+      const preview = run_codemod_handler(
+        harness,
+        {
+          rule_toml:
+            "id = \"two-atoms\"\nlanguage = \"typescript\"\nsafety = \"behavior-preserving\"\nfix = \"h\"\n[rule]\nkind = \"identifier\"\nregex = \"^g$\"\n",
+          pattern: "g($A)",
+          fix: "h($A)",
+          language: "typescript",
+          safety: "behavior-preserving",
+          path: root,
+        },
+      )
+      const message = to_string(preview?.message ?? "")
+      assert(
+        (preview?.summary?.changed ?? 0) > 0,
+        "the valid rule must still change the file; got ${to_string(preview)}",
+      )
+      assert(
+        message.contains("Only part of the codemod ran"),
+        "a preview with a failed rule must say applying is partial; got: ${message}",
+      )
+    },
+  )
+}
+
+pipeline test_scan_without_fix_is_not_subject_to_the_inline_guard(harness: Harness) {
+  // No `fix` means no rewrite, so there is nothing to classify.
+  const result = run_codemod_handler(
+    harness,
+    {pattern: "logState($TAG, $STATE)", language: "typescript", paths: ["src"], dry_run: true},
+  )
+  assert(
+    !names_the_remedy(to_string(result?.message ?? "")),
+    "a pattern with no `fix` must never be refused for a missing `safety`; got: ${to_string(result?.message ?? "")}",
+  )
+}

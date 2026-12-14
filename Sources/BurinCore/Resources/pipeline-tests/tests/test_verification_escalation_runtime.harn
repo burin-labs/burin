@@ -1,0 +1,839 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  burin_completion_verification_status,
+  completion_gate_strip_fenced_blocks,
+  completion_gate_text_looks_like_tool_call,
+  record_verification_escalation_target,
+} from "../../pipelines/lib/runtime/completion-judge"
+import {
+  completion_gate_missing_required_outputs,
+  completion_gate_required_outputs_from_messages,
+  completion_gate_required_outputs_from_task,
+} from "../../pipelines/lib/runtime/completion-required-outputs"
+import {
+  validate_escalation_receipt,
+} from "../../pipelines/lib/runtime/escalation-receipt-contract"
+import {
+  burin_escalation_served_receipt_for_response,
+} from "../../pipelines/lib/runtime/llm-caller"
+import {
+  verification_escalation_applied_store_key,
+  verification_escalation_intent_receipt_store_key,
+  verification_escalation_served_receipt_store_key,
+  verification_escalation_target_store_key,
+} from "../../pipelines/lib/runtime/verification-escalation-state"
+import {
+  burin_completion_verification_status_for_messages,
+  burin_verification_escalation_post_turn_callback,
+  burin_verification_escalation_receipt,
+} from "../../pipelines/lib/runtime/workflow/mod"
+
+const FEEDBACK_ENRICHMENT_OVERRIDE_KEY: string = "burin.feedback_enrichment.test_variant_override"
+
+fn pin_feedback_enrichment(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set(FEEDBACK_ENRICHMENT_OVERRIDE_KEY, variant)
+  return nil
+}
+
+fn repeated_failed_verify_messages() -> list {
+  return [
+    {role: "tool", name: "edit", content: "Updated src/calc.py"},
+    {role: "tool", name: "run", content: "Command failed: pytest -q\nexit=1"},
+    {role: "tool", name: "edit", content: "Updated src/calc.py"},
+    {role: "tool", name: "run", content: "Command failed: pytest -q\nexit=1"},
+    {role: "tool", name: "edit", content: "Updated src/calc.py"},
+    {role: "tool", name: "run", content: "Command failed: pytest -q\nexit=1"},
+  ]
+}
+
+fn clear_escalation_state(runtime: HarnessRuntime, session_id: string) -> nil {
+  runtime.store_set(verification_escalation_applied_store_key(session_id), nil)
+  runtime.store_set(verification_escalation_intent_receipt_store_key(session_id), nil)
+  runtime.store_set(verification_escalation_target_store_key(session_id), nil)
+  runtime.store_set(verification_escalation_served_receipt_store_key(session_id), nil)
+  return nil
+}
+
+pipeline test_escalation_receipt_contract_rejects_crossed_served_authority() {
+  const checked = validate_escalation_receipt(
+    {
+      schema: "burin.escalation_receipt.v1",
+      receipt_kind: "verification_escalation_served",
+      status: "escalated",
+      session_id: "crossed-served-authority",
+      to_model: {provider: "anthropic", model: "claude-sonnet-4-5"},
+      served: true,
+      smart_model_served: true,
+      served_output_tokens: 12,
+      served_model: {output_tokens: 12},
+      convergence: {status: "served", verification_green: false, smart_model_served: true},
+    },
+  )
+  assert(is_err(checked), "a served/status crossed wire must fail the owner contract")
+}
+
+pipeline test_escalation_receipt_round_trips_through_owner_contract(harness: Harness) {
+  const receipt = burin_verification_escalation_receipt(
+    pick(harness, ["fs", "env"]),
+    {escalation_reason: "verify_failed_after_write_threshold", consecutive_failed_verifications: 3},
+    {provider: "anthropic", model: "claude-sonnet-4-5"},
+    {session_id: "receipt-round-trip", iteration: 7},
+    nil,
+    {},
+  )
+  const checked = validate_escalation_receipt(json_parse(json_stringify(receipt)))
+  assert(is_ok(checked), "the produced receipt preserves its schema through JSON")
+  const decoded = unwrap(checked)
+  assert(decoded.session_id == "receipt-round-trip", "session provenance survives round-trip")
+  assert(decoded.trigger_kind == "verify_threshold", "closed trigger kind survives round-trip")
+}
+
+fn feedback_enrichment_probe_source() -> string {
+  return join(
+    [
+      "pub fn parse(value: []const u8) bool {",
+      "    const parsed = std.fmt.parseInt(i64, value, 10) catch false;",
+      "    return parsed > 0;",
+      "}",
+      "",
+    ],
+    "\n",
+  )
+}
+
+fn feedback_enrichment_edit_result() -> string {
+  return join(
+    [
+      "Updated src/parser.zig",
+      "",
+      "## Post-edit state: src/parser.zig (4 lines, 112 bytes)",
+      "## Edited region now reads (line 2, ±6 context)",
+      "```",
+      "1\tpub fn parse(value: []const u8) bool {",
+      "2\t    const parsed = std.fmt.parseInt(i64, value, 10) catch false;",
+      "3\t    return parsed > 0;",
+      "4\t}",
+      "```",
+    ],
+    "\n",
+  )
+}
+
+fn feedback_enrichment_failed_run_body() -> string {
+  return join(
+    [
+      "Command failed: zig build test",
+      "src/parser.zig:2:65: error: incompatible types: 'i64' and 'bool'",
+      "    const parsed = std.fmt.parseInt(i64, value, 10) catch false;",
+      "                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~",
+      "exit=1",
+    ],
+    "\n",
+  )
+}
+
+fn feedback_enrichment_messages() -> list {
+  const edit_result = feedback_enrichment_edit_result()
+  const failed_body = feedback_enrichment_failed_run_body()
+  return [
+    {role: "tool", name: "edit", content: edit_result},
+    {role: "tool", name: "run", content: failed_body},
+    {role: "tool", name: "edit", content: edit_result},
+    {role: "tool", name: "run", content: failed_body},
+  ]
+}
+
+pipeline test_verification_escalation_returns_next_options_for_smart_model(
+  harness: Harness,
+  task: any,
+) {
+  const session_id = "verify-escalation-runtime-a"
+  clear_escalation_state(harness.runtime, session_id)
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    repeated_failed_verify_messages(),
+  )
+  assert(status?.escalation_recommended, json_stringify(status))
+  const result = burin_verification_escalation_post_turn_callback(
+    harness,
+    {session_id: session_id, iteration: 8, tool_names: ["run"]},
+    {
+      provider: "anthropic",
+      model: "claude-opus-4-7",
+      tool_format: "xml",
+      reasoning_policy: "budgeted",
+    },
+    status,
+    {actual_cost_usd: 0.04, cost_if_all_frontier_usd: 0.71},
+  )
+  assert(type_of(result) == "dict", "escalation callback should return a rich post-turn verdict")
+  assert(result?.next_options?.provider == "anthropic", "provider override should carry forward")
+  assert(result?.next_options?.model == "claude-opus-4-7", "model override should carry forward")
+  assert(result?.next_options?.tool_format == "xml", "tool format override should carry forward")
+  assert(
+    result?.next_options?.verification_escalation == nil,
+    "receipt metadata must not leak into agent_loop option patches",
+  )
+  assert(
+    result?.receipt?.reason == "verify_failed_after_write_threshold",
+    "receipt should preserve the structured escalation reason",
+  )
+  assert(
+    result?.receipt?.schema == "burin.escalation_receipt.v1",
+    "receipt should carry a stable schema for meter ingestion",
+  )
+  assert(
+    result?.receipt?.cost?.dollars_saved_usd > 0.0,
+    "receipt should expose positive savings when counterfactual cost is present",
+  )
+  const stored = harness.runtime.store_get("burin.verification_escalation.${session_id}.receipt")
+  assert(
+    stored?.schema == "burin.escalation_receipt.v1",
+    "receipt should be durably stored for later summary surfaces",
+  )
+  assert(
+    to_string(result?.message ?? "").contains("same transcript"),
+    "feedback should make clear the current transcript continues",
+  )
+}
+
+pipeline test_verification_escalation_served_receipt_requires_matching_contentful_response(
+  harness: Harness,
+  task: any,
+) {
+  const session_id = "verify-escalation-served-proof"
+  clear_escalation_state(harness.runtime, session_id)
+  const intent_receipt = {
+    schema: "burin.escalation_receipt.v1",
+    receipt_kind: "verification_escalation",
+    status: "escalated",
+    session_id: session_id,
+    reason: "verify_failed_after_write_threshold",
+    to_model: {provider: "anthropic", model: "claude-sonnet-4-5"},
+    cost: {
+      actual_cost_usd: 0.04,
+      estimated_cost_if_all_frontier_usd: 0.22,
+      dollars_saved_usd: 0.18,
+    },
+  }
+  harness.runtime.store_set(
+    verification_escalation_intent_receipt_store_key(session_id),
+    intent_receipt,
+  )
+  record_verification_escalation_target(
+    harness.runtime,
+    session_id,
+    {provider: "anthropic", model: "claude-sonnet-4-5"},
+  )
+  const call = {
+    opts: {provider: "anthropic", model: "claude-sonnet-4-5"},
+    turn: {session_id: session_id, iteration: 11, attempt: 2},
+  }
+  const empty_billed = burin_escalation_served_receipt_for_response(
+    harness.runtime,
+    call,
+    {provider: "anthropic", model: "claude-sonnet-4-5", usage: {completion_tokens: 8}, text: ""},
+  )
+  assert(empty_billed == nil, "billed empty completions must not count as served proof")
+  const wrong_route = burin_escalation_served_receipt_for_response(
+    harness.runtime,
+    call,
+    {provider: "fireworks", model: "gpt-oss-120b", usage: {output_tokens: 42}, text: "patch"},
+  )
+  assert(wrong_route == nil, "cheap-model masquerade must not count as served proof")
+  const served = burin_escalation_served_receipt_for_response(
+    harness.runtime,
+    call,
+    {provider: "anthropic", model: "claude-sonnet-4-5", usage: {output_tokens: 42}, text: "patch"},
+  )
+  assert(served?.receipt_kind == "verification_escalation_served", json_stringify(served))
+  assert(served?.status == "served", "served receipt status is explicit")
+  assert(
+    served?.served == true && served?.smart_model_served == true,
+    "RFAT served markers are stable",
+  )
+  assert(served?.served_output_tokens == 42, "served receipt records provider output tokens")
+  assert(served?.cost?.dollars_saved_usd == 0.18, "served receipt preserves intent cost telemetry")
+  assert(served?.served_model?.iteration == 11, "served receipt records serving turn")
+}
+
+pipeline test_verification_escalation_receipt_omits_savings_without_counterfactual(
+  harness: Harness,
+  task: any,
+) {
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    repeated_failed_verify_messages(),
+  )
+  const receipt = burin_verification_escalation_receipt(
+    pick(harness, ["fs", "env"]),
+    status,
+    {provider: "anthropic", model: "claude-opus-4-7"},
+    {
+      session_id: "verify-escalation-runtime-receipt",
+      iteration: 4,
+      selected_provider: "cerebras",
+      selected_model: "gpt-oss-120b",
+    },
+    {cost_usd: 0.015},
+    {},
+  )
+  assert(receipt.cost?.actual_cost_usd == 0.015, "actual cost should come from Harn session totals")
+  assert(
+    receipt.cost?.dollars_saved_usd == nil,
+    "savings should stay absent without a counterfactual",
+  )
+  assert(
+    receipt.from_model?.provider == "cerebras",
+    "receipt should preserve the pre-escalation provider",
+  )
+  assert(receipt.to_model?.provider == "anthropic", "receipt should preserve the escalation target")
+}
+
+/**
+ * #1858 LIVE cost-saved telemetry: with NO explicit `economics` (the production
+ * path — only the eval harness passes one), the receipt prices the all-frontier
+ * counterfactual itself from the bundled provider catalog. claude-opus-4-8 is
+ * $5/$25 per MTok, so 100k input + 20k output = $0.50 + $0.50 = $1.00 all-frontier;
+ * the cheap run metered $0.04, so dollars_saved must be $0.96 — proving the run
+ * saved money by defaulting to the cheap tier.
+ */
+pipeline test_verification_escalation_prices_counterfactual_from_catalog(
+  harness: Harness,
+  task: any,
+) {
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    repeated_failed_verify_messages(),
+  )
+  const receipt = burin_verification_escalation_receipt(
+    pick(harness, ["fs", "env"]),
+    status,
+    {provider: "anthropic", model: "claude-opus-4-8"},
+    {
+      session_id: "verify-escalation-counterfactual",
+      iteration: 6,
+      selected_provider: "cerebras",
+      selected_model: "gpt-oss-120b",
+    },
+    {input_tokens: 100000, output_tokens: 20000, cost_usd: 0.04},
+  )
+  assert(
+    receipt.cost?.actual_cost_usd == 0.04,
+    "actual cost should come from metered session totals; got ${to_string(receipt.cost?.actual_cost_usd)}",
+  )
+  assert(
+    receipt.cost?.estimated_cost_if_all_frontier_usd == 1.0,
+    "all-frontier counterfactual = 100k*$5/M + 20k*$25/M = $1.00; got ${to_string(receipt.cost?.estimated_cost_if_all_frontier_usd)}",
+  )
+  const saved = to_float(receipt.cost?.dollars_saved_usd) ?? 0.0
+  assert(
+    saved > 0.959 && saved < 0.961,
+    "dollars_saved = $1.00 - $0.04 = $0.96; got ${to_string(saved)}",
+  )
+  assert(
+    receipt.cost?.source == "catalog_or_fixture_counterfactual",
+    "the live counterfactual should be catalog-sourced; got ${to_string(receipt.cost?.source)}",
+  )
+}
+
+/**
+ * #1858 An unpriced (local) frontier target has no catalog pricing, so the live
+ * counterfactual cannot be computed — the receipt must FALL BACK to
+ * session_totals_only rather than fabricating a savings figure.
+ */
+pipeline test_verification_escalation_no_savings_for_unpriced_frontier(
+  harness: Harness,
+  task: any,
+) {
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    repeated_failed_verify_messages(),
+  )
+  const receipt = burin_verification_escalation_receipt(
+    pick(harness, ["fs", "env"]),
+    status,
+    {provider: "nonexistent-vendor", model: "this-model-has-no-catalog-pricing-zz9"},
+    {session_id: "verify-escalation-unpriced", iteration: 4},
+    {input_tokens: 100000, output_tokens: 20000, cost_usd: 0.04},
+  )
+  assert(
+    receipt.cost?.dollars_saved_usd == nil,
+    "an unpriced frontier target must not produce a fabricated savings figure",
+  )
+  assert(
+    receipt.cost?.source == "session_totals_only",
+    "fall back to session_totals_only without a counterfactual; got ${to_string(receipt.cost?.source)}",
+  )
+}
+
+/**
+ * A free-inference route (local) is priced at zero by Harn's settlement, so the
+ * counterfactual is $0 and can never show savings over the metered run.
+ */
+pipeline test_verification_escalation_free_route_shows_no_savings(harness: Harness, task: any) {
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    repeated_failed_verify_messages(),
+  )
+  const receipt = burin_verification_escalation_receipt(
+    pick(harness, ["fs", "env"]),
+    status,
+    {provider: "local", model: "this-model-has-no-catalog-pricing-zz9"},
+    {session_id: "verify-escalation-free-route", iteration: 4},
+    {input_tokens: 100000, output_tokens: 20000, cost_usd: 0.04},
+  )
+  assert(
+    receipt.cost?.dollars_saved_usd == nil,
+    "a free route must not produce a savings figure; got ${to_string(receipt.cost?.dollars_saved_usd)}",
+  )
+}
+
+/**
+ * #1858 The receipt carries the issue's first-class telemetry fields:
+ * trigger_reason and turns_before_escalation (= the loop iteration at the
+ * escalation boundary), at the top level and inside the nested escalation block.
+ */
+pipeline test_verification_escalation_receipt_carries_turns_and_trigger(
+  harness: Harness,
+  task: any,
+) {
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    repeated_failed_verify_messages(),
+  )
+  const receipt = burin_verification_escalation_receipt(
+    pick(harness, ["fs", "env"]),
+    status,
+    {provider: "anthropic", model: "claude-opus-4-8"},
+    {session_id: "verify-escalation-fields", iteration: 7},
+    {input_tokens: 100000, output_tokens: 20000, cost_usd: 0.04},
+  )
+  assert(
+    receipt.turns_before_escalation == 7,
+    "turns_before_escalation should track the loop iteration; got ${to_string(receipt.turns_before_escalation)}",
+  )
+  assert(
+    receipt.escalation?.turns_before_escalation == 7,
+    "the nested escalation block should also carry turns_before_escalation",
+  )
+  assert(
+    to_string(receipt.trigger_reason ?? "") != "",
+    "trigger_reason should be populated from the structured escalation reason",
+  )
+  assert(
+    receipt.trigger_reason == receipt.reason,
+    "trigger_reason mirrors the structured escalation reason; got ${to_string(receipt.trigger_reason)}",
+  )
+}
+
+pipeline test_verification_escalation_is_single_fire_per_session(harness: Harness, task: any) {
+  const session_id = "verify-escalation-runtime-b"
+  clear_escalation_state(harness.runtime, session_id)
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    repeated_failed_verify_messages(),
+  )
+  const info = {session_id: session_id, iteration: 8, tool_names: ["run"]}
+  const first = burin_verification_escalation_post_turn_callback(
+    harness,
+    info,
+    {model: "claude-opus-4-7"},
+    status,
+  )
+  const second = burin_verification_escalation_post_turn_callback(
+    harness,
+    info,
+    {model: "claude-opus-4-7"},
+    status,
+  )
+  assert(type_of(first) == "dict", "first escalation should fire")
+  assert(second == nil, "same session should not keep reapplying model overrides")
+}
+
+pipeline test_verification_escalation_ignores_missing_override(harness: Harness, task: any) {
+  const session_id = "verify-escalation-runtime-c"
+  clear_escalation_state(harness.runtime, session_id)
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    repeated_failed_verify_messages(),
+  )
+  const result = burin_verification_escalation_post_turn_callback(
+    harness,
+    {session_id: session_id, iteration: 8, tool_names: ["run"]},
+    {},
+    status,
+  )
+  assert(result == nil, "with no smart-model override at all there is nothing to switch to")
+}
+
+pipeline test_verification_escalation_ignores_non_escalating_status(harness: Harness, task: any) {
+  const session_id = "verify-escalation-runtime-d"
+  clear_escalation_state(harness.runtime, session_id)
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    [
+      {role: "tool", name: "edit", content: "Updated src/calc.py"},
+      {role: "tool", name: "run", content: "Command failed: pytest -q\nexit=1"},
+    ],
+  )
+  const result = burin_verification_escalation_post_turn_callback(
+    harness,
+    {session_id: session_id, iteration: 3, tool_names: ["run"]},
+    {model: "claude-opus-4-7"},
+    status,
+  )
+  assert(result == nil, "first failed verification should stay on the cheap lane")
+}
+
+pipeline test_feedback_enrichment_default_off_is_noop_before_escalation(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "src"))
+      harness.fs.write_text(path_join(dir, "src/parser.zig"), feedback_enrichment_probe_source())
+      pin_feedback_enrichment(harness.runtime, nil)
+      const status = with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          burin_completion_verification_status_for_messages(harness, feedback_enrichment_messages())
+        },
+      )
+      const feedback = to_string(status?.feedback ?? "")
+      assert(status?.reason == "failed_verification", "second failed verify stays below escalation")
+      assert(
+        !(status?.escalation_recommended ?? true),
+        "second failed verify must be the below-escalation rung",
+      )
+      assert(
+        !feedback.contains("Enriched verifier feedback"),
+        "default OFF must not append the enrichment block; got:\n${feedback}",
+      )
+    },
+  )
+}
+
+/**
+ * Required-output bullets parse from the eval task contract's
+ * "Create Required Outputs:" section exactly as eval-task-contract.harn
+ * renders it (prose lines skipped, only `- ` bullets collected).
+ */
+pipeline test_required_outputs_parse_from_task_contract(task: any) {
+  const message = join(
+    [
+      "Add a new 'ox status' CLI subcommand.",
+      "",
+      "Eval Runtime Contract:",
+      "- Project root: /tmp/example",
+      "- Verification command: test -f cmd/oxctl/status.go && go test ./...",
+      "- After the verification command succeeds, emit `##DONE##` on its own line.",
+      "",
+      "Create Required Outputs:",
+      "This eval only passes when the paths below exist and contain substantive changes.",
+      "Use edit(...) or scaffold(...) to create or update these files; do not paste file contents in the final response instead of writing them.",
+      "Keep discovery bounded: inspect the referenced implementation and nearby test patterns, then write the required outputs and run verification.",
+      "- cmd/oxctl/status.go",
+      "- internal/daemon/handlers/status.go",
+    ],
+    "\n",
+  )
+  const outputs = completion_gate_required_outputs_from_task(message)
+  assert(
+    outputs == ["cmd/oxctl/status.go", "internal/daemon/handlers/status.go"],
+    "contract bullets should parse as the required outputs; got ${to_string(outputs)}",
+  )
+  assert(
+    len(completion_gate_required_outputs_from_task("plain task, no contract")) == 0,
+    "tasks without the contract marker declare nothing",
+  )
+}
+
+pipeline test_required_outputs_parse_from_session_messages(task: any) {
+  const contract = join(
+    [
+      "Implement the status command.",
+      "",
+      "Create Required Outputs:",
+      "Only these bullet paths count as required outputs.",
+      "- cmd/oxctl/status.go",
+      "- internal/daemon/handlers/status.go",
+    ],
+    "\n",
+  )
+  const outputs = completion_gate_required_outputs_from_messages(
+    [
+      {role: "system", content: "You are a coding agent."},
+      {role: "user", content: contract},
+      {
+        role: "user",
+        content: [
+          {type: "text", text: "Create Required Outputs:\n- pkg/client/status.go"},
+          {type: "text", text: "plain follow-up"},
+        ],
+      },
+      {
+        role: "user",
+        content: {type: "text", text: "Create Required Outputs:\n- pkg/client/render.go"},
+      },
+    ],
+  )
+  assert(
+    outputs
+      == [
+        "cmd/oxctl/status.go",
+        "internal/daemon/handlers/status.go",
+        "pkg/client/status.go",
+        "pkg/client/render.go",
+      ],
+    "session messages should expose required output bullets; got ${to_string(outputs)}",
+  )
+}
+
+/**
+ * The deterministic completion gate vetoes a no-write completion when the
+ * declared required outputs are missing on disk. With nothing declared, a
+ * no-write completion stays OK so interactive runs are unaffected.
+ */
+pipeline test_no_write_completion_vetoed_when_required_outputs_missing(
+  harness: Harness,
+  task: any,
+) {
+  const missing = completion_gate_missing_required_outputs(
+    harness,
+    ["definitely/not/a/real/path_zz9.go", "also/missing/handler_zz9.go"],
+  )
+  assert(
+    missing == ["definitely/not/a/real/path_zz9.go", "also/missing/handler_zz9.go"],
+    "nonexistent declared outputs should report missing; got ${to_string(missing)}",
+  )
+  assert(
+    len(completion_gate_missing_required_outputs(harness, [])) == 0,
+    "no declared outputs -> nothing missing",
+  )
+  assert(
+    len(completion_gate_missing_required_outputs(harness, ["", "   "])) == 0,
+    "blank declared entries are ignored",
+  )
+  // A no-write transcript with nothing declared still completes OK (the
+  // pipeline input in the test environment declares no required outputs).
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    [{role: "tool", name: "look", content: "[result of look]\nOutline of cli/root.go"}],
+  )
+  assert(status?.ok, "no-write with no declared outputs stays ok: ${json_stringify(status)}")
+  assert(
+    status?.reason == "no_workspace_write",
+    "reason should stay no_workspace_write; got ${to_string(status?.reason)}",
+  )
+}
+
+/**
+ * An unparsed tool call in the final assistant text (chat-template XML or a
+ * bare canonical call opener) is vetoed with re-emit coaching — observed
+ * live: a native-format run wrote both required files, then emitted its last
+ * edit as `<tool_call><function=edit>...` plain text and ended FAIL. Prose
+ * that merely mentions tools stays completable.
+ */
+pipeline test_unparsed_tool_call_in_final_text_is_vetoed(harness: Harness, task: any) {
+  const leak = burin_completion_verification_status(
+    harness,
+    {
+      transcript: "[]",
+      text:
+        "<tool_call>\n<function=edit>\n<parameter=action>\ncreate\n</parameter>\n</function>\n</tool_call>",
+      stop_reason: "end_turn",
+    },
+  )
+  assert(!(leak?.ok ?? true), "XML-template tool-call text must veto completion")
+  assert(
+    leak?.reason == "unparsed_tool_call_in_final_text",
+    "veto reason should name the unparsed tool call; got ${to_string(leak?.reason)}",
+  )
+  assert(
+    (leak?.feedback ?? "").contains("Re-issue it as a real tool call"),
+    "feedback should coach re-emitting the call",
+  )
+  const canonical = burin_completion_verification_status(
+    harness,
+    {
+      transcript: "[]",
+      text: "edit({ path: \"a.go\", action: \"create\" })",
+      stop_reason: "end_turn",
+    },
+  )
+  assert(!(canonical?.ok ?? true), "bare canonical call opener at line start must veto")
+  const prose = burin_completion_verification_status(
+    harness,
+    {
+      transcript: "[]",
+      text: "Done. I used edit(...) to create the handler and run(...) to verify; all tests pass.",
+      stop_reason: "end_turn",
+    },
+  )
+  assert(prose?.ok, "prose about tools must NOT veto: ${json_stringify(prose)}")
+}
+
+/**
+ * #2117 vet finding b: the unparsed-tool-call veto must not fire on a run whose
+ * verification already PASSED after its last write — a final summary that
+ * QUOTES `<tool_call>` markup (or an `edit({` line) is documentation of work
+ * already verified, not a dropped call. The write/verify accounting is computed
+ * FIRST and the text-leak scan is skipped when verification_after_last_write.
+ */
+pipeline test_verified_passed_run_quoting_markup_completes(harness: Harness, task: any) {
+  const status = burin_completion_verification_status(
+    harness,
+    {
+      transcript: json_stringify(
+        [
+          {role: "tool", name: "edit", content: "Updated src/calc.py"},
+          {role: "tool", name: "run", content: "Command succeeded: pytest -q\n3 passed"},
+        ],
+      ),
+      text:
+        "All tests pass. The final change was applied with:\n<tool_call>\nedit({ path: \"src/calc.py\" })\n</tool_call>",
+      stop_reason: "end_turn",
+    },
+  )
+  assert(status?.ok, "a verified-passed run quoting markup is done: ${json_stringify(status)}")
+  assert(
+    status?.reason == "verified_after_write",
+    "the success keeps its verified reason; got ${to_string(status?.reason)}",
+  )
+}
+
+/**
+ * #2117 vet finding b, fence exemption: tool-call markup INSIDE a ``` fenced
+ * block is a quoted example, not an unexecuted call — stripped before the
+ * markup scan. UNFENCED markup in an unverified run still vetoes.
+ */
+pipeline test_fenced_markup_exempt_unfenced_still_vetoes(harness: Harness, task: any) {
+  const fenced = burin_completion_verification_status(
+    harness,
+    {
+      transcript: "[]",
+      text:
+        "Here is the exact call I would use:\n```\nedit({ path: \"a.go\", action: \"create\" })\n```\nLet me know if you want it applied.",
+      stop_reason: "end_turn",
+    },
+  )
+  assert(fenced?.ok, "markup inside a ``` fence must not veto: ${json_stringify(fenced)}")
+  const unfenced = burin_completion_verification_status(
+    harness,
+    {
+      transcript: json_stringify([{role: "tool", name: "edit", content: "Updated src/calc.py"}]),
+      text: "Applying the last change now:\nedit({ path: \"src/calc.py\", action: \"replace\" })",
+      stop_reason: "end_turn",
+    },
+  )
+  assert(!(unfenced?.ok ?? true), "unfenced markup in an unverified run still vetoes")
+  assert(
+    unfenced?.reason == "unparsed_tool_call_in_final_text",
+    "the veto names the unparsed call; got ${to_string(unfenced?.reason)}",
+  )
+  assert(unfenced?.saw_write, "the reordered veto now carries the real write accounting")
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// agent.verify_failure_shape_cue (default ON): branch the verify-failure cue
+// on failure SHAPE — keep the "fix that specific line" cue for a readable
+// code-defect signal, swap in an environment-shaped cue when the run produced
+// NO test output. The store override pins the flag without env/disk.
+
+// -------------------------------------------------------------------------------------------------
+
+const _: string = "burin.verify_failure_shape_cue.test_variant_override"
+
+const _: string = "fix that specific line"
+
+const _: string = "produced no test output"
+
+const _: string = "blocked by command policy before it executed"
+
+/**
+ * FENCE STATE-MACHINE GUARD (bc#5560 review, F2). `completion_gate_strip_fenced_blocks`
+ * is the ONLY quoting protection the `unparsed_tool_call_in_final_text` veto has,
+ * and it feeds three other live consumers (`looks_like_unparsed_tool_attempt`,
+ * `looks_like_unfinished_tool_intent`, and the eval turn classifier). Its fence
+ * state must therefore stay balanced: every ``` line is a delimiter and toggles.
+ *
+ * A rejected attempt to treat an info-string-tagged fence (` ```tool `) as
+ * CONTENT emitted the marker line without toggling, which left the state machine
+ * INVERTED after a balanced block — the closing ``` then read as an OPENER and
+ * silently swallowed the entire remainder of the message for every consumer.
+ * These assertions are the falsifier for that class; they must keep holding no
+ * matter what vocabulary the detector later grows.
+ */
+pipeline test_strip_fenced_blocks_keeps_state_balanced_after_tagged_fence(task: any) {
+  // The reviewer's one-shot falsifier: content AFTER a balanced tagged fence
+  // must survive. The inverted state machine dropped "B" entirely.
+  const balanced = "A:\n```tool\n{}\n```\nB"
+  const stripped = completion_gate_strip_fenced_blocks(balanced)
+  assert(
+    stripped.contains("B"),
+    "content after a balanced ```tool fence must survive stripping; got:\n${stripped}",
+  )
+  assert(
+    stripped.contains("A:"),
+    "content before the fence must survive stripping; got:\n${stripped}",
+  )
+  // Balance must hold across several tagged fences, not just one.
+  const repeated = "head\n```tool\n{}\n```\nmiddle\n```tool\n{}\n```\ntail"
+  const repeated_stripped = completion_gate_strip_fenced_blocks(repeated)
+  assert(
+    repeated_stripped.contains("middle") && repeated_stripped.contains("tail"),
+    "content between and after repeated tagged fences must survive; got:\n${repeated_stripped}",
+  )
+}
+
+/**
+ * QUOTED-MARKUP LEAK GUARD (bc#5560 review, F2). No ``` line may ever survive
+ * `completion_gate_strip_fenced_blocks`. Every fence line is a delimiter, so the
+ * output is prose only.
+ *
+ * A rejected attempt to widen the detector emitted info-string-tagged fence lines
+ * (` ```tool `) as CONTENT so a later branch could match them. Because that
+ * branch ran ahead of the in-fence guard, it also emitted markers found INSIDE an
+ * open quote, so a run that merely EXPLAINED a dropped call could be vetoed for
+ * quoting one. Asserting "no fence line survives" is the precise falsifier for
+ * that whole class, and it holds independently of what vocabulary the detector
+ * later grows.
+ *
+ * Scope note: the pass is a naive toggler, so with a fence quoted INSIDE another
+ * fence the open/close pairing shifts and an inner body can sit outside the
+ * quote. That is long-standing behaviour, not asserted here either way, and it is
+ * harmless while the detector matches none of the shapes such a body carries. It
+ * becomes a false-positive vector the moment the live veto's vocabulary widens,
+ * which is why bc#5567 owns that change behind a flag.
+ */
+pipeline test_strip_fenced_blocks_does_not_leak_fence_markers(task: any) {
+  const quoted =
+    "Here is the call that was dropped:\n```tool\n{ \"name\": \"edit\" }\n```\nThat is why it never ran."
+  const stripped = completion_gate_strip_fenced_blocks(quoted)
+  for line in split(stripped, "\n") {
+    assert(
+      !line.trim().starts_with("```"),
+      "no fence line may survive stripping, tagged or not; got:\n${stripped}",
+    )
+  }
+  assert(
+    stripped.contains("That is why it never ran."),
+    "prose after the fence must survive; got:\n${stripped}",
+  )
+  // A fenced canonical `<tool_call>` quote is documentation, not a dropped call:
+  // the detector must stay quiet on it. This is the guarantee the veto's
+  // quoting escape rests on.
+  const quoted_canonical =
+    "I already applied this:\n```\n<tool_call>\nedit({ path: \"a.rs\" })\n</tool_call>\n```\nDone."
+  assert(
+    !completion_gate_text_looks_like_tool_call(
+      completion_gate_strip_fenced_blocks(quoted_canonical),
+    ),
+    "a fenced canonical tool_call quote must not trip the detector",
+  )
+}

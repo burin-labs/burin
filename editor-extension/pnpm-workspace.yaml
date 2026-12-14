@@ -1,0 +1,36 @@
+nodeLinker: hoisted
+enableGlobalVirtualStore: false
+optimisticRepeatInstall: false
+allowBuilds:
+  # `@vscode/vsce-sign` runs `postinstall: node ./src/postinstall.js`. It
+  # compiles nothing, and on the normal path fetches nothing: it resolves the
+  # platform-specific optional dependency `@vscode/vsce-sign-<platform>-<arch>`
+  # that this lockfile already pins, copies its `bin/vsce-sign` binary into the
+  # package's own `bin/`, and sets the executable bit off Windows. Only when
+  # that optional dependency is absent, which is what `--no-optional`
+  # produces, does it fall back to shelling out to `npm install` for that one
+  # package and then to downloading its tarball from registry.npmjs.org. It is
+  # admitted because packaging this extension is this project's job, and
+  # `vsce package` needs that binary in place.
+  #
+  # Keyed by NAME, not by version. This entry read `@vscode/vsce-sign@2.0.9`,
+  # so the first release past 2.0.9 fell outside it and `pnpm install` refused
+  # with ERR_PNPM_IGNORED_BUILDS, failing the extension job on a bump that
+  # changed nothing about the script. A version-pinned allowance re-asks the
+  # same question every release and answers it by breaking CI.
+  "@vscode/vsce-sign": true
+overrides:
+  # GHSA-g3hv-75wg-m249: development consumers still request minimatch 10.
+  "minimatch@^10": "^11.0.1"
+  brace-expansion: "^5.0.12"
+  fast-uri: "^3.1.7"
+  # VSCE's typed-rest-client range permits this first non-vulnerable release.
+  qs: "^6.16.1"
+  undici: "^7.29.0"
+  # GHSA for msal-node below 7.1.0. @azure/identity 4.14.0 (latest) declares
+  # `@azure/msal-node: ^6.0.0`, so no upstream release resolves it. The
+  # package is reached only through @vscode/vsce, a packaging devDependency.
+  "@azure/msal-node": "^7.1.0"
+minimumReleaseAgeExclude:
+  - js-yaml@4.3.1
+  - fast-uri@3.1.7

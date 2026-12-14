@@ -1,0 +1,99 @@
+import { with_llm_mocks } from "std/testing"
+import { COMPACTION_CALL_ROLE } from "../../pipelines/lib/runtime/call-roles"
+
+// Paired summarized/masking controls over the compaction execution boundary.
+//
+// A 2026-08-30 smoke recorded four served `claude-sonnet-5` compaction calls
+// that returned 20,174 characters of summary while every receipt claimed
+// masking with no summary — leaving it unknowable whether the summaries were
+// used or discarded, and whether the spend bought anything. These two arms pin
+// the answer: the summarized arm proves the paid-for summary is the text that
+// enters the transcript, and both arms prove the receipt names the strategy
+// that actually ran and measures the summary it produced.
+const SUMMARY_MARKER: string = "SUMMARY-MARKER the agent ran commands and noted results."
+
+fn seed_bulky_session(agent: HarnessAgent, session_id: string, turns: int) -> nil {
+  let idx = 0
+  while idx < turns {
+    agent.inject(session_id, {role: "user", content: "request ${to_string(idx)}"})
+    agent.inject(
+      session_id,
+      {
+        role: "tool",
+        name: "run",
+        tool_call_id: "tc${to_string(idx)}",
+        content: "command output line ${to_string(idx)} " + "x" * 3000,
+      },
+    )
+    agent.inject(session_id, {role: "assistant", content: "noted ${to_string(idx)}"})
+    idx = idx + 1
+  }
+  return nil
+}
+
+fn compact_seeded_session(
+  harness: {random: HarnessRandom, agent: HarnessAgent},
+  strategy: string,
+) -> dict {
+  const session = harness.agent.open("compaction-receipt-" + harness.random.uuid())
+  harness.agent.reset(session)
+  seed_bulky_session(harness.agent, session, 8)
+  return harness.agent.transcript_auto_compact(
+    harness.agent.session_messages(session),
+    {
+      compact_strategy: strategy,
+      keep_last: 2,
+      compact_threshold: 1,
+      provider: "anthropic",
+      model: "claude-sonnet-5",
+    },
+  )
+}
+
+pipeline test_llm_compaction_inserts_the_summary_it_paid_for(harness: Harness) {
+  const run = with_llm_mocks(
+    harness.llm,
+    [{text: SUMMARY_MARKER}],
+    { ->
+      const result = compact_seeded_session(pick(harness, ["random", "agent"]), "llm")
+      return {result: result, calls: harness.llm.mock_calls()}
+    },
+  )
+  const result = run.result
+  const receipt = result?.receipt
+  // The call-record leg: the one served call carries the role Burin's eval
+  // telemetry reconciles receipts against, read off Harn's stamp, not a copy.
+  assert(len(run.calls) == 1, "the summarized arm serves exactly one provider call")
+  assert(
+    run.calls[0]?.mock_scope == COMPACTION_CALL_ROLE,
+    "Harn stamps the compaction call role Burin reconciles against, got ${to_string(run.calls[0]?.mock_scope)}",
+  )
+  assert(result?.archived > 0, "the summarized arm archives real history")
+  assert(
+    contains(to_string(result?.summary ?? ""), SUMMARY_MARKER),
+    "the served summary is the text compaction inserts, not a discarded draft",
+  )
+  assert(
+    contains(to_string(result?.messages[0]?.content ?? ""), SUMMARY_MARKER),
+    "the served summary reaches the live transcript",
+  )
+  assert(receipt?.engine_strategy == "llm", "the receipt names the strategy that actually ran")
+  assert(receipt?.requested_strategy == "llm", "the receipt keeps the request intent")
+  assert(
+    receipt?.source_measurement?.summary_bytes == len(to_string(result?.summary ?? "")),
+    "the receipt measures the summary it inserted",
+  )
+}
+
+pipeline test_observation_mask_compaction_reports_its_own_strategy(harness: Harness) {
+  const result = compact_seeded_session(pick(harness, ["random", "agent"]), "observation_mask")
+  const receipt = result?.receipt
+  assert(result?.archived > 0, "the masking arm archives real history")
+  assert(receipt?.engine_strategy == "observation_mask", "the masking arm names its own strategy")
+  assert(receipt?.requested_strategy == "observation_mask", "the masking arm keeps its request")
+  assert(receipt?.recap != nil, "only the masking arm spends a recap budget")
+  assert(
+    receipt?.source_measurement?.summary_bytes == len(to_string(result?.summary ?? "")),
+    "the masking arm measures its own recap",
+  )
+}

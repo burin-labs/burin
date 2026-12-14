@@ -1,0 +1,35 @@
+import { command_run } from "std/command"
+import { shell_quote } from "std/runtime"
+
+/** Compute a file SHA-256 with the platform toolchain, returning nil on failure. */
+pub fn sha256_file(harness: {fs: HarnessFs, tools: HarnessTools}, path: any) {
+  const resolved = trim(to_string(path ?? ""))
+  if resolved == "" || !harness.fs.exists(resolved) {
+    return nil
+  }
+  const quoted = shell_quote(resolved)
+  const child = command_run(
+    harness.tools,
+    {
+      mode: "shell",
+      command: "if command -v shasum >/dev/null 2>&1; then shasum -a 256 "
+        + quoted
+        + "; elif command -v sha256sum >/dev/null 2>&1; then sha256sum "
+        + quoted
+        + "; else exit 127; fi",
+      cwd: ".",
+      capture: {max_inline_bytes: 20000},
+    },
+    {timeout_ms: 30000},
+  )
+  if !(child?.success ?? false) {
+    return nil
+  }
+  const captures = regex_captures("^([0-9a-fA-F]{64})\\b", trim(to_string(child?.stdout ?? "")))
+    ?? []
+  if len(captures) == 0 {
+    return nil
+  }
+  const groups = captures[0]?.groups ?? []
+  return to_string(groups[0] ?? "").lower()
+}

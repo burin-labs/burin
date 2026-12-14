@@ -1,0 +1,13 @@
+// Closed host adapter for Harn-owned deterministic context-digest synthesis.
+import { synthesize_context_digests } from "../lib/context/digest-synthesis"
+import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
+
+pipeline context_digest_synthesis(harness: Harness) {
+  const input = host_pipeline_input(harness.env) ?? {}
+  const digests = try {
+    synthesize_context_digests(harness, input)
+  } catch {
+    []
+  }
+  host_set_result(harness, json_stringify({digests: digests}))
+}

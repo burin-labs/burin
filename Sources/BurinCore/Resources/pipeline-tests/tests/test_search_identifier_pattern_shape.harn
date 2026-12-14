@@ -1,0 +1,219 @@
+// test_search_identifier_pattern_shape.harn
+//
+// Pins burin-code #8998: `search({ intent: "identifier" })` must not answer
+// "No matches" to a pattern it could never have matched.
+//
+// The mode is an exact lookup in the inverted word index, so a pattern with
+// regex alternation names no identifier and the lookup is empty by
+// construction. In the dogfood session that empty result arrived under a
+// success glyph, the agent read it as "this repository has no review code",
+// and spent the rest of the turn guessing filenames — in burin-code, where
+// `review` appears in hundreds of places. A categorically wrong query has to
+// be distinguishable from a real absence.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_codeindex_ensure_initialised } from "../../pipelines/lib/host/codeindex"
+import { agent_search, search_result_metadata } from "../../pipelines/lib/host/tools"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+
+/** Run `agent_search` with the project root mocked to `root` (the proven seam). */
+fn search_in(harness: Harness, root: string, params: dict) -> string {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  const out = to_string(
+    with_capability_fixtures(
+      harness.testing,
+      [{capability: "workspace", method: "project_root", result: root}],
+      { _ -> agent_search(harness, params) },
+    ),
+  )
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return out
+}
+
+// A regex pattern under the identifier intent, against a BUILT index holding
+// the words. The built index is what makes this a test of the pattern shape
+// rather than of the unbuilt-index fallback: with the index healthy, the only
+// reason the lookup cannot answer is the question it was asked.
+@serial(group: "codeindex")
+pipeline test_a_regex_pattern_is_not_answered_as_an_absent_identifier(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(
+        path_join(dir, "review.swift"),
+        "func readPullRequestDiff() -> String { return \"diff\" }\n",
+      )
+      const _ = host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const result = search_in(
+        harness,
+        dir,
+        {intent: "identifier", query: "diff|pull request|review|PR"},
+      )
+      assert(
+        !result.starts_with("No matches"),
+        "a pattern the mode cannot match must not be answered as an absence; got: ${result[0:200]}",
+      )
+      assert(
+        result.contains("review.swift"),
+        "the query must still be served, as a text search; got: ${result[0:200]}",
+      )
+      assert(
+        result.contains("identifier search matches whole identifiers only"),
+        "the caller must be told which mode ran and why; got: ${result[0:200]}",
+      )
+      const metadata = search_result_metadata(result) ?? {}
+      assert(
+        metadata?.fallback_reason == "pattern_not_an_identifier",
+        "the degradation fact must name the shape, not the index; got: ${to_string(metadata)}",
+      )
+      assert(
+        metadata?.requested_mode == "identifier" && metadata?.effective_mode == "text",
+        "the fact must record identifier->text degradation; got: ${to_string(metadata)}",
+      )
+      assert(
+        metadata?.index_state != "unavailable_unbuilt",
+        "a healthy index must not be blamed for a malformed question; got: ${to_string(metadata)}",
+      )
+    },
+  )
+}
+
+// THE POSITIVE CONTROL. A check that refuses every identifier query would pass
+// the test above while destroying the mode: a real identifier, genuinely
+// absent from a built index, must still get the real "No matches" with no
+// degradation fact attached.
+@serial(group: "codeindex")
+pipeline test_a_real_identifier_still_gets_a_real_no_match(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(
+        path_join(dir, "alpha.go"),
+        join(["package alpha", "func GreetAlpha() string { return \"hi\" }", ""], "\n"),
+      )
+      const _ = host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const result = search_in(
+        harness,
+        dir,
+        {intent: "identifier", query: "definitely_absent_symbol_xyz"},
+      )
+      assert(
+        result.starts_with("No matches for"),
+        "an identifier-shaped query keeps the real no-match; got: ${result[0:200]}",
+      )
+      const metadata = search_result_metadata(result) ?? {}
+      assert(
+        (metadata?.fallback_reason ?? "") != "pattern_not_an_identifier",
+        "a well-formed identifier must not be reported as malformed; got: ${to_string(metadata)}",
+      )
+    },
+  )
+}
+
+// The other side of the same control: an identifier that IS present must still
+// come back from the index, so the shape gate cannot be passing by sending
+// everything to text search.
+@serial(group: "codeindex")
+pipeline test_a_present_identifier_is_still_answered_by_the_index(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "notif.swift"), "let notification = makeToast()\n")
+      const _ = host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const result = search_in(harness, dir, {intent: "identifier", query: "notification"})
+      assert(
+        result.contains("notif.swift"),
+        "a present identifier must still be found; got: ${result[0:200]}",
+      )
+      const metadata = search_result_metadata(result) ?? {}
+      assert(
+        (metadata?.search_mode ?? "") != "text_fallback",
+        "an answered lookup must not be tagged as a fallback; got: ${to_string(metadata)}",
+      )
+    },
+  )
+}
+
+// The notice trails the result instead of leading it, and that placement is
+// load-bearing: the futile-retry guard, the literal retry, and the q-mode
+// summariser all classify a search by its FIRST line. A notice in front of
+// "No matches found" would make an empty fallback read as a result with hits
+// and silently disarm all three.
+@serial(group: "codeindex")
+pipeline test_an_empty_fallback_still_leads_with_the_no_match_marker(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "alpha.go"), "package alpha\n")
+      const _ = host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const result = search_in(harness, dir, {intent: "identifier", query: "zzz_absent|qqq_absent"})
+      assert(
+        result.trim().starts_with("No matches found"),
+        "an empty fallback must still lead with the marker consumers read; got: ${result[0:200]}",
+      )
+      assert(
+        result.contains("identifier search matches whole identifiers only"),
+        "the notice must still be present, just not in front; got: ${result[0:200]}",
+      )
+      const metadata = search_result_metadata(result) ?? {}
+      assert(
+        metadata?.fallback_reason == "pattern_not_an_identifier",
+        "the degradation fact must survive the empty case; got: ${to_string(metadata)}",
+      )
+    },
+  )
+}
+
+// The review finding on 9029, as its own control. The shape check trimmed for
+// validation and accepted a `$` sigil, then handed the ORIGINAL string to an
+// index that stores neither surrounding spaces nor sigils, so a padded or
+// `$`-prefixed name read "No matches" while the bare name was right there and
+// the identifier path claimed to have answered.
+@serial(group: "codeindex")
+pipeline test_a_padded_or_sigil_prefixed_name_finds_the_stored_token(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(
+        path_join(dir, "main.js"),
+        "const $foo = 1\nlet notification = makeToast()\n",
+      )
+      const _ = host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const padded = search_in(harness, dir, {intent: "identifier", query: " notification "})
+      assert(
+        padded.contains("main.js"),
+        "a padded name must find the stored token; got: ${padded[0:200]}",
+      )
+      const sigil = search_in(harness, dir, {intent: "identifier", query: "$foo"})
+      assert(
+        sigil.contains("main.js"),
+        "the index stores `foo`, so `$foo` must find it; got: ${sigil[0:200]}",
+      )
+    },
+  )
+}
+
+// The index skips tokens shorter than two characters, so a one-letter lookup
+// can never hit however well-formed it looks. That is a degradation, not an
+// absence, and it takes the text fallback with its reason like any other
+// question the mode cannot answer.
+@serial(group: "codeindex")
+pipeline test_a_single_character_name_is_not_answered_as_absent(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "loop.go"), "for i := 0; i < 3; i++ {}\n")
+      const _ = host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const result = search_in(harness, dir, {intent: "identifier", query: "i"})
+      const metadata = search_result_metadata(result) ?? {}
+      assert(
+        metadata?.fallback_reason == "pattern_not_an_identifier",
+        "a token the index cannot store must degrade, not answer; got: ${to_string(metadata)}",
+      )
+    },
+  )
+}

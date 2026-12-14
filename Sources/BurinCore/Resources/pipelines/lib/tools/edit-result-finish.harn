@@ -1,0 +1,64 @@
+import { review_changeset_record } from "../runtime/review-changeset"
+import "../types/edit-dispatch"
+import { edit_result_with_verify_cadence_feedback } from "./edit-cadence-feedback"
+import { unchecked_edit_next_step } from "./post-edit-diagnostics"
+import { auto_format_edited_file } from "./post-edit-format"
+import { precise_edit_file_proof, precise_edit_proof_feedback } from "./precise-edit-proof"
+import { append_batch_snapshot_to_result } from "./result-format"
+
+/** Keep formatter feedback in both the full batch result and its compact proof. */
+pub fn formatted_batch_edit_result(
+  harness: Harness,
+  path: string,
+  op_count: int,
+  edited_ranges: list,
+) -> {text: string, proof_note: string} {
+  const note = auto_format_edited_file(harness, path).note
+  return {
+    text: append_batch_snapshot_to_result(
+      harness,
+      "Applied ${op_count} ops to ${path}${note}",
+      path,
+      edited_ranges,
+    ),
+    proof_note: note,
+  }
+}
+
+pub type CommittedEditContext = {
+  path: string,
+  existed_before: bool,
+  before: string,
+  proof_note: string,
+}
+
+/** Record committed bytes and render one result after cadence feedback is known. */
+pub fn finish_edit_dispatch_result(
+  harness: Harness,
+  result: EditDispatchResult,
+  context: CommittedEditContext,
+) -> EditDispatchResult {
+  if result.edit_outcome.mutation_status == "applied" {
+    review_changeset_record(harness, context.path, context.existed_before, context.before)
+  }
+  const feedback = edit_result_with_verify_cadence_feedback(harness, result)
+  if result.edit_outcome.mutation_status != "applied" {
+    return feedback
+  }
+  const proof = precise_edit_file_proof(harness, context.path, context.before)
+  if proof == nil {
+    return feedback
+  }
+  const status = result.edit_outcome.post_edit_check_status
+  const next_step = status == "unchecked" ? "\n${unchecked_edit_next_step(harness)}" : ""
+  const warnings = status == "blocking" || status == "advisory" ? feedback.text : context.proof_note
+    + next_step
+    + substring(feedback.text, len(result.text))
+  const proof_feedback = precise_edit_proof_feedback(
+    harness,
+    proof,
+    "Edited ${context.path}",
+    warnings,
+  )
+  return proof_feedback == nil ? feedback : feedback + proof_feedback
+}

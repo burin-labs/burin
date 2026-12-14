@@ -1,0 +1,295 @@
+import { agent_session_messages } from "std/agent/state"
+import { agent_run_format_result } from "../../host/run-format"
+import { as_dict } from "../../types/coerce"
+import {
+  host_verification_pending_write,
+  host_verification_result_for_session,
+} from "../../types/host-verification"
+import { emit_verification_mechanism_receipt_once } from "../verification-mechanism-receipts"
+import { verify_oracle_exit_authority_receipt_kind } from "../verify-observable-registry"
+import { read_pending_verifier } from "./background"
+import { read_pending_evidence, store_pending_observations } from "./history"
+import {
+  remember_session_failed_check,
+  remember_session_write,
+  remember_session_written_paths,
+} from "./history"
+import {
+  completion_gate_command_satisfies_declared,
+  completion_gate_transcript_messages,
+} from "./messages"
+import {
+  EvidenceHistory,
+  EvidenceObservation,
+  EvidenceState,
+  SessionEvidence,
+  UnattributedWrite,
+  VerificationRules,
+} from "./model"
+import { next_observation_position, observation, observations } from "./read-results"
+import { apply_host_result, apply_observation, build_evidence } from "./reducer"
+import { paths_change_source, session_changed_paths } from "./writes"
+
+/** Match tool results before and after they are saved. */
+fn same_observation(left: EvidenceObservation, right: EvidenceObservation) -> bool {
+  if left.call_id && right.call_id {
+    return left.identity == right.identity
+  }
+  return left.identity == right.identity
+    || (left.write == right.write
+      && left.command == right.command
+      && left.goal_satisfied == right.goal_satisfied)
+}
+
+/** Remove results already saved. Results without call IDs must match the end in order. */
+pub fn remove_saved_observations(
+  saved: list<EvidenceObservation>,
+  pending: list<EvidenceObservation>,
+) -> list<EvidenceObservation> {
+  if len(pending) > 0 && len(pending) <= len(saved) {
+    let matched = true
+    let index = 0
+    for fact in pending {
+      const stored = saved[len(saved) - len(pending) + index]
+      guard stored else {
+        return pending
+      }
+      matched = matched && same_observation(fact, stored)
+      index = index + 1
+    }
+    if matched {
+      return []
+    }
+  }
+  return pending.filter({ fact -> !saved.any({ stored -> stored.identity == fact.identity }) })
+    .to_list()
+}
+
+type DeclaredHandles = {current: list<string>, stale: list<string>}
+
+/** Unsettled declared-verifier handles, split by whether a later write made them stale. */
+fn declared_handles(state: EvidenceState) -> DeclaredHandles {
+  const declared = state.pending.filter({ handle -> handle.is_declared_check }).to_list()
+  const current = { handle -> handle.source_write_count == state.evidence.source_write_count }
+  return {
+    current: declared.filter(current).map({ handle -> handle.handle }).to_list(),
+    stale: declared.filter({ handle -> !current(handle) }).map({ handle -> handle.handle })
+      .to_list(),
+  }
+}
+
+pub type DeclaredVerifierRuns = {running: string, stale_running: list<string>}
+
+/**
+ * The declared verifier's live background runs, read without recording
+ * anything: `running` is the one the latest write is waiting on, the same fact
+ * the completion gate reads as `running_declared_verifier_handle`.
+ */
+pub fn declared_verifier_runs(
+  harness: Harness,
+  session_id: string,
+  declared_command: string,
+) -> DeclaredVerifierRuns {
+  if session_id == "" || declared_command == "" {
+    return {running: "", stale_running: []}
+  }
+  const rules = VerificationRules {
+    declared_command: declared_command,
+    project_command: "",
+    host_run_verification: false,
+    max_change_credit: 0,
+  }
+  const saved = saved_observations(harness, session_id, rules)
+  const pending = remove_saved_observations(
+    saved,
+    read_pending_evidence(harness.runtime, session_id).observations,
+  )
+  const handles = declared_handles(build_evidence(harness, saved + pending, rules))
+  return {
+    running: read_pending_verifier(harness.tools, handles.current).running_handle,
+    stale_running: handles.stale.filter(
+      { handle -> read_pending_verifier(harness.tools, [handle]).running_handle != "" },
+    )
+      .to_list(),
+  }
+}
+
+/**
+ * Join saved messages, results waiting to be saved, and host-run checks.
+ * Diff paths are repository-relative; a write tool's may be project-relative.
+ * A tool write counts only when it came after position `after`.
+ */
+fn reported_by_write_tool(path: string, writes: dict, after: int) -> bool {
+  return writes.keys().any(
+    { written ->
+      const raw = to_string(written).trim()
+      const tail = if raw.starts_with("./") {
+        raw[2:]
+      } else {
+        raw
+      }
+      writes[written] > after && tail != "" && (path == tail || path.ends_with("/" + tail))
+    },
+  )
+}
+
+/** Evidence that would let the gate pass: a green verification, or a document-only write. */
+fn would_pass(state: EvidenceState) -> bool {
+  return state.evidence.verification_after_last_write
+    || (state.evidence.saw_write && !state.saw_non_document_write)
+}
+
+pub fn session_evidence(
+  harness: Harness,
+  payload: dict,
+  rules: VerificationRules,
+  session_id: string,
+) -> SessionEvidence {
+  const declared_command = rules.declared_command
+  const saved = observations(
+    harness,
+    completion_gate_transcript_messages(payload),
+    rules,
+    "transcript",
+  )
+  const pending_read = read_pending_evidence(harness.runtime, session_id)
+  const pending = remove_saved_observations(saved, pending_read.observations)
+  store_pending_observations(harness.runtime, session_id, pending)
+  const history = EvidenceHistory {
+    saw_write: remember_session_write(harness.runtime, session_id, false),
+    pending_status: pending_read.status,
+  }
+  let state = build_evidence(harness, saved + pending, rules, history)
+  // A shell command reports no paths, whatever it wrote (`sed -i`, `python -c`,
+  // a codemod). The session's workspace diff is placed at the latest command
+  // that could have written it, less paths a write tool reported after that
+  // command. A path a tool wrote earlier may have been rewritten by the shell.
+  // A diff that cannot rule a change out, after a command that could write,
+  // is a source write of unknown paths there: verification must follow it.
+  // Uncertainty alone is kept only when it voids what would pass (a green
+  // verification, or the document-only completion). A red or missing verdict
+  // keeps its own reason and feedback, and a verifier that is itself the
+  // uncertain command still covers it.
+  const writer = if state.writer_run_position >= 0 {
+    state.writer_run_position
+  } else {
+    state.last_run_position
+  }
+  if writer >= 0 {
+    const diff = session_changed_paths(harness, session_id)
+    const changed = diff.paths.filter(
+      { path ->
+        !reported_by_write_tool(path, state.tool_write_positions, state.writer_run_position)
+      },
+    )
+      .to_list()
+    const uncertain = diff.uncertain && state.writer_run_position >= 0
+    if len(changed) > 0 || uncertain {
+      let attributed = rules
+      attributed.unattributed_write = UnattributedWrite {
+        position: writer,
+        paths: changed,
+        touches_source: uncertain || paths_change_source(harness, changed),
+      }
+      const credited = build_evidence(harness, saved + pending, attributed, history)
+      if len(changed) > 0 || (would_pass(state) && !would_pass(credited)) {
+        state = credited
+      }
+    }
+  }
+  if (saved + pending).any({ fact -> fact.command?.trusted_exit_used ?? false }) {
+    for status in ["opportunity", "exempted"] {
+      emit_verification_mechanism_receipt_once(
+        pick(harness, ["agent", "runtime"]),
+        session_id,
+        verify_oracle_exit_authority_receipt_kind(),
+        status,
+      )
+    }
+  }
+  if declared_command && !state.evidence.declared_verifier_passed {
+    const settled = read_pending_verifier(harness.tools, declared_handles(state).current)
+    state.evidence.running_declared_verifier_handle = settled.running_handle
+    if settled.passed {
+      // Judge the unawaited run as a fresh verify would: its exit code alone
+      // cannot credit a suite that ran no tests. No pre-run snapshot travels
+      // with the handle, so an incomplete one refuses report-artifact credit
+      // rather than letting an older green report pass as this run's.
+      const verdict = agent_run_format_result(
+        harness,
+        unwrap(settled.settled),
+        {
+          command: declared_command,
+          intent: "test",
+          ecosystem: "",
+          cwd: "",
+          artifact_snapshot: {complete: false, records: []},
+        },
+      )
+      const terminal = observation(
+        harness,
+        {
+          tool_name: "verify",
+          content: verdict.text,
+          command: declared_command,
+          run_outcome: as_dict(verdict.run_outcome),
+          test_outcome: verdict.test_outcome == nil ? nil : as_dict(verdict.test_outcome),
+        },
+        rules,
+        "host",
+        next_observation_position(saved + pending),
+      )
+      if terminal != nil {
+        state = apply_observation(harness, state, terminal, rules)
+      }
+    }
+  }
+  const host_fact = host_verification_result_for_session(harness.runtime, session_id)
+  const pending_write = host_verification_pending_write(harness.runtime, session_id)
+  const applicable_host_fact = if host_fact != nil && declared_command
+    && !completion_gate_command_satisfies_declared(harness, host_fact.command, declared_command) {
+    nil
+  } else {
+    host_fact
+  }
+  state = apply_host_result(state, applicable_host_fact, pending_write)
+  let evidence = state.evidence
+  evidence.saw_write = remember_session_write(harness.runtime, session_id, evidence.saw_write)
+  evidence.saw_failed_check = remember_session_failed_check(
+    harness.runtime,
+    session_id,
+    evidence.saw_failed_check ?? false,
+  )
+  evidence.session_source_written_paths = remember_session_written_paths(
+    harness.runtime,
+    session_id,
+    evidence.source_written_paths,
+  )
+  return evidence
+}
+
+pub fn saved_observations(
+  harness: Harness,
+  session_id: string,
+  rules: VerificationRules,
+) -> list<EvidenceObservation> {
+  const messages = try {
+    agent_session_messages(harness.agent, session_id)
+  } catch {
+    []
+  }
+  return observations(harness, messages, rules, "transcript")
+}
+
+/** Find a command still running after this result batch, using the same state rules. */
+pub fn pending_command_from_results(harness: Harness, results: list) -> string {
+  const rules = VerificationRules {
+    declared_command: "",
+    project_command: "",
+    host_run_verification: false,
+    max_change_credit: 0,
+  }
+  const state = build_evidence(harness, observations(harness, results, rules, "callback"), rules)
+  const pending = state.pending[len(state.pending) - 1]
+  return pending?.handle ?? ""
+}

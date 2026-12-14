@@ -1,0 +1,301 @@
+import { agent_capture_events } from "std/agent/events"
+import { agent_emit_event } from "std/agent/state"
+import { with_scenario } from "std/testing"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { loop_options_for_subagent_mode, run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { ask_text_turn_feedback } from "../../pipelines/lib/runtime/planner-feedback"
+import { verify_cadence_of } from "../../pipelines/lib/runtime/workflow/verify-cadence"
+import { unified_loop_host_mocks, unified_loop_turn_preview } from "./unified_loop_test_helpers"
+
+fn ttft_phases_for(agent: HarnessAgent, session_id: string) -> list {
+  let phases: list = []
+  for event in agent.snapshot(session_id)?.events ?? [] {
+    for candidate in [
+      event,
+      event?.payload,
+      event?.checkpoint,
+      event?.metadata,
+      event?.event?.payload,
+      event?.event?.typed_checkpoint,
+      event?.event?.payload?.typed_checkpoint,
+    ] {
+      if type_of(candidate) == "dict" && candidate?.schema == "burin.ttft_phase.v1" {
+        phases = phases + [candidate?.phase ?? ""]
+        break
+      }
+    }
+  }
+  return phases
+}
+
+fn runtime_preflight_order_for(events: list) -> dict {
+  let receipt_count = 0
+  let receipt_index = nil
+  let first_llm_call_index = nil
+  let receipt = nil
+  for {index, value} in events.enumerate() {
+    const checkpoint = value?.checkpoint
+    if type_of(checkpoint) != "dict" {
+      continue
+    }
+    if checkpoint?.schema == "burin.runtime_preflight.v1" {
+      receipt_count = receipt_count + 1
+      receipt_index = receipt_index ?? index
+      receipt = checkpoint
+    }
+    if checkpoint?.kind == "llm_call_start" {
+      first_llm_call_index = first_llm_call_index ?? index
+    }
+  }
+  return {
+    receipt_count: receipt_count,
+    receipt_index: receipt_index,
+    first_llm_call_index: first_llm_call_index,
+    receipt: receipt,
+  }
+}
+
+pipeline test_unified_loop_ask_mode_allows_text_completion_without_tools(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks({selected_tool_format: "text"}), llm: []},
+    { _ ->
+      const preview = unified_loop_turn_preview(
+        harness,
+        "In one sentence, what is 2+2 and why?",
+        "ask",
+      )
+      const opts = loop_options_for_subagent_mode(harness, "ask", "system")
+      const callback = ask_text_turn_feedback(
+        harness,
+        {iteration: 0, tool_count: 0, visible_text: "2 + 2 is 4."},
+      )
+      assert((preview?.mode ?? "") == "ask", "ask mode should remain selected")
+      assert(!opts?.turn_end_condition, "ask mode should not pay for a terminal completion judge")
+      assert(!opts?.verify_completion_judge, "ask mode should not install a legacy judge")
+      assert(!opts?.loop_until_done, "ask mode should not require a tool loop to stop")
+      assert(callback?.stop, "ask callback should stop on text-only completion")
+      assert(
+        len(harness.llm.mock_calls()) == 0,
+        "ask-mode preview and policy checks must not enter the agent loop",
+      )
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+fn emit_repeat_run_event(agent: HarnessAgent, session_id: string, index: int) -> nil {
+  const call_id = "unified_loop_repeat_${to_string(index)}"
+  agent_emit_event(
+    agent,
+    session_id,
+    "tool_call",
+    {
+      type: "tool_call",
+      tool_call_id: call_id,
+      tool_name: "run",
+      kind: "execute",
+      raw_input: {command: "cargo test"},
+    },
+  )
+  agent_emit_event(
+    agent,
+    session_id,
+    "tool_call_update",
+    {
+      type: "tool_call_update",
+      tool_call_id: call_id,
+      tool_name: "run",
+      status: "completed",
+      mutation_status: "unknown",
+      raw_output: {text: "Command failed: cargo test\n--- FAIL: TestParser"},
+    },
+  )
+  return nil
+}
+
+pipeline test_unified_loop_terminal_callback_wired_for_agent_mode_only(harness: Harness) {
+  const agent_opts = loop_options_for_subagent_mode(
+    harness,
+    "agent",
+    "system",
+    "Update the checkout command.",
+  )
+  assert(agent_opts?.terminal_callback != nil, "agent mode must wire the terminal callback")
+  const ask_opts = loop_options_for_subagent_mode(harness, "ask", "system")
+  assert(
+    ask_opts?.terminal_callback == nil,
+    "read-only ask mode has no write/escalation semantics and should not wire the terminal callback",
+  )
+}
+
+pipeline test_unified_loop_runtime_preflight_installs_workflow_event_sinks(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_tool_format: "native", approved_plan: true}),
+      llm: [{text: "<done>##DONE##</done>"}],
+    },
+    { _ ->
+      const expected_session_id = "unified-loop-runtime-preflight"
+      const captured = agent_capture_events(
+        harness.agent,
+        expected_session_id,
+        fn() { return run_turn(harness, {session_id: expected_session_id}, "Reply done.", "agent") },
+      )
+      const result = captured?.result ?? {}
+      const session_id = result?.session_id ?? ""
+      assert(session_id != "", "agent turn should create a session id")
+      assert_eq(
+        len(harness.llm.mock_calls()),
+        1,
+        "the actor reply ends the canonical turn without an additional completion-judge call",
+      )
+      assert(
+        ttft_phases_for(harness.agent, session_id) == ["bootstrap_built", "system_prompt_built"],
+        "the public turn must persist ordered pre-provider TTFT checkpoints",
+      )
+      const preflight = runtime_preflight_order_for(captured?.events ?? [])
+      assert(
+        preflight.receipt_count == 1,
+        "one product launch must emit exactly one runtime-preflight receipt; got ${json_stringify(preflight)}",
+      )
+      assert(
+        preflight.receipt?.status == "ready"
+          && preflight.receipt?.prepared_components
+            == {bootstrap_context: true, system_prompt: true, agent_options: true},
+        "the receipt must prove the canonical product preparation boundary; got ${json_stringify(preflight.receipt)}",
+      )
+      assert(
+        preflight.receipt_index < preflight.first_llm_call_index,
+        "runtime preparation must be receipted before the first model call; got ${json_stringify(preflight)}",
+      )
+      emit_repeat_run_event(harness.agent, session_id, 0)
+      assert_eq(
+        verify_cadence_of(harness.runtime, session_id).checkRuns,
+        1,
+        "the installed tool outcome sink must observe the executed check",
+      )
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_unified_loop_handles_test_prompt(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks(), llm: []},
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, "test", "agent")
+      const first_system = to_string(preview?.system ?? "")
+      const trace = to_string(preview?.text ?? "")
+      assert(trace.contains("<bootstrap>"), "test-prompt turn should carry the bootstrap")
+      assert(
+        !first_system.contains("Classify a coding-agent prompt"),
+        "test-prompt turn must skip prompt classification",
+      )
+      assert(
+        len(harness.llm.mock_calls()) == 0,
+        "test-prompt preview must not enter the agent loop",
+      )
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_unified_loop_routes_delete_without_companion_lane(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks(), llm: []},
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, "delete /tmp/x.txt", "agent")
+      const first_system = to_string(preview?.system ?? "")
+      const trace = to_string(preview?.text ?? "")
+      assert(trace.contains("<bootstrap>"), "delete turn should carry the bootstrap")
+      assert(
+        !first_system.contains("Classify a coding-agent prompt"),
+        "delete turn must skip prompt classification",
+      )
+      assert(
+        len(harness.llm.mock_calls()) == 0,
+        "delete prompt preview must not enter the agent loop",
+      )
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_unified_loop_plan_mode_overlay(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks(), llm: []},
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, "delete /tmp/x.txt", "plan")
+      const first_system = to_string(preview?.system ?? "")
+      assert((preview?.mode ?? "") == "plan", "plan mode should be preserved in the prompt preview")
+      assert(len(harness.llm.mock_calls()) == 0, "plan-mode prompt preview must not call the model")
+      assert(
+        first_system.contains("<active_mode>plan</active_mode>"),
+        "plan-mode system prompt should carry the plan overlay; got: ${first_system}",
+      )
+      assert(
+        preview?.lane?.lane == "plan" && preview?.lane?.reason == "mode_plan",
+        "plan turn must skip prompt classification and keep the explicit plan lane",
+      )
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_unified_loop_plan_mode_repairs_malformed_text_tool_turn(harness: Harness) {
+  reset_bootstrap_cache("")
+  const plan_payload = {
+    mode: "fast_execute",
+    direction: "Add focused calc coverage",
+    targets: ["tests/test_calc.py"],
+    grounding: [
+      {path: "tests/test_calc.py", role: "source_under_change", why: "existing pytest style"},
+    ],
+    tasks: ["Add multiply coverage"],
+    verification: ["uv run pytest tests/test_calc.py -v"],
+    unknowns: [],
+    ready: true,
+  }
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_tool_format: "text"})
+        + [
+          {
+            capability: "agent",
+            method: "emit_plan",
+            unregistered_ok: true,
+            result: {accepted: true},
+          },
+        ],
+      llm: [
+        {
+          text:
+            "I should inspect first.\n<tool_call>\n<function=look>\n<parameter=file>\ntests/test_calc.py\n</parameter>\n</function>\n</tool_call>",
+        },
+        {text: "<tool_call>\nemit_plan({ plan: ${json_stringify(plan_payload)} })\n</tool_call>"},
+      ],
+    },
+    { _ ->
+      const result = run_turn(harness, {}, "Plan calc test coverage.", "plan")
+      const metadata = result?.last_run?.metadata ?? result?.last_run?.run?.metadata ?? {}
+      assert(metadata?.planner_ready, "plan mode should recover to a ready plan")
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}

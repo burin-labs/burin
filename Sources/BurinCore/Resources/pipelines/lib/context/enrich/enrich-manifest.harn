@@ -1,0 +1,203 @@
+import { filter_nil } from "std/collections"
+import { JsonSchema202012 } from "std/tools"
+import { EnrichmentManifestTarget } from "../../host/enrichment-strategy"
+import { host_metadata_set } from "../../host/metadata"
+import { as_list } from "../../types/coerce"
+import { refresh_repo_path_blurb } from "../path-blurbs"
+import { regex_escape_literal } from "../primitives/path-evidence-core"
+import { enrichment_call, record_enrichment_failure, record_enrichment_success } from "shared"
+
+/**
+ * lib/context/enrich/enrich-manifest.harn
+ *
+ * Manifest-focused enrichment prompt builders and persistence helpers.
+ */
+pub struct ManifestEnrichmentProperties {
+  frameworks: JsonSchema202012
+  lintCommand: JsonSchema202012
+  verificationCommand: JsonSchema202012
+  languageServers: JsonSchema202012
+}
+
+pub type ManifestEnrichmentSchema = {type: "object", properties: ManifestEnrichmentProperties}
+
+pub fn manifest_enrichment_schema() -> ManifestEnrichmentSchema {
+  return {
+    type: "object",
+    properties: ManifestEnrichmentProperties {
+      frameworks: {type: "array", items: {type: "string"}},
+      lintCommand: {type: "string"},
+      verificationCommand: {type: "string"},
+      languageServers: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            languageId: {type: "string"},
+            command: {type: "string"},
+            arguments: {type: "array", items: {type: "string"}},
+            fileExtensions: {type: "array", items: {type: "string"}},
+          },
+        },
+      },
+    },
+  }
+}
+
+/** Build an LLM prompt to analyze a manifest file (package.json, pyproject.toml, etc.). */
+pub fn build_manifest_enrichment_prompt(
+  fs: HarnessFs,
+  dir: string,
+  fileName: string,
+  content: string,
+) -> string {
+  let display_dir: string = dir
+  if !dir || dir == "" {
+    display_dir = "."
+  }
+  return fs.render_prompt(
+    "@prompts/lib/context/enrichment.harn.prompt",
+    {kind: "manifest", fileName: fileName, display_dir: display_dir, content: content},
+  )
+}
+
+/** A successful rescan replaces the manifest-owned server suggestion. */
+pub fn persist_manifest_language_servers(
+  project: HarnessProject,
+  dir: string,
+  result: dict,
+) -> nil {
+  host_metadata_set(project, dir, "toolchain", {languageServers: result?.languageServers ?? []})
+  return nil
+}
+
+/** A model suggestion needs the executable's complete token in its source manifest. */
+pub fn manifest_declared_language_servers(result: dict, content: string) -> dict<string, unknown> {
+  let servers: list = []
+  const evidence = content.lower()
+  for row in as_list(result?.languageServers) {
+    const command = to_string(row?.command ?? "").trim()
+    if command
+      && regex_match(
+        "(^|[^A-Za-z0-9._+-])" + regex_escape_literal(command.lower()) + "([^A-Za-z0-9._+-]|$)",
+        evidence,
+      )
+        != nil {
+      servers = servers + [row]
+    }
+  }
+  return result + {languageServers: servers}
+}
+
+/** Enrich one manifest and return its grounded server rows to the directory owner. */
+fn enrich_manifest_entry(harness: Harness, manifest: EnrichmentManifestTarget) -> dict {
+  const dir = manifest.dir
+  const _ = refresh_repo_path_blurb(harness, dir, "dir")
+  host_metadata_set(harness.project, dir, "classification", {isPackageRoot: true})
+  if manifest.scripts.count > 0 {
+    let available_scripts: dict = {}
+    let lint_command = ""
+    for script in manifest.scripts {
+      available_scripts[script.name] = script.command
+      if script.name == "lint" {
+        lint_command = script.command
+      }
+    }
+    host_metadata_set(harness.project, dir, "classification", {availableScripts: available_scripts})
+    if lint_command {
+      host_metadata_set(harness.project, dir, "classification", {lintCommand: lint_command})
+    }
+  }
+  const prompt = build_manifest_enrichment_prompt(
+    harness.fs,
+    dir,
+    manifest.fileName,
+    manifest.content,
+  )
+  const response = enrichment_call(
+    harness,
+    prompt,
+    "Extract project metadata.",
+    manifest_enrichment_schema(),
+  )
+  if !(response?.ok ?? false) {
+    record_enrichment_failure(pick(harness, ["obs", "project"]), dir, "manifest", response)
+    return {ok: false, languageServers: []}
+  }
+  const result = response?.data
+  host_metadata_set(
+    harness.project,
+    dir,
+    "classification",
+    filter_nil({frameworks: result?.frameworks, lintCommand: result?.lintCommand}),
+  )
+  if result?.verificationCommand {
+    host_metadata_set(
+      harness.project,
+      dir,
+      "verification",
+      {
+        command: result?.verificationCommand,
+        source: "manifest:${manifest.fileName}",
+        derivedBy: "llm",
+      },
+    )
+  }
+  return manifest_declared_language_servers(result, manifest.content) + {ok: true}
+}
+
+/** Keep every successful manifest's server suggestion in a polyglot directory. */
+pub fn merge_manifest_language_servers(current: list, outcome: dict) -> list<unknown> {
+  let merged = current
+  for server in as_list(outcome?.languageServers) {
+    if !merged.contains(server) {
+      merged = merged + [server]
+    }
+  }
+  return merged
+}
+
+/** Enrich a directory's manifests serially, then persist their combined suggestions. */
+pub fn enrich_manifest_directory(
+  harness: Harness,
+  manifests: list<EnrichmentManifestTarget>,
+) -> bool {
+  if len(manifests) == 0 {
+    return false
+  }
+  const dir = manifests[0]?.dir ?? "."
+  let all_ok = true
+  let servers: list = []
+  for manifest in manifests {
+    const outcome = enrich_manifest_entry(harness, manifest)
+    if !(outcome?.ok ?? false) {
+      all_ok = false
+      continue
+    }
+    servers = merge_manifest_language_servers(servers, outcome)
+  }
+  if all_ok {
+    persist_manifest_language_servers(harness.project, dir, {languageServers: servers})
+    record_enrichment_success(harness.project, dir, "manifest")
+  }
+  return all_ok
+}
+
+/** Group manifests by owning directory before parallel enrichment writes. */
+pub fn group_manifest_targets(
+  manifests: list<EnrichmentManifestTarget>,
+) -> list<list<EnrichmentManifestTarget>> {
+  let directories: list<string> = []
+  let by_directory: dict<string, list<EnrichmentManifestTarget>> = {}
+  for manifest in manifests {
+    if !directories.contains(manifest.dir) {
+      directories = directories + [manifest.dir]
+    }
+    by_directory[manifest.dir] = (by_directory[manifest.dir] ?? []) + [manifest]
+  }
+  let groups: list<list<EnrichmentManifestTarget>> = []
+  for dir in directories {
+    groups = groups + [by_directory[dir] ?? []]
+  }
+  return groups
+}

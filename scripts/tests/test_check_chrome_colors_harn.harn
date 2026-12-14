@@ -1,0 +1,313 @@
+import { with_temp_dir } from "std/testing"
+import {
+  check_chrome_colors,
+  chrome_color_finding,
+  design_token_findings,
+  strip_comment,
+} from "../check-chrome-colors"
+
+fn assert_finding(line: string, expected: string, label: string) {
+  const actual = chrome_color_finding(strip_comment(line))
+  if actual != expected {
+    throw label + ": expected \"" + expected + "\", saw \"" + actual + "\" for: " + line
+  }
+}
+
+pipeline test_flags_theme_owned_system_hues() {
+  assert_finding("        case .running: return .blue", "theme-owned system hue", "bare .blue")
+  assert_finding("            .foregroundColor(.purple)", "theme-owned system hue", ".purple call")
+  assert_finding("        return .indigo", "theme-owned system hue", "bare .indigo")
+  assert_finding(
+    "        .background(Color.purple.opacity(0.08))",
+    "theme-owned system hue",
+    "chained .purple",
+  )
+}
+
+pipeline test_flags_numeric_and_hex_color_literals() {
+  assert_finding(
+    "        case .added: return Color(red: 0.2, green: 0.7, blue: 0.3)",
+    "numeric color literal",
+    "SwiftUI numeric literal",
+  )
+  assert_finding(
+    "        let bg = NSColor(calibratedRed: 0.66, green: 0.79, blue: 1.0, alpha: 1.0)",
+    "numeric color literal",
+    "AppKit calibrated literal",
+  )
+  assert_finding(
+    "        NSColor(srgbRed: 0.15, green: 0.6, blue: 0.25, alpha: 0.15)",
+    "numeric color literal",
+    "AppKit srgb literal",
+  )
+  assert_finding("        Color(hex: \"#6495ED\")", "hex color literal", "hex literal")
+}
+
+/**
+ * The gate must not punish the adapters that project data into a color, or the
+ * `blue:` argument label, or identifiers that merely start with a hue name.
+ * These are the false positives that would force a substring snapshot instead
+ * of a structural rule.
+ */
+pipeline test_allows_color_adapters_and_argument_labels() {
+  assert_finding("        return Color(red: r, green: g, blue: b)", "", "variable adapter")
+  assert_finding(
+    "            NSColor(red: components[0], green: components[1], blue: components[2], alpha: a)",
+    "",
+    "indexed adapter",
+  )
+  assert_finding("        Color(hex: payload.colorHex)", "", "hex from a variable")
+  assert_finding("        case .blue: return inkColor", "", "enum case pattern")
+  assert_finding("        let width = layout.blueprintWidth", "", "identifier prefix")
+  assert_finding("            blue: Double(blue) / 255", "", "argument label")
+}
+
+pipeline test_strips_comments_but_keeps_string_literals() {
+  assert_finding("        // this used to be .purple", "", "line comment")
+  assert_finding("        let value = 1 // was Color(red: 0.5, green: 0, blue: 0)", "", "trailing")
+  assert_finding(
+    "        let docs = \"https://example.com\"",
+    "",
+    "url in a string is not a comment",
+  )
+  if strip_comment("let url = \"https://x\" // note") != "let url = \"https://x\" " {
+    throw "strip_comment must cut the trailing comment and keep the URL"
+  }
+}
+
+/**
+ * A gate reports what it can see; something else must establish the set is
+ * right. The boundary therefore travels with the census on every run, so a
+ * green line can never be read as "the chrome looks right" (bc#5734).
+ */
+pipeline test_report_carries_its_blind_spots_next_to_the_census(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "Sources/BurinApp/Views/Settings"), true)
+      harness.fs.write_text(
+        path_join(dir, "Sources/BurinApp/Views/Settings/Clean.swift"),
+        "func tint() -> Color {\n    return BurinColors.accent\n}\n",
+      )
+      const report = check_chrome_colors(harness.fs, harness.rules, dir)
+      if report.violation_count != 0 {
+        throw "fixture should be clean: " + json_stringify(report.violations)
+      }
+      if len(report.blind_spots ?? []) < 3 {
+        throw "a passing report must still carry its blind spots"
+      }
+      const joined = join(report.blind_spots, " ")
+      for required in ["contrast", "per line", "not flagged"] {
+        if !joined.contains(required) {
+          throw "blind spots must name the \"" + required + "\" limit; saw: " + joined
+        }
+      }
+    },
+  )
+}
+
+/**
+ * End-to-end over a fixture tree: the walk reaches nested files, reports the
+ * offending line, exempts an allowlisted content file, and reports an allowlist
+ * entry that no longer has any color literal to justify it.
+ *
+ * The repository-wide assertion is the gate itself
+ * (`pnpm run check:chrome-colors`), which scans ~700 files and is too slow for
+ * the test sandbox's per-pipeline budget.
+ */
+pipeline test_scan_reports_violations_and_honors_the_content_allowlist(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const views = path_join(dir, "Sources", "BurinApp", "Views")
+      harness.fs.mkdir(path_join(views, "Settings"), true)
+      harness.fs.write_text(
+        path_join(views, "Chrome.swift"),
+        "func tint() -> Color {\n    return .purple\n}\n",
+      )
+      harness.fs.write_text(
+        path_join(views, "Settings/Adapter.swift"),
+        "func parse(r: Double) -> Color {\n    return Color(red: r, green: r, blue: r)\n}\n",
+      )
+      const report = check_chrome_colors(harness.fs, harness.rules, dir)
+      if report.scanned_files != 2 {
+        throw "expected 2 scanned files, saw " + to_string(report.scanned_files)
+      }
+      if report.violation_count != 1 {
+        throw "expected 1 violation, saw " + json_stringify(report.violations)
+      }
+      const violation = report.violations[0]
+      if violation.line != 2 || violation.kind != "theme-owned system hue" {
+        throw "wrong violation located: " + json_stringify(violation)
+      }
+      if !to_string(violation.path).ends_with("Chrome.swift") {
+        throw "violation attributed to the wrong file: " + json_stringify(violation)
+      }
+      // Every allowlist entry names a real repository file, so against this
+      // fixture root all of them read as stale. That is the staleness detector
+      // firing, and it proves the entries are matched by path rather than assumed.
+      if len(report.unused_allowlist_entries) == 0 {
+        throw "the stale-allowlist detector never fires, so it cannot catch a dead entry"
+      }
+    },
+  )
+}
+
+pipeline test_token_audit_distinguishes_definitions_from_control_calls(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const app = path_join(dir, "Sources/BurinApp")
+      harness.fs.mkdir(path_join(app, "Views"), true)
+      harness.fs.mkdir(path_join(app, "Config/DesignSystem"), true)
+      harness.fs.write_text(
+        path_join(app, "Views/Screen.swift"),
+        join(
+          [
+            "let view = Text(\"A\").font(.system(\nsize: 20,\nweight: .semibold))",
+            ".continuousCornerRadius(12)",
+            ".foregroundColor(.purple)",
+            ".font(.burin(BurinFontSize.title))",
+            ".continuousCornerRadius(BurinCornerRadius.xl)",
+            "// .font(.system(size: 40))",
+            "let example = \".font(.system(size: 40))\"",
+          ],
+          "\n",
+        ),
+      )
+      harness.fs.write_text(
+        path_join(app, "Config/DesignSystem/BurinFontSize.swift"),
+        "enum BurinFontSize { static let title: CGFloat = 20 }",
+      )
+      harness.fs.write_text(
+        path_join(app, "Config/DesignSystem/BurinToggleStyle.swift"),
+        ".font(.system(size: side * 0.62, weight: .bold))",
+      )
+      const report = check_chrome_colors(harness.fs, harness.rules, dir, true)
+      if report.scanned_files != 3 || report.violation_count != 4 {
+        throw "token audit must measure all three files and four literal calls: ${json_stringify(report)}"
+      }
+      const kinds = report.violations.map({ row -> row.kind }).sorted()
+      if kinds
+        != ["font size literal", "font size literal", "radius literal", "theme-owned system hue"] {
+        throw "wrong token findings: ${json_stringify(report.violations)}"
+      }
+      const font = report.violations.filter(
+        { row -> row.path.ends_with("Views/Screen.swift") && row.kind == "font size literal" },
+      )[0]
+      if font.line != 1 || font.source != "size: 20" {
+        throw "a multi-line finding must retain the call location and exact argument: ${json_stringify(font)}"
+      }
+      if len(report.unused_allowlist_entries) != 0 {
+        throw "token audit must not invent stale color exemptions in a fixture"
+      }
+      const content = "Sources/BurinApp/Views/Conversation/CodeBlockView.swift"
+      if design_token_findings(harness.rules, "Color(hex: \"#6495ED\")", content) != [] {
+        throw "authored syntax colors must retain the existing color exemption"
+      }
+      const content_font = design_token_findings(
+        harness.rules,
+        "Text(\"A\").font(.burin(12))",
+        content,
+      )
+      if len(content_font) != 1 || content_font[0].kind != "font size literal" {
+        throw "a color exemption must never hide a font literal"
+      }
+      const appkit = design_token_findings(
+        harness.rules,
+        "NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)",
+        "View.swift",
+      )
+      if len(appkit) != 1 || appkit[0].kind != "font size literal" {
+        throw "AppKit font literals must be visible in the same inventory"
+      }
+      const scaled = design_token_findings(
+        harness.rules,
+        "field.font = .systemFont(ofSize: 14 * zoomScale)",
+        "View.swift",
+      )
+      if len(scaled) != 1 || scaled[0].kind != "font size literal" {
+        throw "scaling a numeric base must not hide its token debt"
+      }
+    },
+  )
+}
+
+pipeline test_flags_agent_typography_literals_and_accepts_tokens(harness: Harness) {
+  const source = """
+    let title = AgentTypography.font(15, weight: .semibold, minimum: 14)
+    let body = AgentTypography.size(12, minimum: 11)
+    let token = AgentTypography.font(BurinFontSize.body, minimum: BurinFontSize.caption)
+    let unrelated = OtherTypography.font(15, minimum: 14)
+  """
+  const findings = design_token_findings(harness.rules, source, "Views/Conversation/Example.swift")
+  const kinds = findings.map({ finding -> finding.kind })
+  if kinds != ["font size literal", "font size literal", "font size literal", "font size literal"] {
+    throw "agent typography must flag both literal sizes and accept token arguments: ${json_stringify(findings)}"
+  }
+}
+
+pipeline test_flags_later_named_metrics_once(harness: Harness) {
+  const source = """
+    let a = Font.custom("Example", size: 17)
+    let b = Widget(label: "demo", cornerRadius: 6)
+    let c = Font.system(size: 18)
+    let d = Font.custom("Example", size: BurinFontSize.body)
+  """
+  const findings = design_token_findings(harness.rules, source, "Views/Example.swift")
+  const kinds = findings.map({ finding -> finding.kind }).sorted()
+  if kinds != ["font size literal", "font size literal", "radius literal"] {
+    throw "later named metrics must be found exactly once without flagging a token: ${json_stringify(findings)}"
+  }
+}
+
+pipeline test_default_scan_enforces_settings_metrics(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const views = path_join(dir, "Sources/BurinApp/Views")
+      harness.fs.mkdir(path_join(views, "Settings"), true)
+      harness.fs.write_text(
+        path_join(views, "Settings/NewControl.swift"),
+        "Text(\"Setting\").font(.system(size: 11)).cornerRadius(6)",
+      )
+      harness.fs.write_text(
+        path_join(views, "Settings/NewControl.generated.swift"),
+        "Text(\"Generated\").font(.system(size: 13))",
+      )
+      harness.fs.write_text(
+        path_join(views, "Other.swift"),
+        "Text(\"Unmigrated\").font(.system(size: 11))",
+      )
+      const report = check_chrome_colors(harness.fs, harness.rules, dir)
+      if report.scanned_files != 2 || report.settings_token_files != 1
+        || report.violation_count != 2 {
+        throw "ordinary chrome CI must reject both Settings literals without counting generated or unmigrated files: ${json_stringify(report)}"
+      }
+      const kinds = report.violations.map({ row -> row.kind }).sorted()
+      if kinds != ["font size literal", "radius literal"] {
+        throw "Settings enforcement lost a metric class: ${json_stringify(report.violations)}"
+      }
+    },
+  )
+}
+
+pipeline test_default_scan_refuses_an_empty_settings_census(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "Sources/BurinApp"), true)
+      harness.fs.write_text(path_join(dir, "Sources/BurinApp/Other.swift"), "let value = 1")
+      let refused = false
+      try {
+        check_chrome_colors(harness.fs, harness.rules, dir)
+      } catch (error) {
+        const message = to_string(error)
+        refused = message.contains("Settings design tokens") && message.contains("measured nothing")
+      }
+      if !refused {
+        throw "ordinary chrome CI must refuse an empty Settings census while other Swift files remain"
+      }
+    },
+  )
+}

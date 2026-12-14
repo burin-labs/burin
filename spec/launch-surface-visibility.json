@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "surfaces": [
+    { "id": "ipadCompanion", "flag": "launch.ipadCompanion", "notifications": [], "commands": [], "window": "burin.companion" },
+    { "id": "workbenchPortal", "flag": "launch.workbenchPortal", "notifications": [], "commands": ["/portal"] },
+    { "id": "debugMenu", "flag": "launch.debugMenu", "notifications": ["burin.openHarnNotebook", "burin.showEngineVersion"], "commands": [] },
+    { "id": "mergeCaptain", "flag": "launch.mergeCaptain", "internalOnly": true, "notifications": [], "commands": ["/merge-captain"], "headlessCommands": ["merge-captain"] },
+    { "id": "flagConsole", "flag": "launch.flagConsole", "notifications": [], "commands": ["/flags"] },
+    { "id": "dashboardFixtureImporter", "flag": "launch.dashboardFixtureImporter", "notifications": [], "commands": [] }
+  ]
+}

@@ -1,0 +1,370 @@
+import { agent_capture_events } from "std/agent/events"
+import { with_capability_fixtures, with_llm_script } from "std/testing"
+import { record_verification_escalation_target } from "../../pipelines/lib/runtime/completion-judge"
+import { record_turn_evidence } from "../../pipelines/lib/runtime/evidence/callback"
+import {
+  burin_escalation_served_receipt_for_response,
+  default_llm_caller,
+} from "../../pipelines/lib/runtime/llm-caller"
+import {
+  resolved_verification_escalation_target,
+  verification_escalation_applied_store_key,
+  verification_escalation_intent_receipt_store_key,
+  verification_escalation_served_receipt_store_key,
+} from "../../pipelines/lib/runtime/verification-escalation-state"
+import {
+  burin_verification_escalation_post_turn_callback,
+} from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  verifier_clause_advanced,
+} from "../../pipelines/lib/runtime/workflow/verification-clause-progress"
+import {
+  host_verification_result_for_session,
+  host_verification_write_epoch,
+  record_host_verification_result_for_session_at_epoch,
+} from "../../pipelines/lib/types/host-verification"
+
+const PANEL_CLAUSES = [
+  "grep -qE 'pub[[:space:]]+mod[[:space:]]+error' crates/logq-storage/src/lib.rs",
+  "grep -qE 'pub[[:space:]]+use[[:space:]]+error::StorageError' crates/logq-storage/src/lib.rs",
+  "grep -qE 'crate(::error)?::StorageError|use[[:space:]]+crate.*StorageError' crates/logq-storage/src/wal.rs",
+  "grep -qE 'crate(::error)?::StorageError|use[[:space:]]+crate.*StorageError' crates/logq-storage/src/mmap.rs",
+]
+
+const PANEL_VERIFY_CALL_IDS = [
+  "call_kAIiv2NhWIOr8v7BLUXUHuHn",
+  "call_DgVYcVrjRoxomHilMEyP44TO",
+  "call_gtOzwbZnFMxsTJTz8SMQF7zM",
+  "call_QEq4eYJH1kFASvcaLxqYKzcg",
+]
+
+const PANEL_EDIT_CALL_IDS = [
+  "call_DiOiIe4fYlblA5NHgYkbhDoo",
+  "call_szmIES8shi59lnLYCjjXUsem",
+  "call_GmHUFnmhNpwfiMND193iINu3",
+  "call_CiSZ5iPa1D0yI0S1via9IJ77",
+]
+
+const PANEL_EDIT_PATHS = [
+  "crates/logq-storage/src/error.rs",
+  "crates/logq-storage/src/lib.rs",
+  "crates/logq-storage/src/lib.rs",
+  "crates/logq-storage/src/wal.rs",
+]
+
+const PANEL_COMMAND =
+  "VERIFY CLAUSE FAILED [7/16]: check; VERIFY CLAUSE FAILED [8/16]: check; VERIFY CLAUSE FAILED [9/16]: check; VERIFY CLAUSE FAILED [10/16]: check"
+
+fn panel_turn(
+  session_id: string,
+  index: int,
+  clause: string,
+  iteration: int,
+  command: string,
+) -> dict {
+  return {
+    session_id: session_id,
+    successful_tool_names: ["edit"],
+    session_successful_tools: ["edit"],
+    session_has_edit: true,
+    iteration: iteration,
+    tool_results: [
+      {
+        tool_name: "edit",
+        tool_call_id: PANEL_EDIT_CALL_IDS[iteration] ?? "edit-${iteration}",
+        status: "completed",
+        result: {
+          data: {
+            mutation_status: "applied",
+            changed_paths: [PANEL_EDIT_PATHS[iteration] ?? "src/lib.rs"],
+          },
+        },
+      },
+      {
+        tool_name: "verify",
+        tool_call_id: PANEL_VERIFY_CALL_IDS[iteration] ?? "verify-${iteration}",
+        status: "completed",
+        result: {
+          text: "Command failed (exit 1)\nVERIFY CLAUSE FAILED [${index}/16]: ${clause}",
+          data: {
+            run_outcome: {
+              schema: "burin.tool_run_outcome.v1",
+              command: command,
+              command_status: "failed",
+              exit_code: 1,
+              intent: "test",
+            },
+          },
+        },
+      },
+    ],
+  }
+}
+
+fn record_clause(
+  runtime: HarnessRuntime,
+  sid: string,
+  call_id: string,
+  command: string,
+  index: int,
+  total: int,
+  writes: int,
+  native: dict? = nil,
+) -> dict {
+  record_host_verification_result_for_session_at_epoch(
+    runtime,
+    sid,
+    command,
+    {
+      ok: false,
+      body: "VERIFY CLAUSE FAILED [${index}/${total}]: check",
+      exit_code: 1,
+      observation_id: call_id + "/failed",
+      native_verification: native,
+    },
+    host_verification_write_epoch(writes, writes - 1, writes + 1),
+  )
+  return {tool_results: [{tool_call_id: call_id}]}
+}
+
+pipeline test_clause_credit_rejects_unmeasured_stale_and_oscillating_evidence(harness: Harness) {
+  const sid = "panel-progress-controls-12350"
+  const first = record_clause(harness.runtime, sid, "a", PANEL_COMMAND, 7, 16, 1)
+  assert_eq(verifier_clause_advanced(harness.runtime, sid, first), false)
+  const no_write = record_clause(harness.runtime, sid, "b", PANEL_COMMAND, 8, 16, 1)
+  assert_eq(verifier_clause_advanced(harness.runtime, sid, no_write), false)
+  const partial = record_clause(
+    harness.runtime,
+    sid,
+    "c",
+    PANEL_COMMAND,
+    8,
+    16,
+    2,
+    {status: "incomplete", checked: 2, unmeasured: ["file read"], failures: []},
+  )
+  assert_eq(verifier_clause_advanced(harness.runtime, sid, partial), false)
+  const advance = record_clause(harness.runtime, sid, "d", PANEL_COMMAND, 8, 16, 3)
+  assert_eq(verifier_clause_advanced(harness.runtime, sid, advance), true)
+  assert_eq(verifier_clause_advanced(harness.runtime, sid, {tool_results: []}), false)
+  const rewind = record_clause(harness.runtime, sid, "e", PANEL_COMMAND, 7, 16, 4)
+  assert_eq(verifier_clause_advanced(harness.runtime, sid, rewind), false)
+  const repeat_best = record_clause(harness.runtime, sid, "f", PANEL_COMMAND, 8, 16, 5)
+  assert_eq(verifier_clause_advanced(harness.runtime, sid, repeat_best), false)
+  const changed_command = record_clause(harness.runtime, sid, "g", "another verifier", 9, 16, 6)
+  assert_eq(verifier_clause_advanced(harness.runtime, sid, changed_command), false)
+  const changed_total = record_clause(harness.runtime, sid, "h", "another verifier", 10, 17, 7)
+  assert_eq(verifier_clause_advanced(harness.runtime, sid, changed_total), false)
+}
+
+pipeline test_typed_native_failures_survive_the_verification_evidence_boundary(harness: Harness) {
+  const sid = "panel-native-evidence-12350"
+  harness.agent.open(sid)
+  let first = panel_turn(sid, 7, PANEL_CLAUSES[0] ?? "", 0, PANEL_COMMAND)
+  first.tool_results[1].result.data.failed_clauses = [
+    {index: 7, total: 16, clause: PANEL_CLAUSES[0], source: "native_predicate"},
+    {index: 9, total: 16, clause: PANEL_CLAUSES[2], source: "native_predicate"},
+  ]
+  first.tool_results[1].result.data.native_verification = {
+    status: "complete",
+    checked: 15,
+    unmeasured: [],
+    failures: first.tool_results[1].result.data.failed_clauses,
+  }
+  assert_eq(record_turn_evidence(harness, sid, PANEL_COMMAND, first.tool_results).kind, "failed")
+  const stored = host_verification_result_for_session(harness.runtime, sid)
+  assert_eq(stored?.native_verification?.checked, 15)
+  assert_eq(len(stored?.failed_clauses ?? []), 2)
+  assert_eq(verifier_clause_advanced(harness.runtime, sid, first), false)
+  let second = panel_turn(sid, 8, PANEL_CLAUSES[1] ?? "", 1, PANEL_COMMAND)
+  second.tool_results[1].result.data.failed_clauses = [
+    {index: 8, total: 16, clause: PANEL_CLAUSES[1], source: "native_predicate"},
+    {index: 9, total: 16, clause: PANEL_CLAUSES[2], source: "native_predicate"},
+  ]
+  second.tool_results[1].result.data.native_verification = {
+    status: "complete",
+    checked: 15,
+    unmeasured: [],
+    failures: second.tool_results[1].result.data.failed_clauses,
+  }
+  assert_eq(record_turn_evidence(harness, sid, PANEL_COMMAND, second.tool_results).kind, "failed")
+  assert_eq(verifier_clause_advanced(harness.runtime, sid, second), true)
+  harness.agent.close(sid)
+}
+
+pipeline test_recorded_served_model_alias_preserves_escalation_receipt(harness: Harness) {
+  const sid = "panel-served-alias-12350"
+  const intent = {
+    schema: "burin.escalation_receipt.v1",
+    receipt_kind: "verification_escalation",
+    status: "escalated",
+    session_id: sid,
+    trigger_kind: "verify_fail",
+    trigger_reason: "escalate_on_verify_fail",
+    to_model: {provider: "anthropic", model: "sonnet"},
+  }
+  harness.runtime.store_set(verification_escalation_intent_receipt_store_key(sid), intent)
+  record_verification_escalation_target(
+    harness.runtime,
+    sid,
+    resolved_verification_escalation_target(harness.llm, intent.to_model),
+  )
+  const receipt = burin_escalation_served_receipt_for_response(
+    harness.runtime,
+    {turn: {session_id: sid}, opts: {provider: "anthropic", model: "sonnet"}},
+    {
+      provider: "anthropic",
+      model: "claude-sonnet-5-5",
+      output_tokens: 1972,
+      text: "A served response.",
+    },
+  )
+  assert_eq(receipt?.receipt_kind, "verification_escalation_served")
+  assert_eq(receipt?.trigger_kind, "verify_fail")
+  const wrong_provider = burin_escalation_served_receipt_for_response(
+    harness.runtime,
+    {turn: {session_id: sid}, opts: {provider: "anthropic", model: "sonnet"}},
+    {provider: "openai", model: "claude-sonnet-5-5", output_tokens: 10, text: "content"},
+  )
+  assert_eq(wrong_provider, nil)
+  const wrong_model = burin_escalation_served_receipt_for_response(
+    harness.runtime,
+    {turn: {session_id: sid}, opts: {provider: "anthropic", model: "sonnet"}},
+    {provider: "anthropic", model: "other-model", output_tokens: 10, text: "content"},
+  )
+  assert_eq(wrong_model, nil)
+}
+
+pipeline test_panel_model_alias_resolves_to_recorded_dispatch(harness: Harness) {
+  const resolved = harness.llm.execution_contract("sonnet")
+  assert_eq(resolved.resolved_provider, "anthropic")
+  assert_eq(resolved.resolved_model, "claude-sonnet-5-5")
+}
+
+pipeline test_caller_emits_served_checkpoint_for_resolved_alias(harness: Harness) {
+  const sid = "panel-caller-alias-12350"
+  const intent = {
+    schema: "burin.escalation_receipt.v1",
+    receipt_kind: "verification_escalation",
+    status: "escalated",
+    session_id: sid,
+    trigger_kind: "verify_fail",
+    to_model: {provider: "anthropic", model: "sonnet"},
+  }
+  harness.runtime.store_set(verification_escalation_intent_receipt_store_key(sid), intent)
+  record_verification_escalation_target(
+    harness.runtime,
+    sid,
+    resolved_verification_escalation_target(harness.llm, intent.to_model),
+  )
+  harness.agent.open(sid)
+  const captured = agent_capture_events(
+    harness.agent,
+    sid,
+    fn() { return with_llm_script(
+      harness.llm,
+      [{provider: "anthropic", model: "claude-sonnet-5-5", text: "done", output_tokens: 3}],
+      { _ ->
+        const caller = default_llm_caller(harness)
+        return caller(
+          {prompt: "ping", opts: {provider: "anthropic", model: "sonnet", session_id: sid}},
+        )
+      },
+    ) },
+  )
+  harness.agent.close(sid)
+  assert(captured.result.ok, json_stringify(captured.result))
+  let served = []
+  for event in captured.events {
+    const payload = event?.checkpoint ?? event?.payload ?? event?.data ?? {}
+    if payload?.receipt_kind == "verification_escalation_served" {
+      served = served + [payload]
+    }
+  }
+  assert_eq(len(served), 1, json_stringify(captured.events))
+  assert_eq(served[0].trigger_kind, "verify_fail")
+}
+
+pipeline test_model_switch_is_withheld_if_intent_receipt_cannot_be_written(harness: Harness) {
+  const sid = "panel-receipt-write-failure-12350"
+  harness.agent.open(sid)
+  const decision = with_capability_fixtures(
+    harness.testing,
+    [{capability: "agent", method: "emit_event", error: "event sink unavailable", repeat: true}],
+    { _ ->
+      burin_verification_escalation_post_turn_callback(
+        harness,
+        {session_id: sid, iteration: 3},
+        {provider: "anthropic", model: "sonnet"},
+        {escalation_recommended: true, escalation_reason: "escalate_on_verify_fail"},
+      )
+    },
+  )
+  assert_eq(decision, nil)
+  assert_eq(harness.runtime.store_get(verification_escalation_applied_store_key(sid)), nil)
+  assert_eq(harness.runtime.store_get(verification_escalation_intent_receipt_store_key(sid)), nil)
+  harness.agent.close(sid)
+}
+
+pipeline test_served_receipt_retries_after_event_sink_recovers(harness: Harness) {
+  const sid = "panel-served-receipt-retry-12350"
+  const intent = {
+    schema: "burin.escalation_receipt.v1",
+    receipt_kind: "verification_escalation",
+    status: "escalated",
+    session_id: sid,
+    trigger_kind: "verify_fail",
+    to_model: {provider: "anthropic", model: "sonnet"},
+  }
+  harness.runtime.store_set(verification_escalation_intent_receipt_store_key(sid), intent)
+  record_verification_escalation_target(
+    harness.runtime,
+    sid,
+    resolved_verification_escalation_target(harness.llm, intent.to_model),
+  )
+  harness.agent.open(sid)
+  const response = {
+    provider: "anthropic",
+    model: "claude-sonnet-5-5",
+    text: "done",
+    output_tokens: 3,
+  }
+  const call = {prompt: "ping", opts: {provider: "anthropic", model: "sonnet", session_id: sid}}
+  const served_key = verification_escalation_served_receipt_store_key(sid)
+  const caller = default_llm_caller(harness)
+  const first = with_llm_script(
+    harness.llm,
+    [response],
+    { _ ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "agent",
+            method: "emit_event",
+            error: "event sink unavailable",
+            repeat: true,
+          },
+        ],
+        { _ -> caller(call) },
+      )
+    },
+  )
+  assert(first.ok, "receipt transport failure must not discard the model response")
+  assert_eq(harness.runtime.store_get(served_key), nil)
+  const captured = agent_capture_events(
+    harness.agent,
+    sid,
+    fn() { return with_llm_script(harness.llm, [response], { _ -> caller(call) }) },
+  )
+  assert(captured.result.ok)
+  assert_eq(harness.runtime.store_get(served_key)?.receipt_kind, "verification_escalation_served")
+  let count = 0
+  for event in captured.events {
+    if event?.checkpoint?.receipt_kind == "verification_escalation_served" {
+      count = count + 1
+    }
+  }
+  assert_eq(count, 1)
+  harness.agent.close(sid)
+}

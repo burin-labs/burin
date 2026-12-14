@@ -1,0 +1,10 @@
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+
+fn options() -> AgentSpec {
+  return {provider: "anthropic", model: "claude-sonnet-4-6", stream: false, max_iterations: 1}
+}
+
+pipeline default(harness: Harness) {
+  agent_loop(harness, prompt, nil, options())
+}

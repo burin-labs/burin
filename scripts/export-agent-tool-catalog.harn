@@ -1,0 +1,46 @@
+import { ToolCatalog } from "std/tools"
+import {
+  host_environment_pipeline_input,
+  host_pipeline_input,
+} from "../Sources/BurinCore/Resources/pipelines/lib/host/runtime"
+import {
+  define_connected_service_tools,
+} from "../Sources/BurinCore/Resources/pipelines/lib/integrations/assistant-tools"
+import {
+  agent_tool_catalog_pipeline_input,
+  agent_tool_catalog_profile,
+  agent_tool_catalog_profile_identity,
+} from "../Sources/BurinCore/Resources/pipelines/lib/tool-contracts/profile"
+import { tool_contracts } from "../Sources/BurinCore/Resources/pipelines/lib/tools/surface"
+
+fn main(harness: Harness) -> nil {
+  const profile = agent_tool_catalog_profile()
+  const expected_input = agent_tool_catalog_pipeline_input(profile)
+  if json_stringify(host_environment_pipeline_input(harness.env))
+    != json_stringify(expected_input)
+    || json_stringify(host_pipeline_input(harness.env)) != json_stringify(expected_input)
+    || (harness.env.get("BURIN_COMPUTER_USE") ?? "") != "" {
+    throw "agent tool catalog export requires its explicit isolated profile input"
+  }
+  const registry = tool_contracts(
+    harness,
+    {
+      tool_format: profile.tool_format,
+      agent_context_profile: profile.agent_context_profile,
+      bind_service_credentials: false,
+      enabled_service_providers: [],
+    },
+    define_connected_service_tools,
+  )
+  const catalog: ToolCatalog = tool_schema(
+    registry
+      + {
+        info: {
+          name: profile.id,
+          version: agent_tool_catalog_profile_identity(profile),
+          description: json_stringify(profile),
+        },
+      },
+  )
+  harness.stdio.println(json_stringify(catalog))
+}

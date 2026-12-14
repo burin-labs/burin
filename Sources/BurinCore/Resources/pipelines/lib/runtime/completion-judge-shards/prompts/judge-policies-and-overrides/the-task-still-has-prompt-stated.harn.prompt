@@ -1,0 +1,5 @@
+{{ cue }}
+
+The task still has prompt-stated deliverable(s) that do not appear in your edits or commands yet:
+{{ missing_lines }}
+Address each missing deliverable before re-running or declaring done.

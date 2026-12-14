@@ -1,0 +1,62 @@
+{
+  "version": "1.0.0",
+  "rules": [
+    {
+      "tier": "refactoring",
+      "keywords": ["rename", "change name", "change the name"],
+      "hint": "Use rename_local_variable (for within-scope renames) or discover_tools('lsp') then rename_symbol (for cross-file renames) instead of edit_file.",
+      "complexity": "medium"
+    },
+    {
+      "tier": "refactoring",
+      "keywords": ["add comment", "add a comment", "doc comment", "documentation comment", "add docs", "document the", "document this"],
+      "hint": "Use add_doc_comment to add documentation by symbol name — it auto-formats for the language (/// for Swift, /** */ for TS, docstring for Python).",
+      "complexity": "simple"
+    },
+    {
+      "tier": "refactoring",
+      "keywords": ["add parameter", "add a parameter", "add param", "add argument", "add an argument", "remove parameter", "remove param", "change return type", "change the return type", "modify signature", "change signature"],
+      "hint": "Use modify_function_signature to change function parameters or return type by function name.",
+      "complexity": "medium"
+    },
+    {
+      "tier": "refactoring",
+      "keywords": ["change visibility", "make private", "make public", "make internal", "change access", "change to private", "change to public"],
+      "hint": "Use change_visibility to change access modifiers by symbol name.",
+      "complexity": "simple"
+    },
+    {
+      "tier": "refactoring",
+      "keywords": ["wrap in", "wrap with", "try catch", "try/catch", "error handling"],
+      "hint": "Use wrap_in_block to wrap code in try/catch, if, for, etc. using a {BODY} placeholder.",
+      "complexity": "medium"
+    },
+    {
+      "tier": "refactoring",
+      "keywords": ["extract function", "extract method", "pull out"],
+      "hint": "Use extract_function to extract lines into a new function.",
+      "complexity": "medium"
+    },
+    {
+      "tier": "refactoring",
+      "keywords": ["move function", "reorder", "move before", "move after"],
+      "hint": "Use reorder_functions to move a function before or after another.",
+      "complexity": "simple"
+    },
+    {
+      "tier": "lsp",
+      "keywords": ["go to definition", "goto definition", "find references", "find all references", "hover info", "type info", "rename symbol", "rename across", "document symbols"],
+      "complexity": "simple"
+    },
+    {
+      "tier": "project",
+      "keywords": ["git history", "git log", "git blame", "who wrote", "who changed", "project context", "project structure", "related files", "agent memory", "remember", "recall", "architecture"],
+      "complexity": "simple"
+    }
+  ],
+  "model_routing": {
+    "simple_keywords": ["what is", "what does", "explain", "how does", "describe", "list", "show me", "count", "how many"],
+    "complex_keywords": ["refactor", "redesign", "architect", "implement", "build", "create", "migrate", "rewrite", "optimize"],
+    "default_complexity": "medium"
+  }
+}

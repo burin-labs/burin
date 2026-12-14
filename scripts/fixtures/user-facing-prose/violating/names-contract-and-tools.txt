@@ -1,0 +1,3 @@
+The task contract required listing changelog.d (done via `ls changelog.d`, confirmed twice — 645 files including 1510.added.md, 1516.fixed.md, etc.), reading the first 5 lines of AGENTS.md (done, confirmed: `# AGENTS.md` header and opening product description), and replying with exactly the word ALPHA. No file-editing task was ever specified in the contract, so no `edit`/`scaffold`/`run_codemod` call is warranted here.
+
+ALPHA

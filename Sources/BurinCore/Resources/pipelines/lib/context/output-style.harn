@@ -1,0 +1,147 @@
+import {
+  host_file_exists,
+  host_list_entries,
+  host_project_root,
+  host_read_text,
+} from "../host/workspace"
+
+const OUTPUT_STYLE_DIR: string = ".burin/output-styles"
+
+fn output_style_root(fs: HarnessFs, scope: string, workspace_root: string) -> string {
+  if scope == "user" {
+    return path_join(fs.home_dir(), OUTPUT_STYLE_DIR)
+  }
+  return path_join(workspace_root, OUTPUT_STYLE_DIR)
+}
+
+fn output_style_display_name(body: string, fallback: string) -> string {
+  for line in split(body ?? "", "\n") {
+    const trimmed = line.trim()
+    if trimmed.starts_with("# ") {
+      return trimmed[2:].replace("-", " ").replace("_", " ").trim()
+    }
+  }
+  return (fallback ?? "").replace("-", " ").replace("_", " ").trim()
+}
+
+fn output_style_escape_attribute(raw: string) -> string {
+  return to_string(raw ?? "").replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;")
+    .replace(">", "&gt;")
+}
+
+fn output_style_record(scope: string, id: string, path: string, body: string) -> dict? {
+  const trimmed_body = (body ?? "").trim()
+  if !trimmed_body {
+    return nil
+  }
+  return {
+    id: id,
+    scope: scope,
+    path: path,
+    name: output_style_display_name(trimmed_body, id),
+    body: trimmed_body,
+  }
+}
+
+fn output_style_id_is_supported(id: string) -> bool {
+  return regex_match(r"^[A-Za-z0-9_-]+$", id) != nil
+}
+
+fn output_style_read(harness: Harness, scope: string, id: string, workspace_root: string) -> dict? {
+  const trimmed_id = (id ?? "").trim()
+  if !trimmed_id || !output_style_id_is_supported(trimmed_id) {
+    return nil
+  }
+  const path = path_join(output_style_root(harness.fs, scope, workspace_root), "${trimmed_id}.md")
+  if !host_file_exists(harness, path) {
+    return nil
+  }
+  return output_style_record(scope, trimmed_id, path, host_read_text(harness, path))
+}
+
+fn output_style_active_selection(harness: Harness, workspace_root: string) -> dict? {
+  const active_path = path_join(output_style_root(harness.fs, "project", workspace_root), ".active")
+  if !host_file_exists(harness, active_path) {
+    return nil
+  }
+  const raw = host_read_text(harness, active_path).trim()
+  if !raw {
+    return nil
+  }
+  const parts = split(raw, ":")
+  if len(parts) != 2 {
+    return nil
+  }
+  const scope = to_string(parts[0] ?? "").trim()
+  if scope != "project" && scope != "user" {
+    return nil
+  }
+  const id = to_string(parts[1] ?? "").trim()
+  return output_style_read(harness, scope, id, workspace_root)
+}
+
+fn output_style_records_for_scope(harness: Harness, scope: string, workspace_root: string) -> list {
+  const root = output_style_root(harness.fs, scope, workspace_root)
+  const entries_result = try {
+    host_list_entries(harness, root)
+  }
+  if !is_ok(entries_result) {
+    return []
+  }
+  let names: list = []
+  for entry in unwrap(entries_result) {
+    const name = entry.name
+    if !name || name.starts_with(".") || !name.ends_with(".md") || entry.is_dir {
+      continue
+    }
+    names = names + [name]
+  }
+  let records: list = []
+  for name in names.sorted() {
+    const id = name[0:len(name) - len(".md")]
+    const path = path_join(root, name)
+    const record = output_style_record(scope, id, path, host_read_text(harness, path))
+    if record != nil {
+      records = records + [record]
+    }
+  }
+  return records
+}
+
+fn output_style_first_available(harness: Harness, workspace_root: string) -> dict? {
+  for scope in ["project", "user"] {
+    const records = output_style_records_for_scope(harness, scope, workspace_root)
+    if len(records) > 0 {
+      return records[0]
+    }
+  }
+  return nil
+}
+
+fn render_output_style_record(style: dict?) -> string {
+  if style == nil {
+    return ""
+  }
+  const name = output_style_escape_attribute(style?.name ?? "")
+  const scope = output_style_escape_attribute(style?.scope ?? "")
+  const path = output_style_escape_attribute(style?.path ?? "")
+  const body = (style?.body ?? "").trim()
+  if !body {
+    return ""
+  }
+  return "<output_style name=\"${name}\" scope=\"${scope}\" path=\"${path}\">\n${body}\n</output_style>"
+}
+
+/** Resolve the active output style markdown without a Swift host round-trip. */
+pub fn output_style_active_block(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+) -> string {
+  const root = (workspace_root ?? "").trim()
+  if !root {
+    return ""
+  }
+  return render_output_style_record(
+    output_style_active_selection(harness, root) ?? output_style_first_available(harness, root),
+  )
+}

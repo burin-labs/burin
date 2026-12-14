@@ -1,0 +1,143 @@
+// captain/supervise.harn
+//
+// Headless dispatcher for
+// `burin headless merge-captain {sweep|status|pause|resume|stop}`.
+// This pipeline owns dispatch, envelope composition (the stable
+// `merge_captain.supervision_envelope` schema_version=1 contract every
+// Burin surface — IDE, TUI, headless CI — decodes), and human-friendly
+// rendering. Issue #821.
+//
+// Composition logic lives in `lib/captain/envelope.harn` (covered by
+// `tests/test_captain_supervise.harn`). This file owns the action
+// dispatch + JSON/text emission only.
+import {
+  MergeCaptainErrorEnvelope,
+  MergeCaptainLifecycleAction,
+  MergeCaptainStatusEnvelope,
+  build_lifecycle_action_envelope,
+  build_supervision_envelope,
+  persona_name,
+  render_status_text,
+  render_sweep_text,
+  schema_version,
+  unknown_lifecycle_envelope,
+} from "../lib/captain/envelope"
+import {
+  host_merge_captain_disable,
+  host_merge_captain_pause,
+  host_merge_captain_resume,
+  host_merge_captain_status,
+  host_merge_captain_sweep,
+} from "../lib/host/merge-captain"
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+fn emit_error(harness: Harness, message: string, output_format: string) -> nil {
+  if output_format == "json" || output_format == "jsonl" {
+    const payload: MergeCaptainErrorEnvelope = {
+      schema_version: schema_version(),
+      ok: false,
+      error: message,
+    }
+    host_set_result(harness, json_stringify(payload))
+    return nil
+  }
+  host_set_result(harness, "Error: ${message}")
+}
+
+fn dispatch_sweep(harness: Harness, output_format: string) -> nil {
+  const sweep = host_merge_captain_sweep()
+  if sweep.kind == "error" {
+    return emit_error(harness, sweep.message, output_format)
+  }
+  // Persona lifecycle is best-effort — a missing/erroring backend should
+  // not blow up the sweep envelope. Fall back to an "unknown" lifecycle.
+  const lifecycle_read = host_merge_captain_status()
+  if lifecycle_read.kind == "invalid" {
+    return emit_error(harness, lifecycle_read.message, output_format)
+  }
+  const lifecycle = if lifecycle_read.kind == "unavailable" {
+    unknown_lifecycle_envelope()
+  } else {
+    lifecycle_read.value
+  }
+  const envelope = build_supervision_envelope(sweep.value, lifecycle)
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(harness, json_stringify(envelope))
+    return nil
+  }
+  host_set_result(harness, render_sweep_text(envelope))
+}
+
+fn dispatch_status(harness: Harness, output_format: string) -> nil {
+  const read = host_merge_captain_status()
+  if read.kind != "lifecycle" {
+    return emit_error(harness, read.message, output_format)
+  }
+  const lifecycle = read.value
+  if output_format == "json" || output_format == "jsonl" {
+    const payload: MergeCaptainStatusEnvelope = {
+      schema_version: schema_version(),
+      persona: persona_name(),
+      lifecycle: lifecycle,
+    }
+    host_set_result(harness, json_stringify(payload))
+    return nil
+  }
+  host_set_result(harness, render_status_text(lifecycle))
+}
+
+fn dispatch_lifecycle(harness: Harness, action: string, output_format: string) -> nil {
+  const read = if action == "pause" {
+    host_merge_captain_pause()
+  } else if action == "resume" {
+    host_merge_captain_resume()
+  } else {
+    host_merge_captain_disable()
+  }
+  if read.kind != "lifecycle" {
+    return emit_error(harness, read.message, output_format)
+  }
+  const lifecycle = read.value
+  if output_format == "json" || output_format == "jsonl" {
+    const label: MergeCaptainLifecycleAction = if action == "disable" || action == "stop" {
+      "stop"
+    } else {
+      action
+    }
+    const checked = build_lifecycle_action_envelope(label, lifecycle)
+    if is_err(checked) {
+      return emit_error(harness, unwrap_err(checked), output_format)
+    }
+    host_set_result(harness, json_stringify(unwrap(checked)))
+    return nil
+  }
+  const label = if action == "disable" || action == "stop" {
+    "Stop"
+  } else if action == "pause" {
+    "Pause"
+  } else {
+    "Resume"
+  }
+  host_set_result(harness, "${label} merge_captain: state=${lifecycle.state}")
+}
+
+/** Pipeline entry point. Reads `{action, output_format}` from `pipeline_input`. */
+pipeline captain_supervise(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const action = (input?.action ?? "sweep").lower()
+  const output_format = (input?.output_format ?? "text").lower()
+  if action == "sweep" {
+    dispatch_sweep(harness, output_format)
+    return
+  }
+  if action == "status" {
+    dispatch_status(harness, output_format)
+    return
+  }
+  if action == "pause" || action == "resume" || action == "disable" || action == "stop" {
+    dispatch_lifecycle(harness, action, output_format)
+    return
+  }
+  emit_error(harness, "unknown merge-captain action '${action}'", output_format)
+}

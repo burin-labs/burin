@@ -1,0 +1,35 @@
+import { with_capability_fixtures } from "std/testing"
+import { workspace_gated_tool_names } from "../../pipelines/lib/runtime/assistant"
+import { with_agent_dynamic_tools } from "../../pipelines/lib/runtime/tool-surface-gates"
+
+/**
+ * The folder tools reach the assistant only from a host that serves the
+ * person's folder list, and they survive the no-folder assistant surface,
+ * which is exactly when the person says "add ~/path".
+ */
+pipeline test_folder_tools_follow_the_host_and_survive_the_no_folder_assistant(harness: Harness) {
+  const without = with_agent_dynamic_tools(harness, ["look"])
+  assert(!without.contains("add_folder"), "a host without folders.add offers no folder tools")
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "folders", method: "list", unregistered_ok: true, result: {}},
+      {capability: "folders", method: "add", unregistered_ok: true, result: {}},
+      {capability: "folders", method: "remove", unregistered_ok: true, result: {}},
+    ],
+    { _ ->
+      const offered = with_agent_dynamic_tools(harness, ["look", "web_search"])
+      for name in ["list_folders", "add_folder", "remove_folder"] {
+        assert(offered.contains(name), "the folder host offers ${name}")
+      }
+      const assistant = workspace_gated_tool_names(
+        offered,
+        {workspace: {mode: "assistant", projectToolsEnabled: false}},
+      )
+      assert(!assistant.contains("look"), "no folders means no file tools")
+      for name in ["list_folders", "add_folder", "remove_folder"] {
+        assert(assistant.contains(name), "the no-folder assistant keeps ${name}")
+      }
+    },
+  )
+}

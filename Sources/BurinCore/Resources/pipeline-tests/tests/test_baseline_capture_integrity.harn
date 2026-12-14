@@ -1,0 +1,170 @@
+import { with_capability_fixtures } from "std/testing"
+import {
+  baseline_verify_result_for_session,
+} from "../../pipelines/lib/runtime/baseline-suite-known-red"
+import { clear_session_evidence } from "../../pipelines/lib/runtime/evidence/history"
+import {
+  baseline_verify_capture_before_edit,
+} from "../../pipelines/lib/runtime/workflow/stage-policy-shards/stage-basics"
+
+fn capture_after(
+  harness: Harness,
+  result: dict,
+  later: dict? = nil,
+  tool_names: list<string>? = nil,
+) -> dict {
+  const sid = "baseline-integrity-" + harness.random.uuid_v7()
+  const flag = "burin.baseline_verify.${sid}.test_variant_override"
+  const command = "burin.host_run_verify.${sid}.command_override"
+  harness.agent.open(sid)
+  harness.runtime.store_set(flag, "on")
+  harness.runtime.store_set(command, "pytest -q")
+  let outcome = {}
+  try {
+    outcome = with_capability_fixtures(
+      harness.testing,
+      [
+        {capability: "runtime", method: "pipeline_input", result: {}},
+        {
+          capability: "process",
+          method: "exec",
+          result: {
+            status: "completed",
+            exit_code: 1,
+            success: false,
+            combined: "FAILED tests/old.py::test_old",
+            inline_output: "FAILED tests/old.py::test_old",
+          },
+        },
+      ],
+      { _ ->
+        baseline_verify_capture_before_edit(
+          harness,
+          {
+            session_id: sid,
+            tool_results: [result],
+            tool_names: tool_names ?? [to_string(result?.tool_name ?? "")],
+            has_tool_calls: true,
+          },
+        )
+        if later != nil {
+          baseline_verify_capture_before_edit(
+            harness,
+            {
+              session_id: sid,
+              tool_results: [later],
+              tool_names: [to_string(later?.tool_name ?? "")],
+              has_tool_calls: true,
+            },
+          )
+        }
+        const baseline = baseline_verify_result_for_session(harness.runtime, sid)
+        const calls = harness.testing.calls().filter(
+          { call -> call?.capability == "process" && call?.operation == "exec" },
+        )
+          .to_list()
+        return {baseline: baseline, process_calls: len(calls)}
+      },
+    )
+  } finally {
+    harness.runtime.store_set("burin.baseline_verify.${sid}.result", nil)
+    harness.runtime.store_set(flag, nil)
+    harness.runtime.store_set(command, nil)
+    clear_session_evidence(harness.runtime, sid)
+    harness.agent.close(sid)
+  }
+  return outcome
+}
+
+pipeline test_a_reported_tool_without_a_result_does_not_prove_a_baseline(harness: Harness) {
+  const result = capture_after(
+    harness,
+    {tool_name: "look", status: "completed", result: "contents"},
+    nil,
+    ["look", "run"],
+  )
+  assert_eq(result.process_calls, 0, "a missing result cannot establish what the command changed")
+  assert_eq(len(keys(result.baseline)), 0)
+}
+
+pipeline test_uncertain_history_cannot_be_cleared_by_a_later_read(harness: Harness) {
+  const result = capture_after(
+    harness,
+    {tool_name: "run", status: "completed", result: "unknown mutation"},
+    {tool_name: "look", status: "completed", result: "file contents"},
+  )
+  assert_eq(
+    result.process_calls,
+    0,
+    "a later read cannot establish what an earlier command changed",
+  )
+  assert_eq(len(keys(result.baseline)), 0)
+}
+
+pipeline test_ignored_workspace_paths_cannot_prove_an_unchanged_command(harness: Harness) {
+  const result = capture_after(
+    harness,
+    {
+      tool_name: "run",
+      status: "completed",
+      result: {
+        text: "command completed",
+        data: {
+          workspace_mutation: {
+            mutation_status: "not_applied",
+            changed_paths: [],
+            unobserved: [".venv/"],
+          },
+        },
+      },
+    },
+  )
+  assert_eq(result.process_calls, 0, "an ignored dependency might have changed")
+  assert_eq(len(keys(result.baseline)), 0)
+}
+
+pipeline test_a_known_read_only_tool_still_allows_a_baseline(harness: Harness) {
+  const result = capture_after(
+    harness,
+    {tool_name: "look", status: "completed", result: "contents"},
+  )
+  assert_eq(result.process_calls, 1)
+  assert(result.baseline?.captured == true)
+}
+
+pipeline test_missing_command_census_cannot_prove_a_pre_edit_baseline(harness: Harness) {
+  const result = capture_after(
+    harness,
+    {tool_name: "run", status: "completed", result: "command completed"},
+  )
+  assert_eq(result.process_calls, 0, "an unmeasured command may have changed the workspace")
+  assert_eq(len(keys(result.baseline)), 0, "an unknown workspace state cannot become a baseline")
+}
+
+pipeline test_measured_unchanged_command_does_not_prove_all_calls_are_accounted_for(
+  harness: Harness,
+) {
+  const result = capture_after(
+    harness,
+    {
+      tool_name: "run",
+      status: "completed",
+      result: {
+        text: "command completed",
+        data: {
+          workspace_mutation: {mutation_status: "not_applied", changed_paths: [], unobserved: []},
+        },
+      },
+    },
+  )
+  assert_eq(
+    result.process_calls,
+    0,
+    "deduplicated tool names cannot prove every attempted command has a result",
+  )
+  assert_eq(
+    len(keys(result.baseline)),
+    0,
+    "a missing same-name call may have changed the workspace",
+  )
+}

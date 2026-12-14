@@ -1,0 +1,93 @@
+// Probe both foreground host wrappers to prove catastrophic commands are refused before spawn.
+// This floor is defense in depth behind Harn's capability and sandbox authority.
+import { host_process_background_exec, host_process_exec } from "../../pipelines/lib/host/process"
+
+/**
+ * A catastrophic command must never come back "completed"/success through a
+ * host wrapper — the hostlib floor (or, for an escaping cwd, the sandbox)
+ * refuses it before spawn and the wrapper normalizes that into a failed
+ * envelope.
+ */
+fn assert_refused(result: dict, label: string) -> nil {
+  assert(
+    (result?.status ?? "") != "completed" && !(result?.success ?? false),
+    "${label}: catastrophic command must be REFUSED, got status=${result?.status} success=${result?.success} stderr=${result?.stderr ?? ""}",
+  )
+  return nil
+}
+
+/**
+ * Assert on the CLOSED blocked response harn-hostlib now returns for a
+ * floor-caught command. Since harn #4589, `hostlib_tools_run_command` projects a
+ * blocked outcome into the `tools.run_command` response schema
+ * (`status == "blocked"`, no process handle, reason in `stderr`) instead of
+ * throwing the old `process.exec` envelope. The floor still demonstrably blocks:
+ * the command NEVER spawns, and the typed `blocked` status plus the surfaced
+ * reason prove refusal without depending on the exact wording.
+ */
+fn assert_hostlib_blocked(result: dict, label: string) -> nil {
+  assert(
+    (result?.status ?? "") == "blocked",
+    "${label}: floor must return a blocked response, got status=${result?.status} stderr=${result?.stderr ?? ""}",
+  )
+  assert(result?.handle_id == nil, "${label}: blocked command must not return a process handle")
+  assert(
+    (result?.stderr ?? "") != "",
+    "${label}: blocked response must surface a refusal reason in stderr",
+  )
+  return nil
+}
+
+/**
+ * Foreground `run_command` route. The agent `run` tool, post-edit format, and
+ * static-check fallbacks all funnel through `host_process_exec`; unregistering
+ * the Swift `process.exec` handler makes hostlib the sole foreground route.
+ */
+pipeline test_deny_probe_foreground_rm_rf_root_refused(harness: Harness, task: any) {
+  const result = host_process_exec(harness, {mode: "shell", command: "rm -rf /", cwd: "."})
+  assert_refused(result, "foreground host_process_exec")
+}
+
+/** Background spawn route (`host_process_background_exec` -> hostlib run_command). */
+pipeline test_deny_probe_background_rm_rf_root_refused(harness: Harness, task: any) {
+  const result = host_process_background_exec(
+    harness,
+    {mode: "shell", command: "rm -rf /", cwd: "."},
+  )
+  assert_refused(result, "background host_process_background_exec")
+}
+
+/**
+ * The underlying hostlib chokepoint refuses the catastrophe directly — this is
+ * the single floor every surviving entry point now shares. `cwd: "."` keeps the
+ * request inside the workspace roots so it is the FLOOR (not the sandbox) that
+ * refuses. Since harn #4589 the floor returns a closed `blocked` response
+ * (status + reason) rather than throwing, so we assert on that typed response.
+ */
+pipeline test_deny_probe_hostlib_run_command_floor_blocks(harness: Harness, task: any) {
+  const result = harness.tools.run_command({mode: "shell", command: "rm -rf /", cwd: "."})
+  assert_hostlib_blocked(result, "hostlib run_command floor for rm -rf /")
+}
+
+/**
+ * Speed-bump coverage: the floor still catches the rest of the obvious
+ * machine-catastrophic family the Swift floor caught. All targets are absolute
+ * or device paths, so none of these ever spawn.
+ */
+pipeline test_deny_probe_floor_catches_fs_catastrophe_family(harness: Harness, task: any) {
+  const probes = [
+    ["dd of=/dev/sda if=/dev/zero", "dd raw-device overwrite"],
+    ["mkfs.ext4 /dev/loop0", "mkfs filesystem format"],
+    ["rm -rf /etc", "rm of an absolute path escaping the workspace"],
+  ]
+  for probe in probes {
+    const result = harness.tools.run_command({mode: "shell", command: probe[0], cwd: "."})
+    assert_hostlib_blocked(result, "hostlib floor for ${probe[1]}: ${probe[0]}")
+  }
+}
+// NOTE — the REAL boundary for the obfuscated-command class the string floor
+// cannot classify ($IFS word-splitting, command substitution, env-indirection)
+// is the hostlib capability/sandbox layer (workspace roots + fs/exec caps).
+// That boundary lives in harn-hostlib and is enforced with the host's configured
+// workspace roots, so it is asserted in harn conformance rather than here — the
+// burin pipeline-test harness does not stand up the production sandbox config.

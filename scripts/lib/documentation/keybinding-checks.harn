@@ -1,0 +1,192 @@
+import { command_label_projection } from "./command-labels"
+import {
+  Bindings,
+  CATALOG,
+  CommandLabel,
+  EDITOR_SOURCE,
+  KeyCatalog,
+  MENU_SOURCE,
+  TUI_SOURCE,
+  same_command,
+} from "./keybindings"
+
+pub const PALETTE_SOURCE = "Sources/BurinApp/Models/Navigation/CommandPaletteSupport.swift"
+
+fn command_errors(
+  command: CommandLabel,
+  bindings: Bindings,
+  sections: list<string>,
+) -> list<string> {
+  let errors: list<string> = []
+  const where = "${CATALOG}: ${command.id}"
+  if !sections.contains(command.section) {
+    errors.push("${where}: unknown section ${command.section}")
+  }
+  if command.label.trim() == "" {
+    errors.push("${where}: missing label")
+  }
+  if command.menu != nil && (command.menuLabel ?? "") == "" {
+    errors.push("${where}: menu site needs a menuLabel")
+  }
+  if command.menu == nil && command.menuLabel != nil {
+    errors.push("${where}: menuLabel without a menu site")
+  }
+  if command.menu == nil && command.action == nil && command.tui == nil {
+    errors.push("${where}: names no binding site")
+  }
+  if command.action != nil {
+    const canonical = bindings.command_ids[command.action]
+    if canonical != nil && canonical != command.id {
+      errors.push("${where}: canonical id is ${canonical}")
+    }
+    if command.menu != nil && !same_command(command.menu, command.action, canonical) {
+      errors.push("${where}: menu and action are different commands")
+    }
+    if canonical == nil {
+      errors.push("${where}: unknown action ${command.action}")
+    }
+  }
+  if command.menu != nil && !bindings.menu.any({ row -> row.notification == command.menu }) {
+    errors.push("${where}: menu item ${command.menu} binds no shortcut")
+  }
+  if command.tui != nil {
+    if command.tui != command.id {
+      errors.push("${where}: terminal id must match command id")
+    }
+    if bindings.tui[command.tui] == nil {
+      errors.push("${where}: terminal command has no default")
+    }
+  }
+  return errors
+}
+
+pub fn keybinding_errors(catalog: KeyCatalog, bindings: Bindings) -> list<string> {
+  let errors: list<string> = []
+  let seen: list<string> = []
+  let claims: dict<string, string> = {}
+  const sections = catalog.sections.map({ row -> row.id }).to_list()
+  for command in catalog.commands {
+    errors += command_errors(command, bindings, sections)
+    const where = "${CATALOG}: ${command.id}"
+    if seen.contains(command.id) {
+      errors.push("${where}: duplicate command id")
+    }
+    seen.push(command.id)
+    for site in ["menu", "action", "tui"] {
+      const value = command[site]
+      if value == nil {
+        continue
+      }
+      const key = "${site}:${value}"
+      if claims[key] != nil {
+        errors.push("${where}: ${site} ${value} is already claimed by ${claims[key]}")
+      }
+      claims[key] = command.id
+    }
+  }
+  for row in bindings.menu {
+    if claims["menu:${row.notification}"] == nil {
+      errors.push("${CATALOG}: menu item ${row.notification} has no catalog entry")
+    }
+  }
+  for action in keys(bindings.command_ids) {
+    if claims["action:${action}"] == nil {
+      errors.push("${CATALOG}: KeybindingAction ${action} has no catalog entry")
+    }
+  }
+  for command in keys(bindings.tui) {
+    if claims["tui:${command}"] == nil {
+      errors.push("${CATALOG}: terminal binding ${command} has no catalog entry")
+    }
+    if !bindings.declared_ids.contains(command) {
+      errors.push("${TUI_SOURCE}: ${command} is bound but missing from ALL_COMMAND_IDS")
+    }
+  }
+  for command in bindings.declared_ids {
+    if bindings.tui[command] == nil {
+      errors.push("${TUI_SOURCE}: ALL_COMMAND_IDS lists unbound ${command}")
+    }
+  }
+  let menu: dict<string, list<string>> = {}
+  let editor: dict<string, list<string>> = {}
+  for row in bindings.menu {
+    menu[row.chord] = (menu[row.chord] ?? []) + [row.notification]
+  }
+  for (action, chord) in iter(bindings.editor) {
+    editor[chord] = (editor[chord] ?? []) + [action]
+  }
+  for (chord, notifications) in iter(menu) {
+    if len(notifications) > 1 {
+      errors.push(
+        "${MENU_SOURCE}: ${chord} is bound by multiple menu items: ${join(notifications, ", ")}",
+      )
+    }
+  }
+  for (chord, actions) in iter(editor) {
+    if len(actions) > 1 {
+      errors.push(
+        "${EDITOR_SOURCE}: ${chord} is bound by multiple editor actions: ${join(actions, ", ")}",
+      )
+    }
+    const notifications = menu[chord] ?? []
+    if notifications.any(
+      { notification ->
+        actions.any({ action -> !same_command(notification, action, bindings.command_ids[action]) })
+      },
+    ) {
+      errors.push(
+        "${chord} is claimed by menu item(s) ${join(notifications, ", ")} and editor keybinding(s) ${join(actions, ", ")}; the menu wins and the editor action is unreachable",
+      )
+    }
+  }
+  return errors
+}
+
+pub fn command_label_errors(fs: HarnessFs, root: string, catalog: KeyCatalog) -> list<string> {
+  let errors: list<string> = []
+  const file = command_label_projection(fs, root)
+  if !fs.exists(file.path) || fs.read_text(file.path) != file.content {
+    errors.push("${file.path}: stale command labels")
+  }
+  const menu = fs.read_text(path_join(root, MENU_SOURCE))
+  for line in menu.lines() {
+    if line.contains("func menuItem(") {
+      continue
+    }
+    for row in line.split("menuItem(")[1:] {
+      if !row.starts_with("notification:") {
+        errors.push("${MENU_SOURCE}: menu item passes its own label: ${line.trim()}")
+      }
+    }
+  }
+  const palette_path = PALETTE_SOURCE
+  const palette = (fs.read_text(path_join(root, palette_path)).split(
+    "static let allActions: [PaletteAction] = [",
+  )[1]
+    ?? "")
+    .split("\n    ]")[0]
+    ?? ""
+  require palette != "", "${palette_path}: missing allActions array"
+  for row in regex_captures(
+    r#"PaletteAction\(\s*id: "[^"]+",\s*title: ("[^"]*")[\s\S]*?notification: \.(\w+)"#,
+    palette,
+  ) {
+    const notification = row.groups[1] ?? ""
+    if catalog.commands.any({ command -> command.menu == notification }) {
+      errors.push("${palette_path}: palette action for ${notification} writes its own title")
+    }
+  }
+  const editor =
+    (fs.read_text(path_join(root, EDITOR_SOURCE)).split("enum KeybindingAction: String")[1]
+    ?? "")
+    .split("\n    var ")[0]
+    ?? ""
+  require editor != "", "${EDITOR_SOURCE}: missing KeybindingAction cases"
+  for row in regex_captures(r#"case (\w+) = "([^"]*)""#, editor) {
+    const raw = row.groups[1] ?? ""
+    if !raw.starts_with("burin.") {
+      errors.push("${EDITOR_SOURCE}: raw value ${json_stringify(raw)} is not a burin.* command id")
+    }
+  }
+  return errors
+}

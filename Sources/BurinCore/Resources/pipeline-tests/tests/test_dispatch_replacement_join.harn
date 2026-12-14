@@ -1,0 +1,370 @@
+// test_dispatch_replacement_join.harn — the dispatch join must not report a unit
+// complete when the file it replaced is still on disk (bc#8256).
+//
+// A rename is a create plus a delete. A child scoped to `test/users.*` that
+// writes `test/users.integration.test.ts` and never removes `test/users.test.ts`
+// used to report the rename done, and the join printed `1/1 units completed`
+// with both files present. On the 2026-06-28 fan-out nine of ten old test files
+// survived that way; the duplicate suite still passed, so nothing failed loudly.
+//
+// The baseline is what makes this decidable: the scope snapshot is taken BEFORE
+// the fan-out, so "created a second file" is distinguishable from "replaced the
+// file". Every test here drives the real report and receipt over a real temp
+// workspace — no hand-written verdicts.
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import {
+  dispatch_build_receipt,
+  dispatch_replacement_integrity,
+  dispatch_scope_snapshot,
+  format_dispatch_report,
+} from "../../pipelines/lib/tools/surface-delegation"
+
+fn unit(name: string, targets: list, scope_before: any) -> dict {
+  let item: dict = {name: name, targets: targets, task: "do ${name}", expected_output: ""}
+  if scope_before != nil {
+    item = item + {scope_before: scope_before}
+  }
+  return item
+}
+
+/** A fanout child envelope. `files_written == nil` omits the field (old runtime). */
+fn fanout_result(ok: bool, files_written: any, summary: string) -> dict {
+  let envelope: dict = {summary: summary, usage: {total_tokens: 42}}
+  if files_written != nil {
+    envelope = envelope + {files_written: files_written}
+  }
+  return {
+    ok: ok,
+    status: if ok {
+      "completed"
+    } else {
+      "failed"
+    },
+    result: envelope,
+    error: nil,
+  }
+}
+
+fn relative_root_mocks(root: string) -> list<CapabilityFixture> {
+  return [{capability: "workspace", method: "project_root", result: root}]
+}
+
+fn with_project_root(harness: Harness, root: string, body: any) {
+  host_project_root_reset_cache()
+  const result = with_scenario(harness, {capabilities: relative_root_mocks(root)}, body)
+  host_project_root_reset_cache()
+  return result
+}
+
+fn seed(fs: HarnessFs, root: string, relative: string) {
+  fs.write_text(path_join(root, relative), "export const seeded = true;\n")
+}
+
+/**
+ * THE FALSIFIER (bc#8256). One child, scope `test/users.*`, told to rename. It
+ * writes the new file and leaves the old one. The join must report the unit
+ * INCOMPLETE and name the path that is still on disk. Before the fix this read
+ * `1/1 units completed` with both files present.
+ */
+pipeline test_join_reports_incomplete_when_replaced_path_survives(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_project_root(
+        harness,
+        root,
+        { _ ->
+          harness.fs.mkdir(path_join(root, "test"))
+          seed(harness.fs, root, "test/users.test.ts")
+          const before = dispatch_scope_snapshot(harness, ["test/users.*"])
+          assert_eq(before, ["test/users.test.ts"])
+          seed(harness.fs, root, "test/users.integration.test.ts")
+          const report = format_dispatch_report(
+            harness,
+            [unit("users", ["test/users.*"], before)],
+            [
+              fanout_result(
+                true,
+                ["test/users.integration.test.ts"],
+                "Renamed test/users.test.ts to test/users.integration.test.ts.",
+              ),
+            ],
+          )
+          assert(
+            report.contains("0/1 units completed"),
+            "a half-finished rename must not count as completed: ${report}",
+          )
+          assert(
+            report.contains("test/users.test.ts is still on disk untouched"),
+            "the report must name the path the child left behind: ${report}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** The same unit done properly — the child deleted the old path — stays complete. */
+pipeline test_join_accepts_a_complete_rename(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_project_root(
+        harness,
+        root,
+        { _ ->
+          harness.fs.mkdir(path_join(root, "test"))
+          seed(harness.fs, root, "test/users.test.ts")
+          const before = dispatch_scope_snapshot(harness, ["test/users.*"])
+          seed(harness.fs, root, "test/users.integration.test.ts")
+          harness.fs.delete(path_join(root, "test/users.test.ts"))
+          const report = format_dispatch_report(
+            harness,
+            [unit("users", ["test/users.*"], before)],
+            [
+              fanout_result(
+                true,
+                ["test/users.integration.test.ts", "test/users.test.ts"],
+                "Renamed the file.",
+              ),
+            ],
+          )
+          assert(
+            report.contains("1/1 units completed"),
+            "a complete rename must stay completed: ${report}",
+          )
+          assert(!report.contains("still on disk untouched"), "no leftover to report: ${report}")
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A pure addition inside a scope that already held files is not a replacement:
+ * the child touched nothing that existed, so there is nothing left half-done.
+ * This is the control that keeps the check from downgrading every unit whose
+ * glob covers a file it did not need to write.
+ */
+pipeline test_join_accepts_an_addition_that_also_edits_the_existing_file(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_project_root(
+        harness,
+        root,
+        { _ ->
+          harness.fs.mkdir(path_join(root, "src"))
+          seed(harness.fs, root, "src/db.ts")
+          const before = dispatch_scope_snapshot(harness, ["src/*.ts"])
+          seed(harness.fs, root, "src/count.ts")
+          const report = format_dispatch_report(
+            harness,
+            [unit("helper", ["src/*.ts"], before)],
+            [fanout_result(true, ["src/count.ts", "src/db.ts"], "Added a helper and wired it up.")],
+          )
+          assert(
+            report.contains("1/1 units completed"),
+            "a child that touched every pre-existing in-scope file is complete: ${report}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** No baseline (a caller that did not snapshot) suppresses the check entirely. */
+pipeline test_missing_baseline_suppresses_the_replacement_check(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_project_root(
+        harness,
+        root,
+        { _ ->
+          harness.fs.mkdir(path_join(root, "test"))
+          seed(harness.fs, root, "test/users.test.ts")
+          seed(harness.fs, root, "test/users.integration.test.ts")
+          const integrity = dispatch_replacement_integrity(
+            harness,
+            unit("users", ["test/users.*"], nil),
+            fanout_result(true, ["test/users.integration.test.ts"], "renamed"),
+          )
+          assert(!integrity.checked, "no baseline → unknown, never a verdict")
+          const report = format_dispatch_report(
+            harness,
+            [unit("users", ["test/users.*"], nil)],
+            [fanout_result(true, ["test/users.integration.test.ts"], "renamed")],
+          )
+          assert_eq(report.contains("1/1 units completed"), true)
+        },
+      )
+    },
+  )
+}
+
+/** An old runtime that reports no `files_written` also suppresses the check. */
+pipeline test_unknown_child_writes_suppress_the_replacement_check(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_project_root(
+        harness,
+        root,
+        { _ ->
+          harness.fs.mkdir(path_join(root, "test"))
+          seed(harness.fs, root, "test/users.test.ts")
+          seed(harness.fs, root, "test/users.integration.test.ts")
+          const integrity = dispatch_replacement_integrity(
+            harness,
+            unit("users", ["test/users.*"], ["test/users.test.ts"]),
+            fanout_result(true, nil, "renamed"),
+          )
+          assert(!integrity.checked, "no files_written → unknown, never a verdict")
+        },
+      )
+    },
+  )
+}
+
+/** The leftover paths reach the structured receipt, not only the prose report. */
+pipeline test_receipt_records_the_leftover_path(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_project_root(
+        harness,
+        root,
+        { _ ->
+          harness.fs.mkdir(path_join(root, "test"))
+          seed(harness.fs, root, "test/users.test.ts")
+          const before = dispatch_scope_snapshot(harness, ["test/users.*"])
+          seed(harness.fs, root, "test/users.integration.test.ts")
+          const receipt = dispatch_build_receipt(
+            harness,
+            [unit("users", ["test/users.*"], before)],
+            [fanout_result(true, ["test/users.integration.test.ts"], "renamed")],
+          )
+          const child = receipt.children[0]
+          assert(child?.reported_ok, "the child itself claimed success")
+          assert(!child?.ok, "the join must not agree with it")
+          assert_eq(child?.leftover_replaced_paths, ["test/users.test.ts"])
+        },
+      )
+    },
+  )
+}
+
+/** The snapshot holds only files a target matches. */
+pipeline test_scope_snapshot_is_bounded_to_matching_paths(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_project_root(
+        harness,
+        root,
+        { _ ->
+          harness.fs.mkdir(path_join(root, "test"))
+          harness.fs.mkdir(path_join(root, "src"))
+          seed(harness.fs, root, "test/users.test.ts")
+          seed(harness.fs, root, "test/orders.test.ts")
+          seed(harness.fs, root, "src/db.ts")
+          assert_eq(dispatch_scope_snapshot(harness, ["test/users.*"]), ["test/users.test.ts"])
+          assert_eq(dispatch_scope_snapshot(harness, []), [])
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A recursive target reaches nested files, so the baseline must too. A child
+ * scoped to every TypeScript file under `src` that edits only a nested existing
+ * file did NOT create anything. With a one-level listing that edit read as a
+ * creation, the untouched top-level file read as a leftover, and a correct unit
+ * was reported failed.
+ */
+pipeline test_nested_edit_under_recursive_target_is_not_a_creation(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_project_root(
+        harness,
+        root,
+        { _ ->
+          harness.fs.mkdir(path_join(root, "src/lib"))
+          seed(harness.fs, root, "src/a.ts")
+          seed(harness.fs, root, "src/lib/b.ts")
+          const target = "src/**/*.ts"
+          const before = dispatch_scope_snapshot(harness, [target])
+          assert_eq(before.sorted(), ["src/a.ts", "src/lib/b.ts"])
+          const report = format_dispatch_report(
+            harness,
+            [unit("nested", [target], before)],
+            [fanout_result(true, ["src/lib/b.ts"], "Updated src/lib/b.ts.")],
+          )
+          assert(
+            report.contains("1/1 units completed"),
+            "editing a nested existing file is not a half-finished replacement: ${report}",
+          )
+          assert(!report.contains("still on disk untouched"), "nothing was replaced: ${report}")
+        },
+      )
+    },
+  )
+}
+
+/** A bracketed route path is a concrete file: the baseline must hold it. */
+pipeline test_scope_snapshot_holds_a_bracketed_route_path(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_project_root(
+        harness,
+        root,
+        { _ ->
+          harness.fs.mkdir(path_join(root, "app/[slug]"))
+          seed(harness.fs, root, "app/[slug]/page.tsx")
+          assert_eq(
+            dispatch_scope_snapshot(harness, ["app/[slug]/page.tsx"]),
+            ["app/[slug]/page.tsx"],
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A brace target names exactly its alternates. The report must read a write to
+ * one of them as in scope, as the write grant does, and the baseline must hold
+ * both existing alternates.
+ */
+pipeline test_brace_target_is_matched_like_the_write_grant(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_project_root(
+        harness,
+        root,
+        { _ ->
+          harness.fs.mkdir(path_join(root, "src"))
+          seed(harness.fs, root, "src/a.ts")
+          seed(harness.fs, root, "src/b.ts")
+          seed(harness.fs, root, "src/c.ts")
+          const target = "src/{a,b}.ts"
+          const before = dispatch_scope_snapshot(harness, [target])
+          assert_eq(before.sorted(), ["src/a.ts", "src/b.ts"])
+          const report = format_dispatch_report(
+            harness,
+            [unit("pair", [target], before)],
+            [fanout_result(true, ["src/a.ts", "src/b.ts"], "Updated both files.")],
+          )
+          assert(report.contains("1/1 units completed"), "both writes are in scope: ${report}")
+          assert(!report.contains("stray changes"), "no write is outside the target: ${report}")
+        },
+      )
+    },
+  )
+}

@@ -1,0 +1,936 @@
+// lib/runtime/completion-receipt.harn
+//
+// THE PRODUCT-WRITTEN PACKET RECEIPT.
+//
+// One object, written by the product path at the moment the completion gate
+// decides, carrying what closed the run and what closed each acceptance row.
+// The headless surface forwards it verbatim in the `--print-json` envelope as
+// `completion_receipt`, so a reader gets the product's own answer instead of
+// reconstructing one.
+//
+// Why it exists. The eval used to rebuild the terminal cause by scanning a run
+// record for words — `timeout`, `budget_exhausted`, `hard_stop` — and matching
+// them against a list. That reconstruction is a parallel implementation of a
+// decision the product already made, and it can only ever agree with the
+// product by coincidence. Worse, it reads absence as `model_done`: a run whose
+// record simply lacked the word arrived at the meter as a voluntary finish.
+//
+// A verifier row closes from the declared command's measured result. Semantic
+// rows instead consume Harn's validated requirement report, retained in its
+// completion checkpoint after this exact product receipt. Matching the session
+// and receipt sequence prevents evidence from an earlier turn closing this one.
+// The owning report preserves requirement IDs, pending counts and citations;
+// Burin projects it without rebuilding the judge's evidence policy.
+//
+// ABSENCE IS NOT SUCCESS HERE. Every row's `met` is a tri-state:
+// `true` closed, `false` open, `nil` NOT MEASURED. A row whose evidence role is
+// prose has no deterministic signal to read, so it reports `nil` rather than
+// defaulting to either verdict. A reader that treats `nil` as closed is making
+// the same mistake this module exists to remove.
+import { CompletionRequirementReport } from "std/agent/completion_requirements"
+import { AgentResult } from "std/agent/contracts"
+import { agent_emit_event } from "std/agent/state"
+import { session_goal_verify_command_is_host_seeded } from "../agent/session_goal"
+import {
+  RequiredCheckEvidence,
+  required_checks_block_reason,
+  required_checks_verified,
+} from "../types/verifier-evidence"
+import { completion_gate_command_status } from "./evidence/messages"
+import { SessionEvidence } from "./evidence/model"
+import { completion_gate_message_is_check } from "./evidence/read-results"
+import {
+  MISSING_VISIBLE_REPLY,
+  completion_check_red_stop_reasons,
+  completion_check_unmeasured_stop_reasons,
+  normalized_stop_reason,
+} from "./stop-reasons"
+
+/** What closed one acceptance row, as typed facts rather than as prose. */
+pub type CompletionReceiptRow = {
+  requirement_id: string,
+  name: string,
+  evidence_roles: list<string>,
+  // The command whose passing closes this row, or nil when the accepted
+  // evidence is the assistant's own output and no command applies.
+  closed_by: string?,
+  // TRI-STATE. true closed, false open, nil NOT MEASURED.
+  met: bool?,
+}
+
+/** The gate's own account of the session, beside the row ledger. */
+pub type CompletionReceiptSession = {
+  passed: bool,
+  // The reason beside `passed`: every check but the required ones. The
+  // receipt's own `gate_reason` names the required checks when they are what
+  // withheld the pass, so this keeps the other checks' answer readable.
+  gate_reason: string,
+  declared_verify_command: string,
+  // The repository's check set `declared_verify_command` runs, one command per
+  // member, and the members that had not passed after the last edit. Empty
+  // when the verifier is one command.
+  declared_checks: list<string>,
+  unverified_checks: list<string>,
+  declared_verifier_passed: bool,
+  // Whether ANY verification reached a terminal status this session, either
+  // way. Without it `declared_verifier_passed: false` says one thing about two
+  // unrelated runs: one whose verifier ran and went red, and one whose verifier
+  // never executed at all because the toolchain was not there. The second is an
+  // INFRA BLOCK and must not be reported as a failing verifier — three of the
+  // four M23 sessions were that shape, and every reader called them red.
+  any_verification_ran: bool,
+  // WHO ASKED FOR THE VERIFIER. `project_scan` means the host inferred the
+  // command by scanning the project; every other value means a person or a
+  // contract named it. The distinction decides whether an unrun verifier is a
+  // failure at all: a run told to inspect a pull request, which wrote nothing
+  // and named no command, had `cargo test` inferred for it and was then
+  // reported incomplete for not running a verifier nobody asked for. Empty
+  // means the provenance was not recorded, and is treated as declared so an
+  // older path keeps the behaviour it has rather than silently losing its veto.
+  declared_verify_command_source: string,
+  saw_write: bool,
+}
+
+/** Nil means the stop decision has not been reported. */
+pub type CompletionStopDecision = {accepted: bool?}
+
+/** The product-written packet receipt. */
+pub type CompletionReceipt = {
+  stop_decision: CompletionStopDecision,
+  requirement_report?: CompletionRequirementReport?,
+  schema: string,
+  session_id: string,
+  // Stamped by `record_completion_receipt`: one more than the receipt it
+  // replaced under the same session key, so a reader that noted the number
+  // before a turn can tell a receipt this turn wrote from one an earlier turn
+  // left. Counted per key, never process-wide, because only the owning run
+  // writes its keys and a shared counter would race across concurrent gates.
+  recorded_seq?: int,
+  // The run session the gate decided for, when the policy that installed the
+  // gate knew it. `session_id` is the loop's own id, which is not always the
+  // run's (a delegated child loop has its own); the receipt is also stored
+  // under this id so the run can find it without reading another run's.
+  owner_session_id?: string,
+  // The meter's vocabulary, or nil for a stop nothing classified. Nil is
+  // UNCLASSIFIED and must never be read as a finish.
+  terminal_cause: string?,
+  terminal_cause_source: string,
+  final_stop_reason: string,
+  final_stop_reason_source: string,
+  // The completion gate's own verdict string. A different question from the
+  // terminal cause, and kept in its own field so neither can shadow the other.
+  gate_reason: string,
+  gate_passed: bool,
+  terminal: unknown,
+  harness_termination: bool,
+  product_session: CompletionReceiptSession,
+  rows: list<CompletionReceiptRow>,
+  // Whether an acceptance ledger was DECLARED at all, which `rows_total: 0`
+  // cannot say. A task that declared no contract and a task that declared an
+  // empty one both project zero rows, and both were observed in the M23 event
+  // stores; only the second is a task whose author said "nothing to accept".
+  // A reader that treats the first as a satisfied ledger is reading absence as
+  // success, which is the one thing this whole receipt exists to stop.
+  ledger_declared: bool,
+  rows_total: int,
+  rows_measured: int,
+  rows_closed: int,
+  // What the task told the run to DO, and which of those it never attempted
+  // (bc#8440). The gate's other fields answer "does the change work"; these
+  // answer "did the run carry out the instructions that came after it". A run
+  // that produced a correct diff, passed its verifier, and never opened the
+  // pull request it was told to open reported an unqualified completion, and
+  // the shortfall was invisible to exactly the automation that would catch it.
+  //
+  // `instructed_steps_measured` is the same discriminator as `ledger_declared`
+  // one field up: an empty `instructed_steps_required` from a task that named no
+  // tool and an empty one from a receipt nobody checked are different facts, and
+  // reading the first for the second is absence reading as success.
+  instructed_steps_measured: bool,
+  instructed_steps_required: list<string>,
+  instructed_steps_unattempted: list<string>,
+  // Host-supplied required checks beside the declared verifier, each by name.
+  // Empty means no additional required check applied to this decision.
+  required_checks: list<RequiredCheckEvidence>,
+  // TRI-STATE over `required_checks`: false when one failed, nil when one was
+  // unmeasured, switched off, or none ran, true only when all passed or had
+  // nothing to check. A timed-out hook is nil, never true.
+  required_checks_verified: bool?,
+}
+
+/** Schema id carried on every receipt so a reader can version its parse. */
+pub fn completion_receipt_schema() -> string {
+  return "burin.completion_receipt.v1"
+}
+
+fn completion_receipt_session_fragment(session_id: string) -> string {
+  return to_string(session_id ?? "").trim()
+}
+
+/** Session store key holding the most recent receipt for a session. */
+pub fn completion_receipt_store_key(session_id: string) -> string {
+  return "burin.completion_receipt.${completion_receipt_session_fragment(session_id)}"
+}
+
+/**
+ * The run-wide latest-receipt key, written beside the per-session one.
+ *
+ * THE IDS DO NOT MATCH. The completion gate runs inside a post-turn callback,
+ * where `harness.agent.current_id()` answers with a freshly minted per-turn
+ * uuid rather than the run's session; the reporting seam in mode/auto.harn
+ * reads the run's own session id. Keyed only by session, the receipt was
+ * written under one id and looked for under another, so it read as absent on a
+ * run that had in fact produced one — and absent is exactly the answer this
+ * module exists to stop manufacturing.
+ *
+ * The per-session key stays primary, because a long-lived host runs many
+ * sessions and the newest receipt is not necessarily theirs. This key is the
+ * fallback, and it carries its own `session_id`, so a reader can always see
+ * which run it describes rather than assuming.
+ */
+pub fn completion_receipt_latest_store_key() -> string {
+  return "burin.completion_receipt.latest"
+}
+
+/** The receipt stored under exactly this session's key, with no fallback. */
+fn completion_receipt_stored_for(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> CompletionReceipt? {
+  if !completion_receipt_session_fragment(session_id) {
+    return nil
+  }
+  const stored = try {
+    runtime.store_get(completion_receipt_store_key(session_id))
+  }
+  const value = if is_ok(stored) {
+    unwrap(stored)
+  } else {
+    nil
+  }
+  return if type_of(value) == "dict" {
+    value
+  } else {
+    nil
+  }
+}
+
+/** The `recorded_seq` of the receipt stored under this session, 0 for none. */
+fn completion_receipt_stored_seq(runtime: HarnessRuntime, session_id: string) -> int {
+  return completion_receipt_stored_for(runtime, session_id)?.recorded_seq ?? 0
+}
+
+/**
+ * Where each of these sessions' receipts stand, read before a turn starts.
+ * Pass the result to `completion_receipt_for_turn` once the turn is over.
+ */
+pub fn completion_receipt_marks(
+  runtime: HarnessRuntime,
+  session_ids: list<string>,
+) -> dict<string, int> {
+  let marks: dict<string, int> = {}
+  for session_id in session_ids {
+    const key = completion_receipt_session_fragment(session_id)
+    if key {
+      marks = marks + {[key]: completion_receipt_stored_seq(runtime, key)}
+    }
+  }
+  return marks
+}
+
+/**
+ * The receipt this turn's gate wrote for this run, or nil when it wrote none.
+ *
+ * `completion_receipt_for_session` answers with the newest receipt it can
+ * find, including one an earlier turn or another session left behind. A turn
+ * whose gate never ran (a natural text reply ends the loop without it) then
+ * reported that stale receipt, and an earlier pass rendered as "Verified"
+ * under a reply that said the work was not done.
+ *
+ * Two things decide ownership, and both are required. `session_ids` are the
+ * run's own sessions, read only under their own keys and never the
+ * process-wide latest, so a concurrent session's receipt cannot answer.
+ * `marks` are those keys' sequence numbers from before the turn, so a receipt
+ * an earlier turn of the same run left cannot answer either; a key with no
+ * mark is one the turn created, such as a delegated child loop's. The first
+ * session in the caller's order whose receipt moved past its mark answers.
+ */
+pub fn completion_receipt_for_turn(
+  runtime: HarnessRuntime,
+  session_ids: list<string>,
+  marks: dict<string, int>,
+) -> CompletionReceipt? {
+  for session_id in session_ids {
+    const key = completion_receipt_session_fragment(session_id)
+    const receipt = completion_receipt_stored_for(runtime, key)
+    if receipt != nil && (receipt.recorded_seq ?? 0) > (marks[key] ?? 0) {
+      return receipt
+    }
+  }
+  return nil
+}
+
+/**
+ * What closed one acceptance row, as a typed pair rather than as prose.
+ *
+ * `closed_by` is the command whose passing closes the row, or `nil` when the
+ * row's accepted evidence is the assistant's own output and no command applies.
+ * `met` is tri-state as described above.
+ */
+fn completion_receipt_row(
+  requirement: any,
+  declared_verify_command: string,
+  declared_verifier_passed: bool,
+  last_successful_verify_command: string,
+) -> CompletionReceiptRow {
+  const roles = if type_of(requirement?.evidence_roles) == "list" {
+    requirement.evidence_roles
+  } else {
+    []
+  }
+  const deterministic = roles == ["deterministic_verification"]
+  const command = to_string(declared_verify_command ?? "").trim()
+  // A row closed by a command reports the command that ACTUALLY ran green when
+  // the gate observed one, falling back to the declared command otherwise. The
+  // two differ when the agent ran a superset command that satisfied the
+  // declaration, and a receipt that named only the declaration would send a
+  // reader looking for a run that never happened under that exact string.
+  const closing = if !deterministic || !command {
+    nil
+  } else if declared_verifier_passed
+    && to_string(last_successful_verify_command ?? "").trim() {
+    to_string(last_successful_verify_command).trim()
+  } else {
+    command
+  }
+  return {
+    requirement_id: to_string(requirement?.requirement_id ?? ""),
+    name: to_string(requirement?.name ?? ""),
+    evidence_roles: roles,
+    closed_by: closing,
+    met: if closing == nil {
+      nil
+    } else {
+      declared_verifier_passed
+    },
+  }
+}
+
+/**
+ * Project the active requirement contract into receipt rows.
+ *
+ * A nil or empty contract yields an empty list, which is honest: the task
+ * declared no acceptance ledger. It is NOT the same as a contract whose rows
+ * are all open, and the `rows_measured` count on the receipt keeps the two
+ * distinguishable without a reader having to infer it from a length.
+ */
+pub fn completion_receipt_rows(
+  requirement_contract: any,
+  declared_verify_command: string,
+  state: SessionEvidence,
+) -> list<CompletionReceiptRow> {
+  const requirements = if type_of(requirement_contract?.requirements) == "list" {
+    requirement_contract.requirements
+  } else {
+    []
+  }
+  let rows: list<CompletionReceiptRow> = []
+  for requirement in requirements {
+    rows = rows
+      + [
+        completion_receipt_row(
+          requirement,
+          declared_verify_command,
+          state.declared_verifier_passed,
+          state.last_successful_verify_command,
+        ),
+      ]
+  }
+  return rows
+}
+
+/**
+ * Build the receipt from the facts the gate holds at its decision.
+ *
+ * The terminal half is deliberately the gate's OWN answer — its status, its
+ * reason, and the command it required — not a re-reading of anything. The
+ * caller supplies Harn's typed terminal separately where it has one, because
+ * that record belongs to Harn and this module must not invent a substitute for
+ * it: `terminal` is `nil` when the gate ran before any terminal existed, which
+ * a reader must not confuse with a terminal of unknown kind.
+ */
+pub fn build_completion_receipt(
+  session_id: string,
+  gate_ok: bool,
+  gate_reason: string,
+  declared_verify_command: string,
+  requirement_contract: any,
+  state: SessionEvidence,
+  terminal: any = nil,
+  instructed_steps: dict = {},
+  required_checks: list<RequiredCheckEvidence> = [],
+  check_set: {members: list<string>, unverified: list<string>}? = nil,
+) -> CompletionReceipt {
+  const rows = completion_receipt_rows(requirement_contract, declared_verify_command, state)
+  const verdict = completion_receipt_gate_verdict(
+    gate_ok,
+    to_string(gate_reason ?? ""),
+    required_checks,
+  )
+  let measured = 0
+  let closed = 0
+  for row in rows {
+    if row.met != nil {
+      measured = measured + 1
+      if row.met {
+        closed = closed + 1
+      }
+    }
+  }
+  return {
+    schema: completion_receipt_schema(),
+    stop_decision: {accepted: nil},
+    session_id: to_string(session_id ?? ""),
+    // WHY THE LOOP ENDED, in the meter's vocabulary — a different question from
+    // why the gate rejected the turn, and the two must not share a slot. The
+    // gate's own words are `gate_reason` below; conflating them would silently
+    // retire the forced-stop detection, which keys on this vocabulary.
+    //
+    // Filled by `completion_receipt_with_run_terminal` at the reporting seam,
+    // where the run's stop reason exists. Nil here means UNCLASSIFIED, and a
+    // reader must not read it as a finish.
+    terminal_cause: nil,
+    terminal_cause_source: "product_completion_gate",
+    final_stop_reason: verdict.reason,
+    final_stop_reason_source: "product_completion_gate",
+    // The completion gate's own verdict string, kept beside the terminal cause
+    // rather than inside it.
+    gate_reason: verdict.reason,
+    gate_passed: verdict.passed,
+    terminal: terminal,
+    // Overwritten at the reporting seam once the run's terminal exists.
+    harness_termination: false,
+    product_session: {
+      passed: gate_ok,
+      gate_reason: to_string(gate_reason ?? ""),
+      declared_verify_command: to_string(declared_verify_command ?? "").trim(),
+      declared_checks: check_set?.members ?? [],
+      unverified_checks: check_set?.unverified ?? [],
+      declared_verifier_passed: state.declared_verifier_passed,
+      // A required check the gate ran to a verdict is verification too.
+      any_verification_ran: state.saw_any_verification
+        || required_checks.any(
+          { check -> check.observed == "passed" || check.observed == "failed" },
+        ),
+      // Stamped at the reporting seam, beside the terminal, for the same reason
+      // and by `completion_receipt_with_run_terminal`. Empty here is UNSTAMPED.
+      declared_verify_command_source: "",
+      saw_write: state.saw_write,
+    },
+    rows: rows,
+    ledger_declared: type_of(requirement_contract?.requirements) == "list",
+    rows_total: len(rows),
+    rows_measured: measured,
+    rows_closed: closed,
+    // Absent when a caller has not measured them, which is a THIRD state
+    // alongside "nothing instructed" and "something unattempted", and stays
+    // distinguishable rather than defaulting to a clean report.
+    instructed_steps_measured: instructed_steps?.instructed_steps_measured ?? false,
+    instructed_steps_required: instructed_steps?.instructed_steps_required ?? [],
+    instructed_steps_unattempted: instructed_steps?.instructed_steps_unattempted ?? [],
+    required_checks: required_checks,
+    required_checks_verified: required_checks_verified(required_checks),
+  }
+}
+
+/**
+ * Session store key holding the requirement contract that was in force.
+ *
+ * The contract is built once per turn where the judge policy is assembled and
+ * read back here, rather than rebuilt at each gate call. That is not only a
+ * cost argument: rebuilding it would re-run intent classification against a
+ * transcript that has moved on, so the receipt could describe a contract that
+ * was never the one the gate applied.
+ */
+pub fn completion_receipt_contract_store_key(session_id: string) -> string {
+  return "burin.completion_receipt.${completion_receipt_session_fragment(session_id)}.contract"
+}
+
+/** Remember the contract the judge policy actually carried this turn. */
+pub fn record_completion_receipt_contract(
+  runtime: HarnessRuntime,
+  session_id: string,
+  requirement_contract: any,
+) -> nil {
+  if !completion_receipt_session_fragment(session_id) {
+    return nil
+  }
+  const _ = try {
+    runtime.store_set(completion_receipt_contract_store_key(session_id), requirement_contract)
+  }
+  return nil
+}
+
+/**
+ * The contract in force for this session, or nil when none was recorded.
+ *
+ * Nil means the task declared no acceptance ledger OR the policy never ran.
+ * The receipt keeps those distinguishable through `rows_total` rather than
+ * collapsing both to an empty row list with no further signal.
+ */
+pub fn completion_receipt_contract_for_session(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> unknown? {
+  if !completion_receipt_session_fragment(session_id) {
+    return nil
+  }
+  const stored = try {
+    runtime.store_get(completion_receipt_contract_store_key(session_id))
+  }
+  return if is_ok(stored) {
+    unwrap(stored)
+  } else {
+    nil
+  }
+}
+
+/**
+ * Store the receipt for the session. Best-effort: a host without a session
+ * store is a silent no-op, and a receipt that cannot be stored must never fail
+ * the run it describes.
+ *
+ * A receipt that names an `owner_session_id` is stored under that id too, so
+ * the run that owns it finds it under its own key.
+ */
+pub fn record_completion_receipt(
+  runtime: HarnessRuntime,
+  session_id: string,
+  receipt: CompletionReceipt,
+) -> nil {
+  if !completion_receipt_session_fragment(session_id) {
+    return nil
+  }
+  const key = completion_receipt_session_fragment(session_id)
+  const owner = completion_receipt_session_fragment(receipt.owner_session_id ?? "")
+  const loop_seq = completion_receipt_stored_seq(runtime, key)
+  const owner_seq = owner && owner != key ? completion_receipt_stored_seq(runtime, owner) : 0
+  const stamped = receipt + {recorded_seq: (loop_seq > owner_seq ? loop_seq : owner_seq) + 1}
+  const _ = try {
+    runtime.store_set(completion_receipt_store_key(key), stamped)
+  }
+  if owner && owner != key {
+    const _ = try {
+      runtime.store_set(completion_receipt_store_key(owner), stamped)
+    }
+  }
+  const _ = try {
+    runtime.store_set(completion_receipt_latest_store_key(), stamped)
+  }
+  return nil
+}
+
+/**
+ * The gate's verdict once the required checks have their say.
+ *
+ * `gate_ok` is every other check's answer and stays on the receipt as
+ * `product_session.passed`. The gate passed only when that answer is yes AND
+ * no required check failed or went unmeasured; otherwise the reason names the
+ * required checks, so a reader (headless `completed`, its exit code) never sees
+ * a pass the checks did not give.
+ */
+fn completion_receipt_gate_verdict(
+  gate_ok: bool,
+  gate_reason: string,
+  required_checks: list<RequiredCheckEvidence>,
+) -> {passed: bool, reason: string} {
+  const blocked = required_checks_block_reason(required_checks)
+  if blocked != nil {
+    return {passed: false, reason: blocked}
+  }
+  return {passed: gate_ok, reason: gate_reason}
+}
+
+/**
+ * Put the session's receipt on the agent event stream as a typed checkpoint.
+ *
+ * Headless reads the receipt through `runtime.set_completion_receipt`, a host
+ * capability the IDE does not implement. The agent stream reaches every
+ * surface, so the gate publishes each decision here and the TUI and the IDE
+ * read the same `gate_passed` verdict headless does. Only this session's own
+ * receipt is published, never the cross-session fallback.
+ */
+pub fn publish_completion_receipt(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  settled: CompletionReceipt? = nil,
+) -> nil {
+  const receipt = settled ?? completion_receipt_for_session(harness.runtime, session_id)
+  if receipt == nil || receipt.session_id != completion_receipt_session_fragment(session_id) {
+    return nil
+  }
+  const _ = try {
+    agent_emit_event(harness.agent, receipt.session_id, "typed_checkpoint", receipt)
+  }
+  return nil
+}
+
+/** Store terminal settlement; publish only a changed acceptance decision. */
+pub fn record_settled_completion_receipt(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  previous: CompletionReceipt,
+  settled: CompletionReceipt,
+) -> CompletionReceipt {
+  record_completion_receipt(harness.runtime, settled.session_id, settled)
+  const stored = completion_receipt_stored_for(harness.runtime, settled.session_id)
+  // Best-effort persistence cannot turn the newly measured veto into a stale pass.
+  const recorded = if stored != nil && (stored.recorded_seq ?? 0) > (previous.recorded_seq ?? 0)
+    && stored.gate_passed == settled.gate_passed
+    && stored.gate_reason == settled.gate_reason {
+    stored
+  } else {
+    settled
+  }
+  if previous.gate_passed != recorded.gate_passed || previous.gate_reason != recorded.gate_reason {
+    publish_completion_receipt(harness, recorded.session_id, recorded)
+  }
+  return recorded
+}
+
+/** The stored receipt for a session, or nil when the gate never wrote one. */
+pub fn completion_receipt_for_session(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> CompletionReceipt? {
+  const own = completion_receipt_stored_for(runtime, session_id)
+  if own != nil {
+    return own
+  }
+  const latest = try {
+    runtime.store_get(completion_receipt_latest_store_key())
+  }
+  const fallback = if is_ok(latest) {
+    unwrap(latest)
+  } else {
+    nil
+  }
+  return if type_of(fallback) == "dict" {
+    fallback
+  } else {
+    nil
+  }
+}
+
+/**
+ * Classify the run's stop into the vocabulary the meter reads.
+ *
+ * Harn's terminal kind preserves imposed stops even when their reason is no
+ * longer emitted. Product completion refusals retain their more specific cause.
+ *
+ * Returns nil for a stop it cannot classify. Nil is UNCLASSIFIED and must not
+ * be read as `model_done`: reading an unrecognised stop as a voluntary finish
+ * is precisely the defect the harness-side reconstruction had.
+ *
+ * `product_session` is the receipt's own session block, and it buys one cause
+ * the stop reason cannot supply: a run that declared a verifier and never
+ * executed ANY verification is INFRA-BLOCKED, not a run whose verifier went
+ * red. It is checked LAST among the failures, so a timeout, a budget ceiling,
+ * or a policy cut still reports itself — those are stronger facts about why the
+ * verifier never got its turn, and stealing their slot would hide them.
+ */
+pub fn completion_receipt_terminal_cause(
+  stop_reason: any,
+  terminal: any,
+  gate_passed: bool,
+  product_session: any = nil,
+) -> string? {
+  const kind = to_string(terminal?.kind ?? "").trim().lower()
+  if kind == "timeout" {
+    return "timeout"
+  }
+  if kind == "completion_unverified" {
+    return nil
+  }
+  if normalized_stop_reason(stop_reason) == MISSING_VISIBLE_REPLY {
+    return MISSING_VISIBLE_REPLY
+  }
+  if kind == "natural" {
+    return "model_done"
+  }
+  const reason = normalized_stop_reason(stop_reason)
+  if reason == "timeout" || reason == "timed_out" || reason == "agent_timeout" {
+    return "timeout"
+  }
+  if reason == "budget_exhausted"
+    || reason == "veto_budget_exhausted"
+    || reason == "max_iterations"
+    || reason == "max_iterations_exhausted" {
+    return "budget_exhausted_stop"
+  }
+  if reason == "hard_stop" || reason == "thrash_hard_stop" {
+    return "hard_stop"
+  }
+  if reason == MISSING_VISIBLE_REPLY {
+    return MISSING_VISIBLE_REPLY
+  }
+  if contains(completion_check_red_stop_reasons(), reason) {
+    return "verification_failed"
+  }
+  if contains(completion_check_unmeasured_stop_reasons(), reason) {
+    return nil
+  }
+  if kind == "policy_stop" {
+    return "hard_stop"
+  }
+  if gate_passed {
+    return "model_done"
+  }
+  // Only a verifier somebody ASKED for. A host-seeded command is a convenience,
+  // not a commitment, so a run that never executed one has not failed to keep a
+  // promise it never made. Matches the completion judge, which already declines
+  // to treat a `project_scan` command as the session's verifier.
+  if to_string(product_session?.declared_verify_command ?? "").trim()
+    && !session_goal_verify_command_is_host_seeded(
+      to_string(product_session?.declared_verify_command_source ?? ""),
+    )
+    && product_session?.any_verification_ran == false {
+    return "verifier_never_ran"
+  }
+  return nil
+}
+
+/**
+ * Fold the run-level terminal into a receipt the gate already wrote.
+ *
+ * Called at the reporting seam rather than inside the gate: the gate decides
+ * before the run has a terminal, and a receipt carrying a terminal from an
+ * earlier turn would be worse than one carrying none.
+ */
+pub fn completion_receipt_with_run_terminal(
+  receipt: any,
+  stop_reason: any,
+  terminal: any,
+  declared_verify_command_source: string = "",
+  visible_reply_present: bool? = nil,
+  last_run: AgentResult? = nil,
+) -> CompletionReceipt? {
+  if type_of(receipt) != "dict" {
+    return nil
+  }
+  const directive = completion_receipt_run_directive(receipt, last_run)
+  const qualified = completion_receipt_with_final_decision(
+    completion_receipt_with_requirements(receipt, directive?.requirements),
+    directive,
+    last_run,
+  )
+  const owner = to_string(terminal?.owner ?? "").trim().lower()
+  // WHO ASKED FOR THE VERIFIER, stamped here rather than at the gate so it is
+  // decided in the same expression as the cause that reads it.
+  const session = qualified.product_session
+    + {declared_verify_command_source: to_string(declared_verify_command_source ?? "").trim()}
+  const cause = completion_receipt_terminal_cause(
+    stop_reason,
+    terminal,
+    qualified.gate_passed,
+    session,
+  )
+  // Synthetic retry presentation cannot satisfy the reply the turn owed.
+  // Nil is an unmeasured caller; only the owning turn's measured absence vetoes.
+  // `missing_verification` is the gate's advisory cue on a run that declared no
+  // verifier, which every reader settles as unverified rather than refused, so
+  // a missing reply must still refuse that turn. A refusal the gate already
+  // made keeps its own, more specific reason.
+  const reply_owed = cause == "model_done"
+    || (cause == nil && qualified.gate_reason == "missing_verification")
+  const missing_reply = reply_owed && visible_reply_present == false
+    && (terminal?.kind == nil || terminal.kind == "natural")
+  // A later authority failure invalidates an earlier gate pass. Keep an
+  // existing specific gate refusal, and carry Harn's reason without decoding it.
+  const terminal_refused = terminal?.kind == "completion_unverified"
+    && qualified.gate_passed
+  const refusal_reason = if terminal_refused {
+    to_string(terminal?.reason ?? terminal.kind)
+  } else {
+    MISSING_VISIBLE_REPLY
+  }
+  const settled_session = if missing_reply || terminal_refused {
+    session + {passed: false, gate_reason: refusal_reason}
+  } else {
+    session
+  }
+  const settled = if missing_reply || terminal_refused {
+    qualified
+      + {gate_passed: false, gate_reason: refusal_reason, stop_decision: {accepted: false}}
+      + if missing_reply {
+        {final_stop_reason: MISSING_VISIBLE_REPLY}
+      } else {
+        {final_stop_reason: refusal_reason}
+      }
+  } else {
+    qualified
+  }
+  return settled
+    + {
+      product_session: settled_session,
+      terminal: terminal ?? receipt?.terminal,
+      terminal_cause: completion_receipt_terminal_cause(
+        missing_reply ? MISSING_VISIBLE_REPLY : stop_reason,
+        terminal,
+        settled?.gate_passed ?? false,
+        settled_session,
+      ),
+      harness_termination: owner != "" && owner != "agent" && owner != "model",
+    }
+}
+
+/** Harn's last completion decision after this exact product gate receipt. */
+fn completion_receipt_run_directive(receipt: CompletionReceipt, run: AgentResult?) -> any {
+  const owner = to_string(receipt.owner_session_id ?? "").trim()
+  const report_session = owner != "" ? owner : receipt.session_id
+  if run?.session_id != report_session || receipt.recorded_seq == nil {
+    return nil
+  }
+  let reached = false
+  let directive = nil
+  for event in run?.transcript?.events ?? [] {
+    if event?.kind != "typed_checkpoint" {
+      continue
+    }
+    const checkpoint = event?.metadata
+    if checkpoint?.schema == completion_receipt_schema() {
+      reached = checkpoint?.session_id == receipt.session_id
+        && checkpoint?.recorded_seq == receipt.recorded_seq
+      directive = nil
+    } else if reached && checkpoint?.schema == "harn.completion_directive_receipt.v1" {
+      directive = checkpoint
+    }
+  }
+  return directive
+}
+
+/**
+ * The gate wrote its receipt before Harn's completion judge ruled, so a refusal
+ * for ABSENT verification can predate an acceptance that cites the evidence.
+ * Only that one absence reason yields to the later decision, and only when the
+ * decision is an accepted `done` with every requirement met on runtime
+ * evidence, and a run that SUCCEEDED (by its typed outcome) follows the last edit. A failed or
+ * stale check, a missing step, a failed required check and every other refusal
+ * keep the gate's answer: an `accept` marker alone launders nothing.
+ */
+fn completion_receipt_with_final_decision(
+  receipt: CompletionReceipt,
+  directive: any,
+  run: AgentResult?,
+) -> CompletionReceipt {
+  if receipt.gate_passed || receipt.gate_reason != "missing_verification" || directive == nil {
+    return receipt
+  }
+  const report = directive?.requirements
+  const actions = directive?.projection?.selected_actions ?? []
+  let last_edit = -1
+  for action in actions {
+    if action?.evidence_role == "mutation" && (action?.evidence_index ?? -1) > last_edit {
+      last_edit = action.evidence_index
+    }
+  }
+  // The model marks rows met; only the run's own typed outcome says the
+  // check that followed the last edit actually succeeded. A read-only
+  // observation is not a check, and every row must cite such a check.
+  const messages = run?.transcript?.messages ?? []
+  const checks = actions.filter(
+    { action ->
+      const index = action?.evidence_index ?? -1
+      return ["observation", "verification"].contains(action?.evidence_role)
+        && index > last_edit
+        && index < len(messages)
+        && completion_gate_command_status(messages[index]) == "succeeded"
+        && completion_gate_message_is_check(messages[index])
+    },
+  )
+    .map({ action -> action.evidence_index })
+    .to_list()
+  // Every row, not one: a row cited only by prose, or by evidence that
+  // predates the last edit, cannot ride along with a grounded sibling.
+  const rows = report?.rows ?? []
+  const grounded = len(rows) > 0
+    && rows.all(
+      { row ->
+        row?.met == true
+          && (row?.evidence_refs ?? []).any({ evidence_ref -> checks.contains(evidence_ref) })
+      },
+    )
+  const accepted = directive?.action == "accept"
+    && directive?.outcome == "done"
+    && directive?.source == "llm"
+    && report?.complete == true
+    && (report?.pending_count ?? 1) == 0
+    && grounded
+  const clean = receipt.product_session.any_verification_ran
+    && receipt.product_session.saw_write
+    && receipt.required_checks_verified != false
+    && len(receipt.instructed_steps_unattempted) == 0
+  if !accepted || !clean {
+    return receipt
+  }
+  const reason = "completion_decision_accepted"
+  return receipt
+    + {
+      gate_passed: true,
+      gate_reason: reason,
+      final_stop_reason: reason,
+      final_stop_reason_source: "harn_completion_decision",
+      product_session: receipt.product_session + {passed: true, gate_reason: reason},
+    }
+}
+
+/** Semantic rows project Harn's validated assessment, never verifier-green. */
+fn completion_receipt_with_requirements(
+  receipt: CompletionReceipt,
+  report: CompletionRequirementReport?,
+) -> CompletionReceipt {
+  let rows: list<CompletionReceiptRow> = []
+  let semantic = false
+  for row in receipt.rows {
+    if row.evidence_roles == ["deterministic_verification"] {
+      rows = rows + [row]
+      continue
+    }
+    semantic = true
+    const matched = (report?.rows ?? []).filter(
+      { item -> item.requirement_id == row.requirement_id },
+    )
+      .to_list()
+    const matched_row = if len(matched) == 1 {
+      matched[0]
+    } else {
+      nil
+    }
+    const met = if matched_row == nil || ["missing", "unsupported"].contains(matched_row.status) {
+      nil
+    } else {
+      matched_row.met
+    }
+    rows = rows + [row + {met: met, closed_by: nil}]
+  }
+  const measured = len(rows.filter({ row -> row.met != nil }).to_list())
+  const closed = len(rows.filter({ row -> row.met == true }).to_list())
+  const incomplete = (report != nil && !report.complete)
+    || (semantic && (report == nil || closed != len(rows)))
+  return receipt
+    + {
+      requirement_report: report,
+      rows: rows,
+      rows_measured: measured,
+      rows_closed: closed,
+      gate_passed: receipt.gate_passed && !incomplete,
+      gate_reason: if receipt.gate_passed && incomplete {
+        if report == nil {
+          "completion_requirements_unmeasured"
+        } else {
+          "completion_requirements_pending"
+        }
+      } else {
+        receipt.gate_reason
+      },
+    }
+}

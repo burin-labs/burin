@@ -1,0 +1,280 @@
+import { keybinding_errors } from "../lib/documentation/keybinding-checks"
+import {
+  EDITOR_SOURCE,
+  MENU_SOURCE,
+  format_chord,
+  format_tui_chord,
+  read_bindings,
+  read_key_catalog,
+} from "../lib/documentation/keybindings"
+import { heading_anchors, link_errors, markdown_destinations } from "../lib/documentation/links"
+import { package_examples } from "../lib/documentation/package-examples"
+import { frontmatter, language_entries, render_languages } from "../lib/documentation/pages"
+import {
+  hidden_notifications,
+  render_shortcuts,
+  shortcut_projection,
+} from "../lib/documentation/shortcut-reference"
+import { documentation_fixture } from "./lib/documentation-fixture"
+
+fn check_cli(process: HarnessProcess, source: string, root: string) -> dict {
+  return process.run(
+    {
+      program: path_join(source, "scripts/harnw"),
+      args: ["run", path_join(source, "scripts/check-documentation-contracts.harn"), "--", root],
+      cwd: source,
+    },
+  )
+}
+
+pipeline test_package_examples_follow_fenced_shell_commands_and_the_real_cli(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("package-examples-")
+  defer {
+    harness.fs.delete(root)
+  }
+  harness.fs.write_text(
+    path_join(root, "package.json"),
+    json_stringify(
+      {
+        scripts: {
+          selftest: "./scripts/harnw run scripts/selftest.harn --",
+          "meter:stick": "./scripts/harnw run --no-sandbox scripts/meter-stick.harn --",
+          lint: "node lint.mjs --",
+          followed: "./scripts/harnw run ignored.harn -- && echo done",
+        },
+      },
+    ),
+  )
+  const source = """```sh
+pnpm run selftest -- --only compaction
+pnpm run selftest --only compaction
+ENABLED=1 pnpm run meter:stick -- \\
+  --run --model example
+echo pnpm run selftest -- --json
+pnpm run lint -- --fix
+pnpm run followed -- --json
+```
+Historical inline command: `pnpm run selftest -- --json`.
+```json
+{"command": "pnpm run selftest -- --json"}
+```
+"""
+  harness.fs.write_text(path_join(root, "commands.md"), source)
+  const measured = package_examples(pick(harness, ["fs", "ast"]), root, ["commands.md"])
+  assert_eq(measured.checked, 3)
+  assert_eq(
+    measured.errors,
+    [
+      "commands.md:2: pnpm run selftest already delimits Harn arguments; remove the extra -- before its options",
+      "commands.md:4: pnpm run meter:stick already delimits Harn arguments; remove the extra -- before its options",
+    ],
+  )
+  const repository = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  documentation_fixture(harness.fs, repository, root)
+  const initialized = harness.process.run({program: "git", args: ["init", "--quiet", root]})
+  assert(initialized.success, initialized.stderr)
+  const failed = check_cli(harness.process, repository, root)
+  assert(!failed.success && failed.stderr.contains("remove the extra --"), failed.stderr)
+  harness.fs.write_text(
+    path_join(root, "commands.md"),
+    "```sh\n$ ENABLED=1 pnpm run selftest --only compaction\n```\n",
+  )
+  const recovered = check_cli(harness.process, repository, root)
+  assert(recovered.success, recovered.stderr)
+  assert(recovered.stdout.contains("packageExamples="), recovered.stdout)
+}
+
+pipeline test_documentation_links_decode_unicode_and_plus_without_accepting_damaged_bytes(
+  harness: Harness,
+) {
+  const root = harness.fs.mkdtemp_in_workspace("documentation-links-")
+  defer {
+    harness.fs.delete(root)
+  }
+  harness.fs.write_text(path_join(root, "café+notes.md"), "# A note\n")
+  const source = path_join(root, "source.md")
+  harness.fs.write_text(source, "[valid](caf%C3%A9+notes.md#a-note)")
+  assert_eq(link_errors(harness.fs, root, ["source.md"], {}), [])
+  for target in ["%ZZ.md", "%FF.md"] {
+    harness.fs.write_text(source, "[damaged](${target})")
+    const errors = link_errors(harness.fs, root, ["source.md"], {})
+    assert_eq(len(errors), 1)
+    const error = errors[0]
+    assert(error != nil)
+    assert(
+      !error.contains("missing local link"),
+      "damaged encodings must be refused before file lookup",
+    )
+  }
+}
+
+pipeline test_an_overlay_resolves_links_from_its_published_path(harness: Harness) {
+  // An export overlay is written for the directory it is published into.
+  const root = harness.fs.mkdtemp_in_workspace("documentation-overlay-links-")
+  defer {
+    harness.fs.delete(root)
+  }
+  harness.fs.mkdir(path_join(root, "docs"), true)
+  harness.fs.mkdir(path_join(root, "overlays"), true)
+  harness.fs.write_text(path_join(root, "docs", "guide.md"), "# Guide\n")
+  harness.fs.write_text(path_join(root, "overlays", "index.md"), "[guide](guide.md)")
+  assert_eq(len(link_errors(harness.fs, root, ["overlays/index.md"], {})), 1)
+  assert_eq(
+    link_errors(harness.fs, root, ["overlays/index.md"], {"overlays/index.md": "docs/README.md"}),
+    [],
+  )
+}
+
+pipeline test_documentation_cli_measures_real_inputs_then_rejects_broken_and_private_links(
+  harness: Harness,
+) {
+  const source = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const root = harness.fs.mkdtemp_in_workspace("documentation-cli-")
+  defer {
+    harness.fs.delete(root)
+  }
+  documentation_fixture(harness.fs, source, root)
+  const initialized = harness.process.run(
+    {program: "git", args: ["init", "--quiet", root], cwd: source},
+  )
+  assert(initialized.success, initialized.stderr)
+  const good = check_cli(harness.process, source, root)
+  assert_eq(good.exit_code, 0, good.stderr)
+  assert(regex_match(r"files=[1-9][0-9]*\b", good.stdout) != nil, good.stdout)
+  assert(regex_match(r"\bdefects=0\b", good.stdout) != nil, good.stdout)
+  harness.fs.mkdir(path_join(root, "docs"))
+  harness.fs.write_text(
+    path_join(root, "docs/receipt.md"),
+    "[bad](missing-receipt.md)\n[bad heading](../site/src/content/help/en/settings-file.mdx#missing-receipt-heading)\n",
+  )
+  const bad = check_cli(harness.process, source, root)
+  assert_eq(bad.exit_code, 1, bad.stderr)
+  assert(bad.stderr.contains("missing local link target missing-receipt.md"), bad.stderr)
+  assert(bad.stderr.contains("missing heading anchor"), bad.stderr)
+  harness.fs.write_text(path_join(root, "docs/receipt.md"), "# Recovered\n")
+  const recovered = check_cli(harness.process, source, root)
+  assert_eq(recovered.exit_code, 0, recovered.stderr)
+  const published = path_join(root, "site/src/content/help/en/settings-file.mdx")
+  harness.fs.write_text(
+    published,
+    "${harness.fs.read_text(published)}\n[private](https://github.com/burin-labs/example-private/issues)\n",
+  )
+  const private = check_cli(harness.process, source, root)
+  assert_eq(private.exit_code, 1, private.stderr)
+  assert(
+    private.stderr.contains(
+      "published content links to non-public repository burin-labs/example-private",
+    ),
+    private.stderr,
+  )
+}
+
+pipeline test_keybinding_scan_reaches_live_sources_and_refuses_an_unlisted_collision(
+  harness: Harness,
+) {
+  const source = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const root = harness.fs.mkdtemp_in_workspace("shortcut-collision-")
+  defer {
+    harness.fs.delete(root)
+  }
+  documentation_fixture(harness.fs, source, root)
+  const catalog = read_key_catalog(harness.fs, root)
+  const bindings = read_bindings(harness.fs, root)
+  assert(len(bindings.menu) > 0 && len(bindings.editor) > 0 && len(bindings.tui) > 0)
+  assert_eq(keybinding_errors(catalog, bindings), [])
+  const menu = path_join(root, MENU_SOURCE)
+  harness.fs.write_text(
+    menu,
+    "${harness.fs.read_text(menu)}\nmenuItem(notification: .fixtureCollision, shortcut: \"s\")\n",
+  )
+  const errors = keybinding_errors(catalog, read_bindings(harness.fs, root))
+  assert(
+    errors.any({ error -> error.contains("fixtureCollision has no catalog entry") }),
+    json_stringify(errors),
+  )
+  assert(errors.any({ error -> error.contains("multiple menu items") }), json_stringify(errors))
+}
+
+pipeline test_documentation_cli_refuses_editor_collisions_with_and_without_a_menu_binding(
+  harness: Harness,
+) {
+  const source = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const root = harness.fs.mkdtemp_in_workspace("editor-collision-")
+  defer {
+    harness.fs.delete(root)
+  }
+  documentation_fixture(harness.fs, source, root)
+  const initialized = harness.process.run(
+    {program: "git", args: ["init", "--quiet", root], cwd: source},
+  )
+  assert(initialized.success, initialized.stderr)
+  const editor = path_join(root, EDITOR_SOURCE)
+  const original = harness.fs.read_text(editor)
+  const declaration =
+    "Keybinding(key: \"down\", modifiers: NSEvent.ModifierFlags.option.rawValue, action: .moveLineDown)"
+  assert(original.contains(declaration))
+  const bindings = read_bindings(harness.fs, root)
+  assert(!bindings.menu.any({ row -> row.chord == bindings.editor.moveLineUp }))
+  for replacement in [
+    "Keybinding(key: \"up\", modifiers: NSEvent.ModifierFlags.option.rawValue, action: .moveLineDown)",
+    "Keybinding(key: \"s\", modifiers: NSEvent.ModifierFlags.command.rawValue, action: .moveLineDown)",
+  ] {
+    harness.fs.write_text(editor, original.replace(declaration, replacement))
+    const reference = shortcut_projection(harness.fs, root)
+    harness.fs.write_text(reference.path, reference.content)
+    const bad = check_cli(harness.process, source, root)
+    assert_eq(bad.exit_code, 1, bad.stdout)
+    assert(bad.stderr.contains("multiple editor actions"), bad.stderr)
+  }
+  harness.fs.write_text(editor, original)
+  const reference = shortcut_projection(harness.fs, root)
+  harness.fs.write_text(reference.path, reference.content)
+  const recovered = check_cli(harness.process, source, root)
+  assert_eq(recovered.exit_code, 0, recovered.stderr)
+}
+
+pipeline test_shortcut_reference_omits_commands_behind_a_launch_surface(harness: Harness) {
+  const source = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const catalog = read_key_catalog(harness.fs, source)
+  const bindings = read_bindings(harness.fs, source)
+  const hidden = hidden_notifications(harness.fs, source)
+  assert(hidden.contains("burin.openHarnNotebook"), json_stringify(hidden))
+  const unfiltered = render_shortcuts(catalog, bindings, [])
+  const shipped = render_shortcuts(catalog, bindings, hidden)
+  for label in ["Open the notebook"] {
+    assert(unfiltered.contains("| ${label} |"), label)
+    assert(!shipped.contains("| ${label} |"), label)
+  }
+  // A visible menu command and a remappable editor action survive the filter.
+  assert(shipped.contains("| Export the conversation |"))
+  assert(shipped.contains("| Edit with the assistant |"))
+}
+
+pipeline test_reference_readers_preserve_chords_headings_frontmatter_and_language_facts() {
+  assert_eq(format_chord(".command", "\\\\"), "Cmd+\\")
+  assert_eq(format_chord(".control", "-"), "Control+Minus")
+  assert_eq(format_tui_chord("ctrl+x ctrl+e"), "Ctrl+X Ctrl+E")
+  assert_eq(format_tui_chord("pageup"), "Page Up")
+  assert_eq(frontmatter("no frontmatter"), nil)
+  assert_eq(frontmatter("---\ntitle: 'A title'\n---\n")?.title, "A title")
+  assert_eq(
+    heading_anchors("# Existing heading\n# Existing heading\n<a id='named'>"),
+    ["existing-heading", "existing-heading-1", "named"],
+  )
+  assert_eq(markdown_destinations("[live](target.md)\n```\n[fake](missing.md)\n```"), ["target.md"])
+  const entries = language_entries(
+    """
+LanguageEntry(id: "fixture", displayName: "Fixture", extensions: ["fx"], foldDetectors: .braces)
+LanguageEntry(id: "plaintext", displayName: "Text", extensions: ["txt"], foldDetectors: [])
+""",
+    ["fx"],
+  )
+  assert_eq(
+    entries,
+    [
+      {name: "Fixture", extensions: ["fx"], highlighting: true, lsp: true, folding: true},
+      {name: "Text", extensions: ["txt"], highlighting: false, lsp: false, folding: false},
+    ],
+  )
+  assert(render_languages(entries).contains("| Fixture | `.fx` | Yes | Yes | Yes |"))
+}

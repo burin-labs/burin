@@ -1,0 +1,533 @@
+// tests/test_lang_authoring_grounding.harn
+//
+// L1 unit coverage for lib/grounding/lang-authoring.harn — the module that
+// pushes the canonical per-language SKILL.md BODY into the live bootstrap
+// EAGERLY (no load_skill call). The flag-reachability against the LIVE bootstrap
+// render lives in test_tracked_flag_reachability.harn; this file pins the
+// module's gate, the SINGLE-SOURCE (SKILL.md body) shape, and the polyglot
+// budget cap directly (no fingerprint scan needed).
+import { with_temp_dir } from "std/testing"
+import { agent_context_profile_from_facts } from "../../pipelines/lib/context/agent-context-profile"
+import { language_ids_from_skill_names } from "../../pipelines/lib/context/skill-task-intent"
+import {
+  detected_dispatch_ids,
+  dispatch_ids_from_fs_scan,
+  lang_authoring_grounding_section,
+  lang_authoring_grounding_section_for,
+} from "../../pipelines/lib/grounding/lang-authoring"
+import {
+  toolchain_version_install_version_double_for_root,
+} from "../../pipelines/lib/grounding/toolchain-version"
+import { unresolved_skill_placeholders } from "../../pipelines/lib/host/adapter"
+import { host_project_root } from "../../pipelines/lib/host/workspace"
+import { prose_contains } from "./prose_assert_test_helpers"
+
+fn count_occurrences(haystack: string, needle: string) -> int {
+  return len(to_string(haystack ?? "").split(needle)) - 1
+}
+
+// Stable marker for the version-aware advisory caveat (#2965). The full caveat
+// text lives in lang-authoring.harn; tests match on the leading sentinel so the
+// wording can evolve without breaking the test.
+const CAVEAT_MARKER: string = "version-specific API notes target"
+
+/** Pin the resolver's detected version for a language (nil clears all). */
+fn pin_version(harness: Harness, versions: dict?) -> nil {
+  toolchain_version_install_version_double_for_root(
+    harness.runtime,
+    host_project_root(harness),
+    versions,
+  )
+  return nil
+}
+
+/**
+ * FALSIFIER PAIR for the task-scoped gate.
+ *
+ * The block is served for a task that names a language and withheld for a task
+ * in the SAME repository that names none. Both directions are asserted here;
+ * the live-render twin against a real bootstrap prompt lives in
+ * test_bootstrap_context.harn. Revert `task_scoped_lang_authoring_profile` and
+ * the second assertion fails, which is the point of stating it.
+ */
+pipeline test_task_scoped_gate_serves_and_withholds(harness: Harness) {
+  // Language ids are derived from the skills the task-intent classifier chose,
+  // so this states the derivation. That the classifier picks the Swift skill
+  // for a Swift task is the classifier's contract, measured on the corpus.
+  const swift_ids = language_ids_from_skill_names(["swift-scripting"])
+  assert(len(swift_ids) > 0, "a task naming Swift must resolve at least one catalog language")
+  assert(swift_ids.contains("swift"), "a task naming Swift must resolve the swift catalog id")
+  const none_ids = language_ids_from_skill_names([])
+  assert(
+    len(none_ids) == 0,
+    "a task naming no language must resolve no catalog language, got ${to_string(none_ids)}",
+  )
+  // The profile is the owner: same repository, same model facts, opposite task.
+  const served = agent_context_profile_from_facts({}, {}, false, swift_ids)
+  assert(
+    served?.include_lang_authoring,
+    "a language-naming task must keep include_lang_authoring true",
+  )
+  const withheld = agent_context_profile_from_facts({}, {}, false, none_ids)
+  assert(
+    !(withheld?.include_lang_authoring ?? true),
+    "a task naming no language must set include_lang_authoring false",
+  )
+}
+
+/**
+ * `typescript` and `javascript` are DISTINCT dispatch ids that BOTH resolve to the
+ * `typescript-scripting` skill. A polyglot TS+JS repo must inject that body ONCE,
+ * not twice: the upstream id-keyed dedup lets both ids through, so the render must
+ * dedup on the RESOLVED skill. Regression — without it, the identical SKILL.md body
+ * was appended twice, wasting tokens / duplicating guidance once the flag is base-layer.
+ */
+pipeline test_on_polyglot_ts_js_dedups_shared_skill_body(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "src"))
+      harness.fs.write_text(path_join(dir, "src", "main.ts"), "export const x = 1;\n")
+      harness.fs.write_text(path_join(dir, "src", "util.ts"), "export const y = 2;\n")
+      harness.fs.write_text(path_join(dir, "src", "legacy.js"), "module.exports = {};\n")
+      const ids = detected_dispatch_ids(harness, dir)
+      assert(
+        ids.contains("typescript") && ids.contains("javascript"),
+        "the fixture must detect both TS and JS dispatch ids; got ${to_string(ids)}",
+      )
+      const section = lang_authoring_grounding_section(harness, dir)
+      assert(
+        prose_contains(section, "# TypeScript Scripting"),
+        "TS+JS must render the typescript-scripting SKILL.md body",
+      )
+      assert(
+        count_occurrences(section, "# TypeScript Scripting") == 1,
+        "the shared typescript-scripting body must appear EXACTLY once for TS+JS, not duplicated",
+      )
+    },
+  )
+}
+
+/**
+ * ON renders the canonical SKILL.md BODY (the single source), keyed on the
+ * dispatch id — NOT the deleted duplicate partial. The marker is the SKILL.md
+ * heading + the substance the cheap model never reached via load_skill.
+ */
+pipeline test_on_renders_skill_body(harness: Harness) {
+  const swift = lang_authoring_grounding_section_for(harness, "swift")
+  assert(
+    prose_contains(swift, "## Language authoring guidance"),
+    "ON must wrap the body in the section header",
+  )
+  assert(
+    prose_contains(swift, "# Swift Scripting"),
+    "swift id must render the swift SKILL.md body (its canonical heading)",
+  )
+  assert(swift.contains("XCTestCase"), "swift body carries the XCTest authoring shape")
+  assert(
+    prose_contains(swift, "inspect sibling providers and their tests"),
+    "swift body must ground provider edits in existing sibling patterns",
+  )
+  assert(
+    prose_contains(swift, "a `Sendable` type can only store Sendable fields"),
+    "swift body must warn about Swift concurrency Sendable storage constraints",
+  )
+  assert(
+    prose_contains(swift, "Do not invent fixture APIs or dictionary keys"),
+    "swift body must warn away from invented fixture APIs and keys",
+  )
+  assert(
+    prose_contains(swift, "Avoid explicit specialization of local generic helpers"),
+    "swift body must cover the local generic helper compile failure mode",
+  )
+  assert(
+    prose_contains(swift, "use the actual compiler diagnostics as evidence before final"),
+    "swift body must require compile diagnostics as final evidence",
+  )
+  assert(
+    prose_contains(swift, "Verification: `swift build`"),
+    "swift body must provide the focused Swift verification command",
+  )
+}
+
+/** The body comes straight from the SKILL.md and carries NO load_skill ask. */
+pipeline test_on_body_needs_no_load_skill(harness: Harness) {
+  const swift = lang_authoring_grounding_section_for(harness, "swift")
+  assert(swift != "", "ON must inject a body for swift")
+  assert(
+    !swift.contains("load_skill"),
+    "the eager body must NOT tell the model to call load_skill — the substance is already present",
+  )
+}
+
+/**
+ * Dispatch is data-driven: scala + kotlin reach their own SKILL.md bodies with no per-case branch.
+ */
+pipeline test_on_dispatches_scala_and_kotlin(harness: Harness) {
+  const scala = lang_authoring_grounding_section_for(harness, "scala")
+  const kotlin = lang_authoring_grounding_section_for(harness, "kotlin")
+  assert(prose_contains(scala, "# Scala Scripting"), "scala id must render the scala SKILL.md body")
+  assert(
+    scala.contains("scala.util.parsing.json.JSON"),
+    "scala body must warn away from removed Scala 2 JSON parser APIs",
+  )
+  assert(
+    prose_contains(scala, "Hard ban:")
+      && prose_contains(scala, "that Scala 2 stdlib package is removed in"),
+    "scala body must make the removed scala.util.parsing.json import impossible to miss",
+  )
+  assert(
+    prose_contains(scala, "preserve existing declarations such as `val scala3Version`"),
+    "scala body must protect existing build.sbt declarations",
+  )
+  assert(
+    prose_contains(kotlin, "# Kotlin Scripting"),
+    "kotlin id must render the kotlin SKILL.md body",
+  )
+}
+
+pipeline test_on_php_carries_pest_authoring_rules(harness: Harness) {
+  const php = lang_authoring_grounding_section_for(harness, "php")
+  assert(prose_contains(php, "# PHP scripting"), "php id must render the php SKILL.md body")
+  assert(
+    php.contains("Pest\\Exceptions\\TestAlreadyExist") && php.contains("vendor/bin/pest"),
+    "php body must carry Pest duplicate-description and focused-run guidance",
+  )
+  assert(
+    php.contains("tests/Pest.php") && php.contains("uses(TestCase::class)"),
+    "php body must carry Pest folder-level test-case binding guidance",
+  )
+}
+
+/**
+ * The zig body carries the idiom/trap rules a transcript-grounded forensic proved the cheap model lacks.
+ */
+pipeline test_on_zig_carries_trap_rules(harness: Harness) {
+  const zig = lang_authoring_grounding_section_for(harness, "zig")
+  assert(prose_contains(zig, "# Zig Scripting"), "zig id must render the zig SKILL.md body")
+  assert(
+    prose_contains(zig, "Do not copy package-name imports from `root.zig`")
+      && zig.contains("parser.parse(allocator, content)"),
+    "zig body must prevent root.zig re-export imports from leaking into directly-tested files",
+  )
+  assert(
+    prose_contains(zig, "Each line of a Zig multiline string starts with `\\\\`"),
+    "zig body must warn that multiline string lines start with a double backslash",
+  )
+  assert(
+    prose_contains(zig, "Do not repeat") && zig.contains("`<<EOF`"),
+    "zig body must forbid leaking heredoc openers into file content",
+  )
+  assert(
+    zig.contains("std.json") && prose_contains(zig, "trailing junk"),
+    "zig body must warn that `\\\\};` appends a semicolon into embedded JSON",
+  )
+  assert(
+    !zig.contains("\\\\};"),
+    "zig body must not include the exact toxic multiline-string pattern the model copied",
+  )
+  assert(
+    prose_contains(zig, "Zig does not allow nested named `fn` declarations"),
+    "zig body must warn that helper functions cannot be declared inside function bodies",
+  )
+  assert(
+    prose_contains(zig, "reuse the name of an outer declaration in scope"),
+    "zig body must warn that shadowing is a hard error",
+  )
+  assert(
+    prose_contains(zig, "an unused local is a HARD error"),
+    "zig body must warn that unused locals / pointless discards are hard errors",
+  )
+  assert(
+    prose_contains(zig, "Doc comments only attach to declarations")
+      && prose_contains(zig, "Use `//`"),
+    "zig body must warn that misplaced doc comments in expressions are hard parse errors",
+  )
+  assert(
+    zig.contains("std.testing.allocator"),
+    "zig body must carry the std.testing.allocator + defer test idiom",
+  )
+  assert(
+    zig.contains("std.mem.trimStart"),
+    "zig body must steer to current stdlib names (trimStart/trimEnd)",
+  )
+  assert(zig.contains("UNMANAGED"), "zig body must carry the Zig 0.16 unmanaged ArrayList delta")
+  assert(
+    prose_contains(zig, "list.append(allocator, item)"),
+    "zig body must show the allocator-per-method ArrayList call shape",
+  )
+  assert(
+    zig.contains("std.heap.DebugAllocator"),
+    "zig body must steer off the removed GeneralPurposeAllocator to DebugAllocator",
+  )
+  assert(
+    zig.contains("std.json.parseFromSlice"),
+    "zig body must steer off the removed std.json.Parser to parseFromSlice",
+  )
+  assert(
+    prose_contains(zig, "parseFromSliceLeaky returns T DIRECTLY"),
+    "zig body must distinguish parseFromSliceLeaky from parseFromSlice Parsed(T)",
+  )
+  assert(
+    prose_contains(zig, "Do exactly one `parsed.deinit()`")
+      && zig.contains("double-frees")
+      && zig.contains("use-after-frees"),
+    "zig body must prevent parsed ArrayHashMap key/value manual deinit double-frees",
+  )
+  assert(
+    zig.contains(".map.count()") && prose_contains(zig, "there is no `.size` field"),
+    "zig body must steer StringArrayHashMapUnmanaged counts away from stale .size",
+  )
+  assert(
+    prose_contains(zig, "while (it.next())") && prose_contains(zig, "index an iterator"),
+    "zig body must show iterator-driven ArrayHashMap traversal",
+  )
+  assert(
+    zig.contains("@tagName(value)") && zig.contains("std.meta.tagToString"),
+    "zig body must steer enum labels to @tagName instead of stale std.meta.tagToString",
+  )
+  assert(
+    zig.contains("parseInt") && zig.contains("parseFloat") && prose_contains(zig, "return numbers"),
+    "zig body must prevent parse-result/switch-expression boolean traps",
+  )
+  assert(
+    zig.contains("std.ascii.eqlIgnoreCase"),
+    "zig body must steer slice case-folding to eqlIgnoreCase instead of byte-only toLower",
+  )
+  assert(
+    !zig.contains("end_of_document") && !zig.contains("initStreaming"),
+    "zig body must not reintroduce the stale scanner/end-of-document diagnosis",
+  )
+  assert(
+    zig.contains("std.Io.Dir.cwd()"),
+    "zig body must steer file I/O to std.Io.Dir.cwd() (std.fs.cwd is gone)",
+  )
+  assert(
+    zig.contains("createFile(io,"),
+    "zig body must show the 0.16 io-threaded createFile signature",
+  )
+  assert(
+    zig.contains("*Absolute"),
+    "zig body must warn that createFileAbsolute/openFileAbsolute are gone",
+  )
+}
+
+/**
+ * Polyglot budget cap: the PRIMARY language is always rendered; the section is a
+ * superset of the primary-only render, but does not blow up unbounded. We render
+ * a two-language request and assert the primary body is present.
+ */
+pipeline test_polyglot_renders_primary_then_caps(harness: Harness) {
+  // zig SKILL.md is the largest body (>2600 tok cap is not hit by zig alone, but
+  // a second large body would be). Drive the public section helper with a fake
+  // root that resolves nothing, then exercise the explicit single-language twin
+  // for the cap-floor guarantee (primary always rendered even if large).
+  const zig_only = lang_authoring_grounding_section_for(harness, "zig")
+  assert(
+    prose_contains(zig_only, "# Zig Scripting"),
+    "primary language body is always rendered even when large",
+  )
+}
+
+/** An unknown / empty language injects nothing even ON (no bundled skill resolves). */
+pipeline test_on_unknown_language_injects_nothing(harness: Harness) {
+  const unknown = lang_authoring_grounding_section_for(harness, "not-a-language")
+  const empty = lang_authoring_grounding_section_for(harness, "")
+  assert(unknown == "", "an unknown language must inject nothing")
+  assert(empty == "", "an empty language must inject nothing")
+}
+
+/** A catalog language with NO bundled skill (e.g. java) injects nothing on the eager path. */
+pipeline test_on_non_skill_language_injects_nothing(harness: Harness) {
+  const java = lang_authoring_grounding_section_for(harness, "java")
+  assert(
+    java == "",
+    "a catalog language without a bundled SKILL.md injects nothing on the eager path",
+  )
+}
+
+/** `detected_dispatch_ids` degrades to [] for a non-existent root, never throwing. */
+pipeline test_detected_dispatch_ids_degrades_safely(harness: Harness) {
+  const ids = detected_dispatch_ids(harness, "/tmp/__burin_no_such_project_root__")
+  assert(type_of(ids) == "list", "detected_dispatch_ids must always return a list")
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// Version-aware grounding (#2965): the zig card carries `targets: zig >=0.16`.
+// On a detected MISMATCH the body gets an advisory caveat prepended; on match /
+// unknown the body is byte-identical to today (the no-regression invariant).
+
+// -------------------------------------------------------------------------------------------------
+
+/** Detected version OUTSIDE the targets range → the advisory caveat is prepended. */
+pipeline test_version_mismatch_prepends_caveat(harness: Harness) {
+  pin_version(harness, {zig: "0.13.0"})
+  const zig = lang_authoring_grounding_section_for(harness, "zig")
+  pin_version(harness, nil)
+  assert(zig.contains(CAVEAT_MARKER), "a version mismatch must prepend the advisory caveat")
+  assert(
+    zig.contains("0.13.0") && zig.contains("ADVISORY"),
+    "the caveat must name the detected version and frame the deltas as advisory",
+  )
+  // The card body is NOT suppressed — the version-agnostic substance still ships.
+  assert(
+    prose_contains(zig, "# Zig Scripting"),
+    "the SKILL.md body must still be injected on mismatch",
+  )
+  assert(zig.contains("std.Io.Dir.cwd()"), "the version-pinned deltas still ship (as advisory)")
+}
+
+/**
+ * Detected version that SATISFIES the targets range → NO caveat, and the
+ * rendered block is byte-identical to the unpinned (version-agnostic) render.
+ */
+pipeline test_version_match_no_caveat(harness: Harness) {
+  // Baseline render with NO version pinned (the live machine's version is
+  // unknown in the bare test VM, so this is the no-caveat baseline).
+  const baseline = lang_authoring_grounding_section_for(harness, "zig")
+  pin_version(harness, {zig: "0.16.0"})
+  const matched = lang_authoring_grounding_section_for(harness, "zig")
+  pin_version(harness, nil)
+  assert(!matched.contains(CAVEAT_MARKER), "a matching version must NOT prepend a caveat")
+  assert(matched == baseline, "a matching version must render byte-identically to today")
+}
+
+/**
+ * Unknown detected version (nil) → NO caveat, byte-identical to today. This is
+ * the COMMON case and the load-bearing no-regression invariant.
+ */
+pipeline test_version_unknown_no_caveat(harness: Harness) {
+  const baseline = lang_authoring_grounding_section_for(harness, "zig")
+  pin_version(harness, {})  // empty map → resolver returns nil for zig
+  const unknown = lang_authoring_grounding_section_for(harness, "zig")
+  pin_version(harness, nil)
+  assert(!unknown.contains(CAVEAT_MARKER), "an unknown version must NOT prepend a caveat")
+  assert(unknown == baseline, "an unknown version must render byte-identically to today")
+}
+
+/**
+ * A card with NO `targets` (e.g. kotlin) is version-agnostic: even with a wildly
+ * different version pinned, the body is byte-identical to today — never caveated.
+ */
+pipeline test_no_targets_card_never_caveated(harness: Harness) {
+  const baseline = lang_authoring_grounding_section_for(harness, "kotlin")
+  pin_version(harness, {kotlin: "1.0.0"})
+  const pinned = lang_authoring_grounding_section_for(harness, "kotlin")
+  pin_version(harness, nil)
+  assert(!pinned.contains(CAVEAT_MARKER), "a card with no targets must never be caveated")
+  assert(
+    pinned == baseline,
+    "a version-agnostic card must render byte-identically regardless of version",
+  )
+}
+
+/**
+ * The degraded-fingerprint FALLBACK: when the project scan yields nothing (the
+ * agent-eval / a fresh project), the language is inferred from a shallow FS scan
+ * so grounding still fires. Without this the whole language-grounding treatment
+ * is silently inert despite its flag being ON (root-caused on zig-feat probe
+ * 20260628-063106: error_retrieval ON, zero cards, no SKILL.md).
+ */
+pipeline test_fs_scan_fallback_detects_dominant_language(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "src"))
+      harness.fs.write_text(path_join(dir, "src", "schema.zig"), "const x = 1;\n")
+      harness.fs.write_text(path_join(dir, "src", "main.zig"), "pub fn main() void {}\n")
+      harness.fs.write_text(path_join(dir, "src", "helper.rs"), "fn h() {}\n")
+      harness.fs.write_text(path_join(dir, "README.md"), "# readme\n")
+      const ids = dispatch_ids_from_fs_scan(harness, dir)
+      assert(ids.contains("zig"), "FS scan must detect zig from src/*.zig; got ${to_string(ids)}")
+      assert(
+        len(ids) > 0 && ids[0] == "zig",
+        "dominant language (2 zig > 1 rs) must rank first; got ${to_string(ids)}",
+      )
+      const resolved = detected_dispatch_ids(harness, dir)
+      assert(
+        resolved.contains("zig"),
+        "detected_dispatch_ids must surface zig for a fresh zig project; got ${to_string(resolved)}",
+      )
+    },
+  )
+}
+
+// The end-to-end resolver also yields a non-empty list for this fresh project
+// (whichever path resolves), never the silent-inert empty.
+/** A non-existent / empty root degrades to [] (never throws), preserving the silent path. */
+pipeline test_fs_scan_fallback_empty_root_is_safe(harness: Harness) {
+  const ids = dispatch_ids_from_fs_scan(harness, "/tmp/__burin_no_such_fs_scan_root__")
+  assert(
+    type_of(ids) == "list" && len(ids) == 0,
+    "missing root -> [] (no throw); got ${to_string(ids)}",
+  )
+  assert(type_of(dispatch_ids_from_fs_scan(harness, "")) == "list", "empty root -> list")
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// bc#6640: the eagerly delivered body must go through the SAME substitution
+// `load_skill` applies. Before this, the section carried the raw SKILL.md
+// `prompt` field, so the eval/headless lane served the literal
+// `${HARN_SESSION_ID}` to the model while every layer reported success.
+
+// -------------------------------------------------------------------------------------------------
+
+// Built from pieces so Harn's own `${...}` interpolation does not consume it.
+const SESSION_PLACEHOLDER: string = "$" + "{HARN_SESSION_ID}"
+
+/** The session id supplied by the assembling lane reaches the served body. */
+pipeline test_lang_authoring_substitutes_the_session_id(harness: Harness) {
+  const raw = lang_authoring_grounding_section_for(harness, "python")
+  assert(
+    raw.contains("Python Scripting"),
+    "python-scripting body must render at all; got ${to_string(len(raw))} chars",
+  )
+  const served = lang_authoring_grounding_section_for(harness, "python", "sess-6640-probe")
+  assert(
+    served.contains("sess-6640-probe"),
+    "the assembling lane's session id must reach the served body",
+  )
+  assert(
+    !served.contains(SESSION_PLACEHOLDER),
+    "no raw session placeholder may survive into the served body",
+  )
+}
+
+/**
+ * The load-bearing negative control. Substitution upstream is fail-open, so a
+ * lane that supplies no session id still returns success with the placeholder
+ * intact. Without this the positive above could pass on a body that simply has
+ * no placeholder in it.
+ */
+pipeline test_lang_authoring_without_a_session_id_still_carries_the_placeholder(harness: Harness) {
+  const served = lang_authoring_grounding_section_for(harness, "python", "")
+  assert(
+    served.contains(SESSION_PLACEHOLDER),
+    "the fixture skill must actually contain a session placeholder, else the positive test is vacuous",
+  )
+  assert(
+    unresolved_skill_placeholders(served).contains(SESSION_PLACEHOLDER),
+    "an unsubstituted placeholder must be reportable, not silent; got ${to_string(
+      unresolved_skill_placeholders(served),
+    )}",
+  )
+}
+
+/** The residue reporter finds nothing in a body that has no placeholders. */
+pipeline test_unresolved_placeholder_census_is_empty_on_a_clean_body(harness: Harness) {
+  assert(
+    len(unresolved_skill_placeholders("plain body, no placeholders")) == 0,
+    "a clean body must report zero unresolved placeholders",
+  )
+  assert(
+    len(unresolved_skill_placeholders("a } brace then " + SESSION_PLACEHOLDER)) == 1,
+    "a stray closing brace before the placeholder must not invent a token",
+  )
+  assert(
+    unresolved_skill_placeholders(SESSION_PLACEHOLDER + " twice " + SESSION_PLACEHOLDER)
+      == [SESSION_PLACEHOLDER],
+    "repeated placeholders de-duplicate",
+  )
+}

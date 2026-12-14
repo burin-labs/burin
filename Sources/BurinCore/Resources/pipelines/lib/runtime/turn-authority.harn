@@ -1,0 +1,93 @@
+/** The safety choice presented by the unified composer. */
+pub type TurnAuthorityChoice = "automatic" | "read_only" | "plan" | "write"
+
+type TurnAuthoritySelection = TurnAuthorityChoice | "legacy"
+
+/** Closed authority result consumed by the unified turn entry. */
+pub type TurnAuthority = "read_only" | "plan" | "write"
+
+pub type TurnAuthorityResolution = {
+  authority: TurnAuthority,
+  mode: string,
+  source: "explicit" | "automatic" | "approval" | "existing_mode",
+}
+
+fn normalized_choice(input: dict = {}) -> TurnAuthoritySelection {
+  const supplied = input?.turn_authority
+  if supplied == nil || to_string(supplied).trim() == "" {
+    return "legacy"
+  }
+  const raw = to_string(supplied).trim().lower()
+  if raw == "automatic" || raw == "read_only" || raw == "plan" || raw == "write" {
+    return raw
+  }
+  // An unknown host value is malformed input, not permission to infer writes.
+  return "read_only"
+}
+
+/**
+ * Resolve one requested mode and safety choice to an existing runtime mode.
+ * Explicit Read only and Plan choices lower the requested ceiling. Explicit
+ * Write requires the host's plan approval receipt. Automatic keeps the requested
+ * mode; the session permission policy owns approval of individual mutations.
+ */
+pub fn resolve_turn_authority(requested_mode: string, input: dict = {}) -> TurnAuthorityResolution {
+  const mode = (requested_mode ?? "").trim().lower()
+  const choice = normalized_choice(input)
+  if choice == "legacy" {
+    if mode == "agent" {
+      return {authority: "write", mode: "agent", source: "existing_mode"}
+    }
+    if mode == "ask" || mode == "review" {
+      return {authority: "read_only", mode: mode, source: "existing_mode"}
+    }
+    if mode == "plan" || mode == "architect" {
+      return {authority: "plan", mode: mode, source: "existing_mode"}
+    }
+  }
+  const approved_plan = type_of(input?.approved_plan) == "bool" && (input.approved_plan ?? false)
+  // Only the host's typed approval signal can open the execution surface.
+  if mode == "agent" && approved_plan && choice == "write" {
+    return {authority: "write", mode: "agent", source: "approval"}
+  }
+  // These modes already impose narrower ceilings. Read-only can lower any of
+  // them to Ask; no composer choice can widen them.
+  if mode == "ask" {
+    return {authority: "read_only", mode: "ask", source: "existing_mode"}
+  }
+  if mode == "architect" {
+    if choice == "read_only" {
+      return {authority: "read_only", mode: "ask", source: "explicit"}
+    }
+    return {authority: "plan", mode: "architect", source: "existing_mode"}
+  }
+  if mode == "review" {
+    return {authority: "read_only", mode: "review", source: "existing_mode"}
+  }
+  if mode == "plan" {
+    if choice == "read_only" {
+      return {authority: "read_only", mode: "ask", source: "explicit"}
+    }
+    return {authority: "plan", mode: "plan", source: "existing_mode"}
+  }
+  if choice == "read_only" {
+    return {authority: "read_only", mode: "ask", source: "explicit"}
+  }
+  if choice == "automatic" {
+    if mode == "agent" {
+      return {authority: "write", mode: "agent", source: "automatic"}
+    }
+  }
+  // Explicit Plan and unapproved Write choices stop at plan approval.
+  return {
+    authority: "plan",
+    mode: "plan",
+    source: if choice == "automatic" {
+      "automatic"
+    } else if choice == "legacy" {
+      "existing_mode"
+    } else {
+      "explicit"
+    },
+  }
+}

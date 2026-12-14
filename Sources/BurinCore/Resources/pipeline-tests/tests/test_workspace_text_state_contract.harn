@@ -1,0 +1,36 @@
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import {
+  WorkspaceTextState,
+  host_project_root_reset_cache,
+  host_read_text_state,
+} from "../../pipelines/lib/host/workspace"
+
+fn project_root_mocks(root: string) -> list<CapabilityFixture> {
+  return [{capability: "workspace", method: "project_root", result: root}]
+}
+
+/** The fixed read-state owner always returns both existence and content facts. */
+pipeline test_workspace_text_state_is_complete(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: project_root_mocks(dir)},
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "src"))
+          harness.fs.write_text(path_join(dir, "src/live.py"), "print('live')\n")
+          const existing: WorkspaceTextState = host_read_text_state(harness, "src/live.py")
+          assert(existing.exists, "the project-root file must be reported as existing")
+          assert(existing.content == "print('live')\n", "the existing content must be preserved")
+          const missing: WorkspaceTextState = host_read_text_state(harness, "src/missing.py")
+          assert(!missing.exists, "a missing file must carry exists: false")
+          assert(missing.content == "", "a missing file must carry empty content")
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}

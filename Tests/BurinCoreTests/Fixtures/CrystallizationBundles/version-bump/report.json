@@ -1,0 +1,533 @@
+{
+  "version": 1,
+  "generated_at": "1793580730",
+  "source_trace_count": 5,
+  "excluded_trace_count": 0,
+  "selected_candidate_id": "candidate_53abbe5eb3c11b6d",
+  "candidates": [
+    {
+      "id": "candidate_53abbe5eb3c11b6d",
+      "name": "version_bump",
+      "confidence": 0.99,
+      "cluster_key": {
+        "goal": null,
+        "tool_sequence": [
+          "git.checkout_branch",
+          "update_manifest_version",
+          "prepare_release_notes"
+        ],
+        "touched_artifact_types": [
+          "file:toml",
+          "git"
+        ],
+        "success_criteria": []
+      },
+      "sequence_signature": [
+        "tool_call:git.checkout_branch:branch_name,repo_path",
+        "file_mutation:update_manifest_version:path,version",
+        "tool_call:prepare_release_notes:release_target,version"
+      ],
+      "parameters": [
+        {
+          "name": "branch_name",
+          "source_paths": [
+            "steps[0].parameters.branch_name"
+          ],
+          "examples": [
+            "release-0.7.0",
+            "release-1.7.1",
+            "release-2.7.2",
+            "release-3.7.3",
+            "release-4.7.4"
+          ],
+          "required": true
+        },
+        {
+          "name": "path",
+          "source_paths": [
+            "steps[1].parameters.path"
+          ],
+          "examples": [
+            "harn.toml"
+          ],
+          "required": true
+        },
+        {
+          "name": "release_target",
+          "source_paths": [
+            "steps[2].parameters.release_target"
+          ],
+          "examples": [
+            "crates.io"
+          ],
+          "required": true
+        },
+        {
+          "name": "repo_path",
+          "source_paths": [
+            "steps[0].parameters.repo_path"
+          ],
+          "examples": [
+            "/work/harn-0",
+            "/work/harn-1",
+            "/work/harn-2",
+            "/work/harn-3",
+            "/work/harn-4"
+          ],
+          "required": true
+        },
+        {
+          "name": "version",
+          "source_paths": [
+            "inputs.version",
+            "steps[1].parameters.version",
+            "steps[2].parameters.version"
+          ],
+          "examples": [
+            "0.7.0",
+            "0.7.1",
+            "0.7.2",
+            "0.7.3",
+            "0.7.4"
+          ],
+          "required": true
+        }
+      ],
+      "steps": [
+        {
+          "index": 1,
+          "kind": "tool_call",
+          "name": "git.checkout_branch",
+          "segment": "deterministic",
+          "parameter_refs": [
+            "branch_name",
+            "repo_path"
+          ],
+          "constants": {
+            "deterministic": true,
+            "kind": "tool_call",
+            "name": "git.checkout_branch"
+          },
+          "preconditions": [
+            "capability 'git.write' is available"
+          ],
+          "side_effects_known": false,
+          "side_effects": [
+            {
+              "kind": "git_ref",
+              "target": "release-branch",
+              "capability": "git.write",
+              "mutation": null,
+              "metadata": {}
+            }
+          ],
+          "capabilities": [
+            "git.write"
+          ],
+          "required_secrets": [],
+          "approval": null,
+          "expected_output": null,
+          "review_notes": []
+        },
+        {
+          "index": 2,
+          "kind": "file_mutation",
+          "name": "update_manifest_version",
+          "segment": "deterministic",
+          "parameter_refs": [
+            "path",
+            "version"
+          ],
+          "constants": {
+            "deterministic": true,
+            "kind": "file_mutation",
+            "name": "update_manifest_version"
+          },
+          "preconditions": [
+            "capability 'fs.write' is available",
+            "secret 'CRATES_IO_TOKEN' is configured"
+          ],
+          "side_effects_known": false,
+          "side_effects": [
+            {
+              "kind": "file_write",
+              "target": "harn.toml",
+              "capability": "fs.write",
+              "mutation": null,
+              "metadata": {}
+            }
+          ],
+          "capabilities": [
+            "fs.write"
+          ],
+          "required_secrets": [
+            "CRATES_IO_TOKEN"
+          ],
+          "approval": null,
+          "expected_output": null,
+          "review_notes": []
+        },
+        {
+          "index": 3,
+          "kind": "tool_call",
+          "name": "prepare_release_notes",
+          "segment": "deterministic",
+          "parameter_refs": [
+            "release_target",
+            "version"
+          ],
+          "constants": {
+            "deterministic": true,
+            "kind": "tool_call",
+            "name": "prepare_release_notes"
+          },
+          "preconditions": [],
+          "side_effects_known": false,
+          "side_effects": [],
+          "capabilities": [],
+          "required_secrets": [],
+          "approval": null,
+          "expected_output": null,
+          "review_notes": []
+        }
+      ],
+      "examples": [
+        {
+          "trace_id": "trace_release_0",
+          "source_hash": "sha256:50af4b09d88cc8e952514cec6bc70690094373bf4c92aef2459bd824c03ba174",
+          "start_index": 0,
+          "action_ids": [
+            "trace_release_0-checkout",
+            "trace_release_0-manifest",
+            "trace_release_0-release"
+          ]
+        },
+        {
+          "trace_id": "trace_release_1",
+          "source_hash": "sha256:6680766139a3f6dd61a25e2b36f4a94c724cf3ee201ccabf40373df6f0605a1c",
+          "start_index": 0,
+          "action_ids": [
+            "trace_release_1-checkout",
+            "trace_release_1-manifest",
+            "trace_release_1-release"
+          ]
+        },
+        {
+          "trace_id": "trace_release_2",
+          "source_hash": "sha256:f32c14f6dde606bc9761883243a47b31f6e1ba59ab374e50e9da53050f044a7a",
+          "start_index": 0,
+          "action_ids": [
+            "trace_release_2-checkout",
+            "trace_release_2-manifest",
+            "trace_release_2-release"
+          ]
+        },
+        {
+          "trace_id": "trace_release_3",
+          "source_hash": "sha256:5227e2380e7823269379f5711d432eeda37ac09e873ae0d2c16ec16e6b96627c",
+          "start_index": 0,
+          "action_ids": [
+            "trace_release_3-checkout",
+            "trace_release_3-manifest",
+            "trace_release_3-release"
+          ]
+        },
+        {
+          "trace_id": "trace_release_4",
+          "source_hash": "sha256:bb4c6a65da1c48a24af45e539d54d956b278d8546bf197447965217248d2ffde",
+          "start_index": 0,
+          "action_ids": [
+            "trace_release_4-checkout",
+            "trace_release_4-manifest",
+            "trace_release_4-release"
+          ]
+        }
+      ],
+      "capabilities": [
+        "fs.write",
+        "git.write"
+      ],
+      "required_secrets": [
+        "CRATES_IO_TOKEN"
+      ],
+      "approval_points": [],
+      "side_effects": [
+        {
+          "kind": "file_write",
+          "target": "harn.toml",
+          "capability": "fs.write",
+          "mutation": null,
+          "metadata": {}
+        },
+        {
+          "kind": "git_ref",
+          "target": "release-branch",
+          "capability": "git.write",
+          "mutation": null,
+          "metadata": {}
+        }
+      ],
+      "expected_outputs": [],
+      "expected_receipts": [],
+      "warnings": [],
+      "rejection_reasons": [],
+      "promotion": {
+        "source_trace_hashes": [
+          "sha256:50af4b09d88cc8e952514cec6bc70690094373bf4c92aef2459bd824c03ba174",
+          "sha256:5227e2380e7823269379f5711d432eeda37ac09e873ae0d2c16ec16e6b96627c",
+          "sha256:6680766139a3f6dd61a25e2b36f4a94c724cf3ee201ccabf40373df6f0605a1c",
+          "sha256:bb4c6a65da1c48a24af45e539d54d956b278d8546bf197447965217248d2ffde",
+          "sha256:f32c14f6dde606bc9761883243a47b31f6e1ba59ab374e50e9da53050f044a7a"
+        ],
+        "author": "ops@example.com",
+        "approver": "lead@example.com",
+        "created_at": "1793580730",
+        "version": "0.1.0",
+        "package_name": "release-workflows",
+        "capability_set": [
+          "fs.write",
+          "git.write"
+        ],
+        "secrets_required": [
+          "CRATES_IO_TOKEN"
+        ],
+        "rollback_target": "keep source traces and previous package version",
+        "eval_pack_link": null,
+        "sample_count": 5,
+        "confidence": 0.99,
+        "shadow_success_count": 5,
+        "shadow_failure_count": 0,
+        "divergence_history": [],
+        "approval_history": [
+          {
+            "actor": "lead@example.com",
+            "decision": "approved_for_shadow_promotion",
+            "recorded_at": "1793580730",
+            "reason": "approver supplied in crystallization options"
+          }
+        ],
+        "criteria": {
+          "min_examples": 2,
+          "min_confidence": 0.8,
+          "requires_shadow_pass": true,
+          "requires_no_rejections": true,
+          "requires_human_approval": true,
+          "approval_reason": "workflow candidates start in shadow mode and require explicit human approval before promotion",
+          "status": "ready",
+          "reasons": []
+        },
+        "estimated_time_token_savings": {
+          "model_calls_avoided": 0,
+          "input_tokens_avoided": 0,
+          "output_tokens_avoided": 0,
+          "estimated_cost_usd_avoided": 0.0,
+          "wall_ms_avoided": 0,
+          "cpu_runtime_cost_usd": 0.0,
+          "remaining_model_calls": 0
+        }
+      },
+      "savings": {
+        "model_calls_avoided": 0,
+        "input_tokens_avoided": 0,
+        "output_tokens_avoided": 0,
+        "estimated_cost_usd_avoided": 0.0,
+        "wall_ms_avoided": 0,
+        "cpu_runtime_cost_usd": 0.0,
+        "remaining_model_calls": 0
+      },
+      "shadow": {
+        "pass": true,
+        "compared_traces": 5,
+        "failures": [],
+        "traces": [
+          {
+            "trace_id": "trace_release_0",
+            "source_hash": "sha256:50af4b09d88cc8e952514cec6bc70690094373bf4c92aef2459bd824c03ba174",
+            "pass": true,
+            "details": [],
+            "compared_receipts": 0,
+            "replay_oracle": null
+          },
+          {
+            "trace_id": "trace_release_1",
+            "source_hash": "sha256:6680766139a3f6dd61a25e2b36f4a94c724cf3ee201ccabf40373df6f0605a1c",
+            "pass": true,
+            "details": [],
+            "compared_receipts": 0,
+            "replay_oracle": null
+          },
+          {
+            "trace_id": "trace_release_2",
+            "source_hash": "sha256:f32c14f6dde606bc9761883243a47b31f6e1ba59ab374e50e9da53050f044a7a",
+            "pass": true,
+            "details": [],
+            "compared_receipts": 0,
+            "replay_oracle": null
+          },
+          {
+            "trace_id": "trace_release_3",
+            "source_hash": "sha256:5227e2380e7823269379f5711d432eeda37ac09e873ae0d2c16ec16e6b96627c",
+            "pass": true,
+            "details": [],
+            "compared_receipts": 0,
+            "replay_oracle": null
+          },
+          {
+            "trace_id": "trace_release_4",
+            "source_hash": "sha256:bb4c6a65da1c48a24af45e539d54d956b278d8546bf197447965217248d2ffde",
+            "pass": true,
+            "details": [],
+            "compared_receipts": 0,
+            "replay_oracle": null
+          }
+        ]
+      }
+    }
+  ],
+  "rejected_candidates": [],
+  "rejected_skill_candidates": [
+    {
+      "schema": "harn.crystallization.skill_candidate",
+      "schema_version": 1,
+      "id": "skill_bc9ea30efe700d28",
+      "workflow_candidate_id": "candidate_53abbe5eb3c11b6d",
+      "name": "version_bump_skill",
+      "short": "Use for sibling tasks that need git.checkout_branch, update_manifest_version, prepare_release_notes in the replay-gated version_bump workflow.",
+      "description": "Replay-gated skill induced from the version_bump workflow candidate; use it to guide sibling tasks that follow git.checkout_branch -> update_manifest_version -> prepare_release_notes.",
+      "when_to_use": "The task asks for the same outcome as workflow `version_bump`. Expected step pattern: git.checkout_branch, update_manifest_version, prepare_release_notes.",
+      "allowed_tools": [
+        "git.checkout_branch",
+        "prepare_release_notes"
+      ],
+      "paths": [
+        "git.checkout_branch",
+        "harn.toml"
+      ],
+      "source_trace_hashes": [
+        "sha256:50af4b09d88cc8e952514cec6bc70690094373bf4c92aef2459bd824c03ba174",
+        "sha256:5227e2380e7823269379f5711d432eeda37ac09e873ae0d2c16ec16e6b96627c",
+        "sha256:6680766139a3f6dd61a25e2b36f4a94c724cf3ee201ccabf40373df6f0605a1c",
+        "sha256:bb4c6a65da1c48a24af45e539d54d956b278d8546bf197447965217248d2ffde",
+        "sha256:f32c14f6dde606bc9761883243a47b31f6e1ba59ab374e50e9da53050f044a7a"
+      ],
+      "evidence_refs": [
+        {
+          "trace_id": "trace_release_0",
+          "source_hash": "sha256:50af4b09d88cc8e952514cec6bc70690094373bf4c92aef2459bd824c03ba174",
+          "source_url": "/work/harn-0/runs/release-0.json",
+          "action_ids": [
+            "trace_release_0-checkout",
+            "trace_release_0-manifest",
+            "trace_release_0-release"
+          ],
+          "role": "source"
+        },
+        {
+          "trace_id": "trace_release_1",
+          "source_hash": "sha256:6680766139a3f6dd61a25e2b36f4a94c724cf3ee201ccabf40373df6f0605a1c",
+          "source_url": "/work/harn-1/runs/release-1.json",
+          "action_ids": [
+            "trace_release_1-checkout",
+            "trace_release_1-manifest",
+            "trace_release_1-release"
+          ],
+          "role": "source"
+        },
+        {
+          "trace_id": "trace_release_2",
+          "source_hash": "sha256:f32c14f6dde606bc9761883243a47b31f6e1ba59ab374e50e9da53050f044a7a",
+          "source_url": "/work/harn-2/runs/release-2.json",
+          "action_ids": [
+            "trace_release_2-checkout",
+            "trace_release_2-manifest",
+            "trace_release_2-release"
+          ],
+          "role": "source"
+        },
+        {
+          "trace_id": "trace_release_3",
+          "source_hash": "sha256:5227e2380e7823269379f5711d432eeda37ac09e873ae0d2c16ec16e6b96627c",
+          "source_url": "/work/harn-3/runs/release-3.json",
+          "action_ids": [
+            "trace_release_3-checkout",
+            "trace_release_3-manifest",
+            "trace_release_3-release"
+          ],
+          "role": "source"
+        },
+        {
+          "trace_id": "trace_release_4",
+          "source_hash": "sha256:bb4c6a65da1c48a24af45e539d54d956b278d8546bf197447965217248d2ffde",
+          "source_url": "/work/harn-4/runs/release-4.json",
+          "action_ids": [
+            "trace_release_4-checkout",
+            "trace_release_4-manifest",
+            "trace_release_4-release"
+          ],
+          "role": "source"
+        }
+      ],
+      "replay_gate": {
+        "original_replay_pass": true,
+        "heldout_replay_pass": false,
+        "original_trace_count": 5,
+        "heldout_trace_count": 0,
+        "compared_trace_count": 5,
+        "failures": [
+          "skill induction requires at least one held-out sibling trace before acceptance"
+        ],
+        "receipt": {
+          "_type": "harn.skill_induction.replay_gate.v1",
+          "schema_version": 1,
+          "skill_candidate_id": "skill_bc9ea30efe700d28",
+          "workflow_candidate_id": "candidate_53abbe5eb3c11b6d",
+          "accepted": false,
+          "decision": "rejected",
+          "original_trace_count": 5,
+          "heldout_trace_count": 0,
+          "compared_trace_count": 5,
+          "failures": [
+            "skill induction requires at least one held-out sibling trace before acceptance"
+          ],
+          "replay_trace_ids": [
+            "trace_release_0",
+            "trace_release_1",
+            "trace_release_2",
+            "trace_release_3",
+            "trace_release_4"
+          ],
+          "heldout_trace_ids": []
+        }
+      },
+      "skill_markdown": "---\nname: \"version_bump_skill\"\nshort: \"Use for sibling tasks that need git.checkout_branch, update_manifest_version, prepare_release_notes in the replay-gated version_bump workflow.\"\ndescription: \"Replay-gated skill induced from the version_bump workflow candidate; use it to guide sibling tasks that follow git.checkout_branch -> update_manifest_version -> prepare_release_notes.\"\nwhen_to_use: \"The task asks for the same outcome as workflow `version_bump`. Expected step pattern: git.checkout_branch, update_manifest_version, prepare_release_notes.\"\nallowed_tools:\n  - \"git.checkout_branch\"\n  - \"prepare_release_notes\"\npaths:\n  - \"git.checkout_branch\"\n  - \"harn.toml\"\nuser_invocable: false\n---\n\n# version_bump_skill\n\n## Scope\n\nUse this skill only for tasks matching the activation metadata and the replay evidence below. Do not load it as global guidance, and do not copy trace-specific values unless the current task supplies the same parameter.\n\n## Replay Gate\n\n- decision: rejected\n- source traces: 5\n- held-out sibling traces: 0\n- compared traces: 5\n- failures:\n  - skill induction requires at least one held-out sibling trace before acceptance\n\n## Evidence\n\n- source: `trace_release_0` hash `sha256:50af4b09d88cc8e952514cec6bc70690094373bf4c92aef2459bd824c03ba174` actions `trace_release_0-checkout, trace_release_0-manifest, trace_release_0-release`\n- source: `trace_release_1` hash `sha256:6680766139a3f6dd61a25e2b36f4a94c724cf3ee201ccabf40373df6f0605a1c` actions `trace_release_1-checkout, trace_release_1-manifest, trace_release_1-release`\n- source: `trace_release_2` hash `sha256:f32c14f6dde606bc9761883243a47b31f6e1ba59ab374e50e9da53050f044a7a` actions `trace_release_2-checkout, trace_release_2-manifest, trace_release_2-release`\n- source: `trace_release_3` hash `sha256:5227e2380e7823269379f5711d432eeda37ac09e873ae0d2c16ec16e6b96627c` actions `trace_release_3-checkout, trace_release_3-manifest, trace_release_3-release`\n- source: `trace_release_4` hash `sha256:bb4c6a65da1c48a24af45e539d54d956b278d8546bf197447965217248d2ffde` actions `trace_release_4-checkout, trace_release_4-manifest, trace_release_4-release`\n\n## Procedure\n\n1. `tool_call` `git.checkout_branch` (deterministic); parameterize `branch_name`, `repo_path`\n2. `file_mutation` `update_manifest_version` (deterministic); parameterize `path`, `version`\n   Require logical secret id(s): `CRATES_IO_TOKEN`.\n3. `tool_call` `prepare_release_notes` (deterministic); parameterize `release_target`, `version`\n\n## Generalization Rules\n\n- Generalize parameter names and step intent; do not memorize repository names, branches, ids, timestamps, or outputs from the evidence traces.\n- Keep side-effect, secret, and approval boundaries at least as strict as the source workflow candidate.\n- Prefer existing Harn workflows, stdlib helpers, and host capabilities over new host glue.\n",
+      "warnings": [],
+      "rejection_reasons": [
+        "skill induction requires at least one held-out sibling trace before acceptance"
+      ]
+    }
+  ],
+  "warnings": [],
+  "input_format": {
+    "name": "harn.crystallization.trace",
+    "version": 1,
+    "required_fields": [
+      "id",
+      "actions"
+    ],
+    "preserved_fields": [
+      "ordered actions",
+      "tool calls",
+      "model calls",
+      "human approvals",
+      "file mutations",
+      "external API calls",
+      "observed outputs",
+      "costs",
+      "timestamps",
+      "source hashes",
+      "Flow provenance references"
+    ]
+  },
+  "harn_code_path": null,
+  "eval_pack_path": null
+}

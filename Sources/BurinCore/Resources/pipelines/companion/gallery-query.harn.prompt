@@ -1,0 +1,23 @@
+query BurinDrawGallery($issues: String!) {
+  issues: search(query: $issues, type: ISSUE, first: 12) {
+    pageInfo { hasNextPage }
+    nodes {
+      ... on Issue {
+        id number title url updatedAt
+        repository { nameWithOwner }
+        closedByPullRequestsReferences(first: 20, includeClosedPrs: false) {
+          pageInfo { hasNextPage }
+          nodes { url state }
+        }
+        timelineItems(last: 50, itemTypes: [CROSS_REFERENCED_EVENT]) {
+          pageInfo { hasPreviousPage }
+          nodes {
+            ... on CrossReferencedEvent {
+              source { ... on PullRequest { url state } }
+            }
+          }
+        }
+      }
+    }
+  }
+}

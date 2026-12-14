@@ -1,0 +1,524 @@
+// Precompute path-scoped Project HUD facts into Harn's generic
+// path_metadata store. The default mode is a no-LLM validation/estimate
+// report; pass --write after reviewing the budget to refresh facts.
+import { parse_args } from "std/cli"
+import { parse_model_id } from "std/config"
+import {
+  repo_hud_current_path_hash,
+  repo_hud_normalize_path,
+  repo_hud_path_fact_namespace,
+  repo_hud_path_fact_prompt_version,
+  repo_hud_path_fact_schema_version,
+} from "../lib/context/repo-hud/path-facts"
+import { host_list_entries, host_read_text_best_effort } from "../lib/host/workspace"
+import { REPO_HUD_PATH_FACTS_CALL_ROLE } from "../lib/runtime/call-roles"
+import { cached_structured_call } from "../lib/runtime/llm-caller"
+import { grounded_facts_model } from "../lib/runtime/model-selection"
+
+const DEFAULT_MAX_FILES = 24
+
+const DEFAULT_MAX_DIRS = 8
+
+const DEFAULT_MAX_DEPTH = 3
+
+const DEFAULT_MAX_SAMPLE_BYTES = 1800
+
+const DEFAULT_MAX_OUTPUT_TOKENS = 220
+
+const DEFAULT_CONCURRENCY = 2
+
+const DEFAULT_TIMEOUT_SECONDS = 60
+
+const DEFAULT_MAX_COST_USD = 0.05
+
+const arg_spec = [
+  {kind: "option", name: "root", flags: ["--root"], default: "."},
+  {
+    kind: "option",
+    name: "max_files",
+    flags: ["--max-files"],
+    parse: "int",
+    default: DEFAULT_MAX_FILES,
+  },
+  {
+    kind: "option",
+    name: "max_dirs",
+    flags: ["--max-dirs"],
+    parse: "int",
+    default: DEFAULT_MAX_DIRS,
+  },
+  {
+    kind: "option",
+    name: "max_depth",
+    flags: ["--max-depth"],
+    parse: "int",
+    default: DEFAULT_MAX_DEPTH,
+  },
+  {
+    kind: "option",
+    name: "max_sample_bytes",
+    flags: ["--max-sample-bytes"],
+    parse: "int",
+    default: DEFAULT_MAX_SAMPLE_BYTES,
+  },
+  {
+    kind: "option",
+    name: "max_output_tokens",
+    flags: ["--max-output-tokens"],
+    parse: "int",
+    default: DEFAULT_MAX_OUTPUT_TOKENS,
+  },
+  {
+    kind: "option",
+    name: "concurrency",
+    flags: ["--concurrency"],
+    parse: "int",
+    default: DEFAULT_CONCURRENCY,
+  },
+  {
+    kind: "option",
+    name: "timeout_seconds",
+    flags: ["--timeout-seconds"],
+    parse: "int",
+    default: DEFAULT_TIMEOUT_SECONDS,
+  },
+  {kind: "option", name: "model", flags: ["--model"], default: nil},
+  {
+    kind: "option",
+    name: "input_price_per_mtok",
+    flags: ["--input-price-per-mtok"],
+    parse: "float",
+    default: 0.0,
+  },
+  {
+    kind: "option",
+    name: "output_price_per_mtok",
+    flags: ["--output-price-per-mtok"],
+    parse: "float",
+    default: 0.0,
+  },
+  {
+    kind: "option",
+    name: "max_estimated_cost_usd",
+    flags: ["--max-estimated-cost-usd"],
+    parse: "float",
+    default: DEFAULT_MAX_COST_USD,
+  },
+  {kind: "flag", name: "write", flags: ["--write"], default: false},
+  {kind: "flag", name: "json", flags: ["--json"], default: false},
+]
+
+fn positive_int(value: unknown, fallback: int) -> int {
+  const parsed = to_int(value) ?? fallback
+  if parsed <= 0 {
+    return fallback
+  }
+  return parsed
+}
+
+fn excluded_entry(name: string) -> bool {
+  const lower = (name ?? "").lower()
+  return lower == ".git" || lower == ".harn" || lower == ".burin" || lower == ".build"
+    || lower
+      == "node_modules"
+    || lower == "dist"
+    || lower == ".venv"
+    || lower == ".burin-evals"
+    || lower == ".burin-live-evals"
+}
+
+fn source_like_file(path: string) -> bool {
+  const lower = (path ?? "").lower()
+  for suffix in [
+    ".harn",
+    ".swift",
+    ".ts",
+    ".tsx",
+    ".js",
+    ".jsx",
+    ".py",
+    ".rs",
+    ".go",
+    ".md",
+    ".json",
+    ".toml",
+    ".yaml",
+    ".yml",
+    ".sh",
+  ] {
+    if lower.ends_with(suffix) {
+      return true
+    }
+  }
+  return false
+}
+
+fn append_candidate(candidates: list, path: string, kind: string) -> list {
+  return candidates + [{path: path, normalized: repo_hud_normalize_path(path), kind: kind}]
+}
+
+fn collect_path_fact_candidates(harness: Harness, args: dict) -> list {
+  const root = args?.root ?? "."
+  const max_files = positive_int(args?.max_files, DEFAULT_MAX_FILES)
+  const max_dirs = positive_int(args?.max_dirs, DEFAULT_MAX_DIRS)
+  const max_depth = positive_int(args?.max_depth, DEFAULT_MAX_DEPTH)
+  let candidates: list = []
+  let file_count = 0
+  let dir_count = 0
+  let queue: list = [{path: root, depth: 0}]
+  let cursor = 0
+  while cursor < len(queue) && (file_count < max_files || dir_count < max_dirs) {
+    const current = queue[cursor]
+    cursor = cursor + 1
+    for entry in host_list_entries(harness, current?.path ?? ".") {
+      const name = entry.name
+      if !name || excluded_entry(name) {
+        continue
+      }
+      const path = entry.path
+      if entry.is_dir {
+        if dir_count < max_dirs {
+          candidates = append_candidate(candidates, path, "dir")
+          dir_count = dir_count + 1
+        }
+        if (current?.depth ?? 0) < max_depth {
+          queue = queue + [{path: path, depth: (current?.depth ?? 0) + 1}]
+        }
+      } else if file_count < max_files && source_like_file(path) {
+        candidates = append_candidate(candidates, path, "file")
+        file_count = file_count + 1
+      }
+      if file_count >= max_files && dir_count >= max_dirs {
+        break
+      }
+    }
+  }
+  return candidates
+}
+
+fn sample_text(harness: Harness, candidate: dict, max_sample_bytes: int) -> string {
+  if candidate?.kind == "dir" {
+    let entries: list = []
+    for entry in host_list_entries(harness, candidate?.path ?? "") {
+      const name = entry.name
+      if name {
+        entries = entries + ["- ${name}${if entry.is_dir { "/" } else { "" }}"]
+      }
+      if len(entries) >= 24 {
+        break
+      }
+    }
+    const listing = "Directory entries:\n" + join(entries, "\n")
+    return listing[0:min(len(listing), max_sample_bytes)]
+  }
+  const body = host_read_text_best_effort(harness, candidate?.path ?? "")
+  return body[0:min(len(body), max_sample_bytes)]
+}
+
+fn annotated_candidates(harness: Harness, candidates: list, args: dict) -> list {
+  const max_sample_bytes = positive_int(args?.max_sample_bytes, DEFAULT_MAX_SAMPLE_BYTES)
+  let out: list = []
+  for candidate in candidates {
+    const sample = sample_text(harness, candidate, max_sample_bytes)
+    out = out
+      + [
+        candidate
+          + {
+            sample: sample,
+            sample_bytes: min(len(sample), max_sample_bytes),
+            hash: repo_hud_current_path_hash(
+              harness,
+              candidate?.path ?? "",
+              candidate?.kind ?? "file",
+            ),
+          },
+      ]
+  }
+  return out
+}
+
+fn estimate_budget(candidates: list, args: dict) -> dict {
+  let input_bytes = 0
+  for candidate in candidates {
+    input_bytes = input_bytes + (candidate?.sample_bytes ?? 0)
+  }
+  const prompt_overhead_tokens = len(candidates) * 90
+  const input_tokens = (to_int(round(to_float(input_bytes) / 4.0)) ?? 0) + prompt_overhead_tokens
+  const output_tokens = len(candidates)
+    * positive_int(args?.max_output_tokens, DEFAULT_MAX_OUTPUT_TOKENS)
+  const input_price = args.input_price_per_mtok
+  const output_price = args.output_price_per_mtok
+  const estimated_cost = to_float(input_tokens) / 1000000.0 * input_price
+    + to_float(output_tokens)
+      / 1000000.0
+      * output_price
+  const concurrency = positive_int(args?.concurrency, DEFAULT_CONCURRENCY)
+  const batches = to_int(round(to_float(len(candidates) + concurrency - 1) / to_float(concurrency)))
+    ?? 1
+  return {
+    inputTokens: input_tokens,
+    outputTokens: output_tokens,
+    inputPricePerMtok: input_price,
+    outputPricePerMtok: output_price,
+    estimatedCostUsd: round(estimated_cost * 1000000.0) / 1000000.0,
+    maxEstimatedCostUsd: args.max_estimated_cost_usd,
+    expectedRuntimeSeconds: if args?.write ?? false {
+      "${max(1, batches * 10)}-${max(2, batches * 45)}"
+    } else {
+      "<1"
+    },
+  }
+}
+
+fn path_fact_schema() -> dict {
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: ["facts", "confidence", "evidence"],
+    properties: {
+      facts: {
+        type: "array",
+        minItems: 1,
+        maxItems: 2,
+        items: {type: "string", minLength: 4, maxLength: 120},
+      },
+      confidence: {type: "number", minimum: 0, maximum: 1},
+      evidence: {type: "string", minLength: 1, maxLength: 120},
+    },
+  }
+}
+
+fn path_fact_prompt(fs: HarnessFs, candidate: dict) -> string {
+  return fs.render_prompt(
+    "repo-hud-path-fact.harn.prompt",
+    {path: candidate?.normalized, kind: candidate?.kind, sample: candidate?.sample ?? ""},
+  )
+}
+
+fn path_fact_record(
+  env: HarnessEnv,
+  candidate: dict,
+  value: dict,
+  args: dict,
+  generated_at: string,
+) -> dict {
+  const {kind = "file", hash = ""} = candidate ?? {}
+  return {
+    schema_version: repo_hud_path_fact_schema_version(),
+    kind: kind,
+    path: candidate?.normalized ?? "",
+    facts: value?.facts ?? [],
+    source: "llm:repo-hud-path-facts",
+    confidence: value?.confidence ?? 0.0,
+    model: grounded_facts_model(env, args),
+    prompt_version: repo_hud_path_fact_prompt_version(),
+    content_hash: if kind == "file" {
+      hash
+    } else {
+      ""
+    },
+    scan_hash: if kind == "dir" {
+      hash
+    } else {
+      ""
+    },
+    updated_at: generated_at,
+    evidence: value?.evidence ?? candidate?.normalized ?? "",
+  }
+}
+
+fn enrich_candidate(harness: Harness, candidate: dict, args: dict, generated_at: string) -> dict {
+  const model_id = grounded_facts_model(harness.env, args)
+  const routing = parse_model_id(model_id)
+  const max_tokens = positive_int(args?.max_output_tokens, DEFAULT_MAX_OUTPUT_TOKENS)
+  const timeout = positive_int(args?.timeout_seconds, DEFAULT_TIMEOUT_SECONDS)
+  const envelope = cached_structured_call(
+    harness,
+    path_fact_prompt(harness.fs, candidate),
+    path_fact_schema(),
+    {
+      call_role: REPO_HUD_PATH_FACTS_CALL_ROLE,
+      provider: routing.provider,
+      model: routing.model,
+      system: "You extract compact, evidence-backed repository HUD facts.",
+      temperature: 0.1,
+      max_tokens: max_tokens,
+      timeout_ms: timeout * 1000,
+      schema_retries: 2,
+      repair: {enabled: true, max_tokens: max_tokens, timeout_ms: timeout * 1000, temperature: 0.0},
+    },
+  )
+  if !(envelope?.ok ?? false) {
+    return {
+      ok: false,
+      path: candidate?.normalized ?? "",
+      kind: candidate?.kind ?? "",
+      error: envelope?.error_category ?? envelope?.status ?? "llm_call_failed",
+    }
+  }
+  const record = path_fact_record(harness.env, candidate, envelope?.value ?? {}, args, generated_at)
+  if args?.write ?? false {
+    harness.project.path_metadata_set(
+      {
+        path: candidate?.normalized ?? "",
+        namespace: repo_hud_path_fact_namespace(),
+        data: record,
+        options: {kind: candidate?.kind ?? "file"},
+      },
+    )
+  }
+  return {
+    ok: true,
+    path: candidate?.normalized ?? "",
+    kind: candidate?.kind ?? "",
+    facts: record?.facts ?? [],
+    confidence: record?.confidence ?? 0.0,
+  }
+}
+
+fn run_refresh(harness: Harness, candidates: list, args: dict, generated_at: string) -> list {
+  const concurrency = positive_int(args?.concurrency, DEFAULT_CONCURRENCY)
+  const settled = parallel settle candidates with { max_concurrent: concurrency } { candidate ->
+    enrich_candidate(harness, candidate, args, generated_at)
+  }
+  let results: list = []
+  for item in settled?.results ?? [] {
+    if is_ok(item) {
+      results = results + [unwrap(item)]
+    } else {
+      results = results + [{ok: false, error: to_string(unwrap_err(item))}]
+    }
+  }
+  return results
+}
+
+/** Build the bounded estimate/write report consumed by the CLI. */
+pub fn build_repo_hud_path_facts_report(harness: Harness, args: dict) -> dict {
+  const generated_at = harness.clock.date_iso()
+  const candidates = annotated_candidates(
+    harness,
+    collect_path_fact_candidates(harness, args),
+    args,
+  )
+  const budget = estimate_budget(candidates, args)
+  if (args?.write ?? false)
+    && (budget?.estimatedCostUsd ?? 0.0)
+      > (budget?.maxEstimatedCostUsd
+        ?? DEFAULT_MAX_COST_USD) {
+    throw "estimated repo HUD path-facts cost ${budget?.estimatedCostUsd} exceeds cap ${budget?.maxEstimatedCostUsd}"
+  }
+  const results = if args?.write ?? false {
+    run_refresh(harness, candidates, args, generated_at)
+  } else {
+    []
+  }
+  return {
+    schemaVersion: repo_hud_path_fact_schema_version(),
+    generatedAt: generated_at,
+    namespace: repo_hud_path_fact_namespace(),
+    promptVersion: repo_hud_path_fact_prompt_version(),
+    mode: if args?.write ?? false {
+      "write"
+    } else {
+      "estimate"
+    },
+    model: grounded_facts_model(harness.env, args),
+    limits: {
+      maxFiles: positive_int(args?.max_files, DEFAULT_MAX_FILES),
+      maxDirs: positive_int(args?.max_dirs, DEFAULT_MAX_DIRS),
+      maxDepth: positive_int(args?.max_depth, DEFAULT_MAX_DEPTH),
+      maxSampleBytes: positive_int(args?.max_sample_bytes, DEFAULT_MAX_SAMPLE_BYTES),
+      maxOutputTokensPerCall: positive_int(args?.max_output_tokens, DEFAULT_MAX_OUTPUT_TOKENS),
+      concurrency: positive_int(args?.concurrency, DEFAULT_CONCURRENCY),
+    },
+    candidateCount: len(candidates),
+    candidates: candidates.map(
+      { candidate ->
+        {path: candidate?.normalized, kind: candidate?.kind, sampleBytes: candidate?.sample_bytes}
+      },
+    ),
+    budget: budget,
+    results: results,
+  }
+}
+
+/** Render a repo-HUD path-facts report for budget review. */
+pub fn render_repo_hud_path_facts_markdown(report: dict) -> string {
+  let lines = [
+    "# Repo HUD path facts validation",
+    "",
+    "Mode: " + to_string(report?.mode ?? ""),
+    "Model: `" + to_string(report?.model ?? "") + "`",
+    "Namespace: `" + to_string(report?.namespace ?? "") + "`",
+    "Prompt version: `" + to_string(report?.promptVersion ?? "") + "`",
+    "Candidates: " + to_string(report?.candidateCount ?? 0),
+    "Expected runtime: " + to_string(report?.budget?.expectedRuntimeSeconds ?? "") + "s",
+    "Estimated cost: $" + to_string(report?.budget?.estimatedCostUsd ?? 0.0)
+      + " (cap $"
+      + to_string(report?.budget?.maxEstimatedCostUsd ?? 0.0)
+      + ")",
+    "Token budget: ~"
+      + to_string(report?.budget?.inputTokens ?? 0)
+      + " input + "
+      + to_string(report?.budget?.outputTokens ?? 0)
+      + " output tokens",
+    "Bounds: max files "
+      + to_string(report?.limits?.maxFiles ?? 0)
+      + ", max dirs "
+      + to_string(report?.limits?.maxDirs ?? 0)
+      + ", sample bytes "
+      + to_string(report?.limits?.maxSampleBytes ?? 0)
+      + ", concurrency "
+      + to_string(report?.limits?.concurrency ?? 0),
+    "",
+    "Run with `--write` to refresh path metadata after reviewing the estimate. Cached reruns reuse `cached_structured_call`.",
+    "",
+    "| path | kind | sample bytes |",
+    "| --- | --- | ---: |",
+  ]
+  for candidate in report?.candidates ?? [] {
+    lines = lines
+      + [
+        "| `"
+          + to_string(candidate?.path ?? "")
+          + "` | "
+          + to_string(candidate?.kind ?? "")
+          + " | "
+          + to_string(candidate?.sampleBytes ?? 0)
+          + " |",
+      ]
+  }
+  if len(report?.results ?? []) > 0 {
+    lines = lines + ["", "## Results", "", "| path | ok | facts |", "| --- | --- | --- |"]
+    for result in report.results {
+      lines = lines
+        + [
+          "| `"
+            + to_string(result?.path ?? "")
+            + "` | "
+            + if result?.ok ?? false {
+              "yes"
+            } else {
+              "no"
+            }
+            + " | "
+            + join(result?.facts ?? [result?.error ?? ""], "; ")
+            + " |",
+        ]
+    }
+  }
+  return join(lines, "\n") + "\n"
+}
+
+fn main(harness: Harness) {
+  const args = parse_args(argv, arg_spec)
+  if len(args?._errors ?? []) > 0 {
+    throw join(args._errors, "\n")
+  }
+  const report = build_repo_hud_path_facts_report(harness, args)
+  if args?.json ?? false {
+    harness.stdio.print(json_stringify_pretty(report) + "\n")
+  } else {
+    harness.stdio.print(render_repo_hud_path_facts_markdown(report))
+  }
+}

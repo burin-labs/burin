@@ -1,0 +1,128 @@
+// Source-compilable, read-only subprocess boundary for environment probes.
+// Unlike the full host process adapter, this module requires no host callback
+// to resolve a working directory, so it is safe in standalone `harn run`
+// pipelines shipped inside the Swift resource bundle.
+import { host_process_environment_policy } from "./process-policy"
+
+/** Lifecycle vocabulary needed by read-only subprocess probes. */
+pub type ProcessProbeStatus = "blocked" \
+  | "cancelled" \
+  | "completed" \
+  | "consent_denied" \
+  | "dry_run" \
+  | "explain_only" \
+  | "failed" \
+  | "killed" \
+  | "running" \
+  | "spawn_failed" \
+  | "timed_out"
+
+/** Closed result returned by source-compilable read-only process probes. */
+pub struct ProcessProbeResult {
+  status: ProcessProbeStatus
+  success: bool
+  is_error: bool
+  exit_code: int
+  stdout: string
+  stderr: string
+  cwd: string
+}
+
+fn process_probe_status(value: unknown, exit_code: int) -> ProcessProbeStatus {
+  if value == "blocked" {
+    return "blocked"
+  }
+  if value == "cancelled" {
+    return "cancelled"
+  }
+  if value == "completed" {
+    return "completed"
+  }
+  if value == "consent_denied" {
+    return "consent_denied"
+  }
+  if value == "dry_run" {
+    return "dry_run"
+  }
+  if value == "explain_only" {
+    return "explain_only"
+  }
+  if value == "failed" {
+    return "failed"
+  }
+  if value == "killed" {
+    return "killed"
+  }
+  if value == "running" {
+    return "running"
+  }
+  if value == "timed_out" {
+    return "timed_out"
+  }
+  return exit_code == 0 ? "completed" : "spawn_failed"
+}
+
+fn process_probe_string(value: unknown) -> string {
+  return type_of(value) == "string" ? value : ""
+}
+
+fn process_probe_result(value: unknown, root: string) -> ProcessProbeResult {
+  if type_of(value) != "dict" {
+    return ProcessProbeResult {
+      status: "spawn_failed",
+      success: false,
+      is_error: true,
+      exit_code: -1,
+      stdout: "",
+      stderr: "Harn hostlib command probe returned a non-object result.",
+      cwd: root,
+    }
+  }
+  const exit_code = if type_of(value?.exit_code) == "int" {
+    value.exit_code
+  } else {
+    -1
+  }
+  const status = process_probe_status(value?.status, exit_code)
+  const success = status == "completed" && exit_code == 0
+  const returned_cwd = process_probe_string(value?.cwd)
+  return ProcessProbeResult {
+    status: status,
+    success: success,
+    is_error: !success,
+    exit_code: exit_code,
+    stdout: process_probe_string(value?.stdout),
+    stderr: process_probe_string(value?.stderr),
+    cwd: if returned_cwd {
+      returned_cwd
+    } else {
+      root
+    },
+  }
+}
+
+/** Execute a read-only probe at an explicit project root. */
+pub fn host_process_probe(tools: HarnessTools, root: string, params: dict) -> ProcessProbeResult {
+  const environment_policy = host_process_environment_policy(params)
+  const request = params
+    + {
+      env_mode: environment_policy.env_mode,
+      env_remove: environment_policy.env_remove,
+      env: environment_policy.env,
+      cwd: root,
+    }
+  const raw = try {
+    tools.run_command(request)
+  } catch (error) {
+    return ProcessProbeResult {
+      status: "spawn_failed",
+      success: false,
+      is_error: true,
+      exit_code: -1,
+      stdout: "",
+      stderr: "Harn hostlib command probe failed: " + to_string(error),
+      cwd: root,
+    }
+  }
+  return process_probe_result(raw, root)
+}

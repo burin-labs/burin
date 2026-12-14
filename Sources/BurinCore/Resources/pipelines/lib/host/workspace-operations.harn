@@ -1,0 +1,91 @@
+import { as_dict } from "../types/coerce"
+
+/**
+ * Normalized verdict from the optional structured-content validator.
+ *
+ * `available` distinguishes an authoritative host verdict from a missing or
+ * malformed transport response. Callers may deliberately fail open when the
+ * optional validator is unavailable, but must never mistake that fallback for
+ * a positive validation verdict.
+ */
+pub struct WorkspaceStructuredValidationResult {
+  available: bool
+  valid: bool
+  error: string
+}
+
+/** Normalized outcome from a best-effort host-side workspace operation. */
+pub struct WorkspaceOperationResult {
+  success: bool
+  error: string
+}
+
+fn unavailable_structured_validation() -> WorkspaceStructuredValidationResult {
+  return WorkspaceStructuredValidationResult {available: false, valid: false, error: ""}
+}
+
+fn workspace_structured_validation_from_value(
+  value: unknown,
+) -> WorkspaceStructuredValidationResult {
+  guard type_of(value) == "dict" else {
+    return unavailable_structured_validation()
+  }
+  const raw = as_dict(value)
+  guard type_of(raw.valid) == "bool" else {
+    return unavailable_structured_validation()
+  }
+  const error_value = if raw.error != nil {
+    raw.error
+  } else {
+    raw.message
+  }
+  guard error_value == nil || type_of(error_value) == "string" else {
+    return unavailable_structured_validation()
+  }
+  return WorkspaceStructuredValidationResult {
+    available: true,
+    valid: raw.valid,
+    error: to_string(error_value ?? ""),
+  }
+}
+
+fn workspace_operation_result_from_value(value: unknown) -> WorkspaceOperationResult {
+  const raw = as_dict(value)
+  return WorkspaceOperationResult {
+    success: raw?.success == true,
+    error: to_string(raw?.error ?? raw?.message ?? ""),
+  }
+}
+
+/** Validate structured config formats (json, jsonc, plist, xml, yaml). */
+pub fn host_workspace_validate_structured(
+  content: string,
+  kind: string,
+) -> WorkspaceStructuredValidationResult {
+  const raw = try {
+    host_call("workspace.validate_structured", {content: content, kind: kind})
+  } catch {
+    nil
+  }
+  return workspace_structured_validation_from_value(raw)
+}
+
+/** Append one JSON-serializable record as a line to `path`, when supported. */
+pub fn host_workspace_append_jsonl(path: string, record: dict) -> WorkspaceOperationResult {
+  const raw = try {
+    host_call("workspace.append_jsonl", {path: path, record: record}) ?? {success: false}
+  } catch {
+    {success: false}
+  }
+  return workspace_operation_result_from_value(raw)
+}
+
+/** Drop host-side read caches for `path`, when supported. */
+pub fn host_workspace_invalidate_caches(path: string) -> WorkspaceOperationResult {
+  const raw = try {
+    host_call("workspace.invalidate_caches", {path: path}) ?? {success: false}
+  } catch {
+    {success: false}
+  }
+  return workspace_operation_result_from_value(raw)
+}

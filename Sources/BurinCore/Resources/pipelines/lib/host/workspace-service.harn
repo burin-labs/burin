@@ -1,0 +1,79 @@
+// lib/host/workspace-service.harn
+//
+// Thin wrappers around the `workspace.service_*` host capabilities, used by the workspace-lifecycle pipelines (env, setup,
+// scan, teardown, daemon).  These bridge to `WorkspaceServiceController` and
+// `ProjectIntakeStatus` in BurinCore — the same primitives the IDE workspace
+// pane and `burin headless status` already share.
+import { SchemaContract, schema_contract, schema_contract_check } from "std/schema"
+
+/** Canonical live snapshot returned by the workspace-service host boundary. */
+pub type WorkspaceServiceStatus = {
+  reachable: bool,
+  pid?: int,
+  project_root?: string,
+  uptime_seconds?: int,
+  languages?: list<string>,
+  socket_path?: string,
+}
+
+pub fn workspace_service_status_contract() -> SchemaContract<WorkspaceServiceStatus> {
+  return schema_contract(schema_of(WorkspaceServiceStatus), [])
+}
+
+/** Normalize the untyped host response once; malformed snapshots fail closed. */
+pub fn normalize_workspace_service_status(value: unknown) -> WorkspaceServiceStatus {
+  const checked = schema_contract_check(value, workspace_service_status_contract())
+  if is_err(checked) {
+    return {reachable: false}
+  }
+  return unwrap(checked)
+}
+
+/** Closed host result for one workspace-service stop request. */
+pub type WorkspaceServiceStopOutcome = {outcome: "not_running"} \
+  | {outcome: "stopped"} \
+  | {outcome: "killed", pid: int}
+
+pub fn workspace_service_stop_contract() -> SchemaContract<WorkspaceServiceStopOutcome> {
+  return schema_contract(schema_of(WorkspaceServiceStopOutcome), [])
+}
+
+/** Normalize the untyped host response once; malformed results fail closed. */
+pub fn normalize_workspace_service_stop(value: unknown) -> WorkspaceServiceStopOutcome {
+  const checked = schema_contract_check(value, workspace_service_stop_contract())
+  if is_err(checked) {
+    return {outcome: "not_running"}
+  }
+  return unwrap(checked)
+}
+
+/**
+ * Returns the live workspace-service snapshot:
+ *   `{reachable: bool, pid?, project_root?, uptime_seconds?, languages?, socket_path?}`.
+ * `reachable=false` means no daemon is running (or it isn't responding).
+ */
+pub fn host_workspace_service_status() -> WorkspaceServiceStatus {
+  const result = try {
+    host_call("workspace.service_status", {})
+  }
+  if !is_ok(result) {
+    return {reachable: false}
+  }
+  return normalize_workspace_service_status(unwrap(result))
+}
+
+/**
+ * Stop the workspace-service daemon for this project. Returns one of:
+ *   `{outcome: "not_running"}`           — no daemon to stop
+ *   `{outcome: "stopped"}`               — graceful shutdown
+ *   `{outcome: "killed", pid: int}`      — forced SIGTERM
+ */
+pub fn host_workspace_service_stop() -> WorkspaceServiceStopOutcome {
+  const result = try {
+    host_call("workspace.service_stop", {})
+  }
+  if !is_ok(result) {
+    return {outcome: "not_running"}
+  }
+  return normalize_workspace_service_stop(unwrap(result))
+}

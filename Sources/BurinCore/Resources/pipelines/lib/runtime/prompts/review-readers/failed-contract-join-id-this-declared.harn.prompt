@@ -1,0 +1,1 @@
+<failed_contract_join id="{{ edge_id }}">This declared interface join returned no validated result. The lead must inspect both interfaces at this head: {{ left_paths }}; {{ right_paths }}.</failed_contract_join>

@@ -1,0 +1,51 @@
+import { parse_surface_visibility, visible_command } from "../lib/launch-surface-visibility"
+
+pipeline test_one_policy_controls_discovery_and_usage(harness: Harness) {
+  const policy = parse_surface_visibility(
+    json_parse(
+      harness.fs.read_text(
+        path_join(harness.fs.source_dir(), "../../spec/launch-surface-visibility.json"),
+      ),
+    ),
+  )
+  assert(len(policy.surfaces) > 0)
+  for surface in policy.surfaces {
+    for command in surface.commands {
+      assert_eq(visible_command(policy, command, { _flag -> false }), false)
+      assert_eq(visible_command(policy, command, { _flag -> true }), true)
+    }
+  }
+  assert_eq(visible_command(policy, "/help", { _flag -> false }), true)
+}
+
+pipeline test_empty_unknown_and_multiply_owned_contracts_fail(harness: Harness) {
+  const policy = parse_surface_visibility(
+    json_parse(
+      harness.fs.read_text(
+        path_join(harness.fs.source_dir(), "../../spec/launch-surface-visibility.json"),
+      ),
+    ),
+  )
+  for invalid in [
+    {schemaVersion: 1, surfaces: []},
+    policy + {unexpected: true},
+    policy + {surfaces: [unwrap(policy.surfaces[0]) + {unexpected: true}]},
+    policy + {surfaces: policy.surfaces + [policy.surfaces[0]]},
+    policy + {surfaces: [unwrap(policy.surfaces[0]) + {commands: ["/portal"]}, policy.surfaces[1]]},
+    policy
+      + {
+        surfaces: [
+          unwrap(policy.surfaces[0]) + {headlessCommands: ["merge-captain"]},
+          policy.surfaces[3],
+        ],
+      },
+  ] {
+    assert(
+      is_err(
+        try {
+          parse_surface_visibility(invalid)
+        },
+      ),
+    )
+  }
+}

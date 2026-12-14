@@ -1,0 +1,23 @@
+import { planner_value_list } from "./planner-values"
+
+/** Return true when the parsed first-order plan is actionable enough to use. */
+pub fn first_order_plan_ready(plan: dict?) -> bool {
+  guard plan else {
+    return false
+  }
+  if !(plan?.ready ?? true) {
+    return false
+  }
+  const direction = (plan?.direction ?? "").trim()
+  const tasks = planner_value_list(plan?.tasks)
+  const verification = planner_value_list(plan?.verification)
+  return direction && len(tasks) > 0 && len(verification) > 0
+}
+
+/** Return true when the parsed first-order plan satisfies the contract. */
+pub fn first_order_plan_valid(plan: dict?) -> bool {
+  guard plan else {
+    return false
+  }
+  return first_order_plan_ready(plan)
+}

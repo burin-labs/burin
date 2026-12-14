@@ -1,0 +1,59 @@
+const SCOPED = [
+  "Sources",
+  "Sources/BurinCore/Resources/pipelines",
+  "crates/burin-tui",
+  "scripts",
+  "scripts/lib",
+  "scripts/tests",
+  "site",
+]
+
+/** Check the routing contract independently of its filesystem projection. */
+pub fn guidance_errors(source: string) -> list<string> {
+  let errors: list<string> = []
+  if len(source.split("\n")) > 260 {
+    errors = errors + ["root AGENTS.md must remain at most 260 lines"]
+  }
+  const normalized = regex_replace(r"[^a-z0-9]+", " ", source.lower())
+  for phrase in ["ambitious outcomes", "one owner", "canonical path", "stop", "steer", "test count"] {
+    if !normalized.contains(phrase) {
+      errors = errors + ["root AGENTS.md must preserve principle phrase: " + phrase]
+    }
+  }
+  if source.contains("Prefer the simplest implementation that satisfies the request") {
+    errors = errors + ["root AGENTS.md contains the retired outcome-shrinking instruction"]
+  }
+  for directory in SCOPED {
+    if !directory.starts_with("scripts/") && !source.contains(directory + "/AGENTS.md") {
+      errors = errors + ["root AGENTS.md must route to " + directory + "/AGENTS.md"]
+    }
+  }
+  return errors
+}
+
+fn main(harness: Harness) {
+  let errors = guidance_errors(harness.fs.read_text("AGENTS.md"))
+  for directory in ["."] + SCOPED {
+    const agents = path_join(directory, "AGENTS.md")
+    const claude = path_join(directory, "CLAUDE.md")
+    // readlink refuses a regular file; stat alone follows links and cannot prove topology.
+    const agent_link = harness.process.run({program: "readlink", args: [agents]})
+    if !harness.fs.stat(agents).is_file || agent_link.success {
+      errors = errors + [agents + " must be a regular file"]
+    }
+    const projection = harness.process.run({program: "readlink", args: [claude]})
+    if !projection.success || projection.stdout.trim() != "AGENTS.md" {
+      errors = errors + [claude + " must point directly to AGENTS.md"]
+    }
+  }
+  harness.stdio.println(
+    "Agent guidance: projections=" + to_string(len(SCOPED) + 1) + " problems="
+      + to_string(len(errors)),
+  )
+  for error in errors {
+    harness.stdio.eprintln(error)
+  }
+  if len(errors) > 0 {
+    harness.runtime.exit(1)
+  }
+}

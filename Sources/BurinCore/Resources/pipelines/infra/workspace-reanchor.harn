@@ -1,0 +1,32 @@
+// Re-anchor an existing Harn agent session to a new primary workspace.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+pipeline workspace_reanchor(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const session_id = to_string(input?.session_id ?? "").trim()
+  const path = to_string(input?.path ?? "").trim()
+  const {carry_conversation = true, compact_transcript = false} = input ?? {}
+  if !session_id || !path {
+    host_set_result(harness, json_stringify({ok: false, error: "missing session_id or path"}))
+    return
+  }
+  harness.agent.open(session_id)
+  const result = harness.agent.reanchor(
+    session_id,
+    {primary: path},
+    {reason: "ide Re-anchor", carry_transcript: carry_conversation, compact: compact_transcript},
+  )
+  host_set_result(
+    harness,
+    json_stringify(
+      {
+        ok: result.ok ?? true,
+        session_id: result.session_id ?? session_id,
+        workspace_anchor: result.anchor ?? {primary: path, additional_roots: []},
+        compacted: result.compacted ?? false,
+        error: result.error,
+      },
+    ),
+  )
+}

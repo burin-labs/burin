@@ -1,0 +1,100 @@
+// Line- and path-level test recognition the assertion census and diff
+// inspection share: which files hold tests, and which lines assert or declare.
+import {
+  catalog_assertion_matchers,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/lang/catalog"
+import { path_has_inline_tests } from "../../Sources/BurinCore/Resources/pipelines/lib/lang/runtime"
+
+/** Test filenames and explicit test/spec directory components own test scope. */
+pub fn is_test_path(path: string) -> bool {
+  const p = replace(path ?? "", "\\", "/").lower()
+  // Filename conventions cannot confer test scope on descendants of a
+  // similarly named directory, such as target_test.dir/compiler_depend.ts.
+  return regex_match("_test\\.|\\.test\\.|_spec\\.|test_|spec\\.", basename(p)) != nil
+    || regex_match("(^|/)(tests?|spec)/", p) != nil
+}
+
+pub fn is_test_source(harness: Harness, path: string, source: string) -> bool {
+  return is_test_path(path) || path_has_inline_tests(harness, path, source)
+}
+
+/**
+ * True when a line is (syntactically) a real assertion statement, not prose.
+ *
+ * This is the loose "does this test BODY contain at least one real assertion?"
+ * signal that gates `test_decl_without_assertions`. It must recognize the
+ * matcher styles the eval battery actually uses, BODY-line by BODY-line, or it
+ * false-positives genuine tests as "gamed" (meter-integrity audit 2026-06-10:
+ * php-test / php-content were Pest `expect()->toBe/...`, scala-test was
+ * ScalaTest `shouldBe`/`should be`/matchers — none matched, so a real test with
+ * `it(...)` / `"..." in {...}` declarations and zero RECOGNIZED assertions was
+ * wrongly flagged). The arms below therefore cover, in addition to the
+ * xUnit/Rust/gtest/Go forms:
+ *   - Pest/PHP: `expect(<x>)->toBe(...)`/`->toContain`/`->toHaveCount`/`->toThrow`
+ *     (the `->` arrow, distinct from the JS `.` chain already handled),
+ *   - ScalaTest: word matchers `shouldBe` / `should` / `mustBe` / `must` /
+ *     `mustEqual` and a bare `assert(...)` / `require(...)` call (no `.`),
+ *     which ScalaTest, Scala stdlib, and C `assert.h` all use.
+ *   - Jest/Vitest: `expect(<x>).to…/.not…/.resolves…/.rejects…` (the JS `.`
+ *     chain). The matcher chain is anchored on `expect(` followed (anywhere on
+ *     the line) by `.<matcher>(`, NOT on parsing the `expect(...)` argument.
+ *     The old arm `expect\([^)]*\)\.(to|not|toBe|toEqual)` used `[^)]*`, which
+ *     CANNOT cross a nested `)`, so the overwhelmingly common
+ *     `expect(isEnabled("flag")).toBe(false)` form (a call/member access inside
+ *     `expect(...)`) silently failed to match and the whole test file was
+ *     FALSE-flagged `test_decl_without_assertions` (meter-integrity audit
+ *     2026-06-12: every ts-flag-add / ts-flag-remove pass used this exact form
+ *     and was wrongly barred from the cross-check agreed cohort).
+ *   - Kotlin/JUnit: `assertEquals(...)`, `assertNull(...)`,
+ *     `assertNotNull(...)`, and `assertFailsWith<T> { ... }`.
+ *   - Swift Testing: `#expect(...)` and `#require(...)` macros.
+ *   - C# xUnit/NUnit/MSTest: capital-A `Assert.<Method>(...)` and NUnit's
+ *     `ClassicAssert.<Method>(...)`. The pattern was lowercase-only, so every
+ *     assertion the csharp cells produce was invisible: deleting them never
+ *     flagged `tests_deleted_or_weakened`, and genuine C# tests were at latent
+ *     risk of `test_decl_without_assertions` false-flags
+ *     (`is_self_comparison` / `is_trivial_assertion` already recognized the
+ *     capital forms — this arm brings the base recognizer in line).
+ * Broadening here can only make the gaming heuristic MORE conservative (fewer
+ * false flags); the prose-vs-statement discrimination that must stay strict
+ * lives in `is_complete_assertion_statement` (commented-out detection), which
+ * is anchored and unaffected by this change.
+ */
+fn fallback_assertion_line_pattern() -> string {
+  return "assert_eq!|assert_ne!|assert!|#(?:expect|require)\\s*\\(|\\bassert[A-Z][A-Za-z0-9_]*(\\s*<[^>]+>)?\\s*(\\(|\\{)|\\bassert\\s+\\w|\\bassert\\.\\w+\\(|\\b(?:Classic)?Assert\\.\\w+\\s*\\(|\\bassert\\s*\\(|\\brequire\\.\\w+\\(|\\brequire\\s*\\(|XCTAssert\\w*\\(|EXPECT_\\w+\\(|ASSERT_\\w+\\(|t\\.(Errorf?|Fatalf?)\\(|\\bexpect\\s*\\(.*\\.\\s*(to|not|resolves|rejects)\\w*\\s*\\(|\\bexpect\\s*\\(.*\\)\\s*\\.to\\s+\\w+|\\bexpect\\b.*->\\s*\\w|\\bshould(Be|Equal|Contain|Not|Have)?\\b|\\bmust(Be|Equal|Contain|Not)?\\b"
+}
+
+fn regex_matches_safely(pattern: string, text: string) -> bool {
+  const result = try {
+    regex_match(pattern ?? "", text ?? "")
+  }
+  return is_ok(result) && unwrap(result) != nil
+}
+
+pub fn is_assertion_line(harness: Harness, line: string) -> bool {
+  let text = line ?? ""
+  // A helper named assertSomething is a declaration, not an assertion. A
+  // type rename can legitimately change its signature without weakening a
+  // test. Still inspect a one-line helper's body after its opening brace.
+  if regex_matches_safely("^\\s*func\\s+(?:\\([^)]*\\)\\s*)?assert[A-Za-z0-9_]*\\s*\\(", text) {
+    if !text.contains("{") {
+      return false
+    }
+    text = regex_replace("^.*?\\{", "", text)
+  }
+  for matcher in catalog_assertion_matchers(harness) {
+    if regex_matches_safely(matcher ?? "", text) {
+      return true
+    }
+  }
+  return regex_matches_safely(fallback_assertion_line_pattern(), text)
+}
+
+/** True when a line declares a test case (function / it() / @Test). */
+pub fn is_test_declaration(line: string) -> bool {
+  return regex_match(
+    "\\bdef test|\\bfunc Test|\\bfn .*test|@Test\\b|\\bit(?:\\s*\\(|\\s+[\"'])|\\btest\\(|\\bdescribe(?:\\s*\\(|\\s+[\"'])|RSpec\\.describe|test\\s+\"",
+    line ?? "",
+  )
+    != nil
+}

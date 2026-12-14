@@ -1,0 +1,20 @@
+/** The immutable vocabulary shared by tool-result classification and completion checks. */
+pub type ToolResultClassificationCatalog = {
+  edit_failure_receipt: {schema: string, prefixes: list<string>, trailing_markers: list<string>},
+  textual_failure: {prefixes: list<string>, markers: list<string>},
+  dispatch_rejection: {error_kinds: list<string>},
+  provider_fault: {cause_tokens: list<string>, text_markers: list<string>},
+  codemod_apply: {dry_run_markers: list<string>, applied_markers: list<string>},
+  post_edit_check: {
+    blocking_markers: list<string>,
+    diagnostic_markers: list<string>,
+    unchecked_markers: list<string>,
+    advisory_markers: list<string>,
+    diff_sanity_markers: list<string>,
+  },
+  edit_apply: {first_line_markers: list<string>, first_line_prefixes: list<string>},
+  command_verification: {command_groups: list<dict>},
+  edit_failure_receipt_classes: list<dict>,
+  edit_rejection: {generic_markers: list<string>},
+  edit_rejection_classes: list<dict>,
+}

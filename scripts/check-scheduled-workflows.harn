@@ -1,0 +1,217 @@
+import { read_toml } from "std/fs"
+
+/**
+ * Every scheduled workflow is either watched by `main health` or exempt with a
+ * reason.
+ *
+ * Scheduled suites gate nothing. `main health` is the only reader of their
+ * results, and it learns what to read from `[scheduled_health]` in
+ * scripts/ci-policy.toml. A scheduled workflow missing from that table would
+ * go unread exactly the way several suites did for 15 days (#9898), so a new
+ * one fails here until it declares how it is watched.
+ *
+ * `--health-suites` prints the validated watch list for the reader, one suite
+ * per line as `path<TAB>name<TAB>failures<TAB>events<TAB>job`, events joined
+ * with commas. It prints nothing unless
+ * the whole table is valid, so the reader never acts on a partial list.
+ */
+const CHECK_NAME = "Scheduled workflow health contract"
+
+const POLICY_PATH = "scripts/ci-policy.toml"
+
+const WORKFLOW_DIR = ".github/workflows"
+
+fn scheduled_crons(document: dict) -> list<string> {
+  let result: list<string> = []
+  for row in document["on"]?.schedule ?? [] {
+    const cron = trim(to_string(row?.cron ?? ""))
+    if cron != "" {
+      result = result + [cron]
+    }
+  }
+  return result
+}
+
+fn job_display_names(document: dict) -> list<string> {
+  let names: list<string> = []
+  const jobs = document?.jobs ?? {}
+  for id in jobs.keys() {
+    names = names + [trim(to_string(jobs[id]?.name ?? id))]
+  }
+  return names
+}
+
+/**
+ * Run events `main health` may read. A scheduled suite always reads its
+ * scheduled runs; `workflow_dispatch` adds the manual runs of a suite whose
+ * operators re-run it by hand, so a red between schedules is not invisible.
+ */
+const HEALTH_EVENTS = ["schedule", "workflow_dispatch"]
+
+pub type HealthSuite = {
+  path: string,
+  name: string,
+  failures: int,
+  events: list<string>,
+  job: string,
+}
+
+pub type HealthReport = {errors: list<string>, suites: list<HealthSuite>}
+
+/**
+ * Why a watched row cannot be read, or "" when it can. `document` is the
+ * workflow the row names, nil when it does not exist.
+ */
+fn watched_row_problem(
+  failures: any,
+  max_failures: int,
+  events: list<string>,
+  job: string,
+  document: dict?,
+) -> string {
+  if type_of(failures) != "int" || failures < 1 || failures > max_failures {
+    return "failures must be an integer from 1 to " + to_string(max_failures)
+  }
+  if document == nil {
+    return "watched workflow does not exist"
+  }
+  if len(scheduled_crons(document)) == 0 {
+    return "watched workflow has no schedule trigger"
+  }
+  if !events.contains("schedule") {
+    return "events must include schedule"
+  }
+  const triggers = (document["on"] ?? {}).keys()
+  const unknown = events.filter(
+    { event -> return !HEALTH_EVENTS.contains(event) || !triggers.contains(event) },
+  )
+  if len(unknown) > 0 || len(events.unique()) != len(events) {
+    return "events must be distinct triggers of the workflow from " + HEALTH_EVENTS.join(", ")
+      + " (got "
+      + events.join(", ")
+      + ")"
+  }
+  if job != "" && !job_display_names(document).contains(job) {
+    return "job names no job display name in the workflow: " + job
+  }
+  return ""
+}
+
+/**
+ * Judge the `[scheduled_health]` table against the parsed workflows, keyed by
+ * repository-relative path. Pure, so a fixture can drive every refusal.
+ */
+pub fn scheduled_health_report(table: dict, documents: dict) -> HealthReport {
+  let errors: list<string> = []
+  let suites: list<HealthSuite> = []
+  let declared: dict = {}
+  const max_failures = table?.max_failures
+  if type_of(max_failures) != "int" || max_failures < 1 {
+    return {errors: ["max_failures must be a positive integer"], suites: []}
+  }
+  for row in table?.watched ?? [] {
+    const path = trim(to_string(row?.path ?? ""))
+    const failures = row?.failures
+    const job = trim(to_string(row?.job ?? ""))
+    const events = (row?.events ?? ["schedule"]).map({ value -> return trim(to_string(value)) })
+      .to_list()
+    if path == "" {
+      errors = errors + ["a watched row has no path"]
+      continue
+    }
+    if declared[path] != nil {
+      errors = errors + [path + ": declared more than once"]
+    }
+    declared[path] = true
+    const document = documents[path]
+    const problem = watched_row_problem(failures, max_failures, events, job, document)
+    if problem != "" {
+      errors = errors + [path + ": " + problem]
+      continue
+    }
+    const name = trim(to_string(document?.name ?? ""))
+    if name == "" {
+      errors = errors + [path + ": watched workflow has no name"]
+      continue
+    }
+    suites = suites + [{path: path, name: name, failures: failures, events: events, job: job}]
+  }
+  for row in table?.exempt ?? [] {
+    const path = trim(to_string(row?.path ?? ""))
+    if path == "" {
+      errors = errors + ["an exempt row has no path"]
+      continue
+    }
+    if declared[path] != nil {
+      errors = errors + [path + ": declared more than once"]
+    }
+    declared[path] = true
+    if trim(to_string(row?.reason ?? "")) == "" {
+      errors = errors + [path + ": exempt row gives no reason"]
+    }
+    if documents[path] == nil {
+      errors = errors + [path + ": exempt workflow does not exist"]
+    }
+  }
+  for path in documents.keys().sorted() {
+    if len(scheduled_crons(documents[path])) > 0 && declared[path] == nil {
+      errors = errors
+        + [path + ": scheduled workflow is neither watched nor exempt in [scheduled_health]"]
+    }
+  }
+  if len(suites) == 0 && len(errors) == 0 {
+    errors = errors + ["[scheduled_health] watches no suites"]
+  }
+  return {errors: errors, suites: suites}
+}
+
+fn main(harness: Harness) {
+  const policy = read_toml(harness.fs, POLICY_PATH)
+  let documents: dict = {}
+  let scheduled = 0
+  for extension in ["yml", "yaml"] {
+    for absolute in harness.fs.glob("*." + extension, {base: WORKFLOW_DIR, ignore_policy: "none"}) {
+      const path = WORKFLOW_DIR + "/" + split(absolute, WORKFLOW_DIR + "/")[-1]
+      const document = yaml_parse(harness.fs.read_text(absolute))
+      if document == nil {
+        harness.stdio.eprintln("::error::" + CHECK_NAME + ": no YAML document in " + path)
+        harness.runtime.exit(1)
+      }
+      documents[path] = document
+      if len(scheduled_crons(document)) > 0 {
+        scheduled = scheduled + 1
+      }
+    }
+  }
+  // A glob that silently matched nothing would leave every check below
+  // vacuously satisfied, so an empty scan is itself the failure.
+  if scheduled == 0 {
+    harness.stdio.eprintln(
+      "::error::" + CHECK_NAME + ": found no scheduled workflows under " + WORKFLOW_DIR,
+    )
+    harness.runtime.exit(1)
+  }
+  const report = scheduled_health_report(policy?.scheduled_health ?? {}, documents)
+  if len(report.errors) > 0 {
+    for error in report.errors {
+      harness.stdio.eprintln("::error::" + CHECK_NAME + ": " + error)
+    }
+    harness.runtime.exit(1)
+  }
+  if contains(argv, "--health-suites") {
+    for suite in report.suites {
+      harness.stdio.println(
+        suite.path + "\t" + suite.name + "\t" + to_string(suite.failures) + "\t"
+          + suite.events.join(",")
+          + "\t"
+          + suite.job,
+      )
+    }
+    return nil
+  }
+  harness.stdio.println(
+    CHECK_NAME + ": OK (" + to_string(scheduled) + " scheduled workflows, "
+      + to_string(len(report.suites))
+      + " watched)",
+  )
+}

@@ -1,0 +1,80 @@
+import { as_dict, as_list } from "./coerce"
+
+/** Harn's normalized context-artifact record, projected as a rigid Harn type. */
+pub type BurinArtifact = {
+  _type: "artifact",
+  id: string,
+  kind: string,
+  title: string?,
+  text: string?,
+  data: unknown?,
+  source: string?,
+  created_at: string,
+  freshness: string?,
+  priority: int?,
+  lineage: list<string>,
+  relevance: float?,
+  estimated_tokens: int?,
+  stage: string?,
+  metadata: dict<string, unknown>,
+}
+
+fn artifact_optional_string(value: unknown) -> string? {
+  if type_of(value) == "string" {
+    return value
+  }
+  return nil
+}
+
+fn artifact_optional_int(value: unknown) -> int? {
+  if type_of(value) == "int" {
+    return value
+  }
+  return nil
+}
+
+fn artifact_optional_float(value: unknown) -> float? {
+  if type_of(value) == "float" {
+    return value
+  }
+  if type_of(value) == "int" {
+    return to_float(value)
+  }
+  return nil
+}
+
+/**
+ * Invoke Harn's authoritative artifact normalizer once, then expose its stable
+ * record to Burin callers without making each builder re-default the result.
+ */
+fn burin_artifact_from_value(value: unknown) -> BurinArtifact {
+  const raw = as_dict(value)
+  let lineage: list<string> = []
+  for lineage_value in as_list(raw.lineage) {
+    if type_of(lineage_value) == "string" {
+      lineage = lineage + [lineage_value]
+    }
+  }
+  const metadata: dict<string, unknown> = as_dict(raw.metadata)
+  return {
+    _type: "artifact",
+    id: to_string(raw.id ?? ""),
+    kind: to_string(raw.kind ?? "artifact"),
+    title: artifact_optional_string(raw.title),
+    text: artifact_optional_string(raw.text),
+    data: raw.data,
+    source: artifact_optional_string(raw.source),
+    created_at: to_string(raw.created_at ?? ""),
+    freshness: artifact_optional_string(raw.freshness),
+    priority: artifact_optional_int(raw.priority),
+    lineage: lineage,
+    relevance: artifact_optional_float(raw.relevance),
+    estimated_tokens: artifact_optional_int(raw.estimated_tokens),
+    stage: artifact_optional_string(raw.stage),
+    metadata: metadata,
+  }
+}
+
+pub fn burin_artifact(payload: dict) -> BurinArtifact {
+  return burin_artifact_from_value(artifact(payload))
+}

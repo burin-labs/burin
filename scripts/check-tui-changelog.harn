@@ -1,0 +1,229 @@
+import { command_run } from "std/command"
+import { write_stderr } from "std/io"
+
+const DEFAULT_THRESHOLD = 150
+
+fn repo_root(fs: HarnessFs) -> string {
+  let dir = fs.cwd()
+  let depth = 0
+  while depth < 8 {
+    if fs.exists(path_join(dir, "crates", "burin-tui")) {
+      return dir
+    }
+    const parent = dirname(dir) ?? dir
+    if parent == dir {
+      break
+    }
+    dir = parent
+    depth = depth + 1
+  }
+  throw "could not find repo root from " + fs.cwd()
+}
+
+fn threshold(env: HarnessEnv) -> int {
+  const raw = trim(env.get("BURIN_TUI_CHANGELOG_THRESHOLD") ?? "")
+  if raw == "" {
+    return DEFAULT_THRESHOLD
+  }
+  const parsed = to_int(raw)
+  if parsed == nil || parsed < 0 {
+    throw "BURIN_TUI_CHANGELOG_THRESHOLD must be a non-negative integer"
+  }
+  return parsed
+}
+
+/** Run git and return stdout; command failure is never equivalent to empty output. */
+pub fn git_output(tools: HarnessTools, root: string, args: list<string>) -> string {
+  const child = command_run(
+    tools,
+    ["git"] + args,
+    {cwd: root, timeout_ms: 30000, capture: {max_inline_bytes: 200000}},
+  )
+  if child?.success ?? false {
+    return to_string(child?.stdout ?? "")
+  }
+  throw "TUI changelog gate could not run git "
+    + join(args, " ")
+    + " (exit "
+    + to_string(child?.exit_code ?? "unknown")
+    + "): "
+    + trim(to_string(child?.stderr ?? ""))
+}
+
+const DEFAULT_BASE_REFS = ["origin/main", "main"]
+
+/** Does `ref` name a commit in this repository? Missing is measured, not an error. */
+fn ref_exists(tools: HarnessTools, root: string, ref_name: string) -> bool {
+  const child = command_run(
+    tools,
+    ["git", "rev-parse", "--verify", "--quiet", ref_name + "^{commit}"],
+    {cwd: root, timeout_ms: 30000, capture: {max_inline_bytes: 4000}},
+  )
+  return child?.success ?? false
+}
+
+/**
+ * The commit this branch forked from. The counter charges a pull request for
+ * the TUI lines IT adds, so the range starts at the merge base with the
+ * integration branch, not at the last `tui-v*` tag: everything between the tag
+ * and the merge base is other people's already-merged work (bc#7795). The
+ * base is `BURIN_TUI_CHANGELOG_BASE`, else `origin/main`, else `main`; a
+ * repository with none of those measures the staged change alone.
+ */
+pub fn branch_base(tools: HarnessTools, root: string, env: HarnessEnv) {
+  const base_override = trim(env.get("BURIN_TUI_CHANGELOG_BASE") ?? "")
+  const candidates = base_override != "" ? [base_override] : DEFAULT_BASE_REFS
+  for candidate in candidates {
+    if ref_exists(tools, root, candidate) {
+      return {
+        label: candidate,
+        commit: trim(git_output(tools, root, ["merge-base", candidate, "HEAD"])),
+      }
+    }
+  }
+  if base_override != "" {
+    throw "BURIN_TUI_CHANGELOG_BASE names no commit: " + base_override
+  }
+  return nil
+}
+
+fn tui_source_filter(file_path: string) -> bool {
+  const normalized = replace(file_path ?? "", "\\", "/")
+  if !starts_with(normalized, "crates/burin-tui/") {
+    return false
+  }
+  if !ends_with(normalized, ".rs") {
+    return false
+  }
+  if normalized.contains("/tests/") || normalized.contains("/examples/") {
+    return false
+  }
+  return true
+}
+
+fn sum_added_lines(numstat_output: any) -> int {
+  let total = 0
+  for raw in split(to_string(numstat_output ?? ""), "\n") {
+    const line = trim(raw)
+    if line == "" {
+      continue
+    }
+    const parts = split(line, "\t")
+    if len(parts) < 3 {
+      continue
+    }
+    const file_path = join(parts[2:], "\t")
+    if !tui_source_filter(file_path) {
+      continue
+    }
+    const added = to_int(parts[0])
+    if added != nil {
+      total = total + added
+    }
+  }
+  return total
+}
+
+fn is_fragment(file_path: string) -> bool {
+  return regex_match("^changelog\\.d/.+\\.(added|changed|fixed)\\.md$", trim(file_path)) != nil
+}
+
+fn names_any(output: string, predicate: fn(string) -> bool) -> bool {
+  for raw in split(output, "\n") {
+    if predicate(trim(raw)) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * True only when the commit being made actually stages a TUI rust source file.
+ * The discipline is about TUI *commits*, so a commit that touches no TUI rust
+ * is never asked for a TUI fragment.
+ */
+fn commit_touches_tui_rust(tools: HarnessTools, root: string) -> bool {
+  return names_any(
+    git_output(tools, root, ["diff", "--cached", "--name-only", "--diff-filter=ACMR"]),
+    tui_source_filter,
+  )
+}
+
+type Assessment = {
+  /** Added TUI source lines this branch and the staged change contribute. */
+  added: int,
+  /** Human label for where the count starts. */
+  since: string,
+  /** A fragment is staged now or already committed on this branch. */
+  fragment_present: bool,
+  /** The gate refuses: over threshold with no fragment anywhere on the branch. */
+  owed: bool,
+}
+
+/**
+ * Measure what THIS change owes. Counts added TUI source lines from the branch
+ * base through HEAD plus the index, and looks for a fragment in the same
+ * window, so a branch that paid with its first commit is not billed again by
+ * its second.
+ */
+pub fn assess(tools: HarnessTools, root: string, env: HarnessEnv) -> Assessment {
+  const limit = threshold(env)
+  const base = branch_base(tools, root, env)
+  let added = sum_added_lines(git_output(tools, root, ["diff", "--cached", "--numstat"]))
+  let fragment_present = names_any(
+    git_output(tools, root, ["diff", "--cached", "--name-only", "--diff-filter=ACMR"]),
+    is_fragment,
+  )
+  let since = "the staged change"
+  if base != nil {
+    const range = to_string(base.commit) + "..HEAD"
+    added = added + sum_added_lines(git_output(tools, root, ["diff", "--numstat", range]))
+    fragment_present = fragment_present
+      || names_any(
+        git_output(tools, root, ["diff", "--name-only", "--diff-filter=ACMR", range]),
+        is_fragment,
+      )
+    since = "the merge base with " + to_string(base.label)
+  }
+  return {
+    added: added,
+    since: since,
+    fragment_present: fragment_present,
+    owed: added > limit && !fragment_present,
+  }
+}
+
+fn main(harness: Harness) {
+  if harness.env.get("BURIN_SKIP_TUI_CHANGELOG") == "1" {
+    harness.runtime.exit(0)
+  }
+  const root = repo_root(harness.fs)
+  if !commit_touches_tui_rust(harness.tools, root) {
+    harness.runtime.exit(0)
+  }
+  const verdict = assess(harness.tools, root, harness.env)
+  if !verdict.owed {
+    harness.runtime.exit(0)
+  }
+  write_stderr(harness.stdio, "\n")
+  write_stderr(harness.stdio, "TUI version-bump discipline\n")
+  write_stderr(
+    harness.stdio,
+    "  this branch adds +"
+      + to_string(verdict.added)
+      + " LOC in crates/burin-tui/ since "
+      + verdict.since
+      + " (threshold "
+      + to_string(threshold(harness.env))
+      + ")\n",
+  )
+  write_stderr(harness.stdio, "  but no changelog.d/ fragment is staged or committed on it.\n\n")
+  write_stderr(harness.stdio, "  Add a fragment, or run:\n")
+  write_stderr(harness.stdio, "    pnpm run tui:changelog \"short note\"\n")
+  write_stderr(harness.stdio, "    git add changelog.d\n\n")
+  write_stderr(
+    harness.stdio,
+    "  Bypass once with BURIN_SKIP_TUI_CHANGELOG=1 (for WIP commits).\n\n",
+  )
+  harness.runtime.exit(1)
+}

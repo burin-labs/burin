@@ -1,0 +1,516 @@
+import { parse } from "std/cli/argparse"
+
+const RESULT_PREFIX = "BURIN_ONCALL_SUPERVISION_RESULT:"
+
+/** Resolve the stable oncall_captain persona instance id for a project/config pair. */
+pub fn resolved_oncall_persona_id(config: dict, project_root: string) -> string {
+  const explicit = to_string(config?.persona_instance_id ?? "").trim()
+  if explicit != "" {
+    return explicit
+  }
+  const components = (project_root ?? "").split("/").filter({ part -> part != "" })
+  const project_name = if len(components) > 0 {
+    components[len(components) - 1] ?? ""
+  } else {
+    ""
+  }
+  const sanitized = sanitize_project_name(project_name)
+  if sanitized == "" {
+    return "oncall_captain_default"
+  }
+  return "oncall_captain_${sanitized}"
+}
+
+/** Canonicalize a project directory name into a persona-id suffix. */
+pub fn sanitize_project_name(name: string) -> string {
+  const allowed = "abcdefghijklmnopqrstuvwxyz0123456789"
+  let out = ""
+  let last_was_separator = true
+  for raw in (name ?? "").lower().split("") {
+    if raw == "" {
+      continue
+    }
+    if allowed.contains(raw) {
+      out = out + raw
+      last_was_separator = false
+    } else if !last_was_separator {
+      out = out + "_"
+      last_was_separator = true
+    }
+  }
+  if out.ends_with("_") {
+    return out.substring(0, len(out) - 1)
+  }
+  return out
+}
+
+fn oncall_persona_ref(config: dict, project_root: string) -> dict {
+  return {
+    persona_id: resolved_oncall_persona_id(config, project_root),
+    persona_kind: "oncall_captain",
+    persona_version: config?.persona_version ?? "0.1.0",
+    display_name: config?.display_name ?? "Oncall Captain",
+  }
+}
+
+fn merge_persona_ref(config: dict, project_root: string) -> dict {
+  const oncall_id = resolved_oncall_persona_id(config, project_root)
+  return {
+    persona_id: oncall_id.replace("oncall_captain", "merge_captain"),
+    persona_kind: "merge_captain",
+    display_name: "Merge Captain",
+  }
+}
+
+fn with_optional_persona_fields(base: dict, persona: dict) -> dict {
+  let out = base
+    + {persona_id: persona?.persona_id ?? "", persona_kind: persona?.persona_kind ?? ""}
+  if persona?.persona_version != nil {
+    out = out + {persona_version: persona?.persona_version}
+  }
+  if persona?.display_name != nil {
+    out = out + {display_name: persona?.display_name}
+  }
+  return out
+}
+
+fn supervision_event(
+  event_id: int,
+  persona: dict,
+  update_kind: string,
+  actor: any,
+  occurred_at: string,
+  payload: dict,
+) -> dict {
+  let base = {
+    event_id: event_id,
+    update_kind: update_kind,
+    occurred_at: occurred_at,
+    payload: payload,
+  }
+  if actor != nil {
+    base = base + {actor: actor}
+  }
+  return with_optional_persona_fields(base, persona)
+}
+
+fn occurred_at(report: dict) -> string {
+  const events = report?.events ?? []
+  if len(events) > 0 && events[0]?.timestamp != nil {
+    return events[0]?.timestamp
+  }
+  return report?.bundle?.createdAt ?? ""
+}
+
+fn outcome_at(report: dict, fallback: string) -> string {
+  const receipts = report?.receipts ?? []
+  if len(receipts) > 0 && receipts[len(receipts) - 1]?.timestamp != nil {
+    return receipts[len(receipts) - 1]?.timestamp
+  }
+  return fallback
+}
+
+fn scheduled_handoff_deadline(report: dict) {
+  for awakening in report?.transcriptAwakenings ?? [] {
+    if awakening?.scheduledAt != nil {
+      return awakening?.scheduledAt
+    }
+  }
+  return nil
+}
+
+fn work_key(report: dict) -> string {
+  return "pr:${report?.bundle?.repository ?? ""}#${to_string(report?.bundle?.pullRequestNumber ?? 0)}"
+}
+
+fn merge_handoff_id(report: dict) -> string {
+  return "handoff_merge_oncall_${report?.bundle?.id ?? ""}"
+}
+
+fn oncall_run_id(report: dict) -> string {
+  return "run_oncall_${report?.bundle?.id ?? ""}"
+}
+
+fn oncall_lease_id(report: dict) -> string {
+  return "lease_oncall_${report?.bundle?.id ?? ""}"
+}
+
+fn merge_completion_events(
+  report: dict,
+  config: dict,
+  project_root: string,
+  base_event_id: int,
+) -> list {
+  let events = []
+  let next_id = base_event_id + 1
+  const merge_ref = merge_persona_ref(config, project_root)
+  const oncall_ref = oncall_persona_ref(config, project_root)
+  const at = occurred_at(report)
+  events = events
+    + [
+      supervision_event(
+        next_id,
+        merge_ref,
+        "receipt",
+        "runtime",
+        at,
+        {
+          run_id: "run_merge_${report?.bundle?.id ?? ""}",
+          kind: "merge_completed",
+          paid_cost_usd: 0.0,
+          avoided_cost_usd: 0.0,
+          deterministic_steps: len(report?.commandResults ?? []),
+          llm_steps: 0,
+        },
+      ),
+    ]
+  next_id = next_id + 1
+  const followup = report?.bundle?.logQueryFollowup
+  if followup == nil {
+    return events
+  }
+  const handoff_id = merge_handoff_id(report)
+  events = events
+    + [
+      supervision_event(
+        next_id,
+        merge_ref,
+        "handoff",
+        "merge_captain",
+        at,
+        {
+          handoff_id: handoff_id,
+          status: "open",
+          artifact: {
+            from_persona: "merge_captain",
+            to_persona: "oncall_captain",
+            reason: "post_merge_log_check",
+            task:
+              "Watch `${followup?.connectorId ?? ""}` for new errors against query `${followup?.query ?? ""}` after the deploy lands.",
+            evidence: [
+              "pr:${report?.bundle?.repository ?? ""}#${to_string(report?.bundle?.pullRequestNumber ?? 0)}",
+              "connector:${followup?.connectorId ?? ""}",
+            ],
+            open_questions: [],
+            allowed_side_effects: config?.allowed_side_effects ?? ["external_api"],
+            deadline: scheduled_handoff_deadline(report),
+          },
+        },
+      ),
+    ]
+  next_id = next_id + 1
+  events = events
+    + [
+      supervision_event(
+        next_id,
+        oncall_ref,
+        "queue_position",
+        "runtime",
+        at,
+        {work_key: work_key(report), queue_depth: 1, position: 1, queued_at: at},
+      ),
+    ]
+  return events
+}
+
+fn handoff_artifact(report: dict, config: dict, status: string) -> dict {
+  const followup = report?.bundle?.logQueryFollowup
+  const connector_id = followup?.connectorId ?? "logs"
+  const query = followup?.query ?? "level=error"
+  const task = if status == "resolved" {
+    "Post-merge log watch completed: ${connector_id} reported clean."
+  } else {
+    "Watch `${connector_id}` for new errors against query `${query}`."
+  }
+  return {
+    from_persona: "merge_captain",
+    to_persona: "oncall_captain",
+    reason: "post_merge_log_check",
+    task: task,
+    evidence: [
+      "pr:${report?.bundle?.repository ?? ""}#${to_string(report?.bundle?.pullRequestNumber ?? 0)}",
+      "connector:${connector_id}",
+    ],
+    open_questions: [],
+    allowed_side_effects: config?.allowed_side_effects ?? ["external_api"],
+    deadline: nil,
+  }
+}
+
+fn anomaly_evidence(report: dict, result: any) -> list {
+  let evidence = [
+    "pr:${report?.bundle?.repository ?? ""}#${to_string(report?.bundle?.pullRequestNumber ?? 0)}",
+  ]
+  if result?.connectorId != nil {
+    evidence = evidence
+      + [
+        "connector:${result?.connectorId}",
+        "matching_lines:${to_string(result?.matchingLines ?? 0)}",
+      ]
+  }
+  return evidence
+}
+
+fn append_healthy_events(
+  events: list,
+  next_id: int,
+  report: dict,
+  config: dict,
+  project_root: string,
+  out_at: string,
+) -> dict {
+  const oncall_ref = oncall_persona_ref(config, project_root)
+  const merge_ref = merge_persona_ref(config, project_root)
+  const run_id = oncall_run_id(report)
+  const lease_id = oncall_lease_id(report)
+  let out = events
+  let cursor = next_id
+  out = out
+    + [
+      supervision_event(
+        cursor,
+        oncall_ref,
+        "receipt",
+        "runtime",
+        out_at,
+        {
+          run_id: run_id,
+          kind: "log_check_clean",
+          paid_cost_usd: 0.0,
+          avoided_cost_usd: 0.0,
+          deterministic_steps: 1,
+          llm_steps: 0,
+        },
+      ),
+    ]
+  cursor = cursor + 1
+  out = out
+    + [
+      supervision_event(
+        cursor,
+        oncall_ref,
+        "repair_worker_status",
+        "runtime",
+        out_at,
+        {repair_worker_id: run_id, lifecycle: "succeeded", lease_id: lease_id},
+      ),
+    ]
+  cursor = cursor + 1
+  out = out
+    + [
+      supervision_event(
+        cursor,
+        merge_ref,
+        "handoff",
+        "oncall_captain",
+        out_at,
+        {
+          handoff_id: merge_handoff_id(report),
+          status: "resolved",
+          artifact: handoff_artifact(report, config, "resolved"),
+        },
+      ),
+    ]
+  return {events: out, next_id: cursor + 1}
+}
+
+fn append_anomaly_events(
+  events: list,
+  next_id: int,
+  report: dict,
+  config: dict,
+  project_root: string,
+  out_at: string,
+  result: any,
+) -> dict {
+  const oncall_ref = oncall_persona_ref(config, project_root)
+  const run_id = oncall_run_id(report)
+  let out = events
+  let cursor = next_id
+  out = out
+    + [
+      supervision_event(
+        cursor,
+        oncall_ref,
+        "approval",
+        "runtime",
+        out_at,
+        {
+          receipt_id: "rcpt_oncall_${report?.bundle?.id ?? ""}",
+          decision: "pending",
+          side_effect_class: "external_api",
+          rationale: result?.detail,
+          reason: "log_query_anomalies",
+        },
+      ),
+    ]
+  cursor = cursor + 1
+  out = out
+    + [
+      supervision_event(
+        cursor,
+        oncall_ref,
+        "receipt",
+        "runtime",
+        out_at,
+        {
+          run_id: run_id,
+          kind: "log_check_anomalies",
+          paid_cost_usd: 0.0,
+          avoided_cost_usd: 0.0,
+          deterministic_steps: 1,
+          llm_steps: 0,
+        },
+      ),
+    ]
+  cursor = cursor + 1
+  out = out
+    + [
+      supervision_event(
+        cursor,
+        oncall_ref,
+        "handoff",
+        "runtime",
+        out_at,
+        {
+          handoff_id: "handoff_oncall_human_${report?.bundle?.id ?? ""}",
+          status: "open",
+          artifact: {
+            from_persona: "oncall_captain",
+            to_persona: config?.escalation_target ?? "human:primary-oncall",
+            reason: "log_query_anomalies",
+            task: result?.summary ?? "Triage the flagged log lines.",
+            evidence: anomaly_evidence(report, result),
+            open_questions: ["Should the deploy be rolled back?"],
+            allowed_side_effects: config?.allowed_side_effects ?? ["external_api"],
+            deadline: nil,
+          },
+        },
+      ),
+    ]
+  return {events: out, next_id: cursor + 1}
+}
+
+fn append_dlq_events(
+  events: list,
+  next_id: int,
+  report: dict,
+  config: dict,
+  project_root: string,
+  out_at: string,
+) -> dict {
+  const oncall_ref = oncall_persona_ref(config, project_root)
+  const run_id = oncall_run_id(report)
+  const lease_id = oncall_lease_id(report)
+  let out = events
+  let cursor = next_id
+  out = out
+    + [
+      supervision_event(
+        cursor,
+        oncall_ref,
+        "repair_worker_status",
+        "runtime",
+        out_at,
+        {repair_worker_id: run_id, lifecycle: "failed", lease_id: lease_id, last_heartbeat: out_at},
+      ),
+    ]
+  cursor = cursor + 1
+  const steps = if report?.logQueryResult == nil {
+    0
+  } else {
+    1
+  }
+  out = out
+    + [
+      supervision_event(
+        cursor,
+        oncall_ref,
+        "receipt",
+        "runtime",
+        out_at,
+        {
+          run_id: run_id,
+          kind: "log_check_dlq",
+          paid_cost_usd: 0.0,
+          avoided_cost_usd: 0.0,
+          deterministic_steps: steps,
+          llm_steps: 0,
+        },
+      ),
+    ]
+  return {events: out, next_id: cursor + 1}
+}
+
+fn delayed_log_check_events(
+  report: dict,
+  config: dict,
+  project_root: string,
+  base_event_id: int,
+) -> list {
+  let events = []
+  let next_id = base_event_id + 1
+  const oncall_ref = oncall_persona_ref(config, project_root)
+  const at = occurred_at(report)
+  const out_at = outcome_at(report, at)
+  const run_id = oncall_run_id(report)
+  const lease_id = oncall_lease_id(report)
+  events = events
+    + [
+      supervision_event(
+        next_id,
+        oncall_ref,
+        "repair_worker_status",
+        "runtime",
+        at,
+        {
+          repair_worker_id: run_id,
+          lifecycle: "running",
+          lease_id: lease_id,
+          scratchpad_url: nil,
+          last_heartbeat: at,
+        },
+      ),
+    ]
+  next_id = next_id + 1
+  const result = report?.logQueryResult
+  const status = result?.status
+  if status == "healthy" {
+    return append_healthy_events(events, next_id, report, config, project_root, out_at)?.events
+      ?? events
+  }
+  if status == "anomalies_detected" {
+    return append_anomaly_events(events, next_id, report, config, project_root, out_at, result)
+      ?.events
+      ?? events
+  }
+  return append_dlq_events(events, next_id, report, config, project_root, out_at)?.events ?? events
+}
+
+/** Project a PR-monitor report into supervision bridge events. */
+pub fn oncall_supervision_events(input: dict) -> list {
+  const report = input?.report ?? {}
+  const config = input?.config ?? {}
+  const project_root = input?.project_root ?? report?.bundle?.projectRoot ?? ""
+  const base_event_id = input?.base_event_id ?? 0
+  const trigger = report?.trigger ?? ""
+  if trigger == "mergeCompletion" {
+    return merge_completion_events(report, config, project_root, base_event_id)
+  }
+  if trigger == "delayed_log_check" {
+    return delayed_log_check_events(report, config, project_root, base_event_id)
+  }
+  return []
+}
+
+pipeline default(harness: Harness, task: any) {
+  const input_path = unwrap(
+    parse(
+      {name: "burin-oncall-supervision-ipc", args: [{name: "input_path", kind: "positional"}]},
+      argv,
+    ),
+  ).options.input_path
+  const input_file = harness.fs.read_text(input_path)
+  const input = json_parse(input_file?.content ?? input_file ?? "{}") ?? {}
+  harness.stdio.println(RESULT_PREFIX + json_stringify(oncall_supervision_events(input)))
+}

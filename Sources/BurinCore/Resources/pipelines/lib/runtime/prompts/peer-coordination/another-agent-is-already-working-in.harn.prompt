@@ -1,0 +1,1 @@
+Another agent is already working in this checkout on overlapping files, and I could not automatically isolate into a separate worktree{{ detail_suffix }}. Re-run in a fresh git worktree, or stop the other agent, to avoid clobbering its work.

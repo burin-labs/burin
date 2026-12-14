@@ -1,0 +1,340 @@
+{
+  "schema": "burin.review-ownership/v1",
+  "repository": "burin-labs/burin-code",
+  "defaultDepth": "standard",
+  "nodes": [
+    {
+      "id": "product.ide",
+      "label": "Native IDE and Apple companion",
+      "depth": "standard",
+      "prefixes": ["Sources/BurinApp/", "apps/ipad/", "testdata/companion/", "Examples/", "Tests/", "burin/"],
+      "exactPaths": []
+    },
+    {
+      "id": "product.brand",
+      "label": "Product brand identity and shared artwork",
+      "depth": "standard",
+      "prefixes": ["brand/"],
+      "exactPaths": []
+    },
+    {
+      "id": "product.localization",
+      "label": "Shared product language selection and message formatting",
+      "depth": "standard",
+      "prefixes": [],
+      "exactPaths": ["shared/localization.ts"]
+    },
+    {
+      "id": "product.tui",
+      "label": "Rust TUI and headless host",
+      "depth": "standard",
+      "prefixes": ["crates/burin-tui/"],
+      "exactPaths": []
+    },
+    {
+      "id": "security.permissions",
+      "label": "Permission policy and approval authority",
+      "depth": "thorough",
+      "prefixes": [
+        "Sources/BurinCore/Permissions/",
+        "crates/burin-tui/permissions/"
+      ],
+      "exactPaths": [
+        "Sources/BurinApp/Views/Settings/SettingsView+Permissions.swift",
+        "crates/burin-tui/engine/src/permission_policy.rs",
+        "crates/burin-tui/engine/src/run_authority.rs",
+        "crates/burin-tui/headless/src/engine_driver.rs",
+        "crates/burin-tui/headless/src/engine_driver/pipeline_once.rs",
+        "crates/burin-tui/headless/src/subcommands/engine.rs",
+        "crates/burin-tui/host/src/permission_consent.rs",
+        "crates/burin-tui/host/src/approval_policy.rs",
+        "crates/burin-tui/host/src/command_consent_policy.rs",
+        "crates/burin-tui/host-core-ffi/src/permission.rs",
+        "crates/burin-tui/util/src/permissions_config.rs",
+        "crates/burin-tui/protocol/src/permission.rs"
+      ]
+    },
+    {
+      "id": "security.credentials",
+      "label": "Credential storage, access, and redaction",
+      "depth": "thorough",
+      "prefixes": [
+        "crates/burin-tui/host/src/credentials/",
+        "crates/burin-tui/engine/src/provider_credentials/",
+        "crates/burin-tui/host/src/session_inputs/"
+      ],
+      "exactPaths": [
+        "Sources/BurinApp/Services/Conversation/ConversationManager+SessionInputs.swift",
+        "Sources/BurinApp/Services/Conversation/SessionInputsController.swift",
+        "Sources/BurinApp/Views/Conversation/SessionInputsSheet.swift",
+        "Sources/BurinCore/Harn/HarnHostServer+SessionInputs.swift",
+        "Sources/BurinCore/Harn/HarnVMBridge+SessionInputs.swift",
+        "Sources/BurinCore/Harn/LocalAgentServerClient+SessionInputs.swift",
+        "crates/burin-tui/app/src/commands/session_inputs.rs",
+        "crates/burin-tui/app/src/core/app/session_inputs.rs",
+        "crates/burin-tui/host-core-ffi/src/session_inputs.rs",
+        "crates/burin-tui/host/src/session_inputs.rs",
+        "Sources/BurinCore/Services/CredentialService.swift",
+        "crates/burin-tui/host/src/credential_builtins.rs",
+        "Sources/BurinCore/Services/FileCredentialStore.swift",
+        "Sources/BurinCore/Services/KeychainCredentialStore.swift",
+        "Sources/BurinApp/Services/Configuration/BurinCredentialClient.swift",
+        "Sources/BurinApp/Services/Configuration/SecretsManager.swift",
+        "Sources/BurinApp/Services/Environment/HarnMCPClientSecretStore.swift",
+        "Sources/BurinApp/Services/LLM/LLMProvider+Credentials.swift",
+        "crates/burin-tui/app/src/commands/connector_credentials.rs",
+        "crates/burin-tui/engine/src/provider_credentials.rs",
+        "crates/burin-tui/host/src/mcp_secrets.rs",
+        "crates/burin-tui/util/src/secret_redaction.rs",
+        "scripts/check-headless-secret-providers.sh",
+        "scripts/check-secret-argv-surface.harn"
+      ]
+    },
+    {
+      "id": "security.sandbox",
+      "label": "Process sandbox and filesystem boundaries",
+      "depth": "thorough",
+      "prefixes": [
+        "Sources/BurinApp/Services/Sandbox/"
+      ],
+      "exactPaths": [
+        ".burin/sandbox.json",
+        "crates/burin-tui/engine/src/sandbox.rs",
+        "crates/burin-tui/engine/src/sandbox_probe.rs",
+        "crates/burin-tui/engine/src/python_environment_startup.rs",
+        "Sources/BurinCore/Agent/HarnPythonEnvironmentStartup.swift",
+        "crates/burin-tui/engine/src/sandbox_profile_mapping.generated.rs",
+        "crates/burin-tui/util/src/sandbox_roots.rs",
+        "crates/burin-tui/headless/src/subcommands/sandbox_probe.rs",
+        "scripts/check-harn-sandbox-exceptions.harn",
+        "scripts/generate-sandbox-profile-mapping.harn",
+        "scripts/lib/agent-sandbox-probe.harn"
+      ]
+    },
+    {
+      "id": "runtime.core",
+      "label": "Burin cross-platform core and host adapters",
+      "depth": "standard",
+      "prefixes": [
+        "Sources/BurinCore/",
+        "Sources/BurinHostCoreBindings/",
+        "Sources/BurinHostCoreFFI/",
+        "Sources/CBurinConfigFile/",
+        "Sources/CSQLite/"
+      ],
+      "exactPaths": []
+    },
+    {
+      "id": "product.libraries",
+      "label": "Reusable editor and product libraries",
+      "depth": "standard",
+      "prefixes": [
+        "Sources/BurinServices/",
+        "Sources/CanvasCore/",
+        "Sources/CollaborationEngine/"
+      ],
+      "exactPaths": []
+    },
+    {
+      "id": "product.lsp",
+      "label": "Language server and debugger integration",
+      "depth": "standard",
+      "prefixes": ["Sources/LSPClient/"],
+      "exactPaths": []
+    },
+    {
+      "id": "runtime.protocol",
+      "label": "Generated Harn protocol contract",
+      "depth": "thorough",
+      "prefixes": ["Sources/BurinCore/ACP/"],
+      "exactPaths": []
+    },
+    {
+      "id": "runtime.pipeline",
+      "label": "Harn pipeline policy and prompts",
+      "depth": "thorough",
+      "prefixes": ["Sources/BurinCore/Resources/pipelines/"],
+      "exactPaths": [".burin/signals.json"]
+    },
+    {
+      "id": "delivery.ci",
+      "label": "Repository automation and delivery tooling",
+      "depth": "standard",
+      "prefixes": ["scripts/", ".github/", ".husky/", ".claude/", ".harn/", ".burin/review-gates/"],
+      "exactPaths": [".burin/review-policy.json"]
+    },
+    {
+      "id": "delivery.release",
+      "label": "Release and deployment systems",
+      "depth": "thorough",
+      "prefixes": ["scripts/release/"],
+      "exactPaths": [
+        "scripts/build-release.sh",
+        "scripts/fleet/fleet-deploy.sh",
+        "scripts/render-deploy.sh",
+        "scripts/release-smoke.sh"
+      ]
+    },
+    {
+      "id": "delivery.workflows",
+      "label": "CI, merge, and release workflows",
+      "depth": "thorough",
+      "prefixes": [".github/workflows/"],
+      "exactPaths": []
+    },
+    {
+      "id": "site.product",
+      "label": "Website",
+      "depth": "standard",
+      "prefixes": ["site/"],
+      "exactPaths": []
+    },
+    {
+      "id": "portal.product",
+      "label": "Workbench portal",
+      "depth": "standard",
+      "prefixes": ["burin-portal/"],
+      "exactPaths": []
+    },
+    {
+      "id": "extension.product",
+      "label": "Editor extension",
+      "depth": "standard",
+      "prefixes": ["editor-extension/"],
+      "exactPaths": []
+    },
+    {
+      "id": "repository.contracts",
+      "label": "Repository specifications and data contracts",
+      "depth": "thorough",
+      "prefixes": ["spec/", "data/checkpoint-schemas/"],
+      "exactPaths": []
+    },
+    {
+      "id": "repository.documentation",
+      "label": "Product and engineering documentation",
+      "depth": "standard",
+      "prefixes": ["docs/", "changelog.d/"],
+      "exactPaths": ["Sources/AGENTS.md", "Sources/CLAUDE.md", "CONTEXT-MAP.md"]
+    },
+    {
+      "id": "evaluation.evidence",
+      "label": "Evaluation, conformance, and benchmark evidence",
+      "depth": "standard",
+      "prefixes": [
+        "evals/",
+        "experiments/",
+        "bench/",
+        "conformance/",
+        "corpus/",
+        "data/eval-rubrics/",
+        "Sources/BurinGauntletCLI/"
+      ],
+      "exactPaths": []
+    },
+    {
+      "id": "distribution.packages",
+      "label": "CLI and package distribution",
+      "depth": "standard",
+      "prefixes": ["npm/"],
+      "exactPaths": []
+    },
+    {
+      "id": "repository.supporting",
+      "label": "Templates, tools, and test fixtures",
+      "depth": "standard",
+      "prefixes": ["templates/", "tools/", "fixtures/", "test-fixtures/"],
+      "exactPaths": []
+    },
+    {
+      "id": "repository.configuration",
+      "label": "Root repository policy and build configuration",
+      "depth": "thorough",
+      "prefixes": [".codex/", ".vscode/"],
+      "exactPaths": [
+        ".dockerignore",
+        ".env.example",
+        ".gitattributes",
+        ".gitignore",
+        ".harn-migration-bundle.md",
+        ".harn-revision",
+        ".harn-version",
+        ".gitleaks.toml",
+        ".markdownlint.jsonc",
+        ".markdownlintignore",
+        ".node-version",
+        ".prettierignore",
+        ".swiftlint-version",
+        ".swiftlint.yml",
+        "AGENTS.md",
+        "CHANGELOG.md",
+        "CLAUDE.md",
+        "CONTEXT.md",
+        "CONTRIBUTING.md",
+        "LICENSE-APACHE",
+        "LICENSE-MIT",
+        "Makefile",
+        "Modelfile",
+        "Package.resolved",
+        "Package.swift",
+        "README.md",
+        "REVIEW.md",
+        "VERSION",
+        "build-app-bundle.sh",
+        "harn.toml",
+        "lib.harn",
+        "lint-staged.config.mjs",
+        "package.json",
+        "pnpm-workspace.yaml"
+      ]
+    }
+  ],
+  "contracts": [
+    {
+      "id": "ide-to-harn-protocol",
+      "left": "product.ide",
+      "right": "runtime.protocol",
+      "trigger": "both",
+      "leftPaths": ["Sources/BurinApp/Services/Conversation/ConversationManager.swift"],
+      "rightPaths": ["Sources/BurinCore/ACP/HarnProtocol.generated.swift"]
+    },
+    {
+      "id": "headless-authority-to-harn-protocol",
+      "left": "security.permissions",
+      "right": "runtime.protocol",
+      "trigger": "both",
+      "leftPaths": ["crates/burin-tui/headless/src/subcommands/engine.rs"],
+      "rightPaths": ["Sources/BurinCore/ACP/HarnProtocol.generated.swift"]
+    },
+    {
+      "id": "harn-to-core-tool-executor",
+      "left": "runtime.pipeline",
+      "right": "runtime.core",
+      "trigger": "both",
+      "leftPaths": ["Sources/BurinCore/Resources/pipelines/lib/runtime/"],
+      "rightPaths": ["Sources/BurinCore/Tools/CoreToolExecutor.swift"]
+    },
+    {
+      "id": "review-results-to-calibration",
+      "left": "runtime.pipeline",
+      "right": "delivery.ci",
+      "trigger": "either",
+      "leftPaths": [
+        "Sources/BurinCore/Resources/pipelines/lib/runtime/review-verifier.harn",
+        "Sources/BurinCore/Resources/pipelines/lib/runtime/review-receipt.harn",
+        "Sources/BurinCore/Resources/pipelines/lib/runtime/review-finding.harn",
+        "Sources/BurinCore/Resources/pipelines/lib/runtime/review-evidence-kind.harn",
+        "Sources/BurinCore/Resources/pipelines/lib/runtime/review-evidence-budget.harn"
+      ],
+      "rightPaths": ["scripts/config/review-calibration/"]
+    },
+    {
+      "id": "bootstrap-projection-to-checkout-bytes",
+      "left": "delivery.ci",
+      "right": "repository.configuration",
+      "trigger": "either",
+      "leftPaths": [".github/actions/fetch-harn/"],
+      "rightPaths": [".gitattributes"]
+    }
+  ]
+}

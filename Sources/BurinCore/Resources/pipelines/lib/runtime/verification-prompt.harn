@@ -1,0 +1,188 @@
+import { agent_session_inject_reminder } from "std/agent/state"
+import { ContextFragment, context_fragment_reminder } from "../context/fragment"
+import { dict_without_key } from "./dict-utils"
+import { with_prefill } from "./prefill"
+
+pub type VerificationPromptState = "outstanding" | "verify_next" | "verified"
+
+/** One prompt slot for the active verification state of a session. */
+pub fn verification_prompt_dedupe_key(session_id: string) -> string {
+  return "burin/verification-state/${session_id}"
+}
+
+/**
+ * The runtime store key recording that the current pass was announced. It is
+ * session state that survives compaction. Every non-verified transition clears
+ * it, so the next pass announces again.
+ */
+fn verification_announced_key(session_id: string) -> string {
+  return "burin.verification.pass_announced.${session_id}"
+}
+
+/** Durable structural projection of an outstanding verification state. */
+pub fn verification_prompt_contract_reminder(
+  session_id: string,
+  state: VerificationPromptState,
+  body: string,
+) -> dict {
+  // Tags stay exactly `[family, kind, state]`; provenance is appended after
+  // them, so nothing that tests tag membership changes behavior.
+  return context_fragment_reminder(
+    ContextFragment {
+      emitter: "lib/runtime/verification-prompt.harn",
+      reason: "verification_state/${state}",
+      family: "burin_structural_working_set",
+      kind: "verification_state",
+      detail: state,
+      body: body,
+      dedupe_key: verification_prompt_dedupe_key(session_id),
+      authority: "contract",
+      role_hint: "developer",
+      preserve_on_compact: true,
+      propagate: "session",
+    },
+  )
+}
+
+/**
+ * Replace the current verification prompt projection and retain only callback
+ * actuation fields on the post-turn wire.
+ *
+ * The reminder and callback paths otherwise become two durable directives for
+ * one state transition. A stable contract-authority key lets the newest typed
+ * state replace the old one before the next provider request. If the session
+ * reminder surface is unavailable, preserve the original callback message so
+ * finalization never loses its prompt.
+ *
+ * This steer is EPHEMERAL (`ttl_turns: 1`) and shares its slot with the durable
+ * `outstanding` projection the structural working set renders. Writing it
+ * displaces that durable body and expires a turn later. Harn re-serves the
+ * durable body on the next provider event after the temporary steer expires.
+ */
+pub fn verification_prompt_transition(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  state: VerificationPromptState,
+  verdict: dict,
+) -> dict {
+  const message = to_string(verdict?.message ?? "").trim()
+  if !session_id || !message {
+    return verdict
+  }
+  harness.runtime.store_set(verification_announced_key(session_id), nil)
+  const injected = try {
+    agent_session_inject_reminder(
+      harness.agent,
+      session_id,
+      context_fragment_reminder(
+        ContextFragment {
+          emitter: "lib/runtime/verification-prompt.harn",
+          reason: "verification_transition/${state}",
+          family: "verification_state",
+          kind: state,
+          body: message,
+          dedupe_key: verification_prompt_dedupe_key(session_id),
+          ttl_turns: 1,
+          authority: "contract",
+          role_hint: "developer",
+          preserve_on_compact: false,
+          propagate: "none",
+        },
+      ),
+    )
+  }
+  if !is_ok(injected) {
+    return verdict
+  }
+  return dict_without_key(verdict, "message")
+}
+
+/**
+ * Retire the verification slot after the active verifier passes, ordering
+ * nothing. The slot holds the durable "verification is missing" projection;
+ * left alone it keeps telling the model a passed check is missing. This writes
+ * a plain fact in its place at advisory authority for one turn. It is not a
+ * stop: the completion gate may only prevent a premature stop, never cause one
+ * (the Sol baseline, 2026-09-28, where "Verification passed … do not call more
+ * tools" ended a turn whose fix was never attempted).
+ *
+ * One advisory per pass. The caller runs on every turn after a pass until the
+ * model finishes, and re-injecting here put an identical directive envelope
+ * into the transcript each turn (seven in a row on one run, bc#10096), each
+ * re-read by every later call. The passing result is already a tool result.
+ */
+pub fn verification_prompt_retire(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+) -> nil {
+  guard session_id else {
+    return nil
+  }
+  if harness.runtime.store_get(verification_announced_key(session_id)) == true {
+    return nil
+  }
+  const injected = try {
+    agent_session_inject_reminder(
+      harness.agent,
+      session_id,
+      context_fragment_reminder(
+        ContextFragment {
+          emitter: "lib/runtime/verification-prompt.harn",
+          reason: "verification_transition/verified",
+          family: "verification_state",
+          kind: "verified",
+          body: "The active verifier passed after the latest write.",
+          dedupe_key: verification_prompt_dedupe_key(session_id),
+          ttl_turns: 1,
+          authority: "advisory",
+          role_hint: "developer",
+          preserve_on_compact: false,
+          propagate: "none",
+        },
+      ),
+    )
+  }
+  // Latch only a delivered announcement, so a refused injection is retried.
+  if is_ok(injected) {
+    harness.runtime.store_set(verification_announced_key(session_id), true)
+  }
+  return nil
+}
+
+/**
+ * The steer for a verification that is running right now under `handle_id`.
+ *
+ * A verify that outlives its foreground budget converts to a background handle
+ * and returns a banner instead of an exit status; the result arrives on the
+ * wait that resolves the handle. Re-ordering `verify({})` there abandons the
+ * running verifier and starts another that backgrounds identically, so the
+ * steer can never be satisfied — and because the steer is a PREFILL, which
+ * commits the next call rather than merely suggesting it, that loop is
+ * mandatory rather than tempting.
+ *
+ * This is the "outstanding" state: verification is started but unsettled. It
+ * shares the one prompt slot, so it REPLACES the verify-next steer instead of
+ * standing beside it as a second, contradictory directive.
+ */
+pub fn verification_awaiting_handle_prompt(
+  harness: Harness,
+  session_id: string,
+  handle_id: string,
+) -> dict {
+  return verification_prompt_transition(
+    pick(harness, ["agent", "runtime"]),
+    session_id,
+    "outstanding",
+    with_prefill(
+      harness,
+      {
+        kind: "await_running_verification",
+        message: harness.fs.render_prompt(
+          "prompts/verification-prompt/the-verifier-you-started-is-still.harn.prompt",
+          {handle_id: handle_id},
+        ),
+      },
+      "<tool_call>\nwait_command({\"handle_id\": \"${handle_id}\"})",
+    ),
+  )
+}

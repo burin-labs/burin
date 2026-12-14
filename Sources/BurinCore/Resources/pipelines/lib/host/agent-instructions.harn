@@ -1,0 +1,767 @@
+// lib/host/agent-instructions.harn
+//
+// Burin's projection of the workspace's own instruction files into the Project
+// Rules prompt slot.
+//
+// Discovery is NOT owned here. `std/agent/workspace_guidance` owns the filename
+// tiers, the directory walk, precedence, dedupe, `@path` import expansion, and
+// the omission receipt, so every Burin surface -- TUI, IDE, headless, Cloud --
+// resolves one identical set instead of each restating the rules and drifting.
+//
+// What stays Burin's: the `.burin/rules.md` product tier, the workspace-ignore
+// list, the workspace boundary, and the rendering below -- the Project Rules
+// token ceiling, the truncation marker, and the omission trailer that names
+// deeper files the model can still read on demand.
+//
+// User instructions apply across workspaces. Ancestor discovery stays disabled
+// so the directory containing a worktree cannot contribute unrelated rules.
+import {
+  GuidanceDependency,
+  PEER_AGENT_USER_SCOPE_FILES,
+  resolve_workspace_guidance,
+} from "std/agent/workspace_guidance"
+import { disclosure_trailer, truncate_at_section_boundary } from "std/context/disclosure"
+import { estimate_text_tokens } from "std/llm/budget"
+import { disclosure_look_recovery } from "../context/disclosure"
+import { SKIPPED_WORKSPACE_ENTRY_NAMES, workspace_skip_entry } from "../context/workspace-ignore"
+import { path_normalize } from "../tools/path-utils"
+import { host_pipeline_input } from "./runtime"
+import { host_project_root } from "./workspace"
+
+// Burin's editor-pack tier. `.burin/rules.md` is the Burin-only product fact;
+// the rest are the portable spellings the resolver already defaults to, listed
+// explicitly so this file states Burin's full tier in one place.
+const BURIN_EDITOR_PACKS: list<string> = [
+  ".cursorrules",
+  ".cursor/rules/*.mdc",
+  ".github/copilot-instructions.md",
+  ".burin/rules.md",
+]
+
+// Byte ceiling handed to the resolver. Generous: the renderer below applies
+// Burin's own token ceiling and its truncation marker, so this only bounds a
+// pathological workspace.
+const AGENT_INSTRUCTIONS_RESOLVER_MAX_BYTES: int = 1048576
+
+// Combined ordering for the truncation source-hint marker. Matches the legacy
+// fixed list order so the "read X for the full rules" hint is unchanged.
+const _: list = ["AGENTS.md", "CLAUDE.md", ".cursorrules", ".burin/rules.md", ".cursor/rules/*.mdc"]
+
+/** One deterministic project-rule source selected for prompt rendering. */
+pub struct AgentInstructionBlock {
+  path: string
+  content: string
+  depth: int
+  /** The resolver's user, workspace, scoped, or editor-pack tier. */
+  scope: string?
+  /**
+   * True for a personal instruction file resolved from the user's home, false
+   * for one inside the workspace.
+   *
+   * The renderer needs the distinction because the two compete for one ceiling
+   * and they are not equally substitutable: a workspace's own rules are the
+   * only ones that describe the repository the agent is editing, and a personal
+   * file large enough to fill the budget would otherwise silently evict them.
+   */
+  user_scope: bool
+}
+
+/** Directory names the resolver must not walk, from Burin's one ignore owner. */
+fn workspace_skip_dir_names() -> list<string> {
+  return SKIPPED_WORKSPACE_ENTRY_NAMES.map({ name -> return to_string(name) }).to_list()
+}
+
+// Bound the walk so a pathological tree can never blow the budget or stall
+// bootstrap. Both are intentionally generous for real monorepos yet finite.
+const AGENT_INSTRUCTIONS_MAX_WALK_DEPTH: int = 8
+
+const AGENT_INSTRUCTIONS_MAX_DIRS_SCANNED: int = 4000
+
+/**
+ * Gather the hierarchical agent-instruction file set as ordered, labelled
+ * blocks: `{path, content, depth}`. Personal files, project root, then nested files by ascending
+ * directory depth (general -> specific). Per-directory dedup prefers AGENTS.md
+ * and only adds CLAUDE.md when its content differs (it is frequently a symlink
+ * to AGENTS.md). Identical content is never emitted twice across the whole set.
+ *
+ * The block list is budget-agnostic; `render_agent_instructions_block` applies
+ * the Project Rules token ceiling.
+ */
+pub fn gather_agent_instruction_blocks(harness: Harness) -> list<AgentInstructionBlock> {
+  return gather_agent_instruction_result(harness).blocks
+}
+
+/**
+ * The admitted blocks, plus the files the resolver dropped because their text
+ * matched one already loaded (an AGENTS.md / CLAUDE.md symlink or copy). The
+ * duplicates never reach the prompt; they belong in the context-assembly
+ * receipt, so a reader can see each was found and why it was not loaded twice.
+ */
+fn gather_agent_instruction_result(
+  harness: Harness,
+) -> {
+  blocks: list<AgentInstructionBlock>,
+  duplicates: list<{path: string, scope: string, chars: int}>,
+  dependencies: list<GuidanceDependency>,
+} {
+  const root = host_project_root(harness)
+  const input = host_pipeline_input(harness.env)
+  const user_files = [".burin/AGENTS.md"]
+    + if input?.user_rules_include_other_agents == true {
+      PEER_AGENT_USER_SCOPE_FILES
+    } else {
+      []
+    }
+  // Discovery is NOT Burin's to own. `std/agent/workspace_guidance` holds the
+  // filename tiers, the walk, precedence, dedupe, import expansion, and the
+  // omission receipt, so the TUI, the IDE, headless, and Cloud cannot drift
+  // apart by each restating the rules. Burin supplies only product facts: its
+  // own `.burin/rules.md` tier, the workspace-ignore list, and the boundary.
+  //
+  // Budget is applied by the renderer below, which owns Burin's Project Rules
+  // ceiling and its truncation marker, so the resolver is asked for everything.
+  //
+  // `skip_dirs` bounds the walk; it does not decide the answer. It cannot: the
+  // resolver matches a bare name against a list, while Burin's ignore rule is a
+  // predicate that also lowercases, matches `build-*` prefixes, and rejects
+  // compiled-artifact names. `burin_guidance_admits` below is the decision.
+  const resolved = resolve_workspace_guidance(
+    harness.fs,
+    {
+      workspace_root: root,
+      home_dir: harness.fs.home_dir(),
+      max_bytes: AGENT_INSTRUCTIONS_RESOLVER_MAX_BYTES,
+      max_depth: AGENT_INSTRUCTIONS_MAX_WALK_DEPTH,
+      max_dirs: AGENT_INSTRUCTIONS_MAX_DIRS_SCANNED,
+      skip_dirs: workspace_skip_dir_names(),
+      editor_packs: BURIN_EDITOR_PACKS,
+      include_user_scope: guidance_user_scope_skip_for_input(input) == "",
+      user_scope_files: user_files,
+      include_ancestors: false,
+    },
+  )
+  let blocks: list<AgentInstructionBlock> = []
+  for entry in resolved.sources {
+    if !burin_guidance_admits(root, to_string(entry.path), to_string(entry.scope)) {
+      continue
+    }
+    blocks = blocks
+      + [
+        AgentInstructionBlock {
+          path: agent_instructions_display_path(root, entry.path),
+          content: entry.body,
+          depth: if entry.depth < 0 {
+            0
+          } else {
+            entry.depth
+          },
+          scope: to_string(entry.scope),
+          user_scope: to_string(entry.scope) == "user",
+        },
+      ]
+  }
+  let duplicates: list<{path: string, scope: string, chars: int}> = []
+  for omission in resolved.omitted {
+    if to_string(omission.reason) == "duplicate_body" {
+      const inside = starts_with(omission.path, root + "/")
+      duplicates = duplicates
+        + [
+          {
+            path: agent_instructions_display_path(root, omission.path),
+            chars: omission.bytes,
+            scope: if inside {
+              "workspace"
+            } else {
+              "user"
+            },
+          },
+        ]
+    }
+  }
+  return {blocks: blocks, duplicates: duplicates, dependencies: resolved.dependencies}
+}
+
+/**
+ * Burin's one admission rule, applied once to the resolver's output.
+ *
+ * Two questions, both Burin's and neither the resolver's:
+ *
+ * 1. Is this a resolver-selected user instruction or a file inside the
+ *    workspace? User instructions precede project instructions; unrelated
+ *    ancestor files remain outside the project boundary.
+ * 2. Does it sit in a directory Burin ignores? `workspace_skip_entry` is the
+ *    single owner of that answer for every prompt-facing walk in this product.
+ *
+ * Editor packs are exempt from the second question and only the second. They
+ * are exact paths Burin named in `BURIN_EDITOR_PACKS`, not files a walk turned
+ * up, and Burin's own `.burin/rules.md` lives under an ignored directory --
+ * `.burin` is ignored precisely because nothing in it should be *discovered*.
+ * Ignoring a file this module asked for by name would be the filter refusing
+ * its own request.
+ */
+fn burin_guidance_admits(root: string, path: string, scope: string) -> bool {
+  if scope == "user" {
+    return true
+  }
+  const base = root + "/"
+  if !starts_with(path, base) {
+    return false
+  }
+  if scope == "editor_pack" {
+    return true
+  }
+  const relative = substring(path, len(base), len(path))
+  const segments = split(relative, "/")
+  let index = 0
+  for segment in segments {
+    // The last segment is the guidance file itself. Only the directories
+    // leading to it are subject to the ignore list.
+    if index < len(segments) - 1 && workspace_skip_entry(to_string(segment)) {
+      return false
+    }
+    index = index + 1
+  }
+  return true
+}
+
+/**
+ * Label project sources relative to the workspace and user sources by their
+ * full path so their provenance remains visible.
+ */
+fn agent_instructions_display_path(root: string, path: string) -> string {
+  const base = root + "/"
+  if starts_with(path, base) {
+    return substring(path, len(base), len(path))
+  }
+  return path
+}
+
+/**
+ * Personal guidance is labelled as the user's own, so the model can tell it
+ * from rules the repository states about itself.
+ */
+fn render_one_block(block: AgentInstructionBlock) -> string {
+  if block.user_scope {
+    return "# ${block.path} (your personal guidance, not part of this repository)\n${block.content}"
+  }
+  return "# ${block.path}\n${block.content}"
+}
+
+/**
+ * Truncate `text` to roughly `budget_tokens`, cutting on line boundaries and
+ * appending an honest marker stating how much was cut and where to read the
+ * rest. Deterministic: same input, same output. Moved here from
+ * `bootstrap.harn` so the hierarchical renderer reuses the identical
+ * within-file truncation contract (#2966).
+ */
+pub fn truncate_lines_to_token_budget(
+  text: string,
+  budget_tokens: int,
+  source_hint: string,
+) -> string {
+  const trimmed = (text ?? "").trim()
+  guard trimmed else {
+    return ""
+  }
+  const cut = truncate_at_section_boundary(trimmed, budget_tokens)
+  if !cut.truncated {
+    return cut.rendered
+  }
+  const trailer = disclosure_trailer(cut.shown, cut.total, "lines", source_hint)
+  return "${cut.rendered.trim()}\n\n${trailer}"
+}
+
+/**
+ * Render the gathered hierarchical instruction blocks into a single string
+ * under `budget_tokens`. Keeps ROOT first and as many shallow-depth nested
+ * files as fit; when truncating, appends a one-line note naming how many
+ * deeper subtree files were omitted so deeper rules are never silently
+ * dropped. Never exceeds the ceiling.
+ *
+ * No-regression invariant: a repo whose only instruction file is a root
+ * AGENTS.md produces the exact `# AGENTS.md\n<body>` block today emitted by
+ * `joined_existing_files`, byte-for-byte.
+ */
+pub fn render_agent_instruction_blocks(
+  blocks: list<AgentInstructionBlock>,
+  budget_tokens: int,
+) -> string {
+  return render_agent_instruction_blocks_result(blocks, budget_tokens).rendered
+}
+
+/**
+ * One instruction file as the context-assembly receipt reports it: the path the
+ * model would see, the size of its content, and whether the render actually
+ * delivered it under the ceiling.
+ *
+ * `chars`, not bytes: `len` on a Harn string counts characters, and the sibling
+ * receipt in `attached-context.harn` already names its measurements `*_chars`
+ * for the same reason. A field called `bytes` holding a character count is a
+ * lie a reader cannot see.
+ *
+ * `delivered` is the field that matters. A file the walk found and the budget
+ * then dropped is invisible in `rendered`, and a census that recorded only what
+ * was found would call that a delivered rule set.
+ */
+pub struct AgentInstructionSource {
+  path: string
+  chars: int
+  delivered: bool
+  /**
+   * True when the block was delivered but cut to fit the remaining ceiling.
+   *
+   * Distinct from `delivered: false`, which means the model saw none of it.
+   * A reader auditing why a rule was not followed needs to tell "the agent got
+   * part of this file" from "the agent never got it".
+   */
+  truncated: bool
+  /**
+   * The resolver's tier: `"user"`, `"workspace"`, `"scoped"`, or
+   * `"editor_pack"`. A block built without a tier reads as `"user"` or
+   * `"workspace"` from `user_scope`.
+   */
+  scope: string
+  /**
+   * Why a found file was withheld by policy rather than by the budget, or ""
+   * when it was not: `"review_workspace_only"` (personal guidance a review never
+   * reads), `"other_agent_rules_off"` (another agent's personal file, not opted
+   * in), or `"duplicate_body"` (text identical to a file already loaded).
+   */
+  skipped: string
+}
+
+const DUPLICATE_BODY: string = "duplicate_body"
+
+fn source_scope(block: AgentInstructionBlock) -> string {
+  return block.scope ?? (block.user_scope ? "user" : "workspace")
+}
+
+/**
+ * The rendered block AND the per-file census that produced it, from one pass.
+ *
+ * `render_agent_instruction_blocks` is this function's `.rendered`, so the
+ * rendered bytes a receipt describes are the exact bytes the model receives;
+ * there is no second traversal that could disagree with the first.
+ */
+pub fn render_agent_instruction_blocks_result(
+  blocks: list<AgentInstructionBlock>,
+  budget_tokens: int,
+  focus_paths: list<string> = [],
+) -> {rendered: string, sources: list<AgentInstructionSource>} {
+  const ordered = blocks
+  if len(ordered) == 0 {
+    return {rendered: "", sources: []}
+  }
+  // budget_tokens <= 0 means "no ceiling": render the full hierarchical set
+  // (still deduped, still ordered). Used by the legacy lane-composer adapter
+  // path, which today joins every file unbounded.
+  if budget_tokens <= 0 {
+    let rendered_all: list<string> = []
+    let all_sources: list<AgentInstructionSource> = []
+    for block in ordered {
+      rendered_all = rendered_all + [render_one_block(block)]
+      all_sources = all_sources
+        + [
+          AgentInstructionSource {
+            path: block.path,
+            chars: len(block.content),
+            delivered: true,
+            truncated: false,
+            scope: source_scope(block),
+            skipped: "",
+          },
+        ]
+    }
+    return {rendered: join(rendered_all, "\n\n"), sources: all_sources}
+  }
+  // ALLOCATION order is not RENDER order, and the difference is the point.
+  //
+  // Render order stays as gathered: personal guidance first, then the
+  // workspace root, then nested files by depth — general to specific, so the
+  // most specific rules sit closest to the task.
+  //
+  // Allocation runs the other way. The workspace's own rules claim the ceiling
+  // first and personal guidance takes the remainder. Before this, the first
+  // gathered block was kept unconditionally and personal files sort first, so
+  // one large `~/.codex/AGENTS.md` spent the entire Project Rules budget and
+  // the repository's own AGENTS.md was diverted to the omission note. The
+  // rendered block still looked full, so nothing said the agent was working
+  // without the rules of the repository it was editing.
+  //
+  // A personal file that no longer fits whole is CUT, not dropped: losing the
+  // tail of general advice is strictly better than losing the specific rules,
+  // and the receipt reports which happened.
+  let workspace_blocks: list<AgentInstructionBlock> = []
+  let user_blocks: list<AgentInstructionBlock> = []
+  for block in ordered {
+    if block.user_scope {
+      user_blocks = user_blocks + [block]
+    } else {
+      workspace_blocks = workspace_blocks + [block]
+    }
+  }
+  const workspace_plan = plan_instruction_blocks(
+    allocation_order(workspace_blocks, focus_paths),
+    budget_tokens,
+    false,
+  )
+  const user_plan = plan_instruction_blocks(
+    user_blocks,
+    budget_tokens - workspace_plan.used_tokens,
+    true,
+  )
+  // Back to gathered order for the prompt itself.
+  let rendered_parts: list<string> = []
+  let kept_paths: list = []
+  let sources: list<AgentInstructionSource> = []
+  let omitted_paths: list = []
+  let kept_count: int = 0
+  for block in ordered {
+    const plan = if block.user_scope {
+      user_plan
+    } else {
+      workspace_plan
+    }
+    const decision = instruction_decision_for(plan.decisions, block.path)
+    if decision == nil || !(decision?.delivered ?? false) {
+      omitted_paths = omitted_paths + [block.path]
+      sources = sources
+        + [
+          AgentInstructionSource {
+            path: block.path,
+            chars: len(block.content),
+            delivered: false,
+            truncated: false,
+            scope: source_scope(block),
+            skipped: "",
+          },
+        ]
+      continue
+    }
+    rendered_parts = rendered_parts + [to_string(decision?.rendered ?? "")]
+    kept_paths = kept_paths + [block.path]
+    kept_count = kept_count + 1
+    sources = sources
+      + [
+        AgentInstructionSource {
+          path: block.path,
+          chars: len(block.content),
+          delivered: true,
+          truncated: decision?.truncated ?? false,
+          scope: source_scope(block),
+          skipped: "",
+        },
+      ]
+  }
+  let out = join(rendered_parts, "\n\n")
+  if len(omitted_paths) > 0 {
+    out = "${out}\n\n${disclosure_trailer(
+      kept_count,
+      kept_count + len(omitted_paths),
+      "rule files",
+      disclosure_look_recovery(omitted_paths),
+    )}"
+  }
+  return {rendered: out, sources: sources}
+}
+
+/**
+ * The directory a nested instruction file governs, with a trailing slash, or ""
+ * for a root file (which governs everything).
+ */
+fn governed_prefix(path: string) -> string {
+  const parts = to_string(path).split("/")
+  if len(parts) <= 1 {
+    return ""
+  }
+  return join(parts.slice(0, len(parts) - 1), "/") + "/"
+}
+
+/** True when `block` is a nested file whose directory contains one of `focus_paths`. */
+fn governs_focus(block: AgentInstructionBlock, focus_paths: list<string>) -> bool {
+  const prefix = governed_prefix(path_normalize(block.path))
+  if prefix == "" {
+    return false
+  }
+  for focus in focus_paths {
+    if path_normalize(to_string(focus)).starts_with(prefix) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Workspace blocks in the order they claim the ceiling (bc#9671).
+ *
+ * Gathered order is root, then nested files by depth. Allocating in that order
+ * meant the scoped AGENTS.md for the directory a turn works in competed on depth
+ * alone: on #9507, a pull request touching only `scripts/`, the root file used
+ * the whole ceiling and `scripts/AGENTS.md` was one of nine scoped files found
+ * and never delivered. The first block (the root, which the planner always
+ * keeps) stays first; nested files governing a focus path come next, general to
+ * specific; everything else follows in gathered order. With no focus paths the
+ * order is unchanged.
+ */
+fn allocation_order(
+  blocks: list<AgentInstructionBlock>,
+  focus_paths: list<string>,
+) -> list<AgentInstructionBlock> {
+  if len(blocks) <= 1 || len(focus_paths) == 0 {
+    return blocks
+  }
+  const head = blocks[0]
+  let governing: list<AgentInstructionBlock> = []
+  let rest: list<AgentInstructionBlock> = []
+  for block in blocks.slice(1) {
+    if governs_focus(block, focus_paths) {
+      governing = governing + [block]
+    } else {
+      rest = rest + [block]
+    }
+  }
+  return [head] + governing + rest
+}
+
+/** The plan's row for `path`, or nil when the block did not fit at all. */
+fn instruction_decision_for(decisions: list, path: string) -> dict? {
+  for decision in decisions {
+    if to_string(decision?.path ?? "") == path {
+      return decision
+    }
+  }
+  return nil
+}
+
+/**
+ * Decide, for one scope's blocks, which are delivered whole, which are cut to
+ * fit, and which do not fit at all.
+ *
+ * `may_truncate` separates the two scopes' failure modes. Workspace rules keep
+ * whole-block granularity, because half a repository's build rules is a rule
+ * set the agent will misapply. Personal guidance may be cut, because its tail
+ * is general advice and the alternative is evicting the workspace's own rules.
+ *
+ * The first workspace block is kept even when it alone exceeds the ceiling —
+ * the pre-existing guarantee that a root AGENTS.md always reaches the model —
+ * and the within-file line truncation below is what bounds it.
+ */
+fn plan_instruction_blocks(
+  blocks: list<AgentInstructionBlock>,
+  budget_tokens: int,
+  may_truncate: bool,
+) -> {decisions: list, used_tokens: int} {
+  let decisions: list = []
+  let used_tokens: int = 0
+  let kept: int = 0
+  let exhausted: bool = false
+  for block in blocks {
+    if exhausted || budget_tokens <= 0 {
+      exhausted = true
+      continue
+    }
+    const rendered = render_one_block(block)
+    // +1 token for the "\n\n" join separator between blocks.
+    const separator_cost = if kept > 0 {
+      1
+    } else {
+      0
+    }
+    const block_tokens = estimate_text_tokens(rendered) + separator_cost
+    const remaining = budget_tokens - used_tokens
+    if kept == 0 && !may_truncate {
+      // Within-file safety net for an oversized first workspace file: line
+      // truncate with the legacy honest marker. A no-op when it already fits,
+      // so a root-only repo under budget stays byte-identical to the legacy
+      // join.
+      const bounded = truncate_lines_to_token_budget(
+        rendered,
+        budget_tokens,
+        disclosure_look_recovery([block.path]),
+      )
+      decisions = decisions
+        + [
+          {
+            path: block.path,
+            delivered: true,
+            // `truncate_lines_to_token_budget` trims before it measures, so
+            // the honest oracle is the trimmed text; a no-op cut must not
+            // report the file as cut.
+            truncated: len(bounded) < len(rendered.trim()),
+            rendered: bounded,
+          },
+        ]
+      kept = kept + 1
+      used_tokens = used_tokens + estimate_text_tokens(bounded)
+      continue
+    }
+    if block_tokens <= remaining {
+      decisions = decisions
+        + [{path: block.path, delivered: true, truncated: false, rendered: rendered}]
+      kept = kept + 1
+      used_tokens = used_tokens + block_tokens
+      continue
+    }
+    if may_truncate && remaining > separator_cost {
+      const bounded = truncate_lines_to_token_budget(
+        rendered,
+        remaining - separator_cost,
+        disclosure_look_recovery([block.path]),
+      )
+      if bounded.trim() != "" {
+        decisions = decisions
+          + [{path: block.path, delivered: true, truncated: true, rendered: bounded}]
+        kept = kept + 1
+        used_tokens = budget_tokens
+        exhausted = true
+        continue
+      }
+    }
+    exhausted = true
+  }
+  return {decisions: decisions, used_tokens: used_tokens}
+}
+
+/**
+ * Why this run withholds user-scope guidance files, or "" when it reads them.
+ *
+ * Burin's own user rules load by default. Other agents' personal files are
+ * selected before resolution only when the host-resolved
+ * `user_rules_include_other_agents` is true.
+ *
+ * A review answers for the repository alone, opt-in or not: on a CI runner the
+ * runner user's home is not the author's and not the repository's, and private
+ * instructions there would steer a public review. `selected_mode` is required
+ * by the host capability contract, so an absent mode is a session.
+ *
+ * This module owns the policy so every reader of the gathered blocks (the
+ * bootstrap, the legacy planner, the IDE panel) applies the same one.
+ */
+pub fn guidance_user_scope_skip(env: HarnessEnv) -> string {
+  return guidance_user_scope_skip_for_input(host_pipeline_input(env))
+}
+
+/** `guidance_user_scope_skip` over an already-read pipeline input. */
+pub fn guidance_user_scope_skip_for_input(input: dict) -> string {
+  if to_string(input?.selected_mode ?? "").trim().lower() == "review" {
+    return "review_workspace_only"
+  }
+  return ""
+}
+
+/** Whether `user_scope_skip` withholds this block from the prompt. */
+fn withholds_user_scope_block(block: AgentInstructionBlock, user_scope_skip: string) -> bool {
+  return block.user_scope && user_scope_skip != ""
+}
+
+/**
+ * The gathered blocks this run's personal-rules policy admits.
+ *
+ * This is available guidance, not a delivery receipt. Whether an admitted
+ * block reaches a turn depends on that turn's Project Rules ceiling (from the
+ * context profile) and its focus paths, so only
+ * `hierarchical_agent_instructions_result` can say what a turn delivered, and
+ * the context-assembly receipt records it. The IDE panel lists these as
+ * available guidance, so it never names a file the policy withheld.
+ */
+pub fn admitted_agent_instruction_blocks(harness: Harness) -> list<AgentInstructionBlock> {
+  return admitted_agent_instruction_result(harness).blocks
+}
+
+/** Available prompt blocks and every dependency read or attempted by their resolver. */
+pub fn admitted_agent_instruction_result(
+  harness: Harness,
+) -> {blocks: list<AgentInstructionBlock>, dependencies: list<GuidanceDependency>} {
+  const user_scope_skip = guidance_user_scope_skip(harness.env)
+  const gathered = gather_agent_instruction_result(harness)
+  const blocks = gathered.blocks.filter(
+    { block -> !withholds_user_scope_block(block, user_scope_skip) },
+  )
+    .to_list()
+  return {blocks: blocks, dependencies: gathered.dependencies}
+}
+
+/**
+ * Single entry point: gather + render the hierarchical agent-instruction set
+ * under the Project Rules token ceiling.
+ */
+pub fn hierarchical_agent_instructions(harness: Harness, budget_tokens: int) -> string {
+  return hierarchical_agent_instructions_result(harness, budget_tokens).rendered
+}
+
+/**
+ * The rendered project-rules block AND the number of instruction files the walk
+ * actually found, from ONE gather.
+ *
+ * The count exists because an empty block has two unrelated causes: the walk
+ * found rule files and the renderer dropped them, or the workspace simply has
+ * none. Only the first is a defect, and a bare `""` cannot tell them apart --
+ * the eval census read every rules-less workspace as a dropped block. The count
+ * travels with the render so the caller never re-walks the tree to ask (the walk
+ * is multi-second on a large monorepo, which is why it is session-cached).
+ */
+pub fn hierarchical_agent_instructions_result(
+  harness: Harness,
+  budget_tokens: int,
+  focus_paths: list<string> = [],
+) -> {rendered: string, source_count: int, sources: list<AgentInstructionSource>} {
+  const gathered = gather_agent_instruction_result(harness)
+  const result = scoped_agent_instructions_result(
+    gathered.blocks,
+    budget_tokens,
+    focus_paths,
+    guidance_user_scope_skip(harness.env),
+  )
+  const duplicates = gathered.duplicates.map(
+    { duplicate ->
+      AgentInstructionSource {
+        path: duplicate.path,
+        chars: duplicate.chars,
+        delivered: false,
+        truncated: false,
+        scope: duplicate.scope,
+        skipped: DUPLICATE_BODY,
+      }
+    },
+  )
+    .to_list()
+  return result
+    + {source_count: result.source_count + len(duplicates), sources: result.sources + duplicates}
+}
+
+/**
+ * Render `blocks` under the ceiling, withholding user-scope guidance when
+ * `user_scope_skip` names why (`guidance_user_scope_skip`). A withheld file
+ * never reaches the renderer, so it can neither be delivered nor spend budget,
+ * and it is still listed in the census with that reason as `skipped`: found and
+ * left out on purpose is a different reading from not found. `pub` so a test
+ * can drive it with fixed blocks.
+ */
+pub fn scoped_agent_instructions_result(
+  blocks: list<AgentInstructionBlock>,
+  budget_tokens: int,
+  focus_paths: list<string>,
+  user_scope_skip: string,
+) -> {rendered: string, source_count: int, sources: list<AgentInstructionSource>} {
+  let admitted: list<AgentInstructionBlock> = []
+  let withheld: list<AgentInstructionSource> = []
+  for block in blocks {
+    if withholds_user_scope_block(block, user_scope_skip) {
+      withheld = withheld
+        + [
+          AgentInstructionSource {
+            path: block.path,
+            chars: len(block.content),
+            delivered: false,
+            truncated: false,
+            scope: "user",
+            skipped: user_scope_skip,
+          },
+        ]
+      continue
+    }
+    admitted = admitted + [block]
+  }
+  const render = render_agent_instruction_blocks_result(admitted, budget_tokens, focus_paths)
+  return {rendered: render.rendered, source_count: len(blocks), sources: withheld + render.sources}
+}

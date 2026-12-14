@@ -1,0 +1,24 @@
+/** Replace all marked AUTO-GENERATED sections in a markdown document. */
+pub fn apply_auto_sections(doc: string, sections: list) -> string {
+  let out = doc
+  for section in sections {
+    const marker = to_string(section?.marker ?? "")
+    const start_tag = "<!-- AUTO-GENERATED:" + marker + " START -->"
+    const end_tag = "<!-- AUTO-GENERATED:" + marker + " END -->"
+    const start_idx = out.index_of(start_tag)
+    const end_idx = out.index_of(end_tag)
+    if start_idx < 0 || end_idx < 0 || end_idx <= start_idx {
+      throw "AUTO-GENERATED markers for \"" + marker + "\" missing or out of order"
+    }
+    const before = out[0:start_idx + len(start_tag)]
+    const after = out[end_idx:]
+    out = before + "\n" + join(section?.lines ?? [], "\n") + "\n" + after
+  }
+  return out
+}
+
+/** Escape table-sensitive markdown characters in a generated table cell. */
+pub fn escape_markdown_cell(text: string) -> string {
+  const escaped_pipe = replace(text ?? "", "|", "\\|")
+  return regex_replace("<([a-zA-Z][^>]*)>", "\\<$1\\>", escaped_pipe)
+}

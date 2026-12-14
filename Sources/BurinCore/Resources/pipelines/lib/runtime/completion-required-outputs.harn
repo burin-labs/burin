@@ -1,0 +1,211 @@
+// lib/runtime/completion-required-outputs.harn
+//
+// THE REQUIRED-OUTPUT CONTRACT: which concrete files a task obliges the agent
+// to produce, and which of them are still missing from disk.
+//
+// Extracted from completion-judge.harn, which owns the gate's DECISION. This
+// module owns only the question "what did the task promise, and is it there
+// yet". The judge asks it; the answer needs none of the judge's transcript
+// state, so keeping the two together made the decision file carry a file-system
+// query it never used for anything else.
+//
+// Four declaration channels feed one list, deliberately: pipeline input keys,
+// the eval harness's "Create Required Outputs:" task section, the persisted
+// session messages (some live surfaces append the contract to the first user
+// message after the structured input has already been normalized away), and
+// the run's own deterministic verify command. A case that declares no
+// `expectedOutputs` still carries a real obligation when its verifier names a
+// file, and before the verify-derived channel that obligation was invisible.
+//
+// Conservative by construction. A verify with no file obligation derives
+// nothing, so a test-only cell keeps its `declared == []` semantics and an
+// interactive run that legitimately ends without writing is unaffected. An
+// UNREADABLE path reads as present, never as missing: a filesystem error must
+// not veto completion forever, and the mechanical verify is the better judge of
+// a path this module cannot see.
+import { agent_session_messages } from "std/agent/state"
+import {
+  get_session_goal,
+  required_session_verify_command_from_input,
+  session_goal_id_from,
+} from "../agent/session_goal"
+import { host_pipeline_input } from "../host/runtime"
+import { host_resolve_workspace_path } from "../host/workspace"
+import { required_output_paths_from_verify_command } from "./verify-command"
+
+/**
+ * Required-output bullet paths from a task message carrying the eval
+ * harness's "Create Required Outputs:" contract section (see
+ * scripts/lib/eval-task-contract.harn — the section's only `- ` bullets are
+ * the output paths). Empty for tasks without the marker. `pub` for direct
+ * unit testing.
+ */
+pub fn completion_gate_required_outputs_from_task(task: any) -> list {
+  const text = to_string(task ?? "")
+  guard text.contains("Create Required Outputs:") else {
+    return []
+  }
+  let in_section = false
+  let out: list = []
+  for line in split(text, "\n") {
+    const trimmed = line.trim()
+    if trimmed == "Create Required Outputs:" {
+      in_section = true
+      continue
+    }
+    if in_section && trimmed.starts_with("- ") {
+      const path = trimmed[2:].trim()
+      if path != "" {
+        out = out + [path]
+      }
+    }
+  }
+  return out
+}
+
+/** Flatten a session message's content, whether it is a string or a block list. */
+pub fn completion_gate_message_content_text(content: any) -> string {
+  if type_of(content) == "string" {
+    return to_string(content ?? "")
+  }
+  if type_of(content) == "list" {
+    let parts: list = []
+    for item in content ?? [] {
+      if type_of(item) == "dict" {
+        const text = to_string(item?.text ?? item?.content ?? "").trim()
+        if text != "" {
+          parts = parts + [text]
+        }
+      } else {
+        const text = to_string(item ?? "").trim()
+        if text != "" {
+          parts = parts + [text]
+        }
+      }
+    }
+    return join(parts, "\n")
+  }
+  if type_of(content) == "dict" {
+    const text = to_string(content?.text ?? content?.content ?? "").trim()
+    if text != "" {
+      return text
+    }
+  }
+  if content != nil {
+    return json_stringify(content)
+  }
+  return ""
+}
+
+/**
+ * Required-output bullets from the persisted session message list. Some live
+ * eval surfaces append the task contract to the first user message after the
+ * structured pipeline input has already been normalized to the short task
+ * title, so workflow callbacks need this session fallback to see the same
+ * concrete file contract the completion verifier sees in the transcript.
+ */
+pub fn completion_gate_required_outputs_from_messages(messages: list) -> list {
+  let out: list = []
+  for message in messages ?? [] {
+    out = out
+      + completion_gate_required_outputs_from_task(
+        completion_gate_message_content_text(message?.content),
+      )
+  }
+  return out
+}
+
+/**
+ * The verify command authoritative for this run, from pipeline_input's
+ * `verify_command`/`verification_command`/`verify` keys or the session goal.
+ * Empty outside a live run (direct unit-test calls without a pinned goal), so
+ * the verify-derived deliverable channel contributes nothing then.
+ */
+fn completion_gate_active_verify_command(
+  harness: {env: HarnessEnv, agent: HarnessAgent},
+  session_id: string = "",
+) -> string {
+  const input = host_pipeline_input(harness.env) ?? {}
+  return required_session_verify_command_from_input(harness.agent, input, session_id.trim())
+}
+
+/**
+ * Required-output paths the task contract declares — via pipeline_input's
+ * `required_output_paths`/`required_outputs` (either casing), the task
+ * message's "Create Required Outputs:" section, the persisted session messages
+ * when `session_id` is supplied, OR derived from the run's deterministic verify
+ * command (`required_output_paths_from_verify_command`) — that do not exist on
+ * disk yet. The verify-derived channel is what makes a case like `go-feat`
+ * (which declares NO per-case `expectedOutputs`) carry a non-empty required
+ * list: its verify's `test -f internal/daemon/handlers/status.go` and the
+ * literal-file grep on `internal/daemon/routes.go` become required outputs, so
+ * the post-write nudge no longer steers the model to stop before the deliverable
+ * is built. Conservative by construction: a verify with no file obligation
+ * (pure `go test ./...`) derives nothing, so the `declared == []` vacuous
+ * satisfaction semantics for test-only cells are preserved. Empty when the
+ * contract declares none, so interactive agent runs that legitimately end
+ * without writing are unaffected. `pub` for direct unit testing via the `paths`
+ * override.
+ */
+pub fn completion_gate_missing_required_outputs(
+  harness: Harness,
+  paths: any = nil,
+  session_id: string = "",
+) -> list {
+  let declared: list = []
+  if type_of(paths) == "list" {
+    declared = paths
+  } else {
+    const current_input = host_pipeline_input(harness.env) ?? {}
+    const goal_id = session_goal_id_from(harness.agent, current_input, session_id)
+    const goal = goal_id ? get_session_goal(harness.agent, goal_id) : nil
+    const redirected = goal?.source == "steer"
+    const input = redirected ? {task: goal.objective} : current_input
+    for key in [
+      "required_output_paths",
+      "requiredOutputPaths",
+      "required_outputs",
+      "requiredOutputs",
+    ] {
+      const value = input[key]
+      if type_of(value) == "list" {
+        declared = declared + value
+      }
+    }
+    declared = declared
+      + completion_gate_required_outputs_from_task(input?.task ?? input?.message ?? "")
+    if !redirected && len(declared) == 0 && session_id.trim() != "" {
+      declared = declared
+        + completion_gate_required_outputs_from_messages(
+          agent_session_messages(harness.agent, session_id),
+        )
+    }
+    declared = declared
+      + required_output_paths_from_verify_command(
+        completion_gate_active_verify_command(pick(harness, ["env", "agent"]), session_id),
+      )
+  }
+  let missing: list = []
+  for raw in declared {
+    const path = to_string(raw ?? "").trim()
+    if path == "" || missing.contains(path) {
+      continue
+    }
+    const resolved = try {
+      host_resolve_workspace_path(harness, path)
+    } catch {
+      path
+    }
+    // Unreadable filesystem state must not veto completion forever — treat
+    // as present and let the mechanical verify decide.
+    const exists = try {
+      harness.fs.exists(resolved)
+    } catch {
+      true
+    }
+    if !exists {
+      missing = missing + [path]
+    }
+  }
+  return missing
+}

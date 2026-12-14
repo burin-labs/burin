@@ -1,0 +1,240 @@
+  {
+    "id": "c",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)CTestTestfile\\.cmake$",
+        "note": "CTest's generated test registry."
+      },
+      {
+        "path": "(^|/)CMakeLists\\.txt$",
+        "line": "add_test|enable_testing|set_tests_properties|WILL_FAIL|CTEST",
+        "note": "CMakeLists.txt is shared build configuration; only its test registration counts."
+      }
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "\\bassert\\(\\s*true\\s*\\)",
+        "caseSensitive": true,
+        "note": "Bare assert(true). C assert.h spells it this way, and so do Scala stdlib and ScalaTest; the accessor unions rows, so one home is enough."
+      }
+    ],
+    "skipVectors": [
+      {
+        "pattern": "\\bTEST_IGNORE(_MESSAGE)?\\s*\\(",
+        "caseSensitive": true,
+        "note": "Unity (C) in-body skip macros."
+      }
+    ],
+    "name": "C",
+    "extensions": [
+      "c",
+      "h"
+    ],
+    "testFilePatterns": [
+      "_test.c",
+      "test_"
+    ],
+    "importPrefixes": [
+      "#include "
+    ],
+    "importPathRegex": "#include\\s+\"([\\w\\-/.]+)\"",
+    "testFrameworks": [
+      "unity",
+      "cmocka",
+      "criterion"
+    ],
+    "testFrameworkParsers": {
+      "ctest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "tests passed,",
+              "Test #"
+            ],
+            "totalPatterns": [
+              "out of (\\d+)"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+tests?\\s+failed"
+            ],
+            "timePatterns": [
+              "Total Test time \\(real\\) =\\s+([0-9.]+ sec)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "Test\\s+#\\d+:\\s+(\\S+).*\\*\\*\\*(?:Failed|Timeout|Exception)",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "unity": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              " Tests ",
+              " Failures ",
+              "OK\n",
+              "FAIL\n"
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+Tests\\s+\\d+\\s+Failures"
+            ],
+            "failedPatterns": [
+              "\\d+\\s+Tests\\s+(\\d+)\\s+Failures"
+            ],
+            "skippedPatterns": [
+              "\\d+\\s+Tests\\s+\\d+\\s+Failures\\s+(\\d+)\\s+Ignored"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^.+?:\\d+:(\\w+):FAIL.*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "cmocka": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "test(s) run",
+              "[==========]",
+              "[  FAILED  ]"
+            ],
+            "totalPatterns": [
+              "\\[==========\\]\\s+(\\d+)\\s+test\\(s\\)\\s+run"
+            ],
+            "failedPatterns": [
+              "\\[\\s*FAILED\\s*\\]\\s+(\\d+)\\s+test\\(s\\)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\[\\s*FAILED\\s*\\]\\s+(\\S+)\\s*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "criterion": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "Synthesis:",
+              "Tested:",
+              "Failing:"
+            ],
+            "totalPatterns": [
+              "Tested:\\s+(\\d+)"
+            ],
+            "passedPatterns": [
+              "Passing:\\s+(\\d+)"
+            ],
+            "failedPatterns": [
+              "Failing:\\s+(\\d+)"
+            ],
+            "skippedPatterns": [
+              "Skipped:\\s+(\\d+)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\[FAIL\\]\\s+(\\S+)::(\\S+):",
+                "template": "{0}::{1}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "test_helpers.h",
+      "test_utils.h"
+    ],
+    "resolveExtensions": [
+      "h",
+      "c"
+    ],
+    "testCommands": {
+      "ctest": "rm -rf build/burin-intent-test && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B build/burin-intent-test -G Ninja; else cmake -S . -B build/burin-intent-test; fi; } && cmake --build build/burin-intent-test && ctest --test-dir build/burin-intent-test -N | grep -Eq 'Total Tests: [1-9][0-9]*' && ctest --test-dir build/burin-intent-test --output-on-failure",
+      "make": "rm -rf build/burin-intent-test && cmake -S . -B build/burin-intent-test && cmake --build build/burin-intent-test && ctest --test-dir build/burin-intent-test -N | grep -Eq 'Total Tests: [1-9][0-9]*' && ctest --test-dir build/burin-intent-test --output-on-failure"
+    },
+    "buildCommands": {
+      "cmake": "rm -rf build/burin-intent-test && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B build/burin-intent-test -G Ninja; else cmake -S . -B build/burin-intent-test; fi; } && cmake --build build/burin-intent-test",
+      "make": "make"
+    },
+    "warmBuild": {
+      "cmake": "rm -rf {build_dir} && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B {build_dir} -G Ninja; else cmake -S . -B {build_dir}; fi; } && cmake --build {build_dir}"
+    },
+    "fastCheck": null,
+    "staticCheck": {
+      "command": "$COMPILER -fsyntax-only -Wall $FLAGS$FILE 2>&1",
+      "tier": "semantic",
+      "skipGuard": "unresolved-include",
+      "note": "clang/clang++ -fsyntax-only single-file pass; skips when only unresolved-#include fatals and no compile_commands.json (project headers unseen). Compiler + project flags injected by the adapter."
+    },
+    "defaultTestImports": [
+      "#include \"unity.h\""
+    ],
+    "assertionPatterns": [
+      "TEST_ASSERT_EQUAL_INT(expected, actual)",
+      "TEST_ASSERT_TRUE(condition)"
+    ],
+    "scaffoldStub": "\t/* TODO: implement */",
+    "trivialBody": "    /* trivial */",
+    "compileErrorPatterns": [
+      "error:",
+      "fatal error:",
+      "undefined reference"
+    ],
+    "compileErrorExitCode": 2,
+    "testFilterDisabled": true,
+    "importAutoFixEnabled": true,
+    "passedCountPatterns": [
+      "(\\d+)\\s+tests?\\s+passed",
+      "(\\d+)\\s+(?:passed|passing)"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+tests?\\s+failed",
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "100% tests passed"
+    ],
+    "formatters": [
+      {
+        "name": "clang-format",
+        "kind": "deterministic_in_place",
+        "check": "clang-format --dry-run --Werror $FILE",
+        "apply": "clang-format -i $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "entryPointFiles": [
+      "main.c"
+    ],
+    "projectChecks": [{"manifest": "CMakeLists.txt", "test": "rm -rf build/burin-intent-test && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B build/burin-intent-test -G Ninja; else cmake -S . -B build/burin-intent-test; fi; } && cmake --build build/burin-intent-test && ctest --test-dir build/burin-intent-test -N | grep -Eq 'Total Tests: [1-9][0-9]*' && ctest --test-dir build/burin-intent-test --output-on-failure", "build": "cmake -S . -B build && cmake --build build"}],
+    "packageManifests": [
+      "CMakeLists.txt",
+      "Makefile"
+    ],
+    "sourceCorroboratedManifests": [
+      "Makefile"
+    ],
+    "testDirectoryNames": [
+      "tests",
+      "test"
+    ],
+    "testScopingHint": "Run 'ctest -R test_name' to scope to specific tests, or run the test binary directly.",
+    "testFilterTemplate": "-R {testName}"
+  }

@@ -1,0 +1,5 @@
+## Dependency discipline
+
+- Prefer the repo's existing imports, helpers, test frameworks, and assertion style over introducing new ones.
+- Do not add packages, libraries, or test dependencies unless the task explicitly requires it. If a fix seems to need a new dependency, you are probably missing a local pattern — inspect a sibling file or test first.
+- Do not pin or upgrade dependency versions as a side effect of another change.

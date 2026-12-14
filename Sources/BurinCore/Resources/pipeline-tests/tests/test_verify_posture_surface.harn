@@ -1,0 +1,359 @@
+// tests/test_verify_posture_surface.harn
+//
+// RUN-START VERIFICATION POSTURE (bc#6245 action 4, the half #6258 left open).
+//
+// THE BUG THIS GUARDS: the only way an agent could learn that no verification
+// command was available was to CALL `verify` and read the refusal. On the rung-1
+// headless dogfood that cost 39 consecutive `verify` calls and ~73% of wall
+// clock. bc#6258 made those refusals honest (`ok: false`) but deliberately left
+// the model-facing text byte-identical, so the discovery cost was unchanged and
+// per-turn spin density only fell from 73% to 57%.
+//
+// THE CONTRACT: a mutation or verification turn with no resolvable verification
+// command is told so ONCE; an answer-only turn is not told to run tests.
+//
+// These tests drive the LIVE seam: `register_verify_posture_provider` is the
+// exact call `build_loop_options_base` makes, and the reminder is fired through
+// `agent_reminder_providers_fire` — the same firing path the agent loop uses —
+// then read back out of the session transcript. Registration alone is not
+// evidence; the reminder has to materialize where the model would read it.
+import {
+  agent_reminder_providers_fire,
+  agent_session_apply_reminder_post_turn,
+} from "std/agent/state"
+import { with_capability_fixtures } from "std/testing"
+import {
+  register_verify_posture_provider,
+  verify_posture_reminder_effects,
+} from "../../pipelines/lib/runtime/verify-posture"
+import { reset_session_goal } from "./goal_session_fixture"
+import { answer_task_intent_fixture, write_task_intent_fixture } from "./task_intent_test_helpers"
+
+/** Capability fixtures for a session with NO declared verification command. */
+fn no_verifier_fixtures(session_id: string) -> list {
+  return [
+    {capability: "runtime", method: "pipeline_input", result: {session_id: session_id}},
+    {capability: "workspace", method: "project_root", result: "/workspace"},
+  ]
+}
+
+/** Capability fixtures for a session whose verifier IS declared. */
+fn declared_verifier_fixtures(session_id: string) -> list {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {session_id: session_id, verify_command: "pytest -q"},
+    },
+    {capability: "workspace", method: "project_root", result: "/workspace"},
+  ]
+}
+
+/** The posture reminder as the model would see it, or "" when none was emitted. */
+fn posture_body(agent: HarnessAgent, session_id: string) -> string {
+  const reminders = transcript_events_by_kind(agent.snapshot(session_id), "system_reminder")
+  for event in reminders {
+    const tags = event?.reminder?.tags ?? []
+    if type_of(tags) == "list" && tags.contains("verify_posture") {
+      return to_string(event?.reminder?.body ?? "")
+    }
+  }
+  return ""
+}
+
+fn posture_reminder_count(agent: HarnessAgent, session_id: string) -> int {
+  const reminders = transcript_events_by_kind(agent.snapshot(session_id), "system_reminder")
+  return len(
+    reminders.filter(
+      { event ->
+        const tags = event?.reminder?.tags ?? []
+        return type_of(tags) == "list" && tags.contains("verify_posture")
+      },
+    )
+      .to_list(),
+  )
+}
+
+fn fire_session_start(agent: HarnessAgent, session_id: string) {
+  return agent_reminder_providers_fire(
+    agent,
+    session_id,
+    "session_start",
+    {session: {id: session_id}},
+    {},
+  )
+}
+
+/** The provider must not re-read a host capability after registration. */
+pipeline test_session_start_uses_captured_input_when_host_input_is_unavailable(harness: Harness) {
+  const sid = harness.agent.open("verify-posture-captured")
+  reset_session_goal(harness.agent, sid)
+  harness.agent.clear_reminder_providers()
+  register_verify_posture_provider(harness, "agent", {session_id: sid}, write_task_intent_fixture())
+  const report = with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", error: "host input unavailable"}],
+    { _ -> return fire_session_start(harness.agent, sid) },
+  )
+  assert((report?.fired_count ?? 0) >= 1, "the provider must fire without host input")
+  assert(posture_body(harness.agent, sid) != "", "the reminder must reach the transcript")
+  harness.agent.clear_reminder_providers()
+  const declared_sid = harness.agent.open("verify-posture-captured-declared")
+  reset_session_goal(harness.agent, declared_sid)
+  register_verify_posture_provider(
+    harness,
+    "agent",
+    {session_id: declared_sid, verify_command: "pytest -q"},
+    write_task_intent_fixture(),
+  )
+  const declared_report = with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", error: "host input unavailable"}],
+    { _ -> return fire_session_start(harness.agent, declared_sid) },
+  )
+  assert((declared_report?.fired_count ?? 0) == 0, "the captured verifier suppresses the reminder")
+  assert(
+    posture_body(harness.agent, declared_sid) == "",
+    "the captured verifier stays authoritative",
+  )
+  register_verify_posture_provider(
+    harness,
+    "agent",
+    {session_id: declared_sid},
+    write_task_intent_fixture(),
+  )
+  const next_turn = with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", error: "host input unavailable"}],
+    { _ -> return fire_session_start(harness.agent, declared_sid) },
+  )
+  assert((next_turn?.fired_count ?? 0) >= 1, "a later turn replaces the previous captured input")
+  assert(posture_body(harness.agent, declared_sid) != "", "absence on the next turn is visible")
+  harness.agent.clear_reminder_providers()
+}
+
+/**
+ * EFFECT: an unavailable verifier is announced at run start, in the transcript,
+ * naming the remedy the model should use instead.
+ */
+pipeline test_unavailable_verifier_is_announced_at_run_start(harness: Harness) {
+  const sid = harness.agent.open("verify-posture-unavailable")
+  reset_session_goal(harness.agent, sid)
+  harness.agent.clear_reminder_providers()
+  const report = with_capability_fixtures(
+    harness.testing,
+    no_verifier_fixtures(sid),
+    { _ ->
+      register_verify_posture_provider(
+        harness,
+        "agent",
+        {session_id: sid},
+        write_task_intent_fixture(),
+      )
+      return fire_session_start(harness.agent, sid)
+    },
+  )
+  assert((report?.fired_count ?? 0) >= 1, "the posture provider must fire at session start")
+  const body = posture_body(harness.agent, sid)
+  assert(
+    body != "",
+    "the posture reminder must materialize in the transcript — a registered provider that"
+      + " emits nothing is exactly the inert-mechanism failure #6245 called out",
+  )
+  assert(
+    body.contains("No verification command is declared"),
+    "the announcement must state the posture plainly, got: ${body}",
+  )
+  assert(
+    body.contains("run this project's tests") && !body.contains("({"),
+    "the announcement must name the same remedy the verify refusal names, in plain words: the"
+      + " model copied quoted call syntax into its reply to the person, got: ${body}",
+  )
+  assert(
+    body.contains("Do not retry it."),
+    "the announcement must name the observed anti-pattern (repetition), got: ${body}",
+  )
+  const reminders = transcript_events_by_kind(harness.agent.snapshot(sid), "system_reminder")
+  const posture = reminders.filter(
+    { event -> (event?.reminder?.tags ?? []).contains("verify_posture") },
+  )
+    .to_list()
+  assert_eq(posture[0]?.reminder?.ttl_turns, 1, "the directive must not outlive this turn")
+  const post_turn = agent_session_apply_reminder_post_turn(harness.agent, sid, 1)
+  assert_eq(to_int(post_turn?.expired_count ?? 0), 1, "the issued directive must expire")
+  assert_eq(to_int(post_turn?.remaining_count ?? 0), 0, "the next turn must not inherit it")
+  harness.agent.clear_reminder_providers()
+}
+
+/**
+ * SCOPE GUARD, and the reason the seed default flip stays readable on its own.
+ *
+ * A session that HAS a verifier gets NOTHING. `verify` simply works there, so
+ * there is nothing to announce, and adding prose to that path would change the
+ * armed baseline at the same time as the seed default.
+ */
+pipeline test_declared_verifier_session_gets_no_announcement(harness: Harness) {
+  const sid = harness.agent.open("verify-posture-available")
+  reset_session_goal(harness.agent, sid)
+  harness.agent.clear_reminder_providers()
+  const _ = with_capability_fixtures(
+    harness.testing,
+    declared_verifier_fixtures(sid),
+    { _ ->
+      register_verify_posture_provider(
+        harness,
+        "agent",
+        {session_id: sid, verify_command: "pytest -q"},
+        write_task_intent_fixture(),
+      )
+      return fire_session_start(harness.agent, sid)
+    },
+  )
+  assert(
+    posture_body(harness.agent, sid) == "",
+    "a session with a declared verifier must see no posture reminder at all",
+  )
+  harness.agent.clear_reminder_providers()
+}
+
+/**
+ * ONCE, not per turn. The whole point is to replace a repeated discovery cost;
+ * a reminder that restacks on every `SessionStart` would reintroduce it.
+ */
+pipeline test_posture_is_announced_once_per_session(harness: Harness) {
+  const sid = harness.agent.open("verify-posture-once")
+  reset_session_goal(harness.agent, sid)
+  harness.agent.clear_reminder_providers()
+  const _ = with_capability_fixtures(
+    harness.testing,
+    no_verifier_fixtures(sid),
+    { _ ->
+      register_verify_posture_provider(
+        harness,
+        "agent",
+        {session_id: sid},
+        write_task_intent_fixture(),
+      )
+      fire_session_start(harness.agent, sid)
+      return fire_session_start(harness.agent, sid)
+    },
+  )
+  assert(
+    posture_reminder_count(harness.agent, sid) == 1,
+    "two SessionStart firings must collapse to one posture reminder via the session-scoped"
+      + " dedupe key, got ${to_string(posture_reminder_count(harness.agent, sid))}",
+  )
+  harness.agent.clear_reminder_providers()
+}
+
+/**
+ * Modes with no write-and-verify contract are untouched, matching the seed's own
+ * `mode == "agent"` scope.
+ */
+pipeline test_non_agent_modes_get_no_posture_reminder(harness: Harness) {
+  const sid = harness.agent.open("verify-posture-mode")
+  reset_session_goal(harness.agent, sid)
+  const _ = with_capability_fixtures(
+    harness.testing,
+    no_verifier_fixtures(sid),
+    { _ ->
+      for mode in ["ask", "plan", "architect"] {
+        assert(
+          len(
+            verify_posture_reminder_effects(
+              harness,
+              {session_id: sid},
+              mode,
+              {},
+              write_task_intent_fixture(),
+            ),
+          )
+            == 0,
+          "`${mode}` has no write-and-verify contract and must produce no posture reminder",
+        )
+      }
+      assert(
+        len(
+          verify_posture_reminder_effects(
+            harness,
+            {session_id: sid},
+            "agent",
+            {},
+            write_task_intent_fixture(),
+          ),
+        )
+          == 1,
+        "the same fixture in agent mode must produce exactly one effect, or the mode guard"
+          + " above is passing vacuously",
+      )
+      return nil
+    },
+  )
+}
+
+/** The current turn's goal replaces any earlier provider decision. */
+pipeline test_posture_follows_the_current_turn_goal(harness: Harness) {
+  const sid = harness.agent.open("verify-posture-current-goal")
+  reset_session_goal(harness.agent, sid)
+  harness.agent.clear_reminder_providers()
+  const answer = answer_task_intent_fixture()
+  const verify = answer
+    + {required_tool_directives: [{tool: "run", quote: "Run the tests", kind: "verification"}]}
+  const _ = with_capability_fixtures(
+    harness.testing,
+    no_verifier_fixtures(sid),
+    { _ ->
+      register_verify_posture_provider(
+        harness,
+        "agent",
+        {session_id: sid},
+        write_task_intent_fixture(),
+      )
+      register_verify_posture_provider(harness, "agent", {session_id: sid}, answer)
+      fire_session_start(harness.agent, sid)
+      assert(
+        posture_body(harness.agent, sid) == "",
+        "an answer must replace an earlier mutation goal",
+      )
+      register_verify_posture_provider(
+        harness,
+        "agent",
+        {session_id: sid},
+        answer + {confidence: 0.1},
+      )
+      fire_session_start(harness.agent, sid)
+      assert(posture_body(harness.agent, sid) == "", "an unknown goal must not inject")
+      register_verify_posture_provider(harness, "agent", {session_id: sid}, verify)
+      fire_session_start(harness.agent, sid)
+      assert(posture_body(harness.agent, sid) != "", "an explicit verification goal must inject")
+      return nil
+    },
+  )
+  harness.agent.clear_reminder_providers()
+}
+
+/** A read-only turn must replace, not inherit, an earlier agent provider. */
+pipeline test_read_only_turn_replaces_the_previous_agent_provider(harness: Harness) {
+  for mode in ["ask", "plan", "architect"] {
+    const sid = harness.agent.open("verify-posture-after-${mode}")
+    reset_session_goal(harness.agent, sid)
+    harness.agent.clear_reminder_providers()
+    const _ = with_capability_fixtures(
+      harness.testing,
+      no_verifier_fixtures(sid),
+      { _ ->
+        register_verify_posture_provider(
+          harness,
+          "agent",
+          {session_id: sid},
+          write_task_intent_fixture(),
+        )
+        register_verify_posture_provider(harness, mode, {session_id: sid}, {})
+        fire_session_start(harness.agent, sid)
+        assert(posture_body(harness.agent, sid) == "", "${mode} inherited an agent reminder")
+        return nil
+      },
+    )
+    harness.agent.clear_reminder_providers()
+  }
+}

@@ -1,0 +1,30 @@
+fn shell_quote(value: string) -> string {
+  return "'" + replace(value ?? "", "'", "'\\''") + "'"
+}
+
+/**
+ * Build a Swift verifier that accepts XCTest and Swift Testing summaries,
+ * requires a successful process, and rejects empty suites.
+ */
+pub fn swift_scoped_test_count_verify(preconditions: string, filter: string) -> string {
+  const prefix = trim(to_string(preconditions ?? ""))
+  const filter_arg = shell_quote(filter)
+  const gate = "OUT=$(swift test --filter " + filter_arg
+    + " 2>&1); STATUS=$?; printf '%s\\n' \"$OUT\"; "
+    + "X=$(printf '%s\\n' \"$OUT\" | grep -oE 'Executed [0-9]+ tests?, with [0-9]+ failures' | tail -1); "
+    + "XN=$(printf '%s' \"$X\" | grep -oE 'Executed [0-9]+' | grep -oE '[0-9]+'); "
+    + "XF=$(printf '%s' \"$X\" | grep -oE 'with [0-9]+' | grep -oE '[0-9]+'); "
+    + "STN=$(printf '%s\\n' \"$OUT\" | grep -oE 'Test run with [0-9]+ tests? .* passed' | tail -1 | grep -oE 'with [0-9]+' | grep -oE '[0-9]+'); "
+    + "XN="
+    + "$"
+    + "{XN:-0}; XF="
+    + "$"
+    + "{XF:-0}; STN="
+    + "$"
+    + "{STN:-0}; N=$((XN + STN)); "
+    + "[ \"$STATUS\" -eq 0 ] && [ \"$N\" -gt 0 ] && [ \"$XF\" -eq 0 ]"
+  if prefix == "" {
+    return gate
+  }
+  return prefix + " && " + gate
+}

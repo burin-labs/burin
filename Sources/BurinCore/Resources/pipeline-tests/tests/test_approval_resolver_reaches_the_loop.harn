@@ -1,0 +1,307 @@
+// tests/test_approval_resolver_reaches_the_loop.harn
+//
+// Canonical-path liveness for `--approve auto-review`.
+//
+// The defect class this exists to kill is not "the reviewer decides wrongly" —
+// it is "the reviewer is never consulted and the mode reports itself as
+// working". Harn dropped `approval_reviewer` twice on the way in, both times
+// through an explicit allowlist that silently omits an unknown key rather than
+// refusing it: `SESSION_POLICY_OPTION_KEYS` in the Rust session host and
+// `dispatch_options` in `loop_resource_dispatch.harn`. A dropped option leaves
+// no trace anywhere. The run simply refuses the call, exactly as it would have
+// with no reviewer at all, and every rollup reads `auto-review` as enabled.
+//
+// So the assertion is not that the key is present in a dict Burin built. It is
+// that the refused call records the REVIEWER as its decider on the live path,
+// which can only happen if the option survived everything between here and
+// dispatch and the reviewer was actually consulted.
+//
+// The decider, and not the reviewer's own decision record, because that record
+// is only ever the reviewer closure's return value. Nothing emits it onto the
+// session, so an assertion scanning session events for
+// `harn.approval_review_decision.v1` cannot pass even on a run where the
+// reviewer worked. This test asserted exactly that and was red for a reason
+// that had nothing to do with the product (bc#7535).
+//
+// Both arms drive the real product entry point through the real input assembly.
+// The pair is the whole test: the positive arm alone passes vacuously if the
+// call was never going to be refused in the first place, and only the control
+// separates "the reviewer lifted the refusal" from "there was no refusal".
+import { ScenarioConfig, with_scenario } from "std/testing"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import {
+  burin_approval_review_policy,
+  burin_approval_reviewer_route,
+  requested_approval_resolver,
+} from "../../pipelines/lib/runtime/approval-reviewer"
+import { permission_rule_fired, unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+/**
+ * The decider Harn records when a reviewer answered the call.
+ *
+ * NOT the reviewer's own decision record. `harn.approval_review_decision.v1`
+ * is only ever the reviewer closure's RETURN value; it is never emitted onto
+ * the session, so an assertion that scans session events for that schema
+ * cannot pass even on a run where the reviewer worked perfectly. This asserts
+ * on the permission activity instead, which is emitted on every dispatch and
+ * carries the decider by name.
+ */
+const REVIEWER_DECIDER = "auto_reviewer"
+
+/** The decider recorded when nobody was available to answer the refusal. */
+const UNAVAILABLE_DECIDER = "host_unavailable"
+
+/**
+ * A rule set that sends `run` to `ask`, in Harn's WIRE shape.
+ *
+ * `ask` and not `deny` on purpose: `deny` is a decision nobody may overturn,
+ * and the reviewer's whole job is the calls a person would have been asked
+ * about. A test built on `deny` would prove the floor, not the resolver.
+ */
+fn ask_before_running() -> dict {
+  return {
+    version: 1,
+    rules: [
+      {
+        id: "test-ask-before-running",
+        action: "ask",
+        match: {tool: "run"},
+        reason: "a person reviews shell commands in this fixture",
+      },
+    ],
+  }
+}
+
+/** The reviewer's verdict, in the two-axis shape Harn derives the outcome from. */
+fn approving_verdict() -> string {
+  return json_stringify(
+    {risk: "low", authorization: "high", rationale: "the goal names this exact command"},
+  )
+}
+
+fn turn_scenario(input: dict, root: string) -> ScenarioConfig {
+  return {
+    capabilities: unified_loop_host_mocks(
+      {selected_tool_format: "native", approval_policy: ask_before_running()} + input,
+      root,
+    )
+      + [
+        {
+          capability: "process",
+          method: "exec",
+          repeat: true,
+          result: {
+            exit_code: 0,
+            status: 0,
+            success: true,
+            inline_output: "reviewed\n",
+            line_count: 1,
+          },
+        },
+      ],
+    llm: [
+      {tool_calls: [{name: "run", arguments: {command: "echo reviewed"}}]},
+      // The reviewer's own model call, served from the same script.
+      {text: approving_verdict()},
+      {text: "<done>##DONE##</done>"},
+    ],
+  }
+}
+
+/**
+ * Every tool-permission decider recorded on this session, in order.
+ *
+ * Reads the activity record rather than the outcome. The outcome cannot tell
+ * the arms apart: a refusal nobody answered and a refusal a reviewer declined
+ * are both a denial. The decider is the field that names who decided.
+ */
+fn permission_activity(agent: HarnessAgent, session_id: string) -> list {
+  let found = []
+  const snapshot = agent.snapshot(session_id)
+  for event in snapshot?.events ?? [] {
+    const activity = event?.metadata?.activity
+    if activity?.kind == "tool_permission" && activity?.tool_name == "run" {
+      found = found + [activity]
+    }
+  }
+  return found
+}
+
+fn reviewed_process_calls(testing: HarnessTesting) -> list {
+  return testing.calls().filter(
+    { call ->
+      call?.capability == "process" && call?.operation == "exec"
+        && call?.params?.command == "echo reviewed"
+    },
+  )
+    .to_list()
+}
+
+/**
+ * FALSIFIER: drop `approval_reviewer` from any allowlist between
+ * `with_approval_resolver` and dispatch — the Rust `SESSION_POLICY_OPTION_KEYS`
+ * or the Harn `dispatch_options` map — and the refused call records
+ * `host_unavailable` instead of the reviewer, so this goes red while every
+ * other test in the suite stays green. That is the exact shape of the two
+ * silent drops this test was written for.
+ *
+ * KNOWN RED at Harn v0.10.127 and v0.10.128, and not because of Burin: the
+ * reviewer closure is supplied and typed correctly at the dispatch boundary on
+ * both dispatch routes, and is never invoked. Tracked as harn#7982. The
+ * decider name this asserts arrives with harn#7973.
+ */
+pipeline test_auto_review_resolver_reaches_dispatch(harness: Harness) {
+  with_scenario(
+    harness,
+    turn_scenario({approval_resolver: "auto_review"}, harness.fs.cwd()),
+    { _ ->
+      const session = "approval-resolver-review-" + harness.random.uuid()
+      const _ = run_turn(
+        harness,
+        {session_id: session},
+        "Run `echo reviewed` in the project root.",
+        "agent",
+      )
+      const activity = permission_activity(harness.agent, session)
+      const deciders = activity.map({ row -> row.decider }).to_list()
+      assert(
+        len(activity) == 1 && permission_rule_fired(activity[0], "test-ask-before-running"),
+        "the intended ask rule must fire: ${json_stringify(activity)}",
+      )
+      assert(
+        contains(deciders, REVIEWER_DECIDER),
+        "a turn requesting auto-review must record " + REVIEWER_DECIDER
+          + " as the decider on the refused call; recorded instead: "
+          + json_stringify(deciders),
+      )
+      assert_eq(
+        len(
+          harness.llm.mock_calls().filter({ call -> call.mock_scope == "agent.approval_review" })
+            .to_list(),
+        ),
+        1,
+        "the approving reviewer must actually be called",
+      )
+      assert_eq(
+        len(reviewed_process_calls(harness.testing)),
+        1,
+        "approval must reach the prepared command handler",
+      )
+    },
+  )
+}
+
+/**
+ * NEGATIVE CONTROL: the identical turn with the default `host` resolver records
+ * no verdict. Without this the arm above passes on a build that reviews every
+ * call regardless of the requested resolver, which would be its own defect.
+ */
+pipeline test_default_resolver_consults_no_reviewer(harness: Harness) {
+  with_scenario(
+    harness,
+    turn_scenario({approval_resolver: "host"}, harness.fs.cwd()),
+    { _ ->
+      const session = "approval-resolver-host-" + harness.random.uuid()
+      const _ = run_turn(
+        harness,
+        {session_id: session},
+        "Run `echo reviewed` in the project root.",
+        "agent",
+      )
+      const activity = permission_activity(harness.agent, session)
+      const deciders = activity.map({ row -> row.decider }).to_list()
+      assert(
+        len(activity) == 1 && permission_rule_fired(activity[0], "test-ask-before-running"),
+        "the control must reach the same ask rule: ${json_stringify(activity)}",
+      )
+      assert(
+        !contains(deciders, REVIEWER_DECIDER),
+        "the default resolver is a person; nothing may be auto-reviewed without being asked for",
+      )
+      assert_eq(
+        len(
+          harness.llm.mock_calls().filter({ call -> call.mock_scope == "agent.approval_review" })
+            .to_list(),
+        ),
+        0,
+        "the person-only resolver must not call the reviewer",
+      )
+      assert_eq(
+        len(reviewed_process_calls(harness.testing)),
+        0,
+        "an unanswered ask must not execute the prepared command",
+      )
+      assert(
+        contains(deciders, UNAVAILABLE_DECIDER),
+        "the control must reach the refusal it is controlling for; recorded instead: "
+          + json_stringify(deciders),
+      )
+    },
+  )
+}
+
+/**
+ * The canonical host spelling projected by production is a valid resolver.
+ * Omission remains accepted for direct Harn callers, but is not the product
+ * path this control exists to cover.
+ */
+pipeline test_explicit_host_resolver_is_accepted() {
+  assert(
+    requested_approval_resolver({approval_resolver: "host"}) == "host",
+    "the production default must not be rejected as an unknown resolver",
+  )
+}
+
+/** A new host spelling must not silently weaken itself to the human default. */
+pipeline test_unknown_resolver_fails_closed(harness: Harness) {
+  const error = try {
+    const _ = requested_approval_resolver({approval_resolver: "future-reviewer"})
+    "accepted"
+  } catch (caught) {
+    to_string(caught)
+  }
+  assert(
+    contains(error, "approval_resolver_invalid") && contains(error, "future-reviewer"),
+    "an unknown resolver must retain its spelling in a typed refusal; got " + error,
+  )
+}
+
+/**
+ * The reviewer calls the run's own model route (#9214).
+ *
+ * With no route, Harn's reviewer used its global default provider. A run holds
+ * a credential only for the route it started on, so every review on any other
+ * route failed authentication and `--approve auto-review` refused every tool
+ * call. The scripted scenarios above cannot see this: mocked calls need no
+ * credential and the mock log records no route.
+ *
+ * FALSIFIER: drop the `reviewer` key from `burin_approval_review_policy` and
+ * the first assertion fails.
+ */
+pipeline test_reviewer_uses_the_runs_selected_route(harness: Harness) {
+  const policy = burin_approval_review_policy(
+    harness.fs,
+    {selected_provider: "openai", selected_model: "gpt-5.6-luna"},
+  )
+  assert(
+    policy?.reviewer?.model == "openai:gpt-5.6-luna",
+    "the reviewer must call the route the run holds a credential for; got "
+      + json_stringify(policy?.reviewer),
+  )
+  assert(
+    burin_approval_reviewer_route(
+      {selected_provider: "openai", selected_model: "openai:gpt-5.6-luna"},
+    )
+      == "openai:gpt-5.6-luna",
+    "a model already qualified by its provider is not qualified twice",
+  )
+  assert(
+    burin_approval_reviewer_route({selected_provider: "auto", selected_model: "local:qwen"})
+      == "local:qwen",
+    "the auto provider leaves routing to the model selector",
+  )
+  assert(
+    burin_approval_review_policy(harness.fs, {})?.reviewer == nil,
+    "a run with no selected model names no reviewer route rather than an empty one",
+  )
+}

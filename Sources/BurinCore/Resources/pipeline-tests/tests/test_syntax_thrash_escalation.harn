@@ -1,0 +1,165 @@
+// test_syntax_thrash_escalation.harn
+//
+// Regression proofs for the syntax-thrash -> full-file-rewrite escalation
+// (zig e91 forensics). The dominant failure in the scoreable zig FAILs is a
+// syntax-gate rejection loop: the ast-check gate (the authoritative post-edit
+// parse-reject, armed ON in the wave) rejects malformed incremental edits up to
+// 25 times in a row on the SAME file, the model never takes the reject
+// message's own "rewrite the whole file" advice, and it thrashes line-range
+// patches until the budget is exhausted.
+//
+// Two things had to be true for the escalation to bite, both pinned here:
+//   1. the authoritative post-edit parse-reject rejection (reason_code
+//      `authoritative_parse_regression`) must land in the `syntax_error`
+//      rejection family, not the catch-all `other` class — otherwise the
+//      escalation keyed on the syntax family would be INERT for exactly the
+//      dominant gate;
+//   2. after N consecutive syntax-gate rejections on the same file (N reuses
+//      EDIT_REJECTION_LOOP_THRESHOLD = 2), with `agent.feedback_enrichment` ON,
+//      the loop-detector escalates from the generic anchor-strategy nudge to a
+//      steer that LEADS with the whole-file rewrite instruction, embeds the
+//      file's current full content so the model can rewrite without re-reading,
+//      and emits a typed `syntax_thrash_escalation` receipt so the firing is
+//      meter-falsifiable. Flag OFF and non-syntax classes keep base behavior.
+import { with_temp_dir } from "std/testing"
+import {
+  fresh_tool_outcome_test_session,
+  tool_outcome_event_router,
+  tool_outcome_feedbacks_for,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+import {
+  tool_result_edit_failure_receipt_prefix,
+  tool_result_edit_failure_receipt_schema,
+  tool_result_edit_rejection_class,
+} from "../../pipelines/lib/tools/result-classify"
+
+fn pin_feedback_enrichment(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set("burin.feedback_enrichment.test_variant_override", variant)
+  return nil
+}
+
+/**
+ * The model-facing text a real authoritative post-edit parse-reject returns:
+ * a rolled-back rejection carrying the typed failure receipt whose reason_code
+ * is `authoritative_parse_regression`.
+ */
+fn parse_reject_text(harness: Harness, path: string) -> string {
+  const receipt = {
+    schema: tool_result_edit_failure_receipt_schema(harness),
+    path: path,
+    action: "exact_patch",
+    phase: "post_edit_parse_reject",
+    reason_code: "authoritative_parse_regression",
+    detector: "authoritative_parse_regression",
+    mutated: "no",
+    rollback: "completed",
+    recovery_verb: "read_current_file_then_repair_reported_error",
+    facts: {},
+  }
+  return "Error: [Edit rejected] authoritative syntax check for python (tree-sitter) found a new error at L5: expected ')'. Your edit was NOT applied to ${path}. Fix the issue and retry.\n\n${tool_result_edit_failure_receipt_prefix(harness)} ${json_stringify(receipt)}"
+}
+
+fn emit_reject_turn(
+  harness: Harness,
+  session_id: string,
+  idx: int,
+  path: string,
+  text: string,
+) -> nil {
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {
+      type: "tool_call",
+      tool_call_id: "reject_${to_string(idx)}",
+      tool_name: "edit",
+      kind: "edit",
+      raw_input: {action: "exact_patch", path: path, old_string: "a", new_string: "b"},
+    },
+  )
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {
+      type: "tool_call_update",
+      tool_call_id: "reject_${to_string(idx)}",
+      tool_name: "edit",
+      status: "completed",
+      raw_output: {text: text},
+    },
+  )
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {type: "iteration_end", iteration: idx, iteration_info: {tool_count: 1, text: ""}},
+  )
+  return nil
+}
+
+fn emit_syntax_reject_turn(harness: Harness, session_id: string, idx: int, path: string) -> nil {
+  return emit_reject_turn(harness, session_id, idx, path, parse_reject_text(harness, path))
+}
+
+pipeline test_authoritative_parse_regression_joins_syntax_family(harness: Harness, task: any) {
+  // FAIL-ON-MAIN: on main `authoritative_parse_regression` is unmapped and
+  // classifies as `other`, so the syntax-family escalation would never see the
+  // dominant wave gate.
+  const body = parse_reject_text(harness, "src/main.zig")
+  assert(
+    tool_result_edit_rejection_class(harness, "edit", "edit", body) == "syntax_error",
+    "the authoritative post-edit parse-reject must classify in the syntax-gate family; got ${tool_result_edit_rejection_class(harness, "edit", "edit", body)}",
+  )
+}
+
+pipeline test_syntax_thrash_off_keeps_generic_edit_rejection_loop(harness: Harness, task: any) {
+  const sid = "syntax_thrash_off"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  // agent.feedback_enrichment defaults OFF; the escalation must stay dark and
+  // the base behavior byte-identical.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "widget.py")
+      harness.fs.write_text(path, "def widget(:\n    return 1\n")
+      emit_syntax_reject_turn(harness, sid, 1, path)
+      emit_syntax_reject_turn(harness, sid, 2, path)
+      const feedbacks = tool_outcome_feedbacks_for(harness.runtime, sid)
+      assert(len(feedbacks) == 1, "the generic edit_rejection_loop still fires once")
+      const fb = feedbacks[0] ?? {}
+      assert(
+        to_string(fb?.kind) == "edit_rejection_loop",
+        "flag OFF keeps the generic kind, not the rewrite steer; got ${to_string(fb?.kind)}",
+      )
+      assert(
+        to_string(fb?.message ?? "").contains("Repeated edit rejection"),
+        "the generic message is unchanged when the flag is OFF",
+      )
+    },
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}
+
+pipeline test_non_syntax_rejection_does_not_syntax_thrash_escalate(harness: Harness, task: any) {
+  const sid = "syntax_thrash_nonsyntax"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  pin_feedback_enrichment(harness.runtime, "on")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "widget.py")
+      harness.fs.write_text(path, "x = 1\n")
+      const anchor_text =
+        "Error: anchor not found. Your edit was NOT applied to ${path}. Fix the issue and retry."
+      emit_reject_turn(harness, sid, 1, path, anchor_text)
+      emit_reject_turn(harness, sid, 2, path, anchor_text)
+      const feedbacks = tool_outcome_feedbacks_for(harness.runtime, sid)
+      assert(len(feedbacks) == 1, "an anchor rejection loop still escalates once")
+      assert(
+        to_string(feedbacks[0]?.kind) == "edit_rejection_loop",
+        "a non-syntax rejection class must NOT trigger the whole-file rewrite steer; got ${to_string(feedbacks[0]?.kind)}",
+      )
+    },
+  )
+  pin_feedback_enrichment(harness.runtime, nil)
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}

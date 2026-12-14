@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "comment": "Mined spans that break the no-silent-loss invariant at the current harn pin, each with the reason it is tolerated and the issue that owns it. Rows are keyed by content digest so they can never retarget onto a different span. The rung fails on any row that has started passing or whose digest has left the corpus, so a row cannot outlive the defect it describes. Generated spans are NOT listed here; they are ratcheted per shape in mutation-baseline.json.",
+  "entries": []
+}

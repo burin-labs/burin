@@ -1,0 +1,9 @@
+{
+  "privacy": {
+    "inferenceReach": "hostedOpenWeight",
+    "allowTrainingDiscounts": false
+  },
+  "activationTelemetry": {
+    "optIn": true
+  }
+}

@@ -1,0 +1,2 @@
+
+Diagnostic: command starts by changing into `{{ target }}`, which looks like a synthetic benchmark cwd. Burin already runs `run(...)` commands{{ root_note }}; rerun the verifier without `cd {{ target }}`.

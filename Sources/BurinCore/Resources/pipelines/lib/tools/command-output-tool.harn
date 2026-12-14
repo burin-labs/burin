@@ -1,0 +1,62 @@
+import { ToolRegistry } from "std/tools"
+import { TOOL_HANDLER_OUTPUT_SCHEMA } from "../types/tool-handler-result"
+import {
+  read_command_output_path_description,
+  read_command_output_tool_description,
+} from "./surface-descriptions"
+import { typed_read_command_output_handler } from "./typed-surface-handlers"
+
+/** Register the line and byte reader for captured command artifacts. */
+pub fn define_command_output_tool(registry: ToolRegistry, tools: HarnessTools) -> ToolRegistry {
+  return tool_define(
+    registry,
+    "read_command_output",
+    read_command_output_tool_description(),
+    {
+      compact: true,
+      namespace: "read",
+      executor: "harn",
+      handler: { args -> typed_read_command_output_handler(tools, args) },
+      parameters: {
+        path: {
+          type: "string",
+          description: read_command_output_path_description(),
+          required: false,
+        },
+        handle_id: {
+          type: "string",
+          description: "Background command handle returned by `run({ background: true })`.",
+          required: false,
+        },
+        command_id: {
+          type: "string",
+          description: "Command id returned by a prior run result.",
+          required: false,
+        },
+        offset: {
+          type: "number",
+          description: "1-based start line. Defaults to 1.",
+          required: false,
+        },
+        limit: {
+          type: "number",
+          description: "Number of lines to read, capped at 500. Defaults to 120.",
+          required: false,
+        },
+        byte_offset: {
+          type: "number",
+          description:
+            "Zero-based byte offset for a byte-range read, including within a long line.",
+          required: false,
+        },
+        byte_limit: {
+          type: "number",
+          description:
+            "Bytes to read, capped at 16000. Partial UTF-8 characters at range edges may be replaced; overlap pages by 3 bytes to recover them.",
+          required: false,
+        },
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+}

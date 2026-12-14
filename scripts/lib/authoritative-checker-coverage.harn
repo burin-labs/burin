@@ -1,0 +1,575 @@
+import { command_run } from "std/command"
+import { which } from "std/os"
+import { host_ast_parse_errors } from "../../Sources/BurinCore/Resources/pipelines/lib/host/ast"
+
+fn coverage_case(id: string, probe: string, count: int, note: string) -> dict {
+  return {id: id, probe: probe, count: count, note: note}
+}
+
+pub fn authoritative_coverage_cases() -> list<dict> {
+  return [
+    coverage_case(
+      "batch_parse_reject_swift",
+      "swiftc_parse",
+      3,
+      "batch-aware parse-reject tests that call swiftc -parse",
+    ),
+    coverage_case(
+      "batch_postcondition_go",
+      "go_ast_grammar",
+      2,
+      "batch-aware structured postcondition tests that require Go AST support",
+    ),
+  ]
+}
+
+/**
+ * Wall-clock budget for ONE availability probe. This is a HANG backstop, not a
+ * perf policy: a cold `swiftc`/`clang++` on a loaded runner is legitimately
+ * slow, and when this budget bites the probe does not fail loudly — it reports
+ * the toolchain as unavailable, which skips every case behind it into a green
+ * tick. A thin budget here buys nothing and silently deletes coverage, so keep
+ * it far above the worst honest run.
+ *
+ * It did not. At 60s this bit an honest run by 112ms — `swiftc -parse` on a
+ * cold loaded runner measured `status=timed_out exit=-1 after=60112ms`, which
+ * dropped `batch_parse_reject_swift`'s 3 cases and turned a green branch red on
+ * a toolchain that was installed and working. The rule above was right; the
+ * number was set by taste and never measured against it.
+ *
+ * 300s is a backstop, not a target: nothing honest is expected to approach it,
+ * and the containing job's own timeout bounds a genuine hang regardless, so the
+ * cost of being generous here is zero and the cost of being tight is deleted
+ * coverage. `probe_duration_note` now records what every SUCCESSFUL probe cost,
+ * so the next person to ask whether this number is right can read the answer
+ * instead of guessing again.
+ */
+fn probe_timeout_ms() -> int {
+  return 300000
+}
+
+/**
+ * How a probe knows what it knows.
+ *
+ * `run_command` reports a missing binary as `spawn_failed`, a deadline kill as
+ * `timed_out`, and a policy refusal as `blocked` — and every one of them
+ * arrives as `success: false` with EMPTY output. So a probe that reads only
+ * `success` cannot tell `absent` (a fact about the environment, and the only
+ * defensible reason to skip a case) from `timed_out`/`blocked`/`failed` (the
+ * probe could not tell). Collapsing them is how a timeout gets laundered into
+ * "toolchain not installed" and a real test turns into a PASS that never ran.
+ */
+pub fn authoritative_probe_outcome(child: dict) -> string {
+  if child?.success ?? false {
+    return "available"
+  }
+  const status = to_string(child?.status ?? "")
+  if (child?.timed_out ?? false) || status == "timed_out" || status == "killed" {
+    return "timed_out"
+  }
+  if status == "spawn_failed" || (to_int(child?.exit_code) ?? 0) == 127 {
+    return "absent"
+  }
+  if status == "blocked" || status == "consent_denied" {
+    return "blocked"
+  }
+  return "failed"
+}
+
+/**
+ * Classify only the typed process-spawn error that proves the requested
+ * executable could not be found. Every other thrown value is indeterminate:
+ * permission and policy failures establish nothing about tool availability,
+ * and untyped runtime failures cannot be safely interpreted.
+ */
+pub fn authoritative_probe_error_outcome(error: any) -> string {
+  if type_of(error) != "dict" {
+    return "rejected"
+  }
+  const family = to_string(error?.error ?? "")
+  const operation = to_string(error?.operation ?? "")
+  const kind = to_string(error?.kind ?? "")
+  if family == "io_error" && operation == "process_spawn" && kind == "not_found" {
+    return "absent"
+  }
+  return "rejected"
+}
+
+/** Human phrase for a non-available outcome. Only `absent` is a benign fact. */
+fn probe_outcome_phrase(outcome: string) -> string {
+  if outcome == "absent" {
+    return "not installed"
+  }
+  if outcome == "timed_out" {
+    return "probe timed out, so availability is UNKNOWN"
+  }
+  if outcome == "blocked" {
+    return "probe blocked by policy, so availability is UNKNOWN"
+  }
+  return "probe ran but failed, so availability is UNKNOWN"
+}
+
+/**
+ * What a successful probe cost, and whether that is close enough to the backstop
+ * to act on.
+ *
+ * Returns "" when the runtime reported no duration, because inventing a number
+ * would be worse than omitting one. A probe past half the budget is reported on
+ * the GREEN run: the alternative is finding out when it crosses the line and
+ * silently converts installed toolchains into skipped cases.
+ */
+pub fn probe_duration_note(child: dict) -> string {
+  const ms = to_int(child?.duration_ms) ?? -1
+  if ms < 0 {
+    return ""
+  }
+  const budget = probe_timeout_ms()
+  if ms * 2 >= budget {
+    return " (probe ${to_string(ms)}ms — over half the ${to_string(budget)}ms backstop; raise it before it starts skipping cases)"
+  }
+  return " (probe ${to_string(ms)}ms)"
+}
+
+/**
+ * Run one availability probe. Exposed so the wiring can be tested against a real
+ * child process: `probe_duration_note` being correct is worth nothing if the
+ * available path does not call it, and a unit test of the note alone cannot tell
+ * the difference.
+ */
+pub fn command_probe(
+  tools: HarnessTools,
+  id: string,
+  argv: list<string>,
+  ok_reason: string,
+  skip_reason: string,
+) -> dict {
+  const child = try {
+    command_run(
+      tools,
+      {argv: argv, capture: {max_inline_bytes: 200000}},
+      {timeout_ms: probe_timeout_ms()},
+    )
+  } catch (err) {
+    const outcome = authoritative_probe_error_outcome(err)
+    if outcome == "absent" {
+      return {
+        id: id,
+        available: false,
+        outcome: outcome,
+        reason: "${skip_reason} (${probe_outcome_phrase(outcome)})",
+        detail: to_string(err),
+      }
+    }
+    return {
+      id: id,
+      available: false,
+      outcome: "rejected",
+      reason: skip_reason + " (probe command rejected, so availability is UNKNOWN)",
+      detail: to_string(err),
+    }
+  }
+  const outcome = authoritative_probe_outcome(child)
+  const output = trim(to_string(child?.combined ?? ""))
+  if outcome == "available" {
+    // Say what the probe COST, not just that it passed. The duration is only
+    // recorded on the failure path below, so every green run measured the one
+    // number that sizes `probe_timeout_ms` and then discarded it — which is why
+    // that budget was a guess, and why the guess was 112ms short of an honest
+    // `swiftc`. A passing probe near the backstop is the only warning available
+    // before it starts deleting cases.
+    return {
+      id: id,
+      available: true,
+      outcome: outcome,
+      reason: ok_reason + probe_duration_note(child),
+      detail: output,
+    }
+  }
+  // Keep the raw signal on the row: `status`/`exit`/`after` are what separate a
+  // toolchain the image dropped from one whose probe merely ran out of budget,
+  // and the difference is invisible from `success` alone.
+  const evidence = "status=${to_string(child?.status ?? "")}"
+    + " exit=${to_string(child?.exit_code ?? "")}"
+    + " after=${to_string(child?.duration_ms ?? "")}ms"
+  return {
+    id: id,
+    available: false,
+    outcome: outcome,
+    reason: "${skip_reason} (${probe_outcome_phrase(outcome)}; ${evidence})",
+    detail: output,
+  }
+}
+
+/**
+ * An IN-PROCESS grammar probe. Unlike the command probes there is no child to
+ * time out or fail to spawn: either this binary was built with the grammar or
+ * it was not, so an unsupported grammar is a plain `absent` — the one outcome a
+ * skipped case is entitled to. It still has to SAY so; an outcome left blank
+ * would read as "we never established anything", which is the whole failure
+ * this classification exists to prevent.
+ */
+fn grammar_probe(id: string, ast: dict, label: string) -> dict {
+  const supported = ast?.supported ?? false
+  return {
+    id: id,
+    available: supported,
+    outcome: supported ? "available" : "absent",
+    reason:
+      supported ? "${label} is available" : "${label} unavailable (not built into this binary)",
+    detail: json_stringify(ast ?? {}),
+  }
+}
+
+fn write_probe(fs: HarnessFs, path: string, body: string) -> string {
+  fs.write_text(path, body)
+  return path
+}
+
+/**
+ * The command-backed checker roster. Both the functional coverage probe and
+ * the runner-local presence receipt consume this table so a new checker cannot
+ * silently appear in one report but not the other.
+ */
+pub fn authoritative_command_probe_specs() -> list<dict> {
+  return [
+    {
+      id: "swiftc_parse",
+      binary: "swiftc",
+      arguments: ["-parse"],
+      fixture: "swift",
+      ok_reason: "swiftc -parse is available",
+      skip_reason: "swiftc -parse unavailable",
+    },
+  ]
+}
+
+fn authoritative_grammar_probes(ast: HarnessAst) -> list<dict> {
+  const zig_ast = host_ast_parse_errors(ast, "pub fn f() void {}\n", "zig")
+  const go_ast = host_ast_parse_errors(ast, "package p\nfunc f() int {\n\treturn 1\n}\n", "go")
+  return [
+    grammar_probe("zig_ast_grammar", zig_ast ?? {}, "Zig AST grammar"),
+    grammar_probe("go_ast_grammar", go_ast ?? {}, "Go AST grammar"),
+  ]
+}
+
+fn command_probe_from_spec(tools: HarnessTools, spec: dict, fixtures: dict) -> dict {
+  const fixture = to_string(fixtures[to_string(spec?.fixture ?? "")] ?? "")
+  const argv = [to_string(spec?.binary ?? "")] + (spec?.arguments ?? []) + [fixture]
+  return command_probe(
+    tools,
+    to_string(spec?.id ?? ""),
+    argv,
+    to_string(spec?.ok_reason ?? ""),
+    to_string(spec?.skip_reason ?? ""),
+  )
+}
+
+/** A cheap PATH lookup, deliberately distinct from functional coverage. */
+pub fn command_presence_probe(
+  harness: {system: HarnessSystem, tools: HarnessTools},
+  spec: dict,
+) -> dict {
+  const binary = to_string(spec?.binary ?? "")
+  const resolved = which(harness.tools, harness.system, binary)
+  return {
+    id: to_string(spec?.id ?? ""),
+    kind: "command",
+    binary: binary,
+    available: resolved != nil,
+    outcome: resolved != nil ? "available" : "absent",
+    path: resolved,
+  }
+}
+
+/**
+ * Runner-local checker evidence without cold-starting the compiler. This is
+ * a presence receipt, not a coverage claim: only
+ * `run_authoritative_coverage_probes` executes the real parser modes.
+ */
+pub fn run_authoritative_presence_probes(harness: Harness) -> list<dict> {
+  let probes = []
+  for spec in authoritative_command_probe_specs() {
+    probes = probes + [command_presence_probe(pick(harness, ["system", "tools"]), spec)]
+  }
+  for probe in authoritative_grammar_probes(harness.ast) {
+    probes = probes
+      + [
+        {
+          id: probe?.id ?? "",
+          kind: "in_process_grammar",
+          binary: nil,
+          available: probe?.available ?? false,
+          outcome: probe?.outcome ?? "",
+          path: nil,
+        },
+      ]
+  }
+  return probes
+}
+
+pub fn summarize_authoritative_presence(probes: list<dict>) -> dict {
+  let available = 0
+  for probe in probes {
+    if probe?.available ?? false {
+      available = available + 1
+    }
+  }
+  return {
+    schema: "burin.authoritative_checker_presence.v1",
+    probe_count: len(probes),
+    available_count: available,
+    absent_count: len(probes) - available,
+    probes: probes,
+  }
+}
+
+pub fn render_authoritative_presence_markdown(receipt: dict) -> string {
+  let lines = [
+    "### Runner-local authoritative-checker presence",
+    "",
+    "Available probes: ${to_string(receipt?.available_count ?? 0)} / ${to_string(receipt?.probe_count ?? 0)}.",
+    "",
+    "| Probe | Kind | Available | Resolved path |",
+    "| --- | --- | --- | --- |",
+  ]
+  for probe in receipt?.probes ?? [] {
+    lines = lines
+      + [
+        "| "
+          + to_string(probe?.id ?? "")
+          + " | "
+          + to_string(probe?.kind ?? "")
+          + " | "
+          + to_string(probe?.available ?? false)
+          + " | "
+          + replace(to_string(probe?.path ?? ""), "|", "\\|")
+          + " |",
+      ]
+  }
+  return join(lines, "\n") + "\n"
+}
+
+pub fn run_authoritative_coverage_probes(harness: Harness, root: string = "") -> list<dict> {
+  const probe_root = if trim(root) != "" {
+    root
+  } else {
+    path_join(
+      harness.fs.cwd(),
+      ".build",
+      "harn-tests",
+      "authoritative-coverage-probes-" + harness.random.uuid(),
+    )
+  }
+  if harness.fs.exists(probe_root) {
+    harness.fs.delete(probe_root)
+  }
+  harness.fs.mkdir(probe_root, true)
+  const fixtures = {
+    swift: write_probe(
+      harness.fs,
+      path_join(probe_root, "Probe.swift"),
+      "import Foundation\nlet x = 1\n",
+    ),
+  }
+  let probes = authoritative_grammar_probes(harness.ast)
+  for spec in authoritative_command_probe_specs() {
+    probes = probes + [command_probe_from_spec(harness.tools, spec, fixtures)]
+  }
+  return probes
+}
+
+/** The probe that reported on `id`, or nil when nothing probed it at all. */
+fn probe_by_id(probes: list<dict>, id: string) -> dict? {
+  for probe in probes {
+    if to_string(probe?.id ?? "") == id {
+      return probe
+    }
+  }
+  return nil
+}
+
+pub fn summarize_authoritative_coverage(cases: list<dict>, probes: list<dict>) -> dict {
+  let total = 0
+  let covered = 0
+  let skipped = 0
+  let rows = []
+  for item in cases {
+    const count = to_int(item?.count) ?? 0
+    const probe_id = to_string(item?.probe ?? "")
+    const probe = probe_by_id(probes, probe_id)
+    const available = probe?.available ?? false
+    // A case whose probe nobody ran is not "the toolchain is absent" — it is a
+    // case nothing measured, so it must never read as a benign skip.
+    const outcome = if probe == nil {
+      "missing"
+    } else {
+      to_string(probe?.outcome ?? "")
+    }
+    total = total + count
+    if available {
+      covered = covered + count
+    } else {
+      skipped = skipped + count
+    }
+    rows = rows
+      + [
+        {
+          id: item?.id ?? "",
+          probe: probe_id,
+          count: count,
+          status: available ? "covered" : "skipped",
+          outcome: outcome,
+          reason: if probe == nil {
+            "probe missing"
+          } else {
+            to_string(probe?.reason ?? "")
+          },
+          note: item?.note ?? "",
+        },
+      ]
+  }
+  return {
+    schema: "burin.authoritative_checker_coverage.v1",
+    total_cases: total,
+    covered_cases: covered,
+    skipped_cases: skipped,
+    probes: probes,
+    rows: rows,
+  }
+}
+
+/**
+ * Required probe ids that no probe reports on — i.e. typos. The whole gate is
+ * only as good as its requirement list, and a misspelled id quietly requires
+ * NOTHING: the cases it was meant to protect skip, the run stays green, and the
+ * mistake is invisible precisely because it looks like success. So an unknown
+ * requirement is an error about the gate's own configuration, not a finding
+ * about the environment.
+ */
+pub fn authoritative_coverage_unknown_requirements(summary: dict, required_probes: list) -> list {
+  const known = authoritative_coverage_probe_ids(summary)
+  let unknown = []
+  for id in required_probes {
+    if !known.contains(to_string(id)) {
+      unknown = unknown + [to_string(id)]
+    }
+  }
+  return unknown
+}
+
+/** Every probe id this summary reports on — the vocabulary `--require` accepts. */
+pub fn authoritative_coverage_probe_ids(summary: dict) -> list {
+  let ids = []
+  for probe in summary?.probes ?? [] {
+    ids = ids + [to_string(probe?.id ?? "")]
+  }
+  return ids
+}
+
+/**
+ * True when a skipped row's probe never established whether the toolchain is
+ * there. `absent` is a FACT about the environment and the only defensible
+ * reason to skip a case; a timed-out, blocked, failed or never-run probe means
+ * we do not know — and "we do not know" must never buy a green tick, whether or
+ * not the toolchain happens to be required here.
+ */
+fn row_is_indeterminate(row: dict) -> bool {
+  return to_string(row?.outcome ?? "") != "absent"
+}
+
+fn row_is_skipped(row: dict) -> bool {
+  return to_string(row?.status ?? "") == "skipped"
+}
+
+/**
+ * The rows a `--check` run must reject, i.e. cases that reported PASS without
+ * running for a reason this environment is not entitled to shrug off. Two
+ * independent grounds:
+ *
+ * 1. The probe is REQUIRED and the toolchain is absent. Required means "this
+ *    environment provisions it, so its absence is a broken environment, not a
+ *    fact of life" — CI requires exactly what it installs.
+ * 2. The probe is INDETERMINATE, required or not. A skip is only honest when we
+ *    positively established the toolchain is missing; a probe that timed out
+ *    proves nothing about the toolchain and everything about the probe, and
+ *    downgrading that to "not installed" is precisely how a real test decays
+ *    into a green tick.
+ *
+ * An empty requirement list stays report-only for ground 1 (a local run without
+ * a compiler is fine) but NOT for ground 2 — indeterminacy is never fine.
+ *
+ * Pure, so the CLI's verdict is testable without installing or hiding a compiler.
+ */
+pub fn authoritative_coverage_check_failures(summary: dict, required_probes: list) -> list<dict> {
+  let failures = []
+  for row in summary?.rows ?? [] {
+    if !row_is_skipped(row) {
+      continue
+    }
+    if required_probes.contains(to_string(row?.probe ?? "")) || row_is_indeterminate(row) {
+      failures = failures + [row]
+    }
+  }
+  return failures
+}
+
+/**
+ * Skipped rows this run is entitled to tolerate: the toolchain is provably
+ * absent and nothing here claimed to provision it. Still reported — an
+ * opportunistic toolchain that vanishes silently is how a suite drifts into
+ * proving nothing — but not fatal. Disjoint from `check_failures` by
+ * construction, so nothing is both warned about and rejected.
+ */
+pub fn authoritative_coverage_unrequired_skips(summary: dict, required_probes: list) -> list<dict> {
+  let skips = []
+  for row in summary?.rows ?? [] {
+    if !row_is_skipped(row) {
+      continue
+    }
+    if !required_probes.contains(to_string(row?.probe ?? "")) && !row_is_indeterminate(row) {
+      skips = skips + [row]
+    }
+  }
+  return skips
+}
+
+fn markdown_status(status: string) -> string {
+  if status == "covered" {
+    return "covered"
+  }
+  return "skipped"
+}
+
+pub fn render_authoritative_coverage_markdown(summary: dict) -> string {
+  let lines = [
+    "### Authoritative-checker coverage",
+    "",
+    "Covered cases: "
+      + to_string(summary?.covered_cases ?? 0)
+      + " / "
+      + to_string(summary?.total_cases ?? 0)
+      + "; skipped cases: "
+      + to_string(summary?.skipped_cases ?? 0)
+      + ".",
+    "",
+    "| Case group | Probe | Cases | Status | Reason |",
+    "| --- | --- | ---: | --- | --- |",
+  ]
+  for row in summary?.rows ?? [] {
+    lines = lines
+      + [
+        "| "
+          + to_string(row?.id ?? "")
+          + " | "
+          + to_string(row?.probe ?? "")
+          + " | "
+          + to_string(row?.count ?? 0)
+          + " | "
+          + markdown_status(to_string(row?.status ?? ""))
+          + " | "
+          + replace(to_string(row?.reason ?? ""), "|", "\\|")
+          + " |",
+      ]
+  }
+  return join(lines, "\n") + "\n"
+}

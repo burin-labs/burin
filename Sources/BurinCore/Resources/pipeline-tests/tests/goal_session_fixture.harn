@@ -1,0 +1,32 @@
+// Test fixtures for the session goal. The goal lives in the session's canonical
+// journal; `set_session_goal` enters that session's run for a write from outside it.
+import { clear_session_goal, set_session_goal } from "../../pipelines/lib/agent/session_goal"
+
+/** Open the session once so the goal outlives each fixture run. */
+fn open_goal_session(agent: HarnessAgent, session_id: string) -> nil {
+  if !agent.exists(session_id) {
+    agent.open(session_id)
+  }
+  return nil
+}
+
+/** Set a session goal from a test, outside any turn. */
+pub fn seed_session_goal(
+  agent: HarnessAgent,
+  session_id: string,
+  objective: string,
+  options: dict = {},
+) -> dict {
+  return set_session_goal(agent, session_id, objective, options)
+}
+
+/** Clear a session goal from a test, outside any turn. */
+pub fn reset_session_goal(agent: HarnessAgent, session_id: string) -> bool {
+  return clear_session_goal(agent, session_id)
+}
+
+/** Run `body` as a turn does, inside the session's prepared run, so it may change the goal. */
+pub fn in_goal_run(agent: HarnessAgent, session_id: string, body: any) -> any {
+  open_goal_session(agent, session_id)
+  return agent.with_run(session_id, {session_id: session_id}, body)
+}

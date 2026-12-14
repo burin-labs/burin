@@ -1,0 +1,216 @@
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import { define_connected_service_tools } from "../../pipelines/lib/integrations/assistant-tools"
+import { projected_connector_services } from "../../pipelines/lib/integrations/connector-manifest"
+import {
+  projected_connector_description,
+  read_connected_service,
+} from "../../pipelines/lib/integrations/connector-tools"
+import { workspace_gated_tool_names } from "../../pipelines/lib/runtime/assistant"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+
+/**
+ * A connector Burin has never heard of.
+ *
+ * Deliberately a provider with no entry in ASSISTANT_SERVICE_CAPABILITIES and
+ * no hand-written tools module: if these tests pass with this fixture, the
+ * projection is genuinely driven by the manifest rather than by a list someone
+ * remembered to update (bc#6296).
+ */
+fn gitlab_service() -> dict {
+  return {
+    provider: "gitlab",
+    name: "GitLab",
+    description: "Review merge requests and pipelines.",
+    operations: [
+      {
+        id: "merge_requests.list",
+        capability: "code_review.research",
+        purpose: "List open merge requests for a project.",
+        effect: "read",
+        environments: ["live"],
+        parameters: [],
+      },
+      {
+        id: "pipelines.list",
+        capability: "ci.research",
+        purpose: "List recent pipeline runs.",
+        effect: "read",
+        environments: ["live"],
+        parameters: [
+          {
+            name: "project_id",
+            description: "Project the pipelines belong to.",
+            type: "string",
+            required: true,
+            allowed_values: [],
+          },
+          {
+            name: "status",
+            description: "Restrict to one run status.",
+            type: "string",
+            required: false,
+            allowed_values: ["success", "failed"],
+          },
+        ],
+      },
+      {
+        id: "merge_requests.merge",
+        capability: "code_review.write",
+        purpose: "Merge a merge request.",
+        effect: "consequential",
+        environments: ["live"],
+        parameters: [],
+      },
+    ],
+  }
+}
+
+fn assistant_input(services: dict, enabled: list<string>) -> dict {
+  return {
+    workspace: {mode: "assistant", projectToolsEnabled: false},
+    connected_services: {enabled: enabled, services: services},
+  }
+}
+
+fn pipeline_input_fixture(input: dict) -> CapabilityFixture {
+  return {capability: "runtime", method: "pipeline_input", result: input, repeat: true}
+}
+
+const ASSISTANT_BASE_TOOLS: list<string> = ["web_search", "ask_user", "look", "edit"]
+
+pipeline test_unknown_connector_reaches_the_agent_without_a_burin_change() {
+  const input = assistant_input({gitlab: gitlab_service()}, ["gitlab"])
+  const services = projected_connector_services(input)
+  assert(len(services) == 1, "an installed connector must project from its own manifest")
+  assert(services[0]?.provider == "gitlab")
+  assert(
+    workspace_gated_tool_names(ASSISTANT_BASE_TOOLS, input).contains("read_connected_service"),
+    "a projected connector must reach the assistant tool surface",
+  )
+  const description = projected_connector_description(services)
+  assert(description.contains("gitlab"), "the model must be told which service it can read")
+  assert(description.contains("merge_requests.list") && description.contains("pipelines.list"))
+  assert(
+    !description.contains("merge_requests.merge"),
+    "a consequential operation must not be offered on the generic read path",
+  )
+}
+
+pipeline test_projection_declines_what_it_cannot_govern() {
+  // A connector whose every operation changes something has no generic path:
+  // consequential work needs the governed exact-action route, which still
+  // requires a provider adapter.
+  const write_only = {
+    provider: "pager",
+    name: "Pager",
+    description: "Page an on-call engineer.",
+    operations: [
+      {id: "pages.create", capability: "oncall.page", effect: "consequential", parameters: []},
+    ],
+  }
+  const write_input = assistant_input({pager: write_only}, ["pager"])
+  assert(len(projected_connector_services(write_input)) == 0)
+  assert(
+    !workspace_gated_tool_names(ASSISTANT_BASE_TOOLS, write_input).contains(
+      "read_connected_service",
+    ),
+  )
+  // An effect this build cannot name is one whose blast radius it cannot
+  // reason about, so it must not be treated as a read.
+  const unknown_effect = {
+    provider: "ledger",
+    name: "Ledger",
+    operations: [
+      {id: "entries.list", capability: "ledger.research", effect: "advisory", parameters: []},
+    ],
+  }
+  assert(
+    len(projected_connector_services(assistant_input({ledger: unknown_effect}, ["ledger"]))) == 0,
+    "an unrecognized effect must fail safe to consequential",
+  )
+}
+
+pipeline test_projection_respects_admission_and_purpose_built_providers() {
+  // Declared by the registry but not admitted: the user turned it off.
+  const not_admitted = assistant_input({gitlab: gitlab_service()}, [])
+  assert(
+    len(projected_connector_services(not_admitted)) == 0,
+    "a service the user declined must not reach a tool surface through its manifest",
+  )
+  // Duffel is modeled by hand. Projecting it too would give the same provider
+  // two tool paths and two places to change its policy.
+  const duffel = {
+    provider: "duffel",
+    name: "Duffel",
+    operations: [
+      {id: "places.list", capability: "flights.research", effect: "read", parameters: []},
+    ],
+  }
+  const both = assistant_input({duffel: duffel, gitlab: gitlab_service()}, ["duffel", "gitlab"])
+  const providers =
+    projected_connector_services(both).map({ service -> service.provider }).to_list()
+  assert(providers == ["gitlab"], "a purpose-built provider must not be projected twice")
+  const names = workspace_gated_tool_names(ASSISTANT_BASE_TOOLS + ["find_flights"], both)
+  assert(
+    names.contains("find_flights") && names.contains("read_connected_service"),
+    "the purpose-built tools must keep working alongside the projection",
+  )
+}
+
+pipeline test_declared_parameters_are_optional_and_used_when_present() {
+  const description = projected_connector_description(
+    projected_connector_services(assistant_input({gitlab: gitlab_service()}, ["gitlab"])),
+  )
+  // An operation whose connector has not declared argument schemas yet must
+  // still project, and must say so rather than implying it takes no arguments.
+  assert(
+    description.contains("does not describe its arguments"),
+    "an undescribed operation must still be usable with free-form params",
+  )
+  // A declared schema must reach the model, including its allowed values.
+  assert(description.contains("project_id (string; required)"))
+  assert(description.contains("one of success, failed"))
+}
+
+pipeline test_dispatch_refuses_operations_the_manifest_never_declared(harness: Harness) {
+  const input = assistant_input({gitlab: gitlab_service()}, ["gitlab"])
+  const refused = with_capability_fixtures(
+    harness.testing,
+    [pipeline_input_fixture(input)],
+    fn() { return read_connected_service(
+      pick(harness, ["env", "net"]),
+      {service: "gitlab", operation: "merge_requests.merge"},
+    ) },
+  )
+  assert(
+    !refused.ok && refused.error.code == "operation_not_allowed",
+    "gating must hold at dispatch, not only in the description",
+  )
+  const unknown_service = with_capability_fixtures(
+    harness.testing,
+    [pipeline_input_fixture(input)],
+    fn() { return read_connected_service(
+      pick(harness, ["env", "net"]),
+      {service: "github", operation: "issues.list"},
+    ) },
+  )
+  assert(!unknown_service.ok && unknown_service.error.code == "operation_not_allowed")
+}
+
+pipeline test_projected_tool_is_registered_and_annotated(harness: Harness) {
+  const registry = with_capability_fixtures(
+    harness.testing,
+    [pipeline_input_fixture(assistant_input({gitlab: gitlab_service()}, ["gitlab"]))],
+    fn() { return define_connected_service_tools(harness, tool_registry()) },
+  )
+  const entry = registry.tools.filter({ candidate -> candidate.name == "read_connected_service" })
+    .to_list()[0]
+  assert(entry != nil, "the projection must register a tool contract")
+  assert(entry.parameters.service.enum == ["gitlab"])
+  assert(entry.parameters.operation.enum == ["merge_requests.list", "pipelines.list"])
+  assert(!entry.parameters.params.required, "params must stay optional")
+  assert(
+    tool_annotations_registry()?.read_connected_service?.side_effect_level == "network",
+    "every registered tool needs an annotation entry",
+  )
+}

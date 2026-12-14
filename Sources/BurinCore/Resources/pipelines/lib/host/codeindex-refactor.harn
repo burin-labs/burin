@@ -1,0 +1,229 @@
+// lib/host/codeindex-refactor.harn — transport and availability for the
+// harn-hostlib structural refactor builtins `code_index.move_symbol`,
+// `code_index.extract_function`, and `code_index.change_signature` (#10365).
+//
+// Harn owns the refactors: symbol resolution, the rewrite, the refusal checks,
+// and the all-or-nothing write. This module only answers "does this runtime
+// provide the operation?" and dispatches it. The response is the `rename_symbol`
+// envelope, validated by the one shared parser `codeindex_normalize_edit_result`,
+// plus the operation's own top-level fields, validated here.
+//
+// The operations are typed methods on `HarnessCodeIndex`, so availability is a
+// language question only. The earlier gate also read the legacy host capability
+// manifest, which never lists `code_index`, so the tools reached no model
+// (bc#11314).
+import {
+  CODE_INDEX_REFACTOR_REQUIRED_FIELDS,
+  CodeIndexRefactorFields,
+  CodeIndexRefactorParameter,
+  CodeIndexRefactorResult,
+  CodeIndexRefactorSite,
+  codeindex_edit_error_result,
+  codeindex_normalize_edit_result,
+} from "./codeindex"
+import { host_ast_capable_languages } from "./codeindex-rename-capability"
+
+/** The refactor operations this module dispatches, by their code-index method name. */
+pub const CODE_INDEX_REFACTOR_OPS: list<string> = [
+  "move_symbol",
+  "extract_function",
+  "change_signature",
+]
+
+/** Whether `hostlib_ast_capabilities` reports at least one language that supports `op`. */
+pub fn host_codeindex_refactor_available(ast: HarnessAst, op: string) -> bool {
+  return CODE_INDEX_REFACTOR_OPS.contains(op)
+    && len(host_ast_capable_languages(ast, op)) > 0
+}
+
+fn refactor_count(value: any) -> int? {
+  return type_of(value) == "int" && value >= 0 ? value : nil
+}
+
+fn refactor_text(value: any) -> string? {
+  return type_of(value) == "string" ? value : nil
+}
+
+fn refactor_strings(value: any) -> list<string>? {
+  guard type_of(value) == "list" else {
+    return nil
+  }
+  let out: list<string> = []
+  for raw in value {
+    guard type_of(raw) == "string" else {
+      return nil
+    }
+    out = out + [raw]
+  }
+  return out
+}
+
+fn refactor_site(value: any) -> CodeIndexRefactorSite? {
+  guard type_of(value) == "dict" && type_of(value?.path) == "string" && value.path != ""
+    && type_of(value?.line) == "int"
+    && value.line >= 1 else {
+    return nil
+  }
+  const kind = refactor_text(value?.kind)
+  const reason = refactor_text(value?.reason)
+  const text = refactor_text(value?.text)
+  guard kind != nil && reason != nil && text != nil else {
+    return nil
+  }
+  return CodeIndexRefactorSite {
+    path: value.path,
+    line: value.line,
+    kind: kind,
+    reason: reason,
+    text: text,
+  }
+}
+
+fn refactor_sites(value: any) -> list<CodeIndexRefactorSite>? {
+  guard type_of(value) == "list" else {
+    return nil
+  }
+  let out: list<CodeIndexRefactorSite> = []
+  for raw in value {
+    const site = refactor_site(raw)
+    guard site else {
+      return nil
+    }
+    out = out + [site]
+  }
+  return out
+}
+
+fn refactor_parameters(value: any) -> list<CodeIndexRefactorParameter>? {
+  guard type_of(value) == "list" else {
+    return nil
+  }
+  let out: list<CodeIndexRefactorParameter> = []
+  for raw in value {
+    const name = refactor_text(raw?.name)
+    const text = refactor_text(raw?.text)
+    guard type_of(raw) == "dict" && name != nil && text != nil else {
+      return nil
+    }
+    out = out + [CodeIndexRefactorParameter {name: name, text: text}]
+  }
+  return out
+}
+
+/**
+ * Validate `op`'s own top-level fields. A field the operation always emits must
+ * be present; any field present must have its schema type, or the response is
+ * malformed (nil). Absent optional fields read as empty.
+ */
+@complexity(allow)
+pub fn codeindex_normalize_refactor_fields(op: string, value: unknown) -> CodeIndexRefactorFields? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  for key in CODE_INDEX_REFACTOR_REQUIRED_FIELDS[op] ?? [] {
+    if value[key] == nil {
+      return nil
+    }
+  }
+  const sites = value?.sites == nil ? [] : refactor_sites(value.sites)
+  const comments = value?.comments_left_behind == nil ? [] : refactor_sites(
+    value.comments_left_behind,
+  )
+  const call_sites_updated = value?.call_sites_updated == nil ? 0 : refactor_count(
+    value.call_sites_updated,
+  )
+  const occurrences_replaced = value?.occurrences_replaced == nil ? 0 : refactor_count(
+    value.occurrences_replaced,
+  )
+  const inputs = value?.inputs == nil ? [] : refactor_strings(value.inputs)
+  const outputs = value?.outputs == nil ? [] : refactor_strings(value.outputs)
+  const helper = value?.helper == nil ? "" : refactor_text(value.helper)
+  const call = value?.call == nil ? "" : refactor_text(value.call)
+  const before = value?.parameters_before == nil ? [] : refactor_parameters(value.parameters_before)
+  const after = value?.parameters_after == nil ? [] : refactor_strings(value.parameters_after)
+  guard sites != nil && comments != nil && call_sites_updated != nil
+    && occurrences_replaced != nil
+    && inputs != nil
+    && outputs != nil
+    && helper != nil
+    && call != nil
+    && before != nil
+    && after != nil else {
+    return nil
+  }
+  return CodeIndexRefactorFields {
+    sites: sites,
+    call_sites_updated: call_sites_updated,
+    occurrences_replaced: occurrences_replaced,
+    comments_left_behind: comments,
+    inputs: inputs,
+    outputs: outputs,
+    helper: helper,
+    call: call,
+    parameters_before: before,
+    parameters_after: after,
+  }
+}
+
+/** An `error` result with empty fields, carrying why there is no usable response. */
+pub fn codeindex_refactor_error(details: string, args: dict = {}) -> CodeIndexRefactorResult {
+  return CodeIndexRefactorResult {
+    envelope: codeindex_edit_error_result(details, args),
+    fields: CodeIndexRefactorFields {
+      sites: [],
+      call_sites_updated: 0,
+      occurrences_replaced: 0,
+      comments_left_behind: [],
+      inputs: [],
+      outputs: [],
+      helper: "",
+      call: "",
+      parameters_before: [],
+      parameters_after: [],
+    },
+  }
+}
+
+/**
+ * Validate one raw refactor response: the shared envelope plus `op`'s fields.
+ * Either part malformed yields an `error` result naming the operation.
+ */
+pub fn codeindex_normalize_refactor_result(
+  op: string,
+  value: unknown,
+  args: dict = {},
+) -> CodeIndexRefactorResult {
+  const envelope = codeindex_normalize_edit_result(op, value)
+  const fields = codeindex_normalize_refactor_fields(op, value)
+  guard envelope && fields else {
+    return codeindex_refactor_error("${op} returned a response Burin could not read.", args)
+  }
+  return CodeIndexRefactorResult {envelope: envelope, fields: fields}
+}
+
+/**
+ * Call code-index refactor `op` with `args` and validate its response. A thrown
+ * error (Harn raises one for a bad argument) becomes an `error` result carrying
+ * the reason, so callers never explode.
+ */
+pub fn host_codeindex_refactor(
+  code_index: HarnessCodeIndex,
+  op: string,
+  args: dict,
+) -> CodeIndexRefactorResult {
+  const result = try {
+    if op == "move_symbol" {
+      code_index.move_symbol(args)
+    } else if op == "extract_function" {
+      code_index.extract_function(args)
+    } else if op == "change_signature" {
+      code_index.change_signature(args)
+    } else {
+      throw "unknown code-index refactor operation `${op}`"
+    }
+  }
+  if !is_ok(result) {
+    return codeindex_refactor_error("${op} failed: ${to_string(unwrap_err(result))}", args)
+  }
+  return codeindex_normalize_refactor_result(op, unwrap(result), args)
+}

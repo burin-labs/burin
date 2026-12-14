@@ -1,0 +1,159 @@
+// auth/keys.harn
+//
+// Ports `burin headless keys {list, get, set, delete}` from Swift to a Harn
+// pipeline. The Swift dispatcher gathers the parsed argv into a
+// `pipeline_input` dict and reads the rendered text result back from
+// `pipeline_result` (or the structured payload from `--json` callers via
+// the `payload` key). Credential CRUD goes through `host_credentials_*`,
+// which bridges to the cross-surface CredentialService — the same store
+// the IDE Settings pane and host provider routing already use.
+import {
+  host_credentials_delete,
+  host_credentials_get,
+  host_credentials_list,
+  host_credentials_set,
+} from "../lib/host/credentials"
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+fn keys_action(input: dict) -> string {
+  const action = input?.action ?? ""
+  if action {
+    return action.lower()
+  }
+  return "list"
+}
+
+fn keys_provider(input: dict) -> string {
+  return input?.provider ?? ""
+}
+
+fn keys_value(input: dict) -> string {
+  return input?.value ?? ""
+}
+
+fn render_list_text(accounts: list) -> string {
+  if len(accounts) == 0 {
+    return "No credentials stored."
+  }
+  let lines: list = []
+  for account in accounts {
+    lines = lines + ["  ${account}: set"]
+  }
+  return join(lines, "\n")
+}
+
+fn list_payload(accounts: list) -> dict {
+  let entries: list = []
+  for account in accounts {
+    entries = entries + [{account: account, configured: true}]
+  }
+  return {action: "list", accounts: entries, count: len(accounts)}
+}
+
+fn get_action(credentials: HarnessCredentials, provider: string) -> dict {
+  guard provider else {
+    return {
+      ok: false,
+      text: "Usage: burin headless keys get <provider>",
+      payload: {action: "get", error: "missing_provider"},
+    }
+  }
+  const value = host_credentials_get(credentials, provider)
+  if value {
+    return {
+      ok: true,
+      text: value,
+      payload: {action: "get", account: provider, configured: true, value: value},
+    }
+  }
+  return {
+    ok: false,
+    text: "No credential stored for '${provider}'",
+    payload: {action: "get", account: provider, configured: false},
+  }
+}
+
+fn set_action(provider: string, value: string) -> dict {
+  guard provider && value else {
+    return {
+      ok: false,
+      text: "Usage: burin headless keys set <provider> <value>",
+      payload: {action: "set", error: "missing_argument"},
+    }
+  }
+  const stored = host_credentials_set(provider, value)
+  if !stored {
+    return {
+      ok: false,
+      text: "Failed to store credential for ${provider}",
+      payload: {action: "set", account: provider, stored: false},
+    }
+  }
+  return {
+    ok: true,
+    text: "Stored credential for ${provider}",
+    payload: {action: "set", account: provider, stored: true},
+  }
+}
+
+fn delete_action(provider: string) -> dict {
+  guard provider else {
+    return {
+      ok: false,
+      text: "Usage: burin headless keys delete <provider>",
+      payload: {action: "delete", error: "missing_provider"},
+    }
+  }
+  const deleted = host_credentials_delete(provider)
+  return {
+    ok: true,
+    text: "Deleted credential for ${provider}",
+    payload: {action: "delete", account: provider, deleted: deleted},
+  }
+}
+
+fn dispatch(
+  credentials: HarnessCredentials,
+  action: string,
+  provider: string,
+  value: string,
+) -> dict {
+  if action == "list" || action == "" || action == "status" {
+    const accounts = host_credentials_list(credentials)
+    return {ok: true, text: render_list_text(accounts), payload: list_payload(accounts)}
+  }
+  if action == "get" {
+    return get_action(credentials, provider)
+  }
+  if action == "set" || action == "add" {
+    return set_action(provider, value)
+  }
+  if action == "delete" || action == "clear" || action == "remove" {
+    return delete_action(provider)
+  }
+  return {
+    ok: false,
+    text:
+      "Unknown keys action: ${action}\nUsage: burin headless keys {list|get|set|delete} [provider] [value]",
+    payload: {action: action, error: "unknown_action"},
+  }
+}
+
+/** Pipeline entry point. Reads `{action, provider, value, output_format}`. */
+pipeline auth_keys(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const result = dispatch(
+    harness.credentials,
+    keys_action(input),
+    keys_provider(input),
+    keys_value(input),
+  )
+  const output_format = (input?.output_format ?? "text").lower()
+  const payload = (result?.payload ?? {}) + {ok: result?.ok ?? false}
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(harness, json_stringify(payload))
+    return
+  }
+  host_set_result(harness, result?.text ?? "")
+}

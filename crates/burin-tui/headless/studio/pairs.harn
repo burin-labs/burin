@@ -1,0 +1,727 @@
+// Agent Studio rapid experiment: rerun one recorded task K times with a prompt
+// edit and K times without it, then compare the pairs.
+//
+// Each pair is a treatment branch (`--branch-from` with the edits) and a control
+// branch that replays the same recorded prefix (`--live-after` at the
+// treatment's planned branch point) with no edit. Each arm owns an independent
+// restored workspace. Both arms run and grade concurrently, two at a time.
+// A run passes when
+// its own check passed (`studio.check`, which the engine runs in the run's
+// workspace), or, for a named task, when the bank's hidden grader passes.
+//
+// The statistics are Harn's `std/eval/stats`. With a handful of pairs the
+// result is a smoke read: it shows a large effect or a broken edit, not a
+// small improvement.
+import { parse_args } from "std/cli"
+import { bootstrap_mean_ci, paired_delta_report } from "std/eval/stats"
+import {
+  Task,
+  grading_command,
+  read_bank,
+  require_current_task,
+  require_recorded_task,
+  select_task,
+} from "./bank.harn"
+import { SessionCloseOutcome, grading_allowed, read_payload, tape_records } from "./recording.harn"
+
+const SPEC = [
+  {kind: "option", name: "from", flags: ["--from"], default: nil},
+  {kind: "option", name: "edits", flags: ["--edits"], default: nil},
+  {kind: "option", name: "find", flags: ["--find"], default: nil},
+  {kind: "option", name: "append", flags: ["--append"], default: nil},
+  {kind: "option", name: "replace", flags: ["--replace"], default: nil},
+  {kind: "option", name: "pairs", flags: ["--pairs", "-k"], parse: "int", default: 3},
+  {kind: "option", name: "task", flags: ["--task"], default: nil},
+  {kind: "option", name: "bank", flags: ["--bank"], default: nil},
+  {kind: "option", name: "expect_tool", flags: ["--expect-tool"], default: nil},
+  {kind: "option", name: "out", flags: ["--out"], default: nil},
+  {kind: "option", name: "burin", flags: ["--burin"], default: "burin"},
+  {kind: "option", name: "max_spend", flags: ["--max-spend-usd"], default: "1"},
+  {kind: "option", name: "timeout", flags: ["--timeout"], default: "900"},
+]
+
+const USAGE = """
+Usage: harn run --no-sandbox crates/burin-tui/headless/studio/pairs.harn -- \
+  --from RUN_DIR (--find TEXT (--append TEXT | --replace TEXT) | --edits EDITS.json) \
+  [--pairs 3] [--task NAME] [--expect-tool NAME] [--out DIR] [--burin PATH] \
+  [--max-spend-usd 1] [--timeout 900]
+
+RUN_DIR is a recording made by `burin headless agent --record-tape RUN_DIR`.
+Each branch reruns the recorded task with the recorded flags, including its
+--verify-command check. A run passes when that check passed. --task instead
+decides with a named task's hidden grader and requires its unchanged task
+recording.
+--find picks the one recorded prompt literal containing TEXT; --append adds
+text after that literal and --replace swaps TEXT inside it.
+--expect-tool NAME counts, per run, the tool batches whose first call is NAME,
+for an edit that tells the agent to call NAME before each batch.
+"""
+
+type RecordedRun = {task: string, model?: string, flags: {verify_command?: string}}
+
+type TaskSelection = {root: string, task: Task}
+
+type PassDecider = {pass_by: string, grade?: string, selection?: TaskSelection, meaning: string}
+
+type ToolCallBatch = {tool_calls?: list<{name: string}>}
+
+const METRICS = [
+  "pass",
+  "cost_usd",
+  "wall_s",
+  "model_calls",
+  "tool_calls",
+  "web_calls",
+  "tool_batches",
+  "batches_led",
+  "output_tokens",
+]
+
+type PromptEdit = {
+  template_uri: string,
+  template_revision: string,
+  line: int,
+  column: int,
+  original: string,
+  replacement: string,
+  activation: string,
+}
+
+type PromptEdits = list<PromptEdit>
+
+type RunUsage = {
+  total_cost_usd?: float,
+  total_known_cost_usd?: float,
+  output_tokens?: int,
+  llm_calls?: int,
+}
+
+type Planned = {live_after_calls: int, first_live_call: int}
+
+type BranchPreview = {schema: string, planned: Planned}
+
+type Branch = {served_calls: int, live_calls: int, divergence?: any}
+
+type StudioCheck = {command: string, status: string, exit_code?: int}
+
+type StudioResult = {
+  workspace: string,
+  planned?: Planned,
+  branch?: Branch,
+  check?: StudioCheck,
+  unchecked?: string,
+}
+
+type HeadlessRun = {
+  session_close?: SessionCloseOutcome,
+  tool_calls?: list<string>,
+  usage?: RunUsage,
+  studio?: StudioResult,
+  end_reason?: string,
+  error?: string,
+  terminal?: {kind: string},
+}
+
+/** Span offsets are UTF-8 byte offsets into the rendered text. */
+fn byte_slice(text: string, start: int, end: int) -> string {
+  let out = []
+  let offset = 0
+  for c in chars(text) {
+    if offset >= end {
+      break
+    }
+    if offset >= start {
+      out.push(c)
+    }
+    offset = offset + len(bytes_from_string(c))
+  }
+  return join(out, "")
+}
+
+/** Resolve --find to exactly one recorded prompt literal and build its edit. */
+fn edit_from_find(
+  fs: HarnessFs,
+  run_dir: string,
+  find: string,
+  append: string?,
+  replace: string?,
+) -> PromptEdit {
+  const tape_path = path_join(run_dir, "run.tape")
+  let found: dict = {}
+  for render in tape_records(fs, run_dir, "prompt_render") {
+    const rendered = read_payload(fs, tape_path, render.rendered)
+    if !rendered.contains(find) {
+      continue
+    }
+    for span in json_parse(read_payload(fs, tape_path, render.spans)) {
+      if span.kind != "text" {
+        continue
+      }
+      const literal = byte_slice(rendered, span.output_start, span.output_end)
+      if !literal.contains(find) {
+        continue
+      }
+      const key = "${span.template_uri}:${span.template_line}:${span.template_col}"
+      found = found
+        + {
+          [key]: {
+            template_uri: span.template_uri,
+            template_revision: span.template_revision,
+            line: span.template_line,
+            column: span.template_col,
+            original: literal,
+            replacement: if append != nil {
+              literal + append
+            } else {
+              literal.replace(find, replace)
+            },
+            activation: "origin",
+          },
+        }
+    }
+  }
+  if len(found) == 0 {
+    throw "no recorded prompt literal contains --find text: ${find}"
+  }
+  if len(found) > 1 {
+    throw "--find text is in ${len(found)} recorded prompt literals; make it longer: ${join(found.keys(), ", ")}"
+  }
+  return schema_expect(found.values()[0], schema_of(PromptEdit))
+}
+
+/**
+ * A short run of the edit's new text that survives JSON escaping, for searching recorded requests.
+ */
+fn edit_marker(edit: PromptEdit) -> string {
+  const added = if edit.replacement.starts_with(edit.original) {
+    edit.replacement[len(edit.original):]
+  } else {
+    edit.replacement
+  }
+  let out = []
+  for c in chars(trim(added)) {
+    if c == "\"" || c == "\\" || c == "\n" || len(out) >= 40 {
+      break
+    }
+    out.push(c)
+  }
+  return join(out, "")
+}
+
+/** Model calls in a run's tape whose request carries the marker. */
+fn calls_with_marker(fs: HarnessFs, run_dir: string, marker: string) -> list<int> {
+  const tape_path = path_join(run_dir, "run.tape")
+  let calls = []
+  for call in tape_records(fs, run_dir, "llm_call") {
+    let blob = read_payload(fs, tape_path, call?.request)
+    for message in call?.messages ?? [] {
+      blob = blob + read_payload(fs, tape_path, message)
+    }
+    if blob.contains(marker) {
+      calls.push(call.call_index)
+    }
+  }
+  return calls
+}
+
+/**
+ * The live model calls that asked for tools, and how many of those batches
+ * started with `expect_tool`. Served prefix calls are the recording's, not this run's.
+ */
+fn tool_batches(
+  fs: HarnessFs,
+  run_dir: string,
+  first_live_call: int,
+  expect_tool: string?,
+) -> dict {
+  const tape_path = path_join(run_dir, "run.tape")
+  let batches = 0
+  let led = 0
+  for call in tape_records(fs, run_dir, "llm_call") {
+    if (call?.call_index ?? 0) < first_live_call {
+      continue
+    }
+    const response = read_payload(fs, tape_path, call?.response)
+    if response == "" {
+      continue
+    }
+    const tools = match json_decode(response, schema_of(ToolCallBatch)) {
+      Ok(value) -> { value.tool_calls ?? [] }
+      Err(_) -> { [] }
+    }
+    if len(tools) == 0 {
+      continue
+    }
+    batches = batches + 1
+    if expect_tool != nil && tools[0]?.name == expect_tool {
+      led = led + 1
+    }
+  }
+  return {batches: batches, led: led}
+}
+
+fn run_arm(
+  harness: Harness,
+  options: dict,
+  run_dir: string,
+  arm_args: list<string>,
+  marker: string,
+  selection: TaskSelection?,
+) -> dict {
+  if selection != nil {
+    require_current_task(harness.process, selection.root, selection.task)
+  }
+  const argv = [
+    "headless",
+    "agent",
+    "--print-json",
+    "--trust-workspace",
+    "--branch-from",
+    options.from,
+    "--record-tape",
+    run_dir,
+    "--max-spend-usd",
+    to_string(options.max_spend),
+    "--timeout",
+    to_string(options.timeout),
+  ]
+    + arm_args
+  const started = harness.clock.monotonic_ms()
+  const child = harness.process.run(
+    {
+      program: options.burin,
+      args: argv,
+      cwd: harness.fs.cwd(),
+      timeout_ms: (to_int(options.timeout) + 60) * 1000,
+    },
+  )
+  const wall_s = (harness.clock.monotonic_ms() - started) / 1000.0
+  harness.fs.write_text(run_dir + ".json", child.stdout)
+  harness.fs.write_text(run_dir + ".err", child.stderr)
+  if selection != nil {
+    require_current_task(harness.process, selection.root, selection.task)
+  }
+  const run: HeadlessRun = match json_decode(child.stdout, schema_of(HeadlessRun)) {
+    Ok(value) -> { value }
+    Err(_) -> { {error: "headless output was not a run report (exit ${child.exit_code})"} }
+  }
+  const studio = run.studio
+  const can_grade = grading_allowed(run.session_close)
+  const divergence = studio?.branch?.divergence
+  // Unfinished turns can leave a gradable workspace once their commands stop.
+  let status = "ok"
+  if studio == nil {
+    status = "refused"
+  } else if divergence != nil {
+    status = "diverged"
+  } else if run.end_reason != "completed" {
+    status = run.end_reason ?? "unknown"
+  } else if !can_grade {
+    status = "unchecked"
+  }
+  let passed = studio?.check?.status == "passed"
+  if selection != nil && studio != nil && divergence == nil && can_grade {
+    const grade = harness.process.run(
+      {program: "sh", args: ["-c", options.grade], cwd: studio.workspace, timeout_ms: 300000},
+    )
+    harness.fs.write_text(
+      run_dir + ".grade.log",
+      "exit ${grade.exit_code}\n${grade.stdout}\n${grade.stderr}",
+    )
+    passed = grade.success
+    require_current_task(harness.process, selection.root, selection.task)
+  }
+  const tools = run.tool_calls ?? []
+  const tape_present = harness.fs.exists(path_join(run_dir, "run.tape"))
+  const recorded_live_calls = if tape_present && studio?.branch != nil {
+    const served_calls = studio.branch.served_calls
+    len(
+      tape_records(harness.fs, run_dir, "llm_call").filter(
+        { call -> (call?.call_index ?? 0) > served_calls },
+      )
+        .to_list(),
+    )
+  } else {
+    nil
+  }
+  const first_live_call = studio?.planned?.first_live_call ?? 0
+  const batches = if studio == nil {
+    {batches: 0, led: 0}
+  } else {
+    tool_batches(harness.fs, run_dir, first_live_call, options.expect_tool)
+  }
+  return {
+    grading_allowed: can_grade,
+    workspace: studio?.workspace,
+    status: status,
+    detail: run.error
+      ?? if divergence != nil {
+        json_stringify(divergence)
+      } else {
+        ""
+      },
+    check: studio?.check?.status ?? studio?.unchecked,
+    pass: if passed {
+      1.0
+    } else {
+      0.0
+    },
+    cost_usd: run.usage?.total_cost_usd,
+    known_cost_usd: run.usage?.total_known_cost_usd,
+    wall_s: wall_s,
+    elapsed_s: (harness.clock.monotonic_ms() - started) / 1000.0,
+    model_calls: to_float(run.usage?.llm_calls ?? 0),
+    tool_calls: to_float(len(tools)),
+    web_calls: to_float(
+      len(tools.filter({ name -> name == "web_search" || name == "web_fetch" }).to_list()),
+    ),
+    output_tokens: to_float(run.usage?.output_tokens ?? 0),
+    tool_batches: to_float(batches.batches),
+    batches_led: to_float(batches.led),
+    first_live_call: first_live_call,
+    live_after_calls: studio?.planned?.live_after_calls ?? 0,
+    planned_available: studio?.planned != nil,
+    live_calls: studio?.branch?.live_calls ?? 0,
+    recorded_live_calls: recorded_live_calls,
+    tape_present: tape_present,
+    served_calls: studio?.branch?.served_calls ?? 0,
+    terminal_kind: run.terminal?.kind,
+    edit_calls: if marker == "" || !tape_present {
+      []
+    } else {
+      calls_with_marker(harness.fs, run_dir, marker)
+    },
+  }
+}
+
+fn has_outcome(row: dict) -> bool {
+  return row.grading_allowed && row.status != "refused" && row.status != "diverged"
+    && row.live_calls > 0
+    && (row.recorded_live_calls ?? 0) > 0
+    && row.terminal_kind != "provider_error"
+}
+
+fn eligible_pair(pair: dict) -> bool {
+  return has_outcome(pair.treatment) && has_outcome(pair.control)
+    && len(pair.treatment.edit_calls) > 0
+    && len(pair.control.edit_calls) == 0
+}
+
+fn cell(value: any, width: int) -> string {
+  return str_pad(to_string(value), width, " ", "left")
+}
+
+fn fmt(value: float) -> string {
+  return to_string(round(value, 4))
+}
+
+fn print_run(stdio: HarnessStdio, pair: int, arm: string, row: dict) {
+  stdio.println(
+    cell(pair, 4) + cell(arm, 10) + cell(row.status, 11) + cell(to_int(row.pass), 5)
+      + cell(
+        if row.cost_usd == nil {
+          "?"
+        } else {
+          fmt(row.cost_usd)
+        },
+        9,
+      )
+      + cell(round(row.wall_s, 1), 7)
+      + cell(to_int(row.model_calls), 6)
+      + cell(to_int(row.tool_calls), 6)
+      + cell(to_int(row.web_calls), 5)
+      + cell(to_int(row.tool_batches), 7)
+      + cell(to_int(row.batches_led), 5)
+      + cell(to_int(row.output_tokens), 8)
+      + "  edit in calls "
+      + json_stringify(row.edit_calls),
+  )
+}
+
+/**
+ * What decides a run's pass: a named task's hidden grade, or else the run's own
+ * check, which the engine runs and every branch inherits from the recording.
+ */
+fn pass_decider(
+  host: {fs: HarnessFs, process: HarnessProcess},
+  options: dict,
+  from: string,
+  recorded: RecordedRun,
+) -> PassDecider {
+  if options.task != nil {
+    const root = path_normalize(path_join(host.fs.cwd(), options.bank ?? host.fs.source_dir()))
+    const task = select_task(read_bank(host.process, root), options.task)
+    require_recorded_task(host.fs, from, task)
+    return {
+      pass_by: "grade",
+      grade: grading_command(root, task),
+      selection: {root: root, task: task},
+      meaning: "task ${task.id}'s hidden grade passed",
+    }
+  }
+  const check = trim(recorded.flags.verify_command ?? "")
+  require check != "",
+    "the recording has no check; record it with --verify-command, or select a named task with --task"
+  return {pass_by: "check", meaning: "the run's check `${check}` passed"}
+}
+
+fn branch_point(process: HarnessProcess, burin: string, from: string, edits: string) -> Planned {
+  const preview = process.run(
+    {
+      program: burin,
+      args: [
+        "headless",
+        "agent",
+        "--dry-run",
+        "--print-json",
+        "--branch-from",
+        from,
+        "--prompt-edits",
+        edits,
+      ],
+      timeout_ms: 30000,
+    },
+  )
+  require preview.success, "branch planning failed: ${preview.stderr}"
+  const plan = json_decode(preview.stdout, schema_of(BranchPreview))?
+  require plan.schema == "burin.studio_branch_plan.v1"
+    && plan.planned.live_after_calls >= 0
+    && plan.planned.first_live_call == plan.planned.live_after_calls + 1,
+    "branch planning returned an invalid branch point"
+  return plan.planned
+}
+
+fn main(harness: Harness) {
+  const options = parse_args(argv, SPEC)
+  if options?._help ?? false {
+    harness.stdio.println(USAGE)
+    return
+  }
+  require len(options?._errors ?? []) == 0 && len(options?._extras ?? []) == 0,
+    "invalid arguments: ${json_stringify(options?._errors ?? options?._extras)}\n${USAGE}"
+  require options.from != nil, "--from is required\n${USAGE}"
+  require options.pairs >= 1, "--pairs must be at least 1"
+  const from = path_normalize(path_join(harness.fs.cwd(), options.from))
+  const recorded = json_decode(
+    harness.fs.read_text(path_join(from, "studio-run.json")),
+    schema_of(RecordedRun),
+  )?
+  const redactions = len(tape_records(harness.fs, from, "payload_redaction"))
+  require redactions == 0,
+    "recording is branch-blocked: ${redactions} redacted payload events; record again with a runtime that can preserve these payloads"
+  const decider = pass_decider(pick(harness, ["fs", "process"]), options, from, recorded)
+  const selection = decider.selection
+  const task_fingerprint = selection?.task?.fingerprint
+  const opts = options + {from: from, grade: decider.grade}
+  harness.stdio.println("Task: ${recorded.task}")
+  harness.stdio.println("Model: ${recorded.model ?? "default"}; pass means ${decider.meaning}")
+  const out = path_normalize(
+    path_join(
+      harness.fs.cwd(),
+      options.out ?? from + ".pairs-" + to_string(harness.clock.now_ms()),
+    ),
+  )
+  require !harness.fs.exists(out), "--out ${out} already exists"
+  harness.fs.mkdir(out)
+  let edits: list<PromptEdit> = []
+  if options.edits != nil {
+    edits = json_decode(harness.fs.read_text(options.edits), schema_of(PromptEdits))?
+  } else {
+    require options.find != nil && options.append == nil != (options.replace == nil),
+      "give --edits, or --find with exactly one of --append or --replace\n${USAGE}"
+    edits = [edit_from_find(harness.fs, from, options.find, options.append, options.replace)]
+  }
+  const edits_path = path_join(out, "edits.json")
+  harness.fs.write_text(edits_path, json_stringify_pretty(edits))
+  const first = edits[0]
+  require first != nil, "the prompt edits file holds no edit"
+  const marker = edit_marker(first)
+  const live_after = branch_point(harness.process, options.burin, from, edits_path).live_after_calls
+  harness.stdio.println("Edit: ${first.template_uri}:${first.line}:${first.column}")
+  harness.stdio.println("Searching each run's model requests for: \"${marker}\"")
+  harness.stdio.println(
+    "\n" + cell("pair", 4) + cell("arm", 10) + cell("status", 11) + cell("pass", 5)
+      + cell("cost$", 9)
+      + cell("wall_s", 7)
+      + cell("calls", 6)
+      + cell("tools", 6)
+      + cell("web", 5)
+      + cell("batches", 7)
+      + cell("led", 5)
+      + cell("out_tok", 8),
+  )
+  let pairs = []
+  for pair in 1..=options.pairs {
+    const arms = if pair % 2 == 1 {
+      ["treatment", "control"]
+    } else {
+      ["control", "treatment"]
+    }
+    const started = harness.clock.monotonic_ms()
+    const settled = parallel settle arms with { max_concurrent: 2 } { arm ->
+      const run_dir = path_join(out, "pair-${pair}-${arm}")
+      const arm_args = if arm == "treatment" {
+        ["--prompt-edits", edits_path]
+      } else {
+        ["--live-after", to_string(live_after)]
+      }
+      harness.stdio.eprintln("pair ${pair}/${options.pairs} ${arm}: running")
+      const row = run_arm(harness, opts, run_dir, arm_args, marker, selection)
+      require !row.planned_available || row.live_after_calls == live_after,
+        "${arm} did not use the planned branch point ${live_after}"
+      return {arm: arm, row: row}
+    }
+    const wall_s = (harness.clock.monotonic_ms() - started) / 1000.0
+    let rows = {}
+    for result in settled.results {
+      const finished = result?
+      const arm = finished.arm
+      const row = finished.row
+      print_run(harness.stdio, pair, arm, row)
+      if row.detail != "" {
+        harness.stdio.println("      " + row.detail[0:min(len(row.detail), 400)])
+      }
+      rows = rows + {[arm]: row}
+    }
+    require settled.failed == 0 && settled.succeeded == 2, "pair ${pair} did not finish both arms"
+    require rows.treatment.workspace == nil || rows.control.workspace == nil
+      || rows.treatment.workspace != rows.control.workspace,
+      "pair ${pair} reused one workspace for both arms"
+    harness.stdio.println("Pair ${pair}: ${fmt(wall_s)}s elapsed through both grades.")
+    pairs.push({pair: pair, wall_s: wall_s, treatment: rows.treatment, control: rows.control})
+  }
+  // A pair counts only when both runs have an outcome and the edit reached exactly
+  // the treatment: absence of the marker in a treatment means the edit never fired.
+  const counted = pairs.filter(eligible_pair).to_list()
+  const excluded = pairs.filter({ p -> !eligible_pair(p) }).map(
+    { p ->
+      {
+        pair: p.pair,
+        treatment: {
+          status: p.treatment.status,
+          terminal: p.treatment.terminal_kind,
+          live_calls: p.treatment.live_calls,
+          recorded_live_calls: p.treatment.recorded_live_calls,
+          tape_present: p.treatment.tape_present,
+          edit_calls: p.treatment.edit_calls,
+        },
+        control: {
+          status: p.control.status,
+          terminal: p.control.terminal_kind,
+          live_calls: p.control.live_calls,
+          recorded_live_calls: p.control.recorded_live_calls,
+          tape_present: p.control.tape_present,
+          edit_calls: p.control.edit_calls,
+        },
+      }
+    },
+  )
+    .to_list()
+  harness.stdio.println(
+    "\nPaired differences (treatment - control) over ${len(counted)} of ${len(pairs)} pairs; excluded pairs had a refused/diverged run, unconfirmed session closure, a provider error, no recorded live model result, or an edit that did not reach only the treatment.",
+  )
+  if len(excluded) > 0 {
+    harness.stdio.println("Excluded pairs: ${json_stringify(excluded)}")
+  }
+  let summary = {}
+  for metric in METRICS {
+    const measured = counted.filter({ p -> p.treatment[metric] != nil && p.control[metric] != nil })
+      .to_list()
+    const unmeasured = counted.filter(
+      { p -> p.treatment[metric] == nil || p.control[metric] == nil },
+    )
+      .map({ p -> p.pair })
+      .to_list()
+    const missing_label = if metric == "cost_usd" {
+      "unpriced"
+    } else {
+      "missing"
+    }
+    const deltas = measured.map({ p -> p.treatment[metric] - p.control[metric] })
+    if len(measured) == 0 {
+      summary = summary
+        + {
+          [metric]: {
+            deltas: [],
+            samples: 0,
+            excluded_pairs: unmeasured,
+            mean: nil,
+            lo: nil,
+            hi: nil,
+          },
+        }
+      harness.stdio.println(
+        cell(metric, 14)
+          + "  unavailable: 0/${len(counted)} measured; ${len(unmeasured)} ${missing_label}, pairs ${json_stringify(unmeasured)}",
+      )
+      continue
+    }
+    const ci = bootstrap_mean_ci(deltas, 2000, 0.05, 7)
+    summary = summary
+      + {
+        [metric]: {
+          deltas: deltas,
+          samples: len(measured),
+          excluded_pairs: unmeasured,
+          mean: ci.mean,
+          lo: ci.lo,
+          hi: ci.hi,
+        },
+      }
+    harness.stdio.println(
+      cell(metric, 14) + "  mean " + cell(fmt(ci.mean), 9) + "  95% bootstrap [" + fmt(ci.lo)
+        + ", "
+        + fmt(ci.hi)
+        + "]  per pair "
+        + json_stringify(deltas.map({ d -> round(d, 4) }))
+        + " (${len(measured)}/${len(counted)} measured; ${len(unmeasured)} ${missing_label})",
+    )
+  }
+  const pass_report = paired_delta_report(
+    counted.map({ p -> {name: "pair-${p.pair}", passes: to_int(p.control.pass), trials: 1} }),
+    counted.map({ p -> {name: "pair-${p.pair}", passes: to_int(p.treatment.pass), trials: 1} }),
+  )
+  harness.stdio.println("Pass rate: std/eval paired_delta_report status=${pass_report.status}")
+  let compliance = nil
+  if options.expect_tool != nil {
+    const treated = pairs.filter({ p -> has_outcome(p.treatment) }).map({ p -> p.treatment })
+      .to_list()
+    const batches = treated.map({ row -> to_int(row.tool_batches) })
+    const led = treated.map({ row -> to_int(row.batches_led) })
+    compliance = {
+      tool: options.expect_tool,
+      batches: batches,
+      led: led,
+      runs_with_any: len(treated.filter({ row -> row.batches_led > 0 }).to_list()),
+    }
+    harness.stdio.println(
+      "Compliance: ${options.expect_tool} led ${led} of ${batches} tool batches per treatment run; ${compliance.runs_with_any} of ${len(treated)} treatment runs called it first at least once.",
+    )
+  }
+  harness.stdio.println(
+    "Smoke read: ${len(counted)} pairs on one task. It can show a large effect or a broken edit; it cannot show a small improvement.",
+  )
+  harness.fs.write_text(
+    path_join(out, "summary.json"),
+    json_stringify_pretty(
+      {
+        schema: "burin.studio_pairs.v1",
+        task: options.task,
+        task_fingerprint: task_fingerprint,
+        from: from,
+        edits: edits,
+        marker: marker,
+        pass_by: decider.pass_by,
+        pairs: pairs,
+        counted_pairs: len(counted),
+        excluded_pairs: excluded,
+        paired_deltas: summary,
+        pass_rate: pass_report,
+        compliance: compliance,
+      },
+    ),
+  )
+  harness.stdio.println("Runs and summary.json: ${out}")
+  require len(counted) > 0,
+    "no eligible pairs; inspect the excluded runs before drawing a conclusion"
+}

@@ -1,0 +1,310 @@
+/**
+ * Pre-commit gate: no staged Harn file may raise its own strict-lint warning
+ * count. See `scripts/lib/strict-lint-ratchet.harn` for why this replaced a
+ * bare `harn lint --strict` in the hook, and for the ratchet's blind spot.
+ *
+ * Invoked by lint-staged with the staged Harn paths as positional arguments.
+ * Deleted files never reach it, so a deletion always passes.
+ */
+import { parse_args } from "std/cli"
+import { command_run } from "std/command"
+import { write_stderr } from "std/io"
+import { lint_counts, ratchet_refusal } from "./lib/strict-lint-ratchet"
+
+// No `positional` spec entry: one would bind the FIRST path to a named field and
+// leave only the REMAINDER in `_positional`, so a single-file invocation would
+// hand this gate an empty list and pass silently. Read `_positional` directly.
+const ARG_SPEC = [{kind: "option", name: "baseRef", flags: ["--base-ref"], default: "origin/main"}]
+
+const BASELINE_SUFFIX = ".strict-lint-baseline.harn"
+
+fn repo_root(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), ".."))
+}
+
+/**
+ * Repository-relative form of a staged path.
+ *
+ * lint-staged passes ABSOLUTE paths. Git pathspecs of the form `<ref>:<path>`
+ * require a repository-relative path, and an absolute one simply does not
+ * resolve — so every file would read as having no committed copy, take a
+ * baseline of zero, and be refused for carrying warnings it has always carried.
+ * That failure is silent in the direction that matters: the gate still runs and
+ * still prints a refusal, it is just measuring the wrong thing.
+ */
+fn relative_to_root(root: string, path: string) -> string {
+  const normalized = path_normalize(path)
+  const prefix = root + "/"
+  if normalized.starts_with(prefix) {
+    return normalized.slice(len(prefix))
+  }
+  return normalized
+}
+
+// The eval runner's committed text is over 400 KB, and a capture cap that
+// truncates it hands the ratchet a file that no longer parses. A baseline that
+// fails to parse reports zero WARNINGS, which reads exactly like a clean file
+// and silently refuses every commit. Capture generously, then prove the read
+// was complete rather than trusting it.
+const MAX_CAPTURE_BYTES = 16000000
+
+/** Run a command; stdout and stderr stay separate so a byte count means something. */
+fn run(tools: HarnessTools, root: string, args: list<string>) -> dict {
+  const child = command_run(
+    tools,
+    args,
+    {cwd: root, timeout_ms: 120000, capture: {max_inline_bytes: MAX_CAPTURE_BYTES}},
+  )
+  const out = to_string(child?.stdout ?? "")
+  const err = to_string(child?.stderr ?? "")
+  return {
+    ok: child?.success ?? false,
+    code: child?.exit_code,
+    out: out,
+    err: err,
+    text: out + "\n" + err,
+  }
+}
+
+/**
+ * The commits a file's baseline may come from, most authoritative first.
+ *
+ * The base branch leads. Reading only the merge-base ties every measurement to
+ * whatever `main` looked like when the branch last took it, and that drifts as
+ * `main` advances: a warning `main` has since removed stays in the branch's
+ * budget. It also makes this gate untestable, because a merge-base is always an
+ * ancestor of HEAD, so no fixture can ever supply one.
+ *
+ * The merge-base stays as the fallback, for a path the base branch does not
+ * have. A branch that renamed or removed something is then still measured
+ * against the copy its own history holds rather than against nothing.
+ */
+fn baseline_refs(tools: HarnessTools, root: string, base_ref: string) -> list<string> {
+  let refs: list<string> = []
+  // A ref that does not name a commit here is NOT a ref whose files are absent.
+  // A shallow clone, or a checkout with no `origin/main`, would otherwise make
+  // every path read as having no committed copy, and the gate would silently
+  // judge an ordinary commit as if every file in it were brand new. Keep only
+  // refs that resolve, and refuse below if none does.
+  for candidate in [base_ref] {
+    if run(tools, root, ["git", "rev-parse", "--verify", "--quiet", candidate + "^{commit}"]).ok {
+      refs = refs + [candidate]
+    }
+  }
+  const merge_base = run(tools, root, ["git", "merge-base", "HEAD", base_ref])
+  if merge_base.ok {
+    const oid = trim(merge_base.out)
+    if oid != "" && oid != base_ref {
+      refs = refs + [oid]
+    }
+  }
+  if len(refs) == 0 {
+    throw "strict-lint ratchet cannot resolve a baseline commit from `"
+      + base_ref
+      + "`. Every staged file would read as new and be judged against a budget of"
+      + " zero, so the gate refuses to measure rather than report that. Fetch the"
+      + " base branch, or pass --base-ref."
+  }
+  return refs
+}
+
+/**
+ * Strict-lint a complete set in one process and require a measurement for each path.
+ *
+ * A lint that could not RUN reports no findings, which is indistinguishable
+ * from a clean file and would silently switch this gate off for every commit
+ * on the affected machine. `harn lint` exits 0 when clean and 1 when it has
+ * findings; any other status, and any non-zero status with nothing written,
+ * means the measurement did not happen. Refuse to report a number for it.
+ */
+fn counts_for(tools: HarnessTools, root: string, paths: list<string>) -> dict {
+  if len(paths) == 0 {
+    return {}
+  }
+  const result = run(tools, root, ["./scripts/harnw", "lint", "--strict", "--json"] + paths)
+  const code = result.code
+  if code != 0 && code != 1 {
+    throw "strict-lint ratchet could not run harn lint on "
+      + join(paths, ", ")
+      + " (exit "
+      + to_string(code ?? "unknown")
+      + "): "
+      + trim(result.text)
+  }
+  const measured = try {
+    lint_counts(result.out, to_int(code), paths)
+  }
+  if is_err(measured) {
+    throw to_string(unwrap_err(measured)) + "\n" + trim(result.err)
+  }
+  return unwrap(measured)
+}
+
+/**
+ * Materialize a committed copy for the baseline batch. An absent committed
+ * path remains distinct from a measured file with zero warnings.
+ *
+ * The committed text is linted from a sibling file in the SAME directory, not a
+ * temporary directory: Harn resolves imports relative to the file, so a copy
+ * anywhere else reports unresolved-import findings the real file never had and
+ * would hand the ratchet an inflated, useless baseline.
+ */
+fn materialize_baseline(
+  caps: {fs: HarnessFs, tools: HarnessTools},
+  root: string,
+  refs: list<string>,
+  path: string,
+) -> dict {
+  let blob = ""
+  let expected = ""
+  for ref_name in refs {
+    const candidate = ref_name + ":" + path
+    const oid = run(caps.tools, root, ["git", "rev-parse", candidate])
+    if oid.ok {
+      blob = candidate
+      expected = trim(oid.out)
+      break
+    }
+  }
+  if blob == "" {
+    return {found: false, path: ""}
+  }
+  const shown = run(caps.tools, root, ["git", "show", blob])
+  if !shown.ok {
+    throw "strict-lint ratchet could not read " + blob + ": " + trim(shown.err)
+  }
+  const relative = path_join(dirname(path) ?? ".", basename(path) + BASELINE_SUFFIX)
+  const scratch = path_join(root, relative)
+  caps.fs.write_text(scratch, shown.out)
+  // Prove the round trip preserved every byte, by git's own object identity
+  // rather than by a length: Harn's `len` counts characters, so comparing it
+  // against a byte size reports a phantom shortfall on any file with a
+  // multi-byte character and would condemn a complete read as truncated.
+  const actual_oid = run(caps.tools, root, ["git", "hash-object", "--no-filters", relative])
+  if trim(actual_oid.out) != expected {
+    caps.fs.delete(scratch)
+    throw "strict-lint ratchet read an incomplete baseline for "
+      + blob
+      + "; the captured copy does not hash to the committed blob, so its finding"
+      + " count would be measured against a file that is not the baseline"
+  }
+  return {found: true, path: relative}
+}
+
+fn main(harness: Harness) {
+  const parsed = parse_args(argv, ARG_SPEC)
+  if len(parsed?._errors ?? []) > 0 {
+    throw join(parsed._errors, "\n")
+  }
+  const root = repo_root(harness.fs)
+  const paths = parsed?._positional ?? []
+  if len(paths) == 0 {
+    return
+  }
+  let targets: list<string> = []
+  for raw in paths {
+    const candidate = to_string(raw)
+    if candidate.ends_with(".harn") {
+      targets = targets + [relative_to_root(root, candidate)]
+    }
+  }
+  if len(targets) == 0 {
+    return
+  }
+  const refs = baseline_refs(harness.tools, root, to_string(parsed.baseRef))
+  let baseline_paths: list<string> = []
+  let baselines: dict = {}
+  const measured = try {
+    for path in targets {
+      const baseline = materialize_baseline(pick(harness, ["fs", "tools"]), root, refs, path)
+      baselines[path] = baseline
+      if baseline.found {
+        baseline_paths = baseline_paths + [baseline.path]
+      }
+    }
+    {
+      staged: counts_for(harness.tools, root, targets),
+      committed: counts_for(harness.tools, root, baseline_paths),
+    }
+  }
+  for path in baseline_paths {
+    harness.fs.delete(path_join(root, path))
+  }
+  const measurements = unwrap(measured)
+  let refusals: list<string> = []
+  let staged_total = 0
+  let committed_total = 0
+  let new_paths: list<string> = []
+  for path in targets {
+    const staged = measurements.staged[path]
+    const baseline = baselines[path]
+    const committed = if baseline.found {
+      measurements.committed[baseline.path]
+    } else {
+      {errors: 0, warnings: 0}
+    }
+    // A committed copy may carry error findings: a Harn release can promote a
+    // lint to an error, and the commit that fixes it is the one staging it.
+    // Its errors are measured, not a failure to lint; the staged copy must
+    // still carry none, which `ratchet_refusal` enforces.
+    staged_total = staged_total + staged.warnings
+    committed_total = committed_total + committed.warnings
+    if !baseline.found {
+      new_paths = new_paths + [path]
+    }
+    // A file with a committed copy is judged on its own, which is precise and is
+    // what the ratchet is for. A file with no committed copy has no per-file
+    // answer, so its warnings are judged against the commit as a whole below.
+    const refusal = if baseline.found {
+      ratchet_refusal(path, staged.errors, staged.warnings, committed.warnings)
+    } else {
+      ratchet_refusal(path, staged.errors, 0, 0)
+    }
+    if refusal != "" {
+      refusals = refusals + [refusal]
+    }
+  }
+  // Splitting a file RELOCATES its findings rather than creating them, so the new
+  // modules carry warnings their paths never held. Budgeting a new file at zero
+  // forbids every split, which is the work this gate exists to make possible.
+  // Judge the staged set instead: it may not carry more warnings in total than
+  // the committed copies of the same set already carry. Relocation passes,
+  // addition does not.
+  if len(new_paths) > 0 && staged_total > committed_total {
+    refusals = refusals
+      + [
+        "this commit adds "
+          + to_string(staged_total)
+          + " strict warning(s) across its staged files, up from "
+          + to_string(committed_total)
+          + ". New files ("
+          + join(new_paths, ", ")
+          + ") have no committed copy, so they are judged against the commit's total"
+          + " rather than on their own.",
+      ]
+  }
+  if len(refusals) > 0 {
+    write_stderr(harness.stdio, "Commit blocked by the strict-lint ratchet:\n")
+    for refusal in refusals {
+      write_stderr(harness.stdio, "  " + refusal + "\n")
+    }
+    write_stderr(
+      harness.stdio,
+      "A staged Harn file may not carry more strict warnings than its committed\n"
+        + "copy. Reduce the count, or split the file so each part carries fewer.\n",
+    )
+    // `runtime.exit` rather than `throw`: a hook's operator reads stderr, and a
+    // thrown error buries the refusal under a Harn stack trace.
+    harness.runtime.exit(1)
+  }
+  write_stderr(
+    harness.stdio,
+    "Strict-lint ratchet: measured " + to_string(len(targets)) + " staged file(s) and "
+      + to_string(len(baseline_paths))
+      + " committed file(s); "
+      + to_string(staged_total)
+      + " staged warning(s), "
+      + to_string(committed_total)
+      + " committed warning(s), 0 missing measurements, 0 refusals.\n",
+  )
+}

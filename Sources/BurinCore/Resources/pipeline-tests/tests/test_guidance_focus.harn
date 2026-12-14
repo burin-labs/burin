@@ -1,0 +1,46 @@
+// bc#9671: the paths that decide which scoped AGENTS.md files a turn receives.
+import { guidance_focus_paths_for_input } from "../../pipelines/lib/context/guidance-focus"
+import { guidance_user_scope_skip_for_input } from "../../pipelines/lib/host/agent-instructions"
+
+pipeline test_a_review_focuses_on_every_file_its_diff_touches(harness: Harness) {
+  const diff = "diff --git a/scripts/lib/eval-outcome.harn b/scripts/lib/eval-outcome.harn\n"
+    + "--- a/scripts/lib/eval-outcome.harn\n+++ b/scripts/lib/eval-outcome.harn\n@@ -1 +1 @@\n-a\n+b\n"
+    + "diff --git a/crates/burin-tui/headless/src/lib.rs b/crates/burin-tui/headless/src/lib.rs\n"
+  const paths = guidance_focus_paths_for_input({review: {diff: diff}}, ["Sources/App.swift"])
+  assert_eq(
+    paths,
+    ["Sources/App.swift", "scripts/lib/eval-outcome.harn", "crates/burin-tui/headless/src/lib.rs"],
+  )
+}
+
+pipeline test_no_review_and_no_targets_focuses_on_nothing(harness: Harness) {
+  assert_eq(guidance_focus_paths_for_input({}, []), [])
+}
+
+pipeline test_the_whole_change_list_wins_over_a_truncated_prompt_diff(harness: Harness) {
+  // The prompt diff was cut before `scripts/tool.ts`; the host's whole-change
+  // list still names it, and that list is what focus must use.
+  const input = {
+    review: {
+      diff: "diff --git a/src/a.ts b/src/a.ts\n",
+      changed_files: [
+        {path: "src/a.ts", diff_bytes: 10, kind: "source"},
+        {path: "scripts/tool.ts", diff_bytes: 9, kind: "source"},
+      ],
+    },
+  }
+  assert_eq(guidance_focus_paths_for_input(input, []), ["src/a.ts", "scripts/tool.ts"])
+}
+
+pipeline test_user_rules_load_in_sessions_and_never_in_review(harness: Harness) {
+  const on = {user_rules_include_other_agents: true}
+  assert_eq(guidance_user_scope_skip_for_input({selected_mode: "agent"}), "")
+  assert_eq(guidance_user_scope_skip_for_input({}), "")
+  assert_eq(guidance_user_scope_skip_for_input(on + {selected_mode: "agent"}), "")
+  assert_eq(guidance_user_scope_skip_for_input(on), "", "no mode is a session, not a review")
+  assert_eq(
+    guidance_user_scope_skip_for_input(on + {selected_mode: " Review "}),
+    "review_workspace_only",
+    "a review is workspace-only even with the opt-in",
+  )
+}

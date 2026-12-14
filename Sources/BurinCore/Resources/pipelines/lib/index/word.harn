@@ -1,0 +1,114 @@
+import { int_to_string } from "std/text"
+/**
+ * lib/index/word.harn
+ *
+ * `word` tool — O(1) inverted-index lookup of an exact identifier across
+ * the workspace. Complements `lookup` (which is scored/semantic) with a
+ * literal "every line this word appears on" list. Also used as a fallback
+ * step by host-lookup when the symbol index misses.
+ */
+import { host_codeindex_id_to_path, host_codeindex_word_get } from "../host/codeindex"
+
+/**
+ * The tokens the word index would store for `text`.
+ *
+ * This is the index's own alphabet, not a second opinion about what an
+ * identifier looks like. Harn's `hostlib` word index tokenizes every indexed
+ * line into runs of `[A-Za-z_][A-Za-z0-9_]*` and SKIPS any run shorter than two
+ * characters, so those two rules are what decides whether a lookup can hit at
+ * all. Anything else — a sigil, a space, a digit at the front — is not part of
+ * a stored token, and a lookup carrying one asks for a key that cannot exist.
+ */
+pub fn index_word_tokens(text: string) -> list<string> {
+  let tokens: list = []
+  let current = ""
+  // `split("")` brackets the characters with empty strings; an empty piece
+  // matches no class and would end every run, so the empties are dropped.
+  const characters = to_string(text ?? "").split("").filter(
+    fn(piece: string) -> bool { return piece != "" },
+  )
+  for character in characters {
+    const lower = character.lower()
+    const alpha = lower >= "a" && lower <= "z"
+    const digit = character >= "0" && character <= "9"
+    const start = alpha || character == "_"
+    const cont = start || digit
+    if current != "" && cont {
+      current = current + character
+      continue
+    }
+    if current != "" {
+      tokens = tokens + [current]
+      current = ""
+    }
+    if start {
+      current = character
+    }
+  }
+  if current != "" {
+    tokens = tokens + [current]
+  }
+  // The index drops single-character tokens, so a lookup for one can never
+  // hit however well-formed it looks.
+  return tokens.filter(fn(token: string) -> bool { return len(token) > 1 }).to_list()
+}
+
+/**
+ * The one token the word index would store for `text`, or nil when `text`
+ * does not name exactly one.
+ *
+ * This is what a caller must look up, rather than the string a person typed.
+ * `" name "` and `"$name"` both name the stored token `name`; a pattern with
+ * alternation names several and is therefore not a question this index can
+ * answer at all.
+ */
+pub fn index_word_token(text: string) -> string? {
+  const tokens = index_word_tokens(text)
+  if len(tokens) != 1 {
+    return nil
+  }
+  return tokens[0]
+}
+
+/** Look up an exact word in the inverted index and format results. */
+pub fn index_word(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  word: string,
+  max_results: int?,
+) -> string {
+  const limit = max_results ?? 80
+  const hits = host_codeindex_word_get(harness, word ?? "")
+  if hits.count == 0 {
+    return "No matches for '${word ?? ""}'."
+  }
+  let lines_out: list = []
+  let count: int = 0
+  for hit in hits {
+    if count >= limit {
+      break
+    }
+    const path = host_codeindex_id_to_path(harness.code_index, hit.file_id)
+    guard path else {
+      continue
+    }
+    lines_out = lines_out + ["${path}:${int_to_string(hit.line)}"]
+    count = count + 1
+  }
+  return lines_out.join("\n")
+}
+
+/** Return the raw hit list shape used by host-lookup for its fallback path. */
+pub fn index_word_hits(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  word: string,
+) -> list {
+  const hits = host_codeindex_word_get(harness, word ?? "")
+  let out: list = []
+  for hit in hits {
+    const path = host_codeindex_id_to_path(harness.code_index, hit.file_id)
+    if path {
+      out = out + [{path: path, line: hit.line}]
+    }
+  }
+  return out
+}

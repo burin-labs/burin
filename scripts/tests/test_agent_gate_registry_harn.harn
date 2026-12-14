@@ -1,0 +1,83 @@
+import {
+  AgentGateEntry,
+  AgentGateRegistry,
+  agent_gate_findings,
+  agent_gate_reads,
+} from "std/dev/agent_gates"
+
+@test
+pipeline test_every_product_selector_reads_a_known_key_and_rejects_a_new_key(
+  harness: Harness,
+  task: unknown,
+) {
+  const root = path_join(harness.fs.source_dir(), "../../spec/agent-gates/registry.json")
+  const config = schema_expect(json_parse(harness.fs.read_text(root)), schema_of(AgentGateRegistry))
+  const fixtures = {
+    "burin-flag-reads":
+      "fn example(harness: Harness) { return feature_flag(harness.env, \"__KEY__\") }",
+    "burin-key-accessor-literals": "fn example_flag_key() { return \"__KEY__\" }",
+    "burin-flag-constant-literals": "const EXAMPLE_FLAG = \"__KEY__\"",
+    "burin-cli-fields": "struct AgentArgs { __KEY__: bool }",
+    "burin-native-options": "fn example() { let model_policy = {__KEY__: true} }",
+    "burin-completion-options": "fn example() { return {__KEY__: true} }",
+    "burin-host-input": "func example() { let value = payload(\"__KEY__\") }",
+    "burin-host-agent-settings":
+      "struct Example { var fields: [String: String] { [\"__KEY__\": \"a value, never a key\"] } }",
+    "burin-env-escalation": "fn example(harness: Harness) { return harness.env.get(\"__KEY__\") }",
+    "burin-env-flags": "fn example(env: HarnessEnv) { return env.get(\"__KEY__\") }",
+    "burin-timeout-input": "fn example(input: dict) { return input.__KEY__ }",
+  }
+  assert(len(config.scopes) > 0)
+  assert_eq(len(config.scopes), len(fixtures))
+  const dir = harness.fs.mkdtemp_in_workspace("product-gate-selectors")
+  defer {
+    harness.fs.delete(dir)
+  }
+  const capabilities = pick(harness, ["ast", "fs", "process"])
+  for scope in config.scopes {
+    assert(contains(fixtures.keys(), scope.id))
+    const extension = if scope.language == "rust" {
+      ".rs"
+    } else if scope.language == "swift" {
+      ".swift"
+    } else {
+      ".harn"
+    }
+    const file = path_join(dir, scope.id + extension)
+    const selected = config + {scopes: [scope + {glob: file}], binding_scopes: []}
+    const allowed: AgentGateEntry = {
+      name: scope.prefix + "registered_key",
+      kind: "option",
+      layer: "runner",
+      default: "false",
+      readers: [],
+      reachability: "unknown",
+      evidence: "Structural selector fixture.",
+      verdict: "DELETE",
+      reason: "Fixture only.",
+    }
+    const variants = if scope.id == "burin-host-input" {
+      [
+        fixtures[scope.id],
+        "func example() { let payload = [\"__KEY__\": \"a value, never a key\"]; let metadata = [\"not_a_gate\": true] }",
+        "func example() { payload[\"__KEY__\"] = .string(\"a value, never a key\") }",
+      ]
+    } else {
+      [fixtures[scope.id]]
+    }
+    for source in variants {
+      harness.fs.write_text(file, replace(source, "__KEY__", "registered_key"))
+      const baseline = agent_gate_reads(capabilities, selected)
+      assert_eq(len(baseline), 1)
+      assert_eq(baseline[0]?.name, allowed.name)
+      assert_eq(agent_gate_findings([allowed], baseline, []).failures, [])
+      harness.fs.write_text(file, replace(source, "__KEY__", "unregistered_key"))
+      const changed = agent_gate_reads(capabilities, selected)
+      assert_eq(len(changed), 1)
+      assert_eq(changed[0]?.name, scope.prefix + "unregistered_key")
+      const failures = agent_gate_findings([allowed], changed, []).failures
+      assert_eq(len(failures), 1)
+      assert(contains(failures[0] ?? "", "unregistered_key"), scope.id + " must report the new key")
+    }
+  }
+}

@@ -1,0 +1,144 @@
+import { agent_edit_result } from "../../pipelines/lib/tools/edit-dispatch"
+import { non_mutating_edit_dispatch_result } from "../../pipelines/lib/tools/edit-dispatch-result"
+import { rolled_back_batch_edit_result } from "../../pipelines/lib/tools/edit-rejection-feedback"
+import {
+  tool_result_edit_failure_receipt_from_text,
+  tool_result_edit_rejection_class,
+  tool_result_is_edit_tool_rejection,
+} from "../../pipelines/lib/tools/result-classify"
+import { deterministic_edit_mocks, with_edit_workspace } from "./edit_test_fixtures"
+
+pipeline test_batch_pending_approval_is_not_a_failed_edit(harness: Harness) {
+  const message = "Awaiting approval for the requested edit."
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks()
+      + [
+        {
+          capability: "workspace",
+          method: "compare_swap_text",
+          unregistered_ok: true,
+          result: {success: false, result: "pending_approval", message: message, bytes_written: 0},
+        },
+        {
+          capability: "workspace",
+          method: "write_text",
+          unregistered_ok: true,
+          result: {
+            success: false,
+            message: "an unchanged pending edit must not cause a restore write",
+          },
+        },
+      ],
+    { dir ->
+      const path = path_join(dir, "notes.txt")
+      const original = "alpha\nbeta\n"
+      harness.fs.write_text(path, original)
+      const batch = agent_edit_result(
+        harness,
+        {
+          path: path,
+          ops: [{action: "replace_range", range_start: 2, range_end: 2, content: "BETA"}],
+        },
+      )
+      assert_eq(batch.text, message)
+      assert_eq(batch.edit_outcome.mutation_status, "none")
+      assert_eq(batch.edit_outcome.rejection_class, "none")
+      assert_eq(tool_result_edit_failure_receipt_from_text(harness, batch.text), nil)
+      assert(!tool_result_is_edit_tool_rejection(harness, "edit", "edit", batch.text))
+      assert_eq(harness.fs.read_text(path), original)
+      const writes = harness.testing.calls().filter(
+        { call -> call?.capability == "workspace" && call?.operation == "write_text" },
+      )
+        .to_list()
+      assert_eq(len(writes), 0)
+    },
+  )
+}
+
+pipeline test_failed_rollback_cannot_report_pending_approval(harness: Harness) {
+  const result = rolled_back_batch_edit_result(
+    harness,
+    "notes.txt",
+    "replace_range",
+    non_mutating_edit_dispatch_result("Awaiting approval for the requested edit."),
+    {rollback: "failed", rollback_error: "restore refused", mutated: "unknown"},
+    {op_index: 1},
+  )
+  assert_eq(result.edit_outcome.mutation_status, "unknown")
+  assert_eq(result.edit_outcome.rejection_class, "other")
+  const receipt = tool_result_edit_failure_receipt_from_text(harness, result.text)
+  assert_eq(receipt?.rollback, "failed")
+  assert_eq(receipt?.rollback_error, "restore refused")
+  assert(tool_result_is_edit_tool_rejection(harness, "edit", "edit", result.text))
+}
+
+pipeline test_batch_preserves_the_rejected_operation_identity(harness: Harness) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "notes.txt")
+      const original = "alpha\nbeta\ngamma\n"
+      harness.fs.write_text(path, original)
+      const operation = {action: "replace_range", range_start: 2, range_end: 2, content: "beta"}
+      const single = agent_edit_result(harness, operation + {path: path})
+      const batch = agent_edit_result(harness, {path: path, ops: [operation]})
+      const receipt = tool_result_edit_failure_receipt_from_text(harness, batch.text)
+      assert_eq(single.edit_outcome.rejection_class, "no_op")
+      assert_eq(batch.edit_outcome.rejection_class, single.edit_outcome.rejection_class)
+      assert_eq(receipt?.rejection_class, single.edit_outcome.rejection_class)
+      assert_eq(receipt?.reason_code, "batch_op_failed")
+      assert_eq(receipt?.rollback, "completed")
+      assert_eq(receipt?.recovery_verb, "read_current_file_then_retry_failed_op_only")
+      assert_eq(tool_result_edit_rejection_class(harness, "edit", "edit", batch.text), "no_op")
+      assert_eq(harness.fs.read_text(path), original)
+    },
+  )
+}
+
+pipeline test_anchor_refusals_keep_their_class_through_batch_rollback(harness: Harness) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "notes.txt")
+      const original = "alpha\nbeta\nalpha\n"
+      harness.fs.write_text(path, original)
+      const requests = [
+        {anchor: "beta missing"},
+        {anchor: "zzzz"},
+        {anchor: "alpha"},
+        {anchor: "beta", range_start: 1, range_end: 1},
+        {anchor: "beta", range_end: 1},
+        {anchor: "beta", range_end: 20},
+        {anchor: "zzzz\nxxxx"},
+      ]
+      for request in requests {
+        const operation = {action: "replace_range", content: "changed"} + request
+        const single = agent_edit_result(harness, operation + {path: path})
+        const batch = agent_edit_result(harness, {path: path, ops: [operation]})
+        const receipt = tool_result_edit_failure_receipt_from_text(harness, batch.text)
+        assert_eq(single.edit_outcome.rejection_class, "anchor_error")
+        assert_eq(batch.edit_outcome.rejection_class, "anchor_error")
+        assert_eq(receipt?.rejection_class, "anchor_error")
+        assert_eq(receipt?.rollback, "completed")
+        assert_eq(harness.fs.read_text(path), original)
+      }
+    },
+  )
+}
+
+pipeline test_receipt_identity_does_not_trust_an_unregistered_class(harness: Harness) {
+  for rejection_class in ["invented", "", "none"] {
+    const text = "[result of edit] No-op edit\nEdit failure receipt: "
+      + json_stringify(
+        {
+          schema: "burin.edit_failure_receipt.v1",
+          reason_code: "authoritative_parse_reject",
+          rejection_class: rejection_class,
+        },
+      )
+    assert_eq(tool_result_edit_rejection_class(harness, "edit", "edit", text), "syntax_error")
+  }
+}

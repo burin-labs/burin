@@ -1,0 +1,10 @@
+pub fn session_input_context(secrets: HarnessSecrets, fs: HarnessFs) -> string {
+  const inputs = secrets.inputs()
+  if inputs.len() == 0 {
+    return ""
+  }
+  return fs.render_prompt(
+    "@prompts/lib/context/session-inputs.harn.prompt",
+    {inputs: json_stringify(inputs)},
+  )
+}

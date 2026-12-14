@@ -1,0 +1,12 @@
+import {
+  feature_flag,
+  feature_flags_reset_freeze,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/host/feature-flags"
+
+pipeline test_ambient_tracked_flags_are_isolated(harness: Harness) {
+  feature_flags_reset_freeze()
+  assert(
+    !feature_flag(harness.env, "agent.baseline_verify"),
+    "agent.baseline_verify leaked from the ambient Burin user profile",
+  )
+}

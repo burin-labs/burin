@@ -1,0 +1,13 @@
+{
+  "schema": "burin.linux_artifact_policy.v3",
+  "artifact": "burin-linux",
+  "workflow": "ci.yml",
+  "branch": "main",
+  "qualification": "successful_owned_product_steps_and_verified_archive",
+  "accept_unfinished_runs": true,
+  "merge_group": true,
+  "limit": 40,
+  "compatible_probe_limit": 3,
+  "max_archive_bytes": 268435456,
+  "max_binary_bytes": 1073741824
+}

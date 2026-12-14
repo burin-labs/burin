@@ -1,0 +1,121 @@
+import {
+  child_sandbox_denial_reason,
+  child_sandbox_enforced,
+  classify_loopback_control,
+  loopback_reading_is_attributable,
+  unread_loopback_control,
+} from "../lib/loopback-probe-control"
+
+/**
+ * The three outcomes are three, not two.
+ *
+ * "We asked and loopback is blocked" and "we could not ask" lead to the same
+ * verdict, but they are different facts and a receipt that conflates them sends
+ * the next reader to the wrong place.
+ */
+pipeline test_a_control_that_could_not_run_is_not_a_control_that_failed(harness: Harness) {
+  const unrun = classify_loopback_control(false, false, "no such file: python3")
+  assert_eq(unrun.attempted, true)
+  assert_eq(unrun.usable, nil, "a control that never ran cannot answer the question")
+  assert(contains(unrun.reason, "unmeasured"))
+  assert(contains(unrun.reason, "python3"), "the reason names what could not be run")
+  const blocked = classify_loopback_control(true, false, "[Errno 1] Operation not permitted")
+  assert_eq(blocked.usable, false)
+  assert(contains(blocked.reason, "a loopback listener it started itself"))
+  assert(contains(blocked.reason, "Operation not permitted"), "the operating system's own words")
+  assert_eq(classify_loopback_control(true, true, "").usable, true)
+  assert_eq(classify_loopback_control(true, true, "").reason, "")
+}
+
+/** Never `usable: true`, so a control nobody ran cannot license a reading. */
+pipeline test_an_unread_control_is_attempted_false_and_unusable(harness: Harness) {
+  const unread = unread_loopback_control()
+  assert_eq(unread.attempted, false)
+  assert_eq(unread.usable, nil)
+  assert(contains(unread.reason, "not run"))
+}
+
+/**
+ * Only loopback readings are governed, and only a PASSING control licenses one.
+ *
+ * The `nil` row is the one that matters. Reading "no answer" as permission is
+ * the same defect this module closes, moved one function along.
+ */
+pipeline test_only_a_passing_control_licenses_an_unreachable_reading(harness: Harness) {
+  const passed = classify_loopback_control(true, true, "")
+  const failed = classify_loopback_control(true, false, "denied")
+  const unrun = classify_loopback_control(false, false, "missing")
+  assert_eq(loopback_reading_is_attributable(passed, true), true)
+  assert_eq(loopback_reading_is_attributable(failed, true), false)
+  assert_eq(
+    loopback_reading_is_attributable(unrun, true),
+    false,
+    "an unmeasured control must not license an unreachable reading",
+  )
+  assert_eq(
+    loopback_reading_is_attributable(unread_loopback_control(), true),
+    false,
+    "and neither may a control nobody ran",
+  )
+  // A remote endpoint sits on a different axis. A loopback grant says nothing
+  // about egress to a host on the network, so its failure keeps the
+  // classification it earned whatever the control says.
+  assert_eq(loopback_reading_is_attributable(failed, false), true)
+  assert_eq(loopback_reading_is_attributable(unrun, false), true)
+  assert_eq(loopback_reading_is_attributable(passed, false), true)
+}
+
+/**
+ * The structured facts, read as fields rather than inferred from prose.
+ *
+ * Measured at the current pin: a file refusal produces a
+ * `harn.process.sandbox_refusal.v1` record, and the identical socket refusal
+ * produces `denial: null`, because the backend reports nothing and Harn infers
+ * a denial from the child's stderr. So a null denial is a real measured absence
+ * here, not a dead field, and it may not be read as "nothing was refused".
+ */
+pipeline test_the_childs_own_record_is_preferred_to_its_output(harness: Harness) {
+  assert_eq(
+    child_sandbox_denial_reason(
+      {
+        denial: {
+          schema: "harn.process.sandbox_refusal.v1",
+          reason: "the sandbox refused an operation",
+        },
+      },
+    ),
+    "the sandbox refused an operation",
+  )
+  // A record with no reason is still a record, and still a denial.
+  assert_eq(
+    child_sandbox_denial_reason({denial: {schema: "harn.process.sandbox_refusal.v1"}}),
+    "the child's sandbox refused an operation",
+  )
+  // The socket case, measured: a null denial beside an enforced sandbox.
+  assert_eq(child_sandbox_denial_reason({denial: nil, sandbox: {enforced: true}}), nil)
+  assert_eq(child_sandbox_denial_reason(nil), nil)
+}
+
+/**
+ * A run that confines nothing cannot have denied anything.
+ *
+ * Without this the control becomes load-bearing where it has no business being:
+ * an UNCONFINED host whose control could not run would report every ordinary
+ * connection failure as a sandbox denial.
+ */
+pipeline test_an_unenforced_sandbox_is_read_from_the_record_not_guessed(harness: Harness) {
+  assert_eq(
+    child_sandbox_enforced({sandbox: {enforced: false, denial_reporting: "not_enforced"}}),
+    false,
+  )
+  assert_eq(
+    child_sandbox_enforced({sandbox: {enforced: true, denial_reporting: "inferred_only"}}),
+    true,
+  )
+  // A record that does not say is nil, never false. Reading silence as "not
+  // enforced" would license every unreachable reading on a confined host.
+  assert_eq(child_sandbox_enforced({sandbox: {}}), nil)
+  assert_eq(child_sandbox_enforced({}), nil)
+  assert_eq(child_sandbox_enforced(nil), nil)
+  assert_eq(child_sandbox_enforced({sandbox: {enforced: "yes"}}), nil)
+}

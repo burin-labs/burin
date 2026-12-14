@@ -1,0 +1,11 @@
+---
+source: widgets/src/list_picker.rs
+expression: terminal.backend()
+---
+"╭Commands (3)──────────────────────────────────────────────────────────╮"
+"│filter: (type to filter)                                              │"
+"│  /model [Runtime]  Switch model, list the catalog, or tune runtime s…│"
+"│> /review [Workspace]  Review the edits the agent applied this turn.  │"
+"│  /debug [Diagnostics]  Show internal runtime state for debugging.    │"
+"│2 of 3, enter choose                                                  │"
+"╰──────────────────────────────────────────────────────────────────────╯"

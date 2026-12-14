@@ -1,0 +1,51 @@
+// Shared per-session state and advisory primitives for tool loop guards.
+/**
+ * Build the canonical per-session store key `burin.<namespace>.<session_id>.<suffix>`
+ * used by the edit-target mistake advisory.
+ */
+pub fn loop_guard_key(namespace: string, session_id: string, suffix: string) -> string {
+  return "burin.${namespace}.${session_id}.${suffix}"
+}
+
+/** Read a dict-backed session value, defaulting to `{}` when unset. */
+pub fn loop_guard_read_dict(runtime: HarnessRuntime, key: string) -> dict {
+  return runtime.store_get(key) ?? {}
+}
+
+/** Write a dict-backed session value. */
+pub fn loop_guard_write_dict(runtime: HarnessRuntime, key: string, value: dict) -> nil {
+  runtime.store_set(key, value)
+  return nil
+}
+
+/**
+ * Pull the model-visible text out of a dispatch-result envelope. `observation` is what
+ * Harn renders back to the model; `rendered_result` and `result` are the fallbacks for
+ * executors that populate only those. Shared by every loop guard so each layer reads
+ * the same field precedence.
+ */
+pub fn loop_guard_result_text(result: dict) -> string {
+  const observation = to_string(result?.observation ?? "")
+  if observation.trim() {
+    return observation
+  }
+  const rendered = to_string(result?.rendered_result ?? "")
+  if rendered.trim() {
+    return rendered
+  }
+  return to_string(result?.result ?? "")
+}
+
+/**
+ * Append one advisory line to a dispatch result's observation: the existing text
+ * (right-trimmed) plus a blank line plus the advisory, or the advisory alone when the
+ * text is empty. Purely additive — the rest of the result dict is preserved.
+ */
+pub fn loop_guard_append_advisory(result: dict, text: string, advisory: string) -> dict {
+  const annotated = if text.trim() {
+    text.trim_end() + "\n\n" + advisory
+  } else {
+    advisory
+  }
+  return result + {observation: annotated}
+}

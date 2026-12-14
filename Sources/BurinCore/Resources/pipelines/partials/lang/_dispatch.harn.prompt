@@ -1,0 +1,24 @@
+{{# Dispatch one normalized language id to its guidance partial on the SECONDARY edit-example path (tool-examples / fix-system). Keep this in sync with pipelines/data/language-catalog.json (LanguageGroundingSourceConsistencyTests guards the invariant). Languages backed by a bundled SKILL.md (swift/rust/typescript/javascript/python/go/scala/kotlin/zig/shell/c/php) are NOT listed here: their grounding is the single SKILL.md source, delivered eagerly via lib/grounding/lang-authoring.harn (agent.lang_authoring_grounding), so on this path they fall through to the language-neutral edit examples + `_fallback`. #}}
+{{ if language == "cpp" }}
+{{ include "cpp.harn.prompt" }}
+{{ elif language == "csharp" }}
+{{ include "csharp.harn.prompt" }}
+{{ elif language == "java" }}
+{{ include "java.harn.prompt" }}
+{{ elif language == "ruby" }}
+{{ include "ruby.harn.prompt" }}
+{{ elif language == "dart" }}
+{{ include "dart.harn.prompt" }}
+{{ elif language == "elixir" }}
+{{ include "elixir.harn.prompt" }}
+{{ elif language == "haskell" }}
+{{ include "haskell.harn.prompt" }}
+{{ elif language == "lua" }}
+{{ include "lua.harn.prompt" }}
+{{ elif language == "r" }}
+{{ include "r.harn.prompt" }}
+{{ elif language == "harn" }}
+{{ include "harn.harn.prompt" }}
+{{ else }}
+{{ include "_fallback.harn.prompt" }}
+{{ end }}

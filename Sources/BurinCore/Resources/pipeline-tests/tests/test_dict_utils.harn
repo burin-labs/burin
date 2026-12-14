@@ -1,0 +1,35 @@
+import { dict_without_key } from "../../pipelines/lib/runtime/dict-utils"
+
+pipeline test_dict_without_key_removes_target(task: any) {
+  const result = dict_without_key({a: 1, b: 2, c: 3}, "b")
+  assert(result?.a == 1, "untargeted keys must survive")
+  assert(result?.c == 3, "untargeted keys must survive")
+  assert(!keys(result).contains("b"), "the target key must be removed")
+}
+
+pipeline test_dict_without_key_handles_empty_dict(task: any) {
+  // The four former copies were verbatim except the workflow/loop-detector one,
+  // which had dropped the `?? {}` defensive guard the other three carried. The
+  // lifted shared copy keeps that guard so behavior is identical across every
+  // former call site. An empty dict must round-trip to an empty dict without
+  // error rather than depend on whichever copy a caller happened to reach.
+  const result = dict_without_key({}, "anything")
+  assert(len(keys(result)) == 0, "an empty dict must round-trip to an empty dict")
+}
+
+pipeline test_dict_without_key_handles_nil(task: any) {
+  const result = dict_without_key(nil, "anything")
+  assert(len(keys(result)) == 0, "nil must be treated as an empty dict")
+}
+
+pipeline test_dict_without_key_missing_key_is_noop(task: any) {
+  // Removing a key that is absent must return an unchanged copy.
+  const result = dict_without_key({a: 1, b: 2}, "z")
+  assert(result?.a == 1 && result?.b == 2, "absent target leaves the dict unchanged")
+  assert(len(keys(result)) == 2, "no keys should be dropped when the target is absent")
+}
+
+pipeline test_dict_without_key_preserves_nil_valued_keys(task: any) {
+  const result = dict_without_key({a: nil, b: 2}, "b")
+  assert(keys(result).contains("a"), "copying must preserve nil-valued keys")
+}

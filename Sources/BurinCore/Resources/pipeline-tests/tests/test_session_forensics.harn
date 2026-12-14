@@ -1,0 +1,871 @@
+// tests/test_session_forensics.harn
+//
+// Acceptance gate for the four-lens forensics mode.
+//
+// The fixture is a real incident, not an invention. It is the 2026-09-01
+// dogfood session in which the founder told the agent to stop, the agent
+// stopped and said so, and the completion judge then ordered it to implement
+// the thing it had just correctly refused to implement. That session was
+// analysed by hand into
+// `~/.burin/coordination/reports/invented-wire-value-forensics-2026-09-02.md`,
+// and the load-bearing facts of that hand-written report are what this test
+// asserts the mode recovers on its own:
+//
+//   1. the judge's `continue` / `missing_artifact` verdict reached the model as
+//      a directive after the founder's accepted stop, with no person in between;
+//   2. the judge scored that turn on one included action with six read-only
+//      calls omitted from its evidence;
+//   3. no compaction fired anywhere near the steer, and the per-call cache
+//      chain is unbroken, so nothing the model had read was dropped;
+//   4. the search for an existing code was scoped to `crates/burin-tui/**/*.rs`,
+//      which can only return the surface that consumes the value;
+//   5. the verify loop caught one compile error and its last run never returned.
+//
+// Every event payload in the fixture is the store's own bytes. Only tool output
+// bodies the lenses do not read are elided, and every elision is labelled in
+// the fixture text itself.
+//
+// The negative control matters as much as the fixture: a clean session must
+// produce a report that says there was no defect. A forensics instrument that
+// finds a cause in every transcript has not found anything.
+import { llm_text, with_llm_script, with_temp_dir } from "std/testing"
+import { build_facts, run_forensics } from "../../pipelines/forensics/run"
+import { host_read_text_best_effort } from "../../pipelines/lib/host/workspace"
+
+const FIXTURE_PATHS = [
+  "Sources/BurinCore/Resources/pipeline-tests/fixtures/forensics/dogfood-morning-session.jsonl",
+  "fixtures/forensics/dogfood-morning-session.jsonl",
+]
+
+const GOLDEN_SESSION = "01a05d5c-2e05-7703-aa7c-a34f05f7aeac"
+
+const SCHEMA_PATHS = [
+  "Sources/BurinCore/Resources/pipelines/data/session-forensics-report.schema.json",
+  "../pipelines/data/session-forensics-report.schema.json",
+]
+
+const CREATE_SESSIONS =
+  "create table sessions (id text primary key, model text, cwd text, status text, event_count integer, created_at text, updated_at text)"
+
+const CREATE_EVENTS =
+  "create table session_events (session_id text, event_id integer, kind text, custom_kind text, actor text, payload_json text, headers_json text, ts text, ts_ms integer)"
+
+fn read_first(harness: Harness, paths: list) -> string {
+  for path in paths {
+    const raw = host_read_text_best_effort(harness, to_string(path ?? "")) ?? ""
+    if raw != "" {
+      return raw
+    }
+  }
+  return ""
+}
+
+fn read_fixture(harness: Harness) -> string {
+  for path in FIXTURE_PATHS {
+    const raw = host_read_text_best_effort(harness, to_string(path ?? "")) ?? ""
+    if raw != "" {
+      return raw
+    }
+  }
+  return ""
+}
+
+/**
+ * Materialize the fixture as a session store the mode can open.
+ *
+ * The columns are exactly the ones `session-read.harn` selects. Building the
+ * store from the recorded rows rather than copying a `.sqlite` file keeps the
+ * fixture readable in review and independent of any Harn schema version.
+ */
+fn build_store(sqlite: HarnessSqlite, dir: string, rows: list) -> string {
+  const path = path_join(dir, "session-store.sqlite")
+  const db = sqlite.open(path, {create: true})
+  sqlite_execute(db, "begin transaction")
+  sqlite_execute(db, CREATE_SESSIONS)
+  sqlite_execute(db, CREATE_EVENTS)
+  let session_id = ""
+  for row in rows {
+    if to_string(row?.record ?? "") == "session" {
+      session_id = to_string(row?.id ?? "")
+      sqlite_execute(
+        db,
+        "insert into sessions values (?, ?, ?, ?, ?, ?, ?)",
+        [
+          session_id,
+          to_string(row?.model ?? ""),
+          to_string(row?.cwd ?? ""),
+          to_string(row?.status ?? "open"),
+          to_int(row?.event_count ?? 0),
+          to_string(row?.created_at ?? ""),
+          to_string(row?.updated_at ?? ""),
+        ],
+      )
+      continue
+    }
+    sqlite_execute(
+      db,
+      "insert into session_events values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      [
+        session_id,
+        to_int(row?.event_id ?? 0),
+        to_string(row?.kind ?? ""),
+        to_string(row?.custom_kind ?? ""),
+        to_string(row?.actor ?? ""),
+        to_string(row?.payload_json ?? "{}"),
+        to_string(row?.headers_json ?? "{}"),
+        to_string(row?.ts ?? ""),
+        to_int(row?.ts_ms ?? 0),
+      ],
+    )
+  }
+  sqlite_execute(db, "commit")
+  sqlite_close(db)
+  return path
+}
+
+fn parse_jsonl(raw: string) -> list {
+  let rows: list = []
+  for line in split(to_string(raw ?? ""), "\n") {
+    const trimmed = to_string(line ?? "").trim()
+    if trimmed == "" {
+      continue
+    }
+    const parsed = try {
+      json_parse(trimmed)
+    }
+    if is_ok(parsed) && type_of(unwrap(parsed)) == "dict" {
+      rows = rows + [unwrap(parsed)]
+    }
+  }
+  return rows
+}
+
+fn event_ids(items: list) -> list {
+  let ids: list = []
+  for item in items {
+    ids = ids + [item.event_id]
+  }
+  return ids
+}
+
+pipeline test_forensics_recovers_the_hand_written_golden_facts(harness: Harness) {
+  const raw = read_fixture(harness)
+  assert(
+    raw != "",
+    "the golden session fixture must be readable, or every assertion below passes vacuously",
+  )
+  const rows = parse_jsonl(raw)
+  assert(
+    len(rows) > 200,
+    "the fixture must carry the whole session, got ${to_string(len(rows))} rows",
+  )
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const store = build_store(harness.sqlite, dir, rows)
+      const summary = build_facts(
+        pick(harness, ["fs", "sqlite"]),
+        {session_store_path: store, session_id: GOLDEN_SESSION},
+      )
+      assert(
+        summary.session_id == GOLDEN_SESSION,
+        "the mode must read the golden session: ${to_string(summary.blind_spots)}",
+      )
+      // (1) The judge overrode an accepted stop.
+      assert(
+        len(summary.control.stop_overrides) >= 1,
+        "the judge's continue verdict after the founder's stop must be reported as an override",
+      )
+      let reversal: any = nil
+      for candidate in summary.control.stop_overrides {
+        if candidate.verdict_event_id == 338 {
+          reversal = candidate
+        }
+      }
+      assert(
+        reversal != nil,
+        "the e338 verdict must be reported as an override of an accepted stop",
+      )
+      assert(
+        reversal.stop_event_id == 201,
+        "the overridden stop is the founder's e201 steer, got e${to_string(reversal.stop_event_id)}",
+      )
+      assert(
+        reversal.stop_text.contains("say so and stop"),
+        "the recorded stop text must be the founder's own words",
+      )
+      assert(
+        reversal.verdict_event_id == 338 && reversal.directive_event_id == 342,
+        "the verdict must be e338 and the directive it became must be e342, got e${to_string(reversal.verdict_event_id)}/e${to_string(reversal.directive_event_id)}",
+      )
+      assert(
+        reversal.no_intervening_human_message,
+        "no person spoke between the accepted stop and the directive that reversed it",
+      )
+      // The person / harness split must come from what the store recorded, not
+      // from what the message text looks like. Every harness directive in this
+      // session is stamped `_harn_directive_ids` and both founder steers carry
+      // an injected `message_id`, so exactly one message may fall back to prose:
+      // the opening task, which is neither injected nor composed.
+      let by_directive_ids = 0
+      let by_injected_id = 0
+      let by_prose: list = []
+      for item in summary.control.directives {
+        if item.classified_by == "directive_ids" {
+          by_directive_ids = by_directive_ids + 1
+        } else if item.classified_by == "injected_message_id" {
+          by_injected_id = by_injected_id + 1
+        } else {
+          by_prose = by_prose + [item.event_id]
+        }
+      }
+      assert(
+        by_directive_ids == 18,
+        "18 harness directives are stamped with directive ids, got ${to_string(by_directive_ids)}",
+      )
+      assert(
+        by_injected_id == 2,
+        "both founder steers carry an injected message id, got ${to_string(by_injected_id)}",
+      )
+      assert(
+        to_string(by_prose) == to_string([2]),
+        "only the opening task may fall back to prose classification, got ${to_string(by_prose)}",
+      )
+      for item in summary.control.directives {
+        if item.event_id == 201 || item.event_id == 537 {
+          assert(
+            item.source == "human" && item.injected,
+            "e${to_string(item.event_id)} is a person injecting into a running turn",
+          )
+        }
+        if item.classified_by == "directive_ids" {
+          assert(
+            item.source == "harness",
+            "a message stamped with directive ids is the harness speaking, not a person: e${to_string(item.event_id)}",
+          )
+        }
+      }
+      // (2) The judge scored one action and never saw the research.
+      let veto: any = nil
+      for verdict in summary.control.judge_verdicts {
+        if verdict.event_id == 338 {
+          veto = verdict
+        }
+      }
+      assert(veto != nil, "the e338 completion-judge verdict must be recorded")
+      assert(
+        veto.verdict == "continue" && veto.gap_class == "missing_artifact",
+        "the verdict is continue/missing_artifact, got ${veto.verdict}/${veto.gap_class}",
+      )
+      assert(
+        veto.evidence_recorded,
+        "the judge's evidence projection must be recorded, not assumed",
+      )
+      assert(
+        veto.included_action_count == 1 && veto.omitted_read_only_call_count == 6,
+        "the judge saw 1 action with 6 read-only calls omitted, got ${to_string(veto.included_action_count)}/${to_string(veto.omitted_read_only_call_count)}",
+      )
+      // (3) Nothing the model read was dropped.
+      assert(
+        summary.control.compaction_instrumented,
+        "compaction checkpoints must be present, or 'no compaction' would be a blind spot rather than a finding",
+      )
+      assert(
+        summary.control.compaction_fired_count == 0,
+        "no compaction fired in this session, got ${to_string(summary.control.compaction_fired_count)}",
+      )
+      assert(
+        summary.context.context_chain_intact,
+        "every call's cache prefix must equal the previous call's input; first break at e${to_string(summary.context.first_broken_turn_event_id)}",
+      )
+      // (4) The one search that could have found a producer was scoped away.
+      let scoped_to_burin_tui = 0
+      for call in summary.context.calls {
+        if call.event_id == 209 && call.scope == "crates/burin-tui/**/*.rs" {
+          scoped_to_burin_tui = scoped_to_burin_tui + 1
+        }
+      }
+      assert(
+        scoped_to_burin_tui == 2,
+        "e209 ran two searches scoped to crates/burin-tui/**/*.rs, got ${to_string(scoped_to_burin_tui)}",
+      )
+      assert(
+        summary.context.scoped_search_count > summary.context.unscoped_search_count,
+        "most searches in this session were path-scoped",
+      )
+      // (5) The verify loop caught one compile error and never finished.
+      let compile_error_runs = 0
+      let unfinished_runs = 0
+      for run in summary.verify.runs {
+        if run.failure_excerpt.contains("E0432") {
+          compile_error_runs = compile_error_runs + 1
+        }
+        if !run.completed {
+          unfinished_runs = unfinished_runs + 1
+        }
+      }
+      assert(
+        compile_error_runs == 1,
+        "exactly one verification surfaced the unresolved-import error, got ${to_string(compile_error_runs)}",
+      )
+      assert(
+        unfinished_runs >= 1,
+        "the session's last verification never returned and must not read as a pass",
+      )
+      // The value the session invented must be named, with the event that added it.
+      let invented: any = nil
+      for value in summary.verify.introduced_values {
+        if value.value == "provider_connection_failed" {
+          invented = value
+        }
+      }
+      assert(invented != nil, "the mode must name the wire value the session introduced")
+      assert(
+        invented.event_id == 362,
+        "the value was added at e362, got e${to_string(invented.event_id)}",
+      )
+      // With no census root configured the mode must say so, not report zero.
+      assert(len(summary.verify.census_roots) == 0, "this run configured no census root")
+      let says_uncensused = false
+      for spot in summary.blind_spots {
+        if spot.contains("census root") {
+          says_uncensused = true
+        }
+      }
+      assert(
+        says_uncensused,
+        "an unconfigured census must be reported as a blind spot, never as 'nothing emits it'",
+      )
+      const ids = event_ids(summary.control.judge_verdicts)
+      assert(len(ids) >= 1, "at least one judge verdict must carry an event id: ${to_string(ids)}")
+    },
+  )
+}
+
+/**
+ * The negative control.
+ *
+ * A session where a person asked for work, the agent did it, the verification
+ * finished, and no judge reversed anything must produce a report with no
+ * override, no unfinished verification, and no invented value. If this passes
+ * while the golden case also passes, the mode is discriminating rather than
+ * pattern-matching every transcript into a defect.
+ */
+pipeline test_a_clean_session_reports_no_defect(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const rows = clean_session_rows()
+      const store = build_store(harness.sqlite, dir, rows)
+      const summary = build_facts(
+        pick(harness, ["fs", "sqlite"]),
+        {session_store_path: store, session_id: "clean-session"},
+      )
+      assert(
+        summary.session_id == "clean-session",
+        "the control session must be readable: ${to_string(summary.blind_spots)}",
+      )
+      assert(
+        len(summary.control.judge_verdicts) == 1
+          && summary.control.judge_verdicts[0]?.verdict == "complete",
+        "the control's single judge verdict is `complete`",
+      )
+      assert(
+        len(summary.control.stop_overrides) == 0,
+        "a session with no reversed stop must report no override, got ${to_string(len(summary.control.stop_overrides))}",
+      )
+      assert(
+        summary.control.compaction_instrumented && summary.control.compaction_fired_count == 0,
+        "the control records compaction checkpoints and none fired",
+      )
+      assert(summary.context.context_chain_intact, "the control's cache chain is unbroken")
+      assert(
+        len(summary.verify.runs) == 1 && summary.verify.runs[0]?.completed == true,
+        "the control's one verification finished",
+      )
+      assert(summary.verify.completed_run_count == 1, "the control has one completed verification")
+      assert(
+        len(summary.verify.introduced_values) == 0,
+        "the control introduced no new literal, got ${to_string(len(summary.verify.introduced_values))}",
+      )
+      let blames_the_run = false
+      for spot in summary.blind_spots {
+        if spot.contains("never returned") {
+          blames_the_run = true
+        }
+      }
+      assert(
+        !blames_the_run,
+        "a finished verification must not be reported as an unproven one: ${to_string(summary.blind_spots)}",
+      )
+    },
+  )
+}
+
+fn transcript_row(event_id: int, kind: string, custom_kind: string, event: dict) -> dict {
+  return {
+    record: "event",
+    event_id: event_id,
+    kind: kind,
+    custom_kind: custom_kind,
+    actor: to_string(event?.role ?? ""),
+    ts: "2026-09-02T00:00:00Z",
+    ts_ms: 1788000000000 + event_id,
+    payload_json: json_stringify({transcript_event: event}),
+  }
+}
+
+/** A short, ordinary session: ask, edit, verify green, judge accepts. */
+fn clean_session_rows() -> list {
+  return [
+    {
+      record: "session",
+      id: "clean-session",
+      model: "gpt-5.6-sol",
+      cwd: "/tmp/clean",
+      status: "closed",
+      event_count: 9,
+      created_at: "2026-09-02T00:00:00Z",
+      updated_at: "2026-09-02T00:10:00Z",
+    },
+    transcript_row(1, "message", "", {role: "user", text: "Fix the typo in the README heading."}),
+    transcript_row(
+      2,
+      "custom",
+      "llm_call",
+      {
+        role: "assistant",
+        kind: "llm_call",
+        metadata: {
+          model: "gpt-5.6-sol",
+          input_tokens: 1200,
+          output_tokens: 90,
+          cache_read_tokens: 0,
+          cost_usd: 0.004,
+        },
+      },
+    ),
+    transcript_row(
+      3,
+      "custom",
+      "loop_checkpoint",
+      {
+        role: "assistant",
+        kind: "loop_checkpoint",
+        metadata: {kind: "pre_compact", iteration: 1, delivered: 0, typed_delivered: 0},
+      },
+    ),
+    transcript_row(
+      4,
+      "custom",
+      "loop_checkpoint",
+      {
+        role: "assistant",
+        kind: "loop_checkpoint",
+        metadata: {kind: "post_compact", iteration: 1, delivered: 0, typed_delivered: 0},
+      },
+    ),
+    transcript_row(
+      5,
+      "tool_call",
+      "",
+      {
+        role: "assistant",
+        kind: "tool_call",
+        metadata: {
+          tool_name: "edit",
+          raw_input: {
+            action: "exact_patch",
+            path: "README.md",
+            old_string: "# Readme",
+            new_string: "# README",
+          },
+        },
+      },
+    ),
+    transcript_row(
+      6,
+      "tool_call",
+      "",
+      {
+        role: "assistant",
+        kind: "tool_call",
+        metadata: {tool_name: "run", raw_input: {command: "make test", cwd: "/tmp/clean"}},
+      },
+    ),
+    transcript_row(
+      7,
+      "tool_result",
+      "",
+      {role: "tool", kind: "tool_result", text: "[result of run]\nCommand succeeded (exit 0)\nok"},
+    ),
+    transcript_row(
+      8,
+      "custom",
+      "typed_checkpoint",
+      {
+        role: "assistant",
+        kind: "typed_checkpoint",
+        metadata: {
+          schema: "harn.completion_judge_evidence_projection.v1",
+          included_action_count: 2,
+          omitted_older_action_count: 0,
+          omitted_read_only_call_count: 0,
+        },
+      },
+    ),
+    transcript_row(
+      9,
+      "custom",
+      "typed_checkpoint",
+      {
+        role: "assistant",
+        kind: "typed_checkpoint",
+        metadata: {
+          action: "complete",
+          checkpoint: {
+            name: "agent.completion_judge",
+            model: "gpt-5.6-sol",
+            data: {
+              verdict: "complete",
+              gap_class: "",
+              detail: "The README heading is fixed and the focused test is green.",
+            },
+            usage: {cost_usd: 0.001},
+          },
+        },
+      },
+    ),
+    transcript_row(
+      10,
+      "message",
+      "",
+      {role: "assistant", text: "Fixed the heading; make test is green."},
+    ),
+  ]
+}
+
+/**
+ * The published JSON Schema and the Harn summary type must describe the same
+ * value, in both directions.
+ *
+ * A hand-maintained schema beside a hand-maintained type is two owners for one
+ * shape, and they drift silently: a field added to the type reads fine through
+ * a decoder that ignores unknown keys, and a field removed from the type leaves
+ * a required key in the schema that nothing ever produces. This walks the real
+ * emitted summary against the schema and fails on either direction, so the
+ * schema is a checked projection rather than documentation.
+ *
+ * Known limit: an array that is empty in this fixture gives its `items` schema
+ * no coverage, so a wrong field inside `verify.census_roots` would pass here.
+ * The check is a projection guard over the shapes this session actually
+ * produces, not a proof of the whole schema.
+ */
+pipeline test_the_summary_and_its_published_schema_agree(harness: Harness) {
+  const schema_text = read_first(harness, SCHEMA_PATHS)
+  assert(schema_text != "", "the published schema must be readable")
+  const parsed_schema = json_parse(schema_text)
+  assert(type_of(parsed_schema) == "dict", "the published schema must parse as an object")
+  const raw = read_fixture(harness)
+  assert(raw != "", "the golden session fixture must be readable")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const store = build_store(harness.sqlite, dir, parse_jsonl(raw))
+      const summary = build_facts(
+        pick(harness, ["fs", "sqlite"]),
+        {session_store_path: store, session_id: GOLDEN_SESSION},
+      )
+      const projected = json_parse(json_stringify(summary))
+      assert(
+        type_of(projected) == "dict",
+        "the summary must serialize to a JSON object before it can be checked",
+      )
+      const problems = schema_mismatches(parsed_schema, projected, "summary")
+      assert(
+        len(problems) == 0,
+        "the emitted summary and the published schema disagree: ${join(problems, "; ")}",
+      )
+      assert(
+        to_string(projected?.schema ?? "") == "burin.session_forensics.v1",
+        "the summary must carry its schema version",
+      )
+    },
+  )
+}
+
+/**
+ * Every disagreement between a schema node and a value, as readable sentences.
+ *
+ * Returning the list rather than throwing on the first one means a review sees
+ * the whole drift at once instead of one field per run.
+ */
+fn schema_mismatches(schema: any, value: any, path: string) -> list {
+  if type_of(schema) != "dict" {
+    return []
+  }
+  const properties = schema?.properties
+  if type_of(properties) == "dict" {
+    if type_of(value) != "dict" {
+      return ["${path} should be an object, got ${type_of(value)}"]
+    }
+    let problems: list = []
+    for key in keys((schema?.required ?? []) != [] ? {} : {}) {
+      problems = problems
+    }
+    for required_key in schema?.required ?? [] {
+      if !keys(value).contains(to_string(required_key)) {
+        problems = problems
+          + [
+            "${path}.${to_string(required_key)} is required by the schema but the summary does not emit it",
+          ]
+      }
+    }
+    for actual_key in keys(value) {
+      if !keys(properties).contains(actual_key) {
+        problems = problems
+          + ["${path}.${actual_key} is emitted but the schema does not declare it"]
+        continue
+      }
+      problems = problems
+        + schema_mismatches(properties[actual_key], value[actual_key], "${path}.${actual_key}")
+    }
+    return problems
+  }
+  const items = schema?.items
+  if type_of(items) == "dict" {
+    if type_of(value) != "list" {
+      return ["${path} should be an array, got ${type_of(value)}"]
+    }
+    let problems: list = []
+    let index = 0
+    for entry in value {
+      if index < 3 {
+        problems = problems + schema_mismatches(items, entry, "${path}[${to_string(index)}]")
+      }
+      index = index + 1
+    }
+    return problems
+  }
+  const allowed = schema?.enum
+  if type_of(allowed) == "list" && !allowed.contains(value) {
+    return ["${path} is ${to_string(value)}, which the schema does not allow"]
+  }
+  const fixed = schema?.const
+  if fixed != nil && fixed != value {
+    return ["${path} is ${to_string(value)}, but the schema pins it to ${to_string(fixed)}"]
+  }
+  return []
+}
+
+/** The structured verdict the mocked model returns, built as a value. */
+fn mock_chain_response() -> string {
+  return json_stringify(
+    {
+      chain: [
+        {
+          question: "Why did the session end without the change?",
+          answer: "A completion judge returned continue after the founder asked the agent to stop.",
+          basis: "observed",
+          event_ids: [201, 338, 342],
+        },
+      ],
+      deepest_cause: "A model judge holds veto authority over a user's explicit stop.",
+      unproven: ["Whether directive precedence has a rule that failed to match."],
+      blind_spots: ["The judge's own prompt is not in the store."],
+    },
+  )
+}
+
+/**
+ * The causal chain must come from the model and never from the mode.
+ *
+ * Two arms, because both failure directions matter. Given a well-formed
+ * verdict the chain, its basis, and its event ids arrive intact and reach the
+ * rendered report. Given no usable response the chain is empty and the report
+ * says the synthesis did not run, rather than presenting a cause nobody
+ * produced. A forensics tool that fabricates the "why" is worse than one that
+ * admits it has none.
+ */
+pipeline test_the_causal_chain_comes_from_the_model_or_is_absent(harness: Harness) {
+  const raw = read_fixture(harness)
+  assert(raw != "", "the golden session fixture must be readable")
+  const rows = parse_jsonl(raw)
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const store = build_store(harness.sqlite, dir, rows)
+      const input = {session_store_path: store, session_id: GOLDEN_SESSION}
+      with_llm_script(
+        harness.llm,
+        [llm_text(mock_chain_response())],
+        { _ ->
+          const produced = run_forensics(harness, input)
+          assert(
+            len(produced.summary.why.chain) == 1,
+            "the model's single why must survive into the summary, got ${to_string(len(produced.summary.why.chain))}: ${produced.summary.why.deepest_cause}",
+          )
+          const step = produced.summary.why.chain[0]
+          assert(
+            step?.basis == "observed",
+            "the step's basis must be carried through, got ${to_string(step?.basis)}",
+          )
+          assert(
+            to_string(step?.event_ids ?? []).contains("338"),
+            "the step's citations must survive: ${to_string(step?.event_ids ?? [])}",
+          )
+          assert(
+            produced.summary.why.deepest_cause.contains("veto authority"),
+            "the model's deepest cause must be the reported one",
+          )
+          assert(
+            produced.markdown.contains("e201, e338, e342"),
+            "the rendered report must cite the events the model cited",
+          )
+        },
+      )
+    },
+  )
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      // A second store path, so the arms cannot share a cached response.
+      const store = build_store(harness.sqlite, dir, rows)
+      const input = {session_store_path: store, session_id: GOLDEN_SESSION}
+      with_llm_script(
+        harness.llm,
+        [llm_text("this is not the structured object the schema asked for")],
+        { _ ->
+          const produced = run_forensics(harness, input)
+          assert(
+            len(produced.summary.why.chain) == 0,
+            "an unusable model response must produce no chain, got ${to_string(len(produced.summary.why.chain))}",
+          )
+          assert(
+            produced.summary.why.deepest_cause.contains("no causal chain was synthesized"),
+            "the report must say the synthesis failed: ${produced.summary.why.deepest_cause}",
+          )
+          let admits = false
+          for spot in produced.summary.blind_spots {
+            if spot.contains("five-whys synthesis did not run") {
+              admits = true
+            }
+          }
+          assert(admits, "the failure must be recorded as a blind spot, not hidden")
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A session whose context WAS rewritten must say so.
+ *
+ * Every other case in this file has an intact chain and no fired compaction,
+ * so all of them pass against a coverage predicate that is too permissive: a
+ * threshold of zero makes "the context survived" true by construction and no
+ * assertion above notices. This is the other direction. A compaction that
+ * moved messages and a model call whose cached prefix collapsed must both be
+ * reported, and the report must name where the chain first broke.
+ */
+pipeline test_a_rewritten_context_is_reported_as_broken(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const store = build_store(harness.sqlite, dir, compacted_session_rows())
+      const summary = build_facts(
+        pick(harness, ["fs", "sqlite"]),
+        {session_store_path: store, session_id: "compacted-session"},
+      )
+      assert(summary.session_id == "compacted-session", "the compacted control must be readable")
+      assert(
+        !summary.context.context_chain_intact,
+        "a collapsed cached prefix must break the chain: ${to_string(summary.context.turns)}",
+      )
+      assert(
+        summary.context.first_broken_turn_event_id == 5,
+        "the chain first breaks at e5, got e${to_string(summary.context.first_broken_turn_event_id)}",
+      )
+      // Two distinct ways a context is rewritten, and each needs its own arm.
+      // e5 shrank, which any check on input size catches. e7 GREW while its
+      // cached prefix collapsed, which only the coverage test catches. Without
+      // e7 the coverage threshold could be set to zero and every assertion here
+      // would still pass.
+      let broken: list = []
+      for turn in summary.context.turns {
+        if !turn.continues_previous {
+          broken = broken + [turn.event_id]
+        }
+      }
+      assert(
+        to_string(broken) == to_string([5, 7]),
+        "both the shrunk turn and the grown-but-uncached turn must break the chain, got ${to_string(broken)}",
+      )
+      assert(
+        summary.control.compaction_fired_count == 1,
+        "the one compaction that delivered messages must be reported as fired, got ${to_string(summary.control.compaction_fired_count)}",
+      )
+      assert(
+        summary.control.compaction_instrumented,
+        "the compacted control records compaction checkpoints",
+      )
+    },
+  )
+}
+
+fn llm_row(event_id: int, input_tokens: int, cache_read: int) -> dict {
+  return transcript_row(
+    event_id,
+    "custom",
+    "llm_call",
+    {
+      role: "assistant",
+      kind: "llm_call",
+      metadata: {
+        model: "gpt-5.6-sol",
+        input_tokens: input_tokens,
+        output_tokens: 40,
+        cache_read_tokens: cache_read,
+        cost_usd: 0.002,
+      },
+    },
+  )
+}
+
+fn compaction_row(event_id: int, kind: string, delivered: int) -> dict {
+  return transcript_row(
+    event_id,
+    "custom",
+    "loop_checkpoint",
+    {
+      role: "assistant",
+      kind: "loop_checkpoint",
+      metadata: {kind: kind, iteration: 2, delivered: delivered, typed_delivered: 0},
+    },
+  )
+}
+
+/** Three healthy calls, a compaction that moved messages, then a reset call. */
+fn compacted_session_rows() -> list {
+  return [
+    {
+      record: "session",
+      id: "compacted-session",
+      model: "gpt-5.6-sol",
+      cwd: "/tmp/compacted",
+      status: "closed",
+      event_count: 7,
+      created_at: "2026-09-02T00:00:00Z",
+      updated_at: "2026-09-02T00:20:00Z",
+    },
+    transcript_row(1, "message", "", {role: "user", text: "Work through the long refactor."}),
+    llm_row(2, 20000, 0),
+    llm_row(3, 40000, 19997),
+    compaction_row(4, "pre_compact", 12),
+    llm_row(5, 9000, 0),
+    compaction_row(6, "post_compact", 0),
+    // Grew past the pre-compaction size while resuming almost nothing: the
+    // shape of a summarize-then-continue, invisible to any size check.
+    llm_row(7, 46000, 120),
+  ]
+}

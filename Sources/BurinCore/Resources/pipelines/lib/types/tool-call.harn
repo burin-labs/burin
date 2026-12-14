@@ -1,0 +1,63 @@
+import { as_dict } from "coerce"
+
+/** Normalized child tool call requested by the bundle dispatcher. */
+pub struct BundleToolCall {
+  call_id: string
+  tool_name: string
+  args: dict<string, unknown>
+}
+
+/** Canonical tool-call result envelope used by bundle and transcript summaries. */
+pub struct ToolCallResult {
+  call_id: string
+  tool_name: string
+  args: dict<string, unknown>
+  status: string
+  result: unknown
+  error: string
+  duration: float
+  tokens: int
+}
+
+/** Build a normalized bundle child tool call. */
+pub fn bundle_tool_call_from_value(raw: unknown, index: int = 0) -> BundleToolCall {
+  const payload = as_dict(raw)
+  const tool_name = to_string(
+    payload?.tool_name ?? payload?.tool ?? payload?.call ?? payload?.name ?? "",
+  )
+    .trim()
+  const raw_call_id = to_string(payload?.call_id ?? payload?.id ?? tool_name ?? "").trim()
+  const call_id = if raw_call_id {
+    raw_call_id
+  } else {
+    "op_${to_string(index + 1)}"
+  }
+  return BundleToolCall {
+    call_id: call_id,
+    tool_name: tool_name,
+    args: as_dict(payload?.args ?? payload?.params),
+  }
+}
+
+/** Build a typed tool-call result envelope. */
+pub fn tool_call_result(
+  call_id: string,
+  tool_name: string,
+  args: dict<string, unknown>,
+  result: unknown,
+  status: string = "ok",
+  error: string = "",
+  duration: float = 0.0,
+  tokens: int = 0,
+) -> ToolCallResult {
+  return ToolCallResult {
+    call_id: call_id ?? "",
+    tool_name: tool_name ?? "",
+    args: args ?? {},
+    status: status ?? "ok",
+    result: result,
+    error: error ?? "",
+    duration: duration ?? 0.0,
+    tokens: tokens ?? 0,
+  }
+}

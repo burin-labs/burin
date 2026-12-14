@@ -1,0 +1,349 @@
+import { ToolCatalog, ToolCatalogEntry } from "std/tools"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+import { tool_contracts } from "../../pipelines/lib/tools/surface"
+import { as_dict, as_list } from "../../pipelines/lib/types/coerce"
+
+fn tool_by_name(contracts: ToolCatalog, name: string) -> ToolCatalogEntry? {
+  for entry in contracts.tools {
+    if entry.name == name {
+      return entry
+    }
+  }
+  return nil
+}
+
+fn visible_aliases_for(params: dict, aliases: dict, canonical: string) -> list {
+  let out: list = []
+  for alias_name in keys(aliases) {
+    if aliases[alias_name] == canonical && params[alias_name] != nil {
+      out = out + [alias_name]
+    }
+  }
+  return out
+}
+
+/**
+ * Every tool exposed via `tool_contracts()` must have a canonical
+ * `ToolAnnotations` entry. Missing annotations would let the Harn VM
+ * fall through to `ToolKind::Other` (the fail-safe default), which is
+ * NOT read-only and has no declared path_params / aliases — that
+ * degrades concurrent-dispatch eligibility and breaks
+ * argument-constraint resolution for the tool.
+ */
+pipeline test_every_tool_has_annotations(harness: Harness, task: any) {
+  const contracts = tool_contracts(harness)
+  const registry = tool_annotations_registry()
+  const tool_names = contracts.tools ?? []
+  assert(len(tool_names) > 0, "tool_contracts() must yield at least one tool")
+  for entry in tool_names {
+    const name = entry?.name ?? ""
+    assert(name != "", "every tool_contracts() entry must have a name")
+    const annotations = registry[name]
+    assert(
+      annotations != nil,
+      "tool '${name}' is exposed via tool_contracts() but has no entry in tool_annotations_registry()",
+    )
+  }
+}
+
+/**
+ * Every annotation entry must declare a valid ACP ToolKind. `other`
+ * is allowed but is the fail-safe default, not an ACP kind — we
+ * assert the value is in the canonical set so typos like "fetches"
+ * or "exec" (should be "execute") surface immediately.
+ */
+pipeline test_annotation_kinds_are_valid(task: any) {
+  const valid_kinds = [
+    "read",
+    "edit",
+    "delete",
+    "move",
+    "search",
+    "execute",
+    "think",
+    "fetch",
+    "other",
+  ]
+  const registry = tool_annotations_registry()
+  for name in registry.keys() {
+    const kind = registry[name]?.kind ?? ""
+    let ok = false
+    for valid in valid_kinds {
+      if kind == valid {
+        ok = true
+      }
+    }
+    assert(
+      ok,
+      "tool '${name}' has invalid kind '${kind}' — must be one of read|edit|delete|move|search|execute|think|fetch|other",
+    )
+  }
+}
+
+/**
+ * Edit and execute tools must declare `path_params` or a concrete
+ * args schema — the harn VM needs at least one declared path arg to
+ * resolve `tool_arg_constraints` (e.g. the patch-lane lane's
+ * `arg_patterns` against `path`). Tools with kind `execute` don't
+ * need path_params because their arg isn't a path (it's a command).
+ */
+pipeline test_edit_kind_tools_declare_path_params(task: any) {
+  const registry = tool_annotations_registry()
+  for name in registry.keys() {
+    const entry = registry[name] ?? {}
+    if entry?.kind == "edit" || entry?.kind == "delete" {
+      const params = entry?.arg_schema?.path_params ?? []
+      assert(
+        len(params) > 0,
+        "tool '${name}' has path-mutating kind but declares no path_params in arg_schema",
+      )
+    }
+  }
+}
+
+pipeline test_delete_tool_annotations_are_write_scoped(task: any) {
+  const entry = tool_annotations_registry()?.delete ?? {}
+  assert(entry?.kind == "delete", "delete tool must use ACP delete kind")
+  assert(entry?.side_effect_level == "workspace_write", "delete must be workspace_write")
+  assert((entry?.arg_schema?.path_params ?? []).contains("path"), "delete must scope path")
+  assert(
+    (entry?.capabilities?.workspace ?? []).contains("delete"),
+    "delete must declare workspace.delete",
+  )
+}
+
+pipeline test_dispatch_annotations_cover_child_delete_capability(task: any) {
+  const entry = tool_annotations_registry()?.dispatch ?? {}
+  assert(entry?.side_effect_level == "workspace_write", "dispatch must remain workspace_write")
+  assert(
+    (entry?.capabilities?.workspace ?? []).contains("delete"),
+    "dispatch must declare workspace.delete because write-capable children may delete files",
+  )
+}
+
+/**
+ * Consequential connected-service handlers resolve protected fields only after
+ * their exact action grant exists. Harn enforces this nested host call against
+ * the model-facing tool's capability ceiling before ACP can route it to Burin,
+ * so every mutation projection must declare the shared disclosure operation.
+ */
+pipeline test_connected_service_actions_allow_governed_profile_disclosure(task: any) {
+  const registry = tool_annotations_registry()
+  for name in ["book_test_flight", "change_calendar", "change_email"] {
+    const entry = registry[name] ?? {}
+    assert(entry?.kind == "execute", "${name} must remain a consequential action")
+    assert(
+      (entry?.capabilities?.protected_profile ?? []).contains("disclose"),
+      "${name} must allow protected_profile.disclose after exact external-action approval",
+    )
+  }
+}
+
+/**
+ * The edit tool must carry aliases for arg names the model commonly
+ * swaps in (`mode`/`command` for `action`, `find` for `old_string`,
+ * `file` for `path`, and `start`/`end`/`line` for line-range edits).
+ * `content` is deliberately absent from this table
+ * because `content` is the canonical text arg for the `create`,
+ * `insert_after`, `insert_before`, `replace_range`, and `delete_range` actions —
+ * rewriting it globally to `new_string` (as the VM does when an alias
+ * is declared) breaks those actions. The `exact_patch` dispatcher
+ * accepts `content` locally as a synonym for `new_string` instead.
+ */
+pipeline test_edit_alias_table_covers_action_and_path_synonyms(task: any) {
+  const aliases = tool_annotations_registry()?.edit?.arg_schema?.arg_aliases ?? {}
+  assert(aliases?.mode == "action", "edit must alias mode → action")
+  assert(aliases?.command == "action", "edit must alias command → action")
+  assert(aliases?.find == "old_string", "edit must alias find → old_string")
+  assert(aliases?.file == "path", "edit must alias file → path")
+  assert(aliases?.start == "range_start", "edit must alias start → range_start")
+  assert(aliases?.end == "range_end", "edit must alias end → range_end")
+  assert(aliases?.line == "range_start", "edit must alias line → range_start")
+}
+
+/**
+ * Regression: an earlier iteration declared `content: "new_string"` in
+ * the alias table, which caused the VM to rewrite `content` away for
+ * every edit action — even `insert_after`/`insert_before`/`replace_range`/`delete_range`
+ * that genuinely need `content` as their text arg. py-smoke FAILed
+ * because every `insert_after({path, range_start, content})` call hit
+ * "Error: missing content for insert_after". Keep `content` out of the
+ * alias table.
+ */
+pipeline test_edit_does_not_alias_content_away(task: any) {
+  const aliases = tool_annotations_registry()?.edit?.arg_schema?.arg_aliases ?? {}
+  assert(
+    aliases?.content == nil,
+    "edit must NOT alias `content` — it's the canonical text arg for create/insert_after/insert_before/replace_range/delete_range",
+  )
+}
+
+pipeline test_run_annotations_declare_command_runner_v2_metadata(task: any) {
+  const run = tool_annotations_registry()?.run ?? {}
+  assert(run?.kind == "execute", "run must remain an execute tool")
+  assert(run?.command_runner?.version == 2, "run annotations must declare command-runner v2")
+  assert(
+    run?.command_runner?.mode == "shell_or_argv",
+    "Burin run must advertise shell and argv modes",
+  )
+  assert(
+    run?.command_runner?.timeout_param == "timeout_ms",
+    "run must advertise the v2 timeout parameter",
+  )
+  assert(run?.emits_artifacts, "run must declare that command output can be artifact-backed")
+  assert(
+    (run?.result_readers ?? []).contains("read_command_output"),
+    "run must declare read_command_output as the artifact reader",
+  )
+}
+
+pipeline test_verify_annotations_share_command_runner_evidence_metadata(task: any) {
+  const verify = tool_annotations_registry()?.verify ?? {}
+  assert(verify?.kind == "execute", "verify must be an execute tool")
+  assert(verify?.side_effect_level == "process_exec", "verify must declare process execution")
+  assert(verify?.command_runner?.version == 2, "verify annotations must declare command-runner v2")
+  assert(verify?.command_runner?.mode == "shell", "verify must use shell-mode command evidence")
+  assert(
+    verify?.command_runner?.policy_profile == "burin_agent_run",
+    "verify must share the normal Burin run policy profile",
+  )
+  assert(verify?.emits_artifacts, "verify must declare artifact-backed command output")
+  assert(
+    (verify?.result_readers ?? []).contains("read_command_output"),
+    "verify must declare read_command_output as the artifact reader",
+  )
+}
+
+pipeline test_computer_annotations_declare_desktop_control(task: any) {
+  const computer = tool_annotations_registry()?.computer ?? {}
+  assert(computer?.kind == "execute", "computer must remain an execute-family tool")
+  assert(
+    computer?.side_effect_level == "desktop_control",
+    "computer must use Harn's desktop_control tier, not process_exec",
+  )
+  assert(
+    (computer?.arg_schema?.required ?? []).contains("action"),
+    "computer must require an action discriminator",
+  )
+  assert(
+    len(computer?.arg_schema?.path_params ?? []) == 0,
+    "computer args are desktop actions, not workspace path parameters",
+  )
+  assert(
+    (computer?.capabilities?.desktop ?? []).contains("control"),
+    "computer must declare desktop.control capability",
+  )
+  assert(
+    (computer?.capabilities?.desktop ?? []).contains("screenshot"),
+    "computer must declare desktop.screenshot capability",
+  )
+}
+
+pipeline test_read_command_output_annotations_are_read_only(task: any) {
+  const annotations = tool_annotations_registry()?.read_command_output ?? {}
+  assert(annotations?.kind == "read", "read_command_output must be read-only")
+  assert(
+    annotations?.side_effect_level == "read_only",
+    "read_command_output must not raise side effects",
+  )
+  assert(
+    len(annotations?.arg_schema?.required ?? []) == 0,
+    "read_command_output may be located by path, handle_id, or command_id; no single field is always required",
+  )
+}
+
+/**
+ * The annotation registry is the policy source of truth for required args
+ * after argument aliases are normalized. The visible tool schema must carry
+ * the same contract in its canonical input schema. One-of alias groups keep
+ * every spelling optional. Entries absent from `tool_contracts()`
+ * are Harn/runtime-injected or test fixtures and are intentionally skipped.
+ */
+pipeline test_annotation_required_args_have_visible_schema_markers(harness: Harness, task: any) {
+  const contracts = tool_schema(tool_contracts(harness, {tool_format: "json"}))
+  const registry = tool_annotations_registry()
+  for name in registry.keys() {
+    const contract = tool_by_name(contracts, name)
+    guard contract != nil else {
+      continue
+    }
+    const schema = as_dict(contract.inputSchema)
+    const params = as_dict(schema.properties)
+    const required = as_list(schema.required)
+    const aliases = registry[name]?.arg_schema?.arg_aliases ?? {}
+    for required_name in registry[name]?.arg_schema?.required ?? [] {
+      const param = params[required_name]
+      assert(
+        param != nil,
+        "tool '${name}' annotation requires arg '${required_name}' but the live tool schema has no such parameter",
+      )
+      const visible_aliases = visible_aliases_for(params, aliases, required_name)
+      if len(visible_aliases) > 0 {
+        assert(
+          !required.contains(required_name),
+          "tool '${name}' accepts '${required_name}' through aliases ${visible_aliases}; the canonical field must stay optional",
+        )
+        for alias_name in visible_aliases {
+          assert(
+            !required.contains(alias_name),
+            "tool '${name}' alias '${alias_name}' satisfies '${required_name}' and must stay optional",
+          )
+        }
+        continue
+      }
+      assert(
+        required.contains(required_name),
+        "tool '${name}' annotation requires arg '${required_name}' but the live tool schema does not require it",
+      )
+    }
+  }
+}
+
+/**
+ * A command-runner v2 tool must be able to REACH the consent gate its own
+ * policy profile installs.
+ *
+ * `burin_agent_run` routes a deterministic `require_approval` risk label
+ * (`execution_semantics_unresolved`, `sudo`, `write_intent`, ...) to
+ * `burin_command_consent`, which asks the host through
+ * `host_call("permission.request", ...)`. The VM enforces the calling tool's
+ * declared `capabilities` as a ceiling on exactly that call, so a tool that
+ * omits `permission: ["request"]` cannot ask. The throw is caught and returned
+ * as the sentence "approval unavailable", which reads as "there is nobody to
+ * ask" — while the host was reachable and ready to answer.
+ *
+ * That is not a cosmetic difference. On the canonical headless path
+ * (`--approve auto`, an authorized workspace envelope) the host approves every
+ * workspace-confined label, so the missing declaration is the whole reason the
+ * agent could not run a repository test script it had just written, and every
+ * refusal named the first matched label instead of the one that escaped.
+ *
+ * Falsifier: delete `permission` from `run_annotations()` and this fails.
+ */
+pipeline test_command_runner_tools_can_reach_the_consent_gate(task: any) {
+  const registry = tool_annotations_registry()
+  let checked = 0
+  for name in registry.keys() {
+    const annotations = registry[name] ?? {}
+    guard annotations?.command_runner?.policy_profile == "burin_agent_run" else {
+      continue
+    }
+    // `background_handle` tools act on a process an earlier `run` already had
+    // approved. Harn dispatches poll/wait/kill/release straight off its
+    // spawn-handle registry, so they never re-enter the command-policy
+    // preflight and never reach a consent gate.
+    guard annotations?.command_runner?.mode != "background_handle" else {
+      continue
+    }
+    checked = checked + 1
+    const permission_ops = annotations?.capabilities?.permission ?? []
+    assert(
+      permission_ops.contains("request"),
+      "tool '${name}' runs commands under the burin_agent_run policy profile, whose consent gate calls host_call(\"permission.request\"). Without permission: [\"request\"] in its capability ceiling that call is refused inside the VM and every approval-eligible command fails as 'approval unavailable' without the host ever being asked",
+    )
+  }
+  assert(
+    checked >= 3,
+    "expected at least the run/verify/git command-runner tools to be checked; found ${checked}. A zero here would pass this test vacuously",
+  )
+}

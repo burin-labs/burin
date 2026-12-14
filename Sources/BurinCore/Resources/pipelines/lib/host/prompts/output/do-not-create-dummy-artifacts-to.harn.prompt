@@ -1,0 +1,1 @@
+Do not create dummy artifacts to satisfy the check. Re-run the individual predicate(s) with explicit `echo`/`find`/`grep` diagnostics, fix the real code or test issue, then rerun verify.

@@ -1,0 +1,624 @@
+// scripts/tests/test_outcome_vocabulary_harn.harn
+//
+// The Harn outcome-vocabulary census (bc#7727's class kill): the live tree must
+// be clean, and — because a census that cannot go red reads exactly like a
+// clean repository — every failing rule has a fixture proving it fires, plus
+// negative pins proving the deliberate narrowings do not swallow their
+// neighbors.
+import { with_temp_dir } from "std/testing"
+import {
+  baseline_violations,
+  consumer_census,
+  invented_literal_violations,
+  load_registry,
+  mirror_parity_violations,
+  outcome_vocabulary_violations,
+  region_for_symbol,
+  site_floor_violations,
+  site_literals,
+  undeclared_consumer_candidates,
+  vendored_pin_violations,
+} from "../check-outcome-vocabulary"
+import { eval_repo_root } from "../lib/repo-root"
+
+/** Far enough out that no unexpired live baseline expires under the tests. */
+const NOT_EXPIRED_TODAY = "2026-09-02"
+
+fn write_file(fs: HarnessFs, root: string, rel: string, body: string) {
+  const path = path_join(root, rel)
+  fs.mkdir(dirname(path) ?? "")
+  fs.write_text(path, body)
+}
+
+/**
+ * A fixture root with one generated-binding vocabulary of two members and one
+ * consumer site. `disposition_case_body` is the body of the Swift switch under
+ * test, so each falsifier changes exactly one thing.
+ */
+fn write_fixture(fs: HarnessFs, root: string, disposition_case_body: string) {
+  write_file(fs, root, ".harn-version", "v9.9.9\n")
+  write_file(
+    fs,
+    root,
+    "Sources/BurinCore/ACP/HarnProtocol.generated.swift",
+    "public struct HarnFixtureStatus: RawRepresentable, Codable, Sendable, CaseIterable {\n"
+      + "    public let rawValue: String\n"
+      + "    public static let allowed = Self(rawValue: \"allowed\")\n"
+      + "    public static let denied = Self(rawValue: \"denied\")\n"
+      + "}\n",
+  )
+  write_file(
+    fs,
+    root,
+    "Sources/Fixture/Consumer.swift",
+    "final class Fixture {\n"
+      + "    func label(_ value: String) -> String {\n"
+      + "        switch value {\n"
+      + disposition_case_body
+      + "        default:\n"
+      + "            return value\n"
+      + "        }\n"
+      + "    }\n"
+      + "}\n",
+  )
+  write_file(
+    fs,
+    root,
+    "spec/harn-outcome-vocabularies.json",
+    json_stringify(
+      {
+        schema: "burin.harn_outcome_vocabularies.v1",
+        vendoredFrom: {harnVersion: "v9.9.9", harnRevision: "deadbeef"},
+        generatedBinding: "Sources/BurinCore/ACP/HarnProtocol.generated.swift",
+        vocabularies: [
+          {
+            name: "fixture_status",
+            ownerKind: "generated_swift_type",
+            owner: "HarnFixtureStatus",
+            fields: ["fixture_status"],
+            consumers: [
+              {
+                path: "Sources/Fixture/Consumer.swift",
+                symbol: "func label",
+                role: "cases",
+                minLiterals: 2,
+              },
+            ],
+          },
+        ],
+        baseline: [],
+      },
+    ),
+  )
+}
+
+const CLEAN_CASES = "        case \"allowed\":\n            return \"ok\"\n"
+  + "        case \"denied\":\n            return \"no\"\n"
+
+// ── the live tree ─────────────────────────────────────────────────────────────
+/**
+ * THE INVARIANT: every declared consumer site branches only on values a
+ * producer emits. This is the assertion that turns an unreachable remedy arm
+ * into a red CI lane instead of review attention.
+ */
+pipeline test_repository_outcome_vocabulary_is_owned(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  const registry = load_registry(harness.fs, root)
+  const census = consumer_census(harness.fs, root, registry)
+  let declared_sites = 0
+  for vocab in registry.vocabularies {
+    declared_sites = declared_sites + len(vocab.consumers)
+  }
+  // The census must SEE the sites before its verdict means anything. A walk
+  // that resolved no site would also report no violation.
+  assert(declared_sites > 0, "the registry must declare consumer sites")
+  assert(
+    len(census.sites) == declared_sites,
+    "the census must find every declared consumer site; got ${to_string(len(census.sites))}",
+  )
+  let literals = 0
+  for site in census.sites {
+    literals = literals + len(site.literals)
+  }
+  // Per-site literal floors belong to the registry and are checked below.
+  // This independent nonempty read proves that literal extraction ran.
+  assert(literals > 0, "the sites must yield branch literals; got ${to_string(literals)}")
+  const violations = outcome_vocabulary_violations(harness.fs, root, NOT_EXPIRED_TODAY)
+  assert(len(violations) == 0, "outcome-vocabulary violations: ${json_stringify(violations)}")
+}
+
+/**
+ * Every vocabulary resolves a non-empty member set from its own owner. Without
+ * this, a renamed generated enum would make its whole vocabulary unviolatable
+ * while the suite stayed green.
+ */
+pipeline test_every_vocabulary_resolves_members(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  const registry = load_registry(harness.fs, root)
+  const census = consumer_census(harness.fs, root, registry)
+  for vocab in registry.vocabularies {
+    const name = to_string(vocab?.name ?? "")
+    const members = census.members_by_vocab[name]
+    assert(
+      len(members ?? []) >= 2,
+      "${name} resolved ${to_string(len(members ?? []))} member(s) from its owner",
+    )
+  }
+}
+
+/**
+ * The baseline is exercised, not decorative: every entry names a literal that
+ * really fires today. An entry that suppressed nothing would still let the
+ * suite pass.
+ */
+pipeline test_every_baseline_entry_still_fires(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  const registry = load_registry(harness.fs, root)
+  const census = consumer_census(harness.fs, root, registry)
+  let suppressed = 0
+  for site in census.sites {
+    suppressed = suppressed + len(site.invented)
+  }
+  let declared = 0
+  for entry in registry.baseline ?? [] {
+    declared = declared + len(entry?.literals ?? [])
+  }
+  assert(
+    suppressed == declared,
+    "every invented literal on the live tree must be a declared baseline entry and vice versa; "
+      + "${to_string(suppressed)} firing, ${to_string(declared)} declared",
+  )
+}
+
+// ── falsifiers: each failing rule fires ───────────────────────────────────────
+/** Rule 1, the bc#7727 shape: an arm on a value no producer emits fails. */
+pipeline test_an_invented_consumer_literal_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(
+        harness.fs,
+        root,
+        CLEAN_CASES + "        case \"provider_degraded\":\n            return \"dead\"\n",
+      )
+      const registry = load_registry(harness.fs, root)
+      const census = consumer_census(harness.fs, root, registry)
+      const violations = invented_literal_violations(census, registry)
+      assert(
+        len(violations) == 1 && contains(to_string(violations[0] ?? ""), "provider_degraded"),
+        "the invented literal must be reported; got ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+pipeline test_typed_return_keeps_handwritten_literals_checked(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, "")
+      const registry_path = path_join(root, "spec/harn-outcome-vocabularies.json")
+      let registry = json_parse(harness.fs.read_text(registry_path))
+      registry.vocabularies[0].consumers[0].role = "returns"
+      registry.vocabularies[0].consumers[0].minLiterals = 0
+      harness.fs.write_text(registry_path, json_stringify(registry))
+      for returned in ["value.rawValue", "\"off_ladder\""] {
+        write_file(
+          harness.fs,
+          root,
+          "Sources/Fixture/Consumer.swift",
+          "final class Fixture { func label(_ value: HarnFixtureStatus) -> String { return ${returned} } }\n",
+        )
+        const census = consumer_census(harness.fs, root, load_registry(harness.fs, root))
+        assert(len(census.sites) == 1 && len(census.members_by_vocab.fixture_status) == 2)
+        const violations = outcome_vocabulary_violations(harness.fs, root, NOT_EXPIRED_TODAY)
+        if returned == "value.rawValue" {
+          assert(len(violations) == 0, "typed return must pass: ${json_stringify(violations)}")
+        } else {
+          assert(
+            len(violations) == 1 && contains(to_string(violations[0]), "off_ladder"),
+            "handwritten off-ladder return must fail: ${json_stringify(violations)}",
+          )
+        }
+      }
+    },
+  )
+}
+
+/** The negative control for rule 1: the same fixture without the arm is clean. */
+pipeline test_a_clean_fixture_stays_green(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, CLEAN_CASES)
+      const violations = outcome_vocabulary_violations(harness.fs, root, NOT_EXPIRED_TODAY)
+      assert(len(violations) == 0, "the clean fixture must pass; got ${json_stringify(violations)}")
+    },
+  )
+}
+
+/**
+ * Rule 2: a site whose shape no longer matches its role yields nothing and must
+ * FAIL rather than read as clean. This is the check on the check — a measured
+ * zero is not the same as measuring nothing.
+ */
+pipeline test_a_site_that_extracts_nothing_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, CLEAN_CASES)
+      // The switch becomes an if-chain: the declared `cases` role matches no
+      // line, and every literal disappears from the census.
+      write_file(
+        harness.fs,
+        root,
+        "Sources/Fixture/Consumer.swift",
+        "final class Fixture {\n"
+          + "    func label(_ value: String) -> String {\n"
+          + "        if value == \"allowed\" { return \"ok\" }\n"
+          + "        return value\n"
+          + "    }\n"
+          + "}\n",
+      )
+      const registry = load_registry(harness.fs, root)
+      const census = consumer_census(harness.fs, root, registry)
+      const violations = site_floor_violations(census)
+      assert(
+        len(violations) == 1
+          && contains(to_string(violations[0] ?? ""), "below its declared floor"),
+        "an extraction that found nothing must fail; got ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+/** A declared site whose symbol vanished fails instead of being skipped. */
+pipeline test_a_missing_consumer_symbol_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, CLEAN_CASES)
+      write_file(harness.fs, root, "Sources/Fixture/Consumer.swift", "final class Fixture {}\n")
+      const registry = load_registry(harness.fs, root)
+      const census = consumer_census(harness.fs, root, registry)
+      const violations = site_floor_violations(census)
+      assert(
+        len(violations) == 1 && contains(to_string(violations[0] ?? ""), "not found"),
+        "a vanished symbol must fail; got ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+/** Rule 3: a hand-maintained Rust mirror that drifts fails in both directions. */
+pipeline test_rust_mirror_drift_fails_both_ways(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, CLEAN_CASES)
+      write_file(
+        harness.fs,
+        root,
+        "crates/fixture/mirror.rs",
+        "#[derive(Deserialize)]\n"
+          + "#[serde(rename_all = \"snake_case\")]\n"
+          + "pub enum FixtureMirror {\n"
+          + "    Allowed,\n"
+          + "    Invented,\n"
+          + "}\n",
+      )
+      const registry_path = path_join(root, "spec/harn-outcome-vocabularies.json")
+      let registry = json_parse(harness.fs.read_text(registry_path))
+      registry.vocabularies[0].consumers = registry.vocabularies[0].consumers
+        + [
+          {
+            path: "crates/fixture/mirror.rs",
+            symbol: "pub enum FixtureMirror",
+            role: "rust_snake_enum",
+            minLiterals: 2,
+          },
+        ]
+      harness.fs.write_text(registry_path, json_stringify(registry))
+      const reloaded = load_registry(harness.fs, root)
+      const census = consumer_census(harness.fs, root, reloaded)
+      const missing = mirror_parity_violations(census)
+      assert(
+        len(missing) == 1 && contains(to_string(missing[0] ?? ""), "denied"),
+        "a member the mirror lacks must fail; got ${json_stringify(missing)}",
+      )
+      const invented = invented_literal_violations(census, reloaded)
+      assert(
+        len(invented) == 1 && contains(to_string(invented[0] ?? ""), "invented"),
+        "a variant the vocabulary lacks must fail; got ${json_stringify(invented)}",
+      )
+    },
+  )
+}
+
+/**
+ * Rule 4: the vendored stamp must track `.harn-version`. Without this the
+ * hand-transcribed LLM error vocabularies would keep a value set from an
+ * arbitrarily old Harn and nothing would say so.
+ */
+pipeline test_a_stale_vendored_pin_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, CLEAN_CASES)
+      const registry_path = path_join(root, "spec/harn-outcome-vocabularies.json")
+      let registry = json_parse(harness.fs.read_text(registry_path))
+      registry.vocabularies = registry.vocabularies
+        + [
+          {
+            name: "fixture_vendored",
+            ownerKind: "vendored",
+            owner: "FixtureVendored",
+            ownerSource: "crates/harn-vm/src/fixture.rs",
+            fields: ["fixture_vendored"],
+            members: ["one", "two"],
+            consumers: [],
+          },
+        ]
+      harness.fs.write_text(registry_path, json_stringify(registry))
+      const with_matching_pin = load_registry(harness.fs, root)
+      assert(
+        len(vendored_pin_violations(harness.fs, root, with_matching_pin)) == 0,
+        "a matching stamp must not fire",
+      )
+      harness.fs.write_text(path_join(root, ".harn-version"), "v9.9.10\n")
+      const violations = vendored_pin_violations(harness.fs, root, with_matching_pin)
+      assert(
+        len(violations) == 1 && contains(to_string(violations[0] ?? ""), "v9.9.10"),
+        "a drifted stamp must fail; got ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+/** A registry with no vendored vocabulary does not need a stamp at all. */
+pipeline test_no_vendored_vocabulary_needs_no_pin(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, CLEAN_CASES)
+      harness.fs.write_text(path_join(root, ".harn-version"), "v0.0.0\n")
+      const registry = load_registry(harness.fs, root)
+      assert(
+        len(vendored_pin_violations(harness.fs, root, registry)) == 0,
+        "a registry with no vendored entry must not demand a matching stamp",
+      )
+    },
+  )
+}
+
+/** Rule 5a: an expired baseline entry fails even while the defect is real. */
+pipeline test_an_expired_baseline_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(
+        harness.fs,
+        root,
+        CLEAN_CASES + "        case \"provider_degraded\":\n            return \"dead\"\n",
+      )
+      const registry_path = path_join(root, "spec/harn-outcome-vocabularies.json")
+      let registry = json_parse(harness.fs.read_text(registry_path))
+      registry.baseline = [
+        {
+          id: "fixture",
+          path: "Sources/Fixture/Consumer.swift",
+          symbol: "func label",
+          literals: ["provider_degraded"],
+          expiresOn: "2026-01-01",
+          reason: "fixture",
+        },
+      ]
+      harness.fs.write_text(registry_path, json_stringify(registry))
+      const reloaded = load_registry(harness.fs, root)
+      const census = consumer_census(harness.fs, root, reloaded)
+      assert(
+        len(invented_literal_violations(census, reloaded)) == 0,
+        "a baselined literal is suppressed by rule 1 and accounted for by rule 5",
+      )
+      const violations = baseline_violations(census, reloaded, NOT_EXPIRED_TODAY)
+      assert(
+        len(violations) == 1 && contains(to_string(violations[0] ?? ""), "expired"),
+        "an expired baseline must fail; got ${json_stringify(violations)}",
+      )
+      // The negative pin: the same entry, unexpired, suppresses cleanly.
+      registry.baseline[0].expiresOn = "2099-01-01"
+      harness.fs.write_text(registry_path, json_stringify(registry))
+      const unexpired = load_registry(harness.fs, root)
+      assert(
+        len(outcome_vocabulary_violations(harness.fs, root, NOT_EXPIRED_TODAY)) == 0,
+        "an unexpired baseline over a live defect must pass",
+      )
+      assert(len(unexpired.baseline) == 1, "the fixture registry keeps its one entry")
+    },
+  )
+}
+
+/**
+ * Rule 5b: a baseline that outlives its defect fails. Without this the entry
+ * would sit in the registry forever, silently widening what the gate accepts
+ * for a site nobody is watching any more.
+ */
+pipeline test_a_baseline_that_no_longer_fires_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, CLEAN_CASES)
+      const registry_path = path_join(root, "spec/harn-outcome-vocabularies.json")
+      let registry = json_parse(harness.fs.read_text(registry_path))
+      registry.baseline = [
+        {
+          id: "fixture",
+          path: "Sources/Fixture/Consumer.swift",
+          symbol: "func label",
+          literals: ["provider_degraded"],
+          expiresOn: "2099-01-01",
+          reason: "fixture",
+        },
+      ]
+      harness.fs.write_text(registry_path, json_stringify(registry))
+      const reloaded = load_registry(harness.fs, root)
+      const census = consumer_census(harness.fs, root, reloaded)
+      const violations = baseline_violations(census, reloaded, NOT_EXPIRED_TODAY)
+      assert(
+        len(violations) == 1 && contains(to_string(violations[0] ?? ""), "no longer"),
+        "a baseline nobody can trigger must fail; got ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+// ── negative pins for the narrowings ──────────────────────────────────────────
+/**
+ * The roles are narrowings, and a narrowing that is too wide is how a census
+ * turns into noise. `returns` must ignore the tool names beside the levels;
+ * `comparisons` must ignore the update-type `case` arms above the status reads;
+ * `cases` must ignore a value returned rather than matched.
+ */
+pipeline test_roles_read_only_their_own_shape(harness: Harness) {
+  const region = [
+    "        switch canonical {",
+    "        case \"edit\", \"scaffold\":",
+    "            return \"workspace_write\"",
+    "        case \"ask_user\":",
+    "            return \"none\"",
+    "        }",
+  ]
+  assert(
+    json_stringify(site_literals(region, "returns")) == json_stringify(["workspace_write", "none"]),
+    "`returns` must read the returned level, not the matched tool names: "
+      + json_stringify(site_literals(region, "returns")),
+  )
+  assert(
+    json_stringify(site_literals(region, "cases"))
+      == json_stringify(["edit", "scaffold", "ask_user"]),
+    "`cases` must read the matched arms, not the returned value: "
+      + json_stringify(site_literals(region, "cases")),
+  )
+  const comparisons = [
+    "        case \"subagent_resumed\", \"resumed\":",
+    "        if event == \"WorkerSuspended\" || status == \"suspended\" {",
+  ]
+  assert(
+    json_stringify(site_literals(comparisons, "comparisons")) == json_stringify(["suspended"]),
+    "`comparisons` must read only the compared value: "
+      + json_stringify(site_literals(comparisons, "comparisons")),
+  )
+}
+
+/** A multi-line signature still yields its body; the region is not the declaration. */
+pipeline test_a_multiline_signature_still_yields_a_body(harness: Harness) {
+  const lines = [
+    "    func subagentLifecycleState(",
+    "        updateType: String,",
+    "        candidates: [[String: ACPValue]?]",
+    "    ) -> State? {",
+    "        if status == \"suspended\" { return .suspended }",
+    "    }",
+  ]
+  const region = region_for_symbol(lines, "func subagentLifecycleState")
+  assert(len(region) == 6, "the region must span the whole body; got ${to_string(len(region))}")
+  assert(
+    json_stringify(site_literals(region, "comparisons")) == json_stringify(["suspended"]),
+    "the body's comparison must be visible",
+  )
+}
+
+/** A brace inside a string literal must not close the region early. */
+pipeline test_a_brace_inside_a_string_does_not_close_the_region(harness: Harness) {
+  const lines = [
+    "fn notice() -> String {",
+    "    let text = \"} not a brace {\";",
+    "    match kind {",
+    "        \"denied\" => text,",
+    "    }",
+    "}",
+  ]
+  const region = region_for_symbol(lines, "fn notice")
+  assert(len(region) == 6, "the region must span the whole body; got ${to_string(len(region))}")
+  assert(
+    json_stringify(site_literals(region, "rust_patterns")) == json_stringify(["denied"]),
+    "the arm literal must be visible: ${json_stringify(site_literals(region, "rust_patterns"))}",
+  )
+}
+
+/** Discovery names an undeclared reader and stays quiet about a declared one. */
+pipeline test_discovery_names_an_undeclared_reader(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, CLEAN_CASES)
+      write_file(
+        harness.fs,
+        root,
+        "Sources/Fixture/Other.swift",
+        "let level = payload[\"fixture_status\"] as? String ?? \"allowed\"\n",
+      )
+      const registry = load_registry(harness.fs, root)
+      const candidates = undeclared_consumer_candidates(harness.fs, root, registry)
+      assert(
+        len(candidates) == 1 && contains(to_string(candidates[0] ?? ""), "Other.swift"),
+        "the undeclared reader must be named, and the declared one must not: "
+          + json_stringify(candidates),
+      )
+    },
+  )
+}
+
+/**
+ * The SEARCH-PATH SENTINEL, borrowed from the narrow prompt-failure gate this
+ * check subsumes: a paired positive and negative control on the live producer
+ * parse, in one assertion. `network_error` is a real `LlmErrorReason` member and
+ * must be found; a value no taxonomy contains must not be. Without the positive
+ * half, a parse that silently produced nothing would make every literal
+ * "invented"; without the negative half, a parse that produced everything would
+ * make no literal invented. Both failures look like a working gate.
+ */
+pipeline test_the_live_producer_parse_answers_both_ways(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  const registry = load_registry(harness.fs, root)
+  const census = consumer_census(harness.fs, root, registry)
+  let all_members: list<string> = []
+  for name in keys(census.members_by_vocab) {
+    for member in census.members_by_vocab[name] ?? [] {
+      all_members = all_members + [to_string(member)]
+    }
+  }
+  assert(
+    contains(all_members, "network_error"),
+    "the positive control must be found: `network_error` is an LlmErrorReason member",
+  )
+  assert(
+    !contains(all_members, "burin_vocabulary_sentinel_never_emitted"),
+    "the negative control must be rejected; a vocabulary set that accepts anything cannot fail",
+  )
+}
+
+/**
+ * A producer source that vanished must FAIL, not skip. The narrow gate this
+ * subsumes learned it the hard way: a check whose source of truth is absent
+ * reports no violations and reads exactly like a clean tree.
+ */
+pipeline test_a_missing_producer_source_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, CLEAN_CASES)
+      harness.fs.write_text(
+        path_join(root, "Sources/BurinCore/ACP/HarnProtocol.generated.swift"),
+        "// the enum is gone\n",
+      )
+      const outcome = try {
+        outcome_vocabulary_violations(harness.fs, root, NOT_EXPIRED_TODAY)
+      }
+      assert(
+        is_err(outcome),
+        "a producer that resolves no members must throw, not return an empty violation list",
+      )
+    },
+  )
+}

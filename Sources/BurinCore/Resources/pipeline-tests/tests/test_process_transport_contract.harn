@@ -1,0 +1,291 @@
+// Contract regression for the public process transport. Exec/background/wait
+// consumers receive a named record, while malformed host maps stop at the
+// owner boundary as an explicit failed execution.
+import { schema_contract_check } from "std/schema"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  ProcessCancelResult,
+  ProcessExecutionResult,
+  host_process_cancel,
+  host_process_exec,
+  normalize_process_result,
+  process_execution_result_contract,
+} from "../../pipelines/lib/host/process"
+import { empty_runtime_input_mocks } from "./test_fixtures"
+
+fn assert_failed_closed(result: ProcessExecutionResult, label: string) -> nil {
+  if result.success {
+    throw "${label} must not claim successful execution: ${to_string(result)}"
+  }
+  if !result.is_error {
+    throw "${label} must preserve its error state: ${to_string(result)}"
+  }
+  if result.status != "spawn_failed" {
+    throw "${label} must fail closed: ${to_string(result)}"
+  }
+  if result.exit_code != -1 {
+    throw "${label} must use the failed-exec exit code"
+  }
+  return nil
+}
+
+/** An unsupported host default selects an available analyzable shell before spawn. */
+pipeline test_process_transport_selects_analyzable_shell(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks()
+      + [
+        {capability: "workspace", method: "project_root", result: "/workspace"},
+        {
+          capability: "process",
+          method: "list_shells",
+          result: {
+            default_shell_id: "fish",
+            shells: [
+              {id: "fish", path: "/bin/fish", available: true},
+              {id: "bash", path: "/bin/bash", available: true},
+            ],
+          },
+        },
+        {capability: "process", method: "exec", result: {exit_code: 0, stdout: "selected"}},
+      ],
+    { _ ->
+      const result = host_process_exec(harness, {mode: "shell", command: "printf selected"})
+      assert(result.success, "the selected shell must reach the runner")
+      const calls = harness.testing.calls().filter(
+        { call -> call?.capability == "process" && call?.operation == "exec" },
+      )
+      assert(len(calls) == 1, "the command must spawn once")
+      assert(calls[0]?.params?.shell?.id == "bash", "execution must name the analyzed shell")
+    },
+  )
+}
+
+/** A Harn-owned runner analyzes and executes under its own default shell. */
+pipeline test_process_transport_uses_harn_shell_without_native_catalog(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks()
+      + [
+        {capability: "workspace", method: "project_root", result: "/workspace"},
+        {capability: "process", method: "exec", result: {exit_code: 0, stdout: "harn-shell"}},
+      ],
+    { _ ->
+      const result = host_process_exec(harness, {mode: "shell", command: "printf harn-shell"})
+      assert(result.success, "the Harn-owned default shell must reach the runner")
+      const calls = harness.testing.calls().filter({ call -> call?.capability == "process" })
+      assert(len(calls) == 1, "Harn-owned execution must not ask the host for a shell catalog")
+      const scan = command_risk_scan({request: {mode: "shell", command: "printf harn-shell"}})
+      assert(scan?.execution_semantics?.resolved == true, "Harn must analyze that default shell")
+      assert(
+        calls[0]?.params?.shell?.id == scan?.execution_semantics?.shell_id,
+        "Harn must select the same shell for analysis and execution",
+      )
+    },
+  )
+}
+
+/** An unanalyzable-only shell catalog cannot accidentally launch a command. */
+pipeline test_process_transport_refuses_unanalyzable_shell(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks()
+      + [
+        {capability: "workspace", method: "project_root", result: "/workspace"},
+        {
+          capability: "process",
+          method: "list_shells",
+          result: {
+            default_shell_id: "fish",
+            shells: [{id: "fish", path: "/bin/fish", available: true}],
+          },
+        },
+        {capability: "process", method: "exec", result: {exit_code: 0, stdout: "unsafe"}},
+      ],
+    { _ ->
+      const result = host_process_exec(harness, {mode: "shell", command: "printf unsafe"})
+      assert_failed_closed(result, "an unsupported-only shell catalog")
+      assert(result.error.contains("analyzable command syntax"), "the failure must name the cause")
+      const calls = harness.testing.calls().filter(
+        { call -> call?.capability == "process" && call?.operation == "exec" },
+      )
+      assert(len(calls) == 0, "an unsupported shell must not spawn")
+    },
+  )
+}
+
+/** The canonical hostlib route stays live with direct fields from the named record. */
+pipeline test_process_transport_is_typed_and_live(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const result: ProcessExecutionResult = host_process_exec(
+        harness,
+        {mode: "shell", command: "printf process-transport-live", cwd: root},
+      )
+      assert(result.success, "the canonical command runner must remain live: ${to_string(result)}")
+      assert(result.status == "completed", "the live result must be terminal")
+      assert(result.exit_code == 0, "the live result must retain its exit code")
+      assert(result.mode == "shell", "the typed result must retain its invocation mode")
+      assert(
+        result.stdout.contains("process-transport-live")
+          || result.inline_output.contains("process-transport-live"),
+        "the typed result must retain command output: ${to_string(result)}",
+      )
+      const checked = schema_contract_check(result, process_execution_result_contract())
+      assert(is_ok(checked), "the live public result must satisfy the process contract")
+      const cancelled: ProcessCancelResult = host_process_cancel(
+        harness.tools,
+        {handle_id: "not-a-live-process-transport-handle"},
+      )
+      assert(!cancelled.cancelled, "an unknown handle must not report a cancellation")
+      assert(
+        cancelled.status == "not_running" || cancelled.status == "unavailable",
+        "the typed cancel result must explain an unknown handle: ${to_string(cancelled)}",
+      )
+    },
+  )
+}
+
+/** Malformed field types and crossed status/success claims cannot escape as success. */
+pipeline test_process_transport_fails_closed_for_malformed_or_crossed_results(harness: Harness) {
+  const malformed: ProcessExecutionResult = normalize_process_result(
+    {status: "completed", exit_code: "0", success: true},
+    {mode: "shell", command: "printf malformed"},
+  )
+  assert_failed_closed(malformed, "a string exit code")
+  const crossed: ProcessExecutionResult = normalize_process_result(
+    {status: "running", handle_id: "process-contract-crossed", exit_code: 0, success: true},
+    {mode: "shell", command: "printf crossed"},
+  )
+  assert_failed_closed(crossed, "a running success claim")
+  const malformed_missing = normalize_process_result(
+    {status: "completed", exit_code: 127, success: false, missing_program: 42},
+    {mode: "shell", command: "compiler"},
+  )
+  assert_failed_closed(malformed_missing, "a non-string missing program")
+  const empty_missing = normalize_process_result(
+    {status: "completed", exit_code: 127, success: false, missing_program: ""},
+    {mode: "shell", command: "compiler"},
+  )
+  assert_failed_closed(empty_missing, "an empty missing program")
+  const crossed_missing = normalize_process_result(
+    {status: "completed", exit_code: 0, success: true, missing_program: "compiler"},
+    {mode: "shell", command: "compiler"},
+  )
+  assert_failed_closed(crossed_missing, "missing program on a successful exit")
+  const missing = normalize_process_result(
+    {status: "completed", exit_code: 127, success: false, missing_program: "compiler"},
+    {mode: "shell", command: "compiler"},
+  )
+  assert_eq(
+    missing.missing_program,
+    "compiler",
+    "the measured missing-program fact survives the boundary",
+  )
+}
+
+pipeline test_process_transport_distinguishes_missing_program_from_exit_127(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const name = "burin-process-transport-program-that-does-not-exist"
+      const missing = host_process_exec(harness, {mode: "argv", argv: [name], cwd: root})
+      assert(missing.status == "spawn_failed", "a missing executable did not start")
+      assert(missing.missing_program == name, "the typed missing program must survive the boundary")
+      const completed = host_process_exec(harness, {mode: "shell", command: "exit 127", cwd: root})
+      assert(completed.status == "completed", "an executable that exits 127 did run")
+      assert(completed.exit_code == 127, "the exit code must survive")
+      assert(completed.missing_program == nil, "exit 127 alone cannot name a missing executable")
+    },
+  )
+}
+
+/** Legacy status-as-exit-code envelopes normalize once at the process owner. */
+pipeline test_process_transport_normalizes_legacy_numeric_and_minimal_envelopes(task: any) {
+  const numeric: ProcessExecutionResult = normalize_process_result(
+    {status: 1, exit_code: 1, success: false, inline_output: "legacy compiler error"},
+    {mode: "shell", command: "legacy-check"},
+  )
+  assert(numeric.status == "completed", "numeric status means the command completed")
+  assert(!numeric.success && numeric.is_error, "nonzero legacy exit remains a failed command")
+  assert(numeric.exit_code == 1, "numeric legacy exit code must survive normalization")
+  assert(
+    numeric.inline_output == "legacy compiler error",
+    "legacy inline output must survive the typed boundary",
+  )
+  const numeric_status_only_success: ProcessExecutionResult = normalize_process_result(
+    {status: 0, stdout: "status-only success"},
+    {mode: "shell", command: "legacy-status-only-success"},
+  )
+  assert(
+    numeric_status_only_success.status == "completed"
+      && numeric_status_only_success.exit_code == 0
+      && numeric_status_only_success.success,
+    "a status-only numeric zero must preserve the legacy successful exit code",
+  )
+  const numeric_status_only_failure: ProcessExecutionResult = normalize_process_result(
+    {status: 7, stderr: "status-only failure"},
+    {mode: "shell", command: "legacy-status-only-failure"},
+  )
+  assert(
+    numeric_status_only_failure.status == "completed"
+      && numeric_status_only_failure.exit_code == 7
+      && !numeric_status_only_failure.success,
+    "a status-only numeric nonzero value must preserve the legacy failed exit code",
+  )
+  const minimal: ProcessExecutionResult = normalize_process_result(
+    {exit_code: 0, stdout: "legacy success"},
+    {mode: "shell", command: "legacy-success"},
+  )
+  assert(minimal.status == "completed" && minimal.success, "exit-code-only success must complete")
+  assert(
+    minimal.combined == "legacy success" && minimal.inline_output == "legacy success",
+    "minimal stdout must populate the canonical output fields",
+  )
+}
+
+/** A hostlib policy denial is terminal, non-successful, and schema-valid. */
+pipeline test_process_transport_preserves_consent_denied_status(task: any) {
+  const denied: ProcessExecutionResult = normalize_process_result(
+    {
+      status: "consent_denied",
+      exit_code: -1,
+      success: false,
+      stderr: "Command execution was denied by policy.",
+    },
+    {mode: "shell", command: "requires-consent"},
+  )
+  assert(denied.status == "consent_denied", "the hostlib denial vocabulary must survive")
+  assert(!denied.success && denied.is_error, "a consent denial must not become success")
+  const checked = schema_contract_check(denied, process_execution_result_contract())
+  assert(is_ok(checked), "the normalized consent denial must satisfy the public schema")
+}
+
+/** The public exec wrapper also rejects crossed maps supplied by compatibility hosts. */
+pipeline test_process_transport_wrapper_rejects_crossed_host_success(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks()
+      + [
+        {capability: "workspace", method: "project_root", result: "/workspace"},
+        {
+          capability: "process",
+          method: "exec",
+          result: {
+            status: "running",
+            handle_id: "crossed-host-result",
+            exit_code: 0,
+            success: true,
+          },
+        },
+      ],
+    { _ ->
+      const result: ProcessExecutionResult = host_process_exec(
+        harness,
+        {mode: "shell", command: "printf compatibility-crossed"},
+      )
+      assert_failed_closed(result, "a compatibility host crossed result")
+    },
+  )
+}

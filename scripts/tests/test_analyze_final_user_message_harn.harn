@@ -1,0 +1,150 @@
+// scripts/tests/test_analyze_final_user_message_harn.harn
+//
+// bc#4640 Part 1 — end-to-end integration for the NON-GATING final_user_message
+// criterion: a synthetic bundle whose final assistant turn is a good closing
+// message projects `present/tagged/substantive`, while a bundle that ends
+// mid-tool-loop (a raw edit call, no closing prose) projects `present:false`
+// with the typed `tool_residue_only` presence. Kept in its own small file (the
+// main analyzer test is at the file-length ratchet cap).
+import { CommandResult, command_run } from "std/command"
+import { write_jsonl } from "std/jsonl"
+import { with_temp_dir } from "std/testing"
+import { read_json_object_or } from "../lib/json-object"
+import { eval_repo_root } from "../lib/repo-root"
+
+fn run_analyzer(tools: HarnessTools, root: string, args: list<string>) -> CommandResult {
+  return command_run(
+    tools,
+    [
+      path_join(root, "scripts", "harnw"),
+      "run",
+      "--no-sandbox",
+      "scripts/analyze-eval-transcripts.harn",
+      "--",
+    ]
+      + args,
+    {cwd: root, capture: {max_inline_bytes: 200000}},
+  )
+}
+
+fn find_run(report: dict, id: string) -> dict {
+  for run in report.runs {
+    if run.id == id {
+      return run
+    }
+  }
+  throw "missing run " + id
+}
+
+/**
+ * Write a minimal bundle under `<root>/<eval>` whose transcript ends with the
+ * given final assistant response `text` (empty text = ended mid-tool-loop).
+ */
+fn write_final_message_bundle(fs: HarnessFs, root: string, eval_name: string, final_text: string) {
+  const bundle = path_join(root, "eval-" + eval_name + "-20260713-000000")
+  fs.mkdir(path_join(bundle, "llm"))
+  fs.write_text(
+    path_join(bundle, "summary.json"),
+    json_stringify(
+      {
+        eval: eval_name,
+        model: "sonnet",
+        verification: "FAIL",
+        verification_passed: false,
+        cost_usd: 1.0,
+      },
+    ),
+  )
+  write_jsonl(
+    fs,
+    path_join(bundle, "llm", "llm_transcript.jsonl"),
+    [
+      {
+        type: "request",
+        call_id: "c1",
+        iteration: 0,
+        model: "sonnet",
+        messages: [{role: "user", content: "task"}],
+      },
+      {
+        type: "response",
+        call_id: "c1",
+        iteration: 0,
+        model: "sonnet",
+        output_tokens: 40,
+        tool_calls: [{name: "edit", args: {path: "a.cpp"}}],
+        text: "",
+      },
+      {
+        type: "request",
+        call_id: "c2",
+        iteration: 1,
+        model: "sonnet",
+        messages: [{role: "user", content: "<tool_result name=\"edit\">ok</tool_result>"}],
+      },
+      {
+        type: "response",
+        call_id: "c2",
+        iteration: 1,
+        model: "sonnet",
+        output_tokens: 40,
+        text: final_text,
+      },
+    ],
+  )
+}
+
+/** A trial that closes with a real user-facing summary projects the criterion. */
+pipeline test_analyze_surfaces_present_final_message(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      write_final_message_bundle(
+        harness.fs,
+        dir,
+        "good-close",
+        "Done — I fixed the page-cache test and re-ran the suite; all tests pass. Let me know if you want more edge cases.",
+      )
+      const output = path_join(dir, "report.json")
+      const child = run_analyzer(harness.tools, root, ["--json", "--output", output, dir])
+      assert(child.exit_code == 0, "analyzer runs clean")
+      const run = find_run(
+        read_json_object_or(harness.fs, output, {}, "analyzer report"),
+        "good-close",
+      )
+      assert(run.final_user_message.present, "the closing prose is present")
+      assert(to_string(run.final_user_message.presence) == "present", "typed presence is present")
+      assert(run.final_user_message.tagged, "the closing prose is tagged")
+      assert(run.final_user_message.substantive, "it references the tests + pass outcome")
+    },
+  )
+}
+
+/** A trial that ends on a raw tool call (no closing prose) is measured as absent. */
+pipeline test_analyze_measures_missing_final_message(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      write_final_message_bundle(
+        harness.fs,
+        dir,
+        "no-close",
+        "<tool_call>\nedit({\"path\": \"a.cpp\"})\n</tool_call>",
+      )
+      const output = path_join(dir, "report.json")
+      const child = run_analyzer(harness.tools, root, ["--json", "--output", output, dir])
+      assert(child.exit_code == 0, "analyzer runs clean")
+      const run = find_run(
+        read_json_object_or(harness.fs, output, {}, "analyzer report"),
+        "no-close",
+      )
+      assert(!run.final_user_message.present, "a mid-tool-loop ending has no user-facing message")
+      assert(
+        to_string(run.final_user_message.presence) == "tool_residue_only",
+        "the typed presence names the tool-residue ending",
+      )
+    },
+  )
+}

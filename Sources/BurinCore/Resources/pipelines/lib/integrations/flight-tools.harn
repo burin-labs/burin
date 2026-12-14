@@ -1,0 +1,296 @@
+import { ExternalActionMoney } from "std/external_action"
+import { ToolRegistry } from "std/tools"
+import { tool_handler_object_envelope } from "../types/tool-handler-result"
+import {
+  array_field,
+  field,
+  integer_field,
+  invalid_action,
+  operation_for,
+} from "./assistant-tool-fields"
+import {
+  ConnectedServiceCredential,
+  connected_service_action,
+  connected_service_read,
+} from "./connected-services"
+import * as duffel from "harn-duffel-connector/default"
+
+pub type FlightReadAction = "places" | "search" | "offers" | "offer" | "orders" | "order"
+
+const FLIGHT_READ_METHODS: dict<string, string> = {
+  places: "places.list",
+  search: "offer_requests.create",
+  offers: "offers.list",
+  offer: "offers.get",
+  orders: "orders.list",
+  order: "orders.get",
+}
+
+pub fn find_flights(
+  harness: Harness,
+  args: dict,
+  credential: ConnectedServiceCredential? = nil,
+) -> unknown {
+  const operation = operation_for(FLIGHT_READ_METHODS, to_string(args?.action ?? ""))
+  if operation == nil {
+    return invalid_action("Choose places, search, offers, offer, orders, or order.")
+  }
+  if operation == "offer_requests.create" {
+    const created = connected_service_read(
+      harness,
+      "duffel",
+      operation,
+      args + {return_offers: false},
+      credential,
+    )
+    if !created.ok {
+      return created
+    }
+    const offer_request_id = trim(to_string(created?.data?.id ?? ""))
+    if offer_request_id == "" {
+      return invalid_action("The flight search did not return a search ID.")
+    }
+    const requested_limit = to_int(args?.limit) ?? 10
+    const limit = max(1, min(requested_limit, 20))
+    const listed = connected_service_read(
+      harness,
+      "duffel",
+      "offers.list",
+      {offer_request_id: offer_request_id, limit: limit},
+      credential,
+    )
+    if !listed.ok {
+      return listed
+    }
+    return {
+      ok: true,
+      provider: "duffel",
+      operation: "offers.list",
+      data: {
+        offer_request_id: offer_request_id,
+        offers: listed?.data?.data ?? [],
+        meta: listed?.data?.meta,
+      },
+    }
+  }
+  return connected_service_read(harness, "duffel", operation, args, credential)
+}
+
+pub fn book_test_flight(
+  harness: Harness,
+  args: dict,
+  credential: ConnectedServiceCredential? = nil,
+) -> unknown {
+  const amount_minor = args?.amount_minor
+  const currency = uppercase(trim(to_string(args?.currency ?? args?.total_currency ?? "")))
+  if type_of(amount_minor) != "int" || currency == "" {
+    return {
+      ok: false,
+      error: {
+        code: "price_required",
+        message: "The exact price in minor units and its currency are required.",
+      },
+    }
+  }
+  const spend: ExternalActionMoney = {currency: currency, amount_minor: amount_minor}
+  const refreshed = connected_service_read(
+    harness,
+    "duffel",
+    "offers.get",
+    {offer_id: args?.offer_id},
+    credential,
+  )
+  if !refreshed.ok {
+    return refreshed
+  }
+  const offer = refreshed?.data ?? {}
+  const offer_id = trim(to_string(offer?.id ?? ""))
+  const total_amount = trim(to_string(offer?.total_amount ?? ""))
+  const total_currency = uppercase(trim(to_string(offer?.total_currency ?? "")))
+  if offer_id == "" || offer_id != trim(to_string(args?.offer_id ?? "")) {
+    return {
+      ok: false,
+      error: {code: "offer_identity_changed", message: "The refreshed offer no longer matches."},
+    }
+  }
+  if total_amount != trim(to_string(args?.total_amount ?? "")) || total_currency != currency {
+    return {
+      ok: false,
+      error: {code: "offer_price_changed", message: "The refreshed offer price changed."},
+    }
+  }
+  const refreshed_passengers = (offer?.passengers ?? []).map(
+    { passenger -> {id: passenger?.id, type: passenger?.type} },
+  )
+    .to_list()
+  const requested_passengers = (args?.passengers ?? []).map(
+    { passenger -> {id: passenger?.id, type: passenger?.type} },
+  )
+    .to_list()
+  if refreshed_passengers != requested_passengers {
+    return {
+      ok: false,
+      error: {code: "offer_passengers_changed", message: "The refreshed offer passengers changed."},
+    }
+  }
+  const passenger_identities_required = args?.passenger_identities_required == true
+  if offer?.passenger_identities_required == true != passenger_identities_required {
+    return {
+      ok: false,
+      error: {
+        code: "offer_identity_requirements_changed",
+        message: "The refreshed offer identity requirements changed.",
+      },
+    }
+  }
+  const expires_at = trim(to_string(offer?.expires_at ?? ""))
+  const parsed_expiry = try {
+    date_parse(expires_at)
+  }
+  if expires_at == "" || !is_ok(parsed_expiry)
+    || unwrap(parsed_expiry)
+      <= harness.clock.now().timestamp {
+    return {ok: false, error: {code: "offer_expired", message: "The refreshed offer expired."}}
+  }
+  const verified_slices = (offer?.slices ?? []).map(
+    { slice ->
+      {
+        origin: slice?.origin,
+        destination: slice?.destination,
+        duration: slice?.duration,
+        segments: (slice?.segments ?? []).map(
+          { segment ->
+            {
+              origin: segment?.origin,
+              destination: segment?.destination,
+              departing_at: segment?.departing_at,
+              arriving_at: segment?.arriving_at,
+              marketing_flight_number: segment?.marketing_flight_number,
+              stops: segment?.stops,
+            }
+          },
+        )
+          .to_list(),
+      }
+    },
+  )
+    .to_list()
+  const retry_of_receipt_id = trim(to_string(args?.retry_of_receipt_id ?? ""))
+  const payload = {
+    offer_id: offer_id,
+    total_amount: total_amount,
+    total_currency: currency,
+    passengers: args?.passengers,
+    refreshed_offer: {
+      id: offer_id,
+      total_amount: total_amount,
+      total_currency: total_currency,
+      passengers: refreshed_passengers,
+      passenger_identities_required: passenger_identities_required,
+      slices: verified_slices,
+    },
+  }
+  return connected_service_action(
+    harness,
+    "duffel",
+    "orders.create",
+    payload,
+    to_string(args?.summary ?? "Create the selected Duffel test flight order"),
+    spend,
+    duffel.order_disclosure_plan(passenger_identities_required),
+    [
+      "Duffel test offer refreshed immediately before approval.",
+      "Refreshed offer: " + offer_id + ".",
+      "Refreshed total: " + total_currency + " " + total_amount + ".",
+      "Refreshed offer expires at " + expires_at + ".",
+    ],
+    retry_of_receipt_id,
+    credential,
+  )
+}
+
+fn booking_passengers_field() -> dict {
+  return {
+    type: "array",
+    description: "Passenger reference attached to the exact refreshed Duffel offer.",
+    required: true,
+    minItems: 1,
+    maxItems: 9,
+    items: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "type"],
+      properties: {
+        id: {type: "string", description: "Passenger ID from the refreshed offer."},
+        type: {type: "string", description: "Passenger type from the refreshed offer."},
+      },
+    },
+  }
+}
+
+pub fn define_flight_tools(
+  harness: Harness,
+  registry: ToolRegistry,
+  credential: ConnectedServiceCredential,
+) -> ToolRegistry {
+  const tools = tool_define(
+    registry,
+    "find_flights",
+    "Search Duffel test data for airports, itineraries, current offers, or test orders. This reads or creates a search only; it never books a flight.",
+    {
+      namespace: "read",
+      executor: "harn",
+      handler: { args -> tool_handler_object_envelope(find_flights(harness, args, credential)) },
+      parameters: {
+        action: {
+          type: "string",
+          enum: ["places", "search", "offers", "offer", "orders", "order"],
+          description: "What to look up.",
+          required: true,
+        },
+        query: field("Airport or city text for places."),
+        slices: array_field("Flight legs for a new search."),
+        passengers: array_field("Passenger types for a new search."),
+        cabin_class: field("Cabin for a new search."),
+        offer_request_id: field("Search ID for offers."),
+        offer_id: field("Offer ID for one offer or its orders."),
+        order_id: field("Order ID for one test order."),
+        limit: integer_field("Maximum rows to return."),
+      },
+      returns: {type: "object"},
+    },
+  )
+  return tool_define(
+    tools,
+    "book_test_flight",
+    "Create one Duffel test order from an exact, refreshed offer. This cannot spend real money or make real travel, but it still uses the full approval and receipt path.",
+    {
+      namespace: "write",
+      executor: "harn",
+      handler: { args ->
+        tool_handler_object_envelope(book_test_flight(harness, args, credential))
+      },
+      parameters: {
+        offer_id: field("Exact refreshed Duffel offer ID.", true),
+        total_amount: field("Exact decimal offer total, such as 523.40.", true),
+        currency: field("Three-letter offer currency.", true),
+        amount_minor: {
+          type: "integer",
+          description: "The same total in minor units, such as 52340 cents.",
+          required: true,
+        },
+        passengers: booking_passengers_field(),
+        passenger_identities_required: {
+          type: "boolean",
+          description: "Exact passenger-identities requirement from the refreshed offer.",
+          required: true,
+        },
+        retry_of_receipt_id: field(
+          "Prior terminal receipt ID when the user explicitly requests a corrected retry.",
+        ),
+        summary: field("Plain statement of the exact test order.", true),
+      },
+      returns: {type: "object"},
+    },
+  )
+}

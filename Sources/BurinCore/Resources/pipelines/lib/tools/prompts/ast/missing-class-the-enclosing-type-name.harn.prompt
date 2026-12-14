@@ -1,0 +1,1 @@
+missing class (the enclosing type name) for insert_method. Minimal shape: edit({ action: "insert_method", path: "{{ path }}", class: <type name>, name: <method name>, signature: <decl line>, {{ multiline_field_example }} }).

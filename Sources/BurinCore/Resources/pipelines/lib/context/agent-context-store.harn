@@ -1,0 +1,249 @@
+// lib/context/agent-context-store.harn
+//
+// One owner for every Burin agent-context read/write against the Harn session
+// store.
+//
+// These stores hold OPTIONAL prompt context — learned memories, human
+// hypotheses, prompt-librarian fragments. They are keyed by a root directory
+// that is shared beyond one process: the project root for project scope, and
+// the per-user Burin home (`user_state_root`) for user scope. A per-user root
+// is shared by every Burin build that user runs, and the session store is
+// schema-versioned. A build linking an older Harn therefore meets a database
+// that a build linking a newer Harn already migrated forward, and Harn refuses
+// that open:
+//
+//   session_store: backend error:
+//   SQLite schema session_store version 5 is newer than supported version 2
+//
+// Harn's refusal is correct — an older binary must not read a newer schema.
+// What is NOT correct is letting the refusal escape into the agent turn, which
+// is what happened when a CI runner ran two burin-code lanes at different Harn
+// pins against one `~/.burin/agent-context` store and every older-pinned lane
+// hard-failed `session/prompt`.
+//
+// The invariant this module owns: an unusable agent-context store degrades the
+// turn's optional context, never the turn. Prompt reads fall back to their
+// caller's empty value. A management read (a list the user is shown, a lookup
+// before a change) uses the `_checked` variant instead, which reports
+// `ok: false` so "could not read" never passes for "nothing stored". Writes
+// report `ok: false` so a mutation caller can tell the user the truth instead
+// of claiming a save that did not happen. Every degradation
+// logs one `AGENT_CONTEXT_STORE` line naming the operation, the root, and the
+// underlying error.
+//
+// That log reaches the TUI and IDE on the session log channel. Headless also
+// records negotiated pipeline logs in its bounded, redacted run envelope.
+//
+// Nothing else in `lib/context/` may import `std/session-store` directly; the
+// `agent_context_store_ownership` pipeline test enforces that.
+import {
+  session_store_append,
+  session_store_events,
+  session_store_path,
+  session_store_project,
+  session_store_project_value,
+} from "std/session-store"
+
+const AGENT_CONTEXT_STORE_DEGRADED = "AGENT_CONTEXT_STORE"
+
+/**
+ * Options for one agent-context store call.
+ *
+ * Structurally `std/session-store`'s `SessionStoreOptions`, declared here so a
+ * caller in another module can pass a plain `{root: ...}` literal — Harn only
+ * coerces a dict literal into a struct type declared in the callee's own
+ * module.
+ */
+pub type AgentContextStoreOptions = {
+  root?: string,
+  kind?: string,
+  kind_type?: string,
+  tenant_id?: string,
+  actor?: string,
+  tags?: list<string>,
+  headers?: dict<string, string>,
+}
+
+fn agent_context_store_degraded(
+  obs: HarnessObs,
+  operation: string,
+  options: AgentContextStoreOptions?,
+  result: any,
+) -> nil {
+  obs.log_warn(
+    "${AGENT_CONTEXT_STORE_DEGRADED}: unavailable operation=${operation} root=${to_string(options?.root ?? "")} err=${to_string(unwrap_err(result))}",
+  )
+  return nil
+}
+
+/**
+ * A list read that says whether it read. `ok: false` means the store could
+ * not be opened, and `records` is then `[]` because nothing was read, not
+ * because nothing is stored.
+ */
+pub type AgentContextRead = {ok: bool, records: list, error: string}
+
+fn agent_context_read(
+  obs: HarnessObs,
+  operation: string,
+  options: AgentContextStoreOptions?,
+  result: any,
+) -> AgentContextRead {
+  if !is_ok(result) {
+    agent_context_store_degraded(obs, operation, options, result)
+    return {ok: false, records: [], error: to_string(unwrap_err(result))}
+  }
+  const read = unwrap(result)
+  if read.state == "absent" {
+    return {ok: true, records: [], error: ""}
+  }
+  return {ok: true, records: read.value, error: ""}
+}
+
+/** Read an agent-context session's event stream, reporting an unusable store. */
+pub fn agent_context_events_checked(
+  harness: {agent: HarnessAgent, obs: HarnessObs},
+  session_id: string,
+  options: AgentContextStoreOptions? = nil,
+) -> AgentContextRead {
+  const result = try {
+    session_store_events(harness.agent, session_id, options)
+  }
+  return agent_context_read(harness.obs, "events", options, result)
+}
+
+/**
+ * Read the canonical event stream for an agent-context session.
+ *
+ * Returns `[]` when the store is unavailable, matching the other optional
+ * context projections and keeping every raw session-store call behind this
+ * module's schema-degradation boundary.
+ */
+pub fn agent_context_events(
+  harness: {agent: HarnessAgent, obs: HarnessObs},
+  session_id: string,
+  options: AgentContextStoreOptions? = nil,
+) -> list {
+  return agent_context_events_checked(harness, session_id, options).records
+}
+
+/** Project an agent-context session into its record list, reporting an unusable store. */
+pub fn agent_context_project_checked(
+  harness: {agent: HarnessAgent, obs: HarnessObs},
+  session_id: string,
+  options: AgentContextStoreOptions? = nil,
+) -> AgentContextRead {
+  const result = try {
+    session_store_project(harness.agent, session_id, options)
+  }
+  return agent_context_read(harness.obs, "project", options, result)
+}
+
+/**
+ * Open a store as its writer, so Harn upgrades a store an older release wrote.
+ *
+ * Harn reads through a read-only snapshot, and a snapshot refuses a store
+ * whose schema predates this runtime; only a write open migrates it. A store
+ * an older Burin last wrote therefore reads as unavailable until something
+ * writes it. The run that owns a store's writes calls this after a checked
+ * read fails, then reads again. It appends one marker to a session nothing
+ * projects. A store that is not a database, or one a newer release wrote,
+ * refuses the append too and stays unavailable.
+ */
+pub fn agent_context_open_as_writer(
+  harness: {agent: HarnessAgent, obs: HarnessObs},
+  options: AgentContextStoreOptions? = nil,
+) -> bool {
+  return agent_context_append(
+    harness,
+    "burin.agent_context.writer",
+    {operation: "open_as_writer"},
+    options,
+  ).ok
+}
+
+/**
+ * Project an agent-context session into its record list for the prompt.
+ *
+ * Returns `[]` when the store cannot be opened: optional context degrades.
+ * A surface that shows the user a list uses `agent_context_project_checked`.
+ */
+pub fn agent_context_project(
+  harness: {agent: HarnessAgent, obs: HarnessObs},
+  session_id: string,
+  options: AgentContextStoreOptions? = nil,
+) -> list {
+  return agent_context_project_checked(harness, session_id, options).records
+}
+
+/**
+ * Project an agent-context session into its single latest value.
+ *
+ * Returns `fallback` when the store cannot be opened, matching the behavior of
+ * a store that holds no value yet.
+ */
+pub fn agent_context_project_value(
+  harness: {agent: HarnessAgent, obs: HarnessObs},
+  session_id: string,
+  fallback: any,
+  options: AgentContextStoreOptions? = nil,
+) {
+  const result = try {
+    session_store_project_value(harness.agent, session_id, fallback, options)
+  }
+  if !is_ok(result) {
+    agent_context_store_degraded(harness.obs, "project_value", options, result)
+    return fallback
+  }
+  const read = unwrap(result)
+  if read.state == "absent" {
+    return fallback
+  }
+  return read.value
+}
+
+/**
+ * Append one agent-context event.
+ *
+ * Returns `{ok: true, event: <stored>}` on success and
+ * `{ok: false, error: <message>}` when the store cannot be opened. Callers that
+ * report a mutation to the user MUST propagate `ok: false` rather than claim a
+ * save the store never accepted.
+ */
+pub fn agent_context_append(
+  harness: {agent: HarnessAgent, obs: HarnessObs},
+  session_id: string,
+  payload: any,
+  options: AgentContextStoreOptions? = nil,
+) -> dict {
+  const result = try {
+    session_store_append(harness.agent, session_id, payload, options)
+  }
+  if !is_ok(result) {
+    agent_context_store_degraded(harness.obs, "append", options, result)
+    return {ok: false, error: to_string(unwrap_err(result))}
+  }
+  return {ok: true, event: unwrap(result)}
+}
+
+/**
+ * Resolve the on-disk path an agent-context session projects to.
+ *
+ * Returns `""` when the path cannot be resolved. This is a pure path query, so
+ * it does not open the database, but it shares the root contract and therefore
+ * the same degradation rule.
+ */
+pub fn agent_context_path(
+  harness: {agent: HarnessAgent, obs: HarnessObs},
+  session_id: string,
+  options: AgentContextStoreOptions? = nil,
+) -> string {
+  const result = try {
+    session_store_path(harness.agent, session_id, options)
+  }
+  if !is_ok(result) {
+    agent_context_store_degraded(harness.obs, "path", options, result)
+    return ""
+  }
+  return to_string(unwrap(result) ?? "")
+}

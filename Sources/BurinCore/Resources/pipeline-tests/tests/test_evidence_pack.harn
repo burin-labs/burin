@@ -1,0 +1,485 @@
+// Tests for the typed evidence model in lib/context/primitives/path-evidence.harn.
+//
+// Asserts the substrate properties downstream lane composers, repair, and
+// drift analyzers depend on:
+//   - typed_evidence_item construction validates kind/authority/freshness
+//     and rejects tier3_heuristic items with no explanation
+//   - select_evidence filters by kind and by minimum authority
+//   - evidence_* accessors read from the typed list, not legacy dict shape
+//   - exemplar mappings round-trip through provenance.upstream_ids
+//   - tier1+ scan-derived facts appear when a deterministic source exists
+import { assert_error_contains } from "std/testing"
+import "../../pipelines/lib/context/primitives/mod"
+
+/**
+ * tier3_heuristic items MUST carry an explanation. Without one the
+ * constructor throws — this is the core honesty invariant the typed
+ * model exists to enforce.
+ */
+pipeline test_tier3_without_explanation_rejected(harness: Harness, task: any) {
+  assert_error_contains(
+    { ->
+      typed_evidence_item(
+        harness.clock,
+        "discovery_surface",
+        {role: "candidate_dir", dir: "src/foo"},
+        "tier3_heuristic",
+        evidence_provenance(harness.clock, "llm_discovery"),
+        "unknown",
+        0.5,
+        "",
+      )
+    },
+    "tier3_heuristic",
+    "tier3_heuristic with empty explanation must throw",
+  )
+}
+
+/**
+ * tier3_heuristic items WITH an explanation construct cleanly. This
+ * proves the explanation is the gate, not a blanket ban on heuristics.
+ */
+pipeline test_tier3_with_explanation_constructs(harness: Harness, task: any) {
+  const item = typed_evidence_item(
+    harness.clock,
+    "discovery_surface",
+    {role: "candidate_dir", dir: "src/foo"},
+    "tier3_heuristic",
+    evidence_provenance(harness.clock, "llm_discovery"),
+    "unknown",
+    0.5,
+    "LLM triage selected this dir for task_shape=feature",
+  )
+  assert(item.kind == "discovery_surface", "kind must round-trip")
+  assert(item.authority == "tier3_heuristic", "authority must round-trip")
+  assert(item.explanation, "explanation must round-trip")
+  assert(item.confidence == 0.5, "confidence must round-trip")
+}
+
+/** Constructor rejects unknown kinds. */
+pipeline test_unknown_kind_rejected(harness: Harness, task: any) {
+  assert_error_contains(
+    { ->
+      typed_evidence_item(
+        harness.clock,
+        "not_a_kind",
+        "x",
+        "tier0_deterministic",
+        evidence_provenance(harness.clock, "test"),
+        "fresh",
+        nil,
+        "",
+      )
+    },
+    "unknown kind",
+    "unknown kind must throw",
+  )
+}
+
+/** Constructor rejects unknown authority tiers. */
+pipeline test_unknown_authority_rejected(harness: Harness, task: any) {
+  assert_error_contains(
+    { ->
+      typed_evidence_item(
+        harness.clock,
+        "target_file",
+        "src/foo.py",
+        "tier99_made_up",
+        evidence_provenance(harness.clock, "test"),
+        "fresh",
+        nil,
+        "",
+      )
+    },
+    "unknown authority",
+    "unknown authority must throw",
+  )
+}
+
+/** Authority tier ordering must be monotonic 0 → 3, with unknown sorted last. */
+pipeline test_authority_tier_index_ordering(task: any) {
+  assert(authority_tier_index("tier0_deterministic") == 0, "tier0 must rank 0")
+  assert(authority_tier_index("tier1_scan") == 1, "tier1 must rank 1")
+  assert(authority_tier_index("tier2_enrichment") == 2, "tier2 must rank 2")
+  assert(authority_tier_index("tier3_heuristic") == 3, "tier3 must rank 3")
+  assert(authority_tier_index("anything_else") > 3, "unknown authority must rank below tier3")
+}
+
+/**
+ * select_evidence(kind: "target_file", authority_at_least: "tier1_scan")
+ * filters out heuristic items so cheap models don't see a "target file"
+ * that's actually an LLM guess. This is the headline invariant from the
+ * issue: scan-derived facts only when scan-derived is requested.
+ */
+pipeline test_select_evidence_filters_by_kind_and_authority(harness: Harness, task: any) {
+  const scan_target = typed_evidence_item(
+    harness.clock,
+    "target_file",
+    "src/real.py",
+    "tier0_deterministic",
+    evidence_provenance(harness.clock, "task_path"),
+    "fresh",
+    nil,
+    "",
+  )
+  const guessed_target = typed_evidence_item(
+    harness.clock,
+    "target_file",
+    "src/guessed_real.py",
+    "tier3_heuristic",
+    evidence_provenance(harness.clock, "llm_discovery"),
+    "unknown",
+    0.4,
+    "ranked from triage; target was implied not declared",
+  )
+  const unrelated = typed_evidence_item(
+    harness.clock,
+    "verification_command",
+    "pytest -q",
+    "tier0_deterministic",
+    evidence_provenance(harness.clock, "host_scope"),
+    "fresh",
+    nil,
+    "",
+  )
+  const items = [scan_target, guessed_target, unrelated]
+  const strict = select_evidence(harness.clock, items, "target_file", "tier1_scan")
+  assert(
+    len(strict) == 1,
+    "tier1+ filter must drop the heuristic target_file; got ${len(strict)} items",
+  )
+  assert(strict[0]?.value == "src/real.py", "scan-derived path must remain")
+  const permissive = select_evidence(harness.clock, items, "target_file")
+  assert(
+    len(permissive) == 2,
+    "no authority floor must surface every target_file regardless of tier",
+  )
+  const cmd_values = select_evidence_values(harness.clock, items, "verification_command")
+  assert(
+    len(cmd_values) == 1 && cmd_values[0] == "pytest -q",
+    "verification_command must round-trip",
+  )
+}
+
+/**
+ * Tier1 scan-derived facts are present whenever the resolver attaches them.
+ * This guards the issue's "tier1 always present if scan has the fact"
+ * acceptance: a scan-resolved companion source must surface as tier1+,
+ * never silently downgraded to tier3.
+ */
+pipeline test_tier1_scan_facts_round_trip(harness: Harness, task: any) {
+  const scan_source = typed_evidence_item(
+    harness.clock,
+    "companion_source",
+    "src/foo.py",
+    "tier1_scan",
+    evidence_provenance(harness.clock, "structural"),
+    "fresh",
+    nil,
+    "",
+  )
+  const items = [scan_source]
+  const candidates = evidence_source_candidates(harness.clock, items)
+  assert(len(candidates) == 1, "scan companion_source must be visible to accessor")
+  assert(candidates[0] == "src/foo.py", "value must round-trip through accessor")
+  const strict = select_evidence(harness.clock, items, "companion_source", "tier1_scan")
+  assert(len(strict) == 1, "tier1 floor must keep tier1 items")
+  const strict_tier0 = select_evidence(
+    harness.clock,
+    items,
+    "companion_source",
+    "tier0_deterministic",
+  )
+  assert(len(strict_tier0) == 0, "tier0 floor must drop tier1 items (scan ≠ deterministic)")
+}
+
+/**
+ * Path / directory accessors derive from typed items. Verifies the
+ * substrate the eval checkpoint artifact depends on: target_path,
+ * target_dir, source_primary_path, source_dir, test_dir, project_dir,
+ * skill_dir, verification_command.
+ */
+pipeline test_path_accessors_read_typed_list(harness: Harness, task: any) {
+  const items = [
+    typed_evidence_item(
+      harness.clock,
+      "target_file",
+      "tests/test_foo.py",
+      "tier0_deterministic",
+      evidence_provenance(harness.clock, "task_path"),
+      "fresh",
+      nil,
+      "",
+    ),
+    typed_evidence_item(
+      harness.clock,
+      "companion_source",
+      "src/foo.py",
+      "tier1_scan",
+      evidence_provenance(harness.clock, "structural"),
+      "fresh",
+      nil,
+      "",
+    ),
+    typed_evidence_item(
+      harness.clock,
+      "verification_command",
+      "uv run pytest -q tests/test_foo.py",
+      "tier0_deterministic",
+      evidence_provenance(harness.clock, "host_scope"),
+      "fresh",
+      nil,
+      "",
+    ),
+    typed_evidence_item(
+      harness.clock,
+      "discovery_surface",
+      {role: "test_dir", dir: "tests"},
+      "tier0_deterministic",
+      evidence_provenance(harness.clock, "is_test_file"),
+      "fresh",
+      nil,
+      "",
+    ),
+    typed_evidence_item(
+      harness.clock,
+      "discovery_surface",
+      {role: "skill_dir", dir: "tests"},
+      "tier1_scan",
+      evidence_provenance(harness.clock, "skill_resolution"),
+      "fresh",
+      nil,
+      "",
+    ),
+    typed_evidence_item(
+      harness.clock,
+      "discovery_surface",
+      {role: "project_dir", dir: "."},
+      "tier0_deterministic",
+      evidence_provenance(harness.clock, "topology"),
+      "fresh",
+      nil,
+      "",
+    ),
+  ]
+  assert(evidence_target_path(harness.clock, items) == "tests/test_foo.py", "target_path accessor")
+  assert(evidence_target_dir(harness.clock, items) == "tests", "target_dir accessor")
+  assert(
+    evidence_source_primary_path(harness.clock, items) == "src/foo.py",
+    "source primary_path accessor",
+  )
+  assert(evidence_source_dir(harness.clock, items) == "src", "source_dir accessor")
+  assert(evidence_test_dir(harness.clock, items) == "tests", "test_dir accessor")
+  assert(evidence_skill_dir(harness.clock, items) == "tests", "skill_dir accessor")
+  assert(evidence_project_dir(harness.clock, items) == ".", "project_dir accessor")
+  assert(
+    evidence_verification_command(harness.clock, items) == "uv run pytest -q tests/test_foo.py",
+    "verification_command accessor",
+  )
+}
+
+/**
+ * select_evidence with kind=target_file and authority_at_least=tier1_scan
+ * returns only real scan-derived paths — directly mirroring the issue
+ * acceptance phrase. Ensures the typed substrate distinguishes deterministic
+ * task paths from heuristic target guesses.
+ */
+pipeline test_select_target_file_tier1_returns_only_scan_paths(harness: Harness, task: any) {
+  const real = typed_evidence_item(
+    harness.clock,
+    "target_file",
+    "tests/test_real.py",
+    "tier0_deterministic",
+    evidence_provenance(harness.clock, "task_path"),
+    "fresh",
+    nil,
+    "",
+  )
+  const guessed = typed_evidence_item(
+    harness.clock,
+    "target_file",
+    "tests/test_guessed.py",
+    "tier3_heuristic",
+    evidence_provenance(harness.clock, "llm_inference"),
+    "unknown",
+    0.3,
+    "model inferred a likely test target from prose",
+  )
+  const items = [real, guessed]
+  const scan_or_better = select_evidence(harness.clock, items, "target_file", "tier1_scan")
+  assert(
+    len(scan_or_better) == 1,
+    "select_evidence(kind: target_file, authority_at_least: tier1_scan) must drop heuristics",
+  )
+  assert(scan_or_better[0]?.value == "tests/test_real.py", "only the deterministic path remains")
+}
+
+/**
+ * style_exemplar items group by their per-target provenance.upstream_ids
+ * so consumers can re-render `{target_path, exemplars}` mappings without
+ * a parallel by_target dict. Round-trip the grouping.
+ */
+pipeline test_exemplar_mappings_group_by_upstream_target(harness: Harness, task: any) {
+  const exemplar_a = typed_evidence_item(
+    harness.clock,
+    "style_exemplar",
+    "src/exemplars/foo.py",
+    "tier1_scan",
+    evidence_provenance(harness.clock, "local_exemplar", ["src/foo.py"]),
+    "fresh",
+    nil,
+    "",
+  )
+  const exemplar_b = typed_evidence_item(
+    harness.clock,
+    "style_exemplar",
+    "src/exemplars/bar.py",
+    "tier1_scan",
+    evidence_provenance(harness.clock, "local_exemplar", ["src/foo.py"]),
+    "fresh",
+    nil,
+    "",
+  )
+  const exemplar_other = typed_evidence_item(
+    harness.clock,
+    "style_exemplar",
+    "src/exemplars/baz.py",
+    "tier1_scan",
+    evidence_provenance(harness.clock, "local_exemplar", ["src/other.py"]),
+    "fresh",
+    nil,
+    "",
+  )
+  const items = [exemplar_a, exemplar_b, exemplar_other]
+  const mappings = evidence_exemplar_mappings(harness.clock, items)
+  assert(len(mappings) == 2, "two distinct upstream targets must produce two mappings")
+  const candidates = evidence_exemplar_candidates(harness.clock, items)
+  assert(
+    len(candidates) == 3,
+    "exemplar candidates must include every distinct exemplar value across mappings",
+  )
+}
+
+/**
+ * sibling_pattern items round-trip through evidence_test_style_paths so
+ * test-context builders can lift declared sibling test files without
+ * walking the dict.
+ */
+pipeline test_sibling_pattern_accessor(harness: Harness, task: any) {
+  const sibling = typed_evidence_item(
+    harness.clock,
+    "sibling_pattern",
+    "tests/test_other.py",
+    "tier1_scan",
+    evidence_provenance(harness.clock, "host_find_siblings", ["tests/test_foo.py"]),
+    "fresh",
+    nil,
+    "",
+  )
+  const items = [sibling]
+  const style_paths = evidence_test_style_paths(harness.clock, items)
+  assert(len(style_paths) == 1, "sibling_pattern must surface via accessor")
+  assert(style_paths[0] == "tests/test_other.py", "value must round-trip")
+}
+
+/**
+ * discovery_surface items with role=candidate_dir surface via discovery_dirs;
+ * a co-located role=discovery_meta item carries the aggregate task_shape /
+ * keywords / sample_paths that downstream context composers render.
+ */
+pipeline test_discovery_surface_aggregate(harness: Harness, task: any) {
+  const meta = typed_evidence_item(
+    harness.clock,
+    "discovery_surface",
+    {
+      role: "discovery_meta",
+      task_shape: "feature",
+      keywords: ["http", "handler"],
+      sample_paths: ["src/server/handlers.py"],
+    },
+    "tier3_heuristic",
+    evidence_provenance(harness.clock, "llm_discovery"),
+    "unknown",
+    0.5,
+    "LLM triage selected dirs from candidate surface",
+  )
+  const candidate_a = typed_evidence_item(
+    harness.clock,
+    "discovery_surface",
+    {role: "candidate_dir", dir: "src/server"},
+    "tier3_heuristic",
+    evidence_provenance(harness.clock, "llm_discovery"),
+    "unknown",
+    0.5,
+    "LLM triage selected this dir for task_shape=feature",
+  )
+  const candidate_b = typed_evidence_item(
+    harness.clock,
+    "discovery_surface",
+    {role: "candidate_dir", dir: "src/handlers"},
+    "tier3_heuristic",
+    evidence_provenance(harness.clock, "llm_discovery"),
+    "unknown",
+    0.5,
+    "ranked candidate from structural / affinity scoring fallback",
+  )
+  const items = [meta, candidate_a, candidate_b]
+  const dirs = discovery_dirs(harness.clock, items)
+  assert(len(dirs) == 2, "candidate_dir items must surface as discovery_dirs")
+  assert(
+    evidence_discovery_task_shape(harness.clock, items) == "feature",
+    "task_shape from meta item",
+  )
+  const keywords = evidence_discovery_keywords(harness.clock, items)
+  assert(len(keywords) == 2 && keywords[0] == "http", "keywords from meta item")
+}
+
+/**
+ * Authority helpers operate on individual items, not the legacy
+ * {authority: {tier, source}} dict shape. Verify tier index resolution
+ * and provenance source extraction.
+ */
+pipeline test_evidence_authority_helpers(harness: Harness, task: any) {
+  const item = typed_evidence_item(
+    harness.clock,
+    "companion_source",
+    "src/foo.py",
+    "tier1_scan",
+    evidence_provenance(harness.clock, "structural"),
+    "fresh",
+    nil,
+    "",
+  )
+  assert(evidence_authority_tier(harness.clock, item) == 1, "tier index for tier1_scan must be 1")
+  assert(
+    evidence_authority_source(harness.clock, item) == "structural",
+    "provenance.source must round-trip",
+  )
+}
+
+/**
+ * Regression: normalize_triage_dirs must lowercase each candidate dir before
+ * the leaf/tail/prefix comparison. A `(candidate_dir ?? "").lower()` mis-bind
+ * (`candidate_dir ?? "".lower()`) leaves uppercase candidates uncased and
+ * silently drops case-mismatched directories from LLM triage.
+ */
+pipeline test_triage_dirs_match_case_insensitively(task: any) {
+  const normalized = normalize_triage_dirs(["models"], ["Sources/Models", "src/util"])
+  assert(
+    normalized.contains("Sources/Models"),
+    "case-insensitive leaf match must surface Sources/Models; got ${normalized.join(",")}",
+  )
+}
+
+/**
+ * Regression: normalized_string_list must trim string values. A
+ * `(... ?? "").trim()` mis-bind (`... ?? "".trim()`) only trims the empty
+ * fallback, leaving whitespace-padded paths untrimmed.
+ */
+pipeline test_normalized_string_list_trims(task: any) {
+  const normalized = normalized_string_list(["  src/foo  ", "bar"])
+  assert(
+    normalized.contains("src/foo"),
+    "whitespace-padded path must be trimmed to src/foo; got ${normalized.join("|")}",
+  )
+}

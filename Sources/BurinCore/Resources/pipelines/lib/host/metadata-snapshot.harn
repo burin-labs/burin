@@ -1,0 +1,127 @@
+import { as_dict } from "../types/coerce"
+
+/** Extensible fields returned by one metadata namespace or directory snapshot. */
+pub type MetadataValues = dict<string, unknown>
+
+/** Aggregate metadata-read census for one product turn. */
+pub struct MetadataSnapshotStats {
+  host_reads: int
+  directories: int
+  namespaces: int
+}
+
+// One resolved, all-namespace metadata snapshot per directory and product turn.
+// The agent entry point resets this map before context assembly, while writes
+// reset it immediately, so no session or workspace can inherit another turn's
+// facts. Callers share this module so language routing and context assembly
+// cannot accidentally rebuild parallel namespace caches.
+let _metadata_directory_snapshots: dict<string, MetadataValues> = {}
+
+let _metadata_snapshot_host_reads: int = 0
+
+let _metadata_snapshot_directories: int = 0
+
+let _metadata_snapshot_namespaces: int = 0
+
+pub fn host_metadata_root_aliases(dir: string) -> list<string> {
+  const normalized = to_string(dir ?? "").trim()
+  if !normalized {
+    return ["."]
+  }
+  if normalized == "." {
+    return [""]
+  }
+  return []
+}
+
+fn metadata_cache_key(dir: string) -> string {
+  const normalized = to_string(dir ?? "").trim()
+  if !normalized || normalized == "." {
+    return "."
+  }
+  return normalized
+}
+
+fn has_fields(value: dict?) -> bool {
+  return len(keys(value ?? {})) > 0
+}
+
+/** Drop session-local metadata snapshots after a write or test boundary. */
+pub fn host_metadata_cache_reset() -> nil {
+  _metadata_directory_snapshots = {}
+  _metadata_snapshot_host_reads = 0
+  _metadata_snapshot_directories = 0
+  _metadata_snapshot_namespaces = 0
+  return nil
+}
+
+/** Compact per-turn census for one aggregate product log. */
+pub fn host_metadata_snapshot_stats() -> MetadataSnapshotStats {
+  return MetadataSnapshotStats {
+    host_reads: _metadata_snapshot_host_reads,
+    directories: _metadata_snapshot_directories,
+    namespaces: _metadata_snapshot_namespaces,
+  }
+}
+
+/** Emit one value-free aggregate after product context assembly. */
+pub fn host_metadata_log_snapshot_stats(obs: HarnessObs) -> nil {
+  const stats = host_metadata_snapshot_stats()
+  obs.log_info(
+    "METADATA_SNAPSHOT: host_reads=${stats.host_reads ?? 0} directories=${stats.directories ?? 0} namespaces=${stats.namespaces ?? 0}",
+  )
+  return nil
+}
+
+/** Resolve every namespace for one directory in one host request. */
+pub fn host_metadata_directory_snapshot(project: HarnessProject, dir: string) -> MetadataValues? {
+  const cache_key = metadata_cache_key(dir)
+  const cached = _metadata_directory_snapshots[cache_key]
+  if cached != nil {
+    return cached
+  }
+  const result = try {
+    project.metadata_get({dir: dir})
+  }
+  _metadata_snapshot_host_reads += 1
+  _metadata_snapshot_directories += 1
+  if !is_ok(result) {
+    return nil
+  }
+  let value = as_dict(unwrap(result))
+  if !has_fields(value) {
+    for alias in host_metadata_root_aliases(dir) {
+      _metadata_snapshot_host_reads += 1
+      const alias_result = try {
+        project.metadata_get({dir: alias})
+      }
+      if is_ok(alias_result) {
+        const alias_value = as_dict(unwrap(alias_result))
+        if has_fields(alias_value) {
+          value = alias_value
+          break
+        }
+      }
+    }
+  }
+  _metadata_snapshot_namespaces += len(keys(value))
+  _metadata_directory_snapshots = _metadata_directory_snapshots + {[cache_key]: value}
+  return value
+}
+
+/** Resolve one namespace from the shared all-namespace directory snapshot. */
+pub fn host_metadata_snapshot_get(
+  project: HarnessProject,
+  dir: string,
+  namespace: string,
+) -> MetadataValues? {
+  const snapshot = host_metadata_directory_snapshot(project, dir)
+  if snapshot == nil {
+    return nil
+  }
+  if namespace {
+    const namespace_value: MetadataValues = as_dict(snapshot[namespace])
+    return namespace_value
+  }
+  return snapshot
+}

@@ -1,0 +1,19 @@
+/**
+ * Smoke script for TestbenchHarnessTests.testLlmFixtureReplaysResponses.
+ * Calls `llm_call(...)` twice and echoes the returned text. The harness
+ * asserts the bench session replayed the JSONL fixture in FIFO order.
+ */
+fn main(harness: Harness) {
+  const first = harness.llm.call(
+    "greeting",
+    nil,
+    {provider: "mock", mock_scope: "testbench.fixture"},
+  )
+  const second = harness.llm.call(
+    "followup",
+    nil,
+    {provider: "mock", mock_scope: "testbench.fixture"},
+  )
+  harness.stdio.println("first=${first.text}")
+  harness.stdio.println("second=${second.text}")
+}

@@ -1,0 +1,96 @@
+/**
+ * Shared stage vocabulary: verdict projection, action-system prompt shapes, and the reinjection and session keys.
+ */
+import { tool_annotations_registry } from "../../../tools/annotations"
+import {
+  baseline_verify_capture_for_session,
+  test_task_regression_guard_capture_baseline,
+} from "../../completion-judge"
+import { remember_baseline_workspace_uncertainty } from "../../evidence/history"
+import { session_has_workspace_write } from "../session-write-state"
+import { configured_verification_command } from "../turn-inspection"
+
+pub fn agent_runtime(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+) -> {agent: HarnessAgent, runtime: HarnessRuntime} {
+  return pick(harness, ["agent", "runtime"])
+}
+
+/**
+ * Upper bound on how many times a forced stop may be converted into a
+ * re-verify turn before the stop is finally honored. Keeps a genuinely stuck
+ * run from looping forever while still giving a near-done run the chance to
+ * re-confront its concrete failure and converge.
+ */
+pub const VERIFY_GATE_MAX_REVERIFY_CONVERSIONS = 2
+
+pub fn verify_gate_reverify_key(session_id: string) -> string {
+  return "burin.workflow.verify_gate.${session_id}.reverify_conversions"
+}
+
+/** Deduplicated tool names cannot prove every potentially writing call has a result. */
+fn turn_has_unmeasured_baseline_write(info: dict) -> bool {
+  if type_of(info?.tool_results) != "list" || type_of(info?.tool_names) != "list"
+    || type_of(info?.has_tool_calls) != "bool" {
+    return true
+  }
+  if info.has_tool_calls != (len(info.tool_names) > 0 || len(info.tool_results) > 0) {
+    return true
+  }
+  const annotations = tool_annotations_registry()
+  let observed: list<string> = []
+  for result in info.tool_results {
+    const name = to_string(result?.tool_name ?? result?.name ?? "").trim()
+    if !name {
+      return true
+    }
+    observed = observed + [name]
+    if annotations[name]?.side_effect_level != "read_only" {
+      return true
+    }
+  }
+  for name in info?.tool_names ?? [] {
+    if !observed.contains(to_string(name ?? "")) {
+      return true
+    }
+  }
+  for name in observed {
+    if !info.tool_names.contains(name) {
+      return true
+    }
+  }
+  return false
+}
+
+pub fn baseline_verify_capture_before_edit(harness: Harness, info: dict) -> nil {
+  const session_id = failed_verification_repair_session_id(info)
+  if !session_id {
+    return nil
+  }
+  const uncertain = remember_baseline_workspace_uncertainty(
+    harness.runtime,
+    session_id,
+    turn_has_unmeasured_baseline_write(info),
+  )
+  // No-oracle only: declared eval/user verifiers already have an authoritative
+  // command and must not be replaced by a host-resolved project baseline.
+  if configured_verification_command(pick(harness, ["env", "agent"]), session_id) {
+    return nil
+  }
+  if uncertain {
+    return nil
+  }
+  if session_has_workspace_write(harness, info) {
+    return nil
+  }
+  const _ = baseline_verify_capture_for_session(harness, session_id, "")
+  // The default-ON test-task regression guard needs the same GREEN-before-edit
+  // baseline fact even when `agent.baseline_verify` is OFF. It shares the same
+  // store key, so this is a no-op when baseline_verify already captured it.
+  const _ = test_task_regression_guard_capture_baseline(harness, session_id)
+  return nil
+}
+
+pub fn failed_verification_repair_session_id(info: dict) -> string {
+  return to_string(info?.session_id ?? info?.turn?.session_id ?? "").trim()
+}

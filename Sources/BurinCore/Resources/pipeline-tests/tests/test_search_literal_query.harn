@@ -1,0 +1,471 @@
+// test_search_literal_query.harn
+//
+// Pins the `search` literal-query handling (burin-code #4138).
+//
+// `agent_search` runs the query as a REGEX by default, so a literal line of code
+// either (a) crashes on unbalanced metachars or (b) silently misses on balanced
+// ones. Tool-surface audit F-038: transcript eval-cpp-storage-…-t2 L426 hit the
+// hard-error mode ("invalid regex: … unclosed group"); a probe hit the silent
+// mode (`ASSERT_TRUE(status_or.ok())` returned "No matches found" against a file
+// containing that exact line).
+//
+// Two fixes land unconditionally here:
+//   1. a regex that FAILS to parse is auto-retried as a fixed string, so a
+//      literal-code query still resolves while tagging the fallback in metadata;
+//   2. an explicit `literal: true` (alias `fixed_strings`) forces fixed-string
+//      matching, and `regex: true` keeps strict regex matching.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  agent_search,
+  search_append_fallback_metadata,
+  search_format_no_matches,
+  search_resolve_mode,
+  search_result_metadata,
+} from "../../pipelines/lib/host/tools"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import { host_search_request } from "../../pipelines/lib/host/workspace-search-host"
+
+/** Run `agent_search` with the project root mocked to `root` (the proven seam). */
+fn search_in(harness: Harness, root: string, params: dict) -> string {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  const out = to_string(
+    with_capability_fixtures(
+      harness.testing,
+      [{capability: "workspace", method: "project_root", result: root}],
+      { _ -> agent_search(harness, params) },
+    ),
+  )
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return out
+}
+
+fn search_request_in(harness: Harness, root: string, params: dict) -> dict {
+  host_project_root_reset_cache()
+  const out = with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "project_root", result: root}],
+    { _ -> host_search_request(harness, params) },
+  )
+  host_project_root_reset_cache()
+  return out
+}
+
+pipeline test_search_mode_resolution_is_structured(harness: Harness) {
+  const literal = search_resolve_mode(harness, {query: "foo(bar)", literal: true})
+  assert(literal.requested_mode == "literal", "literal:true must request literal mode")
+  assert(literal.effective_mode == "literal", "literal:true must use fixed-string mode")
+  assert(!(literal.literal_fallback ?? true), "explicit literal mode must not need fallback")
+  const fixed = search_resolve_mode(harness, {query: "foo(bar)", fixed_strings: true})
+  assert(fixed.requested_mode == "literal", "fixed_strings:true must be a literal alias")
+  assert(fixed.effective_mode == "literal", "fixed_strings:true must use fixed-string mode")
+  const regex = search_resolve_mode(harness, {query: "foo.*", regex: true})
+  assert(regex.requested_mode == "regex", "regex:true must request regex mode")
+  assert(regex.effective_mode == "regex", "regex:true must use regex mode")
+  assert(!(regex.literal_fallback ?? true), "explicit regex mode must not auto-fallback")
+  const conflict = search_resolve_mode(harness, {query: "foo", literal: true, regex: true})
+  assert(!(conflict.ok ?? true), "conflicting explicit search modes must be invalid")
+  assert(conflict.error == "conflicting_search_modes", "conflict must carry a stable error code")
+}
+
+pipeline test_broad_search_request_excludes_training_and_eval_noise(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const broad = search_request_in(harness, dir, {query: "needle"})
+      assert(
+        contains(broad.exclude_globs, "lora-corpus/**"),
+        "broad search excludes the LoRA corpus",
+      )
+      assert(
+        contains(broad.exclude_globs, ".burin-evals/**"),
+        "broad search excludes eval artifacts",
+      )
+      assert(
+        contains(broad.exclude_globs, ".burin-live-evals/**"),
+        "broad search excludes live eval artifacts",
+      )
+      assert(
+        broad.path == dir,
+        "the default broad search still anchors to the project root; got ${to_string(broad.path)}",
+      )
+      const merged = search_request_in(harness, dir, {query: "needle", exclude_globs: ["tmp/**"]})
+      assert(contains(merged.exclude_globs, "tmp/**"), "explicit caller exclusions are preserved")
+      assert(
+        contains(merged.exclude_globs, "lora-corpus/**"),
+        "default exclusions are still applied",
+      )
+      const scoped = search_request_in(harness, dir, {query: "needle", path: "lora-corpus"})
+      assert(
+        scoped.exclude_globs == nil,
+        "an explicit path scope must not be hidden by casual-search defaults",
+      )
+      assert(
+        scoped.path == path_join(dir, "lora-corpus"),
+        "explicit relative path scopes stay project-root anchored",
+      )
+    },
+  )
+}
+
+pipeline test_search_explicit_hidden_glob_reads_matching_content(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, ".github/workflows"), true)
+      harness.fs.write_text(
+        path_join(dir, ".github/workflows/ci.yml"),
+        "job: scoped_search_canary\n",
+      )
+      const params = {
+        query: "scoped_search_canary",
+        file_glob: ".github/workflows/*.yml",
+        intent: "text",
+        literal: true,
+      }
+      const request = search_request_in(harness, dir, params)
+      assert_eq(request.include_hidden, true)
+      const result = search_in(harness, dir, params)
+      assert(result.contains("job: scoped_search_canary"), result)
+      assert(result.contains(".github/workflows/ci.yml"), result)
+      const excluded = search_in(harness, dir, params + {include_hidden: false})
+      assert_eq((search_result_metadata(excluded) ?? {}).status, "no_matches")
+      assert(
+        search_request_in(harness, dir, {query: "needle", file_glob: "./src/*.harn"})
+          .include_hidden
+          != true,
+      )
+    },
+  )
+}
+
+pipeline test_search_explicit_text_does_not_replace_absence_with_filenames(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "Package.swift"), "let unrelated = 1\n")
+      const result = search_in(
+        harness,
+        dir,
+        {query: "Package.swift", intent: "text", literal: true},
+      )
+      assert(result.starts_with("No matches found"))
+      assert_eq((search_result_metadata(result) ?? {}).status, "no_matches")
+      assert(!result.contains("Matching file paths"))
+    },
+  )
+}
+
+pipeline test_scoped_filename_search_keeps_matching_paths(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "src"), true)
+      harness.fs.write_text(path_join(dir, "src/Package.swift"), "// Package.swift fixture\n")
+      const result = search_in(harness, dir, {query: "Package.swift", path: "src", literal: true})
+      assert(result.starts_with("Matching file paths for \"Package.swift\""), result)
+      assert(result.contains("src/Package.swift"), result)
+      assert(result.contains("Text matches for \"Package.swift\""), result)
+    },
+  )
+}
+
+pipeline test_search_explicit_file_glob_keeps_filename_hints_outside_scope_out(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "Package.swift"), "let unrelated = 1\n")
+      harness.fs.write_text(path_join(dir, "notes.txt"), "nothing here\n")
+      const result = search_in(
+        harness,
+        dir,
+        {query: "Package.swift", file_glob: "*.txt", literal: true},
+      )
+      assert(result.starts_with("No matches found"))
+      assert_eq((search_result_metadata(result) ?? {}).status, "no_matches")
+      assert(!result.contains("Matching file paths"))
+    },
+  )
+}
+
+/** An unbalanced literal query retries as a fixed string and records the fallback. */
+pipeline test_search_auto_retries_unbalanced_regex_as_literal(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(
+        path_join(dir, "page_cache_test.cpp"),
+        "  ASSERT_TRUE(status_or.ok());\n",
+      )
+      const result = search_in(harness, dir, {query: "ASSERT_TRUE(status_or.ok()"})
+      assert(
+        !result.starts_with("Error:"),
+        "implicit invalid-regex fallback must not render as a hard error; got: ${result[0:200]}",
+      )
+      assert(
+        result.contains("page_cache_test.cpp"),
+        "the auto-retry must find the literal line the failed regex could not; got: ${result[0:200]}",
+      )
+      const metadata = search_result_metadata(result) ?? {}
+      assert(metadata?.status == "matches", "fallback hit must render status=matches metadata")
+      assert(metadata?.regex_status == "invalid", "fallback hit must record invalid regex status")
+      assert(metadata?.literal_fallback == true, "fallback hit must record literal_fallback=true")
+      assert(
+        metadata?.effective_mode == "literal",
+        "fallback hit must record literal effective mode",
+      )
+    },
+  )
+}
+
+/**
+ * The zero-match literal retry, replayed from the trial that motivated it.
+ *
+ * `func (e \*Engine) ListServices|...` is a VALID regex, so the parse-failure
+ * retry above never sees it. Its parens are read as a capture group, so it
+ * searches for `func e *Engine ListServices` — text no Go file contains — and
+ * returns a confident "No matches found". In the observed go-feat trial the
+ * model read that as an escaping mistake and re-sent the same shape twice more,
+ * burning three round trips before giving up on the parens.
+ *
+ * The falsifier: this exact query must return the hit it currently misses, and
+ * the metadata must say `regex_status: "valid"` so the reader is not told the
+ * query was malformed when it parsed perfectly.
+ */
+pipeline test_search_zero_match_regex_retries_as_literal(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(
+        path_join(dir, "engine.go"),
+        "package engine\n\n"
+          + "// ListServices returns every registered service.\n"
+          + "func (e *Engine) ListServices(ctx context.Context) ([]ServiceInfo, error) {\n"
+          + "\treturn e.store.ListServices(ctx)\n"
+          + "}\n",
+      )
+      const query =
+        "func (e \\*Engine) ListServices|func (e \\*Engine) ListProjects|ServiceInfo struct"
+      const result = search_in(harness, dir, {query: query})
+      assert(
+        result.contains("engine.go"),
+        "the zero-match literal retry must find the line the valid-but-wrong regex missed; got: ${result[0:300]}",
+      )
+      const metadata = search_result_metadata(result) ?? {}
+      assert(metadata?.status == "matches", "zero-match retry hit must render status=matches")
+      assert(
+        metadata?.regex_status == "valid",
+        "the query PARSED — the retry must not report it as an invalid regex; got: ${to_string(metadata?.regex_status)}",
+      )
+      assert(
+        metadata?.fallback_reason == "regex_zero_match",
+        "the retry must be distinguishable from the invalid_regex fallback; got: ${to_string(metadata?.fallback_reason)}",
+      )
+      assert(
+        metadata?.literal_fallback == true,
+        "zero-match retry hit must record literal_fallback=true",
+      )
+      // The receipt must say what the retry DID, not just that it fired: this
+      // query expands to three alternation branches and only the ListServices
+      // one exists in the fixture, so a reader can tell a partial-alternation
+      // rescue from a single-branch one without re-running the query.
+      assert(
+        metadata?.retry_candidates == 3,
+        "the receipt must record how many literal candidates the query expanded into; got: ${to_string(metadata?.retry_candidates)}",
+      )
+      assert(
+        metadata?.retry_candidates_matched == 1,
+        "the receipt must record how many candidates actually hit; got: ${to_string(metadata?.retry_candidates_matched)}",
+      )
+      // Strict regex mode opts out: the same query must still miss, so the retry
+      // cannot be mistaken for "regex mode was quietly abandoned everywhere".
+      const strict = search_in(harness, dir, {query: query, regex: true})
+      assert(
+        !strict.contains("engine.go"),
+        "explicit regex:true must NOT take the literal retry; got: ${strict[0:200]}",
+      )
+    },
+  )
+}
+
+/**
+ * Negative control for the zero-match retry: a literal `*` must still match a
+ * literal star, and a genuinely absent query must still report no matches
+ * rather than being rescued into a false positive.
+ */
+pipeline test_search_zero_match_retry_preserves_literal_star_and_true_misses(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "glob.go"), "var pattern = \"*.go\"\n")
+      const star = search_in(harness, dir, {query: "\\*.go"})
+      assert(
+        star.contains("glob.go"),
+        "an escaped literal star must still match a literal star; got: ${star[0:200]}",
+      )
+      const absent = search_in(harness, dir, {query: "definitely_absent_symbol"})
+      assert(
+        absent.starts_with("No matches found"),
+        "a genuinely absent query must still report no matches; got: ${absent[0:200]}",
+      )
+      const absent_metadata = search_result_metadata(absent) ?? {}
+      assert(
+        !absent_metadata?.fallback_reason,
+        "a true miss must not claim a literal fallback fired; got: ${to_string(absent_metadata?.fallback_reason)}",
+      )
+    },
+  )
+}
+
+/** An explicit `literal: true` must match balanced regex metachars verbatim. */
+pipeline test_search_explicit_literal_matches_metachars(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "handler.cpp"), "int n = foo(bar);\n")
+      // `regex: true` is the strict lane: it opts out of `literal_fallback`, so
+      // it still demonstrates that the balanced-metachar query is a VALID regex
+      // matching different text ("foobar", via the capture group). The implicit
+      // lane no longer misses here — the zero-match literal retry rescues it,
+      // which is what `test_search_zero_match_regex_retries_as_literal` pins.
+      const regex_strict = search_in(harness, dir, {query: "foo(bar)", regex: true})
+      assert(
+        !regex_strict.contains("handler.cpp"),
+        "precondition: the balanced-metachar query misses in STRICT regex mode; got: ${regex_strict[0:160]}",
+      )
+      const literal = search_in(harness, dir, {query: "foo(bar)", literal: true})
+      assert(
+        literal.contains("handler.cpp"),
+        "an explicit literal query must match the metachar line verbatim; got: ${literal[0:200]}",
+      )
+      const fixed = search_in(harness, dir, {query: "foo(bar)", fixed_strings: true})
+      assert(
+        fixed.contains("handler.cpp"),
+        "fixed_strings must be an explicit-literal alias; got: ${fixed[0:200]}",
+      )
+    },
+  )
+}
+
+// bc#4854 fixtures. These target the result FORMATTERS directly (not the
+// backend search path) so they are deterministic regardless of the local search
+// index: the bug is in what text the formatter emits, not in what the backend
+// finds. The zig-feat e91 t2 receipt is `search(".init(")` — an invalid regex
+// (`unclosed group`) auto-retried as literal — reissued 17 times because the
+// model read the internal regex-probe error as a malformed query.
+const INVALID_REGEX_PROBE =
+  "Invalid regex: regex parse error:\n    .init(\n         ^\nerror: unclosed group"
+
+/**
+ * NO-MATCH case: when the literal fallback finds nothing, the formatter must NOT
+ * surface the internal regex-probe parse error, must state plainly it searched
+ * as literal text, and must still record the typed literal-resolution facts for
+ * the liveness miner.
+ */
+pipeline test_search_no_match_omits_regex_probe_error(harness: Harness) {
+  const mode = search_resolve_mode(harness, {query: ".init("})
+  const result = search_format_no_matches(".init(", mode, INVALID_REGEX_PROBE, "src", "")
+  assert(
+    result.starts_with("No matches found for '.init('"),
+    "the no-match result must name the pattern; got: ${result}",
+  )
+  assert(
+    !result.contains("Invalid regex") && !result.contains("unclosed group"),
+    "the internal regex-probe parse error must NOT reach the model-facing result; got: ${result}",
+  )
+  assert(
+    result.contains("literal text"),
+    "the result must state the query was searched as literal text; got: ${result}",
+  )
+  const metadata = search_result_metadata(result) ?? {}
+  assert(
+    metadata?.literal_fallback == true,
+    "the typed literal-fallback fact must survive for forensics; got: ${to_string(metadata)}",
+  )
+  assert(metadata?.regex_status == "invalid", "the typed regex_status fact must survive")
+  assert(metadata?.effective_mode == "literal", "the resolution to literal must be recorded")
+  assert(metadata?.fallback_reason == "invalid_regex", "the typed fallback reason must survive")
+}
+
+/**
+ * MATCH case: when the literal fallback DOES find the line, matches lead and the
+ * verbose regex parse error must not trail them — surfacing "Invalid regex" on a
+ * search that already succeeded only invites the model to "fix" a working query.
+ * Typed metadata still records the fallback.
+ */
+pipeline test_search_match_omits_regex_probe_error(harness: Harness) {
+  const mode = search_resolve_mode(harness, {query: "ASSERT_TRUE(status_or.ok()"})
+  const matched = "src/svc.cpp:1:  ASSERT_TRUE(status_or.ok());"
+  const result = search_append_fallback_metadata(
+    matched,
+    "ASSERT_TRUE(status_or.ok()",
+    mode,
+    INVALID_REGEX_PROBE,
+  )
+  assert(result.contains("src/svc.cpp"), "the literal match must lead the result; got: ${result}")
+  assert(
+    !result.contains("Invalid regex") && !result.contains("unclosed group"),
+    "a successful literal fallback must not surface the internal regex parse error; got: ${result}",
+  )
+  const metadata = search_result_metadata(result) ?? {}
+  assert(metadata?.status == "matches", "the match result must still render status=matches")
+  assert(
+    metadata?.literal_fallback == true,
+    "the typed literal-fallback fact must survive for forensics; got: ${to_string(metadata)}",
+  )
+}
+
+/** `regex: true` keeps regex matching (opt-in still works). */
+pipeline test_search_explicit_regex_still_regex(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "svc.cpp"), "  ASSERT_TRUE(status_or.ok());\n")
+      const result = search_in(harness, dir, {query: "ASSERT.*ok", regex: true})
+      assert(
+        result.contains("svc.cpp"),
+        "an explicit regex must still match via regex semantics; got: ${result[0:200]}",
+      )
+    },
+  )
+}
+
+/**
+ * `regex: true` is strict: an invalid pattern returns an invalid_regex metadata
+ * result even if the same bytes exist literally in the workspace.
+ */
+pipeline test_search_explicit_regex_invalid_does_not_literal_fallback(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "svc.cpp"), "ServiceStatus(\n")
+      const result = search_in(harness, dir, {query: "ServiceStatus(", regex: true})
+      assert(
+        result.starts_with("Error:"),
+        "explicit invalid regex must render as an error: ${result}",
+      )
+      assert(
+        !result.contains("svc.cpp"),
+        "explicit regex:true must not fall back to literal matches; got: ${result}",
+      )
+      const metadata = search_result_metadata(result) ?? {}
+      assert(
+        metadata?.status == "invalid_regex",
+        "strict invalid regex must carry status=invalid_regex",
+      )
+      assert(
+        metadata?.requested_mode == "regex",
+        "strict invalid regex must preserve requested_mode=regex",
+      )
+      assert(
+        metadata?.regex_status == "invalid",
+        "strict invalid regex must record invalid regex status",
+      )
+      assert(metadata?.literal_fallback == false, "strict invalid regex must not literal-fallback")
+    },
+  )
+}

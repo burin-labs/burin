@@ -1,0 +1,22 @@
+---
+source: render/src/approval/tests.rs
+expression: terminal.backend()
+---
+"         ╭Tool approval required──────────────────╮         "
+"         │Write                                   │         "
+"         │  │ write src/lib.rs, +12 -3            │         "
+"         │                                        │         "
+"         │  │ --- a/src/lib.rs                    │         "
+"         │  │ +++ b/src/lib.rs                    │         "
+"         │  │ @@ -1,3 +1,3 @@                     │         "
+"         │  │  fn keep() {}                       │         "
+"         │  │ - fn removed() {}                   │         "
+"         │  │ + fn added() {}                     │         "
+"         │                                        │         "
+"         │  [Ctrl+Y] Approve                      │         "
+"         │  [Ctrl+A] Approve + remember, remembere│         "
+"         │> [Ctrl+N] Deny                         │         "
+"         │                                        │         "
+"         │↑/↓ select, Enter confirm, Esc deny     │         "
+"         ╰────────────────────────────────────────╯         "
+"                                                            "

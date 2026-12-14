@@ -1,0 +1,420 @@
+/**
+ * lib/host/repo-checks.harn — the checks a repository declares for itself.
+ *
+ * A repository states how it is built, tested and linted in a few well-known
+ * places: Makefile and justfile targets, package.json scripts, and the `run:`
+ * steps of its CI workflows. An agent without this list spends its first turns
+ * reading those files to rediscover it. The environment profile records the
+ * list once (`burin headless setup`, `env profile --write`, the IDE's project
+ * open) and every surface's agent bootstrap reads it back.
+ *
+ * Everything here is a pure function of file text, so the parsers are tested
+ * without a tree and the profile builder owns the filesystem reads.
+ */
+/** One declared check, before it becomes an `EnvironmentProfileCommand`. */
+pub type RepoCheck = {id: string, label: string, command: string, reason: string}
+
+/** Most checks one source may contribute; the rest are not check-shaped. */
+const REPO_CHECKS_PER_SOURCE: int = 8
+
+/** Target and script names that name a check rather than a release or deploy step. */
+const REPO_CHECK_NAME_PATTERN: string =
+  r"^(test|tests|check|checks|lint|fmt|format|build|ci|verify|typecheck|type-check|types|clippy|vet|style)([-_:][A-Za-z0-9_.:-]+)?$"
+
+/** First words of a CI line that sets up the runner or reports, not a check. */
+const CI_NON_CHECK_EXECUTABLES = [
+  "echo",
+  "printf",
+  "if",
+  "then",
+  "else",
+  "elif",
+  "fi",
+  "for",
+  "do",
+  "done",
+  "while",
+  "case",
+  "esac",
+  "exit",
+  "set",
+  "export",
+  "cd",
+  "cat",
+  "ls",
+  "mkdir",
+  "rm",
+  "cp",
+  "mv",
+  "sudo",
+  "apt",
+  "apt-get",
+  "brew",
+  "curl",
+  "wget",
+  "git",
+  "gh",
+  "[",
+  "[[",
+  "}",
+  "{",
+]
+
+/** Root files whose presence states a formatting, lint or toolchain convention. */
+const REPO_CONVENTION_FILE_PATTERN: string =
+  r"^(rustfmt\.toml|\.rustfmt\.toml|clippy\.toml|\.clippy\.toml|deny\.toml|rust-toolchain(\.toml)?|\.editorconfig|\.prettierrc(\..+)?|prettier\.config\..+|eslint\.config\..+|\.eslintrc(\..+)?|biome\.jsonc?|ruff\.toml|\.ruff\.toml|mypy\.ini|\.flake8|\.golangci\.ya?ml|\.swiftlint\.ya?ml|\.swift-format|\.clang-format|\.clang-tidy|\.pre-commit-config\.yaml|\.tool-versions|\.nvmrc|\.python-version|go\.work)$"
+
+/** True when `name` is a target or script name that runs a check. */
+pub fn repo_check_name(name: string) -> bool {
+  return regex_match(REPO_CHECK_NAME_PATTERN, name.trim()) != nil
+}
+
+fn repo_checks_slug(text: string) -> string {
+  return regex_replace(r"^-+|-+$", "", regex_replace(r"[^A-Za-z0-9]+", "-", text.lower()))
+}
+
+fn repo_checks_summary(lines: list<string>) -> string {
+  const shown = lines.take(3).to_list()
+  const more = if len(lines) > len(shown) {
+    "; …"
+  } else {
+    ""
+  }
+  return join(shown, "; ") + more
+}
+
+/**
+ * Check-shaped targets of a Makefile, in file order, each with its 1-based
+ * line and recipe lines. Pattern rules, variable assignments and special
+ * targets are skipped.
+ */
+pub fn makefile_check_targets(
+  text: string,
+) -> list<{name: string, line: int, recipe: list<string>}> {
+  let targets: list = []
+  let current: dict? = nil
+  let number = 0
+  for raw in text.split("\n") {
+    number = number + 1
+    if starts_with(raw, "\t") {
+      if current != nil {
+        const step = regex_replace(r"^[@\-+]+", "", raw.trim())
+        if step {
+          current = current + {recipe: current.recipe + [step]}
+        }
+      }
+      continue
+    }
+    if current != nil {
+      targets = targets + [current]
+      current = nil
+    }
+    const found = regex_captures(r"^([A-Za-z0-9_.\-]+(?:\s+[A-Za-z0-9_.\-]+)*)\s*:(?:[^=]|$)", raw)
+    guard len(found ?? []) > 0 else {
+      continue
+    }
+    for name in to_string(found[0]?.groups[0] ?? "").split(" ") {
+      const target = name.trim()
+      if target && repo_check_name(target) {
+        current = {name: target, line: number, recipe: []}
+        break
+      }
+    }
+  }
+  if current != nil {
+    targets = targets + [current]
+  }
+  let seen: list<string> = []
+  let out: list = []
+  for target in targets {
+    if seen.contains(target.name) {
+      continue
+    }
+    seen = seen + [target.name]
+    out = out + [target]
+  }
+  return out.take(REPO_CHECKS_PER_SOURCE).to_list()
+}
+
+/**
+ * Every target a Makefile's own text declares. `complete` is false when the
+ * text can declare targets this parse cannot see: an `include`, a pattern
+ * rule, or a target name built from a variable.
+ */
+pub fn makefile_declared_targets(text: string) -> {targets: list<string>, complete: bool} {
+  let targets: list<string> = []
+  let in_define = false
+  for raw in text.split("\n") {
+    if starts_with(raw, "\t") {
+      continue
+    }
+    const line = raw.trim()
+    if in_define {
+      in_define = regex_match(r"^endef\b", line) == nil
+      continue
+    }
+    if regex_match(r"^(override\s+)?define\b", line) != nil {
+      in_define = true
+      continue
+    }
+    if regex_match(r"^-?s?include\s", line) != nil {
+      return {targets: targets, complete: false}
+    }
+    const found = regex_captures(r"^([^:=#\s][^:=#]*?)\s*::?(?:[^=]|$)", line)
+    guard len(found ?? []) > 0 else {
+      continue
+    }
+    for name in to_string(found[0]?.groups[0] ?? "").split(" ") {
+      const target = name.trim()
+      if target.contains("%") || target.contains("$") {
+        return {targets: targets, complete: false}
+      }
+      if target && !targets.contains(target) {
+        targets = targets + [target]
+      }
+    }
+  }
+  return {targets: targets, complete: true}
+}
+
+/** Makefile check targets as declared checks (`make <target>`). */
+pub fn makefile_repo_checks(text: string, file: string = "Makefile") -> list<RepoCheck> {
+  return makefile_check_targets(text).map(
+    { target ->
+      const runs = if len(target.recipe) > 0 {
+        " runs: " + repo_checks_summary(target.recipe)
+      } else {
+        ""
+      }
+      {
+        id: "make-" + repo_checks_slug(target.name),
+        label: "make " + target.name,
+        command: "make " + target.name,
+        reason: "${file} target `${target.name}`${runs}",
+      }
+    },
+  )
+    .to_list()
+}
+
+/** Check-shaped justfile recipe names with their 1-based lines, in file order. */
+pub fn justfile_check_recipes(text: string) -> list<{name: string, line: int}> {
+  let out: list = []
+  let number = 0
+  for raw in text.split("\n") {
+    number = number + 1
+    const found = regex_captures(r"^@?([A-Za-z0-9_\-]+)(?:\s+[^:=]*)?:(?:[^=]|$)", raw)
+    guard len(found ?? []) > 0 else {
+      continue
+    }
+    const name = to_string(found[0]?.groups[0] ?? "")
+    if repo_check_name(name) && !out.any({ seen -> seen.name == name }) {
+      out = out + [{name: name, line: number}]
+    }
+  }
+  return out.take(REPO_CHECKS_PER_SOURCE).to_list()
+}
+
+/**
+ * The recipes a bare `just` runs, when the justfile's first recipe is a
+ * `default` that only names other recipes (`default: test lint`), with its
+ * 1-based line. Nil when the first recipe is anything else, takes parameters
+ * or runs a body of its own.
+ */
+pub fn justfile_default_dependencies(text: string) -> {deps: list<string>, line: int}? {
+  const lines = text.split("\n")
+  for index in range(0, len(lines)) {
+    const raw = lines[index]
+    if regex_match(r"^[A-Za-z_@]", raw) == nil
+      || regex_match(r"^\s*(#|set\s|export\s|alias\s|import\s|mod\s|\[)", raw) != nil
+      || regex_match(r"^[A-Za-z0-9_]+\s*:=", raw) != nil {
+      continue
+    }
+    const found = regex_captures(r"^@?default\s*:\s*([A-Za-z0-9_\- ]*?)\s*$", raw)
+    guard len(found ?? []) > 0 else {
+      return nil
+    }
+    const deps = to_string(found[0]?.groups[0] ?? "").split(" ").filter({ dep -> dep != "" })
+      .to_list()
+    const next = index + 1 < len(lines) ? lines[index + 1] : ""
+    guard len(deps) > 0 && regex_match(r"^\s+\S", next) == nil else {
+      return nil
+    }
+    return {deps: deps, line: index + 1}
+  }
+  return nil
+}
+
+/** The command that runs package.json script `name` through `manager`. */
+pub fn package_script_command(manager: string, name: string) -> string {
+  if name == "test" && manager != "bun" {
+    return manager + " test"
+  }
+  if manager == "yarn" {
+    return "yarn " + name
+  }
+  return manager + " run " + name
+}
+
+/** justfile recipes that run a check (`just <recipe>`). */
+pub fn justfile_repo_checks(text: string) -> list<RepoCheck> {
+  let checks: list<RepoCheck> = []
+  let current: dict? = nil
+  const flush = { item ->
+    if item == nil {
+      return []
+    }
+    const runs = if len(item.body) > 0 {
+      " runs: " + repo_checks_summary(item.body)
+    } else {
+      ""
+    }
+    return [
+      {
+        id: "just-" + repo_checks_slug(item.name),
+        label: "just " + item.name,
+        command: "just " + item.name,
+        reason: "justfile recipe `${item.name}`${runs}",
+      },
+    ]
+  }
+  for raw in text.split("\n") {
+    if regex_match(r"^\s+\S", raw) != nil {
+      if current != nil {
+        const step = regex_replace(r"^[@\-]+", "", raw.trim())
+        if step && !starts_with(step, "#") {
+          current = current + {body: current.body + [step]}
+        }
+      }
+      continue
+    }
+    checks = checks + flush(current)
+    current = nil
+    const found = regex_captures(r"^@?([A-Za-z0-9_\-]+)(?:\s+[^:=]*)?:(?:[^=]|$)", raw)
+    guard len(found ?? []) > 0 else {
+      continue
+    }
+    const name = to_string(found[0]?.groups[0] ?? "")
+    if repo_check_name(name) {
+      current = {name: name, body: []}
+    }
+  }
+  checks = checks + flush(current)
+  return checks.take(REPO_CHECKS_PER_SOURCE).to_list()
+}
+
+/** package.json scripts that run a check, through the project's package manager. */
+pub fn package_script_repo_checks(scripts: dict, manager: string) -> list<RepoCheck> {
+  let checks: list<RepoCheck> = []
+  for name in keys(scripts).sorted() {
+    const body = to_string(scripts[name] ?? "").trim()
+    if !body || !repo_check_name(name) {
+      continue
+    }
+    const command = package_script_command(manager, name)
+    checks = checks
+      + [
+        {
+          id: "script-" + repo_checks_slug(name),
+          label: command,
+          command: command,
+          reason: "package.json script `${name}` runs: ${body}",
+        },
+      ]
+  }
+  return checks.take(REPO_CHECKS_PER_SOURCE).to_list()
+}
+
+fn ci_first_executable(line: string) -> string {
+  let words = line.trim().split(" ").filter({ word -> word != "" })
+  while len(words) > 0 && regex_match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]) != nil {
+    words = words.slice(1)
+  }
+  return words[0] ?? ""
+}
+
+/** Independent CI commands whose complete shell context is represented. */
+pub fn ci_check_lines(run: string) -> list<string> {
+  // This runtime has no measured shell-sequence/cwd plan. Splitting a run
+  // block would lose preceding cd, export or source effects.
+  if run.trim().contains("\n") {
+    return []
+  }
+  let out: list<string> = []
+  for raw in run.split("\n") {
+    const line = raw.trim()
+    // A `${{ }}` expression only resolves on the CI runner, and a trailing
+    // backslash continues onto a line this loop reads separately.
+    if !line || starts_with(line, "#") || regex_match(r"\$\{\{|\\$", line) != nil {
+      continue
+    }
+    const executable = ci_first_executable(line)
+    if !executable || CI_NON_CHECK_EXECUTABLES.contains(executable) {
+      continue
+    }
+    if regex_match(
+      r"(^|\s)(install|setup|login|upload|download|publish|deploy|release)(\s|$)",
+      line,
+    )
+      != nil {
+      continue
+    }
+    out = out + [line]
+  }
+  return out
+}
+
+/** Checks a parsed GitHub Actions workflow runs, in job and step order. */
+pub fn workflow_repo_checks(document: any, file: string) -> list<RepoCheck> {
+  const jobs = document?.jobs
+  guard type_of(jobs) == "dict" else {
+    return []
+  }
+  let checks: list<RepoCheck> = []
+  for job_id in keys(jobs) {
+    const job = jobs[job_id]
+    const job_name = to_string(job?.name ?? job_id)
+    const steps = job?.steps
+    if type_of(steps) != "list" {
+      continue
+    }
+    for step in steps {
+      const run = step?.run
+      if type_of(run) != "string" {
+        continue
+      }
+      for line in ci_check_lines(run) {
+        checks = checks
+          + [
+            {
+              id: "ci-" + repo_checks_slug(job_id) + "-" + to_string(len(checks) + 1),
+              label: line,
+              command: line,
+              reason: "CI workflow ${file}, job `${job_name}`",
+            },
+          ]
+      }
+    }
+  }
+  return checks.take(REPO_CHECKS_PER_SOURCE).to_list()
+}
+
+/** Root file names that state a convention, sorted. */
+pub fn repo_convention_files(root_entries: list<string>) -> list<string> {
+  return root_entries.filter({ name -> regex_match(REPO_CONVENTION_FILE_PATTERN, name) != nil })
+    .sorted()
+}
+
+/** Drop a later check whose command an earlier source already declared. */
+pub fn repo_checks_dedupe(checks: list<RepoCheck>) -> list<RepoCheck> {
+  let seen: list<string> = []
+  let out: list<RepoCheck> = []
+  for check in checks {
+    if seen.contains(check.command) {
+      continue
+    }
+    seen = seen + [check.command]
+    out = out + [check]
+  }
+  return out
+}

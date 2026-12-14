@@ -1,0 +1,430 @@
+import {
+  audit_baseline_model_policy,
+  baseline_model_policy,
+  baseline_model_sites,
+  governed_model_ids,
+  native_tool_calling_waivers,
+  primary_route_capability,
+  resolve_catalog_route,
+  suspended_baseline_refusal,
+  value_position_occurrences,
+} from "../lib/baseline-model-policy"
+
+// Every case is a FALSIFIER for the gate itself: a gate that measures
+// nothing reads as a pass here, so each rule is first shown going RED on a
+// specific mutation, and only then shown green on honest input.
+//
+// The fixtures use invented model ids rather than the real slot values, which
+// proves the rules are driven by the policy argument and are not keyed to any
+// particular string.
+const PRIMARY = "fixture-primary"
+
+const CONTROL = "fixture-control"
+
+fn suspended_policy() -> dict {
+  return policy()
+    + {
+      primary_retirement: {
+        provider: "fixturehost",
+        model_id: "vendor/fixture-primary",
+        sunset_date: "2026-11-07",
+      },
+    }
+}
+
+fn retired_catalog(
+  provider: string = "fixturehost",
+  model: string = "vendor/fixture-primary",
+  date: string = "2026-11-07",
+  status: string = "deprecated",
+) -> dict {
+  return {
+    aliases: [],
+    models: [{provider: provider, id: model, deprecation: {status: status, sunset_date: date}}],
+  }
+}
+
+pipeline test_suspended_baseline_requires_exact_catalog_retirement() {
+  const pol = suspended_policy()
+  assert(
+    audit(honest_files(pol), doc(), retired_catalog(), pol).ok,
+    "historical identity may outlive its retired alias",
+  )
+  for cat in [
+    {aliases: [], models: []},
+    retired_catalog("another-host"),
+    retired_catalog("fixturehost", "vendor/fixture-primary#accounts/example/deployments/dedicated"),
+    retired_catalog("fixturehost", "vendor/fixture-primary", "2026-11-08"),
+    retired_catalog("fixturehost", "vendor/fixture-primary", "2026-11-07", "active"),
+  ] {
+    const result = audit(honest_files(pol), doc(), cat, pol)
+    assert(
+      contains(kinds(result), "primary_retirement_unproven"),
+      "other routes, dates and active status cannot prove suspension",
+    )
+  }
+}
+
+pipeline test_suspension_cannot_hide_a_repointed_alias_or_native_waiver() {
+  const pol = suspended_policy()
+  const cat = retired_catalog()
+  const repointed = cat
+    + {
+      aliases: [{name: PRIMARY, provider: "fixturehost", model_id: "replacement"}],
+      models: cat.models + [{provider: "fixturehost", id: "replacement"}],
+    }
+  assert(
+    !audit(honest_files(pol), doc(), repointed, pol).ok,
+    "suspension must not conceal a live replacement",
+  )
+  const dangling = repointed + {models: cat.models}
+  assert(
+    !audit(honest_files(pol), doc(), dangling, pol).ok,
+    "a dangling replacement alias is also a conflict",
+  )
+  assert(
+    !audit(
+      honest_files(pol),
+      doc(),
+      cat,
+      pol,
+      [{model: PRIMARY, issue: "fixture", reason: "fixture"}],
+    ).ok,
+    "suspension cannot preserve a native waiver",
+  )
+}
+
+pipeline test_suspended_baseline_refuses_only_the_historical_selector() {
+  const pol = suspended_policy()
+  const refusal = suspended_baseline_refusal(PRIMARY, pol)
+  assert(
+    refusal != nil && refusal.contains("--model"),
+    "unqualified historical baseline requires an explicit model",
+  )
+  assert(suspended_baseline_refusal(CONTROL, pol) == nil, "zero-cost control is unchanged")
+  assert(
+    suspended_baseline_refusal("another-active-route", pol) == nil,
+    "explicit alternatives are not replaced",
+  )
+  assert(
+    suspended_baseline_refusal(PRIMARY, policy()) == nil,
+    "an active baseline is not suspended",
+  )
+}
+
+pipeline test_production_suspension_preserves_both_measurement_identities() {
+  const pol = baseline_model_policy()
+  assert(pol.primary == "fw-gpt-oss-120b", "historical headline identity is preserved")
+  assert(pol.zero_cost_control == "local-qwen3.6", "the control is not promoted or replaced")
+  assert(
+    suspended_baseline_refusal(pol.primary) != nil,
+    "the default policy refuses its suspended primary",
+  )
+  assert(suspended_baseline_refusal(pol.zero_cost_control) == nil, "the control stays available")
+}
+
+pipeline test_active_primary_cannot_name_a_retired_catalog_row() {
+  const cat = retired_catalog()
+    + {aliases: [{name: PRIMARY, model_id: "vendor/fixture-primary", provider: "fixturehost"}]}
+  assert(
+    contains(kinds(audit(honest_files(), doc(), cat)), "primary_route_retired"),
+    "retirement must be declared rather than silently passing the native check",
+  )
+}
+
+fn policy(primary: string = PRIMARY, control: string = CONTROL) -> dict {
+  return {primary: primary, zero_cost_control: control}
+}
+
+fn doc(primary: string = PRIMARY, control: string = CONTROL) -> string {
+  return join(
+    [
+      "| Slot | Model | Status |",
+      "| --- | --- | --- |",
+      "| **Headline primary** | `" + primary + "` | declared |",
+      "| **Zero-cost control** | `" + control + "` | required alongside any cost claim |",
+    ],
+    "\n",
+  )
+}
+
+/** A catalog with one alias per fixture model, so routes actually resolve. */
+fn catalog(native: bool = true, parity: string = "unknown") -> dict {
+  return {
+    aliases: [{name: PRIMARY, model_id: "vendor/fixture-primary", provider: "fixturehost"}],
+    models: [
+      {
+        id: "vendor/fixture-primary",
+        provider: "fixturehost",
+        tool_support: {native: native, text: true, preferred_format: "native", parity: parity},
+      },
+    ],
+  }
+}
+
+/** One `{path, text}` per registered site, holding exactly its expected counts. */
+fn honest_files(pol: dict = policy()) -> list {
+  let files = []
+  for site in baseline_model_sites() {
+    let lines = []
+    for slot in keys(site.slots).sorted() {
+      const model = if slot == "primary" {
+        pol.primary
+      } else {
+        pol.zero_cost_control
+      }
+      let i = 0
+      while i < site.slots[slot] {
+        lines = lines + ["const whatever = \"" + model + "\""]
+        i = i + 1
+      }
+    }
+    files = files + [{path: site.path, text: join(lines, "\n")}]
+  }
+  return files
+}
+
+fn audit(
+  files: list,
+  doc_text: string = doc(),
+  cat: dict = catalog(),
+  pol: dict = policy(),
+  waivers: list = [],
+) -> dict {
+  return audit_baseline_model_policy(files, doc_text, cat, pol, waivers)
+}
+
+fn kinds(result: dict) -> list {
+  return result.violations.map({ violation -> violation.kind }).sorted()
+}
+
+pipeline test_honest_tree_is_green() {
+  const result = audit(honest_files())
+  assert(result.ok, "an honest tree passes: " + json_stringify(result.violations))
+}
+
+pipeline test_launcher_default_disagreeing_with_the_primary_goes_red() {
+  // An entry point's default stops matching the primary.
+  let files = []
+  for file in honest_files() {
+    if file.path == "scripts/run-eval.sh" {
+      files = files + [{path: file.path, text: "model=\"" + CONTROL + "\""}]
+    } else {
+      files = files + [file]
+    }
+  }
+  const result = audit(files)
+  assert(!result.ok, "a primary site reading the control's model is a violation")
+  assert(contains(kinds(result), "site_count_drift"), "reported as site_count_drift")
+}
+
+pipeline test_control_swept_up_by_a_primary_flip_goes_red() {
+  // The inverse hazard: a $0 guardrail flipped to a paid model.
+  let files = []
+  for file in honest_files() {
+    if file.path == "scripts/lib/memorization-guard-probe.harn" {
+      files = files
+        + [{path: file.path, text: "a = \"" + PRIMARY + "\"\nb = \"" + PRIMARY + "\""}]
+    } else {
+      files = files + [file]
+    }
+  }
+  const result = audit(files)
+  assert(!result.ok, "a pinned control reading the primary is a violation")
+  assert(contains(kinds(result), "site_count_drift"), "reported as site_count_drift")
+}
+
+pipeline test_doc_disagreeing_with_owner_goes_red() {
+  const result = audit(honest_files(), doc("some-other-model"))
+  assert(!result.ok, "a doc row that disagrees with the owner is a violation")
+  assert(contains(kinds(result), "doc_row_mismatch"), "reported as doc_row_mismatch")
+}
+
+pipeline test_doc_without_the_slot_table_goes_red() {
+  // Vacuity guard: a missing table must FAIL, not silently find nothing to compare.
+  const result = audit(honest_files(), "# no table here\n")
+  assert(!result.ok, "a doc with no slot table is a violation, not a vacuous pass")
+  assert(contains(kinds(result), "doc_row_missing"), "reported as doc_row_missing")
+  assert(len(result.violations) >= 2, "both slot rows are reported missing")
+}
+
+pipeline test_unregistered_file_goes_red() {
+  const files = honest_files()
+    + [{path: "scripts/brand-new-runner.sh", text: "model=\"" + PRIMARY + "\""}]
+  const result = audit(files)
+  assert(!result.ok, "a new unclassified default is a violation")
+  assert(contains(kinds(result), "unregistered_site"), "reported as unregistered_site")
+}
+
+pipeline test_extra_literal_in_registered_file_goes_red() {
+  let files = []
+  for file in honest_files() {
+    if file.path == "scripts/run-eval.sh" {
+      files = files + [{path: file.path, text: file.text + "\nfallback=\"" + PRIMARY + "\""}]
+    } else {
+      files = files + [file]
+    }
+  }
+  const result = audit(files)
+  assert(!result.ok, "an extra literal in a registered file is a violation")
+  assert(contains(kinds(result), "site_count_drift"), "reported as site_count_drift")
+}
+
+pipeline test_registered_site_that_lost_its_literal_goes_red() {
+  let files = []
+  for file in honest_files() {
+    if file.path == "scripts/converge.sh" {
+      files = files + [{path: file.path, text: "# nothing here any more\n"}]
+    } else {
+      files = files + [file]
+    }
+  }
+  const result = audit(files)
+  assert(!result.ok, "a registry entry with no matching literal is a violation")
+  assert(contains(kinds(result), "stale_registration"), "reported as stale_registration")
+}
+
+pipeline test_text_only_primary_goes_red_without_a_waiver() {
+  // The finding that stopped the flip: a primary whose route cannot do native
+  // tool calls measures the compatibility parser, not the product.
+  const result = audit(honest_files(), doc(), catalog(false, "text_only"))
+  assert(!result.ok, "a text-only primary is a violation")
+  assert(
+    contains(kinds(result), "primary_not_native_tool_calling"),
+    "reported as primary_not_native_tool_calling",
+  )
+}
+
+pipeline test_advertised_but_unreliable_native_goes_red() {
+  // Worse than admitting text-only, because the failure is silent.
+  const result = audit(honest_files(), doc(), catalog(true, "native_unreliable"))
+  assert(!result.ok, "native_unreliable parity is a violation")
+  assert(
+    contains(kinds(result), "primary_not_native_tool_calling"),
+    "reported as primary_not_native_tool_calling",
+  )
+}
+
+pipeline test_waiver_admits_a_named_text_only_primary() {
+  const waived = [{model: PRIMARY, issue: "bc#5683", reason: "under test"}]
+  const result = audit(honest_files(), doc(), catalog(false, "text_only"), policy(), waived)
+  assert(
+    result.ok,
+    "a waiver naming the declared primary admits it: " + json_stringify(result.violations),
+  )
+}
+
+pipeline test_waiver_does_not_transfer_to_a_different_model() {
+  // A waiver is keyed on the model id, so repointing at ANOTHER text-only route
+  // must not inherit the exemption.
+  const waived = [{model: "some-other-model", issue: "bc#5683", reason: "under test"}]
+  const result = audit(honest_files(), doc(), catalog(false, "text_only"), policy(), waived)
+  assert(!result.ok, "a waiver for a different model does not admit this one")
+  const observed = kinds(result)
+  assert(
+    contains(observed, "primary_not_native_tool_calling"),
+    "the unwaived primary is still reported",
+  )
+  assert(contains(observed, "stale_native_waiver"), "the orphaned waiver is reported too")
+}
+
+pipeline test_waiver_for_an_already_native_primary_goes_red() {
+  const waived = [{model: PRIMARY, issue: "bc#5683", reason: "under test"}]
+  const result = audit(honest_files(), doc(), catalog(true, "interchangeable"), policy(), waived)
+  assert(!result.ok, "a waiver that is no longer needed is a violation")
+  assert(
+    contains(kinds(result), "unnecessary_native_waiver"),
+    "reported as unnecessary_native_waiver",
+  )
+}
+
+pipeline test_unresolvable_primary_goes_red() {
+  const result = audit(honest_files(), doc(), {aliases: [], models: []})
+  assert(!result.ok, "a primary that resolves to no catalog route is a violation")
+  assert(
+    contains(kinds(result), "primary_route_unresolved"),
+    "reported as primary_route_unresolved",
+  )
+}
+
+pipeline test_primary_equal_to_control_goes_red() {
+  // Counts cannot attribute a literal when both slots name one id.
+  const collapsed = policy(PRIMARY, PRIMARY)
+  const result = audit(honest_files(collapsed), doc(PRIMARY, PRIMARY), catalog(), collapsed)
+  assert(!result.ok, "a control equal to the primary is a violation")
+  assert(contains(kinds(result), "slots_indistinguishable"), "reported as slots_indistinguishable")
+  assert(len(governed_model_ids(collapsed)) == 1, "identical slot values collapse to one id")
+}
+
+pipeline test_value_position_matching_is_exact() {
+  const control = "local-qwen3.6"
+  assert(
+    len(value_position_occurrences("modelAlias: \"" + control + "-gguf\"", control)) == 0,
+    "a longer sibling alias is not a value-position hit",
+  )
+  assert(
+    len(value_position_occurrences("export BURIN_EVAL_MODEL=" + control + "-27b", control)) == 0,
+    "a bare sibling alias in an example command is not a value-position hit",
+  )
+  assert(
+    len(value_position_occurrences(" * cheap `" + control + "` route, DOES run sed", control)) == 0,
+    "a backticked prose mention is not a value-position hit",
+  )
+  assert(
+    len(value_position_occurrences("#   ./scripts/meter-run.sh --model " + control, control)) == 0,
+    "an example invocation is not a value-position hit",
+  )
+  assert(
+    len(value_position_occurrences("const DEFAULT_MODEL = \"" + control + "\"", control)) == 1,
+    "a quoted string literal is a value-position hit",
+  )
+  assert(
+    len(
+      value_position_occurrences(
+        "model=\"" + "$" + "{BURIN_EVAL_MODEL:-" + control + "}\"",
+        control,
+      ),
+    )
+      == 1,
+    "a shell parameter-expansion default is a value-position hit",
+  )
+}
+
+pipeline test_alias_resolution_reads_the_real_catalog_shape() {
+  const cat = catalog(false, "text_only")
+  const route = resolve_catalog_route(cat, PRIMARY)
+  assert(route.ok, "a known alias resolves")
+  assert(route.model_id == "vendor/fixture-primary", "the alias expands to its model id")
+  assert(route.provider == "fixturehost", "the provider comes from the catalog entry")
+  const capability = primary_route_capability(route.entry)
+  assert(!capability.ok, "a text-only route cannot serve the primary slot")
+  assert(capability.parity == "text_only", "the parity is reported for the operator")
+  const missing = resolve_catalog_route(cat, "not-in-the-catalog")
+  assert(!missing.ok, "an unknown model does not resolve")
+}
+
+pipeline test_registry_entries_are_well_formed() {
+  for site in baseline_model_sites() {
+    assert(len(keys(site.slots)) >= 1, site.path + " declares at least one slot")
+    assert(to_string(site.why ?? "") != "", site.path + " records why it is classified that way")
+    assert(
+      contains(["eval_default", "pinned_control", "not_a_baseline"], site.role),
+      site.path + " uses a known role",
+    )
+    for slot in keys(site.slots) {
+      assert(
+        contains(["primary", "zero_cost_control"], slot),
+        site.path + " uses a known slot name",
+      )
+      assert(site.slots[slot] >= 1, site.path + " slot " + slot + " expects a positive count")
+    }
+  }
+}
+
+pipeline test_live_waivers_name_their_tracking_issue() {
+  // A waiver with no issue is an untracked exemption.
+  for waiver in native_tool_calling_waivers() {
+    assert(to_string(waiver.issue ?? "") != "", "every native waiver names a tracking issue")
+    assert(to_string(waiver.reason ?? "") != "", "every native waiver records a reason")
+  }
+}

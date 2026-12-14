@@ -1,0 +1,259 @@
+{
+  "schema": "harn.start_my_day.triage_feed.v1",
+  "events": [
+    {
+      "category": "inbox",
+      "schema": "harn.triage_event.v1",
+      "source_provider": "github",
+      "source_url": "https://github.com/example-org/example-repo/pull/3097",
+      "run_id": "value-triage-live-20260627",
+      "receipt_refs": [
+        {
+          "kind": "receipt",
+          "id": "receipt-pr-3097",
+          "url": "https://harn.test/receipts/value-triage-live-20260627/pr-3097"
+        }
+      ],
+      "envelope": {
+        "schema": "harn.triage_event.v1",
+        "provider": "github",
+        "source_kind": "pull_request",
+        "source_id": "3097",
+        "source_url": "https://github.com/example-org/example-repo/pull/3097",
+        "dedupe_key": "triage:github:pr3097",
+        "summary": "PR #3097 needs MCP discovery reviewers and labels.",
+        "why_it_matters": "The PR changes MCP discovery behavior in the agent tool surface.",
+        "proposed_action": "Request MCP/tooling review and apply area labels.",
+        "priority": "p1",
+        "confidence": 0.84,
+        "action_intents": [
+          {
+            "kind": "open_source",
+            "label": "Open PR",
+            "effect": "navigation",
+            "requires_approval": false
+          },
+          {
+            "kind": "request_review",
+            "label": "Request review",
+            "effect": "source_write",
+            "requires_approval": true
+          },
+          {
+            "kind": "apply_labels",
+            "label": "Apply labels",
+            "effect": "source_write",
+            "requires_approval": true
+          },
+          {
+            "kind": "convert_to_task",
+            "label": "Convert to task",
+            "effect": "host_task_write",
+            "requires_approval": true
+          }
+        ],
+        "triage": {
+          "item_kind": "pull_request",
+          "suggested_reviewers": ["mcp-owner", "tooling-owner"],
+          "suggested_labels": ["area:mcp", "risk:medium"],
+          "evidence_refs": [
+            {
+              "id": "pr-3097",
+              "kind": "pull_request",
+              "label": "PR #3097",
+              "url": "https://github.com/example-org/example-repo/pull/3097",
+              "external_id": "3097"
+            },
+            {
+              "id": "ff2f5ef1311b45159abedbd1653c164ac706cd6a",
+              "kind": "commit",
+              "label": "Head commit",
+              "external_id": "ff2f5ef1311b45159abedbd1653c164ac706cd6a"
+            }
+          ],
+          "drift_proposal": {
+            "kind": "update_labels",
+            "title": "Update PR labels",
+            "rationale": "The current PR has no labels, while the triage surface suggests MCP ownership labels.",
+            "proposed_action": "Apply labels: area:mcp, risk:medium",
+            "evidence_ref_ids": ["pr-3097"],
+            "requires_approval": true
+          },
+          "metrics": {
+            "model_tier": "value",
+            "model": "connector-grounded-triage",
+            "cost_per_item_usd": 0.003,
+            "escalation_rate": 0.3333333333,
+            "escalated": false,
+            "acceptance_rate": 0.7,
+            "override_rate": 0.1
+          },
+          "verifier_status": "grounded",
+          "needs_review": false
+        }
+      }
+    },
+    {
+      "category": "inbox",
+      "schema": "harn.triage_event.v1",
+      "source_provider": "linear",
+      "source_url": "https://linear.app/burin/issue/BUR-1516/pr-triage-issue-grooming-on-value-models",
+      "run_id": "value-triage-live-20260627",
+      "envelope": {
+        "schema": "harn.triage_event.v1",
+        "provider": "linear",
+        "source_kind": "issue",
+        "source_id": "BUR-1516",
+        "source_url": "https://linear.app/burin/issue/BUR-1516/pr-triage-issue-grooming-on-value-models",
+        "dedupe_key": "triage:linear:bur-1516",
+        "summary": "Linear BUR-1516 is stale after the linked implementation PR landed.",
+        "why_it_matters": "Leaving the tracker open hides completed PR triage work from the daily plan.",
+        "proposed_action": "Propose closing the stale tracker item after human review.",
+        "priority": "p2",
+        "confidence": 0.79,
+        "related_refs": [
+          {
+            "kind": "pull_request",
+            "label": "Implementation PR #1910",
+            "url": "https://github.com/example-org/example-repo/pull/1910"
+          }
+        ],
+        "action_intents": [
+          {
+            "kind": "open_source",
+            "label": "Open Linear issue",
+            "effect": "navigation",
+            "requires_approval": false
+          },
+          {
+            "kind": "convert_to_task",
+            "label": "Convert to task",
+            "effect": "host_task_write",
+            "requires_approval": true
+          },
+          {
+            "kind": "dismiss",
+            "label": "Dismiss",
+            "effect": "host_state_write",
+            "requires_approval": true
+          }
+        ],
+        "triage": {
+          "item_kind": "issue",
+          "suggested_reviewers": ["Issue Gardener"],
+          "suggested_labels": ["triage", "stale"],
+          "evidence_refs": [
+            {
+              "id": "linear-bur-1516",
+              "kind": "issue",
+              "label": "Linear BUR-1516",
+              "url": "https://linear.app/burin/issue/BUR-1516/pr-triage-issue-grooming-on-value-models",
+              "external_id": "BUR-1516"
+            },
+            {
+              "id": "pr-1910",
+              "kind": "pull_request",
+              "label": "Merged PR #1910",
+              "url": "https://github.com/example-org/example-repo/pull/1910",
+              "external_id": "1910"
+            }
+          ],
+          "drift_proposal": {
+            "kind": "close_stale",
+            "title": "Close stale tracker item",
+            "rationale": "The linked PR landed and the tracker still appears open.",
+            "proposed_action": "Close or archive BUR-1516 after review.",
+            "evidence_ref_ids": ["linear-bur-1516", "pr-1910"],
+            "requires_approval": true
+          },
+          "metrics": {
+            "model_tier": "value",
+            "model": "connector-grounded-triage",
+            "cost_per_item_usd": 0.002,
+            "escalation_rate": 0.3333333333,
+            "escalated": false,
+            "acceptance_rate": 0.8,
+            "override_rate": 0.05
+          },
+          "verifier_status": "grounded",
+          "needs_review": false
+        }
+      }
+    },
+    {
+      "category": "inbox",
+      "schema": "harn.triage_event.v1",
+      "source_provider": "github",
+      "source_url": "https://github.com/example-org/example-repo/issues/1516",
+      "run_id": "value-triage-live-20260627",
+      "envelope": {
+        "schema": "harn.triage_event.v1",
+        "provider": "github",
+        "source_kind": "issue",
+        "source_id": "1516",
+        "source_url": "https://github.com/example-org/example-repo/issues/1516",
+        "dedupe_key": "triage:github:issue1516-hardcase",
+        "summary": "Issue #1516 has conflicting closure signals and needs verifier escalation.",
+        "why_it_matters": "The dashboard must avoid confident issue-grooming prose when evidence disagrees.",
+        "proposed_action": "Escalate to frontier or human review before closing the issue.",
+        "priority": "p1",
+        "confidence": 0.52,
+        "action_intents": [
+          {
+            "kind": "open_source",
+            "label": "Open issue",
+            "effect": "navigation",
+            "requires_approval": false
+          },
+          {
+            "kind": "convert_to_task",
+            "label": "Convert to task",
+            "effect": "host_task_write",
+            "requires_approval": true
+          }
+        ],
+        "triage": {
+          "item_kind": "issue",
+          "suggested_labels": ["needs-review", "area:ai-llm"],
+          "evidence_refs": [
+            {
+              "id": "issue-1516",
+              "kind": "issue",
+              "label": "Issue #1516",
+              "url": "https://github.com/example-org/example-repo/issues/1516",
+              "external_id": "1516"
+            },
+            {
+              "id": "pr-1910",
+              "kind": "pull_request",
+              "label": "Prior implementation PR #1910",
+              "url": "https://github.com/example-org/example-repo/pull/1910",
+              "external_id": "1910"
+            }
+          ],
+          "drift_proposal": {
+            "kind": "tracker_mismatch",
+            "title": "Review conflicting closure signals",
+            "rationale": "A linked implementation PR landed, but the issue-level acceptance still requires live verification evidence.",
+            "proposed_action": "Do not auto-close; escalate before changing labels or state.",
+            "evidence_ref_ids": ["issue-1516", "pr-1910"],
+            "requires_approval": true
+          },
+          "metrics": {
+            "model_tier": "value",
+            "model": "connector-grounded-triage",
+            "cost_per_item_usd": 0.021,
+            "escalation_rate": 0.3333333333,
+            "escalated": true,
+            "escalation_reason": "conflicting issue acceptance and linked PR state",
+            "acceptance_rate": 0.4,
+            "override_rate": 0.45
+          },
+          "verifier_status": "needs_review",
+          "verifier_reason": "The issue cannot be closed from linked PR evidence alone.",
+          "needs_review": true
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+version = 1
+id = "release-workflows-crystallization"
+name = "version_bump crystallization shadow evals"
+
+[package]
+name = "release-workflows"
+version = "0.1.0"
+
+[[fixtures]]
+id = "trace_release_0"
+kind = "jsonl-trace"
+trace_id = "trace_release_0"
+
+[[fixtures]]
+id = "trace_release_1"
+kind = "jsonl-trace"
+trace_id = "trace_release_1"
+
+[[fixtures]]
+id = "trace_release_2"
+kind = "jsonl-trace"
+trace_id = "trace_release_2"
+
+[[fixtures]]
+id = "trace_release_3"
+kind = "jsonl-trace"
+trace_id = "trace_release_3"
+
+[[fixtures]]
+id = "trace_release_4"
+kind = "jsonl-trace"
+trace_id = "trace_release_4"
+
+[[rubrics]]
+id = "shadow-determinism"
+kind = "deterministic"
+
+[[rubrics.assertions]]
+kind = "crystallization-shadow"
+expected = { candidate_id = "candidate_53abbe5eb3c11b6d", pass = true }
+
+[[cases]]
+id = "version_bump-shadow"
+name = "version_bump shadow replay"
+rubrics = ["shadow-determinism"]
+severity = "blocking"

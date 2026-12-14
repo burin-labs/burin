@@ -1,0 +1,119 @@
+// tests/test_workflow_result_text.harn
+//
+// The workflow/result envelope is intentionally distinct from an AgentEvent's
+// raw_output. Keep its precedence and its refusal to read raw event fields
+// explicit, so callers cannot recreate the old ambiguous import footgun.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { persist_inline_result } from "../../pipelines/lib/runtime/workflow/execute"
+import { workflow_result_text } from "../../pipelines/lib/runtime/workflow/task-rendering"
+
+pipeline test_persist_inline_string_keeps_byte_exact_visible_text(harness: Harness) {
+  const expected = "DEBUG STOP: verify\n\nbyte-exact result"
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      host_project_root_reset_cache()
+      const persisted = with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {resume_path: path_join(root, "inline-result.json")},
+          },
+          {capability: "workspace", method: "project_root", result: root},
+        ],
+        { _ ->
+          persist_inline_result(harness, "compat_probe", "probe", expected, [], "completed", {})
+        },
+      )
+      host_project_root_reset_cache()
+      const matching_artifacts = persisted.artifacts.filter(
+        { artifact -> artifact?.text == expected },
+      )
+        .to_list()
+      assert_eq(persisted.visible_text, expected)
+      assert_eq(len(matching_artifacts), 1)
+    },
+  )
+}
+
+pipeline test_workflow_result_text_preserves_post_turn_precedence() {
+  const every_field = {
+    result: "result",
+    text: "text",
+    message: "message",
+    output: "output",
+    content: "content",
+    value: "value",
+  }
+  assert(workflow_result_text(every_field) == "result", "result has first precedence")
+  assert(workflow_result_text({text: "text"}) == "text", "text fallback")
+  assert(workflow_result_text({message: "message"}) == "message", "message fallback")
+  assert(workflow_result_text({output: "output"}) == "output", "output fallback")
+  assert(workflow_result_text({content: "content"}) == "content", "content fallback")
+  assert(workflow_result_text({value: "value"}) == "value", "value fallback")
+  assert(
+    workflow_result_text({result: "", text: "text"}) == "text",
+    "empty higher-precedence fields defer to the next populated workflow field",
+  )
+}
+
+pipeline test_workflow_result_text_ignores_agent_event_raw_output() {
+  assert(
+    workflow_result_text({raw_output: {text: "event body"}, text: "workflow body"})
+      == "workflow body",
+    "workflow extraction must prefer its own post-turn envelope",
+  )
+  assert(
+    workflow_result_text({raw_output: "event body"}) == "",
+    "workflow extraction must not read an AgentEvent raw_output",
+  )
+}
+
+/**
+ * A live tool-result envelope carries a DICT on `.result`, and the readable body
+ * is in a later slot. Slot precedence alone picked the dict and stringified it,
+ * so every caller — all of which parse or clamp prose — received
+ * `"{content: Command succeeded: ..., run_outcome: {...}}"`. That matches no
+ * body pattern while still reading as text, which is how a passing verify
+ * registered as no pass.
+ *
+ * Preference is by SHAPE first, slot second. The first two asserts below are the
+ * regression; the third pins that this did not become "skip dicts entirely",
+ * since a dict is sometimes the ONLY thing carrying the body.
+ */
+pipeline test_workflow_result_text_prefers_a_string_body_over_a_dict_slot() {
+  const live = {
+    result: {
+      content: "Command succeeded: pytest -q\n2 passed",
+      run_outcome: {command_status: "succeeded", exit_code: 0},
+    },
+    text: "Command succeeded: pytest -q\n2 passed",
+  }
+  assert(
+    workflow_result_text(live) == "Command succeeded: pytest -q\n2 passed",
+    "a string body must win over a dict in an earlier slot; got ${json_stringify(workflow_result_text(live))}",
+  )
+  assert(
+    !workflow_result_text(live).starts_with("{"),
+    "the body must never be a stringified dict; got ${json_stringify(workflow_result_text(live)[0:40])}",
+  )
+  assert(
+    workflow_result_text({result: {content: "only in the dict"}}) == "only in the dict",
+    "with no string slot at all, the body nested one level inside the dict is still the body",
+  )
+}
+
+/** CONTROL: the string-slot precedence this file already pins is unchanged. */
+pipeline test_workflow_result_text_string_precedence_survives_the_shape_rule() {
+  assert(
+    workflow_result_text({result: "result", text: "text"}) == "result",
+    "a string `result` still outranks a string `text`",
+  )
+  assert(
+    workflow_result_text({result: "", text: "text"}) == "text",
+    "an empty higher-precedence slot still defers",
+  )
+}

@@ -1,0 +1,150 @@
+// lib/host/shell-command-shape.harn
+//
+// The one owner of a shell command's STRUCTURE: which commands it chains,
+// with which operators, and which pipeline stages each member runs. Every
+// question of that kind reads Harn's `shell_command_shape`, which parses the
+// line with the same grammars the command policy uses, so `make lint&&make
+// test` is two commands and `echo "a && b"` is one. A line the grammar cannot
+// read is `unmeasured`: chaining predicates treat it as compound, and
+// structure-dependent notes stay silent rather than guess.
+import { ShellCommandSegment, ShellCommandShape, shell_command_shape } from "std/command"
+
+/** One chain member: the operator joining it to the previous member, and its text. */
+pub type ShellChainMember = {operator: string, text: string}
+
+/** A command's typed operator structure, read by the shell grammar. */
+pub fn command_shape(command: string, shell: string = "sh") -> ShellCommandShape {
+  return shell_command_shape(to_string(command ?? "").trim(), shell)
+}
+
+fn segment_text(segment: ShellCommandSegment) -> string {
+  return join(segment.stages.map({ stage -> stage.text }).to_list(), " | ")
+}
+
+/**
+ * The commands a line chains with `&&`, `||`, `;`, `&` or newlines, in order.
+ * Empty when the line is blank or unmeasured, so a caller never mistakes an
+ * unreadable line for a one-member chain.
+ */
+pub fn command_chain_members(command: string, shell: string = "sh") -> list<ShellChainMember> {
+  const shape = command_shape(command, shell)
+  guard shape.status == "measured" else {
+    return []
+  }
+  return shape.segments.map(
+    { segment -> {operator: segment.operator, text: segment_text(segment)} },
+  )
+    .to_list()
+}
+
+/** Each chain member's text, in order; empty when blank or unmeasured. */
+pub fn command_chain_member_texts(command: string, shell: string = "sh") -> list<string> {
+  return command_chain_members(command, shell).map({ member -> member.text }).to_list()
+}
+
+/** True when the line chains at least two commands and one joint is `&&`. */
+pub fn command_has_and_chain(command: string, shell: string = "sh") -> bool {
+  const members = command_chain_members(command, shell)
+  return len(members) > 1 && members.any({ member -> member.operator == "&&" })
+}
+
+/**
+ * The words of the one plain command a line runs, or an empty list when it
+ * chains, pipes, opens a compound statement, or cannot be read.
+ */
+pub fn command_single_words(command: string, shell: string = "sh") -> list<string> {
+  const shape = command_shape(command, shell)
+  guard shape.status == "measured" && len(shape.segments) == 1 else {
+    return []
+  }
+  const stages = shape.segments[0]?.stages ?? []
+  const stage = stages[0]
+  guard len(stages) == 1 && stage != nil && stage.kind == "command" else {
+    return []
+  }
+  return stage.words
+}
+
+/**
+ * The leading program name of a shell command, for boolean-exit classification.
+ * Strips a leading `var=val ` env-assignment prefix and any directory part
+ * (`/usr/bin/grep` -> `grep`), then returns the first whitespace-delimited
+ * token of the FIRST pipeline stage. Returns "" when the command is empty or
+ * does not begin with a plain word (so we never guess on a subshell/redirect).
+ */
+pub fn leading_program(command: string) -> string {
+  let text = to_string(command ?? "").trim()
+  guard text else {
+    return ""
+  }
+  // Drop leading `VAR=value ` env-assignment prefixes (possibly several).
+  while regex_match(r"^[A-Za-z_]\w*=\S*\s+\S", text) {
+    const caps = regex_captures(r"^[A-Za-z_]\w*=\S*\s+(.*)$", text)
+    guard len(caps) > 0 else {
+      break
+    }
+    text = (caps[0]?.groups[0] ?? "").trim()
+  }
+  guard text else {
+    return ""
+  }
+  const first = text.split(" ")[0] ?? ""
+  guard first else {
+    return ""
+  }
+  // Strip a directory part: `/usr/bin/grep` -> `grep`.
+  const segs = first.split("/")
+  return segs[len(segs) - 1] ?? first
+}
+
+/**
+ * True unless the line is one plain command: any chain, pipeline or compound
+ * statement counts, and so does a line the grammar cannot read.
+ */
+pub fn command_has_shell_chaining(command: string, shell: string = "sh") -> bool {
+  guard to_string(command ?? "").trim() else {
+    return false
+  }
+  return len(command_single_words(command, shell)) == 0
+}
+
+// ─── Exit-code masking pipe detection (bc#9360) ────────────────────
+// Some pipeline stages report THEIR OWN exit code, not the exit code of
+// whatever ran before them in the pipe: `cmd | tail -N`, `cmd | head -N`,
+// `cmd | grep ...` all report 0 as long as the FILTER itself ran cleanly,
+// even when `cmd` crashed or a CLI usage check rejected its arguments. A
+// `run` result's `exit_code`/`success` in that shape belongs to the filter,
+// not to the command the model actually cares about: `harn run --no-sandbox
+// ... 2>&1 | tail -150` rejected the flag combination and exited non-zero,
+// but the pipe's `tail` exit 0 made the exit-0 PASS note claim success.
+pub const EXIT_MASKING_FILTER_PROGRAMS: dict = {
+  tail: true,
+  head: true,
+  grep: true,
+  egrep: true,
+  fgrep: true,
+}
+
+/**
+ * Whether the stage that sets `command`'s exit status is a filter reporting
+ * its OWN exit code (`| tail -N`, `| head -N`, `| grep …`): the last stage of
+ * the last chain member, when that member is a pipeline. An `||` joint is not
+ * a pipe, a later chain member (`cmd | tail; echo done`) owns the status
+ * instead, and a non-filter final stage (`| jq .`) is left alone.
+ */
+pub fn command_ends_with_masking_filter(command: string, shell: string = "sh") -> bool {
+  const shape = command_shape(command, shell)
+  guard shape.status == "measured" else {
+    return false
+  }
+  const stages = shape.segments[len(shape.segments) - 1]?.stages ?? []
+  const last = stages[len(stages) - 1]
+  guard len(stages) > 1 && last != nil && last.kind == "command" && len(last.words) > 0 else {
+    return false
+  }
+  const prog = leading_program(join(last.words, " ")).lower()
+  guard prog else {
+    return false
+  }
+  return EXIT_MASKING_FILTER_PROGRAMS[prog] ?? false
+}

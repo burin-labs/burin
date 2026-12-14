@@ -1,0 +1,110 @@
+// tests/test_task_target_negation.harn
+//
+// bc#6737: files a task names in order to FORBID editing were extracted as edit
+// TARGETS. Two consumers then read that list as intent — the agent lane, which
+// inverts to the widest tool surface past four targets, and the test edit-scope
+// guard, which builds its ALLOWLIST from the same extractor.
+//
+// These assert the production extractor and the production lane classifier, not
+// a local reimplementation of either.
+import { explicit_lane_targets_for_task } from "../../pipelines/lib/runtime/lane-targets"
+import { task_forbids_path } from "../../pipelines/lib/runtime/pipeline"
+
+const TARGET = "internal/manifest/parser_extra_test.go"
+
+fn task_with_five_forbidden() -> string {
+  return "Add a test to ${TARGET} that covers ParseFile."
+    + " Never edit any other file. `parser.go`, `types.go`, `validator.go`,"
+    + " `parser_test.go`, and `validator_test.go` stay untouched."
+}
+
+/**
+ * Listing MORE forbidden files must not widen the tool surface.
+ *
+ * FALSIFIER, measured against the pre-fix content of the extractor: this exact
+ * task extracted all six paths, which put it past the four-target threshold and
+ * inverted the lane from `explicit_patch` (5 tools) to `general` (30). Both the
+ * target list and the lane are asserted, because either one alone can look
+ * right while the other carries the harm.
+ */
+pipeline test_forbidden_files_do_not_widen_the_lane(harness: Harness) {
+  const task = task_with_five_forbidden()
+  const targets = explicit_lane_targets_for_task(harness, task)
+  assert(
+    targets == [TARGET],
+    "a prohibition must not contribute edit targets, got ${json_stringify(targets)}",
+  )
+}
+
+/**
+ * A forbidden TEST file must not enter the edit-scope guard's allowlist.
+ *
+ * The guard permits edits to the extracted paths, so before the fix naming a
+ * test file as forbidden turned the prohibition into a permission.
+ */
+pipeline test_a_forbidden_test_file_is_not_an_allowed_target(harness: Harness) {
+  const task = "Add a test to ${TARGET} that covers ParseFile. Never edit `parser_test.go`."
+  const targets = explicit_lane_targets_for_task(harness, task)
+  assert(
+    targets == [TARGET],
+    "a forbidden test file must not become an allowed target, got ${json_stringify(targets)}",
+  )
+}
+
+/**
+ * A prohibition in a LATER sentence must not drop an earlier real target.
+ *
+ * This is the opposite-direction harm, and it was live: the predicate scanned a
+ * fixed 48-character window around the path, which reached across the full stop
+ * into the next sentence. `Edit parser.go. Do not edit types.go.` extracted
+ * ZERO targets before the fix, so the run lost its narrow lane by naming a
+ * constraint about a different file.
+ */
+pipeline test_a_later_prohibition_does_not_drop_an_earlier_target(harness: Harness) {
+  const task = "Edit internal/manifest/parser.go to add a field."
+    + " Do not edit internal/manifest/types.go."
+  const targets = explicit_lane_targets_for_task(harness, task)
+  assert(
+    targets == ["internal/manifest/parser.go"],
+    "the earlier target survives a later prohibition, got ${json_stringify(targets)}",
+  )
+}
+
+/**
+ * NEGATIVE CONTROL. Without any prohibition the extractor must still return
+ * every named target, or the tests above would pass on an extractor that simply
+ * returns less.
+ */
+pipeline test_targets_without_a_prohibition_are_all_kept(harness: Harness) {
+  const task = "Edit internal/manifest/parser.go and internal/manifest/types.go to add a field."
+  const targets = explicit_lane_targets_for_task(harness, task)
+  assert(
+    targets == ["internal/manifest/parser.go", "internal/manifest/types.go"],
+    "both real targets are kept, got ${json_stringify(targets)}",
+  )
+}
+
+/** The prohibition vocabulary is asserted by row, not by one representative. */
+pipeline test_prohibition_phrasings_are_recognized() {
+  const phrasings = [
+    "Do not modify types.go.",
+    "Don't edit types.go.",
+    "Never touch types.go.",
+    "types.go must not be changed.",
+    "types.go stays unchanged.",
+    "Leave types.go alone.",
+    "Leave types.go as is.",
+    "Add the field without modifying types.go.",
+  ]
+  for phrasing in phrasings {
+    assert(task_forbids_path(phrasing, "types.go"), "unrecognized prohibition: ${phrasing}")
+  }
+  const permissions = [
+    "Edit types.go to add the field.",
+    "Update types.go and parser.go together.",
+    "types.go needs a new field.",
+  ]
+  for permission in permissions {
+    assert(!task_forbids_path(permission, "types.go"), "false prohibition: ${permission}")
+  }
+}

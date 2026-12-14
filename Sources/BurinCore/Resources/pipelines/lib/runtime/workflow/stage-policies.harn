@@ -1,0 +1,18 @@
+pub import "../recovery/rules"
+pub import "../recovery/turn"
+/**
+ * Workflow stage policies, split by the stage phase each module owns.
+ *
+ * This file stays the import path every consumer already uses; the modules
+ * below are the split, not a new surface.
+ */
+// SMART-TIMEOUT pace decision core relocated onto the harn v0.9.15 primitive
+// (the pinned Harn pace-decision primitive, a verbatim port of Burin's former
+// pace_decision). Burin's lib/runtime/pace-cut-rule.harn is deleted; this stage
+// keeps the wall-deadline actuation glue (session-store epoch/counters, the silent
+// budget re-stamp) and passes the same obs facts to the primitive.
+pub import "./stage-policy-shards/escalation-economics"
+pub import "./stage-policy-shards/required-output-tool-choice"
+pub import "./stage-policy-shards/stage-basics"
+pub import "./stage-policy-shards/stage-callback-wiring"
+pub import "./stage-policy-shards/write-recovery"

@@ -1,0 +1,66 @@
+type LintConfig = {lint: {severity: dict<string, string>}}
+
+type LintReport = {
+  data: {
+    files: list<{diagnostics: list<{code: string, severity: string}>}>,
+    summary: {errors: int},
+  },
+}
+
+pipeline test_native_unused_inputs_fail_repair_and_preserve_bound_arguments(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("native-inputs-")
+  defer {
+    harness.fs.delete(root)
+  }
+  const repository = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const binary = path_join(repository, "Sources/BurinCore/Resources/bin/harn")
+  const config = schema_expect(
+    toml_parse(harness.fs.read_text(path_join(repository, "harn.toml"))),
+    schema_of(LintConfig),
+  )
+  const severity = config.lint.severity["unused-pipeline-input"]
+  assert_eq(severity, "error")
+  harness.fs.write_text(
+    path_join(root, "harn.toml"),
+    "[lint.severity]\nunused-pipeline-input = ${json_stringify(severity)}\n",
+  )
+  const fixture = path_join(root, "fixture.harn")
+  harness.fs.write_text(
+    fixture,
+    """
+pipeline test_unused(_task: unknown) { assert_eq(2 + 2, 4) }
+fn helper(_task: unknown) -> int { return 4 }
+pipeline test_caller() { assert_eq(helper(nil), 4) }
+@test(cases: [{name: "bound", args: [nil]}])
+pipeline test_bound(_task: unknown) { assert_eq(2 + 2, 4) }
+""",
+  )
+  const lint = {program: binary, args: ["lint", "--json", fixture], cwd: root}
+  const before = harness.process.run(lint)
+  assert(!before.success)
+  const measured = schema_expect(json_parse(before.stdout), schema_of(LintReport))
+  assert_eq(len(measured.data.files), 1)
+  assert_eq(measured.data.summary.errors, 1)
+  const blocked = unwrap(measured.data.files[0]).diagnostics.filter(
+    { row -> row.code == "HARN-LNT-074" },
+  )
+    .to_list()
+  assert_eq(len(blocked), 1)
+  assert_eq(blocked[0]?.severity, "error")
+  const repair = harness.process.run(
+    {
+      program: binary,
+      args: ["fix", "--apply", "--safety", "surface-changing", "--code", "HARN-LNT-074", fixture],
+      cwd: root,
+    },
+  )
+  assert(repair.success, repair.stderr)
+  const after = harness.process.run(lint)
+  assert(after.success, after.stderr)
+  assert_eq(schema_expect(json_parse(after.stdout), schema_of(LintReport)).data.summary.errors, 0)
+  const executed = harness.process.run({program: binary, args: ["test", fixture], cwd: root})
+  assert(
+    executed.success,
+    "${executed.stderr}\n${executed.stdout}\n${harness.fs.read_text(fixture)}",
+  )
+}

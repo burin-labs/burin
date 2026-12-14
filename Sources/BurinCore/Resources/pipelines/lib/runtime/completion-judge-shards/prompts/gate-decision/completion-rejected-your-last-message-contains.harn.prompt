@@ -1,0 +1,1 @@
+Completion rejected: your last message contains tool-call markup as plain text, so the call was NOT executed. Re-issue it as a real tool call (the same `edit`/`run` you intended), not as text.

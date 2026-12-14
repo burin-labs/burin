@@ -1,0 +1,387 @@
+// forensics/run.harn
+//
+// Four-lens transcript forensics over one preserved agent session.
+//
+// The mode answers four questions about a session that already happened:
+// what the model actually saw, what steered it and what the harness said to
+// it, what verification ran and what no gate covered, and why the session
+// ended the way it did. The first three are computed; only the fourth calls a
+// model, and it is handed the computed record rather than the transcript.
+//
+// The mode never writes to the session it reads. Its own output goes to an
+// explicitly named directory, and with no output directory it returns the
+// report without touching the filesystem at all.
+import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
+import { ForensicsCensusRoot, ForensicsCensusScan, scan_root, summarize } from "./census"
+import {
+  MAX_INTRODUCED_VALUES,
+  call_census,
+  compaction_timeline,
+  directive_timeline,
+  introduced_values,
+  judge_verdicts,
+  stop_overrides,
+  turn_shape,
+  verify_loop,
+} from "./facts"
+import { FORENSICS_SCHEMA, ForensicsSummary, render_markdown } from "./report"
+import { read_session } from "./session-read"
+import { synthesize } from "./synthesis"
+
+/** One source tree the producer census should search. */
+pub type ForensicsCensusRootInput = {
+  root: string,
+  /** `producer` for a tree that would emit the value; anything else for a consumer. */
+  label?: string,
+  patterns?: list<string>,
+  max_files?: int,
+}
+
+/** Typed input for one forensics run. */
+pub type ForensicsInput = {
+  session_store_path: string,
+  session_id?: string,
+  census_roots?: list<ForensicsCensusRootInput>,
+  output_dir?: string,
+  synthesis_model?: string,
+  /** Skip the model call and emit the computed lenses only. */
+  facts_only?: bool,
+}
+
+fn __blank_summary(store_path: string, error: string) -> ForensicsSummary {
+  return {
+    schema: FORENSICS_SCHEMA,
+    store_path: store_path,
+    session_id: "",
+    session_model: "",
+    session_cwd: "",
+    session_started_at: "",
+    event_count: 0,
+    context: {
+      calls: [],
+      read_only_call_count: 0,
+      scoped_search_count: 0,
+      unscoped_search_count: 0,
+      turns: [],
+      context_chain_intact: false,
+      first_broken_turn_event_id: 0,
+    },
+    control: {
+      directives: [],
+      human_message_count: 0,
+      harness_directive_count: 0,
+      compactions: [],
+      compaction_instrumented: false,
+      compaction_fired_count: 0,
+      judge_verdicts: [],
+      stop_overrides: [],
+    },
+    verify: {runs: [], completed_run_count: 0, introduced_values: [], census_roots: [], census: []},
+    why: {chain: [], deepest_cause: "the session could not be read", unproven: []},
+    blind_spots: ["the session store could not be read: ${error}"],
+  }
+}
+
+/**
+ * Compute every deterministic lens for one session.
+ *
+ * This is the whole report except the causal chain, and it is deliberately
+ * callable on its own: a test can assert the computed facts without spending a
+ * model call, and a caller that only wants the record can take it.
+ */
+pub fn build_facts(
+  harness: {fs: HarnessFs, sqlite: HarnessSqlite},
+  input: ForensicsInput,
+) -> ForensicsSummary {
+  const store_path = to_string(input.session_store_path)
+  const read = read_session(harness, store_path, to_string(input.session_id ?? ""))
+  guard read.ok else {
+    return __blank_summary(store_path, read.error)
+  }
+  const session = read.session
+  const calls = call_census(read)
+  const turns = turn_shape(read)
+  const timeline = directive_timeline(read)
+  const compactions = compaction_timeline(read)
+  const verdicts = judge_verdicts(read)
+  const values = introduced_values(read)
+  const runs = verify_loop(read)
+  let read_only_count = 0
+  let scoped = 0
+  let unscoped = 0
+  for call in calls {
+    if call.read_only {
+      read_only_count = read_only_count + 1
+    }
+    if call.op_name == "search" {
+      if call.scoped {
+        scoped = scoped + 1
+      } else {
+        unscoped = unscoped + 1
+      }
+    }
+  }
+  let chain_intact = true
+  let first_broken = 0
+  for turn in turns {
+    if !turn.continues_previous && chain_intact {
+      chain_intact = false
+      first_broken = turn.event_id
+    }
+  }
+  let human_count = 0
+  let harness_count = 0
+  for item in timeline {
+    if item.source == "human" {
+      human_count = human_count + 1
+    } else {
+      harness_count = harness_count + 1
+    }
+  }
+  let fired = 0
+  for compaction in compactions {
+    if compaction.fired {
+      fired = fired + 1
+    }
+  }
+  let completed_runs = 0
+  for run in runs {
+    if run.completed {
+      completed_runs = completed_runs + 1
+    }
+  }
+  let value_names: list<string> = []
+  for value in values {
+    value_names = value_names + [value.value]
+  }
+  const scans = __run_census(harness.fs, input, value_names)
+  let census_roots: list<ForensicsCensusRoot> = []
+  for scan in scans {
+    census_roots = census_roots + [scan.root]
+  }
+  return {
+    schema: FORENSICS_SCHEMA,
+    store_path: store_path,
+    session_id: to_string(session?.id ?? ""),
+    session_model: __session_model(session, turns),
+    session_cwd: to_string(session?.cwd ?? ""),
+    session_started_at: to_string(session?.created_at ?? ""),
+    event_count: len(read.events),
+    context: {
+      calls: calls,
+      read_only_call_count: read_only_count,
+      scoped_search_count: scoped,
+      unscoped_search_count: unscoped,
+      turns: turns,
+      context_chain_intact: chain_intact,
+      first_broken_turn_event_id: first_broken,
+    },
+    control: {
+      directives: timeline,
+      human_message_count: human_count,
+      harness_directive_count: harness_count,
+      compactions: compactions,
+      compaction_instrumented: len(compactions) > 0,
+      compaction_fired_count: fired,
+      judge_verdicts: verdicts,
+      stop_overrides: stop_overrides(read, timeline, verdicts),
+    },
+    verify: {
+      runs: runs,
+      completed_run_count: completed_runs,
+      introduced_values: values,
+      census_roots: census_roots,
+      census: summarize(value_names, scans),
+    },
+    why: {chain: [], deepest_cause: "", unproven: []},
+    blind_spots: __structural_blind_spots(
+      len(compactions),
+      len(census_roots),
+      completed_runs,
+      len(runs),
+      len(values) >= MAX_INTRODUCED_VALUES,
+    ),
+  }
+}
+
+/**
+ * The model that ran the session.
+ *
+ * The `sessions` row records it only when the opening client set it, so the
+ * first model call is the fallback. Reporting an empty model when 31 calls
+ * name one would be an avoidable blank in the report's own header.
+ */
+fn __session_model(session: any, turns: list<ForensicsTurn>) -> string {
+  const declared = to_string(session?.model ?? "")
+  if declared != "" {
+    return declared
+  }
+  for turn in turns {
+    if turn.model != "" {
+      return turn.model
+    }
+  }
+  return ""
+}
+
+fn __census_roots_from(raw: any) -> list<ForensicsCensusRootInput> {
+  if type_of(raw) != "list" {
+    return []
+  }
+  let roots: list<ForensicsCensusRootInput> = []
+  for entry in raw {
+    const root = to_string(entry?.root ?? "")
+    if root == "" {
+      continue
+    }
+    let patterns: list<string> = []
+    for pattern in entry?.patterns ?? [] {
+      patterns = patterns + [to_string(pattern)]
+    }
+    roots = roots
+      + [
+        {
+          root: root,
+          label: to_string(entry?.label ?? "consumer"),
+          patterns: patterns,
+          max_files: to_int(entry?.max_files ?? 4000),
+        },
+      ]
+  }
+  return roots
+}
+
+fn __run_census(
+  fs: HarnessFs,
+  input: ForensicsInput,
+  values: list<string>,
+) -> list<ForensicsCensusScan> {
+  const roots = input.census_roots ?? []
+  if len(roots) == 0 || len(values) == 0 {
+    return []
+  }
+  let scans: list<ForensicsCensusScan> = []
+  for root in roots {
+    scans = scans
+      + [
+        scan_root(
+          {fs: fs},
+          to_string(root.root),
+          to_string(root?.label ?? "consumer"),
+          values,
+          root?.patterns ?? [],
+          to_int(root?.max_files ?? 4000),
+        ),
+      ]
+  }
+  return scans
+}
+
+/**
+ * Blind spots that follow from the record's shape, not from the model.
+ *
+ * These are the cases where a number in the report is small for a reason the
+ * reader must know about: nothing measured it, nothing searched, or the run
+ * that would have decided it never returned.
+ */
+fn __structural_blind_spots(
+  compaction_checkpoints: int,
+  census_roots: int,
+  completed_runs: int,
+  total_runs: int,
+  introduced_at_cap: bool,
+) -> list<string> {
+  let spots: list<string> = []
+  if compaction_checkpoints == 0 {
+    spots = spots
+      + [
+        "No compaction checkpoint was recorded, so this report cannot say whether context was compacted.",
+      ]
+  }
+  if census_roots == 0 {
+    spots = spots
+      + [
+        "No producer census root was configured, so no claim is made about whether anything emits the values this session introduced.",
+      ]
+  } else {
+    spots = spots
+      + [
+        "The producer census searched each root as it stands on disk now, which is not necessarily the version the session ran against.",
+      ]
+  }
+  if introduced_at_cap {
+    spots = spots
+      + [
+        "The list of introduced literals hit its cap, so a value this session introduced may never have been censused.",
+      ]
+  }
+  if total_runs > completed_runs {
+    spots = spots
+      + [
+        "${to_string(total_runs - completed_runs)} verification runs never returned a result, so they prove nothing in either direction.",
+      ]
+  }
+  return spots
+}
+
+/**
+ * Run the full report: computed lenses, then the causal chain over them.
+ *
+ * `facts_only` stops before the model call. That is the mode's cheap path and
+ * the one a regression test uses, so the deterministic half is provable
+ * without provider spend.
+ */
+pub fn run_forensics(
+  harness: Harness,
+  input: ForensicsInput,
+) -> {summary: ForensicsSummary, markdown: string} {
+  const facts = build_facts(pick(harness, ["fs", "sqlite"]), input)
+  if (input.facts_only ?? false) || facts.session_id == "" {
+    return {summary: facts, markdown: render_markdown(facts)}
+  }
+  const synthesis = synthesize(
+    harness,
+    json_stringify(facts),
+    to_string(input.synthesis_model ?? ""),
+  )
+  const complete = facts
+    + {why: synthesis.why, blind_spots: facts.blind_spots + synthesis.blind_spots}
+  return {summary: complete, markdown: render_markdown(complete)}
+}
+
+/**
+ * Four-lens forensics over one preserved session store.
+ *
+ * Input is `ForensicsInput`. With `output_dir` set the report and the typed
+ * summary are written there; otherwise both are returned and nothing is
+ * written.
+ */
+pipeline session_forensics(harness: Harness) {
+  const raw = host_pipeline_input(harness.env) ?? {}
+  const store_path = to_string(raw?.session_store_path ?? "")
+  guard store_path != "" else {
+    host_set_result(harness, "session_forensics requires `session_store_path`")
+    return {ok: false, error: "session_store_path is required"}
+  }
+  const input: ForensicsInput = {
+    session_store_path: store_path,
+    session_id: to_string(raw?.session_id ?? ""),
+    census_roots: __census_roots_from(raw?.census_roots),
+    output_dir: to_string(raw?.output_dir ?? ""),
+    synthesis_model: to_string(raw?.synthesis_model ?? ""),
+    facts_only: raw?.facts_only == true,
+  }
+  const produced = run_forensics(harness, input)
+  const output_dir = to_string(input.output_dir ?? "")
+  let written: list<string> = []
+  if output_dir != "" {
+    harness.fs.mkdir(output_dir)
+    const report_path = path_join(output_dir, "forensics-report.md")
+    const summary_path = path_join(output_dir, "forensics-summary.json")
+    harness.fs.write_text(report_path, produced.markdown)
+    harness.fs.write_text(summary_path, json_stringify_pretty(produced.summary))
+    written = [report_path, summary_path]
+  }
+  host_set_result(harness, produced.markdown)
+  return {ok: true, summary: produced.summary, markdown: produced.markdown, written: written}
+}

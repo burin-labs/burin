@@ -1,0 +1,24 @@
+pipeline run(harness: Harness) {
+  require prompt == "", "the no-prompt command must keep the program prompt empty"
+  harness.fs.write_text("program-reached.txt", "empty prompt reached the selected program")
+  const tools = tool_define(
+    tool_registry(),
+    "write_marker",
+    "Write the approved marker",
+    {
+      executor: "harn",
+      parameters: {},
+      handler: { _args ->
+        harness.fs.write_text("tool-ran.txt", "approved-program-ran")
+        return Ok({written: true})
+      },
+    },
+  )
+  const result = harness.runtime.with_approval_policy(
+    {require_approval: ["write_marker"]},
+    fn() { return __host_agent_dispatch_tool_call({name: "write_marker", arguments: {}}, tools) },
+  )
+  harness.fs.write_text("tool-result.json", json_stringify(result))
+  harness.runtime.emit_response({text: json_stringify(result)})
+  return result
+}

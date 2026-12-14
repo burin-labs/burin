@@ -1,0 +1,547 @@
+import { agent_model_options, agent_sanitize_model_options } from "std/agent/options"
+import { feature_variant } from "../host/feature-flags"
+import { host_pipeline_input } from "../host/runtime"
+import { dict_without_key } from "./dict-utils"
+import { grounded_facts_fallback_model_id, on_device_fallback_model_id } from "./model-defaults"
+
+/** Preserve an explicit host selection; otherwise project the server's route. */
+pub fn session_model_input(input: dict, server_route: dict) -> dict {
+  if to_string(input?.selected_model ?? "").trim() {
+    return input
+  }
+  const selected_provider = to_string(input?.selected_provider ?? "").trim()
+  const server_provider = to_string(server_route?.provider ?? "").trim()
+  if selected_provider && selected_provider != server_provider {
+    return input
+  }
+  const model = to_string(server_route?.model ?? "").trim()
+  if !model {
+    return input
+  }
+  let result = input + {selected_model: model, selected_provider: server_provider}
+  const format = to_string(server_route?.tool_format ?? "").trim()
+  if format && !to_string(input?.selected_tool_format ?? "").trim() {
+    result = result + {selected_tool_format: format}
+  }
+  return result
+}
+
+/** Fill an absent host selection from Harn's server-side route resolver. */
+pub fn runtime_session_model_input(harness: Harness, input: dict) -> dict {
+  if to_string(input?.selected_model ?? "").trim() {
+    return input
+  }
+  const provider = to_string(input?.selected_provider ?? "").trim()
+  const requested = if provider {
+    {provider: provider}
+  } else {
+    {}
+  }
+  const route = try {
+    harness.llm.resolved_options(requested)
+  } catch {
+    nil
+  }
+  if route == nil {
+    return input
+  }
+  return session_model_input(
+    input,
+    agent_model_options(harness, {provider: route?.provider, model: route?.model}),
+  )
+}
+
+/**
+ * Canonical on-device fallback model for local (OpenAI-compatible) runtimes: the
+ * last resort when neither `LOCAL_LLM_MODEL` nor a provider QC-default resolves a
+ * concrete local model. The id is owned by `model-defaults` so every default
+ * model choice lives in one place; this stays the purpose-named accessor
+ * notification-summary and workflow QC share.
+ */
+pub fn local_fallback_model() -> string {
+  return on_device_fallback_model_id()
+}
+
+/**
+ * The model a grounded-facts extraction pipeline runs on: an explicit
+ * `args.model`, then the `HARN_LLM_MODEL` / `BENCH_MODEL` environment overrides,
+ * then the grounded-facts default (owned by `model-defaults`). Single accessor so
+ * repo-hud, churn, and any future facts pipeline resolve the same model.
+ */
+pub fn grounded_facts_model(env: HarnessEnv, args: dict) -> string {
+  return args?.model ?? env.get("HARN_LLM_MODEL") ?? env.get("BENCH_MODEL")
+    ?? grounded_facts_fallback_model_id()
+}
+
+/**
+ * The variant feature-flag key for the agent reasoning-effort experiment.
+ *
+ * Registered in `scripts/lib/eval-flag-overlay.harn::tracked_flags()` so a
+ * flag-flipped arm never hashes to the same harness-config fingerprint as
+ * baseline. Variants:
+ *   - `off` (DEFAULT) — no `reasoning_effort` is injected; the request is
+ *     byte-identical to today.
+ *   - `low` / `medium` / `high` — set `reasoning_effort` to that level on the
+ *     LLM call WHEN the active model declares `reasoning_effort_supported`. A
+ *     no-op for models without the knob (most local + Anthropic models).
+ *
+ * Hypothesis: raising reasoning effort lifts worst-language pass@1, trading
+ * compute for convergence.
+ */
+pub fn reasoning_effort_flag_key() -> string {
+  return "agent.model.reasoning_effort"
+}
+
+fn model_supports_prompt_cache(llm: HarnessLlm, provider: string?, model: string?) -> bool? {
+  const provider_key = (provider ?? "").trim().lower()
+  const model_key = (model ?? "").trim().lower()
+  if !provider_key || provider_key == "auto" || !model_key {
+    return nil
+  }
+  const caps = try {
+    llm.provider_capabilities(provider_key, model_key)
+  } catch {
+    nil
+  }
+  if caps?.prompt_caching != nil {
+    return caps?.prompt_caching
+  }
+  return nil
+}
+
+fn strip_unsupported_cache_option(llm: HarnessLlm, options: dict) -> dict {
+  // `cache: true` requests provider prompt caching. A cache object belongs to
+  // Burin's independent read-through cache wrapper and must survive route
+  // capability filtering so controls such as `disable` and `namespace` still
+  // reach `cached_structured_call`.
+  if options?.cache != true {
+    return options
+  }
+  const support = model_supports_prompt_cache(llm, options?.provider, options?.model)
+  if support != nil && !support {
+    return dict_without_key(options, "cache")
+  }
+  return options
+}
+
+/**
+ * Remove model options that the exact provider route cannot accept.
+ *
+ * Use this for auxiliary calls that choose their own model instead of the
+ * active session model. It keeps capability policy in one place while leaving
+ * Harn's option validator fail-closed for every option that remains.
+ */
+pub fn sanitize_model_route_options(llm: HarnessLlm, options: dict) -> dict {
+  return strip_unsupported_cache_option(llm, agent_sanitize_model_options(llm, options))
+}
+
+/**
+ * Whether `provider`/`model` accept an OpenAI-style `reasoning_effort` knob.
+ *
+ * Resolves the shipped provider/model capability matrix via the
+ * `provider_capabilities` builtin's `reasoning_effort_supported` field. Returns
+ * `nil` when the provider/model are unknown (or `auto`), so callers can treat
+ * "unknown" the same as "unsupported" and never inject a knob a model can't use.
+ * Mirrors `model_supports_prompt_cache`.
+ */
+pub fn model_supports_reasoning_effort(
+  llm: HarnessLlm,
+  provider: string?,
+  model: string?,
+) -> bool? {
+  const provider_key = (provider ?? "").trim().lower()
+  const model_key = (model ?? "").trim().lower()
+  if !provider_key || provider_key == "auto" || !model_key {
+    return nil
+  }
+  const caps = try {
+    llm.provider_capabilities(provider_key, model_key)
+  } catch {
+    nil
+  }
+  if caps?.reasoning_effort_supported != nil {
+    return caps?.reasoning_effort_supported
+  }
+  return nil
+}
+
+/**
+ * The `llm_pipeline_input` contract enum for `effort`.
+ *
+ * Used ONLY when the resolved model's catalog row publishes no enumeration of
+ * its own (`reasoning_effort_levels: []`, e.g. `openai/o3`). A row that DOES
+ * enumerate its levels is the narrower, authoritative answer for that model.
+ */
+fn reasoning_effort_contract_levels() -> list<string> {
+  return ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+}
+
+/**
+ * The effort levels the resolved model's CATALOG ROW declares, lowercased.
+ *
+ * Empty means the row publishes no enumeration — not that the model accepts
+ * nothing. Callers fall back to the contract enum in that case.
+ */
+pub fn declared_reasoning_effort_levels(llm: HarnessLlm, model: string?) -> list<string> {
+  const model_key = (model ?? "").trim()
+  if !model_key || model_key.lower() == "auto" {
+    return []
+  }
+  const info = try {
+    llm.model_info(model_key)
+  } catch {
+    nil
+  }
+  const declared = info?.catalog?.reasoning_effort_levels
+  if type_of(declared) != "list" {
+    return []
+  }
+  return declared.map({ level -> to_string(level).trim().lower() }).filter({ level -> level != "" })
+}
+
+/**
+ * Normalize a reasoning-effort variant to a `reasoning_effort` level or nil.
+ *
+ * `off` (the DEFAULT) and an empty value yield `nil` — the flag is not asking
+ * for a knob, which is the only silent no-op this function still has.
+ *
+ * Every OTHER value is a request. It is accepted when the resolved model's
+ * catalog row declares it, or, when that row enumerates nothing, when it is in
+ * the `llm_pipeline_input` contract enum. An undeclared level THROWS, naming
+ * what was requested against what the row declares.
+ *
+ * This used to hard-code `low|medium|high` and return nil for everything else.
+ * The catalog row for `gpt-5.6-luna` declares
+ * `["none","low","medium","high","xhigh","max"]`, so
+ * `--flag agent.model.reasoning_effort=xhigh` produced no knob, no warning, and
+ * a transcript indistinguishable from a successful high-effort run. Every
+ * "hosted Luna xhigh" baseline taken through that flag measured DEFAULT effort
+ * (observed 2026-08-29, multi-model smoke matrix, flag P4). Absence read as
+ * success, so the accept list now comes from the catalog and an unmet request
+ * fails closed instead of degrading in silence.
+ */
+fn reasoning_effort_level_for_variant(
+  variant: string?,
+  declared_levels: list<string> = [],
+  model_label: string = "",
+) -> string? {
+  const key = (variant ?? "").trim().lower()
+  if key == "" || key == "off" {
+    return nil
+  }
+  const accepted = if len(declared_levels) > 0 {
+    declared_levels
+  } else {
+    reasoning_effort_contract_levels()
+  }
+  if contains(accepted, key) {
+    return key
+  }
+  const source = if len(declared_levels) > 0 {
+    "declared by the catalog row"
+  } else {
+    "the llm_pipeline_input contract enum (the catalog row enumerates none)"
+  }
+  throw "reasoning_effort_undeclared_level: requested '" + key + "'"
+    + if model_label != "" {
+      " for " + model_label
+    } else {
+      ""
+    }
+    + ", but the accepted levels are ["
+    + join(accepted, ", ")
+    + "] ("
+    + source
+    + "). Refusing to run at default effort under a level the model never accepted."
+}
+
+/**
+ * Apply the `agent.model.reasoning_effort` variant flag to an option dict.
+ *
+ * Pure + injectable (`variant` is supplied) so the mapping + capability gate is
+ * testable without flag plumbing. Sets `effort` ONLY when ALL hold:
+ *   - the variant names a level the resolved model's catalog row declares (an
+ *     UNDECLARED level throws rather than degrading to default) — not `off`;
+ *   - the caller hasn't already set `effort` (explicit user/role selection
+ *     wins);
+ *   - the active model declares `reasoning_effort_supported` (an undeclared or
+ *     undeterminable capability THROWS rather than running at default effort).
+ *
+ * The default `off` arm returns `options` UNCHANGED (byte-identical to today).
+ * Harn 0.10 removed the legacy `reasoning_effort` option key in favor of
+ * `effort`.
+ */
+pub fn apply_reasoning_effort_variant(llm: HarnessLlm, options: dict, variant: string?) -> dict {
+  const model_label = trim(to_string(options?.provider ?? "")) + "/"
+    + trim(to_string(options?.model ?? ""))
+  const level = reasoning_effort_level_for_variant(
+    variant,
+    declared_reasoning_effort_levels(llm, options?.model),
+    if model_label == "/" {
+      ""
+    } else {
+      model_label
+    },
+  )
+  if level == nil {
+    return options
+  }
+  if options?.effort != nil || options?.reasoning_effort != nil {
+    return options
+  }
+  // FAIL CLOSED on the capability gate too. A requested effort that the resolved
+  // model cannot take does NOT reach the wire, so returning `options` unchanged
+  // ran the trial at DEFAULT effort while the operator believed otherwise —
+  // the same silence as an undeclared level, one gate later. `false` is a
+  // declared refusal; `nil` means the capability could not be determined at all,
+  // which is weaker evidence, not better, so both refuse.
+  //
+  // Only a REQUESTED effort reaches here: `off` and empty already returned above,
+  // so the default arm is untouched and no default run can trip this.
+  const supported = model_supports_reasoning_effort(llm, options?.provider, options?.model)
+  if supported == nil || !supported {
+    const target = if model_label == "/" {
+      "the resolved model"
+    } else {
+      model_label
+    }
+    const declared = if supported == nil {
+      "its reasoning-effort capability could not be determined"
+    } else {
+      "it declares reasoning_effort_supported: false"
+    }
+    throw "reasoning_effort_unsupported_model: requested '" + level + "' for " + target
+      + ", but "
+      + declared
+      + ". Refusing to run at default effort under an effort the model never accepted."
+  }
+  return options + {effort: level}
+}
+
+/**
+ * Read the `agent.model.reasoning_effort` variant flag (frozen per run by
+ * `feature_flags_freeze`) and apply it to `options`. Thin wrapper over
+ * `apply_reasoning_effort_variant`; the default/missing flag resolves to `off`
+ * (no change).
+ */
+fn apply_reasoning_effort_flag(harness: {env: HarnessEnv, llm: HarnessLlm}, options: dict) -> dict {
+  const resolved = feature_variant(harness.env, reasoning_effort_flag_key(), "off")
+  return apply_reasoning_effort_variant(harness.llm, options, resolved.variant)
+}
+
+/** Project a captured pipeline input into the runtime model/provider override. */
+pub fn selected_model_override_from_input(input: dict = {}) -> dict {
+  let selection = {}
+  if input?.selected_model {
+    selection = selection + {model: input?.selected_model}
+  }
+  if input?.selected_provider {
+    selection = selection + {provider: input?.selected_provider}
+  }
+  if input?.selected_tool_format {
+    selection = selection + {tool_format: input?.selected_tool_format}
+  }
+  if input?.selected_thinking {
+    selection = selection + {thinking: true}
+  }
+  for mapping in [
+    {input: "selected_reasoning_effort", output: "effort"},
+    {input: "selected_reasoning_policy", output: "reasoning_policy"},
+    {input: "selected_reasoning_scale", output: "reasoning_scale"},
+    {input: "selected_reasoning_task", output: "reasoning_task"},
+    {input: "selected_temperature", output: "temperature"},
+    {input: "selected_top_p", output: "top_p"},
+    {input: "selected_max_tokens", output: "max_tokens"},
+    {input: "selected_timeout_ms", output: "timeout_ms"},
+    {input: "selected_idle_timeout_ms", output: "idle_timeout_ms"},
+    {input: "selected_equivalent_failover", output: "equivalent_failover"},
+  ] {
+    const value = input[mapping.input]
+    if value != nil {
+      selection[mapping.output] = value
+    }
+  }
+  return selection
+}
+
+/** Return the currently selected runtime model/provider override from pipeline input. */
+pub fn selected_model_override(env: HarnessEnv) -> dict {
+  return selected_model_override_from_input(host_pipeline_input(env) ?? {})
+}
+
+fn apply_default_if_missing(options: dict, key: string, value: unknown) -> dict {
+  if value == nil || options[key] != nil {
+    return options
+  }
+  return options + {[key]: value}
+}
+
+/**
+ * Apply Burin's role-level reasoning defaults.
+ *
+ * Harn owns provider-specific translation of `reasoning_policy` into
+ * `thinking` / `reasoning_effort` / `/no_think`. Burin only supplies the
+ * workflow role and scale:
+ * - structured planner/research/synthesis turns default reasoning off;
+ * - coding execute/repair turns use Harn's provider-aware auto policy.
+ *
+ * Explicit `thinking` or `reasoning_effort` still wins inside Harn.
+ */
+pub fn apply_model_role_defaults(
+  options: dict = {},
+  role: string = "agent",
+  scale: string = "medium",
+) -> dict {
+  let merged = options ?? {}
+  const normalized = (role ?? "agent").trim().lower()
+  if normalized == "planner" || normalized == "planner_synthesis"
+    || normalized == "research"
+    || normalized == "research_synthesis"
+    || normalized == "summarize" {
+    merged = apply_default_if_missing(merged, "reasoning_policy", "off")
+    merged = apply_default_if_missing(merged, "reasoning_task", "summarize")
+    merged = apply_default_if_missing(merged, "reasoning_scale", "small")
+    return merged
+  }
+  if normalized == "verify" || normalized == "qc" {
+    merged = apply_default_if_missing(merged, "reasoning_policy", "off")
+    merged = apply_default_if_missing(merged, "reasoning_task", "verify")
+    merged = apply_default_if_missing(merged, "reasoning_scale", "small")
+    return merged
+  }
+  merged = apply_default_if_missing(merged, "reasoning_policy", "auto")
+  merged = apply_default_if_missing(merged, "reasoning_task", "code")
+  merged = apply_default_if_missing(merged, "reasoning_scale", scale ?? "medium")
+  return merged
+}
+
+/**
+ * Copy selection keys onto `merged` when the caller hasn't already set them.
+ *
+ * Reasoning keys merge on a truthy selection value; the numeric/sampling keys
+ * merge on any non-nil selection value (so explicit `0` / `false` still copy).
+ */
+fn merge_missing_selection_keys(merged: dict, selection: dict) -> dict {
+  let out = merged
+  for key in ["effort", "reasoning_policy", "reasoning_scale", "reasoning_task"] {
+    if out[key] == nil && selection[key] {
+      out = out + {[key]: selection[key]}
+    }
+  }
+  for key in [
+    "temperature",
+    "top_p",
+    "max_tokens",
+    "timeout_ms",
+    "idle_timeout_ms",
+    "equivalent_failover",
+  ] {
+    if out[key] == nil && selection[key] != nil {
+      out = out + {[key]: selection[key]}
+    }
+  }
+  return out
+}
+
+/**
+ * The effort a bounded helper call states, or "" to leave effort unset.
+ *
+ * The lowest declared level that still reasons: a classifier with a short
+ * timeout needs an answer inside it, not the agent's depth. `none` is skipped
+ * because some routes treat it as a different request shape rather than a
+ * cheaper one. A model whose row enumerates no levels but accepts the knob
+ * gets `low`.
+ */
+fn bounded_helper_effort(llm: HarnessLlm, provider: string, model: string) -> string {
+  const declared = declared_reasoning_effort_levels(llm, model)
+  for level in ["minimal", "low", "medium"] {
+    if contains(declared, level) {
+      return level
+    }
+  }
+  if len(declared) == 0 && model_supports_reasoning_effort(llm, provider, model) == true {
+    return "low"
+  }
+  return ""
+}
+
+/**
+ * `apply_selected_model` for a bounded helper call: a classifier or short
+ * judgment with its own tight `timeout_ms`.
+ *
+ * It routes on the selected model but states the model's lowest reasoning
+ * effort, so neither the run's selected effort nor the
+ * `agent.model.reasoning_effort` variant (both of which only fill an effort
+ * the caller left unset) turns a 300-token classifier into an agent-depth
+ * request. At `xhigh` the task-intent classifier timed out at its 8 s budget
+ * on 20 of 25 trials, each an unanswered paid request followed by a fallback
+ * (#9238). A caller that states its own effort keeps it.
+ */
+pub fn apply_selected_helper_model(
+  harness: Harness,
+  options: dict = {},
+  captured_input: dict? = nil,
+) -> dict {
+  if options?.effort != nil || options?.reasoning_effort != nil {
+    return apply_selected_model(harness, options, captured_input)
+  }
+  const selection = if captured_input == nil {
+    selected_model_override(harness.env)
+  } else {
+    selected_model_override_from_input(captured_input)
+  }
+  const effort = bounded_helper_effort(
+    harness.llm,
+    to_string(options?.provider ?? selection?.provider ?? ""),
+    to_string(options?.model ?? selection?.model ?? ""),
+  )
+  if effort == "" {
+    return apply_selected_model(harness, options, captured_input)
+  }
+  return apply_selected_model(harness, options + {effort: effort}, captured_input)
+}
+
+/**
+ * Merge the current runtime model/provider into an option dict.
+ *
+ * When the resulting model is a `local:*` identifier (local OpenAI-compatible
+ * server such as vLLM or Ollama) and no explicit `provider` has been set,
+ * default `provider: "auto"` so Harn's provider alias inference routes to the
+ * local provider. Explicit `provider:` values from the user or caller are
+ * preserved.
+ */
+pub fn apply_selected_model(
+  harness: Harness,
+  options: dict = {},
+  captured_input: dict? = nil,
+) -> dict {
+  let merged = options ?? {}
+  const selection = if captured_input == nil {
+    selected_model_override(harness.env)
+  } else {
+    selected_model_override_from_input(captured_input)
+  }
+  if selection?.model {
+    merged = merged + {model: selection?.model}
+  }
+  if selection?.provider {
+    merged = merged + {provider: selection?.provider}
+  }
+  if merged?.tool_format == nil && selection?.tool_format {
+    merged = merged + {tool_format: selection?.tool_format}
+  }
+  if merged?.thinking == nil && selection?.thinking {
+    merged = merged + {thinking: true}
+  }
+  merged = merge_missing_selection_keys(merged, selection)
+  const resolved_model: string? = merged?.model
+  const has_provider: bool = merged?.provider != nil
+  if !has_provider && resolved_model != nil && starts_with(resolved_model, "local:") {
+    merged = merged + {provider: "auto"}
+  }
+  // Phase-C treatment read-point: the `agent.model.reasoning_effort` variant
+  // flag. Default `off` leaves `merged` untouched; an experiment arm sets
+  // `reasoning_effort` only when the resolved model supports the knob.
+  merged = apply_reasoning_effort_flag(pick(harness, ["env", "llm"]), merged)
+  return sanitize_model_route_options(harness.llm, merged)
+}

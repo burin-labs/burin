@@ -1,0 +1,53 @@
+/** Normalize a command's directory once at the project boundary. */
+pub fn command_directory(cwd: string, project_root: string = "") -> string? {
+  if cwd.contains("\0") {
+    return nil
+  }
+  let directory = path_to_posix(path_normalize(cwd.trim().replace("\\", "/")))
+  const root = path_to_posix(path_normalize(project_root.replace("\\", "/")))
+  if project_root != "" && directory == root {
+    directory = ""
+  } else if project_root != "" && directory.starts_with("${root}/") {
+    directory = directory[len(root) + 1:]
+  }
+  if path_is_absolute(directory) || regex_match(r"^[A-Za-z]:", directory) != nil
+    || directory == ".."
+    || directory.starts_with("../") {
+    return nil
+  }
+  return directory == "." ? "" : directory
+}
+
+type CommandScope = {id: string, kind: "command", intent: string, cwd?: string}
+
+/** Nearest enclosing lessons, or one per directory when the package scope is unknown. */
+pub fn scoped_command_ids(records: list, cwd: string, all_scopes: bool = false) -> list<string> {
+  let candidates: list<{id: string, intent: string, cwd: string}> = []
+  for record in records {
+    const parsed = try {
+      schema_expect(record, schema_of(CommandScope))
+    } catch {
+      nil
+    }
+    if parsed == nil {
+      continue
+    }
+    const directory = command_directory(parsed.cwd ?? "")
+    if directory == nil
+      || (!all_scopes && !(directory == "" || cwd == directory || cwd.starts_with("${directory}/"))) {
+      continue
+    }
+    candidates = candidates + [{id: parsed.id, intent: parsed.intent, cwd: directory ?? ""}]
+  }
+  let selected: list<string> = []
+  let scopes: list<{intent: string, cwd: string}> = []
+  for candidate in candidates.sorted_by({ candidate -> -len(candidate.cwd) }) {
+    if !scopes.any(
+      { scope -> scope.intent == candidate.intent && (!all_scopes || scope.cwd == candidate.cwd) },
+    ) {
+      selected = selected + [candidate.id]
+      scopes = scopes + [pick(candidate, ["intent", "cwd"])]
+    }
+  }
+  return selected
+}

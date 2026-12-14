@@ -1,0 +1,169 @@
+// lib/host/search-literal-retry.harn
+//
+// The zero-match literal retry for `search`, and the only thing it owns.
+//
+// `agent_search` already retries a query that FAILS to parse as a regex. The
+// costlier miss is the one a parse check cannot see: a query that parses
+// perfectly and still is not what the model meant. Pasted code carrying
+// balanced `(`/`)` is a VALID regex whose parens are read as a capture group,
+// so it searches for text that does not exist and returns a confident,
+// healthy-looking "No matches found".
+//
+// Observed in a go-feat trial:
+//
+//     func (e \*Engine) ListServices|func (e \*Engine) ListProjects|...
+//
+// `\*` is honored correctly as a literal star; the unescaped parens make the
+// branch match "func e *Engine ListServices". The model read the empty result
+// as an escaping mistake and re-sent the same shape twice more, burning three
+// round trips before giving up on the parens.
+import { ToolHandlerDispatchResult } from "../types/tool-handler-result"
+
+/** Upper bound on alternation branches the retry will expand. */
+const SEARCH_ZERO_MATCH_RETRY_MAX_BRANCHES: int = 8
+
+/** Shortest branch worth retrying; below this a literal match is noise. */
+const SEARCH_ZERO_MATCH_RETRY_MIN_BRANCH_LEN: int = 3
+
+/** Characters the regex engine reads specially. */
+const SEARCH_REGEX_METACHARS = [
+  ".",
+  "^",
+  "$",
+  "*",
+  "+",
+  "?",
+  "(",
+  ")",
+  "[",
+  "]",
+  "{",
+  "}",
+  "|",
+  "\\",
+]
+
+/** True when the query contains a character the regex engine reads specially. */
+pub fn search_pattern_has_regex_metachar(pattern: string) -> bool {
+  for meta in SEARCH_REGEX_METACHARS {
+    if (pattern ?? "").contains(meta) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Build the literal candidates to retry for a zero-match implicit regex.
+ *
+ * Two rules, and the split between them is the whole design:
+ *
+ *  1. **Alternation is real.** A top-level unescaped `|` is the one regex
+ *     construct a model writes on purpose — it means "any of these" — so the
+ *     query is split on it and each branch is retried separately.
+ *  2. **Everything else is text.** Within a branch the query is treated as
+ *     source the model pasted, so a backslash escape resolves to the character
+ *     it names: `\*` becomes a star, `\(` becomes a paren.
+ *
+ * That is exactly the mixture the observed failure was made of, and neither
+ * pure mode rescues it: regex reads the parens as a group, and a whole-string
+ * literal search still carries the backslash and the pipes. Splitting and
+ * unescaping yields `func (e *Engine) ListServices`, which is what the model
+ * meant and what the file contains.
+ *
+ * Returns an empty list when the query is not worth expanding — no regex
+ * metacharacter to reinterpret (the literal pass would just repeat the search
+ * that already returned nothing), or more branches than the cap.
+ */
+pub fn search_literal_retry_candidates(pattern: string) -> list<string> {
+  const source = pattern ?? ""
+  guard source else {
+    return []
+  }
+  if !search_pattern_has_regex_metachar(source) {
+    return []
+  }
+  let branches: list = []
+  let current = ""
+  let escaped = false
+  let index = 0
+  while index < len(source) {
+    const ch = source[index:index + 1]
+    if escaped {
+      // Honor the caller's escape: keep the character, drop the backslash.
+      current = current + ch
+      escaped = false
+    } else if ch == "\\" {
+      escaped = true
+    } else if ch == "|" {
+      branches = branches + [current]
+      current = ""
+    } else {
+      current = current + ch
+    }
+    index = index + 1
+  }
+  if escaped {
+    // A trailing lone backslash is malformed; keep it rather than invent text.
+    current = current + "\\"
+  }
+  branches = branches + [current]
+  if len(branches) > SEARCH_ZERO_MATCH_RETRY_MAX_BRANCHES {
+    return []
+  }
+  let candidates: list = []
+  for branch in branches {
+    const trimmed = branch.trim()
+    if len(trimmed) >= SEARCH_ZERO_MATCH_RETRY_MIN_BRANCH_LEN && !contains(candidates, trimmed) {
+      candidates = candidates + [trimmed]
+    }
+  }
+  return candidates
+}
+
+/**
+ * Outcome of one zero-match literal retry.
+ *
+ * The two counts are the receipt. A trial reader looking at a rescued result
+ * needs to know not just that the fallback fired but what it did: how many
+ * literal candidates the query expanded into, and how many of them actually
+ * produced hits. `candidate_count > matched_count` says some branches of an
+ * alternation matched and others did not, which is a different story from a
+ * single-branch rescue, and neither is a regex hit.
+ */
+pub struct SearchZeroMatchRetry {
+  text: string
+  candidate_count: int
+  matched_count: int
+}
+
+/**
+ * Run the literal retry and return its text plus the counts that explain it.
+ *
+ * `run_search` is the caller's own project-search closure, so the retry reuses
+ * the production call shape (ranking, globs, path scope, exclusions) rather
+ * than a parallel one. It is strictly additive: the caller invokes this only
+ * after the regex pass returned zero matches, so it cannot mask a real regex
+ * result, and a deliberate `regex: true` never reaches it.
+ */
+pub fn search_zero_match_literal_retry(
+  pattern: string,
+  invoke_params: dict,
+  run_search: fn(dict) -> ToolHandlerDispatchResult,
+) -> SearchZeroMatchRetry {
+  const candidates = search_literal_retry_candidates(pattern)
+  let retry_texts: list = []
+  for candidate in candidates {
+    const result = run_search(invoke_params + {pattern: candidate, fixed_strings: true})
+    const text = (result.text ?? "").trim()
+    if result.status != "rejected" && text && !text.starts_with("No matches found")
+      && !text.starts_with("Error:") {
+      retry_texts = retry_texts + [text]
+    }
+  }
+  return SearchZeroMatchRetry {
+    text: join(retry_texts, "\n"),
+    candidate_count: len(candidates),
+    matched_count: len(retry_texts),
+  }
+}

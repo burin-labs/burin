@@ -1,0 +1,1 @@
+Symbol '{{ symbol }}' was not found and no matching symbol exists in the project or its dependency / SDK roots. Verify the exact name in the framework/library it should come from, and REMOVE the reference if it does not exist — do NOT invent a new name.

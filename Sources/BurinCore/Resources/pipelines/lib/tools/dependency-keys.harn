@@ -1,0 +1,39 @@
+/**
+ * Shared dependency-key declarations for tools whose same-resource failures can
+ * be scoped more narrowly than the whole file.
+ */
+pub fn edit_dependency_key_params() -> list {
+  return [
+    "anchor",
+    "old_string",
+    "function_name",
+    "symbol_name",
+    "name",
+    "class",
+    "signature",
+    "import_statement",
+  ]
+}
+
+pub fn edit_dependency_range_params() -> list {
+  return [{start: "range_start", end: "range_end"}]
+}
+
+pub fn edit_arg_aliases() -> dict {
+  return {
+    mode: "action",
+    command: "action",
+    find: "old_string",
+    old: "old_string",
+    file: "path",
+    start: "range_start",
+    end: "range_end",
+    line: "range_start",
+    class_name: "class",
+    type: "class",
+    enclosing: "class",
+    owner: "class",
+    statement: "import_statement",
+    import: "import_statement",
+  }
+}

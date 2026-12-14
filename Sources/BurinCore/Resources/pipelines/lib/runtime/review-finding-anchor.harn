@@ -1,0 +1,214 @@
+import {
+  DiffLine,
+  ReviewAnchorSource,
+  anchor_quote,
+  change_witness_refusal,
+  diff_line_index,
+} from "./review-anchor"
+import { review_contract_refusal } from "./review-contract-citation"
+import {
+  ReviewFinding,
+  ReviewFindingAttribution,
+  ReviewFindingInstance,
+  ReviewFindingRejection,
+} from "./review-finding"
+import { review_rule_refusal } from "./review-finding-distinction"
+
+/** The result of anchoring a model's findings against the files they name. */
+pub struct AnchoredReviewFindings {
+  findings: list<ReviewFinding>
+  rejected: list<ReviewFindingRejection>
+}
+
+/** A finding's instances once located, or the reason the finding is refused. */
+struct AnchoredInstances {
+  instances: list<ReviewFindingInstance>
+  refusal: string
+}
+
+/**
+ * Locate every instance a finding lists, through the resolver its own quote
+ * went through.
+ *
+ * One unlocatable instance refuses the whole finding rather than trimming the
+ * list: a rule posted with two of its three locations tells the author the
+ * class is smaller than it is, which is the one thing a rule must not do. An
+ * instance that resolves onto the finding's own line, or onto a line another
+ * instance already holds, is the model repeating itself and is dropped.
+ */
+fn anchor_finding_instances(
+  fs: HarnessFs,
+  diff_lines: list<DiffLine>,
+  finding: ReviewFinding,
+  primary_line: int,
+  sources: list<ReviewAnchorSource>,
+) -> AnchoredInstances {
+  let located: list<ReviewFindingInstance> = []
+  let index = 0
+  for instance in finding.instances {
+    index = index + 1
+    if instance.file == "" && instance.quote == "" {
+      return AnchoredInstances {
+        instances: [],
+        refusal: "`instances` must be a list of {file, quote} records; it was not a list",
+      }
+    }
+    const resolved = anchor_quote(
+      fs,
+      diff_lines,
+      instance.file,
+      instance.quote,
+      instance.line,
+      sources,
+    )
+    if !resolved.found {
+      return AnchoredInstances {
+        instances: [],
+        refusal:
+          "instance ${to_string(index)} of this finding could not be located: ${resolved.reason}",
+      }
+    }
+    if instance.file == finding.file && resolved.line == primary_line {
+      continue
+    }
+    let repeated = false
+    for earlier in located {
+      if earlier.file == instance.file && earlier.line == resolved.line {
+        repeated = true
+      }
+    }
+    if repeated {
+      continue
+    }
+    located = located
+      + [ReviewFindingInstance {file: instance.file, line: resolved.line, quote: instance.quote}]
+  }
+  return AnchoredInstances {instances: located, refusal: ""}
+}
+
+/**
+ * Anchor every finding's line against the file it names.
+ *
+ * A finding whose quote matches nowhere is refused rather than corrected,
+ * because there is nothing to correct it to: a quote with no match means the
+ * model is describing code that is not there, and a plausible line number
+ * attached to a claim about absent code is worse than no finding at all.
+ *
+ * Refusals are returned alongside the survivors rather than thrown, so the
+ * receipt still gets written and the operator can see both how many findings
+ * the model produced and how many were unlocatable.
+ */
+pub fn anchor_review_findings(
+  fs: HarnessFs,
+  diff: string,
+  findings: list<ReviewFinding>,
+  sources: list<ReviewAnchorSource> = [],
+) -> AnchoredReviewFindings {
+  const diff_lines = diff_line_index(diff)
+  let anchored: list<ReviewFinding> = []
+  let rejected: list<ReviewFindingRejection> = []
+  for finding in findings {
+    // Refused first, and returned for correction rather than dropped. A
+    // finding with no usable slug is a real defect the reviewer found; what it
+    // lacks is a name that will still be recognizable on the next head.
+    const rule_refusal = review_rule_refusal(finding.rule)
+    if rule_refusal != "" {
+      rejected = rejected
+        + [
+          ReviewFindingRejection {
+            file: finding.file,
+            quote: finding.quote,
+            claim: finding.claim,
+            reason: rule_refusal,
+          },
+        ]
+      continue
+    }
+    const witness_refusal: string = change_witness_refusal(diff_lines, finding.attribution.change)
+    const change_verified: bool = witness_refusal == ""
+    if finding.blocking && finding.attribution.cause == "change_caused" && !change_verified {
+      rejected = rejected
+        + [
+          ReviewFindingRejection {
+            file: finding.file,
+            quote: finding.quote,
+            claim: finding.claim,
+            reason: "a change-caused blocker must cite the edit that caused it: ${witness_refusal}",
+          },
+        ]
+      continue
+    }
+    const resolved = anchor_quote(
+      fs,
+      diff_lines,
+      finding.file,
+      finding.quote,
+      finding.line,
+      sources,
+    )
+    if !resolved.found {
+      rejected = rejected
+        + [
+          ReviewFindingRejection {
+            file: finding.file,
+            quote: finding.quote,
+            claim: finding.claim,
+            reason: resolved.reason,
+          },
+        ]
+      continue
+    }
+    const contract = review_contract_refusal(fs, diff_lines, finding.contract)
+    const instances = contract != "" ? {
+      instances: [],
+      refusal: contract,
+    } : anchor_finding_instances(fs, diff_lines, finding, resolved.line, sources)
+    if instances.refusal != "" {
+      rejected = rejected
+        + [
+          ReviewFindingRejection {
+            file: finding.file,
+            quote: finding.quote,
+            claim: finding.claim,
+            reason: instances.refusal,
+          },
+        ]
+      continue
+    }
+    anchored = anchored
+      + [
+        ReviewFinding {
+          file: finding.file,
+          line: resolved.line,
+          rule: finding.rule,
+          distinct_from: finding.distinct_from,
+          claim: finding.claim,
+          severity: finding.severity,
+          evidence_command: finding.evidence_command,
+          verified: finding.verified,
+          verification: finding.verification,
+          verification_reason: finding.verification_reason,
+          evidence_kind: finding.evidence_kind,
+          evidence_exit: finding.evidence_exit,
+          side_channel_denials: finding.side_channel_denials,
+          ci_check: finding.ci_check,
+          tradeoff: finding.tradeoff,
+          contradicts_claim: finding.contradicts_claim,
+          quote: finding.quote,
+          instances: instances.instances,
+          blocking: finding.blocking,
+          evidence_gate: finding.evidence_gate,
+          attribution: ReviewFindingAttribution {
+            cause: finding.attribution.cause,
+            reason: finding.attribution.reason,
+            evidence: finding.attribution.evidence,
+            change: finding.attribution.change,
+            change_verified: change_verified,
+          },
+          regression: finding.regression,
+          contract: finding.contract,
+        },
+      ]
+  }
+  return AnchoredReviewFindings {findings: anchored, rejected: rejected}
+}

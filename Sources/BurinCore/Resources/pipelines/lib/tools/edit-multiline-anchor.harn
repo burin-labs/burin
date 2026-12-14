@@ -1,0 +1,137 @@
+// lib/tools/edit-multiline-anchor.harn
+//
+// Anchor resolution helpers shared by the edit dispatcher: rendering ambiguous
+// single-line candidates, and resolving a MULTI-LINE anchor (the exact current
+// text of a 2+-line span) to a concrete insertion line. Split out of
+// edit-dispatch to keep that file under its length ratchet; this is a leaf
+// module (imports only index/edit), so the dispatcher imports it without a cycle.
+import { leading_whitespace } from "../index/edit"
+
+/**
+ * Render ambiguous-anchor candidate lines WITH their content (and 1-based line
+ * number) so a weak model can disambiguate by picking a line number, instead
+ * of retrying the same ambiguous anchor turn after turn. Bare line numbers
+ * alone ("matched lines 12, 45, 78") give the model nothing to choose between.
+ */
+pub fn render_anchor_candidate_lines(text: string, candidate_lines: list) -> string {
+  const lines = text.split("\n")
+  let rendered: list = []
+  for c in candidate_lines {
+    const n = to_int(c) ?? 0
+    if n >= 1 && n <= len(lines) {
+      rendered = rendered + ["  L${to_string(n)}: ${(lines[n - 1] ?? "").trim()}"]
+    }
+  }
+  return join(rendered, "\n")
+}
+
+/**
+ * Resolve a MULTI-LINE anchor (the exact current text of a 2+-line span, the
+ * commonest test-authoring shape: anchor the closing lines of the last test to
+ * add a suite after them) to the block's 1-based first/last lines. Matching is
+ * per-line whitespace-tolerant (each file line compared trimmed), mirroring the
+ * single-line path and surviving the caller's outer `.trim()` of the anchor.
+ *
+ * Returns `{line, first_line, indent, candidates}` where `line` is the block's
+ * LAST line (the insert_after target) and `first_line` its first (the
+ * replace/delete-range and insert_before target): a unique hit yields both,
+ * `line == -2` reports ambiguity (candidates = each block's first line), and
+ * `line == -1` means no match. Keeps the same sentinel vocabulary as
+ * `resolve_line_anchor` so callers branch identically.
+ */
+pub fn resolve_multiline_anchor(text: string, anchor: string) -> dict {
+  const anchor_lines = anchor.split("\n")
+  const width = len(anchor_lines)
+  if width < 2 {
+    return {line: -1, first_line: -1, indent: "", candidates: []}
+  }
+  let needle_trimmed: list = []
+  for a in anchor_lines {
+    needle_trimmed = needle_trimmed + [a.trim()]
+  }
+  const lines = text.split("\n")
+  const total = len(lines)
+  let hits: list = []
+  let start: int = 0
+  while start + width <= total {
+    let matched: bool = true
+    let k: int = 0
+    while k < width {
+      if (lines[start + k] ?? "").trim() != needle_trimmed[k] {
+        matched = false
+        break
+      }
+      k = k + 1
+    }
+    if matched {
+      hits = hits
+        + [
+          {
+            first_line: start + 1,
+            last_line: start + width,
+            indent: leading_whitespace(lines[start] ?? ""),
+          },
+        ]
+    }
+    start = start + 1
+  }
+  if len(hits) == 1 {
+    const h = hits[0]
+    return {line: h.last_line, first_line: h.first_line, indent: h.indent, candidates: []}
+  }
+  if len(hits) > 1 {
+    let candidate_lines: list = []
+    for h in hits {
+      candidate_lines = candidate_lines + [h.first_line]
+    }
+    return {line: -2, first_line: -2, indent: "", candidates: candidate_lines}
+  }
+  return {line: -1, first_line: -1, indent: "", candidates: []}
+}
+
+/**
+ * Plan how a multi-line anchor resolves for a range action. Returns either
+ * `{error}` (a ready-to-return rejection sentence) or `{insert_line, indent}`
+ * for a unique block. Scoped to the additive inserts (insert_after /
+ * insert_before, the gated shape); replace/delete over a multi-line span keep
+ * asking for explicit ranges so a splice is never guessed at.
+ */
+pub fn multiline_anchor_plan(action: string, original_text: string, anchor: string) -> dict {
+  if action != "insert_after" && action != "insert_before" {
+    return {
+      error:
+        "Error: multi-line anchor in this edit is only auto-resolved for insert_after/insert_before. For a multi-line replace/delete span, pass explicit range_start/range_end, or use exact_patch with old_string copied from the current file.",
+    }
+  }
+  if original_text == "" {
+    return {
+      error:
+        "Error: multi-line anchor '${anchor.split("\n")[0] ?? ""}...' did not match any block — the file is empty or missing. Re-read it and pass range_start, or use create for a new file.",
+    }
+  }
+  const ml = resolve_multiline_anchor(original_text, anchor)
+  if ml.line == -2 {
+    const rendered = render_anchor_candidate_lines(original_text, ml.candidates ?? [])
+    const where = if rendered != "" {
+      " Matching blocks start at:\n${rendered}"
+    } else {
+      ""
+    }
+    return {
+      error:
+        "Error: multi-line anchor matched ${to_string(len(ml.candidates ?? []))} blocks. Target ONE by passing its first line as range_start.${where}",
+    }
+  }
+  if ml.line == -1 {
+    return {
+      error:
+        "Error: multi-line anchor did not match any block. Anchors must be copied verbatim from the CURRENT file — re-read it and copy an exact span, or pass an explicit range_start.",
+    }
+  }
+  const insert_line = if action == "insert_after" {
+    ml.line
+  } else {
+    ml.first_line
+  }
+  return {insert_line: insert_line, indent: to_string(ml.indent ?? "")}
+}

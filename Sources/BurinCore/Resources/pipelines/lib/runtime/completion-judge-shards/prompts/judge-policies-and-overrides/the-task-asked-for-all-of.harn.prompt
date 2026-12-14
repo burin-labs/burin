@@ -1,0 +1,4 @@
+{{ cue }}
+
+The task asked for ALL of these — re-read each and confirm your change actually addresses it (a single un-handled requirement is the usual reason verify is still red):
+{{ lines }}

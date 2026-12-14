@@ -1,0 +1,1 @@
+This is a RUNTIME test-assertion failure, not a compile error — the code built and a test then failed. If you authored or edited a test, its data/fixture, or expected values recently, re-read THAT content: a wrong expected value or malformed fixture fails the same way as a real bug. Decide whether the test (its inputs/expectations) or the code under test is wrong before editing.

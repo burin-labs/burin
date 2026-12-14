@@ -1,0 +1,140 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  fresh_tool_outcome_test_session,
+  tool_outcome_event_router,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+import { verify_cadence_of } from "../../pipelines/lib/runtime/workflow/verify-cadence"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import { burin_tool_caller } from "../../pipelines/lib/tools/middleware"
+import { run_dispatch_result } from "../../pipelines/lib/tools/run-dispatch-result"
+import { handler_run_result } from "../../pipelines/lib/tools/surface-run-result"
+
+pipeline test_failed_verification_allows_a_coherent_multifile_repair(harness: Harness) {
+  const sid = "cadence_multifile_repair"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {session_id: sid, verify_command: "cargo test --workspace"},
+            repeat: true,
+          },
+        ],
+        { _ ->
+          tool_outcome_event_router(
+            harness,
+            sid,
+            {
+              type: "tool_call",
+              tool_call_id: "red",
+              tool_name: "verify",
+              kind: "execute",
+              raw_input: {},
+            },
+          )
+          tool_outcome_event_router(
+            harness,
+            sid,
+            {
+              type: "tool_call_update",
+              tool_call_id: "red",
+              tool_name: "verify",
+              status: "completed",
+              raw_output: handler_run_result(
+                run_dispatch_result(
+                  "Command failed (exit 101): cargo test --workspace\nunresolved import Span",
+                  {status: "completed", exit_code: 101},
+                  "cargo test --workspace",
+                ),
+              ),
+            },
+          )
+          assert(
+            verify_cadence_of(harness.runtime, sid).redVerifyOpen,
+            "the failed verifier must be observed",
+          )
+          const caller = burin_tool_caller(
+            harness,
+            {audit_sink: nil, telemetry_sink: nil, redactor: nil, summary_renderer: nil},
+          )
+          for n in [1, 2, 3, 4, 5] {
+            const path = path_join(dir, "reference_${n}.txt")
+            const args = {
+              action: "create",
+              path: path,
+              content: "TextSpan\n",
+              reason: "Finish the related rename sites.",
+            }
+            const call_id = "repair_${n}"
+            tool_outcome_event_router(
+              harness,
+              sid,
+              {
+                type: "tool_call",
+                tool_call_id: call_id,
+                tool_name: "edit",
+                kind: "edit",
+                raw_input: args,
+              },
+            )
+            let executed = false
+            const result = caller(
+              {
+                tool_name: "edit",
+                tool_args: args,
+                call_id: call_id,
+                declared_executor: "harn",
+                schema: nil,
+                description: "",
+                turn: {iteration: n, session_id: sid},
+              },
+              { call ->
+                executed = true
+                const body = agent_edit(harness, call.tool_args)
+                return {ok: true, result: body, rendered_result: body, mutation_status: "applied"}
+              },
+            )
+            assert(
+              executed && result.ok == true,
+              "repair ${n} must reach the real edit executor: ${to_string(result)}",
+            )
+            assert(
+              harness.fs.read_text(path) == "TextSpan\n",
+              "repair ${n} must actually write its file",
+            )
+            if n >= 3 {
+              assert(
+                result.rendered_result.contains("The last verification failed.")
+                  && !result.rendered_result.contains("{%")
+                  && result.rendered_result.contains("Further edits remain available"),
+                "the reminder must report the failure without blocking its repair",
+              )
+            }
+            tool_outcome_event_router(
+              harness,
+              sid,
+              {
+                type: "tool_call_update",
+                tool_call_id: call_id,
+                tool_name: "edit",
+                status: "completed",
+                raw_output: {text: result.rendered_result},
+              },
+            )
+          }
+          const state = verify_cadence_of(harness.runtime, sid)
+          assert(
+            state.editsTotal == 5 && state.redVerifyOpen && state.verifyRuns == 1,
+            "allowing repairs must not invent a successful verification: ${to_string(state)}",
+          )
+        },
+      )
+    },
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}

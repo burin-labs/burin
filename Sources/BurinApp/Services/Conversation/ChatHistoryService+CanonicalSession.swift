@@ -1,0 +1,403 @@
+//
+//  ChatHistoryService+CanonicalSession.swift
+//  burin
+//
+//  Harn canonical session client, timeline hydration, and feedback append.
+//
+
+import Foundation
+import os
+import BurinCore
+
+extension ChatHistoryService {
+    private enum CanonicalHistoryAuthority {
+        case loading
+        case available(HarnCanonicalHistoryBoundaries)
+        case unavailable
+    }
+
+    struct BindingContext: Sendable {
+        let conversationID: UUID
+        let projectRoot: String
+    }
+
+    func activeBindingContext() -> BindingContext? {
+        guard let projectRoot, let activeConversationId,
+              conversations.contains(where: { $0.id == activeConversationId }) else { return nil }
+        return BindingContext(conversationID: activeConversationId, projectRoot: projectRoot)
+    }
+
+    /// A runtime acknowledgement adopts the draft row's canonical session.
+    /// The next turn must not depend on a SwiftUI save callback or run-view
+    /// export to discover the history the runtime has already committed.
+    func bindCanonicalSession(_ sessionID: String, to context: BindingContext) throws {
+        guard !sessionID.isEmpty, projectRoot == context.projectRoot,
+              activeConversationId == context.conversationID,
+              let index = conversations.firstIndex(where: { $0.id == context.conversationID }) else {
+            throw HarnSessionForkError.unacknowledgedSelection
+        }
+        let existing = conversations[index].history
+        guard existing.source != .harnProjection || existing.harnSessionId == sessionID else {
+            throw HarnSessionForkError.unacknowledgedSelection
+        }
+        conversations[index].history = SavedConversationHistory(
+            source: .harnProjection, harnSessionId: sessionID, workspaceRoot: context.projectRoot
+        )
+    }
+
+    /// Open a session Harn already forked from `sourceId`'s parent as a new
+    /// conversation beside it. `title` names a fork made outside REST.
+    func adoptForkedSession(
+        sourceId: UUID, parentID: String, childSessionID: String, title: String? = nil
+    ) async -> UUID? {
+        guard let projectRoot, let client = canonicalSessionClient() else {
+            chatHistoryLogger.error("Cannot open a forked session without the local Harn server")
+            return nil
+        }
+        do {
+            if let title {
+                try await client.updateCanonicalSession(sessionID: childSessionID, title: title, titlePinned: false)
+            }
+            let snapshot = try await client.fetchCanonicalSessionTimeline(sessionID: childSessionID)
+            let history = try await client.fetchCanonicalHistoryBoundaries(sessionID: childSessionID)
+            let store = HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: projectRoot, isDirectory: true))
+            let loader = canonicalSessionLoader
+            let child = try await Task.detached(priority: .userInitiated) {
+                try loader(store).first { $0.id == childSessionID }
+            }.value
+            guard self.projectRoot == projectRoot,
+                  let currentIndex = conversations.firstIndex(where: { $0.id == sourceId }),
+                  conversations[currentIndex].history.harnSessionId == parentID,
+                  let child else { return nil }
+            var fork = canonicalConversation(child, projectRoot: projectRoot)
+            fork.messages = savedMessages(from: snapshot.nodes, history: history)
+            conversations.insert(fork, at: min(currentIndex + 1, conversations.count))
+            indexConversation(fork)
+            return fork.id
+        } catch {
+            chatHistoryLogger.error(
+                "Could not open forked session \(childSessionID, privacy: .public): \(error.localizedDescription)"
+            )
+            return nil
+        }
+    }
+
+    func canonicalSessionClient() -> LocalAgentServerClient? {
+        guard let projectRoot,
+              case .success(let profile) = Result(catching: { try PrivacyProfile.loadValidated() }),
+              let state = try? ExternalHarnRuntime().loadState(for: projectRoot, requiring: profile),
+              let baseURL = state.baseURL
+        else {
+            return nil
+        }
+        return LocalAgentServerClient(baseURL: baseURL, apiKey: state.apiKey)
+    }
+
+    func appendCanonicalFeedback(
+        rating: String,
+        comment: String,
+        modelID: String,
+        messageCount: Int,
+        tokenEstimate: Int
+    ) async throws -> Int {
+        guard let activeConversationId,
+              let conversation = conversations.first(where: { $0.id == activeConversationId }),
+              let sessionID = conversation.history.harnSessionId
+        else {
+            throw LocalAgentServerError.missingField("active canonical session id")
+        }
+        guard let client = canonicalSessionClient() else {
+            throw LocalAgentServerError.transport("canonical Harn session service is unavailable")
+        }
+        let comment = CredentialSecretValueRedactor.redactValues(in: comment)
+        var payload: [String: ACPValue] = [
+            "ts": .string(ISO8601DateFormatter().string(from: Date())),
+            "session_id": .string(sessionID),
+            "source": .string("ide"),
+            "kind": .string(rating),
+            "text": .string(comment),
+            "model_id": .string(modelID),
+            "message_count": .int(messageCount),
+            "token_estimate": .int(tokenEstimate)
+        ]
+        if let nodeID = conversation.messages.last(where: {
+            $0.canonicalNodeId != nil
+        })?.canonicalNodeId {
+            payload["node_id"] = .string(nodeID)
+        }
+        let visibleText = comment.trimmedNonEmpty ?? rating
+        let annotationPayload: [String: ACPValue] = [
+            "transcript_event": .object([
+                "text": .string(visibleText),
+                "role": .string("user"),
+                "metadata": .object([
+                    "annotation_kind": .string("burin.feedback.v1"),
+                    "source": .string("ide"),
+                    "node_id": payload["node_id"] ?? .null
+                ])
+            ]),
+            "feedback": .object(payload)
+        ]
+        return try await client.appendCanonicalSessionEvent(
+            sessionID: sessionID,
+            customType: "burin.feedback.v1",
+            payload: annotationPayload
+        )
+    }
+
+    func activeCanonicalSessionID() -> String? {
+        guard let activeConversationId else { return nil }
+        return conversations.first(where: { $0.id == activeConversationId })?
+            .history.harnSessionId
+    }
+
+    func hydrateCanonicalSessionTimelines() {
+        guard let client = canonicalSessionClient(), let projectRoot else { return }
+        Task { @MainActor [weak self] in
+            await self?.hydrateCanonicalSessionTimelines(client: client, projectRoot: projectRoot)
+        }
+    }
+
+    func hydrateCanonicalSessionTimelines(client: LocalAgentServerClient, projectRoot: String) async {
+        guard self.projectRoot == projectRoot else { return }
+        let targets = conversations.compactMap { conversation -> (UUID, String)? in
+            guard conversation.history.source == .harnProjection,
+                  let sessionID = conversation.history.harnSessionId
+            else {
+                return nil
+            }
+            return (conversation.id, sessionID)
+        }
+        for (conversationID, sessionID) in targets {
+            let hydrationID = UUID()
+            canonicalTimelineHydrationIDs[conversationID] = hydrationID
+            defer {
+                if canonicalTimelineHydrationIDs[conversationID] == hydrationID {
+                    canonicalTimelineHydrationIDs.removeValue(forKey: conversationID)
+                }
+            }
+            do {
+                let snapshot = try await client.fetchCanonicalSessionTimeline(sessionID: sessionID)
+                let context = BindingContext(conversationID: conversationID, projectRoot: projectRoot)
+                // Display the fetched transcript before waiting for optional
+                // rewind authority. A boundary outage must not hide history.
+                guard applyCanonicalTimeline(snapshot, to: context, sessionID: sessionID,
+                                             hydrationID: hydrationID, authority: .loading) else { continue }
+                do {
+                    let history = try await client.fetchCanonicalHistoryBoundaries(sessionID: sessionID)
+                    _ = applyCanonicalTimeline(snapshot, to: context, sessionID: sessionID,
+                                               hydrationID: hydrationID, authority: .available(history))
+                } catch {
+                    _ = applyCanonicalTimeline(snapshot, to: context, sessionID: sessionID,
+                                               hydrationID: hydrationID, authority: .unavailable)
+                    chatHistoryLogger.warning(
+                        "Harn rewind metadata unavailable for \(sessionID, privacy: .public): \(error.localizedDescription)"
+                    )
+                }
+            } catch {
+                chatHistoryLogger.error(
+                    "Failed to load Harn timeline for \(sessionID, privacy: .public): \(error.localizedDescription)"
+                )
+            }
+        }
+    }
+
+    private func applyCanonicalTimeline(
+        _ snapshot: LocalAgentSessionTimelineSnapshot,
+        to context: BindingContext,
+        sessionID: String,
+        hydrationID: UUID,
+        authority: CanonicalHistoryAuthority
+    ) -> Bool {
+        guard !Task.isCancelled, projectRoot == context.projectRoot,
+              canonicalTimelineHydrationIDs[context.conversationID] == hydrationID,
+              let index = conversations.firstIndex(where: { $0.id == context.conversationID }),
+              conversations[index].history.harnSessionId == sessionID else { return false }
+        let previous = conversations[index].messages
+        switch authority {
+        case .loading:
+            conversations[index].messages = pendingCanonicalMessages(from: snapshot.nodes, previous: previous)
+        case .available(let history):
+            conversations[index].messages = savedMessages(from: snapshot.nodes, history: history)
+        case .unavailable:
+            conversations[index].messages = savedMessages(from: snapshot.nodes)
+        }
+        conversations[index].messages = Self.carryingDisplayText(conversations[index].messages, from: previous)
+        if SessionTitleNaming.isPlaceholder(conversations[index].title),
+           let title = titleFromTimeline(snapshot.nodes) {
+            conversations[index].title = title
+        }
+        indexConversation(conversations[index])
+        canonicalTimelineHydrations.send(context)
+        return true
+    }
+
+    /// Harn's timeline holds the full prompt of a host-composed turn but not the
+    /// action label the bubble shows, so a rebuilt row takes the label of a
+    /// cached row with the same prompt. Each label is used once, in order.
+    static func carryingDisplayText(_ messages: [SavedMessage], from previous: [SavedMessage]) -> [SavedMessage] {
+        var labels: [String: [String]] = [:]
+        for message in previous where message.kind == "user" {
+            if let label = message.displayText { labels[message.text, default: []].append(label) }
+        }
+        guard !labels.isEmpty else { return messages }
+        return messages.map { message in
+            guard message.kind == "user", message.displayText == nil,
+                  let label = labels[message.text]?.first else { return message }
+            labels[message.text]?.removeFirst()
+            var labeled = message
+            labeled.displayText = label
+            return labeled
+        }
+    }
+
+    private func pendingCanonicalMessages(
+        from nodes: [LocalAgentSessionTimelineNode], previous: [SavedMessage]
+    ) -> [SavedMessage] {
+        let priorMessages = previous.reduce(into: [UUID: SavedMessage]()) { $0[$1.id] = $1 }
+        let sources = nodes.reduce(into: [String: String]()) { sources, node in
+            sources[node.id] = node.links.first(where: { $0.kind == "source_event" })?.targetId
+        }
+        var messages = savedMessages(from: nodes)
+        for index in messages.indices {
+            let message = messages[index]
+            guard message.kind == "user", let nodeID = message.canonicalNodeId,
+                  let previous = priorMessages[message.id], previous.canonicalNodeId == nodeID,
+                  previous.text == message.text, previous.callerMessageId == message.callerMessageId,
+                  let anchor = previous.historyAnchor, sources[nodeID] == anchor.sourceEventId else { continue }
+            // A pending request says nothing new about authority. Reuse only
+            // the same acknowledged source.
+            messages[index].historyAnchor = anchor
+        }
+        return messages
+    }
+
+    func savedMessages(
+        from nodes: [LocalAgentSessionTimelineNode],
+        history: HarnCanonicalHistoryBoundaries? = nil
+    ) -> [SavedMessage] {
+        let anchors = canonicalHistoryAnchors(history)
+        return nodes.sorted { $0.order < $1.order }.compactMap { node in
+            let attributes = node.attributes.objectValue ?? [:]
+            let occurredAt = Date(
+                timeIntervalSince1970: Double(node.occurredAtMs ?? 0) / 1_000
+            )
+            let startedAt = node.startMs.map { Date(timeIntervalSince1970: Double($0) / 1_000) } ?? occurredAt
+            let role = attributes["role"]?.stringValue
+            if node.category == "tool" {
+                let input = Self.compactHarnACPValue(attributes["input"])
+                let output = Self.compactHarnACPValue(attributes["output"])
+                let isError = attributes["isError"]?.boolValue == true
+                    || node.status == "failed"
+                return SavedMessage(
+                    id: canonicalStableUUID(for: node.id),
+                    kind: "tool",
+                    text: node.name,
+                    origin: "harn",
+                    stream: "activity",
+                    toolName: node.name,
+                    toolInput: input,
+                    toolInputJson: input,
+                    toolResult: output,
+                    toolEndedAt: occurredAt,
+                    isToolError: isError,
+                    timestamp: startedAt,
+                    canonicalNodeId: node.id,
+                    canonicalParentId: node.parentId,
+                    canonicalStatus: node.status,
+                    canonicalReferenceIds: node.references.compactMap(\.id),
+                    canonicalLinkTargets: node.links.compactMap(\.targetId)
+                )
+            }
+            let kind: String
+            let origin: String
+            let stream: String
+            switch (node.category, role) {
+            case ("message", "user"):
+                kind = "user"
+                origin = "ide_user"
+                stream = "conversation"
+            case ("message", "assistant"):
+                kind = "assistant"
+                origin = "agent"
+                stream = "conversation"
+            case ("plan", _):
+                kind = "planner_plan"
+                origin = "harn"
+                stream = "conversation"
+            default:
+                // Unknown Harn semantic nodes stay inspectable in debug.
+                kind = "thinking"
+                origin = "harn"
+                stream = "internal_debug"
+            }
+            let historyAnchor = canonicalHistoryAnchor(for: node, anchors: anchors)
+            let callerMessageId = canonicalCallerMessageID(for: node)
+            return SavedMessage(
+                id: canonicalStableUUID(for: node.id),
+                kind: kind,
+                text: node.name,
+                origin: origin,
+                stream: stream,
+                isToolError: false,
+                timestamp: occurredAt,
+                canonicalNodeId: node.id,
+                canonicalParentId: node.parentId,
+                canonicalStatus: node.status,
+                canonicalReferenceIds: node.references.compactMap(\.id),
+                canonicalLinkTargets: node.links.compactMap(\.targetId),
+                historyAnchor: historyAnchor,
+                callerMessageId: callerMessageId,
+                userTurnContent: role == "user"
+                    ? attributes["raw_message"]?["content"].flatMap(UserTurnContent.init(canonicalContent:))
+                    : nil
+            )
+        }
+    }
+
+    private func canonicalHistoryAnchors(_ history: HarnCanonicalHistoryBoundaries?) -> [String: HarnHistoryAnchor] {
+        Dictionary(grouping: history?.positions ?? [], by: \.sourceEventId).compactMapValues { positions in
+            guard positions.count == 1, let position = positions.first else { return nil }
+            return HarnHistoryAnchor(sessionId: position.originSessionId, sourceEventId: position.sourceEventId)
+        }
+    }
+
+    private func canonicalHistoryAnchor(
+        for node: LocalAgentSessionTimelineNode, anchors: [String: HarnHistoryAnchor]
+    ) -> HarnHistoryAnchor? {
+        guard node.category == "message",
+              let source = node.links.first(where: { $0.kind == "source_event" })?.targetId else { return nil }
+        // Timeline references locate this branch's copied record. Harn's typed
+        // boundaries preserve the original acknowledgement through every fork.
+        return anchors[source]
+    }
+
+    // Preserve correlation across reload/fork without treating a caller's
+    // arbitrary identifier as a unique native row or checkpoint authority.
+    private func canonicalCallerMessageID(for node: LocalAgentSessionTimelineNode) -> String? {
+        guard node.category == "message",
+              node.attributes.objectValue?["role"]?.stringValue == "user",
+              let callerID = node.links.first(where: { $0.kind == "message" })?.targetId else {
+            return nil
+        }
+        return callerID
+    }
+
+    func titleFromTimeline(
+        _ nodes: [LocalAgentSessionTimelineNode]
+    ) -> String? {
+        nodes.first {
+            $0.category == "message"
+                && $0.attributes.objectValue?["role"]?.stringValue == "user"
+        }?.name.trimmedNonEmpty.map { String($0.prefix(80)) }
+    }
+
+    static func compactHarnACPValue(_ value: HarnACPValue?) -> String? {
+        guard let value else { return nil }
+        if let string = value.stringValue {
+            return string.trimmedNonEmpty
+        }
+        guard let data = try? JSONEncoder().encode(value) else { return nil }
+        return String(data: data, encoding: .utf8)?.trimmedNonEmpty
+    }
+}

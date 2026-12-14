@@ -1,0 +1,14 @@
+{
+  "monitors": {
+    "github.main_red": {
+      "handling": "note",
+      "owner": "Control, the fleet coordinator,",
+      "instructions": "Before you push, check whether your own branch touches the failing job; if it does, tell control which change and why."
+    },
+    "github.open_pull_requests": {
+      "handling": "note",
+      "owner": "Control",
+      "instructions": "Finish and ship your current pull request before opening another."
+    }
+  }
+}

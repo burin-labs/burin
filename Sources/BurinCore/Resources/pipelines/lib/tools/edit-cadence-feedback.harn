@@ -1,0 +1,23 @@
+import { active_session_goal_id, active_session_verify_command } from "../agent/session_goal"
+import { verify_cadence_gate_feedback } from "../runtime/workflow/verify-cadence"
+import "../types/edit-dispatch"
+
+/** Project a due cadence checkpoint onto one committed edit result. */
+pub fn edit_result_with_verify_cadence_feedback(
+  harness: Harness,
+  result: EditDispatchResult,
+) -> EditDispatchResult {
+  if result.edit_outcome.mutation_status != "applied" {
+    return result
+  }
+  const session_id = active_session_goal_id(pick(harness, ["env", "agent"]))
+  if !session_id
+    || active_session_verify_command(pick(harness, ["env", "agent"]), session_id) == "" {
+    return result
+  }
+  const feedback = verify_cadence_gate_feedback(pick(harness, ["runtime", "fs"]), session_id)
+  if !feedback {
+    return result
+  }
+  return result + {text: result.text + feedback}
+}

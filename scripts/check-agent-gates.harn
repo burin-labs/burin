@@ -1,0 +1,50 @@
+import { AgentGateRegistry, agent_gate_audit, agent_gate_reads } from "std/dev/agent_gates"
+
+fn flag_constant_aliases(harness: Harness, registry: AgentGateRegistry) -> dict<string, string> {
+  const scope = registry.scopes.find(
+    fn(scope) { return scope.id == "burin-flag-constant-literals" },
+  )
+  if scope == nil {
+    throw "agent gate registry: missing flag constant scope"
+  }
+  const reads = agent_gate_reads(
+    pick(harness, ["ast", "fs", "process"]),
+    registry
+      + {
+        scopes: [scope],
+        binding_scopes: [],
+        binding_scope_files: [],
+        name_aliases: {},
+        name_prefixes: [],
+      },
+  )
+  let aliases: dict<string, string> = {}
+  for read in reads {
+    if aliases[read.reader] != nil && aliases[read.reader] != read.name {
+      throw "agent gate registry: conflicting flag constant ${read.reader}"
+    }
+    aliases[read.reader] = read.name
+  }
+  return aliases
+}
+
+fn main(harness: Harness) {
+  const scope = json_parse(harness.fs.read_text("scripts/config/gate-read-scope.json"))
+  const registry = scope.gates["check-agent-gates"].files.registry
+  const config = schema_expect(
+    json_parse(harness.fs.read_text(registry)),
+    schema_of(AgentGateRegistry),
+  )
+  const capabilities = pick(harness, ["fs", "ast", "process"])
+  const aliases = flag_constant_aliases(harness, config)
+  if contains(argv, "--write") {
+    harness.fs.write_text(registry, json_stringify_pretty(config + {name_aliases: aliases}) + "\n")
+  } else if config.name_aliases != aliases {
+    throw "agent gate registry: stale flag constant aliases; run pnpm run docs:agent-gates"
+  }
+  const report = agent_gate_audit(capabilities, registry, contains(argv, "--write"))
+  harness.stdio.println(json_stringify(report))
+  if report.pending > 0 {
+    throw "agent gate registry: unregistered reads or stale projections"
+  }
+}

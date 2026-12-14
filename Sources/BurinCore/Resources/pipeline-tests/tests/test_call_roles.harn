@@ -1,0 +1,163 @@
+import { mem_cache } from "std/cache"
+import { with_llm_mocks } from "std/testing"
+import {
+  AGENT_MAIN_CALL_ROLE,
+  STRUCTURED_CALL_ROLE,
+  TASK_DIFFICULTY_CALL_ROLE,
+  burin_call_roles,
+  with_call_role,
+} from "../../pipelines/lib/runtime/call-roles"
+import { cached_structured_call } from "../../pipelines/lib/runtime/llm-caller"
+
+fn probe_schema() -> dict {
+  return {type: "object", properties: {class: {type: "string"}}}
+}
+
+fn mock_opts() -> dict {
+  return {provider: "mock", model: "mock", cache: {disable: true}}
+}
+
+/**
+ * The role a Burin auxiliary call declares must never be one Harn assigns to a
+ * main agent turn or to the shared fallback bucket. Those two values are what
+ * make a sub-call indistinguishable from narration (bc#5565) and let it draw
+ * from the main-turn fixture queue (bc#4969); a Burin role that collided with
+ * either would reintroduce both defects while looking correctly declared.
+ */
+pipeline test_burin_call_roles_never_collide_with_harn_roles() {
+  const roles = burin_call_roles()
+  assert(len(roles) > 0, "the registry must not be empty")
+  let seen = {}
+  for role in roles {
+    assert(trim(role) != "", "every role must be a non-empty string")
+    assert(
+      role != AGENT_MAIN_CALL_ROLE && role != "default" && role != "unattributed",
+      "Burin role ${role} collides with a Harn-assigned bucket",
+    )
+    assert(
+      role.starts_with("burin."),
+      "Burin role ${role} must sit in the burin. namespace so a reader can tell host roles from Harn's",
+    )
+    assert(seen[role] == nil, "duplicate role ${role}: two call sites would share one bucket")
+    seen = seen + {[role]: true}
+  }
+}
+
+/**
+ * Harn resolves `call_role` and `mock_scope` from one option and THROWS when
+ * the two disagree. A default must therefore read both before deciding, or it
+ * would hand a conflicting `call_role` to any caller that set only
+ * `mock_scope` and turn a missing label into a runtime failure.
+ */
+pipeline test_with_call_role_defers_to_either_declared_key() {
+  const declared_role = with_call_role({call_role: "burin.custom"}, STRUCTURED_CALL_ROLE)
+  assert(
+    declared_role.call_role == "burin.custom",
+    "an explicit call_role must win got ${to_string(declared_role.call_role)}",
+  )
+  const declared_scope = with_call_role({mock_scope: "burin.custom"}, STRUCTURED_CALL_ROLE)
+  assert(
+    declared_scope?.call_role == nil,
+    "a caller that set only mock_scope must be left alone, not given a conflicting call_role",
+  )
+  const undeclared = with_call_role({provider: "mock"}, STRUCTURED_CALL_ROLE)
+  assert(
+    undeclared.call_role == STRUCTURED_CALL_ROLE,
+    "an undeclared call must take the default got ${to_string(undeclared.call_role)}",
+  )
+  const blank = with_call_role({call_role: "   "}, STRUCTURED_CALL_ROLE)
+  assert(
+    blank.call_role == STRUCTURED_CALL_ROLE,
+    "a whitespace-only role is not a declaration got ${to_string(blank.call_role)}",
+  )
+}
+
+/**
+ * The stamp must survive Burin's own `llm_caller` wrapper and reach the
+ * provider dispatch, not just sit in an options dict. `llm_mock_calls()`
+ * reports the scope each call actually requested at dispatch, and Harn resolves
+ * that scope from the same field it stamps on the transcript, so this observes
+ * the served value rather than the intent.
+ */
+pipeline test_structured_seam_stamps_the_served_call(harness: Harness) {
+  with_llm_mocks(
+    harness.llm,
+    [{match: "*", text: "{\"class\":\"bounded_cheap\"}"}],
+    { _ ->
+      const _ = cached_structured_call(
+        harness,
+        "difficulty",
+        probe_schema(),
+        with_call_role(mock_opts(), TASK_DIFFICULTY_CALL_ROLE),
+      )
+      const scopes = harness.llm.mock_calls().map({ call -> to_string(call?.mock_scope) }).to_list()
+      assert(len(scopes) > 0, "the classifier call must reach the mock provider")
+      assert(
+        scopes[0] == TASK_DIFFICULTY_CALL_ROLE,
+        "the declared role must reach dispatch got ${scopes[0]}",
+      )
+      for scope in scopes {
+        assert(
+          scope != AGENT_MAIN_CALL_ROLE,
+          "no structured call may present as a main agent turn got ${json_stringify(scopes)}",
+        )
+      }
+    },
+  )
+}
+
+/**
+ * A call site that declares nothing still must not land in the shared bucket.
+ * This is the guard for the 21st call site somebody adds without reading this
+ * file: it degrades to a coarse Burin role, never to `default`.
+ */
+pipeline test_structured_seam_defaults_an_undeclared_call(harness: Harness) {
+  with_llm_mocks(
+    harness.llm,
+    [{match: "*", text: "{\"class\":\"bounded_cheap\"}"}],
+    { _ ->
+      const _ = cached_structured_call(harness, "undeclared", probe_schema(), mock_opts())
+      const scopes = harness.llm.mock_calls().map({ call -> to_string(call?.mock_scope) }).to_list()
+      assert(len(scopes) > 0, "the undeclared call must reach the mock provider")
+      assert(
+        scopes[0] == STRUCTURED_CALL_ROLE,
+        "an undeclared structured call must take the seam default got ${scopes[0]}",
+      )
+    },
+  )
+}
+
+/**
+ * The role labels who asked, not what was asked, so it must not participate in
+ * the structured-call cache key. If it did, declaring roles across the call
+ * sites would have silently invalidated every entry already in the store.
+ */
+pipeline test_declaring_a_role_does_not_change_the_cache_key(harness: Harness) {
+  const store = mem_cache({namespace: "test-call-roles-" + harness.random.uuid()})
+  with_llm_mocks(
+    harness.llm,
+    [{match: "*", text: "{\"class\":\"bounded_cheap\"}"}],
+    { _ ->
+      const base = {provider: "mock", model: "mock", cache: {store: store}}
+      const first = cached_structured_call(
+        harness,
+        "same prompt",
+        probe_schema(),
+        with_call_role(base, TASK_DIFFICULTY_CALL_ROLE),
+      )
+      assert(first?.ok, "the first call must succeed to seed the cache")
+      const before = len(harness.llm.mock_calls())
+      const second = cached_structured_call(
+        harness,
+        "same prompt",
+        probe_schema(),
+        with_call_role(base, STRUCTURED_CALL_ROLE),
+      )
+      assert(second?.ok, "the second call must succeed")
+      assert(
+        len(harness.llm.mock_calls()) == before,
+        "a different role on an identical prompt must still hit the cache",
+      )
+    },
+  )
+}

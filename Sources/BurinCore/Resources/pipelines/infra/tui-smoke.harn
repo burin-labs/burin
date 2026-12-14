@@ -1,0 +1,585 @@
+// Deterministic real-terminal smoke for the compiled Burin TUI.
+//
+// This pipeline is infrastructure, not an agent behavior path. It runs only
+// when invoked explicitly with an unrestricted trusted Harn host. The caller
+// supplies the compiled binary and checked-in mock fixture; all child state is
+// isolated under a temporary root and the terminal session is always reaped.
+import { pipeline_input, pipeline_result } from "../lib/runtime/one-shot"
+
+const DEFAULT_TIMEOUT_MS = 30000
+
+const QUIET_MS = 150
+
+// The first turn compiles the agent pipeline inside a debug binary: about 25 s
+// on an idle host and several times that on a busy runner. Measured in time,
+// not polling rounds, because a round's length depends on how often the
+// spinner repaints. Inside the CI step's timeout.
+const REPLY_BUDGET_MS = 240000
+
+// The first line the product prints when this machine cannot install the OS
+// confinement that the agent's commands run under. The sandbox is on by
+// default, so the run refuses before the TUI ever renders.
+//
+// Matched on one row, not across the wrap: the capture is 100 columns wide and
+// the full sentence is split mid-word.
+const SANDBOX_REFUSAL_MARKER = "This machine cannot provide the sandbox"
+
+// The first-run destination question. This smoke has no hosted route (a mock
+// model, no account, no provider key), so the shared first-run contract asks
+// nothing about it and requests stay on the device without a saved choice.
+const DESTINATION_QUESTION = "Where should model requests run"
+
+fn read_config(fs: HarnessFs, config_path: string) -> dict {
+  if !fs.exists(config_path) {
+    return {}
+  }
+  return json_parse(fs.read_text(config_path) ?? "") ?? {}
+}
+
+fn require_no_saved_destination(fs: HarnessFs, config_path: string, stage: string) -> dict {
+  const config = read_config(fs, config_path)
+  if config?.privacy != nil {
+    throw "TUI smoke ${stage}: a privacy choice was saved without anyone choosing one"
+  }
+  return config
+}
+
+fn named_key(name: string) -> dict {
+  return {type: "key", key: {kind: "named", name: name}}
+}
+
+fn screen_text(capture: dict) -> string {
+  return (capture?.text_rows ?? []).join("\n")
+}
+
+fn capture_screen(terminal: HarnessTerminalSession, session_id: string) -> dict {
+  return terminal.capture({session_id: session_id})
+}
+
+fn send_events(
+  terminal: HarnessTerminalSession,
+  session_id: string,
+  events: list,
+  settled: fn(string) -> bool = { _ -> true },
+) -> dict {
+  const before = capture_screen(terminal, session_id)
+  terminal.send_keys({session_id: session_id, events: events})
+  terminal.wait_idle(
+    {
+      session_id: session_id,
+      after_revision: before.revision,
+      quiet_ms: QUIET_MS,
+      timeout_ms: DEFAULT_TIMEOUT_MS,
+    },
+  )
+  // A loaded host can paint one keystroke batch across several frames with a
+  // quiet gap between them, so the first idle screen may be partial. Keep
+  // re-capturing until the expected screen appears or the budget runs out; the
+  // caller's assertion then reports the last screen.
+  let capture = capture_screen(terminal, session_id)
+  for _ in range(0, 40) {
+    if settled(screen_text(capture)) {
+      return capture
+    }
+    try {
+      terminal.wait_idle(
+        {
+          session_id: session_id,
+          after_revision: capture.revision,
+          quiet_ms: QUIET_MS,
+          timeout_ms: 500,
+        },
+      )
+    }
+    capture = capture_screen(terminal, session_id)
+  }
+  return capture
+}
+
+fn wait_for_any_text(
+  terminal: HarnessTerminalSession,
+  session_id: string,
+  needles: list,
+  stage: string,
+  scroll_on_timeout: bool = true,
+  deadline: {now_ms: fn() -> int, at_ms: int}? = nil,
+) -> dict {
+  let capture = capture_screen(terminal, session_id)
+  // Prefer polling over "idle-or-fail": a turn can go quiet between obs log
+  // chunks and the final assistant reply, and a buried reply under log spam
+  // leaves the screen idle without matching. Re-capture through the budget
+  // instead of treating the first quiet timeout as stage failure.
+  let round = 0
+  while deadline == nil ? round < 40 : deadline.now_ms() < deadline.at_ms {
+    round = round + 1
+    const text = screen_text(capture)
+    for needle in needles {
+      if text.contains(needle) {
+        return capture
+      }
+    }
+    const waited = try {
+      terminal.wait_idle(
+        {
+          session_id: session_id,
+          after_revision: capture.revision,
+          quiet_ms: QUIET_MS,
+          timeout_ms: 2000,
+        },
+      )
+    }
+    if is_ok(waited) {
+      capture = capture_screen(terminal, session_id)
+    } else {
+      // A line-input consent prompt must never receive transcript scroll keys.
+      if scroll_on_timeout {
+        terminal.send_keys(
+          {
+            session_id: session_id,
+            events: [
+              named_key("page_down"),
+              named_key("page_down"),
+              named_key("page_down"),
+              named_key("page_down"),
+            ],
+          },
+        )
+      }
+      capture = capture_screen(terminal, session_id)
+    }
+  }
+  throw "TUI smoke ${stage}: timed out waiting for one of ${json_stringify(needles)}\n${screen_text(capture)}"
+}
+
+fn require_contains(capture: dict, needle: string, stage: string) {
+  const text = screen_text(capture)
+  if !text.contains(needle) {
+    throw "TUI smoke ${stage}: screen omitted ${json_stringify(needle)}\n${text}"
+  }
+}
+
+fn require_absent(capture: dict, needle: string, stage: string) {
+  const text = screen_text(capture)
+  if text.contains(needle) {
+    throw "TUI smoke ${stage}: screen still contains ${json_stringify(needle)}\n${text}"
+  }
+}
+
+fn require_healthy_capture(capture: dict, stage: string) {
+  if capture?.schema_version != 1 {
+    throw "TUI smoke ${stage}: unexpected terminal capture schema"
+  }
+  if capture?.parser_errors != 0 || capture?.reader_error != nil {
+    throw "TUI smoke ${stage}: terminal parser/reader error\n${json_stringify(capture)}"
+  }
+  if !capture?.alternate_screen || capture?.status?.state != "running" {
+    throw "TUI smoke ${stage}: TUI is not running in the alternate screen\n${json_stringify(capture)}"
+  }
+}
+
+fn ctrl(character: string) -> dict {
+  return {type: "key", key: {kind: "character", value: character}, modifiers: ["ctrl"]}
+}
+
+fn enter() -> dict {
+  return {type: "key", key: {kind: "named", name: "enter"}}
+}
+
+pipeline tui_smoke(harness: Harness) {
+  const input = pipeline_input(harness.env) ?? {}
+  const binary = to_string(input?.binary ?? "")
+  const mode_pipeline = to_string(input?.mode_pipeline ?? "")
+  const mock_fixture = to_string(input?.mock_fixture ?? "")
+  const harn_binary = to_string(input?.harn_binary ?? "")
+  if binary == "" || mode_pipeline == "" || mock_fixture == "" {
+    throw "TUI smoke requires binary, mode_pipeline, and mock_fixture inputs"
+  }
+  const work_root = path_join(harness.fs.temp_dir(), "burin-tui-smoke-" + harness.random.uuid())
+  const burin_home = path_join(work_root, "burin-home")
+  const child_home = path_join(work_root, "home")
+  const harn_state = path_join(work_root, "harn-state")
+  const project = path_join(work_root, "project")
+  harness.fs.mkdir(burin_home, true)
+  harness.fs.mkdir(child_home, true)
+  harness.fs.mkdir(harn_state, true)
+  harness.fs.mkdir(project, true)
+  const local_mock_fixture = path_join(project, "tui-smoke-reply.jsonl")
+  const mock_text = harness.fs.read_text(mock_fixture) ?? ""
+  if mock_text.trim() == "" {
+    throw "TUI smoke mock fixture is empty or unreadable: " + mock_fixture
+  }
+  harness.fs.write_text(local_mock_fixture, mock_text)
+  let session_id = ""
+  let final_capture = nil
+  try {
+    const child_env = {
+      BURIN_HOME: burin_home,
+      BURIN_CACHE_DISABLE: "1",
+      BURIN_LLM_MOCK_PATH: local_mock_fixture,
+      BURIN_PIPELINE_DIR: dirname(dirname(mode_pipeline) ?? "") ?? "",
+      HARN_PROJECT_ROOT: project,
+      HARN_STATE_DIR: harn_state,
+      BURIN_PIPELINE: mode_pipeline,
+      HARN_LLM_MODEL: "tui-smoke",
+      HARN_LLM_PROVIDER: "mock",
+      HARN_PROVIDERS_CONFIG: path_join(child_home, "providers.toml"),
+      HOME: child_home,
+      NO_COLOR: "1",
+    }
+    const env = if harn_binary != "" {
+      child_env + {BURIN_HARN_BINARY: harn_binary}
+    } else {
+      child_env
+    }
+    const started = harness.terminal.start(
+      {argv: [binary], cwd: project, rows: 30, columns: 100, env: env},
+    )
+    session_id = started.session_id
+    const config_path = path_join(burin_home, "config.json")
+    // Wait for the render OR the sandbox refusal, so a host that cannot confine
+    // is answered in seconds instead of burning the full render budget and then
+    // reporting a render timeout for a run that never started.
+    let initial = wait_for_any_text(
+      harness.terminal,
+      session_id,
+      ["mock:tui-smoke", SANDBOX_REFUSAL_MARKER],
+      "initial render",
+    )
+    require_absent(initial, DESTINATION_QUESTION, "no hosted route asks no destination")
+    const chosen_config = require_no_saved_destination(harness.fs, config_path, "first render")
+    // Take the opt-in the refusal names, and take it ONLY after the product has
+    // actually refused on this machine. An unconditional opt-out would run this
+    // smoke unconfined on every host, including the ones that can confine, and
+    // nothing in the report would say which had happened.
+    //
+    // This smoke asserts terminal rendering, not confinement; the sandbox
+    // decision itself is owned by the engine suites. What it must not do is
+    // report a render defect for a machine that simply has no backend.
+    let sandbox_opt_in = "none"
+    if screen_text(initial).contains(SANDBOX_REFUSAL_MARKER) {
+      sandbox_opt_in = "unrestricted-after-refusal"
+      harness.stdio.println(
+        "TUI_SMOKE_SANDBOX_OPT_IN=this host refused the confined default, so the smoke home "
+          + "declares sandboxProfile: unrestricted; it runs confined on a host with a backend",
+      )
+      harness.terminal.end({session_id: session_id, timeout_ms: 3000})
+      session_id = ""
+      const before_opt_in = require_no_saved_destination(
+        harness.fs,
+        config_path,
+        "before sandbox opt-in",
+      )
+      const tui = before_opt_in?.tui ?? {}
+      const session = tui?.session ?? {}
+      const opted_in = before_opt_in
+        + {tui: tui + {session: session + {sandboxProfile: "unrestricted"}}}
+      harness.fs.write_text(config_path, json_stringify(opted_in) + "\n")
+      require_no_saved_destination(harness.fs, config_path, "sandbox opt-in saved")
+      const restarted = harness.terminal.start(
+        {argv: [binary], cwd: project, rows: 30, columns: 100, env: env},
+      )
+      session_id = restarted.session_id
+      initial = wait_for_any_text(
+        harness.terminal,
+        session_id,
+        ["mock:tui-smoke"],
+        "initial render after sandbox opt-in",
+      )
+      require_absent(initial, DESTINATION_QUESTION, "restart asks no destination")
+    }
+    require_no_saved_destination(harness.fs, config_path, "initial render privacy")
+    const ended_session_id = session_id
+    const privacy_restart_exit = harness.terminal.end({session_id: session_id, timeout_ms: 3000})
+    session_id = ""
+    if privacy_restart_exit?.state != "exited" {
+      throw "TUI smoke privacy restart: old process did not exit: ${json_stringify(privacy_restart_exit)}"
+    }
+    const privacy_restarted = harness.terminal.start(
+      {argv: [binary], cwd: project, rows: 30, columns: 100, env: env},
+    )
+    session_id = privacy_restarted.session_id
+    if session_id == ended_session_id {
+      throw "TUI smoke privacy restart: terminal session identity was reused"
+    }
+    initial = wait_for_any_text(
+      harness.terminal,
+      session_id,
+      ["mock:tui-smoke"],
+      "privacy restart render",
+    )
+    require_absent(initial, DESTINATION_QUESTION, "restart asks no destination")
+    const restarted_config = require_no_saved_destination(
+      harness.fs,
+      config_path,
+      "privacy restart",
+    )
+    require_healthy_capture(initial, "initial render")
+    require_contains(initial, "burin", "initial render")
+    require_absent(initial, "mode: agent", "wide status render")
+    require_contains(initial, "model: mock:tui-smoke", "wide status render")
+    if !initial.cursor_visible {
+      throw "TUI smoke initial render: terminal cursor is hidden\n${screen_text(initial)}"
+    }
+    // The project is a fresh folder, so session open asks whether to trust it.
+    // Answer the card the way a first-run user does before driving the rest of
+    // the screen. Left open, it covers the status row once the terminal is
+    // narrow, and the first Enter below would answer it by accident.
+    const trust_card = wait_for_any_text(
+      harness.terminal,
+      session_id,
+      ["Trust the authors of this folder"],
+      "workspace trust card",
+    )
+    require_contains(trust_card, "Stay read-only", "workspace trust card")
+    const trust_answered = send_events(
+      harness.terminal,
+      session_id,
+      [ctrl("n")],
+      { text -> !text.contains("Trust the authors of this folder") },
+    )
+    require_absent(trust_answered, "Trust the authors of this folder", "workspace trust answer")
+    const long_line =
+      "WRAP_START alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta epsilon WRAP_END"
+    const wrapped = send_events(
+      harness.terminal,
+      session_id,
+      [{type: "text", text: long_line}],
+      { text -> text.contains("WRAP_START") && text.contains("WRAP_END") },
+    )
+    require_contains(wrapped, "WRAP_START", "long-line wrap")
+    require_contains(wrapped, "WRAP_END", "long-line wrap")
+    let wrap_start_row = -1
+    let wrap_end_row = -1
+    for index in range(0, len(wrapped.text_rows)) {
+      const row = to_string(wrapped.text_rows[index] ?? "")
+      if row.contains("WRAP_START") {
+        wrap_start_row = index
+      }
+      if row.contains("WRAP_END") {
+        wrap_end_row = index
+      }
+    }
+    if wrap_start_row < 0 || wrap_end_row < 0 || wrap_start_row == wrap_end_row {
+      throw "TUI smoke long-line wrap: markers did not occupy distinct screen rows\n${screen_text(wrapped)}"
+    }
+    const word_deleted = send_events(
+      harness.terminal,
+      session_id,
+      [ctrl("w")],
+      { text -> text.contains("WRAP_START") && !text.contains("WRAP_END") },
+    )
+    require_contains(word_deleted, "WRAP_START", "Control-W")
+    require_absent(word_deleted, "WRAP_END", "Control-W")
+    const before_resize = capture_screen(harness.terminal, session_id)
+    harness.terminal.resize({session_id: session_id, rows: 20, columns: 60})
+    harness.terminal.wait_idle(
+      {
+        session_id: session_id,
+        after_revision: before_resize.revision,
+        quiet_ms: QUIET_MS,
+        timeout_ms: DEFAULT_TIMEOUT_MS,
+      },
+    )
+    const resized = wait_for_any_text(
+      harness.terminal,
+      session_id,
+      ["ctrl+c: quit"],
+      "narrow status render",
+    )
+    require_healthy_capture(resized, "narrow status render")
+    if resized.rows != 20 || resized.columns != 60 {
+      throw "TUI smoke resize: typed dimensions did not update"
+    }
+    require_contains(resized, "mock:tui-smoke", "narrow status render")
+    require_contains(resized, "ctrl+c: quit", "narrow status render")
+    require_absent(resized, "mode: agent", "narrow status degradation")
+    // Hiding default mode and theme leaves enough space for the model label.
+    require_contains(resized, "model: mock:tui-smoke", "narrow status render")
+    const model_started = send_events(
+      harness.terminal,
+      session_id,
+      [ctrl("u"), {type: "text", text: "/model"}, enter()],
+    )
+    const model_landing = if screen_text(model_started).contains("Explore a model family") {
+      model_started
+    } else {
+      wait_for_any_text(
+        harness.terminal,
+        session_id,
+        ["Explore a model family"],
+        "model picker landing",
+      )
+    }
+    require_healthy_capture(model_landing, "model picker landing")
+    require_contains(model_landing, "Presets", "model picker landing")
+    require_contains(model_landing, "Fast", "model picker landing")
+    require_contains(model_landing, "Balanced", "model picker landing")
+    require_contains(model_landing, "Deep", "model picker landing")
+    const model_grid_started = send_events(
+      harness.terminal,
+      session_id,
+      [named_key("down"), named_key("down"), named_key("down"), enter()],
+    )
+    const model_grid = if screen_text(model_grid_started).contains("Columns — Model size") {
+      model_grid_started
+    } else {
+      wait_for_any_text(harness.terminal, session_id, ["Columns — Model size"], "model family grid")
+    }
+    require_healthy_capture(model_grid, "model family grid")
+    require_contains(model_grid, "Rows — Thinking time", "model family grid")
+    const resources = dirname(dirname(dirname(mode_pipeline)))
+    const catalog_path = path_join(resources, "provider-catalog", "provider-catalog.json")
+    const catalog = json_parse(harness.fs.read_text(catalog_path) ?? "{}")
+    const family = (catalog?.families ?? [])[0]
+    const dimensions = family?.dimensions ?? []
+    const model_sizes = dimensions.filter({ dimension -> dimension?.key == "variant" })
+    const columns = model_sizes[0]?.ordered_values ?? []
+    if len(columns) == 0 {
+      throw "TUI smoke model family grid: catalog has no model-size columns"
+    }
+    for column in columns {
+      require_contains(model_grid, to_string(column.label), "model family grid")
+    }
+    const thinking_times = dimensions.filter({ dimension -> dimension?.key == "effort" })
+    const rows = thinking_times[0]?.ordered_values ?? []
+    if len(rows) == 0 {
+      throw "TUI smoke model family grid: catalog has no thinking-time rows"
+    }
+    for row in rows {
+      require_contains(model_grid, to_string(row.label), "model family grid")
+    }
+    const model_back = send_events(
+      harness.terminal,
+      session_id,
+      [named_key("escape")],
+      { text -> text.contains("Explore a model family") },
+    )
+    require_contains(model_back, "Explore a model family", "model grid back")
+    const model_closed = send_events(
+      harness.terminal,
+      session_id,
+      [named_key("escape")],
+      { text -> !text.contains("Select model") },
+    )
+    require_absent(model_closed, "Select model", "model picker close")
+    const context_started = send_events(
+      harness.terminal,
+      session_id,
+      [ctrl("u"), {type: "text", text: "/context"}, enter()],
+    )
+    const context_text = screen_text(context_started)
+    const context = if context_text.contains("Context readiness")
+      || context_text.contains("\"exit_code\":0") {
+      context_started
+    } else {
+      wait_for_any_text(
+        harness.terminal,
+        session_id,
+        ["Context readiness", "\"exit_code\":0"],
+        "/context",
+      )
+    }
+    require_healthy_capture(context, "/context")
+    if screen_text(context).contains("Context readiness") {
+      require_contains(context, "workspace service:", "/context")
+    } else {
+      require_contains(context, "\"exit_code\":0", "/context")
+    }
+    // Do not use send_events here: wait_idle can return on a quiet gap after
+    // projected obs logs and before the fixture reply paints. Drive the prompt
+    // then poll/scroll until the marker is visible.
+    const before_reply = capture_screen(harness.terminal, session_id)
+    harness.terminal.send_keys(
+      {
+        session_id: session_id,
+        events: [ctrl("u"), {type: "text", text: "Reply with the fixture marker."}, enter()],
+      },
+    )
+    try {
+      harness.terminal.wait_idle(
+        {
+          session_id: session_id,
+          after_revision: before_reply.revision,
+          quiet_ms: QUIET_MS,
+          timeout_ms: DEFAULT_TIMEOUT_MS,
+        },
+      )
+    } catch {
+      nil
+    }
+    const reply = wait_for_any_text(
+      harness.terminal,
+      session_id,
+      ["TUI_SMOKE_REPLY"],
+      "deterministic reply",
+      true,
+      {now_ms: { -> harness.clock.now_ms() }, at_ms: harness.clock.now_ms() + REPLY_BUDGET_MS},
+    )
+    require_healthy_capture(reply, "deterministic reply")
+    const final_privacy = require_no_saved_destination(
+      harness.fs,
+      config_path,
+      "completed smoke privacy",
+    )
+    final_capture = reply
+    const receipt = {
+      ok: true,
+      schema_version: 1,
+      stages: [
+        "no_destination_question_without_hosted_route",
+        "local_only_without_saved_choice",
+        "nothing_asked_after_restart",
+        "initial_render",
+        "workspace_trust",
+        "long_line_wrap",
+        "control_w",
+        "resize_status",
+        "model_picker_landing",
+        "model_family_grid",
+        "context",
+        "deterministic_reply",
+      ],
+      initial: initial,
+      chosen_privacy: chosen_config.privacy,
+      restarted_privacy: restarted_config.privacy,
+      privacy_restart_exit: privacy_restart_exit,
+      final_privacy: final_privacy.privacy,
+      trust_answered: trust_answered,
+      wrapped: wrapped,
+      word_deleted: word_deleted,
+      resized: resized,
+      model_landing: model_landing,
+      model_grid: model_grid,
+      context: context,
+      final_capture: final_capture,
+      sandbox_opt_in: sandbox_opt_in,
+    }
+    const receipt_json = json_stringify(receipt)
+    harness.stdio.println("TUI_SMOKE_RECEIPT=" + receipt_json)
+    pipeline_result(harness, receipt_json)
+  } catch (error) {
+    if session_id != "" {
+      const captured = try {
+        capture_screen(harness.terminal, session_id)
+      }
+      if is_ok(captured) {
+        final_capture = unwrap(captured)
+        harness.stdio.println("TUI_SMOKE_FINAL_CAPTURE=" + json_stringify(final_capture))
+      }
+    }
+    throw error
+  } finally {
+    if session_id != "" {
+      try {
+        harness.terminal.end({session_id: session_id, timeout_ms: 3000})
+      } catch (end_error) {
+        harness.stdio.println("TUI_SMOKE_END_ERROR=" + to_string(end_error))
+      }
+    }
+    try {
+      harness.fs.delete(work_root)
+    } catch (cleanup_error) {
+      harness.stdio.println("TUI_SMOKE_CLEANUP_ERROR=" + to_string(cleanup_error))
+    }
+  }
+}

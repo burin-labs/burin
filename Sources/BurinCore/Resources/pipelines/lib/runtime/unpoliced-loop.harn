@@ -1,0 +1,113 @@
+import { agent_emit_event } from "std/agent/state"
+
+/**
+ * Receipt for a loop that was handed no usable `approval_policy` (bc#6596).
+ *
+ * The loop folds `input.approval_policy` into its model policy only when the
+ * key arrives as a dict. Absent key, absent policy — and, before this receipt,
+ * absent signal: an unpoliced loop was indistinguishable from one running a
+ * policy that happened to allow everything. That is the mechanism that let
+ * bc#6486 stay invisible.
+ *
+ * This is fail-LOUD, not fail-closed. The receipt is strictly informative and
+ * changes no control flow, so a caller that legitimately runs without a policy
+ * keeps working and simply says so in the run record.
+ *
+ * `delivered_type` preserves what actually arrived, which separates the two
+ * wiring mistakes: `"nil"` is a writer that never projected the key, any other
+ * non-`"dict"` spelling is a writer that projected the wrong shape.
+ */
+pub type UnpolicedLoopReceipt = {
+  schema: "burin.unpoliced_loop.v1",
+  kind: "unpoliced_loop",
+  status: "no_policy_delivered",
+  session_id: string,
+  mode: string,
+  delivered_type: string,
+}
+
+/**
+ * Production writers that DO project `approval_policy` today, so the receipt is
+ * silent on the canonical paths:
+ *
+ * - `crates/burin-tui/host/src/lib.rs` (TUI and headless, unconditional)
+ * - `Sources/BurinApp/Services/Conversation/ConversationManager+HostCallbacks.swift`
+ * - `Sources/BurinCore/Agent/AgentPipelineRunner.swift`
+ *
+ * Known callers that legitimately deliver no policy, and therefore define the
+ * blast radius of any future fail-closed decision:
+ *
+ * - Harn pipeline tests and fixtures, which drive the loop through mocked
+ *   `runtime.pipeline_input` without a permission store.
+ * - Any host or eval driver added later that has not yet been wired.
+ *
+ * Counting this receipt across real runs is what turns "should the loop refuse
+ * to run unpoliced?" from a guess into a measurement.
+ */
+pub fn unpoliced_loop_receipt(
+  raw_session_id: string,
+  mode: string,
+  approval_policy: unknown,
+) -> UnpolicedLoopReceipt {
+  const session_id = raw_session_id.trim()
+  guard session_id else {
+    throw "unpoliced-loop receipt requires a session id"
+  }
+  return {
+    schema: "burin.unpoliced_loop.v1",
+    kind: "unpoliced_loop",
+    status: "no_policy_delivered",
+    session_id: session_id,
+    mode: to_string(mode).trim(),
+    delivered_type: type_of(approval_policy),
+  }
+}
+
+/** Validate an untrusted persisted receipt against the product-owned contract. */
+pub fn unpoliced_loop_receipt_is_valid(value: unknown) -> bool {
+  return schema_is(value, UnpolicedLoopReceipt) && value.delivered_type != "dict"
+}
+
+/**
+ * Emit the receipt when — and only when — no `approval_policy` dict arrived.
+ *
+ * A loop built without a session id (the dry-run turn preview and subagent
+ * option builders both pass `""`) has no durable stream to record into and no
+ * live turn to be unpoliced in, so it emits nothing.
+ */
+pub fn emit_unpoliced_loop_receipt(
+  agent: HarnessAgent,
+  session_id: string,
+  mode: string,
+  approval_policy: unknown,
+) -> nil {
+  if type_of(approval_policy) == "dict" || session_id.trim() == "" {
+    return nil
+  }
+  const receipt = unpoliced_loop_receipt(session_id, mode, approval_policy)
+  const _ = agent_emit_event(agent, receipt.session_id, "typed_checkpoint", receipt)
+  return nil
+}
+
+/**
+ * Fold the delivered `approval_policy` into a loop's model policy, and record
+ * its absence when there is nothing to fold.
+ *
+ * One owner for the whole question, so a caller cannot pick up the permissive
+ * default without also publishing the fact. The fold itself is unchanged: a
+ * dict is merged, anything else is left out and the loop still runs.
+ */
+pub fn with_approval_policy(
+  agent: HarnessAgent,
+  model_policy: dict,
+  input: dict,
+  session_id: string,
+  mode: string,
+) -> dict {
+  const delivered = input?.approval_policy
+  if type_of(delivered) == "dict" {
+    return model_policy + {approval_policy: delivered}
+  }
+  emit_unpoliced_loop_receipt(agent, session_id, mode, delivered)
+  return model_policy
+}

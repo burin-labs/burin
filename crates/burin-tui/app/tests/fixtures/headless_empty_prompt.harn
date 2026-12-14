@@ -1,0 +1,8 @@
+import {
+  host_set_result,
+} from "../../../../../Sources/BurinCore/Resources/pipelines/lib/host/runtime"
+
+pipeline run(harness: Harness) {
+  require prompt == "", "the headless task stays empty"
+  host_set_result(harness, json_stringify({program_reached: true, prompt: prompt}))
+}

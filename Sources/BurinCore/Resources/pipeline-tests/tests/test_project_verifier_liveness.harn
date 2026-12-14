@@ -1,0 +1,69 @@
+import { with_temp_dir } from "std/testing"
+import { host_project_verifier_run } from "../../pipelines/lib/host/project-verifier"
+
+/**
+ * Silence is not a stop signal. A check that prints nothing for 3 s (twice the
+ * 1.5 s silence cutoff an earlier draft used, scaled down from 240 s) finishes
+ * green under its 10 s wall bound, the way mypy or a compile can work quietly
+ * for minutes.
+ */
+pipeline test_a_quiet_check_finishes_green_under_its_wall_bound(harness: Harness, task: any) {
+  const result = host_project_verifier_run(
+    harness,
+    {
+      mode: "shell",
+      command: "sleep 3; echo quiet-check-done",
+      progress_poll_ms: 200,
+      timeout_ms: 10000,
+    },
+  )
+  assert(result.status == "completed" && result.success, "a quiet check must finish: ${result}")
+  assert(
+    result.combined.contains("quiet-check-done"),
+    "its output must come back: ${result.combined}",
+  )
+}
+
+/**
+ * The negative control: a check still running at its wall bound is stopped,
+ * comes back `timed_out` saying it did not finish, and leaves no process
+ * behind. Before the bound, the post-edit check ran with none.
+ */
+pipeline test_a_check_past_its_wall_bound_is_stopped_with_its_processes(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      // A grandchild that would leave a mark 2 s in, if anything survived the stop.
+      const marker = path_join(root, "survived")
+      const before = harness.clock.monotonic_ms()
+      const result = host_project_verifier_run(
+        harness,
+        {
+          mode: "shell",
+          command: "(sleep 2; touch '${marker}') & sleep 30; wait",
+          progress_poll_ms: 200,
+          timeout_ms: 1000,
+        },
+      )
+      const elapsed_ms = harness.clock.monotonic_ms() - before
+      assert(result.status == "timed_out" && result.timed_out, "the check must time out: ${result}")
+      assert(!result.success, "a stopped check is not a pass")
+      assert(result.error.contains("did not finish"), "the reason must say why: ${result.error}")
+      assert(elapsed_ms < 15000, "the check must stop at its bound, not run on: ${elapsed_ms} ms")
+      harness.clock.sleep_ms(3000)
+      assert(!harness.fs.exists(marker), "no process of the stopped check may survive it")
+      // Control: the same grandchild, left to finish, does leave its mark, so
+      // the absence above is the stop's doing and not an unwritable directory.
+      const control = path_join(root, "control")
+      const finished = host_project_verifier_run(
+        harness,
+        {mode: "shell", command: "(sleep 0.2; touch '${control}') & wait", timeout_ms: 10000},
+      )
+      assert(finished.success, "the control check must finish: ${finished}")
+      assert(harness.fs.exists(control), "a grandchild left to finish must leave its mark")
+    },
+  )
+}

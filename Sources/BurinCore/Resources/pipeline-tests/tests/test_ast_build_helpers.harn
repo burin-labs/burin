@@ -1,0 +1,38 @@
+// test_ast_build_helpers.harn
+//
+// Unit coverage for lib/tools/ast.harn structural-text helpers. Locks in two
+// fixes from an adversarial audit of the edit/AST layer:
+//   BUG 2: build_function_text with an empty body emitted a whitespace-only
+//          suite ("def foo():\n    ") = a Python IndentationError.
+//   BUG 3: dedent_by_common_indent left trailing whitespace on short blank lines.
+import { build_function_text, dedent_by_common_indent } from "../../pipelines/lib/tools/ast"
+
+pipeline test_build_function_text_empty_body_python_is_pass(task: any) {
+  const py = build_function_text("def foo()", "", {usesIndentation: true})
+  assert(py == "def foo():\n    pass", "empty python body must be 'pass'; got '${py}'")
+}
+
+pipeline test_build_function_text_empty_body_brace_has_no_blank_line(task: any) {
+  const rs = build_function_text("fn foo()", "", {usesIndentation: false})
+  assert(rs == "fn foo() {\n}", "empty brace body must not leave a blank line; got '${rs}'")
+}
+
+pipeline test_build_function_text_nonempty_body_still_indents(task: any) {
+  const py = build_function_text("def foo()", "return 1", {usesIndentation: true})
+  assert(py == "def foo():\n    return 1", "non-empty body still indented; got '${py}'")
+}
+
+pipeline test_dedent_strips_short_blank_line(task: any) {
+  const out = dedent_by_common_indent("      a\n   ")
+  assert(out == "a\n", "short whitespace-only line becomes blank; got '${out}'")
+}
+
+pipeline test_dedent_basic_common_indent(task: any) {
+  const out = dedent_by_common_indent("    a\n    b")
+  assert(out == "a\nb", "common 4-space indent removed; got '${out}'")
+}
+
+pipeline test_dedent_preserves_relative_indent(task: any) {
+  const out = dedent_by_common_indent("  a\n    b")
+  assert(out == "a\n  b", "relative indent preserved after dedent; got '${out}'")
+}

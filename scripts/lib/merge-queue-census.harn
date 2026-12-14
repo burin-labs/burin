@@ -1,0 +1,126 @@
+/**
+ * The one reader of a branch's merge queue.
+ *
+ * The stale-PR guard dequeues hazards from it, and the replaced-group cleanup
+ * cancels runs whose group head it no longer lists. Both act on the absence of
+ * an entry, so a read that came back short must never look like a short
+ * queue: every page is validated, and anything less than a complete census
+ * throws instead of returning.
+ */
+/**
+ * One queue entry. `head_sha` is the merge group's head commit, "" until GitHub builds the group.
+ */
+pub type QueueEntry = {number: int, id: string, head_sha: string, state: string}
+
+/** A backstop far above any real queue, so a cursor that never ends cannot spin a reader. */
+pub const MERGE_QUEUE_MAX_PAGES: int = 50
+
+pub const MERGE_QUEUE_QUERY: string =
+  "query($owner:String!, $name:String!, $branch:String!, $after:String) { repository(owner:$owner, name:$name) "
+  + "{ mergeQueue(branch:$branch) { entries(first:100, after:$after) "
+  + "{ totalCount pageInfo { hasNextPage endCursor } "
+  + "nodes { state headCommit { oid } pullRequest { number id } } } } } }"
+
+/**
+ * Validate one GraphQL page. Throws on anything that cannot be read as a
+ * complete page. `gh api graphql` exits 0 for an HTTP 200 that carries only an
+ * `errors` array, and a queue that could not be read is not an empty queue.
+ */
+pub fn merge_queue_page(
+  payload: any,
+) -> {entries: list<QueueEntry>, next_cursor: string, total: int} {
+  if type_of(payload) != "dict" {
+    throw "merge queue read returned no object"
+  }
+  if len(payload?.errors ?? []) > 0 {
+    throw "merge queue read failed: " + json_stringify(payload.errors)
+  }
+  const repository = payload?.data?.repository
+  if repository == nil {
+    throw "merge queue read returned no repository"
+  }
+  const entries = repository?.mergeQueue?.entries
+  if entries == nil {
+    throw "the branch has no readable merge queue"
+  }
+  const page = entries?.pageInfo
+  if type_of(page) != "dict" || type_of(page?.hasNextPage) != "bool" {
+    throw "merge queue page has no pageInfo, so it cannot say whether the census is complete"
+  }
+  if type_of(entries?.totalCount) != "int" || type_of(entries?.nodes) != "list" {
+    throw "merge queue page has no totalCount or nodes"
+  }
+  let next_cursor = ""
+  if page.hasNextPage {
+    next_cursor = to_string(page?.endCursor ?? "")
+    if next_cursor == "" {
+      throw "merge queue page says another page follows but gives no cursor"
+    }
+  }
+  let rows = []
+  for node in entries.nodes {
+    const pull = node?.pullRequest
+    if type_of(pull?.number) != "int" || to_string(pull?.id ?? "") == "" {
+      throw "merge queue entry has no pull request number or id"
+    }
+    rows = rows
+      + [
+        {
+          number: pull.number,
+          id: to_string(pull.id),
+          head_sha: to_string(node?.headCommit?.oid ?? ""),
+          state: to_string(node?.state ?? ""),
+        },
+      ]
+  }
+  return {entries: rows, next_cursor: next_cursor, total: entries.totalCount}
+}
+
+/**
+ * Read every page through `fetch_page(cursor)`, where "" asks for the first
+ * page. Throws on a repeated cursor, a total that moves between pages, a count
+ * that does not match the total, a pull request or group head listed twice, or
+ * a cursor that does not end within the backstop.
+ */
+pub fn read_merge_queue(fetch_page: fn(string) -> any) -> list<QueueEntry> {
+  let rows = []
+  let cursor = ""
+  let seen = []
+  let total = -1
+  for _page in range(0, MERGE_QUEUE_MAX_PAGES) {
+    const page = merge_queue_page(fetch_page(cursor))
+    if total >= 0 && page.total != total {
+      throw "the merge queue changed while it was read: " + to_string(total) + " then "
+        + to_string(page.total)
+        + " entries"
+    }
+    total = page.total
+    // The total is the completeness check, so a repeated row would let a
+    // missing one hide behind it. Every pull request, and every built group
+    // head, appears once in a real queue.
+    for entry in page.entries {
+      for row in rows {
+        if row.number == entry.number || row.id == entry.id {
+          throw "merge queue census lists pull request #" + to_string(entry.number) + " twice"
+        }
+        if entry.head_sha != "" && row.head_sha == entry.head_sha {
+          throw "merge queue census lists group head " + entry.head_sha + " for two entries"
+        }
+      }
+      rows = rows + [entry]
+    }
+    if page.next_cursor == "" {
+      if len(rows) != total {
+        throw "merge queue census read " + to_string(len(rows)) + " of " + to_string(total)
+          + " entries"
+      }
+      return rows
+    }
+    if seen.contains(page.next_cursor) {
+      throw "merge queue cursor repeated, so the reader would loop"
+    }
+    seen = seen + [page.next_cursor]
+    cursor = page.next_cursor
+  }
+  throw "merge queue listing did not end within " + to_string(MERGE_QUEUE_MAX_PAGES) + " pages"
+}

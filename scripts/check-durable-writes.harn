@@ -1,0 +1,111 @@
+import { source_files } from "./lib/repository-scripts"
+
+const EXEMPT = [
+  {
+    path: "crates/burin-tui/util/src/workflow_supervisor/crystallize.rs",
+    reason: "publishes whole staged directories, not file contents",
+  },
+  {
+    path: "crates/burin-tui/util/src/runtime_package.rs",
+    reason: "publishes a whole content-addressed package directory, not file contents",
+  },
+]
+
+/** Exclude test modules while preserving physical line numbers. */
+pub fn production_lines(source: string) -> list<string> {
+  const lines = source.split("\n")
+  for index in range(0, len(lines)) {
+    if regex_match(r"^#\[cfg\((?:all\()?test\b", lines[index]) == nil {
+      continue
+    }
+    let following = index + 1
+    while following < len(lines) && regex_match(r"^\s*#\[", lines[following]) != nil {
+      following = following + 1
+    }
+    if following < len(lines)
+      && regex_match(r"^(?:pub(?:\([^)]*\))?\s+)?mod\s", lines[following]) != nil {
+      return lines[:index]
+    }
+  }
+  return lines
+}
+
+/** Find direct replacements or reads, ignoring comment lines. */
+pub fn matching_lines(lines: list<string>, pattern: string) -> list<int> {
+  let matches: list<int> = []
+  for index in range(0, len(lines)) {
+    if regex_match(r"^\s*(?://|\*)", lines[index]) == nil
+      && regex_match(pattern, lines[index]) != nil {
+      matches = matches + [index + 1]
+    }
+  }
+  return matches
+}
+
+fn main(harness: Harness) {
+  const sources = source_files(harness.fs, "crates/burin-tui", [".rs"])
+  let offenders: list<string> = []
+  let failures: list<string> = []
+  for absolute in sources {
+    const path = path_to_posix(path_relative_to(absolute, harness.fs.cwd()) ?? absolute)
+    if path.starts_with("crates/burin-tui/durable-file/") {
+      continue
+    }
+    const source = harness.fs.read_text(absolute)
+    const renames = matching_lines(source.split("\n"), r"(?:^|[^.\w])(?:std::)?fs::rename\s*\(")
+    if len(renames) > 0 {
+      offenders = offenders + [path]
+      if !EXEMPT.any({ entry -> entry.path == path }) {
+        failures = failures
+          + [
+            path + ":" + join(renames.map({ n -> to_string(n) }), ",")
+              + " renames directly; use burin_tui_durable_file::replace",
+          ]
+      }
+    }
+    if regex_match(r"/tests/|(?:^|[/_])tests?\.rs$", path) != nil {
+      continue
+    }
+    const production = production_lines(source)
+    const replaces = len(
+      matching_lines(
+        production,
+        r"burin_tui_durable_file::(?:replace\w*|Replace)\b|\bwrite_private_atomic\s*\(",
+      ),
+    )
+      > 0
+    // config.json is replaced by config_file.rs, so its readers live elsewhere.
+    const reads_shared_config = len(matching_lines(production, "\"config\\.json\"")) > 0
+    if !replaces && !reads_shared_config {
+      continue
+    }
+    const reads = matching_lines(
+      production,
+      r"(?:^|[^.\w])(?:std::)?(?:fs::read(?:_to_string)?|fs::File::open|File::open)\s*\(",
+    )
+    if len(reads) > 0 {
+      failures = failures
+        + [
+          path + ":" + join(reads.map({ n -> to_string(n) }), ",")
+            + " opens directly a file that is replaced atomically; use burin_tui_durable_file::read, read_to_string or open",
+        ]
+    }
+  }
+  for entry in EXEMPT {
+    if !offenders.contains(entry.path) {
+      failures = failures + [entry.path + " has a stale rename exemption: " + entry.reason]
+    }
+  }
+  harness.stdio.println(
+    "Durable-write ownership: sources=" + to_string(len(sources)) + " exceptions="
+      + to_string(len(EXEMPT))
+      + " problems="
+      + to_string(len(failures)),
+  )
+  for failure in failures {
+    harness.stdio.eprintln(failure)
+  }
+  if len(failures) > 0 {
+    harness.runtime.exit(1)
+  }
+}

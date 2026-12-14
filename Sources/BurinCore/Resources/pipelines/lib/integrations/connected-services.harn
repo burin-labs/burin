@@ -1,0 +1,467 @@
+import {
+  ExternalActionIntent,
+  ExternalActionMoney,
+  ExternalActionReceipt,
+  external_action_intent,
+  external_action_retry_intent,
+} from "std/external_action"
+import { ExternalActionDisclosurePlan } from "std/external_action/disclosure"
+import { burin_external_action_execute } from "../external-actions/host"
+import { host_pipeline_input } from "../host/runtime"
+import { dict_without_key } from "../runtime/dict-utils"
+pub import {
+  ConnectedServiceDescriptor,
+  ConnectedServiceProvider,
+  connected_service_capabilities,
+} from "./connected-service-capabilities"
+import * as duffel from "harn-duffel-connector/default"
+import * as google_workspace from "harn-google-workspace-connector/default"
+
+const CREDENTIAL_UNAVAILABLE_MESSAGE =
+  "Burin could not open the saved credential. Retry setup or use the service's environment variable."
+
+pub struct ConnectedServiceErrorDetail {
+  code: string
+  message: string
+}
+
+pub struct ConnectedServiceError {
+  ok: bool
+  error: ConnectedServiceErrorDetail
+}
+
+pub struct ConnectedServiceReadSuccess {
+  ok: bool
+  /** Plain connector id: a read can come from a projected connector too. */
+  provider: string
+  operation: string
+  data: unknown
+}
+
+pub type ConnectedServiceReadResult = ConnectedServiceReadSuccess | ConnectedServiceError
+
+/**
+ * One exact action attempt. A retry carries the prior terminal receipt only
+ * through the shared Harn boundary; no provider payload receives it.
+ */
+pub struct ConnectedServiceActionAttempt {
+  intent: ExternalActionIntent
+  previous_terminal_receipt?: ExternalActionReceipt
+}
+
+const CONNECTED_SERVICE_CAPABILITIES = connected_service_capabilities()
+
+pub fn connected_service_error(code: string, message: string) -> ConnectedServiceError {
+  return ConnectedServiceError {
+    ok: false,
+    error: ConnectedServiceErrorDetail {code: code, message: message},
+  }
+}
+
+pub type ConnectedServiceCredential = Result<string, ConnectedServiceError>
+
+/** Resolve once at the trusted turn boundary; handlers capture this privately. */
+pub fn connected_service_credential(
+  provider: ConnectedServiceProvider,
+) -> Result<string, ConnectedServiceError> {
+  const descriptor = CONNECTED_SERVICE_CAPABILITIES[provider]
+  if descriptor == nil {
+    return Err(connected_service_error("provider_not_found", "Connected service is unavailable."))
+  }
+  const resolved = try {
+    host_call(
+      "credentials.get",
+      {
+        account: descriptor.credential_account,
+        environment_names: descriptor.credential_environment_names,
+      },
+    )
+  }
+  if !is_ok(resolved) {
+    return Err(connected_service_error("credential_unavailable", CREDENTIAL_UNAVAILABLE_MESSAGE))
+  }
+  // Host-call transport success does not mean the credential store succeeded:
+  // native hosts report local Keychain/file failures as a typed response
+  // object. Keep that distinct from an absent credential so the service UI
+  // and agent give the same safe recovery guidance.
+  if trim(to_string(unwrap(resolved)?.error ?? "")) != "" {
+    return Err(connected_service_error("credential_unavailable", CREDENTIAL_UNAVAILABLE_MESSAGE))
+  }
+  const value = trim(to_string(unwrap(resolved)?.value ?? ""))
+  if value == "" {
+    return Err(
+      connected_service_error(
+        "credential_missing",
+        "The connected service needs setup before it can be used.",
+      ),
+    )
+  }
+  return Ok(value)
+}
+
+fn connected_service_args(
+  provider: ConnectedServiceProvider,
+  args: dict,
+  bound_credential: ConnectedServiceCredential? = nil,
+) -> Result<dict, ConnectedServiceError> {
+  const credential = bound_credential ?? connected_service_credential(provider)
+  if !is_ok(credential) {
+    return Err(unwrap_err(credential))
+  }
+  // The host-owned credential always wins over model-supplied fields.
+  return Ok((args ?? {}) + {access_token: unwrap(credential), token: nil})
+}
+
+/** Execute one registry-declared read/research operation. */
+pub fn connected_service_read(
+  harness: Harness,
+  provider: ConnectedServiceProvider,
+  operation: string,
+  args: dict = {},
+  bound_credential: ConnectedServiceCredential? = nil,
+) -> ConnectedServiceReadResult {
+  const descriptor = CONNECTED_SERVICE_CAPABILITIES[provider]
+  if descriptor == nil || !descriptor.reads.contains(operation) {
+    return connected_service_error(
+      "operation_not_allowed",
+      "That read operation is not enabled for this connected service.",
+    )
+  }
+  const configured = connected_service_args(provider, args, bound_credential)
+  if !is_ok(configured) {
+    return unwrap_err(configured)
+  }
+  const result = if provider == "duffel" {
+    duffel.call(harness, operation, unwrap(configured))
+  } else if provider == "google_workspace" {
+    google_workspace.call(harness, operation, unwrap(configured))
+  } else {
+    return connected_service_error("provider_not_found", "Connected service is unavailable.")
+  }
+  if !is_ok(result) {
+    const error = unwrap_err(result)
+    return connected_service_error(
+      to_string(error?.code ?? "provider_error"),
+      to_string(error?.message ?? "The connected service request failed."),
+    )
+  }
+  return ConnectedServiceReadSuccess {
+    ok: true,
+    provider: provider,
+    operation: operation,
+    data: unwrap(result),
+  }
+}
+
+/**
+ * Execute one manifest-declared read against a connector Burin has no
+ * purpose-built adapter for.
+ *
+ * Dispatch is string-keyed, which is what lets a connector installed after this
+ * build shipped still be reachable.
+ *
+ * No credential is injected here, and none needs to be: the runtime resolves
+ * every secret the connector's manifest declares and injects it as
+ * `args.secrets` when the call dispatches, so `harn connect` is the one place
+ * a token for an arbitrary connector has to be stored. The purpose-built path
+ * above still resolves credentials host-side through `credentials.get`,
+ * because a key pasted into Burin's own setup flow lands in a store the
+ * runtime does not read. An operation whose credential is in neither place
+ * fails with the connector's own error rather than silently returning empty
+ * data.
+ *
+ * This function dispatches what it is given. Deciding that an operation is a
+ * declared read belongs to the caller that holds the connector's manifest.
+ */
+pub fn connector_service_read(
+  net: HarnessNet,
+  provider: string,
+  operation: string,
+  args: dict = {},
+) -> ConnectedServiceReadResult {
+  const result = try {
+    net.connector_call(provider, operation, args)
+  }
+  if !is_ok(result) {
+    // Harn reports connector failures as a thrown message without a machine
+    // -readable variant, so the message is the only recovery information there
+    // is. It describes the connector, never the credential.
+    const message = trim(to_string(unwrap_err(result) ?? ""))
+    return connected_service_error(
+      "provider_error",
+      message == "" ? "The connected service request failed." : message,
+    )
+  }
+  return ConnectedServiceReadSuccess {
+    ok: true,
+    provider: provider,
+    operation: operation,
+    data: unwrap(result),
+  }
+}
+
+fn connected_service_intent(
+  provider: ConnectedServiceProvider,
+  operation: string,
+  payload: dict,
+  display_summary: string,
+  external_spend: ExternalActionMoney? = nil,
+  protected_disclosure: ExternalActionDisclosurePlan? = nil,
+  display_details: list<string> = [],
+) -> Result<ExternalActionIntent, ConnectedServiceError> {
+  const descriptor = CONNECTED_SERVICE_CAPABILITIES[provider]
+  const capability = descriptor?.actions?.[operation]
+  if capability == nil {
+    return Err(
+      connected_service_error(
+        "operation_not_allowed",
+        "That action is not enabled for this connected service.",
+      ),
+    )
+  }
+  const summary = trim(display_summary)
+  if summary == "" {
+    return Err(
+      connected_service_error(
+        "display_summary_required",
+        "A plain-language action summary is required.",
+      ),
+    )
+  }
+  return Ok(
+    external_action_intent(
+      {
+        actor: {kind: "user", id: "local-user"},
+        provider: provider,
+        capability: capability,
+        operation: operation,
+        environment: descriptor.environment,
+        payload: payload,
+        protected_disclosure: protected_disclosure,
+        external_spend: external_spend,
+        display: {summary: summary, details: display_details},
+      },
+    ),
+  )
+}
+
+fn connected_service_action_history() -> Result<list<unknown>, ConnectedServiceError> {
+  const history = try {
+    host_call("external_action.list", {limit: 200})
+  }
+  if !is_ok(history) || type_of(unwrap(history)?.entries) != "list" {
+    return Err(
+      connected_service_error(
+        "retry_receipt_unavailable",
+        "The prior action receipt is not available for a retry.",
+      ),
+    )
+  }
+  return Ok(unwrap(history).entries)
+}
+
+fn connected_service_previous_terminal_receipt(
+  harness: Harness,
+  intent: ExternalActionIntent,
+  receipt_id: string,
+) -> Result<ExternalActionReceipt, ConnectedServiceError> {
+  const normalized_id = trim(receipt_id)
+  if regex_match("^receipt_[a-f0-9]{24}$", normalized_id) == nil {
+    return Err(
+      connected_service_error("invalid_retry_receipt", "The retry receipt reference is invalid."),
+    )
+  }
+  const history = connected_service_action_history()
+  if !is_ok(history) {
+    return Err(unwrap_err(history))
+  }
+  for entry in unwrap(history) {
+    const raw_receipt = entry?.receipt
+    if entry?.kind != "external_action" || raw_receipt?.id != normalized_id {
+      continue
+    }
+    if !schema_is(raw_receipt, schema_of(ExternalActionReceipt)) {
+      return Err(
+        connected_service_error(
+          "retry_receipt_invalid",
+          "The prior action receipt is invalid and cannot be retried.",
+        ),
+      )
+    }
+    const receipt = schema_expect(raw_receipt, schema_of(ExternalActionReceipt))
+    const receipt_effect = receipt.effect_fingerprint ?? receipt.intent_fingerprint
+    if receipt.action_id != intent.id || receipt_effect != intent.effect_fingerprint
+      || receipt.provider
+        != intent.provider
+      || receipt.capability != intent.capability
+      || receipt.operation != intent.operation
+      || receipt.environment != intent.environment {
+      return Err(
+        connected_service_error(
+          "retry_receipt_mismatch",
+          "The prior receipt does not match this exact action.",
+        ),
+      )
+    }
+    return Ok(receipt)
+  }
+  return Err(
+    connected_service_error(
+      "retry_receipt_not_found",
+      "The prior action receipt was not found in activity history.",
+    ),
+  )
+}
+
+pub fn connected_service_action_attempt(
+  harness: Harness,
+  intent: ExternalActionIntent,
+  retry_of_receipt_id: string,
+) -> Result<ConnectedServiceActionAttempt, ConnectedServiceError> {
+  if trim(retry_of_receipt_id) == "" {
+    const input = host_pipeline_input(harness.env)
+    if input?.interactive_user_present == true {
+      const history = connected_service_action_history()
+      if !is_ok(history) {
+        return Err(unwrap_err(history))
+      }
+      let latest: ExternalActionReceipt? = nil
+      for entry in unwrap(history) {
+        const raw_receipt = entry?.receipt
+        if entry?.kind != "external_action"
+          || !schema_is(raw_receipt, schema_of(ExternalActionReceipt)) {
+          continue
+        }
+        const receipt = schema_expect(raw_receipt, schema_of(ExternalActionReceipt))
+        const receipt_effect = receipt.effect_fingerprint ?? receipt.intent_fingerprint
+        if receipt.action_id == intent.id
+          && receipt_effect
+            == intent.effect_fingerprint
+          && receipt.provider
+            == intent.provider
+          && receipt.capability
+            == intent.capability
+          && receipt.operation
+            == intent.operation
+          && receipt.environment
+            == intent.environment
+          && !receipt.dispatch_attempted
+          && receipt.error?.retryable
+            == true
+          && (latest == nil || receipt.recorded_at_ms > latest.recorded_at_ms) {
+          latest = receipt
+        }
+      }
+      if latest != nil {
+        return Ok(
+          ConnectedServiceActionAttempt {
+            intent: external_action_retry_intent(intent, latest),
+            previous_terminal_receipt: latest,
+          },
+        )
+      }
+    }
+    return Ok(ConnectedServiceActionAttempt {intent: intent})
+  }
+  const previous_terminal_receipt = connected_service_previous_terminal_receipt(
+    harness,
+    intent,
+    retry_of_receipt_id,
+  )
+  if !is_ok(previous_terminal_receipt) {
+    return Err(unwrap_err(previous_terminal_receipt))
+  }
+  return Ok(
+    ConnectedServiceActionAttempt {
+      intent: external_action_retry_intent(intent, unwrap(previous_terminal_receipt)),
+      previous_terminal_receipt: unwrap(previous_terminal_receipt),
+    },
+  )
+}
+
+/**
+ * Execute one registry-declared mutation through the shared exact-action path.
+ * `adversarial_review_passed` is deliberately not an argument: model output can
+ * never self-attest the independent review required by automatic approval.
+ */
+pub fn connected_service_action(
+  harness: Harness,
+  provider: ConnectedServiceProvider,
+  operation: string,
+  payload: dict,
+  display_summary: string,
+  external_spend: ExternalActionMoney? = nil,
+  protected_disclosure: ExternalActionDisclosurePlan? = nil,
+  display_details: list<string> = [],
+  retry_of_receipt_id: string = "",
+  bound_credential: ConnectedServiceCredential? = nil,
+) -> unknown {
+  const configured = connected_service_args(provider, {}, bound_credential)
+  if !is_ok(configured) {
+    return unwrap_err(configured)
+  }
+  // Tool-facing retry lineage is control-plane metadata. Strip it before the
+  // provider intent or adapter can see the payload, then pass it only to Harn's
+  // typed attempt builder below.
+  const payload_retry_of_receipt_id = trim(to_string(payload?.retry_of_receipt_id ?? ""))
+  const requested_retry_of_receipt_id = trim(retry_of_receipt_id) != "" ? trim(
+    retry_of_receipt_id,
+  ) : payload_retry_of_receipt_id
+  const provider_payload = dict_without_key(payload, "retry_of_receipt_id")
+  const intent = connected_service_intent(
+    provider,
+    operation,
+    provider_payload,
+    display_summary,
+    external_spend,
+    protected_disclosure,
+    display_details,
+  )
+  if !is_ok(intent) {
+    return unwrap_err(intent)
+  }
+  const attempt = connected_service_action_attempt(
+    harness,
+    unwrap(intent),
+    requested_retry_of_receipt_id,
+  )
+  if !is_ok(attempt) {
+    return unwrap_err(attempt)
+  }
+  if provider == "duffel" {
+    const adapter = duffel.external_action_adapter(
+      pick(harness, ["clock", "net"]),
+      unwrap(configured),
+    )
+    if !is_ok(adapter) {
+      const error = unwrap_err(adapter)
+      return connected_service_error(
+        to_string(error?.code ?? "adapter_unavailable"),
+        to_string(error?.message ?? "The connected service is unavailable."),
+      )
+    }
+    return burin_external_action_execute(
+      harness,
+      unwrap(attempt).intent,
+      unwrap(adapter),
+      unwrap(attempt).previous_terminal_receipt,
+    )
+  }
+  if provider == "google_workspace" {
+    const adapter = google_workspace.external_action_adapter(harness.net, unwrap(configured))
+    if is_err(adapter) {
+      const error = unwrap_err(adapter)
+      return connected_service_error(
+        to_string(error?.code ?? "adapter_unavailable"),
+        to_string(error?.message ?? "The connected service is unavailable."),
+      )
+    }
+    return burin_external_action_execute(
+      harness,
+      unwrap(attempt).intent,
+      adapter,
+      unwrap(attempt).previous_terminal_receipt,
+    )
+  }
+  return connected_service_error("provider_not_found", "Connected service is unavailable.")
+}

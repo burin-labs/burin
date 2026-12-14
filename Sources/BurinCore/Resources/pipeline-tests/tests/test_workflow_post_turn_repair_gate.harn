@@ -1,0 +1,271 @@
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { sync_session_goal_control } from "../../pipelines/lib/agent/session_goal_loop"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { burin_post_turn_callback } from "../../pipelines/lib/runtime/workflow/stage-policies"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+import { with_empty_project } from "./workflow_runtime_test_helpers"
+
+/**
+ * tests/test_workflow_post_turn_repair_gate.harn
+ *
+ * The post-turn stage must not answer a pending post-edit repair with a verify
+ * nudge. When an edit lands with blocking diagnostics, the edit result already
+ * carries "fix this diagnostic next"; adding "run `verify({})` next ... do not
+ * read or edit again until you have its output" hands the model two mutually
+ * exclusive directives in one turn. A model that tries to honour both narrates
+ * the repair it intends and never emits the call.
+ */
+fn repair_gate_mocks(project_root: string, required_paths: list) -> list<CapabilityFixture> {
+  return [
+    {capability: "workspace", method: "project_root", result: project_root},
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_provider: "anthropic",
+        selected_model: "claude-sonnet-4-20250514",
+        selected_tool_format: "text",
+        verify_command: "go test ./... -count=1",
+        required_output_paths: required_paths,
+      },
+    },
+  ]
+}
+
+/** A successful write whose post-edit check is clean. */
+fn clean_write_info() -> dict {
+  return {
+    iteration: 2,
+    tool_names: ["edit"],
+    successful_tool_names: ["edit"],
+    session_successful_tools: ["edit"],
+    session_has_edit: true,
+    tool_results: [{tool_name: "edit", status: "ok", result: "Created cmd/oxctl/status.go"}],
+    consecutive_single_tool_turns: 0,
+    last_assistant_text: "",
+  }
+}
+
+/**
+ * The same successful write, but the edit came back `applied_still_failing`
+ * with blocking diagnostics — the shape a real post-edit check produces when a
+ * repair turn is owed before verification means anything.
+ */
+fn blocking_check_info() -> dict {
+  return clean_write_info()
+    + {
+      tool_results: [
+        {
+          tool_name: "edit",
+          status: "ok",
+          mutation_status: "applied",
+          result:
+            "[edit outcome: applied_still_failing] Edit was applied, but cmd/oxctl/status.go:L7 still fails edited region unknown: unused import. Do not re-apply the same edit; fix this diagnostic next.\nCreated cmd/oxctl/status.go",
+          post_edit_check: {
+            schema: "burin.post_edit_check.v1",
+            status: "blocking",
+            blocking_diagnostics: true,
+            diff_sanity_advisory: false,
+            needs_next_turn_before_verify: true,
+          },
+        },
+      ],
+    }
+}
+
+fn with_written_output(harness: {fs: HarnessFs, testing: HarnessTesting}, body: any) -> nil {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        repair_gate_mocks(dir, ["cmd/oxctl/status.go"]),
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "cmd"))
+          harness.fs.mkdir(path_join(dir, "cmd/oxctl"))
+          harness.fs.write_text(path_join(dir, "cmd/oxctl/status.go"), "package main\n")
+          body(dir)
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+  return nil
+}
+
+/**
+ * Positive control: with a clean post-edit check the verify nudge still fires,
+ * so the suppression below is a real discrimination and not a dead fixture.
+ */
+pipeline test_clean_post_edit_check_still_steers_to_verify(harness: Harness, task: any) {
+  with_written_output(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      const result = burin_post_turn_callback(harness, clean_write_info())
+      assert(
+        result?.kind == "verify_after_required_outputs",
+        "a clean post-edit check should steer to verify; got ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+pipeline test_delivered_redirect_does_not_order_verification_for_the_old_write(harness: Harness) {
+  with_written_output(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      const sid = "redirect-post-write-${harness.random.uuid()}"
+      const task = "Create the output and run the check."
+      seed_session_goal(harness.agent, sid, task, {verify_command: "go test ./... -count=1"})
+      const redirect = "Cancel the edit. Explain the existing code; do not run tests."
+      harness.agent.inject(
+        sid,
+        {role: "user", content: redirect, messageId: "redirect", injectedMode: "finish_step"},
+      )
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "agent",
+            method: "session_control_events",
+            result: [
+              {
+                action: "steer",
+                control_id: "redirect",
+                message_id: "redirect",
+                delivery_mode: "finish_step",
+                text: redirect,
+                provenance: "recorded",
+              },
+            ],
+          },
+        ],
+        { _ ->
+          sync_session_goal_control(harness.agent, sid, sid, {objective: task}, "")
+          const result = burin_post_turn_callback(harness, clean_write_info() + {session_id: sid})
+          assert(
+            result?.kind != "verify_after_required_outputs",
+            "the old verifier must not be ordered: ${json_stringify(result)}",
+          )
+          assert(
+            !to_string(result?.prefill ?? "").contains("verify("),
+            "the old check must not be prefilled",
+          )
+        },
+      )
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}
+
+pipeline test_pending_post_edit_repair_suppresses_verify_nudge(harness: Harness, task: any) {
+  with_written_output(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      const result = burin_post_turn_callback(harness, blocking_check_info())
+      assert(
+        result?.kind != "verify_after_required_outputs",
+        "a pending post-edit repair must not also be steered to verify; got ${json_stringify(result)}",
+      )
+      assert(
+        !to_string(result?.message ?? "").contains("Do not read or edit again"),
+        "the do-not-edit directive contradicts the edit result's repair instruction; got ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+fn write_recovery_mocks() -> list<CapabilityFixture> {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_provider: "anthropic",
+        selected_model: "claude-sonnet-4-20250514",
+        selected_tool_format: "text",
+        task: "Add parser regression tests.",
+        task_intent: write_task_intent_fixture(),
+      },
+    },
+  ]
+}
+
+/** A prose-only turn that plans a write, with no write anywhere in the session. */
+fn no_write_yet_info(session_id: string) -> dict {
+  return {
+    session_id: session_id,
+    iteration: 3,
+    tool_names: [],
+    session_successful_tools: ["look"],
+    session_has_edit: false,
+    last_assistant_text:
+      "We need to write tests in tests/parser_extra.zig covering the malformed-token case.",
+    tool_results: [],
+    consecutive_single_tool_turns: 0,
+  }
+}
+
+/**
+ * The same prose-only turn, except this turn's edit APPLIED and came back with
+ * diagnostics. The runtime leaves `session_has_edit` false in that case, which
+ * is the whole defect: the file exists on disk.
+ */
+fn applied_with_diagnostics_info(session_id: string) -> dict {
+  return no_write_yet_info(session_id)
+    + {
+      tool_results: [
+        {
+          tool_name: "edit",
+          status: "failed",
+          mutation_status: "applied",
+          result:
+            "[edit outcome: applied_still_failing] Edit was applied, but tests/parser_extra.zig:L7 still fails edited region unknown: imported but unused. Do not re-apply the same edit; fix this diagnostic next.\nCreated tests/parser_extra.zig",
+          post_edit_check: {
+            schema: "burin.post_edit_check.v1",
+            status: "blocking",
+            blocking_diagnostics: true,
+            diff_sanity_advisory: false,
+            needs_next_turn_before_verify: true,
+          },
+        },
+      ],
+    }
+}
+
+/**
+ * An edit that applied with diagnostics IS a workspace write, and the fact must
+ * survive the turn. The real shape is two turns: the edit lands on turn N, and
+ * the seam that asserts "no workspace write has succeeded yet" runs on turn N+1,
+ * which carries no tool results at all. A same-turn fixture cannot reach this —
+ * a turn cannot be prose-only and carry an edit result at once.
+ */
+pipeline test_write_recovery_suppressed_after_applied_edit_with_diagnostics(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "write_recovery_applied"
+  harness.runtime.store_set("burin.workflow.parse_write_recovery.${sid}.reinjections", nil)
+  harness.runtime.store_set("burin.workflow.session_write_landed.${sid}", nil)
+  harness.runtime.store_set("burin.stop_policy.test_variant_override", "off")
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    write_recovery_mocks(),
+    { _ ->
+      // Turn N: the edit applies and comes back with blocking diagnostics.
+      const _ = burin_post_turn_callback(harness, applied_with_diagnostics_info(sid))
+      // Turn N+1: prose only, no tool results — exactly where the false claim fired.
+      const result = burin_post_turn_callback(harness, no_write_yet_info(sid))
+      assert(
+        result?.kind != "parse_write_recovery_required",
+        "an applied-with-diagnostics edit is a write; got ${json_stringify(result)}",
+      )
+      assert(
+        !to_string(result?.message ?? "").contains("no workspace write has succeeded"),
+        "the harness must not tell a model its written file does not exist; got ${json_stringify(result)}",
+      )
+    },
+  )
+}

@@ -1,0 +1,115 @@
+/**
+ * The runtime, not the model, decides whether evidence can withhold approval.
+ *
+ * bc#10059. The false blockers on #10034, #10077 and #9988 were each
+ * "verified" by a command that read source or ran inline code restating the
+ * reviewer's belief. Each of those exact shapes must classify as inspection,
+ * and a tracked project check or a run of the changed script must not.
+ */
+import {
+  REVIEW_EVIDENCE_CI_FAILURE,
+  REVIEW_EVIDENCE_INSPECTION,
+  REVIEW_EVIDENCE_PROJECT_CHECK,
+  REVIEW_EVIDENCE_REPRODUCTION,
+  review_command_exit_proves_behavior,
+  review_evidence_kind_of,
+  review_evidence_withholds,
+} from "../../pipelines/lib/runtime/review-evidence-budget"
+
+const TRACKED: list<string> = [
+  "scripts/harnw",
+  "scripts/sign-dev-binaries.sh",
+  "scripts/lib/burin-review.ts",
+  "scripts/check-agent-guidance.ts",
+  "Sources/BurinCore/Resources/pipeline-tests/tests/test_review_change_attribution.harn",
+  "apps/ipad/BurinCompanion/AtlasView.swift",
+]
+
+const CHANGED: list<string> = [
+  "scripts/sign-dev-binaries.sh",
+  "apps/ipad/BurinCompanion/AtlasView.swift",
+]
+
+fn kind(command: string) -> string {
+  return review_evidence_kind_of(command, TRACKED, CHANGED)
+}
+
+pipeline test_regression_witnesses_require_unmasked_exit_statuses() {
+  for command in [
+    "harn test tracked.harn | tail -n1",
+    "bash -o pipefail -c 'harn test tracked.harn | tail -n1'",
+    "sh -c 'harn test tracked.harn || true'",
+    "harn test tracked.harn; true",
+    "harn test tracked.harn\ntrue",
+    "harn test tracked.harn & wait",
+    "bash tracked.sh",
+    "bash -e tracked.sh",
+    "sh -- tracked.sh",
+    "sh -s",
+  ] {
+    assert(!review_command_exit_proves_behavior(command), command)
+  }
+  for command in [
+    "harn test tracked.harn",
+    "pnpm test",
+    "make check",
+    "git checkout earlier && harn test tracked.harn",
+    "harn test 'tracked|name.harn' 2>&1",
+    "sh -c 'git checkout earlier && harn test tracked.harn'",
+  ] {
+    assert(review_command_exit_proves_behavior(command), command)
+  }
+}
+
+pipeline test_reading_and_inline_code_are_inspection() {
+  for command in [
+    // #10034, c17bf1072d0b4be4: printed declared types, then grepped them.
+    "printf '%s\\n' 'AtlasView CGFloat/Double uses:'; grep -nE 'maxColumns =' apps/ipad/BurinCompanion/AtlasView.swift",
+    // #10077, f09e30ee34a33224: an inline module importing the real code.
+    "node --experimental-strip-types --no-warnings --input-type=module -e 'import {x} from \"./scripts/lib/burin-review.ts\"; console.log(x)'",
+    "python3 -c 'print(open(\"scripts/lib/burin-review.ts\").read().count(\"x\"))'",
+    "python3 - <<'PY'\nimport subprocess\nprint(subprocess.run(['./scripts/sign-dev-binaries.sh']))\nPY",
+    "bash -c \"node -e 'console.log(1)'\"",
+    "cat > /tmp/probe.sh <<'EOF'\n./scripts/sign-dev-binaries.sh\nEOF\nbash /tmp/probe.sh",
+    "sed -n 1,40p scripts/lib/burin-review.ts",
+    "grep -n x scripts/lib/burin-review.ts; ./scripts/check-agent-guidance.ts; node -e 'process.exit(1)'",
+    // #10145's review: a package runner executing inline code is still inline code.
+    "pnpm exec node -e 'process.exit(1)'",
+    "npx --yes tsx -e 'process.exit(1)'",
+    "npm exec -- python3 -c 'raise SystemExit(1)'",
+  ] {
+    assert_eq(kind(command), REVIEW_EVIDENCE_INSPECTION)
+  }
+}
+
+pipeline test_the_projects_own_checks_are_project_checks() {
+  for command in [
+    // #10000, 437192c6e925b0a2: a tracked test through the pinned runner.
+    "./scripts/harnw test Sources/BurinCore/Resources/pipeline-tests/tests/test_review_change_attribution.harn --filter x",
+    "pnpm run test:script:burin-review",
+    "make check",
+    "node --experimental-strip-types scripts/check-agent-guidance.ts 2>&1 | tail -20",
+    "bash -c 'cd . && pnpm run lint:harn'",
+  ] {
+    assert_eq(kind(command), REVIEW_EVIDENCE_PROJECT_CHECK)
+  }
+}
+
+pipeline test_running_the_changed_file_is_a_reproduction() {
+  for command in [
+    "./scripts/sign-dev-binaries.sh --check",
+    // #9986, 84f4996541badfa8: stubs written by `cat`, then the changed script.
+    "tmp=$(mktemp -d)\ncat > \"$tmp/uname\" <<'EOF'\n#!/bin/sh\necho Darwin\nEOF\nchmod +x \"$tmp/uname\"\nPATH=\"$tmp:$PATH\" ./scripts/sign-dev-binaries.sh",
+  ] {
+    assert_eq(kind(command), REVIEW_EVIDENCE_REPRODUCTION)
+  }
+}
+
+pipeline test_only_failing_checks_and_reproductions_withhold() {
+  assert(review_evidence_withholds(REVIEW_EVIDENCE_PROJECT_CHECK, 1))
+  assert(!review_evidence_withholds(REVIEW_EVIDENCE_PROJECT_CHECK, 0))
+  assert(!review_evidence_withholds(REVIEW_EVIDENCE_PROJECT_CHECK, nil))
+  assert(review_evidence_withholds(REVIEW_EVIDENCE_REPRODUCTION, 0))
+  assert(review_evidence_withholds(REVIEW_EVIDENCE_CI_FAILURE, nil))
+  assert(!review_evidence_withholds(REVIEW_EVIDENCE_INSPECTION, 1))
+}

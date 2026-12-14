@@ -1,0 +1,88 @@
+import { agent_emit_event } from "std/agent/state"
+import { changeset_summary } from "std/diff"
+import { host_read_text_state } from "../host/workspace"
+
+const MAX_REVIEW_CHANGESET_FILES: int = 100
+
+fn review_changeset_key(session_id: string) -> string {
+  return "burin.review_changeset.${session_id}.files"
+}
+
+/** Start one bounded changeset accumulator for a user turn. */
+pub fn review_changeset_reset(runtime: HarnessRuntime, session_id: string) -> nil {
+  const sid = (session_id ?? "").trim()
+  if sid {
+    runtime.store_set(review_changeset_key(sid), [])
+  }
+  return nil
+}
+
+/**
+ * Record the final bytes of one committed edit while retaining the first
+ * before-image seen for that path during this turn.
+ */
+pub fn review_changeset_record(
+  harness: Harness,
+  path: string,
+  existed_before: bool,
+  before: string,
+  session_id: string? = nil,
+) -> nil {
+  const sid = to_string(session_id ?? harness.agent.current_id() ?? "").trim()
+  const file_path = (path ?? "").trim()
+  guard sid && file_path else {
+    return nil
+  }
+  const key = review_changeset_key(sid)
+  const current = harness.runtime.store_get(key) ?? []
+  const after_state = host_read_text_state(harness, file_path)
+  const after = if after_state.exists {
+    after_state.content
+  } else {
+    nil
+  }
+  let files: list = []
+  let replaced = false
+  for file in current {
+    if to_string(file?.path ?? "") == file_path {
+      files = files
+        + [{path: file_path, before: file?.before, after: after}]
+      replaced = true
+    } else {
+      files = files + [file]
+    }
+  }
+  if !replaced && len(files) < MAX_REVIEW_CHANGESET_FILES {
+    files = files
+      + [
+        {
+          path: file_path,
+          before: if existed_before {
+            before
+          } else {
+            nil
+          },
+          after: after,
+        },
+      ]
+  }
+  harness.runtime.store_set(key, files)
+  return nil
+}
+
+/** Emit the Harn-owned typed summary once, then discard retained source bytes. */
+pub fn review_changeset_emit(harness: Harness, session_id: string) -> nil {
+  const sid = (session_id ?? "").trim()
+  guard sid else {
+    return nil
+  }
+  const key = review_changeset_key(sid)
+  const files = harness.runtime.store_get(key) ?? []
+  harness.runtime.store_delete(key)
+  guard len(files) > 0 else {
+    return nil
+  }
+  const summary = changeset_summary(harness.ast, files)
+  agent_emit_event(harness.agent, sid, "typed_checkpoint", summary)
+  return nil
+}

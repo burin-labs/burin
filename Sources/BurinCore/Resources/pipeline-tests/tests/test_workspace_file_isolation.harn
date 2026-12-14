@@ -1,0 +1,119 @@
+import { with_temp_dir } from "std/testing"
+import {
+  host_file_exists,
+  host_fs_cache_invalidate_all,
+  host_is_dir,
+  host_project_root,
+  host_read_text,
+  host_read_text_fresh,
+  host_read_text_state,
+  host_workspace_file_exists,
+} from "../../pipelines/lib/host/workspace"
+import { with_repository } from "./repository_commit_checks_test_helpers"
+
+fn with_other_cwd_file(harness: Harness, body: any) {
+  assert(
+    harness.fs.exists("test_intent_dispatch.harn"),
+    "the process cwd contains the control file",
+  )
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      assert(
+        !harness.fs.exists(path_join(root, "test_intent_dispatch.harn")),
+        "project lacks the file",
+      )
+      with_repository(
+        harness.testing,
+        root,
+        {},
+        { ->
+          host_fs_cache_invalidate_all()
+          assert_eq(host_project_root(harness), root)
+          body()
+        },
+      )
+    },
+  )
+}
+
+pipeline test_cached_existence_does_not_find_another_tree(harness: Harness) {
+  with_other_cwd_file(
+    harness,
+    { -> assert(!host_file_exists(harness, "test_intent_dispatch.harn")) },
+  )
+}
+
+pipeline test_uncached_existence_does_not_find_another_tree(harness: Harness) {
+  with_other_cwd_file(
+    harness,
+    { -> assert(!host_workspace_file_exists(harness, "test_intent_dispatch.harn")) },
+  )
+}
+
+pipeline test_cached_read_does_not_read_another_tree(harness: Harness) {
+  with_other_cwd_file(
+    harness,
+    { -> assert_eq(host_read_text(harness, "test_intent_dispatch.harn"), "") },
+  )
+}
+
+pipeline test_fresh_read_does_not_read_another_tree(harness: Harness) {
+  with_other_cwd_file(
+    harness,
+    { -> assert_eq(host_read_text_fresh(harness, "test_intent_dispatch.harn"), "") },
+  )
+}
+
+pipeline test_edit_baseline_does_not_read_another_tree(harness: Harness) {
+  with_other_cwd_file(
+    harness,
+    { ->
+      assert_eq(
+        host_read_text_state(harness, "test_intent_dispatch.harn"),
+        {exists: false, content: ""},
+      )
+    },
+  )
+}
+
+pipeline test_directory_check_does_not_find_another_tree(harness: Harness) {
+  assert(harness.fs.stat("fixtures").is_dir, "the process cwd contains the control directory")
+  with_other_cwd_file(harness, { -> assert(!host_is_dir(harness, "fixtures")) })
+}
+
+pipeline test_project_files_and_explicit_absolute_paths_remain_readable(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const name = "test_intent_dispatch.harn"
+      const outside = path_join(harness.fs.cwd(), name)
+      harness.fs.write_text(path_join(root, name), "")
+      harness.fs.mkdir(path_join(root, "fixtures"))
+      with_repository(
+        harness.testing,
+        root,
+        {},
+        { ->
+          host_fs_cache_invalidate_all()
+          assert_eq(host_project_root(harness), root)
+          assert(host_file_exists(harness, name))
+          assert(host_workspace_file_exists(harness, name))
+          assert(host_is_dir(harness, "fixtures"))
+          assert_eq(host_read_text_state(harness, name), {exists: true, content: ""})
+          assert_eq(host_read_text(harness, name), "", "an empty project file wins")
+          assert_eq(
+            host_read_text_fresh(harness, name),
+            "",
+            "a fresh read uses the same project file",
+          )
+          assert(
+            host_workspace_file_exists(harness, outside),
+            "an explicit absolute path stays absolute",
+          )
+          assert(host_read_text(harness, outside).contains("intent_resolve_command"))
+        },
+      )
+    },
+  )
+}

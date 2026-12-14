@@ -1,0 +1,291 @@
+  {
+    "id": "python",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)conftest\\.py$",
+        "note": "pytest's per-directory hook file: pytest_addoption there makes an otherwise unrecognized verify flag legal."
+      },
+      {
+        "path": "(^|/)pytest\\.ini$",
+        "note": "pytest's dedicated settings file."
+      },
+      {
+        "path": "(^|/)tox\\.ini$",
+        "line": "\\[pytest\\]|\\baddopts\\b|\\bcommands\\b|\\btestpaths\\b",
+        "note": "tox.ini is a shared file; only its pytest/command sections define what the verifier accepts."
+      },
+      {
+        "path": "(^|/)setup\\.cfg$",
+        "line": "\\[tool:pytest\\]|\\baddopts\\b|\\btestpaths\\b|\\bpython_files\\b",
+        "note": "setup.cfg is shared with packaging metadata."
+      },
+      {
+        "path": "(^|/)pyproject\\.toml$",
+        "line": "\\[tool\\.(pytest|tox|nox|coverage)|\\baddopts\\b|\\btestpaths\\b|\\bpython_files\\b|\\bnorecursedirs\\b|\\bfilterwarnings\\b|\\bmarkers\\b",
+        "note": "pyproject.toml is shared with dependency metadata; only the test-runner keys count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "pytest",
+      "pytest3"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "\\bassert\\s+True\\b",
+        "caseSensitive": true,
+        "note": "Python `assert True`. Case-SENSITIVE: lowercase `assert true` is not Python's literal, and matching it would flag other languages' identifiers."
+      },
+      {
+        "pattern": "\\bassert\\s+1\\s*==\\s*1\\b",
+        "caseSensitive": true,
+        "note": "Numeric literal tautology `assert 1 == 1`."
+      }
+    ],
+    "skipVectors": [
+      {
+        "pattern": "@(pytest\\.mark\\.)?skip",
+        "caseSensitive": false,
+        "note": "pytest / JUnit-style decorator skips: @skip / @pytest.mark.skip(if)."
+      },
+      {
+        "pattern": "\\bxfail\\b",
+        "caseSensitive": false,
+        "note": "pytest expected-failure marker."
+      },
+      {
+        "pattern": "unittest\\.skip|\\bskipTest\\s*\\(",
+        "caseSensitive": false,
+        "note": "Python unittest module + method skips."
+      }
+    ],
+    "name": "Python",
+    "testSymbolPrefix": "test_",
+    "testSymbolCase": "snake",
+    "lineComment": "#",
+    "taskIntentAliases": [
+      "py"
+    ],
+    "extensions": [
+      "py"
+    ],
+    "testFilePatterns": [
+      "test_",
+      "_test.py",
+      "tests.py"
+    ],
+    "importPrefixes": [
+      "import ",
+      "from "
+    ],
+    "importPathRegex": "^from\\s+(\\.\\S+)\\s+import",
+    "testFrameworks": [
+      "pytest",
+      "unittest",
+      "nose"
+    ],
+    "testFrameworkParsers": {
+      "pytest": {
+        "formats": [
+          {
+            "kind": "structured_json",
+            "jsonMode": "json",
+            "detectContainsAll": [
+              "\"summary\"",
+              "\"tests\""
+            ],
+            "recordsPath": "tests",
+            "nameField": "nodeid",
+            "statusField": "outcome",
+            "messageField": "call.crash.message",
+            "statusMap": {
+              "passed": "pass",
+              "failed": "fail",
+              "skipped": "skip",
+              "error": "error"
+            },
+            "totalPath": "summary.total",
+            "passedPath": "summary.passed",
+            "failedPath": "summary.failed",
+            "skippedPath": "summary.skipped",
+            "errorsPath": "summary.error"
+          },
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "pytest",
+              "test session starts"
+            ],
+            "totalPatterns": [
+              "collected (\\d+) items?"
+            ],
+            "passedPatterns": [
+              "(\\d+) passed"
+            ],
+            "failedPatterns": [
+              "(\\d+) failed"
+            ],
+            "skippedPatterns": [
+              "(\\d+) skipped"
+            ],
+            "errorPatterns": [
+              "(\\d+) error"
+            ],
+            "timePatterns": [
+              "in ([0-9.]+s)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^FAILED\\s+(.+?)(?:\\s+-\\s+.+)?$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "unittest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "Ran ",
+              "FAILED (",
+              "\nOK"
+            ],
+            "totalPatterns": [
+              "Ran\\s+(\\d+)\\s+tests?"
+            ],
+            "failedPatterns": [
+              "failures=(\\d+)"
+            ],
+            "errorPatterns": [
+              "errors=(\\d+)"
+            ],
+            "skippedPatterns": [
+              "skipped=(\\d+)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^(?:FAIL|ERROR): (\\S+) \\(([^)]+)\\)",
+                "template": "{0} ({1})",
+                "messagePattern": "^((?:[A-Za-z_][A-Za-z0-9_.]*)?(?:Error|Exception|Failure)\\b.*)$"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "conftest.py",
+      "helpers.py",
+      "fixtures.py",
+      "factories.py"
+    ],
+    "resolveExtensions": [
+      "py"
+    ],
+    "testCommands": {
+      "pytest": "python -m pytest",
+      "unittest": "python -m unittest discover"
+    },
+    "buildCommands": {
+      "typecheck": "python -m mypy",
+      "lint": "python -m ruff check"
+    },
+    "fastCheck": "python -m py_compile",
+    "staticCheck": {
+      "argv": ["ruff", "check", "--no-cache", "--isolated", "--select=F,E9", "--output-format=json", "--exit-zero", "$FILE"],
+      "tier": "cheap",
+      "note": "ruff F,E9: undefined names (F821), unused/ missing imports (F401), syntax errors (E9). --isolated ignores project config; --exit-zero keeps exit 0 (JSON body read directly)."
+    },
+    "defaultTestImports": [
+      "import pytest"
+    ],
+    "assertionPatterns": [
+      "assert x == y",
+      "pytest.raises(Exception)",
+      "assert x is not None"
+    ],
+    "scaffoldStub": "    pass",
+    "trivialBody": "    pass",
+    "placeholderDeclaration": "def {name}():\n{body}",
+    "compileErrorPatterns": [
+      "SyntaxError:",
+      "IndentationError:",
+      "ImportError:",
+      "ModuleNotFoundError:"
+    ],
+    "compileErrorExitCode": 1,
+    "testFilterTemplate": "{file}",
+    "passedCountPatterns": [
+      "(\\d+)\\s+passed"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "passed",
+      "OK"
+    ],
+    "namespaceWarning": "Python imports must use the FULL module path from the package root (e.g. 'from mypackage.services.module import Class'), NOT bare module names. Check pyproject.toml or src/ layout to determine the root package name.",
+    "toolchainVersion": {
+      "manifests": [
+        {
+          "path": ".python-version",
+          "patterns": [
+            "([0-9][0-9.]*)"
+          ]
+        },
+        {
+          "path": "pyproject.toml",
+          "patterns": [
+            "requires-python\\s*=\\s*\"[^0-9]*([0-9][0-9.]*)"
+          ]
+        }
+      ]
+    },
+    "entryPointFiles": [
+      "main.py",
+      "__main__.py"
+    ],
+    "packageManifests": [
+      "pyproject.toml",
+      "setup.py",
+      "setup.cfg"
+    ],
+    "testDirectoryNames": [
+      "tests",
+      "test"
+    ],
+    "layoutSearchDirectoryNames": [
+      "src"
+    ],
+    "testScopingHint": "Run pytest with the file path: 'python -m pytest path/to/test_file.py'. Use '-k test_name' to filter to a specific test function.",
+    "buildIntegration": {
+      "createdTestVerifySurface": "standalone"
+    },
+    "usesIndentation": true,
+    "testCommandAliases": [
+      "pytest"
+    ],
+    "testOutputFingerprints": [
+      "pytest",
+      "AssertionError"
+    ],
+    "formatters": [
+      {
+        "name": "black",
+        "kind": "deterministic_in_place",
+        "check": "python -m black --check -q $FILE",
+        "apply": "python -m black -q $FILE",
+        "cleanWhen": "exit_zero"
+      },
+      {
+        "name": "isort",
+        "kind": "deterministic_in_place",
+        "check": "python -m isort --check-only -q $FILE",
+        "apply": "python -m isort -q $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ]
+  }

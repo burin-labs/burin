@@ -1,0 +1,52 @@
+import { host_read_pipeline_resource } from "../host/workspace"
+import { parse_json_or_nil } from "../types/coerce"
+
+const COMPILER_DIAGNOSTIC_SIGNATURE_CATALOG_PATH = "data/compiler-diagnostic-signatures.json"
+
+let _compiler_diagnostic_signature_catalog: list = []
+
+let _compiler_diagnostic_signature_catalog_loaded = false
+
+/** One data-owned table for compiler, dependency, and learned-card signatures. */
+pub fn compiler_diagnostic_signature_catalog(harness: Harness) -> list {
+  if _compiler_diagnostic_signature_catalog_loaded {
+    return _compiler_diagnostic_signature_catalog
+  }
+  const raw = host_read_pipeline_resource(
+    pick(harness, ["fs", "env"]),
+    COMPILER_DIAGNOSTIC_SIGNATURE_CATALOG_PATH,
+  )
+  const parsed = parse_json_or_nil(raw) ?? []
+  _compiler_diagnostic_signature_catalog = if type_of(parsed) == "list" {
+    parsed
+  } else {
+    []
+  }
+  _compiler_diagnostic_signature_catalog_loaded = true
+  return _compiler_diagnostic_signature_catalog
+}
+
+/**
+ * Match text against the catalog rows assigned to `class_name`.
+ * Regexes are data, while matching and class projection have one code owner.
+ */
+pub fn compiler_diagnostic_signature_matches(
+  harness: Harness,
+  text: string,
+  class_name: string,
+) -> bool {
+  const body = to_string(text ?? "")
+  if !body || !class_name {
+    return false
+  }
+  for row in compiler_diagnostic_signature_catalog(harness) {
+    if !(row?.classes ?? []).contains(class_name) {
+      continue
+    }
+    const pattern = to_string(row?.regex ?? "").trim()
+    if pattern && regex_match("(?i)${pattern}", body) {
+      return true
+    }
+  }
+  return false
+}

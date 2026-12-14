@@ -1,0 +1,1190 @@
+import { agent_tool_result_is_ok, agent_tool_result_outcome } from "std/agent/tool_lifecycle"
+// test_tool_middleware.harn — unit coverage for `lib/tools/middleware.harn`.
+//
+// The pipeline-level integration (every `agent_loop` in lib/runtime/agent-loop.harn
+// gets the middleware wired) is enforced by tool-surface validation tests
+// elsewhere. These tests pin the closure-level behavior (redaction +
+// summary + required-reason + custom layer composition) directly so a
+// regression doesn't have to drive a full agent loop to surface.
+import { with_capability_fixtures } from "std/testing"
+import {
+  burin_redactor,
+  burin_required_reason_defaults,
+  burin_summary_renderer,
+  burin_tool_caller,
+  burin_tools_with_middleware,
+} from "../../pipelines/lib/tools/middleware"
+import {
+  tool_result_post_edit_check_status_from_record,
+} from "../../pipelines/lib/tools/result-classify"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { empty_runtime_input_mocks } from "./test_fixtures"
+
+fn synthetic_next() {
+  return { call ->
+    return {
+      ok: true,
+      status: "ok",
+      tool_name: call.tool_name,
+      tool_call_id: call.call_id,
+      arguments: call.tool_args,
+      result: "ran " + call.tool_name,
+      rendered_result: "ran " + call.tool_name,
+      observation: "[result of " + call.tool_name + "]\n",
+      error: nil,
+      error_category: nil,
+      executor: "harn",
+    }
+  }
+}
+
+fn envelope(name: string, args: dict) -> dict {
+  return {
+    tool_name: name,
+    tool_args: args,
+    call_id: "call-" + name,
+    declared_executor: "harn",
+    schema: nil,
+    description: "",
+    turn: {iteration: 0, session_id: "session-test"},
+  }
+}
+
+fn envelope_at(name: string, args: dict, session_id: string, iteration: int) -> dict {
+  return envelope(name, args)
+    + {
+      call_id: "call-${name}-${to_string(iteration)}",
+      turn: {iteration: iteration, session_id: session_id},
+    }
+}
+
+/**
+ * Project a decorated registry into the input schema the model is actually
+ * served. `tool_schema` is the runtime's own catalog projection, so asserting
+ * here is asserting about what reaches the model, not about a registry entry
+ * nobody sends. A decoration that is present on the entry and lost in
+ * projection fails this, which an entry-only assertion cannot catch.
+ */
+fn model_input_schema(registry: any) -> dict {
+  const catalog = tool_schema(registry)
+  const tools = catalog?.tools ?? []
+  if len(tools) == 0 {
+    return {}
+  }
+  return tools[0]?.inputSchema ?? {}
+}
+
+fn audit_layer_names(result: dict) -> list {
+  const layers = result?.audit?.layers ?? []
+  let names: list = []
+  for layer in layers {
+    if type_of(layer) == "dict" {
+      names = names + [to_string(layer?.name ?? "")]
+    }
+  }
+  return names
+}
+
+fn blocking_diagnostics_result_text() -> string {
+  return "Replaced lines in src/main.scala\n\n## Diagnostics (1 errors, via authoritative-check)\n  L10 ERROR: '}' expected\n-> Fix these errors before running verification."
+}
+
+fn shared_blocking_diagnostics_result_text() -> string {
+  return "Replaced lines in src/main.scala\n\n## Diagnostics (1 error)\n  L10 ERROR: '}' expected\n-> Fix these errors before running verification."
+}
+
+fn producer_edit_result(
+  text: string,
+  edit_status: string,
+  post_edit_status: string,
+  diagnostics_error_count: int?,
+  diff_sanity_advisory: bool = false,
+  mutation_status: string = "applied",
+  rejection_class: string = "none",
+  changed_paths: list = [],
+) -> dict {
+  return {
+    schema: "harn.agent_tool_handler_result.v2",
+    outcome: "ok",
+    text: text,
+    data: {
+      edit_outcome: {
+        schema: "burin.tool_edit_outcome.v1",
+        edit_status: edit_status,
+        mutation_status: mutation_status,
+        rejection_class: rejection_class,
+        post_edit_check_status: post_edit_status,
+        post_edit_check: {
+          schema: "burin.post_edit_check.v1",
+          status: post_edit_status,
+          blocking_diagnostics: post_edit_status == "blocking",
+          diff_sanity_advisory: diff_sanity_advisory,
+          needs_next_turn_before_verify: post_edit_status == "blocking" || diff_sanity_advisory,
+        },
+      },
+      diagnostics_error_count: diagnostics_error_count,
+      mutation_status: mutation_status,
+      changed_paths: changed_paths,
+    },
+  }
+}
+
+pipeline test_same_turn_run_after_blocking_post_edit_diagnostics_is_skipped(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const session_id = "session-red-edit-skip"
+      const dispatch_count = harness.runtime.atomic(0)
+      const caller = burin_tool_caller(
+        harness,
+        {
+          audit_sink: nil,
+          telemetry_sink: nil,
+          redactor: nil,
+          required_reason: nil,
+          summary_renderer: nil,
+        },
+      )
+      fn next(call: any) {
+        const _ = harness.runtime.atomic_add(dispatch_count, 1)
+        if call.tool_name == "edit" {
+          return {
+            ok: true,
+            status: "ok",
+            tool_name: "edit",
+            tool_call_id: call.call_id,
+            arguments: call.tool_args,
+            result: producer_edit_result(
+              blocking_diagnostics_result_text(),
+              "applied_still_failing",
+              "blocking",
+              1,
+            ),
+            rendered_result: blocking_diagnostics_result_text(),
+            observation: "[result of edit]\n",
+          }
+        }
+        const passthrough = synthetic_next()
+        return passthrough(call)
+      }
+      const edit_result = caller(envelope_at("edit", {path: "src/main.scala"}, session_id, 7), next)
+      assert(edit_result?.ok, "diagnostic edit still dispatches through the real edit tool")
+      const run_result = caller(envelope_at("run", {command: "sbt test"}, session_id, 7), next)
+      assert(
+        run_result?.status == "skipped",
+        "same-turn run must be skipped after red edit diagnostics",
+      )
+      assert(
+        to_string(run_result?.rendered_result ?? "").contains(
+          "previous edit in this same assistant turn",
+        ),
+        "skip result should explain the dependency to the next model turn",
+      )
+      assert(
+        harness.runtime.atomic_get(dispatch_count) == 1,
+        "run handler must not execute after same-turn red edit",
+      )
+    },
+  )
+}
+
+pipeline test_same_turn_guard_uses_shared_blocking_diagnostics_classifier(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const diagnostic_body = shared_blocking_diagnostics_result_text()
+      assert(
+        tool_result_post_edit_check_status_from_record(harness, {}, diagnostic_body) == "blocking",
+        "fixture should be classified by the result-classify SSoT",
+      )
+      const session_id = "session-red-edit-shared-classifier"
+      const dispatch_count = harness.runtime.atomic(0)
+      const caller = burin_tool_caller(
+        harness,
+        {
+          audit_sink: nil,
+          telemetry_sink: nil,
+          redactor: nil,
+          required_reason: nil,
+          summary_renderer: nil,
+        },
+      )
+      fn next(call: any) {
+        const _ = harness.runtime.atomic_add(dispatch_count, 1)
+        if call.tool_name == "edit" {
+          return {
+            ok: true,
+            status: "ok",
+            tool_name: "edit",
+            tool_call_id: call.call_id,
+            arguments: call.tool_args,
+            result: producer_edit_result(diagnostic_body, "applied_still_failing", "blocking", 3),
+            rendered_result: "Edit completed, but the checker still reports problems.",
+            observation: "[result of edit]\n",
+          }
+        }
+        const passthrough = synthetic_next()
+        return passthrough(call)
+      }
+      const edit_result = caller(envelope_at("edit", {path: "src/main.scala"}, session_id, 5), next)
+      assert(edit_result?.ok, "diagnostic edit should still dispatch")
+      assert(
+        edit_result?.edit_outcome?.schema == "burin.tool_edit_outcome.v1",
+        "edit result should carry typed outcome",
+      )
+      assert(
+        edit_result?.edit_outcome?.post_edit_check?.status == "blocking",
+        "edit outcome should carry typed blocking post-edit status",
+      )
+      assert(
+        edit_result?.edit_status == "applied_still_failing",
+        "edit result should carry the flat edit_status envelope field",
+      )
+      assert(
+        edit_result?.product_error == false,
+        "diagnostics on bytes that landed must not turn a completed edit into a product failure",
+      )
+      const lifecycle = agent_tool_result_outcome(edit_result)
+      assert(
+        lifecycle.kind == "ok" && (agent_tool_result_is_ok(lifecycle) ?? false),
+        "the Harn lifecycle contract must receipt an applied diagnostic edit as completed",
+      )
+      assert(
+        edit_result?.mutation_status == "applied",
+        "the flat lifecycle envelope must retain the producer's applied mutation truth",
+      )
+      assert(
+        edit_result?.requires_repair_before_verify == true,
+        "same-turn verification safety must survive as a structured repair-required fact",
+      )
+      assert(
+        edit_result?.diagnostics_error_count == 3,
+        "middleware should preserve the producer's exact diagnostic count",
+      )
+      const run_result = caller(envelope_at("run", {command: "sbt test"}, session_id, 5), next)
+      assert(
+        run_result?.status == "skipped",
+        "same-turn run should use shared blocking diagnostics SSoT",
+      )
+      assert(
+        harness.runtime.atomic_get(dispatch_count) == 1,
+        "run handler must not execute after shared blocking diagnostic",
+      )
+    },
+  )
+}
+
+pipeline test_rejected_not_applied_edit_remains_a_failed_lifecycle_result(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const caller = burin_tool_caller(
+        harness,
+        {
+          audit_sink: nil,
+          telemetry_sink: nil,
+          redactor: nil,
+          required_reason: nil,
+          summary_renderer: nil,
+        },
+      )
+      fn next(call: any) {
+        const rejected = producer_edit_result(
+          "Error: path is required",
+          "rejected_not_applied",
+          "none",
+          nil,
+          false,
+          "not_applied",
+          "missing_location",
+        )
+        return {
+          ok: true,
+          status: "ok",
+          tool_name: "edit",
+          tool_call_id: call.call_id,
+          arguments: call.tool_args,
+          result: rejected,
+          rendered_result: rejected.text,
+          observation: "[result of edit]\n",
+        }
+      }
+      const result = caller(envelope("edit", {}), next)
+      const lifecycle = agent_tool_result_outcome(result)
+      assert(
+        result?.mutation_status == "not_applied",
+        "rejected edit must retain not_applied mutation truth: ${json_stringify(result)}",
+      )
+      assert(result?.product_error == true, "rejected edit must stamp product_error")
+      assert(
+        lifecycle.kind == "error" && !(agent_tool_result_is_ok(lifecycle) ?? true),
+        "a rejected edit that wrote no bytes must remain a failed lifecycle result",
+      )
+      assert(
+        !(result?.requires_repair_before_verify ?? false),
+        "rejected non-write has no applied-state repair barrier",
+      )
+    },
+  )
+}
+
+pipeline test_next_turn_run_after_blocking_post_edit_diagnostics_dispatches(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const session_id = "session-red-edit-next-turn"
+      const dispatch_count = harness.runtime.atomic(0)
+      const caller = burin_tool_caller(
+        harness,
+        {
+          audit_sink: nil,
+          telemetry_sink: nil,
+          redactor: nil,
+          required_reason: nil,
+          summary_renderer: nil,
+        },
+      )
+      fn next(call: any) {
+        const _ = harness.runtime.atomic_add(dispatch_count, 1)
+        if call.tool_name == "edit" {
+          return {
+            ok: true,
+            status: "ok",
+            tool_name: "edit",
+            tool_call_id: call.call_id,
+            arguments: call.tool_args,
+            result: producer_edit_result(
+              blocking_diagnostics_result_text(),
+              "applied_still_failing",
+              "blocking",
+              1,
+            ),
+            rendered_result: blocking_diagnostics_result_text(),
+            observation: "[result of edit]\n",
+          }
+        }
+        const passthrough = synthetic_next()
+        return passthrough(call)
+      }
+      const _ = caller(envelope_at("edit", {path: "src/main.scala"}, session_id, 2), next)
+      const run_result = caller(envelope_at("run", {command: "sbt test"}, session_id, 3), next)
+      assert(
+        run_result?.status == "ok",
+        "next-turn run must still dispatch after the model sees diagnostics",
+      )
+      assert(
+        harness.runtime.atomic_get(dispatch_count) == 2,
+        "edit and later-turn run should both reach the handler",
+      )
+    },
+  )
+}
+
+pipeline test_same_turn_run_after_diff_sanity_advisory_is_skipped(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const session_id = "session-diff-sanity-skip"
+      const dispatch_count = harness.runtime.atomic(0)
+      const caller = burin_tool_caller(
+        harness,
+        {
+          audit_sink: nil,
+          telemetry_sink: nil,
+          redactor: nil,
+          required_reason: nil,
+          summary_renderer: nil,
+        },
+      )
+      fn next(call: any) {
+        const _ = harness.runtime.atomic_add(dispatch_count, 1)
+        if call.tool_name == "edit" {
+          const advisory =
+            "Updated src/rulekit/Action.scala\n\n[Diff-sanity advisory] Heads up: this edit looks like it TRIVIALIZED the task rather than solving it."
+          return {
+            ok: true,
+            status: "ok",
+            tool_name: "edit",
+            tool_call_id: call.call_id,
+            arguments: call.tool_args,
+            result: producer_edit_result(advisory, "applied_clean", "advisory", 0, true),
+            rendered_result: advisory,
+            observation: "[result of edit]\n",
+          }
+        }
+        const passthrough = synthetic_next()
+        return passthrough(call)
+      }
+      const edit_result = caller(
+        envelope_at("edit", {path: "src/rulekit/Action.scala"}, session_id, 11),
+        next,
+      )
+      assert(edit_result?.ok, "advisory edit still dispatches through the real edit tool")
+      assert(
+        edit_result?.edit_status == "applied_clean",
+        "an applied edit with only a diff-sanity advisory is clean, not still-failing",
+      )
+      assert(edit_result?.product_error == false, "an advisory-only edit is not a product error")
+      const run_result = caller(envelope_at("run", {command: "sbt test"}, session_id, 11), next)
+      assert(
+        run_result?.status == "skipped",
+        "same-turn run must be skipped after diff-sanity advisory",
+      )
+      assert(
+        to_string(run_result?.rendered_result ?? "").contains("diff-sanity advisory"),
+        "skip result should name the advisory that must be read first",
+      )
+      assert(
+        harness.runtime.atomic_get(dispatch_count) == 1,
+        "run handler must not execute after same-turn advisory",
+      )
+    },
+  )
+}
+
+pipeline test_default_caller_composes_required_reason_and_summary(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const caller = burin_tool_caller(harness)
+      const result = caller(
+        envelope("search", {query: "ServiceError", reason: "find the type"}),
+        synthetic_next(),
+      )
+      assert(result?.ok, "default caller must dispatch through to next on a benign call")
+      assert(
+        result?.audit?.summary == "find the type",
+        "with_required_reason must surface the model-supplied reason on audit.summary",
+      )
+      const names = audit_layer_names(result)
+      assert(
+        names.contains("with_required_reason"),
+        "with_required_reason layer must run by default",
+      )
+      assert(names.contains("with_summary"), "with_summary layer must run by default")
+      assert(names.contains("with_redaction"), "with_redaction layer must run by default")
+      assert(
+        result?.arguments?.reason == nil,
+        "with_required_reason must strip its synthetic field before strict MCP dispatch",
+      )
+      assert(
+        result?.arguments?.query == "ServiceError",
+        "stripping the synthetic reason must preserve the tool's declared arguments",
+      )
+    },
+  )
+}
+
+pipeline test_caller_normalizes_same_tool_run_command_args(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const caller = burin_tool_caller(
+        harness,
+        {
+          audit_sink: nil,
+          telemetry_sink: nil,
+          redactor: nil,
+          required_reason: nil,
+          summary_renderer: nil,
+          futile_retry_guard: nil,
+          edit_target_mistake_counter: nil,
+        },
+      )
+      const result = caller(
+        envelope(
+          "run",
+          {
+            command:
+              "test -f tests/unit/page_cache_extra_test.cpp && [ \\\"$(printf 5)\\\" -ge 1 ]",
+          },
+        ),
+        synthetic_next(),
+      )
+      assert(result?.ok, "run calls must still dispatch through the synthetic handler")
+      assert(
+        result?.arguments?.command
+          == "test -f tests/unit/page_cache_extra_test.cpp && [ \"$(printf 5)\" -ge 1 ]",
+        "same-tool run args should be normalized before reaching the handler",
+      )
+      const preserved = caller(
+        envelope("run", {command: "python -c \"print(\\\"hi\\\")\""}),
+        synthetic_next(),
+      )
+      assert(
+        preserved?.arguments?.command == "python -c \"print(\\\"hi\\\")\"",
+        "same-tool run normalization must preserve escapes inside real shell quotes",
+      )
+    },
+  )
+}
+
+/**
+ * with_audit_log and with_telemetry observe but do not stamp
+ * themselves on `audit.layers` (they emit through sinks instead),
+ * so only the layers that mutate audit metadata appear here.
+ */
+pipeline test_audit_and_telemetry_sinks_fire(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const audit_count = harness.runtime.atomic(0)
+      const telemetry_count = harness.runtime.atomic(0)
+      const caller = burin_tool_caller(
+        harness,
+        {
+          audit_sink: { _record ->
+            let _ = harness.runtime.atomic_add(audit_count, 1)
+          },
+          telemetry_sink: { _record ->
+            let _ = harness.runtime.atomic_add(telemetry_count, 1)
+          },
+        },
+      )
+      const _ = caller(envelope("search", {query: "x", reason: "explore"}), synthetic_next())
+      assert(
+        harness.runtime.atomic_get(audit_count) == 1,
+        "audit sink must fire exactly once per tool call",
+      )
+      assert(
+        harness.runtime.atomic_get(telemetry_count) == 1,
+        "telemetry sink must fire exactly once per tool call",
+      )
+    },
+  )
+}
+
+/**
+ * burin_summary_renderer fires when with_required_reason fills the blank
+ * (reason becomes "(no reason given)"). Either the rendered search summary or
+ * the fill-blank reason is acceptable; assert something lands on audit.summary
+ * so the host UI never sees nil.
+ */
+pipeline test_summary_renderer_falls_back_when_no_reason(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const caller = burin_tool_caller(harness)
+      const result = caller(envelope("search", {query: "DropBox"}), synthetic_next())
+      assert(result?.ok, "missing reason must not block the call (default fill_blank policy)")
+      const summary = to_string(result?.audit?.summary ?? "")
+      assert(len(summary) > 0, "audit.summary must be populated even when the model omits a reason")
+    },
+  )
+}
+
+pipeline test_redactor_masks_credential_values_in_results() {
+  const outbound = burin_redactor(
+    {
+      phase: "out",
+      tool_name: "fetch",
+      args: {},
+      result: {body: "ok", token: "ghp_supersecret_value_12345"},
+    },
+  )
+  const safe_result = outbound?.result
+  assert(safe_result?.body == "ok", "non-secret result fields must pass through unchanged")
+  assert(
+    to_string(safe_result?.token).starts_with("***"),
+    "secret-named result keys must be masked before logging",
+  )
+  assert(outbound?.redacted_fields.contains("token"), "masked result fields must be listed")
+  // Value-only detection: a self-identifying token under a benign key. Real
+  // GitHub tokens carry 36+ post-prefix chars, so the catalog demands that length.
+  const shaped = burin_redactor(
+    {
+      phase: "out",
+      tool_name: "fetch",
+      args: {},
+      result: {payload: "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ab"},
+    },
+  )
+  assert(
+    to_string(shaped?.result?.payload).contains("redacted")
+      && !to_string(shaped?.result?.payload).contains("ghp_"),
+    "values that look like credentials must be masked even when the key name is benign",
+  )
+}
+
+pipeline test_redactor_never_rewrites_handler_arguments() {
+  // The exact arguments of a repair run whose `authenticated_request` calls all
+  // failed with "secret_headers: expected type 'dict', got 'string'", plus
+  // string arguments whose key names contain a credential fragment.
+  const args = {
+    headers: {Accept: "application/vnd.github+json"},
+    method: "GET",
+    reason: "Retrieve the failing CI check-run metadata for the PR head.",
+    secret_headers: {Authorization: {name: "GITHUB_TOKEN", prefix: "Bearer "}},
+    url: "https://api.github.com/repos/example-org/example-repo/commits/abc/check-runs",
+    token_budget: "8000",
+    auth_scheme: "bearer",
+    payload: "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ab",
+  }
+  const inbound = burin_redactor({phase: "in", tool_name: "authenticated_request", args: args})
+  assert_eq(inbound?.args, args)
+  assert_eq(inbound?.redacted_fields, [])
+}
+
+pipeline test_default_caller_hands_the_handler_unmodified_arguments(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const caller = burin_tool_caller(harness)
+      const args = {query: "x", token_budget: "8000", auth_scheme: "bearer"}
+      const result = caller(
+        envelope("search", args),
+        { call -> return {ok: true, status: "ok", result: "ok", arguments: call.tool_args} },
+      )
+      assert(result?.ok, "the call must complete")
+      assert_eq(result?.arguments, args)
+    },
+  )
+}
+
+pipeline test_redactor_preserves_source_around_secret_spans() {
+  const token = "ghp_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ab"
+  const source = "fn before() { return 1 }\nfixture = \"${token}\"\nfn after() { return 2 }\n"
+  const outbound = burin_redactor({phase: "out", result: {text: source}})
+  const text = to_string(outbound?.result?.text)
+  assert(text.contains("fn before() { return 1 }"), "readback must retain code before a secret")
+  assert(text.contains("fn after() { return 2 }"), "readback must retain code after a secret")
+  assert(!text.contains(token), "readback must not retain the synthetic credential")
+  assert(outbound?.redacted_fields.contains("text"), "embedded redaction must remain auditable")
+  const ordinary = burin_redactor({phase: "out", result: {text: "ordinary code"}})
+  assert(ordinary?.result?.text == "ordinary code", "ordinary readback must remain unchanged")
+  assert(len(ordinary?.redacted_fields) == 0, "ordinary readback must not claim redaction")
+}
+
+pipeline test_default_caller_preserves_redacted_source_readback(harness: Harness) {
+  const token = "ghp_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ab"
+  const source = "code before\ncredential fixture: ${token}\ncode after\n"
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const caller = burin_tool_caller(harness)
+      const result = caller(
+        envelope("look", {file: "fixture.swift", reason: "inspect the source"}),
+        { call -> return {ok: true, result: {text: source}, tool_name: call.tool_name} },
+      )
+      const text = to_string(result?.result?.text)
+      assert(result?.ok, "the canonical tool stack must dispatch the read")
+      assert(
+        text.contains("code before") && text.contains("code after"),
+        "readback must retain surrounding evidence",
+      )
+      assert(!text.contains(token), "the canonical tool stack must remove the credential")
+      assert(
+        result?.audit?.metadata?.redacted_out.contains("text"),
+        "the canonical stack must report the redaction",
+      )
+    },
+  )
+}
+
+pipeline test_summary_renderer_uses_primary_string_arg() {
+  const summary = burin_summary_renderer(
+    {tool_name: "look", tool_args: {file: "src/foo.swift"}},
+    {},
+  )
+  assert(summary == "look: src/foo.swift", "summary renderer must surface the primary string arg")
+  const fallback = burin_summary_renderer({tool_name: "bundle", tool_args: {ops: []}}, {})
+  assert(
+    fallback == "bundle",
+    "summary renderer must fall back to the bare tool name when no string arg matches",
+  )
+}
+
+pipeline test_tool_name_alias_middleware_rewrites_provider_prefixed_exec(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const caller = burin_tool_caller(
+        harness,
+        {
+          audit_sink: nil,
+          telemetry_sink: nil,
+          redactor: nil,
+          required_reason: nil,
+          summary_renderer: nil,
+          futile_retry_guard: nil,
+          edit_target_mistake_counter: nil,
+        },
+      )
+      const result = caller(
+        envelope(
+          "tool.exec",
+          {cmd: ["bash", "-lc", "cmake --build build"], reason: "verify build"},
+        ),
+        synthetic_next(),
+      )
+      assert(
+        result?.ok,
+        "provider-prefixed exec alias must dispatch through the canonical run tool: ${json_stringify(result)}",
+      )
+      assert(result?.tool_name == "run", "middleware should rewrite tool.exec to run")
+      assert(
+        result?.arguments?.command == "cmake --build build",
+        "cmd array should become run.command",
+      )
+      assert(
+        result?.arguments?.cmd == nil,
+        "provider cmd must be stripped before the run handler sees arguments",
+      )
+      const names = audit_layer_names(result)
+      assert(
+        names.contains("with_burin_tool_name_aliases"),
+        "alias rewrite should leave audit evidence",
+      )
+      const container_result = caller(
+        envelope(
+          "container.exec",
+          {
+            cmd: ["bash", "-lc", "swift test --filter BatteryProviderTests"],
+            reason: "verify tests",
+          },
+        ),
+        synthetic_next(),
+      )
+      assert(
+        container_result?.ok,
+        "provider container.exec alias must dispatch through the canonical run tool: ${json_stringify(container_result)}",
+      )
+      assert(
+        container_result?.tool_name == "run",
+        "middleware should rewrite container.exec to run",
+      )
+      assert(
+        container_result?.arguments?.command == "swift test --filter BatteryProviderTests",
+        "container.exec cmd array should become run.command",
+      )
+      assert(
+        container_result?.arguments?.cmd == nil,
+        "container.exec provider cmd must be stripped before dispatch",
+      )
+      assert(
+        audit_layer_names(container_result).contains("with_burin_tool_name_aliases"),
+        "container.exec alias rewrite should leave audit evidence",
+      )
+      const argv_result = caller(
+        envelope(
+          "tool.exec",
+          {
+            cmd: ["python3", "-c", "import sys; print(sys.argv[1])", "argv world"],
+            reason: "verify argv",
+          },
+        ),
+        synthetic_next(),
+      )
+      assert(
+        argv_result?.ok,
+        "provider argv exec alias must dispatch through run: ${json_stringify(argv_result)}",
+      )
+      assert(argv_result?.tool_name == "run", "provider argv exec should rewrite to run")
+      assert(
+        argv_result?.arguments?.argv
+          == ["python3", "-c", "import sys; print(sys.argv[1])", "argv world"],
+        "provider non-shell cmd array must become run.argv",
+      )
+      assert(
+        argv_result?.arguments?.command == nil,
+        "provider non-shell cmd array must not add run.command",
+      )
+      assert(
+        argv_result?.arguments?.cmd == nil,
+        "provider non-shell cmd array must strip provider cmd",
+      )
+      const wrapped_result = caller(
+        envelope(
+          "code",
+          {
+            name: "search",
+            args: {
+              path: "src/registry.ts",
+              query: "evalDefinitions",
+              reason: "Find definition line",
+            },
+          },
+        ),
+        synthetic_next(),
+      )
+      assert(
+        wrapped_result?.ok,
+        "generic code wrapper must dispatch through the known inner tool: ${json_stringify(wrapped_result)}",
+      )
+      assert(
+        wrapped_result?.tool_name == "search",
+        "middleware should rewrite code wrapper to search",
+      )
+      assert(
+        wrapped_result?.arguments?.query == "evalDefinitions",
+        "nested search query should be lifted",
+      )
+      assert(
+        wrapped_result?.arguments?.path == "src/registry.ts",
+        "nested search path should be lifted",
+      )
+      assert(
+        audit_layer_names(wrapped_result).contains("with_burin_tool_name_aliases"),
+        "generic wrapper rewrite should leave audit evidence",
+      )
+      const wrapped_live_result = caller(
+        envelope(
+          "tool",
+          {
+            tool: "run_codemod",
+            arguments: {pattern: "TODO", replacement: "DONE", path: "src", dry_run: true},
+          },
+        ),
+        synthetic_next(),
+      )
+      assert(wrapped_live_result?.ok, "generic tool wrapper must dispatch live surface tools")
+      assert(
+        wrapped_live_result?.tool_name == "run_codemod",
+        "middleware should rewrite tool wrapper to run_codemod",
+      )
+      assert(
+        wrapped_live_result?.arguments?.path == "src",
+        "nested arguments payload should be lifted",
+      )
+      assert(
+        audit_layer_names(wrapped_live_result).contains("with_burin_tool_name_aliases"),
+        "generic live-tool wrapper rewrite should leave audit evidence",
+      )
+      const mixed_case_result = caller(
+        envelope(
+          "Container.Exec",
+          {
+            cmd: ["bash", "-lc", "swift test --filter BatteryProviderTests"],
+            reason: "verify tests",
+          },
+        ),
+        synthetic_next(),
+      )
+      assert(
+        mixed_case_result?.ok,
+        "mixed-case provider container exec alias must dispatch through run: ${json_stringify(mixed_case_result)}",
+      )
+      assert(
+        mixed_case_result?.tool_name == "run",
+        "middleware should rewrite Container.Exec to run",
+      )
+      assert(
+        mixed_case_result?.arguments?.command == "swift test --filter BatteryProviderTests",
+        "mixed-case Container.Exec cmd array should become run.command",
+      )
+      assert(
+        mixed_case_result?.arguments?.cmd == nil,
+        "mixed-case Container.Exec provider cmd must be stripped before dispatch",
+      )
+    },
+  )
+}
+
+pipeline test_strict_required_reason_rejects_missing_reason(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const caller = burin_tool_caller(
+        harness,
+        {required_reason: burin_required_reason_defaults() + {on_missing: "reject"}},
+      )
+      const result = caller(envelope("search", {query: "x"}), synthetic_next())
+      assert(!result?.ok, "strict mode must reject calls that omit `reason`")
+      assert(
+        to_string(result?.error_category) == "schema_violation",
+        "strict mode must classify the rejection as a schema_violation",
+      )
+    },
+  )
+}
+
+/**
+ * The production-path falsifier for schema decoration.
+ *
+ * The three tests below build a one-tool registry by hand, which proves the
+ * decorator's behavior but not that it reaches anything real. This one starts
+ * from `select_tools`, the same call `agent-loop.harn` makes to build the tool
+ * surface for a turn, runs it through the same `burin_tools_with_middleware`,
+ * and asserts against the projected catalog rather than the registry entry.
+ *
+ * Without this, a change that fixed only the hand-built fixtures could leave
+ * the real surface serving a schema with no injected parameters and every test
+ * would still pass.
+ *
+ * The count and own-parameter assertions are the non-null control: an empty or
+ * collapsed projection fails here instead of vacuously satisfying a `contains`
+ * check against nothing.
+ */
+pipeline test_production_tool_surface_serves_the_injected_parameters(harness: Harness) {
+  const names = ["look", "search", "edit"]
+  const decorated = burin_tools_with_middleware(harness, select_tools(harness, names))
+  const tools = tool_schema(decorated)?.tools ?? []
+  assert(
+    len(tools) == len(names),
+    "the production tool surface must project every selected tool; got ${len(tools)} for ${len(names)} names",
+  )
+  for served in tools {
+    const tool_name = to_string(served?.name ?? "")
+    const properties = keys(served?.inputSchema?.properties ?? {})
+    assert(
+      len(properties) > 2,
+      "'${tool_name}' must serve its own parameters as well as the injected ones; got ${json_stringify(properties)}",
+    )
+    assert(
+      contains(properties, "reason"),
+      "the served schema for '${tool_name}' must carry the injected `reason` parameter",
+    )
+  }
+}
+
+pipeline test_burin_tools_with_middleware_injects_reason_param(harness: Harness) {
+  let registry = tool_registry()
+  registry = tool_define(
+    registry,
+    "search",
+    "Search a project",
+    {
+      handler: { _ -> "" },
+      parameters: {query: {schema: {type: "string"}, required: true}},
+      returns: {type: "string"},
+    },
+  )
+  const decorated = burin_tools_with_middleware(harness, registry)
+  const entry = decorated.tools[0]
+  assert(
+    entry?.parameters.keys().contains("reason"),
+    "schema decoration must add `reason` to the tool's parameters",
+  )
+  assert(
+    !(entry?.parameters?.reason?.required ?? false),
+    "default schema decoration must mark the injected reason field optional",
+  )
+  // The registry entry is not what the model reads. Project it the way the
+  // runtime does and assert against the served schema, so a decoration that
+  // never survives projection cannot pass this test.
+  const served = model_input_schema(decorated)
+  assert(
+    served?.properties.keys().contains("reason"),
+    "the served tool schema must carry the injected `reason` parameter",
+  )
+  assert(
+    served?.properties.keys().contains("query"),
+    "projection must keep the tool's own parameters alongside the injected one",
+  )
+  assert(
+    !contains(served?.required ?? [], "reason"),
+    "default schema decoration must keep `reason` optional so provider-native calls do not drop real args when weaker models omit it",
+  )
+}
+
+pipeline test_burin_tools_with_middleware_can_require_reason_in_schema(harness: Harness) {
+  let registry = tool_registry()
+  registry = tool_define(
+    registry,
+    "search",
+    "Search a project",
+    {
+      handler: { _ -> "" },
+      parameters: {query: {schema: {type: "string"}, required: true}},
+      returns: {type: "string"},
+    },
+  )
+  const decorated = burin_tools_with_middleware(
+    harness,
+    registry,
+    {
+      required_reason: burin_required_reason_defaults()
+        + {on_missing: "reject", schema_required: true},
+    },
+  )
+  const entry = decorated.tools[0]
+  assert(
+    entry?.parameters?.reason?.required,
+    "strict schema decoration must mark the injected reason field required",
+  )
+  const served = model_input_schema(decorated)
+  assert(
+    contains(served?.required ?? [], "reason"),
+    "strict schema decoration must be available for callers that explicitly reject missing reasons, and must survive into the served schema",
+  )
+}
+
+pipeline test_opt_out_drops_layers(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const caller = burin_tool_caller(
+        harness,
+        {
+          audit_sink: nil,
+          telemetry_sink: nil,
+          redactor: nil,
+          required_reason: nil,
+          summary_renderer: nil,
+        },
+      )
+      const result = caller(envelope("look", {file: "src/x.swift"}), synthetic_next())
+      assert(result?.ok, "opt-out caller must still pass the call through")
+      const layers = result?.audit?.layers ?? []
+      assert(
+        len(layers) == 0,
+        "explicit nil opt-out for every layer must produce an audit-free passthrough",
+      )
+    },
+  )
+}
+
+pipeline test_audit_metadata_attaches_consistent_shape(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const caller = burin_tool_caller(harness)
+      const result = caller(
+        envelope("look", {file: "src/x.swift", reason: "verify the change"}),
+        synthetic_next(),
+      )
+      assert(
+        result?.audit?.summary == "verify the change",
+        "audit.summary must carry the reason from with_required_reason",
+      )
+      const names = audit_layer_names(result)
+      assert(
+        len(names) > 0,
+        "audit.layers must list every middleware that fired so hosts can debug",
+      )
+    },
+  )
+}
+
+// Harn's agent_loop runtime reads `audit.summary` / `audit.layers`
+// to emit `tool_call_audit` AgentEvents. Pin the shape directly
+// here so a stdlib middleware change that drops one of these fields
+// surfaces as a Burin-test regression instead of a silent ACP
+// breakage downstream.
+/**
+ * Falsifier for the completion-judge veto loop.
+ *
+ * Forensics on sessions `01a05344` and `01a05349` (2026-08-30): the agent ran
+ * `ls changelog.d` through `run` on turn 1, the middleware folded the call to
+ * `look`, and Harn's completion-evidence packet — which records the EXECUTED
+ * tool name — showed the judge two reads and no terminal action. The acceptance
+ * item said "using the terminal", so the judge vetoed every tool-free turn with
+ * `completion_requirements_pending` until `done_judge_cap_reached`, and the run
+ * was labeled `completion_unverified` for work the agent had actually done.
+ *
+ * A shallow listing must therefore keep the caller's own tool identity all the
+ * way out of the middleware stack. Revert `normalized_shell_listing_run_args`
+ * and this test goes red on the first assertion.
+ */
+pipeline test_shallow_shell_listing_keeps_terminal_identity_in_evidence(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const caller = burin_tool_caller(
+        harness,
+        {
+          audit_sink: nil,
+          telemetry_sink: nil,
+          redactor: nil,
+          required_reason: nil,
+          summary_renderer: nil,
+          futile_retry_guard: nil,
+          edit_target_mistake_counter: nil,
+        },
+      )
+      const result = caller(
+        envelope("run", {command: "ls changelog.d", reason: "list the changelog fragments"}),
+        synthetic_next(),
+      )
+      assert(
+        result?.tool_name == "run",
+        "a shallow `ls` must stay on run — folding it to look erases the terminal action from the completion-evidence packet: ${json_stringify(result)}",
+      )
+      assert(
+        to_string(result?.observation ?? "").contains("[result of run]"),
+        "the served listing must be labeled as the model's own run call: ${to_string(result?.observation ?? "")}",
+      )
+      for layer in result?.audit?.layers ?? [] {
+        assert(
+          !(to_string(layer?.name ?? "") == "with_burin_tool_name_aliases"
+            && to_string(layer?.from ?? "") == "run"),
+          "no alias layer may rewrite a shallow listing away from run: ${json_stringify(layer)}",
+        )
+      }
+      // Recursive listings were already fixed for the sibling reason (#3890 /
+      // #3943, a `[result of glob]` reply for a call the model never made).
+      // Pin both scopes so the two paths cannot drift apart again.
+      const recursive = caller(
+        envelope("run", {command: "ls -R changelog.d", reason: "walk the changelog fragments"}),
+        synthetic_next(),
+      )
+      assert(
+        recursive?.tool_name == "run",
+        "a recursive listing must stay on run as well: ${json_stringify(recursive)}",
+      )
+    },
+  )
+}
+
+pipeline test_ls_flags_reach_terminal_dispatch(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const caller = burin_tool_caller(
+        harness,
+        {
+          audit_sink: nil,
+          telemetry_sink: nil,
+          redactor: nil,
+          required_reason: nil,
+          summary_renderer: nil,
+          futile_retry_guard: nil,
+          edit_target_mistake_counter: nil,
+        },
+      )
+      for args in [
+        {command: "ls -la", reason: "inspect permissions and hidden files"},
+        {command: "ls -R changelog.d", reason: "inspect recursive output"},
+        {argv: ["ls", "-la"], reason: "inspect through argv"},
+        {argv: ["ls", "--all"], reason: "include dot entries"},
+      ] {
+        const result = caller(envelope("run", args), synthetic_next())
+        assert(
+          result?.result == "ran run",
+          "the real dispatcher must fire: ${json_stringify(result)}",
+        )
+        if args?.argv != nil {
+          assert(result?.arguments?.argv == args.argv, "terminal argv must survive unchanged")
+        } else {
+          assert(
+            result?.arguments?.command == args.command,
+            "terminal command must survive unchanged",
+          )
+        }
+      }
+      const bare = caller(
+        envelope("run", {command: "ls", reason: "list the root"}),
+        synthetic_next(),
+      )
+      assert(bare?.ok, "bare ls must still produce a successful listing")
+      assert(bare?.result != "ran run", "bare ls must still reach the structured shortcut")
+    },
+  )
+}

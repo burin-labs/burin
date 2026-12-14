@@ -1,0 +1,749 @@
+// tests/test_edit_reliability_matrix.harn
+//
+// PERMANENT cross-language edit-pipeline reliability matrix. Drives the REAL
+// edit path — `agent_edit` -> validators (`edit-validate`) -> AST splice
+// (`ast.harn`) -> in-process `hostlib_ast_*` builtins — over
+// {language} x {edit-shape}, feeding a KNOWN-CORRECT edit to each cell and
+// asserting the class of edit-tool unreliability this suite was built to kill
+// can never silently regress:
+//
+//   1. CREATE of a correct file is NEVER hard-rejected (false-reject = 0).
+//   2. REPLACE_BODY of a valid multiline body across brace languages splices
+//      correctly and never false-rejects on a clean file. This pins the
+//      `replace_brace_body_lines` fix: the hostlib body extractor's
+//      `body_start_line` convention is NOT uniform across grammars (kotlin
+//      reports the first CONTENT line, rust/go/java/swift/ts/cs/php report the
+//      SIGNATURE/brace line), so the splice re-locates the opening brace
+//      instead of assuming it sits on `body_start_line`. Before the fix every
+//      kotlin replace_body false-rejected "Could not locate opening brace".
+//   3. INSERT_AFTER a benign comment never corrupts a clean file.
+//   4. Incomplete source can be applied while the agent builds a change.
+//      The installed compiler owns syntax rejection and rollback.
+//
+// Empirical provenance: the matrix that produced these fixtures (run
+// 2026-06-11 against harn 0.8.102) measured a 0% false-reject rate on
+// create/insert_after across swift/scala(2+3)/kotlin/rust/go/python/typescript/
+// c/cpp/csharp/php/ruby/java/zig/elixir, found the kotlin replace_body
+// false-reject fixed here, and confirmed the cpp body-extractor cannot isolate
+// C/C++ bodies at all (a harn-hostlib capability gap, handled gracefully by the
+// dispatcher's redirect — covered by `test_cpp_replace_body_redirects_safely`).
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_ast_parse_errors } from "../../pipelines/lib/host/ast"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import { edit_advisory_suffix } from "../../pipelines/lib/tools/edit-error-messages"
+import {
+  advisory_pre_parse_warning,
+  is_advisory_detail,
+  validate_edit_content,
+  validate_new_file_content,
+} from "../../pipelines/lib/tools/edit-validate"
+import { tool_result_is_textual_failure } from "../../pipelines/lib/tools/result-classify"
+import { code_index_agent_id_mock, with_checked_host_mocks } from "./test_fixtures"
+
+/**
+ * Host stubs so the FULL `agent_edit` path runs to completion under the bare
+ * `harn test` CLI host (no IDE bridge): snapshot, codeindex, diagnostics, and
+ * process exec are no-ops. The in-process `hostlib_ast_*` builtins — the real
+ * validators and splice — fire regardless of these `host_call` stubs.
+ */
+fn dispatch_mocks() -> list<CapabilityFixture> {
+  return [
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    code_index_agent_id_mock(),
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {capability: "process", method: "exec", result: {exit_code: 0, stdout: "", stderr: ""}},
+    {
+      capability: "workspace",
+      method: "invalidate_caches",
+      unregistered_ok: true,
+      result: {success: true},
+    },
+  ]
+}
+
+/** KNOWN-CORRECT new-file fixtures across the catalog. */
+fn create_fixtures() -> list {
+  return [
+    {
+      lang: "swift",
+      ext: "swift",
+      src:
+        "import Foundation\n\nstruct Calc {\n  let base: Int\n  func add(_ a: Int, _ b: Int) -> Int {\n    return a + b + base\n  }\n}\n",
+    },
+    {
+      lang: "scala3",
+      ext: "scala",
+      src:
+        "package example\n\nenum Shape:\n  case Circle(r: Double)\n  case Rect(w: Double, h: Double)\n\nobject Area:\n  def of(s: Shape): Double = s match\n    case Shape.Circle(r) => math.Pi * r * r\n    case Shape.Rect(w, h) => w * h\n",
+    },
+    {
+      lang: "scala2",
+      ext: "scala",
+      src:
+        "package example\n\nclass Calc(base: Int) {\n  def add(a: Int, b: Int): Int = {\n    a + b + base\n  }\n}\n",
+    },
+    {
+      lang: "kotlin",
+      ext: "kt",
+      src:
+        "package example\n\nclass Calc(val base: Int) {\n    fun add(a: Int, b: Int): Int {\n        return a + b + base\n    }\n}\n",
+    },
+    {
+      lang: "rust",
+      ext: "rs",
+      src:
+        "pub struct Calc {\n    base: i64,\n}\n\nimpl Calc {\n    pub fn add(&self, a: i64, b: i64) -> i64 {\n        a + b + self.base\n    }\n}\n",
+    },
+    {
+      lang: "go",
+      ext: "go",
+      src:
+        "package calc\n\ntype Calc struct {\n\tBase int\n}\n\nfunc (c Calc) Add(a, b int) int {\n\treturn a + b + c.Base\n}\n",
+    },
+    {
+      lang: "python",
+      ext: "py",
+      src:
+        "class Calc:\n    def __init__(self, base):\n        self.base = base\n\n    def add(self, a, b):\n        return a + b + self.base\n",
+    },
+    {
+      lang: "typescript",
+      ext: "ts",
+      src:
+        "export class Calc {\n  constructor(private base: number) {}\n\n  add(a: number, b: number): number {\n    return a + b + this.base\n  }\n}\n",
+    },
+    {
+      lang: "c",
+      ext: "c",
+      src: "#include <stdio.h>\n\nint add(int a, int b) {\n    return a + b;\n}\n",
+    },
+    {
+      lang: "cpp",
+      ext: "cpp",
+      src:
+        "#include <string>\n\nclass Calc {\n  int base;\npublic:\n  Calc(int b) : base(b) {}\n  int add(int a, int b) {\n    return a + b + base;\n  }\n};\n",
+    },
+    {
+      lang: "csharp",
+      ext: "cs",
+      src:
+        "namespace Example {\n  public class Calc {\n    private int _base;\n    public Calc(int b) { _base = b; }\n    public int Add(int a, int b) {\n      return a + b + _base;\n    }\n  }\n}\n",
+    },
+    {
+      lang: "php",
+      ext: "php",
+      src:
+        "<?php\n\nclass Calc {\n    private int $base;\n    public function __construct(int $base) {\n        $this->base = $base;\n    }\n    public function add(int $a, int $b): int {\n        return $a + $b + $this->base;\n    }\n}\n",
+    },
+    {
+      lang: "ruby",
+      ext: "rb",
+      src:
+        "class Calc\n  def initialize(base)\n    @base = base\n  end\n\n  def add(a, b)\n    a + b + @base\n  end\nend\n",
+    },
+    {
+      lang: "java",
+      ext: "java",
+      src:
+        "public class Calc {\n    private int base;\n    public Calc(int base) {\n        this.base = base;\n    }\n    public int add(int a, int b) {\n        return a + b + base;\n    }\n}\n",
+    },
+    {
+      lang: "zig",
+      ext: "zig",
+      src:
+        "const std = @import(\"std\");\n\npub fn add(a: i64, b: i64) i64 {\n    return a + b;\n}\n",
+    },
+    {
+      lang: "elixir",
+      ext: "ex",
+      src: "defmodule Calc do\n  def add(a, b) do\n    a + b\n  end\nend\n",
+    },
+  ]
+}
+
+/** Is `content` clean under `ext`'s tree-sitter grammar? (Unsupported = clean.) */
+fn parses_clean(ast: HarnessAst, content: string, ext: string) -> bool {
+  const r = host_ast_parse_errors(ast, content, ext)
+  if !(r.supported ?? false) {
+    return true
+  }
+  return len(r.errors ?? []) == 0
+}
+
+fn was_hard_rejected(harness: Harness, result: string) -> bool {
+  return tool_result_is_textual_failure(harness, to_string(result))
+}
+
+/** A syntactically valid line comment carrying the `mk_comment` marker per language. */
+fn line_comment(ext: string) -> string {
+  if ext == "py" || ext == "rb" || ext == "ex" {
+    return "# mk_comment"
+  }
+  return "// mk_comment"
+}
+
+// -------------------------------------------------------------------------------------------------
+// (1) CREATE of a correct file is never hard-rejected, every language.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_create_never_false_rejects_correct_files(harness: Harness, task: any) {
+  with_checked_host_mocks(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          for f in create_fixtures() {
+            if !parses_clean(harness.ast, f.src, f.ext) {
+              continue
+            }
+            const path = path_join(dir, "c_${f.lang}.${f.ext}")
+            const res = agent_edit(harness, {action: "create", path: path, content: f.src})
+            assert(
+              !was_hard_rejected(harness, res),
+              "create of a CLEAN ${f.lang} file was hard-rejected (false-reject): ${to_string(res)}",
+            )
+            assert(
+              harness.fs.exists(path),
+              "create of ${f.lang} did not write the file: ${to_string(res)}",
+            )
+          }
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Swift power-source code in the live `swift-feat` hot run used dictionary
+ * subscripts whose keys are cast inline before a trailing optional cast:
+ *
+ *   dict[kIOPSCurrentCapacityKey as String] as? Int ?? 0
+ *
+ * Swift's parser accepts this, and tree-sitter must not hard-reject it. This is
+ * deliberately not a compiler test: the identifiers are SDK constants whose
+ * semantic availability is handled by the later build/run tier. The edit-time
+ * syntax gate only gets to reject syntax that the parser is confident is real.
+ */
+fn swift_optional_cast_subscript_fixture() -> string {
+  return "import Foundation\n"
+    + "\n"
+    + "public struct BatteryProviderSyntaxFixture {\n"
+    + "    static func info(from dict: [String: Any]) -> Double {\n"
+    + "        let current = dict[kIOPSCurrentCapacityKey as String] as? Int ?? 0\n"
+    + "        let max = dict[kIOPSMaxCapacityKey as String] as? Int ?? 0\n"
+    + "        let chargePercent: Double = {\n"
+    + "            guard max > 0 else { return 0 }\n"
+    + "            return Double(current) / Double(max) * 100.0\n"
+    + "        }()\n"
+    + "        return chargePercent\n"
+    + "    }\n"
+    + "}\n"
+}
+
+fn swift_iokit_dictionary_fixture() -> string {
+  return "import Foundation\n" + "import IOKit.ps\n" + "\n"
+    + "public final class BatteryProvider: Sendable {\n" + "    public init() {}\n" + "\n"
+    + "    public func sample() throws -> BatteryInfo {\n"
+    + "        guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue() else {\n"
+    + "            throw SystemProviderError.ioKitFailed(\"IOPSCopyPowerSourcesInfo returned nil\")\n"
+    + "        }\n"
+    + "        guard let cfArray = IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() else {\n"
+    + "            throw SystemProviderError.ioKitFailed(\"IOPSCopyPowerSourcesList returned nil\")\n"
+    + "        }\n" + "        let sources = cfArray as NSArray as? [CFTypeRef] ?? []\n"
+    + "        for source in sources {\n"
+    + "            guard let dictRef = IOPSGetPowerSourceDescription(snapshot, source)?.takeUnretainedValue() else { continue }\n"
+    + "            let nsDict = dictRef as NSDictionary\n"
+    + "            let dict = nsDict as? [String: Any] ?? [:]\n"
+    + "            if let type = dict[kIOPSTypeKey as String] as? String,\n"
+    + "               type == (kIOPSInternalBatteryType as String) {\n"
+    + "                return BatteryProvider.batteryInfo(from: dict)\n" + "            }\n"
+    + "        }\n" + "        return BatteryInfo(\n" + "            timestamp: Date(),\n"
+    + "            isPresent: false,\n" + "            chargePercent: 0,\n"
+    + "            isCharging: false,\n" + "            powerSource: .acPower,\n"
+    + "            health: .unknown,\n" + "            cycleCount: 0,\n"
+    + "            maxCapacity: 0,\n" + "            designCapacity: 0,\n"
+    + "            timeToEmpty: nil,\n" + "            timeToFull: nil\n" + "        )\n"
+    + "    }\n" + "\n"
+    + "    public static func batteryInfo(from dict: [String: Any]) -> BatteryInfo {\n"
+    + "        let current = dict[kIOPSCurrentCapacityKey as String] as? Int ?? 0\n"
+    + "        let max = dict[kIOPSMaxCapacityKey as String] as? Int ?? 0\n"
+    + "        let chargePercent: Double = {\n" + "            guard max > 0 else { return 0 }\n"
+    + "            return (Double(current) / Double(max)) * 100.0\n" + "        }()\n"
+    + "        let isCharging = dict[kIOPSIsChargingKey as String] as? Bool ?? false\n"
+    + "        let powerSourceString = dict[kIOPSPowerSourceStateKey as String] as? String ?? (kIOPSACPowerValue as String)\n"
+    + "        let powerSource: PowerSource = (powerSourceString == (kIOPSBatteryPowerValue as String)) ? .battery : .acPower\n"
+    + "        let cycleCount = dict[\"CycleCount\"] as? Int ?? 0\n"
+    + "        var timeToEmpty: TimeInterval? = nil\n"
+    + "        if let minutes = dict[kIOPSTimeToEmptyKey as String] as? Int, minutes >= 0 {\n"
+    + "            timeToEmpty = TimeInterval(minutes * 60)\n" + "        }\n"
+    + "        var timeToFull: TimeInterval? = nil\n"
+    + "        if let minutes = dict[\"TimeToFull\"] as? Int, minutes >= 0 {\n"
+    + "            timeToFull = TimeInterval(minutes * 60)\n" + "        }\n"
+    + "        return BatteryInfo(\n" + "            timestamp: Date(),\n"
+    + "            isPresent: true,\n" + "            chargePercent: chargePercent,\n"
+    + "            isCharging: isCharging,\n" + "            powerSource: powerSource,\n"
+    + "            health: .unknown,\n" + "            cycleCount: cycleCount,\n"
+    + "            maxCapacity: max,\n" + "            designCapacity: 0,\n"
+    + "            timeToEmpty: timeToEmpty,\n" + "            timeToFull: timeToFull\n"
+    + "        )\n" + "    }\n" + "}\n"
+}
+
+pipeline test_swift_optional_cast_subscripts_never_false_reject(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const content = swift_optional_cast_subscript_fixture()
+          const path = path_join(dir, "BatteryProviderSyntaxFixture.swift")
+          const new_detail = validate_new_file_content(harness, content, "swift")
+          assert(
+            new_detail == "" || is_advisory_detail(new_detail),
+            "valid Swift optional-cast dictionary subscripts must not be hard-rejected: ${new_detail}",
+          )
+          const old_content = content.replace(
+            "dict[kIOPSCurrentCapacityKey as String] as? Int ?? 0",
+            "0",
+          )
+          const delta_detail = validate_edit_content(harness, old_content, content, "swift")
+          assert(
+            delta_detail == "" || is_advisory_detail(delta_detail),
+            "introducing valid Swift optional-cast dictionary subscripts must not be hard-rejected: ${delta_detail}",
+          )
+          const res = agent_edit(harness, {action: "create", path: path, content: content})
+          assert(
+            !was_hard_rejected(harness, res),
+            "create of valid Swift optional-cast dictionary subscripts was hard-rejected: ${to_string(res)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_swift_iokit_dictionary_storm_is_advisory_not_rejected(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const content = swift_iokit_dictionary_fixture()
+          const path = path_join(dir, "BatteryProvider.swift")
+          const new_detail = validate_new_file_content(harness, content, "swift")
+          assert(
+            new_detail == "" || is_advisory_detail(new_detail),
+            "Swift dictionary/IOKit grammar storms must be empty or advisory, not hard rejection: ${new_detail}",
+          )
+          const old_content =
+            "import Foundation\n\npublic final class BatteryProvider { public init() {} }\n"
+          const delta_detail = validate_edit_content(harness, old_content, content, "swift")
+          assert(
+            delta_detail == "" || is_advisory_detail(delta_detail),
+            "Swift dictionary/IOKit delta storms must be empty or advisory, not hard rejection: ${delta_detail}",
+          )
+          const res = agent_edit(harness, {action: "create", path: path, content: content})
+          assert(
+            !was_hard_rejected(harness, res),
+            "create of Swift dictionary/IOKit fixture was hard-rejected: ${to_string(res)}",
+          )
+          assert(harness.fs.exists(path), "advisory Swift create must still write the file")
+        },
+      )
+    },
+  )
+}
+
+// Only assert against grammars that actually parse the fixture clean;
+// a fixture the bundled grammar genuinely cannot parse would be a
+// grammar/ fixture issue, not a pipeline false-reject.
+/**
+ * Per-language VALID multiline `add`-body cases (with a unique marker token) for
+ * brace languages whose hostlib body extractor isolates bodies. C/C++ are
+ * excluded — the extractor cannot isolate their bodies at all (a harn-hostlib
+ * gap covered by `test_cpp_replace_body_redirects_safely`).
+ */
+fn replace_body_cases() -> list {
+  return [
+    {
+      lang: "swift",
+      ext: "swift",
+      fn: "add",
+      marker: "mk_swift",
+      body: "let mk_swift = a + b\nreturn mk_swift + base",
+    },
+    {
+      lang: "kotlin",
+      ext: "kt",
+      fn: "add",
+      marker: "mk_kt",
+      body: "val mk_kt = a + b\nreturn mk_kt + base",
+    },
+    {
+      lang: "rust",
+      ext: "rs",
+      fn: "add",
+      marker: "mk_rust",
+      body: "let mk_rust = a + b + self.base;\nmk_rust",
+    },
+    {
+      lang: "go",
+      ext: "go",
+      fn: "Add",
+      marker: "mk_go",
+      body: "mk_go := a + b + c.Base\nreturn mk_go",
+    },
+    {
+      lang: "typescript",
+      ext: "ts",
+      fn: "add",
+      marker: "mk_ts",
+      body: "const mk_ts = a + b + this.base\nreturn mk_ts",
+    },
+    {
+      lang: "java",
+      ext: "java",
+      fn: "add",
+      marker: "mk_java",
+      body: "int mk_java = a + b + base;\nreturn mk_java;",
+    },
+    {
+      lang: "csharp",
+      ext: "cs",
+      fn: "Add",
+      marker: "mk_cs",
+      body: "int mk_cs = a + b + _base;\nreturn mk_cs;",
+    },
+    {
+      lang: "php",
+      ext: "php",
+      fn: "add",
+      marker: "mk_php",
+      body: "$mk_php = $a + $b + $this->base;\nreturn $mk_php;",
+    },
+  ]
+}
+
+fn create_fixture_for(lang: string) -> dict {
+  for f in create_fixtures() {
+    if f.lang == lang {
+      return f
+    }
+  }
+  return {}
+}
+
+// -------------------------------------------------------------------------------------------------
+// (2) REPLACE_BODY splices correctly + never false-rejects (KOTLIN guard).
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_replace_body_splices_valid_body_across_brace_languages(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          for c in replace_body_cases() {
+            const f = create_fixture_for(c.lang)
+            const path = path_join(dir, "rb_${c.lang}.${c.ext}")
+            const _ = agent_edit(harness, {action: "create", path: path, content: f.src})
+            assert(
+              parses_clean(harness.ast, harness.fs.read_text(path), c.ext),
+              "precondition: ${c.lang} fixture must be clean",
+            )
+            const res = agent_edit(
+              harness,
+              {action: "replace_body", path: path, function_name: c.fn, new_body: c.body},
+            )
+            assert(
+              to_string(res).contains("Replaced body"),
+              "replace_body of a VALID ${c.lang} body false-rejected (splice regression): ${to_string(res)}",
+            )
+            const after = harness.fs.read_text(path)
+            assert(
+              after.contains(c.marker),
+              "replace_body of ${c.lang} applied but the new body marker is missing (wrong splice): ${after}",
+            )
+            assert(
+              parses_clean(harness.ast, after, c.ext),
+              "replace_body of ${c.lang} corrupted the file (no longer parses clean): ${after}",
+            )
+          }
+        },
+      )
+    },
+  )
+}
+
+pipeline test_replace_body_rejects_type_targets_before_splice(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          for f in create_fixtures() {
+            if !["swift", "kotlin", "rust", "go", "python", "typescript", "php", "ruby"].contains(
+              f.lang,
+            ) {
+              continue
+            }
+            if !parses_clean(harness.ast, f.src, f.ext) {
+              continue
+            }
+            const path = path_join(dir, "type_target_${f.lang}.${f.ext}")
+            const _ = agent_edit(harness, {action: "create", path: path, content: f.src})
+            const before = harness.fs.read_text(path)
+            const res = agent_edit(
+              harness,
+              {action: "replace_body", path: path, function_name: "Calc", new_body: "return 42"},
+            )
+            assert(
+              to_string(res).starts_with("Error:")
+                && to_string(res).contains(
+                  "replace_body only edits ordinary function/method bodies",
+                )
+                && to_string(res).contains("replace_range")
+                && to_string(res).contains("exact_patch"),
+              "replace_body on ${f.lang} type target must be rejected before mutation with a precise alternative; got: ${to_string(res)}",
+            )
+            assert(
+              harness.fs.read_text(path) == before,
+              "rejected replace_body on ${f.lang} type target must leave file unchanged",
+            )
+          }
+        },
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// (3) INSERT_AFTER a comment never corrupts a clean file.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_insert_after_comment_never_corrupts(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          for f in create_fixtures() {
+            if !parses_clean(harness.ast, f.src, f.ext) {
+              continue
+            }
+            const path = path_join(dir, "ia_${f.lang}.${f.ext}")
+            const _ = agent_edit(harness, {action: "create", path: path, content: f.src})
+            const last_line = len(f.src.split("\n"))
+            const res = agent_edit(
+              harness,
+              {
+                action: "insert_after",
+                path: path,
+                range_start: last_line,
+                content: line_comment(f.ext),
+              },
+            )
+            assert(
+              !to_string(res).contains("[Edit rejected]"),
+              "insert_after a comment into clean ${f.lang} was rejected: ${to_string(res)}",
+            )
+            const after = harness.fs.read_text(path)
+            assert(
+              after.contains("mk_comment"),
+              "insert_after did not splice the comment into ${f.lang}: ${after}",
+            )
+          }
+        },
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// (4b) The advisory marker round-trips through is_advisory_detail.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_advisory_marker_round_trips(task: any) {
+  const adv = advisory_pre_parse_warning("syntax error: line 1: foo")
+  assert(is_advisory_detail(adv), "artifact feedback must be detected as advisory")
+  assert(!is_advisory_detail("syntax error: line 1: foo"), "a plain detail must not be advisory")
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// (4c) An advisory-bearing SUCCESS must NOT be classified as a failure. The
+// advisory suffix embeds the original "syntax error: ..." text, so this pins
+// that the failure classifier keys on prefixes / [Edit rejected], not the bare
+// "syntax error" substring — otherwise an advisory success would be mis-read as
+// a failed edit and the model would ghost-chase it.
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_advisory_success_is_not_a_textual_failure(harness: Harness, task: any) {
+  const suffix = edit_advisory_suffix(advisory_pre_parse_warning("syntax error: line 5: foo"))
+  const created = "Created /tmp/x.kt${suffix}"
+  const replaced = "Replaced body of 'add' (2 lines)${suffix}"
+  assert(
+    !tool_result_is_textual_failure(harness, created),
+    "advisory create success must not classify as failure: ${created}",
+  )
+  assert(
+    !tool_result_is_textual_failure(harness, replaced),
+    "advisory replace_body success must not classify as failure: ${replaced}",
+  )
+  assert(
+    tool_result_is_textual_failure(
+      harness,
+      "Error: [Edit rejected] syntax error: line 5: foo. Your edit was NOT applied.",
+    ),
+    "a real [Edit rejected] must still classify as a failure",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// An incomplete create is applied so the agent can build the change in steps.
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_incomplete_create_defers_to_the_installed_compiler(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const broken = "struct Foo {\n  func bar() -> Int {\n    return 1\n}\n"
+          const default_path = path_join(dir, "broken_default.swift")
+          const default_res = to_string(
+            agent_edit(harness, {action: "create", path: default_path, content: broken}),
+          )
+          assert(
+            !default_res.contains("[Edit rejected]"),
+            "under the default flag a broken file must APPLY (compiler is the authority), not be parse-gate-rejected: ${default_res}",
+          )
+          assert(
+            harness.fs.exists(default_path),
+            "the default-applied broken create must be written",
+          )
+          assert(
+            validate_new_file_content(harness, broken, "swift") == "",
+            "the default validator must apply the broken file silently (no parse-gate)",
+          )
+        },
+      )
+    },
+  )
+}
+
+// DEFAULT (flag ON): applied, no parse-gate hard reject — the compiler
+// arbitrates at verify time.
+// LEGACY (flag OFF): the blocking tree-sitter gate still hard-rejects.
+// Missing closing brace — a localized, high-confidence error.
+// And the validator itself names the error (no advisory downgrade).
+
+// -------------------------------------------------------------------------------------------------
+
+// C/C++ replace_body: the body extractor can't isolate the body, so the
+// dispatcher must REDIRECT safely (not corrupt, not dead-end).
+
+// -------------------------------------------------------------------------------------------------
+
+/** C/C++ replace_body must redirect safely (extractor can't isolate the body). */
+pipeline test_cpp_replace_body_redirects_safely(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const f = create_fixture_for("cpp")
+          const path = path_join(dir, "Calc.cpp")
+          const _ = agent_edit(harness, {action: "create", path: path, content: f.src})
+          const before = harness.fs.read_text(path)
+          const res = agent_edit(
+            harness,
+            {
+              action: "replace_body",
+              path: path,
+              function_name: "add",
+              new_body: "int s = a + b;\nreturn s;",
+            },
+          )
+          assert(
+            to_string(res).contains("replace_range") || to_string(res).contains("replace_symbol"),
+            "cpp replace_body must redirect to a usable action, not dead-end: ${to_string(res)}",
+          )
+          assert(
+            harness.fs.read_text(path) == before,
+            "a redirected cpp replace_body must leave the file unchanged",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** Macro-style test blocks must get a line/exact-edit recovery, not structural retry bait. */
+pipeline test_macro_style_replace_body_redirects_to_line_or_exact_edit(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "CommandTest.cpp")
+          const _ = agent_edit(
+            harness,
+            {
+              action: "create",
+              path: path,
+              content:
+                "#include <gtest/gtest.h>\n\nTEST(CommandTest, Runs) {\n  EXPECT_TRUE(true);\n}\n",
+            },
+          )
+          const before = harness.fs.read_text(path)
+          const res = agent_edit(
+            harness,
+            {
+              action: "replace_body",
+              path: path,
+              function_name: "TEST",
+              new_body: "EXPECT_FALSE(false);",
+            },
+          )
+          assert(!(res?.success ?? false), "macro-style replace_body must stay a rejected edit")
+          assert(
+            to_string(res).contains("macro-style block")
+              && to_string(res).contains("replace_range")
+              && to_string(res).contains("exact_patch"),
+            "macro-style replace_body rejection must route to line/exact edits; got: ${to_string(res)}",
+          )
+          assert(
+            harness.fs.read_text(path) == before,
+            "rejected macro-style replace_body must leave file unchanged",
+          )
+        },
+      )
+    },
+  )
+}
+// The hostlib body extractor cannot isolate C/C++ bodies; Burin must
+// redirect to replace_range/replace_symbol rather than corrupt the file.

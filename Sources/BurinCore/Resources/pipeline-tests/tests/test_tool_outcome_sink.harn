@@ -1,0 +1,227 @@
+import {
+  fresh_tool_outcome_test_session,
+  tool_outcome_event_router,
+  tool_outcome_feedbacks_for,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+
+fn emit_tool_result(
+  harness: Harness,
+  session_id: string,
+  tool_call_id: string,
+  tool_name: string,
+  kind: string,
+  raw_input: dict,
+  status: string,
+  raw_output: dict,
+) -> nil {
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {
+      type: "tool_call",
+      tool_call_id: tool_call_id,
+      tool_name: tool_name,
+      kind: kind,
+      raw_input: raw_input,
+    },
+  )
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {
+      type: "tool_call_update",
+      tool_call_id: tool_call_id,
+      tool_name: tool_name,
+      status: status,
+      raw_output: raw_output,
+    },
+  )
+  return nil
+}
+
+fn emit_iteration_end(
+  harness: Harness,
+  session_id: string,
+  iteration: int,
+  tool_count: int = 1,
+  text: string = "",
+) -> nil {
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {
+      type: "iteration_end",
+      iteration: iteration,
+      iteration_info: {tool_count: tool_count, text: text},
+    },
+  )
+  return nil
+}
+
+fn emit_syntax_rejected_edit_turn(
+  harness: Harness,
+  session_id: string,
+  idx: int,
+  path: string,
+) -> nil {
+  emit_tool_result(
+    harness,
+    session_id,
+    "edit_rejected_${to_string(idx)}",
+    "edit",
+    "edit",
+    {action: "replace_range", path: path, range_start: 218, range_end: 218, new_text: "}"},
+    "completed",
+    {
+      text:
+        "Error: [Edit rejected] syntax error: line 218: }. Your edit was NOT applied to ${path}. Fix the issue and retry.",
+    },
+  )
+  emit_iteration_end(harness, session_id, idx)
+  return nil
+}
+
+pipeline test_tool_outcomes_injects_strategy_feedback_for_repeated_edit_rejections(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "loop_detector_edit_rejection_loop"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  emit_syntax_rejected_edit_turn(harness, sid, 1, "tests/unit/page_cache_extra_test.cpp")
+  assert(
+    len(tool_outcome_feedbacks_for(harness.runtime, sid)) == 0,
+    "the first edit rejection should not inject strategy feedback",
+  )
+  emit_syntax_rejected_edit_turn(harness, sid, 2, "tests/unit/page_cache_extra_test.cpp")
+  const feedbacks = tool_outcome_feedbacks_for(harness.runtime, sid)
+  assert(
+    len(feedbacks) == 1,
+    "the second same-file same-class edit rejection should inject feedback",
+  )
+  const message = feedbacks[0]?.message ?? ""
+  assert(
+    message.contains("Repeated edit rejection"),
+    "feedback should name the repeated edit rejection loop",
+  )
+  assert(
+    message.contains("STOP retrying the same line-range, symbol, or guessed-anchor patch"),
+    "feedback should tell the model to stop retrying unstable edit attempts",
+  )
+  assert(
+    message.contains("exact_patch") && message.contains("overwrite: true"),
+    "feedback should direct the model toward exact_patch or whole-file create overwrite",
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}
+
+pipeline test_tool_outcomes_repeated_edit_rejection_feedback_is_file_and_class_scoped(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "loop_detector_edit_rejection_scoped"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  emit_syntax_rejected_edit_turn(harness, sid, 1, "tests/unit/page_cache_extra_test.cpp")
+  emit_syntax_rejected_edit_turn(harness, sid, 2, "tests/unit/other_test.cpp")
+  assert(
+    len(tool_outcome_feedbacks_for(harness.runtime, sid)) == 0,
+    "same-class rejections in different files should not trigger the same-file loop nudge",
+  )
+  emit_tool_result(
+    harness,
+    sid,
+    "edit_anchor_rejected",
+    "edit",
+    "edit",
+    {
+      action: "replace_range",
+      path: "tests/unit/page_cache_extra_test.cpp",
+      range_start: 10,
+      range_end: 12,
+    },
+    "failed",
+    {
+      text:
+        "Error: anchor not found. Your edit was NOT applied to tests/unit/page_cache_extra_test.cpp. Fix the issue and retry.",
+    },
+  )
+  emit_iteration_end(harness, sid, 3)
+  assert(
+    len(tool_outcome_feedbacks_for(harness.runtime, sid)) == 0,
+    "different rejection classes in the same file should not trigger the syntax-error loop nudge",
+  )
+  emit_syntax_rejected_edit_turn(harness, sid, 4, "tests/unit/page_cache_extra_test.cpp")
+  assert(
+    len(tool_outcome_feedbacks_for(harness.runtime, sid)) == 1,
+    "a second syntax rejection for the original file should trigger once",
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}
+
+pipeline test_tool_outcomes_successful_write_resets_edit_rejection_loop_count(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "loop_detector_edit_rejection_success_reset"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  emit_syntax_rejected_edit_turn(harness, sid, 1, "tests/unit/page_cache_extra_test.cpp")
+  emit_tool_result(
+    harness,
+    sid,
+    "edit_ok_after_rejection",
+    "edit",
+    "edit",
+    {
+      action: "replace_range",
+      path: "tests/unit/page_cache_extra_test.cpp",
+      range_start: 100,
+      range_end: 100,
+      new_text: "ok",
+    },
+    "completed",
+    {text: "Edited tests/unit/page_cache_extra_test.cpp"},
+  )
+  emit_iteration_end(harness, sid, 2)
+  emit_syntax_rejected_edit_turn(harness, sid, 3, "tests/unit/page_cache_extra_test.cpp")
+  assert(
+    len(tool_outcome_feedbacks_for(harness.runtime, sid)) == 0,
+    "a successful write should reset stale edit rejection counts",
+  )
+  emit_syntax_rejected_edit_turn(harness, sid, 4, "tests/unit/page_cache_extra_test.cpp")
+  assert(
+    len(tool_outcome_feedbacks_for(harness.runtime, sid)) == 1,
+    "two new rejections after a landed write should trigger a fresh strategy nudge",
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}
+
+pipeline test_tool_outcomes_counts_failed_status_applied_advisory_edit_as_write(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "loop_detector_applied_but_failed_status"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  const body =
+    "Applied 6 ops to src/main/scala/rulekit/RuleSerializer.scala\n\n[Diff-sanity advisory] Strong warning: the edit to src/main/scala/rulekit/RuleSerializer.scala was applied, but the diff looks destructive rather than corrective."
+  for idx in [1, 2, 3] {
+    emit_tool_result(
+      harness,
+      sid,
+      "edit_applied_failed_${to_string(idx)}",
+      "edit",
+      "edit",
+      {
+        action: "replace_range",
+        path: "src/main/scala/rulekit/RuleSerializer.scala",
+        range_start: 20,
+        range_end: 24,
+      },
+      "failed",
+      {text: body},
+    )
+  }
+  assert(
+    len(tool_outcome_feedbacks_for(harness.runtime, sid)) == 0,
+    "applied edit results must not be treated as repeated tool failures solely because status=failed",
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}

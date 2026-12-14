@@ -1,0 +1,315 @@
+import {
+  explicit_task_operations,
+  plan_artifact_targets,
+  task_forbids_path,
+  task_paths,
+  unique_strings,
+} from "./pipeline"
+import { runtime_verify_command_input_value } from "./verify-command"
+
+/** Normalize target path candidates and drop paths the task explicitly forbids. */
+pub fn normalized_lane_targets(task: string, candidates: list) -> list {
+  const normalized = (candidates ?? []).map(
+    { raw ->
+      const path = to_string(raw ?? "").trim()
+      if path.starts_with("`") && path.ends_with("`") && len(path) >= 2 {
+        path[1:len(path) - 1].trim()
+      } else {
+        path
+      }
+    },
+  )
+  return unique_strings(normalized.filter({ p -> p != "" && !task_forbids_path(task, p) }))
+}
+
+pub fn lane_target_source_text(task: string) -> string {
+  let source = task ?? ""
+  for marker in ["\nEval Runtime Contract:", "\nVerification command:", "\n- Verification command:"] {
+    const idx = source.index_of(marker)
+    if idx >= 0 {
+      source = source[0:idx]
+    }
+  }
+  return source
+}
+
+fn lane_target_reference_context(task: string, path: string) -> bool {
+  const lower_task = (task ?? "").lower()
+  const lower_path = (path ?? "").lower()
+  guard lower_task && lower_path else {
+    return false
+  }
+  const idx = lower_task.index_of(lower_path)
+  if idx < 0 {
+    return false
+  }
+  return reference_prefix_at(lower_task, idx)
+}
+
+/**
+ * Whether the mention at `idx` in `lower_task` follows a reference phrase ("see", "similar to").
+ */
+fn reference_prefix_at(lower_task: string, idx: int) -> bool {
+  const prefix_start = if idx > 64 {
+    idx - 64
+  } else {
+    0
+  }
+  const prefix = lower_task.substring(prefix_start, idx)
+  const compact_prefix = prefix.replace("`", "").trim()
+  return compact_prefix.ends_with("see")
+    || compact_prefix.ends_with("(see")
+    || compact_prefix.ends_with("following pattern in")
+    || compact_prefix.ends_with("following the pattern in")
+    || compact_prefix.ends_with("pattern in")
+    || compact_prefix.ends_with("similar to")
+    || compact_prefix.ends_with("like")
+    || compact_prefix.ends_with("based on")
+}
+
+fn lane_target_paths_from_task_text(task: string) -> list {
+  const paths = task_paths(task)
+  return paths.filter({ path -> !lane_target_reference_context(task, path) }).to_list()
+}
+
+/**
+ * Paths the task text itself names, for RANKING candidates only.
+ *
+ * Unlike `explicit_lane_targets_for_task` this asks for no target marker and
+ * no write-intent verb. A caller that only orders candidates cannot be wrong
+ * about scope, and a task that names a file always means that file is worth
+ * showing before one it never mentions. Do not use this to scope edits.
+ */
+pub fn lane_relevance_hints_for_task(task: string) -> list {
+  const source = lane_target_source_text(task)
+  return normalized_lane_targets(source, lane_target_paths_from_task_text(source))
+}
+
+// Exactly the write verbs the task-text rule has always used. The clause rule
+// narrows which paths they claim to the ones they act on. `fix` is left out on
+// purpose: "fix the crash in foo.py" names where a problem shows, not the edit
+// boundary, and a narrow lane has no approvable way out yet (#9773).
+const EDIT_VERB_PATTERN: string =
+  r"\b(add|create|write|edit|modify|update|implement|wire|remove|delete|clean up|replace)\b"
+
+/**
+ * The clause of `lower` that ends at `idx`: back to a sentence break, or a comma that opens a new phrase.
+ */
+fn clause_before(lower: string, idx: int) -> string {
+  let start = 0
+  for sep in [". ", ".\n", "; ", ";", "\n", ": ", "? ", "! "] {
+    const at = lower.substring(0, idx).last_index_of(sep)
+    if at >= 0 && at + len(sep) > start {
+      start = at + len(sep)
+    }
+  }
+  // One spelling of the comma break, so ",\n" and ",  " cut like ", ".
+  let clause = regex_replace(r",\s+", ", ", lower.substring(start, idx))
+  // ", following X" / ", per X": a comma followed by a plain word that is
+  // neither a path nor a list conjunction opens a new phrase. A word that runs
+  // on into a path (", src/b.py") is the next list item, not a phrase.
+  const comma_phrase = regex_captures(r",\s+([a-z]+)(?:\s|$)", clause) ?? []
+  for capture in comma_phrase {
+    const word = to_string(capture?.groups[0] ?? "")
+    if word != "and" && word != "or" {
+      const cut = clause.last_index_of(", " + word)
+      if cut >= 0 {
+        clause = clause.substring(cut + 2, len(clause))
+      }
+    }
+  }
+  return clause
+}
+
+/**
+ * Whether any mention of `needle` in `lower` is edited: in a clause with an
+ * edit verb, and not itself a reference ("see X").
+ */
+fn some_mention_is_edited(lower: string, needle: string) -> bool {
+  let offset = 0
+  while needle != "" && offset < len(lower) {
+    const found = lower.substring(offset, len(lower)).index_of(needle)
+    if found < 0 {
+      return false
+    }
+    const idx = offset + found
+    if !reference_prefix_at(lower, idx)
+      && regex_match(EDIT_VERB_PATTERN, after_last_read_verb(clause_before(lower, idx))) != nil {
+      return true
+    }
+    offset = idx + len(needle)
+  }
+  return false
+}
+
+// A subordinate read phrase ("after reading X", "before checking X"): the
+// path after it is what is read, even inside an edit clause ("Update docs.md
+// after reading src/foo.py"). Bare verbs are not enough: "check" and "see"
+// also appear in quoted commands and in "(see X)" asides.
+const READ_VERB_PATTERN: string =
+  r"\b(after|before|while|by|when)\s+(reading|looking at|checking|inspecting|consulting|reviewing|running)\b"
+
+/** The part of `clause` after its last read phrase, or all of it when it has none. */
+fn after_last_read_verb(clause: string) -> string {
+  const marked = regex_replace(READ_VERB_PATTERN, "\\u{1}", clause)
+  const cut = marked.last_index_of("\\u{1}")
+  if cut < 0 {
+    return clause
+  }
+  return marked.substring(cut + 1, len(marked))
+}
+
+/** Paths in `source` that an edit verb in the same clause acts on, at any mention. */
+fn edit_verb_object_paths(source: string) -> list {
+  const lower = source.lower()
+  // Every named path, judged mention by mention: a path first cited as a
+  // reference can still be edited later in the task.
+  return task_paths(source).filter(
+    { path -> some_mention_is_edited(lower, to_string(path).lower()) },
+  )
+    .to_list()
+}
+
+/** Extract explicit target paths named in the task text or approved plan artifact. */
+pub fn explicit_lane_targets_for_task(harness: Harness, task: string) -> list {
+  const source = lane_target_source_text(task)
+  const lower = source.lower()
+  const operations = explicit_task_operations(harness, source)
+  let candidates: list = operations.map({ op -> to_string(op.file ?? "").trim() }).filter(
+    { p -> p != "" },
+  )
+    .to_list()
+  if len(candidates) > 0 {
+    return normalized_lane_targets(source, candidates)
+  }
+  const has_target_marker = lower.contains("## target files")
+    || lower.contains("target files")
+    || lower.contains("target file")
+    || lower.contains("required outputs")
+    || lower.contains("required output")
+    || lower.contains("edit only")
+    || lower.contains("only edit")
+    || lower.contains("modify only")
+    || lower.contains("only modify")
+  if has_target_marker {
+    candidates = candidates + lane_target_paths_from_task_text(source)
+  }
+  // A path is an edit target only as the object of an edit verb in its own
+  // clause ("update X", "add a test to X"). Every other mention is a
+  // reference: an owning test to run, guidance to follow, a file to read.
+  // The old rule harvested every path once any write verb appeared anywhere,
+  // which locked three headless runs (2026-09-28) to a file they were only told
+  // to run or follow.
+  candidates = candidates + edit_verb_object_paths(source)
+  // An approved first-order plan is explicit enough to use its named
+  // targets, but only after direct task markers have had first chance.
+  candidates = candidates + plan_artifact_targets(source)
+  return normalized_lane_targets(source, candidates)
+}
+
+fn paths_from_option_values(values: list) -> list {
+  let candidates: list = []
+  for value in values {
+    if type_of(value) == "list" {
+      candidates = candidates
+        + value.map({ raw -> to_string(raw ?? "").trim() }).filter({ path -> path != "" })
+    } else if type_of(value) == "string" {
+      candidates = candidates + task_paths(to_string(value))
+    }
+  }
+  return unique_strings(candidates)
+}
+
+/** Extract target paths supplied as structured pipeline-input facts. */
+pub fn lane_target_paths_from_options(options: dict = {}) -> list {
+  const localization = options?.localization ?? {}
+  const localization_targets = localization?.targets ?? {}
+  const task_contract = options?.task_contract ?? options?.taskContract ?? {}
+  return paths_from_option_values(
+    [
+      options?.required_output_paths,
+      options?.requiredOutputPaths,
+      options?.required_outputs,
+      options?.requiredOutputs,
+      options?.expected_output_paths,
+      options?.expectedOutputPaths,
+      options?.expected_outputs,
+      options?.expectedOutputs,
+      options?.target_paths,
+      options?.targetPaths,
+      options?.agent_lane_targets,
+      options?.agentLaneTargets,
+      options?.explicit_targets,
+      options?.explicitTargets,
+      options?.targets?.files,
+      options?.targets?.paths,
+      task_contract?.target_paths,
+      task_contract?.targetPaths,
+      localization?.files,
+      localization?.paths,
+      localization_targets?.files,
+      localization_targets?.paths,
+    ],
+  )
+}
+
+/** Extract only scanner/localizer-owned symbol names from structured input. */
+pub fn lane_target_symbols_from_options(options: dict = {}) -> list {
+  let symbols: list = []
+  const localization = options?.localization ?? {}
+  for value in [
+    options?.symbols,
+    options?.targets?.symbols,
+    localization?.symbols,
+    localization?.targets?.symbols,
+  ] {
+    if type_of(value) == "list" {
+      symbols = symbols
+        + value.map({ raw -> to_string(raw ?? "").trim() }).filter({ name -> name != "" })
+    } else if type_of(value) == "string" {
+      const name = to_string(value).trim()
+      if name {
+        symbols = symbols + [name]
+      }
+    }
+  }
+  return unique_strings(symbols)
+}
+
+/** Resolve explicit task targets, preferring structured target-path options. */
+pub fn explicit_lane_targets_for_task_with_options(
+  harness: Harness,
+  task: string,
+  options: dict = {},
+) -> list {
+  const structured_targets = lane_target_paths_from_options(options)
+  const task_targets = explicit_lane_targets_for_task(harness, task)
+  return normalized_lane_targets(task ?? "", unique_strings(structured_targets + task_targets))
+}
+
+/** Normalize host pipeline-input facts into lane-routing signals. */
+pub fn lane_options_from_pipeline_input(input: dict = {}) -> dict {
+  const verify_command = runtime_verify_command_input_value(input)
+  const targets = lane_target_paths_from_options(input)
+  const declared_target_count = max(
+    max(
+      max(to_int(input?.agent_lane_target_count ?? input?.agentLaneTargetCount) ?? 0, len(targets)),
+      to_int(input?.explicit_target_count ?? input?.explicitTargetCount) ?? 0,
+    ),
+    max(
+      to_int(input?.target_count ?? input?.targetCount) ?? 0,
+      to_int(input?.target_path_count ?? input?.targetPathCount) ?? 0,
+    ),
+  )
+  let options = if len(targets) > 0 {
+    {explicit_targets: targets, explicit_target_count: declared_target_count, target_paths: targets}
+  } else if declared_target_count > 0 {
+    {explicit_targets: [], explicit_target_count: declared_target_count, target_paths: []}
+  } else {
+    {}
+  }
+  if verify_command != "" {
+    options = options + {verify_command: verify_command, has_verification: true}
+  }
+  return options
+}

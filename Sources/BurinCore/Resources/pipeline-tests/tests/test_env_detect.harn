@@ -1,0 +1,190 @@
+import {
+  detect_tools,
+  detection_host,
+  environment_catalog_rows,
+  install_command_for_host,
+} from "../../pipelines/lib/host/env-detect"
+import { environment_tool_facts } from "../../pipelines/lib/host/environment_catalog_generated"
+
+/**
+ * The catalog a surface answers from is the registry's, in full.
+ *
+ * The control is the count: an empty catalog is a legitimate state for a host
+ * with no tools, so a case that only inspected rows would pass over nothing.
+ */
+pipeline test_the_catalog_carries_every_tool_with_its_category_words() {
+  const rows = environment_catalog_rows()
+  assert(len(rows) > 0, "the catalog is empty")
+  assert_eq(len(rows), len(environment_tool_facts()), "the catalog dropped tools")
+  for row in rows {
+    assert(row.id != "", "a row has no id")
+    assert(row.category_display != "", row.id + " has no category words")
+    assert(row.category_display != row.category, row.id + " fell back to the raw category")
+  }
+}
+
+/**
+ * The product claim, measured against this machine rather than a fixture:
+ * a tool that is installed is found with its path, and one that is not is
+ * reported as not found with a reason.
+ *
+ * `git` is the positive control. Every machine this suite runs on has it, and
+ * without a tool that must be found, a detector that answers "not installed"
+ * to everything would pass every assertion below.
+ */
+pipeline test_a_real_tool_is_found_and_an_absent_one_is_not(harness: Harness) {
+  const found = detect_tools(harness, ["git"])
+  assert_eq(len(found), 1, "git is not in the catalog")
+  const git = found[0]
+  assert(git?.found, "git was not detected: " + to_string(git?.reason ?? "no reason"))
+  assert(git?.path != nil, "git was found with no path")
+  assert(git.version != nil, "git was found with no version")
+  // A catalog id whose binary is not on this machine. `minikube` is a
+  // developer tool nothing in this repository installs.
+  const absent = detect_tools(harness, ["minikube"])
+  assert_eq(len(absent), 1, "minikube is not in the catalog")
+  const minikube = absent[0]
+  if !(minikube?.found ?? false) {
+    assert(minikube?.reason != nil, "an undetected tool must say why")
+    assert(minikube.path == nil, "an undetected tool has no path")
+  }
+}
+
+/** An id the catalog does not carry is skipped, never a refusal of the rest. */
+pipeline test_an_unknown_id_does_not_erase_the_known_ones(harness: Harness) {
+  const detections = detect_tools(harness, ["git", "not-a-real-tool"])
+  assert_eq(len(detections), 1, "an unknown id must not take the known one with it")
+  assert_eq(detections[0]?.id, "git")
+}
+
+/** Install commands resolve per host, from the registry's own table. */
+pipeline test_install_commands_resolve_per_host() {
+  for fact in environment_tool_facts() {
+    if fact.id == "ruff" {
+      assert_eq(install_command_for_host(fact.install_commands, "macOS"), "brew install ruff")
+      assert_eq(install_command_for_host(fact.install_commands, "linuxApt"), "pipx install ruff")
+      assert_eq(
+        install_command_for_host(fact.install_commands, "linuxOther"),
+        "pip install --user ruff",
+        "linuxOther falls back to the generic command",
+      )
+    }
+  }
+}
+
+/**
+ * The platform the scan reports is the platform this machine actually is.
+ *
+ * bc#8991: `detection_host` used to ask whether a macOS marker file existed
+ * and read the sandbox's refusal to answer as "it does not". A Mac therefore
+ * reported itself as `linuxOther` through the real product path while every
+ * tool on it was being found correctly.
+ *
+ * WHAT THIS CASE DOES NOT CATCH, measured rather than assumed: restoring that
+ * defect leaves this case GREEN. This runner's confinement can read the marker
+ * file, so the old code answers `macOS` here and only answers `linuxOther`
+ * under the tighter confinement the product runs the scan in. The evidence
+ * that the defect existed and is gone is the product path itself,
+ * `burin headless env scan --json`, which reported `linuxOther` on a Mac before
+ * the fix and `macOS` after it.
+ *
+ * So read this case as a contract pin against a future wrong platform, and
+ * read the one below it as the falsifier: that one is red on the defect.
+ */
+pipeline test_the_reported_platform_matches_this_machine(harness: Harness) {
+  const uname = harness.process.run(
+    {program: "/usr/bin/env", args: ["uname", "-s"], timeout_ms: 3000},
+  )
+  assert(uname.success, "uname did not answer, so this case cannot measure anything")
+  const kernel = trim(to_string(uname.stdout ?? ""))
+  assert(kernel != "", "uname answered with nothing")
+  const reported = detection_host(harness)
+  if kernel == "Darwin" {
+    assert_eq(reported, "macOS", "a Mac must not report itself as anything else")
+  } else {
+    assert(
+      starts_with(reported, "linux"),
+      "a " + kernel + " machine reported itself as " + reported,
+    )
+  }
+}
+
+/**
+ * A platform nothing could measure is named unknown, never guessed.
+ *
+ * With the kernel probe answering nothing, the old code's terminal
+ * `return "linuxOther"` is exactly the defect, so this is red on any version
+ * that keeps a guessed fallthrough. That was run: restoring the marker-file
+ * version of `detection_host` fails this case and no other.
+ */
+pipeline test_an_unmeasurable_platform_is_unknown_not_a_guess(harness: Harness) {
+  harness.runtime.store_set("burin.env_detect.test.probe_output", {__kernel__: ""})
+  const reported = detection_host(harness)
+  harness.runtime.store_set("burin.env_detect.test.probe_output", nil)
+  assert_eq(reported, "unknown", "an unmeasured platform must not be guessed")
+}
+
+/**
+ * A tool the scan's time budget cut is reported as never answered, never as
+ * absent, and the budget bounds the whole scan rather than each probe.
+ *
+ * The catalog is 41 tools and one probe may take the full per-tool timeout, so
+ * a purely per-tool bound permits a scan far longer than the pipeline timeout
+ * the hosts run it under. Hitting that wall is the worst outcome available:
+ * the run dies with one opaque failure instead of an answer per tool.
+ *
+ * The falsifier is the status, not the timing. With the budget set to zero,
+ * a version that kept only the per-tool bound reports these tools `not_found`,
+ * which tells a person to install a tool that may already be there.
+ *
+ * The budget is an argument rather than a value parked in the runtime store.
+ * It was a store key, and the control below then failed on CI while both cases
+ * passed here: the runner schedules the file's cases together, so this case's
+ * zero decided that one's budget. A case must not be able to set another
+ * case's policy.
+ */
+pipeline test_the_scan_budget_cuts_tools_as_never_answered(harness: Harness) {
+  const detections = detect_tools(harness, ["git", "minikube"], 0)
+  assert_eq(len(detections), 2, "the budget must not drop the rows themselves")
+  for detection in detections {
+    assert(!detection.found, detection.id + " cannot be found by a probe that never ran")
+    assert(
+      !detection.answered,
+      detection.id + " was cut by the budget, so nothing was measured about it",
+    )
+    assert(
+      contains(to_string(detection.reason ?? ""), "time budget"),
+      detection.id + " must say the budget cut it, got: " + to_string(detection.reason ?? ""),
+    )
+  }
+}
+
+/**
+ * The control for the case above: with the budget left alone, neither id is
+ * cut by the budget, so the deadline case is not passing because detection is
+ * simply off.
+ *
+ * The assertion is the budget's own reason, not `answered`. Two different
+ * things clear `answered`: the scan budget ran out before a tool's turn, and
+ * the tool's own check command did not answer within its per-tool timeout.
+ * Asserting `answered` here read the second as the first. It passed on a
+ * developer machine and failed on CI, where `minikube` is installed and its
+ * check command does not return inside the probe's timeout. Reproduced on
+ * 2026-09-21 by pointing the minikube probe at `sleep 10`, which fails this
+ * case with the identical message.
+ */
+pipeline test_the_budget_case_is_not_measuring_a_dead_detector(harness: Harness) {
+  const detections = detect_tools(harness, ["git", "minikube"])
+  assert_eq(len(detections), 2)
+  for detection in detections {
+    assert(
+      !contains(to_string(detection.reason ?? ""), "overall time budget"),
+      detection.id + " was cut by the scan budget under a normal budget, reason: "
+        + to_string(detection.reason ?? ""),
+    )
+  }
+  // A tool whose check command is local and always present, so this control
+  // cannot pass with detection switched off entirely.
+  const git = detections.filter(fn(row) { row.id == "git" })[0]
+  assert(git.answered, "git must really be probed, reason: " + to_string(git.reason ?? ""))
+}

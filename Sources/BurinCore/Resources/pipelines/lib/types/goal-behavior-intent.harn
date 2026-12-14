@@ -1,0 +1,12 @@
+/** An authored behavioral requirement, independent of task wording. */
+pub type DeclaredGoalBehaviorIntent = "behavior_change" | "behavior_preserving"
+
+pub type GoalBehaviorIntent = DeclaredGoalBehaviorIntent | "unknown"
+
+/** Normalize the closed declaration at its boundary. */
+pub fn declared_goal_behavior_intent(value: unknown) -> DeclaredGoalBehaviorIntent? {
+  if !schema_is(value, DeclaredGoalBehaviorIntent) {
+    return nil
+  }
+  return schema_expect(value, schema_of(DeclaredGoalBehaviorIntent))
+}

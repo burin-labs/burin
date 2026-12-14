@@ -1,0 +1,61 @@
+// Coverage for the user-conversation-language directive added to the
+// unified loop's system-prompt appendix. Verifies:
+//
+//   1. The `@partials/user-language-directive.harn.prompt` template
+//      renders with the language name and code substituted, and contains
+//      the load-bearing override clause that tells the model to respond
+//      in the user's language regardless of the surrounding English.
+//   2. `unified_loop_user_language_directive()` renders the directive from
+//      `pipeline_input.user_language`, and is the empty string without it,
+//      so the default English path stays byte-for-byte unchanged and
+//      provider prompt caches keep hitting.
+import { unified_loop_user_language_directive } from "../../pipelines/lib/runtime/agent-loop"
+
+pipeline test_user_language_template_renders_with_substitutions(harness: Harness, task: any) {
+  const rendered = harness.fs.render_prompt(
+    "@partials/user-language-directive.harn.prompt",
+    {language_name: "French", language_code: "fr"},
+  )
+  assert(rendered.contains("French"), "rendered directive must mention the language name")
+  assert(rendered.contains("(fr)"), "rendered directive must include the BCP-47 code in parens")
+  assert(
+    rendered.contains("authoritative"),
+    "directive must include the override clause so the model treats it as authoritative over English templates",
+  )
+  assert(
+    rendered.contains("code"),
+    "directive must remind the model to leave code and identifiers in their original form",
+  )
+}
+
+pipeline test_user_language_template_handles_zh_hans(harness: Harness, task: any) {
+  const rendered = harness.fs.render_prompt(
+    "@partials/user-language-directive.harn.prompt",
+    {language_name: "Simplified Chinese", language_code: "zh-Hans"},
+  )
+  assert(
+    rendered.contains("Simplified Chinese"),
+    "Chinese name must round-trip through the template",
+  )
+  assert(rendered.contains("(zh-Hans)"), "the BCP-47 region tag must be preserved verbatim")
+}
+
+pipeline test_user_language_directive_comes_from_pipeline_input(harness: Harness, task: any) {
+  const _ = pick(harness, ["fs"])
+  const directive = unified_loop_user_language_directive(
+    harness.fs,
+    {user_language: {code: "es", name: "Spanish"}},
+  )
+  assert(
+    directive.contains("Spanish") && directive.contains("(es)"),
+    "directive must name the input language",
+  )
+  assert(
+    unified_loop_user_language_directive(harness.fs, {}) == "",
+    "no input language keeps the default prompt",
+  )
+  assert(
+    unified_loop_user_language_directive(harness.fs, {user_language: {code: "es"}}) == "",
+    "a partial language entry renders nothing",
+  )
+}

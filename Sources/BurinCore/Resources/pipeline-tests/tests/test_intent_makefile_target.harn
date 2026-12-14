@@ -1,0 +1,61 @@
+import { intent_resolve_command } from "../../pipelines/lib/tools/intent"
+import { assert_resolves, with_project } from "./intent-test-fixtures"
+
+/**
+ * bc#12974: the Makefile's own `test` target is what the repository declares,
+ * so it outranks the catalog's CMake recipe for the `CMakeLists.txt` beside it.
+ */
+pipeline test_a_makefile_test_target_beats_cmake(harness: Harness) {
+  with_project(
+    harness.fs,
+    [
+      {name: "Makefile", body: "test:\n\tpython3 -m unittest\n"},
+      {name: "CMakeLists.txt", body: "project(x)\n"},
+    ],
+    { dir ->
+      assert_resolves(harness, dir, "test", {}, "make test")
+      assert_eq(intent_resolve_command(harness, "test", dir, {}).source, "repo_declared")
+    },
+  )
+}
+
+/**
+ * bc#12974: GNU convention makes `check` a Makefile's test target. A Makefile
+ * declaring only `check` beside a `CMakeLists.txt` must run `make check`, not
+ * the catalog's CMake recipe.
+ */
+pipeline test_a_makefile_check_target_beats_cmake(harness: Harness) {
+  with_project(
+    harness.fs,
+    [
+      {name: "Makefile", body: "check:\n\tpython3 -m unittest\n"},
+      {name: "CMakeLists.txt", body: "project(x)\n"},
+    ],
+    { dir -> assert_resolves(harness, dir, "test", {}, "make check") },
+  )
+}
+
+/**
+ * bc#12974 item 1, the issue's fixture: unittest tests and a Makefile whose
+ * only target is `t`. Make declares no test target, and a shared Makefile
+ * says nothing about language, so the intent refuses instead of running CMake
+ * or a Python runner.
+ */
+pipeline test_a_makefile_without_a_test_target_never_runs_cmake(harness: Harness) {
+  with_project(
+    harness.fs,
+    [
+      {name: "Makefile", body: "t:\n\tpython3 -m unittest discover\n"},
+      {name: "calc.py", body: "def add(a, b):\n    return a + b\n"},
+      {name: "test_calc.py", body: "import unittest\n\nclass T(unittest.TestCase):\n    pass\n"},
+    ],
+    { make_dir ->
+      const result = intent_resolve_command(harness, "test", make_dir, {})
+      assert(!result.ok && result.command == "", "no test target must refuse: ${to_string(result)}")
+      assert(
+        result.error.contains("does not say how to run 'test'"),
+        "the refusal must say nothing is stated: ${to_string(result)}",
+      )
+    },
+  )
+}

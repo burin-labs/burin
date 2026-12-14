@@ -1,0 +1,31 @@
+// lib/runtime/review-mode-config.harn
+//
+// Review mode's tunable numbers, as data. Nothing here decides anything; the
+// review policy imports these values so a calibration run changes one file and
+// no logic (bc#9681). Change a value only with a `review:calibrate --live`
+// comparison, N >= 5 per arm, recorded on the pull request that changes it.
+import { DeliverableBudgetShape } from "./deliverable-loop"
+
+/**
+ * The review turn budget. `ceiling` bounds a runaway review; the other fields
+ * size the grant to the diff. Measured 2026-09-24 to 09-27: reviews used a
+ * median 19 LLM calls and the budget bound in 3% of them, so it limits the
+ * tail, not the median.
+ */
+pub const REVIEW_BUDGET_SHAPE: DeliverableBudgetShape = DeliverableBudgetShape {
+  base: 14,
+  per_scope: 3,
+  per_site: 1,
+  ceiling: 140,
+  extend_by: 8,
+  base_nudges: 5,
+  nudge_ceiling: 12,
+}
+
+/**
+ * The turn ceiling under evaluation. It cuts nothing: every review logs
+ * whether it would have (`REVIEW_BUDGET_SHADOW`), and the ceiling in
+ * `REVIEW_BUDGET_SHAPE` changes only after that log is read. 30 would bind on
+ * roughly the top quarter of reviews measured 2026-09-24 to 09-27.
+ */
+pub const REVIEW_SHADOW_CEILING: int = 30

@@ -1,0 +1,77 @@
+import { completion_receipt_for_session } from "../../pipelines/lib/runtime/completion-receipt"
+import {
+  burin_completion_verification_gate,
+  burin_completion_verification_status,
+  completion_gate_veto_budget_spent_for_messages,
+} from "../../pipelines/lib/runtime/workflow/mod"
+import { with_empty_project } from "./empty_project_fixture"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+
+fn payload_for(session_id: string, text: string) -> dict {
+  return {
+    schema: "harn.completion_evidence_snapshot.v1",
+    session_id: session_id,
+    transcript: json_stringify([{role: "assistant", content: text}]),
+    text: text,
+    stop_reason: "end_turn",
+  }
+}
+
+pipeline test_status_reads_do_not_create_a_gate_receipt(harness: Harness) {
+  const sid = "status-before-completion-decision"
+  seed_session_goal(harness.agent, sid, "Explain the module", {})
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const status = burin_completion_verification_status(harness, payload_for(sid, "Explained."))
+      assert_eq(status?.ok, true, "the status path must actually evaluate the evidence")
+      assert_eq(completion_receipt_for_session(harness.runtime, sid), nil)
+    },
+  )
+  reset_session_goal(harness.agent, sid)
+}
+
+@test(cases: [{name: "accepted", args: [true, "Explained."]}, {name: "refused", args: [false, "<tool_call>{\"name\":\"read\"}</tool_call>"]}])
+pipeline test_status_reads_preserve_the_actual_gate_decision(
+  harness: Harness,
+  accepted: bool,
+  text: string,
+) {
+  const sid = "status-after-gate-${accepted}"
+  seed_session_goal(harness.agent, sid, "Explain the module", {})
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const payload = payload_for(sid, text)
+      const owner = "run-owner-${accepted}"
+      const decision = burin_completion_verification_gate(harness, payload, owner)
+      const refused = type_of(decision) == "string" || decision?.confirm == false
+      assert_eq(!refused, accepted)
+      const receipt = completion_receipt_for_session(harness.runtime, sid)
+      assert(receipt != nil, "the actual gate must author a receipt")
+      assert_eq(receipt.stop_decision.accepted, accepted)
+      assert_eq(receipt.recorded_seq, 1, "one actual decision authors one receipt")
+      const previous_seq = receipt.recorded_seq ?? unreachable("the gate must stamp its receipt")
+      assert_eq(completion_receipt_for_session(harness.runtime, owner), receipt)
+      for _ in range(0, 3) {
+        burin_completion_verification_status(harness, payload)
+        completion_gate_veto_budget_spent_for_messages(
+          harness,
+          [{role: "assistant", content: text}],
+          text,
+          "end_turn",
+          sid,
+        )
+        assert_eq(completion_receipt_for_session(harness.runtime, sid), receipt)
+        assert_eq(completion_receipt_for_session(harness.runtime, owner), receipt)
+      }
+      burin_completion_verification_gate(harness, payload, owner)
+      const next_receipt = completion_receipt_for_session(harness.runtime, owner)
+      assert_eq(next_receipt?.recorded_seq, previous_seq + 1)
+      assert_eq(next_receipt?.stop_decision?.accepted, accepted)
+    },
+  )
+  reset_session_goal(harness.agent, sid)
+}

@@ -1,0 +1,26 @@
+# Recorded `persona/update` sequence for the second captain-template
+# proof point: the post-merge log-monitor steel thread (#564) running
+# as a managed `oncall_captain` instance (#598). Drives the persona
+# handoff timeline (#279) and the supervision pane (#586).
+#
+# Sequence:
+#   1. merge_captain emits a `merge_completed` receipt for PR #1234.
+#   2. merge_captain opens a handoff to oncall_captain with the
+#      post-deploy log-watch task.
+#   3. oncall_captain queues the watch with the bundle's connector +
+#      query.
+#   4. oncall_captain provisions a repair worker (running).
+#   5. oncall_captain emits a `log_check_clean` receipt.
+#   6. oncall_captain repair worker succeeds.
+#   7. The merge handoff resolves once the watch comes back clean.
+#
+# Two captains exchange one handoff end-to-end with the same fold path
+# the rest of the bridge uses — no persona-specific renderer code.
+
+{"event_id":1,"persona_id":"merge_captain_burin_code","persona_kind":"merge_captain","display_name":"Merge Captain","update_kind":"receipt","actor":"runtime","occurred_at":"2026-05-10T18:00:00Z","payload":{"run_id":"run_merge_pr-1234","kind":"merge_completed","paid_cost_usd":0.0,"avoided_cost_usd":0.0,"deterministic_steps":2,"llm_steps":0}}
+{"event_id":2,"persona_id":"merge_captain_burin_code","persona_kind":"merge_captain","update_kind":"handoff","actor":"merge_captain","occurred_at":"2026-05-10T18:00:00Z","payload":{"handoff_id":"handoff_merge_oncall_pr-1234","status":"open","artifact":{"from_persona":"merge_captain","to_persona":"oncall_captain","reason":"post_merge_log_check","task":"Watch `render-logs` for new errors against query `level=error` after the deploy lands.","evidence":["pr:example-org/example-repo#1234","connector:render-logs"],"open_questions":[],"allowed_side_effects":["external_api"],"deadline":"2026-05-10T18:10:00Z"}}}
+{"event_id":3,"persona_id":"oncall_captain_burin_code","persona_kind":"oncall_captain","persona_version":"0.1.0","display_name":"Oncall Captain","update_kind":"queue_position","actor":"runtime","occurred_at":"2026-05-10T18:00:00Z","payload":{"work_key":"pr:example-org/example-repo#1234","queue_depth":1,"position":1,"queued_at":"2026-05-10T18:00:00Z"}}
+{"event_id":4,"persona_id":"oncall_captain_burin_code","persona_kind":"oncall_captain","persona_version":"0.1.0","update_kind":"repair_worker_status","actor":"runtime","occurred_at":"2026-05-10T18:10:00Z","payload":{"repair_worker_id":"run_oncall_pr-1234","lifecycle":"running","lease_id":"lease_oncall_pr-1234","last_heartbeat":"2026-05-10T18:10:00Z"}}
+{"event_id":5,"persona_id":"oncall_captain_burin_code","persona_kind":"oncall_captain","persona_version":"0.1.0","update_kind":"receipt","actor":"runtime","occurred_at":"2026-05-10T18:10:30Z","payload":{"run_id":"run_oncall_pr-1234","kind":"log_check_clean","paid_cost_usd":0.0,"avoided_cost_usd":0.0,"deterministic_steps":1,"llm_steps":0}}
+{"event_id":6,"persona_id":"oncall_captain_burin_code","persona_kind":"oncall_captain","persona_version":"0.1.0","update_kind":"repair_worker_status","actor":"runtime","occurred_at":"2026-05-10T18:10:30Z","payload":{"repair_worker_id":"run_oncall_pr-1234","lifecycle":"succeeded","lease_id":"lease_oncall_pr-1234"}}
+{"event_id":7,"persona_id":"merge_captain_burin_code","persona_kind":"merge_captain","update_kind":"handoff","actor":"oncall_captain","occurred_at":"2026-05-10T18:10:30Z","payload":{"handoff_id":"handoff_merge_oncall_pr-1234","status":"resolved","artifact":{"from_persona":"merge_captain","to_persona":"oncall_captain","reason":"post_merge_log_check","task":"Post-merge log watch completed: render-logs reported clean.","evidence":["pr:example-org/example-repo#1234","connector:render-logs"],"open_questions":[],"allowed_side_effects":["external_api"]}}}

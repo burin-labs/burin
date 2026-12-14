@@ -1,0 +1,45 @@
+import {
+  build_repo_hud_path_facts_report,
+  render_repo_hud_path_facts_markdown,
+} from "../../Sources/BurinCore/Resources/pipelines/infra/repo-hud-path-facts"
+
+fn estimate_args(overrides: dict = {}) -> dict {
+  return {
+    root: ".",
+    max_files: 2,
+    max_dirs: 1,
+    max_depth: 1,
+    max_sample_bytes: 1800,
+    max_output_tokens: 220,
+    concurrency: 2,
+    timeout_seconds: 60,
+    model: "local:test-hud",
+    input_price_per_mtok: 1.0,
+    output_price_per_mtok: 1.0,
+    max_estimated_cost_usd: 0.05,
+    write: false,
+  }
+    + overrides
+}
+
+pipeline test_repo_hud_path_facts_estimate_json(harness: Harness) {
+  const report = build_repo_hud_path_facts_report(harness, estimate_args())
+  assert(report?.mode == "estimate", "default command must be estimate-only")
+  assert(report?.model == "local:test-hud", "model should be surfaced in the validation report")
+  assert(report?.candidateCount > 0, "validation report should discover bounded candidates")
+  assert(report?.candidateCount <= 3, "validation report must honor max file/dir bounds")
+  assert(report?.budget?.estimatedCostUsd > 0.0, "priced estimate should include expected cost")
+  assert(
+    report?.budget?.expectedRuntimeSeconds == "<1",
+    "dry-run validation should document runtime",
+  )
+  assert(len(report?.results ?? []) == 0, "estimate-only mode must not call the LLM or write facts")
+}
+
+pipeline test_repo_hud_path_facts_markdown_documents_budget(harness: Harness) {
+  const report = build_repo_hud_path_facts_report(harness, estimate_args({max_files: 1}))
+  const markdown = render_repo_hud_path_facts_markdown(report)
+  assert(markdown.contains("Expected runtime:"), "markdown output should document expected runtime")
+  assert(markdown.contains("Estimated cost:"), "markdown output should document expected cost")
+  assert(markdown.contains("Run with `--write`"), "markdown output should keep refresh opt-in")
+}

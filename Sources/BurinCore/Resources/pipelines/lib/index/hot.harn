@@ -1,0 +1,32 @@
+/**
+ * lib/index/hot.harn
+ *
+ * Recently modified files: a cheap "where is the action?" signal derived
+ * from the version log. Sorted by most-recent-edit-first.
+ */
+import { host_codeindex_changes_since } from "../host/codeindex"
+
+/** Return the most recently edited files in the workspace. */
+pub fn index_hot(harness: {env: HarnessEnv, code_index: HarnessCodeIndex}, limit: int?) -> string {
+  const cap = limit ?? 10
+  const records = host_codeindex_changes_since(harness, 0, 0)
+  if records.count == 0 {
+    return "No recorded edits yet."
+  }
+  // Walk the records newest-first and collect each path the first time we
+  // see it. Dedupe via a plain list — Harn dict literals require static
+  // keys so we can't build a seen-set that way.
+  let seen: list = []
+  let out: list = []
+  let i: int = records.count - 1
+  while i >= 0 && out.count < cap {
+    const rec = records[i]
+    const path = rec.path
+    if path != "" && !seen.contains(path) {
+      seen = seen + [path]
+      out = out + [path]
+    }
+    i = i - 1
+  }
+  return "Recently touched files:\n${out.join("\n")}"
+}

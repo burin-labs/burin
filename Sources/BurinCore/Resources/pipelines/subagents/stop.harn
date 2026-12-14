@@ -1,0 +1,49 @@
+// subagents/stop.harn
+//
+// Gracefully stop a subagent by handle and return Harn's typed handoff result.
+// This is the parent-takeover counterpart to `subagents/cancel.harn`: cancel is
+// intentionally lossy, while stop defaults to `agent_stop(..., {graceful:true})`
+// so the parent receives a recursive handoff summary.
+//
+// Input envelope:
+//
+//     {
+//       "handle": "wkr_a1f3",
+//       "graceful": true,
+//       "reason": "parent takeover requested by the caller"
+//     }
+//
+// Output (host_set_result):
+//
+//     {
+//       "_type": "agent_stop_result",
+//       "schema": "harn.agent_stop.result.v1",
+//       "status": "stopped",
+//       "handoff": { ... typed handoff artifact ... },
+//       "children": [ ... recursive child stop results ... ],
+//       "handoffs": [ ... flat handoff list ... ],
+//       "worker": { ... final worker summary ... }
+//     }
+import { agent_stop } from "std/agent/workers"
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+pipeline default(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const handle = input?.handle ?? ""
+  if handle == "" {
+    host_set_result(harness, json_stringify({ok: false, error: "subagents stop: missing `handle`"}))
+    return
+  }
+  const graceful = input?.graceful ?? true
+  if type_of(graceful) != "bool" {
+    host_set_result(
+      harness,
+      json_stringify({ok: false, error: "subagents stop: `graceful` must be a bool"}),
+    )
+    return
+  }
+  const reason = input?.reason ?? "parent takeover requested by the caller"
+  const result = agent_stop(harness.agent, handle, {graceful: graceful, reason: reason})
+  host_set_result(harness, json_stringify(result))
+}

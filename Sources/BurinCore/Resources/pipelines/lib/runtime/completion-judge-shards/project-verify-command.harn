@@ -1,0 +1,438 @@
+/**
+ * The project's own verify command: resolving it, guarding it against the declared oracle, running it, and attributing failure to a clause.
+ */
+import {
+  active_session_goal_id,
+  session_goal_id_from,
+  session_goal_verify_command,
+  session_goal_verify_command_is_host_seeded,
+  session_goal_verify_command_source,
+} from "../../agent/session_goal"
+import { host_changed_paths } from "../../host/explore"
+import {
+  bounded_swallowed_inner_command,
+  format_command_result,
+  output_swallow_marker,
+} from "../../host/output"
+import { host_project_verifier_run } from "../../host/project-verifier"
+import { host_pipeline_input } from "../../host/runtime"
+import { command_chain_members } from "../../host/shell-command-shape"
+import { parse_test_output } from "../../host/test-output"
+import {
+  HostVerifyFailedClause,
+  host_verify_failed_clauses_from_body,
+} from "../../types/host-verification"
+import { completion_gate_normalize_command } from "../evidence/messages"
+import { project_verifier_zero_test_unavailable } from "../headless-verify-seed"
+import { PostEditCheck, post_edit_check, resolve_test_command } from "../test-command"
+import {
+  record_verifier_attempt,
+  verifier_unavailable_text,
+  verifier_zero_tests_unavailable_text,
+} from "../test-runner-availability"
+import {
+  observe_verifier_shadow_baseline,
+  verifier_shadowed_text,
+  verifier_shadows_written,
+} from "../verifier-runner-shadow"
+import { harden_verify_command, oracle_guard_verify_command_input_keys } from "../verify-command"
+import { burin_failed_run_identity } from "./run-classification"
+
+/** Store key a test pins to inject a host-run-verify command without a real scan. */
+fn host_run_verify_command_test_override_key(session_id: string = "") -> string {
+  const sid = to_string(session_id ?? "").trim()
+  if sid {
+    return "burin.host_run_verify.${sid}.command_override"
+  }
+  return "burin.host_run_verify.command_override"
+}
+
+/**
+ * True when a test pinned the host-run-verify command. The pin stands in for
+ * every project scan, so no scan of the checkout running the tests decides it.
+ */
+pub fn host_run_verify_command_pinned(runtime: HarnessRuntime, session_id: string = "") -> bool {
+  const sid = to_string(session_id ?? "").trim()
+  return runtime.store_get(host_run_verify_command_test_override_key(sid)) != nil
+}
+
+fn completion_gate_verify_oracle_commands(
+  harness: {env: HarnessEnv, agent: HarnessAgent},
+  declared_verify_command: string = "",
+  session_id: string = "",
+) -> list {
+  const input = host_pipeline_input(harness.env) ?? {}
+  let oracles: list = [completion_gate_normalize_command(declared_verify_command)]
+  for key in oracle_guard_verify_command_input_keys() {
+    const value = completion_gate_normalize_command(to_string(input[key] ?? ""))
+    if value {
+      oracles = oracles + [value]
+    }
+  }
+  const sid = session_goal_id_from(harness.agent, input, session_id)
+  const goal_command = completion_gate_normalize_command(
+    session_goal_verify_command(harness.agent, sid),
+  )
+  // A scanner seed is the candidate being checked, not an external oracle.
+  if goal_command
+    && !session_goal_verify_command_is_host_seeded(
+      session_goal_verify_command_source(harness.agent, sid),
+    ) {
+    oracles = oracles + [goal_command]
+  }
+  return oracles
+}
+
+pub fn completion_gate_command_matches_oracle(
+  harness: Harness,
+  command: string,
+  declared_verify_command: string = "",
+  session_id: string = "",
+) -> bool {
+  const normalized = completion_gate_normalize_command(command)
+  guard normalized else {
+    return false
+  }
+  const oracle_commands = completion_gate_verify_oracle_commands(
+    pick(harness, ["env", "agent"]),
+    declared_verify_command,
+    session_id,
+  )
+  for oracle in oracle_commands {
+    if oracle && normalized == oracle {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Whether `command` repeats a HIDDEN oracle: a pipeline-input verify key, or a
+ * session goal verifier the launcher declared through pipeline input. A
+ * verifier the task text, an approved plan, the project scan, or a learned
+ * check named is already in front of the model, so a required check or a
+ * worker's check that equals one still runs: skipping it would leave the
+ * common case, a task that says "run `make test`", unmeasured.
+ */
+pub fn command_matches_hidden_oracle(
+  harness: {env: HarnessEnv, agent: HarnessAgent},
+  command: string,
+  session_id: string = "",
+) -> bool {
+  const normalized = completion_gate_normalize_command(command)
+  guard normalized else {
+    return false
+  }
+  const input = host_pipeline_input(harness.env) ?? {}
+  for key in oracle_guard_verify_command_input_keys() {
+    if normalized == completion_gate_normalize_command(to_string(input[key] ?? "")) {
+      return true
+    }
+  }
+  const sid = session_goal_id_from(harness.agent, input, session_id)
+  return session_goal_verify_command_source(harness.agent, sid) == "pipeline_input"
+    && normalized
+      == completion_gate_normalize_command(session_goal_verify_command(harness.agent, sid))
+}
+
+/**
+ * The project's OWN resolved test command for the host-run-verify continuation,
+ * sourced ONLY from scanner-discovered test config — NEVER the eval oracle. The
+ * contamination guard: assert the resolved command is not the declared verifier
+ * (`host_pipeline_input().verify` / the session-goal verify command). If it
+ * somehow matches the oracle we return "" (no host run) rather than feed the
+ * grader back to the model. A test override seam pins a command without a scan.
+ * Automatic post-turn reverify can use scanner facts and project-local wrappers,
+ * but it must not invent a broad manifest command from the harness checkout.
+ * Agents can still request manifest intent explicitly via run(intent: "test").
+ */
+pub fn host_run_verify_command(
+  harness: Harness,
+  declared_verify_command: string,
+  session_id: string = "",
+) -> string {
+  const sid = to_string(session_id ?? "").trim()
+  const override_value = harness.runtime.store_get(host_run_verify_command_test_override_key(sid))
+  if type_of(override_value) == "dict" && (override_value?.force_no_command ?? false) {
+    return ""
+  }
+  const command_override = to_string(override_value ?? "").trim()
+  const resolved = if command_override {
+    command_override
+  } else {
+    try {
+      resolve_test_command(harness, "", "", false).trim()
+    } catch {
+      ""
+    }
+  }
+  guard resolved else {
+    return ""
+  }
+  // Contamination guard: the continuation path must never receive the eval's
+  // secret oracle (def.verify / declared session-goal verifier). Compare against
+  // both the gate's declared command and the raw pipeline-input verify keys.
+  if completion_gate_command_matches_oracle(harness, resolved, declared_verify_command, sid) {
+    return ""
+  }
+  return resolved
+}
+
+/**
+ * The check the post-edit loop runs: the narrowest one covering the session's
+ * changed files, never the project's full suite (`post_edit_check`). A test
+ * override pins the command exactly as it does for `host_run_verify_command`,
+ * and the same oracle guard applies.
+ */
+pub fn host_run_post_edit_check(harness: Harness, session_id: string = "") -> PostEditCheck {
+  const sid = to_string(session_id ?? "").trim()
+  const override_value = harness.runtime.store_get(host_run_verify_command_test_override_key(sid))
+  if type_of(override_value) == "dict" && (override_value?.force_no_command ?? false) {
+    return {command: "", basis: "none", targets: [], reason: "no project check is configured"}
+  }
+  const command_override = to_string(override_value ?? "").trim()
+  const check = if command_override {
+    {command: command_override, basis: "mapped_tests", targets: [], reason: ""}
+  } else {
+    const full = try {
+      resolve_test_command(harness, "", "", false).trim()
+    } catch {
+      ""
+    }
+    post_edit_check(harness, host_changed_paths(), [full])
+  }
+  if check.command && completion_gate_command_matches_oracle(harness, check.command, "", sid) {
+    return {
+      command: "",
+      basis: "none",
+      targets: [],
+      reason: "the narrow check matches the declared verifier",
+    }
+  }
+  return check
+}
+
+pub fn host_verify_failed_clause_from_body(body: string) -> HostVerifyFailedClause? {
+  const failures = host_verify_failed_clauses_from_body(body)
+  if len(failures) > 0 {
+    return failures[0]
+  }
+  // Older records named an index without a total. Keep their first-clause
+  // projection; zero marks the total as unknown, not a complete inventory.
+  for line in to_string(body ?? "").split("\n") {
+    for capture in regex_captures(r"^VERIFY CLAUSE FAILED \[([0-9]+)\]: (.+)$", line.trim()) ?? [] {
+      const groups = capture?.groups ?? []
+      const index = to_int(groups[0]) ?? 0
+      const clause = to_string(groups[1] ?? "").trim()
+      if index > 0 && clause {
+        return {clause: clause, index: index, total: 0}
+      }
+    }
+  }
+  return nil
+}
+
+pub fn host_verify_existence_hint_from_body(body: string) -> string {
+  for raw_line in to_string(body ?? "").split("\n") {
+    const line = (raw_line ?? "").trim()
+    if line.starts_with("file not found: ") || line.starts_with("file still exists: ") {
+      return line
+    }
+  }
+  return ""
+}
+
+/**
+ * Run the host-resolved verify command through the same diagnostics-preserving
+ * hardener the eval grader uses, then format it through the normal run-result
+ * presenter. Baseline, stop-gate, and post-edit verification retain quote-aware
+ * `&&` attribution, captured-runner output preservation, and no source-body echo
+ * for text-transform captures.
+ */
+pub fn host_run_verify_command_once(
+  harness: Harness,
+  command: string,
+  session_id: string = "",
+  timeout_ms: int = 0,
+) -> dict {
+  const hardened_command = harden_verify_command(command)
+  const sid = if session_id.trim() {
+    session_id.trim()
+  } else {
+    active_session_goal_id(pick(harness, ["env", "agent"]))
+  }
+  const _ = observe_verifier_shadow_baseline(harness, sid, command)
+  const result = try {
+    // A required check's own bound, else the host wall limit; either way the
+    // check comes back `timed_out` instead of holding the gate.
+    host_project_verifier_run(
+      harness,
+      {mode: "shell", command: hardened_command, timeout_ms: timeout_ms},
+      sid,
+    )
+  } catch {
+    // The exec itself threw: the verifier never started.
+    {status: "spawn_failed", exit_code: -1, success: false, combined: "", inline_output: ""}
+  }
+  const exit_code = result?.exit_code ?? if result?.success ?? false {
+    0
+  } else {
+    -1
+  }
+  const success = (result?.success ?? false) || (result?.status == "completed" && exit_code == 0)
+  // An empty combined stream is not the output: the diagnostic can be inline only.
+  const combined = to_string(result?.combined ?? "").trim()
+  const output = combined ? combined : to_string(result?.inline_output ?? "").trim()
+  const test_outcome = parse_test_output(harness, output, exit_code, command)
+  const zero_tests = test_outcome?.execution == "zero"
+  // Resolve zero-test authority through the session-goal owner. The host
+  // completion oracle marks its inferred command unavailable, while an exact
+  // declared goal command remains a normal failed requirement.
+  const zero_test_unavailable = zero_tests
+    && project_verifier_zero_test_unavailable(harness, session_id, command)
+  // The same fail-closed rule as the agent's `verify`: a verifier that could
+  // not start or an inferred check that collected no tests is unavailable.
+  const status = to_string(result?.status ?? "")
+  // And the same rule for a run that loaded a runner stand-in written this
+  // session: it checked nothing, so it is neither a pass nor a host gap.
+  const shadows = verifier_shadows_written(harness, sid, command)
+  const shadowed = len(shadows) > 0
+  const missing = if shadowed {
+    ""
+  } else {
+    record_verifier_attempt(
+      harness.runtime,
+      sid,
+      command,
+      {status: status, exit_code: exit_code, output: output},
+    )
+  }
+  const unavailable = if zero_test_unavailable && !shadowed {
+    "no_tests_collected"
+  } else {
+    missing
+  }
+  return {
+    ok: success && !zero_tests && !shadowed,
+    process_status: status,
+    verifier_shadowed: shadowed,
+    exit_code: exit_code,
+    duration_ms: to_int(result?.duration_ms) ?? 0,
+    command: command,
+    hardened_command: hardened_command,
+    body: if shadowed {
+      verifier_shadowed_text(command, shadows)
+    } else if zero_test_unavailable {
+      verifier_zero_tests_unavailable_text(command)
+    } else if missing {
+      verifier_unavailable_text(missing, command, status)
+    } else {
+      format_command_result(harness, result, hardened_command, {include_command_header: true})
+    },
+    output: output,
+    compound: len(command_chain_members(command)) > 1,
+    verifier_unavailable: unavailable,
+    test_outcome: if shadowed {
+      nil
+    } else {
+      test_outcome
+    },
+  }
+}
+
+/**
+ * Run the project's own resolved test command host-side and, when it fails,
+ * return CONCRETE actionable feedback naming the first-failing clause and the
+ * first failing assertion within it. Returns "" when the flag is OFF, no
+ * project test command resolves (or it would be the oracle), or the command
+ * passes (a green host run means the model's stop is honorable — the
+ * transcript-state veto that brought us here is stale, so we add nothing).
+ *
+ * Per-clause attribution: for a compound `&&` command we run clauses in order
+ * and report the FIRST one that fails, so the model is told exactly which
+ * sub-step is still red rather than the whole opaque command.
+ */
+/**
+ * Run the host-resolved test `command` clause-by-clause and synthesize the
+ * concrete first-failing-clause attribution detail (assertion text, or a
+ * swallowed-output hint). Returns `{clause, detail, compound}` for the first
+ * failing clause, or nil when every clause passes (a green host run). Used by
+ * `post_edit_verify_feedback` (mid-run) over the contamination-guarded host run.
+ */
+pub fn host_run_first_failing_clause(
+  harness: Harness,
+  command: string,
+  session_id: string = "",
+) -> dict? {
+  const run = host_run_verify_command_once(harness, command, session_id)
+  if run?.ok ?? false {
+    return nil
+  }
+  const body = to_string(run?.body ?? "")
+  const clause_info = host_verify_failed_clause_from_body(body)
+  const clause = if clause_info != nil {
+    clause_info.clause
+  } else {
+    command.trim()
+  }
+  const failure = burin_failed_run_identity(harness, {role: "tool", name: "run", content: body})
+  const existence_hint = host_verify_existence_hint_from_body(body)
+  let detail = if existence_hint {
+    " — ${existence_hint}"
+  } else if failure != nil && failure.kind == "assertion" {
+    " — ${failure.text}"
+  } else {
+    ""
+  }
+  // Swallowed-output failure (#2253): the formatted command result carries the
+  // canonical marker, but this feedback string is the only thing the model sees
+  // for host-run verification. Keep the actionable recovery inline.
+  if detail == "" && body.contains(output_swallow_marker()) {
+    const inner = bounded_swallowed_inner_command(run?.hardened_command ?? command)
+    if inner {
+      detail = harness.fs.render_prompt(
+        "prompts/project-verify-command/it-printed-nothing-because-its-own.harn.prompt",
+        {inner: inner},
+      )
+    } else {
+      detail = " — it printed nothing because the command discarded diagnostics before the harness could capture them"
+    }
+  }
+  return {
+    clause: clause,
+    detail: detail,
+    compound: (run?.compound ?? false) || clause_info != nil,
+    body: body,
+    // The command's own exit status, carried so a caller can tell a suite that
+    // RAN AND FAILED from one that never produced a verdict. `-1` is the
+    // latter: it is what the exec catch above stamps, and what a result with no
+    // exit code of its own falls back to. The difference does not matter to the
+    // coaching callers, which are already on a failure path either way, and
+    // matters entirely to a caller deciding whether to block a stop.
+    exit_code: run?.exit_code ?? -1,
+    // The check hit its wall bound and was stopped: no verdict, never a pass.
+    timed_out: run?.process_status == "timed_out",
+    test_outcome: run?.test_outcome,
+    // A missing runner name, no_tests_collected, or "". A caller reports
+    // either gap instead of coaching a repair from it.
+    verifier_unavailable: to_string(run?.verifier_unavailable ?? ""),
+  }
+}
+// VERIFY→CREATE STEER
+//
+// THE GAP (root-caused on the go-feat FAIL 2fb72a89, #3183 L6). When a verify's
+// leading `test -f <PATH>` existence guard fails, the hardened verify body names
+// the EXACT missing deliverable as `file not found: <PATH>` — but that path is
+// surfaced as a raw excerpt inside the failure cue, so a cheap model read "create
+// this file" as "find this file" and burned 57 turns / 94 `search` calls hunting
+// for an absent file instead of creating it. The signal the harness already HAS
+// (the precise missing path) is not turned into a directive.
+//
+// THE STEER. When the failing verify body carries a positive
+// existence-guard miss (`file not found: <PATH>`), append ONE directive to the
+// failure cue: this is a MISSING DELIVERABLE — CREATE <PATH>, do not search for
+// it. Scoped to the `file not found:` marker only; the negated `file still
+// exists:` (must-be-gone) shape never triggers a create directive.
+
+// -------------------------------------------------------------------------------------------------
+

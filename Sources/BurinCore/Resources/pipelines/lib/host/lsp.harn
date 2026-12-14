@@ -1,0 +1,299 @@
+// lib/host/lsp.harn
+//
+// Burin-owned wrapper surface for LSP host capabilities.
+import {
+  SchemaContract,
+  schema_contract,
+  schema_contract_check,
+  validation_issue,
+  validation_rule,
+} from "std/schema"
+import { as_dict, as_list } from "../types/coerce"
+
+/** One addressable semantic-reference location from the LSP host. */
+pub type LspReferenceLocation = {path: string, line: int, col: int}
+
+/** `success` means the LSP answered; an empty location list is a measured zero. */
+pub type LspReferenceLocations = {success: bool, locations: list<LspReferenceLocation>}
+
+/** Closed severity vocabulary emitted by the native LSP diagnostics adapter. */
+pub type LspDiagnosticSeverity = "ERROR" | "WARNING" | "INFO" | "HINT"
+
+/** One displayed LSP diagnostic. Lines are 1-based in the pipeline/host wire format. */
+pub type LspDiagnostic = {
+  line: int,
+  severity: int,
+  severity_label: LspDiagnosticSeverity,
+  message: string,
+}
+
+/**
+ * The bounded LSP diagnostics response. Counts are full-file totals while
+ * `diagnostics` is a capped display projection, so counts may exceed rows but
+ * can never underreport a displayed ERROR or WARNING.
+ */
+pub type LspDiagnostics = {
+  available: bool,
+  diagnostics: list<LspDiagnostic>,
+  error_count: int,
+  warning_count: int,
+}
+
+pub fn lsp_reference_locations_contract() -> SchemaContract<LspReferenceLocations> {
+  const failed_query_has_no_locations = validation_rule(
+    "lsp_reference_locations_failed_query_has_no_locations",
+    fn(result: LspReferenceLocations) {
+      if result.success || len(result.locations) == 0 {
+        return []
+      }
+      return [
+        validation_issue(
+          "lsp.references.success_mismatch",
+          "an unsuccessful query cannot return reference locations",
+          "success",
+        ),
+      ]
+    },
+  )
+  const addressable_locations = validation_rule(
+    "lsp_reference_locations_addressable",
+    fn(result: LspReferenceLocations) -> list<ValidationIssue> {
+      for location in result.locations {
+        if location.path.trim() == "" || location.line < 1 || location.col < 1 {
+          return [
+            validation_issue(
+              "lsp.references.location_invalid",
+              "each LSP reference location needs a path and 1-based line and column",
+              "locations",
+            ),
+          ]
+        }
+      }
+      return []
+    },
+  )
+  return schema_contract(
+    schema_of(LspReferenceLocations),
+    [failed_query_has_no_locations, addressable_locations],
+  )
+}
+
+/** Validate the optional-host response once; malformed locations fail closed. */
+pub fn normalize_lsp_reference_locations(value: unknown) -> LspReferenceLocations {
+  const checked = schema_contract_check(value, lsp_reference_locations_contract())
+  if is_err(checked) {
+    return {success: false, locations: []}
+  }
+  return unwrap(checked)
+}
+
+fn lsp_diagnostic_row_is_valid(diagnostic: LspDiagnostic) -> bool {
+  const severity_matches_label = (diagnostic.severity == 1 && diagnostic.severity_label == "ERROR")
+    || (diagnostic.severity
+      == 2
+      && diagnostic.severity_label == "WARNING")
+    || (diagnostic.severity == 3
+      && diagnostic.severity_label
+        == "INFO")
+    || (diagnostic.severity == 4 && diagnostic.severity_label == "HINT")
+  return diagnostic.line >= 1 && diagnostic.message.trim() != "" && severity_matches_label
+}
+
+fn lsp_diag_rows(result: LspDiagnostics) -> list<ValidationIssue> {
+  for diagnostic in result.diagnostics {
+    if !lsp_diagnostic_row_is_valid(diagnostic) {
+      return [
+        validation_issue(
+          "lsp.diagnostics.row_invalid",
+          "each LSP diagnostic needs a 1-based line, nonblank message, and matching severity label",
+          "diagnostics",
+        ),
+      ]
+    }
+  }
+  return []
+}
+
+fn lsp_diag_availability(result: LspDiagnostics) -> list<ValidationIssue> {
+  let displayed_errors: int = 0
+  let displayed_warnings: int = 0
+  for diagnostic in result.diagnostics {
+    if diagnostic.severity_label == "ERROR" {
+      displayed_errors = displayed_errors + 1
+    } else if diagnostic.severity_label == "WARNING" {
+      displayed_warnings = displayed_warnings + 1
+    }
+  }
+  const unavailable_is_empty = !result.available && len(result.diagnostics) == 0
+    && result.error_count
+      == 0
+    && result.warning_count == 0
+  const empty_display_has_no_totals = len(result.diagnostics) > 0
+    || (result.error_count == 0
+      && result.warning_count
+        == 0)
+  const counts_cover_display = result.error_count >= displayed_errors
+    && result.warning_count
+      >= displayed_warnings
+  if (result.available || unavailable_is_empty) && result.error_count >= 0
+    && result.warning_count
+      >= 0
+    && empty_display_has_no_totals
+    && counts_cover_display {
+    return []
+  }
+  return [
+    validation_issue(
+      "lsp.diagnostics.availability_or_count_mismatch",
+      "unavailable LSP diagnostics are empty and counts cover every displayed ERROR and WARNING",
+      "available",
+    ),
+  ]
+}
+
+pub fn lsp_diagnostics_contract() -> SchemaContract<LspDiagnostics> {
+  const diagnostic_rows_are_well_formed = validation_rule(
+    "lsp_diagnostics_rows_well_formed",
+    fn(result: LspDiagnostics) -> list<ValidationIssue> { return lsp_diag_rows(result) },
+  )
+  const availability_and_counts_are_consistent = validation_rule(
+    "lsp_diagnostics_availability_and_counts_consistent",
+    fn(result: LspDiagnostics) -> list<ValidationIssue> { return lsp_diag_availability(result) },
+  )
+  return schema_contract(
+    schema_of(LspDiagnostics),
+    [diagnostic_rows_are_well_formed, availability_and_counts_are_consistent],
+  )
+}
+
+fn lsp_severity(label: string) -> int {
+  if label == "ERROR" {
+    return 1
+  }
+  if label == "WARNING" {
+    return 2
+  }
+  if label == "INFO" {
+    return 3
+  }
+  if label == "HINT" {
+    return 4
+  }
+  return 0
+}
+
+/**
+ * The native adapter has always emitted the complete row, but older injected
+ * host fixtures omitted `severity` and `warning_count`. Project that one
+ * legacy spelling once before the strict owner contract; wrong supplied types
+ * and unknown labels still fail schema validation below.
+ */
+fn lsp_diagnostics_candidate(value: unknown) -> dict {
+  const raw = as_dict(value)
+  if type_of(raw.diagnostics) != "list" {
+    return raw
+  }
+  let warnings: int = 0
+  let diagnostics: list = []
+  for entry in as_list(raw.diagnostics) {
+    const diagnostic = as_dict(entry)
+    const label = to_string(diagnostic.severity_label ?? "").upper()
+    if label == "WARNING" {
+      warnings = warnings + 1
+    }
+    diagnostics = diagnostics
+      + [
+        diagnostic
+          + {severity: diagnostic.severity ?? lsp_severity(label), severity_label: label},
+      ]
+  }
+  return raw + {diagnostics: diagnostics, warning_count: raw.warning_count ?? warnings}
+}
+
+/** The closed fallback for unavailable or malformed optional LSP diagnostics. */
+pub fn unavailable_lsp_diagnostics() -> LspDiagnostics {
+  return {available: false, diagnostics: [], error_count: 0, warning_count: 0}
+}
+
+/** Validate the optional-host diagnostics response once; malformed data fails closed. */
+pub fn normalize_lsp_diagnostics(value: unknown) -> LspDiagnostics {
+  const checked = schema_contract_check(
+    lsp_diagnostics_candidate(value),
+    lsp_diagnostics_contract(),
+  )
+  if is_err(checked) {
+    return unavailable_lsp_diagnostics()
+  }
+  return unwrap(checked)
+}
+
+/** Get bounded LSP diagnostics for a file. */
+pub fn host_lsp_diagnostics(path: string) -> LspDiagnostics {
+  const result = try {
+    host_call("lsp.diagnostics", {path: path})
+  }
+  if !is_ok(result) {
+    return unavailable_lsp_diagnostics()
+  }
+  return normalize_lsp_diagnostics(unwrap(result))
+}
+
+/** Get LSP hover information at a specific position in a file. */
+pub fn host_lsp_hover(path: string, line: int, col: int) -> string {
+  const result = try {
+    host_call("lsp.hover", {path: path, line: line, col: col}) ?? {}
+  } catch {
+    {}
+  }
+  return result?.contents ?? ""
+}
+
+/** Get LSP references for a symbol at a specific position. */
+pub fn host_lsp_references_result(
+  path: string,
+  line: int,
+  col: int,
+  expected_symbol: string = "",
+) -> LspReferenceLocations {
+  const result = try {
+    host_call(
+      "lsp.references",
+      {path: path, line: line, col: col, expected_symbol: expected_symbol},
+    )
+  }
+  if !is_ok(result) {
+    return {success: false, locations: []}
+  }
+  return normalize_lsp_reference_locations(unwrap(result))
+}
+
+/** Tool handlers use the registered host-tool channel; raw host_call is refused there. */
+pub fn host_lsp_references_from_tool(
+  tools: HarnessTools?,
+  path: string,
+  line: int,
+  col: int,
+  expected_symbol: string = "",
+) -> LspReferenceLocations {
+  if tools == nil {
+    return host_lsp_references_result(path, line, col, expected_symbol)
+  }
+  const result = try {
+    tools.invoke(
+      "lsp.references",
+      {path: path, line: line, col: col, expected_symbol: expected_symbol},
+    )
+  } catch {
+    nil
+  }
+  if result == nil {
+    return {success: false, locations: []}
+  }
+  return normalize_lsp_reference_locations(result)
+}
+
+pub fn host_lsp_references(path: string, line: int, col: int) -> list<string> {
+  const result = host_lsp_references_result(path, line, col)
+  return result.locations.map({ location -> location.path + ":" + to_string(location.line) })
+    .to_list()
+}

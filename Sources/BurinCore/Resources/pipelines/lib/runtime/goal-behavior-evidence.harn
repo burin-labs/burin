@@ -1,0 +1,93 @@
+import { get_session_goal, session_goal_id_from } from "../agent/session_goal"
+import { host_project_root } from "../host/workspace"
+import { normalized_repo_contract_path } from "../tools/path-utils"
+import { GoalBehaviorIntent, declared_goal_behavior_intent } from "../types/goal-behavior-intent"
+
+type GoalBehaviorEvidence = {
+  intent: GoalBehaviorIntent,
+  goal_key: string,
+  goal_id: string,
+  goal_generation: int?,
+  objective_digest: string,
+  root_digest: string,
+  baseline: dict,
+}
+
+fn goal_behavior_key(session_id: string) -> string {
+  return "burin.goal_behavior_evidence.${session_id}"
+}
+
+fn file_digest(fs: HarnessFs, path: string) -> string? {
+  const read = try {
+    fs.read_text(path)
+  }
+  if is_err(read) {
+    return nil
+  }
+  return sha256(unwrap(read))
+}
+
+/** Capture readable, task-declared files before the first model turn. */
+pub fn seed_goal_behavior_evidence(
+  harness: Harness,
+  session_id: string,
+  task: string,
+  input: dict,
+) -> nil {
+  guard session_id else {
+    return nil
+  }
+  const contract = input?.task_contract ?? {}
+  const intent: GoalBehaviorIntent = declared_goal_behavior_intent(contract?.behavior_intent)
+    ?? "unknown"
+  const key = goal_behavior_key(session_id)
+  const previous = harness.runtime.store_get(key)
+  if intent == "unknown" && previous == nil {
+    return nil
+  }
+  const goal_id = session_goal_id_from(harness.agent, input, session_id)
+  const goal = get_session_goal(harness.agent, goal_id)
+  const generation = to_int(goal?.generation)
+  const objective = to_string(goal?.objective ?? task ?? "").trim()
+  const root = host_project_root(harness)
+  const raw_paths = contract?.behavior_evidence_paths
+  const paths = type_of(raw_paths) == "list" ? raw_paths : []
+  const goal_key = sha256(
+    json_stringify(
+      {
+        goal_id: goal_id,
+        objective: objective,
+        generation: generation,
+        root: root,
+        intent: intent,
+        paths: paths,
+      },
+    ),
+  )
+  if previous?.goal_key == goal_key {
+    return nil
+  }
+  let baseline = {}
+  if intent == "behavior_preserving" && root {
+    for raw in paths {
+      const path = normalized_repo_contract_path(raw)
+      if path {
+        const digest = file_digest(harness.fs, path_join(root, path))
+        if digest != nil {
+          baseline[path] = digest
+        }
+      }
+    }
+  }
+  const evidence: GoalBehaviorEvidence = {
+    intent: intent,
+    goal_key: goal_key,
+    goal_id: goal_id,
+    goal_generation: generation,
+    objective_digest: sha256(objective),
+    root_digest: sha256(root),
+    baseline: baseline,
+  }
+  harness.runtime.store_set(key, evidence)
+  return nil
+}

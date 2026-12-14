@@ -1,0 +1,630 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "burin.session_forensics.v1",
+  "title": "Session forensics report",
+  "description": "The typed summary emitted by pipelines/forensics/run.harn. The Markdown report is a rendering of this value; every number and event id in it comes from a field here. A consumer that reads this artifact never has to parse the prose. The `schema` field is the version: a change that removes or retypes a field takes a new version rather than reusing this one.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "store_path",
+    "session_id",
+    "session_model",
+    "session_cwd",
+    "session_started_at",
+    "event_count",
+    "context",
+    "control",
+    "verify",
+    "why",
+    "blind_spots"
+  ],
+  "properties": {
+    "schema": {
+      "const": "burin.session_forensics.v1"
+    },
+    "store_path": {
+      "type": "string",
+      "description": "The session store the report was computed from."
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "session_model": {
+      "type": "string",
+      "description": "Declared on the session row, or the first model call's model when the row carries none."
+    },
+    "session_cwd": {
+      "type": "string"
+    },
+    "session_started_at": {
+      "type": "string"
+    },
+    "event_count": {
+      "type": "integer"
+    },
+    "context": {
+      "type": "object",
+      "description": "Lens 1: what the model actually saw.",
+      "additionalProperties": false,
+      "required": [
+        "calls",
+        "read_only_call_count",
+        "scoped_search_count",
+        "unscoped_search_count",
+        "turns",
+        "context_chain_intact",
+        "first_broken_turn_event_id"
+      ],
+      "properties": {
+        "calls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event_id",
+              "tool_name",
+              "op_name",
+              "op_index",
+              "target",
+              "query",
+              "scope",
+              "scoped",
+              "reason",
+              "read_only"
+            ],
+            "properties": {
+              "event_id": {
+                "type": "integer"
+              },
+              "tool_name": {
+                "type": "string"
+              },
+              "op_name": {
+                "type": "string"
+              },
+              "op_index": {
+                "type": "integer"
+              },
+              "target": {
+                "type": "string"
+              },
+              "query": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string",
+                "description": "The path or glob the operation was restricted to. Empty means repo-wide."
+              },
+              "scoped": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "read_only": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "read_only_call_count": {
+          "type": "integer"
+        },
+        "scoped_search_count": {
+          "type": "integer"
+        },
+        "unscoped_search_count": {
+          "type": "integer"
+        },
+        "turns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event_id",
+              "model",
+              "input_tokens",
+              "output_tokens",
+              "cache_read_tokens",
+              "cost_usd",
+              "continues_previous",
+              "cache_prefix_delta"
+            ],
+            "properties": {
+              "event_id": {
+                "type": "integer"
+              },
+              "model": {
+                "type": "string"
+              },
+              "input_tokens": {
+                "type": "integer"
+              },
+              "output_tokens": {
+                "type": "integer"
+              },
+              "cache_read_tokens": {
+                "type": "integer"
+              },
+              "cost_usd": {
+                "type": "number"
+              },
+              "continues_previous": {
+                "type": "boolean",
+                "description": "The call resumed the previous context rather than a rewritten one."
+              },
+              "cache_prefix_delta": {
+                "type": "integer",
+                "description": "Previous input minus this call's cached prefix. Small and constant is a provider cache block."
+              }
+            }
+          }
+        },
+        "context_chain_intact": {
+          "type": "boolean"
+        },
+        "first_broken_turn_event_id": {
+          "type": "integer",
+          "description": "0 when the chain never broke."
+        }
+      }
+    },
+    "control": {
+      "type": "object",
+      "description": "Lens 2: who steered, what the harness said, and whether context was compacted.",
+      "additionalProperties": false,
+      "required": [
+        "directives",
+        "human_message_count",
+        "harness_directive_count",
+        "compactions",
+        "compaction_instrumented",
+        "compaction_fired_count",
+        "judge_verdicts",
+        "stop_overrides"
+      ],
+      "properties": {
+        "directives": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event_id",
+              "ts",
+              "source",
+              "authority",
+              "text",
+              "is_stop",
+              "classified_by",
+              "injected"
+            ],
+            "properties": {
+              "event_id": {
+                "type": "integer"
+              },
+              "ts": {
+                "type": "string"
+              },
+              "source": {
+                "enum": [
+                  "human",
+                  "harness"
+                ]
+              },
+              "authority": {
+                "type": "string",
+                "description": "contract, corrective, or advisory for a harness directive; empty for a person's message."
+              },
+              "text": {
+                "type": "string"
+              },
+              "is_stop": {
+                "type": "boolean"
+              },
+              "classified_by": {
+                "enum": [
+                  "directive_ids",
+                  "injected_message_id",
+                  "prose_envelope"
+                ],
+                "description": "How `source` was decided. `directive_ids` and `injected_message_id` are recorded by the store; `prose_envelope` is a heuristic fallback for a store carrying neither."
+              },
+              "injected": {
+                "type": "boolean",
+                "description": "A person injected this into a running turn rather than opening with it."
+              }
+            }
+          }
+        },
+        "human_message_count": {
+          "type": "integer"
+        },
+        "harness_directive_count": {
+          "type": "integer"
+        },
+        "compactions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event_id",
+              "iteration",
+              "kind",
+              "delivered",
+              "typed_delivered",
+              "fired"
+            ],
+            "properties": {
+              "event_id": {
+                "type": "integer"
+              },
+              "iteration": {
+                "type": "integer"
+              },
+              "kind": {
+                "enum": [
+                  "pre_compact",
+                  "post_compact"
+                ]
+              },
+              "delivered": {
+                "type": "integer"
+              },
+              "typed_delivered": {
+                "type": "integer"
+              },
+              "fired": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "compaction_instrumented": {
+          "type": "boolean",
+          "description": "False means no compaction checkpoint was recorded, so a zero fired count is a blind spot rather than a finding."
+        },
+        "compaction_fired_count": {
+          "type": "integer"
+        },
+        "judge_verdicts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event_id",
+              "ts",
+              "verdict",
+              "gap_class",
+              "detail",
+              "model",
+              "cost_usd",
+              "included_action_count",
+              "omitted_older_action_count",
+              "omitted_read_only_call_count",
+              "evidence_recorded",
+              "delivered_as_event_id"
+            ],
+            "properties": {
+              "event_id": {
+                "type": "integer"
+              },
+              "ts": {
+                "type": "string"
+              },
+              "verdict": {
+                "type": "string"
+              },
+              "gap_class": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "cost_usd": {
+                "type": "number"
+              },
+              "included_action_count": {
+                "type": "integer"
+              },
+              "omitted_older_action_count": {
+                "type": "integer"
+              },
+              "omitted_read_only_call_count": {
+                "type": "integer",
+                "description": "Grounding calls dropped from the evidence the judge scored."
+              },
+              "evidence_recorded": {
+                "type": "boolean",
+                "description": "False means the counts above are unknown, not zero."
+              },
+              "delivered_as_event_id": {
+                "type": "integer",
+                "description": "The message that carried the verdict to the model. 0 means it was never delivered."
+              }
+            }
+          }
+        },
+        "stop_overrides": {
+          "type": "array",
+          "description": "Judge verdicts that reversed a person's most recent instruction.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "stop_event_id",
+              "stop_text",
+              "compliance_event_id",
+              "verdict_event_id",
+              "directive_event_id",
+              "detail",
+              "no_intervening_human_message",
+              "detected_by"
+            ],
+            "properties": {
+              "stop_event_id": {
+                "type": "integer"
+              },
+              "stop_text": {
+                "type": "string"
+              },
+              "compliance_event_id": {
+                "type": "integer"
+              },
+              "verdict_event_id": {
+                "type": "integer"
+              },
+              "directive_event_id": {
+                "type": "integer"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "no_intervening_human_message": {
+                "type": "boolean"
+              },
+              "detected_by": {
+                "const": "phrase_match",
+                "description": "How the stop was recognized. Phrase matching is a heuristic, not a recorded control event."
+              }
+            }
+          }
+        }
+      }
+    },
+    "verify": {
+      "type": "object",
+      "description": "Lens 3: what verification ran, and what no gate covered.",
+      "additionalProperties": false,
+      "required": [
+        "runs",
+        "completed_run_count",
+        "introduced_values",
+        "census_roots",
+        "census"
+      ],
+      "properties": {
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event_id",
+              "command",
+              "handle",
+              "result_event_id",
+              "status",
+              "failure_excerpt",
+              "completed"
+            ],
+            "properties": {
+              "event_id": {
+                "type": "integer"
+              },
+              "command": {
+                "type": "string"
+              },
+              "handle": {
+                "type": "string",
+                "description": "The background handle the command took, when it took one."
+              },
+              "result_event_id": {
+                "type": "integer"
+              },
+              "status": {
+                "type": "string"
+              },
+              "failure_excerpt": {
+                "type": "string"
+              },
+              "completed": {
+                "type": "boolean",
+                "description": "False means the run never returned, so it proves nothing in either direction."
+              }
+            }
+          }
+        },
+        "completed_run_count": {
+          "type": "integer"
+        },
+        "introduced_values": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "value",
+              "event_id",
+              "path"
+            ],
+            "properties": {
+              "value": {
+                "type": "string"
+              },
+              "event_id": {
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "census_roots": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "root",
+              "label",
+              "present",
+              "files_scanned",
+              "truncated"
+            ],
+            "properties": {
+              "root": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string",
+                "description": "`producer` for a tree that would emit the value; anything else is a consumer."
+              },
+              "present": {
+                "type": "boolean"
+              },
+              "files_scanned": {
+                "type": "integer"
+              },
+              "truncated": {
+                "type": "boolean",
+                "description": "True means the file cap was hit, so absence in this root proves nothing."
+              }
+            }
+          }
+        },
+        "census": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "value",
+              "verdict",
+              "censused",
+              "hit_count",
+              "hit_paths",
+              "roots_searched",
+              "note"
+            ],
+            "properties": {
+              "value": {
+                "type": "string"
+              },
+              "verdict": {
+                "enum": [
+                  "emitted",
+                  "consumed_only",
+                  "absent",
+                  "inconclusive"
+                ],
+                "description": "`consumed_only` is the shipped-dead-arm shape. `inconclusive` is never upgraded by a caller."
+              },
+              "censused": {
+                "type": "boolean"
+              },
+              "hit_count": {
+                "type": "integer"
+              },
+              "hit_paths": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "roots_searched": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "why": {
+      "type": "object",
+      "description": "Lens 4: the causal chain, synthesized by a model from the computed record. Empty when the run was facts-only or the model call failed.",
+      "additionalProperties": false,
+      "required": [
+        "chain",
+        "deepest_cause",
+        "unproven"
+      ],
+      "properties": {
+        "chain": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "question",
+              "answer",
+              "basis",
+              "event_ids"
+            ],
+            "properties": {
+              "question": {
+                "type": "string"
+              },
+              "answer": {
+                "type": "string"
+              },
+              "basis": {
+                "enum": [
+                  "observed",
+                  "inferred"
+                ]
+              },
+              "event_ids": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "deepest_cause": {
+          "type": "string"
+        },
+        "unproven": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "blind_spots": {
+      "type": "array",
+      "description": "What the report could not see. An empty list on a real session is itself worth doubting.",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

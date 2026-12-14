@@ -1,0 +1,488 @@
+// test_search_rename_note.harn
+//
+// A text search for a name the code index shows is declared exactly once, as a
+// function or type, and that two or more matched files mention, tells the model
+// that one `rename_symbol` call renames it. The note is a claim, so each gate
+// below has a case that fails only because of that gate.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  host_codeindex_built,
+  host_codeindex_ensure_initialised,
+  host_codeindex_find_references,
+  host_codeindex_reset_indexed_root,
+} from "../../pipelines/lib/host/codeindex"
+import {
+  RENAME_SUPPORT_SUPPORTED,
+  RENAME_SUPPORT_UNKNOWN_COLD_INDEX,
+  RENAME_SUPPORT_UNSUPPORTED,
+  host_codeindex_workspace_rename_support,
+} from "../../pipelines/lib/host/codeindex-rename-capability"
+import { agent_search_result } from "../../pipelines/lib/host/tools"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+  host_record_session_edit,
+  host_session_edited_paths_reset_for_tests,
+} from "../../pipelines/lib/host/workspace"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+
+const NOTE_PREFIX = "Note: `"
+
+fn rename_support_at(harness: Harness, root: string) -> string {
+  host_project_root_reset_cache()
+  const support = with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "project_root", result: root}],
+    { _ -> host_codeindex_workspace_rename_support(harness) },
+  )
+  host_project_root_reset_cache()
+  return support
+}
+
+@serial(group: "codeindex")
+pipeline test_rename_capability_never_borrows_another_workspace_index(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { indexed ->
+      with_temp_dir(
+        harness.fs,
+        { other ->
+          seed_workspace(harness.fs, indexed)
+          harness.fs.write_text(path_join(other, "legacy.c"), "int legacy(void) { return 1; }\n")
+          host_codeindex_reset_indexed_root()
+          const built = host_codeindex_ensure_initialised(
+            pick(harness, ["env", "code_index"]),
+            indexed,
+          )
+          assert(
+            built != nil && built.files_indexed > 0,
+            "a real rename-capable workspace was indexed",
+          )
+          assert_eq(rename_support_at(harness, indexed), RENAME_SUPPORT_SUPPORTED)
+          assert_eq(
+            rename_support_at(harness, other),
+            RENAME_SUPPORT_UNKNOWN_COLD_INDEX,
+            "an unindexed second workspace must not inherit the first workspace's capability",
+          )
+          assert(!host_codeindex_built(harness.code_index, other))
+          assert(host_codeindex_built(harness.code_index, indexed + "/"))
+          host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), other)
+          assert_eq(
+            rename_support_at(harness, other),
+            RENAME_SUPPORT_UNSUPPORTED,
+            "once indexed, the C-only second workspace is a measured unsupported",
+          )
+          harness.code_index.rebuild({root: indexed})
+          assert(
+            !host_codeindex_built(harness.code_index, other),
+            "a host-side workspace switch invalidates the old pipeline marker",
+          )
+          assert_eq(
+            rename_support_at(harness, indexed),
+            RENAME_SUPPORT_SUPPORTED,
+            "the host-warmed first workspace is adopted without a pipeline rebuild",
+          )
+        },
+      )
+    },
+  )
+}
+
+const SPAN_NOTE =
+  "Note: `Span` is declared once in this workspace, at src/span.rs:1. One `rename_symbol` call renames that declaration and every reference to it in one step; other symbols that share the name are not touched."
+
+/**
+ * `Span` is declared once (span.rs), used in lexer.rs and parser.rs, and is an
+ * unrelated type parameter in util.rs. `Dup` is declared in a.rs and b.rs.
+ * `widget` is only a file stem.
+ */
+fn seed_workspace(fs: HarnessFs, dir: string) -> nil {
+  fs.mkdir(path_join(dir, "src"))
+  fs.write_text(path_join(dir, "src", "span.rs"), "pub struct Span {\n    pub start: u32,\n}\n")
+  fs.write_text(
+    path_join(dir, "src", "lexer.rs"),
+    "use crate::span::Span;\npub fn lex() -> Span { Span { start: 0 } }\n",
+  )
+  fs.write_text(
+    path_join(dir, "src", "parser.rs"),
+    "use crate::span::Span;\npub fn parse(s: Span) -> u32 { s.start }\n",
+  )
+  fs.write_text(
+    path_join(dir, "src", "util.rs"),
+    "pub fn pair<Span: Clone>(value: Span) -> (Span, Span) { (value.clone(), value) }\n",
+  )
+  fs.write_text(path_join(dir, "src", "a.rs"), "pub struct Dup {\n    pub a: u32,\n}\n")
+  fs.write_text(path_join(dir, "src", "b.rs"), "pub struct Dup {\n    pub b: u32,\n}\n")
+  fs.write_text(
+    path_join(dir, "src", "c.rs"),
+    "use crate::a::Dup;\npub fn make() -> Dup { Dup { a: 1 } }\n",
+  )
+  fs.write_text(path_join(dir, "src", "widget.rs"), "pub fn spin() {}\n")
+  fs.write_text(path_join(dir, "src", "main.rs"), "mod widget;\nfn main() { widget::spin(); }\n")
+  fs.write_text(path_join(dir, "src", "lib.rs"), "pub mod widget;\n")
+  return nil
+}
+
+/** Search in `root` with the project root mocked, optionally offering rename_symbol. */
+fn search_result_text(harness: Harness, root: string, params: dict, rename_offered: bool) -> dict {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  const out = with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "project_root", result: root}],
+    { _ ->
+      const result = agent_search_result(harness, params, rename_offered)
+      return {text: to_string(result.text), status: result.status}
+    },
+  )
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return out
+}
+
+fn indexed_search(harness: Harness, dir: string, params: dict) -> dict {
+  host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+  return search_result_text(harness, dir, params, true)
+}
+
+@serial(group: "codeindex")
+pipeline test_single_declaration_multi_file_symbol_gets_rename_note(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_workspace(harness.fs, dir)
+      const out = indexed_search(harness, dir, {pattern: "Span"})
+      assert(out.text.contains(SPAN_NOTE), out.text)
+      assert(
+        out.text.trim().ends_with(SPAN_NOTE),
+        "the note is the tail of the result: " + out.text,
+      )
+      assert(
+        out.text.contains("src/util.rs"),
+        "an unrelated same-name type parameter in a matched file does not suppress it: " + out.text,
+      )
+    },
+  )
+}
+
+/** A TypeScript workspace where `Dup` is declared in a.ts and b.ts and used from c.ts and d.ts. */
+fn seed_typescript_workspace(fs: HarnessFs, dir: string, declaration_files: list<string>) -> nil {
+  for file in declaration_files {
+    fs.write_text(path_join(dir, file), "export class Dup {\n  value = 1;\n}\n")
+  }
+  fs.write_text(
+    path_join(dir, "c.ts"),
+    "import { Dup } from './a';\nexport const make = (): Dup => new Dup();\n",
+  )
+  fs.write_text(
+    path_join(dir, "d.ts"),
+    "import { Dup } from './a';\nexport const other = (): Dup => new Dup();\n",
+  )
+  return nil
+}
+
+/**
+ * Install a stand-in for the TypeScript language server where the project's own bin directory is searched.
+ */
+fn install_stand_in_server(fs: HarnessFs, dir: string) -> nil {
+  fs.mkdir(path_join(dir, "node_modules"))
+  fs.mkdir(path_join(dir, "node_modules", ".bin"))
+  fs.write_text(path_join(dir, "node_modules", ".bin", "typescript-language-server"), "#!/bin/sh\n")
+  return nil
+}
+
+const TWO_DECLARATION_NOTE_START = "Note: `Dup` is declared 2 times in this workspace: "
+
+const TWO_DECLARATION_NOTE_END =
+  ". One `rename_symbol` call with the declaration's `path` and `line` renames that declaration and every reference to it in one step; the other declaration and anything else that shares the name are not touched."
+
+@serial(group: "codeindex")
+pipeline test_a_name_declared_twice_with_a_language_server_gets_the_listing_note(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_typescript_workspace(harness.fs, dir, ["a.ts", "b.ts"])
+      install_stand_in_server(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const declarations = host_codeindex_find_references(
+        pick(harness, ["env", "code_index"]),
+        "Dup",
+      ).definitions
+      assert_eq(len(declarations), 2, "precondition: the index sees both declarations of Dup")
+      const out = search_result_text(harness, dir, {pattern: "Dup"}, true)
+      assert(out.text.contains("c.ts"), "precondition: matches span 2+ files: " + out.text)
+      assert(
+        out.text.contains(
+          TWO_DECLARATION_NOTE_START + "a.ts:1 and b.ts:1" + TWO_DECLARATION_NOTE_END,
+        ),
+        out.text,
+      )
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_a_name_declared_twice_where_no_language_server_resolves_gets_no_rename_note(
+  harness: Harness,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      // Ruby has no language server in hostlib's table, so none can resolve here.
+      for file in ["a.rb", "b.rb"] {
+        harness.fs.write_text(path_join(dir, file), "class Dup\n  def value = 1\nend\n")
+      }
+      for file in ["c.rb", "d.rb"] {
+        harness.fs.write_text(path_join(dir, file), "require_relative 'a'\nDup.new\n")
+      }
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const declarations = host_codeindex_find_references(
+        pick(harness, ["env", "code_index"]),
+        "Dup",
+      ).definitions
+      assert_eq(len(declarations), 2, "precondition: the index sees both declarations of Dup")
+      const out = search_result_text(harness, dir, {pattern: "Dup"}, true)
+      assert(out.text.contains("c.rb"), "precondition: matches span 2+ files: " + out.text)
+      assert(!out.text.contains(NOTE_PREFIX), out.text)
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_a_single_declaration_in_a_language_without_rename_support_gets_no_rename_note(
+  harness: Harness,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "a.rb"), "class Solo\n  def value = 1\nend\n")
+      for file in ["c.rb", "d.rb"] {
+        harness.fs.write_text(path_join(dir, file), "require_relative 'a'\nSolo.new\n")
+      }
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const declarations = host_codeindex_find_references(
+        pick(harness, ["env", "code_index"]),
+        "Solo",
+      ).definitions
+      assert_eq(len(declarations), 1, "precondition: Solo is declared once")
+      const out = search_result_text(harness, dir, {pattern: "Solo"}, true)
+      assert(out.text.contains("c.rb"), "precondition: matches span 2+ files: " + out.text)
+      assert(!out.text.contains(NOTE_PREFIX), out.text)
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_a_name_declared_four_times_gets_no_rename_note(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_typescript_workspace(harness.fs, dir, ["a.ts", "b.ts", "e.ts", "f.ts"])
+      install_stand_in_server(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const declarations = host_codeindex_find_references(
+        pick(harness, ["env", "code_index"]),
+        "Dup",
+      ).definitions
+      assert_eq(len(declarations), 4, "precondition: the index sees four declarations of Dup")
+      const out = search_result_text(harness, dir, {pattern: "Dup"}, true)
+      assert(out.text.contains("c.ts"), "precondition: matches span 2+ files: " + out.text)
+      assert(!out.text.contains(NOTE_PREFIX), out.text)
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_no_rename_note_when_rename_symbol_is_not_offered(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const out = search_result_text(harness, dir, {pattern: "Span"}, false)
+      assert(out.text.contains("src/lexer.rs"), "precondition: the symbol matched: " + out.text)
+      assert(!out.text.contains(NOTE_PREFIX), out.text)
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_truncated_result_gets_no_rename_note(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_workspace(harness.fs, dir)
+      const out = indexed_search(harness, dir, {pattern: "Span", max_matches: 3})
+      assert(
+        out.text.contains("... truncated"),
+        "precondition: the result is truncated: " + out.text,
+      )
+      assert(
+        out.text.contains("src/lexer.rs") && out.text.contains("src/parser.rs"),
+        "precondition: 2 files shown: " + out.text,
+      )
+      assert(!out.text.contains(NOTE_PREFIX), out.text)
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_matches_in_one_file_get_no_rename_note(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_workspace(harness.fs, dir)
+      const out = indexed_search(harness, dir, {pattern: "Span", file_glob: "lexer.rs"})
+      assert(out.text.contains("src/lexer.rs"), "precondition: one file matched: " + out.text)
+      assert(!out.text.contains(NOTE_PREFIX), out.text)
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_regex_or_phrase_pattern_gets_no_rename_note(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      for pattern in ["Span|Dup", "use crate::span::Span", "Span\\b.*"] {
+        const out = search_result_text(harness, dir, {pattern: pattern}, true)
+        assert(
+          out.text.contains("src/lexer.rs"),
+          "precondition: " + pattern + " matched: " + out.text,
+        )
+        assert(!out.text.contains(NOTE_PREFIX), pattern + ": " + out.text)
+      }
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_an_index_the_host_built_gets_the_rename_note(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_workspace(harness.fs, dir)
+      // The TUI and `harn serve acp` warm the index outside the pipeline, leaving its marker unset.
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      host_codeindex_reset_indexed_root()
+      const out = search_result_text(harness, dir, {pattern: "Span"}, true)
+      assert(out.text.contains(SPAN_NOTE), out.text)
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_index_of_another_project_gets_no_rename_note(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { indexed ->
+      with_temp_dir(
+        harness.fs,
+        { searched ->
+          seed_workspace(harness.fs, indexed)
+          seed_workspace(harness.fs, searched)
+          host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), indexed)
+          const out = search_result_text(harness, searched, {pattern: "Span"}, true)
+          assert(out.text.contains("src/lexer.rs"), "precondition: the symbol matched: " + out.text)
+          assert(!out.text.contains(NOTE_PREFIX), out.text)
+        },
+      )
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_a_module_only_declaration_gets_no_rename_note(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const declarations = host_codeindex_find_references(
+        pick(harness, ["env", "code_index"]),
+        "widget",
+      ).definitions
+      assert(
+        len(declarations) == 1 && declarations.map({ d -> d.kind }).to_list() == ["Module"],
+        "precondition: the only declaration of widget is a module",
+      )
+      const out = search_result_text(harness, dir, {pattern: "widget"}, true)
+      assert(out.text.contains("src/main.rs"), "precondition: matches span 2+ files: " + out.text)
+      assert(!out.text.contains(NOTE_PREFIX), out.text)
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_a_file_edited_this_session_gets_no_rename_note(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      host_session_edited_paths_reset_for_tests()
+      const before = search_result_text(harness, dir, {pattern: "Span"}, true)
+      assert(
+        before.text.contains(SPAN_NOTE),
+        "precondition: the note fires unedited: " + before.text,
+      )
+      host_record_session_edit(harness.agent, path_join(dir, "src", "lexer.rs"))
+      const matched_edit = search_result_text(harness, dir, {pattern: "Span"}, true)
+      host_session_edited_paths_reset_for_tests()
+      host_record_session_edit(harness.agent, path_join(dir, "src", "span.rs"))
+      const declaring_edit = search_result_text(harness, dir, {pattern: "Span"}, true)
+      host_session_edited_paths_reset_for_tests()
+      assert(matched_edit.text.contains("src/lexer.rs"), "precondition: the edited file matched")
+      assert(!matched_edit.text.contains(NOTE_PREFIX), matched_edit.text)
+      assert(!declaring_edit.text.contains(NOTE_PREFIX), declaring_edit.text)
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_an_empty_pattern_alias_does_not_hide_the_note(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_workspace(harness.fs, dir)
+      const out = indexed_search(harness, dir, {pattern: "", query: "Span"})
+      assert(out.text.contains(SPAN_NOTE), out.text)
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_search_tool_offers_the_note_only_with_rename_symbol_on_the_surface(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const with_rename = select_tools(harness, ["search", "rename_symbol"], {})
+      const without_rename = select_tools(harness, ["search"], {})
+      let notes: list = []
+      for registry in [with_rename, without_rename] {
+        let handler = nil
+        for entry in registry.tools ?? [] {
+          if entry?.name == "search" {
+            handler = entry.handler
+          }
+        }
+        assert(handler != nil, "the search contract carries a handler")
+        host_project_root_reset_cache()
+        host_fs_cache_invalidate_all()
+        const raw = with_capability_fixtures(
+          harness.testing,
+          [{capability: "workspace", method: "project_root", result: dir}],
+          { _ -> handler({pattern: "Span"}) },
+        )
+        notes = notes + [to_string(raw).contains(NOTE_PREFIX)]
+      }
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      assert_eq(notes, [true, false], "only the surface that admits rename_symbol gets the note")
+    },
+  )
+}

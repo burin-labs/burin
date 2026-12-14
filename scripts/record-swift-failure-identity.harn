@@ -1,0 +1,47 @@
+/** Publish only a measured Swift test failure; absence remains unmeasured. */
+import { SwiftFailureIdentity, swift_failure_identity } from "./lib/swift-failure-identity"
+
+pub const SWIFT_FAILURE_IDENTITY_TITLE = "Swift test failure identity"
+
+pub fn swift_failure_annotation(
+  identity: SwiftFailureIdentity,
+  run_id: int,
+  attempt: int,
+  head_sha: string,
+) -> string {
+  require identity.schema == 1 && identity.kind == "swift-xctest-v1"
+    && regex_match("^[0-9a-f]{64}$", identity.digest) != nil
+    && identity.tests > 0
+    && identity.assertions >= identity.tests
+    && run_id > 0
+    && attempt > 0
+    && regex_match("^[0-9a-f]{40}$", head_sha) != nil,
+    "Swift failure identity has invalid source or evidence"
+  const data = identity + {run_id: run_id, attempt: attempt, head_sha: head_sha}
+  return "::notice title=" + SWIFT_FAILURE_IDENTITY_TITLE + "::" + json_stringify(data)
+}
+
+fn main(harness: Harness) {
+  const measured = try {
+    require len(argv) == 2, "expected the Swift test report and captured test output"
+    const xml = harness.fs.read_text(argv[0])
+    const log = harness.fs.read_text(argv[1])
+    require len(log) <= 16 * 1024 * 1024, "Swift test output exceeds the identity bound"
+    const workspace = harness.env.get("GITHUB_WORKSPACE") ?? ""
+    require path_is_absolute(workspace)
+      && path_normalize(workspace) == path_normalize(harness.fs.cwd()),
+      "Swift failure source is not the workflow checkout"
+    const identity = swift_failure_identity(xml, log, workspace)
+    swift_failure_annotation(
+      identity,
+      to_int(harness.env.get("GITHUB_RUN_ID")) ?? 0,
+      to_int(harness.env.get("GITHUB_RUN_ATTEMPT")) ?? 0,
+      harness.env.get("GITHUB_SHA") ?? "",
+    )
+  }
+  if is_err(measured) {
+    harness.stdio.eprintln("Swift test failure identity is unmeasured; do not suppress a rerun")
+    return
+  }
+  harness.stdio.println(unwrap(measured))
+}

@@ -1,0 +1,178 @@
+import { tool_annotations_registry } from "../../tools/annotations"
+import { canonical_burin_tool_name } from "../../tools/tool-names"
+
+fn gate_prefix() -> string {
+  return "[burin_gate "
+}
+
+fn gate_token_list(values: list) -> list {
+  let out: list = []
+  for value in values ?? [] {
+    const rendered = to_string(value ?? "").trim()
+    if rendered && !out.contains(rendered) {
+      out = out + [rendered]
+    }
+  }
+  return out
+}
+
+fn parse_gate_token_list(raw: string) -> list {
+  const normalized = (raw ?? "").trim()
+  if !normalized || normalized == "-" {
+    return []
+  }
+  return gate_token_list(split(normalized, ","))
+}
+
+fn parse_gate_marker(prompt: string) -> dict {
+  const text = prompt ?? ""
+  const marker_prefix = gate_prefix()
+  const marker_start = text.index_of(marker_prefix)
+  if marker_start < 0 {
+    return {}
+  }
+  const marker_body_start = marker_start + len(marker_prefix)
+  const marker_tail = text.substring(marker_body_start, len(text))
+  const marker_end = marker_tail.index_of("]")
+  if marker_end < 0 {
+    return {}
+  }
+  const marker = marker_tail.substring(0, marker_end).trim()
+  let lane = ""
+  let stage = ""
+  let kinds: list = []
+  let tools: list = []
+  for token in split(marker, " ") {
+    const piece = token.trim()
+    const eq = piece.index_of("=")
+    if eq <= 0 {
+      continue
+    }
+    const key = piece.substring(0, eq).trim()
+    const value = piece.substring(eq + 1, len(piece)).trim()
+    if key == "lane" {
+      lane = value
+    }
+    if key == "stage" {
+      stage = value
+    }
+    if key == "kinds" {
+      kinds = parse_gate_token_list(value)
+    }
+    if key == "tools" {
+      tools = parse_gate_token_list(value)
+    }
+  }
+  if !lane || !stage {
+    return {}
+  }
+  return {lane: lane, stage: stage, allowed_kinds: kinds, allowed_tools: tools}
+}
+
+fn latest_user_prompt(messages: list) -> string {
+  let prompt = ""
+  for message in messages ?? [] {
+    if (message?.role ?? "") != "user" {
+      continue
+    }
+    const content = to_string(message?.content ?? "").trim()
+    if content {
+      prompt = content
+    }
+  }
+  return prompt
+}
+
+fn tool_kind_name(tool_name: string) -> string {
+  const name = canonical_gate_tool_name(tool_name)
+  return tool_annotations_registry()[name]?.kind ?? "other"
+}
+
+fn canonical_gate_tool_name(tool_name: string) -> string {
+  return canonical_burin_tool_name(tool_name)
+}
+
+fn render_allowed_gate(gate: dict) -> string {
+  const kinds = gate_token_list(gate?.allowed_kinds ?? [])
+  const tools = gate_token_list(gate?.allowed_tools ?? [])
+  let parts: list = []
+  if len(kinds) > 0 {
+    parts = parts + ["kinds=" + join(kinds, ",")]
+  }
+  if len(tools) > 0 {
+    parts = parts + ["tools=" + join(tools, ",")]
+  }
+  if len(parts) == 0 {
+    return "none"
+  }
+  return join(parts, " ")
+}
+
+fn gate_suggestion(gate: dict) -> string {
+  const allowed_tools = gate_token_list(gate?.allowed_tools ?? [])
+  if len(allowed_tools) > 0 {
+    return "use " + join(allowed_tools, " or ")
+  }
+  const allowed_kinds = gate_token_list(gate?.allowed_kinds ?? [])
+  if allowed_kinds.contains("execute") && allowed_kinds.contains("edit") {
+    return "use edit(...) or run(...)"
+  }
+  if allowed_kinds.contains("execute") {
+    return "use run(...)"
+  }
+  if allowed_kinds.contains("edit") {
+    return "use edit(...), scaffold(...), or run_codemod(...)"
+  }
+  if allowed_kinds.contains("search") {
+    return "use look(...), search(...), scan_workspace(...), glob(...), bundle(...), or code_bundle(...)"
+  }
+  return "use one of the declared tools for this stage"
+}
+
+/** Recover the current gate by inspecting the last synced workflow prompt for the session. */
+pub fn stage_gate_from_session_prompt(agent: HarnessAgent, session_id: string) -> dict {
+  guard session_id else {
+    return {}
+  }
+  const snapshot = agent.snapshot(session_id)
+  guard snapshot != nil else {
+    return {}
+  }
+  const messages = try {
+    transcript_messages(snapshot)
+  } catch {
+    snapshot.messages ?? []
+  }
+  const prompt = latest_user_prompt(messages)
+  if !prompt {
+    return {}
+  }
+  return parse_gate_marker(prompt)
+}
+
+/** True when the gate permits the named tool by explicit name or annotation kind. */
+pub fn gate_allows_tool(gate: dict, tool_name: string) -> bool {
+  const name = canonical_gate_tool_name(tool_name)
+  guard name else {
+    return true
+  }
+  const allowed_tools = gate_token_list(gate?.allowed_tools ?? [])
+  if allowed_tools.contains(name) {
+    return true
+  }
+  const allowed_kinds = gate_token_list(gate?.allowed_kinds ?? [])
+  if len(allowed_kinds) == 0 {
+    return len(allowed_tools) == 0
+  }
+  return allowed_kinds.contains(tool_kind_name(name))
+}
+
+/** Build the denial string that surfaces through Harn's permission_denied envelope. */
+pub fn tool_gate_denial(gate: dict, tool_name: string) -> string {
+  const name = (tool_name ?? "").trim()
+  const {lane = "unknown", stage = "unknown"} = gate ?? {}
+  const kind = tool_kind_name(name)
+  const allowed = render_allowed_gate(gate)
+  const suggestion = gate_suggestion(gate)
+  return "tool_not_available_in_stage lane=${lane} stage=${stage} tool=${name} kind=${kind} allowed=${allowed} suggestion=${suggestion}"
+}

@@ -1,0 +1,54 @@
+import { framework_catalog } from "./catalog"
+
+pub type TestExecutionProof = "exit-code" | "parsed-count"
+
+pub fn test_command_mentions_alias(command: string, alias: string) -> bool {
+  const normalized_command = regex_replace(
+    r"\s+",
+    " ",
+    (command ?? "").replace("\"", " ").replace("'", " ").lower().trim(),
+  )
+  const normalized_alias = regex_replace(
+    r"\s+",
+    " ",
+    (alias ?? "").replace("\"", " ").replace("'", " ").trim().lower(),
+  )
+  guard normalized_command && normalized_alias else {
+    return false
+  }
+  return " ${normalized_command} ".contains(" ${normalized_alias} ")
+}
+
+/** Resolve only commands that the catalog explicitly identifies as test invocations. */
+pub fn lookup_test_framework_for_command(harness: Harness, command: string) -> dict? {
+  const normalized_command = (command ?? "").trim()
+  guard normalized_command else {
+    return nil
+  }
+  // Package-manager scripts are launch indirections, not framework names.
+  // Selecting the first catalog row that happens to list `npm test` scopes
+  // parsing to the wrong dialect (for example Vitest instead of node:test).
+  // Leave these commands unscoped so the output itself selects the parser.
+  if regex_match(
+    r"^(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test(?:\s+--.*)?$",
+    regex_replace(r"\s+", " ", normalized_command.lower()),
+  ) {
+    return nil
+  }
+  for record in framework_catalog(harness) {
+    for alias in record?.test_command_aliases ?? [] {
+      if test_command_mentions_alias(normalized_command, alias ?? "") {
+        return record
+      }
+    }
+  }
+  return nil
+}
+
+/** Normalize a framework's exit-zero execution authority at the catalog boundary. */
+pub fn framework_execution_proof(framework: dict) -> TestExecutionProof {
+  if framework?.execution_proof == "exit-code" {
+    return "exit-code"
+  }
+  return "parsed-count"
+}

@@ -1,0 +1,11 @@
+/**
+ * Smoke script for TestbenchHarnessTests.testNetworkIsDeniedByDefault.
+ * Attempts an outbound fetch under the bench-default deny-by-default policy.
+ * The harness asserts the run exits non-zero and that the failure surfaced
+ * before any side effects ran.
+ */
+fn main(harness: Harness) {
+  harness.stdio.println("attempting-fetch")
+  const _ = harness.net.get("https://example.com/")
+  harness.stdio.println("post-fetch")
+}

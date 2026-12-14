@@ -1,0 +1,12 @@
+.vscode/**
+node_modules/**
+src/**
+test/**
+*.ts
+*.map
+out/**/*.map
+tsconfig.json
+eslint.config.js
+package-lock.json
+pnpm-lock.yaml
+*.vsix

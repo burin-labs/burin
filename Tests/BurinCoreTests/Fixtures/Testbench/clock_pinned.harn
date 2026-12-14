@@ -1,0 +1,8 @@
+/**
+ * Smoke script for TestbenchHarnessTests.testClockIsPinnedToStartAt.
+ * Emits the current virtual-clock millisecond stamp; the harness asserts the
+ * printed value matches `--start-at`.
+ */
+fn main(harness: Harness) {
+  harness.stdio.println("now=${harness.clock.now_ms()}")
+}

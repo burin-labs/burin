@@ -1,0 +1,335 @@
+import { with_scenario } from "std/testing"
+import { refresh_repo_path_blurbs } from "../../pipelines/infra/path-blurbs"
+import {
+  builder_conventions_metadata_receipt,
+} from "../../pipelines/lib/context/builder-shards/cross-cutting-helpers"
+import { enrich_source_dir } from "../../pipelines/lib/context/enrich/enrich-source"
+import { needs_source_followup } from "../../pipelines/lib/context/maintenance"
+import {
+  PATH_BLURB_NAMESPACE,
+  REPO_BLURB_VERSION,
+  path_blurb_purpose,
+  path_blurb_record,
+  refresh_repo_path_blurb,
+  repo_path_blurb,
+} from "../../pipelines/lib/context/path-blurbs"
+import {
+  evidence_provenance,
+  typed_evidence_item,
+} from "../../pipelines/lib/context/primitives/path-evidence-core"
+import { host_metadata_set } from "../../pipelines/lib/host/metadata"
+import {
+  host_fs_cache_invalidate,
+  host_fs_cache_invalidate_all,
+} from "../../pipelines/lib/host/workspace"
+
+pipeline test_repo_blurb_provenance_and_exact_directory(harness: Harness) {
+  const root = path_join(harness.fs.cwd(), "../../../../..")
+  with_scenario(
+    harness,
+    {capabilities: [{capability: "workspace", method: "project_root", result: root}]},
+    { _ ->
+      const path = "Sources/BurinCore/Resources/pipelines/AGENTS.md"
+      const record = repo_path_blurb(harness, path, "file")
+      assert(record?.blurb, "the checked-in guidance must provide a human-written blurb")
+      assert(record?.provenance == "repo", "human-written source must be marked repo")
+      assert(record?.source.starts_with(path), "repo provenance must name its source line")
+      assert(record?.content_hash, "repo provenance must carry a source hash")
+      const report = refresh_repo_path_blurbs(harness, [{path: path, kind: "file"}])
+      assert(
+        report?.ok && report?.examined == 1,
+        "the real pass must reach this tracked file: ${json_stringify(report)}",
+      )
+      assert(
+        path_blurb_record(harness.project, path, "file")?.provenance == "repo",
+        "the real pass must persist repo provenance in Harn path metadata",
+      )
+      harness.project.path_metadata_set(
+        {
+          path: "Sources/BurinCore",
+          namespace: PATH_BLURB_NAMESPACE,
+          options: {kind: "dir"},
+          data: {
+            path: "Sources/BurinCore",
+            kind: "dir",
+            blurb: "Core runtime.",
+            provenance: "repo",
+          },
+        },
+      )
+      assert(
+        !path_blurb_record(harness.project, "Sources/BurinCore/Resources", "dir"),
+        "an inherited parent record must not masquerade as the child's caption",
+      )
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_removed_repo_description_clears_stale_caption(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("burin-path-blurb-stale-")
+  harness.fs.write_text(
+    root + "/README.md",
+    "# Fixture\n\nExplains the fixture directory and its contents.\n",
+  )
+  with_scenario(
+    harness,
+    {capabilities: [{capability: "workspace", method: "project_root", result: root}]},
+    { _ ->
+      const first = refresh_repo_path_blurb(harness, "README.md", "file")
+      assert(first?.blurb, "the first source must create a repository caption")
+      harness.fs.write_text(root + "/README.md", "# Fixture\n")
+      host_fs_cache_invalidate("README.md")
+      const removed = refresh_repo_path_blurb(harness, "README.md", "file")
+      assert(!removed, "source removal should leave no repository caption")
+      assert(
+        !path_blurb_record(harness.project, "README.md", "file"),
+        "the old caption must not survive after its human-written source disappears",
+      )
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_manifests_without_descriptions_do_not_abort_caption_pass(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("burin-path-blurb-no-description-")
+  harness.fs.write_text(root + "/config.yml", "jobs:\n  build:\n    runs-on: macos-latest\n")
+  harness.fs.write_text(
+    root + "/Cargo.toml",
+    "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\n",
+  )
+  with_scenario(
+    harness,
+    {capabilities: [{capability: "workspace", method: "project_root", result: root}]},
+    { _ ->
+      assert(!repo_path_blurb(harness, "config.yml", "file"), "YAML without a name has no caption")
+      assert(
+        !repo_path_blurb(harness, "Cargo.toml", "file"),
+        "manifest without a description has no caption",
+      )
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_wrapped_source_comment_keeps_the_complete_sentence(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("burin-path-blurb-wrapped-comment-")
+  harness.fs.write_text(
+    root + "/Usage.swift",
+    "// Usage.swift\n//\n// Persistent LLM-call telemetry shared between the TUI's `/usage` slash\n// command and the BurinApp Usage view. Append-only SQLite storage follows.\nimport Foundation\n",
+  )
+  with_scenario(
+    harness,
+    {capabilities: [{capability: "workspace", method: "project_root", result: root}]},
+    { _ ->
+      const record = repo_path_blurb(harness, "Usage.swift", "file")
+      assert(
+        record?.blurb
+          == "Persistent LLM-call telemetry shared between the TUI's `/usage` slash command and the BurinApp Usage view.",
+        "a visual line wrap must not cut off the repository caption",
+      )
+      assert(record?.source == "Usage.swift#L3", "source points to the first comment line")
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_normal_enrichment_writes_the_shared_path_caption(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("burin-path-blurb-directory-source-")
+  harness.fs.mkdir(path_join(root, "src"))
+  harness.fs.write_text(
+    path_join(root, "src/Service.swift"),
+    "// Coordinates durable jobs across the service boundary for callers.\nimport Foundation\n",
+  )
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {capability: "workspace", method: "project_root", result: root},
+        {capability: "project", method: "compute_content_hash", result: "source-fixture-hash"},
+      ],
+    },
+    { _ ->
+      const dir = "src"
+      const file = "src/Service.swift"
+      const file_caption = repo_path_blurb(harness, file, "file")
+      assert(
+        file_caption?.blurb == "Coordinates durable jobs across the service boundary for callers.",
+        "a source comment should remain a repository caption for its exact file",
+      )
+      assert(
+        file_caption?.source == "${file}#L1",
+        "the file caption should name its source comment",
+      )
+      harness.project.path_metadata_set(
+        {
+          path: dir,
+          namespace: PATH_BLURB_NAMESPACE,
+          options: {kind: "dir"},
+          data: {
+            path: dir,
+            kind: "dir",
+            blurb: "Obsolete caption borrowed from a child source file.",
+            provenance: "repo",
+            source: "src/OldService.swift#L1",
+            content_hash: "obsolete-source-hash",
+            prompt_version: "repo-v1",
+          },
+        },
+      )
+      const cleared_report = refresh_repo_path_blurbs(
+        harness,
+        [{path: dir, kind: "dir"}, {path: file, kind: "file"}],
+      )
+      assert(cleared_report?.ok, "the real repository refresh should complete")
+      assert(
+        !path_blurb_record(harness.project, dir, "dir"),
+        "a source-only folder must not reuse a child file's caption",
+      )
+      const cleared_raw = harness.project.path_metadata_get(
+        {path: dir, namespace: PATH_BLURB_NAMESPACE, options: {kind: "dir"}},
+      )
+      assert(
+        cleared_raw?.blurb == "" && cleared_raw?.provenance == "repo",
+        "refresh should tombstone the obsolete persisted repository caption",
+      )
+      harness.fs.write_text(
+        path_join(root, "src/README.md"),
+        "# Source services\n\nThis directory owns durable service boundaries for the application.\n",
+      )
+      host_fs_cache_invalidate_all()
+      const documented = refresh_repo_path_blurbs(
+        harness,
+        [{path: dir, kind: "dir"}, {path: file, kind: "file"}],
+      )
+      const before_enrichment = path_blurb_record(harness.project, dir, "dir")
+      assert(documented?.ok, "the documented directory refresh should complete")
+      assert(
+        before_enrichment?.blurb
+          == "This directory owns durable service boundaries for the application.",
+        "a directory README should supply the folder caption",
+      )
+      assert(
+        before_enrichment?.source == "${dir}/README.md#L3"
+          && before_enrichment?.provenance == "repo"
+          && before_enrichment?.prompt_version == REPO_BLURB_VERSION,
+        "the folder caption should use directory-authored documentation as repo provenance",
+      )
+      assert(enrich_source_dir(harness, {dir: dir, samples: []}), "normal enrichment must finish")
+      const after = path_blurb_record(harness.project, dir, "dir")
+      assert(
+        after?.blurb == before_enrichment?.blurb && after?.source == before_enrichment?.source,
+        "normal enrichment must preserve the shared directory-authored path caption",
+      )
+      assert(
+        path_blurb_record(harness.project, file, "file")?.blurb == file_caption?.blurb,
+        "enriching the directory must leave the source file's own caption intact",
+      )
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_repository_caption_ignores_code_and_guidance_boilerplate(harness: Harness) {
+  const root = path_join(harness.fs.cwd(), "../../../../..")
+  with_scenario(
+    harness,
+    {capabilities: [{capability: "workspace", method: "project_root", result: root}]},
+    { _ ->
+      const scripts = repo_path_blurb(harness, "scripts", "dir")
+      assert(
+        !(scripts?.blurb ?? "").contains("run-report"),
+        "a README command block must not become the scripts folder caption",
+      )
+      const site = repo_path_blurb(harness, "site", "dir")
+      assert(
+        !(site?.blurb ?? "").starts_with("Tie capability"),
+        "an AGENTS instruction must not become the website folder caption",
+      )
+      const tests = repo_path_blurb(harness, "Tests", "dir")
+      assert(
+        !(tests?.blurb ?? "").starts_with("This file"),
+        "README self-description must not become a folder caption",
+      )
+      const config = repo_path_blurb(harness, "lint-staged.config.mjs", "file")
+      assert(
+        !(config?.blurb ?? "").contains("@param"),
+        "JSDoc parameter syntax must not become a file caption",
+      )
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_librarian_followup_settles_without_a_repository_caption(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("burin-path-blurb-followup-")
+  with_scenario(
+    harness,
+    {capabilities: [{capability: "workspace", method: "project_root", result: root}]},
+    { _ ->
+      host_metadata_set(
+        harness.project,
+        "src",
+        "codebase",
+        {codePatterns: ["service objects"], fileCreationPattern: "copy src/main.py"},
+      )
+      assert(!path_blurb_purpose(harness.project, "src"), "the fixture folder has no caption")
+      assert(
+        !needs_source_followup(harness.project, "src"),
+        "enrichment writes no caption, so a missing caption must not keep the folder queued",
+      )
+      host_metadata_set(harness.project, "lib", "facts", {sourceImports: "import os"})
+      assert(
+        needs_source_followup(harness.project, "lib"),
+        "a folder with facts but no enriched conventions still needs the librarian",
+      )
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_source_conventions_require_a_provenance_receipt(harness: Harness) {
+  const dir = "Sources/BurinCore/Daemon"
+  const evidence = [
+    typed_evidence_item(
+      harness.clock,
+      "companion_source",
+      "${dir}/FileSystemWatcher.swift",
+      "tier1_scan",
+      evidence_provenance(harness.clock, "source_path"),
+      "fresh",
+      nil,
+      "",
+    ),
+  ]
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "project",
+          method: "metadata_inspect",
+          result: {origin_dir: dir, inspected_dir: dir, stale_tier1: true},
+        },
+      ],
+    },
+    { _ ->
+      const missing = builder_conventions_metadata_receipt(harness, evidence)
+      assert(!missing.inspect.origin_dir, "absence must not become a fresh conventions receipt")
+      host_metadata_set(harness.project, dir, "facts", {source_conventions: "Use source comments."})
+      const present = builder_conventions_metadata_receipt(harness, evidence)
+      assert(present.namespace == "facts", "source conventions must name their owning namespace")
+      assert(present.inspect.origin_dir == dir, "source conventions must retain their origin")
+      assert(present.inspect.stale_tier1, "stale source metadata must not be projected fresh")
+      return nil
+    },
+  )
+  return nil
+}

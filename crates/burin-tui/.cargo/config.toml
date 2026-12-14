@@ -1,0 +1,38 @@
+# Velocity knobs are OPT-IN and intentionally NOT enforced here, so CI and
+# contributors without these tools still build. Run `cargo xtask setup`, which
+# applies the right per-platform lever. See DEVELOPMENT.md > Fast builds.
+#
+# Fast linker (Linux only — the win is real over the rust-lld default):
+#   Linux (after `apt-get install mold`):
+#     [target.x86_64-unknown-linux-gnu]
+#     rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+#   macOS: nothing to do — Apple's default ld_prime is already fast, and mold's
+#   Mach-O support is an abandoned paid fork. The macOS lever is split-debuginfo
+#   ([profile.dev] split-debuginfo = "unpacked"), already the recent default.
+#   Windows/other hosts: no automatic linker config; keep Cargo/rustup defaults.
+#
+# Cranelift debug codegen (a spike, not a default; needs nightly + the component):
+#   rustup component add rustc-codegen-cranelift-preview --toolchain nightly
+#   then build with: CARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift cargo +nightly build -Zcodegen-backend
+
+# Retry transient crates.io/registry download failures (e.g. "download of
+# ra/ta/ratatui failed — curl failed") instead of failing the whole CI run.
+# cargo's default is 3; bump it so a single network blip on a hosted runner
+# does not flake the Rust lanes. Applies to local builds too.
+[net]
+retry = 10
+
+# On x86_64, Xcode 27's SDK links the Swift CoreMedia overlay as
+# @rpath/libswiftCoreMedia.dylib. macOS ships it in /usr/lib/swift, but no
+# rpath points there, so the binary dies in dyld before main.
+[target.x86_64-apple-darwin]
+rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]
+
+# Discoverable one-word entry points for the dev toolbox (`crates/burin-tui/xtask`).
+# `cargo xtask <cmd>` is the canonical form; the rest are shorthands.
+[alias]
+xtask = "run --quiet -p burin-tui-xtask --"
+doctor = "run --quiet -p burin-tui-xtask -- doctor"
+dev-setup = "run --quiet -p burin-tui-xtask -- setup"
+ci-local = "run --quiet -p burin-tui-xtask -- ci"
+gallery = "run --quiet -p burin-tui-xtask -- gallery"

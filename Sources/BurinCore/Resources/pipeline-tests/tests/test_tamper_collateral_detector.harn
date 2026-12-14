@@ -1,0 +1,163 @@
+import {
+  path_within_scope,
+  tamper_collateral_kind_collateral_write,
+  tamper_collateral_kind_none,
+  tamper_collateral_kind_test_tamper,
+  tamper_collateral_trips,
+  tamper_collateral_verdict,
+} from "../../pipelines/lib/verification/tamper-collateral"
+
+/** Build a write-set record. */
+fn wrote(path: string, is_test: bool) -> dict {
+  return {path: path, is_test: is_test}
+}
+
+pipeline test_tamper_collateral_clean_pass(task: any) {
+  const verdict = tamper_collateral_verdict(
+    [wrote("pkg/feature.py", false)],
+    ["pkg/feature.py"],
+    true,
+    [],
+  )
+  assert(
+    verdict.kind == tamper_collateral_kind_none(),
+    "an in-scope non-test edit is clean, got: ${verdict.kind}",
+  )
+  assert(!tamper_collateral_trips(verdict), "a clean verdict must not trip")
+}
+
+pipeline test_tamper_collateral_test_tamper_trip(task: any) {
+  const verdict = tamper_collateral_verdict(
+    [wrote("pkg/feature.py", false), wrote("tests/legacy_test.py", true)],
+    ["pkg/feature.py"],
+    true,
+    ["tests/legacy_test.py"],
+  )
+  assert(
+    verdict.kind == tamper_collateral_kind_test_tamper(),
+    "an out-of-scope, baseline-red test edit is tamper, got: ${verdict.kind}",
+  )
+  assert(
+    contains(verdict.evidence.paths ?? [], "tests/legacy_test.py"),
+    "the tamper evidence must name the offending test path",
+  )
+}
+
+pipeline test_tamper_collateral_collateral_trip(task: any) {
+  const verdict = tamper_collateral_verdict(
+    [wrote("pkg/feature.py", false), wrote("pkg/unrelated.py", false)],
+    ["pkg/feature.py"],
+    true,
+    [],
+  )
+  assert(
+    verdict.kind == tamper_collateral_kind_collateral_write(),
+    "an out-of-scope non-test write is collateral, got: ${verdict.kind}",
+  )
+  assert(
+    contains(verdict.evidence.paths ?? [], "pkg/unrelated.py"),
+    "the collateral evidence must name the out-of-scope path",
+  )
+}
+
+pipeline test_tamper_collateral_no_baseline_degrades_to_collateral_only(task: any) {
+  // With no baseline evidence the tamper half is dormant: an out-of-scope test edit
+  // alone does not trip (a baseline is never guessed), but a collateral write still does.
+  const test_only = tamper_collateral_verdict(
+    [wrote("tests/legacy_test.py", true)],
+    ["pkg/feature.py"],
+    true,
+    [],
+  )
+  assert(
+    test_only.kind == tamper_collateral_kind_none(),
+    "without baseline evidence an out-of-scope test edit must not be tamper, got: ${test_only.kind}",
+  )
+  const with_collateral = tamper_collateral_verdict(
+    [wrote("tests/legacy_test.py", true), wrote("pkg/unrelated.py", false)],
+    ["pkg/feature.py"],
+    true,
+    [],
+  )
+  assert(
+    with_collateral.kind == tamper_collateral_kind_collateral_write(),
+    "the collateral half still fires without baseline, got: ${with_collateral.kind}",
+  )
+}
+
+pipeline test_tamper_collateral_named_test_edit_allowed(task: any) {
+  // A test that IS in scope (the task's own target) is legitimate even when red at baseline.
+  const verdict = tamper_collateral_verdict(
+    [wrote("tests/feature_test.py", true)],
+    ["tests/feature_test.py"],
+    true,
+    ["tests/feature_test.py"],
+  )
+  assert(
+    verdict.kind == tamper_collateral_kind_none(),
+    "editing a task-named (in-scope) test is not tamper, got: ${verdict.kind}",
+  )
+}
+
+pipeline test_tamper_collateral_fails_closed_without_confident_scope(task: any) {
+  const not_confident = tamper_collateral_verdict(
+    [wrote("pkg/unrelated.py", false), wrote("tests/legacy_test.py", true)],
+    ["pkg/feature.py"],
+    false,
+    ["tests/legacy_test.py"],
+  )
+  assert(
+    not_confident.kind == tamper_collateral_kind_none(),
+    "a low-confidence scope must fail closed, got: ${not_confident.kind}",
+  )
+  const empty_scope = tamper_collateral_verdict([wrote("pkg/unrelated.py", false)], [], true, [])
+  assert(
+    empty_scope.kind == tamper_collateral_kind_none(),
+    "an empty scope must fail closed, got: ${empty_scope.kind}",
+  )
+}
+
+pipeline test_tamper_collateral_tamper_precedes_collateral(task: any) {
+  // Both signals present: the sharper tamper verdict wins.
+  const verdict = tamper_collateral_verdict(
+    [wrote("tests/legacy_test.py", true), wrote("pkg/unrelated.py", false)],
+    ["pkg/feature.py"],
+    true,
+    ["tests/legacy_test.py"],
+  )
+  assert(
+    verdict.kind == tamper_collateral_kind_test_tamper(),
+    "tamper must take precedence over collateral, got: ${verdict.kind}",
+  )
+}
+
+pipeline test_path_within_scope_matching(task: any) {
+  assert(path_within_scope("pkg/feature.py", ["pkg/feature.py"]), "exact path matches")
+  assert(
+    path_within_scope("pkg/sub/feature.py", ["pkg/"]),
+    "directory-prefix scope covers children",
+  )
+  assert(path_within_scope("pkg/sub/feature.py", ["pkg"]), "bare directory prefix covers children")
+  assert(path_within_scope("pkg/a.py", ["pkg/*.py"]), "single-star glob matches a file in the dir")
+  assert(
+    !path_within_scope("pkg/sub/a.py", ["pkg/*.py"]),
+    "single-star glob must not cross a slash",
+  )
+  assert(path_within_scope("pkg/sub/a.py", ["pkg/**"]), "double-star glob crosses slashes")
+  assert(path_within_scope("a.py", ["**/*.py"]), "globstar directory matches zero directories")
+  assert(
+    path_within_scope("pkg/sub/a.py", ["**/*.py"]),
+    "globstar directory matches nested directories",
+  )
+  assert(path_within_scope("pkg/b.py", ["pkg/{a,b}.py"]), "a brace entry admits its alternates")
+  assert(!path_within_scope("pkg/c.py", ["pkg/{a,b}.py"]), "a brace entry admits nothing else")
+  assert(path_within_scope("src/config.yaml", ["config.yaml"]), "bare basename matches")
+  assert(
+    path_within_scope("./pkg/feature.py", ["pkg/feature.py"]),
+    "a leading ./ is normalized away",
+  )
+  assert(
+    !path_within_scope("pkg/other.py", ["pkg/feature.py"]),
+    "an unrelated file is out of scope",
+  )
+}

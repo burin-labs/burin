@@ -1,0 +1,124 @@
+import { with_scenario } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import * as assistant from "../../pipelines/mode/assistant"
+import * as project from "../../pipelines/mode/auto"
+import { completion_judge_reply } from "./completion_judge_fixture"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+pipeline test_selected_assistant_entry_retains_service_context_and_schema(harness: Harness) {
+  const input = {
+    task: "Compare flights and check my calendar.",
+    dry_run: true,
+    workspace: {mode: "assistant", projectToolsEnabled: false},
+    connected_services: {enabled: ["duffel", "google_workspace"]},
+  }
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks(input), llm: []},
+    { _ ->
+      const result = assistant.default(harness)
+      assert(result.contains("find_flights"))
+      assert(result.contains("check_calendar"))
+      assert(result.contains("day-to-day work"))
+      assert(!result.contains("Selected tools: edit"))
+    },
+  )
+}
+
+pipeline test_selected_project_entry_keeps_coding_surface(harness: Harness) {
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks({task: "Read src/main.rs", dry_run: true}), llm: []},
+    { _ ->
+      const result = project.default(harness)
+      assert(result.contains("look"))
+      assert(!result.contains("find_flights"))
+    },
+  )
+}
+
+pipeline test_assistant_entry_dispatches_its_connector_read(harness: Harness) {
+  const input = {
+    task: "Find the SFO airport using the connected flight service.",
+    workspace: {mode: "assistant", projectToolsEnabled: false},
+    connected_services: {enabled: ["duffel"]},
+  }
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(input)
+        + [
+          {
+            capability: "credentials",
+            method: "get",
+            unregistered_ok: true,
+            result: {value: "duffel_test_fixture"},
+            repeat: true,
+          },
+        ],
+      llm: [
+        {tool_calls: [{id: "schema", name: "tool_schema", arguments: {name: "find_flights"}}]},
+        {
+          tool_calls: [
+            {id: "flight", name: "find_flights", arguments: {action: "places", query: "SFO"}},
+          ],
+        },
+        {text: "SFO is San Francisco International Airport.\n${done_sentinel()}"},
+        completion_judge_reply(
+          {verdict: "done", detail: "The connected flight read returned SFO."},
+        ),
+      ],
+    },
+    { _ ->
+      harness.testing.http_mock(
+        "GET",
+        "https://api.duffel.com/*",
+        {
+          status: 200,
+          headers: {"Content-Type": "application/json"},
+          body: json_stringify(
+            {
+              data: [
+                {id: "arp_sfo", iata_code: "SFO", name: "San Francisco International Airport"},
+              ],
+            },
+          ),
+        },
+      )
+      const result = assistant.default(harness)
+      assert(
+        result.contains("San Francisco International Airport"),
+        "the assistant entry must return its final answer: ${result}",
+      )
+      const calls = harness.testing.http_mock_calls()
+      assert_eq(
+        len(calls),
+        1,
+        "the model-facing assistant tool must reach the actual connector read",
+      )
+      assert(
+        calls[0].url.contains("/places/suggestions?query=SFO"),
+        "the connector must read places: ${calls[0].url}",
+      )
+      const llm_calls = harness.llm.mock_calls()
+      assert(
+        !json_stringify(llm_calls).contains("duffel_test_fixture"),
+        "private service credentials must never enter public schemas or model requests",
+      )
+      assert(
+        len(llm_calls) >= 3,
+        "the model must consume schema, connector result, and terminal reply",
+      )
+      assert(
+        json_stringify(llm_calls[2]).contains("arp_sfo"),
+        "the next model request must contain the actual service result",
+      )
+      const schema_results = (llm_calls[1]?.messages ?? []).filter({ m -> m?.role == "tool" })
+      assert(
+        json_stringify(llm_calls[1]).contains("What to look up"),
+        "tool_schema must retain the assistant registry extension: ${json_stringify(schema_results)}",
+      )
+      return nil
+    },
+  )
+}

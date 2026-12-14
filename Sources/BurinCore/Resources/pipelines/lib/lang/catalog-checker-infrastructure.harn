@@ -1,0 +1,132 @@
+// lib/lang/catalog-checker-infrastructure.harn
+//
+// THE ONE OWNER of "did a static/authoritative checker's output describe a
+// defect in the model's CODE, or did the ENVIRONMENT block the checker from
+// running?" A post-edit checker (`go vet`, `swiftc -parse`, `clang
+// -fsyntax-only`, …) is a subprocess; under a restricted sandbox it can be
+// denied its toolchain cache or a writable temp dir, and it then reports that
+// denial in the SHAPE of a code diagnostic. The canonical example (root-caused
+// on the 2026-07-18 go dogfood session): with `GOCACHE` not writable, `go`
+// reports EVERY std import as `package fmt is not in std (<GOROOT>/src/fmt)`.
+// The naive reader takes that first ERROR-severity line and tells the model
+// "your edit still fails at L4; fix this diagnostic next" — a nonexistent code
+// bug the model then burns its whole budget chasing.
+//
+// This module holds the TOOLCHAIN FACTS that distinguish the two, so no
+// orchestration/enrichment layer has to sprinkle per-language regexes:
+//   * generic, toolchain-AGNOSTIC sandbox/OS denial markers (permission /
+//     read-only-FS / build-cache-init / disk / memory), and
+//   * per-language "disguise" markers read from the language catalog
+//     (`checkerInfrastructureMarkers`), e.g. Go's `is not in std` — a Go
+//     toolchain fact, so it lives with the other Go facts, never in a pipeline
+//     branch.
+//
+// The classifier is a pure substring test. It is deliberately conservative: a
+// post-edit single-file syntax/type check emitting "permission denied" is the
+// toolchain being denied, not a statement about the user's code, so a match
+// reclassifies the WHOLE run to "checker could not run" (a GOCACHE denial
+// poisons every finding equally — none can be trusted). The cost of a rare
+// false trip is one advisory instead of a real error the build/tests still
+// catch; the cost of a false NEGATIVE is the budget-burning gaslight above.
+// The advisory that surfaces this is language-agnostic and names the knob
+// (allow the toolchain cache / relocate it out of the sandbox).
+import { language_catalog_profile } from "./catalog"
+
+/**
+ * Toolchain-AGNOSTIC sandbox / OS denial markers. These are environment facts,
+ * not language facts, so they live here as one shared list rather than being
+ * duplicated per language. Lower-cased substring match keeps the set
+ * generalizable across every checker subprocess without per-tool regex
+ * brittleness — best-effort, not exhaustive. Scoped to unambiguous denials a
+ * post-edit single-file check would only ever emit when the TOOLCHAIN (not the
+ * edited code) was blocked, so the false-positive surface stays tiny.
+ */
+fn generic_infrastructure_markers() -> list {
+  return [
+    "operation not permitted",
+    "permission denied",
+    "read-only file system",
+    "failed to initialize build cache",
+    "build cache is required",
+    "could not create the build cache",
+    "no space left on device",
+    "cannot allocate memory",
+  ]
+}
+
+/**
+ * PURE profile-level reader for a language's checker infrastructure-failure
+ * markers — the unit-test seam. Reads `checkerInfrastructureMarkers`
+ * (snake/camel) off a catalog PROFILE DICT with no catalog load, so a test can
+ * prove the capability is config-only by feeding a hand-built fixture profile.
+ * Normalizes to lower-cased, non-empty strings.
+ */
+pub fn profile_checker_infrastructure_markers(profile: dict) -> list {
+  const rows = profile?.checker_infrastructure_markers ?? profile?.checkerInfrastructureMarkers
+    ?? []
+  if type_of(rows) != "list" {
+    return []
+  }
+  let markers: list = []
+  for row in rows {
+    const marker = to_string(row ?? "").trim().lower()
+    if marker && !markers.contains(marker) {
+      markers = markers + [marker]
+    }
+  }
+  return markers
+}
+
+/**
+ * Catalog-declared checker infrastructure-failure markers for a language id or
+ * extension. These are the per-toolchain "disguise" shapes — output that LOOKS
+ * like a code diagnostic but is really the toolchain being denied its cache /
+ * environment (e.g. Go's `is not in std`, which appears for every std import
+ * only when the build cache cannot be written).
+ */
+pub fn catalog_checker_infrastructure_markers(harness: Harness, language: string) -> list {
+  return profile_checker_infrastructure_markers(language_catalog_profile(harness, language))
+}
+
+/**
+ * True when checker output describes an ENVIRONMENT/INFRASTRUCTURE failure (the
+ * toolchain was blocked) rather than a genuine code diagnostic. PURE over
+ * `(text, language)` — the unit-test seam. Checks the generic sandbox markers
+ * first (no catalog load), then the language's catalog-declared disguise
+ * markers.
+ */
+pub fn checker_output_is_infrastructure_failure(
+  harness: Harness,
+  text: string,
+  language: string,
+) -> bool {
+  const lower = to_string(text ?? "").lower()
+  guard lower.trim() else {
+    return false
+  }
+  for marker in generic_infrastructure_markers() {
+    if lower.contains(marker) {
+      return true
+    }
+  }
+  for marker in catalog_checker_infrastructure_markers(harness, language) {
+    if lower.contains(marker) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * A checker could not establish the edited file's state because a dependency
+ * or its environment failed. Preserve the edit and name the checker.
+ */
+pub fn checker_infrastructure_advisory(provenance: string) -> string {
+  const via = to_string(provenance ?? "").trim()
+  const suffix = if via != "" {
+    " (via ${via})"
+  } else {
+    ""
+  }
+  return "\n## Checker could not complete (environment limitation)\nThe post-edit checker${suffix} could not establish whether this edit is correct. A dependency or the checker environment prevented a reliable result; the edit was applied. Do not rewrite the edit in response to this message. If sandbox access was denied, check the toolchain cache permissions. Use the project's build or tests to verify the edit."
+}

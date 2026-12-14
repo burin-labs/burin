@@ -1,0 +1,35 @@
+import { render_numbered_lines } from "../tools/result-format"
+
+/** Render one line-addressed source view in edit's canonical coordinate frame. */
+pub fn look_number_lines(text: string, start_line: int) -> string {
+  guard text else {
+    return ""
+  }
+  return render_numbered_lines(text.split("\n"), start_line)
+}
+
+/** Append an exact continuation call when a bounded source window stops before EOF. */
+pub fn look_number_lines_with_window_note(
+  served: string,
+  start: int,
+  limit: int,
+  file: string,
+  total_lines: int,
+) -> string {
+  const numbered = look_number_lines(served, start)
+  guard numbered && limit > 0 else {
+    return numbered
+  }
+  const served_lines = len(served.split("\n"))
+  const last_served_line = start + served_lines - 1
+  const more_remains = if total_lines > 0 {
+    last_served_line < total_lines
+  } else {
+    served_lines >= limit
+  }
+  if !more_remains {
+    return numbered
+  }
+  const next_offset = last_served_line + 1
+  return "${numbered}\n... (window ended at line ${to_string(last_served_line)}; the file may continue) ... To read more: look({ file: \"${file}\", intent: \"read\", offset: ${to_string(next_offset)}, limit: ${to_string(limit)} })"
+}

@@ -1,0 +1,2 @@
+The manifest `{{ name }}` already declares these dependencies — prefer one of them (or the standard library), and {{ recovery_clause }}:{{ declared_block }}
+If you genuinely need a new library, add its coordinate to `{{ name }}` first; do not import a module that the manifest does not provide.

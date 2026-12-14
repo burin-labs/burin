@@ -1,0 +1,464 @@
+import { checkpoint_run_id, write_checkpoint } from "../../host/adapter"
+import { as_dict } from "../../types/coerce"
+import "../../types/execution"
+import { workflow_run_record_from_value } from "../../types/host-adapter"
+import "../../types/workflow-checkpoint"
+
+/**
+ * Canonical, replay-friendly run checkpoint artifacts for the unified workflow
+ * loop. The live event stream remains ACP; these files are the durable,
+ * self-describing summary surface for evals and offline analysis.
+ * Current checkpoint schema version emitted by this module.
+ */
+pub fn checkpoint_schema_version() -> int {
+  return 1
+}
+
+fn checkpoint_frame(options: WorkflowCheckpointOptions) -> ExecutionFrame {
+  return options.execution_frame
+}
+
+fn checkpoint_state(options: WorkflowCheckpointOptions) -> WorkflowCheckpointState {
+  return options.checkpoint_state
+}
+
+fn checkpoint_lane(run: unknown, options: WorkflowCheckpointOptions) -> string {
+  const typed_run = workflow_run_record_from_value(as_dict(run))
+  const frame = checkpoint_frame(options)
+  return to_string(
+    typed_run.metadata?.lane
+      ?? frame.lane
+      ?? frame.contract.lane
+      ?? frame.execution_mode
+      ?? "",
+  )
+}
+
+fn checkpoint_common(
+  clock: Harness,
+  run: unknown,
+  stage: string,
+  workflow_name: string,
+  options: WorkflowCheckpointOptions,
+) -> dict {
+  const typed_run = workflow_run_record_from_value(as_dict(run))
+  const run_record_path = if typed_run.path {
+    typed_run.path
+  } else {
+    typed_run.persisted_path
+  }
+  const common = workflow_checkpoint_common(
+    clock.clock,
+    checkpoint_run_id(clock, clock.clock, run),
+    checkpoint_lane(run, options),
+    stage,
+    workflow_name,
+    run_record_path,
+    checkpoint_schema_version(),
+  )
+  return pick(
+    common,
+    ["run_id", "lane", "stage", "at", "schema_version", "workflow", "run_record_path"],
+  )
+}
+
+fn stage_summary(stage: unknown) -> WorkflowStageSummary {
+  return workflow_stage_summary_from_value(stage)
+}
+
+fn stage_summaries(run: unknown) -> list<WorkflowStageSummary> {
+  const typed_run = workflow_run_record_from_value(as_dict(run))
+  let summaries: list<WorkflowStageSummary> = []
+  for stage in typed_run.stages {
+    summaries = summaries + [stage_summary(stage)]
+  }
+  return summaries
+}
+
+fn stage_matches(stage: unknown, needle: string) -> bool {
+  const summary = workflow_stage_summary_from_value(stage)
+  return summary.node_id.contains(needle) || summary.kind.contains(needle)
+}
+
+fn filtered_stage_summaries(run: unknown, needle: string) -> list<WorkflowStageSummary> {
+  const typed_run = workflow_run_record_from_value(as_dict(run))
+  let summaries: list<WorkflowStageSummary> = []
+  for stage in typed_run.stages {
+    if stage_matches(stage, needle) {
+      summaries = summaries + [stage_summary(stage)]
+    }
+  }
+  return summaries
+}
+
+fn artifact_summary(value: unknown) -> WorkflowArtifactSummary {
+  return workflow_artifact_summary_from_value(value)
+}
+
+fn artifact_summaries(artifacts: list) -> list<WorkflowArtifactSummary> {
+  let summaries: list<WorkflowArtifactSummary> = []
+  for item in artifacts {
+    summaries = summaries + [artifact_summary(item)]
+  }
+  return summaries
+}
+
+fn plan_artifacts(artifacts: list) -> list<WorkflowArtifactSummary> {
+  let plans: list<WorkflowArtifactSummary> = []
+  for item in artifacts {
+    const kind = to_string(item?.kind ?? "").lower()
+    const title = to_string(item?.title ?? "").lower()
+    if kind == "plan" || title.contains("plan") {
+      plans = plans + [artifact_summary(item)]
+    }
+  }
+  return plans
+}
+
+fn tool_calls_from_transcript(run: unknown) -> list {
+  const typed_run = workflow_run_record_from_value(as_dict(run))
+  let calls: list = []
+  for event in typed_run.transcript.events ?? [] {
+    if event.kind != "tool_execution" {
+      continue
+    }
+    const metadata = event.metadata ?? {}
+    calls = calls
+      + [
+        {
+          tool_name: metadata?.tool_name ?? event.tool_name ?? "",
+          arguments: metadata?.arguments ?? event.arguments ?? {},
+          status: metadata?.status ?? event.status ?? "",
+          rejected: metadata?.rejected ?? false,
+          result: metadata?.result ?? event.result ?? {},
+        },
+      ]
+  }
+  return calls
+}
+
+fn tool_calls_from_trace_spans(run: unknown) -> list {
+  const typed_run = workflow_run_record_from_value(as_dict(run))
+  let calls: list = []
+  for span in typed_run.trace_spans ?? [] {
+    if span.kind != "tool_call" {
+      continue
+    }
+    const metadata = span.metadata ?? {}
+    calls = calls
+      + [
+        {
+          tool_name: metadata?.tool_name ?? span.name ?? "",
+          arguments: metadata?.arguments ?? span.arguments ?? {},
+          status: metadata?.status ?? span.status ?? "",
+          rejected: metadata?.rejected ?? false,
+          result: metadata?.result ?? span.result ?? {},
+        },
+      ]
+  }
+  return calls
+}
+
+fn tool_calls_from_recordings(run: unknown) -> list {
+  const typed_run = workflow_run_record_from_value(as_dict(run))
+  let calls: list = []
+  for recording in typed_run.tool_recordings ?? [] {
+    calls = calls
+      + [
+        {
+          tool_name: recording.tool_name ?? recording.name ?? "",
+          arguments: recording.arguments ?? {},
+          status: recording.status ?? "",
+          rejected: recording.rejected ?? false,
+          result: recording.result ?? {},
+        },
+      ]
+  }
+  return calls
+}
+
+fn tool_calls_for_run(run: unknown) -> list {
+  const transcript_calls = tool_calls_from_transcript(run)
+  if len(transcript_calls) > 0 {
+    return transcript_calls
+  }
+  const trace_calls = tool_calls_from_trace_spans(run)
+  if len(trace_calls) > 0 {
+    return trace_calls
+  }
+  return tool_calls_from_recordings(run)
+}
+
+fn verify_command_for_checkpoint(run: unknown, options: WorkflowCheckpointOptions) -> string {
+  const typed_run = workflow_run_record_from_value(as_dict(run))
+  const state = checkpoint_state(options)
+  const frame = checkpoint_frame(options)
+  return state.verify_command
+    ?? typed_run.metadata?.verify_command
+    ?? frame.verify_command
+    ?? ""
+}
+
+fn has_agenda_checkpoint(run: unknown, options: WorkflowCheckpointOptions) -> bool {
+  const typed_run = workflow_run_record_from_value(as_dict(run))
+  const state = checkpoint_state(options)
+  const metadata = typed_run.metadata
+  return state.agenda != nil
+    || metadata?.agenda_item_count != nil
+    || to_string(metadata?.agenda_artifact_path ?? "").trim()
+      != ""
+}
+
+fn has_plan_checkpoint(run: unknown, options: WorkflowCheckpointOptions) -> bool {
+  const typed_run = workflow_run_record_from_value(as_dict(run))
+  const state = checkpoint_state(options)
+  return state.parsed_plan != nil
+    || to_string(
+      state.planning_route ? state.planning_route : typed_run.metadata?.planning_route ?? "",
+    )
+      .trim()
+      != ""
+    || len(plan_artifacts(typed_run.artifacts)) > 0
+}
+
+fn repair_stage_summaries(run: unknown) -> list<WorkflowStageSummary> {
+  return filtered_stage_summaries(run, "repair")
+}
+
+fn context_checkpoint_markdown(common: dict, task: string, run: unknown) -> string {
+  const typed_run = workflow_run_record_from_value(as_dict(run))
+  const front_matter = json_stringify(common + {content_type: "text/markdown"})
+  let lines: list = [
+    "---",
+    front_matter,
+    "---",
+    "",
+    "# Context Checkpoint",
+    "",
+    "## Task",
+    "",
+    task ?? "",
+    "",
+    "## Artifacts",
+    "",
+  ]
+  const artifacts = artifact_summaries(typed_run.artifacts)
+  if len(artifacts) == 0 {
+    lines = lines + ["No artifacts recorded.", ""]
+  } else {
+    let index = 0
+    for artifact in artifacts {
+      index = index + 1
+      lines = lines
+        + [
+          "### Artifact ${to_string(index)}",
+          "",
+          "- Kind: `${artifact.kind}`",
+          "- Title: `${artifact.title}`",
+          "- Source: `${artifact.source}`",
+          "",
+          artifact.text,
+          "",
+        ]
+    }
+  }
+  const visible = to_string(typed_run.visible_text ?? typed_run.text ?? "").trim()
+  if visible {
+    lines = lines + ["## Visible Result", "", visible, ""]
+  }
+  return join(lines, "\n")
+}
+
+/** Write all canonical checkpoint artifacts reached by a completed workflow run. */
+pub fn write_workflow_checkpoints(
+  harness: Harness,
+  run: unknown,
+  workflow_name: string,
+  task: string = "",
+  options: unknown = {},
+) -> list<string> {
+  const common_options = workflow_checkpoint_options_from_value(as_dict(options))
+  const typed_run = workflow_run_record_from_value(as_dict(run))
+  const state = checkpoint_state(common_options)
+  const frame = checkpoint_frame(common_options)
+  const metadata = typed_run.metadata
+  const resolved_task = task ? task : state.task
+  const artifacts = typed_run.artifacts
+  let paths: list<string> = []
+  paths = paths
+    + [
+      write_checkpoint(
+        harness,
+        pick(harness, ["clock", "fs"]),
+        "01-intake.json",
+        checkpoint_common(harness, run, "intake", workflow_name, common_options)
+          + {
+            task: resolved_task,
+            task_type: frame.task_type ?? metadata?.task_type ?? "",
+            complexity: frame.complexity ?? "",
+            read_only: frame.read_only ?? false,
+            output_role: frame.output_role ?? frame.contract.output_role ?? metadata?.output_role
+              ?? "",
+            execution_mode: frame.execution_mode ?? frame.contract.execution_mode ?? "",
+          },
+        run,
+      ),
+    ]
+  if has_agenda_checkpoint(run, common_options) {
+    paths = paths
+      + [
+        write_checkpoint(
+          harness,
+          pick(harness, ["clock", "fs"]),
+          "02-agenda.json",
+          checkpoint_common(harness, run, "agenda", workflow_name, common_options)
+            + {
+              agenda: state.agenda ?? {},
+              item_count: metadata?.agenda_item_count ?? state.agenda?.item_count ?? 0,
+              blocking_count: metadata?.agenda_blocking_count ?? state.agenda?.blocking_count ?? 0,
+              answered_count: metadata?.agenda_answered_count ?? state.agenda?.answered_count ?? 0,
+              needs_user_count: metadata?.agenda_needs_user_count ?? state.agenda?.needs_user_count
+                ?? 0,
+              artifact_path: metadata?.agenda_artifact_path ?? "",
+              parse_ok: metadata?.agenda_parse_ok ?? false,
+            },
+          run,
+        ),
+      ]
+  }
+  paths = paths
+    + [
+      write_checkpoint(
+        harness,
+        pick(harness, ["clock", "fs"]),
+        "03-lane.json",
+        checkpoint_common(harness, run, "lane", workflow_name, common_options)
+          + {
+            planning_route: state.planning_route ? state.planning_route : metadata?.planning_route
+              ?? "",
+            planning_route_reason: state.planning_route_reason,
+            execution_contract: frame.contract ?? {},
+            execution_mode: frame.execution_mode ?? frame.contract.execution_mode ?? "",
+            output_role: frame.output_role ?? frame.contract.output_role ?? metadata?.output_role
+              ?? "",
+            read_only: frame.read_only ?? false,
+            target_paths: len(state.execution_targets) > 0 ? state.execution_targets : frame.paths,
+          },
+        run,
+      ),
+      write_checkpoint(
+        harness,
+        pick(harness, ["clock", "fs"]),
+        "04-evidence.json",
+        checkpoint_common(harness, run, "evidence", workflow_name, common_options)
+          + {
+            evidence: len(state.evidence) > 0 ? state.evidence : frame.evidence,
+            target_paths: len(state.execution_targets) > 0 ? state.execution_targets : frame.paths,
+            verification_command: verify_command_for_checkpoint(run, common_options),
+            artifacts: artifact_summaries(artifacts),
+          },
+        run,
+      ),
+      write_checkpoint(
+        harness,
+        pick(harness, ["clock", "fs"]),
+        "05-context.md",
+        context_checkpoint_markdown(
+          checkpoint_common(harness, run, "context", workflow_name, common_options),
+          resolved_task,
+          run,
+        ),
+        run,
+      ),
+    ]
+  if has_plan_checkpoint(run, common_options) {
+    paths = paths
+      + [
+        write_checkpoint(
+          harness,
+          pick(harness, ["clock", "fs"]),
+          "06-plan.json",
+          checkpoint_common(harness, run, "plan", workflow_name, common_options)
+            + {
+              planning_route: state.planning_route ? state.planning_route : metadata
+                ?.planning_route
+                ?? "",
+              planning_route_reason: state.planning_route_reason,
+              parsed_plan: state.parsed_plan ?? {},
+              plan_artifacts: plan_artifacts(artifacts),
+            },
+          run,
+        ),
+      ]
+  }
+  paths = paths
+    + [
+      write_checkpoint(
+        harness,
+        pick(harness, ["clock", "fs"]),
+        "07-implement.json",
+        checkpoint_common(harness, run, "implement", workflow_name, common_options)
+          + {
+            tool_calls: tool_calls_for_run(run),
+            stage_summaries: filtered_stage_summaries(run, "execute"),
+            artifacts: artifact_summaries(artifacts),
+          },
+        run,
+      ),
+      write_checkpoint(
+        harness,
+        pick(harness, ["clock", "fs"]),
+        "08-verify.json",
+        checkpoint_common(harness, run, "verify", workflow_name, common_options)
+          + {
+            command: verify_command_for_checkpoint(run, common_options),
+            verify_stages: filtered_stage_summaries(run, "verify"),
+            parsed_output: typed_run.verification_result ?? typed_run.test_result ?? {},
+          },
+        run,
+      ),
+    ]
+  const repairs = repair_stage_summaries(run)
+  if len(repairs) > 0 {
+    paths = paths
+      + [
+        write_checkpoint(
+          harness,
+          pick(harness, ["clock", "fs"]),
+          "09-repair.json",
+          checkpoint_common(harness, run, "repair", workflow_name, common_options)
+            + {repair_cycles: repairs, repair_cycle_count: len(repairs)},
+          run,
+        ),
+      ]
+  }
+  paths = paths
+    + [
+      write_checkpoint(
+        harness,
+        pick(harness, ["clock", "fs"]),
+        "10-complete.json",
+        checkpoint_common(harness, run, "complete", workflow_name, common_options)
+          + {
+            status: typed_run.status,
+            stage_summaries: stage_summaries(run),
+            lane_history: stage_summaries(run).map(
+              { stage -> stage.node_id ? stage.node_id : stage.name },
+            ),
+            drift_scorecard: typed_run.metadata?.drift_scorecard ?? {},
+            token_breakdown: typed_run.usage,
+            artifact_count: len(artifacts),
+            visible_text: typed_run.visible_text ? typed_run.visible_text : typed_run.text,
+          },
+        run,
+      ),
+    ]
+  let written: list = []
+  for path in paths {
+    const resolved = to_string(path ?? "").trim()
+    if resolved {
+      written = written + [resolved]
+    }
+  }
+  return written
+}

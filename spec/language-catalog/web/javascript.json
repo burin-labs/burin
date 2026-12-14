@@ -1,0 +1,363 @@
+  {
+    "id": "javascript",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)jest\\.config\\.[a-z]+$",
+        "note": "Jest runner configuration."
+      },
+      {
+        "path": "(^|/)jest\\.setup\\.[a-z]+$",
+        "note": "Jest setup file executed before every suite."
+      },
+      {
+        "path": "(^|/)\\.mocharc\\.[a-z]+$",
+        "note": "Mocha runner configuration."
+      },
+      {
+        "path": "(^|/)karma\\.conf\\.[a-z]+$",
+        "note": "Karma runner configuration."
+      },
+      {
+        "path": "(^|/)\\.nycrc(\\.[a-z]+)?$",
+        "note": "nyc coverage thresholds a verify command can assert on."
+      },
+      {
+        "path": "(^|/)package\\.json$",
+        "line": "\"(pre|post)?test(:[A-Za-z0-9_.:-]+)?\"\\s*:|\"(jest|mocha|ava|vitest)\"\\s*:",
+        "note": "package.json is shared with dependency metadata; only the test script and runner blocks count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "jest",
+      "vitest",
+      "mocha"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "expect\\(\\s*true\\s*\\)\\.toBe\\(\\s*true\\s*\\)",
+        "caseSensitive": false,
+        "note": "Jest/Vitest expect(true).toBe(true)."
+      }
+    ],
+    "workspaceTestCommands": [
+      "npm test(\\s|$)",
+      "pnpm test(\\s|$)",
+      "yarn test(\\s|$)",
+      "bun test(\\s|$)"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "\\.skip\\(|it\\.skip|describe\\.skip",
+        "caseSensitive": false,
+        "note": "Jest/Mocha/Vitest member skips: it.skip / describe.skip / .skip(."
+      }
+    ],
+    "name": "JavaScript",
+    "taskIntentAliases": [
+      "js",
+      "node",
+      "node.js"
+    ],
+    "extensions": [
+      "js",
+      "jsx",
+      "mjs",
+      "cjs"
+    ],
+    "testFilePatterns": [
+      ".test.js",
+      ".spec.js",
+      ".integration.test.js"
+    ],
+    "importPrefixes": [
+      "import ",
+      "} from ",
+      "require(",
+      "const "
+    ],
+    "importPathRegex": "from\\s+['\"](\\.\\S+)['\"]",
+    "testFrameworks": [
+      "vitest",
+      "jest",
+      "mocha",
+      "ava",
+      "tap"
+    ],
+    "testFrameworkParsers": {
+      "vitest": {
+        "formats": [
+          {
+            "kind": "structured_json",
+            "jsonMode": "json",
+            "detectContainsAll": [
+              "\"numTotalTests\"",
+              "\"testResults\""
+            ],
+            "recordsPath": "testResults",
+            "nestedRecordsPath": "assertionResults",
+            "suiteNameField": "name",
+            "classnameField": "classname",
+            "nameField": "fullName",
+            "statusField": "status",
+            "messageField": "failureMessages",
+            "statusMap": {
+              "passed": "pass",
+              "failed": "fail",
+              "pending": "skip",
+              "todo": "skip"
+            },
+            "totalPath": "numTotalTests",
+            "passedPath": "numPassedTests",
+            "failedPath": "numFailedTests",
+            "skippedPath": "numPendingTests"
+          },
+          {
+            "kind": "unstructured",
+            "detectRegexes": [
+              "(?m)^\\s*Tests\\s+\\d+\\s+(?:failed|passed|skipped|todo)"
+            ],
+            "totalPatterns": [
+              "(?m)^\\s*Tests\\s+.*?\\((\\d+)\\)\\s*$"
+            ],
+            "passedPatterns": [
+              "(?m)^\\s*Tests\\s+.*?(\\d+)\\s+passed"
+            ],
+            "failedPatterns": [
+              "(?m)^\\s*Tests\\s+.*?(\\d+)\\s+failed"
+            ],
+            "skippedPatterns": [
+              "(?m)^\\s*Tests\\s+.*?(\\d+)\\s+skipped"
+            ],
+            "timePatterns": [
+              "Duration\\s+([0-9.]+m?s)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*FAIL\\s+(.+?)\\s*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "jest": {
+        "formats": [
+          {
+            "kind": "structured_json",
+            "jsonMode": "json",
+            "detectContainsAll": [
+              "\"numTotalTests\"",
+              "\"testResults\""
+            ],
+            "recordsPath": "testResults",
+            "nestedRecordsPath": "assertionResults",
+            "suiteNameField": "name",
+            "classnameField": "classname",
+            "nameField": "fullName",
+            "statusField": "status",
+            "messageField": "failureMessages",
+            "statusMap": {
+              "passed": "pass",
+              "failed": "fail",
+              "pending": "skip",
+              "todo": "skip"
+            },
+            "totalPath": "numTotalTests",
+            "passedPath": "numPassedTests",
+            "failedPath": "numFailedTests",
+            "skippedPath": "numPendingTests"
+          },
+          {
+            "kind": "unstructured",
+            "detectRegexes": [
+              "(?m)^Tests:\\s+.*?\\d+\\s+total"
+            ],
+            "totalPatterns": [
+              "(?m)^Tests:\\s+.*?(\\d+)\\s+total"
+            ],
+            "passedPatterns": [
+              "(?m)^Tests:\\s+.*?(\\d+)\\s+passed"
+            ],
+            "failedPatterns": [
+              "(?m)^Tests:\\s+.*?(\\d+)\\s+failed"
+            ],
+            "skippedPatterns": [
+              "(?m)^Tests:\\s+.*?(\\d+)\\s+(?:skipped|todo)"
+            ],
+            "timePatterns": [
+              "Time:\\s+([0-9.]+\\s*s)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*(?:✕|×)\\s+(.+?)(?:\\s+\\(\\d+\\s*ms\\))?\\s*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "mocha": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              " passing",
+              " failing"
+            ],
+            "passedPatterns": [
+              "(\\d+)\\s+passing"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+failing"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*\\d+\\)\\s+(.+)$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "integration-helpers.js",
+      "test-utils.js",
+      "helpers.js",
+      "setup.js"
+    ],
+    "resolveExtensions": [
+      "js",
+      "jsx",
+      "mjs",
+      "cjs"
+    ],
+    "testCommands": {
+      "vitest": "npx vitest run",
+      "jest": "npx jest",
+      "mocha": "npx mocha"
+    },
+    "toolchainProbe": {
+      "vitest": "{node_exec} vitest --version",
+      "jest": "{node_exec} jest --version",
+      "mocha": "{node_exec} mocha --version"
+    },
+    "buildCommands": {
+      "lint": "npx eslint"
+    },
+    "fastCheck": "npx eslint --no-eslintrc --rule '{\"no-undef\": \"error\"}'",
+    "staticCheck": {
+      "command": null,
+      "tier": "skip",
+      "note": "No cheap single-file fallback (shares the typescript skip): per-edit type/semantic checking is deferred to the agent-driven verify / E2 oracle."
+    },
+    "defaultTestImports": [
+      "import { describe, it, expect } from 'vitest'"
+    ],
+    "assertionPatterns": [
+      "expect(x).toBe(y)",
+      "expect(x).toEqual(y)"
+    ],
+    "scaffoldStub": "{ throw new Error(\"TODO\") }",
+    "trivialBody": "    // trivial",
+    "placeholderDeclaration": "export function {name}() {\n{body}\n}",
+    "testPlaceholderDeclaration": "it(\"{name}\", () => {\n{body}\n})",
+    "passedCountPatterns": [
+      "Tests:\\s+(\\d+)\\s+passed",
+      "(\\d+)\\s+(?:passed|passing)"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failed"
+    ],
+    "testFilterTemplate": "-- {file}",
+    "testPassIndicators": [
+      "0 failed"
+    ],
+    "formatters": [
+      {
+        "name": "prettier",
+        "kind": "deterministic_in_place",
+        "check": "node_modules/.bin/prettier --list-different $FILE",
+        "apply": "node_modules/.bin/prettier --write $FILE",
+        "cleanWhen": "exit_zero_and_silent",
+        "declaredBy": {
+          "files": [
+            ".prettierrc",
+            ".prettierrc.json",
+            ".prettierrc.yaml",
+            ".prettierrc.yml",
+            ".prettierrc.json5",
+            ".prettierrc.js",
+            ".prettierrc.cjs",
+            ".prettierrc.mjs",
+            ".prettierrc.ts",
+            ".prettierrc.cts",
+            ".prettierrc.mts",
+            ".prettierrc.toml",
+            "prettier.config.js",
+            "prettier.config.cjs",
+            "prettier.config.mjs",
+            "prettier.config.ts",
+            "prettier.config.cts",
+            "prettier.config.mts"
+          ],
+          "manifestKeys": [
+            {
+              "manifest": "package.json",
+              "keyPath": [
+                "prettier"
+              ]
+            },
+            {
+              "manifest": "package.json",
+              "keyPath": [
+                "devDependencies",
+                "prettier"
+              ]
+            },
+            {
+              "manifest": "package.json",
+              "keyPath": [
+                "dependencies",
+                "prettier"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "entryPointFiles": [
+      "index.js",
+      "main.js",
+      "app.js",
+      "server.js"
+    ],
+    "packageManifests": [
+      "package.json"
+    ],
+    "testDirectoryNames": [
+      "__tests__",
+      "tests",
+      "test",
+      "spec"
+    ],
+    "testScopingHint": "Run tests for a specific file: 'npx jest path/to/file.test.js' or 'npx vitest run path/to/file.test.js'.",
+    "dependencyResolve": {
+      "command": "cd $DIR && npm install --package-lock-only --no-audit --no-fund 2>&1",
+      "manifests": [
+        "package.json"
+      ]
+    },
+    "testCommandAliases": [
+      "vitest",
+      "jest",
+      "mocha"
+    ],
+    "testOutputFingerprints": [
+      "expect(",
+      "toBe("
+    ]
+  }

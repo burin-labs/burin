@@ -1,0 +1,116 @@
+// A shared byte budget for model-facing command output and artifact pages.
+import {
+  OutputReader,
+  command_output_read_byte_page,
+  read_output_head,
+  read_output_tail,
+} from "./command-artifact"
+import { clean_command_output } from "./text"
+
+const OUTPUT_BYTE_LIMIT: int = 50000
+
+const OUTPUT_WINDOW_BYTES: int = 16000
+
+// Enough live output to surface build/test verdicts without flooding polls.
+const BACKGROUND_RUNNING_PREVIEW_LINES: int = 30
+
+/** Prefer the complete capture when scanning a byte-capped result for failures. */
+pub fn byte_capped_scan_body(reader: OutputReader, result: dict) -> string {
+  const body = if result.output_path && result.line_count > 0 {
+    read_output_head(reader, result.output_path, result.line_count)
+  } else {
+    ""
+  }
+  return body ? body : result.inline_output
+}
+
+pub fn running_output_preview(harness: OutputReader, r: dict) -> string {
+  const inline = clean_command_output(to_string(r?.inline_output ?? "")).trim()
+  if inline {
+    return inline
+  }
+  const output_path = to_string(r?.output_path ?? "")
+  guard output_path else {
+    return ""
+  }
+  const line_count = to_int(r?.line_count) ?? 0
+  const byte_count = to_int(r?.byte_count) ?? 0
+  if line_count <= 0 && byte_count <= 0 {
+    return ""
+  }
+  const effective_lines = max(1, line_count)
+  const preview_lines = min(BACKGROUND_RUNNING_PREVIEW_LINES, effective_lines)
+  return read_output_tail(harness, output_path, effective_lines, preview_lines).trim()
+}
+
+pub fn command_output_byte_page_limit() -> int {
+  return OUTPUT_WINDOW_BYTES
+}
+
+pub fn output_exceeds_byte_limit(byte_count: int, inline_output: string) -> bool {
+  return max(byte_count, bytes_len(bytes_from_string(inline_output))) > OUTPUT_BYTE_LIMIT
+}
+
+/** Clip a string to a byte budget, preserving valid UTF-8 in the result. */
+pub fn bounded_output_text(value: string, limit: int) -> string {
+  const bytes = bytes_from_string(value)
+  if bytes_len(bytes) <= limit {
+    return value
+  }
+  return bytes_to_string_lossy(bytes_slice(bytes, 0, limit))
+}
+
+/** Show the start and end, and a usable byte-range read for the omitted middle. */
+pub fn format_byte_window(
+  tools: HarnessTools,
+  output_path: string,
+  inline_output: string,
+  byte_count: int,
+) -> list<string> {
+  const fallback = bounded_output_text(inline_output, OUTPUT_WINDOW_BYTES)
+  guard output_path else {
+    return [fallback, "Output was truncated; no readable output artifact was supplied."]
+  }
+  const first = command_output_read_byte_page(tools, {path: output_path}, 0, OUTPUT_WINDOW_BYTES)
+  guard first != nil else {
+    return [fallback, "Output was truncated; the output artifact could not be read: ${output_path}"]
+  }
+  const total = first.total_bytes ?? byte_count
+  if total < first.bytes_read || (first.eof && total != first.bytes_read)
+    || (!first.eof && total <= first.bytes_read) {
+    return [
+      fallback,
+      "Output was truncated; the output artifact size could not be confirmed: ${output_path}",
+    ]
+  }
+  if total <= OUTPUT_WINDOW_BYTES * 2 {
+    const all = command_output_read_byte_page(tools, {path: output_path}, 0, total)
+    guard all != nil && all.eof && all.bytes_read == total else {
+      return [fallback, "The output artifact could not be read: ${output_path}"]
+    }
+    return [bounded_output_text(clean_command_output(all.content), OUTPUT_WINDOW_BYTES * 2)]
+  }
+  const tail_start = max(0, total - OUTPUT_WINDOW_BYTES)
+  const last = command_output_read_byte_page(
+    tools,
+    {path: output_path},
+    tail_start,
+    OUTPUT_WINDOW_BYTES,
+  )
+  guard last != nil && last.eof && last.bytes_read == total - tail_start else {
+    return [fallback, "Output was truncated; the output artifact could not be read: ${output_path}"]
+  }
+  const head = bounded_output_text(clean_command_output(first.content), OUTPUT_WINDOW_BYTES)
+  const tail = bounded_output_text(clean_command_output(last.content), OUTPUT_WINDOW_BYTES)
+  // Include the three bytes before the cut so a UTF-8 character split by the
+  // head window can be recovered from the first page.
+  const page_start = max(0, OUTPUT_WINDOW_BYTES - 3)
+  const remaining = max(0, tail_start - page_start)
+  return [
+    "--- First ${OUTPUT_WINDOW_BYTES} bytes ---",
+    head,
+    "... (${tail_start - OUTPUT_WINDOW_BYTES} bytes omitted) ...\nTo read the omitted bytes: read_command_output({ path: \"${output_path}\", byte_offset: ${page_start}, byte_limit: ${min(OUTPUT_WINDOW_BYTES, remaining)} })",
+    "--- Last ${OUTPUT_WINDOW_BYTES} bytes ---",
+    tail,
+  ]
+}

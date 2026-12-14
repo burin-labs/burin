@@ -1,0 +1,75 @@
+import { to_int_or } from "std/coerce"
+// infra/digest-budget.harn — B7 (#2288, epic #2285) deterministic context-digest
+// injection selector.
+//
+// The host (Swift `ContextDigestReminderBuilder`) builds the fresh
+// `harn.context_artifact.v1` digest envelopes and hands them to this pipeline,
+// which decides WHICH digest ids to inject for the current run. ALL ranking,
+// dedup, staleness-drop, and token-budget policy stays in Harn's
+// `std/context::context_artifact_budget` — the host only renders reminders for
+// the returned ids. This replaces the legacy UNBOUNDED Swift push-all.
+//
+// Variant (resolved Harn-side via `digest_injection_variant`, default `budget`):
+//   - `budget` : rank + dedupe + drop-stale + token-cap. For any project whose
+//                fresh digests already fit the budget the kept set is UNCHANGED.
+//   - `all`    : legacy unbounded push-all (the A-B baseline arm / escape hatch).
+//   - `off`    : inject nothing.
+//
+// Input (`pipeline_input(harness.env)`):
+//   - artifacts    : list of `harn.context_artifact.v1` envelope dicts (the fresh
+//                    digests; the host already filtered to fresh/ready).
+//   - budget_tokens: token cap for the `budget` variant (default 6000).
+//   - max_artifacts: optional hard count cap for the `budget` variant.
+//
+// Result (`pipeline_result`): a JSON object string the host parses:
+//   {"variant": "...", "kept_ids": [...], "total_tokens": <int>, "dropped": <int>}
+import { context_artifact_budget } from "std/context"
+import { digest_injection_variant } from "../lib/host/feature-flags"
+import "../lib/runtime/one-shot"
+
+fn artifact_ids(artifacts: list) -> list {
+  let ids = []
+  for art in artifacts ?? [] {
+    const id = to_string(art?.id ?? "")
+    if id != "" {
+      ids = ids + [id]
+    }
+  }
+  return ids
+}
+
+/** Resolve the tracked variant and apply the exact digest selection policy. */
+pub fn digest_budget_result(harness: Harness, input: dict) -> dict {
+  const artifacts = input?.artifacts ?? []
+  const variant = digest_injection_variant(harness)
+  if variant == "off" {
+    return {variant: "off", kept_ids: [], total_tokens: 0, dropped: len(artifacts)}
+  }
+  if variant == "all" {
+    const ids = artifact_ids(artifacts)
+    return {variant: "all", kept_ids: ids, total_tokens: 0, dropped: 0}
+  }
+  // Default `budget` cutover: rank, dedupe, drop stale, and fit a token cap.
+  const budget_tokens = to_int_or(input?.budget_tokens, 6000)
+  const max_artifacts = input?.max_artifacts
+  const options = if max_artifacts != nil {
+    {max_tokens: budget_tokens, max_artifacts: to_int_or(max_artifacts, 0), drop_stale: true}
+  } else {
+    {max_tokens: budget_tokens, drop_stale: true}
+  }
+  const result = context_artifact_budget(artifacts, options)
+  const kept = artifact_ids(result?.artifacts ?? [])
+  return {
+    variant: "budget",
+    kept_ids: kept,
+    total_tokens: to_int_or(result?.total_tokens, 0),
+    dropped: len(result?.dropped ?? []),
+  }
+}
+
+pipeline digest_budget(harness: Harness) {
+  pipeline_result(
+    harness,
+    json_stringify(digest_budget_result(harness, pipeline_input(harness.env) ?? {})),
+  )
+}

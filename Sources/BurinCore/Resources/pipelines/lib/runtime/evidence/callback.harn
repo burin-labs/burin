@@ -1,0 +1,141 @@
+import { as_dict } from "../../types/coerce"
+import {
+  HostVerificationWriteEpoch,
+  HostVerifyFailedClause,
+  NativeVerificationObservation,
+  clear_host_verification_result_for_session,
+  host_verification_result_for_session,
+  record_host_verification_pending_write,
+  record_host_verification_result_for_session_at_epoch,
+} from "../../types/host-verification"
+import { clear_structural_remaining_failures_for } from "../structural-compaction"
+import { configured_verification_command } from "../workflow/turn-inspection"
+import { read_pending_evidence, store_pending_observations } from "./history"
+import { remember_session_write } from "./history"
+import { EvidenceHistory, VerificationRules } from "./model"
+import { next_observation_position, observations } from "./read-results"
+import { build_evidence } from "./reducer"
+import { remove_saved_observations, saved_observations } from "./session"
+
+pub type TurnVerificationStatus = "unchanged" | "invalidated" | "passed" | "failed" | "unreadable"
+
+/** The change reported by the shared evidence owner. */
+pub struct TurnVerificationChange {
+  kind: TurnVerificationStatus
+  command: string
+  source_version: HostVerificationWriteEpoch
+}
+
+/** Command facts saved for the host's verification reader. */
+struct VerificationObservation {
+  ok: bool
+  command: string
+  body: string
+  output: string
+  exit_code: int
+  verifier_unavailable: string
+  observation_id: string
+  native_verification?: NativeVerificationObservation?
+  failed_clauses?: list<HostVerifyFailedClause>?
+}
+
+pub fn record_turn_evidence(
+  harness: Harness,
+  session_id: string,
+  declared_command: string,
+  tool_results: list,
+) -> TurnVerificationChange {
+  const command = declared_command.trim()
+  const session_key = session_id.trim()
+  const rules = VerificationRules {
+    declared_command: command,
+    project_command: "",
+    host_run_verification: true,
+    max_change_credit: 0,
+  }
+  const saved = saved_observations(harness, session_key, rules)
+  const pending_read = read_pending_evidence(harness.runtime, session_key)
+  const previous = remove_saved_observations(saved, pending_read.observations)
+  const current = observations(
+    harness,
+    tool_results,
+    rules,
+    "callback",
+    next_observation_position(saved + previous),
+  )
+  const pending = remove_saved_observations(
+    saved,
+    previous + remove_saved_observations(previous, current),
+  )
+  store_pending_observations(harness.runtime, session_key, pending)
+  const state = build_evidence(
+    harness,
+    saved + pending,
+    rules,
+    EvidenceHistory {
+      saw_write: remember_session_write(harness.runtime, session_key, false),
+      pending_status: pending_read.status,
+    },
+  )
+  if state.evidence.pending_evidence_status == "rejected" {
+    return TurnVerificationChange {
+      kind: "unreadable",
+      command: command,
+      source_version: state.source_version,
+    }
+  }
+  const invalidated = current.any({ fact -> fact.write?.touches_source ?? false })
+  const result = state.declared_result
+  const observed = result != nil && current.any({ fact -> fact.command == result })
+  if session_key && observed && result != nil {
+    record_host_verification_result_for_session_at_epoch(
+      harness.runtime,
+      session_key,
+      command,
+      as_dict(
+        VerificationObservation {
+          ok: result.result == "passed",
+          observation_id: state.last_declared_identity,
+          command: command,
+          body: result.body,
+          output: result.body,
+          verifier_unavailable: result.result == "could_not_start" ? "missing_runner" : "",
+          exit_code: result.exit_code ?? (result.result == "passed" ? 0 : -1),
+          native_verification: result.native_verification,
+          failed_clauses: result.failed_clauses,
+        },
+      ),
+      state.source_version,
+    )
+    return TurnVerificationChange {
+      kind: result.result == "passed" ? "passed" : "failed",
+      command: command,
+      source_version: state.source_version,
+    }
+  }
+  if invalidated && session_key {
+    record_host_verification_pending_write(harness.runtime, session_key, state.source_version)
+    if host_verification_result_for_session(harness.runtime, session_key)?.ok == true {
+      clear_host_verification_result_for_session(harness.runtime, session_key)
+    }
+  }
+  return TurnVerificationChange {
+    kind: invalidated ? "invalidated" : "unchanged",
+    command: command,
+    source_version: state.source_version,
+  }
+}
+
+/** Update evidence before the turn's stop and recovery rules run. */
+pub fn record_turn_evidence_for_policy(
+  harness: Harness,
+  info: dict,
+  session_id: string,
+) -> TurnVerificationChange {
+  const command = configured_verification_command(pick(harness, ["env", "agent"]), session_id)
+  const change = record_turn_evidence(harness, session_id, command, info?.tool_results ?? [])
+  if change.kind == "passed" {
+    clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), session_id)
+  }
+  return change
+}

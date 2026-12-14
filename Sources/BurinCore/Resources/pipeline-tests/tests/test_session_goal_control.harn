@@ -1,0 +1,505 @@
+import { GoalSpec } from "std/agent/goal"
+import { agent_session_messages } from "std/agent/state"
+import { llm_text, with_capability_fixtures, with_llm_script } from "std/testing"
+import {
+  begin_session_goal_turn,
+  clear_session_goal,
+  get_session_goal,
+  session_verify_command_from_input,
+  set_session_goal,
+} from "../../pipelines/lib/agent/session_goal"
+import {
+  run_session_goal_loop,
+  sync_session_goal_control,
+} from "../../pipelines/lib/agent/session_goal_loop"
+import { host_pipeline_input } from "../../pipelines/lib/host/runtime"
+import {
+  completion_gate_missing_required_outputs,
+} from "../../pipelines/lib/runtime/completion-required-outputs"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+
+fn replacement(control_id: string, objective: string) -> dict {
+  return {
+    schema: "harn.session.control.v1",
+    kind: "control",
+    action: "steer",
+    method: "session/prompt",
+    control_id: control_id,
+    status: "accepted",
+    requested_mode: "steer",
+    delivery_mode: "finish_step",
+    message_id: control_id,
+    text: objective,
+    goal: {objective: objective},
+    provenance: "recorded",
+  }
+}
+
+fn with_controls(
+  agent: HarnessAgent,
+  testing: HarnessTesting,
+  sid: string,
+  events: list,
+  body: any,
+) -> any {
+  for event in events {
+    if event?.action == "steer" {
+      agent.inject(
+        sid,
+        {
+          role: "user",
+          content: event.text,
+          messageId: event.message_id,
+          injectedMode: event.delivery_mode,
+        },
+      )
+    }
+  }
+  return with_capability_fixtures(
+    testing,
+    [{capability: "agent", method: "session_control_events", result: events}],
+    { _ -> body() },
+  )
+}
+
+fn sync(agent: HarnessAgent, sid: string, cursor: string, goal_id: string = "") -> string {
+  const spec: GoalSpec = {
+    objective: "Create the original files.",
+    success_criteria: [{id: "old", description: "Create the old file."}],
+  }
+  return sync_session_goal_control(agent, sid, goal_id ? goal_id : sid, spec, cursor)
+}
+
+pipeline test_plain_delivered_steer_retires_stale_goal_requirements(harness: Harness) {
+  const sid = "goal-control-plain-${harness.random.uuid()}"
+  const redirect = "Cancel the feature. Explain the existing function without editing or testing."
+  seed_session_goal(
+    harness.agent,
+    sid,
+    "Create the original files.",
+    {verify_command: "python3 -m unittest", verify_command_source: "project_scan"},
+  )
+  with_controls(
+    harness.agent,
+    harness.testing,
+    sid,
+    [
+      {
+        action: "steer",
+        control_id: "plain",
+        message_id: "plain-message",
+        delivery_mode: "finish_step",
+        text: redirect,
+        provenance: "recorded",
+      },
+    ],
+    { ->
+      sync(harness.agent, sid, "")
+      const goal = get_session_goal(harness.agent, sid)
+      assert(
+        goal == nil || goal.objective == redirect,
+        "a delivered plain steer must not leave the original objective active: ${json_stringify(goal)}",
+      )
+      assert(
+        goal == nil || goal.verify_command == "",
+        "the withdrawn verifier must not remain active",
+      )
+    },
+  )
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_accepted_steer_does_not_replace_goal_before_delivery(harness: Harness) {
+  const sid = "goal-control-pending-${harness.random.uuid()}"
+  const original = seed_session_goal(
+    harness.agent,
+    sid,
+    "Create the original files.",
+    {verify_command: "python3 -m unittest"},
+  )
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "agent",
+        method: "session_control_events",
+        result: [
+          {
+            action: "steer",
+            control_id: "pending",
+            message_id: "pending",
+            delivery_mode: "finish_step",
+            text: "Explain instead.",
+            provenance: "recorded",
+          },
+        ],
+      },
+    ],
+    { _ ->
+      assert_eq(sync(harness.agent, sid, ""), "")
+      assert_eq(get_session_goal(harness.agent, sid).generation, original.generation)
+      assert_eq(get_session_goal(harness.agent, sid).verify_command, "python3 -m unittest")
+    },
+  )
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_structured_delivery_keeps_the_full_recorded_direction(harness: Harness) {
+  const sid = "goal-structured-${harness.random.uuid()}"
+  const direction = "Explain the existing code. " + "Keep the original names. " * 80
+  seed_session_goal(harness.agent, sid, "Create the old files.")
+  harness.agent.inject(
+    sid,
+    {
+      role: "user",
+      messageId: "structured",
+      injectedMode: "finish_step",
+      content: [{type: "text", text: direction}],
+    },
+  )
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "agent",
+        method: "session_control_events",
+        result: [
+          {
+            action: "steer",
+            message_id: "structured",
+            control_id: "structured",
+            text: direction,
+            delivery_mode: "finish_step",
+            provenance: "recorded",
+          },
+        ],
+      },
+    ],
+    { _ ->
+      assert_eq(sync(harness.agent, sid, ""), "structured")
+      assert_eq(get_session_goal(harness.agent, sid).objective, direction.trim())
+    },
+  )
+  reset_session_goal(harness.agent, sid)
+}
+
+@test(cases: [{name: "session", args: [false]}, {name: "host_goal", args: [true]}])
+pipeline test_a_delivered_direction_retires_the_old_required_output_projection(
+  harness: Harness,
+  separate: bool,
+) {
+  const sid = "goal-outputs-${harness.random.uuid()}"
+  const goal_id = separate ? "${sid}-host-goal" : sid
+  const old_path = "retired-${harness.random.uuid()}.txt"
+  const input = {session_goal_id: goal_id, required_output_paths: [old_path]}
+  harness.agent.open(sid)
+  seed_session_goal(harness.agent, goal_id, "Create the old output.")
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", result: input}],
+    { _ ->
+      assert_eq(completion_gate_missing_required_outputs(harness, nil, sid), [old_path])
+      with_controls(
+        harness.agent,
+        harness.testing,
+        sid,
+        [
+          {
+            action: "steer",
+            control_id: "new",
+            message_id: "new",
+            delivery_mode: "finish_step",
+            text: "Explain the existing code instead.",
+            provenance: "recorded",
+          },
+        ],
+        { ->
+          assert_eq(
+            sync_session_goal_control(
+              harness.agent,
+              sid,
+              goal_id,
+              {objective: "Create the old output."},
+              "",
+            ),
+            "new",
+          )
+          assert_eq(get_session_goal(harness.agent, goal_id)?.source, "steer")
+          with_capability_fixtures(
+            harness.testing,
+            [{capability: "runtime", method: "pipeline_input", result: input}],
+            { _ ->
+              assert_eq(host_pipeline_input(harness.env).required_output_paths, [old_path])
+              assert_eq(completion_gate_missing_required_outputs(harness, nil, sid), [])
+            },
+          )
+        },
+      )
+    },
+  )
+  reset_session_goal(harness.agent, goal_id)
+  harness.agent.close(sid)
+}
+
+@test(cases: [{name: "plain", args: [false, false, false]}, {name: "typed", args: [true, false, false]}, {name: "failed_plain", args: [false, true, false]}, {name: "failed_typed", args: [true, true, false]}, {name: "host_plain", args: [false, false, true]}, {name: "host_typed", args: [true, false, true]}])
+pipeline test_a_previous_redirect_cannot_override_the_next_user_turn(
+  harness: Harness,
+  typed: bool,
+  failed: bool,
+  separate: bool,
+) {
+  const sid = "goal-next-turn-${harness.random.uuid()}"
+  const goal_id = separate ? "${sid}-host-goal" : sid
+  harness.agent.open(sid)
+  seed_session_goal(harness.agent, goal_id, "Create the old output.")
+  const previous = try {
+    harness.agent.with_run(
+      sid,
+      {session_id: sid},
+      { ->
+        begin_session_goal_turn(harness.agent, sid, {session_goal_id: goal_id})
+        const direction = typed ? replacement("explain", "Explain the old code instead.") : {
+          action: "steer",
+          control_id: "explain",
+          message_id: "explain",
+          delivery_mode: "finish_step",
+          text: "Explain the old code instead.",
+          provenance: "recorded",
+        }
+        with_controls(
+          harness.agent,
+          harness.testing,
+          sid,
+          [direction],
+          { -> sync(harness.agent, sid, "", goal_id) },
+        )
+        assert_eq(get_session_goal(harness.agent, goal_id)?.source, "steer")
+        if failed {
+          throw "redirected turn failed"
+        }
+      },
+    )
+  }
+  assert_eq(is_err(previous), failed, "the first run must reach its intended terminal")
+  assert(
+    agent_session_messages(harness.agent, sid).any(
+      { message -> to_string(message?.content).contains("Explain the old code instead.") },
+    ),
+    "a retry must retain the delivered instruction in conversation history",
+  )
+  const path = "next-${harness.random.uuid()}.txt"
+  assert_eq(harness.agent.goal(sid).turn, "idle", "the redirected turn must have returned")
+  const task = "Create ${path}."
+  const input = {
+    session_goal_id: goal_id,
+    task: task,
+    verify_command: "python3 -m unittest -q",
+    required_output_paths: [path],
+  }
+  harness.agent.with_run(
+    sid,
+    {session_id: sid},
+    { ->
+      begin_session_goal_turn(harness.agent, sid, {session_goal_id: goal_id})
+      assert_eq(
+        session_verify_command_from_input(harness.agent, input, goal_id),
+        input.verify_command,
+      )
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "runtime", method: "pipeline_input", result: input}],
+        { _ ->
+          assert_eq(completion_gate_missing_required_outputs(harness, nil, sid), [path])
+          assert_eq(get_session_goal(harness.agent, goal_id), nil, "no old checklist may survive")
+        },
+      )
+    },
+  )
+  reset_session_goal(harness.agent, goal_id)
+  harness.agent.close(sid)
+}
+
+pipeline test_saved_goal_is_harness_context_beside_the_current_request(harness: Harness) {
+  const sid = "goal-context-${harness.random.uuid()}"
+  seed_session_goal(harness.agent, sid, "Create the old files.", {verify_command: "pytest -q"})
+  with_llm_script(
+    harness.llm,
+    [llm_text("The existing function adds its entries. ##DONE##")],
+    { ->
+      const result = run_session_goal_loop(
+        harness,
+        "Explain the existing function instead.",
+        "System instructions.",
+        {provider: "mock", session_id: sid, loop_until_done: true, max_iterations: 2},
+        sid,
+        true,
+      )
+      assert_eq(result.status, "done")
+      const texts = agent_session_messages(harness.agent, sid).map(
+        { message -> to_string(message?.content ?? "") },
+      )
+      const context = texts.filter({ text -> text.contains("<context-directives") }).join("\n")
+      assert(context.contains("Create the old files."), "the model must receive the saved goal")
+      assert(context.contains("pytest -q"), "the model must receive the saved verifier")
+      assert_eq(
+        texts[0],
+        "Explain the existing function instead.",
+        "the person's message is exactly what they typed",
+      )
+      const calls = harness.llm.mock_calls()
+      assert(len(calls) > 0, "the actor must have been called")
+      assert(
+        !to_string(calls[0]?.system ?? "").contains("Create the old files."),
+        "the saved goal must not be pinned in the system prompt",
+      )
+    },
+  )
+  reset_session_goal(harness.agent, sid)
+}
+
+fn live_goal_context_count(agent: HarnessAgent, sid: string) -> int {
+  return len(
+    transcript_events_by_kind(agent.snapshot(sid), "system_reminder").filter(
+      { event -> to_string(event?.reminder?.body ?? "").contains("Create the old files.") },
+    ),
+  )
+}
+
+/**
+ * Saved goal context lives for one model call and is renewed only while the
+ * goal is active. A delivered reminder cannot be taken back, so a goal cleared
+ * mid-turn must stop reaching the model by not being renewed.
+ */
+pipeline test_cleared_goal_context_is_not_renewed_for_the_next_call(harness: Harness) {
+  for clear in [false, true] {
+    const sid = "goal-context-renew-${harness.random.uuid()}"
+    seed_session_goal(harness.agent, sid, "Create the old files.", {verify_command: "pytest -q"})
+    with_llm_script(
+      harness.llm,
+      [llm_text("Still reading."), llm_text("The function adds its entries. ##DONE##")],
+      { ->
+        run_session_goal_loop(
+          harness,
+          "Explain the existing function instead.",
+          "System instructions.",
+          {
+            provider: "mock",
+            session_id: sid,
+            loop_until_done: true,
+            max_iterations: 3,
+            post_turn_callback: { _info ->
+              if clear {
+                clear_session_goal(harness.agent, sid)
+              }
+              return nil
+            },
+          },
+          sid,
+          true,
+        )
+      },
+    )
+    const live = live_goal_context_count(harness.agent, sid)
+    if clear {
+      assert_eq(live, 0, "a cleared goal's context must not stay live for later calls")
+    } else {
+      assert(live > 0, "an active goal's context is renewed for the next call")
+    }
+    reset_session_goal(harness.agent, sid)
+  }
+}
+
+/** Checklist generations cannot veto or replay an accepted replacement. */
+pipeline test_checklist_writes_do_not_hide_or_replay_a_retarget(harness: Harness) {
+  const sid = "goal-control-${harness.random.uuid()}"
+  seed_session_goal(harness.agent, sid, "Create the original files.")
+  const metadata = set_session_goal(
+    harness.agent,
+    sid,
+    "Create the original files.",
+    {acceptance_items: [{id: "old", text: "Create the old file.", source: "user"}]},
+  )
+  assert(metadata.generation > 1, "the checklist must advance the real saved generation")
+  with_controls(
+    harness.agent,
+    harness.testing,
+    sid,
+    [replacement("first", "Explain the replacement.")],
+    { ->
+      const cursor = sync(harness.agent, sid, "")
+      assert_eq(cursor, "first")
+      const projected = get_session_goal(harness.agent, sid)
+      assert_eq(projected.objective, "Explain the replacement.")
+      assert_eq(len(projected.acceptance_items), 0)
+      const updated = set_session_goal(
+        harness.agent,
+        sid,
+        projected.objective,
+        {acceptance_items: [{id: "new", text: "Explain the replacement.", source: "user"}]},
+      )
+      assert_eq(sync(harness.agent, sid, cursor), cursor)
+      assert_eq(get_session_goal(harness.agent, sid).generation, updated.generation)
+      assert_eq(get_session_goal(harness.agent, sid).acceptance_items[0].id, "new")
+    },
+  )
+  reset_session_goal(harness.agent, sid)
+}
+
+/** The newest control wins even when two controls arrive before synchronization. */
+pipeline test_rapid_retargets_use_the_latest_control_not_goal_text(harness: Harness) {
+  const sid = "goal-control-${harness.random.uuid()}"
+  seed_session_goal(harness.agent, sid, "Create the original files.")
+  with_controls(
+    harness.agent,
+    harness.testing,
+    sid,
+    [replacement("first", "Explain the intermediate task.")],
+    { -> assert_eq(sync(harness.agent, sid, ""), "first") },
+  )
+  with_controls(
+    harness.agent,
+    harness.testing,
+    sid,
+    [
+      replacement("first", "Explain the intermediate task."),
+      replacement("second", "Explain the next task."),
+      replacement("third", "Create the original files."),
+    ],
+    { ->
+      assert_eq(sync(harness.agent, sid, "first"), "third")
+      assert_eq(get_session_goal(harness.agent, sid).objective, "Create the original files.")
+      assert_eq(len(get_session_goal(harness.agent, sid).acceptance_items), 0)
+      const generation = get_session_goal(harness.agent, sid).generation
+      assert_eq(sync(harness.agent, sid, "third"), "third")
+      assert_eq(get_session_goal(harness.agent, sid).generation, generation)
+    },
+  )
+  reset_session_goal(harness.agent, sid)
+}
+
+/** A stopped turn cannot apply its pending replacement during final synchronization. */
+pipeline test_stop_leaves_a_pending_retarget_unapplied(harness: Harness) {
+  const sid = "goal-control-${harness.random.uuid()}"
+  const original = seed_session_goal(harness.agent, sid, "Keep the saved goal.")
+  with_controls(
+    harness.agent,
+    harness.testing,
+    sid,
+    [
+      replacement("pending", "Withdrawn work."),
+      {
+        action: "stop",
+        control_id: "stop",
+        method: "session/cancel",
+        status: "accepted",
+        provenance: "recorded",
+      },
+    ],
+    { ->
+      assert_eq(sync(harness.agent, sid, ""), "")
+      assert_eq(get_session_goal(harness.agent, sid).generation, original.generation)
+      assert_eq(get_session_goal(harness.agent, sid).objective, "Keep the saved goal.")
+    },
+  )
+  reset_session_goal(harness.agent, sid)
+}

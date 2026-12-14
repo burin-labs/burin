@@ -1,0 +1,20 @@
+---
+source: render/src/spend.rs
+expression: terminal.backend()
+---
+"          ╭Session limit─────────────────────────────╮          "
+"          │Spend limit reached                       │          "
+"          │  │ Stopped at the $1.00 session limit    │          "
+"          │  │ ($1.05 spent). Raise the limit to     │          "
+"          │  │ continue.                             │          "
+"          │                                          │          "
+"          │  │ A prompt you type is kept until you   │          "
+"          │  │ choose.                               │          "
+"          │                                          │          "
+"          │> Stop the turn                           │          "
+"          │  Review session                          │          "
+"          │  Raise cap to $2.00 & continue           │          "
+"          │                                          │          "
+"          │↑/↓ select, Enter confirm, Esc deny       │          "
+"          ╰──────────────────────────────────────────╯          "
+"                                                                "

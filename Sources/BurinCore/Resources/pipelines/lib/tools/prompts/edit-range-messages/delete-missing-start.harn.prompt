@@ -1,0 +1,1 @@
+Error: missing range_start (or anchor) for delete_range. Minimal shape: edit({ action: "delete_range", path: "{{ path }}", range_start: <line>, range_end: <line> }).

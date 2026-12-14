@@ -1,0 +1,367 @@
+// test_dispatch_write_integrity.harn — unit coverage for the dispatch per-child
+// WRITE-INTEGRITY + receipt layer in `lib/tools/surface.harn` (#28/#29).
+//
+// The fan-out parent now consumes each child's authoritative `files_written`
+// (the deterministic hostlib write record; denied writes excluded) to catch:
+//   - a child that reported ok but wrote NOTHING in its targets (the
+//     false-success → parent-redo trap) → downgraded to needs-attention,
+//   - a child that wrote OUTSIDE its declared targets (cross-wiring) → flagged,
+//   - and to emit a structured `burin.dispatch_receipt.v1`.
+//
+// Critically, all checks FEATURE-DETECT `files_written`: a runtime that does not
+// report it (pre-repin Harn) yields `checked: false` and suppresses every flag,
+// so an old runtime can never manufacture a false "wrote nothing" verdict.
+//
+// The integrity classifier is pure; the report/receipt layer also classifies
+// changed paths by their current project-root-relative on-disk state so deletes
+// are not rendered as writes. All tests drive without spawning a real fanout.
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import {
+  DispatchChildReceipt,
+  DispatchUnitReport,
+  dispatch_build_receipt,
+  dispatch_write_integrity,
+  format_dispatch_report,
+} from "../../pipelines/lib/tools/surface-delegation"
+
+fn unit(name: string, targets: list) -> dict {
+  return {name: name, targets: targets, task: "do ${name}", expected_output: ""}
+}
+
+/** A fanout result row. `files_written == nil` omits the field (simulates an old runtime). */
+fn fanout_result(ok: bool, files_written: any, summary: string) -> dict {
+  let envelope: dict = {summary: summary, usage: {total_tokens: 42}}
+  if files_written != nil {
+    envelope = envelope + {files_written: files_written}
+  }
+  return {
+    ok: ok,
+    status: if ok {
+      "completed"
+    } else {
+      "failed"
+    },
+    result: envelope,
+    error: nil,
+  }
+}
+
+fn relative_root_mocks(root: string) -> list<CapabilityFixture> {
+  return [{capability: "workspace", method: "project_root", result: root}]
+}
+
+fn with_project_root(harness: Harness, root: string, body: any) {
+  host_project_root_reset_cache()
+  const result = with_scenario(harness, {capabilities: relative_root_mocks(root)}, body)
+  host_project_root_reset_cache()
+  return result
+}
+
+/** A fanout result whose child returned the typed `DispatchUnitReport`. */
+fn reported_result(ok: bool, files_written: list, report: DispatchUnitReport) -> dict {
+  const base = fanout_result(ok, files_written, report.summary)
+  return base + {result: base.result + {data: report}}
+}
+
+/** Old runtimes without `files_written` must never trigger write-integrity flags. */
+pipeline test_write_integrity_feature_detect_old_runtime() {
+  const integ = dispatch_write_integrity(unit("a", ["src/a.ts"]), fanout_result(true, nil, "done"))
+  assert(!integ.checked, "no files_written field → checked is false")
+  assert(
+    !integ.claimed_done_no_writes,
+    "an old runtime must never be flagged claimed-done-no-writes: ${to_string(integ)}",
+  )
+}
+
+/** A child that claims success without any target write is a false-success trap. */
+pipeline test_write_integrity_claimed_done_no_writes() {
+  const integ = dispatch_write_integrity(
+    unit("a", ["src/a.ts"]),
+    fanout_result(true, [], "all done!"),
+  )
+  assert(integ.checked, "files_written present → checked")
+  assert(
+    integ.claimed_done_no_writes,
+    "ok + declared targets + zero in-scope writes is the false-success trap: ${to_string(integ)}",
+  )
+  assert(len(integ.in_scope ?? []) == 0, "no in-scope writes")
+  assert(len(integ.stray ?? []) == 0, "no writes at all → no stray")
+}
+
+/** A reported in-scope write is clean. */
+pipeline test_write_integrity_in_scope_is_clean() {
+  const integ = dispatch_write_integrity(
+    unit("a", ["src/a.ts"]),
+    fanout_result(true, ["src/a.ts"], "done"),
+  )
+  assert(!integ.claimed_done_no_writes, "a real in-scope write is not the trap")
+  assert(integ.in_scope == ["src/a.ts"], "the write is attributed in-scope: ${to_string(integ)}")
+  assert(len(integ.stray ?? []) == 0, "nothing stray")
+}
+
+/** Writes outside declared targets are surfaced as stray changes. */
+pipeline test_write_integrity_stray_literal() {
+  const integ = dispatch_write_integrity(
+    unit("a", ["src/a.ts"]),
+    fanout_result(true, ["src/a.ts", "lib/evil.ts"], "done"),
+  )
+  assert(integ.in_scope == ["src/a.ts"], "in-scope write attributed")
+  assert(
+    integ.stray == ["lib/evil.ts"],
+    "the out-of-target write is flagged stray: ${to_string(integ)}",
+  )
+}
+
+pipeline test_write_integrity_stray_respects_glob_targets() {
+  const integ = dispatch_write_integrity(
+    unit("a", ["src/*.ts"]),
+    fanout_result(true, ["src/a.ts", "lib/b.ts"], "done"),
+  )
+  assert(integ.in_scope == ["src/a.ts"], "glob target matches src/a.ts")
+  assert(integ.stray == ["lib/b.ts"], "lib/b.ts is outside the src/*.ts glob: ${to_string(integ)}")
+}
+
+/** An unscoped unit has a repo-wide grant and never reports stray changes. */
+pipeline test_write_integrity_unscoped_unit_not_flagged() {
+  const integ = dispatch_write_integrity(
+    unit("wild", []),
+    fanout_result(true, ["anywhere.ts"], "done"),
+  )
+  assert(!integ.claimed_done_no_writes, "an unscoped unit cannot be claimed-done-no-writes")
+  assert(integ.in_scope == ["anywhere.ts"], "every write is in-scope for a repo-wide unit")
+  assert(len(integ.stray ?? []) == 0, "an unscoped unit has no stray writes by definition")
+}
+
+/** Report integration downgrades a claimed-success child with no writes. */
+pipeline test_format_report_downgrades_no_write_child(harness: Harness) {
+  const report = format_dispatch_report(
+    harness,
+    [unit("alpha", ["src/a.ts"])],
+    [fanout_result(true, [], "I finished alpha")],
+  )
+  assert(
+    report.contains("0/1 units completed"),
+    "a claimed-done-no-writes child must NOT count as completed: ${report}",
+  )
+  assert(report.contains("verify:"), "the report must tell the parent to verify the empty child")
+  assert(
+    report.contains("nothing was changed") && !report.contains("Do NOT redo"),
+    "a batch with no completed unit must not claim work was done: ${report}",
+  )
+}
+
+pipeline test_format_report_no_downgrade_on_old_runtime(harness: Harness) {
+  // Same child, but the runtime did not report files_written → no downgrade.
+  const report = format_dispatch_report(
+    harness,
+    [unit("alpha", ["src/a.ts"])],
+    [fanout_result(true, nil, "I finished alpha")],
+  )
+  assert(
+    report.contains("1/1 units completed"),
+    "without files_written the child stays completed (no false downgrade): ${report}",
+  )
+  assert(!report.contains("verify:"), "no verify nudge when writes are unknown")
+}
+
+pipeline test_format_report_flags_stray_write(harness: Harness) {
+  const report = format_dispatch_report(
+    harness,
+    [unit("alpha", ["src/a.ts"])],
+    [fanout_result(true, ["src/a.ts", "lib/evil.ts"], "done")],
+  )
+  assert(
+    report.contains("stray changes"),
+    "an out-of-target change must be surfaced in the report: ${report}",
+  )
+  assert(report.contains("lib/evil.ts"), "the stray path is named")
+}
+
+pipeline test_format_report_distinguishes_written_and_deleted_paths(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_project_root(
+        harness,
+        root,
+        { _ ->
+          harness.fs.write_text(
+            path_join(root, "new.integration.test.ts"),
+            "export const created = true;\n",
+          )
+          const report = format_dispatch_report(
+            harness,
+            [
+              unit("create", ["new.integration.test.ts"]),
+              unit("delete", ["old.integration.test.ts"]),
+            ],
+            [
+              fanout_result(true, ["new.integration.test.ts"], "Created new.integration.test.ts."),
+              fanout_result(true, ["old.integration.test.ts"], "Deleted old.integration.test.ts."),
+            ],
+          )
+          assert(
+            report.contains("_wrote 1 file(s)"),
+            "created paths should render as writes: ${report}",
+          )
+          assert(
+            report.contains("_deleted 1 file(s)"),
+            "missing changed paths should render as deletes: ${report}",
+          )
+          assert(
+            !report.contains("_wrote 2 file(s)")
+              && !report.contains("Deleted old.integration.test.ts.\n_wrote"),
+            "the delete child must not be summarized as a write: ${report}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** The structured dispatch receipt keeps its schema and per-child fields. */
+pipeline test_build_receipt_shape(harness: Harness) {
+  const receipt = dispatch_build_receipt(
+    harness,
+    [unit("alpha", ["src/a.ts"]), unit("beta", ["src/b.ts"])],
+    [fanout_result(true, ["src/a.ts"], "ok"), fanout_result(true, [], "claimed")],
+  )
+  assert(receipt.schema == "burin.dispatch_receipt.v1", "receipt carries its schema tag")
+  assert(len(receipt.children) == 2, "one receipt row per child")
+  const alpha: DispatchChildReceipt? = receipt.children[0]
+  assert(alpha?.ok, "alpha wrote in scope → ok")
+  assert(
+    alpha?.files_written == ["src/a.ts"],
+    "alpha's files_written recorded: ${to_string(alpha)}",
+  )
+  const beta = receipt.children[1]
+  assert(!beta?.ok, "beta claimed done but wrote nothing → ok downgraded in the receipt")
+  assert(beta?.claimed_done_no_writes, "beta flagged claimed_done_no_writes in the receipt")
+  assert(to_int(alpha?.total_tokens) == 42, "per-child token usage recorded")
+  assert(alpha?.usage?.["total_tokens"] == 42, "provider-owned usage stays on the child receipt")
+}
+
+pipeline test_build_receipt_classifies_deleted_paths(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_project_root(
+        harness,
+        root,
+        { _ ->
+          harness.fs.write_text(path_join(root, "created.ts"), "export const created = true;\n")
+          const receipt = dispatch_build_receipt(
+            harness,
+            [unit("create", ["created.ts"]), unit("delete", ["removed.ts"])],
+            [
+              fanout_result(true, ["created.ts"], "created"),
+              fanout_result(true, ["removed.ts"], "deleted"),
+            ],
+          )
+          const create_child = receipt.children[0]
+          const delete_child = receipt.children[1]
+          assert(
+            create_child?.files_written == ["created.ts"],
+            "legacy files_written stays as the changed-path list",
+          )
+          assert(
+            create_child?.file_changes?.[0]?.action == "written",
+            "existing path is classified as written",
+          )
+          assert(
+            delete_child?.files_written == ["removed.ts"],
+            "deleted path remains in files_written for compatibility",
+          )
+          assert(
+            delete_child?.files_deleted == ["removed.ts"],
+            "deleted path is also exposed explicitly",
+          )
+          assert(
+            delete_child?.file_changes?.[0]?.action == "deleted",
+            "missing path is classified as deleted",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A unit whose correct outcome is "already conforms" writes nothing. When the
+ * child says so, with the reason it checked, the join must not fail it.
+ */
+pipeline test_explained_no_change_unit_is_not_failed(harness: Harness) {
+  const report_row: DispatchUnitReport = {
+    summary: "src/a.ts already uses the shared logger.",
+    outcome: "no_change_needed",
+    reason: "src/a.ts imports log from lib/log and has no console calls",
+  }
+  const integ = dispatch_write_integrity(
+    unit("a", ["src/a.ts"]),
+    reported_result(true, [], report_row),
+  )
+  assert(!integ.claimed_done_no_writes, "an explained no-change is not a false success")
+  const report = format_dispatch_report(
+    harness,
+    [unit("a", ["src/a.ts"])],
+    [reported_result(true, [], report_row)],
+  )
+  assert(report.contains("1/1 units completed"), "the unit completed: ${report}")
+  assert(report.contains("no change needed:"), "the report says why nothing was written: ${report}")
+  assert(report.contains("### a: ✓ no change needed"), "the heading carries the verdict: ${report}")
+  assert(!report.contains("verify:"), "no verify nudge for an explained no-change: ${report}")
+}
+
+/**
+ * NEGATIVE CONTROL: the false-success protection still holds for every way of
+ * claiming success without writing and without an explained no-change.
+ */
+pipeline test_unexplained_no_write_success_still_fails(harness: Harness) {
+  const changed: DispatchUnitReport = {summary: "done", outcome: "changed", reason: ""}
+  const no_reason: DispatchUnitReport = {summary: "fine", outcome: "no_change_needed", reason: "  "}
+  for result in [
+    fanout_result(true, [], "all done!"),
+    reported_result(true, [], changed),
+    reported_result(true, [], no_reason),
+  ] {
+    assert(
+      dispatch_write_integrity(unit("a", ["src/a.ts"]), result).claimed_done_no_writes,
+      "a success claim with no writes and no reason is a false success: ${to_string(result)}",
+    )
+    const report = format_dispatch_report(harness, [unit("a", ["src/a.ts"])], [result])
+    assert(report.contains("0/1 units completed"), "the unit is not completed: ${report}")
+    assert(
+      report.contains("### a: ✗ needs attention"),
+      "the heading reads as failed, not as the child's run status: ${report}",
+    )
+    assert(!report.contains("[completed]"), "a failed unit never reads as completed: ${report}")
+  }
+}
+
+/** A child that reports `blocked` is not completed even if its loop ended cleanly. */
+pipeline test_blocked_outcome_is_not_completed(harness: Harness) {
+  const blocked: DispatchUnitReport = {
+    summary: "Could not port the handler.",
+    outcome: "blocked",
+    reason: "the parent named lib/old.ts as the reference and it does not exist",
+  }
+  const report = format_dispatch_report(
+    harness,
+    [unit("a", ["src/a.ts"])],
+    [reported_result(true, [], blocked)],
+  )
+  assert(report.contains("0/1 units completed"), "a blocked unit is not completed: ${report}")
+  assert(
+    report.contains("**blocker:** the parent named lib/old.ts"),
+    "the reason is shown: ${report}",
+  )
+  const receipt = dispatch_build_receipt(
+    harness,
+    [unit("a", ["src/a.ts"])],
+    [reported_result(true, [], blocked)],
+  )
+  const child = receipt.children[0]
+  assert_eq(child?.outcome, "blocked")
+  assert(!(child?.ok ?? true), "the receipt agrees with the report")
+}

@@ -1,0 +1,144 @@
+pub fn require_retention(condition: bool, reason: string) {
+  require condition, reason
+}
+
+pub type ArtifactPolicy = {
+  schema: string,
+  artifact: string,
+  workflow: string,
+  branch: string,
+  qualification: string,
+  accept_unfinished_runs: bool,
+  merge_group: bool,
+  limit: int,
+  compatible_probe_limit: int,
+  max_archive_bytes: int,
+  max_binary_bytes: int,
+}
+
+/** One policy owns retained selection and bounded archive consumption. */
+pub fn artifact_policy(value: unknown) -> ArtifactPolicy {
+  const policy = schema_expect(value, schema_of(ArtifactPolicy))
+  require_retention(
+    policy.schema == "burin.linux_artifact_policy.v3"
+      && policy.artifact == "burin-linux"
+      && policy.workflow == "ci.yml"
+      && policy.branch == "main"
+      && policy.qualification == "successful_owned_product_steps_and_verified_archive"
+      && policy.limit > 0
+      && policy.compatible_probe_limit > 0
+      && policy.compatible_probe_limit <= 3
+      && policy.max_archive_bytes > 0
+      && policy.max_binary_bytes > 0,
+    "invalid Linux artifact selection policy",
+  )
+  return policy
+}
+
+/** Pagination must account for every row; a changing census is retried on another run. */
+pub fn complete_inventory(pages: any, field: string, allow_empty: bool = false) -> list {
+  require_retention(type_of(pages) == "list" && len(pages) > 0, "missing inventory pages")
+  const total = pages[0]?.total_count
+  require_retention(type_of(total) == "int" && total >= 0, "missing inventory total")
+  let rows: list = []
+  let ids: list = []
+  for page in pages {
+    require_retention(
+      page?.total_count == total && type_of(page?.[field]) == "list",
+      "inventory changed or is unreadable",
+    )
+    for row in page[field] {
+      require_retention(
+        type_of(row?.id) == "int" && row.id > 0 && !ids.contains(row.id),
+        "invalid or repeated inventory identity",
+      )
+      ids = ids + [row.id]
+      rows = rows + [row]
+    }
+  }
+  require_retention(
+    len(rows) == total && (allow_empty || total > 0),
+    "incomplete or empty inventory",
+  )
+  return rows
+}
+
+/** Keep eligible builds and the last available build, even across quiet periods. */
+pub fn retention_plan(policy: dict, artifacts: list, eligible: list, active: list) -> dict {
+  require_retention(len(artifacts) > 0 && len(eligible) > 0, "empty artifact or consumer inventory")
+  require_retention(len(eligible) <= policy.limit, "consumer inventory exceeds selection policy")
+  let eligible_ids: list = []
+  for run in eligible {
+    require_retention(
+      type_of(run?.databaseId) == "int" && run.databaseId > 0,
+      "invalid consumer run identity",
+    )
+    require_retention(
+      regex_match("^[0-9a-f]{40}$", to_string(run?.headSha ?? "")) != nil,
+      "invalid consumer source identity",
+    )
+    require_retention(!eligible_ids.contains(run.databaseId), "duplicate consumer run")
+    eligible_ids = eligible_ids + [run.databaseId]
+  }
+  let owned: list = []
+  let foreign: list = []
+  for artifact in artifacts {
+    if artifact?.name != policy.artifact || artifact?.expired == true {
+      continue
+    }
+    require_retention(
+      artifact?.expired == false && type_of(artifact?.size_in_bytes) == "int",
+      "unreadable artifact state",
+    )
+    require_retention(type_of(artifact?.workflow_run?.id) == "int", "missing artifact producer")
+    require_retention(
+      type_of(artifact?.workflow_run?.head_branch) == "string",
+      "missing artifact producer branch",
+    )
+    require_retention(type_of(artifact?.created_at) == "string", "missing artifact creation time")
+    // Merge-queue and review-calibration runs upload the same artifact name
+    // for their own head. Only builds of the policy branch are this policy's
+    // to retain or remove; the rest expire on their upload's retention-days.
+    // Selecting them made the delete-time producer check refuse the whole run.
+    if artifact.workflow_run.head_branch != policy.branch {
+      foreign = foreign + [artifact.id]
+      continue
+    }
+    owned = owned + [artifact]
+  }
+  require_retention(len(owned) > 0, "no available owned artifact")
+  let latest = owned[0]
+  for artifact in owned {
+    if artifact.created_at > latest.created_at {
+      latest = artifact
+    }
+  }
+  let selected: list = []
+  let protected: list = []
+  let pending: list = []
+  const active_ids = active.map({ run -> run.id })
+  const running = active.filter({ run -> run?.status != "queued" })
+  for artifact in owned {
+    if artifact.id == latest.id || eligible_ids.contains(artifact.workflow_run.id)
+      || active_ids.contains(artifact.workflow_run.id) {
+      protected = protected + [artifact.id]
+    } else if len(running) > 0 {
+      // A running consumer may already have selected an older compatible build.
+      // Its private selection cannot safely be inferred from its source commit.
+      pending = pending + [artifact.id]
+    } else {
+      selected = selected + [artifact.id]
+    }
+  }
+  return {
+    schema: "burin.linux_artifact_retention.v1",
+    selected: selected,
+    protected: protected,
+    pending: pending,
+    foreign: foreign,
+    active_runs: active_ids,
+    removed: [],
+    failed: [],
+    removed_bytes: 0,
+  }
+}

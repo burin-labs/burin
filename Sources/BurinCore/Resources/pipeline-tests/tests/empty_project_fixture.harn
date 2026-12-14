@@ -1,0 +1,23 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+
+/** Exclude the checkout's declared checks; nested capability fixtures belong in `fixtures`. */
+pub fn with_empty_project(
+  harness: {fs: HarnessFs, testing: HarnessTesting},
+  fixtures: list,
+  body: fn(any) -> any,
+) -> any {
+  host_project_root_reset_cache()
+  const result = with_temp_dir(
+    harness.fs,
+    { root ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", repeat: true, result: root}] + fixtures,
+        body,
+      )
+    },
+  )
+  host_project_root_reset_cache()
+  return result
+}

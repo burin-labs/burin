@@ -1,0 +1,270 @@
+import { agent_reminder_providers_fire } from "std/agent/state"
+import { with_capability_fixtures, with_scenario } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import {
+  evaluate_burin_user_reminder_rules,
+  register_burin_user_reminder_rule_provider,
+} from "../../pipelines/lib/reminders/rules"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { completion_judge_reply } from "./completion_judge_fixture"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+fn snapshot_with_rules(rules: list) -> dict {
+  return {project_root: "/repo", rules: rules, diagnostics: []}
+}
+
+pipeline test_file_edited_rule_matches_path_and_renders_template(harness: Harness, task: any) {
+  const effects = evaluate_burin_user_reminder_rules(
+    harness.runtime,
+    {event: "FileEdited", payload: {path: ".env.local"}},
+    snapshot_with_rules(
+      [
+        {
+          id: "edit-secrets",
+          event: "FileEdited",
+          match: {path_glob: ".env*"},
+          body: "Review {{ event.path }} before committing.",
+          tags: ["reminder_rule", "edit-secrets", "secrets"],
+          dedupe_key: "edit/secrets",
+          ttl_turns: 1,
+          preserve_on_compact: true,
+          propagate: "session",
+          role_hint: "system",
+        },
+      ],
+    ),
+  )
+  assert(len(effects) == 1, "FileEdited path_glob should emit one reminder")
+  assert(
+    effects[0]?.reminder?.body == "Review .env.local before committing.",
+    "template interpolation should read event payload fields",
+  )
+  assert(effects[0]?.reminder?.role_hint == "system", "rule metadata should pass through")
+}
+
+pipeline test_session_idle_rule_honors_after_seconds(harness: Harness, task: any) {
+  const snapshot = snapshot_with_rules(
+    [
+      {
+        id: "idle-checkpoint",
+        event: "SessionIdle",
+        match: {after_seconds: 300},
+        body: "Checkpoint before continuing.",
+        tags: ["reminder_rule", "idle-checkpoint"],
+        dedupe_key: "idle/checkpoint",
+        propagate: "none",
+        role_hint: "developer",
+      },
+    ],
+  )
+  const too_soon = evaluate_burin_user_reminder_rules(
+    harness.runtime,
+    {event: "SessionIdle", payload: {wake_interval_ms: 120000}},
+    snapshot,
+  )
+  const ready = evaluate_burin_user_reminder_rules(
+    harness.runtime,
+    {event: "SessionIdle", payload: {wake_interval_ms: 300000}},
+    snapshot,
+  )
+  assert(len(too_soon) == 0, "SessionIdle rule should wait for after_seconds")
+  assert(len(ready) == 1, "SessionIdle rule should fire once idle long enough")
+}
+
+pipeline test_post_tool_use_rule_matches_tool_and_output_size(harness: Harness, task: any) {
+  const effects = evaluate_burin_user_reminder_rules(
+    harness.runtime,
+    {
+      event: "PostToolUse",
+      payload: {tool_name: "Bash", result: {original_size: 12000, text: "truncated"}},
+    },
+    snapshot_with_rules(
+      [
+        {
+          id: "tool-output-truncated-warning",
+          event: "PostToolUse",
+          match: {tool_glob: "Bash", output_size_min: 10000},
+          body: "{{ event.tool_name }} output is large; summarize before continuing.",
+          tags: ["reminder_rule", "tool-output-truncated-warning"],
+          dedupe_key: "tool-output/large",
+          ttl_turns: 1,
+          preserve_on_compact: false,
+          propagate: "none",
+          role_hint: "developer",
+        },
+      ],
+    ),
+  )
+  assert(len(effects) == 1, "PostToolUse rule should match tool_glob plus output_size_min")
+  assert(
+    effects[0]?.reminder?.body == "Bash output is large; summarize before continuing.",
+    "PostToolUse template should render tool_name",
+  )
+}
+
+pipeline test_registered_provider_reads_host_snapshot(harness: Harness, task: any) {
+  const snapshot = snapshot_with_rules(
+    [
+      {
+        id: "idle-from-host",
+        event: "SessionIdle",
+        match: {after_seconds: 1},
+        body: "Host rule fired after {{ event.wake_interval_ms }}ms idle.",
+        tags: ["reminder_rule", "idle-from-host"],
+        dedupe_key: "idle/from-host",
+        ttl_turns: 1,
+        preserve_on_compact: false,
+        propagate: "none",
+        role_hint: "developer",
+      },
+    ],
+  )
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "reminder_rules", unregistered_ok: true, result: snapshot}],
+    { _ ->
+      harness.agent.clear_reminder_providers()
+      register_burin_user_reminder_rule_provider(pick(harness, ["agent", "runtime"]))
+      const session = harness.agent.open("burin-user-reminder-rules")
+      harness.agent.reset(session)
+      const report = agent_reminder_providers_fire(
+        harness.agent,
+        session,
+        "session_idle",
+        {wake_interval_ms: 1000},
+        {
+          reminders: {
+            providers: [
+              "-token_pressure",
+              "-idle_nudge",
+              "-tool_output_truncated",
+              "-post_compact_recap",
+              "-resume_continuity",
+              "burin_user_reminder_rules",
+            ],
+          },
+        },
+      )
+      assert(report?.fired_count == 1, "registered provider should inject host-authored rules")
+      harness.agent.clear_reminder_providers()
+    },
+  )
+}
+
+pipeline test_empty_snapshot_skips_provider_registration(harness: Harness, task: any) {
+  // The guard in `register_burin_user_reminder_rule_provider` reads the host
+  // snapshot once and returns early when there are no rules, so neither the
+  // reminder provider nor its session hooks are ever registered. Prove it by
+  // registering under an EMPTY snapshot, then swapping the host mock to a
+  // matching non-empty snapshot before firing: the registered provider's
+  // `evaluate` reads host rules LIVE, so if it had been registered it would now
+  // fire one reminder (see `test_registered_provider_reads_host_snapshot`).
+  // Zero fires here means the provider was never registered.
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "reminder_rules",
+        unregistered_ok: true,
+        result: snapshot_with_rules([]),
+      },
+    ],
+    { _ ->
+      harness.agent.clear_reminder_providers()
+      register_burin_user_reminder_rule_provider(pick(harness, ["agent", "runtime"]))
+      const session = harness.agent.open("burin-user-reminder-rules-empty")
+      harness.agent.reset(session)
+      const report = with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "reminder_rules",
+            unregistered_ok: true,
+            result: snapshot_with_rules(
+              [
+                {
+                  id: "idle-late",
+                  event: "SessionIdle",
+                  match: {after_seconds: 1},
+                  body: "Should never fire; provider was not registered.",
+                  tags: ["reminder_rule", "idle-late"],
+                  dedupe_key: "idle/late",
+                  ttl_turns: 1,
+                  preserve_on_compact: false,
+                  propagate: "none",
+                  role_hint: "developer",
+                },
+              ],
+            ),
+          },
+        ],
+        { _ ->
+          agent_reminder_providers_fire(
+            harness.agent,
+            session,
+            "session_idle",
+            {wake_interval_ms: 1000},
+            {reminders: {providers: ["burin_user_reminder_rules"]}},
+          )
+        },
+      )
+      assert(
+        report?.fired_count == 0,
+        "empty-rules snapshot must not register the reminder provider or its hooks",
+      )
+      harness.agent.clear_reminder_providers()
+    },
+  )
+}
+
+pipeline test_run_turn_with_host_reminder_rules_reaches_model(harness: Harness, task: any) {
+  reset_bootstrap_cache("")
+  const snapshot = snapshot_with_rules(
+    [
+      {
+        id: "turn-start",
+        event: "SessionIdle",
+        match: {after_seconds: 1},
+        body: "Host reminder fired.",
+        tags: ["reminder_rule", "turn-start"],
+        dedupe_key: "turn/start",
+        ttl_turns: 1,
+        preserve_on_compact: false,
+        propagate: "none",
+        role_hint: "developer",
+      },
+    ],
+  )
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_tool_format: "native"})
+        + [
+          {
+            capability: "runtime",
+            method: "reminder_rules",
+            unregistered_ok: true,
+            result: snapshot,
+          },
+        ],
+      llm: [
+        {text: "hello\n${done_sentinel()}"},
+        completion_judge_reply({verdict: "done", detail: "The greeting was produced."}),
+      ],
+    },
+    { _ ->
+      harness.agent.clear_reminder_providers()
+      const result = run_turn(harness, {}, "Say hello.", "agent")
+      assert(
+        (result?.text ?? "").contains("hello"),
+        "host reminder rules must not block the model turn",
+      )
+      harness.agent.clear_reminder_providers()
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}

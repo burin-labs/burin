@@ -1,0 +1,41 @@
+// lib/context/guidance-focus.harn
+//
+// Which paths a turn works on, so the Project Rules ceiling delivers the scoped
+// AGENTS.md files that govern them before files that govern nothing the turn
+// touches (bc#9671). The allocation itself is `render_agent_instruction_blocks_result`.
+import { host_pipeline_input } from "../host/runtime"
+import { unique_strings } from "../runtime/pipeline"
+import { review_diff_files } from "../runtime/review-receipt"
+import { as_dict, as_list } from "../types/coerce"
+
+/**
+ * The paths this turn works on, for choosing which scoped AGENTS.md files the
+ * Project Rules ceiling delivers first (bc#9671): the goal's target paths, plus
+ * every file a review's change touches. The review's files come from
+ * `review.changed_files`, which the host measures from the WHOLE diff; the
+ * prompt `review.diff` is cut to fit and is only the fallback when the host
+ * supplied no list.
+ */
+pub fn guidance_focus_paths(env: HarnessEnv, scoped_targets: list) -> list<string> {
+  return guidance_focus_paths_for_input(host_pipeline_input(env), scoped_targets)
+}
+
+/** `guidance_focus_paths` over an already-read pipeline input, so a test needs no VM. */
+pub fn guidance_focus_paths_for_input(input: dict, scoped_targets: list) -> list<string> {
+  const review = as_dict(input?.review)
+  let paths: list<string> = []
+  for target in scoped_targets ?? [] {
+    paths = paths + [to_string(target)]
+  }
+  let changed: list<string> = []
+  for file in as_list(review?.changed_files) ?? [] {
+    const path = to_string(as_dict(file)?.path ?? "").trim()
+    if path != "" {
+      changed = changed + [path]
+    }
+  }
+  if len(changed) == 0 {
+    changed = review_diff_files(to_string(review?.diff ?? ""))
+  }
+  return unique_strings(paths + changed)
+}

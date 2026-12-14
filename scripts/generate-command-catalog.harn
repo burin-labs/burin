@@ -1,0 +1,27 @@
+import { command_catalog, command_projections, command_tree } from "./lib/command-catalog"
+import { check_mode, sync_artifacts } from "./lib/repository-scripts"
+
+fn main(harness: Harness) {
+  const check = check_mode(argv)
+  const root = path_normalize(path_join(harness.fs.source_dir(), ".."))
+  const catalog = command_catalog(
+    json_parse(harness.fs.read_text(path_join(root, "spec/slash-command-catalog.json"))),
+  )
+  const result = harness.process.run(
+    {
+      program: path_join(root, "scripts/harnw"),
+      args: ["--argument-schema"],
+      cwd: root,
+      env: {
+        BURIN_HARN_BINARY: harness.env.get("BURIN_COMMAND_CATALOG_HARN_BIN")
+          ?? harness.env.get("BURIN_HARN_BINARY")
+          ?? "",
+      },
+    },
+  )
+  require result.success, "cannot read the pinned Harn command tree: ${result.stderr}"
+  const files = command_projections(catalog, command_tree(json_parse(result.stdout)))
+  if !sync_artifacts(pick(harness, ["fs", "stdio"]), files, check, root) {
+    harness.runtime.exit(1)
+  }
+}

@@ -1,0 +1,63 @@
+import { get_session_goal, session_goal_acceptance_items } from "../../agent/session_goal"
+import { burin_completion_verification_status_for_session } from "../completion-judge"
+import { task_requirement_authored_corpus, task_requirement_open_items } from "../task-requirements"
+
+pub type VerifiedTerminalPolicy = {
+  verified_after_write: bool,
+  ledger_settled: bool,
+  evidence_reason: string,
+}
+
+/**
+ * What evidence a natural terminal ends on, for the stop's reason.
+ *
+ * `verified_after_write` means a declared verifier passed after the latest
+ * write. `ledger_settled` additionally requires an EXPLICIT typed acceptance
+ * ledger whose every row is addressed. Neither lets the turn skip the
+ * completion gate: the gate is the only writer of the stop decision, and a
+ * terminal that skipped it reached the host with no decision (#13476).
+ *
+ * AN ABSENT LEDGER IS NOT A SETTLED LEDGER. `task_requirement_open_items`
+ * returns the empty list both when every row is addressed and when there are no
+ * rows at all, and those are opposite facts: the second means nobody ever
+ * enumerated what done meant. `ledger_settled` therefore requires a non-empty
+ * ledger before it can be true.
+ *
+ * Status reads do not charge the gate's veto budget, so every terminal path may
+ * ask independently.
+ */
+pub fn verified_terminal_policy(
+  harness: Harness,
+  session_id: string,
+  last_text: string,
+  turn: dict? = nil,
+) -> VerifiedTerminalPolicy {
+  const status = burin_completion_verification_status_for_session(
+    harness,
+    session_id,
+    last_text,
+    "post_turn",
+    turn,
+  )
+  const verified = (status?.ok ?? false) && status?.reason == "verified_after_write"
+  guard verified else {
+    return {verified_after_write: false, ledger_settled: false, evidence_reason: "unverified"}
+  }
+  const items = session_goal_acceptance_items(get_session_goal(harness.agent, session_id))
+  const settled = len(items) > 0
+    && len(
+      task_requirement_open_items(
+        items,
+        task_requirement_authored_corpus(harness.agent, session_id),
+      ),
+    )
+      == 0
+  guard settled else {
+    return {verified_after_write: true, ledger_settled: false, evidence_reason: "verified_only"}
+  }
+  return {
+    verified_after_write: true,
+    ledger_settled: true,
+    evidence_reason: "verified_ledger_settled",
+  }
+}

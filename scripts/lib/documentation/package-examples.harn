@@ -1,0 +1,126 @@
+const ENTRY_QUERY = "(command name: (_) @name . argument: (_) @first argument: (_) @last .) @call"
+
+const EXAMPLE_QUERY = """
+(command name: (_) @name . argument: (_) @first . argument: (_) @script . argument: (_) @next) @call
+(command name: (_) @name . argument: (_) @first . argument: (_) @script .) @call
+"""
+
+const BLOCK_QUERY = "(fenced_code_block (info_string (language) @info)? (code_fence_content) @body)"
+
+type Capture = {text: string, range: {start_byte: int, end_byte: int, start_row: int}}
+
+type Match = {captures: dict<string, Capture>}
+
+type Search = {result: string, truncated: bool, had_errors: bool, matches: list<Match>}
+
+type Package = {scripts: dict<string, string>}
+
+fn search(ast: HarnessAst, source: string, language: string, query: string) -> list<Match> {
+  const result = schema_expect(
+    ast.search({source: source, language: language, query: query}),
+    schema_of(Search),
+  )
+  require result.result == "ok" && !result.truncated && !result.had_errors,
+    "cannot read ${language} package examples from incomplete syntax"
+  return result.matches
+}
+
+fn word(source: string) -> string {
+  if source.starts_with("'") && source.ends_with("'") {
+    return source.substring(1, len(source) - 1)
+  }
+  if source.starts_with("\"") && source.ends_with("\"") {
+    return source.substring(1, len(source) - 1)
+  }
+  return regex_replace(r"\\(.)", "$1", source.replace("\\\n", ""))
+}
+
+/** Judge actual fenced shell commands, including assignments, pipelines, and continuations. */
+pub fn package_examples(
+  harness: {fs: HarnessFs, ast: HarnessAst},
+  root: string,
+  files: list<string>,
+) -> {checked: int, errors: list<string>} {
+  const package = schema_expect(
+    json_parse(harness.fs.read_text(path_join(root, "package.json"))),
+    schema_of(Package),
+  )
+  let delimited: list<string> = []
+  for (name, script) in iter(package.scripts) {
+    const source = script.trim()
+    for row in search(harness.ast, source, "bash", ENTRY_QUERY) {
+      const node = row.captures["call"]
+      if word(row.captures["name"]?.text ?? "") == "./scripts/harnw"
+        && word(row.captures["first"]?.text ?? "") == "run"
+        && word(row.captures["last"]?.text ?? "") == "--"
+        && node != nil
+        && node.range.end_byte == len(bytes_from_string(source)) {
+        delimited.push(name)
+      }
+    }
+  }
+  require len(delimited) > 0, "package example check measured zero Harn script entrypoints"
+  let checked = 0
+  let errors: list<string> = []
+  for file in files {
+    for block in search(
+      harness.ast,
+      harness.fs.read_text(path_join(root, file)),
+      "markdown",
+      BLOCK_QUERY,
+    ) {
+      const language = (block.captures["info"]?.text ?? "").lower()
+      if ![
+        "",
+        "sh",
+        "bash",
+        "shell",
+        "console",
+        "zsh",
+        "fish",
+        "sh-session",
+        "bash-session",
+        "shell-session",
+      ]
+        .contains(language) {
+        continue
+      }
+      const body = unwrap(block.captures["body"])
+      if !body.text.contains("pnpm") {
+        continue
+      }
+      // A documented placeholder stands for one value, not shell redirection.
+      const source = regex_replace(
+        r"<[A-Za-z][A-Za-z0-9_-]*>",
+        "\"$0\"",
+        regex_replace(r"(?m)^[ \t]*\$[ \t]+", "", body.text),
+      )
+      const parsed = try {
+        search(harness.ast, source, "bash", EXAMPLE_QUERY)
+      }
+      match parsed {
+        Result.Err(error) -> { errors.push("${file}:${body.range.start_row + 1}: ${to_string(error)}") }
+        Result.Ok(matches) -> {
+          for row in matches {
+            const name = row.captures["name"]
+            if name == nil || word(name.text) != "pnpm" {
+              continue
+            }
+            const script = word(row.captures["script"]?.text ?? "")
+            if word(row.captures["first"]?.text ?? "") != "run" || !delimited.contains(script) {
+              continue
+            }
+            const call = unwrap(row.captures["call"])
+            checked += 1
+            if word(row.captures["next"]?.text ?? "") == "--" {
+              errors.push(
+                "${file}:${body.range.start_row + call.range.start_row + 1}: pnpm run ${script} already delimits Harn arguments; remove the extra -- before its options",
+              )
+            }
+          }
+        }
+      }
+    }
+  }
+  return {checked: checked, errors: errors}
+}

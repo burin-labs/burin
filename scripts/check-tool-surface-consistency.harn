@@ -1,0 +1,45 @@
+import {
+  tool_annotations_registry,
+} from "../Sources/BurinCore/Resources/pipelines/lib/tools/annotations"
+import { tool_reference_catalog } from "./generate-tool-side-effects"
+
+/** The advertised registry and its policy annotations are independent inputs. */
+pub fn tool_surface_violations(
+  names: list<string>,
+  annotations: dict,
+  aliases: dict<string, string>,
+) -> list<string> {
+  let errors: list<string> = []
+  if len(names) == 0 || len(keys(annotations)) == 0 {
+    return ["tool surface or annotation census is empty"]
+  }
+  let registered: dict<string, bool> = {}
+  for name in names {
+    if name == "" || registered[name] == true {
+      errors = errors + ["empty or duplicate advertised tool: ${name}"]
+    }
+    registered[name] = true
+    if annotations[name] == nil {
+      errors = errors + ["advertised tool has no annotation: ${name}"]
+    }
+  }
+  for alias in keys(aliases).sorted() {
+    const target = aliases[alias] ?? ""
+    if !(registered[target] ?? false) {
+      errors = errors + ["alias ${alias} targets an unregistered tool: ${target}"]
+    }
+  }
+  return errors
+}
+
+fn main(harness: Harness) -> nil {
+  const catalog = tool_reference_catalog(harness.fs)
+  const annotations = tool_annotations_registry()
+  const errors = tool_surface_violations(catalog.canonical_surface, annotations, catalog.aliases)
+  if len(errors) > 0 {
+    throw "tool-surface drift: ${json_stringify(errors)}"
+  }
+  harness.stdio.println(
+    "tool-surface ok: ${len(catalog.canonical_surface)} advertised, ${len(keys(annotations))} annotated, ${len(keys(catalog.aliases))} aliases",
+  )
+}

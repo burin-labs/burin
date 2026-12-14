@@ -1,0 +1,1175 @@
+{
+  "schema": "burin.studio_task_bank.v1",
+  "published": true,
+  "tasks": [
+    {
+      "id": "py-indexed-sets",
+      "language": "Python",
+      "license": "BSD-3-Clause",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/mahmoud/boltons",
+        "commit": "3fe7b949a2307002c3e4dbecb858372f77f6bb78",
+        "fix_commit": "40fffc5ba0a84315c79813daa47db35157d64556",
+        "reference": "https://github.com/mahmoud/boltons/commit/40fffc5ba0a84315c79813daa47db35157d64556",
+        "adaptation": "Visible regression overlay; hidden checks from the upstream fix commit."
+      },
+      "verify": "python3 regression.py",
+      "grade": {
+        "program": "uv",
+        "args": [
+          "run",
+          "--no-project",
+          "--with",
+          "pytest==9.0.2",
+          "python",
+          "-m",
+          "pytest",
+          "-q",
+          "tests/test_setutils.py"
+        ],
+        "files": {
+          "tests/test_setutils.py": "tests/test_setutils.py"
+        }
+      },
+      "baseline": {
+        "validated_task_fingerprint": "0ea68c32c30a78f248c465863a9d2065cdbf25fa25731894fc2310914ae9cff9",
+        "rough": true,
+        "model": "claude-haiku-5-5",
+        "trials": 4,
+        "passed": 1,
+        "pass_rate": 0.25,
+        "runs": [
+          {
+            "trial": 1,
+            "cost_usd": 0.05619010000000001,
+            "known_cost_usd": 0.05619010000000001,
+            "wall_s": 218.803,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": null,
+            "task_fingerprint": null,
+            "passed": false,
+            "provider_calls": 22,
+            "fixture_sha256": "4f1237e8b93c4481d162e93052c91e0fba27efa7cf2ef8afc99bb912efc013d3",
+            "recorded_model_calls": 22,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "cfe8f5d2effc7ba110226d563c494e4dbf24c92a",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 2,
+            "cost_usd": 0.04297522,
+            "known_cost_usd": 0.04297522,
+            "wall_s": 213.268,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": null,
+            "task_fingerprint": null,
+            "passed": true,
+            "provider_calls": 21,
+            "fixture_sha256": "4f1237e8b93c4481d162e93052c91e0fba27efa7cf2ef8afc99bb912efc013d3",
+            "recorded_model_calls": 21,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "cfe8f5d2effc7ba110226d563c494e4dbf24c92a",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 4,
+            "cost_usd": null,
+            "known_cost_usd": 0.02843648,
+            "wall_s": 208.199,
+            "end_reason": "incomplete",
+            "exit_code": 1,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": null,
+            "task_fingerprint": null,
+            "passed": false,
+            "provider_calls": 9,
+            "fixture_sha256": "4f1237e8b93c4481d162e93052c91e0fba27efa7cf2ef8afc99bb912efc013d3",
+            "recorded_model_calls": 8,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "cfe8f5d2effc7ba110226d563c494e4dbf24c92a",
+            "support_sha256": {},
+            "terminal_kind": "natural",
+            "cost_note": "Unknown total; known_cost_usd is a reported lower bound."
+          },
+          {
+            "trial": 5,
+            "cost_usd": null,
+            "known_cost_usd": 0.035292344999999996,
+            "wall_s": 282.346,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": false,
+            "provider_calls": 20,
+            "fixture_sha256": "4f1237e8b93c4481d162e93052c91e0fba27efa7cf2ef8afc99bb912efc013d3",
+            "recorded_model_calls": 19,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "cfe8f5d2effc7ba110226d563c494e4dbf24c92a",
+            "support_sha256": {},
+            "terminal_kind": "natural",
+            "cost_note": "Unknown total; known_cost_usd is a reported lower bound."
+          }
+        ],
+        "recording": {
+          "tapes_screened": 10,
+          "redacted_tapes": 0,
+          "redaction_events": 0,
+          "branch_blocked": false
+        },
+        "excluded_runs": [
+          {
+            "trial": 3,
+            "reason": "provider_error",
+            "cost_usd": null,
+            "known_cost_usd": 0.0061391200000000005,
+            "provider_calls": 6
+          }
+        ],
+        "provenance": {
+          "binary_sha256": "d438d5f4a7715b5acbb43a79a8fa6cf85f75df4e0d51d3104cdd2d15a8327bd5",
+          "runtime_version": "burin-tui v0.2.16 cd1ad9e-dirty (harn v0.10.190@3e034185a9e4)",
+          "recording": "Private Studio artifacts; re-record locally to branch.",
+          "note": "Four separate screening runs with isolated project workspaces. Early runs did not capture full task fingerprints; their task assets and prepared source trees were retained. Evidence carries forward across the catalog adapter refactor and the unused optional Rust edition argument; native checks and the default compiler invocation are unchanged."
+        }
+      }
+    },
+    {
+      "id": "go-mounted-routes",
+      "language": "Go",
+      "license": "MIT",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/go-chi/chi",
+        "commit": "bc02284e9db220c644912320fe1db6bc9b4a087c",
+        "fix_commit": "29164f023bf9319e74d5961a21a712653bb98c83",
+        "reference": "https://github.com/go-chi/chi/commit/29164f023bf9319e74d5961a21a712653bb98c83",
+        "adaptation": "Visible regression overlay; hidden checks from the upstream fix commit."
+      },
+      "verify": "go test -run TestStudioRegression .",
+      "grade": {
+        "program": "go",
+        "args": [
+          "test",
+          "./..."
+        ],
+        "files": {
+          "tree_test.go": "tree_test.go"
+        }
+      },
+      "baseline": {
+        "validated_task_fingerprint": "fd5ed895bfbc26f5c8ed08745c2dd42c646c62c812abefdf7f88b6307652da45",
+        "rough": true,
+        "model": "claude-haiku-5-5",
+        "trials": 4,
+        "passed": 1,
+        "pass_rate": 0.25,
+        "runs": [
+          {
+            "trial": 1,
+            "cost_usd": 0.029652699999999997,
+            "known_cost_usd": 0.029652699999999997,
+            "wall_s": 320.125,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": true,
+            "provider_calls": 19,
+            "fixture_sha256": "7984d3939d95e8977dc1949af7f7f2f07e6df2411d1160ec291609775a610fbb",
+            "recorded_model_calls": 19,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "eb05abfca0e40a551024c1c349d54bc0595ccd98",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 2,
+            "cost_usd": 0.018992005,
+            "known_cost_usd": 0.018992005,
+            "wall_s": 188.884,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": false,
+            "provider_calls": 13,
+            "fixture_sha256": "7984d3939d95e8977dc1949af7f7f2f07e6df2411d1160ec291609775a610fbb",
+            "recorded_model_calls": 13,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "eb05abfca0e40a551024c1c349d54bc0595ccd98",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 3,
+            "cost_usd": 0.00695897,
+            "known_cost_usd": 0.00695897,
+            "wall_s": 28.893,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": false,
+            "provider_calls": 5,
+            "fixture_sha256": "7984d3939d95e8977dc1949af7f7f2f07e6df2411d1160ec291609775a610fbb",
+            "recorded_model_calls": 5,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "eb05abfca0e40a551024c1c349d54bc0595ccd98",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 4,
+            "cost_usd": 0.008559055000000001,
+            "known_cost_usd": 0.008559055000000001,
+            "wall_s": 40.887,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": false,
+            "provider_calls": 6,
+            "fixture_sha256": "7984d3939d95e8977dc1949af7f7f2f07e6df2411d1160ec291609775a610fbb",
+            "recorded_model_calls": 6,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "eb05abfca0e40a551024c1c349d54bc0595ccd98",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          }
+        ],
+        "recording": {
+          "tapes_screened": 5,
+          "redacted_tapes": 0,
+          "redaction_events": 0,
+          "branch_blocked": false
+        },
+        "excluded_runs": [],
+        "provenance": {
+          "binary_sha256": "d438d5f4a7715b5acbb43a79a8fa6cf85f75df4e0d51d3104cdd2d15a8327bd5",
+          "runtime_version": "burin-tui v0.2.16 cd1ad9e-dirty (harn v0.10.190@3e034185a9e4)",
+          "recording": "Private Studio artifacts; re-record locally to branch.",
+          "note": "Four separate screening runs with isolated project workspaces. Early runs did not capture full task fingerprints; their task assets and prepared source trees were retained. Evidence carries forward across the catalog adapter refactor and the unused optional Rust edition argument; native checks and the default compiler invocation are unchanged."
+        }
+      }
+    },
+    {
+      "id": "rust-regional-chunks",
+      "language": "Rust",
+      "license": "MIT OR Apache-2.0",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/unicode-rs/unicode-segmentation",
+        "commit": "66a032fd8d667bc47ac5b640b151dff3f5356d07",
+        "fix_commit": "5dfedefcdd8a2d888843ae3fe88a8f2615408f7f",
+        "reference": "https://github.com/unicode-rs/unicode-segmentation/commit/5dfedefcdd8a2d888843ae3fe88a8f2615408f7f",
+        "adaptation": "Visible regression overlay; hidden checks from the upstream fix commit."
+      },
+      "verify": "sh studio-check.sh unicode_segmentation src/lib.rs visible.rs",
+      "grade": {
+        "program": "sh",
+        "args": [
+          "studio-check.sh",
+          "unicode_segmentation",
+          "src/lib.rs",
+          "studio-hidden.rs"
+        ],
+        "files": {
+          "checks.rs": "studio-hidden.rs"
+        }
+      },
+      "baseline": {
+        "validated_task_fingerprint": "779caedd6fc7338b5daf9f3ff50fd28ff25c77d68372cef67159a982bd126e1e",
+        "rough": true,
+        "model": "claude-haiku-5-5",
+        "trials": 4,
+        "passed": 3,
+        "pass_rate": 0.75,
+        "runs": [
+          {
+            "trial": 1,
+            "cost_usd": 0.010855915,
+            "known_cost_usd": 0.010855915,
+            "wall_s": 56.028,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": false,
+            "provider_calls": 5,
+            "fixture_sha256": "e4a69e1f692ab8836add75c9d6b8aab3690c3938aac7402ded7e971737eb14e8",
+            "recorded_model_calls": 5,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "7779fefc81dd49af3a36b27904398a57345af651",
+            "support_sha256": {
+              "studio-check.sh": "2592e24a1df47da5628d638a6139da02c5e3015e3417a4f53fe97cf6ce88e92a"
+            },
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 2,
+            "cost_usd": 0.015296325000000001,
+            "known_cost_usd": 0.015296325000000001,
+            "wall_s": 76.034,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": true,
+            "provider_calls": 10,
+            "fixture_sha256": "e4a69e1f692ab8836add75c9d6b8aab3690c3938aac7402ded7e971737eb14e8",
+            "recorded_model_calls": 10,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "7779fefc81dd49af3a36b27904398a57345af651",
+            "support_sha256": {
+              "studio-check.sh": "2592e24a1df47da5628d638a6139da02c5e3015e3417a4f53fe97cf6ce88e92a"
+            },
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 3,
+            "cost_usd": 0.02225448,
+            "known_cost_usd": 0.02225448,
+            "wall_s": 120.399,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": true,
+            "provider_calls": 15,
+            "fixture_sha256": "e4a69e1f692ab8836add75c9d6b8aab3690c3938aac7402ded7e971737eb14e8",
+            "recorded_model_calls": 15,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "7779fefc81dd49af3a36b27904398a57345af651",
+            "support_sha256": {
+              "studio-check.sh": "2592e24a1df47da5628d638a6139da02c5e3015e3417a4f53fe97cf6ce88e92a"
+            },
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 4,
+            "cost_usd": 0.021545579999999998,
+            "known_cost_usd": 0.021545579999999998,
+            "wall_s": 108.968,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": true,
+            "provider_calls": 12,
+            "fixture_sha256": "e4a69e1f692ab8836add75c9d6b8aab3690c3938aac7402ded7e971737eb14e8",
+            "recorded_model_calls": 12,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "7779fefc81dd49af3a36b27904398a57345af651",
+            "support_sha256": {
+              "studio-check.sh": "2592e24a1df47da5628d638a6139da02c5e3015e3417a4f53fe97cf6ce88e92a"
+            },
+            "terminal_kind": "natural"
+          }
+        ],
+        "recording": {
+          "tapes_screened": 5,
+          "redacted_tapes": 0,
+          "redaction_events": 0,
+          "branch_blocked": false
+        },
+        "excluded_runs": [],
+        "provenance": {
+          "binary_sha256": "d438d5f4a7715b5acbb43a79a8fa6cf85f75df4e0d51d3104cdd2d15a8327bd5",
+          "runtime_version": "burin-tui v0.2.16 cd1ad9e-dirty (harn v0.10.190@3e034185a9e4)",
+          "recording": "Private Studio artifacts; re-record locally to branch.",
+          "note": "Four separate screening runs with isolated project workspaces. Early runs did not capture full task fingerprints; their task assets and prepared source trees were retained. Evidence carries forward across the catalog adapter refactor and the unused optional Rust edition argument; native checks and the default compiler invocation are unchanged."
+        }
+      },
+      "support_files": {
+        "support/rust-library-check.sh": "studio-check.sh"
+      }
+    },
+    {
+      "id": "go-integer-overflow",
+      "language": "Go",
+      "license": "MIT",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/tidwall/gjson",
+        "commit": "6ac9851f5247bff94b0df2262ea60096fc0afb83",
+        "fix_commit": "eaae8c63338d6d71ea606b788243ca1c5b39a068",
+        "reference": "https://github.com/tidwall/gjson/commit/eaae8c63338d6d71ea606b788243ca1c5b39a068",
+        "adaptation": "Visible regression overlay; hidden checks from the upstream fix commit."
+      },
+      "verify": "go test -run TestStudioRegression .",
+      "grade": {
+        "program": "go",
+        "args": [
+          "test",
+          "./..."
+        ],
+        "files": {
+          "gjson_test.go": "gjson_test.go"
+        }
+      },
+      "baseline": {
+        "validated_task_fingerprint": "ddf8b8cf932791f0f84fd4b73861e87371c956a49d3c95ac2e7926f955d53269",
+        "rough": true,
+        "model": "claude-haiku-5-5",
+        "trials": 4,
+        "passed": 2,
+        "pass_rate": 0.5,
+        "runs": [
+          {
+            "trial": 1,
+            "cost_usd": 0.030395094999999997,
+            "known_cost_usd": 0.030395094999999997,
+            "wall_s": 218.768,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": false,
+            "provider_calls": 25,
+            "fixture_sha256": "30c95676a5a2dea4ed8f2a8be5ee6ade3f9a7e7437ad4e2a9352397eb53877fa",
+            "recorded_model_calls": 25,
+            "payload_redactions": 22,
+            "prepared_tree_sha1": "81bc64a7e31ce838be6670f24d25df24a1d60c9b",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 2,
+            "cost_usd": 0.019126344999999996,
+            "known_cost_usd": 0.019126344999999996,
+            "wall_s": 179.292,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": true,
+            "provider_calls": 15,
+            "fixture_sha256": "30c95676a5a2dea4ed8f2a8be5ee6ade3f9a7e7437ad4e2a9352397eb53877fa",
+            "recorded_model_calls": 15,
+            "payload_redactions": 8,
+            "prepared_tree_sha1": "81bc64a7e31ce838be6670f24d25df24a1d60c9b",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 3,
+            "cost_usd": 0.022223695,
+            "known_cost_usd": 0.022223695,
+            "wall_s": 266.932,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": true,
+            "provider_calls": 18,
+            "fixture_sha256": "30c95676a5a2dea4ed8f2a8be5ee6ade3f9a7e7437ad4e2a9352397eb53877fa",
+            "recorded_model_calls": 18,
+            "payload_redactions": 8,
+            "prepared_tree_sha1": "81bc64a7e31ce838be6670f24d25df24a1d60c9b",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 4,
+            "cost_usd": 0.022234610000000002,
+            "known_cost_usd": 0.022234610000000002,
+            "wall_s": 302.466,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "6800644cc33e6edaea0a6c6ef26fbcb668af05498ab51875c2c865ddc6e62555",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": false,
+            "provider_calls": 19,
+            "fixture_sha256": "30c95676a5a2dea4ed8f2a8be5ee6ade3f9a7e7437ad4e2a9352397eb53877fa",
+            "recorded_model_calls": 19,
+            "payload_redactions": 11,
+            "prepared_tree_sha1": "81bc64a7e31ce838be6670f24d25df24a1d60c9b",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          }
+        ],
+        "recording": {
+          "tapes_screened": 5,
+          "redacted_tapes": 5,
+          "redaction_events": 57,
+          "branch_blocked": true
+        },
+        "excluded_runs": [],
+        "provenance": {
+          "binary_sha256": "d438d5f4a7715b5acbb43a79a8fa6cf85f75df4e0d51d3104cdd2d15a8327bd5",
+          "runtime_version": "burin-tui v0.2.16 cd1ad9e-dirty (harn v0.10.190@3e034185a9e4)",
+          "recording": "Private Studio artifacts; re-record locally to branch.",
+          "note": "Four separate screening runs with isolated project workspaces. Early runs did not capture full task fingerprints; their task assets and prepared source trees were retained. Evidence carries forward across the catalog adapter refactor and the unused optional Rust edition argument; native checks and the default compiler invocation are unchanged."
+        }
+      }
+    },
+    {
+      "id": "py-function-signatures",
+      "language": "Python",
+      "license": "BSD-3-Clause",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/mahmoud/boltons",
+        "commit": "95119027207b61692ab85edf16ccdf7def0db5e3",
+        "fix_commit": "37ba6b2a3adde5795dee9195b255a4cb1d342a7b",
+        "reference": "https://github.com/mahmoud/boltons/commit/37ba6b2a3adde5795dee9195b255a4cb1d342a7b",
+        "adaptation": "Visible regression overlay; hidden checks from the upstream fix commit."
+      },
+      "verify": "python3 regression.py",
+      "grade": {
+        "program": "uv",
+        "args": [
+          "run",
+          "--no-project",
+          "--with",
+          "pytest==9.0.2",
+          "python",
+          "-m",
+          "pytest",
+          "-q",
+          "tests/test_funcutils_fb_py3.py"
+        ],
+        "files": {
+          "tests/test_funcutils_fb_py3.py": "tests/test_funcutils_fb_py3.py"
+        }
+      },
+      "baseline": {
+        "validated_task_fingerprint": "9ac4bd9b77e78c268eef25dcc319e4b054c4d8603408948bed245e32b4809ee6",
+        "rough": true,
+        "model": "claude-haiku-5-5",
+        "trials": 4,
+        "passed": 3,
+        "pass_rate": 0.75,
+        "runs": [
+          {
+            "trial": 1,
+            "cost_usd": 0.02251888,
+            "known_cost_usd": 0.02251888,
+            "wall_s": 161.143,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "9ac4bd9b77e78c268eef25dcc319e4b054c4d8603408948bed245e32b4809ee6",
+            "passed": true,
+            "provider_calls": 15,
+            "fixture_sha256": "3c80d95e2daafa75e1a5fec1f62145f6a053d68769a6b223fdc6f137d0ab1575",
+            "recorded_model_calls": 15,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "7b1fef0aa7a0572078f6a1c9d780a3ad9fa23251",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 2,
+            "cost_usd": 0.026101764999999996,
+            "known_cost_usd": 0.026101764999999996,
+            "wall_s": 148.876,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "9ac4bd9b77e78c268eef25dcc319e4b054c4d8603408948bed245e32b4809ee6",
+            "passed": true,
+            "provider_calls": 18,
+            "fixture_sha256": "3c80d95e2daafa75e1a5fec1f62145f6a053d68769a6b223fdc6f137d0ab1575",
+            "recorded_model_calls": 18,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "7b1fef0aa7a0572078f6a1c9d780a3ad9fa23251",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 3,
+            "cost_usd": 0.026951419999999997,
+            "known_cost_usd": 0.026951419999999997,
+            "wall_s": 154.331,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "9ac4bd9b77e78c268eef25dcc319e4b054c4d8603408948bed245e32b4809ee6",
+            "passed": true,
+            "provider_calls": 18,
+            "fixture_sha256": "3c80d95e2daafa75e1a5fec1f62145f6a053d68769a6b223fdc6f137d0ab1575",
+            "recorded_model_calls": 18,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "7b1fef0aa7a0572078f6a1c9d780a3ad9fa23251",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 4,
+            "cost_usd": 0.025814630000000005,
+            "known_cost_usd": 0.025814630000000005,
+            "wall_s": 147.405,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "9ac4bd9b77e78c268eef25dcc319e4b054c4d8603408948bed245e32b4809ee6",
+            "passed": false,
+            "provider_calls": 19,
+            "fixture_sha256": "3c80d95e2daafa75e1a5fec1f62145f6a053d68769a6b223fdc6f137d0ab1575",
+            "recorded_model_calls": 19,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "7b1fef0aa7a0572078f6a1c9d780a3ad9fa23251",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          }
+        ],
+        "recording": {
+          "tapes_screened": 4,
+          "redacted_tapes": 0,
+          "redaction_events": 0,
+          "branch_blocked": false
+        },
+        "excluded_runs": [],
+        "provenance": {
+          "binary_sha256": "d438d5f4a7715b5acbb43a79a8fa6cf85f75df4e0d51d3104cdd2d15a8327bd5",
+          "runtime_version": "burin-tui v0.2.16 cd1ad9e-dirty (harn v0.10.190@3e034185a9e4)",
+          "recording": "Private Studio artifacts; re-record locally to branch.",
+          "note": "Four separate screening runs with isolated project workspaces; full task fingerprints captured for every run."
+        }
+      }
+    },
+    {
+      "id": "py-iterator-utils",
+      "language": "Python",
+      "license": "BSD-3-Clause",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/mahmoud/boltons",
+        "commit": "37ba6b2a3adde5795dee9195b255a4cb1d342a7b",
+        "fix_commit": "6270b5e35ed902859df6188970eec5bee5ab73d1",
+        "reference": "https://github.com/mahmoud/boltons/commit/6270b5e35ed902859df6188970eec5bee5ab73d1",
+        "adaptation": "Visible regression overlay; hidden checks from the upstream fix commit."
+      },
+      "verify": "python3 regression.py",
+      "grade": {
+        "program": "uv",
+        "args": [
+          "run",
+          "--no-project",
+          "--with",
+          "pytest==9.0.2",
+          "python",
+          "-m",
+          "pytest",
+          "-q",
+          "tests/test_iterutils.py",
+          "-k",
+          "not chunked_filter"
+        ],
+        "files": {
+          "tests/test_iterutils.py": "tests/test_iterutils.py"
+        }
+      },
+      "baseline": {
+        "validated_task_fingerprint": "889c2e5b570f34cb52ff4b555e1379f2ef3e6fa07ee8963b9d82ba3508983bf2",
+        "rough": true,
+        "model": "claude-haiku-5-5",
+        "trials": 4,
+        "passed": 3,
+        "pass_rate": 0.75,
+        "runs": [
+          {
+            "trial": 1,
+            "cost_usd": 0.03881875,
+            "known_cost_usd": 0.03881875,
+            "wall_s": 334.54,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "889c2e5b570f34cb52ff4b555e1379f2ef3e6fa07ee8963b9d82ba3508983bf2",
+            "passed": true,
+            "provider_calls": 25,
+            "fixture_sha256": "dc27f656d238ebd4e413f0de91f73d0de1397f3f9597868a9715156ecc9d12db",
+            "recorded_model_calls": 25,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "81847cd01d0f5e642d2f63a2d81c2cd882515b59",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 2,
+            "cost_usd": 0.02836335,
+            "known_cost_usd": 0.02836335,
+            "wall_s": 267.506,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "889c2e5b570f34cb52ff4b555e1379f2ef3e6fa07ee8963b9d82ba3508983bf2",
+            "passed": true,
+            "provider_calls": 18,
+            "fixture_sha256": "dc27f656d238ebd4e413f0de91f73d0de1397f3f9597868a9715156ecc9d12db",
+            "recorded_model_calls": 18,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "81847cd01d0f5e642d2f63a2d81c2cd882515b59",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 3,
+            "cost_usd": 0.029730704999999996,
+            "known_cost_usd": 0.029730704999999996,
+            "wall_s": 325.566,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "889c2e5b570f34cb52ff4b555e1379f2ef3e6fa07ee8963b9d82ba3508983bf2",
+            "passed": false,
+            "provider_calls": 18,
+            "fixture_sha256": "dc27f656d238ebd4e413f0de91f73d0de1397f3f9597868a9715156ecc9d12db",
+            "recorded_model_calls": 18,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "81847cd01d0f5e642d2f63a2d81c2cd882515b59",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 4,
+            "cost_usd": 0.03170463999999999,
+            "known_cost_usd": 0.03170463999999999,
+            "wall_s": 242.048,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "889c2e5b570f34cb52ff4b555e1379f2ef3e6fa07ee8963b9d82ba3508983bf2",
+            "passed": true,
+            "provider_calls": 21,
+            "fixture_sha256": "dc27f656d238ebd4e413f0de91f73d0de1397f3f9597868a9715156ecc9d12db",
+            "recorded_model_calls": 21,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "81847cd01d0f5e642d2f63a2d81c2cd882515b59",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          }
+        ],
+        "recording": {
+          "tapes_screened": 4,
+          "redacted_tapes": 0,
+          "redaction_events": 0,
+          "branch_blocked": false
+        },
+        "excluded_runs": [],
+        "provenance": {
+          "binary_sha256": "d438d5f4a7715b5acbb43a79a8fa6cf85f75df4e0d51d3104cdd2d15a8327bd5",
+          "runtime_version": "burin-tui v0.2.16 cd1ad9e-dirty (harn v0.10.190@3e034185a9e4)",
+          "recording": "Private Studio artifacts; re-record locally to branch.",
+          "note": "Four separate screening runs with isolated project workspaces; full task fingerprints captured for every run."
+        }
+      }
+    },
+    {
+      "id": "py-spooled-files",
+      "language": "Python",
+      "license": "BSD-3-Clause",
+      "calibration_revision": 2,
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/mahmoud/boltons",
+        "commit": "f898d8f81aa85a3a7c3b187b5d45b329bc471a72",
+        "fix_commit": "d885f05e98bc327230cbc95f4ac676ee73668b89",
+        "reference": "https://github.com/mahmoud/boltons/commit/d885f05e98bc327230cbc95f4ac676ee73668b89",
+        "adaptation": "Visible regression overlay; hidden checks from the upstream fix commit."
+      },
+      "verify": "python3 regression.py",
+      "grade": {
+        "program": "uv",
+        "args": [
+          "run",
+          "--no-project",
+          "--with",
+          "pytest==9.0.2",
+          "python",
+          "-m",
+          "pytest",
+          "-q",
+          "tests/test_ioutils.py"
+        ],
+        "files": {
+          "tests/test_ioutils.py": "tests/test_ioutils.py"
+        }
+      },
+      "baseline": {
+        "validated_task_fingerprint": "b651e03a3c84c980eb22c9bf8ee75c63be3458e65f66f436e9e916bde2398434",
+        "rough": true,
+        "model": "claude-haiku-5-5",
+        "trials": 4,
+        "passed": 2,
+        "pass_rate": 0.5,
+        "runs": [
+          {
+            "trial": 1,
+            "cost_usd": 0.030043589999999995,
+            "known_cost_usd": 0.030043589999999995,
+            "wall_s": 269.399,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": false,
+            "provider_calls": 21,
+            "fixture_sha256": "a27f7febad922c7b77246a75bbe52bbe48d2debf393db2e8ae3bcbf2066be22c",
+            "recorded_model_calls": 21,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "aa218630bdd522f4f3c8e03ea220e0649a21bded",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 2,
+            "cost_usd": 0.035424385,
+            "known_cost_usd": 0.035424385,
+            "wall_s": 269.733,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": false,
+            "provider_calls": 24,
+            "fixture_sha256": "a27f7febad922c7b77246a75bbe52bbe48d2debf393db2e8ae3bcbf2066be22c",
+            "recorded_model_calls": 24,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "aa218630bdd522f4f3c8e03ea220e0649a21bded",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 3,
+            "cost_usd": null,
+            "known_cost_usd": 0.027211785,
+            "wall_s": 232.925,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": true,
+            "provider_calls": 14,
+            "fixture_sha256": "a27f7febad922c7b77246a75bbe52bbe48d2debf393db2e8ae3bcbf2066be22c",
+            "recorded_model_calls": 13,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "aa218630bdd522f4f3c8e03ea220e0649a21bded",
+            "support_sha256": {},
+            "terminal_kind": "natural",
+            "cost_note": "Unknown total; known_cost_usd is a reported lower bound."
+          },
+          {
+            "trial": 4,
+            "cost_usd": 0.039378514999999996,
+            "known_cost_usd": 0.039378514999999996,
+            "wall_s": 308.864,
+            "end_reason": "incomplete",
+            "exit_code": 1,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": null,
+            "passed": true,
+            "provider_calls": 21,
+            "fixture_sha256": "a27f7febad922c7b77246a75bbe52bbe48d2debf393db2e8ae3bcbf2066be22c",
+            "recorded_model_calls": 21,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "aa218630bdd522f4f3c8e03ea220e0649a21bded",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          }
+        ],
+        "recording": {
+          "tapes_screened": 5,
+          "redacted_tapes": 0,
+          "redaction_events": 0,
+          "branch_blocked": false
+        },
+        "excluded_runs": [],
+        "provenance": {
+          "binary_sha256": "d438d5f4a7715b5acbb43a79a8fa6cf85f75df4e0d51d3104cdd2d15a8327bd5",
+          "runtime_version": "burin-tui v0.2.16 cd1ad9e-dirty (harn v0.10.190@3e034185a9e4)",
+          "recording": "Private Studio artifacts; re-record locally to branch.",
+          "note": "Four separate screening runs with isolated project workspaces. Early runs did not capture full task fingerprints; their task assets and prepared source trees were retained. Evidence carries forward across the catalog adapter refactor and the unused optional Rust edition argument; native checks and the default compiler invocation are unchanged."
+        }
+      }
+    },
+    {
+      "id": "py-url-navigation",
+      "language": "Python",
+      "license": "BSD-3-Clause",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/mahmoud/boltons",
+        "commit": "1e6c79503e0926a64618b840d009aab58e176abb",
+        "fix_commit": "95119027207b61692ab85edf16ccdf7def0db5e3",
+        "reference": "https://github.com/mahmoud/boltons/commit/95119027207b61692ab85edf16ccdf7def0db5e3",
+        "adaptation": "Visible regression overlay; hidden checks from the upstream fix commit."
+      },
+      "verify": "python3 regression.py",
+      "grade": {
+        "program": "uv",
+        "args": [
+          "run",
+          "--no-project",
+          "--with",
+          "pytest==9.0.2",
+          "python",
+          "-m",
+          "pytest",
+          "-q",
+          "tests/test_urlutils.py"
+        ],
+        "files": {
+          "tests/test_urlutils.py": "tests/test_urlutils.py"
+        }
+      },
+      "baseline": {
+        "validated_task_fingerprint": "7252d7181fb3870fca98e7d59fc6d8006286756309c2a012267a9a68e867b2f7",
+        "rough": true,
+        "model": "claude-haiku-5-5",
+        "trials": 4,
+        "passed": 2,
+        "pass_rate": 0.5,
+        "runs": [
+          {
+            "trial": 1,
+            "cost_usd": 0.020707055000000005,
+            "known_cost_usd": 0.020707055000000005,
+            "wall_s": 164.648,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "7252d7181fb3870fca98e7d59fc6d8006286756309c2a012267a9a68e867b2f7",
+            "passed": true,
+            "provider_calls": 14,
+            "fixture_sha256": "4e5f0556fad797dd6f3b62b36745374aff88714c51a3af9ea6012bbfc6c0ab64",
+            "recorded_model_calls": 14,
+            "payload_redactions": 29,
+            "prepared_tree_sha1": "2fda5c3ff4768e100746ca131668a92e1895671c",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 2,
+            "cost_usd": 0.019042405000000002,
+            "known_cost_usd": 0.019042405000000002,
+            "wall_s": 194.437,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "7252d7181fb3870fca98e7d59fc6d8006286756309c2a012267a9a68e867b2f7",
+            "passed": false,
+            "provider_calls": 14,
+            "fixture_sha256": "4e5f0556fad797dd6f3b62b36745374aff88714c51a3af9ea6012bbfc6c0ab64",
+            "recorded_model_calls": 14,
+            "payload_redactions": 26,
+            "prepared_tree_sha1": "2fda5c3ff4768e100746ca131668a92e1895671c",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 3,
+            "cost_usd": 0.007042015,
+            "known_cost_usd": 0.007042015,
+            "wall_s": 43.531,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "7252d7181fb3870fca98e7d59fc6d8006286756309c2a012267a9a68e867b2f7",
+            "passed": false,
+            "provider_calls": 5,
+            "fixture_sha256": "4e5f0556fad797dd6f3b62b36745374aff88714c51a3af9ea6012bbfc6c0ab64",
+            "recorded_model_calls": 5,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "2fda5c3ff4768e100746ca131668a92e1895671c",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 4,
+            "cost_usd": 0.020933035,
+            "known_cost_usd": 0.020933035,
+            "wall_s": 189.767,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "7252d7181fb3870fca98e7d59fc6d8006286756309c2a012267a9a68e867b2f7",
+            "passed": true,
+            "provider_calls": 16,
+            "fixture_sha256": "4e5f0556fad797dd6f3b62b36745374aff88714c51a3af9ea6012bbfc6c0ab64",
+            "recorded_model_calls": 16,
+            "payload_redactions": 30,
+            "prepared_tree_sha1": "2fda5c3ff4768e100746ca131668a92e1895671c",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          }
+        ],
+        "recording": {
+          "tapes_screened": 4,
+          "redacted_tapes": 3,
+          "redaction_events": 85,
+          "branch_blocked": true
+        },
+        "excluded_runs": [],
+        "provenance": {
+          "binary_sha256": "d438d5f4a7715b5acbb43a79a8fa6cf85f75df4e0d51d3104cdd2d15a8327bd5",
+          "runtime_version": "burin-tui v0.2.16 cd1ad9e-dirty (harn v0.10.190@3e034185a9e4)",
+          "recording": "Private Studio artifacts; re-record locally to branch.",
+          "note": "Four separate screening runs with isolated project workspaces; full task fingerprints captured for every run."
+        }
+      }
+    },
+    {
+      "id": "ts-conditional-selection",
+      "language": "TypeScript",
+      "license": "MIT OR CC0-1.0",
+      "source": {
+        "kind": "git",
+        "url": "https://github.com/sindresorhus/type-fest",
+        "commit": "b4fd7ce9c3b90a80c9add97204c27b6a63d6160e",
+        "fix_commit": "a4d8453b417519b0e894472756284e90fee12019",
+        "reference": "https://github.com/sindresorhus/type-fest/commit/a4d8453b417519b0e894472756284e90fee12019",
+        "adaptation": "Visible regression overlay; hidden checks from the upstream fix commit."
+      },
+      "verify": "npm install --ignore-scripts --no-audit --no-fund --package-lock=false && npx --no-install tsd --files studio.test-d.ts",
+      "grade": {
+        "program": "sh",
+        "args": [
+          "-c",
+          "npm install --ignore-scripts --no-audit --no-fund --package-lock=false && npx --no-install tsd --files \"studio-hidden/**/*.ts\""
+        ],
+        "files": {
+          "test-d/conditional-pick-deep.ts": "studio-hidden/conditional-pick-deep.ts"
+        }
+      },
+      "baseline": {
+        "validated_task_fingerprint": "cf8bb6f90513fa744c4fcbff5f7b194a7b6a9aeb370db6cf4cf3a7b25a036fbf",
+        "rough": true,
+        "model": "claude-haiku-5-5",
+        "trials": 4,
+        "passed": 1,
+        "pass_rate": 0.25,
+        "runs": [
+          {
+            "trial": 1,
+            "cost_usd": 0.027710175,
+            "known_cost_usd": 0.027710175,
+            "wall_s": 349.694,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "cf8bb6f90513fa744c4fcbff5f7b194a7b6a9aeb370db6cf4cf3a7b25a036fbf",
+            "passed": false,
+            "provider_calls": 18,
+            "fixture_sha256": "a395aa1d586a2406a67b942d2aee02df1d32f6d33fc009231e90c898ba8a711d",
+            "recorded_model_calls": 18,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "4679fdd486e436db3b96eb8e598524a3a38e75ce",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 2,
+            "cost_usd": 0.02822515,
+            "known_cost_usd": 0.02822515,
+            "wall_s": 259.126,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "cf8bb6f90513fa744c4fcbff5f7b194a7b6a9aeb370db6cf4cf3a7b25a036fbf",
+            "passed": true,
+            "provider_calls": 18,
+            "fixture_sha256": "a395aa1d586a2406a67b942d2aee02df1d32f6d33fc009231e90c898ba8a711d",
+            "recorded_model_calls": 18,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "4679fdd486e436db3b96eb8e598524a3a38e75ce",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 3,
+            "cost_usd": 0.028976335,
+            "known_cost_usd": 0.028976335,
+            "wall_s": 332.43,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "cf8bb6f90513fa744c4fcbff5f7b194a7b6a9aeb370db6cf4cf3a7b25a036fbf",
+            "passed": false,
+            "provider_calls": 21,
+            "fixture_sha256": "a395aa1d586a2406a67b942d2aee02df1d32f6d33fc009231e90c898ba8a711d",
+            "recorded_model_calls": 21,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "4679fdd486e436db3b96eb8e598524a3a38e75ce",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          },
+          {
+            "trial": 4,
+            "cost_usd": 0.03542787,
+            "known_cost_usd": 0.03542787,
+            "wall_s": 542.163,
+            "end_reason": "completed",
+            "exit_code": 0,
+            "grader_sha256": "7d92f835bef6cf61e2d749a11260485332701d9d559d80c985c5673b1c4ebb3c",
+            "pipeline_sha256": "3bcc34052c32981794d9ceaa18a184ab659311d5edee99f559189a82918b3c2d",
+            "task_fingerprint": "cf8bb6f90513fa744c4fcbff5f7b194a7b6a9aeb370db6cf4cf3a7b25a036fbf",
+            "passed": false,
+            "provider_calls": 20,
+            "fixture_sha256": "a395aa1d586a2406a67b942d2aee02df1d32f6d33fc009231e90c898ba8a711d",
+            "recorded_model_calls": 20,
+            "payload_redactions": 0,
+            "prepared_tree_sha1": "4679fdd486e436db3b96eb8e598524a3a38e75ce",
+            "support_sha256": {},
+            "terminal_kind": "natural"
+          }
+        ],
+        "recording": {
+          "tapes_screened": 4,
+          "redacted_tapes": 0,
+          "redaction_events": 0,
+          "branch_blocked": false
+        },
+        "excluded_runs": [],
+        "provenance": {
+          "binary_sha256": "d438d5f4a7715b5acbb43a79a8fa6cf85f75df4e0d51d3104cdd2d15a8327bd5",
+          "runtime_version": "burin-tui v0.2.16 cd1ad9e-dirty (harn v0.10.190@3e034185a9e4)",
+          "recording": "Private Studio artifacts; re-record locally to branch.",
+          "note": "Four separate screening runs with isolated project workspaces; full task fingerprints captured for every run."
+        }
+      }
+    }
+  ]
+}

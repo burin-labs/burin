@@ -1,0 +1,66 @@
+import {
+  host_codeindex_deps_get,
+  host_codeindex_id_to_path,
+  host_codeindex_path_to_id,
+} from "./codeindex"
+import { host_lsp_diagnostics } from "./lsp"
+
+/** Fetch and format LSP diagnostics for a file path. */
+pub fn format_diagnostics(path: string) -> string {
+  const result = host_lsp_diagnostics(path)
+  if !result.available || len(result.diagnostics) == 0 {
+    return "No diagnostics available for ${path}. LSP may not be running in this environment. Use `run()` with the verification command to check for compilation errors instead."
+  }
+  let lines: list = [
+    "${path}: ${to_string(result.error_count)} error(s), ${to_string(result.warning_count)} warning(s)",
+  ]
+  let shown_errors: int = 0
+  let shown_warnings: int = 0
+  for diagnostic in result.diagnostics {
+    const severity = diagnostic.severity_label
+    if severity == "ERROR" && shown_errors < 10 {
+      lines = lines + ["  L${to_string(diagnostic.line)} ${severity}: ${diagnostic.message}"]
+      shown_errors = shown_errors + 1
+    } else if severity == "WARNING" && shown_warnings < 5 {
+      lines = lines + ["  L${to_string(diagnostic.line)} ${severity}: ${diagnostic.message}"]
+      shown_warnings = shown_warnings + 1
+    }
+  }
+  if result.error_count > 0 {
+    lines = lines + ["-> Fix the errors above, then re-run verification."]
+  }
+  return join(lines, "\n")
+}
+
+/** Format a file's reverse or forward dependency edge list. */
+pub fn format_callers(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  path: string,
+  direction: string?,
+  max_results: int?,
+) -> string {
+  const dir = direction ?? "importers"
+  const id = host_codeindex_path_to_id(harness, path ?? "")
+  if id == nil {
+    return "File not found in index: ${path ?? ""}"
+  }
+  const ids = host_codeindex_deps_get(harness.code_index, id, dir)
+  if (ids.count ?? 0) == 0 {
+    return dir == "importers" ? "No files import ${path}." : "${path} has no resolved imports."
+  }
+  const limit = max_results ?? 50
+  let lines_out: list = []
+  let count: int = 0
+  for fid in ids {
+    if count >= limit {
+      break
+    }
+    const resolved = host_codeindex_id_to_path(harness.code_index, fid)
+    if resolved {
+      lines_out = lines_out + [resolved]
+      count = count + 1
+    }
+  }
+  const label = dir == "importers" ? "Files importing ${path}:" : "Files imported by ${path}:"
+  return "${label}\n${lines_out.join("\n")}"
+}

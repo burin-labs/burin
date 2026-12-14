@@ -1,0 +1,1023 @@
+import { ast_parse_errors } from "std/ast"
+// Native AST analysis is shared across hosts; Burin commits rewrites through workspace writes.
+import {
+  SchemaContract,
+  schema_contract,
+  schema_contract_check,
+  validation_issue,
+  validation_rule,
+} from "std/schema"
+pub import "../types/ast"
+import { as_dict, as_list } from "../types/coerce"
+import {
+  host_read_text,
+  host_resolve_workspace_path,
+  host_workspace_file_exists,
+  host_write_file,
+} from "./workspace"
+
+/** Strip a leading dot from a file extension, lowercasing it. */
+fn ext_for_path(path: string) -> string {
+  const raw = extname(path)
+  const stripped = if raw.starts_with(".") {
+    raw[1:]
+  } else {
+    raw
+  }
+  return lowercase(stripped)
+}
+
+/**
+ * Resolve a file path to the absolute, project-root-anchored form the
+ * `hostlib_ast_*` builtins must read.
+ *
+ * The builtins read the file off disk themselves (in Rust, via
+ * `std::fs::read`), which resolves a RELATIVE path against the OS process
+ * cwd — and on the headless eval surface that cwd is the runner's launch
+ * directory, NOT the project root. So a project-root-relative path like
+ * `crates/foo/src/parser.rs` (the form `look` and the code index use) fails to
+ * read. Anchoring to the project root (the same contract `host_read_text` and
+ * `look` apply)
+ * makes the in-process AST builtins read the real file uniformly across the
+ * IDE, TUI, and headless eval host. Absolute paths and "" pass through.
+ */
+fn ast_resolve_path(harness: Harness, path: string) -> string {
+  return host_resolve_workspace_path(harness, path)
+}
+
+/**
+ * Build the only honest parser state available when neither the in-process
+ * hostlib nor the embedding host produced a receipt. Empty AST collections
+ * remain non-evidence until a producer returns verified coverage.
+ */
+fn unavailable_parser_health(
+  operation: AstParserHealthOperation,
+  language: string = "",
+) -> AstParserHealth {
+  return {
+    schema_version: 1,
+    operation: operation,
+    grammar: {
+      language: if language {
+        language
+      } else {
+        nil
+      },
+      package: nil,
+      runtime_version: "",
+      abi_version: nil,
+      enabled_features: [],
+    },
+    corpus: {schema_version: 1, digest: "", fitness: "unavailable", authority: nil},
+    source: {observation: "not_observed", authority: nil},
+    support: "unsupported",
+    coverage: "unavailable",
+  }
+}
+
+fn ast_parser_health_contract() -> SchemaContract<AstParserHealth> {
+  return schema_contract(schema_of(AstParserHealth), [])
+}
+
+fn unavailable_ast_symbols(path: string) -> AstSymbolsResult {
+  const symbols: list<AstSymbol> = []
+  return {path: path, language: ext_for_path(path), symbols: symbols}
+}
+
+fn normalized_ast_symbol(value: unknown) -> AstSymbol? {
+  if type_of(value) != "dict" {
+    return nil
+  }
+  const raw = as_dict(value)
+  const name = raw.name
+  const kind = raw.kind
+  const signature = raw.signature
+  const start_row = raw.start_row
+  const end_row = raw.end_row
+  if type_of(name) != "string" || type_of(kind) != "string"
+    || type_of(signature) != "string"
+    || type_of(start_row) != "int"
+    || type_of(end_row) != "int"
+    || trim(name) == ""
+    || trim(kind) == ""
+    || start_row < 0
+    || end_row < start_row {
+    return nil
+  }
+  return {name: name, kind: kind, signature: signature, start_row: start_row, end_row: end_row}
+}
+
+fn ast_symbol_rows(result: AstSymbolsResult) -> list<ValidationIssue> {
+  for symbol in result.symbols {
+    const row_span_is_valid = symbol.end_row >= symbol.start_row
+    if trim(symbol.name) == "" || trim(symbol.kind) == "" || symbol.start_row < 0
+      || !row_span_is_valid {
+      return [
+        validation_issue(
+          "ast.symbols.row_invalid",
+          "each symbol needs a name, kind, and non-backwards zero-based row span",
+          "symbols",
+        ),
+      ]
+    }
+  }
+  return []
+}
+
+/** Validate the complete flat symbol result once before direct consumers see it. */
+pub fn ast_symbols_result_contract() -> SchemaContract<AstSymbolsResult> {
+  const rows_are_valid = validation_rule(
+    "ast_symbols_result_rows_valid",
+    fn(result: AstSymbolsResult) -> list<ValidationIssue> { return ast_symbol_rows(result) },
+  )
+  return schema_contract(schema_of(AstSymbolsResult), [rows_are_valid])
+}
+
+/**
+ * Normalize one raw native/legacy symbol result at the AST owner boundary.
+ * Malformed rows fail closed to an empty outline rather than asking scope,
+ * grounding, and verification consumers to infer field defaults themselves.
+ */
+pub fn normalize_ast_symbols_result(value: unknown, path: string) -> AstSymbolsResult {
+  if type_of(value) != "dict" {
+    return unavailable_ast_symbols(path)
+  }
+  const symbols = as_dict(value).symbols
+  if type_of(symbols) != "list" {
+    return unavailable_ast_symbols(path)
+  }
+  let normalized_symbols: list<AstSymbol> = []
+  for entry in as_list(symbols) {
+    const normalized = normalized_ast_symbol(entry)
+    guard normalized else {
+      return unavailable_ast_symbols(path)
+    }
+    normalized_symbols = normalized_symbols + [normalized]
+  }
+  const candidate: AstSymbolsResult = {
+    path: path,
+    language: ext_for_path(path),
+    symbols: normalized_symbols,
+  }
+  const checked = schema_contract_check(candidate, ast_symbols_result_contract())
+  if is_err(checked) {
+    return unavailable_ast_symbols(path)
+  }
+  return unwrap(checked)
+}
+
+fn unavailable_ast_imports() -> AstImportsResult {
+  return {supported: false, statements: []}
+}
+
+fn import_issues(result: AstImportsResult) -> list<ValidationIssue> {
+  if !result.supported && len(result.statements) > 0 {
+    return [
+      validation_issue(
+        "ast_imports_unsupported_has_statements",
+        "statements",
+        "an unsupported import extractor cannot report statements",
+      ),
+    ]
+  }
+  for statement in result.statements {
+    if !statement.text.trim() {
+      return [validation_issue("ast_import_text_empty", "statements", "import text is required")]
+    }
+    if statement.line < 0 {
+      return [
+        validation_issue(
+          "ast_import_line_negative",
+          "statements",
+          "import line cannot be negative",
+        ),
+      ]
+    }
+  }
+  return []
+}
+
+fn ast_imports_result_contract() -> SchemaContract<AstImportsResult> {
+  const rows_are_valid = validation_rule(
+    "ast_imports_result_valid",
+    fn(result: AstImportsResult) -> list<ValidationIssue> { return import_issues(result) },
+  )
+  return schema_contract(schema_of(AstImportsResult), [rows_are_valid])
+}
+
+/** Normalize native/legacy import rows once at the AST owner boundary. */
+pub fn normalize_ast_imports_result(value: unknown) -> AstImportsResult {
+  if type_of(value) != "dict" {
+    return unavailable_ast_imports()
+  }
+  const raw = as_dict(value)
+  if type_of(raw.supported) != "bool" || type_of(raw.statements) != "list" {
+    return unavailable_ast_imports()
+  }
+  let statements: list<AstImportStatement> = []
+  for statement_value in as_list(raw.statements) {
+    if type_of(statement_value) != "dict" {
+      return unavailable_ast_imports()
+    }
+    const row = as_dict(statement_value)
+    if type_of(row.text) != "string" || type_of(row.line) != "int" {
+      return unavailable_ast_imports()
+    }
+    statements = statements + [{text: row.text, line: row.line}]
+  }
+  const candidate: AstImportsResult = {supported: raw.supported, statements: statements}
+  const checked = schema_contract_check(candidate, ast_imports_result_contract())
+  if is_err(checked) {
+    return unavailable_ast_imports()
+  }
+  return unwrap(checked)
+}
+
+fn normalized_ast_function_body(value: unknown) -> AstFunctionBody? {
+  if type_of(value) != "dict" {
+    return nil
+  }
+  const raw = as_dict(value)
+  if type_of(raw.name) != "string"
+    || !raw.name.trim()
+    || type_of(raw.kind) != "string"
+    || type_of(raw.signature) != "string"
+    || type_of(raw.start_line) != "int"
+    || type_of(raw.end_line) != "int"
+    || type_of(raw.brace_based) != "bool"
+    || type_of(raw.body_isolated) != "bool"
+    || raw.start_line < 1
+    || raw.end_line < raw.start_line {
+    return nil
+  }
+  const body_text = raw.body_text ?? ""
+  const body_start_line = raw.body_start_line ?? 0
+  const body_end_line = raw.body_end_line ?? 0
+  if type_of(body_text) != "string"
+    || type_of(body_start_line) != "int"
+    || type_of(body_end_line) != "int" {
+    return nil
+  }
+  if raw.body_isolated
+    && (body_start_line < 1 || body_end_line < body_start_line) {
+    return nil
+  }
+  if !raw.body_isolated && (body_text != "" || body_start_line != 0 || body_end_line != 0) {
+    return nil
+  }
+  return {
+    name: raw.name,
+    kind: raw.kind,
+    signature: raw.signature,
+    start_line: raw.start_line,
+    end_line: raw.end_line,
+    brace_based: raw.brace_based,
+    body_text: body_text,
+    body_start_line: body_start_line,
+    body_end_line: body_end_line,
+    body_isolated: raw.body_isolated,
+  }
+}
+
+/** Normalize the complete Swift/hostlib body projection; one malformed row invalidates the set. */
+pub fn normalize_ast_function_bodies(value: unknown) -> list<AstFunctionBody> {
+  if type_of(value) != "list" {
+    return []
+  }
+  let bodies: list<AstFunctionBody> = []
+  for body_value in as_list(value) {
+    const body = normalized_ast_function_body(body_value)
+    guard body else {
+      return []
+    }
+    bodies = bodies + [body]
+  }
+  return bodies
+}
+
+fn unavailable_ast_function_body(language: string) -> AstFunctionBodyResult {
+  return {found: false, body_text: "", start_line: 0, end_line: 0, brace_based: language != "py"}
+}
+
+/** Normalize a single body extraction into a complete result with no optional fields. */
+pub fn normalize_ast_function_body_result(
+  value: unknown,
+  language: string,
+) -> AstFunctionBodyResult {
+  if type_of(value) != "dict" {
+    return unavailable_ast_function_body(language)
+  }
+  const raw = as_dict(value)
+  if type_of(raw.found) != "bool" {
+    return unavailable_ast_function_body(language)
+  }
+  if !raw.found {
+    return unavailable_ast_function_body(language)
+  }
+  if type_of(raw.body_text) != "string"
+    || type_of(raw.start_line) != "int"
+    || type_of(raw.end_line) != "int"
+    || type_of(raw.brace_based) != "bool"
+    || raw.start_line < 1
+    || raw.end_line < raw.start_line {
+    return unavailable_ast_function_body(language)
+  }
+  return {
+    found: true,
+    body_text: raw.body_text,
+    start_line: raw.start_line,
+    end_line: raw.end_line,
+    brace_based: raw.brace_based,
+  }
+}
+
+fn normalized_operation_health(
+  value: unknown,
+  language: string,
+  operation: AstParserHealthOperation,
+) -> AstParserHealth {
+  const checked = schema_contract_check(value, ast_parser_health_contract())
+  if is_err(checked) {
+    return unavailable_parser_health(operation, language)
+  }
+  const health = unwrap(checked)
+  if health.operation != operation {
+    return unavailable_parser_health(operation, language)
+  }
+  return health
+}
+
+fn unavailable_ast_symbol_extraction(
+  language: string,
+  message: string = "",
+) -> AstSymbolExtractionResult {
+  return {
+    found: false,
+    text: "",
+    start_line: 0,
+    end_line: 0,
+    message: message,
+    health: unavailable_parser_health("search", language),
+  }
+}
+
+/** Normalize extraction success and parser authority together at the owner boundary. */
+pub fn normalize_ast_symbol_extraction_result(
+  value: unknown,
+  language: string,
+) -> AstSymbolExtractionResult {
+  if type_of(value) != "dict" {
+    return unavailable_ast_symbol_extraction(language)
+  }
+  const raw = as_dict(value)
+  if type_of(raw.found) != "bool" {
+    return unavailable_ast_symbol_extraction(language)
+  }
+  const message = if type_of(raw.message) == "string" {
+    raw.message
+  } else {
+    ""
+  }
+  const health = normalized_operation_health(raw.health, language, "search")
+  if !raw.found {
+    return {found: false, text: "", start_line: 0, end_line: 0, message: message, health: health}
+  }
+  if type_of(raw.text) != "string"
+    || type_of(raw.start_line) != "int"
+    || type_of(raw.end_line) != "int"
+    || raw.start_line < 1
+    || raw.end_line < raw.start_line
+    || health.coverage != "verified" {
+    return unavailable_ast_symbol_extraction(language)
+  }
+  return {
+    found: true,
+    text: raw.text,
+    start_line: raw.start_line,
+    end_line: raw.end_line,
+    message: "",
+    health: health,
+  }
+}
+
+fn unavailable_ast_symbol_mutation(language: string, message: string) -> AstSymbolMutationResult {
+  return {
+    success: false,
+    host_unavailable: true,
+    message: message,
+    health: unavailable_parser_health("safe_edit", language),
+  }
+}
+
+/** Normalize mutation success, availability, and parser authority as one contract. */
+pub fn normalize_ast_symbol_mutation_result(
+  value: unknown,
+  language: string,
+) -> AstSymbolMutationResult {
+  if type_of(value) != "dict" {
+    return unavailable_ast_symbol_mutation(language, "AST mutation host unavailable")
+  }
+  const raw = as_dict(value)
+  if type_of(raw.success) != "bool" || type_of(raw.message) != "string" {
+    return unavailable_ast_symbol_mutation(language, "AST mutation returned malformed data")
+  }
+  const host_unavailable = raw.host_unavailable ?? false
+  if type_of(host_unavailable) != "bool" {
+    return unavailable_ast_symbol_mutation(language, "AST mutation returned malformed data")
+  }
+  const health = normalized_operation_health(raw.health, language, "safe_edit")
+  if (raw.success && host_unavailable) || (raw.success && health.coverage != "verified") {
+    return unavailable_ast_symbol_mutation(language, "AST mutation returned crossed authority")
+  }
+  return {
+    success: raw.success,
+    host_unavailable: host_unavailable,
+    message: raw.message,
+    health: health,
+  }
+}
+
+fn parser_health_verified(result: dict) -> bool {
+  return (result?.health?.coverage ?? "") == "verified"
+}
+
+/** Return validated flat symbols from Harn's native hostlib AST surface. */
+pub fn host_ast_symbols(harness: Harness, path: string, kinds: list = []) -> AstSymbolsResult {
+  let args: dict = {path: ast_resolve_path(harness, path)}
+  if len(kinds ?? []) > 0 {
+    args = args + {kinds: kinds}
+  }
+  const result = try {
+    harness.ast.symbols(args)
+  } catch {
+    nil
+  }
+  return normalize_ast_symbols_result(result, path)
+}
+
+// File outline + per-symbol body extraction. Returns a list where each
+// entry carries outline info plus (when the extractor can isolate the
+// body) body text and body line range. Missing body text means the
+// symbol exists in the outline but the extractor could not isolate
+// it — typically a syntax error near the declaration. That signal is
+// how Harn distinguishes the three replace_function_body error cases.
+//
+/** Retrieve function bodies with outline info for a file via tree-sitter. */
+pub fn host_ast_function_bodies(harness: Harness, path: string) -> list<AstFunctionBody> {
+  const merged = try {
+    function_bodies_via_hostlib(harness, path)
+  } catch {
+    nil
+  }
+  return normalize_ast_function_bodies(merged ?? [])
+}
+
+/** Join the native symbol outline and named bodies into the edit dispatcher's projection. */
+fn function_bodies_via_hostlib(harness: Harness, path: string) -> list<AstFunctionBody> {
+  const source = host_read_text(harness, path)
+  guard source else {
+    return []
+  }
+  const ext = ext_for_path(path)
+  const brace_based = ext != "py"
+  const symbols = host_ast_symbols(harness, path).symbols
+  let names: list = []
+  for symbol in symbols {
+    const name = symbol.name
+    if name {
+      names = names + [name]
+    }
+  }
+  const bodies_result = if len(names) > 0 {
+    harness.ast.function_bodies({source: source, language: ext, names: names})
+  } else {
+    {bodies: {}}
+  }
+  const bodies_by_name = bodies_result?.bodies ?? {}
+  let items: list<AstFunctionBody> = []
+  for symbol in symbols {
+    const name = symbol.name
+    const start_row = symbol.start_row
+    const end_row = symbol.end_row
+    let entry: AstFunctionBody = {
+      name: name,
+      kind: symbol.kind,
+      signature: symbol.signature,
+      start_line: start_row + 1,
+      end_line: end_row + 1,
+      brace_based: brace_based,
+      body_text: "",
+      body_start_line: 0,
+      body_end_line: 0,
+      body_isolated: false,
+    }
+    const body = bodies_by_name[name]
+    if body != nil {
+      entry = {
+        name: entry.name,
+        kind: entry.kind,
+        signature: entry.signature,
+        start_line: entry.start_line,
+        end_line: entry.end_line,
+        brace_based: entry.brace_based,
+        body_text: body?.body_text ?? "",
+        body_start_line: body?.start_line ?? 0,
+        body_end_line: body?.end_line ?? 0,
+        body_isolated: true,
+      }
+    }
+    items = items + [entry]
+  }
+  return items
+}
+
+/** Run the body extractor over a caller-provided string (NOT a file). */
+pub fn host_ast_extract_function_body(
+  ast: HarnessAst,
+  content: string,
+  function_name: string,
+  language: string,
+) -> AstFunctionBodyResult {
+  const result = try {
+    extract_function_body_via_hostlib(ast, content, function_name, language)
+  } catch {
+    nil
+  }
+  return normalize_ast_function_body_result(result, language)
+}
+
+/**
+ * Shape the single-body hostlib builtin (`hostlib_ast_function_body`, which
+ * already carries a `found` flag) into the `{found, body_text, start_line,
+ * end_line, brace_based}` envelope the edit dispatcher consumes.
+ */
+fn extract_function_body_via_hostlib(
+  ast: HarnessAst,
+  content: string,
+  function_name: string,
+  language: string,
+) -> AstFunctionBodyResult {
+  guard content && function_name else {
+    return unavailable_ast_function_body(language)
+  }
+  const body = ast.function_body(
+    {source: content, function_name: function_name, language: language},
+  )
+  if !(body?.found ?? false) {
+    return unavailable_ast_function_body(language)
+  }
+  return {
+    found: true,
+    body_text: body?.body_text ?? "",
+    start_line: body?.start_line ?? 0,
+    end_line: body?.end_line ?? 0,
+    brace_based: language != "py",
+  }
+}
+
+/** Tree-sitter-backed import extraction for a file. */
+pub fn host_ast_imports(harness: Harness, path: string) -> AstImportsResult {
+  const resolved = ast_resolve_path(harness, path)
+  const result = try {
+    harness.ast.extract_imports({path: resolved})
+  } catch {
+    nil
+  }
+  return normalize_ast_imports_result(result)
+}
+
+/**
+ * Fuzzy "did you mean" suggestions for a missing symbol from the file outline.
+ *
+ * The hostlib has no standalone fuzzy-suggestion builtin (its mutation
+ * builtins already return `suggestions` on a `not_found` result, which is the
+ * primary headless recovery path). To keep this secondary enrichment alive on
+ * headless we derive candidates from the symbol outline and rank them by a
+ * shared-prefix / substring heuristic.
+ */
+pub fn host_ast_symbol_suggestions(
+  harness: Harness,
+  path: string,
+  query: string,
+  limit: int = 3,
+) -> list<string> {
+  const result = try {
+    symbol_suggestions_via_hostlib(harness, path, query, limit)
+  } catch {
+    nil
+  }
+  let suggestions: list<string> = []
+  for raw in result ?? [] {
+    const suggestion = to_string(raw ?? "").trim()
+    if suggestion {
+      suggestions = suggestions + [suggestion]
+    }
+  }
+  return suggestions
+}
+
+fn symbol_suggestions_via_hostlib(
+  harness: Harness,
+  path: string,
+  query: string,
+  limit: int,
+) -> list {
+  guard path && query else {
+    return []
+  }
+  const symbols = host_ast_symbols(harness, path).symbols
+  const needle = lowercase(query)
+  let scored: list = []
+  for symbol in symbols {
+    const name = symbol.name
+    if !name || name == query {
+      continue
+    }
+    const lname = lowercase(name)
+    const score = if lname == needle {
+      3
+    } else if lname.starts_with(needle) || needle.starts_with(lname) {
+      2
+    } else if lname.contains(needle) || needle.contains(lname) {
+      1
+    } else {
+      0
+    }
+    if score > 0 {
+      scored = scored + [{name: name, score: score}]
+    }
+  }
+  const ranked = scored.sorted_by({ a, b -> (b?.score ?? 0) - (a?.score ?? 0) })
+  let out: list = []
+  const cap = if limit > 0 {
+    limit
+  } else {
+    3
+  }
+  for entry in ranked {
+    if len(out) >= cap {
+      break
+    }
+    out = out + [entry?.name ?? ""]
+  }
+  return out
+}
+
+/** Remove a named symbol from a file via tree-sitter. */
+pub fn host_ast_remove_symbol(
+  harness: Harness,
+  path: string,
+  function_name: string,
+) -> AstSymbolMutationResult {
+  const result = try {
+    symbol_mutation_via_hostlib(
+      harness,
+      "remove",
+      path,
+      function_name,
+      "",
+      "Removed '${function_name}' from file",
+    )
+  } catch {
+    nil
+  }
+  return normalize_ast_symbol_mutation_result(result, ext_for_path(path))
+}
+
+/**
+ * Replace a named symbol's entire definition with caller-provided text.
+ *
+ * Native analysis returns rewritten source; workspace writes retain native effects.
+ * Unavailable analysis lets the dispatcher redirect to an exact-text patch.
+ */
+pub fn host_ast_replace_symbol(
+  harness: Harness,
+  path: string,
+  symbol_name: string,
+  new_text: string,
+) -> AstSymbolMutationResult {
+  const result = try {
+    symbol_mutation_via_hostlib(
+      harness,
+      "replace",
+      path,
+      symbol_name,
+      new_text,
+      "Replaced symbol '${symbol_name}' in file",
+    )
+  } catch {
+    nil
+  }
+  return normalize_ast_symbol_mutation_result(result, ext_for_path(path))
+}
+
+/**
+ * Drive the in-process `hostlib_ast_symbol_delete` / `hostlib_ast_symbol_replace`
+ * builtins: read the file, run the mutation (which returns rewritten
+ * source rather than touching disk), write the result back through
+ * `host_write_file` (so cache invalidation + edit markers fire), and shape the
+ * tagged-union `result` into the `{success, message}` envelope callers expect.
+ * `symbol_name` for `from_name` accepts the bare extension (e.g. `go`, `py`,
+ * `ts`, `rs`) directly, so no language canonicalization is needed for the
+ * common cases; unrecognized extensions produce an unavailable result.
+ */
+fn symbol_mutation_via_hostlib(
+  harness: Harness,
+  op: string,
+  path: string,
+  symbol_name: string,
+  new_text: string,
+  success_message: string,
+) -> AstSymbolMutationResult {
+  const ext = ext_for_path(path)
+  guard path && symbol_name else {
+    return {
+      success: false,
+      host_unavailable: false,
+      message: "missing path or symbol_name",
+      health: unavailable_parser_health("safe_edit", ext),
+    }
+  }
+  if op == "replace" && !new_text {
+    return {
+      success: false,
+      host_unavailable: false,
+      message: "missing new_text",
+      health: unavailable_parser_health("safe_edit", ext),
+    }
+  }
+  const exists = host_workspace_file_exists(harness, path)
+  guard exists else {
+    return {
+      success: false,
+      host_unavailable: false,
+      message: "File not found: ${path}",
+      health: unavailable_parser_health("safe_edit", ext),
+    }
+  }
+  const source = host_read_text(harness, path)
+  let args: dict = {source: source, language: ext, symbol_name: symbol_name}
+  if op == "replace" {
+    args = args + {new_text: new_text}
+  }
+  const result = if op == "replace" {
+    harness.ast.symbol_replace(args)
+  } else {
+    harness.ast.symbol_delete(args)
+  }
+  const kind = result?.result ?? ""
+  if kind == "removed" || kind == "replaced" {
+    if !parser_health_verified(result ?? {}) {
+      return {
+        success: false,
+        host_unavailable: false,
+        message: "Parser health is ${result?.health?.coverage ?? "unavailable"}; "
+          + "structural edits require verified coverage",
+        health: result?.health ?? unavailable_parser_health("safe_edit", ext),
+      }
+    }
+    const new_source = result?.source ?? ""
+    const write_result = host_write_file(harness, path, new_source, true)
+    if write_result.success {
+      return {
+        success: true,
+        host_unavailable: false,
+        message: success_message,
+        health: result?.health,
+      }
+    }
+    return {
+      success: false,
+      host_unavailable: false,
+      message: write_result.message,
+      health: result?.health,
+    }
+  }
+  return {
+    success: false,
+    host_unavailable: false,
+    message: symbol_failure_message(result),
+    health: result?.health ?? unavailable_parser_health("safe_edit", ext),
+  }
+}
+
+/** Render native mutation failures for transcripts and symbol-miss re-grounding. */
+fn symbol_failure_message(result: dict) -> string {
+  const kind = result?.result ?? ""
+  if kind == "not_found" {
+    const suggestions = result?.suggestions ?? []
+    if len(suggestions) > 0 {
+      return "Symbol not found. Did you mean: ${join(suggestions, ", ")}?"
+    }
+    return "Symbol not found"
+  }
+  if kind == "ambiguous" {
+    const count = result?.match_count ?? 0
+    return "Symbol matched ${to_string(count)} times — qualify the name with `Container.member`"
+  }
+  if kind == "unsupported_language" {
+    return "Unsupported language"
+  }
+  if kind == "syntax_error_after_edit" {
+    return "Edit introduced syntax errors: ${result?.details ?? ""}"
+  }
+  if kind == "parser_not_verified" {
+    return "Parser health is ${result?.health?.coverage ?? "unavailable"}; "
+      + "structural edits require verified coverage"
+  }
+  return "Symbol mutation failed"
+}
+
+/** Extract a named symbol's full text (preamble + signature + body) from a file. */
+pub fn host_ast_extract_symbol(
+  harness: Harness,
+  path: string,
+  symbol_name: string,
+) -> AstSymbolExtractionResult {
+  const result = try {
+    extract_symbol_via_hostlib(harness, path, symbol_name)
+  } catch {
+    nil
+  }
+  return normalize_ast_symbol_extraction_result(result, ext_for_path(path))
+}
+
+/**
+ * Shape the `hostlib_ast_symbol_extract` tagged-union (`extracted` /
+ * `not_found` / `ambiguous` / `unsupported_language`) into the
+ * `{found, text, start_line, end_line}` envelope the read tool consumes.
+ */
+fn extract_symbol_via_hostlib(
+  harness: Harness,
+  path: string,
+  symbol_name: string,
+) -> AstSymbolExtractionResult {
+  const ext = ext_for_path(path)
+  guard path && symbol_name else {
+    return {
+      found: false,
+      text: "",
+      start_line: 0,
+      end_line: 0,
+      message: "missing path or symbol_name",
+      health: unavailable_parser_health("search", ext),
+    }
+  }
+  const exists = host_workspace_file_exists(harness, path)
+  guard exists else {
+    return {
+      found: false,
+      text: "",
+      start_line: 0,
+      end_line: 0,
+      message: "File not found: ${path}",
+      health: unavailable_parser_health("search", ext),
+    }
+  }
+  const source = host_read_text(harness, path)
+  const result = harness.ast.symbol_extract(
+    {source: source, language: ext, symbol_name: symbol_name},
+  )
+  if (result?.result ?? "") == "extracted" {
+    return {
+      found: true,
+      text: result?.text ?? "",
+      start_line: result?.start_line ?? 0,
+      end_line: result?.end_line ?? 0,
+      message: "",
+      health: result?.health ?? unavailable_parser_health("search", ext),
+    }
+  }
+  return {
+    found: false,
+    text: "",
+    start_line: 0,
+    end_line: 0,
+    message: symbol_failure_message(result),
+    health: result?.health ?? unavailable_parser_health("search", ext),
+  }
+}
+
+/**
+ * Parse `content` for the given file extension and return structured
+ * parse errors plus the top-level declaration count. `supported` is
+ * false when the extension has no usable grammar; the configured compiler
+ * remains the authority when parser coverage is unavailable or inconclusive.
+ *
+ * Each error carries the raw hostlib coordinates (`start_row`/`start_col`,
+ * 0-based) plus a normalized 1-based `line` field for callers that render
+ * "line N" to the model.
+ *
+ * The native builtin accepts bare extensions as language aliases on every host.
+ */
+pub fn host_ast_parse_errors(
+  ast: HarnessAst,
+  content: string,
+  extension_value: string,
+) -> AstParseErrorsResult {
+  return ast_parse_errors(ast, content, extension_value)
+}
+
+/**
+ * One bounded undefined-name finding with the pipeline's 1-based coordinates.
+ *
+ * ADVISORY, never ERROR. This pass is a best-effort tree-sitter scope resolver
+ * with no import graph, no runtime, and no framework knowledge, so every
+ * ambient name a language or framework injects (environment handles, autoloaded
+ * constants, DSL receivers) resolves to nothing here. Labeling those rows ERROR
+ * told the model an applied edit was broken and sent it chasing names the build
+ * resolves fine; the finding is worth surfacing, but only the build is the
+ * authority on whether a name exists.
+ */
+pub type AstUndefinedDiagnostic = {
+  line: int,
+  column: int,
+  message: string,
+  severity_label: "ADVISORY",
+  source: "tree-sitter",
+}
+
+/** Complete availability and finding state from the undefined-name AST pass. */
+pub type AstUndefinedResult = {
+  error_count: int,
+  diagnostics: list<AstUndefinedDiagnostic>,
+  provenance: string,
+  available: bool,
+}
+
+fn unavailable_diagnose_result(provenance: string) -> AstUndefinedResult {
+  return {error_count: 0, diagnostics: [], provenance: provenance, available: false}
+}
+
+/**
+ * Return the offline tree-sitter fallback for missing imports and identifier
+ * typos. The direct hostlib result has 0-based rows; this boundary exposes the
+ * LSP-shaped, 1-based result that post-edit rendering consumes.
+ *
+ * `error_count` is the envelope's FINDING count — the shared LSP-shaped field
+ * the contract ties to the row count — not a count of errors: every row this
+ * pass produces is ADVISORY. Consumers that need an error total read severity
+ * labels (`lib/tools/post-edit-diagnostics.harn`), never this field alone.
+ */
+pub fn host_ast_diagnose_undefined(harness: Harness, path: string) -> AstUndefinedResult {
+  return try {
+    diagnose_undefined_via_hostlib(harness, path)
+  } catch {
+    unavailable_diagnose_result("tree-sitter (native unavailable)")
+  }
+}
+
+fn diagnose_undefined_via_hostlib(harness: Harness, path: string) -> AstUndefinedResult {
+  guard path else {
+    return unavailable_diagnose_result("tree-sitter (missing path)")
+  }
+  const exists = host_workspace_file_exists(harness, path)
+  guard exists else {
+    return unavailable_diagnose_result("tree-sitter (read failed)")
+  }
+  const source = host_read_text(harness, path)
+  const ext = ext_for_path(path)
+  const result = harness.ast.undefined_names({content: source, language: ext})
+  if type_of(result?.supported) != "bool" || type_of(result?.diagnostics) != "list" {
+    return unavailable_diagnose_result("tree-sitter (host malformed)")
+  }
+  if !result.supported {
+    return unavailable_diagnose_result("tree-sitter (parse failed)")
+  }
+  const raw = as_list(result?.diagnostics)
+  let diagnostics: list<AstUndefinedDiagnostic> = []
+  for entry in raw {
+    if len(diagnostics) >= 8 {
+      break
+    }
+    const raw_entry = as_dict(entry)
+    if type_of(entry) != "dict" || type_of(raw_entry.name) != "string"
+      || type_of(raw_entry.row)
+        != "int"
+      || type_of(raw_entry.column) != "int" {
+      return unavailable_diagnose_result("tree-sitter (host malformed)")
+    }
+    const name = raw_entry.name.trim()
+    const row = raw_entry.row
+    const column = raw_entry.column
+    if !name || row < 0 || column < 0 {
+      return unavailable_diagnose_result("tree-sitter (host malformed)")
+    }
+    diagnostics = diagnostics
+      + [
+        {
+          line: row + 1,
+          column: column,
+          message: "possibly undefined name '${name}' (best-effort resolver)",
+          severity_label: "ADVISORY",
+          source: "tree-sitter",
+        },
+      ]
+  }
+  return {
+    error_count: len(diagnostics),
+    diagnostics: diagnostics,
+    provenance: "tree-sitter",
+    available: true,
+  }
+}

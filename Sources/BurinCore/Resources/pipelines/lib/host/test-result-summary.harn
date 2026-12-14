@@ -1,0 +1,28 @@
+import { test_output_total_or_counts } from "../types/run-dispatch"
+
+/** Render measured outcome counts, omitting unknown or partially parsed runs. */
+pub fn test_result_summary(parsed: dict?) -> string? {
+  if !parsed || parsed?.execution == "unknown" {
+    return nil
+  }
+  const {passed = 0, failed = 0, errors = 0, skipped = 0} = parsed
+  const total = test_output_total_or_counts(parsed)
+  // A total without any classified outcomes is a partial parse. Preserve
+  // the runner's body instead of inventing a zero-outcome rollup.
+  if passed == 0 && failed == 0 && errors == 0 && skipped == 0 && total > 0 {
+    return nil
+  }
+  let counts = ["${passed} passed", "${failed} failed"]
+  if errors > 0 {
+    const label = if errors == 1 {
+      "error"
+    } else {
+      "errors"
+    }
+    counts = counts + ["${errors} ${label}"]
+  }
+  if skipped > 0 {
+    counts = counts + ["${skipped} skipped"]
+  }
+  return "${join(counts, ", ")} (${total} total)"
+}

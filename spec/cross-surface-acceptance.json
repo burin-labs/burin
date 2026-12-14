@@ -1,0 +1,687 @@
+{
+  "schema_version": 2,
+  "name": "cross_surface_acceptance_v2",
+  "description": "Deterministic launch-smoke matrix for IDE/TUI agent workflow parity. Fixtures use canonical ACP/Harn events and never require live model calls.",
+  "launch_gate_command": "pnpm run test:acceptance:cross-surface",
+  "owner_issue": "burin-labs/burin-code#5497",
+  "surfaces": [
+    "ide",
+    "tui-interactive",
+    "tui-headless"
+  ],
+  "execution_contract": {
+    "event_owner": {
+      "system": "Harn ACP",
+      "path": "Sources/BurinCore/ACP/HarnProtocol.generated.swift"
+    },
+    "transcript_owner": {
+      "type": "TranscriptStore",
+      "path": "Sources/BurinCore/Transcript/TranscriptStore.swift"
+    },
+    "required_evidence": [
+      "user_input",
+      "assistant_output",
+      "tool_lifecycle",
+      "permission_decision",
+      "terminal_outcome"
+    ],
+    "terminal_outcomes": [
+      "completed",
+      "failed",
+      "cancelled"
+    ],
+    "dispatch_timing": {
+      "instant_read": "immediate",
+      "instant_config": "immediate",
+      "conversation_mutating": "turn_boundary",
+      "session_lifecycle": "lifecycle"
+    }
+  },
+  "launch_primitives": [
+    {
+      "id": "ide-agent-turn",
+      "surface": "ide",
+      "owner_path": "Sources/BurinApp/Services/Conversation/ConversationManager.swift",
+      "user_path": "Open a project, enter a task in the agent composer, and press Send.",
+      "liveness_signal": "Canonical ACP call_progress, tool lifecycle, and agent events update the activity transcript.",
+      "permission_behavior": "Canonical session/request_permission pauses the turn for the native approval UI; denial is recorded in the transcript.",
+      "demo": {
+        "scenario_id": "first_run_demo",
+        "max_seconds": 60,
+        "command": "swift test --filter FirstRunDemoProjectTests.testLaunchRequestPointsAtBundledMockFixture"
+      },
+      "native_smoke": {
+        "path": "Tests/BurinAppTests/Onboarding/FirstRunDemoProjectTests.swift",
+        "test": "FirstRunDemoProjectTests.testLaunchRequestPointsAtBundledMockFixture"
+      }
+    },
+    {
+      "id": "tui-interactive-agent-turn",
+      "surface": "tui-interactive",
+      "owner_path": "crates/burin-tui/app/src/core/actions/submit.rs",
+      "user_path": "Run burin in a project, enter a task in the composer, and press Enter.",
+      "liveness_signal": "Canonical streamed assistant text, call_progress, and tool lifecycle frames repaint the transcript while the turn runs.",
+      "permission_behavior": "Canonical session/request_permission opens the TUI approval modal and the selected outcome resumes the same turn.",
+      "demo": {
+        "scenario_id": "read_only_answer",
+        "max_seconds": 60,
+        "command": "cargo test -p burin-tui-app --test turn_integration scripted_prompt_turn_streams_assistant_text_and_renders"
+      },
+      "native_smoke": {
+        "path": "crates/burin-tui/app/tests/turn_integration.rs",
+        "test": "scripted_prompt_turn_streams_assistant_text_and_renders"
+      }
+    },
+    {
+      "id": "tui-headless-agent-turn",
+      "surface": "tui-headless",
+      "owner_path": "crates/burin-tui/headless/src/subcommands/engine.rs",
+      "user_path": "Run burin headless agent --task <task> with an explicit approval policy for unattended work.",
+      "liveness_signal": "Canonical frames re-arm the inactivity deadline; partial transcript evidence is preserved if the deadline fires.",
+      "permission_behavior": "--approve selects the host policy for canonical session/request_permission; omitted or prompt-only policy fails closed without an interactive responder.",
+      "demo": {
+        "scenario_id": "simple_edit",
+        "max_seconds": 60,
+        "command": "cargo test -p burin-tui-app --test output_contract agent_llm_mock_required_tool_events_accepts_native_tool_call"
+      },
+      "native_smoke": {
+        "path": "crates/burin-tui/app/tests/output_contract.rs",
+        "test": "agent_llm_mock_required_tool_events_accepts_native_tool_call"
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "simple_edit",
+      "title": "Simple Edit",
+      "fixture": "simple-edit",
+      "behaviors": [
+        "tool_lifecycle",
+        "assistant_text"
+      ],
+      "events": [
+        {
+          "type": "tool_call",
+          "envelope": {
+            "toolCallId": "simple-edit-1",
+            "name": "edit",
+            "title": "Edit src/greeting.ts",
+            "kind": "edit",
+            "rawInput": {
+              "path": "src/greeting.ts",
+              "old": "hello",
+              "new": "hi"
+            }
+          }
+        },
+        {
+          "type": "tool_call_update",
+          "envelope": {
+            "toolCallId": "simple-edit-1",
+            "status": "in_progress"
+          }
+        },
+        {
+          "type": "tool_call_update",
+          "envelope": {
+            "toolCallId": "simple-edit-1",
+            "status": "completed",
+            "rawOutput": {
+              "changed": true,
+              "path": "src/greeting.ts"
+            },
+            "totalDurationMs": 42,
+            "executionDurationMs": 7,
+            "executor": "host_bridge"
+          }
+        },
+        {
+          "type": "assistant_text",
+          "text": "Updated src/greeting.ts."
+        }
+      ],
+      "expected": {
+        "tool_call_id": "simple-edit-1",
+        "tool_name": "edit",
+        "tool_kind": "edit",
+        "terminal_status": "completed",
+        "assistant_text_contains": "Updated src/greeting.ts"
+      },
+      "surface_support": {
+        "ide": {
+          "status": "supported",
+          "assertions": [
+            "transcript_router",
+            "tool_rendering"
+          ]
+        },
+        "tui-interactive": {
+          "status": "supported",
+          "assertions": [
+            "acp_router",
+            "conversation_store"
+          ]
+        },
+        "tui-headless": {
+          "status": "supported",
+          "assertions": [
+            "burin headless agent envelope",
+            "host machine tool lifecycle"
+          ]
+        }
+      }
+    },
+    {
+      "id": "read_only_answer",
+      "title": "Read-Only Answer",
+      "fixture": "read-only-answer",
+      "behaviors": [
+        "assistant_text"
+      ],
+      "events": [
+        {
+          "type": "assistant_text",
+          "text": "The project uses SwiftPM and the headless surface ships as `burin headless`."
+        }
+      ],
+      "expected": {
+        "tool_call_count": 0,
+        "assistant_text_contains": "SwiftPM"
+      },
+      "surface_support": {
+        "ide": {
+          "status": "supported",
+          "assertions": [
+            "assistant_transcript"
+          ]
+        },
+        "tui-interactive": {
+          "status": "supported",
+          "assertions": [
+            "conversation_store"
+          ]
+        },
+        "tui-headless": {
+          "status": "supported",
+          "assertions": [
+            "burin headless agent envelope"
+          ]
+        }
+      }
+    },
+    {
+      "id": "plan_approval",
+      "title": "Plan Approval",
+      "fixture": "plan-approval",
+      "behaviors": [
+        "plan_approval"
+      ],
+      "plan": {
+        "mode": "fast_execute",
+        "direction": "Add per-IP rate limiting.",
+        "targets": [
+          "Sources/BurinCore/Tools/CoreToolExecutor.swift"
+        ],
+        "tasks": [
+          "Find request entry point",
+          "Add limiter",
+          "Test limit path"
+        ],
+        "verification": [
+          "swift test --filter BurinCoreTests"
+        ],
+        "unknowns": [],
+        "ready": true
+      },
+      "expected": {
+        "plan_direction_contains": "rate limiting",
+        "approved_next_mode": "agent"
+      },
+      "surface_support": {
+        "ide": {
+          "status": "supported",
+          "assertions": [
+            "planner_plan_card",
+            "approval_promotes_agent_mode"
+          ]
+        },
+        "tui-interactive": {
+          "status": "supported",
+          "assertions": [
+            "pending_plan",
+            "apply_next_prompt"
+          ]
+        },
+        "tui-headless": {
+          "status": "supported",
+          "assertions": [
+            "burin headless --mode plan --json",
+            ".burin/plans payload"
+          ]
+        }
+      }
+    },
+    {
+      "id": "mid_turn_steering",
+      "title": "Mid-Turn Steering",
+      "fixture": "mid-turn-steering",
+      "behaviors": [
+        "agent_event",
+        "steering"
+      ],
+      "agent_event": {
+        "kind": "feedback_injected",
+        "sessionId": "acceptance-session",
+        "iteration": 1,
+        "feedbackKind": "user_steering",
+        "content": "Keep the change limited to the greeting helper."
+      },
+      "expected": {
+        "agent_event_kind": "feedback_injected",
+        "agent_event_message_contains": "greeting helper"
+      },
+      "surface_support": {
+        "ide": {
+          "status": "supported",
+          "assertions": [
+            "session_inject_steer_request",
+            "agent_event_banner"
+          ]
+        },
+        "tui-interactive": {
+          "status": "supported",
+          "assertions": [
+            "session_inject_steer_request",
+            "agent_event_banner"
+          ]
+        },
+        "tui-headless": {
+          "status": "supported",
+          "assertions": [
+            "session_inject_steer_request",
+            "headless_delivery_receipt",
+            "goal_objective_follows_steer"
+          ]
+        }
+      }
+    },
+    {
+      "id": "cancellation",
+      "title": "Cancellation",
+      "fixture": "cancellation",
+      "behaviors": [
+        "cancellation"
+      ],
+      "expected": {
+        "exit_code": 130,
+        "interrupted": true
+      },
+      "surface_support": {
+        "ide": {
+          "status": "supported",
+          "assertions": [
+            "runner_cancel",
+            "background_command_cancel"
+          ]
+        },
+        "tui-interactive": {
+          "status": "supported",
+          "assertions": [
+            "escape_cancel",
+            "bridge_cancel"
+          ]
+        },
+        "tui-headless": {
+          "status": "supported",
+          "assertions": [
+            "headless signal envelope",
+            "bridge cancellation exit code"
+          ]
+        }
+      }
+    },
+    {
+      "id": "long_running_tool_completion",
+      "title": "Long-Running Tool Completion",
+      "fixture": "long-running-tool",
+      "behaviors": [
+        "tool_lifecycle",
+        "background_handle"
+      ],
+      "events": [
+        {
+          "type": "tool_call",
+          "envelope": {
+            "toolCallId": "long-run-1",
+            "name": "run",
+            "title": "Run dev server",
+            "kind": "execute",
+            "rawInput": {
+              "command": "npm run dev",
+              "background": true
+            }
+          }
+        },
+        {
+          "type": "tool_call_update",
+          "envelope": {
+            "toolCallId": "long-run-1",
+            "status": "completed",
+            "rawOutput": {
+              "command_id": "cmd-acceptance-1",
+              "status": "running",
+              "handle_id": "hto-acceptance-1",
+              "inline_output": "Server listening on 127.0.0.1:3000"
+            },
+            "durationMs": 9,
+            "executor": "host_bridge"
+          }
+        }
+      ],
+      "expected": {
+        "tool_call_id": "long-run-1",
+        "tool_name": "run",
+        "tool_kind": "execute",
+        "command_status": "running",
+        "handle_id": "hto-acceptance-1"
+      },
+      "surface_support": {
+        "ide": {
+          "status": "supported",
+          "assertions": [
+            "command_lifecycle_summary",
+            "cancel_affordance"
+          ]
+        },
+        "tui-interactive": {
+          "status": "supported",
+          "assertions": [
+            "conversation_store_handle",
+            "process_host_kill"
+          ]
+        },
+        "tui-headless": {
+          "status": "supported",
+          "assertions": [
+            "host machine event stream",
+            "background handle summary"
+          ]
+        }
+      }
+    },
+    {
+      "id": "durable_resume",
+      "title": "Durable Resume",
+      "fixture": "durable-resume",
+      "behaviors": [
+        "durable_resume"
+      ],
+      "expected": {
+        "state_files": [
+          "task.md",
+          "plan.md",
+          "ledger.md",
+          "handoff.md"
+        ],
+        "resume_input_key": "resume_state_path"
+      },
+      "surface_support": {
+        "ide": {
+          "status": "supported",
+          "assertions": [
+            "run_record_resume",
+            "fork_resume"
+          ]
+        },
+        "tui-interactive": {
+          "status": "supported",
+          "assertions": [
+            "crates/burin-tui/util/src/session_catalog.rs",
+            "crates/burin-tui/app/tests/session_resume_dogfood.rs",
+            "configureRuntimeInput threads transcript.session_id",
+            "every session the picker lists loads across a process boundary"
+          ]
+        },
+        "tui-headless": {
+          "status": "supported",
+          "assertions": [
+            "--resume-session",
+            "--resume-state",
+            "state-path payload"
+          ]
+        }
+      }
+    },
+    {
+      "id": "approval_request",
+      "title": "Approval Request",
+      "fixture": "approval-request",
+      "behaviors": [
+        "supervision_event"
+      ],
+      "supervision_event": {
+        "kind": "requested",
+        "tool_name": "run",
+        "tool_call_id": "approval-1",
+        "reason": "Command writes outside the workspace.",
+        "labels": [
+          "write",
+          "workspace_escape"
+        ]
+      },
+      "expected": {
+        "supervision_kind": "requested",
+        "tool_call_id": "approval-1",
+        "reason_contains": "outside the workspace"
+      },
+      "surface_support": {
+        "ide": {
+          "status": "supported",
+          "assertions": [
+            "supervision_transcript",
+            "approval_ui"
+          ]
+        },
+        "tui-interactive": {
+          "status": "supported",
+          "assertions": [
+            "approval_prompt"
+          ]
+        },
+        "tui-headless": {
+          "status": "supported",
+          "assertions": [
+            "machine supervision event",
+            "permission request envelope"
+          ]
+        }
+      }
+    },
+    {
+      "id": "first_run_demo",
+      "title": "First-Run Wizard Demo",
+      "fixture": "first-run-demo",
+      "behaviors": [
+        "first_run",
+        "demo_project",
+        "provider_setup"
+      ],
+      "expected": {
+        "wizard_marker": "~/.config/burin/wizard-completed",
+        "demo_fixture": "Sources/BurinApp/Resources/DemoProject/.burin/demo-fixture.jsonl",
+        "prompt_contains": "parser.swift",
+        "demo_bug_line": 42
+      },
+      "surface_support": {
+        "ide": {
+          "status": "supported",
+          "assertions": [
+            "FirstRunWizardView",
+            "FirstRunProviderDetectorTests",
+            "FirstRunDemoProjectTests",
+            "TestbenchRunSettingsStore mock mode"
+          ]
+        },
+        "tui-interactive": {
+          "status": "non_goal",
+          "reason": "The first-run wizard is the native DMG onboarding path; terminal users already start inside a project and use provider/key commands directly."
+        },
+        "tui-headless": {
+          "status": "non_goal",
+          "reason": "Headless mode is a batch automation surface with no first-run GUI or demo approval flow."
+        }
+      }
+    },
+    {
+      "id": "provider_key_failure",
+      "title": "Provider/Key Failure",
+      "fixture": "provider-key-failure",
+      "behaviors": [
+        "provider_failure"
+      ],
+      "expected": {
+        "configured": false,
+        "provider": "OpenAI",
+        "message_contains": "OPENAI_API_KEY"
+      },
+      "surface_support": {
+        "ide": {
+          "status": "supported",
+          "assertions": [
+            "provider_preflight_error"
+          ]
+        },
+        "tui-interactive": {
+          "status": "supported",
+          "assertions": [
+            "startup_health",
+            "provider_config"
+          ]
+        },
+        "tui-headless": {
+          "status": "supported",
+          "assertions": [
+            "burin headless diagnose",
+            "provider_config"
+          ]
+        }
+      }
+    },
+    {
+      "id": "persona_supervision",
+      "title": "Persona Supervision Parity",
+      "fixture": "persona-supervision",
+      "behaviors": [
+        "persona_supervision"
+      ],
+      "expected": {
+        "persona": "merge_captain",
+        "fixture": "green_ci_pr",
+        "trigger_status": "completed",
+        "provider": "github",
+        "kind": "pull_request",
+        "metadata_pr_number": "1010",
+        "schema_version": 1
+      },
+      "supervision_event": {
+        "kind": "persona_run_completed",
+        "tool_name": "harn_persona_trigger",
+        "tool_call_id": "persona-merge-captain-green-ci-pr",
+        "reason": "Synthetic green-CI PR fixture replayed against the merge_captain persona.",
+        "labels": [
+          "persona",
+          "merge_captain"
+        ]
+      },
+      "surface_support": {
+        "ide": {
+          "status": "supported",
+          "assertions": [
+            "PersonaManager",
+            "HarnPersonaCatalogLoader"
+          ]
+        },
+        "tui-interactive": {
+          "status": "supported",
+          "assertions": [
+            "crates/burin-tui/commands/src/registry.rs",
+            "crates/burin-tui/headless/src/subcommands/delegated.rs",
+            "/persona slash command"
+          ]
+        },
+        "tui-headless": {
+          "status": "supported",
+          "assertions": [
+            "burin headless persona",
+            "crates/burin-tui/headless/src/subcommands/harn_driver.rs"
+          ]
+        }
+      }
+    },
+    {
+      "id": "merge_captain_supervision",
+      "title": "Merge Captain Supervision Surface",
+      "fixture": "merge-captain-supervision",
+      "behaviors": [
+        "merge_captain_supervision"
+      ],
+      "expected": {
+        "persona": "merge_captain",
+        "schema_version": 1,
+        "sweep_repos": [
+          "burin-labs/harn",
+          "example-org/example-app",
+          "example-org/example-service"
+        ],
+        "approval_kinds_subset": [
+          "ci_failure",
+          "merge_conflict",
+          "blocked_label",
+          "missing_approval"
+        ],
+        "lifecycle_states": [
+          "idle",
+          "running",
+          "paused",
+          "disabled"
+        ]
+      },
+      "supervision_event": {
+        "kind": "merge_captain_sweep_completed",
+        "tool_name": "harn_run_merge_captain",
+        "tool_call_id": "merge-captain-sweep-bundled-fixture",
+        "reason": "Bundled multi-repo PR snapshot replayed against the merge_captain pipeline.",
+        "labels": [
+          "persona",
+          "merge_captain",
+          "supervision"
+        ]
+      },
+      "surface_support": {
+        "ide": {
+          "status": "supported",
+          "assertions": [
+            "Sources/BurinApp/Views/MergeCaptain/MergeCaptainSupervisionView.swift",
+            "Sources/BurinApp/Services/MergeCaptain/MergeCaptainSupervisionStore.swift",
+            "Sources/BurinCore/MergeCaptain/MergeCaptainSupervisionService.swift"
+          ]
+        },
+        "tui-interactive": {
+          "status": "supported",
+          "assertions": [
+            "crates/burin-tui/commands/src/registry.rs",
+            "crates/burin-tui/headless/src/subcommands/delegated.rs",
+            "/merge-captain slash command"
+          ]
+        },
+        "tui-headless": {
+          "status": "supported",
+          "assertions": [
+            "burin headless merge-captain",
+            "crates/burin-tui/headless/src/subcommands/harn_driver.rs"
+          ]
+        }
+      }
+    }
+  ]
+}

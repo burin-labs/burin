@@ -1,0 +1,175 @@
+import {
+  agent_reminder_providers_fire,
+  agent_session_apply_reminder_post_turn,
+  agent_session_commit_directives,
+  agent_session_finalize,
+  agent_session_init,
+} from "std/agent/state"
+import {
+  record_structural_file_view_for,
+  record_structural_remaining_failures_for,
+  register_structural_working_set_provider,
+  reset_structural_working_set,
+} from "../../pipelines/lib/runtime/structural-compaction"
+import {
+  verification_prompt_retire,
+  verification_prompt_transition,
+} from "../../pipelines/lib/runtime/verification-prompt"
+
+fn fire(agent: HarnessAgent, session: string, event: string = "PostToolUse") -> dict {
+  return agent_reminder_providers_fire(agent, session, event, {session: {id: session}}, {})
+}
+
+fn bodies(agent: HarnessAgent, session: string) -> string {
+  return json_stringify(transcript_events_by_kind(agent.snapshot(session), "system_reminder"))
+}
+
+pipeline test_native_provider_retains_unchanged_windows_and_replaces_changed_ones(
+  harness: Harness,
+) {
+  const session = harness.agent.open("native-window-retention")
+  harness.agent.reset(session)
+  reset_structural_working_set(harness.runtime, session)
+  harness.agent.clear_reminder_providers()
+  register_structural_working_set_provider(harness)
+  record_structural_file_view_for(
+    pick(harness, ["agent", "runtime"]),
+    session,
+    "src/calc.py",
+    "return left + right",
+  )
+  assert_eq(
+    fire(harness.agent, session).fired_count,
+    1,
+    "the real provider must inject the first window",
+  )
+  const repeated = fire(harness.agent, session)
+  assert_eq(repeated.fired_count, 0, "Harn must retain the existing durable window")
+  assert_eq(repeated.skipped_count, 1)
+  assert_eq(repeated.skipped_reports[0].reason, "unchanged_durable_reminder")
+  assert(bodies(harness.agent, session).contains("return left + right"))
+  record_structural_file_view_for(
+    pick(harness, ["agent", "runtime"]),
+    session,
+    "src/calc.py",
+    "return left - right",
+  )
+  assert_eq(fire(harness.agent, session).fired_count, 1, "a changed window must reach the session")
+  const current = bodies(harness.agent, session)
+  assert(current.contains("return left - right") && !current.contains("return left + right"))
+  harness.agent.compact(session, {compact_strategy: "truncate", keep_last: 0, token_threshold: 1})
+  fire(harness.agent, session, "PostCompact")
+  assert(
+    bodies(harness.agent, session).contains("return left - right"),
+    "compaction must keep the current window",
+  )
+  harness.agent.clear_reminder_providers()
+  reset_structural_working_set(harness.runtime, session)
+}
+
+pipeline test_native_provider_restores_a_durable_slot_after_a_temporary_steer(harness: Harness) {
+  const opened = agent_session_init(
+    harness.agent,
+    "shared verification slot",
+    nil,
+    {session_id: "native-shared-slot"},
+  )
+  const session = opened.session_id
+  reset_structural_working_set(harness.runtime, session)
+  harness.agent.clear_reminder_providers()
+  register_structural_working_set_provider(harness)
+  record_structural_remaining_failures_for(
+    pick(harness, ["agent", "runtime"]),
+    session,
+    "calc_test.py:4: assertion failed",
+  )
+  assert_eq(fire(harness.agent, session).fired_count, 1)
+  assert_eq(fire(harness.agent, session).fired_count, 0)
+  verification_prompt_transition(
+    pick(harness, ["agent", "runtime"]),
+    session,
+    "verify_next",
+    {message: "Run the check next."},
+  )
+  assert(bodies(harness.agent, session).contains("Run the check next."))
+  assert_eq(
+    fire(harness.agent, session).fired_count,
+    1,
+    "the displaced durable reminder must be restored",
+  )
+  assert(bodies(harness.agent, session).contains("assertion failed"))
+  harness.agent.clear_reminder_providers()
+  agent_session_finalize(harness.agent, session, "done")
+  reset_structural_working_set(harness.runtime, session)
+}
+
+pipeline test_evicted_and_superseded_file_windows_leave_the_actual_session(harness: Harness) {
+  const session = harness.agent.open("native-window-eviction")
+  harness.agent.reset(session)
+  reset_structural_working_set(harness.runtime, session)
+  harness.agent.clear_reminder_providers()
+  register_structural_working_set_provider(harness)
+  for index in [1, 2, 3, 4, 5] {
+    record_structural_file_view_for(
+      pick(harness, ["agent", "runtime"]),
+      session,
+      "src/file${index}.py",
+      "current body ${index}",
+    )
+    fire(harness.agent, session)
+    const delivered = agent_session_apply_reminder_post_turn(harness.agent, session, index)
+    assert_eq(delivered.remaining_count, min(index, 4), "delivered windows stay bounded")
+  }
+  const current = bodies(harness.agent, session)
+  assert(
+    !current.contains("src/file1.py"),
+    "eviction must remove the already-injected oldest window",
+  )
+  assert(current.contains("src/file2.py") && current.contains("src/file5.py"))
+  record_structural_file_view_for(
+    pick(harness, ["agent", "runtime"]),
+    session,
+    "src/file5.py",
+    "new body already in tool result",
+    true,
+  )
+  fire(harness.agent, session)
+  const carried = agent_session_apply_reminder_post_turn(harness.agent, session, 6)
+  assert_eq(carried.remaining_count, 3, "the delivered superseded window is no longer carried")
+  assert(
+    !bodies(harness.agent, session).contains("current body 5"),
+    "an inline update must retire the superseded window",
+  )
+  fire(harness.agent, session, "PostCompact")
+  assert(
+    bodies(harness.agent, session).contains("new body already in tool result"),
+    "compaction must restore the current inline window",
+  )
+  harness.agent.clear_reminder_providers()
+  reset_structural_working_set(harness.runtime, session)
+}
+
+pipeline test_verifier_pass_is_announced_once_per_pass(harness: Harness) {
+  const opened = agent_session_init(
+    harness.agent,
+    "verifier pass announced once",
+    nil,
+    {session_id: "verifier-pass-once"},
+  )
+  const session = opened.session_id
+  const runtime_view = pick(harness, ["agent", "runtime"])
+  verification_prompt_retire(runtime_view, session)
+  assert_eq(agent_session_commit_directives(harness.agent, session), 1)
+  verification_prompt_retire(runtime_view, session)
+  assert_eq(agent_session_commit_directives(harness.agent, session), 0)
+  verification_prompt_transition(
+    runtime_view,
+    session,
+    "verify_next",
+    {message: "Run the check next."},
+  )
+  agent_session_commit_directives(harness.agent, session)
+  verification_prompt_retire(runtime_view, session)
+  assert_eq(agent_session_commit_directives(harness.agent, session), 1)
+  agent_session_finalize(harness.agent, session, "done")
+}

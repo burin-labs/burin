@@ -1,0 +1,135 @@
+pipeline test_verify_before_done_guidance_is_base_level_for_every_language(
+  harness: Harness,
+  task: any,
+) {
+  // A5-R1: the "ground on real diagnostics / verify clean before declaring done"
+  // guardrail used to live only in the swift+zig partials. It is now base-level in
+  // edit-examples-by-language.harn.prompt, so EVERY language path renders it exactly
+  // once — including languages whose own partial carries no such line (php, java, go,
+  // rust, c, cpp, ...). False-declare-done-with-budget-to-spare was observed across
+  // zig+swift+scala; the cure is generic and polyglot.
+  const marker = "Do not finish a coding task from source inspection alone"
+  for language in [
+    "php",
+    "java",
+    "go",
+    "rust",
+    "c",
+    "cpp",
+    "scala",
+    "swift",
+    "zig",
+    "kotlin",
+    "ruby",
+  ] {
+    const single = harness.fs.render_prompt(
+      "@partials/edit-examples-by-language.harn.prompt",
+      {language: language},
+    )
+    assert(
+      single.contains(marker),
+      "base-level verify-before-done guidance should render for language ${language}",
+    )
+  }
+  // The empty/fallback path (unidentified or multi-language project) also gets it.
+  const fallback = harness.fs.render_prompt(
+    "@partials/edit-examples-by-language.harn.prompt",
+    {language: ""},
+  )
+  assert(
+    fallback.contains(marker),
+    "base-level verify-before-done guidance should render on the fallback path",
+  )
+  // It renders exactly ONCE even when many languages are requested (it is hoisted
+  // above the per-language loop, not duplicated per partial).
+  const multi = harness.fs.render_prompt(
+    "@partials/edit-examples-by-language.harn.prompt",
+    {prompt_languages: ["swift", "zig", "go"]},
+  )
+  assert(
+    len(multi.split(marker)) - 1 == 1,
+    "base-level verify-before-done guidance should render exactly once across many languages",
+  )
+  // The old per-language duplicate phrasing is gone from swift+zig (no double-coverage).
+  const zig = harness.fs.render_prompt(
+    "@partials/edit-examples-by-language.harn.prompt",
+    {language: "zig"},
+  )
+  assert(
+    !zig.contains("Do not finish a Zig task from source inspection alone"),
+    "the zig partial's duplicate verify line should be removed in favor of the base-level one",
+  )
+}
+
+pipeline test_single_language_partial_does_not_gain_core_fallback_tail(
+  harness: Harness,
+  task: any,
+) {
+  const prompt = harness.fs.render_prompt(
+    "@partials/edit-examples-by-language.harn.prompt",
+    {language: "java"},
+  )
+  assert(
+    prompt.contains("### Java guidance"),
+    "single-language partial should render the requested language",
+  )
+  assert(
+    !prompt.contains("### Shell guidance"),
+    "legacy single-language callers should not silently gain shell guidance",
+  )
+  assert(
+    !prompt.contains("### Harn guidance"),
+    "legacy single-language callers should not silently gain Harn guidance",
+  )
+}
+
+pipeline test_tool_call_syntax_escaping_block_renders_literally(harness: Harness, task: any) {
+  // C1 (under-escaping prevention): the escaping steer + WRONG/RIGHT few-shot in
+  // tool-call-syntax.harn.prompt lives inside a `{{ raw }}` block so Liquid emits the
+  // literal heredoc opener and backslash-escape bytes verbatim instead of interpreting
+  // them. Guard that the raw block is consumed (no leaked markers) and the literal
+  // tokens survive, on both the code-bundle and non-code-bundle bindings.
+  for allow in [true, false] {
+    const rendered = harness.fs.render_prompt(
+      "@partials/tool-call-syntax.harn.prompt",
+      {allow_code_bundle: allow},
+    )
+    assert(
+      rendered.contains("use the heredoc, never hand-escape"),
+      "the escaping steer heading should render (allow_code_bundle=${allow})",
+    )
+    assert(
+      rendered.contains("<<EOF"),
+      "the heredoc opener should render literally (allow_code_bundle=${allow})",
+    )
+    assert(
+      rendered.contains("\\n"),
+      "the literal backslash-n escape should survive the raw block (allow_code_bundle=${allow})",
+    )
+    assert(
+      !rendered.contains("{{ raw }}") && !rendered.contains("{{ endraw }}"),
+      "the raw markers should be consumed by Liquid, not leaked into the prompt (allow_code_bundle=${allow})",
+    )
+  }
+}
+
+pipeline test_plan_system_prompt_fixture_drives_unified_loop_emit_plan(
+  harness: Harness,
+  task: any,
+) {
+  // Phase 5 rewrite (#411): the plan-system prompt fixture is now the
+  // unified-loop plan-mode overlay loaded by `lib/runtime/agent-loop.harn`.
+  // The legacy `<user_response>` JSON contract was retired with the
+  // separate plan pipeline. Anchor the new contract on the
+  // `emit_plan(plan=...)` terminal tool and the plain-text question
+  // discipline that replaces the qmode `ask_question` tool.
+  const prompt = harness.fs.render_prompt("@prompts/mode/plan-system.harn.prompt", {})
+  assert(
+    prompt.contains("emit_plan(plan=...)"),
+    "plan-system prompt fixture must teach `emit_plan(plan=...)` as the terminal call",
+  )
+  assert(
+    prompt.contains("ask in plain text"),
+    "plan-system prompt fixture must keep questions on the plain-text path, not via a tool call",
+  )
+}

@@ -1,0 +1,1 @@
+Error: {{ verb }} blocked: `{{ command }}` is the verifier executable this host is missing, and a file standing in for it is a workaround, not a fix. Nothing was written. Report that verification could not run.

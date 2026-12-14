@@ -1,0 +1,197 @@
+// forensics/session-read.harn
+//
+// The one read-only reader over a preserved Harn session store.
+//
+// Why raw SQL and not `std/session-store`: that module opens a store by ROOT
+// and migrates it forward on open. A forensics lane runs against PRESERVED
+// EVIDENCE, often written by an older Harn than the one reading it, and
+// migrating a preserved store rewrites the artifact under investigation. It
+// also fails closed on a version skew — `agent-context-store.harn` documents
+// that exact refusal — which would make a forensics run impossible on any
+// store from a different pin. A read-only open is both version-tolerant and
+// structurally incapable of mutating the evidence:
+// `harness.sqlite.open(path, {read_only: true})` takes `FsAccess::Read` and
+// `SQLITE_OPEN_READ_ONLY`, and every write helper rejects a read-only handle.
+//
+// Nothing in `forensics/` may open a store any other way.
+/** One session row, as recorded by the store that wrote it. */
+pub type ForensicsSessionRow = {
+  id: string,
+  model: string,
+  cwd: string,
+  status: string,
+  event_count: int,
+  created_at: string,
+  updated_at: string,
+}
+
+/**
+ * One session event, with its payload already parsed.
+ *
+ * `kind` is the store's own column; `custom_kind` carries the Harn event
+ * vocabulary (`llm_call`, `loop_checkpoint`, `typed_checkpoint`, ...) for rows
+ * whose `kind` is the generic `custom`. `name` is the discriminant that
+ * matters most in practice, so it is resolved once here rather than at every
+ * call site.
+ */
+pub type ForensicsEvent = {
+  event_id: int,
+  kind: string,
+  custom_kind: string,
+  name: string,
+  actor: string,
+  role: string,
+  ts: string,
+  ts_ms: int,
+  text: string,
+  /**
+   * The store's own headers for the event.
+   *
+   * `message_id` prefixed `msg_inj_` marks a message a person injected into a
+   * running turn. Read as data rather than parsed prose, this is how the
+   * report tells a person's steer from a directive the harness composed.
+   */
+  headers: dict,
+  /** The raw message envelope, which carries `_harn_directive_ids`. */
+  raw_message: dict,
+  metadata: dict,
+  payload: dict,
+}
+
+/** What `read_session` could and could not establish. */
+pub type ForensicsRead = {
+  ok: bool,
+  error: string,
+  store_path: string,
+  session: ForensicsSessionRow?,
+  sessions_available: list<string>,
+  events: list<ForensicsEvent>,
+}
+
+fn __as_dict(value: any) -> dict {
+  if type_of(value) == "dict" {
+    return value
+  }
+  return {}
+}
+
+fn __event_from_row(row: any) -> ForensicsEvent {
+  const payload = __as_dict(json_parse(to_string(row?.payload_json ?? "{}")))
+  const transcript = __as_dict(payload?.transcript_event)
+  const metadata = __as_dict(transcript?.metadata)
+  const custom_kind = to_string(row?.custom_kind ?? "")
+  // A typed checkpoint names itself in two places depending on whether the
+  // record is the raw checkpoint or the loop's decision wrapper around it.
+  const resolved_name = to_string(
+    metadata?.name ?? __as_dict(metadata?.checkpoint)?.name ?? metadata?.kind ?? custom_kind,
+  )
+  return {
+    event_id: to_int(row?.event_id ?? 0),
+    kind: to_string(row?.kind ?? ""),
+    custom_kind: custom_kind,
+    name: resolved_name,
+    actor: to_string(row?.actor ?? ""),
+    role: to_string(transcript?.role ?? ""),
+    ts: to_string(row?.ts ?? ""),
+    ts_ms: to_int(row?.ts_ms ?? 0),
+    text: to_string(transcript?.text ?? ""),
+    headers: __as_dict(json_parse(to_string(row?.headers_json ?? "{}"))),
+    raw_message: __as_dict(payload?.raw_message),
+    metadata: metadata,
+    payload: payload,
+  }
+}
+
+fn __failed_read(store_path: string, error: string) -> ForensicsRead {
+  return {
+    ok: false,
+    error: error,
+    store_path: store_path,
+    session: nil,
+    sessions_available: [],
+    events: [],
+  }
+}
+
+/**
+ * Read one session and every event it recorded, in event order.
+ *
+ * `session_id` selects the session explicitly. When it is empty the store's
+ * single longest session is chosen and the alternatives are still reported in
+ * `sessions_available`, so an ambiguous store is visible rather than silently
+ * resolved. A store that cannot be opened returns `ok: false` with the reason:
+ * an unreadable store must never read as an empty session.
+ */
+pub fn read_session(
+  harness: {fs: HarnessFs, sqlite: HarnessSqlite},
+  store_path: string,
+  session_id: string = "",
+) -> ForensicsRead {
+  if !harness.fs.exists(store_path) {
+    return __failed_read(store_path, "session store does not exist: ${store_path}")
+  }
+  const opened = try {
+    harness.sqlite.open(store_path, {read_only: true})
+  }
+  guard is_ok(opened) else {
+    return __failed_read(store_path, "could not open read-only: ${to_string(unwrap_err(opened))}")
+  }
+  const db = unwrap(opened)
+  const listed = try {
+    sqlite_query(
+      db,
+      "select id, coalesce(model, '') as model, coalesce(cwd, '') as cwd, status, event_count, created_at, updated_at from sessions order by event_count desc, created_at asc",
+    )
+  }
+  guard is_ok(listed) else {
+    return __failed_read(store_path, "could not read sessions: ${to_string(unwrap_err(listed))}")
+  }
+  const rows = unwrap(listed) ?? []
+  if len(rows) == 0 {
+    return __failed_read(store_path, "store has no sessions")
+  }
+  let available: list<string> = []
+  for row in rows {
+    available = available + [to_string(row?.id ?? "")]
+  }
+  let chosen: any = nil
+  for row in rows {
+    if chosen == nil && (session_id == "" || to_string(row?.id ?? "") == session_id) {
+      chosen = row
+    }
+  }
+  guard chosen != nil else {
+    return __failed_read(store_path, "session not found in store: ${session_id}")
+  }
+  const chosen_id = to_string(chosen?.id ?? "")
+  const queried = try {
+    sqlite_query(
+      db,
+      "select event_id, kind, coalesce(custom_kind, '') as custom_kind, coalesce(actor, '') as actor, payload_json, coalesce(headers_json, '{}') as headers_json, ts, ts_ms from session_events where session_id = ? order by event_id asc",
+      [chosen_id],
+    )
+  }
+  guard is_ok(queried) else {
+    return __failed_read(store_path, "could not read events: ${to_string(unwrap_err(queried))}")
+  }
+  let events: list<ForensicsEvent> = []
+  for row in unwrap(queried) ?? [] {
+    events = events + [__event_from_row(row)]
+  }
+  return {
+    ok: true,
+    error: "",
+    store_path: store_path,
+    session: {
+      id: chosen_id,
+      model: to_string(chosen?.model ?? ""),
+      cwd: to_string(chosen?.cwd ?? ""),
+      status: to_string(chosen?.status ?? ""),
+      event_count: to_int(chosen?.event_count ?? 0),
+      created_at: to_string(chosen?.created_at ?? ""),
+      updated_at: to_string(chosen?.updated_at ?? ""),
+    },
+    sessions_available: available,
+    events: events,
+  }
+}

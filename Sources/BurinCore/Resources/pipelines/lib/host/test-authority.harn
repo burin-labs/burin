@@ -1,0 +1,229 @@
+import "../types/run-dispatch"
+import {
+  framework_output_for_command,
+  framework_result_has_execution,
+} from "./test-framework-output"
+import { strip_ansi } from "./text"
+
+pub type JUnitSummary = {total: int?, failed: int, errors: int, skipped: int, time: string?}
+
+/** True when runner-neutral output text itself explicitly reports zero executed tests. */
+pub fn test_output_has_explicit_zero_marker(body: string) -> bool {
+  const lower = strip_ansi(to_string(body ?? "")).lower()
+  return lower.contains("no tests were found")
+    || lower.contains("no tests to run")
+    || lower.contains("[no test files]")
+    || regex_match(r"(?m)^\s*=*\s*no tests ran(?: in [0-9.]+s)?\s*=*\s*$", lower) != nil
+    || regex_match(r"(?m)^test result:\s*0 passed,\s*0 failed\s*\(0 total\)$", lower)
+      != nil
+    || regex_match(r"(?m)^\[test execution failed\]\s*0 tests executed\b", lower) != nil
+    || regex_match(r"(?m)\btotal tests:\s*0\b", lower)
+      != nil
+    || regex_match(r"(?m)\b0\s+tests?\s+failed\s+out\s+of\s+0\b", lower) != nil
+}
+
+fn junit_attr(tag: string, name: string) -> string {
+  const captures = regex_captures("(?:^|\\s)${name}=[\"']([^\"']*)[\"']", tag ?? "")
+  if len(captures) > 0 {
+    return captures[0]?.groups[0] ?? ""
+  }
+  return ""
+}
+
+/** Aggregate JUnit child suites, falling back to the plural wrapper only when no children exist. */
+pub fn parse_junit_summary(body: string) -> JUnitSummary? {
+  const text = strip_ansi(to_string(body ?? ""))
+  let tags = regex_captures(r"<testsuite\b[^>]*>", text)
+  if len(tags) == 0 {
+    tags = regex_captures(r"<testsuites\b[^>]*>", text)
+  }
+  guard len(tags) > 0 else {
+    return nil
+  }
+  let total: int = 0
+  let observed_total: bool = false
+  let failed: int = 0
+  let errors: int = 0
+  let skipped: int = 0
+  let time: string = ""
+  for capture in tags {
+    const tag = capture?.match ?? ""
+    const tag_total = to_int(junit_attr(tag, "tests"))
+    if tag_total != nil {
+      observed_total = true
+      total = total + tag_total
+    }
+    failed = failed + (to_int(junit_attr(tag, "failures")) ?? 0)
+    errors = errors + (to_int(junit_attr(tag, "errors")) ?? 0)
+    skipped = skipped + (to_int(junit_attr(tag, "skipped")) ?? 0)
+    if !time {
+      time = junit_attr(tag, "time")
+    }
+  }
+  return {
+    total: if observed_total {
+      total
+    } else {
+      nil
+    },
+    failed: failed,
+    errors: errors,
+    skipped: skipped,
+    time: if time {
+      time
+    } else {
+      nil
+    },
+  }
+}
+
+fn junit_execution_state(text: string) -> TestExecutionState {
+  const total = parse_junit_summary(text)?.total
+  if total != nil {
+    return if total > 0 {
+      "executed"
+    } else {
+      "zero"
+    }
+  }
+  return "unknown"
+}
+
+fn catalog_execution_state(harness: Harness, text: string, command: string) -> TestExecutionState {
+  const parsed = framework_output_for_command(harness, command, text, 0)
+  guard parsed else {
+    return "unknown"
+  }
+  return if framework_result_has_execution(parsed) {
+    "executed"
+  } else {
+    "zero"
+  }
+}
+
+// Single-entry memo for `test_output_execution_state`.
+//
+// This is the hot primitive of the whole verdict path. It calls
+// `preferred_framework_output`, which walks the ENTIRE framework parser catalog and
+// applies each runner's regexes; measured at ~380ms for a THREE-LINE body. The
+// completion gate then asks it about the same message body four or more times per
+// loop iteration — `completion_gate_successful_run`, `completion_gate_failed_run`,
+// the exit-0 authority signal, and `output_body_has_failure_marker`, which delegates
+// straight here — so a single `verify` message cost roughly 4s of pure
+// recomputation, and the gate runs on every turn.
+//
+// The memo is sound because the function is PURE: the body and command are its only
+// inputs and the catalog it consults is static for the process, so a cached answer can
+// never differ from a recomputed one and there is nothing to invalidate. The command is
+// part of the key because the same body can classify differently under scoped parser
+// provenance and aggregate fallback.
+//
+// ONE entry, not a growing map: the gate classifies a single body repeatedly and then
+// moves on, so one slot captures essentially all of the duplication with O(1) memory
+// and no eviction policy to get wrong.
+let _test_execution_state_memo_key: string = ""
+
+let _test_execution_state_memo_command: string = ""
+
+let _test_execution_state_memo_value: TestExecutionState = "unknown"
+
+let _test_execution_state_memo_present: bool = false
+
+/**
+ * Classify authoritative execution evidence, with positive aggregate counts outranking local zero markers.
+ */
+pub fn test_output_execution_state(
+  harness: Harness,
+  body: string,
+  command: string = "",
+) -> TestExecutionState {
+  const text = strip_ansi(to_string(body ?? ""))
+  const command_key = to_string(command ?? "").trim()
+  guard text else {
+    return "unknown"
+  }
+  if _test_execution_state_memo_present && _test_execution_state_memo_key == text
+    && _test_execution_state_memo_command
+      == command_key {
+    return _test_execution_state_memo_value
+  }
+  const computed = test_output_execution_state_for(harness, text, command_key)
+  _test_execution_state_memo_key = text
+  _test_execution_state_memo_command = command_key
+  _test_execution_state_memo_value = computed
+  _test_execution_state_memo_present = true
+  return computed
+}
+
+/** The classification itself, reached only on a memo miss. `text` is already ANSI-stripped. */
+fn test_output_execution_state_for(
+  harness: Harness,
+  text: string,
+  command: string,
+) -> TestExecutionState {
+  const junit_state = junit_execution_state(text)
+  const catalog_state = catalog_execution_state(harness, text, command)
+  const lower = text.lower()
+  if regex_match(r"(?m)^\[test execution unproven\]", lower) != nil {
+    return "unproven"
+  }
+  if junit_state == "executed" || catalog_state == "executed" {
+    return "executed"
+  }
+  if junit_state == "zero" || catalog_state == "zero" {
+    return "zero"
+  }
+  if test_output_has_explicit_zero_marker(lower) {
+    return "zero"
+  }
+  return "unknown"
+}
+
+/** True only when the aggregate output authoritatively reports zero executed tests. */
+pub fn test_output_has_zero_tests(harness: Harness, body: string) -> bool {
+  return test_output_execution_state(harness, body) == "zero"
+}
+
+/**
+ * The execution state of a run, preferring the producer's typed `test_outcome`
+ * over re-reading its own rendered prose.
+ *
+ * `test_output_execution_state` exists because the only thing a verdict boundary
+ * used to have was the rendered body — it recovers `unproven` by matching the
+ * `[test execution unproven]` line that `test-execution-feedback.harn` printed
+ * from a field the producer already held. Callers with the tool-result record in
+ * hand should use this instead; the text scan remains the fallback for historical
+ * transcripts, replayed fixtures, and artifact-only bodies.
+ */
+pub fn test_outcome_execution_state(
+  harness: Harness,
+  outcome: TestOutputResult?,
+  fallback_body: string = "",
+  command: string = "",
+) -> TestExecutionState {
+  const state = to_string(outcome?.execution ?? "").trim()
+  if state == "executed" || state == "zero" || state == "unproven" {
+    return state
+  }
+  // `unknown` is an explicit typed abstention: the command ran, but its body was
+  // not test output. Do not re-read the renderer's projection of the same record.
+  // In particular, the zero-valued counters on an unknown result used to render as
+  // `Test result: 0 ...`, which this fallback then promoted into a false `zero`
+  // verdict. Only records that predate the typed execution field may fall back to
+  // prose.
+  if outcome != nil && state == "unknown" {
+    return "unknown"
+  }
+  return test_output_execution_state(harness, fallback_body, command)
+}
+
+/** True when a typed test outcome cannot establish that any test executed. */
+pub fn test_outcome_is_non_authoritative(
+  harness: Harness,
+  outcome: TestOutputResult?,
+  fallback_body: string = "",
+  command: string = "",
+) -> bool {
+  const state = test_outcome_execution_state(harness, outcome, fallback_body, command)
+  return state == "zero" || state == "unproven"
+}

@@ -1,0 +1,110 @@
+import {
+  MAX_CLAIM_WORDS,
+  review_comment_defects,
+  review_comment_refusal,
+  without_code_spans,
+  word_count,
+} from "../../pipelines/lib/runtime/review-comment-shape"
+
+/**
+ * The comment this whole check exists because of, posted on a real pull request
+ * on 2026-09-07. Everything it says about the code is true. It opens by naming
+ * the revision it ran on and spends four paragraphs on mechanism before the ask.
+ */
+const REFERENCE_TOO_LONG: string = "Reviewed at head 7c691a516761926ec91540c4c67c2445c65043a8. "
+  + "The engineering here is good and I want it to land: moving the trigger out of an if expression "
+  + "into a tested pure function, refusing to cancel a review already paid for, proving a package "
+  + "script actually resolves before trusting the reviewer's evidence commands, and setting "
+  + "include-hidden-files true with the reason spelled out are all right. Blocking, and it is the "
+  + "interaction with the other issue rather than anything in the diff. The review step is unchanged "
+  + "at lines 171 and 174: a fifteen hundred second timeout followed by a test that the receipt is "
+  + "non-empty. A review that does not finish inside its budget therefore still fails the step and "
+  + "leaves a red check on the head. That is recorded happening twice on the same 2264-line head, "
+  + "once at the wall with no receipt and once cancelled at 45 minutes. This pull request flips that "
+  + "from opt-in to every non-draft pull request from a member. So every sufficiently large pull "
+  + "request acquires a red check that means the reviewer ran out of time, not that the reviewer "
+  + "found something. The opt-out cannot clear it, because the labeled trigger type is deliberately "
+  + "absent and the conditional actions table only honours unlabeled when the removed label is the "
+  + "opt-out."
+
+/** The same finding, rewritten to the contract. */
+const REWRITTEN: string = "Big pull requests get a red check that has nothing to do with their "
+  + "code. When a review hits its time budget the step fails with no receipt, so `Burin review` "
+  + "goes red and stays red. It has happened twice already on one large change. This change makes "
+  + "the reviewer run on every non-draft pull request, so every large one inherits that red, and "
+  + "the merge daemon only merges a green head. Adding the opt-out label afterwards cannot clear "
+  + "it. Land the partial-receipt fix first."
+
+fn kinds(defects: list) -> list<string> {
+  let out: list<string> = []
+  for defect in defects {
+    out = out + [defect.kind]
+  }
+  return out
+}
+
+pipeline test_the_reference_comment_is_refused(harness: Harness, task: any) {
+  const defects = review_comment_defects("", [{claim: REFERENCE_TOO_LONG}])
+  assert(len(defects) > 0, "the comment this check exists for must not pass it")
+  assert(kinds(defects).contains("too_long"), "it is too long: ${join(kinds(defects), ", ")}")
+  assert(
+    kinds(defects).contains("narrates_the_review"),
+    "and it narrates the review: ${join(kinds(defects), ", ")}",
+  )
+  assert(
+    kinds(defects).contains("names_a_commit"),
+    "and it names the revision it ran on: ${join(kinds(defects), ", ")}",
+  )
+  const refusal = review_comment_refusal(defects)
+  assert(refusal.contains("was not posted"), "the refusal says the review did not post")
+  assert(refusal.contains("Keep every finding"), "and that no finding should be dropped to pass")
+}
+
+pipeline test_the_rewrite_is_accepted(harness: Harness, task: any) {
+  // The direction control. A check that refuses both is not a check; it is a
+  // cap on reviews.
+  const defects = review_comment_defects("", [{claim: REWRITTEN}])
+  assert(len(defects) == 0, "the rewritten comment must pass: ${join(kinds(defects), ", ")}")
+  assert(word_count(REWRITTEN) < MAX_CLAIM_WORDS, "and it is inside the word cap")
+  assert(review_comment_refusal(defects) == "", "an accepted comment produces no refusal")
+}
+
+pipeline test_a_quoted_line_does_not_trip_a_phrase_rule(harness: Harness, task: any) {
+  // A finding may quote code that contains one of the narration phrases. A
+  // check that fires on the quote punishes the finding for saying what the
+  // code says, which costs a reader the finding.
+  const claim = "The log line `echo \"i checked the cache\"` runs before the cache is opened, "
+    + "so it reports a hit that has not happened yet. Move it below the lookup."
+  const defects = review_comment_defects("", [{claim: claim}])
+  assert(len(defects) == 0, "a quoted phrase is code, not narration: ${join(kinds(defects), ", ")}")
+  assert(
+    !without_code_spans(claim).contains("i checked"),
+    "because the code span is blanked before matching",
+  )
+}
+
+pipeline test_the_summary_and_each_finding_are_checked_separately(harness: Harness, task: any) {
+  const defects = review_comment_defects(
+    "Reviewed at head, and the change is fine.",
+    [{claim: "Short and clean."}, {claim: "In this review I only looked at the tests."}],
+  )
+  let fields: list<string> = []
+  for defect in defects {
+    fields = fields + [defect.field]
+  }
+  assert(fields.contains("summary"), "the summary is checked: ${join(fields, ", ")}")
+  assert(
+    fields.contains("finding 2 claim"),
+    "and each finding is named by its position: ${join(fields, ", ")}",
+  )
+  assert(
+    !fields.contains("finding 1 claim"),
+    "while a clean finding raises nothing: ${join(fields, ", ")}",
+  )
+}
+
+pipeline test_word_count_matches_how_a_person_would_count(harness: Harness, task: any) {
+  assert(word_count("") == 0, "an empty claim is zero words")
+  assert(word_count("  one   two  ") == 2, "runs of spaces are one separator")
+  assert(word_count("one\ntwo three") >= 2, "a newline does not fuse two words into one")
+}

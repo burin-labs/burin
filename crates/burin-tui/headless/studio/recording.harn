@@ -1,0 +1,41 @@
+type TapePayload = {text?: string, content_hash?: string}
+
+type TapeEnvelope = {kind?: any}
+
+pub type SessionCloseOutcome = {status: "closed"} \
+  | {status: "failed", reason: string} \
+  | {status: "skipped"}
+
+pub fn grading_allowed(outcome: SessionCloseOutcome?) -> bool {
+  return outcome?.status == "closed"
+}
+
+pub fn read_payload(fs: HarnessFs, tape_path: string, payload: any) -> string {
+  if type_of(payload) != "dict" {
+    return ""
+  }
+  const stored: TapePayload = schema_expect(payload, schema_of(TapePayload))
+  if stored.text != nil {
+    return stored.text
+  }
+  if stored.content_hash == nil {
+    return ""
+  }
+  return fs.read_text(path_join("${tape_path}.cas", stored.content_hash))
+}
+
+pub fn tape_records(fs: HarnessFs, run_dir: string, kind: string) -> list {
+  const tape_path = path_join(run_dir, "run.tape")
+  let records = []
+  for line in fs.read_text(tape_path).lines() {
+    if trim(line) == "" {
+      continue
+    }
+    const record = json_decode(line, schema_of(TapeEnvelope))?
+    const body = record.kind
+    if type_of(body) == "dict" && body?.kind == kind {
+      records.push(body)
+    }
+  }
+  return records
+}

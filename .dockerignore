@@ -1,0 +1,19 @@
+# The API image uses the repository root only to reach the canonical catalog.
+# Keep the context as small as the former server-only context.
+*
+!server
+!server/**
+!Sources
+!Sources/BurinCore
+!Sources/BurinCore/Resources
+!Sources/BurinCore/Resources/provider-catalog
+!Sources/BurinCore/Resources/provider-catalog/provider-catalog.json
+server/node_modules
+server/dist
+server/.env*
+server/**/*.test.ts
+server/tools
+server/docker-compose.yml
+server/vitest.config.ts
+server/.eslintrc*
+server/.prettierrc*

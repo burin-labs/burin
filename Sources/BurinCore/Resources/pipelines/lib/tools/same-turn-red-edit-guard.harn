@@ -1,0 +1,152 @@
+// lib/tools/same-turn-red-edit-guard.harn — same-turn edit->run dependency guard.
+//
+// Extracted verbatim from `middleware.harn`, where it was the only guard in the
+// `burin_tool_caller()` stack still defined inline. Every sibling guard
+// (`edit-target-mistake-counter`,
+// `read-eviction`) owns its own module; this one now does
+// too, and middleware.harn goes back to composing layers rather than holding
+// one layer's policy.
+import { annotate_edit_outcome } from "./edit-outcome-middleware"
+import { tool_result_post_edit_check_from_record } from "./result-classify"
+import { burin_tool_args } from "./tool-call-shape"
+
+fn same_turn_red_edit_key(session_id: string, iteration: string) -> string {
+  return "burin.same_turn_red_edit_run_guard.${session_id}.${iteration}"
+}
+
+fn same_turn_iteration(call: dict) -> string {
+  const raw = call?.turn?.iteration ?? call?.turn?.index ?? call?.iteration ?? ""
+  return to_string(raw ?? "").trim()
+}
+
+fn middleware_result_text(result: dict) -> string {
+  for value in [
+    result?.rendered_result,
+    result?.result,
+    result?.observation,
+    result?.message,
+    result?.error,
+  ] {
+    const text = to_string(value ?? "").trim()
+    if text != "" {
+      return text
+    }
+  }
+  return ""
+}
+
+fn result_post_edit_check(harness: Harness, result: dict) -> PostEditCheck {
+  return tool_result_post_edit_check_from_record(harness, result, middleware_result_text(result))
+}
+
+fn post_edit_feedback_needs_next_turn(harness: Harness, result: dict) -> bool {
+  const check = result_post_edit_check(harness, result)
+  return check.needs_next_turn_before_verify ?? false
+}
+
+fn same_turn_red_edit_marker(harness: Harness, call: dict, result: dict) -> dict {
+  const args = burin_tool_args(call)
+  const check = result_post_edit_check(harness, result)
+  const diagnostic = check.status == "blocking"
+  const diff_sanity = check.diff_sanity_advisory ?? false
+  return {
+    path: to_string(args?.path ?? ""),
+    tool_name: to_string(call?.tool_name ?? ""),
+    iteration: same_turn_iteration(call),
+    diagnostic: diagnostic,
+    diff_sanity_advisory: diff_sanity,
+    reason: if diagnostic {
+      "blocking post-edit diagnostics"
+    } else if diff_sanity {
+      "diff-sanity advisory"
+    } else {
+      ""
+    },
+  }
+}
+
+fn record_same_turn_red_edit(harness: Harness, call: dict, result: dict) -> nil {
+  const session_id = to_string(call?.turn?.session_id ?? "").trim()
+  const iteration = same_turn_iteration(call)
+  if session_id == "" || iteration == "" {
+    return nil
+  }
+  const marker = same_turn_red_edit_marker(harness, call, result)
+  if post_edit_feedback_needs_next_turn(harness, result) {
+    harness.runtime.store_set(same_turn_red_edit_key(session_id, iteration), marker)
+  }
+  return nil
+}
+
+fn same_turn_red_edit_pending(runtime: HarnessRuntime, call: dict) -> dict? {
+  const session_id = to_string(call?.turn?.session_id ?? "").trim()
+  const iteration = same_turn_iteration(call)
+  if session_id == "" || iteration == "" {
+    return nil
+  }
+  return runtime.store_get(same_turn_red_edit_key(session_id, iteration))
+}
+
+fn red_edit_skip_result(call: dict, marker: dict) -> dict {
+  const tool_name = to_string(call?.tool_name ?? "")
+  const path = to_string(marker?.path ?? "the edited file")
+  const reason = to_string(marker?.reason ?? "post-edit feedback").trim()
+  const message =
+    "Skipped ${tool_name}: a previous edit in this same assistant turn returned ${reason} for ${path}. The command was not executed because the model has not seen that feedback yet. Read and address the edit result in the next turn, then run verification."
+  return {
+    ok: false,
+    status: "skipped",
+    tool_name: tool_name,
+    tool_call_id: call?.call_id,
+    arguments: burin_tool_args(call),
+    result: message,
+    rendered_result: message,
+    observation: "[result of ${tool_name}]\n${message}\n[end of ${tool_name} result]\n",
+    error: message,
+    error_category: "blocked_by_prior_edit_feedback",
+    audit: {
+      kind: "execute",
+      summary: "skipped after same-turn edit feedback",
+      layers: [
+        {name: "same_turn_red_edit_run_guard", status: "skipped", path: path, reason: reason},
+      ],
+    },
+  }
+}
+
+/**
+ * Same-turn edit->run dependency guard.
+ *
+ * Cheap models sometimes emit `edit(...)` and `run(...)` in one response. If the
+ * edit succeeds but the post-edit path returns blocking diagnostics or a
+ * diff-sanity advisory, the queued verifier cannot be a valid next action: the
+ * model has not seen that feedback yet, and the verifier will only amplify a
+ * known-red or suspicious state. Skip only later `run`/`verify` calls in that
+ * same assistant turn; the next turn is free to run after it repairs or
+ * intentionally checks the file.
+ */
+pub fn with_same_turn_red_edit_run_guard(harness: Harness) {
+  return { call, next ->
+    const tool_name = to_string(call?.tool_name ?? "")
+    if ["run", "verify"].contains(tool_name) {
+      const marker = same_turn_red_edit_pending(harness.runtime, call)
+      if marker != nil {
+        return red_edit_skip_result(call, marker)
+      }
+    }
+    const result = next(call)
+    if type_of(result) != "dict" {
+      return result
+    }
+    if ["edit", "scaffold", "run_codemod"].contains(tool_name) {
+      const observed = if ["edit", "scaffold"].contains(tool_name) {
+        annotate_edit_outcome(result)
+      } else {
+        result
+      }
+      record_same_turn_red_edit(harness, call, observed)
+      return observed
+    }
+    return result
+  }
+}

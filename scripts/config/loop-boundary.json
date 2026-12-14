@@ -1,0 +1,169 @@
+{
+  "schemaVersion": 1,
+  "productLoop": {
+    "summary": "Everything reachable from the canonical TUI/headless job. A real user's session executes exactly this code and nothing else.",
+    "harnRoots": [
+      "Sources/BurinCore/Resources/pipelines"
+    ],
+    "nonHarnRoots": [
+      "Sources/BurinCore",
+      "Sources/BurinApp",
+      "crates/burin-tui"
+    ]
+  },
+  "outsideTheLoop": {
+    "summary": "Measurement and research infrastructure: it observes and grades a session from outside, and is absent from every shipped session. run-eval, the rubric judge, checklist grading, the meter stick, experiments, BurinBench and the debugger all live here.",
+    "harnRoots": [
+      "scripts"
+    ],
+    "nonHarnRoots": [
+      "scripts",
+      "docs/eval"
+    ]
+  },
+  "allowedSeams": [
+    {
+      "id": "flag-variant-injection",
+      "direction": "outside-the-loop -> product loop",
+      "mechanism": "pipeline_input.feature_flag_variants, BURIN_FLAGS_LOCAL_FILE",
+      "owner": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+      "contract": "Read-only variant assignment resolved once at session start. The overlay names a variant; it never names behaviour, prose, or a control-flow decision."
+    },
+    {
+      "id": "typed-pipeline-input",
+      "direction": "outside-the-loop -> product loop",
+      "mechanism": "pipeline_input (BURIN_HEADLESS_PIPELINE_INPUT_JSON)",
+      "owner": "Sources/BurinCore/Resources/pipelines/lib/host/runtime.harn",
+      "contract": "The typed task/verify contract handed to the session before its first turn: task, verify_command, selected model, judge model, tool surface. Set once at launch, never mid-session."
+    },
+    {
+      "id": "canonical-evidence-out",
+      "direction": "product loop -> outside-the-loop",
+      "mechanism": "event log (HARN_EVENT_LOG_DIR), LLM transcript, run record, runtime-preflight receipt",
+      "owner": "crates/burin-tui headless host",
+      "contract": "Append-only streams the session emits for its own inspectability. The grader reads them; reading them cannot change the session."
+    }
+  ],
+  "sessionSteeringSymbols": {
+    "summary": "Product-loop entry points that change a live session's instructions or goal mid-flight. Only in-loop code may call them; an outside-the-loop module that reaches one is steering the subject it is supposed to be measuring.",
+    "symbols": [
+      "agent_session_inject_reminder",
+      "agent_session_revoke_reminder",
+      "set_session_goal"
+    ]
+  },
+  "inLoopFlagReaders": {
+    "summary": "The in-loop feature-flag client consumes the frozen host snapshot and shipping defaults. Outside-the-loop code reads its resolved overlay dict; tracked-flags.harn owns the default policy shared by both.",
+    "symbols": [
+      "treatment_enabled",
+      "session_scoped_treatment_enabled",
+      "feature_flag",
+      "treatment_variant",
+      "session_scoped_treatment_variant",
+      "feature_variant"
+    ]
+  },
+  "actorLaunchSites": {
+    "summary": "Every outside-the-loop call that starts an actor session. Each one launches a FRESH session from a typed task; none re-enters a session that has already been graded. A new call site is a boundary change and must be declared here with its role. Each site names its OWN file: the sites used to share one, which was true only while the eval runner was a single 11k-line file, and splitting it on module boundaries made that assumption false without changing the question the rule asks. The gate searches every Harn file under searchRoots, so a launch in an undeclared file is refused rather than unseen.",
+    "launcher": "run_agent",
+    "searchRoots": ["scripts"],
+    "sites": [
+      {
+        "file": "scripts/precise-lab/battleground/trial.harn",
+        "function": "main",
+        "count": 1,
+        "role": "precise-tool battleground trial",
+        "justification": "One fresh session starts from the fixed task in its own committed Java fixture. The hidden oracle runs only after the session ends and never sends feedback to the actor."
+      },
+      {
+        "file": "scripts/lib/run-eval/spec-contract-and-repair-skip.harn",
+        "function": "author_and_validate_ir_selector",
+        "count": 1,
+        "role": "spec-contract IR authoring",
+        "justification": "An isolated fresh sub-session with its own output and transcript directory, authoring the acceptance test before the graded trial starts. The graded session does not exist yet."
+      },
+      {
+        "file": "scripts/run-eval.harn",
+        "function": "run_candidate_loop",
+        "count": 2,
+        "role": "primary trial and best-of-N candidates",
+        "justification": "The trial itself: the k=1 short circuit and the best-of-N candidate fan-out. Every candidate is an independent session started from the same unmodified task."
+      },
+      {
+        "file": "scripts/lib/run-eval/confinement-canary.harn",
+        "function": "confinement_canary_run",
+        "count": 1,
+        "role": "pre-trial product confinement canary",
+        "justification": "A fresh session with a scripted mock model, in its own throwaway project, before trial 1 exists. It runs a fixed write inside and outside the project to prove the product confines the model's commands; it never sees the task, a grader, or a graded session."
+      },
+      {
+        "file": "scripts/lib/backlog-bench.harn",
+        "function": "run_session",
+        "count": 1,
+        "role": "backlog benchmark session",
+        "justification": "One fresh headless session per case and arm, shared by `run` and `grid`, started from the backlog case's task plus the arm's fixed worker-count directive in a freshly materialized workspace. Per-item checks and the first-review verdict run only after the session exits and never feed back to the actor; the grid's early-stop decision reads finished scorecards only and chooses whether to start the next round, never what a session is told."
+      }
+    ]
+  },
+  "bannedSymbols": {
+    "summary": "Crossings that were removed and must not come back. The gate fails if any of these names reappears anywhere in the tree.",
+    "symbols": [
+      {
+        "name": "checklist_semantic_repair_task",
+        "reason": "The checklist-repair task rewriter. It appended grader feedback (\"make the smallest edit that satisfies the missing checklist item(s)\") to the actor's task and re-entered the loop after a green verifier, so the rubric judge steered the session it was grading. Checklist criteria that go unmet are now recorded as grading evidence only."
+      },
+      {
+        "name": "repair_verify_failure_signal",
+        "reason": "Built the verify-failure paragraph that the removed task rewriter spliced into the actor's task."
+      },
+      {
+        "name": "checklist_semantic_repair_attempt_cap",
+        "reason": "Bounded the removed re-entry loop. An annotation has no attempts."
+      }
+    ]
+  },
+  "productLoopTests": {
+    "summary": "The product's own regression suite. It is not in a customer's session, so it may import an outside-the-loop module as a grading oracle \u2014 several suites prove a tracked flag is live-reachable by driving the eval's own overlay reader. That is a real coupling in the other direction: renaming an eval-side export breaks the product's test tree, and nothing said so until CI did. Every importer is declared here, so a new one is a deliberate registry edit and a stale row fails.",
+    "harnRoots": [
+      "Sources/BurinCore/Resources/pipeline-tests"
+    ],
+    "declaredOutsideImporters": [
+      {
+        "file": "Sources/BurinCore/Resources/pipeline-tests/tests/flag_reachability_test_helpers.harn",
+        "reason": "Reads the tracked-flag roster from the eval overlay so the reachability probes and the meter baseline cannot disagree about which flags exist."
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipeline-tests/tests/test_precise_edit_proof_tools.harn",
+        "reason": "Uses the independent proof auditor to compare actual tool results with source bytes and typed proof facts, so the product test does not keep a second grading policy."
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipeline-tests/tests/test_precise_proof_batch_feedback.harn",
+        "reason": "Uses the independent proof auditor to decode the actual model observation and compare it with typed proof data after a batch mutation."
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipeline-tests/tests/test_terminal_wrapup.harn",
+        "reason": "Runs the shipped user-facing-prose gate's own generated vocabulary over the real wrap-up instruction, so the product test and that gate cannot disagree about which words are control-plane. A private copy of the word list here would drift from the gate silently."
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipeline-tests/tests/test_tracked_flag_effect_fitness.harn",
+        "reason": "Scores each tracked flag's effect against the roster the eval overlay declares."
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipeline-tests/tests/test_tracked_flag_reachability.harn",
+        "reason": "Drives the eval's own overlay readers and entry gates to prove each eval-layer flag changes a live decision rather than being declared and inert."
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipeline-tests/tests/test_tracked_flag_reachability_contracts.harn",
+        "reason": "Shards the reachability contract over the roster the eval overlay declares."
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipeline-tests/tests/test_verify_observable_registry.harn",
+        "reason": "The mechanism-liveness oracle reads the product's verify-observable registry; this pins the two halves together from the product side."
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipeline-tests/tests/tracked_flag_effect_reachability_helpers.harn",
+        "reason": "Shared helpers for the reachability suites above; imports the eval entry gates they exercise."
+      }
+    ]
+  }
+}

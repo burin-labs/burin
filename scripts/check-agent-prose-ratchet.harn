@@ -1,0 +1,142 @@
+/**
+ * A one-way ratchet on run-on sentences in agent-facing markdown.
+ *
+ * `AGENTS.md` and `SKILL.md` are read by a model that cannot ask what a
+ * 53-word sentence meant. The cap is 0 and the baseline is empty: every
+ * document in the repository is at zero today.
+ *
+ * The baseline stays because a large skill pack can arrive at once. Recording
+ * its debt and paying it down beats a flag day or a bypass. Only a rise fails;
+ * a reduction is reported and recorded with --write.
+ *
+ * The measured rule and the reason only sentence length is mechanized both live
+ * in `lib/agent-prose.harn`.
+ *
+ * Refresh after an improvement:
+ *   ./scripts/harnw run scripts/check-agent-prose-ratchet.harn -- --write
+ */
+import { parse_args } from "std/cli"
+import {
+  AGENT_PROSE_WORD_LIMIT,
+  agent_prose_scan_roots,
+  oversized_sentence_counts,
+  oversized_sentences,
+} from "./lib/agent-prose"
+import {
+  RatchetVocabulary,
+  assert_cap_matches,
+  enforce_count_ratchet,
+  read_baseline,
+  write_refreshed_baseline,
+} from "./lib/count-ratchet"
+
+const DEFAULT_BASELINE = "scripts/config/agent-prose-baseline.json"
+
+/**
+ * Every directory that ships agent-facing markdown, owned by `lib/agent-prose`
+ * so the CI paths-filter can be checked against the same list this reads.
+ */
+const DEFAULT_INCLUDE_DIRS = agent_prose_scan_roots()
+
+/** Terminal state: no unbaselined document may carry a run-on sentence. */
+const DEFAULT_CAP = 0
+
+const ARG_SPEC = [
+  {kind: "flag", name: "write", flags: ["--write"], default: false},
+  {kind: "option", name: "root", flags: ["--root"], default: ""},
+  {kind: "option", name: "baseline", flags: ["--baseline"], default: DEFAULT_BASELINE},
+  {kind: "option", name: "include", flags: ["--include"], multi: true, default: []},
+  {kind: "option", name: "limit", flags: ["--word-limit"], default: ""},
+]
+
+fn repo_root(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), ".."))
+}
+
+fn word_limit_from(raw: string) -> int {
+  if trim(raw) == "" {
+    return AGENT_PROSE_WORD_LIMIT
+  }
+  const parsed = to_int(raw)
+  if parsed == nil || parsed <= 0 {
+    throw "--word-limit requires a positive integer, got: " + raw
+  }
+  return parsed
+}
+
+fn main(harness: Harness) {
+  const parsed = parse_args(argv, ARG_SPEC)
+  if len(parsed?._errors ?? []) > 0 {
+    throw join(parsed._errors, "\n")
+  }
+  const root = if trim(to_string(parsed.root)) == "" {
+    repo_root(harness.fs)
+  } else {
+    path_normalize(to_string(parsed.root))
+  }
+  const include_dirs: list<string> = if len(parsed.include) == 0 {
+    DEFAULT_INCLUDE_DIRS
+  } else {
+    parsed.include
+  }
+  const limit = word_limit_from(to_string(parsed.limit))
+  const baseline_path = path_join(root, to_string(parsed.baseline))
+  const counts = oversized_sentence_counts(harness.fs, root, include_dirs, limit)
+  const vocabulary: RatchetVocabulary = {
+    unit: "sentences over " + to_string(limit) + " words",
+    cap_label: "cap",
+    entry_label: "recorded document",
+    refusal_label: "new run-on sentences",
+    cap_flag_name: "--word-limit",
+  }
+  if parsed.write {
+    const written = write_refreshed_baseline(
+      harness.fs,
+      baseline_path,
+      counts,
+      DEFAULT_CAP,
+      DEFAULT_CAP,
+      vocabulary,
+      include_dirs,
+    )
+    harness.stdio.log(
+      "wrote " + baseline_path + " with " + to_string(len(keys(written.existing)))
+        + " recorded document(s)",
+    )
+    return
+  }
+  if !harness.fs.exists(baseline_path) {
+    throw baseline_path + " is missing; run with --write to create it"
+  }
+  const baseline = read_baseline(harness.fs, baseline_path)
+  assert_cap_matches(baseline, DEFAULT_CAP, vocabulary)
+  const verdict = enforce_count_ratchet(
+    pick(harness, ["stdio", "env"]),
+    counts,
+    baseline,
+    vocabulary,
+    include_dirs,
+    {
+      headline: "agent prose ratchet",
+      write_hint:
+        "Run scripts/check-agent-prose-ratchet.harn --write to record the measured reduction.",
+      pass_summary: to_string(len(keys(counts))) + " recorded document(s), " + to_string(limit)
+        + "-word sentence limit",
+    },
+    {root: root, source: path_join(harness.fs.source_dir(), "check-agent-prose-ratchet.harn")},
+  )
+  // Name the sentences, not just the tally: the useful response is to rewrite a
+  // specific sentence. `Violation.key` is the repo-relative path counted by.
+  for violation in verdict.violations.filter({ v -> v.blocking }) {
+    const offending_path = path_join(root, violation.key)
+    if !harness.fs.exists(offending_path) {
+      throw "counted " + violation.key + " but cannot re-read it at " + offending_path
+    }
+    for sentence in oversized_sentences(harness.fs.read_text(offending_path), limit) {
+      harness.stdio.log("  " + violation.key + ": " + sentence)
+    }
+  }
+  if verdict.report.blocking > 0 {
+    harness.runtime.exit(1)
+  }
+}

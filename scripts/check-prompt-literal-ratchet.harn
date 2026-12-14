@@ -1,0 +1,185 @@
+/**
+ * A one-way ratchet on directive string literals in shipped pipelines.
+ *
+ * Model-facing prose belongs in `.harn.prompt` assets rendered through
+ * `render_prompt`, so the request timeline can name the fragment each span came
+ * from. An inline literal reaches the model with no source. The definition of a
+ * directive literal lives in `lib/prompt-literal-census.harn`.
+ *
+ * The cap is 0: no file may add one. Files that still carry them are recorded,
+ * and a file fails only when its count rises above its recorded number. A
+ * reduction is reported, not blocking; --write tightens the record.
+ *
+ * List every remaining literal:
+ *   ./scripts/harnw run scripts/check-prompt-literal-ratchet.harn -- --list
+ * Refresh after a migration:
+ *   ./scripts/harnw run scripts/check-prompt-literal-ratchet.harn -- --write
+ */
+import { parse_args } from "std/cli"
+import { find_files } from "std/fs"
+import {
+  RatchetVocabulary,
+  assert_cap_matches,
+  enforce_count_ratchet,
+  read_baseline,
+  write_refreshed_baseline,
+} from "./lib/count-ratchet"
+import {
+  PROMPT_LITERAL_SCAN_ROOT,
+  directive_literal_census,
+  directive_literal_counts,
+  directive_literals,
+} from "./lib/prompt-literal-census"
+
+const DEFAULT_BASELINE = "scripts/config/prompt-literal-baseline.json"
+
+const DEFAULT_CAP = 0
+
+const ARG_SPEC = [
+  {kind: "flag", name: "write", flags: ["--write"], default: false},
+  {kind: "flag", name: "list", flags: ["--list"], default: false},
+  {kind: "option", name: "root", flags: ["--root"], default: ""},
+  {kind: "option", name: "baseline", flags: ["--baseline"], default: DEFAULT_BASELINE},
+]
+
+const VOCABULARY: RatchetVocabulary = {
+  unit: "directive literal(s)",
+  cap_label: "new-file cap",
+  entry_label: "recorded file",
+  refusal_label: "files with new directive literals",
+  cap_flag_name: "--max-new-literals",
+}
+
+const FIXTURE_REL = "scripts/fixtures/prompt-literal-census"
+
+fn fixture_files(fs: HarnessFs, root: string, side: string) -> list<string> {
+  const found = try {
+    find_files(fs, path_join(root, FIXTURE_REL, side), "**/*.txt")
+  }
+  return if is_err(found) {
+    []
+  } else {
+    (unwrap(found) ?? []).sorted()
+  }
+}
+
+/**
+ * Every `clean/` fixture must yield no directive literal and every
+ * `violating/` fixture at least one; an empty side is a failure too.
+ */
+fn census_fixture_failures(
+  harness: {fs: HarnessFs, ast: HarnessAst},
+  root: string,
+) -> list<string> {
+  let failures: list<string> = []
+  for side in ["clean", "violating"] {
+    const files = fixture_files(harness.fs, root, side)
+    if len(files) == 0 {
+      failures.push(side + ": no fixtures under " + FIXTURE_REL + "/" + side)
+    }
+    for file in files {
+      const found = directive_literals(harness.ast, file, harness.fs.read_text(file) ?? "")
+      if side == "clean" && len(found) > 0 {
+        failures.push(
+          file + ": counted " + to_string(len(found)) + " directive literal(s), expected none",
+        )
+      }
+      if side == "violating" && len(found) == 0 {
+        failures.push(file + ": counted no directive literal")
+      }
+    }
+  }
+  return failures
+}
+
+fn repo_root(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), ".."))
+}
+
+fn main(harness: Harness) {
+  const parsed = parse_args(argv, ARG_SPEC)
+  if len(parsed?._errors ?? []) > 0 {
+    throw join(parsed._errors, "\n")
+  }
+  const root = if trim(to_string(parsed.root)) == "" {
+    repo_root(harness.fs)
+  } else {
+    path_normalize(to_string(parsed.root))
+  }
+  // The fixtures run before the census and before --write, so a definition that
+  // stopped matching cannot rewrite the baseline to an empty, green one.
+  const fixture_failures = census_fixture_failures(pick(harness, ["fs", "ast"]), root)
+  if len(fixture_failures) > 0 {
+    harness.stdio.eprintln("prompt literal census fixtures failed:")
+    for failure in fixture_failures {
+      harness.stdio.eprintln("  - " + failure)
+    }
+    harness.runtime.exit(1)
+  }
+  const baseline_path = path_join(root, to_string(parsed.baseline))
+  const literals = directive_literal_census(
+    pick(harness, ["fs", "ast"]),
+    root,
+    PROMPT_LITERAL_SCAN_ROOT,
+  )
+  const counts = directive_literal_counts(literals)
+  if parsed.list {
+    for literal in literals {
+      harness.stdio.println(
+        literal.path + ":" + to_string(literal.line) + " (" + to_string(literal.chars) + " chars) "
+          + substring(literal.text, 0, 100),
+      )
+    }
+  }
+  if parsed.write {
+    const written = write_refreshed_baseline(
+      harness.fs,
+      baseline_path,
+      counts,
+      DEFAULT_CAP,
+      DEFAULT_CAP,
+      VOCABULARY,
+      [PROMPT_LITERAL_SCAN_ROOT],
+    )
+    harness.stdio.log(
+      "wrote " + baseline_path + " with " + to_string(len(literals)) + " directive literal(s) in "
+        + to_string(len(keys(written.existing)))
+        + " file(s)",
+    )
+    return
+  }
+  if !harness.fs.exists(baseline_path) {
+    throw baseline_path + " is missing; run with --write to create it"
+  }
+  const baseline = read_baseline(harness.fs, baseline_path)
+  assert_cap_matches(baseline, DEFAULT_CAP, VOCABULARY)
+  // Only growth blocks, so a directive retired on main never fails an open pull
+  // request. The leftover slack stays until someone runs --write.
+  const verdict = enforce_count_ratchet(
+    pick(harness, ["stdio", "env"]),
+    counts,
+    baseline,
+    VOCABULARY,
+    [PROMPT_LITERAL_SCAN_ROOT],
+    {
+      headline: "prompt literal ratchet",
+      write_hint:
+        "Move the text into a .harn.prompt asset rendered with render_prompt, then run scripts/check-prompt-literal-ratchet.harn --write.",
+      pass_summary: to_string(len(literals)) + " directive literal(s) remain inline in "
+        + to_string(len(keys(counts)))
+        + " file(s)",
+    },
+    {root: root, source: path_join(harness.fs.source_dir(), "check-prompt-literal-ratchet.harn")},
+  )
+  for violation in verdict.violations.filter({ v -> v.blocking }) {
+    for literal in literals.filter({ l -> l.path == violation.key }) {
+      harness.stdio.log(
+        "  " + literal.path + ":" + to_string(literal.line) + ": "
+          + substring(literal.text, 0, 100),
+      )
+    }
+  }
+  if verdict.report.blocking > 0 {
+    harness.runtime.exit(1)
+  }
+}

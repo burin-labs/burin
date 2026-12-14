@@ -1,0 +1,9 @@
+The repository's own pre-commit checks{{if runner}} (`{{runner}}`){{end}} could not reach a verdict on this change ({{reason}}), so it is not verified and the run will end here.{{if blocked}} `{{blocked}}` could not load its libraries under this run's sandbox preset list. Tell the person the fix: add `system_runtime` to the process presets in their sandbox configuration, which is what grants the system and Homebrew library paths.{{end}} Do not claim the change is verified; say which checks could not run and why, using the output below.
+{{if output}}
+Output from the checks:
+
+```
+{{output}}
+```
+{{end}}
+Do not bypass, skip, or disable the repository's hooks.

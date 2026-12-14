@@ -1,0 +1,147 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  builder_grounding_action_summary,
+  builder_mandatory_first_action,
+} from "../../pipelines/lib/context/builder-shards/mod"
+import {
+  evidence_provenance,
+  typed_evidence_item,
+} from "../../pipelines/lib/context/primitives/mod"
+import "../../pipelines/lib/context/prompt-format"
+import {
+  execution_contract_from_intake,
+  execution_frame,
+} from "../../pipelines/lib/runtime/pipeline"
+import { resolve_test_command } from "../../pipelines/lib/runtime/test-command"
+import { task_intake_from_value } from "../../pipelines/lib/types/execution"
+
+pipeline test_execution_frame_resolves_verify_command_from_typed_evidence(
+  harness: Harness,
+  task: any,
+) {
+  const evidence = [
+    typed_evidence_item(
+      harness.clock,
+      "verification_command",
+      "uv run --with pytest pytest tests/test_calc.py -q",
+      "tier0_deterministic",
+      evidence_provenance(harness.clock, "test_fixture"),
+      "fresh",
+      nil,
+      "",
+    ),
+  ]
+  const frame = execution_frame(
+    harness,
+    "Extend tests/test_calc.py coverage.",
+    {paths: ["tests/test_calc.py"], evidence: evidence},
+    {},
+    {task_type: "tests", tier: "standard", explicitTestRequest: true},
+  )
+  assert(
+    frame.verify_command == "uv run --with pytest pytest tests/test_calc.py -q",
+    "execution_frame should derive verify_command from typed evidence without a runtime builtin fallback",
+  )
+  const frame_evidence = frame.evidence
+  assert(len(frame_evidence) == 1, "execution_frame should retain the typed evidence list")
+  assert(
+    resolve_test_command(harness, "go test ./...", "internal/calc/calc.go") == "go test ./...",
+    "direct resolver import should stay bound under harn test",
+  )
+}
+
+pipeline test_existing_test_edit_target_stays_in_grounded_patch_lane(harness: Harness, task: any) {
+  const contract = execution_contract_from_intake(
+    harness,
+    task_intake_from_value(
+      {
+        task_type: "unknown",
+        tier: "standard",
+        effective_paths: ["tests/test_calc.py"],
+        test_paths: ["tests/test_calc.py"],
+        source_paths: [],
+        target_role: "test",
+        test_output_requested: true,
+        explicit_operations: [{type: "edit", file: "tests/test_calc.py"}],
+        operations: [{type: "edit", file: "tests/test_calc.py", language: "python"}],
+      },
+    ),
+    "Extend tests/test_calc.py coverage.",
+    "",
+  )
+  assert(
+    contract.lane == "grounded_patch",
+    "existing test edit targets should stay in the grounded patch lane",
+  )
+  assert(
+    contract.first_action_class == "edit_existing",
+    "existing test edit targets should prefer edit_existing instead of scaffold/create",
+  )
+}
+
+pipeline test_mandatory_first_action_for_existing_test_prefers_patch_shape(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "tests"))
+      const target = path_join(root, "tests/test_calc.py")
+      harness.fs.write_text(target, "def test_calc():\n  assert True\n")
+      with_capability_fixtures(
+        harness.testing,
+        [],
+        { _ ->
+          const evidence = [
+            typed_evidence_item(
+              harness.clock,
+              "target_file",
+              target,
+              "tier0_deterministic",
+              evidence_provenance(harness.clock, "task_path"),
+              "fresh",
+              nil,
+              "",
+            ),
+            typed_evidence_item(
+              harness.clock,
+              "companion_source",
+              "src/calc/calc.py",
+              "tier1_scan",
+              evidence_provenance(harness.clock, "structural"),
+              "fresh",
+              nil,
+              "",
+            ),
+          ]
+          const action = builder_mandatory_first_action(
+            harness,
+            "Extend tests/test_calc.py coverage.",
+            [target],
+            {first_action_class: "edit_existing", output_role: "test"},
+            evidence,
+          )
+          assert(
+            action.contains("exact_patch"),
+            "existing test edit targets should surface a patch action first",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Regression: grounding_action_summary must trim the action before matching
+ * the anchored read/search regex. A `(action ?? "").trim()` mis-bind
+ * (`action ?? "".trim()`) left padded actions untrimmed, so they failed the
+ * `^read(...)$` anchor and fell through to the raw, unsummarized string.
+ */
+pipeline test_grounding_action_summary_trims_before_match(task: any) {
+  const summary = builder_grounding_action_summary("  read({ path: \"src/foo.py\" })  ")
+  assert(
+    summary == "read `src/foo.py`",
+    "padded read action must summarize to read `src/foo.py`; got [${summary}]",
+  )
+}

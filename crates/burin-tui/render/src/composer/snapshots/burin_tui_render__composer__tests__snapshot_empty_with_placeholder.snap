@@ -1,0 +1,7 @@
+---
+source: render/src/composer.rs
+expression: terminal.backend()
+---
+"╭──────────────────────────────────────────╮"
+"│> Type a task…                            │"
+"╰──────────────────────────────────────────╯"

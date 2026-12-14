@@ -1,0 +1,207 @@
+  {
+    "id": "rust",
+    "inlineTestSourcePatterns": ["(?m)^\\s*#\\[(?:[A-Za-z_][A-Za-z_0-9]*::)*test(?:\\([^\\]\\n]*\\))?\\]"],
+    "inlineTestScopePatterns": ["(?m)^\\s*#\\[cfg\\(test\\)\\]"],
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)\\.config/nextest\\.toml$",
+        "note": "cargo-nextest runner configuration."
+      },
+      {
+        "path": "(^|/)nextest\\.toml$",
+        "note": "cargo-nextest runner configuration."
+      },
+      {
+        "path": "(^|/)Cargo\\.toml$",
+        "line": "\\[\\[test\\]\\]|\\[profile\\.test\\]|\\bharness\\s*=|\\brequired-features\\s*=",
+        "note": "Cargo.toml is shared with dependency metadata; only the test-target keys count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "cargo"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "assert_eq!\\(\\s*true\\s*,\\s*true\\s*\\)",
+        "caseSensitive": true,
+        "note": "Rust assert_eq!(true, true)."
+      }
+    ],
+    "workspaceTestCommands": [
+      "cargo test(\\s|$)"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "#\\[ignore\\]",
+        "caseSensitive": false,
+        "note": "Rust #[ignore]."
+      }
+    ],
+    "name": "Rust",
+    "testSymbolPrefix": "test_",
+    "testSymbolCase": "snake",
+    "extensions": [
+      "rs"
+    ],
+    "testFilePatterns": [
+      "_test.rs",
+      "tests.rs"
+    ],
+    "importPrefixes": [
+      "use ",
+      "mod "
+    ],
+    "importPathRegex": null,
+    "testFrameworks": [],
+    "testFrameworkParsers": {
+      "cargo": {
+        "formats": [
+          {
+            "kind": "structured_json",
+            "jsonMode": "ndjson",
+            "detectContainsAll": [
+              "\"type\"",
+              "\"event\""
+            ],
+            "recordTypeField": "type",
+            "recordTypeValues": [
+              "test"
+            ],
+            "eventField": "event",
+            "eventMap": {
+              "started": "run",
+              "ok": "pass",
+              "failed": "fail",
+              "ignored": "skip"
+            },
+            "testField": "name",
+            "outputField": "stdout"
+          },
+          {
+            "kind": "unstructured",
+            "countAggregation": "sum",
+            "detectContainsAny": [
+              "test result:"
+            ],
+            "passedPatterns": [
+              "test result:\\s+\\w+\\.\\s+(\\d+) passed"
+            ],
+            "failedPatterns": [
+              "test result:\\s+\\w+\\.\\s+\\d+ passed;\\s+(\\d+) failed"
+            ],
+            "skippedPatterns": [
+              "test result:\\s+\\w+\\.\\s+\\d+ passed;\\s+\\d+ failed;\\s+(\\d+) ignored"
+            ],
+            "timePatterns": [
+              "finished in ([0-9.]+s)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*test\\s+(\\S+)\\s+\\.\\.\\.\\s+FAILED$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "mod.rs",
+      "common.rs"
+    ],
+    "resolveExtensions": [
+      "rs"
+    ],
+    "testCommands": {
+      "cargo": "cargo test"
+    },
+    "buildCommands": {
+      "build": "cargo build",
+      "lint": "cargo clippy"
+    },
+    "warmBuild": {
+      "cargo": "cargo test --workspace --no-run"
+    },
+    "fastCheck": "cargo check",
+    "staticCheck": {
+      "command": "rustc --emit=metadata --error-format=short $FILE -o /dev/null 2>&1",
+      "tier": "semantic",
+      "skipGuard": "cargo-workspace",
+      "note": "rustc --emit=metadata is a full borrow-check; skips single-file when a sibling/parent Cargo.toml means the file is a crate member (cross-module false positives)."
+    },
+    "defaultTestImports": [],
+    "assertionPatterns": [
+      "assert_eq!(left, right)",
+      "assert!(condition)",
+      "assert_ne!(a, b)"
+    ],
+    "scaffoldStub": "todo!()",
+    "trivialBody": "    unimplemented!()",
+    "placeholderDeclaration": "pub fn {name}() {\n{body}\n}",
+    "testPlaceholderDeclaration": "#[test]\nfn {name}() {\n{body}\n}",
+    "compileErrorPatterns": [
+      "error[E",
+      "error: aborting due to",
+      "error: could not compile"
+    ],
+    "compileErrorExitCode": 101,
+    "passedCountPatterns": [
+      "(\\d+)\\s+passed"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "test result: ok"
+    ],
+    "formatters": [
+      {
+        "name": "rustfmt",
+        "kind": "deterministic_in_place",
+        "check": "rustfmt --check $FILE",
+        "apply": "rustfmt $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "toolchainVersion": {
+      "manifests": [
+        {
+          "path": "Cargo.toml",
+          "patterns": [
+            "rust-version\\s*=\\s*\"([^\"]+)\"",
+            "edition\\s*=\\s*\"([^\"]+)\""
+          ]
+        }
+      ],
+      "toolVersionsTool": "rust"
+    },
+    "entryPointFiles": [
+      "main.rs",
+      "lib.rs"
+    ],
+    "projectChecks": [{"manifest": "Cargo.toml", "test": "cargo test", "build": "cargo build", "lint": "cargo clippy --all-targets"}],
+    "packageManifests": [
+      "Cargo.toml"
+    ],
+    "testDirectoryNames": [
+      "tests"
+    ],
+    "testScopingHint": "Run 'cargo test module::submodule::test_name' to scope to specific tests. Use 'cargo test -p package_name' for workspace packages.",
+    "buildIntegration": {
+      "createdTestVerifySurface": "build"
+    },
+    "dependencyResolve": {
+      "command": "cd $DIR && cargo metadata --format-version 1 2>&1",
+      "manifests": [
+        "Cargo.toml"
+      ]
+    },
+    "testCommandAliases": [
+      "cargo test"
+    ],
+    "testOutputFingerprints": [
+      "assert_eq!",
+      "thread 'test"
+    ]
+  }

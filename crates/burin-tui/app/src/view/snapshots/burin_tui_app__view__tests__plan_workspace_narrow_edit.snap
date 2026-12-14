@@ -1,0 +1,26 @@
+---
+source: app/src/view/tests.rs
+expression: terminal.backend()
+---
+"  burin    model: test-model   idle                                       $0.00 "
+"╭───┌ Collaborative plan workspace ────────────────────────────────────────┐───╮"
+"│   │Document plan_document_835c9eaf0b1e  revision plan_revisio            │   │"
+"│   │State unsaved edits  unresolved 0  receipts 0                         │   │"
+"│   │ Edit    Preview    Comments                                          │   │"
+"│   │╭────────────────────────────────────────────────────────────────────╮│   │"
+"│   ││  Ship plan events.                                                 ││   │"
+"│   ││                                                                    ││   │"
+"│   ││  ## Steps                                                          ││   │"
+"│   ││  - [completed] Emit plan event.                                    ││   │"
+"│   ││  - [pending] Verify fixtures.                                      ││   │"
+"│   ││                                                                    ││   │"
+"│   ││  ## Verification commands                                          ││   │"
+"│   ││  - cargo test -p harn-serve acp                                    ││   │"
+"│   ││                                                                    ││   │"
+"│   ││  Approval: unrequested                                             ││   │"
+"│   ││  <!-- unsaved literal HTML -->                                     ││   │"
+"╰───│╰────────────────────────────────────────────────────────────────────╯│───╯"
+"╭───│Tab: tabs  ^S: save  ^G: editor  Esc: close                           │───╮"
+"│> T│Apply pins the approved revision, HTML is literal text                │   │"
+"╰───└──────────────────────────────────────────────────────────────────────┘───╯"
+"  enter: send   ctrl+c: quit   esc: cancel   ctrl+t: density                    "

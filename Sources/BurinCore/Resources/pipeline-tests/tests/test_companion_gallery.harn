@@ -1,0 +1,118 @@
+import { gallery_fetch } from "../../pipelines/companion/gallery"
+
+pipeline test_gallery_structured_ownership_and_foreign_project(harness: Harness) {
+  harness.testing.http_mock_clear()
+  const owned = {
+    id: "issue-owned",
+    number: 1,
+    title: "Preserve ink",
+    url: "https://github.com/example/app/issues/1",
+    updatedAt: "2026-10-14T00:00:00Z",
+    repository: {nameWithOwner: "example/app"},
+    closedByPullRequestsReferences: {
+      nodes: [{url: "https://github.com/example/app/pull/2", state: "OPEN"}],
+      pageInfo: {hasNextPage: false},
+    },
+    timelineItems: {nodes: [], pageInfo: {hasPreviousPage: false}},
+  }
+  const unknown = owned
+    + {
+      id: "issue-partial",
+      number: 3,
+      closedByPullRequestsReferences: {nodes: [], pageInfo: {hasNextPage: true}},
+    }
+  const partial = owned
+    + {
+      id: "issue-partial-reference",
+      closedByPullRequestsReferences: {nodes: [], pageInfo: {hasNextPage: false}},
+      timelineItems: {
+        nodes: [
+          {source: {}},
+          {source: {url: "https://github.com/example/app/pull/4", state: "OPEN"}},
+        ],
+        pageInfo: {hasPreviousPage: false},
+      },
+    }
+  const completed = partial
+    + {
+      id: "issue-completed-reference",
+      timelineItems: {
+        nodes: [{source: {url: "https://github.com/example/app/pull/4", state: "MERGED"}}],
+        pageInfo: {hasPreviousPage: false},
+      },
+    }
+  const olderUnknown = completed
+    + {id: "issue-older-reference", timelineItems: {nodes: [], pageInfo: {hasPreviousPage: true}}}
+  harness.testing.http_mock(
+    "POST",
+    "https://github-api.test/graphql",
+    {
+      status: 200,
+      body: json_stringify(
+        {
+          data: {
+            issues: {
+              nodes: [
+                owned,
+                unknown,
+                partial,
+                completed,
+                olderUnknown,
+                owned + {id: "foreign", repository: {nameWithOwner: "example/other"}},
+              ],
+              pageInfo: {hasNextPage: true},
+            },
+          },
+        },
+      ),
+    },
+  )
+  const result = gallery_fetch(
+    harness,
+    "example/app",
+    "ink",
+    {api_base_url: "https://github-api.test", installation_token: "test-token"},
+  )
+  assert_eq(len(result.items), 5, "another project's issue never becomes selectable")
+  assert_eq(result.items[0].inFlight, true, "an actual open PR blocks duplicate work")
+  assert_eq(
+    result.items[1].ownershipIncomplete,
+    true,
+    "absence of a complete ownership read is not availability",
+  )
+  assert_eq(result.incomplete, true, "bounded search shows remaining source pages")
+  assert_eq(result.items[2].inFlight, true, "an open partial PR reference also owns work")
+  assert_eq(result.items[2].ownershipIncomplete, false)
+  assert_eq(result.items[3].inFlight, false, "a merged reference does not block new work")
+  assert_eq(
+    result.items[4].ownershipIncomplete,
+    true,
+    "truncated older references cannot prove availability",
+  )
+  assert_eq(len(harness.testing.http_mock_calls()), 1, "the connector was reached")
+  harness.testing.http_mock_clear()
+}
+
+pipeline test_gallery_failure_is_visible_not_empty_success(harness: Harness) {
+  harness.testing.http_mock_clear()
+  harness.testing.http_mock(
+    "POST",
+    "https://github-api.test/graphql",
+    {status: 403, body: "Permission denied"},
+  )
+  const result = gallery_fetch(
+    harness,
+    "example/app",
+    "ink",
+    {
+      api_base_url: "https://github-api.test",
+      installation_token: "test-token",
+      retry: {max_attempts: 1},
+    },
+  )
+  assert_eq(result.incomplete, true)
+  assert(result.error != nil)
+  assert_eq(len(result.items), 0)
+  assert(len(harness.testing.http_mock_calls()) > 0)
+  harness.testing.http_mock_clear()
+}

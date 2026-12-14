@@ -1,0 +1,44 @@
+import {
+  SYMBOL_GROUNDING_FLAG_KEY,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/host/feature-flags"
+
+fn grounding_count(facts: dict, key: string) -> int {
+  const runtime = facts?.runtime ?? {}
+  const grounding = facts?.grounding_feedback ?? runtime?.grounding_feedback ?? {}
+  return to_int(grounding[key]) ?? 0
+}
+
+/**
+ * Liveness row for the reactive symbol-grounding lever (`agent.symbol_grounding`).
+ *
+ * Precondition = a missing-symbol grounding opportunity was observed in a failed
+ * verify body (derived independently of the flag). FIRED = the grounding directive
+ * was delivered for every opportunity (`handled >= opportunity`, both > 0). An
+ * observed opportunity whose directive was not delivered (armed but no effect)
+ * classifies INERT_BUG; a resolved-off arm surfaces as MISCONFIGURED/SKIPPED via the
+ * arm-state gate. The opportunity/effect split is carried by one typed decision
+ * receipt (`burin.symbol_grounding_decision.v1`), so these three states are
+ * distinguishable per box instead of the lever sitting in `skipped_count`.
+ */
+pub fn symbol_grounding_liveness_row() -> dict {
+  return {
+    flag_key: SYMBOL_GROUNDING_FLAG_KEY,
+    label: "symbol_grounding",
+    family: "grounding",
+    severity: "high",
+    precondition: { facts -> grounding_count(facts, "symbol_grounding_opportunity_count") > 0 },
+    fired: { facts ->
+      grounding_count(facts, "symbol_grounding_handled_count")
+        >= grounding_count(facts, "symbol_grounding_opportunity_count")
+        && grounding_count(facts, "symbol_grounding_handled_count") > 0
+    },
+    describe: { facts ->
+      "missing-symbol opportunities="
+        + to_string(grounding_count(facts, "symbol_grounding_opportunity_count"))
+        + ", grounded="
+        + to_string(grounding_count(facts, "symbol_grounding_handled_count"))
+        + ", symbols="
+        + to_string(grounding_count(facts, "symbol_grounding_symbol_count"))
+    },
+  }
+}

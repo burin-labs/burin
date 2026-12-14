@@ -1,0 +1,343 @@
+// tests/test_changed_file_verify_coverage.harn
+//
+// MECHANISM-FITNESS test for `agent.changed_file_verify_coverage` (default ON) —
+// the post-edit coverage backstop in lib/runtime/completion-judge.harn.
+//
+// The gap it closes: the post-edit verify loop / stop gate run the PROJECT'S OWN
+// resolved test command, which only compiles the files that command's build/test
+// graph already reaches. A model that adds a NEW source file (or edits one not
+// wired into the test target) escapes verification entirely — the project command
+// stays GREEN while the new file never compiles. This was the confirmed zig-feat
+// failure mode: a fresh `src/schema.zig` with a malformed multiline-string parse
+// error that `build.zig`'s test_files array never references, so `zig build test`
+// passes blind while the grader's direct `zig test src/schema.zig` fails.
+//
+// This suite scripts the exact trigger event sequence with a deterministic
+// mock model/host (no cloud) and proves four properties of the mechanism:
+//   (a) a CHANGED new file with a compile error NOT covered by the project test
+//       command is detected and produces a concrete repair directive;
+//   (b) a CHANGED file that IS exercised by the project command is NOT
+//       double-checked (no redundant single-file static-check subprocess);
+//   (c) the eval oracle / declared verifier is NEVER invoked (anti-gaming): the
+//       only command run is the project toolchain's single-file check;
+//   (d) explicit OFF is a byte-identical no-op (no changed_paths read, no static check).
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import { host_changed_paths } from "../../pipelines/lib/host/explore"
+import {
+  host_record_session_edit,
+  host_session_edited_paths_reset_for_tests,
+} from "../../pipelines/lib/host/workspace"
+import { changed_file_verify_feedback } from "../../pipelines/lib/runtime/single-file-verify"
+
+/** Session-scoped store override the flag reader honors. */
+fn pin_flag(runtime: HarnessRuntime, session_id: string, variant: string?) -> nil {
+  runtime.store_set(
+    "burin.changed_file_verify_coverage.${session_id}.test_variant_override",
+    variant,
+  )
+  return nil
+}
+
+/** All `process`/`exec` host calls captured during a `with_host_mocks` block. */
+fn exec_calls(testing: HarnessTesting) -> list {
+  return testing.calls().filter(
+    { call -> call?.capability == "process" && call?.operation == "exec" },
+  )
+    .to_list()
+}
+
+/** A `process`/`exec` host mock returning a fixed zig ast-check parse error. */
+fn zig_error_exec_mock() -> CapabilityFixture {
+  return {
+    capability: "process",
+    method: "exec",
+    result: {
+      exit_code: 0,
+      status: 0,
+      success: true,
+      inline_output:
+        "src/schema.zig:123:13: error: expected ';' after statement\nsrc/schema.zig:49:31: error: use of undeclared identifier 'root'\n",
+      combined:
+        "src/schema.zig:123:13: error: expected ';' after statement\nsrc/schema.zig:49:31: error: use of undeclared identifier 'root'\n",
+      output_path: "",
+      line_count: 2,
+    },
+  }
+}
+
+/**
+ * (a) An uncovered new source file with compile errors yields a concrete repair
+ *  directive that surfaces the FULL (bounded, deduped) batch of the file's
+ *  errors at once — not just the first — so the model fixes them in one pass
+ *  instead of N slow one-error-per-verify-round cycles.
+ */
+pipeline test_changed_file_verify_detects_uncovered_compile_error(harness: Harness, task: any) {
+  const session_id = "mech-changed-file-detect"
+  pin_flag(harness.runtime, session_id, "on")
+  const directive = to_string(
+    with_capability_fixtures(
+      harness.testing,
+      [
+        {
+          capability: "session",
+          method: "changed_paths",
+          unregistered_ok: true,
+          result: ["src/schema.zig"],
+        },
+        zig_error_exec_mock(),
+      ],
+      { _ -> changed_file_verify_feedback(harness, session_id, "zig build test") },
+    ),
+  )
+  pin_flag(harness.runtime, session_id, nil)
+  assert(
+    directive != "",
+    "an uncovered changed file with a compile error must produce a repair directive",
+  )
+  assert(
+    directive.contains("src/schema.zig:123") && directive.contains("expected ';'"),
+    "directive must name the first error (file:line + message); got '${directive}'",
+  )
+  // Batch surfacing (step 1): the SECOND distinct diagnostic must appear too.
+  assert(
+    directive.contains("src/schema.zig:49") && directive.contains("undeclared identifier 'root'"),
+    "directive must surface ALL of the file's diagnostics in one pass, not just the first; got '${directive}'",
+  )
+  assert(
+    directive.contains("2 errors") && directive.contains("Fix ALL"),
+    "multi-error directive must instruct fixing the whole batch in one pass; got '${directive}'",
+  )
+}
+
+/**
+ * Regression for the Rust TUI/headless eval surface: `session.changed_paths`
+ * returns [] there, but the VM write/delete funnel still records user-visible
+ * edits via `host_session_edited_paths`. The changed-file coverage guard must
+ * use that fallback, or a newly-created test file can be skipped by
+ * `zig build test` and still carry compiler errors at the completion gate.
+ */
+pipeline test_changed_file_verify_uses_write_funnel_when_host_changed_paths_empty(
+  harness: Harness,
+  task: any,
+) {
+  const session_id = "mech-changed-file-eval-surface"
+  host_session_edited_paths_reset_for_tests()
+  host_record_session_edit(harness.agent, "src/writer_test.zig")
+  pin_flag(harness.runtime, session_id, "on")
+  const outcome = with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: 0,
+          status: 0,
+          success: true,
+          inline_output: "src/writer_test.zig:28:73: error: expected single quote ('), found 'n'\n",
+          combined: "src/writer_test.zig:28:73: error: expected single quote ('), found 'n'\n",
+          output_path: "",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const directive = to_string(
+        changed_file_verify_feedback(harness, session_id, "zig build test"),
+      )
+      return {directive: directive, exec_count: len(exec_calls(harness.testing))}
+    },
+  )
+  pin_flag(harness.runtime, session_id, nil)
+  host_session_edited_paths_reset_for_tests()
+  const directive = to_string(outcome?.directive ?? "")
+  assert(
+    directive.contains("src/writer_test.zig:28") && directive.contains("expected single quote"),
+    "eval-surface fallback must surface the uncovered writer_test diagnostic; got '${directive}'",
+  )
+  assert(
+    (outcome?.exec_count ?? -1) == 1,
+    "eval-surface fallback must run exactly one changed-file static check; got ${outcome?.exec_count ?? -1}",
+  )
+}
+
+pipeline test_changed_paths_prioritizes_write_funnel_over_host_noise(harness: Harness, task: any) {
+  host_session_edited_paths_reset_for_tests()
+  host_record_session_edit(harness.agent, "src/writer_test.zig")
+  const host_noise = [
+    "src/host_0.zig",
+    "src/host_1.zig",
+    "src/host_2.zig",
+    "src/host_3.zig",
+    "src/host_4.zig",
+    "src/host_5.zig",
+    "src/host_6.zig",
+    "src/host_7.zig",
+    "src/writer_test.zig",
+  ]
+  const paths = with_capability_fixtures(
+    harness.testing,
+    [{capability: "session", method: "changed_paths", unregistered_ok: true, result: host_noise}],
+    { _ -> host_changed_paths() },
+  )
+  host_session_edited_paths_reset_for_tests()
+  assert(
+    paths?.[0] == "src/writer_test.zig",
+    "in-VM edits must lead the changed-path union so capped guards check agent writes first; got ${to_string(paths)}",
+  )
+  assert(
+    len(paths ?? []) == len(host_noise),
+    "changed-path union must exact-dedupe local+host paths; got ${to_string(paths)}",
+  )
+}
+
+/**
+ * (b) A changed file the project command EXERCISES is not double-checked: no
+ *  single-file static-check subprocess runs, and no directive is produced.
+ *  `zig test src/parser.zig` names parser.zig, so it is already exercised.
+ */
+pipeline test_changed_file_verify_skips_covered_file(harness: Harness, task: any) {
+  const session_id = "mech-changed-file-covered"
+  pin_flag(harness.runtime, session_id, "on")
+  const outcome = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "session",
+        method: "changed_paths",
+        unregistered_ok: true,
+        result: ["src/parser.zig"],
+      },
+      // Present but must never be consulted for a command-exercised file.
+      zig_error_exec_mock(),
+    ],
+    { _ ->
+      const directive = to_string(
+        changed_file_verify_feedback(harness, session_id, "zig test src/parser.zig"),
+      )
+      return {directive: directive, exec_count: len(exec_calls(harness.testing))}
+    },
+  )
+  pin_flag(harness.runtime, session_id, nil)
+  assert(
+    to_string(outcome?.directive ?? "non-empty") == "",
+    "a command-exercised changed file must not produce a directive; got '${outcome?.directive ?? ""}'",
+  )
+  assert(
+    (outcome?.exec_count ?? -1) == 0,
+    "a command-exercised changed file must NOT run a redundant single-file check; got ${outcome?.exec_count ?? -1} exec calls",
+  )
+}
+
+/**
+ * (c) Anti-gaming: the only command run is the project toolchain's single-file
+ *  check (`zig ast-check ...`); the eval oracle / declared verifier
+ *  (`zig test src/schema.zig`) is NEVER invoked.
+ */
+pipeline test_changed_file_verify_never_runs_oracle(harness: Harness, task: any) {
+  const session_id = "mech-changed-file-anti-gaming"
+  const oracle = "zig test src/schema.zig"
+  pin_flag(harness.runtime, session_id, "on")
+  const outcome = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "session",
+        method: "changed_paths",
+        unregistered_ok: true,
+        result: ["src/schema.zig"],
+      },
+      // The declared grader oracle, available to the host but off-limits here.
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {verify: oracle, verify_command: oracle},
+      },
+      zig_error_exec_mock(),
+    ],
+    { _ ->
+      const directive = to_string(
+        changed_file_verify_feedback(harness, session_id, "zig build test"),
+      )
+      const commands = exec_calls(harness.testing).map(
+        { call -> to_string(call?.params?.command ?? "") },
+      )
+      return {directive: directive, commands: commands}
+    },
+  )
+  pin_flag(harness.runtime, session_id, nil)
+  const commands = outcome?.commands ?? []
+  assert(directive_present(outcome), "anti-gaming case must still surface the toolchain finding")
+  let ran_toolchain_check: bool = false
+  for command in commands {
+    const cmd = to_string(command ?? "")
+    assert(
+      !cmd.contains(oracle),
+      "anti-gaming: the eval oracle `${oracle}` must NEVER be run; saw command `${cmd}`",
+    )
+    // Coverage mode runs the Sema-complete `zig test -fno-emit-bin <file>` (the
+    // project toolchain on the model's OWN file), never the grader's bespoke
+    // verify pipeline.
+    if cmd.contains("zig test -fno-emit-bin") {
+      ran_toolchain_check = true
+    }
+  }
+  assert(
+    ran_toolchain_check,
+    "the check must run the project toolchain (`zig test -fno-emit-bin`); commands=${to_string(commands)}",
+  )
+}
+
+/** Helper: the anti-gaming case must still produce a directive (proves the check ran). */
+fn directive_present(outcome: dict) -> bool {
+  return to_string(outcome?.directive ?? "") != ""
+}
+
+/**
+ * (d) Explicit OFF is a byte-identical no-op: empty directive, and NOT EVEN the
+ *  changed_paths read or any static-check subprocess fires.
+ */
+pipeline test_changed_file_verify_off_is_no_op(harness: Harness, task: any) {
+  const session_id = "mech-changed-file-off"
+  pin_flag(harness.runtime, session_id, "off")
+  const outcome = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "session",
+        method: "changed_paths",
+        unregistered_ok: true,
+        result: ["src/schema.zig"],
+      },
+      zig_error_exec_mock(),
+    ],
+    { _ ->
+      const directive = to_string(
+        changed_file_verify_feedback(harness, session_id, "zig build test"),
+      )
+      const changed_reads = harness.testing.calls().filter(
+        { call -> call?.capability == "session" && call?.operation == "changed_paths" },
+      )
+        .to_list()
+      return {
+        directive: directive,
+        exec_count: len(exec_calls(harness.testing)),
+        changed_reads: len(changed_reads),
+      }
+    },
+  )
+  pin_flag(harness.runtime, session_id, nil)
+  assert(
+    to_string(outcome?.directive ?? "non-empty") == "",
+    "explicit OFF must return an empty directive; got '${outcome?.directive ?? ""}'",
+  )
+  assert(
+    (outcome?.exec_count ?? -1) == 0,
+    "explicit OFF must run no single-file static check; got ${outcome?.exec_count ?? -1} exec calls",
+  )
+  assert(
+    (outcome?.changed_reads ?? -1) == 0,
+    "explicit OFF must short-circuit before reading session.changed_paths; got ${outcome?.changed_reads ?? -1} reads",
+  )
+}

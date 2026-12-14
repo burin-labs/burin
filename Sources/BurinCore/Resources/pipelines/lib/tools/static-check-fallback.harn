@@ -1,0 +1,1685 @@
+import { toolchain_version, version_targets_verdict } from "../grounding/toolchain-version"
+import { host_ast_parse_errors } from "../host/ast"
+import { STATIC_PATTERN_VERSION_GATE_FLAG_KEY, treatment_enabled } from "../host/feature-flags"
+import { ProcessExecutionResult, host_process_exec } from "../host/process"
+import { host_process_shell_argv } from "../host/process-shell-argv"
+import { host_pipeline_input } from "../host/runtime"
+import {
+  host_file_exists,
+  host_project_root,
+  host_read_text_best_effort,
+  host_workspace_file_exists,
+} from "../host/workspace"
+import {
+  catalog_forbidden_import_rules,
+  language_catalog_profile,
+  language_for_manifest_filename,
+} from "../lang/catalog"
+import {
+  catalog_authoritative_check_descriptor,
+  single_file_check_argv,
+  single_file_check_argv_for_path,
+} from "../lang/catalog-authoritative-check"
+import { checker_output_is_infrastructure_failure } from "../lang/catalog-checker-infrastructure"
+import { language_for_path } from "../lang/runtime"
+import { shell_quote_arg } from "../lang/shell"
+import { runtime_verify_command_input_value } from "../runtime/verify-command"
+// Fast post-edit diagnostics when an LSP is unavailable. The shared
+// static-check contract owns the result shape and availability semantics.
+import { parse_json_or_nil } from "../types/coerce"
+import { harn_check_envelope } from "./harn-check-diagnostics"
+import { parse_errors_to_diagnostics } from "./parse-diagnostics"
+import { path_extension } from "./path-utils"
+import {
+  diagnostic_path_matches,
+  positional_error_envelope,
+  positional_error_rows,
+} from "./positional-check-diagnostics"
+pub import { parse_php_lint_errors } from "./positional-check-diagnostics"
+import {
+  STATIC_CHECK_DIAGNOSTIC_LIMIT,
+  StaticCheckDiagnostic,
+  StaticCheckEnvelope,
+  checker_infrastructure_result,
+  diagnostic,
+  envelope,
+  unavailable_result,
+} from "./static-check-contract"
+
+/** Per-file fallback timeout. Issue #39 budget: <500ms; give shell 3s wall. */
+pub fn fallback_timeout_seconds() -> int {
+  return 3
+}
+
+/**
+ * Wall-clock budget for the SEMANTIC tier (a real type checker / borrow check
+ * over project sources) — NOT the cheap syntactic ladder. A whole-target
+ * `swiftc -typecheck`, `cargo check`, or `go vet ./...` cannot finish in the 3s
+ * `fallback_timeout_seconds()` budget warm, let alone cold; sharing that 3s
+ * would time every semantic tier out to `unavailable` -> tree-sitter -> a
+ * false-clean (the exact F5 leak this tier exists to close). So the semantic
+ * tier gets its own larger budget while the cheap ladder (ruff / shellcheck /
+ * tree-sitter) keeps 3s — no latency regression on the fast path.
+ *
+ * CROSS-PHASE DEPENDENCY (item E): warm-build cache parity (`CARGO_HOME` /
+ * `--cache-path` / `--manifest-cache` shared between warm-build and these
+ * in-loop tiers) is owed to Phase 5, which threads those flags through the
+ * catalog test-command profile layer. Until then, a cold compile within this
+ * budget yields `unavailable` (honest), never a false clean.
+ */
+pub fn semantic_tier_timeout_seconds() -> int {
+  return 45
+}
+
+/** Maximum inline diagnostics to surface. Mirrors the LSP path's 8-row cap. */
+fn fallback_max_diagnostics() -> int {
+  return STATIC_CHECK_DIAGNOSTIC_LIMIT
+}
+
+/** Resolve a path to absolute form against the project root. */
+fn absolute_path(harness: Harness, path: string) -> string {
+  if path.starts_with("/") {
+    return path
+  }
+  const root = try {
+    host_project_root(harness)
+  } catch {
+    ""
+  }
+  if root {
+    return "${root}/${path}"
+  }
+  return path
+}
+
+/** Run a command and return the raw process.exec result dict (never nil). */
+fn run_shell(harness: Harness, command: string) -> ProcessExecutionResult {
+  return host_process_exec(
+    harness,
+    {mode: "shell", command: command, timeout_ms: fallback_timeout_seconds() * 1000},
+  )
+}
+
+/**
+ * Run a SEMANTIC-tier command (real type checker / borrow check) under the
+ * larger `semantic_tier_timeout_seconds()` budget. Using the cheap 3s budget
+ * here would time the whole-target/compiler tiers out to a false-clean.
+ */
+fn run_shell_semantic(harness: Harness, command: string) -> ProcessExecutionResult {
+  return host_process_exec(
+    harness,
+    {mode: "shell", command: command, timeout_ms: semantic_tier_timeout_seconds() * 1000},
+  )
+}
+
+/**
+ * Resolve a shell-based static check from the bundled
+ * language catalog's `staticCheck.command` template, substituting the runtime
+ * placeholders the adapter supplies. This is the ONE source of truth for the
+ * per-language shell command + flags; the adapters below own only the GUARD policy
+ * (package-membership skip, workspace skip, unresolved-include skip, compiler
+ * selection) which is not cleanly expressible as catalog data.
+ *
+ * Placeholders: `$FILE` (shell-quoted absolute path), `$DIR` (shell-quoted
+ * directory), `$COMPILER` (clang/clang++), `$FLAGS` (clang project flags, with
+ * trailing space when present). A `default_template` is required so the adapter
+ * stays byte-identical when the catalog resolves EMPTY (e.g. a host that does
+ * not serve `runtime.read_resource` for the pipelines root) — the catalog read
+ * is a DRY consolidation, never a new failure mode.
+ */
+pub fn staticcheck_command(
+  harness: Harness,
+  language: string,
+  default_template: string,
+  file_quoted: string = "",
+  dir_quoted: string = "",
+  compiler: string = "",
+  flags: string = "",
+) -> string {
+  const profile = try {
+    language_catalog_profile(harness, language)
+  } catch {
+    {}
+  }
+  const raw = to_string(profile?.static_check?.command ?? "")
+  const template = if raw {
+    raw
+  } else {
+    default_template
+  }
+  return template.replace("$FILE", file_quoted).replace("$DIR", dir_quoted).replace(
+    "$COMPILER",
+    compiler,
+  )
+    .replace("$FLAGS", flags)
+}
+
+/** True when `process.exec` signals command-not-found. */
+fn missing_tool(result: ProcessExecutionResult) -> bool {
+  const exit = result.exit_code
+  if exit == 127 {
+    return true
+  }
+  const body = process_output(result).lower()
+  if body.contains("command not found") || body.contains("not recognized") {
+    return true
+  }
+  return false
+}
+
+/** Prefer real command output even when an adapter supplied an empty inline field. */
+fn process_output(result: ProcessExecutionResult) -> string {
+  const inline = result.inline_output
+  if inline.trim() != "" {
+    return inline
+  }
+  const combined = result.combined
+  if combined.trim() != "" {
+    return combined
+  }
+  const stdout = result.stdout
+  const stderr = result.stderr
+  if stdout != "" && stderr != "" {
+    if stdout.ends_with("\n") {
+      return stdout + stderr
+    }
+    return stdout + "\n" + stderr
+  }
+  return stdout + stderr
+}
+
+fn process_exit_code(result: ProcessExecutionResult) -> int {
+  return result.exit_code
+}
+
+fn first_output_line(raw: string) -> string {
+  for line in (raw ?? "").split("\n") {
+    const trimmed = to_string(line ?? "").trim()
+    if trimmed != "" {
+      if len(trimmed) > 220 {
+        return trimmed[0:220] + "..."
+      }
+      return trimmed
+    }
+  }
+  return ""
+}
+
+/**
+ * Reclassify a checker envelope as an infrastructure failure when its findings
+ * are actually a toolchain/sandbox denial in the SHAPE of code diagnostics (see
+ * `catalog-checker-infrastructure.harn`). Only an available envelope that
+ * located errors is a candidate; a clean or already-unavailable envelope passes
+ * through untouched. The single owning seam every checker entry point returns
+ * through, so `edit_outcome_header`, the applied/failed status flip, the
+ * authoritative parse-reject, and deterministic repair all lean on ONE verdict.
+ */
+pub fn reclassify_checker_infrastructure(
+  harness: Harness,
+  env: StaticCheckEnvelope,
+  language: string,
+) -> StaticCheckEnvelope {
+  guard env.available && env.error_count > 0 else {
+    return env
+  }
+  const messages = join(env.diagnostics.map({ diagnostic -> diagnostic.message }), "\n")
+  guard checker_output_is_infrastructure_failure(harness, messages, language) else {
+    return env
+  }
+  return checker_infrastructure_result(env.provenance)
+}
+
+/**
+ * Read `path` and surface raw tree-sitter syntax errors as a diagnostics
+ * envelope. Clean parses default to `available:false` so callers can fall through
+ * to semantic rungs; repair gates may request an available clean envelope.
+ */
+pub fn tree_sitter_parse_diagnostics(
+  harness: Harness,
+  path: string,
+  clean_available: bool = false,
+) -> StaticCheckEnvelope {
+  const content = try {
+    host_read_text_best_effort(harness, path)
+  } catch {
+    ""
+  }
+  guard content else {
+    return unavailable_result("tree-sitter-parse")
+  }
+  const ext = path_extension(path)
+  return parse_errors_to_diagnostics(
+    host_ast_parse_errors(harness.ast, content, ext),
+    clean_available,
+  )
+}
+
+/**
+ * Python — ruff with `--select=F,E9` covers undefined names (F821),
+ * unused imports (F401), syntax errors (E9), and missing imports.
+ * `--isolated` ignores project config; `--no-cache` prevents workspace cache writes.
+ * `--exit-zero` keeps exit 0 regardless of findings; we read the JSON body directly.
+ */
+fn python_fallback(harness: Harness, absolute: string) -> StaticCheckEnvelope {
+  const profile = try {
+    language_catalog_profile(harness, "python")
+  } catch {
+    {}
+  }
+  const argv = single_file_check_argv(profile?.static_check ?? {})
+  if len(argv) == 0 {
+    return unavailable_result("ruff (invalid checker configuration)")
+  }
+  const result = host_process_exec(
+    harness,
+    {
+      mode: "argv",
+      argv: single_file_check_argv_for_path(argv, absolute),
+      timeout_ms: fallback_timeout_seconds() * 1000,
+    },
+  )
+  if result.missing_program != nil {
+    return unavailable_result("ruff (not installed)")
+  }
+  if !result.success {
+    return unavailable_result("ruff (check failed)")
+  }
+  const raw = result.stdout.trim()
+  const parsed = parse_json_or_nil(raw)
+  if type_of(parsed) != "list" {
+    return unavailable_result("ruff (invalid output)")
+  }
+  let findings: list<StaticCheckDiagnostic> = []
+  for entry in parsed {
+    if len(findings) >= fallback_max_diagnostics() {
+      break
+    }
+    const {location: loc = {}, code = "", message: msg = ""} = entry ?? {}
+    findings = findings
+      + [diagnostic(loc?.row ?? 0, loc?.column ?? 0, "${code}: ${msg}", "ERROR", "ruff")]
+  }
+  return envelope(findings, "ruff")
+}
+
+/**
+ * Shell — shellcheck JSON output lists every finding as an object with
+ * level, message, line, and column. We keep errors only; warnings are
+ * legal style preferences, not post-edit regressions.
+ */
+fn zsh_syntax_fallback(harness: Harness, absolute: string) -> StaticCheckEnvelope {
+  const cmd = "zsh -n ${shell_quote_arg(harness.system, absolute)} 2>&1"
+  const result = run_shell(harness, cmd)
+  if missing_tool(result) {
+    return unavailable_result("zsh -n (not installed)")
+  }
+  const raw = result.inline_output
+  const findings = parse_line_errors(raw, "zsh -n", r"^([^:]+):(\d+):\s*(.+)$")
+  return envelope(findings, "zsh -n")
+}
+
+fn shell_fallback(harness: Harness, absolute: string) -> StaticCheckEnvelope {
+  if path_extension(absolute).lower() == "zsh" {
+    const zsh = zsh_syntax_fallback(harness, absolute)
+    if zsh.available {
+      return zsh
+    }
+  }
+  const cmd = staticcheck_command(
+    harness,
+    "shell",
+    "shellcheck --format=json $FILE 2>/dev/null",
+    shell_quote_arg(harness.system, absolute),
+  )
+  const result = run_shell(harness, cmd)
+  if missing_tool(result) {
+    return unavailable_result("shellcheck (not installed)")
+  }
+  const raw = result.inline_output.trim()
+  const parsed = parse_json_or_nil(raw)
+  if !parsed || type_of(parsed) != "list" {
+    return envelope([], "shellcheck")
+  }
+  let findings: list<StaticCheckDiagnostic> = []
+  for entry in parsed {
+    if len(findings) >= fallback_max_diagnostics() {
+      break
+    }
+    if (entry?.level ?? "") != "error" {
+      continue
+    }
+    const {code = "", message: msg = ""} = entry ?? {}
+    findings = findings
+      + [
+        diagnostic(
+          entry?.line ?? 0,
+          entry?.column ?? 0,
+          "SC${code}: ${msg}",
+          "ERROR",
+          "shellcheck",
+        ),
+      ]
+  }
+  return envelope(findings, "shellcheck")
+}
+
+fn parse_line_errors(raw: string, source: string, pattern: string) -> list<StaticCheckDiagnostic> {
+  let findings: list<StaticCheckDiagnostic> = []
+  for line in raw.split("\n") {
+    if len(findings) >= fallback_max_diagnostics() {
+      break
+    }
+    const captures = regex_captures(pattern, line) ?? []
+    const groups = captures[0]?.groups ?? []
+    if len(groups) < 3 {
+      continue
+    }
+    findings = findings
+      + [diagnostic(to_int(groups[1] ?? "0"), 0, (groups[2] ?? "").trim(), "ERROR", source)]
+  }
+  return findings
+}
+
+/**
+ * The HUMAN DETAIL line of a Scala 3 banner diagnostic, scanned forward from the
+ * banner. Scala 3 renders a diagnostic as:
+ *
+ *   -- [E040] Syntax Error: Foo.scala:7:12 ----------------------------------
+ *   7 |      i += 1
+ *     |            ^
+ *     |            '}' expected, but eof found      <- the DETAIL we want
+ *     |
+ *     | longer explanation available when compiling with `-explain`
+ *
+ * The actionable text (`'}' expected, but eof found`, `unindent expected, but eof
+ * found`, `this kind of statement is not allowed here`, …) lives on a `  | <text>`
+ * continuation line — NOT on the banner. Routing the diagnostic to a repair
+ * action (e.g. brace-balance) needs that text, so we surface it.
+ *
+ * `lines` is the full split output; `start` is the index of the banner line.
+ * Returns the FIRST continuation line (`<ws>|<ws><text>`) whose text is real
+ * content — i.e. not caret-only (`^`/`~`), not the empty `  |` spacer, not the
+ * `longer explanation available …` boilerplate — stopping at the next banner or a
+ * non-`|` line. "" when none is found (the caller keeps the banner title).
+ */
+fn scala3_detail_message(lines: list, start: int) -> string {
+  let i = start + 1
+  const total = len(lines)
+  while i < total {
+    const row = to_string(lines[i] ?? "")
+    const trimmed = row.trim()
+    // A new banner or a non-continuation line ends this diagnostic's detail block.
+    if trimmed.starts_with("--") {
+      return ""
+    }
+    // Continuation lines look like `7 | code` (the source echo, has a digit head)
+    // or `  | message` (the caret/detail). Detail lines start their content with a
+    // bare `|`; the source-echo line starts with the line number then `|`.
+    const bar = to_int(row.index_of("|") ?? -1)
+    if bar < 0 {
+      // Out of the banner's continuation block.
+      return ""
+    }
+    const after = to_string(row[bar + 1:]).trim()
+    const is_caret_only = after != "" && len(regex_match(r"^[\^~\s]+$", after) ?? []) > 0
+    const head = to_string(row[0:bar]).trim()
+    const is_source_echo = len(regex_match(r"^\d+$", head) ?? []) > 0
+    if after != "" && !is_caret_only && !is_source_echo
+      && !after.starts_with("longer explanation available") {
+      return after
+    }
+    i = i + 1
+  }
+  return ""
+}
+
+/**
+ * Parse Scala 3's diagnostic format into the shared positional finding shape.
+ * Scala 3 (dotty) renders a syntax error across MULTIPLE lines, opening with a
+ * banner line:
+ *
+ *   -- [E018] Syntax Error: Foo.scala:2:26 ----------------------------------
+ *
+ * The `file:line:col` triple lives on that banner; the human message is on a
+ * later `  |  ...` continuation line. We surface `line:col` AND fold the detail
+ * line into the message (`<title>: <detail>`) so downstream routers (e.g. the
+ * deterministic brace-balance repair) can act on the SPECIFIC syntax error —
+ * `'}' expected, but eof found`, `unindent expected, but eof found`,
+ * `this kind of statement is not allowed here` — not just the generic banner
+ * title. `-color:never` is passed in the command so no ANSI escapes interfere.
+ * Returns an empty list when no banner is present (clean parse, or a format we
+ * don't recognize — advise-never-block, never a false clean). PURE — exposed as
+ * a test seam so the Scala 3 banner parse is provable without running scalac.
+ */
+pub fn parse_scala3_errors(
+  raw: string,
+  source: string,
+  target: string = "",
+  base: string = "",
+) -> list<StaticCheckDiagnostic> {
+  let findings: list<StaticCheckDiagnostic> = []
+  const lines = (raw ?? "").split("\n")
+  // `regex_captures(...).groups` is 0-indexed by CAPTURE GROUP (the full match is
+  // not included), so this pattern yields [title, path, line, col].
+  const pattern = r"^--\s*(?:\[[^\]]+\]\s*)?(.+?):\s*([^:]+):(\d+):(\d+)\b"
+  let idx: int = 0
+  for line in lines {
+    if len(findings) >= fallback_max_diagnostics() {
+      break
+    }
+    const captures = regex_captures(pattern, line) ?? []
+    const groups = captures[0]?.groups ?? []
+    if len(groups) < 4 || !diagnostic_path_matches(to_string(groups[1] ?? ""), target, base) {
+      idx = idx + 1
+      continue
+    }
+    const title = (groups[0] ?? "syntax error").trim()
+    const detail = scala3_detail_message(lines, idx)
+    const message = if detail != "" {
+      "${title}: ${detail}"
+    } else {
+      title
+    }
+    findings = findings
+      + [diagnostic(to_int(groups[2] ?? "0"), to_int(groups[3] ?? "0"), message, "ERROR", source)]
+    idx = idx + 1
+  }
+  return findings
+}
+
+fn authoritative_check_output_format_supported(format: string) -> bool {
+  const normalized = (format ?? "").trim().lower()
+  return normalized == "positional" || normalized == "scala3" || normalized == "php-lint"
+}
+
+fn authoritative_check_findings(
+  raw: string,
+  provenance: string,
+  output_format: string,
+  target: string,
+  base: string,
+) -> dict {
+  const normalized = (output_format ?? "").trim().lower()
+  if normalized == "scala3" {
+    const findings = parse_scala3_errors(raw, provenance, target, base)
+    return {findings: findings, external: len(parse_scala3_errors(raw, provenance)) > len(findings)}
+  }
+  if normalized == "php-lint" {
+    const findings = parse_php_lint_errors(raw, provenance, target, base)
+    return {
+      findings: findings,
+      external: len(parse_php_lint_errors(raw, provenance)) > len(findings),
+    }
+  }
+  return positional_error_rows(
+    {
+      raw: raw,
+      source: provenance,
+      pattern: r"^([^:]+):(\d+):(\d+):\s*error:\s*(.+)$",
+      target: target,
+      base: base,
+    },
+  )
+}
+
+fn generic_authoritative_process_failure(
+  raw: string,
+  provenance: string,
+  exit_code: int,
+) -> StaticCheckDiagnostic {
+  const sample = first_output_line(raw)
+  const message = if sample != "" {
+    "authoritative checker exited ${exit_code} without parseable diagnostics: ${sample}"
+  } else {
+    "authoritative checker exited ${exit_code} without parseable diagnostics"
+  }
+  return diagnostic(0, 0, message, "ERROR", provenance)
+}
+
+/**
+ * Run the catalog compiler to avoid lagging-grammar false positives (#3010).
+ * Missing, unstarted, or uncertain checks are unavailable.
+ */
+pub fn authoritative_check_fallback(
+  harness: Harness,
+  path: string,
+  language: string,
+) -> StaticCheckEnvelope {
+  const check = catalog_authoritative_check_descriptor(harness, language)
+  const argv = check.argv
+  guard len(argv) > 0 else {
+    return unavailable_result("no authoritative checker for language '${language ?? ""}'")
+  }
+  const output_format = check.output_format
+  guard authoritative_check_output_format_supported(output_format) else {
+    return unavailable_result(
+      "authoritative checker output format '${output_format}' is unsupported for language '${language ?? ""}'",
+    )
+  }
+  // Resolve relative edit and repair paths against the project root.
+  const absolute = absolute_path(harness, path)
+  const execution = host_process_shell_argv(
+    harness,
+    single_file_check_argv_for_path(argv, absolute),
+    fallback_timeout_seconds() * 1000,
+  )
+  const result = execution.result
+  if result.timed_out {
+    return unavailable_result("authoritative checker (timed out) for '${language ?? ""}'")
+  }
+  if result.status != "completed" || result.missing_program != nil {
+    return unavailable_result(
+      "checker unavailable (${result.missing_program ?? result.status}): ${language ?? ""}",
+    )
+  }
+  const raw = process_output(result)
+  const provenance = "authoritative-check (${language ?? ""})"
+  const rows = authoritative_check_findings(
+    raw,
+    provenance,
+    output_format,
+    absolute,
+    host_project_root(harness),
+  )
+  let findings: list<StaticCheckDiagnostic> = rows.findings
+  if len(findings) == 0 && rows.external {
+    return checker_infrastructure_result(provenance)
+  }
+  const exit_code = process_exit_code(result)
+  if len(findings) == 0 && exit_code != 0
+    && (exit_code == 127 || execution.dialect == "powershell") {
+    return unavailable_result("authoritative checker (unmeasured failure) for '${language ?? ""}'")
+  }
+  if len(findings) == 0 && exit_code != 0 {
+    findings = [generic_authoritative_process_failure(raw, provenance, exit_code)]
+  }
+  // A sandbox/toolchain denial can surface as a "diagnostic" (or the generic
+  // process-failure line above); reclassify so parse-reject and the post-edit
+  // render never treat a blocked checker as a real code regression.
+  return reclassify_checker_infrastructure(harness, envelope(findings, provenance), language ?? "")
+}
+
+/**
+ * Go — `go vet <pkg>` prints `./file.go:L:C: message`. We scope to the
+ * edited file's directory so the check stays inside the cheap-but-
+ * valuable band.
+ */
+fn go_fallback(harness: Harness, absolute: string) -> StaticCheckEnvelope {
+  const dir = dirname(absolute)
+  // SEMANTIC tier: `go vet ./...` is whole-package + module-aware (it already
+  // catches undefined symbols and type misuse), so it gets the larger budget
+  // and does NOT need a second `go build` subprocess (BLOCKER B).
+  const cmd = staticcheck_command(
+    harness,
+    "go",
+    "cd $DIR && go vet ./... 2>&1",
+    "",
+    shell_quote_arg(harness.system, dir),
+  )
+  const result = run_shell_semantic(harness, cmd)
+  if missing_tool(result) {
+    return unavailable_result("go vet (not installed)")
+  }
+  const raw = process_output(result)
+  return positional_error_envelope(
+    {
+      raw: raw,
+      source: "go vet",
+      pattern: r"^(?:\.\/)?([^:]+):(\d+):(\d+):\s*(.+)$",
+      target: absolute,
+      base: dir,
+    },
+  )
+}
+
+/**
+ * Pick the right C-family compiler for a file extension. C++ sources and
+ * headers (`.cpp/.cc/.cxx/.hpp/.hh/.hxx`) must use `clang++`; using `clang`
+ * on them mis-parses templates/namespaces and emits bogus errors. Plain
+ * `.c`/`.h` use `clang`.
+ */
+fn clang_compiler_for(absolute: string) -> string {
+  const ext = extname(absolute).lower()
+  for cpp_ext in [".cpp", ".cc", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++"] {
+    if ext == cpp_ext {
+      return "clang++"
+    }
+  }
+  return "clang"
+}
+
+/**
+ * Locate a `compile_commands.json` for `absolute` by searching upward from
+ * the file's directory and probing a `build/` subdir of the project root —
+ * the conventional CMake export location. Returns "" when none is found.
+ */
+fn compile_commands_path_for(harness: Harness, absolute: string) -> string {
+  let dir = dirname(absolute)
+  // Walk up a bounded number of parents so a deeply nested source file
+  // still finds the project-root export without an unbounded loop.
+  let depth: int = 0
+  while dir && depth < 12 {
+    for candidate in ["${dir}/compile_commands.json", "${dir}/build/compile_commands.json"] {
+      if host_file_exists(harness, candidate) {
+        return candidate
+      }
+    }
+    const parent = dirname(dir)
+    if parent == dir {
+      break
+    }
+    dir = parent
+    depth = depth + 1
+  }
+  return ""
+}
+
+/**
+ * Pull only the include/define/std flags out of one tokenized compile
+ * command. We deliberately ignore `-o`, `-c`, source paths, and other
+ * build-only flags so a single-file `-fsyntax-only` check resolves project
+ * headers without trying to link or emit objects.
+ */
+fn clang_flags_from_tokens(tokens: list) -> list {
+  let flags: list = []
+  let index: int = 0
+  const count = len(tokens)
+  while index < count {
+    const token = to_string(tokens[index] ?? "")
+    const takes_value = token == "-I" || token == "-isystem" || token == "-D" || token == "-include"
+    if takes_value {
+      if index + 1 < count {
+        flags = flags + [token, to_string(tokens[index + 1] ?? "")]
+        index = index + 2
+        continue
+      }
+    } else if token.starts_with("-I") || token.starts_with("-isystem") || token.starts_with("-D")
+      || token.starts_with("-std=")
+      || token.starts_with("-include") {
+      flags = flags + [token]
+    }
+    index = index + 1
+  }
+  return flags
+}
+
+/**
+ * Extract compile flags for `absolute` from a parsed `compile_commands.json`
+ * (a list of `{file, command|arguments, directory}` entries). Returns the
+ * include/define/std flags for the matching file, or [] when absent.
+ */
+fn clang_flags_for_file(entries: list, absolute: string) -> list {
+  for entry in entries {
+    if type_of(entry) != "dict" {
+      continue
+    }
+    const file = to_string(entry?.file ?? "")
+    if !file || (file != absolute && basename(file) != basename(absolute)) {
+      continue
+    }
+    const arguments = entry?.arguments
+    const tokens = if type_of(arguments) == "list" {
+      arguments
+    } else {
+      to_string(entry?.command ?? "").split(" ")
+    }
+    const flags = clang_flags_from_tokens(tokens ?? [])
+    if len(flags) > 0 || file == absolute {
+      return flags
+    }
+  }
+  return []
+}
+
+/** Resolve compile flags for `absolute` from a nearby compile_commands.json. */
+fn clang_project_flags(harness: Harness, absolute: string) -> list {
+  const path = compile_commands_path_for(harness, absolute)
+  guard path else {
+    return []
+  }
+  const raw = host_read_text_best_effort(harness, path)
+  guard raw else {
+    return []
+  }
+  const parsed = parse_json_or_nil(raw)
+  guard parsed && type_of(parsed) == "list" else {
+    return []
+  }
+  return clang_flags_for_file(parsed, absolute)
+}
+
+/**
+ * True when a clang finding line is an unresolved-include fatal error.
+ * clang emits these as `fatal error: 'foo.h' file not found`.
+ */
+fn clang_is_unresolved_include(line: string) -> bool {
+  const lower = (line ?? "").lower()
+  return lower.contains("fatal error:") && lower.contains("file not found")
+}
+
+/**
+ * C / C++ — `clang`/`clang++ -fsyntax-only -Wall` emits
+ * `path:line:col: error: message` and `... fatal error: ...`. We keep both
+ * `error:` and `fatal error:` lines; warnings are advisory and already
+ * covered by the LSP path when clangd is attached. A `fatal error: ...
+ * file not found` is an unresolved `#include` — surfacing it as a real
+ * diagnostic would mislead the model when the only problem is that the
+ * single-file check can't see project headers. So when no
+ * compile_commands.json is available AND every finding is an
+ * unresolved-include fatal, we skip (mirroring `rust_fallback`'s workspace
+ * skip) instead of emitting noise. Real syntax/type errors are always
+ * surfaced.
+ */
+fn clang_fallback(harness: Harness, absolute: string) -> StaticCheckEnvelope {
+  const compiler = clang_compiler_for(absolute)
+  const project_flags = clang_project_flags(harness, absolute)
+  const flag_string = if len(project_flags) > 0 {
+    join(project_flags.map({ flag -> shell_quote_arg(harness.system, flag) }), " ") + " "
+  } else {
+    ""
+  }
+  // SEMANTIC tier: a real compiler front-end pass needs the larger budget.
+  // Catalog template carries the fixed flags; the adapter injects $COMPILER
+  // (clang vs clang++) and $FLAGS (project include/define/std flags) since those
+  // are runtime guard policy, not static data. c/cpp share one template.
+  const catalog_language = if compiler == "clang++" {
+    "cpp"
+  } else {
+    "c"
+  }
+  const cmd = staticcheck_command(
+    harness,
+    catalog_language,
+    "$COMPILER -fsyntax-only -Wall $FLAGS$FILE 2>&1",
+    shell_quote_arg(harness.system, absolute),
+    "",
+    compiler,
+    flag_string,
+  )
+  const result = run_shell_semantic(harness, cmd)
+  if missing_tool(result) {
+    return unavailable_result("${compiler} (not installed)")
+  }
+  const raw = result.inline_output
+  let filtered: list<string> = []
+  let unresolved_only: bool = true
+  for line in raw.split("\n") {
+    if line.contains(": error:") || line.contains(": fatal error:") {
+      filtered = filtered + [line]
+      if !clang_is_unresolved_include(line) {
+        unresolved_only = false
+      }
+    }
+  }
+  // No project includes resolved and every finding is a missing-header
+  // fatal: the single-file check can't see the project. Skip rather than
+  // emit misleading findings, exactly as rust_fallback does for workspace
+  // files.
+  if len(filtered) > 0 && unresolved_only && len(project_flags) == 0 {
+    return unavailable_result("${compiler} (project includes unresolved; skip single-file check)")
+  }
+  return positional_error_envelope(
+    {
+      raw: join(filtered, "\n"),
+      source: compiler,
+      pattern: r"^([^:]+):(\d+):(\d+):\s*(?:fatal\s+)?error:\s*(.+)$",
+      target: absolute,
+      base: host_project_root(harness),
+    },
+  )
+}
+
+/**
+ * True when `absolute` belongs to a SwiftPM package — i.e. a `Package.swift`
+ * manifest exists at or above the file's directory (bounded upward walk).
+ * Package-member sources cannot be type-checked one file at a time: a
+ * single-file `swiftc -typecheck` cannot see the package's other modules and
+ * emits phantom "cannot find X in scope" errors. So callers must SKIP the
+ * single-file check for package members — mirroring `rust_fallback`'s
+ * sibling-`Cargo.toml` workspace skip — and let the package type signal come
+ * from the agent-driven verify + the E2 oracle, not this reactive tier.
+ */
+fn swift_package_member(harness: Harness, absolute: string) -> bool {
+  let dir = dirname(absolute)
+  let depth: int = 0
+  while dir && depth < 12 {
+    if host_workspace_file_exists(harness, "${dir}/Package.swift") {
+      return true
+    }
+    const parent = dirname(dir)
+    if parent == dir {
+      break
+    }
+    dir = parent
+    depth = depth + 1
+  }
+  return false
+}
+
+/**
+ * Swift — for a genuinely STANDALONE file, `swiftc -typecheck` is a real
+ * SEMANTIC pass (type errors, undefined symbols, bad conformances), not just a
+ * syntax parse. For a PACKAGE MEMBER it would emit phantom cross-module errors,
+ * so we SKIP to `unavailable` (mirroring `rust_fallback`'s workspace skip) and
+ * leave the honest coverage labeling to `append_diagnostics_to_result` —
+ * never a false clean, never a phantom false-positive. The package type signal
+ * comes from agent-driven verify + the E2 oracle, NOT this tier. SourceKit
+ * remains the richer path when the LSP is attached.
+ */
+fn swift_fallback(harness: Harness, absolute: string) -> StaticCheckEnvelope {
+  // AUTHORITATIVE SYNTAX checker first (catalog `authoritativeCheck`, `swiftc
+  // -parse`): a parse-only pass needs no classpath, so unlike the semantic
+  // `-typecheck` below it works for PACKAGE MEMBERS too and reports the located
+  // syntax errors the lagging tree-sitter grammar (0.7.3) storms on. When it
+  // finds errors, those located findings win; a clean parse or a missing tool
+  // falls through to the existing semantic rung (which still skips package
+  // members), so behavior is only ever ADDED, never removed.
+  const authoritative = authoritative_check_fallback(harness, absolute, "swift")
+  if authoritative.available && authoritative.error_count > 0 {
+    return authoritative
+  }
+  if swift_package_member(harness, absolute) {
+    return unavailable_result("swiftc (package member; skip single-file check)")
+  }
+  // SEMANTIC tier: `-typecheck` runs the full type checker, so it gets the
+  // larger budget (the cheap 3s would time it out into a false clean).
+  const cmd = staticcheck_command(
+    harness,
+    "swift",
+    "swiftc -typecheck -suppress-warnings $FILE 2>&1",
+    shell_quote_arg(harness.system, absolute),
+  )
+  const result = run_shell_semantic(harness, cmd)
+  if missing_tool(result) {
+    return unavailable_result("swiftc (not installed)")
+  }
+  const raw = result.inline_output
+  return positional_error_envelope(
+    {
+      raw: raw,
+      source: "swiftc",
+      pattern: r"^([^:]+):(\d+):(\d+):\s*error:\s*(.+)$",
+      target: absolute,
+      base: host_project_root(harness),
+    },
+  )
+}
+
+/**
+ * Rust — `rustc --emit=metadata` performs a full borrow-check. We skip
+ * this fallback for files that live inside a Cargo workspace — running
+ * rustc on a single file inside a crate produces false positives
+ * because the compiler can't see the other modules. Callers detect
+ * "workspace files" by presence of a sibling Cargo.toml.
+ */
+fn rust_fallback(harness: Harness, absolute: string) -> StaticCheckEnvelope {
+  const dir = dirname(absolute)
+  const quoted_dir = shell_quote_arg(harness.system, dir)
+  const cargo_check = run_shell(
+    harness,
+    "test -f ${quoted_dir}/Cargo.toml -o -f ${quoted_dir}/../Cargo.toml && echo workspace || echo single",
+  )
+  const classification = cargo_check.inline_output.trim()
+  if classification == "workspace" {
+    return unavailable_result("rustc (workspace file; skip single-file check)")
+  }
+  // SEMANTIC tier: a full borrow-check pass needs the larger budget.
+  const cmd = staticcheck_command(
+    harness,
+    "rust",
+    "rustc --emit=metadata --error-format=short $FILE -o /dev/null 2>&1",
+    shell_quote_arg(harness.system, absolute),
+  )
+  const result = run_shell_semantic(harness, cmd)
+  if missing_tool(result) {
+    return unavailable_result("rustc (not installed)")
+  }
+  const raw = result.inline_output
+  return positional_error_envelope(
+    {
+      raw: raw,
+      source: "rustc",
+      pattern: r"^([^:]+):(\d+):(\d+):\s*error(?:\[[^\]]+\])?:\s*(.+)$",
+      target: absolute,
+      base: host_project_root(harness),
+    },
+  )
+}
+
+/** Policy data for Zig standalone-file import diagnostics. Catalog-backed with a local fallback. */
+fn zig_standalone_file_import_policy(harness: Harness) -> dict {
+  const profile = try {
+    language_catalog_profile(harness, "zig")
+  } catch {
+    {}
+  }
+  return profile?.standalone_file_import_policy ?? profile?.standaloneFileImportPolicy
+    ?? {
+      allowed_bare_imports: ["std", "builtin", "root"],
+      diagnostic: harness.fs.render_prompt("prompts/static-check-fallback/zig-std.harn.prompt", {}),
+    }
+}
+
+/** Extract the target file from a verifier shaped like `zig test src/file.zig`. */
+pub fn zig_standalone_verify_target(verify_command: string) -> string {
+  const cleaned = (verify_command ?? "").replace("\"", "").replace("'", "")
+  const captures = regex_captures("(^|[\\s;&|])zig\\s+test\\s+([^\\s;&|]+\\.zig)", cleaned)
+    ?? []
+  guard len(captures) > 0 else {
+    return ""
+  }
+  return to_string((captures[0]?.groups ?? [])[1] ?? "").trim()
+}
+
+fn normalize_relative_verify_path(path: string) -> string {
+  let out = (path ?? "").trim()
+  while out.starts_with("./") {
+    out = out[2:]
+  }
+  return out
+}
+
+fn zig_verify_target_matches_path(target: string, path: string) -> bool {
+  const normalized_target = normalize_relative_verify_path(target)
+  guard normalized_target && path else {
+    return false
+  }
+  const normalized_path = normalize_relative_verify_path(path)
+  return normalized_path == normalized_target
+    || normalized_path.ends_with("/" + normalized_target)
+}
+
+fn zig_bare_import_allowed(import_path: string, allowed_bare_imports: list) -> bool {
+  const value = (import_path ?? "").trim()
+  if !value {
+    return true
+  }
+  if value.ends_with(".zig") || value.contains("/") {
+    return true
+  }
+  return allowed_bare_imports.contains(value)
+}
+
+/**
+ * Resolve the SEVERITY a version-pinned static-pattern/block rule should carry
+ * for the repo's detected toolchain. PURE-over-inputs except the memoized
+ * toolchain-version read; language/version-agnostic so ANY language's
+ * static-pattern emitter can call it (the generalized defense, not a zig hack).
+ *
+ *   - rule has NO `targets`         -> "ERROR" (version-agnostic, unchanged)
+ *   - gate flag OFF                 -> "ERROR" (byte-identical to today)
+ *   - targets + detected `match`    -> "ERROR" (rule applies at this version)
+ *   - targets + detected `mismatch` -> "ADVISORY" (rule may not apply here;
+ *                                      down-tone, never a false blocking ERROR)
+ *   - targets + `unknown` version   -> "ERROR" (conservative: never suppress on
+ *                                      an undetectable toolchain / unparseable
+ *                                      constraint)
+ *
+ * The `targets` constraint shape is exactly what `version_targets_verdict`
+ * already parses for the version-aware grounding caveat (`>=0.16`, `0.16`, …).
+ */
+fn version_gated_rule_severity(
+  harness: Harness,
+  rule: dict,
+  language: string,
+  project_root: string,
+) -> string {
+  const targets = to_string(rule?.targets ?? "").trim()
+  guard targets else {
+    return "ERROR"
+  }
+  guard treatment_enabled(harness, STATIC_PATTERN_VERSION_GATE_FLAG_KEY) else {
+    return "ERROR"
+  }
+  const detected = toolchain_version(harness, language, project_root)
+  const verdict = version_targets_verdict(targets, detected)
+  if verdict == "mismatch" {
+    return "ADVISORY"
+  }
+  return "ERROR"
+}
+
+/**
+ * Append the version-provenance caveat to a down-toned static-pattern message so
+ * the model knows WHY the rule is advisory (the repo's toolchain is outside the
+ * rule's target range) rather than treating it as a real error.
+ */
+fn version_advisory_message(message: string, targets: string) -> string {
+  return "${message} (advisory: this rule targets ${targets}, which this repo's detected toolchain is outside — verify against your compiler before acting)"
+}
+
+fn zig_catalog_static_pattern_rules(harness: Harness) -> list {
+  const profile = try {
+    language_catalog_profile(harness, "zig")
+  } catch {
+    {}
+  }
+  return profile?.static_pattern_diagnostics ?? profile?.staticPatternDiagnostics ?? []
+}
+
+fn zig_catalog_static_block_rules(harness: Harness) -> list {
+  const profile = try {
+    language_catalog_profile(harness, "zig")
+  } catch {
+    {}
+  }
+  return profile?.static_block_diagnostics ?? profile?.staticBlockDiagnostics ?? []
+}
+
+/** Catalog-backed line-local Zig diagnostics for stale APIs and common syntax traps. */
+pub fn zig_catalog_static_diagnostics(
+  harness: Harness,
+  content: string,
+) -> list<StaticCheckDiagnostic> {
+  const pattern_rules = zig_catalog_static_pattern_rules(harness)
+  const block_rules = zig_catalog_static_block_rules(harness)
+  // Version gate (flag `agent.static_pattern_version_gate`, default OFF). The
+  // catalog's version-pinned static patterns (e.g. zig 0.16 API removals) must
+  // NOT fire as blocking ERRORs on a repo pinned to an OLDER toolchain. Resolve
+  // the repo root once; `version_gated_rule_severity` reads the memoized
+  // toolchain version per rule and down-tones a `mismatch` to ADVISORY.
+  const project_root = try {
+    host_project_root(harness) ?? ""
+  } catch {
+    ""
+  }
+  let findings: list<StaticCheckDiagnostic> = []
+  let active_blocks: list = []
+  let line_no: int = 0
+  for line in (content ?? "").split("\n") {
+    line_no = line_no + 1
+    if len(findings) >= fallback_max_diagnostics() {
+      break
+    }
+    for rule in pattern_rules {
+      if len(findings) >= fallback_max_diagnostics() {
+        break
+      }
+      if len(regex_captures(rule?.pattern ?? "", line) ?? []) > 0 {
+        const severity = version_gated_rule_severity(harness, rule, "zig", project_root)
+        const base_message = to_string(rule?.message ?? "")
+        const message = if severity == "ADVISORY" {
+          version_advisory_message(base_message, to_string(rule?.targets ?? ""))
+        } else {
+          base_message
+        }
+        findings = findings
+          + [diagnostic(line_no, 1, message, severity, to_string(rule?.id ?? "zig-static-pattern"))]
+      }
+    }
+    for active in active_blocks {
+      if len(findings) >= fallback_max_diagnostics() {
+        break
+      }
+      const bad_closer_pattern = active?.bad_closer_pattern ?? active?.badCloserPattern ?? ""
+      if len(regex_captures(bad_closer_pattern, line) ?? []) > 0 {
+        const severity = version_gated_rule_severity(harness, active, "zig", project_root)
+        const base_message = to_string(active?.message ?? "")
+        const message = if severity == "ADVISORY" {
+          version_advisory_message(base_message, to_string(active?.targets ?? ""))
+        } else {
+          base_message
+        }
+        findings = findings
+          + [diagnostic(line_no, 1, message, severity, to_string(active?.id ?? "zig-static-block"))]
+      }
+    }
+    active_blocks = active_blocks.filter(
+      { active ->
+        const bad_closer_pattern = active?.bad_closer_pattern ?? active?.badCloserPattern ?? ""
+        const good_closer_pattern = active?.good_closer_pattern ?? active?.goodCloserPattern ?? ""
+        const closed_bad = len(regex_captures(bad_closer_pattern, line) ?? []) > 0
+        const closed_good = len(regex_captures(good_closer_pattern, line) ?? []) > 0
+        return !(closed_bad || closed_good)
+      },
+    )
+      .to_list()
+    for rule in block_rules {
+      const opener_pattern = rule?.opener_pattern ?? rule?.openerPattern ?? ""
+      if len(regex_captures(opener_pattern, line) ?? []) > 0 {
+        active_blocks = active_blocks + [rule]
+      }
+    }
+  }
+  return findings
+}
+
+/**
+ * Zig package-name imports are legal in a package build but illegal when the
+ * verifier directly runs `zig test src/file.zig`: the tested file becomes the
+ * root module, so package imports from build.zig are not available. This pure
+ * diagnostic catches that context mismatch immediately after an edit instead of
+ * waiting for a final verify failure like `no module named 'iniparse'`.
+ */
+pub fn zig_standalone_package_import_diagnostics(
+  harness: Harness,
+  content: string,
+  verify_command: string,
+  path: string,
+) -> list<StaticCheckDiagnostic> {
+  const target = zig_standalone_verify_target(verify_command)
+  guard zig_verify_target_matches_path(target, path) else {
+    return []
+  }
+  const policy = zig_standalone_file_import_policy(harness)
+  const allowed = policy?.allowed_bare_imports ?? policy?.allowedBareImports
+    ?? ["std", "builtin", "root"]
+  const template = to_string(policy?.diagnostic ?? "")
+  const profile = try {
+    language_catalog_profile(harness, "zig")
+  } catch {
+    {}
+  }
+  const import_pattern = to_string(profile?.import_path_regex ?? "@import\\(\"([^\"]+)\"\\)")
+  let findings: list<StaticCheckDiagnostic> = []
+  let line_no: int = 0
+  for line in (content ?? "").split("\n") {
+    line_no = line_no + 1
+    if len(findings) >= fallback_max_diagnostics() {
+      break
+    }
+    const captures = regex_captures(import_pattern, line) ?? []
+    for capture in captures {
+      if len(findings) >= fallback_max_diagnostics() {
+        break
+      }
+      const groups = capture?.groups ?? []
+      const imported = to_string(groups[0] ?? "").trim()
+      if zig_bare_import_allowed(imported, allowed) {
+        continue
+      }
+      const message = template.replace("$TARGET", target).replace("$IMPORT", imported)
+      findings = findings
+        + [
+          diagnostic(
+            line_no,
+            (line.index_of("@import") ?? 0) + 1,
+            message,
+            "ERROR",
+            "zig-standalone-import",
+          ),
+        ]
+    }
+  }
+  return findings
+}
+
+/**
+ * Zig — `zig ast-check` runs AstGen (parse + early semantic checks:
+ * shadowed declarations, unused locals, ignored values, invalid tokens,
+ * missing `;`) WITHOUT a full compile, so it fits the fast tier and needs
+ * no workspace/package skip (ast-check is single-file by design). It exits
+ * 0 even when it reports errors, so we parse the output rather than the
+ * exit code (mirroring `python_fallback`'s `--exit-zero` handling). The
+ * diagnostic shape is `path:line:col: error: message`, same as rustc.
+ */
+fn zig_fallback(harness: Harness, absolute: string, mode: string = "fast") -> StaticCheckEnvelope {
+  const content = try {
+    host_read_text_best_effort(harness, absolute)
+  } catch {
+    ""
+  }
+  const pipeline_input = host_pipeline_input(harness.env) ?? {}
+  const verify_command = runtime_verify_command_input_value(pipeline_input)
+  const import_findings = zig_standalone_package_import_diagnostics(
+    harness,
+    content,
+    verify_command,
+    absolute,
+  )
+  const catalog_findings = zig_catalog_static_diagnostics(harness, content)
+  const preflight_findings = import_findings + catalog_findings
+  // COVERAGE mode (changed-file verify-coverage backstop, NOT the fast per-edit
+  // path): use the catalog `coverageCheck` command — a Sema-complete single-file
+  // type-check (`zig test -fno-emit-bin $FILE`) that catches the TYPE errors the
+  // parse-only `zig ast-check` misses (e.g. `cannot dereference non-pointer
+  // json.dynamic.Value`), while emitting no binary and RUNNING nothing. FAST mode
+  // keeps the cheap `zig ast-check` (default per-edit ladder, unchanged).
+  const coverage = mode == "coverage"
+  const cmd = if coverage {
+    zig_coverage_check_command(harness, absolute)
+  } else {
+    staticcheck_command(
+      harness,
+      "zig",
+      "zig ast-check $FILE 2>&1",
+      shell_quote_arg(harness.system, absolute),
+    )
+  }
+  const result = if coverage {
+    run_shell_semantic(harness, cmd)
+  } else {
+    run_shell(harness, cmd)
+  }
+  const checker_name = if coverage {
+    "zig test -fno-emit-bin"
+  } else {
+    "zig ast-check"
+  }
+  if missing_tool(result) {
+    if len(preflight_findings) > 0 {
+      return envelope(preflight_findings, "zig-static-catalog")
+    }
+    return unavailable_result("${checker_name} (not installed)")
+  }
+  const raw = result.inline_output
+  const rows = positional_error_rows(
+    {
+      raw: raw,
+      source: "zig",
+      pattern: r"^([^:]+):(\d+):(\d+):\s*error:\s*(.+)$",
+      target: absolute,
+      base: host_project_root(harness),
+    },
+  )
+  const findings = preflight_findings + rows.findings
+  if len(findings) == 0 && rows.external {
+    return checker_infrastructure_result(checker_name)
+  }
+  const provenance = if len(preflight_findings) > 0 {
+    "${checker_name} + zig-static-catalog"
+  } else {
+    checker_name
+  }
+  return envelope(findings, provenance)
+}
+
+/**
+ * Resolve the Sema-complete zig single-file check command for the changed-file
+ * coverage backstop from the catalog's `coverageCheck.command` template (default
+ * `zig test -fno-emit-bin $FILE 2>&1`). This is registry config, not a hardcoded
+ * branch: a toolchain move updates the catalog, not this adapter. ANTI-GAMING:
+ * the command compiles the model's OWN file for type errors only — it never runs
+ * the file's tests (no binary emitted) and is never the grader's verify oracle.
+ */
+fn zig_coverage_check_command(harness: Harness, absolute: string) -> string {
+  const profile = try {
+    language_catalog_profile(harness, "zig")
+  } catch {
+    {}
+  }
+  const template = to_string(
+    profile?.coverage_check?.command ?? profile?.coverageCheck?.command
+      ?? "zig test -fno-emit-bin $FILE 2>&1",
+  )
+  return template.replace("$FILE", shell_quote_arg(harness.system, absolute))
+}
+
+/**
+ * TypeScript / JavaScript — TS projects almost universally have a real
+ * LSP attached. `tsc --noEmit` on a single file is noisy without a
+ * project-scoped invocation; we skip the fallback for TS/JS in this
+ * pass and rely on the env preflight (#37) to surface the "no LSP"
+ * state to the user.
+ */
+fn ts_fallback(_absolute: string) -> StaticCheckEnvelope {
+  return unavailable_result("typescript (no cheap single-file fallback; run via tsconfig project)")
+}
+
+/**
+ * Java has no safe single-file compiler check without the project classpath.
+ * The shared grammar's verified corpus can confirm a syntax repair without
+ * claiming that names, types, or the project classpath were checked.
+ */
+fn java_fallback(harness: Harness, absolute: string) -> StaticCheckEnvelope {
+  return tree_sitter_parse_diagnostics(harness, absolute, true)
+}
+
+/**
+ * Scan source content for catalog-declared forbidden / unresolvable imports.
+ * The scan is pure and intentionally cheap: import-line substring markers only,
+ * no host calls, no regex dialect quirks, and no compiler subprocess. Advise,
+ * never block.
+ */
+pub fn forbidden_import_diagnostics(
+  harness: Harness,
+  content: string,
+  language: string,
+) -> list<StaticCheckDiagnostic> {
+  const rules = catalog_forbidden_import_rules(harness, language)
+  let findings: list<StaticCheckDiagnostic> = []
+  let line_no: int = 0
+  for line in (content ?? "").split("\n") {
+    line_no = line_no + 1
+    if len(findings) >= fallback_max_diagnostics() {
+      break
+    }
+    const trimmed = line.trim()
+    guard trimmed.starts_with("import ") else {
+      continue
+    }
+    for rule in rules {
+      if trimmed.contains(to_string(rule?.marker ?? "")) {
+        findings = findings
+          + [
+            diagnostic(
+              line_no,
+              1,
+              to_string(rule?.advice ?? ""),
+              "ERROR",
+              language + "-forbidden-import",
+            ),
+          ]
+        break
+      }
+    }
+  }
+  return findings
+}
+
+/**
+ * Scala source — there is no cheap, reliable single-file SEMANTIC check (no
+ * `scalac` in the fast tier; that needs the classpath + a cold compile). So
+ * this rung surfaces the ONE deterministic, high-confidence signal available
+ * without compiling: a known-unresolvable import (`scala.util.parsing.json`,
+ * `scala.util.parsing.combinator`) that is guaranteed to fail the build on a
+ * default Scala 3 + scalatest classpath. A clean scan returns
+ * `unavailable` (NOT a false clean) — a Scala file with no forbidden import may
+ * still have type errors that only the real build catches, and
+ * `append_diagnostics_to_result` keeps the honest `unavailable`/syntactic-only
+ * coverage note for that path. Advise, never block: any forbidden import is
+ * reported as an advisory diagnostic, the build is never short-circuited.
+ */
+fn scala_fallback(harness: Harness, absolute: string) -> StaticCheckEnvelope {
+  const content = try {
+    host_read_text_best_effort(harness, absolute)
+  } catch {
+    ""
+  }
+  guard content else {
+    return unavailable_result("scala (file unreadable; no cheap single-file check)")
+  }
+  // The forbidden-import policy scan stays the first signal (it names a
+  // specific, actionable mistake). When it finds nothing, prefer the
+  // AUTHORITATIVE SYNTAX checker (catalog `authoritativeCheck`, `scalac
+  // -Ystop-after:parser`): a parser-stage pass tolerates unresolved imports and
+  // needs no classpath, so it reports the located Scala 3 syntax errors the
+  // lagging tree-sitter grammar (0.26.0) storms on. A clean parse or a missing
+  // tool falls through to the existing `unavailable` (type check deferred to the
+  // build), so behavior is only ever ADDED, never a false clean.
+  const findings = forbidden_import_diagnostics(harness, content, "scala")
+  guard len(findings) > 0 else {
+    const authoritative = authoritative_check_fallback(harness, absolute, "scala")
+    if authoritative.available && authoritative.error_count > 0 {
+      return authoritative
+    }
+    // No forbidden import found and no syntax error located. A clean scan does
+    // NOT prove the file compiles (Scala type errors need the real build), so
+    // stay `unavailable` rather than emit a false clean — the honest coverage
+    // note is owned by the caller.
+    return unavailable_result("scala (no forbidden import; type check deferred to build)")
+  }
+  return envelope(findings, "scala-forbidden-import")
+}
+
+/**
+ * Harn — `harn check --json <file>` is the canonical static checker for the
+ * pipeline language itself. This closes a bootstrap gap: agents editing `.harn`
+ * files already get auto-formatting, but without a static-check fallback an
+ * undefined call or type error could remain invisible until a broader verify
+ * command. The checker is single-file and fast; missing or malformed output
+ * degrades to unavailable, never to a false clean.
+ */
+fn harn_fallback(harness: Harness, absolute: string) -> StaticCheckEnvelope {
+  const cmd = staticcheck_command(
+    harness,
+    "harn",
+    "harn check --json $FILE",
+    shell_quote_arg(harness.system, absolute),
+  )
+  const result = run_shell(harness, cmd)
+  if missing_tool(result) {
+    return unavailable_result("harn check (not installed)")
+  }
+  const parsed = parse_json_or_nil(result.inline_output.trim())
+  if !parsed || type_of(parsed) != "dict" {
+    return unavailable_result("harn check (no JSON envelope)")
+  }
+  const content = try {
+    host_read_text_best_effort(harness, absolute)
+  } catch {
+    ""
+  }
+  return harn_check_envelope(parsed, content, absolute)
+}
+
+/**
+ * Cross-ecosystem substring markers that signal an UNRESOLVABLE dependency
+ * (a hallucinated coordinate, a nonexistent version, a typo'd package) in a
+ * resolver's output. Lower-cased substring match keeps this generalizable
+ * across sbt / npm / cargo / pip / maven / go without per-resolver regex
+ * brittleness — best-effort, not exhaustive. SOTA: ~1 in 5 AI package
+ * suggestions reference a nonexistent package, so this is the dependency-layer
+ * analog of the syntax-layer static check.
+ */
+fn dependency_unresolved_markers() -> list {
+  return [
+    "unresolved dependency",
+    "could not find artifact",
+    "could not find a version",
+    "no matching version",
+    "no matching distribution",
+    "no matching package",
+    "404 not found",
+    "failed to resolve",
+    "could not resolve dependencies",
+    "version solving failed",
+    "no versions of",
+  ]
+}
+
+/**
+ * Parse a dependency-resolver's output for unresolvable-dependency lines.
+ * Manifest-resolution errors are not line-anchored, so diagnostics carry
+ * line 0 and the offending resolver line as the message. PURE (no host
+ * calls) — the unit-test seam for the dependency diagnostic.
+ */
+pub fn manifest_unresolved_diagnostics(raw: string, source: string) -> list<StaticCheckDiagnostic> {
+  const markers = dependency_unresolved_markers()
+  let findings: list<StaticCheckDiagnostic> = []
+  for line in (raw ?? "").split("\n") {
+    if len(findings) >= fallback_max_diagnostics() {
+      break
+    }
+    const trimmed = line.trim()
+    guard trimmed else {
+      continue
+    }
+    const lowered = trimmed.lower()
+    const matched = len(markers.filter({ m -> lowered.contains(to_string(m ?? "")) })) > 0
+    if matched {
+      findings = findings + [diagnostic(0, 0, trimmed, "ERROR", source)]
+    }
+  }
+  return findings
+}
+
+/**
+ * Dependency-manifest resolution diagnostic. When the edited file IS a
+ * dependency manifest (build.sbt, package.json, Cargo.toml, …), run the
+ * language's resolver in check mode and surface any UNRESOLVABLE dependency
+ * as an ADVISORY diagnostic — before the agent burns a full build cycle
+ * discovering the 404. Advise, never block: a missing resolver, an
+ * off-catalog language, a non-manifest file, or a timeout all fall through to
+ * `unavailable` (preserves the best-effort / no-overfit invariant).
+ *
+ * Catalog-driven: reads `dependencyResolve: {command, manifests}` from the
+ * language profile (`$DIR`/`$FILE` placeholders). Runs under the semantic
+ * tier budget — resolution touches the network, never the cheap 3s tier.
+ */
+fn manifest_resolution_fallback(
+  harness: Harness,
+  absolute: string,
+  language: string,
+) -> StaticCheckEnvelope {
+  const profile = try {
+    language_catalog_profile(harness, language)
+  } catch {
+    {}
+  }
+  const resolve = profile?.dependency_resolve ?? {}
+  const command = to_string(resolve?.command ?? "")
+  guard command else {
+    return unavailable_result("no dependency resolver for language '${language}'")
+  }
+  const name = basename(absolute)
+  const manifests = resolve?.manifests ?? []
+  const is_manifest = len(manifests.filter({ m -> to_string(m ?? "") == name })) > 0
+  guard is_manifest else {
+    return unavailable_result("not a dependency manifest")
+  }
+  const dir = dirname(absolute)
+  const cmd = command.replace("$DIR", shell_quote_arg(harness.system, dir)).replace(
+    "$FILE",
+    shell_quote_arg(harness.system, absolute),
+  )
+  const result = run_shell_semantic(harness, cmd)
+  if missing_tool(result) {
+    return unavailable_result("dependency resolver (not installed)")
+  }
+  const raw = result.inline_output
+  const findings = manifest_unresolved_diagnostics(raw, "dependency-resolution")
+  return envelope(findings, "dependency-resolution")
+}
+
+/**
+ * Registry dispatch — map a language id (as produced by
+ * `language_for_path`) to a fallback adapter. Languages not listed
+ * here return an unavailable result with a short note so debugging is
+ * easy — the env preflight is responsible for nudging users toward
+ * an LSP.
+ *
+ * Coverage across the 20 languages in the bundled catalog:
+ *   python, shell (bash/zsh), go, cpp (c), swift, rust, zig, harn — adapter
+ *   scala (forbidden-import scan)
+ *   java                                                      — syntax-only
+ *                                                               tree-sitter
+ *   typescript, javascript                                    — documented skip
+ *   php                                                       — authoritative
+ *                                                               parse checker only
+ *   csharp, dart, elixir, haskell, kotlin, lua, r, ruby       — no cheap fallback
+ *
+ * The branching is an intrinsic per-language dispatch TABLE (one arm per
+ * language/extension-alias), so its cyclomatic complexity scales with the
+ * number of supported languages, not with hidden logic — `@complexity(allow)`
+ * (mirroring `edit-dispatch`/`result-format`) rather than splitting one flat
+ * lookup into artificial helpers.
+ */
+@complexity(allow)
+fn dispatch(
+  harness: Harness,
+  language: string,
+  absolute: string,
+  mode: string = "fast",
+) -> StaticCheckEnvelope {
+  // Accept both catalog ids (python, typescript, …) and raw extensions
+  // (py, ts, …) — the catalog loader can fall back to the extension name
+  // when the bundled JSON resource is unavailable (host_read_text_best_effort
+  // returns nothing, e.g. in the pipeline test runner).
+  if language == "python" || language == "py" {
+    return python_fallback(harness, absolute)
+  }
+  if language == "shell" || language == "bash" || language == "sh" || language == "zsh" {
+    return shell_fallback(harness, absolute)
+  }
+  if language == "go" {
+    return go_fallback(harness, absolute)
+  }
+  if language == "cpp" || language == "c" || language == "cc" || language == "cxx"
+    || language
+      == "hpp"
+    || language == "h" {
+    return clang_fallback(harness, absolute)
+  }
+  if language == "swift" {
+    return swift_fallback(harness, absolute)
+  }
+  if language == "rust" || language == "rs" {
+    return rust_fallback(harness, absolute)
+  }
+  if language == "zig" {
+    return zig_fallback(harness, absolute, mode)
+  }
+  if language == "scala" || language == "sc" {
+    return scala_fallback(harness, absolute)
+  }
+  if language == "harn" {
+    return harn_fallback(harness, absolute)
+  }
+  if language == "java" {
+    return java_fallback(harness, absolute)
+  }
+  if language == "php" {
+    return authoritative_check_fallback(harness, absolute, "php")
+  }
+  if language == "typescript" || language == "javascript"
+    || language == "ts"
+    || language == "tsx"
+    || language == "js"
+    || language == "jsx" {
+    return ts_fallback(absolute)
+  }
+  // Languages with no cheap post-edit static check — the LSP is the
+  // real diagnostic path for these. Kept as a short note so callers
+  // can log what was skipped and why.
+  //
+  //   csharp, dart, elixir, haskell, kotlin, lua, r, ruby
+  //
+  // Adding an entry here is a one-line edit.
+  return unavailable_result("no cheap fallback for language '${language}'")
+}
+
+/**
+ * Run a fallback static check for `path`. `language` is optional — when
+ * absent it's derived from the file extension.
+ *
+ * Returns a dict matching the `host_lsp_diagnostics` envelope plus
+ * `provenance` and `available` fields. Always returns a value; never
+ * throws.
+ */
+pub fn static_check_fallback(
+  harness: Harness,
+  path: string,
+  language: string = "",
+  mode: string = "fast",
+) -> StaticCheckEnvelope {
+  guard path else {
+    return unavailable_result("missing path")
+  }
+  const language_id = if language {
+    language
+  } else {
+    language_for_path(harness, path)
+  }
+  // Manifest edits derive their language from the BASENAME, not the extension.
+  // `build.sbt`/`Cargo.toml`/`go.mod`/`package.json`/`Gemfile` extensions
+  // (`.sbt`/`.toml`/`.mod`/`.json`/none) never map to scala/rust/go/js/ruby via
+  // `language_for_path`, so on the LIVE path (`language == ""`) the empty/
+  // extension-only signature reaching the dependency-resolution rung made it
+  // DEAD — no resolver command resolved for a bare `sbt`/`toml`/`mod` id. Prefer
+  // an explicit caller-supplied language; otherwise reverse-map the basename
+  // through the catalog's `dependencyResolve.manifests`. "" when not a manifest
+  // (best-effort: falls through to `unavailable`, never blocks).
+  const manifest_language = if language {
+    language
+  } else {
+    language_for_manifest_filename(harness, path)
+  }
+  const absolute = absolute_path(harness, path)
+  const resolved = try {
+    const manifest_result = manifest_resolution_fallback(harness, absolute, manifest_language ?? "")
+    if manifest_result.available {
+      manifest_result
+    } else {
+      dispatch(harness, language_id ?? "", absolute, mode)
+    }
+  } catch {
+    unavailable_result("dispatch failed for language '${language_id ?? ""}'")
+  }
+  // ONE infrastructure verdict at the envelope-owning boundary: a checker whose
+  // located "errors" are really a sandbox/toolchain denial (e.g. a GOCACHE-write
+  // denial reporting every std import as "is not in std") becomes a typed
+  // infrastructure envelope, so no downstream consumer frames it as a code defect.
+  return reclassify_checker_infrastructure(harness, resolved, language_id ?? "")
+}
+// Dependency-manifest edits (build.sbt, package.json, …) resolve deps
+// first; everything else falls through to the per-language source check.

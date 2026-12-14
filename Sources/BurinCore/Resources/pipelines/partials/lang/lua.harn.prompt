@@ -1,0 +1,19 @@
+### Lua guidance
+
+- Typical layout: source modules under `lua/` (Neovim plugins) or `src/` (LuaRocks packages), tests under `spec/` (Busted) or `tests/`.
+- Tests use Busted (`describe("foo", function() it("does X", function() assert.are.equal(a, b) end) end)`) or plenary.nvim for Neovim plugins.
+- Verification: `busted`, `busted spec/foo_spec.lua --filter "pattern"`, or the repo's make target. Lua 5.1 vs 5.3 vs LuaJIT differ — check the rockspec or project config.
+- Prefer `local` declarations; avoid polluting the global table. Do not `luarocks install` new deps without intent.
+
+Example edit — add a Busted example:
+
+{{ raw }}
+<tool_call>
+edit({ action: "insert_after", path: "spec/widget_spec.lua", anchor: "it(\"existing behavior\"", content: <<EOF
+  it("normalizes whitespace", function()
+    assert.are.equal("a b", widget.normalize("  a  b  "))
+  end)
+EOF
+})
+</tool_call>
+{{ endraw }}

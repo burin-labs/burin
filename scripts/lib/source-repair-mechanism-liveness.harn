@@ -1,0 +1,92 @@
+fn runtime_facts(facts: dict) -> dict {
+  const runtime = facts?.runtime ?? {}
+  if type_of(runtime) != "dict" {
+    return {}
+  }
+  return runtime
+}
+
+fn source_repair_feedback(facts: dict) -> dict {
+  const feedback = runtime_facts(facts)?.source_repair_feedback ?? facts?.source_repair_feedback
+    ?? {}
+  if type_of(feedback) != "dict" {
+    return {}
+  }
+  return feedback
+}
+
+fn source_repair_count(facts: dict, key: string) -> int {
+  const direct = to_int(source_repair_feedback(facts)[key])
+  if direct != nil {
+    return direct
+  }
+  return to_int(runtime_facts(facts)[key] ?? facts[key]) ?? 0
+}
+
+fn receipt_pair_row(
+  flag_key: string,
+  label: string,
+  family: string,
+  opportunity_key: string,
+  fired_key: string,
+  opportunity_label: string,
+  fired_label: string,
+  extra_key: string = "",
+  extra_label: string = "",
+  umbrella_flag_keys: list<string> = [],
+) -> dict {
+  return {
+    flag_key: flag_key,
+    umbrella_flag_keys: umbrella_flag_keys,
+    label: label,
+    family: family,
+    severity: "medium",
+    precondition: { facts -> source_repair_count(facts, opportunity_key) > 0 },
+    fired: { facts -> source_repair_count(facts, fired_key) > 0 },
+    describe: { facts ->
+      receipt_pair_description(
+        facts,
+        opportunity_key,
+        fired_key,
+        opportunity_label,
+        fired_label,
+        extra_key,
+        extra_label,
+      )
+    },
+  }
+}
+
+fn receipt_pair_description(
+  facts: dict,
+  opportunity_key: string,
+  fired_key: string,
+  opportunity_label: string,
+  fired_label: string,
+  extra_key: string,
+  extra_label: string,
+) -> string {
+  let text = opportunity_label
+    + "="
+    + to_string(source_repair_count(facts, opportunity_key))
+    + ", "
+    + fired_label
+    + "="
+    + to_string(source_repair_count(facts, fired_key))
+  if extra_key {
+    text = text + ", " + extra_label + "=" + to_string(source_repair_count(facts, extra_key))
+  }
+  return text
+}
+
+pub fn created_file_narrow_verify_liveness_row() -> dict {
+  return receipt_pair_row(
+    "agent.created_file_narrow_verify",
+    "created_file_narrow_verify",
+    "edit_context",
+    "created_file_narrow_verify_opportunity_count",
+    "created_file_narrow_verify_count",
+    "narrow-context standalone REDs",
+    "in-loop repair directives",
+  )
+}

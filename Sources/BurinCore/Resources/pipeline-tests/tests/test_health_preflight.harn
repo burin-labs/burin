@@ -1,0 +1,19 @@
+// Compact preflight output must identify the host surface without dumping its schemas.
+import { host_capabilities_summary } from "../../pipelines/health/preflight"
+
+pipeline test_host_capabilities_summary_is_compact_and_stable() {
+  const capabilities = {
+    fs: {ops: ["read", "write"], description: "filesystem"},
+    runtime: {ops: ["task"], description: "runtime"},
+  }
+  const first = host_capabilities_summary(capabilities)
+  const second = host_capabilities_summary(capabilities)
+  assert_eq(first.group_count, 2, "counts capability groups")
+  assert_eq(first.operation_count, 3, "counts operations")
+  assert_eq(len(first.schema_sha256), 64, "keeps a full SHA-256 identity")
+  assert_eq(first.schema_sha256, second.schema_sha256, "the same schema has one identity")
+  assert(
+    len(json_stringify(first)) < 160,
+    "the summary stays compact even when full capability schemas are large",
+  )
+}

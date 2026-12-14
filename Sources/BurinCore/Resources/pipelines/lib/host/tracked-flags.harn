@@ -1,0 +1,114 @@
+/** Shipping flag policy, shared by runtime resolution and eval identity. */
+import { CONTEXT_TIER_FLAG, DEFAULT_CONTEXT_TIER } from "../context/ablation-policy"
+
+type FlagDefinition = {variant: string, scope: "pipeline" | "eval", armed: string?}
+
+fn product(variant: string = "off") -> FlagDefinition {
+  return {variant: variant, scope: "pipeline", armed: nil}
+}
+
+fn eval(variant: string = "off") -> FlagDefinition {
+  return {variant: variant, scope: "eval", armed: nil}
+}
+
+fn escalation(armed: string, unarmed: string) -> FlagDefinition {
+  return {variant: unarmed, scope: "pipeline", armed: armed}
+}
+
+const FLAGS: dict<string, FlagDefinition> = {
+  "agent.act_dont_narrate": product("on"),
+  "agent.baseline_diff_gate": product(),
+  "agent.baseline_verify": product(),
+  "agent.best_of_n": eval(),
+  "agent.changed_file_verify_coverage": product("on"),
+  "agent.computer_use": product(),
+  [CONTEXT_TIER_FLAG]: product(DEFAULT_CONTEXT_TIER),
+  "agent.created_file_narrow_verify": product(),
+  "agent.digest_injection": product("budget"),
+  "agent.dispatch.parallel_tool_calls": product(),
+  "agent.escalate_on_compile_error": product(),
+  "agent.escalate_on_verify_fail": product(),
+  "agent.experiment_prompt_variant": product(),
+  "agent.feature_audit_trail": product(),
+  "agent.feature_task_scope_guard": product(),
+  "agent.goal_scoped_context": product(),
+  "agent.learned_gotcha_cards": product(),
+  "agent.model.reasoning_effort": product(),
+  "agent.orphaned_reference_guard": product(),
+  "agent.peer_coordination": product(),
+  "agent.post_edit_verify_loop": product("on"),
+  "agent.precise_edit_proof": product(),
+  "agent.precise_edit_schema_compact": product(),
+  "agent.precise_edit_tools": product("on"),
+  "agent.reflection_write": product(),
+  "agent.repair_early_quit_signal": eval(),
+  "agent.repair_skip_redundant_when_green": eval(),
+  "agent.repair_skip_when_unconverged": eval("on"),
+  "agent.repair_source_view": product(),
+  "agent.search_hybrid_rerank": product(),
+  "agent.spec_contract": eval(),
+  "agent.static_pattern_version_gate": product(),
+  "agent.stop_policy": escalation("escalate_single", "reverify_on_forced_stop"),
+  "agent.structural_repo_map_context": product(),
+  "agent.symbol_grounding": product("on"),
+  "agent.test_task_scope_guard": product(),
+  "agent.tool_use_calibration": product(),
+  "agent.turn_cap": product(),
+  "agent.verbatim_edit_body": product(),
+  "agent.verification_profile_gate": product(),
+  "agent.verify_fail_churn_credit_cap": product(),
+  "harness.compaction.no_compact_pin": product(),
+  "harness.compaction.observation_mask_tuning": product(),
+}
+
+pub fn tracked_flags() -> list<string> {
+  return keys(FLAGS).sorted()
+}
+
+/** Conditional absence stays with the reader that knows whether escalation is armed. */
+pub fn tracked_flag_default(key: string, fallback: string) -> string {
+  const definition = FLAGS[key]
+  return definition != nil && definition.armed == nil ? definition.variant : fallback
+}
+
+pub fn escalation_flag_default(key: string, armed: bool) -> string {
+  const definition = FLAGS[key]
+  require definition != nil && definition.armed != nil, "not an escalation-shaped flag: ${key}"
+  return armed ? to_string(definition.armed) : definition.variant
+}
+
+/** Preserve the sparse, unarmed baseline used by existing measurement fingerprints. */
+pub fn base_flag_variants() -> dict<string, string> {
+  let variants: dict<string, string> = {}
+  for key in tracked_flags() {
+    const definition = FLAGS[key]
+    require definition != nil, "unknown tracked flag: ${key}"
+    const variant = definition.variant
+    if variant != "off" {
+      variants[key] = variant
+    }
+  }
+  return variants
+}
+
+pub type ConditionalFlagDefault = {predicate: string, armed: string, unarmed: string}
+
+pub fn conditional_default_flags() -> dict<string, ConditionalFlagDefault> {
+  let definitions: dict<string, ConditionalFlagDefault> = {}
+  for key in tracked_flags() {
+    const definition = FLAGS[key]
+    require definition != nil, "unknown tracked flag: ${key}"
+    if definition.armed != nil {
+      definitions[key] = {
+        predicate: "escalation_target_configured",
+        armed: definition.armed,
+        unarmed: definition.variant,
+      }
+    }
+  }
+  return definitions
+}
+
+pub fn eval_layer_flags() -> list<string> {
+  return tracked_flags().filter({ key -> FLAGS[key]?.scope == "eval" }).to_list()
+}

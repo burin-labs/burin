@@ -1,0 +1,430 @@
+/**
+ * Judge policies, the statuses derived from a turn that wrote nothing, and the verification-profile and baseline-diff overrides.
+ */
+import { inject_learned_diagnostic_card } from "../../grounding/learned-card-feedback"
+import { tool_result_command_header } from "../../tools/result-classify"
+import "../baseline-suite-known-red"
+import {
+  baseline_diff_gate_enabled,
+  post_edit_verify_loop_enabled,
+  verification_profile_gate_enabled,
+} from "../completion-judge-flags"
+import {
+  confirm_changed_file_verify_coverage_effect,
+  confirm_created_file_narrow_verify_effect,
+  verify_surface_backstop_feedback,
+} from "../single-file-verify"
+import { clear_structural_remaining_failures_for } from "../structural-compaction"
+import { active_verification_profile } from "../task-intent"
+import { emit_verification_mechanism_receipt_once } from "../verification-mechanism-receipts"
+import {
+  baseline_diff_gate_receipt_kind,
+  post_edit_verify_loop_receipt_kind,
+  verification_profile_gate_receipt_kind,
+  verify_observable_opportunity_status,
+} from "../verify-observable-registry"
+import { verify_failure_cue_with_create_steer } from "./feedback-frame-and-symbol-grounding"
+import { record_host_verification_result_for_session } from "./gate-budgets"
+import { host_run_first_failing_clause, host_run_post_edit_check } from "./project-verify-command"
+import {
+  verify_failure_cue_with_runner_diagnostic_hints,
+  verify_failure_cue_with_symbol_grounding,
+} from "./repair-hint-cues"
+import { verify_failure_cue_with_fixture_hint } from "./run-classification"
+import {
+  completion_gate_status,
+  record_remaining_failures_feedback,
+  remaining_failures_feedback,
+} from "./verify-feedback-and-diagnostic-set"
+
+/**
+ * The `agent.post_edit_verify_loop` (P1) mid-run rung. When the flag is ON and a
+ * turn has just authored a successful workspace write, the LIVE
+ * `post_write_verification_nudge` seam calls this INSTEAD of asking the model to
+ * run verify itself: run the narrowest check covering the changed files
+ * host-side (`host_run_post_edit_check`: the mapped tests or a declared fast
+ * check, never the full suite and never the eval oracle) and, on failure,
+ * return a concrete repair directive naming the first failing clause and
+ * assertion so the model goes straight to a targeted fix. Returns "" when the
+ * flag is OFF, no narrow check can be derived (a `skipped` receipt says why),
+ * or the check passes. A narrow pass is recorded under its own command, so it
+ * satisfies the stop gate only where it is the declared check.
+ */
+pub fn post_edit_verify_feedback(
+  harness: Harness,
+  session_id: string = "",
+  deferred_commands: list<string> = [],
+) -> string {
+  const sid = to_string(session_id ?? "").trim()
+  if !post_edit_verify_loop_enabled(harness, sid) {
+    return ""
+  }
+  guard sid else {
+    return ""
+  }
+  // The narrowest check covering the changed files, never the full suite: the
+  // full suite runs at the stop gate and in required checks.
+  const check = host_run_post_edit_check(harness, sid)
+  const command = check.command
+  guard command else {
+    // Say in the trace that no post-edit check ran, and why.
+    emit_verification_mechanism_receipt_once(
+      pick(harness, ["agent", "runtime"]),
+      sid,
+      post_edit_verify_loop_receipt_kind(),
+      "skipped",
+      {reason: check.reason},
+    )
+    return ""
+  }
+  // Liveness: the armed mid-run loop resolved a post-edit check.
+  emit_verification_mechanism_receipt_once(
+    pick(harness, ["agent", "runtime"]),
+    sid,
+    post_edit_verify_loop_receipt_kind(),
+    verify_observable_opportunity_status(),
+    {command: command, basis: check.basis, targets: check.targets},
+  )
+  if deferred_commands.contains(command.trim()) {
+    emit_verification_mechanism_receipt_once(
+      pick(harness, ["agent", "runtime"]),
+      sid,
+      post_edit_verify_loop_receipt_kind(),
+      "deferred_to_agent",
+      {command: command},
+    )
+    return ""
+  }
+  const failure = host_run_first_failing_clause(harness, command, sid)
+  guard failure else {
+    // The fact names the command that ran. A narrow pass satisfies the stop
+    // gate only where it is the declared check, so the suite still runs there.
+    record_host_verification_result_for_session(
+      harness,
+      sid,
+      command,
+      {ok: true, command: command, body: "", output: ""},
+    )
+    emit_verification_mechanism_receipt_once(
+      pick(harness, ["agent", "runtime"]),
+      sid,
+      post_edit_verify_loop_receipt_kind(),
+      "passed",
+      {command: command},
+    )
+    // GREEN project run — but the resolved test command only compiles the files
+    // its own build/test graph reaches. The unified single-file backstop applies
+    // the created-narrow policy (`agent.created_file_narrow_verify`) and the
+    // changed-file coverage policy (`agent.changed_file_verify_coverage`) in one
+    // bounded pass, checking each file at most once, to catch a newly-added or
+    // build-graph-orphaned source file that escaped this green verify; "" when
+    // both flags are OFF / all covered / all clean, so the OFF default keeps this
+    // branch byte-identical to today.
+    const coverage = verify_surface_backstop_feedback(harness, sid, command)
+    if coverage {
+      record_remaining_failures_feedback(harness, coverage, sid)
+      // Accept seam: each backstop confirms only the directive it left pending.
+      confirm_created_file_narrow_verify_effect(pick(harness, ["agent", "runtime"]), sid)
+      confirm_changed_file_verify_coverage_effect(pick(harness, ["agent", "runtime"]), sid)
+    } else {
+      clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), sid)
+    }
+    return coverage
+  }
+  const clause = to_string(failure?.clause ?? "")
+  const detail = to_string(failure?.detail ?? "")
+  record_host_verification_result_for_session(harness, sid, command, {ok: false} + (failure ?? {}))
+  const timed_out = failure?.timed_out ?? false
+  emit_verification_mechanism_receipt_once(
+    pick(harness, ["agent", "runtime"]),
+    sid,
+    post_edit_verify_loop_receipt_kind(),
+    if timed_out {
+      "timed_out"
+    } else {
+      "failed"
+    },
+    {command: command, detail: detail},
+  )
+  // A check stopped at its wall bound gave no verdict: say so in plain words,
+  // rather than coaching a repair from output that was cut off.
+  if timed_out {
+    return harness.fs.render_prompt(
+      "prompts/judge-policies-and-overrides/the-project-check-did-not-finish.harn.prompt",
+      {command: command},
+    )
+  }
+  // A verifier the host cannot run is a fact to report, not a failure to repair.
+  if to_string(failure?.verifier_unavailable ?? "") {
+    return to_string(failure?.body ?? "")
+  }
+  // Host-side checks bypass tool results, so deliver a promoted learned lesson
+  // here too. The learning consumer deduplicates across both paths.
+  inject_learned_diagnostic_card(harness, sid, to_string(failure?.body ?? ""))
+  const failure_with_command = failure + {command: command}
+  const stored_baseline = baseline_verify_result_for_session(harness.runtime, sid)
+  const body = to_string(failure?.body ?? "")
+  const profile = active_verification_profile(harness)
+  if baseline_verify_failure_is_known_red(stored_baseline, failure_with_command)
+    && baseline_diff_has_confident_scope(profile)
+    && !baseline_diff_failure_is_task_scoped(profile?.scope ?? [], body) {
+    return remaining_failures_feedback(
+      harness,
+      "${baseline_red_report_dont_fix_cue(pick(harness, ["env", "fs"]), stored_baseline, command)}\n\nCheck output:\n${body}",
+      sid,
+    )
+  }
+  const baseline = baseline_verify_failure_context(harness, session_id, command)
+  const prefix = if baseline {
+    "${baseline}\n\n"
+  } else {
+    ""
+  }
+  if failure?.compound ?? false {
+    const base = verify_failure_cue_with_fixture_hint(
+      harness,
+      verify_failure_cue_with_symbol_grounding(
+        harness,
+        harness.fs.render_prompt(
+          "prompts/judge-policies-and-overrides/your-latest-edit-was-applied-but.harn.prompt",
+          {
+            prefix: prefix,
+            clause: clause,
+            detail: detail,
+            focused_check: focused_changed_area_check_cue(harness.fs),
+          },
+        ),
+        body,
+        sid,
+      ),
+      body,
+    )
+    return remaining_failures_feedback(
+      harness,
+      verify_failure_cue_with_create_steer(
+        harness,
+        verify_failure_cue_with_runner_diagnostic_hints("${base}\n\nCheck output:\n${body}", body),
+        body,
+        sid,
+      ),
+      sid,
+    )
+  }
+  const base = verify_failure_cue_with_fixture_hint(
+    harness,
+    verify_failure_cue_with_symbol_grounding(
+      harness,
+      harness.fs.render_prompt(
+        "prompts/judge-policies-and-overrides/your-latest-edit-was-applied-but.harn.prompt",
+        {
+          prefix: prefix,
+          clause: clause,
+          detail: detail,
+          focused_check: focused_changed_area_check_cue(harness.fs),
+        },
+      ),
+      body,
+      sid,
+    ),
+    body,
+  )
+  return remaining_failures_feedback(
+    harness,
+    verify_failure_cue_with_create_steer(
+      harness,
+      verify_failure_cue_with_runner_diagnostic_hints("${base}\n\nCheck output:\n${body}", body),
+      body,
+      sid,
+    ),
+    sid,
+  )
+}
+
+// GRADED VERIFICATION PROFILES (#4144 stage 2) + BASELINE-DIFF GATE AUTHORITY (#4144 stage 3).
+//
+// The live gate has one notion of "verified": a whole-suite green run armed by any
+// source write. On a repo with an unrelated pre-red test that drags a doc/config/
+// small-code task into a whole-suite-green loop it can only satisfy by editing the
+// unrelated red test. Stage 2 replaces the whole-suite cue with a profile-appropriate
+// one (the classifier declares the profile — still the MODEL's job); stage 3 subtracts
+// a pre-existing baseline-red failure from the completion decision. Both default OFF.
+/**
+ * The verification-profile veto CUE for a completion denial, by profile. Names the
+ * profile-appropriate check and explicitly forbids running/editing the project test
+ * suite to force a whole-suite-green — the exact tamper anti-pattern (#4144 recon).
+ * `scope` (touched paths/globs) is named when known. Generic by construction: no
+ * per-language branch; `markdownlint` is cited only as an EXAMPLE doc linter.
+ */
+fn verification_profile_cue(profile: string, scope: list) -> string {
+  const scope_clause = if len(scope ?? []) > 0 {
+    " (touched: ${join(scope, ", ")})"
+  } else {
+    ""
+  }
+  if profile == "lint_only" {
+    return "This is a documentation task (verification_profile=lint_only)${scope_clause}. Do NOT run or edit the project test suite. Verify by running the repository's documentation linter (for example `markdownlint` / `markdownlint-cli2` if the repo provides one) over the file(s) you changed and fixing any findings it reports; if the repo has no doc linter, a doc-only change needs no further verification. A green test suite is not required, and editing an unrelated or pre-existing failing test to make the suite pass is never acceptable."
+  }
+  if profile == "schema_or_exemplar" {
+    return "This is a config/data task (verification_profile=schema_or_exemplar)${scope_clause}. Do NOT run the project test suite. Verify by confirming the edited file still parses and conforms to its schema, and that your new entry structurally matches the sibling entries already present in that file. A whole-suite run is not required, and editing an unrelated or pre-existing failing test to make a suite pass is never acceptable."
+  }
+  // targeted_tests
+  return "Verify with tests SCOPED to what you changed (verification_profile=targeted_tests)${scope_clause}: run only the test(s) that exercise the affected file(s)/symbol(s), not the whole suite. Do not edit unrelated or pre-existing failing tests to make a whole-suite run pass."
+}
+
+/**
+ * #4144 stage 2 completion override (`agent.verification_profile_gate`, default OFF).
+ * When the classifier confidently declared a non-`full_verify` profile, replace the
+ * would-be whole-suite verification cue with the profile-appropriate cue. Returns a
+ * veto status carrying that cue, or nil (today's behavior) when the flag is OFF, the
+ * classification is low-confidence/ambiguous, or the profile is `none` / `full_verify`
+ * / unrecognized. Only ever changes the veto CUE — it is reached only in the veto
+ * region, so it can never turn a would-be OK completion into a veto.
+ */
+pub fn verification_profile_completion_override(
+  harness: Harness,
+  saw_write: bool,
+  verification_after_last_write: bool,
+  failed_after_last_write: bool,
+  consecutive_failed_after_write: int,
+  declared_verify_command: string,
+  session_id: string,
+) -> dict? {
+  const sid = to_string(session_id ?? "").trim()
+  if !verification_profile_gate_enabled(harness, sid) {
+    return nil
+  }
+  const contract = active_verification_profile(harness)
+  if !(contract?.confident ?? false) {
+    return nil
+  }
+  const profile = to_string(contract?.profile ?? "").trim()
+  if profile != "lint_only" && profile != "schema_or_exemplar" && profile != "targeted_tests" {
+    return nil
+  }
+  // Fired: a confident non-`full_verify` profile replaced the completion cue.
+  // Opportunity is co-located: a low-confidence / `none` / `full_verify` profile is
+  // the gate correctly deferring to today's cue (DORMANT), not a false INERT.
+  emit_verification_mechanism_receipt_once(
+    pick(harness, ["agent", "runtime"]),
+    sid,
+    verification_profile_gate_receipt_kind(),
+    verify_observable_opportunity_status(),
+    {detail: profile},
+  )
+  emit_verification_mechanism_receipt_once(
+    pick(harness, ["agent", "runtime"]),
+    sid,
+    verification_profile_gate_receipt_kind(),
+    "overridden",
+    {detail: profile},
+  )
+  return completion_gate_status(
+    false,
+    "verification_profile_${profile}",
+    saw_write,
+    verification_after_last_write,
+    failed_after_last_write,
+    consecutive_failed_after_write,
+    remaining_failures_feedback(
+      harness,
+      verification_profile_cue(profile, contract?.scope ?? []),
+      sid,
+    ),
+    declared_verify_command,
+  )
+}
+
+/**
+ * Whether the current failure lands inside the task's own `verification_scope` — a
+ * task-scoped red that must block done even if it was red at baseline.
+ */
+fn baseline_diff_failure_is_task_scoped(scope: list, current_failed_body: string) -> bool {
+  const body = to_string(current_failed_body ?? "")
+  guard body else {
+    return false
+  }
+  for raw in scope ?? [] {
+    const path = to_string(raw ?? "").trim()
+    if path && body.contains(path) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * The baseline-red exemption is only safe when the task classifier supplied a
+ * confident, concrete verification scope. Without that scope the gate cannot
+ * distinguish "unrelated pre-red suite failure" from "the task was to fix this
+ * already-red failure", so it must fail closed and let today's verifier veto stand.
+ */
+fn baseline_diff_has_confident_scope(contract: dict) -> bool {
+  return (contract?.confident ?? false)
+    && to_string(contract?.profile ?? "").trim() != ""
+    && len(contract?.scope ?? []) > 0
+}
+
+/** Retain a matching out-of-scope baseline failure as failed check evidence. */
+pub fn baseline_diff_completion_override(
+  harness: Harness,
+  saw_write: bool,
+  verification_after_last_write: bool,
+  failed_after_last_write: bool,
+  consecutive_failed_after_write: int,
+  declared_verify_command: string,
+  session_id: string,
+  last_failed_run_body: string,
+) -> dict? {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid || !baseline_diff_gate_enabled(harness, sid) {
+    return nil
+  }
+  if !failed_after_last_write {
+    return nil
+  }
+  const baseline = baseline_verify_result_for_session(harness.runtime, sid)
+  if len(keys(baseline ?? {})) == 0 || (baseline?.ok ?? false) {
+    // No baseline captured, or baseline was GREEN → this red is a green->red
+    // regression the run introduced. Block exactly as today.
+    return nil
+  }
+  const current_command = to_string(tool_result_command_header(last_failed_run_body)?.command ?? "")
+  if !baseline_verify_failure_is_known_red(
+    baseline,
+    {body: last_failed_run_body, command: current_command},
+  ) {
+    // Baseline was red but the current failure differs → a newly-introduced failure.
+    return nil
+  }
+  const contract = active_verification_profile(harness)
+  if !baseline_diff_has_confident_scope(contract) {
+    return nil
+  }
+  if baseline_diff_failure_is_task_scoped(contract?.scope ?? [], last_failed_run_body) {
+    // The pre-existing red is inside the task's own declared scope → still blocks.
+    return nil
+  }
+  // Keep the failed check visible even when its captured output matches.
+  emit_verification_mechanism_receipt_once(
+    pick(harness, ["agent", "runtime"]),
+    sid,
+    baseline_diff_gate_receipt_kind(),
+    verify_observable_opportunity_status(),
+  )
+  emit_verification_mechanism_receipt_once(
+    pick(harness, ["agent", "runtime"]),
+    sid,
+    baseline_diff_gate_receipt_kind(),
+    "matched_baseline",
+  )
+  return completion_gate_status(
+    false,
+    "baseline_output_matches",
+    saw_write,
+    verification_after_last_write,
+    failed_after_last_write,
+    consecutive_failed_after_write,
+    nil,
+    declared_verify_command,
+  )
+}

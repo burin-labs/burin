@@ -1,0 +1,100 @@
+[
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/context/ablation.harn",
+    "expression": "CONTEXT_TIER_FLAG",
+    "owner": "agent.context_tier",
+    "evidence": "Imported from ablation-policy.harn; the constant literal is independently captured by burin-flag-constant-literals."
+  },
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/context/builder-shards/system-prompt.harn",
+    "expression": "experiment_prompt_variant_flag_key()",
+    "owner": "agent.experiment_prompt_variant",
+    "evidence": "Literal key accessor independently captured by burin-key-accessor-literals at Sources/BurinCore/Resources/pipelines/lib/context/builder-shards/system-prompt.harn:24; value 'agent.experiment_prompt_variant'."
+  },
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/context/builder-shards/system-prompt.harn",
+    "expression": "act_dont_narrate_flag_key()",
+    "owner": "agent.act_dont_narrate",
+    "evidence": "Literal key accessor independently captured by burin-key-accessor-literals at Sources/BurinCore/Resources/pipelines/lib/context/builder-shards/system-prompt.harn:79; value 'agent.act_dont_narrate'."
+  },
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/context/builder-shards/system-prompt.harn",
+    "expression": "tool_use_calibration_nudge_flag_key()",
+    "owner": "agent.tool_use_calibration",
+    "evidence": "Literal key accessor independently captured by burin-key-accessor-literals at Sources/BurinCore/Resources/pipelines/lib/context/builder-shards/system-prompt.harn:209; value 'agent.tool_use_calibration'."
+  },
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+    "expression": "to_string(key)",
+    "owner": "feature-flags treatment resolver",
+    "evidence": "Existing resolver forwards the caller key or enumerates the already-requested overlay; outer callers are independently captured. Exact expression only, not an open dynamic wildcard."
+  },
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+    "expression": "key",
+    "owner": "feature-flags treatment resolver",
+    "evidence": "Existing resolver forwards the caller key or enumerates the already-requested overlay; outer callers are independently captured. Exact expression only, not an open dynamic wildcard."
+  },
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+    "expression": "flag_key",
+    "owner": "feature-flags treatment resolver",
+    "evidence": "Existing resolver forwards the caller key or enumerates the already-requested overlay; outer callers are independently captured. Exact expression only, not an open dynamic wildcard."
+  },
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn",
+    "expression": "baseline_verify_flag_key()",
+    "owner": "agent.baseline_verify",
+    "evidence": "Literal key accessor independently captured by burin-key-accessor-literals at Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn:160; value 'agent.baseline_verify'."
+  },
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn",
+    "expression": "post_edit_verify_loop_flag_key()",
+    "owner": "agent.post_edit_verify_loop",
+    "evidence": "Literal key accessor independently captured by burin-key-accessor-literals at Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn:193; value 'agent.post_edit_verify_loop'."
+  },
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn",
+    "expression": "changed_file_verify_coverage_flag_key()",
+    "owner": "agent.changed_file_verify_coverage",
+    "evidence": "Literal key accessor independently captured by burin-key-accessor-literals at Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn:274; value 'agent.changed_file_verify_coverage'."
+  },
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn",
+    "expression": "verification_profile_gate_flag_key()",
+    "owner": "agent.verification_profile_gate",
+    "evidence": "Literal key accessor independently captured by burin-key-accessor-literals at Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn:409; value 'agent.verification_profile_gate'."
+  },
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn",
+    "expression": "baseline_diff_gate_flag_key()",
+    "owner": "agent.baseline_diff_gate",
+    "evidence": "Literal key accessor independently captured by burin-key-accessor-literals at Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn:435; value 'agent.baseline_diff_gate'."
+  },
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/model-selection.harn",
+    "expression": "reasoning_effort_flag_key()",
+    "owner": "agent.model.reasoning_effort",
+    "evidence": "Literal key accessor independently captured by burin-key-accessor-literals at Sources/BurinCore/Resources/pipelines/lib/runtime/model-selection.harn:45; value 'agent.model.reasoning_effort'."
+  },
+  {
+    "scope": "burin-flag-reads",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/tools/surface-descriptions.harn",
+    "expression": "VERBATIM_EDIT_BODY_FLAG",
+    "owner": "agent.verbatim_edit_body",
+    "evidence": "Module constant independently captured by burin-flag-constant-literals."
+  }
+]

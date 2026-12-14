@@ -1,0 +1,276 @@
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import {
+  logical_command_resolver_install_test_doubles,
+} from "../../pipelines/lib/host/command-resolver"
+import {
+  command_for,
+  fast_check_command_for_path,
+  placeholder_declaration,
+} from "../../pipelines/lib/lang/runtime"
+import { shell_quote_arg } from "../../pipelines/lib/lang/shell"
+
+/**
+ * Catalog fixture exercising the generic `command_for` resolver: a rust entry
+ * carrying tool-keyed testCommands/buildCommands/warmBuild, plus a cpp entry
+ * sharing the `cmake` warmBuild tool key with c (so the tool-key scan must find
+ * it regardless of which language owns it).
+ */
+fn command_for_mock_entries() -> list<CapabilityFixture> {
+  const fixture = "["
+    + "{\"id\":\"rust\",\"extensions\":[\"rs\"],"
+    + "\"testCommands\":{\"cargo\":\"cargo test\"},"
+    + "\"buildCommands\":{\"build\":\"cargo build\",\"lint\":\"cargo clippy\"},"
+    + "\"warmBuild\":{\"cargo\":\"cargo test --workspace --no-run\"},"
+    + "\"fastCheck\":\"cargo check\"},"
+    + "{\"id\":\"python\",\"extensions\":[\"py\"],"
+    + "\"testCommands\":{\"pytest\":\"python -m pytest\"},"
+    + "\"fastCheck\":\"python -m py_compile\"},"
+    + "{\"id\":\"cpp\",\"extensions\":[\"cpp\"],"
+    + "\"warmBuild\":{\"cmake\":\"cmake --build build/burin-warm\"}},"
+    + "{\"id\":\"unbuildable\",\"extensions\":[\"nobuild\"],\"buildCommands\":{}}"
+    + "]"
+  return [
+    {
+      capability: "project",
+      method: "metadata_get",
+      result: {stack_profile: {languageProfiles: json_parse(fixture)}},
+    },
+  ]
+}
+
+/**
+ * Fixture catalog covering the three languages exercised by issue #65
+ * (ruby, csharp, kotlin), supplied through the product's project-profile seam.
+ */
+fn catalog_mock_entries() -> list<CapabilityFixture> {
+  const fixture = "["
+    + "{\"id\":\"ruby\",\"extensions\":[\"rb\"],\"fastCheck\":\"ruby -c\"},"
+    + "{\"id\":\"csharp\",\"extensions\":[\"cs\"],\"fastCheck\":\"dotnet build --no-restore\"},"
+    + "{\"id\":\"kotlin\",\"extensions\":[\"kt\",\"kts\"],\"fastCheck\":null}"
+    + "]"
+  return [
+    {
+      capability: "project",
+      method: "metadata_get",
+      result: {stack_profile: {languageProfiles: json_parse(fixture)}},
+    },
+  ]
+}
+
+pipeline test_fast_check_command_for_ruby_substitutes_file(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    catalog_mock_entries(),
+    { _ ->
+      const resolved = fast_check_command_for_path(harness, "spec/models/payment_spec.rb")
+      assert(
+        resolved == "ruby -c 'spec/models/payment_spec.rb'",
+        "ruby fast-check must substitute $FILE with the target path; got '${resolved ?? "nil"}'",
+      )
+    },
+  )
+}
+
+pipeline test_fast_check_command_for_csharp_returns_project_wide_command(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    catalog_mock_entries(),
+    { _ ->
+      const resolved = fast_check_command_for_path(harness, "tests/BurinExample.Tests/Foo.cs")
+      assert(
+        resolved == "dotnet build --no-restore",
+        "csharp fast-check must use the project-wide dotnet build; got '${resolved ?? "nil"}'",
+      )
+    },
+  )
+}
+
+pipeline test_fast_check_command_returns_nil_when_language_has_no_entry(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    catalog_mock_entries(),
+    { _ ->
+      const resolved = fast_check_command_for_path(
+        harness,
+        "lib/src/test/kotlin/com/example/FooTest.kt",
+      )
+      assert(
+        resolved == nil,
+        "kotlin currently has no fast_check; must return nil; got '${resolved ?? "nil"}'",
+      )
+    },
+  )
+}
+
+pipeline test_fast_check_command_returns_nil_for_empty_path(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    catalog_mock_entries(),
+    { _ -> assert(fast_check_command_for_path(harness, "") == nil, "empty path must return nil") },
+  )
+}
+
+pipeline test_fast_check_quotes_paths_with_spaces_and_metacharacters(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    catalog_mock_entries(),
+    { _ ->
+      const resolved = fast_check_command_for_path(
+        harness,
+        "spec/models/payment spec'; touch pwned.rb",
+      )
+      assert(
+        resolved == "ruby -c 'spec/models/payment spec'\\''; touch pwned.rb'",
+        "fast-check path must be one quoted shell argument; got '${resolved ?? "nil"}'",
+      )
+    },
+  )
+}
+
+pipeline test_shell_quote_arg_escapes_each_single_quote(harness: Harness, task: any) {
+  assert(
+    shell_quote_arg(harness.system, "a'b'c") == "'a'\\''b'\\''c'",
+    "shell quoting must escape every single quote in the argument",
+  )
+}
+
+pipeline test_command_for_resolves_by_language(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    command_for_mock_entries(),
+    { _ ->
+      assert(
+        command_for(harness, "test", "rust") == "cargo test",
+        "command_for(test, rust) should return the language's test command",
+      )
+      assert(
+        command_for(harness, "build", "rust") == "cargo build",
+        "command_for(build, rust) should return the first build command",
+      )
+      assert(
+        command_for(harness, "warm", "rs") == "cargo test --workspace --no-run",
+        "command_for(warm, <extension>) should resolve via the extension too",
+      )
+      assert(
+        command_for(harness, "fastCheck", "rust") == "cargo check",
+        "command_for(fastCheck) returns the single fast-check string",
+      )
+    },
+  )
+}
+
+/** A language id returns its map's first command (catalog order = preference). */
+pipeline test_command_for_resolves_by_tool_key(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    command_for_mock_entries(),
+    { _ ->
+      assert(
+        command_for(harness, "warm", "cmake") == "cmake --build build/burin-warm",
+        "command_for(warm, cmake) should find the cmake warmBuild on any entry",
+      )
+      assert(
+        command_for(harness, "warm", "cargo") == "cargo test --workspace --no-run",
+        "command_for(warm, cargo) should resolve the tool-keyed warm command",
+      )
+    },
+  )
+}
+
+/** A tool key resolves regardless of which language owns it. */
+pipeline test_command_for_returns_nil_for_unknown(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    command_for_mock_entries(),
+    { _ ->
+      assert(
+        command_for(harness, "warm", "python") == nil,
+        "no warm command for an absent language is nil",
+      )
+      assert(
+        command_for(harness, "build", "unbuildable") == nil,
+        "an empty buildCommands map yields nil, not a guess",
+      )
+      assert(command_for(harness, "bogus", "rust") == nil, "an unknown intent yields nil")
+      assert(command_for(harness, "test", "") == nil, "an empty key yields nil")
+    },
+  )
+}
+
+pipeline test_python_catalog_commands_use_shared_interpreter_resolver(harness: Harness, task: any) {
+  logical_command_resolver_install_test_doubles(harness.runtime, {python: "python3"})
+  with_capability_fixtures(
+    harness.testing,
+    command_for_mock_entries(),
+    { _ ->
+      assert(
+        command_for(harness, "test", "python") == "python3 -m pytest",
+        "python test command must resolve through shared interpreter resolver",
+      )
+      assert(
+        fast_check_command_for_path(harness, "pkg/example.py")
+          == "python3 -m py_compile 'pkg/example.py'",
+        "python fast-check must resolve through shared interpreter resolver",
+      )
+    },
+  )
+  logical_command_resolver_install_test_doubles(harness.runtime, nil)
+}
+
+pipeline test_python_fast_check_keeps_catalog_path_semantics_after_resolution(
+  harness: Harness,
+  task: any,
+) {
+  logical_command_resolver_install_test_doubles(harness.runtime, {python: "/opt/burin/bin/python3"})
+  with_capability_fixtures(
+    harness.testing,
+    command_for_mock_entries(),
+    { _ ->
+      assert(
+        fast_check_command_for_path(harness, "pkg/example.py")
+          == "/opt/burin/bin/python3 -m py_compile 'pkg/example.py'",
+        "python fast-check must still append the file when the resolver returns a concrete interpreter path",
+      )
+    },
+  )
+  logical_command_resolver_install_test_doubles(harness.runtime, nil)
+}
+
+pipeline test_placeholder_declaration_unknown_is_empty_not_python(harness: Harness, task: any) {
+  // The unknown-language case must NOT guess Python `def` syntax — that is an
+  // actively-wrong output for every non-Python unknown. It returns "" (a no-op).
+  assert(
+    placeholder_declaration(harness, "foo", "cobol", "  body", false) == "",
+    "an unknown language emits no placeholder, never a Python def guess",
+  )
+  assert(
+    placeholder_declaration(harness, "foo", "", "  body", false) == "",
+    "an empty language emits no placeholder",
+  )
+  // Known languages are unaffected.
+  assert(
+    placeholder_declaration(harness, "foo", "python", "  pass", false) == "def foo():\n  pass",
+    "python still emits a def declaration",
+  )
+  assert(
+    placeholder_declaration(harness, "TestFoo", "go", "\tt.Fatal(\"todo\")", true)
+      == "func TestFoo(t *testing.T) {\n\tt.Fatal(\"todo\")\n}",
+    "go test declarations come from the catalog",
+  )
+  assert(
+    placeholder_declaration(harness, "test_foo", "rust", "    panic!(\"todo\");", true)
+      == "#[test]\nfn test_foo() {\n    panic!(\"todo\");\n}",
+    "rust test declarations come from the catalog",
+  )
+  assert(
+    placeholder_declaration(harness, "foo", "ts", "  throw new Error(\"todo\")", false)
+      == "export function foo() {\n  throw new Error(\"todo\")\n}",
+    "extension aliases resolve to catalog declarations",
+  )
+}

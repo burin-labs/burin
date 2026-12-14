@@ -1,0 +1,3 @@
+const LABEL = "Run the tests"
+
+const COMMANDS = "cargo test --workspace --all-features --no-fail-fast -- --nocapture --test-threads=1 && cargo clippy --all-targets -- -D warnings"

@@ -1,0 +1,5 @@
+fn nudge(path: string) -> string {
+  return "Read the current contents of the target file before editing it, "
+    + path
+    + " — then apply the narrowest edit whose preconditions hold."
+}

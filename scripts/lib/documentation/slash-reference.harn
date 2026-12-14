@@ -1,0 +1,108 @@
+import { read_visibility } from "../../generate-launch-surface-visibility"
+import { SurfaceVisibility } from "../launch-surface-visibility"
+import { projection_errors, replace_region } from "./regions"
+
+pub const SLASH_CATALOG = "spec/slash-command-catalog.json"
+
+pub const SLASH_TABLE = "crates/burin-tui/commands/src/catalog.generated.rs"
+
+pub const SLASH_PAGE = "site/src/content/help/en/slash-commands.mdx"
+
+pub const SLASH_DATA = "site/src/data/slash-commands.generated.ts"
+
+const MARKERS = {
+  begin: "{/* BEGIN GENERATED SLASH COMMAND TABLES */}",
+  end: "{/* END GENERATED SLASH COMMAND TABLES */}",
+}
+
+type SlashCommand = {
+  name: string,
+  aliases: list<string>,
+  category: string,
+  summary: string,
+  usage?: string,
+  surfaces: {tui: {status: string, note?: string}},
+}
+
+pub type SlashCatalog = {categories: list<string>, commands: list<SlashCommand>}
+
+pub fn command_usages(source: string) -> dict<string, string> {
+  let usages: dict<string, string> = {}
+  for block in source.split("SlashCommand {")[1:] {
+    const names = regex_captures(r#"\bname:\s*("(?:[^"\\]|\\.)*")"#, block)
+    const values = regex_captures(r#"\busage:\s*("(?:[^"\\]|\\.)*")"#, block)
+    require len(names) == 1 && len(values) == 1,
+      "generated command table has an incomplete name or usage"
+    const name = to_string(json_parse(names[0]?.groups[0] ?? ""))
+    require usages[name] == nil, "duplicate generated command: ${name}"
+    usages[name] = to_string(json_parse(values[0]?.groups[0] ?? ""))
+  }
+  require len(usages) > 0, "generated command table has no commands"
+  return usages
+}
+
+pub fn slash_data(
+  catalog: SlashCatalog,
+  usages: dict<string, string>,
+  policy: SurfaceVisibility,
+) -> string {
+  const commands = catalog.commands.filter(
+    { command ->
+      command.surfaces.tui.status != "non_goal"
+        && !policy.surfaces.any(
+          { surface -> surface.internalOnly && surface.commands.contains(command.name) },
+        )
+    },
+  )
+    .map(
+      { command ->
+        {
+          name: command.name,
+          aliases: command.aliases,
+          category: command.category,
+          summary: command.summary,
+          usage: usages[command.name] ?? command.usage ?? command.name,
+          note: command.surfaces.tui.status == "partial" ? command.surfaces.tui.note : nil,
+        }
+      },
+    )
+    .to_list()
+  return "// Generated from spec/slash-command-catalog.json and its Rust projection. Do not edit.\nexport const slashCommands = ${json_stringify_pretty(commands)} as const\n"
+}
+
+pub fn slash_projections(fs: HarnessFs, root: string) -> list<{path: string, content: string}> {
+  const catalog = schema_expect(
+    json_parse(fs.read_text(path_join(root, SLASH_CATALOG))),
+    schema_of(SlashCatalog),
+  )
+  require len(catalog.commands) > 0, "slash command catalog is empty"
+  const policy = read_visibility(fs, root)
+  const usages = command_usages(fs.read_text(path_join(root, SLASH_TABLE)))
+  return [
+    {
+      path: path_join(root, SLASH_PAGE),
+      content: replace_region(
+        fs.read_text(path_join(root, SLASH_PAGE)),
+        MARKERS,
+        "<SlashCommandReference />",
+      ),
+    },
+    {path: path_join(root, SLASH_DATA), content: slash_data(catalog, usages, policy)},
+  ]
+}
+
+pub fn slash_errors(fs: HarnessFs, root: string) -> list<string> {
+  let errors = projection_errors(
+    fs,
+    {root: root, path: SLASH_PAGE, markers: MARKERS, expected: "<SlashCommandReference />"},
+  )
+  if len(errors) > 0 {
+    return errors
+  }
+  for file in slash_projections(fs, root) {
+    if !fs.exists(file.path) || fs.read_text(file.path) != file.content {
+      errors.push("${file.path}: command reference is stale")
+    }
+  }
+  return errors
+}

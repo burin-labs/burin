@@ -1,0 +1,27 @@
+Emit the final response as exactly one `<user_response>` block whose body is the JSON object below, followed by `{{final_response_marker}}`:
+
+```
+{
+  "mode": "fast_execute" | "plan_then_execute",
+  "direction": "One sentence describing the approach.",
+  "targets": ["relative/path.ext"],
+  "tasks": [
+    "Concrete step 1",
+    "Concrete step 2"
+  ],
+  "verification": ["command or check"],
+  "unknowns": ["unresolved product or scope decisions, otherwise empty"],
+  "ready": true | false
+}
+```
+
+Rules:
+
+- No Markdown fences around the JSON.
+- The JSON object must be the ONLY content inside `<user_response>` in the final turn — no commentary before or after.
+- Keep `targets` to the most relevant files or directories — prefer directories or existing components when exact paths are not grounded.
+- Keep `tasks` concrete, bounded, and execution-ready. 2–5 short imperative lines.
+- Keep `verification` to the narrowest command or check that proves the work.
+- Do not invent filenames, modules, signatures, or field lists that the repository has not already grounded.
+- Prefer `mode: "fast_execute"` for truly small, obvious changes.
+- If available repo context and read-only tools still leave a real scope or product choice unresolved, set `ready` to false and put the missing decision in `unknowns`, not a laundry list.

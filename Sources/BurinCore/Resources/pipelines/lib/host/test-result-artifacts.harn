@@ -1,0 +1,154 @@
+import { lookup_test_framework_for_command } from "../lang/test-command-catalog"
+import { host_project_root, host_read_text_fresh, host_resolve_workspace_path } from "./workspace"
+
+pub type TestResultArtifactRecord = {
+  path: string,
+  modified: float?,
+  size: int,
+  sha256: string,
+  text: string,
+}
+
+pub type TestResultArtifactSnapshot = {complete: bool, records: list<TestResultArtifactRecord>}
+
+pub type TestResultArtifactBundle = {complete: bool, paths: list<string>, text: string}
+
+const MAX_RESULT_ARTIFACT_FILES = 256
+
+const MAX_RESULT_ARTIFACT_BYTES = 4000000
+
+fn artifact_root(harness: Harness, requested_cwd: string) -> string {
+  const cwd = (requested_cwd ?? "").trim()
+  if cwd {
+    return host_resolve_workspace_path(harness, cwd)
+  }
+  return host_project_root(harness)
+}
+
+fn artifact_paths(
+  harness: Harness,
+  command: string,
+  requested_cwd: string,
+) -> {complete: bool, paths: list<string>} {
+  const framework = lookup_test_framework_for_command(harness, command)
+  const patterns = framework?.result_artifact_globs ?? []
+  if len(patterns) == 0 {
+    return {complete: true, paths: []}
+  }
+  const root = artifact_root(harness, requested_cwd)
+  guard root else {
+    return {complete: false, paths: []}
+  }
+  let paths: list<string> = []
+  let seen: dict = {}
+  for pattern in patterns {
+    // Test reports live under ignored build-output roots by design. Harn's
+    // project-aware glob default is correct for source discovery, but applying
+    // it here would erase the very process artifacts this boundary verifies.
+    for path in harness.fs.glob(pattern ?? "", {base: root, ignore_policy: "none"}) {
+      if !seen[path] {
+        seen[path] = true
+        paths = paths + [path]
+      }
+    }
+  }
+  if len(paths) > MAX_RESULT_ARTIFACT_FILES {
+    return {complete: false, paths: []}
+  }
+  return {complete: true, paths: paths.sorted()}
+}
+
+/** Capture content-addressed report provenance immediately before process execution. */
+pub fn snapshot_test_result_artifacts(
+  harness: Harness,
+  command: string,
+  requested_cwd: string = "",
+) -> TestResultArtifactSnapshot {
+  const found = artifact_paths(harness, command, requested_cwd)
+  if !found.complete {
+    return {complete: false, records: []}
+  }
+  let records: list<TestResultArtifactRecord> = []
+  let bytes: int = 0
+  for path in found.paths {
+    const body = host_read_text_fresh(harness, path)
+    bytes += len(body)
+    if bytes > MAX_RESULT_ARTIFACT_BYTES {
+      return {complete: false, records: []}
+    }
+    const stat_result = try {
+      harness.fs.stat(path)
+    }
+    if !is_ok(stat_result) {
+      return {complete: false, records: []}
+    }
+    const stat = unwrap(stat_result) ?? {}
+    records = records
+      + [
+        {
+          path: path,
+          modified: stat?.modified,
+          size: to_int(stat?.size) ?? 0,
+          sha256: sha256(body),
+          text: body,
+        },
+      ]
+  }
+  return {complete: true, records: records}
+}
+
+fn prior_record(snapshot: TestResultArtifactSnapshot, path: string) -> TestResultArtifactRecord? {
+  for record in snapshot.records {
+    if record.path == path {
+      return record
+    }
+  }
+  return nil
+}
+
+/** Return only reports created or changed during the owning process invocation. */
+pub fn collect_test_result_artifacts(
+  harness: Harness,
+  command: string,
+  requested_cwd: string,
+  before: TestResultArtifactSnapshot,
+) -> TestResultArtifactBundle {
+  if !before.complete {
+    return {complete: false, paths: [], text: ""}
+  }
+  const after = snapshot_test_result_artifacts(harness, command, requested_cwd)
+  if !after.complete {
+    return {complete: false, paths: [], text: ""}
+  }
+  let paths: list<string> = []
+  let bodies: list<string> = []
+  for record in after.records {
+    const prior = prior_record(before, record.path)
+    const changed = prior == nil
+      || prior.sha256 != record.sha256
+      || prior.size != record.size
+      || prior.modified != record.modified
+    if changed {
+      paths = paths + [record.path]
+      if record.text.contains("<testsuite") {
+        bodies = bodies + [record.text]
+      }
+    }
+  }
+  return {complete: true, paths: paths, text: join(bodies, "\n")}
+}
+
+/** Append fresh report text produced by one process invocation to stdout/stderr. */
+pub fn output_with_test_result_artifacts(
+  harness: Harness,
+  command: string,
+  requested_cwd: string,
+  raw_output: string,
+  before: TestResultArtifactSnapshot,
+) -> string {
+  const artifacts = collect_test_result_artifacts(harness, command, requested_cwd, before)
+  if artifacts.complete && artifacts.text {
+    return raw_output + "\n" + artifacts.text
+  }
+  return raw_output
+}

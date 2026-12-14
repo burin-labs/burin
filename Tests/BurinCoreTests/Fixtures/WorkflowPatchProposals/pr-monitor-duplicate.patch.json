@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "pr-monitor-duplicate-bad-001",
+  "summary": "Tries to insert a node id that already exists in the bundle.",
+  "operations": [
+    {
+      "op": "insert_node",
+      "node_id": "ingest",
+      "node": {
+        "kind": "action",
+        "task_label": "Duplicate of an existing node id"
+      }
+    }
+  ]
+}

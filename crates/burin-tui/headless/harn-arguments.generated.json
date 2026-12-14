@@ -1,0 +1,3465 @@
+{
+  "commands": {
+    "crystallize": {
+      "aliases": [],
+      "arguments": [
+        {
+          "action": "set",
+          "global": false,
+          "id": "from",
+          "index": null,
+          "kind": "option",
+          "long": "from",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "TRACE_DIR"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "out",
+          "index": null,
+          "kind": "option",
+          "long": "out",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "WORKFLOW"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "report",
+          "index": null,
+          "kind": "option",
+          "long": "report",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "REPORT_JSON"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "eval_pack",
+          "index": null,
+          "kind": "option",
+          "long": "eval-pack",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "HARN_EVAL_TOML"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "bundle",
+          "index": null,
+          "kind": "option",
+          "long": "bundle",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "BUNDLE_DIR"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "bundle_external_key",
+          "index": null,
+          "kind": "option",
+          "long": "bundle-external-key",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "KEY"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "bundle_title",
+          "index": null,
+          "kind": "option",
+          "long": "bundle-title",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "TITLE"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "bundle_team",
+          "index": null,
+          "kind": "option",
+          "long": "bundle-team",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "TEAM"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "bundle_repo",
+          "index": null,
+          "kind": "option",
+          "long": "bundle-repo",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "REPO"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "bundle_risk_level",
+          "index": null,
+          "kind": "option",
+          "long": "bundle-risk-level",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "LEVEL"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "bundle_rollout_policy",
+          "index": null,
+          "kind": "option",
+          "long": "bundle-rollout-policy",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "POLICY"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "min_examples",
+          "index": null,
+          "kind": "option",
+          "long": "min-examples",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "MIN_EXAMPLES"
+          ]
+        },
+        {
+          "action": "append",
+          "global": false,
+          "id": "shadow_from",
+          "index": null,
+          "kind": "option",
+          "long": "shadow-from",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "TRACE_DIR"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "promotion_min_confidence",
+          "index": null,
+          "kind": "option",
+          "long": "promotion-min-confidence",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "PROMOTION_MIN_CONFIDENCE"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "workflow_name",
+          "index": null,
+          "kind": "option",
+          "long": "workflow-name",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "NAME"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "package_name",
+          "index": null,
+          "kind": "option",
+          "long": "package-name",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "NAME"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "author",
+          "index": null,
+          "kind": "option",
+          "long": "author",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "USER"
+          ]
+        },
+        {
+          "action": "set",
+          "global": false,
+          "id": "approver",
+          "index": null,
+          "kind": "option",
+          "long": "approver",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "USER"
+          ]
+        },
+        {
+          "action": "setTrue",
+          "global": true,
+          "id": "explain",
+          "index": null,
+          "kind": "flag",
+          "long": "explain",
+          "longAliases": [],
+          "maxValues": 0,
+          "minValues": 0,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "EXPLAIN"
+          ]
+        },
+        {
+          "action": "setTrue",
+          "global": true,
+          "id": "parent_secret_stdin",
+          "index": null,
+          "kind": "flag",
+          "long": "parent-secret-stdin",
+          "longAliases": [],
+          "maxValues": 0,
+          "minValues": 0,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "PARENT_SECRET_STDIN"
+          ]
+        },
+        {
+          "action": "set",
+          "global": true,
+          "id": "spend_policy",
+          "index": null,
+          "kind": "option",
+          "long": "spend-policy",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "PATH"
+          ]
+        }
+      ],
+      "name": "crystallize",
+      "subcommandRequired": false,
+      "subcommands": [
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "bundle_dir",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "BUNDLE_DIR"
+              ]
+            }
+          ],
+          "name": "validate",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "bundle_dir",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "BUNDLE_DIR"
+              ]
+            }
+          ],
+          "name": "shadow",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "from",
+              "index": null,
+              "kind": "option",
+              "long": "from",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "FIXTURE_DIR"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "bundle",
+              "index": null,
+              "kind": "option",
+              "long": "bundle",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "BUNDLE_DIR"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "out",
+              "index": null,
+              "kind": "option",
+              "long": "out",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "WORKFLOW"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "report",
+              "index": null,
+              "kind": "option",
+              "long": "report",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "REPORT_JSON"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "eval_pack",
+              "index": null,
+              "kind": "option",
+              "long": "eval-pack",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "HARN_EVAL_TOML"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "workflow_name",
+              "index": null,
+              "kind": "option",
+              "long": "workflow-name",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "package_name",
+              "index": null,
+              "kind": "option",
+              "long": "package-name",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "author",
+              "index": null,
+              "kind": "option",
+              "long": "author",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "USER"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "approver",
+              "index": null,
+              "kind": "option",
+              "long": "approver",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "USER"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "bundle_external_key",
+              "index": null,
+              "kind": "option",
+              "long": "bundle-external-key",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "KEY"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "bundle_title",
+              "index": null,
+              "kind": "option",
+              "long": "bundle-title",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "TITLE"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "bundle_team",
+              "index": null,
+              "kind": "option",
+              "long": "bundle-team",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "TEAM"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "bundle_repo",
+              "index": null,
+              "kind": "option",
+              "long": "bundle-repo",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "REPO"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "bundle_risk_level",
+              "index": null,
+              "kind": "option",
+              "long": "bundle-risk-level",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "LEVEL"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "bundle_rollout_policy",
+              "index": null,
+              "kind": "option",
+              "long": "bundle-rollout-policy",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "POLICY"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "shadow",
+              "index": null,
+              "kind": "flag",
+              "long": "shadow",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "SHADOW"
+              ]
+            }
+          ],
+          "name": "ingest",
+          "subcommandRequired": false,
+          "subcommands": []
+        }
+      ]
+    },
+    "merge-captain": {
+      "aliases": [],
+      "arguments": [
+        {
+          "action": "setTrue",
+          "global": true,
+          "id": "explain",
+          "index": null,
+          "kind": "flag",
+          "long": "explain",
+          "longAliases": [],
+          "maxValues": 0,
+          "minValues": 0,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "EXPLAIN"
+          ]
+        },
+        {
+          "action": "setTrue",
+          "global": true,
+          "id": "parent_secret_stdin",
+          "index": null,
+          "kind": "flag",
+          "long": "parent-secret-stdin",
+          "longAliases": [],
+          "maxValues": 0,
+          "minValues": 0,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "PARENT_SECRET_STDIN"
+          ]
+        },
+        {
+          "action": "set",
+          "global": true,
+          "id": "spend_policy",
+          "index": null,
+          "kind": "option",
+          "long": "spend-policy",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "PATH"
+          ]
+        }
+      ],
+      "name": "merge-captain",
+      "subcommandRequired": true,
+      "subcommands": [
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "backend",
+              "index": null,
+              "kind": "option",
+              "long": "backend",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [
+                "live",
+                "mock",
+                "replay"
+              ],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "BACKEND"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "backend_arg",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "BACKEND_ARG"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "once",
+              "index": null,
+              "kind": "flag",
+              "long": "once",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "ONCE"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "watch",
+              "index": null,
+              "kind": "flag",
+              "long": "watch",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "WATCH"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "model_route",
+              "index": null,
+              "kind": "option",
+              "long": "model-route",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "ROUTE"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "timeout_tier",
+              "index": null,
+              "kind": "option",
+              "long": "timeout-tier",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "TIER"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "transcript_out",
+              "index": null,
+              "kind": "option",
+              "long": "transcript-out",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PATH"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "receipt_out",
+              "index": null,
+              "kind": "option",
+              "long": "receipt-out",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PATH"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "summary_out",
+              "index": null,
+              "kind": "option",
+              "long": "summary-out",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PATH"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "max_sweeps",
+              "index": null,
+              "kind": "option",
+              "long": "max-sweeps",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "MAX_SWEEPS"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "watch_backoff_ms",
+              "index": null,
+              "kind": "option",
+              "long": "watch-backoff-ms",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "WATCH_BACKOFF_MS"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "no_stdout",
+              "index": null,
+              "kind": "flag",
+              "long": "no-stdout",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NO_STDOUT"
+              ]
+            }
+          ],
+          "name": "run",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "manifest",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "MANIFEST"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "report_out",
+              "index": null,
+              "kind": "option",
+              "long": "report-out",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PATH"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "format",
+              "index": null,
+              "kind": "option",
+              "long": "format",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [
+                "text",
+                "json"
+              ],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "FORMAT"
+              ]
+            }
+          ],
+          "name": "ladder",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "manifest",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "MANIFEST"
+              ]
+            },
+            {
+              "action": "append",
+              "global": false,
+              "id": "diff",
+              "index": null,
+              "kind": "option",
+              "long": "diff",
+              "longAliases": [],
+              "maxValues": 2,
+              "minValues": 2,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "BASELINE",
+                "CANDIDATE"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "report_out",
+              "index": null,
+              "kind": "option",
+              "long": "report-out",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PATH"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "markdown_out",
+              "index": null,
+              "kind": "option",
+              "long": "markdown-out",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PATH"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "format",
+              "index": null,
+              "kind": "option",
+              "long": "format",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [
+                "text",
+                "json"
+              ],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "FORMAT"
+              ]
+            }
+          ],
+          "name": "iterate",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "transcript",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "TRANSCRIPT"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "golden",
+              "index": null,
+              "kind": "option",
+              "long": "golden",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PATH"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "format",
+              "index": null,
+              "kind": "option",
+              "long": "format",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [
+                "text",
+                "json"
+              ],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "FORMAT"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "strict",
+              "index": null,
+              "kind": "flag",
+              "long": "strict",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "STRICT"
+              ]
+            }
+          ],
+          "name": "audit",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [],
+          "name": "mock",
+          "subcommandRequired": true,
+          "subcommands": [
+            {
+              "aliases": [],
+              "arguments": [
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "dir",
+                  "index": 1,
+                  "kind": "positional",
+                  "long": null,
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": true,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "DIR"
+                  ]
+                },
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "scenario",
+                  "index": null,
+                  "kind": "option",
+                  "long": "scenario",
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "SCENARIO"
+                  ]
+                },
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "manifest",
+                  "index": null,
+                  "kind": "option",
+                  "long": "manifest",
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "MANIFEST"
+                  ]
+                },
+                {
+                  "action": "setTrue",
+                  "global": false,
+                  "id": "force",
+                  "index": null,
+                  "kind": "flag",
+                  "long": "force",
+                  "longAliases": [],
+                  "maxValues": 0,
+                  "minValues": 0,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "FORCE"
+                  ]
+                }
+              ],
+              "name": "init",
+              "subcommandRequired": false,
+              "subcommands": []
+            },
+            {
+              "aliases": [],
+              "arguments": [
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "dir",
+                  "index": 1,
+                  "kind": "positional",
+                  "long": null,
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": true,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "DIR"
+                  ]
+                },
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "name",
+                  "index": null,
+                  "kind": "option",
+                  "long": "name",
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "STEP"
+                  ]
+                },
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "action",
+                  "index": null,
+                  "kind": "option",
+                  "long": "action",
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "JSON"
+                  ]
+                },
+                {
+                  "action": "setTrue",
+                  "global": false,
+                  "id": "json",
+                  "index": null,
+                  "kind": "flag",
+                  "long": "json",
+                  "longAliases": [],
+                  "maxValues": 0,
+                  "minValues": 0,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "JSON"
+                  ]
+                }
+              ],
+              "name": "step",
+              "subcommandRequired": false,
+              "subcommands": []
+            },
+            {
+              "aliases": [],
+              "arguments": [
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "dir",
+                  "index": 1,
+                  "kind": "positional",
+                  "long": null,
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": true,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "DIR"
+                  ]
+                },
+                {
+                  "action": "setTrue",
+                  "global": false,
+                  "id": "json",
+                  "index": null,
+                  "kind": "flag",
+                  "long": "json",
+                  "longAliases": [],
+                  "maxValues": 0,
+                  "minValues": 0,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "JSON"
+                  ]
+                }
+              ],
+              "name": "status",
+              "subcommandRequired": false,
+              "subcommands": []
+            },
+            {
+              "aliases": [],
+              "arguments": [
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "dir",
+                  "index": 1,
+                  "kind": "positional",
+                  "long": null,
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": true,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "DIR"
+                  ]
+                },
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "bind",
+                  "index": null,
+                  "kind": "option",
+                  "long": "bind",
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "BIND"
+                  ]
+                },
+                {
+                  "action": "setTrue",
+                  "global": false,
+                  "id": "print_addr",
+                  "index": null,
+                  "kind": "flag",
+                  "long": "print-addr",
+                  "longAliases": [],
+                  "maxValues": 0,
+                  "minValues": 0,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "PRINT_ADDR"
+                  ]
+                }
+              ],
+              "name": "serve",
+              "subcommandRequired": false,
+              "subcommands": []
+            },
+            {
+              "aliases": [],
+              "arguments": [
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "dir",
+                  "index": 1,
+                  "kind": "positional",
+                  "long": null,
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": true,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "DIR"
+                  ]
+                }
+              ],
+              "name": "cleanup",
+              "subcommandRequired": false,
+              "subcommands": []
+            },
+            {
+              "aliases": [],
+              "arguments": [],
+              "name": "scenarios",
+              "subcommandRequired": false,
+              "subcommands": []
+            }
+          ]
+        }
+      ]
+    },
+    "persona": {
+      "aliases": [],
+      "arguments": [
+        {
+          "action": "set",
+          "global": true,
+          "id": "manifest",
+          "index": null,
+          "kind": "option",
+          "long": "manifest",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "PATH"
+          ]
+        },
+        {
+          "action": "set",
+          "global": true,
+          "id": "state_dir",
+          "index": null,
+          "kind": "option",
+          "long": "state-dir",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "DIR"
+          ]
+        },
+        {
+          "action": "setTrue",
+          "global": true,
+          "id": "explain",
+          "index": null,
+          "kind": "flag",
+          "long": "explain",
+          "longAliases": [],
+          "maxValues": 0,
+          "minValues": 0,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "EXPLAIN"
+          ]
+        },
+        {
+          "action": "setTrue",
+          "global": true,
+          "id": "parent_secret_stdin",
+          "index": null,
+          "kind": "flag",
+          "long": "parent-secret-stdin",
+          "longAliases": [],
+          "maxValues": 0,
+          "minValues": 0,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "PARENT_SECRET_STDIN"
+          ]
+        },
+        {
+          "action": "set",
+          "global": true,
+          "id": "spend_policy",
+          "index": null,
+          "kind": "option",
+          "long": "spend-policy",
+          "longAliases": [],
+          "maxValues": 1,
+          "minValues": 1,
+          "possibleValues": [],
+          "required": false,
+          "short": null,
+          "shortAliases": [],
+          "trailing": false,
+          "valueNames": [
+            "PATH"
+          ]
+        }
+      ],
+      "name": "persona",
+      "subcommandRequired": true,
+      "subcommands": [
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "name",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "template",
+              "index": null,
+              "kind": "option",
+              "long": "template",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [
+                "deterministic-sweeper",
+                "hybrid-classify-then-act",
+                "frontier-judgment-loop"
+              ],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "TEMPLATE"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "from_prompt",
+              "index": null,
+              "kind": "option",
+              "long": "from-prompt",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PROMPT"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "prompt_name",
+              "index": null,
+              "kind": "option",
+              "long": "name",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PROMPT_NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "provider",
+              "index": null,
+              "kind": "option",
+              "long": "provider",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PROVIDER"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "model",
+              "index": null,
+              "kind": "option",
+              "long": "model",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "MODEL"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "max_tokens",
+              "index": null,
+              "kind": "option",
+              "long": "max-tokens",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "MAX_TOKENS"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "output_root",
+              "index": null,
+              "kind": "option",
+              "long": "output-root",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "DIR"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "force",
+              "index": null,
+              "kind": "flag",
+              "long": "force",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "FORCE"
+              ]
+            }
+          ],
+          "name": "new",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "prompt",
+              "index": null,
+              "kind": "option",
+              "long": "prompt",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PROMPT"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "name",
+              "index": null,
+              "kind": "option",
+              "long": "name",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "provider",
+              "index": null,
+              "kind": "option",
+              "long": "provider",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PROVIDER"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "model",
+              "index": null,
+              "kind": "option",
+              "long": "model",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "MODEL"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "max_tokens",
+              "index": null,
+              "kind": "option",
+              "long": "max-tokens",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "MAX_TOKENS"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "compile-prompt",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "blueprint",
+              "index": null,
+              "kind": "option",
+              "long": "blueprint",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "compile_receipt",
+              "index": null,
+              "kind": "option",
+              "long": "compile-receipt",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "output_root",
+              "index": null,
+              "kind": "option",
+              "long": "output-root",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "DIR"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "force",
+              "index": null,
+              "kind": "flag",
+              "long": "force",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "FORCE"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "activate",
+              "index": null,
+              "kind": "flag",
+              "long": "activate",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "ACTIVATE"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "materialize",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "name",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "timeout_ms",
+              "index": null,
+              "kind": "option",
+              "long": "timeout-ms",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "TIMEOUT_MS"
+              ]
+            }
+          ],
+          "name": "doctor",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "path",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PATH"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "check",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "list",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "name",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "inspect",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "name",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "autonomy_tier",
+              "index": null,
+              "kind": "option",
+              "long": "autonomy-tier",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [
+                "shadow",
+                "suggest",
+                "act_with_approval",
+                "act_auto"
+              ],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "TIER"
+              ]
+            },
+            {
+              "action": "append",
+              "global": false,
+              "id": "tools",
+              "index": null,
+              "kind": "option",
+              "long": "tool",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "no_tools",
+              "index": null,
+              "kind": "flag",
+              "long": "no-tools",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NO_TOOLS"
+              ]
+            },
+            {
+              "action": "append",
+              "global": false,
+              "id": "capabilities",
+              "index": null,
+              "kind": "option",
+              "long": "capability",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "no_capabilities",
+              "index": null,
+              "kind": "flag",
+              "long": "no-capabilities",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NO_CAPABILITIES"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "at",
+              "index": null,
+              "kind": "option",
+              "long": "at",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "RFC3339"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "activate",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "name",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "at",
+              "index": null,
+              "kind": "option",
+              "long": "at",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "RFC3339"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "deactivate",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "activations",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "name",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "at",
+              "index": null,
+              "kind": "option",
+              "long": "at",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "RFC3339"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "status",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "name",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "at",
+              "index": null,
+              "kind": "option",
+              "long": "at",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "RFC3339"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "pause",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "name",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "at",
+              "index": null,
+              "kind": "option",
+              "long": "at",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "RFC3339"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "resume",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "name",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "at",
+              "index": null,
+              "kind": "option",
+              "long": "at",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "RFC3339"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "disable",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "name",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "at",
+              "index": null,
+              "kind": "option",
+              "long": "at",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "RFC3339"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "cost_usd",
+              "index": null,
+              "kind": "option",
+              "long": "cost-usd",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "COST_USD"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "tokens",
+              "index": null,
+              "kind": "option",
+              "long": "tokens",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "TOKENS"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "tick",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "name",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "provider",
+              "index": null,
+              "kind": "option",
+              "long": "provider",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [
+                "a2a-push",
+                "cron",
+                "email",
+                "kafka",
+                "nats",
+                "postgres-cdc",
+                "pulsar",
+                "webhook",
+                "websocket"
+              ],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "PROVIDER"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "kind",
+              "index": null,
+              "kind": "option",
+              "long": "kind",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "KIND"
+              ]
+            },
+            {
+              "action": "append",
+              "global": false,
+              "id": "metadata",
+              "index": null,
+              "kind": "option",
+              "long": "metadata",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "KEY=VALUE"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "at",
+              "index": null,
+              "kind": "option",
+              "long": "at",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "RFC3339"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "cost_usd",
+              "index": null,
+              "kind": "option",
+              "long": "cost-usd",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "COST_USD"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "tokens",
+              "index": null,
+              "kind": "option",
+              "long": "tokens",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "TOKENS"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "trigger",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [
+            {
+              "action": "set",
+              "global": false,
+              "id": "name",
+              "index": 1,
+              "kind": "positional",
+              "long": null,
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "NAME"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "cost_usd",
+              "index": null,
+              "kind": "option",
+              "long": "cost-usd",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": true,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "COST_USD"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "tokens",
+              "index": null,
+              "kind": "option",
+              "long": "tokens",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "TOKENS"
+              ]
+            },
+            {
+              "action": "set",
+              "global": false,
+              "id": "at",
+              "index": null,
+              "kind": "option",
+              "long": "at",
+              "longAliases": [],
+              "maxValues": 1,
+              "minValues": 1,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "RFC3339"
+              ]
+            },
+            {
+              "action": "setTrue",
+              "global": false,
+              "id": "json",
+              "index": null,
+              "kind": "flag",
+              "long": "json",
+              "longAliases": [],
+              "maxValues": 0,
+              "minValues": 0,
+              "possibleValues": [],
+              "required": false,
+              "short": null,
+              "shortAliases": [],
+              "trailing": false,
+              "valueNames": [
+                "JSON"
+              ]
+            }
+          ],
+          "name": "spend",
+          "subcommandRequired": false,
+          "subcommands": []
+        },
+        {
+          "aliases": [],
+          "arguments": [],
+          "name": "supervision",
+          "subcommandRequired": true,
+          "subcommands": [
+            {
+              "aliases": [],
+              "arguments": [
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "persona",
+                  "index": null,
+                  "kind": "option",
+                  "long": "persona",
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "PERSONA"
+                  ]
+                },
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "since_event_id",
+                  "index": null,
+                  "kind": "option",
+                  "long": "since-event-id",
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "N"
+                  ]
+                },
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "at",
+                  "index": null,
+                  "kind": "option",
+                  "long": "at",
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "RFC3339"
+                  ]
+                },
+                {
+                  "action": "setTrue",
+                  "global": false,
+                  "id": "follow",
+                  "index": null,
+                  "kind": "flag",
+                  "long": "follow",
+                  "longAliases": [],
+                  "maxValues": 0,
+                  "minValues": 0,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "FOLLOW"
+                  ]
+                },
+                {
+                  "action": "setTrue",
+                  "global": false,
+                  "id": "json",
+                  "index": null,
+                  "kind": "flag",
+                  "long": "json",
+                  "longAliases": [],
+                  "maxValues": 0,
+                  "minValues": 0,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "JSON"
+                  ]
+                },
+                {
+                  "action": "set",
+                  "global": false,
+                  "id": "limit",
+                  "index": null,
+                  "kind": "option",
+                  "long": "limit",
+                  "longAliases": [],
+                  "maxValues": 1,
+                  "minValues": 1,
+                  "possibleValues": [],
+                  "required": false,
+                  "short": null,
+                  "shortAliases": [],
+                  "trailing": false,
+                  "valueNames": [
+                    "N"
+                  ]
+                }
+              ],
+              "name": "tail",
+              "subcommandRequired": false,
+              "subcommands": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "generatedBy": "scripts/generate-headless-cli-arguments.harn from Harn --argument-schema",
+  "harnVersion": "v0.10.204",
+  "schemaVersion": 1
+}

@@ -1,0 +1,172 @@
+// lib/host/adapter.skill_registry_from_host — project SKILL.md
+// plumbing.
+//
+// The IDE exposes `host.project.skills` via
+// `ConversationManager+AgentLoop.registerSkillCatalogCallback`. Harn
+// pipelines consume that catalog through
+// `skill_registry_from_host()` and feed the result into
+// `agent_loop({skills: ...})`. This test pins the shape contract so a
+// drift in either side (Swift host or Harn helper) surfaces as a
+// failing pipeline test, not a quiet regression where skills silently
+// stop narrowing the tool vocabulary at inference time.
+import { with_capability_fixtures } from "std/testing"
+import {
+  skill_registry_from_entries,
+  skill_registry_from_host,
+} from "../../pipelines/lib/host/adapter"
+import { as_list } from "../../pipelines/lib/types/coerce"
+
+fn registry_skills(registry: dict<string, unknown>) -> list {
+  const skills = registry["skills"]
+  if type_of(skills) == "list" {
+    return as_list(skills)
+  }
+  return []
+}
+
+pipeline test_skill_registry_from_entries_owns_the_opaque_skill_map(task: any) {
+  const registry = skill_registry_from_entries([{name: "ship", body: "Ship safely."}])
+  const skills = registry_skills(registry)
+  assert_eq(skills[0]?.name, "ship", "direct entry projection preserves the skill id")
+}
+
+/**
+ * An empty host catalog must produce a valid, empty registry —
+ * `agent_loop({skills: registry})` should treat it as "no skills",
+ * not as a malformed registry. Covers the CLI / test-harness path
+ * where the host doesn't surface any skills.
+ */
+pipeline test_empty_host_returns_empty_registry(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "project", method: "skills", unregistered_ok: true, result: []}],
+    { _ ->
+      const registry = skill_registry_from_host()
+      assert(registry?._type == "skill_registry", "returns a valid skill_registry dict")
+      assert(len(registry_skills(registry)) == 0, "empty host catalog yields empty skills list")
+    },
+  )
+}
+
+/**
+ * A populated host catalog must map each entry into a
+ * `skill_define`-shaped registry entry, copying `body` into `prompt`
+ * and preserving `allowed_tools` so the scoping pass narrows the
+ * schema list on turn 1.
+ */
+pipeline test_populated_host_registers_skills(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "project",
+        method: "skills",
+        unregistered_ok: true,
+        result: [
+          {
+            name: "ship",
+            description: "Ship a production release",
+            when_to_use: "User says ship/release/deploy",
+            body: "Follow the deploy runbook. One command at a time.",
+            license: "MIT",
+            compatibility: ["opencode", "claude-code"],
+            metadata: {"short-description": "Release ops", priority: 2, experimental: true},
+            allowed_tools: ["deploy_service"],
+            paths: ["deploy.toml", "scripts/release.*"],
+            mcp: ["github"],
+            requires_mcp: ["docs"],
+            user_invocable: true,
+          },
+          {
+            name: "inspect",
+            description: "Inspect observability signals",
+            body: "Query metrics, summarize anomalies.",
+            allowed_tools: ["query_metrics", "look"],
+          },
+        ],
+      },
+    ],
+    { _ ->
+      const registry = skill_registry_from_host()
+      assert(registry?._type == "skill_registry", "valid registry")
+      const skills = registry_skills(registry)
+      assert(len(skills) == 2, "two skills registered; got ${to_string(len(skills))}")
+      const first = skills[0] ?? {}
+      assert(first?.name == "ship", "first skill's name survives; got '${first?.name ?? ""}'")
+      assert(
+        first?.description == "Ship a production release",
+        "description copied through; got '${first?.description ?? ""}'",
+      )
+      assert(
+        first?.when_to_use == "User says ship/release/deploy",
+        "when_to_use preserved; got '${first?.when_to_use ?? ""}'",
+      )
+      assert(
+        (first?.prompt ?? "").contains("deploy runbook"),
+        "body becomes prompt; got '${first?.prompt ?? ""}'",
+      )
+      assert(first?.license == "MIT", "license preserved")
+      const compatibility = first?.compatibility ?? []
+      assert(len(compatibility) == 2 && compatibility[0] == "opencode", "compatibility preserved")
+      const metadata = first?.metadata ?? {}
+      assert(metadata?.["short-description"] == "Release ops", "metadata string preserved")
+      assert(metadata?.priority == 2, "metadata number preserved")
+      assert(metadata?.experimental == true, "metadata bool preserved")
+      const scoped = first?.allowed_tools ?? []
+      assert(len(scoped) == 1, "allowed_tools count preserved")
+      assert(scoped[0] == "deploy_service", "allowed_tools entry preserved")
+      const paths = first?.paths ?? []
+      assert(len(paths) == 2 && paths[0] == "deploy.toml", "paths metadata preserved")
+      const mcp = first?.mcp ?? []
+      assert(len(mcp) == 1 && mcp[0] == "github", "mcp binding preserved")
+      const required = first?.requires_mcp ?? []
+      assert(len(required) == 1 && required[0] == "docs", "requires_mcp binding preserved")
+      const second = skills[1] ?? {}
+      assert(second?.name == "inspect", "second skill's name preserved")
+    },
+  )
+}
+
+/**
+ * Entries that lack a `name` must be skipped rather than registered
+ * with an empty name — `skill_define` rejects empty names, so an
+ * unguarded implementation would raise mid-turn and kill the loop.
+ */
+pipeline test_missing_name_entries_are_skipped(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "project",
+        method: "skills",
+        unregistered_ok: true,
+        result: [
+          {description: "nameless — should be skipped"},
+          {name: "real", description: "survives"},
+        ],
+      },
+    ],
+    { _ ->
+      const registry = skill_registry_from_host()
+      const skills = registry_skills(registry)
+      assert(len(skills) == 1, "nameless entry dropped; one skill registered")
+      assert((skills[0] ?? {})?.name == "real", "surviving skill is the named one")
+    },
+  )
+}
+
+/**
+ * A nil host response (callback not registered, e.g. CLI standalone)
+ * must also yield an empty registry — never raise, never return nil.
+ */
+pipeline test_nil_host_response_yields_empty_registry(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "project", method: "skills", unregistered_ok: true, result: nil}],
+    { _ ->
+      const registry = skill_registry_from_host()
+      assert(registry?._type == "skill_registry", "valid registry even for nil host")
+      assert(len(registry_skills(registry)) == 0, "nil host yields empty skills list")
+    },
+  )
+}

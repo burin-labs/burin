@@ -1,0 +1,48 @@
+# Post-run reflection
+
+You just completed (or attempted) a coding agent task inside the Burin harness. Step back and give honest meta-feedback about the harness itself. Your answer will be logged and used to improve the harness — be direct and specific. Base your analysis on the factual summary below, NOT on guessing what happened.
+
+## Original user task
+
+{{original_task}}
+
+## Refined task
+
+{{refined_task}}
+
+## Run metadata
+
+- Route: {{route_label}}
+- Workflow: {{workflow_label}}
+- Task type: {{task_type_label}}
+- Iterations: {{iterations}}
+- Wall time: {{elapsed_seconds}}s
+
+## Factual run summary (extracted from transcript)
+
+{{factual_summary_text}}
+
+## Tool call sequence (first 30)
+
+{{sequence_preview}}
+
+## Final visible output (tail, for tone/framing only — facts are above)
+
+```
+{{visible_excerpt}}
+```
+
+## What I need from you
+
+Answer these questions concisely. Base every claim on the factual summary above. Lead each answer with a single-line header.
+If the factual summary does not explicitly support a claim, say 'none'. Do not mention parser errors, tool errors, or retries unless they appear literally in the factual summary.
+
+VERIFICATION_PASSED: yes | no | unknown. Look at 'Last verification' in the factual summary. If it says PASS, answer yes. If FAIL, answer no. If there were no verification runs at all, answer no (the agent never verified).
+
+CONFUSING_CONTEXT: one paragraph. Based on the tool sequence and error samples, what did the harness give you that was actually misleading, missing, or contradictory? Cite specific errors or tool patterns from the factual summary. If the tool counts show no confusion-driven retries, say 'nothing specific'.
+
+HARNESS_IMPROVEMENTS: a short bulleted list. Specific, actionable changes grounded in the factual summary. If no concrete improvements are supported by the evidence, say 'none'.
+
+WASTED_TURNS: count the specific turns from the tool sequence that appear redundant (for example repeated reads or retries of the same failing shape). If none are clearly wasted, say 0.
+
+Output ONLY the four sections above. No preamble, no other commentary. Do not invent details that aren't in the factual summary.

@@ -1,0 +1,303 @@
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import {
+  catalog_checker_infrastructure_markers,
+  checker_infrastructure_advisory,
+  checker_output_is_infrastructure_failure,
+  profile_checker_infrastructure_markers,
+} from "../../pipelines/lib/lang/catalog-checker-infrastructure"
+import { missing_dep_compile_error } from "../../pipelines/lib/tools/missing-dep-diagnostic"
+import {
+  append_diagnostics_to_result,
+  append_diagnostics_to_result_state,
+} from "../../pipelines/lib/tools/post-edit-diagnostics"
+import {
+  tool_result_edit_outcome,
+  tool_result_post_edit_check_status,
+} from "../../pipelines/lib/tools/result-classify"
+import {
+  checker_infrastructure_result,
+  diagnostic,
+  envelope,
+} from "../../pipelines/lib/tools/static-check-contract"
+import {
+  reclassify_checker_infrastructure,
+  static_check_fallback,
+} from "../../pipelines/lib/tools/static-check-fallback"
+
+/**
+ * The line `go vet` prints when GOCACHE is not writable: it reports EVERY std
+ * import as "is not in std", attributed to the import line. Root-caused on the
+ * 2026-07-18 go dogfood session (session 019f7738).
+ */
+fn go_gocache_denied_output() -> string {
+  return "internal/manifest/parser_test.go:4:2: package fmt is not in std (/opt/homebrew/Cellar/go/1.26.4/libexec/src/fmt)\n"
+}
+
+fn exec_mock(inline: string, exit: int) -> CapabilityFixture {
+  return {
+    capability: "process",
+    method: "exec",
+    result: {
+      exit_code: exit,
+      status: exit,
+      success: exit == 0,
+      inline_output: inline,
+      output_path: "",
+      line_count: 1,
+    },
+  }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Classifier unit tests (pure, no host).
+// -------------------------------------------------------------------------------------------------
+
+/** A generic sandbox/OS denial marker classifies as infrastructure for any language. */
+pipeline test_generic_permission_denial_is_infrastructure(harness: Harness, task: any) {
+  assert(
+    checker_output_is_infrastructure_failure(
+      harness,
+      "clang: error: unable to write output: Permission denied",
+      "c",
+    ),
+    "a permission-denied checker failure must classify as infrastructure",
+  )
+  assert(
+    checker_output_is_infrastructure_failure(
+      harness,
+      "go: failed to initialize build cache at /x: operation not permitted",
+      "go",
+    ),
+    "a build-cache init denial must classify as infrastructure",
+  )
+}
+
+/** Go's "is not in std" cache-denial disguise classifies as infrastructure via the catalog. */
+pipeline test_go_is_not_in_std_is_infrastructure(harness: Harness, task: any) {
+  assert(
+    checker_output_is_infrastructure_failure(harness, go_gocache_denied_output(), "go"),
+    "Go's `is not in std` GOCACHE disguise must classify as infrastructure",
+  )
+  // The same disguise marker is a Go toolchain fact and must be catalog-declared.
+  assert(
+    catalog_checker_infrastructure_markers(harness, "go").contains("is not in std"),
+    "the Go catalog profile must declare `is not in std` as an infrastructure marker",
+  )
+}
+
+/** A genuine code diagnostic is NOT infrastructure — the classifier must not over-trip. */
+pipeline test_genuine_code_diagnostic_is_not_infrastructure(harness: Harness, task: any) {
+  assert(
+    !checker_output_is_infrastructure_failure(harness, "./main.go:12:3: undefined: Handler", "go"),
+    "a real `undefined: Handler` diagnostic must NOT classify as infrastructure",
+  )
+  assert(
+    !checker_output_is_infrastructure_failure(
+      harness,
+      "src/foo.py:3:1: F821 undefined name 'x'",
+      "python",
+    ),
+    "a real undefined-name diagnostic must NOT classify as infrastructure",
+  )
+}
+
+/**
+ * The per-language markers are config-only: a hand-built profile drives the pure
+ * reader with no code branch (a new language earns the disguise carve-out by
+ * declaring `checkerInfrastructureMarkers`, never by editing a pipeline).
+ */
+pipeline test_profile_marker_reader_is_config_only(task: any) {
+  const profile = {checkerInfrastructureMarkers: ["Denied: TOOLCHAIN", "  ", ""]}
+  const markers = profile_checker_infrastructure_markers(profile)
+  assert(
+    markers == ["denied: toolchain"],
+    "reader must lowercase, trim, and drop empties; got ${to_string(markers)}",
+  )
+  const empty = profile_checker_infrastructure_markers({})
+  assert(
+    len(empty) == 0,
+    "a profile without the field declares no markers; got ${to_string(empty)}",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// Envelope reclassification (the single owning seam).
+// -------------------------------------------------------------------------------------------------
+
+/** An available envelope whose findings are a disguise becomes a typed infrastructure envelope. */
+pipeline test_reclassify_infrastructure_envelope(harness: Harness, task: any) {
+  const env = envelope(
+    [diagnostic(4, 2, "package fmt is not in std (/x/src/fmt)", "ERROR", "go vet")],
+    "go vet",
+  )
+  const reclassified = reclassify_checker_infrastructure(harness, env, "go")
+  assert(!(reclassified.available ?? true), "an infrastructure envelope must be available:false")
+  assert(reclassified.infrastructure, "an infrastructure envelope must carry infrastructure:true")
+  assert(
+    (reclassified.error_count ?? -1) == 0,
+    "an infrastructure envelope carries no trustworthy errors",
+  )
+  assert(
+    len(reclassified.diagnostics ?? [1]) == 0,
+    "an infrastructure envelope surfaces no ERROR diagnostics",
+  )
+  assert((reclassified.provenance ?? "") == "go vet", "provenance names which checker was blocked")
+}
+
+/** A genuine-error envelope passes through reclassification untouched. */
+pipeline test_reclassify_preserves_genuine_diagnostics(harness: Harness, task: any) {
+  const env = envelope([diagnostic(12, 3, "undefined: Handler", "ERROR", "go vet")], "go vet")
+  const reclassified = reclassify_checker_infrastructure(harness, env, "go")
+  assert(reclassified.available, "a genuine-error envelope stays available")
+  assert(!(reclassified.infrastructure ?? false), "a genuine-error envelope is NOT infrastructure")
+  assert((reclassified.error_count ?? -1) == 1, "a genuine-error envelope keeps its findings")
+}
+
+/** `static_check_fallback` reclassifies the live GOCACHE-denied `go vet` output. */
+pipeline test_static_check_fallback_reclassifies_gocache_denial(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock(go_gocache_denied_output(), 1)],
+    { _ ->
+      const result = static_check_fallback(harness, "internal/manifest/parser_test.go", "go")
+      assert(
+        !(result.available ?? true),
+        "a GOCACHE-denied go vet must NOT be a trustworthy available result",
+      )
+      assert(result.infrastructure, "a GOCACHE-denied go vet must be tagged infrastructure")
+      assert((result.error_count ?? -1) == 0, "a GOCACHE denial surfaces no code errors")
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// End-to-end post-edit render: infra advisory vs preserved genuine framing.
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * An infrastructure failure renders an advisory (environment limitation), never
+ * the "applied_still_failing / fix this diagnostic next" framing, and the tool
+ * status must NOT flip to a blocking post-edit check.
+ */
+pipeline test_infrastructure_failure_renders_advisory_not_still_failing(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock(go_gocache_denied_output(), 1)],
+    { _ ->
+      const result = append_diagnostics_to_result(
+        harness,
+        "Applied 1 op to internal/manifest/parser_test.go",
+        "internal/manifest/parser_test.go",
+      )
+      assert(
+        result.contains("Checker could not complete (environment limitation)"),
+        "an infrastructure failure must surface the environment-limitation advisory; got '${result}'",
+      )
+      assert(
+        !result.contains("applied_still_failing"),
+        "an infrastructure failure must NOT be framed as applied_still_failing; got '${result}'",
+      )
+      assert(
+        !result.contains("Fix these errors before running verification"),
+        "an infrastructure failure must NOT tell the model to fix a diagnostic; got '${result}'",
+      )
+      assert(
+        tool_result_post_edit_check_status(harness, result) != "blocking",
+        "an infrastructure failure must NOT be a blocking post-edit check; got '${tool_result_post_edit_check_status(harness, result)}'",
+      )
+      const outcome = tool_result_edit_outcome(harness, "edit", "edit", result)
+      assert(
+        (outcome.edit_status ?? "") != "applied_still_failing",
+        "an applied edit must not be marked still-failing on an infrastructure failure; got '${outcome.edit_status ?? ""}'",
+      )
+    },
+  )
+}
+
+/**
+ * A GENUINE code diagnostic keeps the existing applied_still_failing framing so
+ * the infrastructure carve-out does not launder real errors into advisories.
+ */
+pipeline test_genuine_diagnostic_keeps_still_failing_framing(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("./main.go:12:3: undefined: Handler\n", 1)],
+    { _ ->
+      const state = append_diagnostics_to_result_state(
+        harness,
+        "Applied 1 op to main.go",
+        "main.go",
+      )
+      const result = state.result
+      assert(
+        result.contains("applied_still_failing"),
+        "a genuine diagnostic must keep the applied_still_failing header; got '${result}'",
+      )
+      assert(
+        result.contains("undefined: Handler"),
+        "a genuine diagnostic must surface the real error; got '${result}'",
+      )
+      assert(
+        tool_result_post_edit_check_status(harness, result) == "blocking",
+        "a genuine diagnostic must be a blocking post-edit check; got '${tool_result_post_edit_check_status(harness, result)}'",
+      )
+      assert(
+        state.diagnostics_error_count == 1,
+        "the diagnostics producer must retain the exact genuine-error count",
+      )
+      assert(
+        state.post_edit_check.status == "blocking",
+        "the diagnostics producer must retain the blocking outcome without prose parsing",
+      )
+    },
+  )
+}
+
+/** The advisory names the blocked checker and the remediation knob, no per-language prose. */
+pipeline test_infrastructure_advisory_names_checker_and_knob(task: any) {
+  const advisory = checker_infrastructure_advisory("go vet")
+  assert(advisory.contains("go vet"), "the advisory must name which checker was blocked")
+  assert(advisory.contains("cache"), "the advisory must name the toolchain-cache knob")
+  assert(
+    advisory.lower().contains("environment"),
+    "the advisory must frame this as an environment limitation",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// Regression guard on the missing-dependency doc/code alignment.
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * `is not in std` must NOT be a missing-dependency marker — it is the GOCACHE
+ * cache-write-denial disguise, owned by the infrastructure classifier. Routing
+ * it to `go mod` advice would be bogus.
+ */
+pipeline test_is_not_in_std_is_not_a_missing_dependency(task: any) {
+  assert(
+    !missing_dep_compile_error(
+      "internal/manifest/parser_test.go:4:2: package fmt is not in std (/x/src/fmt)",
+    ),
+    "`is not in std` must not be treated as a missing dependency",
+  )
+  // A real missing-dependency shape still trips the missing-dep marker.
+  assert(
+    missing_dep_compile_error("main.go:3:2: no required module provides package example.com/x"),
+    "a genuine missing-module error must still trip the missing-dep marker",
+  )
+}
+
+/** The infrastructure envelope builder is the one shape every checker entry returns. */
+pipeline test_checker_infrastructure_result_shape(task: any) {
+  const env = checker_infrastructure_result("swiftc -parse")
+  assert(!(env.available ?? true), "infrastructure result is available:false")
+  assert(env.infrastructure, "infrastructure result carries the tag")
+  assert(
+    (env.error_count ?? -1) == 0 && len(env.diagnostics ?? [1]) == 0,
+    "no findings on an infrastructure result",
+  )
+  assert((env.provenance ?? "") == "swiftc -parse", "provenance is preserved")
+}

@@ -1,0 +1,30 @@
+// tests/prose_assert_test_helpers.harn
+//
+// Shared assertion helper for tests that pin the wording of hand-maintained
+// markdown: the language SKILL.md bodies, the rendered skill-card section, and
+// anything else a copy-edit can re-flow.
+/**
+ * Substring match that survives markdown re-wrapping.
+ *
+ * These bodies are hand-maintained markdown, and `check-agent-prose-ratchet`
+ * now re-wraps them mechanically, so a phrase can move across a line break
+ * without its meaning changing at all. #5892 split one zig sentence and turned
+ * "...outer declaration in scope" into "...outer declaration in\n  scope",
+ * which reddened main even though the warning was fully intact.
+ *
+ * Collapsing runs of whitespace on both sides pins the WORDING and stops
+ * pinning the LINE WIDTH. Use it for prose. Do not use it for the exact-pattern
+ * checks (the toxic `\\};` literal, the banned identifiers), where the specific
+ * characters and their spacing are the thing under test.
+ *
+ * This fixes RE-WRAPPING only. A re-WORDING still fails, and should: no
+ * whitespace rule can tell "the card dropped this warning" from "the card says
+ * it differently". #5892 also deleted two words from the Swift card, and that
+ * needed the phrase restored, not a looser match.
+ */
+pub fn prose_contains(body: string?, phrase: string) -> bool {
+  const haystack = to_string(body ?? "")
+  const flat_body = regex_replace("\\s+", " ", haystack) ?? haystack
+  const flat_phrase = regex_replace("\\s+", " ", phrase) ?? phrase
+  return flat_body.contains(flat_phrase)
+}

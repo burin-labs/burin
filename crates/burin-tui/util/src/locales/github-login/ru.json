@@ -1,0 +1,8 @@
+{
+  "GitHub access used your gh login": "Для доступа к GitHub использован ваш вход в gh",
+  "Let the agent use your GitHub login?": "Разрешить агенту использовать ваш вход в GitHub?",
+  "Read-only gh commands, like listing issues, would use your gh login and can see your private repositories. Burin keeps it in memory and gives it to gh alone. Commands that change anything never get it.": "Команды gh только для чтения, например просмотр списка задач, будут использовать ваш вход в gh и смогут видеть ваши закрытые репозитории. Burin хранит его в памяти и передаёт только gh. Команды, которые что-либо меняют, никогда его не получают.",
+  "Not now": "Не сейчас",
+  "GitHub login": "Вход в GitHub",
+  "Could not save your answer. The agent will not use your GitHub login.": "Не удалось сохранить ваш ответ. Агент не будет использовать ваш вход в GitHub."
+}

@@ -1,0 +1,108 @@
+import { burin_completion_verification_status_for_session } from "../completion-judge"
+import { workflow_smart_model_target_resolved } from "../workflow/model-change"
+import {
+  burin_verification_escalation_post_turn_callback,
+  convert_stop_to_reverify,
+  no_write_handoff_enabled,
+} from "../workflow/stage-policy-shards/escalation-economics"
+import { verified_terminal_policy } from "../workflow/verified-terminal-policy"
+import { TurnFacts } from "./input"
+import { NextAction, read_next_action } from "./model"
+
+pub type StopSource = "completion" | "terminal"
+
+/** The source says which recovery rules may review a stop request. */
+pub struct StopRequest {
+  source: StopSource
+  proposed: NextAction
+}
+
+fn retry_check(harness: Harness, turn: TurnFacts, request: StopRequest) -> NextAction? {
+  const rules = turn.rules
+  const allowed = rules.verify_repair_enabled
+    || (rules.reverify_enabled && request.source == "completion")
+  if !allowed {
+    return nil
+  }
+  const reply = convert_stop_to_reverify(
+    harness,
+    turn.input,
+    request.proposed.reply,
+    rules.verify_repair_enabled,
+    rules.verify_repair_enabled ? "verify_repair" : "",
+  )
+  return reply == nil ? nil : read_next_action(reply, "check_before_stop", "retry_check")
+}
+
+pub fn terminal_may_recover(turn: TurnFacts) -> bool {
+  const status = turn.input.final_status ?? turn.input.status ?? ""
+  return status == "stuck"
+    || (status == "budget_exhausted" && turn.input.stop_reason == "max_iterations")
+}
+
+fn terminal_model_change(harness: Harness, turn: TurnFacts) -> NextAction? {
+  if !turn.rules.escalation_enabled || !terminal_may_recover(turn)
+    || !workflow_smart_model_target_resolved(harness) {
+    return nil
+  }
+  const status = burin_completion_verification_status_for_session(
+    harness,
+    turn.session_id,
+    "",
+    "terminal",
+  )
+  if status.saw_write {
+    if status.verification_after_last_write || !status.failed_after_last_write {
+      return nil
+    }
+  } else if !no_write_handoff_enabled(harness) {
+    return nil
+  }
+  const final_status = turn.input.final_status ?? turn.input.status ?? "terminal"
+  const reason = turn.input.stop_reason ?? "terminal"
+  const suffix = status.saw_write ? "over_failed_verification" : "without_write"
+  const reply = burin_verification_escalation_post_turn_callback(
+    harness,
+    turn.input,
+    nil,
+    status
+      + {
+        ok: false,
+        reason: "terminal_${final_status}_${reason}_${suffix}",
+        completion_status: final_status,
+        escalation_recommended: true,
+        escalation_reason: "terminal_${reason}_${suffix}",
+      },
+  )
+  if reply == nil {
+    return nil
+  }
+  return read_next_action(reply, "change_model_after_terminal")
+}
+
+/** Resolve each stop at one place, retaining the rules for its source. */
+pub fn resolve_stop(harness: Harness, turn: TurnFacts, request: StopRequest) -> NextAction {
+  if request.source == "terminal" {
+    const changed = terminal_model_change(harness, turn)
+    if changed != nil {
+      return changed
+    }
+    if !terminal_may_recover(turn) {
+      return read_next_action(nil, "terminal_has_no_recovery")
+    }
+  }
+  const check_again = retry_check(harness, turn, request)
+  if check_again != nil {
+    return check_again
+  }
+  if request.source == "terminal" {
+    return read_next_action(nil, "terminal_has_no_recovery")
+  }
+  if request.source == "completion" {
+    const proof = verified_terminal_policy(harness, turn.session_id, turn.raw_text, turn.input)
+    let reply = request.proposed.reply
+    reply.reason = proof.evidence_reason
+    return read_next_action(reply, "completion_proof")
+  }
+  return request.proposed
+}

@@ -1,0 +1,202 @@
+import { assert_error_contains } from "std/testing"
+import {
+  UNPRICED_CACHE_TIERS,
+  check_committed_cache_tier_holes,
+  check_committed_stale_waivers,
+  find_cache_tier_holes,
+  find_stale_waivers,
+} from "../check-catalog-overlay-cache-tier-pricing"
+
+/**
+ * Unit tests for the cache-tier pricing gate
+ * (check-catalog-overlay-cache-tier-pricing.harn).
+ *
+ * The gate's job: flag an overlay row that prices a cache-capable route's input
+ * but not its cached reads — the `anthropic/claude-sonnet-4.6` class from
+ * bc#3542, where `estimate_cost_usd` silently billed cached reads at the full
+ * input rate and overstated the route's cost by 10x. These tests lock the rule
+ * itself, each skip clause that must NOT flag, the waiver, and the empty-corpus
+ * guard, and assert the committed catalog is clean.
+ * A one-row catalog + overlay pair. Passing nil for a pricing field is
+ * equivalent to omitting it: the gate reads through `to_float(...) == nil`.
+ */
+fn fixture(generated: dict, overlay_pricing: any) -> list {
+  const catalog = {
+    models: [
+      {
+        id: generated.id,
+        provider: generated?.provider ?? "test",
+        prompt_cache: generated?.prompt_cache,
+        pricing: {input_per_mtok: generated?.input, cache_read_per_mtok: generated?.cache_read},
+      },
+    ],
+  }
+  const overlay = {models: {[generated.id]: {pricing: overlay_pricing}}}
+  return [catalog, overlay]
+}
+
+fn holes_for(generated: dict, overlay_pricing: any) -> list {
+  const f = fixture(generated, overlay_pricing)
+  return find_cache_tier_holes(f[0], f[1])
+}
+
+/**
+ * A cache-capable, overlay-priced row that DOES declare its cached-read tier.
+ * Appended to fixtures whose own rows all skip, so the evidence guard still
+ * measures something and the "no false flag" assertions stay non-vacuous.
+ */
+fn with_sentinel_evidence(f: list) -> list {
+  const catalog = {
+    models: (f[0]?.models ?? [])
+      + [
+        {
+          id: "sentinel-model",
+          provider: "test",
+          prompt_cache: true,
+          pricing: {input_per_mtok: 1.0, cache_read_per_mtok: 0.1},
+        },
+      ],
+  }
+  const overlay = {
+    models: (f[1]?.models ?? {})
+      + {"sentinel-model": {pricing: {input_per_mtok: 1.0, cache_read_per_mtok: 0.1}}},
+  }
+  return [catalog, overlay]
+}
+
+/** --- the anthropic/claude-sonnet-4.6 hole class -------------------------- */
+pipeline test_flags_cache_capable_route_missing_cached_read_tier() {
+  const holes = holes_for(
+    {id: "anthropic/claude-sonnet-4.6", provider: "openrouter", prompt_cache: true, input: 3.0},
+    {input_per_mtok: 3.0},
+  )
+  assert(len(holes) == 1, "one cache-tier hole expected")
+  assert(holes[0].model_id == "anthropic/claude-sonnet-4.6", "model id carried through")
+  assert(holes[0].provider == "openrouter", "provider carried through")
+  assert(holes[0].input_per_mtok == 3.0, "input rate carried through for the report")
+}
+
+pipeline test_clean_when_cached_read_tier_present() {
+  const holes = holes_for(
+    {
+      id: "anthropic/claude-sonnet-4.6",
+      provider: "openrouter",
+      prompt_cache: true,
+      input: 3.0,
+      cache_read: 0.3,
+    },
+    {input_per_mtok: 3.0, cache_read_per_mtok: 0.3},
+  )
+  assert(len(holes) == 0, "a declared cached-read tier is never a hole")
+}
+
+/** --- skip clauses: each must NOT flag ------------------------------------ */
+pipeline test_ignores_route_without_prompt_cache() {
+  // No cache support means no cached-read tokens to mis-bill.
+  const holes = find_cache_tier_holes(
+    ...with_sentinel_evidence(
+      fixture(
+        {id: "plain", provider: "test", prompt_cache: false, input: 2.0},
+        {input_per_mtok: 2.0},
+      ),
+    ),
+  )
+  assert(len(holes) == 0, "a route without prompt_cache is out of scope")
+}
+
+pipeline test_ignores_overlay_row_that_does_not_price_input() {
+  // The overlay defers pricing to harn's baseline, so the gap (if any) is
+  // harn's to close, not Burin's.
+  const holes = find_cache_tier_holes(
+    ...with_sentinel_evidence(
+      fixture({id: "deferred", provider: "test", prompt_cache: true, input: 2.0}, {}),
+    ),
+  )
+  assert(len(holes) == 0, "an overlay row without its own input price is out of scope")
+}
+
+pipeline test_ignores_overlay_row_absent_from_generated_catalog() {
+  // Suppressed/renamed rows are generate-model-catalog --check's divergence to
+  // report, not this gate's.
+  const base = with_sentinel_evidence([{models: []}, {models: {}}])
+  const overlay = {models: (base[1]?.models ?? {}) + {ghost: {pricing: {input_per_mtok: 1.0}}}}
+  const holes = find_cache_tier_holes(base[0], overlay)
+  assert(len(holes) == 0, "an overlay row with no generated counterpart is out of scope")
+}
+
+/** --- the waiver ---------------------------------------------------------- */
+pipeline test_waived_route_is_not_flagged() {
+  const waived = keys(UNPRICED_CACHE_TIERS)[0]
+  const holes = find_cache_tier_holes(
+    ...with_sentinel_evidence(
+      fixture(
+        {id: waived, provider: "openrouter", prompt_cache: true, input: 0.65},
+        {input_per_mtok: 0.65},
+      ),
+    ),
+  )
+  assert(len(holes) == 0, "a waived route is not flagged")
+}
+
+pipeline test_every_waiver_carries_a_reason() {
+  // A waiver without a stated reason is an unreviewed silence.
+  for id in keys(UNPRICED_CACHE_TIERS) {
+    const reason = to_string(UNPRICED_CACHE_TIERS[id] ?? "")
+    assert(len(reason.trim()) > 40, "waiver for " + id + " must state a substantive reason")
+  }
+}
+
+/** --- waiver expiry ------------------------------------------------------- */
+pipeline test_waiver_is_stale_once_the_route_prices_its_cached_reads() {
+  // Same waived route as above, but now carrying a cached-read tier. The waiver
+  // no longer describes a real gap and must be reported for deletion.
+  const waived = keys(UNPRICED_CACHE_TIERS)[0]
+  const f = with_sentinel_evidence(
+    fixture(
+      {id: waived, provider: "openrouter", prompt_cache: true, input: 0.65, cache_read: 0.13},
+      {input_per_mtok: 0.65, cache_read_per_mtok: 0.13},
+    ),
+  )
+  const stale = find_stale_waivers(f[0], f[1])
+  assert(contains(stale, waived), "a waiver whose route is now priced is stale")
+}
+
+pipeline test_waiver_is_not_stale_while_the_hole_is_real() {
+  const waived = keys(UNPRICED_CACHE_TIERS)[0]
+  const f = with_sentinel_evidence(
+    fixture(
+      {id: waived, provider: "openrouter", prompt_cache: true, input: 0.65},
+      {input_per_mtok: 0.65},
+    ),
+  )
+  assert(
+    !contains(find_stale_waivers(f[0], f[1]), waived),
+    "a waiver covering a live hole is not stale",
+  )
+}
+
+pipeline test_committed_catalog_has_no_stale_waivers(harness: Harness) {
+  assert(
+    len(check_committed_stale_waivers(harness.fs)) == 0,
+    "every UNPRICED_CACHE_TIERS entry must still describe a real cache-tier hole",
+  )
+}
+
+/** --- the empty-corpus guard ---------------------------------------------- */
+pipeline test_empty_corpus_throws_rather_than_passing() {
+  // If the overlay's shape drifts (renamed [models] table, renamed pricing
+  // keys), every row skips and an empty result would read as a clean catalog.
+  assert_error_contains(
+    { -> find_cache_tier_holes({models: []}, {models: {}}) },
+    "measured nothing",
+  )
+}
+
+/** --- the committed artifact ---------------------------------------------- */
+pipeline test_committed_catalog_has_no_cache_tier_holes(harness: Harness) {
+  const holes = check_committed_cache_tier_holes(harness.fs)
+  assert(
+    len(holes) == 0,
+    "committed catalog must price cached reads for every cache-capable overlay route",
+  )
+}

@@ -1,0 +1,53 @@
+import { MutationCase } from "../lib/tool-call-mutations"
+
+pipeline test_mutation_cli_checks_writes_and_recovers_without_changing_intent(harness: Harness) {
+  const source = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const root = harness.fs.mkdtemp_in_workspace("mutation-corpus-")
+  defer {
+    harness.fs.delete(root)
+  }
+  const output = path_join(root, "mutations.jsonl")
+  const command = [
+    "run",
+    path_join(source, "scripts/generate-tool-call-mutations.harn"),
+    "--",
+    "--output",
+    output,
+  ]
+  fn run(write: bool) -> bool {
+    const child = harness.process.run(
+      {
+        program: path_join(source, "scripts/harnw"),
+        args: write ? command + ["--write"] : command,
+        cwd: source,
+      },
+    )
+    return child.success
+  }
+  assert(!run(false), "a missing corpus was accepted")
+  assert(run(true))
+  const content = harness.fs.read_text(output)
+  const rows = content.lines().filter({ line -> line.trim() != "" }).map(
+    { line -> schema_expect(json_parse(line), schema_of(MutationCase)) },
+  )
+    .to_list()
+  assert(len(rows) > 0)
+  assert_eq(len(rows.map({ row -> row.id }).to_list().unique()), len(rows))
+  assert(rows.any({ row -> row.callIntended }))
+  assert(rows.any({ row -> !row.callIntended }))
+  assert(rows.all({ row -> row.digest == sha256(row.text)[:16] && row.chars == len(row.text) }))
+  const reference = rows.find({ row -> row.id == "tagged_paren.inline_backticks" })
+  assert(reference != nil && !reference.callIntended && !reference.argsExpectedNonempty)
+  const complete = rows.find({ row -> row.id == "fenced_hard_body.missing_closer" })
+  assert(complete != nil && complete.bodyComplete && complete.argsExpectedNonempty)
+  assert(run(false))
+  const unknown = harness.process.run(
+    {program: path_join(source, "scripts/harnw"), args: command + ["--", "--write"], cwd: source},
+  )
+  assert(!unknown.success, "an unbound positional flag was silently ignored")
+  assert_eq(harness.fs.read_text(output), content)
+  harness.fs.write_text(output, "${content}{}\n")
+  assert(!run(false), "a changed corpus was accepted")
+  assert(run(true) && run(false))
+  assert_eq(harness.fs.read_text(output), content)
+}

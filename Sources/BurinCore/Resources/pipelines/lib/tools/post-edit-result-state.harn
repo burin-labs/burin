@@ -1,0 +1,167 @@
+import { host_fs_cache_invalidate, host_read_text_state } from "../host/workspace"
+import "../types/edit-dispatch"
+import { edit_rejected_envelope } from "./edit-error-messages"
+import { append_edit_failure_receipt, edit_failure_receipt } from "./edit-rejection-feedback"
+import {
+  authoritative_parse_reject_state_with_checker,
+  emit_post_edit_parse_reject_decision,
+  post_edit_parse_reject_not_applicable_state,
+} from "./post-edit-parse-reject"
+
+/**
+ * Detect a reported-success edit whose post-write bytes are IDENTICAL to the
+ * pre-edit content, and return corrective non-success feedback instead of nil.
+ * A success verb on a zero-byte-delta edit leaves the model with a false belief
+ * about workspace state. `original_text` is the same snapshot the rollback path
+ * uses; the post-read is forced fresh because host-side writers (the Swift
+ * `ast.replace_symbol` fallback) bypass the harn fs cache. Results that already
+ * declare an intentional idempotent no-op ("already exists") keep their truthful
+ * message. The wording carries the `[No-op edit]` marker so
+ * `tool_result_is_edit_tool_rejection` exempts the turn from repair-budget
+ * accounting — a tool-side correction, not a model repair attempt.
+ */
+pub fn noop_edit_corrective_error(
+  harness: Harness,
+  action: string,
+  path: string,
+  existed_before: bool,
+  original_text: string,
+  changed_symbol: string,
+  result_message: string,
+) -> string? {
+  guard existed_before else {
+    return nil
+  }
+  if (result_message ?? "").contains("already exists") {
+    return nil
+  }
+  host_fs_cache_invalidate(path)
+  const post_state = host_read_text_state(harness, path)
+  guard post_state.exists && post_state.content == original_text else {
+    return nil
+  }
+  const target_label = if changed_symbol {
+    " for '${changed_symbol}'"
+  } else {
+    ""
+  }
+  return harness.fs.render_prompt(
+    "prompts/post-edit-result-state/error-no-op-edit-this-produced.harn.prompt",
+    {action: action, target_label: target_label, path: path},
+  )
+}
+
+/** Retain authoritative parse disposition while rendering post-edit feedback. */
+pub fn post_edit_parse_result_state(
+  harness: Harness,
+  result: string,
+  path: string,
+  existed_before: bool,
+  original_text: string,
+  action: string,
+  batch_deferred: bool,
+  rollback_fn: any,
+  checker_fn: any = nil,
+) -> PostEditParseResult {
+  if batch_deferred {
+    emit_post_edit_parse_reject_decision(
+      harness.agent,
+      path,
+      action,
+      true,
+      true,
+      existed_before,
+      post_edit_parse_reject_not_applicable_state(),
+    )
+    return PostEditParseResult {result: result, mutation_status: "applied", rejection_class: "none"}
+  }
+  guard existed_before else {
+    emit_post_edit_parse_reject_decision(
+      harness.agent,
+      path,
+      action,
+      true,
+      false,
+      false,
+      post_edit_parse_reject_not_applicable_state(),
+    )
+    return PostEditParseResult {result: result, mutation_status: "applied", rejection_class: "none"}
+  }
+  const authoritative = authoritative_parse_reject_state_with_checker(
+    harness,
+    path,
+    original_text ?? "",
+    checker_fn,
+  )
+  if authoritative.available {
+    if authoritative.should_reject {
+      const authoritative_detail = to_string(authoritative.detail)
+      // Capability migration made `rollback_rejected_edit` take `harness` first;
+      // callers pass that function through as `rollback_fn`.
+      const rollback = rollback_fn(harness, path, existed_before, original_text)
+      const reason_code = to_string(authoritative.reason_code ?? "authoritative_parse_reject")
+      const scratch_error = to_string(authoritative.scratch_error)
+      const facts = if scratch_error != "" {
+        {detail: authoritative_detail, scratch_error: scratch_error}
+      } else {
+        {detail: authoritative_detail}
+      }
+      emit_post_edit_parse_reject_decision(
+        harness.agent,
+        path,
+        action,
+        true,
+        false,
+        true,
+        authoritative,
+        true,
+        rollback,
+      )
+      return PostEditParseResult {
+        result: append_edit_failure_receipt(
+          harness,
+          edit_rejected_envelope(authoritative_detail, path),
+          edit_failure_receipt(
+            harness,
+            path,
+            action,
+            "post_edit_parse_reject",
+            reason_code,
+            reason_code,
+            rollback,
+            "read_current_file_then_repair_reported_error",
+            facts,
+          ),
+        ),
+        mutation_status: "not_applied",
+        rejection_class: "rolled_back",
+      }
+    }
+    if authoritative.post_clean {
+      emit_post_edit_parse_reject_decision(
+        harness.agent,
+        path,
+        action,
+        true,
+        false,
+        true,
+        authoritative,
+      )
+      return PostEditParseResult {
+        result: result,
+        mutation_status: "applied",
+        rejection_class: "none",
+      }
+    }
+  }
+  emit_post_edit_parse_reject_decision(
+    harness.agent,
+    path,
+    action,
+    true,
+    false,
+    true,
+    authoritative,
+  )
+  return PostEditParseResult {result: result, mutation_status: "applied", rejection_class: "none"}
+}

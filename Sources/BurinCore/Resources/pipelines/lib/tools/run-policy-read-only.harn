@@ -1,0 +1,402 @@
+//! The command ceiling for a turn that may run commands but must not change files.
+//!
+//! An allowlist, not a deny list: Harn's risk scan labels `sed -i` and `> f`
+//! but not `rm -rf build`, `touch`, `cp`, or `mv`, so "no risk label" cannot
+//! mean "changes nothing". Each simple command must name an inspection program.
+import { shell_words } from "../lang/runtime"
+import { shell_command_from_value } from "./run-command-normalize"
+import { burin_run_write_redirect_reason } from "./run-policy"
+import { command_policy_shell_parts } from "./shell-segments"
+import { command_policy_shell_segments } from "./shell-segments"
+
+const READ_ONLY_PROGRAMS: list<string> = [
+  "basename",
+  "cat",
+  "cmp",
+  "column",
+  "comm",
+  "cut",
+  "date",
+  "df",
+  "diff",
+  "dirname",
+  "du",
+  "echo",
+  "egrep",
+  "fd",
+  "fgrep",
+  "file",
+  "find",
+  "grep",
+  "head",
+  "hexdump",
+  "hostname",
+  "id",
+  "jq",
+  "ls",
+  "md5",
+  "md5sum",
+  "nl",
+  "od",
+  "pwd",
+  "readlink",
+  "realpath",
+  "rg",
+  "sha1sum",
+  "sha256sum",
+  "shasum",
+  "sort",
+  "stat",
+  "tail",
+  "test",
+  "tr",
+  "tree",
+  "true",
+  "type",
+  "uname",
+  "uniq",
+  "wc",
+  "which",
+  "whoami",
+  "xxd",
+]
+
+const READ_ONLY_GIT_SUBCOMMANDS: list<string> = [
+  "blame",
+  "describe",
+  "diff",
+  "grep",
+  "log",
+  "ls-files",
+  "ls-tree",
+  "rev-parse",
+  "shortlog",
+  "show",
+  "status",
+]
+
+/**
+ * GitHub CLI reads: `gh <group> <subcommand>` pairs that only fetch and print.
+ * Everything else under `gh` creates, edits, merges, downloads, or reaches the
+ * raw API (`gh api` takes any method), so it is refused.
+ */
+const READ_ONLY_GH_SUBCOMMANDS: dict = {
+  issue: ["list", "status", "view"],
+  label: ["list"],
+  pr: ["checks", "diff", "list", "status", "view"],
+  release: ["list", "view"],
+  repo: ["view"],
+  run: ["list", "view"],
+  search: ["code", "commits", "issues", "prs", "repos"],
+  workflow: ["list", "view"],
+}
+
+/**
+ * Flags through which an allowlisted program writes a file or runs another
+ * program. A two-character flag such as `-o` also matches inside a cluster
+ * (`sort -uo out`); any longer flag matches exactly or as `--flag=value`.
+ */
+const WRITE_OR_EXEC_FLAGS: dict = {
+  date: ["-s", "--set"],
+  fd: ["-x", "-X", "--exec", "--exec-batch"],
+  file: ["-C", "--compile"],
+  find: [
+    "-delete",
+    "-exec",
+    "-execdir",
+    "-fprint",
+    "-fprint0",
+    "-fprintf",
+    "-fls",
+    "-ok",
+    "-okdir",
+  ],
+  git: ["--output", "-O", "--open-files-in-pager", "--ext-diff", "--textconv", "--show-signature"],
+  rg: ["--pre", "--hostname-bin"],
+  sort: ["-o", "--output", "--compress-program", "-T", "--temporary-directory"],
+  // `-R` re-runs tree in each subdirectory with `-o 00Tree.html`.
+  tree: ["-o", "-R"],
+}
+
+/** Programs whose second positional argument is an output file (`uniq in out`). */
+const POSITIONAL_OUTPUT_PROGRAMS: list<string> = ["uniq", "xxd"]
+
+fn word_matches_flag(word: string, flag: string) -> bool {
+  if len(flag) == 2 && !flag.starts_with("--") {
+    return word.starts_with("-") && !word.starts_with("--") && word.contains(flag[1:2])
+  }
+  const option = word.split("=")[0]
+  if flag.starts_with("--") && option.starts_with("--") && len(option) > 2
+    && flag.starts_with(option) {
+    return true
+  }
+  return word == flag || word.starts_with(flag + "=")
+}
+
+fn write_or_exec_flag(program: string, words: list<string>) -> string? {
+  const flags: list<string> = WRITE_OR_EXEC_FLAGS[program] ?? []
+  for word in words[1:len(words)] {
+    for flag in flags {
+      if word_matches_flag(word, flag) {
+        return flag
+      }
+    }
+  }
+  return nil
+}
+
+fn positional_arguments(words: list<string>) -> list<string> {
+  let operands: list<string> = []
+  let options = true
+  for word in words[1:len(words)] {
+    if options && word == "--" {
+      options = false
+    } else if !options || word == "-" || !word.starts_with("-") {
+      // After the first operand, even a dash-prefixed name can be an output file.
+      options = false
+      operands.push(word)
+    }
+  }
+  return operands
+}
+
+fn read_only_program_words(segment: string) -> list<string> {
+  const words = shell_words(segment)
+  let index = 0
+  while index < len(words) && regex_match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[index]) != nil {
+    index = index + 1
+  }
+  return words[index:len(words)]
+}
+
+fn read_only_git_segment(words: list<string>) -> bool {
+  let index = 1
+  while index < len(words) && (words[index] ?? "").starts_with("-") {
+    if words[index] == "-C" {
+      index = index + 1
+    } else if !["--no-pager", "--no-optional-locks", "--literal-pathspecs"].contains(words[index]) {
+      // Config/exec-path overrides can replace an inspection with a program.
+      return false
+    }
+    index = index + 1
+  }
+  const subcommand = words[index] ?? ""
+  if subcommand == "branch" || subcommand == "remote" || subcommand == "tag" {
+    // Only the listing forms: every other argument creates, renames, or deletes.
+    for word in words[index + 1:len(words)] {
+      if !["-a", "-v", "-vv", "-r", "-l", "--list", "--all", "--verbose"].contains(word) {
+        return false
+      }
+    }
+    return true
+  }
+  return READ_ONLY_GIT_SUBCOMMANDS.contains(subcommand)
+}
+
+fn read_only_gh_segment(words: list<string>) -> bool {
+  const allowed: list<string> = READ_ONLY_GH_SUBCOMMANDS[words[1] ?? ""] ?? []
+  if !allowed.contains(words[2] ?? "") {
+    return false
+  }
+  // `--web` opens a browser instead of printing, in every spelling: `--web=true`,
+  // `-w=true`, and a short-flag cluster such as `-cw`.
+  return !words[3:len(words)].any(
+    { word -> word_matches_flag(word, "-w") || word_matches_flag(word, "--web") },
+  )
+}
+
+fn read_only_segment_refusal(segment: string) -> string? {
+  for word in shell_words(segment) {
+    if regex_match(r"^[A-Za-z_][A-Za-z0-9_]*=", word) == nil {
+      break
+    }
+    const name = word.split("=")[0]
+    if name != "LANG" && name != "LANGUAGE" && name != "TZ" && !name.starts_with("LC_") {
+      return "`${name}` can override the inspection program or its helpers"
+    }
+  }
+  const words = read_only_program_words(segment)
+  if len(words) == 0 {
+    return nil
+  }
+  const program = (words[0] ?? "").split("/").last() ?? ""
+  if (words[0] ?? "").contains("/") {
+    return "inspection programs must use their installed command name"
+  }
+  if program == "git" && !read_only_git_segment(words) {
+    return "`${segment}` is not a read-only git command"
+  }
+  if program == "gh" && !read_only_gh_segment(words) {
+    return "`${segment}` is not a read-only GitHub CLI command"
+  }
+  if program != "git" && program != "gh" && !READ_ONLY_PROGRAMS.contains(program) {
+    return "`${program}` is not on the read-only command list"
+  }
+  const flag = write_or_exec_flag(program, words)
+  if flag != nil {
+    return "`${program} ${flag}` can write a file or run another program"
+  }
+  if POSITIONAL_OUTPUT_PROGRAMS.contains(program) {
+    const operands = positional_arguments(words)
+    if len(operands) > 1 && (len(operands) > 2 || operands[1] != "-") {
+      return "`${program}` with a second file argument writes that file"
+    }
+  }
+  return nil
+}
+
+/**
+ * Why `command` is refused on a turn that must not change files, or nil when
+ * every simple command in it only reads. Substitution and backgrounding run
+ * code the allowlist cannot see, so they are refused outright.
+ */
+pub fn burin_read_only_command_refusal(command: string) -> string? {
+  const text = (command ?? "").trim()
+  if text == "" {
+    return nil
+  }
+  if text.contains("$(") || text.contains("`") || text.contains("<(") || text.contains(">(") {
+    return "command substitution can run commands that change files"
+  }
+  const redirect = burin_run_write_redirect_reason(text)
+  if redirect != nil {
+    return "output redirection would write a file"
+  }
+  for segment in command_policy_shell_segments(text) {
+    const refusal = read_only_segment_refusal(segment)
+    if refusal != nil {
+      return refusal
+    }
+  }
+  return nil
+}
+
+fn read_only_run_entry_refusal(entry: any) -> string? {
+  if type_of(entry) == "string" {
+    return burin_read_only_command_refusal(entry)
+  }
+  guard type_of(entry) == "dict" else {
+    return "a `run` entry must name its command"
+  }
+  if entry?.input_env != nil {
+    return "named environment inputs can override inspection programs or their helpers"
+  }
+  if type_of(entry?.argv) == "list" {
+    return burin_read_only_command_refusal(shell_command_from_value(entry.argv))
+  }
+  const command = to_string(entry?.command ?? "").trim()
+  if command {
+    return burin_read_only_command_refusal(command)
+  }
+  if to_string(entry?.intent ?? "").trim() {
+    return "`intent` runs the project's build, test, or lint, which can write files"
+  }
+  return nil
+}
+
+/** The refusal for a whole `run` call, covering `command`, `argv`, `intent`, and `commands`. */
+pub fn burin_read_only_run_args_refusal(args: dict) -> string? {
+  if args?.input_env != nil {
+    return "named environment inputs can override inspection programs or their helpers"
+  }
+  if type_of(args?.commands) == "list" {
+    for entry in args.commands {
+      const refusal = read_only_run_entry_refusal(entry)
+      if refusal != nil {
+        return refusal
+      }
+    }
+  }
+  return read_only_run_entry_refusal(args ?? {})
+}
+
+/**
+ * Global Git options that keep a repository's own configuration from running
+ * a program: no pager, filesystem monitor, hook, or signature helper, and no
+ * index write. Every Git call Burin makes on its own behalf starts with these.
+ */
+pub const GIT_NO_HELPER_OPTIONS: list<string> = [
+  "--no-pager",
+  "--no-optional-locks",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "log.showSignature=false",
+  "-c",
+  "gpg.program=false",
+  "-c",
+  "gpg.ssh.program=false",
+  "-c",
+  "gpg.x509.program=false",
+]
+
+/** Disable repository and ambient Git helpers before the prepared command is frozen. */
+fn read_only_git_argv(words: list<string>) -> list<string> {
+  let index = 1
+  while index < len(words) && (words[index] ?? "").starts_with("-") {
+    index = index + (words[index] == "-C" ? 2 : 1)
+  }
+  const subcommand = words[index] ?? ""
+  const helper_flags = ["diff", "show", "log", "blame"].contains(subcommand) ? [
+    "--no-ext-diff",
+    "--no-textconv",
+  ] : []
+  return ["git"] + GIT_NO_HELPER_OPTIONS
+    + words[1:index + 1]
+    + helper_flags
+    + words[index + 1:len(words)]
+}
+
+fn read_only_command(command: string) -> string {
+  let rendered: list<string> = []
+  for part in command_policy_shell_parts(command) {
+    const words = read_only_program_words(part.command)
+    let text = part.command
+    if (words[0] ?? "") == "git" {
+      // Locale assignments are retained as assignments, never shell programs.
+      const all_words = shell_words(part.command)
+      const count = len(all_words) - len(words)
+      let assignments: list<string> = []
+      for word in all_words[0:count] {
+        const pieces = word.split("=")
+        assignments = assignments
+          + [(pieces[0] ?? "") + "=" + shell_command_from_value([join(pieces[1:len(pieces)], "=")])]
+      }
+      text = join(assignments + [shell_command_from_value(read_only_git_argv(words))], " ")
+    }
+    rendered = rendered + [text, part.separator]
+  }
+  return join(rendered, " ").trim()
+}
+
+/** The same normalized arguments feed approval preparation and execution. */
+pub fn burin_read_only_run_args(args: dict) -> dict {
+  if type_of(args?.commands) == "list" {
+    return args
+      + {
+        commands: args.commands.map(
+          { entry ->
+            type_of(entry) == "string" ? read_only_command(entry) : burin_read_only_run_args(entry)
+          },
+        )
+          .to_list(),
+      }
+  }
+  if type_of(args?.argv) == "list" && (args.argv[0] ?? "") == "git" {
+    return args + {argv: read_only_git_argv(args.argv)}
+  }
+  if type_of(args?.command) == "string" {
+    return args + {command: read_only_command(args.command)}
+  }
+  return args
+}
+
+/** The tool error for a refused command, written for the model and the transcript. */
+pub fn burin_read_only_command_error(fs: HarnessFs, reason: string) -> string {
+  return fs.render_prompt(
+    "prompts/run-policy-read-only/command-blocked.harn.prompt",
+    {reason: reason},
+  )
+}

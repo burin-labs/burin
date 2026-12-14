@@ -1,0 +1,286 @@
+//
+//  ConversationManager+AgentValidation.swift
+//  burin
+//
+//  Agent run finalization and change summary.
+//
+
+import Foundation
+import BurinCore
+extension ConversationManager {
+    // MARK: - Agent run finalization
+
+    func finalizeAgentRun() {
+        finalizePlannerPlanIfNeeded()
+        appendActivitySummaryIfNeeded()
+        generateConversationTitle()
+        captureEditBatch()
+        showChangeSummary()
+        recordRunUsage()
+        notifyEditorsOfChanges()
+        notifyAgentTurnCompleted()
+    }
+
+    private func appendActivitySummaryIfNeeded() {
+        let activePath = tree.activePath()
+        let lastTurnEntries: [ChatNode] = {
+            guard let lastUserIdx = activePath.lastIndex(where: { $0.entry.kind == .userMessage }) else { return [] }
+            return Array(activePath.suffix(from: activePath.index(after: lastUserIdx)))
+        }()
+        let hasAssistantText = lastTurnEntries.contains {
+            switch $0.entry.kind {
+            case .assistantText, .plannerQuestion, .plannerPlan:
+                return !$0.entry.text.isEmpty
+            default:
+                return false
+            }
+        }
+        let toolCallCount = lastTurnEntries.filter { $0.entry.kind == .toolCall }.count
+        guard !hasAssistantText && toolCallCount > 0 else { return }
+
+        let toolCalls = lastTurnEntries.filter { $0.entry.kind == .toolCall }
+        let summary = buildToolCallSummary(toolCalls)
+        tree.append(
+            entry: ChatEntry(kind: .assistantText, text: "The agent ran \(summary) but didn't produce a final answer. Try clicking send to continue, rephrasing your question, or switching to a more capable model."),
+            parentId: nil
+        )
+    }
+
+    func buildToolCallSummary(_ toolCalls: [ChatNode]) -> String {
+        var toolCounts: [String: Int] = [:]
+        for call in toolCalls {
+            let label = call.entry.toolName ?? "tool"
+            toolCounts[label, default: 0] += 1
+        }
+        let parts = toolCounts.sorted(by: { $0.value > $1.value }).map { name, count in
+            toolCallSummaryPart(name: name, count: count)
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    private func toolCallSummaryPart(name: String, count: Int) -> String {
+        switch ToolPresentation.canonicalName(name) {
+        case "look": return "\(count) look\(count == 1 ? "" : "s")"
+        case "search": return "\(count) search\(count == 1 ? "" : "es")"
+        case "glob": return "\(count) glob\(count == 1 ? "" : "s")"
+        case "run", "poll_command", "wait_command", "kill_command":
+            return "\(count) command\(count == 1 ? "" : "s")"
+        default: return "\(count) \(name) call\(count == 1 ? "" : "s")"
+        }
+    }
+
+    /// Name the session once, after its first turn settles.
+    ///
+    /// Runs exactly once per session (`titledConversationIDs`), and only while
+    /// the session still carries a placeholder name, so a name the user typed is
+    /// never replaced and an already-generated name never churns.
+    ///
+    /// The short-message shortcut that used to live here is deliberately gone.
+    /// It returned the truncated opening message verbatim whenever that message
+    /// was 40 characters or shorter, which is exactly the case where names
+    /// collide: five sessions opened with "Complete task .../5001..5005" all
+    /// took that branch and all came out near-identical (bc#6905).
+    private func generateConversationTitle() {
+        guard let convId = ChatHistoryService.shared.activeConversationId,
+              let firstUserMsg = entries.first(where: { $0.kind == .userMessage })?.text else { return }
+        let settings = SessionTitleSettings.load()
+        guard settings.mode != .off else { return }
+        guard !titledConversationIDs.contains(convId) else { return }
+        if let current = ChatHistoryService.shared.conversation(id: convId)?.title,
+           !SessionTitleNaming.isPlaceholder(current) {
+            // Already named, by a person or by an earlier run. Leave it alone.
+            titledConversationIDs.insert(convId)
+            return
+        }
+
+        let openingMessage = ConversationTitleSupport.promptSeed(from: firstUserMsg)
+        let recon = reconSummary()
+        let siblings = ChatHistoryService.shared.siblingTitles(excluding: convId)
+        titledConversationIDs.insert(convId)
+
+        let projectRoot = projectRoot
+        let sessionRoute = SessionTitleService.SessionRoute(ModelRegistry.shared.selectedModel)
+
+        Task { [weak self, projectRoot, openingMessage, recon, siblings, settings, sessionRoute, convId] in
+            guard let self else { return }
+
+            // On-device first when the user asked for it: free, private (zero
+            // network egress), and no latency. In `instant` mode this is the
+            // ONLY namer, because the mode's promise is that the name never
+            // leaves the machine.
+            if settings.usesOnDeviceModel {
+                if let onDevice = await OnDeviceTextService.shared.generateTitle(seed: openingMessage),
+                   let title = SessionTitleNaming.normalize(onDevice) {
+                    self.applyGeneratedTitle(title, convId: convId)
+                }
+                return
+            }
+
+            // The hosted namer starts its own Harn process, which costs seconds of
+            // CPU. Started while the next turn is booting, it slows that turn and
+            // misses its own deadline, so it waits for the session to be idle.
+            while self.isProcessing, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+            }
+            guard !Task.isCancelled else { return }
+            if let title = await SessionTitleService.generate(SessionTitleService.Request(
+                projectRoot: projectRoot,
+                firstPrompt: openingMessage,
+                recon: recon,
+                siblingTitles: siblings,
+                model: settings.model,
+                sessionRoute: sessionRoute
+            )) {
+                self.applyGeneratedTitle(title, convId: convId)
+            }
+        }
+    }
+
+    /// What this session has done so far, in one line.
+    ///
+    /// This is the input that tells sibling sessions apart: the opening message
+    /// says what was asked, and this says what the work turned out to be.
+    /// Returns `nil` when the session has done nothing worth reporting, in which
+    /// case the namer falls back to the opening message alone.
+    private func reconSummary() -> String? {
+        // What the agent SAID it found, in preference to which tools it used.
+        // Leading with a tool list measurably hurts: on a five-session trial the
+        // namer that saw "Used look, search. Session titles are stored as
+        // metadata..." produced "Look and search tools", while the same session
+        // without the prefix produced "Metadata storage for redaction". Tool
+        // names are a fallback for a turn that produced no prose, not context.
+        if let lastAssistant = entries.last(where: { $0.kind == .assistantText })?.text
+            .trimmingCharacters(in: .whitespacesAndNewlines), !lastAssistant.isEmpty {
+            return lastAssistant
+        }
+        var seen: [String] = []
+        for entry in entries where entry.kind == .toolCall {
+            guard let name = entry.toolName, !seen.contains(name) else { continue }
+            seen.append(name)
+        }
+        return seen.isEmpty ? nil : "Ran \(seen.joined(separator: ", "))"
+    }
+
+    /// Apply a generated title.
+    ///
+    /// Writes it as a DERIVED name, so the canonical store keeps a name the user
+    /// pinned instead of taking this one.
+    private func applyGeneratedTitle(_ title: String, convId: UUID) {
+        ChatHistoryService.shared.applyDerivedTitle(id: convId, title: title)
+    }
+
+    private func captureEditBatch() {
+        if let executor = toolExecutor {
+            lastEditBatch = executor.changedFiles.map {
+                FileEditRecord(path: $0.path, oldContent: $0.oldContent, newContent: $0.newContent)
+            }
+        }
+    }
+
+    private func showChangeSummary() {
+        guard let summary = toolExecutor?.getChangeSummary() else { return }
+        let rawChanges = toolExecutor?.getFileChanges() ?? []
+        let reviewStyle = PendingEditsManager.shared.diffReviewStyle
+        let fileChanges = rawChanges.map { change in
+            FileChange(
+                filePath: change.path,
+                oldContent: change.oldContent,
+                newContent: change.newContent,
+                status: reviewStyle.holdsEditsForReview ? .pending : .accepted
+            )
+        }
+        tree.append(entry: ChatEntry(kind: .toolCall, text: "", toolName: "change_summary", toolInput: "\(toolExecutor?.changedFiles.count ?? 0) file(s)", toolResult: summary, fileChanges: fileChanges), parentId: nil)
+
+        guard !rawChanges.isEmpty else { return }
+
+        // Drop any already-resolved edits from earlier turns so this turn's
+        // review starts clean (the sheet also clears on dismiss).
+        PendingEditsManager.shared.clearResolved()
+
+        // Feed every applied edit into the single review model. The unified
+        // review surface (modal sheet, status-bar entry, in-editor banner) all
+        // read this one queue; there is no parallel per-file review state. The
+        // default style keeps edits, so they enter already accepted.
+        for change in rawChanges {
+            let absolutePath = change.path.hasPrefix("/")
+                ? change.path
+                : (projectRoot as NSString).appendingPathComponent(change.path)
+            if reviewStyle.holdsEditsForReview {
+                PendingEditsManager.shared.addPendingEdit(
+                    filePath: absolutePath,
+                    oldContent: change.oldContent,
+                    newContent: change.newContent,
+                    toolName: change.toolName,
+                    existedBefore: change.existedBefore
+                )
+            } else {
+                PendingEditsManager.shared.recordKeptEdit(
+                    filePath: absolutePath,
+                    oldContent: change.oldContent,
+                    newContent: change.newContent,
+                    toolName: change.toolName,
+                    existedBefore: change.existedBefore
+                )
+            }
+        }
+
+        if reviewStyle == .modal {
+            showDiffReview = true
+        }
+    }
+
+    /// Run telemetry belongs in "How the agent worked", not the conversation.
+    private func recordRunUsage() {
+        guard CostTracker.shared.showCostInChat, let trace = pipelineTrace,
+              let text = CostTracker.shared.agentRunUsage else { pipelineRunUsage = nil; return }
+        pipelineRunUsage = PipelineRunUsage(traceID: trace.id, text: text)
+    }
+
+    private func notifyEditorsOfChanges() {
+        guard let changed = toolExecutor?.changedFiles, !changed.isEmpty else { return }
+        let changedPaths = changed.map { entry in
+            let path = entry.path
+            return path.hasPrefix("/") ? path : (projectRoot as NSString).appendingPathComponent(path)
+        }
+        NotificationCenter.default.post(
+            name: .agentFilesChanged,
+            object: nil,
+            userInfo: ["files": changedPaths]
+        )
+
+        if let lastPath = changedPaths.last {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                NotificationCenter.default.post(
+                    name: .openFileInEditor,
+                    object: nil,
+                    userInfo: ["filePath": lastPath]
+                )
+            }
+        }
+
+        if changedPaths.count >= 3 {
+            autoSaveAgentContext(changedPaths: changedPaths)
+        }
+    }
+
+    private func autoSaveAgentContext(changedPaths: [String]) {
+        let relativePaths = changedPaths.map { path in
+            path.hasPrefix(projectRoot) ? String(path.dropFirst(projectRoot.count + 1)) : path
+        }
+        let lastAssistantText = entries.last(where: { $0.kind == .assistantText && !$0.text.isEmpty })?.text ?? ""
+        let summary = String(lastAssistantText.prefix(500))
+        ChatHistoryService.shared.autoSaveAgentContext(
+            filesModified: relativePaths,
+            summary: summary,
+            projectRoot: projectRoot
+        )
+    }
+
+    private func notifyAgentTurnCompleted() {
+        NotificationCenter.default.post(
+            name: .agentTurnCompleted,
+            object: nil
+        )
+    }
+}

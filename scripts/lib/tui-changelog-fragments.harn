@@ -1,0 +1,108 @@
+const CATEGORY_ORDER = ["added", "changed", "fixed"]
+
+/** Return the repository root from this script-library module. */
+pub fn root_dir(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), "..", ".."))
+}
+
+/** Return the repository changelog fragment directory. */
+pub fn fragments_dir(fs: HarnessFs) -> string {
+  return path_join(root_dir(fs), "changelog.d")
+}
+
+fn category_heading(category: string) -> string {
+  if category == "added" {
+    return "Added"
+  }
+  if category == "changed" {
+    return "Changed"
+  }
+  if category == "fixed" {
+    return "Fixed"
+  }
+  return category
+}
+
+/** Parse a `<id>.<category>.md` TUI changelog fragment filename. */
+pub fn parse_fragment_filename(file_name: string) {
+  const matches = regex_captures("^(.+)\\.(added|changed|fixed)\\.md$", file_name) ?? []
+  if len(matches) == 0 {
+    return nil
+  }
+  return {id: matches[0].groups[0] ?? "", category: matches[0].groups[1] ?? ""}
+}
+
+fn pad_number(value: int) -> string {
+  let out = to_string(value)
+  while len(out) < 12 {
+    out = "0" + out
+  }
+  return out
+}
+
+fn category_index(category: string) -> int {
+  for index in range(0, len(CATEGORY_ORDER)) {
+    if CATEGORY_ORDER[index] == category {
+      return index
+    }
+  }
+  return len(CATEGORY_ORDER)
+}
+
+fn id_sort_key(id: string) -> string {
+  if regex_match("^\\d+$", id) != nil {
+    return "0:" + pad_number(to_int(id) ?? 0)
+  }
+  return "1:" + id
+}
+
+fn fragment_sort_key(fragment: dict) -> string {
+  return pad_number(category_index(to_string(fragment?.category ?? "")))
+    + ":"
+    + id_sort_key(to_string(fragment?.id ?? ""))
+    + ":"
+    + to_string(fragment?.file ?? "")
+}
+
+/** Read non-empty TUI changelog fragments in deterministic category/id order. */
+pub fn read_fragments(fs: HarnessFs, dir: string = "") -> list {
+  const resolved = if dir == "" {
+    fragments_dir(fs)
+  } else {
+    dir
+  }
+  if !fs.exists(resolved) {
+    return []
+  }
+  let fragments = []
+  for file_name in fs.list_dir(resolved) ?? [] {
+    const parsed = parse_fragment_filename(file_name)
+    if parsed == nil {
+      continue
+    }
+    const body = fs.read_text(path_join(resolved, file_name)).trim()
+    if body == "" {
+      continue
+    }
+    fragments = fragments
+      + [{file: file_name, id: parsed.id, category: parsed.category, body: body}]
+  }
+  return fragments.sorted_by({ fragment -> fragment_sort_key(fragment) })
+}
+
+/** Assemble fragments under `### Added` / `### Changed` / `### Fixed` headings. */
+pub fn assemble_unreleased_body(fragments: list) -> string {
+  let blocks = []
+  for category in CATEGORY_ORDER {
+    const in_category = fragments.filter({ fragment -> fragment?.category == category }).to_list()
+    if len(in_category) == 0 {
+      continue
+    }
+    const bullets = join(
+      in_category.map({ fragment -> to_string(fragment?.body ?? "").trim() }),
+      "\n",
+    )
+    blocks = blocks + ["### " + category_heading(category) + "\n\n" + bullets]
+  }
+  return join(blocks, "\n\n").trim()
+}

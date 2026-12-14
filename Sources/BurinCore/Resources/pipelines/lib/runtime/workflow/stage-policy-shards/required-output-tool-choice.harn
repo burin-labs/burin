@@ -1,0 +1,141 @@
+/** Required-output write verdicts and the one-shot tool-choice nudge that arms them. */
+import { completion_gate_missing_required_outputs } from "../../completion-required-outputs"
+import { with_prefill } from "../../prefill"
+import { turn_observed_tool_names } from "../turn-inspection"
+
+/** Store key for the one-shot `tool_choice: "required"` arm flag (#2116). */
+fn tool_choice_required_key(session_id: string) -> string {
+  return "burin.workflow.tool_choice_required.${session_id}"
+}
+
+/** True when the one-shot tool-choice nudge armed the PREVIOUS provider call. */
+fn tool_choice_nudge_armed(runtime: HarnessRuntime, session_id: string) -> bool {
+  return runtime.store_get(tool_choice_required_key(session_id)) ?? false
+}
+
+/**
+ * Whether the just-finished turn dispatched any tool call. The live agent-loop
+ * payload carries `has_tool_calls`; test/workflow payloads may instead carry
+ * `tool_names`/`tool_results`, so fall back to those.
+ */
+fn post_turn_had_tool_calls(info: dict) -> bool {
+  const flagged = info?.has_tool_calls
+  if type_of(flagged) == "bool" {
+    return flagged ?? false
+  }
+  return len(turn_observed_tool_names(info)) > 0 || len(info?.tool_results ?? []) > 0
+}
+
+/** Merge an `llm_options` patch into a post-turn verdict (string or dict). */
+fn verdict_with_llm_options(verdict: unknown, patch: dict) -> dict {
+  const base = if type_of(verdict) == "dict" {
+    verdict ?? {}
+  } else if to_string(verdict ?? "").trim() != "" {
+    {message: to_string(verdict)}
+  } else {
+    {}
+  }
+  const existing = if type_of(base?.llm_options) == "dict" {
+    base?.llm_options ?? {}
+  } else {
+    {}
+  }
+  return base + {llm_options: existing + patch}
+}
+
+fn required_output_write_turn_verdict(
+  harness: Harness,
+  verdict: unknown,
+  missing_outputs: list,
+) -> dict {
+  const base = if type_of(verdict) == "dict" {
+    verdict ?? {}
+  } else if to_string(verdict ?? "").trim() != "" {
+    {message: to_string(verdict)}
+  } else {
+    {}
+  }
+  const missing = join(missing_outputs ?? [], ", ")
+  const prior = to_string(base?.message ?? "").trim()
+  const directive = harness.fs.render_prompt(
+    "prompts/required-output-tool-choice/required-output-file-s-still-missing.harn.prompt",
+    {missing: missing},
+  )
+  const message = if prior {
+    prior + "\n\n" + directive
+  } else {
+    directive
+  }
+  return with_prefill(
+    harness,
+    base
+      + {
+        kind: "required_output_write_turn",
+        message: message,
+        missing_required_output_paths: missing_outputs ?? [],
+      },
+    "<tool_call>\nedit(",
+  )
+}
+
+/**
+ * One-shot `tool_choice: "required"` after an announce-only turn (#2116).
+ *
+ * When the turn that just finished produced ZERO tool calls while the task
+ * contract still has required output files missing on disk (the same
+ * deterministic signal the completion gate vetoes on), force native tool
+ * choice on the NEXT provider call only and render a write-biased directive
+ * naming the missing path(s), instead of burning a full recovery round trip
+ * post-hoc or letting the model satisfy "required tool" with a read-only
+ * discovery command.
+ *
+ * ONE-SHOT ENFORCEMENT: the agent loop merges a post-turn `llm_options`
+ * patch into `opts.llm_options` STICKILY, so this seam owns the revert: the
+ * armed flag is cleared on the very next post-turn and `tool_choice: nil`
+ * (filtered to "absent" by the provider option seam) is patched back unless
+ * this fresh turn independently re-qualifies — and a turn immediately after
+ * a forced call never re-arms, so the model can always reach a legitimate
+ * final answer on the call after a forced one.
+ *
+ * MODE GATING: installed only on the agent-mode callback (`mode == "agent"`
+ * in the unified loop); ask/plan/architect
+ * modes wire different callbacks, and a read-only/explain task never declares
+ * required outputs in the pipeline input or session transcript, so the shared
+ * missing-output gate is empty there. A turn that legitimately ends the task never fires either: required
+ * outputs on disk ⇒ nothing missing, and a `##DONE##` turn arrives here as a
+ * stop verdict (or is consumed by the loop's sentinel check first).
+ */
+pub fn apply_one_shot_required_tool_choice(
+  harness: Harness,
+  info: dict,
+  verdict: dict | string,
+) -> dict | string {
+  const session_id = to_string(info?.session_id ?? info?.turn?.session_id ?? "").trim()
+  if !session_id {
+    return verdict
+  }
+  const was_armed = tool_choice_nudge_armed(harness.runtime, session_id)
+  if was_armed {
+    harness.runtime.store_set(tool_choice_required_key(session_id), false)
+  }
+  const stopping = type_of(verdict) == "dict" && (verdict?.stop ?? false)
+  const missing_outputs = completion_gate_missing_required_outputs(harness, nil, session_id)
+  const should_force = !was_armed
+    && !stopping
+    && !post_turn_had_tool_calls(info)
+    && len(missing_outputs) > 0
+  if should_force {
+    harness.runtime.store_set(tool_choice_required_key(session_id), true)
+    return verdict_with_llm_options(
+      required_output_write_turn_verdict(harness, verdict, missing_outputs),
+      {tool_choice: "required"},
+    )
+  }
+  if was_armed && !(type_of(verdict) == "dict" && verdict?.llm_options?.tool_choice != nil) {
+    return verdict_with_llm_options(verdict, {tool_choice: nil})
+  }
+  return verdict
+}
+
+// -------------------------------------------------------------------------------------------------
+

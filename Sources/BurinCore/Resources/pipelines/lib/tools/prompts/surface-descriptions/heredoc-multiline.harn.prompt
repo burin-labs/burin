@@ -1,0 +1,1 @@
+Pass multiline strings with heredoc: `<<EOF\n...\nEOF`. {{ text_multiline_heredoc_guard }} The opener and closing sentinel are delimiters only; never repeat `<<EOF`, another `<<...` opener, or `EOF` inside the file content. Never pack a multi-line body onto one line with `\n`; use the heredoc so backslashes and quotes survive byte-for-byte.

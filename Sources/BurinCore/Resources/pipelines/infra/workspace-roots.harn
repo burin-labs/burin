@@ -1,0 +1,32 @@
+// List the workspace anchor for an existing Harn agent session.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+pipeline workspace_roots(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const session_id = to_string(input?.session_id ?? "").trim()
+  const project_root = to_string(input?.project_root ?? "").trim()
+  if !session_id {
+    host_set_result(harness, json_stringify({ok: false, error: "missing session_id"}))
+    return
+  }
+  harness.agent.open(session_id)
+  const current = harness.agent.workspace_anchor(session_id)
+  if current == nil && project_root {
+    harness.agent.set_workspace_anchor(session_id, {primary: project_root})
+  }
+  const roots = harness.agent.list_roots(session_id)
+  host_set_result(
+    harness,
+    json_stringify(
+      {
+        ok: true,
+        session_id: session_id,
+        workspace_anchor: {
+          primary: roots?.primary ?? project_root,
+          additional_roots: roots?.additional ?? [],
+        },
+      },
+    ),
+  )
+}

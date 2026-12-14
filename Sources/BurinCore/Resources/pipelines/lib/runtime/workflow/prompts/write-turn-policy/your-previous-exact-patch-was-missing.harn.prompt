@@ -1,0 +1,1 @@
+Your previous exact patch was missing `old_string`. Make one corrected raw `edit({ action: "exact_patch", path: "...", old_string: <<EOF\n...\nEOF\n, new_string: <<EOF\n...\nEOF })` call next, copying `old_string` exactly from the attached snapshot. If you are intentionally rewriting the whole attached file, use `create` with `overwrite: true` instead.

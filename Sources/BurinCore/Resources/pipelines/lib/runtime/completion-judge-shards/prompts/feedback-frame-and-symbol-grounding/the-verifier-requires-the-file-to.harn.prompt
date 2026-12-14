@@ -1,0 +1,1 @@
+The verifier requires the file `{{ path }}` to EXIST, and it does not yet — this is a MISSING DELIVERABLE, not a lookup. CREATE `{{ path }}` now with the required contents (e.g. create(...) or an edit that writes the file). Do NOT search for it: searching for a file that does not exist will keep returning empty and waste turns.

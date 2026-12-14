@@ -1,0 +1,69 @@
+pub type FlagDeliveryStatus = {injected: bool}
+
+pub type FlagRequestStatus = "ready" | "missing" | "malformed"
+
+pub type FeatureVariantResolution = {variant: string, source: string}
+
+pub type FlagVariantMap = dict<string, string>
+
+/** Resolved feature variants plus reached policy decisions projected to evals. */
+pub type ResolvedFlagsWitness = dict<string, string>
+
+pub type FlagArmingMismatch = {
+  flag: string,
+  requested: string,
+  resolved: string?,
+  resolved_present: bool,
+}
+
+pub type FlagArmingReceipt = {
+  schema: "burin.flag_arming_receipt.v1",
+  kind: "flag_arming_snapshot",
+  receipt_kind: "flag_arming_snapshot",
+  requested_flags: FlagVariantMap,
+  resolved_flags: ResolvedFlagsWitness,
+  mismatches: list<FlagArmingMismatch>,
+  all_requested_resolved: bool,
+  request_status: FlagRequestStatus,
+  pending_count: int,
+  failing_names: list<string>,
+}
+
+/** Build the typed session-start receipt that binds requested to resolved flags. */
+pub fn flag_arming_receipt(
+  requested: FlagVariantMap,
+  resolved: ResolvedFlagsWitness,
+  request_status: FlagRequestStatus,
+) -> FlagArmingReceipt {
+  let mismatches: list<FlagArmingMismatch> = []
+  for key in keys(requested) {
+    const wanted = requested[key]
+    const present = contains(keys(resolved), to_string(key))
+    const actual = to_string(resolved[key] ?? "")
+    if !present || wanted != actual {
+      mismatches = mismatches
+        + [
+          {
+            flag: to_string(key),
+            requested: wanted,
+            resolved: present ? actual : nil,
+            resolved_present: present,
+          },
+        ]
+    }
+  }
+  mismatches = mismatches.sorted_by({ row -> row.flag })
+  return {
+    schema: "burin.flag_arming_receipt.v1",
+    kind: "flag_arming_snapshot",
+    receipt_kind: "flag_arming_snapshot",
+    requested_flags: requested,
+    resolved_flags: resolved,
+    mismatches: mismatches,
+    all_requested_resolved: request_status == "ready" && len(mismatches) == 0,
+    request_status: request_status,
+    pending_count: request_status == "missing" ? 1 : 0,
+    failing_names: mismatches.map({ row -> row.flag })
+      + (request_status == "malformed" ? ["feature_flag_requests"] : []),
+  }
+}

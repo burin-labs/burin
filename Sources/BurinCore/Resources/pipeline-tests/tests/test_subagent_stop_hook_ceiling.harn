@@ -1,0 +1,129 @@
+// test_subagent_stop_hook_ceiling.harn — `subagent` under a host that
+// advertises `runtime.execute_hook`, as the IDE does (headless does not, so
+// the hook bridge is skipped there and these paths never ran in CI). The
+// handler used to fire SubagentStop from its own body, where Harn refuses
+// every `host_call`, so the IDE failed every subagent call (bc#9978). The
+// hook now rides the PostToolUse bridge, which runs outside the handler.
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import {
+  dispatch_child_opts,
+  subagent_child_opts,
+} from "../../pipelines/lib/tools/surface-delegation"
+import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+
+fn allow_hook() -> dict {
+  return {blocked: false, reminders: [], warnings: []}
+}
+
+/** Dispatch one `subagent` call through the manifest hook bridge. */
+fn dispatch_subagent(harness: Harness, hooks: list<CapabilityFixture>) {
+  return with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "main.rs"), "fn main() { /* child-input-canary */ }\n")
+      return with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(
+            root,
+            {selected_provider: "mock", selected_model: "mock-model"},
+          )
+            + hooks,
+          llm: [
+            {tool_calls: [{id: "child-read", name: "look", arguments: {file: "main.rs"}}]},
+            {text: "The entry point is main.rs.\n${done_sentinel()}"},
+          ],
+        },
+        { _ ->
+          const result = agent_dispatch_tool_call(
+            harness.tools,
+            {
+              id: "subagent_1",
+              name: "subagent",
+              arguments: {category: "plan", task: "Find the entry point."},
+            },
+            select_tools(harness, ["look", "search", "scan_workspace", "subagent"]),
+          )
+          const calls = harness.llm.mock_calls()
+          assert_eq(len(calls), 2, "the child must read before its final reply")
+          assert(
+            json_stringify(calls[1]?.messages).contains("child-input-canary"),
+            "the child's read must reach the following actor call",
+          )
+          return result
+        },
+      )
+    },
+  )
+}
+
+pipeline test_subagent_returns_findings_when_the_host_runs_hooks(harness: Harness) {
+  const result = dispatch_subagent(
+    harness,
+    [
+      {
+        capability: "runtime",
+        method: "execute_hook",
+        repeat: true,
+        unregistered_ok: true,
+        result: allow_hook(),
+      },
+    ],
+  )
+  const rendered = json_stringify(result)
+  assert(result?.ok == true, "subagent must complete when the host runs hooks: ${rendered}")
+  assert(
+    to_string(result?.rendered_result ?? "").contains("## Subagent result (plan)")
+      && to_string(result?.rendered_result ?? "").contains("main.rs"),
+    "the child's findings must reach the parent: ${rendered}",
+  )
+}
+
+pipeline test_subagent_stop_hook_fires_and_can_block(harness: Harness) {
+  const result = dispatch_subagent(
+    harness,
+    [
+      {
+        capability: "runtime",
+        method: "execute_hook",
+        repeat: true,
+        unregistered_ok: true,
+        result: allow_hook(),
+      },
+      {
+        capability: "runtime",
+        method: "execute_hook",
+        unregistered_ok: true,
+        when: {event: "SubagentStop"},
+        result: allow_hook() + {blocked: true, message: "stop probe"},
+      },
+    ],
+  )
+  const rendered = json_stringify(result)
+  assert(result?.ok == false, "a blocking SubagentStop hook must fail the call: ${rendered}")
+  assert(
+    result?.denial?.message == "SubagentStop hook blocked plan: stop probe",
+    "the denial must name the requested category and the hook's reason: ${rendered}",
+  )
+}
+
+/**
+ * `timeout_ms` is each provider request's total deadline. A fixed 15 s killed
+ * gpt-6-sol child requests mid-stream (bc#9978); mocked providers never take
+ * long enough to show it, so the option itself is the pin.
+ */
+pipeline test_child_loops_keep_the_parent_request_deadline(harness: Harness) {
+  for category in ["research", "plan", "explore"] {
+    assert(
+      subagent_child_opts(harness, category)?.timeout_ms == nil,
+      "a ${category} subagent child must not narrow the provider request deadline",
+    )
+  }
+  assert(
+    dispatch_child_opts(harness, {targets: ["src/app.py"]}, "child")?.timeout_ms == nil,
+    "a dispatch child must not narrow the provider request deadline",
+  )
+}

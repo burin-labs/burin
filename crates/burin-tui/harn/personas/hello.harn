@@ -1,0 +1,46 @@
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { host_set_result } from "../../../../Sources/BurinCore/Resources/pipelines/lib/host/runtime"
+import { select_tools } from "../../../../Sources/BurinCore/Resources/pipelines/lib/tools/surface"
+
+/**
+ * Run a command with TUI approval, without a model call.
+ *
+ * Run it from the TUI with:
+ *
+ *     /run crates/burin-tui/harn/personas/hello.harn
+ *
+ * The selected tool owns command checks and execution. The approval policy
+ * sends its one command through the normal TUI approval modal.
+ */
+pipeline run(harness: Harness) {
+  const registry = select_tools(harness, ["run", "wait_command", "kill_command"])
+  let result = harness.runtime.with_approval_policy(
+    {require_approval: ["run"]},
+    fn() { return agent_dispatch_tool_call(
+      harness.tools,
+      {name: "run", arguments: {command: "echo hello from burin run-program", background: true}},
+      registry,
+    ) },
+  )
+  const deadline_ms = harness.clock.now_ms() + 30000
+  while result.data?.command_status == "running" {
+    const handle_id = result.data.run_outcome.handle_id
+    const remaining_ms = deadline_ms - harness.clock.now_ms()
+    if remaining_ms <= 0 {
+      const _ = agent_dispatch_tool_call(
+        harness.tools,
+        {name: "kill_command", arguments: {handle_id: handle_id}},
+        registry,
+      )
+      throw "The hello command did not finish within 30 seconds."
+    }
+    result = agent_dispatch_tool_call(
+      harness.tools,
+      {name: "wait_command", arguments: {handle_id: handle_id, timeout_ms: remaining_ms}},
+      registry,
+    )
+  }
+  host_set_result(harness, json_stringify(result))
+  harness.runtime.emit_response({text: json_stringify(result)})
+  return result
+}

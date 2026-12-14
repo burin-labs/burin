@@ -1,0 +1,126 @@
+{
+  "chat_task": {
+    "title": "Prepare Burin Home launch review",
+    "summary": "Chat request that should become a Home task with a linked canvas and widget.",
+    "conversation_id": "conversation-home-steel-thread",
+    "workflow_id": "workflow-home-launch",
+    "run_ids": [
+      "run-home-001",
+      "run-home-001"
+    ],
+    "github_refs": [
+      {
+        "id": "issue-651",
+        "kind": "github",
+        "label": "Issue #651",
+        "url": "https://github.com/example-org/example-repo/issues/651",
+        "external_id": "example-repo#651"
+      }
+    ],
+    "slack_refs": [
+      {
+        "id": "slack-home-thread",
+        "kind": "slack",
+        "label": "Home launch thread",
+        "url": "https://slack.example.com/archives/C0123/p1800000651",
+        "external_id": "C0123:1800000651"
+      }
+    ]
+  },
+  "widget": {
+    "id": "home_launch_widget",
+    "title": "Home Launch Widget",
+    "summary": "Generated HTML status widget attached by the agent.",
+    "html": "<section><h1>Home launch</h1><p>All steel-thread checks are local fixtures.</p></section>",
+    "fallback": "Home launch widget fixture",
+    "host_actions": [
+      {
+        "name": "host.notify",
+        "summary": "Notify the host when the widget is inspected."
+      }
+    ]
+  },
+  "bulletins": [
+    {
+      "id": "bulletin-accepted",
+      "bullet": "Prefer one Home task per launch review thread.",
+      "final_bullet": "Prefer one Home task per launch review thread.",
+      "review_state": "accepted"
+    },
+    {
+      "id": "bulletin-edited",
+      "bullet": "Use Home widgets for all release status.",
+      "final_bullet": "Use Home widgets only for high-signal release status.",
+      "review_state": "accepted"
+    },
+    {
+      "id": "bulletin-rejected",
+      "bullet": "Route every connector notification into Home.",
+      "final_bullet": "Route every connector notification into Home.",
+      "review_state": "rejected"
+    }
+  ],
+  "harn_job": {
+    "id": "mock-harn-job",
+    "title": "Mock Harn dashboard replay",
+    "summary": "Fixture job that emits running and succeeded updates.",
+    "job_id": "job-home-steel-thread",
+    "harn_run_id": "harn-run-home-steel-thread",
+    "harn_workflow_id": "workflow-home-launch"
+  },
+  "inbox_events": [
+    {
+      "id": "mock-slack-triage",
+      "source": "slack",
+      "feed_origin": "local_fixture",
+      "priority": "urgent",
+      "summary": "Slack launch thread needs a release owner.",
+      "why_it_matters": "The team needs a named owner before standup.",
+      "suggested_action": "Reply in Slack with the release owner.",
+      "confidence": 0.91,
+      "source_links": [
+        {
+          "id": "slack-release-owner",
+          "kind": "slack",
+          "label": "Release owner thread",
+          "url": "https://slack.example.com/archives/C0123/p1800001000",
+          "external_id": "C0123:1800001000"
+        }
+      ],
+      "related_refs": [
+        {
+          "id": "profile-release-rhythm",
+          "kind": "profile",
+          "label": "Release rhythm"
+        }
+      ]
+    },
+    {
+      "id": "mock-github-triage",
+      "source": "github",
+      "feed_origin": "local_fixture",
+      "priority": "high",
+      "summary": "Launch checklist issue has unchecked smoke-test rows.",
+      "why_it_matters": "The unchecked rows should become a task before the release candidate is tagged.",
+      "suggested_action": "Convert the checklist gap into a Home task.",
+      "confidence": 0.88,
+      "source_links": [
+        {
+          "id": "issue-652",
+          "kind": "github",
+          "label": "Smoke checklist",
+          "url": "https://github.com/example-org/example-repo/issues/652",
+          "external_id": "example-repo#652"
+        }
+      ],
+      "related_refs": [
+        {
+          "id": "workflow-release-smoke",
+          "kind": "workflow",
+          "label": "Release smoke"
+        }
+      ]
+    }
+  ],
+  "convert_inbox_id": "mock-github-triage"
+}

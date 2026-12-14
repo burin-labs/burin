@@ -1,0 +1,23 @@
+fn main(harness: Harness) {
+  const raw = harness.env.get("BURIN_PROCESS_CUSTODY_CONTEXT")
+  require raw != nil, "native launch context was not projected"
+  const context = json_parse(raw)
+  const scratch_root = harness.env.get("BURIN_OWNED_SCRATCH_ROOT") ?? ""
+  require scratch_root != "", "scratch allocation was not projected"
+  const native = harness.fs.exists(scratch_root + "/.burin-native-custody")
+  require harness.fs.exists(context.directory + (native ? "/started.json" : "/capability.json")),
+    "selected launch authority was not published"
+  require !harness.fs.exists(context.directory + "/request.json"),
+    "private environment request was not consumed"
+  harness.stdio.println(
+    json_stringify(
+      {
+        payload_reached: true,
+        native: native,
+        context: context,
+        scratch_root: harness.env.get("BURIN_OWNED_SCRATCH_ROOT"),
+        owner_pid: harness.env.get("BURIN_SCRATCH_OWNER_PID"),
+      },
+    ),
+  )
+}

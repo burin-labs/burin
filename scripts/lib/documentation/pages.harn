@@ -1,0 +1,188 @@
+import { regex_first_capture } from "std/text"
+import { projection_errors } from "./regions"
+
+const HELP = "site/src/content/help/en"
+
+pub const LANGUAGE_SOURCES = [
+  "Sources/BurinApp/Models/Language/LanguageRegistry+PrimaryLanguages.swift",
+  "Sources/BurinApp/Models/Language/LanguageRegistry+AdditionalLanguages.swift",
+]
+
+type RawFrontmatter = dict
+
+type Servers = list<{fileExtensions?: list<string>}>
+
+type Frontmatter = {
+  title: string,
+  description: string,
+  category: "tutorials" | "how-to" | "reference" | "explanation",
+  sortOrder: int,
+}
+
+type Coverage = {
+  capabilities: dict<string, {status: "covered" | "deferred", article?: string, reason?: string}>,
+  additionalLaunchTopics: dict<string, string>,
+  deferredReferences?: dict<string, string>,
+}
+
+type Matrix = {capabilities: list<{id: string}>}
+
+pub type LanguageEntry = {
+  name: string,
+  extensions: list<string>,
+  highlighting: bool,
+  lsp: bool,
+  folding: bool,
+}
+
+pub fn frontmatter(source: string) -> dict? {
+  const text = source.replace("\r\n", "\n")
+  if !text.starts_with("---\n") {
+    return nil
+  }
+  const rest = text[4:]
+  const end = rest.index_of("\n---")
+  require end >= 0, "frontmatter has no closing marker"
+  return schema_expect(yaml_parse(rest[:end]), schema_of(RawFrontmatter))
+}
+
+pub fn help_frontmatter_errors(fs: HarnessFs, root: string) -> list<string> {
+  const files = fs.list_dir(path_join(root, HELP)).filter({ file -> file.ends_with(".mdx") })
+    .sorted()
+    .to_list()
+  require len(files) > 0, "help frontmatter scan measured zero pages"
+  let errors: list<string> = []
+  let orders: dict<string, string> = {}
+  for file in files {
+    const parsed = try {
+      schema_expect(frontmatter(fs.read_text(path_join(root, HELP, file))), schema_of(Frontmatter))
+    }
+    match parsed {
+      Result.Err(error) -> { errors.push("${HELP}/${file}: invalid frontmatter: ${error.message}") }
+      Result.Ok(row) -> {
+        if row.title == "" || row.description == "" || row.sortOrder < 1 {
+          errors.push("${HELP}/${file}: title, description, and positive sortOrder are required")
+        }
+        const order = to_string(row.sortOrder)
+        if orders[order] != nil {
+          errors.push("${HELP}/${file}: duplicate sortOrder ${order}: ${orders[order]}")
+        }
+        orders[order] = file
+      }
+    }
+  }
+  return errors
+}
+
+fn article_exists(fs: HarnessFs, root: string, slug: string) -> bool {
+  return regex_match("^[a-z0-9]+(?:-[a-z0-9]+)*$", slug) != nil
+    && fs.exists(path_join(root, HELP, "${slug}.mdx"))
+}
+
+pub fn help_coverage_errors(fs: HarnessFs, root: string) -> list<string> {
+  const matrix = schema_expect(
+    json_parse(fs.read_text(path_join(root, "spec/cross-surface-feature-matrix.json"))),
+    schema_of(Matrix),
+  )
+  const path = "spec/help-center-coverage.json"
+  const coverage = schema_expect(
+    json_parse(fs.read_text(path_join(root, path))),
+    schema_of(Coverage),
+  )
+  const ids = matrix.capabilities.map({ row -> row.id }).to_list()
+  require len(ids) > 0, "help coverage measured zero capabilities"
+  let errors: list<string> = []
+  for id in ids {
+    const row = coverage.capabilities[id]
+    if row == nil {
+      errors.push("${path}: missing capability ${id}")
+      continue
+    }
+    if row.status == "covered" && !article_exists(fs, root, row.article ?? "") {
+      errors.push("${path}: ${id} points to a missing help article")
+    }
+    if row.status == "deferred" && (row.reason ?? "").trim() == "" {
+      errors.push("${path}: ${id} needs a deferral reason")
+    }
+  }
+  for id in keys(coverage.capabilities) {
+    if !ids.contains(id) {
+      errors.push("${path}: stale capability ${id}")
+    }
+  }
+  for (topic, slug) in iter(coverage.additionalLaunchTopics) {
+    if !article_exists(fs, root, slug) {
+      errors.push("${path}: ${topic} points to a missing help article")
+    }
+  }
+  for (name, reason) in iter(coverage.deferredReferences ?? {}) {
+    if reason.trim() == "" {
+      errors.push("${path}: ${name} needs a deferral reason")
+    }
+  }
+  return errors
+}
+
+pub fn language_entries(source: string, server_extensions: list<string>) -> list<LanguageEntry> {
+  let entries: list<LanguageEntry> = []
+  for block in source.split("LanguageEntry(")[1:] {
+    const name = regex_first_capture(r#"displayName:\s*"([^"]+)""#, block)
+    const raw = regex_first_capture(r"extensions:\s*\[([^\]]*)\]", block)
+    const folding = regex_first_capture(r"foldDetectors:\s*([^,\n)]+)", block)
+    const id = regex_first_capture(r#"\bid:\s*"([^"]+)""#, block)
+    require id != nil && name != nil && raw != nil && folding != nil,
+      "incomplete LanguageEntry declaration"
+    const extensions = regex_captures(r#""([^"]+)""#, raw).map({ row -> row.groups[0] ?? "" })
+      .to_list()
+    entries.push(
+      {
+        name: name,
+        extensions: extensions,
+        // SyntaxQueryHighlightingTests asserts every other registered language has a grammar.
+        highlighting: id != "plaintext",
+        folding: folding.trim() != "[]",
+        lsp: extensions.any({ extension -> server_extensions.contains(extension) }),
+      },
+    )
+  }
+  return entries
+}
+
+pub fn render_languages(entries: list<LanguageEntry>) -> string {
+  let rows = [
+    "| Language | Extensions | Syntax highlighting | LSP when installed | Code folding |",
+    "| --- | --- | --- | --- | --- |",
+  ]
+  for row in entries {
+    const extensions = join(row.extensions.map({ extension -> "`.${extension}`" }).to_list(), ", ")
+    rows.push(
+      "| ${row.name} | ${extensions} | ${row.highlighting ? "Yes" : "—"} | ${row.lsp ? "Yes" : "—"} | ${row.folding ? "Yes" : "—"} |",
+    )
+  }
+  return join(rows, "\n")
+}
+
+pub fn language_reference_errors(fs: HarnessFs, root: string) -> list<string> {
+  const servers = schema_expect(
+    json_parse(fs.read_text(path_join(root, "Sources/BurinCore/Resources/lsp-servers.json"))),
+    schema_of(Servers),
+  )
+  const extensions = servers.flat_map({ server -> server.fileExtensions ?? [] }).to_list()
+  let entries: list<LanguageEntry> = []
+  for file in LANGUAGE_SOURCES {
+    entries += language_entries(fs.read_text(path_join(root, file)), extensions)
+  }
+  require len(entries) > 0, "language reference scan measured zero languages"
+  return projection_errors(
+    fs,
+    {
+      root: root,
+      path: "${HELP}/supported-languages.mdx",
+      markers: {
+        begin: "{/* BEGIN GENERATED LANGUAGE TABLE */}",
+        end: "{/* END GENERATED LANGUAGE TABLE */}",
+      },
+      expected: render_languages(entries),
+    },
+  )
+}

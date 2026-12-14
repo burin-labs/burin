@@ -1,0 +1,23 @@
+pub fn operation_for(methods: dict<string, string>, action: string) -> string? {
+  return methods[trim(action)]
+}
+
+pub fn invalid_action(message: string) -> dict {
+  return {ok: false, error: {code: "invalid_action", message: message}}
+}
+
+pub fn field(description: string, required: bool = false) -> dict {
+  return {type: "string", description: description, required: required}
+}
+
+pub fn object_field(description: string, required: bool = false) -> dict {
+  return {type: "object", description: description, required: required}
+}
+
+pub fn array_field(description: string, required: bool = false) -> dict {
+  return {type: "array", description: description, required: required}
+}
+
+pub fn integer_field(description: string, required: bool = false) -> dict {
+  return {type: "integer", description: description, required: required}
+}

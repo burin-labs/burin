@@ -1,0 +1,56 @@
+[package]
+name = "burin-tui-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+burin-tui-durable-file = { path = "../durable-file" }
+# `unstable-rendered-line-info` exposes `Paragraph::line_count`, which uses the
+# same WordWrapper as wrapped rendering — required for accurate max-scroll.
+ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
+burin-tui-session-core = { path = "../session-core" }
+burin-tui-state = { path = "../state" }
+# Shared leaf helpers (#1421): the `format` module owns byte-size formatting.
+# The `test-backend` feature stays opt-in via the dev-dependency below.
+burin-host-core = { path = "../host-core" }
+burin-tui-util = { path = "../util" }
+burin-tui-widgets = { path = "../widgets" }
+# The harn-free protocol crate OWNS the `session/request_permission`
+# encode/decode (the #2639 nested outcome); the response builders here delegate
+# to it so the wire shape lives in one place.
+burin-tui-protocol = { path = "../protocol" }
+# `decision_response` builds the `harn.hitl.respond` JSON params (#1372).
+serde_json = { workspace = true }
+# Markdown -> ratatui Text rendering (#1375). Kept light: default features
+# only (no HTML pass-through machinery we don't use).
+pulldown-cmark = { version = "0.13", default-features = false }
+# Syntax highlighting of fenced code blocks (#1375). syntect is pure-Rust
+# (`default-fancy` swaps the Oniguruma C engine for `fancy-regex`, so the crate
+# builds standalone in fast-lane CI with no C toolchain) and ships lazily-loaded
+# default syntax + theme dumps. We disable `html` since we map highlight spans
+# straight to ratatui `Style` fg colors rather than emitting markup. Chosen over
+# `inkjet`, which compiles dozens of tree-sitter C grammars (slow first build,
+# large binary) — heavier than a TUI fg-only highlighter needs.
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+# Unified diff generation for edit/write approval previews.
+similar = "3"
+supports-color = "3"
+supports-hyperlinks = "3"
+ratatui-textarea = { version = "0.9", default-features = false }
+unicode-segmentation = "1"
+unicode-width = "0.2.2"
+url = "2"
+
+[dev-dependencies]
+insta = "1"
+proptest = "1"
+tempfile = "3"
+# Integration tests derive their expected caret positions from the same
+# segmentation the composer uses, so a fixture cannot drift from the rule.
+unicode-segmentation = "1"
+# Shared leaf `TestBackend` snapshot helper (#1421). Test-only, so it is a
+# dev-dependency with the `test-backend` feature (pulls ratatui, already here).
+burin-tui-util = { path = "../util", features = ["test-backend"] }

@@ -1,0 +1,23 @@
+# Recorded `persona/update` sequence for the bridge-contract prototype.
+# Drives `SupervisionFeedTests.swift` and any IDE / TUI surface that
+# wants to render a deterministic captain feed without running Harn.
+#
+# Two captains run concurrently to prove persona-kind-agnosticism:
+#   - merge_captain  (event_id 1..7)   PR queue → repair-worker → approval → receipt
+#   - oncall_captain (event_id 2..8)   alert → checkpoint → handoff → receipt
+# Event IDs interleave so a single subscription receives them in
+# monotonic order, exactly the way the hosted SSE / local tail
+# transport would deliver them.
+
+{"event_id":1,"persona_id":"persona_merge_alpha","persona_kind":"merge_captain","persona_version":"1.4.0","display_name":"Merge Captain","update_kind":"queue_position","actor":"runtime","occurred_at":"2026-05-10T14:22:00Z","payload":{"work_key":"pr:burin-labs/harn#1480","queue_depth":3,"position":1,"queued_at":"2026-05-10T14:21:58Z"}}
+{"event_id":2,"persona_id":"persona_oncall_beta","persona_kind":"oncall_captain","persona_version":"0.9.1","display_name":"Oncall Captain","update_kind":"queue_position","actor":"runtime","occurred_at":"2026-05-10T14:22:05Z","payload":{"work_key":"alert:pagerduty:P9F2K","queue_depth":1,"position":1,"queued_at":"2026-05-10T14:22:04Z"}}
+{"event_id":3,"persona_id":"persona_merge_alpha","persona_kind":"merge_captain","persona_version":"1.4.0","update_kind":"repair_worker_status","actor":"runtime","occurred_at":"2026-05-10T14:22:30Z","payload":{"repair_worker_id":"rw_01HZAB","lifecycle":"provisioning","lease_id":"lease_01HZ","scratchpad_url":"firecracker://rw_01HZAB","last_heartbeat":"2026-05-10T14:22:30Z"}}
+{"event_id":4,"persona_id":"persona_oncall_beta","persona_kind":"oncall_captain","persona_version":"0.9.1","update_kind":"checkpoint","actor":"supervisor","occurred_at":"2026-05-10T14:23:00Z","payload":{"checkpoint_id":"cp_oncall_01","name":"before-runbook-A","action":"create","session_id":"sess_oncall_01"}}
+{"event_id":5,"persona_id":"persona_merge_alpha","persona_kind":"merge_captain","persona_version":"1.4.0","update_kind":"approval","actor":"runtime","occurred_at":"2026-05-10T14:23:10Z","payload":{"receipt_id":"rcpt_merge_01","decision":"pending","side_effect_class":"force_push","rationale":"rebase needed onto rotated main"}}
+{"event_id":6,"persona_id":"persona_oncall_beta","persona_kind":"oncall_captain","persona_version":"0.9.1","update_kind":"handoff","actor":"runtime","occurred_at":"2026-05-10T14:23:30Z","payload":{"handoff_id":"ho_01","status":"open","artifact":{"from_persona":"oncall_captain","to_persona":"human:oncall-rotation@burin-labs.com","reason":"runbook step requires human","task":"acknowledge upstream provider incident","evidence":["alert:P9F2K","runbook:provider-outage-step-3"],"open_questions":["should we degrade gracefully or fail closed?"],"allowed_side_effects":["external_api"],"deadline":"2026-05-10T15:00:00Z"}}}
+{"event_id":7,"persona_id":"persona_merge_alpha","persona_kind":"merge_captain","persona_version":"1.4.0","update_kind":"receipt","actor":"runtime","occurred_at":"2026-05-10T14:24:00Z","payload":{"run_id":"run_merge_01","kind":"merge_completed","paid_cost_usd":0.0823,"avoided_cost_usd":1.2,"deterministic_steps":12,"llm_steps":4}}
+{"event_id":8,"persona_id":"persona_oncall_beta","persona_kind":"oncall_captain","persona_version":"0.9.1","update_kind":"repair_worker_status","actor":"runtime","occurred_at":"2026-05-10T14:24:10Z","payload":{"repair_worker_id":"rw_oncall_01","lifecycle":"succeeded","lease_id":"lease_oncall_01"}}
+{"event_id":9,"persona_id":"persona_merge_alpha","persona_kind":"merge_captain","persona_version":"1.4.0","update_kind":"repair_worker_status","actor":"runtime","occurred_at":"2026-05-10T14:24:20Z","payload":{"repair_worker_id":"rw_01HZAB","lifecycle":"succeeded","lease_id":"lease_01HZ"}}
+{"event_id":10,"persona_id":"persona_merge_alpha","persona_kind":"merge_captain","persona_version":"1.4.0","update_kind":"queue_position","actor":"runtime","occurred_at":"2026-05-10T14:24:30Z","payload":{"work_key":"pr:burin-labs/harn#1480","queue_depth":2,"position":0,"queued_at":"2026-05-10T14:21:58Z"}}
+{"event_id":11,"persona_id":"persona_warden_gamma","persona_kind":"release_warden","update_kind":"queue_position","actor":"runtime","occurred_at":"2026-05-10T14:25:00Z","payload":{"work_key":"release:v0.9.0","queue_depth":1,"position":1,"queued_at":"2026-05-10T14:24:59Z"}}
+{"event_id":12,"persona_id":"persona_warden_gamma","persona_kind":"release_warden","update_kind":"receipt","actor":"runtime","occurred_at":"2026-05-10T14:25:30Z","payload":{"run_id":"run_warden_01","kind":"release_cut","paid_cost_usd":0.012,"avoided_cost_usd":0.0,"deterministic_steps":8,"llm_steps":0}}

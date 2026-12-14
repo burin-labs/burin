@@ -1,0 +1,318 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { format_command_result, format_test_result } from "../../pipelines/lib/host/output"
+import { agent_read_command_output, agent_run_result } from "../../pipelines/lib/host/tools"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import "../../pipelines/lib/types/run-dispatch"
+import { empty_runtime_input_mocks } from "./test_fixtures"
+
+fn run_completed_payload(harness: Harness, dir: string) -> RunDispatchResult {
+  return agent_run_result(harness, {command: "cat payload.txt", cwd: dir, background: false})
+}
+
+pipeline test_completed_payload_request_disables_auto_background(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [
+            {capability: "workspace", method: "project_root", result: dir},
+            {
+              capability: "process",
+              method: "exec",
+              result: {status: "completed", success: true, exit_code: 0, stdout: "payload"},
+            },
+          ],
+        { _ ->
+          const result = run_completed_payload(harness, dir)
+          assert_eq(result.run_outcome.command_status, "succeeded", to_string(result))
+          const calls = harness.testing.calls().filter(
+            { call -> call?.capability == "process" && call?.operation == "exec" },
+          )
+          assert_eq(len(calls), 1, "the fixture must reach process execution")
+          assert_eq(calls[0]?.params?.background, false)
+          assert_eq(
+            calls[0]?.params?.background_after_ms,
+            nil,
+            "completed-output paging must not opt into automatic background conversion",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_large_short_command_output_is_bounded_and_pageable(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const line = "0123456789".repeat(2000) + "\n"
+      const contents = line.repeat(50) + "--- FAIL: TestMiddleEvidence\n" + line.repeat(49)
+      harness.fs.write_text(path_join(dir, "payload.txt"), contents)
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const result = run_completed_payload(harness, dir)
+          assert_eq(result.run_outcome.command_status, "succeeded", "the real command must run")
+          const summary = result.text
+          assert(bytes_len(bytes_from_string(summary)) < 60000, "output should be bounded")
+          assert(
+            summary.contains("TestMiddleEvidence"),
+            "a short artifact must keep its middle failure",
+          )
+          assert(
+            summary.contains("read_command_output("),
+            "output should name a way to page the artifact",
+          )
+          const captures = regex_captures(r#"read_command_output\(\{ path: "([^"]+)""#, summary)
+            ?? []
+          const path = captures[0]?.groups[0] ?? ""
+          assert(path != "", "the hint must identify the real command artifact")
+          const page = agent_read_command_output(
+            harness.tools,
+            {path: path, byte_offset: 1000050, byte_limit: 40},
+          )
+          assert_eq(
+            page,
+            contents[1000050:1000090],
+            "a byte page must retrieve the requested middle",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_large_many_line_command_output_is_bounded(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const line = "0123456789".repeat(2000) + "\n"
+      harness.fs.write_text(
+        path_join(dir, "payload.txt"),
+        line.repeat(150) + "--- FAIL: TestMiddleEvidence\n" + line.repeat(150),
+      )
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const result = run_completed_payload(harness, dir)
+          assert_eq(result.run_outcome.command_status, "succeeded")
+          assert(bytes_len(bytes_from_string(result.text)) < 60000, "head and tail must be bounded")
+          assert(result.text.contains("read_command_output("), "the omitted bytes must be pageable")
+          assert(
+            result.text.contains("TestMiddleEvidence"),
+            "the existing failure scan must still reach the middle",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_large_short_output_keeps_middle_failure(harness: Harness) {
+  const line = "x".repeat(2000) + "\n"
+  const contents = line.repeat(50) + "--- FAIL: TestMiddleEvidence\n" + line.repeat(49)
+  const result = {
+    status: "completed",
+    success: false,
+    exit_code: 1,
+    byte_count: bytes_len(bytes_from_string(contents)),
+    line_count: 100,
+    inline_output: contents,
+  }
+  const summary = format_command_result(harness, result, "test")
+  assert(bytes_len(bytes_from_string(summary)) < 60000)
+  assert(summary.contains("TestMiddleEvidence"), "a short but large output must keep its failure")
+}
+
+pipeline test_workspace_capture_is_byte_pageable_without_granting_other_files(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "captured.txt")
+      const other = path_join(dir, "unrelated.txt")
+      const content = "head:" + "x".repeat(15994) + "🌱" + "x".repeat(64002) + ":tail"
+      harness.fs.write_text(path, content)
+      harness.fs.write_text(other, "unrelated secret")
+      const summary = format_command_result(
+        harness,
+        {
+          status: "completed",
+          success: false,
+          exit_code: 1,
+          byte_count: bytes_len(bytes_from_string(content)),
+          line_count: 1,
+          output_path: path,
+        },
+        "test",
+      )
+      assert(
+        summary.contains("head:") && summary.contains(":tail"),
+        "both windows must be readable",
+      )
+      assert(summary.contains("byte_offset:"), "the omitted middle must have a byte-page hint")
+      const selected = select_tools(harness, ["read_command_output"])
+      const reader = selected.tools[0]
+      assert_eq(reader.name, "read_command_output")
+      assert_eq(
+        reader.handler({path: path, byte_offset: 20000, byte_limit: 25}).text,
+        "x".repeat(25),
+      )
+      const split = agent_read_command_output(
+        harness.tools,
+        {path: path, byte_offset: 15996, byte_limit: 8},
+      )
+      assert(split.contains("🌱"), "overlap recovers a character split by the window")
+      const rejected = reader.handler({path: other, byte_offset: 0, byte_limit: 100}).text
+      assert(!rejected.contains("unrelated secret"), "unregistered workspace files stay private")
+    },
+  )
+}
+
+pipeline test_normal_short_output_remains_inline(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const contents = "normal output\n".repeat(30)
+      harness.fs.write_text(path_join(dir, "payload.txt"), contents)
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const result = run_completed_payload(harness, dir)
+          assert_eq(result.run_outcome.command_status, "succeeded")
+          assert(result.text.contains(contents.trim()), "ordinary output must remain intact")
+          assert(!result.text.contains("bytes omitted"), "ordinary output must not be summarized")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_single_long_line_can_be_paged_in_bytes(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const contents = "0123456789".repeat(100000)
+      harness.fs.write_text(path_join(dir, "payload.txt"), contents)
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const result = run_completed_payload(harness, dir)
+          assert_eq(result.run_outcome.command_status, "succeeded")
+          assert(bytes_len(bytes_from_string(result.text)) < 60000)
+          const captures = regex_captures(r#"read_command_output\(\{ path: "([^"]+)""#, result.text)
+            ?? []
+          const path = captures[0]?.groups[0] ?? ""
+          assert(path != "", "the byte summary must name its artifact")
+          const ranges = regex_captures(r"byte_offset: (\d+), byte_limit: (\d+)", result.text) ?? []
+          const offset = to_int(ranges[0]?.groups[0]) ?? -1
+          const limit = to_int(ranges[0]?.groups[1]) ?? -1
+          assert(offset > 0 && limit > 0, "the hint must give a usable byte range")
+          const selected = select_tools(harness, ["read_command_output"])
+          const reader = selected.tools[0]
+          assert_eq(reader.name, "read_command_output")
+          assert(reader.parameters?.byte_offset != nil && reader.parameters?.byte_limit != nil)
+          const page = reader.handler({path: path, byte_offset: offset, byte_limit: limit}).text
+          assert_eq(
+            page,
+            contents[offset:offset + limit],
+            "the exact hinted range must be readable within a line",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_large_test_results_keep_their_byte_budget(harness: Harness) {
+  const output = "   Compiling example v1.0\n" + "x".repeat(80000)
+  const result = {
+    status: "completed",
+    success: true,
+    exit_code: 0,
+    byte_count: 80027,
+    line_count: 2,
+    inline_output: output,
+  }
+  const test = format_test_result(
+    harness,
+    result,
+    "test",
+    {failures: [{name: "failure", message: "x".repeat(80000)}]},
+  )
+  assert(bytes_len(bytes_from_string(test)) < 60000, "parsed failure details remain bounded")
+}
+
+pipeline test_hinted_byte_page_recovers_a_split_unicode_character(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const contents = "a".repeat(15999) + "🌱" + "b".repeat(80000)
+      harness.fs.write_text(path_join(dir, "payload.txt"), contents)
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const result = run_completed_payload(harness, dir)
+          assert_eq(result.run_outcome.command_status, "succeeded")
+          const paths = regex_captures(r#"read_command_output\(\{ path: "([^"]+)""#, result.text)
+            ?? []
+          const ranges = regex_captures(r"byte_offset: (\d+), byte_limit: (\d+)", result.text) ?? []
+          const path = paths[0]?.groups[0] ?? ""
+          const offset = to_int(ranges[0]?.groups[0]) ?? -1
+          const limit = to_int(ranges[0]?.groups[1]) ?? -1
+          assert(path != "" && offset >= 0 && limit > 0, "a usable byte hint is required")
+          const page = agent_read_command_output(
+            harness.tools,
+            {path: path, byte_offset: offset, byte_limit: limit},
+          )
+          assert(page.contains("🌱"), "the hint must recover a character split by the head cut")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_line_page_of_a_ten_megabyte_line_is_bounded(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const contents = "0123456789".repeat(1000000)
+      harness.fs.write_text(path_join(dir, "payload.txt"), contents)
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const result = run_completed_payload(harness, dir)
+          assert_eq(result.run_outcome.command_status, "succeeded")
+          const paths = regex_captures(r#"read_command_output\(\{ path: "([^"]+)""#, result.text)
+            ?? []
+          const path = paths[0]?.groups[0] ?? ""
+          assert(path != "", "the run must expose a real artifact")
+          const page = agent_read_command_output(harness.tools, {path: path, offset: 1, limit: 1})
+          assert(
+            bytes_len(bytes_from_string(page)) < 60000,
+            "a single long line cannot flood a line page",
+          )
+          assert(page.contains("byte_offset: 0"), "the capped line page must explain byte paging")
+          const bytes = agent_read_command_output(
+            harness.tools,
+            {path: path, byte_offset: 16000, byte_limit: 100},
+          )
+          assert_eq(bytes, contents[16000:16100], "byte paging must reach inside the long line")
+        },
+      )
+    },
+  )
+}

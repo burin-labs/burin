@@ -1,0 +1,21 @@
+{
+  "description": "Starte oder verbinde Burin/Harn-Coding-Sessions aus VS-Code-kompatiblen Editoren.",
+  "burin.startOrAttach.title": "Burin: Sitzung starten oder verbinden",
+  "burin.newSession.title": "Burin: Neue Sitzung",
+  "burin.attachSession.title": "Burin: Sitzung verbinden",
+  "burin.sendSelectedContext.title": "Burin: Ausgewählten Kontext senden",
+  "burin.approveRequest.title": "Burin: Ausstehende Anfrage genehmigen",
+  "burin.denyRequest.title": "Burin: Ausstehende Anfrage ablehnen",
+  "burin.copySessionLink.title": "Burin: Sitzungslink kopieren",
+  "burin.shareSession.title": "Burin: Sitzungs-Locator teilen",
+  "burin.exportSession.title": "Burin: Sitzungs-JSON exportieren",
+  "burin.showWorkflowTriggerRuns.title": "Burin: Workflow-Trigger-Ausführungen anzeigen",
+  "burin.openNative.title": "Burin: In nativer App öffnen",
+  "burin.refreshStatus.title": "Burin: Status aktualisieren",
+  "burin.serverUrl.description": "Lokale Basis-URL der Harn/Burin Agents API.",
+  "burin.serverToken.description": "Bearer-Token für die lokale Agents API. Für localhost-Server ohne Auth leer lassen.",
+  "burin.command.description": "Befehl, der beim Fallback auf das integrierte Terminal verwendet wird.",
+  "burin.nativeUriScheme.description": "URI-Schema, das von der nativen Burin Code-App verwendet wird.",
+  "burin.statusPollIntervalSeconds.description": "Sekunden zwischen Statusleisten-Aktualisierungen. Auf 0 setzen, um das Polling zu deaktivieren.",
+  "burin.includeOpenTabPaths.description": "Pfad der aktuell sichtbaren Editor-Tabs beim Senden des Kontexts einschließen. Dateiinhalt wird nur bei Auswahl einbezogen."
+}

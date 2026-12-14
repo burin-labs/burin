@@ -1,0 +1,112 @@
+// tests/test_unpoliced_loop_receipt.harn
+//
+// Canonical-path liveness for the unpoliced-loop receipt (bc#6596).
+//
+// `agent-loop.harn` folds `input.approval_policy` into its model policy only when
+// the key arrives as a dict. That guard is fail-OPEN: a host that never projected
+// the key produced a loop running with an empty rule set, and nothing anywhere
+// said so — an unpoliced loop read exactly like a permissive one. That is the
+// mechanism that kept bc#6486 invisible.
+//
+// Both arms drive the real product entry point, `run_turn(...)`, through the real
+// input assembly (`runtime.pipeline_input`), because the point of the receipt is
+// that it fires on the path a misconfigured host actually takes.
+//
+// The pair is the whole test. A one-armed version passes vacuously if the receipt
+// is emitted unconditionally, which would be a worse defect than the one being
+// fixed: every policed run would then read as unpoliced.
+import { ScenarioConfig, with_scenario } from "std/testing"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { unpoliced_loop_receipt_is_valid } from "../../pipelines/lib/runtime/unpoliced-loop"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+const UNPOLICED_LOOP_SCHEMA = "burin.unpoliced_loop.v1"
+
+/** Harn's WIRE policy shape, minimal: what the TUI and IDE hosts project per turn. */
+fn delivered_approval_policy() -> dict {
+  return {version: 1, rules: []}
+}
+
+fn quiet_turn_scenario(input: dict) -> ScenarioConfig {
+  return {
+    capabilities: unified_loop_host_mocks({selected_tool_format: "native"} + input),
+    llm: [{text: "<done>##DONE##</done>"}],
+  }
+}
+
+/** Collect this session's unpoliced-loop receipts, independent of envelope shape. */
+fn unpoliced_loop_receipts(agent: HarnessAgent, session_id: string) -> list {
+  let found = []
+  const snapshot = agent.snapshot(session_id)
+  for event in snapshot?.events ?? [] {
+    const candidates = [
+      event,
+      event?.payload,
+      event?.checkpoint,
+      event?.metadata,
+      event?.typed_checkpoint,
+      event?.event?.payload,
+      event?.event?.typed_checkpoint,
+      event?.event?.payload?.typed_checkpoint,
+    ]
+    for candidate in candidates {
+      if type_of(candidate) == "dict" && candidate?.schema == UNPOLICED_LOOP_SCHEMA {
+        found = found + [candidate]
+        break
+      }
+    }
+  }
+  return found
+}
+
+/**
+ * FALSIFIER: restore the bare fold-when-dict guard in `agent-loop.harn` and a live
+ * turn assembled with no `approval_policy` emits nothing, so this goes red.
+ */
+pipeline test_live_turn_without_approval_policy_records_the_absence(harness: Harness) {
+  with_scenario(
+    harness,
+    quiet_turn_scenario({}),
+    { _ ->
+      const session = "unpoliced-loop-absent-" + harness.random.uuid()
+      const _ = run_turn(harness, {session_id: session}, "Summarize the project.", "agent")
+      const receipts = unpoliced_loop_receipts(harness.agent, session)
+      assert(
+        len(receipts) >= 1,
+        "a turn assembled with no approval_policy must record that it ran unpoliced",
+      )
+      const receipt = receipts[0]
+      assert(
+        unpoliced_loop_receipt_is_valid(receipt),
+        "the emitted receipt must satisfy the product-owned contract; got ${receipt}",
+      )
+      assert_eq(receipt?.kind, "unpoliced_loop")
+      assert_eq(receipt?.status, "no_policy_delivered")
+      assert_eq(receipt?.session_id, session)
+      assert_eq(receipt?.mode, "agent")
+      // The key never arrived at all, which is the wiring mistake bc#6486 was.
+      assert_eq(receipt?.delivered_type, "nil")
+    },
+  )
+}
+
+/**
+ * NEGATIVE CONTROL: the same turn with a policy delivered must stay silent, or the
+ * receipt says nothing and the arm above passes for free.
+ */
+pipeline test_live_turn_with_approval_policy_records_nothing(harness: Harness) {
+  with_scenario(
+    harness,
+    quiet_turn_scenario({approval_policy: delivered_approval_policy()}),
+    { _ ->
+      const session = "unpoliced-loop-present-" + harness.random.uuid()
+      const _ = run_turn(harness, {session_id: session}, "Summarize the project.", "agent")
+      const receipts = unpoliced_loop_receipts(harness.agent, session)
+      assert_eq(
+        len(receipts),
+        0,
+        "a turn that received an approval policy must NOT be recorded as unpoliced",
+      )
+    },
+  )
+}

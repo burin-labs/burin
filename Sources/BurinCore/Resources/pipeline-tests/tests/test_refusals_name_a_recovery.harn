@@ -1,0 +1,185 @@
+// tests/test_refusals_name_a_recovery.harn
+//
+// Every refused command names what to do instead. Falsifier: headless Burin on
+// #9435 (PR #9769, 2026-09-28) amended its already-pushed commit, was refused
+// the force-push with a generic "ask the user" text, then rebased onto its own
+// published commit and ended mid-conflict. The amend of a pushed HEAD is now
+// refused before it happens, with "add a new commit on top". Fixtures are real
+// git repositories with a bare remote in a scenario temp dir.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { agent_run } from "../../pipelines/lib/host/tools"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { published_history_rewrite_reason } from "../../pipelines/lib/tools/refusal-recovery"
+import { burin_destructive_command_reason } from "../../pipelines/lib/tools/run-policy"
+import { fixture_repo, sh } from "./repository_commit_checks_test_helpers"
+
+/** The #9769 amend, exactly as the agent wrote it. */
+const AMEND_9769: string =
+  "git add scripts/a.harn && git -c user.signingkey=\"$HOME/.ssh/id_ed25519\" -c commit.gpgsign=false commit --amend --no-edit"
+
+/** A repo whose branch is pushed to a bare remote, HEAD on its upstream. */
+fn pushed_repo(harness: Harness, root: string) -> string {
+  const repo = fixture_repo(harness, root, "")
+  const remote = path_join(root, "remote.git")
+  sh(harness, root, "git init -q --bare remote.git")
+  sh(harness, repo, "git remote add origin ${remote} && git push -q -u origin HEAD")
+  return repo
+}
+
+pipeline test_rewriting_a_pushed_head_is_refused_with_the_new_commit_recovery(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = pushed_repo(harness, root)
+      for command in [
+        AMEND_9769,
+        "git commit --amend -m 'fold in the test'",
+        "git rebase origin/main",
+        // A separator attached to a word still splits (the shared segmenter).
+        "git status;git commit --amend --no-edit",
+      ] {
+        const reason = published_history_rewrite_reason(harness, command, repo)
+        assert(reason != nil, "a rewrite of a pushed HEAD must be refused: ${command}")
+        assert(
+          to_string(reason).contains("Add a new commit on top"),
+          "the refusal names the recovery: ${reason}",
+        )
+      }
+      // Controls: an ordinary commit and push are never refused here.
+      for command in ["git commit -m 'add the test'", "git push", "git status --short"] {
+        assert_eq(published_history_rewrite_reason(harness, command, repo), nil)
+      }
+    },
+  )
+}
+
+/** Controls: an unpushed HEAD, or a branch with no upstream, may be amended. */
+pipeline test_an_unpublished_head_may_still_be_amended(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = pushed_repo(harness, path_join(root, "a"))
+      harness.fs.write_text(path_join(repo, "src/app.py"), "print('local')\n")
+      sh(harness, repo, "git commit -q -am local")
+      assert_eq(published_history_rewrite_reason(harness, AMEND_9769, repo), nil)
+      const lone = fixture_repo(harness, path_join(root, "b"), "")
+      assert_eq(
+        published_history_rewrite_reason(harness, "git commit --amend --no-edit", lone),
+        nil,
+      )
+    },
+  )
+}
+
+/** Each class the command-risk scanner refuses gets its own recovery line. */
+pipeline test_each_scanner_refusal_names_its_own_recovery(harness: Harness) {
+  const cases = [
+    {command: "git push --force-with-lease origin lane", recovery: "Add a new commit on top"},
+    {command: "git reset --hard HEAD~2", recovery: "git restore <path>"},
+    {command: "git clean -fdx", recovery: "git status --short"},
+    {command: "rm -rf .", recovery: "by relative path"},
+    {command: "chmod -R 000 .", recovery: "tell the person"},
+  ]
+  for entry in cases {
+    const reason = to_string(burin_destructive_command_reason(harness, entry.command) ?? "")
+    assert(reason != "", "${entry.command} must still be refused")
+    assert(
+      reason.contains(entry.recovery),
+      "${entry.command} must name its recovery `${entry.recovery}`: ${reason}",
+    )
+    assert(!reason.contains("ask the user to perform"), "no generic cue: ${reason}")
+  }
+}
+
+/** The canonical path: the agent's `run` tool refuses #9769's amend before it runs. */
+pipeline test_the_run_tool_refuses_the_9769_amend_before_it_runs(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = pushed_repo(harness, root)
+      const head_before = sh(harness, repo, "git rev-parse HEAD").trim()
+      host_project_root_reset_cache()
+      const output = with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: repo}],
+        { _ -> agent_run(harness, {command: AMEND_9769}) },
+      )
+      host_project_root_reset_cache()
+      assert(output.contains("Command was blocked"), "the amend must be refused: ${output}")
+      assert(output.contains("Add a new commit on top"), "with the recovery: ${output}")
+      assert_eq(sh(harness, repo, "git rev-parse HEAD").trim(), head_before)
+    },
+  )
+}
+
+/**
+ * The rewrite is checked in the repository it runs in: across a newline or a
+ * backgrounding `&`, and after `cd <dir>` or with `git -C <dir>` from another
+ * repository. Control: `2>&1` is a redirection, not a separator.
+ *
+ * Exempt from the execute-budget ratchet in scripts/ci-policy.toml while
+ * Harn's foreground command cleanup scans every host process
+ * (burin-labs/harn#11398). Remove that exemption at the Harn repin that
+ * carries the fix.
+ */
+pipeline test_the_published_check_finds_the_repository_the_rewrite_runs_in(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const published = pushed_repo(harness, path_join(root, "pub"))
+      const other = fixture_repo(harness, path_join(root, "other"), "")
+      for command in [
+        "git status\ngit commit --amend --no-edit",
+        "git status & git commit --amend --no-edit",
+        "git -C ${published} commit --amend --no-edit",
+        "cd ${published} && git commit --amend --no-edit",
+        "git --git-dir=${published}/.git --work-tree=${published} commit --amend --no-edit",
+        "git --git-dir ${published}/.git commit --amend --no-edit",
+        "cd ${published} && command git commit --amend --no-edit",
+        "cd ${published} && env GIT_EDITOR=true git commit --amend",
+        "cd ${published} && env -i PATH=/usr/bin:/bin git commit --amend --no-edit",
+        "cd ${published} && env -u GIT_DIR git commit --amend --no-edit",
+        "cd ${published} && command -p git commit --amend --no-edit",
+      ] {
+        const reason = published_history_rewrite_reason(harness, command, other)
+        if command.starts_with("git status") {
+          // From the unpublished repository these run there: no refusal.
+          assert_eq(reason, nil)
+          assert(
+            published_history_rewrite_reason(harness, command, published) != nil,
+            "run from the published repo it must be refused: ${command}",
+          )
+        } else {
+          assert(reason != nil, "the rewrite runs in the published repo: ${command}")
+        }
+      }
+      assert(
+        published_history_rewrite_reason(
+          harness,
+          "git log 2>&1; git commit --amend --no-edit",
+          published,
+        )
+          != nil,
+        "`2>&1` does not hide the amend after it",
+      )
+    },
+  )
+}
+
+/** Finishing or leaving a rebase already under way is never refused: that is the way out. */
+pipeline test_a_rebase_under_way_can_always_be_left(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const published = pushed_repo(harness, path_join(root, "pub"))
+      for option in ["--abort", "--continue", "--skip", "--quit", "--edit-todo"] {
+        assert_eq(published_history_rewrite_reason(harness, "git rebase ${option}", published), nil)
+      }
+      // Control: starting a rebase of the published branch is still refused.
+      assert(
+        published_history_rewrite_reason(harness, "git rebase -i HEAD~1", published) != nil,
+        "starting a rebase of a pushed HEAD is refused",
+      )
+    },
+  )
+}

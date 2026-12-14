@@ -1,0 +1,1174 @@
+// lib/context/skill-activation.harn — fingerprint-driven SKILL.md activation
+// for the unified agent loop (#406 / #408).
+//
+// One source of truth for "which Burin-bundled SKILL cards apply to this
+// project, and how do we render their short cards into the system
+// prompt." Both the unified-loop bootstrap (`lib/context/bootstrap.harn`)
+// and the legacy lane-composer system prompt
+// (`lib/context/builder-shards/system-prompt.harn`) flow through here so
+// fingerprint detection cannot drift between the two paths.
+//
+// Harn-language guidance is not surfaced through this layer anymore:
+// the canonical `harn-language`, `harn-orchestration`,
+// `harn-diagnostics`, `harn-providers`, `harn-tracing`,
+// `harn-testing`, and `harn-agent` skills ship embedded in the
+// bundled Harn binary (`harn skill list` / `harn skill get`). The
+// system prompt directs embedded models to fetch them via
+// `harn skill get <name> --full` instead of vendoring a Burin-side
+// copy.
+//
+// The activation pipeline:
+//   1. `project_fingerprint(cwd)` returns languages + vcs + frameworks.
+//   2. `skill_name_for_tag` maps each tag to its bundled skill id.
+//   3. `select_active_skills` filters the merged Harn-runtime + IDE-host
+//      registry down to exactly the matching entries.
+//   4. `skill_activation_report` renders a budgeted, inspectable card block
+//      and records which cards were rendered or omitted, including the
+//      canonical `load_skill({ name: "<skill-id>" })` meta-instruction.
+//
+// `merged_skill_registry()` lives here too because the unified-loop
+// `agent_loop({skills: registry})` arg needs the same merged surface
+// that activation filters against, and centralizing it lets us drop the
+// duplicate copy in `lib/runtime/workflow/task-rendering.harn`.
+import {
+  bundled_skill_registry,
+  runtime_skill_registry,
+  skill_registry_from_entries,
+  skill_registry_from_host,
+} from "../host/adapter"
+import { host_project_root } from "../host/workspace"
+import { as_list, parse_json_or_nil } from "../types/coerce"
+import {
+  root_glob_first_line_contains,
+  root_glob_has,
+  root_has,
+  safe_read_file,
+} from "./project-probe"
+import {
+  external_skill_card_entry_for_project,
+  render_card_blocks_plan,
+  skill_card_reasons,
+} from "./skill-card-rendering"
+import { language_ids_from_skill_names } from "./skill-task-intent"
+
+// Default render budget for the bootstrap card block, expressed in TOKENS.
+// Language cards still come first, but environment and operations cards
+// can now join the same block. This keeps the prompt small while leaving
+// room for a common polyglot repo: 2-3 languages, git, repo etiquette,
+// PR/CI lifecycle, package manager, and one shell dialect.
+const DEFAULT_CARD_BUDGET_TOKENS: int = 900
+
+pub type SkillActivationState = "shown" | "omitted" | "eligible"
+
+pub type SkillActivationStateRow = {
+  name: string,
+  state: SkillActivationState,
+  eligible: bool,
+  shown: bool,
+  omitted: bool,
+  loaded: bool,
+  reason?: string,
+  omission_reason?: string,
+}
+
+pub type SkillActivationStateCheckpoint = {
+  schema: "burin.skill_state.v1",
+  kind: "skill_state",
+  schema_version: 1,
+  source: "skill_activation_report",
+  states: list<SkillActivationStateRow>,
+  rendered_names: list<string>,
+  omitted_names: list<string>,
+  detected_names: list<string>,
+  external_names: list<string>,
+  suppressed_external_names: list<string>,
+  missing_registry_names: list<string>,
+}
+
+fn skill_activation_string_list(value: unknown) -> list<string> {
+  let result: list<string> = []
+  for item in as_list(value) {
+    const text = to_string(item ?? "").trim()
+    if text {
+      result = result + [text]
+    }
+  }
+  return result
+}
+
+pub fn default_skill_card_budget_tokens() -> int {
+  return DEFAULT_CARD_BUDGET_TOKENS
+}
+
+// Declarative tag -> bundled SKILL.md id table. The single source of truth
+// for fingerprint-language/vcs -> skill mapping; `skill_name_for_tag` is a
+// pure lookup against it so the mapping stays DATA, not language-specific
+// control flow. Add a language by adding a row here — no imperative branch.
+// `typescript` and `javascript` intentionally share `typescript-scripting`.
+const TAG_SKILL_MAP: dict = {
+  bash: "bash-scripting",
+  c: "c-scripting",
+  cpp: "c-scripting",
+  "c++": "c-scripting",
+  ci: "ci-workflows",
+  "codebase-etiquette": "codebase-etiquette",
+  dependency: "dependency-maintenance",
+  docker: "docker-workflows",
+  environment: "environment-secrets",
+  fish: "fish-scripting",
+  rust: "rust-scripting",
+  typescript: "typescript-scripting",
+  javascript: "typescript-scripting",
+  python: "python-scripting",
+  go: "go-scripting",
+  github: "github-pr-lifecycle",
+  "github-pr": "github-pr-lifecycle",
+  "git-worktree": "git-worktrees",
+  "prompt-evolution": "harn-prompt-evolution",
+  swift: "swift-scripting",
+  scala: "scala-scripting",
+  kotlin: "kotlin-scripting",
+  "long-running": "long-running-commands",
+  monorepo: "monorepo-workflows",
+  "package-manager": "package-manager-workflows",
+  php: "php-scripting",
+  "pr-green": "pr-green",
+  remote: "remote-environment-ops",
+  "remote-environment": "remote-environment-ops",
+  "review-feedback": "review-feedback",
+  shell: "shell-scripting",
+  zig: "zig-scripting",
+  zsh: "zsh-scripting",
+  git: "git",
+}
+
+/**
+ * Map a fingerprint language/vcs tag to its bundled SKILL.md id. Returns
+ * "" for tags Burin does not bundle a skill for — callers drop those
+ * tags silently. Pure table lookup against `TAG_SKILL_MAP`.
+ */
+pub fn skill_name_for_tag(tag: string) -> string {
+  const normalized = (tag ?? "").trim().lower()
+  return TAG_SKILL_MAP[normalized] ?? ""
+}
+
+fn append_skill_name(names: list, candidate: string) -> list {
+  const skill_name = skill_name_for_tag(candidate)
+  guard skill_name else {
+    return names ?? []
+  }
+  if (names ?? []).contains(skill_name) {
+    return names ?? []
+  }
+  return (names ?? []) + [skill_name]
+}
+
+/** Append an id that is already a skill name, no tag mapping in between. */
+fn append_unique_skill_name(names: list, skill_name: string) -> list {
+  const name = (skill_name ?? "").trim()
+  guard name && !(names ?? []).contains(name) else {
+    return names ?? []
+  }
+  return (names ?? []) + [name]
+}
+
+fn detector_state() -> dict {
+  return {names: [], reasons: {}}
+}
+
+fn add_skill_reason(reasons: dict, skill_name: string, reason: string) -> dict {
+  const name = (skill_name ?? "").trim()
+  const cleaned = (reason ?? "").trim()
+  guard name && cleaned else {
+    return reasons ?? {}
+  }
+  const current = reasons[name] ?? []
+  if current.contains(cleaned) {
+    return reasons ?? {}
+  }
+  return (reasons ?? {}) + {[name]: current + [cleaned]}
+}
+
+fn append_skill_evidence(state: dict, candidate: string, reason: string) -> dict {
+  const skill_name = skill_name_for_tag(candidate)
+  guard skill_name else {
+    return state ?? detector_state()
+  }
+  const names = append_skill_name(state?.names ?? [], candidate)
+  const reasons = add_skill_reason(state?.reasons ?? {}, skill_name, reason)
+  return (state ?? detector_state()) + {names: names, reasons: reasons}
+}
+
+@complexity(allow)
+fn append_shell_skill_state(harness: Harness, state: dict, root: string) -> dict {
+  let out = state ?? detector_state()
+  const has_shell_scripts = root_glob_has(harness.fs, root, "**/*.sh")
+    || root_has(harness, root, "Makefile")
+    || root_has(harness, root, "justfile")
+    || root_has(harness, root, "Taskfile.yml")
+  const has_project_bash = root_glob_has(harness.fs, root, "**/*.bash")
+    || root_has(harness, root, ".bashrc")
+    || root_has(harness, root, ".bash_profile")
+    || root_glob_first_line_contains(harness, root, "**/*.sh", "bash")
+  const has_project_zsh = root_glob_has(harness.fs, root, "**/*.zsh")
+    || root_has(harness, root, ".zshrc")
+    || root_has(harness, root, ".zshenv")
+    || root_has(harness, root, ".zprofile")
+    || root_has(harness, root, ".zsh_plugins.txt")
+    || root_has(harness, root, ".oh-my-zsh")
+    || root_glob_first_line_contains(harness, root, "**/*.sh", "zsh")
+  const has_project_fish = root_glob_has(harness.fs, root, "**/*.fish")
+    || root_has(harness, root, "config.fish")
+    || root_glob_first_line_contains(harness, root, "**/*.sh", "fish")
+  if has_shell_scripts || has_project_bash || has_project_zsh || has_project_fish {
+    const reason = if has_shell_scripts {
+      "project contains shell scripts or command-runner files"
+    } else {
+      "project contains shell dialect files"
+    }
+    out = append_skill_evidence(out, "shell", reason)
+  }
+  if has_project_bash {
+    out = append_skill_evidence(
+      out,
+      "bash",
+      "project contains Bash startup files, scripts, or shebangs",
+    )
+  }
+  if has_project_zsh {
+    out = append_skill_evidence(out, "zsh", "project contains zsh, Oh My Zsh, or zsh plugin files")
+  }
+  if has_project_fish {
+    out = append_skill_evidence(out, "fish", "project contains fish shell files")
+  }
+  return out
+}
+
+fn project_is_git_worktree(harness: Harness, root: string) -> bool {
+  const git_file = safe_read_file(harness, path_join(root, ".git")).trim()
+  return git_file.starts_with("gitdir:")
+}
+
+fn root_package_declares_workspaces(harness: Harness, root: string) -> bool {
+  const parsed = parse_json_or_nil(safe_read_file(harness, path_join(root, "package.json")))
+  return type_of(parsed) == "dict" && parsed?.workspaces != nil
+}
+
+fn project_has_monorepo_signals(harness: Harness, root: string) -> bool {
+  return root_has(harness, root, "pnpm-workspace.yaml")
+    || root_has(harness, root, "turbo.json")
+    || root_has(harness, root, "nx.json")
+    || root_has(harness, root, "lerna.json")
+    || root_has(harness, root, "rush.json")
+    || root_has(harness, root, "workspace.json")
+    || root_package_declares_workspaces(harness, root)
+}
+
+fn project_has_docker_signals(harness: Harness, root: string) -> bool {
+  return root_has(harness, root, "Dockerfile")
+    || root_glob_has(harness.fs, root, "**/Dockerfile")
+    || root_has(harness, root, "compose.yaml")
+    || root_has(harness, root, "compose.yml")
+    || root_has(harness, root, "docker-compose.yml")
+    || root_has(harness, root, "docker-compose.yaml")
+    || root_has(harness, root, ".dockerignore")
+    || root_has(harness, root, ".devcontainer/devcontainer.json")
+}
+
+fn project_has_environment_signals(harness: Harness, root: string) -> bool {
+  return root_has(harness, root, ".env")
+    || root_has(harness, root, ".env.example")
+    || root_has(harness, root, ".env.sample")
+    || root_glob_has(harness.fs, root, ".env.*")
+    || root_has(harness, root, ".envrc")
+    || root_has(harness, root, ".tool-versions")
+    || root_has(harness, root, ".mise.toml")
+    || root_has(harness, root, "mise.toml")
+}
+
+fn project_has_dependency_signals(harness: Harness, root: string) -> bool {
+  return root_has(harness, root, "package-lock.json")
+    || root_has(harness, root, "pnpm-lock.yaml")
+    || root_has(harness, root, "yarn.lock")
+    || root_has(harness, root, "bun.lockb")
+    || root_has(harness, root, "Cargo.lock")
+    || root_has(harness, root, "go.sum")
+    || root_has(harness, root, "uv.lock")
+    || root_has(harness, root, "poetry.lock")
+    || root_has(harness, root, "Pipfile.lock")
+    || root_has(harness, root, "Gemfile.lock")
+    || root_has(harness, root, "composer.lock")
+    || root_has(harness, root, "gradle.lockfile")
+    || root_has(harness, root, ".github/dependabot.yml")
+    || root_has(harness, root, ".github/dependabot.yaml")
+    || root_has(harness, root, "renovate.json")
+}
+
+fn project_has_github_signals(harness: Harness, root: string) -> bool {
+  return root_has(harness, root, ".github")
+    || root_glob_has(harness.fs, root, ".github/workflows/*")
+    || root_has(harness, root, ".github/pull_request_template.md")
+    || root_glob_has(harness.fs, root, ".github/PULL_REQUEST_TEMPLATE/*")
+    || root_has(harness, root, ".github/CODEOWNERS")
+    || root_has(harness, root, "CODEOWNERS")
+}
+
+fn project_has_codebase_etiquette_signals(harness: Harness, root: string) -> bool {
+  return root_has(harness, root, "AGENTS.md")
+    || root_has(harness, root, "CLAUDE.md")
+    || root_has(harness, root, "CONTRIBUTING.md")
+    || root_has(harness, root, "CODEOWNERS")
+    || root_has(harness, root, ".github/CODEOWNERS")
+    || root_has(harness, root, ".github/pull_request_template.md")
+    || root_glob_has(harness.fs, root, ".github/PULL_REQUEST_TEMPLATE/*")
+    || root_has(harness, root, ".pre-commit-config.yaml")
+    || root_has(harness, root, ".editorconfig")
+    || root_has(harness, root, "changelog.d/README.md")
+}
+
+fn project_has_review_feedback_signals(harness: Harness, root: string) -> bool {
+  return root_has(harness, root, "CODEOWNERS")
+    || root_has(harness, root, ".github/CODEOWNERS")
+    || root_has(harness, root, ".github/pull_request_template.md")
+    || root_glob_has(harness.fs, root, ".github/PULL_REQUEST_TEMPLATE/*")
+    || root_has(harness, root, "CONTRIBUTING.md")
+}
+
+fn project_has_long_running_command_signals(
+  harness: Harness,
+  root: string,
+  has_package_manager: bool,
+  has_ci: bool,
+  has_docker: bool,
+) -> bool {
+  return has_package_manager
+    || has_ci
+    || has_docker
+    || root_has(harness, root, "Makefile")
+    || root_has(harness, root, "justfile")
+    || root_has(harness, root, "Taskfile.yml")
+    || root_has(harness, root, "Cargo.toml")
+    || root_has(harness, root, "Package.swift")
+}
+
+fn project_has_remote_environment_signals(harness: Harness, root: string) -> bool {
+  return root_has(harness, root, ".devcontainer/devcontainer.json")
+    || root_has(harness, root, ".burin/coordination")
+    || root_has(harness, root, ".harn/coordination")
+    || root_has(harness, root, "ansible.cfg")
+    || root_glob_has(harness.fs, root, "inventory/*")
+    || root_glob_has(harness.fs, root, "inventories/*")
+    || root_glob_has(harness.fs, root, "**/*.tf")
+    || root_has(harness, root, "Pulumi.yaml")
+    || root_glob_has(harness.fs, root, "deploy.*")
+    || root_glob_has(harness.fs, root, "scripts/deploy.*")
+    || root_glob_has(harness.fs, root, ".github/workflows/*deploy*")
+    || root_glob_has(harness.fs, root, ".github/workflows/*release*")
+}
+
+fn has_active_ssh_session(env: HarnessEnv) -> bool {
+  return (env.get("SSH_CONNECTION") ?? "").trim() != ""
+    || (env.get("SSH_CLIENT") ?? "").trim()
+      != ""
+    || (env.get("SSH_TTY") ?? "").trim() != ""
+}
+
+fn append_environment_skill_state(
+  harness: Harness,
+  state: dict,
+  root: string,
+  fingerprint: dict,
+) -> dict {
+  let out = state ?? detector_state()
+  const has_package_manager = len(fingerprint?.package_managers ?? []) > 0
+    || (fingerprint?.package_manager
+      ?? "")
+      .trim()
+      != ""
+  const has_ci = (fingerprint?.has_ci ?? false) || len(fingerprint?.ci ?? []) > 0
+  const has_docker = project_has_docker_signals(harness, root)
+  const has_github = project_has_github_signals(harness, root)
+  if project_has_codebase_etiquette_signals(harness, root) {
+    out = append_skill_evidence(
+      out,
+      "codebase-etiquette",
+      "repo guidance, ownership, editor, or contribution files are present",
+    )
+  }
+  if has_github {
+    out = append_skill_evidence(
+      out,
+      "github-pr",
+      "GitHub metadata, workflows, PR templates, or CODEOWNERS are present",
+    )
+  }
+  if has_ci || has_github {
+    out = append_skill_evidence(
+      out,
+      "pr-green",
+      "CI or GitHub PR metadata suggests PR-green workflow",
+    )
+  }
+  if project_has_review_feedback_signals(harness, root) {
+    out = append_skill_evidence(
+      out,
+      "review-feedback",
+      "review metadata such as CODEOWNERS, PR templates, or contributing docs is present",
+    )
+  }
+  out = append_shell_skill_state(harness, out, root)
+  if has_package_manager {
+    out = append_skill_evidence(
+      out,
+      "package-manager",
+      "project fingerprint includes package-manager signals",
+    )
+  }
+  if has_ci {
+    out = append_skill_evidence(out, "ci", "project fingerprint includes CI signals")
+  }
+  if project_is_git_worktree(harness, root) {
+    out = append_skill_evidence(
+      out,
+      "git-worktree",
+      "the checkout .git file points at an external gitdir",
+    )
+  }
+  if project_has_monorepo_signals(harness, root) {
+    out = append_skill_evidence(out, "monorepo", "workspace or monorepo manifest files are present")
+  }
+  if has_docker {
+    out = append_skill_evidence(
+      out,
+      "docker",
+      "Dockerfile, compose, dockerignore, or devcontainer files are present",
+    )
+  }
+  if project_has_environment_signals(harness, root) {
+    out = append_skill_evidence(
+      out,
+      "environment",
+      "environment, secrets, or tool-version files are present",
+    )
+  }
+  if project_has_dependency_signals(harness, root) {
+    out = append_skill_evidence(
+      out,
+      "dependency",
+      "lockfiles or dependency automation config are present",
+    )
+  }
+  if project_has_long_running_command_signals(
+    harness,
+    root,
+    has_package_manager,
+    has_ci,
+    has_docker,
+  ) {
+    out = append_skill_evidence(
+      out,
+      "long-running",
+      "build, test, CI, Docker, or command-runner files imply long-running commands",
+    )
+  }
+  if project_has_remote_environment_signals(harness, root) || has_active_ssh_session(harness.env) {
+    out = append_skill_evidence(
+      out,
+      "remote-environment",
+      "remote host, runner, deploy, SSH, or shared-environment signals are present",
+    )
+  }
+  return out
+}
+
+/**
+ * Add the skills the task-intent classifier selected.
+ *
+ * These arrive as bundled skill ids, not detector tags, because the classifier
+ * chooses from the registry's own catalog. A tag-shaped row would have to be
+ * invented for each one, which is the phrase table this replaced.
+ */
+fn append_task_intent_skill_state(harness: Harness, state: dict, intent_skill_ids: list) -> dict {
+  let out = state ?? detector_state()
+  for name in intent_skill_ids ?? [] {
+    const id = to_string(name ?? "").trim()
+    guard id && skill_find(merged_skill_registry(harness), id) != nil else {
+      continue
+    }
+    out = out
+      + {
+        names: append_unique_skill_name(out?.names ?? [], id),
+        reasons: add_skill_reason(
+          out?.reasons ?? {},
+          id,
+          "the task-intent classifier selected this skill for the current task",
+        ),
+      }
+  }
+  return out
+}
+
+// The bootstrap card and runtime tool surface consume the same detection report
+// in one turn. Caching is opt-in and bracketed by the live turn owner so direct
+// callers and later turns always observe current workspace state.
+let _detection_cache_enabled: bool = false
+
+let _detection_cache_key: string = ""
+
+let _detection_cache_report: dict = {}
+
+pub fn begin_active_skill_detection_turn() -> nil {
+  _detection_cache_enabled = true
+  _detection_cache_key = ""
+  _detection_cache_report = {}
+  return nil
+}
+
+pub fn end_active_skill_detection_turn() -> nil {
+  _detection_cache_enabled = false
+  _detection_cache_key = ""
+  _detection_cache_report = {}
+  return nil
+}
+
+fn detection_cache_key(root: string, fingerprint: unknown, intent_skill_ids: list) -> string {
+  guard _detection_cache_enabled && type_of(fingerprint) == "dict" else {
+    return ""
+  }
+  return sha256(
+    json_stringify({root: root, fingerprint: fingerprint, intent_skill_ids: intent_skill_ids}),
+  )
+}
+
+/**
+ * Walk `project_fingerprint(project_root)` and return the bundled skill names
+ * plus redacted activation evidence. Adds environment and operations cards for
+ * shell dialects, lockfile/package-manager workflows, CI config, and linked Git
+ * worktrees. Evidence is for reports/diagnostics, not the system prompt.
+ *
+ * Harn-language guidance is not vendored as a Burin-side skill; the
+ * canonical Harn skills (harn-language / harn-orchestration /
+ * harn-diagnostics / harn-providers / harn-tracing / harn-testing /
+ * harn-agent) ship embedded in the bundled `harn` binary and are
+ * surfaced via `harn skill list` / `harn skill get`.
+ */
+@complexity(allow)
+pub fn detect_active_skill_report(
+  harness: Harness,
+  project_root: string,
+  precomputed_fingerprint: unknown = nil,
+  intent_skill_ids: list = [],
+) -> dict {
+  const root = (project_root ?? "").trim()
+  const resolved = root ? root : "."
+  const cache_key = detection_cache_key(resolved, precomputed_fingerprint, intent_skill_ids ?? [])
+  if cache_key && cache_key == _detection_cache_key {
+    return _detection_cache_report
+  }
+  // Callers that already hold a fingerprint (e.g. the agent loop, which
+  // also feeds it to the context-profile resolver) pass it in so the tree
+  // is scanned once per turn instead of once per consumer.
+  const fingerprint = if type_of(precomputed_fingerprint) == "dict" {
+    precomputed_fingerprint
+  } else {
+    try {
+      harness.project.fingerprint(resolved)
+    } catch {
+      {}
+    }
+  }
+  let state = detector_state()
+  // A polyglot repository's fingerprint lists every language it contains, so
+  // an unconditional card per fingerprint language pays for every language
+  // the project has ever touched on every turn, whatever the task is about.
+  // lane-context-III measured this on a real served prompt: a "write one
+  // Swift file" task in this repository still carried seven unrelated
+  // language cards (bash, rust, typescript, python, scala, zig, c) for one
+  // useful one. `task_named_language_ids` is the same task-scoped signal
+  // `agent_context_profile` already uses to gate the eager `lang_authoring`
+  // body (bc#7931) -- the identical defect class, fixed at its owning
+  // detector instead of only at the body it also gates. Only narrows: a task
+  // that names no language keeps today's fingerprint-only behavior, so an
+  // ambiguous task never loses guidance it might need.
+  const task_named_languages = language_ids_from_skill_names(intent_skill_ids)
+  const task_scopes_languages = len(task_named_languages ?? []) > 0
+  for language in fingerprint?.languages ?? [] {
+    const tag = (language ?? "").trim().lower()
+    if tag && (!task_scopes_languages || task_named_languages.contains(tag)) {
+      state = append_skill_evidence(state, tag, "project fingerprint languages include `${tag}`")
+    }
+  }
+  if (fingerprint?.vcs ?? "").trim().lower() == "git" {
+    state = append_skill_evidence(state, "git", "project fingerprint reports git VCS")
+  }
+  state = append_environment_skill_state(harness, state, resolved, fingerprint)
+  state = append_task_intent_skill_state(harness, state, intent_skill_ids)
+  const report = {
+    schema_version: 1,
+    kind: "active_skill_detection",
+    project_root: resolved,
+    names: state?.names ?? [],
+    reasons: state?.reasons ?? {},
+  }
+  if cache_key {
+    _detection_cache_key = cache_key
+    _detection_cache_report = report
+  }
+  return report
+}
+
+/**
+ * Walk `project_fingerprint(project_root)` and return the bundled skill names
+ * that match, preserving the activation order used by prompt cards and runtime
+ * skill selection.
+ */
+pub fn detect_active_skill_names(
+  harness: Harness,
+  project_root: string,
+  precomputed_fingerprint: unknown = nil,
+  intent_skill_ids: list = [],
+) -> list {
+  return detect_active_skill_report(
+    harness,
+    project_root,
+    precomputed_fingerprint,
+    intent_skill_ids,
+  )?.names
+    ?? []
+}
+
+// One log line per VM run when the bundled merge publishes skills, so the
+// ACP shipping path is named as a merge rather than as a degraded fallback
+// (#6658). The merge itself runs on every call; only the log is gated.
+let _bundled_backfill_logged: bool = false
+
+/**
+ * Merge Harn's startup-discovered skill registry (Burin-bundled SKILL.md
+ * files under `lib/skills/`) with the IDE-host catalog
+ * (`host.project.skills`). Both are dict-shaped `skill_registry`
+ * instances; Harn's `agent_loop({skills: ...})` accepts the merged form
+ * unchanged and the runtime `load_skill` tool resolves names against it.
+ */
+fn merged_skill_registry_with_host_registry(harness: Harness, host_registry: dict) -> dict {
+  let registry = runtime_skill_registry()
+  // ACP embeddings never bind Harn's ambient `skills` global, so the
+  // bundled cards are published by this merge rather than by
+  // harn-runtime.toml `[skills]` paths (#2119, #6658). Ambient, host, and
+  // user entries with the same name still win (host below overwrites;
+  // bundled only fills gaps). A full-count merge is the healthy ACP path,
+  // not a degraded fallback.
+  let backfilled: int = 0
+  for entry in skill_list(bundled_skill_registry(harness)) {
+    const name = entry?.name ?? ""
+    guard name else {
+      continue
+    }
+    if !skill_find(registry, name) {
+      registry = skill_define(registry, name, entry)
+      backfilled = backfilled + 1
+    }
+  }
+  if backfilled > 0 && !_bundled_backfill_logged {
+    _bundled_backfill_logged = true
+    harness.obs.log_info(
+      "SKILL_MERGE: published ${backfilled} bundled skill(s) from pipelines/lib/skills (ACP embeddings do not bind an ambient skills registry; this merge is the shipping path)",
+    )
+  }
+  for entry in skill_list(host_registry) {
+    const name = entry?.name ?? ""
+    guard name else {
+      continue
+    }
+    registry = skill_define(registry, name, entry)
+  }
+  return registry
+}
+
+pub fn merged_skill_registry(harness: Harness) -> dict {
+  return merged_skill_registry_with_host_registry(harness, skill_registry_from_host())
+}
+
+pub fn merged_skill_registry_from_host_entries(harness: Harness, entries: list) -> dict {
+  return merged_skill_registry_with_host_registry(harness, skill_registry_from_entries(entries))
+}
+
+/**
+ * Filter `registry` down to the entries matching `names`. The result is
+ * a fresh `skill_registry` dict (so callers can pass it to
+ * `skills_catalog_entries` / `render_always_on_catalog` without
+ * polluting the parent surface). Names with no matching entry are
+ * dropped silently.
+ */
+pub fn select_skills_by_name(registry: dict, names: list) -> dict {
+  let selected = skill_registry()
+  for name in names ?? [] {
+    const entry = skill_find(registry, name ?? "")
+    if entry {
+      selected = skill_define(selected, name, entry)
+    }
+  }
+  return selected
+}
+
+/**
+ * Project-fingerprint-driven subset of `registry`. Combines
+ * `detect_active_skill_names` and `select_skills_by_name` for callers
+ * that need the live registry slice (e.g. injecting only active-skill
+ * tools into a tool surface).
+ */
+pub fn select_active_skills(
+  harness: Harness,
+  registry: dict,
+  project_root: string = "",
+  precomputed_fingerprint: unknown = nil,
+  intent_skill_ids: list = [],
+) -> dict {
+  const root = (project_root ?? "").trim()
+  const resolved = root ? root : host_project_root(harness)
+  const names = detect_active_skill_names(
+    harness,
+    resolved,
+    precomputed_fingerprint,
+    intent_skill_ids,
+  )
+  return select_skills_by_name(registry, names)
+}
+
+/**
+ * The bare names of every skill the IDE/TUI host catalog supplied
+ * (`host.project.skills` -> `.claude/skills`, `.burin/skills`,
+ * `.agents/skills`, OpenCode, …). These are the user/project-authored
+ * "external" skills — as opposed to Burin's bundled scaffolders and the
+ * Harn-runtime skills, which must not auto-surface as cards. The host
+ * catalog is already collapsed to one entry per name by precedence on the
+ * host side, so this set has no duplicates.
+ */
+fn skill_names_from_registry(registry: dict) -> list {
+  let names: list = []
+  for entry in skill_list(registry) {
+    const name = (entry?.name ?? "").trim()
+    if name && !names.contains(name) {
+      names = names + [name]
+    }
+  }
+  return names
+}
+
+fn host_skill_names() -> list {
+  return skill_names_from_registry(skill_registry_from_host())
+}
+
+/**
+ * Whether the skill `name` should surface as its own always-on external
+ * lazy card. A candidate must be host-supplied (`host_names`), not already
+ * a fingerprint language card (`language_names`), and not gated to explicit
+ * user invocation (`disable_model_invocation`, read from the full registry
+ * entry because `skills_catalog_entries` only projects name/description/
+ * when_to_use). Bodies are never rendered for these cards — the model
+ * promotes the full body on demand via `load_skill`.
+ */
+fn is_external_card_candidate(
+  registry: dict,
+  name: string,
+  host_names: list,
+  language_names: list,
+) -> bool {
+  const target = (name ?? "").trim()
+  guard target else {
+    return false
+  }
+  if !(host_names ?? []).contains(target) {
+    return false
+  }
+  if (language_names ?? []).contains(target) {
+    return false
+  }
+  const entry = skill_find(registry, target)
+  guard entry else {
+    return false
+  }
+  if entry?.disable_model_invocation ?? false {
+    return false
+  }
+  return true
+}
+
+@complexity(allow)
+pub fn skill_activation_report(
+  harness: Harness,
+  registry: dict,
+  project_root: string = "",
+  budget_tokens: int = DEFAULT_CARD_BUDGET_TOKENS,
+  host_names: list = [],
+  precomputed_fingerprint: unknown = nil,
+  intent_skill_ids: list = [],
+  include_external_skills: bool = true,
+) -> dict {
+  const root = (project_root ?? "").trim()
+  const resolved = root ? root : host_project_root(harness)
+  const detection = detect_active_skill_report(
+    harness,
+    resolved,
+    precomputed_fingerprint,
+    intent_skill_ids,
+  )
+  const names = detection?.names ?? []
+  // Fingerprint language cards first, then external host skills. Dedup by
+  // name (a fingerprint card already covers its language) so the registry's
+  // single-entry-per-name guarantee is preserved in the rendered block.
+  let language_entries: list = []
+  let seen: list = []
+  let missing_registry_names: list = []
+  for name in names {
+    const entry = skill_find(registry, name ?? "")
+    if entry && !seen.contains(name) {
+      seen = seen + [name]
+      language_entries = language_entries + [entry]
+    } else if !entry && name && !missing_registry_names.contains(name) {
+      missing_registry_names = missing_registry_names + [name]
+    }
+  }
+  let external_entries: list = []
+  let external_names: list = []
+  let suppressed_external_names: list = []
+  let suppressed_card_reasons: dict = {}
+  for entry in skills_catalog_entries(registry) ?? [] {
+    if !include_external_skills {
+      continue
+    }
+    const name = (entry?.name ?? "").trim()
+    guard name else {
+      continue
+    }
+    if is_external_card_candidate(registry, name, host_names, names) {
+      if !seen.contains(name) {
+        const external_entry = external_skill_card_entry_for_project(
+          harness,
+          resolved,
+          registry,
+          entry,
+          intent_skill_ids,
+        )
+        if external_entry?.card_suppressed ?? false {
+          seen = seen + [name]
+          suppressed_external_names = suppressed_external_names + [name]
+          suppressed_card_reasons = add_skill_reason(
+            suppressed_card_reasons,
+            name,
+            external_entry?.card_reason ?? "",
+          )
+        } else {
+          seen = seen + [name]
+          external_names = external_names + [name]
+          external_entries = external_entries + [external_entry]
+        }
+      }
+    }
+  }
+  const entries = language_entries + external_entries
+  const plan = render_card_blocks_plan(entries, budget_tokens)
+  const activation_reasons = detection?.reasons ?? {}
+  return {
+    schema_version: 1,
+    kind: "skill_activation_report",
+    project_root: resolved,
+    budget_tokens: budget_tokens,
+    detected_names: names,
+    activation_reasons: activation_reasons,
+    card_reasons: skill_card_reasons(entries, activation_reasons),
+    rendered_names: plan?.visible_names ?? [],
+    omitted_names: plan?.omitted_names ?? [],
+    external_names: external_names,
+    suppressed_external_names: suppressed_external_names,
+    missing_registry_names: missing_registry_names,
+    total_candidates: len(entries),
+    card_tokens: plan?.card_tokens ?? 0,
+    suppressed_card_reasons: suppressed_card_reasons,
+    cards: plan?.cards ?? "",
+  }
+}
+
+fn skill_activation_candidate_names(report: dict) -> list {
+  let names: list = []
+  for name in (report?.detected_names ?? []) + (report?.external_names ?? []) {
+    const skill_name = (name ?? "").trim()
+    if skill_name && !names.contains(skill_name) {
+      names = names + [skill_name]
+    }
+  }
+  return names
+}
+
+pub fn select_skills_for_activation_report(registry: dict, report: dict) -> dict {
+  return select_skills_by_name(registry, skill_activation_candidate_names(report))
+}
+
+fn skill_activation_state_reason(report: dict, name: string) -> string {
+  const card_reason = to_string((report?.card_reasons ?? {})[name] ?? "").trim()
+  if card_reason {
+    return card_reason
+  }
+  return to_string(((report?.activation_reasons ?? {})[name] ?? [])[0] ?? "").trim()
+}
+
+fn skill_activation_omission_reason(report: dict, name: string) -> string {
+  const suppressed_reason = to_string((report?.suppressed_card_reasons ?? {})[name] ?? "").trim()
+  if suppressed_reason {
+    return suppressed_reason
+  }
+  if (report?.missing_registry_names ?? []).contains(name) {
+    return "missing registry entry"
+  }
+  if (report?.omitted_names ?? []).contains(name) {
+    return "over card budget"
+  }
+  return ""
+}
+
+fn skill_activation_state_row(
+  name: string,
+  state: SkillActivationState,
+  shown: bool,
+  omitted: bool,
+  reason: string,
+  omission_reason: string,
+) -> SkillActivationStateRow {
+  const base = {
+    name: name,
+    state: state,
+    eligible: true,
+    shown: shown,
+    omitted: omitted,
+    loaded: false,
+  }
+  if reason && omission_reason {
+    return base + {reason: reason, omission_reason: omission_reason}
+  }
+  if reason {
+    return base + {reason: reason}
+  }
+  if omission_reason {
+    return base + {omission_reason: omission_reason}
+  }
+  return base
+}
+
+pub fn skill_activation_state_rows(report: dict) -> list<SkillActivationStateRow> {
+  const rendered = skill_activation_string_list(report.rendered_names)
+  const omitted = skill_activation_string_list(report.omitted_names)
+  const detected = skill_activation_string_list(report.detected_names)
+  const external = skill_activation_string_list(report.external_names)
+  const suppressed = skill_activation_string_list(report.suppressed_external_names)
+  const missing = skill_activation_string_list(report.missing_registry_names)
+  let names: list<string> = []
+  for name in detected + external + rendered + omitted + suppressed + missing {
+    const skill_name = to_string(name ?? "").trim()
+    if skill_name && !names.contains(skill_name) {
+      names = names + [skill_name]
+    }
+  }
+  let rows: list<SkillActivationStateRow> = []
+  for name in names {
+    const shown = rendered.contains(name)
+    const omitted_state = omitted.contains(name) || suppressed.contains(name)
+      || missing.contains(name)
+    const state: SkillActivationState = if shown {
+      "shown"
+    } else if omitted_state {
+      "omitted"
+    } else {
+      "eligible"
+    }
+    const reason = skill_activation_state_reason(report, name)
+    const omission_reason = skill_activation_omission_reason(report, name)
+    rows = rows
+      + [skill_activation_state_row(name, state, shown, omitted_state, reason, omission_reason)]
+  }
+  return rows
+}
+
+pub fn skill_activation_state_checkpoint(report: dict) -> SkillActivationStateCheckpoint {
+  return {
+    schema: "burin.skill_state.v1",
+    kind: "skill_state",
+    schema_version: 1,
+    source: "skill_activation_report",
+    states: skill_activation_state_rows(report),
+    rendered_names: skill_activation_string_list(report.rendered_names),
+    omitted_names: skill_activation_string_list(report.omitted_names),
+    detected_names: skill_activation_string_list(report.detected_names),
+    external_names: skill_activation_string_list(report.external_names),
+    suppressed_external_names: skill_activation_string_list(report.suppressed_external_names),
+    missing_registry_names: skill_activation_string_list(report.missing_registry_names),
+  }
+}
+
+pub fn active_skill_selection_for_project(
+  harness: Harness,
+  project_root: string = "",
+  precomputed_fingerprint: unknown = nil,
+  intent_skill_ids: list = [],
+  options: dict = {},
+) -> dict {
+  const root = (project_root ?? "").trim()
+  const resolved = root ? root : host_project_root(harness)
+  const host_registry = skill_registry_from_host()
+  const registry = merged_skill_registry_with_host_registry(harness, host_registry)
+  const report = skill_activation_report(
+    harness,
+    registry,
+    resolved,
+    DEFAULT_CARD_BUDGET_TOKENS,
+    skill_names_from_registry(host_registry),
+    precomputed_fingerprint,
+    intent_skill_ids,
+    options?.include_external_skills ?? true,
+  )
+  return {
+    selection: select_skills_for_activation_report(registry, report),
+    report: report,
+    checkpoint: skill_activation_state_checkpoint(report),
+  }
+}
+
+/**
+ * Runtime registry slice for agent loops. This is intentionally driven by the
+ * same activation report that renders prompt cards, so a project/user skill
+ * advertised as a lazy external card is also resolvable by `load_skill`.
+ */
+pub fn select_active_skills_for_project(
+  harness: Harness,
+  project_root: string = "",
+  precomputed_fingerprint: unknown = nil,
+  intent_skill_ids: list = [],
+  options: dict = {},
+) -> dict {
+  return active_skill_selection_for_project(
+    harness,
+    project_root,
+    precomputed_fingerprint,
+    intent_skill_ids,
+    options,
+  )?.selection
+    ?? {skills: []}
+}
+
+pub fn render_active_skill_cards(
+  harness: Harness,
+  registry: dict,
+  project_root: string = "",
+  budget_tokens: int = DEFAULT_CARD_BUDGET_TOKENS,
+  host_names: list = [],
+  precomputed_fingerprint: unknown = nil,
+  intent_skill_ids: list = [],
+  include_external_skills: bool = true,
+) -> string {
+  const report = skill_activation_report(
+    harness,
+    registry,
+    project_root,
+    budget_tokens,
+    host_names,
+    precomputed_fingerprint,
+    intent_skill_ids,
+    include_external_skills,
+  )
+  return to_string(report?.cards ?? "")
+}
+
+/**
+ * Convenience wrapper: render the active-skill card block against the
+ * merged runtime + host registry. Used by the unified-loop bootstrap.
+ * Surfaces both fingerprint
+ * language cards and external host-supplied skills as lazy cards.
+ */
+pub fn render_active_skill_cards_for_project(
+  harness: Harness,
+  project_root: string = "",
+  precomputed_fingerprint: unknown = nil,
+  intent_skill_ids: list = [],
+) -> string {
+  return render_active_skill_cards(
+    harness,
+    merged_skill_registry(harness),
+    project_root,
+    DEFAULT_CARD_BUDGET_TOKENS,
+    host_skill_names(),
+    precomputed_fingerprint,
+    intent_skill_ids,
+  )
+}
+
+/**
+ * The rendered card block together with the one fact a reader cannot recover
+ * from it: whether the activation report had any candidate to render at all.
+ *
+ * An empty block means two different things. A project the registry offers no
+ * skill for had NOTHING to render, and that is the mechanism working. A project
+ * with candidates whose cards all came back empty DROPPED them, and that is a
+ * defect. The rendered string is identical in both cases, so the count has to
+ * travel beside it.
+ */
+pub struct ActiveSkillCardsResult {
+  rendered: string
+  candidate_count: int
+}
+
+/**
+ * Render the same activation report under a profile-owned prompt budget and
+ * catalog scope, and report how many candidates it had. The runtime selection
+ * uses the same options so a card never advertises a skill that the loop
+ * cannot load.
+ */
+pub fn render_active_skill_cards_result_with_options(
+  harness: Harness,
+  project_root: string = "",
+  precomputed_fingerprint: unknown = nil,
+  intent_skill_ids: list = [],
+  options: dict = {},
+) -> ActiveSkillCardsResult {
+  const report = skill_activation_report(
+    harness,
+    merged_skill_registry(harness),
+    project_root,
+    to_int(options?.budget_tokens) ?? DEFAULT_CARD_BUDGET_TOKENS,
+    host_skill_names(),
+    precomputed_fingerprint,
+    intent_skill_ids,
+    options?.include_external_skills ?? true,
+  )
+  return ActiveSkillCardsResult {
+    rendered: to_string(report?.cards ?? ""),
+    candidate_count: to_int(report?.total_candidates) ?? 0,
+  }
+}
+
+pub fn skill_activation_report_for_project(
+  harness: Harness,
+  project_root: string = "",
+  precomputed_fingerprint: unknown = nil,
+  host_entries: unknown = nil,
+  intent_skill_ids: list = [],
+) -> dict {
+  if type_of(host_entries) == "list" {
+    const host_registry = skill_registry_from_entries(host_entries)
+    return skill_activation_report(
+      harness,
+      merged_skill_registry_with_host_registry(harness, host_registry),
+      project_root,
+      DEFAULT_CARD_BUDGET_TOKENS,
+      skill_names_from_registry(host_registry),
+      precomputed_fingerprint,
+      intent_skill_ids,
+    )
+  }
+  return skill_activation_report(
+    harness,
+    merged_skill_registry(harness),
+    project_root,
+    DEFAULT_CARD_BUDGET_TOKENS,
+    host_skill_names(),
+    precomputed_fingerprint,
+    intent_skill_ids,
+  )
+}

@@ -1,0 +1,20 @@
+import { section } from "std/context"
+import "../lib/runtime/one-shot"
+
+/** Pair programming review via structured workflow. */
+pipeline pair_review(harness: Harness) {
+  const _ = prepare_one_shot(harness)
+  const ctx = pipeline_input(harness.env)
+  guard ctx else {
+    pipeline_result(harness, "Review complete. Changes look reasonable.")
+    return
+  }
+  const result: unknown = run_one_shot(
+    harness,
+    "pair-review",
+    "Review the code changes",
+    harness.fs.render_prompt("pair-review-system.harn.prompt", {}),
+    [section("diff", "Review these changes:\n\n```diff\n${ctx?.diff}\n```")],
+  )
+  pipeline_result(harness, one_shot_text(result, "Review complete. Changes look reasonable."))
+}

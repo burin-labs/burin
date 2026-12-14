@@ -1,0 +1,75 @@
+import { with_capability_fixtures } from "std/testing"
+import { format_diagnostics } from "../../pipelines/lib/host/look"
+import { normalize_lsp_diagnostics } from "../../pipelines/lib/host/lsp"
+
+/** The owner rejects contradicted availability/count projections. */
+pipeline test_lsp_diagnostics_normalizer_rejects_crossed_authority(harness: Harness) {
+  assert(
+    normalize_lsp_diagnostics(
+      {
+        available: true,
+        diagnostics: [
+          {line: 3, severity: 1, severity_label: "ERROR", message: "Undefined name `multiply`"},
+        ],
+        error_count: 0,
+        warning_count: 0,
+      },
+    )
+      == {available: false, diagnostics: [], error_count: 0, warning_count: 0},
+    "a displayed ERROR cannot be hidden behind error_count: 0",
+  )
+}
+
+/** Older injected host fixtures normalize once before consumers see the record. */
+pipeline test_lsp_diagnostics_normalizer_projects_legacy_fixture_spelling(harness: Harness) {
+  assert(
+    normalize_lsp_diagnostics(
+      {
+        available: true,
+        diagnostics: [
+          {line: 7, severity_label: "error", message: "cannot find symbol"},
+          {line: 9, severity_label: "warning", message: "unused value"},
+        ],
+        error_count: 3,
+      },
+    )
+      == {
+        available: true,
+        diagnostics: [
+          {line: 7, severity: 1, severity_label: "ERROR", message: "cannot find symbol"},
+          {line: 9, severity: 2, severity_label: "WARNING", message: "unused value"},
+        ],
+        error_count: 3,
+        warning_count: 1,
+      },
+    "legacy fixtures normalize only through the LSP owner before strict validation",
+  )
+}
+
+/** Typed diagnostic fields reach the public look formatter without re-defaulting. */
+pipeline test_look_diagnostics_formats_typed_lsp_result(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "lsp",
+        method: "diagnostics",
+        unregistered_ok: true,
+        result: {
+          available: true,
+          diagnostics: [
+            {line: 12, severity: 1, severity_label: "ERROR", message: "cannot find symbol"},
+          ],
+          error_count: 1,
+          warning_count: 0,
+        },
+        when: {path: "src/widget.ts"},
+      },
+    ],
+    { _ ->
+      const formatted = format_diagnostics("src/widget.ts")
+      assert(formatted.contains("1 error(s), 0 warning(s)"), formatted)
+      assert(formatted.contains("L12 ERROR: cannot find symbol"), formatted)
+    },
+  )
+}

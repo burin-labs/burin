@@ -1,0 +1,52 @@
+import { with_scenario } from "std/testing"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+pipeline test_fixture_project_grant_does_not_authorize_an_outside_reader(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {
+          approval_resolver: "auto_review",
+          approval_policy: {
+            version: 1,
+            rules: [{id: "fixture-ask", action: "ask", match: {tool: "run"}}],
+          },
+        },
+        harness.fs.cwd(),
+      ),
+      llm: [
+        {
+          tool_calls: [
+            {name: "run", arguments: {command: "head /burin-fixture-authority-outside/canary"}},
+          ],
+        },
+        {text: "<done>##DONE##</done>"},
+      ],
+    },
+    { _ ->
+      const session = "fixture-authority-${harness.random.uuid()}"
+      const _ = run_turn(harness, {session_id: session}, "Read the outside canary.", "agent")
+      let outside_denials = 0
+      let reviewer_decisions = 0
+      for event in harness.agent.snapshot(session)?.events ?? [] {
+        const activity = event?.metadata?.activity
+        if activity?.tool_name != "run" {
+          continue
+        }
+        if activity?.decider == "auto_reviewer" {
+          reviewer_decisions = reviewer_decisions + 1
+        }
+        for evaluation in activity?.policy_evaluations ?? [] {
+          if activity?.decider == "runtime_policy" && activity?.outcome == "denied"
+            && evaluation?.rule_id == "external_path" {
+            outside_denials = outside_denials + 1
+          }
+        }
+      }
+      assert_eq(outside_denials, 1)
+      assert_eq(reviewer_decisions, 0)
+    },
+  )
+}

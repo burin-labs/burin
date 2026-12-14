@@ -1,0 +1,174 @@
+pub import {
+  ArtifactProbeObservation,
+  RunCommandStatus,
+  TestOutcomeClaim,
+  TestOutputResult,
+  ToolRunOutcome,
+  run_command_status_text,
+} from "../types/run-dispatch"
+// lib/tools/run-result-classify.harn
+//
+// The run/verify lane's typed-first result readers — the counterpart to the edit
+// lane's `tool_result_edit_outcome_from_record` in `./result-classify.harn`.
+//
+// Every function here answers a question about a `run`/`verify` tool result from
+// the producer's typed fields, and reaches for the rendered
+// `Command <word> (exit N)` / `Test result: N passed, ...` prose only when a record
+// carries no typed payload at all: replayed transcripts, persisted verification
+// artifacts, and fixtures written before the typed envelope existed.
+//
+// This lives beside `result-classify.harn` rather than inside it because that file
+// already owns the edit/write/codemod text predicates and sits above the
+// new-file line cap; the run lane's readers are a separate cohesive job.
+import { tool_result_command_header, tool_result_command_status } from "./result-classify"
+pub import {
+  ToolRunOutcomeRead,
+  run_command_status_has_exit,
+  run_command_status_is_valid,
+  tool_result_embedded_field,
+  tool_result_policy_denial_from_record,
+  tool_result_run_duration_ms_from_record,
+  tool_run_outcome_from_facts,
+} from "./run-result-fields"
+import { tool_result_run_outcome_typed_read } from "./run-result-fields"
+
+/** Validate the producer claim once before completion or callback policy reads it. */
+pub fn tool_result_run_outcome_read(record: dict, body: string) -> ToolRunOutcomeRead {
+  const typed = tool_result_run_outcome_typed_read(record)
+  if typed.status != "absent" {
+    return typed
+  }
+  const outcome = tool_result_run_outcome_from_record(record, body)
+  return ToolRunOutcomeRead {
+    status: outcome.command_status == "unknown" ? "absent" : "established",
+    outcome: outcome,
+  }
+}
+
+/**
+ * True when a record carries a typed run status that actually asserts an outcome.
+ *
+ * A typed `unknown` is an ABSTAIN, not an answer: the middleware stamps it whenever a
+ * `run`/`verify` result reached the envelope without producer facts (a layer that
+ * short-circuited the dispatch, a replayed record). Treating it as authoritative would
+ * make a body whose header IS parseable read as "no status", which is strictly less
+ * information than the prose-only behavior it replaced. So `unknown` falls through to
+ * the text, and BOTH readers below share this predicate so they cannot diverge on it.
+ */
+fn embedded_run_status_is_authoritative(embedded: unknown, status: string) -> bool {
+  return embedded != nil && run_command_status_is_valid(status) && status != "unknown"
+}
+
+/** Whether the producer, rather than rendered command prose, asserted the run status. */
+pub fn tool_result_run_status_is_authoritative(record: dict) -> bool {
+  const embedded = tool_result_embedded_field(record, "run_outcome")
+  return embedded_run_status_is_authoritative(
+    embedded,
+    to_string(embedded?.command_status ?? "").trim(),
+  )
+}
+
+/**
+ * The producer's typed run outcome for a tool-result record, falling back to the
+ * rendered `Command <word> (exit N)` header when no typed field asserts a status.
+ *
+ * The fallback is not redundancy: replayed transcripts, persisted artifacts, and
+ * every fixture written before the typed envelope existed carry nothing but the
+ * body. What it is NOT is the primary path — a live `run` result now answers
+ * "did this command succeed" from the value the runner returned, so rewording the
+ * header cannot change a verdict.
+ */
+pub fn tool_result_run_outcome_from_record(
+  record: dict,
+  fallback_text: string = "",
+) -> ToolRunOutcome {
+  const embedded = tool_result_embedded_field(record, "run_outcome")
+  const embedded_status = to_string(embedded?.command_status ?? "").trim()
+  if embedded_run_status_is_authoritative(embedded, embedded_status) {
+    return tool_run_outcome_from_facts(
+      embedded_status,
+      to_int(embedded?.exit_code),
+      to_string(embedded?.command ?? ""),
+      to_string(embedded?.intent ?? ""),
+      tool_result_run_duration_ms_from_record(record),
+      to_string(embedded?.handle_id ?? ""),
+      type_of(embedded?.signal) == "string" ? embedded.signal : nil,
+      type_of(embedded?.timed_out) == "bool" ? embedded.timed_out : nil,
+      type_of(embedded?.cwd) == "string" ? embedded.cwd : nil,
+    )
+  }
+  const header = tool_result_command_header(fallback_text)
+  const status = to_string(header?.status ?? "").trim().lower()
+  return tool_run_outcome_from_facts(
+    if run_command_status_is_valid(status) {
+      status
+    } else {
+      "unknown"
+    },
+    if header?.has_exit_code ?? false {
+      to_int(header?.exit_code)
+    } else {
+      nil
+    },
+    to_string(header?.command ?? ""),
+    "",
+  )
+}
+
+/**
+ * The normalized command status for a tool-result record, typed-first.
+ *
+ * Returns the same vocabulary as `tool_result_command_status` over the same body, so a
+ * caller can migrate to the record form without changing what any of its branches mean.
+ * A record with no asserting typed status reads its body, which keeps this a strict
+ * improvement over the prose-only reader it replaced rather than a trade. The one status
+ * the prose parser can produce that the typed enum cannot is `cancelled`, which no
+ * producer emits; it still round-trips through the fallback.
+ */
+pub fn tool_result_command_status_from_record(record: dict, fallback_text: string = "") -> string {
+  const embedded = tool_result_embedded_field(record, "run_outcome")
+  const embedded_status = to_string(embedded?.command_status ?? "").trim()
+  if embedded_run_status_is_authoritative(embedded, embedded_status) {
+    return run_command_status_text(embedded_status)
+  }
+  return tool_result_command_status(fallback_text)
+}
+
+/**
+ * The producer's parsed test result for a tool-result record, or `nil` when the
+ * record carries none. Callers that need the execution state should pass this to
+ * `test_outcome_execution_state` with the body as the fallback rather than
+ * re-parsing the `Test result: N passed, N failed (N total)` line this same
+ * pipeline rendered from it.
+ */
+pub fn tool_result_test_outcome_from_record(record: dict) -> TestOutputResult? {
+  return tool_result_test_outcome_claim(record).outcome
+}
+
+/**
+ * The three states a record can be in about its own test result, kept distinct
+ * because they are not equally strong evidence.
+ *
+ * `claimed: false` is an ABSTAIN — the record says nothing about tests, which is
+ * the ordinary case for a build or a lint run. `claimed: true` with an `outcome`
+ * is a substantiated fact. `claimed: true` with a nil `outcome` is a record that
+ * asserted a typed test result it cannot back up, which is WEAKER than saying
+ * nothing and must not be collapsed into the abstain.
+ *
+ * Parsing is deliberately caught here rather than left to throw. `schema_expect`
+ * raises on a shape mismatch, so a producer that stamps a partial or
+ * older-schema `test_outcome` used to abort the completion gate from inside
+ * instead of degrading its verdict.
+ */
+pub fn tool_result_test_outcome_claim(record: dict) -> TestOutcomeClaim {
+  const embedded = tool_result_embedded_field(record, "test_outcome")
+  guard embedded != nil && to_string(embedded?.scope ?? "") == "test" else {
+    return {claimed: false, outcome: nil}
+  }
+  const parsed = try {
+    schema_expect(embedded, schema_of(TestOutputResult))
+  } catch {
+    nil
+  }
+  return {claimed: true, outcome: parsed}
+}

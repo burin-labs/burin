@@ -1,0 +1,25 @@
+import { with_llm_mocks } from "std/testing"
+import { install_llm_mock_fixture_text } from "../../pipelines/lib/runtime/llm-mock-fixtures"
+
+pipeline test_install_llm_mock_fixture_text_enqueues_jsonl_rows(harness: Harness, task: any) {
+  // Push a fresh LLM mock scope; the body's `install_llm_mock_fixture_text`
+  // call seeds the responses inside that scope, and `with_llm_mocks` pops
+  // it on exit so any leftover queued responses can't leak into the next
+  // test.
+  with_llm_mocks(
+    harness.llm,
+    [],
+    { _ ->
+      const fixture =
+        "{\"text\":\"first reply\",\"tool_calls\":[{\"name\":\"look\",\"args\":{\"file\":\"src/calc/calc.py\"}}]}\n\n{\"text\":\"second reply\"}\n"
+      const installed = install_llm_mock_fixture_text(pick(harness, ["obs", "llm"]), fixture)
+      assert(installed == 2, "fixture loader should enqueue exactly 2 JSONL rows; got ${installed}")
+      const first = harness.llm.call("first", nil, {provider: "mock"})
+      assert(first.text == "first reply", "first queued response should preserve text")
+      assert(len(first.tool_calls ?? []) == 1, "first queued response should preserve tool calls")
+      assert(first.tool_calls[0]?.name == "look", "tool call name should round-trip")
+      const second = harness.llm.call("second", nil, {provider: "mock"})
+      assert(second.text == "second reply", "second queued response should preserve FIFO order")
+    },
+  )
+}

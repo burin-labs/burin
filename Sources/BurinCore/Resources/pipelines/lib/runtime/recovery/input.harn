@@ -1,0 +1,89 @@
+import { AgentCompletionSignal } from "std/agent/completion_signal"
+import { turn_observed_tool_names } from "../workflow/turn-inspection"
+import { TurnKind } from "./model"
+import { StopRules, stop_policy_routing, stop_policy_variant } from "./rules"
+
+/** The callback fields used by the recovery rules. Tool results come from Harn. */
+pub type TurnInput = {
+  session_id?: string,
+  session?: string | {id?: string},
+  turn?: {session_id?: string, iteration?: int},
+  iteration?: int,
+  text?: string,
+  visible_text?: string,
+  raw_text?: string,
+  last_assistant_text?: string,
+  parsed_done_marker?: string?,
+  completion_signal?: AgentCompletionSignal,
+  has_tool_calls?: bool,
+  tool_names?: list<string>,
+  tool_results?: list<dict>,
+  tool_count?: int,
+  successful_tool_names?: list<string>,
+  rejected_tool_names?: list<string>,
+  session_successful_tools?: list<string>,
+  active_tool_names?: list<string>,
+  available_tool_names?: list<string>,
+  claimable_tool_names?: list<string>,
+  session_has_edit?: bool,
+  session_tool_call_count?: int,
+  tool_call_count?: int,
+  consecutive_single_tool_turns?: int,
+  provider?: string,
+  model?: string,
+  tool_format?: string,
+  selected_provider?: string,
+  selected_model?: string,
+  selected_tool_format?: string,
+  final_status?: string,
+  status?: string,
+  stop_reason?: string,
+  reason?: string,
+  terminal?: bool,
+  budget_exhausted?: bool,
+  spend_exhausted?: bool,
+  cost_budget_exhausted?: bool,
+  wall_clock_exhausted?: bool,
+  timeout_exhausted?: bool,
+  max_iterations?: int,
+  iteration_budget?: {max?: int},
+  prior_turn_claimed_for_repair?: bool,
+  prior_turn_next_tool_claim?: {tool_name?: string, source?: string},
+}
+
+/** A single read of the turn's identity, response, tools, and selected stop rules. */
+pub struct TurnFacts {
+  input: TurnInput
+  kind: TurnKind
+  session_id: string
+  iteration: int?
+  turn_count: int
+  raw_text: string
+  visible_text: string
+  tool_names: list<string>
+  rules: StopRules
+}
+
+pub fn read_turn_facts(harness: Harness, value: dict, kind: TurnKind) -> TurnFacts {
+  let input = schema_expect(value, schema_of(TurnInput))
+  const session_id = input.session_id ?? input.turn?.session_id
+    ?? (type_of(input.session) == "string" ? to_string(input.session) : to_string(
+      input.session?.id ?? "",
+    ))
+  const iteration = input.iteration ?? input.turn?.iteration
+  input.session_id = session_id.trim()
+  if iteration != nil {
+    input.iteration = iteration
+  }
+  return TurnFacts {
+    input: input,
+    kind: kind,
+    session_id: session_id.trim(),
+    iteration: iteration,
+    turn_count: (iteration ?? 0) + 1,
+    raw_text: input.raw_text ?? input.text ?? input.visible_text ?? input.last_assistant_text ?? "",
+    visible_text: (input.visible_text ?? input.text ?? input.last_assistant_text ?? "").trim(),
+    tool_names: turn_observed_tool_names(input),
+    rules: stop_policy_routing(stop_policy_variant(harness)),
+  }
+}

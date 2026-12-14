@@ -1,0 +1,15 @@
+// Compatibility shim: the shared verify-command implementation lives with the
+// runtime pipeline so eval grading and in-loop host verification use one path.
+pub import {
+  attribute_verify_clauses,
+  deliverables_from_verify_command,
+  harden_verify_command,
+  infra_skip_guard_verify_tools,
+  optional_pre_infra_skip_installer,
+  parse_verify_command,
+  parse_verify_command_with_options,
+  preserve_captured_output,
+  required_output_paths_from_verify_command,
+  shell_words,
+  verify_executable,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/runtime/verify-command"

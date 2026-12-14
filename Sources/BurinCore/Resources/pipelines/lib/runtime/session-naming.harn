@@ -1,0 +1,40 @@
+// lib/runtime/session-naming.harn
+//
+// One spelling of "this session has no name yet", for every pipeline that has
+// to render a session without one.
+//
+// Five spellings used to mean this across Burin ("New chat", "New
+// conversation", "Chat", "untitled", "Untitled"), spread over Swift, Rust, and
+// these pipelines, so "is this session named yet?" had a different answer
+// depending on which code path asked. The host twins are
+// `SessionTitleNaming` (Swift) and `burin_tui_util::session_title` (Rust);
+// all three write this string and all three still recognize the retired
+// spellings when reading a session saved by an older build.
+/** The one name a session carries before anything has named it. */
+pub const UNNAMED_SESSION: string = "New conversation"
+
+/** Spellings that used to mean "not named yet". Read-only; never write one. */
+const RETIRED_UNNAMED_SPELLINGS: list<string> = ["new chat", "new conversation", "chat", "untitled"]
+
+/** Whether `title` is a placeholder rather than a name that means something. */
+pub fn is_unnamed(title: any) -> bool {
+  const trimmed = to_string(title ?? "").trim()
+  guard trimmed else {
+    return true
+  }
+  return RETIRED_UNNAMED_SPELLINGS.contains(trimmed.lower())
+}
+
+/**
+ * The session's name, or the placeholder when it has none.
+ *
+ * Use at a render boundary that must show something. A consumer that can do
+ * better with no name at all should call `is_unnamed` and decide for itself.
+ */
+pub fn session_display_title(title: any) -> string {
+  const trimmed = to_string(title ?? "").trim()
+  if is_unnamed(trimmed) {
+    return UNNAMED_SESSION
+  }
+  return trimmed
+}

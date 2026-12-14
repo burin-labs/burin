@@ -1,0 +1,317 @@
+import { AgentToolLifecycleErrorCategory } from "std/agent/tool_lifecycle"
+import { HostVerifyFailedClause, NativeVerificationObservation } from "./host-verification"
+
+// lib/types/run-dispatch.harn
+//
+// The run/verify tool lane's typed shapes, and the ONE owner of the
+// command-status vocabulary.
+//
+// Before this module the `run` handler held `result.status` / `result.exit_code`
+// as typed values, spent them on a rendered `Command <word> (exit N)` header,
+// and every verdict boundary downstream prefix-matched that English back into a
+// status. `run_command_status_from_result` is now the only place that decides
+// what a runner envelope's status IS, and `run_command_status_word` is the only
+// place that decides how it READS — so the header is a projection of the typed
+// value instead of a parallel encoding of it.
+//
+// This module has no host imports: `lib/host/output.harn` (the renderer),
+// `lib/host/tools.harn` (the producer), and `lib/tools/result-classify.harn` (the
+// classifier seam) all depend on it. Only the shared lifecycle type is imported.
+/**
+ * Terminal or in-flight status of one command-runner dispatch.
+ *
+ * `unknown` means no command status is available at all — a dispatch that was
+ * rejected before it spawned, or a legacy body with no header. It is an ABSTAIN,
+ * never a failure, and projects to `""` on the flat envelope so typed readers
+ * agree with the historical prose parser.
+ */
+pub type RunCommandStatus = "unknown" \
+  | "succeeded" \
+  | "failed" \
+  | "timed_out" \
+  | "spawn_failed" \
+  | "blocked" \
+  | "consent_denied" \
+  | "killed" \
+  | "running"
+
+/**
+ * Whether a dispatched command ended red: it ran and failed, timed out, was
+ * killed, or could not spawn. `blocked` and `consent_denied` never dispatched,
+ * and `unknown` abstains, so none of them is a red result.
+ */
+pub fn run_command_status_is_terminal_failure(status: string) -> bool {
+  return ["failed", "timed_out", "killed", "spawn_failed"].contains(status)
+}
+
+/**
+ * Whether a test command's own output proves that any test executed.
+ *
+ * `zero` and `unproven` are the two ways an exit-0 test command can fail to be
+ * verification evidence; `unknown` means the body was never parseable as test
+ * output at all, which is weaker than either and makes no non-authority claim.
+ */
+pub type TestExecutionState = "executed" | "zero" | "unproven" | "unknown"
+
+/**
+ * Verdict of one parsed test run.
+ *
+ * `did_not_run` is the third variant that kills the magic-string chain: the
+ * "this command executed nothing" fact used to be smuggled through a sentinel
+ * `failures[0].name`, rendered into prose, and regex-matched back out. A run
+ * that did not execute is neither a pass nor a test failure, and now says so.
+ */
+pub type TestOutputStatus = "passed" | "failed" | "did_not_run"
+
+pub type TestOutputFailure = {name: string, classname: string, message: string}
+
+pub type TestOutputResult = {
+  total: int,
+  passed: int,
+  failed: int,
+  skipped: int,
+  errors: int,
+  time: string?,
+  failures: list<TestOutputFailure>,
+  status: TestOutputStatus,
+  execution: TestExecutionState,
+  scope: string,
+}
+
+/**
+ * What a tool-result record says about its own test run.
+ *
+ * `claimed` is whether the record asserted a typed test result at all; `outcome`
+ * is that result once it parses. A claim that does not parse keeps
+ * `claimed: true` with a nil `outcome` so callers can tell "said nothing" apart
+ * from "said something it cannot substantiate".
+ */
+pub type TestOutcomeClaim = {claimed: bool, outcome: TestOutputResult?}
+
+/** A direct-file test that executed, not a path merely mentioned in command output. */
+pub type ArtifactProbeObservation = {
+  schema: "burin.artifact_probe_observation.v1",
+  path: string,
+  evidence: "direct_file_test",
+}
+
+/** Producer-owned command facts, preserved instead of rendered and re-parsed. */
+pub type ToolRunOutcome = {
+  schema: "burin.tool_run_outcome.v1",
+  command_status: RunCommandStatus,
+  exit_code: int?,
+  command: string,
+  /** Working directory supplied to the command runner; absent on older records. */
+  cwd?: string,
+  /** Correlates a background start with its terminal poll without parsing labels. */
+  handle_id?: string,
+  intent: string,
+  /** Runner-measured wall time. Nil means the command never ran or an old record omitted it. */
+  duration_ms: int?,
+  /** Absent means the producer or an older record supplied no measurement. */
+  signal?: string,
+  timed_out?: bool,
+}
+
+/**
+ * WHY a tool refusal happened, stated as a fact rather than as prose.
+ *
+ * Every pre-spawn refusal already rendered an `Error: command blocked: ...` line
+ * for the model, and that line was the ONLY record of the refusal: a run with 18
+ * to 30 approval blocks reported `tool_denied_count: 0`, because the counters read
+ * typed fields and the refusal existed only as text. A denial is a fact about the
+ * environment; it belongs beside the prose, not inside it.
+ *
+ * `advisory` is the discriminator every consumer needs and only the refusing gate
+ * can answer: `true` means the gate blocked a model FUMBLE by design (a
+ * steering denial, a destructive command, a credential exfil) and the model is
+ * expected to recover; `false` means the gate itself is the fault (an approval
+ * surface that was never available), which is operator-fixable and must be loud.
+ */
+pub type ToolPolicyDenial = {
+  schema: "burin.tool_policy_denial.v1",
+  gate: string,
+  risk_class: string,
+  advisory: bool,
+  /**
+   * The command the gate refused.
+   *
+   * REQUIRED, and the reason this type was revised. A record carrying only a
+   * gate name told an operator that "a permission gate refused 1 command(s)"
+   * and then could not say which one; the run was quarantined, produced no
+   * trials summary, and cost a full trial to report nothing about its own
+   * failure (bc#9001). Every refusal here happens with the command in hand,
+   * at the gate or at the dispatcher that spawned it, so there is no gate
+   * that legitimately cannot answer this.
+   *
+   * A denial that cannot name its subject is not a record, which is why this
+   * is required where `resource` is not: a socket refusal genuinely has no
+   * path, but every refusal has a command.
+   */
+  command: string,
+  /**
+   * What the refusal was over, when the refusing gate knows it: the path or
+   * resource the OS or the policy would not allow.
+   *
+   * Optional because most gates refuse over the command as a whole and have no
+   * single resource to name. It is additive on purpose — decoders that predate
+   * it ignore an unknown key, and no existing writer is required to fill it.
+   */
+  resource: string?,
+}
+
+/**
+ * Ground-truth run producer result before the tool dispatcher renders it.
+ *
+ * `dispatch_error` marks a dispatch that never reached the command runner at all
+ * — an unusable argument shape, a disabled feature flag, a policy denial before
+ * spawn, or no verification command to run. It is distinct from a command that
+ * ran and failed: `command_status` stays `unknown` (nothing ran, so there is no
+ * command outcome to report), while this flag says the TOOL CALL itself did not
+ * do its job. The handler seam projects it as a structured not-ok envelope so
+ * the agent loop receipts the refusal as a failure instead of a success.
+ *
+ * Optional rather than required so the existing producers that build this shape
+ * inline keep their meaning: absent means "not a dispatch error".
+ */
+pub type RunDispatchResult = {
+  text: string,
+  run_outcome: ToolRunOutcome,
+  test_outcome: TestOutputResult?,
+  artifact_observation: ArtifactProbeObservation?,
+  dispatch_error: bool?,
+  dispatch_error_category: AgentToolLifecycleErrorCategory?,
+  denial: ToolPolicyDenial?,
+  /**
+   * The executable the verifier needed and this host does not have. Set only
+   * on a verify whose shell exited 127 naming it; the run still reads as
+   * failed, because a check that could not start never counts as a pass.
+   */
+  verifier_unavailable: string?,
+  /** Failure markers observed in this verifier's captured output. */
+  failed_clauses?: list<HostVerifyFailedClause>,
+  native_verification?: NativeVerificationObservation?,
+}
+
+/** Use an explicit test total when present, otherwise derive it from the outcome counts. */
+pub fn test_output_total_or_counts(result: dict) -> int {
+  return to_int(result?.total)
+    ?? (to_int(result?.passed) ?? 0) + (to_int(result?.failed) ?? 0)
+      + (to_int(result?.errors) ?? 0)
+      + (to_int(result?.skipped) ?? 0)
+}
+
+/**
+ * Classify a raw command-runner envelope. This is the SSoT that
+ * `lib/host/output.harn`'s header renderer and the typed run envelope both
+ * consult, so a header can never disagree with the field beside it.
+ *
+ * `success` is honored when the envelope carries it explicitly (fixtures and the
+ * background-handle path do), otherwise derived from exit code plus raw status,
+ * matching the historical destructuring default exactly.
+ */
+pub fn run_command_status_from_result(result: dict) -> RunCommandStatus {
+  const exit_code = to_int(result?.exit_code) ?? -1
+  const raw_status = to_string(result?.status ?? "")
+  const success = result?.success
+    ?? (exit_code == 0 && (raw_status == "" || raw_status == "completed"))
+  if success {
+    return "succeeded"
+  }
+  if raw_status == "running" {
+    return "running"
+  }
+  if raw_status == "killed" {
+    return "killed"
+  }
+  if raw_status == "timed_out" {
+    return "timed_out"
+  }
+  if raw_status == "blocked" {
+    return "blocked"
+  }
+  // An approval gate refused, or could not be reached. `lib/host/process.harn`
+  // has typed this status since the command runner grew a consent gate, but
+  // this classifier had no arm for it, so it fell through to `failed` and the
+  // run envelope reported a plain command failure with `denial: null`. A reader
+  // could not tell a refused command from one that ran and exited non-zero.
+  if raw_status == "consent_denied" {
+    return "consent_denied"
+  }
+  if raw_status == "spawn_failed" {
+    return "spawn_failed"
+  }
+  return "failed"
+}
+
+/** The header word a typed run status renders as: `Command <word> (exit N)`. */
+pub fn run_command_status_word(status: RunCommandStatus) -> string {
+  if status == "succeeded" {
+    return "succeeded"
+  }
+  if status == "running" {
+    return "running in background"
+  }
+  if status == "killed" {
+    return "was killed"
+  }
+  if status == "timed_out" {
+    return "timed out"
+  }
+  if status == "blocked" {
+    return "was blocked"
+  }
+  if status == "consent_denied" {
+    return "was denied"
+  }
+  if status == "spawn_failed" {
+    return "failed to start"
+  }
+  return "failed"
+}
+
+/**
+ * The flat-envelope projection of a typed run status. `unknown` becomes `""` so
+ * a typed-first reader and the legacy header parser return the same value for a
+ * body that carries no command status.
+ */
+pub fn run_command_status_text(status: RunCommandStatus) -> string {
+  if status == "unknown" {
+    return ""
+  }
+  return status
+}
+
+/** True when a typed run status denotes a genuine command failure. */
+pub fn run_command_status_is_failure(status: RunCommandStatus) -> bool {
+  return status != "unknown" && status != "succeeded" && status != "running"
+}
+
+/**
+ * The header prefixes a rendered `Command <word> ...` line can start with, and
+ * the status each one means, longest-first so `Command failed to start` is
+ * recognized before `Command failed`.
+ *
+ * This lives beside `run_command_status_word` because it is the inverse of it.
+ * While the table sat in the parser and the words sat here, adding a status
+ * meant remembering to edit a list in another file, and forgetting left the
+ * parser silently reporting the wrong status for a header this module had
+ * already learned to render.
+ *
+ * `cancelled` has no `RunCommandStatus`: it is a process lifecycle status the
+ * parser still has to recognize in older bodies, so it is listed here rather
+ * than widening the run vocabulary to fit a header.
+ */
+pub fn run_command_header_specs() -> list {
+  return [
+    {prefix: "Command ${run_command_status_word("succeeded")}", status: "succeeded"},
+    {prefix: "Command ${run_command_status_word("timed_out")}", status: "timed_out"},
+    {prefix: "Command ${run_command_status_word("spawn_failed")}", status: "spawn_failed"},
+    {prefix: "Command ${run_command_status_word("blocked")}", status: "blocked"},
+    {prefix: "Command ${run_command_status_word("consent_denied")}", status: "consent_denied"},
+    {prefix: "Command ${run_command_status_word("killed")}", status: "killed"},
+    {prefix: "Command ${run_command_status_word("running")}", status: "running"},
+    {prefix: "Command ${run_command_status_word("failed")}", status: "failed"},
+    {prefix: "Command cancelled", status: "cancelled"},
+  ]
+}

@@ -1,0 +1,26 @@
+import { host_environment_pipeline_input, host_pipeline_input } from "./runtime"
+
+/**
+ * The pipelines root the host resolved for this run, or `""` when the host
+ * delivered none.
+ *
+ * The host owns this fact. It resolves the tree outside the sandbox and
+ * carries it in `pipeline_input.pipelines_root`
+ * (`inject_pipelines_root` in `crates/burin-tui/util/src/paths.rs`).
+ *
+ * Standalone callers and hosts without that field can supply the same typed input through
+ * `BURIN_PIPELINE_INPUT_JSON`; the test launcher supplies its checkout's root
+ * at that boundary. An empty answer never authorizes a checkout search.
+ */
+pub fn host_pipelines_root(env: HarnessEnv) -> string {
+  const input = host_pipeline_input(env)
+  const raw = if keys(input).contains("pipelines_root") {
+    input["pipelines_root"]
+  } else {
+    host_environment_pipeline_input(env)["pipelines_root"]
+  }
+  if type_of(raw) != "string" {
+    return ""
+  }
+  return to_string(raw).trim()
+}

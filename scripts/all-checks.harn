@@ -1,0 +1,5 @@
+import { run_cli } from "burin-ci-checks/local_checks_cli"
+
+fn main(harness: Harness) -> int {
+  return run_cli(harness, argv)
+}

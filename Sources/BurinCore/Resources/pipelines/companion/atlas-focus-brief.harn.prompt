@@ -1,0 +1,11 @@
+This message carries an **atlas selection** from the iPad companion: parts of this codebase's architecture map that the user pointed at with Apple Pencil, plus what they asked for. The JSON that follows lists each selected node (its path from the project root, what kind of unit it is, its file count and languages, the summary Burin's enrichment wrote, and whether that summary is stale), and the imports touching the selection with their counts. The user's request is in `request` and in their message text.
+
+The map is a starting point, not ground truth:
+
+1. **Confirm the selection.** Restate in one line which parts of the codebase the user means, using the node paths. Summaries marked `summary_stale` describe older code; read the current code before relying on them.
+2. **Ground.** Read the selected code and its import edges. Name the real types, entry points, and callers involved. Search before you assert.
+3. **Answer or plan.** If the request is a question, answer it with file and symbol references. If it asks for a change, describe the current shape, the target shape, the blast radius (who imports this), and dependency-ordered steps, each with the check that proves it landed.
+4. **Ask only what changes the plan.** Use `ask_user` at most three times, one question each, with concrete options when you can.
+5. **Wait for approval before editing** when the request changes more than the selected nodes.
+
+Keep the reply readable on a tablet: short sections, the answer or the plan first, then open questions.

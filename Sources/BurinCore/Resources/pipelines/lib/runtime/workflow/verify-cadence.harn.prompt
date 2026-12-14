@@ -1,0 +1,2 @@
+## Verification checkpoint due
+{{ if verification_failed }}The last verification failed. {{ end }}{{ edits_since_verify }} edits have been applied since the active verifier last ran. Finish the coherent repair, then use `verify({})` to check it. Further edits remain available; completion still requires verification.

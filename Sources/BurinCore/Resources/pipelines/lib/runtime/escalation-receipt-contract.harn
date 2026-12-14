@@ -1,0 +1,171 @@
+import {
+  SchemaContract,
+  SchemaContractFailure,
+  schema_contract,
+  schema_contract_check,
+  validation_issue,
+  validation_rule,
+} from "std/schema"
+
+pub type EscalationReceiptKind = "verification_escalation" \
+  | "verification_escalation_served" \
+  | "critic_vet_steer"
+
+pub type EscalationReceiptStatus = "escalated" | "served" | "vetted"
+
+pub type EscalationTriggerKind = "critic_vet_takeover" \
+  | "compile_error" \
+  | "verify_fail" \
+  | "no_write_terminal" \
+  | "forced_red_stop" \
+  | "verify_threshold"
+
+pub type EscalationModelRoute = {
+  provider?: string,
+  model?: string,
+  tool_format?: string,
+  tier?: string,
+}
+
+pub type EscalationCost = {
+  actual_cost_usd?: float,
+  estimated_cost_if_all_frontier_usd?: float,
+  cost_delta_usd?: float,
+  dollars_saved_usd?: float,
+  source?: "catalog_or_fixture_counterfactual" | "session_totals_only",
+}
+
+pub type EscalationDetail = {
+  slice: string,
+  reason: string,
+  trigger_reason: string,
+  trigger_kind: EscalationTriggerKind,
+  verify_streak_source: string,
+  from_model?: string,
+  from_provider?: string,
+  to_model?: string,
+  to_provider?: string,
+  verify_failures_before: int,
+  turns_before_escalation: int,
+}
+
+pub type EscalationConvergence = {
+  status: string,
+  verification_green: bool,
+  verification_required?: bool,
+  smart_model_served?: bool,
+}
+
+pub type EscalationServedModel = {
+  provider?: string,
+  model?: string,
+  output_tokens: int,
+  content?: bool,
+  tool_call_count?: int,
+  iteration?: int,
+  attempt?: int,
+}
+
+/**
+ * One owner contract for every checkpoint using `burin.escalation_receipt.v1`.
+ * Variant-specific fields stay optional structurally and are required by the
+ * relational rules below, so persisted legacy JSON is narrowed at one seam.
+ */
+pub type EscalationReceipt = {
+  schema: "burin.escalation_receipt.v1",
+  receipt_kind: EscalationReceiptKind,
+  status: EscalationReceiptStatus,
+  session_id: string,
+  trigger_reason?: string,
+  reason?: string,
+  status_reason?: string,
+  trigger_kind?: EscalationTriggerKind,
+  verify_streak_source?: string,
+  verify_failures_before?: int,
+  consecutive_failed_verifications?: int,
+  turns_before_escalation?: int,
+  verification_threshold?: int,
+  iteration?: int,
+  from_model?: EscalationModelRoute,
+  to_model?: EscalationModelRoute,
+  escalation?: EscalationDetail,
+  convergence?: EscalationConvergence,
+  cost?: EscalationCost,
+  trivialized?: bool,
+  recommend_takeover?: bool,
+  provider?: string,
+  model?: string,
+  served?: bool,
+  smart_model_served?: bool,
+  served_output_tokens?: int,
+  output_tokens?: int,
+  served_model?: EscalationServedModel,
+  source?: string,
+}
+
+/** Structural and relational authority for produced and replayed receipts. */
+pub fn escalation_receipt_contract() -> SchemaContract<EscalationReceipt> {
+  const non_empty_session = validation_rule(
+    "escalation_receipt_session_present",
+    fn(receipt: EscalationReceipt) -> list<ValidationIssue> {
+      if receipt.session_id.trim() != "" {
+        return []
+      }
+      return [
+        validation_issue(
+          "escalation_receipt.session_missing",
+          "session_id must be non-empty",
+          "session_id",
+        ),
+      ]
+    },
+  )
+  const variant_consistent = validation_rule(
+    "escalation_receipt_variant_consistent",
+    fn(receipt: EscalationReceipt) -> list<ValidationIssue> {
+      if receipt.receipt_kind == "critic_vet_steer" {
+        if receipt.status == "vetted" {
+          return []
+        }
+      } else if receipt.receipt_kind == "verification_escalation" {
+        if receipt.status == "escalated" && receipt.to_model != nil {
+          return []
+        }
+      } else if receipt.receipt_kind == "verification_escalation_served" {
+        const served = (receipt.served ?? false) && (receipt.smart_model_served ?? false)
+        const tokens = receipt.served_output_tokens ?? 0
+        const model_tokens = receipt.served_model?.output_tokens ?? 0
+        if receipt.status == "served" && served && tokens > 0 && model_tokens == tokens
+          && receipt.to_model
+            != nil {
+          return []
+        }
+      }
+      return [
+        validation_issue(
+          "escalation_receipt.variant_mismatch",
+          "receipt status and variant-specific authority fields must agree",
+          "receipt_kind",
+        ),
+      ]
+    },
+  )
+  return schema_contract(schema_of(EscalationReceipt), [non_empty_session, variant_consistent])
+}
+
+/** Validate an untrusted store or event-log value without throwing. */
+pub fn validate_escalation_receipt(
+  value: unknown,
+) -> Result<EscalationReceipt, SchemaContractFailure> {
+  return schema_contract_check(value, escalation_receipt_contract())
+}
+
+/** Require the shared contract at a producer or durable-artifact boundary. */
+pub fn require_escalation_receipt(value: unknown, boundary: string) -> EscalationReceipt {
+  const checked = validate_escalation_receipt(value)
+  if is_err(checked) {
+    const failure = unwrap_err(checked)
+    throw boundary + ": " + failure.kind + ": " + failure.detail
+  }
+  return unwrap(checked)
+}

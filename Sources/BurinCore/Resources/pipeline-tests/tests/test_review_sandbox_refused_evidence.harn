@@ -1,0 +1,407 @@
+/**
+ * A reviewer evidence command the OS sandbox refused is receipted `refused`.
+ *
+ * Observed in a confined review smoke run: `node --test` under the review
+ * profile failed with `EACCES: permission denied, mkdtemp '<ws>/.harn-tmp/...'`.
+ * The run dispatcher attached a typed `sandbox_denial` record to that result,
+ * but the receipt only read the model's own `evidence_refused` flag, so a
+ * refused command read as `unverified` (or, cited with `verified: true`, as
+ * `verified`, because a failed command with an exit code counted as run).
+ *
+ * These tests drive the production run adapter and the native transcript, so
+ * the denial the receipt reads is the one the dispatcher derived from the
+ * child's output, not a hand-written record.
+ */
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+import { with_capability_fixtures, with_llm_script, with_temp_dir } from "std/testing"
+import { host_pipeline_input } from "../../pipelines/lib/host/runtime"
+import { agent_run_result } from "../../pipelines/lib/host/tools"
+import {
+  review_command_evidence,
+  review_evidence_verdict,
+} from "../../pipelines/lib/runtime/review-command-evidence"
+import { review_finding_with_evidence } from "../../pipelines/lib/runtime/review-finding"
+import { normalize_review_finding } from "../../pipelines/lib/runtime/review-receipt"
+import { bind_tool_pipeline_input } from "../../pipelines/lib/tools/pipeline-input"
+import { define_review_tool } from "../../pipelines/lib/tools/review-tool"
+import { run_dispatch_result } from "../../pipelines/lib/tools/run-dispatch-result"
+import {
+  RUN_TOOL_OUTPUT_SCHEMA,
+  handler_run_result,
+} from "../../pipelines/lib/tools/surface-run-result"
+
+const DIFF = "diff --git a/fixture.harn b/fixture.harn\n"
+  + "--- a/fixture.harn\n+++ b/fixture.harn\n@@ -1,3 +1,3 @@\n"
+  + " fn full_suite_check() {\n-  delete(copy)\n+  try { delete(copy) }\n }\n"
+
+const COMMAND: string = "node --test admission.test.ts"
+
+/** The child output of the refused smoke-run command, trimmed to one test. */
+const REFUSED_RESULT = {
+  exit_code: 1,
+  success: false,
+  stdout: "TAP version 13\nnot ok 3 - journal appends one restricted, durable NDJSON record\n",
+  stderr: "  error: \"EACCES: permission denied, mkdtemp "
+    + "'/workspace/.harn-tmp/burin-admission-journal-Pq3dmh'\"\n",
+}
+
+/** The same test runner failing an ordinary assertion in that same run. */
+const FAILED_RESULT = {
+  exit_code: 1,
+  success: false,
+  stdout: "TAP version 13\nnot ok 8 - the Linear adapter names a missing credential\n",
+  stderr: "AssertionError [ERR_ASSERTION]: expected the host to be named\n",
+}
+
+/** Run COMMAND with `process_result`, emit one finding citing it, return that receipt row. */
+fn receipt_finding(harness: Harness, process_result: dict, claimed_verified: bool) -> dict {
+  let row = {}
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "refused-review.json")
+      const raw = {
+        file: "fixture.harn",
+        rule: "cleanup-policy-hides-the-failure",
+        quote: "try { delete(copy) }",
+        claim: "The changed cleanup policy hides the failure.",
+        blocking: false,
+        evidence_command: COMMAND,
+        verified: claimed_verified,
+        attribution: {cause: "unknown"},
+      }
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {mode: "review", review: {receipt_path: path, diff: DIFF}},
+          },
+          {capability: "process", method: "exec", result: process_result},
+        ],
+        { _ ->
+          let tools = tool_define(
+            tool_registry(),
+            "run",
+            "Run the evidence command.",
+            {
+              handler: { _args ->
+                return handler_run_result(
+                  agent_run_result(
+                    harness,
+                    {argv: ["node", "--test", "admission.test.ts"], cwd: root},
+                  ),
+                )
+              },
+              parameters: {},
+              returns: RUN_TOOL_OUTPUT_SCHEMA,
+            },
+          )
+          tools = define_review_tool(tools, harness)
+          tools = bind_tool_pipeline_input(tools, host_pipeline_input(harness.env))
+          with_llm_script(
+            harness.llm,
+            [
+              {tool_calls: [{id: "evidence", name: "run", arguments: {}}]},
+              {
+                tool_calls: [
+                  {
+                    id: "emit",
+                    name: "emit_review",
+                    arguments: {findings: [raw], resolutions: [], summary: "One finding."},
+                  },
+                ],
+              },
+            ],
+            { ->
+              const options: AgentSpec = {
+                provider: "mock",
+                model: "mock",
+                tools: tools,
+                tool_format: "native",
+                max_iterations: 2,
+                final_wrapup: false,
+              }
+              agent_loop(
+                harness,
+                "Run the evidence command, then record the finding.",
+                nil,
+                options,
+              )
+            },
+          )
+          const receipt = json_parse(harness.fs.read_text(path))
+          assert(len(receipt.findings) == 1, "the finding must reach the receipt")
+          row = receipt.findings[0]
+        },
+      )
+    },
+  )
+  return row
+}
+
+/** THE FALSIFIER. The sandbox refused the command, whatever the model claimed. */
+pipeline test_a_sandbox_refused_evidence_command_is_receipted_refused(harness: Harness) {
+  for claimed in [false, true] {
+    const row = receipt_finding(harness, REFUSED_RESULT, claimed)
+    assert(
+      row.verification == "refused",
+      "claimed verified=${to_string(claimed)}: a sandbox-refused command must read refused, got "
+        + to_string(row.verification),
+    )
+    assert(row.verified == false, "a refused command established nothing")
+    assert(
+      to_string(row.verification_reason).contains("sandbox_denial"),
+      "the reason must come from the typed denial, got ${to_string(row.verification_reason)}",
+    )
+  }
+}
+
+/** NEGATIVE CONTROL. An ordinary failing command is not a refusal. */
+pipeline test_an_ordinary_failing_evidence_command_is_not_refused(harness: Harness) {
+  const unclaimed = receipt_finding(harness, FAILED_RESULT, false)
+  assert(
+    unclaimed.verification == "unverified",
+    "an ordinary failure must stay unverified, got ${to_string(unclaimed.verification)}",
+  )
+  // The model's claim no longer moves the verdict (bc#10059): the command ran
+  // and is classified by its argv, and git tracks nothing in this fixture, so
+  // it is inspection evidence and cannot withhold, whatever the model said.
+  const claimed = receipt_finding(harness, FAILED_RESULT, true)
+  assert_eq(claimed.verification, "unverified")
+  assert_eq(claimed.evidence_kind, "inspection")
+  assert_eq(claimed.evidence_exit, 1)
+}
+
+fn denied_row(command: string, advisory: bool, outcome: string = "ok") -> dict {
+  return {
+    role: "tool_result",
+    content: "refused",
+    _harn: {
+      kind: "tool_result",
+      tool_name: "run",
+      outcome: outcome,
+      origin: "dispatch",
+      data: {
+        denial: {
+          schema: "burin.tool_policy_denial.v1",
+          gate: advisory ? "destructive_command" : "approval_policy",
+          risk_class: advisory ? "destructive_command" : "command_consent",
+          advisory: advisory,
+          command: command,
+          resource: nil,
+        },
+      },
+    },
+  }
+}
+
+fn completed_row(command: string) -> dict {
+  return {
+    role: "tool_result",
+    content: "ran",
+    _harn: {
+      kind: "tool_result",
+      tool_name: "run",
+      outcome: "ok",
+      origin: "dispatch",
+      data: {
+        run_outcome: {
+          schema: "burin.tool_run_outcome.v1",
+          command: command,
+          command_status: "failed",
+          exit_code: 1,
+        },
+      },
+    },
+  }
+}
+
+/** Only an environment refusal is a refusal, and a command that also ran did run. */
+pipeline test_only_a_non_advisory_denial_refuses_an_evidence_command() {
+  const pre_spawn = review_command_evidence([denied_row("cargo test", false, "error")])
+  assert_eq(pre_spawn.completed, [])
+  assert_eq(pre_spawn.refused.map({ entry -> entry.command }), ["cargo test"])
+  assert(to_string(pre_spawn.refused[0]?.reason).contains("approval_policy"))
+  const advisory = review_command_evidence([denied_row("rm -rf target", true)])
+  assert_eq(advisory.completed, [])
+  assert_eq(advisory.refused, [])
+  const retried = review_command_evidence(
+    [denied_row("cargo test", false), completed_row("cargo test")],
+  )
+  assert_eq(retried.completed, ["cargo test"])
+  assert_eq(retried.refused, [])
+}
+
+/** A staged row re-read by the forced partial receipt keeps its refusal. */
+pipeline test_a_staged_refusal_survives_renormalization() {
+  const staged = normalize_review_finding(
+    {claim: "c", evidence_command: COMMAND, verified: true, verification: "refused"},
+  )
+  assert(staged?.verification == "refused", "got ${to_string(staged?.verification)}")
+  assert(staged?.verified == false)
+}
+
+const BACKGROUND_COMMAND: string =
+  "node --experimental-strip-types --no-warnings --test scripts/tests/test-worktree-admission-system.ts"
+
+/** A dispatch row shaped like the smoke run's background `run` and its `wait_command`. */
+fn background_row(tool_name: string, command: string, status: string, exit_code: int) -> dict {
+  return {
+    role: "tool_result",
+    content: "background",
+    _harn: {
+      kind: "tool_result",
+      tool_name: tool_name,
+      outcome: "ok",
+      origin: "dispatch",
+      data: {
+        command_status: status,
+        denial: nil,
+        run_outcome: {
+          schema: "burin.tool_run_outcome.v1",
+          command: command,
+          command_status: status,
+          exit_code: exit_code,
+          handle_id: "hto-1dcd04-5",
+        },
+      },
+    },
+  }
+}
+
+/** A backgrounded start's exit -1 is a placeholder; only its terminal row can verify. */
+pipeline test_a_running_placeholder_exit_does_not_verify_until_the_wait_completes() {
+  const start = background_row("run", BACKGROUND_COMMAND, "running", -1)
+  const started_only = review_command_evidence([start])
+  assert_eq(started_only.completed, [])
+  assert_eq(
+    review_evidence_verdict(BACKGROUND_COMMAND, true, started_only)?.verification,
+    "unverified",
+  )
+  const waited = review_command_evidence(
+    [start, background_row("wait_command", "/bin/bash -c " + BACKGROUND_COMMAND, "succeeded", 0)],
+  )
+  assert_eq(waited.completed, [BACKGROUND_COMMAND])
+  assert_eq(review_evidence_verdict(BACKGROUND_COMMAND, true, waited), nil)
+}
+
+/**
+ * Case 9956's evidence command, byte for byte: a tracked fleet wrapper run with
+ * its lock binary pointed at nothing. On an unhealthy exit the wrapper calls
+ * `logger`, which connects to `/dev/log`, and the review sandbox denies it.
+ */
+const WRAPPER_COMMAND: string =
+  "tmp=\"$(mktemp -d \"$PWD/.review-cleanup-proof.XXXXXX\")\"; trap 'rm -rf \"$tmp\"' EXIT; "
+  + "FLEET_FLOCK_BIN=burin-review-no-flock FLEET_STATE_DIR=\"$tmp/state\" "
+  + "FLEET_LOG_DIR=\"$tmp/log\" scripts/fleet/fleet-cron-wrapper.sh ci-runner-cleanup.sh; "
+  + "status=$?; printf 'status=%s\\n' \"$status\"; printf '%s\\n' '--- log ---'; "
+  + "cat \"$tmp/log/ci-runner-cleanup.log\"; printf '%s\\n' '--- state ---'; "
+  + "cat \"$tmp/state/ci-runner-cleanup.state\"; exit \"$status\""
+
+const WRAPPER_OUTPUT: string = "status=35\n--- log ---\nFLEET_CLEANUP_LOCK_UNAVAILABLE\n"
+  + "--- state ---\nlast_status=35\n"
+
+const SYSLOG_REFUSAL: string = "logger: socket /dev/log: Operation not permitted\n"
+
+/** One dispatched `run` row carrying what the production dispatcher derived from `text`. */
+fn dispatched_row(command: string, text: string, exit_code: int, status: string = "") -> dict {
+  const dispatched = run_dispatch_result(
+    text,
+    if status {
+      {exit_code: exit_code, success: false, status: status}
+    } else {
+      {exit_code: exit_code, success: exit_code == 0}
+    },
+    command,
+  )
+  return {
+    role: "tool_result",
+    content: text,
+    _harn: {
+      kind: "tool_result",
+      tool_name: "run",
+      outcome: "ok",
+      origin: "dispatch",
+      data: pick(dispatched, ["run_outcome", "denial"]),
+    },
+  }
+}
+
+/**
+ * THE FALSIFIER for bc#10427. A command that exited with a recorded status and
+ * whose only denial was the syslog socket keeps its evidence, with the denial
+ * as a note. Before the fix this read `refused` and case 9956 went advisory.
+ */
+pipeline test_a_syslog_denial_does_not_void_a_completed_evidence_command() {
+  const evidence = review_command_evidence(
+    [dispatched_row(WRAPPER_COMMAND, WRAPPER_OUTPUT + SYSLOG_REFUSAL, 35)],
+  )
+  assert_eq(evidence.completed, [WRAPPER_COMMAND])
+  assert_eq(evidence.refused, [])
+  assert_eq(evidence.exits[WRAPPER_COMMAND], 35)
+  const raw = normalize_review_finding(
+    {claim: "c", evidence_command: WRAPPER_COMMAND, file: "f", quote: "q", rule: "r"},
+  )
+  guard raw != nil else {
+    throw "the fixture finding must normalize"
+  }
+  const finding = review_finding_with_evidence(
+    raw,
+    evidence,
+    ["scripts/fleet/fleet-cron-wrapper.sh"],
+    ["scripts/fleet/install-macos-runner-disk-admission.sh"],
+  )
+  assert_eq(finding.verification, "verified")
+  assert_eq(finding.evidence_kind, "project_check")
+  assert_eq(finding.evidence_exit, 35)
+  assert_eq(len(finding.side_channel_denials), 1)
+  assert_eq(finding.side_channel_denials[0]?.channel, "syslog")
+  assert_eq(finding.side_channel_denials[0]?.resource, "/dev/log")
+  assert(
+    to_string(finding.side_channel_denials[0]?.reason).contains("sandbox_denial"),
+    "the note names the denial, got ${finding.side_channel_denials[0]?.reason}",
+  )
+}
+
+/** The note rides the receipt through the production run adapter and emit path. */
+pipeline test_a_syslog_denial_note_reaches_the_receipt(harness: Harness) {
+  const row = receipt_finding(
+    harness,
+    {exit_code: 35, success: false, stdout: WRAPPER_OUTPUT, stderr: SYSLOG_REFUSAL},
+    false,
+  )
+  assert(row.verification != "refused", "got ${to_string(row.verification_reason)}")
+  assert_eq(row.evidence_exit, 35)
+  assert_eq(row.side_channel_denials[0]?.resource, "/dev/log")
+}
+
+/** NEGATIVE CONTROL. A workspace denial voids the evidence even beside a syslog one. */
+pipeline test_a_workspace_denial_beside_a_syslog_one_still_refuses() {
+  for refusal in [
+    SYSLOG_REFUSAL + "cat: /workspace/.review-cleanup-proof.x/log: Permission denied\n",
+    "cat: /workspace/.review-cleanup-proof.x/log: Permission denied\n" + SYSLOG_REFUSAL,
+    SYSLOG_REFUSAL + "error: Operation not permitted (os error 1)\n",
+  ] {
+    const evidence = review_command_evidence(
+      [dispatched_row(WRAPPER_COMMAND, WRAPPER_OUTPUT + refusal, 35)],
+    )
+    assert_eq(evidence.completed, [])
+    assert_eq(evidence.refused.map({ entry -> entry.command }), [WRAPPER_COMMAND])
+    assert(
+      !to_string(evidence.refused[0]?.reason).contains("/dev/log"),
+      "the refusal names the denial that counts, got ${evidence.refused[0]?.reason}",
+    )
+  }
+}
+
+/** A syslog denial on a command with no recorded exit is still a refusal. */
+pipeline test_a_syslog_denial_on_an_unfinished_command_still_refuses() {
+  const evidence = review_command_evidence(
+    [dispatched_row(WRAPPER_COMMAND, SYSLOG_REFUSAL, -1, "timed_out")],
+  )
+  assert_eq(evidence.completed, [])
+  assert_eq(evidence.refused.map({ entry -> entry.command }), [WRAPPER_COMMAND])
+}

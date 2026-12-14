@@ -1,0 +1,157 @@
+import { with_temp_dir } from "std/testing"
+import { check_env_registry, load_env_registry, validate_env_registry } from "../check-env-registry"
+
+fn valid_registry() -> dict {
+  return {
+    schemaVersion: 1,
+    entries: [
+      {
+        name: "BURIN_HOME",
+        description: "fixture home override",
+        surfaces: {swift: ["Sources/BurinCore/Platform/BurinPlatformPaths.swift"]},
+      },
+      {
+        name: "HARN_STATE_DIR",
+        description: "fixture state override",
+        surfaces: {rust: ["crates/burin-tui/util/src/paths.rs"]},
+      },
+    ],
+  }
+}
+
+fn write_fixture_repo(fs: HarnessFs, root: string) {
+  fs.mkdir(path_join(root, "Sources"))
+  fs.mkdir(path_join(root, "Sources", "BurinCore"))
+  fs.mkdir(path_join(root, "Sources", "BurinCore", "Platform"))
+  fs.mkdir(path_join(root, "Sources", "BurinCore", "Resources"))
+  fs.mkdir(path_join(root, "crates"))
+  fs.mkdir(path_join(root, "crates", "burin-tui"))
+  fs.mkdir(path_join(root, "crates", "burin-tui", "util"))
+  fs.mkdir(path_join(root, "crates", "burin-tui", "util", "src"))
+  fs.write_text(
+    path_join(root, "Sources", "BurinCore", "Platform", "BurinPlatformPaths.swift"),
+    "let key = \"BURIN_HOME\"\n",
+  )
+  fs.write_text(
+    path_join(root, "crates", "burin-tui", "util", "src", "paths.rs"),
+    "HARN_STATE_DIR\n",
+  )
+  fs.write_text(
+    path_join(root, "Sources", "BurinCore", "Resources", "environment-registry.json"),
+    json_stringify(valid_registry()),
+  )
+}
+
+fn assert_no_errors(errors: list, label: string) {
+  if len(errors) != 0 {
+    throw label + ": " + json_stringify(errors)
+  }
+}
+
+fn assert_has_error(errors: list, needle: string, label: string) {
+  if len(errors.filter({ error -> error.contains(needle) }).to_list()) == 0 {
+    throw label + ": " + json_stringify(errors)
+  }
+}
+
+pipeline test_live_environment_registry_passes(harness: Harness) {
+  assert_no_errors(check_env_registry(harness.fs), "live environment registry passes")
+}
+
+pipeline test_registry_checker_accepts_fixture_repo(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { temp_root ->
+      const root = path_normalize(temp_root)
+      write_fixture_repo(harness.fs, root)
+      assert_no_errors(check_env_registry(harness.fs, root), "fixture repo registry passes")
+    },
+  )
+}
+
+pipeline test_registry_entries_must_be_sorted(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { temp_root ->
+      const root = path_normalize(temp_root)
+      write_fixture_repo(harness.fs, root)
+      const registry = valid_registry()
+        + {
+          entries: [
+            {
+              name: "HARN_STATE_DIR",
+              description: "fixture state override",
+              surfaces: {rust: ["crates/burin-tui/util/src/paths.rs"]},
+            },
+            {
+              name: "BURIN_HOME",
+              description: "fixture home override",
+              surfaces: {swift: ["Sources/BurinCore/Platform/BurinPlatformPaths.swift"]},
+            },
+          ],
+        }
+      const errors = validate_env_registry(harness.fs, registry, root)
+      assert_has_error(errors, "entries must be sorted", "unsorted entries are rejected")
+    },
+  )
+}
+
+pipeline test_registry_rejects_missing_mentions(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { temp_root ->
+      const root = path_normalize(temp_root)
+      write_fixture_repo(harness.fs, root)
+      harness.fs.write_text(
+        path_join(root, "crates", "burin-tui", "util", "src", "paths.rs"),
+        "no state here\n",
+      )
+      const errors = check_env_registry(harness.fs, root)
+      assert_has_error(errors, "HARN_STATE_DIR is not mentioned", "missing env mention is rejected")
+    },
+  )
+}
+
+pipeline test_registry_rejects_missing_surface_files(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { temp_root ->
+      const root = path_normalize(temp_root)
+      write_fixture_repo(harness.fs, root)
+      const registry = valid_registry()
+        + {
+          entries: [
+            {
+              name: "BURIN_HOME",
+              description: "fixture home override",
+              surfaces: {swift: ["missing.swift"]},
+            },
+          ],
+        }
+      const errors = validate_env_registry(harness.fs, registry, root)
+      assert_has_error(
+        errors,
+        "points at missing file missing.swift",
+        "missing surface file is rejected",
+      )
+    },
+  )
+}
+
+pipeline test_registry_carries_core_cross_surface_names(harness: Harness) {
+  const registry = validate_env_registry(harness.fs, load_env_registry(harness.fs))
+  assert_no_errors(registry, "live registry validates before key assertion")
+  const raw = load_env_registry(harness.fs)
+  const names = raw?.entries.map({ entry -> entry?.name }).to_list()
+  for name in [
+    "BURIN_HOME",
+    "BURIN_CTX_MODE",
+    "BURIN_FLAGS_LOCAL_FILE",
+    "HARN_LLM_MODEL",
+    "HARN_LLM_PROVIDER",
+    "HARN_PROJECT_ROOT",
+    "HARN_STATE_DIR",
+  ] {
+    assert(names.contains(name), "environment registry includes " + name)
+  }
+}

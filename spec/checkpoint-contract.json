@@ -1,0 +1,20 @@
+{
+  "schema": "burin.checkpoint_contract.v1",
+  "owner": "harn",
+  "review_polarity": "apply_then_discard",
+  "checkpoint_identity": "acp_tool_call_id",
+  "restore": {
+    "method": "session/restore_tool_call",
+    "session_id": "session-parity",
+    "tool_call_id": "tool-call-parity",
+    "paths": ["Sources/Example.swift"],
+    "result": {
+      "toolCallId": "tool-call-parity",
+      "restoredPaths": ["Sources/Example.swift"],
+      "skippedPathsWithReasons": []
+    }
+  },
+  "host_stores": {
+    "tui": "crates/burin-tui/util/src/git_checkpoint.rs"
+  }
+}

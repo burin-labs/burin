@@ -1,0 +1,517 @@
+/**
+ * bc#8066 — an exhausted review can never write nothing, and its budget comes
+ * from the diff rather than from the mode word.
+ *
+ * The defect these guard: on eleven-line seeded diffs review mode wrote a
+ * receipt 10 times out of 10, and on real pull requests the same models on the
+ * same build wrote nothing 5 times out of 5, dying at `policy_no_progress` /
+ * `max_nudges` or `policy_budget` after 37 to 44 iterations with `emit_review`
+ * already in `tools_used`. Both halves are the harness's: the loop was sized
+ * for a task that ends when the model stops, and the only writer of the
+ * deliverable was the turn the budget took away.
+ *
+ * The falsifier for the forced emit is `test_an_exhausted_review_still_emits`:
+ * it drives the terminal with N staged findings and fails if the receipt is
+ * absent, is not marked partial, does not carry N findings, or does not name
+ * the terminal. Its negative control is
+ * `test_a_completed_review_is_not_marked_partial`, which proves the mark is
+ * earned rather than stamped on every receipt.
+ */
+import { with_temp_dir } from "std/testing"
+import { ReviewChangeWitness } from "../../pipelines/lib/runtime/review-anchor"
+import {
+  normalize_review_contract_citation,
+} from "../../pipelines/lib/runtime/review-contract-citation"
+import {
+  partial_review_receipt_for_context,
+} from "../../pipelines/lib/runtime/review-forced-receipt"
+import {
+  review_budget_for_diff,
+  review_budget_shape,
+  review_iteration_budget,
+  review_terminal_reason,
+} from "../../pipelines/lib/runtime/review-policy"
+import { no_previous_round } from "../../pipelines/lib/runtime/review-prior-findings"
+import {
+  AnchoredReviewFindings,
+  ReviewContext,
+  ReviewDiffFacts,
+  ReviewFinding,
+  ReviewFindingAttribution,
+  build_review_receipt,
+  normalize_review_findings,
+  review_diff_facts,
+  review_staging_path,
+  stage_review_findings,
+  staged_review_findings,
+  write_review_receipt,
+} from "../../pipelines/lib/runtime/review-receipt"
+import { complete_review_diff } from "./review_diff_test_helpers"
+
+/** A whole-file diff of `files` files with `hunks` hunks each. */
+fn synthetic_diff(files: int, hunks: int) -> string {
+  let out = ""
+  let file = 0
+  while file < files {
+    file = file + 1
+    out = out + "diff --git a/src/file${to_string(file)}.rs b/src/file${to_string(file)}.rs\n"
+    out = out + "--- a/src/file${to_string(file)}.rs\n"
+    out = out + "+++ b/src/file${to_string(file)}.rs\n"
+    let hunk = 0
+    while hunk < hunks {
+      hunk = hunk + 1
+      out = out + "@@ -${to_string(hunk * 10)},2 +${to_string(hunk * 10)},2 @@\n"
+      out = out + "-let old = ${to_string(hunk)};\n"
+      out = out + "+let new = ${to_string(hunk)};\n"
+    }
+  }
+  return out
+}
+
+/** One confirmed finding, shaped exactly as `emit_review` would have anchored it. */
+fn confirmed_finding(index: int) -> ReviewFinding {
+  return ReviewFinding {
+    file: "src/file1.rs",
+    line: index,
+    rule: "finding-${to_string(index)}-breaks-the-caller",
+    claim: "finding ${to_string(index)} would break the caller",
+    severity: "issue",
+    evidence_command: "./scripts/case_${to_string(index)}.sh",
+    verified: true,
+    verification: "verified",
+    verification_reason: "",
+    evidence_kind: "reproduction",
+    evidence_exit: 1,
+    side_channel_denials: [],
+    ci_check: "",
+    tradeoff: "",
+    contradicts_claim: false,
+    quote: "let new = ${to_string(index)};",
+    instances: [],
+    blocking: true,
+    evidence_gate: "",
+    attribution: ReviewFindingAttribution {
+      cause: "change_caused",
+      reason: "fixture diff adds the line",
+      evidence: "synthetic diff",
+      change: ReviewChangeWitness {
+        file: "src/file1.rs",
+        removed_line: "",
+        added_line: "let new = ${to_string(index)};",
+      },
+      change_verified: true,
+    },
+    regression: {head: "", command: ""},
+    contract: normalize_review_contract_citation({}),
+  }
+}
+
+/**
+ * The review context a run against a temp destination would carry.
+ *
+ * Three hunks, because every finding a test stages is now matched against this
+ * diff before it can reach the receipt. A context whose diff is narrower than
+ * the findings under test would make the anchor refuse them, and the test
+ * would be measuring its own fixture.
+ */
+fn context_at(path: string) -> ReviewContext {
+  return ReviewContext {
+    receipt_path: path,
+    pr: "8066",
+    repository: "example-org/example-repo",
+    head_sha: "deadbeef",
+    model: "test-model",
+    provider: "test-provider",
+    diff: synthetic_diff(1, 3),
+    diff_input: complete_review_diff(synthetic_diff(1, 3)),
+    anchor_sources: [],
+    changed_files: [],
+    prior_findings: [],
+    previous_round: no_previous_round(),
+    declared_tradeoffs: [],
+  }
+}
+
+pipeline test_the_budget_is_read_off_the_diff(harness: Harness) {
+  const small = review_diff_facts(synthetic_diff(1, 1))
+  assert(
+    small.files == 1 && small.hunks == 1 && small.lines == 2,
+    "a one-file one-hunk diff must measure as one file, one hunk, two changed lines; "
+      + "got ${to_string(small.files)}/${to_string(small.hunks)}/${to_string(small.lines)}",
+  )
+  const large = review_diff_facts(synthetic_diff(12, 4))
+  assert(
+    large.files == 12 && large.hunks == 48,
+    "a twelve-file diff must measure as twelve files and forty-eight hunks; "
+      + "got ${to_string(large.files)}/${to_string(large.hunks)}",
+  )
+}
+
+pipeline test_a_bigger_diff_buys_more_turns(harness: Harness) {
+  const small = review_budget_for_diff(review_diff_facts(synthetic_diff(1, 1)))
+  const large = review_budget_for_diff(review_diff_facts(synthetic_diff(12, 4)))
+  assert(
+    small.initial_iterations >= review_budget_shape().base,
+    "the smallest review still gets the measured floor, got ${to_string(small.initial_iterations)}",
+  )
+  assert(
+    large.initial_iterations > small.initial_iterations,
+    "a twelve-file review must be given more room than a one-file one; got "
+      + "${to_string(large.initial_iterations)} vs ${to_string(small.initial_iterations)}",
+  )
+  // The measured real-PR runs died at 37, 38, 41 and 44 iterations. A budget
+  // that does not clear those numbers on a real-PR-sized diff reproduces the
+  // defect it exists to fix.
+  assert(
+    large.max_iterations > 44,
+    "a real-PR-sized review must outlast the largest measured exhausted run (44); "
+      + "got ${to_string(large.max_iterations)}",
+  )
+  assert(
+    large.max_nudges > small.max_nudges,
+    "nudges are the other cutoff the measured runs hit, so they must grow too; got "
+      + "${to_string(large.max_nudges)} vs ${to_string(small.max_nudges)}",
+  )
+}
+
+/**
+ * THE FALSIFIER FOR bc#8768. A small diff must be able to reach the declared
+ * ceiling.
+ *
+ * Reproduces run 35418004914 by its measured shape: two changed files, two
+ * hunks, `wanted` 22, and a declared ceiling of 140. That run stopped at
+ * exactly 44 iterations, having spent $0.20 of $1.50 in 15 minutes, with its
+ * one `emit_review` refused and no turn left to comply. 44 is `initial * 2`,
+ * which is what `max_iterations` was derived from, so the ceiling the shape
+ * declares never applied to any diff wanting less than 70 turns. This fails
+ * with `max == 44` under the old derivation and passes at the ceiling.
+ *
+ * It asserts the ceiling itself rather than "more than 44": a bound that
+ * merely clears the one number we happened to measure would leave the next
+ * slightly smaller diff dying at its own `initial * 2`, which is the defect,
+ * not a smaller version of it.
+ */
+pipeline test_a_small_diff_can_still_reach_the_declared_ceiling(harness: Harness) {
+  const shape = review_budget_shape()
+  const measured = review_diff_facts(synthetic_diff(2, 1))
+  assert(
+    measured.files == 2 && measured.hunks == 2,
+    "the fixture must be the measured run's shape, got "
+      + "${to_string(measured.files)}/${to_string(measured.hunks)}",
+  )
+  const budget = review_budget_for_diff(measured)
+  assert(
+    budget.initial_iterations == 22,
+    "base 14 + 3 per file + 1 per hunk opens this diff at 22, got "
+      + "${to_string(budget.initial_iterations)}",
+  )
+  assert(
+    budget.max_iterations == shape.ceiling,
+    "the declared ceiling is the bound on a runaway, not a number derived from the "
+      + "opening grant; a diff that opens at 22 must still be extensible to "
+      + "${to_string(shape.ceiling)}, got ${to_string(budget.max_iterations)}",
+  )
+  assert(
+    budget.max_iterations != budget.initial_iterations * 2,
+    "44 is the iteration count the measured run died on, and it is `initial * 2`; "
+      + "a bound that still equals it has not been fixed",
+  )
+  // The projection is what the runtime enforces, so the fix has to survive it.
+  const projected = review_iteration_budget(budget)
+  assert(
+    to_int(projected?.max ?? 0) == shape.ceiling,
+    "the loop options the runtime stops on must carry the ceiling, got "
+      + "${to_string(projected?.max)}",
+  )
+}
+
+/** bc#8768 item 1b: line volume must matter even when files and hunks match. */
+pipeline test_more_changed_lines_buy_more_initial_turns(harness: Harness) {
+  const small = ReviewDiffFacts {files: 2, hunks: 2, lines: 6}
+  const large = ReviewDiffFacts {files: 2, hunks: 2, lines: 553}
+  const small_budget = review_budget_for_diff(small)
+  const large_budget = review_budget_for_diff(large)
+  assert(
+    large_budget.initial_iterations > small_budget.initial_iterations,
+    "553 changed lines must open with more turns than 6 with the same files and hunks; got "
+      + "${to_string(large_budget.initial_iterations)} vs ${to_string(small_budget.initial_iterations)}",
+  )
+  assert(
+    large_budget.max_iterations == review_budget_shape().ceiling
+      && small_budget.max_iterations == review_budget_shape().ceiling,
+    "line volume must not change the declared ceiling",
+  )
+}
+
+pipeline test_the_budget_is_bounded_in_both_directions(harness: Harness) {
+  const huge = review_budget_for_diff(review_diff_facts(synthetic_diff(200, 20)))
+  assert(
+    huge.max_iterations <= review_budget_shape().ceiling,
+    "sizing widens a budget, it does not remove the ceiling; got ${to_string(huge.max_iterations)}",
+  )
+  assert(
+    huge.max_nudges <= review_budget_shape().nudge_ceiling,
+    "the nudge ceiling holds too, got ${to_string(huge.max_nudges)}",
+  )
+  const empty = review_budget_for_diff(review_diff_facts(""))
+  assert(
+    empty.initial_iterations == review_budget_shape().base,
+    "a run whose host projected no diff falls to the floor rather than to zero; got "
+      + "${to_string(empty.initial_iterations)}",
+  )
+}
+
+/**
+ * THE FALSIFIER. A review is driven to its terminal with three findings the run
+ * confirmed and no receipt on disk. Every clause here failed before the forced
+ * emit existed: the file was absent, so there was nothing to be partial, carry
+ * findings, or name a terminal.
+ */
+pipeline test_an_exhausted_review_still_emits(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const context = context_at(path)
+      const findings = [confirmed_finding(1), confirmed_finding(2), confirmed_finding(3)]
+      assert(
+        stage_review_findings(harness.fs, context, findings),
+        "staging is the seam that carries findings past the turn that confirmed them",
+      )
+      // What the turn's transcript recorded: each staged finding's command
+      // completed, and each runs a script git tracks that the change touches.
+      const commands = findings.map({ finding -> finding.evidence_command })
+      let exits: dict = {}
+      for command in commands {
+        exits[command] = 1
+      }
+      const written = partial_review_receipt_for_context(
+        harness.clock,
+        harness.fs,
+        context,
+        "policy_no_progress",
+        [],
+        {completed: commands, refused: [], exits: exits, side_channel_denials: {}},
+        ["scripts/case_1.sh", "scripts/case_2.sh", "scripts/case_3.sh"],
+      )
+      assert(written.ok, "the terminal must write the receipt, got: ${written.error}")
+      const raw = harness.fs.read_text_result(path)
+      assert(is_ok(raw), "the receipt must exist on disk at ${path}")
+      const receipt = json_parse(to_string(unwrap(raw) ?? ""))
+      assert(receipt?.partial == true, "an exhausted run's receipt must be marked partial")
+      assert(
+        to_string(receipt?.terminal ?? "") == "policy_no_progress",
+        "the receipt must name the terminal that forced it, got "
+          + "${to_string(receipt?.terminal ?? "")}",
+      )
+      assert(
+        len(normalize_review_findings(receipt?.findings)) == 3,
+        "the forced emit carries what the run confirmed, not an empty list; got "
+          + "${to_string(len(normalize_review_findings(receipt?.findings)))}",
+      )
+      assert(
+        to_int(receipt?.diff?.files ?? 0) == 1 && to_int(receipt?.diff?.hunks ?? 0) == 3,
+        "the receipt records the diff it reviewed, so the scorecard's diff columns are a "
+          + "measurement rather than a null; got ${to_string(receipt?.diff)}",
+      )
+      assert(
+        to_int(receipt?.counts?.verified ?? 0) == 3,
+        "a staged finding is re-decided from the transcript and keeps what it earned, got "
+          + "${to_string(receipt?.counts?.verified)}",
+      )
+    },
+  )
+}
+
+/** NEGATIVE CONTROL: a review the model finished is not marked partial. */
+pipeline test_a_completed_review_is_not_marked_partial(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const context = context_at(path)
+      const model_written = build_review_receipt(
+        harness.clock,
+        context,
+        AnchoredReviewFindings {findings: [confirmed_finding(1)], rejected: []},
+        "the model finished this review itself",
+      )
+      assert(
+        write_review_receipt(harness.fs, path, model_written).ok,
+        "the model's own receipt must persist",
+      )
+      const raw = harness.fs.read_text_result(path)
+      const receipt = json_parse(to_string(unwrap(raw) ?? ""))
+      assert(
+        receipt?.partial == false,
+        "a receipt the model wrote must not claim the harness rescued it",
+      )
+      assert(
+        to_string(receipt?.terminal ?? "") == "",
+        "a complete review names no terminal, got ${to_string(receipt?.terminal ?? "")}",
+      )
+    },
+  )
+}
+
+/** A receipt already on disk is never overwritten by the terminal. */
+pipeline test_the_terminal_never_clobbers_a_real_review(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const context = context_at(path)
+      harness.fs.write_text(path, "{\"schema\":\"sentinel\"}\n")
+      const written = partial_review_receipt_for_context(
+        harness.clock,
+        harness.fs,
+        context,
+        "policy_budget",
+      )
+      assert(written.ok, "an existing receipt is a success, not a failure")
+      const raw = harness.fs.read_text_result(path)
+      assert(
+        to_string(unwrap(raw) ?? "").contains("sentinel"),
+        "the terminal fills an absence; it must not rewrite a review that exists",
+      )
+    },
+  )
+}
+
+/**
+ * Staging is matched on the reviewed identity, not merely on the path.
+ *
+ * A receipt path reused across two reviews would otherwise let the first run's
+ * findings surface as the second run's partial receipt: a wrong review that
+ * reads exactly like a real one.
+ */
+pipeline test_another_reviews_staged_findings_are_refused(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const mine = context_at(path)
+      stage_review_findings(harness.fs, mine, [confirmed_finding(1)])
+      assert(
+        len(staged_review_findings(harness.fs, mine)) == 1,
+        "this run's own staged finding must read back",
+      )
+      const other = ReviewContext {
+        receipt_path: path,
+        pr: "9999",
+        repository: mine.repository,
+        head_sha: "cafebabe",
+        model: mine.model,
+        provider: mine.provider,
+        diff: mine.diff,
+        diff_input: mine.diff_input,
+        anchor_sources: mine.anchor_sources,
+        changed_files: mine.changed_files,
+        prior_findings: [],
+        previous_round: no_previous_round(),
+        declared_tradeoffs: [],
+      }
+      assert(
+        len(staged_review_findings(harness.fs, other)) == 0,
+        "a different head's staged findings must not be adopted",
+      )
+      assert(
+        review_staging_path(path) != path,
+        "staging must never be written over the receipt it exists to protect",
+      )
+    },
+  )
+}
+
+pipeline test_the_terminal_reason_survives_every_spelling(harness: Harness) {
+  assert(
+    review_terminal_reason({stop_reason: "policy_budget"}) == "policy_budget",
+    "the stop reason is the first answer",
+  )
+  assert(
+    review_terminal_reason({final_status: "budget_exhausted"}) == "budget_exhausted",
+    "a terminal that carries only a status must still be named",
+  )
+  assert(
+    review_terminal_reason({}) == "terminal",
+    "an unnamed terminal reads as `terminal`, never as empty",
+  )
+}
+
+/**
+ * The reviewer's own probe against this code, reproduced.
+ *
+ * The forced terminal writer used to pass staged rows straight into the
+ * receipt. Staging is a file on disk between two turns, so anything that could
+ * write it could put a finding into a review: a quote appearing nowhere in the
+ * change, at whatever line it claimed, marked verified. The receipt's whole
+ * promise is that a located finding was located, and a row nobody matched
+ * against the diff is exactly the claim a reader cannot check.
+ */
+pipeline test_a_staged_row_that_matches_nothing_is_refused(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const context = context_at(path)
+      const forged = ReviewFinding {
+        file: "src/file1.rs",
+        line: 900,
+        rule: "injected-claim-about-absent-code",
+        claim: "injected claim about code that is not in this change",
+        severity: "issue",
+        evidence_command: "cargo test injected",
+        verified: true,
+        verification: "verified",
+        verification_reason: "",
+        evidence_kind: "reproduction",
+        evidence_exit: 1,
+        side_channel_denials: [],
+        ci_check: "",
+        tradeoff: "",
+        contradicts_claim: false,
+        quote: "let injected = never_in_the_diff();",
+        instances: [],
+        blocking: true,
+        evidence_gate: "",
+        attribution: ReviewFindingAttribution {
+          cause: "unknown",
+          reason: "fixture",
+          evidence: "",
+          change: ReviewChangeWitness {file: "", removed_line: "", added_line: ""},
+          change_verified: false,
+        },
+        regression: {head: "", command: ""},
+        contract: normalize_review_contract_citation({}),
+      }
+      stage_review_findings(harness.fs, context, [confirmed_finding(1), forged])
+      const written = partial_review_receipt_for_context(
+        harness.clock,
+        harness.fs,
+        context,
+        "policy_no_progress",
+      )
+      assert(written.ok, "the terminal still writes, got: ${written.error}")
+      const receipt = json_parse(to_string(unwrap(harness.fs.read_text_result(path)) ?? ""))
+      assert(
+        len(normalize_review_findings(receipt?.findings)) == 1,
+        "only the row that matches the change survives; got "
+          + "${to_string(len(normalize_review_findings(receipt?.findings)))}",
+      )
+      for finding in normalize_review_findings(receipt?.findings) {
+        assert(
+          !finding.claim.contains("injected"),
+          "a staged row quoting code outside the change must never reach the receipt",
+        )
+      }
+      assert(
+        len(receipt?.rejected ?? []) == 1,
+        "the refusal is recorded rather than dropped, got ${to_string(len(receipt?.rejected ?? []))}",
+      )
+      assert(
+        to_string(receipt?.summary ?? "").contains("did not match the change"),
+        "and the summary says a staged row was refused, so a reader is not left counting",
+      )
+    },
+  )
+}

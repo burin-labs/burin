@@ -1,0 +1,5065 @@
+{
+  "artifacts": [
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "approval-policy-vocabulary.fixture.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "bundle-projection.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "burin-artifact-catalog.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "contracts/connected_service_admission_cases.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "contracts/hostlib_scanner_scan_project_response.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "contracts/llm_pipeline_input.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "contracts/source_extensions.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "dap-servers.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "default-skills.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "doc-formats.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "environment-registry.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "environment-tool-catalog.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "feature-flag-cache-policy.fixture.json"
+    },
+    {
+      "kind": "runtime-projection",
+      "minBytes": 1,
+      "path": "harn-package-state/project/harn.lock"
+    },
+    {
+      "kind": "runtime-projection",
+      "minBytes": 1,
+      "path": "harn-package-state/state/package-current.toml"
+    },
+    {
+      "kind": "runtime-projection",
+      "minBytes": 1,
+      "path": "harn-runtime.toml"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "harn-static-check-capabilities.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "help/environment-tools.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "host-pipelines/oncall-captain-supervision.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "host-pipelines/scanner-hostlib-ipc.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "lsp-servers.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "model-selection-config.fixture.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "negative-knowledge-patterns.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "negative-knowledge-seeds.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "notifications-config.fixture.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "personas/fixtures/merge_captain/blocked_pr.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "personas/fixtures/merge_captain/green_ci_pr.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "personas/fixtures/oncall_captain/incident.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "personas/fixtures/oncall_captain/post_merge_handoff.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "personas/fixtures/review_captain/pr_opened.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "personas/fixtures/supervision-bridge/merge-to-oncall-handoff.ndjson"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "personas/fixtures/supervision-bridge/two-captains.ndjson"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/agent/sitrep.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/auth/keys.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/captain/supervise.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/companion/atlas-focus-brief.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/companion/gallery-query.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/companion/gallery.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/companion/notebook.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/companion/notebook.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/companion/prototype-brief.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/companion/repository-status.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/companion/repository-status.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/companion/sketch-brief.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/companion/work-intent-brief.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/data/bundled_catalogs_generated.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/data/canon-packs.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/data/compiler-diagnostic-signatures.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/data/dependency-root-derivers.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/data/diagnostic-catalog.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/data/edit-scope-guard.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/data/framework-catalog.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/data/language-catalog.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/data/outline-summary-lead-words.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/data/review-ownership.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/data/session-forensics-report.schema.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/data/tool-result-classification.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/data/transcript-oracles.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/disclosure-ipc.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/eval/resolve-verify.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/eval/run.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/eval/testbench.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/forensics/census.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/forensics/facts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/forensics/report.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/forensics/run.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/forensics/session-read.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/forensics/synthesis.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/forensics/synthesis.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/health/check.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/health/commands.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/health/diagnose.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/health/preflight.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/health/status.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/atlas.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/authoritative-reject-probe.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/churn-grounded-refresh.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/context-digest-synthesis.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/digest-budget.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/enrich.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/file-blurb.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/first-run-probe.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/librarian-refresh.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/model-path-blurbs.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/offline-demo-verifier.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/offline-demo.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/offline-demo.jsonl"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/path-blurbs.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/prompt-librarian-refresh.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/refresh-context.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/repo-hud-path-fact.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/repo-hud-path-facts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/repo-hud-preview.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/tui-smoke.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/workspace-add-root.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/workspace-reanchor.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/infra/workspace-roots.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/internal/workspace-guidance.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/knowledge/context.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/knowledge/import.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/knowledge/learn.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/knowledge/librarian.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/knowledge/memory.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/knowledge/prompts/learn/curate-needs-provider-credentials.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/agent/assistant-persona.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/agent/contract.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/agent/identity.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/agent/prompt-floor.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/agent/prompts/session-goal/inferred-check.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/agent/session_goal.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/agent/session_goal_loop.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/agent/summarize-session.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/atlas/atlas.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/capabilities/roles.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/capabilities/side_effect_levels_generated.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/capabilities/tool-classes.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/captain/envelope.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/ablation-policy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/ablation.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/agenda-answer-prompt.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/agenda-prompt.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/agent-context-profile.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/agent-context-store.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/attached-context.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/bootstrap.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/build-system-rules.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/builder-shards/cross-cutting-helpers.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/builder-shards/evidence-selection.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/builder-shards/first-action.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/builder-shards/input-normalization.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/builder-shards/mod.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/builder-shards/pack-artifacts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/builder-shards/system-prompt.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/churn-grounded-facts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/clarification-guidance.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/context-assembly-receipt.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/context-profile.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/digest-synthesis.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/disclosure.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/enrich/enrich-conventions.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/enrich/enrich-manifest.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/enrich/enrich-source.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/enrich/enrich-test.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/enrich/mod.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/enrich/shared.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/enrichment.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/fragment.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/guidance-focus.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/learned-context.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/maintenance.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/outline-summary-words.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/output-style.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/path-blurbs.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/pattern_learning.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/primitives/base-context.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/primitives/mod.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/primitives/oracle-context.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/primitives/path-evidence-core.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/primitives/path-evidence-discovery.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/primitives/path-evidence-resolution.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/primitives/path-evidence.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/primitives/prompts/path-evidence-discovery/task-candidate-areas-return-a-json.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/primitives/sibling-discovery.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/primitives/verification-command.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/project-learning.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/project-probe.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/prompt-format.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/prompt-librarian-store.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/prompt_librarian.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/provenance.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/repo-hud/path-facts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/session-inputs.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/session-inputs.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/skill-activation.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/skill-card-rendering.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/skill-task-intent.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/system-prompt-parts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/task-context.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/user-language.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/verification.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/workspace-ignore.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/workspace-inventory.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/context/workspace-outline.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/eval/prompt-cache.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/eval/runner.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/eval/skill-dogfood/evidence-index.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/eval/skill-dogfood/fixtures.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/eval/skill-dogfood/live-evidence.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/eval/skill-dogfood/report.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/eval/skill-dogfood/transcript-quality.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/external-actions/host.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/external-actions/ledger.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/external-actions/reviewer-call.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/external-actions/reviewer-contracts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/external-actions/reviewer.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/compiler-diagnostic-signatures.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/context-assembly-liveness.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/dependency-roots.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/diagnostic-catalog.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/index-availability.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/lang-authoring.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/learned-card-feedback.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/learned-cards.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/mod.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/outline-liveness.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/prompts/lang-authoring/reuse-sibling-provider-test-patterns-and.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/prompts/lang-authoring/this-cards-version-specific-api-notes.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/prompts/lang-authoring/write-deterministic-tests-against-that-seam.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/prompts/mod/grounding-check-your-prose-references-item.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/repo-checks.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/repo-checks.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/repo-map-liveness.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/symbol-grounding-liveness.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/toolchain-version.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/grounding/verifier-cut-rule-liveness.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/health/check.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/health/diagnose.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/hooks/host-delegates.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/adapter.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/agent-instructions.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/agent-run-tools.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/agent-search-tools.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/ast-member-insertion.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/ast.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/background-command-tools.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/codeindex-refactor.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/codeindex-rename-capability.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/codeindex.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/command-artifact.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/command-resolver.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/command-window.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/computer.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/context.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/credentials.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/enrichment-strategy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/enrichment.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/env-detect.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/env-diagnose.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/env-doctor.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/env-profile.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/env.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/environment_catalog_generated.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/explore.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/failure-markers.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/feature-flag-variants.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/feature-flags.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/look-inspection-format.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/look-read-delivery.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/look-render.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/look-scoring.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/look-sizing.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/look.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/lsp.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/merge-captain.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/metadata-snapshot.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/metadata.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/output-byte-window.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/output.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/package-scripts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/pipelines-root.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/precise-edit-tools.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prmonitor.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/process-policy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/process-probe.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/process-shell-argv.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/process.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/project-facts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/project-intake.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/project-verifier.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/agent-run-tools/cwd-is-a-synthetic-benchmark-path.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/agent-run-tools/no-active-verification-command-is-available.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/agent-run-tools/no-available-shell-has-analyzable-command.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/look-read-delivery/identical-to-a-read-you-issued.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/look-read-delivery/outline-only.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/look/no-outline.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/look/no-text-matches.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/look/outside-file-scope.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/output/do-not-create-dummy-artifacts-to.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/run-format/diagnostic-command-starts-by-changing-into.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/sandbox-file-access.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/sandbox-proxy-bypass.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/sub-agent/find-callers-symbol-search-the-codebase.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/sub-agent/investigate-question-kind-priority-question-use.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/sub-agent/summarize-diff-diff-diff-produce-exactly.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/sub-agent/you-are-a-code-analysis-assistant.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/sub-agent/you-are-a-code-reviewer-summarizing.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/sub-agent/you-are-a-read-only-code.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/workspace-glob/stopped-after-reaching-limit-there-may.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/repo-checks.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/run-format.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/run-policy-status.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/run-trust.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/runtime.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/sandbox-explanation.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/sandbox_profiles_generated.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/search-identifier.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/search-literal-retry.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/search-rename-note.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/session-index.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/shell-command-shape.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/source-locations.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/test-authority.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/test-execution-feedback.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/test-framework-output.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/test-output.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/test-result-artifacts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/test-result-summary.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/testing.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/text.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/tools.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/tracked-flags.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/verify-root.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/verify-unavailable.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/workflow.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/workspace-census.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/workspace-directory-contract.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/workspace-glob.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/workspace-operations.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/workspace-search-contract.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/workspace-search-host.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/workspace-search-transport.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/workspace-service.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/workspace.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/index/bundle.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/index/changes.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/index/code_bundle.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/index/edit.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/index/hot.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/index/word.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/integrations/assistant-tool-fields.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/integrations/assistant-tools.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/integrations/connected-service-capabilities.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/integrations/connected-services.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/integrations/connector-manifest.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/integrations/connector-tools.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/integrations/flight-tools.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/integrations/google-workspace-tools.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/knowledge/pattern_learning.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/canon-pack.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/catalog-authoritative-check.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/catalog-checker-infrastructure.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/catalog-integrity-tables.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/catalog.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/formatter-contract.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/framework-catalog-fallback.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/framework-failure-lines.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/framework-output-counts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/framework-output-detection.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/framework-paths.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/profile-normalization.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/runtime.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/shell.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/test-command-catalog.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/test-file-command.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/lang/test-symbols.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/project/check-intent.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/project/checks.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/project/command-scope.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/project/learned-checks.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/project/repo-declared.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/qmode_profile.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/reminders/rules.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/agent-capability-policy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/agent-deadline.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/agent-loop-completion-policy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/agent-loop.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/agent-prompt-nudges.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/agent-tool-vocabulary.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/approval-reviewer.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/assistant.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/auto-model-ladder.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/baseline-suite-known-red.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/call-roles.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/compaction-policy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/compile-diagnostics.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-final-response.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-guidance.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-guidance.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-instructed-steps.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-flags.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/arbitration.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/feedback-frame-and-symbol-grounding.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/gate-budgets.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/gate-decision.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/judge-policies-and-overrides.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/project-verify-command.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/feedback-frame-and-symbol-grounding/symbol-was-not-found-and-no.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/feedback-frame-and-symbol-grounding/symbol-was-not-found-closest-real.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/feedback-frame-and-symbol-grounding/the-verifier-requires-the-file-to.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/feedback-frame-and-symbol-grounding/this-is-a-test-writing-task.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/gate-decision/completion-rejected-your-last-message-contains.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/gate-decision/the-project-check-could-not-start.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/gate-decision/these-project-checks-have-not-passed.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/gate-decision/verification-is-still-failing-with-after.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/judge-policies-and-overrides/the-project-check-did-not-finish.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/judge-policies-and-overrides/the-task-asked-for-all-of-2.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/judge-policies-and-overrides/the-task-asked-for-all-of.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/judge-policies-and-overrides/the-task-still-has-prompt-stated.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/judge-policies-and-overrides/your-latest-edit-was-applied-but.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/project-verify-command/it-printed-nothing-because-its-own.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/repair-hint-cues/re-run-the-active-verifier-with.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/repair-hint-cues/run-the-verification-command-verbatim-with.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/required-checks/stop-refused.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/run-classification/this-is-a-runtime-test-assertion.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/verify-feedback-and-diagnostic-set/on-a-test-writing-task-you.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/prompts/verify-feedback-and-diagnostic-set/your-edit-to-a-production-source.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/repair-hint-cues.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/required-checks.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/run-classification.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge-shards/verify-feedback-and-diagnostic-set.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-judge.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-receipt.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/completion-required-outputs.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/critic-vet.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/deliverable-loop.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/dict-utils.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/dry-run-render.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/emit-feedback-tool-intent.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/escalation-receipt-contract.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/evidence/background.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/evidence/callback.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/evidence/check-scope.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/evidence/diagnostics.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/evidence/history.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/evidence/messages.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/evidence/model.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/evidence/read-results.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/evidence/reducer.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/evidence/session.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/evidence/source-version.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/evidence/writes.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/execution-profile.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/feature-audit.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/final-response-instruction.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/flag-delivery-witness.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/goal-behavior-evidence.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/headless-verify-seed.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/independent-reviewer.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/issue-ask-headings.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/lane-targets.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/lesson-extraction.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/llm-caller.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/llm-mock-fixtures.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/llm-policy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/mode-tool-surface.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/model-defaults.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/model-selection.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/notification-decision.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/notification-decision.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/one-shot.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/peer-coordination.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/peer-messaging.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/pipeline.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/plan-handoff.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/planner-feedback.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/policy-verdict.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prefill.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompt-attachments.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/assistant/ledger-veto.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/assistant/private-workspace-mode.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/baseline-suite-known-red/baseline-verify-was-already-failing-before.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/baseline-suite-known-red/focused-changed-area.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/emit-feedback-tool-intent/you-described-a-tool-call-but.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/peer-coordination/another-agent-is-already-working-in.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/planner-feedback/ask-mode-read-budget-is-exhausted.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/planner-feedback/use-the-active-harn-text-tool.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/review-contract-citation/this-pull-request-rewrote-the-contract.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/review-readers/contract-join-check-only-the-interaction.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/review-readers/failed-contract-join-id-this-declared.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/review-readers/slice-index-of-owner-depth-slice.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/review-receipt/fix-only-what-each-line-names.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/review-receipt/the-review-receipt-is-incomplete-or.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/review-receipt/you-have-not-written-the-review.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/task-intent/deliverable-answer-when-the-requested-final.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/task-intent/forbids-workspace-write-is.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/task-intent/latest-direction.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/task-intent/needs-shell-or-network-is.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/task-intent/requests-command-execution-is.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/task-intent/required-tool-directives-lists-tools-the.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/task-intent/should-use-read-only-agent-is.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/task-intent/skill-ids-lists-the-ids-of.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/verification-prompt/the-verifier-you-started-is-still.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/provider-tool-surface.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/recovery/guidance.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/recovery/input.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/recovery/model.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/recovery/prompts/guidance/batch-multiple-read-only-calls-look.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/recovery/prompts/guidance/no-valid-tool-call-was-parsed.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/recovery/rules.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/recovery/saved-action.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/recovery/stop.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/recovery/turn.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/reflection-analysis.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/reflection-system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/reflection.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/repair-stage.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/repository-commit-checks-refusal.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/repository-commit-checks-unmeasured.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/required-check-runs.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/research.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/resolved-flags-witness.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-anchor.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-candidates.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-changeset.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-command-evidence.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-command-prefixes.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-comment-shape.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-contract-citation.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-diff-completeness.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-diff-progress.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-evidence-budget.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-evidence-kind.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-finding-anchor.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-finding-distinction.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-finding.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-forced-receipt.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-input-context.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-mode-config.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-ownership-policy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-policy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-prior-findings.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-protected-paths.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-readers.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-receipt.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-repo-rules.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-round-budget.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-round-scope.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-stated-tradeoffs.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/review-verifier.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/run-session.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/runtime-introspection.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/runtime-preflight.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/served-system-preview.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/session-naming.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/single-file-verify.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/smart-escalation.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/stall-diagnostics.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/stop-reasons.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/structural-compaction.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/task-clauses.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/task-declared-verifier.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/task-intent.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/task-requirements.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/template.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/terminal-wrapup.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/terminal-wrapup.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/test-authoring-intent.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/test-command.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/test-runner-availability.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/tool-contract-options.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/tool-format.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/tool-mutation-receipts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/tool-surface-gates.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/ttft-phase.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/turn-authority.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/turn-runtime-activation.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/turn-terminal-text.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/unfinished-tool-intent.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/unpoliced-loop.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/verification-escalation-state.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/verification-mechanism-receipts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/verification-predicates.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/verification-prompt.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/verifier-runner-shadow.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/verify-command.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/verify-observable-registry.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/verify-posture.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/worker-check-default.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow-owned-action-override.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/checkpoints.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/completion-attempt.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/corrective-lifecycle.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/execute.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/graph.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/loop-control-policy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/mod.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/model-change.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/plan-readiness.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/planner-helpers.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/planner-values.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/planning-routing.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/prompts/verification-recovery-feedback/the-exact-verification-command-failed-after.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/prompts/verification-recovery-feedback/the-exact-verification-command-failed-with.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/prompts/write-turn-policy/the-target-file-already-exists-if.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/prompts/write-turn-policy/the-workspace-policy-refused.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/prompts/write-turn-policy/your-previous-exact-patch-matched-repeated.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/prompts/write-turn-policy/your-previous-exact-patch-was-missing.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/prompts/write-turn-policy/your-previous-line-range-edit-was.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/prompts/write-turn-policy/your-previous-replace-range-call-was.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/session-write-state.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stage-policies.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/escalation-arming.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/escalation-economics.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/prompts/escalation-economics/not-done-this-run-cannot-stop.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/prompts/required-output-tool-choice/required-output-file-s-still-missing.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/prompts/write-recovery/all-declared-required-output-files-now.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/prompts/write-recovery/make-the-smallest-corrective-edit-now.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/prompts/write-recovery/run-the-task-verification-command.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/prompts/write-recovery/verification-has-not-passed-yet-and.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/required-output-tool-choice.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/stage-basics.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/stage-callback-wiring.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/write-recovery.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/stall-ladder-receipts.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/task-rendering.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/terminal-response.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/tool-gating.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/tool-outcome-sink.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/tool-outcome-state.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/turn-inspection.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/verification-clause-progress.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/verification-recovery-feedback.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/verification-recovery-receipt.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/verified-terminal-policy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/verify-cadence.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/verify-cadence.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/verify-observation.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/runtime/workflow/write-turn-policy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/signals/monitor-context.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/signals/monitor-wake.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/signals/signal-reminder.harn.prompt"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/bash-scripting/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/c-scripting/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/ci-workflows/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/code-review/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/codebase-etiquette/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/dependency-maintenance/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/docker-workflows/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/environment-secrets/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/fish-scripting/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/git-worktrees/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/git/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/github-pr-lifecycle/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/go-scripting/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/harn-prompt-evolution/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/kotlin-scripting/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/long-running-commands/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/monorepo-workflows/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/package-manager-workflows/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/php-scripting/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/pr-green/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/python-scripting/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/remote-environment-ops/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/review-feedback/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/rust-scripting/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/scala-scripting/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/shell-scripting/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/swift-scripting/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/typescript-scripting/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/zig-scripting/SKILL.md"
+    },
+    {
+      "kind": "skill",
+      "minBytes": 1,
+      "path": "pipelines/lib/skills/zsh-scripting/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tool-contracts/names.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/agent-event-output.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/annotations.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/ast.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/batch-edit-ranges.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/command-output-tool.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/compact-edit-schema.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/config-validate.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/content-hash-anchors.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/create-receipt-grounding.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/delete-tool.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/dependency-keys.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/dispatch-child-system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/dispatch-child-task.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-action-contract.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-cadence-feedback.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-candidate-repair.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-credential-guard.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-digest.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-dispatch-result.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-dispatch.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-error-messages.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-forensics.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-guardrails.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-insertion-point.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-multiline-anchor.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-outcome-middleware.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-patch.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-range-messages.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-rejection-feedback.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-result-finish.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-rollback.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-scope-guard.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-target-mistake-counter.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-tool-parameters.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/edit-validate.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/egress-preflight.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/find-references.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/folders.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/git.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/handler-result.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/harn-check-diagnostics.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/http-identity.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/intent.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/loop-guard.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/macro-style-targets.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/member-insertion.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/middleware.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/missing-dep-diagnostic.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/package-guard.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/parse-diagnostics.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/path-utils.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/pipeline-input.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/positional-check-diagnostics.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/post-edit-diagnostics.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/post-edit-format.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/post-edit-parse-reject.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/post-edit-result-state.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/precise-edit-proof.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/precise-refactor.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/presentation.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/ast/could-not-resolve-the-body-span.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/ast/function-exists-in-but-its-body.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/ast/function-in-looks-like-a-macro.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/ast/in-has-no-existing-members-to.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/ast/missing-class-the-enclosing-type-name.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/ast/missing-function-name-for-replace-body.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/ast/missing-new-body-for-replace-body.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/ast/missing-new-text-for-replace-symbol.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/ast/missing-symbol-name-for-replace-symbol.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/ast/replace-symbol-needs-the-ast-host.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/ast/type-not-found-in-if-the.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-error-messages/create-existing-file.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-error-messages/error-patch-rejected-applying-this-patch.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-error-messages/placeholder-body-rollback.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-error-messages/placeholder-content.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-error-messages/replace-body-kind.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-error-messages/unknown-action.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-patch/the-file-changed-since-you-last.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-range-messages/delete-missing-end.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-range-messages/delete-missing-start.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-range-messages/insert-missing-content.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-range-messages/insert-missing-start.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-range-messages/replace-missing-content.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-range-messages/replace-missing-start.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-range-messages/unsafe-block-replace.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-tool-parameters/complete-replacement-text-for-action-replace.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-tool-parameters/full-file-contents-for-action-create.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/edit-tool-parameters/function-method-body-for-action-insert.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/find-references/the-project-language-server-did-not.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/futile-retry-guard/no-new-deps.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/intent/burin-could-not-choose-a-command.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/missing-dep-diagnostic/either-use-only-what-the-standard.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/missing-dep-diagnostic/the-manifest-already-declares-these-dependencies.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/post-edit-diagnostics/if-this-is-a-newly-created.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/post-edit-diagnostics/syntax-level-checker-reported-findings-treat.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/post-edit-result-state/error-no-op-edit-this-produced.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/rules/apply-blocked-of-the-matching-file.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/rules/run-codemod-requires-an-explicit-path.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/rules/run-codemod-requires-an-explicit-safety.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/run-policy-read-only/command-blocked.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/static-check-fallback/zig-std.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface-delegation/all-units-are-done-the-subagents.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface-delegation/error-dispatch-merge-integrity-fanned-out.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface-delegation/error-dispatch-target-collision-give-each.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface-delegation/no-units-completed.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface-delegation/some-units-completed.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface-delegation/verify-created-but-is-still-on.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface-descriptions/heredoc-multiline.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface-descriptions/native-multiline.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface-descriptions/replacement-body-for-action-replace-body-2.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface-descriptions/replacement-body-for-action-replace-body.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface-descriptions/slim-edit-description.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface-descriptions/the-heredoc-opener-closer-are-tool.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface/code-bundle-guidance.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/surface/run.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/verifier-workaround-edit-guard/error-blocked-configures-how-the-tests.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/verifier-workaround-edit-guard/error-blocked-is-the-verifier-executable.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/verifier-workaround-edit-guard/error-blocked-would-replace-which-the.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/web/web-fetch-summary-summary-unavailable-summarizer.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/question-tool.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/refusal-recovery.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/rename-symbol.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/result-classify.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/result-format.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/review-diff-tool.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/review-tool.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/rules.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/run-command-normalize.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/run-dispatch-result.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/run-outcome-middleware.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/run-policy-consent.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/run-policy-denial.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/run-policy-echo.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/run-policy-printf.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/run-policy-read-only.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/run-policy-steering.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/run-policy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/run-result-classify.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/run-result-fields.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/same-turn-red-edit-guard.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/sealed-verifier-policy.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/session-inputs.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/settings.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/shell-segments.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/static-check-contract.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/static-check-fallback.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/subagent-system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/subagent-task.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/surface-delegation.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/surface-descriptions.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/surface-edit-result.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/surface-names.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/surface-run-result.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/surface-runtime-tools.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/surface.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/tool-call-shape.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/tool-names.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/tool-schema.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/typed-surface-handlers.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/verifier-workaround-edit-guard.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/web.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/artifact.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/ast.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/canon-pack.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/codeindex.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/coerce.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/edit-dispatch.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/evidence.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/execution.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/feature-flags.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/goal-behavior-intent.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/health.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/host-adapter.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/host-verification.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/precise-edit-proof.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/process-sandbox.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/reflection.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/review-changed-file.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/review-context-census.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/review-ownership.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/run-dispatch.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/search.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/sibling.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/tool-call.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/tool-handler-result.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/tool-result-classification.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/verifier-evidence.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/types/workflow-checkpoint.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/verification/tamper-collateral.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/agent-full-surface.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/agent-use-tools.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/architect-investigate.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/architect-surface.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/architect-tool-ceiling.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/ask-keep-short.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/ask-stop-gathering.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/ask-surface.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/assistant.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/auto.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/dispatcher.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/evaluator.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/plan-system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/research.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/review-child-answer-retry.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/review-child-final.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/review-default-task.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/review-few-shots.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/review-reader.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/review-repo-rules.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/review-system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/review-tool.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/mode/review-verifier.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/code-review-system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/code-review.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/compose-day-plan.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/compose-markdown-plan.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/ghost-text-system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/ghost-text.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/hello.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/inline-edit-system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/inline-edit-user.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/inline-edit.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/notification-summary.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/pair-review-system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/pair-review.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/summarize.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/summarizer-system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/template-discovery.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/template-extraction-system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/title-gen-system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/oneshot/title-gen.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/agent-web-tools.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/approval-review-guidance.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/assistant-grounding.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/clarification-policy.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/declared-verifier-approval-context.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/deliverable-completeness.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/dependency-discipline.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/edit-action-catalog.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/edit-examples-by-language.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/edit-examples-generic.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/edit-examples-shell-fallback.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/edit-ops-batching.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/edit-schema-compact.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/evaluator/few-shot-clean-and-scoped.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/evaluator/few-shot-overreach.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/evaluator/few-shot-pass-but-ugly.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/evaluator/few-shot-thrashy.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/evaluator/system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/evaluator/task.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/external-action-review.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/fix-system.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/grounding.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/lang/_dispatch.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/lang/_fallback.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/lang/cpp.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/lang/csharp.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/lang/dart.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/lang/elixir.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/lang/harn-quickref.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/lang/harn.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/lang/haskell.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/lang/java.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/lang/lua.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/lang/r.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/lang/ruby.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/plan-json-schema.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/planner.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/read-tool-ladder.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/repository-gates.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/required-checks.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/scope-discipline.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/task-intent-obligations.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/test-integrity-policy.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/tool-call-discipline.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/tool-call-syntax.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/tool-examples.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/unavailable-connected-services.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/partials/user-language-directive.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/path-metadata/entries.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/path-metadata/get.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/path-metadata/set.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/personas/persona.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/pr/monitor.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/session/goal.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/subagents/cancel.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/subagents/inspect.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/subagents/list.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/subagents/pause.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/subagents/resume.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/subagents/stop.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/workflow/supervise.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/workspace/context-profile.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/workspace/env-readonly.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/workspace/env.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/workspace/skills.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/workspace/teardown.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "provider-catalog/harn-provider-catalog.d.ts"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "provider-catalog/provider-catalog-runtime.ts"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "provider-catalog/provider-catalog.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "provider-catalog/provider-catalog.schema.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "providers.toml"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/blank/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/django-react/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/django-react/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/django-react/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/django/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/django/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/django/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/explore-only/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/express-api/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/express-api/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/express-api/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/flask-api/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/flask-api/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/flask-api/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/go-cli/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/go-cli/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/go-cli/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/nextjs/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/nextjs/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/nextjs/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/node-cli/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/node-cli/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/node-cli/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/npm-package/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/npm-package/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/npm-package/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/pypi-package/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/pypi-package/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/pypi-package/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/python-cli/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/python-cli/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/python-cli/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/rails/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/rails/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/rails/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/react-native/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/react-native/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/react-native/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/react-vite/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/react-vite/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/react-vite/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/rust-cli/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/rust-cli/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/rust-cli/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/swift-package/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/swift-package/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/swift-package/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/swiftui-ios/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/swiftui-ios/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/swiftui-ios/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/t3-stack/SKILL.md"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/t3-stack/scripts/post-setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "skills/t3-stack/scripts/setup.sh"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "themes/catppuccin-mocha.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "themes/github-dark.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "themes/nord.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "themes/solarized-dark.json"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "themes/tokyo-night.json"
+    }
+  ],
+  "schema": "burin.bundle-projection/v1"
+}

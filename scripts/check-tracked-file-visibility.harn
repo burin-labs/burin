@@ -1,0 +1,95 @@
+import { git_run } from "std/git"
+
+fn tracked_files(process: HarnessProcess, root: string) -> list<string> {
+  const child = git_run(
+    process,
+    ["ls-files", "-z"],
+    {repo: root, timeout_ms: 30000, max_inline_bytes: 4000000},
+  )
+  if !child.success {
+    throw "could not list tracked files: "
+      + to_string(child.stderr ?? child.combined ?? "git ls-files failed")
+  }
+  return to_string(child.stdout ?? "").split("\0").filter({ path -> path != "" }).sorted()
+}
+
+fn deleted_tracked_files(process: HarnessProcess, root: string) -> list<string> {
+  const child = git_run(
+    process,
+    ["ls-files", "--deleted", "-z"],
+    {repo: root, timeout_ms: 30000, max_inline_bytes: 4000000},
+  )
+  if !child.success {
+    throw "could not list deleted tracked files: "
+      + to_string(child.stderr ?? child.combined ?? "git ls-files --deleted failed")
+  }
+  return to_string(child.stdout ?? "").split("\0").filter({ path -> path != "" }).sorted()
+}
+
+fn project_walk_files(fs: HarnessFs, root: string) -> set<string> {
+  return fs.glob("**/*", {base: root, ignore_policy: "project"}).map(
+    { path -> to_string(path_workspace_normalize(path, root) ?? "") },
+  )
+    .filter({ path -> path != "" })
+    .to_set()
+}
+
+/** Tracked files that project-aware Harn tools cannot discover. */
+pub fn tracked_files_hidden_from_project_tools(
+  harness: {fs: HarnessFs, process: HarnessProcess},
+  root: string = "",
+) -> list<string> {
+  return tracked_file_visibility_report(harness, root).hidden
+}
+
+pub fn tracked_file_visibility_report(
+  harness: {fs: HarnessFs, process: HarnessProcess},
+  root: string = "",
+) -> dict {
+  const repo = if root == "" {
+    harness.fs.cwd()
+  } else {
+    path_normalize(root)
+  }
+  const visible = project_walk_files(harness.fs, repo)
+  const deleted = deleted_tracked_files(harness.process, repo)
+  const deleted_set = deleted.to_set()
+  const tracked = tracked_files(harness.process, repo)
+  return {
+    trackedCount: len(tracked),
+    deleted: deleted,
+    hidden: tracked.filter({ path -> !deleted_set.contains(path) && !visible.contains(path) })
+      .sorted(),
+  }
+}
+
+fn main(harness: Harness) {
+  const report = tracked_file_visibility_report(pick(harness, ["fs", "process"]))
+  harness.stdio.println(
+    "tracked-file-visibility: tracked=" + to_string(report.trackedCount)
+      + " deleted="
+      + to_string(len(report.deleted))
+      + " hidden="
+      + to_string(len(report.hidden)),
+  )
+  if len(report.deleted) > 0 {
+    harness.stdio.println("Tracked deletions excluded from project visibility:")
+    for path in report.deleted {
+      harness.stdio.println("  - " + path)
+    }
+  }
+  if len(report.hidden) == 0 {
+    harness.stdio.println("tracked file visibility check passed")
+    return nil
+  }
+  harness.stdio.eprintln("Tracked files hidden from project-aware Harn tools:")
+  for path in report.hidden {
+    harness.stdio.eprintln("  - " + path)
+  }
+  harness.stdio.eprintln(
+    "\nFix the project ignore rules so every tracked file is discoverable. "
+      + "If a file is below an ignored directory, re-include each parent directory "
+      + "before re-including the file.",
+  )
+  harness.runtime.exit(1)
+}

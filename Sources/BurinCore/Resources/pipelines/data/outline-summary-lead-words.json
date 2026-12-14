@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 1,
+  "description": "Leading words that decide the one-line per-file summary in the served <workspace_outline>. `declaration` words mark a line as the file's API surface and win immediately; `lowSignal` words mark import/module boilerplate that is skipped while hunting for a declaration and used only as a last resort. Keyed by lowercase file extension so a stack can be described as data instead of a code change: an extension entry ADDS its words to the defaults, and `demote` moves a default declaration word to low-signal for that extension only.",
+  "default": {
+    "declaration": [
+      "abstract",
+      "actor",
+      "async",
+      "class",
+      "def",
+      "enum",
+      "export",
+      "extension",
+      "final",
+      "fn",
+      "func",
+      "function",
+      "impl",
+      "interface",
+      "internal",
+      "object",
+      "private",
+      "protected",
+      "protocol",
+      "pub",
+      "public",
+      "sealed",
+      "static",
+      "struct",
+      "trait"
+    ],
+    "lowSignal": [
+      "#import",
+      "#include",
+      "@import",
+      "from",
+      "import",
+      "module",
+      "package",
+      "require",
+      "use",
+      "using"
+    ]
+  },
+  "byExtension": {
+    "go": {
+      "declaration": ["type"],
+      "comment": "`package foo` leads every Go file, so it must stay low-signal or every Go summary short-circuits to it. `type Foo struct` is a real Go declaration."
+    },
+    "rs": {
+      "declaration": ["type"],
+      "comment": "`mod`/`use` stay low-signal; `type Alias = ...` is a declaration."
+    },
+    "ts": {"declaration": ["type", "declare", "abstract"]},
+    "tsx": {"declaration": ["type", "declare", "abstract"]},
+    "d.ts": {"declaration": ["type", "declare"]},
+    "swift": {"declaration": ["typealias", "associatedtype", "indirect"]},
+    "kt": {"declaration": ["typealias", "sealed", "data"]},
+    "scala": {"declaration": ["trait", "given", "type"]},
+    "hs": {"declaration": ["data", "newtype", "type", "instance"]},
+    "ex": {"declaration": ["defmodule", "defstruct", "defp"], "demote": ["def"]},
+    "exs": {"declaration": ["defmodule", "defstruct", "defp"], "demote": ["def"]},
+    "rb": {"declaration": ["module"], "comment": "Ruby `module Foo` opens a real namespace declaration rather than an import."},
+    "harn": {"declaration": ["pipeline", "type"]},
+    "sql": {"declaration": ["create", "alter"]},
+    "proto": {"declaration": ["message", "service", "rpc"]}
+  }
+}

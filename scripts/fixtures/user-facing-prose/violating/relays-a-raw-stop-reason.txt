@@ -1,0 +1,1 @@
+I stopped early. The run ended with saved_results_unreadable, so the remaining work was not attempted. The parser change is applied but its callers still pass the old shape.

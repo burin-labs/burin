@@ -1,0 +1,180 @@
+// A configured escalation trigger that cannot fire must say so.
+//
+// `agent.escalate_on_verify_fail=on` waits for the failed-verify streak to reach
+// the escalation threshold, and that streak is reset every time the failing
+// verify's diagnostic set churns. The crediting is unconditional, so the only
+// bound is `agent.verify_fail_churn_credit_cap`, which is 0 by default. Turning
+// the trigger on and nothing else therefore produces a lever that cannot move on
+// the exact runs it was written for: a cheap model answering a different error
+// each attempt never advances the streak.
+//
+// That was measured twice before this receipt existed, and both times the record
+// said only "ladder armed, escalation served 0" — a sentence that reads as a fact
+// about the model and is not one.
+import { agent_capture_events } from "std/agent/events"
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import {
+  compile_error_trigger_arming,
+  emit_escalation_trigger_arming_once,
+  verify_fail_trigger_arming,
+} from "../../pipelines/lib/runtime/workflow/stage-policy-shards/escalation-arming"
+
+fn pin_verify_fail(runtime: HarnessRuntime, session_id: string, variant: any) -> nil {
+  runtime.store_set("burin.escalate_on_verify_fail.${session_id}.test_variant_override", variant)
+  return nil
+}
+
+fn pin_churn_cap(runtime: HarnessRuntime, variant: any) -> nil {
+  runtime.store_set("burin.verify_fail_churn_credit_cap.test_variant_override", variant)
+  return nil
+}
+
+fn resolved_target_mock() -> list<CapabilityFixture> {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_provider: "fireworks",
+        selected_model: "accounts/fireworks/models/gpt-oss-120b",
+        smart_model: "claude-opus-5",
+        smart_provider: "anthropic",
+      },
+    },
+  ]
+}
+
+/**
+ * FALSIFIER. Before this receipt, `on` with the default cap produced no signal at
+ * all, so the configuration below and a run that simply never needed to escalate
+ * were the same record.
+ *
+ * The verdict is `conditional`, not `unreachable`, and the condition is named.
+ * Collapsing the two would trade one false claim for another: this trigger does
+ * fire when the failures repeat identically.
+ */
+pipeline test_the_on_variant_is_conditional_without_a_churn_credit_cap(harness: Harness) {
+  const sid = "arming-on-uncapped"
+  pin_verify_fail(harness.runtime, sid, "on")
+  const arming = verify_fail_trigger_arming(harness, true, sid)
+  assert(arming.armed, "the operator configured it, so it is armed")
+  assert_eq(
+    "conditional",
+    arming.reachability,
+    "`on` with unbounded churn credit fires on repeated identical failures and not on churned ones, which is neither reachable nor unreachable; got ${json_stringify(arming)}",
+  )
+  assert_eq(
+    "repeated_identical_failures_only",
+    arming.condition,
+    "a reader deciding whether a zero is a fact about the model needs the condition, not just the word",
+  )
+}
+
+/** DIRECTION CONTROL: bounding the churn credit makes the same variant reachable. */
+pipeline test_a_churn_credit_cap_makes_the_on_variant_reachable(harness: Harness) {
+  const sid = "arming-on-capped"
+  pin_verify_fail(harness.runtime, sid, "on")
+  pin_churn_cap(harness.runtime, "c4")
+  const arming = verify_fail_trigger_arming(harness, true, sid)
+  pin_churn_cap(harness.runtime, nil)
+  assert(arming.armed, "the operator configured it, so it is armed")
+  assert_eq(
+    "reachable",
+    arming.reachability,
+    "a bounded churn credit removes the condition, so the trigger becomes unconditionally reachable; got ${json_stringify(arming)}",
+  )
+  assert_eq("", arming.condition, "a reachable trigger carries no condition")
+  assert_eq(4, arming.churn_credit_cap, "the receipt must carry the cap it resolved")
+}
+
+/**
+ * DIRECTION CONTROL. The `first_write_fail` variant keys on the churn-independent
+ * post-write failure, so it needs no second flag. If this ever starts reporting
+ * unreachable, the two variants have been collapsed.
+ */
+pipeline test_the_first_write_fail_variant_needs_no_second_flag(harness: Harness) {
+  const sid = "arming-first-write-fail"
+  pin_verify_fail(harness.runtime, sid, "first_write_fail")
+  const arming = verify_fail_trigger_arming(harness, true, sid)
+  assert(arming.armed, "the operator configured it, so it is armed")
+  assert_eq(
+    "reachable",
+    arming.reachability,
+    "the churn-independent variant is reachable on its own; got ${json_stringify(arming)}",
+  )
+  assert_eq("churn_independent_floor", arming.reason)
+}
+
+/**
+ * An OFF trigger is reported too. A receipt that spoke only when something was
+ * armed would leave "configured off" and "this run never reached the seam"
+ * sharing one silence, which is the ambiguity the receipt exists to remove.
+ */
+pipeline test_an_off_trigger_is_still_reported(harness: Harness) {
+  const sid = "arming-off"
+  const verify_fail = verify_fail_trigger_arming(harness, true, sid)
+  assert(
+    !verify_fail.armed && verify_fail.reachability == "unreachable",
+    "an off trigger must be recorded as off, not omitted; got ${json_stringify(verify_fail)}",
+  )
+  const compile_error = compile_error_trigger_arming(harness, true, sid)
+  assert(
+    !compile_error.armed && compile_error.trigger == "compile_error",
+    "both triggers must answer, so a reader gets one answer per trigger rather than one answer and a silence",
+  )
+}
+
+/**
+ * The decision above is worthless if nothing writes it down. This drives the
+ * emitter and reads the event off the bus, so a receipt that stops being emitted
+ * reds here rather than passing quietly as an absent record.
+ */
+pipeline test_the_arming_receipt_reaches_the_event_bus(harness: Harness) {
+  const sid = "arming-emitted"
+  pin_verify_fail(harness.runtime, sid, "on")
+  const captured = agent_capture_events(
+    harness.agent,
+    sid,
+    fn() { return with_capability_fixtures(
+      harness.testing,
+      resolved_target_mock(),
+      { _ -> emit_escalation_trigger_arming_once(harness, {session_id: sid}) },
+    ) },
+  )
+  const receipts = (captured?.events ?? []).filter(
+    { event -> event?.checkpoint?.schema == "burin.escalation_trigger_arming.v1" },
+  )
+    .to_list()
+  assert_eq(1, len(receipts), "exactly one arming receipt per run")
+  assert_eq(
+    ["verify_fail"],
+    receipts[0]?.checkpoint?.armed_but_conditional,
+    "the receipt must name the armed-but-conditional trigger, which is the whole point of it",
+  )
+  assert_eq(
+    [],
+    receipts[0]?.checkpoint?.armed_but_unreachable,
+    "an uncapped `on` still fires on repeated identical failures, so calling it unreachable would overclaim",
+  )
+  assert_eq(
+    2,
+    len(receipts[0]?.checkpoint?.triggers ?? []),
+    "both triggers answer, so a reader gets one row per trigger rather than one row and a silence",
+  )
+  // Single-shot: a second call in the same run must not add a second receipt.
+  const again = agent_capture_events(
+    harness.agent,
+    sid,
+    fn() { return emit_escalation_trigger_arming_once(harness, {session_id: sid}) },
+  )
+  assert_eq(
+    0,
+    len(
+      (again?.events ?? []).filter(
+        { event -> event?.checkpoint?.schema == "burin.escalation_trigger_arming.v1" },
+      )
+        .to_list(),
+    ),
+    "the receipt is once per run, not once per turn",
+  )
+}

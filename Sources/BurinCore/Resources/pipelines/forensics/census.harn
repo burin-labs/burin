@@ -1,0 +1,225 @@
+// forensics/census.harn
+//
+// Does anything actually produce the value this session started consuming?
+//
+// A session can add a match arm, a decode branch, or a remedy row for a wire
+// value that no producer anywhere emits. The compiler accepts it, the unit
+// test builds its own fixture and passes, and the arm ships dead. Catching
+// that needs a census of PRODUCERS, which is not in the transcript: it is in
+// the source trees the value would have to come from.
+//
+// The instrument's one hard rule: a census that did not look cannot report
+// zero. `no_emitter_found` is claimed only when a root was searched, the
+// search was not truncated, and it returned nothing. Every other outcome is
+// `inconclusive` and says which root was missing or which cap was hit. A
+// census whose roots are all absent produces `censused: false` for every value
+// and the report prints a blind spot, not a clean bill of health.
+/** One root the census searched, and how far it got. */
+pub type ForensicsCensusRoot = {
+  root: string,
+  label: string,
+  present: bool,
+  files_scanned: int,
+  /** The file cap was reached, so absence in this root proves nothing. */
+  truncated: bool,
+}
+
+/** Where one value was found, or why we cannot say. */
+pub type ForensicsCensusFinding = {
+  value: string,
+  /**
+   * `emitted`, `consumed_only`, `absent`, or `inconclusive`.
+   *
+   * `consumed_only` is the shipped-dead-arm shape: something branches on the
+   * value and nothing in the producer tree emits it. `inconclusive` is what a
+   * census that did not look far enough must say, and nothing upgrades it.
+   */
+  verdict: string,
+  censused: bool,
+  hit_count: int,
+  hit_paths: list<string>,
+  roots_searched: list<string>,
+  note: string,
+}
+
+const DEFAULT_PATTERNS = ["**/*.rs", "**/*.swift", "**/*.ts", "**/*.harn", "**/*.json"]
+
+const DEFAULT_MAX_FILES = 4000
+
+/** One file that contains one censused value. */
+pub type ForensicsCensusHit = {value: string, path: string}
+
+/** One root's scan: how far it got, and every hit it found. */
+pub type ForensicsCensusScan = {root: ForensicsCensusRoot, hits: list<ForensicsCensusHit>}
+
+fn __glob_root(
+  fs: HarnessFs,
+  root: string,
+  patterns: list<string>,
+  max_files: int,
+) -> list<string> {
+  let paths: list<string> = []
+  for pattern in patterns {
+    if len(paths) >= max_files {
+      return paths
+    }
+    const matched = try {
+      fs.glob(pattern, root)
+    }
+    if !is_ok(matched) {
+      continue
+    }
+    for entry in unwrap(matched) ?? [] {
+      const path = to_string(entry?.path ?? entry)
+      if path != "" && !paths.contains(path) {
+        paths = paths + [path]
+      }
+      if len(paths) >= max_files {
+        return paths
+      }
+    }
+  }
+  return paths
+}
+
+/**
+ * Scan one root and report both the hits and how completely it was scanned.
+ *
+ * The second half is the point. `files_scanned` and `truncated` travel with
+ * every result so a caller can never turn "we stopped early" into "there is
+ * nothing there".
+ */
+pub fn scan_root(
+  harness: {fs: HarnessFs},
+  root: string,
+  label: string,
+  values: list<string>,
+  patterns: list<string> = [],
+  max_files: int = DEFAULT_MAX_FILES,
+) -> ForensicsCensusScan {
+  const resolved_patterns = if len(patterns) > 0 {
+    patterns
+  } else {
+    DEFAULT_PATTERNS
+  }
+  if !harness.fs.exists(root) {
+    return {
+      root: {root: root, label: label, present: false, files_scanned: 0, truncated: false},
+      hits: [],
+    }
+  }
+  const paths = __glob_root(harness.fs, root, resolved_patterns, max_files)
+  let hits: list<ForensicsCensusHit> = []
+  for path in paths {
+    const read = harness.fs.read_text_result(path)
+    if !is_ok(read) {
+      continue
+    }
+    const text = to_string(unwrap(read) ?? "")
+    for value in values {
+      if text.contains(value) {
+        hits = hits + [{value: value, path: path}]
+      }
+    }
+  }
+  return {
+    root: {
+      root: root,
+      label: label,
+      present: true,
+      files_scanned: len(paths),
+      truncated: len(paths) >= max_files,
+    },
+    hits: hits,
+  }
+}
+
+/**
+ * Turn per-root scans into one finding per value.
+ *
+ * A value found only under a root labelled `consumer` and never under a root
+ * labelled `producer` is the shipped-dead-arm shape: something branches on it
+ * and nothing emits it. That distinction lives in the caller's labels, so the
+ * census never has to guess which tree owns a vocabulary.
+ */
+pub fn summarize(
+  values: list<string>,
+  scans: list<ForensicsCensusScan>,
+) -> list<ForensicsCensusFinding> {
+  let findings: list<ForensicsCensusFinding> = []
+  for value in values {
+    let paths: list<string> = []
+    let searched: list<string> = []
+    let any_truncated = false
+    let producer_hits = 0
+    let producer_searched = false
+    for scan in scans {
+      if !scan.root.present {
+        continue
+      }
+      searched = searched + [scan.root.label]
+      if scan.root.truncated {
+        any_truncated = true
+      }
+      const found = __hit_paths(scan.hits, value)
+      paths = paths + found
+      if scan.root.label == "producer" {
+        producer_searched = true
+        producer_hits = producer_hits + len(found)
+      }
+    }
+    const censused = len(searched) > 0 && !any_truncated
+    findings = findings
+      + [
+        {
+          value: value,
+          verdict: __verdict(censused, producer_searched, producer_hits, len(paths)),
+          censused: censused,
+          hit_count: len(paths),
+          hit_paths: paths,
+          roots_searched: searched,
+          note: __note(censused, producer_searched, any_truncated, len(searched)),
+        },
+      ]
+  }
+  return findings
+}
+
+fn __hit_paths(hits: list<ForensicsCensusHit>, value: string) -> list<string> {
+  let out: list<string> = []
+  for hit in hits {
+    if hit.value == value {
+      out = out + [hit.path]
+    }
+  }
+  return out
+}
+
+fn __verdict(censused: bool, producer_searched: bool, producer_hits: int, total: int) -> string {
+  if !censused || !producer_searched {
+    return "inconclusive"
+  }
+  if producer_hits > 0 {
+    return "emitted"
+  }
+  if total > 0 {
+    return "consumed_only"
+  }
+  return "absent"
+}
+
+fn __note(censused: bool, producer_searched: bool, truncated: bool, roots: int) -> string {
+  if roots == 0 {
+    return "no census root was available, so this value was not searched at all"
+  }
+  if truncated {
+    return "a root hit its file cap, so absence in that root proves nothing"
+  }
+  if !producer_searched {
+    return "no root was labelled `producer`, so an emitter outside the searched roots would not appear"
+  }
+  if !censused {
+    return "the census did not complete"
+  }
+  return ""
+}

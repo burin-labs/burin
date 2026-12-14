@@ -1,0 +1,69 @@
+import { ensure_parent_dir, write_json } from "std/fs"
+import { repo_provider_catalog_path, repo_selector_routes_path } from "../lib/baseline-model-policy"
+
+/**
+ * Write the coupled catalog inputs consumed by the eval selector adapter.
+ *
+ * `routes` are explicit outputs from the Rust-authoritative resolver, not a
+ * second selector implementation. Requiring both artifacts keeps synthetic
+ * catalogs from silently exercising an empty projection.
+ */
+pub fn write_model_catalog_fixture(
+  fs: HarnessFs,
+  root: string,
+  catalog: dict,
+  routes: list<dict>,
+) -> nil {
+  const catalog_path = repo_provider_catalog_path(root)
+  ensure_parent_dir(fs, catalog_path)
+  write_json(fs, catalog_path, catalog)
+  write_json(
+    fs,
+    repo_selector_routes_path(root),
+    {schema: "burin.selector_routes.v1", routes: routes},
+  )
+  return nil
+}
+
+/** Write the provider routes exercised by meter configuration tests. */
+pub fn write_meter_model_catalog_fixture(fs: HarnessFs, root: string) -> nil {
+  write_model_catalog_fixture(
+    fs,
+    root,
+    {
+      providers: [{id: "llamacpp"}, {id: "openrouter"}, {id: "fireworks"}],
+      models: [],
+      aliases: [
+        {name: "local-qwen3.6", provider: "llamacpp", model_id: "qwen3.6-35b-a3b-ud-q4-k-xl"},
+        {name: "or-qwen3.6-35b", provider: "openrouter", model_id: "qwen/qwen3.6-35b-a3b"},
+        {
+          name: "fw-gpt-oss-120b",
+          provider: "fireworks",
+          model_id: "accounts/fireworks/models/gpt-oss-120b",
+        },
+      ],
+      qc_defaults: {},
+    },
+    [
+      {
+        selector: "local-qwen3.6",
+        provider: "llamacpp",
+        modelId: "qwen3.6-35b-a3b-ud-q4-k-xl",
+        status: "ok",
+      },
+      {
+        selector: "or-qwen3.6-35b",
+        provider: "openrouter",
+        modelId: "qwen/qwen3.6-35b-a3b",
+        status: "ok",
+      },
+      {
+        selector: "fw-gpt-oss-120b",
+        provider: "fireworks",
+        modelId: "accounts/fireworks/models/gpt-oss-120b",
+        status: "ok",
+      },
+    ],
+  )
+  return nil
+}

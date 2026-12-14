@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://burin.dev/schemas/checkpoints/07-implement.schema.json",
+  "type": "object",
+  "required": ["run_id", "lane", "stage", "at", "schema_version", "tool_calls", "stage_summaries"],
+  "properties": {
+    "run_id": { "type": "string", "minLength": 1 },
+    "lane": { "type": "string" },
+    "stage": { "const": "implement" },
+    "at": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "workflow": { "type": "string" },
+    "run_record_path": { "type": "string" },
+    "tool_calls": { "type": "array" },
+    "stage_summaries": { "type": "array" },
+    "artifacts": { "type": "array" }
+  },
+  "additionalProperties": true
+}

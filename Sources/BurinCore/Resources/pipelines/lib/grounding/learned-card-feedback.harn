@@ -1,0 +1,181 @@
+import { LEARNED_GOTCHA_CARDS_FLAG_KEY, treatment_enabled } from "../host/feature-flags"
+import { host_project_root } from "../host/workspace"
+import { language_for_path, language_profile_for_id } from "../lang/runtime"
+import {
+  agent_event_raw_output_text,
+  tool_result_carries_post_edit_diagnostics,
+  tool_result_command_status_is_failure,
+  tool_result_is_dispatch_rejection,
+  tool_result_is_edit_tool_rejection,
+  tool_result_is_textual_failure,
+} from "../tools/result-classify"
+import { tool_result_run_outcome_read } from "../tools/run-result-classify"
+import { detected_dispatch_ids } from "./lang-authoring"
+import { matching_learned_card } from "./learned-cards"
+
+/**
+ * Deliver independently promoted lessons on a recurring diagnostic. The
+ * learning store owns capture, promotion and matching; this module connects
+ * its lookup to tool results and host-side verification failures.
+ */
+fn state_key(session_id: string, field: string) -> string {
+  return "burin.learned_card_feedback.${session_id}.${field}"
+}
+
+fn language_id(harness: Harness, candidate: string) -> string {
+  return to_string(language_profile_for_id(harness, candidate)?.id ?? "").trim().lower()
+}
+
+fn language_from_text(harness: Harness, text: string) -> string {
+  for capture in regex_captures(r"([A-Za-z0-9_./\\-]+\.[A-Za-z0-9_+\-]+)(?::\d+(?::\d+)?)?", text)
+    ?? [] {
+    const path = to_string(capture?.groups[0] ?? "")
+    const language = language_id(harness, language_for_path(harness, path))
+    if language {
+      return language
+    }
+  }
+  return ""
+}
+
+fn language_from_value(harness: Harness, value: any) -> string {
+  const kind = type_of(value)
+  if kind == "string" {
+    return language_from_text(harness, to_string(value))
+  }
+  if kind == "list" {
+    for item in value {
+      const language = language_from_value(harness, item)
+      if language {
+        return language
+      }
+    }
+  }
+  if kind == "dict" {
+    for key in [
+      "path",
+      "file",
+      "filepath",
+      "file_path",
+      "target_path",
+      "targetPath",
+      "command",
+      "cwd",
+    ] {
+      const language = language_from_value(harness, value[key])
+      if language {
+        return language
+      }
+    }
+  }
+  return ""
+}
+
+fn remember_language(harness: Harness, session_id: string, candidates: list) -> string {
+  const key = state_key(session_id, "language")
+  for candidate in candidates {
+    const language = language_from_value(harness, candidate)
+    if language {
+      harness.runtime.store_set(key, language)
+      return language
+    }
+  }
+  return to_string(harness.runtime.store_get(key) ?? "")
+}
+
+fn deliver_learned_card(
+  harness: Harness,
+  session_id: string,
+  language: string,
+  diagnostic: string,
+) -> bool {
+  const card = matching_learned_card(harness, language, diagnostic)
+  guard card else {
+    return false
+  }
+  const id = to_string(card?.id ?? "")
+  const directive = to_string(card?.directive ?? "")
+  guard id && directive else {
+    return false
+  }
+  const key = state_key(session_id, "cards_injected")
+  const injected = harness.runtime.store_get(key) ?? []
+  if injected.contains(id) {
+    return false
+  }
+  harness.runtime.store_set(key, injected + [id])
+  harness.agent.inject_feedback(session_id, "learned_gotcha_card", directive)
+  return true
+}
+
+/** Deliver one promoted lesson for an authoritative diagnostic, once per session. */
+pub fn inject_learned_diagnostic_card(
+  harness: Harness,
+  session_id: string,
+  diagnostic: string,
+) -> bool {
+  if !session_id || !treatment_enabled(harness, LEARNED_GOTCHA_CARDS_FLAG_KEY) {
+    return false
+  }
+  return deliver_learned_card(
+    harness,
+    session_id,
+    remember_language(harness, session_id, [diagnostic]),
+    diagnostic,
+  )
+}
+
+fn result_is_failure(harness: Harness, event: dict, text: string) -> bool {
+  const tool = to_string(event?.tool_name ?? "")
+  if tool == "run" || tool == "verify" {
+    if event?.raw_output?.data?.dispatch_error == true {
+      return true
+    }
+    const claim = tool_result_run_outcome_read(event, "")
+    return claim.status == "established"
+      && tool_result_command_status_is_failure(claim.outcome?.command_status ?? "")
+  }
+  return tool_result_is_textual_failure(harness, text)
+    || tool_result_is_edit_tool_rejection(harness, tool, to_string(event?.kind ?? ""), text)
+    || tool_result_is_dispatch_rejection(harness, text)
+    || tool_result_carries_post_edit_diagnostics(harness, text)
+}
+
+fn handle_tool_result(harness: Harness, session_id: string, event: dict) -> nil {
+  if event?.type != "tool_call_update" {
+    return nil
+  }
+  const status = to_string(event?.status ?? "").lower()
+  const tool = to_string(event?.tool_name ?? "")
+  if status != "completed" && !(status == "failed" && (tool == "run" || tool == "verify")) {
+    return nil
+  }
+  const text = agent_event_raw_output_text(event)
+  if !text || !result_is_failure(harness, event, text) {
+    return nil
+  }
+  const language = remember_language(
+    harness,
+    session_id,
+    [event?.raw_input, event?.input, event?.arguments, event?.tool_args, event?.params, text],
+  )
+  deliver_learned_card(harness, session_id, language, text)
+  return nil
+}
+
+/** Subscribe only when cross-run learning is enabled; ordinary errors add no advice. */
+pub fn install_learned_card_feedback(harness: Harness, session_id: string) -> nil {
+  if !treatment_enabled(harness, LEARNED_GOTCHA_CARDS_FLAG_KEY) {
+    return nil
+  }
+  const key = state_key(session_id, "installed")
+  if harness.runtime.store_get(key) == true {
+    return nil
+  }
+  const languages = detected_dispatch_ids(harness, host_project_root(harness))
+  const seed = len(languages ?? []) == 1 ? to_string(languages[0]) : ""
+  harness.runtime.store_set(state_key(session_id, "language"), seed)
+  harness.runtime.store_set(key, true)
+  harness.agent.subscribe(session_id, { event -> handle_tool_result(harness, session_id, event) })
+  return nil
+}

@@ -1,0 +1,59 @@
+import { ToolRegistry } from "std/tools"
+import { assistant_service_capabilities } from "../runtime/assistant"
+import {
+  ConnectedServiceCredential,
+  ConnectedServiceProvider,
+  connected_service_credential,
+  connected_service_error,
+} from "./connected-services"
+import { define_projected_connector_tools } from "./connector-tools"
+import { define_flight_tools } from "./flight-tools"
+import { define_google_workspace_tools } from "./google-workspace-tools"
+
+/**
+ * Add the personal-assistant service tools to Burin's full tool registry.
+ *
+ * The purpose-built tools come first because they model providers Burin
+ * understands in detail; the generic projection then covers every other
+ * installed connector from what it declares about itself.
+ */
+fn credential_for_selected_provider(
+  provider: ConnectedServiceProvider,
+  options: dict,
+) -> ConnectedServiceCredential {
+  const enabled = options?.enabled_service_providers ?? []
+  const selected = options?.admitted_tool_names ?? []
+  if options?.bind_service_credentials == true && type_of(enabled) == "list"
+    && enabled.contains(provider)
+    && type_of(selected) == "list" {
+    for capability in assistant_service_capabilities() {
+      if capability.provider == provider
+        && capability.admitted_tools.any({ name -> selected.contains(name) }) {
+        return connected_service_credential(provider)
+      }
+    }
+  }
+  return Err(
+    connected_service_error("credential_unmeasured", "The service is not bound to this turn."),
+  )
+}
+
+pub fn define_connected_service_tools(
+  harness: Harness,
+  registry: ToolRegistry,
+  options: dict = {},
+) -> ToolRegistry {
+  // Bind once per admitted provider, before entering a handler. These values
+  // only live in handler closures; no registry metadata carries credentials.
+  const flight_tools = define_flight_tools(
+    harness,
+    registry,
+    credential_for_selected_provider("duffel", options),
+  )
+  const google_tools = define_google_workspace_tools(
+    harness,
+    flight_tools,
+    credential_for_selected_provider("google_workspace", options),
+  )
+  return define_projected_connector_tools(pick(harness, ["env", "net"]), google_tools)
+}

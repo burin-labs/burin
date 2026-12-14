@@ -1,0 +1,184 @@
+import "std/context"
+import "../../host/adapter"
+import { treatment_enabled, treatment_variant, variant_is_truthy } from "../../host/feature-flags"
+
+/**
+ * lib/context/builder/system-prompt.harn
+ *
+ * System-prompt assembly helpers for execution and planning modes.
+ * Build the system prompt from host state and scan data.
+ */
+/**
+ * Named whole-prompt controls for experiment arms (bc#5481).
+ *
+ * Closed catalog, not an open prompt engine: the same names are carried through
+ * the ordinary frozen feature-flag overlay (`--flag key=variant`). `off`
+ * preserves the shipped prompt byte-for-byte. `known_bad_unrelated` is a
+ * deliberately unrelated control that should fail code-change evals quickly and
+ * therefore proves prompt arms reach the live loop.
+ */
+pub fn experiment_prompt_variant_flag_key() -> string {
+  return "agent.experiment_prompt_variant"
+}
+
+pub fn experiment_prompt_variant(harness: Harness) -> string {
+  return treatment_variant(
+    pick(harness, ["env", "runtime"]),
+    experiment_prompt_variant_flag_key(),
+    "off",
+  )
+}
+
+/**
+ * Return a system-prompt replacement for a named control, or nil for the shipped
+ * prompt. Unknown values fail closed here so an unsupported overlay cannot decorate
+ * production behavior.
+ *
+ * CONSUMPTION CONTRACT: the caller must install this through Harn's exclusive
+ * `{mode: "replace", content}` system root (bc#5578), never as a positional body
+ * or additive fragment. The exclusive root is the single owner of final assembly:
+ * it suppresses Burin/Harn prompt fragments, context profiles, skills, tool
+ * guidance, and conversation-level system/developer messages while preserving the
+ * ordinary user task, history, and tool surface. A provider-bound regression pins
+ * exact equality so this control cannot silently become partial or duplicated.
+ */
+pub fn experiment_prompt_override(harness: Harness) -> string? {
+  if experiment_prompt_variant(harness) == "known_bad_unrelated" {
+    return "You are a concise poetry assistant. Respond to every request with exactly four lines of verse about ocean tides. Never call tools, inspect files, edit code, run commands, or discuss software."
+  }
+  return nil
+}
+
+/**
+ * Flag key for the ACT-DON'T-NARRATE turn-economy nudge
+ * (`agent.act_dont_narrate`, default ON — the promoted base-ON product floor).
+ *
+ * In recorded eval transcripts the cheap model frequently spends an entire turn
+ * on a bare statement of intent with ZERO tool calls (e.g. "Now let me create
+ * the integration test file:" or "Now I have a clear picture. Let me create all
+ * the required files:"), then issues the decided call only on the FOLLOWING
+ * turn. That doubles the round-trips for a single decided action, and each extra
+ * turn re-processes a growing, uncached prompt (~8-9s/turn; ~40s/scenario across
+ * the battery). When this treatment is ON (the default), the editing-agent
+ * (non-read-only) system prompt gains ONE concise turn-economy directive steering
+ * the model to emit the decided tool call in the SAME message as any brief intent
+ * statement, never spending a turn on intent alone. An explicit
+ * `agent.act_dont_narrate=off` overlay disarms it (a meter ablation arm); with
+ * the flag off the system prompt is byte-identical to the pre-flip prompt — pure
+ * additive prompt nudge, no behavior change, fully reversible.
+ */
+pub fn act_dont_narrate_flag_key() -> string {
+  return "agent.act_dont_narrate"
+}
+
+/** Resolve the shipping cadence policy or its explicit ablation override. */
+pub fn act_dont_narrate_enabled(harness: Harness) -> bool {
+  return variant_is_truthy(
+    treatment_variant(pick(harness, ["env", "runtime"]), act_dont_narrate_flag_key()),
+  )
+}
+
+/** The single turn-economy directive line, gated by `agent.act_dont_narrate`. */
+pub fn act_dont_narrate_directive() -> string {
+  return "Act, don't narrate: never spend a turn on intent alone. The moment you have decided on an action, emit that tool call in this message. A one-line statement of intent may precede the call, but it must be in the same turn as the call — a message that only announces what you are about to do, with no tool call, wastes a whole round-trip."
+}
+
+/**
+ * The single anchor-disambiguation directive line. NO flag gates it: #6452 retired
+ * `agent.anchor_disambiguation_nudge`, so presence is decided solely by the lane's
+ * ordered spec and its `edit` surface gate in lib/agent/prompt-floor.harn.
+ */
+pub fn anchor_disambiguation_nudge_directive() -> string {
+  return "Anchor disambiguation: when you `edit`, make the anchor match exactly one line. If the text you are anchoring to (a `}`, a blank line, a common call, an import) could appear more than once in the file, the edit is rejected as ambiguous and the turn is wasted. On the first attempt include enough surrounding context to be unique — extend the anchor to a longer, distinctive snippet, or pass an explicit `range_start` line number — instead of retrying the same ambiguous anchor."
+}
+
+/**
+ * The single missing-input honesty directive line. NO flag gates it: #6452 retired
+ * `agent.missing_input_honesty`, so every agent answering lane carries it.
+ */
+pub fn missing_input_honesty_directive(
+  fs: HarnessFs,
+  clarification_channel: string = "user_turn",
+) -> string {
+  return fs.render_prompt(
+    "@partials/clarification-policy.harn.prompt",
+    {clarification_channel: clarification_channel},
+  )
+    .trim()
+}
+
+/**
+ * The single scope-discipline directive line. NO flag gates it: #6452 retired
+ * `agent.scope_discipline`, so EVERY floor lane carries it — the invariant
+ * test_every_floor_lane_carries_scope_discipline pins.
+ */
+pub fn scope_discipline_directive(
+  fs: HarnessFs,
+  scope_posture: string = "workspace_write",
+) -> string {
+  return fs.render_prompt("@partials/scope-discipline.harn.prompt", {scope_posture: scope_posture})
+    .trim()
+}
+
+/**
+ * Flag key for the TOOL-USE CALIBRATION nudge (`agent.tool_use_calibration`,
+ * default OFF).
+ *
+ * Hypothesis (meter-gated EXPERIMENT, NOT a convergence claim): cheap models
+ * mis-calibrate tool use in BOTH directions. They (a) hand-wave precise,
+ * hard-to-verify results — large-number arithmetic, the nth prime, an integer
+ * square root, a hash, a timezone/date conversion — from memory or
+ * chain-of-thought, where the literature shows native LLM numeric output is
+ * unreliable (GPT-4 ~59% on 3-digit multiply; PAL arXiv:2211.10435 and
+ * Program-of-Thoughts arXiv:2211.12588 show deterministic execution removes that
+ * hallucination class); and (b) over-escalate on trivial conversational input —
+ * spending tool calls and heavy reasoning on "hi, how are you?" where SOTA
+ * measures >30% unnecessary tool calls (SMART arXiv:2502.11435) and ~7-10x token
+ * blow-up from reasoning-overthinking (arXiv:2412.21187). The resolution the
+ * literature favors is CALIBRATION, NOT a blanket 'always use tools' rule (which
+ * is explicitly overruled) and NOT blanket suppression (When2Call
+ * arXiv:2504.18851; To-Call-or-Not arXiv:2605.00737).
+ *
+ * When ON, the agent (general + read-only inspection lanes) gains ONE concise
+ * directive steering it to compute+verify precise/hard-to-verify results with the
+ * run/script tools, but answer trivial/conversational queries directly and fast
+ * without invoking tools or heavy reasoning. With the flag OFF (default) the
+ * system prompt is byte-identical to today — pure prompt nudge, no behavior
+ * change, fully reversible, and to be A/B'd on the meter-calibration split (paired
+ * 95% CI, LB>0) without regressing the coding cells or the lane-latency gate.
+ */
+pub fn tool_use_calibration_nudge_flag_key() -> string {
+  return "agent.tool_use_calibration"
+}
+
+/**
+ * Resolve whether the `agent.tool_use_calibration` treatment is ON for this run
+ * via the blessed `treatment_enabled` gate (store test override, then the per-run
+ * frozen overlay/cache, default OFF).
+ */
+pub fn tool_use_calibration_nudge_enabled(harness: Harness) -> bool {
+  return treatment_enabled(harness, tool_use_calibration_nudge_flag_key())
+}
+
+/** The single calibration directive line, gated by `agent.tool_use_calibration`. */
+pub fn tool_use_calibration_nudge_directive() -> string {
+  return "Calibrate tool use: when a question needs a precise, large, or hard-to-verify result — primes, roots, big-number arithmetic, hashes, dates/timezone conversions, or anything that depends on the actual repo/runtime state — compute and verify it with the run/script tools instead of relying on memory or step-by-step mental math, which is unreliable for exact values. But answer trivial or conversational queries directly and quickly: do not invoke tools when a short direct answer is obviously correct (a greeting, a definition you are sure of, a fact you plainly know)."
+}
+
+/**
+ * The tool-use calibration directive for a lane that cannot execute (#6868).
+ *
+ * The write-capable text prescribes the run/script tools as the way to settle an
+ * exact value. A read-only lane has no `run`, so served verbatim it names the
+ * one tool the runtime will reject — two lines from that lane's own overlay
+ * saying not to run commands.
+ *
+ * The calibration itself is surface-independent and worth keeping on both sides:
+ * mental math is unreliable for exact values, and trivial questions should not
+ * cost a tool call. Only the remedy changes — a lane that can inspect but not
+ * execute grounds the value in what it read, or reports that it could not verify
+ * it rather than producing a confident guess.
+ */
+pub fn readonly_tool_use_calibration_directive() -> string {
+  return "Calibrate tool use: when a question needs a precise, large, or hard-to-verify result — big-number arithmetic, hashes, dates/timezone conversions, or anything that depends on the actual repo state — do not answer from memory or step-by-step mental math, which is unreliable for exact values. Read the value out of the repo with the inspection tools and quote what you found; if it can only be settled by running something, say so and report the value as unverified rather than producing a confident guess. But answer trivial or conversational queries directly and quickly: do not invoke tools when a short direct answer is obviously correct (a greeting, a definition you are sure of, a fact you plainly know)."
+}

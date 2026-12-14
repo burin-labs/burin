@@ -1,0 +1,39 @@
+pub type Region = {begin: string, end: string}
+
+pub fn region(page: string, markers: Region) -> string {
+  const {begin, end} = markers
+  const parts = page.split(begin)
+  require len(parts) == 2, "expected one generated region: ${begin}"
+  const rest = (parts[1] ?? "").split(end)
+  require len(rest) == 2 && !(parts[0] ?? "").contains(end),
+    "missing, repeated, or reversed generated region: ${end}"
+  return rest[0] ?? ""
+}
+
+pub fn replace_region(page: string, markers: Region, body: string) -> string {
+  const {begin, end} = markers
+  region(page, markers)
+  const prefix = page.split(begin)[0] ?? ""
+  const suffix = page.split(end)[1] ?? ""
+  return "${prefix}${begin}\n${body.trim()}\n\n${end}${suffix}"
+}
+
+pub fn projection_errors(
+  fs: HarnessFs,
+  input: {root: string, path: string, markers: Region, expected: string},
+) -> list<string> {
+  const {root, path, markers, expected} = input
+  const target = path_join(root, path)
+  if !fs.exists(target) {
+    return ["${path}: missing generated reference"]
+  }
+  const actual = try {
+    region(fs.read_text(target), markers)
+  }
+  return match actual {
+    Result.Err(error) -> { ["${path}: ${error.message}"] }
+    Result.Ok(body) -> { body.trim() == expected.trim() ? [] : [
+      "${path}: generated reference is stale",
+    ] }
+  }
+}

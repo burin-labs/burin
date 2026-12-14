@@ -1,0 +1,230 @@
+// tests/test_toolchain_version.harn
+//
+// L1 unit coverage for lib/grounding/toolchain-version.harn — the read-only,
+// memoized resolver for the repo's PINNED toolchain version, plus the semver
+// constraint comparator that version-aware grounding (#2965) uses to decide
+// whether a version-pinned SKILL card matches the repo.
+//
+// These tests pin:
+//   1. manifest-first detection parses the real version signal per language
+//      (file reads + shell-outs are stubbed via the test seam — no real fs/proc).
+//   2. detection is tolerant: a missing manifest + absent toolchain → nil.
+//   3. the semver comparator: >=, exact-ish major.minor, bare versions,
+//      and conservative unknown on unparseable input.
+import {
+  toolchain_version,
+  toolchain_version_install_test_doubles_for_root,
+  toolchain_version_install_version_double_for_root,
+  toolchain_version_reset_cache,
+  version_targets_verdict,
+} from "../../pipelines/lib/grounding/toolchain-version"
+import { stack_profile_metadata_namespace } from "../../pipelines/lib/lang/catalog"
+
+/** Clear all installed test doubles + the per-(lang, root) memo. */
+fn reset_doubles(runtime: HarnessRuntime, language: string, root: string) -> nil {
+  toolchain_version_install_test_doubles_for_root(runtime, root, nil, nil)
+  toolchain_version_install_version_double_for_root(runtime, root, nil)
+  toolchain_version_reset_cache(runtime, language, root)
+  return nil
+}
+
+fn set_stack_profiles(project: HarnessProject, profiles: list) -> nil {
+  const value = {schemaVersion: 1, languageProfiles: profiles}
+  const _ = try {
+    project.metadata_set({dir: "", namespace: stack_profile_metadata_namespace(), data: value})
+  }
+  const _ = try {
+    project.metadata_set({dir: ".", namespace: stack_profile_metadata_namespace(), data: value})
+  }
+  return nil
+}
+
+/**
+ * Zig: `build.zig.zon` `minimum_zig_version` is the primary manifest signal,
+ * read with NO shell-out.
+ */
+pipeline test_zig_manifest_first(harness: Harness) {
+  const root = "/tmp/__burin_tv_zig__"
+  reset_doubles(harness.runtime, "zig", root)
+  toolchain_version_install_test_doubles_for_root(
+    harness.runtime,
+    root,
+    nil,
+    {"build.zig.zon": ".{ .minimum_zig_version = \"0.13.0\", .name = .demo }"},
+  )
+  const detected = toolchain_version(harness, "zig", root)
+  reset_doubles(harness.runtime, "zig", root)
+  assert(detected == "0.13.0", "zig manifest must yield 0.13.0; got ${detected}")
+}
+
+/** Zig: with no manifest, fall back to `zig version` shell-out (stubbed). */
+pipeline test_zig_version_shell_fallback(harness: Harness) {
+  const root = "/tmp/__burin_tv_zig2__"
+  reset_doubles(harness.runtime, "zig", root)
+  toolchain_version_install_test_doubles_for_root(
+    harness.runtime,
+    root,
+    {"zig version": "0.16.0-dev.42+abc"},
+    {},
+  )
+  const detected = toolchain_version(harness, "zig", root)
+  reset_doubles(harness.runtime, "zig", root)
+  assert(detected == "0.16.0-dev.42+abc", "zig version fallback must be used; got ${detected}")
+}
+
+/** Scala: `build.sbt` `scalaVersion := "3.x"`. */
+pipeline test_scala_manifest(harness: Harness) {
+  const root = "/tmp/__burin_tv_scala__"
+  reset_doubles(harness.runtime, "scala", root)
+  toolchain_version_install_test_doubles_for_root(
+    harness.runtime,
+    root,
+    nil,
+    {"build.sbt": "ThisBuild / scalaVersion := \"3.3.1\"\n"},
+  )
+  const detected = toolchain_version(harness, "scala", root)
+  reset_doubles(harness.runtime, "scala", root)
+  assert(detected == "3.3.1", "scala build.sbt must yield 3.3.1; got ${detected}")
+}
+
+/** Swift: `Package.swift` `swift-tools-version`. */
+pipeline test_swift_manifest(harness: Harness) {
+  const root = "/tmp/__burin_tv_swift__"
+  reset_doubles(harness.runtime, "swift", root)
+  toolchain_version_install_test_doubles_for_root(
+    harness.runtime,
+    root,
+    nil,
+    {"Package.swift": "// swift-tools-version: 6.0\nimport PackageDescription\n"},
+  )
+  const detected = toolchain_version(harness, "swift", root)
+  reset_doubles(harness.runtime, "swift", root)
+  assert(detected == "6.0", "swift Package.swift must yield 6.0; got ${detected}")
+}
+
+/** `.tool-versions` is an any-language fallback. */
+pipeline test_tool_versions_fallback(harness: Harness) {
+  const root = "/tmp/__burin_tv_asdf__"
+  reset_doubles(harness.runtime, "zig", root)
+  toolchain_version_install_test_doubles_for_root(
+    harness.runtime,
+    root,
+    nil,
+    {".tool-versions": "nodejs 22.1.0\nzig 0.14.1\n"},
+  )
+  const detected = toolchain_version(harness, "zig", root)
+  reset_doubles(harness.runtime, "zig", root)
+  assert(detected == "0.14.1", ".tool-versions zig pin must be used; got ${detected}")
+}
+
+/** Absent manifest + absent toolchain → nil, never throws. */
+pipeline test_absent_returns_nil(harness: Harness) {
+  const root = "/tmp/__burin_tv_absent__"
+  reset_doubles(harness.runtime, "zig", root)
+  // Empty doubles: manifest map present-but-empty, command map present-but-empty.
+  toolchain_version_install_test_doubles_for_root(harness.runtime, root, {}, {})
+  const detected = toolchain_version(harness, "zig", root)
+  reset_doubles(harness.runtime, "zig", root)
+  assert(detected == nil, "absent toolchain must resolve to nil; got ${detected}")
+}
+
+/** Unknown language → nil. */
+pipeline test_unknown_language_nil(harness: Harness) {
+  const detected = toolchain_version(harness, "cobol", "/tmp/__burin_tv_unknown__")
+  assert(detected == nil, "an unknown language must resolve to nil; got ${detected}")
+}
+
+/** Repo-local stack profiles can add detector rows for unknown languages. */
+pipeline test_project_profile_toolchain_version_detector(harness: Harness) {
+  const root = "/tmp/__burin_tv_wisp__"
+  set_stack_profiles(
+    harness.project,
+    [
+      {
+        id: "wisp",
+        extensions: ["wisp"],
+        toolchainVersion: {
+          manifests: [{path: "Wisp.toml", patterns: ["compiler\\s*=\\s*\"([^\"]+)\""]}],
+        },
+      },
+    ],
+  )
+  reset_doubles(harness.runtime, "wisp", root)
+  toolchain_version_install_test_doubles_for_root(
+    harness.runtime,
+    root,
+    nil,
+    {"Wisp.toml": "compiler = \"2.4.0\"\n"},
+  )
+  const detected = toolchain_version(harness, "wisp", root)
+  reset_doubles(harness.runtime, "wisp", root)
+  set_stack_profiles(harness.project, [])
+  assert(detected == "2.4.0", "project profile detector must yield 2.4.0; got ${detected}")
+}
+
+// -------------------------------------------------------------------------------------------------
+// Semver constraint comparator.
+// -------------------------------------------------------------------------------------------------
+
+/** `>=X.Y`: detected at or above the floor matches; below it mismatches. */
+pipeline test_verdict_gte() {
+  assert(version_targets_verdict("zig >=0.16", "0.16.0") == "match", ">=0.16 vs 0.16.0 = match")
+  assert(version_targets_verdict("zig >=0.16", "0.17.2") == "match", ">=0.16 vs 0.17.2 = match")
+  assert(
+    version_targets_verdict("zig >=0.16", "0.13.0") == "mismatch",
+    ">=0.16 vs 0.13.0 = mismatch",
+  )
+  assert(version_targets_verdict(">=0.16", "0.16") == "match", "bare >=0.16 vs 0.16 = match")
+  // A -dev/+build suffix on the floor boundary still satisfies >=.
+  assert(
+    version_targets_verdict("zig >=0.16", "0.16.0-dev.9+x") == "match",
+    ">= must compare numeric core, ignoring -dev suffix",
+  )
+}
+
+/** Exact-ish major.minor: only the leading components the target names must match. */
+pipeline test_verdict_exact() {
+  assert(
+    version_targets_verdict("scala 3.3", "3.3.1") == "match",
+    "3.3 vs 3.3.1 = match (patch ignored)",
+  )
+  assert(version_targets_verdict("scala 3.3", "3.4.0") == "mismatch", "3.3 vs 3.4.0 = mismatch")
+  assert(version_targets_verdict("swift 6", "6.1") == "match", "6 vs 6.1 = match (major-only)")
+  assert(version_targets_verdict("swift 6", "5.9") == "mismatch", "6 vs 5.9 = mismatch")
+}
+
+/** Unknown: nil detected, or unparseable either side → conservative unknown. */
+pipeline test_verdict_unknown() {
+  assert(version_targets_verdict("zig >=0.16", nil) == "unknown", "nil detected = unknown")
+  assert(version_targets_verdict("zig >=0.16", "") == "unknown", "empty detected = unknown")
+  assert(version_targets_verdict("", "0.13.0") == "unknown", "empty targets = unknown")
+  assert(
+    version_targets_verdict("zig latest", "0.13.0") == "unknown",
+    "unparseable target = unknown (never mismatch)",
+  )
+  assert(
+    version_targets_verdict("zig >=0.16", "nightly") == "unknown",
+    "unparseable detected = unknown (never mismatch)",
+  )
+}
+
+/** Memoization: a second call returns the same result without re-installing doubles. */
+pipeline test_memoized(harness: Harness) {
+  const root = "/tmp/__burin_tv_memo__"
+  reset_doubles(harness.runtime, "zig", root)
+  toolchain_version_install_test_doubles_for_root(
+    harness.runtime,
+    root,
+    nil,
+    {"build.zig.zon": ".{ .minimum_zig_version = \"0.13.0\" }"},
+  )
+  const first = toolchain_version(harness, "zig", root)
+  // Clear the doubles; the memo must still return the first resolution.
+  toolchain_version_install_test_doubles_for_root(harness.runtime, root, nil, {})
+  const second = toolchain_version(harness, "zig", root)
+  reset_doubles(harness.runtime, "zig", root)
+  assert(
+    first == "0.13.0" && second == "0.13.0",
+    "memoized result must persist; got ${first}/${second}",
+  )
+}

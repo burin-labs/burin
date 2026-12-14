@@ -1,0 +1,8 @@
+These are the checks this repository declares for itself, recorded when the project was set up. Use them to build, test and lint your change; you do not need to read the Makefile or CI workflows to find them.
+{{- for check in checks }}
+- `{{ check.command }}` ({{ check.reason }})
+{{- end }}
+{{- if convention_files }}
+
+Formatter, lint and toolchain settings: {{ convention_files }}. Follow them; read one only when a check reports a violation.
+{{- end }}

@@ -1,0 +1,33 @@
+import { ToolCatalog } from "std/tools"
+pub import { AgentToolCatalogProfile, agent_tool_catalog_profile } from "./profile"
+import { agent_tool_catalog_profile_identity } from "./profile"
+
+/** Verify bytes, profile identity, and Harn's ToolCatalog registry contract. */
+pub fn decode_agent_tool_catalog(raw: string, expected_sha256: string) -> ToolCatalog {
+  if regex_match("^[0-9a-f]{64}$", expected_sha256) == nil || sha256(raw) != expected_sha256 {
+    throw "agent tool catalog digest mismatch"
+  }
+  const catalog = schema_expect(json_parse(raw), schema_of(ToolCatalog))
+  const profile = agent_tool_catalog_profile()
+  if catalog.info?.name != profile.id
+    || catalog.info?.version != agent_tool_catalog_profile_identity(profile)
+    || catalog.info?.description != json_stringify(profile) {
+    throw "agent tool catalog profile mismatch"
+  }
+  if len(catalog.tools) == 0 {
+    throw "agent tool catalog contains no tools"
+  }
+  const registry = {
+    _type: "tool_registry",
+    tools: catalog.tools,
+    components: catalog.components ?? {schemas: {}},
+  }
+  tool_registry_validate(registry)
+  return catalog
+}
+
+/** Validate the committed artifact once before handing its typed catalog to callers. */
+pub fn agent_tool_catalog(fs: HarnessFs) -> ToolCatalog {
+  const path = path_join(fs.source_dir(), "agent-tools.generated.json")
+  return decode_agent_tool_catalog(fs.read_text(path), fs.read_text("${path}.sha256").trim())
+}

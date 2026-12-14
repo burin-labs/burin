@@ -1,0 +1,211 @@
+// lib/runtime/verify-observable-registry.harn
+//
+// THE single source of truth (bc#4905) that binds every verify-family feature
+// flag to the typed receipt that PROVES it fired. It kills the
+// "armed-but-unprovable" class: a verify lever could be armed in an eval and
+// leave no trace that its mechanism actually acted, so the mechanism-liveness
+// oracle could not tell "fired" from "silently inert".
+//
+// ONE table, TWO consumers, NO duplication:
+//   - The emitting seams (this package, `lib/runtime/**` + `lib/tools/**`) import
+//     the `*_receipt_kind()` CONSTANTS below and stamp a
+//     `burin.verification_mechanism_receipt.v1` receipt at their real decision
+//     seam — an `opportunity` when the armed mechanism reaches the point it could
+//     act, and a fired status when it actually acts.
+//   - The scripts/ mechanism-liveness oracle imports `verify_observable_registry()`
+//     and GENERATES its verify-family registry rows from the same table
+//     (`scripts/lib/eval-mechanism-liveness.harn`), so a row can never drift from
+//     the receipt that backs it.
+//
+// Import direction is clean: the oracle already imports this package's runtime
+// libraries (feature-flags, agent-loop, completion-judge-flags); nothing here
+// imports scripts/, so there is no cycle.
+//
+// Phase 1 is ADDITIVE. It declares — but does not regenerate — the verify-family
+// flags that were ALREADY provable before bc#4905 (`row_generated: false`); their
+// hand-written oracle rows read via their current accessor
+// (`changed_file_verify_coverage`,
+// `headless_verify_command_seed`), some under sibling receipt schemas. Collapsing
+// the three verify receipt schemas into one is deferred to Phase 2 (a separate PR
+// that must assess the meter/ledger historical-artifact read path first).
+import { verification_mechanism_receipt_schema } from "./verification-mechanism-receipts"
+
+/**
+ * One declared verify-family observable. `row_generated` rows are turned into
+ * mechanism-liveness registry rows FROM this table by the oracle:
+ *   precondition = kind_count(receipt_kind, opportunity_statuses) > 0
+ *   fired        = kind_count(receipt_kind, fired_statuses) > 0
+ * `row_generated: false` rows are declared here for coverage only; their oracle
+ * row stays hand-written and reads via its current (possibly sibling-schema)
+ * accessor.
+ */
+pub type VerifyObservableRow = {
+  flag_key: string?,
+  label: string,
+  severity: string,
+  schema: string,
+  receipt_kind: string,
+  opportunity_statuses: list<string>,
+  fired_statuses: list<string>,
+  row_generated: bool,
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// Receipt-kind constants — the SINGLE owner of each new verify receipt's kind
+// string. The emitting seam and the oracle both speak through these, so the kind
+// can never be spelled two different ways.
+
+// -------------------------------------------------------------------------------------------------
+
+pub fn verify_oracle_exit_authority_receipt_kind() -> string {
+  return "verify_oracle_exit_authority"
+}
+
+pub fn post_edit_verify_loop_receipt_kind() -> string {
+  return "post_edit_verify_loop"
+}
+
+pub fn baseline_verify_receipt_kind() -> string {
+  return "baseline_verify"
+}
+
+pub fn baseline_diff_gate_receipt_kind() -> string {
+  return "baseline_diff_gate"
+}
+
+pub fn verification_profile_gate_receipt_kind() -> string {
+  return "verification_profile_gate"
+}
+
+pub fn verify_create_steer_receipt_kind() -> string {
+  return "verify_create_steer"
+}
+
+/**
+ * The canonical opportunity status every generated verify observable stamps once
+ * (deduped per session) when its armed mechanism reaches the point it could act.
+ */
+pub fn verify_observable_opportunity_status() -> string {
+  return "opportunity"
+}
+
+// -------------------------------------------------------------------------------------------------
+// Row constructors.
+// -------------------------------------------------------------------------------------------------
+
+fn generated_row(
+  flag_key: string?,
+  label: string,
+  severity: string,
+  receipt_kind: string,
+  fired_statuses: list<string>,
+) -> VerifyObservableRow {
+  return {
+    flag_key: flag_key,
+    label: label,
+    severity: severity,
+    schema: verification_mechanism_receipt_schema(),
+    receipt_kind: receipt_kind,
+    opportunity_statuses: [verify_observable_opportunity_status()],
+    fired_statuses: fired_statuses,
+    row_generated: true,
+  }
+}
+
+/**
+ * A verify-family flag that was ALREADY provable before bc#4905. Declared for
+ * coverage; its oracle row is hand-written and read via its current accessor.
+ */
+fn declared_row(
+  flag_key: string?,
+  label: string,
+  severity: string,
+  schema: string,
+  receipt_kind: string,
+) -> VerifyObservableRow {
+  return {
+    flag_key: flag_key,
+    label: label,
+    severity: severity,
+    schema: schema,
+    receipt_kind: receipt_kind,
+    opportunity_statuses: [],
+    fired_statuses: [],
+    row_generated: false,
+  }
+}
+
+// -------------------------------------------------------------------------------------------------
+// THE table.
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Every verify-family (mechanism-liveness `family: "verification"`) flag and the
+ * receipt that proves it. Gate `test_every_verify_flag_has_an_observable_declaration`
+ * pins that this set equals the verification-family rows the oracle emits, so a new
+ * verify lever cannot ship without a proving receipt.
+ */
+pub fn verify_observable_registry() -> list<VerifyObservableRow> {
+  return [
+    // ---- bc#4905 NEW coverage: the previously-silent verify levers ----
+    generated_row(
+      "agent.post_edit_verify_loop",
+      "post_edit_verify_loop",
+      "high",
+      post_edit_verify_loop_receipt_kind(),
+      // A handoff is an acted-on opportunity, not a successful check. The
+      // separate status keeps the actual verifier outcome independently visible.
+      // `timed_out` is a check stopped at its wall bound: acted on, no verdict.
+      ["passed", "failed", "timed_out", "skipped", "deferred_to_agent"],
+    ),
+    generated_row(
+      "agent.baseline_verify",
+      "baseline_verify",
+      "medium",
+      baseline_verify_receipt_kind(),
+      ["captured"],
+    ),
+    generated_row(
+      "agent.baseline_diff_gate",
+      "baseline_diff_gate",
+      "medium",
+      baseline_diff_gate_receipt_kind(),
+      ["matched_baseline"],
+    ),
+    generated_row(
+      "agent.verification_profile_gate",
+      "verification_profile_gate",
+      "medium",
+      verification_profile_gate_receipt_kind(),
+      ["overridden"],
+    ),
+    generated_row(
+      nil,
+      "verify_create_steer",
+      "medium",
+      verify_create_steer_receipt_kind(),
+      ["steered"],
+    ),
+    // ---- already-provable verify levers (declared for coverage; rows unchanged) ----
+    declared_row(
+      "agent.changed_file_verify_coverage",
+      "changed_file_verify_coverage",
+      "medium",
+      verification_mechanism_receipt_schema(),
+      "changed_file_verify_coverage",
+    ),
+    declared_row(
+      nil,
+      "headless_verify_command_seed",
+      "high",
+      verification_mechanism_receipt_schema(),
+      "headless_verify_command_seed",
+    ),
+  ]
+}
+
+/** The generated subset — the rows the oracle turns into registry rows. */
+pub fn verify_observable_generated_rows() -> list<VerifyObservableRow> {
+  return verify_observable_registry().filter({ row -> row.row_generated }).to_list()
+}

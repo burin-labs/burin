@@ -1,0 +1,173 @@
+import { SESSION_INPUT_TOOL_NAMES } from "../tools/session-inputs"
+import { canonical_burin_tool_name } from "../tools/tool-names"
+import { product_gated_tool_names, with_agent_dynamic_tools } from "./tool-surface-gates"
+
+// lib/runtime/agent-tool-vocabulary.harn
+//
+// The one answer to "which tools can this run actually call".
+//
+// Two consumers used to answer it differently. The agent loop selects tools by
+// NAME from a lane list plus a fixed gate chain, so a contract that is defined
+// and annotated is still never offered unless a name reaches that filter. The
+// task-intent classifier and the completion gate, meanwhile, read the ANNOTATIONS
+// registry, which describes every tool the product has ever defined.
+//
+// The gap is not cosmetic. `git` is annotated and contract-defined, and is
+// reachable only from the legacy workflow-stage surface, never from the unified
+// agent loop. A classifier offered the registry will happily emit a `git`
+// directive for "commit the fix and open a PR", and a completion gate bounded by
+// the registry will then hold the run open for a step the agent has no tool to
+// attempt. Same for `computer`, the connected-service tools, and the rest of the
+// registry's product surface.
+//
+// So availability gets one owner here, and description stays with the registry.
+/**
+ * Complete agent-mode capability surface before host availability gates.
+ *
+ * `emit_review` is here so a review-shaped request reaches the same receipt in
+ * an ordinary read-write session as `--mode review` does. A skill's
+ * `allowed-tools` scopes the surface DOWN, so the `code-review` skill can never
+ * add a tool the mode does not already serve; without this entry the skill
+ * could teach the procedure and then have no way to record its findings.
+ *
+ * It is not terminal here. Review mode carries `stop_after_successful_tools`
+ * for it because the receipt IS that mode's deliverable, but in agent mode a
+ * review is one step in a longer turn and ending the turn on it would strand
+ * whatever the user asked for next.
+ */
+pub const AGENT_TOOL_NAMES: list = [
+  "look",
+  "search",
+  "scan_workspace",
+  "glob",
+  "bundle",
+  "code_bundle",
+  "edit",
+  "delete",
+  "run_codemod",
+  "run",
+  "read_command_output",
+  "scaffold",
+  "ask_user",
+  "emit_review",
+  "read_review_diff",
+  "web_search",
+  "web_fetch",
+  "dashboard_get_state",
+  "dashboard_patch_state",
+  "dashboard_create_task",
+  "dashboard_update_task",
+  "dashboard_open_canvas",
+  "dashboard_attach_widget",
+  "dashboard_schedule_job",
+  "dashboard_write_bulletin",
+  "subagent",
+  "dispatch",
+  "current_model",
+  "current_provider",
+  "current_context_window",
+  "current_harn_version",
+  "current_harness",
+]
+  + SESSION_INPUT_TOOL_NAMES
+
+const AGENT_PROGRESS_TOOL_NAME: string = "agent_progress"
+
+/** Normalize caller-selected modes into the unified loop's supported surfaces. */
+pub fn normalize_mode(mode: string) -> string {
+  const trimmed = (mode ?? "").trim().lower()
+  if trimmed == "plan" {
+    return "plan"
+  }
+  if trimmed == "ask" {
+    return "ask"
+  }
+  if trimmed == "architect" {
+    return "architect"
+  }
+  if trimmed == "review" {
+    return "review"
+  }
+  return "agent"
+}
+
+/** Return progress-tool metadata when agent progress narration is enabled. */
+pub fn progress_tool_config_for_mode(harness: Harness, mode: string, input: dict) -> dict? {
+  const progress_narration_enabled = input?.progress_narration_enabled ?? true
+  if normalize_mode(mode) != "agent" || !progress_narration_enabled {
+    return nil
+  }
+  // Harn owns the progress prompt; Burin supplies only its product opt-in.
+  return {name: AGENT_PROGRESS_TOOL_NAME}
+}
+
+/** Return the policy allowlist additions required by the progress tool. */
+pub fn progress_tool_names_for_mode(harness: Harness, mode: string, input: dict) -> list {
+  if progress_tool_config_for_mode(harness, mode, input) == nil {
+    return []
+  }
+  return [AGENT_PROGRESS_TOOL_NAME]
+}
+
+/** Tools Harn injects after Burin's selected-tool registry is assembled. */
+pub fn runtime_injected_tool_names(harness: Harness, mode: string, input: dict) -> list {
+  // Skill loading is available even when no skill was pre-selected.
+  return ["load_skill"] + progress_tool_names_for_mode(harness, mode, input)
+}
+
+/**
+ * The tool ids this run can actually call, resolved through the SAME gate
+ * composition the agent loop applies to its own surface.
+ *
+ * Reusing the production composition rather than restating its result is the
+ * point: a curated second list is exactly the drift that put `git` in front of
+ * the classifier, and it would go stale the first time a gate changed.
+ */
+pub fn agent_callable_tool_names(harness: Harness, input: dict = {}) -> list {
+  return product_gated_tool_names(
+    harness,
+    with_agent_dynamic_tools(
+      harness,
+      repo_agent_narrowed_tool_names(AGENT_TOOL_NAMES, input),
+      input,
+    ),
+    input,
+  )
+    + runtime_injected_tool_names(harness, "agent", input)
+}
+
+/**
+ * `base_names` intersected with a repo agent's declared tools, when it declares
+ * any. This can only PRUNE.
+ *
+ * It lives here rather than in the loop because the loop is not its only
+ * consumer: the classifier and the completion gate have to see the same
+ * narrowing, or the gate holds a run open for a step a repo-agent configuration
+ * took the tool for away. A declaration that survives no intersection is treated
+ * as unusable rather than as an empty surface.
+ *
+ * The declaration is read from the input the CALLER resolved, never from the
+ * ambient environment. A narrowing that re-read the environment would answer a
+ * different question than the surface it is narrowing came from.
+ */
+pub fn repo_agent_narrowed_tool_names(base_names: list, input: dict = {}) -> list {
+  const repo_agent = if type_of(input?.repo_agent) == "dict" {
+    input.repo_agent
+  } else {
+    {}
+  }
+  const declared = if type_of(repo_agent?.tools) == "list" {
+    repo_agent.tools
+  } else {
+    []
+  }
+  if len(declared) == 0 {
+    return base_names
+  }
+  const filtered = unique(
+    declared.map({ raw -> canonical_burin_tool_name(to_string(raw ?? "")) }).filter(
+      { name -> name != "" && base_names.contains(name) },
+    ),
+  )
+  return len(filtered) > 0 ? filtered : base_names
+}

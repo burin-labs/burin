@@ -1,0 +1,125 @@
+import { agent_emit_event } from "std/agent/state"
+import { grounding_index_indexed } from "./index-availability"
+
+pub type StructuralRepoMapPhase = "opportunity" | "handled"
+
+pub type StructuralRepoMapIndexState = "available" | "unavailable"
+
+/**
+ * Stable projection of one structural-repo-map assembly and its effect
+ * (bc#4667). The map is an index-backed enrichment for multi-file lanes; when
+ * the code index is cold, `host_codeindex_repo_map` renders empty and the
+ * bootstrap silently drops the block — byte-identical to "no map was needed".
+ * This receipt records the opportunity, the delivery, and the index state so the
+ * eval manifest can tell FIRED (map delivered) from DEGRADED (dropped because the
+ * index was cold) from INERT (dropped despite a warm index — a real bug).
+ */
+pub struct StructuralRepoMapDecision {
+  schema: string
+  receipt_kind: string
+  session_id: string
+  phase: StructuralRepoMapPhase
+  index_state: StructuralRepoMapIndexState
+  entry_count: int
+  rendered_chars: int
+  delivered: bool
+  handled: bool
+}
+
+pub fn structural_repo_map_decision_schema() -> string {
+  return "burin.structural_repo_map_decision.v1"
+}
+
+/** Normalize the event shape once at the producer-owned schema boundary. */
+pub fn normalize_structural_repo_map_decision(value: dict) -> StructuralRepoMapDecision? {
+  guard to_string(value?.schema ?? "") == structural_repo_map_decision_schema()
+    && to_string(value?.receipt_kind ?? "")
+      == "structural_repo_map_decision" else {
+    return nil
+  }
+  const phase = to_string(value?.phase ?? "")
+  guard phase == "opportunity" || phase == "handled" else {
+    return nil
+  }
+  const index_state = to_string(value?.index_state ?? "")
+  guard index_state == "available" || index_state == "unavailable" else {
+    return nil
+  }
+  return StructuralRepoMapDecision {
+    schema: structural_repo_map_decision_schema(),
+    receipt_kind: "structural_repo_map_decision",
+    session_id: to_string(value?.session_id ?? ""),
+    phase: phase,
+    index_state: index_state,
+    entry_count: to_int(value?.entry_count) ?? 0,
+    rendered_chars: to_int(value?.rendered_chars) ?? 0,
+    delivered: value?.delivered == true,
+    handled: value?.handled == true,
+  }
+}
+
+fn decision(
+  session_id: string,
+  phase: StructuralRepoMapPhase,
+  index_state: StructuralRepoMapIndexState,
+  entry_count: int,
+  rendered_chars: int,
+  delivered: bool,
+) -> StructuralRepoMapDecision {
+  return StructuralRepoMapDecision {
+    schema: structural_repo_map_decision_schema(),
+    receipt_kind: "structural_repo_map_decision",
+    session_id: session_id,
+    phase: phase,
+    index_state: index_state,
+    entry_count: entry_count,
+    rendered_chars: rendered_chars,
+    delivered: delivered,
+    handled: phase == "handled" && delivered,
+  }
+}
+
+/**
+ * Emit the opportunity + effect receipts for one eligible structural-repo-map
+ * assembly. Observe-only: reads `grounding_index_indexed()` (a pure count check,
+ * no cold-build), so bootstrap stays byte-identical to today apart from the
+ * emitted telemetry. Callers gate on eligibility; a non-eligible lane emits
+ * nothing (DORMANT), matching "no map was needed".
+ */
+pub fn emit_structural_repo_map_decision(
+  harness: {agent: HarnessAgent, code_index: HarnessCodeIndex},
+  session_id: string,
+  map: dict,
+) -> nil {
+  const index_state: StructuralRepoMapIndexState =
+    grounding_index_indexed(harness.code_index) ? "available" : "unavailable"
+  const rendered = to_string(map?.rendered ?? "").trim()
+  const delivered = rendered != ""
+  const entry_count = len(map?.entries ?? [])
+  const rendered_chars = len(rendered)
+  const opportunity = decision(
+    session_id,
+    "opportunity",
+    index_state,
+    entry_count,
+    rendered_chars,
+    delivered,
+  )
+  const _ = try {
+    agent_emit_event(harness.agent, session_id, "typed_checkpoint", opportunity)
+  }
+  if delivered {
+    const handled = decision(
+      session_id,
+      "handled",
+      index_state,
+      entry_count,
+      rendered_chars,
+      delivered,
+    )
+    const _ = try {
+      agent_emit_event(harness.agent, session_id, "typed_checkpoint", handled)
+    }
+  }
+  return nil
+}

@@ -1,0 +1,32 @@
+import { resolved_verification_command } from "../lib/context/primitives/verification-command"
+// eval/resolve-verify.harn
+//
+// Host-capable one-shot resolver for the eval grader's `"verify":"auto"`
+// declarative default (Phase 5 / plan §2.3, D5). The Burin-side `run-eval.harn`
+// driver runs UNDER the plain harn VM, which does NOT serve the Burin host
+// capabilities (`session.active_roots`, `project.metadata_get`,
+// `runtime.read_resource`) that test-command discovery needs. So the driver makes
+// ONE call into the host-capable `burin headless` VM (the same seam it already
+// uses for setup/scan) with `BURIN_PIPELINE` pointed here, and this pipeline
+// resolves the command through the EXISTING composite
+// `resolved_verification_command` — NOT a Burin-side reimplementation (ownership
+// item #13: test-command discovery stays Harn-owned) and NOT the low-level
+// `resolve_test_command` (which silently drops the enrichment-metadata preference
+// real projects depend on — BLOCKER item #22).
+//
+// The resolved string is emitted as the run result so the driver can read it back
+// from the headless `--print-json` envelope and use it for the warm-build prime,
+// the in-loop verify-command overlay, AND the deterministic E1/E2 grade — one
+// source of truth, identical command everywhere.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+pipeline eval_resolve_verify(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  // The driver supplies the case's representative target path via env (the
+  // headless subcommand packs its own pipeline_input, so env is the reliable
+  // channel); fall back to pipeline_input.target_path for direct invocation.
+  const target = to_string(harness.env.get("BURIN_EVAL_RESOLVE_TARGET") ?? input?.target_path ?? "")
+  const command = resolved_verification_command(harness, target)
+  host_set_result(harness, json_stringify({resolved_verify: command, target_path: target}))
+}

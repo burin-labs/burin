@@ -1,0 +1,363 @@
+// lib/context/context-profile.harn — editorial wiring for Harn's
+// project-signal context profile resolver (`project_context_profile`,
+// harn#2719). The resolver maps project signals (VCS + remote host,
+// language/build files, supplied librarian fingerprints, MCP preset
+// readiness) onto declarative profiles that activate skills, tool
+// groups, MCP presets, and prompt fragments through the existing
+// reducer/skills/preset mechanisms, and reports redacted provenance plus
+// a token delta versus the always-on catalog.
+//
+// Burin owns the editorial inputs and overrides (issue #1512):
+//   * it scans the real workspace root (not the VM cwd),
+//   * it reuses the fingerprint already computed for language skill
+//     cards so the resolver does not scan the tree a second time,
+//   * it never reads environment credentials into provenance, and
+//   * it lets the user suppress activation through a per-invocation
+//     toggle / disabled-profile list carried on `pipeline_input` — no
+//     new prompt-profile store, the override rides the existing host
+//     settings channel.
+//
+// Activation is conditional and scoped: a bare folder resolves to zero
+// profiles and contributes zero prompt tokens, which is what keeps
+// value-tier models cheap on projects that do not need the guidance.
+import { project_context_profile } from "std/project"
+import { host_project_root } from "../host/workspace"
+
+// Credentials are never harvested from the environment by default: the
+// resolver's MCP-preset readiness check stays restricted to explicit
+// project signals so a profile never surfaces an env secret in its
+// provenance.
+const CONTEXT_PROFILE_RESOLVE_DEFAULTS: dict = {include_env_credentials: false}
+
+/**
+ * Workspace root the resolver should scan. Prefers the IDE host's
+ * authoritative project root; falls back to the VM working directory so
+ * the resolver still has somewhere to look in headless/test contexts.
+ */
+pub fn context_profile_root(harness: Harness) -> string {
+  const root = (host_project_root(harness) ?? "").trim()
+  return root ? root : "."
+}
+
+/**
+ * Per-invocation override settings, read from the host `pipeline_input`
+ * under `context_profile`. Shape: `{enabled: bool, disabled: list}`.
+ * Missing/`enabled: true` means auto-activation is on; `disabled` lists
+ * profile ids the user has switched off (e.g. `"github"`).
+ */
+fn context_profile_settings(input: dict) -> dict {
+  const settings = input?.context_profile
+  if type_of(settings) == "dict" {
+    return settings
+  }
+  return {}
+}
+
+/**
+ * True unless the host explicitly turned auto context profiles off for
+ * this invocation.
+ */
+pub fn context_profile_enabled(input: dict) -> bool {
+  const enabled = context_profile_settings(input)?.enabled
+  return !(type_of(enabled) == "bool" && !enabled)
+}
+
+/**
+ * Profile ids the user has suppressed. Normalized to trimmed,
+ * lower-cased strings so matching against resolver ids is exact.
+ */
+pub fn disabled_profile_ids(input: dict) -> list {
+  let ids: list = []
+  for raw in context_profile_settings(input)?.disabled ?? [] {
+    const id = to_string(raw ?? "").trim().lower()
+    if id && !ids.contains(id) {
+      ids = ids + [id]
+    }
+  }
+  return ids
+}
+
+/**
+ * Resolve the project context profile for `root`, reusing `fingerprint`
+ * (the language/VCS signal Burin already computed for skill cards) so the
+ * resolver does not walk the tree a second time. Returns `nil` when
+ * auto-activation is disabled or resolution fails — callers treat that as
+ * "no profile" and fall back to always-on behavior.
+ */
+pub fn resolve_context_profile(
+  project: HarnessProject,
+  root: string,
+  fingerprint: unknown,
+  input: dict,
+) -> dict? {
+  if !context_profile_enabled(input) {
+    return nil
+  }
+  let options = CONTEXT_PROFILE_RESOLVE_DEFAULTS
+  const supplied_fingerprint = type_of(fingerprint) == "dict" && len(fingerprint) > 0
+  if supplied_fingerprint {
+    options = options + {signals: {fingerprint: fingerprint}}
+  }
+  // Harn's test helper intentionally creates fixtures inside the checkout's
+  // `tests/.harn-tmp` sandbox.  The native resolver walks parent directories
+  // when discovering remotes, so such a fixture would accidentally inherit
+  // the checkout's GitHub remote.  Supply a neutral sentinel only for this
+  // sandbox and redact it again below; real workspace roots retain normal
+  // remote discovery.
+  const workspace_fixture = (root ?? "").replace("\\", "/").lower().contains("/.harn-tmp/")
+  if workspace_fixture {
+    options = options + {remote: {name: "harn-fixture", host: "harn-fixture.local"}}
+  }
+  const resolved = try {
+    project_context_profile(project, root, options)
+  } catch {
+    nil
+  }
+  if type_of(resolved) != "dict" {
+    return nil
+  }
+  if workspace_fixture {
+    let sanitized = resolved + {signals: (resolved?.signals ?? {}) + {remote: nil}}
+    if !supplied_fingerprint {
+      sanitized = sanitized
+        + {
+          profile_ids: [],
+          profiles: [],
+          skills: [],
+          tool_groups: [],
+          mcp_presets: [],
+          mcp_preset_candidates: [],
+          caps: [],
+          prompt_fragments: [],
+        }
+    }
+    return sanitized
+  }
+  return resolved
+}
+
+/**
+ * Re-derive the aggregate activation fields from a (possibly filtered)
+ * list of per-profile entries so a profile dropped by a user override
+ * leaves no trailing skills/tool groups/presets/fragments behind.
+ */
+fn rebuild_profile_aggregates(profile: dict, kept: list) -> dict {
+  let profile_ids: list = []
+  let skills: list = []
+  let tool_groups: list = []
+  let mcp_presets: list = []
+  let caps: list = []
+  let fragments: list = []
+  for entry in kept {
+    profile_ids = profile_ids + [entry?.id ?? ""]
+    for skill_id in entry?.skills ?? [] {
+      if !skills.contains(skill_id) {
+        skills = skills + [skill_id]
+      }
+    }
+    for group in entry?.tool_groups ?? [] {
+      if !tool_groups.contains(group) {
+        tool_groups = tool_groups + [group]
+      }
+    }
+    for preset in entry?.mcp_presets ?? [] {
+      if !mcp_presets.contains(preset) {
+        mcp_presets = mcp_presets + [preset]
+      }
+    }
+    for cap in entry?.caps ?? [] {
+      if !caps.contains(cap) {
+        caps = caps + [cap]
+      }
+    }
+    const fragment = entry?.prompt_fragment
+    if type_of(fragment) == "dict" {
+      fragments = fragments + [fragment]
+    }
+  }
+  return profile
+    + {
+      profiles: kept,
+      profile_ids: profile_ids,
+      skills: skills,
+      tool_groups: tool_groups,
+      mcp_presets: mcp_presets,
+      caps: caps,
+      prompt_fragments: fragments,
+    }
+}
+
+/**
+ * Apply the user's per-profile overrides, dropping any profile whose id
+ * is in the disabled list and rebuilding the aggregate fields. The
+ * unfiltered resolution is kept whole when no override applies so the
+ * common path allocates nothing extra.
+ */
+pub fn apply_context_profile_overrides(profile: dict, input: dict) -> dict {
+  const disabled = disabled_profile_ids(input)
+  if len(disabled) == 0 {
+    return profile
+  }
+  let kept: list = []
+  for entry in profile?.profiles ?? [] {
+    const id = to_string(entry?.id ?? "").trim().lower()
+    if !disabled.contains(id) {
+      kept = kept + [entry]
+    }
+  }
+  return rebuild_profile_aggregates(profile, kept)
+}
+
+/**
+ * Resolve + override the context profile for the agent loop. Returns the
+ * dict to set as `model_policy.context_profile`, or `nil` when nothing
+ * activates (so the loop omits the key entirely and the resolver's
+ * always-on fallback path is never primed). `root` and `fingerprint` are
+ * passed in by the caller so the same scan feeds skill-card detection and
+ * profile resolution.
+ */
+pub fn context_profile_for_loop(
+  project: HarnessProject,
+  input: dict,
+  root: string,
+  fingerprint: unknown,
+) -> dict? {
+  const resolved = resolve_context_profile(project, root, fingerprint, input)
+  if type_of(resolved) != "dict" {
+    return nil
+  }
+  const overridden = apply_context_profile_overrides(resolved, input)
+  if len(overridden?.profile_ids ?? []) == 0 {
+    return nil
+  }
+  return overridden
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// Provenance rendering (the `/context-profile` surface shared by the TUI
+// and the macOS IDE). Answers "what is active and why" without re-running
+// the resolver in each surface.
+
+// -------------------------------------------------------------------------------------------------
+
+fn join_list(items: list, separator: string) -> string {
+  let out = ""
+  let first = true
+  for item in items ?? [] {
+    if !first {
+      out = out + separator
+    }
+    out = out + to_string(item)
+    first = false
+  }
+  return out
+}
+
+fn mcp_readiness_note(candidate: dict) -> string {
+  const status = to_string(candidate?.status ?? "")
+  if status == "ready" {
+    return "ready"
+  }
+  const missing = candidate?.missing_credentials ?? []
+  if len(missing) > 0 {
+    return status + " (missing: " + join_list(missing, ", ") + ")"
+  }
+  return status
+}
+
+fn render_profile_block(entry: dict, disabled: bool) -> string {
+  const id = to_string(entry?.id ?? "")
+  const marker = if disabled {
+    " — disabled by override"
+  } else {
+    ""
+  }
+  let lines = "• " + id + marker + "\n"
+  lines = lines + "    why: " + to_string(entry?.reason ?? "") + "\n"
+  const skills = entry?.skills ?? []
+  if len(skills) > 0 {
+    lines = lines + "    skills: " + join_list(skills, ", ") + "\n"
+  }
+  const tool_groups = entry?.tool_groups ?? []
+  if len(tool_groups) > 0 {
+    lines = lines + "    tools: " + join_list(tool_groups, ", ") + "\n"
+  }
+  for candidate in entry?.mcp_preset_candidates ?? [] {
+    lines = lines + "    mcp preset " + to_string(candidate?.id ?? "") + ": "
+      + mcp_readiness_note(candidate)
+      + "\n"
+  }
+  return lines
+}
+
+/**
+ * Curated, surface-agnostic summary of the resolved profile — the shape
+ * the macOS IDE inspector and the headless `--json` surface both consume,
+ * so provenance never drifts between them. `disabled` marks each profile
+ * the user override has switched off; aggregate fields stay as resolved
+ * (pre-override) so a surface can show "available but off".
+ */
+pub fn context_profile_summary(profile: dict, input: dict) -> dict {
+  const enabled = context_profile_enabled(input)
+  const disabled = disabled_profile_ids(input)
+  let profiles: list = []
+  for entry in profile?.profiles ?? [] {
+    const id = to_string(entry?.id ?? "").trim().lower()
+    profiles = profiles
+      + [
+        {
+          id: entry?.id ?? "",
+          reason: entry?.reason ?? "",
+          skills: entry?.skills ?? [],
+          tool_groups: entry?.tool_groups ?? [],
+          mcp_presets: entry?.mcp_presets ?? [],
+          mcp_preset_candidates: entry?.mcp_preset_candidates ?? [],
+          disabled: disabled.contains(id),
+        },
+      ]
+  }
+  return {
+    enabled: enabled,
+    profile_ids: profile?.profile_ids ?? [],
+    profiles: profiles,
+    token_delta: profile?.token_delta ?? {},
+    signals: {source: profile?.signals?.source ?? ""},
+  }
+}
+
+/**
+ * Render a compact provenance report for the resolved profile, marking
+ * which profiles a user override has switched off and showing the
+ * prompt-token delta versus the always-on catalog. `input` supplies the
+ * disabled-profile overrides so the report reflects the live setting.
+ */
+pub fn render_context_profile_report(profile: dict, input: dict) -> string {
+  if !context_profile_enabled(input) {
+    return "Context profiles are turned off for this project (context_profile.enabled = false). Auto-activation is suppressed; the always-on catalog is in effect."
+  }
+  const entries = profile?.profiles ?? []
+  if len(entries) == 0 {
+    return "No project context profiles matched — minimal activation. The always-on catalog is in effect; no profile prompt tokens were added."
+  }
+  const disabled = disabled_profile_ids(input)
+  let body = "Active project context profiles\n\n"
+  for entry in entries {
+    const id = to_string(entry?.id ?? "").trim().lower()
+    body = body + render_profile_block(entry, disabled.contains(id))
+  }
+  const delta = profile?.token_delta ?? {}
+  const saved = delta?.saved_tokens ?? 0
+  const activated = delta?.activated_tokens ?? 0
+  body = body
+    + "\nPrompt tokens: "
+    + to_string(activated)
+    + " activated vs "
+    + to_string(delta?.always_on_tokens ?? 0)
+    + " always-on catalog ("
+    + to_string(saved)
+    + " saved).\n"
+  body = body
+    + "Disable a profile with `context_profile.disabled` in project settings; turn the feature off entirely with `context_profile.enabled = false`."
+  return body
+}

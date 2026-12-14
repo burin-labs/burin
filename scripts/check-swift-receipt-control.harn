@@ -1,0 +1,33 @@
+import {
+  execution_defects,
+  parse_swift_report,
+  read_xctest_receipts,
+  reconcile_xctest_receipts,
+} from "./lib/swift-test-receipts"
+
+fn main(harness: Harness) {
+  require len(argv) == 2, "usage: check-swift-receipt-control.harn <report.xml> <receipt-directory>"
+  const cases = reconcile_xctest_receipts(
+    parse_swift_report(harness.fs.read_text(argv[0] ?? "")),
+    read_xctest_receipts(harness.fs, argv[1] ?? ""),
+  )
+  require len(cases) == 2, "XCTest receipt control did not execute exactly two cases"
+  const passing = cases.find({ item -> item.name == "testPassingControl" })
+  const skipping = cases.find({ item -> item.name == "testSkippingControl" })
+  require passing?.status == "passed" && skipping?.status == "skipped",
+    "XCTest receipt controls did not reach their expected native outcomes"
+  const evidence = skipping?.evidence ?? {}
+  require evidence["schema"] == "burin.xctest-control.v1" && evidence["reached"] == "true",
+    "XCTest per-case evidence did not survive the native receipt and XML reconciliation"
+  const policy = {filters: ["XCTestReceiptControlTests"], skip_allowlist: []}
+  const refused = execution_defects(cases, policy)
+  require len(refused) == 1, "The real skipped control was not refused by execution policy"
+  const allowed = execution_defects(
+    cases,
+    policy + {skip_allowlist: ["XCTestReceiptControlTests/testSkippingControl"]},
+  )
+  require len(allowed) == 0, "Explicitly allowed skip was still refused"
+  harness.stdio.println(
+    "XCTest controls: observed=2 passed=1 skipped=1 pending=0 unexpected=[]; unallowed skip refused, explicit allowance accepted",
+  )
+}

@@ -1,0 +1,68 @@
+/**
+ * Untrusted-value coercion helpers shared by the typed-record facade.
+ * Narrow an `unknown` to a dict, returning `{}` when the value is not a
+ * dict. Struct values are JSON round-tripped into a dict so already-typed
+ * records survive coercion (e.g. when a caller passes a typed evidence item
+ * back through a `*_from_value` decoder that the host normally feeds with a
+ * JSON payload).
+ */
+pub fn as_dict(raw: unknown) -> dict {
+  if type_of(raw) == "dict" {
+    return raw
+  }
+  if type_of(raw) == "struct" {
+    const stringified = try {
+      json_stringify(raw)
+    } catch {
+      ""
+    }
+    if stringified {
+      const parsed = try {
+        json_parse(stringified)
+      } catch {
+        nil
+      }
+      if type_of(parsed) == "dict" {
+        return parsed
+      }
+    }
+  }
+  return {}
+}
+
+/**
+ * Narrow an `unknown` to an int, returning `fallback` when the value does not
+ * convert. A host capability result is statically `dict` whatever the host
+ * actually sends, so a caller that wants the count a host returns normalizes
+ * it here instead of declaring a return type the checker cannot see through.
+ * `to_int` is total: it yields nil for a dict, list, nil, or unparseable
+ * string rather than raising.
+ */
+pub fn as_int(raw: unknown, fallback: int = 0) -> int {
+  return to_int(raw) ?? fallback
+}
+
+/** Narrow an `unknown` to a list, returning `[]` when the value is not a list. */
+pub fn as_list(raw: unknown) -> list {
+  if type_of(raw) == "list" {
+    return raw
+  }
+  return []
+}
+
+/**
+ * Parse JSON from an untrusted string, returning `nil` when the input is
+ * malformed (or `nil`/non-string) instead of raising. Callers that treat a
+ * JSON `null` and a parse failure the same way — the read-config / best-effort
+ * decode pattern that pairs this with `?? {}` / `?? []` — get exactly that:
+ * both yield `nil`. When a caller must distinguish valid JSON `null` from a
+ * malformed payload, use `try { json_parse(text) }` directly and inspect the
+ * `JsonParseFailure` contract from `std/json` rather than this helper.
+ */
+pub fn parse_json_or_nil(text: any) {
+  return try {
+    json_parse(text)
+  } catch {
+    nil
+  }
+}

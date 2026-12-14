@@ -1,0 +1,116 @@
+import { checkpoint_retention_days, scan_retention } from "../lib/artifact-retention.harn"
+
+fn workflow(retention: string, named: bool) -> string {
+  const step = named ? "- name: Upload\n        uses:" : "- uses:"
+  return """
+name: fixture
+on: pull_request
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      ${step} actions/upload-artifact@v7
+        with:
+          name: fixture-artifact
+          path: out/*
+          ${retention}
+"""
+}
+
+pipeline test_checkpoint_expiry_is_bounded_and_unknown_expressions_are_not_admitted() {
+  for nested in [false, true] {
+    const expression = checkpoint_retention_days(7, nested)
+    const measured = scan_retention(
+      workflow("retention-days: ${expression}", true),
+      "checkpoint.yml",
+      30,
+    )
+    assert_eq(measured, {uploads: 1, days: 7, problems: []})
+    for invalid in [
+      replace(expression, "&& 1", "&& 0"),
+      replace(expression, "|| 7", "|| inputs.days"),
+      replace(expression, "== true", "== false"),
+      checkpoint_retention_days(31, nested),
+    ] {
+      const refused = scan_retention(
+        workflow("retention-days: ${invalid}", true),
+        "checkpoint.yml",
+        30,
+      )
+      assert_eq(refused.uploads, 1)
+      assert_eq(refused.days, 0)
+      assert_eq(len(refused.problems), 1)
+    }
+  }
+}
+
+fn run_cli(process: HarnessProcess, root: string, args: list<string>) -> dict {
+  const result = process.run(
+    {
+      program: path_join(root, "scripts/harnw"),
+      args: ["run", path_join(root, "scripts/check-artifact-retention.harn"), "--"] + args,
+      cwd: root,
+    },
+  )
+  assert(!result.timed_out, "artifact retention CLI must reach a terminal verdict")
+  return result
+}
+
+pipeline test_artifact_retention_cli_accepts_declared_limits_and_names_every_invalid_upload(
+  harness: Harness,
+) {
+  const root = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const directory = harness.fs.mkdtemp_in_workspace("artifact-retention-")
+  defer {
+    harness.fs.delete(directory)
+  }
+  const file = path_join(directory, "fixture.yml")
+  for named in [false, true] {
+    for fixture in [
+      {line: "retention-days: 7", problem: ""},
+      {line: "", problem: "declares no retention-days"},
+      {line: "retention-days: 60", problem: "outside 1..30"},
+      {line: "retention-days: 0", problem: "outside 1..30"},
+      {line: r"retention-days: ${{ inputs.days }}", problem: "not a plain integer"},
+    ] {
+      harness.fs.write_text(file, workflow(fixture.line, named))
+      const result = run_cli(harness.process, root, ["--dir", directory])
+      if fixture.problem == "" {
+        assert_eq(result.exit_code, 0, result.stderr)
+        assert(result.stdout.contains("uploads=1 declared_days=7 defects=0"))
+      } else {
+        assert_eq(result.exit_code, 1, result.stderr)
+        assert(result.stdout.contains("uploads=1 declared_days=0 defects=1"))
+        assert(result.stderr.contains("fixture-artifact"), result.stderr)
+        assert(result.stderr.contains(fixture.problem), result.stderr)
+      }
+    }
+  }
+}
+
+pipeline test_artifact_retention_cli_refuses_empty_malformed_and_unreadable_workflows(
+  harness: Harness,
+) {
+  const root = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const directory = harness.fs.mkdtemp_in_workspace("artifact-retention-invalid-")
+  defer {
+    harness.fs.delete(directory)
+  }
+  for source in ["name: empty\njobs: {}", "jobs: [", "jobs: []"] {
+    harness.fs.write_text(path_join(directory, "fixture.yml"), source)
+    const result = run_cli(harness.process, root, ["--dir", directory])
+    assert(result.exit_code != 0, "invalid workflow must fail: ${source}")
+    assert(result.stderr != "", "a refused scan must give a diagnostic")
+  }
+  const missing = run_cli(harness.process, root, ["--dir", path_join(directory, "missing")])
+  assert(missing.exit_code != 0, "an unreadable directory cannot pass")
+}
+
+pipeline test_artifact_retention_cli_reaches_the_committed_workflows(harness: Harness) {
+  const root = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const result = run_cli(harness.process, root, [])
+  assert_eq(result.exit_code, 0, result.stderr)
+  assert(
+    regex_match(r"uploads=[1-9][0-9]* declared_days=[1-9][0-9]* defects=0", result.stdout) != nil,
+  )
+}

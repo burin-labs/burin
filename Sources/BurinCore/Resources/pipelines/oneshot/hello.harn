@@ -1,0 +1,7 @@
+import "../lib/runtime/one-shot"
+
+/** Minimal provider-free fixture for pipeline benchmark gating. */
+pipeline hello(harness: Harness) {
+  const _ = prepare_one_shot(harness)
+  pipeline_result(harness, "hello")
+}

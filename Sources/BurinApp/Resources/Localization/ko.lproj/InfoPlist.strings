@@ -1,0 +1,10 @@
+"NSMicrophoneUsageDescription" = "Burin은 이 Mac의 채팅 입력란에 음성을 텍스트로 옮기는 용도로만 마이크를 사용합니다.";
+"NSSpeechRecognitionUsageDescription" = "Burin은 기기 내 음성 인식을 사용하여 음성을 입력란의 텍스트로 변환합니다.";
+"Source Code" = "소스 코드";
+"Swift Source" = "Swift 소스 코드";
+"Plain Text" = "일반 텍스트";
+"Markdown" = "Markdown";
+"TypeScript Source" = "TypeScript 소스 코드";
+"CSS" = "CSS";
+"HTML" = "HTML";
+"Folder" = "폴더";

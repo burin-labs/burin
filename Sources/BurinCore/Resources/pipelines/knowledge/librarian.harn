@@ -1,0 +1,373 @@
+// knowledge/librarian.harn
+//
+// Ports `burin headless librarian {refresh|list|accept|reject|opt-out|opt-in|
+// export|wipe|stats}` from Swift to a Harn pipeline. Each action is a
+// thin renderer over the per-repo prompt-librarian session store;
+// `refresh` re-invokes the existing `infra/prompt-librarian-refresh`
+// pipeline through `host_run_pipeline`, so the offline k-means worker
+// stays the single source of truth for clustering logic.
+//
+// The Swift dispatcher (`runLibrarianPipeline` in PipelineSubcommands.swift)
+// hands the parsed argv plus the output format into `pipeline_input`; the
+// pipeline owns dispatch, validation, rendering, and the structured JSON
+// envelope for `--json` callers.
+import { to_float_or, to_int_or } from "std/coerce"
+import {
+  prompt_librarian_accept,
+  prompt_librarian_export_jsonl,
+  prompt_librarian_list_pending,
+  prompt_librarian_reject,
+  prompt_librarian_set_opted_out,
+  prompt_librarian_stats,
+  prompt_librarian_wipe,
+} from "../lib/context/prompt-librarian-store"
+import { host_run_pipeline, host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+fn first_token(tokens: list) -> string {
+  if len(tokens) == 0 {
+    return ""
+  }
+  return to_string(tokens[0] ?? "")
+}
+
+fn truncate_for_preview(body: string, max_len: int) -> string {
+  const single_line = body.replace("\n", " ")
+  if len(single_line) <= max_len {
+    return single_line
+  }
+  return single_line.substring(0, max_len) + "…"
+}
+
+fn render_refresh_summary(result_text: string, pending: dict) -> string {
+  const proposals = pending?.proposals ?? []
+  const body = result_text ?? ""
+  const footer =
+    "Pending proposals: ${len(proposals)} — review with `burin headless librarian list`."
+  if body == "" {
+    return footer
+  }
+  return body + "\n" + footer
+}
+
+fn render_list_text(pending: dict) -> string {
+  const proposals = pending?.proposals ?? []
+  if len(proposals) == 0 {
+    return "No pending proposals."
+  }
+  const generated_at = pending?.generated_at ?? ""
+  let lines: list = ["Pending k-means proposals (${len(proposals)}) generated ${generated_at}:"]
+  for proposal in proposals {
+    const id = to_string(proposal?.id ?? "")
+    const title = to_string(proposal?.title ?? id)
+    const support = to_int_or(proposal?.support, len(proposal?.members ?? []))
+    const tokens_saved = to_int_or(proposal?.tokens_saved, 0)
+    const monthly = to_float_or(proposal?.monthly_savings_usd, 0.0)
+    const preview_body = to_string(proposal?.body ?? "")
+    const preview = truncate_for_preview(preview_body, 120)
+    lines = lines
+      + [
+        "  ${id}",
+        "    title=${title} support=${support} tokens_saved=${tokens_saved} monthly_usd=${monthly}",
+        "    ${preview}",
+      ]
+  }
+  lines = lines
+    + ["Accept: burin headless librarian accept <id>, Reject: burin headless librarian reject <id>"]
+  return join(lines, "\n")
+}
+
+fn build_opted_set(opted: list) -> dict {
+  let result: dict = {}
+  for id in opted {
+    result = result + {[to_string(id ?? "")]: true}
+  }
+  return result
+}
+
+fn top_fragments_by_injection(library: list, utility: dict, max_count: int) -> list {
+  // Decorate each fragment with its injection_count / override_count /
+  // score from the utility map, then surface the top N by injection
+  // count. We sort by repeated max-pluck because Harn dicts iterate in
+  // declaration order and we want a stable rendering.
+  let entries: list = []
+  for fragment in library {
+    const id = to_string(fragment?.id ?? "")
+    const score_entry = utility[id] ?? {}
+    entries = entries
+      + [
+        {
+          id: id,
+          injection_count: to_int_or(score_entry?.injection_count, 0),
+          override_count: to_int_or(score_entry?.override_count, 0),
+          score: to_float_or(score_entry?.score, 0.0),
+        },
+      ]
+  }
+  let picked: list = []
+  let remaining = entries
+  let i = 0
+  while i < max_count && len(remaining) > 0 {
+    let best_idx = 0
+    let idx = 0
+    while idx < len(remaining) {
+      if to_int_or(remaining[idx]?.injection_count, 0)
+        > to_int_or(remaining[best_idx]?.injection_count, 0) {
+        best_idx = idx
+      }
+      idx = idx + 1
+    }
+    picked = picked + [remaining[best_idx]]
+    let rebuilt: list = []
+    let ri = 0
+    while ri < len(remaining) {
+      if ri != best_idx {
+        rebuilt = rebuilt + [remaining[ri]]
+      }
+      ri = ri + 1
+    }
+    remaining = rebuilt
+    i = i + 1
+  }
+  return picked
+}
+
+fn render_stats(stats: dict) -> string {
+  const {library = [], opted_out: opted = []} = stats ?? {}
+  const opted_set: dict = build_opted_set(opted)
+  const utility = stats?.utility ?? {}
+  let lines: list = [
+    "[burin headless] librarian",
+    "  Tenant id:      ${stats?.tenant_id ?? ""}",
+    "  Catalog:        ${stats?.library_path ?? ""}",
+    "  Fragments:      ${len(library)} accepted",
+    "  Pending:        ${stats?.pending_count ?? 0} (last refresh: ${stats?.pending_generated_at ?? ""})",
+    "  Harvested:      ${stats?.harvested_count ?? 0}/${stats?.transcript_cap ?? 0} past conversations",
+    "  Opted-out:      ${len(opted)} fragment(s)",
+  ]
+  if len(library) > 0 {
+    const top = top_fragments_by_injection(library, utility, 5)
+    lines = lines + ["  Top fragments by injection count:"]
+    for entry in top {
+      const id = to_string(entry?.id ?? "")
+      const injection_count = to_int_or(entry?.injection_count, 0)
+      const override_count = to_int_or(entry?.override_count, 0)
+      const score = to_float_or(entry?.score, 0.0)
+      const opted_marker = if opted_set[id] ?? false {
+        " [opted-out]"
+      } else {
+        ""
+      }
+      lines = lines
+        + [
+          "    ${id}  injections=${injection_count} overrides=${override_count} score=${score}${opted_marker}",
+        ]
+    }
+  }
+  return join(lines, "\n")
+}
+
+fn refresh_action(harness: Harness) -> dict {
+  const result = host_run_pipeline("infra/prompt-librarian-refresh")
+  const summary = to_string(result ?? "")
+  const pending = prompt_librarian_list_pending(harness)
+  return {
+    ok: true,
+    text: render_refresh_summary(summary, pending),
+    payload: {action: "refresh", pending_count: len(pending?.proposals ?? []), summary: summary},
+  }
+}
+
+fn list_action(harness: Harness) -> dict {
+  const pending = prompt_librarian_list_pending(harness)
+  return {
+    ok: true,
+    text: render_list_text(pending),
+    payload: {
+      action: "list",
+      generated_at: pending?.generated_at ?? "",
+      pending_count: len(pending?.proposals ?? []),
+      proposals: pending?.proposals ?? [],
+    },
+  }
+}
+
+fn accept_action(harness: Harness, id: string) -> dict {
+  guard id != "" else {
+    return {
+      ok: false,
+      text: "Usage: burin headless librarian accept <id>",
+      payload: {action: "accept", error: "missing_id"},
+    }
+  }
+  const outcome = prompt_librarian_accept(harness, id)
+  if outcome?.is_error || !outcome?.accepted {
+    const message = to_string(outcome?.error ?? "accept failed")
+    return {
+      ok: false,
+      text: "librarian accept failed: ${message}",
+      payload: {action: "accept", id: id, accepted: false, error: message},
+    }
+  }
+  const fragment = outcome?.fragment ?? {}
+  const status = to_string(fragment?.status ?? "")
+  const token_budget = to_int_or(fragment?.token_budget, 0)
+  return {
+    ok: true,
+    text:
+      "Accepted ${fragment?.id ?? id} — promoted to the prompt library (status=${status}, tokens=${token_budget}).",
+    payload: {action: "accept", id: id, accepted: true, fragment: fragment},
+  }
+}
+
+fn reject_action(harness: Harness, id: string) -> dict {
+  guard id != "" else {
+    return {
+      ok: false,
+      text: "Usage: burin headless librarian reject <id>",
+      payload: {action: "reject", error: "missing_id"},
+    }
+  }
+  const outcome = prompt_librarian_reject(harness, id)
+  if outcome?.is_error || !outcome?.rejected {
+    const message = to_string(outcome?.error ?? "reject failed")
+    return {
+      ok: false,
+      text: "librarian reject failed: ${message}",
+      payload: {action: "reject", id: id, rejected: false, error: message},
+    }
+  }
+  return {ok: true, text: "Rejected ${id}.", payload: {action: "reject", id: id, rejected: true}}
+}
+
+fn opt_action(harness: Harness, id: string, opted_out: bool) -> dict {
+  const label_command = if opted_out {
+    "opt-out"
+  } else {
+    "opt-in"
+  }
+  guard id != "" else {
+    return {
+      ok: false,
+      text: "Usage: burin headless librarian ${label_command} <id>",
+      payload: {action: label_command, error: "missing_id"},
+    }
+  }
+  const outcome = prompt_librarian_set_opted_out(harness, id, opted_out)
+  if outcome?.is_error {
+    const message = to_string(outcome?.error ?? "opt-out failed")
+    return {
+      ok: false,
+      text: "librarian opt-out failed: ${message}",
+      payload: {action: label_command, id: id, error: message},
+    }
+  }
+  const label = if opted_out {
+    "opted out"
+  } else {
+    "opted back in"
+  }
+  return {
+    ok: true,
+    text: "${id} ${label}.",
+    payload: {action: label_command, id: id, opted_out: opted_out},
+  }
+}
+
+fn export_action(harness: Harness) -> dict {
+  const outcome = prompt_librarian_export_jsonl(harness)
+  if outcome?.is_error {
+    const message = to_string(outcome?.error ?? "export failed")
+    return {
+      ok: false,
+      text: "librarian export failed: ${message}",
+      payload: {action: "export", error: message},
+    }
+  }
+  const body = to_string(outcome?.text ?? "")
+  return {ok: true, text: body, payload: {action: "export", text: body}}
+}
+
+fn wipe_action(harness: Harness) -> dict {
+  const outcome = prompt_librarian_wipe(harness)
+  if outcome?.is_error || !outcome?.wiped {
+    const message = to_string(outcome?.error ?? "wipe failed")
+    return {
+      ok: false,
+      text: "librarian wipe failed: ${message}",
+      payload: {action: "wipe", error: message},
+    }
+  }
+  return {ok: true, text: "Wiped librarian state.", payload: {action: "wipe", wiped: true}}
+}
+
+fn stats_action(harness: Harness) -> dict {
+  const stats = prompt_librarian_stats(harness)
+  return {
+    ok: true,
+    text: render_stats(stats),
+    payload: {
+      action: "stats",
+      tenant_id: stats?.tenant_id ?? "",
+      library_path: stats?.library_path ?? "",
+      fragment_count: len(stats?.library ?? []),
+      pending_count: to_int_or(stats?.pending_count, 0),
+      pending_generated_at: stats?.pending_generated_at ?? "",
+      harvested_count: to_int_or(stats?.harvested_count, 0),
+      transcript_cap: to_int_or(stats?.transcript_cap, 0),
+      opted_out_count: len(stats?.opted_out ?? []),
+    },
+  }
+}
+
+fn dispatch(harness: Harness, action: string, tokens: list) -> dict {
+  if action == "" || action == "stats" {
+    return stats_action(harness)
+  }
+  if action == "refresh" {
+    return refresh_action(harness)
+  }
+  if action == "list" {
+    return list_action(harness)
+  }
+  if action == "accept" {
+    return accept_action(harness, first_token(tokens))
+  }
+  if action == "reject" {
+    return reject_action(harness, first_token(tokens))
+  }
+  if action == "opt-out" {
+    return opt_action(harness, first_token(tokens), true)
+  }
+  if action == "opt-in" {
+    return opt_action(harness, first_token(tokens), false)
+  }
+  if action == "export" {
+    return export_action(harness)
+  }
+  if action == "wipe" {
+    return wipe_action(harness)
+  }
+  return {
+    ok: false,
+    text: "Unknown librarian action: ${action}\n"
+      + "Usage: burin headless librarian {refresh|list|accept <id>|reject <id>|opt-out <id>|opt-in <id>|export|wipe|stats}",
+    payload: {action: action, error: "unknown_action"},
+  }
+}
+
+/** Pipeline entry point. Reads `{action, args, output_format}`. */
+pipeline knowledge_librarian(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const raw_action = to_string(input?.action ?? "stats")
+  const action = raw_action.lower()
+  const tokens = input?.args ?? []
+  const result = dispatch(harness, action, tokens)
+  const output_format = to_string(input?.output_format ?? "text").lower()
+  const payload: dict = (result?.payload ?? {}) + {ok: result?.ok ?? false}
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(harness, json_stringify(payload))
+    return
+  }
+  host_set_result(harness, to_string(result?.text ?? ""))
+}

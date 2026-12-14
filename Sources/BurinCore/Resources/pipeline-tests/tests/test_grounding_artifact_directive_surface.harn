@@ -1,0 +1,71 @@
+// The "right artifact" grounding bullet is armed by the lane's own surface.
+//
+// #6867 surface-armed most of the floor's write-oriented bullets, but this one
+// stayed unconditional: a `subagent` child that declares itself READ-ONLY was
+// still told to "read the exact current lines you will replace before you
+// change them" and to "put your changes in the test file". Both polarities are
+// pinned here — a read-only lane must not receive the edit form, and a
+// write-capable delegate must still receive it, so gating this bullet cannot
+// quietly strip it from the lanes that can act on it.
+import { delegated_floor_system_prompt } from "../../pipelines/lib/agent/prompt-floor"
+import { subagent_tool_names_for_category } from "../../pipelines/lib/tools/surface-delegation"
+
+const EDIT_FORM: string =
+  "Read current replacement lines in the task's named targets before editing."
+
+const READ_FORM: string = "Inspect the task's current targets, not remembered versions."
+
+/** The floor a delegated child of this category is actually served. */
+fn delegated_floor(harness: Harness, category: string) -> string {
+  return delegated_floor_system_prompt(
+    harness,
+    harness.fs.render_prompt("../../pipelines/lib/tools/subagent-system.harn.prompt", {}),
+    subagent_tool_names_for_category(category),
+  )
+}
+
+pipeline test_read_only_child_is_not_told_to_edit(harness: Harness) {
+  const prompt = delegated_floor(harness, "research")
+  // Non-vacuity: a renderer that returned "" would satisfy every `!contains`
+  // below, so prove the composed prompt is really here first.
+  assert(prompt.contains("READ-ONLY"), "role prompt missing; the composition did not run")
+  assert(!prompt.contains(EDIT_FORM), "read-only child still receives the edit-oriented directive")
+  assert(
+    !prompt.contains("put your changes in the test file"),
+    "read-only child is still told where to put its changes",
+  )
+  assert(
+    prompt.contains(READ_FORM),
+    "read-only child lost the directive instead of receiving its read form",
+  )
+  assert(
+    prompt.contains("Name a necessary owning-layer implication")
+      && !prompt.contains("one owning-layer fix over duplicated downstream patches"),
+    "read-only child must receive read-only scope posture",
+  )
+}
+
+pipeline test_write_capable_child_keeps_the_edit_form(harness: Harness) {
+  const prompt = delegated_floor(harness, "implement")
+  assert(prompt.contains(EDIT_FORM), "write-capable delegate lost the edit-oriented directive")
+  assert(!prompt.contains(READ_FORM), "write-capable delegate received the read-only form as well")
+  assert(
+    prompt.contains("one owning-layer fix over duplicated downstream patches")
+      && !prompt.contains("patch only the named target files"),
+    "write-capable delegate must receive workspace-write scope posture",
+  )
+}
+
+pipeline test_anti_trivialization_stays_universal(harness: Harness) {
+  // Deliberately NOT surface-armed: test_prompt_floor_ownership.harn owns this
+  // as a universal floor marker present on every lane, delegated children
+  // included. Pinned here so arming the neighbouring bullet cannot take it too.
+  for category in ["research", "plan", "explore", "implement"] {
+    assert(
+      delegated_floor(harness, category).contains(
+        "Never weaken required tests, assertions or implementations",
+      ),
+      "the ${category} child lost the universal anti-trivialization floor",
+    )
+  }
+}

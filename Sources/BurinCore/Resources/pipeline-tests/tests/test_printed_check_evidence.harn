@@ -1,0 +1,266 @@
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { with_capability_fixtures, with_llm_script } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { clear_session_evidence } from "../../pipelines/lib/runtime/evidence/history"
+import { default_llm_caller } from "../../pipelines/lib/runtime/llm-caller"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import { tool_result_run_outcome_typed_read } from "../../pipelines/lib/tools/run-result-fields"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { with_project } from "./intent-test-fixtures"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+import { runtime_input_mocks } from "./test_fixtures"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+@test(cases: [{name: "assert_words", args: ["python3 -c \"print('app.py assert')\"", "", 2, "succeeded", false, false]}, {name: "runner_words", args: ["python3 -c \"print('pytest app.py')\"", "", 2, "succeeded", false, false]}, {name: "quoted_separator", args: ["python3 -c \"print('; pytest app.py')\"", "", 2, "succeeded", false, false]}, {name: "quoted_search", args: ["python3 -c \"print('grep -q app.py')\"", "", 2, "succeeded", false, false]}, {name: "search_pattern_only", args: ["grep -q app.py unrelated.txt", "", 2, "succeeded", false, false]}, {name: "search_help", args: ["./grep --help -q app.py", "", 2, "succeeded", false, false]}, {name: "fake_custom_script", args: ["./scripts/check-all app.py", "test", 2, "succeeded", false, false]}, {name: "test_intent", args: ["python3 -c \"print('hello')\"", "test", 2, "succeeded", false, false]}, {name: "printed_summary", args: ["python3 -c \"print('app.py 1 passed')\"", "test", 2, "succeeded", false, false]}, {name: "unrelated_directory", args: ["python3 -m unittest discover -s other -q", "test", 2, "succeeded", false, false]}, {name: "filtered_failure", args: ["python3 -m unittest -q test_app.py -k other", "test", 2, "succeeded", false, false]}, {name: "runner_help", args: ["python3 -m unittest --help test_app.py", "", 2, "succeeded", false, false]}, {name: "real_passing_test", args: ["python3 -m unittest -q test_app.py", "", 1, "succeeded", true, true]}, {name: "real_failing_test", args: ["python3 -m unittest -q test_app.py", "", 2, "failed", false, true]}, {name: "masked_failure", args: ["python3 -m unittest -q test_app.py || true", "", 2, "succeeded", false, true]}, {name: "compound_check", args: ["python3 -m unittest -q test_app.py && grep -q answer app.py", "", 1, "succeeded", true, true]}, {name: "gradlew_filtered", args: ["./gradlew test --tests app.py", "", 2, "succeeded", false, false]}, {name: "gradlew_unfiltered", args: ["./gradlew test", "", 1, "succeeded", true, true]}, {name: "real_test_script", args: ["bash scripts/test-app.sh app.py", "", 1, "succeeded", true, true]}])
+pipeline test_dispatched_commands_only_verify_when_a_check_runs(
+  harness: Harness,
+  command: string,
+  intent: string,
+  expected_value: int,
+  expected_status: string,
+  expected_verified: bool,
+  real_test: bool,
+) {
+  dispatched_check_fixture(
+    harness,
+    command,
+    intent,
+    expected_value,
+    expected_status,
+    expected_verified,
+    real_test,
+    "app.py",
+  )
+}
+
+pipeline test_runner_name_collision_does_not_verify_unrelated_tests(harness: Harness) {
+  dispatched_check_fixture(
+    harness,
+    "python3 -m unittest discover -s other -q",
+    "test",
+    2,
+    "succeeded",
+    false,
+    false,
+    "test.py",
+  )
+}
+
+pipeline test_named_test_file_is_verified_by_its_real_test(harness: Harness) {
+  dispatched_check_fixture(
+    harness,
+    "python3 -m unittest -q test_test.py",
+    "",
+    1,
+    "succeeded",
+    true,
+    true,
+    "test.py",
+  )
+}
+
+fn dispatched_check_fixture(
+  harness: Harness,
+  command: string,
+  intent: string,
+  expected_value: int,
+  expected_status: string,
+  expected_verified: bool,
+  real_test: bool,
+  changed_file: string,
+) -> nil {
+  const module = changed_file == "test.py" ? "test" : "app"
+  const test_file = changed_file == "test.py" ? "test_test.py" : "test_app.py"
+  const task = "Update ${changed_file}."
+  const call = json_stringify({name: "run", args: {command: command, intent: intent}})
+  let observed = {}
+  host_project_root_reset_cache()
+  with_project(
+    harness.fs,
+    [
+      {name: changed_file, body: "def answer():\n    return 0\n"},
+      {
+        name: test_file,
+        body:
+          "import unittest\nimport ${module}\nclass TestApp(unittest.TestCase):\n    def test_answer(self):\n        self.assertEqual(${module}.answer(), ${expected_value})\n    def test_other(self):\n        self.assertTrue(True)\n",
+      },
+      {name: "unrelated.txt", body: "app.py\n"},
+      {name: "grep", body: "#!/bin/sh\nprintf 'portable grep help fixture\\n'\n"},
+      {
+        name: "other/test_other.py",
+        body:
+          "import unittest\nclass TestOther(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+      },
+      {name: "scripts/test-app.sh", body: "python3 -m unittest -q test_app.py\n"},
+      {
+        name: "gradlew",
+        body:
+          "#!/bin/sh\nif [ \"$2\" = \"--tests\" ]; then\n  python3 -m unittest -q test_app.py -k other\nelse\n  python3 -m unittest -q test_app.py\nfi\n",
+      },
+      {name: "scripts/check-all", body: "#!/bin/sh\nprintf '3 passed in 0.03s\\n'\n"},
+    ],
+    { root ->
+      const chmod = harness.process.run(
+        {
+          program: "chmod",
+          args: ["+x", root + "/scripts/check-all", root + "/gradlew", root + "/grep"],
+        },
+      )
+      assert(chmod.success, "the custom script must be executable")
+      const sid = harness.agent.open(nil)
+      const result_key = "burin.test.printed_check.result.${sid}"
+      const status_key = "burin.test.printed_check.status.${sid}"
+      const output_key = "burin.test.printed_check.output.${sid}"
+      try {
+        with_capability_fixtures(
+          harness.testing,
+          runtime_input_mocks(
+            {
+              task: task,
+              task_intent: write_task_intent_fixture(),
+              selected_provider: "anthropic",
+              selected_model: "claude-sonnet-4-20250514",
+              selected_tool_format: "text",
+            },
+          )
+            + [
+              {capability: "workspace", method: "project_root", result: root, repeat: true},
+              {
+                capability: "permission",
+                method: "request",
+                unregistered_ok: true,
+                result: {approved: true},
+                repeat: true,
+              },
+            ],
+          { _ ->
+            const edit_result = agent_dispatch_tool_call(
+              harness.tools,
+              {
+                id: "edit-1",
+                name: "edit",
+                arguments: {
+                  action: "exact_patch",
+                  path: changed_file,
+                  old_string: "return 0",
+                  new_string: "return 1",
+                },
+              },
+              select_tools(harness, ["edit"]),
+            )
+            assert_eq(
+              to_string(edit_result?.mutation_status ?? edit_result?.data?.mutation_status ?? ""),
+              "applied",
+              "the production edit must land",
+            )
+            assert(
+              harness.fs.read_text(root + "/${changed_file}").contains("return 1"),
+              "the file must change",
+            )
+            if !real_test {
+              const failing = harness.process.run(
+                {program: "python3", args: ["-m", "unittest", "-q", test_file], cwd: root},
+              )
+              assert(
+                !failing.success && failing.stderr.contains("FAILED"),
+                "the fixture test must really fail",
+              )
+              if changed_file == "test.py" {
+                assert(
+                  failing.stderr.contains("AssertionError: 1 != 2"),
+                  "the changed code must reach the failing assertion",
+                )
+              }
+            }
+            with_llm_script(
+              harness.llm,
+              [{text: "<tool_call>\n${call}\n</tool_call>"}],
+              { _ ->
+                const options: AgentSpec = {
+                  provider: "mock",
+                  model: "mock-model",
+                  session_id: sid,
+                  max_iterations: 1,
+                  loop_until_done: true,
+                  done_sentinel: "##DONE##",
+                  tools: select_tools(harness, ["run"]),
+                  tool_format: "text",
+                  llm_caller: default_llm_caller(harness),
+                  post_turn_callback: { info ->
+                    const result = (info?.tool_results ?? [])[0] ?? {}
+                    harness.runtime.store_set(
+                      result_key,
+                      tool_result_run_outcome_typed_read(result),
+                    )
+                    harness.runtime.store_set(output_key, json_stringify(result))
+                    const edit = {
+                      role: "tool",
+                      tool_name: "edit",
+                      tool_call_id: "edit-1",
+                      result: edit_result,
+                    }
+                    const payload = workflow_completion_gate_payload(
+                      [edit, result + {role: "tool"}],
+                    )
+                      + {session_id: sid}
+                    harness.runtime.store_set(
+                      status_key,
+                      burin_completion_verification_status(harness, payload),
+                    )
+                    return nil
+                  },
+                }
+                const _ = agent_loop(harness, task, "Use the tools.", options)
+              },
+            )
+          },
+        )
+        observed = {
+          execution: harness.runtime.store_get(result_key),
+          status: harness.runtime.store_get(status_key),
+          output: harness.runtime.store_get(output_key),
+        }
+      } finally {
+        harness.runtime.store_set(result_key, nil)
+        harness.runtime.store_set(status_key, nil)
+        harness.runtime.store_set(output_key, nil)
+        clear_session_evidence(harness.runtime, sid)
+        harness.agent.close(sid)
+      }
+      return nil
+    },
+  )
+  host_project_root_reset_cache()
+  assert_eq(
+    observed.execution?.status,
+    "established",
+    "the real run result must reach the callback",
+  )
+  assert_eq(observed.execution?.outcome?.command_status, expected_status)
+  if command == "./grep --help -q app.py" {
+    assert(to_string(observed.output ?? "").contains("portable grep help fixture"))
+  }
+  if changed_file == "test.py" && !real_test {
+    assert(to_string(observed.output ?? "").contains("Ran 1 test"), "the unrelated test must run")
+  }
+  assert(observed.status?.saw_write, "the completion gate must see the source edit")
+  if real_test {
+    assert(to_string(observed.output ?? "").contains("Ran 2 tests"), "the test must actually run")
+    if expected_status == "failed" {
+      assert(observed.status?.failed_after_last_write, "the failed check must stay visible")
+    }
+  } else {
+    assert_eq(
+      observed.status?.reason,
+      "missing_verification",
+      "an unrelated or non-check command must not become a check: ${json_stringify(observed.status)}",
+    )
+  }
+  assert_eq(
+    observed.status?.ok,
+    expected_verified,
+    "the gate must match the executed check: ${json_stringify(observed.status)}",
+  )
+}

@@ -1,0 +1,98 @@
+import { with_scenario } from "std/testing"
+import { fill_model_path_blurbs } from "../../pipelines/infra/model-path-blurbs"
+import { allowed_path } from "../../pipelines/infra/path-blurbs"
+import { git_inventory } from "../../pipelines/lib/context/workspace-inventory"
+import { host_codeindex_read_range } from "../../pipelines/lib/host/codeindex"
+import { host_process_run } from "../../pipelines/lib/host/process"
+
+/**
+ * Opt-in checkout smoke for large worktrees, separate from the hermetic suite
+ * because a full sweep takes over a minute and needs this real checkout (at
+ * least 8,000 eligible files). It lives outside `pipeline-tests/tests/`, which
+ * the hermetic suite discovers; run it by hand from the repository root:
+ *
+ *   ./scripts/harnw test Sources/BurinCore/Resources/pipeline-tests/smoke/test_path_blurbs_worktree_smoke.harn
+ */
+pipeline test_real_worktree_inventory_and_background_sweep(harness: Harness) {
+  const root = path_join(harness.fs.cwd(), "../../../../..")
+  with_scenario(
+    harness,
+    {capabilities: [{capability: "workspace", method: "project_root", result: root}], llm: []},
+    { _ ->
+      const raw = host_process_run(harness, ["git", "ls-files", "--cached"], root)
+      const spooled = host_codeindex_read_range(harness.code_index, raw.output_path)
+      assert(
+        len(to_string(spooled?.content ?? "")) > len(to_string(raw.stdout))
+          && sha256(to_string(spooled?.content ?? ""))
+            == to_string(raw.output_sha256).replace("sha256:", ""),
+        "full output spool must match its structured digest (bytes=${to_string(raw.byte_count)}, inline=${to_string(len(raw.stdout))}, read=${to_string(len(to_string(spooled?.content ?? "")))})",
+      )
+      const inventory = git_inventory(harness, root)
+      assert(inventory.complete == true, "real checkout inventory must be complete")
+      let eligible = 0
+      for path in inventory.paths ?? [] {
+        if allowed_path(to_string(path)) {
+          eligible = eligible + 1
+        }
+      }
+      assert(eligible >= 8000, "expected at least 8,000 eligible files, saw ${to_string(eligible)}")
+      const scan_epoch = "real-checkout-model-off-${to_string(harness.clock.now_ms())}"
+      const started = harness.clock.now_ms()
+      const first_started = harness.clock.now_ms()
+      let latest = fill_model_path_blurbs(
+        harness,
+        {
+          background: true,
+          settings: {enabled: false, model: "auto", daily_spend_cap_usd: 0.25},
+          budget_status: "disabled",
+          max_paths: 16,
+          scan_epoch: scan_epoch,
+        },
+      )
+      const first_ms = harness.clock.now_ms() - first_started
+      let completed = 1
+      const snapshot = harness.project.path_metadata_get(
+        {
+          path: "__burin_path_blurb_inventory__",
+          namespace: "burin:path_blurb_scan",
+          options: {kind: "file"},
+        },
+      )
+      const path_count = len(snapshot?.inventory_snapshot ?? [])
+      assert(
+        path_count >= 9000,
+        "complete inventory snapshot must persist before the cursor advances",
+      )
+      let second_ms = 0
+      while latest?.more_work == true {
+        const pass_started = harness.clock.now_ms()
+        latest = fill_model_path_blurbs(
+          harness,
+          {
+            background: true,
+            settings: {enabled: false, model: "auto", daily_spend_cap_usd: 0.25},
+            budget_status: "disabled",
+            max_paths: 16,
+            scan_epoch: scan_epoch,
+          },
+        )
+        const elapsed = harness.clock.now_ms() - pass_started
+        if completed == 1 {
+          second_ms = elapsed
+        }
+        assert(
+          latest?.ok && latest?.attempted == 0,
+          "deterministic pass must succeed with no model calls: ${json_stringify(latest)}",
+        )
+        completed = completed + 1
+      }
+      const expected = (path_count + 127) / 128
+      assert(completed == expected, "sweep batch count must match the persisted snapshot")
+      harness.stdio.log(
+        "paths=${to_string(path_count)} batches=${to_string(completed)} total_ms=${to_string(harness.clock.now_ms() - started)} first_ms=${to_string(first_ms)} second_ms=${to_string(second_ms)}",
+      )
+      return nil
+    },
+  )
+  return nil
+}

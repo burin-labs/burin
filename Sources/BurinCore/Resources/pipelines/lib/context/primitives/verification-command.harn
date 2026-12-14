@@ -1,0 +1,70 @@
+import { host_metadata_get } from "../../host/metadata"
+import { host_scope_test_command } from "../../host/testing"
+import { resolve_test_command } from "../../runtime/test-command"
+
+/** Walk up from a path yielding candidate manifest dirs, nearest-first. */
+pub fn enrichment_verification_candidate_dirs(target_path: string) -> list {
+  let dirs: list = []
+  let current = dirname(target_path ?? "") ?? ""
+  while current && current != "." && current != "/" && !dirs.contains(current) {
+    dirs = dirs + [current]
+    const next = dirname(current) ?? ""
+    if next == current {
+      break
+    }
+    current = next
+  }
+  return dirs
+}
+
+/** Read the most-specific authored command across the target paths. */
+pub fn enrichment_verification_command(project: HarnessProject, paths: list) -> string {
+  let best_command = ""
+  let best_match_len = -1
+  for target_path in paths ?? [] {
+    const normalized = to_string(target_path ?? "")
+    guard normalized else {
+      continue
+    }
+    for candidate_dir in enrichment_verification_candidate_dirs(normalized) {
+      const meta = host_metadata_get(project, candidate_dir, "verification") ?? {}
+      const command = to_string(meta?.command ?? "")
+      if command && len(candidate_dir) > best_match_len {
+        best_command = command
+        best_match_len = len(candidate_dir)
+      }
+    }
+  }
+  if best_command {
+    return best_command
+  }
+  for root_key in ["", "."] {
+    const meta = host_metadata_get(project, root_key, "verification") ?? {}
+    const command = to_string(meta?.command ?? "")
+    if command {
+      return command
+    }
+  }
+  return ""
+}
+
+/** Prefer authored enrichment over catalog-derived verification commands. */
+pub fn resolved_verification_command(harness: Harness, target_path: string) -> string {
+  const enriched = enrichment_verification_command(harness.project, [target_path ?? ""])
+  if enriched {
+    return enriched
+  }
+  const scoped = try {
+    resolve_test_command(harness, "", target_path ?? "")
+  } catch {
+    host_scope_test_command(harness, "", target_path ?? "") ?? ""
+  }
+  if scoped {
+    return scoped
+  }
+  return try {
+    resolve_test_command(harness, "")
+  } catch {
+    host_scope_test_command(harness, "") ?? ""
+  }
+}

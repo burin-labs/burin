@@ -1,0 +1,101 @@
+  {
+    "id": "r",
+    "formatters": [
+      {
+        "name": "styler",
+        "kind": "deterministic_in_place",
+        "check": "Rscript -e 'styler::style_file(commandArgs(TRUE)[1], dry = \"fail\")' $FILE",
+        "apply": "Rscript -e 'styler::style_file(commandArgs(TRUE)[1])' $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)tests/testthat\\.R$",
+        "note": "testthat's entry script, which selects what runs."
+      },
+      {
+        "path": "(^|/)DESCRIPTION$",
+        "line": "Config/testthat",
+        "note": "DESCRIPTION is shared package metadata; only its testthat configuration counts."
+      }
+    ],
+    "name": "R",
+    "extensions": [
+      "r",
+      "R",
+      "Rmd"
+    ],
+    "testFilePatterns": [
+      "test-",
+      "test_"
+    ],
+    "importPrefixes": [
+      "library(",
+      "require(",
+      "source("
+    ],
+    "importPathRegex": "(?:library|require)\\(([\"']?[\\w.]+[\"']?)\\)",
+    "testFrameworks": [
+      "testthat",
+      "tinytest"
+    ],
+    "testHelperNames": [
+      "helper.R",
+      "setup.R"
+    ],
+    "resolveExtensions": [
+      "r",
+      "R"
+    ],
+    "testCommands": {
+      "testthat": "Rscript -e 'testthat::test_dir(\"tests/testthat\")'"
+    },
+    "buildCommands": {
+      "check": "R CMD check .",
+      "lint": "Rscript -e 'lintr::lint_dir()'"
+    },
+    "fastCheck": "Rscript -e 'parse(\"$FILE\")'",
+    "defaultTestImports": [
+      "library(testthat)"
+    ],
+    "assertionPatterns": [
+      "expect_equal(actual, expected)",
+      "expect_true(condition)",
+      "expect_error(expr)"
+    ],
+    "scaffoldStub": "stop('not implemented')",
+    "trivialBody": "    NULL",
+    "compileErrorPatterns": [
+      "Error in",
+      "unexpected ",
+      "could not find function"
+    ],
+    "compileErrorExitCode": 1,
+    "passedCountPatterns": [
+      "OK:\\s*(\\d+)"
+    ],
+    "failedCountPatterns": [
+      "Failed:\\s*(\\d+)"
+    ],
+    "testPassIndicators": [
+      "OK:",
+      "0 failures"
+    ],
+    "failedTestNamePatterns": [
+      "Failure.*test[_-](.+)\\.R"
+    ],
+    "entryPointFiles": [
+      "app.R",
+      "server.R",
+      "ui.R"
+    ],
+    "packageManifests": [
+      "DESCRIPTION"
+    ],
+    "testDirectoryNames": [
+      "tests",
+      "testthat"
+    ],
+    "testScopingHint": "Run 'Rscript -e testthat::test_file(\"path/to/test-file.R\")' to scope to a specific test file."
+  }

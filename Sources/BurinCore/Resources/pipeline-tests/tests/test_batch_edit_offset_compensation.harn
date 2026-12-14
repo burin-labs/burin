@@ -1,0 +1,252 @@
+// tests/test_batch_edit_offset_compensation.harn
+//
+// bc#4789: a same-file edit batch applies its ops sequentially, but every op is
+// authored against the ONE snapshot the model read. Before this fix, op[0]
+// growing/shrinking the file left ops 1..N pointing at stale lines, so they
+// applied to the wrong place or (with an anchor) tripped the anchor/range
+// mismatch guard — failing the op and rolling the WHOLE batch back.
+//
+// The fix shifts each op's ORIGINAL coordinates by the line deltas of the ops
+// already applied above it. These guards pin both the pure coordinate math and
+// the end-to-end batch behavior.
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  batch_edit_shift_threshold,
+  batch_op_rejection_facts,
+  compensate_batch_op_range,
+  record_batch_op_shift,
+} from "../../pipelines/lib/tools/batch-edit-ranges"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import {
+  tool_result_edit_failure_receipt_from_text,
+} from "../../pipelines/lib/tools/result-classify"
+import { code_index_agent_id_mock, with_checked_host_mocks } from "./test_fixtures"
+
+fn deterministic_mocks() -> list<CapabilityFixture> {
+  return [
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    code_index_agent_id_mock(),
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {capability: "process", method: "exec", result: {exit_code: 0, stdout: "", stderr: ""}},
+    {capability: "workspace", method: "invalidate_caches", unregistered_ok: true, result: {}},
+  ]
+}
+
+/**
+ * ── pure coordinate math ─────────────────────────────────────────────────
+ */
+pipeline test_shift_threshold_matches_action_footprint(task: any) {
+  // replace/delete change lines through range_end; insert_after adds below its
+  // line; insert_before adds above it.
+  assert(batch_edit_shift_threshold("replace_range", 5, 8) == 8, "replace ends at range_end")
+  assert(batch_edit_shift_threshold("delete_range", 5, 8) == 8, "delete ends at range_end")
+  assert(batch_edit_shift_threshold("insert_after", 5, 5) == 5, "insert_after keeps its own line")
+  assert(
+    batch_edit_shift_threshold("insert_before", 5, 5) == 4,
+    "insert_before shifts its own line",
+  )
+}
+
+pipeline test_compensate_shifts_op_below_a_prior_growth(task: any) {
+  // A prior insert_after line 2 added 2 lines (threshold 2, delta +2). An op
+  // authored at original line 5 must move to 7.
+  const applied = [{threshold: 2, delta: 2}]
+  const shifted = compensate_batch_op_range(5, 5, applied)
+  assert(
+    shifted.range_start == 7 && shifted.range_end == 7,
+    "range moved by +2; got ${to_string(shifted)}",
+  )
+}
+
+pipeline test_compensate_leaves_op_above_a_prior_edit(task: any) {
+  // A prior edit lower in the file (threshold 40) never shifts an op above it.
+  const shifted = compensate_batch_op_range(5, 6, [{threshold: 40, delta: -3}])
+  assert(
+    shifted.range_start == 5 && shifted.range_end == 6,
+    "range unchanged; got ${to_string(shifted)}",
+  )
+}
+
+pipeline test_compensate_moves_range_rigidly_preserving_span(task: any) {
+  // Two prior deletions above (−1 each) shift the whole [10,14] span up by 2.
+  const applied = [{threshold: 2, delta: -1}, {threshold: 4, delta: -1}]
+  const shifted = compensate_batch_op_range(10, 14, applied)
+  assert(
+    shifted.range_start == 8 && shifted.range_end == 12,
+    "span preserved, shifted −2; got ${to_string(shifted)}",
+  )
+}
+
+pipeline test_compensate_passes_through_ops_without_numeric_start(task: any) {
+  // A symbol/exact_patch op carries no numeric range_start: leave it to self-locate.
+  const shifted = compensate_batch_op_range(nil, nil, [{threshold: 2, delta: 5}])
+  assert(
+    shifted.range_start == nil && shifted.range_end == nil,
+    "nil coords pass through; got ${to_string(shifted)}",
+  )
+}
+
+pipeline test_record_shift_disables_compensation_on_untracked_op(task: any) {
+  // A nil applied_line_edit (symbol/exact_patch move) permanently disables
+  // compensation for the rest of the batch.
+  const state = record_batch_op_shift([{threshold: 2, delta: 2}], true, "replace_symbol", 0, 0, nil)
+  assert(!state.valid, "untracked op disables compensation")
+  assert(len(state.shifts) == 1, "prior shifts are preserved, not appended to")
+}
+
+pipeline test_record_shift_appends_numeric_op_delta(task: any) {
+  const state = record_batch_op_shift([], true, "replace_range", 5, 8, {line_delta: -2})
+  assert(state.valid, "a numeric-range op keeps compensation live")
+  assert(len(state.shifts) == 1, "one shift recorded")
+  const s = state.shifts[0]
+  assert(
+    s.threshold == 8 && s.delta == -2,
+    "threshold=range_end, delta from applied edit; got ${to_string(s)}",
+  )
+}
+
+pipeline test_record_shift_stays_disabled_once_invalid(task: any) {
+  const state = record_batch_op_shift([], false, "replace_range", 5, 8, {line_delta: -2})
+  assert(!state.valid && len(state.shifts) == 0, "invalid stays invalid, records nothing")
+}
+
+pipeline test_batch_rejection_facts_report_adjusted_target(task: any) {
+  const facts = batch_op_rejection_facts(
+    1,
+    {orig_start: 5, orig_end: 5, range_start: 7, range_end: 7},
+    "one\ntwo\nTWO_A\nTWO_B\nthree\nfour\nfive\nsix\n",
+  )
+  assert(facts.op_index == 1, "the failed op index must be explicit")
+  assert(
+    facts.original_range_start == 5 && facts.adjusted_range_start == 7,
+    "receipt must distinguish authored and applied coordinates: ${to_string(facts)}",
+  )
+  assert(facts.current_target_content == "five", "receipt must quote the adjusted target text")
+}
+
+/**
+ * ── end-to-end batch application ─────────────────────────────────────────
+ */
+pipeline test_batch_second_op_lands_after_first_op_grows_the_file(harness: Harness, task: any) {
+  with_checked_host_mocks(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "seq.txt")
+          harness.fs.write_text(path, "one\ntwo\nthree\nfour\nfive\nsix\n")
+          const result = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {op: "insert_after", range_start: 2, content: "TWO_A\nTWO_B"},
+                {op: "replace_range", range_start: 5, range_end: 5, content: "FIVE_EDITED"},
+              ],
+            },
+          )
+          const text = to_string(result)
+          assert(!text.starts_with("Error:"), "the batch must apply cleanly; got: ${text}")
+          const on_disk = harness.fs.read_text(path) ?? ""
+          assert(
+            on_disk == "one\ntwo\nTWO_A\nTWO_B\nthree\nfour\nFIVE_EDITED\nsix\n",
+            "op[1] must edit the line originally at 5 after op[0]'s insert; got: ${to_string(on_disk)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Delete original line 2 ("b") then original line 4 ("d"); the file
+ * shrinks by 2 above original line 7 ("g"), which must still be the one
+ * edited despite now sitting at line 5.
+ */
+pipeline test_batch_third_op_survives_two_prior_deletions(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "seq2.txt")
+          harness.fs.write_text(path, "a\nb\nc\nd\ne\nf\ng\nh\n")
+          const result = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {op: "delete_range", range_start: 2, range_end: 2},
+                {op: "delete_range", range_start: 4, range_end: 4},
+                {op: "replace_range", range_start: 7, range_end: 7, content: "G_EDITED"},
+              ],
+            },
+          )
+          const text = to_string(result)
+          assert(!text.starts_with("Error:"), "the batch must apply cleanly; got: ${text}")
+          const on_disk = harness.fs.read_text(path) ?? ""
+          assert(
+            on_disk == "a\nc\ne\nf\nG_EDITED\nh\n",
+            "the third op must edit original line 7 after two deletions above; got: ${to_string(on_disk)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Grow the file above the second op, then fail its stale anchor after offset
+ * compensation. The receipt must describe the adjusted target before rollback.
+ */
+pipeline test_failed_adjusted_batch_op_reports_target_and_rolls_back(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "rejected.txt")
+          const original = "one\ntwo\nthree\nfour\nfive\nsix\n"
+          harness.fs.write_text(path, original)
+          const result = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {op: "insert_after", range_start: 2, content: "TWO_A\nTWO_B"},
+                {
+                  op: "replace_range",
+                  range_start: 5,
+                  range_end: 5,
+                  anchor: "six",
+                  content: "FIVE_EDITED",
+                },
+              ],
+            },
+          )
+          const text = to_string(result)
+          assert(text.starts_with("Error: batch op[1]"), "the second op must fail: ${text}")
+          const receipt = tool_result_edit_failure_receipt_from_text(harness, text)
+          assert(receipt != nil, "batch failure must carry a typed receipt")
+          const facts = receipt.facts ?? {}
+          assert(
+            facts.original_range_start == 5 && facts.adjusted_range_start == 7,
+            "receipt must expose the compensated coordinates: ${to_string(receipt)}",
+          )
+          assert(
+            facts.current_target_content == "five",
+            "receipt must expose the exact current target text: ${to_string(receipt)}",
+          )
+          assert(receipt.rollback == "completed", "the batch rollback must complete")
+          assert(harness.fs.read_text(path) == original, "no partial batch bytes may remain")
+        },
+      )
+    },
+  )
+}

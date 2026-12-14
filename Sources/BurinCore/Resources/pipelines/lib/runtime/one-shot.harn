@@ -1,0 +1,36 @@
+import "std/agents"
+import "std/context"
+import "../host/runtime"
+import { as_dict } from "../types/coerce"
+import { maybe_install_llm_mock_fixture } from "llm-mock-fixtures"
+import { selected_model_override } from "model-selection"
+
+/** Install the run's fixture before any one-shot model call can fire. */
+pub fn prepare_one_shot(harness: Harness) -> int {
+  return maybe_install_llm_mock_fixture(harness)
+}
+
+/** Return the raw pipeline input from the host. */
+pub fn pipeline_input(env: HarnessEnv) -> dict? {
+  return host_pipeline_input(env)
+}
+
+/** Set the pipeline result text on the host. */
+pub fn pipeline_result(harness: Harness, text: string) -> nil {
+  host_set_result(harness, text)
+}
+
+/** Run a one-shot workflow with the given name, task, system prompt, and context sections. */
+pub fn run_one_shot(harness: Harness, name: string, task: string, system: string, sections: list) {
+  const flow = workflow(
+    selected_model_override(harness.env)
+      + {name: name, act: {system: system, context: context(sections)}},
+  )
+  return task_run(harness, task, flow, {})
+}
+
+/** Extract text from a loose one-shot model result envelope. */
+pub fn one_shot_text(result: unknown, fallback: string = "") -> string {
+  const envelope = as_dict(result)
+  return to_string(envelope?.text ?? fallback ?? "")
+}

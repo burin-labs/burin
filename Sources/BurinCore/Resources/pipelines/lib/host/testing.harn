@@ -1,0 +1,17 @@
+import { resolve_test_command } from "../runtime/test-command"
+
+// lib/host/testing.harn
+//
+// Burin-owned wrapper surface for host-provided test-command scoping. The
+// run-and-format path now lives inline in `agent_run` (lib/host/tools.harn),
+// which parses runner output and renders it failure-first through
+// `format_test_result`; the previous `host_run_tests` wrapper had zero
+// callers and was removed (no parallel run paths).
+/** Scope a test command to a specific target path using language-aware resolution. */
+pub fn host_scope_test_command(
+  harness: Harness,
+  command: string,
+  target_path: string = "",
+) -> string {
+  return resolve_test_command(harness, command, target_path)
+}

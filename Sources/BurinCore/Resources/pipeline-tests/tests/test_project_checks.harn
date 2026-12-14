@@ -1,0 +1,697 @@
+// The project-check resolver: the repository says how it is checked, and
+// Burin never guesses a command from the languages it sees.
+import { with_capability_fixtures } from "std/testing"
+import { memory_command_result } from "../../pipelines/knowledge/memory"
+import { agent_memories_upsert } from "../../pipelines/lib/context/learned-context"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import {
+  project_check,
+  project_check_origin_text,
+  project_check_user_record,
+  project_checks,
+} from "../../pipelines/lib/project/checks"
+import { check_row_of, with_project } from "./project-check-fixtures"
+
+const NOW: string = "2026-11-01T00:00:00Z"
+
+pipeline test_explicit_check_labels_own_the_command_role(harness: Harness) {
+  for item in [
+    {label: "Verify", intent: "verify", command: "python3 -m py_compile main.py"},
+    {label: "Test", intent: "test", command: "cargo clippy --all-targets"},
+    {label: "Build", intent: "build", command: "cargo test"},
+  ] {
+    for body in [
+      "${item.label}: `${item.command}`\n",
+      "${item.label}:\n```sh\n${item.command}\n```\n",
+    ] {
+      with_project(
+        pick(harness, ["fs", "testing"]),
+        [{name: "AGENTS.md", body: body}],
+        { root ->
+          const chosen = project_check(harness, root, item.intent, root).check
+          assert(
+            chosen != nil,
+            json_stringify({declaration: body, checks: project_checks(harness, root)}),
+          )
+          assert_eq(chosen.intent, item.intent)
+          assert_eq(chosen.command, item.command)
+        },
+      )
+    }
+  }
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [{name: "AGENTS.md", body: "# Commands\n`cargo test`\n"}],
+    { root ->
+      const chosen = project_check(harness, root, "test", root).check
+      assert_eq(chosen?.intent, "test")
+      assert_eq(chosen?.command, "cargo test")
+    },
+  )
+}
+
+pipeline test_command_examples_do_not_inherit_the_sections_check_role(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {
+        name: "CLAUDE.md",
+        body:
+          "## Build and test\n```bash\nmake build\nmake test\n```\nThe Makefile uses `go` from PATH; override it with `make GO=/path/to/go`.\n",
+      },
+      {name: "Makefile", body: "build:\n\tgo build ./...\ntest:\n\tgo test ./...\n"},
+    ],
+    { root ->
+      assert_eq(resolved(harness, root, "test").command, "make test")
+      for resolution in project_checks(harness, root, root) {
+        for candidate in resolution.candidates {
+          assert(
+            !candidate.command.contains("/path/to/go"),
+            "an explanatory override example must not become a project check",
+          )
+        }
+      }
+    },
+  )
+}
+
+const PYTEST_MAKEFILE: string = "test:\n\tpython -m pytest -q\n\n.PHONY: test\n"
+
+const CI_WORKFLOW: string =
+  "name: ci\non: [push]\njobs:\n  unit:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pip install -e .\n      - run: python -m pytest tests\n"
+
+fn resolved(harness: Harness, root: string, intent: string) -> dict {
+  const resolution = project_check(harness, root, intent, root)
+  return {
+    state: resolution.state,
+    command: resolution.check?.command ?? "",
+    source: resolution.check?.source ?? "",
+    origin: resolution.check?.origin ?? "",
+    line: resolution.check?.line ?? 0,
+  }
+}
+
+/**
+ * bc#12974's shape: Python sources whose Makefile wraps pytest. The project
+ * declares `make test`; nothing may turn the Makefile into a CMake recipe.
+ */
+pipeline test_python_makefile_wrapping_pytest_runs_its_make_target(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "Makefile", body: PYTEST_MAKEFILE},
+      {name: "calc.py", body: "def add(a, b):\n    return a + b\n"},
+      {
+        name: "tests/test_calc.py",
+        body: "from calc import add\n\ndef test_add():\n    assert add(1, 2) == 3\n",
+      },
+    ],
+    { root ->
+      const test = resolved(harness, root, "test")
+      assert_eq(
+        test,
+        {
+          state: "resolved",
+          command: "make test",
+          source: "repo_declared",
+          origin: "Makefile",
+          line: 1,
+        },
+      )
+      for resolution in project_checks(harness, root, root) {
+        for candidate in resolution.candidates {
+          assert(!candidate.command.contains("cmake"), "no CMake recipe: ${candidate.command}")
+        }
+      }
+    },
+  )
+}
+
+pipeline test_a_repo_with_no_signal_is_unknown(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "main.py", body: "print('hi')\n"},
+      {name: "README.md", body: "# demo\n"},
+      // A manifest that names no runner is not a signal.
+      {
+        name: "package.json",
+        body:
+          "{\"name\": \"demo\", \"scripts\": {\"test\": \"echo \\\"Error: no test specified\\\" && exit 1\"}}\n",
+      },
+    ],
+    { root ->
+      for resolution in project_checks(harness, root, root) {
+        assert_eq(resolution.state, "unknown")
+        assert_eq(resolution.check, nil)
+        assert_eq(len(resolution.candidates), 0)
+      }
+    },
+  )
+}
+
+pipeline test_agents_md_overrides_ci(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: ".github/workflows/ci.yml", body: CI_WORKFLOW},
+      {
+        name: "AGENTS.md",
+        body:
+          "# Agents\n\n## Commands\n\n- Test: `uv run pytest -q`\n- Never run `pip install` here.\n",
+      },
+    ],
+    { root ->
+      assert_eq(
+        resolved(harness, root, "test"),
+        {
+          state: "resolved",
+          command: "uv run pytest -q",
+          source: "user_stated",
+          origin: "AGENTS.md",
+          line: 5,
+        },
+      )
+      const candidates = project_check(harness, root, "test", root).candidates
+      assert_eq(
+        candidates.map({ item -> item.command }).to_list(),
+        ["uv run pytest -q", "python -m pytest tests"],
+      )
+      const ci = candidates[1] ?? unreachable("the CI step is the second candidate")
+      assert_eq(ci.source, "repo_declared")
+      assert_eq(ci.origin, ".github/workflows/ci.yml")
+      assert_eq(ci.line, 9)
+    },
+  )
+}
+
+pipeline test_a_fenced_command_under_a_testing_heading_is_user_stated(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [{name: "CLAUDE.md", body: "## Running the tests\n\n```sh\n$ ./run_tests.sh --fast\n```\n"}],
+    { root ->
+      assert_eq(resolved(harness, root, "test").command, "./run_tests.sh --fast")
+      assert_eq(resolved(harness, root, "test").line, 4)
+    },
+  )
+}
+
+pipeline test_a_directory_listing_in_a_readme_is_not_a_check(harness: Harness) {
+  // burin-examples/go's README: a layout line whose description says "health checks".
+  const readme =
+    "## Project layout\n\n```\ncmd/oxd/            Daemon binary entry point\ninternal/engine/    Orchestration engine, reconciler, health checks, events\n```\n"
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [{name: "README.md", body: readme}, {name: "Makefile", body: PYTEST_MAKEFILE}],
+    { root -> assert_eq(resolved(harness, root, "verify").command, "make test") },
+  )
+}
+
+pipeline test_a_learned_check_overrides_repo_declared(harness: Harness) {
+  // The promote step writes `null` for an unlearned fast check (serde's None).
+  const receipt =
+    "{\"schema\":\"burin.crystallization.promotion-receipt.v1\",\"verifyCommand\":\"make codegen && make test\",\"fastVerifyCommand\":null}"
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "Makefile", body: PYTEST_MAKEFILE + "\ncheck:\n\truff check .\n"},
+      {name: ".burin/capabilities/schema-bump/receipt.json", body: receipt},
+    ],
+    { root ->
+      assert_eq(
+        resolved(harness, root, "verify"),
+        {
+          state: "resolved",
+          command: "make codegen && make test",
+          source: "learned",
+          origin: ".burin/capabilities/schema-bump/receipt.json",
+          line: 0,
+        },
+      )
+      // Without a learned fast check, the test intent stays declared.
+      assert_eq(resolved(harness, root, "test").command, "make test")
+    },
+  )
+  // A learned fast check answers test; the full chain still answers verify.
+  const with_fast = json_stringify(
+    {
+      schema: "burin.crystallization.promotion-receipt.v1",
+      verifyCommand: "make codegen && make test",
+      fastVerifyCommand: "pytest -q tests/test_schema.py",
+    },
+  )
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "Makefile", body: PYTEST_MAKEFILE + "\ncheck:\n\truff check .\n"},
+      {name: ".burin/capabilities/schema-bump/receipt.json", body: with_fast},
+    ],
+    { root ->
+      const test = resolved(harness, root, "test")
+      assert_eq(test.command, "pytest -q tests/test_schema.py")
+      assert_eq(test.source, "learned")
+      assert_eq(resolved(harness, root, "verify").command, "make codegen && make test")
+    },
+  )
+}
+
+pipeline test_gnu_make_reads_gnumakefile_first(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "GNUmakefile", body: "check:\n\tgo test ./...\n"},
+      {name: "Makefile", body: "test:\n\tfalse\n"},
+    ],
+    { root ->
+      assert_eq(
+        resolved(harness, root, "verify"),
+        {
+          state: "resolved",
+          command: "make check",
+          source: "repo_declared",
+          origin: "GNUmakefile",
+          line: 1,
+        },
+      )
+      // `make test` names a target in a file Make never reads; the file Make
+      // does read declares `check`, which also answers a test request.
+      assert_eq(resolved(harness, root, "test").command, "make check")
+    },
+  )
+}
+
+/**
+ * The beta first-turn `textstats` fixture: a stale doc line names `make check`,
+ * and the Makefile Make reads declares only `test`. A doc may not propose a
+ * target the runner's file does not declare; the declared target answers.
+ */
+pipeline test_a_doc_naming_an_undeclared_make_target_yields_to_the_makefile(harness: Harness) {
+  const makefile =
+    "PYTHON ?= python3\n\n.PHONY: test\n\ntest:\n\t$(PYTHON) -m unittest discover -s tests\n"
+  for doc in [
+    {
+      name: "README.md",
+      body: "# textstats\n\n## Development\n\nRun the tests with `make check`.\n",
+    },
+    {name: "AGENTS.md", body: "- Verify: `make check`\n"},
+  ] {
+    with_project(
+      pick(harness, ["fs", "testing"]),
+      [{name: "Makefile", body: makefile}, doc],
+      { root ->
+        for intent in ["verify", "test"] {
+          const chosen = resolved(harness, root, intent)
+          assert_eq(chosen.command, "make test", "${doc.name} ${intent}: ${json_stringify(chosen)}")
+          assert_eq(chosen.origin, "Makefile")
+        }
+        for resolution in project_checks(harness, root, root) {
+          for candidate in resolution.candidates {
+            assert(candidate.command != "make check", "undeclared target proposed: ${doc.name}")
+          }
+        }
+      },
+    )
+  }
+  // A Makefile that includes another file may declare the target there: the
+  // doc line stands, since the resolver cannot prove it stale.
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "Makefile", body: "include common.mk\n\ntest:\n\tpytest\n"},
+      {name: "README.md", body: "Run the tests with `make check`.\n"},
+    ],
+    { root -> assert_eq(resolved(harness, root, "verify").command, "make check") },
+  )
+}
+
+pipeline test_a_user_check_and_chat_correction_outrank_agents_md(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [{name: "AGENTS.md", body: "- Test: `npm test`\n- Lint: `npm run lint`\n"}],
+    { root ->
+      agent_memories_upsert(
+        harness,
+        {
+          id: "learned-correction-abc123",
+          scope: "project",
+          kind: "correction",
+          trust: "user_authored",
+          status: "accepted",
+          text: "Use `pnpm vitest run` for tests, not jest.",
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+        root,
+      )
+      assert_eq(resolved(harness, root, "test").command, "pnpm vitest run")
+      assert_eq(resolved(harness, root, "test").origin, "learned-correction-abc123")
+      agent_memories_upsert(
+        harness,
+        unwrap(
+          project_check_user_record(
+            {intent: "lint", command: "pnpm biome check", cwd: "", gate: false},
+            NOW,
+          ),
+        ),
+        root,
+      )
+      assert_eq(resolved(harness, root, "lint").command, "pnpm biome check")
+      assert_eq(resolved(harness, root, "lint").source, "user_stated")
+    },
+  )
+}
+
+pipeline test_catalog_recipes_need_one_strong_manifest(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [{name: "Cargo.toml", body: "[package]\nname = \"demo\"\n"}],
+    { root ->
+      assert_eq(
+        resolved(harness, root, "test"),
+        {
+          state: "resolved",
+          command: "cargo test",
+          source: "catalog",
+          origin: "Cargo.toml",
+          line: 0,
+        },
+      )
+    },
+  )
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "Cargo.toml", body: "[package]\nname = \"demo\"\n"},
+      {name: "go.mod", body: "module demo\n"},
+    ],
+    { root -> assert_eq(resolved(harness, root, "test").state, "unknown") },
+  )
+  // Weak manifests name an ecosystem, never a runner.
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "pyproject.toml", body: "[project]\nname = \"demo\"\n"},
+      {name: "Gemfile", body: "source 'https://rubygems.org'\n"},
+      {name: "CMakeLists.txt.bak", body: ""},
+    ],
+    { root -> assert_eq(resolved(harness, root, "test").state, "unknown") },
+  )
+}
+
+pipeline test_repo_task_runners_are_read_the_way_they_run(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "pnpm-lock.yaml", body: ""},
+      {
+        name: "package.json",
+        body:
+          "{\"scripts\": {\"lint\": \"eslint .\", \"test:e2e\": \"playwright test\", \"test\": \"vitest run\"}}\n",
+      },
+      {name: "pyproject.toml", body: "[tool.poe.tasks]\ntypecheck = \"mypy src\"\n"},
+      {name: ".cargo/config.toml", body: "[alias]\ntest-all = \"test --workspace\"\n"},
+    ],
+    { root ->
+      assert_eq(resolved(harness, root, "test").command, "pnpm test")
+      assert_eq(resolved(harness, root, "lint").command, "pnpm run lint")
+      const tests = project_check(harness, root, "test", root).candidates.map(
+        { item -> item.command },
+      )
+        .to_list()
+      // The default suite outranks the end-to-end variant.
+      assert_eq(tests, ["pnpm test", "cargo test-all", "pnpm run test:e2e"])
+      const lints = project_check(harness, root, "lint", root).candidates.map(
+        { item -> item.command },
+      )
+        .to_list()
+      assert_eq(lints, ["pnpm run lint", "poe typecheck"])
+    },
+  )
+}
+
+/**
+ * The view's edit path through the entry point both hosts call: a set check
+ * outranks the Makefile, clearing it brings the Makefile back, and setting
+ * the same command again after clearing it is not refused as a re-learn.
+ */
+pipeline test_checks_view_sets_and_clears_the_users_command(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [{name: "Makefile", body: PYTEST_MAKEFILE}],
+    { root ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: root}],
+        { _ ->
+          const listed = memory_command_result(harness, {action: "checks", args: []})
+          assert(listed.ok, listed.text)
+          assert_eq(check_row_of(listed, "test").origin_text, "declared in Makefile line 1")
+          assert_eq(
+            check_row_of(listed, "build"),
+            {
+              intent: "build",
+              state: "unknown",
+              command: "",
+              cwd: "",
+              source: "",
+              origin_text: "Unknown: Burin will look for it or ask",
+              user_set: false,
+              gate: false,
+            },
+          )
+          assert(listed.text.contains("Unknown: Burin will look for it or ask"), listed.text)
+          const set = memory_command_result(
+            harness,
+            {action: "checks", args: ["set", "test", "python", "-m", "pytest", "-x"]},
+          )
+          assert(set.ok, set.text)
+          const row = check_row_of(set, "test")
+          assert_eq(row.command, "python -m pytest -x")
+          assert_eq(row.source, "user_stated")
+          assert_eq(row.origin_text, "you set it")
+          assert(row.user_set, "a set check can be cleared")
+          assert(
+            !check_row_of(set, "verify").user_set,
+            "verify shows the test command, cleared on its own row",
+          )
+          assert_eq(resolved(harness, root, "test").source, "user_stated")
+          const cleared = memory_command_result(
+            harness,
+            {action: "checks", verb: "clear", intent: "test"},
+          )
+          assert(cleared.ok, cleared.text)
+          assert_eq(
+            resolved(harness, root, "test"),
+            {
+              state: "resolved",
+              command: "make test",
+              source: "repo_declared",
+              origin: "Makefile",
+              line: 1,
+            },
+          )
+          const again = memory_command_result(
+            harness,
+            {action: "checks", verb: "set", intent: "test", command: "python -m pytest -x"},
+          )
+          assert(again.ok, "the user may set a command they cleared: ${again.text}")
+          assert_eq(check_row_of(again, "test").origin_text, "you set it")
+          const never_set = memory_command_result(
+            harness,
+            {action: "checks", args: ["clear", "lint"]},
+          )
+          assert(never_set.ok, never_set.text)
+          assert(never_set.text.contains("You had not set a lint command."), never_set.text)
+          assert(
+            !memory_command_result(harness, {action: "checks", args: ["set", "deploy", "x"]}).ok,
+          )
+          return nil
+        },
+      )
+      host_project_root_reset_cache()
+    },
+  )
+}
+
+/** Opens a GitHub Actions expression without starting a Harn interpolation. */
+const CI_EXPR: string = "$" + "{{"
+
+const DIRECTORY_WORKFLOW: string =
+  "name: ci\non: [push]\ndefaults:\n  run:\n    working-directory: services\njobs:\n  web:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: ./web/\n    steps:\n      - run: npm test\n      - run: cargo test\n        working-directory: engine\n  packages:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        package: [core, cli, docs]\n        exclude:\n          - package: docs\n        include:\n          - package: plugin\n    steps:\n      - run: go test ./...\n        working-directory: packages/"
+  + CI_EXPR
+  + " matrix.package }}\n  dynamic:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pytest\n        working-directory: "
+  + CI_EXPR
+  + " github.workspace }}/py\n  rootjob:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make lint\n"
+
+/**
+ * A CI step runs where its `working-directory` says, else the job's then the
+ * workflow's `defaults.run`. Matrix rows expand the way GitHub expands them,
+ * and a directory only the runner can resolve drops the step.
+ */
+pipeline test_ci_checks_carry_the_directory_their_step_runs_in(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [{name: ".github/workflows/ci.yml", body: DIRECTORY_WORKFLOW}],
+    { root ->
+      const tests = project_check(harness, root, "test", root).candidates.map(
+        { item -> "${item.command} @${item.cwd}" },
+      )
+        .to_list()
+      assert_eq(
+        tests.sorted(),
+        [
+          "cargo test @engine",
+          "go test ./... @packages/cli",
+          "go test ./... @packages/core",
+          "go test ./... @packages/plugin",
+          "npm test @web",
+        ],
+      )
+      assert(
+        !tests.any({ item -> item.contains("pytest") }),
+        "an expression directory drops: ${tests}",
+      )
+      const lint = project_check(harness, root, "lint", root).check
+      assert_eq(lint?.command, "make lint")
+      assert_eq(lint?.cwd, "services")
+      // The checks view says where the command runs, not only who stated it.
+      assert_eq(
+        project_check_origin_text(lint ?? unreachable("lint resolved above")),
+        "declared in .github/workflows/ci.yml line 36, runs in services/",
+      )
+    },
+  )
+}
+
+pipeline test_ci_matrix_include_overwrites_values_added_by_earlier_includes(harness: Harness) {
+  const workflow =
+    "on: [push]\njobs:\n  tests:\n    strategy:\n      matrix:\n        package: [core, cli]\n        include:\n          - dir: legacy\n          - package: core\n            dir: modern\n    steps:\n      - run: npm run test:"
+    + CI_EXPR
+    + " matrix.package }}\n        working-directory: "
+    + CI_EXPR
+    + " matrix.dir }}\n"
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [{name: ".github/workflows/ci.yml", body: workflow}],
+    { root ->
+      const checks = project_check(harness, root, "test", root).candidates.map(
+        { item -> "${item.command} @${item.cwd}" },
+      )
+        .to_list()
+      assert_eq(checks.sorted(), ["npm run test:cli @legacy", "npm run test:core @modern"])
+    },
+  )
+}
+
+pipeline test_ci_matrix_standalone_includes_do_not_receive_later_additions(harness: Harness) {
+  const workflow =
+    "on: [push]\njobs:\n  tests:\n    strategy:\n      matrix:\n        package: [core, cli]\n        exclude:\n          - missing: value\n        include:\n          - package: plugin\n            dir: plugin\n          - dir: defaults\n    steps:\n      - run: npm run test:"
+    + CI_EXPR
+    + " matrix.package }}\n        working-directory: "
+    + CI_EXPR
+    + " matrix.dir }}\n"
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [{name: ".github/workflows/ci.yml", body: workflow}],
+    { root ->
+      const checks = project_check(harness, root, "test", root).candidates.map(
+        { item -> "${item.command} @${item.cwd}" },
+      )
+        .to_list()
+      assert_eq(
+        checks.sorted(),
+        [
+          "npm run test:cli @defaults",
+          "npm run test:core @defaults",
+          "npm run test:plugin @plugin",
+        ],
+      )
+    },
+  )
+}
+
+/**
+ * A framework's own config file declares the runner; a generic manifest does
+ * not, and two frameworks configured side by side are ambiguous.
+ */
+pipeline test_a_framework_config_file_declares_its_runner(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {
+        name: "pyproject.toml",
+        body: "[project]\nname = \"demo\"\n\n[tool.pytest.ini_options]\naddopts = \"-q\"\n",
+      },
+    ],
+    { root ->
+      const test = resolved(harness, root, "test")
+      assert(test.command.contains("pytest"), "pytest section declares pytest: ${test}")
+      assert_eq(test.source, "repo_declared")
+      assert_eq(test.origin, "pyproject.toml")
+    },
+  )
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [{name: "phpunit.xml", body: "<phpunit/>\n"}, {name: "composer.json", body: "{}\n"}],
+    { root -> assert_eq(resolved(harness, root, "test").command, "./vendor/bin/phpunit") },
+  )
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "package.json", body: "{\"name\": \"demo\"}\n"},
+      {name: "vitest.config.ts", body: "export default {}\n"},
+      {name: "jest.config.js", body: "module.exports = {}\n"},
+    ],
+    { root -> assert_eq(resolved(harness, root, "test").state, "unknown") },
+  )
+}
+
+/** A README sentence that names the command without quoting it is the repository's declaration. */
+pipeline test_a_readme_command_after_a_colon_is_a_project_declaration(harness: Harness) {
+  for connector in ["with", "using", "via"] {
+    with_project(
+      pick(harness, ["fs", "testing"]),
+      [
+        {name: "test_invoice.py", body: "import unittest\n"},
+        {
+          name: "README.md",
+          body: "# Invoice example\n\nRun tests ${connector}: python3 -m unittest -q\n",
+        },
+      ],
+      { root ->
+        const chosen = project_check(harness, root, "test", root).check
+        assert(chosen != nil, "the README declaration must be reached")
+        assert_eq(chosen.command, "python3 -m unittest -q")
+        assert_eq(chosen.source, "repo_declared")
+        assert_eq(chosen.origin, "README.md")
+        assert_eq(chosen.line, 3)
+      },
+    )
+  }
+}
+
+pipeline test_a_readme_sentence_declares_the_check(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "test_invoice.py", body: "import unittest\n"},
+      {
+        name: "README.md",
+        body: "# invoice\n\nSmall invoice helpers. Run tests with python3 -m unittest -q.\n",
+      },
+    ],
+    { root ->
+      assert_eq(
+        resolved(harness, root, "verify"),
+        {
+          state: "resolved",
+          command: "python3 -m unittest -q",
+          source: "repo_declared",
+          origin: "README.md",
+          line: 3,
+        },
+      )
+    },
+  )
+}

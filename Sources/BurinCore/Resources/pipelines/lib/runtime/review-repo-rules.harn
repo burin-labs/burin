@@ -1,0 +1,148 @@
+/**
+ * The repository's own review bar: every `REVIEW.md` that governs the change.
+ *
+ * A reviewer that brings its own bar posts findings the repository has already
+ * ruled out: a deleted dead test where the repository says a test must trace
+ * to a defect path, a missing import for a name the language prelude carries,
+ * a missing migration where the product has no users. `REVIEW.md` is where a
+ * repository states that bar. The root file is the calibrated review profile
+ * `scripts/review-profile.harn` writes; a file deeper in the tree states rules
+ * for its own directory.
+ *
+ * Discovery is the workspace-guidance resolver's, the same one that finds
+ * AGENTS.md. Each candidate is named to it as an exact root-relative path: the
+ * root `REVIEW.md`, then one per directory on the way down to every changed
+ * file, general to specific. Rendering and the per-file census are the Project
+ * Rules renderer's, so a file the budget drops is named, never silently lost.
+ *
+ * The rules travel as user data beside the gathered repository context, not in
+ * the cached system prompt: they belong to the repository under review.
+ */
+import { resolve_workspace_guidance } from "std/agent/workspace_guidance"
+import { guidance_focus_paths_for_input } from "../context/guidance-focus"
+import {
+  AgentInstructionBlock,
+  render_agent_instruction_blocks_result,
+} from "../host/agent-instructions"
+import { host_pipeline_input } from "../host/runtime"
+import { host_project_root } from "../host/workspace"
+import { ReviewRulesCensus } from "../types/review-context-census"
+import { unique_strings } from "./pipeline"
+
+pub const REVIEW_RULES_FILE: string = "REVIEW.md"
+
+/**
+ * Tokens the rules may spend. The root profile is always delivered, cut at a
+ * section boundary when it alone is larger; a scoped file is delivered whole
+ * or named in the omission trailer.
+ */
+pub const REVIEW_RULES_TOKEN_BUDGET: int = 6000
+
+const RESOLVER_MAX_BYTES: int = 1048576
+
+/** The rendered rules block and its census, from one resolution. */
+pub type ReviewRepoRules = {text: string, census: ReviewRulesCensus}
+
+/**
+ * Every `REVIEW.md` path that could govern `changed_paths`, root first and
+ * then by depth. Pure, so the candidate order is testable without a tree.
+ */
+pub fn review_rules_candidates(changed_paths: list<string>) -> list<string> {
+  let candidates: list<string> = [REVIEW_RULES_FILE]
+  for changed in changed_paths {
+    const parts = regex_replace("^/+", "", to_string(changed).trim()).split("/")
+    // A diff names its own paths, so a `..` segment must not walk the
+    // candidates out of the repository.
+    if parts.any({ part -> part == ".." }) {
+      continue
+    }
+    let index = 1
+    while index < len(parts) {
+      candidates = candidates + [join(parts.slice(0, index), "/") + "/" + REVIEW_RULES_FILE]
+      index = index + 1
+    }
+  }
+  const unique = unique_strings(candidates)
+  return unique.sorted_by({ path -> len(path.split("/")) })
+}
+
+/** Resolve and render the rules governing `changed_paths` under `root`. */
+pub fn review_repo_rules_for_paths(
+  fs: HarnessFs,
+  root: string,
+  changed_paths: list<string>,
+) -> ReviewRepoRules {
+  const resolved = resolve_workspace_guidance(
+    fs,
+    {
+      workspace_root: root,
+      max_bytes: RESOLVER_MAX_BYTES,
+      include_user_scope: false,
+      include_ancestors: false,
+      include_subtree: false,
+      editor_packs: review_rules_candidates(changed_paths),
+    },
+  )
+  const base = root + "/"
+  let blocks: list<AgentInstructionBlock> = []
+  for source in resolved.sources {
+    // The root chain still reads the root AGENTS.md; that file already reaches
+    // the review as Project Rules. Only the named candidates are review rules.
+    if to_string(source.scope) != "editor_pack" {
+      continue
+    }
+    const path = to_string(source.path)
+    const relative = if path.starts_with(base) {
+      path.slice(len(base))
+    } else {
+      path
+    }
+    blocks = blocks
+      + [
+        AgentInstructionBlock {
+          path: relative,
+          content: source.body,
+          depth: len(relative.split("/")) - 1,
+          scope: "workspace",
+          user_scope: false,
+        },
+      ]
+  }
+  const render = render_agent_instruction_blocks_result(blocks, REVIEW_RULES_TOKEN_BUDGET)
+  return {
+    text: if render.rendered == "" {
+      ""
+    } else {
+      fs.render_prompt("@prompts/mode/review-repo-rules.harn.prompt", {rules: render.rendered})
+    },
+    census: {
+      found: len(blocks),
+      delivered: render.sources.filter({ s -> s.delivered }).map({ s -> s.path }).to_list(),
+      truncated: render.sources.filter({ s -> s.truncated }).map({ s -> s.path }).to_list(),
+      omitted: render.sources.filter({ s -> !s.delivered }).map({ s -> s.path }).to_list(),
+    },
+  }
+}
+
+/**
+ * The rules governing this review's change, read and rendered in one call.
+ *
+ * Call it from a pipeline body, not a tool handler: it reads the changed files
+ * from `runtime.pipeline_input`, which a handler cannot reach.
+ */
+pub fn review_repo_rules(harness: Harness) -> ReviewRepoRules {
+  return review_repo_rules_for_paths(
+    harness.fs,
+    host_project_root(harness),
+    guidance_focus_paths_for_input(host_pipeline_input(harness.env), []),
+  )
+}
+
+/**
+ * The repository's review profile and scoped review rules as one prompt-ready
+ * data block, or "" when the repository has none. The finder and the verifier
+ * read the same text through this one function.
+ */
+pub fn review_repo_profile_text(harness: Harness) -> string {
+  return review_repo_rules(harness).text
+}

@@ -1,0 +1,25 @@
+import { treatment_variant } from "../host/feature-flags"
+import { CONTEXT_TIER_FLAG, ContextTier, context_tier_or_default } from "./ablation-policy"
+
+pub fn context_tier(harness: Harness) -> ContextTier {
+  return context_tier_or_default(
+    treatment_variant(pick(harness, ["env", "runtime"]), CONTEXT_TIER_FLAG),
+  )
+}
+
+/** Return true when the selected ablation tier should include scan-derived context. */
+pub fn ablation_includes_scan(harness: Harness) -> bool {
+  const mode = context_tier(harness)
+  return mode == "scanned" || mode == "enriched" || mode == "learned"
+}
+
+/** Return true when the selected ablation tier should include enrichment facts. */
+pub fn ablation_includes_enrichment(harness: Harness) -> bool {
+  const mode = context_tier(harness)
+  return mode == "enriched" || mode == "learned"
+}
+
+/** Return true when the selected ablation tier should include learned context layers. */
+pub fn ablation_includes_learned(harness: Harness) -> bool {
+  return context_tier(harness) == "learned"
+}

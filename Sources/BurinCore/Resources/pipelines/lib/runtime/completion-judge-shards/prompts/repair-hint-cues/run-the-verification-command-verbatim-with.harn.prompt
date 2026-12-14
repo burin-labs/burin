@@ -1,0 +1,1 @@
+Run the verification command VERBATIM with the `run` tool — do NOT wrap it in `bash -lc "..."` and do NOT re-escape it, or `$(...)`/`\1` backreferences and `&&`/`||` segments will be mangled.

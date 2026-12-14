@@ -1,0 +1,241 @@
+// lib/host/workflow.harn
+//
+// Thin wrappers around the `workflow.*` host capability — bridges to
+// the BurinCore Harn-bundle inventory + preview/run/shadow/patch
+// runners. These types stay Swift-side because the IDE Crystallization
+// pane and Workflow Proposal sidebar all consume them; the pipeline
+// (`workflow/supervise.harn`) only owns the dispatcher + rendering.
+import { as_dict } from "../types/coerce"
+
+/** One discovered workflow package projected from the Swift inventory. */
+pub struct WorkflowPackageEntry {
+  kind: string
+  path: string
+  display_name: string
+  summary: string
+  source_root: string
+}
+
+/** Shared preview envelope from bundle, candidate, and proposal inspection. */
+pub struct WorkflowInspectResult {
+  error: string
+  text: string
+  valid: bool
+  json: unknown
+}
+
+/** Deterministic workflow-run receipt envelope. */
+pub struct WorkflowRunResult {
+  error: string
+  text: string
+  exit_code: int
+  saved_to: string
+  receipt_json: string
+}
+
+/** Crystallization shadow-replay result envelope. */
+pub struct WorkflowShadowResult {
+  error: string
+  bundle_directory: string
+  passed: bool
+  compared_traces: int
+  exit_code: int
+  artifact_directory: string
+  stderr: string
+}
+
+/** Workflow proposal patch action result envelope. */
+pub struct WorkflowPatchResult {
+  error: string
+  text: string
+  valid: bool
+  output_bundle_path: string
+  json: unknown
+}
+
+fn workflow_package_entry_from_value(raw: dict) -> WorkflowPackageEntry {
+  return WorkflowPackageEntry {
+    kind: to_string(raw?.kind ?? ""),
+    path: to_string(raw?.path ?? ""),
+    display_name: to_string(raw?.display_name ?? raw?.displayName ?? ""),
+    summary: to_string(raw?.summary ?? ""),
+    source_root: to_string(raw?.source_root ?? raw?.sourceRoot ?? ""),
+  }
+}
+
+fn workflow_inspect_result_from_value(raw: dict) -> WorkflowInspectResult {
+  return WorkflowInspectResult {
+    error: to_string(raw?.error ?? ""),
+    text: to_string(raw?.text ?? raw?.compact_text ?? ""),
+    valid: raw?.valid ?? false,
+    json: raw?.json,
+  }
+}
+
+fn workflow_run_result_from_value(raw: dict) -> WorkflowRunResult {
+  return WorkflowRunResult {
+    error: to_string(raw?.error ?? ""),
+    text: to_string(raw?.text ?? raw?.compact_text ?? ""),
+    exit_code: to_int(raw?.exit_code) ?? 1,
+    saved_to: to_string(raw?.saved_to ?? ""),
+    receipt_json: to_string(raw?.receipt_json ?? ""),
+  }
+}
+
+fn workflow_shadow_result_from_value(raw: dict) -> WorkflowShadowResult {
+  return WorkflowShadowResult {
+    error: to_string(raw?.error ?? ""),
+    bundle_directory: to_string(raw?.bundle_directory ?? ""),
+    passed: raw?.passed ?? false,
+    compared_traces: to_int(raw?.compared_traces) ?? 0,
+    exit_code: to_int(raw?.exit_code) ?? 1,
+    artifact_directory: to_string(raw?.artifact_directory ?? ""),
+    stderr: to_string(raw?.stderr ?? ""),
+  }
+}
+
+fn workflow_patch_result_from_value(raw: dict) -> WorkflowPatchResult {
+  return WorkflowPatchResult {
+    error: to_string(raw?.error ?? ""),
+    text: to_string(raw?.text ?? ""),
+    valid: raw?.valid ?? false,
+    output_bundle_path: to_string(raw?.output_bundle_path ?? ""),
+    json: raw?.json,
+  }
+}
+
+/** List discovered workflow bundles, crystallization candidates, and proposal directories. */
+pub fn host_workflow_list(
+  project_root: string,
+  extra_bundle_roots: list,
+) -> list<WorkflowPackageEntry> {
+  const result = try {
+    host_call("workflow.list", {project_root: project_root, extra_bundle_roots: extra_bundle_roots})
+  }
+  let entries: list<WorkflowPackageEntry> = []
+  if !is_ok(result) {
+    return entries
+  }
+  for raw in unwrap(result) ?? [] {
+    entries = entries + [workflow_package_entry_from_value(as_dict(raw))]
+  }
+  return entries
+}
+
+/**
+ * Preview a `.bundle.json` workflow. Returns the canonical preview
+ * shape (validation, plan summary, capability surface) the Swift
+ * `HarnWorkflowPreviewRunner` produced.
+ */
+pub fn host_workflow_inspect_bundle(path: string, project_root: string) -> WorkflowInspectResult {
+  const result = try {
+    host_call("workflow.inspect_bundle", {path: path, project_root: project_root})
+  }
+  if !is_ok(result) {
+    return workflow_inspect_result_from_value({error: "inspect_failed"})
+  }
+  return workflow_inspect_result_from_value(as_dict(unwrap(result)))
+}
+
+/** Preview a crystallization candidate directory (manifest summary). */
+pub fn host_workflow_inspect_candidate(directory: string) -> WorkflowInspectResult {
+  const result = try {
+    host_call("workflow.inspect_candidate", {directory: directory})
+  }
+  if !is_ok(result) {
+    return workflow_inspect_result_from_value({error: "inspect_failed"})
+  }
+  return workflow_inspect_result_from_value(as_dict(unwrap(result)))
+}
+
+/** Preview a workflow patch proposal directory. */
+pub fn host_workflow_inspect_proposal(
+  directory: string,
+  project_root: string,
+) -> WorkflowInspectResult {
+  const result = try {
+    host_call("workflow.inspect_proposal", {directory: directory, project_root: project_root})
+  }
+  if !is_ok(result) {
+    return workflow_inspect_result_from_value({error: "inspect_failed"})
+  }
+  return workflow_inspect_result_from_value(as_dict(unwrap(result)))
+}
+
+/** Materialize a deterministic run receipt for a workflow bundle. */
+pub fn host_workflow_run_bundle(
+  path: string,
+  project_root: string,
+  receipt_out: string,
+  trigger_id: string,
+  event_id: string,
+  timeout_seconds: int,
+) -> WorkflowRunResult {
+  const result = try {
+    host_call(
+      "workflow.run_bundle",
+      {
+        path: path,
+        project_root: project_root,
+        receipt_out: receipt_out,
+        trigger_id: trigger_id,
+        event_id: event_id,
+        timeout_seconds: timeout_seconds,
+      },
+    )
+  }
+  if !is_ok(result) {
+    return workflow_run_result_from_value({error: "run_failed"})
+  }
+  return workflow_run_result_from_value(as_dict(unwrap(result)))
+}
+
+/** Re-run `harn crystallize shadow` against a candidate directory. */
+pub fn host_workflow_shadow(
+  candidate: string,
+  project_root: string,
+  artifact_root: string,
+  timeout_seconds: int,
+) -> WorkflowShadowResult {
+  const result = try {
+    host_call(
+      "workflow.shadow",
+      {
+        candidate: candidate,
+        project_root: project_root,
+        artifact_root: artifact_root,
+        timeout_seconds: timeout_seconds,
+      },
+    )
+  }
+  if !is_ok(result) {
+    return workflow_shadow_result_from_value({error: "shadow_failed"})
+  }
+  return workflow_shadow_result_from_value(as_dict(unwrap(result)))
+}
+
+/** Drive `workflow patch <action>`. */
+pub fn host_workflow_patch(
+  action: string,
+  directory: string,
+  project_root: string,
+  out_path: string,
+  reason: string,
+) -> WorkflowPatchResult {
+  const result = try {
+    host_call(
+      "workflow.patch",
+      {
+        action: action,
+        directory: directory,
+        project_root: project_root,
+        out_path: out_path,
+        reason: reason,
+      },
+    )
+  }
+  if !is_ok(result) {
+    return workflow_patch_result_from_value({error: "patch_failed"})
+  }
+  return workflow_patch_result_from_value(as_dict(unwrap(result)))
+}

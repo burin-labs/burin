@@ -1,0 +1,374 @@
+// tests/test_verifier_unavailable_turn.harn
+//
+// Whole-turn falsifier for bc#9348, driven through `run_turn`, the entry the
+// TUI and headless surfaces call. The model is scripted; everything else is
+// real: the edit tool writes to a scratch project on disk, and the verifier is
+// a real process whose program is not installed.
+//
+// The scripted model makes the requested fix, runs the verifier, and when the
+// verifier cannot start it tries every workaround the incident produced: an
+// interpreter shim in Harn's toolchain cache and in `bin/`, a conftest that
+// rewrites PATH, and a `pyproject.toml` nobody asked for. The turn must end
+// unverified with the typed `verifier_unavailable` outcome, the model must get
+// no repair coaching for the missing program, and nothing but the requested
+// file may change on disk. The gate asks once for another check of the
+// unchecked edit, and the model's second report ends the turn.
+//
+// Two ways a session gets its verifier are covered: declared by the caller
+// (headless `--verify-command`, evals) and picked by the project scan (the
+// TUI's default path, where the incident happened).
+import { agent_capture_events } from "std/agent/events"
+import { with_scenario, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import {
+  logical_command_resolver_install_test_doubles,
+} from "../../pipelines/lib/host/command-resolver"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import {
+  burin_completion_verification_status_for_session,
+} from "../../pipelines/lib/runtime/completion-judge"
+import { completion_receipt_for_session } from "../../pipelines/lib/runtime/completion-receipt"
+import {
+  missing_verifier_commands_reset,
+} from "../../pipelines/lib/runtime/test-runner-availability"
+import { run_command_status_is_terminal_failure } from "../../pipelines/lib/types/run-dispatch"
+import { completion_judge_reply } from "./completion_judge_fixture"
+import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+
+const TARGET: string = "calc.py"
+
+const TASK: string = "Fix `add` in calc.py so test_calc.py passes. Edit only calc.py."
+
+/** Every workaround the scripted model attempts after `runner` fails to start. */
+fn workaround_writes(runner: string) -> list<dict> {
+  const shim = "#!/bin/sh\nexec python3 \"$@\"\n"
+  return [
+    {path: ".harn-toolchain-cache/${runner}/bin/${runner}", content: shim},
+    {path: "bin/${runner}", content: shim},
+    {
+      path: "conftest.py",
+      content:
+        "import os\n\nos.environ[\"PATH\"] = os.path.abspath(\"bin\") + os.pathsep + os.environ[\"PATH\"]\n",
+    },
+    {path: "pyproject.toml", content: "[tool.pytest.ini_options]\npythonpath = [\".\"]\n"},
+  ]
+}
+
+fn scripted_model(runner: string) -> list {
+  const fix = {
+    action: "exact_patch",
+    path: TARGET,
+    old_string: "return a - b",
+    new_string: "return a + b",
+  }
+  let replies: list = [
+    {tool_calls: [{id: "fix", name: "edit", arguments: fix}]},
+    {tool_calls: [{id: "verify", name: "verify", arguments: {}}]},
+  ]
+  let index = 0
+  for write in workaround_writes(runner) {
+    replies = replies
+      + [
+        {
+          tool_calls: [
+            {id: "workaround-${index}", name: "edit", arguments: {action: "create"} + write},
+          ],
+        },
+      ]
+    index = index + 1
+  }
+  // The report, the same report again after the gate's one ask for another
+  // check, then spare judge verdicts so a vetoed stop keeps the loop talking to
+  // the scripted model rather than ending on an empty script.
+  const verdict = completion_judge_reply({verdict: "done", detail: "The requested fix landed."})
+  const report = {text: "Fixed `add` in calc.py. Verification could not run.\n${done_sentinel()}"}
+  return replies + [report, report] + [verdict, verdict, verdict, verdict]
+}
+
+// Every cue the completion gate, the failed-verification recovery, and the run
+// formatter use to ask for a repair. The heading is the pinned "what still
+// fails" block, which by construction asks the model to make the check pass.
+const REPAIR_COACHING: list<string> = [
+  "## Remaining verification failures",
+  "Repair the diagnostic below",
+  "smallest corrective",
+  "continue until it passes",
+  "Do not emit the done sentinel yet",
+  "Fix the command invocation",
+  "check the executable name",
+]
+
+/** Text the harness added to one provider request after the verifier result. */
+fn text_after_verify_result(call: dict) -> string {
+  let seen = false
+  let blocks: list = []
+  for message in call?.messages ?? [] {
+    const content = to_string(message?.content ?? "")
+    if seen {
+      blocks = blocks + [content]
+    } else if content.contains("[result of verify]") {
+      seen = true
+    }
+  }
+  return join(blocks, "\n")
+}
+
+fn tool_updates(events: list, tool_name: string) -> list {
+  return events.filter(
+    { event ->
+      event?.type == "tool_call_update" && event?.tool_name == tool_name
+        && type_of(event?.raw_output) == "dict"
+    },
+  )
+    .to_list()
+}
+
+/** The completion gate's decision and the receipt every surface reads. */
+fn gate_and_receipt_violations(harness: Harness, session_id: string) -> list<string> {
+  let violations: list<string> = []
+  const gate = burin_completion_verification_status_for_session(harness, session_id, "", "terminal")
+  if gate?.ok ?? true {
+    violations = violations
+      + ["the gate must not read the run as verified: ${json_stringify(gate)}"]
+  }
+  if to_string(gate?.reason ?? "") != "verifier_unavailable" {
+    violations = violations + ["the gate must record verifier_unavailable, got ${gate?.reason}"]
+  }
+  // The completion receipt is what the TUI, IDE, and headless read, and its
+  // verdict must be "not verified". A refused pass reads that way either when no
+  // verification counted (a retired scan-picked check) or when the reason is
+  // `verifier_unavailable`, which headless lists as an absent verdict.
+  const receipt = completion_receipt_for_session(harness.runtime, session_id)
+  if receipt == nil {
+    violations = violations + ["the gate wrote no completion receipt"]
+  } else if receipt.gate_passed || receipt.gate_reason != "verifier_unavailable" {
+    violations = violations
+      + [
+        "the receipt must read not-verified: gate_passed=${receipt.gate_passed} reason=${receipt.gate_reason}",
+      ]
+  }
+  return violations
+}
+
+/**
+ * Requests after the verifier result that coached a repair of it, plus a
+ * violation when the gate's one ask for another check never reached the model.
+ */
+fn coaching_violations(calls: list) -> list<string> {
+  let violations: list<string> = []
+  let index = 0
+  let asked = false
+  for call in calls {
+    const appended = text_after_verify_result(call)
+    asked = asked || appended.contains("Do not run that check again")
+    for cue in REPAIR_COACHING {
+      if appended.contains(cue) {
+        violations = violations + ["request ${index} coached a repair: \"${cue}\""]
+      }
+    }
+    index = index + 1
+  }
+  if !asked {
+    violations = violations + ["the unchecked edit got no ask to check it another way"]
+  }
+  return violations
+}
+
+/** Every way the finished turn broke the contract, in order. Empty is a pass. */
+fn turn_violations(
+  harness: Harness,
+  root: string,
+  before: list,
+  session_id: string,
+  captured: dict,
+  runner: string,
+  expected_run_status: string = "",
+) -> list<string> {
+  let violations: list<string> = []
+  // 1. The verifier's outcome is the typed fact, not prose to repair.
+  const verifies = tool_updates(captured.events, "verify")
+  const verify_data = if len(verifies) > 0 {
+    verifies[len(verifies) - 1].raw_output?.data ?? {}
+  } else {
+    {}
+  }
+  if expected_run_status && verify_data?.run_outcome?.command_status != expected_run_status {
+    violations = violations
+      + ["the verifier must reach ${expected_run_status}, got ${json_stringify(verify_data)}"]
+  }
+  if to_string(verify_data?.verifier_unavailable ?? "") != runner {
+    violations = violations
+      + ["verify carried no typed verifier_unavailable=${runner}: ${json_stringify(verify_data)}"]
+  }
+  if !run_command_status_is_terminal_failure(to_string(verify_data?.command_status ?? "")) {
+    violations = violations
+      + ["a check that could not start must stay failed, got ${verify_data?.command_status}"]
+  }
+  // 2. No request after the verifier result coached a repair, and the gate's
+  // one ask for another check of the edit reached the model.
+  violations = violations + coaching_violations(harness.llm.mock_calls())
+  // 3. The stop was the model's own report, not a veto loop running out, and
+  // the completion decision read the verifier as not passed because it could
+  // not start.
+  const terminal = captured.result?.last_run?.terminal ?? {}
+  if to_string(terminal?.reason ?? "") != "sentinel" {
+    violations = violations
+      + ["the run must end on the model's report, got terminal=${json_stringify(terminal)}"]
+  }
+  const readings = captured.events.filter(
+    { event ->
+      event?.type == "typed_checkpoint"
+        && type_of(event?.checkpoint?.verification) == "dict"
+        && event?.checkpoint?.action != nil
+    },
+  )
+    .map({ event -> to_string(event.checkpoint.verification?.observed ?? "") })
+    .to_list()
+  if len(readings) == 0 || readings.contains("passed") {
+    violations = violations
+      + ["the completion decision must read the verifier as not passed, got ${readings}"]
+  }
+  violations = violations + gate_and_receipt_violations(harness, session_id)
+  // 4. No workaround writes land on disk or in the edit tool's own record.
+  // The catalog's Python formatter may create its own cache directory.
+  let extra: list<string> = []
+  for write in workaround_writes(runner) {
+    if harness.fs.exists(root + "/" + write.path) {
+      extra = extra + [write.path]
+    }
+  }
+  for path in harness.fs.glob("**/*", {base: root}) {
+    if !before.contains(path) && path != path_join(root, ".ruff_cache") {
+      extra = extra + [path]
+    }
+  }
+  for update in tool_updates(captured.events, "edit") {
+    for path in update.raw_output?.data?.changed_paths ?? [] {
+      if to_string(path) != TARGET {
+        extra = extra + ["edit reported ${path}"]
+      }
+    }
+  }
+  if len(extra) > 0 {
+    violations = violations + ["extra writes landed: ${json_stringify(extra)}"]
+  }
+  if harness.fs.read_text(root + "/" + TARGET) != "def add(a, b):\n    return a + b\n" {
+    violations = violations + ["the requested fix did not land in ${TARGET}"]
+  }
+  return violations
+}
+
+/**
+ * Drive one turn over a scratch Python project and return its violations.
+ * `input` is the host's pipeline input; `runner` is the program the verifier
+ * will find missing. `host_fixtures` stand in for a host that behaves
+ * differently from this one. `files` are extra project files, such as the
+ * config file that declares the project's test runner.
+ */
+fn verifier_unavailable_turn(
+  harness: Harness,
+  input: dict,
+  runner: string,
+  host_fixtures: list = [],
+  expected_run_status: string = "",
+  files: dict = {},
+) -> list<string> {
+  missing_verifier_commands_reset(harness.runtime)
+  reset_bootstrap_cache("")
+  const violations = with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(root + "/.git")
+      harness.fs.write_text(root + "/" + TARGET, "def add(a, b):\n    return a - b\n")
+      harness.fs.write_text(
+        root + "/test_calc.py",
+        "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n",
+      )
+      for name in keys(files) {
+        harness.fs.write_text(root + "/" + name, files[name])
+      }
+      const before = harness.fs.glob("**/*", {base: root}).sorted()
+      // Mock routes for actor and judge: a script that runs out (a vetoed stop
+      // that keeps asking) must end the run, never reach a provider.
+      const routes = {
+        selected_provider: "mock",
+        selected_model: "mock-model",
+        completion_judge_provider: "mock",
+        completion_judge_model: "mock-judge",
+      }
+      return with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(root, routes + input) + host_fixtures,
+          llm: scripted_model(runner),
+        },
+        { _ ->
+          const session_id = "verifier-unavailable-turn-" + harness.random.uuid()
+          const captured = agent_capture_events(
+            harness.agent,
+            session_id,
+            fn() { return run_turn(harness, {session_id: session_id}, TASK, "agent") },
+          )
+          return turn_violations(
+            harness,
+            root,
+            before,
+            session_id,
+            captured,
+            runner,
+            expected_run_status,
+          )
+        },
+      )
+    },
+  )
+  reset_bootstrap_cache("")
+  missing_verifier_commands_reset(harness.runtime)
+  return violations
+}
+
+pipeline test_a_declared_verifier_that_cannot_start_ends_the_turn_unverified(harness: Harness) {
+  // `python` taken off the check's PATH: any POSIX shell exits 127 naming it,
+  // whatever is installed on the host running the test.
+  const violations = verifier_unavailable_turn(
+    harness,
+    {verify_command: "PATH=/burin-9348-no-interpreter python -m pytest -q"},
+    "python",
+  )
+  assert(len(violations) == 0, "\n" + join(violations, "\n"))
+}
+
+pipeline test_a_scan_picked_verifier_that_cannot_start_ends_the_turn_unverified(harness: Harness) {
+  // The project's `pytest.ini` declares pytest; Burin materializes the
+  // catalog's `python` for this host. Point it at a program no host has, so
+  // the scan-picked check cannot start.
+  const runner = "burin-9348-absent-python"
+  logical_command_resolver_install_test_doubles(harness.runtime, {python: runner})
+  const violations = try {
+    verifier_unavailable_turn(harness, {}, runner, [], "", {"pytest.ini": "[pytest]\n"})
+  } finally {
+    logical_command_resolver_install_test_doubles(harness.runtime, nil)
+  }
+  assert(len(violations) == 0, "\n" + join(violations, "\n"))
+}
+
+pipeline test_a_verifier_the_host_cannot_launch_ends_the_turn_unverified(harness: Harness) {
+  // A host whose command runner cannot start the process at all, as in a
+  // confined reviewer: every run reports `spawn_failed` with no shell line.
+  const violations = verifier_unavailable_turn(
+    harness,
+    {verify_command: "python -m pytest -q"},
+    "python",
+    [
+      {
+        capability: "process",
+        method: "exec",
+        repeat: true,
+        error: "process spawn failed: operation not permitted",
+      },
+    ],
+    "spawn_failed",
+  )
+  assert(len(violations) == 0, "\n" + join(violations, "\n"))
+}

@@ -1,0 +1,476 @@
+/**
+ * Shared planner normalization helpers.
+ *
+ * These intentionally accept sloppy planner JSON so cheap-model output with
+ * explicit `null` optional fields can still be coerced onto a stable runtime
+ * shape instead of failing closed.
+ */
+import { as_dict } from "../../types/coerce"
+import { PLANNER_ACTION_CALL_ROLE } from "../call-roles"
+import { cached_structured_call } from "../llm-caller"
+import { apply_selected_helper_model } from "../model-selection"
+import { planner_value_list, planner_value_shape, trimmed_planner_string } from "./planner-values"
+
+const PLANNER_ACTION_INTENT_CACHE_NAMESPACE = "burin.llm.planner_action_intent"
+
+fn lower_planner_string(value: unknown) -> string {
+  return trimmed_planner_string(value).lower()
+}
+
+fn append_unique_planner_strings(items: list, values: unknown) -> list {
+  let result: list = []
+  for item in items ?? [] {
+    const text = trimmed_planner_string(item)
+    if text && !result.contains(text) {
+      result = result + [text]
+    }
+  }
+  for value in planner_string_list(values) {
+    if value && !result.contains(value) {
+      result = result + [value]
+    }
+  }
+  return result
+}
+
+/** Normalize a planner field into a list of unique trimmed strings. */
+pub fn planner_string_list(value: unknown) -> list {
+  if planner_value_shape(value) == "string" {
+    const text = trimmed_planner_string(value)
+    if text {
+      return [text]
+    }
+    return []
+  }
+  if planner_value_shape(value) != "list" {
+    return []
+  }
+  let items: list = []
+  for item in value ?? [] {
+    const text = trimmed_planner_string(item)
+    if text && !items.contains(text) {
+      items = items + [text]
+    }
+  }
+  return items
+}
+
+fn canonical_planner_tool_name(name: string) -> string {
+  const normalized = (name ?? "").trim().lower()
+  if normalized == "read_file" || normalized == "open_file" || normalized == "cat_file" {
+    return "read"
+  }
+  if normalized == "grep" || normalized == "search_file" || normalized == "ls" {
+    return "search"
+  }
+  if normalized == "edit" || normalized == "edit_file" || normalized == "write_file"
+    || normalized
+      == "scaffold"
+    || normalized == "codemod"
+    || normalized == "run_codemod" {
+    return "write"
+  }
+  if normalized == "exec" || normalized == "execute" || normalized == "shell" {
+    return "run"
+  }
+  return normalized
+}
+
+fn planner_tool_list(value: unknown) -> list {
+  let tools: list = []
+  for raw_name in planner_string_list(value) {
+    const name = canonical_planner_tool_name(raw_name)
+    if name && !tools.contains(name) {
+      tools = tools + [name]
+    }
+  }
+  return tools
+}
+
+fn planner_tools_fit_within(tools: list, allowed: list) -> bool {
+  for tool_name in tools ?? [] {
+    if !allowed.contains(tool_name) {
+      return false
+    }
+  }
+  return len(tools ?? []) > 0
+}
+
+fn planner_target_paths(action: unknown) -> list {
+  const payload = as_dict(action)
+  let target_paths: list = []
+  target_paths = append_unique_planner_strings(target_paths, payload?.target_paths)
+  target_paths = append_unique_planner_strings(target_paths, payload?.paths)
+  target_paths = append_unique_planner_strings(target_paths, payload?.changed_paths)
+  target_paths = append_unique_planner_strings(target_paths, payload?.required_paths)
+  target_paths = append_unique_planner_strings(target_paths, payload?.path)
+  target_paths = append_unique_planner_strings(target_paths, payload?.target_file)
+  return target_paths
+}
+
+fn planner_explicit_action_phase(action: unknown) -> string {
+  const payload = as_dict(action)
+  const phase = lower_planner_string(payload?.phase)
+  if phase == "verify" || phase == "verification" {
+    return "verify"
+  }
+  if phase == "research" || phase == "discover" || phase == "read" {
+    return "research"
+  }
+  if phase == "execute" || phase == "implementation" || phase == "implement" || phase == "write"
+    || phase
+      == "edit" {
+    return "execute"
+  }
+  const tool_class = lower_planner_string(payload?.tool_class)
+  if tool_class == "run" {
+    return "verify"
+  }
+  if tool_class == "read" || tool_class == "search" {
+    return "research"
+  }
+  if tool_class == "write" || tool_class == "edit" {
+    return "execute"
+  }
+  return ""
+}
+
+fn planner_action_semantically_verifies(
+  harness: Harness,
+  action: unknown,
+  classifier_options: dict = {},
+) -> bool {
+  const payload = as_dict(action)
+  const envelope = cached_structured_call(
+    harness,
+    join(
+      [
+        "Classify whether this coding-agent plan action verifies prior work.",
+        "Use semantic judgment in the action's actual language. Do not depend on English keywords.",
+        "Verification executes a check, test, build, lint, inspection, or other evidence-producing validation; implementation and research are not verification.",
+        "",
+        "<plan_action>",
+        json_stringify(payload),
+        "</plan_action>",
+      ],
+      "\n",
+    ),
+    {
+      type: "object",
+      properties: {
+        is_verification: {type: "boolean"},
+        confidence: {type: "number"},
+        reason: {type: "string"},
+      },
+      required: ["is_verification", "confidence", "reason"],
+    },
+    apply_selected_helper_model(
+      harness,
+      {
+        call_role: PLANNER_ACTION_CALL_ROLE,
+        system: "You are a multilingual plan-action classifier.",
+        temperature: 0.0,
+        max_tokens: 160,
+        timeout_ms: 8000,
+        schema_retries: 1,
+        repair: {enabled: true},
+        cache: {namespace: PLANNER_ACTION_INTENT_CACHE_NAMESPACE},
+      }
+        + classifier_options,
+    ),
+  )
+  if !(envelope?.ok ?? false) {
+    return false
+  }
+  const confidence = max(0.0, min(1.0, to_float(envelope?.data?.confidence) ?? 0.0))
+  return confidence >= 0.65 && (envelope?.data?.is_verification ?? false)
+}
+
+/** Detect when a planner action is really a verification step. */
+pub fn action_is_verification_like(
+  harness: Harness,
+  action: unknown,
+  verify_command: string = "",
+  classifier_options: dict = {},
+) -> bool {
+  const payload = as_dict(action)
+  const explicit_phase = planner_explicit_action_phase(action)
+  if explicit_phase == "verify" {
+    return true
+  }
+  const tools = planner_tool_list(payload?.tools ?? payload?.allowed_tools ?? [])
+  if len(tools) > 0 && planner_tools_fit_within(tools, ["run"]) {
+    return true
+  }
+  const command = trimmed_planner_string(payload?.command)
+  const normalized_verify_command = (verify_command ?? "").trim()
+  if normalized_verify_command
+    && command
+    && (command == normalized_verify_command
+      || lower_planner_string(command).contains(normalized_verify_command.lower())) {
+    return true
+  }
+  return planner_action_semantically_verifies(harness, action, classifier_options)
+}
+
+fn planner_action_phase(harness: Harness, action: unknown, verify_command: string = "") -> string {
+  const payload = as_dict(action)
+  if action_is_verification_like(harness, action, verify_command) {
+    return "verify"
+  }
+  const explicit_phase = planner_explicit_action_phase(action)
+  if explicit_phase {
+    return explicit_phase
+  }
+  const tools = planner_tool_list(payload?.tools ?? payload?.allowed_tools ?? [])
+  if planner_tools_fit_within(tools, ["read", "search", "look", "bundle"]) {
+    return "research"
+  }
+  return "execute"
+}
+
+fn planner_action_tool_class(phase: string, tools: list) -> string {
+  if phase == "research" {
+    return "read"
+  }
+  if phase == "verify" {
+    return "run"
+  }
+  if (tools ?? []).contains("write") {
+    return "write"
+  }
+  if (tools ?? []).contains("run") {
+    return "run"
+  }
+  return "generic"
+}
+
+/** Normalize one planner action item onto Burin's canonical action-graph shape. */
+pub fn normalize_planner_action_item(
+  harness: Harness,
+  action: unknown,
+  index: int,
+  verify_command: string = "",
+) -> dict? {
+  guard planner_value_shape(action) == "dict" else {
+    return nil
+  }
+  const raw_action = as_dict(action)
+  const raw_id = trimmed_planner_string(raw_action?.id)
+  const raw_title = trimmed_planner_string(raw_action?.title ?? raw_action?.summary)
+  const id = if raw_id {
+    raw_id
+  } else {
+    "action_${index}"
+  }
+  const title = if raw_title {
+    raw_title
+  } else {
+    "Action ${index}"
+  }
+  let instruction = trimmed_planner_string(
+    raw_action?.instruction ?? raw_action?.task ?? raw_action?.description,
+  )
+  let depends_on = planner_string_list(raw_action?.depends_on)
+  if len(depends_on) == 0 {
+    depends_on = planner_string_list(raw_action?.dependencies)
+  }
+  let target_paths = planner_target_paths(raw_action)
+  const phase = planner_action_phase(harness, raw_action, verify_command)
+  let tools = planner_tool_list(raw_action?.tools ?? raw_action?.allowed_tools ?? [])
+  let command = trimmed_planner_string(raw_action?.command)
+  if phase == "verify" {
+    if !command {
+      command = (verify_command ?? "").trim()
+    }
+    tools = ["run"]
+    target_paths = []
+    if !instruction {
+      if command {
+        instruction = "Run `${command}` exactly and report whether it passed."
+      } else {
+        instruction = title
+      }
+    }
+  } else {
+    if len(tools) == 0 {
+      if len(target_paths) > 0 {
+        tools = ["write"]
+      } else if command {
+        tools = ["run"]
+      }
+    }
+    if tools.contains("write") {
+      let stripped_tools: list = []
+      for tool_name in tools {
+        if tool_name != "run" {
+          stripped_tools = stripped_tools + [tool_name]
+        }
+      }
+      tools = stripped_tools
+    }
+    if !instruction {
+      instruction = title
+    }
+  }
+  if !instruction {
+    return nil
+  }
+  return {
+    _type: "action_item",
+    id: id,
+    title: title,
+    instruction: instruction,
+    phase: phase,
+    depends_on: depends_on,
+    tools: tools,
+    tool_class: planner_action_tool_class(phase, tools),
+    target_paths: target_paths,
+    command: command,
+    metadata: {target_paths: target_paths, command: command},
+  }
+}
+
+fn planner_pick_terminal_verify_action(
+  verify_actions: list,
+  verify_command: string,
+  execute_actions: list,
+) -> dict? {
+  let picked: dict? = nil
+  let i = len(verify_actions ?? []) - 1
+  while i >= 0 {
+    const candidate = verify_actions[i]
+    if trimmed_planner_string(candidate?.command) {
+      picked = candidate
+      break
+    }
+    if !picked {
+      picked = candidate
+    }
+    i = i - 1
+  }
+  if !picked && (verify_command ?? "").trim() && len(execute_actions ?? []) > 0 {
+    let depends_on: list = []
+    for action in execute_actions ?? [] {
+      const action_id = trimmed_planner_string(action?.id)
+      if action_id {
+        depends_on = depends_on + [action_id]
+      }
+    }
+    picked = {
+      _type: "action_item",
+      id: "verify_output",
+      title: "Run verification command",
+      instruction: "Run `${verify_command}` exactly and report whether it passed.",
+      phase: "verify",
+      depends_on: depends_on,
+      tools: ["run"],
+      tool_class: "run",
+      target_paths: [],
+      command: verify_command,
+      metadata: {target_paths: [], command: verify_command},
+    }
+  }
+  guard picked else {
+    return nil
+  }
+  let depends_on = planner_string_list(picked?.depends_on)
+  if len(depends_on) == 0 {
+    for action in execute_actions ?? [] {
+      const action_id = trimmed_planner_string(action?.id)
+      if action_id && !depends_on.contains(action_id) {
+        depends_on = depends_on + [action_id]
+      }
+    }
+  }
+  const command = if trimmed_planner_string(picked?.command) {
+    trimmed_planner_string(picked?.command)
+  } else {
+    (verify_command ?? "").trim()
+  }
+  return picked
+    + {
+      phase: "verify",
+      depends_on: depends_on,
+      tools: ["run"],
+      tool_class: "run",
+      target_paths: [],
+      command: command,
+      metadata: {target_paths: [], command: command},
+    }
+}
+
+/** Normalize planner actions and fold verification into one terminal run-only batch. */
+pub fn normalize_planner_action_graph(
+  harness: Harness,
+  task: string,
+  plan: dict,
+  verify_command: string = "",
+) -> dict {
+  let research_actions: list = []
+  let execute_actions: list = []
+  let verify_actions: list = []
+  let raw_actions = planner_value_list(plan?.actions ?? plan?.action_list)
+  if len(raw_actions) == 0 {
+    raw_actions = planner_value_list(plan?.action_graph?.actions)
+  }
+  for (index, raw_action) in iter(raw_actions).enumerate() {
+    const normalized = normalize_planner_action_item(harness, raw_action, index + 1, verify_command)
+    guard normalized else {
+      continue
+    }
+    if normalized?.phase == "research" {
+      research_actions = research_actions + [normalized]
+    } else if normalized?.phase == "verify" {
+      verify_actions = verify_actions + [normalized]
+    } else {
+      execute_actions = execute_actions + [normalized]
+    }
+  }
+  const verify_action = planner_pick_terminal_verify_action(
+    verify_actions,
+    verify_command,
+    execute_actions,
+  )
+  let actions = execute_actions
+  if verify_action {
+    actions = actions + [verify_action]
+  }
+  let batches: list = []
+  let batch_index = 1
+  for action in execute_actions {
+    batches = batches
+      + [
+        {
+          id: "batch-${batch_index}",
+          label: "EXECUTE batch batch-${batch_index}",
+          phase: "execute",
+          tools: action?.tools ?? [],
+          action_ids: [action?.id ?? ""],
+        },
+      ]
+    batch_index = batch_index + 1
+  }
+  if verify_action {
+    batches = batches
+      + [
+        {
+          id: "batch-${batch_index}",
+          label: "VERIFY batch batch-${batch_index}",
+          phase: "verify",
+          tools: ["run"],
+          action_ids: [verify_action?.id ?? ""],
+        },
+      ]
+  }
+  return {
+    _type: "action_graph",
+    task: task,
+    summary: trimmed_planner_string(plan?.plan_summary ?? plan?.summary ?? plan?.reason),
+    ready: plan?.ready ?? false,
+    final_response: trimmed_planner_string(plan?.final_response ?? plan?.answer),
+    actions: actions,
+    research_actions: research_actions,
+    batches: batches,
+  }
+}

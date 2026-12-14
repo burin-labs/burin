@@ -1,0 +1,160 @@
+  {
+    "id": "elixir",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)test/test_helper\\.exs$",
+        "note": "ExUnit's global configuration hook."
+      },
+      {
+        "path": "(^|/)mix\\.exs$",
+        "line": "test_paths|preferred_cli_env|elixirc_paths|test_coverage",
+        "note": "mix.exs is shared; only its test-path and CLI-env keys count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "mix"
+    ],
+    "name": "Elixir",
+    "extensions": [
+      "ex",
+      "exs"
+    ],
+    "testFilePatterns": [
+      "_test.exs"
+    ],
+    "importPrefixes": [
+      "import ",
+      "use ",
+      "require ",
+      "alias "
+    ],
+    "importPathRegex": "(?:import|use|alias|require)\\s+([A-Z][\\w.]+)",
+    "testFrameworks": [
+      "ExUnit"
+    ],
+    "testFrameworkParsers": {
+      "exunit": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAll": ["Finished in "],
+            "detectRegexes": ["(?m)^Result:\\s+\\d+/\\d+\\s+passed", "(?m)^Failed:\\s+[1-9]\\d*\\s+tests?"],
+            "rejectRegexes": ["(?m)^Result:\\s+\\d+\\s+passed"],
+            "passedPatterns": ["(?m)^Result:\\s+(\\d+)/\\d+\\s+passed"],
+            "failedPatterns": ["(?m)^Failed:\\s+(\\d+)\\s+tests?"],
+            "skippedPatterns": ["(\\d+)\\s+(?:skipped|excluded)"],
+            "countAggregation": "sum",
+            "timePatterns": ["Finished in\\s+([0-9.]+)\\s+seconds"],
+            "failurePatterns": [{"pattern": "\\d+\\)\\s+(test .+?)\\s+\\(", "template": "{0}", "message": "See output above"}]
+          },
+          {
+            "kind": "unstructured",
+            "detectContainsAll": ["Finished in "],
+            "detectRegexes": ["(?m)^Result:\\s+\\d+\\s+passed"],
+            "rejectRegexes": ["(?m)^Result:\\s+\\d+/\\d+\\s+passed", "(?m)^Failed:\\s+\\d+\\s+tests?"],
+            "passedPatterns": ["(?m)^Result:\\s+(\\d+)\\s+passed"],
+            "failedPatterns": ["(?m)^Failed:\\s+(\\d+)\\s+tests?"],
+            "skippedPatterns": ["(\\d+)\\s+(?:skipped|excluded)"],
+            "countAggregation": "sum",
+            "timePatterns": ["Finished in\\s+([0-9.]+)\\s+seconds"]
+          },
+          {
+            "kind": "unstructured",
+            "detectContainsAll": [
+              "Finished in "
+            ],
+            "detectRegexes": [
+              "\\d+\\s+tests?,\\s+\\d+\\s+failures?"
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+tests?,"
+            ],
+            "failedPatterns": [
+              "\\d+\\s+tests?,\\s+(\\d+)\\s+failures?"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+excluded",
+              "(\\d+)\\s+skipped"
+            ],
+            "timePatterns": [
+              "Finished in\\s+([0-9.]+s)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "\\d+\\)\\s+(test .+?)\\s+\\(",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "test_helper.exs",
+      "conn_case.ex",
+      "data_case.ex"
+    ],
+    "resolveExtensions": [
+      "ex",
+      "exs"
+    ],
+    "testCommands": {
+      "mix": "mix test"
+    },
+    "buildCommands": {
+      "build": "mix compile",
+      "lint": "mix credo"
+    },
+    "warmBuild": {
+      "mix": "mix deps.get --quiet && mix compile"
+    },
+    "fastCheck": "mix compile --warnings-as-errors",
+    "defaultTestImports": [
+      "use ExUnit.Case"
+    ],
+    "assertionPatterns": [
+      "assert x == y",
+      "assert_raise(Error, fn -> end)",
+      "refute condition"
+    ],
+    "scaffoldStub": "raise \"not implemented\"",
+    "trivialBody": "    :ok",
+    "compileErrorPatterns": [
+      "** (CompileError)",
+      "== Compilation error"
+    ],
+    "compileErrorExitCode": 1,
+    "passedCountPatterns": [
+      "(\\d+) tests?, 0 failures"
+    ],
+    "failedCountPatterns": [
+      "(\\d+) failures?"
+    ],
+    "testPassIndicators": [
+      "0 failures"
+    ],
+    "failedTestNamePatterns": [
+      "\\d+\\)\\s+test\\s+(.+)"
+    ],
+    "formatters": [
+      {
+        "name": "mix format",
+        "kind": "deterministic_in_place",
+        "check": "mix format --check-formatted $FILE",
+        "apply": "mix format $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "entryPointFiles": [
+      "application.ex"
+    ],
+    "projectChecks": [{"manifest": "mix.exs", "test": "mix test", "build": "mix compile", "lint": "mix format --check-formatted"}],
+    "packageManifests": [
+      "mix.exs"
+    ],
+    "testDirectoryNames": [
+      "test"
+    ],
+    "testScopingHint": "Run 'mix test path/to/test_file.exs' to scope to a specific test file. Use 'mix test path/to/test_file.exs:42' to scope to a specific line number."
+  }

@@ -1,0 +1,72 @@
+[
+  {
+    "language": "rb",
+    "wrong": "build(:model) for uniqueness tests",
+    "correct": "create(:model) — uniqueness validations require a persisted DB record",
+    "errorPattern": "expected .* not to be valid",
+    "category": "idiom"
+  },
+  {
+    "language": "rb",
+    "wrong": "Model.new for uniqueness tests",
+    "correct": "Model.create! first, then test duplicate — uniqueness needs DB",
+    "errorPattern": "expected .* not to be valid",
+    "category": "idiom"
+  },
+  {
+    "language": "py",
+    "wrong": "Model() for unique constraint tests",
+    "correct": "Model.objects.create() — unique constraints need DB persistence",
+    "errorPattern": "expected .* not to be valid",
+    "category": "idiom"
+  },
+  {
+    "language": "php",
+    "wrong": "new Model for unique validation tests",
+    "correct": "Model::create() or factory()->create() — unique needs DB",
+    "errorPattern": "expected .* not to be valid",
+    "category": "idiom"
+  },
+  {
+    "language": "java",
+    "wrong": "when(mock.voidMethod())",
+    "correct": "doNothing().when(mock).voidMethod() — Mockito void methods use doX().when()",
+    "errorPattern": "Cannot stub void method",
+    "category": "idiom"
+  },
+  {
+    "language": "kt",
+    "wrong": "when(mock.voidMethod())",
+    "correct": "doNothing().`when`(mock).voidMethod() — Mockito void methods use doX().when()",
+    "errorPattern": "Cannot stub void method",
+    "category": "idiom"
+  },
+  {
+    "language": "go",
+    "wrong": "package manifest_test with import of own package in same-directory test",
+    "correct": "Use package manifest (same package as source) — test files in the same directory share the package namespace. Only use _test suffix package when testing from external perspective.",
+    "errorPattern": "import cycle not allowed in test",
+    "category": "idiom"
+  },
+  {
+    "language": "go",
+    "wrong": "Redeclaring helper functions (assertX, setupY) that exist in sibling _test.go files",
+    "correct": "Go test files in the same package share scope — helpers defined in any _test.go file are available in all others. Use outline on siblings to check.",
+    "errorPattern": "redeclared in this block",
+    "category": "idiom"
+  },
+  {
+    "language": "go",
+    "wrong": "Comparing error strings with == instead of errors.Is or strings.Contains",
+    "correct": "Use errors.Is() for sentinel errors, strings.Contains(err.Error(), substring) for wrapped errors — Go errors are often wrapped with fmt.Errorf(\"%w\", err)",
+    "errorPattern": "expected error.*got",
+    "category": "idiom"
+  },
+  {
+    "language": "go",
+    "wrong": "Expecting empty input to return an error from Parse/Decode functions",
+    "correct": "Many Go parsers return zero-value structs on empty input with nil error — check the actual source implementation before assuming empty input is an error",
+    "errorPattern": "expected error, got nil",
+    "category": "idiom"
+  }
+]

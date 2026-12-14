@@ -1,0 +1,58 @@
+// agent/sitrep.harn
+//
+// End-of-turn / end-of-conversation situation-report pipeline.
+// Invoked by the Swift `IDEAgentDelegate` (and the TUI counterpart)
+// after `agent/loop` returns, with the just-finished transcript on the
+// host pipeline input. Returns a JSON-encoded `{summary, lines,
+// provider_used, model_used, skipped, reason}` envelope that the host
+// renders in a muted ephemeral box.
+//
+// The heavy lifting (prompt engineering, provider/model selection,
+// graceful skip when no creds resolve) lives in `std/agent/sitrep`
+// from Harn v0.8.42+; this pipeline is a thin host adapter.
+import { agent_sitrep } from "std/agent/sitrep"
+import { host_pipeline_input } from "../lib/host/runtime"
+
+/**
+ * Render an end-of-turn sitrep from a host-supplied transcript.
+ *
+ * Input shape (host_pipeline_input):
+ *   {
+ *     transcript: <transcript dict or message list>,
+ *     audience:   "tui" | "ide" | "compact"   (default "ide"),
+ *     max_tokens: int                           (default 320),
+ *     routes:     list<{provider, model}>       (optional override)
+ *   }
+ *
+ * Output: JSON envelope with the result of agent_sitrep(), suitable for
+ * direct deserialization on the host side. Always returns a non-empty
+ * JSON string — when the sitrep is skipped (no available provider,
+ * empty transcript), `skipped: true` and `reason` carry the why.
+ */
+pub fn render_sitrep(harness: Harness) -> string {
+  const input: dict = host_pipeline_input(harness.env) ?? {}
+  const transcript = input?.transcript
+  if transcript == nil {
+    return json_stringify(
+      {
+        summary: "",
+        lines: [],
+        skipped: true,
+        reason: "no_transcript",
+        provider_used: nil,
+        model_used: nil,
+      },
+    )
+  }
+  const opts = {
+    audience: input?.audience ?? "ide",
+    max_tokens: input?.max_tokens ?? 320,
+    routes: input?.routes,
+  }
+  const result = agent_sitrep(harness.fs, harness.llm, transcript, opts)
+  return json_stringify(result)
+}
+
+pipeline sitrep(harness: Harness) {
+  return render_sitrep(harness)
+}

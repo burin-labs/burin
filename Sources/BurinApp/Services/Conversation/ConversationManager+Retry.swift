@@ -1,0 +1,68 @@
+//
+//  ConversationManager+Retry.swift
+//  burin
+//
+//  Conversation retry and rollback helpers.
+//
+
+import Foundation
+
+extension ConversationManager {
+    /// Retry the last assistant response: creates a sibling branch instead of deleting.
+    func retryLastResponse() {
+        guard !isProcessing else { return }
+
+        let path = tree.activePath()
+        guard let lastUserNode = path.last(where: { $0.entry.kind == .userMessage }) else { return }
+
+        while let last = messageHistory.last,
+              (last["role"] as? String) != "user" {
+            messageHistory.removeLast()
+        }
+
+        currentRetryParentId = lastUserNode.id
+
+        // Clear the previous turn's sitrep card so the retry starts fresh.
+        sitrepCard = nil
+        executionGeneration = UUID()
+        acceptAssistantTurn(task: lastUserNode.entry.text)
+        activeExecutionRequestIDs = [lastUserNode.id]
+        let ownerGeneration = executionGeneration
+        runtimeState.activeExecutionState = .localStarting
+        isProcessing = true
+        isCancelling = false
+
+        agentTask = Task {
+            await runAgentLoop(userEntryID: lastUserNode.id)
+            guard ownerGeneration == executionGeneration else { return }
+            isProcessing = false
+            currentRetryParentId = nil
+        }
+    }
+
+    /// Roll back the conversation to a specific entry, removing everything after it.
+    func rollbackTo(entryId: UUID) {
+        guard !isProcessing else { return }
+        tree.rollbackTo(nodeId: entryId)
+        rebuildMessageHistory()
+    }
+
+    /// Rebuild `messageHistory` from visible conversation entries.
+    func rebuildMessageHistory() {
+        messageHistory = []
+        for entry in entries {
+            switch entry.kind {
+            case .userMessage:
+                messageHistory.append(entry.userTurnContent?.historyMessage
+                    ?? ["role": "user", "content": entry.text])
+            case .assistantText, .plannerQuestion, .plannerPlan:
+                if !entry.text.isEmpty {
+                    messageHistory.append(["role": "assistant", "content": entry.text])
+                }
+            case .toolCall, .thinkingStep, .subAgentActivity, .explorationResult, .pipelinePhase,
+                 .artifact:
+                break
+            }
+        }
+    }
+}

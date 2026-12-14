@@ -1,0 +1,258 @@
+//! What evidence a review may spend its time on.
+//!
+//! bc#9364. Over 19 measured reviews, the six that compiled Rust or Swift as
+//! evidence took a median 1209 s against 458 s for the thirteen that did not,
+//! and time to the first model token was flat across both. The review runner
+//! reuses the merge base's binary and has no warm build for the head, so every
+//! compile it starts is cold. CI evidence must still be checked against the
+//! actual head and command before it can substitute for a refused compile.
+//!
+//! So review mode refuses the compile and says where the answer already is,
+//! and every other evidence command gets a wall budget. Both refusals are made
+//! at Harn's pre-approval `tool_precheck` seam, so the denied tool result is
+//! the one record of them: a finding that names a refused command is recorded
+//! as refused by `review_command_evidence`, the same as any other refusal.
+import { ProcessCancelResult, host_process_cancel, host_process_wait } from "../host/process"
+import { AgentRunPlannedCommand, agent_run_planned_commands } from "../host/tools"
+import { CommandDenial } from "../tools/run-policy-denial"
+
+/** Wall time one review evidence command may take, from start to its last wait. */
+pub const REVIEW_EVIDENCE_BUDGET_MS: int = 120000
+
+/** How long `wait_command` blocks when the model names no `timeout_ms`. */
+const WAIT_COMMAND_DEFAULT_MS: int = 60000
+
+pub import {
+  REVIEW_EVIDENCE_CI_FAILURE,
+  REVIEW_EVIDENCE_INSPECTION,
+  REVIEW_EVIDENCE_KINDS,
+  REVIEW_EVIDENCE_NONE,
+  REVIEW_EVIDENCE_PROJECT_CHECK,
+  REVIEW_EVIDENCE_REPRODUCTION,
+  review_command_exit_proves_behavior,
+  review_compile_segment,
+  review_evidence_kind_of,
+  review_evidence_withholds,
+} from "./review-evidence-kind"
+
+fn review_compile_denial(segment: string, head_sha: string) -> CommandDenial {
+  const head = head_sha ? "head ${head_sha}" : "this head"
+  return {
+    machine_reason: "compile_in_review: `${segment}`",
+    model_cue: "Compiling Rust or Swift is refused in review mode (`${segment}`). A review has no "
+      + "warm build, so one compile can cost most of the review's time. Cite a CI result from "
+      + "${head} when it covers the finding; do not assume CI ran this exact command. "
+      + "If a finding depended on this command, report it with `evidence_refused: true` and this "
+      + "message as `evidence_refusal_reason`. Cheap targeted commands such as a single script, a "
+      + "Harn test, or a text search are still allowed, each within "
+      + "${to_string(REVIEW_EVIDENCE_BUDGET_MS / 1000)} s.",
+    human_summary: "Refused in review: compiling Rust or Swift. Consult CI evidence from ${head}.",
+  }
+}
+
+/** The refusal for evidence that would outlast the budget. */
+fn review_budget_denial(detail: string, model_cue: string) -> CommandDenial {
+  return {
+    machine_reason: "evidence_budget: ${detail}",
+    model_cue: model_cue,
+    human_summary: "Refused in review: evidence command over the "
+      + "${to_string(REVIEW_EVIDENCE_BUDGET_MS / 1000)} s budget (${detail}).",
+  }
+}
+
+/**
+ * Decide a `run` call from the commands it would start. Pure, so the
+ * classification is testable without a host.
+ *
+ * `planned` comes from the run tool's own resolver, so `argv:`, `intent:`, and
+ * every bulk entry are judged by the command and timeout dispatch would use.
+ */
+pub fn review_run_denial(
+  planned: list<AgentRunPlannedCommand>,
+  background_after_ms: int?,
+  head_sha: string,
+  compiled_workspace: bool,
+) -> CommandDenial? {
+  const budget = REVIEW_EVIDENCE_BUDGET_MS
+  for entry in planned {
+    const segment = review_compile_segment(entry.command, compiled_workspace)
+    if segment != nil {
+      return review_compile_denial(segment, head_sha)
+    }
+  }
+  for entry in planned {
+    if entry.timeout_ms > budget {
+      return review_budget_denial(
+        "timeout ${to_string(entry.timeout_ms)} ms",
+        "Review gives each evidence command ${to_string(budget / 1000)} s. Ask for "
+          + "`timeout_ms` of at most ${to_string(budget)}, or cite the pull request's CI result "
+          + "for anything slower.",
+      )
+    }
+  }
+  if background_after_ms != nil && background_after_ms > budget {
+    return review_budget_denial(
+      "background_after_ms ${to_string(background_after_ms)}",
+      "Review gives each evidence command ${to_string(budget / 1000)} s. Ask for "
+        + "`background_after_ms` of at most ${to_string(budget)}.",
+    )
+  }
+  return nil
+}
+
+/** A wait decision, and whether the handle must be stopped first. */
+pub type ReviewWaitDenial = {denial: CommandDenial, cancel: bool}
+
+/**
+ * Decide a `wait_command` or `poll_command` call against how long its handle
+ * has already run. Pure; the caller supplies the handle's elapsed time.
+ *
+ * A command past the budget requires cancellation, and a wait that would carry
+ * it past is refused with the time it has left. This decision proves no exit.
+ */
+pub fn review_wait_denial(
+  tool_name: string,
+  requested_wait_ms: int?,
+  command: string,
+  elapsed_ms: int,
+) -> ReviewWaitDenial? {
+  const budget = REVIEW_EVIDENCE_BUDGET_MS
+  const remaining = budget - elapsed_ms
+  if remaining <= 0 {
+    return {
+      denial: review_budget_denial(
+        "ran ${to_string(elapsed_ms / 1000)} s",
+        "`${command}` has run ${to_string(elapsed_ms / 1000)} s, past review's "
+          + "${to_string(budget / 1000)} s evidence budget. Cite the pull "
+          + "request's CI result for it, or report the finding with `evidence_refused: true` and "
+          + "this message as `evidence_refusal_reason`.",
+      ),
+      cancel: true,
+    }
+  }
+  if tool_name != "wait_command" {
+    return nil
+  }
+  const wait = requested_wait_ms ?? WAIT_COMMAND_DEFAULT_MS
+  if wait <= remaining {
+    return nil
+  }
+  return {
+    denial: review_budget_denial(
+      "wait ${to_string(wait)} ms with ${to_string(remaining)} ms left",
+      "`${command}` has ${to_string(remaining)} ms left of review's "
+        + "${to_string(budget / 1000)} s evidence budget. Wait with `timeout_ms` of at most "
+        + "${to_string(remaining)}.",
+    ),
+    cancel: false,
+  }
+}
+
+/** Describe only the lifecycle outcome the cancellation receipt establishes. */
+pub fn review_cancel_denial(denial: CommandDenial, outcome: ProcessCancelResult?) -> CommandDenial {
+  const terminal = outcome?.result != nil
+    && ["cancelled", "completed", "failed", "killed", "timed_out"].contains(outcome.result.status)
+  const lifecycle = if terminal {
+    "The host confirmed the command exited (${outcome.result.status})."
+  } else if outcome?.cancelled == true {
+    "The host accepted cancellation, but command exit is not confirmed."
+  } else {
+    "Cancellation is unconfirmed (${outcome?.status ?? "unavailable"}); the command may still be running."
+  }
+  return {
+    machine_reason: denial.machine_reason,
+    model_cue: denial.model_cue + " " + lifecycle,
+    human_summary: denial.human_summary + " " + lifecycle,
+  }
+}
+
+/** Whether the workspace root carries a Rust or Swift manifest. */
+pub fn review_workspace_compiles(fs: HarnessFs, root: string) -> bool {
+  const base = root ? root : "."
+  for manifest in ["Cargo.toml", "Package.swift"] {
+    const found = try {
+      fs.stat("${base}/${manifest}")
+    }
+    if is_ok(found) && unwrap(found) != nil {
+      return true
+    }
+  }
+  return false
+}
+
+/** The seam's deny descriptor for one refusal. */
+fn review_precheck_deny(denial: CommandDenial) -> dict {
+  return {
+    deny: true,
+    model_cue: denial.model_cue,
+    machine_reason: denial.machine_reason,
+    human_summary: denial.human_summary,
+  }
+}
+
+/** A background handle's refusal, cancelling it first when it is past the budget. */
+fn review_handle_denial(tools: HarnessTools, tool_name: string, args: dict) -> CommandDenial? {
+  const handle_id = to_string(args?.handle_id ?? args?.handle ?? "").trim()
+  guard handle_id else {
+    return nil
+  }
+  const snapshot = try {
+    host_process_wait(tools, {handle_id: handle_id, timeout_ms: 0})
+  }
+  guard is_ok(snapshot) && unwrap(snapshot).status == "running" else {
+    return nil
+  }
+  const running = unwrap(snapshot)
+  const command = running.command ? running.command : "background command ${handle_id}"
+  const requested = args?.timeout_ms != nil ? to_int(args.timeout_ms) : nil
+  const decided = review_wait_denial(tool_name, requested, command, running.duration_ms)
+  guard decided != nil else {
+    return nil
+  }
+  if decided.cancel {
+    const outcome = try {
+      host_process_cancel(tools, {handle_id: handle_id, wait_result_ms: 1000})
+    } catch {
+      nil
+    }
+    return review_cancel_denial(decided.denial, outcome)
+  }
+  return decided.denial
+}
+
+/**
+ * The review-mode pre-approval precheck: the evidence rules above, then
+ * `inner` for everything they allow. Returning `nil` allows the call.
+ *
+ * `run({prior_finding})` resolves to no command here and is allowed: that
+ * re-check dispatches a recorded command byte for byte, and refusing it would
+ * leave the prior finding unverified, which withholds approval.
+ */
+pub fn review_evidence_precheck(
+  harness: Harness,
+  head_sha: string,
+  compiled_workspace: bool,
+  inner: any,
+) {
+  return { call ->
+    const tool_name = to_string(call?.tool ?? "")
+    const args = type_of(call?.arguments) == "dict" ? call.arguments : {}
+    let denial: CommandDenial? = nil
+    if tool_name == "run" {
+      const after = args?.background_after_ms != nil ? to_int(args.background_after_ms) : nil
+      denial = review_run_denial(
+        agent_run_planned_commands(harness, args),
+        after,
+        head_sha,
+        compiled_workspace,
+      )
+    }
+    if tool_name == "wait_command" || tool_name == "poll_command" {
+      denial = review_handle_denial(harness.tools, tool_name, args)
+    }
+    if denial != nil {
+      return review_precheck_deny(denial)
+    }
+    return inner != nil ? inner(call) : nil
+  }
+}

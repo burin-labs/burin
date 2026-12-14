@@ -1,0 +1,1178 @@
+import { bundled_tool_result_classification } from "../../data/bundled_catalogs_generated.harn"
+import { SEMANTIC_WRITE_TOOL_NAMES } from "../host/precise-edit-tools"
+// lib/tools/result-classify.harn
+//
+// Deterministic, pure classifiers for a tool result's *text body*. These are
+// the single source of truth for the three string-set predicates that the
+// completion gate and the tool-outcome sink previously each re-encoded inline:
+//
+//   * "did this write tool fail in-band?"  -> tool_result_is_textual_failure
+//   * "did this run_codemod actually apply?" -> tool_result_is_codemod_apply
+//   * "is this a successful workspace write?" -> tool_result_is_successful_write
+//   * "what command-result header did this body carry?" -> tool_result_command_header
+//   * "what normalized command-result status did this body carry?" -> tool_result_command_status
+//   * "does this run command satisfy the declared verifier?" -> tool_command_satisfies_declared
+//   * "did this edit leave blocking diagnostics?" -> tool_result_has_blocking_post_edit_diagnostics
+//
+// The two historical callers (completion-judge over a transcript message,
+// tool-outcome sink over a normalized detector entry) extract `(tool_name, kind,
+// text)` from different envelope shapes, so the *extraction adapters* stay with
+// each caller. Only the text-level predicate logic — the failure/apply/write
+// string sets — lives here.
+//
+// Reconciliation note (was a real divergence before this extraction):
+//   - completion-judge matched the textual-failure prefixes case-SENSITIVELY
+//     (`Error:`, `No `, `File already exists`, `Missing required parameter`,
+//     `[Edit rejected]`); tool-outcome sink matched the SAME set case-INSENSITIVELY
+//     (lower-cased haystack). Every emitter produces the canonical capitalized
+//     strings, so the two agreed on all real inputs; they only differed on
+//     hypothetical mixed-case text. The unified predicate is case-INSENSITIVE
+//     (the strictly-more-permissive, more-correct behavior: a lower-cased
+//     `error:` should also count as a failure). This is byte-identical to the
+//     tool-outcome sink and equivalent to the completion gate on every real input.
+//   - tool-outcome sink's codemod check was missing completion-judge's
+//     `"status":"dry_run"` / `status: dry_run` negative guard. The codemod
+//     emitter always pairs `status:"dry_run"` with `dry_run:true`, so the gap
+//     never fired on real inputs; the unified predicate keeps the complete
+//     (completion-judge) negative-guard set.
+import { parse_json_or_nil } from "../types/coerce"
+pub import {
+  EditFailureReceipt,
+  EditMutationStatus,
+  EditOutcomeStatus,
+  PostEditCheck,
+  PostEditCheckStatus,
+  ToolEditOutcome,
+  edit_failure_receipt_from_value,
+} from "../types/edit-dispatch"
+import { run_command_header_specs } from "../types/run-dispatch"
+import { ToolResultClassificationCatalog } from "../types/tool-result-classification"
+pub import { agent_event_raw_output_text } from "./agent-event-output"
+
+const _catalog: ToolResultClassificationCatalog = schema_expect(
+  bundled_tool_result_classification(),
+  schema_of(ToolResultClassificationCatalog),
+)
+
+fn normalized_configured_fragments(values: list) -> list<string> {
+  let out: list<string> = []
+  for value in values ?? [] {
+    const text = configured_text_fragment(value).trim()
+    if text && !out.contains(text) {
+      out = out + [text]
+    }
+  }
+  return out
+}
+
+fn catalog_generic_edit_rejection_markers(catalog: dict) -> list<string> {
+  const spec = catalog?.edit_rejection ?? {}
+  guard type_of(spec) == "dict" else {
+    return []
+  }
+  const markers = spec?.generic_markers ?? []
+  guard type_of(markers) == "list" else {
+    return []
+  }
+  return normalized_configured_fragments(markers)
+}
+
+/**
+ * Validate catalog placement rules that keep runtime classification semantic.
+ *
+ * Generic edit-rejection markers prove only that an edit did not apply. They
+ * must not appear in class-specific literal buckets, and class-specific regex
+ * patterns must not match them, otherwise a category marker silently becomes
+ * semantic-class authority again.
+ */
+pub fn tool_result_classification_catalog_invariant_errors_for(catalog: dict) -> list<dict> {
+  let errors: list<dict> = []
+  const generic_markers = catalog_generic_edit_rejection_markers(catalog)
+  guard len(generic_markers) > 0 else {
+    return errors
+  }
+  const classes = catalog?.edit_rejection_classes ?? []
+  guard type_of(classes) == "list" else {
+    return errors
+  }
+  for spec in classes {
+    const class_name = to_string(spec?.class ?? "other").trim()
+    for marker in spec?.markers ?? [] {
+      const marker_text = configured_text_fragment(marker).trim()
+      if marker_text && generic_markers.contains(marker_text) {
+        errors = errors
+          + [
+            {
+              rule: "generic_edit_rejection_marker_not_class_specific",
+              section: "edit_rejection_classes",
+              class: class_name,
+              field: "markers",
+              value: marker_text,
+              generic_marker: marker_text,
+            },
+          ]
+      }
+    }
+    for pattern in spec?.patterns ?? [] {
+      const pattern_text = to_string(pattern ?? "").trim()
+      if !pattern_text {
+        continue
+      }
+      for generic_marker in generic_markers {
+        if regex_match(pattern_text, generic_marker, "i") != nil {
+          errors = errors
+            + [
+              {
+                rule: "generic_edit_rejection_marker_not_class_specific",
+                section: "edit_rejection_classes",
+                class: class_name,
+                field: "patterns",
+                value: pattern_text,
+                generic_marker: generic_marker,
+              },
+            ]
+        }
+      }
+    }
+  }
+  return errors
+}
+
+/** Validate the bundled tool-result classification catalog. */
+pub fn tool_result_classification_catalog_invariant_errors(harness: Harness) -> list<dict> {
+  return tool_result_classification_catalog_invariant_errors_for(_catalog)
+}
+
+/** Collapse superficial whitespace while preserving shell text. */
+pub fn tool_command_normalize(command: string) -> string {
+  return regex_replace(r"\s+", " ", to_string(command ?? "").trim())
+}
+
+fn tool_command_words(command: string) -> list<string> {
+  let words: list<string> = []
+  for raw_token in tool_command_normalize(command).split(" ") {
+    const token = to_string(raw_token ?? "").trim()
+    if token {
+      words = words + [token]
+    }
+  }
+  return words
+}
+
+fn tool_command_is_assignment_token(token: string) -> bool {
+  return regex_match(r"^[A-Za-z_][A-Za-z0-9_]*=", to_string(token ?? "")) != nil
+}
+
+fn command_token_at(tokens: list<string>, index: int) -> string {
+  return to_string(tokens[index] ?? "").trim()
+}
+
+fn command_token_matches(tokens: list<string>, index: int, expected: string) -> bool {
+  return command_token_at(tokens, index).lower() == to_string(expected ?? "").trim().lower()
+}
+
+fn command_sequence_matches(tokens: list<string>, index: int, sequence: list) -> bool {
+  if type_of(sequence) != "list" || len(sequence) == 0 {
+    return false
+  }
+  let offset = 0
+  for expected in sequence {
+    if !command_token_matches(tokens, index + offset, to_string(expected ?? "")) {
+      return false
+    }
+    offset = offset + 1
+  }
+  return true
+}
+
+fn command_group_invocation_at(group: dict, tokens: list<string>, index: int) -> bool {
+  for invocation in group?.invocations ?? [] {
+    if command_sequence_matches(tokens, index, invocation ?? []) {
+      return true
+    }
+  }
+  return false
+}
+
+fn command_wrapper_option_takes_value(wrapper: dict, token: string) -> bool {
+  const value = to_string(token ?? "").trim().lower()
+  for option in wrapper?.options_with_values ?? [] {
+    if value == to_string(option ?? "").trim().lower() {
+      return true
+    }
+  }
+  return false
+}
+
+fn tool_command_matching_group(harness: Harness, command: string) -> dict {
+  const tokens = tool_command_words(command)
+  let index = 0
+  while index < len(tokens) && tool_command_is_assignment_token(tokens[index] ?? "") {
+    index = index + 1
+  }
+  if to_string(tokens[index] ?? "").trim().lower() == "env" {
+    index = index + 1
+    while index < len(tokens) && tool_command_is_assignment_token(tokens[index] ?? "") {
+      index = index + 1
+    }
+  }
+  for group in _catalog.command_verification.command_groups {
+    if type_of(group) != "dict" {
+      continue
+    }
+    const group_dict = group ?? {}
+    if command_group_invocation_at(group_dict, tokens, index) {
+      return group_dict
+    }
+    for wrapper in group_dict?.wrappers ?? [] {
+      if type_of(wrapper) != "dict" {
+        continue
+      }
+      const wrapper_dict = wrapper ?? {}
+      const prefix = wrapper_dict?.prefix ?? []
+      if !command_sequence_matches(tokens, index, prefix) {
+        continue
+      }
+      let cursor = index + len(prefix)
+      while cursor < len(tokens) {
+        const token = command_token_at(tokens, cursor)
+        if command_group_invocation_at(group_dict, tokens, cursor) {
+          return group_dict
+        }
+        if token.starts_with("--") {
+          if command_wrapper_option_takes_value(wrapper_dict, token) {
+            cursor = cursor + 2
+            continue
+          }
+          cursor = cursor + 1
+          continue
+        }
+        break
+      }
+    }
+  }
+  return {}
+}
+
+/** Whether argv matches a verifier invocation or wrapper in the shared command registry. */
+pub fn tool_command_has_verifier_invocation(harness: Harness, command: string) -> bool {
+  return len(keys(tool_command_matching_group(harness, command))) > 0
+}
+
+fn tool_command_output_modifier_token(token: string, group: dict) -> bool {
+  const value = to_string(token ?? "").trim()
+  for flag in group?.output_modifier_flags ?? [] {
+    if value == to_string(flag ?? "").trim() {
+      return true
+    }
+  }
+  for pattern in group?.output_modifier_patterns ?? [] {
+    if len(regex_match(to_string(pattern ?? ""), value) ?? []) > 0 {
+      return true
+    }
+  }
+  return false
+}
+
+fn tool_command_strip_output_modifiers(harness: Harness, command: string) -> string {
+  const normalized = tool_command_normalize(command)
+  if !normalized {
+    return normalized
+  }
+  let stripped_segments: list = []
+  for raw_segment in (regex_replace(r"\s*&&\s*", "\n&& ", normalized)
+    |> { value -> regex_replace(r"\s*;\s*", "\n; ", value) }
+    |> { value -> value.split("\n") }) {
+    const segment = to_string(raw_segment ?? "").trim()
+    if !segment {
+      continue
+    }
+    let separator = ""
+    let command_segment = segment
+    if command_segment.starts_with("&& ") || command_segment.starts_with("; ") {
+      separator = command_segment[0:2].trim()
+      command_segment = command_segment[2:].trim()
+    }
+    const command_group = tool_command_matching_group(harness, command_segment)
+    if len(keys(command_group)) == 0 {
+      stripped_segments = stripped_segments + [segment]
+      continue
+    }
+    let kept: list = []
+    for token in tool_command_words(command_segment) {
+      if !tool_command_output_modifier_token(token, command_group) {
+        kept = kept + [token]
+      }
+    }
+    const stripped = tool_command_normalize(join(kept, " "))
+    const rendered = if separator {
+      "${separator} ${stripped}"
+    } else {
+      stripped
+    }
+    stripped_segments = stripped_segments + [rendered]
+  }
+  return tool_command_normalize(join(stripped_segments, " "))
+}
+
+fn tool_command_verification_key(harness: Harness, command: string) -> string {
+  return tool_command_strip_output_modifiers(harness, command)
+}
+
+fn tool_command_last_shell_segment(command: string) -> string {
+  let segmented = tool_command_normalize(command)
+  segmented = regex_replace(r"\s*&&\s*", "\n", segmented)
+  segmented = regex_replace(r"\s*;\s*", "\n", segmented)
+  let last = ""
+  for raw_segment in segmented.split("\n") {
+    const segment = to_string(raw_segment ?? "").trim()
+    if segment {
+      last = segment
+    }
+  }
+  return last
+}
+
+/**
+ * Return true when `candidate` is the declared verifier, or a shell command whose
+ * final `&&` / `;` segment is the declared verifier, allowing only benign
+ * presentation flags such as pytest `-q`. Selection-changing variants (`-k`,
+ * different paths, `--collect-only`, etc.) intentionally remain non-matches.
+ */
+pub fn tool_command_satisfies_declared(
+  harness: Harness,
+  candidate: string,
+  declared: string,
+) -> bool {
+  const command = tool_command_normalize(candidate)
+  const verifier = tool_command_normalize(declared)
+  if !verifier {
+    return true
+  }
+  if !command {
+    return false
+  }
+  const command_key = tool_command_verification_key(harness, command)
+  const verifier_key = tool_command_verification_key(harness, verifier)
+  if command_key == verifier_key {
+    return true
+  }
+  const last_segment = tool_command_last_shell_segment(command)
+  return last_segment != command
+    && tool_command_verification_key(harness, last_segment) == verifier_key
+}
+
+/**
+ * Parse the normalized command-result header emitted by host/output.harn.
+ *
+ * This is the typed SSoT for the two wire-compatible families that still appear
+ * in live transcripts and tests:
+ *   - `Command succeeded (exit 0): pytest -q` (current verifier-visible shape)
+ *   - `Command succeeded: pytest -q` (legacy/current compact fixture shape)
+ *
+ * The parser scans all lines so wrapped bodies like `[result of run]\nCommand
+ * succeeded ...\n[end of run result]` do not force each consumer to reimplement
+ * envelope skipping. A missing header returns empty fields instead of throwing.
+ */
+pub fn tool_result_command_header(text: string) -> dict {
+  const body = to_string(text ?? "")
+  const specs = run_command_header_specs().filter({ spec -> body.contains(spec.prefix) })
+  if len(specs) == 0 {
+    return {status: "", prefix: "", command: "", line: "", exit_code: "", has_exit_code: false}
+  }
+  for raw_line in body.split("\n") {
+    const trimmed = raw_line.trim()
+    for spec in specs {
+      const prefix = spec.prefix
+      guard trimmed.starts_with(prefix) else {
+        continue
+      }
+      let rest = trimmed[len(prefix):].trim()
+      let exit_code = ""
+      let has_exit_code = false
+      if rest.starts_with("(exit ") {
+        const close = rest.index_of(")")
+        if close != nil && close >= 0 {
+          exit_code = rest[len("(exit "):close].trim()
+          has_exit_code = true
+          rest = rest[close + 1:].trim()
+        }
+      }
+      let command = ""
+      if rest.starts_with(":") {
+        command = rest[1:].trim()
+      }
+      return {
+        status: spec.status,
+        prefix: prefix,
+        command: command,
+        line: trimmed,
+        exit_code: exit_code,
+        has_exit_code: has_exit_code,
+      }
+    }
+  }
+  return {status: "", prefix: "", command: "", line: "", exit_code: "", has_exit_code: false}
+}
+
+/** Return only the normalized command-result status, or "" when absent. */
+pub fn tool_result_command_status(text: string) -> string {
+  return to_string(tool_result_command_header(text)?.status ?? "").trim().lower()
+}
+
+/**
+ * True when a normalized command-result status denotes a genuine command
+ * FAILURE, as opposed to a success, a still-running background command, or an
+ * absent header. This is the single typed notion of "this command's own status
+ * is a failure" so readers never re-derive it from prose. `running` is in
+ * flight, not a failure; `""` means no typed header at all (ABSTAIN, never a
+ * fail). Every other parsed status (`failed`, `timed_out`, `spawn_failed`,
+ * `blocked`, `killed`, `cancelled`) is a non-success terminal outcome.
+ */
+pub fn tool_result_command_status_is_failure(status: string) -> bool {
+  const normalized = to_string(status ?? "").trim().lower()
+  guard normalized else {
+    return false
+  }
+  return normalized != "succeeded" && normalized != "running"
+}
+
+/**
+ * Some host-owned tools return protocol-level ok with an in-band textual
+ * error. Treat those as write failures so completion gating and repair stages
+ * do not loop on them. Case-insensitive over the canonical failure prefixes /
+ * envelope. The caller is expected to pass the already-extracted result body.
+ *
+ * The "No ..." clause is ENUMERATED to the genuine host-tool error strings
+ * (`no such ...`, scaffold's `No matching template`, edit's `no edits were
+ * applied`, the tool-parse `No valid tool ...`). A bare `starts_with("no ")`
+ * (the previous form) swept in the many BENIGN "No ..." results host tools emit
+ * — `No matches found` / `No files matched` (a successful empty search), `No
+ * diagnostics available`, `No symbol outline for ...`, `No files import ...`,
+ * `No changes ...` — and misclassified them as failures. That fed every
+ * downstream consumer of this SSoT (completion gate, tool-outcome sink,
+ * futile-retry guard, learned-card feedback) a phantom failure on routine search/
+ * status output, manufacturing spurious repair / no-progress signals.
+ */
+pub fn tool_result_is_textual_failure(harness: Harness, text: string) -> bool {
+  const lower = (text ?? "").trim().lower()
+  guard lower else {
+    return false
+  }
+  for prefix in _catalog.textual_failure.prefixes {
+    const prefix_text = configured_text_fragment(prefix)
+    if prefix_text.trim() && lower.starts_with(prefix_text) {
+      return true
+    }
+  }
+  for marker in _catalog.textual_failure.markers {
+    const marker_text = configured_text_fragment(marker)
+    if marker_text.trim() && lower.contains(marker_text) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * PROVIDER-FAULT empty-arguments class (its own category, distinct from
+ * textual failures): harn >= the #3224 release stamps a machine-readable
+ * `cause` on the dispatch envelope AND the inner `invalid_arguments` result
+ * when a tool call's arguments arrived EMPTY (`{}`/null) at the provider
+ * boundary:
+ *
+ *   * `empty_arguments_truncated` — finish_reason=length cut the arguments
+ *     off mid-emit (the model authored content; the output cap ate it).
+ *   * `empty_arguments_dropped`   — a provider/template fault dropped the
+ *     authored arguments on a clean stop.
+ *
+ * Both are PROVIDER faults, not model tool-use mistakes — re-issuing the
+ * call is the model doing the right thing — so thrash/no-progress accounting
+ * must not score them as model failures the way ordinary textual failures
+ * are scored. The active token list is catalog-owned; the inline fallback is
+ * only for catalog-unavailable bootstrap.
+ */
+pub fn tool_call_cause_is_provider_fault(harness: Harness, cause: string) -> bool {
+  const normalized = (cause ?? "").trim().lower()
+  for token in _catalog.provider_fault.cause_tokens {
+    if normalized == to_string(token ?? "").trim().lower() {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Classify a tool result as the provider-fault empty-arguments class.
+ * Prefers the machine-readable `cause` when the caller's envelope shape
+ * carries one; falls back to matching the cause tokens (the inner result
+ * serializes `"cause":"empty_arguments_*"` into rendered bodies) or the
+ * cause-named feedback wording ("arrived with EMPTY arguments") for callers
+ * that only have the rendered text. Older harn binaries (pre-#3224) emit
+ * neither signal — there this returns false and the legacy
+ * "missing required parameter" prefix keeps classifying those results as
+ * plain textual failures, so behavior on old binaries is unchanged.
+ */
+pub fn tool_result_is_provider_fault(harness: Harness, cause: string, text: string) -> bool {
+  if tool_call_cause_is_provider_fault(harness, cause) {
+    return true
+  }
+  const lower = (text ?? "").trim().lower()
+  return configured_marker_matches(lower, _catalog.provider_fault.text_markers)
+}
+
+/**
+ * Return true when a `run_codemod` result body indicates the rewrite was
+ * actually applied (not a dry-run preview and not an in-band failure).
+ * Mirrors the codemod emitter's catalog-owned `status` / `dry_run` / rewrite
+ * vocabulary. Callers gate this on `tool_name == "run_codemod"` themselves.
+ */
+pub fn tool_result_is_codemod_apply(harness: Harness, text: string) -> bool {
+  const normalized = (text ?? "").trim().lower()
+  if !normalized || tool_result_is_textual_failure(harness, text) {
+    return false
+  }
+  if configured_marker_matches(normalized, _catalog.codemod_apply.dry_run_markers) {
+    return false
+  }
+  return configured_marker_matches(normalized, _catalog.codemod_apply.applied_markers)
+}
+
+fn configured_text_fragment(value: any) -> string {
+  return to_string(value ?? "").lower()
+}
+
+fn configured_marker_matches(lower_text: string, markers: list) -> bool {
+  const lower = (lower_text ?? "").trim().lower()
+  guard lower else {
+    return false
+  }
+  for marker in markers ?? [] {
+    const marker_text = configured_text_fragment(marker)
+    if marker_text.trim() && lower.contains(marker_text) {
+      return true
+    }
+  }
+  return false
+}
+
+fn configured_markers_all_match(lower_text: string, markers: list) -> bool {
+  const lower = (lower_text ?? "").lower()
+  guard lower && type_of(markers) == "list" && len(markers) > 0 else {
+    return false
+  }
+  for marker in markers {
+    const marker_text = configured_text_fragment(marker)
+    if !marker_text.trim() || !lower.contains(marker_text) {
+      return false
+    }
+  }
+  return true
+}
+
+fn dispatch_rejection_error_kind(harness: Harness, value: any) -> string {
+  const error = to_string(value?.error ?? "").trim().lower()
+  guard error else {
+    return ""
+  }
+  for error_kind in _catalog.dispatch_rejection.error_kinds {
+    const kind = to_string(error_kind ?? "").trim().lower()
+    if error == kind {
+      return kind
+    }
+  }
+  return ""
+}
+
+fn tool_result_dispatch_error_kind_from_record(harness: Harness, record: dict) -> string {
+  for candidate in [record?.raw_output, record?.result, record?.audit, record] {
+    if type_of(candidate) != "dict" {
+      continue
+    }
+    const kind = dispatch_rejection_error_kind(harness, candidate)
+    if kind {
+      return kind
+    }
+  }
+  return ""
+}
+
+/**
+ * True when a result body carries a serialized DISPATCH-LEVEL rejection: an
+ * inner `error: "<kind>"` field naming one of harn's configured dispatch
+ * rejection kinds. Legacy rendered text goes through JSON parsing first, then
+ * a catalog-driven exact field/value fallback for Harn dict stringification.
+ * Plain prose that merely mentions a configured kind never classifies.
+ */
+pub fn tool_result_is_dispatch_rejection(harness: Harness, text: string) -> bool {
+  const raw = (text ?? "").trim()
+  const parsed_kind = dispatch_rejection_error_kind(harness, parse_json_or_nil(raw) ?? {})
+  if parsed_kind {
+    return true
+  }
+  const lower = raw.lower()
+  guard lower.contains("error") else {
+    return false
+  }
+  for error_kind in _catalog.dispatch_rejection.error_kinds {
+    const kind_token = to_string(error_kind ?? "").trim().lower()
+    if !kind_token {
+      continue
+    }
+    if lower.contains("\"error\":\"${kind_token}\"")
+      || lower.contains("\"error\": \"${kind_token}\"")
+      || lower.contains("error: ${kind_token}") {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Return true when an edit/scaffold result was rejected by the EDIT TOOL ITSELF
+ * — an anchor/range that could not be resolved, an ambiguous or missing anchor,
+ * a malformed/parse-rejected call, a content-guard rollback, the explicit
+ * `[Edit rejected]` banner, the `[No-op edit]` zero-byte-delta correction
+ * (#2239: a byte-identical write is a tool-side correction of a model
+ * intent/payload mismatch, not a landed repair), or a dispatch-level
+ * `invalid_arguments` / `permission_denied` rejection (the call never reached
+ * the tool at all). This is a TOOL-SIDE fault, distinct from the model
+ * authoring a semantically-wrong-but-APPLIED edit: the model's intended change
+ * never reached the file, so a repair-budget / thrash accounting must NOT score
+ * the turn as a model repair attempt (kotlin-workflow t1: the model had
+ * correctly diagnosed the bug; its fix was eaten by an edit-tool rejection, yet
+ * each rejection counted toward the hard cap; c-test t5 (#2245): an
+ * `{"error":"invalid_arguments"}` rejection consumed a hard-cap turn the same
+ * way).
+ *
+ * Conservative: keyed on the edit tool's own rejection vocabulary plus the
+ * dispatch emitter's machine error-kind shape, not on the generic `error:`
+ * prefix, so an applied edit that merely echoes an error string is never
+ * mislabeled a rejection.
+ */
+pub fn tool_result_is_edit_tool_rejection(
+  harness: Harness,
+  tool_name: string,
+  kind: string,
+  text: string,
+) -> bool {
+  const normalized_tool = (tool_name ?? "").trim().lower()
+  const normalized_kind = (kind ?? "").trim().lower()
+  const is_edit = normalized_tool == "edit"
+    || normalized_tool == "scaffold"
+    || normalized_kind == "edit"
+  guard is_edit else {
+    return false
+  }
+  const lower = (text ?? "").trim().lower()
+  guard lower else {
+    return false
+  }
+  if tool_result_is_dispatch_rejection(harness, lower) {
+    return true
+  }
+  return edit_rejection_class_from_text(harness, text) != "none"
+    || edit_rejection_generic_marker_matches(harness, text)
+}
+
+pub fn tool_result_edit_failure_receipt_schema(harness: Harness) -> string {
+  return _catalog.edit_failure_receipt.schema
+}
+
+pub fn tool_result_edit_failure_receipt_prefix(harness: Harness) -> string {
+  for prefix in _catalog.edit_failure_receipt.prefixes {
+    const prefix_text = to_string(prefix ?? "").trim()
+    if prefix_text {
+      return prefix_text
+    }
+  }
+  return "Edit failure receipt:"
+}
+
+fn string_list_contains(values: any, needle: string) -> bool {
+  const normalized = to_string(needle ?? "").trim()
+  guard normalized else {
+    return false
+  }
+  for value in values ?? [] {
+    if to_string(value ?? "").trim() == normalized {
+      return true
+    }
+  }
+  return false
+}
+
+fn strip_configured_receipt_trailing_markers(harness: Harness, raw: string) -> string {
+  let stripped = raw
+  for marker in _catalog.edit_failure_receipt.trailing_markers {
+    const marker_text = to_string(marker ?? "").trim()
+    if marker_text && stripped.contains(marker_text) {
+      stripped = split(stripped, marker_text)[0] ?? stripped
+    }
+  }
+  return stripped.trim()
+}
+
+pub fn tool_result_edit_failure_receipt_from_text(
+  harness: Harness,
+  text: string,
+) -> EditFailureReceipt? {
+  const schema = _catalog.edit_failure_receipt.schema
+  for line in split(text ?? "", "\n") {
+    const trimmed = trim(line)
+    for prefix in _catalog.edit_failure_receipt.prefixes {
+      const prefix_text = to_string(prefix ?? "").trim()
+      if !prefix_text || !trimmed.starts_with(prefix_text) {
+        continue
+      }
+      const raw = strip_configured_receipt_trailing_markers(harness, trimmed[len(prefix_text):])
+      const parsed = parse_json_or_nil(raw) ?? {}
+      if type_of(parsed) == "dict" && parsed?.schema == schema {
+        return edit_failure_receipt_from_value(parsed, schema)
+      }
+    }
+  }
+  return nil
+}
+
+fn edit_rejection_class_from_receipt(harness: Harness, receipt: EditFailureReceipt?) -> string {
+  guard receipt != nil && receipt.schema == _catalog.edit_failure_receipt.schema else {
+    return "none"
+  }
+  const rejection_class = receipt.rejection_class.trim()
+  if rejection_class != "none" && edit_rejection_class_is_valid(harness, rejection_class) {
+    return rejection_class
+  }
+  const phase = receipt.phase.trim()
+  const reason_code = receipt.reason_code.trim()
+  const detector = receipt.detector.trim()
+  for spec in _catalog.edit_failure_receipt_classes {
+    if string_list_contains(spec?.phases ?? [], phase)
+      || string_list_contains(spec?.reason_codes ?? [], reason_code)
+      || string_list_contains(spec?.detectors ?? [], detector) {
+      return to_string(spec?.class ?? "other")
+    }
+  }
+  return "other"
+}
+
+fn edit_rejection_class_from_lower(harness: Harness, lower: string) -> string {
+  let best_class = ""
+  let best_score = 0
+  for spec in _catalog.edit_rejection_classes {
+    for pattern in spec.patterns ?? [] {
+      const pattern_text = to_string(pattern ?? "").trim()
+      if pattern_text && regex_match(pattern_text, lower, "i") != nil {
+        const score = len(pattern_text)
+        if score > best_score {
+          best_class = to_string(spec.class ?? "other")
+          best_score = score
+        }
+      }
+    }
+    for marker in spec.markers ?? [] {
+      const marker_text = configured_text_fragment(marker)
+      if marker_text.trim() && lower.contains(marker_text) {
+        const score = len(marker_text)
+        if score > best_score {
+          best_class = to_string(spec.class ?? "other")
+          best_score = score
+        }
+      }
+    }
+  }
+  if best_class {
+    return best_class
+  }
+  return "none"
+}
+
+fn edit_rejection_class_from_text(harness: Harness, text: string) -> string {
+  const receipt_class = edit_rejection_class_from_receipt(
+    harness,
+    tool_result_edit_failure_receipt_from_text(harness, text),
+  )
+  if receipt_class != "none" {
+    return receipt_class
+  }
+  return edit_rejection_class_from_lower(harness, (text ?? "").trim().lower())
+}
+
+fn edit_rejection_generic_marker_matches(harness: Harness, text: string) -> bool {
+  return configured_marker_matches(
+    (text ?? "").trim().lower(),
+    _catalog.edit_rejection.generic_markers,
+  )
+}
+
+fn edit_rejection_class_is_valid(harness: Harness, value: string) -> bool {
+  const normalized = to_string(value ?? "").trim()
+  if ["none", "other"].contains(normalized) {
+    return true
+  }
+  for spec in _catalog.edit_rejection_classes {
+    if normalized == to_string(spec.class ?? "") {
+      return true
+    }
+  }
+  return false
+}
+
+/** Classify an edit-tool rejection without forcing policy code to re-parse prose. */
+pub fn tool_result_edit_rejection_class(
+  harness: Harness,
+  tool_name: string,
+  kind: string,
+  text: string,
+) -> string {
+  if !tool_result_is_edit_tool_rejection(harness, tool_name, kind, text) {
+    return "none"
+  }
+  const classified = edit_rejection_class_from_text(harness, text)
+  if classified != "none" {
+    return classified
+  }
+  if edit_rejection_generic_marker_matches(harness, text) {
+    return "other"
+  }
+  return "other"
+}
+
+fn tool_result_is_edit_like(tool_name: string, kind: string) -> bool {
+  const normalized_tool = (tool_name ?? "").trim().lower()
+  const normalized_kind = (kind ?? "").trim().lower()
+  return normalized_tool == "edit"
+    || normalized_tool == "scaffold"
+    || normalized_kind == "edit"
+}
+
+fn edit_apply_prefix(harness: Harness, text: string) -> bool {
+  const first_line = to_string((text ?? "").trim().split("\n")[0] ?? "").trim().lower()
+  for marker in _catalog.edit_apply.first_line_markers {
+    const marker_text = configured_text_fragment(marker)
+    if marker_text.trim() && first_line.starts_with(marker_text) {
+      return true
+    }
+  }
+  for prefix in _catalog.edit_apply.first_line_prefixes {
+    const prefix_text = configured_text_fragment(prefix)
+    if prefix_text.trim() && first_line.starts_with(prefix_text) {
+      return true
+    }
+  }
+  return false
+}
+
+/** True when post-edit diagnostics are blocking and require repair before verify. */
+pub fn tool_result_has_blocking_post_edit_diagnostics(harness: Harness, text: string) -> bool {
+  const lower = (text ?? "").lower()
+  return configured_markers_all_match(lower, _catalog.post_edit_check.blocking_markers)
+}
+
+/**
+ * True when a result body carries the post-edit diagnostics render header
+ * (`## Diagnostics (N errors, via <provenance>)`) that the edit dispatcher appends
+ * when a checker located real errors, for ANY tier (semantic or syntactic). This
+ * is broader than the blocking predicate above — it recognizes the header even
+ * when a syntactic tier omits the "fix these errors" close. Keeping the header
+ * string in one place means a wording change in the emitter cannot silently
+ * desync a consumer that only needs "did an authoritative checker card errors?".
+ */
+pub fn tool_result_carries_post_edit_diagnostics(harness: Harness, text: string) -> bool {
+  const lower = (text ?? "").lower()
+  return configured_markers_all_match(lower, _catalog.post_edit_check.diagnostic_markers)
+}
+
+/** Classify the post-edit check channel independently from mutation application. */
+pub fn tool_result_post_edit_check_status(harness: Harness, text: string) -> string {
+  const lower = (text ?? "").lower()
+  if tool_result_has_blocking_post_edit_diagnostics(harness, text) {
+    return "blocking"
+  }
+  if configured_marker_matches(lower, _catalog.post_edit_check.unchecked_markers) {
+    return "unchecked"
+  }
+  if configured_marker_matches(lower, _catalog.post_edit_check.advisory_markers) {
+    return "advisory"
+  }
+  return "ok"
+}
+
+fn post_edit_diff_sanity_advisory(harness: Harness, text: string) -> bool {
+  return configured_marker_matches(
+    (text ?? "").lower(),
+    _catalog.post_edit_check.diff_sanity_markers,
+  )
+}
+
+fn post_edit_check_status_is_valid(status: string) -> bool {
+  return contains(["none", "ok", "unchecked", "advisory", "blocking"], status)
+}
+
+/** Typed post-edit check record for consumers that should not parse prose. */
+pub fn tool_result_post_edit_check(harness: Harness, text: string) -> PostEditCheck {
+  const status = tool_result_post_edit_check_status(harness, text)
+  const diff_sanity = post_edit_diff_sanity_advisory(harness, text)
+  return {
+    schema: "burin.post_edit_check.v1",
+    status: status,
+    blocking_diagnostics: status == "blocking",
+    diff_sanity_advisory: diff_sanity,
+    needs_next_turn_before_verify: status == "blocking" || diff_sanity,
+  }
+}
+
+fn tool_result_embedded_post_edit_check(record: dict) -> dict {
+  if type_of(record?.post_edit_check) == "dict" {
+    return record.post_edit_check
+  }
+  if type_of(record?.edit_outcome?.post_edit_check) == "dict" {
+    return record.edit_outcome.post_edit_check
+  }
+  return {}
+}
+
+/**
+ * Prefer typed post-edit metadata on a result record, falling back to the legacy
+ * text classifier for historical transcripts and tests.
+ */
+pub fn tool_result_post_edit_check_from_record(
+  harness: Harness,
+  record: dict,
+  fallback_text: string = "",
+) -> PostEditCheck {
+  const embedded = tool_result_embedded_post_edit_check(record)
+  const status = to_string(embedded?.status ?? "").trim()
+  if (embedded?.schema == "burin.post_edit_check.v1" || post_edit_check_status_is_valid(status))
+    && post_edit_check_status_is_valid(status) {
+    const blocking = if embedded?.blocking_diagnostics != nil {
+      embedded.blocking_diagnostics
+    } else {
+      status == "blocking"
+    }
+    const diff_sanity = embedded?.diff_sanity_advisory ?? false
+    const needs_next_turn = if embedded?.needs_next_turn_before_verify != nil {
+      embedded.needs_next_turn_before_verify
+    } else {
+      status == "blocking" || diff_sanity
+    }
+    return {
+      schema: "burin.post_edit_check.v1",
+      status: status,
+      blocking_diagnostics: blocking,
+      diff_sanity_advisory: diff_sanity,
+      needs_next_turn_before_verify: needs_next_turn,
+    }
+  }
+  return tool_result_post_edit_check(harness, fallback_text)
+}
+
+pub fn tool_result_post_edit_check_status_from_record(
+  harness: Harness,
+  record: dict,
+  fallback_text: string = "",
+) -> string {
+  return tool_result_post_edit_check_from_record(harness, record, fallback_text).status
+}
+
+fn edit_mutation_status_is_valid(status: string) -> bool {
+  return ["none", "unknown", "not_applied", "applied"].contains(to_string(status ?? ""))
+}
+
+fn dispatch_rejection_class(harness: Harness, error_kind: string) -> string {
+  const normalized = to_string(error_kind ?? "").trim().lower()
+  guard normalized else {
+    return ""
+  }
+  for configured in _catalog.dispatch_rejection.error_kinds {
+    const kind = to_string(configured ?? "").trim().lower()
+    if kind && normalized == kind && edit_rejection_class_is_valid(harness, kind) {
+      return kind
+    }
+  }
+  return ""
+}
+
+fn tool_result_embedded_edit_outcome(record: dict) -> dict {
+  if type_of(record?.edit_outcome) == "dict" {
+    return record.edit_outcome
+  }
+  if type_of(record?.result?.edit_outcome) == "dict" {
+    return record.result.edit_outcome
+  }
+  if type_of(record?.raw_output?.edit_outcome) == "dict" {
+    return record.raw_output.edit_outcome
+  }
+  if type_of(record?.audit?.edit_outcome) == "dict" {
+    return record.audit.edit_outcome
+  }
+  return {}
+}
+
+/**
+ * Classify whether an edit-like tool result actually mutated the workspace,
+ * independent of protocol status and post-edit diagnostics. This is the F-037
+ * split: `status:"failed"` plus a body like `Applied 6 ops ...` means the
+ * mutation landed and any red state belongs to the separate post-edit check
+ * channel, not to the mutation channel.
+ */
+pub fn tool_result_edit_mutation_status(
+  harness: Harness,
+  tool_name: string,
+  kind: string,
+  text: string,
+) -> string {
+  if !tool_result_is_edit_like(tool_name, kind) {
+    return "none"
+  }
+  const body = to_string(text ?? "").trim()
+  if !body {
+    return "unknown"
+  }
+  if edit_apply_prefix(harness, body) {
+    return "applied"
+  }
+  if tool_result_is_edit_tool_rejection(harness, tool_name, kind, body)
+    || tool_result_is_provider_fault(harness, "", body)
+    || tool_result_is_dispatch_rejection(harness, body)
+    || tool_result_is_textual_failure(harness, body) {
+    return "not_applied"
+  }
+  return "unknown"
+}
+
+fn tool_result_edit_status(mutation_status: string, post_edit_check_status: string) -> string {
+  if mutation_status == "none" {
+    return "none"
+  }
+  if mutation_status == "not_applied" {
+    return "rejected_not_applied"
+  }
+  if mutation_status == "applied" && post_edit_check_status == "blocking" {
+    return "applied_still_failing"
+  }
+  if mutation_status == "applied" {
+    return "applied_clean"
+  }
+  return "unknown"
+}
+
+/** Build the canonical edit-outcome contract from producer-supplied facts. */
+pub fn tool_edit_outcome_from_facts(
+  mutation_status: EditMutationStatus,
+  rejection_class: string,
+  post_edit_check: PostEditCheck,
+) -> ToolEditOutcome {
+  return {
+    schema: "burin.tool_edit_outcome.v1",
+    edit_status: tool_result_edit_status(mutation_status, post_edit_check.status),
+    mutation_status: mutation_status,
+    rejection_class: mutation_status == "applied" ? "none" : rejection_class,
+    post_edit_check_status: post_edit_check.status,
+    post_edit_check: post_edit_check,
+  }
+}
+
+/** Structured edit outcome split for consumers that still receive text bodies. */
+pub fn tool_result_edit_outcome(
+  harness: Harness,
+  tool_name: string,
+  kind: string,
+  text: string,
+) -> ToolEditOutcome {
+  const mutation_status = tool_result_edit_mutation_status(harness, tool_name, kind, text)
+  const post_edit_check = if mutation_status == "applied" {
+    tool_result_post_edit_check(harness, text)
+  } else {
+    {
+      schema: "burin.post_edit_check.v1",
+      status: "none",
+      blocking_diagnostics: false,
+      diff_sanity_advisory: false,
+      needs_next_turn_before_verify: false,
+    }
+  }
+  return tool_edit_outcome_from_facts(
+    mutation_status,
+    tool_result_edit_rejection_class(harness, tool_name, kind, text),
+    post_edit_check,
+  )
+}
+
+/** Prefer first-class edit outcome metadata, falling back to legacy text classifiers. */
+pub fn tool_result_edit_outcome_from_record(
+  harness: Harness,
+  tool_name: string,
+  kind: string,
+  record: dict,
+  fallback_text: string = "",
+) -> ToolEditOutcome {
+  const fallback = tool_result_edit_outcome(harness, tool_name, kind, fallback_text)
+  const embedded = tool_result_embedded_edit_outcome(record)
+  const dispatch_error_kind = tool_result_dispatch_error_kind_from_record(harness, record)
+  const embedded_status = to_string(embedded?.mutation_status ?? "")
+  const mutation_status = if edit_mutation_status_is_valid(embedded_status) {
+    embedded_status
+  } else if dispatch_error_kind {
+    "not_applied"
+  } else {
+    fallback.mutation_status
+  }
+  const embedded_class = to_string(embedded?.rejection_class ?? "").trim()
+  const dispatch_class = dispatch_rejection_class(harness, dispatch_error_kind)
+  const rejection_class = if mutation_status == "applied" {
+    "none"
+  } else if embedded_class && embedded_class != "none"
+    && edit_rejection_class_is_valid(harness, embedded_class) {
+    embedded_class
+  } else if dispatch_class {
+    dispatch_class
+  } else if embedded_class && embedded_class != "none"
+    && fallback.rejection_class
+      == "none" {
+    "other"
+  } else {
+    fallback.rejection_class
+  }
+  const post_edit_check = tool_result_post_edit_check_from_record(harness, record, fallback_text)
+  return tool_edit_outcome_from_facts(mutation_status, rejection_class, post_edit_check)
+}
+
+/**
+ * Return true when a completed tool result is a *successful workspace write*:
+ * an `edit`/`scaffold` (by tool name or `edit` kind) whose body names an
+ * applied mutation, a first-class `delete` whose body confirms deletion, or an
+ * applying (non-dry-run) `run_codemod`. Pure over the already-extracted
+ * `(tool_name, kind, text)` triple; callers must keep post-edit diagnostics in
+ * a separate channel instead of overriding the landed mutation with the
+ * protocol status.
+ */
+pub fn tool_result_is_successful_write(
+  harness: Harness,
+  tool_name: string,
+  kind: string,
+  text: string,
+) -> bool {
+  const normalized_tool = (tool_name ?? "").trim().lower()
+  const normalized_kind = (kind ?? "").trim().lower()
+  const body = to_string(text ?? "").trim()
+  if SEMANTIC_WRITE_TOOL_NAMES.contains(normalized_tool) {
+    // Harn's transcript serializer renders the producer dict as `{applied:
+    // true, status: applied, ...}`. Require both facts so a dry run, partial
+    // write, or failure cannot become authorship merely by mentioning a path.
+    const lower = body.lower()
+    return regex_match(r"(?:^|[,\s{])applied:\s*true(?:[,\s}]|$)", lower) != nil
+      && regex_match(r"(?:^|[,\s{])status:\s*applied(?:[,\s}]|$)", lower) != nil
+  }
+  if normalized_tool == "run_codemod" {
+    return tool_result_is_codemod_apply(harness, body)
+  }
+  if normalized_tool == "delete" || normalized_kind == "delete" {
+    return edit_apply_prefix(harness, body) && !tool_result_is_textual_failure(harness, body)
+  }
+  if tool_result_is_edit_like(normalized_tool, normalized_kind) {
+    return tool_result_edit_mutation_status(harness, normalized_tool, normalized_kind, body)
+      == "applied"
+  }
+  return false
+}

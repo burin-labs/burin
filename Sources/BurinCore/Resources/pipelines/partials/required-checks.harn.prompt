@@ -1,0 +1,4 @@
+Required checks: this run is finished only when every one of these commands passes. Burin checks each one when you stop and refuses the stop while one fails. While you edit, run only the narrowest test that covers your change. After your last edit, run each of these once yourself, exactly as written, from the project root. A passing run on exactly the files you stop with counts at your stop; after any later edit, Burin runs the check again:
+{{ for command in required_checks }}
+- `{{ command }}`
+{{ end }}

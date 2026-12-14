@@ -1,0 +1,17 @@
+{
+  "provider": "github",
+  "kind": "pull_request",
+  "metadata": {
+    "action": "synchronize",
+    "approvals": "1",
+    "head_ref": "octocat/feature-branch",
+    "head_sha": "deadbeefcafef00d",
+    "merge_state": "clean",
+    "merge_strategy": "squash",
+    "pr_number": "1010",
+    "repo": "burin-labs/harn",
+    "review_decision": "APPROVED"
+  },
+  "estimated_cost_usd": 0.0,
+  "estimated_tokens": 0
+}

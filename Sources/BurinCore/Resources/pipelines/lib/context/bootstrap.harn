@@ -1,0 +1,1128 @@
+import { agent_emit_event } from "std/agent/state"
+import { estimate_text_tokens } from "std/llm/budget"
+// lib/context/bootstrap.harn — always-on context for the unified agent loop.
+//
+// Replaces the old lane-shaped pre-composition with one cheap,
+// model-readable orientation block:
+//
+//   - Project root path.
+//   - Workspace outline (Aider-style: path + line count + first-non-empty
+//     line of each tracked file, sized by the Workspace Outline ceiling
+//     the context budget ladder advertises).
+//   - Optional structural repo map for multi-file lanes (PageRank-ranked
+//     functions/types from harn-hostlib, capped below the live-file budget).
+//   - Recent-activity headers (last N edited files via the code index
+//     change stream, with the same first-non-empty-line summary).
+//   - Active skill short cards (placeholder empty list until #143 lands;
+//     B2 wires this in via `lib/host/adapter.skill_registry_from_host`).
+//   - USER_PROFILE.md three-layer overlay (user-global ⊕ project ⊕ cwd).
+//   - Project rules (AGENTS.md / CLAUDE.md / .cursorrules /
+//     .burin/rules.md / .cursor/rules/*.mdc), tail-truncated to the
+//     advertised Project Rules budget-ladder ceiling (#2120).
+//   - Durable memories and human hypotheses read from Harn session-store JSONL.
+//   - Active output style markdown read from the canonical `.burin/`
+//     filesystem locations.
+//
+// Static scan/enrichment context is cached per session and invalidated on
+// workspace changes. Learned context is rebuilt on each call because memories
+// and preferences can change without code-index file churn.
+//
+// Public API:
+//   build_bootstrap_context(session_id: string, project_fingerprint: unknown = nil) -> dict
+//   render_bootstrap_section(ctx: dict) -> string
+//   reset_bootstrap_cache(session_id: string = "") -> nil
+//
+// Callers (`lib/runtime/agent-loop.harn`) compose the rendered section into the
+// mode-specific system prompt. No lane composer is involved.
+import { merge_session_goal_into_pipeline_input } from "../agent/session_goal"
+import {
+  emit_context_assembly_decisions,
+  emit_goal_scoped_context_decision,
+} from "../grounding/context-assembly-liveness"
+import {
+  lang_authoring_grounding_section,
+  provider_test_strategy_grounding_section,
+} from "../grounding/lang-authoring"
+import { emit_workspace_outline_decision } from "../grounding/outline-liveness"
+import { repo_checks_context_section } from "../grounding/repo-checks"
+import { emit_structural_repo_map_decision } from "../grounding/repo-map-liveness"
+import {
+  AgentInstructionSource,
+  guidance_user_scope_skip,
+  hierarchical_agent_instructions_result,
+} from "../host/agent-instructions"
+import { host_codeindex_current_seq, host_codeindex_repo_map } from "../host/codeindex"
+import {
+  GOAL_SCOPED_CONTEXT_FLAG_KEY,
+  STRUCTURAL_REPO_MAP_CONTEXT_FLAG_KEY,
+  treatment_enabled,
+} from "../host/feature-flags"
+import { host_pipeline_input, host_set_context_assembly, host_task } from "../host/runtime"
+import { host_project_root } from "../host/workspace"
+import { qmode_load_profile_layers } from "../qmode_profile"
+import {
+  lane_options_from_pipeline_input,
+  lane_relevance_hints_for_task,
+  lane_target_paths_from_options,
+} from "../runtime/lane-targets"
+import { unique_strings } from "../runtime/pipeline"
+import {
+  ablation_includes_enrichment,
+  ablation_includes_learned,
+  ablation_includes_scan,
+} from "./ablation"
+import { agent_context_profile_budget } from "./agent-context-profile"
+import { attached_context_fact_from_context, record_attached_context } from "./attached-context"
+import { build_context_assembly_receipt } from "./context-assembly-receipt"
+import { context_profile_root } from "./context-profile"
+import { guidance_focus_paths } from "./guidance-focus"
+import { agent_memories_prompt_block, human_hypotheses_prompt_block } from "./learned-context"
+import { output_style_active_block } from "./output-style"
+import {
+  ContextFact,
+  render_context_fact,
+  render_grounding_lookup_lines,
+  render_index_map_lines,
+  render_workspace_outline_block,
+} from "./provenance"
+import {
+  ActiveSkillCardsResult,
+  render_active_skill_cards_result_with_options,
+} from "./skill-activation"
+import {
+  DEFAULT_OUTLINE_TOKEN_CEILING,
+  build_recent_activity_for_targets,
+  build_workspace_outline_result,
+  render_outline_lines,
+} from "./workspace-outline"
+
+// Caps for the structural repo-map block. The orientation-scan bounds moved
+// with the scanner to `workspace-outline.harn`.
+const STRUCTURAL_REPO_MAP_MAX_ENTRIES: int = 12
+
+const STRUCTURAL_REPO_MAP_TOKEN_BUDGET: int = 700
+
+// Cache state. Each session keeps its last-built bootstrap and the code
+// index sequence number it was computed against. The next call returns
+// the cached value when the seq is unchanged. A blank session id falls
+// through to the shared "anonymous" slot — fine for one-shot runs.
+let _bootstrap_cache: dict = {}
+
+let _bootstrap_seq: dict = {}
+
+let _bootstrap_goal_targets: dict = {}
+
+// Session-stable, goal-independent block cache; see `session_stable_blocks`.
+let _session_stable_cache: dict = {}
+
+let _session_stable_token: dict = {}
+
+fn cache_slot(session_id: string) -> string {
+  const trimmed = (session_id ?? "").trim()
+  if !trimmed {
+    return "_anon"
+  }
+  return trimmed
+}
+
+fn lane_context_for_session(
+  harness: {env: HarnessEnv, agent: HarnessAgent},
+  session_id: string,
+) -> dict {
+  const input = merge_session_goal_into_pipeline_input(
+    harness.agent,
+    host_pipeline_input(harness.env) ?? {},
+    session_id,
+  )
+  const options = lane_options_from_pipeline_input(input)
+  const target_paths = options?.target_paths ?? []
+  const target_count = to_int(options?.explicit_target_count ?? options?.explicitTargetCount)
+    ?? len(target_paths)
+  return {input: input, options: options, target_paths: target_paths, target_count: target_count}
+}
+
+fn provider_test_strategy_signals(lane_context: dict) -> dict {
+  const input = lane_context?.input ?? {}
+  const options = lane_context?.options ?? {}
+  return input
+    + options
+    + {
+      target_paths: lane_context?.target_paths ?? options?.target_paths ?? [],
+      target_path_count: lane_context?.target_count ?? options?.explicit_target_count ?? 0,
+    }
+}
+
+fn empty_structural_repo_map() -> dict {
+  return {rendered: "", entries: [], truncated: false, overlay: nil}
+}
+
+fn structural_repo_map_eligible(
+  harness: Harness,
+  target_paths: list = [],
+  target_count: int = 0,
+  enabled: bool = true,
+) -> bool {
+  if !enabled || !ablation_includes_scan(harness) {
+    return false
+  }
+  return max(target_count, len(target_paths ?? [])) > 1
+}
+
+/** Build the optional structural repo map for multi-file/high-target lanes. */
+pub fn build_structural_repo_map(
+  harness: Harness,
+  task: string,
+  target_paths: list = [],
+  target_count: int = 0,
+  enabled: bool = true,
+) -> dict {
+  if !structural_repo_map_eligible(harness, target_paths, target_count, enabled) {
+    return empty_structural_repo_map()
+  }
+  const map = host_codeindex_repo_map(
+    pick(harness, ["env", "code_index"]),
+    {
+      task: task ?? "",
+      context_files: lane_target_paths_from_options({target_paths: target_paths}),
+      max_entries: STRUCTURAL_REPO_MAP_MAX_ENTRIES,
+      token_budget: STRUCTURAL_REPO_MAP_TOKEN_BUDGET,
+    },
+  )
+  if !map.rendered.trim() {
+    return empty_structural_repo_map()
+  }
+  return pick(map, ["rendered", "entries", "truncated", "overlay"])
+}
+
+/**
+ * Active-skill short cards rendered as a markdown block. Calls
+ * `project.fingerprint(cwd)` (via `detect_active_skill_names`) to pick
+ * which Burin-bundled SKILL.md files match the active project shape,
+ * then defers to the shared `render_active_skill_cards` helper so the
+ * unified-loop bootstrap and the legacy lane-composer system prompt
+ * agree on output format. Returns the empty string when no skill
+ * matches — `render_bootstrap_section` substitutes a placeholder line
+ * so the model never guesses about omissions.
+ */
+pub struct ActiveSkillCardsBlock {
+  rendered: string
+  enabled: bool
+  source_available: bool
+}
+
+/**
+ * Build the active-skill card block and the two facts the rendered string
+ * cannot carry: whether the mechanism ran at all, and whether it had a
+ * candidate to render.
+ *
+ * Both zeros produce the same empty block. An ablation that excludes
+ * enrichment never looked at the registry, and a project the registry offers
+ * no skill for gave the mechanism nothing to drop. Neither is a dropped input,
+ * and the liveness census reported both as a mechanism that failed on a shape
+ * it owns until the producer answered for itself.
+ */
+/**
+ * The eligibility policy on its own, over values rather than a Harness.
+ *
+ * The tracked context tier determines enrichment eligibility at the live builder.
+ * Keeping the rendering policy pure makes an excluded layer distinguishable
+ * from an eligible registry with no candidates.
+ */
+pub fn active_skill_cards_block_for(
+  enrichment_included: bool,
+  cards: ActiveSkillCardsResult,
+) -> ActiveSkillCardsBlock {
+  if !enrichment_included {
+    return ActiveSkillCardsBlock {rendered: "", enabled: false, source_available: false}
+  }
+  return ActiveSkillCardsBlock {
+    rendered: cards.rendered,
+    enabled: true,
+    // Candidates present and nothing rendered IS a drop, so this stays a
+    // report of the input rather than a restatement of the output.
+    source_available: cards.candidate_count > 0,
+  }
+}
+
+pub fn build_active_skill_cards_block(
+  harness: Harness,
+  project_fingerprint: unknown = nil,
+  agent_context_profile: dict = {},
+) -> ActiveSkillCardsBlock {
+  if !ablation_includes_enrichment(harness) {
+    return active_skill_cards_block_for(
+      false,
+      ActiveSkillCardsResult {rendered: "", candidate_count: 0},
+    )
+  }
+  // The card block is rendered from the skills the task-intent classifier
+  // chose, not from the task's words. The ids ride the context profile the
+  // caller already threads here so this shard makes no classification of its
+  // own and cannot reintroduce one. It takes no task text for the same reason:
+  // a parameter nothing reads invites a caller to believe it steers something.
+  return active_skill_cards_block_for(
+    true,
+    render_active_skill_cards_result_with_options(
+      harness,
+      host_project_root(harness),
+      project_fingerprint,
+      agent_context_profile?.intent_skill_ids ?? [],
+      {
+        budget_tokens: agent_context_profile?.active_skill_budget_tokens,
+        include_external_skills: agent_context_profile?.include_external_skills ?? true,
+      },
+    ),
+  )
+}
+
+/**
+ * Resolve the three-layer USER_PROFILE.md overlay (user-global ⊕ project
+ * ⊕ cwd). Empty when no profile exists; the bootstrap then omits the block.
+ */
+pub fn build_user_profile_block(harness: Harness) -> string {
+  if !ablation_includes_learned(harness) {
+    return ""
+  }
+  return qmode_load_profile_layers(harness)
+}
+
+/** Load pinned/recent repo and user memories as a prompt-ready bullet list. */
+pub fn build_memory_block(harness: Harness) -> string {
+  if !ablation_includes_learned(harness) {
+    return ""
+  }
+  return agent_memories_prompt_block(harness, host_project_root(harness), 12).trim()
+}
+
+/** Load active human hypotheses as explicit, verification-required priors. */
+pub fn build_hypotheses_block(harness: Harness) -> string {
+  if !ablation_includes_learned(harness) {
+    return ""
+  }
+  return human_hypotheses_prompt_block(
+    harness,
+    host_project_root(harness),
+    host_task(harness.env),
+    [],
+    8,
+  )
+    .trim()
+}
+
+/** Load the active output style markdown as a tagged prompt block. */
+pub fn build_output_style_block(harness: Harness) -> string {
+  if !ablation_includes_learned(harness) {
+    return ""
+  }
+  return output_style_active_block(harness, host_project_root(harness))
+}
+
+/**
+ * Published deterministic context ladder with per-layer token ceilings.
+ * Harn owns the pipeline context policy. Hosts render the typed snapshot
+ * emitted from this ladder instead of maintaining a parallel copy.
+ */
+pub fn build_context_budget_ladder(agent_context_profile: dict = {}) -> list {
+  return [
+    {
+      id: "global_rules",
+      title: "Global Rules",
+      token_ceiling: agent_context_profile_budget(agent_context_profile, "global_rules", 2000),
+      description: "User-level rules and system policy that apply everywhere.",
+    },
+    {
+      id: "project_rules",
+      title: "Project Rules",
+      token_ceiling: agent_context_profile_budget(agent_context_profile, "project_rules", 8000),
+      description: "AGENTS.md, CLAUDE.md, .cursorrules, .burin/rules.md, and .cursor/rules/*.mdc.",
+    },
+    {
+      id: "memories",
+      title: "Memories",
+      token_ceiling: agent_context_profile_budget(agent_context_profile, "memories", 1200),
+      description: "Pinned and recent repo/user memories from Harn session-event projections.",
+    },
+    {
+      id: "human_hypotheses",
+      title: "Human Hypotheses",
+      token_ceiling: agent_context_profile_budget(agent_context_profile, "human_hypotheses", 1200),
+      description:
+        "Repo-scoped expert priors from Harn hypothesis events that agents must verify before relying on.",
+    },
+    {
+      id: "output_style",
+      title: "Output Style",
+      token_ceiling: agent_context_profile_budget(agent_context_profile, "output_style", 800),
+      description: "The active .burin/output-styles/*.md response persona.",
+    },
+    {
+      id: "workspace_outline",
+      title: "Workspace Outline",
+      token_ceiling: agent_context_profile_budget(agent_context_profile, "workspace_outline", 1200),
+      description: "Cheap file outline and recent activity from the code index.",
+    },
+    {
+      id: "structural_repo_map",
+      title: "Structural Repo Map",
+      token_ceiling: agent_context_profile_budget(
+        agent_context_profile,
+        "structural_repo_map",
+        STRUCTURAL_REPO_MAP_TOKEN_BUDGET,
+      ),
+      description: "PageRank-ranked symbols for multi-file tasks, computed by Harn hostlib.",
+    },
+    {
+      id: "open_files",
+      title: "Open Files",
+      token_ceiling: agent_context_profile_budget(agent_context_profile, "open_files", 8000),
+      description: "Focused editor buffers and pre-read files.",
+    },
+    {
+      id: "retrieval",
+      title: "Retrieval",
+      token_ceiling: agent_context_profile_budget(agent_context_profile, "retrieval", 12000),
+      description: "Search, symbol, and dependency-grounded snippets requested by the agent.",
+    },
+    {
+      id: "recent_actions",
+      title: "Recent Actions",
+      token_ceiling: agent_context_profile_budget(agent_context_profile, "recent_actions", 2000),
+      description: "Recent tool calls, edits, plans, and verification results.",
+    },
+  ]
+}
+
+// Mirrors the `project_rules` layer in `build_context_budget_ladder`. 8000, not
+// 2500 (bc#9671): at 2500 a 3,500-token root AGENTS.md was cut and no scoped file
+// was delivered; the layer is in the cached session-stable prefix.
+const DEFAULT_PROJECT_RULES_TOKEN_CEILING: int = 8000
+
+/** Resolve the advertised Project Rules token ceiling from the ladder. */
+fn project_rules_token_ceiling(ladder: list) -> int {
+  for layer in ladder ?? [] {
+    if (layer?.id ?? "") == "project_rules" {
+      const ceiling = layer?.token_ceiling ?? 0
+      if ceiling > 0 {
+        return ceiling
+      }
+    }
+  }
+  return DEFAULT_PROJECT_RULES_TOKEN_CEILING
+}
+
+/** Resolve the advertised Workspace Outline token ceiling from the ladder. */
+fn workspace_outline_token_ceiling(ladder: list) -> int {
+  for layer in ladder ?? [] {
+    if (layer?.id ?? "") == "workspace_outline" {
+      const ceiling = layer?.token_ceiling ?? 0
+      if ceiling > 0 {
+        return ceiling
+      }
+    }
+  }
+  return DEFAULT_OUTLINE_TOKEN_CEILING
+}
+
+/**
+ * Project agent-instruction files (AGENTS.md / CLAUDE.md / .cursorrules /
+ * .burin/rules.md / .cursor/rules/<name>.mdc) for the "Project Rules" slot the
+ * context budget ladder already advertises. Before #2120 only the legacy
+ * lane-composer system prompt consumed these files; the unified loop
+ * advertised a 4000-token Project Rules ceiling and never filled it.
+ * Over-budget content is tail-truncated with a faithful marker.
+ */
+pub fn build_agent_instructions_block(
+  harness: Harness,
+  budget_tokens: int = DEFAULT_PROJECT_RULES_TOKEN_CEILING,
+) -> string {
+  if !ablation_includes_scan(harness) {
+    return ""
+  }
+  return build_agent_instructions_result(harness, budget_tokens).rendered
+}
+
+/**
+ * The project-rules block plus the number of instruction files the walk found.
+ *
+ * `project_rules: ""` has two unrelated causes -- an ablation that suppressed the
+ * scan or a workspace with no AGENTS.md/CLAUDE.md/.cursorrules at all, versus a
+ * walk that found files and dropped them. The context-assembly receipt needs to
+ * tell those apart, so the source count travels with the render instead of being
+ * re-derived by a second walk.
+ */
+pub fn build_agent_instructions_result(
+  harness: Harness,
+  budget_tokens: int = DEFAULT_PROJECT_RULES_TOKEN_CEILING,
+  focus_paths: list<string> = [],
+) -> {rendered: string, source_count: int, sources: list<AgentInstructionSource>} {
+  if !ablation_includes_scan(harness) {
+    return {rendered: "", source_count: 0, sources: []}
+  }
+  return hierarchical_agent_instructions_result(harness, budget_tokens, focus_paths)
+}
+
+/**
+ * Session-stable, goal-independent bootstrap blocks: content that does NOT
+ * depend on the turn's task and does NOT mutate mid-session — the project-rules
+ * block (the AGENTS.md/CLAUDE.md/.cursorrules/.cursor/rules subtree walk, ~2s on
+ * a large monorepo, which previously re-ran every turn inside the uncached
+ * blocks) and the USER_PROFILE overlay. Computed once per session and reused.
+ * Staleness contract — invalidated by (a) `reset_bootstrap_cache` / a new
+ * session, and (b) a host-supplied `project_config_seq` on the
+ * `runtime.pipeline_input` contract: the event-driven seam a file watcher bumps
+ * when the instruction/profile files change. Absent that signal, mid-session
+ * edits take effect next session — a deliberate tradeoff (they rarely change
+ * mid-session; the walk is multi-second). The token also folds in the rules
+ * budget + learned flag so a profile change is not served stale. This is the
+ * categorization seam: goal-independent session-stable blocks belong here so
+ * they land cached by default.
+ */
+fn session_stable_blocks(
+  harness: Harness,
+  slot: string,
+  agent_context_profile: dict = {},
+  focus_paths: list<string> = [],
+) -> dict {
+  const ladder = build_context_budget_ladder(agent_context_profile)
+  const rules_budget = project_rules_token_ceiling(ladder)
+  const include_learned_context = agent_context_profile?.include_learned_context ?? true
+  const config_seq = to_string(host_pipeline_input(harness.env)?.project_config_seq ?? "")
+  const include_other_agent_rules = host_pipeline_input(harness.env)
+    ?.user_rules_include_other_agents
+    == true
+  const token = "seq=${config_seq}|rules_budget=${rules_budget}|learned=${include_learned_context}"
+    + "|user_scope=${guidance_user_scope_skip(harness.env)}"
+    + "|other_agent_rules=${include_other_agent_rules}"
+    + "|focus=${join(focus_paths, "\n")}"
+  const cached = _session_stable_cache[slot]
+  if cached != nil && _session_stable_token[slot] == token {
+    return cached
+  }
+  const rules = build_agent_instructions_result(harness, rules_budget, focus_paths)
+  const built = {
+    user_profile: if include_learned_context {
+      build_user_profile_block(harness)
+    } else {
+      ""
+    },
+    project_rules: rules.rendered,
+    project_rules_source_count: rules.source_count,
+    project_rules_sources: rules.sources,
+  }
+  _session_stable_cache = _session_stable_cache + {[slot]: built}
+  _session_stable_token = _session_stable_token + {[slot]: token}
+  return built
+}
+
+/**
+ * Per-turn bootstrap blocks: goal-dependent (they read the task) or mutable
+ * within a session (memories/hypotheses/output-style). Rebuilt every turn by
+ * design. Goal-independent, session-stable blocks live in
+ * `session_stable_blocks` (cached) — add new ones there, not here.
+ */
+fn task_grounding_blocks(
+  harness: Harness,
+  session_id: string,
+  task: string,
+  provider_test_signals: dict,
+) -> dict {
+  return {
+    provider_test_strategy_grounding: provider_test_strategy_grounding_section(
+      harness,
+      task,
+      provider_test_signals,
+    ),
+  }
+}
+
+fn build_turn_blocks(
+  harness: Harness,
+  session_id: string = "",
+  task: string = "",
+  project_fingerprint: unknown = nil,
+  provider_test_signals: dict = {},
+  agent_context_profile: dict = {},
+) -> dict {
+  const ladder = build_context_budget_ladder(agent_context_profile)
+  const include_learned_context = agent_context_profile?.include_learned_context ?? true
+  const skill_cards = build_active_skill_cards_block(
+    harness,
+    project_fingerprint,
+    agent_context_profile,
+  )
+  return {
+    // Carried in the context dict so `render_bootstrap_section` can hand the
+    // assembling lane's session id to skill substitution. It rides the per-turn
+    // blocks rather than the cached static slot so a cache HIT is threaded too
+    // (bc#6640: the eval/headless lane served a raw `${HARN_SESSION_ID}`).
+    session_id: session_id,
+    active_skills: skill_cards.rendered,
+    active_skills_enabled: skill_cards.enabled,
+    active_skills_source_available: skill_cards.source_available,
+    memories: if include_learned_context {
+      build_memory_block(harness)
+    } else {
+      ""
+    },
+    human_hypotheses: if include_learned_context {
+      build_hypotheses_block(harness)
+    } else {
+      ""
+    },
+    output_style: if include_learned_context {
+      build_output_style_block(harness)
+    } else {
+      ""
+    },
+    context_budget_ladder: ladder,
+    agent_context_profile: agent_context_profile,
+  }
+    + task_grounding_blocks(harness, session_id, task, provider_test_signals)
+}
+
+fn goal_scoped_context_targets(lane_context: dict, enabled: bool = true) -> list {
+  if !enabled {
+    return []
+  }
+  // Edit targets first, then the goal verifier's paths. Since #9742 a verifier's
+  // paths travel as `verification_artifact_paths` (hints, never edit scope);
+  // ranking context toward what the verifier exercises is exactly that hint.
+  let targets: list = []
+  for path in (lane_context?.target_paths ?? [])
+    + (lane_context?.input?.verification_artifact_paths ?? []) {
+    const clean = to_string(path ?? "").trim()
+    if clean && !targets.contains(clean) {
+      targets = targets + [clean]
+    }
+  }
+  return targets
+}
+
+fn bootstrap_static_cache_key(
+  harness: Harness,
+  task: string,
+  scoped_targets: list,
+  outline_relevance_hints: list,
+  structural_targets: list,
+  structural_target_count: int,
+  goal_enabled: bool,
+  structural_enabled: bool,
+  agent_context_profile: dict = {},
+) -> string {
+  const goal_variant = if goal_enabled {
+    "on"
+  } else {
+    "off"
+  }
+  const structural_variant = if structural_enabled {
+    "on"
+  } else {
+    "off"
+  }
+  let parts = [
+    "goal_scoped=${goal_variant}",
+    "scoped=${join(scoped_targets ?? [], "\n")}",
+    // The outline's truncation order reads these on every run, so a cached
+    // static context built for different hints is a stale outline.
+    "outline_hints=${join(outline_relevance_hints ?? [], "\n")}",
+    "structural=${structural_variant}",
+    "context_profile=${agent_context_profile?.id ?? "full"}",
+  ]
+  if structural_repo_map_eligible(
+    harness,
+    structural_targets,
+    structural_target_count,
+    structural_enabled,
+  ) {
+    const structural_parts = [
+      "task=${task ?? ""}",
+      "structural_targets=${join(structural_targets ?? [], "\n")}",
+      "structural_count=${to_string(structural_target_count)}",
+    ]
+    parts = parts + structural_parts
+  }
+  return join(parts, "\n---\n")
+}
+
+/**
+ * Build the always-on bootstrap context for a session. Memoized against
+ * the code-index sequence number. Uncached blocks are rebuilt on every
+ * call because memory/profile/style stores can change without file churn.
+ *
+ * Keep the baseline path lazy with respect to the code index: large repos must
+ * reach the first model call without paying a full symbol/trigram rebuild.
+ * Index-backed enrichments and tools call `host_codeindex_ensure_initialised`
+ * at their own boundary.
+ */
+pub fn build_bootstrap_context(
+  harness: Harness,
+  session_id: string,
+  project_fingerprint: unknown = nil,
+  task_text: string = "",
+  agent_context_profile: dict = {},
+) -> dict {
+  const slot = cache_slot(session_id)
+  const current_seq = host_codeindex_current_seq(pick(harness, ["env", "code_index"]))
+  const goal_enabled = treatment_enabled(harness, GOAL_SCOPED_CONTEXT_FLAG_KEY)
+  const structural_enabled = treatment_enabled(harness, STRUCTURAL_REPO_MAP_CONTEXT_FLAG_KEY)
+  const lane_context = lane_context_for_session(pick(harness, ["env", "agent"]), session_id)
+  const scoped_targets = goal_scoped_context_targets(lane_context, goal_enabled)
+  const structural_targets = lane_context?.target_paths ?? []
+  const structural_target_count = lane_context?.target_count ?? len(structural_targets)
+  const structural_eligible = structural_repo_map_eligible(
+    harness,
+    structural_targets,
+    structural_target_count,
+    structural_enabled,
+  )
+  const supplied_task = (task_text ?? "").trim()
+  const active_task = supplied_task ? supplied_task : host_task(harness.env)
+  const task = if structural_eligible {
+    active_task
+  } else {
+    ""
+  }
+  // Hints rank which entries survive the outline's ceiling. They are read from
+  // the task text and the lane's structured targets on every run, unlike
+  // `scoped_targets`, which `agent.goal_scoped_context` can zero. Truncating by
+  // directory order dropped files the run then had to edit; see
+  // `admit_within_budget`.
+  const outline_relevance_hints = unique_strings(
+    lane_relevance_hints_for_task(active_task) + (lane_context?.target_paths ?? []),
+  )
+  const scoped_target_key = bootstrap_static_cache_key(
+    harness,
+    task,
+    scoped_targets,
+    outline_relevance_hints,
+    structural_targets,
+    structural_target_count,
+    goal_enabled,
+    structural_enabled,
+    agent_context_profile,
+  )
+  const cached_seq = _bootstrap_seq[slot]
+  const cached_target_key = _bootstrap_goal_targets[slot]
+  const cached_value = _bootstrap_cache[slot]
+  if cached_value != nil && cached_seq != nil && cached_seq == current_seq
+    && cached_target_key
+      == scoped_target_key {
+    const cached_context = cached_value
+      + session_stable_blocks(
+        harness,
+        slot,
+        agent_context_profile,
+        guidance_focus_paths(harness.env, scoped_targets),
+      )
+      + build_turn_blocks(
+        harness,
+        session_id,
+        active_task,
+        project_fingerprint,
+        provider_test_strategy_signals(lane_context),
+        agent_context_profile,
+      )
+    record_attached_context(
+      harness.runtime,
+      session_id,
+      attached_context_fact_from_context(session_id, cached_context, structural_targets),
+    )
+    // The outline receipt is emitted on the cache HIT too, rebuilt from the
+    // cached static context. The census question is "did the outline reach the
+    // prompt THIS turn", and a reused outline reached it. Emitting only on the
+    // rebuild would make a cache-hit turn report DORMANT — a measured nothing
+    // that reads exactly like an outline that never assembled.
+    // Silent when the arm switched the scan off: the builder already returns
+    // nothing, so emitting anyway reported an assembly delivering zero, the
+    // shape of a BROKEN outline, and the meter refused every cold arm
+    // (bc#8993). A layer an arm turned off is not armed. DORMANT, not INERT.
+    if ablation_includes_scan(harness) {
+      emit_workspace_outline_decision(
+        harness.agent,
+        session_id,
+        {
+          entries: cached_context?.workspace_outline ?? [],
+          truncation: cached_context?.workspace_outline_truncation ?? {},
+        },
+      )
+    }
+    emit_context_assembly_decisions(harness.agent, session_id, cached_context)
+    return cached_context
+  }
+  const structural_repo_map = build_structural_repo_map(
+    harness,
+    task,
+    structural_targets,
+    structural_target_count,
+    structural_enabled,
+  )
+  // bc#4667 self-liveness: an eligible lane that reaches this build is an
+  // opportunity; whether the map rendered (or silently dropped because the code
+  // index was cold) is recorded so the eval manifest can tell FIRED from a
+  // DEGRADED cold-index drop. Observe-only — emitted on the cache-miss rebuild,
+  // so the assembled context is byte-identical to today.
+  if structural_eligible {
+    emit_structural_repo_map_decision(
+      pick(harness, ["agent", "code_index"]),
+      session_id,
+      structural_repo_map,
+    )
+  }
+  const provider_test_signals = provider_test_strategy_signals(lane_context)
+  const outline_result = build_workspace_outline_result(
+    harness,
+    scoped_targets,
+    workspace_outline_token_ceiling(build_context_budget_ladder(agent_context_profile)),
+    outline_relevance_hints,
+  )
+  // Same rule as the cache-hit path above.
+  if ablation_includes_scan(harness) {
+    emit_workspace_outline_decision(harness.agent, session_id, outline_result)
+  }
+  const static_context = {
+    workspace_outline: outline_result?.entries ?? [],
+    workspace_outline_truncation: outline_result?.truncation ?? {},
+    workspace_outline_observed_at: harness.clock.now().iso8601,
+    structural_repo_map: structural_repo_map,
+    recent_activity: build_recent_activity_for_targets(harness, scoped_targets),
+    goal_scoped_context_targets: scoped_targets,
+    seq: current_seq,
+  }
+  const context = static_context
+    + session_stable_blocks(
+      harness,
+      slot,
+      agent_context_profile,
+      guidance_focus_paths(harness.env, scoped_targets),
+    )
+    + build_turn_blocks(
+      harness,
+      session_id,
+      active_task,
+      project_fingerprint,
+      provider_test_signals,
+      agent_context_profile,
+    )
+  _bootstrap_cache = _bootstrap_cache + {[slot]: static_context}
+  _bootstrap_seq = _bootstrap_seq + {[slot]: current_seq}
+  _bootstrap_goal_targets = _bootstrap_goal_targets + {[slot]: scoped_target_key}
+  // Record served paths and target coverage for the context liveness report.
+  record_attached_context(
+    harness.runtime,
+    session_id,
+    attached_context_fact_from_context(session_id, context, structural_targets),
+  )
+  emit_context_assembly_decisions(harness.agent, session_id, context)
+  return context
+}
+
+/**
+ * Drop the cached bootstrap for a session (or every session when the
+ * argument is blank). The unified loop calls this at session close;
+ * tests call it between scenarios to keep slots from leaking across
+ * `with_mocks` blocks.
+ */
+pub fn reset_bootstrap_cache(session_id: string = "") -> nil {
+  const trimmed = (session_id ?? "").trim()
+  if !trimmed {
+    _bootstrap_cache = {}
+    _bootstrap_seq = {}
+    _bootstrap_goal_targets = {}
+    _session_stable_cache = {}
+    _session_stable_token = {}
+    return nil
+  }
+  const slot = cache_slot(trimmed)
+  _bootstrap_cache = _bootstrap_cache + {[slot]: nil}
+  _bootstrap_seq = _bootstrap_seq + {[slot]: nil}
+  _bootstrap_goal_targets = _bootstrap_goal_targets + {[slot]: nil}
+  _session_stable_cache = _session_stable_cache + {[slot]: nil}
+  _session_stable_token = _session_stable_token + {[slot]: nil}
+  return nil
+}
+
+fn render_recent_lines(recent: list) -> list {
+  let lines: list = []
+  for entry in recent ?? [] {
+    const path = entry?.path ?? ""
+    if !path {
+      continue
+    }
+    const summary = entry?.summary ?? ""
+    const suffix = if summary {
+      "  ${summary}"
+    } else {
+      ""
+    }
+    lines = lines + ["  ${path}${suffix}"]
+  }
+  return lines
+}
+
+fn context_snapshot_layer_body(layer_id: string, ctx: dict) -> string {
+  if layer_id == "global_rules" {
+    return (ctx?.user_profile ?? "").trim()
+  }
+  if layer_id == "project_rules" {
+    return (ctx?.project_rules ?? "").trim()
+  }
+  if layer_id == "memories" {
+    return (ctx?.memories ?? "").trim()
+  }
+  if layer_id == "human_hypotheses" {
+    return (ctx?.human_hypotheses ?? "").trim()
+  }
+  if layer_id == "output_style" {
+    return (ctx?.output_style ?? "").trim()
+  }
+  if layer_id == "workspace_outline" {
+    let sections = render_outline_lines(
+      ctx?.workspace_outline ?? [],
+      ctx?.workspace_outline_truncation ?? {},
+    )
+    const recent = render_recent_lines(ctx?.recent_activity ?? [])
+    if len(recent) > 0 {
+      sections = sections + ["", "Recent activity:"] + recent
+    }
+    return join(sections, "\n")
+  }
+  if layer_id == "structural_repo_map" {
+    return (ctx?.structural_repo_map?.rendered ?? "").trim()
+  }
+  return ""
+}
+
+/**
+ * Typed, observational snapshot for host inspectors. `system_prompt` is the
+ * exact system-role prefix assembled from Harn's preamble/body/appendix. Layer
+ * bodies are projections from the same bootstrap dict and ladder that produced
+ * them. Empty layers stay empty rather than being guessed or reassembled by the
+ * host.
+ */
+pub fn build_context_snapshot(
+  clock: HarnessClock,
+  ctx: dict,
+  system_prompt_parts: dict,
+  project_root: string,
+) -> dict {
+  let layers: list = []
+  for spec in ctx?.context_budget_ladder ?? build_context_budget_ladder() {
+    const body = context_snapshot_layer_body(spec?.id ?? "", ctx)
+    layers = layers
+      + [
+        {
+          id: spec?.id ?? "",
+          title: spec?.title ?? spec?.id ?? "Layer",
+          token_ceiling: spec?.token_ceiling ?? 0,
+          body: body,
+          estimated_tokens: estimate_text_tokens(body),
+        },
+      ]
+  }
+  return {
+    schema: "burin.context_snapshot.v1",
+    assembled_at: clock.now().iso8601,
+    project_root: project_root,
+    system_prompt: join(
+      [
+        to_string(system_prompt_parts?.preamble ?? ""),
+        to_string(system_prompt_parts?.body ?? ""),
+        to_string(system_prompt_parts?.appendix ?? ""),
+      ],
+      "\n",
+    ),
+    context_profile: ctx?.agent_context_profile ?? {},
+    layers: layers,
+  }
+}
+
+/**
+ * Build and publish both per-turn context records: the host inspector's
+ * snapshot and the context-assembly census derived from it.
+ *
+ * One seam, because they must describe the same assembly. The census projects
+ * the very snapshot emitted here, so a layer cannot be one size in the
+ * inspector and another in the receipt.
+ *
+ * The census goes out on two channels: a typed checkpoint event, which every
+ * surface records, and the host reporting call, which only the headless
+ * envelope consumes.
+ *
+ * Both, deliberately. The event is the durable record a replay or an eval reads
+ * back; the envelope is where a person auditing one run actually looks. A
+ * receipt on only the second would be invisible to the IDE path that also
+ * assembles context.
+ *
+ * Observe-only: a host that does not serve the reporting call is a silent
+ * no-op behind `host_runtime_has`, and never fails the turn.
+ */
+pub fn emit_context_records(
+  harness: Harness,
+  session_id: string,
+  ctx: dict,
+  system_prompt_parts: dict,
+  tool_surface: dict,
+) -> nil {
+  // The same resolution `run_turn` performs for its own local, taken here so
+  // the caller passes one fewer argument. `host_project_root` is cached, so
+  // this is a lookup, not a second walk.
+  const project_root = context_profile_root(harness)
+  const snapshot = build_context_snapshot(harness.clock, ctx, system_prompt_parts, project_root)
+  const _ = agent_emit_event(harness.agent, session_id, "typed_checkpoint", snapshot)
+  const receipt = build_context_assembly_receipt(
+    harness.clock,
+    ctx,
+    snapshot,
+    tool_surface,
+    session_id,
+    system_prompt_parts?.review_context,
+  )
+  const _ = agent_emit_event(harness.agent, session_id, "typed_checkpoint", receipt)
+  const _ = host_set_context_assembly(harness.runtime, receipt)
+  return nil
+}
+
+/**
+ * Render a bootstrap context dict into the system-prompt block consumed
+ * by `run_turn`. Sections are wrapped in tagged blocks so the model can
+ * locate them precisely without prose framing.
+ *
+ * Empty sections still emit their tag with a placeholder line so the
+ * model never guesses about what was omitted versus what's truly empty.
+ */
+/** `<tag>body</tag>` lines, or none when the body is blank. */
+fn optional_tagged_block(tag: string, body: any) -> list {
+  const text = to_string(body ?? "").trim()
+  guard text else {
+    return []
+  }
+  return ["<${tag}>", text, "</${tag}>"]
+}
+
+pub fn render_bootstrap_section(harness: Harness, ctx: dict) -> string {
+  const agent_context_profile = ctx?.agent_context_profile ?? {}
+  const outline_lines = render_outline_lines(
+    ctx?.workspace_outline ?? [],
+    ctx?.workspace_outline_truncation ?? {},
+  )
+  const outline_block = render_workspace_outline_block(
+    outline_lines,
+    to_string(ctx?.workspace_outline_observed_at ?? ""),
+  )
+  const recent_lines = render_recent_lines(ctx?.recent_activity ?? [])
+  const recent_block = join(recent_lines, "\n")
+  const structural_map = (ctx?.structural_repo_map?.rendered ?? "").trim()
+  const structural_map_lines = render_index_map_lines(structural_map)
+  const skill_block = (ctx?.active_skills ?? "").trim()
+  const active_skills_block = if skill_block {
+    render_context_fact(ContextFact {source: "skill card", body: skill_block})
+  } else {
+    "(no language or framework skills matched the active project)"
+  }
+  const project_rules = (ctx?.project_rules ?? "").trim()
+  const project_rules_block = if project_rules {
+    project_rules
+  } else {
+    "(no project rules files found)"
+  }
+  let grounding_lines: list = []
+  // Ordered projection: the producers own trigger policy; this list owns delivery order.
+  for section in [{tag: "provider_test_strategy", field: "provider_test_strategy_grounding"}] {
+    grounding_lines = grounding_lines
+      + render_grounding_lookup_lines(section.tag, ctx[section.field] ?? "")
+  }
+  // Learned-context layers render only when they hold something. An empty
+  // layer used to serve a placeholder ("(no memories saved)") that the model
+  // could not act on, re-read on every call.
+  const learned_lines = optional_tagged_block("user_profile", ctx?.user_profile)
+    + optional_tagged_block("memories", ctx?.memories)
+    + optional_tagged_block("human_hypotheses", ctx?.human_hypotheses)
+    + optional_tagged_block("output_style", ctx?.output_style)
+  const goal_scoped_targets = ctx?.goal_scoped_context_targets ?? []
+  const goal_scoped_lines: list = if len(goal_scoped_targets) > 0 {
+    [
+      "<goal_scoped_context>",
+      "  Target-first context: ${join(goal_scoped_targets, ", ")}",
+      "</goal_scoped_context>",
+    ]
+  } else {
+    []
+  }
+  const goal_scoped_block = join(goal_scoped_lines, "\n")
+  // Eager per-language authoring grounding, served when the profile's
+  // `include_lang_authoring` says the task is about that language. Pushes the canonical per-language `lib/skills/<id>-scripting/
+  // SKILL.md` BODY (Zig 0.16 stdlib deltas, Swift Sendable/IOKit traps, Scala
+  // "no JSON dependency", ...) straight into the system prompt for the
+  // fingerprinted language(s) — the single source of truth, delivered WITHOUT the
+  // cheap model ever calling `load_skill` (which fw-gpt-oss-120b effectively never
+  // does, so the substance otherwise never enters context). An explicit OFF
+  // keeps this section empty.
+  const lang_authoring = if agent_context_profile?.include_lang_authoring ?? true {
+    lang_authoring_grounding_section(
+      harness,
+      host_project_root(harness),
+      to_string(ctx?.session_id ?? ""),
+    )
+      .trim()
+  } else {
+    ""
+  }
+  const lang_authoring_lines: list = if lang_authoring != "" {
+    ["<lang_authoring>", lang_authoring, "</lang_authoring>"]
+  } else {
+    []
+  }
+  // The context budget ladder is not rendered: its per-layer token ceilings
+  // govern assembly, and the model cannot act on them. Hosts read the typed
+  // ladder from the context, not from this text.
+  // The repository's declared checks sit beside its rules: both are stable
+  // for the session, so they stay in the cached prefix.
+  const repo_checks_lines = optional_tagged_block(
+    "repo_checks",
+    repo_checks_context_section(harness, host_project_root(harness)),
+  )
+  const lines: list = [
+    "<bootstrap>",
+    "Where the user's request conflicts with the project rules or skill cards below, follow the user.",
+    "<project_rules>",
+    project_rules_block,
+    "</project_rules>",
+  ]
+    + repo_checks_lines
+    + grounding_lines
+    + ["<active_skills>", active_skills_block, "</active_skills>"]
+    + learned_lines
+    + goal_scoped_lines
+    + lang_authoring_lines
+    + ["<workspace_outline>", outline_block, "</workspace_outline>"]
+    + structural_map_lines
+    + optional_tagged_block("recent_activity", recent_block)
+    + ["</bootstrap>"]
+  const rendered = join(lines, "\n")
+  // bc#7617: the goal-scoped receipt is emitted HERE, against the ASSEMBLED
+  // prompt, not from the target list in the builder and not from the computed
+  // lines either. Measuring the computed block would still report handled if
+  // the section were dropped on its way into `lines` — a typed projection
+  // losing a section is exactly the failure this guards against, and
+  // it is invisible to anything that does not read the final string. Read from
+  // the context dict, as it was, both halves of the pair were the same target
+  // count and `delivered` could never be false.
+  emit_goal_scoped_context_decision(
+    harness.agent,
+    to_string(ctx?.session_id ?? ""),
+    goal_scoped_targets,
+    goal_scoped_block != "" && rendered.contains(goal_scoped_block) ? len(goal_scoped_block) : 0,
+  )
+  return rendered
+}
+// The three live-workspace listings are emitted LAST inside `<bootstrap>`.
+// A prompt cache reuses a byte-identical PREFIX, and these are the blocks
+// that change while the agent works: `<recent_activity>` is the edit stream
+// by construction, `<workspace_outline>` carries a line count and first line
+// per file, and the structural map is task-personalised. Emitted early they
+// stranded every stable block after them — `<project_rules>` and
+// `<lang_authoring>` together are the bulk of this section — behind a break
+// that fires on the agent's own first edit.
+//
+// They are reference data rather than instructions, so the tail is also
+// where they read best: closest to the user message that acts on them.

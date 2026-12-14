@@ -1,0 +1,28 @@
+# cargo-nextest configuration for the burin-tui workspace.
+#
+# nextest is the opt-in fast test runner (`cargo nextest run`) — it runs each
+# test in its own process with far better parallelism and output than
+# `cargo test`. CI still runs `cargo test`; this file only shapes behavior for
+# devs (and any future nextest CI lane). Install it with `cargo xtask setup`.
+
+[profile.default]
+# Run every test even after a failure. This is load-bearing for the snapshot
+# workflow: `cargo insta test --test-runner nextest` needs the whole suite to
+# execute so it collects ALL pending `.snap.new` files in one pass — a fail-fast
+# abort would leave later snapshots unreviewed.
+fail-fast = false
+# Flag slow tests early and hard-kill a hung one so the inner loop never stalls.
+# The heavy harn-linked engine/app tests are the only ones that approach this.
+slow-timeout = { period = "120s", terminate-after = 3 }
+# Print a summary line for any test that only passed on a retry.
+final-status-level = "flaky"
+
+[profile.ci]
+# For a future nextest CI lane: retry only transient failures (network blips on
+# hosted runners), never stop at the first red, and show every failure inline
+# plus a final recap. Retries here are a hosted-runner flake shield, NOT a
+# license to merge a genuinely flaky test.
+retries = { backoff = "exponential", count = 2, delay = "2s", jitter = true }
+fail-fast = false
+failure-output = "immediate-final"
+final-status-level = "flaky"

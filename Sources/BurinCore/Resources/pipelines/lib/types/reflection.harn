@@ -1,0 +1,56 @@
+/** A verification command or artifact observed while summarizing a run. */
+pub struct VerificationRun {
+  ok: bool
+  snippet: string
+}
+
+/** Canonical factual summary of tool use reconstructed from a workflow run. */
+pub struct ToolUsageSummary {
+  tool_counts: dict
+  tool_sequence: list
+  verification_runs: list
+  write_paths: list
+  error_samples: list
+}
+
+/** Reflection routing decision derived from the factual run summary. */
+pub struct ReflectionProfile {
+  failed: bool
+  repair_heavy: bool
+  llm_reflection: bool
+  persist_lessons: bool
+  mode: string
+}
+
+/** Build a typed verification run observation. */
+pub fn verification_run(ok: bool, snippet: string) -> VerificationRun {
+  return VerificationRun {ok: ok ?? false, snippet: snippet ?? ""}
+}
+
+/** Build a typed tool usage summary, keeping tool counts as a true map. */
+pub fn tool_usage_summary(
+  tool_counts: dict = {},
+  tool_sequence: list = [],
+  verification_runs: list = [],
+  write_paths: list = [],
+  error_samples: list = [],
+) -> ToolUsageSummary {
+  return ToolUsageSummary {
+    tool_counts: tool_counts ?? {},
+    tool_sequence: tool_sequence ?? [],
+    verification_runs: verification_runs ?? [],
+    write_paths: write_paths ?? [],
+    error_samples: error_samples ?? [],
+  }
+}
+
+/** Coerce a reflection routing payload into the typed profile shape. */
+pub fn reflection_profile_from_value(raw: dict) -> ReflectionProfile {
+  return ReflectionProfile {
+    failed: raw?.failed ?? false,
+    repair_heavy: raw?.repair_heavy ?? false,
+    llm_reflection: raw?.llm_reflection ?? false,
+    persist_lessons: raw?.persist_lessons ?? false,
+    mode: to_string(raw?.mode ?? "factual_only"),
+  }
+}

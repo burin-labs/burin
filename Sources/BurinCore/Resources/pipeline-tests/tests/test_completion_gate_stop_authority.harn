@@ -1,0 +1,509 @@
+// Regressions for the completion gate's stop authority: the gate may refuse a
+// premature stop, never cause one. Beta guest 0214 (README edit, no tests) and
+// the precise-edits rename trials (sed write, piped verifier) are the cases.
+import { with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { feature_flags_reset_freeze } from "../../pipelines/lib/host/feature-flags"
+import {
+  capture_workspace_stat_snapshot,
+  path_fingerprint,
+  session_changed_paths,
+} from "../../pipelines/lib/runtime/evidence/writes"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  with_empty_project,
+  workflow_command_result_fixture,
+  workflow_completion_gate_payload,
+} from "./workflow_runtime_test_helpers"
+
+fn pin_host_run_verify(runtime: HarnessRuntime, variant: string, sid: string) -> nil {
+  runtime.store_set("burin.host_run_verify.${sid}.test_variant_override", variant)
+  return nil
+}
+
+fn clear_host_run_verify(runtime: HarnessRuntime, sid: string) -> nil {
+  runtime.store_set("burin.host_run_verify.${sid}.test_variant_override", nil)
+  return nil
+}
+
+fn pin_host_run_verify_command(runtime: HarnessRuntime, command: string, sid: string) -> nil {
+  runtime.store_set("burin.host_run_verify.${sid}.command_override", command)
+  return nil
+}
+
+fn pin_host_run_verify_no_project_command(runtime: HarnessRuntime, sid: string) -> nil {
+  runtime.store_set("burin.host_run_verify.${sid}.command_override", {force_no_command: true})
+  return nil
+}
+
+fn clear_host_run_verify_command(runtime: HarnessRuntime, sid: string) -> nil {
+  runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  return nil
+}
+
+fn host_run_verify_payload(messages: list, session_id: string) -> dict {
+  return workflow_completion_gate_payload(messages) + {session_id: session_id}
+}
+
+fn document_edit_status(harness: Harness, row: dict, reads: int) -> dict {
+  feature_flags_reset_freeze()
+  const sid = "document-edit-no-verifier-${row.sid}"
+  pin_host_run_verify(harness.runtime, "on", sid)
+  if row.command {
+    pin_host_run_verify_command(harness.runtime, row.command, sid)
+  } else {
+    pin_host_run_verify_no_project_command(harness.runtime, sid)
+  }
+  const messages = row.edits.map({ edit -> {role: "tool", name: "edit", content: edit} })
+    + [{role: "assistant", content: "<done>${done_sentinel()}</done>"}]
+  let status = {}
+  for _ in range(0, reads) {
+    status = burin_completion_verification_status(harness, host_run_verify_payload(messages, sid))
+  }
+  clear_host_run_verify_command(harness.runtime, sid)
+  clear_host_run_verify(harness.runtime, sid)
+  feature_flags_reset_freeze()
+  return status
+}
+
+/**
+ * A prose document edit in a project with nothing to run completes on the
+ * applied write; the receipt still says no verifier ran. The second read sees
+ * the session's remembered write, as every later turn does.
+ */
+pipeline test_document_edit_without_project_verifier_completes_unverified_by_tests(
+  harness: Harness,
+) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const row = {sid: "readme", edits: ["Updated README.md"], command: ""}
+      const status = document_edit_status(harness, row, 2)
+      assert(status.ok, json_stringify(status))
+      assert_eq(status.reason, "document_write_without_project_verifier")
+      assert(!status.verification_after_last_write, "no verifier is claimed")
+    },
+  )
+}
+
+fn assert_document_rule_vetoes(harness: Harness, rows: list) -> nil {
+  for row in rows {
+    const status = document_edit_status(harness, row, 1)
+    assert(!status.ok, "${row.sid}: ${json_stringify(status)}")
+    assert_eq(status.reason, "missing_verification", "${row.sid}")
+  }
+  return nil
+}
+
+/** Source and config edits keep their veto. */
+pipeline test_document_rule_leaves_source_and_config_vetoed(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      assert_document_rule_vetoes(
+        harness,
+        [
+          {sid: "source", edits: ["Updated src/calc.py"], command: ""},
+          {sid: "config", edits: ["Updated deploy/config.yaml"], command: ""},
+        ],
+      )
+    },
+  )
+}
+
+/** A mixed edit, and a document edit in a project with a test command, keep their veto. */
+pipeline test_document_rule_leaves_mixed_and_tested_projects_vetoed(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      assert_document_rule_vetoes(
+        harness,
+        [
+          {sid: "mixed", edits: ["Updated README.md", "Updated src/calc.py"], command: ""},
+          {sid: "has-tests", edits: ["Updated README.md"], command: "false"},
+        ],
+      )
+    },
+  )
+}
+
+fn ran(command: string, output: string = "") -> dict {
+  return {role: "tool", name: "run", content: "Command succeeded (exit 0): ${command}\n${output}"}
+}
+
+const SPAN = "crates/core/src/span.rs"
+
+/**
+ * Gate status for a transcript of shell commands, with `now_dirty` as the
+ * workspace diff and `baseline` as what was dirty before the run (nil: none).
+ */
+fn shell_write_status(harness: Harness, row: dict) -> dict {
+  feature_flags_reset_freeze()
+  const sid = "shell-write-${row.sid}"
+  pin_host_run_verify(harness.runtime, "on", sid)
+  pin_host_run_verify_command(harness.runtime, "cargo test --workspace", sid)
+  harness.runtime.store_set("burin.tamper_guard.${sid}.net_changed_override", row.now_dirty)
+  harness.runtime.store_set("burin.workspace_baseline.${sid}", row.baseline)
+  const status = burin_completion_verification_status(
+    harness,
+    host_run_verify_payload(
+      row.messages + [{role: "assistant", content: "<done>${done_sentinel()}</done>"}],
+      sid,
+    ),
+  )
+  harness.runtime.store_set("burin.tamper_guard.${sid}.net_changed_override", nil)
+  harness.runtime.store_set("burin.workspace_baseline.${sid}", nil)
+  clear_host_run_verify_command(harness.runtime, sid)
+  clear_host_run_verify(harness.runtime, sid)
+  feature_flags_reset_freeze()
+  return status
+}
+
+const CLEAN_BASELINE = {available: true, fingerprints: {}}
+
+/**
+ * Precise-edits rename trials (2026-10-25): the agent renamed with `sed -i`,
+ * and then with a `python -c` writer, through `run`. No edit tool reported a
+ * write, so the gate kept saying no change was made. Whatever the command, a
+ * change in the run's workspace diff is a write, placed at the latest command
+ * that could have made it.
+ */
+pipeline test_shell_command_write_is_a_write_from_the_workspace_diff(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sed = ran("sed -i 's/Span/TextSpan/' ${SPAN}")
+      const python = ran(
+        "python3 -c \"import pathlib; p = pathlib.Path('${SPAN}'); p.write_text(p.read_text().replace('Span', 'TextSpan'))\"",
+      )
+      const tests = workflow_command_result_fixture(
+        harness,
+        "cargo test --workspace",
+        "test result: ok. 3 passed; 0 failed",
+        0,
+        "",
+        "",
+        nil,
+      )
+      const grep = ran("grep -rn TextSpan crates", "${SPAN}:5:")
+      for row in [
+        {sid: "sed-then-test", messages: [sed, tests], reason: "verified_after_write"},
+        {sid: "sed-untested", messages: [sed], reason: "missing_verification"},
+        {sid: "test-then-sed", messages: [tests, sed], reason: "missing_verification"},
+        {sid: "python-then-test", messages: [python, tests, grep], reason: "verified_after_write"},
+        {sid: "python-untested", messages: [python, grep], reason: "missing_verification"},
+        {sid: "test-then-python", messages: [tests, python], reason: "missing_verification"},
+      ] {
+        const status = shell_write_status(
+          harness,
+          row + {now_dirty: [SPAN], baseline: CLEAN_BASELINE},
+        )
+        assert(status.saw_write, "${row.sid}: ${json_stringify(status)}")
+        assert_eq(status.reason, row.reason, "${row.sid}: ${json_stringify(status)}")
+      }
+    },
+  )
+}
+
+/**
+ * Review of #12879: an edit-tool write hid a later shell write. Every shell
+ * write counts whatever a tool wrote before it, including a rewrite of the
+ * tool's own file, so verification must follow the last of them. A command
+ * that could write, after a tool write, may have rewritten that file; only a
+ * tool write after the last such command is the tool's alone.
+ */
+pipeline test_shell_write_after_a_tool_write_still_counts(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const lib = "crates/core/src/lib.rs"
+      const edit = {role: "tool", name: "edit", content: "Updated ${lib}"}
+      const readme = {role: "tool", name: "edit", content: "Updated README.md"}
+      const edit_span = {role: "tool", name: "edit", content: "Updated ${SPAN}"}
+      const python = ran("python3 -c \"import pathlib; pathlib.Path('${SPAN}').write_text('x')\"")
+      const sed = ran("sed -i 's/Span/TextSpan/' ${SPAN}")
+      const tests = workflow_command_result_fixture(
+        harness,
+        "cargo test --workspace",
+        "test result: ok. 3 passed; 0 failed",
+        0,
+        "",
+        "",
+        nil,
+      )
+      const demo = ran("python3 scripts/demo.py", "ok")
+      const grep = ran("grep -rn TextSpan crates", "${SPAN}:5:")
+      const both = [lib, SPAN]
+      for row in [
+        {sid: "edit-python-test", messages: [edit, python, tests], dirty: both, ok: true},
+        {sid: "edit-test-python", messages: [edit, tests, python], dirty: both, ok: false},
+        {
+          sid: "readme-test-sed",
+          messages: [readme, tests, sed],
+          dirty: ["README.md", SPAN],
+          ok: false,
+        },
+        {sid: "span-test-sed", messages: [edit_span, tests, sed], dirty: [SPAN], ok: false},
+        {sid: "span-sed-test", messages: [edit_span, sed, tests], dirty: [SPAN], ok: true},
+        {sid: "edit-test-demo", messages: [edit, tests, demo], dirty: [lib], ok: false},
+        {sid: "demo-edit-test", messages: [demo, edit, tests], dirty: [lib], ok: true},
+        {sid: "edit-test-grep", messages: [edit, tests, grep], dirty: [lib], ok: true},
+        // The verifier itself could write: the tool's file and any build output it
+        // leaves are placed at the test command, before its verdict, not after it.
+        {sid: "edit-test", messages: [edit, tests], dirty: [lib], ok: true},
+        {
+          sid: "edit-test-build-out",
+          messages: [edit, tests],
+          dirty: [lib, "out/report.xml"],
+          ok: true,
+        },
+      ] {
+        const status = shell_write_status(
+          harness,
+          row + {now_dirty: row.dirty, baseline: CLEAN_BASELINE},
+        )
+        assert_eq(status.ok, row.ok, "${row.sid}: ${json_stringify(status)}")
+      }
+    },
+  )
+}
+
+/** A baseline of `count` dirty fixture files, the last fingerprinted as `last`. */
+fn dirty_fixture_baseline(count: int, last: string) -> dict {
+  let fingerprints = {}
+  for index in range(0, count) {
+    // Fixture files do not exist here, so an unchanged fingerprint is "absent".
+    fingerprints["fixture/file-${index}.txt"] = if index == count - 1 {
+      last
+    } else {
+      "absent"
+    }
+  }
+  return {available: true, fingerprints: fingerprints}
+}
+
+/**
+ * The negative controls: a file already dirty before the run, and still the
+ * same, is not this run's write; after only read-only commands, a diff that
+ * cannot say anything credits nothing.
+ */
+pipeline test_workspace_diff_credits_only_this_runs_changes(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const grep = ran("grep -rn TextSpan crates", "${SPAN}:5:")
+      const demo = ran("python3 scripts/demo.py", "ok")
+      const tests = workflow_command_result_fixture(
+        harness,
+        "cargo test --workspace",
+        "test result: ok. 3 passed; 0 failed",
+        0,
+        "",
+        "",
+        nil,
+      )
+      let fingerprints = {}
+      fingerprints[SPAN] = "absent"
+      const dirty_before = {available: true, fingerprints: fingerprints}
+      const capped = dirty_fixture_baseline(400, "absent")
+      for row in [
+        {
+          sid: "dirty-before-unchanged",
+          baseline: dirty_before,
+          now_dirty: [SPAN],
+          messages: [grep],
+        },
+        {sid: "no-baseline", baseline: nil, now_dirty: [SPAN], messages: [grep]},
+        {sid: "git-unavailable", baseline: {available: false}, now_dirty: [SPAN], messages: [grep]},
+        {
+          sid: "git-failed-read-only",
+          baseline: dirty_before,
+          now_dirty: "git_failed",
+          messages: [grep],
+        },
+        {
+          sid: "400-unchanged",
+          baseline: capped,
+          now_dirty: keys(capped.fingerprints),
+          messages: [tests, demo],
+        },
+      ] {
+        const status = shell_write_status(harness, row)
+        assert(!status.saw_write, "${row.sid}: ${json_stringify(status)}")
+      }
+    },
+  )
+}
+
+/**
+ * Review of #12879: missing evidence of a change is not evidence of none. After
+ * a command that could write, no baseline, a failed git listing, or a dirty file
+ * past the fingerprint cap voids an earlier green verification: a veto that asks
+ * for a fresh run, never a stop.
+ */
+pipeline test_uncertain_workspace_diff_voids_earlier_verification(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const edit = {role: "tool", name: "edit", content: "Updated crates/core/src/lib.rs"}
+      const demo = ran("python3 scripts/demo.py", "ok")
+      const tests = workflow_command_result_fixture(
+        harness,
+        "cargo test --workspace",
+        "test result: ok. 3 passed; 0 failed",
+        0,
+        "",
+        "",
+        nil,
+      )
+      let fingerprints = {}
+      fingerprints[SPAN] = "absent"
+      const dirty_before = {available: true, fingerprints: fingerprints}
+      const over_cap = dirty_fixture_baseline(401, "uncapped")
+      for row in [
+        {sid: "no-baseline-writer", baseline: nil, now_dirty: []},
+        {sid: "git-unavailable-writer", baseline: {available: false}, now_dirty: []},
+        {sid: "git-failed-writer", baseline: dirty_before, now_dirty: "git_failed"},
+        {sid: "401-files", baseline: over_cap, now_dirty: keys(over_cap.fingerprints)},
+      ] {
+        const late = shell_write_status(harness, row + {messages: [edit, tests, demo]})
+        assert_eq(late.reason, "missing_verification", "${row.sid}: ${json_stringify(late)}")
+        const fresh = shell_write_status(
+          harness,
+          row + {sid: "${row.sid}-fresh", messages: [edit, demo, tests]},
+        )
+        assert(fresh.ok, "${row.sid}-fresh: ${json_stringify(fresh)}")
+      }
+    },
+  )
+}
+
+/**
+ * A guest's new-project folder is not a git repository. A stat snapshot of the
+ * tree taken when the gate installs still says what a later command changed, so
+ * a README edit followed by a harmless command completes, and a command that
+ * rewrote source is refused. A path the workspace outline ignores (`vendor/`)
+ * is still in the census, so a hidden shell rewrite there is neither a
+ * document-only edit nor covered by an earlier green test.
+ */
+pipeline test_non_git_workspace_compares_a_stat_snapshot(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const readme = {role: "tool", name: "edit", content: "Updated README.md"}
+      const check = ran("python3 scripts/check.py", "ok")
+      const tests = ran("cargo test --workspace", "test result: ok. 3 passed; 0 failed")
+      const done = {role: "assistant", content: "<done>${done_sentinel()}</done>"}
+      for row in [
+        {sid: "untouched", rewrite: "", messages: [readme, check, done], ok: true},
+        {
+          sid: "shell-rewrote-source",
+          rewrite: "app.py",
+          messages: [readme, check, done],
+          ok: false,
+        },
+        {
+          sid: "shell-rewrote-vendor",
+          rewrite: "vendor/lib.py",
+          messages: [readme, check, done],
+          ok: false,
+        },
+        {
+          sid: "green-then-vendor",
+          rewrite: "vendor/lib.py",
+          verifier: "cargo test --workspace",
+          messages: [readme, tests, check, done],
+          ok: false,
+        },
+      ] {
+        with_temp_dir(
+          harness.fs,
+          { root ->
+            harness.fs.write_text(path_join(root, "README.md"), "old")
+            harness.fs.write_text(path_join(root, "app.py"), "print(1)\n")
+            harness.fs.mkdir(path_join(root, "vendor"))
+            harness.fs.write_text(path_join(root, "vendor/lib.py"), "x = 1\n")
+            const baseline = capture_workspace_stat_snapshot(harness.fs, root)
+            assert(baseline?.available, "a small tree snapshots completely")
+            assert(
+              keys(baseline.fingerprints).contains("vendor/lib.py"),
+              "ignored names are counted",
+            )
+            // The edit tool's README write, then the hidden shell rewrite, if any.
+            harness.fs.write_text(path_join(root, "README.md"), "new title")
+            if row.rewrite {
+              harness.fs.write_text(path_join(root, row.rewrite), "rewritten = True\n")
+            }
+            feature_flags_reset_freeze()
+            const sid = "non-git-snapshot-${row.sid}"
+            pin_host_run_verify(harness.runtime, "on", sid)
+            if row?.verifier {
+              pin_host_run_verify_command(harness.runtime, row.verifier, sid)
+            } else {
+              pin_host_run_verify_no_project_command(harness.runtime, sid)
+            }
+            harness.runtime.store_set("burin.workspace_baseline.${sid}", baseline)
+            const status = burin_completion_verification_status(
+              harness,
+              host_run_verify_payload(row.messages, sid),
+            )
+            // The snapshot names what changed; it is not the uncertain fallback.
+            const diff = session_changed_paths(harness, sid)
+            harness.runtime.store_set("burin.workspace_baseline.${sid}", nil)
+            clear_host_run_verify_command(harness.runtime, sid)
+            clear_host_run_verify(harness.runtime, sid)
+            feature_flags_reset_freeze()
+            assert(!diff.uncertain, "${row.sid}: ${json_stringify(diff)}")
+            assert_eq(
+              diff.paths.contains(row.rewrite),
+              row.rewrite != "",
+              "${row.sid}: ${json_stringify(diff)}",
+            )
+            assert_eq(status.ok, row.ok, "${row.sid}: ${json_stringify(status)}")
+          },
+        )
+      }
+    },
+  )
+}
+
+/**
+ * A live SQLite database or its `-wal`/`-shm` sidecar is never opened to hash
+ * it: closing any descriptor on it drops the host process's POSIX locks.
+ */
+pipeline test_runtime_database_files_are_fingerprinted_by_stat(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { root ->
+          for name in [
+            "state.sqlite",
+            "state.sqlite-wal",
+            "state.sqlite-shm",
+            "app.db",
+            "notes.txt",
+          ] {
+            harness.fs.write_text(path_join(root, name), "small")
+            const fingerprint = path_fingerprint(harness.fs, root, name)
+            assert_eq(
+              fingerprint.starts_with("stat:"),
+              name != "notes.txt",
+              "${name}: ${fingerprint}",
+            )
+          }
+        },
+      )
+    },
+  )
+}

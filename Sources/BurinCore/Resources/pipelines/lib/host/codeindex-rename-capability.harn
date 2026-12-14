@@ -1,0 +1,151 @@
+// lib/host/codeindex-rename-capability.harn — the one owner of "can the
+// structural rename/reference tools do anything useful in THIS workspace?"
+//
+// The host-wide language inventory controls which tools can be offered without
+// inspecting the workspace. The three-state workspace observation is used when
+// deciding whether to proactively steer toward a rename: a cold index is not
+// evidence that this workspace lacks a supported language.
+import { host_codeindex_built, host_codeindex_cypher } from "./codeindex"
+import { host_project_root } from "./workspace"
+
+/**
+ * A non-empty trimmed string, or nil. Local so this module needs no private
+ * helper from its transport sibling.
+ */
+fn rename_capability_required_string(value: any) -> string? {
+  if type_of(value) != "string" {
+    return nil
+  }
+  const text = value.trim()
+  return text == "" ? nil : text
+}
+
+/**
+ * The languages whose `hostlib_ast_capabilities` row sets `column` true, as a
+ * set-shaped dict ({lang: true}) of canonical lowercase names. This is the same
+ * authority the Harn handlers enforce. A host may support an operation even
+ * when a particular target language does not; the handler checks the target.
+ * `rename_symbol`, `move_symbol`, `extract_function`, and `change_signature` are
+ * per-language columns of it. A runtime without the builtin or the column yields
+ * `{}`, so callers degrade to "no structural capability" rather than exploding.
+ */
+pub fn host_ast_capable_languages(ast: HarnessAst, column: string) -> dict<string, bool> {
+  const result = try {
+    ast.capabilities({})
+  }
+  if !is_ok(result) {
+    return {}
+  }
+  const payload = unwrap(result)
+  let out: dict<string, bool> = {}
+  for row in payload?.languages ?? [] {
+    const lang = rename_capability_required_string(row?.language)?.lower() ?? ""
+    if lang != "" && row?.[column] == true {
+      out = out + {[lang]: true}
+    }
+  }
+  return out
+}
+
+/**
+ * Store-backed test override key for the workspace rename-capability signal.
+ * Production never sets this; mechanism-fitness tests pin it ("on"/"off") so they
+ * can exercise the capability gate without standing up a real on-disk index.
+ */
+pub fn workspace_supports_rename_override_key() -> string {
+  return "burin.workspace_supports_rename.test_override"
+}
+
+/**
+ * Whether THIS indexed workspace contains at least one file in a language whose
+ * `rename_symbol` is actually supported by harn-hostlib. Derives the workspace
+ * languages from the indexed `Module` (one-per-file) nodes — the same graph the
+ * rename/find_references tools resolve against — and intersects them with
+ * `host_ast_capable_languages(ast, "rename_symbol")`. The refactor steer uses
+ * this signal to avoid recommending a rename in a known unsupported workspace;
+ * tool selection itself does not require an index refresh. A cold index also
+ * returns false here. A store-backed test override short-circuits the probe.
+ */
+pub fn host_codeindex_workspace_supports_rename(harness: Harness) -> bool {
+  return host_codeindex_workspace_rename_support(harness) == RENAME_SUPPORT_SUPPORTED
+}
+
+/** The workspace is indexed and holds at least one rename-capable source file. */
+pub const RENAME_SUPPORT_SUPPORTED: string = "supported"
+
+/** The workspace is indexed and holds NO rename-capable source file. */
+pub const RENAME_SUPPORT_UNSUPPORTED: string = "unsupported"
+
+/**
+ * Nothing has built the code index yet, so the question cannot be answered.
+ * NOT the same as `unsupported`: see `host_codeindex_built`.
+ */
+pub const RENAME_SUPPORT_UNKNOWN_COLD_INDEX: string = "unknown_cold_index"
+
+/**
+ * The three-state rename capability of THIS workspace, and the single owner of
+ * that question. Consumers pick their own default for the UNKNOWN state rather
+ * than having a cold index silently collapsed into a NO for everyone.
+ *
+ * Why three states. The graph query below is a pure read and `ensure_fresh` never
+ * cold-builds, so on a run where nothing has called
+ * `host_codeindex_ensure_initialised` it returns zero `Module` rows — byte-identical
+ * to a workspace that genuinely has no rename-capable source. Collapsing those two
+ * into `false` is what removed `rename_symbol` and `find_references` from every
+ * headless tool surface: the canonical `burin headless agent` path builds no index
+ * before composing the surface, so the capability gate answered NO on a repo with
+ * 7004 indexable modules across nine rename-capable languages.
+ *
+ * Warming the index here is not the fix. `hostlib_code_index_rebuild` rebuilds
+ * wholesale rather than incrementally (see this module's header), measured at
+ * ~71 s on a 7,039-file workspace with a second, "warm" rebuild costing the same
+ * ~71 s. Paying that before the first model call would trade a dead tool for a
+ * dead session. The tool handlers already initialise the index at their own
+ * boundary, which is the right place for that cost.
+ */
+pub fn host_codeindex_workspace_rename_support(harness: Harness) -> string {
+  const pinned = harness.runtime.store_get(workspace_supports_rename_override_key())
+  if pinned != nil {
+    const v = to_string(pinned).trim().lower()
+    const on = v == "on" || v == "true" || v == "enabled" || v == "1"
+    return on ? RENAME_SUPPORT_SUPPORTED : RENAME_SUPPORT_UNSUPPORTED
+  }
+  const capable = host_ast_capable_languages(harness.ast, "rename_symbol")
+  if len(capable) == 0 {
+    // A runtime whose hostlib reports no rename-capable language at all is a real
+    // measured NO, and needs no index to establish.
+    return RENAME_SUPPORT_UNSUPPORTED
+  }
+  if !host_codeindex_built(harness.code_index, host_project_root(harness)) {
+    return RENAME_SUPPORT_UNKNOWN_COLD_INDEX
+  }
+  const rows = host_codeindex_cypher(
+    pick(harness, ["env", "code_index"]),
+    "MATCH (m:Module) RETURN m.language AS language",
+  ).rows
+  for row in rows {
+    const lang = rename_capability_required_string(row["language"])?.lower() ?? ""
+    if lang != "" && (capable[lang] ?? false) {
+      return RENAME_SUPPORT_SUPPORTED
+    }
+  }
+  return RENAME_SUPPORT_UNSUPPORTED
+}
+
+/**
+ * Whether proactive rename steering is worth considering: true unless the
+ * indexed workspace has no rename-capable source. A cold index is unknown and
+ * counts as "not ruled out". Tool selection checks host support independently.
+ */
+pub fn host_codeindex_workspace_rename_not_ruled_out(harness: Harness) -> bool {
+  return host_codeindex_workspace_rename_support(harness) != RENAME_SUPPORT_UNSUPPORTED
+}
+
+/**
+ * A project LSP can serve references when the AST index cannot. Renames always
+ * go through Harn's code index, which owns the language-server rename backend.
+ */
+pub fn host_structural_operation_available(harness: Harness, operation: string) -> bool {
+  return host_codeindex_workspace_rename_not_ruled_out(harness)
+    || (operation == "references" && harness.runtime.host_has("lsp", "references"))
+}

@@ -1,0 +1,873 @@
+import { agent_capture_events } from "std/agent/events"
+import { agent_loop } from "std/agent/loop"
+import { agent_loop_options } from "std/agent/options"
+import { with_llm_script, with_scenario } from "std/testing"
+import { ToolRegistry } from "std/tools"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { base_project_sections } from "../../pipelines/lib/host/adapter"
+import { define_connected_service_tools } from "../../pipelines/lib/integrations/assistant-tools"
+import {
+  agent_lane_for_task,
+  agent_lane_for_task_with_options,
+  progress_tool_config_for_mode,
+  progress_tool_names_for_mode,
+  run_turn,
+  tool_names_for_mode,
+  tool_names_for_mode_and_task,
+  tool_surface_narrowing_config_for_mode,
+} from "../../pipelines/lib/runtime/agent-loop"
+import {
+  unified_loop_auto_compact_policy_for_mode,
+} from "../../pipelines/lib/runtime/compaction-policy"
+import { with_pipeline_llm_timeout } from "../../pipelines/lib/runtime/llm-policy"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+import { subagent_tool_names_for_category } from "../../pipelines/lib/tools/surface-delegation"
+import {
+  read_only_task_intent_fixture,
+  write_task_intent_fixture,
+} from "./task_intent_test_helpers"
+import {
+  mock_call_tool_names,
+  unified_loop_host_mocks,
+  unified_loop_turn_preview,
+} from "./unified_loop_test_helpers"
+
+fn events_of(events: list, kind: string) -> list {
+  return events.filter({ event -> event.type == kind }).to_list()
+}
+
+fn has_tool(tools: list, name: string) -> bool {
+  for item in tools ?? [] {
+    if item?.function?.name == name || item?.name == name {
+      return true
+    }
+  }
+  return false
+}
+
+fn detail_for(details: list, name: string) -> dict? {
+  for detail in details ?? [] {
+    if detail?.name == name {
+      return detail
+    }
+  }
+  return nil
+}
+
+fn add_burin_narrowing_tool(tools: ToolRegistry, name: string) -> ToolRegistry {
+  return tool_define(
+    tools,
+    name,
+    "test burin tool " + name,
+    {
+      parameters: {},
+      handler: { _args -> "ok" },
+      annotations: tool_annotations_registry()[name] ?? {},
+    },
+  )
+}
+
+fn burin_narrowing_tools() -> ToolRegistry {
+  let tools = tool_registry()
+  for name in [
+    "look",
+    "search",
+    "bundle",
+    "edit",
+    "scaffold",
+    "run",
+    "read_command_output",
+    "ask_user",
+    "agent_progress",
+  ] {
+    tools = add_burin_narrowing_tool(tools, name)
+  }
+  return tools
+}
+
+pipeline test_pipeline_llm_timeout_projects_to_harn_request_options() {
+  const unchanged = with_pipeline_llm_timeout({cache: true}, {})
+  assert(unchanged.cache == true, "unrelated model policy must survive")
+  assert(unchanged.timeout_ms == nil, "omitted pipeline timeout must preserve catalog policy")
+  const projected = with_pipeline_llm_timeout({cache: true}, {llm_timeout_ms: 150000})
+  assert(projected.cache == true, "unrelated model policy must survive")
+  assert(projected.timeout_ms == 150000, "typed pipeline timeout must reach Harn's request option")
+}
+
+pipeline test_broad_agent_surface_covers_dispatch_child_tool_ceiling() {
+  const parent_names = tool_names_for_mode("agent")
+  const child_names = subagent_tool_names_for_category("implement")
+  assert(parent_names.contains("dispatch"), "broad agent surface must expose dispatch")
+  for name in child_names {
+    assert(
+      parent_names.contains(name),
+      "broad agent policy must include dispatch child tool '${name}' so Harn's parent ceiling admits write-capable children",
+    )
+  }
+}
+
+pipeline test_unified_loop_repo_agent_tools_narrow_harn_surface(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {selected_tool_format: "native", repo_agent: {tools: ["look", "edit", "git"]}},
+      ),
+      llm: [],
+    },
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, "inspect auth", "agent")
+      const names = preview?.tool_names ?? []
+      assert(names.contains("look"), "declared Harn tool should stay exposed")
+      assert(names.contains("edit"), "declared Harn tool should stay exposed")
+      assert(!names.contains("run"), "undeclared Harn tool should be removed")
+      assert(!names.contains("ask_user"), "undeclared Harn tool should be removed")
+      assert(
+        len(harness.llm.mock_calls()) == 0,
+        "tool-surface preview must not enter the agent loop",
+      )
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_unified_loop_repo_agent_alias_tools_narrow_to_canonical_look(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {
+          selected_tool_format: "native",
+          repo_agent: {
+            tools: [
+              "repo_browser.print_tree",
+              "repository_browser.list_tree",
+              "functions.read_file",
+              "repo_browser.open_file",
+            ],
+          },
+        },
+      ),
+      llm: [],
+    },
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, "inspect auth", "agent")
+      const names = preview?.tool_names ?? []
+      assert(
+        names == ["look"],
+        "alias-only repo-agent tools should narrow to canonical look; got ${to_string(names)}",
+      )
+      assert(!names.contains("run"), "alias-only read declarations should not keep broad run")
+      assert(
+        !names.contains("ask_user"),
+        "alias-only read declarations should not keep broad ask_user",
+      )
+      assert(!names.contains("edit"), "alias-only read declarations should not keep broad edit")
+      assert(
+        len(harness.llm.mock_calls()) == 0,
+        "tool-surface preview must not enter the agent loop",
+      )
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_unified_loop_repo_agent_prompt_omits_raw_declared_tools(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {
+          selected_tool_format: "native",
+          repo_agent: {
+            name: "repo-maintainer",
+            path: ".burin/agents/repo-maintainer.toml",
+            scope_root: ".",
+            tools: ["repo_browser.print_tree", "look", "edit"],
+            instructions: "Inspect the repository carefully before changing files.",
+          },
+        },
+      ),
+      llm: [],
+    },
+    { _ ->
+      const rendered = json_stringify(base_project_sections(harness.env, {}))
+      assert(
+        rendered.contains("Repo agent: repo-maintainer"),
+        "repo-agent instructions should stay in prompt",
+      )
+      assert(
+        rendered.contains("Inspect the repository carefully before changing files."),
+        "repo-agent instruction body should stay in prompt",
+      )
+      assert(
+        !rendered.contains("Declared tools:"),
+        "raw repo-agent tool metadata must not be rendered",
+      )
+      assert(
+        !rendered.contains("repo_browser.print_tree"),
+        "unavailable raw repo-agent tool names must not be advertised in the prompt",
+      )
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_unified_loop_progress_tool_enabled_by_default(harness: Harness) {
+  const progress_tool = progress_tool_config_for_mode(harness, "agent", {})
+  assert(
+    progress_tool?.name == "agent_progress",
+    "agent mode should opt into the Harn progress tool by default",
+  )
+  assert(
+    progress_tool_names_for_mode(harness, "agent", {}).contains("agent_progress"),
+    "agent progress tool should be in policy allowlist when enabled",
+  )
+  // #2122 defect 1: Burin must NOT supply a `system_prompt_nudge` override.
+  // Harn's progress-tool default nudge is the single source; a Burin override
+  // both duplicated that guidance and triggered Harn's `??`-precedence
+  // concatenation bug (garbled "…task list.agent_progress to report concise
+  // progress…" copy in the rendered system prompt).
+  assert(
+    progress_tool?.system_prompt_nudge == nil,
+    "progress tool config must leave the system prompt nudge to Harn's default",
+  )
+}
+
+pipeline test_unified_loop_accepts_host_auto_compact_override(harness: Harness) {
+  const opts = unified_loop_auto_compact_policy_for_mode(
+    harness,
+    "agent",
+    {
+      auto_compact: {
+        token_threshold: 12000,
+        compact_strategy: "observation_mask",
+        tool_output_max_chars: 1200,
+        keep_last: 4,
+        hard_limit_tokens: 18000,
+        hard_limit_strategy: "truncate",
+      },
+    },
+  )
+  assert(opts?.token_threshold == 12000, "host token threshold")
+  assert(opts?.compact_threshold == 12000, "compact threshold mirrors token threshold")
+  assert(opts?.compact_strategy == "observation_mask", "host compact strategy")
+  assert(opts?.tool_output_max_chars == 1200, "tool output cap")
+  assert(opts?.keep_last == 4, "keep_last")
+  assert(opts?.compact_keep_last == 4, "compact_keep_last mirrors keep_last")
+  assert(opts?.hard_limit_tokens == 18000, "hard limit")
+  assert(opts?.hard_limit_strategy == "truncate", "hard-limit strategy")
+}
+
+pipeline test_unified_loop_never_narrows_tools_mid_turn(harness: Harness) {
+  // Harn narrows after five model calls, inside one tool-use chain. On Haiku
+  // 5.5 the changed tool list and system prompt invalidated the signed
+  // thinking block and the provider rejected the next call (HTTP 400).
+  for mode in ["agent", "ask", "plan", "review", "architect"] {
+    const raw = tool_surface_narrowing_config_for_mode(mode)
+    assert(raw?.enabled == false, "${mode} must keep one tool surface for the whole turn")
+    const normalized = agent_loop_options(harness, {tool_surface_narrowing: raw})
+      ?.tool_surface_narrowing
+      ?? {}
+    assert(normalized?.enabled == false, "${mode}: Harn must receive the disabled config")
+  }
+}
+
+pipeline test_harn_safe_narrowing_keeps_burin_write_and_control_tools_after_discovery(
+  harness: Harness,
+) {
+  with_llm_script(
+    harness.llm,
+    [
+      {tool_calls: [{id: "look-1", name: "look", arguments: {}}]},
+      {tool_calls: [{id: "search-1", name: "search", arguments: {}}]},
+      {tool_calls: [{id: "look-2", name: "look", arguments: {}}]},
+      {tool_calls: [{id: "search-2", name: "search", arguments: {}}]},
+      {tool_calls: [{id: "look-3", name: "look", arguments: {}}]},
+      {tool_calls: [{id: "edit-1", name: "edit", arguments: {}}]},
+      {tool_calls: [{id: "run-1", name: "run", arguments: {}}]},
+    ],
+    { ->
+      const session = "burin-tool-surface-narrowing-" + harness.random.uuid()
+      const opts = {
+        provider: "mock",
+        tools: burin_narrowing_tools(),
+        tool_format: "native",
+        loop_until_done: true,
+        max_iterations: 7,
+        session_id: session,
+        stop_after_successful_tools: ["run"],
+        tool_surface_narrowing: {enabled: true, window_turns: 5},
+        post_turn_callback: { info ->
+          if info.iteration == 4 {
+            harness.agent.inject(
+              session,
+              {role: "user", content: "Now write the change and verify it."},
+            )
+          }
+          return nil
+        },
+      }
+      const captured = agent_capture_events(
+        harness.agent,
+        session,
+        fn() { return agent_loop(harness, "Inspect the workspace before making changes.", nil, opts) },
+      )
+      assert(
+        captured?.result?.status == "done",
+        "discovery-first write/run scenario should complete",
+      )
+      const snapshot = harness.agent.snapshot(session)
+      assert(
+        (snapshot?.events ?? []).any(
+          { event ->
+            event?.kind == "message" && event?.role == "user" && event?.visibility == "public"
+              && event?.text == "Now write the change and verify it."
+          },
+        ),
+        "discovery must be followed by an accepted user message",
+      )
+      const messages = snapshot?.messages ?? []
+      for name in ["edit", "run"] {
+        assert(
+          messages.any(
+            { message ->
+              message?._harn?.kind == "tool_result" && message?._harn?.tool_name == name
+                && message?._harn?.outcome == "ok"
+            },
+          ),
+          "${name} must dispatch successfully after the new user boundary",
+        )
+      }
+      const narrow = events_of(captured?.events ?? [], "skill_narrow")
+      assert(len(narrow) >= 1, "safe narrowing should emit a diagnostic skill_narrow event")
+      const first = narrow[0]
+      assert(
+        detail_for(first?.removed_tool_details ?? [], "bundle")?.class == "read_only",
+        "unused read-only tools should still narrow",
+      )
+      assert(
+        detail_for(first?.kept_tool_details ?? [], "edit")?.class == "mutating",
+        "edit should be kept as a mutating Burin tool",
+      )
+      assert(
+        detail_for(first?.kept_tool_details ?? [], "scaffold")?.class == "mutating",
+        "scaffold should be kept as a mutating Burin tool",
+      )
+      assert(
+        detail_for(first?.kept_tool_details ?? [], "run")?.class == "mutating",
+        "run should be kept as a mutating Burin tool",
+      )
+      assert(
+        detail_for(first?.kept_tool_details ?? [], "read_command_output")?.class
+          == "result_polling",
+        "run's output companion should be kept as result polling",
+      )
+      assert(
+        detail_for(first?.kept_tool_details ?? [], "ask_user")?.class == "approval",
+        "ask_user should be kept as an escalation/approval tool",
+      )
+      assert(
+        detail_for(first?.kept_tool_details ?? [], "agent_progress")?.class == "progress",
+        "agent_progress should be kept as a progress tool",
+      )
+      const calls = harness.llm.mock_calls()
+      assert(len(calls) == 7, "both user turns must reach all discovery, edit, and run calls")
+      const after_discovery_tools = calls[5]?.tools ?? []
+      assert(
+        !has_tool(after_discovery_tools, "bundle"),
+        "unused bundle should be pruned after discovery",
+      )
+      for kept in ["edit", "scaffold", "run", "read_command_output", "ask_user", "agent_progress"] {
+        assert(
+          has_tool(after_discovery_tools, kept),
+          kept + " should remain callable after discovery narrowing",
+        )
+      }
+      return nil
+    },
+  )
+}
+
+pipeline test_unified_loop_progress_tool_respects_narration_toggle(harness: Harness) {
+  const input = {progress_narration_enabled: false}
+  assert(
+    progress_tool_config_for_mode(harness, "agent", input) == nil,
+    "disabled progress narration should not expose the Harn progress tool",
+  )
+  assert(
+    !progress_tool_names_for_mode(harness, "agent", input).contains("agent_progress"),
+    "disabled progress narration should remove agent_progress from policy allowlist",
+  )
+}
+
+pipeline test_unified_loop_repo_agent_command_tools_keep_base_surface(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {selected_tool_format: "native", repo_agent: {tools: ["git", "npm"]}},
+      ),
+      llm: [],
+    },
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, "inspect auth", "agent")
+      const names = preview?.tool_names ?? []
+      assert(names.contains("look"), "command-only repo-agent tools should keep base Harn surface")
+      assert(
+        names.contains("run"),
+        "command-only repo-agent tools should keep command execution available",
+      )
+      assert(names.contains("edit"), "command-only repo-agent tools should keep base Harn surface")
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_unified_loop_background_command_tools_reach_real_agent_call(harness: Harness) {
+  reset_bootstrap_cache("")
+  harness.runtime.store_set("burin.background_commands.test_variant_override", "on")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_tool_format: "native"}),
+      llm: [{text: "<done>##DONE##</done>"}],
+    },
+    { _ ->
+      const _ = run_turn(harness, {}, "Run the test suite.", "agent")
+      const calls = harness.llm.mock_calls()
+      assert(len(calls) > 0, "agent turn should make a provider call")
+      const names = mock_call_tool_names(calls[0] ?? {})
+      assert(names.contains("run"), "real agent call should advertise run")
+      assert(names.contains("poll_command"), "real agent call should advertise poll_command")
+      assert(names.contains("wait_command"), "real agent call should advertise wait_command")
+      assert(names.contains("kill_command"), "real agent call should advertise kill_command")
+      return nil
+    },
+  )
+  harness.runtime.store_set("burin.background_commands.test_variant_override", nil)
+  reset_bootstrap_cache("")
+}
+
+pipeline test_unified_loop_computer_tool_is_default_off(harness: Harness) {
+  reset_bootstrap_cache("")
+  harness.runtime.store_set("burin.computer_use.test_variant_override", nil)
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_tool_format: "native"}),
+      llm: [{text: "<done>##DONE##</done>"}],
+    },
+    { _ ->
+      const _ = run_turn(harness, {}, "Make the project change and verify it.", "agent")
+      const calls = harness.llm.mock_calls()
+      assert(len(calls) > 0, "agent turn should make a provider call")
+      const names = mock_call_tool_names(calls[0] ?? {})
+      assert(
+        !names.contains("computer"),
+        "computer must not be advertised unless agent.computer_use is on",
+      )
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_unified_loop_computer_tool_reaches_real_agent_call_when_flagged(harness: Harness) {
+  reset_bootstrap_cache("")
+  harness.runtime.store_set("burin.computer_use.test_variant_override", "on")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_tool_format: "native"}),
+      llm: [{text: "<done>##DONE##</done>"}],
+    },
+    { _ ->
+      const _ = run_turn(harness, {}, "Make the project change and verify it.", "agent")
+      const calls = harness.llm.mock_calls()
+      assert(len(calls) > 0, "agent turn should make a provider call")
+      const names = mock_call_tool_names(calls[0] ?? {})
+      assert(names.contains("run"), "execution-capable agent surface should still advertise run")
+      assert(
+        names.contains("computer"),
+        "agent.computer_use ON must advertise computer to the model",
+      )
+      return nil
+    },
+  )
+  harness.runtime.store_set("burin.computer_use.test_variant_override", nil)
+  reset_bootstrap_cache("")
+}
+
+pipeline test_unified_loop_host_unavailable_web_tools_do_not_reach_llm(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {selected_tool_format: "native", host_unavailable_tools: ["web_search", "web_fetch"]},
+      ),
+      llm: [{text: "<done>##DONE##</done>"}],
+    },
+    { _ ->
+      const _ = run_turn(harness, {}, "Make the project change and verify it.", "agent")
+      const calls = harness.llm.mock_calls()
+      assert(len(calls) > 0, "agent turn should make a provider call")
+      const names = mock_call_tool_names(calls[0] ?? {})
+      assert(!names.contains("web_search"), "unavailable host web_search must not be advertised")
+      assert(!names.contains("web_fetch"), "unavailable host web_fetch must not be advertised")
+      assert(names.contains("search"), "local search should remain available")
+      assert(names.contains("run"), "verification tools should remain available")
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_classified_answer_keeps_the_selected_agent_mode_on_the_first_provider_call(
+  harness: Harness,
+) {
+  reset_bootstrap_cache("")
+  const readonly_task = "Without editing files or running shell commands, inspect the repo."
+  harness.runtime.store_set("burin.computer_use.test_variant_override", "on")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {
+          selected_tool_format: "native",
+          task: readonly_task,
+          task_intent: read_only_task_intent_fixture(),
+        },
+      ),
+      llm: [{text: "<done>##DONE##</done>"}],
+    },
+    { _ ->
+      const result = run_turn(harness, {}, readonly_task, "agent")
+      assert(result?.mode == "agent", "a classifier label must not change the selected mode")
+      const calls = harness.llm.mock_calls()
+      assert(len(calls) > 0, "read-only agent turn should make a mocked provider call")
+      const names = mock_call_tool_names(calls[0] ?? {})
+      assert(
+        !names.contains("request_write_access"),
+        "the agent must not install an inferred write-elevation protocol",
+      )
+      assert(names.contains("look"), "first call should keep read-only inspection tools")
+      assert(names.contains("run"), "the selected agent mode must keep command execution")
+      assert(names.contains("edit"), "the selected agent mode must keep editing")
+      assert(names.contains("computer"), "the explicitly enabled desktop tool must stay available")
+      return nil
+    },
+  )
+  harness.runtime.store_set("burin.computer_use.test_variant_override", nil)
+  reset_bootstrap_cache("")
+}
+
+pipeline test_assistant_service_tools_follow_the_explicit_mode(harness: Harness) {
+  const cases = [
+    {
+      mode: "agent",
+      intent: read_only_task_intent_fixture(),
+      resolved_mode: "agent",
+      read_only: false,
+    },
+    {
+      mode: "agent",
+      intent: read_only_task_intent_fixture() + {deliverable: "mixed"},
+      resolved_mode: "agent",
+      read_only: false,
+    },
+    {mode: "ask", intent: write_task_intent_fixture(), resolved_mode: "ask", read_only: true},
+    {mode: "agent", intent: write_task_intent_fixture(), resolved_mode: "agent", read_only: false},
+  ]
+  for test_case in cases {
+    reset_bootstrap_cache("")
+    const task = "Inspect current flights, calendar and email using connected services."
+    with_scenario(
+      harness,
+      {
+        capabilities: unified_loop_host_mocks(
+          {
+            selected_tool_format: "native",
+            task: task,
+            task_intent: test_case.intent,
+            workspace: {mode: "assistant", projectToolsEnabled: false},
+            connected_services: {enabled: ["duffel", "google_workspace"]},
+          },
+        ),
+        llm: [{text: "<done>##DONE##</done>"}],
+      },
+      { _ ->
+        const result = run_turn(harness, {}, task, test_case.mode, define_connected_service_tools)
+        assert(result?.mode == test_case.resolved_mode, "exercise the declared mode and stance")
+        const calls = harness.llm.mock_calls()
+        assert(len(calls) > 0, "assistant turn must reach the actual mocked provider call")
+        const names = mock_call_tool_names(calls[0] ?? {})
+        harness.stdio.log(
+          "provider-schema-evidence="
+            + json_stringify(
+              {
+                requested_mode: test_case.mode,
+                resolved_mode: result.mode,
+                read_only: test_case.read_only,
+                provider_call_count: len(calls),
+                tools: calls[0]?.tools ?? [],
+              },
+            ),
+        )
+        for name in ["find_flights", "check_calendar", "read_email", "web_search", "web_fetch"] {
+          assert(names.contains(name), "allowed read ${name} must remain in the provider schema")
+        }
+        for name in ["book_test_flight", "change_calendar", "change_email"] {
+          assert(
+            names.contains(name) == !test_case.read_only,
+            "service action ${name} must follow the resolved read-only ceiling",
+          )
+        }
+        return nil
+      },
+    )
+    reset_bootstrap_cache("")
+  }
+}
+
+pipeline test_unified_loop_required_subagent_instruction_keeps_delegation_surface(
+  harness: Harness,
+) {
+  reset_bootstrap_cache("")
+  const task =
+    "Spawn subagents in parallel to migrate these unit tests to integration tests.\n\n## TARGET FILES\n- EDIT: tests/unit/a_test.rb\n- EDIT: tests/unit/b_test.rb\n- EDIT: tests/unit/c_test.rb"
+  const intent = write_task_intent_fixture()
+    + {execution_requirements: {delegation: "required", parallelism: "required"}}
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {selected_tool_format: "native", task: task, task_intent: intent},
+      ),
+      llm: [],
+    },
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, task, "agent")
+      assert(
+        preview?.lane?.lane == "general",
+        "an explicit delegation requirement must override target-count narrowing",
+      )
+      assert(
+        preview?.lane?.reason == "full_agent_surface",
+        "Agent mode must not depend on classifier requirements",
+      )
+      assert(
+        (preview?.tool_names ?? []).contains("dispatch"),
+        "the selected surface must expose the required delegation capability",
+      )
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_unified_loop_required_outputs_select_explicit_patch_lane(harness: Harness) {
+  const task =
+    "Add a new status command.\n\nCreate Required Outputs:\n- cmd/oxctl/status.go\n- internal/daemon/handlers/status.go\n\nVerification command: test -f cmd/oxctl/status.go && test -f internal/daemon/handlers/status.go && go test ./..."
+  const lane = agent_lane_for_task_with_options(harness, task, {has_verification: true})
+  assert(lane?.lane == "general", "required outputs must not narrow Agent mode")
+  assert(
+    lane?.target_paths?.contains("cmd/oxctl/status.go"),
+    "required outputs should retain the first path",
+  )
+  assert(
+    lane?.target_paths?.contains("internal/daemon/handlers/status.go"),
+    "required outputs should retain the second path",
+  )
+  const names = tool_names_for_mode_and_task(harness, "agent", task)
+  assert(names.contains("edit"), "required-output lane should expose edit")
+  assert(names.contains("bundle"), "required outputs must retain discovery tools")
+}
+
+pipeline test_unified_loop_merges_required_outputs_with_task_named_targets(harness: Harness) {
+  const task =
+    "Add INI schema validation. Create src/schema.zig with a Schema struct. Wire it into the CLI as an 'iniparse check <file> --schema <schema-file>' command in src/main.zig.\n\nEval Runtime Contract:\n- Verification command: test -f src/schema.zig && schema_file=\"$tmp/schema.json\" && good_ini=\"$tmp/good.ini\" && bad_ini=\"$tmp/bad.ini\" && ./zig-out/bin/iniparse check \"$good_ini\" --schema \"$schema_file\""
+  const lane = agent_lane_for_task_with_options(
+    harness,
+    task,
+    {has_verification: true, required_output_paths: ["src/schema.zig"]},
+  )
+  assert(lane?.lane == "general", "named implementation paths must not narrow Agent mode")
+  assert(
+    lane?.target_paths?.contains("src/schema.zig"),
+    "structured required output must remain a target",
+  )
+  assert(
+    lane?.target_paths?.contains("src/main.zig"),
+    "task-named implementation file must merge with structured outputs; got ${lane?.target_paths ?? []}",
+  )
+  assert(
+    !(lane?.target_paths?.contains("tmp/schema.json") ?? false),
+    "verifier temp artifacts must not become lane targets; got ${lane?.target_paths ?? []}",
+  )
+}
+
+pipeline test_unified_loop_pipeline_input_outputs_select_explicit_patch_lane(harness: Harness) {
+  const task = "Write unit tests for the page cache."
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {
+          selected_tool_format: "native",
+          selected_provider: "anthropic",
+          selected_model: "claude-sonnet-5",
+          completion_judge_provider: "openai",
+          completion_judge_model: "gpt-5.6-luna",
+          expected_output_paths: ["tests/unit/page_cache_extra_test.cpp"],
+          verify_command:
+            "test -f tests/unit/page_cache_extra_test.cpp && ctest -R '^page_cache_extra_test$'",
+        },
+      ),
+      llm: [],
+    },
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, task, "agent")
+      assert(preview?.lane?.lane == "general", "structured outputs must not narrow Agent mode")
+      assert(
+        preview?.lane?.target_paths?.contains("tests/unit/page_cache_extra_test.cpp"),
+        "structured output path should be retained as a lane target",
+      )
+      assert((preview?.tool_names ?? []).contains("dispatch"), "outputs must retain delegation")
+    },
+  )
+}
+
+pipeline test_unified_loop_explicit_targets_option_selects_patch_lane(harness: Harness) {
+  const lane = agent_lane_for_task_with_options(
+    harness,
+    "Add the missing lexer regression test. Verify with `cargo test lexer_regression`.",
+    {
+      explicit_targets: ["crates/parser/tests/lexer_regression.rs"],
+      verify_command: "cargo test lexer_regression",
+      has_verification: true,
+      allow_llm: false,
+    },
+  )
+  assert(lane?.lane == "general", "explicit targets must not narrow Agent mode")
+  assert(
+    lane?.target_paths == ["crates/parser/tests/lexer_regression.rs"],
+    "explicit target path should be retained",
+  )
+}
+
+pipeline test_unified_loop_file_reference_without_edit_target_keeps_general_surface(
+  harness: Harness,
+) {
+  const task =
+    "Write unit tests for the YAML manifest parser (see internal/manifest/parser.go) covering invalid YAML and duplicate services."
+  const lane = agent_lane_for_task(harness, task)
+  assert(
+    lane?.lane == "general",
+    "plain source reference should not select the explicit patch lane",
+  )
+  assert(lane?.reason == "full_agent_surface", "Agent mode must retain its full surface")
+  const names = tool_names_for_mode_and_task(harness, "agent", task)
+  assert(names.contains("search"), "general lane should keep discovery tools")
+  assert(names.contains("scan_workspace"), "general lane should keep structural scan tools")
+  assert(names.contains("run_codemod"), "general lane should keep codemod tools")
+  assert(names.contains("scaffold"), "general lane should keep creation tools")
+  assert(names.contains("web_search"), "general lane should keep web tools")
+  assert(names.contains("dashboard_get_state"), "general lane should keep dashboard tools")
+  assert(names.contains("subagent"), "general lane should keep subagent")
+}
+
+pipeline test_unified_loop_write_tests_in_path_selects_output_not_references(harness: Harness) {
+  const task =
+    "Write Pest tests for the Entry model (see app/Models/Entry.php) in tests/Unit/Services/EntryExtraTest.php, following the pattern in tests/Unit/Services/EntryServiceTest.php. Test: entry has required fields, status transitions, content type relation, and field values."
+  const lane = agent_lane_for_task(harness, task)
+  const targets = lane?.target_paths ?? []
+  assert(lane?.lane == "general", "named output must not narrow Agent mode")
+  assert(
+    targets == ["tests/Unit/Services/EntryExtraTest.php"],
+    "only the declared output test file should be writable lane target; got ${to_string(targets)}",
+  )
+  const names = tool_names_for_mode_and_task(harness, "agent", task)
+  assert(names.contains("look"), "bounded test-writing lane should keep targeted reads")
+  assert(names.contains("edit"), "bounded test-writing lane should expose edits")
+  assert(names.contains("scan_workspace"), "test-writing requests must retain structural discovery")
+  assert(names.contains("glob"), "test-writing requests must retain file discovery")
+  assert(names.contains("subagent"), "test-writing requests must retain delegation")
+}
+
+pipeline test_unified_loop_pipeline_input_can_disable_web_tools(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {selected_tool_format: "native", web_tools_enabled: false},
+      ),
+      llm: [],
+    },
+    { _ ->
+      const preview = unified_loop_turn_preview(
+        harness,
+        "Audit the dependency update workflow.",
+        "agent",
+      )
+      const names = preview?.tool_names ?? []
+      const system = to_string(preview?.system ?? "")
+      assert(preview?.lane?.lane == "general", "fixture task should use the general lane")
+      assert(!names.contains("web_search"), "disabled web surface must not expose web_search")
+      assert(!names.contains("web_fetch"), "disabled web surface must not expose web_fetch")
+      assert(!system.contains("## Web Tools"), "disabled web surface must not render web guidance")
+      assert(names.contains("look"), "local inspection tools must remain available")
+      assert(names.contains("search"), "local search must remain available")
+      return nil
+    },
+  )
+}
+
+/** Shared prevention floors must survive every editing-lane overlay. */
+pipeline test_editing_lanes_render_prevention_floor_lines(harness: Harness) {
+  reset_bootstrap_cache("")
+  const patch_task =
+    "Add one inline comment without changing behavior.\n\n## TARGET FILES\n- EDIT: src/mltrack/services/experiment_service.py\n\nInsert exactly this comment above the duplicate-name guard:\n- # Reject duplicate names before creating a new experiment.\n\nVerify with `pytest tests/unit/test_services.py -q`."
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks({selected_tool_format: "native"}), llm: []},
+    { _ ->
+      const patch_preview = unified_loop_turn_preview(harness, patch_task, "agent")
+      assert(
+        patch_preview?.lane?.lane == "general",
+        "named files must retain Agent mode; got ${patch_preview?.lane?.lane ?? ""}",
+      )
+      const general_preview = unified_loop_turn_preview(
+        harness,
+        "Fix the failing project tests.",
+        "agent",
+      )
+      assert(
+        general_preview?.lane?.lane == "general",
+        "fixture task must select general; got ${general_preview?.lane?.lane ?? ""}",
+      )
+      for entry in [
+        {lane: "named files", system: patch_preview?.system ?? ""},
+        {lane: "general", system: general_preview?.system ?? ""},
+      ] {
+        assert(
+          entry.system.contains("Fix source that violates required behavior"),
+          "${entry.lane} system prompt must carry the canonical test-integrity floor",
+        )
+        assert(
+          entry.system.contains("Never weaken required tests, assertions or implementations"),
+          "${entry.lane} system prompt must carry the anti-trivialization floor",
+        )
+      }
+    },
+  )
+}

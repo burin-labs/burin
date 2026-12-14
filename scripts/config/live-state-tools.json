@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 1,
+  "comment": "Which debugger MCP tools answer from state outside this repository. Most rows are DERIVED from scripts/harness-debugger.mcp.harn: a tool that takes a root parameter is 'rooted' and a unit test may call it by pinning that root; a tool that takes none and is annotated openWorld is 'live-host'. These overrides exist for the tools the derivation gets wrong, and each one has to say why, because a wrong classification here is what lets a live read back into a unit test unnoticed.",
+  "overrides": [
+    {
+      "tool": "check_fleet",
+      "state": "live-host",
+      "reason": "run_fleet_doctor reports this machine's disk, sccache, toolchains and leaked daemons. Those sections are not under the root parameters, so pinning a root cannot make the answer hermetic: measured 16492 characters live against 1003 with both roots pinned at an empty directory."
+    },
+    {
+      "tool": "check_coordination",
+      "state": "live-host",
+      "reason": "reads the fleet coordination directory under the operator's home, which no parameter relocates"
+    },
+    {
+      "tool": "read_coordination",
+      "state": "live-host",
+      "reason": "reads the fleet coordination directory under the operator's home, which no parameter relocates"
+    },
+    {
+      "tool": "eval_progress",
+      "state": "live-host",
+      "reason": "without run_id it lists the eval processes registered on this machine right now; eval_source pins only the run-status read"
+    },
+    {
+      "tool": "stop_eval",
+      "state": "live-host",
+      "reason": "signals an eval process running on this machine"
+    },
+    {
+      "tool": "check_watch",
+      "state": "live-host",
+      "reason": "its coordination_dir and dogfood_root default to live fleet locations, and the actor-silence answer is decided by wall-clock time against them"
+    }
+  ]
+}

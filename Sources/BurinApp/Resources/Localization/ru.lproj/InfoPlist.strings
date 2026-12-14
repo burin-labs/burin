@@ -1,0 +1,10 @@
+"NSMicrophoneUsageDescription" = "Burin использует микрофон только для преобразования вашей речи в текст в поле ввода чата на этом Mac.";
+"NSSpeechRecognitionUsageDescription" = "Burin использует встроенное распознавание речи, чтобы преобразовать вашу речь в текст в поле ввода.";
+"Source Code" = "Исходный код";
+"Swift Source" = "Исходный код Swift";
+"Plain Text" = "Обычный текст";
+"Markdown" = "Markdown";
+"TypeScript Source" = "Исходный код TypeScript";
+"CSS" = "CSS";
+"HTML" = "HTML";
+"Folder" = "Папка";

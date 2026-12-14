@@ -1,0 +1,96 @@
+// tests/test_edit_strip_stray_heredoc.harn
+//
+// Unit coverage for the stray-heredoc-wrapper strip helper
+// (lib/tools/edit-validate.harn::strip_stray_heredoc_wrapper), the lenient-apply
+// tolerance for the dominant edit-reject signature root-caused across
+// zig-feat/zig-test/swift transcripts: the model leaks the tool-call heredoc
+// opener `<<TAG` (and sometimes the duplicated trailing sentinel) INTO the
+// content body — e.g. `edit({ content: <<EOF\n<<EOF\n...real content... })` — so
+// the harness rejects it as a parse/heredoc error and the model resends.
+//
+// The helper is pure. Test_edit_heredoc_strip_default covers the live apply path.
+import { strip_stray_heredoc_wrapper } from "../../pipelines/lib/tools/edit-validate"
+
+pipeline test_strip_removes_leaked_opener_and_trailing_sentinel(task: any) {
+  // The dominant signature: a leaked `<<EOF` opener as the first content line and
+  // its duplicated closing `EOF` sentinel as the last line wrap the real bytes.
+  const leaked = "<<EOF\nconst x = 1;\nconst y = 2;\nEOF\n"
+  const out = strip_stray_heredoc_wrapper(leaked)
+  const text = to_string(out?.content ?? "")
+  assert(!text.contains("<<EOF"), "leaked opener must be stripped; got: ${text}")
+  // The opener and the matching trailing sentinel are stripped; the real bytes
+  // (and the body's own trailing newline) survive.
+  assert(text == "const x = 1;\nconst y = 2;\n", "only the real bytes survive; got: ${text}")
+  assert(to_string(out?.note ?? "") != "", "a correction note must be surfaced")
+}
+
+pipeline test_strip_removes_opener_only_when_no_trailing_sentinel(task: any) {
+  // Opener leaked but no trailing sentinel: strip just the opener line.
+  const leaked = "<<SRC\nfn main() {}\n"
+  const out = strip_stray_heredoc_wrapper(leaked)
+  const text = to_string(out?.content ?? "")
+  assert(text == "fn main() {}\n", "opener stripped, body kept; got: ${text}")
+  assert(to_string(out?.note ?? "") != "", "a correction note must be surfaced")
+}
+
+pipeline test_strip_leaves_legitimate_midline_shift_untouched(task: any) {
+  // A real source body whose FIRST line uses a left-shift / stream operator must
+  // be byte-identical — `arr << x` is not a bare heredoc opener.
+  const body = "    result << value;\n    return result;"
+  const out = strip_stray_heredoc_wrapper(body)
+  assert(to_string(out?.content ?? "") == body, "mid-line `<<` content must be untouched")
+  assert(to_string(out?.note ?? "") == "", "no note when nothing changed")
+}
+
+pipeline test_strip_leaves_leading_shift_statement_untouched(task: any) {
+  // First line is itself a shift statement (`a << 2;`) — has a left operand and a
+  // trailing `;`, so it is NOT a bare `<<TAG` opener. Must not be stripped.
+  const body = "a << 2;\nb();"
+  const out = strip_stray_heredoc_wrapper(body)
+  assert(to_string(out?.content ?? "") == body, "leading shift statement must be untouched")
+  assert(to_string(out?.note ?? "") == "", "no note for a non-opener first line")
+}
+
+pipeline test_strip_ignores_triple_angle_heredoc(task: any) {
+  // A `<<<` here-string opener is NOT the two-`<` tool-call heredoc shape; leave it.
+  const body = "<<<HTML\n<p>hi</p>\nHTML"
+  const out = strip_stray_heredoc_wrapper(body)
+  assert(to_string(out?.content ?? "") == body, "`<<<` opener must be left intact")
+  assert(to_string(out?.note ?? "") == "", "no note for a non-matching opener")
+}
+
+pipeline test_strip_keeps_trailing_sentinel_that_does_not_match_opener(task: any) {
+  // The trailing bare-uppercase line does NOT match the opener tag, so it is real
+  // content (an enum case / constant) and must survive; only the opener goes.
+  const leaked = "<<EOF\nconst mode = MODE;\nDONE\n"
+  const out = strip_stray_heredoc_wrapper(leaked)
+  const text = to_string(out?.content ?? "")
+  assert(
+    text == "const mode = MODE;\nDONE\n",
+    "non-matching trailing token must be kept; got: ${text}",
+  )
+}
+
+pipeline test_strip_refuses_to_empty_the_edit(task: any) {
+  // Opener with nothing real below it: stripping would erase the edit — refuse.
+  const leaked = "<<EOF\nEOF\n"
+  const out = strip_stray_heredoc_wrapper(leaked)
+  assert(to_string(out?.content ?? "") == leaked, "must not strip the edit down to nothing")
+  assert(to_string(out?.note ?? "") == "", "no note when the strip is refused")
+}
+
+pipeline test_strip_noop_on_single_line(task: any) {
+  // A single physical line cannot be `<<TAG` PLUS a real body below it.
+  const body = "<<EOF"
+  const out = strip_stray_heredoc_wrapper(body)
+  assert(to_string(out?.content ?? "") == body, "single-line input is untouched")
+  assert(to_string(out?.note ?? "") == "", "no note on a single line")
+}
+
+pipeline test_strip_noop_on_normal_content(task: any) {
+  // Ordinary code with no leaked wrapper at all is byte-identical.
+  const body = "def add(a, b):\n    return a + b\n"
+  const out = strip_stray_heredoc_wrapper(body)
+  assert(to_string(out?.content ?? "") == body, "normal content must be untouched")
+  assert(to_string(out?.note ?? "") == "", "no note for clean content")
+}

@@ -1,0 +1,10 @@
+pipeline test(harness: Harness, task: any) {
+  fn add1(x: any) {
+    return x + 1
+  }
+  fn double(x: any) {
+    return x * 2
+  }
+  const result = 3 |> add1 |> double
+  harness.stdio.log(result)
+}

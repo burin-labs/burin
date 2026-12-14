@@ -1,0 +1,453 @@
+// personas/persona.harn
+//
+// Headless persona dispatcher for
+// `burin headless persona {list|inspect|status|pause|resume|disable|tick|trigger|run|transcript}`.
+// The TUI gathers argv options, `PersonaSupervisionHost` drives the
+// underlying `harn persona ...` JSON-RPC, and this pipeline owns the
+// text rendering plus stable JSON envelope (`{schema_version: 1, ...}`)
+// for `--json` callers.
+//
+// Every persona invocation is owned by Harn (`harn persona ...`); Burin's
+// host keeps no parallel state. The `--json` envelope is stable and
+// machine-readable for headless / CI use.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+const SCHEMA_VERSION = 1
+
+fn input_action(input: dict) -> string {
+  const raw = input?.action ?? ""
+  return raw.lower()
+}
+
+fn input_ok(input: dict) -> bool {
+  return input?.ok ?? false
+}
+
+fn input_error(input: dict) -> string {
+  return input?.error ?? ""
+}
+
+fn input_payload_dict(input: dict) -> dict {
+  const payload = input?.payload
+  if payload != nil && type_of(payload) == "dict" {
+    return payload
+  }
+  return {}
+}
+
+fn input_payload_list(input: dict) -> list {
+  const payload = input?.payload
+  if payload != nil && type_of(payload) == "list" {
+    return payload
+  }
+  return []
+}
+
+fn output_format(input: dict) -> string {
+  return (input?.output_format ?? "text").lower()
+}
+
+fn is_json_format(format: string) -> bool {
+  return format == "json" || format == "jsonl"
+}
+
+/** Build the JSON envelope every action emits when `--json` is requested. */
+pub fn json_envelope(extra: dict) -> dict {
+  return {schema_version: SCHEMA_VERSION} + extra
+}
+
+/** Build a stable JSON error envelope for failed persona commands. */
+pub fn json_error_envelope(message: string) -> dict {
+  return {schema_version: SCHEMA_VERSION, ok: false, error: message}
+}
+
+/** Render the registered persona list for text-mode callers. */
+pub fn render_list(personas: list) -> string {
+  if len(personas) == 0 {
+    return "No personas registered."
+  }
+  const entries = personas.map(
+    { entry ->
+      let {name = "?", autonomy_tier: tier = "?", owner = ""} = entry ?? {}
+      const tail = if owner != "" {
+        "tier=${tier}, owner=${owner}"
+      } else {
+        "tier=${tier}"
+      }
+      "  ${name} (${tail})"
+    },
+  )
+  return join(["Personas"] + entries, "\n")
+}
+
+/** Render a text inspection view for one persona definition. */
+pub fn render_inspect(payload: dict) -> string {
+  const name = payload?.name ?? "?"
+  let lines: list = ["== ${name} =="]
+  const description = payload?.description ?? ""
+  if description != "" {
+    lines = lines + [description, ""]
+  }
+  const {autonomy_tier: tier = "?", receipt_policy: receipts = "?"} = payload ?? {}
+  lines = lines + ["Autonomy: ${tier}   Receipts: ${receipts}"]
+  const entry_workflow = payload?.entry_workflow ?? ""
+  if entry_workflow != "" {
+    lines = lines + ["Entry: ${entry_workflow}"]
+  }
+  const triggers = payload?.triggers ?? []
+  if len(triggers) > 0 {
+    lines = lines + ["Triggers: ${join(triggers, ", ")}"]
+  }
+  const schedules = payload?.schedules ?? []
+  if len(schedules) > 0 {
+    lines = lines + ["Schedules: ${join(schedules, ", ")}"]
+  }
+  const model_policy = payload?.model_policy ?? {}
+  const default_model = model_policy?.default_model ?? ""
+  if default_model != "" {
+    const escalation = model_policy?.escalation_model ?? "(none)"
+    lines = lines + ["Model: default=${default_model} escalation=${escalation}"]
+  }
+  return join(lines, "\n")
+}
+
+fn render_budget(budget: dict) -> string {
+  let parts: list = []
+  const remaining = budget?.remaining_today_usd
+  if remaining != nil {
+    parts = parts + ["remaining_today=$${remaining}"]
+  }
+  const max_tokens = budget?.max_tokens
+  if max_tokens != nil {
+    const spent = budget?.tokens_today ?? 0
+    parts = parts + ["tokens_today=${spent}/${max_tokens}"]
+  }
+  const exhausted = budget?.exhausted ?? false
+  if exhausted {
+    parts = parts + ["EXHAUSTED"]
+  }
+  if len(parts) == 0 {
+    return ""
+  }
+  return "Budget: ${join(parts, ", ")}"
+}
+
+fn render_handoff_inbox(inbox: list) -> list {
+  if len(inbox) == 0 {
+    return []
+  }
+  let lines: list = ["Handoff inbox: ${len(inbox)} item(s)"]
+  let count = 0
+  for entry in inbox {
+    if count >= 5 {
+      break
+    }
+    const handoff = entry?.handoff ?? entry?.name ?? "?"
+    const occurred = entry?.occurred_at ?? ""
+    lines = lines + ["  - ${handoff} ${occurred}"]
+    count = count + 1
+  }
+  return lines
+}
+
+fn collect_loop_decisions(status: dict, receipts: list) -> list {
+  const top = status?.recent_loop_decisions ?? []
+  if len(top) > 0 {
+    return top
+  }
+  let collected: list = []
+  for receipt in receipts {
+    const metadata = receipt?.metadata ?? {}
+    const decisions = metadata?.loop_decisions ?? []
+    for decision in decisions {
+      collected = collected + [decision]
+    }
+  }
+  return collected
+}
+
+fn render_loop_decision_summary_line(decisions: list) -> string {
+  if len(decisions) == 0 {
+    return ""
+  }
+  const last = decisions[len(decisions) - 1]
+  const {action = "?", old_limit = 0, new_limit = 0, reason = ""} = last ?? {}
+  const reason_segment = if reason != "" {
+    " (${reason})"
+  } else {
+    ""
+  }
+  return "Loop control: ${len(decisions)} decision(s), last=${action} limit=${old_limit}→${new_limit}${reason_segment}"
+}
+
+/** Render the current persona lifecycle status for text-mode callers. */
+pub fn render_status(payload: dict) -> string {
+  const name = payload?.name ?? "?"
+  let lines: list = ["== ${name} =="]
+  const {state = "unknown", queued_events: queued = 0} = payload ?? {}
+  lines = lines + ["State: ${state}   Queued: ${queued}"]
+  const last_run = payload?.last_run ?? ""
+  if last_run != "" {
+    lines = lines + ["Last run: ${last_run}"]
+  }
+  const next_run = payload?.next_scheduled_run ?? ""
+  if next_run != "" {
+    lines = lines + ["Next scheduled: ${next_run}"]
+  }
+  const budget_line = render_budget(payload?.budget ?? {})
+  if budget_line != "" {
+    lines = lines + [budget_line]
+  }
+  const handoff_lines = render_handoff_inbox(payload?.handoff_inbox ?? [])
+  for line in handoff_lines {
+    lines = lines + [line]
+  }
+  const decisions = collect_loop_decisions(payload, payload?.value_receipts ?? [])
+  const summary = render_loop_decision_summary_line(decisions)
+  if summary != "" {
+    lines = lines + [summary]
+  }
+  return join(lines, "\n")
+}
+
+/** Render the result of a pause, resume, disable, or similar control action. */
+pub fn render_control(action: string, payload: dict) -> string {
+  const {name = "?", state = "?"} = payload ?? {}
+  let capitalized = ""
+  if len(action) > 0 {
+    capitalized = action.substring(0, 1).upper() + action.substring(1, len(action))
+  }
+  return "${capitalized} ${name}: state=${state}"
+}
+
+/** Render the result of manually triggering a persona run. */
+pub fn render_trigger(payload: dict) -> string {
+  const {status = "?", run_id = "?", queued = false} = payload ?? {}
+  const queued_segment = if queued {
+    " (queued)"
+  } else {
+    ""
+  }
+  let lines: list = ["Trigger: status=${status} run=${run_id}${queued_segment}"]
+  const work_key = payload?.work_key ?? ""
+  if work_key != "" {
+    lines = lines + ["  work_key: ${work_key}"]
+  }
+  const receipt = payload?.budget_receipt_id ?? ""
+  if receipt != "" {
+    lines = lines + ["  budget_receipt: ${receipt}"]
+  }
+  const error = payload?.error ?? ""
+  if error != "" {
+    lines = lines + ["  error: ${error}"]
+  }
+  return join(lines, "\n")
+}
+
+fn render_transcript_receipts(receipts: list) -> list {
+  if len(receipts) == 0 {
+    return ["(no receipts yet)"]
+  }
+  let lines: list = []
+  for receipt in receipts {
+    const {kind = "?", occurred_at: occurred = "", run_id = "", paid_cost_usd: paid = 0} = receipt
+      ?? {}
+    lines = lines + ["  - ${kind} ${occurred} run=${run_id} paid=$${paid}"]
+  }
+  return lines
+}
+
+fn render_loop_decisions_block(decisions: list) -> list {
+  if len(decisions) == 0 {
+    return []
+  }
+  let lines: list = ["", "Loop control:"]
+  const start = if len(decisions) > 5 {
+    len(decisions) - 5
+  } else {
+    0
+  }
+  let index = start
+  while index < len(decisions) {
+    const decision = decisions[index]
+    const {action = "?", iteration = 0, old_limit = 0, new_limit = 0, reason = "", occurred_at: occurred = ""} =
+      decision
+      ?? {}
+    const reason_segment = if reason != "" {
+      " (${reason})"
+    } else {
+      ""
+    }
+    const occurred_segment = if occurred != "" {
+      " ${occurred}"
+    } else {
+      ""
+    }
+    lines = lines
+      + [
+        "  - ${action} iter=${iteration} limit=${old_limit}→${new_limit}${reason_segment}${occurred_segment}",
+      ]
+    index = index + 1
+  }
+  return lines
+}
+
+/** Render a text transcript summary for one persona. */
+pub fn render_transcript(name: string, receipts: list, status: dict) -> string {
+  let lines: list = ["== transcript: ${name} =="]
+  const receipt_lines = render_transcript_receipts(receipts)
+  for line in receipt_lines {
+    lines = lines + [line]
+  }
+  const decisions = collect_loop_decisions(status, receipts)
+  const decision_lines = render_loop_decisions_block(decisions)
+  for line in decision_lines {
+    lines = lines + [line]
+  }
+  return join(lines, "\n")
+}
+
+/** Render the output of a fixture-backed persona run. */
+pub fn render_run(payload: dict) -> string {
+  const {persona = "?", fixture = "?", fixture_payload = {}} = payload ?? {}
+  const {provider = "?", kind = "?"} = fixture_payload ?? {}
+  const {trigger_receipt = {}, status = {}} = payload ?? {}
+  let lines: list = ["== persona run =="]
+  lines = lines + ["Persona: ${persona}   Fixture: ${fixture}"]
+  lines = lines + ["Trigger: provider=${provider} kind=${kind}"]
+  const trigger_lines = render_trigger(trigger_receipt)
+  lines = lines + [trigger_lines]
+  if len(keys(status)) > 0 {
+    lines = lines + ["", render_status(status)]
+  }
+  return join(lines, "\n")
+}
+
+/**
+ * JSON envelopes — every `--json` payload is wrapped by
+ *  `json_envelope` so `schema_version` ships on every shape.
+ */
+fn json_for_list(input: dict) -> dict {
+  return json_envelope({personas: input_payload_list(input)})
+}
+
+fn json_for_inspect(input: dict) -> dict {
+  return json_envelope(input_payload_dict(input))
+}
+
+fn json_for_status(input: dict) -> dict {
+  return json_envelope(input_payload_dict(input))
+}
+
+fn json_for_control(input: dict) -> dict {
+  return json_envelope(input_payload_dict(input))
+}
+
+fn json_for_trigger(input: dict) -> dict {
+  return json_envelope(input_payload_dict(input))
+}
+
+fn json_for_run(input: dict) -> dict {
+  return json_envelope(input_payload_dict(input))
+}
+
+fn json_for_transcript(input: dict) -> dict {
+  const payload = input_payload_dict(input)
+  const receipts = payload?.value_receipts ?? []
+  const decisions = collect_loop_decisions(payload, receipts)
+  return json_envelope(
+    {
+      persona: input?.name ?? "",
+      value_receipts: receipts,
+      recent_loop_decisions: decisions,
+      queued_events: payload?.queued_events ?? 0,
+      active_lease: payload?.active_lease,
+    },
+  )
+}
+
+/**
+ * Action dispatch. The Swift side does argv parsing and the harn
+ *  invocation; this layer maps `(action, ok-flag, payload)` onto a
+ *  rendered string or a structured JSON envelope.
+ */
+fn dispatch_text(action: string, input: dict) -> string {
+  if action == "list" {
+    return render_list(input_payload_list(input))
+  }
+  if action == "inspect" {
+    return render_inspect(input_payload_dict(input))
+  }
+  if action == "status" {
+    return render_status(input_payload_dict(input))
+  }
+  if action == "pause" || action == "resume" || action == "disable" {
+    return render_control(action, input_payload_dict(input))
+  }
+  if action == "tick" || action == "trigger" {
+    return render_trigger(input_payload_dict(input))
+  }
+  if action == "run" {
+    return render_run(input_payload_dict(input))
+  }
+  if action == "transcript" {
+    const payload = input_payload_dict(input)
+    return render_transcript(input?.name ?? "?", payload?.value_receipts ?? [], payload)
+  }
+  return "Unknown persona action: ${action}"
+}
+
+fn dispatch_json(action: string, input: dict) -> dict {
+  if action == "list" {
+    return json_for_list(input)
+  }
+  if action == "inspect" {
+    return json_for_inspect(input)
+  }
+  if action == "status" {
+    return json_for_status(input)
+  }
+  if action == "pause" || action == "resume" || action == "disable" {
+    return json_for_control(input)
+  }
+  if action == "tick" || action == "trigger" {
+    return json_for_trigger(input)
+  }
+  if action == "run" {
+    return json_for_run(input)
+  }
+  if action == "transcript" {
+    return json_for_transcript(input)
+  }
+  return json_error_envelope("unknown action: ${action}")
+}
+
+/**
+ * Pipeline entry point.
+ *
+ * `pipeline_input` is `{action, name, ok, payload, error?, output_format}`.
+ * When `ok` is false we emit either a JSON error
+ * envelope (`--json`) or a plain "Error: …" line; when `ok` is true we
+ * route through the action-specific renderer.
+ */
+pipeline personas_persona(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const action = input_action(input)
+  const format = output_format(input)
+  const json = is_json_format(format)
+  if !input_ok(input) {
+    const message = input_error(input)
+    if json {
+      host_set_result(harness, json_stringify(json_error_envelope(message)))
+      return
+    }
+    host_set_result(harness, "Error: ${message}")
+    return
+  }
+  if json {
+    host_set_result(harness, json_stringify(dispatch_json(action, input)))
+    return
+  }
+  host_set_result(harness, dispatch_text(action, input))
+}

@@ -1,0 +1,13 @@
+[reminder]
+id = "idle-checkpoint"
+event = "SessionIdle"
+body = "The session has been idle for at least five minutes. Re-check recent edits and state before continuing."
+role_hint = "developer"
+ttl = 1
+dedupe = "idle/checkpoint"
+propagate = "none"
+preserve = false
+tags = ["idle", "checkpoint"]
+
+[reminder.match]
+after_seconds = 300

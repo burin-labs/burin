@@ -1,0 +1,45 @@
+import {
+  burin_completion_verification_status_for_session,
+} from "../../pipelines/lib/runtime/completion-judge"
+import {
+  burin_self_verifying_post_turn_callback,
+  seed_green_verify,
+} from "./workflow_runtime_test_helpers"
+
+/** A verified user-facing response is completion without a private extra turn. */
+pipeline test_self_verifying_stops_on_verified_final_response(harness: Harness, task: any) {
+  const sid = "self_verifying_verified_final_response"
+  seed_green_verify(harness.agent, sid)
+  assert_eq(
+    burin_completion_verification_status_for_session(harness, sid)?.reason,
+    "verified_after_write",
+  )
+  const result = burin_self_verifying_post_turn_callback(
+    harness,
+    {
+      session_id: sid,
+      session_has_edit: true,
+      iteration: 5,
+      text: "Implemented the worker and verified it with `make test`.",
+      visible_text: "Implemented the worker and verified it with `make test`.",
+      tool_names: [],
+      successful_tool_names: [],
+      session_successful_tools: ["edit", "verify"],
+      tool_results: [],
+      consecutive_single_tool_turns: 0,
+    },
+  )
+  assert(
+    type_of(result) == "dict" && result?.stop == true,
+    "a verified final response must stop without a sentinel-only provider turn",
+  )
+  assert_eq(result?.kind, "verified_final_response_stop")
+  assert_eq(result?.stop_reason, "natural")
+  // The completion gate is the only writer of the stop decision. A stop that
+  // told Harn to skip it reached the host with no decision (#13476).
+  assert(
+    result?.needs_verify == nil,
+    "a verified final response must still reach the completion gate, got "
+      + to_string(result?.needs_verify),
+  )
+}

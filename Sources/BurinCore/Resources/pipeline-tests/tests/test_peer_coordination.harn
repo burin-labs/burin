@@ -1,0 +1,183 @@
+// tests/test_peer_coordination.harn
+//
+// MECHANISM-FITNESS mini-eval for the concurrent-agent coordination START-GATE
+// (`agent.peer_coordination`, default-OFF). Below the gauntlet, above unit
+// tests: a deterministic mock-host fixture scripting the exact verdict the
+// `project.peer_presence` capability returns, asserting:
+//
+//   * flag OFF                  => gate is a NO-OP (`disabled`), no host call.
+//   * flag ON, host says proceed => gate proceeds (no pivot).
+//   * flag ON, host pivots       => gate reports `take_worktree` + the new path.
+//   * flag ON, host can't isolate => gate escalates (`request_permission`) and
+//                                     emits a visible advisory.
+//   * legacy host (no capability) => gate degrades to a safe `proceed`.
+//
+// The host verdict is MOCKED here (the Rust/Swift `presence_lease` logic — peer
+// scan, liveness, glob overlap, the real worktree add — is unit-tested in
+// `crates/burin-tui/host/src/presence_lease.rs` and `PeerPresenceLeaseTests`,
+// plus the end-to-end two-agent no-clobber proof in the host crate's
+// `peer_coordination_dogfood.rs`). This test pins the PIPELINE-side policy: that
+// the gate reads the verdict, threads it, and biases toward isolation.
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import {
+  peer_coordination_enabled,
+  run_peer_coordination_gate,
+} from "../../pipelines/lib/runtime/peer-coordination"
+
+/** Pin the store-backed test override for the gate flag. */
+fn pin_peer_coordination(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set("burin.peer_coordination.test_variant_override", variant)
+  return nil
+}
+
+/**
+ * The run's lease identity is published by the HOST in `runtime.pipeline_input`,
+ * not derived in the pipeline (bc#6497), so every fixture must supply one or the
+ * gate correctly refuses to claim.
+ */
+const FIXTURE_SESSION_ID = "agent-b"
+
+fn peer_presence_mock(result: dict) -> list<CapabilityFixture> {
+  return [
+    {capability: "project", method: "peer_presence", unregistered_ok: true, result: result},
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      unregistered_ok: true,
+      result: {agent_session_id: FIXTURE_SESSION_ID},
+    },
+  ]
+}
+
+pipeline test_gate_is_noop_when_flag_off(harness: Harness) {
+  pin_peer_coordination(harness.runtime, nil)
+  assert(!peer_coordination_enabled(harness), "default must be OFF")
+  const decision = run_peer_coordination_gate(harness, "edit src/foo.rs", {})
+  assert(decision?.active == false, "flag OFF => gate inactive")
+  assert(decision?.verdict == "disabled", "flag OFF => verdict disabled, got ${decision?.verdict}")
+}
+
+pipeline test_gate_proceeds_when_host_says_proceed(harness: Harness) {
+  pin_peer_coordination(harness.runtime, "on")
+  const decision = with_capability_fixtures(
+    harness.testing,
+    peer_presence_mock({verdict: "proceed", peers: []}),
+    { _ -> run_peer_coordination_gate(harness, "edit src/foo.rs", {}) },
+  )
+  pin_peer_coordination(harness.runtime, nil)
+  assert(decision?.active == true, "flag ON => gate active")
+  assert(decision?.verdict == "proceed", "no peer => proceed, got ${decision?.verdict}")
+  assert(decision?.worktree_path == "", "proceed => no worktree pivot")
+}
+
+pipeline test_gate_pivots_to_worktree_on_overlap(harness: Harness) {
+  pin_peer_coordination(harness.runtime, "on")
+  const decision = with_capability_fixtures(
+    harness.testing,
+    peer_presence_mock(
+      {
+        verdict: "take_worktree",
+        worktree_path: "/tmp/checkout-peer-agent-b",
+        peers: [{sessionId: "agent-a", hotPaths: ["src/foo.rs"]}],
+      },
+    ),
+    { _ -> run_peer_coordination_gate(harness, "edit src/foo.rs", {}) },
+  )
+  pin_peer_coordination(harness.runtime, nil)
+  assert(decision?.verdict == "take_worktree", "overlap => take_worktree, got ${decision?.verdict}")
+  assert(
+    decision?.worktree_path == "/tmp/checkout-peer-agent-b",
+    "gate threads the host's worktree path, got ${decision?.worktree_path}",
+  )
+  assert(decision?.peer_count == 1, "gate counts the live peer, got ${decision?.peer_count}")
+}
+
+pipeline test_gate_escalates_when_pivot_unavailable(harness: Harness) {
+  pin_peer_coordination(harness.runtime, "on")
+  // The host could not isolate (e.g. not a git checkout) => request_permission.
+  // The gate emits a visible advisory through the response channel; assert the
+  // verdict threads through and an `emit_response` host call was made.
+  // NOTE: the mock framework reserves a top-level `error` key to signal a thrown
+  // host error, so the fixture omits it (the real Rust host returns `error` as a
+  // detail string; the gate reads it only for the advisory text). The verdict is
+  // what drives the escalation branch.
+  const result = with_capability_fixtures(
+    harness.testing,
+    peer_presence_mock({verdict: "request_permission", peers: []})
+      + [{capability: "runtime", method: "emit_response", unregistered_ok: true, result: true}],
+    { _ ->
+      const decision = run_peer_coordination_gate(harness, "edit src/foo.rs", {})
+      const emitted = harness.testing.calls().filter(
+        { call -> call?.capability == "runtime" && call?.operation == "emit_response" },
+      )
+      return {decision: decision, emit_count: len(emitted)}
+    },
+  )
+  pin_peer_coordination(harness.runtime, nil)
+  assert(
+    result?.decision?.verdict == "request_permission",
+    "no-isolation => request_permission, got ${result?.decision?.verdict}",
+  )
+  assert(
+    result?.emit_count >= 1,
+    "escalation must emit a visible advisory, got ${result?.emit_count} emits",
+  )
+}
+
+pipeline test_gate_degrades_safely_on_legacy_host(harness: Harness) {
+  pin_peer_coordination(harness.runtime, "on")
+  // A legacy embedder that does NOT implement `project.peer_presence`: the host
+  // call returns null, so the gate degrades to a safe proceed rather than
+  // throwing or blocking.
+  const decision = with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "project", method: "peer_presence", unregistered_ok: true, result: nil},
+      // The host still publishes the run's identity; it is the presence
+      // CAPABILITY that is missing here, not the session.
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        unregistered_ok: true,
+        result: {agent_session_id: FIXTURE_SESSION_ID},
+      },
+    ],
+    { _ -> run_peer_coordination_gate(harness, "edit src/foo.rs", {}) },
+  )
+  pin_peer_coordination(harness.runtime, nil)
+  assert(decision?.active == true, "flag ON => gate active even on a legacy host")
+  assert(
+    decision?.verdict == "proceed",
+    "missing capability => safe proceed, got ${decision?.verdict}",
+  )
+}
+
+/**
+ * A host that publishes no `agent_session_id` leaves the gate with no addressable
+ * lease identity. It must say so instead of minting one: a lease keyed on an
+ * invented id can never be found again by this run's own heartbeat, and no peer
+ * can attribute it. That silent fallback is what let every heartbeat answer
+ * `refreshed: false` while the gate still looked healthy (bc#6497).
+ */
+pipeline test_gate_reports_unavailable_without_a_host_session_id(harness: Harness) {
+  pin_peer_coordination(harness.runtime, "on")
+  const decision = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "project",
+        method: "peer_presence",
+        unregistered_ok: true,
+        result: {verdict: "proceed", peers: []},
+      },
+      {capability: "runtime", method: "pipeline_input", unregistered_ok: true, result: {}},
+    ],
+    { _ -> run_peer_coordination_gate(harness, "edit src/foo.rs", {}) },
+  )
+  pin_peer_coordination(harness.runtime, nil)
+  assert(
+    decision?.verdict == "unavailable_no_session_id",
+    "no host session id => unavailable, got ${decision?.verdict}",
+  )
+  assert(decision?.session_id == "", "unavailable => no claimed identity")
+}

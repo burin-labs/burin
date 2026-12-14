@@ -1,0 +1,76 @@
+  {
+    "id": "dart",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)dart_test\\.ya?ml$",
+        "note": "package:test runner configuration."
+      },
+      {
+        "path": "(^|/)analysis_options\\.ya?ml$",
+        "note": "Dart analyzer configuration, which an analyze-shaped verify command enforces."
+      }
+    ],
+    "name": "Dart",
+    "extensions": [
+      "dart"
+    ],
+    "testFilePatterns": [
+      "_test.dart"
+    ],
+    "importPrefixes": [
+      "import ",
+      "export ",
+      "part "
+    ],
+    "importPathRegex": "(?:import|export|part)\\s+['\"]([^'\"]+)['\"]",
+    "testFrameworks": [
+      "flutter_test",
+      "test"
+    ],
+    "testHelperNames": [
+      "test_helpers.dart",
+      "test_utils.dart",
+      "mock_data.dart"
+    ],
+    "resolveExtensions": [
+      "dart"
+    ],
+    "testCommands": {
+      "flutter": "flutter test",
+      "dart": "dart test"
+    },
+    "buildCommands": {
+      "analyze": "dart analyze",
+      "build": "flutter build"
+    },
+    "fastCheck": "dart analyze",
+    "defaultTestImports": [
+      "import 'package:test/test.dart';"
+    ],
+    "assertionPatterns": [
+      "expect(x, equals(y))",
+      "expect(x, isTrue)"
+    ],
+    "scaffoldStub": "{ throw UnimplementedError(); }",
+    "trivialBody": "    // trivial",
+    "testFilterTemplate": "{file}",
+    "formatters": [
+      {
+        "name": "dart format",
+        "kind": "deterministic_in_place",
+        "check": "dart format --output=none --set-exit-if-changed $FILE",
+        "apply": "dart format $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "entryPointFiles": [
+      "main.dart"
+    ],
+    "packageManifests": [
+      "pubspec.yaml"
+    ],
+    "testDirectoryNames": [
+      "test"
+    ],
+    "testScopingHint": "Run 'dart test path/to/test_file.dart' to scope to a specific test file."
+  }

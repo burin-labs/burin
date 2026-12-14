@@ -1,0 +1,220 @@
+import { assert_throws } from "std/testing"
+import {
+  normalize_review_ownership_registry,
+  resolve_review_ownership,
+  review_owner_for_path,
+  review_ownership_census,
+  review_ownership_coverage_report,
+  validate_review_ownership_coverage,
+} from "../../pipelines/lib/runtime/review-ownership-policy"
+
+fn fixture() -> dict {
+  return {
+    schema: "burin.review-ownership/v1",
+    repository: "example-org/example-repo",
+    defaultDepth: "standard",
+    nodes: [
+      {
+        id: "core",
+        label: "Core",
+        depth: "standard",
+        prefixes: ["Sources/BurinCore/"],
+        exactPaths: [],
+      },
+      {
+        id: "pipeline",
+        label: "Pipeline",
+        depth: "thorough",
+        prefixes: ["Sources/BurinCore/Resources/pipelines/"],
+        exactPaths: [],
+      },
+      {
+        id: "ide",
+        label: "IDE",
+        depth: "light",
+        prefixes: ["Sources/BurinApp/"],
+        exactPaths: ["Sources/README.md"],
+      },
+    ],
+    contracts: [],
+  }
+}
+
+pipeline test_review_ownership_rejects_unknown_contract_trigger() {
+  const invalid = fixture()
+    + {
+      contracts: [
+        {
+          id: "invalid-trigger",
+          left: "pipeline",
+          right: "core",
+          trigger: "sometimes",
+          leftPaths: ["Sources/BurinCore/Resources/pipelines/"],
+          rightPaths: ["Sources/BurinCore/Tools/CoreToolExecutor.swift"],
+        },
+      ],
+    }
+  assert_throws({ -> normalize_review_ownership_registry(invalid) })
+}
+
+pipeline test_review_ownership_uses_most_specific_component_safe_owner() {
+  const registry = normalize_review_ownership_registry(fixture())
+  assert(
+    review_owner_for_path(registry, "Sources/BurinCore/Resources/pipelines/mode/review.harn")?.id
+      == "pipeline",
+    "nested product owner should supersede the broad core owner",
+  )
+  assert(
+    review_owner_for_path(registry, "Sources/BurinCore/Tools/CoreToolExecutor.swift")?.id
+      == "core",
+    "broad core owner still owns unclaimed descendants",
+  )
+  assert(
+    review_owner_for_path(registry, "Sources/BurinAppSibling/Foo.swift") == nil,
+    "a directory prefix must not capture a sibling",
+  )
+  assert(
+    review_owner_for_path(registry, "Sources/README.md")?.id == "ide",
+    "exact paths resolve without a directory prefix",
+  )
+}
+
+pipeline test_review_ownership_unknown_paths_raise_depth_and_remain_visible() {
+  const registry = normalize_review_ownership_registry(fixture())
+  const census = review_ownership_census(
+    registry,
+    "example-org/example-repo",
+    ["Sources/BurinApp/Window.swift", "future/Unknown.swift"],
+  )
+  assert(census.planned == 2 && census.owned == 1)
+  assert(census.unowned == ["future/Unknown.swift"])
+  assert(census.depth == "thorough")
+  assert(census.basis == "unowned_path_thorough_fallback")
+}
+
+pipeline test_review_ownership_foreign_repository_uses_repository_fallback() {
+  const registry = normalize_review_ownership_registry(fixture())
+  const route = resolve_review_ownership(registry, "someone/else", "Sources/BurinApp/A.swift")
+  assert(route.granularity == "repository" && route.owner == nil)
+  assert(route.depth == "standard" && route.basis == "repository_fallback")
+  const forced = resolve_review_ownership(
+    registry,
+    "someone/else",
+    "Sources/BurinApp/A.swift",
+    "thorough",
+  )
+  assert(forced.granularity == "repository" && forced.depth == "thorough")
+  assert(forced.basis == "label_thorough")
+}
+
+pipeline test_review_ownership_rejects_ambiguous_prefix_and_checks_coverage() {
+  const duplicate = fixture()
+    + {
+      nodes: fixture().nodes
+        + [
+          {
+            id: "copy",
+            label: "Copy",
+            depth: "standard",
+            prefixes: ["Sources/BurinCore/"],
+            exactPaths: [],
+          },
+        ],
+    }
+  assert_throws({ -> normalize_review_ownership_registry(duplicate) })
+  const registry = normalize_review_ownership_registry(fixture())
+  const errors = validate_review_ownership_coverage(
+    registry,
+    "example-org/example-repo",
+    ["Sources/BurinApp/Window.swift", "unmapped/root-file"],
+  )
+  assert(errors.len() == 1 && errors[0]?.contains("unmapped/root-file"))
+  const wrong_repo = validate_review_ownership_coverage(registry, "someone/else", [])
+  assert(wrong_repo.len() == 1 && wrong_repo[0]?.contains("does not match"))
+}
+
+pipeline test_review_ownership_coverage_report_keeps_measured_zero_and_foreign_fallback() {
+  const registry = normalize_review_ownership_registry(fixture())
+  const measured_zero = review_ownership_coverage_report(
+    registry,
+    {repository: "example-org/example-repo", trackedCount: 7, reviewablePaths: []},
+  )
+  assert(measured_zero.trackedCount == 7 && measured_zero.reviewableCount == 0)
+  assert(measured_zero.granularity == "owner" && measured_zero.ownedCount == 0)
+  const foreign = review_ownership_coverage_report(
+    registry,
+    {
+      repository: "someone/else",
+      trackedCount: 7,
+      reviewablePaths: ["Sources/BurinApp/Window.swift"],
+    },
+  )
+  assert(foreign.granularity == "repository" && foreign.ownedCount == 0)
+  assert(foreign.unownedPaths == [] && foreign.depth == "standard")
+  const empty_facts = {repository: "example-org/example-repo", trackedCount: 0, reviewablePaths: []}
+  assert_throws({ -> review_ownership_coverage_report(registry, empty_facts) })
+}
+
+pipeline test_checked_in_review_ownership_registry_normalizes_and_joins_contracts(
+  harness: Harness,
+) {
+  const text = harness.fs.read_text("../../pipelines/data/review-ownership.json")
+  assert(text != nil && text != "", "the checked-in ownership registry must exist")
+  const raw = json_parse(unwrap(text))
+  const registry = normalize_review_ownership_registry(raw, "checked-in registry test")
+  assert(registry.repository == raw.repository, "registry names its repository")
+  assert(registry.contracts.len() == 5, "all declared cross-owner interfaces normalize")
+  assert(
+    registry.contracts.any(
+      { edge -> edge.id == "review-results-to-calibration" && edge.trigger == "either" },
+    ),
+    "review outcome changes must inspect unchanged calibration expectations",
+  )
+  assert(
+    registry.contracts.any(
+      { edge -> edge.id == "bootstrap-projection-to-checkout-bytes" && edge.trigger == "either" },
+    ),
+    "bootstrap changes must inspect unchanged checkout conversion policy",
+  )
+  assert(
+    review_owner_for_path(
+      registry,
+      "Sources/BurinCore/Resources/pipelines/lib/runtime/review-readers.harn",
+    )?.id
+      == "runtime.pipeline",
+    "the bundled review runtime is assigned to its explicit product owner",
+  )
+  const permission_owner = review_owner_for_path(
+    registry,
+    "crates/burin-tui/permissions/src/permission_policy/model.rs",
+  )
+  assert(
+    permission_owner?.id == "security.permissions" && permission_owner?.depth == "thorough",
+    "permission policy changes resolve to the high-risk security owner",
+  )
+  for path in [
+    "crates/burin-tui/engine/src/run_authority.rs",
+    "crates/burin-tui/headless/src/engine_driver.rs",
+    "crates/burin-tui/headless/src/engine_driver/pipeline_once.rs",
+    "crates/burin-tui/headless/src/subcommands/engine.rs",
+  ] {
+    const authority_owner = review_owner_for_path(registry, path)
+    assert(
+      authority_owner?.id == "security.permissions" && authority_owner?.depth == "thorough",
+      "the canonical headless authority entry must not fall through to ordinary TUI depth: ${path}",
+    )
+  }
+  const credential_owner = review_owner_for_path(
+    registry,
+    "crates/burin-tui/engine/src/provider_credentials/captured_env.rs",
+  )
+  assert(
+    credential_owner?.id == "security.credentials" && credential_owner?.depth == "thorough",
+    "credential handling changes resolve to the high-risk security owner",
+  )
+  const release_owner = review_owner_for_path(registry, "scripts/fleet/fleet-deploy.sh")
+  assert(
+    release_owner?.id == "delivery.release" && release_owner?.depth == "thorough",
+    "deployment changes resolve to the high-risk release owner",
+  )
+}

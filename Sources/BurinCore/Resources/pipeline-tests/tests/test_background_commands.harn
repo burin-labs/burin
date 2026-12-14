@@ -1,0 +1,393 @@
+// tests/test_background_commands.harn
+//
+// Feature-flagged background command lifecycle (`agent.background_commands`).
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  agent_kill_command,
+  agent_read_command_output,
+  agent_run,
+  agent_run_result,
+  agent_wait_command,
+} from "../../pipelines/lib/host/tools"
+import { shell_quote_arg } from "../../pipelines/lib/lang/shell"
+import {
+  mode_overlay_lines,
+  tool_names_for_mode_and_task,
+} from "../../pipelines/lib/runtime/agent-loop"
+import { review_executed_commands } from "../../pipelines/lib/runtime/review-command-evidence"
+import { tool_contracts } from "../../pipelines/lib/tools/surface"
+import {
+  typed_poll_command_handler,
+  typed_wait_command_handler,
+} from "../../pipelines/lib/tools/typed-surface-handlers"
+import { empty_runtime_input_mocks } from "./test_fixtures"
+
+fn command_record(name: string, outcome: dict) -> dict {
+  return {
+    role: "tool_result",
+    _harn: {kind: "tool_result", tool_name: name, outcome: "ok", data: {run_outcome: outcome}},
+  }
+}
+
+const BACKGROUND_OVERRIDE_KEY: string = "burin.background_commands.test_variant_override"
+
+fn set_background_flag(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set(BACKGROUND_OVERRIDE_KEY, variant)
+  return nil
+}
+
+fn tool_by_name(contracts: dict, name: string) -> dict? {
+  for entry in contracts?.tools ?? [] {
+    if entry?.name == name {
+      return entry
+    }
+  }
+  return nil
+}
+
+fn handle_from_start(result: string) -> string {
+  const captures = regex_captures(r"Handle: ([^ ]+)", result) ?? []
+  const handle_id = if len(captures) > 0 {
+    captures[0]?.groups[0] ?? ""
+  } else {
+    ""
+  }
+  if handle_id == "" {
+    throw "background start must render a handle id: ${result}"
+  }
+  return handle_id
+}
+
+fn output_path_from_result(result: string) -> string {
+  const captures = regex_captures(r"Full output: ([^\s]+)", result) ?? []
+  const path = captures[0]?.groups[0] ?? ""
+  if path == "" {
+    throw "completed command result must render a full-output artifact path: ${result}"
+  }
+  return path
+}
+
+pipeline test_background_commands_default_on(harness: Harness) {
+  // Cleared override resolves to the promoted base-ON default: the lifecycle
+  // tools and explicit `run.background` are part of the default agent surface.
+  set_background_flag(harness.runtime, nil)
+  const names = tool_names_for_mode_and_task(harness, "agent", "Make a project change.")
+  assert(names.contains("poll_command"), "poll_command must be present by default (base-ON)")
+  assert(names.contains("wait_command"), "wait_command must be present by default (base-ON)")
+  assert(names.contains("kill_command"), "kill_command must be present by default (base-ON)")
+  const run_tool = tool_by_name(tool_contracts(harness), "run")
+  assert(
+    run_tool?.parameters?.background != nil,
+    "`run.background` must be visible by default (base-ON)",
+  )
+}
+
+pipeline test_review_can_collect_and_stop_background_evidence(harness: Harness) {
+  const names = tool_names_for_mode_and_task(harness, "review", "Review this change.")
+  for name in ["run", "poll_command", "wait_command", "kill_command"] {
+    assert(names.contains(name), "review must serve `${name}` to complete evidence commands")
+    assert(tool_by_name(tool_contracts(harness), name) != nil, "`${name}` must have a handler")
+  }
+  for name in ["edit", "verify", "run_codemod", "scaffold"] {
+    assert(!names.contains(name), "review must not acquire `${name}`")
+  }
+  for mode in ["ask", "plan", "architect"] {
+    const readonly_names = tool_names_for_mode_and_task(harness, mode, "Inspect this change.")
+    for name in ["run", "poll_command", "wait_command", "kill_command"] {
+      assert(!readonly_names.contains(name), "`${mode}` must not acquire command execution")
+    }
+  }
+}
+
+@heavy(threads: 4)
+pipeline test_bulk_run_commands_work_with_background_surface_off(harness: Harness) {
+  set_background_flag(harness.runtime, "off")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const result = agent_run(
+            harness,
+            {
+              cwd: dir,
+              commands: [
+                {command: "sh -c 'echo bulk-one'", label: "one"},
+                {command: "sh -c 'echo bulk-two'", label: "two"},
+              ],
+            },
+          )
+          assert(
+            !result.contains("disabled"),
+            "bulk run must not expose the public background flag: ${result}",
+          )
+          assert(
+            !result.contains("running in background") && !result.contains("Handle:"),
+            "bulk run must not expose internal background handles: ${result}",
+          )
+          assert(result.contains("[one]"), "bulk run must label the first command: ${result}")
+          assert(result.contains("[two]"), "bulk run must label the second command: ${result}")
+          assert(
+            result.contains("bulk-one"),
+            "bulk run must include first command output: ${result}",
+          )
+          assert(
+            result.contains("bulk-two"),
+            "bulk run must include second command output: ${result}",
+          )
+          assert(
+            result.contains("Command succeeded (exit 0)"),
+            "bulk run must preserve the normal per-command formatter: ${result}",
+          )
+        },
+      )
+    },
+  )
+  set_background_flag(harness.runtime, nil)
+}
+
+pipeline test_background_commands_surface_and_prompt_on(harness: Harness) {
+  set_background_flag(harness.runtime, "on")
+  const names = tool_names_for_mode_and_task(harness, "agent", "Make a project change.")
+  assert(names.contains("poll_command"), "poll_command must be offered with the flag ON")
+  assert(names.contains("wait_command"), "wait_command must be offered with the flag ON")
+  assert(names.contains("kill_command"), "kill_command must be offered with the flag ON")
+  const run_tool = tool_by_name(tool_contracts(harness), "run")
+  assert(
+    run_tool?.parameters?.background != nil,
+    "`run.background` must be visible with the flag ON",
+  )
+  const overlay = join(mode_overlay_lines(harness, "agent"), "\n")
+  assert(
+    overlay.contains("background: true"),
+    "agent overlay must teach background run usage when ON",
+  )
+  assert(overlay.contains("poll_command"), "agent overlay must mention poll_command when ON")
+  assert(overlay.contains("wait_command"), "agent overlay must mention wait_command when ON")
+  set_background_flag(harness.runtime, nil)
+}
+
+@heavy(threads: 4)
+pipeline test_background_command_poll_wait_and_read_output(harness: Harness) {
+  set_background_flag(harness.runtime, "on")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          for exit_code in [0, 7] {
+            const release_path = path_join(dir, "release-background-command-${exit_code}")
+            const script = join(
+              [
+                "while [ ! -f ${shell_quote_arg(harness.system, release_path)} ]; do sleep 0.05; done",
+                "echo bg-done",
+                "exit ${exit_code}",
+              ],
+              "; ",
+            )
+            const command = "sh -c ${shell_quote_arg(harness.system, script)}"
+            const started = agent_run_result(
+              harness,
+              {command: command, cwd: dir, background: true},
+            )
+            const start = started.text
+            assert(
+              start.contains("running in background"),
+              "background start must return immediately: ${start}",
+            )
+            const handle_id = handle_from_start(start)
+            const poll = typed_poll_command_handler(harness, {handle_id: handle_id})
+            assert_eq(poll.data.command_status, "running")
+            assert_eq(poll.data.run_outcome.command_status, "running")
+            assert_eq(poll.data.run_outcome.exit_code, nil)
+            assert_eq(poll.data.dispatch_error, false)
+            assert(poll.text.contains("running in background"))
+            assert(!poll.text.contains("sandbox access block"), "running is not a denial")
+            const unknown = typed_wait_command_handler(
+              harness,
+              {handle_id: handle_id + "-mistyped", timeout_ms: 120000},
+            )
+            assert_eq(unknown.ok, false)
+            assert_eq(unknown.error_category, "tool_error")
+            assert_eq(unknown.data.command_status, "unknown")
+            assert_eq(unknown.data.dispatch_error, true)
+            assert(!unknown.text.contains("failed to start"))
+            const missing = typed_poll_command_handler(harness, {})
+            assert_eq(missing.ok, false)
+            assert_eq(missing.error_category, "schema_validation")
+            assert_eq(
+              typed_poll_command_handler(harness, {handle_id: handle_id}).data.command_status,
+              "running",
+            )
+            harness.fs.write_text(release_path, "go\n")
+            const completed = typed_wait_command_handler(
+              harness,
+              {handle_id: handle_id, timeout_ms: 10000},
+            )
+            const expected_status = exit_code == 0 ? "succeeded" : "failed"
+            assert_eq(completed.data.command_status, expected_status)
+            assert(
+              !completed.text.contains("sandbox access block"),
+              "ordinary exits are not denials",
+            )
+            assert_eq(completed.data.run_outcome.exit_code, exit_code)
+            assert_eq(started.run_outcome.handle_id, handle_id)
+            assert_eq(started.run_outcome.exit_code, nil)
+            assert_eq(completed.data.run_outcome.handle_id, handle_id)
+            const start_record = command_record("run", started.run_outcome)
+            const terminal_record = command_record("wait_command", completed.data.run_outcome)
+            assert_eq(review_executed_commands([start_record, terminal_record]), [command])
+            assert_eq(review_executed_commands([terminal_record]), [])
+            assert_eq(
+              review_executed_commands(
+                [start_record, {role: "user", content: "Another review."}, terminal_record],
+              ),
+              [],
+            )
+            assert(completed?.ok != false, "a completed command is a successful tool dispatch")
+            assert_eq(completed.data.dispatch_error, false)
+            const replay = typed_poll_command_handler(harness, {handle_id: handle_id})
+            assert_eq(replay.data.run_outcome, completed.data.run_outcome)
+            assert_eq(replay.text, completed.text)
+            const waited = completed.text
+            assert(
+              waited.contains("Command ${expected_status}"),
+              "wait must return the completed command result: ${waited}",
+            )
+            assert(
+              waited.contains("bg-done"),
+              "wait must include captured command output: ${waited}",
+            )
+            const output_path = output_path_from_result(waited)
+            const artifact = agent_read_command_output(
+              harness.tools,
+              {path: output_path, offset: 1, limit: 5},
+            )
+            assert(
+              artifact.contains("bg-done"),
+              "command artifact reader must read waited output: ${artifact}",
+            )
+          }
+        },
+      )
+    },
+  )
+  set_background_flag(harness.runtime, nil)
+}
+
+@heavy(threads: 4)
+pipeline test_verification_intent_auto_backgrounds_after_startup_threshold(harness: Harness) {
+  set_background_flag(harness.runtime, "on")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const release_path = path_join(dir, "release-auto-background-command")
+          const script = join(
+            [
+              "while [ ! -f ${shell_quote_arg(harness.system, release_path)} ]; do sleep 0.05; done",
+              "true",
+            ],
+            "; ",
+          )
+          const start = agent_run(
+            harness,
+            {
+              command: "sh -c ${shell_quote_arg(harness.system, script)}",
+              intent: "test",
+              cwd: dir,
+              timeout_ms: 10000,
+              background_after_ms: 200,
+            },
+          )
+          assert(
+            start.contains("running in background"),
+            "verification intent should return a background handle after the startup threshold: ${start}",
+          )
+          const handle_id = handle_from_start(start)
+          harness.fs.write_text(release_path, "go\n")
+          const waited = agent_wait_command(harness, {handle_id: handle_id, timeout_ms: 10000})
+          assert(
+            waited.contains("Command succeeded"),
+            "wait must drain the auto-backgrounded verification result: ${waited}",
+          )
+        },
+      )
+    },
+  )
+  set_background_flag(harness.runtime, nil)
+}
+
+@heavy(threads: 4)
+pipeline test_background_command_can_be_killed(harness: Harness) {
+  set_background_flag(harness.runtime, "on")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const start = agent_run(
+            harness,
+            {command: "sh -c 'sleep 10'", cwd: dir, background: true},
+          )
+          const handle_id = handle_from_start(start)
+          const killed = agent_kill_command(harness, {handle_id: handle_id, wait_result_ms: 1000})
+          assert(
+            killed.contains("was killed") || killed.contains("cancelled"),
+            "kill_command must cancel the running handle: ${killed}",
+          )
+        },
+      )
+    },
+  )
+  set_background_flag(harness.runtime, nil)
+}
+
+// Regression guard for the generalized auto-background policy: with the flag at
+// its base-ON default, EVERY command (not just verify intents) is issued with a
+// foreground budget and therefore routed through harn-hostlib's background
+// branch. A quick GENERAL command (no intent, no explicit `background`) must
+// still complete within its budget and render an identical completed result in a
+// single round-trip — the budget is a maximum foreground wait, not a fixed delay.
+@heavy(threads: 4)
+pipeline test_general_command_auto_background_completes_inline(harness: Harness) {
+  set_background_flag(harness.runtime, nil)
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const result = agent_run(harness, {command: "sh -c 'echo general-inline'", cwd: dir})
+          assert(
+            result.contains("Command succeeded"),
+            "a quick general command must complete inline through the auto-background path: ${result}",
+          )
+          assert(
+            result.contains("general-inline"),
+            "a quick general command must still surface its output inline: ${result}",
+          )
+          assert(
+            !result.contains("running in background") && !result.contains("Handle:"),
+            "a command that finishes within its budget must not return a running handle: ${result}",
+          )
+        },
+      )
+    },
+  )
+}

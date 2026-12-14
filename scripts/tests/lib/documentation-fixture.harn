@@ -1,0 +1,45 @@
+import { COMMAND_LABELS_ARTIFACT } from "../../lib/documentation/command-labels"
+import { PALETTE_SOURCE } from "../../lib/documentation/keybinding-checks"
+import { EDITOR_SOURCE, MENU_SOURCE, TUI_SOURCE } from "../../lib/documentation/keybindings"
+import { LANGUAGE_SOURCES } from "../../lib/documentation/pages"
+import { source_files } from "../../lib/repository-scripts"
+
+pub fn copy_files(fs: HarnessFs, source: string, target: string, paths: list<string>) {
+  for path in paths {
+    const destination = path_join(target, path)
+    fs.mkdir(dirname(destination) ?? target)
+    fs.write_text(destination, fs.read_text(path_join(source, path)))
+  }
+}
+
+pub fn documentation_fixture(fs: HarnessFs, source: string, target: string) {
+  let paths: list<string> = []
+  for input in [
+    {path: "spec", suffixes: [".json"]},
+    {path: "site/src/content/help/en", suffixes: [".mdx"]},
+    {path: "site/src/data", suffixes: [".ts"]},
+  ] {
+    for path in source_files(fs, path_join(source, input.path), input.suffixes) {
+      const relative = path_relative_to(path, source)
+      require relative != nil, "fixture input must be inside its source checkout"
+      paths.push(relative)
+    }
+  }
+  copy_files(
+    fs,
+    source,
+    target,
+    paths + LANGUAGE_SOURCES
+      + [
+        "Sources/BurinCore/Resources/lsp-servers.json",
+        COMMAND_LABELS_ARTIFACT,
+        MENU_SOURCE,
+        EDITOR_SOURCE,
+        TUI_SOURCE,
+        PALETTE_SOURCE,
+        "crates/burin-tui/commands/src/catalog.generated.rs",
+        "scripts/config/gate-read-scope.json",
+        "package.json",
+      ],
+  )
+}

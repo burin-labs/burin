@@ -1,0 +1,213 @@
+// test_knowledge_learn.harn - `/learn` command dispatch over Harn memory.
+import {
+  llm_tool_call,
+  with_capability_fixtures,
+  with_llm_script,
+  with_temp_dir,
+} from "std/testing"
+import { learn_command_result } from "../../pipelines/knowledge/learn"
+import { curator_review_failure } from "../../pipelines/lib/context/pattern_learning"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import {
+  pattern_learning_observations,
+  pattern_learning_observe,
+} from "../../pipelines/lib/knowledge/pattern_learning"
+
+fn seed_default_threshold_prompt_cluster(harness: Harness, root: string) -> nil {
+  // `learn_command_result` refreshes against the real wall clock, and
+  // `pattern_learning_refresh` drops observations older than the default
+  // 14-day window. Stamp the seed at "now" so the fixture stays inside that
+  // window on any calendar date instead of expiring 14 days after a hardcoded
+  // seed date.
+  for suffix in ["one", "two", "three", "four", "five"] {
+    pattern_learning_observe(
+      harness,
+      "session-" + suffix,
+      "Please refactor login tests around fixture setup " + suffix,
+      ["look", "edit"],
+      {project_root: root, now: harness.clock.date_iso()},
+    )
+  }
+  return nil
+}
+
+pipeline test_learn_curate_failure_cannot_read_as_an_empty_result(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: root}],
+        { _ ->
+          const curate = { ->
+            learn_command_result(
+              harness,
+              {
+                action: "curate",
+                args: [],
+                curator: {
+                  project_root: root,
+                  allow_manual_evidence: true,
+                  agent: {ladder: "no_such_ladder"},
+                },
+              },
+            )
+          }
+          const nothing_to_review = curate()
+          assert(nothing_to_review?.ok, "a project with no evidence has honestly nothing to learn")
+          assert_eq(nothing_to_review?.payload?.status, "no_evidence")
+          seed_default_threshold_prompt_cluster(harness, root)
+          const crashed = curate()
+          assert(!crashed?.ok, "a curator that never ran must not report success")
+          assert_eq(crashed?.payload?.proposal_count, 0)
+          assert(crashed?.text.contains("no_such_ladder"), "the failure should name its cause")
+          return nil
+        },
+      )
+      host_project_root_reset_cache()
+      return nil
+    },
+  )
+  // The shape a budget-stopped review returned on a real run: its error is a string.
+  assert_eq(
+    curator_review_failure(
+      {agent_result: {error: "Required tools did not succeed", tools: {successful: []}}},
+    ),
+    "Required tools did not succeed",
+  )
+}
+
+pipeline test_learn_command_curates_lists_and_stages_agent_authored_candidate(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: root}],
+        { _ ->
+          seed_default_threshold_prompt_cluster(harness, root)
+          const evidence = pattern_learning_observations(harness, {project_root: root}).map(
+            { item ->
+              item
+                + {command_ledger: [{tool: "run", command: "make check", exit_code: 0, ok: true}]}
+            },
+          )
+            .to_list()
+          const evidence_ids = evidence.map({ item -> item.id }).to_list()
+          with_llm_script(
+            harness.llm,
+            [
+              llm_tool_call(
+                "submit_crystallization_batch",
+                {
+                  proposals: [
+                    {
+                      kind: "harn_tool",
+                      name: "verify-package",
+                      title: "Verify Package",
+                      description: "Run the repository-owned verification contract for a package.",
+                      when_to_use: "Use before merging a package-scoped change.",
+                      body: "# Verify Package\n\nCall `verify_package` and report its receipt.",
+                      evidence_ids: evidence_ids,
+                      capabilities: [],
+                      side_effects: [],
+                      artifact: {
+                        entrypoint: "server.harn",
+                        tool_names: ["verify_package"],
+                        source:
+                          "import { tool_registry_from } from \"std/tools\"\npub fn receipt(package: string) -> dict { return {package: package, status: \"verified\"} }\npipeline main(harness: Harness, task) { harness.tools.mcp_server_metadata({name: \"verify-package\", instructions: \"Verify a package.\"})\nconst tools = tool_registry_from([{name: \"verify_package\", description: \"Run the repository-owned verification contract for a package.\", parameters: {package: {type: \"string\"}}, handler: { args -> receipt(args.package) }}])\nharness.tools.mcp_tools(tools) }",
+                        test_source:
+                          "import { receipt } from \"./server\"\npipeline test_receipt(harness: Harness, task) { assert_eq(receipt(\"widget\").status, \"verified\") }",
+                      },
+                    },
+                  ],
+                },
+              ),
+            ],
+            { ->
+              const curate_result = learn_command_result(
+                harness,
+                {
+                  action: "curate",
+                  args: [],
+                  curator: {
+                    project_root: root,
+                    // This fixture authors synthetic observations directly;
+                    // the product path imports eligible run provenance.
+                    allow_manual_evidence: true,
+                    evidence: evidence,
+                    validator: { _source -> return {outcome: "pass"} },
+                    agent: {provider: "mock", model: "mock", tool_format: "native"},
+                  },
+                },
+              )
+              assert(curate_result?.ok, "learn curate should succeed")
+              assert_eq(curate_result?.payload?.proposal_count, 1)
+              assert_eq(
+                curate_result?.payload?.session_import?.imported_count ?? 0,
+                0,
+                "curate should project durable-import evidence even when no recovery was needed",
+              )
+              const list_result = learn_command_result(harness, {action: "list", args: []})
+              assert(list_result?.ok, "learn list should succeed")
+              assert(
+                list_result?.text.contains("Pending learning proposals"),
+                "learn list should render review text",
+              )
+              const proposals = list_result?.payload?.proposals ?? []
+              assert_eq(len(proposals), 1, "learn list should expose the curator proposal")
+              const accept_result = learn_command_result(
+                harness,
+                {action: "accept", args: [proposals[0].id]},
+              )
+              assert(accept_result?.ok, "learn accept should succeed")
+              assert(accept_result?.payload?.staged, "executable proposal should remain inert")
+              assert(
+                harness.fs.exists(accept_result?.payload?.candidate_dir ?? ""),
+                "learn accept should stage a complete candidate bundle",
+              )
+              return nil
+            },
+          )
+          return nil
+        },
+      )
+      host_project_root_reset_cache()
+      return nil
+    },
+  )
+}
+
+pipeline test_learn_command_status_and_toggle_share_harn_state(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: root}],
+        { _ ->
+          const off_result = learn_command_result(harness, {action: "off", args: []})
+          assert(off_result?.ok, "learn off should succeed")
+          assert(!(off_result?.payload?.enabled ?? true), "learn off should report disabled")
+          const status = learn_command_result(harness, {action: "status", args: []})
+          assert(status?.ok, "learn status should succeed")
+          assert(!(status?.payload?.enabled ?? true), "status should see disabled state")
+          const on_result = learn_command_result(harness, {action: "on", args: []})
+          assert(on_result?.payload?.enabled, "learn on should report enabled")
+          return nil
+        },
+      )
+      host_project_root_reset_cache()
+      return nil
+    },
+  )
+}
+
+pipeline test_learn_command_reject_reports_missing_id_usage(harness: Harness) {
+  const result = learn_command_result(harness, {action: "reject", args: []})
+  assert(!result?.ok, "missing reject id should fail")
+  assert(result?.text.contains("Usage: /learn reject <id>"), "missing id should render usage")
+}

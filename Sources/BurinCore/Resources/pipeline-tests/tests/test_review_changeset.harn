@@ -1,0 +1,66 @@
+import { with_temp_dir } from "std/testing"
+import {
+  review_changeset_emit,
+  review_changeset_record,
+  review_changeset_reset,
+} from "../../pipelines/lib/runtime/review-changeset"
+
+fn capture_review_changeset(runtime: HarnessRuntime, key: string, event: dict) -> nil {
+  for candidate in [
+    event,
+    event?.payload,
+    event?.checkpoint,
+    event?.typed_checkpoint,
+    event?.payload?.checkpoint,
+    event?.payload?.event,
+  ] {
+    if type_of(candidate) == "dict"
+      && to_string(candidate?.schema ?? "")
+        == "harn.review_changeset.v1" {
+      runtime.store_set(key, (runtime.store_get(key) ?? []) + [candidate])
+      return nil
+    }
+  }
+  return nil
+}
+
+pipeline test_review_changeset_retains_first_before_image_and_emits_once(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "lib.rs")
+      const before = "pub fn greet(name: &str) -> String { name.to_string() }\n"
+      const intermediate = "pub fn greet(name: &str, loud: bool) -> String { name.to_string() }\n"
+      const after =
+        "pub fn greet(name: &str, loud: bool, times: usize) -> String { name.to_string() }\n"
+      harness.fs.write_text(path, intermediate)
+      const sid = to_string(harness.agent.open(nil))
+      const capture_key = "burin.test.review_changeset.${sid}"
+      harness.runtime.store_set(capture_key, [])
+      harness.agent.subscribe(
+        sid,
+        { event -> capture_review_changeset(harness.runtime, capture_key, event) },
+      )
+      review_changeset_reset(harness.runtime, sid)
+      review_changeset_record(harness, path, true, before, sid)
+      harness.fs.write_text(path, after)
+      review_changeset_record(harness, path, true, intermediate, sid)
+      review_changeset_emit(harness, sid)
+      review_changeset_emit(harness, sid)
+      const receipts = harness.runtime.store_get(capture_key) ?? []
+      harness.runtime.store_delete(capture_key)
+      harness.agent.close(sid)
+      assert(len(receipts) == 1, "one turn must emit exactly one changeset receipt")
+      const receipt = receipts[0]
+      assert(receipt?.counts?.signatures_changed == 1, "the final signature change must be named")
+      assert(
+        receipt?.changes?.[0]?.before?.signature == "fn greet(name: &str)",
+        "coalescing must retain the first before-image for the path: ${json_stringify(receipt)}",
+      )
+      assert(
+        receipt?.changes?.[0]?.after?.signature == "fn greet(name: &str, loud: bool, times: usize)",
+        "coalescing must compare against the final persisted image: ${json_stringify(receipt)}",
+      )
+    },
+  )
+}

@@ -1,0 +1,117 @@
+// A zero-write handoff is valid only for a task that authoritatively requires a
+// workspace change. These cases drive the live forced-stop and terminal callbacks
+// so read-only work cannot spend a frontier escalation for correctly making no edit.
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import {
+  burin_terminal_post_turn_callback,
+} from "../../pipelines/lib/runtime/workflow/stage-policies"
+import {
+  fresh_tool_outcome_test_session,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+import {
+  read_only_task_intent_fixture,
+  write_task_intent_fixture,
+} from "./task_intent_test_helpers"
+
+const CHEAP_PROVIDER: string = "fireworks"
+
+const CHEAP_MODEL: string = "accounts/fireworks/models/gpt-oss-120b"
+
+const FRONTIER_PROVIDER: string = "anthropic"
+
+const FRONTIER_MODEL: string = "claude-sonnet-4-7"
+
+fn task_overlay(read_only: bool) -> list<CapabilityFixture> {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        task: if read_only {
+          "Inspect the parser and explain its error handling. Do not modify files."
+        } else {
+          "Implement the parser error-handling fix and update its tests."
+        },
+        task_intent: if read_only {
+          read_only_task_intent_fixture()
+        } else {
+          write_task_intent_fixture()
+        },
+        selected_provider: CHEAP_PROVIDER,
+        selected_model: CHEAP_MODEL,
+        smart_provider: FRONTIER_PROVIDER,
+        smart_model: FRONTIER_MODEL,
+      },
+    },
+  ]
+}
+
+fn reset_handoff_state(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+) -> nil {
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), session_id)
+  harness.runtime.store_set("burin.stop_policy.test_variant_override", "escalate_single")
+  harness.runtime.store_set("burin.no_write_escalation.${session_id}.test_variant_override", "on")
+  harness.runtime.store_set("burin.verification_escalation.${session_id}.applied", nil)
+  harness.runtime.store_set("burin.verification_escalation.${session_id}.receipt", nil)
+  harness.runtime.store_set("burin.verification_escalation.${session_id}.target", nil)
+  harness.runtime.store_set("burin.host_run_verify.${session_id}.test_variant_override", "off")
+  return nil
+}
+
+fn clear_handoff_state(runtime: HarnessRuntime, session_id: string) -> nil {
+  runtime.store_set("burin.stop_policy.test_variant_override", nil)
+  runtime.store_set("burin.no_write_escalation.${session_id}.test_variant_override", nil)
+  runtime.store_set("burin.host_run_verify.${session_id}.test_variant_override", nil)
+  runtime.store_set("burin.verification_escalation.${session_id}.applied", nil)
+  return nil
+}
+
+fn terminal_info(session_id: string) -> dict {
+  return {
+    session_id: session_id,
+    terminal: true,
+    iteration: 6,
+    final_status: "stuck",
+    stop_reason: "thrash_hard_stop",
+    session_has_edit: false,
+    session_successful_tools: ["look"],
+    tool_names: [],
+    tool_results: [],
+  }
+}
+
+pipeline test_write_required_no_write_terminal_still_escalates(harness: Harness) {
+  const sid = "no-write-authority-write-terminal"
+  reset_handoff_state(pick(harness, ["agent", "runtime"]), sid)
+  const result = with_capability_fixtures(
+    harness.testing,
+    task_overlay(false),
+    { _ -> burin_terminal_post_turn_callback(harness, terminal_info(sid)) },
+  )
+  assert(
+    result?.next_options?.model == FRONTIER_MODEL,
+    "a stuck write-required task still hands off: ${json_stringify(result)}",
+  )
+  assert(
+    to_string(result?.receipt?.reason ?? "").contains("without_write"),
+    "the receipt attributes the no-write handoff: ${json_stringify(result?.receipt)}",
+  )
+  clear_handoff_state(harness.runtime, sid)
+}
+
+pipeline test_read_only_no_write_terminal_does_not_escalate(harness: Harness) {
+  const sid = "no-write-authority-readonly-terminal"
+  reset_handoff_state(pick(harness, ["agent", "runtime"]), sid)
+  const result = with_capability_fixtures(
+    harness.testing,
+    task_overlay(true),
+    { _ -> burin_terminal_post_turn_callback(harness, terminal_info(sid)) },
+  )
+  assert(
+    result?.next_options == nil,
+    "a read-only terminal must not pay for a no-write handoff: ${json_stringify(result)}",
+  )
+  clear_handoff_state(harness.runtime, sid)
+}

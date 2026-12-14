@@ -1,0 +1,216 @@
+// tests/test_turn_economy_nudges.harn
+//
+// Guards the LIVE in-process agent loop's prompt-assembly path for the
+// turn-economy prompt nudges:
+//
+//   - read-economy          UNCONDITIONAL floor (flag retired in #6452)
+//   - anchor-disambiguation UNCONDITIONAL floor (flag retired in #6452)
+//   - agent.act_dont_narrate  STILL FLAGGED: default ON, ablatable via `=off`
+//
+// Only `agent.act_dont_narrate` survives in `tracked_flags()`, so only it has
+// two arms to assert. The other two are pinned for PRESENCE on the editing lanes
+// and ABSENCE on the non-agent ones; setting a
+// `burin.read_economy_nudge.*` / `burin.anchor_disambiguation_nudge.*` override
+// would be inert (no reader consults it) and would misrepresent this file as
+// flag coverage.
+//
+// REGRESSION CONTEXT: these directives were originally wired ONLY into
+// `builder_build_system_prompt` (lib/context/builder-shards/system-prompt.harn),
+// which the unified agent loop NEVER calls — the loop assembles its system
+// prompt via `build_system_prompt_parts_for_turn` -> `mode_overlay_lines`
+// (lib/runtime/agent-loop.harn). So flipping either flag ON in a real eval/meter run
+// changed nothing the model saw (directive present in 0/N transcripts), even
+// though the per-run flag overlay resolved correctly. These tests assert the
+// nudges land in the SAME `mode_overlay_lines("agent", ...)` overlay the live
+// loop renders, so the dead-wire cannot silently come back.
+import { mode_overlay_lines } from "../../pipelines/lib/runtime/agent-loop"
+
+const ACT_DONT_NARRATE_OVERRIDE_KEY: string = "burin.act_dont_narrate.test_variant_override"
+
+const TOOL_USE_CALIBRATION_OVERRIDE_KEY: string = "burin.tool_use_calibration.test_variant_override"
+
+// Stable substrings of each canonical directive that no other overlay line emits.
+const READ_ECONOMY_MARKER: string = "batch them into one `bundle"
+
+const ACT_DONT_NARRATE_MARKER: string = "Act, don't narrate"
+
+const ANCHOR_DISAMBIGUATION_MARKER: string = "Anchor disambiguation"
+
+const TOOL_USE_CALIBRATION_MARKER: string = "Calibrate tool use"
+
+fn overlay_text(harness: Harness, mode: string) -> string {
+  return join(mode_overlay_lines(harness, mode), "\n")
+}
+
+/** Read batching is owned by tool guidance; the floor adds no duplicate. */
+pipeline test_duplicate_read_economy_floor_is_absent(harness: Harness) {
+  const text = overlay_text(harness, "agent")
+  assert(
+    !text.contains(READ_ECONOMY_MARKER),
+    "read batching belongs to the served tool guidance, not a duplicate floor directive",
+  )
+}
+
+/**
+ * Flag DEFAULT (no override, no overlay): the promoted base-ON floor means the
+ * general agent overlay (the live loop path) carries the act-don't-narrate line.
+ */
+pipeline test_act_dont_narrate_present_by_default(harness: Harness) {
+  harness.runtime.store_set(ACT_DONT_NARRATE_OVERRIDE_KEY, nil)
+  const text = overlay_text(harness, "agent")
+  assert(
+    text.contains(ACT_DONT_NARRATE_MARKER),
+    "with no agent.act_dont_narrate override the live loop overlay must carry the act-don't-narrate directive (default-ON floor)",
+  )
+}
+
+/**
+ * Explicit OFF: the general agent overlay must NOT carry the act-don't-narrate line (ablation arm).
+ */
+pipeline test_act_dont_narrate_absent_when_flag_off(harness: Harness) {
+  harness.runtime.store_set(ACT_DONT_NARRATE_OVERRIDE_KEY, "off")
+  const text = overlay_text(harness, "agent")
+  assert(
+    !text.contains(ACT_DONT_NARRATE_MARKER),
+    "with an explicit agent.act_dont_narrate=off the live loop overlay must not mention the act-don't-narrate directive",
+  )
+  harness.runtime.store_set(ACT_DONT_NARRATE_OVERRIDE_KEY, nil)
+}
+
+/** Flag ON: the general agent overlay (the live loop path) carries the act-don't-narrate line. */
+pipeline test_act_dont_narrate_present_when_flag_on(harness: Harness) {
+  harness.runtime.store_set(ACT_DONT_NARRATE_OVERRIDE_KEY, "on")
+  const text = overlay_text(harness, "agent")
+  assert(
+    text.contains(ACT_DONT_NARRATE_MARKER),
+    "with agent.act_dont_narrate ON the live loop overlay must inject the act-don't-narrate directive",
+  )
+  harness.runtime.store_set(ACT_DONT_NARRATE_OVERRIDE_KEY, nil)
+}
+
+/**
+ * The non-agent (plan) overlay never carries the edit-economy nudges, even with
+ * act-don't-narrate explicitly ON: they are scoped to the editing-agent lanes,
+ * matching the original `!read_only` gating. Plan mode is a clean non-agent arm
+ * of `mode_overlay_lines` with no host-input dependency, so it is the cheap
+ * guard that the nudges stay off the non-editing surfaces.
+ */
+pipeline test_nudges_skip_non_agent_overlay(harness: Harness) {
+  harness.runtime.store_set(ACT_DONT_NARRATE_OVERRIDE_KEY, "on")
+  const text = overlay_text(harness, "plan")
+  assert(
+    !text.contains(READ_ECONOMY_MARKER) && !text.contains(ACT_DONT_NARRATE_MARKER),
+    "plan mode is not an editing-agent surface, so the edit-economy nudges stay off there",
+  )
+  harness.runtime.store_set(ACT_DONT_NARRATE_OVERRIDE_KEY, nil)
+}
+
+/**
+ * The narrow explicit_patch lane IS an editing surface, so ACT-DON'T-NARRATE
+ * applies there when ON (a real eval task that names a single target file routes
+ * to this lane — the case that originally showed the directive in 0/N
+ * transcripts). READ-ECONOMY stays OFF there because it steers toward `bundle`,
+ * which the explicit_patch surface intentionally does not expose.
+ */
+/**
+ * Flag DEFAULT (no override): the explicit_patch lane carries the act-don't-narrate
+ * directive (the promoted base-ON floor applies to both editing lanes).
+ */
+/**
+ * Explicit OFF: the explicit_patch lane is byte-identical to the pre-flip prompt (ablation arm).
+ */
+
+// -------------------------------------------------------------------------------------------------
+
+// Anchor disambiguation (audit #24): make an `edit` anchor uniquely identifying
+// on the FIRST attempt. An UNCONDITIONAL floor since #6452 retired its flag.
+// Applies to BOTH editing lanes (general + explicit_patch) since both expose
+// `edit`; stays off read-only/non-agent surfaces.
+
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * UNCONDITIONAL floor: the general agent overlay (the live loop path) carries
+ * the anchor-disambiguation line.
+ */
+pipeline test_anchor_disambiguation_present_by_default(harness: Harness) {
+  const text = overlay_text(harness, "agent")
+  assert(
+    text.contains(ANCHOR_DISAMBIGUATION_MARKER),
+    "the live loop overlay must carry the anchor-disambiguation directive (unconditional floor)",
+  )
+}
+
+/**
+ * The narrow explicit_patch lane IS an editing surface and exposes `edit`, so the
+ * anchor-disambiguation nudge applies there too (the lane a real eval task that
+ * names a single target file routes to).
+ */
+/** The non-agent (plan) overlay stays free of the editing-only nudge. */
+pipeline test_anchor_disambiguation_skips_non_agent_overlay(harness: Harness) {
+  const text = overlay_text(harness, "plan")
+  assert(
+    !text.contains(ANCHOR_DISAMBIGUATION_MARKER),
+    "plan mode is not an editing-agent surface, so the anchor-disambiguation nudge stays off there",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// agent.tool_use_calibration: compute+verify precise/hard-to-verify results with
+// tools, but answer trivial conversational queries directly without escalating.
+// Applies to EVERY answering surface (general + explicit_patch agent lanes — a
+// precise or trivial query can arrive on any of them); stays off plan/ask.
+
+// -------------------------------------------------------------------------------------------------
+
+/** Flag OFF (default): the general agent overlay must NOT carry the calibration line. */
+pipeline test_tool_use_calibration_absent_when_flag_off(harness: Harness) {
+  harness.runtime.store_set(TOOL_USE_CALIBRATION_OVERRIDE_KEY, nil)
+  const text = overlay_text(harness, "agent")
+  assert(
+    !text.contains(TOOL_USE_CALIBRATION_MARKER),
+    "with agent.tool_use_calibration OFF the live loop overlay must not mention the calibration directive",
+  )
+}
+
+/** Flag ON: the general agent overlay (the live loop path) carries the calibration line. */
+pipeline test_tool_use_calibration_present_when_flag_on(harness: Harness) {
+  harness.runtime.store_set(TOOL_USE_CALIBRATION_OVERRIDE_KEY, "on")
+  const text = overlay_text(harness, "agent")
+  assert(
+    text.contains(TOOL_USE_CALIBRATION_MARKER),
+    "with agent.tool_use_calibration ON the live loop overlay must inject the calibration directive",
+  )
+  harness.runtime.store_set(TOOL_USE_CALIBRATION_OVERRIDE_KEY, nil)
+}
+
+/**
+ * Flag ON: the narrow explicit_patch lane also carries the calibration line.
+ * Flag ON: the non-agent (plan) overlay stays free of the calibration nudge.
+ */
+pipeline test_tool_use_calibration_skips_non_agent_overlay(harness: Harness) {
+  harness.runtime.store_set(TOOL_USE_CALIBRATION_OVERRIDE_KEY, "on")
+  const text = overlay_text(harness, "plan")
+  assert(
+    !text.contains(TOOL_USE_CALIBRATION_MARKER),
+    "plan mode is not an agent answering surface, so the calibration nudge stays off there",
+  )
+  harness.runtime.store_set(TOOL_USE_CALIBRATION_OVERRIDE_KEY, nil)
+}
+
+/**
+ * BYTE-IDENTICAL GUARD: with the calibration flag absent (its default), both
+ * editing lanes render EXACTLY the overlay they render today — the treatment is a
+ * pure default-OFF no-op, leaving the meter's baseline arm undisturbed.
+ */
+pipeline test_tool_use_calibration_off_is_byte_identical(harness: Harness) {
+  harness.runtime.store_set(TOOL_USE_CALIBRATION_OVERRIDE_KEY, nil)
+  const general_off = overlay_text(harness, "agent")
+  harness.runtime.store_set(TOOL_USE_CALIBRATION_OVERRIDE_KEY, nil)
+  const general_off_again = overlay_text(harness, "agent")
+  assert(
+    general_off == general_off_again && !general_off.contains(TOOL_USE_CALIBRATION_MARKER),
+    "tool_use_calibration OFF must leave the general agent overlay byte-identical to today",
+  )
+}

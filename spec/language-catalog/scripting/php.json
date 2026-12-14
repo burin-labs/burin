@@ -1,0 +1,201 @@
+  {
+    "id": "php",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)phpunit\\.xml(\\.dist)?$",
+        "note": "PHPUnit runner configuration."
+      },
+      {
+        "path": "(^|/)tests/Pest\\.php$",
+        "note": "Pest's global configuration hook."
+      },
+      {
+        "path": "(^|/)composer\\.json$",
+        "line": "\"scripts\"\\s*:|\"test\"\\s*:",
+        "note": "composer.json is shared with dependency metadata; only its script block counts."
+      }
+    ],
+    "testRunnerStubNames": [
+      "pest",
+      "phpunit"
+    ],
+    "workspaceTestCommands": [
+      "composer test(\\s|$)",
+      "php artisan test(\\s|$)",
+      "(\\./)?vendor/bin/pest(\\s|$)",
+      "pest(\\s|$)"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "\\bmarkTestSkipped\\s*\\(",
+        "caseSensitive": false,
+        "note": "PHPUnit method skip."
+      },
+      {
+        "pattern": "\\)\\s*->\\s*(skip|todo)\\s*\\(|^\\s*->\\s*(skip|todo)\\s*\\(",
+        "caseSensitive": false,
+        "note": "Pest chained modifiers: it('...')->skip(...) / ->todo(...). The arrow call must chain off a call result (`)`) or LEAD the line, so a query-builder pagination call on a plain variable receiver ($query->skip(10)) does not false-positive."
+      }
+    ],
+    "name": "PHP",
+    "extensions": [
+      "php"
+    ],
+    "testFilePatterns": [
+      "Test.php",
+      "_test.php"
+    ],
+    "importPrefixes": [
+      "use ",
+      "require ",
+      "include "
+    ],
+    "importPathRegex": "(?:use|require(?:_once)?|include(?:_once)?)\\s+['\"]?([\\w\\\\/.]+)['\"]?",
+    "testFrameworks": [
+      "phpunit",
+      "pest"
+    ],
+    "testFrameworkParsers": {
+      "pest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectRegexes": [
+              "(?m)^\\s*Tests:\\s+\\d+\\s+(?:passed|failed|skipped|pending|todo|incomplete|risked|deprecated|warned)"
+            ],
+            "passedPatterns": [
+              "(\\d+)\\s+passed"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+failed"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+(?:skipped|pending|todo|incomplete)"
+            ],
+            "timePatterns": [
+              "Duration:\\s+([0-9.]+m?s)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*FAILED\\s+(.+?)\\s*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "phpunit": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "OK (",
+              "Assertions:"
+            ],
+            "totalPatterns": [
+              "Tests:\\s+(\\d+)",
+              "OK \\((\\d+)\\s+tests?"
+            ],
+            "failedPatterns": [
+              "Failures:\\s+(\\d+)"
+            ],
+            "errorPatterns": [
+              "Errors:\\s+(\\d+)"
+            ],
+            "skippedPatterns": [
+              "Skipped:\\s+(\\d+)"
+            ],
+            "timePatterns": [
+              "Time:\\s+([0-9:.]+)"
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "bootstrap.php"
+    ],
+    "resolveExtensions": [
+      "php"
+    ],
+    "testCommands": {
+      "phpunit": "./vendor/bin/phpunit",
+      "pest": "./vendor/bin/pest"
+    },
+    "buildCommands": {
+      "lint": "./vendor/bin/phpcs"
+    },
+    "warmBuild": {
+      "composer": "composer install --no-interaction --quiet"
+    },
+    "fastCheck": "php -l",
+    "authoritativeCheck": {
+      "argv": ["php", "-l", "$FILE"],
+      "outputFormat": "php-lint",
+      "tier": "syntactic",
+      "firstErrorOnly": true,
+      "note": "PHP's built-in linter parses one file without executing it or emitting artifacts. firstErrorOnly ground-truthed against php 8.x through the declared command: a file with two independent missing-`;` defects reports exactly one parse error."
+    },
+    "defaultTestImports": [
+      "use PHPUnit\\Framework\\TestCase;"
+    ],
+    "assertionPatterns": [
+      "$this->assertEquals($expected, $actual)",
+      "$this->assertTrue($condition)"
+    ],
+    "scaffoldStub": "{ throw new \\Exception(\"TODO\"); }",
+    "trivialBody": "    return;",
+    "placeholderDeclaration": "public function {name}(): void {\n{body}\n}",
+    "compileErrorPatterns": [
+      "Parse error:",
+      "Fatal error:",
+      "Class .* not found"
+    ],
+    "compileErrorExitCode": 255,
+    "testFilterTemplate": "--filter {testClass}",
+    "passedCountPatterns": [
+      "(\\d+)\\s+passed",
+      "OK \\((\\d+)\\s+tests?"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failures?",
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "0 failures",
+      "OK ("
+    ],
+    "totalCountPatterns": [
+      "Tests:\\s+(\\d+)",
+      "(\\d+)\\s+tests?,\\s+\\d+\\s+assertions?"
+    ],
+    "namespacePattern": "^namespace\\s+[\\w\\\\]+\\s*;",
+    "namespaceTemplate": "namespace {package};",
+    "namespaceDerivation": "backslash",
+    "namespaceRoots": [
+      "app",
+      "src",
+      "lib"
+    ],
+    "entryPointFiles": [
+      "index.php"
+    ],
+    "packageManifests": [
+      "composer.json"
+    ],
+    "testDirectoryNames": [
+      "tests",
+      "test"
+    ],
+    "testScopingHint": "Run 'phpunit --filter ClassName' or 'phpunit path/to/TestFile.php' to scope to a specific test.",
+    "formatters": [
+      {
+        "name": "php-cs-fixer",
+        "kind": "deterministic_in_place",
+        "check": "php-cs-fixer fix --dry-run $FILE",
+        "apply": "php-cs-fixer fix $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ]
+  }

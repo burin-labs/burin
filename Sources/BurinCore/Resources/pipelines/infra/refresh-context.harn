@@ -1,0 +1,46 @@
+// refresh-context.harn — Deterministic hot-lane maintenance pipeline.
+import {
+  entry_dirs,
+  has_librarian_work,
+  maintenance_batch,
+  manifest_dirs,
+  pending_librarian_dirs,
+} from "../lib/context/maintenance"
+import "../lib/host/adapter"
+import { host_metadata_save, host_metadata_set } from "../lib/host/metadata"
+import "../lib/runtime/one-shot"
+
+pipeline refresh_context(harness: Harness, task: any) {
+  const input = pipeline_input(harness.env) ?? {}
+  const {changed_paths = [], scan_mode = "incremental"} = input ?? {}
+  const batch = maintenance_batch(harness, changed_paths)
+  const pending_dirs = pending_librarian_dirs(
+    harness.project,
+    batch?.test_dirs ?? [],
+    batch?.source_dirs ?? [],
+  )
+  const pending_test_dirs = entry_dirs(batch?.test_dirs ?? [])
+  const pending_source_dirs = entry_dirs(batch?.source_dirs ?? [])
+  const pending_manifest_dirs = manifest_dirs(batch?.manifests ?? [])
+  const librarian_queued = has_librarian_work(batch)
+  host_metadata_set(
+    harness.project,
+    "",
+    "maintenance",
+    {
+      changedPaths: changed_paths,
+      changedDirs: batch?.changed_dirs ?? [],
+      pendingTestDirs: pending_test_dirs,
+      pendingSourceDirs: pending_source_dirs,
+      pendingManifestDirs: pending_manifest_dirs,
+      pendingEnrichmentDirs: pending_dirs,
+      lastScanMode: scan_mode,
+      librarianQueued: librarian_queued,
+    },
+  )
+  host_metadata_save(harness.project)
+  pipeline_result(
+    harness,
+    "changed_dirs=${batch?.changed_dirs?.count ?? 0} pending_tests=${pending_test_dirs.count ?? 0} pending_sources=${pending_source_dirs.count ?? 0} pending_manifests=${pending_manifest_dirs.count ?? 0} pending_followup=${pending_dirs.count ?? 0} queued_librarian=${librarian_queued ? "yes" : "no"}",
+  )
+}

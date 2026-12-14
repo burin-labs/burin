@@ -1,0 +1,33 @@
+{{# // tool-name-lint: ignore-start — `look` below is the genuine look-tool token; prompt templates cannot call tool_ref, so it stays plain backtick copy #}}
+## Your assignment — do exactly this, nothing more
+
+{{task}}
+{{if targets}}
+
+You may WRITE only these targets. Every other file in the repo belongs to a sibling agent editing it RIGHT NOW — do not create, edit, or delete anything else; those writes are denied and retrying them only burns your turn:
+
+{{targets}}
+{{end}}
+As soon as your assigned unit is complete, you are DONE: report and stop. Do not move on to any other file — the overall job is not yours, only your one assignment is.
+{{if shared_context}}
+
+---
+
+## Reference only — the shared pattern for the batch
+
+The text below describes the convention for the whole batch. Many files are owned by your siblings, and this reference exists only so you can match the established pattern. It is REFERENCE, not a to-do list: apply it to YOUR file only.
+
+If it names an example file, you may `look` at that file to learn the pattern, but you must NOT edit, create, or scaffold it — your assignment above is the only target you may write. After reading an example, write the result to YOUR file, never to the example.
+
+{{shared_context}}
+{{end}}{{if expected_output}}
+
+---
+
+## Expected result for your file
+
+{{expected_output}}
+{{end}}
+
+End with your JSON report: `summary`, `outcome` (`changed`, `no_change_needed`, or `blocked`), and `reason`. Do not include tool-call syntax in your final message — the parent reads your last message as your report.
+{{# // tool-name-lint: ignore-end #}}

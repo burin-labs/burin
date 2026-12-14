@@ -1,0 +1,900 @@
+// pr/monitor.harn
+//
+// Ports the long-polling PR-check loop (`burin headless pr-monitor`,
+// `/monitor-pr`, and the IDE's "Monitor" button) from the Swift
+// `PRMonitorWorkflowRunner` to a `.harn` pipeline. The Swift side owns
+// only the lowest-level git/gh/process shells + the IDE call site;
+// every branch of the runner state machine lives here so iterating on
+// the trigger logic, repair flow, log-query branches, and DLQ envelope
+// can happen in Harn without rebuilding.
+//
+// `pipeline_input` shape (host dispatcher fills these in):
+//   {
+//     pr_number: int,                       // required
+//     repository: string,                   // "<owner>/<repo>" — required
+//     project_root: string,                 // required
+//     phase: "auto" | "log-check",          // "auto" by default
+//     setup_commands: list<string>,
+//     verification_commands: list<string>,
+//     repair_commands: list<string>,
+//     log_query_followup: dict?,            // OncallCaptainConfig.logQueryFollowup()
+//     worktree_path: string?,               // override
+//     output_format: "text" | "json" | "jsonl",
+//     // Test-only injection — `with_host_mocks` makes these the only
+//     // path the harn tests can exercise; production passes none of these.
+//     mock_snapshot: dict?,
+//     mock_now: string?,                    // ISO timestamp; only used as a default — every receipt grabs one fresh
+//   }
+//
+// Output: `host_set_result` with either the JSON `PRMonitorWorkflowReport`
+// envelope (machine consumers) or a compact text rendering.
+import {
+  PRMonitorLogQueryResult,
+  host_pr_append_supervision,
+  host_pr_commit_and_push,
+  host_pr_gh_snapshot,
+  host_pr_log_query,
+  host_pr_now_iso,
+  host_pr_persist_bundle,
+  host_pr_persist_report,
+  host_pr_prepare_worktree,
+  host_pr_resolve_repository,
+  host_pr_run_commands,
+  host_pr_schedule_iso,
+} from "../lib/host/prmonitor"
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+/** Project only the fixed connector facts persisted in this report envelope. */
+fn pr_monitor_log_query_result_to_persisted_value(result: PRMonitorLogQueryResult) -> dict {
+  return pick(
+    result,
+    [
+      "connector_id",
+      "status",
+      "summary",
+      "matching_lines",
+      "recovery_hint",
+      "queried_at",
+      "detail",
+    ],
+  )
+}
+
+/** MARK: - bundle + snapshot construction */
+fn build_bundle(input: dict, snapshot: dict, created_at: string) -> dict {
+  const pr_number = input?.pr_number ?? 0
+  return {
+    id: "pr-monitor-${pr_number}",
+    repository: input?.repository ?? "",
+    pullRequestNumber: pr_number,
+    pullRequestURL: snapshot?.url,
+    title: snapshot?.title ?? "PR #${pr_number}",
+    headRef: snapshot?.headRef ?? "HEAD",
+    baseRef: snapshot?.baseRef ?? "main",
+    headSHA: snapshot?.headSHA,
+    projectRoot: input?.project_root ?? "",
+    worktreePath: input?.worktree_path,
+    setupCommands: input?.setup_commands ?? [],
+    verificationCommands: input?.verification_commands ?? [],
+    repairCommands: input?.repair_commands ?? [],
+    updatePullRequest: true,
+    logQueryFollowup: input?.log_query_followup,
+    createdAt: created_at,
+  }
+}
+
+fn check_name(check: dict) -> string {
+  return to_string(check?.name ?? check?.context ?? "check").trim()
+}
+
+fn check_identity(check: dict) -> string {
+  const name = check_name(check)
+  const workflow = to_string(check?.workflowName ?? check?.workflow_name ?? "").trim()
+  if workflow {
+    return "${workflow}:${name}"
+  }
+  return name
+}
+
+fn check_time(check: dict) -> string {
+  return to_string(
+    check?.completedAt ?? check?.completed_at ?? check?.startedAt ?? check?.started_at ?? "",
+  )
+    .trim()
+}
+
+fn check_record_is_newer(candidate: dict, existing: dict) -> bool {
+  const candidate_time = check_time(candidate?.check ?? {})
+  const existing_time = check_time(existing?.check ?? {})
+  if candidate_time && existing_time && candidate_time != existing_time {
+    return candidate_time > existing_time
+  }
+  if candidate_time && !existing_time {
+    return true
+  }
+  if !candidate_time && existing_time {
+    return false
+  }
+  return (candidate?.order ?? 0) >= (existing?.order ?? 0)
+}
+
+pub fn current_checks(snapshot: dict) -> list {
+  let by_identity: dict = {}
+  let identities: list = []
+  let index = 0
+  for check in snapshot?.checks ?? [] {
+    const identity = check_identity(check)
+    if !identity {
+      continue
+    }
+    const candidate = {check: check, order: index}
+    const existing = by_identity[identity]
+    if !existing {
+      identities = identities + [identity]
+      by_identity = by_identity + {[identity]: candidate}
+    } else if check_record_is_newer(candidate, existing) {
+      by_identity = by_identity + {[identity]: candidate}
+    }
+    index = index + 1
+  }
+  let checks: list = []
+  for identity in identities {
+    const record = by_identity[identity]
+    if record {
+      checks = checks + [record?.check]
+    }
+  }
+  return checks
+}
+
+pub fn failing_checks(snapshot: dict) -> list {
+  let failed: list = []
+  const checks = current_checks(snapshot)
+  for check in checks {
+    const conclusion = (check?.conclusion ?? "").lower()
+    const is_failing = conclusion == "failure"
+      || conclusion == "timed_out"
+      || conclusion == "cancelled"
+      || conclusion == "action_required"
+      || conclusion == "startup_failure"
+    if is_failing {
+      failed = failed + [check]
+    }
+  }
+  return failed
+}
+
+pub fn has_merge_conflict(snapshot: dict) -> bool {
+  return snapshot?.mergeable == false
+}
+
+fn requires_human_judgment(snapshot: dict) -> bool {
+  const reviews = snapshot?.reviews ?? []
+  for review in reviews {
+    if (review?.state ?? "").upper() == "CHANGES_REQUESTED" {
+      return true
+    }
+  }
+  return false
+}
+
+pub fn trigger_for_snapshot(snapshot: dict) -> string {
+  if snapshot?.isMerged ?? false {
+    return "mergeCompletion"
+  }
+  if has_merge_conflict(snapshot) {
+    return "mergeConflict"
+  }
+  if len(failing_checks(snapshot)) > 0 {
+    return "checkFailure"
+  }
+  if requires_human_judgment(snapshot) {
+    return "reviewUpdate"
+  }
+  return "poll"
+}
+
+/** MARK: - input normalization */
+fn pr_monitor_tokens(input: dict) -> list {
+  let tokens: list = []
+  for raw in input?.args ?? input?.argv ?? [] {
+    const text = to_string(raw ?? "").trim()
+    if !text || text.starts_with("-") {
+      continue
+    }
+    for part in text.replace("\t", " ").split(" ") {
+      const token = part.trim()
+      if token && !token.starts_with("-") {
+        tokens = tokens + [token]
+      }
+    }
+  }
+  return tokens
+}
+
+fn pr_number_from_token(token: string) -> int {
+  const trimmed = (token ?? "").trim()
+  if !trimmed {
+    return 0
+  }
+  const url_parts = trimmed.split("/pull/")
+  const candidate = if len(url_parts) > 1 {
+    (url_parts[1] ?? "").split("/")[0] ?? ""
+  } else if trimmed.starts_with("#") {
+    trimmed.substring(1, len(trimmed))
+  } else if trimmed.contains("#") {
+    trimmed.split("#")[1] ?? ""
+  } else {
+    trimmed
+  }
+  return to_int(candidate) ?? 0
+}
+
+fn repository_from_token(token: string) -> string {
+  const trimmed = (token ?? "").trim()
+  if !trimmed {
+    return ""
+  }
+  const url_parts = trimmed.split("github.com/")
+  const candidate = if len(url_parts) > 1 {
+    url_parts[1]
+  } else {
+    trimmed
+  }
+  const no_scheme = candidate.replace("git@github.com:", "")
+  const no_suffix = no_scheme.replace(".git", "").split("#")[0] ?? ""
+  const repo_parts = no_suffix.split("/")
+  if len(repo_parts) < 2 {
+    return ""
+  }
+  return "${repo_parts[0]}/${repo_parts[1]}"
+}
+
+pub fn normalize_pr_monitor_input(input: dict) -> dict {
+  const normalized = input ?? {}
+  let repository = to_string(normalized?.repository ?? "").trim()
+  let pr_number = to_int(normalized?.pr_number) ?? 0
+  const tokens = pr_monitor_tokens(normalized)
+  for token in tokens {
+    if !repository {
+      const parsed_repo = repository_from_token(token)
+      if parsed_repo {
+        repository = parsed_repo
+      }
+    }
+    if pr_number <= 0 {
+      const parsed_number = pr_number_from_token(token)
+      if parsed_number > 0 {
+        pr_number = parsed_number
+      }
+    }
+  }
+  if !repository && pr_number > 0 {
+    repository = host_pr_resolve_repository(normalized?.project_root ?? "")
+  }
+  return normalized + {repository: repository, pr_number: pr_number}
+}
+
+/** MARK: - report-builder state */
+fn fresh_builder(bundle: dict, snapshot: dict, trigger: string) -> dict {
+  const stamp = host_pr_now_iso()
+  const pr_number = bundle?.pullRequestNumber ?? 0
+  return {
+    bundle: bundle,
+    snapshot: snapshot,
+    trigger: trigger,
+    events: [
+      {kind: "snapshot", summary: "Loaded PR #${pr_number} monitor snapshot.", timestamp: stamp},
+    ],
+    receipts: [],
+    approval_requests: [],
+    transcript_awakenings: [],
+    command_results: [],
+  }
+}
+
+fn append_event(builder: dict, kind: string, summary: string) -> dict {
+  const new_event = {kind: kind, summary: summary, timestamp: host_pr_now_iso()}
+  return builder + {events: (builder?.events ?? []) + [new_event]}
+}
+
+fn append_receipt(
+  builder: dict,
+  kind: string,
+  status: string,
+  summary: string,
+  detail: string = "",
+) -> dict {
+  const existing = builder?.receipts ?? []
+  const id = "receipt-${len(existing) + 1}"
+  let receipt: dict = {
+    id: id,
+    kind: kind,
+    status: status,
+    summary: summary,
+    timestamp: host_pr_now_iso(),
+  }
+  if detail {
+    receipt = receipt + {detail: detail}
+  }
+  return builder + {receipts: existing + [receipt]}
+}
+
+fn append_approval(
+  builder: dict,
+  reason: string,
+  summary: string,
+  suggested_action: string,
+) -> dict {
+  const existing = builder?.approval_requests ?? []
+  const id = "approval-${len(existing) + 1}"
+  const approval = {
+    id: id,
+    reason: reason,
+    summary: summary,
+    suggestedAction: suggested_action,
+    timestamp: host_pr_now_iso(),
+  }
+  return builder + {approval_requests: existing + [approval]}
+}
+
+fn append_awakening(
+  builder: dict,
+  trigger: string,
+  message: string,
+  continuation_prompt: string = "",
+  scheduled_at: string = "",
+) -> dict {
+  const existing = builder?.transcript_awakenings ?? []
+  const id = "awakening-${len(existing) + 1}"
+  let awakening: dict = {id: id, trigger: trigger, message: message, timestamp: host_pr_now_iso()}
+  if continuation_prompt {
+    awakening = awakening + {continuationPrompt: continuation_prompt}
+  }
+  if scheduled_at {
+    awakening = awakening + {scheduledAt: scheduled_at}
+  }
+  return builder + {transcript_awakenings: existing + [awakening]}
+}
+
+fn append_block(builder: dict, reason: string, summary: string, suggested_action: string) -> dict {
+  const with_receipt = append_receipt(builder, reason, "blocked", summary)
+  return append_approval(with_receipt, reason, summary, suggested_action)
+}
+
+fn append_commands(builder: dict, results: list) -> dict {
+  return builder + {command_results: (builder?.command_results ?? []) + results}
+}
+
+fn build_report(builder: dict, status: string, worktree: dict, log_query_result: dict) -> dict {
+  let report: dict = {
+    bundle: builder?.bundle ?? {},
+    snapshot: builder?.snapshot ?? {},
+    status: status,
+    trigger: builder?.trigger ?? "poll",
+    events: builder?.events ?? [],
+    receipts: builder?.receipts ?? [],
+    approvalRequests: builder?.approval_requests ?? [],
+    transcriptAwakenings: builder?.transcript_awakenings ?? [],
+    commandResults: builder?.command_results ?? [],
+  }
+  if worktree {
+    report = report + {worktree: worktree}
+  }
+  if log_query_result {
+    report = report + {logQueryResult: log_query_result}
+  }
+  return report
+}
+
+fn all_succeeded(results: list) -> bool {
+  for result in results {
+    if (result?.exit_code ?? 0) != 0 {
+      return false
+    }
+  }
+  return true
+}
+
+fn any_failed(results: list) -> bool {
+  for result in results {
+    if (result?.exit_code ?? 0) != 0 {
+      return true
+    }
+  }
+  return false
+}
+
+/** MARK: - delayed log-check phase */
+fn schedule_log_followup(builder: dict, bundle: dict) -> dict {
+  const followup = bundle?.logQueryFollowup
+  if !followup {
+    return builder
+  }
+  const delay = followup?.delaySeconds ?? 600
+  const scheduled = host_pr_schedule_iso(delay)
+  const connector_id = followup?.connectorId ?? ""
+  const next = append_receipt(
+    builder,
+    "log_query_scheduled",
+    "info",
+    "Log query via `${connector_id}` scheduled for ${scheduled}.",
+    followup?.query ?? "",
+  )
+  return append_awakening(
+    next,
+    "delayed_log_check",
+    "Will query `${connector_id}` logs in ${delay}s.",
+    followup?.prompt ?? "",
+    scheduled,
+  )
+}
+
+fn run_delayed_log_check(builder_in: dict, project_root: string, skip_persist: bool) -> dict {
+  const builder = builder_in
+  const bundle = builder?.bundle ?? {}
+  const followup = bundle?.logQueryFollowup
+  if !followup {
+    const updated = append_receipt(
+      builder,
+      "log_query_not_configured",
+      "warning",
+      "Delayed log check fired but no followup is configured on the bundle.",
+    )
+    return finalize(updated, project_root, "noAction", {}, {}, skip_persist)
+  }
+  const followup_dict = followup ?? {}
+  const result = host_pr_log_query(followup_dict, bundle, builder?.snapshot ?? {})
+  const status = result.status
+  if status == "healthy" {
+    const after = append_receipt(
+      builder,
+      "log_query_executed",
+      "success",
+      result.summary,
+      result.detail,
+    )
+    const with_awaken = append_awakening(
+      after,
+      "delayed_log_check",
+      "PR #${bundle?.pullRequestNumber ?? 0} log-query followup is clean.",
+      followup?.prompt ?? "",
+    )
+    return finalize(
+      with_awaken,
+      project_root,
+      "merged",
+      {},
+      pr_monitor_log_query_result_to_persisted_value(result),
+      skip_persist,
+    )
+  }
+  if status == "anomalies_detected" {
+    const after = append_receipt(
+      builder,
+      "log_query_anomalies",
+      "warning",
+      result.summary,
+      result.detail,
+    )
+    const with_approval = append_approval(
+      after,
+      "log_query_anomalies",
+      result.summary,
+      "Open the transcript and triage the flagged log lines.",
+    )
+    const with_awaken = append_awakening(
+      with_approval,
+      "delayed_log_check",
+      "PR #${bundle?.pullRequestNumber ?? 0} log-query followup flagged ${result.matching_lines} anomalies.",
+      followup?.prompt ?? "",
+    )
+    return finalize(
+      with_awaken,
+      project_root,
+      "blocked",
+      {},
+      pr_monitor_log_query_result_to_persisted_value(result),
+      skip_persist,
+    )
+  }
+  const connector_id = if result.connector_id {
+    result.connector_id
+  } else {
+    followup?.connectorId ?? ""
+  }
+  const recovery = if result.recovery_hint {
+    result.recovery_hint
+  } else {
+    "Run `/connectors setup ${connector_id}` to fix."
+  }
+  const with_receipt = append_receipt(
+    builder,
+    "log_connector_unavailable",
+    "blocked",
+    result.summary,
+    recovery ?? "",
+  )
+  const with_approval = append_approval(
+    with_receipt,
+    "log_connector_unavailable",
+    result.summary,
+    recovery ?? "",
+  )
+  const with_awaken = append_awakening(
+    with_approval,
+    "delayed_log_check",
+    "PR #${bundle?.pullRequestNumber ?? 0} log-query followup blocked on connector `${connector_id}`.",
+    followup?.prompt ?? "",
+  )
+  return finalize(
+    with_awaken,
+    project_root,
+    "blocked",
+    {},
+    pr_monitor_log_query_result_to_persisted_value(result),
+    skip_persist,
+  )
+}
+
+/** MARK: - merge / review terminal branches */
+fn terminal_report(builder_in: dict, project_root: string, skip_persist: bool) -> dict {
+  const builder = builder_in
+  const {snapshot = {}, bundle = {}} = builder ?? {}
+  const pr_number = bundle?.pullRequestNumber ?? 0
+  if snapshot?.isMerged ?? false {
+    const after_receipt = append_receipt(
+      builder,
+      "merge_completion",
+      "success",
+      "PR #${pr_number} has merged.",
+    )
+    const with_awaken = append_awakening(
+      after_receipt,
+      "mergeCompletion",
+      "PR #${pr_number} merged.",
+    )
+    const scheduled = schedule_log_followup(with_awaken, bundle)
+    return finalize(scheduled, project_root, "merged", {}, {}, skip_persist)
+  }
+  if requires_human_judgment(snapshot) {
+    const with_approval = append_approval(
+      builder,
+      "review_update",
+      "A review requests changes on PR #${pr_number}.",
+      "Review the latest comments before allowing automatic repair.",
+    )
+    const with_awaken = append_awakening(
+      with_approval,
+      "reviewUpdate",
+      "PR #${pr_number} needs review attention before background repair continues.",
+    )
+    return finalize(with_awaken, project_root, "blocked", {}, {}, skip_persist)
+  }
+  return {}  // signal "no terminal report"
+}
+
+/** MARK: - repair flow */
+pub fn run_repair_flow(
+  builder_in: dict,
+  bundle: dict,
+  trigger: string,
+  failing: list,
+  has_merge_conflict: bool,
+  project_root: string,
+  skip_persist: bool,
+) -> dict {
+  const pr_number = bundle?.pullRequestNumber ?? 0
+  const worktree = host_pr_prepare_worktree(
+    project_root,
+    pr_number,
+    bundle?.headRef ?? "HEAD",
+    bundle?.headSHA ?? "",
+    bundle?.worktreePath ?? "",
+  )
+  const worktree_path = worktree.path
+  const worktree_reused = worktree.reused
+  const with_worktree_event = append_event(
+    builder_in,
+    if worktree_reused {
+      "worktree_reused"
+    } else {
+      "worktree_created"
+    },
+    worktree_path,
+  )
+  const worktree_summary = {path: worktree_path, reused: worktree_reused}
+  // Surface conflict + failing-check receipts before the runtime drains
+  // any commands, so the user sees what triggered the repair pass.
+  let builder = with_worktree_event
+  if has_merge_conflict {
+    builder = append_receipt(
+      builder,
+      "merge_conflict_detected",
+      "warning",
+      "GitHub reports the PR branch has merge conflicts.",
+    )
+  }
+  if len(failing) > 0 {
+    let names: list = []
+    for check in failing {
+      names = names + [check?.name ?? "check"]
+    }
+    builder = append_receipt(builder, "check_failure_detected", "warning", join(names, ", "))
+  }
+  // Setup phase.
+  const setup_results = host_pr_run_commands(worktree_path, bundle?.setupCommands ?? [])
+  builder = append_commands(builder, setup_results)
+  if any_failed(setup_results) {
+    const blocked = append_block(
+      builder,
+      "setup_failed",
+      "Repository setup failed before repair could run.",
+      "Open the transcript and fix the setup profile or credentials.",
+    )
+    const with_awaken = append_awakening(
+      blocked,
+      trigger,
+      "PR #${pr_number} monitor stopped because setup failed.",
+    )
+    return finalize(with_awaken, project_root, "blocked", worktree_summary, {}, skip_persist)
+  }
+  // First verification pass.
+  const first_verification = host_pr_run_commands(worktree_path, bundle?.verificationCommands ?? [])
+  builder = append_commands(builder, first_verification)
+  if all_succeeded(first_verification) && !has_merge_conflict {
+    const with_receipt = append_receipt(
+      builder,
+      "verification_passed",
+      "success",
+      "Local verification passed without a repair commit.",
+    )
+    return finalize(with_receipt, project_root, "noAction", worktree_summary, {}, skip_persist)
+  }
+  const repair_commands = bundle?.repairCommands ?? []
+  if len(repair_commands) == 0 {
+    const blocked = append_block(
+      builder,
+      "repair_unavailable",
+      "The monitor found a repairable trigger, but no repair command is configured.",
+      "Approve a repair command or hand the transcript to an agent session.",
+    )
+    const with_awaken = append_awakening(
+      blocked,
+      trigger,
+      "PR #${pr_number} monitor needs a repair command before continuing.",
+    )
+    return finalize(with_awaken, project_root, "blocked", worktree_summary, {}, skip_persist)
+  }
+  const repair_results = host_pr_run_commands(worktree_path, repair_commands)
+  builder = append_commands(builder, repair_results)
+  if any_failed(repair_results) {
+    const blocked = append_block(
+      builder,
+      "repair_failed",
+      "The configured repair command failed.",
+      "Open the repair transcript and continue manually.",
+    )
+    const with_awaken = append_awakening(
+      blocked,
+      trigger,
+      "PR #${pr_number} monitor could not complete the repair.",
+    )
+    return finalize(with_awaken, project_root, "blocked", worktree_summary, {}, skip_persist)
+  }
+  // Final verification pass after repair.
+  const final_verification = host_pr_run_commands(worktree_path, bundle?.verificationCommands ?? [])
+  builder = append_commands(builder, final_verification)
+  if !all_succeeded(final_verification) {
+    const blocked = append_block(
+      builder,
+      "verification_still_failing",
+      "Verification still fails after repair.",
+      "Wake the original session with the failed command output.",
+    )
+    const with_awaken = append_awakening(
+      blocked,
+      trigger,
+      "PR #${pr_number} still fails after the repair pass.",
+    )
+    return finalize(with_awaken, project_root, "blocked", worktree_summary, {}, skip_persist)
+  }
+  // Commit and push.
+  const push = host_pr_commit_and_push(
+    worktree_path,
+    bundle?.headRef ?? "HEAD",
+    "Repair PR #${pr_number} monitor failure",
+  )
+  builder = append_commands(builder, [push])
+  if push.exit_code != 0 {
+    const blocked = append_block(
+      builder,
+      "push_failed",
+      "Repair verified locally, but commit or push failed.",
+      "Inspect the isolated worktree and push manually.",
+    )
+    return finalize(blocked, project_root, "blocked", worktree_summary, {}, skip_persist)
+  }
+  const with_receipt = append_receipt(
+    builder,
+    "repair_pushed",
+    "success",
+    "Repair verified and pushed to ${bundle?.headRef ?? "HEAD"}.",
+  )
+  const with_awaken = append_awakening(
+    with_receipt,
+    trigger,
+    "PR #${pr_number} monitor pushed a verified repair.",
+  )
+  return finalize(with_awaken, project_root, "repaired", worktree_summary, {}, skip_persist)
+}
+
+/** MARK: - finalize + persist */
+fn finalize(
+  builder: dict,
+  project_root: string,
+  status: string,
+  worktree: dict,
+  log_query_result: dict,
+  skip_persist: bool,
+) -> dict {
+  const report = build_report(builder, status, worktree, log_query_result)
+  if !skip_persist {
+    const bundle = report?.bundle ?? {}
+    const pr_number = bundle?.pullRequestNumber ?? 0
+    const _ = host_pr_persist_report(project_root, pr_number, report)
+    const _ = host_pr_append_supervision(project_root, report)
+  }
+  return report
+}
+
+/** MARK: - rendering */
+fn render_text(report: dict) -> string {
+  const bundle = report?.bundle ?? {}
+  const pr_number = bundle?.pullRequestNumber ?? 0
+  let lines: list = [
+    "PR monitor ${report?.status ?? "noAction"}: #${pr_number} ${bundle?.title ?? ""}",
+    "Trigger: ${report?.trigger ?? "poll"}",
+  ]
+  const worktree = report?.worktree
+  if worktree {
+    lines = lines + ["Worktree: ${worktree?.path ?? ""}"]
+  }
+  for receipt in report?.receipts ?? [] {
+    lines = lines
+      + ["- [${receipt?.status ?? "info"}] ${receipt?.kind ?? "?"}: ${receipt?.summary ?? ""}"]
+  }
+  for approval in report?.approvalRequests ?? [] {
+    lines = lines + ["Approval needed: ${approval?.reason ?? "?"} - ${approval?.summary ?? ""}"]
+  }
+  for awakening in report?.transcriptAwakenings ?? [] {
+    const suffix = if awakening?.scheduledAt ?? "" {
+      " [scheduled ${awakening?.scheduledAt ?? ""}]"
+    } else {
+      ""
+    }
+    lines = lines + ["Awaken (${awakening?.trigger ?? "?"}): ${awakening?.message ?? ""}${suffix}"]
+    const prompt = awakening?.continuationPrompt ?? ""
+    if prompt {
+      lines = lines + ["  prompt: ${prompt}"]
+    }
+  }
+  const log_query = report?.logQueryResult
+  if log_query {
+    lines = lines
+      + [
+        "Log query [${log_query?.status ?? "?"}] via ${log_query?.connector_id ?? log_query?.connectorId ?? ""}: ${log_query?.summary ?? ""}",
+      ]
+    const recovery = log_query?.recovery_hint ?? log_query?.recoveryHint ?? ""
+    if recovery {
+      lines = lines + ["  recovery: ${recovery}"]
+    }
+  }
+  return join(lines, "\n")
+}
+
+/** MARK: - pipeline entry point */
+pipeline pr_monitor(harness: Harness, task: any) {
+  const input: dict = normalize_pr_monitor_input(pipeline_input(harness.env) ?? {})
+  const phase = (input?.phase ?? "auto").lower()
+  const format = (input?.output_format ?? "text").lower()
+  const {project_root = "", skip_persist = false} = input ?? {}
+  // Pull the snapshot first — every branch needs it.
+  const snapshot = if input?.mock_snapshot {
+    input?.mock_snapshot
+  } else {
+    host_pr_gh_snapshot(input?.repository ?? "", input?.pr_number ?? 0, project_root)
+  }
+  if snapshot?.error {
+    const now = host_pr_now_iso()
+    const placeholder_bundle = build_bundle(input, snapshot, now)
+    const report = {
+      bundle: placeholder_bundle,
+      snapshot: snapshot,
+      status: "blocked",
+      trigger: "poll",
+      events: [],
+      receipts: [
+        {
+          id: "receipt-1",
+          kind: "gh_unavailable",
+          status: "blocked",
+          summary: "Could not fetch PR snapshot via gh CLI.",
+          detail: snapshot?.error ?? "",
+          timestamp: now,
+        },
+      ],
+      approvalRequests: [],
+      transcriptAwakenings: [],
+      commandResults: [],
+    }
+    if format == "json" || format == "jsonl" {
+      host_set_result(harness, json_stringify(report))
+    } else {
+      host_set_result(harness, render_text(report))
+    }
+    return
+  }
+  const bundle = build_bundle(input, snapshot, host_pr_now_iso())
+  if !skip_persist {
+    const _ = host_pr_persist_bundle(project_root, bundle?.pullRequestNumber ?? 0, bundle)
+  }
+  const resolved_trigger = if phase == "log-check" {
+    "delayed_log_check"
+  } else {
+    trigger_for_snapshot(snapshot)
+  }
+  const builder = fresh_builder(bundle, snapshot, resolved_trigger)
+  // Phase: delayed log check.
+  if resolved_trigger == "delayed_log_check" {
+    const report = run_delayed_log_check(builder, project_root, skip_persist)
+    if format == "json" || format == "jsonl" {
+      host_set_result(harness, json_stringify(report))
+    } else {
+      host_set_result(harness, render_text(report))
+    }
+    return
+  }
+  // Terminal branches that don't need the worktree.
+  const terminal = terminal_report(builder, project_root, skip_persist)
+  if terminal {
+    if format == "json" || format == "jsonl" {
+      host_set_result(harness, json_stringify(terminal))
+    } else {
+      host_set_result(harness, render_text(terminal))
+    }
+    return
+  }
+  const failing = failing_checks(snapshot)
+  const merge_conflict = has_merge_conflict(snapshot)
+  if !merge_conflict && len(failing) == 0 {
+    const no_action = append_receipt(
+      builder,
+      "monitor_poll",
+      "info",
+      "No failed checks or merge conflicts detected.",
+    )
+    const report = finalize(no_action, project_root, "noAction", {}, {}, skip_persist)
+    if format == "json" || format == "jsonl" {
+      host_set_result(harness, json_stringify(report))
+    } else {
+      host_set_result(harness, render_text(report))
+    }
+    return
+  }
+  const report = run_repair_flow(
+    builder,
+    bundle,
+    resolved_trigger,
+    failing,
+    merge_conflict,
+    project_root,
+    skip_persist,
+  )
+  if format == "json" || format == "jsonl" {
+    host_set_result(harness, json_stringify(report))
+  } else {
+    host_set_result(harness, render_text(report))
+  }
+}

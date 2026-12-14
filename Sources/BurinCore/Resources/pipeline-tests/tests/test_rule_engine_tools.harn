@@ -1,0 +1,522 @@
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import {
+  host_project_root_reset_cache,
+  host_resolve_workspace_path,
+} from "../../pipelines/lib/host/workspace"
+import { run_codemod_handler, scan_workspace_handler } from "../../pipelines/lib/tools/rules"
+
+fn write_fixture(fs: HarnessFs, root: string, body: string = "console.log(1)\n") -> string {
+  const src = path_join(root, "src")
+  fs.mkdir(src)
+  const path = path_join(src, "app.js")
+  fs.write_text(path, body)
+  return path
+}
+
+fn write_cpp_fixture(
+  fs: HarnessFs,
+  root: string,
+  body: string = "int main() { return 0; }\n",
+) -> string {
+  const src = path_join(root, "src")
+  fs.mkdir(src)
+  const path = path_join(src, "app.cpp")
+  fs.write_text(path, body)
+  return path
+}
+
+/**
+ * Mock `workspace.project_root` to the fixture dir so the rule-engine handlers
+ * anchor a RELATIVE scope (or the default scope) to the fixture root. The
+ * `harness.fs.*` capabilities stay UNMOCKED so `collect_workspace_files` takes
+ * the native fallback — exactly the headless eval path where the VM/OS cwd (the
+ * burin-code repo) is NOT the project root, and an unanchored "." scope would
+ * scan / MUTATE the wrong tree.
+ */
+fn project_root_mocks(root: string) -> list<CapabilityFixture> {
+  return [{capability: "workspace", method: "project_root", result: root}]
+}
+
+pipeline test_scan_workspace_returns_matches_and_data_tables(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = write_fixture(harness.fs, root)
+      const result = scan_workspace_handler(
+        harness,
+        {pattern: "console.log($ARG)", language: "javascript", path: root, max_matches: 10},
+      )
+      assert(result?.ok, "scan_workspace should succeed: ${json_stringify(result)}")
+      assert(
+        result?.summary?.matches == 1,
+        "scan should find one match: ${json_stringify(result?.summary)}",
+      )
+      assert(len(result?.matches ?? []) == 1, "scan should return the first match row")
+      assert(result?.matches[0]?.captures?.ARG == "1", "scan should expose capture bindings")
+      assert(len(result?.data_tables ?? []) == 1, "scan should include the rule data table")
+      assert((result?.matches[0]?.path ?? "").contains(path), "match should point at fixture path")
+    },
+  )
+}
+
+pipeline test_scan_workspace_symbol_like_rule_id_avoids_unavailable_search_tool(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const _ = write_cpp_fixture(harness.fs, root, "void Tokenize() {}\n")
+      const result = scan_workspace_handler(harness, {rule_id: "Tokenize", path: root})
+      assert(result?.status == "invalid_arguments", "symbol-like rule_id should be invalid args")
+      assert(
+        result?.reason == "rule_id_not_symbol",
+        "rule_id-not-symbol invalidity should surface via a typed reason: ${json_stringify(result)}",
+      )
+      assert(
+        !(result?.next_step ?? "").contains("search("),
+        "next step must not mention a text-search tool that the current lane may hide: ${json_stringify(result)}",
+      )
+      assert(
+        (result?.next_step ?? "").contains("look({ file: \"<path>\", intent: \"read\" })"),
+        "next step should give an always-available explicit-patch fallback: ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+pipeline test_scan_workspace_symbol_like_rule_avoids_unavailable_search_tool(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const _ = write_cpp_fixture(harness.fs, root, "void Tokenize() {}\n")
+      const result = scan_workspace_handler(harness, {rule: "Tokenize", path: root})
+      assert(result?.status == "invalid_arguments", "symbol-like rule should be invalid args")
+      assert(
+        result?.reason == "rule_not_toml",
+        "rule-not-TOML invalidity should surface via a typed reason: ${json_stringify(result)}",
+      )
+      assert(
+        !(result?.next_step ?? "").contains("search("),
+        "next step must not mention a text-search tool that the current lane may hide: ${json_stringify(result)}",
+      )
+      assert(
+        (result?.next_step ?? "").contains("look({ file: \"<path>\", intent: \"read\" })"),
+        "next step should give an always-available explicit-patch fallback: ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+pipeline test_scan_workspace_pattern_without_language_avoids_unavailable_search_tool(
+  harness: Harness,
+) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const _ = write_fixture(harness.fs, root)
+      const result = scan_workspace_handler(harness, {pattern: "console.log", path: root})
+      assert(
+        result?.status == "invalid_arguments",
+        "pattern without language should be invalid args",
+      )
+      assert(
+        result?.reason == "pattern_missing_language",
+        "missing-language invalidity should surface via a typed reason: ${json_stringify(result)}",
+      )
+      assert(
+        !(result?.next_step ?? "").contains("search("),
+        "next step must not mention a text-search tool that the current lane may hide: ${json_stringify(result)}",
+      )
+      assert(
+        (result?.next_step ?? "").contains("look({ file: \"<path>\", intent: \"read\" })"),
+        "next step should give an always-available explicit-patch fallback: ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+pipeline test_scan_workspace_bare_identifier_pattern_is_invalid_text_lookup(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const _ = write_cpp_fixture(harness.fs, root, "void Tokenize() {}\n")
+      const result = scan_workspace_handler(
+        harness,
+        {pattern: "Tokenize", language: "cpp", path: root},
+      )
+      assert(result?.status == "invalid_arguments", "bare identifier should be invalid args")
+      assert(
+        result?.reason == "pattern_looks_like_text",
+        "text-like inline pattern should surface via a typed reason: ${json_stringify(result)}",
+      )
+      assert(
+        (result?.next_step ?? "").contains("Do not retry `scan_workspace`"),
+        "next step should actively stop scan_workspace retries: ${json_stringify(result)}",
+      )
+      assert(
+        !(result?.next_step ?? "").contains("search("),
+        "next step must not mention a text-search tool that the current lane may hide: ${json_stringify(result)}",
+      )
+      assert(
+        (result?.next_step ?? "").contains("look({ file: \"<path>\", intent: \"read\" })"),
+        "next step should keep the always-available known-file fallback: ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+pipeline test_scan_workspace_string_literal_pattern_is_invalid_text_lookup(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const _ = write_cpp_fixture(harness.fs, root, "const char* name = \"Tokenize\";\n")
+      const result = scan_workspace_handler(
+        harness,
+        {pattern: "\"Tokenize\"", language: "cpp", path: root},
+      )
+      assert(result?.status == "invalid_arguments", "string literal should be invalid text lookup")
+      assert(
+        (result?.next_step ?? "").contains("literal text or regex-like lookup"),
+        "next step should classify string literal lookup: ${json_stringify(result)}",
+      )
+      assert(
+        !(result?.next_step ?? "").contains("search("),
+        "next step must stay lane-safe for hidden search tools: ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+pipeline test_scan_workspace_regex_like_pattern_is_invalid_text_lookup(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const _ = write_cpp_fixture(harness.fs, root, "ASSERT_TRUE(status_or.ok());\n")
+      const result = scan_workspace_handler(
+        harness,
+        {pattern: "\\.ok\\(", language: "cpp", path: root},
+      )
+      assert(result?.status == "invalid_arguments", "regex-like text lookup should be invalid args")
+      assert(
+        result?.reason == "pattern_looks_like_text",
+        "regex-like inline pattern should surface via a typed reason: ${json_stringify(result)}",
+      )
+      assert(
+        (result?.next_step ?? "").contains("Do not retry `scan_workspace`"),
+        "next step should stop scan_workspace retries: ${json_stringify(result)}",
+      )
+      assert(
+        !(result?.next_step ?? "").contains("search("),
+        "next step must stay lane-safe for hidden search tools: ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+pipeline test_scan_workspace_anchored_regex_pattern_is_invalid_text_lookup(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const _ = write_cpp_fixture(harness.fs, root, "void Tokenize() {}\n")
+      const result = scan_workspace_handler(
+        harness,
+        {pattern: "^Tokenize$", language: "cpp", path: root},
+      )
+      assert(result?.status == "invalid_arguments", "anchored regex should be invalid args")
+      assert(
+        result?.reason == "pattern_looks_like_text",
+        "anchored-regex inline pattern should surface via a typed reason: ${json_stringify(result)}",
+      )
+      assert(
+        (result?.next_step ?? "").contains("Do not retry `scan_workspace`"),
+        "next step should stop scan_workspace retries: ${json_stringify(result)}",
+      )
+      assert(
+        !(result?.next_step ?? "").contains("search("),
+        "next step must stay lane-safe for hidden search tools: ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+pipeline test_scan_workspace_bad_inline_pattern_returns_actionable_next_step(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const _ = write_fixture(harness.fs, root)
+      const result = scan_workspace_handler(
+        harness,
+        {pattern: "if (", language: "javascript", path: root},
+      )
+      assert(!(result?.ok ?? true), "bad structural pattern should not be reported as a clean scan")
+      assert(
+        result?.status == "partial",
+        "a failing rule should report a partial status, not a clean empty result: ${json_stringify(result)}",
+      )
+      assert(
+        !(result?.next_step ?? "").contains("search("),
+        "inline parse failure must not point to a hidden text-search tool: ${json_stringify(result)}",
+      )
+      assert(
+        (result?.next_step ?? "").contains("look({ file: \"<path>\", intent: \"read\" })"),
+        "inline parse failure should provide an explicit-patch fallback: ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+pipeline test_run_codemod_dry_run_returns_diff_without_writing(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = write_fixture(harness.fs, root)
+      const result = run_codemod_handler(
+        harness,
+        {
+          pattern: "console.log($ARG)",
+          language: "javascript",
+          fix: "debug($ARG)",
+          safety: "behavior-preserving",
+          path: root,
+        },
+      )
+      assert(
+        result?.status == "dry_run",
+        "codemod should default to dry-run: ${json_stringify(result)}",
+      )
+      assert((result?.preview_id ?? "") != "", "dry-run should return a preview id")
+      assert(result?.summary?.changed == 1, "dry-run should report one changed file")
+      assert(
+        (result?.diffs[0]?.diff ?? "").contains("-console.log(1)"),
+        "diff should show removed line",
+      )
+      assert((result?.diffs[0]?.diff ?? "").contains("+debug(1)"), "diff should show added line")
+      assert(harness.fs.read_text(path) == "console.log(1)\n", "dry-run must not write the file")
+    },
+  )
+}
+
+pipeline test_run_codemod_apply_requires_current_preview_id(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = write_fixture(harness.fs, root)
+      const blocked = run_codemod_handler(
+        harness,
+        {
+          pattern: "console.log($ARG)",
+          language: "javascript",
+          fix: "debug($ARG)",
+          safety: "behavior-preserving",
+          path: root,
+          dry_run: false,
+        },
+      )
+      assert(blocked?.status == "blocked", "apply without preview id must be blocked")
+      assert(harness.fs.read_text(path) == "console.log(1)\n", "blocked apply must not write")
+      const preview = run_codemod_handler(
+        harness,
+        {
+          pattern: "console.log($ARG)",
+          language: "javascript",
+          fix: "debug($ARG)",
+          safety: "behavior-preserving",
+          path: root,
+        },
+      )
+      const applied = run_codemod_handler(
+        harness,
+        {
+          pattern: "console.log($ARG)",
+          language: "javascript",
+          fix: "debug($ARG)",
+          safety: "behavior-preserving",
+          path: root,
+          dry_run: false,
+          preview_id: preview?.preview_id,
+        },
+      )
+      assert(
+        applied?.status == "applied",
+        "apply with preview id should succeed: ${json_stringify(applied)}",
+      )
+      assert(harness.fs.read_text(path) == "debug(1)\n", "apply should write the codemod preview")
+    },
+  )
+}
+
+pipeline test_run_codemod_requires_explicit_scope(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = write_fixture(harness.fs, root)
+      const result = run_codemod_handler(
+        harness,
+        {
+          pattern: "console.log($ARG)",
+          language: "javascript",
+          fix: "debug($ARG)",
+          safety: "behavior-preserving",
+        },
+      )
+      assert(
+        result?.status == "error",
+        "codemod without a scope must error instead of defaulting to the whole workspace: ${json_stringify(result)}",
+      )
+      assert(
+        (result?.message ?? "").contains("explicit"),
+        "error should explain the missing scope: ${json_stringify(result)}",
+      )
+      assert(
+        harness.fs.read_text(path) == "console.log(1)\n",
+        "unscoped codemod must not write any file",
+      )
+    },
+  )
+}
+
+/**
+ * No `path`/`paths`/`scope` supplied: the handler used to fall back to
+ * `.` and mass-rewrite every matching file in the workspace. It must now
+ * refuse without an explicit scope.
+ */
+pipeline test_run_codemod_blocks_scope_local_apply(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = write_fixture(harness.fs, root)
+      const preview = run_codemod_handler(
+        harness,
+        {
+          pattern: "console.log($ARG)",
+          language: "javascript",
+          fix: "debug($ARG)",
+          safety: "scope-local",
+          path: root,
+        },
+      )
+      assert(preview?.status == "dry_run", "unsafe rule should still preview")
+      assert(
+        preview?.blocked_safety[0]?.safety == "scope-local",
+        "preview should identify blocked safety",
+      )
+      const applied = run_codemod_handler(
+        harness,
+        {
+          pattern: "console.log($ARG)",
+          language: "javascript",
+          fix: "debug($ARG)",
+          safety: "scope-local",
+          path: root,
+          dry_run: false,
+          preview_id: preview?.preview_id,
+        },
+      )
+      assert(applied?.status == "blocked", "scope-local apply must be blocked")
+      assert(harness.fs.read_text(path) == "console.log(1)\n", "unsafe apply must not write")
+    },
+  )
+}
+
+/**
+ * scan_workspace with a RELATIVE scope must anchor to the project root, not the
+ * VM/OS cwd. On the headless eval surface the cwd is the burin-code repo while
+ * the project root is the example fixture; an unanchored "src" scope would read
+ * the WRONG tree and surface phantom (or zero) matches. With project_root mocked
+ * to the fixture and `harness.fs.*` unmocked (native fallback), the relative
+ * scope must resolve into the fixture and find the fixture's match.
+ */
+pipeline test_scan_workspace_relative_scope_anchors_to_project_root(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_scenario(
+        harness,
+        {capabilities: project_root_mocks(root)},
+        { _ ->
+          const _ = write_fixture(harness.fs, root)
+          const result = scan_workspace_handler(
+            harness,
+            {pattern: "console.log($ARG)", language: "javascript", path: "src", max_matches: 10},
+          )
+          assert(result?.ok, "relative-scope scan should succeed: ${json_stringify(result)}")
+          assert(
+            result?.summary?.matches == 1,
+            "relative scope must resolve into the project-root fixture and find the match: ${json_stringify(result?.summary)}",
+          )
+          assert(
+            (result?.matches[0]?.path ?? "").contains(
+              host_resolve_workspace_path(harness, "src/app.js"),
+            ),
+            "the match must point at the project-root-anchored fixture file: ${json_stringify(result?.matches)}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * run_codemod with a RELATIVE scope must MUTATE the project-root-anchored tree,
+ * never the VM/OS cwd tree. This is the HIGH-severity residual: an unanchored
+ * "." / "src" scope on the headless surface walked and rewrote the burin-code
+ * repo instead of the example project, dirtying the workbench during evals. With
+ * project_root mocked to the fixture, the relative-scope apply must rewrite the
+ * fixture file's content on disk.
+ */
+pipeline test_run_codemod_relative_scope_mutates_project_root_tree(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_scenario(
+        harness,
+        {capabilities: project_root_mocks(root)},
+        { _ ->
+          const path = write_fixture(harness.fs, root)
+          const preview = run_codemod_handler(
+            harness,
+            {
+              pattern: "console.log($ARG)",
+              language: "javascript",
+              fix: "debug($ARG)",
+              safety: "behavior-preserving",
+              path: "src",
+            },
+          )
+          assert(
+            preview?.status == "dry_run",
+            "relative-scope codemod must resolve into the fixture and preview: ${json_stringify(preview)}",
+          )
+          assert(
+            preview?.summary?.changed == 1,
+            "relative scope must find the project-root fixture file to change: ${json_stringify(preview?.summary)}",
+          )
+          const applied = run_codemod_handler(
+            harness,
+            {
+              pattern: "console.log($ARG)",
+              language: "javascript",
+              fix: "debug($ARG)",
+              safety: "behavior-preserving",
+              path: "src",
+              dry_run: false,
+              preview_id: preview?.preview_id,
+            },
+          )
+          assert(
+            applied?.status == "applied",
+            "relative-scope apply should succeed: ${json_stringify(applied)}",
+          )
+          assert(
+            harness.fs.read_text(path) == "debug(1)\n",
+            "the codemod must mutate the project-root-anchored fixture file, not a cwd-relative phantom; on-disk now: ${harness.fs.read_text(path)}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}

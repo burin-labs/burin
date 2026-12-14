@@ -1,0 +1,331 @@
+// A declared verifier that finished in the background without being awaited.
+//
+// A slow declared verifier moves to the background and returns a handle. Its
+// exit status reaches the transcript only on a later `wait_command`. In run
+// 9442 the one wait timed out while the suite was still running, the agent
+// never waited again, and the handle then exited 0. The completion gate saw no
+// terminal result and refused every stop as "Verification is missing" until the
+// run ended `declared_verifier_missing` (bc#9630).
+//
+// These pins start a real background command through the host, so the gate
+// reads the same process record production does. The transcript carries only
+// the start banner, never a finished wait.
+import { command_run } from "std/command"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { agent_wait_command_result } from "../../pipelines/lib/host/background-command-tools"
+import { host_process_wait } from "../../pipelines/lib/host/process"
+import { agent_run_result } from "../../pipelines/lib/host/tools"
+import { shell_quote_arg } from "../../pipelines/lib/lang/shell"
+import { read_pending_verifier } from "../../pipelines/lib/runtime/evidence/background"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import { seed_session_goal } from "./goal_session_fixture"
+import { empty_runtime_input_mocks } from "./test_fixtures"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+fn edited_source_file() -> dict {
+  return {role: "tool", name: "edit", content: "[result of edit]\nUpdated src/admission.ts"}
+}
+
+/** The live `verify` banner, carrying the host's own typed start record. */
+fn live_verify_banner(outcome: dict) -> dict {
+  return {
+    role: "tool_result",
+    name: "verify",
+    tool_call_id: "toolu_verify_1",
+    is_error: false,
+    content:
+      "[result of verify]\nCommand running in background. Handle: ${outcome.handle_id} (poll with poll_command, wait with wait_command, cancel with kill_command).",
+    _harn: {
+      kind: "tool_result",
+      outcome: "ok",
+      tool_call_id: "toolu_verify_1",
+      tool_name: "verify",
+      data: {
+        command_status: outcome.command_status,
+        denial: nil,
+        dispatch_error: false,
+        run_outcome: outcome,
+        test_outcome: nil,
+      },
+    },
+  }
+}
+
+/** A live `wait_command` result, carrying the host's own typed record. */
+fn live_wait_result(result: dict) -> dict {
+  const outcome = result.run_outcome
+  return {
+    role: "tool_result",
+    name: "wait_command",
+    tool_call_id: "toolu_wait_1",
+    is_error: false,
+    content: "[result of wait_command]\n${result.text}",
+    _harn: {
+      kind: "tool_result",
+      outcome: "ok",
+      tool_call_id: "toolu_wait_1",
+      tool_name: "wait_command",
+      data: {
+        command_status: outcome.command_status,
+        denial: nil,
+        dispatch_error: false,
+        run_outcome: outcome,
+        test_outcome: nil,
+      },
+    },
+  }
+}
+
+/**
+ * Start the declared verifier in the background, build the transcript from
+ * its banner, optionally let it finish, and ask the gate for a verdict.
+ *
+ * `exit_code` nil leaves the command running when the gate is asked.
+ */
+fn gate_after_unawaited_verifier(
+  harness: Harness,
+  session_id: string,
+  exit_code: int?,
+  edit_after_verify: bool = false,
+  expired_wait: bool = false,
+  output: string = "",
+  stale_gradle_report: bool = false,
+) -> dict {
+  let status = {}
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const release_path = path_join(dir, "release-verifier")
+          const output_path = path_join(dir, "verifier-output")
+          harness.fs.write_text(output_path, output)
+          const script = join(
+            [
+              "while [ ! -f ${shell_quote_arg(harness.system, release_path)} ]; do sleep 0.05; done",
+              "cat ${shell_quote_arg(harness.system, output_path)}",
+              "exit ${to_string(exit_code ?? 0)}",
+            ],
+            "; ",
+          )
+          const command = if stale_gradle_report {
+            const report_dir = path_join(dir, "build", "test-results", "test")
+            harness.fs.mkdir(report_dir, true)
+            harness.fs.write_text(
+              path_join(report_dir, "TEST-stale.xml"),
+              "<testsuite name=\"Stale\" tests=\"3\" failures=\"0\" errors=\"0\" skipped=\"0\"><testcase name=\"a\"/><testcase name=\"b\"/><testcase name=\"c\"/></testsuite>\n",
+            )
+            const wrapper = path_join(dir, "gradlew")
+            harness.fs.write_text(wrapper, "#!/bin/sh\n" + script + "\n")
+            const made_executable = command_run(
+              harness.tools,
+              ["chmod", "+x", wrapper],
+              {timeout_ms: 5000},
+            )
+            assert(made_executable.exit_code == 0, "the wrapper must be executable")
+            "./gradlew test"
+          } else {
+            "sh -c ${shell_quote_arg(harness.system, script)}"
+          }
+          const started = agent_run_result(harness, {command: command, cwd: dir, background: true})
+          const handle_id = started.run_outcome.handle_id
+          assert(handle_id != "", "the verifier must start in the background: ${started.text}")
+          const wait_messages = if expired_wait {
+            [
+              live_wait_result(
+                agent_wait_command_result(harness, {handle_id: handle_id, timeout_ms: 200}),
+              ),
+            ]
+          } else {
+            []
+          }
+          if exit_code != nil {
+            harness.fs.write_text(release_path, "go\n")
+            const _ = host_process_wait(harness.tools, {handle_id: handle_id, timeout_ms: 10000})
+          }
+          const messages = [edited_source_file(), live_verify_banner(started.run_outcome)]
+            + wait_messages
+            + if edit_after_verify {
+              [edited_source_file()]
+            } else {
+              []
+            }
+          harness.agent.open(session_id)
+          const _ = seed_session_goal(
+            harness.agent,
+            session_id,
+            "Finish once the declared verifier passes",
+            {verify_command: command},
+          )
+          status = burin_completion_verification_status(
+            harness,
+            workflow_completion_gate_payload(
+              messages
+                + [{role: "assistant", content: "The task is complete.\n\n${done_sentinel()}"}],
+            )
+              + {session_id: session_id},
+          )
+          status = status + {handle_id: handle_id}
+          if exit_code == nil {
+            harness.fs.write_text(release_path, "go\n")
+            const _ = host_process_wait(harness.tools, {handle_id: handle_id, timeout_ms: 10000})
+          }
+        },
+      )
+    },
+  )
+  return status
+}
+
+@heavy(threads: 2)
+pipeline test_a_declared_verifier_that_passed_unawaited_is_credited(harness: Harness) {
+  // THE FALSIFIER. Before bc#9630 the gate read only the transcript, which never
+  // saw this handle finish, and refused with `declared_verifier_missing`.
+  const status = gate_after_unawaited_verifier(harness, "unawaited-verify-green", 0)
+  assert(
+    status.ok && status.reason == "verified_after_write",
+    "a declared verifier the host reports exited 0 after the last edit must satisfy the gate; got ${json_stringify(status)}",
+  )
+}
+
+/**
+ * An unawaited run is judged as a fresh verify would be: a suite that ran no
+ * tests exits 0, but its exit code alone does not credit it.
+ */
+@heavy(threads: 2)
+pipeline test_an_unawaited_verifier_that_ran_no_tests_is_not_credited(harness: Harness) {
+  const status = gate_after_unawaited_verifier(
+    harness,
+    "unawaited-verify-zero-tests",
+    0,
+    false,
+    false,
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n",
+  )
+  assert(
+    !status.ok,
+    "an exit-0 run that counted no tests must not satisfy the gate; got ${json_stringify(status)}",
+  )
+}
+
+/**
+ * No pre-run snapshot travels with the handle, so a report left by an earlier
+ * run must not be read as this run's result.
+ */
+@heavy(threads: 2)
+pipeline test_an_unawaited_verifier_is_not_credited_from_an_older_green_report(harness: Harness) {
+  const status = gate_after_unawaited_verifier(
+    harness,
+    "unawaited-verify-stale-report",
+    0,
+    false,
+    false,
+    "",
+    true,
+  )
+  assert(
+    !status.ok,
+    "an exit-0 run that wrote no report must not be credited from an older one; got ${json_stringify(status)}",
+  )
+}
+
+@heavy(threads: 2)
+pipeline test_a_declared_verifier_that_passed_after_its_wait_expired_is_credited(harness: Harness) {
+  // Run 9442's exact shape: the one wait expired, the verifier exited 0
+  // later. The expired wait is in the transcript, so the handle must survive
+  // it to reach the host-settlement sweep.
+  const status = gate_after_unawaited_verifier(harness, "expired-wait-green", 0, false, true)
+  assert(
+    status.ok && status.reason == "verified_after_write",
+    "a verifier that exited 0 after its wait expired must satisfy the gate; got ${json_stringify(status)}",
+  )
+}
+
+@heavy(threads: 2)
+pipeline test_a_declared_verifier_that_failed_after_its_wait_expired_still_vetoes(
+  harness: Harness,
+) {
+  const status = gate_after_unawaited_verifier(harness, "expired-wait-red", 3, false, true)
+  assert(
+    !status.ok,
+    "a verifier that exited non-zero after its wait expired must not satisfy the gate; got ${json_stringify(status)}",
+  )
+}
+
+@heavy(threads: 2)
+pipeline test_a_declared_verifier_still_running_is_not_credited(harness: Harness) {
+  // A check with no exit status is not evidence. The handle is still running
+  // when the gate is asked, so `done` must wait for it.
+  const status = gate_after_unawaited_verifier(harness, "unawaited-verify-running", nil)
+  assert(
+    !status.ok,
+    "a declared verifier that has not exited must not satisfy the gate; got ${json_stringify(status)}",
+  )
+}
+
+@heavy(threads: 2)
+pipeline test_a_declared_verifier_that_failed_unawaited_still_vetoes(harness: Harness) {
+  const status = gate_after_unawaited_verifier(harness, "unawaited-verify-red", 3)
+  assert(
+    !status.ok,
+    "a declared verifier the host reports exited non-zero must not satisfy the gate; got ${json_stringify(status)}",
+  )
+}
+
+@heavy(threads: 2)
+pipeline test_an_edit_after_the_unawaited_verifier_voids_its_pass(harness: Harness) {
+  const status = gate_after_unawaited_verifier(harness, "unawaited-verify-stale", 0, true)
+  assert(
+    !status.ok,
+    "a pass that predates the last edit is not evidence for it; got ${json_stringify(status)}",
+  )
+}
+
+@heavy(threads: 2)
+@heavy(threads: 2)
+pipeline test_an_older_green_verifier_does_not_outrank_a_newer_running_one(harness: Harness) {
+  // A second verify started after the first one passed is the verifier of
+  // record. While it runs, the older green is not evidence for `done`.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const release_path = path_join(dir, "release-newer")
+          const older = agent_run_result(
+            harness,
+            {command: "sh -c 'exit 0'", cwd: dir, background: true},
+          )
+          const script =
+            "while [ ! -f ${shell_quote_arg(harness.system, release_path)} ]; do sleep 0.05; done"
+          const newer = agent_run_result(
+            harness,
+            {
+              command: "sh -c ${shell_quote_arg(harness.system, script)}",
+              cwd: dir,
+              background: true,
+            },
+          )
+          const older_id = to_string(older.run_outcome.handle_id ?? "")
+          const newer_id = to_string(newer.run_outcome.handle_id ?? "")
+          assert(older_id != "" && newer_id != "", "both verifiers must start in the background")
+          const _ = host_process_wait(harness.tools, {handle_id: older_id, timeout_ms: 20000})
+          const settled = read_pending_verifier(harness.tools, [older_id, newer_id])
+          harness.fs.write_text(release_path, "go\n")
+          const _ = host_process_wait(harness.tools, {handle_id: newer_id, timeout_ms: 10000})
+          assert(
+            !settled.passed && settled.running_handle == newer_id,
+            "the newer running verifier must stay authoritative; got ${json_stringify(settled)}",
+          )
+        },
+      )
+    },
+  )
+}

@@ -1,0 +1,70 @@
+import {
+  verify_sensitivity_row,
+  verify_sensitivity_rows_jsonl,
+  verify_sensitivity_rows_with_status,
+  verify_sensitivity_skipped_rows,
+  verify_sensitivity_summary,
+} from "../lib/verify-sensitivity-report"
+
+fn sample_case(name: string) -> dict {
+  return {
+    eval: name,
+    lang: "python",
+    dir: "python",
+    test_command: "pytest -q",
+    mutate: {file: "src/app.py", find: "return 1", replace: "return 2"},
+  }
+}
+
+pipeline test_verify_sensitivity_rows_are_structured_advisories() {
+  const row = verify_sensitivity_row(
+    sample_case("py-example"),
+    "skipped-baseline-red",
+    {baseline_status: 1, reason: "baseline failed"},
+  )
+  assert(row.schema_version == 1, "row schema is versioned")
+  assert(row.kind == "verify_sensitivity_advisory", "row kind is machine readable")
+  assert(row.advisory, "row is explicitly advisory")
+  assert(row.eval == "py-example", "eval is preserved")
+  assert(row.lang == "python", "language is preserved")
+  assert(row.file == "src/app.py", "mutation file is preserved")
+  assert(row.status == "skipped-baseline-red", "status is preserved")
+  assert(row.baseline_status == 1, "extra numeric fields are preserved")
+  assert(row.reason == "baseline failed", "extra reason is preserved")
+}
+
+pipeline test_verify_sensitivity_summary_classifies_all_statuses() {
+  const rows = [
+    verify_sensitivity_row(sample_case("a"), "sensitive"),
+    verify_sensitivity_row(sample_case("b"), "insensitive"),
+    verify_sensitivity_row(sample_case("c"), "skipped-baseline-red"),
+    verify_sensitivity_row(sample_case("d"), "mutation-not-applied"),
+    verify_sensitivity_row(sample_case("e"), "errored"),
+  ]
+  const summary = verify_sensitivity_summary(rows)
+  assert(summary.total == 5, "all rows counted")
+  assert(summary.statuses.sensitive == 1, "sensitive counted")
+  assert(summary.statuses.insensitive == 1, "insensitive counted")
+  assert(summary.statuses.skipped_baseline_red == 1, "baseline-red skip counted")
+  assert(summary.statuses.mutation_not_applied == 1, "mutation-not-applied counted")
+  assert(summary.statuses.errored == 1, "errored counted")
+  assert(summary.advisory_failures == 1, "insensitive rows remain advisory failures")
+  assert(
+    len(verify_sensitivity_rows_with_status(rows, "mutation-not-applied")) == 1,
+    "status filtering works",
+  )
+  assert(len(verify_sensitivity_skipped_rows(rows)) == 3, "non-pass/fail rows are skipped")
+}
+
+pipeline test_verify_sensitivity_rows_jsonl_is_machine_readable() {
+  const rows = [
+    verify_sensitivity_row(sample_case("a"), "sensitive"),
+    verify_sensitivity_row(sample_case("b"), "insensitive", {reason: "still passed"}),
+  ]
+  const jsonl = verify_sensitivity_rows_jsonl(rows)
+  assert(jsonl.contains("\"kind\":\"verify_sensitivity_advisory\""), "jsonl includes kind")
+  assert(jsonl.contains("\"status\":\"sensitive\""), "jsonl includes sensitive status")
+  assert(jsonl.contains("\"status\":\"insensitive\""), "jsonl includes insensitive status")
+  assert(jsonl.contains("\"reason\":\"still passed\""), "jsonl includes reason fields")
+  assert(jsonl.ends_with("\n"), "jsonl ends with newline")
+}

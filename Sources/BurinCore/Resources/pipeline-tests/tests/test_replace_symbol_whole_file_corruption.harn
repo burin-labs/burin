@@ -1,0 +1,813 @@
+// test_replace_symbol_whole_file_corruption.harn
+//
+// Reproduction + guardrail for the whole-file-blob `replace_symbol` corruption
+// (eval-go-feat-20260608-214946-t3, repeated across ~14 eval sessions). The
+// model calls `replace_symbol(symbol_name=X, new_text=<entire file>)`; the
+// hostlib splices the whole-file blob into ONLY X's span, duplicating the
+// file's package/import/type/function declarations (55→103 lines in the repro).
+// tree-sitter parses duplicate top-level Go declarations as ERROR-free, so
+// `validate_syntax` returns Ok and the corrupted blob is written to disk and
+// reported as success.
+//
+// The OLD guard (`structured_edit_postcondition_error`) only fired when the
+// target name vanished from the function/method-only outline. So:
+//   * a TYPE target (StatusHandler) was caught by COINCIDENCE (types are never
+//     in the function/method outline), and
+//   * a FUNCTION target whose blob re-defines a function of the same name was
+//     NOT caught at all — silent on-disk corruption reported as success.
+//
+// The contract pinned here: a whole-file blob passed to `replace_symbol` is
+// detected as corruption (via duplicated top-level symbols in the post-edit
+// outline) and ROLLED BACK regardless of the target's kind — for BOTH the
+// struct/type target and the function target.
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { agent_edit, agent_edit_range } from "../../pipelines/lib/tools/edit-dispatch"
+import { duplicated_outline_symbol_names } from "../../pipelines/lib/tools/result-format"
+
+/**
+ * Keep the post-edit diagnostics tiers deterministic (LSP off, no real
+ * formatter shell-out). The `ast.replace_symbol` splice + tree-sitter outline
+ * run through the REAL in-process hostlib builtins over genuine file content —
+ * exactly the surface that produced the corruption.
+ */
+fn deterministic_mocks_for_agent(agent_id: int) -> list<CapabilityFixture> {
+  return [
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    {capability: "code_index", method: "current_agent_id", result: agent_id},
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {capability: "process", method: "exec", result: {exit_code: 0, stdout: "", stderr: ""}},
+    {
+      capability: "workspace",
+      method: "invalidate_caches",
+      unregistered_ok: true,
+      result: {success: true},
+    },
+  ]
+}
+
+fn deterministic_mocks() -> list {
+  return deterministic_mocks_for_agent(0)
+}
+
+/** The repro fixture: a Go file whose StatusHandler the model targets. */
+fn status_handler_file() -> string {
+  return join(
+    [
+      "package handlers",
+      "",
+      "import (",
+      "\t\"encoding/json\"",
+      "\t\"net/http\"",
+      ")",
+      "",
+      "type statusServiceResponse struct {",
+      "\tStatus string `json:\"status\"`",
+      "}",
+      "",
+      "type StatusHandler struct {",
+      "\tservice string",
+      "}",
+      "",
+      "func NewStatusHandler(service string) *StatusHandler {",
+      "\treturn &StatusHandler{service: service}",
+      "}",
+      "",
+      "func (h *StatusHandler) Handle(w http.ResponseWriter, r *http.Request) {",
+      "\tjson.NewEncoder(w).Encode(statusServiceResponse{Status: \"ok\"})",
+      "}",
+    ],
+    "\n",
+  )
+}
+
+pipeline test_replace_symbol_whole_file_blob_into_type_is_rolled_back(harness: Harness, task: any) {
+  // Target = StatusHandler (a TYPE). The model passes the ENTIRE file as the new
+  // text for that one symbol, duplicating package/imports/siblings. Must be
+  // detected as corruption and rolled back to the original 23-line file.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "status.go")
+          const original = status_handler_file()
+          harness.fs.write_text(path, original)
+          const original_lines = len(original.split("\n"))
+          const result = agent_edit(
+            harness,
+            {
+              action: "replace_symbol",
+              path: path,
+              symbol_name: "StatusHandler",
+              new_text: original,
+            },
+          )
+          assert(
+            result.starts_with("Error:"),
+            "a whole-file blob into one symbol must be rejected, not reported as success; got: ${result}",
+          )
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after == original,
+            "a rejected whole-file-blob edit must roll back to the original content; got ${to_string(len(after.split("\n")))} lines, want ${to_string(original_lines)}: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_replace_symbol_whole_file_blob_into_function_is_rolled_back(
+  harness: Harness,
+  task: any,
+) {
+  // Target = Handle (a FUNCTION/METHOD). This is the silent-corruption variant
+  // the OLD guard MISSED: the whole-file blob re-defines `func ... Handle`, so
+  // the function name is STILL in the outline and the name-vanish check passed,
+  // leaving the corrupted file on disk reported as success.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "status.go")
+          const original = status_handler_file()
+          harness.fs.write_text(path, original)
+          const result = agent_edit(
+            harness,
+            {action: "replace_symbol", path: path, symbol_name: "Handle", new_text: original},
+          )
+          assert(
+            result.starts_with("Error:"),
+            "a whole-file blob whose target name survives must STILL be rejected; got: ${result}",
+          )
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after == original,
+            "the function-target corruption must roll back to the original content; got: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_replace_symbol_legitimate_type_replacement_still_succeeds(
+  harness: Harness,
+  task: any,
+) {
+  // Collateral-damage guard: a LEGITIMATE single-symbol replacement of a TYPE
+  // must NOT be flagged as corruption. (The old function/method-only postcondition
+  // over-rolled-back every legitimate type replace_symbol.) Replacing just the
+  // StatusHandler struct with a new struct body introduces no duplicate top-level
+  // symbol, so it must succeed and persist.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "status.go")
+          harness.fs.write_text(path, status_handler_file())
+          const result = agent_edit(
+            harness,
+            {
+              action: "replace_symbol",
+              path: path,
+              symbol_name: "StatusHandler",
+              new_text: "type StatusHandler struct {\n\tservice string\n\tverbose bool\n}",
+            },
+          )
+          assert(
+            !result.starts_with("Error:"),
+            "a legitimate single-type replacement must NOT be flagged as corruption; got: ${result}",
+          )
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after.contains("verbose bool"),
+            "the legitimate replacement must persist; got: ${after}",
+          )
+          assert(
+            len(after.split("func NewStatusHandler")) == 2,
+            "NewStatusHandler must appear exactly once; got: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_corruption_rejection_snapshot_shows_reverted_clean_file(harness: Harness, task: any) {
+  // The regression this pins (issue #117): the POST-condition corruption guard
+  // DETECTS a sibling-duplicating splice and `finalize_edit_result` rolls the
+  // file back — but the OLD code built the rejection message's "Post-edit state"
+  // snapshot BEFORE the rollback, so the model was shown the CORRUPTED file
+  // (every duplicated decl twice) even though disk was already reverted. The
+  // model then `look`ed, saw the same phantom corruption, and thrashed.
+  //
+  // We must drive the POST-condition path here, not the pre-condition: a true
+  // whole-file blob is now intercepted at the pre-condition boundary (#2204)
+  // BEFORE any splice/snapshot. So we replace `Handle` with a SINGLE top-level
+  // `func NewStatusHandler` (one column-0 def, no module decl — it passes the
+  // pre-condition) whose splice DUPLICATES the existing `NewStatusHandler`,
+  // tripping the post-condition dup-detector and the rollback-snapshot path.
+  //
+  // Contract: the rejection string's embedded snapshot must reflect the
+  // REVERTED (clean) file — each top-level decl appears exactly once, and the
+  // post-edit line count matches the original, NOT the corrupted (duplicated)
+  // size.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "status.go")
+          const original = status_handler_file()
+          harness.fs.write_text(path, original)
+          const original_lines = len(original.split("\n"))
+          const dup_blob =
+            "func NewStatusHandler(service string) *StatusHandler {\n\treturn &StatusHandler{service: service}\n}"
+          const result = agent_edit(
+            harness,
+            {action: "replace_symbol", path: path, symbol_name: "Handle", new_text: dup_blob},
+          )
+          assert(
+            result.starts_with("Error:"),
+            "the sibling-duplicating splice must be rejected; got: ${result}",
+          )
+          assert(
+            len(result.split("func NewStatusHandler")) == 2,
+            "the rejection snapshot must show the REVERTED file (NewStatusHandler once), not the corrupted blob: ${result}",
+          )
+          assert(
+            len(result.split("type StatusHandler struct")) == 2,
+            "the rejection snapshot must show StatusHandler once (reverted), not duplicated: ${result}",
+          )
+          assert(
+            result.contains("(${to_string(original_lines)} lines,"),
+            "the rejection snapshot must report the original line count (${to_string(original_lines)}), not the corrupted size: ${result}",
+          )
+          const after = harness.fs.read_text(path) ?? ""
+          assert(after == original, "disk must be reverted to the original; got: ${after}")
+          const dupes = duplicated_outline_symbol_names(harness, path)
+          assert(
+            len(dupes) == 0,
+            "the post-rollback outline must carry no duplicate symbols (index refreshed); got dupes: ${to_string(dupes)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// The rejection message carries a "Post-edit state" snapshot. It must
+// describe the reverted file, so every top-level declaration appears
+// exactly ONCE in it — a corrupted snapshot would carry each twice.
+// The snapshot's reported line count must be the original's, not the
+// doubled corrupt blob. `render_file_snapshot` prints "(<N> lines, ...)".
+// And disk itself is the clean original (the rollback half of the fix).
+// The live outline read AFTER the rollback (what the model's next `look`
+// sees) must reflect the reverted file: NewStatusHandler once, not twice.
+/** A Go file whose two methods on different receivers SHARE a name (`Name`). */
+fn pre_overloaded_file() -> string {
+  return join(
+    [
+      "package shapes",
+      "",
+      "type Circle struct{}",
+      "",
+      "func (c Circle) Name() string { return \"circle\" }",
+      "",
+      "type Square struct{}",
+      "",
+      "func (s Square) Name() string { return \"square\" }",
+    ],
+    "\n",
+  )
+}
+
+/**
+ * A legitimately large single Go function body, full of nested closures and
+ *  indented control flow — exactly the shape the whole-file heuristic must NOT
+ *  false-reject. Every nested definition is INDENTED, so there is at most one
+ *  column-0 top-level def and no leading package/import line.
+ */
+fn big_single_function_body() -> string {
+  return join(
+    [
+      "func (h *StatusHandler) Handle(w http.ResponseWriter, r *http.Request) {",
+      "\thandler := func(name string) func() string {",
+      "\t\treturn func() string {",
+      "\t\t\tif name == \"\" {",
+      "\t\t\t\treturn \"anon\"",
+      "\t\t\t}",
+      "\t\t\treturn name",
+      "\t\t}",
+      "\t}",
+      "\ttype localResult struct {",
+      "\t\tvalue string",
+      "\t}",
+      "\tresults := []localResult{}",
+      "\tfor i := 0; i < 10; i++ {",
+      "\t\tresults = append(results, localResult{value: handler(\"x\")()})",
+      "\t}",
+      "\tjson.NewEncoder(w).Encode(results)",
+      "}",
+    ],
+    "\n",
+  )
+}
+
+pipeline test_precondition_rejects_whole_file_before_disk_write(harness: Harness, task: any) {
+  // PRE-CONDITION contract: a whole-file blob is rejected at the tool boundary
+  // BEFORE the hostlib splice, so the original bytes are still on disk byte-for-
+  // byte (not "reverted after a write"). Assert the on-disk content is IDENTICAL
+  // to the original.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "status.go")
+          const original = status_handler_file()
+          harness.fs.write_text(path, original)
+          const result = agent_edit(
+            harness,
+            {action: "replace_symbol", path: path, symbol_name: "Handle", new_text: original},
+          )
+          assert(
+            result.starts_with("Error:"),
+            "a whole-file blob must be rejected at the pre-condition boundary; got: ${result}",
+          )
+          assert(
+            result.contains("create(") || result.contains("overwrite"),
+            "the rejection must point the model at create(overwrite: true); got: ${result}",
+          )
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after == original,
+            "the pre-condition reject must leave the original bytes untouched; got: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_precondition_allows_big_single_function_body(harness: Harness, task: any) {
+  // FALSE-POSITIVE guard: a large single function body with nested closures and
+  // INDENTED inner type defs must pass — it has no leading package/import and at
+  // most one column-0 def, so the whole-file heuristic must not trip.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "status.go")
+          harness.fs.write_text(path, status_handler_file())
+          const result = agent_edit(
+            harness,
+            {
+              action: "replace_symbol",
+              path: path,
+              symbol_name: "Handle",
+              new_text: big_single_function_body(),
+            },
+          )
+          assert(
+            !result.starts_with("Error:"),
+            "a large single-function body must NOT be flagged as a whole-file blob; got: ${result}",
+          )
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after.contains("localResult"),
+            "the legitimate large replacement must persist; got: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_precondition_rejects_replace_body_whole_file(harness: Harness, task: any) {
+  // The pre-condition covers replace_body's `new_body` field too, not just
+  // replace_symbol's `new_text`.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "status.go")
+          const original = status_handler_file()
+          harness.fs.write_text(path, original)
+          const result = agent_edit(
+            harness,
+            {action: "replace_body", path: path, function_name: "Handle", new_body: original},
+          )
+          assert(
+            result.starts_with("Error:"),
+            "a whole-file blob into replace_body must be rejected at the boundary; got: ${result}",
+          )
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after == original,
+            "the rejected replace_body must leave the file untouched; got: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A legitimate single Python function that RETURNS a triple-quoted (`"""`)
+ * codegen template embedding column-0 `def`/`class` lines. The template text is
+ * STRING CONTENT the symbol produces — not real top-level signatures — so the
+ * whole-file pre-condition must NOT fire on it (issue #2204 false-positive).
+ */
+fn py_codegen_template_body() -> string {
+  return join(
+    [
+      "def render_module(name):",
+      "    return f\"\"\"",
+      "class {name}:",
+      "    kind = \"generated\"",
+      "",
+      "def make_{name}():",
+      "    return {name}()",
+      "\"\"\"",
+    ],
+    "\n",
+  )
+}
+
+/**
+ * A legitimate single TS function returning a backtick template literal that
+ * embeds column-0 `function`/`class` lines. The embedded source is string
+ * content, not real top-level defs.
+ */
+fn ts_codegen_template_body() -> string {
+  return join(
+    [
+      "function renderModule(name: string): string {",
+      "  return `",
+      "class \${name} {}",
+      "function make\${name}() { return new \${name}() }",
+      "`",
+      "}",
+    ],
+    "\n",
+  )
+}
+
+/**
+ * A legitimate single Go function whose body STARTS by emitting a backtick raw
+ * string containing `package`/`func` at column 0. This exercises BOTH the
+ * column-0-def arm AND the leading-module-decl arm: a naive line scan would see
+ * `package main` as a leading module header and `func` defs as top-level.
+ */
+fn go_codegen_template_body() -> string {
+  return join(
+    [
+      "func renderModule(name string) string {",
+      "\treturn `package main",
+      "",
+      "import \"fmt\"",
+      "",
+      "func main() {",
+      "\tfmt.Println(name)",
+      "}",
+      "`",
+      "}",
+    ],
+    "\n",
+  )
+}
+
+pipeline test_precondition_allows_python_codegen_triple_quote_template(
+  harness: Harness,
+  task: any,
+) {
+  // FALSE-POSITIVE guard (#2204): a Python function returning a `"""` codegen
+  // template with column-0 `def`/`class` lines must NOT be rejected as a
+  // whole-file blob — the column-0 defs live INSIDE the string the symbol
+  // returns. The edit must persist.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "gen.py")
+          harness.fs.write_text(path, "def render_module(name):\n    return name\n")
+          const result = agent_edit(
+            harness,
+            {
+              action: "replace_symbol",
+              path: path,
+              symbol_name: "render_module",
+              new_text: py_codegen_template_body(),
+            },
+          )
+          assert(
+            !result.starts_with("Error:"),
+            "a Python function returning a triple-quoted codegen template must NOT be flagged as a whole-file blob; got: ${result}",
+          )
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after.contains("class {name}:"),
+            "the codegen-template replacement must persist; got: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_precondition_allows_ts_codegen_backtick_template(harness: Harness, task: any) {
+  // FALSE-POSITIVE guard (#2204): a TS function returning a backtick template
+  // literal embedding column-0 `function`/`class` must NOT be rejected.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "gen.ts")
+          harness.fs.write_text(
+            path,
+            "function renderModule(name: string): string {\n  return name\n}\n",
+          )
+          const result = agent_edit(
+            harness,
+            {
+              action: "replace_symbol",
+              path: path,
+              symbol_name: "renderModule",
+              new_text: ts_codegen_template_body(),
+            },
+          )
+          assert(
+            !result.starts_with("Error:"),
+            "a TS function returning a backtick template literal must NOT be flagged as a whole-file blob; got: ${result}",
+          )
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after.contains("class \${name} {}"),
+            "the TS codegen-template replacement must persist; got: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_precondition_allows_go_codegen_raw_string_template(harness: Harness, task: any) {
+  // FALSE-POSITIVE guard (#2204): a Go function whose body STARTS by returning a
+  // backtick raw string containing `package main` and column-0 `func` lines must
+  // NOT be rejected — neither the leading-module-decl arm nor the column-0-def
+  // arm may count string content. This is the worst case: the string OPENS with
+  // a `package` line.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "gen.go")
+          harness.fs.write_text(
+            path,
+            "package codegen\n\nfunc renderModule(name string) string {\n\treturn name\n}\n",
+          )
+          const result = agent_edit(
+            harness,
+            {
+              action: "replace_symbol",
+              path: path,
+              symbol_name: "renderModule",
+              new_text: go_codegen_template_body(),
+            },
+          )
+          assert(
+            !result.starts_with("Error:"),
+            "a Go function returning a raw string starting with `package main` must NOT be flagged as a whole-file blob; got: ${result}",
+          )
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after.contains("return `package main"),
+            "the Go codegen-template replacement must persist; got: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A TRUE whole-file blob: real column-0 package + multiple real top-level defs
+ *  (NOT inside any string). The pre-condition MUST still reject this.
+ */
+fn true_whole_file_blob() -> string {
+  return join(
+    [
+      "package handlers",
+      "",
+      "import \"net/http\"",
+      "",
+      "type Foo struct {",
+      "\tname string",
+      "}",
+      "",
+      "func Bar() {",
+      "\t_ = http.StatusOK",
+      "}",
+    ],
+    "\n",
+  )
+}
+
+pipeline test_precondition_still_rejects_true_whole_file_blob_after_string_fix(
+  harness: Harness,
+  task: any,
+) {
+  // TRUE-POSITIVE guard: the string-awareness fix must NOT disarm the real
+  // reject. An actual whole-file blob — real column-0 `package` + multiple real
+  // top-level defs, none inside a string — must still be rejected and leave the
+  // file untouched.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "status.go")
+          const original = status_handler_file()
+          harness.fs.write_text(path, original)
+          const result = agent_edit(
+            harness,
+            {
+              action: "replace_symbol",
+              path: path,
+              symbol_name: "Handle",
+              new_text: true_whole_file_blob(),
+            },
+          )
+          assert(
+            result.starts_with("Error:"),
+            "a true whole-file blob (real top-level package + multiple defs) must still be rejected; got: ${result}",
+          )
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after == original,
+            "the rejected true-blob edit must leave the file untouched; got: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_replace_symbol_on_pre_overloaded_file_is_not_false_positive(
+  harness: Harness,
+  task: any,
+) {
+  // False-positive guard: a file that ALREADY has a duplicated outline name
+  // (`Name`, declared as a method on two different receivers) must not trip the
+  // whole-file-blob guard on an UNRELATED, legitimate single-symbol edit. Only
+  // duplicates the edit INTRODUCES count.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "shapes.go")
+          harness.fs.write_text(path, pre_overloaded_file())
+          const result = agent_edit(
+            harness,
+            {
+              action: "replace_symbol",
+              path: path,
+              symbol_name: "Circle",
+              new_text: "type Circle struct{ radius int }",
+            },
+          )
+          assert(
+            !result.starts_with("Error:"),
+            "a pre-existing duplicate name must not make an unrelated edit a false positive; got: ${result}",
+          )
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after.contains("radius int"),
+            "the legitimate replacement must persist; got: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** A file with a helper that is still CALLED after its definition is deleted. */
+fn orphaned_helper_file() -> string {
+  return join(
+    [
+      "package p",
+      "",
+      "func caller() int {",
+      "\treturn helper()",
+      "}",
+      "",
+      "func helper() int {",
+      "\treturn 42",
+      "}",
+    ],
+    "\n",
+  )
+}
+
+pipeline test_orphaned_reference_guard_warns_on_still_called_deleted_symbol(
+  harness: Harness,
+  task: any,
+) {
+  // ORPHANED-REFERENCE guard (run 20260626-225130 zig-test t3): a repair edit
+  // deletes a helper DEFINITION while a call site remains, and the model burns
+  // turns blindly rediscovering which symbol it dropped. With the flag ON, the
+  // successful delete_range must append an advisory naming the orphan + call site.
+  harness.runtime.store_set("burin.orphaned_reference_guard.test_variant_override", "on")
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "orphan.go")
+          harness.fs.write_text(path, orphaned_helper_file())
+          const result = agent_edit_range(
+            harness,
+            "delete_range",
+            path,
+            {range_start: 7, range_end: 9},
+          )
+          assert(
+            !result.starts_with("Error:"),
+            "the delete itself must apply (the guard is advisory, not a rollback); got: ${result}",
+          )
+          assert(
+            result.contains("removed the definition of `helper`") && result.contains("line 4"),
+            "the orphan advisory must name `helper` and its surviving call site at line 4; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+  harness.runtime.store_set("burin.orphaned_reference_guard.test_variant_override", nil)
+}
+
+/** Delete the `func helper()` block (lines 7-9); `helper()` still called at line 4. */
+pipeline test_orphaned_reference_guard_silent_when_flag_off(harness: Harness, task: any) {
+  // OFF must be byte-identical to today: no advisory appended even though the
+  // edit deletes a still-referenced symbol.
+  harness.runtime.store_set("burin.orphaned_reference_guard.test_variant_override", nil)
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "orphan.go")
+          harness.fs.write_text(path, orphaned_helper_file())
+          const result = agent_edit_range(
+            harness,
+            "delete_range",
+            path,
+            {range_start: 7, range_end: 9},
+          )
+          assert(
+            !result.contains("removed the definition of"),
+            "with the flag OFF the orphan advisory must not appear; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}

@@ -1,0 +1,372 @@
+// tests/test_edit_noop_feedback.harn
+//
+// Regression guards for #2239: `edit()` reported SUCCESS on a byte-identical
+// no-op. c-test t5: the model announced "remove get_file_size and add
+// setUp/tearDown" but actually emitted replace_symbol(get_file_size,
+// <byte-identical source>); the tool answered "Replaced symbol
+// 'get_file_size' in file" and the model spent its entire 80-turn repair
+// window believing the fix had landed. A success verb on a zero-byte-delta
+// write launders a model intent/payload mismatch into a durable false belief
+// about workspace state.
+//
+// Contracts pinned here:
+//   1. A byte-identical `replace_symbol` (the c-test t5 shape: self-
+//      replacement with the symbol's own source) returns the corrective
+//      `[No-op edit]` error, not a success verb.
+//   2. Same for the line-range path (`replace_range` with content equal to
+//      the existing lines).
+//   3. The corrective result is classified as a TOOL-SIDE rejection, so it
+//      does not advance the repair-budget streak (#2192 class).
+//   4. Non-identical edits keep their success messages, and the intentional
+//      idempotent paths ("Import already exists") keep their truthful wording.
+import { with_temp_dir } from "std/testing"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import { tool_result_is_edit_tool_rejection } from "../../pipelines/lib/tools/result-classify"
+import { deterministic_edit_mocks, with_edit_workspace } from "./edit_test_fixtures"
+import { with_checked_host_mocks } from "./test_fixtures"
+
+fn add_symbol_source() -> string {
+  return "func Add(a int, b int) int {\n\treturn a + b\n}"
+}
+
+fn math_go_file() -> string {
+  return join(
+    [
+      "package mathx",
+      "",
+      add_symbol_source(),
+      "",
+      "func Sub(a int, b int) int {",
+      "\treturn a - b",
+      "}",
+    ],
+    "\n",
+  )
+}
+
+pipeline test_replace_symbol_byte_identical_reports_noop(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "math.go")
+      const original = math_go_file()
+      harness.fs.write_text(path, original)
+      const result = agent_edit(
+        harness,
+        {action: "replace_symbol", path: path, symbol_name: "Add", new_text: add_symbol_source()},
+      )
+      const text = to_string(result)
+      assert(
+        text.starts_with("Error:") && text.contains("[No-op edit]"),
+        "a byte-identical replace_symbol must return the corrective no-op error, not a success verb; got: ${text}",
+      )
+      assert(
+        text.contains("'Add'"),
+        "the corrective message must name the targeted symbol; got: ${text}",
+      )
+      assert(
+        tool_result_is_edit_tool_rejection(harness, "edit", "edit", text),
+        "the no-op correction must be repair-budget exempt (tool-side, #2192 class); got: ${text}",
+      )
+      const on_disk = harness.fs.read_text(path) ?? ""
+      assert(on_disk == original, "the file must remain byte-for-byte unchanged")
+    },
+  )
+}
+
+pipeline test_replace_range_byte_identical_reports_noop(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "notes.txt")
+      const original = "alpha\nbeta\ngamma\n"
+      harness.fs.write_text(path, original)
+      const result = agent_edit(
+        harness,
+        {action: "replace_range", path: path, range_start: 2, range_end: 2, content: "beta"},
+      )
+      const text = to_string(result)
+      assert(
+        text.starts_with("Error:") && text.contains("[No-op edit]"),
+        "a byte-identical replace_range must return the corrective no-op error; got: ${text}",
+      )
+      const on_disk = harness.fs.read_text(path) ?? ""
+      assert(on_disk == original, "the file must remain byte-for-byte unchanged")
+    },
+  )
+}
+
+pipeline test_replace_symbol_changed_content_still_succeeds(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "math.go")
+      harness.fs.write_text(path, math_go_file())
+      const result = agent_edit(
+        harness,
+        {
+          action: "replace_symbol",
+          path: path,
+          symbol_name: "Add",
+          new_text: "func Add(a int, b int) int {\n\treturn b + a\n}",
+        },
+      )
+      const text = to_string(result)
+      assert(
+        !text.contains("[No-op edit]") && !text.starts_with("Error:"),
+        "a real change must keep its success result; got: ${text}",
+      )
+      assert(
+        (harness.fs.read_text(path) ?? "").contains("return b + a"),
+        "the changed content must be on disk",
+      )
+    },
+  )
+}
+
+pipeline test_replace_range_changed_content_still_succeeds(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "notes.txt")
+      harness.fs.write_text(path, "alpha\nbeta\ngamma\n")
+      const result = agent_edit(
+        harness,
+        {action: "replace_range", path: path, range_start: 2, range_end: 2, content: "BETA"},
+      )
+      const text = to_string(result)
+      assert(
+        !text.contains("[No-op edit]") && !text.starts_with("Error:"),
+        "a real line-range change must keep its success result; got: ${text}",
+      )
+      assert(
+        (harness.fs.read_text(path) ?? "").contains("BETA"),
+        "the changed content must be on disk",
+      )
+    },
+  )
+}
+
+pipeline test_duplicate_add_import_keeps_idempotent_message(harness: Harness, task: any) {
+  // The intentional idempotent no-op ("Import already exists") is truthful
+  // feedback about an ALREADY-satisfied request, not a laundered failure —
+  // it must not be rewritten into the corrective error.
+  with_checked_host_mocks(
+    harness.testing,
+    deterministic_edit_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "calc.py")
+          harness.fs.write_text(path, "import os\n\n\ndef main():\n    return os.getcwd()\n")
+          const result = agent_edit(
+            harness,
+            {action: "add_import", path: path, import_statement: "import os"},
+          )
+          const text = to_string(result)
+          assert(
+            text.contains("already exists") && !text.contains("[No-op edit]"),
+            "a duplicate import keeps the idempotent wording; got: ${text}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_replace_body_empty_is_actionable_not_silent_gut(harness: Harness, task: any) {
+  // An empty new_body must NOT silently GUT the function (leaving `Add() {}`) and
+  // report "Replaced body" — that false success strands the model believing its
+  // fix landed (often the body arrived under an alias: code/source/new_code). The
+  // guard returns an actionable, alias-naming error and leaves the file intact.
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "math.go")
+      const original = math_go_file()
+      harness.fs.write_text(path, original)
+      const result = agent_edit(
+        harness,
+        {action: "replace_body", path: path, function_name: "Add", new_body: ""},
+      )
+      const text = to_string(result)
+      assert(
+        text.contains("missing new_body") && !text.contains("Replaced body"),
+        "an empty replace_body must return the actionable missing-new_body error, not a success verb; got: ${text}",
+      )
+      assert(
+        text.contains("code") && text.contains("new_text"),
+        "the corrective message must name the canonical field + aliases so the model recovers in one step; got: ${text}",
+      )
+      const on_disk = harness.fs.read_text(path) ?? ""
+      assert(
+        on_disk == original,
+        "the function body must NOT be gutted — the file stays byte-for-byte unchanged",
+      )
+    },
+  )
+}
+
+/**
+ * #6893: the same false-success class on the CREATE path. rust-test t5 sent
+ * `edit(create, overwrite: true)` with byte-identical content three times and
+ * collected three "Created <path>" receipts; the first of those three had
+ * silently reverted the file from 5366 to 5261 bytes, discarding four applied
+ * `exact_patch` refinements. The watchdog killed the trial at 105s of a 940s
+ * budget and it was booked as an infra skip.
+ *
+ * Contracts pinned below:
+ *   5. A byte-identical create is a no-op REGARDLESS of `overwrite`.
+ *   6. A create that shrinks an existing file says how much it discarded.
+ *   7. A create that grows one still names the replacement (the clause is not
+ *      only a shrink warning).
+ *   8. A create of a genuinely new file claims no replacement at all.
+ */
+fn add_only_go_file() -> string {
+  return join(["package mathx", "", add_symbol_source()], "\n")
+}
+
+pipeline test_create_overwrite_byte_identical_reports_noop(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "math.go")
+      const original = math_go_file()
+      harness.fs.write_text(path, original)
+      const result = agent_edit(
+        harness,
+        {action: "create", path: path, content: original, overwrite: true},
+      )
+      const text = to_string(result)
+      assert(
+        text.contains("no change needed"),
+        "a byte-identical create must report the no-op even with overwrite:true; got: ${text}",
+      )
+      assert(
+        !text.contains("Created ${path}"),
+        "a byte-identical create must NOT claim it created the file; got: ${text}",
+      )
+      assert(
+        (harness.fs.read_text(path) ?? "") == original,
+        "the file must remain byte-for-byte unchanged",
+      )
+    },
+  )
+}
+
+pipeline test_create_overwrite_shrinking_file_names_the_discard(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "math.go")
+      const original = math_go_file()
+      const shrunk = add_only_go_file()
+      harness.fs.write_text(path, original)
+      const before = len(original)
+      const after = len(shrunk)
+      assert(after < before, "fixture must actually shrink the file")
+      const result = agent_edit(
+        harness,
+        {action: "create", path: path, content: shrunk, overwrite: true},
+      )
+      const text = to_string(result)
+      assert(
+        text.contains("${before} -> ${after} bytes"),
+        "a create over an existing file must state the byte transition; got: ${text}",
+      )
+      assert(
+        text.contains("DISCARDED ${before - after} bytes"),
+        "a create that reverts applied work must say how much it discarded; got: ${text}",
+      )
+      assert(
+        !(harness.fs.read_text(path) ?? "").contains("func Sub"),
+        "the overwrite still applies — this is a receipt fix, not a block",
+      )
+    },
+  )
+}
+
+pipeline test_create_overwrite_growing_file_names_the_replacement(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "math.go")
+      const original = add_only_go_file()
+      const grown = math_go_file()
+      harness.fs.write_text(path, original)
+      const result = agent_edit(
+        harness,
+        {action: "create", path: path, content: grown, overwrite: true},
+      )
+      const text = to_string(result)
+      assert(
+        text.contains("${len(original)} -> ${len(grown)} bytes"),
+        "a growing overwrite must still name the replacement; got: ${text}",
+      )
+      assert(
+        !text.contains("DISCARDED"),
+        "a growing overwrite must not warn about a discard; got: ${text}",
+      )
+    },
+  )
+}
+
+pipeline test_fresh_create_claims_no_replacement(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "math.go")
+      const result = agent_edit(harness, {action: "create", path: path, content: math_go_file()})
+      const text = to_string(result)
+      assert(
+        text.contains("Created ${path}"),
+        "a genuine create keeps its success verb; got: ${text}",
+      )
+      assert(
+        !text.contains("replaced the existing file") && !text.contains("DISCARDED"),
+        "a create of a new file must not claim it replaced anything; got: ${text}",
+      )
+    },
+  )
+}
+
+pipeline test_range_edit_without_anchor_names_range_start_not_phantom_end(
+  harness: Harness,
+  task: any,
+) {
+  // A replace_range/insert_after/insert_before/delete_range with NO anchor and no range_start
+  // must reach the actionable "missing range_start (or anchor)" guidance — NOT
+  // dead-end on the phantom `"end"` placement sentinel ("anchor 'end' did not
+  // match any line"), which strands a small model that simply forgot the line.
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "notes.txt")
+      const original = "alpha\nbeta\ngamma\n"
+      harness.fs.write_text(path, original)
+      const result = agent_edit(harness, {action: "insert_after", path: path, content: "delta"})
+      const text = to_string(result)
+      assert(
+        !text.contains("did not match any line"),
+        "a no-anchor range edit must NOT dead-end on the phantom 'end' anchor; got: ${text}",
+      )
+      assert(
+        text.contains("range_start") || text.contains("anchor"),
+        "the corrective message must name the missing range_start/anchor; got: ${text}",
+      )
+      const on_disk = harness.fs.read_text(path) ?? ""
+      assert(on_disk == original, "a malformed range edit writes nothing")
+    },
+  )
+}

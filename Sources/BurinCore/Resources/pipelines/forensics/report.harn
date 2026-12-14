@@ -1,0 +1,360 @@
+// forensics/report.harn
+//
+// The typed forensics summary and its Markdown projection.
+//
+// The JSON summary is the artifact; the Markdown is a rendering of it. Every
+// number and every event id in the report comes from the summary, so a reader
+// and a downstream check are looking at the same facts. Prose that is not
+// backed by a field does not appear.
+import { ForensicsCensusFinding, ForensicsCensusRoot } from "./census"
+import {
+  ForensicsCall,
+  ForensicsCompaction,
+  ForensicsDirective,
+  ForensicsIntroducedValue,
+  ForensicsJudgeVerdict,
+  ForensicsStopOverride,
+  ForensicsTurn,
+  ForensicsVerification,
+} from "./facts"
+
+pub const FORENSICS_SCHEMA = "burin.session_forensics.v1"
+
+/** One step of the five-whys chain, with its basis and its citations. */
+pub type ForensicsWhy = {
+  question: string,
+  answer: string,
+  /** `observed` when the answer is read out of the store; `inferred` otherwise. */
+  basis: string,
+  event_ids: list<int>,
+}
+
+/** Lens 1: what the model actually saw. */
+pub type ForensicsContextLens = {
+  calls: list<ForensicsCall>,
+  read_only_call_count: int,
+  scoped_search_count: int,
+  unscoped_search_count: int,
+  turns: list<ForensicsTurn>,
+  /** Every model call continued the previous one's cache prefix. */
+  context_chain_intact: bool,
+  first_broken_turn_event_id: int,
+}
+
+/** Lens 2: steer, harness directive, and compaction timeline. */
+pub type ForensicsControlLens = {
+  directives: list<ForensicsDirective>,
+  human_message_count: int,
+  harness_directive_count: int,
+  compactions: list<ForensicsCompaction>,
+  /** Compaction checkpoints were recorded at all. */
+  compaction_instrumented: bool,
+  compaction_fired_count: int,
+  judge_verdicts: list<ForensicsJudgeVerdict>,
+  stop_overrides: list<ForensicsStopOverride>,
+}
+
+/** Lens 3: what verification ran, and what no gate covered. */
+pub type ForensicsVerifyLens = {
+  runs: list<ForensicsVerification>,
+  completed_run_count: int,
+  introduced_values: list<ForensicsIntroducedValue>,
+  census_roots: list<ForensicsCensusRoot>,
+  census: list<ForensicsCensusFinding>,
+}
+
+/** Lens 4: the causal chain over the terminal outcome. */
+pub type ForensicsWhyLens = {
+  chain: list<ForensicsWhy>,
+  deepest_cause: string,
+  unproven: list<string>,
+}
+
+/** The whole report, as one typed value. */
+pub type ForensicsSummary = {
+  schema: string,
+  store_path: string,
+  session_id: string,
+  session_model: string,
+  session_cwd: string,
+  session_started_at: string,
+  event_count: int,
+  context: ForensicsContextLens,
+  control: ForensicsControlLens,
+  verify: ForensicsVerifyLens,
+  why: ForensicsWhyLens,
+  blind_spots: list<string>,
+}
+
+fn __truncate(text: string, limit: int) -> string {
+  const flat = text.replace("\n", " ").trim()
+  if len(flat) <= limit {
+    return flat
+  }
+  return flat.slice(0, limit) + "..."
+}
+
+fn __ids(ids: list<int>) -> string {
+  let parts: list<string> = []
+  for id in ids {
+    parts = parts + ["e${to_string(id)}"]
+  }
+  if len(parts) == 0 {
+    return "no citation"
+  }
+  return parts.join(", ")
+}
+
+fn __context_section(lens: ForensicsContextLens) -> string {
+  let lines: list<string> = ["## 1. What the model actually saw", ""]
+  lines = lines
+    + [
+      "The session issued ${to_string(len(lens.calls))} operations, ${to_string(lens.read_only_call_count)} of them read-only.",
+      "",
+      "| event | tool | operation | target | scope |",
+      "| --- | --- | --- | --- | --- |",
+    ]
+  for call in lens.calls {
+    if !call.read_only {
+      continue
+    }
+    const target = if call.query != "" {
+      call.query
+    } else {
+      call.target
+    }
+    const scope = if call.scoped {
+      "`${call.scope}`"
+    } else {
+      "repo-wide"
+    }
+    lines = lines
+      + [
+        "| e${to_string(call.event_id)} | ${call.tool_name} | ${call.op_name} | ${__truncate(target, 60)} | ${scope} |",
+      ]
+  }
+  lines = lines
+    + [
+      "",
+      "${to_string(lens.scoped_search_count)} searches were restricted to a path or glob and ${to_string(lens.unscoped_search_count)} were repo-wide. A search scoped to the surface that consumes a value cannot return the surface that produces it.",
+      "",
+      "### Per-call token shape",
+      "",
+      "| event | model | input | cache read | output | prefix shortfall | continues previous |",
+      "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+  for turn in lens.turns {
+    lines = lines
+      + [
+        "| e${to_string(turn.event_id)} | ${turn.model} | ${to_string(turn.input_tokens)} | ${to_string(turn.cache_read_tokens)} | ${to_string(turn.output_tokens)} | ${to_string(turn.cache_prefix_delta)} | ${to_string(turn.continues_previous)} |",
+      ]
+  }
+  const verdict = if lens.context_chain_intact {
+    "No call shrank its input and every cached prefix still covered the previous call's context, so nothing the model had read was dropped. The shortfall column is the provider's cache block, not lost context."
+  } else {
+    "The cache prefix chain breaks first at e${to_string(lens.first_broken_turn_event_id)}, so context was reset or rewritten there."
+  }
+  return (lines + ["", verdict, ""]).join("\n")
+}
+
+fn __control_section(lens: ForensicsControlLens) -> string {
+  let lines: list<string> = ["## 2. Steer, harness directive, and compaction", ""]
+  lines = lines
+    + [
+      "${to_string(lens.human_message_count)} messages came from a person and ${to_string(lens.harness_directive_count)} were composed by the harness. Both arrive on the same channel.",
+      "",
+      "| event | source | authority | text |",
+      "| --- | --- | --- | --- |",
+    ]
+  for item in lens.directives {
+    const authority = if item.authority == "" {
+      "-"
+    } else {
+      item.authority
+    }
+    const marker = if item.is_stop {
+      " **(stop)**"
+    } else {
+      ""
+    }
+    lines = lines
+      + [
+        "| e${to_string(item.event_id)} | ${item.source}${marker} | ${authority} | ${__truncate(item.text, 140)} |",
+      ]
+  }
+  lines = lines + ["", "### Compaction", ""]
+  if !lens.compaction_instrumented {
+    lines = lines
+      + [
+        "BLIND SPOT: no compaction checkpoint was recorded in this session, so this report cannot say whether compaction happened.",
+      ]
+  } else {
+    lines = lines
+      + [
+        "${to_string(len(lens.compactions))} compaction checkpoints were recorded and ${to_string(lens.compaction_fired_count)} of them moved anything.",
+      ]
+  }
+  lines = lines + ["", "### Completion-judge verdicts", ""]
+  if len(lens.judge_verdicts) == 0 {
+    lines = lines + ["No completion-judge verdict was recorded."]
+  } else {
+    lines = lines
+      + [
+        "| event | verdict | gap class | included actions | omitted read-only calls | delivered as |",
+        "| --- | --- | --- | --- | --- | --- |",
+      ]
+    for verdict in lens.judge_verdicts {
+      const evidence = if verdict.evidence_recorded {
+        "${to_string(verdict.included_action_count)} | ${to_string(verdict.omitted_read_only_call_count)}"
+      } else {
+        "not recorded | not recorded"
+      }
+      const delivered = if verdict.delivered_as_event_id == 0 {
+        "not delivered"
+      } else {
+        "e${to_string(verdict.delivered_as_event_id)}"
+      }
+      lines = lines
+        + [
+          "| e${to_string(verdict.event_id)} | ${verdict.verdict} | ${verdict.gap_class} | ${evidence} | ${delivered} |",
+        ]
+    }
+  }
+  lines = lines + ["", "### Overridden stops", ""]
+  if len(lens.stop_overrides) == 0 {
+    lines = lines + ["No judge verdict reversed a person's instruction."]
+  } else {
+    for reversal in lens.stop_overrides {
+      lines = lines
+        + [
+          "- A person asked the agent to stop at e${to_string(reversal.stop_event_id)}: \"${__truncate(reversal.stop_text, 200)}\". The agent's last reply before the verdict is e${to_string(reversal.compliance_event_id)}. The judge returned `continue` at e${to_string(reversal.verdict_event_id)} and its text reached the model as a directive at e${to_string(reversal.directive_event_id)}. No human message stands in between: ${to_string(reversal.no_intervening_human_message)}.",
+        ]
+    }
+  }
+  return (lines + [""]).join("\n")
+}
+
+fn __verify_section(lens: ForensicsVerifyLens) -> string {
+  let lines: list<string> = ["## 3. The verify loop, and what no gate covered", ""]
+  if len(lens.runs) == 0 {
+    lines = lines + ["No verification command ran in this session."]
+  } else {
+    lines = lines
+      + [
+        "| event | command | handle | terminal result | status | completed | first error |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+      ]
+    for run in lens.runs {
+      lines = lines
+        + [
+          "| e${to_string(run.event_id)} | `${__truncate(run.command, 70)}` | ${if run.handle == "" { "-" } else { run.handle }} | ${if run.result_event_id == 0 { "none" } else { "e${to_string(run.result_event_id)}" }} | ${run.status} | ${to_string(run.completed)} | ${__truncate(run.failure_excerpt, 70)} |",
+        ]
+    }
+  }
+  lines = lines + ["", "### Values this session introduced", ""]
+  if len(lens.introduced_values) == 0 {
+    lines = lines + ["The session introduced no new quoted snake-case literal."]
+  } else {
+    lines = lines + ["| value | added at | file |", "| --- | --- | --- |"]
+    for item in lens.introduced_values {
+      lines = lines
+        + ["| `${item.value}` | e${to_string(item.event_id)} | ${item.path} |"]
+    }
+  }
+  lines = lines + ["", "### Producer census", ""]
+  if len(lens.census_roots) == 0 {
+    lines = lines
+      + [
+        "BLIND SPOT: no census root was configured, so no claim is made about whether anything emits these values.",
+      ]
+  } else {
+    lines = lines
+      + [
+        "| root | label | present | files scanned | truncated |",
+        "| --- | --- | --- | --- | --- |",
+      ]
+    for root in lens.census_roots {
+      lines = lines
+        + [
+          "| ${root.root} | ${root.label} | ${to_string(root.present)} | ${to_string(root.files_scanned)} | ${to_string(root.truncated)} |",
+        ]
+    }
+    lines = lines + ["", "| value | verdict | hits | note |", "| --- | --- | --- | --- |"]
+    for finding in lens.census {
+      lines = lines
+        + [
+          "| `${finding.value}` | ${finding.verdict} | ${to_string(finding.hit_count)} | ${finding.note} |",
+        ]
+    }
+  }
+  return (lines + [""]).join("\n")
+}
+
+fn __why_section(lens: ForensicsWhyLens) -> string {
+  let lines: list<string> = ["## 4. Five whys", ""]
+  if len(lens.chain) == 0 {
+    // An empty chain is a real state, not an error: a facts-only run computes
+    // the record without spending a model call. Saying which one happened is
+    // the difference between "no cause was looked for" and "no cause exists".
+    const reason = if lens.deepest_cause == "" {
+      "No causal chain was synthesized. This run computed the record only; the three lenses above are the whole report."
+    } else {
+      lens.deepest_cause
+    }
+    return (lines + [reason, ""]).join("\n")
+  }
+  let index = 1
+  for step in lens.chain {
+    lines = lines
+      + [
+        "${to_string(index)}. **${step.question}**",
+        "   ${step.answer} (${step.basis.upper()}; ${__ids(step.event_ids)})",
+        "",
+      ]
+    index = index + 1
+  }
+  lines = lines + ["**Deepest cause supported by the record:** ${lens.deepest_cause}", ""]
+  if len(lens.unproven) > 0 {
+    lines = lines + ["**Unproven steps:**", ""]
+    for item in lens.unproven {
+      lines = lines + ["- ${item}"]
+    }
+    lines = lines + [""]
+  }
+  return lines.join("\n")
+}
+
+/** Render the summary as the Markdown report. */
+pub fn render_markdown(summary: ForensicsSummary) -> string {
+  const head: list<string> = [
+    "# Session forensics: ${summary.session_id}",
+    "",
+    "Read-only. Every claim below is computed from `${summary.store_path}` or marked INFERRED.",
+    "",
+    "| field | value |",
+    "| --- | --- |",
+    "| session | `${summary.session_id}` |",
+    "| model | ${summary.session_model} |",
+    "| working directory | `${summary.session_cwd}` |",
+    "| started | ${summary.session_started_at} |",
+    "| events | ${to_string(summary.event_count)} |",
+    "",
+  ]
+  let tail: list<string> = ["## What this report could not see", ""]
+  if len(summary.blind_spots) == 0 {
+    tail = tail + ["No blind spot was recorded, which is itself worth doubting."]
+  }
+  for item in summary.blind_spots {
+    tail = tail + ["- ${item}"]
+  }
+  return (head
+    + [
+      __context_section(summary.context),
+      __control_section(summary.control),
+      __verify_section(summary.verify),
+      __why_section(summary.why),
+      tail.join("\n"),
+      "",
+    ])
+    .join("\n")
+}

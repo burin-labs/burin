@@ -1,0 +1,11 @@
+id = "required-pipeline-input"
+language = "harn"
+severity = "error"
+message = "Read pipeline input at its owning boundary; do not catch unavailable input and substitute missing fields."
+
+[rule]
+pattern = "host_pipeline_input($ENV)"
+
+[rule.inside]
+kind = "try_expression"
+stopBy = "end"

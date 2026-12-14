@@ -1,0 +1,163 @@
+{
+  "binding_scopes": [],
+  "entry_files": [
+    "spec/agent-gates/context-and-memory.json",
+    "spec/agent-gates/edit-safety.json",
+    "spec/agent-gates/escalation-policy.json",
+    "spec/agent-gates/host-cli-native-policy.json",
+    "spec/agent-gates/reasoning-and-objectives.json",
+    "spec/agent-gates/stall-recovery.json",
+    "spec/agent-gates/symbol-grounding.json",
+    "spec/agent-gates/tool-surface-and-feedback.json",
+    "spec/agent-gates/verification-and-completion.json"
+  ],
+  "forwarder_files": [
+    "spec/agent-gates/flag-forwarding.json"
+  ],
+  "name_aliases": {
+    "COMPUTER_USE_FLAG_KEY": "agent.computer_use",
+    "CONTEXT_TIER_FLAG": "agent.context_tier",
+    "CREATED_FILE_NARROW_VERIFY_FLAG_KEY": "agent.created_file_narrow_verify",
+    "DIGEST_INJECTION_FLAG_KEY": "agent.digest_injection",
+    "ESCALATE_ON_COMPILE_ERROR_FLAG_KEY": "agent.escalate_on_compile_error",
+    "ESCALATE_ON_VERIFY_FAIL_FLAG_KEY": "agent.escalate_on_verify_fail",
+    "FEATURE_AUDIT_TRAIL_FLAG_KEY": "agent.feature_audit_trail",
+    "FEATURE_TASK_SCOPE_GUARD_FLAG_KEY": "agent.feature_task_scope_guard",
+    "GOAL_SCOPED_CONTEXT_FLAG_KEY": "agent.goal_scoped_context",
+    "LEARNED_GOTCHA_CARDS_FLAG_KEY": "agent.learned_gotcha_cards",
+    "NO_COMPACT_PIN_FLAG": "harness.compaction.no_compact_pin",
+    "OBSERVATION_MASK_TUNING_FLAG_KEY": "harness.compaction.observation_mask_tuning",
+    "ORPHANED_REFERENCE_GUARD_FLAG_KEY": "agent.orphaned_reference_guard",
+    "REFLECTION_WRITE_FLAG_KEY": "agent.reflection_write",
+    "REPAIR_SOURCE_VIEW_FLAG_KEY": "agent.repair_source_view",
+    "SEARCH_HYBRID_RERANK_FLAG_KEY": "agent.search_hybrid_rerank",
+    "STATIC_PATTERN_VERSION_GATE_FLAG_KEY": "agent.static_pattern_version_gate",
+    "STRUCTURAL_REPO_MAP_CONTEXT_FLAG_KEY": "agent.structural_repo_map_context",
+    "SYMBOL_GROUNDING_FLAG_KEY": "agent.symbol_grounding",
+    "TEST_TASK_SCOPE_GUARD_FLAG_KEY": "agent.test_task_scope_guard",
+    "TURN_CAP_FLAG_KEY": "agent.turn_cap",
+    "VERBATIM_EDIT_BODY_FLAG": "agent.verbatim_edit_body",
+    "VERIFY_FAIL_CHURN_CREDIT_CAP_FLAG_KEY": "agent.verify_fail_churn_credit_cap"
+  },
+  "name_prefixes": [],
+  "non_behavior_files": [
+    "spec/agent-gates/domain-facts.json"
+  ],
+  "projections": [
+    {
+      "file": "docs/eval/agent-gates/runner.md",
+      "layer": "runner"
+    },
+    {
+      "file": "docs/eval/agent-gates/stop-decision.md",
+      "layer": "stop decision"
+    },
+    {
+      "file": "docs/eval/agent-gates/stall-handler.md",
+      "layer": "stall handler"
+    }
+  ],
+  "repo": "burin-code",
+  "schema_version": 1,
+  "scopes": [
+    {
+      "glob": "Sources/BurinCore/Resources/pipelines/**/*.harn",
+      "id": "burin-flag-reads",
+      "key_form": "field",
+      "kind": "flag",
+      "language": "harn",
+      "prefix": "",
+      "query": "((call_expression function: (identifier) @callee (argument_list . (_) . (_) @key)) (#match? @callee \"^(feature_flag|feature_variant|treatment_enabled|treatment_variant|session_scoped_treatment_enabled|session_scoped_treatment_variant)$\"))"
+    },
+    {
+      "glob": "Sources/BurinCore/Resources/pipelines/**/*.harn",
+      "id": "burin-key-accessor-literals",
+      "key_form": "literal",
+      "kind": "flag",
+      "language": "harn",
+      "prefix": "",
+      "query": "((fn_declaration name: (identifier) @accessor body: (block (return_statement (string_literal) @key))) (#match? @accessor \"(_flag_key$|^no_compact_pin_flag$)\"))"
+    },
+    {
+      "glob": "Sources/BurinCore/Resources/pipelines/**/*.harn",
+      "id": "burin-flag-constant-literals",
+      "key_form": "literal",
+      "kind": "flag",
+      "language": "harn",
+      "prefix": "",
+      "query": "((const_binding name: (identifier) @constant value: (string_literal) @key) (#match? @constant \"_FLAG(_KEY)?$\"))"
+    },
+    {
+      "glob": "crates/burin-tui/headless/src/cli_agent.rs",
+      "id": "burin-cli-fields",
+      "key_form": "field",
+      "kind": "boundary",
+      "language": "rust",
+      "prefix": "cli.",
+      "query": "((struct_item name: (type_identifier) @owner body: (field_declaration_list (field_declaration name: (field_identifier) @key))) (#eq? @owner \"AgentArgs\"))"
+    },
+    {
+      "glob": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+      "id": "burin-native-options",
+      "key_form": "field",
+      "kind": "option",
+      "language": "harn",
+      "prefix": "",
+      "query": "((let_binding name: (identifier) @owner value: [(dict_literal (dict_entry key: (_) @key)) (binary_expression (dict_literal (dict_entry key: (_) @key)))]) (#match? @owner \"^(model_policy|projection)$\"))"
+    },
+    {
+      "glob": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop-completion-policy.harn",
+      "id": "burin-completion-options",
+      "key_form": "field",
+      "kind": "option",
+      "language": "harn",
+      "prefix": "",
+      "query": "(dict_entry key: (_) @key)"
+    },
+    {
+      "glob": "Sources/BurinCore/Agent/AgentPipeline*.swift",
+      "id": "burin-host-input",
+      "key_form": "literal",
+      "kind": "boundary",
+      "language": "swift",
+      "prefix": "",
+      "query": "[((call_expression (simple_identifier) @owner (call_suffix (value_arguments (value_argument value: (line_string_literal) @key)))) (#eq? @owner \"payload\")) ((property_declaration (pattern (simple_identifier) @owner) (dictionary_literal key: (line_string_literal) @key)) (#eq? @owner \"payload\"))]"
+    },
+    {
+      "glob": "Sources/BurinCore/Settings/AgentSettings.swift",
+      "id": "burin-host-agent-settings",
+      "key_form": "literal",
+      "kind": "boundary",
+      "language": "swift",
+      "prefix": "",
+      "query": "(dictionary_literal key: (line_string_literal) @key)"
+    },
+    {
+      "glob": "Sources/BurinCore/Resources/pipelines/lib/runtime/smart-escalation.harn",
+      "id": "burin-env-escalation",
+      "key_form": "literal",
+      "kind": "environment",
+      "language": "harn",
+      "prefix": "",
+      "query": "((call_expression function: (property_access object: (_) @receiver property: (identifier) @method) (argument_list . (_) @key)) (#match? @receiver \"^(harness\\\\.env|env)$\") (#eq? @method \"get\"))"
+    },
+    {
+      "glob": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+      "id": "burin-env-flags",
+      "key_form": "literal",
+      "kind": "environment",
+      "language": "harn",
+      "prefix": "",
+      "query": "((call_expression function: (property_access object: (_) @receiver property: (identifier) @method) (argument_list . (_) @key)) (#match? @receiver \"^(harness\\\\.env|env)$\") (#eq? @method \"get\"))"
+    },
+    {
+      "glob": "Sources/BurinCore/Resources/pipelines/lib/runtime/llm-policy.harn",
+      "id": "burin-timeout-input",
+      "key_form": "field",
+      "kind": "option",
+      "language": "harn",
+      "prefix": "",
+      "query": "((property_access object: (identifier) @receiver property: (identifier) @key) (#eq? @receiver \"input\"))"
+    }
+  ]
+}

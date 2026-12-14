@@ -1,0 +1,1345 @@
+import { is_absolute } from "std/path"
+import { as_dict } from "../types/coerce"
+import { ToolHandlerRejection, tool_handler_rejection } from "../types/tool-handler-result"
+import { host_codeindex_reindex_file } from "./codeindex"
+import { host_pipelines_root } from "./pipelines-root"
+import { host_pipeline_input, host_read_resource, host_workspace } from "./runtime"
+pub import { WorkspaceDirectoryEntry } from "./workspace-directory-contract"
+import { workspace_directory_entry_from_value } from "./workspace-directory-contract"
+pub import {
+  WorkspaceOperationResult,
+  WorkspaceStructuredValidationResult,
+  host_workspace_append_jsonl,
+  host_workspace_invalidate_caches,
+  host_workspace_validate_structured,
+} from "./workspace-operations"
+
+// lib/host/workspace.harn
+//
+// Burin-owned wrapper surface for workspace capabilities used by pipelines.
+//
+// ── Host filesystem/tool boundary ──
+//
+// Read-side wrappers (`host_read_text`, `host_list_entries`, ...) now use
+// native Harn harness methods (`harness.fs.read_text`, `harness.fs.exists`,
+// `harness.fs.list_dir`, `harness.fs.stat`)
+// that execute directly in the Rust VM without a Rust↔Swift JSON-RPC
+// round-trip.  Each call saved ≈10ms; context-build phases that issue
+// thousands of reads see 2–3 min wall-clock savings.
+//
+// The Harn harness methods involved:
+//   - `harness.fs.read_text(path)` -> string | throws       (C1)
+//   - `harness.fs.exists(path)` -> bool                     (C1)
+//   - `harness.fs.list_dir(path)` -> list<string>           (C1)
+//   - `harness.fs.stat(path)` -> {is_dir, is_file, ...}     (C1)
+//   - `harness.fs.read_text_result(path)` -> Ok/Err enum    (C1)
+//
+// Each read wrapper uses a `try { native } catch { host_call }` shell so
+// `harn test` suites that mock `workspace.*` host capabilities continue
+// to work — the mock fires only when the native read fails (e.g. path
+// does not exist on the test runner's filesystem).
+//
+// Write-side primitives (`workspace.write_text`, `workspace.delete`,
+// `workspace.move`, `workspace.create_directory`) prefer the host capability
+// path when it exists — the Swift IDE adds post-apply review and LSP tracking.
+// Cache invalidation remains in `InvalidationCascade`; Harn owns grouping by ACP toolCallId.
+// host-owned durable stores provide restoration. Standalone/Rust hosts reject
+// unsupported callbacks explicitly; wrappers catch that typed rejection and
+// fall through to native Harn filesystem builtins so edit/scaffold remain real
+// tool writes instead of requiring shell side effects.
+// ─── Read-side filesystem cache ─────────────────────────────────────
+//
+// Context-building walks the repo tree and calls the same `file_exists`
+// / `list` / `read_text` endpoints over and over again — typically
+// thousands of duplicate ACP roundtrips during a single BUILD_AGENT_CONTEXT
+// phase. Each ACP roundtrip costs ~10ms, so 15k duplicates = ~3 minutes
+// of wall clock burned before the first LLM token is ever requested.
+//
+// We memoize every read-side workspace query at this layer. Cache
+// invalidation is explicit and happens on:
+//   1. Every successful `host_write_file` (below) → invalidates the
+//      written path and its parent directory listing.
+//   2. Every `host_fs_cache_invalidate(path)` / `..._all()` call from
+//      higher-level callers — auto.harn calls
+//      `host_fs_cache_invalidate_all()` after workflow runs because
+//      edit()/scaffold()/run() dispatch inside the Rust VM and Harn
+//      can't observe those mutations directly.
+//   3. Fresh per pipeline run — Harn spawns a new VM per run, so
+//      cross-run staleness is impossible; the cache is naturally
+//      scoped to one agent turn.
+//
+// Cached values are wrapped in `{v: ...}` so we can distinguish a
+// stored `false` / `""` / `[]` (hit) from a missing key (miss).
+let _fs_exists_cache: dict = {}
+
+let _fs_read_cache: dict = {}
+
+let _fs_list_cache: dict = {}
+
+// Separate cache for `host_read_text_best_effort` because it has a
+// DIFFERENT semantic than `host_read_text`: it falls back to resource
+// paths + local file reads when the workspace lookup returns empty,
+// so an empty-string result from `host_read_text` must NOT short-circuit
+// a best-effort lookup for the same path.
+let _fs_best_effort_cache: dict = {}
+
+let _fs_cache_generation: int = 0
+
+// Diagnostic counters for the read-side cache. These are used to
+// locate hot spots when a run issues too many host_call roundtrips
+// even though all read-side fns are memoized (symptom: the caller is
+// either querying legitimately distinct paths in a loop, or somehow
+// defeating the cache via per-call state).
+let _fs_exists_hits: int = 0
+
+let _fs_exists_misses: int = 0
+
+let _fs_read_hits: int = 0
+
+let _fs_read_misses: int = 0
+
+let _fs_best_effort_hits: int = 0
+
+let _fs_best_effort_misses: int = 0
+
+// Capture the first few miss paths so we can see whether the workload
+// is legitimately walking many distinct files or repeatedly defeating
+// the cache for the same few paths (e.g. relative vs absolute forms).
+let _fs_exists_miss_sample: list = []
+
+let _fs_read_miss_sample: list = []
+
+let _fs_best_effort_miss_sample: list = []
+
+// Process-constant memo for declared `host_project_root` values. A real Burin
+// session binds one project root for the Harn server lifetime, but standalone
+// Harn falls back to process cwd when no product workspace is declared. That
+// fallback is intentionally NOT cached because tests and scripts may install a
+// scoped workspace.project_root mock later in the same VM.
+let _project_root_cache: dict = {}
+
+let _project_root_aliases_cache: dict = {}
+
+/** Complete, normalized outcome from a workspace mutation boundary. */
+pub struct WorkspaceMutationResult {
+  success: bool
+  message: string
+  result: string
+  code: string
+  path: string
+  workspace_path: string
+  changed_lines: int
+  line_count: int
+  bytes_written: int
+  stale_base: bool
+  after_sha256: string
+}
+
+/** Diagnostic counters for the read-side workspace cache. */
+pub struct WorkspaceFsCacheStats {
+  exists_hits: int
+  exists_misses: int
+  read_hits: int
+  read_misses: int
+  best_effort_hits: int
+  best_effort_misses: int
+  exists_cache_size: int
+  read_cache_size: int
+  best_effort_cache_size: int
+  exists_miss_sample: list<string>
+  read_miss_sample: list<string>
+  best_effort_miss_sample: list<string>
+}
+
+fn workspace_paths_from_value(raw: unknown) -> list<string> {
+  if type_of(raw) != "list" {
+    return []
+  }
+  let paths: list<string> = []
+  for value in raw {
+    const path = to_string(value).trim()
+    if path {
+      paths = paths + [path]
+    }
+  }
+  return paths
+}
+
+fn workspace_mutation_result_from_value(value: unknown) -> WorkspaceMutationResult {
+  const raw = as_dict(value)
+  return WorkspaceMutationResult {
+    success: raw?.success == true,
+    message: to_string(raw?.message ?? ""),
+    result: to_string(raw?.result ?? ""),
+    code: to_string(raw?.code ?? ""),
+    path: to_string(raw?.path ?? ""),
+    workspace_path: to_string(raw?.workspace_path ?? ""),
+    changed_lines: to_int(raw?.changed_lines) ?? 0,
+    line_count: to_int(raw?.line_count) ?? 0,
+    bytes_written: to_int(raw?.bytes_written) ?? 0,
+    stale_base: raw?.stale_base == true,
+    after_sha256: to_string(raw?.after_sha256 ?? ""),
+  }
+}
+
+fn host_project_root_is_declared(harness: {env: HarnessEnv, runtime: HarnessRuntime}) -> bool {
+  const env_root = (harness.env.get("HARN_PROJECT_ROOT") ?? "").trim()
+  if env_root {
+    return true
+  }
+  return harness.runtime.host_has("workspace", "project_root")
+}
+
+// ─── Session-edited paths (surface-independent change signal) ──────────
+//
+// `session.changed_paths` is the authoritative "files the agent edited this
+// turn/session" signal, but only the Swift macOS IDE serves it. Rust surfaces
+// reject that unsupported operation, so consumers use the local fallback.
+// Without that fallback, change-gated logic such as
+// look.harn's redundant-read dedup: a post-edit re-read of an unmodified-looking
+// file gets suppressed with a stale reuse pointer, hiding the agent's own edit.
+//
+// Every user-visible agent write/delete funnels through `host_write_file` /
+// `host_delete_file` in THIS VM, so we record those paths here as a
+// pipeline-level fallback that is correct on every surface. We mirror the
+// host's `emit_marker` distinction: internal infrastructure writes (agenda
+// state, transcripts, reflections, eval reports) pass `emit_marker: false` and
+// are NOT agent file edits, so they must not poison the change signal.
+//
+// ONE per-session mutation ledger (`{[path]: {created, generation}}`). Every
+// projection — the edited/changed-paths fallback, the created-files set the
+// verify-surface congruence check (`agent.created_file_narrow_verify`) reads,
+// and the per-turn edits — derives from this single owner. The `created` bit is
+// set when the first write lands on a previously-ABSENT path (knowable only at
+// the write funnel), STICKY across a later overwrite, and CLEARED on delete (a
+// gone path is never narrow-checked). `generation` is the write generation of
+// the path's latest recorded write, which places that write in a turn.
+let _session_path_ledger: dict = {}
+
+/**
+ * OR the created bit into `path`, preserving any bit already set, and stamp the
+ * latest write generation that touched it. No host I/O.
+ */
+fn _session_path_ledger_touch(path: string, created_now: bool, generation: int) -> nil {
+  guard path else {
+    return
+  }
+  const prev = _session_path_ledger[path] ?? {}
+  const created = (prev?.created ?? false) || created_now
+  const latest = max(to_int(prev?.generation ?? 0), generation)
+  _session_path_ledger = _session_path_ledger + {[path]: {created: created, generation: latest}}
+  return nil
+}
+
+/** Drop the created bit for `path`, keeping it in the edited/changed projection. */
+fn _session_path_ledger_clear_created(path: string) -> nil {
+  guard path && _session_path_ledger[path] != nil else {
+    return
+  }
+  _session_path_ledger = _session_path_ledger
+    + {[path]: _session_path_ledger[path] + {created: false}}
+  return nil
+}
+
+// Recorded agent writes advance this generation. Read-cache invalidation has
+// its own generation because refreshing a listing does not establish an edit.
+let _session_write_generation: int = 0
+
+/** Record `path` as edited this session (used as a changed-paths fallback). */
+pub fn host_record_session_edit(agent: HarnessAgent, path: string) -> nil {
+  guard path else {
+    return
+  }
+  // Every distinct write/delete advances the generation (including a repeat edit
+  // to a recorded path: content changed, so the workspace-unchanged signal must).
+  _session_write_generation = _session_write_generation + 1
+  _session_path_ledger_touch(path, false, _session_write_generation)
+  // Also feed Harn's per-session changed-path set so the sub-agent receipt's
+  // `files_written` reflects host-side edits. Burin's edit/write funnel goes
+  // through host workspace capabilities (and the native fallback), bypassing the
+  // hostlib write chokepoint (`auto_capture_for_write`) that normally records
+  // changed paths. Without this, a dispatched child's real edits drain empty —
+  // surfaced as "wrote 0 file(s)" / "0/N units completed". Attributes to the
+  // innermost active agent session (the child's own, during its edit turn).
+  //
+  // Guarded so this stays a no-op on bundled Harn runtimes that predate the
+  // `agent_session_record_changed_path` builtin; it begins recording once the
+  // pinned Harn version carries it (UndefinedBuiltin is a call-time error).
+  const _ = try {
+    agent.record_changed_path(path)
+  } catch {
+    nil
+  }
+}
+
+/** The set of paths edited this session via the write/delete funnel. */
+pub fn host_session_edited_paths() -> list<string> {
+  return keys(_session_path_ledger).map({ path -> to_string(path) }).to_list()
+}
+
+/**
+ * Where the edit ledger stands now. Take it when a turn starts and pass it to
+ * `host_session_edited_paths_since` when the turn ends.
+ */
+pub fn host_session_edit_mark() -> int {
+  return _session_write_generation
+}
+
+/**
+ * The paths written through the write/delete funnel after `mark`: one turn's
+ * edits, where `host_session_edited_paths` is the whole session's. A path
+ * written in an earlier turn appears only if this turn wrote it again.
+ */
+pub fn host_session_edited_paths_since(mark: int) -> list<string> {
+  let out: list<string> = []
+  for path in keys(_session_path_ledger) {
+    if to_int(_session_path_ledger[path]?.generation ?? 0) > mark {
+      out = out + [to_string(path)]
+    }
+  }
+  return out
+}
+
+/**
+ * Record `path` as CREATED this session — the caller passes the pre-write
+ * existence verdict, so this is a pure setter. No-op when `was_absent` is false
+ * (the path pre-existed), so an edit to an existing file never earns the bit.
+ */
+pub fn host_record_session_created(path: string, was_absent: bool) -> nil {
+  guard path && was_absent else {
+    return
+  }
+  // The write that created it was recorded first, so this keeps its generation.
+  _session_path_ledger_touch(path, true, _session_write_generation)
+  return nil
+}
+
+/** Paths this session created and has NOT since deleted (from the single ledger). */
+pub fn host_session_created_paths() -> list<string> {
+  let out: list<string> = []
+  for path in keys(_session_path_ledger) {
+    if _session_path_ledger[path]?.created ?? false {
+      out = out + [path]
+    }
+  }
+  return out
+}
+
+/** Reset the in-VM mutation ledger for deterministic unit tests. */
+pub fn host_session_edited_paths_reset_for_tests() -> nil {
+  _session_path_ledger = {}
+  _session_write_generation = 0
+  return nil
+}
+
+/** Read-cache invalidation generation; advancing it does not claim an edit. */
+pub fn host_fs_cache_generation() -> int {
+  return _fs_cache_generation
+}
+
+/**
+ * Diagnostic snapshot of the read-side filesystem cache counters.
+ * Used by pipelines (and tests) to measure context-build cache hit
+ * ratios and to sample which paths are actually missing the cache.
+ */
+pub fn host_fs_cache_stats() -> WorkspaceFsCacheStats {
+  return WorkspaceFsCacheStats {
+    exists_hits: _fs_exists_hits,
+    exists_misses: _fs_exists_misses,
+    read_hits: _fs_read_hits,
+    read_misses: _fs_read_misses,
+    best_effort_hits: _fs_best_effort_hits,
+    best_effort_misses: _fs_best_effort_misses,
+    exists_cache_size: len(keys(_fs_exists_cache)),
+    read_cache_size: len(keys(_fs_read_cache)),
+    best_effort_cache_size: len(keys(_fs_best_effort_cache)),
+    exists_miss_sample: workspace_paths_from_value(_fs_exists_miss_sample),
+    read_miss_sample: workspace_paths_from_value(_fs_read_miss_sample),
+    best_effort_miss_sample: workspace_paths_from_value(_fs_best_effort_miss_sample),
+  }
+}
+
+/** Invalidate all filesystem caches. */
+pub fn host_fs_cache_invalidate_all() -> nil {
+  _fs_cache_generation = _fs_cache_generation + 1
+  _fs_exists_cache = {}
+  _fs_read_cache = {}
+  _fs_list_cache = {}
+  _fs_best_effort_cache = {}
+}
+
+/** Invalidate filesystem caches for a specific path and its parent directory. */
+pub fn host_fs_cache_invalidate(path: string) -> nil {
+  guard path else {
+    return
+  }
+  _fs_cache_generation = _fs_cache_generation + 1
+  // Setting a key to nil is equivalent to "missing" for our `!= nil`
+  // hit check, so we reuse dict-merge semantics to overwrite.
+  _fs_exists_cache = _fs_exists_cache + {[path]: nil}
+  _fs_read_cache = _fs_read_cache + {[path]: nil}
+  _fs_list_cache = _fs_list_cache + {[path]: nil}
+  _fs_best_effort_cache = _fs_best_effort_cache + {[path]: nil}
+  // The parent directory's listing now reflects a different set of
+  // children, so invalidate that too. Without this, a cached list()
+  // on the parent would hide a newly created file.
+  const parent = dirname(path) ?? ""
+  if parent {
+    _fs_list_cache = _fs_list_cache + {[parent]: nil}
+  }
+}
+
+/** Read a text file from the workspace, with caching. */
+pub fn host_read_text(harness: Harness, path: string) -> string {
+  const hit = _fs_read_cache[path]
+  if hit != nil {
+    _fs_read_hits = _fs_read_hits + 1
+    return hit?.v ?? ""
+  }
+  _fs_read_misses = _fs_read_misses + 1
+  if len(_fs_read_miss_sample) < 50 {
+    _fs_read_miss_sample = _fs_read_miss_sample + [path]
+  }
+  // Relative paths belong to the selected project even when the file is absent.
+  const read_path = host_resolve_workspace_path(harness, path)
+  const value = try {
+    harness.fs.read_text(read_path)
+  } catch {
+    ""
+  }
+  _fs_read_cache = _fs_read_cache + {[path]: {v: value}}
+  return value
+}
+
+/**
+ * Read a text file straight from disk, BYPASSING look's memoized read cache, and
+ * refresh that cache entry with the live bytes. Use only when a caller has an
+ * independent proof the on-disk content changed (a stat fingerprint / the
+ * session change signal) and the memoized copy — or a lagging code index — would
+ * otherwise echo stale bytes. Every OTHER read must keep using `host_read_text`
+ * so the context-build fast path is preserved; a blanket cold read here would
+ * re-introduce the thousands of duplicate roundtrips this cache exists to kill.
+ *
+ * Keys the refreshed value under the SAME argument `path` the cache uses, so a
+ * later cached `host_read_text(path)` observes the fresh bytes too — closing the
+ * post-edit desync where an edit invalidated one path spelling while `look`
+ * populated another. Resolution mirrors `host_read_text` exactly so both agree
+ * on which on-disk file they read.
+ */
+pub fn host_read_text_fresh(harness: Harness, path: string) -> string {
+  guard path else {
+    return ""
+  }
+  const read_path = host_resolve_workspace_path(harness, path)
+  const value = try {
+    harness.fs.read_text(read_path)
+  } catch {
+    ""
+  }
+  _fs_read_cache = _fs_read_cache + {[path]: {v: value}}
+  return value
+}
+
+/**
+ * Resolve a workspace path to the absolute, project-root-anchored form that
+ * `harness.fs.*` must hit so existence/read/write/delete all agree with `look`
+ * and the code index. `harness.fs.exists`/`read_text` resolve relative paths
+ * against the VM cwd, which is NOT guaranteed to equal the project root on the
+ * headless eval surface — so a project-root-relative path the agent created
+ * (and that `look` reads through the project-root-relative code index) can read
+ * as "missing" through the cwd-relative fs. Anchoring to the project root closes
+ * that desync.
+ *
+ * Delegate path classification to Harn's workspace path builtin instead of
+ * hand-assembling strings. That keeps POSIX, Windows, non-canonical relative
+ * paths, and root-drift recovery on the same contract as the VM and sandbox.
+ */
+pub fn host_resolve_workspace_path(harness: Harness, path: string) -> string {
+  guard path else {
+    return path
+  }
+  if is_absolute(path) {
+    return path
+  }
+  const root = host_project_root(harness)
+  if !root {
+    return path
+  }
+  const info = try {
+    harness.fs.workspace_info(path, root)
+  } catch {
+    {}
+  }
+  const host_path = to_string(info?.host_path ?? "").trim()
+  const workspace_path = to_string(info?.workspace_path ?? "").trim()
+  if host_path && workspace_path {
+    return host_path
+  }
+  if host_path && to_string(info?.kind ?? "") == "host_absolute" {
+    return host_path
+  }
+  return path
+}
+
+fn host_user_mutation_scope(
+  harness: Harness,
+  path: string,
+  operation: string,
+) -> WorkspaceMutationResult {
+  guard path else {
+    return WorkspaceMutationResult {
+      success: false,
+      message: "File path is required.",
+      result: "",
+      code: "path_required",
+      path: "",
+      workspace_path: "",
+      changed_lines: 0,
+      line_count: 0,
+      bytes_written: 0,
+      stale_base: false,
+      after_sha256: "",
+    }
+  }
+  const root = host_project_root(harness)
+  if !root {
+    return WorkspaceMutationResult {
+      success: true,
+      message: "",
+      result: "",
+      code: "",
+      path: "",
+      workspace_path: "",
+      changed_lines: 0,
+      line_count: 0,
+      bytes_written: 0,
+      stale_base: false,
+      after_sha256: "",
+    }
+  }
+  const info = try {
+    harness.fs.workspace_info(path, root)
+  } catch {
+    {}
+  }
+  const host_path = to_string(info?.host_path ?? "").trim()
+  const workspace_path = to_string(info?.workspace_path ?? "").trim()
+  if host_path && workspace_path {
+    return WorkspaceMutationResult {
+      success: true,
+      message: "",
+      result: "",
+      code: "",
+      path: host_path,
+      workspace_path: workspace_path,
+      changed_lines: 0,
+      line_count: 0,
+      bytes_written: 0,
+      stale_base: false,
+      after_sha256: "",
+    }
+  }
+  const consented = host_consented_mutation_scope(pick(harness, ["fs", "env"]), path)
+  if consented != nil {
+    return consented
+  }
+  // Without a declared product workspace, standalone Harn uses the process cwd
+  // as a compatibility fallback while absolute paths remain governed by the VM
+  // filesystem policy.
+  if host_path && to_string(info?.kind ?? "") == "host_absolute"
+    && !host_project_root_is_declared(pick(harness, ["env", "runtime"])) {
+    return WorkspaceMutationResult {
+      success: true,
+      message: "",
+      result: "",
+      code: "",
+      path: host_path,
+      workspace_path: "",
+      changed_lines: 0,
+      line_count: 0,
+      bytes_written: 0,
+      stale_base: false,
+      after_sha256: "",
+    }
+  }
+  const reason = to_string(info?.reason ?? "").trim()
+  const detail = if reason {
+    " (${reason})"
+  } else {
+    ""
+  }
+  return WorkspaceMutationResult {
+    success: false,
+    code: "outside_workspace_root",
+    message: "Refusing to ${operation} outside the workspace root: ${path}${detail}",
+    result: "",
+    path: "",
+    workspace_path: "",
+    changed_lines: 0,
+    line_count: 0,
+    bytes_written: 0,
+    stale_base: false,
+    after_sha256: "",
+  }
+}
+
+/**
+ * Admit an absolute path inside a folder the person consented to, which the
+ * host mounted into this session. A relative path always means the project
+ * root, so it never lands in a consented folder by accident.
+ */
+fn host_consented_mutation_scope(
+  harness: {fs: HarnessFs, env: HarnessEnv},
+  path: string,
+) -> WorkspaceMutationResult? {
+  if !is_absolute(path) {
+    return nil
+  }
+  for folder in host_workspace(host_pipeline_input(harness.env)).consented_roots {
+    const info = try {
+      harness.fs.workspace_info(path, folder)
+    } catch {
+      {}
+    }
+    const host_path = to_string(info?.host_path ?? "").trim()
+    if host_path && to_string(info?.workspace_path ?? "").trim() {
+      return WorkspaceMutationResult {
+        success: true,
+        message: "",
+        result: "",
+        code: "",
+        path: host_path,
+        workspace_path: "",
+        changed_lines: 0,
+        line_count: 0,
+        bytes_written: 0,
+        stale_base: false,
+        after_sha256: "",
+      }
+    }
+  }
+  return nil
+}
+
+fn host_user_write_scope(harness: Harness, path: string) -> WorkspaceMutationResult {
+  return host_user_mutation_scope(harness, path, "write")
+}
+
+fn host_user_delete_scope(harness: Harness, path: string) -> WorkspaceMutationResult {
+  return host_user_mutation_scope(harness, path, "delete")
+}
+
+/**
+ * Complete state anchored at the project root so edit rollback agrees with
+ * `look` and the code index.
+ */
+pub type WorkspaceTextState = {exists: bool, content: string}
+
+pub fn host_read_text_state(harness: Harness, path: string) -> WorkspaceTextState {
+  // An absent project file must not borrow the edit baseline from the VM cwd.
+  const read_path = host_resolve_workspace_path(harness, path)
+  const exists = harness.fs.exists(read_path)
+  const value = if exists {
+    try {
+      harness.fs.read_text(read_path)
+    } catch {
+      ""
+    }
+  } else {
+    ""
+  }
+  _fs_exists_cache = _fs_exists_cache + {[path]: {v: exists}}
+  _fs_read_cache = _fs_read_cache + {[path]: {v: value}}
+  return {exists: exists, content: value}
+}
+
+/** Read a bundled resource through its host or the explicitly supplied tree. */
+pub fn host_read_pipeline_resource(
+  harness: {fs: HarnessFs, env: HarnessEnv},
+  path: string,
+) -> string {
+  const relative = replace(path.trim(), "\\", "/")
+  guard relative && !is_absolute(relative) && !relative.split("/").contains("..") else {
+    return ""
+  }
+  const resource = try {
+    host_read_resource(relative)
+  } catch {
+    ""
+  }
+  if resource {
+    return resource
+  }
+  const root = host_pipelines_root(harness.env)
+  guard root else {
+    return ""
+  }
+  return try {
+    harness.fs.read_text(path_join(root, relative))
+  } catch {
+    ""
+  }
+}
+
+/** Read a workspace file, retaining a direct filesystem fallback for hostless runs. */
+pub fn host_read_text_best_effort(harness: Harness, path: string) -> string {
+  guard path else {
+    return ""
+  }
+  const hit = _fs_best_effort_cache[path]
+  if hit != nil {
+    _fs_best_effort_hits = _fs_best_effort_hits + 1
+    return hit?.v ?? ""
+  }
+  _fs_best_effort_misses = _fs_best_effort_misses + 1
+  if len(_fs_best_effort_miss_sample) < 50 {
+    _fs_best_effort_miss_sample = _fs_best_effort_miss_sample + [path]
+  }
+  const workspace_content = try {
+    host_read_text(harness, path)
+  } catch {
+    ""
+  }
+  if host_file_exists(harness, path) {
+    _fs_best_effort_cache = _fs_best_effort_cache + {[path]: {v: workspace_content}}
+    return workspace_content
+  }
+  if workspace_content {
+    _fs_best_effort_cache = _fs_best_effort_cache + {[path]: {v: workspace_content}}
+    return workspace_content
+  }
+  const local_content = try {
+    harness.fs.read_text(path)
+  } catch {
+    ""
+  }
+  if local_content {
+    _fs_best_effort_cache = _fs_best_effort_cache + {[path]: {v: local_content}}
+    return local_content
+  }
+  // Cache the negative result too so repeated failed lookups don't
+  // replay the whole fallback chain. Invalidation still runs on
+  // host_write_file, so a subsequent write->read sequence is safe.
+  _fs_best_effort_cache = _fs_best_effort_cache + {[path]: {v: ""}}
+  return ""
+}
+
+/** Canonical SHA-256 label used by Harn's compare-and-swap text boundary. */
+pub fn host_content_hash_label(content: string) -> string {
+  return "sha256:${sha256(content)}"
+}
+
+fn compare_swap_result_is_typed(result: unknown) -> bool {
+  if type_of(result) != "dict" {
+    return false
+  }
+  const disposition = to_string(result?.result ?? "")
+  return disposition == "applied" || disposition == "stale_base" || disposition == "no_op"
+    || disposition
+      == "pending_approval"
+    || disposition == "failed"
+}
+
+fn native_compare_swap_file(
+  harness: Harness,
+  path: string,
+  content: string,
+  expected_hash: string,
+) -> WorkspaceMutationResult {
+  const write_path = host_resolve_workspace_path(harness, path)
+  const exists = try {
+    harness.fs.exists(write_path)
+  } catch {
+    false
+  }
+  if !exists {
+    return workspace_mutation_result_from_value(
+      {
+        success: false,
+        result: "failed",
+        message: "Guarded edit requires an existing file at ${path}. No bytes were written.",
+      },
+    )
+  }
+  const outcome = try {
+    harness.fs.safe_text_patch(
+      {
+        path: write_path,
+        content: content,
+        expected_hash: expected_hash,
+        create_parents: false,
+        overwrite: true,
+      },
+    )
+  } catch {
+    nil
+  }
+  if !compare_swap_result_is_typed(outcome) {
+    return workspace_mutation_result_from_value(
+      {
+        success: false,
+        result: "unavailable",
+        message:
+          "Guarded edit could not reach the compare-and-swap filesystem boundary. No bytes were written.",
+      },
+    )
+  }
+  const normalized_outcome = (outcome ?? {})
+    + {
+      success: outcome?.result == "applied" || outcome?.result == "no_op",
+      message: if outcome?.result == "stale_base" {
+        "The file changed after the anchored read. Re-read it before retrying; no bytes were written."
+      } else {
+        "Compare-and-swap ${to_string(outcome?.result ?? "applied")} for ${path}"
+      },
+    }
+  return workspace_mutation_result_from_value(normalized_outcome)
+}
+
+/**
+ * The uniform write receipt for a user-visible file write.
+ *
+ * It states the file's size AFTER the write, which is what the count has always
+ * measured, so it says "file is now N lines" rather than "Wrote N lines" (a
+ * 12-line insert into a 2,818-line file is not 2,830 lines written). Eval
+ * reporting anchors on this shape: `scripts/lib/run-eval/paths.harn`
+ * (`write_confirmation_paths`) and `scripts/lib/live-eval-analytics.harn`.
+ */
+pub fn host_write_receipt_text(path: string, file_line_count: int) -> string {
+  const noun = if file_line_count == 1 {
+    "line"
+  } else {
+    "lines"
+  }
+  return "Wrote ${path} (file is now ${file_line_count} ${noun})"
+}
+
+/**
+ * Print one mutation receipt on the pipeline's stdout channel.
+ *
+ * Stdout is a machine channel for standalone and headless hosts, which parse
+ * these receipts. Under ACP the same channel becomes assistant message text,
+ * so an interactive host that already renders every edit as its own tool row
+ * sets `emit_write_stdout_markers: false`; otherwise the receipts are glued onto
+ * the front of the reply (bc#9209). Every receipt goes through this one gate.
+ */
+pub fn host_emit_mutation_receipt(
+  harness: {stdio: HarnessStdio, env: HarnessEnv},
+  receipt: string,
+) -> nil {
+  if host_mutation_receipts_enabled(harness.env) {
+    harness.stdio.print(receipt + "\n")
+  }
+  return nil
+}
+
+/** Whether this host takes mutation receipts on stdout; on unless it declines. */
+pub fn host_mutation_receipts_enabled(env: HarnessEnv) -> bool {
+  return host_pipeline_input(env)?.emit_write_stdout_markers != false
+}
+
+/**
+ * Commit a complete text post-image only when `expected_hash` still matches.
+ *
+ * Product hosts implement `workspace.compare_swap_text` so IDE approval,
+ * checkpoints, and change tracking stay in their mutation funnel. Standalone
+ * Harn hosts use the owner-repo `hostlib_fs_safe_text_patch` primitive. A
+ * guarded edit fails closed when neither typed boundary is available.
+ */
+pub fn host_compare_swap_file(
+  harness: Harness,
+  path: string,
+  content: string,
+  expected_hash: string,
+  emit_marker: bool = true,
+) -> WorkspaceMutationResult {
+  if emit_marker {
+    const scope = host_user_write_scope(harness, path)
+    if !scope.success {
+      return scope
+    }
+  }
+  const host_result = try {
+    harness.workspace.compare_swap_text(
+      {path: path, content: content, expected_hash: expected_hash, overwrite: true},
+    )
+  } catch {
+    nil
+  }
+  const raw_result = if type_of(host_result) == "dict" {
+    if compare_swap_result_is_typed(host_result) {
+      host_result ?? {}
+    } else {
+      {
+        success: false,
+        result: "invalid_host_response",
+        message:
+          "The product host returned an invalid compare-and-swap result. No fallback write was attempted.",
+      }
+    }
+  } else {
+    native_compare_swap_file(harness, path, content, expected_hash)
+  }
+  const result = workspace_mutation_result_from_value(raw_result)
+  const disposition = result.result
+  if disposition == "applied" || disposition == "no_op" || disposition == "stale_base" {
+    const _ = try {
+      harness.fs.emit_safe_text_patch_result(
+        {path: path, result: disposition, hunks_count: 1, bytes_written: result.bytes_written},
+      )
+    }
+  }
+  if result.success {
+    if emit_marker && disposition == "applied" {
+      host_record_session_edit(harness.agent, path)
+      host_emit_mutation_receipt(
+        pick(harness, ["stdio", "env"]),
+        host_write_receipt_text(path, len(content.split("\n"))),
+      )
+    }
+    host_fs_cache_invalidate(path)
+  }
+  return result
+}
+
+/** Write a file to the workspace, invalidating caches on success. */
+fn native_write_file_result(
+  harness: Harness,
+  path: string,
+  content: string,
+  overwrite: bool,
+) -> WorkspaceMutationResult {
+  // Anchor the write to the project-root-relative absolute path before touching
+  // `harness.fs.*`. `harness.fs` resolves relative paths against the VM cwd,
+  // which is NOT guaranteed to equal the project root on the headless eval
+  // surface (and any standalone Rust host lacking the workspace.write_text
+  // capability). Without this, a line-range edit reads the intended file via the
+  // project-root-anchored code index but writes a phantom cwd-relative file —
+  // reporting success while the real file is unchanged. Mirrors the read-side
+  // anchoring in host_read_text / host_read_text_state.
+  const write_path = host_resolve_workspace_path(harness, path)
+  if host_file_exists(harness, path) && !overwrite {
+    return workspace_mutation_result_from_value(
+      {
+        success: false,
+        message:
+          "File already exists: ${path}. Refusing to replace existing content without explicit overwrite permission.",
+      },
+    )
+  }
+  const directory = dirname(write_path) ?? ""
+  if directory && directory != "." {
+    const _ = try {
+      harness.fs.mkdir(directory)
+      true
+    } catch {
+      false
+    }
+  }
+  const existed_before = host_file_exists(harness, path)
+  const wrote = try {
+    harness.fs.write_text(write_path, content)
+    true
+  } catch {
+    false
+  }
+  if !wrote {
+    return workspace_mutation_result_from_value({success: false, message: "native write failed"})
+  }
+  const line_count = len(content.split("\n"))
+  return workspace_mutation_result_from_value(
+    {
+      success: true,
+      message: if existed_before {
+        "Overwrote ${path}"
+      } else {
+        "Created ${path}"
+      },
+      changed_lines: line_count,
+      line_count: line_count,
+    },
+  )
+}
+
+/**
+ * Write text through the host when available, or native Harn filesystem APIs in standalone hosts.
+ */
+pub fn host_write_file(
+  harness: Harness,
+  path: string,
+  content: string,
+  overwrite: bool = false,
+  emit_marker: bool = true,
+) -> WorkspaceMutationResult {
+  if emit_marker {
+    const scope = host_user_write_scope(harness, path)
+    if !scope.success {
+      return scope
+    }
+  }
+  // Capture the created-vs-edited verdict BEFORE the write mutates the tree —
+  // the only moment existence is still knowable. Gated on `emit_marker` so infra
+  // writes are never mistaken for agent-created source.
+  const was_absent = emit_marker && !host_file_exists(harness, path)
+  const params: dict = {path: path, content: content, overwrite: overwrite}
+  const host_result = try {
+    harness.workspace.write_text(params)
+  } catch {
+    nil
+  }
+  const raw_result = if type_of(host_result) == "dict"
+    && (host_result?.success != nil
+      || host_result?.message) {
+    host_result
+  } else {
+    native_write_file_result(harness, path, content, overwrite)
+  }
+  const result = workspace_mutation_result_from_value(raw_result)
+  // Emit a uniform stdout marker for every successful USER-VISIBLE write
+  // so eval reporting (scripts/lib/run-eval/paths.harn::write_confirmation_count)
+  // counts every code path equally — edit({ action: "create", ... }), scaffold,
+  // ast-tools, index-edit reflections, etc. That counter anchors on the
+  // `host_write_receipt_text` shape; change both together.
+  //
+  // Internal infrastructure writes (agenda state, transcripts, run records,
+  // fixtures) pass `emit_marker: false` because the println otherwise leaks
+  // into the agent's user-visible message channel via the VM's stdout
+  // capture, surfacing as a fake "ness wrote N lines to X" assistant turn.
+  if result.success {
+    // Record user-visible agent edits as a surface-independent changed-paths
+    // fallback (the Rust TUI/headless surfaces never serve
+    // `session.changed_paths`). Gate on `emit_marker` so internal
+    // infrastructure writes don't masquerade as agent file edits.
+    if emit_marker {
+      host_record_session_edit(harness.agent, path)
+      // Register a NEW file so the verify-surface congruence check scopes its
+      // narrow compile to created files only. No-op for an overwrite/edit.
+      host_record_session_created(path, was_absent)
+    }
+    if emit_marker {
+      // `content` is the whole post-image, so its line count is the file's size.
+      const file_line_count = if result.line_count > 0 {
+        result.line_count
+      } else {
+        len(content.split("\n"))
+      }
+      host_emit_mutation_receipt(
+        pick(harness, ["stdio", "env"]),
+        host_write_receipt_text(path, file_line_count),
+      )
+    }
+    // The file's existence / content / parent listing just changed.
+    // Drop any cached entries so subsequent reads reflect reality.
+    host_fs_cache_invalidate(path)
+  }
+  return result
+}
+
+/** Delete a file from the workspace, invalidating caches on success. */
+pub fn host_delete_file(
+  harness: Harness,
+  path: string,
+  user_visible: bool = true,
+) -> WorkspaceMutationResult {
+  if user_visible {
+    const scope = host_user_delete_scope(harness, path)
+    if !scope.success {
+      return scope
+    }
+  }
+  const host_result = if user_visible {
+    try {
+      harness.workspace.delete({path: path})
+    } catch {
+      nil
+    }
+  } else {
+    nil
+  }
+  // Anchor the native delete to the project-root-relative absolute path so it
+  // hits the same on-disk file the read/write/exists paths agree on, not a
+  // phantom cwd-relative path that would leave the real file intact.
+  const delete_path = host_resolve_workspace_path(harness, path)
+  const raw_result = if type_of(host_result) == "dict"
+    && (host_result?.success != nil
+      || host_result?.message) {
+    host_result
+  } else {
+    const deleted = try {
+      harness.fs.delete(delete_path)
+      true
+    } catch {
+      false
+    }
+    if deleted {
+      workspace_mutation_result_from_value({success: true, message: "Deleted ${path}"})
+    } else {
+      workspace_mutation_result_from_value({success: false, message: "native delete failed"})
+    }
+  }
+  const result = workspace_mutation_result_from_value(raw_result)
+  if result.success {
+    if user_visible {
+      host_record_session_edit(harness.agent, path)
+      // A delete stays in the edited/changed projection but is no longer a live
+      // CREATED file: drop the created bit so a gone path is never narrow-checked.
+      _session_path_ledger_clear_created(path)
+    }
+    host_fs_cache_invalidate(path)
+    host_codeindex_reindex_file(harness.code_index, path)
+  }
+  return result
+}
+
+/**
+ * Why a path the existence probe answered "no" for could not be read, as a
+ * typed rejection whose category matches its wording.
+ *
+ * This lives beside `host_file_exists` because it is that function's own
+ * limitation: `harness.fs.exists` answers false both for a file that is missing
+ * and for one the read scope refused, and it has no third answer. Outside the
+ * workspace those two causes are indistinguishable here, so stating the absence
+ * is the one reply that is sometimes a lie — and it is the expensive one.
+ * Absence tells the model its premise was wrong, so it rewrites the plan around
+ * a file it was told is not there; a refusal tells it to stop and ask.
+ *
+ * Inside the workspace the plain wording is correct and is what comes back: the
+ * workspace is readable under every profile, so there a "no" does mean absent.
+ *
+ * An empty root routes to the cautious wording, which is the safe direction:
+ * without a root this code cannot claim any path is absent.
+ */
+pub fn host_unreadable_path_rejection(
+  fs: HarnessFs,
+  root: string,
+  absolute_path: string,
+  shown: string,
+) -> ToolHandlerRejection {
+  const base = trim(to_string(root ?? ""))
+  const target = trim(to_string(absolute_path ?? ""))
+  const anchored = if base.ends_with("/") {
+    base
+  } else {
+    base + "/"
+  }
+  const inside = base != "" && target != "" && (target == base || target.starts_with(anchored))
+  if inside {
+    const parts = shown.split("/")
+    const name = parts[len(parts) - 1] ?? ""
+    // The requested basename is a literal, never a caller-controlled glob.
+    // Refusals outside the workspace must never disclose paths there.
+    if name != "" && !name.contains("*") && !name.contains("?") && !name.contains("[")
+      && !name.contains("{")
+      && !name.contains("\\") {
+      const found = try {
+        fs.glob("**/${name}", {base: base})
+      }
+      if is_ok(found) {
+        let hints = []
+        for path in unwrap(found) {
+          const is_file = try {
+            fs.stat(path).is_file
+          }
+          if len(hints) < 5 && is_ok(is_file) && unwrap(is_file) {
+            hints = hints + [to_string(path).replace(anchored, "")]
+          }
+        }
+        if len(hints) > 0 {
+          return tool_handler_rejection(
+            "Error: ${shown} does not exist. Did you mean: ${hints.join(", ")}?",
+          )
+        }
+      }
+    }
+    return tool_handler_rejection("Error: ${shown} does not exist.")
+  }
+  return tool_handler_rejection(
+    "Error: ${shown} is outside the workspace and could not be read. This is NOT a"
+      + " statement that the file is absent: under a confining sandbox profile the existence"
+      + " check answers the same way for a path that is refused and for one that is missing, so"
+      + " this tool cannot tell which happened. If the agent is meant to read it, re-run with"
+      + " `--sandbox-profile unrestricted`, which grants the operator's own reach and makes a"
+      + " real absence reportable as one.",
+    "permission_denied",
+  )
+}
+
+/** Check whether a file exists in the workspace, with caching. */
+pub fn host_file_exists(harness: Harness, path: string) -> bool {
+  const hit = _fs_exists_cache[path]
+  if hit != nil {
+    _fs_exists_hits = _fs_exists_hits + 1
+    return hit?.v ?? false
+  }
+  _fs_exists_misses = _fs_exists_misses + 1
+  if len(_fs_exists_miss_sample) < 50 {
+    _fs_exists_miss_sample = _fs_exists_miss_sample + [path]
+  }
+  const value = harness.fs.exists(host_resolve_workspace_path(harness, path))
+  _fs_exists_cache = _fs_exists_cache + {[path]: {v: value}}
+  return value
+}
+
+/**
+ * Check whether a file exists in the workspace, anchoring to the project root.
+ *
+ * Uncached sibling of `host_file_exists` for existence GATES that must reflect
+ * live on-disk reality (e.g. the AST symbol_replace/remove/extract gate), not a
+ * memoized snapshot. `harness.fs.exists` resolves a RELATIVE path against the VM
+ * cwd, which is not guaranteed to equal the project root. Resolve the same
+ * project path as `host_read_text` before probing the live filesystem.
+ */
+pub fn host_workspace_file_exists(harness: Harness, path: string) -> bool {
+  guard path else {
+    return false
+  }
+  return harness.fs.exists(host_resolve_workspace_path(harness, path))
+}
+
+/**
+ * Get the project root path from the workspace.
+ *
+ * Memoized for the lifetime of this Harn server because `workspace.project_root`
+ * is fixed per ACP session — the host binds CWD on `session/new` and any
+ * project switch spins up a fresh Harn process. Tests that project a different
+ * root must call `host_project_root_reset_cache()`
+ * between scenarios (the existing `with_mocks` blocks already wrap setup so
+ * adding the reset there is enough).
+ */
+pub fn host_project_root(harness: Harness) -> string {
+  const hit = _project_root_cache?.v
+  if hit != nil {
+    return hit
+  }
+  const raw: unknown = harness.workspace.project_root({})
+  guard raw == nil || type_of(raw) == "string" else {
+    throw "workspace.project_root returned a non-string path"
+  }
+  const value = to_string(raw ?? "")
+  if host_project_root_is_declared(pick(harness, ["env", "runtime"])) {
+    _project_root_cache = {v: value}
+  }
+  return value
+}
+
+/**
+ * Other spellings of the project root, such as its link-resolved path
+ * (/private/tmp/x for /tmp/x). git and the process cwd report the resolved one
+ * and Harn has no realpath, so the host declares them. A host that cannot
+ * answer declares none, which leaves such paths outside the workspace.
+ *
+ * Read once at the entry boundary and memoized like the root itself: Harn
+ * refuses a raw host call inside a tool handler, and the run tool builds its
+ * command policy there.
+ */
+pub fn host_project_root_aliases() -> list<string> {
+  const hit = _project_root_aliases_cache?.v
+  if hit != nil {
+    return hit
+  }
+  const raw = try {
+    host_call("workspace.project_root_aliases", {})
+  }
+  guard is_ok(raw) && type_of(unwrap(raw)) == "list" else {
+    return []
+  }
+  const aliases = unwrap(raw).filter({ alias -> type_of(alias) == "string" && alias != "" })
+    .to_list()
+  _project_root_aliases_cache = {v: aliases}
+  return aliases
+}
+
+/**
+ * Invalidate the memoized project root. Tests that swap the workspace
+ *  host capability between scenarios need this; production callers don't.
+ */
+pub fn host_project_root_reset_cache() -> nil {
+  _project_root_cache = {}
+  _project_root_aliases_cache = {}
+}
+
+/** List directory entries and return just the names. */
+pub fn host_list_dir(harness: Harness, path: string) -> list<string> {
+  const entries = host_list_entries(harness, path)
+  let names: list<string> = []
+  for entry in entries {
+    const name = entry.name
+    if name {
+      names = names + [name]
+    }
+  }
+  return names
+}
+
+/**
+ * List directory entries with full metadata, with caching.
+ * Return true when `path` exists and is a directory (via a single stat).
+ */
+pub fn host_is_dir(harness: Harness, path: string) -> bool {
+  const meta = try {
+    harness.fs.stat(host_resolve_workspace_path(harness, path ? path : "."))
+  } catch {
+    {}
+  }
+  return meta?.is_dir ?? false
+}
+
+/** List normalized directory entries, with caching. */
+pub fn host_list_entries(harness: Harness, path: string) -> list<WorkspaceDirectoryEntry> {
+  const hit = _fs_list_cache[path]
+  if hit != nil {
+    const cached = hit?.v
+    if type_of(cached) == "list" {
+      let entries: list<WorkspaceDirectoryEntry> = []
+      for raw in cached {
+        const entry = workspace_directory_entry_from_value(raw)
+        guard entry else {
+          return []
+        }
+        entries = entries + [entry]
+      }
+      return entries
+    }
+    return []
+  }
+  // C1 native path: list_dir + stat execute in Rust with no round-trip.
+  // Callers expect the established {name, path, is_dir} workspace.list envelope.
+  //
+  // The VM working directory can be a different, nonempty tree. Resolve once
+  // against the selected project before listing and statting its entries.
+  const list_root = host_resolve_workspace_path(harness, path ? path : ".")
+  const names = try {
+    harness.fs.list_dir(list_root) ?? []
+  } catch {
+    []
+  }
+  let value: list<WorkspaceDirectoryEntry> = []
+  for raw_name in names {
+    const name = to_string(raw_name).trim()
+    if name == "" {
+      return []
+    }
+    // Preserve the caller's path shape for metadata keys and display while
+    // resolving the filesystem stat against the same selected directory.
+    const entry_path = if !path || path == "." {
+      name
+    } else {
+      path + "/" + name
+    }
+    const stat_path = if !list_root || list_root == "." {
+      name
+    } else {
+      list_root + "/" + name
+    }
+    const meta = try {
+      harness.fs.stat(stat_path)
+    } catch {
+      {}
+    }
+    value = value
+      + [WorkspaceDirectoryEntry {name: name, path: entry_path, is_dir: meta?.is_dir == true}]
+  }
+  const cached_value = value.map({ entry -> pick(entry, ["name", "path", "is_dir"]) })
+  _fs_list_cache = _fs_list_cache + {[path]: {v: cached_value}}
+  return value
+}

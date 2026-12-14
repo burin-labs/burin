@@ -1,0 +1,810 @@
+import { fold_jsonl } from "std/jsonl"
+/**
+ * Attribute every context fragment served to a model in one eval run.
+ *
+ * WHAT THIS ANSWERS. `scripts/eval-cache-stats.harn` owns the economic cache
+ * signal (provider-reported read/write tokens) and coarse prefix churn for one
+ * run. It answers "did the prefix move". It cannot answer "who put those bytes
+ * there", because it reads only whole-array hashes and per-segment token
+ * totals. This script owns the second question: for each fragment served, which
+ * emitter produced it, how many bytes it cost, and whether the model had
+ * already seen those exact bytes.
+ *
+ * THREE INDEPENDENT PROVENANCE SOURCES, all already in the run artifacts:
+ *
+ *   1. `context_manifest.manifest.segments[]` (llm_transcript.jsonl) — the
+ *      system slot, decomposed. Each segment carries `id`, `producer`,
+ *      `bucket` ("before"/"after" the dynamic body), `bytes`, `digest`, and the
+ *      `reason` it was included. Provenance bucket: `system_slot`.
+ *   2. `reminder_emitted` (events/topics/observability.agent_events.*.jsonl) —
+ *      every reminder injected into the transcript, with `tags`, `source`,
+ *      `authority`, `role_hint`, `ttl_turns`, and the rendered `body`. The tag
+ *      list is the emitter key: `tags[0]` names the owning family and `tags[1]`
+ *      the kind. A `body_sha256:` tag carries the body digest, which is what
+ *      makes repeat detection exact rather than length-based. Provenance
+ *      bucket: `reminder`.
+ *   3. `provider_call_request.served_context.message_lineage.messages[]`
+ *      (llm_transcript.jsonl) — the ordered message list actually sent, one row
+ *      per position with `role`, `semantic_kind`, and `message_content_hash`.
+ *      Diffing consecutive calls of the same (session, call role) position by
+ *      position is the only exact prefix-break measurement available, and it is
+ *      provider-independent. Provenance bucket: the message's `semantic_kind`.
+ *
+ * A ZERO HERE IS A BROKEN INSTRUMENT, NOT A WIN. Every one of those three
+ * sources is optional in older run layouts: runs recorded before message
+ * lineage shipped carry `served_context` without a `message_lineage`, and a run
+ * whose events directory was not preserved carries no reminders at all. The
+ * report therefore states, per run, how many fragments each source contributed,
+ * and `main` exits non-zero when the whole census attributed nothing. Read the
+ * `sources` block before reading any ratio.
+ *
+ * REPEAT is measured at the point of emission, not at the point of billing.
+ * A reminder that fires 37 times with one distinct body has a 97% repeat ratio,
+ * but a stable `dedupe_key` collapses those fires into a single served message,
+ * so the billed cost is one copy carried forward. Both numbers matter and they
+ * are different: `repeat_ratio` names wasted emitter work and churn risk, while
+ * `served_bytes` in the final-context table names what the model was actually
+ * charged for. Do not quote one as the other.
+ *
+ * Usage (the run must sit inside the workspace; the sandbox refuses reads
+ * outside `workspace_roots`):
+ *   harn run scripts/context-hygiene-census.harn -- \
+ *     --run .burin-evals/eval-go-feat-<id> [--run <other>] [--output census.json]
+ *
+ * `--run` takes the run PREFIX: the script reads `<prefix>-llm/llm_transcript.jsonl`
+ * and every `<prefix>-events/topics/observability.agent_events.*.jsonl`.
+ */
+import {
+  CONTEXT_FRAGMENT_EMITTER_TAG_PREFIX,
+  CONTEXT_FRAGMENT_REASON_TAG_PREFIX,
+  context_fragment_emitter_from_tags,
+} from "../Sources/BurinCore/Resources/pipelines/lib/context/fragment"
+
+const SCHEMA = "burin.context_hygiene.census.v1"
+
+/** Tag prefix Harn attaches to carry the reminder body digest. */
+const BODY_SHA_TAG_PREFIX = "body_sha256:"
+
+/** Emitter key used when a reminder carries no classifying tag. */
+const UNTAGGED_EMITTER = "(untagged)"
+
+/**
+ * Owning module for each reminder tag family, by `tags[0]`.
+ *
+ * This is the one hand-maintained projection in the census, and it exists only
+ * because `reminder_emitted` reports `source: "stdlib_provider" | "in_pipeline"`
+ * rather than the emitting module. Phase 3 of the context-assembly work moves
+ * this into the fragment record itself; until every emitter routes through that
+ * record, an unmapped family is reported as `?` rather than silently dropped,
+ * so a new emitter shows up as a gap instead of vanishing.
+ */
+const EMITTER_OWNERS: dict = {
+  burin_structural_working_set: "lib/runtime/structural-compaction.harn",
+  verification_state: "lib/runtime/verification-prompt.harn",
+  runtime_feedback: "std/agent/state",
+  burin_corrective: "lib/runtime/workflow/corrective-lifecycle.harn",
+  goal_recitation: "lib/runtime/goal-refinement.harn",
+}
+
+fn as_int(value: any) -> int {
+  return to_int(value) ?? 0
+}
+
+/** Parse `--flag value` pairs, collecting repeated `--run` into a list. */
+fn parse_args(args: list<string>) -> dict {
+  let runs: list<string> = []
+  let output = ""
+  let idx = 0
+  while idx < len(args) {
+    const flag = to_string(args[idx])
+    if flag == "--run" && idx + 1 < len(args) {
+      runs = runs + [to_string(args[idx + 1])]
+      idx = idx + 2
+    } else if flag == "--output" && idx + 1 < len(args) {
+      output = to_string(args[idx + 1])
+      idx = idx + 2
+    } else {
+      idx = idx + 1
+    }
+  }
+  return {runs: runs, output: output}
+}
+
+/** Byte length of a served message's content, flattened across content parts. */
+fn message_bytes(content: any) -> int {
+  if type_of(content) == "string" {
+    return len(to_string(content))
+  }
+  if type_of(content) == "list" {
+    let total = 0
+    for part in content {
+      total = total + len(to_string(part?.text ?? ""))
+    }
+    return total
+  }
+  return 0
+}
+
+/** The classifying tags of one reminder, with the body digest removed. */
+pub fn emitter_key(tags: any) -> string {
+  if type_of(tags) != "list" {
+    return UNTAGGED_EMITTER
+  }
+  let parts: list<string> = []
+  for tag in tags {
+    const text = to_string(tag)
+    // The digest and the provenance tags identify one FIRE, not the emitter.
+    // Leaving them in would split every emitter into one row per body and one
+    // row per reason, and the repeat ratio would collapse to zero for reasons
+    // that have nothing to do with repetition.
+    if !text.starts_with(BODY_SHA_TAG_PREFIX)
+      && !text.starts_with(CONTEXT_FRAGMENT_EMITTER_TAG_PREFIX)
+      && !text.starts_with(CONTEXT_FRAGMENT_REASON_TAG_PREFIX) {
+      parts = parts + [text]
+    }
+  }
+  if len(parts) == 0 {
+    return UNTAGGED_EMITTER
+  }
+  return join(parts, "+")
+}
+
+/** The `body_sha256:` tag of one reminder, or `""` when absent. */
+pub fn body_digest(tags: any) -> string {
+  if type_of(tags) == "list" {
+    for tag in tags {
+      const text = to_string(tag)
+      if text.starts_with(BODY_SHA_TAG_PREFIX) {
+        return text[len(BODY_SHA_TAG_PREFIX):]
+      }
+    }
+  }
+  return ""
+}
+
+/**
+ * Owning module for a reminder emitter key, or `"?"` when unmapped.
+ *
+ * Fallback only. `emitter_owner_from_tags` reads the module the fragment itself
+ * declared and is correct by construction; this table exists because runs
+ * preserved before `lib/context/fragment.harn` shipped carry no declaration.
+ */
+pub fn emitter_owner(key: string) -> string {
+  const family = to_string(key).split("+")[0]
+  return to_string(EMITTER_OWNERS[family] ?? "?")
+}
+
+/**
+ * Owning module for one reminder, preferring what the fragment declared.
+ *
+ * A fragment routed through `context_fragment_reminder` carries its own module
+ * path in an `emitter:` tag, so the census reads provenance rather than guessing
+ * it from a family name. When that tag is absent the family table answers, and
+ * when the family is also unknown the row reports `?`. That last case is how a
+ * removed emitter still firing in a preserved run stays visible instead of being
+ * attributed to whatever module happens to share its family.
+ */
+pub fn emitter_owner_from_tags(tags: any, key: string) -> string {
+  const declared = context_fragment_emitter_from_tags(tags)
+  if declared != "" {
+    return declared
+  }
+  return emitter_owner(key)
+}
+
+/**
+ * Classify one consecutive pair of served message lists into exactly one shape.
+ *
+ * A count that lumped these together would read "audited" while saying the
+ * opposite of the truth about two of the three, so the direction is pinned in
+ * one typed function with its own test rather than inline in the fold.
+ *
+ *   `monotone`           the previous list is a prefix of this one. Growth at
+ *                        the tail is the healthy shape and is not a break.
+ *   `prefix_break`       the lists agree for a while and then diverge at an
+ *                        interior position. Something was rewritten, dropped,
+ *                        or inserted behind the model's back. This is the only
+ *                        shape that defeats a warm prefix mid-run.
+ *   `fresh_conversation` position 0 already differs. This is a single-shot call
+ *                        (a judge or classifier scoring a new candidate), not a
+ *                        rewritten history. It has no conversation prefix to
+ *                        preserve; its cache lever is the shared static head,
+ *                        not message stability.
+ *
+ * `common` is returned alongside so the caller can name the position and the
+ * semantic kind that diverged.
+ */
+pub fn classify_prefix_pair(previous: list<string>, next: list<string>) -> dict {
+  let index = 0
+  let common = 0
+  const limit = min(len(previous), len(next))
+  while index < limit {
+    if previous[index] != next[index] {
+      break
+    }
+    common = common + 1
+    index = index + 1
+  }
+  if common == 0 {
+    return {shape: "fresh_conversation", common: 0}
+  }
+  if common < len(previous) {
+    return {shape: "prefix_break", common: common}
+  }
+  return {shape: "monotone", common: common}
+}
+
+/**
+ * Fold one `provider_call_request` into its (session, call role) lane.
+ *
+ * Extracted from `fold_transcript` because the prefix classification is the
+ * substantive part of the census and reads better on its own.
+ */
+fn fold_call_request(state: dict, record: any) -> dict {
+  const served = record?.served_context ?? {}
+  const role = to_string(served?.call_role ?? "?")
+  const session = to_string(record?.session_id ?? "?")
+  const key = "${session}::${role}"
+  const lineage = served?.message_lineage?.messages
+  let positions: list<string> = []
+  let kinds: list<string> = []
+  if type_of(lineage) == "list" {
+    for message in lineage {
+      positions = positions + [to_string(message?.message_content_hash ?? "")]
+      kinds = kinds + [to_string(message?.semantic_kind ?? "unknown")]
+    }
+  }
+  const prior = state.calls[key]
+    ?? {
+      session_id: session,
+      call_role: role,
+      calls: 0,
+      lineage_calls: 0,
+      system_hashes: [],
+      schema_hashes: [],
+      last_positions: [],
+      last_kinds: [],
+      pairs: 0,
+      prefix_breaks: 0,
+      fresh_conversations: 0,
+      break_positions: [],
+      schema_counts: [],
+    }
+  const system_hash = to_string(served?.system_prompt_content_hash ?? "")
+  const schema_hash = to_string(served?.tool_schemas_content_hash ?? "")
+  const schema_count = to_string(as_int(served?.tool_schema_count))
+  let breaks = prior.prefix_breaks
+  let fresh = prior.fresh_conversations
+  let pairs = prior.pairs
+  let break_positions = prior.break_positions
+  // Only comparable when both calls carry message lineage; older run layouts
+  // record `served_context` without it, and those lanes are reported as
+  // unmeasurable rather than counted as clean.
+  if len(positions) > 0 && len(prior.last_positions) > 0 {
+    pairs = pairs + 1
+    const verdict = classify_prefix_pair(prior.last_positions, positions)
+    const common = verdict.common
+    if verdict.shape == "fresh_conversation" {
+      fresh = fresh + 1
+    } else if verdict.shape == "prefix_break" {
+      breaks = breaks + 1
+      const culprit = if common < len(prior.last_kinds) {
+        prior.last_kinds[common]
+      } else {
+        "unknown"
+      }
+      break_positions = break_positions + ["${to_string(common)}:${culprit}"]
+    }
+  }
+  return state
+    + {
+      calls: state.calls
+        + {
+          [key]: prior
+            + {
+              calls: prior.calls + 1,
+              lineage_calls: prior.lineage_calls
+                + if len(positions) > 0 {
+                  1
+                } else {
+                  0
+                },
+              system_hashes: if system_hash != ""
+                && !prior.system_hashes.contains(system_hash) {
+                prior.system_hashes + [system_hash]
+              } else {
+                prior.system_hashes
+              },
+              schema_hashes: if schema_hash != ""
+                && !prior.schema_hashes.contains(schema_hash) {
+                prior.schema_hashes + [schema_hash]
+              } else {
+                prior.schema_hashes
+              },
+              last_positions: if len(positions) > 0 {
+                positions
+              } else {
+                prior.last_positions
+              },
+              last_kinds: if len(kinds) > 0 {
+                kinds
+              } else {
+                prior.last_kinds
+              },
+              pairs: pairs,
+              prefix_breaks: breaks,
+              fresh_conversations: fresh,
+              break_positions: break_positions,
+              schema_counts: if !prior.schema_counts.contains(schema_count) {
+                prior.schema_counts + [schema_count]
+              } else {
+                prior.schema_counts
+              },
+            },
+        },
+    }
+}
+
+/** Fold one `llm_transcript.jsonl` record into the transcript state. */
+fn fold_transcript(state: dict, record: any) -> dict {
+  const kind = to_string(record?.type ?? "")
+  if kind == "served_message" {
+    const hash = to_string(record?.content_hash ?? "")
+    if hash == "" {
+      return state
+    }
+    return state
+      + {
+        served: state.served
+          + {[hash]: message_bytes(record?.message?.content)},
+      }
+  }
+  if kind == "context_manifest" {
+    const role = to_string(record?.manifest?.call_role ?? "?")
+    let segments = state.segments
+    for segment in record?.manifest?.segments ?? [] {
+      const id = "${role}::${to_string(segment?.id ?? "?")}"
+      const prior = segments[id]
+        ?? {
+          call_role: role,
+          id: to_string(segment?.id ?? "?"),
+          producer: to_string(segment?.producer ?? "?"),
+          bucket: to_string(segment?.bucket ?? "?"),
+          reason: to_string(segment?.reason ?? "?"),
+          bytes: 0,
+          emissions: 0,
+          digests: [],
+        }
+      const digest = to_string(segment?.digest ?? "")
+      const digests = if digest != "" && !prior.digests.contains(digest) {
+        prior.digests + [digest]
+      } else {
+        prior.digests
+      }
+      segments = segments
+        + {
+          [id]: prior
+            + {bytes: as_int(segment?.bytes), emissions: prior.emissions + 1, digests: digests},
+        }
+    }
+    return state + {segments: segments}
+  }
+  if kind == "provider_call_request" {
+    return fold_call_request(state, record)
+  }
+  if kind == "provider_call_response" {
+    return state
+      + {
+        tokens: state.tokens
+          + {
+            input: as_int(state.tokens.input) + as_int(record?.input_tokens),
+            output: as_int(state.tokens.output) + as_int(record?.output_tokens),
+            cache_read: as_int(state.tokens.cache_read)
+              + as_int(record?.cache_read_tokens),
+            cache_write: as_int(state.tokens.cache_write)
+              + as_int(record?.cache_write_tokens),
+          },
+      }
+  }
+  return state
+}
+
+/** Fold one observability event into the reminder state. */
+fn fold_events(state: dict, record: any) -> dict {
+  if to_string(record?.event?.kind ?? "") != "reminder_emitted" {
+    return state
+  }
+  const payload = record?.event?.payload?.event ?? {}
+  const key = emitter_key(payload?.tags)
+  const digest = body_digest(payload?.tags)
+  const bytes = len(to_string(payload?.body ?? ""))
+  const prior = state.reminders[key]
+    ?? {
+      emitter: key,
+      owner: emitter_owner_from_tags(payload?.tags, key),
+      fires: 0,
+      bytes: 0,
+      digests: [],
+      ttls: [],
+      authority: "",
+      role_hint: "",
+      rendered_role: "",
+      source: "",
+    }
+  // A run whose reminders carry no body digest would collapse every fire into
+  // one "distinct" body and read as 100% repeat. Fall back to the byte length,
+  // which over-counts distinct bodies and so under-states repeat: the safe
+  // direction for a claim that repetition is high.
+  const identity = if digest != "" {
+    digest
+  } else {
+    "len:${to_string(bytes)}"
+  }
+  const ttl = to_string(payload?.ttl_turns ?? "none")
+  return state
+    + {
+      digest_backed: state.digest_backed
+        + if digest != "" {
+          1
+        } else {
+          0
+        },
+      reminders: state.reminders
+        + {
+          [key]: prior
+            + {
+              fires: prior.fires + 1,
+              bytes: prior.bytes + bytes,
+              digests: if !prior.digests.contains(identity) {
+                prior.digests + [identity]
+              } else {
+                prior.digests
+              },
+              ttls: if !prior.ttls.contains(ttl) {
+                prior.ttls + [ttl]
+              } else {
+                prior.ttls
+              },
+              authority: to_string(payload?.authority ?? ""),
+              role_hint: to_string(payload?.role_hint ?? ""),
+              rendered_role: to_string(payload?.rendered_role ?? ""),
+              source: to_string(payload?.source ?? ""),
+            },
+        },
+    }
+}
+
+/** Census one run prefix. */
+fn census_run(fs: HarnessFs, prefix: string) -> dict {
+  const transcript = "${prefix}-llm/llm_transcript.jsonl"
+  let state = {
+    served: {},
+    segments: {},
+    calls: {},
+    tokens: {input: 0, output: 0, cache_read: 0, cache_write: 0},
+  }
+  let notes: list<string> = []
+  if fs.exists(transcript) {
+    state = fold_jsonl(fs.read_text(transcript), state, fold_transcript)
+  } else {
+    notes = notes + ["no llm transcript at ${transcript}"]
+  }
+  let events = {reminders: {}, digest_backed: 0}
+  const events_dir = "${prefix}-events/topics"
+  if fs.exists(events_dir) {
+    for name in fs.list_dir(events_dir) ?? [] {
+      const file = to_string(name)
+      if file.starts_with("observability.agent_events.") && file.ends_with(".jsonl") {
+        events = fold_jsonl(fs.read_text("${events_dir}/${file}"), events, fold_events)
+      }
+    }
+  } else {
+    notes = notes + ["no events directory at ${events_dir}"]
+  }
+  // Final served context per actor session, attributed by semantic kind.
+  let final_context: list = []
+  for key in state.calls.keys() {
+    const call = state.calls[key]
+    if call.call_role != "agent.main" || len(call.last_positions) == 0 {
+      continue
+    }
+    let by_kind: dict = {}
+    let index = 0
+    while index < len(call.last_positions) {
+      const hash = call.last_positions[index]
+      const semantic = if index < len(call.last_kinds) {
+        call.last_kinds[index]
+      } else {
+        "unknown"
+      }
+      const prior = by_kind[semantic] ?? {messages: 0, bytes: 0, hashes: []}
+      by_kind = by_kind
+        + {
+          [semantic]: {
+            messages: prior.messages + 1,
+            bytes: prior.bytes + as_int(state.served[hash]),
+            hashes: if !prior.hashes.contains(hash) {
+              prior.hashes + [hash]
+            } else {
+              prior.hashes
+            },
+          },
+        }
+      index = index + 1
+    }
+    let rows: list = []
+    let total = 0
+    for semantic in by_kind.keys() {
+      const entry = by_kind[semantic]
+      let distinct_bytes = 0
+      for hash in entry.hashes {
+        distinct_bytes = distinct_bytes + as_int(state.served[hash])
+      }
+      total = total + entry.bytes
+      rows = rows
+        + [
+          {
+            semantic_kind: semantic,
+            messages: entry.messages,
+            distinct: len(entry.hashes),
+            bytes: entry.bytes,
+            repeat_bytes: entry.bytes - distinct_bytes,
+          },
+        ]
+    }
+    final_context = final_context
+      + [
+        {
+          session_id: call.session_id,
+          messages: len(call.last_positions),
+          bytes: total,
+          by_semantic_kind: rows,
+        },
+      ]
+  }
+  let reminder_rows: list = []
+  let reminder_fires = 0
+  let reminder_bytes = 0
+  for key in events.reminders.keys() {
+    const entry = events.reminders[key]
+    reminder_fires = reminder_fires + entry.fires
+    reminder_bytes = reminder_bytes + entry.bytes
+    reminder_rows = reminder_rows
+      + [
+        entry
+          + {
+            distinct_bodies: len(entry.digests),
+            repeat_ratio: if entry.fires > 0 {
+              to_float(entry.fires - len(entry.digests)) / to_float(entry.fires)
+            } else {
+              0.0
+            },
+            digests: [],
+          },
+      ]
+  }
+  let segment_rows: list = []
+  for id in state.segments.keys() {
+    const segment = state.segments[id]
+    segment_rows = segment_rows
+      + [segment + {distinct_digests: len(segment.digests), digests: []}]
+  }
+  let call_rows: list = []
+  for key in state.calls.keys() {
+    const call = state.calls[key]
+    call_rows = call_rows
+      + [
+        {
+          session_id: call.session_id,
+          call_role: call.call_role,
+          calls: call.calls,
+          lineage_calls: call.lineage_calls,
+          comparable_pairs: call.pairs,
+          prefix_breaks: call.prefix_breaks,
+          fresh_conversations: call.fresh_conversations,
+          monotone_pairs: call.pairs - call.prefix_breaks - call.fresh_conversations,
+          break_positions: call.break_positions,
+          distinct_system_prompt_hashes: len(call.system_hashes),
+          distinct_tool_schema_hashes: len(call.schema_hashes),
+          distinct_tool_schema_counts: len(call.schema_counts),
+          tool_schema_counts: call.schema_counts,
+        },
+      ]
+    // A tool list that changes shape mid-session invalidates the whole cached
+    // head, tools first, on the turn where history is longest. Name the lane.
+    if len(call.schema_counts) > 1 {
+      notes = notes
+        + [
+          "${call.session_id}/${call.call_role}: tool schema count changes mid-session (${join(call.schema_counts, " -> ")}); the cached head is rebuilt at that call",
+        ]
+    }
+    if call.calls > 1 && call.pairs == 0 {
+      notes = notes
+        + [
+          "${call.session_id}/${call.call_role}: ${to_string(call.calls)} calls carry no message lineage; prefix breaks unmeasurable here",
+        ]
+    }
+  }
+  return {
+    run: prefix,
+    notes: notes,
+    sources: {
+      system_slot_segments: len(segment_rows),
+      reminder_emitters: len(reminder_rows),
+      reminder_fires: reminder_fires,
+      reminder_digest_backed_fires: events.digest_backed,
+      served_messages: len(state.served.keys()),
+      provider_calls: len(call_rows),
+    },
+    tokens: state.tokens,
+    reminders: reminder_rows,
+    reminder_totals: {fires: reminder_fires, bytes: reminder_bytes},
+    system_slot: segment_rows,
+    call_roles: call_rows,
+    final_context: final_context,
+  }
+}
+
+fn pct(numerator: int, denominator: int) -> string {
+  if denominator == 0 {
+    return "n/a"
+  }
+  return "${to_string(round(to_float(numerator) * 1000.0 / to_float(denominator)) / 10.0)}%"
+}
+
+fn print_run(stdio: HarnessStdio, report: dict) {
+  stdio.println("")
+  stdio.println("== ${report.run}")
+  const sources = report.sources
+  stdio.println(
+    "   sources: system-slot segments=${to_string(sources.system_slot_segments)}"
+      + " reminder fires=${to_string(sources.reminder_fires)}"
+      + " (digest-backed ${to_string(sources.reminder_digest_backed_fires)})"
+      + " served messages=${to_string(sources.served_messages)}"
+      + " provider calls=${to_string(sources.provider_calls)}",
+  )
+  const tokens = report.tokens
+  stdio.println(
+    "   tokens: input=${to_string(tokens.input)} output=${to_string(tokens.output)}"
+      + " cache_read=${to_string(tokens.cache_read)} cache_write=${to_string(tokens.cache_write)}"
+      + " read_share=${pct(tokens.cache_read, tokens.cache_read + tokens.cache_write)}",
+  )
+  for note in report.notes {
+    stdio.println("   NOTE ${note}")
+  }
+  stdio.println("")
+  stdio.println(
+    "   call role | session | calls | pairs | monotone | prefix breaks | fresh | sys hashes | tool hashes",
+  )
+  for row in report.call_roles {
+    stdio.println(
+      "   ${row.call_role} | ${row.session_id[0:8]} | ${to_string(row.calls)}"
+        + " | ${to_string(row.comparable_pairs)} | ${to_string(row.monotone_pairs)}"
+        + " | ${to_string(row.prefix_breaks)} | ${to_string(row.fresh_conversations)}"
+        + " | ${to_string(row.distinct_system_prompt_hashes)}"
+        + " | ${to_string(row.distinct_tool_schema_hashes)}",
+    )
+  }
+  stdio.println("")
+  stdio.println(
+    "   system slot segment | call role | bucket | bytes | emissions | distinct digests",
+  )
+  for row in report.system_slot {
+    stdio.println(
+      "   ${row.id} | ${row.call_role} | ${row.bucket} | ${to_string(row.bytes)}"
+        + " | ${to_string(row.emissions)} | ${to_string(row.distinct_digests)}",
+    )
+  }
+  stdio.println("")
+  stdio.println("   reminder emitter | owner | fires | distinct | repeat | bytes | ttl | authority")
+  for row in report.reminders {
+    stdio.println(
+      "   ${row.emitter} | ${row.owner} | ${to_string(row.fires)}"
+        + " | ${to_string(row.distinct_bodies)}"
+        + " | ${pct(row.fires - row.distinct_bodies, row.fires)}"
+        + " | ${to_string(row.bytes)} | ${join(row.ttls, ",")} | ${row.authority}",
+    )
+  }
+  for entry in report.final_context {
+    stdio.println("")
+    stdio.println(
+      "   final actor context ${entry.session_id[0:8]}:"
+        + " ${to_string(entry.messages)} messages, ${to_string(entry.bytes)} B",
+    )
+    stdio.println("   semantic kind | messages | distinct | bytes | share | repeat bytes")
+    for row in entry.by_semantic_kind {
+      stdio.println(
+        "   ${row.semantic_kind} | ${to_string(row.messages)} | ${to_string(row.distinct)}"
+          + " | ${to_string(row.bytes)} | ${pct(row.bytes, entry.bytes)}"
+          + " | ${to_string(row.repeat_bytes)}",
+      )
+    }
+  }
+}
+
+fn main(harness: Harness) {
+  const out = harness.stdio
+  const args = parse_args(argv)
+  guard len(args.runs) > 0 else {
+    throw "usage: harn run scripts/context-hygiene-census.harn -- --run <run-prefix> [--run ...] [--output <file>]"
+  }
+  let reports: list = []
+  let rollup: dict = {}
+  let total_fires = 0
+  let total_bytes = 0
+  let total_pairs = 0
+  let total_breaks = 0
+  let total_fresh = 0
+  for prefix in args.runs {
+    const report = census_run(harness.fs, prefix)
+    reports = reports + [report]
+    print_run(out, report)
+    for row in report.reminders {
+      const prior = rollup[row.emitter]
+        ?? {emitter: row.emitter, owner: row.owner, fires: 0, distinct_bodies: 0, bytes: 0}
+      rollup = rollup
+        + {
+          [row.emitter]: prior
+            + {
+              fires: prior.fires + row.fires,
+              distinct_bodies: prior.distinct_bodies + row.distinct_bodies,
+              bytes: prior.bytes + row.bytes,
+            },
+        }
+      total_fires = total_fires + row.fires
+      total_bytes = total_bytes + row.bytes
+    }
+    for row in report.call_roles {
+      total_pairs = total_pairs + row.comparable_pairs
+      total_breaks = total_breaks + row.prefix_breaks
+      total_fresh = total_fresh + row.fresh_conversations
+    }
+  }
+  out.println("")
+  out.println("== rollup across ${to_string(len(reports))} run(s)")
+  out.println("   emitter | owner | fires | distinct | repeat | bytes")
+  for key in rollup.keys() {
+    const row = rollup[key]
+    out.println(
+      "   ${row.emitter} | ${row.owner} | ${to_string(row.fires)}"
+        + " | ${to_string(row.distinct_bodies)}"
+        + " | ${pct(row.fires - row.distinct_bodies, row.fires)} | ${to_string(row.bytes)}",
+    )
+  }
+  out.println(
+    "   TOTAL reminder fires=${to_string(total_fires)} bytes=${to_string(total_bytes)}"
+      + " | prefix pairs=${to_string(total_pairs)}"
+      + " monotone=${to_string(total_pairs - total_breaks - total_fresh)}"
+      + " breaks=${to_string(total_breaks)} fresh=${to_string(total_fresh)}",
+  )
+  const document = {
+    schema: SCHEMA,
+    runs: reports,
+    rollup: {
+      emitters: rollup.keys().map({ key -> return rollup[key] }),
+      reminder_fires: total_fires,
+      reminder_bytes: total_bytes,
+      comparable_pairs: total_pairs,
+      prefix_breaks: total_breaks,
+      fresh_conversations: total_fresh,
+      monotone_pairs: total_pairs - total_breaks - total_fresh,
+    },
+  }
+  if args.output != "" {
+    harness.fs.write_text(args.output, json_stringify(document))
+    out.println("")
+    out.println("census -> ${args.output}")
+  }
+  // Absence must not read as success. A census that attributed no fragment at
+  // all measured nothing; report that as a failure rather than a clean run.
+  let attributed = 0
+  for report in reports {
+    attributed = attributed
+      + report.sources.system_slot_segments
+      + report.sources.reminder_fires
+      + report.sources.provider_calls
+  }
+  guard attributed > 0 else {
+    throw "census attributed zero fragments across ${to_string(len(reports))} run(s); the inputs are missing or the artifact layout changed"
+  }
+}

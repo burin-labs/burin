@@ -1,0 +1,69 @@
+import { agent_emit_event } from "std/agent/state"
+
+const VERIFICATION_MECHANISM_RECEIPT_SCHEMA: string = "burin.verification_mechanism_receipt.v1"
+
+type VerificationMechanismReceiptExtra = {command?: string, detail?: string, path?: string, ...rest}
+
+pub fn verification_mechanism_receipt_schema() -> string {
+  return VERIFICATION_MECHANISM_RECEIPT_SCHEMA
+}
+
+pub fn emit_verification_mechanism_receipt(
+  agent: HarnessAgent,
+  session_id: string,
+  kind: string,
+  status: string,
+  extra: VerificationMechanismReceiptExtra = {},
+) -> nil {
+  const sid = to_string(session_id ?? "").trim()
+  const receipt_kind = to_string(kind ?? "").trim()
+  const receipt_status = to_string(status ?? "").trim()
+  guard sid && receipt_kind && receipt_status else {
+    return nil
+  }
+  const _ = try {
+    agent_emit_event(
+      agent,
+      sid,
+      "typed_checkpoint",
+      {
+        schema: VERIFICATION_MECHANISM_RECEIPT_SCHEMA,
+        receipt_kind: receipt_kind,
+        kind: receipt_kind,
+        status: receipt_status,
+        session_id: sid,
+      }
+        + extra,
+    )
+  }
+  return nil
+}
+
+/**
+ * Emit a verification-mechanism receipt AT MOST ONCE per `(session, kind, status)`.
+ * The liveness oracle only asks "did this armed mechanism reach its opportunity /
+ * did it fire at all", so a single receipt per outcome proves it without flooding
+ * the event stream on a mechanism that acts every turn. A blank session/kind/status
+ * is a no-op (the underlying emitter guards it too).
+ */
+pub fn emit_verification_mechanism_receipt_once(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  kind: string,
+  status: string,
+  extra: VerificationMechanismReceiptExtra = {},
+) -> nil {
+  const sid = to_string(session_id ?? "").trim()
+  const receipt_kind = to_string(kind ?? "").trim()
+  const receipt_status = to_string(status ?? "").trim()
+  guard sid && receipt_kind && receipt_status else {
+    return nil
+  }
+  const dedup_key = "burin.vmr_once.${sid}.${receipt_kind}.${receipt_status}"
+  if harness.runtime.store_get(dedup_key) ?? false {
+    return nil
+  }
+  harness.runtime.store_set(dedup_key, true)
+  emit_verification_mechanism_receipt(harness.agent, sid, receipt_kind, receipt_status, extra)
+  return nil
+}

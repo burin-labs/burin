@@ -1,0 +1,34 @@
+import { is_test_file_path, matches_test_pattern } from "../../pipelines/lib/lang/runtime"
+
+pipeline test_catalog_filename_patterns_require_a_boundary(harness: Harness) {
+  assert(matches_test_pattern("test_math.py", "test_"), "catalog prefix remains valid")
+  assert(matches_test_pattern("math_test.py", "_test.py"), "catalog suffix remains valid")
+  assert(
+    matches_test_pattern("MathTests.swift", "Tests.swift"),
+    "language-specific suffix remains valid",
+  )
+  assert(
+    !matches_test_pattern("contest_helper.py", "test_"),
+    "an embedded fragment cannot identify a test file",
+  )
+  assert(
+    !is_test_file_path(harness, "src/contest_helper.py"),
+    "the shared path classifier must also refuse the helper",
+  )
+}
+
+pipeline test_is_test_file_path_requires_delimiter_after_test(harness: Harness) {
+  assert(is_test_file_path(harness, "tests/test_foo.py"), "test_ prefix is a test file")
+  assert(is_test_file_path(harness, "pkg/foo_test.go"), "_test suffix is a test file")
+  assert(is_test_file_path(harness, "web/foo.test.ts"), "*.test.ts is a test file")
+  assert(is_test_file_path(harness, "test/test-thing.rb"), "test- prefix is a test file")
+  assert(is_test_file_path(harness, "src/test"), "a file named exactly test is a test file")
+  assert(
+    !is_test_file_path(harness, "pkg/testutils.go"),
+    "testutils.go is production code, not a test file",
+  )
+  assert(
+    !is_test_file_path(harness, "web/testimonials.ts"),
+    "testimonials.ts is production code, not a test file",
+  )
+}

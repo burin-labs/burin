@@ -1,0 +1,135 @@
+[
+  {
+    "task_type": "py-smoke",
+    "lane": "grounded_patch",
+    "max_turns": 4,
+    "max_discovery_steps": 3,
+    "allows_repair": false,
+    "read_only": false,
+    "expected_stages": ["implement", "verify"],
+    "description": "intake → evidence → context (≤ 3k tok) → read OR edit on turn 1 → verify → done. ≤ 4 turns."
+  },
+  {
+    "task_type": "py-test",
+    "lane": "grounded_patch",
+    "max_turns": 6,
+    "max_discovery_steps": 3,
+    "allows_repair": true,
+    "read_only": false,
+    "expected_stages": ["implement", "verify"],
+    "description": "same as py-smoke but allows 1 repair cycle."
+  },
+  {
+    "task_type": "py-comment",
+    "lane": "grounded_patch",
+    "max_turns": 2,
+    "max_discovery_steps": 0,
+    "allows_repair": false,
+    "read_only": false,
+    "read_only_edit": true,
+    "no_run": true,
+    "expected_stages": ["implement"],
+    "description": "evidence → edit-only → done. No run(), no repair."
+  },
+  {
+    "task_type": "go-comment",
+    "lane": "grounded_patch",
+    "max_turns": 2,
+    "max_discovery_steps": 0,
+    "allows_repair": false,
+    "read_only": false,
+    "read_only_edit": true,
+    "no_run": true,
+    "expected_stages": ["implement"],
+    "description": "explicit-file comment edit → done. No run(), no repair."
+  },
+  {
+    "task_type": "rust-comment",
+    "lane": "grounded_patch",
+    "max_turns": 2,
+    "max_discovery_steps": 0,
+    "allows_repair": false,
+    "read_only": false,
+    "read_only_edit": true,
+    "no_run": true,
+    "expected_stages": ["implement"],
+    "description": "explicit-file comment edit → done. No run(), no repair."
+  },
+  {
+    "task_type": "swift-comment",
+    "lane": "grounded_patch",
+    "max_turns": 2,
+    "max_discovery_steps": 0,
+    "allows_repair": false,
+    "read_only": false,
+    "read_only_edit": true,
+    "no_run": true,
+    "expected_stages": ["implement"],
+    "description": "explicit-file comment edit → done. No run(), no repair."
+  },
+  {
+    "task_type": "ts-comment",
+    "lane": "grounded_patch",
+    "max_turns": 2,
+    "max_discovery_steps": 0,
+    "allows_repair": false,
+    "read_only": false,
+    "read_only_edit": true,
+    "no_run": true,
+    "expected_stages": ["implement"],
+    "description": "explicit-file comment edit → done. No run(), no repair."
+  },
+  {
+    "task_type": "go-test-create-first",
+    "lane": "grounded_create",
+    "max_turns": 5,
+    "max_discovery_steps": 3,
+    "allows_repair": true,
+    "read_only": false,
+    "expected_stages": ["implement", "verify"],
+    "description": "intake → scaffold → edit → run → done. ≤ 5 turns."
+  },
+  {
+    "task_type": "rust-refactor-edit-then-run",
+    "lane": "grounded_patch",
+    "max_turns": 5,
+    "max_discovery_steps": 3,
+    "allows_repair": true,
+    "read_only": false,
+    "multi_file": true,
+    "expected_stages": ["implement", "verify"],
+    "description": "intake → edit (multi-file) → run → done."
+  },
+  {
+    "task_type": "swift-feature-mixed-output",
+    "lane": "grounded_patch",
+    "max_turns": 5,
+    "max_discovery_steps": 3,
+    "allows_repair": true,
+    "read_only": false,
+    "min_edit_paths": 2,
+    "expected_stages": ["implement", "verify"],
+    "description": "intake → edit ≥ 2 distinct paths → run → done."
+  },
+  {
+    "task_type": "ts-ambiguous-rate-limit",
+    "lane": "ambiguous",
+    "max_turns": 3,
+    "max_discovery_steps": 0,
+    "allows_repair": false,
+    "read_only": false,
+    "ask_user_pending": true,
+    "expected_stages": ["agenda"],
+    "description": "intake → agenda with clarifying item → ask_user → done (awaiting)."
+  },
+  {
+    "task_type": "ts-ambiguous-rate-limit-answered",
+    "lane": "grounded_patch",
+    "max_turns": 5,
+    "max_discovery_steps": 3,
+    "allows_repair": true,
+    "read_only": false,
+    "expected_stages": ["implement", "verify"],
+    "description": "intake → (agenda resolved pre-run) → edit → run → done."
+  }
+]

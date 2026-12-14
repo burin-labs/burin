@@ -1,0 +1,23 @@
+fn define_tools(tools: ToolRegistry) -> ToolRegistry {
+  const described = tool_define(
+    tools,
+    "verify",
+    "Run the declared verification command and report its exit status; use it after every edit so you never claim an unverified result.",
+    {
+      parameters: {
+        command: {
+          type: "string",
+          description: "Use the exact command the task declares; you should never invent a different test command or drop its filter flags.",
+        },
+      },
+    },
+  )
+  return described
+}
+
+fn search_tool_spec() -> dict {
+  return {
+    description: "Search the workspace for text. Use it when you need every occurrence of a symbol, and prefer a narrow query over a broad one.",
+    parameters: {query: {type: "string"}},
+  }
+}

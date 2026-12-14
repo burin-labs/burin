@@ -1,0 +1,107 @@
+// tests/test_context_profile.harn — IDE wiring for Harn's project-signal
+// context profile resolver (issue #1512).
+//
+// Exercises the editorial layer Burin owns: reusing a supplied
+// fingerprint instead of re-scanning, per-profile overrides, the
+// enable/disable toggle, and the provenance report shared by the TUI and
+// the macOS IDE. The native resolver itself is covered by harn's own
+// conformance suite (context_profile_resolver.harn); these tests pin the
+// Burin contract on top of it.
+import { with_temp_dir } from "std/testing"
+import {
+  apply_context_profile_overrides,
+  context_profile_enabled,
+  context_profile_for_loop,
+  disabled_profile_ids,
+  render_context_profile_report,
+  resolve_context_profile,
+} from "../../pipelines/lib/context/context-profile"
+
+const RUST_FINGERPRINT: dict = {primary_language: "rust", languages: ["rust"], vcs: "git"}
+
+const POLYGLOT_FINGERPRINT: dict = {
+  primary_language: "mixed",
+  languages: ["rust", "typescript", "python"],
+  vcs: "git",
+}
+
+fn profile_present(profile: dict, id: string) -> bool {
+  return (profile?.profile_ids ?? []).contains(id)
+}
+
+pipeline test_context_profile_ide_wiring(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const rust = resolve_context_profile(harness.project, dir, RUST_FINGERPRINT, {}) ?? {}
+      assert(type_of(rust) == "dict", "rust profile resolves")
+      assert(profile_present(rust, "rust"), "rust profile auto-activates from fingerprint")
+      assert(profile_present(rust, "git"), "git profile activates from the git VCS signal")
+      assert(!profile_present(rust, "github"), "no github profile without a detected remote")
+      assert(rust?.signals?.source == "provided", "supplied fingerprint is reused, not re-scanned")
+      assert(rust?.token_delta?.saved_tokens > 0, "a single-match project saves prompt tokens")
+      const polyglot = resolve_context_profile(harness.project, dir, POLYGLOT_FINGERPRINT, {}) ?? {}
+      assert(profile_present(polyglot, "rust"), "polyglot keeps rust")
+      assert(profile_present(polyglot, "node"), "polyglot adds node for typescript")
+      assert(profile_present(polyglot, "python"), "polyglot adds python")
+      const bare = resolve_context_profile(harness.project, dir, {}, {}) ?? {}
+      assert(len(bare?.profile_ids ?? []) == 0, "bare folder activates no profiles")
+      assert(bare?.token_delta?.saved_tokens > 0, "bare folder saves the whole always-on catalog")
+      assert(
+        !context_profile_enabled({context_profile: {enabled: false}}),
+        "enabled:false reads as off",
+      )
+      assert(context_profile_enabled({}), "missing settings default to on")
+      assert(
+        resolve_context_profile(
+          harness.project,
+          dir,
+          RUST_FINGERPRINT,
+          {context_profile: {enabled: false}},
+        )
+          == nil,
+        "disabled toggle resolves to nil",
+      )
+      const override_input = {context_profile: {disabled: ["git"]}}
+      assert(disabled_profile_ids(override_input) == ["git"], "disabled ids are normalized")
+      const trimmed = apply_context_profile_overrides(rust, override_input)
+      assert(!profile_present(trimmed, "git"), "override removes the git profile")
+      assert(profile_present(trimmed, "rust"), "override keeps the rust profile")
+      assert(
+        !(trimmed?.skills ?? []).contains("git"),
+        "override clears the dropped profile's skills",
+      )
+      assert((trimmed?.skills ?? []).contains("rust"), "override keeps the kept profile's skills")
+      const loop_value = context_profile_for_loop(
+        harness.project,
+        override_input,
+        dir,
+        RUST_FINGERPRINT,
+      )
+        ?? {}
+      assert(type_of(loop_value) == "dict", "loop value resolves with a surviving profile")
+      assert(!profile_present(loop_value, "git"), "loop value honors the override")
+      const all_off = context_profile_for_loop(
+        harness.project,
+        {context_profile: {disabled: ["git", "rust"]}},
+        dir,
+        RUST_FINGERPRINT,
+      )
+      assert(all_off == nil, "disabling every matched profile yields nil")
+      const report = render_context_profile_report(rust, {})
+      assert(contains(report, "rust"), "report names the active rust profile")
+      assert(contains(report, "why:"), "report explains why each profile is active")
+      assert(contains(report, "saved"), "report shows the prompt-token delta")
+      const bare_report = render_context_profile_report(bare, {})
+      assert(
+        contains(bare_report, "minimal activation"),
+        "bare report calls out minimal activation",
+      )
+      const off_report = render_context_profile_report(rust, {context_profile: {enabled: false}})
+      assert(contains(off_report, "turned off"), "off report explains the feature is disabled")
+      const override_report = render_context_profile_report(rust, override_input)
+      assert(contains(override_report, "disabled by override"), "report marks overridden profiles")
+      harness.stdio.log("context profile IDE wiring tests passed")
+    },
+  )
+}

@@ -1,0 +1,408 @@
+import { FrameworkParseResult } from "../lang/catalog"
+import {
+  framework_execution_proof,
+  lookup_test_framework_for_command,
+} from "../lang/test-command-catalog"
+import "../types/run-dispatch"
+import {
+  parse_junit_summary,
+  test_output_has_explicit_zero_marker,
+  test_output_has_zero_tests,
+} from "./test-authority"
+import { preferred_framework_output, scoped_framework_output } from "./test-framework-output"
+import { strip_ansi } from "./text"
+
+/**
+ * Build a parsed test result.
+ *
+ * `execution` is the proof-of-execution axis, carried as a first-class field so no
+ * consumer has to recover it from a sentinel failure name or the prose that name was
+ * rendered into. `status` only ever says `passed` when execution was PROVEN: a body
+ * that reported no counts we could read is `did_not_run`, never a pass, whatever its
+ * exit code was.
+ *
+ * Reported failures and errors still outrank the execution axis, which keeps the
+ * long-standing verdict for the two asserted non-authority states — `zero_test_result`
+ * and `unproven_test_result` both carry `errors: 1`, so they stay `failed` exactly as
+ * before, and the guards keyed on that are unchanged. `did_not_run` is reserved for
+ * the case that used to be scored as a PASS.
+ */
+fn result_dict(
+  total: int,
+  passed: int,
+  failed: int,
+  skipped: int,
+  errors: int,
+  time: string,
+  failures: list<TestOutputFailure>,
+  execution: TestExecutionState = "executed",
+) -> TestOutputResult {
+  const status = if failed + errors > 0 {
+    "failed"
+  } else if execution == "executed" {
+    "passed"
+  } else {
+    "did_not_run"
+  }
+  return {
+    total: total,
+    passed: passed,
+    failed: failed,
+    skipped: skipped,
+    errors: errors,
+    time: if time {
+      time
+    } else {
+      nil
+    },
+    failures: failures,
+    status: status,
+    execution: execution,
+    scope: "test",
+  }
+}
+
+fn extract_attr(tag: string, name: string) -> string {
+  const caps = regex_captures("(?:^|\\s)${name}=[\"']([^\"']*)[\"']", tag ?? "")
+  if len(caps) > 0 {
+    return caps[0]?.groups[0] ?? ""
+  }
+  return ""
+}
+
+fn failure_entry(
+  classname: string,
+  test_name: string,
+  detail: string,
+  message: string,
+) -> TestOutputFailure {
+  const full_name = if classname && classname != test_name {
+    "${classname} > ${test_name}"
+  } else {
+    test_name
+  }
+  return {
+    name: full_name,
+    classname: classname,
+    message: if detail.trim() {
+      detail.trim()
+    } else {
+      message
+    },
+  }
+}
+
+@complexity(allow)
+/** Parse JUnit XML test output into the canonical result shape. */
+pub fn parse_junit_xml(content: string) -> TestOutputResult? {
+  guard content && content.contains("<testsuite") else {
+    return nil
+  }
+  let failures: list<TestOutputFailure> = []
+  const summary = parse_junit_summary(content)
+  const lines = content.split("\n")
+  let current_name: string = ""
+  let current_classname: string = ""
+  let current_message: string = ""
+  let current_detail: string = ""
+  let in_failure: bool = false
+  let in_error: bool = false
+  let testcase_count: int = 0
+  let derived_failed: int = 0
+  let derived_errors: int = 0
+  let derived_skipped: int = 0
+  for line in lines {
+    const trimmed = (line ?? "").trim()
+    if trimmed.contains("<testcase") {
+      if current_name && (in_failure || in_error || current_message) {
+        failures = failures
+          + [failure_entry(current_classname, current_name, current_detail, current_message)]
+      }
+      const caps = regex_captures(r"<testcase\b[^>]*(?:>|/>)", trimmed)
+      const tag = if len(caps) > 0 {
+        caps[0]?.match ?? trimmed
+      } else {
+        trimmed
+      }
+      current_name = extract_attr(tag, "name")
+      current_classname = extract_attr(tag, "classname")
+      current_message = ""
+      current_detail = ""
+      in_failure = false
+      in_error = false
+      testcase_count = testcase_count + 1
+      if trimmed.contains("/>") && !trimmed.contains("<failure") && !trimmed.contains("<error")
+        && !trimmed.contains("<skipped") {
+        continue
+      }
+    }
+    if trimmed.contains("<skipped") && current_name {
+      derived_skipped = derived_skipped + 1
+      current_name = ""
+      continue
+    }
+    if trimmed.contains("<failure") && !in_failure {
+      in_failure = true
+      current_message = extract_attr(trimmed, "message")
+      current_detail = ""
+      if trimmed.contains("/>") || trimmed.contains("</failure>") {
+        const caps = regex_captures(r"<failure[^>]*>(.*?)</failure>", trimmed)
+        if len(caps) > 0 {
+          current_detail = caps[0]?.groups[0] ?? ""
+        }
+        in_failure = false
+        if current_name {
+          failures = failures
+            + [failure_entry(current_classname, current_name, current_detail, current_message)]
+          derived_failed = derived_failed + 1
+          current_name = ""
+        }
+      }
+      continue
+    }
+    if trimmed.contains("<error") && !in_error {
+      in_error = true
+      current_message = extract_attr(trimmed, "message")
+      current_detail = ""
+      if trimmed.contains("/>") || trimmed.contains("</error>") {
+        const caps = regex_captures(r"<error[^>]*>(.*?)</error>", trimmed)
+        if len(caps) > 0 {
+          current_detail = caps[0]?.groups[0] ?? ""
+        }
+        in_error = false
+        if current_name {
+          failures = failures
+            + [failure_entry(current_classname, current_name, current_detail, current_message)]
+          derived_errors = derived_errors + 1
+          current_name = ""
+        }
+      }
+      continue
+    }
+    if trimmed.contains("</failure>") || trimmed.contains("</error>") {
+      const caps = regex_captures(r"^(.*?)</(?:failure|error)>", trimmed)
+      if len(caps) > 0 {
+        const prefix = caps[0]?.groups[0] ?? ""
+        if prefix.trim() {
+          current_detail = "${current_detail}\n${prefix}"
+        }
+      }
+      if current_name {
+        failures = failures
+          + [failure_entry(current_classname, current_name, current_detail, current_message)]
+        if in_error {
+          derived_errors = derived_errors + 1
+        } else {
+          derived_failed = derived_failed + 1
+        }
+        current_name = ""
+      }
+      in_failure = false
+      in_error = false
+      continue
+    }
+    if in_failure || in_error {
+      current_detail = "${current_detail}\n${trimmed}"
+    }
+  }
+  const resolved_total = if summary?.total != nil {
+    summary.total ?? 0
+  } else {
+    testcase_count
+  }
+  const resolved_failed = if (summary?.failed ?? 0) > 0 {
+    summary?.failed ?? 0
+  } else {
+    derived_failed
+  }
+  const resolved_errors = if (summary?.errors ?? 0) > 0 {
+    summary?.errors ?? 0
+  } else {
+    derived_errors
+  }
+  const resolved_skipped = if (summary?.skipped ?? 0) > 0 {
+    summary?.skipped ?? 0
+  } else {
+    derived_skipped
+  }
+  const resolved_passed = max(
+    0,
+    resolved_total - resolved_failed - resolved_errors - resolved_skipped,
+  )
+  guard resolved_total > 0 || len(failures) > 0 else {
+    return zero_test_result()
+  }
+  return result_dict(
+    resolved_total,
+    resolved_passed,
+    resolved_failed,
+    resolved_skipped,
+    resolved_errors,
+    summary?.time ?? "",
+    failures,
+  )
+}
+
+/**
+ * The result for output no parser recognized as test output.
+ *
+ * A non-zero exit is a genuine failure. An exit of 0 over a body we could not
+ * parse is NOT a pass: nothing in it established that a test ran, so it reports
+ * `did_not_run` with `unknown` execution. `unknown` is deliberately weaker than
+ * `zero`/`unproven` — those two assert non-authority (and drive the exit-0
+ * verification guards); this one only declines to assert a pass. A nonzero
+ * exit without parsed counts has no test result; command failure is recorded
+ * separately by the process outcome.
+ */
+fn unparsed_result(exit_code: int) -> TestOutputResult? {
+  if exit_code == 0 {
+    return result_dict(0, 0, 0, 0, 0, "", [], "unknown")
+  }
+  return nil
+}
+
+/**
+ * The result for a framework that declares its exit code to be authoritative
+ * execution proof (`framework_execution_proof(framework) == "exit-code"`), so
+ * exit 0 really is a pass even with no parseable counts.
+ */
+fn exit_code_proof_result() -> TestOutputResult {
+  return result_dict(0, 0, 0, 0, 0, "", [], "executed")
+}
+
+fn zero_test_result() -> TestOutputResult {
+  return result_dict(
+    0,
+    0,
+    0,
+    0,
+    1,
+    "",
+    [
+      {
+        name: "zero-tests-executed",
+        classname: "",
+        message: "The test command executed zero tests, so it provides no verification evidence",
+      },
+    ],
+    "zero",
+  )
+}
+
+fn unproven_test_result(framework: dict) -> TestOutputResult {
+  const name = framework?.name ?? "test runner"
+  return result_dict(
+    0,
+    0,
+    0,
+    0,
+    1,
+    "",
+    [
+      {
+        name: "test-execution-unproven",
+        classname: "",
+        message: "${name} exited 0 without authoritative evidence that any test executed",
+      },
+    ],
+    "unproven",
+  )
+}
+
+fn normalized_framework_result(parsed: FrameworkParseResult) -> TestOutputResult {
+  const total = parsed.total
+  const passed = parsed.passed
+  const failed = parsed.failed
+  const skipped = parsed.skipped
+  const errors = parsed.errors
+  // A framework parser only returns a result after matching that runner's
+  // output dialect. Once it explicitly reports a zero execution count, exit 0
+  // is hollow evidence rather than a pass. Keep the unknown-output fallback
+  // separate: an arbitrary successful command is not reclassified as a test.
+  if total == 0 && passed == 0 && failed == 0 && skipped == 0 && errors == 0 {
+    return zero_test_result()
+  }
+  let failures: list<TestOutputFailure> = []
+  for failure in parsed.failures {
+    failures = failures
+      + [pick(failure, ["name", "classname", "message"])]
+  }
+  return result_dict(total, passed, failed, skipped, errors, parsed.time ?? "", failures)
+}
+
+fn parse_catalog_output(harness: Harness, content: string, exit_code: int) -> TestOutputResult? {
+  guard content else {
+    return unparsed_result(exit_code)
+  }
+  const parsed = preferred_framework_output(harness, content, exit_code)
+  if parsed {
+    return normalized_framework_result(parsed)
+  }
+  if test_output_has_zero_tests(harness, content) {
+    return zero_test_result()
+  }
+  return unparsed_result(exit_code)
+}
+
+fn parse_scoped_catalog_output(
+  harness: Harness,
+  content: string,
+  exit_code: int,
+  framework: dict,
+) -> TestOutputResult? {
+  const parsed = scoped_framework_output(harness, framework, content, exit_code)
+  if parsed {
+    return normalized_framework_result(parsed)
+  }
+  if test_output_has_explicit_zero_marker(content) {
+    return zero_test_result()
+  }
+  if exit_code != 0 {
+    return unparsed_result(exit_code)
+  }
+  if framework_execution_proof(framework) == "exit-code" {
+    return exit_code_proof_result()
+  }
+  return unproven_test_result(framework)
+}
+
+fn is_zero_test_result(result: TestOutputResult) -> bool {
+  return result.execution == "zero"
+}
+
+/** Parse test output using command provenance, JUnit XML, or catalog-driven framework parsers. */
+pub fn parse_test_output(
+  harness: Harness,
+  raw_content: string,
+  exit_code: int,
+  command: string = "",
+) -> TestOutputResult? {
+  const content = strip_ansi(raw_content)
+  const framework = lookup_test_framework_for_command(harness, command)
+  guard content else {
+    if exit_code == 0 {
+      if framework && framework_execution_proof(framework) != "exit-code" {
+        return unproven_test_result(framework)
+      }
+      return nil
+    }
+    return unparsed_result(exit_code)
+  }
+  let junit_zero: TestOutputResult? = nil
+  if content.contains("<testsuite") {
+    const parsed = parse_junit_xml(content)
+    if parsed && !is_zero_test_result(parsed) {
+      return parsed
+    }
+    junit_zero = parsed
+  }
+  const catalog = if framework {
+    parse_scoped_catalog_output(harness, content, exit_code, framework)
+  } else {
+    parse_catalog_output(harness, content, exit_code)
+  }
+  if catalog && !is_zero_test_result(catalog) {
+    return catalog
+  }
+  return junit_zero ?? catalog
+}

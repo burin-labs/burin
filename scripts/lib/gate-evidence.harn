@@ -1,0 +1,34 @@
+// Empty-corpus guard shared by the scripts/ gates ported to Harn.
+//
+// Every gate discovers its own corpus — a filter over the committed catalog, a
+// directory walk, a parsed report — and then reports the violations it finds
+// inside it. That shape has one silent failure mode: when discovery comes back
+// empty, there is nothing to violate, so the gate exits clean. A gate that
+// measures nothing cannot fail, and its green is indistinguishable from a green
+// earned on a clean tree.
+//
+// Discovery returning empty is a defect in the gate, not a statement about the
+// data under test. `require_evidence` makes that state loud at the point it
+// happens, so the corpus a gate protects cannot be renamed out from under it.
+//
+// This is the Harn-side convergence point for the TS `requireEvidence` in
+// scripts/lib/gate-evidence.ts (which the remaining TS gates still use). Any
+// gate ported to Harn calls this instead of re-deriving the message, so a future
+// port slots in without inventing a fourth phrasing. The thrown-message wording
+// is load-bearing: gate unit tests assert on its substrings.
+/**
+ * Throw when discovery found nothing to measure.
+ *
+ * `corpus` names what was being looked for, in the plural and in the gate's own
+ * vocabulary ("aliases with a known parity verdict", "models present in both
+ * catalogs"), because the reader's next question is always which lookup came
+ * back empty.
+ */
+pub fn require_evidence(found: int, gate: string, corpus: string) {
+  if found > 0 {
+    return nil
+  }
+  throw gate + ": discovered no " + corpus + ", so this run measured nothing and cannot fail. "
+    + "That is a defect in the gate, not a pass: whatever it reads has most likely moved or been "
+    + "renamed. Repoint it at the corpus, or delete the gate if the corpus is gone for good."
+}

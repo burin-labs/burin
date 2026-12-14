@@ -1,0 +1,170 @@
+// The check Burin runs after an edit covers the changed files and is never the
+// project's full suite: the suite belongs to the stop gate and required checks.
+import { resolve_catalog_command } from "../../pipelines/lib/lang/runtime"
+import { post_edit_check } from "../../pipelines/lib/runtime/test-command"
+import { with_project } from "./project-check-fixtures"
+
+const FULL_SUITE: string = "make check"
+
+const MAKEFILE: string = "test:\n\tpython -m unittest\n\ncheck: test\n\n.PHONY: test check\n"
+
+// `assert_` is also a shell framework's marker: only Python frameworks may compete.
+const UNITTEST_BODY: string =
+  "import unittest\n\n\nclass TestDuckDB(unittest.TestCase):\n    def assert_round_trip(self, sql):\n        self.assertEqual(sql, sql)\n\n    def test_cast(self):\n        self.assert_round_trip(\"CAST(x AS INT)\")\n"
+
+// Plain asserts and no import: the project's declared runner decides.
+const PYTEST_BODY: string = "def test_parse():\n    assert 1 == 1\n"
+
+// A dialect test built on a shared base class carries no assertion of its own.
+const SUBCLASS_BODY: string =
+  "from tests.dialects.test_dialect import Validator\n\n\nclass TestDrill(Validator):\n    def test_drill(self):\n        self.validate_identity(\"SELECT 1\")\n"
+
+fn sqlglot_shaped(extra: list = []) -> list {
+  return [
+    {name: "Makefile", body: MAKEFILE},
+    {name: "pkg/__init__.py", body: ""},
+    {name: "pkg/parser.py", body: "def parse():\n    return 1\n"},
+    {name: "pkg/orphan.py", body: "VALUE = 1\n"},
+    {name: "pkg/dialects/duckdb.py", body: "class DuckDB:\n    pass\n"},
+    {name: "tests/__init__.py", body: ""},
+    {name: "tests/helpers.py", body: "HELP = 1\n"},
+    {name: "tests/dialects/__init__.py", body: ""},
+    {name: "tests/dialects/test_duckdb.py", body: UNITTEST_BODY},
+    {name: "tests/test_parser.py", body: PYTEST_BODY},
+    {name: "pkg/dialects/drill.py", body: "class Drill:\n    pass\n"},
+    {name: "tests/dialects/test_drill.py", body: SUBCLASS_BODY},
+  ]
+    + extra
+}
+
+pipeline test_a_source_edit_runs_the_test_file_it_maps_to(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    sqlglot_shaped(),
+    { root ->
+      // A source file maps to its mirror under the test folder, without the
+      // leading package folder. The project's `make test` recipe runs
+      // `python -m unittest`, so every test file runs under unittest, even one
+      // written with plain asserts or with no assertion of its own.
+      const py = resolve_catalog_command(harness, "python")
+      const dialect = post_edit_check(harness, ["pkg/dialects/duckdb.py"], [FULL_SUITE], root)
+      assert_eq(dialect.basis, "mapped_tests")
+      assert_eq(dialect.command, "${py} -m unittest 'tests/dialects/test_duckdb.py'")
+      assert_eq(dialect.targets, ["tests/dialects/test_duckdb.py"])
+      // An absolute changed path is read relative to the project.
+      const parser = post_edit_check(harness, ["${root}/pkg/parser.py"], [FULL_SUITE], root)
+      assert_eq(parser.command, "${py} -m unittest 'tests/test_parser.py'")
+      const drill = post_edit_check(harness, ["pkg/dialects/drill.py"], [FULL_SUITE], root)
+      assert_eq(drill.command, "${py} -m unittest 'tests/dialects/test_drill.py'")
+      // An edited test file runs itself, batched with the others.
+      const both = post_edit_check(
+        harness,
+        ["tests/dialects/test_duckdb.py", "pkg/parser.py"],
+        [FULL_SUITE],
+        root,
+      )
+      assert_eq(
+        both.command,
+        "${py} -m unittest 'tests/dialects/test_duckdb.py' 'tests/test_parser.py'",
+      )
+    },
+  )
+}
+
+// A pytest suite with a shared base class and plain asserts, no pytest import.
+const PYTEST_CLASS_BODY: string =
+  "from tests.base import Base\n\n\nclass TestFoo(Base):\n    def test_foo(self):\n        assert 1 == 1\n"
+
+fn pytest_shaped(makefile: string) -> list {
+  const files = [
+    {name: "pkg/__init__.py", body: ""},
+    {name: "pkg/foo.py", body: "def foo():\n    return 1\n"},
+    {name: "pkg/bar.py", body: "def bar():\n    return 1\n"},
+    {name: "tests/__init__.py", body: ""},
+    {name: "tests/base.py", body: "class Base:\n    pass\n"},
+    {name: "tests/test_foo.py", body: PYTEST_CLASS_BODY},
+    {name: "tests/test_bar.py", body: UNITTEST_BODY},
+  ]
+  return makefile ? files + [{name: "Makefile", body: makefile}] : files
+}
+
+pipeline test_the_project_s_declared_runner_picks_the_framework_first(harness: Harness) {
+  const py = resolve_catalog_command(harness, "python")
+  // The project runs pytest, so a test class on a base class with plain
+  // asserts runs under pytest, not unittest (which would run 0 tests).
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    pytest_shaped("test:\n\tpytest -q\n\n.PHONY: test\n"),
+    { root ->
+      const check = post_edit_check(harness, ["pkg/foo.py"], ["make test"], root)
+      assert_eq(check.command, "${py} -m pytest -p no:cacheprovider 'tests/test_foo.py'")
+    },
+  )
+  // With no declared runner, the file's own imports decide, and a file that
+  // names no framework runs under the language's first listed one.
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    pytest_shaped(""),
+    { root ->
+      const foo = post_edit_check(harness, ["pkg/foo.py"], [], root)
+      assert_eq(foo.command, "${py} -m pytest -p no:cacheprovider 'tests/test_foo.py'")
+      const bar = post_edit_check(harness, ["pkg/bar.py"], [], root)
+      assert_eq(bar.command, "${py} -m unittest 'tests/test_bar.py'")
+    },
+  )
+}
+
+pipeline test_the_full_suite_is_never_the_post_edit_check(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    sqlglot_shaped(),
+    { root ->
+      // No test maps to these edits: a source file with no test, a helper in
+      // the test folder, and a non-code file. Nothing runs, and the reason says why.
+      for changed in [["pkg/orphan.py"], ["tests/helpers.py"], ["README.md"], []] {
+        const check = post_edit_check(harness, changed, [FULL_SUITE], root)
+        assert_eq(check.basis, "none", json_stringify({changed: changed, check: check}))
+        assert_eq(check.command, "")
+        assert(check.reason != "", "a skipped post-edit check says why")
+      }
+      // Even when the narrow command is the project's full check, it is refused.
+      const same =
+        "${resolve_catalog_command(harness, "python")} -m unittest 'tests/dialects/test_duckdb.py'"
+      const refused = post_edit_check(harness, ["pkg/dialects/duckdb.py"], [same], root)
+      assert_eq(refused.basis, "none")
+      assert_eq(refused.command, "")
+    },
+  )
+}
+
+pipeline test_a_learned_fast_check_runs_unless_it_is_the_full_suite(harness: Harness) {
+  const receipt = { fast ->
+    json_stringify(
+      {
+        schema: "burin.crystallization.promotion-receipt.v1",
+        verifyCommand: FULL_SUITE,
+        fastVerifyCommand: fast,
+      },
+    )
+  }
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    sqlglot_shaped(
+      [{name: ".burin/capabilities/quick/receipt.json", body: receipt("make test-branch")}],
+    ),
+    { root ->
+      const check = post_edit_check(harness, ["pkg/orphan.py"], [FULL_SUITE], root)
+      assert_eq(check.basis, "learned_fast_check")
+      assert_eq(check.command, "make test-branch")
+    },
+  )
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    sqlglot_shaped([{name: ".burin/capabilities/quick/receipt.json", body: receipt(FULL_SUITE)}]),
+    { root ->
+      const check = post_edit_check(harness, ["pkg/dialects/duckdb.py"], [FULL_SUITE], root)
+      assert_eq(check.basis, "mapped_tests")
+      assert(check.command != FULL_SUITE, "a fast check equal to the full suite is skipped")
+    },
+  )
+}

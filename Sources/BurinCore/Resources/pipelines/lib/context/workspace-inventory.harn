@@ -1,0 +1,490 @@
+// Where the served `<workspace_outline>` gets its candidate file list.
+//
+// Git supplies tracked and untracked-but-not-ignored source paths. Runtime
+// directories are excluded independently of Git policy before consumers read
+// file contents; opening and closing a live SQLite file can release its locks.
+//
+// The walk stays as the fallback for a non-git workspace, and the skip list
+// stays with it. Which source produced the outline is recorded on the result,
+// because a git call that failed and silently degraded to a shallow walk must
+// not read as "this repository is small".
+import { host_process_run } from "../host/process"
+import { host_file_exists } from "../host/workspace"
+import { workspace_runtime_path, workspace_skip_entry } from "./workspace-ignore"
+
+/**
+ * Default upper bound on candidate paths, and the only bound on the inventory.
+ * Collecting path strings is cheap (no file is read at this stage), so this
+ * only keeps a pathological repository from making the bookkeeping unbounded.
+ * Every path it turns away is counted in `dropped` under its top-level prefix.
+ */
+pub const MAX_CANDIDATE_PATHS: int = 20000
+
+/**
+ * The host caps a captured stdout at 50,000 characters inline and returns the
+ * prefix with no error. On a 7,493-path repository that turned `git ls-files`
+ * into 831 alphabetically-first paths that looked like a complete answer for a
+ * small repository.
+ *
+ * The inline prefix is not the output, though: the host writes the whole
+ * stream to an artifact (`stdout_path`) and pages it through
+ * `read_command_output`. A capture over the cap is therefore read back from
+ * that artifact in full, so the host's inline limit never bounds the inventory.
+ *
+ * Completeness of the inline prefix is read from `byte_count`, the size of the
+ * output the process actually produced. The length comparison is only the
+ * fallback for a host that does not report it.
+ */
+const PROCESS_STDOUT_CAPTURE_LIMIT: int = 50000
+
+/** Bytes per `read_command_output` page when reading a capture's artifact. */
+const INVENTORY_PAGE_BYTES: int = 262144
+
+/**
+ * How the candidate list was produced.
+ *
+ * The two walk states are deliberately distinct. A workspace with no `.git` is
+ * ordinary: an eval fixture, a scratch directory, an unversioned project. The
+ * name-filtered walk is the right answer for it. A workspace that HAS git but
+ * could not be asked is a degrade: the outline is shallower than the
+ * repository, and collapsing the two would make that case indistinguishable
+ * from an ordinary small project, which is the failure this field exists to
+ * report.
+ */
+pub type WorkspaceInventorySource = "git" | "walk_no_git" | "walk_git_failed"
+
+/** Why git was present but could not answer. Empty unless the source degraded. */
+pub type WorkspaceInventoryFailure = "" | "git_ls_files_failed" | "git_ls_files_empty"
+
+/**
+ * Why paths git listed are missing from the inventory.
+ *
+ * `candidate_limit`: the paths were read and turned away by the caller's
+ * `max_paths` bound. `capture_unreadable`: git listed them but the capture could
+ * not be read back past a point, so they were never seen.
+ * `untracked_listing_failed`: the tracked listing succeeded but git refused to
+ * list untracked files, so any file created since the last commit is missing.
+ */
+pub type WorkspaceInventoryDropReason = "candidate_limit" \
+  | "capture_unreadable" \
+  | "untracked_listing_failed" \
+  | "walk_limit" \
+  | "walk_unreadable"
+
+/**
+ * One group of paths git listed that the inventory does not contain.
+ *
+ * `prefix` is the top-level directory the paths sit under, `""` for files at the
+ * repository root. A `capture_unreadable` drop was never read, so its location
+ * is named by `after` instead: every path git sorts after that one is missing
+ * (`""` when nothing was read). `count` is the number of paths dropped, or -1
+ * when the host did not report the capture's line count.
+ */
+pub type WorkspaceInventoryDrop = {
+  reason: WorkspaceInventoryDropReason,
+  prefix: string,
+  after: string,
+  count: int,
+}
+
+/**
+ * The Git inventory. A walk source asks the caller to run `walk_inventory`
+ * and combine its completeness and drop records with these Git observations.
+ */
+pub type WorkspaceInventory = {
+  paths: list<string>,
+  source: WorkspaceInventorySource,
+  failure: WorkspaceInventoryFailure,
+  complete: bool,
+  dropped: list<WorkspaceInventoryDrop>,
+}
+
+pub type WorkspaceWalkLimits = {max_files: int, max_directories: int, max_entries: int}
+
+pub const DEFAULT_WORKSPACE_WALK_LIMITS: WorkspaceWalkLimits = {
+  max_files: 2000,
+  max_directories: 2000,
+  max_entries: 20000,
+}
+
+pub type WorkspaceWalkInventory = {
+  paths: list<string>,
+  complete: bool,
+  dropped: list<WorkspaceInventoryDrop>,
+  visited_directories: int,
+  examined_entries: int,
+}
+
+type WalkMetadata = {is_dir: bool, is_file: bool}
+
+/**
+ * Breadth-first discovery with work limits, independent of source-tree depth.
+ * `skip_ignored` drops the workspace-ignore names, which suits a prompt outline
+ * and nothing else: `complete` then means "complete except ignored entries". A
+ * census that must see every change passes false and lets the limits decide.
+ */
+pub fn walk_inventory(
+  fs: HarnessFs,
+  root: string,
+  limits: WorkspaceWalkLimits = DEFAULT_WORKSPACE_WALK_LIMITS,
+  skip_ignored: bool = true,
+) -> WorkspaceWalkInventory {
+  if limits.max_files < 0 || limits.max_directories < 0 || limits.max_entries < 0 {
+    throw "workspace inventory limits must be non-negative"
+  }
+  let paths: list<string> = []
+  let dropped: list<WorkspaceInventoryDrop> = []
+  let folders: list<string> = [""]
+  let next: int = 0
+  let examined: int = 0
+  let stopped_by: string = ""
+  while next < len(folders) && !stopped_by {
+    if next >= limits.max_directories {
+      stopped_by = "directory limit"
+      break
+    }
+    const folder = folders[next]
+    next = next + 1
+    const names = try {
+      fs.list_dir(path_join(root, folder))
+    }
+    if !is_ok(names) {
+      dropped = dropped + [{reason: "walk_unreadable", prefix: folder, after: "listing", count: -1}]
+      continue
+    }
+    for name in unwrap(names) {
+      if examined >= limits.max_entries || len(paths) >= limits.max_files {
+        stopped_by = if examined >= limits.max_entries {
+          "entry limit"
+        } else {
+          "file limit"
+        }
+        break
+      }
+      examined = examined + 1
+      if skip_ignored && workspace_skip_entry(name) {
+        continue
+      }
+      const relative = if folder {
+        "${folder}/${name}"
+      } else {
+        name
+      }
+      const metadata = try {
+        fs.stat(path_join(root, relative))
+      }
+      if !is_ok(metadata) {
+        dropped = dropped
+          + [{reason: "walk_unreadable", prefix: relative, after: "metadata", count: -1}]
+        continue
+      }
+      const entry = schema_expect(unwrap(metadata), schema_of(WalkMetadata))
+      if entry.is_dir {
+        folders = folders + [relative]
+      } else if entry.is_file {
+        paths = paths + [relative]
+      }
+    }
+  }
+  if stopped_by {
+    dropped = dropped + [{reason: "walk_limit", prefix: "", after: stopped_by, count: -1}]
+  }
+  return {
+    paths: paths.sorted(),
+    complete: len(dropped) == 0,
+    dropped: dropped,
+    visited_directories: next,
+    examined_entries: examined,
+  }
+}
+
+/**
+ * Decode a recorded `dropped` list once, at the shape's owner. A value that is
+ * not a list (a receipt from before the field existed) is no drops; an entry
+ * with an unknown reason is kept as `capture_unreadable`, the reason that
+ * claims the least about where the paths went, so a drop is never lost.
+ */
+pub fn normalize_inventory_drops(value: unknown) -> list<WorkspaceInventoryDrop> {
+  if type_of(value) != "list" {
+    return []
+  }
+  let out: list<WorkspaceInventoryDrop> = []
+  for raw in value {
+    if type_of(raw) != "dict" {
+      continue
+    }
+    const reason: WorkspaceInventoryDropReason = if raw?.reason == "candidate_limit" {
+      "candidate_limit"
+    } else if raw?.reason
+      == "untracked_listing_failed" {
+      "untracked_listing_failed"
+    } else if raw?.reason == "walk_limit" {
+      "walk_limit"
+    } else if raw?.reason
+      == "walk_unreadable" {
+      "walk_unreadable"
+    } else {
+      "capture_unreadable"
+    }
+    out = out
+      + [
+        {
+          reason: reason,
+          prefix: to_string(raw?.prefix ?? ""),
+          after: to_string(raw?.after ?? ""),
+          count: to_int(raw?.count) ?? -1,
+        },
+      ]
+  }
+  return out
+}
+
+/** True only for a source that produced a shallower outline than the repository holds. */
+pub fn workspace_inventory_degraded(source: string) -> bool {
+  return to_string(source) == "walk_git_failed"
+}
+
+fn terminated_git_paths(text: string) -> list<string> {
+  let out: list<string> = []
+  const cut = text.last_index_of("\0") ?? -1
+  if cut < 0 {
+    return out
+  }
+  for path in split(text.substring(0, cut + 1), "\0") {
+    if path != "" {
+      out = out + [path]
+    }
+  }
+  return out
+}
+
+/**
+ * Read a capture's whole stdout artifact, one page at a time.
+ *
+ * A page ends at a byte offset, so each page keeps only its NUL-terminated
+ * filenames and the next page starts after the last complete filename. A
+ * multibyte character split by the page boundary is therefore re-read whole
+ * instead of decoded as a replacement character. `complete` is true only when
+ * the reader reached the end of the artifact.
+ */
+fn read_capture_artifact(tools: HarnessTools, path: string) -> dict {
+  let lines: list<string> = []
+  let offset = 0
+  let complete = false
+  let reading = true
+  while reading {
+    const page = try {
+      tools.read_command_output({path: path, offset: offset, length: INVENTORY_PAGE_BYTES})
+    }
+    if !is_ok(page) || type_of(unwrap(page)) != "dict" {
+      reading = false
+      continue
+    }
+    const value = unwrap(page)
+    const content = to_string(value?.content ?? "")
+    if value?.eof == true {
+      lines = lines + terminated_git_paths(content)
+      complete = content == "" || content.ends_with("\0")
+      reading = false
+      continue
+    }
+    const cut = content.last_index_of("\0") ?? -1
+    if (to_int(value?.bytes_read) ?? 0) <= 0 || cut < 0 {
+      // No progress, or one filename longer than a page: stop rather than loop or
+      // admit a fragment. The caller reports what was not read.
+      reading = false
+      continue
+    }
+    const whole = content.substring(0, cut + 1)
+    lines = lines + terminated_git_paths(whole)
+    offset = offset + bytes_len(bytes_from_string(whole))
+  }
+  return {lines: lines, complete: complete}
+}
+
+/**
+ * One `git ls-files -z` capture. NUL delimiters preserve UTF-8 filenames
+ * without Git quoting, whitespace trimming, or newline interpretation.
+ */
+fn git_paths(harness: Harness, root: string, argv: list) -> dict {
+  const result = try {
+    host_process_run(harness, argv, root)
+  }
+  if !is_ok(result) {
+    return {lines: [], complete: false, ran: false, unread: 0}
+  }
+  const value = unwrap(result)
+  if (value?.exit_code ?? -1) != 0 {
+    return {lines: [], complete: false, ran: false, unread: 0}
+  }
+  const stdout = to_string(value?.stdout ?? "")
+  // A zero or absent `byte_count` is "not reported", not "the process produced
+  // nothing": a mock and an unreporting host both send 0, and trusting it would
+  // declare every capture complete.
+  const reported_bytes = to_int(value?.byte_count) ?? 0
+  const inline_bytes = bytes_len(bytes_from_string(stdout))
+  const record_complete = stdout == "" || stdout.ends_with("\0")
+  const inline_complete = if reported_bytes > 0 {
+    reported_bytes <= inline_bytes && record_complete
+  } else {
+    inline_bytes < PROCESS_STDOUT_CAPTURE_LIMIT && record_complete
+  }
+  if inline_complete {
+    return {lines: terminated_git_paths(stdout), complete: true, ran: true, unread: 0}
+  }
+  const artifact = to_string(value?.stdout_path ?? "").trim()
+  const read = if artifact {
+    read_capture_artifact(harness.tools, artifact)
+  } else {
+    {lines: terminated_git_paths(stdout), complete: false}
+  }
+  const lines = read?.lines ?? []
+  if read?.complete ?? false {
+    return {lines: lines, complete: true, ran: true, unread: 0}
+  }
+  // The host counts newlines, not NUL records, so it cannot count missing paths.
+  return {lines: lines, complete: false, ran: true, unread: -1}
+}
+
+fn top_level_prefix(path: string) -> string {
+  const slash = path.index_of("/") ?? -1
+  return if slash > 0 {
+    path.substring(0, slash)
+  } else {
+    ""
+  }
+}
+
+/**
+ * Admit `captures` in order, bounded by `max_paths`. Every path the bound turns
+ * away is counted under its top-level prefix, in first-seen order.
+ *
+ * `seen[path] = true` updates in place; `seen = seen + {...}` copies the dict on
+ * every path, which took ten seconds on a 9,000-path repository.
+ */
+fn admit_paths(captures: list, max_paths: int) -> dict {
+  let paths: list<string> = []
+  let seen: dict = {}
+  let over: dict = {}
+  let over_order: list<string> = []
+  for capture in captures {
+    for path in capture?.lines ?? [] {
+      if seen[path] || workspace_runtime_path(path) {
+        continue
+      }
+      seen[path] = true
+      if len(paths) < max_paths {
+        paths = paths + [path]
+        continue
+      }
+      const prefix = top_level_prefix(path)
+      if over[prefix] == nil {
+        over_order = over_order + [prefix]
+        over[prefix] = 0
+      }
+      over[prefix] = over[prefix] + 1
+    }
+  }
+  let dropped: list<WorkspaceInventoryDrop> = []
+  for prefix in over_order {
+    dropped = dropped
+      + [{reason: "candidate_limit", prefix: prefix, after: "", count: over[prefix]}]
+  }
+  return {paths: paths, dropped: dropped}
+}
+
+fn capture_drop(capture: dict) -> list<WorkspaceInventoryDrop> {
+  if !(capture?.ran ?? false) || (capture?.complete ?? false) {
+    return []
+  }
+  const lines = capture?.lines ?? []
+  const after = if len(lines) > 0 {
+    lines[len(lines) - 1]
+  } else {
+    ""
+  }
+  return [{reason: "capture_unreadable", prefix: "", after: after, count: capture?.unread ?? -1}]
+}
+
+/**
+ * Candidate paths from the repository's own inventory.
+ *
+ * Both `walk_*` sources mean the caller must walk the filesystem; they differ
+ * in whether that is ordinary (`walk_no_git`) or a degrade (`walk_git_failed`,
+ * with `failure` naming the cause).
+ *
+ * Tracked files first, then untracked-but-not-ignored, so a file the agent
+ * created this session is visible without a commit. Each capture is read in
+ * full, so only `max_paths` bounds the result, and every path left out is
+ * named in `dropped`.
+ */
+pub fn git_inventory(
+  harness: Harness,
+  root: string,
+  max_paths: int = MAX_CANDIDATE_PATHS,
+) -> WorkspaceInventory {
+  // Resolve `.git` against the project root the caller resolved, not against
+  // the process working directory. A bare ".git" probe answers about whatever
+  // directory the host happens to be in, which for a fixture nested inside a
+  // checkout is the enclosing repository rather than the workspace.
+  const trimmed_root = (root ?? "").trim()
+  const git_dir = if !trimmed_root || trimmed_root == "." {
+    ".git"
+  } else if trimmed_root.ends_with("/") {
+    "${trimmed_root}.git"
+  } else {
+    "${trimmed_root}/.git"
+  }
+  if !host_file_exists(harness, git_dir) {
+    return {paths: [], source: "walk_no_git", failure: "", complete: true, dropped: []}
+  }
+  const tracked = git_paths(harness, root, ["git", "ls-files", "-z", "--cached"])
+  if !(tracked?.ran ?? false) {
+    // Git is here and refused to answer: exec denied, git missing, non-zero
+    // exit. The walk still produces an outline, but a shallower one than the
+    // repository holds, so the caller must be able to tell this from a project
+    // that simply has no repository.
+    return {
+      paths: [],
+      source: "walk_git_failed",
+      failure: "git_ls_files_failed",
+      complete: false,
+      dropped: [],
+    }
+  }
+  const untracked = git_paths(
+    harness,
+    root,
+    ["git", "ls-files", "-z", "--others", "--exclude-standard"],
+  )
+  if len(tracked?.lines ?? []) == 0 && len(untracked?.lines ?? []) == 0 {
+    // A new repository can have no tracked files. Only an empty read in both
+    // namespaces fails to establish a usable inventory.
+    return {
+      paths: [],
+      source: "walk_git_failed",
+      failure: "git_ls_files_empty",
+      complete: false,
+      dropped: [],
+    }
+  }
+  // An untracked listing that git refused (a broken exclude file exits 128)
+  // loses every file created since the last commit. Nothing says how many, but
+  // the inventory must not read as complete without them.
+  const untracked_failed: list<WorkspaceInventoryDrop> = if untracked?.ran ?? false {
+    []
+  } else {
+    [{reason: "untracked_listing_failed", prefix: "", after: "", count: -1}]
+  }
+  const acc = admit_paths([tracked, untracked], max_paths)
+  const dropped: list<WorkspaceInventoryDrop> = capture_drop(tracked) + capture_drop(untracked)
+    + untracked_failed
+    + acc.dropped
+  return {
+    paths: acc.paths,
+    source: "git",
+    failure: "",
+    complete: len(dropped) == 0,
+    dropped: dropped,
+  }
+}

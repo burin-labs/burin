@@ -1,0 +1,7 @@
+import { rust_candidate_test_selection } from "./check-rust-macos-tests"
+
+fn main(harness: Harness) {
+  harness.stdio.println(
+    json_stringify(rust_candidate_test_selection(pick(harness, ["fs", "ast"]), harness.fs.cwd())),
+  )
+}

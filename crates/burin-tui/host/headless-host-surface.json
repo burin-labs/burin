@@ -1,0 +1,140 @@
+{
+  "schemaVersion": "burin.headless-host-surface/v1",
+  "supported": {
+    "credentials": [
+      "delete",
+      "get",
+      "list",
+      "set"
+    ],
+    "env": [
+      "host"
+    ],
+    "external_action": [
+      "authorize",
+      "list",
+      "record",
+      "spend_summary"
+    ],
+    "folders": [
+      "add",
+      "list",
+      "remove"
+    ],
+    "interaction": [
+      "ask"
+    ],
+    "lsp": [
+      "references"
+    ],
+    "permission": [
+      "request"
+    ],
+    "prmonitor": [
+      "append_supervision",
+      "commit_and_push",
+      "gh_snapshot",
+      "log_query",
+      "now_iso",
+      "persist_bundle",
+      "persist_report",
+      "prepare_worktree",
+      "resolve_repository",
+      "run_commands",
+      "schedule_iso"
+    ],
+    "project": [
+      "file_index",
+      "mcp_config",
+      "metadata_get",
+      "metadata_set",
+      "peer_message",
+      "peer_presence",
+      "skills"
+    ],
+    "protected_profile": [
+      "disclose",
+      "status"
+    ],
+    "runtime": [
+      "pipeline_input",
+      "read_resource",
+      "set_abandonment",
+      "set_completion_receipt",
+      "set_context_assembly",
+      "set_feature_audit",
+      "set_peer_coordination",
+      "set_resolved_flags",
+      "set_result"
+    ],
+    "session_inputs": [
+      "list",
+      "remove",
+      "request"
+    ],
+    "settings": [
+      "list",
+      "set"
+    ],
+    "workers": [
+      "answer",
+      "list",
+      "merge",
+      "start",
+      "status",
+      "steer",
+      "stop"
+    ],
+    "workspace": [
+      "compare_swap_text",
+      "project_root",
+      "project_root_aliases"
+    ]
+  },
+  "unsupportedCapabilities": {
+    "agent": "IDE planner callbacks are optional; runtime wrappers probe before calling.",
+    "dashboard": "The headless product has no dashboard presentation surface.",
+    "hypothesis": "Native hypothesis admission requires Burin's trusted Swift receipt adapter and fails closed in headless.",
+    "merge_captain": "Merge-captain service control is not hosted by the coding headless responder.",
+    "process": "Process and shell control is Harn-owned on the headless surface; the responder serves no process operations.",
+    "secret": "Versioned IDE keychain secrets are Swift-host-owned; Rust headless exposes the separate cross-surface credentials store.",
+    "session": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly.",
+    "workflow": "Workflow inspection callbacks are optional and wrappers return typed empty results."
+  },
+  "unsupportedOperations": {
+    "env.install": "Headless never installs developer tools.",
+    "lsp.definition": "The headless host has no editor-owned LSP session; wrappers degrade explicitly.",
+    "lsp.diagnostics": "The headless host has no editor-owned LSP session; wrappers degrade explicitly.",
+    "lsp.hover": "The headless host has no editor-owned LSP session; wrappers degrade explicitly.",
+    "project.compute_content_hash": "Directory enrichment is IDE-owned; headless metadata uses its local store.",
+    "project.generate_skills": "Headless reads the deterministic skill catalog but does not generate IDE artifacts.",
+    "project.generate_templates": "The headless host has no Swift template discovery service.",
+    "project.intake_status": "The headless host has no Swift project-intake service.",
+    "project.metadata_inspect": "The headless metadata store supports get/set only.",
+    "project.metadata_refresh_hashes": "The headless metadata store supports get/set only.",
+    "project.metadata_save": "The headless metadata store supports get/set only.",
+    "project.metadata_stale": "The headless metadata store supports get/set only.",
+    "project.symbol_index": "Code indexing is Harn-owned; no Swift scanner snapshot exists in headless.",
+    "project.symbol_rank": "Code indexing is Harn-owned; no Swift relevance scorer exists in headless.",
+    "project.symbol_similarity": "Semantic symbol similarity is unavailable without the IDE scanner service.",
+    "runtime.emit_response": "The headless driver consumes runtime.set_result instead.",
+    "runtime.execute_hook": "Optional product hooks are absent unless injected by an embedding host.",
+    "runtime.hook_stats": "Optional product hooks are absent unless injected by an embedding host.",
+    "runtime.qc_default_model": "Model policy resolves in Harn on the headless surface.",
+    "runtime.record_run": "Durable run records are Harn-owned on the headless surface.",
+    "runtime.reminder_rules": "Optional product reminder rules are absent unless injected by an embedding host.",
+    "runtime.run_pipeline": "Nested pipeline execution is Harn-owned on the headless surface.",
+    "runtime.set_tool_guard": "Tool guard policy is Harn-owned on the headless surface.",
+    "workspace.append_jsonl": "Deterministic filesystem writes are served by harn-hostlib.",
+    "workspace.create_directory": "Deterministic filesystem writes are served by harn-hostlib.",
+    "workspace.delete": "Deterministic filesystem writes are served by harn-hostlib.",
+    "workspace.invalidate_caches": "The headless host has no IDE cache service.",
+    "workspace.metadata_summary": "Directory metadata is read through project.metadata_get.",
+    "workspace.move": "Deterministic filesystem writes are served by harn-hostlib.",
+    "workspace.search": "Workspace search is served by harn-hostlib on the headless surface.",
+    "workspace.service_status": "The headless host has no IDE workspace service daemon.",
+    "workspace.service_stop": "The headless host has no IDE workspace service daemon.",
+    "workspace.validate_structured": "Structured validation is Harn-owned on the headless surface.",
+    "workspace.write_text": "Deterministic filesystem writes are served by harn-hostlib."
+  }
+}

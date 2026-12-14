@@ -1,0 +1,1182 @@
+import { unified_diff } from "std/diff"
+import { rules_apply, rules_report, rules_search } from "std/rules"
+import { withheld_precise_edit_refusal } from "../host/precise-edit-tools"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root,
+  host_record_session_edit,
+  host_resolve_workspace_path,
+} from "../host/workspace"
+import { language_profile_for_id } from "../lang/runtime"
+import {
+  ToolHandlerDispatchResult,
+  ToolHandlerMutation,
+  tool_handler_completed,
+  tool_handler_rejected,
+} from "../types/tool-handler-result"
+import { applied_edit_changed_paths } from "./edit-dispatch-result"
+import {
+  PreciseEditFileImage,
+  precise_edit_images_proof,
+  precise_edit_model_result,
+  precise_edit_proof_enabled,
+  precise_edit_proof_result,
+} from "./precise-edit-proof"
+
+const DEFAULT_RULE_SCAN_ROOTS = [".harn/rules", ".burin/rules", "rules", "rules/std"]
+
+const SKIPPED_RULE_SCAN_DIRS = [
+  ".git",
+  ".harn",
+  ".burin",
+  ".codex",
+  ".build",
+  ".swiftpm",
+  "target",
+  "node_modules",
+  "dist",
+  "build",
+  ".burin-evals",
+  ".burin-live-evals",
+]
+
+fn as_list(value: any) -> list {
+  if value == nil {
+    return []
+  }
+  if type_of(value) == "list" {
+    return value
+  }
+  return [value]
+}
+
+fn non_empty_strings(value: any) -> list {
+  let out: list = []
+  for raw in as_list(value) {
+    const text = to_string(raw ?? "").trim()
+    if text && !out.contains(text) {
+      out = out + [text]
+    }
+  }
+  return out
+}
+
+fn toml_escape(value: string) -> string {
+  return (value ?? "").replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")
+}
+
+fn rule_language(rule: string) -> string {
+  const captures = regex_captures("(?m)^\\s*language\\s*=\\s*\"([^\"]+)\"", rule ?? "") ?? []
+  if len(captures) == 0 {
+    return ""
+  }
+  return captures[0]?.groups[0] ?? ""
+}
+
+fn rule_id(rule: string, fallback: string = "inline") -> string {
+  const captures = regex_captures("(?m)^\\s*id\\s*=\\s*\"([^\"]+)\"", rule ?? "") ?? []
+  if len(captures) == 0 {
+    return fallback
+  }
+  return captures[0]?.groups[0] ?? fallback
+}
+
+fn rule_has_fix(rule: string) -> bool {
+  return len(regex_captures("(?m)^\\s*fix\\s*=", rule ?? "") ?? []) > 0
+}
+
+fn inline_rule_from_pattern(
+  pattern: string,
+  language: string,
+  fix: string = "",
+  safety: string = "",
+) -> dict {
+  const id = if fix {
+    "inline-codemod"
+  } else {
+    "inline-scan"
+  }
+  let toml = "id = \"${id}\"\nlanguage = \"${toml_escape(language)}\"\n"
+  if fix {
+    toml = toml + "fix = \"${toml_escape(fix)}\"\n"
+  }
+  if safety {
+    toml = toml + "safety = \"${toml_escape(safety)}\"\n"
+  }
+  toml = toml + "[rule]\npattern = \"${toml_escape(pattern)}\"\n"
+  return {rule: toml, id: id, language: language, source: "inline_pattern"}
+}
+
+fn read_rule_file(fs: HarnessFs, path: string) -> dict? {
+  guard path else {
+    return nil
+  }
+  if !fs.exists(path) {
+    return nil
+  }
+  const stat = try {
+    fs.stat(path)
+  } catch {
+    {}
+  }
+  if stat?.is_dir ?? false {
+    return nil
+  }
+  const body = try {
+    fs.read_text(path)
+  } catch {
+    ""
+  }
+  if !body {
+    return nil
+  }
+  return {
+    rule: body,
+    id: rule_id(body, path_stem(path)),
+    language: rule_language(body),
+    source: path,
+  }
+}
+
+fn collect_rule_files(harness: Harness, raw_root: string) -> list {
+  // Anchor the rule-pack scan root to the project root before any fs walk.
+  // The default scan roots (`.harn/rules`, `.burin/rules`, ...) are relative,
+  // and `harness.fs.*` resolves them against the VM/OS cwd, which is NOT the
+  // project root on the headless eval surface — so rule discovery would read
+  // the burin-code repo's rules instead of the example project's. Absolute
+  // roots pass through unchanged.
+  const root = host_resolve_workspace_path(harness, raw_root)
+  guard raw_root && harness.fs.exists(root) else {
+    return []
+  }
+  const stat = try {
+    harness.fs.stat(root)
+  } catch {
+    {}
+  }
+  if !(stat?.is_dir ?? false) {
+    if root.ends_with(".toml") {
+      return [root]
+    }
+    return []
+  }
+  let out: list = []
+  let stack: list = [root]
+  while len(stack) > 0 {
+    const current = stack[len(stack) - 1]
+    stack = stack[0:len(stack) - 1]
+    const names = try {
+      harness.fs.list_dir(current) ?? []
+    } catch {
+      []
+    }
+    for name in names {
+      const path = path_join(current, name)
+      const meta = try {
+        harness.fs.stat(path)
+      } catch {
+        {}
+      }
+      if meta?.is_dir ?? false {
+        if !SKIPPED_RULE_SCAN_DIRS.contains(name) {
+          stack = stack + [path]
+        }
+      } else if path.ends_with(".toml") {
+        out = out + [path]
+      }
+    }
+  }
+  return out.sorted()
+}
+
+fn load_rule_pack(harness: Harness, path: string) -> list {
+  let rules: list = []
+  for file in collect_rule_files(harness, path) {
+    const entry = read_rule_file(harness.fs, file)
+    if entry != nil {
+      rules = rules + [entry]
+    }
+  }
+  return rules
+}
+
+fn find_rule_by_id(harness: Harness, id: string) -> dict? {
+  const wanted = (id ?? "").trim()
+  guard wanted else {
+    return nil
+  }
+  const candidate_names = [wanted, wanted + ".toml"]
+  for root in DEFAULT_RULE_SCAN_ROOTS {
+    if !harness.fs.exists(root) {
+      continue
+    }
+    for file in collect_rule_files(harness, root) {
+      const entry = read_rule_file(harness.fs, file)
+      if entry == nil {
+        continue
+      }
+      if candidate_names.contains(basename(file) ?? file) || entry?.id == wanted {
+        return entry
+      }
+    }
+  }
+  return nil
+}
+
+fn direct_rule_arg(params: dict) -> string {
+  const raw = params?.rule ?? params?.rule_toml ?? params?.rule_src ?? ""
+  const text = to_string(raw ?? "").trim()
+  if text.contains("\n") || text.contains("[rule]") || text.contains("language =") {
+    return text
+  }
+  return ""
+}
+
+fn invalid_rule_args(message: string, next_step: string, reason: string) -> dict {
+  return {
+    ok: false,
+    status: "invalid_arguments",
+    reason: reason,
+    error: message,
+    message: message,
+    next_step: next_step,
+  }
+}
+
+fn pattern_looks_like_text_lookup(pattern: string) -> bool {
+  const text = (pattern ?? "").trim()
+  guard text else {
+    return false
+  }
+  if text.contains("\\") || text.contains(".*") || text.starts_with("^")
+    || (text.ends_with("$")
+      && !text.starts_with("$")) {
+    return true
+  }
+  if text.contains("$") || text.contains("\n") {
+    return false
+  }
+  if len(text) >= 2 {
+    const first = text[0:1]
+    const last = text[len(text) - 1:len(text)]
+    if (first == "\"" && last == "\"") || (first == "'" && last == "'")
+      || (first == "`" && last == "`") {
+      return true
+    }
+  }
+  if len(
+    regex_captures("^[A-Za-z_][A-Za-z0-9_]*((::|\\.)[A-Za-z_][A-Za-z0-9_]*)*(<[^>]+>)?$", text)
+      ?? [],
+  )
+    > 0 {
+    return true
+  }
+  return false
+}
+
+fn text_lookup_next_step(query: string, kind: string = "literal text") -> string {
+  const label = to_string(kind ?? "literal text")
+  const quoted = if query {
+    " `" + query + "`"
+  } else {
+    ""
+  }
+  return "scan_workspace is structural-only, not text search. Do not retry `scan_workspace` for this lookup. For "
+    + label
+    + quoted
+    + ", inspect known target files with `look({ file: \"<path>\", intent: \"read\" })`, "
+    + "or use a text-search-capable tool only when the current lane exposes one."
+}
+
+fn resolve_rules(harness: Harness, params: dict, require_fix: bool = false) -> dict {
+  let entries: list = []
+  const direct = direct_rule_arg(params)
+  if direct {
+    entries = entries
+      + [
+        {rule: direct, id: rule_id(direct), language: rule_language(direct), source: "inline_rule"},
+      ]
+  }
+  const raw_rule = to_string(params?.rule ?? "").trim()
+  if raw_rule && !direct {
+    return invalid_rule_args(
+      "`rule` must be full TOML rule source, not a symbol or snippet: " + raw_rule,
+      text_lookup_next_step(raw_rule, "symbols or identifiers"),
+      "rule_not_toml",
+    )
+  }
+  const pattern = to_string(params?.pattern ?? params?.inline_pattern ?? "").trim()
+  if pattern {
+    const language = to_string(params?.language ?? params?.lang ?? "").trim()
+    guard language else {
+      return invalid_rule_args(
+        "inline structural `pattern` requires `language`; `scan_workspace` is not text search",
+        "Add `language` for a parseable structural pattern, or "
+          + text_lookup_next_step(pattern, "literal text"),
+        "pattern_missing_language",
+      )
+    }
+    if !require_fix && pattern_looks_like_text_lookup(pattern) {
+      return invalid_rule_args(
+        "inline structural `pattern` looks like literal text, an identifier, or regex-like lookup: "
+          + pattern,
+        text_lookup_next_step(pattern, "literal text or regex-like lookup"),
+        "pattern_looks_like_text",
+      )
+    }
+    entries = entries
+      + [
+        inline_rule_from_pattern(
+          pattern,
+          language,
+          to_string(params?.fix ?? "").trim(),
+          to_string(params?.safety ?? "").trim(),
+        ),
+      ]
+  }
+  const rule_path = to_string(params?.rule_path ?? params?.rule_file ?? "").trim()
+  if rule_path {
+    const entry = read_rule_file(harness.fs, rule_path)
+    if entry == nil {
+      return {ok: false, error: "rule file not found or empty: ${rule_path}"}
+    }
+    entries = entries + [entry]
+  }
+  const rule_pack = to_string(params?.rule_pack ?? "").trim()
+  if rule_pack {
+    const loaded = load_rule_pack(harness, rule_pack)
+    if len(loaded) == 0 {
+      return {ok: false, error: "rule pack has no TOML rules: ${rule_pack}"}
+    }
+    entries = entries + loaded
+  }
+  const requested_id = to_string(params?.rule_id ?? "").trim()
+  if requested_id {
+    const entry = find_rule_by_id(harness, requested_id)
+    if entry == nil {
+      return invalid_rule_args(
+        "`rule_id` is for saved TOML rule ids, not symbols or identifiers: " + requested_id,
+        text_lookup_next_step(requested_id, "symbols or identifiers"),
+        "rule_id_not_symbol",
+      )
+    }
+    entries = entries + [entry]
+  }
+  if len(entries) == 0 {
+    return invalid_rule_args(
+      "provide `pattern` + `language` for a structural scan",
+      text_lookup_next_step("", "symbols, identifiers, literals, or regex-like text"),
+      "no_rule_provided",
+    )
+  }
+  let filtered: list = []
+  for entry in entries {
+    if require_fix && !rule_has_fix(entry?.rule ?? "") {
+      continue
+    }
+    filtered = filtered + [entry]
+  }
+  if require_fix && len(filtered) == 0 {
+    return {ok: false, error: "no codemod rules with a top-level `fix` were found"}
+  }
+  return {ok: true, rules: filtered}
+}
+
+/**
+ * Pseudo-languages that are intentionally NOT in `language-catalog.json` (the
+ * catalog is for user PROJECT languages). `harn` is Burin's own pipeline-authoring
+ * language; `json` is a data format rule packs scope to. Everything else resolves
+ * from the catalog's `extensions` so there is no per-language list to drift.
+ */
+fn non_catalog_language_extensions(language: string) -> list {
+  match language {
+    "harn" -> { return [".harn"] }
+    "json" -> { return [".json"] }
+    _ -> { return [] }
+  }
+}
+
+/**
+ * Dotted file extensions for a rule's `language`, sourced from the bundled
+ * language catalog (`language_profile_for_id(...).extensions`) so the extension
+ * map lives in one place. A small residual covers the two pseudo-languages the
+ * catalog deliberately omits (`harn`, `json`). Returns [] for an unknown
+ * language, which `path_matches_languages` treats as "match any path".
+ */
+fn language_extensions(harness: Harness, language: string) -> list {
+  const normalized = (language ?? "").trim().lower()
+  guard normalized else {
+    return []
+  }
+  const residual = non_catalog_language_extensions(normalized)
+  if len(residual) > 0 {
+    return residual
+  }
+  let dotted: list = []
+  for ext in language_profile_for_id(harness, normalized)?.extensions ?? [] {
+    const cleaned = (ext ?? "").replace(".", "").lower()
+    if cleaned {
+      dotted = dotted + [".${cleaned}"]
+    }
+  }
+  return dotted
+}
+
+fn language_set(rules: list) -> list {
+  let out: list = []
+  for entry in rules ?? [] {
+    const language = (entry?.language ?? rule_language(entry?.rule ?? "")).trim().lower()
+    if language && !out.contains(language) {
+      out = out + [language]
+    }
+  }
+  return out
+}
+
+fn path_matches_languages(harness: Harness, path: string, languages: list) -> bool {
+  if len(languages) == 0 {
+    return true
+  }
+  const lower_path = (path ?? "").lower()
+  for language in languages {
+    const exts = language_extensions(harness, language)
+    if len(exts) == 0 {
+      return true
+    }
+    for ext in exts {
+      if lower_path.ends_with(ext) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+fn explicit_scope_roots(params: dict) -> list {
+  return non_empty_strings(params?.paths ?? params?.path_scope ?? params?.scope ?? params?.path)
+}
+
+fn scope_roots(harness: Harness, params: dict) -> list {
+  const explicit = explicit_scope_roots(params ?? {})
+  if len(explicit) > 0 {
+    return explicit
+  }
+  // Default to the project root, NOT ".". `harness.fs.*` resolves a relative
+  // root against the VM/OS cwd, which is NOT the project root on the headless
+  // eval surface (the harness spawns burin headless from the burin-code repo
+  // while the project root points at the example repo). A "." default would
+  // walk — and for run_codemod, MUTATE — the burin-code tree. `host_project_root`
+  // returns the absolute project root; `collect_workspace_files` anchors any
+  // remaining relative roots too. Falls back to "." only if the root is unknown.
+  const root = host_project_root(harness)
+  if root {
+    return [root]
+  }
+  return ["."]
+}
+
+fn collect_workspace_files(harness: Harness, roots: list, languages: list, max_files: int) -> dict {
+  let out: list = []
+  let truncated = false
+  for raw_root in roots {
+    if len(out) >= max_files {
+      truncated = true
+      break
+    }
+    // Anchor every scope root to the project root BEFORE any `harness.fs.*`
+    // walk and before the resulting paths reach the rules hostlib (which does
+    // raw std::fs::read_to_string/write). `harness.fs.*` resolves a relative
+    // path against the VM/OS cwd, which is NOT the project root on the headless
+    // eval surface — so an unanchored root would scan/mutate the WRONG tree
+    // (the burin-code repo, not the example project). Absolute roots pass
+    // through unchanged.
+    const root = host_resolve_workspace_path(harness, raw_root)
+    if !harness.fs.exists(root) {
+      continue
+    }
+    const stat = try {
+      harness.fs.stat(root)
+    } catch {
+      {}
+    }
+    if !(stat?.is_dir ?? false) {
+      if path_matches_languages(harness, root, languages) && !out.contains(root) {
+        out = out + [root]
+      }
+      continue
+    }
+    let stack: list = [root]
+    while len(stack) > 0 {
+      if len(out) >= max_files {
+        truncated = true
+        stack = []
+        break
+      }
+      const current = stack[len(stack) - 1]
+      stack = stack[0:len(stack) - 1]
+      const names = try {
+        harness.fs.list_dir(current) ?? []
+      } catch {
+        []
+      }
+      for name in names {
+        const path = path_join(current, name)
+        const meta = try {
+          harness.fs.stat(path)
+        } catch {
+          {}
+        }
+        if meta?.is_dir ?? false {
+          if !SKIPPED_RULE_SCAN_DIRS.contains(name) {
+            stack = stack + [path]
+          }
+        } else if path_matches_languages(harness, path, languages) && !out.contains(path) {
+          out = out + [path]
+          if len(out) >= max_files {
+            truncated = true
+            break
+          }
+        }
+      }
+    }
+  }
+  return {files: out.sorted(), truncated: truncated}
+}
+
+fn max_files_param(params: dict) -> int {
+  const raw = to_int(params?.max_files ?? params?.limit) ?? 2000
+  return max(1, min(raw, 10000))
+}
+
+fn max_matches_param(params: dict) -> int {
+  const raw = to_int(params?.max_matches) ?? 200
+  return max(1, min(raw, 1000))
+}
+
+fn location_label(item: dict) -> string {
+  const row_zero = to_int(item?.start_row) ?? 0
+  const col_zero = to_int(item?.start_col) ?? 0
+  const row = row_zero + 1
+  const col = col_zero + 1
+  return to_string(row) + ":" + to_string(col)
+}
+
+fn safety_class(raw: any) -> string {
+  const text = to_string(raw ?? "").trim()
+  match text {
+    "FormatOnly" -> { return "format-only" }
+    "BehaviorPreserving" -> { return "behavior-preserving" }
+    "ScopeLocal" -> { return "scope-local" }
+    "SurfaceChanging" -> { return "surface-changing" }
+    "CapabilityChanging" -> { return "capability-changing" }
+    "NeedsHuman" -> { return "needs-human" }
+    _ -> {
+      const lower = text.lower().replace("_", "-")
+      if lower == "formatonly" {
+        return "format-only"
+      }
+      if lower == "behaviorpreserving" {
+        return "behavior-preserving"
+      }
+      if lower == "scopelocal" {
+        return "scope-local"
+      }
+      if lower == "surfacechanging" {
+        return "surface-changing"
+      }
+      if lower == "capabilitychanging" {
+        return "capability-changing"
+      }
+      if lower == "needshuman" {
+        return "needs-human"
+      }
+      return lower
+    }
+  }
+}
+
+fn safety_allows_apply(safety: string) -> bool {
+  const normalized = safety_class(safety)
+  return normalized == "format-only" || normalized == "behavior-preserving"
+}
+
+/**
+ * Render the safety classes present in a bucket map as a readable list, so a
+ * refusal can name what the rule actually resolved to (`scope-local`) instead
+ * of only naming the ceiling it failed to clear. Falls back to a literal when
+ * the map is empty so the sentence never reads "classify as ." .
+ */
+fn safety_bucket_names(buckets: dict) -> string {
+  let names: list = []
+  for key in keys(buckets ?? {}) {
+    names = names + ["`${to_string(key)}`"]
+  }
+  if len(names) == 0 {
+    return "a class above `behavior-preserving`"
+  }
+  return join(names.sorted(), ", ")
+}
+
+fn add_safety_bucket(buckets: dict, raw: any) -> dict {
+  const safety = safety_class(raw)
+  if !safety {
+    return buckets
+  }
+  const current = to_int(buckets[safety]) ?? 0
+  return buckets + {[safety]: current + 1}
+}
+
+fn compact_matches(matches: list, limit: int) -> list {
+  let out: list = []
+  for item in matches ?? [] {
+    if len(out) >= limit {
+      break
+    }
+    out = out
+      + [
+        {
+          path: item?.path ?? "",
+          location: location_label(item),
+          text: item?.text ?? "",
+          captures: item?.captures ?? {},
+          capture_metadata: item?.capture_metadata ?? {},
+        },
+      ]
+  }
+  return out
+}
+
+/**
+ * Scan workspace files with Harn rule-engine rules and return compact matches plus report tables.
+ */
+pub fn scan_workspace_handler(harness: Harness, params: dict) -> dict {
+  const resolved = resolve_rules(harness, params ?? {}, false)
+  if !(resolved?.ok ?? false) {
+    return {
+      ok: false,
+      status: resolved?.status ?? "error",
+      reason: resolved?.reason,
+      message: resolved?.message ?? resolved?.error ?? "could not resolve rule",
+      next_step: resolved?.next_step,
+    }
+  }
+  const rules = resolved?.rules ?? []
+  const languages = language_set(rules)
+  const scoped = collect_workspace_files(
+    harness,
+    scope_roots(harness, params ?? {}),
+    languages,
+    max_files_param(params ?? {}),
+  )
+  const files = scoped?.files ?? []
+  if len(files) == 0 {
+    return {
+      ok: true,
+      status: "ok",
+      message: "No matching files in scope.",
+      summary: {matches: 0, files: 0, rules: len(rules), truncated: scoped?.truncated ?? false},
+      matches: [],
+      data_tables: [],
+      safety_buckets: {},
+    }
+  }
+  const match_limit = max_matches_param(params ?? {})
+  let all_matches: list = []
+  let data_tables: list = []
+  let safety_buckets: dict = {}
+  let errors: list = []
+  for entry in rules {
+    const rule = entry?.rule ?? ""
+    const rule_result = try {
+      rules_search(harness.rules, {rule: rule, paths: files})
+    } catch (err) {
+      {result: "error", error: to_string(err)}
+    }
+    if rule_result?.result == "error" || rule_result?.error != nil {
+      const raw_error = to_string(rule_result?.error ?? rule_result ?? "error")
+      const next_step = if entry?.source == "inline_pattern" {
+        "The `pattern` must parse as " + to_string(entry?.language ?? "the selected language")
+          + " code. "
+          + text_lookup_next_step(to_string(params?.pattern ?? ""), "literal text")
+      } else {
+        nil
+      }
+      errors = errors + [{rule_id: entry?.id ?? "", error: raw_error, next_step: next_step}]
+      continue
+    }
+    for item in rule_result?.matches ?? [] {
+      all_matches = all_matches + [item + {rule_id: entry?.id ?? ""}]
+    }
+    const table = try {
+      rules_report(harness.rules, {rule: rule, paths: files})
+    } catch {
+      nil
+    }
+    if table != nil {
+      data_tables = data_tables + [table + {rule_id: entry?.id ?? ""}]
+    }
+    safety_buckets = add_safety_bucket(safety_buckets, entry?.safety ?? rule_safety(rule))
+  }
+  const shown = compact_matches(all_matches, match_limit)
+  const hidden = max(0, len(all_matches) - len(shown))
+  const base_message = to_string(len(all_matches)) + " match(es) across " + to_string(len(files))
+    + " file(s)"
+  const first_error = errors[0] ?? {}
+  const first_next_step = to_string(first_error?.next_step ?? "")
+  const next_step_suffix = if first_next_step {
+    "; next step: " + first_next_step
+  } else {
+    ""
+  }
+  // When one or more rules errored (bad pattern, unsupported language, or a
+  // host primitive unavailable in this environment), the match count is NOT an
+  // authoritative empty result — surface the failure so the model doesn't read
+  // a broken scan as "0 matches found" and conclude the symbol doesn't exist.
+  const message = if len(errors) > 0 {
+    "Scan INCOMPLETE: " + to_string(len(errors)) + " of " + to_string(len(rules))
+      + " rule(s) failed (e.g. "
+      + to_string(first_error?.error ?? first_error ?? "error")
+      + next_step_suffix
+      + "). Partial result: "
+      + base_message
+      + "."
+  } else if hidden > 0 {
+    base_message + " (" + to_string(hidden) + " hidden)"
+  } else {
+    base_message
+  }
+  return {
+    ok: len(errors) == 0,
+    status: if len(errors) == 0 {
+      "ok"
+    } else {
+      "partial"
+    },
+    message: message,
+    summary: {
+      matches: len(all_matches),
+      files: len(files),
+      rules: len(rules),
+      shown_matches: len(shown),
+      hidden_matches: hidden,
+      truncated: scoped?.truncated ?? false,
+    },
+    matches: shown,
+    data_tables: data_tables,
+    safety_buckets: safety_buckets,
+    errors: errors,
+    next_step: errors[0]?.next_step,
+  }
+}
+
+fn rule_safety(rule: string) -> string {
+  const captures = regex_captures("(?m)^\\s*safety\\s*=\\s*\"([^\"]+)\"", rule ?? "") ?? []
+  if len(captures) == 0 {
+    return ""
+  }
+  return captures[0]?.groups[0] ?? ""
+}
+
+fn file_change_entry(file: dict) -> dict {
+  const safety = safety_class(file?.safety ?? "")
+  const {before = "", preview = ""} = file ?? {}
+  const diff = if file?.changed ?? false {
+    unified_diff(before, preview, {path: file?.path ?? ""})
+  } else {
+    ""
+  }
+  return {
+    path: file?.path ?? "",
+    changed: file?.changed ?? false,
+    applied: file?.applied ?? false,
+    idempotent: file?.idempotent ?? false,
+    safety: safety,
+    diff: diff,
+  }
+}
+
+fn run_codemod_preview(
+  harness: HarnessRules,
+  rules: list,
+  files: list,
+  with_proof: bool = false,
+) -> dict {
+  let changes: list = []
+  let images: list<PreciseEditFileImage> = []
+  let errors: list = []
+  let safety_buckets: dict = {}
+  for entry in rules {
+    const result = try {
+      rules_apply(
+        harness,
+        {rule: entry?.rule ?? "", paths: files, dry_run: true, allow_unsafe: false},
+      )
+    } catch (err) {
+      {result: "error", error: to_string(err), files: []}
+    }
+    if result?.result == "error" || result?.error != nil {
+      errors = errors + [{rule_id: entry?.id ?? "", error: result?.error ?? to_string(result)}]
+      continue
+    }
+    for file in result?.files ?? [] {
+      if file?.changed ?? false {
+        const change = file_change_entry(file) + {rule_id: entry?.id ?? ""}
+        changes = changes + [change]
+        if with_proof {
+          images = images + [{path: file.path, before: file.before, after: file.preview}]
+        }
+        safety_buckets = add_safety_bucket(safety_buckets, change?.safety ?? "")
+      }
+    }
+  }
+  const preview_material = json_stringify(
+    {rules: rules.map({ it -> it?.id ?? "" }), files: files, changes: changes},
+  )
+  return {
+    ok: len(errors) == 0,
+    changes: changes,
+    errors: errors,
+    safety_buckets: safety_buckets,
+    preview_id: substring(sha256(preview_material), 0, 24),
+    proof_images: images,
+  }
+}
+
+fn unsafe_changes(changes: list) -> list {
+  let out: list = []
+  for change in changes ?? [] {
+    if !safety_allows_apply(change?.safety ?? "") {
+      out = out + [change]
+    }
+  }
+  return out
+}
+
+fn apply_codemod(
+  harness: HarnessRules,
+  rules: list,
+  files: list,
+  with_proof: bool = false,
+) -> dict {
+  let changes: list = []
+  let images: list<PreciseEditFileImage> = []
+  let errors: list = []
+  let applied = 0
+  for entry in rules {
+    const result = try {
+      rules_apply(
+        harness,
+        {rule: entry?.rule ?? "", paths: files, dry_run: false, allow_unsafe: false},
+      )
+    } catch (err) {
+      {result: "error", error: to_string(err), files: []}
+    }
+    if result?.result == "error" || result?.error != nil {
+      errors = errors + [{rule_id: entry?.id ?? "", error: result?.error ?? to_string(result)}]
+      continue
+    }
+    for file in result?.files ?? [] {
+      if file?.changed ?? false {
+        const change = file_change_entry(file) + {rule_id: entry?.id ?? ""}
+        changes = changes + [change]
+        if change?.applied ?? false {
+          applied = applied + 1
+          if with_proof {
+            images = images + [{path: file.path, before: file.before, after: file.preview}]
+          }
+        }
+      }
+    }
+  }
+  return {
+    ok: len(errors) == 0,
+    changes: changes,
+    errors: errors,
+    applied: applied,
+    proof_images: images,
+  }
+}
+
+/**
+ * Preview or apply behavior-preserving Harn rule-engine codemods with a current preview token.
+ * Whether this call is an INLINE codemod the model authored in-session: a
+ * `pattern` plus a `fix`, rather than a rule the workspace already carries.
+ * A rule file, rule pack, or rule id declares its own `safety`; an inline
+ * rewrite has no author but the model, so the model must classify it.
+ */
+fn is_inline_authored_codemod(params: dict) -> bool {
+  const pattern = to_string(params?.pattern ?? "").trim()
+  const fix = to_string(params?.fix ?? "").trim()
+  return pattern != "" && fix != ""
+}
+
+/**
+ * The dry-run message. A rule that failed to compile or run must say so: an
+ * empty preview beside an apply invitation reads as "nothing to do" and hides
+ * the broken rule.
+ */
+fn codemod_dry_run_message(
+  changed: int,
+  blocked: int,
+  buckets: dict,
+  preview_id: string,
+  errors: list,
+) -> string {
+  const appliable = changed - blocked
+  const first = if len(errors) > 0 {
+    to_string(errors[0]?.error ?? errors[0])
+  } else {
+    ""
+  }
+  if len(errors) > 0 && changed == 0 {
+    return "The rule did not run, so nothing would change: ${first}. Fix the rule and preview again, or make this change with `edit`."
+  }
+  const partial = if len(errors) > 0 {
+    " Only part of the codemod ran: ${to_string(len(errors))} rule error(s), first: ${first}. Applying writes only the rules that ran; fix the failing rule or finish the rest with `edit`."
+  } else {
+    ""
+  }
+  return ready_preview_message(changed, appliable, blocked, buckets, preview_id) + partial
+}
+
+fn ready_preview_message(
+  changed: int,
+  appliable: int,
+  blocked: int,
+  buckets: dict,
+  preview_id: string,
+) -> string {
+  return if changed > 0 && appliable == 0 {
+    "${to_string(changed)} file(s) would change, but NONE can be applied: they all classify as ${safety_bucket_names(buckets)}, above the apply ceiling of `behavior-preserving`. The rewrite itself computed without error, so do not retry it unchanged. Re-run with an explicit `safety` (`behavior-preserving`, or `format-only` for whitespace-only changes) if that fits the rewrite you wrote; otherwise make this change with `edit`."
+  } else if blocked > 0 {
+    "${to_string(changed)} file(s) would change; ${to_string(appliable)} can be applied and ${to_string(blocked)} classify as ${safety_bucket_names(buckets)}, above the `behavior-preserving` ceiling, and will be skipped. Pass `dry_run: false` with `preview_id: \"${preview_id}\"` to apply the ${to_string(appliable)}."
+  } else {
+    "${to_string(changed)} file(s) would change, all within the `behavior-preserving` apply ceiling; pass `dry_run: false` with `preview_id: \"${preview_id}\"` to apply them."
+  }
+}
+
+pub fn run_codemod_handler(harness: Harness, params: dict) -> dict {
+  const withheld = withheld_precise_edit_refusal(harness, "run_codemod")
+  if withheld {
+    return {ok: false, status: "error", message: withheld}
+  }
+  // An inline codemod with no declared `safety` resolves to the engine's
+  // deliberate conservative default (`scope-local`), which sits ABOVE the
+  // apply ceiling — so the rewrite is computed in full and then always
+  // refused. Left implicit, that reads to the model as "the tool is broken":
+  // in the 2026-09-02 precision-edit smoke a model authored a correct rewrite,
+  // was handed a dry run inviting it to apply, and was refused four times
+  // without ever being told the one word that would have unblocked it. Refuse
+  // EARLY instead, and name the parameter and its allowed values.
+  if is_inline_authored_codemod(params ?? {}) && !to_string(params?.safety ?? "").trim() {
+    return {
+      ok: false,
+      status: "error",
+      message: harness.fs.render_prompt(
+        "prompts/rules/run-codemod-requires-an-explicit-safety.harn.prompt",
+        {},
+      ),
+    }
+  }
+  const resolved = resolve_rules(harness, params ?? {}, true)
+  if !(resolved?.ok ?? false) {
+    return {
+      ok: false,
+      status: "error",
+      message: resolved?.error ?? "could not resolve codemod rule",
+    }
+  }
+  const roots = explicit_scope_roots(params ?? {})
+  if len(roots) == 0 {
+    return {
+      ok: false,
+      status: "error",
+      message: harness.fs.render_prompt(
+        "prompts/rules/run-codemod-requires-an-explicit-path.harn.prompt",
+        {},
+      ),
+    }
+  }
+  const rules = resolved?.rules ?? []
+  const languages = language_set(rules)
+  const scoped = collect_workspace_files(harness, roots, languages, max_files_param(params ?? {}))
+  const files = scoped?.files ?? []
+  if len(files) == 0 {
+    return {
+      ok: true,
+      status: "ok",
+      dry_run: true,
+      message: "No matching files in scope.",
+      summary: {
+        changed: 0,
+        applied: 0,
+        files: 0,
+        rules: len(rules),
+        truncated: scoped?.truncated ?? false,
+      },
+      preview_id: "",
+      diffs: [],
+      safety_buckets: {},
+    }
+  }
+  const dry_run = params?.dry_run ?? true
+  const with_proof = precise_edit_proof_enabled(harness)
+  const preview = run_codemod_preview(harness.rules, rules, files, with_proof)
+  const unsafe = unsafe_changes(preview?.changes ?? [])
+  if dry_run {
+    const changed = len(preview?.changes ?? [])
+    const preview_id = preview?.preview_id ?? ""
+    const blocked = len(unsafe)
+    const appliable = changed - blocked
+    // A preview of an unappliable rule is still a legitimate preview, and a
+    // caller that DECLARED `scope-local` asked for exactly that — so the
+    // status, the diffs, and `blocked_safety` all stay
+    // (`test_run_codemod_blocks_scope_local_apply` pins that contract). What
+    // must not survive is the MESSAGE inviting an apply this preview already
+    // knows will be refused. The 2026-09-02 smoke watched a model read
+    // "pass `dry_run: false` ... to apply behavior-preserving changes" beside
+    // its own `safety_buckets: {scope-local: 7}` and obey it four times.
+    const result = {
+      ok: preview?.ok ?? false,
+      status: if preview?.ok ?? false {
+        "dry_run"
+      } else {
+        "partial"
+      },
+      dry_run: true,
+      message: codemod_dry_run_message(
+        changed,
+        blocked,
+        preview?.safety_buckets ?? {},
+        preview_id,
+        preview?.errors ?? [],
+      ),
+      summary: {
+        changed: changed,
+        applied: 0,
+        blocked: blocked,
+        files: len(files),
+        rules: len(rules),
+        truncated: scoped?.truncated ?? false,
+      },
+      preview_id: preview?.preview_id ?? "",
+      diffs: preview?.changes ?? [],
+      safety_buckets: preview?.safety_buckets ?? {},
+      blocked_safety: unsafe,
+      errors: preview?.errors ?? [],
+    }
+    return precise_edit_proof_result(
+      harness,
+      result,
+      precise_edit_images_proof(harness, preview.proof_images),
+      "Codemod preview; nothing written",
+      false,
+      (preview.changes ?? []).map({ file -> file.path }).to_list(),
+    )
+  }
+  const supplied_preview_id = to_string(params?.preview_id ?? "").trim()
+  if !supplied_preview_id || supplied_preview_id != preview?.preview_id {
+    return {
+      ok: false,
+      status: "blocked",
+      dry_run: false,
+      message: "Apply blocked: run the dry-run preview first and pass its current `preview_id`.",
+      expected_preview_id: preview?.preview_id ?? "",
+      supplied_preview_id: supplied_preview_id,
+      diffs: preview?.changes ?? [],
+      safety_buckets: preview?.safety_buckets ?? {},
+    }
+  }
+  if len(unsafe) > 0 {
+    return {
+      ok: false,
+      status: "blocked",
+      dry_run: false,
+      message: harness.fs.render_prompt(
+        "prompts/rules/apply-blocked-of-the-matching-file.harn.prompt",
+        {
+          unsafe_count: to_string(len(unsafe)),
+          change_count: to_string(len(preview?.changes ?? [])),
+          safety_bucket_names: safety_bucket_names(preview?.safety_buckets ?? {}),
+        },
+      ),
+      preview_id: preview?.preview_id ?? "",
+      blocked_safety: unsafe,
+      diffs: preview?.changes ?? [],
+      safety_buckets: preview?.safety_buckets ?? {},
+    }
+  }
+  const applied = apply_codemod(harness.rules, rules, files, with_proof)
+  const result = {
+    ok: applied?.ok ?? false,
+    status: if applied?.ok ?? false {
+      "applied"
+    } else {
+      "partial"
+    },
+    dry_run: false,
+    message: to_string(applied?.applied ?? 0) + " file(s) rewritten.",
+    summary: {
+      changed: len(applied?.changes ?? []),
+      applied: applied?.applied ?? 0,
+      files: len(files),
+      rules: len(rules),
+      truncated: scoped?.truncated ?? false,
+    },
+    preview_id: preview?.preview_id ?? "",
+    diffs: applied?.changes ?? [],
+    safety_buckets: preview?.safety_buckets ?? {},
+    errors: applied?.errors ?? [],
+  }
+  return precise_edit_proof_result(
+    harness,
+    result,
+    precise_edit_images_proof(harness, applied.proof_images),
+    "Applied codemod",
+    result.ok,
+    applied.changes.filter({ file -> file.applied }).map({ file -> file.path }).to_list(),
+  )
+}
+
+/** Project the scan producer's result without inferring success from its text. */
+pub fn scan_workspace_handler_result(harness: Harness, params: dict) -> ToolHandlerDispatchResult {
+  const result = scan_workspace_handler(harness, params)
+  return if result.ok == true {
+    tool_handler_completed(json_stringify(result))
+  } else {
+    tool_handler_rejected(json_stringify(result))
+  }
+}
+
+/** Keep applied paths observable even when another codemod file failed. */
+pub fn run_codemod_handler_result(harness: Harness, params: dict) -> ToolHandlerDispatchResult {
+  const result = run_codemod_handler(harness, params)
+  const applied_files = (result?.diffs ?? []).filter({ file -> file?.applied == true }).to_list()
+  let paths: list<string> = []
+  for file in applied_files {
+    paths = paths + applied_edit_changed_paths(harness, to_string(file?.path ?? "").trim())
+  }
+  const mutation: ToolHandlerMutation = {
+    mutation_status: if len(applied_files) > 0 {
+      "applied"
+    } else {
+      "not_applied"
+    },
+    changed_paths: paths,
+  }
+  if len(applied_files) > 0 {
+    host_fs_cache_invalidate_all()
+    for path in paths {
+      host_record_session_edit(harness.agent, path)
+    }
+  }
+  return if result.ok == true {
+    tool_handler_completed(
+      json_stringify(precise_edit_model_result(result)),
+      mutation,
+      result?.proof,
+    )
+  } else {
+    tool_handler_rejected(json_stringify(result)) + {mutation: mutation}
+  }
+}

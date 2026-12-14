@@ -1,0 +1,99 @@
+// A steer is a control event: every consumer of the classified task must judge
+// the person's latest direction. Before this, the completion check classified
+// only the opening request, so "Run the tests and fix the first failure"
+// followed by "do not change any code, just tell me which test fails" was still
+// held to an edit and the honest diagnosis was withdrawn (#12920).
+import {
+  completion_obligations_from_control_events,
+  completion_obligations_from_messages,
+} from "std/agent/obligations"
+import { task_text_under_obligations } from "../../pipelines/lib/runtime/task-intent"
+
+const TASK: string = "Run the tests and fix the first failure."
+
+const STEER: string = "Actually, do not change any code. Just tell me which test fails and why."
+
+pipeline test_the_classified_task_carries_each_steer_the_model_saw(harness: Harness) {
+  const unsteered = completion_obligations_from_messages([{role: "user", content: TASK}], TASK)
+  assert_eq(
+    task_text_under_obligations(harness.fs, TASK, unsteered),
+    TASK,
+    "an unsteered run must keep its exact task text, and with it its classification memo",
+  )
+  const steered = completion_obligations_from_messages(
+    [
+      {role: "user", content: TASK},
+      {role: "user", content: STEER, messageId: "msg_inj_1", injectedMode: "finish_step"},
+      {role: "user", content: "Also list the slowest test.", injectedMode: "audit_only"},
+    ],
+    TASK,
+  )
+  const text = task_text_under_obligations(harness.fs, TASK, steered)
+  assert(text.starts_with(TASK), "the opening request stays as context: ${text}")
+  assert(text.contains("- " + STEER), "a delivered steer joins the task: ${text}")
+  assert(
+    text.contains("the later instruction is the task now"),
+    "the framing must let the steer win a conflict: ${text}",
+  )
+  assert(
+    !text.contains("slowest test"),
+    "an audit-only note the model never saw must not change the task: ${text}",
+  )
+}
+
+/**
+ * The latest words are the spec, so a direction the person sends again must
+ * come back after whatever it overrode, even when its text equals the opening
+ * request. A text-match filter once dropped the repeat, and "diagnose only"
+ * kept forbidding the edit the person had just asked for again.
+ */
+pipeline test_a_repeated_direction_outranks_the_steer_it_overrides(harness: Harness) {
+  const repeated = completion_obligations_from_messages(
+    [
+      {role: "user", content: TASK},
+      {role: "user", content: STEER, messageId: "msg_inj_1", injectedMode: "finish_step"},
+      {role: "user", content: TASK, messageId: "msg_inj_2", injectedMode: "finish_step"},
+    ],
+    TASK,
+  )
+  const text = task_text_under_obligations(harness.fs, TASK, repeated)
+  assert(
+    text.ends_with("- " + STEER + "\n- " + TASK),
+    "the re-sent request must be the last direction, after the steer it overrides: ${text}",
+  )
+}
+
+/**
+ * A recorded retarget speaks at its own position: a steer sent before it is
+ * outranked by it, and its objective stays even when it repeats the opening request.
+ */
+pipeline test_a_recorded_retarget_keeps_its_place_among_steers(harness: Harness) {
+  const retargeted = completion_obligations_from_control_events(
+    [
+      {
+        action: "steer",
+        control_id: "ctl_1",
+        message_id: "msg_inj_1",
+        delivery_mode: "finish_step",
+        text: STEER,
+        provenance: "recorded",
+      },
+      {
+        action: "steer",
+        control_id: "ctl_2",
+        message_id: "msg_inj_2",
+        delivery_mode: "finish_step",
+        text: "Go back to the original request.",
+        goal: {objective: TASK},
+        provenance: "recorded",
+      },
+    ],
+    TASK,
+  )
+  assert(retargeted.retarget != nil, "the control rows must record a retarget: ${retargeted}")
+  const text = task_text_under_obligations(harness.fs, TASK, retargeted)
+  assert(
+    text.ends_with("- " + STEER + "\n- " + TASK),
+    "the retarget objective must follow the earlier steer it replaces: ${text}",
+  )
+}

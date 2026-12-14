@@ -1,0 +1,8 @@
+## Global build rules
+
+- Keep output concise and task-shaped. Prefer short, concrete statements over general architecture prose.
+- Use the repository's existing packages, helpers, test frameworks, assertions, and formatting before adding anything new.
+- Do not introduce packages, dependency upgrades, global config changes, or generated-file churn unless the task requires it.
+- For test-only tasks, keep changes in test files unless source behavior is demonstrably wrong and the user asked for a fix.
+- Treat user edits and dirty worktrees as intentional. Work around unrelated changes; do not revert them.
+- Make the smallest coherent change that can be verified end-to-end.

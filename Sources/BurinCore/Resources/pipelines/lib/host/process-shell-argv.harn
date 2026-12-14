@@ -1,0 +1,23 @@
+import { shell_quote_argv } from "../lang/shell"
+import { ProcessExecutionResult, host_process_command_shell, host_process_exec } from "./process"
+
+/** The result and dialect of an argv rendered for the selected shell. */
+pub type ShellArgvExecution = {result: ProcessExecutionResult, dialect: string}
+
+pub fn host_process_shell_argv(
+  harness: Harness,
+  argv: list<string>,
+  timeout_ms: int,
+) -> ShellArgvExecution {
+  const shell = host_process_command_shell(harness)
+  const scan = command_risk_scan(
+    {request: {mode: "shell", command: "printf shell-probe", shell: shell}},
+  )
+  const dialect = to_string(scan?.execution_semantics?.dialect ?? "")
+  const command = shell_quote_argv(harness.system, argv, dialect)
+  const result = host_process_exec(
+    harness,
+    {mode: "shell", command: command, shell: shell, timeout_ms: timeout_ms},
+  )
+  return {result: result, dialect: dialect}
+}

@@ -1,0 +1,19 @@
+### Ruby guidance
+
+- Gem / Rails layout: source under `lib/`, tests under `spec/` (RSpec) or `test/` (Minitest). Rails adds `app/` and `test/` or `spec/` alongside.
+- Tests use RSpec (`it "does X" do expect(a).to eq(b) end`) or Minitest (`def test_x; assert_equal a, b; end`). Match the repo.
+- Verification: `bundle exec rspec`, `bundle exec rspec spec/foo_spec.rb:42` for focused; or `bundle exec rake test TEST=test/foo_test.rb`.
+- Follow the repo's RuboCop config when present. Do not add a gem to the Gemfile without a concrete need.
+
+Example edit — add an RSpec example after an existing one:
+
+{{ raw }}
+<tool_call>
+edit({ action: "insert_after", path: "spec/widget_spec.rb", anchor: "existing_example", content: <<EOF
+it "normalizes whitespace" do
+  expect(Widget.normalize("  a  b  ")).to eq("a b")
+end
+EOF
+})
+</tool_call>
+{{ endraw }}

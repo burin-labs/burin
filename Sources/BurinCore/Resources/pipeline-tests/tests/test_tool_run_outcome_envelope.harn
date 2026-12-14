@@ -1,0 +1,570 @@
+// tests/test_tool_run_outcome_envelope.harn
+//
+// The run/verify lane's typed end-to-end contract (bc#4204).
+//
+// Two classes are pinned here, both of which the prose round-trip permitted:
+//
+//   1. PROSE PERTURBATION. A verdict boundary used to recover a command's status
+//      by prefix-matching the `Command <word> (exit N)` header this same pipeline
+//      rendered. Reword the header and the verdict silently changed. The typed
+//      envelope makes the status independent of the wording.
+//
+//   2. VACUOUS PASS. `TestOutputStatus` had two values, so "did not execute" had
+//      nowhere to live: it was smuggled through a sentinel `failures[0].name`,
+//      rendered to prose, and regex-matched back. Worse, an exit-0 command whose
+//      output no parser recognized scored `{total: 0, passed: 0, status: "passed"}`.
+//      Nothing that did not execute may ever read as a pass.
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import {
+  test_outcome_execution_state,
+  test_outcome_is_non_authoritative,
+  test_output_execution_state,
+} from "../../pipelines/lib/host/test-authority"
+import { parse_test_output } from "../../pipelines/lib/host/test-output"
+import { agent_run_result } from "../../pipelines/lib/host/tools"
+import {
+  turn_has_verification_run_result_status,
+} from "../../pipelines/lib/runtime/workflow/turn-inspection"
+import { annotate_run_outcome } from "../../pipelines/lib/tools/run-outcome-middleware"
+import {
+  tool_result_command_status_from_record,
+  tool_result_run_outcome_from_record,
+  tool_result_test_outcome_from_record,
+} from "../../pipelines/lib/tools/run-result-classify"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { with_project } from "./intent-test-fixtures"
+import { empty_runtime_input_mocks } from "./test_fixtures"
+
+pipeline test_agent_run_explicit_verifier_command_keeps_typed_provenance(harness: Harness) {
+  with_project(
+    harness.fs,
+    [{name: "Cargo.toml", body: "[package]\nname=\"x\"\n"}],
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [
+            {capability: "workspace", method: "project_root", result: dir},
+            {
+              capability: "process",
+              method: "exec",
+              result: {
+                status: "completed",
+                exit_code: 0,
+                success: true,
+                inline_output: "test result: ok",
+                output_path: "/tmp/burin-command-output.txt",
+                line_count: 1,
+              },
+            },
+          ],
+        { _ ->
+          const produced = agent_run_result(harness, {command: "cargo test", cwd: dir})
+          assert_eq(produced.run_outcome.command, "cargo test")
+          assert(produced.text.starts_with("Command succeeded (exit 0)\n"))
+          assert(produced.text.contains("test result: ok"))
+          assert(produced.text.contains("Full output: /tmp/burin-command-output.txt"))
+        },
+      )
+    },
+  )
+}
+
+fn tool_by_name(contracts: dict, name: string) -> dict? {
+  for entry in contracts?.tools ?? [] {
+    if entry?.name == name {
+      return entry
+    }
+  }
+  return nil
+}
+
+/** A completed `process.exec` envelope with the given exit code and body. */
+fn exec_mocks(exit_code: int, body: string) -> list<CapabilityFixture> {
+  return empty_runtime_input_mocks()
+    + [
+      {capability: "workspace", method: "project_root", result: "/workspace"},
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: exit_code,
+          success: exit_code == 0,
+          inline_output: body,
+          line_count: 1,
+          duration_ms: 321,
+        },
+        // The run's git census before and after the command answers here too.
+        repeat: true,
+      },
+    ]
+}
+
+/** Wrap a producer handler result the way the live middleware envelope does. */
+fn envelope_for(handler_result: any) -> dict {
+  return annotate_run_outcome({ok: true, status: "ok", tool_name: "run", result: handler_result})
+}
+
+pipeline test_run_handler_carries_typed_command_facts(harness: Harness) {
+  const run = tool_by_name(select_tools(harness, ["run"]), "run") ?? {}
+  with_capability_fixtures(
+    harness.testing,
+    exec_mocks(0, "all good"),
+    { _ ->
+      const produced = run.handler({command: "pytest -q"})
+      assert_eq(produced.schema, "harn.agent_tool_handler_result.v2")
+      assert_eq(produced.data.command_status, "succeeded")
+      assert_eq(produced.data.run_outcome.schema, "burin.tool_run_outcome.v1")
+      assert_eq(produced.data.run_outcome.exit_code, 0)
+      assert_eq(produced.data.run_outcome.command, "pytest -q")
+      assert_eq(produced.data.run_outcome.duration_ms, 321)
+      const output_schema = schema_from_json_schema(run.outputSchema)
+      assert(schema_is(produced.data, output_schema), "the completed command payload must validate")
+      assert(!schema_is({}, output_schema), "missing command facts must refuse")
+      assert(
+        !schema_is(produced.data + {command_status: "invented"}, output_schema),
+        "an invalid command outcome must refuse",
+      )
+      const envelope = envelope_for(produced)
+      assert_eq(
+        envelope.command_status,
+        "succeeded",
+        "middleware must lift command_status onto the flat envelope",
+      )
+      assert_eq(tool_result_command_status_from_record(envelope, ""), "succeeded")
+      assert_eq(
+        tool_result_run_outcome_from_record(envelope, "").duration_ms,
+        321,
+        "the producer measurement survives the envelope reader",
+      )
+    },
+  )
+}
+
+/** A bounded command display accompanies the unchanged verification facts. */
+pipeline test_run_verifier_body_keeps_facts_and_names_bounded_command(harness: Harness) {
+  const run = tool_by_name(select_tools(harness, ["run"]), "run") ?? {}
+  const command = "pytest -q --disable-warnings"
+  for intent in ["", "test"] {
+    with_capability_fixtures(
+      harness.testing,
+      exec_mocks(0, "5 passed in 0.02s"),
+      { _ ->
+        const produced = run.handler({command: command, intent: intent})
+        assert(
+          produced.text.ends_with("Command: ${json_stringify(command)}\n"),
+          "the resolved short command must reach the model",
+        )
+        assert(produced.text.contains("5 passed"), "the actual test output remains visible")
+        const envelope = envelope_for(produced)
+        assert_eq(envelope.run_outcome.command, command)
+        const info = {tool_results: [envelope]}
+        assert(turn_has_verification_run_result_status(harness, info, command, "succeeded"))
+        assert(!turn_has_verification_run_result_status(harness, info, "cargo test", "succeeded"))
+      },
+    )
+  }
+}
+
+pipeline test_registered_run_prior_finding_refusal_preserves_typed_data(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    empty_runtime_input_mocks(),
+    { _ ->
+      const run = tool_by_name(select_tools(harness, ["run"]), "run") ?? {}
+      const produced = run.handler({prior_finding: "unlisted-finding"})
+      assert_eq(produced.schema, "harn.agent_tool_handler_result.v2")
+      assert_eq(produced.outcome, "error")
+      assert_eq(produced.error_category, "schema_validation")
+      assert(produced.text.contains("this turn carries no review packet"))
+      assert_eq(produced.data.command_status, "unknown")
+      assert_eq(produced.data.dispatch_error, true)
+      assert(schema_is(produced.data, schema_from_json_schema(run.outputSchema)))
+    },
+  )
+}
+
+pipeline test_failed_run_reports_typed_failure_with_exit_code(harness: Harness) {
+  const run = tool_by_name(select_tools(harness, ["run"]), "run") ?? {}
+  with_capability_fixtures(
+    harness.testing,
+    exec_mocks(2, "boom"),
+    { _ ->
+      const produced = run.handler({command: "false"})
+      assert(
+        schema_is(produced.data, schema_from_json_schema(run.outputSchema)),
+        "a real nonzero command is a valid failed-command observation",
+      )
+      const envelope = envelope_for(produced)
+      assert_eq(envelope.command_status, "failed")
+      assert_eq(envelope.run_outcome.exit_code, 2)
+    },
+  )
+}
+
+/**
+ * CLASS 1. The same record, with its rendered header REWORDED beyond anything the
+ * prefix table knows, still classifies from the typed field. The control asserts
+ * the fallback genuinely cannot read that text, so the test proves the typed path
+ * carried the verdict rather than the prose accidentally still matching.
+ */
+pipeline test_typed_run_status_survives_prose_perturbation(harness: Harness) {
+  const run = tool_by_name(select_tools(harness, ["run"]), "run") ?? {}
+  with_capability_fixtures(
+    harness.testing,
+    exec_mocks(0, "all good"),
+    { _ ->
+      const envelope = envelope_for(run.handler({command: "pytest -q"}))
+      const perturbed = "The command wrapped up fine [exit 0]: pytest -q\nall good"
+      assert_eq(
+        tool_result_command_status_from_record({}, perturbed),
+        "",
+        "control: the header parser must NOT recognize the reworded prose",
+      )
+      assert_eq(
+        tool_result_command_status_from_record(envelope, perturbed),
+        "succeeded",
+        "typed command_status must outrank unrecognizable prose",
+      )
+      const outcome = tool_result_run_outcome_from_record(envelope, perturbed)
+      assert_eq(outcome.command_status, "succeeded")
+      assert_eq(outcome.exit_code, 0)
+    },
+  )
+}
+
+/** The prose header remains the fallback for records that carry no typed payload. */
+pipeline test_untyped_record_still_falls_back_to_the_header() {
+  const body = "Command failed (exit 1): cargo test\nerror: test failed"
+  assert_eq(tool_result_command_status_from_record({}, body), "failed")
+  assert_eq(tool_result_run_outcome_from_record({}, body).exit_code, 1)
+}
+
+/**
+ * CLASS 2. Exit 0 over output no parser recognized is NOT a pass. Before the third
+ * `TestOutputStatus` variant this scored `{total: 0, passed: 0, status: "passed"}`.
+ */
+pipeline test_unparseable_exit_zero_output_is_never_a_pass(harness: Harness) {
+  const parsed = parse_test_output(harness, "some unrecognized build chatter", 0, "make check")
+  assert(parsed != nil, "an exit-0 body should still produce a parsed result")
+  assert_eq(
+    parsed.status,
+    "did_not_run",
+    "unparseable output with exit 0 must not be scored as passed",
+  )
+  assert_eq(parsed.execution, "unknown")
+  assert_eq(parsed.passed, 0)
+}
+
+/** The command failure remains separate when output does not measure test counts. */
+pipeline test_unparseable_nonzero_exit_has_no_test_outcome(harness: Harness) {
+  const parsed = parse_test_output(harness, "some unrecognized build chatter", 1, "make check")
+  assert_eq(parsed, nil)
+}
+
+/**
+ * A runner that reports zero executed tests exposes that on the typed `execution`
+ * axis, read with NO prose available — the fact used to be recoverable only from a
+ * sentinel `failures[0].name` or the `[test execution ...]` line rendered from it.
+ *
+ * The verdict for the two asserted non-authority states is unchanged (`failed`, via
+ * the `errors: 1` they have always carried); what is new is that a consumer can ask
+ * which state it is without matching text.
+ */
+pipeline test_zero_executed_tests_expose_typed_execution_state(harness: Harness) {
+  const parsed = parse_test_output(
+    harness,
+    "<testsuite name=\"suite\" tests=\"0\" failures=\"0\" errors=\"0\"></testsuite>",
+    0,
+    "make check",
+  )
+  assert_eq(parsed.execution, "zero")
+  assert_eq(
+    test_outcome_execution_state(harness, parsed, ""),
+    "zero",
+    "execution state must come from the typed field with no prose to read",
+  )
+  assert(
+    test_outcome_is_non_authoritative(harness, parsed, ""),
+    "a zero-execution result is not verification evidence",
+  )
+  assert(parsed.status != "passed", "zero executed tests must never read as passed")
+}
+
+/**
+ * A runner whose exit 0 is not authoritative execution proof resolves to `unproven`,
+ * again typed. `test_output_execution_state` could only reach this by matching the
+ * `[test execution unproven]` line that `test-execution-feedback.harn` printed FROM
+ * this very field.
+ */
+pipeline test_unproven_execution_is_typed_without_prose(harness: Harness) {
+  const parsed = parse_test_output(harness, "collected nothing useful", 0, "pytest -q")
+  assert_eq(parsed.execution, "unproven")
+  assert_eq(test_outcome_execution_state(harness, parsed, ""), "unproven")
+  assert(parsed.status != "passed", "an unproven run must never read as passed")
+}
+
+/** Real counts still pass, so the third variant did not swallow the passing case. */
+pipeline test_executed_passing_tests_still_pass(harness: Harness) {
+  const parsed = parse_test_output(
+    harness,
+    "<testsuite name=\"suite\" tests=\"3\" failures=\"0\" errors=\"0\"></testsuite>",
+    0,
+    "pytest -q",
+  )
+  assert_eq(parsed.status, "passed")
+  assert_eq(parsed.execution, "executed")
+  assert_eq(parsed.passed, 3)
+}
+
+/**
+ * The verify lane's typed test outcome reaches the envelope, and a run that did not
+ * execute any test is not scored as a pass THERE either — the place a completion
+ * gate reads it.
+ */
+pipeline test_verify_intent_publishes_typed_test_outcome(harness: Harness) {
+  const run = tool_by_name(select_tools(harness, ["run"]), "run") ?? {}
+  with_capability_fixtures(
+    harness.testing,
+    exec_mocks(0, "<testsuite name=\"suite\" tests=\"4\" failures=\"0\" errors=\"0\"></testsuite>"),
+    { _ ->
+      const envelope = envelope_for(run.handler({command: "pytest -q", intent: "test"}))
+      const outcome = tool_result_test_outcome_from_record(envelope)
+      assert(outcome != nil, "a verify-intent run must publish its parsed test outcome")
+      assert_eq(outcome.status, "passed")
+      assert_eq(outcome.passed, 4)
+      assert_eq(outcome.execution, "executed")
+    },
+  )
+}
+
+/** A temp artifact outside the read sandbox must not hide usable inline test output. */
+pipeline test_verify_intent_prefers_inline_output_over_unreadable_artifact(harness: Harness) {
+  const run = tool_by_name(select_tools(harness, ["run"]), "run") ?? {}
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: 0,
+          success: true,
+          stdout: "ℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0",
+          stderr: "",
+          inline_output: "",
+          output_path: "/outside-the-code-index/combined.txt",
+          line_count: 4,
+        },
+        // The run's git census before and after the command answers here too.
+        repeat: true,
+      },
+    ],
+    { _ ->
+      const envelope = envelope_for(run.handler({command: "npm test", intent: "test"}))
+      const outcome = tool_result_test_outcome_from_record(envelope)
+      assert(outcome != nil, "inline stdout must remain typed verification evidence")
+      assert_eq(outcome.status, "passed")
+      assert_eq(outcome.execution, "executed")
+      assert_eq(outcome.passed, 1)
+    },
+  )
+}
+
+pipeline test_verify_intent_zero_tests_publishes_non_authoritative_outcome(harness: Harness) {
+  const run = tool_by_name(select_tools(harness, ["run"]), "run") ?? {}
+  with_capability_fixtures(
+    harness.testing,
+    exec_mocks(0, "<testsuite name=\"suite\" tests=\"0\" failures=\"0\" errors=\"0\"></testsuite>"),
+    { _ ->
+      const envelope = envelope_for(run.handler({command: "pytest -q", intent: "test"}))
+      const outcome = tool_result_test_outcome_from_record(envelope)
+      assert(outcome != nil, "a zero-test verify run must still publish an outcome")
+      assert(
+        outcome.status != "passed",
+        "an exit-0 run that executed no test must never be scored as passed",
+      )
+      assert(
+        test_outcome_is_non_authoritative(harness, outcome, ""),
+        "the completion gate must be able to see non-authority from the typed field alone",
+      )
+      assert_eq(
+        envelope.command_status,
+        "succeeded",
+        "the COMMAND still succeeded; only the test verdict abstains",
+      )
+    },
+  )
+}
+
+/** A dispatch rejected before spawn abstains rather than reporting a command failure. */
+pipeline test_pre_spawn_rejection_abstains_on_command_status(harness: Harness) {
+  const rejected = agent_run_result(harness, {})
+  assert(rejected.text.starts_with("Error:"), "an unresolvable run must return in-band error text")
+  assert_eq(
+    rejected.run_outcome.command_status,
+    "unknown",
+    "no command ran, so there is no command status to report",
+  )
+  assert_eq(
+    tool_result_command_status_from_record(
+      envelope_for({}) + {run_outcome: rejected.run_outcome},
+      "",
+    ),
+    "",
+    "an unknown typed status must project to the same empty value the parser returns",
+  )
+}
+
+/**
+ * The `test_output_execution_state` memo must never answer for the wrong body.
+ *
+ * That classifier is memoized because the completion gate asks it about the same body
+ * four or more times per loop iteration and each miss walks the whole framework parser
+ * catalog (~380ms for three lines, which put one `verify` message at ~4s). The memo is
+ * a single slot keyed on the exact ANSI-stripped body, so the risk it introduces is a
+ * STALE answer, not a slow one. Alternate three bodies with three different execution
+ * states, repeatedly, and require each to keep reporting its own.
+ */
+pipeline test_execution_state_memo_never_answers_for_another_body(harness: Harness) {
+  const executed = "<testsuite name=\"suite\" tests=\"3\" failures=\"0\" errors=\"0\"></testsuite>"
+  const zero = "<testsuite name=\"suite\" tests=\"0\" failures=\"0\" errors=\"0\"></testsuite>"
+  const unproven = "[test execution unproven] the runner proved nothing"
+  for _round in [1, 2, 3] {
+    assert_eq(test_output_execution_state(harness, executed), "executed")
+    assert_eq(test_output_execution_state(harness, zero), "zero")
+    assert_eq(test_output_execution_state(harness, unproven), "unproven")
+    // Repeat one body back-to-back: the memo HIT path must agree with the miss path.
+    assert_eq(test_output_execution_state(harness, executed), "executed")
+    assert_eq(test_output_execution_state(harness, executed), "executed")
+  }
+  assert_eq(test_output_execution_state(harness, ""), "unknown", "an empty body still abstains")
+}
+
+/**
+ * A typed `unknown` is an ABSTAIN in BOTH readers, so neither one discards a body it
+ * could still have read. Before this was aligned, the status reader returned "" for a
+ * record stamped `unknown` while the outcome reader fell through to the header — a
+ * latent divergence, and for the status reader strictly less information than the
+ * prose-only behavior it replaced.
+ */
+pipeline test_typed_unknown_abstains_and_defers_to_prose_in_both_readers() {
+  const stamped_unknown = {
+    run_outcome: {
+      schema: "burin.tool_run_outcome.v1",
+      command_status: "unknown",
+      exit_code: nil,
+      command: "",
+      intent: "",
+    },
+  }
+  const body = "Command failed (exit 3): cargo test\nerror: boom"
+  assert_eq(
+    tool_result_command_status_from_record(stamped_unknown, body),
+    "failed",
+    "a typed unknown must not suppress a header the body still carries",
+  )
+  const outcome = tool_result_run_outcome_from_record(stamped_unknown, body)
+  assert_eq(outcome.command_status, "failed", "both readers must agree on typed unknown")
+  assert_eq(outcome.exit_code, 3)
+  // With no body to read, unknown stays an abstain rather than becoming a failure.
+  assert_eq(tool_result_command_status_from_record(stamped_unknown, ""), "")
+  assert_eq(tool_result_run_outcome_from_record(stamped_unknown, "").command_status, "unknown")
+}
+
+/**
+ * A command declares what it changed only once it can change nothing more. One
+ * that ran past its time budget comes back as a running handle and may still
+ * write, so it declares no census; a settled one declares its census.
+ */
+pipeline test_a_read_only_turn_declares_no_change_without_a_census(harness: Harness) {
+  const run = tool_by_name(select_tools(harness, ["run"], {read_only_commands: true}), "run") ?? {}
+  with_project(
+    harness.fs,
+    [{name: ".git", body: "gitdir: /elsewhere\n"}],
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [
+            {capability: "workspace", method: "project_root", result: dir},
+            {
+              capability: "process",
+              method: "exec",
+              result: {
+                status: "completed",
+                exit_code: 0,
+                success: true,
+                stdout: "",
+                inline_output: "ok",
+                line_count: 1,
+              },
+              repeat: true,
+            },
+          ],
+        { _ ->
+          const produced = run.handler({command: "cat README.md"})
+          assert_eq(produced.data.command_status, "succeeded")
+          assert_eq(
+            produced.data?.workspace_mutation,
+            {mutation_status: "not_applied", changed_paths: []},
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_only_a_settled_command_declares_its_census(harness: Harness) {
+  const run = tool_by_name(select_tools(harness, ["run"]), "run") ?? {}
+  const settled = {
+    status: "completed",
+    exit_code: 0,
+    success: true,
+    inline_output: "ok",
+    line_count: 1,
+  }
+  const running = {status: "running", handle_id: "census-long", line_count: 0}
+  for case in [{exec: settled, declared: true}, {exec: running, declared: false}] {
+    with_project(
+      harness.fs,
+      [{name: ".git", body: "gitdir: /elsewhere\n"}],
+      { dir ->
+        with_capability_fixtures(
+          harness.testing,
+          empty_runtime_input_mocks()
+            + [
+              {capability: "workspace", method: "project_root", result: dir},
+              {
+                capability: "process",
+                method: "exec",
+                when: {mode: "argv"},
+                result: {status: "completed", exit_code: 0, success: true, stdout: ""},
+                repeat: true,
+              },
+              {
+                capability: "process",
+                method: "exec",
+                when: {mode: "shell"},
+                result: case.exec,
+                repeat: true,
+              },
+            ],
+          { _ ->
+            const produced = run.handler({command: "python3 tools/codegen.py"})
+            const census = produced.data?.workspace_mutation
+            if case.declared {
+              assert_eq(produced.data.command_status, "succeeded")
+              assert_eq(census, {mutation_status: "not_applied", changed_paths: [], unobserved: []})
+            } else {
+              assert_eq(produced.data.command_status, "running")
+              assert_eq(census, nil)
+            }
+          },
+        )
+      },
+    )
+  }
+}

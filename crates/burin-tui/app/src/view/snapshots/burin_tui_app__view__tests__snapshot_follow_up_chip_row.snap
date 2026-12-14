@@ -1,0 +1,20 @@
+---
+source: app/src/view/tests.rs
+expression: terminal.backend()
+---
+"  burin    model: auto   idle                                                     $0.00 "
+"╭──────────────────────────────────────────────────────────────────────────────────────╮"
+"│ ── You ───────────────────────────────────────────────────────────────────────────── │"
+"│ Fix the failing parser test.                                                         │"
+"│                                                                                      │"
+"│ ✕ Command failed cargo test -p parser, failures: parses_nested_comments         0.0s │"
+"│                                                                                      │"
+"│                                                                                      │"
+"│                                                                                      │"
+"│                                                                                      │"
+"╰──────────────────────────────────────────────────────────────────────────────────────╯"
+" Suggested  Alt+1 Fix failing tests   add to message  Esc hide                          "
+"╭──────────────────────────────────────────────────────────────────────────────────────╮"
+"│> Type a task, or / for commands…                                                     │"
+"╰──────────────────────────────────────────────────────────────────────────────────────╯"
+"  enter: send   ctrl+c: quit   esc: cancel   ctrl+t: density                            "

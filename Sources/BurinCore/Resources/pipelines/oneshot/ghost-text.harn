@@ -1,0 +1,36 @@
+import { GHOST_TEXT_CALL_ROLE, with_call_role } from "../lib/runtime/call-roles"
+import { apply_selected_model } from "../lib/runtime/model-selection"
+import "../lib/runtime/one-shot"
+import { as_dict } from "../lib/types/coerce"
+
+/**
+ * Inline code completion via llm_completion FIM.
+ * Uses the native fill-in-the-middle (FIM) primitive for low-latency completions.
+ */
+pipeline ghost_text(harness: Harness) {
+  const _ = prepare_one_shot(harness)
+  const ctx = pipeline_input(harness.env)
+  guard ctx else {
+    pipeline_result(harness, "")
+    return
+  }
+  const sys: string = harness.fs.render_prompt("ghost-text-system.harn.prompt", {})
+  const opts: any = with_call_role(
+    apply_selected_model(harness, {max_tokens: 200, temperature: 0.2, stop: ["\n\n\n", "```"]}),
+    GHOST_TEXT_CALL_ROLE,
+  )
+  const result: unknown = harness.llm.completion(ctx?.prefix, ctx?.suffix, sys, opts)
+  const completion = as_dict(result)
+  pipeline_result(
+    harness,
+    json_stringify(
+      {
+        schema: "burin.inline_completion.v1",
+        text: one_shot_text(result),
+        provider: completion.provider,
+        model: completion.model,
+        usage: completion.usage,
+      },
+    ),
+  )
+}

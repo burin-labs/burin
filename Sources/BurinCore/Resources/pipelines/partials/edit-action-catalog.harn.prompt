@@ -1,0 +1,23 @@
+{{# // tool-name-lint: ignore-start — canonical tool names below are intentional prompt copy, not bare refs #}}
+### Edit actions
+
+The `edit` tool accepts an `action` field. Pick the narrowest action that expresses your change:
+
+{{ for action in edit_actions }}
+- `{{ action.name }}` — {{ action.summary }}
+{{ else }}
+- `create` — write a new file from scratch.
+- `replace_body` — replace the body of a named function or method while keeping its signature.
+- `replace_symbol` — replace an entire named symbol definition.
+- `replace_range` — replace lines `range_start..range_end` with new content.
+- `insert_function` / `insert_after` — add new code adjacent to an anchor.
+- `insert_method` — add a NEW method into an EXISTING class/type body: `edit({ action: "insert_method", path, class: "<TypeName>", name: "<methodName>", signature: "<decl line>", body: <<EOF\n...\nEOF })`. The runtime finds the type's closing line and matches its members' indentation, so you never hand-count the brace line — prefer it over `replace_range` for adding a member.
+- `add_import` — add a single import statement at the canonical location.
+- `remove_symbol` / `delete_range` — delete a named symbol or line range.
+- `exact_patch` — replace an exact `old_string` with a `new_string`; use when a grounded anchor is the simplest move.
+{{ end }}
+
+Prefer `replace_body`, `replace_symbol`, or `exact_patch` when the target already exists. Use `create` for a new file, and `create` with `overwrite: true` when you intend to replace one wholesale — including recovering a file that repeated narrow edits have left broken, where a full intended body beats stacking more line-range repairs on a broken tree. When the tool list includes `delete`, remove obsolete whole files or satisfy verifier clauses such as `[ ! -f path ]` with `delete({ path: "..." })` instead of overwriting the file with empty content.
+
+{{ include "@partials/edit-ops-batching.harn.prompt" }}
+{{# // tool-name-lint: ignore-end #}}

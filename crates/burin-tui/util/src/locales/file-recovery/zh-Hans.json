@@ -1,0 +1,5 @@
+{
+  "Burin couldn't confirm whether files were restored: the connection to the agent ended before it answered. Some files may have changed, so check them before you continue.": "代理尚未回复，连接就已断开，因此 Burin 无法确认文件是否已恢复。部分文件可能已更改，请在继续前检查。",
+  "Could not restore the reviewed files. Open /doctor for details.": "无法恢复已审查的文件。请打开 /doctor 查看详情。",
+  "Files were not changed: Burin has no file checkpoint for this message.": "文件未更改：Burin 没有此消息的文件恢复点。"
+}

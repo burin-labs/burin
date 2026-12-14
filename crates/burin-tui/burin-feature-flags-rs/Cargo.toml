@@ -1,0 +1,23 @@
+[package]
+name = "burin-feature-flags"
+version = "0.1.0"
+edition = "2021"
+description = "Read-side client for the Burin Workbench feature-flag cache (~/.burin/flags.json + flags.local.json overlay)"
+license = "MIT OR Apache-2.0"
+# Application code, never published to crates.io.
+publish = false
+# Member of the parent `crates/burin-tui` workspace. Pointing at the root lets
+# `cargo` invoked from inside this dir resolve the same workspace + lockfile
+# rather than treating the crate as standalone.
+workspace = ".."
+
+[dependencies]
+# The one owner of "replace a file's whole contents". A dependency-free leaf, so
+# it does not compromise this crate's own light dependency footprint.
+burin-tui-durable-file = { path = "../durable-file" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+time = { version = "0.3", features = ["parsing"] }
+
+[dev-dependencies]
+tempfile = "3"

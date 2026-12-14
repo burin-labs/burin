@@ -1,0 +1,362 @@
+import { llm_text, with_llm_script } from "std/testing"
+import {
+  active_session_verify_command,
+  required_session_verify_command_from_input,
+  session_goal_spec,
+  session_verification_command_from_input,
+} from "../../pipelines/lib/agent/session_goal"
+import { run_session_goal_loop } from "../../pipelines/lib/agent/session_goal_loop"
+import { parse_test_output } from "../../pipelines/lib/host/test-output"
+import { host_project_root } from "../../pipelines/lib/host/workspace"
+import {
+  burin_completion_verification_status,
+} from "../../pipelines/lib/runtime/completion-judge-shards/arbitration"
+import {
+  completion_gate_declared_verify_command,
+} from "../../pipelines/lib/runtime/completion-judge-shards/run-classification"
+import {
+  PendingObservationBatch,
+  VerificationRules,
+  read_pending_batch,
+} from "../../pipelines/lib/runtime/evidence/model"
+import { observation } from "../../pipelines/lib/runtime/evidence/read-results"
+import {
+  configured_verification_command,
+} from "../../pipelines/lib/runtime/workflow/turn-inspection"
+import {
+  tool_result_run_outcome_typed_read,
+  tool_result_workspace_mutation,
+} from "../../pipelines/lib/tools/run-result-fields"
+import { as_dict } from "../../pipelines/lib/types/coerce"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import {
+  completion_status_with_exec,
+  with_empty_project,
+  workflow_completion_gate_payload,
+} from "./workflow_runtime_test_helpers"
+
+pipeline test_discovered_checks_remain_available_without_becoming_required(harness: Harness) {
+  const sid = "inferred-verifier-is-a-recommendation"
+  harness.testing.respond("runtime", "pipeline_input", {})
+  try {
+    for source in ["project_scan", "learned_capability", "runtime_contract", "goal_refinement"] {
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Improve the parser and check the changed behavior.",
+        {verify_command: "make test", verify_command_source: source},
+      )
+      assert_eq(active_session_verify_command(pick(harness, ["env", "agent"]), sid), "make test")
+      assert_eq(
+        configured_verification_command(pick(harness, ["env", "agent"]), sid),
+        "",
+        "${source} recommends a check; it does not impose the full suite",
+      )
+      assert_eq(
+        completion_gate_declared_verify_command(pick(harness, ["env", "agent"]), {session_id: sid}),
+        "",
+      )
+    }
+  } finally {
+    reset_session_goal(harness.agent, sid)
+  }
+}
+
+pipeline test_stated_and_unrecorded_checks_remain_requirements(harness: Harness) {
+  const sid = "stated-verifier-remains-required"
+  harness.testing.respond("runtime", "pipeline_input", {})
+  try {
+    for source in ["pipeline_input", "approved_plan", "project_config", "task", "user", ""] {
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Improve the parser and run the requested check.",
+        {verify_command: "make test", verify_command_source: source},
+      )
+      assert_eq(configured_verification_command(pick(harness, ["env", "agent"]), sid), "make test")
+      assert_eq(
+        completion_gate_declared_verify_command(pick(harness, ["env", "agent"]), {session_id: sid}),
+        "make test",
+      )
+    }
+  } finally {
+    reset_session_goal(harness.agent, sid)
+  }
+}
+
+pipeline test_input_projection_preserves_provenance_and_accepted_steering(harness: Harness) {
+  const sid = "verifier-projection-and-steering"
+  const projection = session_verification_command_from_input(
+    harness.agent,
+    {verify_command: "make test", verify_command_source: "project_scan"},
+  )
+  assert_eq(projection.authority, "recommended")
+  assert_eq(projection.command, "make test")
+  assert_eq(
+    required_session_verify_command_from_input(
+      harness.agent,
+      {verify_command: "make test", verify_command_source: "project_scan"},
+    ),
+    "",
+  )
+  assert_eq(
+    required_session_verify_command_from_input(harness.agent, {verify_command: "make test"}),
+    "make test",
+    "a direct declaration with no derivation metadata remains required",
+  )
+  try {
+    const _ = seed_session_goal(
+      harness.agent,
+      sid,
+      "Write the documentation only.",
+      {source: "steer"},
+    )
+    assert_eq(
+      required_session_verify_command_from_input(harness.agent, {verify: "make test"}, sid),
+      "",
+      "accepted steering retires the earlier input's verification requirement",
+    )
+  } finally {
+    reset_session_goal(harness.agent, sid)
+  }
+}
+
+pipeline test_current_input_overrides_a_stored_declaration_at_every_consumer(harness: Harness) {
+  const sid = "current-verifier-overrides-stored"
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix the parser.",
+    {verify_command: "make old-check", verify_command_source: "user"},
+  )
+  harness.testing.respond("runtime", "pipeline_input", {verify_command: "make new-check"})
+  try {
+    assert_eq(active_session_verify_command(pick(harness, ["env", "agent"]), sid), "make new-check")
+    assert_eq(
+      configured_verification_command(pick(harness, ["env", "agent"]), sid),
+      "make new-check",
+    )
+    assert_eq(
+      completion_gate_declared_verify_command(pick(harness, ["env", "agent"]), {session_id: sid}),
+      "make new-check",
+    )
+  } finally {
+    reset_session_goal(harness.agent, sid)
+  }
+}
+
+pipeline test_live_goal_delivery_keeps_the_recommendation_outside_success_criteria(
+  harness: Harness,
+) {
+  const sid = "live-inferred-verifier-${harness.random.uuid()}"
+  const goal = seed_session_goal(
+    harness.agent,
+    sid,
+    "Explain the parser behavior.",
+    {verify_command: "make test", verify_command_source: "project_scan"},
+  )
+  assert_eq(session_goal_spec(goal)?.success_criteria, [])
+  try {
+    with_llm_script(
+      harness.llm,
+      [llm_text("The parser reads the input. ##DONE##")],
+      { ->
+        const result = run_session_goal_loop(
+          harness,
+          "Explain the parser behavior.",
+          "System instructions.",
+          {provider: "mock", session_id: sid, loop_until_done: true, max_iterations: 2},
+          sid,
+          true,
+        )
+        assert_eq(result.status, "done")
+        const calls = harness.llm.mock_calls()
+        assert_eq(len(calls), 1)
+        const delivered = (calls[0]?.messages ?? []).map(
+          { message -> to_string(message?.content ?? "") },
+        )
+          .join("\n")
+        assert(
+          delivered.contains("make test"),
+          "the real model request retains the discovered check",
+        )
+        assert(delivered.contains("Inferred check (nobody declared this)"))
+        assert(!delivered.contains("Verify: `make test`"))
+      },
+    )
+  } finally {
+    reset_session_goal(harness.agent, sid)
+  }
+}
+
+pipeline test_focused_checks_close_recommendations_but_not_explicit_requirements(harness: Harness) {
+  const sid = "focused-check-versus-broad-recommendation"
+  const output = "ok  example/internal/manifest 1.022s"
+  const test_outcome = parse_test_output(harness, output, 0, "go test ./internal/manifest")
+  assert_eq(test_outcome?.execution, "executed")
+  const messages = [
+    {role: "tool", name: "edit", content: "Created internal/manifest/parser_extra_test.go"},
+    {
+      role: "tool_result",
+      name: "run",
+      tool_call_id: "focused-test",
+      content: "Command succeeded (exit 0)\n${output}",
+      _harn: {
+        kind: "tool_result",
+        outcome: "ok",
+        tool_call_id: "focused-test",
+        tool_name: "run",
+        data: {
+          command_status: "succeeded",
+          dispatch_error: false,
+          denial: nil,
+          run_outcome: {
+            schema: "burin.tool_run_outcome.v1",
+            command: "go test ./internal/manifest",
+            cwd: "",
+            command_status: "succeeded",
+            exit_code: 0,
+            exit_evidence: {scope: "all_commands", reason: "all_commands"},
+            handle_id: "",
+            duration_ms: 1022,
+            intent: "test",
+          },
+          test_outcome: test_outcome,
+          workspace_mutation: {mutation_status: "not_applied", changed_paths: [], unobserved: []},
+        },
+      },
+    },
+  ]
+  const recorded_run = as_dict(messages[1])
+  const command_read = tool_result_run_outcome_typed_read(recorded_run)
+  assert_eq(command_read.status, "established")
+  assert_eq(command_read.outcome?.exit_code, 0)
+  assert(tool_result_workspace_mutation(recorded_run) != nil)
+  try {
+    for source in ["project_scan", "user"] {
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Add parser edge-case tests.",
+        {verify_command: "make test", verify_command_source: source},
+      )
+      const command_key = "burin.host_run_verify.${sid}.command_override"
+      harness.runtime.store_set(command_key, "make test")
+      defer {
+        harness.runtime.store_set(command_key, nil)
+      }
+      const status = completion_status_with_exec(
+        harness,
+        {capability: "process", method: "exec", result: {exit_code: 0, stdout: "", stderr: ""}},
+        messages,
+        sid,
+      )
+      assert(status.saw_write, json_stringify(status))
+      assert_eq(status.ok, source == "project_scan", json_stringify(status))
+    }
+  } finally {
+    reset_session_goal(harness.agent, sid)
+  }
+}
+
+@test(cases: [{name: "focused", args: ["go test ./internal/manifest", "default", true]}, {name: "format_then_focused", args: ["gofmt -w internal/manifest/parser_extra_test.go && go test ./internal/manifest", "default", true]}, {name: "wrong_package", args: ["go test ./unrelated", "default", false]}, {name: "information_only", args: ["go test ./internal/manifest -list .", "default", false]}, {name: "masked_pipeline", args: ["go test ./internal/manifest | tail -1", "default", false]}, {name: "changed_shell_cwd", args: ["cd unrelated && go test ./...", "default", false]}, {name: "unknown_shell_cwd", args: ["cd \"$CHECK_DIR\" && go test ./...", "default", false]}, {name: "absolute_root", args: ["go test ./internal/manifest", "root", true]}, {name: "explicit_dot", args: ["go test ./internal/manifest", "dot", true]}, {name: "structured_other_cwd", args: ["go test ./internal/manifest", "other", false]}, {name: "unknown_starting_cwd", args: ["go test ./internal/manifest", "unknown", false]}, {name: "recommended_command_other_cwd", args: ["make test", "other", false]}, {name: "recommended_command_unknown_cwd", args: ["make test", "unknown", false]}])
+pipeline test_recommended_check_fallback_requires_observed_workspace_scope(
+  harness: Harness,
+  command: string,
+  cwd_kind: string,
+  expected: bool,
+) {
+  const sid = "inferred-check-scope-${harness.random.uuid()}"
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Add parser edge-case tests.",
+    {verify_command: "make test", verify_command_source: "project_scan"},
+  )
+  const command_key = "burin.host_run_verify.${sid}.command_override"
+  harness.runtime.store_set(command_key, "make test")
+  try {
+    with_empty_project(
+      pick(harness, ["fs", "testing"]),
+      [{capability: "process", method: "exec", result: {exit_code: 0, stdout: "", stderr: ""}}],
+      { _ ->
+        const root = host_project_root(harness)
+        assert(root != "", "the completion fixture must bind an actual workspace")
+        const other = path_join(root, "unrelated")
+        harness.fs.mkdir(other, true)
+        const cwd = match cwd_kind {
+          "unknown" -> { nil }
+          "root" -> { root }
+          "other" -> { other }
+          "dot" -> { "." }
+          _ -> { "" }
+        }
+        const output = "ok  example/internal/manifest 1.022s"
+        const record = {
+          role: "tool_result",
+          name: "run",
+          tool_call_id: "scope-check",
+          content: "Command succeeded (exit 0)\n${output}",
+          _harn: {
+            kind: "tool_result",
+            outcome: "ok",
+            tool_call_id: "scope-check",
+            tool_name: "run",
+            data: {
+              command_status: "succeeded",
+              dispatch_error: false,
+              denial: nil,
+              run_outcome: {
+                schema: "burin.tool_run_outcome.v1",
+                command: command,
+                cwd: cwd,
+                command_status: "succeeded",
+                exit_code: 0,
+                exit_evidence: {
+                  scope: command.contains("|") ? "masked" : "all_commands",
+                  reason: "all_commands",
+                },
+                handle_id: "",
+                duration_ms: 1022,
+                intent: "test",
+              },
+              test_outcome: parse_test_output(harness, output, 0, command),
+            },
+          },
+        }
+        const rules = VerificationRules {
+          declared_command: "",
+          project_command: "make test",
+          host_run_verification: true,
+          max_change_credit: 0,
+        }
+        const fact = observation(harness, record, rules, "callback", 1)
+        if fact == nil || fact.command == nil {
+          throw "the canonical evidence reader must observe the check"
+        }
+        assert_eq(fact.command.cwd, cwd)
+        const saved = read_pending_batch(as_dict(PendingObservationBatch {observations: [fact]}))
+        assert_eq(saved.observations[0]?.command?.cwd, cwd, "callback persistence retains cwd")
+        const status = burin_completion_verification_status(
+          harness,
+          workflow_completion_gate_payload(
+            [
+              {
+                role: "tool",
+                name: "edit",
+                content: "Created internal/manifest/parser_extra_test.go",
+              },
+              record,
+            ],
+          )
+            + {session_id: sid},
+        )
+        assert(status.saw_write, json_stringify(status))
+        assert_eq(status.ok, expected, "${command} / ${cwd_kind}: ${json_stringify(status)}")
+      },
+    )
+  } finally {
+    harness.runtime.store_set(command_key, nil)
+    reset_session_goal(harness.agent, sid)
+  }
+}

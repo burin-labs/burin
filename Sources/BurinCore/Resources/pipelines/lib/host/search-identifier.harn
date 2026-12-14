@@ -1,0 +1,122 @@
+// lib/host/search-identifier.harn
+//
+// The one owner of what `search({ intent: "identifier" })` means.
+//
+// The mode is an O(1) exact lookup in the inverted word index, and its whole
+// difficulty is that two different situations produce the same empty answer as
+// a real absence: the index may not be built yet (#4416), and the pattern may
+// be one the index could never hold (bc#8998). Both are degradations, neither
+// is absence, and a caller told "No matches" believes absence.
+//
+// Deciding that here rather than inside the search handler keeps one place to
+// read for "when is an empty identifier result trustworthy". The handler owns
+// dispatch; this owns the mode.
+import { index_word, index_word_token } from "../index/word"
+import { search_merge_metadata_line } from "../types/search"
+import { host_codeindex_indexed_file_count } from "./codeindex"
+
+/** The marker `index_word` returns for an empty hit list. */
+const NO_MATCHES_PREFIX = "No matches for"
+
+/**
+ * What the identifier mode could establish about a query.
+ *
+ * `answered` carries a result the caller may return as-is. Anything else names
+ * the reason the mode could not answer, which the caller turns into a text
+ * search tagged with that reason.
+ */
+pub struct IdentifierLookup {
+  /** True when `text` is the mode's own answer and needs no fallback. */
+  answered: bool
+  /** The answer, when there is one. */
+  text: string
+  /** Why the mode could not answer, for the degradation fact. */
+  fallback_reason: string
+}
+
+/**
+ * Look a pattern up as an identifier, or say why that could not be done.
+ *
+ * The shape test comes first: a pattern with alternation, whitespace, or any
+ * other character the indexer cannot store is not a question this mode can
+ * answer, so running the lookup at all would produce an empty result that
+ * reads exactly like a real absence.
+ *
+ * An empty hit from a pattern that IS identifier-shaped is still ambiguous,
+ * because `host_codeindex_ensure_fresh` no-ops until an initialiser runs: a
+ * fresh worktree or session has an empty index and every lookup reports
+ * absence. The readiness fact settles it rather than the empty result.
+ */
+pub fn identifier_lookup(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  pattern: string,
+  max_results: int?,
+) -> IdentifierLookup {
+  // The index owns which tokens exist, so the question is not "does this look
+  // like an identifier" but "which stored token does this name". A pattern
+  // naming none, or naming several, is not a question this mode can answer.
+  //
+  // The lookup then uses that token and not the string a caller typed. Asking
+  // the index for `" name "` or `"$name"` is asking for a key it never stores,
+  // and the empty answer reads exactly like the name being absent.
+  const token = index_word_token(pattern)
+  guard token else {
+    return IdentifierLookup {
+      answered: false,
+      text: "",
+      fallback_reason: "pattern_not_an_identifier",
+    }
+  }
+  const hits = index_word(harness, token, max_results)
+  if !hits.starts_with(NO_MATCHES_PREFIX) {
+    return IdentifierLookup {answered: true, text: hits, fallback_reason: ""}
+  }
+  if host_codeindex_indexed_file_count(harness.code_index) > 0 {
+    // A populated index that holds no such identifier: the absence is real.
+    return IdentifierLookup {answered: true, text: hits, fallback_reason: ""}
+  }
+  // Index unbuilt. We do NOT build it here: a cold rebuild is ~44s and Harn has
+  // no background-rebuild primitive, so an inline build would stall the turn.
+  // The durable async build is owned by the session-start index warm (#4418).
+  return IdentifierLookup {answered: false, text: "", fallback_reason: "code_index_unbuilt"}
+}
+
+/**
+ * Tag a text-search result served in place of an identifier lookup with a
+ * typed, self-speaking degradation fact, and say the same thing in prose.
+ *
+ * The two reasons keep distinct `fallback_reason` values on purpose. One says
+ * the index was missing and the other says the question was not one the index
+ * can answer; conflating them sends a reader looking for a broken index that
+ * is fine.
+ */
+pub fn identifier_fallback_text(text: string, pattern: string, fallback_reason: string) -> string {
+  const metadata = {
+    query: pattern,
+    requested_mode: "identifier",
+    effective_mode: "text",
+    search_mode: "text_fallback",
+    fallback_reason: fallback_reason,
+  }
+  const tagged = if fallback_reason == "code_index_unbuilt" {
+    metadata + {index_state: "unavailable_unbuilt"}
+  } else {
+    metadata
+  }
+  // The prose says it too. The metadata line is for forensics and the liveness
+  // miner, but the reader deciding what to do next is the model, and it acts
+  // on the words.
+  //
+  // It trails the result rather than leading it. Several consumers classify a
+  // search by its FIRST line — the futile-retry guard's empty-result rule, the
+  // literal retry, the q-mode summariser — and a notice in front of
+  // "No matches found" would make an empty fallback read as a result with
+  // hits, silently disarming them.
+  const notice = if fallback_reason == "pattern_not_an_identifier" {
+    "\nNote: identifier search matches whole identifiers only, and '${pattern}' is not one, "
+      + "so this ran as a text search instead."
+  } else {
+    ""
+  }
+  return search_merge_metadata_line(text.trim() + notice, tagged)
+}

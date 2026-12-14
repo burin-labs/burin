@@ -1,0 +1,640 @@
+import { host_metadata_get } from "../../host/metadata"
+import { host_compute_content_hash } from "../../host/project-facts"
+import { host_file_exists, host_list_dir } from "../../host/workspace"
+import { as_dict } from "../../types/coerce"
+import {
+  EvidenceItem,
+  EvidenceProvenance,
+  evidence_item_from_value,
+  make_evidence_item,
+  make_evidence_provenance,
+} from "../../types/evidence"
+
+/**
+ * Core typed-evidence helpers and deterministic path utilities.
+ * Append a string to a list only when it is non-empty and not already present.
+ */
+pub fn append_unique(items: list, value: string) -> list {
+  guard value else {
+    return items
+  }
+  if items.contains(value) {
+    return items
+  }
+  return items + [value]
+}
+
+/** Return a comma-separated preview of the first N items from a list. */
+pub fn preview_list(items: list, limit: int) -> string {
+  let shown: list = []
+  let count: int = 0
+  for item in items ?? [] {
+    if count >= limit {
+      break
+    }
+    shown = shown + [item]
+    count = count + 1
+  }
+  return join(shown, ", ")
+}
+
+/** Escape special regex characters in a literal string value. */
+pub fn regex_escape_literal(value: string) -> string {
+  return (value ?? "")
+    |> { s -> s.replace("\\", "\\\\") }
+    |> { s -> s.replace(".", "\\.") }
+    |> { s -> s.replace("+", "\\+") }
+    |> { s -> s.replace("*", "\\*") }
+    |> { s -> s.replace("?", "\\?") }
+    |> { s -> s.replace("^", "\\^") }
+    |> { s -> s.replace("$", "\\$") }
+    |> { s -> s.replace("(", "\\(") }
+    |> { s -> s.replace(")", "\\)") }
+    |> { s -> s.replace("[", "\\[") }
+    |> { s -> s.replace("]", "\\]") }
+    |> { s -> s.replace("{", "\\{") }
+    |> { s -> s.replace("}", "\\}") }
+    |> { s -> s.replace("|", "\\|") }
+}
+
+/** Check whether a workspace path exists. */
+pub fn workspace_file_exists(harness: Harness, path: string) -> bool {
+  guard path else {
+    return false
+  }
+  return host_file_exists(harness, path)
+}
+
+/** Find the deepest project directory that contains the given path. */
+pub fn best_project_dir(path: string, topology: dict) -> string {
+  let best = "."
+  guard path else {
+    return best
+  }
+  let candidates: list = []
+  for root in topology?.workspace_roots ?? [] {
+    candidates = append_unique(candidates, root)
+  }
+  for project in topology?.projects ?? [] {
+    const candidate = project?.path ?? project?.relative_path ?? "."
+    candidates = append_unique(candidates, candidate)
+  }
+  for candidate in candidates {
+    if !candidate || candidate == "." {
+      continue
+    }
+    if path == candidate || path.starts_with("${candidate}/") {
+      if len(candidate) > len(best) {
+        best = candidate
+      }
+    }
+  }
+  return best
+}
+
+/** Resolve workspace topology from metadata or host fallback. */
+pub fn resolved_topology(project: HarnessProject) -> dict {
+  const metadata_topology = host_metadata_get(project, "", "topology") ?? {}
+  if (metadata_topology?.projects?.count ?? 0) > 0 {
+    return metadata_topology
+  }
+  return {}
+}
+
+/** Normalize a list of values into deduplicated trimmed strings. */
+pub fn normalized_string_list(values: list) -> list {
+  let normalized: list = []
+  for value in values ?? [] {
+    const resolved = value?.path ?? value?.name ?? value ?? ""
+    const string_value = if type_of(resolved) == "string" {
+      resolved.trim()
+    } else {
+      resolved
+    }
+    if string_value {
+      normalized = append_unique(normalized, string_value)
+    }
+  }
+  return normalized
+}
+
+/** Normalize and lowercase a list of string values. */
+pub fn lowercase_string_list(values: list) -> list {
+  let lowered: list = []
+  for value in normalized_string_list(values) {
+    lowered = append_unique(lowered, value.lower())
+  }
+  return lowered
+}
+
+/** Extract a normalized path string from a value that may be a dict or string. */
+pub fn normalized_path_value(value: unknown) -> string {
+  if type_of(value) == "dict" {
+    return (value?.dir ?? value?.path ?? value?.name ?? "").trim()
+  }
+  return to_string(value ?? "").trim()
+}
+
+// ─── Typed evidence model ────────────────────────────────────────────────
+//
+// Evidence is a list of typed records — never a flat dict. Each item carries:
+//   kind        — one of: target_file, companion_source, verification_command,
+//                 framework, style_exemplar, setup_file, discovery_surface,
+//                 sibling_pattern, convention_fact
+//   value       — the underlying fact (path, command, snippet, structured dict)
+//   authority   — tier0_deterministic | tier1_scan | tier2_enrichment | tier3_heuristic
+//   provenance  — {source, at, upstream_ids} — where it came from
+//   freshness   — fresh | stale_tier1 | stale_tier2 | unknown
+//   confidence  — [0,1] when soft, nil when tier0
+//   explanation — required for any tier3_heuristic item
+//
+// Consumers MUST use typed accessors (evidence_target_path, etc.) or
+// `select_evidence(items, kind, authority_at_least?)`. Direct dict access on
+// the evidence list leaks the legacy shape and undermines authority gating.
+/** Canonical authority tier ordering — lower index = higher trust. */
+pub fn authority_tier_index(authority: string) -> int {
+  if authority == "tier0_deterministic" {
+    return 0
+  }
+  if authority == "tier1_scan" {
+    return 1
+  }
+  if authority == "tier2_enrichment" {
+    return 2
+  }
+  if authority == "tier3_heuristic" {
+    return 3
+  }
+  return 4
+}
+
+/** Build a provenance record. */
+pub fn evidence_provenance(
+  clock: HarnessClock,
+  source: string,
+  upstream_ids: list<string> = [],
+) -> EvidenceProvenance {
+  return make_evidence_provenance(clock, source, upstream_ids)
+}
+
+@complexity(allow)
+/**
+ * Build a typed evidence item.
+ *
+ * Throws when:
+ *   - kind is not one of the nine canonical kinds
+ *   - authority is not one of the four canonical tiers
+ *   - freshness is not one of the four canonical states
+ *   - a tier3_heuristic item lacks an explanation
+ */
+pub fn typed_evidence_item(
+  clock: HarnessClock,
+  kind: string,
+  value: unknown,
+  authority: string,
+  provenance: EvidenceProvenance,
+  freshness: string = "unknown",
+  confidence: any = nil,
+  explanation: string = "",
+) -> EvidenceItem {
+  if kind != "target_file" && kind != "companion_source" && kind != "verification_command"
+    && kind
+      != "framework"
+    && kind != "style_exemplar"
+    && kind != "setup_file"
+    && kind != "discovery_surface"
+    && kind != "sibling_pattern"
+    && kind != "convention_fact" {
+    throw "typed_evidence_item: unknown kind '${kind}'"
+  }
+  if authority != "tier0_deterministic" && authority != "tier1_scan"
+    && authority
+      != "tier2_enrichment"
+    && authority != "tier3_heuristic" {
+    throw "typed_evidence_item: unknown authority '${authority}'"
+  }
+  if freshness != "fresh" && freshness != "stale_tier1" && freshness != "stale_tier2"
+    && freshness
+      != "unknown" {
+    throw "typed_evidence_item: unknown freshness '${freshness}'"
+  }
+  if authority == "tier3_heuristic" && !explanation {
+    const prov_source = provenance.source
+    throw "typed_evidence_item: tier3_heuristic items require an explanation (kind=${kind} source=${prov_source})"
+  }
+  return make_evidence_item(kind, value, authority, provenance, freshness, confidence, explanation)
+}
+
+/** Filter evidence items by kind and (optionally) minimum authority. */
+pub fn select_evidence(
+  clock: HarnessClock,
+  items: list,
+  kind: string,
+  authority_at_least: string = "",
+) -> list {
+  let matched: list = []
+  const max_tier = if authority_at_least {
+    authority_tier_index(authority_at_least)
+  } else {
+    99
+  }
+  for item in items ?? [] {
+    const typed = evidence_item_from_value(clock, item)
+    if typed.kind != kind {
+      continue
+    }
+    if max_tier < 99 && authority_tier_index(typed.authority) > max_tier {
+      continue
+    }
+    matched = matched + [typed]
+  }
+  return matched
+}
+
+/** Return the value of the first evidence item matching kind (and optional authority floor). */
+pub fn select_evidence_value(
+  clock: HarnessClock,
+  items: list,
+  kind: string,
+  authority_at_least: string = "",
+) -> unknown {
+  const matches = select_evidence(clock, items, kind, authority_at_least)
+  if (matches.count ?? 0) > 0 {
+    return matches[0]?.value
+  }
+  return nil
+}
+
+/**
+ * Coerce an evidence value to a string, falling back to "" when the value is missing or not a string.
+ */
+fn evidence_value_as_string(clock: HarnessClock, items: list, kind: string) -> string {
+  const value = select_evidence_value(clock, items, kind)
+  if type_of(value) == "string" {
+    return value
+  }
+  return ""
+}
+
+/** Return the values of every evidence item matching kind (and optional authority floor). */
+pub fn select_evidence_values(
+  clock: HarnessClock,
+  items: list,
+  kind: string,
+  authority_at_least: string = "",
+) -> list {
+  let values: list = []
+  for item in select_evidence(clock, items, kind, authority_at_least) {
+    values = values + [item?.value]
+  }
+  return values
+}
+
+/** Read the first discovery_surface item whose value role matches. */
+pub fn select_discovery_surface_by_role(clock: HarnessClock, items: list, role: string) -> dict {
+  for item in select_evidence(clock, items, "discovery_surface") {
+    if item?.value?.role == role {
+      return item
+    }
+  }
+  return {}
+}
+
+/** Read the value dict of the first discovery_surface item with matching role. */
+pub fn select_discovery_value_by_role(clock: HarnessClock, items: list, role: string) -> dict {
+  return select_discovery_surface_by_role(clock, items, role)?.value ?? {}
+}
+
+/** Read the resolved target path from typed evidence. */
+pub fn evidence_target_path(clock: HarnessClock, items: list) -> string {
+  return evidence_value_as_string(clock, items, "target_file")
+}
+
+/** Read the resolved target directory from typed evidence. */
+pub fn evidence_target_dir(clock: HarnessClock, items: list) -> string {
+  const target_path = evidence_target_path(clock, items)
+  if target_path {
+    return dirname(target_path) ?? ""
+  }
+  return ""
+}
+
+/** Read the primary companion-source anchor path from typed evidence. */
+pub fn evidence_source_primary_path(clock: HarnessClock, items: list) -> string {
+  return evidence_value_as_string(clock, items, "companion_source")
+}
+
+/** Read the resolved source directory from typed evidence. */
+pub fn evidence_source_dir(clock: HarnessClock, items: list) -> string {
+  const primary_source = evidence_source_primary_path(clock, items)
+  if primary_source {
+    return dirname(primary_source) ?? ""
+  }
+  return ""
+}
+
+/** Read the resolved test directory from typed evidence. */
+pub fn evidence_test_dir(clock: HarnessClock, items: list) -> string {
+  return select_discovery_value_by_role(clock, items, "test_dir")?.dir ?? ""
+}
+
+/** Read the preferred skill directory from typed evidence. */
+pub fn evidence_skill_dir(clock: HarnessClock, items: list) -> string {
+  return select_discovery_value_by_role(clock, items, "skill_dir")?.dir ?? ""
+}
+
+/** Read the resolved project directory from typed evidence. */
+pub fn evidence_project_dir(clock: HarnessClock, items: list) -> string {
+  return select_discovery_value_by_role(clock, items, "project_dir")?.dir ?? ""
+}
+
+/** Read the preferred verification command from typed evidence. */
+pub fn evidence_verification_command(clock: HarnessClock, items: list) -> string {
+  return evidence_value_as_string(clock, items, "verification_command")
+}
+
+fn convention_field_freshness(provenance: dict) -> string {
+  const {derived_at_hash: derived_hash = "", dir = ""} = provenance ?? {}
+  guard derived_hash else {
+    return "unknown"
+  }
+  const live_hash = host_compute_content_hash(dir)
+  guard live_hash else {
+    return "unknown"
+  }
+  if live_hash == derived_hash {
+    return "fresh"
+  }
+  return "stale_tier1"
+}
+
+fn convention_field_confidence(provenance: dict, fallback: any) -> any {
+  if fallback != nil {
+    return fallback
+  }
+  return provenance?.confidence
+}
+
+fn build_convention_fact_items(
+  clock: HarnessClock,
+  facet: string,
+  dir: string,
+  payload: dict,
+  allowed_keys: list,
+) -> list {
+  guard payload else {
+    return []
+  }
+  const provenance = payload?._provenance ?? {}
+  const freshness = convention_field_freshness(provenance)
+  const sample_paths = provenance?.sample_paths ?? []
+  const upstream = if dir {
+    [dir]
+  } else {
+    [""]
+  }
+  let items: list = []
+  for field in allowed_keys ?? [] {
+    const raw_value = payload[field] ?? ""
+    if type_of(raw_value) != "string" {
+      continue
+    }
+    const trimmed = trim(raw_value ?? "")
+    guard trimmed else {
+      continue
+    }
+    items = items
+      + [
+        typed_evidence_item(
+          clock,
+          "convention_fact",
+          {
+            facet: facet,
+            field: field,
+            value: trimmed,
+            sample_paths: sample_paths,
+            confidence: convention_field_confidence(provenance, nil),
+            dir: dir,
+          },
+          "tier2_enrichment",
+          evidence_provenance(clock, "metadata:facts.${facet}", upstream),
+          freshness,
+          convention_field_confidence(provenance, nil),
+          "",
+        ),
+      ]
+  }
+  return items
+}
+
+/**
+ * Project persisted convention facets (test_conventions / source_conventions
+ * / cross_file_conventions) into typed evidence items. Per-target_dir and
+ * per-project-root facts are stitched together so context composers can
+ * surface "this repo's conventions" alongside path / source evidence.
+ */
+pub fn convention_fact_items_for(
+  harness: {clock: HarnessClock, project: HarnessProject},
+  target_dir: string,
+  project_dir: string,
+) -> list {
+  let items: list = []
+  let seen_dirs: list = []
+  for candidate_dir in [target_dir, project_dir] {
+    const normalized = candidate_dir ?? ""
+    if !normalized || seen_dirs.contains(normalized) {
+      continue
+    }
+    seen_dirs = seen_dirs + [normalized]
+    const facts = host_metadata_get(harness.project, normalized, "facts") ?? {}
+    const test_payload = as_dict(facts?.test_conventions)
+    items = items
+      + build_convention_fact_items(
+        harness.clock,
+        "test_conventions",
+        normalized,
+        test_payload,
+        ["assertion_style", "fixture_style", "mocking_policy", "setup_requirements", "naming"],
+      )
+    const source_payload = as_dict(facts?.source_conventions)
+    items = items
+      + build_convention_fact_items(
+        harness.clock,
+        "source_conventions",
+        normalized,
+        source_payload,
+        ["error_style", "import_style_by_layer", "logging_pattern", "async_pattern"],
+      )
+  }
+  const root_facts = host_metadata_get(harness.project, "", "facts") ?? {}
+  const root_payload = as_dict(root_facts?.cross_file_conventions)
+  items = items
+    + build_convention_fact_items(
+      harness.clock,
+      "cross_file_conventions",
+      "",
+      root_payload,
+      ["layering_rules", "dependency_direction", "public_api_surface"],
+    )
+  return items
+}
+
+/** Read source-candidate paths from typed evidence. */
+pub fn evidence_source_candidates(clock: HarnessClock, items: list) -> list {
+  return select_evidence_values(clock, items, "companion_source")
+}
+
+/** Read style exemplar candidate paths from typed evidence. */
+pub fn evidence_exemplar_candidates(clock: HarnessClock, items: list) -> list {
+  let paths: list = []
+  for item in select_evidence(clock, items, "style_exemplar") {
+    const path = item?.value
+    if path && !paths.contains(path) {
+      paths = paths + [path]
+    }
+  }
+  return paths
+}
+
+@complexity(allow)
+/**
+ * Read per-target exemplar mappings from typed evidence.
+ *
+ * Each style_exemplar item carries the per-target source in
+ * `provenance.upstream_ids[0]` so consumers can group exemplars by the
+ * target they were resolved against. Returns a list of
+ * `{target_path, exemplars}` mappings.
+ */
+pub fn evidence_exemplar_mappings(clock: HarnessClock, items: list) -> list {
+  let grouped: list = []
+  for item in select_evidence(clock, items, "style_exemplar") {
+    const upstream = item?.provenance?.upstream_ids ?? []
+    const target_path = if (upstream.count ?? 0) > 0 {
+      upstream[0]
+    } else {
+      ""
+    }
+    const exemplar_path = item?.value ?? ""
+    guard target_path && exemplar_path else {
+      continue
+    }
+    let found = false
+    let updated: list = []
+    for entry in grouped {
+      if entry?.target_path == target_path {
+        const existing = entry?.exemplars ?? []
+        if existing.contains(exemplar_path) {
+          updated = updated + [entry]
+        } else {
+          updated = updated + [{target_path: target_path, exemplars: existing + [exemplar_path]}]
+        }
+        found = true
+      } else {
+        updated = updated + [entry]
+      }
+    }
+    if !found {
+      updated = updated + [{target_path: target_path, exemplars: [exemplar_path]}]
+    }
+    grouped = updated
+  }
+  return grouped
+}
+
+/** Return discovery candidate directories from typed evidence. */
+pub fn discovery_dirs(clock: HarnessClock, items: list) -> list {
+  let dirs: list = []
+  for item in select_evidence(clock, items, "discovery_surface") {
+    if item?.value?.role == "candidate_dir" {
+      const dir = item?.value?.dir ?? ""
+      if dir && !dirs.contains(dir) {
+        dirs = dirs + [dir]
+      }
+    }
+  }
+  return dirs
+}
+
+/** Read sibling test-style paths from typed evidence. */
+pub fn evidence_test_style_paths(clock: HarnessClock, items: list) -> list {
+  return select_evidence_values(clock, items, "sibling_pattern")
+}
+
+/** Read aggregate discovery metadata (task_shape, keywords, samples, debug). */
+pub fn evidence_discovery_meta(clock: HarnessClock, items: list) -> dict {
+  return select_discovery_value_by_role(clock, items, "discovery_meta")
+}
+
+/** Read the discovery task shape label from typed evidence. */
+pub fn evidence_discovery_task_shape(clock: HarnessClock, items: list) -> string {
+  return evidence_discovery_meta(clock, items)?.task_shape ?? ""
+}
+
+/** Read discovery focus keywords from typed evidence. */
+pub fn evidence_discovery_keywords(clock: HarnessClock, items: list) -> list {
+  return evidence_discovery_meta(clock, items)?.keywords ?? []
+}
+
+/** Read discovery sample paths from typed evidence. */
+pub fn evidence_discovery_sample_paths(clock: HarnessClock, items: list) -> list {
+  return evidence_discovery_meta(clock, items)?.sample_paths ?? []
+}
+
+/** Return the first discovery candidate directory, or empty string. */
+pub fn first_discovery_dir(clock: HarnessClock, items: list) -> string {
+  const dirs = discovery_dirs(clock, items)
+  if (dirs.count ?? 0) > 0 {
+    return dirs[0]
+  }
+  return ""
+}
+
+/** Collect deduplicated candidate directories from typed evidence. */
+pub fn evidence_candidate_dirs(clock: HarnessClock, items: list) -> list {
+  let dirs: list = []
+  for dir in [
+    evidence_skill_dir(clock, items),
+    evidence_test_dir(clock, items),
+    evidence_source_dir(clock, items),
+    evidence_project_dir(clock, items),
+    evidence_target_dir(clock, items),
+  ] {
+    if dir && !dirs.contains(dir) {
+      dirs = dirs + [dir]
+    }
+  }
+  return dirs
+}
+
+/** Read the authority tier index from a typed evidence item. */
+pub fn evidence_authority_tier(clock: HarnessClock, item: unknown) -> int {
+  return authority_tier_index(evidence_item_from_value(clock, as_dict(item)).authority)
+}
+
+/** Read the provenance source from a typed evidence item. */
+pub fn evidence_authority_source(clock: HarnessClock, item: unknown) -> string {
+  return evidence_item_from_value(clock, as_dict(item)).provenance.source
+}
+
+/** Check whether a path looks like a directory based on its last segment. */
+pub fn looks_like_directory_path(path: string) -> bool {
+  guard path else {
+    return false
+  }
+  const last = path.split("/")[-1]
+  return !last.contains(".")
+}
+
+/** Check whether a list contains any meaningful items. */
+pub fn has_list_items(items: list) -> bool {
+  return len(json_stringify(items ?? [])) > 2
+}
+
+/** List normalized entry names for a directory. */
+pub fn directory_entry_names(harness: Harness, path: string) -> list {
+  let entries: list = []
+  for name in host_list_dir(harness, path) {
+    entries = append_unique(entries, name)
+  }
+  return entries
+}

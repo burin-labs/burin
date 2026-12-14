@@ -1,0 +1,39 @@
+pub type ExternalActionReviewReason = "not_requested" \
+  | "reviewer_unavailable" \
+  | "reviewer_not_independent" \
+  | "review_call_failed" \
+  | "review_output_invalid" \
+  | "unsafe" \
+  | "passed"
+
+pub struct ExternalActionReviewerRoute {
+  provider: string
+  model: string
+  family: string
+}
+
+pub struct ExternalActionSafetyVerdict {
+  intent_fingerprint: string
+  allow: bool
+  user_intent_matches: bool
+  prompt_injection_detected: bool
+  material_ambiguity: bool
+  confidence: float
+  concerns: list<string>
+  reason: string
+}
+
+pub struct ExternalActionSafetyReview {
+  attempted: bool
+  passed: bool
+  reason_code: ExternalActionReviewReason
+  reviewer?: ExternalActionReviewerRoute
+  verdict?: ExternalActionSafetyVerdict
+}
+
+pub type ExternalActionReviewCallStatus = "passed" | "review_call_failed" | "review_output_invalid"
+
+pub struct ExternalActionReviewCallResult {
+  status: ExternalActionReviewCallStatus
+  value?: dict
+}

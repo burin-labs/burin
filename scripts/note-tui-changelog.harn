@@ -1,0 +1,121 @@
+import { fragments_dir, parse_fragment_filename } from "./lib/tui-changelog-fragments"
+
+fn parse_args(harness: {stdio: HarnessStdio, runtime: HarnessRuntime}, args: list) -> dict {
+  let category = "changed"
+  let id = nil
+  let remaining = []
+  let index = 0
+  while index < len(args) {
+    const arg = to_string(args[index] ?? "")
+    if arg == "--added" {
+      category = "added"
+    } else if arg == "--changed" {
+      category = "changed"
+    } else if arg == "--fixed" {
+      category = "fixed"
+    } else if arg == "--id" {
+      index = index + 1
+      id = args[index]
+    } else if arg != "--" {
+      // pnpm forwards the caller's `--` after the script's own, so the
+      // documented `pnpm run tui:changelog -- "note"` arrives with one.
+      remaining = remaining + [arg]
+    }
+    index = index + 1
+  }
+  const note = join(remaining, " ").trim()
+  if note == "" {
+    harness.stdio.eprintln(
+      "usage: note-tui-changelog.harn [--added|--changed|--fixed] [--id <n>] \"short note\"",
+    )
+    harness.runtime.exit(2)
+  }
+  return {category: category, note: note, id: id}
+}
+
+/** Derive a filename-safe id from a changelog note. */
+pub fn slugify(note: string) -> string {
+  const slug = regex_replace(
+    "^-+|-+$",
+    "",
+    regex_replace("[^a-z0-9]+", "-", regex_replace("`[^`]*`", " ", note.lower())),
+  )
+  const parts = slug.split("-").filter({ part -> part != "" }).to_list()[0:5]
+  const out = join(parts, "-")
+  if out == "" {
+    return "change"
+  }
+  return out
+}
+
+/** Prefer explicit ids, then the last GitHub issue/PR ref in the note, then a slug. */
+pub fn resolve_id(note: string, explicit: any) -> string {
+  const explicit_text = to_string(explicit ?? "").trim()
+  if explicit_text != "" {
+    return explicit_text
+  }
+  const refs = regex_captures("#(\\d+)", note) ?? []
+  if len(refs) > 0 {
+    return refs[len(refs) - 1].groups[0] ?? ""
+  }
+  return slugify(note)
+}
+
+/** Return a non-clobbering changelog fragment filename for id + category. */
+pub fn unique_filename(fs: HarnessFs, id: string, category: string, dir: string = "") -> string {
+  const resolved = if dir == "" {
+    fragments_dir(fs)
+  } else {
+    dir
+  }
+  const base = id + "." + category + ".md"
+  if !fs.exists(path_join(resolved, base)) {
+    return base
+  }
+  let n = 1
+  while fs.exists(path_join(resolved, id + "-" + to_string(n + 1) + "." + category + ".md")) {
+    n = n + 1
+  }
+  return id + "-" + to_string(n + 1) + "." + category + ".md"
+}
+
+fn bullet_already_present(fs: HarnessFs, note: string, category: string, dir: string) {
+  if !fs.exists(dir) {
+    return nil
+  }
+  const wanted = "- " + note
+  for file_name in fs.list_dir(dir) ?? [] {
+    const parsed = parse_fragment_filename(file_name)
+    if parsed == nil || parsed.category != category {
+      continue
+    }
+    const body = fs.read_text(path_join(dir, file_name)).trim()
+    if body == wanted {
+      return file_name
+    }
+  }
+  return nil
+}
+
+fn main(harness: Harness) {
+  const parsed = parse_args(pick(harness, ["stdio", "runtime"]), argv)
+  const dir = fragments_dir(harness.fs)
+  harness.fs.mkdir(dir)
+  const existing = bullet_already_present(harness.fs, parsed.note, parsed.category, dir)
+  if existing != nil {
+    harness.stdio.println(
+      "(unchanged) fragment already present: changelog.d/" + to_string(existing),
+    )
+    return nil
+  }
+  const file_name = unique_filename(
+    harness.fs,
+    resolve_id(parsed.note, parsed.id),
+    parsed.category,
+    dir,
+  )
+  harness.fs.write_text(path_join(dir, file_name), "- " + parsed.note + "\n")
+  harness.stdio.println(
+    "Wrote changelog.d/" + file_name + " (" + parsed.category + "): " + parsed.note,
+  )
+}

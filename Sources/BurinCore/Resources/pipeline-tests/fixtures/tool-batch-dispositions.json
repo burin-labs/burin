@@ -1,0 +1,16 @@
+{
+  "description": "What Burin reads from Harn's batch-disposition receipt: whether a tool call Harn reported was never executed. Harn owns the disposition vocabulary (`ToolBatchDisposition`); these cases are the one Burin projection of it. The tool outcome sink (tool-outcome-sink.harn) and the TUI's decoded tool-call update (burin-tui-protocol) are each tested against every case, and the engine test fails when Harn's enum gains a variant this table does not name. `location` is where the receipt sits: `raw_output` inside the call's output, `top_level` on the update itself.",
+  "schema": "harn.agent_tool_batch_disposition.v1",
+  "cases": [
+    { "disposition": "executed", "location": "raw_output", "not_executed": false },
+    { "disposition": "deferred", "location": "raw_output", "not_executed": true },
+    { "disposition": "skipped_after_blocking_result", "location": "raw_output", "not_executed": true },
+    { "disposition": "resolved", "location": "raw_output", "not_executed": true },
+    { "disposition": "executed", "location": "top_level", "not_executed": false },
+    { "disposition": "deferred", "location": "top_level", "not_executed": true },
+    { "disposition": "skipped_after_blocking_result", "location": "top_level", "not_executed": true },
+    { "disposition": "resolved", "location": "top_level", "not_executed": true },
+    { "disposition": "a_disposition_harn_adds_later", "location": "raw_output", "not_executed": false, "unknown": true },
+    { "disposition": "deferred", "location": "raw_output", "schema": "someone.else.v1", "not_executed": false }
+  ]
+}

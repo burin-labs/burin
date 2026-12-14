@@ -1,0 +1,112 @@
+// test_timing_spans.harn — unit coverage for the std/timing adoption
+// across Burin pipelines.
+//
+// `lib/runtime/reflection.harn`, `lib/runtime/llm-caller.harn`, and
+// `eval/run.harn` were re-platformed off hand-rolled `harness.clock`
+// subtraction onto `std/timing`. This test pins the contract directly:
+// callback form returns `{result, timing}`, imperative form supports
+// sub-phase events via `timing_event`, and every span participates in
+// `trace_spans()` with `kind = "user_timing"` so the public run view,
+// IDE waterfall, and OTel exporters can route them correctly.
+//
+// Determinism comes from `mock_time` / `advance_time` so the duration
+// assertions never flake on slow CI hardware.
+import { end_timing, start_timing, timed, timing_event } from "std/timing"
+
+fn assert_eq(actual: any, expected: any, label: string) {
+  if actual != expected {
+    throw "${label}: expected ${expected}, got ${actual}"
+  }
+}
+
+pipeline test_timed_callback_returns_result_and_duration(harness: Harness) {
+  harness.obs.enable_tracing(true)
+  harness.testing.clock_set(1700000000000)
+  const outcome = timed(
+    harness.clock,
+    "burin.test.callback",
+    {phase: "demo"},
+    { ->
+      harness.testing.clock_advance(250)
+      return 42
+    },
+  )
+  assert_eq(outcome.result, 42, "callback result must pass through")
+  assert_eq(outcome.timing.duration_ms, 250, "duration must reflect advance_time")
+  assert_eq(outcome.timing.status, "ok", "status defaults to ok on clean return")
+  assert_eq(outcome.timing.attributes?.phase, "demo", "attributes survive close")
+  harness.testing.clock_reset()
+}
+
+pipeline test_imperative_segment_records_sub_phase_events(harness: Harness) {
+  harness.obs.enable_tracing(true)
+  harness.testing.clock_set(1700000000000)
+  const handle = start_timing(harness.clock, "burin.test.imperative", {workflow: "demo"})
+  harness.testing.clock_advance(100)
+  const attached = timing_event(harness.clock, handle, "checkpoint_a", {idx: 1})
+  assert_eq(attached, true, "timing_event must attach to an open span")
+  harness.testing.clock_advance(50)
+  timing_event(harness.clock, handle, "checkpoint_b", {idx: 2})
+  harness.testing.clock_advance(100)
+  const timing = end_timing(harness.clock, handle, {status: "ok"})
+  assert_eq(timing.duration_ms, 250, "imperative segment must cover the full window")
+  assert_eq(timing.events.count, 2, "two events must ride along")
+  assert_eq(timing.events[0].name, "checkpoint_a", "first event name must survive")
+  assert_eq(
+    timing.events[0].offset_ms,
+    100,
+    "first event offset must equal the elapsed mock advance",
+  )
+  assert_eq(
+    timing.events[1].offset_ms,
+    150,
+    "second event offset must equal cumulative mock advance",
+  )
+  const after_close = timing_event(harness.clock, handle, "late", {})
+  assert_eq(after_close, false, "events after close must not attach")
+  harness.testing.clock_reset()
+}
+
+pipeline test_user_timing_span_in_trace_spans(harness: Harness) {
+  harness.obs.enable_tracing(true)
+  harness.testing.clock_set(1700000000000)
+  const _ = timed(
+    harness.clock,
+    "burin.test.span_emit",
+    {kind: "demo"},
+    { ->
+      harness.testing.clock_advance(50)
+      return nil
+    },
+  )
+  const spans = harness.obs.trace_spans()
+  let found = false
+  for span in spans {
+    if span?.name == "burin.test.span_emit" {
+      assert_eq(span?.kind, "user_timing", "std/timing spans must be tagged user_timing")
+      found = true
+    }
+  }
+  assert_eq(found, true, "user timing span must surface in trace_spans()")
+  harness.testing.clock_reset()
+}
+
+pipeline test_timed_callback_records_error_status(harness: Harness) {
+  harness.obs.enable_tracing(true)
+  harness.testing.clock_set(1700000000000)
+  const captured = try {
+    timed(
+      harness.clock,
+      "burin.test.error_path",
+      {},
+      { ->
+        harness.testing.clock_advance(10)
+        throw "boom"
+      },
+    )
+  } catch (e) {
+    {ok: false, error: to_string(e)}
+  }
+  assert_eq(captured?.ok ?? true, false, "throw inside callback must propagate")
+  harness.testing.clock_reset()
+}

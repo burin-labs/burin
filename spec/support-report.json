@@ -1,0 +1,27 @@
+{
+  "$comment": "One contract for \"Report a problem\": the report the IDE and TUI write to ~/.burin/<reportsDirectory>/ for the person to attach to a GitHub issue, and the request body the private burin-api accepts with its send dispositions. Clients write locally and send nothing. Attachments are opt-in per report and are named and typed here, never by the client. Run `pnpm run codegen:support-report` after editing.",
+  "schemaVersion": 1,
+  "endpointPath": "/v1/support/reports",
+  "surfaces": ["ide", "tui"],
+  "limits": {
+    "messageMaxChars": 8000,
+    "replyEmailMaxChars": 254,
+    "appVersionMaxChars": 64,
+    "buildMaxChars": 128,
+    "osMaxChars": 128,
+    "sessionIdMaxChars": 128,
+    "attachmentMaxBytes": 3000000,
+    "attachmentsMaxTotalBytes": 4000000
+  },
+  "attachmentKinds": [
+    { "kind": "transcript", "filename": "transcript.txt", "contentType": "text/plain; charset=utf-8" },
+    { "kind": "screenshot", "filename": "screenshot.png", "contentType": "image/png" }
+  ],
+  "reportsDirectory": "support-reports",
+  "dispositions": {
+    "$comment": "A send attempt's HTTP status maps to delivered, rejected (tell the sender why), or retry. A transport failure with no status is retry. Any status not listed falls back by class: 2xx delivered, other 4xx rejected, everything else retry.",
+    "delivered": [202],
+    "rejected": [400, 413, 415, 422],
+    "retry": [408, 425, 429, 500, 502, 503, 504]
+  }
+}

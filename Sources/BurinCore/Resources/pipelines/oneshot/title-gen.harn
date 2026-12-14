@@ -1,0 +1,245 @@
+// oneshot/title-gen.harn
+//
+// The one session namer, shared by the native IDE (via
+// `LightweightPipelineRunner`) and the Rust TUI (via
+// `harn_driver::run_pipeline`). Before this, each surface derived its own name
+// from the opening prompt alone: the IDE truncated to 200 characters and asked
+// a model for 3-5 words, the TUI truncated to 80 characters and asked nobody.
+// Same session, two different names, neither able to tell sibling sessions
+// apart (bc#6905).
+//
+// Two inputs make the name distinguishing rather than decorative, and neither
+// was available to the old titler:
+//
+//   `recon`           what the agent found after reading the task. The opening
+//                     prompt says what was asked; recon says what the work
+//                     turned out to be. Five sessions opened with "Complete
+//                     task .../5001..5005" differ only here.
+//   `sibling_titles`  names already taken by sessions in the same project,
+//                     passed as an explicit constraint. A namer that cannot see
+//                     its siblings cannot avoid colliding with them.
+//
+// Contract
+//   Input (host_pipeline_input):
+//     {
+//       first_prompt:   string,
+//       recon:          string?,     what the session has done so far
+//       sibling_titles: [string]?,   names already in use in this project
+//       project:        string?,
+//       model:          string?      ("auto"/"" = resolve)
+//     }
+//   Output (pipeline_result, JSON string):
+//     { ok: true, title: string }
+//     { ok: false, reason: TitleFailureReason }
+//                     -- host keeps the deterministic seed name it already wrote.
+//
+// Degrading is mandatory, never fatal: failures carry a stable reason code so
+// the host can record why it kept the seed name. A session always has a name,
+// because the host wrote a seed at t=0 and this call only ever replaces it.
+//
+// The write this feeds is a DERIVED title in the session store's sense: it
+// carries no pin intent, so it loses to a name a person set. That contract is
+// Harn's (`resolve_title_update`); this pipeline only supplies the text.
+import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
+import {
+  resolve_auto_model_route_live,
+  session_route_from_input,
+} from "../lib/runtime/auto-model-ladder"
+import { SESSION_TITLE_CALL_ROLE, with_call_role } from "../lib/runtime/call-roles"
+import { cached_structured_call } from "../lib/runtime/llm-caller"
+import { apply_model_role_defaults, apply_selected_model } from "../lib/runtime/model-selection"
+import { prepare_one_shot } from "../lib/runtime/one-shot"
+
+/** Structured schema for the naming call. Free text invites quotes and prose. */
+const TITLE_SCHEMA = {type: "object", properties: {title: {type: "string"}}, required: ["title"]}
+
+/** Longest opening prompt we send. Beyond this the tail stops adding signal. */
+const MAX_PROMPT_CHARS: int = 600
+
+/** Longest recon summary we send. */
+const MAX_RECON_CHARS: int = 600
+
+/** Most sibling names we send. Enough to avoid a collision, not a wall of text. */
+const MAX_SIBLINGS: int = 10
+
+/** Trim a host string and cap its length without failing on a missing value. */
+fn clamp_text(raw: any, limit: int) -> string {
+  const text = to_string(raw ?? "").trim()
+  guard text else {
+    return ""
+  }
+  if len(text) <= limit {
+    return text
+  }
+  return text.slice(0, limit).trim()
+}
+
+/**
+ * Collect up to `MAX_SIBLINGS` usable sibling names.
+ *
+ * Blank entries are dropped rather than rendered, so an empty list and a list
+ * of empty strings reach the model identically: with no constraint at all.
+ */
+pub fn usable_siblings(raw: any) -> list<string> {
+  guard type_of(raw) == "list" else {
+    return []
+  }
+  let names: list<string> = []
+  for entry in raw {
+    if len(names) >= MAX_SIBLINGS {
+      return names
+    }
+    const name = to_string(entry ?? "").trim()
+    if name {
+      names = names + [name]
+    }
+  }
+  return names
+}
+
+/**
+ * Build the naming prompt from host-supplied session facts.
+ *
+ * Every section is optional except the opening prompt, and each is labelled, so
+ * a session with no recon and no siblings degrades to the old single-input
+ * behavior instead of rendering empty headings.
+ */
+pub fn build_title_prompt(input: dict) -> string {
+  const project = to_string(input?.project ?? "").trim()
+  const first_prompt = clamp_text(input?.first_prompt, MAX_PROMPT_CHARS)
+  const recon = clamp_text(input?.recon, MAX_RECON_CHARS)
+  const siblings = usable_siblings(input?.sibling_titles)
+  let lines: list<string> = []
+  if project {
+    lines = lines + ["Project: ${project}"]
+  }
+  if first_prompt {
+    lines = lines + ["", "The session opened with:", first_prompt]
+  }
+  if recon {
+    lines = lines + ["", "What the session has done so far:", recon]
+  }
+  if len(siblings) > 0 {
+    lines = lines + ["", "These names are already taken by other sessions here:"]
+    for name in siblings {
+      lines = lines + ["- ${name}"]
+    }
+    lines = lines + ["Your name must be easy to tell apart from all of them."]
+  }
+  lines = lines + ["", "Name this session."]
+  return join(lines, "\n")
+}
+
+/** Fewest letters or digits an opening message needs before it can be named. */
+const MIN_NAMEABLE_CHARS: int = 2
+
+/** True when the opening message or recon carries enough text to name. */
+pub fn opening_has_subject(input: dict) -> bool {
+  if clamp_text(input?.recon, MAX_RECON_CHARS) {
+    return true
+  }
+  const text = clamp_text(input?.first_prompt, MAX_PROMPT_CHARS)
+  return len(regex_replace(r"[^\p{L}\p{N}]", "", text)) >= MIN_NAMEABLE_CHARS
+}
+
+/** Shape a structured-call value into the host output envelope. */
+pub fn shape_title_envelope(value: any) -> dict {
+  const title = to_string(value?.title ?? "").trim()
+  guard title else {
+    return degraded_title("invalid_title_response")
+  }
+  return {ok: true, title: title}
+}
+
+/**
+ * Every reason a title run can degrade with. This type is the one list: the
+ * TUI host maps each member by name, and a test there fails when a member is
+ * added here without a mapping.
+ */
+pub type TitleFailureReason = "missing_opening_message" \
+  | "no_model_route" \
+  | "model_call_failed" \
+  | "invalid_title_response" \
+  | "pipeline_failed"
+
+/** Shape a degraded result with a stable reason for the calling host. */
+pub fn degraded_title(reason: TitleFailureReason) -> dict {
+  return {ok: false, reason: reason}
+}
+
+/** Build the structured-call options for a resolved route. */
+fn build_call_options(harness: Harness, route: dict) -> dict {
+  let base = {
+    system: harness.fs.render_prompt("title-gen-system.harn.prompt", {}),
+    temperature: 0.2,
+    max_tokens: 24,
+  }
+  if route?.model {
+    base = base + {model: route?.model}
+  }
+  if route?.provider {
+    base = base + {provider: route?.provider}
+  }
+  return apply_selected_model(harness, apply_model_role_defaults(base, "summarize", "small"))
+}
+
+/** Do the single structured naming call for a resolved route and shape the result. */
+fn name_with_route(harness: Harness, input: dict, route: any) -> dict {
+  const options = build_call_options(harness, route)
+  // Cache disabled: sibling names and recon make every prompt unique, so a hit
+  // would be a correctness bug and storing would only grow llm.sqlite.
+  const envelope = try {
+    cached_structured_call(
+      harness,
+      build_title_prompt(input),
+      TITLE_SCHEMA,
+      with_call_role(options + {cache: {disable: true}}, SESSION_TITLE_CALL_ROLE),
+    )
+  } catch {
+    degraded_title("model_call_failed")
+  }
+  guard envelope?.ok ?? false else {
+    return degraded_title("model_call_failed")
+  }
+  return shape_title_envelope(envelope?.value ?? envelope?.data ?? {})
+}
+
+/**
+ * Build the session-name envelope for a host input dict. Any failure to resolve
+ * a model or complete the call degrades with a stable reason code.
+ */
+pub fn build_session_title_for_route(harness: Harness, input: dict, route: any) -> dict {
+  guard clamp_text(input?.first_prompt, MAX_PROMPT_CHARS) else {
+    return degraded_title("missing_opening_message")
+  }
+  // A stray "a" names nothing, and the model filled the gap with its own state
+  // ("Awaiting unclear opening request"). Keep the seed until recon says more.
+  guard opening_has_subject(input) else {
+    return degraded_title("missing_opening_message")
+  }
+  guard route else {
+    return degraded_title("no_model_route")
+  }
+  return name_with_route(harness, input, route)
+}
+
+/** Resolve a route and make one title call, preserving stable failure reasons. */
+pub fn build_session_title(harness: Harness, input: dict) -> dict {
+  const route = resolve_auto_model_route_live(
+    pick(harness, ["env", "llm"]),
+    input?.model,
+    session_route_from_input(input),
+  )
+  return build_session_title_for_route(harness, input, route)
+}
+
+pipeline title_gen(harness: Harness) {
+  const _ = prepare_one_shot(harness)
+  const input = host_pipeline_input(harness.env) ?? {}
+  const result = try {
+    build_session_title(harness, input)
+  } catch {
+    degraded_title("pipeline_failed")
+  }
+  host_set_result(harness, json_stringify(result))
+}

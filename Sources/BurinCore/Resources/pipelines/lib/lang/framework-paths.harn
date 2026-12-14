@@ -1,0 +1,34 @@
+/** Return every matching catalog framework, preserving catalog preference order. */
+pub fn frameworks_matching_paths(
+  records: list,
+  paths: list,
+  allow_filename_suffix_hints: bool = false,
+) -> list {
+  let matches = []
+  for record in records {
+    let matched = false
+    for path in paths {
+      for hint in record?.hint_paths ?? [] {
+        if path_matches_hint(
+          to_string(path ?? ""),
+          to_string(hint ?? ""),
+          allow_filename_suffix_hints,
+        ) {
+          matched = true
+        }
+      }
+    }
+    if matched {
+      matches = matches + [record]
+    }
+  }
+  return matches
+}
+
+fn path_matches_hint(path: string, hint: string, allow_filename_suffix_hints: bool) -> bool {
+  const normalized_path = path.replace("\\", "/").lower()
+  const normalized_hint = hint.replace("\\", "/").lower()
+  return normalized_path != "" && normalized_hint != ""
+    && (normalized_path == normalized_hint || normalized_path.ends_with("/" + normalized_hint)
+      || (allow_filename_suffix_hints && normalized_path.ends_with(normalized_hint)))
+}

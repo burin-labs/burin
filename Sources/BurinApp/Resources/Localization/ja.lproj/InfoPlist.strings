@@ -1,0 +1,10 @@
+"NSMicrophoneUsageDescription" = "Burin は、この Mac のチャット入力欄に音声を文字起こしするためにのみマイクを使用します。";
+"NSSpeechRecognitionUsageDescription" = "Burin は、デバイス上の音声認識を使用して音声を入力欄のテキストに変換します。";
+"Source Code" = "ソースコード";
+"Swift Source" = "Swift ソースコード";
+"Plain Text" = "標準テキスト";
+"Markdown" = "Markdown";
+"TypeScript Source" = "TypeScript ソースコード";
+"CSS" = "CSS";
+"HTML" = "HTML";
+"Folder" = "フォルダ";

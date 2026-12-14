@@ -1,0 +1,34 @@
+import { parse_json_or_nil } from "../../pipelines/lib/types/coerce"
+
+/**
+ * `parse_json_or_nil` is the burin-owned lenient-parse contract that replaced
+ * the removed `std/json.safe_parse` (harn#4726). It must return the decoded
+ * value on success and `nil` on a malformed / non-string input, deliberately
+ * collapsing a JSON `null` and a parse failure to the same `nil` so callers
+ * can keep pairing it with `?? {}` / `?? []`.
+ */
+pipeline test_parse_json_or_nil_decodes_valid_payloads(task: any) {
+  const obj = parse_json_or_nil("{\"a\": 1, \"b\": [2, 3]}")
+  assert(type_of(obj) == "dict", "valid JSON object should decode to a dict")
+  assert(obj.a == 1, "decoded dict should preserve scalar fields")
+  assert(len(obj.b) == 2, "decoded dict should preserve nested lists")
+  const arr = parse_json_or_nil("[1, 2, 3]")
+  assert(type_of(arr) == "list", "valid JSON array should decode to a list")
+  assert(len(arr) == 3, "decoded list should preserve length")
+}
+
+pipeline test_parse_json_or_nil_returns_nil_on_malformed(task: any) {
+  assert(parse_json_or_nil("not json {{{") == nil, "malformed JSON should return nil")
+  assert(parse_json_or_nil("") == nil, "empty string should return nil")
+  assert(
+    (parse_json_or_nil("nope") ?? {}) == {},
+    "malformed input should fall through to the ?? default",
+  )
+}
+
+pipeline test_parse_json_or_nil_collapses_json_null(task: any) {
+  // Valid JSON `null` intentionally yields `nil`, matching the old safe_parse
+  // behavior every burin call site relies on.
+  assert(parse_json_or_nil("null") == nil, "JSON null should collapse to nil")
+  assert((parse_json_or_nil("null") ?? []) == [], "JSON null should fall through to the ?? default")
+}

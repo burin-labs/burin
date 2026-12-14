@@ -1,0 +1,12 @@
+---
+source: widgets/src/list_picker.rs
+expression: terminal.backend()
+---
+"╭Model───────────────────────────────────────╮"
+"│filter: c                                   │"
+"│  claude-opus  anthropic, 200k ctx          │"
+"│> claude-sonnet  anthropic, 200k ctx        │"
+"│  gpt-4o  openai, 128k ctx                  │"
+"│  gemini-flash  google, 1m ctx              │"
+"│2 of 4 matches, 5 total, enter choose       │"
+"╰────────────────────────────────────────────╯"

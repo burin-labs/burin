@@ -1,0 +1,21 @@
+import { host_process_missing_program_from_error } from "../../pipelines/lib/host/process"
+
+pipeline test_missing_program_requires_the_io_error_family() {
+  const source = {
+    error: "io_error",
+    operation: "process_spawn",
+    kind: "not_found",
+    missing_program: "ruff",
+  }
+  assert_eq(host_process_missing_program_from_error(source), "ruff")
+  for family in ["tool_rejected", "runtime_error", ""] {
+    assert_eq(
+      host_process_missing_program_from_error(source + {error: family}),
+      nil,
+      "a different error family cannot prove a missing program",
+    )
+  }
+  assert_eq(host_process_missing_program_from_error(source + {kind: "permission_denied"}), nil)
+  assert_eq(host_process_missing_program_from_error(source + {operation: "read"}), nil)
+  assert_eq(host_process_missing_program_from_error(source + {missing_program: ""}), nil)
+}

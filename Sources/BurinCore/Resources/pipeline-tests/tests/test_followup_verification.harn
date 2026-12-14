@@ -1,0 +1,80 @@
+import { with_capability_fixtures } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { get_session_goal } from "../../pipelines/lib/agent/session_goal"
+import {
+  burin_completion_verification_gate,
+  burin_completion_verification_status,
+} from "../../pipelines/lib/runtime/completion-judge"
+import { seed_session_goal_verify_command } from "../../pipelines/lib/runtime/headless-verify-seed"
+import { in_goal_run, reset_session_goal } from "./goal_session_fixture"
+
+fn seed_task_check(harness: Harness, sid: string, task: string) -> dict? {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", result: {session_id: sid}}],
+    { _ ->
+      in_goal_run(
+        harness.agent,
+        sid,
+        { -> seed_session_goal_verify_command(harness, "agent", sid, task) },
+      )
+    },
+  )
+  return get_session_goal(harness.agent, sid)
+}
+
+fn verified_followup(sid: string, command: string) -> dict {
+  return {
+    session_id: sid,
+    stop_reason: "sentinel",
+    text: "<done>${done_sentinel()}</done>",
+    transcript: json_stringify(
+      [
+        {role: "tool", name: "edit", content: "Updated marker.js and tests/second.test.js"},
+        {
+          role: "tool",
+          name: "run",
+          command: command,
+          content: "Command succeeded: ${command}\n1 passed, 0 failed",
+        },
+        {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+      ],
+    ),
+  }
+}
+
+pipeline test_followup_task_check_replaces_the_previous_tasks_check(harness: Harness) {
+  const sid = "followup-task-${harness.random.uuid()}"
+  const first = "node --test tests/first.test.js"
+  const second = "node --test tests/second.test.js"
+  const first_task = "Create the first file. Then run ${first} and report the result."
+  const second_task = "Create the follow-up file. Then run ${second} and report the result."
+  const probe = "${sid}-classification"
+  const recognized = seed_task_check(harness, probe, second_task)
+  assert_eq(recognized?.verify_command, second, "the second task must declare a recognized check")
+  assert_eq(recognized?.verify_command_source, "task")
+  reset_session_goal(harness.agent, probe)
+  harness.agent.close(probe)
+  const initial = seed_task_check(harness, sid, first_task)
+  assert_eq(initial?.verify_command, first, "the first task must seed its own check")
+  assert_eq(initial?.verify_command_source, "task")
+  const followup = seed_task_check(harness, sid, second_task)
+  const completed = verified_followup(sid, second)
+  assert(
+    burin_completion_verification_status(harness, completed).ok,
+    "the current check passed after the edit",
+  )
+  assert_eq(
+    burin_completion_verification_gate(harness, completed),
+    nil,
+    "verified follow-up must be allowed to finish",
+  )
+  assert(
+    !burin_completion_verification_status(harness, verified_followup(sid, first)).ok,
+    "passing only the old check cannot finish the follow-up",
+  )
+  assert_eq(followup?.verify_command, second, "the current task must replace the previous check")
+  assert_eq(followup?.verify_command_source, "task")
+  reset_session_goal(harness.agent, sid)
+  harness.agent.close(sid)
+}

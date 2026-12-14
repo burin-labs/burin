@@ -1,0 +1,9 @@
+{
+  "$comment": "How the automated reviewer treats its own findings. Read by scripts/lib/burin-review.ts. Blocking findings with unresolved causality await confirmation and cannot approve; known inherited findings remain advisory. The shared decision is projected into the Harn publisher and calibration.",
+  "unverified_change_caused_blocker": "advisory_thread",
+  "$unverified_change_caused_blocker": "A blocking, change-caused finding it could NOT verify (it cites the edit but no command it ran showed the defect). `advisory_thread`: the finding opens an inline thread (so it is carried to the next head and re-decided, and the author must answer it before the all-threads-resolved rule lets the change merge) but does not withhold approval. `withhold`: it withholds approval like a verified finding. Verified findings always withhold. Chosen from a hand-adjudicated sample of 18 of the 45 such findings posted 2026-09-24 to 09-27: 7 real, 2 speculative, 9 wrong (bc#9665), so withholding on all of them would cost a review round for nothing about three times in five.",
+  "settling_apps": [
+    "harn-release-bot[bot]"
+  ],
+  "$settling_apps": "The App logins whose resolution of a reviewer thread settles its finding. The review job's housekeeping token (after a re-check closed the finding) and the review-override disposition workflow (after an administrator accepted it) both mint from this App. A thread resolved by anyone else, a person or another App, is carried into the next review with its reply and re-decided."
+}

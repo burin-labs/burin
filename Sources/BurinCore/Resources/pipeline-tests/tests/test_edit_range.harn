@@ -1,0 +1,1639 @@
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  apply_range_op,
+  index_edit_range,
+  inserted_line_count,
+  leading_whitespace,
+  preserve_replace_range_indent,
+  visible_line_count,
+} from "../../pipelines/lib/index/edit"
+import { agent_edit, agent_edit_range } from "../../pipelines/lib/tools/edit-dispatch"
+import { edit_dispatch_request_from_value } from "../../pipelines/lib/types/edit-dispatch"
+import { code_index_agent_id_mock, with_checked_host_mocks } from "./test_fixtures"
+
+/**
+ * Host stubs that keep the non-syntax tiers of the post-edit diagnostics path
+ * deterministic. LSP is forced unavailable so the in-process tree-sitter parse
+ * tier runs; `session.changed_paths` / `process.exec` keep the post-edit
+ * formatter from shelling out to a real formatter.
+ *
+ * Note: the tree-sitter syntax tier (`host_ast_parse_errors`) is NOT mocked
+ * here — it now calls the real `hostlib_ast_parse_errors` builtin directly so it
+ * fires uniformly on the headless eval host (the old `host_call("ast.*")` route
+ * returned nil there). Callers therefore drive the parse state through real file
+ * CONTENT, not a mocked result. The fixtures using this bundle supply a
+ * genuinely unparseable Go file when they want the rung to fire.
+ */
+fn broken_parse_mocks() -> list<CapabilityFixture> {
+  return [
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    code_index_agent_id_mock(),
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {
+      capability: "process",
+      method: "exec",
+      result: {exit_code: 127, stdout: "", stderr: "fixture compiler: command not found"},
+    },
+  ]
+}
+
+/** Alias of `broken_parse_mocks`; the parse state is driven by real file content. */
+fn clean_parse_mocks() -> list {
+  return broken_parse_mocks()
+}
+
+fn set_repair_source_view(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set("burin.repair_source_view.test_variant_override", variant)
+  return nil
+}
+
+/** Count how many `## Diagnostics` blocks an edit result carries. */
+fn diagnostics_block_count(result: string) -> int {
+  return len(result.split("## Diagnostics")) - 1
+}
+
+pipeline test_leading_whitespace_returns_indent_prefix(task: any) {
+  assert(leading_whitespace("    assert x == 1") == "    ", "4-space indent")
+  assert(leading_whitespace("\t\tfoo()") == "\t\t", "two-tab indent")
+  assert(leading_whitespace("no indent") == "", "no indent -> empty string")
+  assert(leading_whitespace("") == "", "empty line -> empty string")
+}
+
+pipeline test_replace_range_preserves_indent_when_model_drops_it(task: any) {
+  // Reproduces py-test 20260413-064646 turn 73: model sent
+  // `replace_range(range_start: 85, range_end: 85, content: "assert len(items) == 2")`
+  // against a line that was `    assert len(items) == 1`.
+  const lines = [
+    "def test_list():",
+    "    items = fetch()",
+    "    assert len(items) == 1",
+    "    return items",
+  ]
+  const result = apply_range_op(
+    lines,
+    "replace_range",
+    3,
+    3,
+    "assert len(items) == 2",
+    lines.count ?? 0,
+  )
+  assert(result != nil, "replace_range with valid bounds must not return nil")
+  const out_lines = result.split("\n")
+  assert(
+    out_lines[2] == "    assert len(items) == 2",
+    "indent must be preserved; got: '${out_lines[2] ?? ""}'",
+  )
+  assert(out_lines[1] == "    items = fetch()", "neighbor line must be untouched")
+  assert(out_lines[3] == "    return items", "neighbor line must be untouched")
+}
+
+pipeline test_replace_range_applies_indent_to_every_line_of_multiline_content(task: any) {
+  const lines = ["def foo():", "    x = 1", "    y = 2", "    return x + y"]
+  // Model emits three lines, none with leading indent.
+  const result = apply_range_op(
+    lines,
+    "replace_range",
+    2,
+    3,
+    "a = 1\nb = 2\nc = a + b",
+    lines.count ?? 0,
+  )
+  const out_lines = result.split("\n")
+  assert(out_lines[1] == "    a = 1", "line 1 indented; got '${out_lines[1] ?? ""}'")
+  assert(out_lines[2] == "    b = 2", "line 2 indented; got '${out_lines[2] ?? ""}'")
+  assert(out_lines[3] == "    c = a + b", "line 3 indented; got '${out_lines[3] ?? ""}'")
+  assert(out_lines[4] == "    return x + y", "following original line untouched")
+}
+
+pipeline test_replace_range_respects_explicit_indent_in_new_content(task: any) {
+  // If the model includes leading indent in content, we must NOT
+  // re-indent — that would over-indent the user's explicit shape.
+  const lines = ["def foo():", "    return 1"]
+  const result = apply_range_op(lines, "replace_range", 2, 2, "    return 2", lines.count ?? 0)
+  const out_lines = result.split("\n")
+  assert(
+    out_lines[1] == "    return 2",
+    "explicit indent preserved as-is; got '${out_lines[1] ?? ""}'",
+  )
+}
+
+pipeline test_replace_range_does_not_reindent_when_original_has_no_indent(task: any) {
+  // Replacing a top-level line with unindented content is normal.
+  const lines = ["import foo", "def main(): pass"]
+  const result = apply_range_op(lines, "replace_range", 1, 1, "import bar", lines.count ?? 0)
+  const out_lines = result.split("\n")
+  assert(
+    out_lines[0] == "import bar",
+    "no indent applied when original line was top-level; got '${out_lines[0] ?? ""}'",
+  )
+}
+
+pipeline test_preserve_replace_range_indent_preserves_blank_lines_as_blank(task: any) {
+  const lines = ["def foo():", "    return 1"]
+  const content_lines = ["a = 1", "", "b = 2"]
+  const out = preserve_replace_range_indent(lines, 2, content_lines)
+  assert(out[0] == "    a = 1", "non-empty lines get indent")
+  assert(out[1] == "", "blank line stays blank (no trailing whitespace)")
+  assert(out[2] == "    b = 2", "non-empty line gets indent")
+}
+
+pipeline test_insert_after_past_eof_appends_at_end(task: any) {
+  const lines = ["alpha", "beta"]
+  const result = apply_range_op(lines, "insert_after", 99, 99, "gamma", lines.count ?? 0)
+  assert(result != nil, "insert_after past EOF should append instead of failing")
+  assert(result == "alpha\nbeta\ngamma", "insert_after past EOF should append at the file end")
+}
+
+pipeline test_insert_before_splices_before_target_line(task: any) {
+  const lines = ["alpha", "beta"]
+  const first = apply_range_op(lines, "insert_before", 1, 1, "zero", lines.count ?? 0)
+  assert(first == "zero\nalpha\nbeta", "insert_before line 1 must prepend; got: '${first ?? ""}'")
+  const middle = apply_range_op(lines, "insert_before", 2, 2, "between", lines.count ?? 0)
+  assert(
+    middle == "alpha\nbetween\nbeta",
+    "insert_before line 2 must insert before beta; got: '${middle ?? ""}'",
+  )
+}
+
+pipeline test_replace_range_one_past_eof_appends_at_end(task: any) {
+  const lines = ["alpha", "beta"]
+  const result = apply_range_op(lines, "replace_range", 3, 3, "gamma", lines.count ?? 0)
+  assert(result != nil, "non-empty replace_range at N+1..N+1 should append instead of failing")
+  assert(result == "alpha\nbeta\ngamma", "replace_range at N+1 should append at EOF")
+}
+
+pipeline test_replace_range_strips_trailing_newline_terminator(task: any) {
+  // A trailing newline in the content is a line terminator, not a request for a
+  // blank line. Before the fix, `content.split("\n")` left a trailing "" that
+  // spliced a spurious empty line, inflating the file by one line and corrupting
+  // subsequent line-number edits (observed in rust-refactor 20260604).
+  const lines = ["fn a() {}", "fn b() {}", "fn c() {}"]
+  const result = apply_range_op(
+    lines,
+    "replace_range",
+    2,
+    2,
+    "fn b() { todo!() }\n",
+    lines.count ?? 0,
+  )
+  assert(result != nil, "replace_range with trailing newline must apply")
+  assert(
+    result == "fn a() {}\nfn b() { todo!() }\nfn c() {}",
+    "trailing newline must not inject a blank line; got: '${result ?? ""}'",
+  )
+}
+
+pipeline test_replace_range_preserves_intentional_trailing_blank_line(task: any) {
+  // Two trailing newlines = the terminator PLUS one deliberate blank line; only
+  // the terminator is stripped, so a single blank line survives.
+  const lines = ["x = 1", "y = 2"]
+  const result = apply_range_op(lines, "replace_range", 1, 1, "x = 10\n\n", lines.count ?? 0)
+  assert(
+    result == "x = 10\n\ny = 2",
+    "one intentional blank line must survive; got: '${result ?? ""}'",
+  )
+}
+
+pipeline test_insert_after_strips_trailing_newline_terminator(task: any) {
+  const lines = ["alpha", "beta"]
+  const result = apply_range_op(lines, "insert_after", 1, 1, "middle\n", lines.count ?? 0)
+  assert(
+    result == "alpha\nmiddle\nbeta",
+    "insert_after trailing newline must not add a blank line; got: '${result ?? ""}'",
+  )
+}
+
+pipeline test_inserted_line_count_matches_spliced_body(task: any) {
+  // The re-ground window after insert/replace spans the lines actually written,
+  // so `inserted_line_count` must equal the number of physical lines
+  // `apply_range_op` splices (post trailing-newline strip).
+  assert(inserted_line_count("a") == 1, "single line")
+  assert(inserted_line_count("a\nb\nc") == 3, "three lines")
+  assert(inserted_line_count("a\nb\nc\n") == 3, "trailing terminator is not a line")
+  assert(inserted_line_count("a\n\n") == 2, "one intentional blank survives the terminator")
+  assert(inserted_line_count("") == 1, "empty string is one (empty) line")
+  // Cross-check against the actual splice: a 3-line insert_after at line 1 must
+  // land the body at lines 2..4, i.e. inserted_line_count lines.
+  const lines = ["one", "two"]
+  const body = "x\ny\nz"
+  const result = apply_range_op(lines, "insert_after", 1, 1, body, lines.count ?? 0)
+  assert(result == "one\nx\ny\nz\ntwo", "3-line body splices 3 lines; got: '${result ?? ""}'")
+  assert(inserted_line_count(body) == 3, "window end = range_start + 3 covers the whole body")
+}
+
+pipeline test_visible_line_count_ignores_trailing_newline_terminator(task: any) {
+  // A trailing newline is a line terminator, not a phantom blank final line.
+  // `"a\nb\n".split("\n")` => ["a", "b", ""] (3 elements) but the file has 2
+  // visible lines. `visible_line_count` must report the visible count so the
+  // phantom line N+1 is neither counted nor targetable by range ops.
+  assert(
+    visible_line_count("a\nb\n") == 2,
+    "trailing terminator is not a line; got ${visible_line_count("a\nb\n")}",
+  )
+  assert(visible_line_count("a\nb") == 2, "no-trailing-newline file counts both lines")
+  assert(visible_line_count("a\nb\n\n") == 3, "one intentional blank line survives the terminator")
+  assert(visible_line_count("") == 1, "empty file is one (empty) line")
+  assert(visible_line_count("a\n") == 1, "single line + terminator is one line")
+}
+
+pipeline test_replace_range_one_past_eof_inserts_before_trailing_newline_terminator(
+  harness: Harness,
+  task: any,
+) {
+  // `"a\nb\n"` is 2 visible lines but `split("\n")` yields a phantom 3rd empty
+  // element. Non-empty replace_range at N+1..N+1 is an EOF insertion, so it must
+  // insert before the terminator and preserve the file's trailing newline.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "f.txt")
+      harness.fs.write_text(path, "a\nb\n")
+      const result = index_edit_range(harness, 0, "replace_range", path, 3, 3, "X")
+      assert(
+        result?.error == nil,
+        "non-empty replace_range at N+1..N+1 must insert at EOF; got: ${json_stringify(result)}",
+      )
+      const after = harness.fs.read_text(path)
+      const after_text = after?.content ?? after ?? ""
+      assert(
+        after_text == "a\nb\nX\n",
+        "EOF insertion must preserve trailing newline discipline; got: '${after_text}'",
+      )
+    },
+  )
+}
+
+pipeline test_replace_range_one_past_eof_strips_content_trailing_newline_terminator(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "f.txt")
+      harness.fs.write_text(path, "a\nb\n")
+      const result = index_edit_range(harness, 0, "replace_range", path, 3, 3, "X\n")
+      assert(
+        result?.error == nil,
+        "replace_range at N+1..N+1 with terminated content must insert at EOF; got: ${json_stringify(result)}",
+      )
+      const after = harness.fs.read_text(path)
+      const after_text = after?.content ?? after ?? ""
+      assert(
+        after_text == "a\nb\nX\n",
+        "content terminator must not create an extra blank line; got: '${after_text}'",
+      )
+    },
+  )
+}
+
+pipeline test_empty_replace_range_one_past_eof_still_rejects(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "f.txt")
+      harness.fs.write_text(path, "a\nb\n")
+      const result = index_edit_range(harness, 0, "replace_range", path, 3, 3, "")
+      assert(
+        result?.error != nil,
+        "empty replace_range at N+1..N+1 must remain invalid deletion; got: ${json_stringify(result)}",
+      )
+      assert(
+        result?.total_lines == 2,
+        "the error must name the real visible line count (2); got: ${json_stringify(result)}",
+      )
+      const after = harness.fs.read_text(path)
+      const after_text = after?.content ?? after ?? ""
+      assert(
+        after_text == "a\nb\n",
+        "the rejected empty replacement must leave the file intact; got: '${after_text}'",
+      )
+    },
+  )
+}
+
+pipeline test_delete_range_cannot_target_phantom_trailing_newline_line(
+  harness: Harness,
+  task: any,
+) {
+  // Companion to the replace_range guard: delete_range on the phantom line N+1
+  // used to succeed and strip the trailing newline ("a\nb\n" => "a\nb").
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "f.txt")
+      harness.fs.write_text(path, "a\nb\n")
+      const result = index_edit_range(harness, 0, "delete_range", path, 3, 3, "")
+      assert(
+        result?.error != nil,
+        "delete_range targeting the phantom line N+1 must error; got: ${json_stringify(result)}",
+      )
+      const after = harness.fs.read_text(path)
+      const after_text = after?.content ?? after ?? ""
+      assert(
+        after_text == "a\nb\n",
+        "the rejected delete must leave the trailing newline intact; got: '${after_text}'",
+      )
+    },
+  )
+}
+
+pipeline test_replace_real_last_line_preserves_trailing_newline(harness: Harness, task: any) {
+  // Guard the bounded blast radius: editing the REAL last visible line (line N)
+  // must keep working and preserve the file's trailing newline.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "f.txt")
+      harness.fs.write_text(path, "a\nb\n")
+      const result = index_edit_range(harness, 0, "replace_range", path, 2, 2, "B2")
+      assert(
+        result?.error == nil,
+        "replacing the real last line must succeed; got: ${json_stringify(result)}",
+      )
+      const after = harness.fs.read_text(path)
+      const after_text = after?.content ?? after ?? ""
+      assert(
+        after_text == "a\nB2\n",
+        "editing the real last line must preserve the trailing newline; got: '${after_text}'",
+      )
+    },
+  )
+}
+
+pipeline test_edit_dispatch_request_accepts_common_aliases(task: any) {
+  const normalized = edit_dispatch_request_from_value(
+    {start: 0, end: 12, line: 7, body: "replacement"},
+  )
+  assert(
+    normalized.range_start == 7,
+    "line alias should win for single-point insertions; got ${normalized.range_start}",
+  )
+  assert(
+    normalized.range_end == 12,
+    "end alias should map to range_end; got ${normalized.range_end}",
+  )
+  assert(
+    normalized.content == "replacement",
+    "line-range body alias should map to canonical content",
+  )
+}
+
+pipeline test_line_range_edit_surfaces_syntax_diagnostic(harness: Harness, task: any) {
+  // FALSE-NEGATIVE regression: a line-range edit that corrupts the file
+  // (orphaning a fragment so it no longer parses) must surface the tree-sitter
+  // syntax error, exactly like the create / symbol paths. Before the fix the
+  // line-range path returned only the snapshot, so replace_range/insert_after/
+  // delete_range could break a file with ZERO feedback — the model only learned
+  // via the slow verification build. Here the replace_range swaps a complete
+  // statement for a dangling `x :=` (no RHS), introducing a NEW parse error.
+  //
+  // This now exercises the REAL `hostlib_ast_parse_errors` tree-sitter builtin
+  // end to end: the wrapper used to route through `host_call("ast.parse_errors")`,
+  // which the headless eval host returns nil for, so on the meter-stick surface
+  // BOTH the edit-content validator and the diagnostics rung silently no-opped.
+  // Other post-edit tiers stay deterministic; the parser is real. The shared
+  // parser defers blocking this edit to the compiler, but the post-edit check
+  // must still report its verified syntax finding at the edited line.
+  with_checked_host_mocks(
+    harness.testing,
+    broken_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "broken.go")
+          harness.fs.write_text(path, "package main\n\nfunc main() {\n\treturn 1\n}\n")
+          const result = agent_edit_range(
+            harness,
+            "replace_range",
+            path,
+            {range_start: 4, range_end: 4, content: "\tx := "},
+          )
+          assert(
+            !result.contains("[Edit rejected]"),
+            "an unresolved parser observation must defer rejection to the compiler; got: ${result}",
+          )
+          assert(
+            result.contains("L4 ERROR: syntax:") && result.contains("missing 'identifier'"),
+            "the applied edit must preserve the real located parser finding; got: ${result}",
+          )
+          const after = harness.fs.read_text(path)
+          const after_text = after?.content ?? after ?? ""
+          assert(
+            after_text.contains("x :="),
+            "the incomplete edit must remain available for the compiler to check; got: ${after_text}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** An applied edit over an already-broken file annotates the post-edit diagnostic. */
+pipeline test_line_range_edit_annotates_preexisting_syntax_error(harness: Harness, task: any) {
+  // The post-edit diagnostics rung (distinct from the validator above) fires
+  // when an edit APPLIES but the resulting file still has parse errors that are
+  // not NEW relative to the pre-edit file — the validator passes (no delta) yet
+  // the rung must still warn so the model fixes the file before verifying. Here
+  // the file is already broken (`func {` with no name); the edit touches a
+  // benign line, introduces no new error, applies, and the rung annotates the
+  // result with the real tree-sitter diagnostic.
+  with_capability_fixtures(
+    harness.testing,
+    broken_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "broken.go")
+          harness.fs.write_text(path, "package main\n\nfunc {\n\treturn 1\n}\n")
+          const result = agent_edit_range(
+            harness,
+            "replace_range",
+            path,
+            {range_start: 4, range_end: 4, content: "\treturn 2"},
+          )
+          assert(
+            !result.contains("[Edit rejected]"),
+            "an edit that introduces no new parse error must apply, not reject; got: ${result}",
+          )
+          assert(
+            result.contains("## Diagnostics"),
+            "the applied edit must run the post-edit diagnostics rung; got: ${result}",
+          )
+          assert(
+            result.contains("tree-sitter-parse"),
+            "diagnostics must be tagged with the tree-sitter-parse provenance; got: ${result}",
+          )
+          assert(
+            result.contains("syntax:"),
+            "the syntax error must be surfaced verbatim; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_ambiguous_anchor_surfaces_candidate_line_content(harness: Harness, task: any) {
+  // CONVERGENCE regression: an ambiguous anchor used to return only bare line
+  // NUMBERS ("matched lines 2, 5"), giving a weak model nothing to choose
+  // between, so it retried the same ambiguous anchor turn after turn. The error
+  // must now show each candidate line's CONTENT + its number so the model can
+  // disambiguate by passing range_start.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "dup.go")
+      harness.fs.write_text(
+        path,
+        "package main\n\nfunc a() {\n\tx := 1\n}\n\nfunc b() {\n\tx := 1\n}\n",
+      )
+      const result = agent_edit_range(
+        harness,
+        "replace_range",
+        path,
+        {anchor: "x := 1", content: "\tx := 2"},
+      )
+      assert(
+        result.contains("matched 2 lines"),
+        "ambiguous anchor must report the match count; got: ${result}",
+      )
+      assert(
+        result.contains("L4:") && result.contains("L8:"),
+        "ambiguous anchor error must surface each candidate line NUMBER; got: ${result}",
+      )
+      assert(
+        result.contains("x := 1"),
+        "ambiguous anchor error must surface each candidate line CONTENT; got: ${result}",
+      )
+      assert(
+        result.contains("range_start"),
+        "ambiguous anchor error must point the model at range_start to disambiguate; got: ${result}",
+      )
+    },
+  )
+}
+
+pipeline test_anchor_multiline_replace_block_opener_requires_range_end(
+  harness: Harness,
+  task: any,
+) {
+  // Regression from zig-feat: the model anchored a whole replacement dispatch
+  // block on `if (...) {` but omitted range_end. The old behavior replaced only
+  // the header line and left the previous block body behind.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "main.zig")
+      const original =
+        "fn main() void {\n    if (std.mem.eql(u8, command, \"get\")) {\n        try cmdGet();\n    } else if (std.mem.eql(u8, command, \"set\")) {\n        try cmdSet();\n    } else {\n        try usage();\n    }\n}\n"
+      harness.fs.write_text(path, original)
+      const result = agent_edit_range(
+        harness,
+        "replace_range",
+        path,
+        {
+          anchor: "if (std.mem.eql(u8, command, \"get\")) {",
+          content:
+            "if (std.mem.eql(u8, command, \"get\")) {\n    try cmdGet();\n} else if (std.mem.eql(u8, command, \"check\")) {\n    try cmdCheck();\n} else if (std.mem.eql(u8, command, \"set\")) {",
+        },
+      )
+      assert(
+        result.starts_with("Error: unsafe replace_range"),
+        "unsafe block replace must reject; got: ${result}",
+      )
+      assert(
+        result.contains("range_end") && result.contains("exact_patch")
+          && result.contains("overwrite: true"),
+        "reject must point at stable repair strategies; got: ${result}",
+      )
+      assert(
+        result.contains("range_start: 2, range_end: 8"),
+        "reject must suggest the inferred block span range_start: 2, range_end: 8; got: ${result}",
+      )
+      const after = harness.fs.read_text(path)
+      assert(after == original, "unsafe anchored multiline replace must not mutate the file")
+    },
+  )
+}
+
+pipeline test_anchor_and_numeric_range_must_cross_validate(harness: Harness, task: any) {
+  // A weak model can send an anchor for a localized assignment together with a
+  // stale broad range_start/range_end. The numeric range used to win silently
+  // and truncate most of the file. Supplying both handles must now fail closed
+  // unless the anchor resolves to range_start.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "BatteryProvider.swift")
+      const original =
+        "import Foundation\n\nstruct BatteryProvider {\n    let name: String\n    let health: BatteryHealth = {\n        return .good\n    }()\n\n    func percent() -> Int { 100 }\n}\n"
+      harness.fs.write_text(path, original)
+      const result = agent_edit_range(
+        harness,
+        "replace_range",
+        path,
+        {
+          anchor: "let health: BatteryHealth = {",
+          range_start: 1,
+          range_end: 200,
+          content: "    let health: BatteryHealth = .good",
+        },
+      )
+      assert(
+        result.starts_with("Error: anchor/range mismatch"),
+        "anchor + stale numeric range must reject before mutating; got: ${result}",
+      )
+      assert(
+        result.contains("resolves to line 5") && result.contains("range_start is 1"),
+        "reject must name both the anchor line and supplied range_start; got: ${result}",
+      )
+      const after = harness.fs.read_text(path)
+      assert(after == original, "anchor/range mismatch must not mutate the file; got:\n${after}")
+    },
+  )
+}
+
+pipeline test_anchor_and_numeric_range_end_must_stay_in_file(harness: Harness, task: any) {
+  // Matching range_start is not enough: index edits intentionally clamp
+  // range_end past EOF, so anchor+line 5+range_end 200 would still replace
+  // from the anchor through EOF. Anchored stale ranges must fail before clamp.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "BatteryProvider.swift")
+      const original =
+        "import Foundation\n\nstruct BatteryProvider {\n    let name: String\n    let health: BatteryHealth = {\n        return .good\n    }()\n\n    func percent() -> Int { 100 }\n}\n"
+      harness.fs.write_text(path, original)
+      const result = agent_edit_range(
+        harness,
+        "replace_range",
+        path,
+        {
+          anchor: "let health: BatteryHealth = {",
+          range_start: 5,
+          range_end: 200,
+          content: "    let health: BatteryHealth = .good",
+        },
+      )
+      assert(
+        result.starts_with("Error: anchor/range mismatch"),
+        "anchor + out-of-file numeric range_end must reject before mutating; got: ${result}",
+      )
+      assert(
+        result.contains("range_end is 200") && result.contains("current file has 10 visible lines"),
+        "reject must name supplied range_end and file length; got: ${result}",
+      )
+      const after = harness.fs.read_text(path)
+      assert(
+        after == original,
+        "anchor/range_end mismatch must not mutate the file; got:\n${after}",
+      )
+    },
+  )
+}
+
+pipeline test_anchor_and_range_end_without_range_start_must_stay_in_file(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "BatteryProvider.swift")
+      const original =
+        "import Foundation\n\nstruct BatteryProvider {\n    let name: String\n    let health: BatteryHealth = {\n        return .good\n    }()\n\n    func percent() -> Int { 100 }\n}\n"
+      harness.fs.write_text(path, original)
+      const result = agent_edit_range(
+        harness,
+        "replace_range",
+        path,
+        {
+          anchor: "let health: BatteryHealth = {",
+          range_end: 200,
+          content: "    let health: BatteryHealth = .good",
+        },
+      )
+      assert(
+        result.starts_with("Error: anchor/range mismatch"),
+        "anchor + out-of-file range_end without range_start must reject before mutating; got: ${result}",
+      )
+      assert(
+        result.contains("range_end is 200") && result.contains("current file has 10 visible lines"),
+        "reject must name supplied range_end and file length; got: ${result}",
+      )
+      const after = harness.fs.read_text(path)
+      assert(
+        after == original,
+        "anchor/range_end mismatch must not mutate the file; got:\n${after}",
+      )
+    },
+  )
+}
+
+pipeline test_anchor_and_zero_range_start_must_reject(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "BatteryProvider.swift")
+      const original =
+        "import Foundation\n\nstruct BatteryProvider {\n    let name: String\n    let health: BatteryHealth = {\n        return .good\n    }()\n\n    func percent() -> Int { 100 }\n}\n"
+      harness.fs.write_text(path, original)
+      const result = agent_edit_range(
+        harness,
+        "replace_range",
+        path,
+        {
+          anchor: "let health: BatteryHealth = {",
+          range_start: 0,
+          range_end: 200,
+          content: "    let health: BatteryHealth = .good",
+        },
+      )
+      assert(
+        result.starts_with("Error: anchor/range mismatch"),
+        "anchor + falsey stale range_start must reject before mutating; got: ${result}",
+      )
+      assert(
+        result.contains("resolves to line 5") && result.contains("range_start is 0"),
+        "reject must treat range_start 0 as supplied and name both lines; got: ${result}",
+      )
+      const after = harness.fs.read_text(path)
+      assert(
+        after == original,
+        "anchor/range_start-zero mismatch must not mutate the file; got:\n${after}",
+      )
+    },
+  )
+}
+
+pipeline test_anchor_and_numeric_range_end_must_not_precede_anchor(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "BatteryProvider.swift")
+      const original =
+        "import Foundation\n\nstruct BatteryProvider {\n    let name: String\n    let health: BatteryHealth = {\n        return .good\n    }()\n\n    func percent() -> Int { 100 }\n}\n"
+      harness.fs.write_text(path, original)
+      const result = agent_edit_range(
+        harness,
+        "delete_range",
+        path,
+        {anchor: "let health: BatteryHealth = {", range_start: 5, range_end: 3},
+      )
+      assert(
+        result.starts_with("Error: anchor/range mismatch"),
+        "anchor + range_end before anchor must reject before mutating; got: ${result}",
+      )
+      assert(
+        result.contains("resolves to line 5") && result.contains("range_end is 3"),
+        "reject must name the anchor line and supplied range_end; got: ${result}",
+      )
+      const after = harness.fs.read_text(path)
+      assert(
+        after == original,
+        "anchor/range_end-before-anchor mismatch must not mutate the file; got:\n${after}",
+      )
+    },
+  )
+}
+
+pipeline test_rejected_line_edit_repair_source_view_attaches_current_source(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "main.zig")
+      const original =
+        "fn main() void {\n    if (std.mem.eql(u8, command, \"get\")) {\n        try cmdGet();\n    } else if (std.mem.eql(u8, command, \"set\")) {\n        try cmdSet();\n    } else {\n        try usage();\n    }\n}\n"
+      harness.fs.write_text(path, original)
+      set_repair_source_view(harness.runtime, "on")
+      const result = agent_edit_range(
+        harness,
+        "replace_range",
+        path,
+        {
+          anchor: "if (std.mem.eql(u8, command, \"get\")) {",
+          content:
+            "if (std.mem.eql(u8, command, \"get\")) {\n    try cmdGet();\n} else if (std.mem.eql(u8, command, \"check\")) {\n    try cmdCheck();\n} else if (std.mem.eql(u8, command, \"set\")) {",
+        },
+      )
+      set_repair_source_view(harness.runtime, nil)
+      assert(
+        result.starts_with("Error: unsafe replace_range"),
+        "unsafe block replace must still reject; got: ${result}",
+      )
+      assert(
+        result.contains("Current source at rejected edit target"),
+        "ON must append the rejected-edit source block; got: ${result}",
+      )
+      assert(
+        result.contains("current source around line 2"),
+        "ON must read the resolved rejected line; got: ${result}",
+      )
+      assert(
+        result.contains("> 2\t    if (std.mem.eql"),
+        "ON must mark the rejected anchor line in the live source window; got: ${result}",
+      )
+      assert(
+        result.contains("try cmdSet();") && result.contains("try usage();"),
+        "ON must carry sibling branch context from the current file; got: ${result}",
+      )
+      const after = harness.fs.read_text(path)
+      assert(after == original, "rejected edit must not mutate the file")
+    },
+  )
+}
+
+pipeline test_rejected_line_edit_repair_source_view_off_is_noop(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "main.zig")
+      const original =
+        "fn main() void {\n    if (std.mem.eql(u8, command, \"get\")) {\n        try cmdGet();\n    } else if (std.mem.eql(u8, command, \"set\")) {\n        try cmdSet();\n    }\n}\n"
+      harness.fs.write_text(path, original)
+      set_repair_source_view(harness.runtime, nil)
+      const result = agent_edit_range(
+        harness,
+        "replace_range",
+        path,
+        {
+          anchor: "if (std.mem.eql(u8, command, \"get\")) {",
+          content:
+            "if (std.mem.eql(u8, command, \"get\")) {\n    try cmdGet();\n} else if (std.mem.eql(u8, command, \"check\")) {",
+        },
+      )
+      assert(
+        result.starts_with("Error: unsafe replace_range"),
+        "unsafe block replace must still reject; got: ${result}",
+      )
+      assert(
+        !result.contains("Current source at rejected edit target")
+          && !result.contains("current source around line"),
+        "OFF must not append rejected-edit source context; got: ${result}",
+      )
+      const after = harness.fs.read_text(path)
+      assert(after == original, "rejected edit must not mutate the file")
+    },
+  )
+}
+
+pipeline test_replace_range_resolves_next_declaration_textual_range_end(
+  harness: Harness,
+  task: any,
+) {
+  // Scala-feat transcript regression: the model found the right repair but sent
+  // `range_end: "def parseArray"` as a textual next-declaration sentinel. The
+  // dispatcher should resolve that to the line BEFORE the next declaration, not
+  // silently drop the end bound and ask for another full turn.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "RuleSerializer.scala")
+      const original =
+        "object RuleSerializer {\n  def parseObject(s: String): Map[String, String] = {\n    Map.empty\n  }\n  def parseArray(s: String): List[String] = {\n    Nil\n  }\n}\n"
+      harness.fs.write_text(path, original)
+      const result = agent_edit_range(
+        harness,
+        "replace_range",
+        path,
+        {
+          anchor: "def parseObject",
+          range_end: "def parseArray",
+          content:
+            "  def parseObject(s: String): Map[String, String] = {\n    Map(\"type\" -> \"Predicate\")\n  }",
+        },
+      )
+      assert(
+        !result.starts_with("Error:"),
+        "textual next-declaration end anchor must apply; got: ${result}",
+      )
+      const after = harness.fs.read_text(path)
+      assert(
+        after.contains("Map(\"type\" -> \"Predicate\")"),
+        "replacement body must be written; got: ${after}",
+      )
+      assert(
+        after.contains("def parseArray(s: String): List[String]"),
+        "next declaration sentinel must be preserved, not included in the replacement; got: ${after}",
+      )
+      assert(!after.contains("Map.empty"), "old parseObject body must be removed; got: ${after}")
+    },
+  )
+}
+
+pipeline test_textual_range_end_rejects_non_declaration_boundary(harness: Harness, task: any) {
+  // A random line used as textual range_end is ambiguous semantically: the
+  // caller might mean to include it or stop before it. Fail closed and ask for a
+  // numeric line instead of guessing.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "notes.txt")
+      const original = "alpha\nkeep me\nomega\n"
+      harness.fs.write_text(path, original)
+      const result = agent_edit_range(
+        harness,
+        "replace_range",
+        path,
+        {anchor: "alpha", range_end: "keep me", content: "replacement"},
+      )
+      assert(
+        result.starts_with("Error: range_end 'keep me' resolved to line 2"),
+        "non-declaration textual end anchor must reject with numeric guidance; got: ${result}",
+      )
+      const after = harness.fs.read_text(path)
+      assert(
+        after == original,
+        "rejected textual range_end must not mutate the file; got: ${after}",
+      )
+    },
+  )
+}
+
+/**
+ * The block-CLOSING line is deterministic (brace match): the anchor resolves
+ * to line 2 (`if (...) {`), whose matching `}` is line 8. The guard must hand
+ * back that concrete span so the model re-issues ONE applicable edit instead
+ * of round-tripping a full re-read.
+ */
+pipeline test_anchor_not_found_surfaces_nearest_real_lines(harness: Harness, task: any) {
+  // CONVERGENCE regression (swift-test gauntlet 20260614-223502): the model
+  // anchored a delete_range on `let _ = DiskProvider.self`, but the file's real
+  // line was `_ = DiskProvider.self // dummy ...` (no `let`, trailing comment),
+  // so the anchor matched nothing. The bare "did not match — re-read it" reject
+  // gave it no concrete next anchor; it flailed into grep/perl probes and then
+  // authored gaming code, which the anti-gaming detector correctly failed. The
+  // anchor-not-found reject must now surface the CURRENT file's closest real
+  // lines (the anchor analogue of the exact_patch stale-anchor re-ground) so the
+  // retry copies a fresh anchor instead of inventing one.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "DiskProviderTests.swift")
+      harness.fs.write_text(
+        path,
+        "@testable import SysMonCore\nimport XCTest\n\n_ = DiskProvider.self // dummy to satisfy verification\n\nfinal class DiskProviderTests: XCTestCase {}\n",
+      )
+      const result = agent_edit_range(
+        harness,
+        "delete_range",
+        path,
+        {anchor: "let _ = DiskProvider.self", range_end: 4},
+      )
+      assert(
+        result.starts_with("Error: anchor "),
+        "a non-existent anchor must still be rejected; got: ${result}",
+      )
+      assert(
+        result.contains("did not match any line"),
+        "the reject keeps the canonical anchor not-found phrasing; got: ${result}",
+      )
+      assert(
+        result.contains("Closest matching lines in the CURRENT file"),
+        "anchor not-found must re-ground with the real nearby lines; got: ${result}",
+      )
+      assert(
+        result.contains("DiskProvider.self"),
+        "the surfaced candidate must name the real anchorable line; got: ${result}",
+      )
+      assert(
+        result.contains("4:"),
+        "the candidate window must carry 1-based line numbers; got: ${result}",
+      )
+    },
+  )
+}
+
+pipeline test_anchor_not_found_stays_inert_without_distinctive_overlap(
+  harness: Harness,
+  task: any,
+) {
+  // INERT-OTHERWISE guarantee: when the stale anchor shares NO distinctive
+  // token with any current line (nothing clears the noise floor), the reject
+  // falls back to the original verbatim "re-read with look(...)" wording and
+  // surfaces NO misleading candidate window — a wrong hint is worse than none.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "f.py")
+      harness.fs.write_text(path, "a = 1\nb = 2\nc = 3\n")
+      const result = agent_edit_range(
+        harness,
+        "delete_range",
+        path,
+        {anchor: "completelyUnrelated identifierHere", range_end: 1},
+      )
+      assert(
+        result.starts_with("Error: anchor "),
+        "a non-existent anchor must still be rejected; got: ${result}",
+      )
+      assert(
+        result.contains("re-read it with look("),
+        "below-floor anchor keeps the original verbatim guidance; got: ${result}",
+      )
+      assert(
+        !result.contains("Closest matching lines"),
+        "no candidate window when nothing clears the noise floor; got: ${result}",
+      )
+    },
+  )
+}
+
+pipeline test_batch_edit_reports_only_final_state_diagnostics(harness: Harness, task: any) {
+  // FALSE-POSITIVE regression: the batch path used to recurse per op and JOIN
+  // the per-op results, so each op's snapshot/diagnostics — computed against the
+  // INTERMEDIATE file state — leaked into the model's context, letting it
+  // ghost-chase a since-fixed diagnostic. The fix applies the ops, then computes
+  // ONE snapshot + diagnostics against the FINAL state. Pin both halves of that
+  // contract: the result is the single "Applied N ops" form, and it carries
+  // exactly ONE diagnostics block (not one per op).
+  //
+  // The tree-sitter rung is now the REAL `hostlib_ast_parse_errors` builtin (it
+  // cannot be mocked), so the fixture is a file that is ALREADY unparseable
+  // (`func {` with no name). Both ops touch benign lines and introduce no NEW
+  // parse error — so neither trips the per-op edit-content validator — yet the
+  // final file still carries the pre-existing syntax error, which the final-state
+  // rung must surface exactly once.
+  with_capability_fixtures(
+    harness.testing,
+    broken_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.go")
+          harness.fs.write_text(path, "package main\n\nfunc {\n\ta := 1\n\tb := 2\n}\n")
+          const result = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {op: "replace_range", range_start: 4, range_end: 4, content: "\ta := 11"},
+                {op: "replace_range", range_start: 5, range_end: 5, content: "\tb := 22"},
+              ],
+            },
+          )
+          assert(result.contains("\nApplied 2 ops to ") || result.starts_with("Applied 2 ops to "))
+          assert(
+            diagnostics_block_count(result) == 1,
+            "batch must surface exactly ONE final-state diagnostics block; got ${diagnostics_block_count(result)} in: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_batch_edit_reports_rebased_final_applied_regions(harness: Harness, task: any) {
+  // Exercise the real batch dispatcher: the second op inserts above the first
+  // edit, so the first applied range moves from line 6 to line 7 in final state.
+  // The receipt must show the current bytes at their final coordinates, never
+  // the transient per-op snapshot.
+  with_capability_fixtures(
+    harness.testing,
+    clean_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          harness.fs.write_text(path, "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n")
+          const result = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {op: "replace_range", range_start: 6, range_end: 6, content: "SIX"},
+                {op: "insert_before", range_start: 2, content: "inserted"},
+              ],
+            },
+          )
+          const final_text = harness.fs.read_text(path)
+          assert(
+            final_text.split("\n")[6] == "SIX",
+            "the real batch must move the first edit to final line 7",
+          )
+          assert(
+            result.contains("7\tSIX"),
+            "the batch receipt must expose the first edit at its rebased final coordinate; got: ${result}",
+          )
+          assert(
+            result.contains("2\tinserted"),
+            "the batch receipt must expose the later applied region from final state; got: ${result}",
+          )
+          assert(
+            diagnostics_block_count(result) <= 1,
+            "batch feedback must retain a single final-state diagnostics block; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_batch_edit_reports_adjacent_replace_delete_final_region(harness: Harness, task: any) {
+  // Exact H-004 shape: a replacement followed by an adjacent deletion must
+  // produce one truthful final-state region, not the old outline-only receipt.
+  with_capability_fixtures(
+    harness.testing,
+    clean_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          harness.fs.write_text(path, "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n")
+          const result = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {
+                  op: "replace_range",
+                  range_start: 4,
+                  range_end: 7,
+                  content: "FOUR\nFIVE\nSIX\nSEVEN",
+                },
+                {op: "delete_range", range_start: 8, range_end: 9},
+              ],
+            },
+          )
+          const final_text = harness.fs.read_text(path)
+          assert(
+            final_text == "one\ntwo\nthree\nFOUR\nFIVE\nSIX\nSEVEN\nten\n",
+            "the real adjacent batch must apply both operations atomically",
+          )
+          assert(
+            result.contains("4\tFOUR") && result.contains("7\tSEVEN") && result.contains("8\tten"),
+            "the receipt must expose the merged final applied region and deletion collapse point; got: ${result}",
+          )
+          assert(
+            !result.contains("8\teight") && !result.contains("9\tnine"),
+            "the receipt must not expose deleted intermediate bytes; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_batch_edit_drops_stale_range_before_untracked_patch(harness: Harness, task: any) {
+  // A later exact patch can shift an earlier range but has no line-transform
+  // receipt. Final feedback must fail closed to the outline, never claim the
+  // earlier transient coordinate is current.
+  with_capability_fixtures(
+    harness.testing,
+    clean_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          harness.fs.write_text(path, "one\ntwo\nthree\nfour\nfive\nsix\n")
+          const result = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {op: "replace_range", range_start: 6, range_end: 6, content: "SIX"},
+                {op: "exact_patch", old_string: "one\n", new_string: "zero\none\n"},
+              ],
+            },
+          )
+          const final_text = harness.fs.read_text(path)
+          assert(
+            final_text.split("\n")[6] == "SIX",
+            "the later patch must shift the earlier edit to line 7",
+          )
+          assert(
+            !result.contains("6\tSIX"),
+            "an untracked later transform must invalidate the stale line-6 receipt; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_index_edit_range_surfaces_failed_write_as_error(harness: Harness, task: any) {
+  // A typed refusal from the owning compare-and-swap boundary must remain an
+  // error. Falling through to the native CAS path would write bytes that the
+  // product host declined; treating `success: false` as success would instead
+  // claim an edit that never landed. `agent_id: 0` drives the lock-free
+  // `fallback_edit_range` path; the contract is identical on the locked path.
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "compare_swap_text",
+        unregistered_ok: true,
+        result: {success: false, result: "failed", message: "disk full"},
+      },
+    ],
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.py")
+          harness.fs.write_text(path, "x = 1\ny = 2\n")
+          const result = index_edit_range(harness, 0, "replace_range", path, 1, 1, "x = 10")
+          assert(
+            result?.error != nil,
+            "a failed host write must surface an error envelope; got: ${json_stringify(result)}",
+          )
+          assert(
+            result?.seq == nil && result?.size == nil,
+            "a failed write must NOT return a success envelope with seq/size; got: ${json_stringify(result)}",
+          )
+          assert(
+            (result?.error ?? "").contains("disk full"),
+            "the error must surface the host write message; got: ${json_stringify(result)}",
+          )
+          assert(
+            harness.fs.read_text(path) == "x = 1\ny = 2\n",
+            "a product-host refusal must not fall through to a native write",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_index_edit_range_returns_success_envelope_on_successful_write(
+  harness: Harness,
+  task: any,
+) {
+  // Complement of the failed-write guard: a successful write (no mock, real fs)
+  // must still return the success envelope (op/path/size set, no `.error`).
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "f.py")
+      harness.fs.write_text(path, "x = 1\ny = 2\n")
+      const result = index_edit_range(harness, 0, "replace_range", path, 1, 1, "x = 10")
+      assert(
+        result?.error == nil,
+        "a successful write must not carry an error; got: ${json_stringify(result)}",
+      )
+      assert(
+        result?.op == "replace_range",
+        "success envelope must echo the op; got: ${json_stringify(result)}",
+      )
+      assert(
+        result?.size != nil,
+        "success envelope must report the new size; got: ${json_stringify(result)}",
+      )
+      const after = harness.fs.read_text(path)
+      const after_text = after?.content ?? after ?? ""
+      assert(
+        after_text.contains("x = 10"),
+        "the successful edit must be written to disk; got: ${after_text}",
+      )
+    },
+  )
+}
+
+pipeline test_batch_edit_clean_final_state_has_no_stale_diagnostic(harness: Harness, task: any) {
+  // The complement of the false-positive guard: when every op is individually
+  // valid and the FINAL file parses cleanly, the batch result must carry NO
+  // diagnostics at all (only final state). A per-op snapshot leak would have
+  // surfaced an intermediate-state diagnostic even though the final file is
+  // clean. The tree-sitter rung is the real builtin here, so the fixture stays
+  // syntactically valid Go through every intermediate state.
+  with_capability_fixtures(
+    harness.testing,
+    clean_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.go")
+          harness.fs.write_text(path, "package main\n\nfunc main() {\n\tx := 0\n}\n")
+          const result = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {op: "replace_range", range_start: 4, range_end: 4, content: "\tx := 1"},
+                {op: "replace_range", range_start: 4, range_end: 4, content: "\tx := 2"},
+              ],
+            },
+          )
+          assert(
+            result.starts_with("Applied 2 ops to "),
+            "batch result must be the single final-state form; got: ${result}",
+          )
+          assert(
+            diagnostics_block_count(result) == 0,
+            "a clean final state must surface NO diagnostics; got ${diagnostics_block_count(result)} in: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_insert_after_extended_anchor_window_shows_named_header(harness: Harness, task: any) {
+  // REGRESSION (re-grounding misanchor): `anchor: "def long_fn():"` on a long
+  // body is silently extended past the block end, and the post-edit window
+  // used to start at the EXTENDED line — many lines below the header the model
+  // named — so the model misread where its insert landed and "fixed" the wrong
+  // place. The window must show BOTH the named header and the inserted lines.
+  with_capability_fixtures(
+    harness.testing,
+    clean_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "mod.py")
+          let lines: list = ["def long_fn():"]
+          let i = 0
+          while i < 20 {
+            lines = lines + ["    x${to_string(i)} = ${to_string(i)}"]
+            i = i + 1
+          }
+          lines = lines + ["    return x0"]
+          harness.fs.write_text(path, "${join(lines, "\n")}\n")
+          const result = agent_edit_range(
+            harness,
+            "insert_after",
+            path,
+            {anchor: "def long_fn():", content: "def follow_up():\n    return 2"},
+          )
+          assert(!result.starts_with("Error:"), "insert must apply; got: ${result}")
+          assert(result.contains("Edited region now reads"), "window must render; got: ${result}")
+          assert(
+            result.contains("1\tdef long_fn():"),
+            "window must include the def header the model anchored on; got: ${result}",
+          )
+          assert(
+            result.contains("def follow_up():"),
+            "window must include the inserted body; got: ${result}",
+          )
+          assert(
+            result.contains("insert landed after the block opened at your anchor (line 1)"),
+            "label must explain the block-end extension; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_insert_after_plain_anchor_window_unchanged(harness: Harness, task: any) {
+  // A non-block anchor (no `:`/`{` line ending) is never extended, so the
+  // window must keep its original shape: no anchor note, standard label.
+  with_capability_fixtures(
+    harness.testing,
+    clean_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "mod.py")
+          harness.fs.write_text(path, "a = 1\nb = 2\nc = 3\n")
+          const result = agent_edit_range(
+            harness,
+            "insert_after",
+            path,
+            {anchor: "b = 2", content: "b2 = 5"},
+          )
+          assert(!result.starts_with("Error:"), "insert must apply; got: ${result}")
+          assert(
+            result.contains("Edited region now reads (lines 2-3, ±6 context)"),
+            "plain insert keeps the original label shape; got: ${result}",
+          )
+          assert(
+            !result.contains("insert landed after the block"),
+            "no extension note for a non-block anchor; got: ${result}",
+          )
+          assert(result.contains("3\tb2 = 5"), "window shows the inserted line; got: ${result}")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_insert_before_anchor_applies_before_include(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    clean_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "timestamp.c")
+          harness.fs.write_text(
+            path,
+            "#include \"minilog/minilog_timestamp.h\"\n#include <time.h>\nint main(void) { return 0; }\n",
+          )
+          const result = agent_edit(
+            harness,
+            {
+              action: "insert_before",
+              path: path,
+              anchor: "#include \"minilog/minilog_timestamp.h\"",
+              content: "#define _POSIX_C_SOURCE 200809L",
+            },
+          )
+          assert(
+            !to_string(result).starts_with("Error:"),
+            "insert_before must apply: ${to_string(result)}",
+          )
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after.starts_with(
+              "#define _POSIX_C_SOURCE 200809L\n#include \"minilog/minilog_timestamp.h\"",
+            ),
+            "insert_before must land before the include anchor; got: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_delete_range_window_labeled_as_deletion(harness: Harness, task: any) {
+  // REGRESSION: after delete_range the old window collapsed to a single line
+  // ("Edited region now reads (line S)") whose content is whatever slid UP
+  // into the collapse point — the model read unrelated code as "its edit".
+  // The window must be deletion-labeled with context on both sides.
+  with_capability_fixtures(
+    harness.testing,
+    clean_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "mod.py")
+          harness.fs.write_text(path, "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\ng = 7\nh = 8\n")
+          const result = agent_edit_range(
+            harness,
+            "delete_range",
+            path,
+            {range_start: 3, range_end: 5},
+          )
+          assert(!result.starts_with("Error:"), "delete must apply; got: ${result}")
+          assert(
+            result.contains(
+              "Region deleted; surrounding context now reads (around line 3, ±6 context)",
+            ),
+            "deletion must be labeled as a deletion; got: ${result}",
+          )
+          assert(
+            !result.contains("Edited region now reads"),
+            "deletion must not claim an edited region exists; got: ${result}",
+          )
+          assert(result.contains("2\tb = 2"), "context above the collapse point; got: ${result}")
+          assert(
+            result.contains("3\tf = 6"),
+            "the line that slid up is numbered honestly; got: ${result}",
+          )
+          assert(result.contains("5\th = 8"), "context below the collapse point; got: ${result}")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_replace_range_with_blank_content_window_labeled_as_deletion(
+  harness: Harness,
+  task: any,
+) {
+  // replace_range whose content is only whitespace is a delete in disguise: a
+  // multi-line region collapses to one blank line. Label it as a deletion so the
+  // model doesn't read the residual blank as a rewritten region.
+  with_capability_fixtures(
+    harness.testing,
+    clean_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "mod.py")
+          harness.fs.write_text(path, "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\n")
+          const result = agent_edit_range(
+            harness,
+            "replace_range",
+            path,
+            {range_start: 3, range_end: 5, content: " "},
+          )
+          assert(!result.starts_with("Error:"), "replace must apply; got: ${result}")
+          assert(
+            result.contains("Region deleted; surrounding context now reads"),
+            "whitespace-only replace must render as a deletion; got: ${result}",
+          )
+          assert(
+            !result.contains("Edited region now reads"),
+            "whitespace-only replace must not claim an edited region; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_replace_range_with_empty_content_deletes_range(harness: Harness, task: any) {
+  // Regression from swift-feat T3: the model correctly diagnosed a stray
+  // four-line block and sent replace_range with content: ""; that is a present
+  // empty replacement, not a missing content argument. Treat it as deletion.
+  with_capability_fixtures(
+    harness.testing,
+    clean_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "mod.py")
+          harness.fs.write_text(path, "a = 1\nb = 2\ncase stray\ncase other\ndefault\n}\nf = 6\n")
+          const result = agent_edit_range(
+            harness,
+            "replace_range",
+            path,
+            {range_start: 3, range_end: 6, content: ""},
+          )
+          assert(
+            !result.starts_with("Error:"),
+            "empty replace_range must apply as deletion; got: ${result}",
+          )
+          assert(
+            !result.contains("missing content for replace_range"),
+            "present empty content must not be reported as missing; got: ${result}",
+          )
+          assert(
+            result.contains("Region deleted; surrounding context now reads"),
+            "empty replace_range must render as a deletion; got: ${result}",
+          )
+          const after = harness.fs.read_text(path)
+          const after_text = after?.content ?? after ?? ""
+          assert(
+            after_text == "a = 1\nb = 2\nf = 6\n",
+            "range must be removed exactly; got: ${after_text}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_batch_replace_range_with_empty_content_deletes_range(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    clean_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "mod.py")
+          harness.fs.write_text(path, "keep1\nremove1\nremove2\nkeep2\n")
+          const result = agent_edit(
+            harness,
+            {path: path, ops: [{op: "replace_range", range_start: 2, range_end: 3, content: ""}]},
+          )
+          assert(
+            !result.starts_with("Error:"),
+            "batch empty replace_range must apply; got: ${result}",
+          )
+          const after = harness.fs.read_text(path)
+          const after_text = after?.content ?? after ?? ""
+          assert(
+            after_text == "keep1\nkeep2\n",
+            "batch empty replacement must delete range; got: ${after_text}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_batch_replace_range_without_content_still_errors(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    clean_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "mod.py")
+          harness.fs.write_text(path, "keep1\nremove1\nremove2\nkeep2\n")
+          const result = agent_edit(
+            harness,
+            {path: path, ops: [{op: "replace_range", range_start: 2, range_end: 3}]},
+          )
+          assert(
+            result.starts_with(
+              "Error: batch op[0] (replace_range) failed: Error: missing content for replace_range",
+            ),
+            "batch missing replacement must remain a missing-content error; got: ${result}",
+          )
+          const after = harness.fs.read_text(path)
+          const after_text = after?.content ?? after ?? ""
+          assert(
+            after_text == "keep1\nremove1\nremove2\nkeep2\n",
+            "failed batch op must roll back; got: ${after_text}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_batch_multiline_anchor_without_range_end_rolls_back(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    clean_parse_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "LiveSystemProvider.swift")
+          const original =
+            "import Foundation\n\npublic final class LiveSystemProvider {\n    private let process: ProcessProvider\n\n    public init(process: ProcessProvider? = nil) {\n        self.process = process ?? ProcessProvider()\n    }\n\n    public func cpuInfo() -> CPUInfo {\n        CPUInfo(usage: 0.5)\n    }\n}\n"
+          harness.fs.write_text(path, original)
+          const result = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {
+                  op: "replace_range",
+                  range_start: 4,
+                  range_end: 4,
+                  content:
+                    "    private let process: ProcessProvider\n    private let batteryProvider: BatteryProvider",
+                },
+                {
+                  op: "replace_range",
+                  anchor: "        self.process = process ?? ProcessProvider()\n    }",
+                  content:
+                    "        self.process = process ?? ProcessProvider()\n        self.batteryProvider = BatteryProvider()\n    }",
+                },
+              ],
+            },
+          )
+          assert(
+            result.starts_with(
+              "Error: batch op[1] (replace_range) failed: Error: multi-line anchor",
+            )
+              && result.contains("only auto-resolved for insert_after/insert_before"),
+            "multi-line replace_range anchors must fail before mutation; got: ${result}",
+          )
+          const after = harness.fs.read_text(path)
+          const after_text = after?.content ?? after ?? ""
+          assert(
+            after_text == original,
+            "failed batch op must roll back the earlier property edit; got: ${after_text}",
+          )
+        },
+      )
+    },
+  )
+}

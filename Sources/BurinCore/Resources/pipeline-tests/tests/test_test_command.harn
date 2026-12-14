@@ -1,0 +1,140 @@
+import { language_profile_for_id } from "../../pipelines/lib/lang/runtime"
+import {
+  preference_score,
+  preferred_test_command,
+  profile_with_detected_filter_template,
+  scope_test_command_with_profile,
+  scoped_target_test_command,
+  test_command_language_mismatch,
+} from "../../pipelines/lib/runtime/test-command"
+
+pipeline test_uv_run_pytest_scores_above_plain_python_pytest(task: any) {
+  const uv_score = preference_score("uv run --with pytest pytest")
+  const python_score = preference_score("python -m pytest")
+  assert(
+    uv_score > python_score,
+    "uv-backed pytest should outrank plain python pytest when both are available",
+  )
+}
+
+pipeline test_scanner_detected_filter_template_overrides_static_profile(task: any) {
+  const profile = profile_with_detected_filter_template(
+    {test_filter_template: "", test_file_patterns: ["_test.cpp"], test_directory_names: ["tests"]},
+    "-R {testName}",
+  )
+  const scoped = scope_test_command_with_profile(
+    "cmake --build build && cd build && ctest --output-on-failure",
+    "tests/foo_test.cpp",
+    profile,
+  )
+  assert(
+    scoped == "cmake --build build && cd build && ctest --output-on-failure -R foo",
+    "the provisioned workspace command should only add the scanner-detected test scope",
+  )
+}
+
+pipeline test_c_prefix_filter_uses_ctest_target_name_without_extension(
+  harness: Harness,
+  task: any,
+) {
+  const scoped = scope_test_command_with_profile(
+    "cmake --build build/burin-env-setup && ctest --test-dir build/burin-env-setup",
+    "tests/test_sink_file.c",
+    language_profile_for_id(harness, "c") + {test_filter_disabled: false},
+  )
+  assert(
+    scoped.ends_with("-R sink_file"),
+    "C test_ filenames should resolve to the CTest target stem without the source extension",
+  )
+}
+
+pipeline test_catalog_filter_disable_survives_profile_resolution(harness: Harness) {
+  for language in ["c", "cpp"] {
+    const profile = language_profile_for_id(harness, language)
+    assert_eq(profile.testFilterDisabled, true)
+    assert_eq(
+      scope_test_command_with_profile("make test", "tests/unit/page_cache_extra_test.cpp", profile),
+      "make test",
+      "a disabled catalog filter must not become a make argument",
+    )
+  }
+}
+
+pipeline test_polyglot_profile_prefers_php_test_runner_over_node_build(task: any) {
+  const selected = preferred_test_command({"npm run build": ".", "./vendor/bin/pest": "."})
+  assert(
+    selected == "./vendor/bin/pest",
+    "direct PHP test runner must outrank a neighboring Node build command, got ${selected}",
+  )
+}
+
+/**
+ * #7865: the profile comes from the TARGET PATH's extension while the base
+ * command comes from the project, so a Python test file and a Swift project
+ * composed `swift test tests/test_foo.py` — a command that runs the whole
+ * Swift suite with an argument it ignores, reported as scoped to the change.
+ */
+pipeline test_a_foreign_runner_is_not_scoped_with_this_languages_filter(
+  harness: Harness,
+  task: any,
+) {
+  const python = language_profile_for_id(harness, "python")
+  const scoped = scope_test_command_with_profile("swift test", "tests/test_foo.py", python)
+  assert(
+    scoped == "swift test",
+    "a Swift runner must not take Python's filter template, got ${scoped}",
+  )
+}
+
+/**
+ * Direction control: the guard must refuse the foreign runner WITHOUT refusing
+ * the language's own runner, so the two answers have to differ. A blanket
+ * refusal would satisfy the test above on its own.
+ */
+pipeline test_the_languages_own_runner_is_still_scoped_to_the_changed_file(
+  harness: Harness,
+  task: any,
+) {
+  const python = language_profile_for_id(harness, "python")
+  const own = scope_test_command_with_profile("python -m pytest", "tests/test_foo.py", python)
+  const foreign = scope_test_command_with_profile("swift test", "tests/test_foo.py", python)
+  assert(
+    own == "python -m pytest tests/test_foo.py",
+    "pytest must still be scoped to the changed test file, got ${own}",
+  )
+  assert(own != foreign, "the guard must discriminate by runner, not refuse every base command")
+}
+
+/** Only a detected project filter may add arguments to an indirect command. */
+pipeline test_a_project_wrapper_requires_its_own_filter_contract(harness: Harness, task: any) {
+  const typescript = language_profile_for_id(harness, "typescript")
+  const scoped = scope_test_command_with_profile("npm test", "src/foo.test.ts", typescript)
+  assert_eq(scoped, "npm test", "a language default cannot prove wrapper argument forwarding")
+  const detected = profile_with_detected_filter_template(typescript, "-- {file}")
+  assert(
+    scope_test_command_with_profile("npm test", "src/foo.test.ts", detected)
+      == "npm test -- src/foo.test.ts",
+    "the actual project's detected argument forwarding remains usable",
+  )
+}
+
+/** The refusal is a reported fact, not a silent fallback. */
+pipeline test_the_runner_mismatch_is_reported_as_a_reason(harness: Harness, task: any) {
+  const python = language_profile_for_id(harness, "python")
+  const reason = test_command_language_mismatch("swift test", "tests/test_foo.py", python)
+  const matched = test_command_language_mismatch("python -m pytest", "tests/test_foo.py", python)
+  assert(reason, "a foreign runner must report why the command was left unscoped")
+  assert(!matched, "the language's own runner must report no mismatch, got ${matched}")
+}
+
+/**
+ * The eval-side per-candidate scoper resolves the profile from the changed
+ * path and composes it with the project base command, the same seam.
+ */
+pipeline test_candidate_scoping_refuses_a_foreign_base_command(harness: Harness, task: any) {
+  const scoped = scoped_target_test_command(harness, "swift test", ["tests/test_foo.py"])
+  assert(
+    !scoped,
+    "no scopable command exists when the base runner is not the target's language, got ${scoped}",
+  )
+}

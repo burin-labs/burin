@@ -1,0 +1,100 @@
+  {
+    "id": "haskell",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)[^/]+\\.cabal$",
+        "line": "test-suite|ghc-options",
+        "note": "A cabal file is shared; only its test-suite stanza and compiler options count."
+      },
+      {
+        "path": "(^|/)package\\.ya?ml$",
+        "line": "tests:|ghc-options:",
+        "note": "hpack package.yaml is shared; only its tests and compiler options count."
+      }
+    ],
+    "name": "Haskell",
+    "extensions": [
+      "hs",
+      "lhs"
+    ],
+    "testFilePatterns": [
+      "Spec.hs",
+      "Test.hs"
+    ],
+    "importPrefixes": [
+      "import "
+    ],
+    "importPathRegex": "import\\s+(?:qualified\\s+)?([A-Z][\\w.]+)",
+    "testFrameworks": [
+      "hspec",
+      "tasty",
+      "HUnit"
+    ],
+    "testHelperNames": [
+      "SpecHelper.hs",
+      "TestHelper.hs"
+    ],
+    "resolveExtensions": [
+      "hs"
+    ],
+    "testCommands": {
+      "cabal": "cabal test",
+      "stack": "stack test"
+    },
+    "buildCommands": {
+      "build": "cabal build",
+      "lint": "hlint ."
+    },
+    "fastCheck": "cabal build",
+    "defaultTestImports": [
+      "import Test.Hspec"
+    ],
+    "assertionPatterns": [
+      "shouldBe expected actual",
+      "shouldReturn action expected",
+      "shouldThrow action selector"
+    ],
+    "scaffoldStub": "undefined",
+    "trivialBody": "  undefined",
+    "compileErrorPatterns": [
+      "error:",
+      "Error:",
+      "Could not find module"
+    ],
+    "compileErrorExitCode": 1,
+    "passedCountPatterns": [
+      "(\\d+)\\s+examples?,\\s+0 failures"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failures?"
+    ],
+    "testPassIndicators": [
+      "0 failures",
+      "All \\d+ tests passed"
+    ],
+    "failedTestNamePatterns": [
+      "FAIL\\s+(.+)"
+    ],
+    "entryPointFiles": [
+      "Main.hs"
+    ],
+    "projectChecks": [{"manifest": "stack.yaml", "test": "stack test", "build": "stack build"}, {"manifest": "cabal.project", "test": "cabal test", "build": "cabal build"}, {"manifest": "*.cabal", "test": "cabal test", "build": "cabal build"}],
+    "packageManifests": [
+      "package.yaml",
+      "stack.yaml"
+    ],
+    "testDirectoryNames": [
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "Run 'cabal test' or 'stack test' to run all tests. Use '--test-option --match \"pattern\"' to filter by test name.",
+    "formatters": [
+      {
+        "name": "ormolu",
+        "kind": "deterministic_in_place",
+        "check": "ormolu --mode check $FILE",
+        "apply": "ormolu --mode inplace $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ]
+  }

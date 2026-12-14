@@ -1,0 +1,43 @@
+import { judge_hermetic_pipeline_tests } from "./lib/hermetic-pipeline-tests"
+import { source_files } from "./lib/repository-scripts"
+
+type Registry = {live: list<{file: string, reason: string}>}
+
+fn main(harness: Harness) {
+  require len(argv) <= 1, "usage: check-hermetic-pipeline-tests.harn [repository]"
+  const root = path_normalize(argv[0] ?? path_join(harness.fs.source_dir(), ".."))
+  const files = source_files(
+    harness.fs,
+    path_join(root, "Sources/BurinCore/Resources/pipeline-tests"),
+    [".harn"],
+  )
+    .map(
+      { file ->
+        {
+          file: path_to_posix(unwrap(path_relative_to(file, root))),
+          source: harness.fs.read_text(file),
+        }
+      },
+    )
+    .to_list()
+  const registry = schema_expect(
+    json_parse(harness.fs.read_text(path_join(root, "scripts/config/live-pipeline-tests.json"))),
+    schema_of(Registry),
+  )
+  require registry.live.all({ entry -> entry.file.trim() != "" && entry.reason.trim() != "" }),
+    "live pipeline registrations require a file and a reason"
+  const verdict = judge_hermetic_pipeline_tests(
+    harness.ast,
+    files,
+    registry.live.map({ entry -> entry.file }).to_list(),
+  )
+  harness.stdio.println(
+    "check-hermetic-pipeline-tests: ${verdict.scanned} regression files, ${len(verdict.marked_live)} marked live, ${len(verdict.errors)} problem(s)",
+  )
+  for error in verdict.errors {
+    harness.stdio.eprintln(error)
+  }
+  if len(verdict.errors) > 0 {
+    harness.runtime.exit(1)
+  }
+}

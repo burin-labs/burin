@@ -1,0 +1,57 @@
+// Distinct nonexistent roots avoid OS canonicalization. Only the host-declared
+// workspace.project_root_aliases entry admits the second root.
+import { with_scenario } from "std/testing"
+import { run_command_policy } from "../../pipelines/lib/host/run-trust"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+
+const OPENED = "/burin-alias-fixture-opened"
+
+const RESOLVED = "/burin-alias-fixture-resolved"
+
+fn scan_labels(harness: Harness, aliases: list) -> list {
+  host_project_root_reset_cache()
+  let labels = []
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {capability: "workspace", method: "project_root", result: OPENED},
+        {
+          capability: "workspace",
+          method: "project_root_aliases",
+          unregistered_ok: true,
+          result: aliases,
+        },
+        // The tool-dispatch context sees no per-turn input at all.
+        {capability: "runtime", method: "pipeline_input", result: {}},
+      ],
+    },
+    { _ ->
+      const roots = run_command_policy(harness)?.workspace_roots ?? []
+      const scan = command_risk_scan(
+        {
+          request: {mode: "shell", command: "git -C ${RESOLVED} status", cwd: OPENED},
+          workspace_roots: roots,
+        },
+      )
+      labels = scan?.risk_labels ?? []
+    },
+  )
+  return labels
+}
+
+pipeline test_a_declared_resolved_spelling_is_inside_the_workspace(harness: Harness) {
+  const labels = scan_labels(harness, [RESOLVED])
+  assert(
+    !labels.contains("outside_workspace"),
+    "the resolved spelling of the root is the workspace: ${to_string(labels)}",
+  )
+}
+
+pipeline test_an_undeclared_spelling_is_still_outside(harness: Harness) {
+  const labels = scan_labels(harness, [])
+  assert(
+    labels.contains("outside_workspace"),
+    "without the alias the scan must still see another folder: ${to_string(labels)}",
+  )
+}

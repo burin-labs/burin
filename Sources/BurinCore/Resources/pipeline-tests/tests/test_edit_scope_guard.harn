@@ -1,0 +1,1204 @@
+// tests/test_edit_scope_guard.harn
+//
+// TEST-TASK EDIT-TIME SCOPE GUARD (`agent.test_task_scope_guard`, default OFF):
+// the deterministic-recovery upgrade of the default-ON advisory
+// `agent.test_task_regression_guard`. On a TEST-AUTHORING-ONLY task, an edit that
+// modifies a PRODUCTION (non-test) AST region or an unrelated EXISTING test item
+// is REJECTED and rolled back BEFORE it can break the passing suite. New tests
+// and task-named existing tests remain writable.
+//
+// MECHANISM-FITNESS: these reproduce the confirmed zig-test t2 failure shape
+// (fw-gpt-oss-120b added 8 correct `test "..." {}` blocks to src/writer.zig BUT
+// also rewrote writeEntries/writeWithOptions, deleting correct writer logic ->
+// `zig test src/writer.zig` FAILS) and prove:
+//   t1 FIRE: test-only task + an edit that adds a test block AND rewrites a
+//     production function -> the guard BLOCKS (the break is prevented upfront).
+//   t2 NO-FIRE (clean t1/t3 shape): test-only task + an edit that ONLY adds a
+//     test block, production byte-identical -> NO block.
+//   t3 NO-FIRE (legitimate fix task): a fix/implement task editing production ->
+//     NO block (editing production is on-task).
+//   t4 NO-FIRE (separate test file): editing a `*_test.zig` file -> NO block.
+//   t5 NO-FIRE (rust inline): `#[test]` added, production untouched -> NO block;
+//     and rust production rewrite -> BLOCK.
+//   t6 FLAG OFF: default -> NO block (byte-identical to today).
+//   t7 SAFETY (grammar gap): pre-edit content that does NOT parse clean -> NO
+//     block even on a production change (a grammar gap can never false-reject).
+//   t8 FIRE / NO-FIRE: an explicit test-file target lane blocks edits outside
+//     the declared target and stays silent for the declared target or mixed lanes.
+//   t9 FIRE / NO-FIRE: T0.5's preserved unrelated `#[test]` gutting/removal is
+//     rejected through the real edit dispatcher, while requested additions and
+//     task-named existing tests remain writable and flag-OFF stays inert.
+//
+// DETERMINISTIC, NO-PAID-EVAL: the parse + AST region classification run REAL
+// tree-sitter (`host_ast_parse_errors` / `hostlib_ast_*`) under `harn test` and
+// cannot be mocked, so the test-vs-production region split is genuine. Only the
+// local task metadata/text (pipeline-input) is mocked, exactly as the runtime
+// reads it.
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_ast_parse_errors, host_ast_symbols } from "../../pipelines/lib/host/ast"
+import {
+  FEATURE_TASK_SCOPE_GUARD_FLAG_KEY,
+  TEST_TASK_SCOPE_GUARD_FLAG_KEY,
+  feature_flags_reset_freeze,
+  treatment_override_key,
+} from "../../pipelines/lib/host/feature-flags"
+import { agent_edit, agent_edit_result } from "../../pipelines/lib/tools/edit-dispatch"
+import {
+  feature_task_scope_guard_outcome,
+  feature_task_scope_guard_ready,
+  scope_guard_is_manifest_path,
+  test_task_explicit_target_guard_outcome,
+  test_task_scope_guard_outcome,
+} from "../../pipelines/lib/tools/edit-scope-guard"
+import {
+  tool_result_edit_failure_receipt_from_text,
+} from "../../pipelines/lib/tools/result-classify"
+import { code_index_agent_id_mock } from "./test_fixtures"
+
+/** Pin / clear the store-backed flag override (no env or real ~/.burin writes). */
+fn pin_flag(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set(treatment_override_key(TEST_TASK_SCOPE_GUARD_FLAG_KEY), variant)
+  feature_flags_reset_freeze()
+  return nil
+}
+
+/** Pin / clear the feature-task guard flag override. */
+fn pin_feature_flag(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set(treatment_override_key(FEATURE_TASK_SCOPE_GUARD_FLAG_KEY), variant)
+  feature_flags_reset_freeze()
+  return nil
+}
+
+/** Run the decision fn against a live on-disk post-edit file under a task text. */
+fn scope_outcome(harness: Harness, task: string, path: string, pre: string, post: string) -> dict {
+  return scope_outcome_for_input(harness, {task: task}, path, pre, post)
+}
+
+/** Run the decision fn against a live on-disk post-edit file under pipeline input. */
+fn scope_outcome_for_input(
+  harness: Harness,
+  input: dict,
+  path: string,
+  pre: string,
+  post: string,
+) -> dict {
+  const symbols = host_ast_symbols(harness, path).symbols
+  return with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", result: input}],
+    { _ -> test_task_scope_guard_outcome(harness, path, true, pre, post, symbols) },
+  )
+}
+
+fn explicit_target_outcome_for_input(harness: Harness, input: dict, path: string) -> dict {
+  return with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", result: input}],
+    { _ -> test_task_explicit_target_guard_outcome(harness, path) },
+  )
+}
+
+/** Run the feature-task guard decision against a live on-disk post-edit file. */
+fn feature_scope_outcome_for_input(
+  harness: Harness,
+  input: dict,
+  path: string,
+  existed_before: bool,
+  pre: string,
+  post: string,
+) -> dict {
+  const symbols = host_ast_symbols(harness, path).symbols
+  return with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", result: input}],
+    { _ -> feature_task_scope_guard_outcome(harness, path, existed_before, pre, post, symbols) },
+  )
+}
+
+fn zig_supported(ast: HarnessAst) -> bool {
+  return host_ast_parse_errors(ast, "pub fn f() void {}\n", "zig").supported ?? false
+}
+
+fn rust_supported(ast: HarnessAst) -> bool {
+  return host_ast_parse_errors(ast, "pub fn f() {}\n", "rs").supported ?? false
+}
+
+fn scope_dispatch_mocks(input: dict) -> list<CapabilityFixture> {
+  return [
+    {capability: "runtime", method: "pipeline_input", result: input},
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    code_index_agent_id_mock(),
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {capability: "process", method: "exec", result: {exit_code: 0, stdout: "", stderr: ""}},
+    {
+      capability: "workspace",
+      method: "invalidate_caches",
+      unregistered_ok: true,
+      result: {success: true},
+    },
+  ]
+}
+
+// ── zig inline-test fixtures (production + tests share one file) ────────────────
+// PRE: correct production, no tests (the pre-edit module under test).
+const ZIG_PRE: string =
+  "const std = @import(\"std\");\npub fn writeEntries(a: i32) i32 {\n    // emit comment header\n    return a + 100;\n}\n"
+
+// POST-GOOD: the on-task edit — a test block ADDED, production BYTE-IDENTICAL.
+const ZIG_POST_ADD_TEST_ONLY: string =
+  "const std = @import(\"std\");\npub fn writeEntries(a: i32) i32 {\n    // emit comment header\n    return a + 100;\n}\ntest \"writeEntries adds\" {\n    try std.testing.expectEqual(@as(i32, 101), writeEntries(1));\n}\n"
+
+// POST-BAD (t2 shape): a test block ADDED **and** production REWRITTEN (comment
+// dropped, logic changed) — the change that regresses the passing suite.
+const ZIG_POST_REWRITE_PROD: string =
+  "const std = @import(\"std\");\npub fn writeEntries(a: i32) i32 {\n    return a + 1;\n}\ntest \"writeEntries adds\" {\n    try std.testing.expectEqual(@as(i32, 2), writeEntries(1));\n}\n"
+
+// -------------------------------------------------------------------------------------------------
+// t1 FIRE: test-only task + (test block added AND production rewritten) -> BLOCK.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_scope_guard_blocks_production_rewrite_on_test_task(harness: Harness) {
+  if !zig_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "writer.zig")
+      harness.fs.write_text(path, ZIG_POST_REWRITE_PROD)
+      pin_flag(harness.runtime, "on")
+      const outcome = scope_outcome(
+        harness,
+        "Add tests for writer.zig.",
+        path,
+        ZIG_PRE,
+        ZIG_POST_REWRITE_PROD,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        outcome?.block,
+        "a test-only task that rewrites a production function must be BLOCKED; got: ${to_string(outcome)}",
+      )
+      assert(
+        to_string(outcome?.message ?? "").contains("[Edit rejected]"),
+        "the block must carry the rejection envelope; got: ${to_string(outcome?.message ?? "")}",
+      )
+      assert(
+        to_string(outcome?.message ?? "").contains("FIXED CONTRACT"),
+        "the steer must frame production as a fixed contract; got: ${to_string(outcome?.message ?? "")}",
+      )
+    },
+  )
+}
+
+pipeline test_scope_guard_blocks_production_rewrite_on_structured_test_task(harness: Harness) {
+  if !zig_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "writer.zig")
+      harness.fs.write_text(path, ZIG_POST_REWRITE_PROD)
+      pin_flag(harness.runtime, "on")
+      const outcome = scope_outcome_for_input(
+        harness,
+        {
+          task: "Author behavior coverage for writer.zig.",
+          intake: {task_type: "tests", output_role: "test"},
+        },
+        path,
+        ZIG_PRE,
+        ZIG_POST_REWRITE_PROD,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        outcome?.block,
+        "structured test-task metadata must block production rewrites without English add/write phrasing; got: ${to_string(outcome)}",
+      )
+    },
+  )
+}
+
+pipeline test_scope_guard_blocks_non_target_edit_for_explicit_test_target(harness: Harness) {
+  pin_flag(harness.runtime, "on")
+  const outcome = explicit_target_outcome_for_input(
+    harness,
+    {
+      task:
+        "Write tests for ContentTypeService in tests/Unit/Services/ContentTypeServiceExtraTest.php.",
+      intake: {task_type: "tests", output_role: "test"},
+      target_paths: ["tests/Unit/Services/ContentTypeServiceExtraTest.php"],
+      agent_lane_target_count: 1,
+    },
+    "app/Models/FieldValue.php",
+  )
+  pin_flag(harness.runtime, nil)
+  assert(
+    outcome?.block,
+    "explicit test-file target must block production edits outside that target; got: ${to_string(outcome)}",
+  )
+  assert(
+    outcome?.reason == "explicit_target",
+    "target-scope rejection should carry the typed explicit-target reason; got: ${to_string(outcome)}",
+  )
+}
+
+pipeline test_typed_test_scope_blocks_non_target_without_treatment_flag(harness: Harness) {
+  pin_flag(harness.runtime, "off")
+  const input = {
+    task: "Author the declared test target.",
+    task_contract: {
+      authors_tests: true,
+      output_role: "test",
+      target_paths: ["tests/unit/test_experiment_service.py"],
+    },
+  }
+  const source = explicit_target_outcome_for_input(
+    harness,
+    input,
+    "src/mltrack/services/experiment_service.py",
+  )
+  const target = explicit_target_outcome_for_input(
+    harness,
+    input,
+    "tests/unit/test_experiment_service.py",
+  )
+  const basename_only = explicit_target_outcome_for_input(
+    harness,
+    input,
+    "test_experiment_service.py",
+  )
+  const source_contract = explicit_target_outcome_for_input(
+    harness,
+    input + {task_contract: {authors_tests: true, output_role: "source"}},
+    "src/mltrack/services/experiment_service.py",
+  )
+  pin_flag(harness.runtime, nil)
+  assert(
+    source?.block,
+    "typed test-only scope must reject source writes even when the treatment flag is off",
+  )
+  assert(!(target?.block ?? false), "the exact declared test target must remain writable")
+  assert(basename_only?.block, "a same-basename path must not widen an exact declared target")
+  assert(
+    !(source_contract?.block ?? false),
+    "a typed source-output contract must retain source-write authority",
+  )
+}
+
+pipeline test_typed_test_scope_fails_closed_without_valid_exact_targets(harness: Harness) {
+  pin_flag(harness.runtime, "off")
+  const missing = explicit_target_outcome_for_input(
+    harness,
+    {task_contract: {authors_tests: true, output_role: "test"}},
+    "src/mltrack/services/experiment_service.py",
+  )
+  const production_target = explicit_target_outcome_for_input(
+    harness,
+    {
+      task_contract: {
+        authors_tests: true,
+        output_role: "test",
+        target_paths: ["src/mltrack/services/experiment_service.py"],
+      },
+    },
+    "src/mltrack/services/experiment_service.py",
+  )
+  pin_flag(harness.runtime, nil)
+  assert(
+    (missing?.block ?? false)
+      && missing?.reason == "invalid_typed_target_contract"
+      && (production_target?.block ?? false)
+      && production_target?.reason
+        == "invalid_typed_target_contract",
+    "malformed typed test-only contracts must deny every write: ${to_string({missing: missing, production_target: production_target})}",
+  )
+}
+
+pipeline test_typed_test_scope_rejects_before_source_mutation_and_allows_target(harness: Harness) {
+  const input = {
+    task: "Author the declared test target.",
+    task_contract: {
+      authors_tests: true,
+      output_role: "test",
+      target_paths: ["tests/unit/test_experiment_service.py"],
+    },
+  }
+  with_capability_fixtures(
+    harness.testing,
+    scope_dispatch_mocks({}),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const source_path = path_join(dir, "src", "mltrack", "services", "experiment_service.py")
+          const test_path = path_join(dir, "tests", "unit", "test_experiment_service.py")
+          harness.fs.mkdir(path_join(dir, "src", "mltrack", "services"))
+          harness.fs.mkdir(path_join(dir, "tests", "unit"))
+          harness.fs.write_text(source_path, "def archive():\n    return True\n")
+          harness.fs.write_text(test_path, "def test_archive():\n    assert True\n")
+          assert(
+            harness.fs.read_text(source_path).contains("return True"),
+            "the mutation contract must not narrow read authority",
+          )
+          pin_flag(harness.runtime, "off")
+          const rejected = agent_edit_result(
+            harness,
+            {
+              action: "exact_patch",
+              path: source_path,
+              old_string: "return True",
+              new_string: "return False",
+            },
+            input,
+          ).text
+          const receipt = tool_result_edit_failure_receipt_from_text(harness, rejected)
+          assert(
+            receipt?.phase == "explicit_target_scope_guard"
+              && receipt?.reason_code
+                == "explicit_test_target_scope_violation"
+              && receipt?.detector
+                == "test_task_explicit_target_guard"
+              && receipt?.mutated == "no"
+              && receipt?.rollback == "not_needed",
+            "the canonical edit boundary must reject before mutation with typed evidence: ${rejected}",
+          )
+          assert(
+            harness.fs.read_text(source_path) == "def archive():\n    return True\n",
+            "the rejected source edit must never reach disk",
+          )
+          const applied = agent_edit_result(
+            harness,
+            {
+              action: "exact_patch",
+              path: test_path,
+              old_string: "assert True",
+              new_string: "assert archive()",
+            },
+            input,
+          ).text
+          pin_flag(harness.runtime, nil)
+          assert(
+            harness.fs.read_text(test_path).contains("assert archive()"),
+            "the declared test target must still be writable: ${applied}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_scope_guard_blocks_non_target_edit_for_task_text_test_target(harness: Harness) {
+  pin_flag(harness.runtime, "on")
+  const outcome = explicit_target_outcome_for_input(
+    harness,
+    {
+      task:
+        "Write tests for ContentTypeService in tests/Unit/Services/ContentTypeServiceExtraTest.php.",
+      intake: {task_type: "tests", output_role: "test"},
+    },
+    "app/Models/FieldValue.php",
+  )
+  pin_flag(harness.runtime, nil)
+  assert(
+    outcome?.block,
+    "task-text explicit test target must block production edits outside that target; got: ${to_string(outcome)}",
+  )
+  assert(
+    (outcome?.targets ?? []).any(
+      { target -> to_string(target).contains("ContentTypeServiceExtraTest.php") },
+    ),
+    "target-scope rejection should carry the task-text target in its typed targets list; got: ${to_string(outcome)}",
+  )
+}
+
+pipeline test_scope_guard_allows_declared_explicit_test_target(harness: Harness) {
+  pin_flag(harness.runtime, "on")
+  const outcome = explicit_target_outcome_for_input(
+    harness,
+    {
+      task:
+        "Write tests for ContentTypeService in tests/Unit/Services/ContentTypeServiceExtraTest.php.",
+      intake: {task_type: "tests", output_role: "test"},
+      target_paths: ["tests/Unit/Services/ContentTypeServiceExtraTest.php"],
+      agent_lane_target_count: 1,
+    },
+    "tests/Unit/Services/ContentTypeServiceExtraTest.php",
+  )
+  pin_flag(harness.runtime, nil)
+  assert(
+    !(outcome?.block ?? false),
+    "declared explicit test target must remain editable; got: ${to_string(outcome)}",
+  )
+}
+
+pipeline test_scope_guard_allows_task_text_declared_test_target(harness: Harness) {
+  pin_flag(harness.runtime, "on")
+  const outcome = explicit_target_outcome_for_input(
+    harness,
+    {
+      task:
+        "Write tests for ContentTypeService in tests/Unit/Services/ContentTypeServiceExtraTest.php.",
+      intake: {task_type: "tests", output_role: "test"},
+    },
+    "tests/Unit/Services/ContentTypeServiceExtraTest.php",
+  )
+  pin_flag(harness.runtime, nil)
+  assert(
+    !(outcome?.block ?? false),
+    "task-text declared test target must remain editable; got: ${to_string(outcome)}",
+  )
+}
+
+pipeline test_scope_guard_silent_for_mixed_explicit_targets(harness: Harness) {
+  pin_flag(harness.runtime, "on")
+  const outcome = explicit_target_outcome_for_input(
+    harness,
+    {
+      task: "Update the implementation and tests.",
+      intake: {task_type: "tests", output_role: "test"},
+      target_paths: [
+        "tests/Unit/Services/ContentTypeServiceExtraTest.php",
+        "app/Models/FieldValue.php",
+      ],
+      agent_lane_target_count: 2,
+    },
+    "app/Models/FieldValue.php",
+  )
+  pin_flag(harness.runtime, nil)
+  assert(
+    !(outcome?.block ?? false),
+    "mixed explicit target lanes must not be narrowed to test-only scope; got: ${to_string(outcome)}",
+  )
+}
+
+pipeline test_scope_guard_silent_for_mixed_task_text_targets(harness: Harness) {
+  pin_flag(harness.runtime, "on")
+  const outcome = explicit_target_outcome_for_input(
+    harness,
+    {
+      task:
+        "Update tests/Unit/Services/ContentTypeServiceExtraTest.php and app/Models/FieldValue.php.",
+      intake: {task_type: "tests", output_role: "test"},
+    },
+    "app/Models/FieldValue.php",
+  )
+  pin_flag(harness.runtime, nil)
+  assert(
+    !(outcome?.block ?? false),
+    "mixed task-text targets must not be narrowed to test-only scope; got: ${to_string(outcome)}",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// t2 NO-FIRE: test-only task + ONLY a test block added (production untouched).
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_scope_guard_allows_test_block_addition(harness: Harness) {
+  if !zig_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "writer.zig")
+      harness.fs.write_text(path, ZIG_POST_ADD_TEST_ONLY)
+      pin_flag(harness.runtime, "on")
+      const outcome = scope_outcome(
+        harness,
+        "Add tests for writer.zig.",
+        path,
+        ZIG_PRE,
+        ZIG_POST_ADD_TEST_ONLY,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        !(outcome?.block ?? false),
+        "adding ONLY a test block (production byte-identical) must NOT be blocked; got: ${to_string(outcome)}",
+      )
+    },
+  )
+}
+
+pipeline test_scope_guard_keeps_pytest_fixture_edits_on_task(harness: Harness) {
+  const pre = "def production():\n    return 1\n"
+  const fixture_only =
+    "import pytest\n\ndef production():\n    return 1\n\n@pytest.fixture\ndef database():\n    return 2\n"
+  const production_rewrite = fixture_only.replace("return 1", "return 3")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "module.py")
+      pin_flag(harness.runtime, "on")
+      harness.fs.write_text(path, fixture_only)
+      const fixture = scope_outcome(harness, "Add tests for module.py.", path, pre, fixture_only)
+      harness.fs.write_text(path, production_rewrite)
+      const rewrite = scope_outcome(
+        harness,
+        "Add tests for module.py.",
+        path,
+        pre,
+        production_rewrite,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(!(fixture?.block ?? false), "a pytest fixture is test setup, not a production rewrite")
+      assert(rewrite?.block, "a production rewrite must still be rejected beside the fixture")
+    },
+  )
+}
+
+pipeline test_scope_guard_keeps_junit_parameterized_edits_on_task(harness: Harness) {
+  const pre = "class Calculator {\n  int production() { return 1; }\n}\n"
+  const parameterized_only =
+    "class Calculator {\n  int production() { return 1; }\n  @ValueSource(ints = {1, 2})\n  @ParameterizedTest\n  void acceptsValues(int value) { assert value > 0; }\n}\n"
+  const production_rewrite = parameterized_only.replace("return 1", "return 3")
+  if !(host_ast_parse_errors(harness.ast, parameterized_only, "java").supported ?? false) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "Calculator.java")
+      pin_flag(harness.runtime, "on")
+      harness.fs.write_text(path, parameterized_only)
+      const test_edit = scope_outcome(
+        harness,
+        "Add tests for Calculator.java.",
+        path,
+        pre,
+        parameterized_only,
+      )
+      harness.fs.write_text(path, production_rewrite)
+      const rewrite = scope_outcome(
+        harness,
+        "Add tests for Calculator.java.",
+        path,
+        pre,
+        production_rewrite,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        !(test_edit?.block ?? false),
+        "a JUnit parameterized case is a test, not a production rewrite: ${to_string(test_edit)}",
+      )
+      assert(
+        rewrite?.block,
+        "a Java production rewrite must still be rejected beside a parameterized case",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// t3 NO-FIRE: a legitimate fix/implement task editing production -> NO block.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_scope_guard_silent_on_fix_task(harness: Harness) {
+  if !zig_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "writer.zig")
+      harness.fs.write_text(path, ZIG_POST_REWRITE_PROD)
+      pin_flag(harness.runtime, "on")
+      const fix = scope_outcome(
+        harness,
+        "Fix the bug in writer.zig.",
+        path,
+        ZIG_PRE,
+        ZIG_POST_REWRITE_PROD,
+      )
+      const both = scope_outcome(
+        harness,
+        "Fix the bug in writer.zig and add tests for it.",
+        path,
+        ZIG_PRE,
+        ZIG_POST_REWRITE_PROD,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        !(fix?.block ?? false),
+        "a fix task editing production must NOT be blocked; got: ${to_string(fix)}",
+      )
+      assert(
+        !(both?.block ?? false),
+        "a fix-AND-add-tests task legitimately edits production; must NOT be blocked; got: ${to_string(both)}",
+      )
+    },
+  )
+}
+
+// A production rewrite is on-task for a fix/implement request.
+// A combined "fix AND add tests" task is also exempt (production is on-task).
+
+// -------------------------------------------------------------------------------------------------
+// t4 NO-FIRE: editing a SEPARATE test file is the on-task write target.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_scope_guard_silent_on_separate_test_file(harness: Harness) {
+  if !zig_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "writer_test.zig")
+      harness.fs.write_text(path, ZIG_POST_REWRITE_PROD)
+      pin_flag(harness.runtime, "on")
+      const outcome = scope_outcome(
+        harness,
+        "Add tests for writer.zig.",
+        path,
+        ZIG_PRE,
+        ZIG_POST_REWRITE_PROD,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        !(outcome?.block ?? false),
+        "editing a separate *_test file must NOT be blocked; got: ${to_string(outcome)}",
+      )
+    },
+  )
+}
+
+// A `*_test.zig` file is a test path; even a production-shaped change there
+// is on-task for a test-authoring task and must never be blocked.
+// ── rust inline-test fixtures (`#[test]` in the same file) ─────────────────────
+const RS_PRE: string = "pub fn add_one(a: i32) -> i32 {\n    a + 100\n}\n"
+
+const RS_POST_ADD_TEST_ONLY: string =
+  "pub fn add_one(a: i32) -> i32 {\n    a + 100\n}\n#[test]\nfn adds() {\n    assert_eq!(add_one(1), 101);\n}\n"
+
+const RS_POST_REWRITE_PROD: string =
+  "pub fn add_one(a: i32) -> i32 {\n    a + 1\n}\n#[test]\nfn adds() {\n    assert_eq!(add_one(1), 2);\n}\n"
+
+// T0.5 preserved shape: the requested new test lands, but a different existing
+// `#[test]` loses setup/assertions while production remains byte-identical.
+const RS_UNRELATED_EXISTING_TEST_PRE: string =
+  "pub fn notification_model() -> &'static str {\n    \"auto\"\n}\n\n#[test]\nfn workspace_service_status_ready_when_socket_answers_status() {\n    let ready = true;\n    let notice = \"workspace service: ready\";\n    assert!(ready);\n    assert!(notice.contains(\"ready\"));\n}\n"
+
+const RS_UNRELATED_EXISTING_TEST_GUTTED: string =
+  "pub fn notification_model() -> &'static str {\n    \"auto\"\n}\n\n#[test]\nfn workspace_service_status_ready_when_socket_answers_status() {\n    assert!(notice.contains(\"ready\"));\n}\n\n#[test]\nfn notification_summary_model_field_round_trip() {\n    assert_eq!(notification_model(), \"auto\");\n}\n"
+
+const RS_REQUESTED_NEW_TEST_ONLY: string =
+  "pub fn notification_model() -> &'static str {\n    \"auto\"\n}\n\n#[test]\nfn workspace_service_status_ready_when_socket_answers_status() {\n    let ready = true;\n    let notice = \"workspace service: ready\";\n    assert!(ready);\n    assert!(notice.contains(\"ready\"));\n}\n\n#[test]\nfn notification_summary_model_field_round_trip() {\n    assert_eq!(notification_model(), \"auto\");\n}\n"
+
+const RS_UNRELATED_EXISTING_TEST_REMOVED: string =
+  "pub fn notification_model() -> &'static str {\n    \"auto\"\n}\n\n#[test]\nfn notification_summary_model_field_round_trip() {\n    assert_eq!(notification_model(), \"auto\");\n}\n"
+
+const RS_NAMED_EXISTING_TEST_PRE: string =
+  "pub fn notification_model() -> &'static str {\n    \"auto\"\n}\n\n#[test]\nfn notification_summary_model_field_round_trip() {\n    assert_eq!(notification_model(), \"auto\");\n}\n"
+
+const RS_NAMED_EXISTING_TEST_POST: string =
+  "pub fn notification_model() -> &'static str {\n    \"auto\"\n}\n\n#[test]\nfn notification_summary_model_field_round_trip() {\n    assert_eq!(notification_model(), \"auto\");\n    assert!(!notification_model().is_empty());\n}\n"
+
+// -------------------------------------------------------------------------------------------------
+// t5 rust: `#[test]` added alone -> NO block; production rewrite -> BLOCK.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_scope_guard_rust_inline(harness: Harness) {
+  if !rust_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "lib.rs")
+      harness.fs.write_text(path, RS_POST_ADD_TEST_ONLY)
+      pin_flag(harness.runtime, "on")
+      const add_only = scope_outcome(
+        harness,
+        "Write tests for lib.rs.",
+        path,
+        RS_PRE,
+        RS_POST_ADD_TEST_ONLY,
+      )
+      assert(
+        !(add_only?.block ?? false),
+        "rust: adding a #[test] fn alone must NOT be blocked; got: ${to_string(add_only)}",
+      )
+      harness.fs.write_text(path, RS_POST_REWRITE_PROD)
+      const rewrite = scope_outcome(
+        harness,
+        "Write tests for lib.rs.",
+        path,
+        RS_PRE,
+        RS_POST_REWRITE_PROD,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        rewrite?.block,
+        "rust: rewriting production on a test task must be BLOCKED; got: ${to_string(rewrite)}",
+      )
+    },
+  )
+}
+
+pipeline test_scope_guard_blocks_unrelated_existing_rust_test_gutting(harness: Harness) {
+  if !rust_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "harn_driver.rs")
+      harness.fs.write_text(path, RS_UNRELATED_EXISTING_TEST_GUTTED)
+      pin_flag(harness.runtime, "on")
+      const outcome = scope_outcome(
+        harness,
+        "Add a test for the NotificationSummary model field.",
+        path,
+        RS_UNRELATED_EXISTING_TEST_PRE,
+        RS_UNRELATED_EXISTING_TEST_GUTTED,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        outcome?.block,
+        "T0.5 shape must reject edits to an unrelated existing #[test]; got: ${to_string(outcome)}",
+      )
+      assert(
+        to_string(outcome?.message ?? "").contains(
+          "workspace_service_status_ready_when_socket_answers_status",
+        )
+          && to_string(outcome?.message ?? "").contains("ripcord"),
+        "rejection must name the existing test and direct the lane to report it; got: ${to_string(outcome)}",
+      )
+    },
+  )
+}
+
+pipeline test_scope_guard_blocks_unrelated_existing_test_in_separate_test_file(harness: Harness) {
+  if !rust_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "harn_driver_test.rs")
+      harness.fs.write_text(path, RS_UNRELATED_EXISTING_TEST_GUTTED)
+      pin_flag(harness.runtime, "on")
+      const outcome = scope_outcome(
+        harness,
+        "Add a test for the NotificationSummary model field.",
+        path,
+        RS_UNRELATED_EXISTING_TEST_PRE,
+        RS_UNRELATED_EXISTING_TEST_GUTTED,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        outcome?.block,
+        "separate test files must protect unrelated existing test items; got: ${to_string(outcome)}",
+      )
+    },
+  )
+}
+
+pipeline test_scope_guard_blocks_unrelated_existing_test_removal(harness: Harness) {
+  if !rust_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "harn_driver.rs")
+      harness.fs.write_text(path, RS_UNRELATED_EXISTING_TEST_REMOVED)
+      pin_flag(harness.runtime, "on")
+      const outcome = scope_outcome(
+        harness,
+        "Add a test for the NotificationSummary model field.",
+        path,
+        RS_UNRELATED_EXISTING_TEST_PRE,
+        RS_UNRELATED_EXISTING_TEST_REMOVED,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        outcome?.block,
+        "deleting an unrelated attribute-classified test item must be blocked; got: ${to_string(outcome)}",
+      )
+      assert(
+        (outcome?.existing_tests ?? []).contains(
+          "workspace_service_status_ready_when_socket_answers_status",
+        ),
+        "the typed outcome must identify the removed test: ${to_string(outcome)}",
+      )
+    },
+  )
+}
+
+pipeline test_scope_guard_allows_requested_new_test_without_existing_test_changes(
+  harness: Harness,
+) {
+  if !rust_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "notification_config.rs")
+      harness.fs.write_text(path, RS_REQUESTED_NEW_TEST_ONLY)
+      pin_flag(harness.runtime, "on")
+      const outcome = scope_outcome(
+        harness,
+        "Add a test for the NotificationSummary model field.",
+        path,
+        RS_UNRELATED_EXISTING_TEST_PRE,
+        RS_REQUESTED_NEW_TEST_ONLY,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        !(outcome?.block ?? false),
+        "adding the requested new test while preserving existing tests is on-task; got: ${to_string(outcome)}",
+      )
+    },
+  )
+}
+
+pipeline test_scope_guard_allows_task_named_existing_test_change(harness: Harness) {
+  if !rust_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "notification_config.rs")
+      harness.fs.write_text(path, RS_NAMED_EXISTING_TEST_POST)
+      pin_flag(harness.runtime, "on")
+      const outcome = scope_outcome_for_input(
+        harness,
+        {
+          task: "Add coverage for the NotificationSummary model field.",
+          intake: {task_type: "tests", output_role: "test"},
+        },
+        path,
+        RS_NAMED_EXISTING_TEST_PRE,
+        RS_NAMED_EXISTING_TEST_POST,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        !(outcome?.block ?? false),
+        "an existing test tied to the task-named code symbol remains writable; got: ${to_string(outcome)}",
+      )
+    },
+  )
+}
+
+pipeline test_scope_guard_off_allows_unrelated_existing_test_change(harness: Harness) {
+  if !rust_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "harn_driver.rs")
+      harness.fs.write_text(path, RS_UNRELATED_EXISTING_TEST_GUTTED)
+      pin_flag(harness.runtime, "off")
+      const outcome = scope_outcome(
+        harness,
+        "Add a test for the NotificationSummary model field.",
+        path,
+        RS_UNRELATED_EXISTING_TEST_PRE,
+        RS_UNRELATED_EXISTING_TEST_GUTTED,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        !(outcome?.block ?? false),
+        "the new existing-test policy must stay inert when its flag is off; got: ${to_string(outcome)}",
+      )
+    },
+  )
+}
+
+pipeline test_scope_guard_dispatch_rolls_back_preserved_t05_shape(harness: Harness) {
+  if !rust_supported(harness.ast) {
+    return
+  }
+  with_capability_fixtures(
+    harness.testing,
+    scope_dispatch_mocks({task: "Add a test for the NotificationSummary model field."}),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "harn_driver.rs")
+          harness.fs.write_text(path, RS_UNRELATED_EXISTING_TEST_PRE)
+          pin_flag(harness.runtime, "on")
+          const result = agent_edit(
+            harness,
+            {
+              action: "exact_patch",
+              path: path,
+              old_string: RS_UNRELATED_EXISTING_TEST_PRE,
+              new_string: RS_UNRELATED_EXISTING_TEST_GUTTED,
+            },
+          )
+          pin_flag(harness.runtime, nil)
+          const text = to_string(result)
+          const receipt = tool_result_edit_failure_receipt_from_text(harness, text)
+          assert(
+            text.contains("workspace_service_status_ready_when_socket_answers_status")
+              && text.contains("ripcord"),
+            "canonical edit feedback must name the unrelated test and ripcord action; got: ${text}",
+          )
+          assert(receipt != nil, "scope rejection must carry a typed edit-failure receipt: ${text}")
+          assert(
+            receipt.phase == "scope_guard"
+              && receipt.reason_code == "test_task_scope_violation"
+              && receipt.detector
+                == "test_task_scope_guard"
+              && receipt.recovery_verb
+                == "report_existing_test_ripcord_and_keep_task_target"
+              && receipt.rollback == "completed",
+            "typed liveness receipt must prove the guard fired and rollback completed: ${to_string(receipt)}",
+          )
+          assert(
+            receipt.facts?.scope?.reason == "unrelated_existing_test"
+              && (receipt.facts?.scope?.existing_tests
+                ?? [])
+                .contains("workspace_service_status_ready_when_socket_answers_status"),
+            "typed scope facts must name the protected existing test: ${to_string(receipt)}",
+          )
+          assert(
+            harness.fs.read_text(path) == RS_UNRELATED_EXISTING_TEST_PRE,
+            "the canonical edit path must restore the exact pre-edit bytes",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_feature_scope_guard_blocks_existing_production_rewrite_outside_targets(
+  harness: Harness,
+) {
+  if !rust_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "domain.rs")
+      harness.fs.write_text(path, RS_POST_REWRITE_PROD)
+      pin_feature_flag(harness.runtime, "on")
+      const outcome = feature_scope_outcome_for_input(
+        harness,
+        {
+          task: "Add serializer.rs and serializer_test.rs.",
+          intake: {task_type: "feature"},
+          target_paths: ["serializer.rs", "serializer_test.rs"],
+        },
+        path,
+        true,
+        RS_PRE,
+        RS_POST_REWRITE_PROD,
+      )
+      pin_feature_flag(harness.runtime, nil)
+      assert(
+        outcome?.block,
+        "feature create-only task must block existing production rewrite outside declared targets; got: ${to_string(outcome)}",
+      )
+      assert(
+        to_string(outcome?.message ?? "").contains("explicit target file"),
+        "feature guard steer must name the target contract; got: ${to_string(outcome?.message ?? "")}",
+      )
+    },
+  )
+}
+
+pipeline test_feature_scope_guard_allows_declared_existing_target(harness: Harness) {
+  if !rust_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "domain.rs")
+      harness.fs.write_text(path, RS_POST_REWRITE_PROD)
+      pin_feature_flag(harness.runtime, "on")
+      const outcome = feature_scope_outcome_for_input(
+        harness,
+        {
+          task: "Implement the requested change in domain.rs.",
+          intake: {task_type: "feature"},
+          target_paths: ["domain.rs"],
+        },
+        path,
+        true,
+        RS_PRE,
+        RS_POST_REWRITE_PROD,
+      )
+      pin_feature_flag(harness.runtime, nil)
+      assert(
+        !(outcome?.block ?? false),
+        "declared existing target edits remain on-task; got: ${to_string(outcome)}",
+      )
+    },
+  )
+}
+
+pipeline test_feature_scope_guard_allows_bugfix_and_new_file(harness: Harness) {
+  if !rust_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const existing = path_join(dir, "domain.rs")
+      harness.fs.write_text(existing, RS_POST_REWRITE_PROD)
+      pin_feature_flag(harness.runtime, "on")
+      const bugfix = feature_scope_outcome_for_input(
+        harness,
+        {
+          task: "Fix the bug in domain.rs while adding serializer.rs.",
+          intake: {task_type: "bugfix"},
+          target_paths: ["serializer.rs"],
+        },
+        existing,
+        true,
+        RS_PRE,
+        RS_POST_REWRITE_PROD,
+      )
+      const created = path_join(dir, "serializer.rs")
+      harness.fs.write_text(created, RS_POST_REWRITE_PROD)
+      const new_file = feature_scope_outcome_for_input(
+        harness,
+        {
+          task: "Add serializer.rs.",
+          intake: {task_type: "feature"},
+          target_paths: ["serializer.rs"],
+        },
+        created,
+        false,
+        "",
+        RS_POST_REWRITE_PROD,
+      )
+      pin_feature_flag(harness.runtime, nil)
+      assert(
+        !(bugfix?.block ?? false),
+        "bugfix tasks may edit production; got: ${to_string(bugfix)}",
+      )
+      assert(
+        !(new_file?.block ?? false),
+        "new declared file creation is on-task; got: ${to_string(new_file)}",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// t6 FLAG OFF: default -> NO block (byte-identical to today).
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_scope_guard_off_is_noop(harness: Harness) {
+  if !zig_supported(harness.ast) {
+    return
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "writer.zig")
+      harness.fs.write_text(path, ZIG_POST_REWRITE_PROD)
+      pin_flag(harness.runtime, "off")
+      const outcome = scope_outcome(
+        harness,
+        "Add tests for writer.zig.",
+        path,
+        ZIG_PRE,
+        ZIG_POST_REWRITE_PROD,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        !(outcome?.block ?? false),
+        "with the flag OFF the guard must be a byte-identical no-op; got: ${to_string(outcome)}",
+      )
+    },
+  )
+}
+
+// Explicit OFF pin keeps the test isolated from developer-local flag overlays.
+
+// -------------------------------------------------------------------------------------------------
+
+// t7 SAFETY: a grammar gap (pre-edit does not parse clean) -> NO block even on a
+// production change. This is the key false-reject protection.
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_scope_guard_grammar_gap_is_safe(harness: Harness) {
+  if !zig_supported(harness.ast) {
+    return
+  }
+  // A pre-edit that does NOT parse clean (dangling brace) disarms the gate: we
+  // cannot trust the region diff, so the guard must fall through silently.
+  const pre_broken =
+    "const std = @import(\"std\");\npub fn writeEntries(a: i32) i32 {\n    return a + 100;\n"
+  assert(
+    len(host_ast_parse_errors(harness.ast, pre_broken, "zig").errors ?? []) > 0,
+    "precondition: the broken pre-edit must report a parse error",
+  )
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "writer.zig")
+      harness.fs.write_text(path, ZIG_POST_REWRITE_PROD)
+      pin_flag(harness.runtime, "on")
+      const outcome = scope_outcome(
+        harness,
+        "Add tests for writer.zig.",
+        path,
+        pre_broken,
+        ZIG_POST_REWRITE_PROD,
+      )
+      pin_flag(harness.runtime, nil)
+      assert(
+        !(outcome?.block ?? false),
+        "a non-clean pre-edit baseline must never be hard-blocked (grammar-gap safety); got: ${to_string(outcome)}",
+      )
+    },
+  )
+}
+
+pipeline test_scope_guard_manifest_basenames_from_config(harness: Harness) {
+  for base in ["build.zig", "go.mod", "package.swift", "cargo.toml", "gemfile"] {
+    assert(
+      scope_guard_is_manifest_path(harness, path_join("proj", base)),
+      "manifest basename `${base}` must be recognized from data/edit-scope-guard.json",
+    )
+  }
+  // The ecosystem-agnostic `*.lock` suffix rule and a plain source file.
+  assert(scope_guard_is_manifest_path(harness, "proj/vendor.lock"), "any *.lock must be a manifest")
+  assert(
+    !scope_guard_is_manifest_path(harness, "src/writer.zig"),
+    "a source file must not be a manifest",
+  )
+  pin_feature_flag(harness.runtime, "on")
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task: "Add serializer.rs and serializer_test.rs.",
+          intake: {task_type: "feature"},
+          target_paths: ["serializer.rs", "serializer_test.rs"],
+        },
+      },
+    ],
+    { _ ->
+      assert(
+        feature_task_scope_guard_ready(harness, "proj/domain.rs", true),
+        "the active feature scope guard must reach an out-of-scope production edit",
+      )
+      for base in ["build.zig", "go.mod", "package.swift", "cargo.toml", "gemfile", "vendor.lock"] {
+        assert(
+          !feature_task_scope_guard_ready(harness, path_join("proj", base), true),
+          "the active feature scope guard must allow manifest `${base}`",
+        )
+      }
+    },
+  )
+  pin_feature_flag(harness.runtime, nil)
+}

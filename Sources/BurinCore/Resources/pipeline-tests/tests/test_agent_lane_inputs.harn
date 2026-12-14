@@ -1,0 +1,103 @@
+import {
+  agent_lane_for_task_with_options,
+  lane_options_from_pipeline_input,
+} from "../../pipelines/lib/runtime/agent-loop"
+
+pipeline test_agent_lane_includes_task_difficulty_metadata(harness: Harness) {
+  const task =
+    "Add one inline comment without changing behavior.\n\n## TARGET FILES\n- EDIT: src/mltrack/services/experiment_service.py\n\nVerify with `pytest tests/unit/test_services.py -q`."
+  const lane = agent_lane_for_task_with_options(harness, task, {has_verification: true})
+  assert(lane?.lane == "general", "named targets must not narrow Agent mode")
+  assert(lane?.difficulty == nil, "tool selection must not invoke a difficulty classifier")
+}
+
+pipeline test_lane_options_do_not_derive_targets_from_verify_command() {
+  const input = {
+    task: "Write unit tests for the YAML manifest parser",
+    verify_command:
+      "test -f internal/manifest/parser_extra_test.go && go test ./internal/manifest/ -v -count=1",
+  }
+  const options = lane_options_from_pipeline_input(input)
+  assert(
+    (options?.explicit_target_count ?? 0) == 0,
+    "verify `test -f` syntax must not become a hidden explicit target",
+  )
+  assert(
+    len(options?.target_paths ?? []) == 0,
+    "existence-guarded verifier paths must not become lane targets",
+  )
+  assert(options?.has_verification, "verification signal should be recorded")
+}
+
+pipeline test_agent_lane_does_not_route_verify_only_path_to_bounded_lane(harness: Harness) {
+  const input = {
+    verify_command:
+      "test -f internal/manifest/parser_extra_test.go && go test ./internal/manifest/ -v -count=1",
+  }
+  const options = lane_options_from_pipeline_input(input) + {allow_llm: false}
+  const lane = agent_lane_for_task_with_options(
+    harness,
+    "Write unit tests for the YAML manifest parser covering edge cases",
+    options,
+  )
+  assert(lane?.lane == "general", "verify-derived paths must not route to the explicit patch lane")
+  assert(lane?.reason == "full_agent_surface", "verification must not change Agent tools")
+  assert(len(lane?.target_paths ?? []) == 0, "no target paths should be invented from verify text")
+}
+
+pipeline test_agent_lane_does_not_overcorrect_targetless_task(harness: Harness) {
+  // A verification command with no existence guard names no required output, so
+  // a genuinely target-less task must stay on the generic lane.
+  const input = {verify_command: "go test ./... -count=1"}
+  const options = lane_options_from_pipeline_input(input) + {allow_llm: false}
+  const lane = agent_lane_for_task_with_options(
+    harness,
+    "Investigate why the build is slow and summarize",
+    options,
+  )
+  assert(lane?.lane == "general", "target-less task should remain on the general lane")
+  assert(lane?.reason == "full_agent_surface", "target-less work keeps Agent tools")
+  assert(len(lane?.target_paths ?? []) == 0, "no lane targets should be invented")
+}
+
+pipeline test_verify_target_quoted_path_with_spaces_is_not_inferred() {
+  const opts = lane_options_from_pipeline_input(
+    {verify_command: "test -f \"src/a b.go\" && go test ./..."},
+  )
+  const targets = opts?.target_paths ?? []
+  assert(len(targets) == 0, "a quoted verifier guard must not derive hidden lane targets")
+  const single = lane_options_from_pipeline_input(
+    {verify_command: "test -f 'pkg/c d.go' && go test ./..."},
+  )
+  assert(
+    len(single?.target_paths ?? []) == 0,
+    "a single-quoted verifier guard must not derive hidden lane targets",
+  )
+}
+
+/**
+ * Vet finding: a `test -f` inside a shell comment in the verify command derived
+ * a phantom target. A commented-out guard must derive nothing.
+ */
+pipeline test_verify_target_ignores_commented_guard() {
+  const opts = lane_options_from_pipeline_input(
+    {verify_command: "go test ./... -count=1 # test -f phantom_test.go"},
+  )
+  const targets = opts?.target_paths ?? []
+  assert(!targets.contains("phantom_test.go"), "a commented-out guard derives no phantom target")
+  assert(len(targets) == 0, "verify text derives no targets at all")
+}
+
+/**
+ * Regression: a precondition guard like `test -f config.yaml && <cmd>` is not a
+ * lane target. Verification remains an executable oracle, not metadata.
+ */
+pipeline test_verify_target_precondition_guard_is_not_metadata() {
+  const opts = lane_options_from_pipeline_input(
+    {verify_command: "test -f config.yaml && go test ./..."},
+  )
+  assert(
+    len(opts?.target_paths ?? []) == 0,
+    "precondition `test -f` path must not be derived as a target",
+  )
+}

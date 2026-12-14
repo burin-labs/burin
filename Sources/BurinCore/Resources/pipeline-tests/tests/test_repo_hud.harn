@@ -1,0 +1,568 @@
+// Tests for the repo HUD renderer behind the `repo-hud preview` diagnostic
+// (infra/repo-hud-preview.harn). The HUD is a compact orientation layer over
+// deterministic directory listings plus stored metadata; it must stay useful
+// when enrichment is absent. It is no longer wired into automatic context
+// assembly — the inert `BURIN_REPO_HUD` / `BURIN_CTX_MODE=hud` control path
+// was removed.
+import { with_scenario, with_temp_dir } from "std/testing"
+import {
+  builder_annotated_directory_inventory,
+  builder_render_repo_hud,
+  builder_repo_hud_preview_report,
+} from "../../pipelines/lib/context/builder-shards/mod"
+import { PATH_BLURB_NAMESPACE } from "../../pipelines/lib/context/path-blurbs"
+import {
+  repo_hud_current_path_hash,
+  repo_hud_normalize_path,
+  repo_hud_path_fact_namespace,
+  repo_hud_path_fact_prompt_version,
+  repo_hud_path_fact_schema_version,
+} from "../../pipelines/lib/context/repo-hud/path-facts"
+import { host_project_root } from "../../pipelines/lib/host/workspace"
+import { with_repository } from "./repository_commit_checks_test_helpers"
+
+fn with_fixture_project(harness: Harness, body: any) {
+  with_repository(
+    harness.testing,
+    harness.fs.cwd(),
+    {},
+    { ->
+      assert_eq(host_project_root(harness), harness.fs.cwd())
+      body()
+    },
+  )
+}
+
+fn fixture_dir() -> string {
+  return "fixtures"
+}
+
+pipeline test_binary_path_hash_tracks_file_bytes(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "icon.png")
+      const first_bytes = bytes_from_base64("AP8A")
+      harness.fs.write_bytes(path, first_bytes)
+      const first = repo_hud_current_path_hash(harness, path, "file")
+      assert(first == sha256(first_bytes), "binary files must hash their actual bytes")
+      const second_bytes = bytes_from_base64("AP8B")
+      harness.fs.write_bytes(path, second_bytes)
+      const second = repo_hud_current_path_hash(harness, path, "file")
+      assert(
+        second == sha256(second_bytes) && second != first,
+        "a same-size binary replacement must invalidate the path hash",
+      )
+      return nil
+    },
+  )
+  return nil
+}
+
+fn reset_repo_hud_scratch(fs: HarnessFs, root: string) -> nil {
+  if fs.exists(root) {
+    fs.delete(root)
+  }
+  return nil
+}
+
+fn stored_path_fact(path: string, kind: string, facts: list, hash: string) -> dict {
+  const normalized = repo_hud_normalize_path(path)
+  return {
+    schema_version: repo_hud_path_fact_schema_version(),
+    kind: kind,
+    path: normalized,
+    facts: facts,
+    source: "test-fixture",
+    confidence: 0.91,
+    model: "mock-enricher",
+    prompt_version: repo_hud_path_fact_prompt_version(),
+    content_hash: if kind == "file" {
+      hash
+    } else {
+      ""
+    },
+    scan_hash: if kind == "dir" {
+      hash
+    } else {
+      ""
+    },
+    updated_at: "2026-05-22T00:00:00Z",
+    evidence: "${normalized}:1",
+  }
+}
+
+pipeline test_repo_hud_annotates_directory_entries_without_enrichment(harness: Harness) {
+  with_fixture_project(
+    harness,
+    { ->
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "project", method: "metadata_get", unregistered_ok: true, result: {}},
+          ],
+        },
+        { _ ->
+          with_temp_dir(
+            harness.fs,
+            { root ->
+              harness.fs.write_text(
+                path_join(root, "test_calc.py"),
+                "def add(a, b): return a + b\n",
+              )
+              const rendered = builder_annotated_directory_inventory(harness, root, 8, 240)
+              assert(
+                rendered.contains("`test_calc.py`"),
+                "HUD must include deterministic directory entries",
+              )
+              assert(
+                rendered.contains("Python source"),
+                "HUD must add cheap deterministic file facts when metadata is absent; got: ${rendered}",
+              )
+            },
+          )
+          return nil
+        },
+      )
+    },
+  )
+}
+
+pipeline test_repo_hud_prefers_stored_metadata_facts(harness: Harness) {
+  with_fixture_project(
+    harness,
+    { ->
+      const root = "codex2-repo-hud-stored"
+      reset_repo_hud_scratch(harness.fs, root)
+      harness.fs.mkdir(root)
+      harness.fs.write_text(path_join(root, "test_calc.py"), "def test_calc():\n    pass\n")
+      harness.project.path_metadata_set(
+        {
+          path: root,
+          namespace: PATH_BLURB_NAMESPACE,
+          options: {kind: "dir"},
+          data: {
+            path: root,
+            kind: "dir",
+            blurb: "Fixture corpus for transcript and Python smoke coverage.",
+            provenance: "repo",
+          },
+        },
+      )
+      const rendered = builder_render_repo_hud(harness, [root], 2, 240)
+      reset_repo_hud_scratch(harness.fs, root)
+      assert(
+        rendered.contains("Fixture corpus"),
+        "HUD directory headers should prefer path blurbs over filename heuristics; got: ${rendered}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_repo_hud_prefers_exact_path_facts(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "sample.py")
+      harness.fs.write_text(path, "def sample():\n    return 1\n")
+      const hash = repo_hud_current_path_hash(harness, path, "file")
+      harness.project.path_metadata_set(
+        {
+          path: repo_hud_normalize_path(path),
+          namespace: repo_hud_path_fact_namespace(),
+          data: stored_path_fact(
+            path,
+            "file",
+            ["calculator smoke fixture with add/subtract examples"],
+            hash,
+          ),
+        },
+      )
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "project", method: "metadata_get", unregistered_ok: true, result: {}},
+          ],
+        },
+        { _ ->
+          const rendered = builder_annotated_directory_inventory(
+            harness,
+            root,
+            8,
+            240,
+            "path_scoped",
+          )
+          assert(
+            rendered.contains("calculator smoke fixture"),
+            "HUD should prefer a fresh exact file fact before deterministic hints; got: ${rendered}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+}
+
+pipeline test_repo_hud_prefers_exact_directory_path_facts(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { temp_root ->
+      const root = path_join(dirname(temp_root), basename(temp_root))
+      const child = path_join(root, "generated")
+      harness.fs.mkdir(child)
+      harness.fs.write_text(path_join(child, "manifest.json"), "{}\n")
+      const hash = repo_hud_current_path_hash(harness, child, "dir")
+      harness.project.path_metadata_set(
+        {
+          path: repo_hud_normalize_path(child),
+          namespace: repo_hud_path_fact_namespace(),
+          data: stored_path_fact(child, "dir", ["generated fixture outputs for HUD checks"], hash),
+          options: {kind: "dir"},
+        },
+      )
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "project", method: "metadata_get", unregistered_ok: true, result: {}},
+          ],
+        },
+        { _ ->
+          const rendered = builder_annotated_directory_inventory(
+            harness,
+            root,
+            8,
+            240,
+            "path_scoped",
+          )
+          assert(
+            rendered.contains("generated fixture outputs"),
+            "HUD should render fresh exact directory facts for folder entries; got: ${rendered}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+}
+
+pipeline test_repo_hud_rejects_stale_path_facts(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "sample.py")
+      harness.fs.write_text(path, "def sample():\n    return 1\n")
+      harness.project.path_metadata_set(
+        {
+          path: repo_hud_normalize_path(path),
+          namespace: repo_hud_path_fact_namespace(),
+          data: stored_path_fact(
+            path,
+            "file",
+            ["stale fact that must not render"],
+            "not-the-live-hash",
+          ),
+        },
+      )
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "project", method: "metadata_get", unregistered_ok: true, result: {}},
+          ],
+        },
+        { _ ->
+          const rendered = builder_annotated_directory_inventory(
+            harness,
+            root,
+            8,
+            240,
+            "path_scoped",
+          )
+          assert(
+            !rendered.contains("stale fact"),
+            "stale path facts must fall back; got: ${rendered}",
+          )
+          assert(
+            rendered.contains("Python source"),
+            "stale path facts should fall back to deterministic hints",
+          )
+          return nil
+        },
+      )
+    },
+  )
+}
+
+pipeline test_repo_hud_deterministic_level_ignores_stored_metadata(harness: Harness) {
+  with_fixture_project(
+    harness,
+    { ->
+      const root = "codex2-repo-hud-deterministic"
+      reset_repo_hud_scratch(harness.fs, root)
+      harness.fs.mkdir(root)
+      harness.fs.write_text(path_join(root, "test_calc.py"), "def test_calc():\n    pass\n")
+      harness.project.path_metadata_set(
+        {
+          path: root,
+          namespace: PATH_BLURB_NAMESPACE,
+          options: {kind: "dir"},
+          data: {
+            path: root,
+            kind: "dir",
+            blurb: "Fixture corpus for transcript and Python smoke coverage.",
+            provenance: "repo",
+          },
+        },
+      )
+      const rendered = builder_render_repo_hud(harness, [root], 8, 240, "deterministic")
+      reset_repo_hud_scratch(harness.fs, root)
+      assert(
+        !rendered.contains("Fixture corpus"),
+        "deterministic HUD should not render stored facts",
+      )
+      assert(rendered.contains("Python source"), "deterministic HUD should keep file hints")
+      return nil
+    },
+  )
+}
+
+pipeline test_repo_hud_missing_path_facts_fall_back(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "sample.py"), "def sample():\n    return 1\n")
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "project", method: "metadata_get", unregistered_ok: true, result: {}},
+          ],
+        },
+        { _ ->
+          const rendered = builder_annotated_directory_inventory(
+            harness,
+            root,
+            8,
+            240,
+            "path_scoped",
+          )
+          assert(
+            rendered.contains("`sample.py`"),
+            "missing path facts must not hide directory entries",
+          )
+          assert(
+            rendered.contains("Python source"),
+            "missing path facts should fall back to deterministic hints",
+          )
+          return nil
+        },
+      )
+    },
+  )
+}
+
+pipeline test_repo_hud_large_directories_stay_bounded(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      let index = 0
+      while index < 24 {
+        harness.fs.write_text(path_join(root, "file_${index}.py"), "value = ${index}\n")
+        index = index + 1
+      }
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "project", method: "metadata_get", unregistered_ok: true, result: {}},
+          ],
+        },
+        { _ ->
+          const rendered = builder_annotated_directory_inventory(
+            harness,
+            root,
+            5,
+            140,
+            "path_scoped",
+          )
+          assert(rendered.contains("..."), "large directory inventory should show truncation")
+          assert(
+            !rendered.contains("file_20.py"),
+            "large directory inventory must respect the entry cap",
+          )
+          assert(len(rendered) <= 145, "large directory inventory must respect the line budget")
+          return nil
+        },
+      )
+    },
+  )
+}
+
+pipeline test_repo_hud_ellipsizes_path_facts(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "sample.py")
+      harness.fs.write_text(path, "def sample():\n    return 1\n")
+      const hash = repo_hud_current_path_hash(harness, path, "file")
+      harness.project.path_metadata_set(
+        {
+          path: repo_hud_normalize_path(path),
+          namespace: repo_hud_path_fact_namespace(),
+          data: stored_path_fact(
+            path,
+            "file",
+            [
+              "very long path scoped fact that names every tiny detail about this fixture and should be shortened before it bloats the HUD",
+            ],
+            hash,
+          ),
+        },
+      )
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "project", method: "metadata_get", unregistered_ok: true, result: {}},
+          ],
+        },
+        { _ ->
+          const rendered = builder_annotated_directory_inventory(
+            harness,
+            root,
+            8,
+            240,
+            "path_scoped",
+          )
+          assert(rendered.contains("very long path scoped fact"), "fresh path fact should render")
+          assert(rendered.contains("..."), "long path facts should be ellipsized; got: ${rendered}")
+          assert(
+            !rendered.contains("before it bloats the HUD"),
+            "full long fact should not leak into HUD",
+          )
+          return nil
+        },
+      )
+    },
+  )
+}
+
+pipeline test_repo_hud_respects_line_budget(harness: Harness) {
+  with_fixture_project(
+    harness,
+    { ->
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "project", method: "metadata_get", unregistered_ok: true, result: {}},
+          ],
+        },
+        { _ ->
+          const rendered = builder_annotated_directory_inventory(harness, fixture_dir(), 20, 70)
+          assert(
+            len(rendered) <= 75,
+            "HUD inventory must keep a bounded line length; got ${len(rendered)}",
+          )
+          assert(
+            rendered.contains("..."),
+            "HUD inventory should indicate truncation when the line budget cuts it",
+          )
+          return nil
+        },
+      )
+    },
+  )
+}
+
+pipeline test_repo_hud_block_renderer_deduplicates_dirs(harness: Harness) {
+  with_fixture_project(
+    harness,
+    { ->
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "project", method: "metadata_get", unregistered_ok: true, result: {}},
+          ],
+        },
+        { _ ->
+          const rendered = builder_render_repo_hud(harness, [fixture_dir(), fixture_dir()], 3, 180)
+          const first = rendered.index_of("`${fixture_dir()}/`")
+          const last = rendered.last_index_of("`${fixture_dir()}/`")
+          assert(first >= 0, "the fixture directory must be rendered before checking deduplication")
+          assert(first == last, "HUD block should dedupe repeated evidence dirs; got: ${rendered}")
+          return nil
+        },
+      )
+    },
+  )
+}
+
+pipeline test_repo_hud_preview_report_distinguishes_sources(harness: Harness) {
+  with_fixture_project(
+    harness,
+    { ->
+      const root = "codex2-repo-hud-preview"
+      reset_repo_hud_scratch(harness.fs, root)
+      const source_dir = path_join(root, "src")
+      harness.fs.mkdir(root)
+      harness.fs.mkdir(source_dir)
+      harness.fs.write_text(path_join(root, "README.md"), "# Fixture\n")
+      const path = path_join(root, "sample.py")
+      harness.fs.write_text(path, "def sample():\n    return 1\n")
+      harness.project.path_metadata_set(
+        {
+          path: source_dir,
+          namespace: PATH_BLURB_NAMESPACE,
+          options: {kind: "dir"},
+          data: {
+            path: source_dir,
+            kind: "dir",
+            blurb: "stored metadata fact from repository",
+            provenance: "repo",
+          },
+        },
+      )
+      const hash = repo_hud_current_path_hash(harness, path, "file")
+      harness.project.path_metadata_set(
+        {
+          path: repo_hud_normalize_path(path),
+          namespace: repo_hud_path_fact_namespace(),
+          data: stored_path_fact(path, "file", ["path fact from stored LLM enrichment"], hash),
+        },
+      )
+      const report = builder_repo_hud_preview_report(harness, [root], 8, 260, "path_scoped")
+      const live_hash = repo_hud_current_path_hash(harness, path, "file")
+      reset_repo_hud_scratch(harness.fs, root)
+      assert(
+        report?.block.contains("path fact from stored LLM enrichment"),
+        "preview must render exact HUD lines; stored ${hash}, live ${live_hash}, got ${json_stringify(report)}",
+      )
+      assert(
+        report?.source_counts?.path_scoped == 1,
+        "preview should count path-scoped LLM facts separately; got ${json_stringify(report?.source_counts)}",
+      )
+      assert(
+        report?.source_counts?.stored_metadata == 1,
+        "preview should count stored metadata facts separately; got ${json_stringify(report?.source_counts)}",
+      )
+      assert(
+        report?.source_counts?.deterministic == 1,
+        "preview should count deterministic hints separately; got ${json_stringify(report?.source_counts)}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_repo_hud_preview_report_off_is_disabled(harness: Harness) {
+  const report = builder_repo_hud_preview_report(harness, [fixture_dir()], 8, 240, "off")
+  assert(!report?.enabled, "off preview should surface disabled state")
+  assert(report?.block == "", "off preview must not render HUD lines")
+  assert(report?.freshness_counts?.disabled == 1, "off preview should explain disabled freshness")
+}

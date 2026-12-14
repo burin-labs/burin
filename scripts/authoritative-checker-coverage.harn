@@ -1,0 +1,128 @@
+import { parse_args } from "std/cli"
+import { ensure_parent_dir } from "std/fs"
+import {
+  authoritative_coverage_cases,
+  authoritative_coverage_check_failures,
+  authoritative_coverage_probe_ids,
+  authoritative_coverage_unknown_requirements,
+  authoritative_coverage_unrequired_skips,
+  render_authoritative_coverage_markdown,
+  render_authoritative_presence_markdown,
+  run_authoritative_coverage_probes,
+  run_authoritative_presence_probes,
+  summarize_authoritative_coverage,
+  summarize_authoritative_presence,
+} from "./lib/authoritative-checker-coverage"
+
+const ARG_SPEC = [
+  {kind: "option", name: "jsonOut", flags: ["--json-out"], default: ""},
+  {kind: "option", name: "summaryOut", flags: ["--summary-out"], default: ""},
+  {kind: "flag", name: "json", flags: ["--json"], default: false},
+  {kind: "flag", name: "runnerReceipt", flags: ["--runner-receipt"], default: false},
+  // A skipped case is a test that reported PASS without running: its toolchain
+  // was absent, so it proved nothing. Reporting that in a step-summary table
+  // nobody reads cannot establish that the cases ran.
+  // `--check --require <probe-ids>` turns the table into a contract over the
+  // toolchains this environment actually provisions. Default is empty (report
+  // only), so local runs without a toolchain stay informational.
+  {kind: "flag", name: "check", flags: ["--check"], default: false},
+  {kind: "option", name: "require", flags: ["--require"], default: ""},
+]
+
+fn write_if_requested(fs: HarnessFs, path: string, body: string) -> nil {
+  const resolved = trim(path)
+  if resolved == "" {
+    return nil
+  }
+  ensure_parent_dir(fs, resolved)
+  fs.write_text(resolved, body)
+  return nil
+}
+
+fn main(harness: Harness) {
+  const parsed = parse_args(argv, ARG_SPEC)
+  if parsed?.runnerReceipt ?? false {
+    if parsed?.check ?? false {
+      harness.stdio.eprintln(
+        "authoritative-checker-coverage: --runner-receipt cannot claim --check",
+      )
+      harness.runtime.exit(2)
+    }
+    const receipt = summarize_authoritative_presence(run_authoritative_presence_probes(harness))
+    const markdown = render_authoritative_presence_markdown(receipt)
+    write_if_requested(
+      harness.fs,
+      to_string(parsed?.jsonOut ?? ""),
+      json_stringify_pretty(receipt) + "\n",
+    )
+    write_if_requested(harness.fs, to_string(parsed?.summaryOut ?? ""), markdown)
+    if parsed?.json ?? false {
+      harness.stdio.println(json_stringify_pretty(receipt))
+    } else {
+      harness.stdio.print(markdown)
+    }
+    return nil
+  }
+  const probes = run_authoritative_coverage_probes(harness)
+  const summary = summarize_authoritative_coverage(authoritative_coverage_cases(), probes)
+  const markdown = render_authoritative_coverage_markdown(summary)
+  write_if_requested(
+    harness.fs,
+    to_string(parsed?.jsonOut ?? ""),
+    json_stringify_pretty(summary) + "\n",
+  )
+  write_if_requested(harness.fs, to_string(parsed?.summaryOut ?? ""), markdown)
+  if parsed?.json ?? false {
+    harness.stdio.println(json_stringify_pretty(summary))
+  } else {
+    harness.stdio.print(markdown)
+  }
+  if !(parsed?.check ?? false) {
+    return nil
+  }
+  const required = to_string(parsed?.require ?? "").split(",").map({ id -> trim(id) }).filter(
+    { id -> id != "" },
+  )
+    .to_list()
+  const unknown = authoritative_coverage_unknown_requirements(summary, required)
+  if len(unknown) > 0 {
+    harness.stdio.eprintln(
+      "authoritative-checker-coverage: --require names probe(s) that do not exist:"
+        + " ${join(unknown, ", ")}. A misspelled id requires NOTHING and the run stays green,"
+        + " so this is fatal rather than ignored. Known probes:"
+        + " ${join(authoritative_coverage_probe_ids(summary), ", ")}.",
+    )
+    // 2, not 1: the gate is MISCONFIGURED, which is a different thing from the
+    // gate finding a vacuous case. A wrapper that branches on the code should
+    // not have to parse prose to tell them apart.
+    harness.runtime.exit(2)
+  }
+  for row in authoritative_coverage_unrequired_skips(summary, required) {
+    harness.stdio.eprintln(
+      "::warning::authoritative-checker-coverage: `${to_string(row?.id ?? "")}` ran 0 of its"
+        + " ${to_int(row?.count ?? 0)} case(s) — probe `${to_string(row?.probe ?? "")}` is not"
+        + " provisioned here, so those cases reported PASS without running:"
+        + " ${to_string(row?.reason ?? "")}",
+    )
+  }
+  const failures = authoritative_coverage_check_failures(summary, required)
+  if len(failures) == 0 {
+    return nil
+  }
+  for row in failures {
+    harness.stdio.eprintln(
+      "authoritative-checker-coverage: `${to_string(row?.id ?? "")}` ran 0 of its"
+        + " ${to_int(row?.count ?? 0)} case(s) — probe `${to_string(row?.probe ?? "")}`"
+        + " unavailable: ${to_string(row?.reason ?? "")}",
+    )
+  }
+  harness.stdio.eprintln(
+    "authoritative-checker-coverage: the case(s) above reported PASS without running, for a"
+      + " reason this environment does not get to shrug off — either a REQUIRED toolchain it is"
+      + " supposed to provision is missing, or a probe never established whether the toolchain"
+      + " is there at all (`UNKNOWN` above: timed out / blocked / failed). Fix the install, raise"
+      + " the probe budget, or drop the case from `authoritative_coverage_cases` — do not leave"
+      + " it silently vacuous.",
+  )
+  harness.runtime.exit(1)
+}

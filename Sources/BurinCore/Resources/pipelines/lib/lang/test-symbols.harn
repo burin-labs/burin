@@ -1,0 +1,155 @@
+import { host_read_pipeline_resource } from "../host/workspace"
+import { parse_json_or_nil } from "../types/coerce"
+
+/** Shared data-owned classification for AST symbols that declare tests. */
+pub fn test_symbol_config_resource_path() -> string {
+  return "data/edit-scope-guard.json"
+}
+
+let _test_symbol_config_cache: dict = {}
+
+let _test_symbol_config_loaded: bool = false
+
+fn test_symbol_config(harness: Harness) -> dict {
+  if _test_symbol_config_loaded {
+    return _test_symbol_config_cache
+  }
+  const raw = host_read_pipeline_resource(
+    pick(harness, ["fs", "env"]),
+    test_symbol_config_resource_path(),
+  )
+  const parsed = parse_json_or_nil(raw) ?? {}
+  _test_symbol_config_cache = if type_of(parsed?.test_symbol) == "dict" {
+    parsed.test_symbol
+  } else {
+    {}
+  }
+  _test_symbol_config_loaded = true
+  return _test_symbol_config_cache
+}
+
+fn configured_strings(value: any) -> list {
+  if type_of(value) == "list" {
+    return value
+  }
+  return []
+}
+
+fn prefix_matches(text: string, prefixes: list, lower: bool = false) -> bool {
+  const candidate = if lower {
+    text.lower()
+  } else {
+    text
+  }
+  for raw in prefixes ?? [] {
+    const prefix = to_string(raw ?? "")
+    const expected = if lower {
+      prefix.lower()
+    } else {
+      prefix
+    }
+    if expected && candidate.starts_with(expected) {
+      return true
+    }
+  }
+  return false
+}
+
+fn exact_matches(text: string, values: list, lower: bool = false) -> bool {
+  const candidate = if lower {
+    text.lower()
+  } else {
+    text
+  }
+  for raw in values ?? [] {
+    const value = to_string(raw ?? "")
+    const expected = if lower {
+      value.lower()
+    } else {
+      value
+    }
+    if expected && candidate == expected {
+      return true
+    }
+  }
+  return false
+}
+
+fn contains_match(text: string, markers: list, lower: bool = false) -> bool {
+  const candidate = if lower {
+    text.lower()
+  } else {
+    text
+  }
+  for raw in markers ?? [] {
+    const marker = to_string(raw ?? "")
+    const expected = if lower {
+      marker.lower()
+    } else {
+      marker
+    }
+    if expected && candidate.contains(expected) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * True when one scanner-produced AST symbol is a test declaration. The source
+ * lines are required for attribute-based frameworks such as Rust and the JVM.
+ */
+pub fn test_symbol_is_test(harness: Harness, symbol: dict, source_lines: list) -> bool {
+  const spec = test_symbol_config(harness)
+  const signature = to_string(symbol?.signature ?? "").trim().lower()
+  const name = to_string(symbol?.name ?? "").trim()
+  const lower_name = name.lower()
+  if prefix_matches(signature, configured_strings(spec?.signature_prefixes), true)
+    || exact_matches(signature, configured_strings(spec?.signature_exact), true) {
+    return true
+  }
+  if prefix_matches(lower_name, configured_strings(spec?.lower_name_prefixes), true) {
+    return true
+  }
+  if prefix_matches(name, configured_strings(spec?.name_prefixes)) {
+    return true
+  }
+  // Some scanners start a symbol at its first attribute; others start at the
+  // declaration. In either case, inspect only the contiguous attribute run.
+  const start_row = to_int(symbol?.start_row) ?? 0
+  let scanned = 0
+  const first_line = to_string(source_lines[start_row] ?? "").trim().lower()
+  const starts_at_attribute = prefix_matches(
+    first_line,
+    configured_strings(spec?.attribute_run_prefixes),
+    true,
+  )
+  let row = if starts_at_attribute {
+    start_row
+  } else {
+    start_row - 1
+  }
+  const direction = if starts_at_attribute {
+    1
+  } else {
+    -1
+  }
+  while row >= 0 && row < len(source_lines) && scanned < 3 {
+    const line = to_string(source_lines[row] ?? "").trim().lower()
+    if line == "" {
+      row = row + direction
+      continue
+    }
+    if contains_match(line, configured_strings(spec?.attribute_contains), true)
+      || prefix_matches(line, configured_strings(spec?.attribute_prefixes), true)
+      || exact_matches(line, configured_strings(spec?.attribute_exact), true) {
+      return true
+    }
+    if !prefix_matches(line, configured_strings(spec?.attribute_run_prefixes), true) {
+      break
+    }
+    scanned = scanned + 1
+    row = row + direction
+  }
+  return false
+}

@@ -1,0 +1,11 @@
+import { model_capability_class } from "../../pipelines/lib/context/agent-context-profile"
+
+pipeline test_capability_facts_resolve_three_ordered_rungs(harness: Harness) {
+  assert_eq(model_capability_class({tier: "small", context_window: 32768}), "constrained")
+  assert_eq(model_capability_class({tier: "mid", context_window: 131072}), "standard")
+  assert_eq(model_capability_class({tier: "frontier", context_window: 131072}), "frontier")
+  assert_eq(model_capability_class({tier: "reasoning", context_window: 131072}), "frontier")
+  assert_eq(model_capability_class({tier: "", context_window: 131072}), "unknown")
+  // The serving window overrides a broad catalog tier.
+  assert_eq(model_capability_class({tier: "frontier", context_window: 8192}), "constrained")
+}

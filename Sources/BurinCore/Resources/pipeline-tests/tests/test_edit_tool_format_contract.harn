@@ -1,0 +1,145 @@
+import { agent_tool_call_paradigm } from "std/agent/preflight"
+import { TEXT_ONLY_EDIT_ACTIONS } from "../../pipelines/lib/host/precise-edit-tools"
+import { base_edit_actions } from "../../pipelines/lib/tools/edit-action-contract"
+import { select_tools, tool_contracts } from "../../pipelines/lib/tools/surface"
+
+fn edit_contract(harness: Harness, format: string) -> dict {
+  for entry in tool_contracts(harness, {tool_format: format}).tools {
+    if entry?.name == "edit" {
+      return entry
+    }
+  }
+  assert(false, "${format} tool_contracts() must expose edit")
+  return {}
+}
+
+pipeline test_native_edit_contract_uses_raw_string_descriptions(harness: Harness, task: any) {
+  const edit_tool = edit_contract(harness, "native")
+  const description = edit_tool?.description ?? ""
+  assert(
+    description.contains("raw native string arguments"),
+    "native edit description should tell models to pass raw string args; got: ${description}",
+  )
+  assert(
+    !description.contains("<<EOF") && !description.contains("heredoc"),
+    "native edit description must not leak text-mode body syntax; got: ${description}",
+  )
+  const params = edit_tool?.parameters ?? {}
+  for param_name in ["content", "body", "new_body", "new_text", "new_string"] {
+    const param_description = params[param_name]?.description ?? ""
+    assert(
+      description.contains("`${param_name}`") && !param_description.contains("raw string value"),
+      "the description's raw-string rule names ${param_name}, stated once: ${param_description}",
+    )
+    assert(
+      !param_description.contains("<<EOF") && !param_description.contains("heredoc"),
+      "native edit parameter ${param_name} must not mention text-mode body syntax; got: ${param_description}",
+    )
+  }
+}
+
+pipeline test_text_edit_contract_keeps_heredoc_descriptions(harness: Harness, task: any) {
+  const edit_tool = edit_contract(harness, "text")
+  const description = edit_tool?.description ?? ""
+  assert(
+    description.contains("<<EOF"),
+    "text edit description should keep the text-mode heredoc exemplar; got: ${description}",
+  )
+  assert(
+    description.contains("delimiters only") && description.contains("never repeat `<<EOF`"),
+    "text edit description should warn that heredoc delimiters are not file content; got: ${description}",
+  )
+  assert(
+    description.contains("field value") && description.contains("raw multiline content"),
+    "text edit description should warn against raw multiline content after a field name; got: ${description}",
+  )
+  const content_description = edit_tool?.parameters?.content?.description ?? ""
+  assert(
+    content_description.contains("<<EOF"),
+    "text edit content parameter should keep heredoc guidance; got: ${content_description}",
+  )
+  assert(
+    content_description.contains("tool-call delimiters only")
+      && content_description.contains("do not include `<<EOF`"),
+    "text edit content parameter should forbid leaking heredoc delimiters into content; got: ${content_description}",
+  )
+  assert(
+    content_description.contains("field value")
+      && content_description.contains("raw multiline content"),
+    "text edit content parameter should warn against raw multiline content after a field name; got: ${content_description}",
+  )
+  assert(
+    content_description.contains("content: <<EOF"),
+    "text edit content parameter should retain the heredoc opener exemplar; got: ${content_description}",
+  )
+}
+
+/**
+ * Harn owns JSON's collision-safe verbatim-body convention. The edit tool and
+ * multiline parameters must project it without leaking `<tool_call>` syntax.
+ * Reverting the format gate makes json fall back to the text heredoc contract.
+ */
+pipeline test_json_edit_contract_uses_fenced_verbatim_body_descriptions(
+  harness: Harness,
+  task: any,
+) {
+  const edit_tool = edit_contract(harness, "json")
+  const description = edit_tool?.description ?? ""
+  const body_hint = agent_tool_call_paradigm(harness.llm, {tool_format: "json"}).body_hint
+  assert(
+    body_hint != "" && body_hint.contains("```tool") && body_hint.contains("<<BODY"),
+    "the owning Harn JSON paradigm must supply nonempty fenced-body guidance",
+  )
+  assert(
+    !description.contains("<tool_call>"),
+    "json edit description must not leak the text-mode `<tool_call>` tag; got: ${description}",
+  )
+  assert(
+    description.contains(body_hint),
+    "json edit description should project Harn's fenced verbatim-body convention; got: ${description}",
+  )
+  for param_name in ["content", "body", "new_body", "new_text", "new_string"] {
+    const param_description = edit_tool?.parameters[param_name]?.description ?? ""
+    assert(
+      param_description.contains(body_hint),
+      "json edit parameter ${param_name} must project Harn's verbatim-body convention; got: ${param_description}",
+    )
+  }
+  // Scalar JSON escaping is valid. Prove the wrong format differs instead of
+  // banning scalar guidance that Harn legitimately supplies beside bodies.
+  const text_tool = edit_contract(harness, "text")
+  assert(
+    !(text_tool?.description ?? "").contains(body_hint),
+    "text mode must not masquerade as the Harn JSON body projection",
+  )
+}
+
+fn profiled_edit(harness: Harness, edit_actions: list) -> dict {
+  const profile = {capability_class: "constrained", edit_actions: edit_actions}
+  for entry in select_tools(harness, ["edit"], {agent_context_profile: profile}).tools {
+    if entry?.name == "edit" {
+      return entry
+    }
+  }
+  assert(false, "a profiled select_tools() must expose edit")
+  return {}
+}
+
+/**
+ * The wrong-action guard is stated once, in the tool description, and travels
+ * with `replace_body`/`replace_symbol`: a profile naming every action offers
+ * them under the slim description, and the compact lane offers neither.
+ */
+pipeline test_edit_wrong_action_guard_follows_the_offered_actions(harness: Harness, task: any) {
+  const slim = profiled_edit(harness, TEXT_ONLY_EDIT_ACTIONS)
+  assert(
+    !(slim?.description ?? "").contains("Wrong-action guard"),
+    "the compact lane offers no guarded action, so it carries no guard: ${slim?.description}",
+  )
+  const every = profiled_edit(harness, base_edit_actions())
+  assert(
+    (every?.parameters?.action?.enum ?? []).contains("replace_body")
+      && (every?.description ?? "").contains("Wrong-action guard"),
+    "a profile offering replace_body must keep the wrong-action guard: ${every?.description}",
+  )
+}

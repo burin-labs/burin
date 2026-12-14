@@ -1,0 +1,19 @@
+[
+  {
+    "default": "off",
+    "evidence": "STATIC ONLY. Direct literal constant at owning module feeds treatment_variant(..., \"off\"); canonical provider-surface assembly consumes the result. No runtime execution observed. Source 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.verbatim_edit_body",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/tools/surface-descriptions.harn",
+        "reader": "VERBATIM_EDIT_BODY_FLAG"
+      }
+    ],
+    "reason": "Actual model context or tool serialization policy; decide at native model/tool owner before removing the treatment.",
+    "verdict": "KEEP-with-expiry"
+  }
+]

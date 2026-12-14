@@ -1,0 +1,544 @@
+// Regression coverage for #2120 — the unified loop never injected
+// AGENTS.md/CLAUDE.md agent instructions while every prompt advertised an
+// empty "Project Rules: 4000 tokens" budget-ladder slot. Only the legacy
+// lane-composer builder consumed `agent_instructions`.
+//
+// These tests pin the fix: `build_bootstrap_context` fills a
+// `project_rules` layer from the same files the legacy builder reads
+// (AGENTS.md / CLAUDE.md / .cursorrules / .burin/rules.md /
+// .cursor/rules/*.mdc), tail-truncated to the advertised Project Rules ceiling
+// with an honest marker.
+//
+// NOTE: assertions live on `with_mocks` RETURN VALUES — mutations of
+// outer `var`s from inside the mock closure do not propagate back out.
+import { estimate_text_tokens } from "std/llm/budget"
+import { with_scenario, with_temp_dir } from "std/testing"
+import {
+  active_skill_cards_block_for,
+  build_agent_instructions_block,
+  build_agent_instructions_result,
+  build_bootstrap_context,
+  reset_bootstrap_cache,
+} from "../../pipelines/lib/context/bootstrap"
+import { ActiveSkillCardsResult } from "../../pipelines/lib/context/skill-activation"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import {
+  unified_loop_project_mocks,
+  unified_loop_project_turn_preview,
+  write_unified_loop_rust_project,
+} from "./unified_loop_test_helpers"
+
+/** Extract the rendered `<project_rules>` section from a system prompt. */
+fn project_rules_block(system_prompt: string) -> string {
+  const start_split = split(system_prompt ?? "", "<project_rules>")
+  if len(start_split) < 2 {
+    return ""
+  }
+  const end_split = split(start_split[1] ?? "", "</project_rules>")
+  return end_split[0] ?? ""
+}
+
+/** Render the first-turn system prompt for a fixture project root. */
+fn first_system_prompt_for_root(harness: Harness, root: string) -> string {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  reset_bootstrap_cache("")
+  const system_prompt = to_string(
+    with_scenario(
+      harness,
+      {capabilities: unified_loop_project_mocks(root), llm: []},
+      { _ -> unified_loop_project_turn_preview(harness, "hello", "agent")?.system ?? "" },
+    ),
+  )
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return system_prompt
+}
+
+/** Build the agent-instructions block for a fixture root under mocks. */
+fn instructions_block_for_root(harness: Harness, root: string, budget_tokens: int) -> string {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  const block = to_string(
+    with_scenario(
+      harness,
+      {capabilities: unified_loop_project_mocks(root), llm: []},
+      { _ ->
+        if budget_tokens > 0 {
+          build_agent_instructions_block(harness, budget_tokens)
+        } else {
+          build_agent_instructions_block(harness)
+        }
+      },
+    ),
+  )
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return block
+}
+
+pipeline test_bootstrap_injects_agents_md_into_project_rules(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_unified_loop_rust_project(harness.fs, root)
+      harness.fs.write_text(
+        path_join(root, "AGENTS.md"),
+        "# Demo agent rules\n\n- The daemon listens on a Unix socket at /tmp/demo.sock.\n- Storage is bbolt; do not add new databases.\n",
+      )
+      const first_system = first_system_prompt_for_root(harness, root)
+      const rules = project_rules_block(first_system)
+      assert(
+        first_system.contains("<project_rules>"),
+        "unified-loop system prompt should carry the project_rules section",
+      )
+      assert(
+        rules.contains("# AGENTS.md"),
+        "project rules should name the source file; got: ${rules}",
+      )
+      assert(
+        rules.contains("Unix socket at /tmp/demo.sock"),
+        "AGENTS.md body must reach the system prompt; got: ${rules}",
+      )
+      assert(
+        !rules.contains("(no project rules files found)"),
+        "placeholder must not render when AGENTS.md exists",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_bootstrap_joins_multiple_rule_files(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_unified_loop_rust_project(harness.fs, root)
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Agents-rule: prefer table tests.\n")
+      harness.fs.write_text(
+        path_join(root, "CLAUDE.md"),
+        "Claude-rule: never touch vendored code.\n",
+      )
+      const rules = project_rules_block(first_system_prompt_for_root(harness, root))
+      assert(rules.contains("Agents-rule: prefer table tests."), "AGENTS.md content should render")
+      assert(
+        rules.contains("Claude-rule: never touch vendored code."),
+        "CLAUDE.md content should render alongside AGENTS.md",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_bootstrap_renders_placeholder_without_rule_files(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_unified_loop_rust_project(harness.fs, root)
+      const rules = project_rules_block(first_system_prompt_for_root(harness, root))
+      assert(
+        rules.contains("(no project rules files found)"),
+        "projects without rule files should render the explicit placeholder; got: ${rules}",
+      )
+      return nil
+    },
+  )
+}
+
+/** Count the instruction files the walk found for a fixture root, under mocks. */
+fn instructions_source_count_for_root(harness: Harness, root: string) -> int {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  const count = to_int(
+    with_scenario(
+      harness,
+      {capabilities: unified_loop_project_mocks(root), llm: []},
+      { _ -> build_agent_instructions_result(harness).source_count },
+    ),
+  )
+    ?? -1
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return count
+}
+
+/**
+ * The eval census cannot tell "the workspace has no rule files" from "the walk
+ * found rule files and the render dropped them" out of an empty block alone --
+ * it read every rules-less fixture as `INERT_BUG context_assembly.project_rules`
+ * on runs that were healthy. The producer answers the question, so the count
+ * must be a real measurement and not a constant.
+ *
+ * Falsifier: hard-code `source_count: 0` and the second assertion fails; hard-code
+ * a positive value and the first does.
+ */
+pipeline test_agent_instructions_result_counts_the_files_the_walk_found(harness: Harness) {
+  const empty = with_temp_dir(
+    harness.fs,
+    { root ->
+      write_unified_loop_rust_project(harness.fs, root)
+      return instructions_source_count_for_root(harness, root)
+    },
+  )
+  assert(
+    empty == 0,
+    "a project with no rule files must report zero sources; got ${to_string(empty)}",
+  )
+  const populated = with_temp_dir(
+    harness.fs,
+    { root ->
+      write_unified_loop_rust_project(harness.fs, root)
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Agents-rule: prefer table tests.\n")
+      return instructions_source_count_for_root(harness, root)
+    },
+  )
+  assert(
+    populated > 0,
+    "a project WITH a rule file must report a positive source count; got ${to_string(populated)}",
+  )
+}
+
+pipeline test_agent_instructions_block_truncates_with_honest_marker(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      let body = "# Big rules\n"
+      let i = 0
+      while i < 400 {
+        body = "${body}- rule line ${i}: keep the build green and the diffs scoped.\n"
+        i = i + 1
+      }
+      harness.fs.write_text(path_join(root, "CLAUDE.md"), body)
+      const block = instructions_block_for_root(harness, root, 200)
+      assert(
+        block.contains("<truncated:"),
+        "over-budget rules must carry the truncation trailer; got tail: ${block[len(block) - 200:len(block)]}",
+      )
+      assert(
+        block.contains("full text: look "),
+        "the trailer must name the retrieval action, not just the omission — a note without one leaves the model unable to recover the cut rules",
+      )
+      assert(
+        (block.contains("AGENTS.md") || block.contains("CLAUDE.md"))
+          && block.contains("full text: look "),
+        "the trailer must name the REAL discovered rules file AND the retrieval action; the old generic filename list (with a `.cursor/rules/*.mdc` glob) pointed at nothing the model could open. Got tail: ${block[len(block) - 300:len(block)]}",
+      )
+      assert(
+        estimate_text_tokens(block) <= 260,
+        "truncated block must stay near the budget (200 + marker); got ${estimate_text_tokens(block)} tokens",
+      )
+      assert(block.contains("- rule line 0:"), "truncation must keep the head of the rules")
+      assert(!block.contains("- rule line 399:"), "truncation must actually drop the tail")
+      return nil
+    },
+  )
+}
+
+pipeline test_agent_instructions_block_passes_small_files_untouched(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Short and sweet.\n")
+      const block = instructions_block_for_root(harness, root, 0)
+      assert(block.contains("Short and sweet."), "small rules should pass through unmodified")
+      assert(!block.contains("[truncated:"), "small rules must not carry a truncation marker")
+      return nil
+    },
+  )
+}
+
+/**
+ * The `project_rules` value `build_bootstrap_context` returns for `session_id`.
+ * `include_learned_context: false` skips the session-store-backed learned blocks
+ * (memories/hypotheses/user_profile) that are not mocked here; `project_rules` is
+ * built unconditionally, so the session-stable cache is still exercised.
+ */
+fn bootstrap_project_rules(
+  harness: Harness,
+  root: string,
+  session_id: string,
+  pipeline_input_extra: dict = {},
+) -> string {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return to_string(
+    with_scenario(
+      harness,
+      {capabilities: unified_loop_project_mocks(root, pipeline_input_extra), llm: []},
+      { _ ->
+        to_string(
+          build_bootstrap_context(
+            harness,
+            session_id,
+            nil,
+            "hello",
+            {include_learned_context: false},
+          )?.project_rules
+            ?? "",
+        )
+      },
+    ),
+  )
+}
+
+/**
+ * The count has to survive into the dict `emit_context_assembly_decisions` reads,
+ * not just out of the builder. Without it the receipt cannot say `source_available`
+ * and the census keeps reporting a rules-less workspace as a dropped block.
+ *
+ * Falsifier: drop `project_rules_source_count` from `session_stable_blocks` and
+ * both assertions read nil.
+ */
+pipeline test_bootstrap_context_carries_the_project_rules_source_count(harness: Harness) {
+  const empty = with_temp_dir(
+    harness.fs,
+    { root ->
+      write_unified_loop_rust_project(harness.fs, root)
+      reset_bootstrap_cache("rules-count-empty")
+      return bootstrap_project_rules_source_count(harness, root, "rules-count-empty")
+    },
+  )
+  assert(
+    empty == 0,
+    "a rules-less assembly must carry a measured zero, not a missing key; got ${to_string(empty)}",
+  )
+  const populated = with_temp_dir(
+    harness.fs,
+    { root ->
+      write_unified_loop_rust_project(harness.fs, root)
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Agents-rule: prefer table tests.\n")
+      reset_bootstrap_cache("rules-count-populated")
+      return bootstrap_project_rules_source_count(harness, root, "rules-count-populated")
+    },
+  )
+  assert(
+    populated > 0,
+    "an assembly WITH rule files must carry a positive count; got ${to_string(populated)}",
+  )
+}
+
+/** The `project_rules_source_count` an assembly carried, or -1 when absent. */
+fn bootstrap_project_rules_source_count(harness: Harness, root: string, session_id: string) -> int {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return to_int(
+    with_scenario(
+      harness,
+      {capabilities: unified_loop_project_mocks(root), llm: []},
+      { _ ->
+        build_bootstrap_context(harness, session_id, nil, "hello", {include_learned_context: false})
+          ?.project_rules_source_count
+      },
+    ),
+  )
+    ?? -1
+}
+
+/**
+ * The class-kill regression (goal-set delay): the AGENTS.md/CLAUDE.md subtree
+ * walk that fills `project_rules` is goal-independent and must be computed once
+ * per session, not re-walked every turn. `session_stable_blocks` caches it. This
+ * test pins BOTH halves of the staleness contract via a probe (not timing):
+ * within a session the cached rules are served unchanged even after the file
+ * changes, and `reset_bootstrap_cache` invalidates so a later turn re-walks.
+ */
+pipeline test_session_stable_blocks_caches_project_rules_across_turns(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_unified_loop_rust_project(harness.fs, root)
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Rule marker: PROJECT_RULES_ALPHA\n")
+      reset_bootstrap_cache("")
+      // First turn walks the tree and caches the ALPHA rules for session s1.
+      const first = bootstrap_project_rules(harness, root, "s1")
+      assert(
+        first.contains("PROJECT_RULES_ALPHA"),
+        "first turn must read AGENTS.md into project_rules; got: ${first}",
+      )
+      // Change the rules file and drop the host fs cache, so a re-walk WOULD see
+      // BETA. Without a reset the session-stable cache must still serve ALPHA —
+      // proof the per-turn walk was eliminated.
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Rule marker: PROJECT_RULES_BETA\n")
+      host_fs_cache_invalidate_all()
+      const second = bootstrap_project_rules(harness, root, "s1")
+      assert(
+        second.contains("PROJECT_RULES_ALPHA") && !second.contains("PROJECT_RULES_BETA"),
+        "second turn (same session, no reset) must reuse the cached rules, not re-walk; got: ${second}",
+      )
+      // Explicit invalidation forces a re-walk that now picks up BETA.
+      reset_bootstrap_cache("")
+      const third = bootstrap_project_rules(harness, root, "s1")
+      assert(
+        third.contains("PROJECT_RULES_BETA"),
+        "after reset_bootstrap_cache the walk must re-read AGENTS.md; got: ${third}",
+      )
+      reset_bootstrap_cache("")
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      return nil
+    },
+  )
+}
+
+/**
+ * The host-wiring contract (bc#5379 follow-up): a long-lived host (the
+ * interactive TUI / IDE) watches the instruction files and bumps the
+ * `project_config_seq` field of `runtime.pipeline_input` when one changes.
+ * `session_stable_blocks` folds that token into its cache key, so a bump must
+ * invalidate the cache and force a re-walk WITHOUT the blunt
+ * `reset_bootstrap_cache` — that is the whole point of the host wiring. This
+ * pins it: same seq serves the cached rules even after the file changes; a
+ * bumped seq re-walks and picks up the new content.
+ */
+pipeline test_session_stable_blocks_rewalk_on_project_config_seq_bump(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_unified_loop_rust_project(harness.fs, root)
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Rule marker: SEQ_RULES_ALPHA\n")
+      reset_bootstrap_cache("")
+      // Turn 1 at seq=0 walks the tree and caches the ALPHA rules.
+      const first = bootstrap_project_rules(harness, root, "s_seq", {project_config_seq: 0})
+      assert(
+        first.contains("SEQ_RULES_ALPHA"),
+        "first turn must read AGENTS.md into project_rules; got: ${first}",
+      )
+      // The file changes, but the host has NOT bumped the seq yet: the same
+      // token must still serve the cached ALPHA (proof the walk is not re-run
+      // every turn).
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Rule marker: SEQ_RULES_BETA\n")
+      const second = bootstrap_project_rules(harness, root, "s_seq", {project_config_seq: 0})
+      assert(
+        second.contains("SEQ_RULES_ALPHA") && !second.contains("SEQ_RULES_BETA"),
+        "same project_config_seq must reuse the cached rules, not re-walk; got: ${second}",
+      )
+      // The watcher fires and the host bumps the seq (0 -> 1). With no
+      // `reset_bootstrap_cache`, the changed token alone must invalidate the
+      // cache so the next turn re-walks and now sees BETA.
+      const third = bootstrap_project_rules(harness, root, "s_seq", {project_config_seq: 1})
+      assert(
+        third.contains("SEQ_RULES_BETA"),
+        "a bumped project_config_seq must re-walk AGENTS.md without a full reset; got: ${third}",
+      )
+      reset_bootstrap_cache("")
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      return nil
+    },
+  )
+}
+
+/**
+ * The same question for active-skill cards, which had no answer at all.
+ *
+ * The card block renders "" two ways that are not defects: the ablation tier
+ * excluded enrichment, so the mechanism never looked at the registry, and the
+ * registry offered this project no candidate. It renders "" one way that is a
+ * defect: candidates were found and their cards were dropped. The string is
+ * byte-identical in all three and the receipt carried nothing else, so the
+ * liveness census could only read the third. The producer now states both
+ * facts beside the text.
+ *
+ * `BURIN_CTX_MODE` is process env, which nothing in this harness can set, so
+ * the tier arm is proven against the pure policy rather than a live assembly.
+ * The wiring test below proves the same fields reach the dict
+ * `emit_context_assembly_decisions` reads.
+ *
+ * Falsifier: return `enabled: true` for an ablated tier and the first case
+ * reports an armed mechanism that rendered nothing, which is the false red.
+ */
+pipeline test_active_skill_eligibility_separates_its_three_empty_blocks(harness: Harness) {
+  const ablated = active_skill_cards_block_for(
+    false,
+    ActiveSkillCardsResult {rendered: "", candidate_count: 0},
+  )
+  assert(
+    !ablated.enabled && !ablated.source_available,
+    "a tier that excluded enrichment never looked at the registry, so it cannot have dropped a card",
+  )
+  const no_candidate = active_skill_cards_block_for(
+    true,
+    ActiveSkillCardsResult {rendered: "", candidate_count: 0},
+  )
+  assert(
+    no_candidate.enabled && !no_candidate.source_available,
+    "a project the registry offers no skill for is measured, not a dropped block",
+  )
+  // The negative control. Without it the two cases above could be satisfied by
+  // reporting every empty block as ineligible, which retires the finding
+  // instead of sharpening it.
+  const dropped = active_skill_cards_block_for(
+    true,
+    ActiveSkillCardsResult {rendered: "", candidate_count: 3},
+  )
+  assert(
+    dropped.enabled && dropped.source_available,
+    "candidates were found and nothing rendered: that must stay loud",
+  )
+  assert(harness.fs != nil, "the pipeline signature keeps its harness")
+}
+
+/**
+ * The two fields have to survive into the dict
+ * `emit_context_assembly_decisions` reads, not just out of the builder.
+ *
+ * This is also the non-null read for the pair: an ordinary assembly must
+ * answer `true`/`true`, so a run of this file that measured nothing cannot
+ * pass. Measured on a bare temp directory, the card block is 363 characters,
+ * which is why the no-candidate arm above is a contract rather than a case
+ * this fixture can reach.
+ *
+ * Falsifier: drop either key from `build_turn_blocks` and this reads "absent".
+ */
+pipeline test_bootstrap_context_carries_active_skill_eligibility(harness: Harness) {
+  const carried = with_temp_dir(
+    harness.fs,
+    { root ->
+      write_unified_loop_rust_project(harness.fs, root)
+      reset_bootstrap_cache("active-skills-carried")
+      return bootstrap_active_skill_eligibility(harness, root, "active-skills-carried")
+    },
+  )
+  assert(
+    carried == "enabled=true source=true",
+    "an ordinary assembly must carry both eligibility facts, not a missing key; got ${carried}",
+  )
+}
+
+/**
+ * The eligibility an assembly carried, as a string so an absent key is
+ * distinguishable from a measured false.
+ */
+fn bootstrap_active_skill_eligibility(
+  harness: Harness,
+  root: string,
+  session_id: string,
+) -> string {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return to_string(
+    with_scenario(
+      harness,
+      {capabilities: unified_loop_project_mocks(root), llm: []},
+      { _ ->
+        const context = build_bootstrap_context(
+          harness,
+          session_id,
+          nil,
+          "hello",
+          {include_learned_context: false},
+        )
+        const enabled = context?.active_skills_enabled
+        const source = context?.active_skills_source_available
+        if type_of(enabled) != "bool" || type_of(source) != "bool" {
+          return "absent"
+        }
+        return "enabled=${enabled ? "true" : "false"} source=${source ? "true" : "false"}"
+      },
+    ),
+  )
+}

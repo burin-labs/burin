@@ -1,0 +1,17 @@
+// Report the guidance admitted by the prompt's own policy. Delivery budgets
+// and focus paths still decide which of these sources reach a turn.
+import { admitted_agent_instruction_result } from "../lib/host/agent-instructions"
+
+pipeline default(harness: Harness) {
+  const result = try {
+    const guidance = admitted_agent_instruction_result(harness)
+    {
+      ok: true,
+      sources: guidance.blocks.map({ block -> {path: to_string(block.path), depth: block.depth} }),
+      dependencies: guidance.dependencies,
+    }
+  } catch {
+    {ok: false, sources: []}
+  }
+  harness.stdio.println("BURIN_WORKSPACE_GUIDANCE_RESULT:${json_stringify(result)}")
+}

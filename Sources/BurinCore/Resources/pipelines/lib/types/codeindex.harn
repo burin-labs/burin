@@ -1,0 +1,299 @@
+pub import "./precise-edit-proof"
+
+/** Exact rebuild receipt emitted by the code-index hostlib. */
+pub struct CodeIndexRebuildStats {
+  files_indexed: int
+  files_skipped: int
+  elapsed_ms: int
+}
+
+/** One exact-word posting in the code-index inverted index. */
+pub struct CodeIndexWordHit {
+  file_id: int
+  line: int
+}
+
+/** One symbol outline row for a code-indexed file. */
+pub struct CodeIndexOutlineSymbol {
+  name: string
+  kind: string
+  access_level: string?
+  start_line: int
+  end_line: int
+  signature: string
+}
+
+/** Closed operation vocabulary in the durable code-index change log. */
+pub type CodeIndexChangeOperation = "snapshot" \
+  | "write" \
+  | "replace_range" \
+  | "insert_after" \
+  | "delete_range" \
+  | "patch" \
+  | "delete"
+
+/** One durable change event, ordered by its monotonic sequence number. */
+pub struct CodeIndexChange {
+  path: string
+  seq: int
+  agent_id: int
+  op: CodeIndexChangeOperation
+  hash: string
+  size: int
+  timestamp_ms: int
+}
+
+/** A bounded, 1-based line-range read from the code index. */
+pub struct CodeIndexReadRange {
+  content: string
+  start: int?
+  end: int?
+}
+
+/** Result of attempting to acquire a code-index edit lock. */
+pub struct CodeIndexLockAttempt {
+  locked: bool
+  holder: int?
+}
+
+/** Scalar values allowed in intentionally arbitrary Cypher projection rows. */
+pub type CodeIndexCypherValue = string | int | bool | nil
+
+/** A Cypher row is keyed by caller-selected `RETURN ... AS alias` projections. */
+pub type CodeIndexCypherRow = dict<string, CodeIndexCypherValue>
+
+/** Bounded Cypher response over the typed symbol graph. */
+pub struct CodeIndexCypherResult {
+  rows: list<CodeIndexCypherRow>
+  overlay: string?
+}
+
+/** One personalized code-index repo-map entry. */
+pub struct CodeIndexRepoMapEntry {
+  path: string
+  line: int
+  kind: string
+  name: string
+  signature: string
+  score: float
+  reasons: list<string>
+}
+
+/** Prompt-ready structural repo map produced by hostlib ranking. */
+pub struct CodeIndexRepoMap {
+  rendered: string
+  entries: list<CodeIndexRepoMapEntry>
+  truncated: bool
+  overlay: string?
+}
+
+/** One graph-backed source location. */
+pub struct CodeIndexSourceLocation {
+  path: string
+  line: int
+}
+
+/** One graph-backed definition location with its semantic kind. */
+pub struct CodeIndexSymbolDefinition {
+  path: string
+  line: int
+  kind: string
+  /** Known owner or enclosing container plus the name; bare when neither is recorded. */
+  qualified_name: string
+}
+
+/** Complete graph reference evidence for one queried symbol. */
+pub struct CodeIndexReferences {
+  name: string
+  call_sites: list<CodeIndexSourceLocation>
+  referencing_files: list<string>
+  definitions: list<CodeIndexSymbolDefinition>
+}
+
+/** One file rewritten by a graph-backed rename. */
+pub struct CodeIndexRenameTouchedFile {
+  path: string
+  language: string?
+  before_sha256: string?
+  after_sha256: string?
+  edits: list<CodeIndexRenameEdit>
+}
+
+/** One identifier span rewritten by a graph-backed rename. */
+pub struct CodeIndexRenameEdit {
+  start_byte: int
+  end_byte: int
+  start_row: int?
+  start_col: int?
+  end_row: int?
+  end_col: int?
+  before: string
+  after: string
+}
+
+/** One scope-shadow conflict that blocked a graph-backed rename. */
+pub struct CodeIndexRenameConflict {
+  path: string
+  row: int?
+  col: int?
+  shadow: string
+}
+
+/** One candidate used to disambiguate a graph-backed rename seed. */
+pub struct CodeIndexRenameCandidate {
+  path: string
+  line: int
+  kind: string
+}
+
+/** One persisted-write failure from an otherwise valid graph-backed rename. */
+pub struct CodeIndexRenameWriteFailure {
+  path: string
+  reason: string
+}
+
+/** Closed rename result vocabulary, including this adapter's explicit backend-error fallback. */
+pub type CodeIndexRenameExpectedResultTag = "applied" \
+  | "conflict" \
+  | "no_match" \
+  | "ambiguous_symbol" \
+  | "invalid_identifier"
+
+/** Rename-only refusals and cancellation before a persisted edit. */
+pub type CodeIndexRenameNoWriteRefusalTag = "declined" \
+  | "scope_exceeded" \
+  | "backend_unavailable" \
+  | "refused" \
+  | "cancelled"
+
+/**
+ * Refusal results the code-index refactors add on top of the rename envelope's
+ * tags. `CODE_INDEX_REFACTOR_REFUSAL_TAGS` says which operation may return which.
+ */
+pub type CodeIndexRefactorRefusalTag = "destination_conflict" \
+  | "unsupported_region" \
+  | "visibility_required" \
+  | "import_cycle" \
+  | "control_flow_escapes" \
+  | "signature_mismatch" \
+  | "types_required" \
+  | "name_conflict" \
+  | "parameter_in_use" \
+  | "value_reference" \
+  | "unsupported_call_site" \
+  | "overrides_present"
+
+pub const CODE_INDEX_REFACTOR_REFUSAL_TAGS: dict<string, list<string>> = {
+  move_symbol: ["destination_conflict", "visibility_required", "import_cycle"],
+  extract_function: [
+    "control_flow_escapes",
+    "signature_mismatch",
+    "types_required",
+    "name_conflict",
+    "unsupported_region",
+  ],
+  change_signature: [
+    "parameter_in_use",
+    "value_reference",
+    "unsupported_call_site",
+    "overrides_present",
+  ],
+}
+
+pub type CodeIndexRenameResultTag = CodeIndexRenameExpectedResultTag \
+  | CodeIndexRenameNoWriteRefusalTag \
+  | "unsupported_language" \
+  | "syntax_error" \
+  | "error" \
+  | CodeIndexRefactorRefusalTag
+
+/** The seed symbol descriptor echoed by the rename hostlib. */
+pub struct CodeIndexRenameSymbol {
+  name: string
+  new_name: string
+  path: string?
+  line: int?
+  kind: string?
+}
+
+/**
+ * The normalized response envelope of every code-index edit: `rename_symbol` and
+ * the refactors `move_symbol`, `extract_function`, and `change_signature`, which
+ * Harn returns in the same shape plus their own refusal tags.
+ */
+pub struct CodeIndexRenameResult {
+  result: CodeIndexRenameResultTag
+  applied: bool
+  dry_run: bool
+  scope: string
+  symbol: CodeIndexRenameSymbol
+  touched_files: list<CodeIndexRenameTouchedFile>
+  conflicts: list<CodeIndexRenameConflict>
+  warnings: list<string>
+  ambiguous_candidates: list<CodeIndexRenameCandidate>
+  failed_paths_with_reasons: list<CodeIndexRenameWriteFailure>
+  match_count: int
+  details: string
+  fallback_suggestion: string?
+  /** Why Harn's language-server rename did not answer, when it fell back to the syntax tree. */
+  language_server_fallback: string?
+  /**
+   * The server started but fell back before it answered; Harn keeps it warming for the next call.
+   */
+  language_server_warming: bool
+  proof?: PreciseEditProof?
+}
+
+/** One location a refactor reports: a blocking site, a rewritten call, or a kept comment. */
+pub struct CodeIndexRefactorSite {
+  path: string
+  line: int
+  kind: string
+  reason: string
+  text: string
+}
+
+/** One parameter of the declaration before a signature change. */
+pub struct CodeIndexRefactorParameter {
+  name: string
+  text: string
+}
+
+/**
+ * The fields a refactor adds beside the shared edit envelope. An absent field
+ * reads as empty; `CODE_INDEX_REFACTOR_REQUIRED_FIELDS` names the ones each
+ * operation always emits, so their absence is a malformed response.
+ */
+pub struct CodeIndexRefactorFields {
+  sites: list<CodeIndexRefactorSite>
+  call_sites_updated: int
+  occurrences_replaced: int
+  comments_left_behind: list<CodeIndexRefactorSite>
+  inputs: list<string>
+  outputs: list<string>
+  helper: string
+  call: string
+  parameters_before: list<CodeIndexRefactorParameter>
+  parameters_after: list<string>
+}
+
+pub const CODE_INDEX_REFACTOR_REQUIRED_FIELDS: dict<string, list<string>> = {
+  move_symbol: [],
+  extract_function: [
+    "sites",
+    "call_sites_updated",
+    "occurrences_replaced",
+    "comments_left_behind",
+    "inputs",
+    "outputs",
+    "helper",
+    "call",
+  ],
+  change_signature: ["sites", "call_sites_updated", "parameters_before", "parameters_after"],
+}
+
+/** A refactor's validated response: the shared envelope plus its own fields. */
+pub struct CodeIndexRefactorResult {
+  envelope: CodeIndexRenameResult
+  fields: CodeIndexRefactorFields
+}

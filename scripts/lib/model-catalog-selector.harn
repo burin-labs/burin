@@ -1,0 +1,166 @@
+/**
+ * Which route a selector names, read from the generated projection.
+ *
+ * Split out of `model-catalog.harn` (at its length cap) as one coherent unit:
+ * the projection reader, the structural arms for undeclared selectors, and the
+ * single resolver every eval caller uses.
+ *
+ * The grammar itself is not implemented here. `resolve_from_catalog` in
+ * `crates/burin-tui/util/src/model_catalog_selector.rs` owns it and authors
+ * `selector-routes.generated.json` from it, so this file looks answers up
+ * rather than deciding them. `scripts/tests/test_model_catalog_parity_harn.harn`
+ * fails if the two ever disagree.
+ */
+import { repo_provider_catalog_path, repo_selector_routes_path } from "./baseline-model-policy"
+import { read_json_object, read_json_object_or } from "./json-object"
+import { eval_repo_root } from "./repo-root"
+
+/**
+ * Provider the owning resolver uses for a raw local tag the catalog does not
+ * list. Mirrors `DEFAULT_PASSTHROUGH_PROVIDER` in the Rust resolver; the parity
+ * test fails if the two ever disagree.
+ */
+const LOCAL_PASSTHROUGH_PROVIDER = "ollama"
+
+const SELECTOR_ROUTES_SCHEMA = "burin.selector_routes.v1"
+
+fn _default_repo_root(fs: HarnessFs) -> string {
+  return eval_repo_root(fs)
+}
+
+/**
+ * Whether `provider_id` is a provider the catalog lists.
+ *
+ * Read here rather than imported from `model-catalog.harn` so the dependency
+ * runs one way: that module imports this one, never the reverse.
+ */
+fn catalog_has_provider(fs: HarnessFs, provider_id: string, repo_root: string) -> bool {
+  const catalog = read_json_object_or(
+    fs,
+    repo_provider_catalog_path(repo_root),
+    {providers: []},
+    "provider catalog",
+  )
+  for provider in catalog?.providers ?? [] {
+    if to_string(provider?.id ?? "") == provider_id {
+      return true
+    }
+  }
+  return false
+}
+
+/** Load the generated selector projection. */
+fn selector_routes(fs: HarnessFs, repo_root: string) -> dict {
+  const projection = read_json_object(
+    fs,
+    repo_selector_routes_path(repo_root),
+    "selector routes projection",
+  )
+  if projection?.schema != SELECTOR_ROUTES_SCHEMA {
+    throw "selector routes projection has unsupported schema: "
+      + to_string(projection?.schema ?? "<missing>")
+  }
+  if type_of(projection?.routes) != "list" {
+    throw "selector routes projection must contain a routes list"
+  }
+  return projection
+}
+
+/**
+ * The projected route for one declared selector, or nil.
+ *
+ * Exact match only. The projection carries the selector spellings the catalog
+ * declares, each already resolved through the owning resolver's full
+ * precedence, so a hit here is that resolver's answer and needs no further
+ * interpretation.
+ */
+fn projected_route(fs: HarnessFs, selector: string, repo_root: string) {
+  for route in selector_routes(fs, repo_root)?.routes ?? [] {
+    if to_string(route?.selector ?? "") == selector {
+      return route
+    }
+  }
+  return nil
+}
+
+/**
+ * True when `selector` names a catalog provider before its `:` or `/`.
+ *
+ * This is a membership question the catalog answers, not a grammar rule this
+ * file decides.
+ */
+fn provider_qualified(fs: HarnessFs, selector: string, separator: string, repo_root: string) {
+  const at = selector.index_of(separator)
+  if at <= 0 {
+    return nil
+  }
+  const provider = selector[0:at]
+  const rest = selector[at + len(separator):]
+  if rest == "" || !catalog_has_provider(fs, provider, repo_root) {
+    return nil
+  }
+  return {provider: provider, modelId: rest, retired: false, supersededBy: ""}
+}
+
+/**
+ * Resolve a selector to the provider route it names.
+ *
+ * Order mirrors the owning resolver:
+ *
+ * 1. `provider:model` where the leading segment names a catalog provider. This
+ *    arm is verbatim, so it needs no projection row.
+ * 2. A declared selector, looked up in the generated projection. Variant ids,
+ *    aliases, model ids, and their `provider/name` spellings all land here with
+ *    the route the resolver returns.
+ * 3. `provider/model-ref` for a reference the catalog does not declare, carried
+ *    through verbatim.
+ * 4. A raw local tag, passed through to the local provider.
+ *
+ * Retirement is reported, not enforced. The owning resolver refuses a retired
+ * model with a typed error its callers surface; here a `nil` means "no such
+ * route", and several callers read that as "unknown, carry on" — a rate budget
+ * that loses its provider, a provider healthcheck that skips itself. Turning a
+ * refusal into one of those is absence reading as success, so the route comes
+ * back with `retired` set and the one caller that must stop a run before spend
+ * — `require_model_credentials` in `run-eval/model-selection.harn` — throws on
+ * it by name.
+ */
+pub fn resolve_catalog_model(
+  fs: HarnessFs,
+  requested: string,
+  repo_root: string = _default_repo_root(fs),
+) {
+  const trimmed = trim(requested ?? "")
+  if trimmed == "" {
+    return nil
+  }
+  const colon = provider_qualified(fs, trimmed, ":", repo_root)
+  if colon != nil {
+    return colon
+  }
+  const route = projected_route(fs, trimmed, repo_root)
+  if route != nil {
+    return {
+      provider: to_string(route.provider),
+      modelId: to_string(route.modelId),
+      retired: to_string(route?.status ?? "") == "retired",
+      supersededBy: to_string(route?.supersededBy ?? ""),
+    }
+  }
+  const slash = provider_qualified(fs, trimmed, "/", repo_root)
+  if slash != nil {
+    return slash
+  }
+  // A raw local tag (`model:tag`) whose leading segment is not a provider. The
+  // owning resolver passes these to the local provider rather than refusing
+  // them, so local Ollama tags keep working.
+  if trimmed.contains(":") {
+    return {
+      provider: LOCAL_PASSTHROUGH_PROVIDER,
+      modelId: trimmed,
+      retired: false,
+      supersededBy: "",
+    }
+  }
+  return nil
+}

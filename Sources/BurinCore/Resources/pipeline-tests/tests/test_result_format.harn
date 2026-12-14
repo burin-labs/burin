@@ -1,0 +1,669 @@
+import { agent_session_finalize, agent_session_init } from "std/agent/state"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { feature_flags_reset_freeze, no_compact_tag } from "../../pipelines/lib/host/feature-flags"
+import { host_get_file_outline } from "../../pipelines/lib/host/metadata"
+import {
+  evaluate_structural_working_set_reminders,
+  record_structural_file_view_for,
+  reset_structural_working_set,
+} from "../../pipelines/lib/runtime/structural-compaction"
+import {
+  actionable_outline_symbols,
+  append_batch_snapshot_to_result,
+  grounding_outline_symbols,
+  kind_group,
+  outline_edit_guidance,
+  outline_symbol_kinds,
+  render_edited_window,
+  render_file_snapshot,
+  render_grounded_file_context,
+  render_numbered_lines,
+  render_outline_snapshot,
+  render_symbol_line,
+  symbol_source_lookup_hint,
+} from "../../pipelines/lib/tools/result-format"
+import { feature_flag_input_mocks, with_pipeline_test_temp_dir } from "./test_fixtures"
+
+/** Counts non-overlapping occurrences of `needle` in `haystack`. */
+fn count_occurrences(haystack: string, needle: string) -> int {
+  guard needle != "" else {
+    return 0
+  }
+  return len(haystack.split(needle)) - 1
+}
+
+/**
+ * Build a short-but-wide file: few lines, but each line is wide enough to push
+ * the total byte count over the 12000-byte inline ceiling. Generated data,
+ * minified JS, and JSON fixtures look like this.
+ */
+fn wide_file(line_count: int, line_width: int) -> string {
+  let lines: list = []
+  let i: int = 0
+  while i < line_count {
+    let line = "L${to_string(i + 1)}_"
+    while len(line) < line_width {
+      line = "${line}x"
+    }
+    lines = lines + [line]
+    i = i + 1
+  }
+  return join(lines, "\n")
+}
+
+/**
+ * RANK 11 regression: a 30-line / ~13500-byte file used to fall through the
+ * AND-gated inline branch into the head+tail preview, where tail_start =
+ * line_count - 40 + 1 = -9 produced negative line numbers, a negative
+ * "(-70 lines omitted)" banner, and duplicated head content. The clamp now
+ * numbers the whole short file instead.
+ */
+pipeline test_grounded_context_short_wide_file_has_no_negative_line_numbers(
+  harness: Harness,
+  task: any,
+) {
+  const content = wide_file(30, 450)
+  assert(len(content) > 12000, "fixture must exceed the 12000-byte inline ceiling")
+  const out = render_grounded_file_context(harness, "min.js", content)
+  assert(out != "", "must render a context block")
+  // Every numbered line begins at column 0, so a line number is preceded by a
+  // newline. A negative number renders as "\n-…"; a literal line 0 as "\n0\t"
+  // (distinct from "10\t"/"20\t"/"30\t", which are preceded by a digit).
+  assert(!out.contains("\n-"), "no negative line number; got:\n${out}")
+  assert(!out.contains("\n0\t"), "no zero line number; got:\n${out}")
+  assert(!out.contains("lines omitted"), "short file must not emit an omitted banner; got:\n${out}")
+  assert(
+    !out.contains("first 60 + last 40"),
+    "short file must not use the head+tail preview; got:\n${out}",
+  )
+  // The whole file is numbered 1..30 — line 1 appears exactly once (no
+  // duplicated tail), and the last real line number 30 is present.
+  assert(out.contains("1\tL1_"), "line 1 numbered once at the top")
+  assert(out.contains("30\tL30_"), "last line numbered 30")
+  assert(
+    count_occurrences(out, "L1_") == 1,
+    "line 1 content must not be duplicated by a tail window",
+  )
+}
+
+/** A tail-window caller that miscomputes a non-positive start must clamp to 1. */
+pipeline test_render_numbered_lines_clamps_non_positive_start(task: any) {
+  const out = render_numbered_lines(["a", "b", "c"], -9)
+  assert(!out.contains("-9\t"), "negative start must clamp; got: ${out}")
+  assert(!out.contains("0\t"), "must not print line 0; got: ${out}")
+  assert(out.starts_with("1\ta"), "first line clamps to 1; got: ${out}")
+}
+
+pipeline test_symbol_source_lookup_hint_uses_real_outline_symbol(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "hint.py")
+      harness.fs.write_text(path, _py_fixture_body())
+      const out = symbol_source_lookup_hint(harness, path)
+      assert(
+        !out.contains("SymbolName"),
+        "hint must not contain the old placeholder attractor; got: ${out}",
+      )
+      assert(
+        out.contains("look({ file:") && out.contains("query: \"Service\"")
+          && out.contains("intent: \"full_text\""),
+        "hint must show a file-derived symbol-source lookup; got: ${out}",
+      )
+      assert(
+        out.contains("another real name from the current outline"),
+        "hint must tell the model to use a real outline name, not repeat the exemplar blindly; got: ${out}",
+      )
+    },
+  )
+}
+
+pipeline test_symbol_source_lookup_hint_without_outline_is_not_copy_pasteable(
+  harness: Harness,
+  task: any,
+) {
+  const out = symbol_source_lookup_hint(harness, "src/no-outline.txt")
+  assert(
+    !out.contains("SymbolName"),
+    "fallback hint must not contain the old placeholder attractor; got: ${out}",
+  )
+  assert(
+    out.contains("query: <actual symbol name from the current outline>"),
+    "fallback hint must leave the query slot non-copy-pasteable; got: ${out}",
+  )
+  assert(
+    out.contains("intent: \"full_text\""),
+    "fallback hint must still name full_text; got: ${out}",
+  )
+}
+
+pipeline test_grounded_context_keeps_plain_file_content(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "hash.txt")
+      const content = "alpha\nbeta\n"
+      harness.fs.write_text(path, content)
+      const out = render_grounded_file_context(harness, path, content)
+      assert(out.contains(content), "the model must see the exact file text")
+      assert(!out.contains("Content hash:"), "the default snapshot has no hash requirement")
+    },
+  )
+}
+
+pipeline test_grounded_context_omits_marker_when_flag_off(harness: Harness, task: any) {
+  // Small inline file => the live-file-view headings are emitted. Default (no
+  // overlay) => OFF => the headings render but carry no marker, and there is no
+  // dangling trailing space where the marker used to be spliced.
+  const out = render_grounded_file_context(harness, "src/foo.py", "def a():\n    return 1\n")
+  assert(
+    out.contains("## Exact current file text"),
+    "the exact-text heading still renders; got:\n${out}",
+  )
+  assert(
+    out.contains("## Current file with 1-based line numbers"),
+    "the numbered-lines heading still renders; got:\n${out}",
+  )
+  assert(
+    !out.contains("[no-compact]"),
+    "with the treatment OFF (default) no heading carries the marker",
+  )
+  assert(
+    !out.contains(" \n```"),
+    "no dangling space where the OFF marker was spliced; got:\n${out}",
+  )
+}
+
+pipeline test_no_compact_pin_flag_drives_result_format_marker(harness: Harness, task: any) {
+  for variant in ["on", "off"] {
+    feature_flags_reset_freeze()
+    with_capability_fixtures(
+      harness.testing,
+      feature_flag_input_mocks({"harness.compaction.no_compact_pin": variant}),
+      { _ ->
+        const out = render_grounded_file_context(harness, "src/example.py", "answer = 42\n")
+        assert(out.contains("answer = 42"), "the real file renderer must execute")
+        assert_eq(out.contains("## Exact current file text [no-compact]"), variant == "on")
+        assert_eq(
+          out.contains("## Current file with 1-based line numbers [no-compact]"),
+          variant == "on",
+        )
+        assert_eq(out.contains("[no-compact]"), variant == "on")
+      },
+    )
+  }
+  feature_flags_reset_freeze()
+}
+
+/**
+ * ─── post-edit re-ground window (`render_edited_window`) ──────────────────
+ * The `{line, end_line}` window may carry two optional refinement keys set by
+ * the line-range dispatcher: `anchor_line` (the pre-extension line an
+ * insert_after anchor resolved to before `extend_anchor_to_block_end` moved
+ * it) and `deleted` (the edit removed the region). These goldens pin the
+ * rendered text so regressions in the window shape are visible.
+ */
+/** GOLDEN: extended-anchor window spans the named header through the insert. */
+pipeline test_render_edited_window_golden_extended_anchor(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "g.py")
+      harness.fs.write_text(
+        path,
+        "def f():\n    a = 1\n    b = 2\n    return a + b\ndef g():\n    return 0\nprint(\"done\")",
+      )
+      const out = render_edited_window(
+        harness,
+        path,
+        {line: 4, end_line: 6, anchor_line: 1, deleted: false},
+        2,
+      )
+      const expected = join(
+        [
+          "## Edited region now reads (lines 4-6, ±2 context; insert landed after the block opened at your anchor (line 1)) ${no_compact_tag(harness.env)}"
+            .trim(),
+          "```",
+          "1\tdef f():",
+          "2\t    a = 1",
+          "3\t    b = 2",
+          "4\t    return a + b",
+          "5\tdef g():",
+          "6\t    return 0",
+          "7\tprint(\"done\")",
+          "```",
+        ],
+        "\n",
+      )
+      assert(out == expected, "golden mismatch:\nGOT:\n${out}\nWANT:\n${expected}")
+    },
+  )
+}
+
+// insert_after anchored on `def f():` (line 1) was extended to the block
+// end (line 4); the 2 inserted lines landed at 5-6.
+/** Without anchor metadata the window keeps its original shape (no widening). */
+pipeline test_render_edited_window_no_anchor_metadata_unchanged(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "p.py")
+      harness.fs.write_text(
+        path,
+        "l1 = 1\nl2 = 2\nl3 = 3\nl4 = 4\nl5 = 5\nl6 = 6\nl7 = 7\nl8 = 8\nl9 = 9",
+      )
+      const out = render_edited_window(harness, path, {line: 6, end_line: 7}, 2)
+      assert(
+        out.contains("## Edited region now reads (lines 6-7, ±2 context)"),
+        "plain window keeps the original label; got:\n${out}",
+      )
+      assert(out.contains("4\tl4 = 4"), "window starts at line - ctx; got:\n${out}")
+      assert(
+        !out.contains("1\tl1 = 1"),
+        "window must not widen without anchor metadata; got:\n${out}",
+      )
+      assert(!out.contains("insert landed after the block"), "no anchor note; got:\n${out}")
+    },
+  )
+}
+
+/** A huge anchored block is elided: header, elision marker, insertion site. */
+pipeline test_render_edited_window_elides_huge_block_between_anchor_and_insert(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "big.py")
+      let lines: list = ["def big():"]
+      let i = 0
+      while i < 60 {
+        lines = lines + ["    v${to_string(i)} = ${to_string(i)}"]
+        i = i + 1
+      }
+      lines = lines + ["def tail():", "    return 1"]
+      harness.fs.write_text(path, join(lines, "\n"))
+      const out = render_edited_window(
+        harness,
+        path,
+        {line: 61, end_line: 63, anchor_line: 1, deleted: false},
+        6,
+      )
+      assert(out.contains("1\tdef big():"), "the named header is shown; got:\n${out}")
+      assert(
+        out.contains("... (lines 2-54 of the anchored block unchanged) ..."),
+        "the unchanged body is elided with an explicit marker; got:\n${out}",
+      )
+      assert(out.contains("55\t"), "the insertion-site window keeps its ±ctx span; got:\n${out}")
+      assert(out.contains("62\tdef tail():"), "the inserted lines are shown; got:\n${out}")
+      assert(!out.contains("30\t"), "the elided body is NOT re-inlined; got:\n${out}")
+    },
+  )
+}
+
+// Anchor `def big():` (line 1) extended to the block end (line 61);
+// the inserted lines landed at 62-63.
+/** GOLDEN: deletion-shaped window — labeled, with context on both sides. */
+pipeline test_render_edited_window_deletion_shape(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "d.py")
+      harness.fs.write_text(path, "a = 1\nb = 2\nf = 6\ng = 7\nh = 8")
+      const out = render_edited_window(
+        harness,
+        path,
+        {line: 3, end_line: 3, anchor_line: 0, deleted: true},
+        2,
+      )
+      const expected = join(
+        [
+          "## Region deleted; surrounding context now reads (around line 3, ±2 context) ${no_compact_tag(harness.env)}"
+            .trim(),
+          "```",
+          "1\ta = 1",
+          "2\tb = 2",
+          "3\tf = 6",
+          "4\tg = 7",
+          "5\th = 8",
+          "```",
+        ],
+        "\n",
+      )
+      assert(out == expected, "golden mismatch:\nGOT:\n${out}\nWANT:\n${expected}")
+      const tail_out = render_edited_window(
+        harness,
+        path,
+        {line: 9, end_line: 9, anchor_line: 0, deleted: true},
+        2,
+      )
+      assert(
+        tail_out.contains("around line 5"),
+        "past-EOF collapse point clamps to the last line; got:\n${tail_out}",
+      )
+      assert(tail_out.contains("5\th = 8"), "context above the clamped focus; got:\n${tail_out}")
+    },
+  )
+}
+
+// Deleting the file tail leaves the collapse point past EOF — the focus
+// clamps into the file so context above still renders.
+/**
+ * ─── Phase 4 DRY consolidations (D6/D7/D8) — byte-identical goldens ─────────
+ * Each test re-encodes the PRE-refactor logic locally and proves the adopted /
+ * extracted / generalized helper produces byte-for-byte identical output, so
+ * the consolidation is behavior-preserving (premortem item 7/24).
+ */
+/**
+ * A real Python fixture whose tree-sitter outline is deterministic across the
+ * bundled grammar (host mocks do NOT intercept the `host_ast_symbols` builtin,
+ * so the golden uses a real grammar and compares both sides against the SAME
+ * live outline — a true byte-identity guard regardless of grammar specifics).
+ */
+fn _py_fixture_body() -> string {
+  return "class Service:\n    def run(self):\n        return 1\n\ndef helper():\n    return 2\n"
+}
+
+/** GOLDEN D7: kind_group reproduces the legacy type/callable/value tables. */
+pipeline test_kind_group_golden_matches_legacy_tables(task: any) {
+  // Re-encode the legacy kind_group body byte-for-byte.
+  const legacy = { k ->
+    if k == "class" || k == "struct" || k == "enum" || k == "protocol" || k == "interface"
+      || k
+        == "type"
+      || k == "typealias" {
+      "type"
+    } else if k == "function" || k == "method" {
+      "callable"
+    } else {
+      "value"
+    }
+  }
+  for k in [
+    "class",
+    "struct",
+    "enum",
+    "protocol",
+    "interface",
+    "type",
+    "typealias",
+    "function",
+    "method",
+    "property",
+    "variable",
+    "constant",
+    "module",
+    "",
+  ] {
+    assert(
+      kind_group(k) == legacy(k),
+      "kind_group(${k}) drifted from legacy table; got ${kind_group(k)}",
+    )
+  }
+}
+
+/** GOLDEN D6: actionable_outline_symbols(path,kinds) folds the filter loops. */
+pipeline test_actionable_outline_symbols_kinds_golden(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "m.py")
+      harness.fs.write_text(path, _py_fixture_body())
+      assert(len(host_get_file_outline(harness, path)) > 0, "fixture must yield a real outline")
+      let legacy_actionable: list = []
+      for sym in host_get_file_outline(harness, path) ?? [] {
+        const kind = (sym.kind ?? "").lower()
+        if kind == "function" || kind == "method" {
+          legacy_actionable = legacy_actionable + [sym]
+        }
+      }
+      assert(
+        actionable_outline_symbols(harness, path) == legacy_actionable,
+        "default (no kinds) must equal the legacy function/method filter",
+      )
+      const kept_kinds = [
+        "function",
+        "method",
+        "enum",
+        "struct",
+        "class",
+        "trait",
+        "interface",
+        "type",
+        "union",
+      ]
+      let legacy_grounding: list = []
+      for sym in host_get_file_outline(harness, path) ?? [] {
+        if contains(kept_kinds, (sym.kind ?? "").lower()) {
+          legacy_grounding = legacy_grounding + [sym]
+        }
+      }
+      assert(
+        grounding_outline_symbols(harness, path) == legacy_grounding,
+        "grounding_outline_symbols must equal the legacy inline wider-kind filter",
+      )
+      assert(
+        actionable_outline_symbols(harness, path, kept_kinds) == legacy_grounding,
+        "actionable_outline_symbols(path, kinds) must equal the same wider-kind filter",
+      )
+    },
+  )
+}
+
+// Legacy actionable_outline_symbols: function/method only, inline filter.
+// Legacy grounding_outline_symbols: inline wider-kind filter.
+/** GOLDEN D8: render_outline_snapshot is byte-identical after extraction. */
+pipeline test_render_outline_snapshot_golden_after_extraction(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "s.py")
+      harness.fs.write_text(path, _py_fixture_body())
+      const symbols = grounding_outline_symbols(harness, path)
+      assert(len(symbols) > 0, "fixture must yield grounding symbols")
+      let lines = [
+        "## Current file outline: ${path} (line numbers are CURRENT — they shift after every edit, so re-read these before any line-range edit)",
+      ]
+      const shown = if len(symbols) > 14 {
+        symbols[0:14]
+      } else {
+        symbols
+      }
+      for sym in shown {
+        lines = lines
+          + [
+            "- ${sym?.kind ?? ""} `${sym?.name ?? ""}` (line ${sym?.line ?? 0}) — ${sym?.signature ?? ""}",
+          ]
+      }
+      if len(symbols) > 14 {
+        lines = lines + ["- … and ${len(symbols) - 14} more symbols"]
+      }
+      lines = lines
+        + [
+          "Measure twice, cut once: use `replace_body` only for ordinary function/method bodies after the outline confirms the target is callable. For localized whole type/class rewrites or any structural edit rejection, re-read the current file and use `replace_range` over the current numbered span or `exact_patch` copied from current text. For newly-created or broadly syntax-broken files, rewrite the full file with `create` and `overwrite: true`.",
+        ]
+      const legacy = join(lines, "\n")
+      assert(
+        render_outline_snapshot(harness, path) == legacy,
+        "render_outline_snapshot drifted after the render_symbol_line extraction:\nGOT:\n${render_outline_snapshot(harness, path)}\nWANT:\n${legacy}",
+      )
+    },
+  )
+}
+
+pipeline test_outline_symbol_kinds_returns_named_symbol_kinds(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "types.py")
+      harness.fs.write_text(path, "class Calc:\n    def add(self):\n        return 1\n")
+      const calc_kinds = outline_symbol_kinds(harness, path, "Calc")
+      const add_kinds = outline_symbol_kinds(harness, path, "add")
+      assert(
+        calc_kinds.contains("class"),
+        "Calc should be outlined as class; got: ${to_string(calc_kinds)}",
+      )
+      assert(
+        add_kinds.contains("method"),
+        "add should be outlined as method; got: ${to_string(add_kinds)}",
+      )
+      assert(
+        len(outline_symbol_kinds(harness, path, "Missing")) == 0,
+        "missing symbols should return empty kinds",
+      )
+    },
+  )
+}
+
+pipeline test_outline_edit_guidance_warns_for_macro_style_blocks(task: any) {
+  const symbols = [
+    {kind: "function", name: "TEST", line: 3, signature: "TEST(CommandTest, Runs)"},
+    {kind: "function", name: "helper", line: 8, signature: "int helper()"},
+  ]
+  const out = outline_edit_guidance(symbols)
+  assert(out.contains("macro-style blocks"), "macro-style guidance must appear; got: ${out}")
+  assert(
+    out.contains("replace_range") && out.contains("exact_patch"),
+    "guidance must route to line/exact edits; got: ${out}",
+  )
+  assert(
+    out.contains("create") && out.contains("overwrite: true")
+      && out.contains("broadly syntax-broken"),
+    "guidance must route broad broken-file recovery to full-file overwrite; got: ${out}",
+  )
+  assert(
+    !out.contains("prefer `remove_symbol` / `replace_symbol` / `replace_body`"),
+    "macro-style guidance must not push structural body edits; got: ${out}",
+  )
+}
+
+// Re-encode the PRE-extraction render: inline per-symbol bullet line.
+/** GOLDEN D8: render_symbol_line reproduces each migrated site's line shape. */
+pipeline test_render_symbol_line_golden_formats(task: any) {
+  const sym = {kind: "func", name: "run", line: 7, signature: "func run() -> Int"}
+  // outline_bullet — the render_outline_snapshot per-line shape.
+  assert(
+    render_symbol_line(sym, "outline_bullet") == "- func `run` (line 7) — func run() -> Int",
+    "outline_bullet line shape drifted; got: ${render_symbol_line(sym, "outline_bullet")}",
+  )
+  // compact_kind — the directory-outline fallback shape (sig present).
+  assert(
+    render_symbol_line(sym, "compact_kind") == "  func func run() -> Int",
+    "compact_kind (with sig) drifted; got: ${render_symbol_line(sym, "compact_kind")}",
+  )
+  // compact_kind without a signature falls back to the name.
+  const nosig = {kind: "var", name: "count", line: 3, signature: ""}
+  assert(
+    render_symbol_line(nosig, "compact_kind") == "  var count",
+    "compact_kind (no sig) must fall back to the name; got: ${render_symbol_line(nosig, "compact_kind")}",
+  )
+}
+
+pipeline test_whole_file_snapshot_refreshes_structural_file_view(harness: Harness, task: any) {
+  const active = agent_session_init(
+    harness.agent,
+    "refresh whole-file structural view",
+    nil,
+    {session_id: "result-format-whole-file-refresh"},
+  )
+  const session = active.session_id ?? ""
+  reset_structural_working_set(harness.runtime, session)
+  with_pipeline_test_temp_dir(
+    pick(harness, ["fs", "random"]),
+    "result-format-whole-file-refresh",
+    { dir ->
+      const path = path_join(dir, "TaskServiceExtraTest.kt")
+      record_structural_file_view_for(
+        pick(harness, ["agent", "runtime"]),
+        session,
+        path,
+        "## Edited region now reads (line 59, ±6 context)\n```\n59\tstale corrupt window\n```",
+      )
+      harness.fs.write_text(
+        path,
+        join(
+          [
+            "package com.burinexample",
+            "",
+            "class TaskServiceExtraTest {",
+            "    fun ok() = 1",
+            "}",
+            "",
+          ],
+          "\n",
+        ),
+      )
+      const snapshot = render_file_snapshot(harness, path)
+      assert(
+        snapshot.contains("## Post-edit state:"),
+        "whole-file snapshot still renders its compact header",
+      )
+      const effects = evaluate_structural_working_set_reminders(harness, {session: {id: session}})
+      const bodies = json_stringify(effects)
+      assert(
+        bodies.contains("Current file after latest whole-file write"),
+        "whole-file snapshot must replace the durable file-view with current content; got:\n${bodies}",
+      )
+      assert(bodies.contains("fun ok() = 1"), "refreshed file-view must contain current file text")
+      assert(!bodies.contains("stale corrupt window"), "stale range-edit view must not survive")
+    },
+  )
+  agent_session_finalize(harness.agent, session, "done")
+  reset_structural_working_set(harness.runtime, session)
+}
+
+pipeline test_batch_snapshot_records_all_rendered_windows_for_compaction(
+  harness: Harness,
+  task: any,
+) {
+  const session = agent_session_init(
+    harness.agent,
+    "batch structural view",
+    nil,
+    {session_id: "batch-structural-view"},
+  )
+  const sid = session.session_id ?? ""
+  reset_structural_working_set(harness.runtime, sid)
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "f.txt")
+      let lines = []
+      let line = 1
+      while line <= 20 {
+        lines = lines + ["line-${to_string(line)}"]
+        line += 1
+      }
+      harness.fs.write_text(path, join(lines, "\n"))
+      const out = append_batch_snapshot_to_result(
+        harness,
+        "Applied 2 ops",
+        path,
+        [{line: 2, end_line: 2}, {line: 18, end_line: 18}],
+      )
+      assert(
+        out.contains("line-2") && out.contains("line-18"),
+        "direct receipt carries both final windows",
+      )
+      const live = json_stringify(
+        evaluate_structural_working_set_reminders(harness, {session_id: sid}),
+      )
+      assert(
+        !live.contains("line-2") && !live.contains("line-18"),
+        "windows the direct receipt already carries must not be re-served before compaction",
+      )
+      const reminder = json_stringify(
+        evaluate_structural_working_set_reminders(harness, {session_id: sid, event: "PostCompact"}),
+      )
+      assert(
+        reminder.contains("line-2") && reminder.contains("line-18"),
+        "durable structural view must retain every rendered batch window across compaction",
+      )
+    },
+  )
+  agent_session_finalize(harness.agent, sid, "done")
+  reset_structural_working_set(harness.runtime, sid)
+}
+// The edited-window / Post-edit header still render either way — only the
+// outline block is conditional.

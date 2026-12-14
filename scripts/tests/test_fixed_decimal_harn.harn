@@ -1,0 +1,35 @@
+import { fixed_decimal } from "../lib/fixed-decimal"
+
+/**
+ * Scaling by ten before rounding moves 23/20 (stored just below 1.15) up to
+ * 1.2; Node's `toFixed(1)`, which the ported reports printed with, says 1.1.
+ * Exact ties round away from zero, and a negative value keeps its sign even
+ * when it rounds to zero.
+ */
+pipeline test_fixed_decimal_rounds_the_stored_value(harness: Harness) {
+  assert_eq(fixed_decimal(23.0 / 20.0, 1), "1.1")
+  assert_eq(fixed_decimal(2.25, 1), "2.3")
+  assert_eq(fixed_decimal(7.0, 1), "7.0")
+  assert_eq(fixed_decimal(-2.25, 1), "-2.3")
+  assert_eq(fixed_decimal(-0.04, 1), "-0.0")
+  assert_eq(fixed_decimal(12.95, 1), "12.9")
+  assert_eq(fixed_decimal(1.005, 2), "1.00")
+  assert_eq(fixed_decimal(0.125, 2), "0.13")
+  assert_eq(fixed_decimal(1234.5, 2), "1234.50")
+  assert_eq(fixed_decimal(0.07, 2), "0.07")
+  assert_eq(fixed_decimal(2.5, 0), "3")
+}
+
+/**
+ * `to_int` returns nil when the scaled value is past the integer range. The
+ * formatter must name that failure instead of passing nil on to `decimal`.
+ */
+pipeline test_fixed_decimal_names_an_out_of_range_value(harness: Harness) {
+  const message = try {
+    fixed_decimal(to_float("1e19"), 1)
+    "no error"
+  } catch (e) {
+    to_string(e)
+  }
+  assert(message.contains("fixed_decimal: cannot truncate"), message)
+}

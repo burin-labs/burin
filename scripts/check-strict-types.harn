@@ -1,0 +1,77 @@
+import { require_evidence } from "./lib/gate-evidence"
+
+type Diagnostic = {source: string, severity: string, code: string, message: string}
+
+type CheckFile = {path: string, status: string, diagnostics: list<Diagnostic>}
+
+type CheckEnvelope = {schemaVersion: int, ok: bool, data: {files: list<CheckFile>}?, error: unknown}
+
+type CheckFailure = {status: string, exit_code: int?, timed_out: bool, stderr: string}
+
+const GATED_SUBTREES = ["Sources/BurinCore/Resources/pipelines/lib/types"]
+
+const MAX_DIAGNOSTIC_CHARS: int = 4096
+
+/** Decode every diagnostic; malformed, empty, or failed checks cannot pass the ratchet. */
+pub fn strict_type_findings(
+  stdout: string,
+  success: bool,
+  failure: CheckFailure? = nil,
+) -> list<string> {
+  if !success {
+    const detail = if failure == nil {
+      ""
+    } else {
+      const stderr = failure.stderr.slice(0, MAX_DIAGNOSTIC_CHARS)
+      const truncated = if len(failure.stderr) > MAX_DIAGNOSTIC_CHARS {
+        " [truncated]"
+      } else {
+        ""
+      }
+      " (status=${failure.status}, exit=${failure.exit_code}, timed_out=${failure.timed_out}): ${stderr}${truncated}"
+    }
+    throw "check-strict-types: harn check failed${detail}"
+  }
+  const decoded = json_decode(stdout, schema_of(CheckEnvelope))
+  if is_err(decoded) {
+    throw "check-strict-types: harn check returned an invalid report"
+  }
+  const envelope = unwrap(decoded)
+  if envelope.schemaVersion != 1 || !envelope.ok || envelope.data == nil {
+    throw "check-strict-types: harn check failed"
+  }
+  require_evidence(len(envelope.data.files), "check-strict-types", "checked files")
+  let findings: list<string> = []
+  for file in envelope.data.files {
+    if file.status == "error" {
+      findings = findings + [file.path + ": check failed"]
+    }
+    for diagnostic in file.diagnostics {
+      if diagnostic.source == "type" {
+        findings = findings + [file.path + ": [" + diagnostic.code + "] " + diagnostic.message]
+      }
+    }
+  }
+  return findings
+}
+
+fn main(harness: Harness) {
+  const result = harness.process.run(
+    {program: "./scripts/harnw", args: ["check", "--strict-types", "--json"] + GATED_SUBTREES},
+  )
+  const findings = strict_type_findings(
+    result.stdout,
+    result.success,
+    pick(result, ["status", "exit_code", "timed_out", "stderr"]),
+  )
+  for finding in findings {
+    harness.stdio.eprintln(finding)
+  }
+  harness.stdio.println(
+    "Strict types: subtrees=" + to_string(len(GATED_SUBTREES)) + " problems="
+      + to_string(len(findings)),
+  )
+  if len(findings) > 0 {
+    harness.runtime.exit(1)
+  }
+}

@@ -1,0 +1,87 @@
+import { host_file_exists, host_read_text } from "../host/workspace"
+
+/**
+ * lib/context/project-probe.harn — non-throwing, project-root-relative
+ * filesystem probes for context assembly.
+ *
+ * One owner for "does this project have X?". Skill activation and skill-card
+ * rendering both fingerprint a project by existence and glob checks; they used
+ * to carry byte-identical private copies of these helpers, so a fix to one
+ * (a swallowed error, a path-joining rule, a scan-cost change) silently missed
+ * the other.
+ *
+ * Every probe is total: a capability denial, a missing path, or a host error
+ * answers "no" rather than aborting the turn. Context assembly runs before the
+ * first token of a turn and must never fail the run over an unreadable
+ * directory.
+ *
+ * This is also the single place a repository-ignore policy reaches these
+ * scans. `harness.fs.glob` is the hot call here — a first-turn context
+ * assembly issues thousands of them, and in a checkout that nests other
+ * checkouts under a dot-tooling directory the great majority of matches are
+ * paths no scan wanted. Because both callers funnel through `safe_glob`, that
+ * policy is one edit, not a hunt through call sites.
+ */
+pub fn safe_file_exists(harness: Harness, path: string) -> bool {
+  return try {
+    host_file_exists(harness, path)
+  } catch {
+    false
+  }
+}
+
+pub fn safe_read_file(harness: Harness, path: string) -> string {
+  return try {
+    host_read_text(harness, path)
+  } catch {
+    ""
+  }
+}
+
+pub fn safe_glob(fs: HarnessFs, root: string, pattern: string) -> list {
+  return try {
+    fs.glob(pattern, root)
+  } catch {
+    []
+  }
+}
+
+pub fn root_has(harness: Harness, root: string, rel: string) -> bool {
+  return safe_file_exists(harness, path_join(root, rel))
+}
+
+pub fn root_glob_has(fs: HarnessFs, root: string, pattern: string) -> bool {
+  return len(safe_glob(fs, root, pattern)) > 0
+}
+
+pub fn first_line(text: string) -> string {
+  return to_string(split(text ?? "", "\n")[0] ?? "")
+}
+
+/**
+ * Glob results may be absolute or root-relative depending on the host; resolve
+ * against `root` before reading so both shapes work.
+ */
+pub fn root_glob_first_line_contains(
+  harness: Harness,
+  root: string,
+  pattern: string,
+  needle: string,
+) -> bool {
+  const target = (needle ?? "").trim().lower()
+  guard target else {
+    return false
+  }
+  for path in safe_glob(harness.fs, root, pattern) {
+    const file_path = if path_is_absolute(to_string(path ?? "")) {
+      to_string(path ?? "")
+    } else {
+      path_join(root, to_string(path ?? ""))
+    }
+    const line = first_line(safe_read_file(harness, file_path)).lower()
+    if line.contains(target) {
+      return true
+    }
+  }
+  return false
+}

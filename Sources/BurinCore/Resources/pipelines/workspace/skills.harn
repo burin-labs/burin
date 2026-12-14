@@ -1,0 +1,281 @@
+// workspace/skills.harn - explain the project skill activation surface.
+//
+// This is the user-facing provenance pair for the prompt-time activation path:
+// it reuses `skill_activation_report_for_project`, so the report answers
+// "which skill cards would the agent see, and why" without reimplementing
+// project fingerprinting in the TUI or IDE.
+import { skill_activation_report_for_project } from "../lib/context/skill-activation"
+import {
+  finalize_skill_dogfood_report,
+  render_skill_dogfood_markdown,
+  run_skill_dogfood_report,
+  skill_dogfood_report_artifact_paths,
+  write_skill_dogfood_report_artifacts,
+} from "../lib/eval/skill-dogfood/report"
+import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
+import { classify_task_intent, task_intent_skill_ids } from "../lib/runtime/task-intent"
+
+fn input_bool(input: dict, name: string) -> bool {
+  const value = input[name] ?? false
+  if type_of(value) == "bool" {
+    return value
+  }
+  const text = to_string(value).trim().lower()
+  return text == "1" || text == "true" || text == "yes" || text == "on"
+}
+
+fn input_string(input: dict, name: string, fallback: string) -> string {
+  const value = to_string(input[name] ?? fallback).trim()
+  return value ? value : fallback
+}
+
+fn positive_int(value: unknown, fallback: int) -> int {
+  const parsed = to_int(value) ?? fallback
+  return if parsed > 0 {
+    parsed
+  } else {
+    fallback
+  }
+}
+
+fn optional_positive_int(value: unknown) -> int? {
+  const parsed = to_int(value)
+  if parsed != nil && parsed > 0 {
+    return parsed
+  }
+  return nil
+}
+
+fn skill_dogfood_options(input: dict, root: string) -> dict {
+  return {
+    repo_root: input_string(input, "repo_root", root ? root : "."),
+    headless_probe: input_bool(input, "headless_probe"),
+    live_headless: input_bool(input, "live_headless"),
+    headless_binary: input_string(input, "headless_binary", ""),
+    fixture: input_string(input, "fixture", "zsh-worktree-agent-rules"),
+    skill_name: input_string(input, "skill_name", "zsh-scripting"),
+    model: input_string(input, "model", ""),
+    timeout_seconds: positive_int(input?.timeout_seconds, 180),
+    repeat: optional_positive_int(input?.repeat ?? input?.repeat_count ?? input?.trials),
+  }
+}
+
+fn skill_dogfood_artifact_dir(
+  harness: {fs: HarnessFs, random: HarnessRandom},
+  input: dict,
+  root: string,
+) -> string {
+  const requested = input_string(input, "artifact_dir", "")
+  const base = root ? root : harness.fs.cwd()
+  if requested {
+    return if path_is_absolute(requested) {
+      path_normalize(requested)
+    } else {
+      path_normalize(path_join(base, requested))
+    }
+  }
+  return path_normalize(
+    path_join(base, ".burin", "reports", "skill-dogfood", "workspace-" + harness.random.uuid()),
+  )
+}
+
+fn render_dogfood_error(harness: Harness, message: string, output_format: string) -> nil {
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(
+      harness,
+      json_stringify({schema_version: 1, kind: "skill_dogfood_report_error", error: message}),
+    )
+  } else {
+    host_set_result(harness, "Skill dogfood failed: " + message)
+  }
+  return nil
+}
+
+fn first_reason(report: dict, name: string) -> string {
+  const card_reasons = report?.card_reasons ?? {}
+  const card_reason = to_string((card_reasons[name] ?? [])[0] ?? "")
+  if card_reason {
+    return card_reason
+  }
+  const activation_reasons = report?.activation_reasons ?? {}
+  return to_string((activation_reasons[name] ?? [])[0] ?? "")
+}
+
+fn inline_names(values: list) -> string {
+  if len(values ?? []) == 0 {
+    return "-"
+  }
+  return join((values ?? []).map({ value -> "`" + to_string(value) + "`" }), ", ")
+}
+
+fn render_skill_lines(report: dict, names: list) -> list {
+  let lines: list = []
+  for name in names ?? [] {
+    const skill_name = to_string(name ?? "")
+    guard skill_name else {
+      continue
+    }
+    const reason = first_reason(report, skill_name)
+    if reason {
+      lines = lines + ["- `${skill_name}` - ${reason}"]
+    } else {
+      lines = lines + ["- `${skill_name}`"]
+    }
+  }
+  return lines
+}
+
+pub fn skill_activation_summary(report: dict, input: dict, host_entries: unknown) -> dict {
+  const included_total = if type_of(host_entries) == "list" {
+    len(host_entries)
+  } else {
+    len(report?.external_names ?? [])
+  }
+  const local_total = to_int(input?.local_skill_catalog_total) ?? included_total
+  const task_text = to_string(input?.task_text ?? input?.task ?? "").trim()
+  return {
+    schema_version: 1,
+    kind: "skill_activation_explain",
+    project_root: report?.project_root ?? input?.project_root ?? "",
+    task_intent_included: task_text != "",
+    project_skill_catalog_enabled: input?.skills_enabled ?? true,
+    project_skill_catalog_total: local_total,
+    project_skill_catalog_included_total: included_total,
+    rendered_names: report?.rendered_names ?? [],
+    omitted_names: report?.omitted_names ?? [],
+    external_names: report?.external_names ?? [],
+    suppressed_external_names: report?.suppressed_external_names ?? [],
+    missing_registry_names: report?.missing_registry_names ?? [],
+    activation_reasons: report?.activation_reasons ?? {},
+    card_reasons: report?.card_reasons ?? report?.activation_reasons ?? {},
+    suppressed_card_reasons: report?.suppressed_card_reasons ?? {},
+    card_tokens: report?.card_tokens ?? 0,
+    budget_tokens: report?.budget_tokens ?? 0,
+  }
+}
+
+pub fn render_skill_activation_report(report: dict, input: dict, host_entries: unknown) -> string {
+  const summary = skill_activation_summary(report, input, host_entries)
+  const catalog_state = if summary?.project_skill_catalog_enabled {
+    "ON"
+  } else {
+    "OFF"
+  }
+  let lines: list = [
+    "Skill activation",
+    "Project: " + to_string(summary?.project_root ?? ""),
+    "Project/user SKILL.md catalog: "
+      + catalog_state
+      + " ("
+      + to_string(summary?.project_skill_catalog_included_total ?? 0)
+      + " included, "
+      + to_string(summary?.project_skill_catalog_total ?? 0)
+      + " resolved locally)",
+    "Rendered cards: "
+      + to_string(len(summary?.rendered_names ?? []))
+      + " / "
+      + to_string(len(summary?.rendered_names ?? []) + len(summary?.omitted_names ?? []))
+      + " candidate(s), "
+      + to_string(summary?.card_tokens ?? 0)
+      + " token(s) of "
+      + to_string(summary?.budget_tokens ?? 0)
+      + ".",
+    "",
+  ]
+  if summary?.task_intent_included ?? false {
+    lines = lines + ["Task intent: included in activation report.", ""]
+  }
+  if len(summary?.rendered_names ?? []) > 0 {
+    lines = lines + ["Rendered"]
+    lines = lines + render_skill_lines(report, summary?.rendered_names ?? [])
+  } else {
+    lines = lines + ["Rendered", "- No skill cards matched this project."]
+  }
+  if len(summary?.omitted_names ?? []) > 0 {
+    lines = lines + ["", "Omitted for budget", inline_names(summary?.omitted_names ?? [])]
+  }
+  if len(summary?.external_names ?? []) > 0 {
+    lines = lines + ["", "External catalog cards", inline_names(summary?.external_names ?? [])]
+  }
+  if len(summary?.suppressed_external_names ?? []) > 0 {
+    lines = lines + ["", "External catalog skipped by metadata"]
+    lines = lines
+      + render_skill_lines(
+        {card_reasons: summary?.suppressed_card_reasons ?? {}},
+        summary?.suppressed_external_names ?? [],
+      )
+  }
+  if len(summary?.missing_registry_names ?? []) > 0 {
+    lines = lines + ["", "Registry gaps", inline_names(summary?.missing_registry_names ?? [])]
+  }
+  lines = lines
+    + [
+      "",
+      "Use `/skill show <id-or-name>` to inspect a resolved SKILL.md body; full bodies stay lazy until loaded.",
+    ]
+  return join(lines, "\n")
+}
+
+pipeline workspace_skills(harness: Harness, task: any) {
+  const input: dict = host_pipeline_input(harness.env) ?? {}
+  const output_format = to_string(input?.output_format ?? "text").lower()
+  const root = to_string(input?.project_root ?? input?.project_path ?? "").trim()
+  const action = to_string(input?.action ?? "explain").lower()
+  if action == "dogfood" {
+    const options = skill_dogfood_options(input, root ? root : ".")
+    if (options?.live_headless ?? false) && to_string(options?.model ?? "").trim() == "" {
+      render_dogfood_error(
+        harness,
+        "--live-headless requires --model and an acquired eval/headless lane.",
+        output_format,
+      )
+      return
+    }
+    const raw_report = run_skill_dogfood_report(harness, options)
+    const report_artifacts = skill_dogfood_report_artifact_paths(
+      skill_dogfood_artifact_dir(pick(harness, ["fs", "random"]), input, root ? root : "."),
+    )
+    const report = finalize_skill_dogfood_report(raw_report, report_artifacts)
+    write_skill_dogfood_report_artifacts(harness.fs, report, report_artifacts)
+    if output_format == "json" || output_format == "jsonl" {
+      host_set_result(harness, json_stringify(report))
+    } else {
+      host_set_result(harness, render_skill_dogfood_markdown(report))
+    }
+    return
+  }
+  const host_entries = if type_of(input?.skills) == "list" {
+    if input?.skills_enabled ?? true {
+      input.skills
+    } else {
+      []
+    }
+  } else {
+    nil
+  }
+  const fingerprint = try {
+    harness.project.fingerprint(root ? root : ".")
+  } catch {
+    {}
+  }
+  const pipeline_task = try {
+    to_string(task ?? "")
+  } catch {
+    ""
+  }
+  const task_text = to_string(input?.task_text ?? input?.task ?? pipeline_task).trim()
+  const report = skill_activation_report_for_project(
+    harness,
+    root,
+    fingerprint,
+    host_entries,
+    task_intent_skill_ids(classify_task_intent(harness, task_text)),
+  )
+  const summary_input = input + {task_text: task_text}
+  const summary = skill_activation_summary(report, summary_input, host_entries)
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(harness, json_stringify(summary))
+    return
+  }
+  host_set_result(harness, render_skill_activation_report(report, summary_input, host_entries))
+}

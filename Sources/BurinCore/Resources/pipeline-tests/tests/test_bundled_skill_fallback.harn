@@ -1,0 +1,205 @@
+// Regression coverage for #2119 — language skill cards were a dead wire
+// on the ACP-embedded surfaces (Rust TUI / headless engine, macOS IDE).
+//
+// `harn run` / `harn test` bind the ambient startup `skills` registry from
+// the repo harn.toml `[skills]` paths, so the pre-existing card tests
+// (tests/test_unified_loop_skill_cards.harn) passed while production
+// rendered the "(no language or framework skills matched ...)" placeholder
+// in 0/672 recorded system prompts: ACP embeddings never bind the ambient
+// variable, and the host `project.skills` catalog does not include the
+// bundled `pipelines/lib/skills/` language cards.
+//
+// These tests pin the fix: `bundled_skill_registry()` must load every
+// bundled SKILL.md through the `@prompts/` asset root (the same mechanism
+// runtime prompt partials already use on every surface), and the cards
+// must render from that registry alone — no ambient registry required.
+import { with_temp_dir } from "std/testing"
+import {
+  render_active_skill_cards,
+  select_active_skills,
+} from "../../pipelines/lib/context/skill-activation"
+import {
+  bundled_skill_markdown_from_filesystem,
+  bundled_skill_registry,
+  runtime_skill_registry,
+} from "../../pipelines/lib/host/adapter"
+
+const EXPECTED_BUNDLED_SKILLS: list = [
+  "bash-scripting",
+  "c-scripting",
+  "ci-workflows",
+  "code-review",
+  "codebase-etiquette",
+  "dependency-maintenance",
+  "docker-workflows",
+  "environment-secrets",
+  "fish-scripting",
+  "git",
+  "git-worktrees",
+  "github-pr-lifecycle",
+  "go-scripting",
+  "harn-prompt-evolution",
+  "kotlin-scripting",
+  "long-running-commands",
+  "monorepo-workflows",
+  "package-manager-workflows",
+  "php-scripting",
+  "pr-green",
+  "python-scripting",
+  "remote-environment-ops",
+  "review-feedback",
+  "rust-scripting",
+  "scala-scripting",
+  "shell-scripting",
+  "swift-scripting",
+  "typescript-scripting",
+  "zig-scripting",
+  "zsh-scripting",
+]
+
+pipeline test_bundled_skill_filesystem_fallback_reads_repo_skill(harness: Harness) {
+  const markdown = bundled_skill_markdown_from_filesystem(
+    pick(harness, ["fs", "env"]),
+    "zsh-scripting",
+  )
+  assert(
+    markdown.contains("name: zsh-scripting"),
+    "filesystem fallback should read the bundled zsh SKILL.md frontmatter",
+  )
+  assert(
+    markdown.contains("word splitting"),
+    "filesystem fallback should return the real bundled skill body, not an empty placeholder",
+  )
+}
+
+fn registry_names(registry: dict) -> list {
+  let names: list = []
+  for entry in skill_list(registry) {
+    const name = entry?.name ?? ""
+    if name {
+      names = names + [name]
+    }
+  }
+  return names.sorted()
+}
+
+pipeline test_bundled_registry_loads_every_packaged_skill(harness: Harness) {
+  const registry = bundled_skill_registry(harness)
+  assert(
+    registry_names(registry) == EXPECTED_BUNDLED_SKILLS,
+    "bundled registry should load exactly the packaged lib/skills set; got: ${json_stringify(registry_names(registry))}",
+  )
+  for name in EXPECTED_BUNDLED_SKILLS {
+    const entry = skill_find(registry, name)
+    assert(entry != nil, "bundled registry must contain '${name}'")
+    const card_text = (entry?.short ?? "").trim() + (entry?.description ?? "").trim()
+    assert(card_text != "", "'${name}' needs a short/description for its rendered card")
+    assert(
+      (entry?.prompt ?? "").trim() != "",
+      "'${name}' needs the SKILL.md body as `prompt` so load_skill promotion works",
+    )
+    assert(entry?.user_invocable == false, "'${name}' should preserve user-invocable frontmatter")
+    assert(
+      entry?.disable_model_invocation == false,
+      "'${name}' should preserve disable-model-invocation frontmatter",
+    )
+  }
+  const go_entry = skill_find(registry, "go-scripting")
+  assert(
+    (go_entry?.prompt ?? "").contains("gofmt"),
+    "go-scripting body should carry the real SKILL.md guidance, got: ${go_entry?.prompt ?? ""}",
+  )
+  assert(
+    !(go_entry?.prompt ?? "").contains("when-to-use:"),
+    "frontmatter must be stripped from the promoted skill body",
+  )
+  const worktree_entry = skill_find(registry, "git-worktrees")
+  assert(
+    (worktree_entry?.allowed_tools ?? []).contains("git"),
+    "git-worktrees should preserve allowed-tools metadata",
+  )
+  assert(
+    (worktree_entry?.paths ?? []).contains(".git"),
+    "git-worktrees should preserve paths metadata for card/path relevance",
+  )
+  const zsh_entry = skill_find(registry, "zsh-scripting")
+  assert(
+    (zsh_entry?.paths ?? []).contains("**/*.zsh"),
+    "zsh-scripting should preserve glob path metadata",
+  )
+}
+
+/**
+ * Sync guard: the static BUNDLED_SKILL_IDS list in lib/host/adapter.harn
+ * must track the on-disk `pipelines/lib/skills/` directory. The ambient
+ * registry also contains dependency skills, which Burin does not bundle.
+ * Read the packaged directory directly so adding a dependency cannot change
+ * this census, while a new unregistered bundled skill still fails it.
+ */
+pipeline test_bundled_registry_matches_packaged_directory(harness: Harness) {
+  const root = path_normalize(
+    path_join(harness.fs.source_dir(), "..", "..", "pipelines", "lib", "skills"),
+  )
+  const packaged_names = harness.fs.glob("*/SKILL.md", {base: root}).map(
+    fn(file) { path_basename(path_normalize(path_join(to_string(file), ".."))) },
+  )
+    .sorted()
+  assert(
+    packaged_names.contains("go-scripting"),
+    "the bundle census must reach ${root}: ${json_stringify(packaged_names)}",
+  )
+  const bundled_names = registry_names(bundled_skill_registry(harness))
+  assert(
+    bundled_names == packaged_names,
+    "BUNDLED_SKILL_IDS is out of sync with pipelines/lib/skills/: bundled=${json_stringify(bundled_names)} packaged=${json_stringify(packaged_names)}",
+  )
+}
+
+pipeline test_ambient_registry_includes_bundled_skills(harness: Harness) {
+  const ambient_names = registry_names(runtime_skill_registry())
+  const bundled_names = registry_names(bundled_skill_registry(harness))
+  assert(bundled_names.contains("go-scripting"))
+  for name in bundled_names {
+    assert(
+      ambient_names.contains(name),
+      "the ambient startup registry must include bundled skill '${name}'",
+    )
+  }
+}
+
+/**
+ * End-to-end card render for a Go fixture against the bundled registry
+ * ALONE — the exact configuration the ACP embeddings see (empty ambient
+ * registry, empty host catalog). Before #2119 this rendered "".
+ */
+pipeline test_go_fixture_renders_cards_from_bundled_registry_alone(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, "go.mod"), "module demo\n\ngo 1.22\n")
+      harness.fs.write_text(path_join(root, "main.go"), "package main\n\nfunc main() {}\n")
+      const cards = render_active_skill_cards(harness, bundled_skill_registry(harness), root)
+      assert(
+        cards.contains("## Skill cards"),
+        "go fixture should render the Skill cards header from the bundled registry alone; got: ${cards}",
+      )
+      assert(cards.contains("`go-scripting`"), "go fixture should render the go-scripting card")
+      assert(cards.contains("`git`"), "git checkout should render the git card")
+      assert(
+        cards.contains("`package-manager-workflows`"),
+        "go.mod/go.sum project should render package-manager workflow guidance",
+      )
+      assert(
+        !cards.contains("`rust-scripting`"),
+        "go-only fixture must not render unrelated language cards",
+      )
+      const active = select_active_skills(harness, bundled_skill_registry(harness), root)
+      assert(
+        len(active?.skills ?? []) >= 2,
+        "go fixture should activate at least go-scripting + git for the loop's skill surface",
+      )
+      return nil
+    },
+  )
+}

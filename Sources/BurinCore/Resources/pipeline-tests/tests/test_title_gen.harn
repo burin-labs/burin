@@ -1,0 +1,166 @@
+// Tests for oneshot/title-gen.harn — the one session namer shared by the TUI
+// and IDE hosts.
+//
+// The load-bearing claim is that sibling names and recon actually reach the
+// model, because that is what separates five sessions opened with near-identical
+// prompts (bc#6905). A namer whose prompt silently dropped either input would
+// still pass a shape test and still produce five identical names, so the prompt
+// assertions here name the exact strings that must survive.
+import { llm_text, with_llm_script } from "std/testing"
+import {
+  build_session_title,
+  build_session_title_for_route,
+  build_title_prompt,
+  shape_title_envelope,
+  usable_siblings,
+} from "../../pipelines/oneshot/title-gen"
+
+pipeline test_shape_title_envelope_trims_and_rejects_blank(task: any) {
+  const ok = shape_title_envelope({title: "  Retry budget for flaky uploads  "})
+  assert(ok?.ok, "a non-empty title yields ok:true")
+  assert(ok?.title == "Retry budget for flaky uploads", "title is trimmed; got ${ok?.title}")
+  const blank = shape_title_envelope({title: "   "})
+  assert(!(blank?.ok ?? true), "a blank title degrades so the host keeps its seed")
+  assert(blank?.reason == "invalid_title_response", "blank output carries its failure reason")
+  const missing = shape_title_envelope({})
+  assert(!(missing?.ok ?? true), "a missing title degrades")
+  assert(missing?.reason == "invalid_title_response", "missing output carries its failure reason")
+}
+
+pipeline test_build_session_title_reports_missing_route(harness: Harness) {
+  const result = build_session_title_for_route(
+    harness,
+    {first_prompt: "Fix the flaky upload test"},
+    nil,
+  )
+  assert(!(result?.ok ?? true), "no route keeps the deterministic seed title")
+  assert(result?.reason == "no_model_route", "the host can diagnose the missing route")
+}
+
+pipeline test_usable_siblings_drops_blanks_and_caps(task: any) {
+  const mixed = usable_siblings(["  Auth refactor  ", "", "   ", "Retry budget"])
+  assert(len(mixed) == 2, "blank entries are dropped, not rendered; got ${len(mixed)}")
+  assert(mixed[0] == "Auth refactor", "surviving names are trimmed; got ${mixed[0]}")
+  assert(len(usable_siblings(nil)) == 0, "a missing list is no constraint at all")
+  assert(len(usable_siblings("not a list")) == 0, "a non-list is no constraint at all")
+  let many: list<string> = []
+  for i in range(0, 25) {
+    many = many + ["name ${i}"]
+  }
+  assert(
+    len(usable_siblings(many)) == 10,
+    "the sibling list is capped; got ${len(usable_siblings(many))}",
+  )
+}
+
+pipeline test_build_title_prompt_carries_siblings_and_recon(task: any) {
+  const prompt = build_title_prompt(
+    {
+      first_prompt: "Complete task example-org/example-repo/5003",
+      recon: "Read the retry helper and found the upload path drops its backoff.",
+      sibling_titles: ["Auth token refresh", "Sessions picker jargon"],
+      project: "burin-code",
+    },
+  )
+  assert(prompt.contains("burin-code"), "prompt names the project")
+  assert(prompt.contains("5003"), "prompt carries the opening message")
+  assert(
+    prompt.contains("drops its backoff"),
+    "prompt carries recon, which is the only thing separating sibling sessions",
+  )
+  assert(prompt.contains("Auth token refresh"), "prompt lists the first taken name")
+  assert(prompt.contains("Sessions picker jargon"), "prompt lists the second taken name")
+  assert(
+    prompt.contains("easy to tell apart"),
+    "prompt states the differentiation constraint, not just the names",
+  )
+}
+
+pipeline test_build_title_prompt_omits_absent_sections(task: any) {
+  // A session with no recon and no siblings must degrade to the old
+  // single-input behavior rather than rendering empty headings at the model.
+  const prompt = build_title_prompt({first_prompt: "Fix the flaky upload test"})
+  assert(prompt.contains("Fix the flaky upload test"), "the opening message still carries")
+  assert(!prompt.contains("has done so far"), "no recon heading without recon")
+  assert(!prompt.contains("already taken"), "no sibling heading without siblings")
+  const blank_siblings = build_title_prompt(
+    {first_prompt: "Fix the flaky upload test", sibling_titles: ["", "  "]},
+  )
+  assert(
+    !blank_siblings.contains("already taken"),
+    "a list of blank names reaches the model as no constraint, same as an empty list",
+  )
+}
+
+pipeline test_build_session_title_shapes_mocked_call(harness: Harness, task: any) {
+  with_llm_script(
+    harness.llm,
+    [llm_text("{\"title\": \"Retry budget for flaky uploads\"}")],
+    { _ ->
+      const result = build_session_title(
+        harness,
+        {
+          first_prompt: "Complete task example-org/example-repo/5003",
+          recon: "The upload path drops its backoff.",
+          sibling_titles: ["Auth token refresh"],
+          project: "burin-code",
+          model: "mock-model",
+        },
+      )
+      assert(result?.ok, "a mocked structured response yields ok:true")
+      assert(
+        result?.title == "Retry budget for flaky uploads",
+        "the name comes straight from the model; got ${result?.title}",
+      )
+    },
+  )
+}
+
+pipeline test_build_session_title_degrades_on_provider_failure(harness: Harness, task: any) {
+  with_llm_script(
+    harness.llm,
+    [llm_text("not json at all")],
+    { _ ->
+      const result = build_session_title(
+        harness,
+        {first_prompt: "Fix the flaky upload test", model: "mock-model"},
+      )
+      assert(
+        !(result?.ok ?? true),
+        "a failed structured response degrades so the host keeps its seed",
+      )
+      assert(result?.reason == "model_call_failed", "provider failures have a stable reason")
+    },
+  )
+}
+
+pipeline test_build_session_title_requires_an_opening_message(harness: Harness, task: any) {
+  // Without an opening message there is nothing to name from, and the call
+  // would burn a request to produce a guess. Degrade before resolving a route.
+  const result = build_session_title(harness, {first_prompt: "   ", model: "mock-model"})
+  assert(!(result?.ok ?? true), "a blank opening message degrades before any model call")
+}
+
+pipeline test_build_session_title_keeps_the_seed_for_a_stray_keystroke(
+  harness: Harness,
+  task: any,
+) {
+  // Guest walkthrough 0.2.13: the prompt "a" was named "Awaiting unclear
+  // opening request", an internal state phrase in the session tab.
+  for prompt in ["a", " ? ", "7."] {
+    const result = build_session_title(harness, {first_prompt: prompt, model: "mock-model"})
+    assert(!(result?.ok ?? true), "${prompt} has nothing to name")
+    assert(result?.reason == "missing_opening_message")
+  }
+  with_llm_script(
+    harness.llm,
+    [llm_text("{\"title\": \"List project files\"}")],
+    { _ ->
+      const result = build_session_title(
+        harness,
+        {first_prompt: "ls", recon: "Listed the project files.", model: "mock-model"},
+      )
+      assert(result?.ok, "recon makes a short opening nameable")
+    },
+  )
+}

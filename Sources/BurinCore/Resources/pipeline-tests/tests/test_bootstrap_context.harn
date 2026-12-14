@@ -1,0 +1,510 @@
+import { session_store_append } from "std/session-store"
+import { with_scenario, with_temp_dir } from "std/testing"
+import {
+  build_bootstrap_context,
+  build_context_snapshot,
+  render_bootstrap_section,
+  reset_bootstrap_cache,
+} from "../../pipelines/lib/context/bootstrap"
+import { build_workspace_outline } from "../../pipelines/lib/context/workspace-outline"
+import {
+  provider_test_strategy_grounding_section,
+} from "../../pipelines/lib/grounding/lang-authoring"
+import { host_codeindex_path_to_id } from "../../pipelines/lib/host/codeindex"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+
+/**
+ * Seed through the store API rather than hand-writing JSONL: the session store
+ * is SQLite-backed and rejects headerless legacy events, so the fixture must not
+ * duplicate the harn-owned on-disk shape.
+ */
+fn write_bootstrap_session_store_event(
+  agent: HarnessAgent,
+  root: string,
+  session_id: string,
+  payload: dict,
+) -> nil {
+  session_store_append(agent, session_id, payload, {root: root})
+  return nil
+}
+
+pipeline test_context_snapshot_uses_harn_owned_ladder_and_live_bodies(harness: Harness) {
+  const snapshot = build_context_snapshot(
+    harness.clock,
+    {
+      context_budget_ladder: [
+        {id: "project_rules", title: "Project Rules", token_ceiling: 4000},
+        {id: "workspace_outline", title: "Workspace Outline", token_ceiling: 2500},
+        {id: "retrieval", title: "Retrieval", token_ceiling: 12000},
+      ],
+      project_rules: "Follow the repository rules.",
+      workspace_outline: [{path: "src/main.rs", line_count: 12, summary: "pub fn main()"}],
+    },
+    {preamble: "exact preamble", body: "exact body", appendix: "exact appendix"},
+    "/tmp/project",
+  )
+  assert(
+    snapshot?.schema == "burin.context_snapshot.v1",
+    "snapshot must use the typed host contract",
+  )
+  assert(snapshot?.project_root == "/tmp/project", "snapshot must carry the live workspace anchor")
+  assert(
+    snapshot?.system_prompt == "exact preamble\nexact body\nexact appendix",
+    "snapshot must preserve the exact model-facing system prefix",
+  )
+  assert(
+    (snapshot?.layers ?? []).map({ layer -> layer?.id ?? "" })
+      == ["project_rules", "workspace_outline", "retrieval"],
+    "snapshot layer order must come from Harn's live ladder",
+  )
+  assert(
+    snapshot?.layers?.[0]?.body == "Follow the repository rules.",
+    "project rules must use the live body",
+  )
+  assert(
+    snapshot?.layers?.[0]?.estimated_tokens > 0,
+    "non-empty layers must carry Harn's token estimate",
+  )
+  assert(
+    snapshot?.layers?.[1]?.body.contains("src/main.rs (12L)"),
+    "outline must use the live renderer",
+  )
+  assert(snapshot?.layers?.[2]?.body == "", "unassembled layers must remain truthfully empty")
+}
+
+pipeline test_bootstrap_context_caches_until_seq_advances(harness: Harness) {
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_bootstrap_session_store_event(
+        harness.agent,
+        root,
+        "burin.agent_context.memories.project",
+        {
+          operation: "upsert",
+          record: {
+            id: "m1",
+            scope: "project",
+            text: "Prefer table-driven bootstrap tests",
+            pinned: true,
+            source: "manual",
+            status: "accepted",
+            updatedAt: "9999-01-01T00:00:00Z",
+          },
+        },
+      )
+      with_scenario(
+        harness,
+        {capabilities: unified_loop_project_mocks(root)},
+        { _ ->
+          const session_id = "bootstrap-cache-test"
+          const first = build_bootstrap_context(harness, session_id)
+          write_bootstrap_session_store_event(
+            harness.agent,
+            root,
+            "burin.agent_context.memories.project",
+            {
+              operation: "upsert",
+              record: {
+                id: "m2",
+                scope: "project",
+                text: "Refresh uncached learned context on every bootstrap build",
+                pinned: true,
+                source: "manual",
+                status: "accepted",
+                updatedAt: "9999-01-02T00:00:00Z",
+              },
+            },
+          )
+          const second = build_bootstrap_context(harness, session_id)
+          reset_bootstrap_cache(session_id)
+          const third = build_bootstrap_context(harness, session_id)
+          const rendered = render_bootstrap_section(harness, third)
+          assert(
+            first?.seq == second?.seq,
+            "second call within the same seq window should reuse cache",
+          )
+          assert(
+            first?.workspace_outline_observed_at == second?.workspace_outline_observed_at,
+            "the model-visible observation time must stay stable on a cache hit",
+          )
+          assert(
+            len(first?.workspace_outline ?? []) == 0,
+            "empty mocked project root must not inherit files from the process cwd",
+          )
+          assert(
+            (first?.memories ?? "").contains("Prefer table-driven bootstrap tests"),
+            "first bootstrap call should load memories from the Harn session store",
+          )
+          assert(
+            !(first?.memories ?? "").contains("Refresh uncached learned context"),
+            "first bootstrap call must not see session-store events written later",
+          )
+          assert(
+            (second?.memories ?? "").contains(
+              "Refresh uncached learned context on every bootstrap build",
+            ),
+            "cached bootstrap call should refresh Harn-owned learned context",
+          )
+          assert(third?.seq >= 0, "explicit reset should rebuild without throwing")
+          assert(
+            rendered.contains("<bootstrap>"),
+            "render_bootstrap_section must wrap output in <bootstrap>",
+          )
+          assert(
+            rendered.contains("</bootstrap>"),
+            "render_bootstrap_section must close the bootstrap tag",
+          )
+          assert(
+            !rendered.contains("<project_root>"),
+            "bootstrap must not render the workspace anchor",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+}
+
+pipeline test_provider_test_strategy_grounding_for_provider_tasks(harness: Harness) {
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+  const task = "Add a BatteryProvider in Sources/SysMonCore/Providers/BatteryProvider.swift "
+    + "that reads real battery state via the IOKit power-source APIs. Add tests in "
+    + "Tests/SysMonCoreTests/Providers/BatteryProviderTests.swift."
+  const signals = {
+    required_output_paths: [
+      "Sources/SysMonCore/Providers/BatteryProvider.swift",
+      "Tests/SysMonCoreTests/Providers/BatteryProviderTests.swift",
+    ],
+    output_role: "test",
+  }
+  const section = provider_test_strategy_grounding_section(harness, task, signals)
+  assert(section.contains("Provider test strategy"), "provider task must get the strategy block")
+  assert(section.contains("production-used seam"), "strategy must steer to a real seam")
+  assert(section.contains("fixture dictionaries"), "strategy must require deterministic fixtures")
+  assert(section.contains("smoke coverage only"), "strategy must down-rank live-only tests")
+  const task_text_section = provider_test_strategy_grounding_section(harness, task)
+  assert(
+    task_text_section.contains("Provider test strategy"),
+    "explicit provider/test paths in task text must trigger provider guidance",
+  )
+  assert(
+    task_text_section.contains("smoke coverage only"),
+    "task-text path trigger must carry live-test cue",
+  )
+  assert(
+    provider_test_strategy_grounding_section(
+      harness,
+      "Add parser tests for whitespace normalization.",
+      {
+        required_output_paths: [
+          "Sources/SysMonCore/Formatting/UserFormatter.swift",
+          "Tests/SysMonCoreTests/Formatting/UserFormatterTests.swift",
+        ],
+        output_role: "test",
+      },
+    )
+      == "",
+    "ordinary non-provider test tasks must not get provider guidance",
+  )
+  assert(
+    provider_test_strategy_grounding_section(
+      harness,
+      "Write real parser tests for whitespace normalization.",
+      {
+        required_output_paths: [
+          "Sources/SysMonCore/Formatting/UserFormatter.swift",
+          "Tests/SysMonCoreTests/Formatting/UserFormatterTests.swift",
+        ],
+        output_role: "test",
+      },
+    )
+      == "",
+    "generic real test wording must not be enough to trigger provider guidance",
+  )
+  assert(
+    provider_test_strategy_grounding_section(
+      harness,
+      "Implement a new provider registry helper with no tests.",
+      {target_paths: ["Sources/SysMonCore/Providers/BatteryProvider.swift"], output_role: "source"},
+    )
+      == "",
+    "provider implementation tasks without tests must not get test-strategy guidance",
+  )
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_scenario(
+        harness,
+        {capabilities: unified_loop_project_mocks(root, signals)},
+        { _ ->
+          const bootstrap = build_bootstrap_context(
+            harness,
+            "provider-test-strategy-bootstrap",
+            nil,
+            task,
+          )
+          assert(
+            (bootstrap?.provider_test_strategy_grounding ?? "").contains("Provider test strategy"),
+            "live bootstrap must derive provider test strategy from runtime pipeline input",
+          )
+          const rendered = render_bootstrap_section(
+            harness,
+            {
+              workspace_outline: [],
+              recent_activity: [],
+              context_budget_ladder: [],
+              provider_test_strategy_grounding: bootstrap?.provider_test_strategy_grounding ?? "",
+            },
+          )
+          assert(
+            rendered.contains("<provider_test_strategy>"),
+            "live bootstrap must render provider test strategy under its own tag",
+          )
+          assert(
+            rendered.contains("smoke coverage only"),
+            "rendered bootstrap must carry the live-test cue",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  // The `agent.lang_authoring_grounding` OFF arm used to be asserted here as a
+  // second gate on this block. That flag is deleted; this section has always
+  // gated itself on `provider_test_strategy_task_matches`, and the three
+  // task-fact negatives above are that gate's real coverage.
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+}
+
+pipeline test_bootstrap_context_does_not_cold_build_code_index(harness: Harness) {
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "src"))
+      const marker_path = path_join(root, "src", "cold-bootstrap-marker.rs")
+      harness.fs.write_text(marker_path, "pub fn cold_bootstrap_marker() -> i32 { 7 }\n")
+      with_scenario(
+        harness,
+        {capabilities: unified_loop_project_mocks(root)},
+        { _ ->
+          const ctx = build_bootstrap_context(harness, "bootstrap-cold-index-test")
+          assert(ctx?.seq >= 0, "bootstrap should still read a safe current sequence")
+          assert(
+            host_codeindex_path_to_id(pick(harness, ["env", "code_index"]), marker_path)
+              == nil,
+            "bootstrap must not rebuild the code index for the active project",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+}
+
+pipeline test_workspace_outline_skips_generated_build_artifacts(harness: Harness) {
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "src"))
+      harness.fs.write_text(path_join(root, "src", "app.cpp"), "int main() { return 0; }\n")
+      harness.fs.mkdir(path_join(root, "tests"))
+      harness.fs.mkdir(path_join(root, "tests", "unit"))
+      harness.fs.write_text(
+        path_join(root, "tests", "unit", "app_test.cpp"),
+        "TEST(AppTest, Works) {}\n",
+      )
+      harness.fs.mkdir(path_join(root, "build"))
+      harness.fs.mkdir(path_join(root, "build", "burin-eval-command-parser"))
+      harness.fs.write_text(
+        path_join(root, "build", "burin-eval-command-parser", "CMakeCache.txt"),
+        "# generated by cmake\n",
+      )
+      harness.fs.mkdir(path_join(root, "build-debug"))
+      harness.fs.write_text(path_join(root, "build-debug", "compile_commands.json"), "[]\n")
+      harness.fs.mkdir(path_join(root, "cmake-build-debug"))
+      harness.fs.write_text(path_join(root, "cmake-build-debug", "compile_commands.json"), "[]\n")
+      harness.fs.mkdir(path_join(root, ".cache"))
+      harness.fs.write_text(path_join(root, ".cache", "tool-state.json"), "{}\n")
+      harness.fs.mkdir(path_join(root, ".harn-tmp"))
+      harness.fs.mkdir(path_join(root, ".harn-tmp", "TemporaryDirectory.abc123"))
+      harness.fs.write_text(
+        path_join(root, ".harn-tmp", "TemporaryDirectory.abc123", ".keep-directory"),
+        "\n",
+      )
+      harness.fs.mkdir(path_join(root, ".burin-evals"))
+      harness.fs.write_text(path_join(root, ".burin-evals", "eval-swift-test.json"), "{}\n")
+      harness.fs.mkdir(path_join(root, "target"))
+      harness.fs.mkdir(path_join(root, "target", "debug"))
+      harness.fs.write_text(path_join(root, "target", "debug", "app"), "binary\n")
+      harness.fs.write_text(path_join(root, ".DS_Store"), "\0\0\n")
+      harness.fs.write_text(path_join(root, "src", "root.o"), "binary\n")
+      harness.fs.write_text(
+        path_join(root, "src", "widget.zig"),
+        "const std = @import(\"std\");\n\npub fn normalize(s: []const u8) []const u8 {\n    return s;\n}\n",
+      )
+      with_scenario(
+        harness,
+        {capabilities: [{capability: "workspace", method: "project_root", result: root}]},
+        { _ ->
+          const outline = build_workspace_outline(harness)
+          let paths: list = []
+          let summary_by_path: dict = {}
+          for entry in outline ?? [] {
+            const p = to_string(entry?.path ?? "")
+            paths = paths + [p]
+            summary_by_path = summary_by_path + {[p]: to_string(entry?.summary ?? "")}
+          }
+          assert(
+            paths.contains("src/app.cpp"),
+            "outline should keep source files: ${to_string(paths)}",
+          )
+          assert(
+            paths.contains("tests/unit/app_test.cpp"),
+            "outline should keep test files: ${to_string(paths)}",
+          )
+          for path in paths {
+            assert(
+              !path.starts_with("build/"),
+              "outline must skip generated build trees: ${to_string(paths)}",
+            )
+            assert(
+              !path.starts_with("build-debug/"),
+              "outline must skip build-* trees: ${to_string(paths)}",
+            )
+            assert(
+              !path.starts_with("cmake-build-debug/"),
+              "outline must skip CMake IDE build trees: ${to_string(paths)}",
+            )
+            assert(
+              !path.starts_with(".cache/"),
+              "outline must skip tool caches: ${to_string(paths)}",
+            )
+            assert(
+              !path.starts_with(".harn-tmp/"),
+              "outline must skip Harn scratch dirs: ${to_string(paths)}",
+            )
+            assert(
+              !path.starts_with(".burin-evals/"),
+              "outline must skip eval artifacts: ${to_string(paths)}",
+            )
+            assert(
+              !path.starts_with("target/"),
+              "outline must skip compiled target dirs: ${to_string(paths)}",
+            )
+            assert(!path.ends_with(".DS_Store"), "outline must skip .DS_Store: ${to_string(paths)}")
+            assert(!path.ends_with(".o"), "outline must skip object files: ${to_string(paths)}")
+          }
+          const zig_summary = to_string(summary_by_path["src/widget.zig"] ?? "")
+          assert(
+            zig_summary.contains("pub fn normalize"),
+            "outline summary should surface the first declaration, got: ${zig_summary}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+}
+
+pipeline test_live_bootstrap_carries_scan_observation_into_prompt(harness: Harness) {
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "src"))
+      harness.fs.write_text(path_join(root, "src", "app.cpp"), "int main() { return 0; }\n")
+      with_scenario(
+        harness,
+        {capabilities: unified_loop_project_mocks(root)},
+        { _ ->
+          const context = build_bootstrap_context(harness, "provenance-live-bootstrap")
+          const observed_at = to_string(context?.workspace_outline_observed_at ?? "")
+          const rendered = render_bootstrap_section(harness, context)
+          assert(
+            len(context?.workspace_outline ?? []) > 0 && rendered.contains("src/app.cpp"),
+            "the canonical builder must supply a real workspace fact to the prompt",
+          )
+          assert(observed_at != "", "the scan must state when it was observed")
+          assert(
+            rendered.contains("[scan, observed ${observed_at}, partial]"),
+            "a bounded non-Git scan must remain partial in the live model prompt",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+}
+
+pipeline test_paired_generic_service_does_not_manufacture_provider_guidance(harness: Harness) {
+  for marker in ["client", "reader", "writer", "driver"] {
+    assert(
+      provider_test_strategy_grounding_section(
+        harness,
+        "Write tests for the external API response mapper.",
+        {target_paths: ["src/api/${marker}.py"], output_role: "test"},
+      )
+        .contains("Provider test strategy"),
+      "existing ${marker} surface guidance remains available",
+    )
+  }
+  assert(
+    provider_test_strategy_grounding_section(
+      harness,
+      "Write provider tests",
+      {target_paths: ["src/example_provider.py"], output_role: "test"},
+    )
+      .contains("Provider test strategy"),
+    "named provider is the positive control",
+  )
+  assert(
+    provider_test_strategy_grounding_section(
+      harness,
+      "Write tests for the experiment service's external state mapping.",
+      {
+        target_paths: [
+          "src/mltrack/services/experiment_service.py",
+          "tests/unit/test_experiment_service.py",
+        ],
+        output_role: "test",
+        external_state_surface: true,
+      },
+    )
+      .contains("Provider test strategy"),
+    "explicit external state remains authoritative",
+  )
+  assert(
+    provider_test_strategy_grounding_section(
+      harness,
+      "Write pytest tests for the experiment service.",
+      {
+        target_paths: [
+          "src/mltrack/services/experiment_service.py",
+          "tests/unit/test_experiment_service.py",
+        ],
+        output_role: "test",
+      },
+    )
+      == "",
+    "a generic service basename must not manufacture provider/system API guidance",
+  )
+}

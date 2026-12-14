@@ -1,0 +1,510 @@
+// test_workspace_lifecycle.harn
+//
+// Coverage for the workspace-lifecycle pipelines (`workspace/env`,
+// `workspace/teardown`) and their host-capability wrappers under
+// `lib/host/env.harn` + `lib/host/workspace-service.harn`. Mocks the
+// `env.*` and `workspace.*` host capabilities so assertions don't
+// depend on the live BurinCore services.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_env_host, host_env_install, host_env_profile } from "../../pipelines/lib/host/env"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { HostSearchMatch } from "../../pipelines/lib/host/workspace-search-contract"
+import {
+  host_search_hostlib_request,
+  host_search_hybrid_rerank_matches,
+  host_search_request,
+} from "../../pipelines/lib/host/workspace-search-host"
+import {
+  host_workspace_service_status,
+  host_workspace_service_stop,
+  normalize_workspace_service_status,
+  normalize_workspace_service_stop,
+} from "../../pipelines/lib/host/workspace-service"
+
+/** env wrapper coverage starts here. */
+pipeline test_env_host_returns_mock_string(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "env", method: "host", unregistered_ok: true, result: "macOS"}],
+    { _ ->
+      const host_os = host_env_host()
+      assert(host_os == "macOS", "expected macOS, got '${host_os}'")
+    },
+  )
+}
+
+pipeline test_env_profile_is_computed_in_harn(harness: Harness, task: any) {
+  // The profile no longer round-trips through an `env.profile` host op — it
+  // is derived by the shared lib/host/env-profile.harn module directly.
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "go.mod"), "module example.com/x\n")
+      const payload = host_env_profile(harness.fs, root, true)
+      assert(
+        payload.path == path_join(root, ".burin", "environment-profile.json"),
+        "profile path must point at the persisted fact file",
+      )
+      assert(payload.wrote, "wrote must be true")
+      assert(
+        json_stringify(payload.profile.runtimes) == "[\"go\"]",
+        "profile must be derived from markers",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_env_install_dry_run(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "env",
+        method: "install",
+        unregistered_ok: true,
+        result: {
+          id: "go",
+          display_name: "Go",
+          host: "macOS",
+          command: "brew install go",
+          dry_run: true,
+        },
+      },
+    ],
+    { _ ->
+      const payload = host_env_install("go", true)
+      assert(payload.ok, "dry-run must normalize as successful")
+      assert(payload.id == "go", "id must propagate")
+      assert(payload.dry_run, "dry_run must be true")
+    },
+  )
+}
+
+/** Fixed-shape env facts fail closed before any workspace consumer can default them. */
+pipeline test_env_contract_rejects_malformed_and_crossed_host_payloads(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "env",
+        method: "install",
+        unregistered_ok: true,
+        result: {
+          id: "go",
+          display_name: "Go",
+          host: "macOS",
+          command: "brew install go",
+          dry_run: false,
+        },
+      },
+    ],
+    { _ ->
+      // Only install is still a host payload to reject. The catalog and the
+      // scan moved into `lib/host/env-detect.harn` (bc#8991), where they are
+      // covered against this machine rather than against a fixture.
+      const install = host_env_install("go", false)
+      assert(!install.ok, "a non-dry install without a detected result must be rejected")
+    },
+  )
+}
+
+/** workspace-service wrapper coverage starts here. */
+pipeline test_workspace_service_status_reachable(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "service_status",
+        unregistered_ok: true,
+        result: {
+          reachable: true,
+          pid: 4242,
+          project_root: "/tmp/proj",
+          uptime_seconds: 90,
+          languages: ["swift", "typescript"],
+          socket_path: "/tmp/proj/.burin/daemon/socket",
+        },
+      },
+    ],
+    { _ ->
+      const snapshot = host_workspace_service_status()
+      assert(snapshot.reachable, "snapshot must report reachable")
+      assert(snapshot.pid == 4242, "pid must propagate")
+      assert(len(snapshot.languages ?? []) == 2, "two languages expected")
+    },
+  )
+}
+
+pipeline test_workspace_service_status_unreachable(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "service_status",
+        unregistered_ok: true,
+        result: {reachable: false},
+      },
+    ],
+    { _ ->
+      const snapshot = host_workspace_service_status()
+      assert(!snapshot.reachable, "snapshot must report unreachable")
+    },
+  )
+}
+
+pipeline test_workspace_service_status_malformed_fails_closed(harness: Harness, task: any) {
+  const missing_authority = normalize_workspace_service_status({pid: 4242})
+  assert(!missing_authority.reachable, "missing reachable authority must fail closed")
+  const wrong_field_type = normalize_workspace_service_status(
+    {reachable: true, languages: ["swift", 7]},
+  )
+  assert(!wrong_field_type.reachable, "malformed optional fields must fail closed")
+}
+
+pipeline test_workspace_service_stop_stopped(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "service_stop",
+        unregistered_ok: true,
+        result: {outcome: "stopped"},
+      },
+    ],
+    { _ ->
+      const outcome = host_workspace_service_stop()
+      assert(outcome.outcome == "stopped", "outcome must propagate")
+    },
+  )
+}
+
+pipeline test_workspace_service_stop_not_running(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "service_stop",
+        unregistered_ok: true,
+        result: {outcome: "not_running"},
+      },
+    ],
+    { _ ->
+      const outcome = host_workspace_service_stop()
+      assert(outcome.outcome == "not_running", "outcome must propagate")
+    },
+  )
+}
+
+pipeline test_workspace_service_stop_killed(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "service_stop",
+        unregistered_ok: true,
+        result: {outcome: "killed", pid: 1234},
+      },
+    ],
+    { _ ->
+      const outcome = host_workspace_service_stop()
+      assert(outcome.outcome == "killed", "outcome must propagate")
+      assert(outcome.pid == 1234, "pid must propagate")
+    },
+  )
+}
+
+pipeline test_workspace_service_stop_rejects_malformed_host_result(harness: Harness, task: any) {
+  const missing_pid = normalize_workspace_service_stop({outcome: "killed"})
+  assert(missing_pid.outcome == "not_running", "killed without a pid fails closed")
+  const unknown = normalize_workspace_service_stop({outcome: "terminated", pid: 44})
+  assert(unknown.outcome == "not_running", "unknown stop outcome fails closed")
+}
+
+/**
+ * search coverage starts here.
+ *
+ * Regression: `host_search_request` must anchor the walk path to the project
+ * root so `hostlib_tools_search` (WalkBuilder::new(path)) descends the project
+ * tree, not the OS process cwd. The headless/eval surface spawns the agent from
+ * the burin-code repo while the project root points at the example repo; an
+ * unanchored "." default walked the wrong tree and returned phantom matches.
+ */
+pipeline test_search_request_anchors_default_path_to_project_root(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "project_root", result: "/tmp/cwdtest/proj"}],
+    { _ ->
+      host_project_root_reset_cache()
+      const request = host_search_request(harness, {pattern: "UNIQUE_NEEDLE"})
+      assert(
+        request.path == "/tmp/cwdtest/proj",
+        "default '.' path must anchor to the project root, got '${request.path}'",
+      )
+      host_project_root_reset_cache()
+    },
+  )
+}
+
+pipeline test_search_request_anchors_relative_path_to_project_root(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "project_root", result: "/tmp/cwdtest/proj"}],
+    { _ ->
+      host_project_root_reset_cache()
+      const request = host_search_request(harness, {pattern: "needle", path: "src/lib"})
+      assert(
+        request.path == "/tmp/cwdtest/proj/src/lib",
+        "relative path must anchor under the project root, got '${request.path}'",
+      )
+      host_project_root_reset_cache()
+    },
+  )
+}
+
+pipeline test_search_request_passes_absolute_path_through(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "project_root", result: "/tmp/cwdtest/proj"}],
+    { _ ->
+      host_project_root_reset_cache()
+      const request = host_search_request(harness, {pattern: "needle", path: "/abs/elsewhere"})
+      assert(
+        request.path == "/abs/elsewhere",
+        "absolute path must pass through unchanged, got '${request.path}'",
+      )
+      host_project_root_reset_cache()
+    },
+  )
+}
+
+pipeline test_search_request_preserves_semantic_rank_query(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "project_root", result: "/tmp/cwdtest/proj"}],
+    { _ ->
+      host_project_root_reset_cache()
+      const request = host_search_request(
+        harness,
+        {pattern: "needle", reason: "rate limiter middleware budget"},
+      )
+      assert(request.pattern == "needle", "literal search pattern must stay unchanged")
+      assert(
+        request.rank_query == "rate limiter middleware budget",
+        "search reason must become the semantic rank_query; got '${request.rank_query}'",
+      )
+      host_project_root_reset_cache()
+    },
+  )
+}
+
+pipeline test_search_hostlib_request_strips_rerank_metadata(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "project_root", result: "/tmp/cwdtest/proj"}],
+    { _ ->
+      host_project_root_reset_cache()
+      const request = host_search_request(
+        harness,
+        {
+          pattern: "needle",
+          reason: "rate limiter middleware budget",
+          max_matches: 5,
+          fixed_strings: true,
+          context_before: 1,
+        },
+      )
+      const hostlib_request = host_search_hostlib_request(request)
+      assert(
+        request.rank_query == "rate limiter middleware budget",
+        "rich request keeps rank_query",
+      )
+      // `HostlibSearchRequest` intentionally has no rank_query field: the
+      // closed type makes rerank metadata impossible to forward to hostlib.
+      assert(hostlib_request.pattern == "needle", "pattern must pass through")
+      assert(hostlib_request.max_matches == 5, "max_matches must pass through")
+      assert(hostlib_request.fixed_strings, "hostlib-supported options must pass through")
+      assert(hostlib_request.context_before == 1, "context options must pass through")
+      host_project_root_reset_cache()
+    },
+  )
+}
+
+/**
+ * Hand-built recall@N measurement for `host_search_hybrid_rerank_matches`
+ * (the `agent.search_hybrid_rerank` mechanism). Ten hand-labeled queries,
+ * each a `hostlib_tools_search`-shaped match list with exactly one
+ * "gold" relevant match seeded PAST the naive walk-order truncation window
+ * (`keep`), surrounded by same-literal-token noise matches that lack the
+ * query's other context words. Measures recall@keep (gold match survives
+ * truncation) before (raw order, first `keep`) vs after (hybrid rerank).
+ * This is the empirical before/after this PR's gap analysis cites: pure
+ * lexical truncation recovers the gold match on 0/10 cases (it is
+ * seeded past the cutoff on every case by construction), while the hybrid
+ * rerank recovers it whenever the match's surrounding text shares query
+ * vocabulary — the exact "hybrid lexical + relatedness" gap this treatment
+ * closes.
+ */
+fn recall_case(
+  gold_context: string,
+  gold_text: string,
+  noise_text: string,
+  noise_count: int,
+) -> list<HostSearchMatch> {
+  let matches: list<HostSearchMatch> = []
+  let i: int = 0
+  while i < noise_count {
+    matches = matches
+      + [
+        HostSearchMatch {
+          path: "noise_${to_string(i)}.txt",
+          line: 1,
+          text: noise_text,
+          context_before: [],
+          context_after: [],
+        },
+      ]
+    i = i + 1
+  }
+  matches = matches
+    + [
+      HostSearchMatch {
+        path: "gold.txt",
+        line: 1,
+        text: gold_text,
+        context_before: [gold_context],
+        context_after: [],
+      },
+    ]
+  return matches
+}
+
+pipeline test_search_hybrid_rerank_recall_hand_built_query_set(harness: Harness, task: any) {
+  // {query, gold_context, gold_text, noise_text, noise_count, keep}. Each
+  // case's noise count exceeds `keep`, so the gold match — appended LAST —
+  // is always past the naive-truncation cutoff by construction.
+  const cases = [
+    {
+      query: "rate limiter",
+      gold_context: "configuring the rate limiter middleware for the API gateway",
+      gold_text: "needle",
+      noise_text: "needle appears with no other context",
+      noise_count: 12,
+      keep: 5,
+    },
+    {
+      query: "database connection pool",
+      gold_context: "the database connection pool exhausts under load",
+      gold_text: "needle",
+      noise_text: "needle appears with no other context",
+      noise_count: 10,
+      keep: 4,
+    },
+    {
+      query: "retry backoff",
+      gold_context: "retry with exponential backoff before giving up",
+      gold_text: "needle",
+      noise_text: "needle appears with no other context",
+      noise_count: 8,
+      keep: 3,
+    },
+    {
+      query: "token refresh expiry",
+      gold_context: "refresh the auth token before its expiry deadline",
+      gold_text: "needle",
+      noise_text: "needle appears with no other context",
+      noise_count: 15,
+      keep: 6,
+    },
+    {
+      query: "cache invalidation",
+      gold_context: "cache invalidation runs on every write path",
+      gold_text: "needle",
+      noise_text: "needle appears with no other context",
+      noise_count: 9,
+      keep: 4,
+    },
+    {
+      query: "websocket reconnect",
+      gold_context: "websocket reconnect logic waits before retrying",
+      gold_text: "needle",
+      noise_text: "needle appears with no other context",
+      noise_count: 11,
+      keep: 5,
+    },
+    {
+      query: "schema migration rollback",
+      gold_context: "schema migration rollback restores the prior version",
+      gold_text: "needle",
+      noise_text: "needle appears with no other context",
+      noise_count: 14,
+      keep: 6,
+    },
+    {
+      query: "queue consumer lag",
+      gold_context: "queue consumer lag grows when downstream is slow",
+      gold_text: "needle",
+      noise_text: "needle appears with no other context",
+      noise_count: 10,
+      keep: 4,
+    },
+    {
+      query: "circuit breaker trip",
+      gold_context: "circuit breaker trip opens after repeated failures",
+      gold_text: "needle",
+      noise_text: "needle appears with no other context",
+      noise_count: 13,
+      keep: 5,
+    },
+    {
+      query: "compaction summary budget",
+      gold_context: "compaction summary respects the token budget",
+      gold_text: "needle",
+      noise_text: "needle appears with no other context",
+      noise_count: 9,
+      keep: 4,
+    },
+  ]
+  let baseline_recovered = 0
+  let rerank_recovered = 0
+  for c in cases {
+    const matches: list<HostSearchMatch> = recall_case(
+      c.gold_context,
+      c.gold_text,
+      c.noise_text,
+      c.noise_count,
+    )
+    // Baseline: raw walk-order truncation, first `keep` matches.
+    const baseline_kept = matches[0:c.keep]
+    const baseline_hit = baseline_kept.filter({ m -> m.path == "gold.txt" }).to_list()
+    if len(baseline_hit) > 0 {
+      baseline_recovered = baseline_recovered + 1
+    }
+    // Treatment: hybrid rerank against the full natural-language query.
+    const ranked_kept = host_search_hybrid_rerank_matches(harness.embed, matches, c.query, c.keep)
+    const ranked_hit = ranked_kept.filter({ m -> m.path == "gold.txt" }).to_list()
+    if len(ranked_hit) > 0 {
+      rerank_recovered = rerank_recovered + 1
+    }
+  }
+  // Empirical before/after: baseline recovers the gold match on NONE of the
+  // 10 hand-built cases (seeded past the cutoff by construction); the hybrid
+  // rerank recovers it on EVERY case because the gold context shares query
+  // vocabulary the noise matches lack.
+  assert(
+    baseline_recovered == 0,
+    "test construction invalid: baseline recovered ${baseline_recovered}/10 (gold match must be seeded past the truncation cutoff on every case)",
+  )
+  assert(
+    rerank_recovered == 10,
+    "agent.search_hybrid_rerank recall regression: hybrid rerank recovered only ${rerank_recovered}/10 hand-built cases (was 10/10)",
+  )
+}

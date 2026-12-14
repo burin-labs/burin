@@ -1,0 +1,233 @@
+import { host_metadata_set } from "../../host/metadata"
+import { ENRICHMENT_CALL_ROLE, with_call_role } from "../../runtime/call-roles"
+import { cached_structured_call } from "../../runtime/llm-caller"
+import { apply_selected_model } from "../../runtime/model-selection"
+
+/** The two real directory-enrichment adapters share call and fallback ownership. */
+pub type DirectoryEnrichment = {
+  stage: "source" | "test",
+  schema: dict,
+  tokens_per_dir: int,
+  prompt: fn(list) -> string,
+  persist: fn(dict, dict) -> bool,
+}
+
+fn enrich_one(harness: Harness, directory: dict, model: DirectoryEnrichment) -> bool {
+  const response = enrichment_call(
+    harness,
+    model.prompt([directory]),
+    "Extract code conventions.",
+    model.schema,
+    model.tokens_per_dir,
+  )
+  if !response.ok {
+    record_enrichment_failure(
+      pick(harness, ["obs", "project"]),
+      directory?.dir ?? ".",
+      model.stage,
+      response,
+    )
+    return false
+  }
+  return model.persist(directory, response.data)
+}
+
+/** Prepare once in the stage owner; retry only missing model results, never preparation. */
+pub fn complete_directory_enrichment(
+  harness: Harness,
+  pending: list,
+  completed: dict,
+  model: DirectoryEnrichment,
+) -> dict {
+  let results = completed
+  if len(pending) == 0 {
+    return results
+  }
+  if len(pending) == 1 {
+    const directory = pending[0]
+    return results + {[directory?.dir ?? "."]: enrich_one(harness, directory, model)}
+  }
+  const response = enrichment_call(
+    harness,
+    model.prompt(pending),
+    "Extract code conventions for each directory.",
+    {type: "object", additionalProperties: model.schema},
+    model.tokens_per_dir * len(pending),
+    60 + 20 * (len(pending) - 1),
+  )
+  let missing: list = []
+  for directory in pending {
+    const dir = directory?.dir ?? "."
+    const value = response.ok ? response.data[dir] : nil
+    if value == nil {
+      missing = missing + [directory]
+    } else {
+      results = results + {[dir]: model.persist(directory, value)}
+    }
+  }
+  if len(missing) > 0 {
+    harness.obs.log_info(
+      "ENRICH: ${len(missing)} ${model.stage} dirs need per-dir fallback (batch_ok=${response.ok})",
+    )
+  }
+  for directory in missing {
+    results = results
+      + {[directory?.dir ?? "."]: enrich_one(harness, directory, model)}
+  }
+  return results
+}
+
+/**
+ * lib/context/enrich/shared.harn
+ *
+ * Shared enrichment helpers used across test, source, and manifest shards.
+ */
+/**
+ * Call the LLM for enrichment with strict JSON-mode + schema validation
+ * via `cached_structured_call` → `safe_structured_call`: schema retries +
+ * fence/prose JSON extraction + a separate cheap-model repair pass on
+ * malformed JSON, all in one call. Returns the structured envelope
+ * directly so callers see `{ok, data, raw_text, error, error_category,
+ * attempts, repaired, extracted_json, value, status, ...}`.
+ *
+ * Default timeout is intentionally generous (60s). Local Ollama / vLLM
+ * models — especially the larger Qwen3.5 / Gemma4 variants on consumer
+ * hardware — routinely take 20–45s for a single 220–600 token enrichment
+ * response. The previous 8–12s defaults silently failed every LLM-driven
+ * dir on local stacks while cloud models still finished comfortably.
+ * Cloud responses returning in a couple seconds are unaffected by the
+ * higher ceiling.
+ *
+ * Wrapped in `cached_structured_call` so repeat enrichment passes against
+ * the same project tree are effectively free on the second run; cache
+ * keys include the schema digest so a schema change forces a refresh.
+ */
+pub fn enrichment_call(
+  harness: Harness,
+  prompt: string,
+  system: string,
+  schema: dict,
+  max_tokens: int = 600,
+  timeout_seconds: int = 60,
+) -> dict {
+  const opts = apply_selected_model(
+    harness,
+    {
+      system: system,
+      temperature: 0.1,
+      max_tokens: max_tokens,
+      timeout_ms: timeout_seconds * 1000,
+      schema_retries: 2,
+      repair: {
+        enabled: true,
+        max_tokens: max_tokens,
+        timeout_ms: timeout_seconds * 1000,
+        temperature: 0.0,
+      },
+    },
+  )
+  return cached_structured_call(harness, prompt, schema, with_call_role(opts, ENRICHMENT_CALL_ROLE))
+}
+
+fn enrichment_preview(text: string) -> string {
+  guard text else {
+    return ""
+  }
+  const trimmed = trim(text)
+  if len(trimmed) > 160 {
+    return trimmed[:160]
+  }
+  return trimmed
+}
+
+/** Persist a failed enrichment attempt and mark the directory as needing follow-up. */
+pub fn record_enrichment_failure(
+  harness: {obs: HarnessObs, project: HarnessProject},
+  dir: string,
+  stage: string,
+  result: dict,
+) -> nil {
+  const preview = enrichment_preview(result?.raw_text ?? "")
+  const kind = result?.error_category ?? "unknown"
+  if stage == "test" {
+    host_metadata_set(harness.project, dir, "classification", {testEnriched: false})
+  }
+  if stage == "source" {
+    host_metadata_set(harness.project, dir, "classification", {sourceEnriched: false})
+  }
+  host_metadata_set(
+    harness.project,
+    dir,
+    "enrichment",
+    {
+      lastStatus: "failed",
+      lastStage: stage,
+      lastError: result?.error ?? "enrichment failed",
+      lastFailureKind: kind,
+      lastPreview: replace(preview, "\n", r"\n"),
+      lastInputLength: len(result?.raw_text ?? ""),
+      lastAttempts: result?.attempts ?? 0,
+      lastRepaired: result?.repaired ?? false,
+    },
+  )
+  host_metadata_set(harness.project, dir, "classification", {enrichmentFailed: true})
+  harness.obs.log_info(
+    "ENRICHMENT_PARSE_FAIL: dir=${dir} stage=${stage} kind=${kind} attempts=${result?.attempts ?? 0} repaired=${result?.repaired ?? false} input_len=${len(result?.raw_text ?? "")} preview=${replace(preview, "\n", r"\n")}",
+  )
+}
+
+/** Persist a successful enrichment stage and clear any prior failure flag. */
+pub fn record_enrichment_success(project: HarnessProject, dir: string, stage: string) -> nil {
+  host_metadata_set(
+    project,
+    dir,
+    "enrichment",
+    {lastStatus: "ok", lastStage: stage, lastError: "", lastFailureKind: "", lastPreview: ""},
+  )
+  host_metadata_set(project, dir, "classification", {enrichmentFailed: false})
+}
+
+/** Persist that an enrichment stage was intentionally skipped with a reason. */
+pub fn record_enrichment_skip(
+  project: HarnessProject,
+  dir: string,
+  stage: string,
+  reason: string,
+) -> nil {
+  host_metadata_set(
+    project,
+    dir,
+    "enrichment",
+    {
+      lastStatus: "skipped",
+      lastStage: stage,
+      lastError: "",
+      lastFailureKind: "",
+      lastPreview: reason,
+      lastInputLength: 0,
+    },
+  )
+  host_metadata_set(project, dir, "classification", {enrichmentFailed: false})
+}
+
+/** Split a list into sublists of at most batch_size elements. */
+pub fn partition_dirs(dirs: list, batch_size: int = 4) -> list {
+  const size = if batch_size > 0 {
+    batch_size
+  } else {
+    1
+  }
+  let batches: list = []
+  let current: list = []
+  for item in dirs ?? [] {
+    current = current + [item]
+    if (current.count ?? 0) >= size {
+      batches = batches + [current]
+      current = []
+    }
+  }
+  if (current.count ?? 0) > 0 {
+    batches = batches + [current]
+  }
+  return batches
+}

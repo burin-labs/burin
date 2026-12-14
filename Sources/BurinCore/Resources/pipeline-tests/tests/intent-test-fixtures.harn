@@ -1,0 +1,69 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { intent_resolve_command } from "../../pipelines/lib/tools/intent"
+
+pub fn with_project(fs: HarnessFs, manifests: list, body: any) {
+  return with_temp_dir(
+    fs,
+    { dir ->
+      for entry in manifests {
+        const {name = "", body: body_text = ""} = entry ?? {}
+        if name {
+          const path = path_join(dir, name)
+          fs.mkdir(dirname(path))
+          fs.write_text(path, body_text)
+        }
+      }
+      body(dir)
+    },
+  )
+}
+
+fn intent_test_require(condition: bool, message: string) {
+  if !condition {
+    throw message
+  }
+}
+
+/** A fixture that is the workspace root, rather than a nested real-workspace directory. */
+pub fn with_workspace_project(
+  harness: {fs: HarnessFs, testing: HarnessTesting},
+  manifests: list,
+  body: fn(string) -> nil,
+) -> nil {
+  with_project(
+    harness.fs,
+    manifests,
+    { root ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: root}],
+        { _ -> body(root) },
+      )
+      host_project_root_reset_cache()
+      return nil
+    },
+  )
+  return nil
+}
+
+/** Assert the public resolver's success and exact projected command. */
+pub fn assert_resolves(
+  harness: Harness,
+  dir: string,
+  intent: string,
+  params: dict,
+  expected: string,
+) -> nil {
+  const result = intent_resolve_command(harness, intent, dir, params)
+  intent_test_require(
+    result?.ok ?? false,
+    "intent_resolve_command(${intent}) should resolve in ${dir}: ${to_string(result)}",
+  )
+  const command = result?.command ?? ""
+  intent_test_require(
+    result?.command == expected,
+    "intent_resolve_command(${intent}) for ${dir} expected '${expected}' got '${command}'",
+  )
+}

@@ -1,0 +1,180 @@
+// tests/test_verify_auto_resolution.harn
+//
+// Phase 5 (declarative `verify:"auto"`) deterministic gate (plan §5.3).
+//
+// The eval grader resolves a case's `"verify":"auto"` through the EXISTING
+// composite `resolved_verification_command(target_path)` — NOT a freshly built
+// resolver around the low-level `resolve_test_command` (that silently drops the
+// enrichment-metadata preference real projects depend on) and NOT the
+// nonexistent `select_preferred_test_command`. These tests prove:
+//   1. the composite prefers enrichment-derived metadata (e.g. `uv run pytest`)
+//      over the deterministic heuristic — byte-equal to the project command;
+//   2. with no metadata it byte-resolves to the deterministic catalog command;
+//   3. swift commands carry `--disable-sandbox` INTRINSICALLY from the catalog
+//      profile layer (item A bolder owner), so the in-loop `run(swift test)` and
+//      the eval `auto` verify both nest no inner sandbox;
+//   4. the augment is safe (non-swift verbatim, idempotent, scoped to direct
+//      `swift build|test|run|package`).
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import {
+  builder_enrichment_verification_command,
+} from "../../pipelines/lib/context/builder-shards/input-normalization"
+import {
+  enrichment_verification_command,
+  resolved_verification_command,
+} from "../../pipelines/lib/context/primitives/verification-command"
+import {
+  augment_swift_command,
+  resolve_test_command,
+  swift_intrinsic_args,
+} from "../../pipelines/lib/runtime/test-command"
+
+/** Swift intrinsic-flag augment (pure). */
+pipeline test_swift_test_carries_disable_sandbox(task: any) {
+  const augmented = augment_swift_command("swift test")
+  assert(
+    augmented.contains("--disable-sandbox"),
+    "swift test must carry --disable-sandbox intrinsically; got: " + augmented,
+  )
+  assert(
+    augmented.contains("--manifest-cache") && augmented.contains(".build/burin-cache"),
+    "swift test must carry the cache-parity flags; got: " + augmented,
+  )
+}
+
+pipeline test_swift_build_and_run_and_package_augmented(task: any) {
+  for sub in ["swift build", "swift run", "swift package describe"] {
+    assert(
+      augment_swift_command(sub).contains("--disable-sandbox"),
+      "swift sub-command must be augmented: " + sub,
+    )
+  }
+}
+
+pipeline test_augment_is_idempotent(task: any) {
+  const once = augment_swift_command("swift test")
+  const twice = augment_swift_command(once)
+  assert(once == twice, "augment must be idempotent; once=" + once + " twice=" + twice)
+}
+
+pipeline test_non_swift_command_unchanged(task: any) {
+  for cmd in ["go test ./...", "cargo test --workspace", "uv run pytest tests/", "make test"] {
+    assert(augment_swift_command(cmd) == cmd, "non-swift command must be returned verbatim: " + cmd)
+  }
+}
+
+pipeline test_wrapped_swift_command_unchanged(task: any) {
+  // A scripted/wrapped command (make/just) is left verbatim — only a DIRECT
+  // `swift build|test|run|package` nests the inner sandbox.
+  const wrapped = "make swift-test"
+  assert(augment_swift_command(wrapped) == wrapped, "wrapped swift command must be verbatim")
+}
+
+pipeline test_intrinsic_args_shape(task: any) {
+  const args = swift_intrinsic_args()
+  assert(args.contains("--disable-sandbox"), "intrinsic args must include --disable-sandbox")
+  assert(args.contains("local"), "intrinsic args must request a project-local manifest cache")
+}
+
+fn seed_verification_command(project: HarnessProject, dir: string, command: string) -> nil {
+  project.metadata_set({dir: dir, namespace: "verification", data: {command: command}})
+  return nil
+}
+
+fn clear_verification_command(project: HarnessProject, dir: string) -> nil {
+  project.metadata_set({dir: dir, namespace: "verification", data: {command: ""}})
+  return nil
+}
+
+pipeline test_enrichment_selection_shared_across_builder_and_auto(harness: Harness) {
+  const root = "codex-verify-shared"
+  const nested = "${root}/packages/api"
+  const authored = "go test ./... -json -count=1"
+  seed_verification_command(harness.project, root, "make test")
+  seed_verification_command(harness.project, nested, authored)
+  const paths = ["${root}/main.go", "${nested}/main.go"]
+  const shared = enrichment_verification_command(harness.project, paths)
+  const builder = builder_enrichment_verification_command(harness.project, paths)
+  const auto = resolved_verification_command(harness, "${nested}/main.go")
+  clear_verification_command(harness.project, root)
+  clear_verification_command(harness.project, nested)
+  assert(shared == authored, "the shared owner must choose the most-specific metadata across paths")
+  assert(auto == shared, "auto must preserve the selected authored command")
+  assert(builder == "go test ./...", "builder must normalize flags after shared selection")
+}
+
+pipeline test_auto_prefers_enrichment_metadata(harness: Harness, task: any) {
+  // A project whose enrichment layer authored `uv run pytest tests/ -q` (an
+  // LLM-derived, project-specific command) MUST win over the deterministic
+  // catalog heuristic. A resolver built on resolve_test_command ALONE would
+  // diverge here — this is the load-bearing BLOCKER assertion (plan item #22).
+  const dir = "codex2-verify-metadata/src/mltrack/api/routes"
+  seed_verification_command(harness.project, dir, "uv run pytest tests/ -q")
+  const resolved = resolved_verification_command(harness, "${dir}/ping.py")
+  clear_verification_command(harness.project, dir)
+  assert(
+    resolved == "uv run pytest tests/ -q",
+    "auto must resolve to the enrichment metadata command byte-equal; got: " + resolved,
+  )
+}
+
+fn deterministic_mocks() -> list<CapabilityFixture> {
+  // No enrichment `verification` metadata; no derived/topology commands. With a
+  // seeded base command, `resolve_test_command` scopes + augments WITHOUT needing
+  // the catalog JSON (unavailable in the pure test VM; loaded host-capably in the
+  // real eval).
+  return [
+    {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+    {capability: "workspace", method: "project_root", result: "/tmp/burin-verify-auto-test"},
+  ]
+}
+
+pipeline test_resolve_test_command_augments_swift(harness: Harness, task: any) {
+  // The deterministic resolver path (resolve_test_command, which the composite
+  // falls back to) must carry swift's intrinsic `--disable-sandbox` from the
+  // catalog profile layer (item A) — proving the swift shim's responsibility has
+  // moved into the catalog and the shim can later be deleted. A seeded base
+  // command exercises the scope+augment seam without the catalog JSON.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      const resolved = resolve_test_command(harness, "swift test", "Sources/Foo/Bar.swift")
+      assert(
+        resolved.contains("swift test") && resolved.contains("--disable-sandbox"),
+        "deterministic swift resolution must carry --disable-sandbox; got: [" + resolved + "]",
+      )
+    },
+  )
+}
+
+pipeline test_resolve_test_command_non_swift_byte_equal(harness: Harness, task: any) {
+  // A non-swift whole-suite base command resolves byte-equal (no augment, no
+  // spurious scoping for a non-test source target) — guards against the swift
+  // augment leaking into other languages.
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      const resolved = resolve_test_command(harness, "go test ./...", "internal/calc/calc.go")
+      assert(
+        resolved == "go test ./...",
+        "non-swift whole-suite command must resolve byte-equal; got: [" + resolved + "]",
+      )
+    },
+  )
+}
+
+pipeline test_auto_metadata_swift_is_honored_verbatim(harness: Harness, task: any) {
+  // Enrichment metadata is honored verbatim (it is the project's authored
+  // command); the catalog swift augment only applies to the deterministic
+  // heuristic path, so a metadata command is returned exactly as authored.
+  const dir = "codex2-verify-swift/Sources/Foo"
+  seed_verification_command(harness.project, dir, "swift test --disable-sandbox")
+  const resolved = resolved_verification_command(harness, "${dir}/Bar.swift")
+  clear_verification_command(harness.project, dir)
+  assert(
+    resolved == "swift test --disable-sandbox",
+    "auto must honor enrichment metadata verbatim; got: " + resolved,
+  )
+}

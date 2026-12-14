@@ -1,0 +1,253 @@
+/**
+ * bc#9364: review mode cites CI for compiles and budgets its other evidence.
+ *
+ * Six of nineteen measured reviews compiled Rust or Swift as evidence and took
+ * a median 1209 s, against 458 s for the rest. The falsifier is
+ * `test_the_precheck_refuses_every_run_form_of_a_compile`: it drives the
+ * precheck closure with every form the run tool accepts and fails unless each
+ * compile is denied with a typed reason. Its negative controls are the allowed
+ * commands, which prove the rule is not a blanket refusal of `run`.
+ */
+import { with_temp_dir } from "std/testing"
+import { normalize_process_result } from "../../pipelines/lib/host/process"
+import {
+  REVIEW_EVIDENCE_BUDGET_MS,
+  review_cancel_denial,
+  review_compile_segment,
+  review_evidence_precheck,
+  review_wait_denial,
+  review_workspace_compiles,
+} from "../../pipelines/lib/runtime/review-evidence-budget"
+
+const HEAD: string = "0123456789abcdef0123456789abcdef01234567"
+
+fn compiles() -> list<string> {
+  return [
+    "cargo test -p burin-tui-engine",
+    "cd crates/burin-tui && cargo nextest run -E 'test(x)'",
+    "RUSTFLAGS=-Dwarnings cargo +nightly clippy --all-targets",
+    "timeout 100 cargo check",
+    "swift test --filter ReviewTests",
+    "xcodebuild -scheme Burin test",
+    "./scripts/tui-cargo.sh test",
+    "./scripts/build-slot.sh --label 'swift build' -- swift build",
+    "make test ARGS='-p burin-tui-app'",
+    "make -C . swift-test",
+    "git diff --stat\ncargo build",
+    "timeout --signal=TERM 100 cargo test",
+    "timeout --signal TERM --kill-after 5 100 cargo test",
+    "/opt/homebrew/bin/gtimeout --signal TERM 100 cargo test",
+    "/usr/bin/nice -n 5 cargo test",
+    "nice --adjustment 5 cargo test",
+    "env --unset NAME cargo test",
+    "env -S 'cargo test'",
+    "env -Scargo test",
+    "env '-Scargo test'",
+    "env --split-string='cargo test'",
+    "env -u NAME -S 'cargo test'",
+    "env -- cargo test",
+    "nice -n 5 cargo build",
+    "cargo -p crate test",
+    "cargo --color never -Z unstable-options build",
+    "swift --package-path Packages/X test",
+    "bash -lc 'cargo test'",
+    "sh -c 'swift build'",
+    "bash -o pipefail -c 'git status && cargo check'",
+  ]
+}
+
+fn allowed() -> list<string> {
+  return [
+    "cargo fmt --check",
+    "cargo metadata --format-version 1",
+    "timeout --signal TERM --kill-after 5 100 cargo metadata --format-version 1",
+    "env -S 'cargo metadata --format-version 1'",
+    "env -Scargo metadata --format-version 1",
+    "command -v cargo test",
+    "grep -rn 'cargo test' scripts",
+    "echo \"cargo test\"",
+    "pnpm run test:harn:file -- tests/test_x.harn",
+    "swift --version",
+    "node --experimental-strip-types scripts/check.ts",
+    "make fmt",
+    "xcodebuild -list",
+    "rustc --version",
+    "swiftc --version",
+    "bash -c 'grep -rn cargo scripts'",
+    "bash scripts/check.sh",
+  ]
+}
+
+pipeline test_compiles_are_classified_and_cheap_commands_are_not() {
+  for command in compiles() {
+    assert(review_compile_segment(command, true) != nil, "`${command}` compiles and is refused")
+  }
+  // NEGATIVE CONTROL: cheap commands, and text that merely names cargo, still run.
+  for command in allowed() {
+    assert(review_compile_segment(command, true) == nil, "`${command}` must stay allowed")
+  }
+  // Without a Rust or Swift manifest, `make test` is some other language's suite.
+  assert(review_compile_segment("make test", false) == nil, "make test is not ours elsewhere")
+  assert(review_compile_segment("cargo test", false) != nil, "cargo compiles wherever it runs")
+}
+
+fn denied_for(precheck: any, arguments: dict) -> string {
+  const verdict = precheck({tool: "run", arguments: arguments})
+  if type_of(verdict) != "dict" || verdict?.deny != true {
+    return ""
+  }
+  return to_string(verdict?.machine_reason ?? "")
+}
+
+/** THE FALSIFIER: every run form of a compile is denied with a typed reason. */
+pipeline test_the_precheck_refuses_every_run_form_of_a_compile(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const precheck = review_evidence_precheck(harness, HEAD, true, { _call -> "inner" })
+      const single = precheck({tool: "run", arguments: {command: "cargo test -p x"}})
+      assert(single?.deny == true, "a compile must be denied, got ${to_string(single)}")
+      assert(
+        to_string(single?.model_cue ?? "").contains(HEAD),
+        "the cue points at CI for this head, got ${to_string(single)}",
+      )
+      // The structured forms are judged by the command the run tool resolves.
+      assert(
+        denied_for(precheck, {argv: ["cargo", "test", "-p", "x"]}).starts_with(
+          "compile_in_review:",
+        ),
+        "an argv compile must be denied",
+      )
+      harness.fs.write_text(
+        path_join(root, "Cargo.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\n",
+      )
+      assert(
+        denied_for(precheck, {intent: "test", cwd: root}).starts_with("compile_in_review:"),
+        "an intent that resolves to a compile must be denied",
+      )
+      assert(
+        denied_for(precheck, {commands: ["git status", {argv: ["swift", "build"]}]}).starts_with(
+          "compile_in_review:",
+        ),
+        "a bulk argv entry must be denied",
+      )
+      assert(
+        denied_for(precheck, {commands: [{command: "node slow.ts", timeout_ms: 300000}]})
+          .starts_with("evidence_budget:"),
+        "a bulk entry's own timeout is held to the budget",
+      )
+      assert(
+        denied_for(precheck, {command: "node slow.ts", timeout: 600}).starts_with(
+          "evidence_budget:",
+        ),
+        "`timeout` in seconds is read too",
+      )
+      // NEGATIVE CONTROLS: allowed calls reach the precheck behind this one.
+      assert(
+        precheck({tool: "run", arguments: {command: "git diff --stat"}}) == "inner",
+        "an allowed command must fall through to the inner precheck",
+      )
+      assert(
+        precheck(
+          {
+            tool: "run",
+            arguments: {command: "node quick.ts", timeout_ms: REVIEW_EVIDENCE_BUDGET_MS},
+          },
+        )
+          == "inner",
+        "a run at exactly the budget is allowed",
+      )
+      assert(
+        precheck({tool: "run", arguments: {prior_finding: "abc123"}}) == "inner",
+        "a prior-finding re-check resolves to no command here and is allowed",
+      )
+      assert(
+        precheck({tool: "look", arguments: {path: "Cargo.toml"}}) == "inner",
+        "other tools fall through untouched",
+      )
+    },
+  )
+}
+
+pipeline test_a_wait_is_held_to_the_commands_remaining_budget() {
+  const over = review_wait_denial("wait_command", nil, "node slow.ts", 130000)
+  assert(over != nil && over.cancel, "a command past the budget requires cancellation")
+  assert(
+    !over.denial.model_cue.contains("was stopped"),
+    "a budget decision alone does not prove cancellation succeeded",
+  )
+  const polled = review_wait_denial("poll_command", nil, "node slow.ts", 130000)
+  assert(polled != nil && polled.cancel, "a poll past the budget requires cancellation too")
+  assert(
+    review_wait_denial("wait_command", nil, "node slow.ts", 30000) == nil,
+    "a default wait that fits is allowed",
+  )
+  const late = review_wait_denial("wait_command", nil, "node slow.ts", 80000)
+  assert(late != nil && !late.cancel, "a wait past the budget is refused without stopping")
+  assert(late.denial.model_cue.contains("40000"), "the cue names the time left")
+  assert(
+    review_wait_denial("wait_command", 40000, "node slow.ts", 80000) == nil,
+    "a wait that asks for the time left is allowed",
+  )
+  assert(
+    review_wait_denial("poll_command", nil, "node slow.ts", 80000) == nil,
+    "a poll inside the budget never blocks, so it is allowed",
+  )
+}
+
+pipeline test_cancellation_claims_require_a_terminal_receipt() {
+  const decision = review_wait_denial("poll_command", nil, "node slow.ts", 130000)
+  guard decision != nil else {
+    throw "an expired command must be refused"
+  }
+  const denial = decision.denial
+  for status in ["unavailable", "malformed", "not_running"] {
+    const refused = review_cancel_denial(
+      denial,
+      {handle_id: "probe", cancelled: false, status: status, result: nil, error: "failed"},
+    )
+    assert(refused.model_cue.contains("may still be running"), refused.model_cue)
+    assert(refused.human_summary.contains(status), refused.human_summary)
+    assert_eq(refused.machine_reason, denial.machine_reason)
+  }
+  assert(review_cancel_denial(denial, nil).model_cue.contains("may still be running"))
+  const accepted = {
+    handle_id: "probe",
+    cancelled: true,
+    status: "cancelled",
+    result: nil,
+    error: "",
+  }
+  assert(review_cancel_denial(denial, accepted).model_cue.contains("exit is not confirmed"))
+  const running = normalize_process_result({status: "running", command: "node slow.ts"})
+  assert(
+    review_cancel_denial(denial, accepted + {result: running}).model_cue.contains(
+      "exit is not confirmed",
+    ),
+  )
+  const exited = normalize_process_result({status: "cancelled", exit_code: -1})
+  assert_eq(exited.status, "cancelled", "the positive control is a valid terminal receipt")
+  assert(
+    review_cancel_denial(denial, accepted + {result: exited}).model_cue.contains(
+      "confirmed the command exited",
+    ),
+  )
+  // A command that exited before cancellation is also terminal, despite cancelled: false.
+  const completed = normalize_process_result({status: "completed", exit_code: 0})
+  assert(
+    review_cancel_denial(denial, accepted + {cancelled: false, result: completed}).model_cue
+      .contains("confirmed the command exited"),
+  )
+}
+
+pipeline test_a_manifest_at_the_root_marks_a_compiled_workspace(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      assert(!review_workspace_compiles(harness.fs, root), "an empty root has no manifest")
+      harness.fs.write_text(path_join(root, "Package.swift"), "// swift-tools-version:5.9\n")
+      assert(review_workspace_compiles(harness.fs, root), "Package.swift marks the workspace")
+    },
+  )
+}

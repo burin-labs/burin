@@ -1,0 +1,1 @@
+-> If this is a newly-created or broadly syntax-broken file, stop stacking line-range repairs; rewrite the full file with edit({ action: "create", path, content, overwrite: true }).

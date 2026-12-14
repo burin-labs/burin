@@ -1,0 +1,142 @@
+// tests/test_run_outcome_canonical_liveness.harn
+//
+// Canonical-path liveness for the typed run/verify envelope (bc#4204).
+//
+// The other regressions call the producer and the readers directly. This one drives
+// the real product entry point — `run_turn(...)`, the same function the TUI and
+// headless surfaces call — with a mock provider that emits one `run` tool call, and
+// asserts the typed facts are actually present on the live tool-result record and
+// readable by the reader the workflow tier uses.
+//
+// This exists because reachability here is NOT inferable from the call graph, and
+// getting it wrong is how a typed contract ships inert. Two shapes were observed
+// while writing it, and both are asserted:
+//
+//   * `agent_capture_events` -> `tool_call_update.raw_output` is the producer's
+//     `agent_tool_handler_result` verbatim, so the facts sit under `raw_output.data`.
+//   * the post-turn `tool_results` record carries the middleware's FLAT
+//     `command_status` / `run_outcome` / `test_outcome`.
+//
+// A third shape does NOT carry them, which is why the assertions below are specific:
+// `agent_session_messages` returns `{role, content, name, tool_call_id}` only, so any
+// consumer reading session messages still falls back to the rendered header.
+import { agent_capture_events } from "std/agent/events"
+import { ScenarioConfig, with_scenario } from "std/testing"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { turn_has_run_result_status } from "../../pipelines/lib/runtime/workflow/turn-inspection"
+import {
+  tool_result_command_status_from_record,
+  tool_result_run_outcome_from_record,
+  tool_result_test_outcome_from_record,
+} from "../../pipelines/lib/tools/run-result-classify"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+const PASSING_JUNIT: string =
+  "<testsuite name=\"suite\" tests=\"4\" failures=\"0\" errors=\"0\"></testsuite>"
+
+fn live_turn_scenario(body: string) -> ScenarioConfig {
+  return {
+    capabilities: unified_loop_host_mocks({selected_tool_format: "native"})
+      + [
+        {
+          capability: "process",
+          method: "exec",
+          result: {
+            status: "completed",
+            exit_code: 0,
+            success: true,
+            inline_output: body,
+            line_count: 1,
+          },
+        },
+      ],
+    llm: [
+      {tool_calls: [{id: "run-1", name: "run", arguments: {command: "pytest -q", intent: "test"}}]},
+      {text: "<done>##DONE##</done>"},
+    ],
+  }
+}
+
+/** Collect the `run` tool-result updates a live turn emitted, with their payload. */
+fn run_result_events(events: list) -> list {
+  let out: list = []
+  for event in events ?? [] {
+    if to_string(event?.type ?? "") == "tool_call_update"
+      && to_string(event?.tool_name ?? "")
+        == "run"
+      && type_of(event?.raw_output)
+        == "dict" {
+      out = out + [event]
+    }
+  }
+  return out
+}
+
+pipeline test_live_agent_turn_publishes_typed_run_facts(harness: Harness) {
+  with_scenario(
+    harness,
+    live_turn_scenario(PASSING_JUNIT),
+    { _ ->
+      const session = "run-outcome-liveness-" + harness.random.uuid()
+      const captured = agent_capture_events(
+        harness.agent,
+        session,
+        fn() { return run_turn(harness, {session_id: session}, "Verify the project.", "agent") },
+      )
+      const updates = run_result_events(captured?.events ?? [])
+      assert(
+        len(updates) >= 1,
+        "the live turn must dispatch `run` and emit a tool-result update for it",
+      )
+      const event = updates[len(updates) - 1]
+      // The FEATURE FIRED: these come from the command runner via the producer, with
+      // no prose available to fall back to (the fallback text is deliberately empty).
+      assert_eq(
+        tool_result_command_status_from_record(event, ""),
+        "succeeded",
+        "the live run result must carry a typed command status",
+      )
+      const outcome = tool_result_run_outcome_from_record(event, "")
+      assert_eq(outcome.schema, "burin.tool_run_outcome.v1")
+      assert_eq(outcome.exit_code, 0)
+      assert_eq(outcome.command, "pytest -q")
+      assert_eq(outcome.intent, "test")
+      const test_outcome = tool_result_test_outcome_from_record(event)
+      assert(test_outcome != nil, "a verify-intent run must publish its parsed test outcome")
+      assert_eq(test_outcome.passed, 4)
+      assert_eq(test_outcome.status, "passed")
+      assert_eq(test_outcome.execution, "executed")
+    },
+  )
+}
+
+/**
+ * The workflow tier's reader — the one the no-progress terminator's generic-success
+ * gate and the verifier-state cut rule decide from — resolves a live post-turn record
+ * with NO rendered text to read.
+ */
+pipeline test_workflow_run_status_reader_is_typed_on_the_live_path(harness: Harness) {
+  with_scenario(
+    harness,
+    live_turn_scenario(PASSING_JUNIT),
+    { _ ->
+      const session = "run-outcome-workflow-" + harness.random.uuid()
+      const captured = agent_capture_events(
+        harness.agent,
+        session,
+        fn() { return run_turn(harness, {session_id: session}, "Verify the project.", "agent") },
+      )
+      const updates = run_result_events(captured?.events ?? [])
+      assert(len(updates) >= 1, "the live turn must emit a `run` tool-result update")
+      const record = updates[len(updates) - 1] + {tool_name: "run"}
+      assert(
+        turn_has_run_result_status({tool_results: [record]}, "succeeded"),
+        "the workflow reader must see a succeeded command from the typed record alone",
+      )
+      assert(
+        !turn_has_run_result_status({tool_results: [record]}, "failed"),
+        "a succeeded run must not also read as failed",
+      )
+    },
+  )
+}

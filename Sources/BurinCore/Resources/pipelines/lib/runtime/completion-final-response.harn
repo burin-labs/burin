@@ -1,0 +1,33 @@
+import { done_sentinel } from "../agent/contract"
+
+/**
+ * The one marker every product surface teaches for the end of a turn.
+ *
+ * Harn owns marker recognition. Render the marker from here so every product
+ * surface teaches the configured sentinel in the same shape.
+ */
+pub fn final_response_marker() -> string {
+  return "<done>${done_sentinel()}</done>"
+}
+
+/**
+ * The canonical final-response instruction, optionally prefixed with the reason
+ * the turn is ending. Every surface that asks the model to finish uses this so
+ * the model is taught one shape and not several.
+ */
+pub fn final_response_instruction(fs: HarnessFs, lead: string = "") -> string {
+  const lead_prefix = if lead.trim() {
+    lead.trim() + " "
+  } else {
+    ""
+  }
+  return fs.render_prompt(
+    "final-response-instruction.harn.prompt",
+    {lead_prefix: lead_prefix, marker: final_response_marker()},
+  )
+}
+
+/** Read the runtime's marker decision without interpreting the response again. */
+pub fn post_turn_carries_final_marker(info: dict) -> bool {
+  return info?.completion_signal?.declared ?? false
+}

@@ -1,0 +1,71 @@
+import { with_capability_fixtures } from "std/testing"
+import { post_edit_verify_feedback } from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  clear_host_verification_result_for_session,
+  host_verification_result_for_session,
+} from "../../pipelines/lib/types/host-verification"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+
+/**
+ * A post-edit check stopped at its wall bound gave no verdict. The agent is
+ * told in plain words that it did not finish and has not passed, and the
+ * session never records it as a pass. Before the bound existed the check could
+ * not time out, and a cut-off run would have been coached as a failing clause.
+ */
+pipeline test_a_post_edit_check_that_hits_its_bound_reads_as_unfinished(harness: Harness) {
+  const sid = "post-edit-timeout-" + harness.random.uuid_v7()
+  const command = "make check"
+  const flag = "burin.post_edit_verify_loop.${sid}.test_variant_override"
+  const command_key = "burin.host_run_verify.${sid}.command_override"
+  harness.agent.open(sid)
+  seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix the feature",
+    {verify_command: command, verify_command_source: "project_scan"},
+  )
+  harness.runtime.store_set(flag, "on")
+  harness.runtime.store_set(command_key, command)
+  try {
+    const feedback = with_capability_fixtures(
+      harness.testing,
+      [
+        {capability: "runtime", method: "pipeline_input", result: {}},
+        {
+          capability: "process",
+          method: "exec",
+          result: {
+            status: "timed_out",
+            exit_code: -1,
+            success: false,
+            timed_out: true,
+            combined:
+              "tests running\nBurin stopped this check because it did not finish within its 900 s limit; it has not passed.",
+            inline_output: "tests running",
+          },
+        },
+      ],
+      { _ -> post_edit_verify_feedback(harness, sid) },
+    )
+    assert(
+      feedback.contains("did not finish"),
+      "the agent must be told it did not finish: ${feedback}",
+    )
+    assert(
+      feedback.contains("neither passed nor failed"),
+      "it must not read as a failure verdict: ${feedback}",
+    )
+    assert(
+      !feedback.contains("check failed at"),
+      "a cut-off run is not coached as a failing clause",
+    )
+    const recorded = host_verification_result_for_session(harness.runtime, sid)
+    assert(recorded?.ok != true, "an unfinished check is never recorded as a pass: ${recorded}")
+  } finally {
+    clear_host_verification_result_for_session(harness.runtime, sid)
+    harness.runtime.store_set(flag, nil)
+    harness.runtime.store_set(command_key, nil)
+    reset_session_goal(harness.agent, sid)
+    harness.agent.close(sid)
+  }
+}

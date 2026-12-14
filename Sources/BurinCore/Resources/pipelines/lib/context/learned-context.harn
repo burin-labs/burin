@@ -1,0 +1,1185 @@
+import { host_pipeline_input, host_user_state_root } from "../host/runtime"
+// lib/context/learned-context.harn
+//
+// The one owner of Burin's learned memories: prompt projection, listing, and
+// every mutation (add, forget, accept, reject) against the Harn session store.
+// The IDE and the TUI reach these through `knowledge/memory.harn`; nothing
+// else reads or writes the memory streams.
+import { host_project_root } from "../host/workspace"
+import { command_directory, scoped_command_ids } from "../project/command-scope"
+import {
+  AgentContextStoreOptions,
+  agent_context_append,
+  agent_context_events_checked,
+  agent_context_open_as_writer,
+  agent_context_project,
+  agent_context_project_checked,
+} from "./agent-context-store"
+
+fn learned_text(value: any) -> string {
+  const raw = to_string(value ?? "").trim()
+  return regex_replace(r"\s+", " ", raw) ?? raw
+}
+
+fn learned_date(value: any) -> string {
+  return learned_text(value)
+}
+
+fn learned_day(value: any) -> string {
+  const raw = learned_date(value)
+  if len(raw) >= 10 {
+    return raw[0:10]
+  }
+  return raw
+}
+
+fn memory_status(record: any) -> string {
+  const status = learned_text(record?.status)
+  if status == "" {
+    return "accepted"
+  }
+  return status
+}
+
+fn memory_source(record: any) -> string {
+  const source = learned_text(record?.source)
+  if source == "" {
+    return "manual"
+  }
+  return source
+}
+
+fn memory_updated_at(record: any) -> string {
+  return learned_date(record?.updatedAt ?? record?.updated_at)
+}
+
+/**
+ * Pinned first, then most recently updated, then by text; equal records keep
+ * their input order. A key sort is ascending, so newest-first uses each
+ * timestamp's rank among the distinct timestamps, negated.
+ */
+fn memory_sort(records: list) -> list {
+  let rank: dict = {}
+  for updated in (records ?? []).map({ record -> memory_updated_at(record) }).to_list().sorted() {
+    if rank[updated] == nil {
+      rank = rank + {[updated]: len(rank)}
+    }
+  }
+  return (records ?? []).sorted_by(
+    { record ->
+      [
+        record?.pinned ?? false ? 0 : 1,
+        -rank[memory_updated_at(record)],
+        learned_text(record?.text).lower(),
+      ]
+    },
+  )
+}
+
+/**
+ * One scope's records, and whether its store could be read at all. `writer`
+ * is the memory run, which owns the store's writes: when the read fails it
+ * opens the store as its writer, which upgrades a store an older release
+ * wrote, and reads once more. Prompt reads pass false and only degrade.
+ */
+fn memory_scope_read(
+  harness: {agent: HarnessAgent, obs: HarnessObs},
+  root: string,
+  scope: string,
+  writer: bool = false,
+) -> dict {
+  const session_id = "burin.agent_context.memories.${scope}"
+  let read = agent_context_project_checked(harness, session_id, {root: root})
+  if !read.ok && writer && agent_context_open_as_writer(harness, {root: root}) {
+    read = agent_context_project_checked(harness, session_id, {root: root})
+  }
+  return {
+    ok: read.ok,
+    records: read.records.map({ record -> (record ?? {}) + {scope: scope} }).to_list(),
+    error: read.error,
+  }
+}
+
+/**
+ * Every memory in both scopes, plus the scopes whose store could not be read.
+ * The prompt ignores `unavailable` (optional context degrades); a list the
+ * user reads, or a lookup before a change, must not.
+ */
+fn memory_all_records_read(harness: Harness, workspace_root: string, writer: bool = false) -> dict {
+  const root = (workspace_root ?? "").trim()
+  if root == "" {
+    return {records: [], unavailable: [], errors: []}
+  }
+  let records = []
+  let unavailable = []
+  let errors = []
+  for scope in ["project", "user"] {
+    const read = memory_scope_read(
+      pick(harness, ["agent", "obs"]),
+      memory_scope_root(pick(harness, ["fs", "env"]), root, scope),
+      scope,
+      writer,
+    )
+    records = records + read.records
+    if !read.ok {
+      unavailable = unavailable + [scope]
+      errors = errors + ["${scope}: ${read.error}"]
+    }
+  }
+  return {records: memory_sort(records), unavailable: unavailable, errors: errors}
+}
+
+fn memory_all_records(harness: Harness, workspace_root: string) -> list {
+  return memory_all_records_read(harness, workspace_root).records
+}
+
+fn memory_records_for_scope(
+  harness: {agent: HarnessAgent, obs: HarnessObs},
+  root: string,
+  scope: string,
+) -> list {
+  return memory_scope_read(harness, root, scope).records
+}
+
+/** The refusal a management call returns when a store it needs could not be read. */
+pub fn agent_memories_unavailable(scopes: list, errors: list) -> dict {
+  const names = join(
+    scopes.map({ scope -> scope == "user" ? "every-project" : "this-project" }),
+    " and ",
+  )
+  return {
+    error: "Burin could not read its ${names} memories (${join(errors, "; ")}).",
+    code: "store_unavailable",
+    unavailable: scopes,
+  }
+}
+
+fn memory_review_flag(clock: HarnessClock, record: any) -> string {
+  const now = clock.date_iso()
+  const expires = learned_date(record?.expiresAt ?? record?.expires_at)
+  if expires != "" && expires <= now {
+    return "expired"
+  }
+  const review_after = learned_date(record?.reviewAfter ?? record?.review_after)
+  if review_after != "" && review_after <= now {
+    return "review_due"
+  }
+  return ""
+}
+
+/**
+ * Why a rule kept in the prompt is in doubt, while it is due for review: a
+ * command in it failed, or a later correction changed part of it. Empty once
+ * the review date moves on.
+ */
+fn memory_review_reason(clock: HarnessClock, record: any) -> string {
+  return memory_review_flag(clock, record) == "review_due" ? learned_text(record?.reviewReason) : ""
+}
+
+fn memory_prompt_attributes(clock: HarnessClock, record: any) -> string {
+  let attributes = [
+    "scope=${learned_text(record?.scope)}",
+    "status=${memory_status(record)}",
+    "source=${memory_source(record)}",
+  ]
+  if record?.pinned ?? false {
+    attributes = attributes + ["pinned=true"]
+  }
+  const confidence = learned_text(record?.confidence)
+  if confidence != "" {
+    attributes = attributes + ["confidence=${confidence}"]
+  }
+  const review_flag = memory_review_flag(clock, record)
+  if review_flag != "" {
+    attributes = attributes + ["review=${review_flag}"]
+  }
+  const review_after = learned_day(record?.reviewAfter ?? record?.review_after)
+  if review_after != "" {
+    attributes = attributes + ["review_after=${review_after}"]
+  }
+  const expires = learned_day(record?.expiresAt ?? record?.expires_at)
+  if expires != "" {
+    attributes = attributes + ["expires=${expires}"]
+  }
+  let evidence_labels: list = []
+  for evidence in record?.evidence ?? [] {
+    const label = learned_text(evidence?.label ?? evidence?.url ?? evidence?.id)
+    if label != "" {
+      evidence_labels = evidence_labels + [label]
+    }
+  }
+  if len(evidence_labels) > 0 {
+    attributes = attributes
+      + ["evidence=${join(evidence_labels[0:min(3, len(evidence_labels))], ", ")}"]
+  }
+  return join(attributes, "; ")
+}
+
+fn memory_valid_status(status: string) -> bool {
+  return ["pending", "accepted", "rejected"].contains(learned_text(status))
+}
+
+fn memory_scope_root(
+  harness: {fs: HarnessFs, env: HarnessEnv},
+  workspace_root: string,
+  scope: string,
+) -> string {
+  if scope == "user" {
+    return host_user_state_root(harness)
+  }
+  return workspace_root
+}
+
+fn memory_evidence_public(evidence: any) -> dict {
+  let object = {id: learned_text(evidence?.id), kind: learned_text(evidence?.kind)}
+  const label = learned_text(evidence?.label)
+  if label != "" {
+    object = object + {label: label}
+  }
+  const url = learned_text(evidence?.url)
+  if url != "" {
+    object = object + {url: url}
+  }
+  const excerpt = learned_text(evidence?.excerpt)
+  if excerpt != "" {
+    object = object + {excerpt: excerpt}
+  }
+  return object
+}
+
+fn memory_record_public(clock: HarnessClock, record: any) -> dict {
+  let object = {
+    id: learned_text(record?.id),
+    scope: learned_text(record?.scope),
+    text: learned_text(record?.text),
+    pinned: record?.pinned ?? false,
+    source: memory_source(record),
+    status: memory_status(record),
+    evidence: (record?.evidence ?? []).map({ evidence -> memory_evidence_public(evidence) })
+      .to_list(),
+    created_at: learned_date(record?.createdAt ?? record?.created_at),
+    updated_at: learned_date(record?.updatedAt ?? record?.updated_at),
+  }
+  const scope_detail = learned_text(record?.scopeDetail ?? record?.scope_detail)
+  if scope_detail != "" {
+    object = object + {scope_detail: scope_detail}
+  }
+  const confidence = learned_text(record?.confidence)
+  if confidence != "" {
+    object = object + {confidence: confidence}
+  }
+  const review_after = learned_date(record?.reviewAfter ?? record?.review_after)
+  if review_after != "" {
+    object = object + {review_after: review_after}
+  }
+  const expires_at = learned_date(record?.expiresAt ?? record?.expires_at)
+  if expires_at != "" {
+    object = object + {expires_at: expires_at}
+  }
+  const provenance_note = learned_text(record?.provenanceNote ?? record?.provenance_note)
+  if provenance_note != "" {
+    object = object + {provenance_note: provenance_note}
+  }
+  const review_flag = memory_review_flag(clock, record)
+  if review_flag != "" {
+    object = object + {review_flag: review_flag}
+  }
+  const review_reason = memory_review_reason(clock, record)
+  if review_reason != "" {
+    object = object + {review_reason: review_reason}
+  }
+  // Learned-rule fields from `project-learning.harn`, so a reader can see what
+  // kind of rule this is, whether it was observed, how often it was used, and
+  // whether a later session demoted it.
+  const kind = learned_text(record?.kind)
+  if kind != "" {
+    object = object + {kind: kind}
+  }
+  const trust = learned_text(record?.trust)
+  if trust != "" {
+    object = object + {trust: trust}
+  }
+  const intent = learned_text(record?.intent)
+  if intent != "" {
+    object = object + {intent: intent}
+  }
+  const command = learned_text(record?.command)
+  if command != "" {
+    object = object + {command: command}
+  }
+  const uses = record?.uses ?? []
+  if len(uses) > 0 {
+    object = object + {use_count: len(uses), last_use: uses[len(uses) - 1]}
+  }
+  const demoted_at = learned_date(record?.demotedAt ?? record?.demoted_at)
+  if demoted_at != "" {
+    object = object
+      + {demoted_at: demoted_at, demoted_reason: learned_text(record?.demotedReason)}
+  }
+  return object
+}
+
+pub fn agent_memories_list(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+  status: string = "",
+) -> dict {
+  const root = (workspace_root ?? "").trim()
+  if root == "" {
+    return {records: [], error: "workspace_root is required", is_error: true}
+  }
+  const status_filter = memory_valid_status(status) ? learned_text(status) : ""
+  const read = memory_all_records_read(harness, root, true)
+  let records = read.records
+  if status_filter != "" {
+    records = records.filter({ record -> memory_status(record) == status_filter }).to_list()
+  }
+  return {
+    records: records.map({ record -> memory_record_public(harness.clock, record) }).to_list(),
+    unavailable: read.unavailable,
+    errors: read.errors,
+  }
+}
+
+pub fn agent_memories_set_status(
+  harness: Harness,
+  id: string,
+  scope: string,
+  status: string,
+  workspace_root: string = host_project_root(harness),
+  now: string = harness.clock.date_iso(),
+) -> dict {
+  const memory_id = learned_text(id)
+  const normalized_scope = learned_text(scope)
+  const normalized_status = learned_text(status)
+  if memory_id == ""
+    || !["project", "user"].contains(normalized_scope)
+    || !memory_valid_status(normalized_status) {
+    return {updated: false, error: "missing or invalid id/scope/status", is_error: true}
+  }
+  const root = (workspace_root ?? "").trim()
+  if root == "" {
+    return {updated: false, error: "workspace_root is required", is_error: true}
+  }
+  const storage_root = memory_scope_root(pick(harness, ["fs", "env"]), root, normalized_scope)
+  const read = memory_scope_read(
+    pick(harness, ["agent", "obs"]),
+    storage_root,
+    normalized_scope,
+    true,
+  )
+  if !read.ok {
+    return {updated: false, is_error: true}
+      + agent_memories_unavailable([normalized_scope], ["${normalized_scope}: ${read.error}"])
+  }
+  let record = nil
+  for candidate in read.records {
+    if record == nil && learned_text(candidate?.id) == memory_id {
+      record = candidate
+    }
+  }
+  if record == nil {
+    return {
+      updated: false,
+      error: "No memory has the id ${memory_id}.",
+      code: "not_found",
+      is_error: true,
+    }
+  }
+  // A kept lesson is trusted at least as much as one the person repeated in
+  // another session; it was learned at low confidence while it waited.
+  const kept_confidence = if normalized_status == "accepted"
+    && learned_text(record?.confidence) == "low" {
+    {confidence: "medium"}
+  } else {
+    {}
+  }
+  const updated = (record ?? {})
+    + kept_confidence
+    + {scope: normalized_scope, status: normalized_status, updatedAt: now}
+  const appended = agent_context_append(
+    pick(harness, ["agent", "obs"]),
+    "burin.agent_context.memories.${normalized_scope}",
+    {operation: "upsert", record: updated},
+    {
+      root: storage_root,
+      kind_type: "AgentMemory",
+      tags: ["agent_context", "memory", normalized_scope],
+    },
+  )
+  if appended?.ok == false {
+    return {updated: false, is_error: true}
+      + agent_memories_unavailable(
+        [normalized_scope],
+        ["${normalized_scope}: ${learned_text(appended?.error)}"],
+      )
+  }
+  return {updated: true, record: memory_record_public(harness.clock, updated)}
+}
+
+const MEMORY_SCOPES = ["project", "user"]
+
+/**
+ * What a record is. `command` and `check` are rules Burin learned from runs and
+ * decay when no run confirms them; `correction` is a rule in the user's own
+ * words; `fact` is something the user told Burin about their projects or
+ * machine. Neither of the last two decays.
+ */
+pub type MemoryKind = "command" | "check" | "correction" | "fact"
+
+const MEMORY_KINDS = ["command", "check", "correction", "fact"]
+
+/**
+ * What a forgotten rule said. The learner gives a command rule a stable id per
+ * intent, so the id alone cannot tell "the same rule again" from "a new
+ * command for the same task"; the command (or, for any other rule, its text)
+ * can.
+ */
+fn memory_fingerprint(record: any) -> string {
+  const command = learned_text(record?.command)
+  if command != "" {
+    return "command:${command}"
+  }
+  return "text:${learned_text(record?.text).lower()}"
+}
+
+fn memory_session_id(scope: string) -> string {
+  return "burin.agent_context.memories.${scope}"
+}
+
+fn memory_store_options(root: string, scope: string) -> AgentContextStoreOptions {
+  return {root: root, kind_type: "AgentMemory", tags: ["agent_context", "memory", scope]}
+}
+
+/**
+ * Whether the learner must not write this record: the user forgot this exact
+ * rule, or the forget history could not be read. Forget deletes the record
+ * and keeps its fingerprint on the delete event, so a later session that
+ * learns the same rule again does not bring it back; an unreadable history
+ * fails closed for the same reason.
+ */
+fn memory_relearn_blocked(
+  harness: {agent: HarnessAgent, obs: HarnessObs},
+  root: string,
+  scope: string,
+  record: any,
+) -> bool {
+  const id = learned_text(record?.id)
+  const fingerprint = memory_fingerprint(record)
+  const history = agent_context_events_checked(harness, memory_session_id(scope), {root: root})
+  if !history.ok {
+    return true
+  }
+  for event in history.records {
+    const payload = event?.payload
+    if to_string(payload?.operation ?? "") == "delete"
+      && learned_text(payload?.id) == id
+      && learned_text(payload?.forgotten) == fingerprint {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Resolve a record by exact id, then by a unique id prefix, across the
+ * requested scope or both. Returns `{record}` or `{error, code}`, where
+ * `code` is `missing_id`, `not_found`, `ambiguous` or `store_unavailable`.
+ * Only an exact id match is trusted while a searched store is unreadable: a
+ * prefix could also match a record that store holds.
+ */
+pub fn agent_memories_resolve(
+  harness: Harness,
+  workspace_root: string,
+  target: string,
+  scope: string,
+) -> dict {
+  const wanted = learned_text(target)
+  if wanted == "" {
+    return {error: "A memory id is required.", code: "missing_id"}
+  }
+  const read = memory_all_records_read(harness, workspace_root, true)
+  const candidates = read.records.filter(
+    { record -> scope == "" || learned_text(record?.scope) == scope },
+  )
+    .to_list()
+  const exact = candidates.filter({ record -> learned_text(record?.id) == wanted }).to_list()
+  if len(exact) > 0 {
+    return {record: exact[0]}
+  }
+  let unread = []
+  let unread_errors = []
+  for index in range(0, len(read.unavailable)) {
+    if scope == "" || read.unavailable[index] == scope {
+      unread = unread + [read.unavailable[index]]
+      unread_errors = unread_errors + [read.errors[index]]
+    }
+  }
+  if len(unread) > 0 {
+    return agent_memories_unavailable(unread, unread_errors)
+  }
+  const prefixed = candidates.filter({ record -> learned_text(record?.id).starts_with(wanted) })
+    .to_list()
+  if len(prefixed) == 1 {
+    return {record: prefixed[0]}
+  }
+  if len(prefixed) > 1 {
+    return {
+      error: "More than one memory starts with ${wanted}. Use more of the id.",
+      code: "ambiguous",
+    }
+  }
+  return {error: "No memory has the id ${wanted}.", code: "not_found"}
+}
+
+/**
+ * Forget one memory: delete it from its scope's store.
+ *
+ * The delete event carries the record's fingerprint, and
+ * `agent_memories_upsert` refuses a record that matches one, so the learner
+ * cannot quietly re-learn a rule the user forgot.
+ */
+pub fn agent_memories_forget(
+  harness: Harness,
+  id: string,
+  scope: string = "",
+  workspace_root: string = host_project_root(harness),
+) -> dict {
+  const root = (workspace_root ?? "").trim()
+  if root == "" {
+    return {forgotten: false, error: "workspace_root is required", is_error: true}
+  }
+  const wanted_scope = learned_text(scope)
+  if wanted_scope != "" && !MEMORY_SCOPES.contains(wanted_scope) {
+    return {forgotten: false, error: "scope must be project or user", is_error: true}
+  }
+  const resolved = agent_memories_resolve(harness, root, id, wanted_scope)
+  if resolved?.record == nil {
+    return {forgotten: false, is_error: true} + pick(resolved, ["error", "code", "unavailable"])
+  }
+  const record = resolved.record
+  const record_scope = learned_text(record?.scope)
+  const storage_root = memory_scope_root(pick(harness, ["fs", "env"]), root, record_scope)
+  const appended = agent_context_append(
+    pick(harness, ["agent", "obs"]),
+    memory_session_id(record_scope),
+    {operation: "delete", id: learned_text(record?.id), forgotten: memory_fingerprint(record)},
+    memory_store_options(storage_root, record_scope),
+  )
+  if appended?.ok == false {
+    return {forgotten: false, is_error: true}
+      + agent_memories_unavailable(
+        [record_scope],
+        ["${record_scope}: ${learned_text(appended?.error)}"],
+      )
+  }
+  return {forgotten: true, record: memory_record_public(harness.clock, record)}
+}
+
+/**
+ * Remember one thing the user or a review surface wrote down.
+ *
+ * Text that already exists in the scope, in any status, is returned as a
+ * duplicate instead of written twice. `fields` carries review metadata
+ * (`source`, `confidence`, `evidence`, `reviewAfter`, `expiresAt`,
+ * `provenanceNote`, `scopeDetail`); unknown keys are dropped here.
+ */
+pub type MemoryAddRequest = {
+  text: string,
+  scope?: string,
+  status?: string,
+  pinned?: bool,
+  kind?: MemoryKind,
+  fields?: dict,
+}
+
+pub fn agent_memories_add(
+  harness: Harness,
+  request: MemoryAddRequest,
+  workspace_root: string = host_project_root(harness),
+  now: string = harness.clock.date_iso(),
+) -> dict {
+  const body = learned_text(request.text)
+  const fields = request.fields ?? {}
+  const pinned = request.pinned ?? false
+  const scope = learned_text(request.scope)
+  const status = learned_text(request.status)
+  const normalized_scope = scope == "" ? "project" : scope
+  const normalized_status = status == "" ? "accepted" : status
+  if body == "" {
+    return {added: false, error: "Memory text is empty.", is_error: true}
+  }
+  if !MEMORY_SCOPES.contains(normalized_scope) || !memory_valid_status(normalized_status) {
+    return {added: false, error: "missing or invalid scope/status", is_error: true}
+  }
+  const kind = learned_text(request.kind)
+  if kind != "" && !MEMORY_KINDS.contains(kind) {
+    return {added: false, error: "unknown memory kind `${kind}`", is_error: true}
+  }
+  const root = (workspace_root ?? "").trim()
+  if root == "" {
+    return {added: false, error: "workspace_root is required", is_error: true}
+  }
+  const storage_root = memory_scope_root(pick(harness, ["fs", "env"]), root, normalized_scope)
+  const existing_read = memory_scope_read(
+    pick(harness, ["agent", "obs"]),
+    storage_root,
+    normalized_scope,
+    true,
+  )
+  if !existing_read.ok {
+    return {added: false, is_error: true}
+      + agent_memories_unavailable(
+        [normalized_scope],
+        ["${normalized_scope}: ${existing_read.error}"],
+      )
+  }
+  for existing in existing_read.records {
+    if learned_text(existing?.text).lower() == body.lower() {
+      return {
+        added: false,
+        deduplicated: true,
+        record: memory_record_public(harness.clock, existing),
+      }
+    }
+  }
+  const source = learned_text(fields?.source)
+  let record = {
+    id: harness.random.uuid(),
+    scope: normalized_scope,
+    text: body,
+    status: normalized_status,
+    source: source == "" ? "manual" : source,
+    trust: source == "" || source == "manual" ? "user_authored" : "proposed",
+    pinned: pinned,
+    evidence: fields?.evidence ?? [],
+    createdAt: now,
+    updatedAt: now,
+  }
+  if kind != "" {
+    record = record + {kind: kind}
+  }
+  for key in ["confidence", "reviewAfter", "expiresAt", "provenanceNote", "scopeDetail"] {
+    const value = learned_text(fields[key])
+    if value != "" {
+      record = record + {[key]: value}
+    }
+  }
+  const appended = agent_context_append(
+    pick(harness, ["agent", "obs"]),
+    memory_session_id(normalized_scope),
+    {operation: "upsert", record: record},
+    memory_store_options(storage_root, normalized_scope),
+  )
+  if appended?.ok == false {
+    return {added: false, is_error: true}
+      + agent_memories_unavailable(
+        [normalized_scope],
+        ["${normalized_scope}: ${learned_text(appended?.error)}"],
+      )
+  }
+  return {added: true, record: memory_record_public(harness.clock, record)}
+}
+
+/**
+ * Whether a record may steer the agent: accepted, not past its expiry, and not
+ * demoted by a later session that contradicted it. A demoted or expired record
+ * stays in the store, visible to the user, and out of the prompt.
+ */
+/**
+ * A rule Burin learned from what ran decays out of the prompt at its recheck
+ * date. Each confirmation moves that date out, so reaching it means no session
+ * confirmed the rule within the recheck window; the date carries that fact, so
+ * it survives the bounded list of recent uses. It stays in the store, marked
+ * due for review, and learning the same command again brings it back. Only rules a run can confirm decay: a user's correction has
+ * no observable verdict, so time alone never drops the user's own words; a
+ * later correction on the same subject replaces it instead. A pinned rule does
+ * not decay.
+ */
+fn memory_decayed(clock: HarnessClock, record: any) -> bool {
+  const learned = ["command", "check"].contains(learned_text(record?.kind))
+  return learned && !(record?.pinned ?? false) && memory_review_flag(clock, record) == "review_due"
+}
+
+fn memory_prompt_eligible(clock: HarnessClock, record: any) -> bool {
+  return memory_status(record) == "accepted"
+    && memory_review_flag(clock, record) != "expired"
+    && learned_text(record?.demotedAt ?? record?.demoted_at) == ""
+    && !memory_decayed(clock, record)
+}
+
+/** How many of the user's own every-project memories the prompt always carries. */
+const USER_PROMPT_MAX = 8
+
+type MemoryExecutionDirectory = {cwd?: string}
+
+/**
+ * The records the prompt carries, in prompt order. The prompt block and the
+ * post-turn grading in `project-learning.harn` both read this one selection, so
+ * a rule is graded exactly when it was given.
+ *
+ * Each scope has its own budget: up to `max_count` project records and up to
+ * `user_max_count` user records. A project that learns many rules therefore
+ * never pushes the user's own preferences out of the prompt.
+ */
+pub fn agent_memories_prompt_records(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+  max_count: int = 12,
+  user_max_count: int = USER_PROMPT_MAX,
+) -> list {
+  let project_left = max(0, max_count)
+  let user_left = max(0, user_max_count)
+  let selected: list = []
+  const records = memory_all_records(harness, workspace_root).filter(
+    { record -> memory_prompt_eligible(harness.clock, record) },
+  )
+    .to_list()
+  const input = host_pipeline_input(harness.env)
+  const execution = try {
+    schema_expect(input.execution ?? {}, schema_of(MemoryExecutionDirectory))
+  } catch {
+    nil
+  }
+  const cwd = execution == nil ? nil : command_directory(execution.cwd ?? "", workspace_root)
+  // Native hosts supply the workspace root even for package tasks. Keep the
+  // directory-qualified instructions until the host names a narrower scope.
+  const commands = cwd == nil ? [] : scoped_command_ids(
+    records.filter({ record -> record?.scope != "user" }).to_list(),
+    cwd ?? "",
+    cwd == "",
+  )
+  for record in records {
+    if record?.scope != "user" && record?.kind == "command"
+      && !commands.contains(record.id) {
+      continue
+    }
+    if learned_text(record?.scope) == "user" {
+      if user_left > 0 {
+        selected = selected + [record]
+        user_left = user_left - 1
+      }
+    } else if project_left > 0 {
+      selected = selected + [record]
+      project_left = project_left - 1
+    }
+  }
+  return selected
+}
+
+/** Every project-scope record, raw, including rejected and demoted ones. */
+pub fn agent_memories_project_records(harness: Harness, workspace_root: string) -> list {
+  const root = (workspace_root ?? "").trim()
+  if root == "" {
+    return []
+  }
+  return memory_records_for_scope(pick(harness, ["agent", "obs"]), root, "project")
+}
+
+/** Project-scope records still in force: accepted, not demoted, expired or decayed. */
+pub fn agent_memories_live_project_records(harness: Harness, workspace_root: string) -> list {
+  return agent_memories_project_records(harness, workspace_root).filter(
+    { record -> memory_prompt_eligible(harness.clock, record) },
+  )
+    .to_list()
+}
+
+/**
+ * Write one whole project-scope record. Returns whether the store took it.
+ *
+ * Callers pass the complete record: the store keeps the latest upsert per id.
+ * A record the user forgot (same id, same command or text) is refused, so a
+ * forgotten rule stays forgotten. `by_user` marks a write the user asked for
+ * just now, which may bring a forgotten record back.
+ */
+pub fn agent_memories_upsert(
+  harness: Harness,
+  record: dict,
+  workspace_root: string,
+  by_user: bool = false,
+) -> bool {
+  const root = (workspace_root ?? "").trim()
+  if root == "" || learned_text(record?.id) == "" {
+    return false
+  }
+  const store = pick(harness, ["agent", "obs"])
+  if !by_user && memory_relearn_blocked(store, root, "project", record) {
+    return false
+  }
+  const stored = record + {scope: "project"}
+  const appended = agent_context_append(
+    store,
+    memory_session_id("project"),
+    {operation: "upsert", record: stored},
+    memory_store_options(root, "project"),
+  )
+  return appended?.ok != false
+}
+
+pub fn agent_memories_prompt_block(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+  max_count: int = 12,
+) -> string {
+  const selected = agent_memories_prompt_records(harness, workspace_root, max_count)
+  if len(selected) == 0 {
+    return ""
+  }
+  return join(
+    selected.map(
+      { record ->
+        const line =
+          "- [${memory_prompt_attributes(harness.clock, record)}] ${learned_text(record?.text)}"
+        const reason = memory_review_reason(harness.clock, record)
+        return reason != "" ? "${line} (In doubt: ${reason}.)" : line
+      },
+    ),
+    "\n",
+  )
+}
+
+fn hypothesis_updated_at(record: any) -> string {
+  return learned_date(record?.updatedAt ?? record?.updated_at)
+}
+
+fn hypothesis_checkback_at(record: any) -> string {
+  const value = learned_date(record?.checkbackAt ?? record?.checkback_at)
+  if value == "" {
+    return "9999-12-31T23:59:59Z"
+  }
+  return value
+}
+
+fn hypothesis_sort_before(lhs: any, rhs: any) -> bool {
+  const lhs_due = hypothesis_checkback_at(lhs)
+  const rhs_due = hypothesis_checkback_at(rhs)
+  if lhs_due != rhs_due {
+    return lhs_due < rhs_due
+  }
+  const lhs_updated = hypothesis_updated_at(lhs)
+  const rhs_updated = hypothesis_updated_at(rhs)
+  if lhs_updated != rhs_updated {
+    return lhs_updated > rhs_updated
+  }
+  return learned_text(lhs?.title).lower() < learned_text(rhs?.title).lower()
+}
+
+fn hypothesis_sort(records: list) -> list {
+  let out: list = []
+  for record in records ?? [] {
+    let inserted = false
+    let next: list = []
+    for existing in out {
+      if !inserted && hypothesis_sort_before(record, existing) {
+        next = next + [record]
+        inserted = true
+      }
+      next = next + [existing]
+    }
+    if !inserted {
+      next = next + [record]
+    }
+    out = next
+  }
+  return out
+}
+
+fn hypothesis_records(
+  harness: {agent: HarnessAgent, obs: HarnessObs},
+  workspace_root: string,
+) -> list {
+  const root = (workspace_root ?? "").trim()
+  if root == "" {
+    return []
+  }
+  return hypothesis_sort(
+    agent_context_project(harness, "burin.agent_context.hypotheses", {root: root}),
+  )
+}
+
+fn hypothesis_normalized_file_scope(path: string, workspace_root: string) -> string {
+  const trimmed = learned_text(path)
+  const root = learned_text(workspace_root)
+  const prefix = if root.ends_with("/") {
+    root
+  } else {
+    root + "/"
+  }
+  if trimmed.starts_with(prefix) {
+    return trimmed[len(prefix):].lower()
+  }
+  return trimmed.lower()
+}
+
+fn hypothesis_contains_needle(needle: string, haystack: string) -> bool {
+  const normalized = learned_text(needle).lower()
+  if normalized == "" {
+    return false
+  }
+  return haystack.lower().contains(normalized)
+}
+
+fn hypothesis_file_scope_matches(
+  scope_value: string,
+  workspace_root: string,
+  active_file_paths: list,
+) -> bool {
+  const normalized_scope = hypothesis_normalized_file_scope(scope_value, workspace_root)
+  for path in active_file_paths ?? [] {
+    if hypothesis_normalized_file_scope(to_string(path ?? ""), workspace_root) == normalized_scope {
+      return true
+    }
+  }
+  return false
+}
+
+fn hypothesis_is_relevant(
+  record: any,
+  workspace_root: string,
+  task: string,
+  active_file_paths: list,
+  now: string,
+) -> bool {
+  const status = learned_text(record?.status)
+  if !["active", "verifying", "stale"].contains(status) {
+    return false
+  }
+  const expires = learned_date(record?.expiresAt ?? record?.expires_at)
+  if expires != "" && expires <= now {
+    return false
+  }
+  const checkback = learned_date(record?.checkbackAt ?? record?.checkback_at)
+  if checkback != "" && checkback <= now {
+    return true
+  }
+  const scope_kind = learned_text(record?.scopeKind ?? record?.scope_kind)
+  const scope_value = learned_text(record?.scopeValue ?? record?.scope_value)
+  if ["tenant", "team", "repo"].contains(scope_kind) {
+    return true
+  }
+  if scope_kind == "file" {
+    return hypothesis_file_scope_matches(scope_value, workspace_root, active_file_paths)
+      || hypothesis_contains_needle(scope_value, task)
+  }
+  if ["branch", "service", "incident", "ticket", "oncall_week", "workflow", "customer", "tag"]
+    .contains(scope_kind) {
+    if hypothesis_contains_needle(scope_value, task) {
+      return true
+    }
+    for tag in record?.scopeTags ?? record?.scope_tags ?? [] {
+      if hypothesis_contains_needle(to_string(tag ?? ""), task) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+fn hypothesis_source_summary(source: any) -> string {
+  const kind = learned_text(source?.kind)
+  const path = learned_text(source?.path)
+  const label = learned_text(source?.label)
+  if path != "" {
+    const line = source?.line
+    if line != nil {
+      return "${kind} ${path}:${to_string(line)}"
+    }
+    return "${kind} ${path}"
+  }
+  if label != "" {
+    return "${kind} ${label}"
+  }
+  return kind
+}
+
+fn hypothesis_valid_status(status: string) -> bool {
+  return ["active", "verifying", "confirmed", "disproven", "stale", "archived"].contains(
+    learned_text(status),
+  )
+}
+
+fn hypothesis_source_public(source: any) -> dict {
+  let object = {kind: learned_text(source?.kind)}
+  const label = learned_text(source?.label)
+  if label != "" {
+    object = object + {label: label}
+  }
+  const path = learned_text(source?.path)
+  if path != "" {
+    object = object + {path: path}
+  }
+  if source?.line != nil {
+    object = object + {line: source?.line}
+  }
+  if source?.endLine != nil || source?.end_line != nil {
+    object = object + {end_line: source?.endLine ?? source?.end_line}
+  }
+  const conversation_entry_id = learned_text(
+    source?.conversationEntryID ?? source?.conversation_entry_id,
+  )
+  if conversation_entry_id != "" {
+    object = object + {conversation_entry_id: conversation_entry_id}
+  }
+  const selected_text = learned_text(source?.selectedText ?? source?.selected_text)
+  if selected_text != "" {
+    object = object + {selected_text: selected_text}
+  }
+  const url = learned_text(source?.url)
+  if url != "" {
+    object = object + {url: url}
+  }
+  return object
+}
+
+fn hypothesis_evidence_public(evidence: any) -> dict {
+  let object = {
+    id: learned_text(evidence?.id),
+    outcome: learned_text(evidence?.outcome),
+    summary: learned_text(evidence?.summary),
+    created_at: learned_date(evidence?.createdAt ?? evidence?.created_at),
+  }
+  const source = evidence?.source
+  if source != nil {
+    object = object + {source: hypothesis_source_public(source)}
+  }
+  return object
+}
+
+fn hypothesis_record_public(record: any) -> dict {
+  let object = {
+    id: learned_text(record?.id),
+    title: learned_text(record?.title),
+    raw_note: learned_text(record?.rawNote ?? record?.raw_note),
+    author: learned_text(record?.author),
+    scope_kind: learned_text(record?.scopeKind ?? record?.scope_kind),
+    scope_value: learned_text(record?.scopeValue ?? record?.scope_value),
+    scope_tags: (record?.scopeTags ?? record?.scope_tags ?? []).map(
+      { value -> learned_text(value) },
+    )
+      .to_list(),
+    confidence: learned_text(record?.confidence),
+    status: learned_text(record?.status),
+    suggested_verification_steps: (record?.suggestedVerificationSteps
+      ?? record?.suggested_verification_steps
+      ?? [])
+      .map({ value -> learned_text(value) })
+      .to_list(),
+    suggested_tools: (record?.suggestedTools ?? record?.suggested_tools ?? []).map(
+      { value -> learned_text(value) },
+    )
+      .to_list(),
+    risk_level: learned_text(record?.riskLevel ?? record?.risk_level),
+    privacy_classification: learned_text(
+      record?.privacyClassification ?? record?.privacy_classification,
+    ),
+    destination: learned_text(record?.destination),
+    evidence: (record?.evidence ?? []).map({ evidence -> hypothesis_evidence_public(evidence) })
+      .to_list(),
+    created_at: learned_date(record?.createdAt ?? record?.created_at),
+    updated_at: learned_date(record?.updatedAt ?? record?.updated_at),
+  }
+  const checkback_at = learned_date(record?.checkbackAt ?? record?.checkback_at)
+  if checkback_at != "" {
+    object = object + {checkback_at: checkback_at}
+  }
+  const expires_at = learned_date(record?.expiresAt ?? record?.expires_at)
+  if expires_at != "" {
+    object = object + {expires_at: expires_at}
+  }
+  const source = record?.source
+  if source != nil {
+    object = object + {source: hypothesis_source_public(source)}
+  }
+  return object
+}
+
+pub fn human_hypotheses_list(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+  status: string = "",
+) -> dict {
+  const root = (workspace_root ?? "").trim()
+  if root == "" {
+    return {records: [], error: "workspace_root is required", is_error: true}
+  }
+  const status_filter = hypothesis_valid_status(status) ? learned_text(status) : ""
+  let records = hypothesis_records(pick(harness, ["agent", "obs"]), root)
+  if status_filter != "" {
+    records = records.filter({ record -> learned_text(record?.status) == status_filter }).to_list()
+  }
+  return {records: records.map({ record -> hypothesis_record_public(record) }).to_list()}
+}
+
+fn hypothesis_prompt_line(record: any, now: string) -> string {
+  let metadata = [
+    "id ${learned_text(record?.id)}",
+    "${learned_text(record?.scopeKind ?? record?.scope_kind)}:${learned_text(record?.scopeValue ?? record?.scope_value)}",
+    "confidence ${learned_text(record?.confidence)}",
+    "status ${learned_text(record?.status)}",
+  ]
+  const checkback = learned_date(record?.checkbackAt ?? record?.checkback_at)
+  if checkback != "" {
+    const due = if checkback <= now {
+      " due"
+    } else {
+      ""
+    }
+    metadata = metadata + ["checkback ${checkback}${due}"]
+  }
+  const expires = learned_date(record?.expiresAt ?? record?.expires_at)
+  if expires != "" {
+    metadata = metadata + ["expires ${expires}"]
+  }
+  let details =
+    "${learned_text(record?.title)}: ${learned_text(record?.rawNote ?? record?.raw_note)}"
+  const verification_steps = (record?.suggestedVerificationSteps
+    ?? record?.suggested_verification_steps
+    ?? [])
+    .map({ value -> learned_text(value) })
+    .filter({ value -> value != "" })
+    .to_list()
+  if len(verification_steps) > 0 {
+    details = details + " Verification: ${join(verification_steps, "; ")}."
+  }
+  const tools = (record?.suggestedTools ?? record?.suggested_tools ?? []).map(
+    { value -> learned_text(value) },
+  )
+    .filter({ value -> value != "" })
+    .to_list()
+  if len(tools) > 0 {
+    details = details + " Tools: ${join(tools, ", ")}."
+  }
+  const source = record?.source
+  if source != nil {
+    const summary = hypothesis_source_summary(source)
+    if summary != "" {
+      details = details + " Source: ${summary}."
+    }
+  }
+  return "- [${join(metadata, "; ")}] ${details}"
+}
+
+pub fn human_hypotheses_prompt_block(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+  task: string = "",
+  active_file_paths: list = [],
+  max_count: int = 8,
+  now: string = harness.clock.date_iso(),
+) -> string {
+  const records = hypothesis_records(pick(harness, ["agent", "obs"]), workspace_root).filter(
+    { record -> hypothesis_is_relevant(record, workspace_root, task, active_file_paths, now) },
+  )
+    .to_list()
+  const selected = records[0:min(max(0, max_count), len(records))]
+  if len(selected) == 0 {
+    return ""
+  }
+  return join(
+    [
+      "Human hypotheses are unverified expert priors. Verify before relying on them; cite the hypothesis id when used.",
+    ]
+      + selected.map({ record -> hypothesis_prompt_line(record, now) }),
+    "\n",
+  )
+}

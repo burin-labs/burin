@@ -1,0 +1,154 @@
+[
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-shards/gate-decision.harn', 'line': 365, 'reader': 'pub fn completion_gate_status_from_state'}]",
+    "expiry": "2026-09-13",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.baseline_diff_gate",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn",
+        "reader": "baseline_diff_gate_flag_key"
+      }
+    ],
+    "reason": "Retained as opt-in verification diagnostics and coaching. Only the typed protocol refusal and repository commit-check owners can refuse stopping; this flag cannot reject a natural stop or spend protocol retries.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "stop decision",
+    "name": "agent.baseline_verify",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn",
+        "reader": "baseline_verify_flag_key"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "on",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": null,
+    "kind": "feature flag",
+    "layer": "stop decision",
+    "name": "agent.changed_file_verify_coverage",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn",
+        "reader": "changed_file_verify_coverage_flag_key"
+      }
+    ],
+    "reason": "Keep changed-source coverage checking as the default verification contract; remove the ablation OFF gate without changing toolchain scope or turning advisory evidence into success.",
+    "verdict": "PROMOTE-TO-DEFAULT"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.created_file_narrow_verify",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "session_scoped_treatment_variant"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "CREATED_FILE_NARROW_VERIFY_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "on",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": null,
+    "kind": "feature flag",
+    "layer": "stop decision",
+    "name": "agent.post_edit_verify_loop",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn",
+        "reader": "post_edit_verify_loop_flag_key"
+      }
+    ],
+    "reason": "Keep write-then-verify cadence as the default workflow. Remove the OFF ablation while Harn owns completed-dispatch and pending-write accounting.",
+    "verdict": "PROMOTE-TO-DEFAULT"
+  },
+  {
+    "default": "escalate_single with configured smart target; otherwise reverify_on_forced_stop",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'scripts/lib/flag-defaults.harn', 'line': 39, 'reader': 'pub fn conditional_default_flags'}, {'file': 'Sources/BurinCore/Resources/pipelines/lib/runtime/workflow/stage-policy-shards/stop-policy-routing.harn', 'line': 174, 'reader': 'pub fn stop_policy_routing'}]",
+    "expiry": "2026-09-13",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.stop_policy",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "treatment_variant"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/feature-audit.harn",
+        "reader": "treatment_variant"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/recovery/rules.harn",
+        "reader": "stop_policy_flag_key"
+      }
+    ],
+    "reason": "Routing and verification escalation change spend and available repair time. Preserve current armed/unarmed shape until replaced atomically by one Harn completion/recovery policy with Burin target and project-verifier facts. These are not aliases merely because they share a stop seam.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-shards/gate-decision.harn', 'line': 365, 'reader': 'pub fn completion_gate_status_from_state'}]",
+    "expiry": "2026-09-13",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.verification_profile_gate",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-flags.harn",
+        "reader": "verification_profile_gate_flag_key"
+      }
+    ],
+    "reason": "Retained as opt-in verification diagnostics and coaching. Only the typed protocol refusal and repository commit-check owners can refuse stopping; this flag cannot reject a natural stop or spend protocol retries.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off -> 0/no churn-credit cap; on -> 4; cN -> N",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "stop decision",
+    "name": "agent.verify_fail_churn_credit_cap",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "treatment_variant"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "VERIFY_FAIL_CHURN_CREDIT_CAP_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  }
+]

@@ -1,0 +1,196 @@
+import { agent_capture_events } from "std/agent/events"
+import { with_scenario } from "std/testing"
+import {
+  agent_deadline_receipt,
+  apply_agent_deadline,
+} from "../../pipelines/lib/runtime/agent-deadline"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+fn deadline_input(overrides: dict = {}) -> dict {
+  return {
+    agent_deadline: {
+      schema_version: 1,
+      kind: "burin.agent_deadline.v1",
+      source: "headless_explicit_timeout",
+      outer_timeout_ms: 600000,
+      cleanup_reserve_ms: 5000,
+      deadline_ms: 595000,
+    }
+      + overrides,
+  }
+}
+
+pipeline test_agent_deadline_receipt_preserves_exact_arithmetic() {
+  assert_eq(
+    agent_deadline_receipt(deadline_input()),
+    {
+      schema_version: 1,
+      kind: "burin.agent_deadline.v1",
+      source: "headless_explicit_timeout",
+      outer_timeout_ms: 600000,
+      cleanup_reserve_ms: 5000,
+      deadline_ms: 595000,
+    },
+  )
+}
+
+pipeline test_agent_deadline_receipt_accepts_the_resolved_default_wall() {
+  const receipt = agent_deadline_receipt(
+    deadline_input(
+      {source: "headless_default_timeout", outer_timeout_ms: 180000, deadline_ms: 175000},
+    ),
+  )
+  assert_eq(receipt?.deadline_ms, 175000)
+  assert_eq(receipt?.source, "headless_default_timeout")
+}
+
+pipeline test_agent_deadline_receipt_rejects_partial_or_wrong_arithmetic() {
+  for invalid in [
+    {},
+    {agent_deadline: "595000"},
+    deadline_input({deadline_ms: "595000"}),
+    deadline_input({schema_version: "1"}),
+    deadline_input({deadline_ms: 595001}),
+    deadline_input({cleanup_reserve_ms: 0}),
+    deadline_input({source: "ambient_default"}),
+  ] {
+    assert_eq(agent_deadline_receipt(invalid), nil)
+  }
+  assert_eq(
+    agent_deadline_receipt(deadline_input({outer_timeout_ms: 5000, deadline_ms: 1}))?.deadline_ms,
+    1,
+    "a wall at the cleanup boundary must retain a positive cooperative deadline",
+  )
+  assert_eq(
+    agent_deadline_receipt(deadline_input({cleanup_reserve_ms: 1000, deadline_ms: 599000}))
+      ?.cleanup_reserve_ms,
+    1000,
+    "the host owns cleanup-reserve policy; Harn validates its arithmetic",
+  )
+}
+
+pipeline test_agent_deadline_charges_pre_loop_elapsed_time(harness: Harness) {
+  const session_id = "agent-deadline-pre-loop-" + harness.random.uuid()
+  harness.testing.clock_set(1000)
+  defer {
+    harness.testing.clock_reset()
+  }
+  const turn_started_ms = harness.clock.monotonic_ms()
+  harness.testing.clock_advance(43000)
+  const captured = agent_capture_events(
+    harness.agent,
+    session_id,
+    fn() { return apply_agent_deadline(
+      pick(harness, ["agent", "clock"]),
+      session_id,
+      deadline_input(
+        {source: "headless_default_timeout", outer_timeout_ms: 180000, deadline_ms: 175000},
+      ),
+      {},
+      turn_started_ms,
+    ) },
+  )
+  assert_eq(
+    captured?.result?.deadline_ms,
+    132000,
+    "43s of pre-loop assembly must consume the cooperative deadline",
+  )
+  const receipts = (captured?.events ?? []).filter(
+    { event -> event?.checkpoint?.kind == "burin.agent_deadline.v1" },
+  )
+    .to_list()
+  assert_eq(len(receipts), 1)
+  assert_eq(
+    receipts[0]?.checkpoint?.deadline_ms,
+    175000,
+    "the receipt must preserve the host's original projected duration",
+  )
+  assert_eq(
+    turn_started_ms + 43000 + captured.result.deadline_ms,
+    turn_started_ms + 175000,
+    "the cooperative boundary must remain 5s ahead of the outer 180s wall",
+  )
+}
+
+pipeline test_agent_deadline_fires_once_on_canonical_top_level_turn(harness: Harness) {
+  const session_id = "agent-deadline-live-" + harness.random.uuid()
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_tool_format: "native"} + deadline_input()),
+      llm: [{text: "<done>##DONE##</done>"}],
+    },
+    { _ ->
+      const captured = agent_capture_events(
+        harness.agent,
+        session_id,
+        fn() { return run_turn(harness, {session_id: session_id}, "Reply done.", "agent") },
+      )
+      const receipts = (captured?.events ?? []).filter(
+        { event ->
+          event?.type == "typed_checkpoint"
+            && event?.checkpoint?.kind
+              == "burin.agent_deadline.v1"
+        },
+      )
+        .to_list()
+      let receipt_index = nil
+      let first_llm_call_index = nil
+      for {index, value} in (captured?.events ?? []).enumerate() {
+        const checkpoint = value?.checkpoint
+        if checkpoint?.kind == "burin.agent_deadline.v1" {
+          receipt_index = receipt_index ?? index
+        }
+        if checkpoint?.kind == "llm_call_start" {
+          first_llm_call_index = first_llm_call_index ?? index
+        }
+      }
+      assert_eq(len(receipts), 1, "the product loop must emit one deadline receipt")
+      assert_eq(receipts[0]?.checkpoint?.deadline_ms, 595000)
+      assert_eq(receipts[0]?.checkpoint?.cleanup_reserve_ms, 5000)
+      assert_eq(receipts[0]?.checkpoint?.outer_timeout_ms, 600000)
+      assert(
+        receipt_index != nil
+          && first_llm_call_index != nil
+          && receipt_index < first_llm_call_index,
+        "the cooperative deadline must be receipted before the first model call",
+      )
+      assert(
+        captured?.result?.session_id == session_id,
+        "the deadline receipt must come from the canonical completed turn",
+      )
+    },
+  )
+}
+
+pipeline test_turn_without_a_headless_receipt_does_not_invent_a_deadline(harness: Harness) {
+  const session_id = "agent-deadline-default-" + harness.random.uuid()
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_tool_format: "native"}),
+      llm: [{text: "<done>##DONE##</done>"}],
+    },
+    { _ ->
+      const captured = agent_capture_events(
+        harness.agent,
+        session_id,
+        fn() { return run_turn(harness, {session_id: session_id}, "Reply done.", "agent") },
+      )
+      const receipts = (captured?.events ?? []).filter(
+        { event ->
+          event?.type == "typed_checkpoint"
+            && event?.checkpoint?.kind
+              == "burin.agent_deadline.v1"
+        },
+      )
+        .to_list()
+      assert_eq(len(receipts), 0, "a non-headless turn must not invent a deadline")
+      assert(
+        captured?.result?.session_id == session_id,
+        "the absence control must still complete the canonical turn",
+      )
+    },
+  )
+}

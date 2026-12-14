@@ -1,0 +1,200 @@
+// What a finished command run proved: its rendered text, parsed test outcome
+// and diagnostics. A fresh run, a joined run and a run that settled unawaited
+// all read their verdict here.
+import {
+  normalize_path_for_compare,
+  synthetic_benchmark_cwd_for_command,
+} from "../tools/run-command-normalize"
+import { process_egress_posture, run_dispatch_result } from "../tools/run-dispatch-result"
+import { as_dict } from "../types/coerce"
+import { host_verify_failed_clauses_from_body } from "../types/host-verification"
+import "../types/run-dispatch"
+import { output_reader, read_output_head } from "./command-artifact"
+import { format_command_result, format_test_result, inline_process_output } from "./output"
+import { ProcessExecutionResult } from "./process"
+import { explain_sandbox_refusal } from "./sandbox-explanation"
+import { parse_test_output } from "./test-output"
+import {
+  TestResultArtifactSnapshot,
+  output_with_test_result_artifacts,
+} from "./test-result-artifacts"
+import { host_project_root } from "./workspace"
+
+// Verify intents whose output should be parsed and rendered failure-first
+// through the test-aware formatter (pass/fail counts, named failures, and a
+// high-signal failure scan) instead of the blind generic formatter.
+pub const VERIFY_INTENTS = ["test", "build", "lint"]
+
+/** The run being rendered; a verify intent parses its test output. */
+pub type RunFormat = {
+  command: string,
+  intent: string,
+  ecosystem: string,
+  cwd: string,
+  artifact_snapshot: TestResultArtifactSnapshot?,
+}
+
+/**
+ * General safety net: if the process failed to start AND the model supplied
+ * an explicit `cwd`, the directory is the most likely culprit. Surface
+ * actionable feedback so the model drops/corrects `cwd` instead of repeating
+ * the same non-existent path (which otherwise burns the whole budget).
+ */
+fn cwd_spawn_failure_diagnostic(result: dict, requested_cwd: string) -> string {
+  const cwd = (requested_cwd ?? "").trim()
+  guard cwd else {
+    return ""
+  }
+  const status = result?.status ?? ""
+  guard status == "spawn_failed" else {
+    return ""
+  }
+  return "\nDiagnostic: the command failed to start and you passed `cwd: \""
+    + cwd
+    + "\"`. If that directory does not exist, omit `cwd:` to run from the project"
+    + " root, or pass an existing subdirectory relative to it."
+}
+
+fn synthetic_benchmark_cwd_diagnostic(
+  harness: Harness,
+  command: string,
+  result: dict,
+  requested_cwd: string = "",
+) -> string {
+  const target = synthetic_benchmark_cwd_for_command(command)
+  guard target else {
+    return ""
+  }
+  const {exit_code = -1, success = false} = result ?? {}
+  if success || exit_code == 0 {
+    return ""
+  }
+  const raw_project_root = if requested_cwd {
+    requested_cwd
+  } else {
+    host_project_root(harness)
+  }
+  const project_root = normalize_path_for_compare(raw_project_root)
+  if project_root && normalize_path_for_compare(target) == project_root {
+    return ""
+  }
+  const root_note = if project_root {
+    " from project root `" + project_root + "`"
+  } else {
+    " from the active project root"
+  }
+  return harness.fs.render_prompt(
+    "prompts/run-format/diagnostic-command-starts-by-changing-into.harn.prompt",
+    {target: target, root_note: root_note},
+  )
+}
+
+/**
+ * Render one command-runner envelope AND keep its facts.
+ *
+ * The parsed `TestOutputResult` used to be built here, handed to
+ * `format_test_result` for its counts, and dropped on the floor — every verdict
+ * downstream then re-derived those counts from the `Test result: N passed, ...`
+ * line this function had just printed. It now travels on the result instead.
+ */
+pub fn agent_run_format_result(
+  harness: Harness,
+  result: ProcessExecutionResult,
+  run: RunFormat,
+) -> RunDispatchResult {
+  const command = run.command
+  const resolved_intent = run.intent
+  const resolved_ecosystem = run.ecosystem
+  const requested_cwd = run.cwd
+  const artifact_snapshot = run.artifact_snapshot ?? {complete: true, records: []}
+  const exit_code = result.exit_code
+  const succeeded = result.success
+  const command_id = result.command_id
+  const output_path = result.output_path
+  harness.obs.log_info(
+    "AGENT_RUN: command=${command} intent=${resolved_intent} ecosystem=${resolved_ecosystem} command_id=${command_id} exit_code=${exit_code} output_path=${output_path} line_count=${result.line_count} success=${succeeded}",
+  )
+  if result.status == "running" {
+    return run_dispatch_result(
+      format_command_result(harness, as_dict(result), command),
+      as_dict(result),
+      command,
+      resolved_intent,
+      nil,
+      false,
+      "unknown",
+      requested_cwd,
+    )
+  }
+  // Verify intents parse the same output body the model sees, including fresh
+  // report artifacts, so failure-first headers cannot contradict full reports.
+  const verify_intent = VERIFY_INTENTS.contains(resolved_intent)
+  let verification_body = ""
+  const parsed = if verify_intent {
+    let raw_output = inline_process_output(as_dict(result))
+    if !raw_output && output_path {
+      const reader = output_reader(harness.tools, harness.code_index)
+      raw_output = read_output_head(reader, output_path, result.line_count)
+    }
+    raw_output = output_with_test_result_artifacts(
+      harness,
+      command,
+      requested_cwd,
+      raw_output,
+      artifact_snapshot,
+    )
+    verification_body = raw_output ?? ""
+    parse_test_output(harness, raw_output ?? "", exit_code, command)
+  } else {
+    nil
+  }
+  const formatted = if verify_intent {
+    format_test_result(harness, as_dict(result), command, parsed)
+  } else {
+    // Command identity travels on run_outcome. Repeating the tool input in
+    // every result can add an entire verifier script to each later model call.
+    format_command_result(harness, as_dict(result), command)
+  }
+  const diagnostic = synthetic_benchmark_cwd_diagnostic(
+    harness,
+    command,
+    as_dict(result),
+    requested_cwd,
+  )
+    + cwd_spawn_failure_diagnostic(as_dict(result), requested_cwd)
+  const egress = process_egress_posture(
+    result.sandbox_enforced,
+    harness.runtime.current_policy(),
+    result.sandbox_network,
+  )
+  const dispatch = explain_sandbox_refusal(
+    harness.fs,
+    run_dispatch_result(
+      if diagnostic {
+        formatted + diagnostic
+      } else {
+        formatted
+      },
+      as_dict(result),
+      command,
+      resolved_intent,
+      parsed,
+      requested_cwd.trim() == "" || requested_cwd.trim() == ".",
+      egress,
+      requested_cwd,
+    ),
+    result.sandbox_denial,
+    egress,
+  )
+  if verify_intent {
+    return dispatch
+      + {
+        failed_clauses: if succeeded {
+          []
+        } else {
+          host_verify_failed_clauses_from_body(verification_body)
+        },
+      }
+  }
+  return dispatch
+}

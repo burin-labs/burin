@@ -1,0 +1,169 @@
+import {
+  artifact_policy,
+  complete_inventory,
+  retention_plan,
+} from "../lib/linux-artifact-retention"
+
+fn policy(fs: HarnessFs) -> dict {
+  return artifact_policy(json_parse(fs.read_text("../config/burin-linux-artifact-policy.json")))
+}
+
+fn artifact(
+  id: int,
+  run: int,
+  created: string,
+  name: string = "burin-linux",
+  branch: string = "main",
+) -> dict {
+  return {
+    id: id,
+    name: name,
+    expired: false,
+    size_in_bytes: 1024,
+    created_at: created,
+    workflow_run: {id: run, head_branch: branch},
+  }
+}
+
+fn eligible() -> list {
+  return [{databaseId: 20, headSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+}
+
+pipeline test_retention_keeps_consumer_window_and_last_available(harness: Harness) {
+  const rows = [
+    artifact(1, 10, "2026-01-01T00:00:00Z"),
+    artifact(2, 20, "2026-01-02T00:00:00Z"),
+    artifact(3, 30, "2026-01-03T00:00:00Z"),
+    artifact(4, 10, "2026-01-04T00:00:00Z", "test-evidence"),
+  ]
+  const plan = retention_plan(policy(harness.fs), rows, eligible(), [])
+  assert_eq(plan.selected, [1])
+  assert_eq(plan.protected, [2, 3])
+  assert_eq(plan.pending, [])
+  assert_eq(plan.removed, [])
+}
+
+pipeline test_merge_queue_builds_are_never_selected_or_kept_as_latest(harness: Harness) {
+  // The 2026-10-02 scheduled run refused because the newest selected artifact
+  // came from a merge-queue run, which the delete-time producer check rejects.
+  const rows = [
+    artifact(1, 10, "2026-01-01T00:00:00Z"),
+    artifact(2, 20, "2026-01-02T00:00:00Z"),
+    artifact(3, 50, "2026-01-05T00:00:00Z", "burin-linux", "gh-readonly-queue/main/pr-1-abc"),
+    artifact(4, 60, "2026-01-06T00:00:00Z", "burin-linux", "review-calibration-change"),
+  ]
+  const plan = retention_plan(policy(harness.fs), rows, eligible(), [])
+  assert_eq(plan.selected, [1])
+  assert_eq(plan.protected, [2])
+  assert_eq(plan.foreign, [3, 4])
+}
+
+pipeline test_active_work_prevents_deleting_an_already_selected_ancestor(harness: Harness) {
+  const rows = [artifact(1, 10, "2026-01-01"), artifact(2, 20, "2026-01-02")]
+  const plan = retention_plan(
+    policy(harness.fs),
+    rows,
+    eligible(),
+    [{id: 40, status: "in_progress"}],
+  )
+  assert_eq(plan.selected, [])
+  assert_eq(plan.protected, [2])
+  assert_eq(plan.pending, [1])
+  assert_eq(plan.active_runs, [40])
+}
+
+pipeline test_queued_producers_keep_their_artifacts_without_freezing_unrelated_ones(
+  harness: Harness,
+) {
+  const rows = [
+    artifact(1, 10, "2026-01-01"),
+    artifact(2, 20, "2026-01-02"),
+    artifact(3, 40, "2026-01-01"),
+  ]
+  const plan = retention_plan(policy(harness.fs), rows, eligible(), [{id: 40, status: "queued"}])
+  assert_eq(plan.selected, [1])
+  assert_eq(plan.protected, [2, 3])
+  assert_eq(plan.pending, [])
+}
+
+pipeline test_complete_inventory_requires_full_unique_stable_pages() {
+  assert_eq(
+    complete_inventory(
+      [{total_count: 2, artifacts: [{id: 1}]}, {total_count: 2, artifacts: [{id: 2}]}],
+      "artifacts",
+    ),
+    [{id: 1}, {id: 2}],
+  )
+  for pages in [
+    [],
+    [{total_count: 0, artifacts: []}],
+    [{total_count: 2, artifacts: [{id: 1}]}],
+    [{total_count: 2, artifacts: [{id: 1}, {id: 1}]}],
+    [{total_count: 2, artifacts: [{id: 1}]}, {total_count: 3, artifacts: [{id: 2}]}],
+    [{total_count: 1, wrong_field: [{id: 1}]}],
+  ] {
+    let refused = false
+    try {
+      complete_inventory(pages, "artifacts")
+    } catch {
+      refused = true
+    }
+    assert(refused, "incomplete or unreadable inventories cannot authorize removal")
+  }
+  assert_eq(complete_inventory([{total_count: 0, workflow_runs: []}], "workflow_runs", true), [])
+}
+
+pipeline test_retention_requires_nonempty_valid_consumer_and_artifact_inventory(harness: Harness) {
+  const config = policy(harness.fs)
+  for input in [
+    {artifacts: [], eligible: eligible()},
+    {artifacts: [artifact(1, 10, "2026-01-01")], eligible: []},
+    {artifacts: [artifact(1, 10, "2026-01-01")], eligible: [{databaseId: 20, headSha: "wrong"}]},
+    {artifacts: [artifact(1, 10, "2026-01-01", "other")], eligible: eligible()},
+    {artifacts: [artifact(1, 10, "2026-01-01") + {expired: true}], eligible: eligible()},
+    {artifacts: [artifact(1, 10, "2026-01-01") + {workflow_run: {id: 10}}], eligible: eligible()},
+    {
+      artifacts: [artifact(1, 10, "2026-01-01", "burin-linux", "gh-readonly-queue/main/pr-1-abc")],
+      eligible: eligible(),
+    },
+  ] {
+    let refused = false
+    try {
+      retention_plan(config, input.artifacts, input.eligible, [])
+    } catch {
+      refused = true
+    }
+    assert(refused, "absence or malformed data is not cleanup authority")
+  }
+}
+
+pipeline test_retention_policy_rejects_a_different_artifact_owner(harness: Harness) {
+  const config = policy(harness.fs)
+  for changed in [
+    config + {artifact: "test-evidence"},
+    config + {branch: "feature"},
+    config + {limit: 0},
+    config + {max_archive_bytes: 0},
+    config + {max_archive_bytes: -1},
+    config + {max_archive_bytes: "unmeasured"},
+    config + {max_binary_bytes: 0},
+    config + {max_binary_bytes: -1},
+    config + {max_binary_bytes: "unmeasured"},
+  ] {
+    let refused = false
+    try {
+      artifact_policy(changed)
+    } catch {
+      refused = true
+    }
+    assert(refused)
+  }
+}
+
+pipeline test_distribution_byte_limits_come_from_the_typed_policy(harness: Harness) {
+  const config = policy(harness.fs)
+  assert(158067209 < config.max_archive_bytes, "measured archive must fit")
+  assert(714386224 < config.max_binary_bytes, "measured executable must fit")
+  assert_eq(config.max_archive_bytes, 268435456)
+  assert_eq(config.max_binary_bytes, 1073741824)
+}

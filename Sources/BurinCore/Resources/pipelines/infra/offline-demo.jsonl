@@ -1,0 +1,8 @@
+{"schemaVersion":1,"strictScopes":false}
+{"id":"auxiliary","scope":"default","consume":"sticky","match":"*","text":"Recorded offline example."}
+{"id":"read","scope":"agent.main","consume":"once","match":"*","text":"This recorded offline example will read and rename the sample README.","tool_calls":[{"name":"look","arguments":{"file":"README.md","intent":"read","offset":1,"limit":60}}]}
+{"id":"edit","scope":"agent.main","consume":"once","match":"*","text":"I will change the sample title.","tool_calls":[{"name":"edit","arguments":{"action":"exact_patch","path":"README.md","old_string":"# Burin Demo Project","new_string":"# My first Burin project"}}]}
+{"id":"read-back","scope":"agent.main","consume":"once","match":"*","text":"I will read the changed file back.","tool_calls":[{"name":"look","arguments":{"file":"README.md","intent":"read","offset":1,"limit":60}}]}
+{"id":"verify","scope":"agent.main","consume":"once","match":"*","text":"I will run the supplied check to make sure the title changed correctly.","tool_calls":[{"name":"run","arguments":{"argv":["__BURIN_DEMO_HARN__","test","verify-README.harn"]}}]}
+{"id":"complete","scope":"agent.main","consume":"sticky","match":"*","text":"<user_response>The sample file's title changed and its check passed. These replies were recorded, but the file change was real and stayed in the sample folder. To ask your own question with your included beta allowance, type /login and sign in with your invited account. Allow online AI in /setup privacy, then quit and reopen Burin.</user_response><done>##DONE##</done>"}
+{"id":"judge","scope":"completion.judge","consume":"sticky","match":"*","text":"{\"verdict\":\"done\",\"detail\":\"The sample file was edited, read back, and checked by the supplied check.\"}"}

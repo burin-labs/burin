@@ -1,0 +1,289 @@
+// tests/test_edit_parse_reject.harn
+//
+// Default edit policy: REJECT + ROLLBACK only
+// when a catalog-declared authoritative syntax checker proves the edit broke a
+// previously-clean file. Tree-sitter-only parse deltas are advisory and never
+// authoritative enough to undo an applied edit.
+//
+// These are DETERMINISTIC, NO-PAID-EVAL tests. They exercise the gate with REAL
+// tree-sitter (`host_ast_parse_errors` runs the
+// in-process hostlib builtin under `harn test` and CANNOT be mocked — so the
+// old<->new parse delta is genuine, not stubbed). They drive
+// `post_edit_parse_reject_or_advisory` against a real on-disk file so the
+// compiler-front-end rollback guarantee and tree-sitter fail-open behavior are
+// proven end-to-end.
+//
+// Coverage map:
+//   t1 AUTHORITY BOUNDARY: Go has no catalog authoritative checker. A CLEAN Go
+//      file, then an edit producing a NEW tree-sitter parse error, must NOT
+//      reject or roll back.
+//   t2 VALID EDIT: clean Go + an edit with NO new parse error -> NO reject
+//      (the normal/advisory path; the just-written valid bytes stay on disk).
+//   t3 FALSE-POSITIVE GUARD: pre-edit content that ALREADY has a parse error ->
+//      NO reject even when the post-edit also has errors (THE KEY SAFETY GATE:
+//      never reject unless the pre-edit parsed clean). This protects against
+//      tree-sitter grammar gaps.
+import { with_temp_dir } from "std/testing"
+import { host_ast_parse_errors } from "../../pipelines/lib/host/ast"
+import { post_edit_parse_reject_or_advisory } from "../../pipelines/lib/tools/edit-dispatch"
+import { authoritative_check_fallback } from "../../pipelines/lib/tools/static-check-fallback"
+
+// A clean Go file (parses with zero tree-sitter errors), a version with a NEW
+// localized parse error (a stray extra closing brace inside the body — the
+// structural-corruption class a botched delete_range/replace_range produces),
+// and a pre-edit file that is ALREADY broken before any edit.
+const CLEAN_GO: string = "package calc\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"
+
+const CLEAN_GO_VALID_EDIT: string =
+  "package calc\n\nfunc Add(a, b int) int {\n\treturn a + b + 1\n}\n"
+
+const BROKEN_GO: string = "package calc\n\nfunc Add(a, b int) int {\n\treturn a + b }\n}\n"
+
+const PRE_BROKEN_GO: string = "package calc\n\nfunc Add(a, b int) int {\n\treturn a ] b\n}\n"
+
+const PRE_BROKEN_GO_WORSE: string =
+  "package calc\n\nfunc Add(a, b int) int {\n\treturn a ] b ]\n}\n"
+
+const CLEAN_SWIFT_WITH_ANY: string =
+  "import Foundation\n\nfunc sample() -> Int? {\n    func intValue() -> Int? {\n        let any = NSNumber(value: 7)\n        return (any as? NSNumber)?.intValue\n    }\n    return intValue()\n}\n"
+
+const BROKEN_SWIFT_STALE_RANGE: string =
+  "import Foundation\n\nfunc sample() -> Int? {\n    func intValue() -> Int? {\n        let value = NSNumber(value: 7)\n        return (value as? NSNumber)?.intValue\n    }\n                return (any as? NSNumber)?.intValue\n    }\n    return intValue()\n}\n"
+
+const CLEAN_SWIFT_TESTING_BACKTICK: string =
+  "import Testing\n\nstruct BatteryProviderTests {\n    @Test func `maps description and registry correctly`() throws {\n        let maxCapacity = 95\n        #expect(maxCapacity == 95)\n    }\n}\n"
+
+/** Precondition: the fixtures genuinely have the parse states the tests assume. */
+fn go_supported(ast: HarnessAst) -> bool {
+  return host_ast_parse_errors(ast, CLEAN_GO, "go").supported ?? false
+}
+
+fn go_error_count(ast: HarnessAst, src: string) -> int {
+  return len(host_ast_parse_errors(ast, src, "go").errors ?? [])
+}
+
+// -------------------------------------------------------------------------------------------------
+// t1 AUTHORITY BOUNDARY: no catalog authoritative checker -> no reject/rollback.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_tree_sitter_only_error_does_not_reject_or_roll_back(harness: Harness) {
+  if !go_supported(harness.ast) {
+    return  // grammar unavailable in this build; the delta tests are vacuous
+  }
+  assert(go_error_count(harness.ast, CLEAN_GO) == 0, "precondition: clean Go must parse clean")
+  assert(
+    go_error_count(harness.ast, BROKEN_GO) > 0,
+    "precondition: broken Go must report a parse error",
+  )
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "calc.go")
+      harness.fs.write_text(path, BROKEN_GO)
+      const result = post_edit_parse_reject_or_advisory(
+        harness,
+        "Deleted lines in ${path}",
+        path,
+        true,
+        CLEAN_GO,
+      )
+      assert(
+        !result.contains("[Edit rejected]"),
+        "tree-sitter-only parse errors must never hard-reject; got: ${result}",
+      )
+      const after = harness.fs.read_text(path)
+      assert(
+        after == BROKEN_GO,
+        "without an authoritative checker, the applied bytes must remain on disk; got:\n${after}",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// t2 VALID EDIT: a valid edit (no new parse error) -> NO reject.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_valid_edit_is_not_rejected(harness: Harness) {
+  if !go_supported(harness.ast) {
+    return
+  }
+  assert(
+    go_error_count(harness.ast, CLEAN_GO_VALID_EDIT) == 0,
+    "precondition: the valid edit must parse clean",
+  )
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "calc.go")
+      harness.fs.write_text(path, CLEAN_GO_VALID_EDIT)
+      const result = post_edit_parse_reject_or_advisory(
+        harness,
+        "Replaced lines in ${path}",
+        path,
+        true,
+        CLEAN_GO,
+      )
+      assert(
+        !result.contains("[Edit rejected]"),
+        "a valid edit (no new parse error) must NOT be rejected; got: ${result}",
+      )
+      const after = harness.fs.read_text(path)
+      assert(
+        after == CLEAN_GO_VALID_EDIT,
+        "a non-rejected edit must leave the just-written bytes on disk; got:\n${after}",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// t3 FALSE-POSITIVE GUARD: pre-edit ALREADY has a parse error -> NO reject.
+//     THE KEY SAFETY TEST: gate 3 (pre-edit must parse clean) must skip the
+//     reject even when the post-edit also has errors. This self-protects against
+//     tree-sitter grammar gaps — a file the bundled grammar cannot fully parse is
+//     never hard-rejected.
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_preexisting_error_is_never_rejected(harness: Harness) {
+  if !go_supported(harness.ast) {
+    return
+  }
+  assert(
+    go_error_count(harness.ast, PRE_BROKEN_GO) > 0,
+    "precondition: the PRE-EDIT content already has a parse error",
+  )
+  assert(
+    go_error_count(harness.ast, PRE_BROKEN_GO_WORSE) > 0,
+    "precondition: the POST-EDIT content also has a parse error",
+  )
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "calc.go")
+      harness.fs.write_text(path, PRE_BROKEN_GO_WORSE)
+      const result = post_edit_parse_reject_or_advisory(
+        harness,
+        "Replaced lines in ${path}",
+        path,
+        true,
+        PRE_BROKEN_GO,
+      )
+      assert(
+        !result.contains("[Edit rejected]"),
+        "an edit over an already-broken (non-clean pre-edit) file must NEVER be rejected; got: ${result}",
+      )
+      const after = harness.fs.read_text(path)
+      assert(
+        after == PRE_BROKEN_GO_WORSE,
+        "the gate must not roll back when the pre-edit was not clean; got:\n${after}",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// t5 AUTHORITATIVE CHECKER: Swift tree-sitter can lag valid modern Swift; a
+// compiler-front-end parse pass should still reject a stale line-range repair
+// that breaks a previously compiler-parseable file.
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_authoritative_checker_rejects_swift_stale_range(harness: Harness) {
+  const dir = harness.fs.mkdtemp_in_workspace("authoritative-swift-stale-range")
+  try {
+    const clean_path = path_join(dir, "Clean.swift")
+    harness.fs.write_text(clean_path, CLEAN_SWIFT_WITH_ANY)
+    const clean = authoritative_check_fallback(harness, clean_path, "swift")
+    if !clean.available {
+      skip("installed Swift syntax checker is unavailable: ${json_stringify(clean)}")
+    }
+    assert_eq(clean.error_count, 0, "the installed compiler must accept the clean control")
+    const broken_path = path_join(dir, "BatteryProvider.swift")
+    harness.fs.write_text(broken_path, BROKEN_SWIFT_STALE_RANGE)
+    const broken = authoritative_check_fallback(harness, broken_path, "swift")
+    if !broken.available {
+      skip(
+        "installed Swift syntax checker is unavailable for the broken control: ${json_stringify(broken)}",
+      )
+    }
+    assert(broken.error_count > 0, "the installed compiler must reject the broken control")
+    const result = post_edit_parse_reject_or_advisory(
+      harness,
+      "Replaced lines in ${broken_path}",
+      broken_path,
+      true,
+      CLEAN_SWIFT_WITH_ANY,
+    )
+    assert(
+      result.contains("[Edit rejected]"),
+      "a stale Swift line-range edit that introduces authoritative parse errors must reject; got: ${result}",
+    )
+    assert(
+      result.contains("authoritative syntax check for swift"),
+      "the rejection should name the authoritative checker path; got: ${result}",
+    )
+    const snapshot_index = result.index_of("## Post-edit state:") ?? -1
+    const receipt_index = result.index_of("Edit failure receipt:") ?? -1
+    assert(
+      snapshot_index >= 0 && snapshot_index < receipt_index,
+      "a completed rollback must render the restored file state before its typed receipt; got: ${result}",
+    )
+    assert(
+      len(result.split("## Post-edit state:")) == 2,
+      "a completed rollback must render exactly one restored-state snapshot; got: ${result}",
+    )
+    const after = harness.fs.read_text(broken_path)
+    assert(
+      after == CLEAN_SWIFT_WITH_ANY,
+      "the authoritative reject must restore the pre-edit Swift bytes; got:\n${after}",
+    )
+  } finally {
+    harness.fs.delete(dir)
+  }
+}
+
+pipeline test_authoritative_clean_swift_testing_backtick_suppresses_tree_sitter_reject(
+  harness: Harness,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const clean_path = path_join(dir, "Clean.swift")
+      harness.fs.write_text(clean_path, CLEAN_SWIFT_WITH_ANY)
+      const clean = authoritative_check_fallback(harness, clean_path, "swift")
+      if !clean.available {
+        skip("installed Swift syntax checker is unavailable: ${json_stringify(clean)}")
+      }
+      assert_eq(clean.error_count, 0, "the installed compiler must accept the clean control")
+      const test_path = path_join(dir, "BatteryProviderTests.swift")
+      harness.fs.write_text(test_path, CLEAN_SWIFT_TESTING_BACKTICK)
+      const swift_testing = authoritative_check_fallback(harness, test_path, "swift")
+      if !swift_testing.available {
+        skip(
+          "installed Swift syntax checker is unavailable for modern syntax: ${json_stringify(swift_testing)}",
+        )
+      }
+      assert_eq(swift_testing.error_count, 0, "the installed compiler must accept modern syntax")
+      const result = post_edit_parse_reject_or_advisory(
+        harness,
+        "Replaced lines in ${test_path}",
+        test_path,
+        true,
+        CLEAN_SWIFT_WITH_ANY,
+      )
+      assert(
+        !result.contains("[Edit rejected]"),
+        "a Swift Testing backtick test that swiftc -parse accepts must not be rejected; got: ${result}",
+      )
+      const after = harness.fs.read_text(test_path)
+      assert(
+        after == CLEAN_SWIFT_TESTING_BACKTICK,
+        "authoritative-clean Swift Testing source must remain on disk; got:\n${after}",
+      )
+    },
+  )
+}

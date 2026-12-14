@@ -1,0 +1,169 @@
+// tests/test_run_consent_denied_status.harn
+//
+// A refused command must say so in the typed envelope, not only in prose.
+//
+// The command runner has typed `consent_denied` since it grew a consent gate
+// (`lib/host/process.harn`), and `git` and the background-command tools already
+// branch on it. The `run` lane dropped it twice: `agent_run_status_error`
+// guarded only `blocked` / `dry_run` / `explain_only`, and
+// `run_command_status_from_result` had no arm for it. A refusal therefore
+// arrived as `command_status: "failed"`, `denial: null`,
+// `dispatch_error: false` — the exact envelope observed on the bc#7829 live run,
+// where a reader trusting the structured fields concludes the command ran and
+// exited non-zero.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { agent_run_result } from "../../pipelines/lib/host/tools"
+import "../../pipelines/lib/types/run-dispatch"
+import { empty_runtime_input_mocks } from "./test_fixtures"
+
+fn process_exec_mocks(dir: string, result: dict) -> list {
+  return empty_runtime_input_mocks()
+    + [
+      {capability: "workspace", method: "project_root", result: dir},
+      {capability: "process", method: "exec", result: result},
+    ]
+}
+
+/**
+ * The bc#7829 envelope, replayed: an approval gate refused and the run tool
+ * reports it as a typed denial.
+ *
+ * Falsifier: drop the `consent_denied` arm from either
+ * `agent_run_status_error` or `run_command_status_from_result` and this fails,
+ * because the status falls back to `failed` and the denial stays nil.
+ */
+pipeline test_consent_denied_run_reports_a_typed_denial(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        process_exec_mocks(
+          dir,
+          {
+            status: "consent_denied",
+            success: false,
+            exit_code: -1,
+            stderr:
+              "approval unavailable: command requires approval for risk class execution_semantics_unresolved",
+          },
+        ),
+        { _ ->
+          const result = agent_run_result(harness, {command: "bash scripts/tests/t.sh", cwd: dir})
+          assert_eq(
+            to_string(result.run_outcome.command_status),
+            "consent_denied",
+            "a refused command must not read as an ordinary failure: ${to_string(result.run_outcome)}",
+          )
+          assert(
+            result.denial != nil,
+            "the refusal must be a FACT in the envelope, not only prose: ${to_string(result)}",
+          )
+          assert_eq(
+            to_string(result.denial.gate),
+            "approval_policy",
+            "the post-spawn refusal names the same gate the pre-spawn one does",
+          )
+          assert(
+            result.denial.advisory == false,
+            "an approval gate refusing is the environment failing, not a model fumble",
+          )
+          assert(
+            to_string(result.text).contains("Command was denied:"),
+            "the header is a projection of the typed status: ${to_string(result.text)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Negative control. Without it this file would pass just as well if every run
+ * were reported as a denial.
+ */
+pipeline test_approved_run_still_reads_succeeded(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        process_exec_mocks(
+          dir,
+          {status: "completed", success: true, exit_code: 0, stdout: "TEST RAN OK\n"},
+        ),
+        { _ ->
+          const result = agent_run_result(harness, {command: "bash scripts/tests/t.sh", cwd: dir})
+          assert_eq(
+            to_string(result.run_outcome.command_status),
+            "succeeded",
+            "an approved run must still read succeeded: ${to_string(result.run_outcome)}",
+          )
+          assert(
+            result.denial == nil,
+            "a command that ran carries no denial: ${to_string(result.denial)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * The second negative control, and the one bc#7830 asked for by name.
+ *
+ * `test_approved_run_still_reads_succeeded` only proves a SUCCESS carries no
+ * denial, which a build that set `denial` on every failure would still pass.
+ * The field earns its meaning only if it separates a refusal from a command
+ * that really ran and exited non-zero, so that is what this asserts: same
+ * tool, same call shape, a genuine exit 1, and the denial stays nil while the
+ * status reads `failed` rather than `consent_denied`.
+ */
+pipeline test_a_genuine_nonzero_exit_carries_no_denial(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        process_exec_mocks(
+          dir,
+          {status: "failed", success: false, exit_code: 1, stderr: "t.sh: line 1: exit 1\n"},
+        ),
+        { _ ->
+          const result = agent_run_result(harness, {command: "bash scripts/tests/t.sh", cwd: dir})
+          assert_eq(
+            to_string(result.run_outcome.command_status),
+            "failed",
+            "a command that ran and failed must not be promoted to a refusal: ${to_string(result.run_outcome)}",
+          )
+          assert(
+            result.denial == nil,
+            "denial separates a refusal from a failure; setting it here would make the field mean nothing: ${to_string(result.denial)}",
+          )
+          assert(
+            !to_string(result.text).contains("Command was denied:"),
+            "the refusal header belongs only to a refusal: ${to_string(result.text)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** The classifier owns the status word, so the prose parser agrees with it. */
+pipeline test_consent_denied_survives_the_prose_round_trip() {
+  assert_eq(
+    to_string(run_command_status_from_result({status: "consent_denied", exit_code: -1})),
+    "consent_denied",
+    "the raw runner status must classify, not fall through to failed",
+  )
+  assert_eq(
+    "Command ${run_command_status_word("consent_denied")}",
+    "Command was denied",
+    "the header prefix the result classifier matches must be the word this owner renders",
+  )
+  assert(
+    run_command_status_is_failure("consent_denied"),
+    "a refused command is not a success and not an abstain",
+  )
+}

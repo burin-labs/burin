@@ -1,0 +1,66 @@
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+import { llm_text } from "std/testing"
+import { ToolRegistry } from "std/tools"
+
+fn look(_args: dict) -> string {
+  return "looked"
+}
+
+fn look_tools() -> ToolRegistry {
+  return tool_define(
+    tool_registry(),
+    "look",
+    "Read a file.",
+    {handler: look, parameters: {file: {type: "string"}}, annotations: {kind: "read"}},
+  )
+}
+
+pub fn exercise_parse_recovery(harness: Harness, documentation: bool, task: string) -> dict {
+  const payload: string =
+    "I'll search for where the review decide step reads a pull request diff.bundle{\"ops\": [{\"file\": \"scripts/\"}, {\"search\": {\"pattern\": \"pull.*request.*diff\", \"path\": \"scripts/\"}}, {\"search\": {\"pattern\": \"review.*decide\", \"path\": \"scripts/\"}}, {\"search\": {\"pattern\": \"github.*diff\", \"path\": \"scripts/\"}}]}"
+  const script = if documentation {
+    [llm_text("Source example:\n```rust\nbundle{\"ops\":[]}\n```\n##DONE##")]
+  } else {
+    [
+      llm_text(payload),
+      llm_text("```tool\n{\"name\":\"look\",\"args\":{\"file\":\"README.md\"}}\n```"),
+      llm_text("Recovered.\n##DONE##"),
+    ]
+  }
+  const options: AgentSpec = {
+    provider: "mock",
+    tools: look_tools(),
+    tool_format: "json",
+    loop_until_done: true,
+    done_sentinel: "##DONE##",
+    turn_end_condition: false,
+    max_iterations: 4,
+    max_nudges: 3,
+  }
+  let lines: list<string> = []
+  for turn in script {
+    lines.push(json_stringify(turn))
+  }
+  const _ = harness.llm.mock_load_jsonl(lines.join("\n"))
+  const result = agent_loop(harness, task, nil, options)
+  const calls = harness.llm.mock_calls()
+  require result.terminal.kind == "natural" && result.terminal.lifecycle_state == "completed",
+    "the turn must complete naturally"
+  if documentation {
+    require len(calls) == 1 && len(result.tools.successful) == 0,
+      "source examples must not trigger repair or dispatch"
+  } else {
+    require len(calls) == 3 && result.tools.successful == ["look"],
+      "only the corrected known call must execute"
+    const corrective = calls[1].messages[len(calls[1].messages) - 1].content
+    require corrective.contains("<directive authority=\"corrective\"")
+      && corrective.contains("bundle"),
+      "the next model call must receive parse guidance"
+  }
+  return result
+}
+
+pipeline default(harness: Harness) {
+  return exercise_parse_recovery(harness, prompt == "documentation control", prompt)
+}

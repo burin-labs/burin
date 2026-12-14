@@ -1,0 +1,165 @@
+import { ExternalActionIntent } from "std/external_action"
+import { host_pipeline_input } from "../host/runtime"
+import {
+  IndependentReviewerRequest,
+  independent_reviewer_selection,
+} from "../runtime/independent-reviewer"
+import { call_external_action_reviewer } from "./reviewer-call"
+import {
+  ExternalActionReviewerRoute,
+  ExternalActionSafetyReview,
+  ExternalActionSafetyVerdict,
+} from "./reviewer-contracts"
+
+fn clean(value: any) -> string {
+  return trim(to_string(value ?? ""))
+}
+
+/** Select a reviewer whose model family differs from the acting model. */
+pub fn external_action_reviewer_route(
+  harness: {env: HarnessEnv, llm: HarnessLlm},
+) -> ExternalActionReviewerRoute? {
+  const input = host_pipeline_input(harness.env) ?? {}
+  const configured = input?.external_actions?.safety_reviewer ?? {}
+  const selection = independent_reviewer_selection(
+    harness.llm,
+    IndependentReviewerRequest {
+      author_model: clean(input?.selected_model),
+      author_provider: clean(input?.selected_provider),
+      configured_model: clean(configured?.model),
+      configured_provider: clean(configured?.provider),
+    },
+  )
+  if selection.route == nil {
+    return nil
+  }
+  return ExternalActionReviewerRoute {
+    provider: selection.route.provider,
+    model: selection.route.model,
+    family: selection.route.family,
+  }
+}
+
+fn normalize_verdict(raw: unknown, intent_fingerprint: string) -> ExternalActionSafetyVerdict? {
+  if type_of(raw) != "dict" {
+    return nil
+  }
+  let concerns: list<string> = []
+  if type_of(raw?.concerns) == "list" {
+    for item in raw.concerns {
+      const concern = clean(item)
+      if concern != "" && len(concerns) < 8 {
+        concerns = concerns + [concern]
+      }
+    }
+  }
+  const confidence = to_float(raw?.confidence)
+  if confidence == nil {
+    return nil
+  }
+  return ExternalActionSafetyVerdict {
+    intent_fingerprint: intent_fingerprint,
+    allow: raw?.allow == true,
+    user_intent_matches: raw?.user_intent_matches == true,
+    prompt_injection_detected: raw?.prompt_injection_detected == true,
+    material_ambiguity: raw?.material_ambiguity == true,
+    confidence: confidence,
+    concerns: concerns,
+    reason: clean(raw?.reason),
+  }
+}
+
+fn review_passes(intent: ExternalActionIntent, verdict: ExternalActionSafetyVerdict) -> bool {
+  return verdict.intent_fingerprint == intent.fingerprint && verdict.allow
+    && verdict.user_intent_matches
+    && !verdict.prompt_injection_detected
+    && !verdict.material_ambiguity
+    && verdict.confidence >= 0.85
+    && len(verdict.concerns) == 0
+}
+
+/**
+ * Review one exact action only when the user enabled adversarial auto mode.
+ * Any missing route, malformed reply, ambiguity, or detected injection fails
+ * closed to the ordinary approval path.
+ */
+pub fn review_external_action(
+  harness: Harness,
+  intent: ExternalActionIntent,
+) -> ExternalActionSafetyReview {
+  const input = host_pipeline_input(harness.env) ?? {}
+  if clean(input?.external_actions?.approval_mode) != "adversarial_auto" {
+    return ExternalActionSafetyReview {
+      attempted: false,
+      passed: false,
+      reason_code: "not_requested",
+    }
+  }
+  const reviewer = external_action_reviewer_route(pick(harness, ["env", "llm"]))
+  if reviewer == nil {
+    return ExternalActionSafetyReview {
+      attempted: false,
+      passed: false,
+      reason_code: "reviewer_unavailable",
+    }
+  }
+  const system_prompt = harness.fs.render_prompt(
+    "../../partials/external-action-review.harn.prompt",
+    {},
+  )
+  const prompt = json_stringify(
+    {
+      schema: "burin.external_action_review_request.v1",
+      user_request: clean(input?.task),
+      proposed_action: {
+        intent_fingerprint: intent.fingerprint,
+        provider: intent.provider,
+        capability: intent.capability,
+        operation: intent.operation,
+        environment: intent.environment,
+        external_spend: intent.external_spend,
+        display: intent.display,
+        payload: intent.payload,
+      },
+    },
+  )
+  const call = call_external_action_reviewer(
+    pick(harness, ["fs", "llm"]),
+    prompt,
+    system_prompt,
+    reviewer,
+  )
+  if call.status == "review_call_failed" {
+    return ExternalActionSafetyReview {
+      attempted: true,
+      passed: false,
+      reason_code: "review_call_failed",
+      reviewer: reviewer,
+    }
+  }
+  if call.status == "review_output_invalid" {
+    return ExternalActionSafetyReview {
+      attempted: true,
+      passed: false,
+      reason_code: "review_output_invalid",
+      reviewer: reviewer,
+    }
+  }
+  const verdict = normalize_verdict(call.value, intent.fingerprint)
+  if verdict == nil {
+    return ExternalActionSafetyReview {
+      attempted: true,
+      passed: false,
+      reason_code: "review_output_invalid",
+      reviewer: reviewer,
+    }
+  }
+  const passed = review_passes(intent, verdict)
+  return ExternalActionSafetyReview {
+    attempted: true,
+    passed: passed,
+    reason_code: passed ? "passed" : "unsafe",
+    reviewer: reviewer,
+    verdict: verdict,
+  }
+}

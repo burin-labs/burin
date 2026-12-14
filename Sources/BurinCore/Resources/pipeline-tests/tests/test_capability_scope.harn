@@ -1,0 +1,667 @@
+import { AgentResult } from "std/agent/contracts"
+import { __judge_tool_descriptor } from "std/agent/judge_evidence"
+import { agent_loop } from "std/agent/loop"
+import { agent_tool_annotations } from "std/agent/tool_annotations"
+import { sub_agent_run } from "std/agents"
+import { with_capability_fixtures, with_llm_mocks } from "std/testing"
+import { ToolRegistry } from "std/tools"
+import {
+  capability_policy_for_role,
+  capability_policy_for_tools,
+  capability_role_catalog,
+} from "../../pipelines/lib/capabilities/roles"
+import {
+  agent_capability_policy_for_tools,
+} from "../../pipelines/lib/runtime/agent-capability-policy"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+import { tool_contracts } from "../../pipelines/lib/tools/surface"
+import { subagent_tool_names_for_category } from "../../pipelines/lib/tools/surface-delegation"
+
+pipeline test_read_only_agent_retains_host_child_policy(harness: Harness) {
+  const process = {
+    allow_child_workspace_write: true,
+    read_roots: ["/declared-read-root"],
+    read_deny_roots: ["/private-credentials"],
+  }
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "current_policy",
+        result: {sandbox_profile: "os_hardened", process_sandbox: process},
+      },
+    ],
+    { ->
+      const policy = agent_capability_policy_for_tools(harness.runtime, ["look", "run"])
+      assert(policy.sandbox_profile == "os_hardened", "keep the host's profile")
+      assert(policy.process_sandbox == process, "keep child grants and denials together")
+      assert(
+        !(policy.capabilities?.workspace ?? []).contains("write_text"),
+        "child verification must not grant an in-process write tool",
+      )
+    },
+  )
+}
+
+pipeline test_agent_cannot_invent_host_child_write_grant(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "current_policy", result: nil}],
+    { ->
+      const policy = agent_capability_policy_for_tools(harness.runtime, ["look", "run"])
+      assert(
+        !(policy.process_sandbox?.allow_child_workspace_write ?? false),
+        "an absent host grant must remain absent",
+      )
+    },
+  )
+}
+
+/** Run a single mocked worker turn and return the serialized run. */
+fn serialized_denied_worker_run(
+  harness: Harness,
+  policy: dict,
+  tool_name: string,
+  args: dict,
+) -> string {
+  return with_llm_mocks(
+    harness.llm,
+    [{tool_calls: [{name: tool_name, arguments: args}]}],
+    { _ ->
+      const session_id = harness.agent.open(nil)
+      const run = agent_loop(
+        harness,
+        "Attempt the tool once.",
+        "Test harness. Call the tool exactly once.",
+        {
+          provider: "mock",
+          session_id: session_id,
+          max_iterations: 1,
+          tools: tool_contracts(harness),
+          tool_format: "native",
+          policy: policy,
+        },
+      )
+      const serialized = json_stringify(run)
+      harness.agent.close(session_id)
+      return serialized
+    },
+  )
+}
+
+fn assert_tool_ceiling_denial(serialized: string, tool_name: string) {
+  const parsed = json_parse(serialized)
+  const events = parsed?.transcript?.events ?? []
+  let denial = nil
+  for event in events {
+    if event?.kind == "PermissionDeny" && event?.metadata?.tool_name == tool_name {
+      denial = event
+    }
+  }
+  assert(denial != nil, "worker result must record the tool's PermissionDeny event")
+  assert(
+    denial?.metadata?.denial?.gate == "tool_ceiling",
+    "worker result must carry typed tool_ceiling gate metadata",
+  )
+  const reason = to_string(denial?.metadata?.denial?.reason ?? "")
+  assert(
+    reason.contains("tool '${tool_name}'"),
+    "worker result must preserve the denied tool in the typed ceiling reason",
+  )
+}
+
+/** Minimal write-capable tool registry used to pin sub_agent_run envelopes. */
+fn writable_subagent_tools() -> ToolRegistry {
+  let tools = tool_registry()
+  tools = tool_define(
+    tools,
+    "write_note",
+    "Write a note",
+    {
+      handler: { args -> "wrote " + (args?.path ?? "") },
+      parameters: {path: {type: "string"}},
+      returns: {type: "string"},
+    },
+  )
+  return tools
+}
+
+/** Minimal read-only child registry used to pin transcript isolation. */
+fn child_probe_tools() -> ToolRegistry {
+  let tools = tool_registry()
+  tools = tool_define(
+    tools,
+    "search",
+    "Search the repo",
+    {
+      handler: { args -> "search result for " + (args?.query ?? "") },
+      parameters: {query: {type: "string"}},
+      returns: {type: "string"},
+      annotations: tool_annotations_registry()?.search ?? {},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "read",
+    "Read a file",
+    {
+      handler: { args -> "file contents from " + (args?.path ?? "") },
+      parameters: {path: {type: "string"}},
+      returns: {type: "string"},
+      annotations: tool_annotations_registry()?.read ?? {},
+    },
+  )
+  return tools
+}
+
+/** Parent registry that delegates through sub_agent_run. */
+fn parent_delegate_tools(harness: Harness) -> ToolRegistry {
+  let tools = tool_registry()
+  tools = tool_define(
+    tools,
+    "delegate",
+    "Run a delegated child agent",
+    {
+      handler: { args ->
+        sub_agent_run(
+          harness,
+          args?.task ?? "",
+          {
+            provider: "mock",
+            tools: child_probe_tools(),
+            allowed_tools: ["search", "read"],
+            tool_format: "native",
+            max_iterations: 3,
+          },
+        )
+      },
+      parameters: {task: {type: "string"}},
+      returns: {type: "object"},
+      annotations: tool_annotations_registry()?.delegate ?? {},
+    },
+  )
+  return tools
+}
+
+/** Child registry whose delegate handler attempts to spawn another sub-agent. */
+fn nested_delegate_tools(harness: Harness) -> ToolRegistry {
+  let tools = tool_registry()
+  tools = tool_define(
+    tools,
+    "delegate",
+    "Try to run a nested delegated child agent",
+    {
+      handler: { args ->
+        sub_agent_run(
+          harness,
+          args?.task ?? "nested task",
+          {
+            provider: "mock",
+            tools: child_probe_tools(),
+            allowed_tools: ["search"],
+            tool_format: "native",
+            max_iterations: 1,
+          },
+        )
+      },
+      parameters: {task: {type: "string"}},
+      returns: {type: "object"},
+      annotations: tool_annotations_registry()?.delegate ?? {},
+    },
+  )
+  return tools
+}
+
+pipeline test_capability_role_catalog_covers_expected_boundaries(task: any) {
+  const catalog = capability_role_catalog()
+  assert(catalog?.investigator != nil, "catalog must define investigator")
+  assert(catalog?.planner != nil, "catalog must define planner")
+  assert(catalog?.implementer != nil, "catalog must define implementer")
+  assert(catalog?.implementer_verify != nil, "catalog must define implementer_verify")
+  assert(catalog?.verifier != nil, "catalog must define verifier")
+  assert(
+    !(catalog?.investigator?.tools ?? []).contains("edit"),
+    "investigator must not expose edit",
+  )
+  assert(
+    (catalog?.planner?.tools ?? []).contains("ask_user"),
+    "planner must retain ask_user for clarification-capable planning stages",
+  )
+  assert(
+    !(catalog?.planner_synthesis?.tools ?? []).contains("look"),
+    "planner_synthesis must be a no-tool role",
+  )
+  assert(
+    !(catalog?.implementer?.tools ?? []).contains("run"),
+    "implementer must not expose run directly",
+  )
+  assert(
+    (catalog?.subagent_implementer?.tools ?? []).contains("delete"),
+    "dispatch implementer children must expose delete for whole-file removals",
+  )
+  assert(
+    (catalog?.implementer_verify?.tools ?? []).contains("run"),
+    "implementer_verify must expose run",
+  )
+  for tool_name in [
+    "find_flights",
+    "book_test_flight",
+    "check_calendar",
+    "change_calendar",
+    "read_email",
+    "change_email",
+  ] {
+    assert(
+      (catalog?.implementer_verify?.tools ?? []).contains(tool_name),
+      "root execution must grant the effect ceiling for ${tool_name}",
+    )
+  }
+  assert(!(catalog?.verifier?.tools ?? []).contains("edit"), "verifier must not expose edit")
+}
+
+pipeline test_exact_tool_policy_derives_network_effects_and_capabilities(task: any) {
+  const policy = capability_policy_for_tools(["look", "find_flights"])
+  assert(policy?.side_effect_level == "network", "network tools must raise the effect ceiling")
+  assert(
+    (policy?.capabilities?.network ?? []).contains("http"),
+    "connected-service reads must retain their typed network capability",
+  )
+  assert(
+    (policy?.tools ?? []) == ["look", "find_flights"],
+    "the derived policy must retain the exact active roster",
+  )
+}
+
+pipeline test_semantic_tools_grant_only_the_host_call_they_need() {
+  for tool_name in ["rename_symbol", "find_references"] {
+    const policy = capability_policy_for_tools(["look", tool_name])
+    assert(
+      (policy?.capabilities?.host ?? []).contains("tool_call"),
+      "${tool_name} must reach its host LSP adapter through the live agent policy",
+    )
+  }
+  const unrelated = capability_policy_for_tools(["look", "run_codemod"])
+  assert(
+    !(unrelated?.capabilities?.host ?? []).contains("tool_call"),
+    "unrelated edit tools must not gain the LSP host-call capability",
+  )
+}
+
+pipeline test_exact_tool_policy_serializes_the_requested_sandbox_profile() {
+  const encoded = json_stringify(capability_policy_for_tools(["look", "run"], "unrestricted"))
+  const policy = json_parse(encoded)
+  assert(
+    policy?.sandbox_profile == "unrestricted",
+    "the nested agent policy must serialize the requested sandbox profile; got ${encoded}",
+  )
+}
+
+/**
+ * The completion judge must be able to see that the verifier ran.
+ *
+ * The judge is not shown the transcript. It is shown a bounded packet with one
+ * mutation slot, one verification slot, and one problem slot, and a call reaches
+ * the verification slot only when `agent_tool_annotations` resolves
+ * `completion_evidence_role: "verification"` for it. `verify` is
+ * `kind: "execute"` + `side_effect_level: "process_exec"`, which is neither a
+ * mutation nor an observation, so without the declaration a PASSING verify is
+ * dropped from the packet and the judge refuses finished work for want of
+ * evidence it was never handed.
+ *
+ * This asserts through the exact lookup the judge performs — the policy Burin
+ * builds, read back by Harn's resolver — rather than reading the literal out of
+ * the registry, so it also fails if the annotation stops reaching the policy.
+ */
+pipeline test_verify_declares_the_completion_evidence_role_the_judge_reads(task: any) {
+  const policy = capability_policy_for_tools(["look", "edit", "run", "verify"])
+  const verify = agent_tool_annotations(nil, policy, "verify")
+  assert(
+    verify?.completion_evidence_role == "verification",
+    "verify must resolve completion_evidence_role=verification through the policy the judge reads",
+  )
+  // `run` is an observation, never the verification: the verification slot is
+  // latest-wins, so a trailing `run({command: "git status"})` must not evict
+  // the canonical verifier's result. Its output still reaches the judge, which
+  // a task whose deliverable is a command's output depends on.
+  const run = agent_tool_annotations(nil, policy, "run")
+  assert(
+    run?.completion_evidence_role == "observation",
+    "run must reach the judge as an observation, not claim the verification slot; got ${json_stringify(run?.completion_evidence_role)}",
+  )
+  // The edit path reaches the mutation slot by kind, not by declaration, and
+  // must keep doing so.
+  const edit = agent_tool_annotations(nil, policy, "edit")
+  assert(edit?.kind == "edit", "edit must stay kind=edit so it fills the mutation slot")
+}
+
+/**
+ * `dispatch` must fill the judge's mutation slot, and it must keep doing so
+ * without a declaration.
+ *
+ * The children a dispatch spawns write the workspace, so a delegating run whose
+ * only writes happened inside the fanout has to reach the mutation slot or the
+ * judge is asked to confirm finished work with no evidence anything changed.
+ * #7181 proposed declaring `completion_evidence_role: "mutation"` on the tool
+ * to guarantee that, on the reading that the resolver infers a role from `kind`
+ * alone and `dispatch` is `kind: "other"`.
+ *
+ * The resolver does not infer from `kind` alone. It answers "mutation" for
+ * `kind == "edit"` OR `side_effect_level == "workspace_write"`, and `dispatch`
+ * carries the second. So the declaration would restate a decision the resolver
+ * already owns, and this file's own convention is to declare a role only where
+ * inference is wrong, as `verify` does above.
+ *
+ * What was actually missing is this assertion. It runs the judge's own resolver
+ * over the policy Burin builds, so it fails if the side-effect level is
+ * loosened, if the annotation stops reaching the policy, or if the resolver's
+ * `workspace_write` arm is removed — each of which would silently drop every
+ * delegated write from the packet.
+ */
+pipeline test_dispatch_reaches_the_judges_mutation_slot(task: any) {
+  const policy = capability_policy_for_tools(["look", "edit", "run", "verify", "dispatch"])
+  const dispatch = agent_tool_annotations(nil, policy, "dispatch")
+  assert(
+    dispatch?.side_effect_level == "workspace_write",
+    "dispatch must stay side_effect_level=workspace_write; its children write the workspace",
+  )
+  const resolved = __judge_tool_descriptor({policy: policy}, "dispatch")
+  assert(
+    resolved.evidence_role == "mutation",
+    "dispatch must resolve to the mutation slot the completion judge reads; got "
+      + to_string(resolved.evidence_role),
+  )
+  // The control: a tool that writes nothing must NOT reach the mutation slot,
+  // so a resolver that answered "mutation" for everything could not pass above.
+  const looked = __judge_tool_descriptor({policy: policy}, "look")
+  assert(
+    looked.evidence_role != "mutation",
+    "a read-only tool must not claim the mutation slot; got " + to_string(looked.evidence_role),
+  )
+}
+
+pipeline test_subagent_role_policies_forbid_nested_spawns_and_interaction_tools(
+  harness: Harness,
+  task: any,
+) {
+  for role in ["subagent_investigator", "subagent_planner", "subagent_implementer"] {
+    const policy = capability_policy_for_role(harness.obs, role)
+    assert(policy?.recursion_limit == 0, "${role} must set recursion_limit=0")
+    for forbidden in ["ask_user", "subagent", "dispatch"] {
+      assert(!(policy?.tools ?? []).contains(forbidden), "${role} must not expose ${forbidden}")
+    }
+  }
+  const catalog = capability_role_catalog()
+  assert(
+    (catalog?.planner?.tools ?? []).contains("ask_user"),
+    "root planner keeps ask_user for clarification-capable planning",
+  )
+}
+
+pipeline test_subagent_category_rosters_exclude_interaction_and_spawn_tools(task: any) {
+  for category in ["research", "plan", "explore", "implement", "unknown"] {
+    const tools = subagent_tool_names_for_category(category)
+    for forbidden in ["ask_user", "subagent", "dispatch"] {
+      assert(!tools.contains(forbidden), "${category} roster must not expose ${forbidden}")
+    }
+  }
+}
+
+pipeline test_capability_policy_trims_optional_web_tools_to_stage_surface(
+  harness: Harness,
+  task: any,
+) {
+  const policy = capability_policy_for_role(
+    harness.obs,
+    "implementer_verify",
+    ["tests/test_calc.py"],
+    ["look", "search", "scan_workspace", "edit", "run_codemod", "scaffold", "run"],
+  )
+  const tools = policy?.tools ?? []
+  assert(!(tools ?? []).contains("web_search"), "filtered stage policy must not require web_search")
+  assert(!(tools ?? []).contains("web_fetch"), "filtered stage policy must not require web_fetch")
+  assert(
+    (tools ?? []).contains("scan_workspace"),
+    "filtered verify role must expose scan_workspace",
+  )
+  assert((tools ?? []).contains("run_codemod"), "filtered verify role must expose run_codemod")
+  assert((tools ?? []).contains("run"), "filtered verify role must still expose run")
+  assert(
+    policy?.side_effect_level == "process_exec",
+    "filtered verify role should lower to process_exec",
+  )
+}
+
+pipeline test_capability_policy_lowers_write_only_stage_ceiling_without_web(
+  harness: Harness,
+  task: any,
+) {
+  const policy = capability_policy_for_role(
+    harness.obs,
+    "implementer",
+    ["tests/test_calc.py"],
+    ["look", "search", "scan_workspace", "edit", "run_codemod", "scaffold"],
+  )
+  const tools = policy?.tools ?? []
+  assert(!(tools ?? []).contains("web_search"), "write-only stage must trim optional web_search")
+  assert(!(tools ?? []).contains("web_fetch"), "write-only stage must trim optional web_fetch")
+  assert((tools ?? []).contains("scan_workspace"), "write-only stage must expose scan_workspace")
+  assert((tools ?? []).contains("run_codemod"), "write-only stage must expose run_codemod")
+  assert(
+    policy?.side_effect_level == "workspace_write",
+    "write-only stage should lower to workspace_write",
+  )
+}
+
+pipeline test_investigator_denied_tool_fails_inside_worker(harness: Harness, task: any) {
+  const serialized = serialized_denied_worker_run(
+    harness,
+    capability_policy_for_role(harness.obs, "investigator"),
+    "edit",
+    {path: "src/blocked.py", action: "create", content: "print(1)"},
+  )
+  assert_tool_ceiling_denial(serialized, "edit")
+}
+
+/**
+ * Runtime regression for harn#6300: package `[[hooks]]`
+ * PreToolUse handlers must take `(harness: Harness, event)` and must be able
+ * to read session/store state under the tool effect ceiling (trusted-bridge
+ * depth). Otherwise `enforce_stage_tool_gate` never sees `event.tool.name`
+ * or never recovers the gate marker, and denials become silent allows.
+ *
+ * This path fires `burin_code::enforce_stage_tool_gate` through the
+ * manifest hook dispatcher, not a direct call to the gating helpers.
+ */
+pipeline test_stage_gate_denies_read_tool_in_execute_only_stage(harness: Harness, task: any) {
+  with_llm_mocks(
+    harness.llm,
+    [{tool_calls: [{name: "look", arguments: {file: "src/blocked.py"}}]}],
+    { _ ->
+      const session_id = harness.agent.open(nil)
+      const prompt = "<workflow_task>\n<label>"
+        + "Execute Stage [burin_gate lane=grounded_patch stage=execute kinds=execute tools=-]"
+        + "</label>\n<instructions>\nAttempt the tool exactly once.\n</instructions>\n</workflow_task>"
+      const run = agent_loop(
+        harness,
+        prompt,
+        "Use the requested tool once.",
+        {
+          provider: "mock",
+          session_id: session_id,
+          max_iterations: 1,
+          tools: tool_contracts(harness),
+          tool_format: "native",
+          policy: capability_policy_for_role(harness.obs, "implementer_verify"),
+        },
+      )
+      const serialized = json_stringify(run)
+      assert(
+        serialized.contains("permission_denied"),
+        "hook denial must surface through permission_denied",
+      )
+      assert(
+        serialized.contains("tool_not_available_in_stage"),
+        "stage gate denial should identify the runtime hook error code",
+      )
+      assert(serialized.contains("lane=grounded_patch"), "denial should preserve the active lane")
+      assert(serialized.contains("stage=execute"), "denial should preserve the active stage")
+      assert(serialized.contains("tool=look"), "denial should preserve the attempted tool")
+      harness.agent.close(session_id)
+    },
+  )
+}
+
+pipeline test_planner_denied_tool_fails_inside_worker(harness: Harness, task: any) {
+  const serialized = serialized_denied_worker_run(
+    harness,
+    capability_policy_for_role(harness.obs, "planner"),
+    "run",
+    {command: "pytest -q"},
+  )
+  assert_tool_ceiling_denial(serialized, "run")
+}
+
+pipeline test_scoped_implementer_write_denied_inside_worker(harness: Harness, task: any) {
+  const serialized = serialized_denied_worker_run(
+    harness,
+    capability_policy_for_role(harness.obs, "implementer_verify", ["src/allowed.py"]),
+    "delete",
+    {path: "src/out-of-scope.py"},
+  )
+  assert(serialized.contains("invalid_arguments"), "worker result must carry invalid_arguments")
+  assert(
+    serialized.contains("arg_constraint") && serialized.contains("outside your allowed scope"),
+    "scoped implementer denial must come from the arg-constraint check",
+  )
+  assert(serialized.contains("src/out-of-scope.py"), "worker result must report the denied path")
+}
+
+pipeline test_verifier_denied_tool_fails_inside_worker(harness: Harness, task: any) {
+  const serialized = serialized_denied_worker_run(
+    harness,
+    capability_policy_for_role(harness.obs, "verifier"),
+    "edit",
+    {path: "src/blocked.py", action: "create", content: "print(1)"},
+  )
+  assert_tool_ceiling_denial(serialized, "edit")
+}
+
+pipeline test_sub_agent_run_returns_permission_denied_envelope(harness: Harness, task: any) {
+  with_llm_mocks(
+    harness.llm,
+    [{tool_calls: [{id: "deny_1", name: "write_note", arguments: {path: "notes.txt"}}]}],
+    { _ ->
+      const denied = sub_agent_run(
+        harness,
+        "Try to write a note.",
+        {
+          provider: "mock",
+          tools: writable_subagent_tools(),
+          allowed_tools: ["read"],
+          tool_format: "native",
+          max_iterations: 1,
+        },
+      )
+      assert(!denied?.ok, "sub_agent_run must report denied child runs as !ok")
+      assert(
+        denied.error?.category == "permission_denied",
+        "sub_agent_run must surface capability denials with a structured category",
+      )
+      assert(
+        denied.error?.tool == "write_note",
+        "sub_agent_run must include the denied tool name in its error envelope",
+      )
+    },
+  )
+}
+
+pipeline test_depth_zero_child_records_budget_exceeded_for_nested_delegate(
+  harness: Harness,
+  task: any,
+) {
+  with_llm_mocks(
+    harness.llm,
+    [{tool_calls: [{id: "delegate_1", name: "delegate", arguments: {task: "Nested inspection"}}]}],
+    { _ ->
+      const child_policy = capability_policy_for_role(harness.obs, "subagent_investigator")
+        + {
+          tools: ["delegate", "search"],
+          capabilities: {llm: ["call"], workspace: ["read_text"], agent_channel: ["result"]},
+        }
+      const options = {
+        provider: "mock",
+        tools: nested_delegate_tools(harness),
+        tool_format: "native",
+        max_iterations: 1,
+        policy: child_policy,
+      }
+      const result = agent_loop(
+        harness,
+        "Try to delegate once.",
+        "Call the delegate tool exactly once.",
+        options,
+      )
+      const serialized = json_stringify(result)
+      assert(
+        serialized.contains("\"category\":\"budget_exceeded\""),
+        "nested delegate denial must surface a typed budget_exceeded category",
+      )
+      assert(
+        serialized.contains("sub_agent_run"),
+        "nested delegate denial must identify the denied nested surface",
+      )
+    },
+  )
+}
+
+pipeline test_sub_agent_run_keeps_child_tools_out_of_parent_transcript(
+  harness: Harness,
+  task: any,
+) {
+  with_llm_mocks(
+    harness.llm,
+    [
+      {tool_calls: [{id: "parent_1", name: "delegate", arguments: {task: "Find the config path"}}]},
+      {tool_calls: [{id: "child_1", name: "search", arguments: {query: "config path"}}]},
+      {tool_calls: [{id: "child_2", name: "read", arguments: {path: "crates/harn-vm/src/lib.rs"}}]},
+      {text: "The config path is crates/harn-vm/src/lib.rs"},
+      {text: "Delegation complete."},
+    ],
+    { _ ->
+      const result: AgentResult = agent_loop(
+        harness,
+        "Investigate the config path",
+        "You are helpful.",
+        {
+          provider: "mock",
+          tools: parent_delegate_tools(harness),
+          tool_format: "native",
+          max_iterations: 2,
+        },
+      )
+      const stats = transcript_stats(result.transcript)
+      const transcript = json_stringify(transcript_messages(result.transcript))
+      assert(
+        stats?.tool_call_count == 1,
+        "parent transcript must record only the outer delegate tool call",
+      )
+      assert(
+        stats?.tool_result_message_count == 1,
+        "parent transcript must record only the outer delegate tool result",
+      )
+      assert(
+        transcript.contains("delegate"),
+        "parent transcript must retain the outer delegate call",
+      )
+      assert(
+        !transcript.contains("\"search\""),
+        "child search calls must stay inside the isolated child transcript",
+      )
+      assert(
+        !transcript.contains("\"read\""),
+        "child read calls must stay inside the isolated child transcript",
+      )
+    },
+  )
+}

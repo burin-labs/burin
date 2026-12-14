@@ -1,0 +1,1 @@
+Reach for `code_bundle` only when an exploration needs to loop, filter, or join across read results. A fixed list of reads should use `bundle`, and a single fact should use a direct read tool.

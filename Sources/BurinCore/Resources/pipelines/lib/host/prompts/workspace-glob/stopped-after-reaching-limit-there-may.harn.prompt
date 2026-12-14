@@ -1,0 +1,1 @@
+Stopped after reaching limit {{ limit }}. There may be more matching paths. Narrow with folder, max_depth, or a more specific pattern; raise limit if you need a broader scan.

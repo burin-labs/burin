@@ -1,0 +1,200 @@
+{{ if kind == "test" }}
+Analyze these test files from `{{dir}}/`.
+
+{{ samples_block }}
+
+Respond with a JSON object:
+{
+  "testFramework": "framework name (jest, rspec, pytest, googletest, junit5, xunit, etc.)",
+  "testFunctionTemplate": "template for one test using {testName} and {body} placeholders",
+  "importConventions": ["exact import/require lines needed for new test files here"],
+  "namingConvention": "brief file and function naming pattern",
+  "assertionAPI": ["exact assertion function calls used, e.g. assertFailsWith<T> { }, expect(x).toBe(y), t.Errorf()"],
+  "instantiationExamples": ["how tests create instances, e.g. TaskService(), Document.builder().build()"],
+  "mockLibrary": "mocking library used (e.g. unittest.mock, sinon, gomock, vitest built-in)",
+  "testDataPatterns": "how test data is created (factories, fixtures, inline, builders)",
+  "setupFunction": "test setup function name (beforeEach, setUp, init, TestMain)",
+  "teardownFunction": "test teardown function name (afterEach, tearDown, cleanup)",
+  "testRunnerPlugins": ["any test runner plugins (e.g. @vitest/ui, pytest-asyncio, testify/suite)"],
+  "moduleUnderTestImport": "the exact import line to import the module being tested",
+  "testFileTemplate": "a complete minimal skeleton for a new test file: all imports + one fixture + one test function"
+}
+For `assertionAPI`: list the EXACT assertion functions used (not the framework name). Include import source if relevant.
+For `instantiationExamples`: show how the tests create instances of types under test.
+For `mockLibrary`: identify the mocking or stubbing library used in the test files.
+For `moduleUnderTestImport`: determine the import path pattern from the test files.
+For `testFileTemplate`: produce a complete, ready-to-use skeleton that follows the conventions in the samples.
+Do not repeat fixture or helper signatures from external setup files unless they are needed inside the test file skeleton.
+{{ elif kind == "source" }}
+Analyze these source-file evidence cards from `{{dir}}/`.
+
+{{ facts_block }}
+{{ samples_block }}
+
+The cards above are compact deterministic summaries, not full raw files.
+
+Respond with a JSON object:
+{
+  "internalModulePaths": ["commonly imported internal module paths used inside this repo"],
+  "codePatterns": ["recurring pattern 1", "recurring pattern 2"],
+  "antiPatterns": ["what NOT to do based on the conventions seen here"],
+  "fileCreationPattern": "brief template: what new files should look like (imports first, then X, then Y)"
+}
+Return a SMALL JSON object. Prefer omitting a field over guessing.
+Hard limits:
+- `internalModulePaths`: max 4 items
+- `codePatterns`: max 3 items, each max 8 words
+- `antiPatterns`: max 3 items, each max 8 words
+- `fileCreationPattern`: max 18 words
+Do not describe the whole project, tech stack, or tooling docs.
+Do not write phrases like "This directory contains".
+If the samples are mixed or unclear, return `{}` or omit uncertain fields.
+For `internalModulePaths`: include only import paths that clearly refer to local project modules, not third-party packages.
+For `codePatterns` and `antiPatterns`: list the strongest recurring conventions only.
+Use only facts visible in the cards. Do not invent package structure, architecture, or intent.
+{{ elif kind == "manifest" }}
+Analyze this {{ fileName }}from `{{ display_dir }}/`:
+
+```
+{{ content }}
+```
+
+Respond with a JSON object:
+{
+  "frameworks": ["major frameworks/libraries used (e.g. hono, react, pytest, gin)"],
+  "lintCommand": "lint command if detectable (e.g. eslint src/, ruff check .)",
+  "verificationCommand": "end-to-end test or build command a developer on this project would run. Use the project's dependency runner: 'uv run pytest' for uv, 'poetry run pytest' for poetry, 'cargo test' for Rust, 'go test ./...' for Go, 'npm test' / 'pnpm test' / 'yarn test' for JS/TS. Never grep / sed / awk. Omit if unsure.",
+  "languageServers": [{"languageId": "language identifier", "command": "bare LSP executable name", "arguments": ["explicit launch flag"], "fileExtensions": ["extensions without dots"]}]
+}
+Only include languageServers when the manifest explicitly names a language-server executable or dependency. Never infer a server from the language alone. Give a bare executable name with no path or shell syntax. Include arguments only when the manifest explicitly declares the server's launch flags; otherwise omit that field. Omit uncertain fields.
+{{ elif kind == "batched_test" }}
+You will analyze {{ batch_count }} test directories and return a single JSON object mapping each directory path to its extracted conventions.
+
+For each directory below, extract: testFramework, testFunctionTemplate, importConventions, namingConvention, assertionAPI, instantiationExamples, mockLibrary, testDataPatterns, setupFunction, teardownFunction, testRunnerPlugins, moduleUnderTestImport, testFileTemplate.
+
+DIRECTORIES:
+
+{{ dirs_block }}
+
+Respond with a JSON object. The top-level keys MUST be the exact directory paths shown above:
+{
+  "DirPath1": {
+    "testFramework": "framework name",
+    "testFunctionTemplate": "template with {testName} and {body}",
+    "importConventions": ["import lines"],
+    "namingConvention": "naming pattern",
+    "assertionAPI": ["exact assertion calls"],
+    "instantiationExamples": ["how tests create instances"],
+    "mockLibrary": "mock library name",
+    "testDataPatterns": "how test data is created",
+    "setupFunction": "setup function name",
+    "teardownFunction": "teardown function name",
+    "testRunnerPlugins": ["plugins"],
+    "moduleUnderTestImport": "import line for module under test",
+    "testFileTemplate": "complete minimal test file skeleton"
+  },
+  "DirPath2": { ... }
+}
+For each directory, only include fields you are confident about. Omit uncertain fields.
+{{ elif kind == "batched_source" }}
+You will analyze {{ batch_count }} source directories and return a single JSON object mapping each directory path to its extracted conventions.
+
+For each directory below, extract: internalModulePaths, codePatterns, antiPatterns, fileCreationPattern.
+
+DIRECTORIES:
+
+{{ dirs_block }}
+
+Respond with a JSON object. The top-level keys MUST be the exact directory paths shown above:
+{
+  "DirPath1": {
+    "internalModulePaths": ["local module paths"],
+    "codePatterns": ["recurring patterns"],
+    "antiPatterns": ["what NOT to do"],
+    "fileCreationPattern": "brief template for new files"
+  },
+  "DirPath2": { ... }
+}
+Hard limits per directory:
+- `internalModulePaths`: max 4 items
+- `codePatterns`: max 3 items, each max 8 words
+- `antiPatterns`: max 3 items, each max 8 words
+- `fileCreationPattern`: max 18 words
+For each directory, only include fields you are confident about. Omit uncertain fields.
+{{ elif kind == "test_conventions" }}
+Analyze the test conventions used across {{ batch_count }} test directories. For each directory, look at the sampled files and extract project-idiosyncratic test conventions — the things that distinguish "this repo's tests" from "any repo with the same framework".
+
+DIRECTORIES:
+
+{{ dirs_block }}
+
+For each directory return ONE JSON object describing five facets. Be terse — every field is a short noun phrase, not a paragraph. Confidence is 0.0–1.0; use 0 when the samples don't show enough signal. Omit fields you cannot ground.
+
+Respond with a JSON object. Top-level keys MUST be the exact directory paths above:
+{
+  "DirPath1": {
+    "assertion_style": "concrete assertion idiom (e.g. 'plain `assert` + `pytest.raises`', '`expect(...).toBe(...)`', '`assert.Equal(t, ...)`')",
+    "fixture_style": "how shared setup is provided (e.g. '@pytest.fixture in conftest.py', 'factory functions per-file', 'beforeEach hooks', 'TestMain + sub-tests')",
+    "mocking_policy": "what is mocked vs real (e.g. 'real DB via testcontainers; no mocks', 'unittest.mock at HTTP boundary only', 'gomock for repos; real services')",
+    "setup_requirements": "non-obvious prerequisites (e.g. 'requires DATABASE_URL env', 'must run inside `uv run`', 'async tests need pytest-asyncio mark', 'cargo test --features integration')",
+    "naming": "test file + function naming pattern (e.g. 'test_<topic>.py + test_<behavior>', 'FooTests.swift + testFooBar()', '<name>_test.go + TestFooBar')",
+    "confidence": 0.0
+  },
+  "DirPath2": { ... }
+}
+
+Per-field hard limits:
+- each text field max 16 words
+- omit a facet entirely if the samples don't ground it (do NOT guess)
+- `confidence` is the lowest confidence across the included facets
+- prefer concrete examples over abstract category names
+- do not echo the framework name as the convention — the framework is captured elsewhere
+{{ elif kind == "source_conventions" }}
+Analyze the source conventions used across {{ batch_count }} source directories. For each directory, look at the sampled files and extract project-idiosyncratic source conventions — house-style choices a fresh contributor would have to read code to learn.
+
+DIRECTORIES:
+
+{{ dirs_block }}
+
+For each directory return ONE JSON object describing four facets. Be terse — every field is a short noun phrase. Confidence is 0.0–1.0; use 0 when the samples don't show enough signal. Omit fields you cannot ground.
+
+Respond with a JSON object. Top-level keys MUST be the exact directory paths above:
+{
+  "DirPath1": {
+    "error_style": "how errors are raised (e.g. 'domain Error subclasses; never raise builtins', 'Result<T, E> with ? propagation', 'wrap with errors.Wrap; return early')",
+    "import_style_by_layer": "how callers reach internal modules (e.g. 'service code calls models directly; no HTTP wrappers', 'tests go through public client; never inner repo', 'handlers depend on services not repositories')",
+    "logging_pattern": "logging idiom (e.g. 'structlog with bound context', 'log.With(\"req_id\", id)', 'BurinLogger(subsystem:category:)')",
+    "async_pattern": "async/concurrency idiom (e.g. 'asyncio.run at entry; coroutines below', 'goroutines with errgroup', 'Swift Task { } at boundary; await in services')",
+    "confidence": 0.0
+  },
+  "DirPath2": { ... }
+}
+
+Per-field hard limits:
+- each text field max 18 words
+- omit a facet entirely if the samples don't ground it
+- `confidence` is the lowest confidence across the included facets
+- prefer concrete examples over abstract category names
+- `import_style_by_layer` is especially important — describe which layers DO and DO NOT call which other layers, based on observed imports
+{{ elif kind == "cross_file_conventions" }}
+Analyze repo-wide cross-file conventions from the sample directories below. These are conventions that span more than one directory — layering rules, dependency direction, what's exported as public API.
+
+REPO-ROOT SAMPLES:
+
+{{ dirs_block }}
+
+Return ONE JSON object describing three facets. Confidence is 0.0–1.0; use 0 when the samples don't show enough signal. Omit fields you cannot ground.
+
+Respond with a JSON object:
+{
+  "layering_rules": "directional layering observed across dirs (e.g. 'handlers/ -> services/ -> repositories/', 'domain has no deps on adapters', 'core/ never imports app/')",
+  "dependency_direction": "explicit one-way deps (e.g. 'tests/ -> src/, never reverse', 'lib/* never depends on app/*', 'cli depends on core; core never depends on cli')",
+  "public_api_surface": "how callers reach the package (e.g. 'exports only via __init__.py', 'lib root re-exports; subdirs are private', 'pub use in mod.rs only')",
+  "confidence": 0.0
+}
+
+Per-field hard limits:
+- each text field max 22 words
+- omit a facet if not grounded by the samples
+- `confidence` is the lowest confidence across the included facets
+{{ end }}

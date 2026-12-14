@@ -1,0 +1,1027 @@
+import { agent_emit_event, agent_session_totals } from "std/agent/state"
+import { estimate_call_cost } from "std/llm/economics"
+/**
+ * Verification escalation: what it costs, the receipt it writes, and the verdicts that convert a stop into one.
+ */
+import {
+  ESCALATE_ON_COMPILE_ERROR_FLAG_KEY,
+  escalate_on_verify_fail_variant,
+  session_scoped_treatment_enabled,
+} from "../../../host/feature-flags"
+import { host_pipeline_input } from "../../../host/runtime"
+import {
+  tool_result_carries_post_edit_diagnostics,
+  tool_result_command_status,
+  tool_result_is_textual_failure,
+  tool_result_post_edit_check_from_record,
+} from "../../../tools/result-classify"
+import {
+  tool_result_command_status_from_record,
+  tool_result_run_outcome_from_record,
+  tool_result_run_status_is_authoritative,
+  tool_result_test_outcome_from_record,
+} from "../../../tools/run-result-classify"
+import { compiler_diagnostic_count } from "../../compile-diagnostics"
+import {
+  burin_completion_verification_status_for_session,
+  completion_gate_veto_budget_spent_for_session,
+  headless_verify_seed_degraded_lane_no_veto,
+  record_verification_escalation_target,
+} from "../../completion-judge"
+import {
+  EscalationReceipt,
+  EscalationTriggerKind,
+  require_escalation_receipt,
+} from "../../escalation-receipt-contract"
+import { with_prefill } from "../../prefill"
+import { smart_escalation_available_providers } from "../../smart-escalation"
+import { active_task_requires_workspace_write } from "../../task-intent"
+import {
+  resolved_verification_escalation_target,
+  verification_escalation_applied_store_key,
+  verification_escalation_intent_receipt_store_key,
+  verification_escalation_turn_store_key,
+} from "../../verification-escalation-state"
+import { turn_is_voluntary_completion_attempt } from "../completion-attempt"
+import {
+  apply_model_override,
+  workflow_smart_model_override,
+  workflow_smart_model_target_resolved,
+} from "../model-change"
+import { workflow_result_text } from "../task-rendering"
+import { verifier_clause_advanced } from "../verification-clause-progress"
+import { emit_verification_recovery_receipt } from "../verification-recovery-receipt"
+import {
+  VERIFY_GATE_MAX_REVERIFY_CONVERSIONS,
+  agent_runtime,
+  verify_gate_reverify_key,
+} from "./stage-basics"
+
+/**
+ * Convert a forced stop over `saw_write && !verified` into bounded recovery.
+ * `!verified` covers both a red verifier and missing post-write verification,
+ * so the rule is language-neutral and excludes read-only or already-green
+ * runs. Each conversion resets repair room and charges the shared
+ * `VERIFY_GATE_MAX_REVERIFY_CONVERSIONS` counter; the enclosing trial timeout
+ * remains the wall-clock bound. Returns nil when recovery does not apply.
+ */
+fn verify_repair_stop_message(status: dict, detail: string) -> string {
+  const command = to_string(status?.declared_verify_command ?? "").trim()
+  const command_line = if command {
+    " The active verifier is `${command}`."
+  } else {
+    ""
+  }
+  const failure_count = to_int(status?.consecutive_failed_verifications) ?? 0
+  const reground = if failure_count >= 2 || (status?.failed_after_last_write ?? false) {
+    " Mandatory re-ground before the next edit: read the current file or symbol span named by the verifier output. Fix the failure only if this task caused it or requires it."
+  } else {
+    " Run the verification command now and read its output before choosing the next edit."
+  }
+  return "Verification is red or missing after a successful edit.${command_line} ${detail}${reground} If the failure predates the task and is outside its scope, leave it unchanged and report the evidence and the checks that passed for the changed area. If its origin is uncertain, say so. Do not report the project check as passed."
+}
+
+pub fn convert_stop_to_reverify(
+  harness: Harness,
+  info: dict,
+  loop_stop: dict,
+  force_repair_reground: bool = false,
+  recovery_policy_variant: string = "",
+) -> dict? {
+  const session_id = to_string(info?.session_id ?? info?.turn?.session_id ?? "").trim()
+  if !session_id {
+    return nil
+  }
+  if force_repair_reground
+    && headless_verify_seed_degraded_lane_no_veto(
+      agent_runtime(pick(harness, ["agent", "runtime"])),
+      session_id,
+      "verify_repair_stop_policy",
+    ) {
+    return nil
+  }
+  const status = burin_completion_verification_status_for_session(
+    harness,
+    session_id,
+    info?.last_assistant_text ?? "",
+    "post_turn",
+    info,
+  )
+  if !(status?.saw_write ?? false) || (status?.verification_after_last_write ?? false) {
+    return nil
+  }
+  const used = to_int(harness.runtime.store_get(verify_gate_reverify_key(session_id))) ?? 0
+  if used >= VERIFY_GATE_MAX_REVERIFY_CONVERSIONS {
+    return nil
+  }
+  harness.runtime.store_set(verify_gate_reverify_key(session_id), used + 1)
+  if recovery_policy_variant {
+    emit_verification_recovery_receipt(
+      harness.agent,
+      {
+        session_id: session_id,
+        iteration: info?.iteration ?? info?.turn?.iteration,
+        verification: status,
+        loop_stop: loop_stop,
+        conversion_count_before: used,
+        policy_variant: recovery_policy_variant,
+      },
+    )
+  }
+  const detail = status?.feedback
+    ?? "Verification has not passed since your last successful edit."
+  const message = if force_repair_reground {
+    verify_repair_stop_message(status, detail)
+  } else {
+    harness.fs.render_prompt(
+      "prompts/escalation-economics/not-done-this-run-cannot-stop.harn.prompt",
+      {detail: detail},
+    )
+  }
+  const verdict = with_prefill(
+    harness,
+    {kind: "verify_required_before_stop", message: message},
+    "<tool_call>\n",
+  )
+  // Harn owns tool-registry and explicit-policy validation. Consume only its
+  // typed pre-usage-narrow authority: a currently hidden `verify` may be
+  // claimed, while an unavailable or policy-denied one keeps the existing
+  // prose recovery unchanged instead of manufacturing a tool contract.
+  if type_of(info?.claimable_tool_names) == "list"
+    && info.claimable_tool_names.contains("verify") {
+    return verdict + {next_tool_claim: {tool_name: "verify"}}
+  }
+  return verdict
+}
+
+/**
+ * ESCALATE-ON-FIRST-COMPILE-ERROR (`agent.escalate_on_compile_error`, default OFF).
+ * A hard compile/parse error from the verify command is a strong stuck signal for
+ * a cheap model — hand the step to the stronger model on the FIRST such error
+ * instead of letting the cheap model burn turns looping on malformed syntax.
+ *
+ * Fires ONLY when: the flag is ON, a smart-escalation target is armed, escalation
+ * has NOT yet fired (one-shot), AND this turn's failed verify/build body carries
+ * recognized compiler DIAGNOSTIC lines (the SAME polyglot
+ * `no_progress_turn_compile_error_count` matcher LEVER #116 reads — never language-
+ * or cell-specific). A test-ASSERTION failure with no compiler diagnostic returns
+ * nil (falls through to the normal streak machinery). Bounded once per run by the
+ * escalation actuator's own `applied_key`; nil (no-op) when OFF, unarmed, already
+ * escalated, or the turn has no compile error.
+ */
+pub fn convert_compile_error_to_escalation(harness: Harness, info: dict) -> dict? {
+  const session_id = to_string(info?.session_id ?? info?.turn?.session_id ?? "").trim()
+  if !session_id
+    || !session_scoped_treatment_enabled(harness, ESCALATE_ON_COMPILE_ERROR_FLAG_KEY, session_id) {
+    return nil
+  }
+  // No armed target -> nothing to hand off to.
+  if !workflow_smart_model_target_resolved(harness) {
+    return nil
+  }
+  // One-shot: if escalation already fired, the min-turn floor / post-escalation
+  // probe own the subsequent stops — do not re-fire on a later compile error.
+  if harness.runtime.store_get(verification_escalation_applied_store_key(session_id)) != nil {
+    return nil
+  }
+  // The GENERALIZABLE trigger: a hard compiler diagnostic in THIS turn's verify
+  // body. `no_progress_turn_compile_error_count` returns a positive count only for
+  // a failed run/verify whose body carries recognized diagnostic lines; a test-
+  // assertion failure or a non-build turn returns nil / 0.
+  const compile_errors = no_progress_turn_compile_error_count(harness, info)
+  if compile_errors == nil || (to_int(compile_errors) ?? 0) <= 0 {
+    return nil
+  }
+  const escalation = burin_verification_escalation_post_turn_callback(
+    harness,
+    info,
+    nil,
+    {
+      escalation_recommended: true,
+      escalation_reason: "escalate_on_compile_error",
+      reason: "escalate_on_compile_error",
+      completion_status: "compile_error",
+      verification_required: true,
+    },
+  )
+  if escalation == nil {
+    return nil
+  }
+  harness.obs.log_info(
+    "ESCALATE_ON_COMPILE_ERROR: a hard compiler diagnostic (${to_string(compile_errors)} distinct error line(s)) escalated the stuck step to the stronger model on the first compile error instead of looping the cheap model on malformed syntax",
+  )
+  return escalation
+}
+
+/**
+ * `agent.escalate_on_verify_fail` (default OFF): the SIBLING of
+ * `convert_compile_error_to_escalation` for the failure class that trigger
+ * deliberately excludes — a verify/run that FAILS with a TEST/ASSERTION body
+ * and NO compiler diagnostic (`no_progress_turn_compile_error_count(info) ==
+ * nil`). This closes the `authored_but_failed` gap: code that compiles but
+ * fails tests, and is then confidently declared done, never trips the
+ * no-progress streak machinery (apparent progress every turn) and never earns
+ * a compile-error escalation (there is no compiler diagnostic to key on) — so
+ * NO trigger ever fires. Mutually exclusive with the compile-error trigger by
+ * construction: this fires only when `no_progress_turn_compile_error_count`
+ * returns nil (no countable diagnostic), the compile trigger only when it is
+ * positive.
+ *
+ * Fires ONLY when: the flag is ON; a smart-escalation target is armed;
+ * escalation has NOT yet fired (one-shot); THIS turn ran a failed run/verify
+ * whose body carries NO compiler diagnostic (a genuine test-assertion
+ * failure, not a build failure); AND the cheap model has already spent at
+ * least `status.escalation_threshold` repair turns on this failing verify —
+ * the SAME repair-turn floor (`VERIFY_FAILURE_ESCALATION_ATTEMPTS`) the
+ * existing streak-based verify-fail path
+ * (`burin_verification_escalation_post_turn_callback`'s default status read)
+ * already gates on, so this does not invent a new number and does not
+ * escalate prematurely on the very first red test. Bounded once per run by
+ * the escalation actuator's own `applied_key`; nil (no-op) when OFF, unarmed,
+ * already escalated, a compile-diagnostic turn, below the repair floor, or
+ * the turn's verify is green.
+ */
+pub fn convert_verify_fail_to_escalation(harness: Harness, info: dict) -> dict? {
+  const session_id = to_string(info?.session_id ?? info?.turn?.session_id ?? "").trim()
+  if !session_id {
+    return nil
+  }
+  // Resolve the variant directly (not the truthy `_enabled` helper) so the
+  // CHURN-INDEPENDENT `first_write_fail` variant is distinguishable from the
+  // shipped streak-floor `on` variant. `"off"` (the default) is a no-op.
+  const variant = escalate_on_verify_fail_variant(harness, session_id)
+  if variant == "off" {
+    return nil
+  }
+  const first_write_fail_mode = variant == "first_write_fail"
+  // No armed target -> nothing to hand off to.
+  if !workflow_smart_model_target_resolved(harness) {
+    return nil
+  }
+  // One-shot: if escalation already fired, the min-turn floor / post-escalation
+  // probe own the subsequent stops — do not re-fire on a later verify failure.
+  if harness.runtime.store_get(verification_escalation_applied_store_key(session_id)) != nil {
+    return nil
+  }
+  // The compile-error trigger owns any turn with a countable compiler
+  // diagnostic; a nil count here means either no failed run/verify this turn
+  // (verify green / no-op turn) or a failed run/verify with NO diagnostic
+  // (the genuine test-assertion case). Distinguish the two with the SAME
+  // failure predicate `no_progress_turn_compile_error_count` uses internally.
+  const compile_errors = no_progress_turn_compile_error_count(harness, info)
+  if compile_errors != nil {
+    return nil
+  }
+  if !turn_has_undiagnosed_verify_failure(harness, info) {
+    return nil
+  }
+  // Repair-turn floor: reuse the completion gate's OWN repair-turn signal
+  // (`consecutive_failed_verifications`, gated at the SAME
+  // `escalation_threshold` the streak-based path trips at) rather than
+  // inventing a new cell-specific number.
+  const status = burin_completion_verification_status_for_session(
+    harness,
+    session_id,
+    to_string(info?.text ?? info?.visible_text ?? ""),
+    "post_turn",
+    info,
+  )
+  const floor = to_int(status?.escalation_threshold) ?? 0
+  const repair_turns_spent = to_int(status?.consecutive_failed_verifications) ?? 0
+  // FLOOR. The shipped `on` variant waits for the churn-credited
+  // `consecutive_failed_verifications` streak to reach `escalation_threshold`
+  // (3) — a floor the co-shipped verify-fail-escalation progress-credit gate
+  // withholds whenever the failing verifies churn, so the trigger stays inert
+  // on the dominant `authored_but_failed` shape. The `first_write_fail`
+  // variant keys on the churn-INDEPENDENT `failed_after_last_write` boolean
+  // (a genuine post-write red verify this session), so it hands off on the
+  // FIRST such failure regardless of how the streak was credited — symmetric
+  // with `convert_compile_error_to_escalation`'s first-error trigger.
+  const floor_met = if first_write_fail_mode {
+    (status?.saw_write ?? false) && (status?.failed_after_last_write ?? false)
+  } else {
+    floor > 0 && repair_turns_spent >= floor
+  }
+  if !floor_met {
+    return nil
+  }
+  const escalation = burin_verification_escalation_post_turn_callback(
+    harness,
+    info,
+    nil,
+    {
+      escalation_recommended: true,
+      escalation_reason: "escalate_on_verify_fail",
+      reason: "escalate_on_verify_fail",
+      completion_status: "verify_failed",
+      verification_required: true,
+    },
+  )
+  if escalation == nil {
+    return nil
+  }
+  const floor_desc = if first_write_fail_mode {
+    "the FIRST post-write verify failure (churn-independent)"
+  } else {
+    "${to_string(repair_turns_spent)} repair turn(s)"
+  }
+  harness.obs.log_info(
+    "ESCALATE_ON_VERIFY_FAIL: a test-assertion verify failure with no compiler diagnostic, after ${floor_desc}, escalated the stuck step to the stronger model instead of letting the cheap model keep declaring done over a still-red test",
+  )
+  return escalation
+}
+
+/** Store key: the armed-but-no-target receipt has been emitted this run (single-shot). */
+fn escalation_target_unresolved_emitted_key(session_id: string) -> string {
+  return "burin.escalation.${session_id}.target_unresolved_emitted"
+}
+
+/**
+ * Self-speaking receipt: the escalation ladder is ARMED but
+ * `workflow_smart_model_override()` resolved NO target, so every escalate-on-*
+ * lane will silently no-op. Emitting a typed
+ * reason — with the keyed-provider set the dispatch authority actually reports —
+ * means this class can never again present as a zero-receipt bail (its own
+ * debuggability defect): the forensic read is `no_keyed_provider_available` (the
+ * dispatch layer resolves credentials for no provider) vs
+ * `no_ranked_escalation_candidate` (keyed providers exist but none outranks the
+ * primary). Single-shot per run; returns nil and changes no control flow.
+ */
+pub fn emit_escalation_target_unresolved_once(harness: Harness, info: dict) -> nil {
+  const session_id = to_string(info?.session_id ?? info?.turn?.session_id ?? "").trim()
+  if !session_id {
+    return nil
+  }
+  if harness.runtime.store_get(escalation_target_unresolved_emitted_key(session_id)) != nil {
+    return nil
+  }
+  harness.runtime.store_set(escalation_target_unresolved_emitted_key(session_id), true)
+  const pipeline_input = host_pipeline_input(harness.env) ?? {}
+  const keyed_providers = smart_escalation_available_providers(harness.llm)
+  agent_emit_event(
+    harness.agent,
+    session_id,
+    "typed_checkpoint",
+    {
+      schema: "harn.escalation_target_unresolved.v1",
+      kind: "escalation_target_unresolved",
+      receipt_kind: "escalation_target_unresolved",
+      reason: if len(keyed_providers) == 0 {
+        "no_keyed_provider_available"
+      } else {
+        "no_ranked_escalation_candidate"
+      },
+      armed: true,
+      primary_provider: to_string(pipeline_input?.selected_provider ?? ""),
+      primary_model: to_string(pipeline_input?.selected_model ?? ""),
+      keyed_providers: keyed_providers,
+    },
+  )
+  return nil
+}
+
+/**
+ * Legacy hints for a dependency-install or environment-setup failure. They
+ * apply only to historical records without producer-owned run status: a live
+ * test assertion may quote any of these strings, so the list cannot overrule
+ * a typed failed command. Lowercase, `contains`-matched (mirrors
+ * `missing_dep_markers` / `formatter_missing`'s established pattern in this
+ * codebase — a cheap deterministic substring scan, not an LLM judgment call).
+ */
+fn verify_environment_setup_failure_markers() -> list {
+  return [
+    // PHP / composer.
+    "does not contain a compatible set of packages",
+    "composer install",
+    "composer update",
+    "composer.lock",
+    // Node / npm / yarn / pnpm.
+    "npm install",
+    "npm err!",
+    "yarn install",
+    "enoent",
+    "enotfound",
+    "eresolve",
+    // Python / pip.
+    "pip install",
+    "could not find a version that satisfies the requirement",
+    "no matching distribution found for",
+    // Ruby / bundler.
+    "bundle install",
+    "could not find gem",
+    "bundler could not find compatible versions",
+    // Rust / cargo (network / registry fetch, not a compile error).
+    "failed to fetch",
+    "failed to get",
+    "unable to get packages from source",
+    "error: failed to download",
+    // Swift / SwiftPM package resolution.
+    "the package dependency graph could not be resolved",
+    "computing dependency graph",
+    "could not resolve package dependencies",
+    // Generic package-manager / network / missing-binary phrasing.
+    "could not resolve dependencies",
+    "connection refused",
+    "network is unreachable",
+    "temporary failure in name resolution",
+    "command not found",
+    "no such file or directory",
+  ]
+}
+
+/**
+ * A command failure alone does not prove tests ran: exit 127 and dependency
+ * errors may still name an environment fault. A producer-owned failed test
+ * result with executed tests does prove the failure was in the suite, so its
+ * rendered output cannot demote it by quoting an environment phrase.
+ */
+fn verify_failure_is_environment_setup_error(result: dict, text: string) -> bool {
+  const test = tool_result_test_outcome_from_record(result)
+  if test?.status == "failed" && test?.execution == "executed" {
+    return false
+  }
+  const exit_code = tool_result_run_outcome_from_record(result, text).exit_code
+    ?? to_int(result?.exit_code)
+    ?? -1
+  if exit_code == 127 {
+    return true
+  }
+  const lower = to_string(text ?? "").lower()
+  guard lower else {
+    return false
+  }
+  for marker in verify_environment_setup_failure_markers() {
+    if lower.contains(marker) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * TRUE when THIS turn ran a `run`/`verify` tool whose body registers as a
+ * failure under the SAME polyglot predicate `no_progress_turn_compile_error_count`
+ * reads (failed command status / `tool_result_is_textual_failure` /
+ * `status == "error"`), AND that failure is NOT a dependency-install /
+ * environment-setup problem (`verify_failure_is_environment_setup_error`) —
+ * a bigger model cannot repair a broken package environment, so escalating on
+ * one would burn cost for nothing. Split out so `convert_verify_fail_to_escalation`
+ * can tell "no failed verify this turn" (verify green / no-op turn — must NOT
+ * escalate) apart from "failed verify with no compiler diagnostic" (the
+ * genuine test-assertion trigger) without re-deriving the failure predicate.
+ */
+fn turn_has_undiagnosed_verify_failure(harness: Harness, info: dict) -> bool {
+  for result in info?.tool_results ?? [] {
+    const tool_name = to_string(result?.tool_name ?? "")
+    if tool_name != "run" && tool_name != "verify" {
+      continue
+    }
+    const text = workflow_result_text(result).trim()
+    guard text else {
+      continue
+    }
+    const failed = if tool_result_run_status_is_authoritative(result) {
+      tool_result_command_status_from_record(result, text) == "failed"
+    } else {
+      tool_result_command_status(text) == "failed"
+        || tool_result_is_textual_failure(harness, text)
+        || to_string(result?.status ?? "").lower() == "error"
+    }
+    if !failed {
+      continue
+    }
+    if verify_failure_is_environment_setup_error(result, text) {
+      continue
+    }
+    return true
+  }
+  return false
+}
+
+/** No-write handoff is valid only when the task authoritatively requires a write. */
+pub fn no_write_handoff_enabled(harness: Harness) -> bool {
+  return active_task_requires_workspace_write(harness)
+}
+
+/** Whether the run has hit a runtime, spend, wall-clock, or iteration cap. */
+fn runtime_cap_reached(info: dict) -> bool {
+  for key in [
+    "budget_exhausted",
+    "spend_exhausted",
+    "cost_budget_exhausted",
+    "wall_clock_exhausted",
+    "timeout_exhausted",
+  ] {
+    if info[key] ?? false {
+      return true
+    }
+  }
+  const max_iterations = to_int(info?.max_iterations ?? info?.iteration_budget?.max)
+  if max_iterations != nil && max_iterations > 0 {
+    const iteration = to_int(info?.iteration) ?? 0
+    return iteration + 1 >= max_iterations
+  }
+  return false
+}
+
+/**
+ * Convergence guard for VOLUNTARY completion over a still-unverified write.
+ *
+ * `burin_completion_verification_gate` tracks when deterministic vetoes are
+ * spent, but post-write red/missing verification is still not complete. When
+ * `agent.stop_policy=escalate_single` is armed and the loop still has budget,
+ * convert only that bounded, not-green voluntary stop into the existing
+ * verification escalation path. This includes the final-edit shape where a prior
+ * red verify was followed by one more source edit: that edit clears
+ * `failed_after_last_write`, but still requires a fresh green verify before
+ * completion can be trusted.
+ */
+pub fn convert_completion_budget_exhausted_unverified_stop_to_escalation(
+  harness: Harness,
+  info: dict,
+  last_text: string,
+) -> dict? {
+  if runtime_cap_reached(info) {
+    return nil
+  }
+  if !turn_is_voluntary_completion_attempt(info, last_text) {
+    return nil
+  }
+  const session_id = to_string(info?.session_id ?? info?.turn?.session_id ?? "").trim()
+  if !session_id {
+    return nil
+  }
+  if !workflow_smart_model_target_resolved(harness) {
+    return nil
+  }
+  if !completion_gate_veto_budget_spent_for_session(
+    harness,
+    session_id,
+    last_text,
+    "post_turn",
+    info,
+  ) {
+    return nil
+  }
+  const status = burin_completion_verification_status_for_session(
+    harness,
+    session_id,
+    last_text,
+    "post_turn",
+    info,
+  )
+  if !(status?.saw_write ?? false) || (status?.verification_after_last_write ?? false) {
+    return nil
+  }
+  const failed_after_last_write = status?.failed_after_last_write ?? false
+  const escalation_reason = if failed_after_last_write {
+    "voluntary_red_completion_with_budget_remaining"
+  } else {
+    "voluntary_unverified_completion_with_budget_remaining"
+  }
+  const status_reason = if failed_after_last_write {
+    "completion_gate_red_stop_with_budget_remaining"
+  } else {
+    "completion_gate_unverified_stop_with_budget_remaining"
+  }
+  const forced_status = status
+    + {
+      ok: false,
+      reason: status_reason,
+      completion_status: "veto_budget_exhausted",
+      escalation_recommended: true,
+      escalation_reason: escalation_reason,
+    }
+  const escalation = burin_verification_escalation_post_turn_callback(
+    harness,
+    info,
+    nil,
+    forced_status,
+  )
+  if escalation == nil {
+    return nil
+  }
+  return escalation
+}
+
+fn verification_escalation_session_id(info: dict) -> string {
+  return to_string(info?.session_id ?? info?.session?.id ?? "").trim()
+}
+
+fn verification_escalation_message(status: dict, model_override: dict) -> string {
+  const model = to_string(model_override?.model ?? "").trim()
+  const provider = to_string(model_override?.provider ?? "").trim()
+  let target = "the configured smart model"
+  if model && provider {
+    target = "${provider}/${model}"
+  } else if model {
+    target = model
+  } else if provider {
+    target = provider
+  }
+  return "Verification has failed ${to_string(status?.consecutive_failed_verifications ?? 0)} times after workspace edits. Escalating this same transcript to ${target} for the next turn. Re-read the failing run output and fix the specific failing assertion or source line; do not rerun the same command blindly."
+}
+
+pub fn verification_selected_model_route(env: HarnessEnv, info: dict) -> dict {
+  const input = host_pipeline_input(env) ?? {}
+  return {
+    provider: info?.provider ?? info?.selected_provider ?? input?.selected_provider,
+    model: info?.model ?? info?.selected_model ?? input?.selected_model,
+    tool_format: info?.tool_format ?? info?.selected_tool_format ?? input?.selected_tool_format,
+    tier: info?.tier ?? info?.selected_tier ?? input?.selected_tier ?? "cheap",
+  }
+}
+
+/**
+ * Price `usage` token counts on the given route through Harn's settlement owner,
+ * so bands, promotions, one-hour cache writes, hosted tools, and audio apply
+ * exactly as they do for a metered call. Returns nil when the route is unpriced
+ * (local/unknown) or any required unit has no published price; a partial
+ * estimate is never reported as a complete cost.
+ */
+pub fn escalation_cost_for_route(provider: string?, model_id: string, usage: dict?) -> float? {
+  if !model_id {
+    return nil
+  }
+  const cache_read = to_int(usage?.cache_read_tokens ?? usage?.cacheReadTokens) ?? 0
+  const cache_write = to_int(usage?.cache_write_tokens ?? usage?.cacheWriteTokens) ?? 0
+  const reported_input = to_int(usage?.input_tokens ?? usage?.inputTokens) ?? 0
+  const estimate = estimate_call_cost(
+    {
+      provider: provider,
+      model: model_id,
+      // Settlement input is the full normalized count, cache included.
+      input_tokens: max(reported_input, cache_read + cache_write),
+      output_tokens: to_int(usage?.output_tokens ?? usage?.outputTokens) ?? 0,
+      cache_read_tokens: cache_read,
+      cache_write_tokens: cache_write,
+    },
+  )
+  return estimate.cost_usd
+}
+
+/**
+ * Price the all-frontier counterfactual for an escalation: what THIS run's token
+ * usage would have cost if every turn had run on the frontier model the loop just
+ * escalated to. Returns `{actual_cost_usd, cost_if_all_frontier_usd}` so the cost
+ * block can derive the dollars saved by defaulting to the cheap tier. Returns nil
+ * when the frontier model is unpriced (local/unknown) — the receipt then falls
+ * back to `session_totals_only` rather than fabricating a savings figure.
+ *
+ * `actual_cost_usd` prefers the session's metered `cost_usd`; the counterfactual
+ * is the SAME token usage repriced at the frontier rate, so the delta isolates the
+ * routing decision (cheap-vs-frontier) rather than conflating token-count changes.
+ */
+fn verification_escalation_economics(
+  harness: {fs: HarnessFs, env: HarnessEnv},
+  totals: dict?,
+  model_override: dict?,
+) -> dict? {
+  const frontier_model = trim(to_string(model_override?.model ?? ""))
+  if !frontier_model {
+    return nil
+  }
+  const frontier_provider = trim(to_string(model_override?.provider ?? ""))
+  const all_frontier_cost = escalation_cost_for_route(
+    if frontier_provider {
+      frontier_provider
+    } else {
+      nil
+    },
+    frontier_model,
+    totals,
+  )
+  if all_frontier_cost == nil {
+    return nil
+  }
+  return {
+    actual_cost_usd: to_float(totals?.cost_usd ?? totals?.costUsd),
+    cost_if_all_frontier_usd: all_frontier_cost,
+  }
+}
+
+fn verification_escalation_cost_block(totals: dict?, economics: dict?) -> dict {
+  const actual = to_float(
+    economics?.actual_cost_usd ?? economics?.actualCostUsd ?? totals?.cost_usd,
+  )
+  const all_frontier = to_float(
+    economics?.cost_if_all_frontier_usd
+      ?? economics?.costIfAllFrontierUsd
+      ?? economics?.estimated_cost_if_all_frontier_usd
+      ?? economics?.estimatedCostIfAllFrontierUsd,
+  )
+  const delta = if all_frontier != nil && actual != nil {
+    all_frontier - actual
+  } else {
+    nil
+  }
+  return {
+    actual_cost_usd: actual,
+    estimated_cost_if_all_frontier_usd: all_frontier,
+    cost_delta_usd: delta,
+    dollars_saved_usd: if delta != nil && delta > 0.0 {
+      delta
+    } else {
+      nil
+    },
+    source: if all_frontier != nil {
+      "catalog_or_fixture_counterfactual"
+    } else {
+      "session_totals_only"
+    },
+  }
+}
+
+/**
+ * Turns the cheap model ran before escalation fired — the count of completed
+ * loop iterations at the escalation boundary. Prefers the structured iteration
+ * the loop already threads through `info`; falls back to the verify-failure
+ * streak (each failed verification consumes at least one turn) so the receipt
+ * never reports zero when an escalation provably happened.
+ */
+fn verification_turns_before_escalation(status: dict, info: dict) -> int {
+  const iteration = to_int(info?.iteration ?? info?.turn?.iteration)
+  if iteration != nil && iteration > 0 {
+    return iteration
+  }
+  return to_int(status?.consecutive_failed_verifications) ?? 0
+}
+
+/** Normalize free-text trigger facts once into the owner contract's closed kind. */
+pub fn escalation_trigger_kind(status: dict) -> EscalationTriggerKind {
+  const reason = to_string(status?.escalation_reason ?? status?.reason ?? "")
+  if reason == "critic_vet_takeover" {
+    return "critic_vet_takeover"
+  }
+  if reason == "escalate_on_compile_error" {
+    return "compile_error"
+  }
+  if reason == "escalate_on_verify_fail" {
+    return "verify_fail"
+  }
+  if reason.contains("without_write") || reason.contains("no_write") {
+    return "no_write_terminal"
+  }
+  if reason.contains("voluntary_red") || reason.contains("voluntary_unverified")
+    || reason.contains("budget_remaining") {
+    return "forced_red_stop"
+  }
+  return "verify_threshold"
+}
+
+/** Build the stable meter/UI receipt emitted when verification escalation fires. */
+pub fn burin_verification_escalation_receipt(
+  harness: {fs: HarnessFs, env: HarnessEnv},
+  status: dict,
+  model_override: dict,
+  info: dict,
+  totals: dict? = nil,
+  economics: dict? = nil,
+) -> EscalationReceipt {
+  const from_route = verification_selected_model_route(harness.env, info)
+  // Default the all-frontier counterfactual from the bundled catalog so the
+  // dollars-saved figure populates in PRODUCTION, not only in evals (which pass
+  // an explicit `economics`). An eval-supplied `economics` still wins.
+  const resolved_economics = economics
+    ?? verification_escalation_economics(harness, totals, model_override)
+  const cost = verification_escalation_cost_block(totals, resolved_economics)
+  const turns_before = verification_turns_before_escalation(status, info)
+  const trigger_kind = escalation_trigger_kind(status)
+  // Provenance of the escalation streak — model-initiated vs harness-run verifies
+  // (bc#3161 Gap 1). Threaded from the completion status; defaults to
+  // "model_verify" for triggers that do not carry a completion-gate streak.
+  const verify_streak_source = to_string(status?.verify_streak_source ?? "model_verify")
+  return require_escalation_receipt(
+    {
+      schema: "burin.escalation_receipt.v1",
+      receipt_kind: "verification_escalation",
+      status: "escalated",
+      session_id: verification_escalation_session_id(info),
+      trigger_reason: status?.escalation_reason ?? status?.reason ?? "",
+      reason: status?.escalation_reason ?? "",
+      status_reason: status?.reason ?? "",
+      // TYPED trigger class (structural; consumers must NOT re-parse trigger_reason).
+      trigger_kind: trigger_kind,
+      verify_streak_source: verify_streak_source,
+      verify_failures_before: status?.consecutive_failed_verifications ?? 0,
+      consecutive_failed_verifications: status?.consecutive_failed_verifications ?? 0,
+      turns_before_escalation: turns_before,
+      verification_threshold: status?.escalation_threshold ?? 0,
+      iteration: info?.iteration ?? 0,
+      from_model: from_route,
+      to_model: {
+        provider: model_override?.provider,
+        model: model_override?.model,
+        tool_format: model_override?.tool_format,
+        tier: model_override?.tier ?? "frontier",
+      },
+      escalation: {
+        slice: info?.slice ?? info?.task_label ?? "task",
+        reason: status?.escalation_reason ?? "",
+        trigger_reason: status?.escalation_reason ?? status?.reason ?? "",
+        trigger_kind: trigger_kind,
+        verify_streak_source: verify_streak_source,
+        from_model: from_route?.model,
+        from_provider: from_route?.provider,
+        to_model: model_override?.model,
+        to_provider: model_override?.provider,
+        verify_failures_before: status?.consecutive_failed_verifications ?? 0,
+        turns_before_escalation: turns_before,
+      },
+      convergence: {
+        status: status?.completion_status ?? "verification_failed",
+        verification_green: false,
+        verification_required: status?.verification_required ?? true,
+      },
+      cost: cost,
+    },
+    "invalid verification escalation receipt at production",
+  )
+}
+
+fn emit_verification_escalation_receipt(
+  agent: HarnessAgent,
+  session_id: string,
+  receipt: EscalationReceipt,
+) -> bool {
+  if !session_id {
+    return false
+  }
+  const emitted = try {
+    agent_emit_event(agent, session_id, "typed_checkpoint", receipt)
+  }
+  return is_ok(emitted)
+}
+
+/**
+ * Keep the current transcript but switch subsequent LLM calls to the configured
+ * smart model after repeated failed verification runs. The trigger is the
+ * structured write/run status, not language-specific stderr matching.
+ */
+pub fn burin_verification_escalation_post_turn_callback(
+  harness: Harness,
+  info: dict,
+  model_override: dict? = nil,
+  status_override: dict? = nil,
+  economics_override: dict? = nil,
+) -> dict? {
+  const session_id = verification_escalation_session_id(info)
+  if !session_id {
+    return nil
+  }
+  const applied_key = verification_escalation_applied_store_key(session_id)
+  if harness.runtime.store_get(applied_key) {
+    return nil
+  }
+  const status = status_override
+    ?? burin_completion_verification_status_for_session(
+      harness,
+      session_id,
+      to_string(info?.text ?? info?.visible_text ?? ""),
+      "post_turn",
+      info,
+    )
+  const clause_advanced = verifier_clause_advanced(harness.runtime, session_id, info)
+  if status_override == nil && clause_advanced
+    && status?.escalation_reason == "verify_failed_after_write_threshold" {
+    return nil
+  }
+  const model_patch = model_override ?? workflow_smart_model_override(harness)
+  if len(keys(model_patch ?? {})) == 0 {
+    return nil
+  }
+  if !(status?.escalation_recommended ?? false) {
+    return nil
+  }
+  const totals_result = try {
+    agent_session_totals(harness.agent, session_id)
+  }
+  const totals = if is_ok(totals_result) {
+    unwrap(totals_result) ?? {}
+  } else {
+    {}
+  }
+  const receipt = burin_verification_escalation_receipt(
+    pick(harness, ["fs", "env"]),
+    status,
+    model_patch,
+    info,
+    totals,
+    economics_override,
+  )
+  if !emit_verification_escalation_receipt(harness.agent, session_id, receipt) {
+    harness.obs.log_error(
+      "Verification escalation withheld: its typed receipt could not be recorded",
+    )
+    return nil
+  }
+  harness.runtime.store_set(applied_key, receipt)
+  harness.runtime.store_set(verification_escalation_intent_receipt_store_key(session_id), receipt)
+  // Record the iteration escalation fired at, so the escalation min-turn floor can
+  // compute turns-since-escalation for the now-active smart model.
+  harness.runtime.store_set(
+    verification_escalation_turn_store_key(session_id),
+    to_int(info?.iteration) ?? 0,
+  )
+  // Record the escalation TARGET so the C13 masquerade guard
+  // (`burin_verification_escalation_attribution`, in completion-judge) can later
+  // prove a "completed" slice was served by the stronger model, not the cheap
+  // primary it switched away from. Stored as the same `{provider, model}` the
+  // next-turn override carries.
+  record_verification_escalation_target(
+    harness.runtime,
+    session_id,
+    resolved_verification_escalation_target(
+      harness.llm,
+      {provider: model_patch?.provider, model: model_patch?.model},
+    ),
+  )
+  return {
+    message: verification_escalation_message(status, model_patch),
+    next_options: apply_model_override({}, model_patch),
+    receipt: receipt,
+  }
+}
+
+/**
+ * LEVER #116: count the DISTINCT compiler-diagnostic lines in a failed verify/build body.
+ * Thin wrapper over `no_progress_compile_error_lines` (the SET the churn-credit axis also
+ * reads) so the count and the identity-set always agree on what a "diagnostic" is.
+ */
+pub fn no_progress_compile_error_count(harness: Harness, text: string) -> int {
+  return compiler_diagnostic_count(harness, text)
+}
+
+fn no_progress_result_failed(harness: Harness, result: dict, text: string) -> bool {
+  const status = to_string(result?.status ?? "").trim().lower()
+  return tool_result_command_status_from_record(result, text) == "failed"
+    || tool_result_is_textual_failure(harness, text)
+    || status == "error"
+    || status == "failed"
+    || (result?.rejected ?? false)
+}
+
+pub fn no_progress_result_compile_error_text(harness: Harness, result: dict) -> string? {
+  const tool_name = to_string(result?.tool_name ?? result?.name ?? "").trim().lower()
+  const kind = to_string(result?.kind ?? "").trim().lower()
+  const text = workflow_result_text(result).trim()
+  guard text else {
+    return nil
+  }
+  if tool_name == "run" || tool_name == "verify" {
+    return if no_progress_result_failed(harness, result, text) {
+      text
+    } else {
+      nil
+    }
+  }
+  const is_edit_like = tool_name == "edit" || tool_name == "scaffold" || kind == "edit"
+  if !is_edit_like {
+    return nil
+  }
+  const check = tool_result_post_edit_check_from_record(harness, result, text)
+  // A current edit carries the producer's post-edit verdict. Rendered prose can
+  // include quoted or advisory diagnostics, but cannot override that verdict.
+  const has_typed_check = type_of(result?.post_edit_check) == "dict"
+    || type_of(result?.edit_outcome?.post_edit_check) == "dict"
+  if has_typed_check {
+    return if (check.blocking_diagnostics ?? false)
+      && no_progress_compile_error_count(harness, text) > 0 {
+      text
+    } else {
+      nil
+    }
+  }
+  // Historical results lack the typed check. Reuse the owner of the legacy
+  // fallback instead of maintaining a second diagnostics-header matcher here.
+  const diagnostic_block = (check.blocking_diagnostics ?? false)
+    || tool_result_carries_post_edit_diagnostics(harness, text)
+  if no_progress_result_failed(harness, result, text) || diagnostic_block {
+    return if no_progress_compile_error_count(harness, text) > 0 {
+      text
+    } else {
+      nil
+    }
+  }
+  return nil
+}
+
+/**
+ * LEVER #116: extract the compile-error count from this turn's FIRST failed run/verify
+ * body, or `nil` when the turn has no countable verify/build failure (so the caller skips
+ * the credit path entirely on a churn-only or non-build turn).
+ */
+pub fn no_progress_turn_compile_error_count(harness: Harness, info: dict) -> int? {
+  for result in info?.tool_results ?? [] {
+    const text = no_progress_result_compile_error_text(harness, result)
+    if text == nil {
+      continue
+    }
+    const count = no_progress_compile_error_count(harness, text ?? "")
+    if count > 0 {
+      return count
+    }
+    return nil
+  }
+  return nil
+}

@@ -1,0 +1,55 @@
+import { agent_completion_signal } from "std/agent/completion_signal"
+import {
+  burin_completion_verification_gate,
+  burin_completion_verification_status,
+} from "../../pipelines/lib/runtime/completion-judge"
+import { completion_receipt_for_session } from "../../pipelines/lib/runtime/completion-receipt"
+
+pipeline test_completion_receipt_does_not_persist_raw_turn(harness: Harness) {
+  const session_id = "raw_evidence_receipt_6639"
+  const canary = "SYNTHETIC_SECRET_COMPLETION_RAW_6639"
+  burin_completion_verification_gate(
+    harness,
+    {
+      session_id: session_id,
+      transcript: json_stringify([{role: "assistant", content: "Ready."}]),
+      text: "Ready.",
+      raw_text: "Ready. <done>##DONE##</done> ${canary}",
+      completion_signal: agent_completion_signal("<done>##DONE##</done>", "##DONE##"),
+      stop_reason: "post_turn",
+    },
+  )
+  const receipt = completion_receipt_for_session(harness.runtime, session_id)
+  assert(receipt != nil, "completion decision must write a receipt")
+  assert_eq(receipt.stop_decision.accepted, true)
+  assert(
+    !json_stringify(receipt).contains(canary),
+    "completion receipt must not persist raw assistant bytes",
+  )
+}
+
+pipeline test_parsed_tool_markup_check_does_not_read_raw_turn(harness: Harness) {
+  const transcript = json_stringify([{role: "tool", name: "edit", content: "Updated src/calc.py"}])
+  const raw = "<tool_call>{\"name\":\"run\"}</tool_call>"
+  const parsed = burin_completion_verification_status(
+    harness,
+    {
+      transcript: transcript,
+      text: "I will verify this edit.",
+      raw_text: raw,
+      stop_reason: "post_turn",
+    },
+  )
+  const dropped = burin_completion_verification_status(
+    harness,
+    {transcript: transcript, text: raw, raw_text: raw, stop_reason: "post_turn"},
+  )
+  assert(
+    parsed.reason != "unparsed_tool_call_in_final_text",
+    "parsed tool markup in raw bytes must not be mistaken for a dropped call",
+  )
+  assert(
+    dropped.reason == "unparsed_tool_call_in_final_text",
+    "markup left in display text must still be rejected: ${json_stringify(dropped)}",
+  )
+}

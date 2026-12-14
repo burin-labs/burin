@@ -1,0 +1,116 @@
+/** One repository module's owner and default review depth. */
+pub type ReviewOwnershipDepth = "light" | "standard" | "thorough"
+
+pub type ReviewOwnershipNode = {
+  id: string,
+  label: string,
+  depth: ReviewOwnershipDepth,
+  prefixes: list<string>,
+  exactPaths: list<string>,
+}
+
+/** A declared seam and when its interfaces need a contract join. */
+pub type ReviewOwnershipContract = {
+  id: string,
+  left: string,
+  right: string,
+  trigger: "both" | "either",
+  leftPaths: list<string>,
+  rightPaths: list<string>,
+}
+
+/** Burin's trusted, typed module ownership and risk policy. */
+pub type ReviewOwnershipRegistry = {
+  schema: string,
+  repository: string,
+  defaultDepth: ReviewOwnershipDepth,
+  nodes: list<ReviewOwnershipNode>,
+  contracts: list<ReviewOwnershipContract>,
+}
+
+/** Resolution is per file; repository-level fallback never invents a module owner. */
+pub type ReviewOwnershipResolution = {
+  repository: string,
+  granularity: "owner" | "repository",
+  basis: "owner_risk" | "repository_fallback" | "label_light" | "label_thorough",
+  depth: ReviewOwnershipDepth,
+  owner: string?,
+  labelOverride: "light" | "thorough" | nil,
+}
+
+/** The source census is visible even when no Burin owner map applies. */
+pub type ReviewOwnershipCensus = {
+  granularity: "owner" | "repository",
+  planned: int,
+  owned: int,
+  unowned: list<string>,
+  owners: list<string>,
+  depth: ReviewOwnershipDepth,
+  basis: string,
+}
+
+/** One routed source group. Its diff contains paths from exactly one owner. */
+pub type ReviewOwnershipDiffGroup = {
+  owner: string,
+  depth: ReviewOwnershipDepth,
+  files: list<string>,
+  diff: string,
+}
+
+pub type ReviewOwnershipReaderWork = {owner: string, depth: ReviewOwnershipDepth, diff: string}
+
+pub type ReviewOwnershipReaderPlan = {
+  groups: list<ReviewOwnershipDiffGroup>,
+  work: list<ReviewOwnershipReaderWork>,
+  contracts: list<ReviewOwnershipContract>,
+  owners: list<string>,
+  unowned: list<string>,
+  granularity: "owner" | "repository",
+  basis: string,
+  depth: ReviewOwnershipDepth,
+  labelOverride: "light" | "thorough" | nil,
+  labelOverrideReason: string,
+}
+
+/**
+ * What the reader fan-out actually scheduled and received. This is a routing
+ * census, not a claim that every path was read: zero work and failed work stay
+ * distinguishable in the receipt.
+ */
+pub type ReviewOwnershipExecutionCensus = {
+  status: "complete" | "partial" | "not_run",
+  repository: string,
+  granularity: "owner" | "repository",
+  basis: string,
+  depth: ReviewOwnershipDepth,
+  plannedPaths: list<string>,
+  unownedPaths: list<string>,
+  owners: list<string>,
+  readersPlanned: int,
+  readersReturned: int,
+  readersFailed: int,
+  returnedPaths: list<string>,
+  unreadPaths: list<string>,
+  joinsPlanned: int,
+  joinsReturned: int,
+  joinsFailed: int,
+  contractIds: list<string>,
+  failedJoinIds: list<string>,
+}
+
+/** Tracked-path facts are measured outside the checker sandbox and passed in. */
+pub type ReviewOwnershipPathFacts = {
+  repository: string,
+  trackedCount: int,
+  reviewablePaths: list<string>,
+}
+
+pub type ReviewOwnershipCoverageReport = {
+  repository: string,
+  trackedCount: int,
+  reviewableCount: int,
+  granularity: "owner" | "repository",
+  ownedCount: int,
+  unownedPaths: list<string>,
+  depth: ReviewOwnershipDepth,
+}

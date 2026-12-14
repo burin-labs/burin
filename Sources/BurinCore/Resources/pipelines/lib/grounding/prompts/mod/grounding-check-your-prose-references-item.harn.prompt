@@ -1,0 +1,1 @@
+Grounding check: your prose references {{ unbacked_count }} item(s) you have not inspected this session: {{ joined }}. Either run `look` or `search` on them before asserting specifics, or drop the claim. Speculative claims about APIs, module internals, or file contents you have not inspected are prohibited.

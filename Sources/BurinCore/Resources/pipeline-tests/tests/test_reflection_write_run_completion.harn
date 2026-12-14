@@ -1,0 +1,411 @@
+// tests/test_reflection_write_run_completion.harn
+//
+// LIVE-FIRE mechanism-fitness proof for the cross-run learning WRITE path
+// (the anti-#2183-inert-mechanism gate). Before this seam the lessons/gotcha
+// WRITE path (`reflection.harn::write_run_reflection`) had ZERO live callers:
+// `enable_reflection` was sent by Swift but no `.harn` read it, the
+// recovered-run learner looked shipped but never ran, and the read-back
+// (`adapter.harn` lessons, the build_gotchas context shard) always read empty.
+//
+// mode/auto.harn::run_auto_mode now calls
+// `maybe_write_run_reflection_for_turn` at run completion, gated by
+// `reflection_write_for_turn_enabled` (host `enable_reflection` opt-in OR the
+// `agent.reflection_write` meter flag, both default-OFF). These tests drive a
+// realistic completed-run dict through that exact entry point with a scripted
+// mock LLM and assert the curated lessons.md is WRITTEN with the model's
+// bullets — and that a clean (non-recovered) run writes nothing, and that with
+// no opt-in the path is a pure no-op.
+import { CapabilityFixture, llm_text, with_capability_fixtures, with_llm_script } from "std/testing"
+import {
+  maybe_write_run_reflection_for_turn,
+  scan_tool_results_from_messages,
+} from "../../pipelines/lib/runtime/reflection"
+
+/**
+ * A REALISTIC "recovered" completed-run transcript: the agent edited a file,
+ * hit a build FAILURE (captured as an error sample), then re-ran and PASSED.
+ * `reflection_profile_for_run` classifies this as `recovered` (last verify ok,
+ * >=2 verification runs, error_samples > 0) -> persist_lessons true.
+ */
+fn recovered_run_turn_result() -> dict {
+  return {
+    mode: "agent",
+    last_run: {
+      status: "completed",
+      // `visible_text` short-circuits `visible_run_text` before it would call
+      // `transcript_render_visible`, which needs a real (opaque) transcript
+      // object the production run carries but a hand-built fixture dict does not.
+      visible_text: "Added the missing scalatest dependency and the suite passes.",
+      transcript: {
+        messages: [
+          {
+            role: "tool",
+            content:
+              "[result of edit]\nPatched scala/build.sbt\nscala/build.sbt\n[end of edit result]\n",
+          },
+          {
+            role: "tool",
+            content: "[result of run]\nCommand failed: sbt test\n"
+              + "[error] not found: value scalatest\nexit_code=1\nFAIL\n[end of run result]\n",
+          },
+          {
+            role: "tool",
+            content:
+              "[result of run]\nCommand succeeded\nAll tests passed\nexit_code=0\n[end of run result]\n",
+          },
+        ],
+      },
+    },
+  }
+}
+
+/**
+ * A CLEAN run: one edit, one passing verify, no captured error. This does NOT
+ * classify as recovered or failure_llm, so persist_lessons is false and the
+ * learning write must produce no lessons.md.
+ */
+fn clean_run_turn_result() -> dict {
+  return {
+    mode: "agent",
+    last_run: {
+      status: "completed",
+      visible_text: "Added the helper as requested.",
+      transcript: {
+        messages: [
+          {role: "tool", content: "[result of edit]\nPatched src/app.py\n[end of edit result]\n"},
+          {
+            role: "tool",
+            content: "[result of run]\nCommand succeeded\nexit_code=0\n[end of run result]\n",
+          },
+        ],
+      },
+    },
+  }
+}
+
+pipeline test_reflection_scan_uses_command_status_over_success_tokens(harness: Harness) {
+  const summary = scan_tool_results_from_messages(
+    harness,
+    [
+      {
+        role: "tool",
+        content: "[result of run]\nCommand failed (exit 1): pytest -q\n"
+          + "legacy wrapper line: exit_code=0\nPASS marker from a prior clause\nFAIL[end of run result]",
+      },
+      {
+        role: "tool",
+        content:
+          "[result of run]\nCommand succeeded (exit 0): pytest -q\n3 passed[end of run result]",
+      },
+      {
+        role: "tool",
+        content:
+          "[result of run]\nCommand timed out (exit 124): go test ./...\nPASS partial tail[end of run result]",
+      },
+    ],
+  )
+  const runs = summary?.verification_runs ?? []
+  assert(len(runs) == 3, "three run tool results should produce three verification observations")
+  assert(runs[0]?.ok == false, "failed header must override misleading success tokens")
+  assert(runs[1]?.ok == true, "succeeded header must classify as a passing verification")
+  assert(
+    runs[2]?.ok == false,
+    "timed-out header must not become ok because partial output says PASS",
+  )
+}
+
+/**
+ * Untyped bodies never grant a verification pass (bc#5261). Typed
+ * `Command ...` status is the sole authority; prose markers that used to
+ * false-pass (`PASS` without `FAIL`, `success=true`) must go red.
+ */
+pipeline test_reflection_scan_untyped_bodies_fail_closed(harness: Harness) {
+  const summary = scan_tool_results_from_messages(
+    harness,
+    [
+      // Mixed pass+fail body, no typed header: ` passed` and `FAILED` present.
+      {
+        role: "tool",
+        content: "[result of run]\ntest result: FAILED. 3 passed; 2 failed\n[end of run result]\n",
+      },
+      // Failure prose that quotes `exit_code=0` inside a mismatch sentence.
+      {
+        role: "tool",
+        content:
+          "[result of run]\nassertion failed: expected exit_code=0 but got 1\n[end of run result]\n",
+      },
+      // A canonical in-band textual failure with no command header.
+      {
+        role: "tool",
+        content: "[result of run]\nError: something blew up mid-suite\n[end of run result]\n",
+      },
+      // EXECUTING NEGATIVE (bc#5261): "All checks PASS" prose from a
+      // partially-failed run must NOT classify as ok.
+      {
+        role: "tool",
+        content: "[result of run]\n2 failed, 3 passed\nAll checks PASS\n[end of run result]\n",
+      },
+      // EXECUTING NEGATIVE: success=true without a typed header is not proof.
+      {
+        role: "tool",
+        content: "[result of run]\nall checks report success=true\n[end of run result]\n",
+      },
+      // Real green go-test output without PASS/FAIL tokens still needs a typed
+      // header — untyped "ok pkg" alone must not invent a pass.
+      {role: "tool", content: "[result of run]\nok pkg/widget 0.5s\n[end of run result]\n"},
+    ],
+  )
+  const runs = summary?.verification_runs ?? []
+  assert(len(runs) == 6, "six run results should produce six verification observations")
+  assert(runs[0]?.ok == false, "mixed 'passed; failed' output must not be a pass")
+  assert(runs[1]?.ok == false, "'expected exit_code=0 but got 1' must not be a pass")
+  assert(runs[2]?.ok == false, "an in-band textual failure must not be a pass")
+  assert(runs[3]?.ok == false, "'All checks PASS' prose must not false-pass a mixed run")
+  assert(runs[4]?.ok == false, "untyped success=true must not classify as a pass")
+  assert(runs[5]?.ok == false, "untyped go-test 'ok pkg' must not invent a pass")
+}
+
+/**
+ * Error-sample harvest keys on the shared typed failure notions, not ad-hoc
+ * substrings: a SUCCESSFUL result that merely quotes "Error:"/"FAIL" in prose is
+ * not harvested (that would inflate error_samples and flip repair_heavy/
+ * recovered), while a genuinely failed result still is.
+ */
+pipeline test_reflection_error_harvest_ignores_prose_failures(harness: Harness) {
+  const summary = scan_tool_results_from_messages(
+    harness,
+    [
+      {
+        role: "tool",
+        content: "[result of run]\nCommand succeeded (exit 0): make check\n"
+          + "note: the string Error: and the word FAIL appear only in this log line[end of run result]",
+      },
+      {
+        role: "tool",
+        content: "[result of run]\nCommand failed (exit 1): make check\n"
+          + "linker error: undefined symbol[end of run result]",
+      },
+    ],
+  )
+  const errors = summary?.error_samples ?? []
+  assert(
+    len(errors) == 1,
+    "only the genuinely failed result should be harvested; got ${len(errors)}",
+  )
+  assert(
+    to_string(errors[0] ?? "").contains("Command failed"),
+    "the harvested sample must be the failed command, not the prose-quoting success",
+  )
+}
+
+/** Host mocks shared by every reflection-write probe (capture writes + metadata). */
+fn reflection_host_mocks(enable_reflection: bool) -> list<CapabilityFixture> {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {enable_reflection: enable_reflection},
+    },
+    {
+      capability: "workspace",
+      method: "write_text",
+      unregistered_ok: true,
+      result: {success: true, message: "ok"},
+    },
+    {capability: "project", method: "metadata_get", unregistered_ok: true, result: {}},
+    {capability: "project", method: "metadata_set", unregistered_ok: true, result: {}},
+  ]
+}
+
+/** The `workspace.write_text` host calls captured during a mock block. */
+fn write_text_calls(testing: HarnessTesting) -> list {
+  return testing.calls().filter(
+    { call -> call?.capability == "workspace" && call?.operation == "write_text" },
+  )
+    .to_list()
+}
+
+/** True when some captured `workspace.write_text` targeted a `lessons.md` path. */
+fn lessons_write_with_bullet(testing: HarnessTesting, bullet: string) -> bool {
+  for call in write_text_calls(testing) {
+    const path = to_string(call?.params?.path ?? "")
+    const content = to_string(call?.params?.content ?? "")
+    if path.contains("lessons.md") && content.contains(bullet) {
+      return true
+    }
+  }
+  return false
+}
+
+// Two scripted LLM turns the WRITE path consumes when persist_lessons fires:
+//   (1) reflection-analysis -> the structured reflection (curated bullets), and
+//   (2) lesson-extraction   -> the generalizable bullets distilled from it.
+const CURATED_BULLET_A: string =
+  "- Prefer the scalatest-only dependency set when the build resolves cleanly"
+
+const CURATED_BULLET_B: string =
+  "- When sbt cannot resolve a value, add the missing library dependency before re-running"
+
+fn reflection_llm_script() -> list {
+  const reflection_body = join(
+    [
+      "## What happened",
+      "The first build failed on an unresolved value; the dependency was added and tests passed.",
+      "## Lessons",
+      CURATED_BULLET_A,
+      CURATED_BULLET_B,
+    ],
+    "\n",
+  )
+  return [llm_text(reflection_body), llm_text(join([CURATED_BULLET_A, CURATED_BULLET_B], "\n"))]
+}
+
+/**
+ * LIVE-FIRE: with the host `enable_reflection` opt-in ON, a recovered run drives
+ * the run-completion entry point and WRITES lessons.md carrying the model's
+ * curated bullets. This is the proof the revived write actually fires end-to-end
+ * (not merely that the symbol exists).
+ */
+pipeline test_recovered_run_writes_curated_lessons_via_host_opt_in(harness: Harness) {
+  with_llm_script(
+    harness.llm,
+    reflection_llm_script(),
+    { _ ->
+      with_capability_fixtures(
+        harness.testing,
+        reflection_host_mocks(true),
+        { _ ->
+          const result = maybe_write_run_reflection_for_turn(
+            harness,
+            "Add a JSON round-trip test to the Scala module.",
+            recovered_run_turn_result(),
+            12.5,
+            nil,
+          )
+          assert(
+            result != nil,
+            "recovered run with opt-in must return a reflection record, not nil",
+          )
+          assert(
+            to_string(result?.mode ?? "") == "recovered_llm",
+            "a recovered run must be classified recovered_llm; got '${result?.mode ?? ""}'",
+          )
+          assert(
+            lessons_write_with_bullet(harness.testing, CURATED_BULLET_A),
+            "lessons.md must be WRITTEN with the model's curated bullet (live-fire write proof)",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * The same recovered run reached through the `agent.reflection_write` METER
+ * flag (no host opt-in) also fires the write — proving the eval surface reaches
+ * the revived path, not just the Swift app.
+ */
+pipeline test_recovered_run_writes_curated_lessons_via_meter_flag(harness: Harness) {
+  harness.runtime.store_set("burin.reflection_write.test_variant_override", "on")
+  with_llm_script(
+    harness.llm,
+    reflection_llm_script(),
+    { _ ->
+      with_capability_fixtures(
+        harness.testing,
+        reflection_host_mocks(false),
+        { _ ->
+          const result = maybe_write_run_reflection_for_turn(
+            harness,
+            "Add a JSON round-trip test to the Scala module.",
+            recovered_run_turn_result(),
+            12.5,
+            nil,
+          )
+          assert(result != nil, "meter-flag recovered run must return a reflection record")
+          assert(
+            lessons_write_with_bullet(harness.testing, CURATED_BULLET_B),
+            "the meter flag must reach the live lessons.md write (eval-surface reachability)",
+          )
+        },
+      )
+    },
+  )
+  harness.runtime.store_set("burin.reflection_write.test_variant_override", nil)
+}
+
+/**
+ * NEGATIVE 1: a clean (non-recovered) run, even with the write enabled, must NOT
+ * persist any lessons.md — persist_lessons is false, so the curated-lessons
+ * write never fires.
+ */
+pipeline test_clean_run_writes_no_lessons(harness: Harness) {
+  with_llm_script(
+    harness.llm,
+    reflection_llm_script(),
+    { _ ->
+      with_capability_fixtures(
+        harness.testing,
+        reflection_host_mocks(true),
+        { _ ->
+          const result = maybe_write_run_reflection_for_turn(
+            harness,
+            "Add a trivial helper.",
+            clean_run_turn_result(),
+            3.0,
+            nil,
+          )
+          assert(
+            !lessons_write_with_bullet(harness.testing, CURATED_BULLET_A)
+              && !lessons_write_with_bullet(harness.testing, CURATED_BULLET_B),
+            "a clean run must not persist curated lessons (no recovered/failure signal)",
+          )
+          assert(
+            to_string(result?.mode ?? "factual_only") == "factual_only",
+            "a clean run must classify factual_only; got '${result?.mode ?? ""}'",
+          )
+        },
+      )
+    },
+  )
+}
+
+// The reflection record may still be produced (factual-only), but no
+// lessons.md bullet write must occur for a clean run.
+/**
+ * NEGATIVE 2: with NO opt-in (no host `enable_reflection`, no meter flag), the
+ * run-completion entry point is a pure no-op — it returns nil and performs no
+ * write at all. This is the default-OFF, byte-identical-to-today guarantee.
+ */
+pipeline test_no_opt_in_is_a_pure_no_op(harness: Harness) {
+  // Hermetic: clear any leaked meter-flag override from a prior test so this
+  // truly measures the no-opt-in default.
+  harness.runtime.store_set("burin.reflection_write.test_variant_override", nil)
+  with_llm_script(
+    harness.llm,
+    reflection_llm_script(),
+    { _ ->
+      with_capability_fixtures(
+        harness.testing,
+        reflection_host_mocks(false),
+        { _ ->
+          const result = maybe_write_run_reflection_for_turn(
+            harness,
+            "Add a JSON round-trip test to the Scala module.",
+            recovered_run_turn_result(),
+            12.5,
+            nil,
+          )
+          assert(
+            result == nil,
+            "with no opt-in the run-completion write must be a pure no-op (nil)",
+          )
+          assert(
+            (write_text_calls(harness.testing).count ?? 0) == 0,
+            "with no opt-in NO workspace write may occur; got ${write_text_calls(harness.testing).count ?? 0}",
+          )
+        },
+      )
+    },
+  )
+}

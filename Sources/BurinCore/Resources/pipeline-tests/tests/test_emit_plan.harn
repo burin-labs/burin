@@ -1,0 +1,166 @@
+// tests/test_emit_plan.harn — Phase 5 acceptance for #411.
+//
+// `emit_plan` is the unified-loop plan-mode terminal tool. The plan-
+// system overlay teaches the model to call it once with a structured
+// plan; the loop options carry `stop_after_successful_tools:
+// ["emit_plan"]` so a successful call ends the turn. The host then
+// surfaces the plan to a TUI/IDE/CLI plan-approval UI via the
+// `agent.emit_plan` capability and the model echoes the host's ack.
+//
+// Cross-references:
+//   - lib/runtime/agent-loop.harn — PLAN_TOOL_NAMES, PLAN_STOP_AFTER_TOOLS
+//   - lib/tools/surface.harn — emit_plan tool definition
+//   - lib/tools/annotations.harn — emit_plan annotation entry
+//   - mode/plan-system.harn.prompt — system overlay
+import { with_scenario } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { run_turn, tool_names_for_mode } from "../../pipelines/lib/runtime/agent-loop"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { completion_judge_reply } from "./completion_judge_fixture"
+import { unified_loop_host_mocks, unified_loop_turn_preview } from "./unified_loop_test_helpers"
+
+fn collect_tool_names(run: dict, kind: string) -> list {
+  let names: list = []
+  if kind == "tool_call" {
+    for call in run?.tools?.calls ?? [] {
+      const n = to_string(call?.name ?? "")
+      if n {
+        names = names + [n]
+      }
+    }
+  }
+  for event in run?.transcript?.events ?? [] {
+    const rendered_type = (event?.type ?? event?.kind ?? "").trim()
+    if rendered_type == "provider_payload" && kind == "tool_call" {
+      for call in event?.metadata?.tool_calls ?? [] {
+        const n = to_string(call?.name ?? "")
+        if n {
+          names = names + [n]
+        }
+      }
+      continue
+    }
+    if rendered_type == kind && event?.metadata?.tool_name {
+      names = names + [to_string(event?.metadata?.tool_name)]
+    }
+  }
+  return names
+}
+
+pipeline test_plan_mode_surface_swaps_ask_user_for_emit_plan_and_save_user_pref(harness: Harness) {
+  const names = tool_names_for_mode("plan")
+  assert(names.contains("emit_plan"), "plan mode must include emit_plan in its tool surface")
+  assert(
+    names.contains("save_user_pref"),
+    "plan mode must include save_user_pref so the agent can persist preferences before emit_plan",
+  )
+  assert(
+    !names.contains("ask_user"),
+    "plan mode must NOT advertise ask_user — clarifying questions are emitted as plain text and end the turn",
+  )
+  assert(
+    !names.contains("edit") && !names.contains("run_codemod") && !names.contains("run")
+      && !names.contains("scaffold"),
+    "plan mode must remain read-only — no edit/run_codemod/run/scaffold tools should leak into the surface",
+  )
+  const tools = select_tools(harness, names)
+  const tool_list = tools.tools ?? []
+  let seen_emit_plan = false
+  for entry in tool_list {
+    if entry?.name == "emit_plan" {
+      seen_emit_plan = true
+      assert(
+        entry?.executor == "host_bridge" && entry?.host_capability == "agent.emit_plan",
+        "emit_plan must dispatch via the host_bridge to capability agent.emit_plan, got executor=${entry?.executor ?? ""} cap=${entry?.host_capability ?? ""}",
+      )
+    }
+  }
+  assert(seen_emit_plan, "emit_plan tool must be defined in the agent surface registry")
+  const annotations = tool_annotations_registry()?.emit_plan ?? {}
+  assert(
+    annotations?.kind == "other" && annotations?.side_effect_level == "read_only",
+    "emit_plan annotation must mark the tool as a read-only meta-call",
+  )
+}
+
+pipeline test_run_turn_drives_emit_plan_and_terminates_after_success(harness: Harness) {
+  reset_bootstrap_cache("")
+  const plan_payload =
+    "{\"mode\":\"fast_execute\",\"direction\":\"Add per-IP rate limit to /admin/stats\",\"targets\":[\"server/src/admin.ts\"],\"grounding\":[{\"path\":\"server/src/middleware.ts\",\"role\":\"sibling_exemplar\",\"why\":\"existing throttle wiring\"}],\"tasks\":[\"Add rateLimit middleware to /admin/stats route\"],\"verification\":[\"npm test\"],\"unknowns\":[],\"ready\":true}"
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks()
+        + [
+          {
+            capability: "agent",
+            method: "emit_plan",
+            unregistered_ok: true,
+            result: {
+              accepted: true,
+              message: "Plan recorded. The host will surface it for approval — end the turn now.",
+            },
+          },
+        ],
+      llm: [
+        {tool_calls: [{name: "emit_plan", arguments: {plan: plan_payload}}]},
+        {text: "Plan emitted. Waiting on your approval.\n${done_sentinel()}"},
+        completion_judge_reply({verdict: "done", detail: "The plan has been emitted."}),
+      ],
+    },
+    { _ ->
+      const result = run_turn(harness, {}, "Add per-IP rate limiting to /admin/stats.", "plan")
+      const run = result?.last_run ?? {}
+      const calls = collect_tool_names(run, "tool_call")
+      assert(
+        calls.contains("emit_plan"),
+        "plan-mode turn must invoke emit_plan when the model proposes a finalized plan; got ${calls}",
+      )
+      assert(
+        (result?.mode ?? "") == "plan",
+        "result.mode should still report 'plan' — approval flips it to agent on the next turn",
+      )
+      const reason = (result?.stop_reason ?? "").trim().lower()
+      assert(
+        reason == "" || reason == "stop_after_successful_tools" || reason == "stop_after_tools"
+          || reason.contains("stop"),
+        "stop_reason should reflect a tool-driven termination; got '${result?.stop_reason ?? ""}'",
+      )
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_plan_system_prompt_overlay_carries_the_qmode_discipline(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks(), llm: []},
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, "Add rate limiting.", "plan")
+      const first_system = to_string(preview?.system ?? "")
+      assert(
+        first_system.contains("<active_mode>plan</active_mode>"),
+        "plan-mode overlay tag must surface so the model can locate the plan-mode contract",
+      )
+      assert(
+        first_system.contains("emit_plan(plan=...)"),
+        "plan-mode overlay must teach `emit_plan(plan=...)` as the terminal call (got: prompt without emit_plan reference)",
+      )
+      assert(
+        first_system.contains("ask in plain text"),
+        "plan-mode overlay must keep clarification questions on the plain-text path, not via a tool",
+      )
+      assert(
+        (preview?.mode ?? "") == "plan",
+        "ambiguous request in plan mode should still resolve to plan mode in the prompt preview",
+      )
+      assert(len(harness.llm.mock_calls()) == 0, "plan prompt preview must not call the model")
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}

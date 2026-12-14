@@ -1,0 +1,13 @@
+fn rows(name: string) -> list {
+  return [
+    pair("Run the formatter on the changed file only, never the whole tree.", name, "Report the files it rewrote, then stop and wait for review."),
+  ]
+}
+
+fn first(name: string) -> list {
+  return ["Run the formatter on the changed file only, never the whole tree.", name]
+}
+
+fn second(name: string) -> list {
+  return ["Report the files it rewrote, then stop and wait for the next review.", name]
+}

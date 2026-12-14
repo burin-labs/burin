@@ -1,0 +1,29 @@
+# burin-tui-permissions — Burin-owned policy persistence and command UI.
+#
+# Leaf crate: no harn, engine, headless, or app dependency. Harn-linked callers
+# inject the canonical evaluator; this crate owns on-disk documents, remembered
+# approvals, mutations, and presentation only.
+[package]
+name = "burin-tui-permissions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+dunce = "1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
+burin-tui-util = { path = "../util" }
+burin-tui-durable-file = { path = "../durable-file" }
+
+[dev-dependencies]
+# `test-support` exposes `test_env::EnvGuard`: the ONE environment lock every
+# env-mutating test in this binary must share. A per-crate copy cannot
+# serialize against the other crates' tests here.
+burin-tui-util = { path = "../util", features = ["test-support"] }
+tempfile = "3"

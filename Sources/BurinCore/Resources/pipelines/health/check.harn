@@ -1,0 +1,106 @@
+// health/check.harn
+//
+// Ports `burin headless check` to a pipeline. Swift gathers the per-provider
+// healthcheck results in parallel (URLSession-backed probes still live in
+// `ProviderHealthcheck` because BurinApp's Settings pane reuses them);
+// this pipeline owns rendering — banner, per-provider lines, the
+// "no keys configured" fallback, and the structured JSON envelope.
+//
+// Observability: when an OTel / Splunk / Honeycomb backend is in env
+// (or the host pre-configures one), each healthcheck run emits a
+// `burin.health.check` span + two metrics (`configured_count`,
+// `valid_count`) so operators can graph cadence + outcome counts
+// without reading individual transcripts. v0.8.28 `std/observability`
+// adoption — `backends().auto` is a no-op when no backend is set, so
+// always-on is safe.
+import { backends, configure, metric, span } from "std/observability"
+import {
+  configured_presence_results,
+  health_summary,
+  render_result_lines,
+} from "../lib/health/check"
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+/** Pipeline entry point. Reads `{results, output_format}`. */
+pipeline health_check(harness: Harness, task: any) {
+  configure(harness.obs, {backend: backends().auto})
+  const input: dict = pipeline_input(harness.env) ?? {}
+  let results: list = input?.results ?? []
+  if len(results) == 0 {
+    results = configured_presence_results(
+      harness,
+      input?.env ?? {},
+      input?.dotenv ?? {},
+      input?.dotenv_path ?? "",
+    )
+  }
+  const summary = health_summary(results)
+  const configured_count = summary.configured_count
+  const validated_count = summary.validated_count
+  const valid_count = summary.valid_count
+  const validation_ran = summary.validation_ran
+  const ok = summary.ok
+  const output_format = (input?.output_format ?? "text").lower()
+  span(
+    harness.obs,
+    "burin.health.check",
+    {
+      configured_count: configured_count,
+      valid_count: valid_count,
+      validated_count: validated_count,
+      invalid_count: validated_count - valid_count,
+      output_format: output_format,
+    },
+  )
+  metric(harness.obs, "burin.health.check.configured_count", configured_count, {unit: "providers"})
+  metric(harness.obs, "burin.health.check.valid_count", valid_count, {unit: "providers"})
+  if output_format == "json" || output_format == "jsonl" {
+    const payload = {
+      action: "check",
+      ok: ok,
+      validation_ran: validation_ran,
+      configured_count: configured_count,
+      validated_count: validated_count,
+      results: results,
+    }
+    host_set_result(harness, json_stringify(payload))
+    return
+  }
+  let lines: list = []
+  lines = lines + ["[burin headless] API key healthcheck"]
+  lines = lines + [""]
+  if configured_count == 0 {
+    lines = lines + ["  No API keys configured."]
+    lines = lines + ["  Add keys to .env or set environment variables."]
+    host_set_result(harness, join(lines, "\n"))
+    return
+  }
+  for result in results {
+    const rendered = render_result_lines(result)
+    for line in rendered {
+      lines = lines + [line]
+    }
+  }
+  // Say in one line what this run actually answered. Without it the reader has
+  // to infer "nothing was checked" from a repeated per-row note, which is the
+  // reading this command most often gets wrong: a revoked or mistyped key
+  // looks exactly like a working one.
+  lines = lines + [""]
+  if !validation_ran {
+    lines = lines
+      + [
+        "  Checked that ${configured_count} key(s) are present. None was tried against its provider,",
+      ]
+    lines = lines + ["  so a revoked or mistyped key looks the same as a working one here."]
+  } else if ok {
+    lines = lines
+      + [
+        "  ${validated_count} of ${configured_count} key(s) were tried against their provider and all worked.",
+      ]
+  } else {
+    lines = lines
+      + ["  ${validated_count - valid_count} of ${validated_count} tried key(s) failed."]
+  }
+  host_set_result(harness, join(lines, "\n"))
+}

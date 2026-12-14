@@ -1,0 +1,57 @@
+import { computer_use_enabled } from "../host/feature-flags"
+import { SESSION_INPUT_TOOL_NAMES } from "./session-inputs"
+
+/** Name projections do not load tool handlers. */
+pub fn with_background_command_tools(_harness: Harness, names: list) -> list {
+  if !names.contains("run") {
+    return names
+  }
+  let out = names
+  for name in ["poll_command", "wait_command", "kill_command"] {
+    if !out.contains(name) {
+      out = out + [name]
+    }
+  }
+  return out
+}
+
+pub fn with_computer_tools(harness: Harness, names: list) -> list {
+  if !computer_use_enabled(harness) || names.contains("computer") || !names.contains("run") {
+    return names
+  }
+  return names + ["computer"]
+}
+
+/** Return the default agent tool name list. */
+pub fn agent_tool_names(harness: Harness) -> list {
+  return with_computer_tools(
+    harness,
+    with_background_command_tools(
+      harness,
+      [
+        "search",
+        "scan_workspace",
+        "ask_user",
+        "edit",
+        "run_codemod",
+        "run",
+        "verify",
+        "git",
+        "read_command_output",
+        "look",
+        "scaffold",
+        "web_search",
+        "web_fetch",
+        "dashboard_get_state",
+        "dashboard_patch_state",
+        "dashboard_create_task",
+        "dashboard_update_task",
+        "dashboard_open_canvas",
+        "dashboard_attach_widget",
+        "dashboard_schedule_job",
+        "dashboard_write_bulletin",
+      ]
+        + SESSION_INPUT_TOOL_NAMES,
+    ),
+  )
+}

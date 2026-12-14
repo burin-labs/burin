@@ -1,0 +1,139 @@
+import { assert_eq } from "std/testing"
+import {
+  native_catalog_copy_keys,
+  native_catalog_errors,
+  native_guard_catalog_copy_keys,
+  native_localized_lookup_census,
+  native_settings_category_copy_keys,
+  parse_native_catalog,
+  shared_native_copy_keys,
+} from "../lib/native-localizations.harn"
+
+pipeline test_native_lookup_census_decodes_swift_escapes_and_preserves_escaped_backslashes() {
+  const lookup = native_localized_lookup_census(
+    "String(localized: \"Continue\\u{2026}\")\nString(localized: \"\\u{2318}P\")\nString(localized: \"Face \\u{1F642}\")\nString(localized: \"Literal \\\\u{2026}\")",
+  )
+  assert_eq(lookup.literals, ["Continue…", "⌘P", "Face 🙂", "Literal \\u{2026}"])
+  assert_eq(lookup.interpolated, 0)
+}
+
+pipeline test_native_lookup_census_separates_dynamic_keys_and_rejects_unreadable_static_keys() {
+  const lookup = native_localized_lookup_census(
+    "// String(localized: \"Comment only\")\nString(\n  localized: \"Cancel\")\nString(localized: \"Hello \\(name)\")",
+  )
+  assert_eq(lookup.literals, ["Cancel"])
+  assert_eq(lookup.interpolated, 1)
+  const empty = native_localized_lookup_census("")
+  assert_eq(empty.literals, [])
+  assert_eq(empty.interpolated, 0)
+  const malformed = try {
+    native_localized_lookup_census("String(localized: \"Bad \\u{110000}\")")
+  }
+  assert(is_err(malformed))
+  const multiline = try {
+    native_localized_lookup_census("String(localized: \"\"\"Text\"\"\")")
+  }
+  assert(is_err(multiline))
+}
+
+pipeline test_native_lookup_census_preserves_multiline_indentation_and_continuations() {
+  const lookup = native_localized_lookup_census(
+    "String(localized: \"\"\"\n    First \\\n    second.\n      More \"detail\".\n    // This is string content.\n    \"\"\")\nString(localized: \"\"\"\n    Room: \\(room)\n    \"\"\")",
+  )
+  assert_eq(lookup.literals, ["First second.\n  More \"detail\".\n// This is string content."])
+  assert_eq(lookup.interpolated, 1)
+}
+
+pipeline test_native_catalog_preserves_typed_slots_when_languages_reorder_arguments() {
+  const source = {Cancel: "Cancel", "%lld files in %@": "%1$lld files in %2$@"}
+  const valid = {Cancel: "Annuler", "%lld files in %@": "Dans %2$@ : %1$lld fichiers"}
+  assert_eq(len(native_catalog_errors(source, valid)), 0)
+  const invalid = {Cancel: "Annuler", "%lld files in %@": "Dans %1$@ : %2$lld fichiers"}
+  assert(len(native_catalog_errors(source, invalid)) > 0)
+  assert(len(native_catalog_errors(source, {Cancel: "Annuler"})) > 0)
+  assert(len(native_catalog_errors({}, {})) > 0)
+}
+
+pipeline test_native_metadata_projection_preserves_names_and_accepts_absent_overrides() {
+  assert_eq(
+    native_settings_category_copy_keys(
+      "public var displayName: String {\n        switch self {\n        case .models: return \"Models & Keys\"\n        case .keyboard: return \"Keyboard\"\n        }\n    }",
+    ),
+    ["Models & Keys", "Keyboard"],
+  )
+  const missing_categories = try {
+    native_settings_category_copy_keys("")
+  }
+  assert(is_err(missing_categories))
+  const source = json_stringify(
+    {
+      providers: [{}, {data_controls: {note: "Local endpoint."}}],
+      models: [{}],
+      families: [
+        {
+          label: "Burin",
+          plain_description: "Choose a model.",
+          dimensions: [
+            {label: "Model size", kind: "model", ordered_values: [{label: "Luna"}]},
+            {label: "Thinking time", kind: "reasoning", ordered_values: [{label: "High"}]},
+          ],
+          presets: [{label: "Fast", plain_blurb: "Quick responses."}],
+        },
+      ],
+    },
+  )
+  assert_eq(
+    native_catalog_copy_keys(source),
+    [
+      "Local endpoint.",
+      "Choose a model.",
+      "Model size",
+      "Thinking time",
+      "High",
+      "Fast",
+      "Quick responses.",
+    ],
+  )
+  assert_eq(
+    native_guard_catalog_copy_keys(
+      "model-id\n      Guard description.\n      License note.\n      Installation note.",
+    ),
+    ["Guard description.", "License note.", "Installation note."],
+  )
+  const absent = try {
+    native_guard_catalog_copy_keys("model-id")
+  }
+  assert(is_err(absent))
+}
+
+pipeline test_native_catalog_parser_reads_escaped_strings_and_rejects_duplicates() {
+  const parsed = parse_native_catalog(
+    "\"Cancel\" = \"Annuler\";\n\"Line\\nTwo\" = \"Ligne\\nDeux\";\n",
+  )
+  assert_eq(parsed["Cancel"], "Annuler")
+  assert_eq(parsed["Line\nTwo"], "Ligne\nDeux")
+  const duplicate = try {
+    parse_native_catalog("\"Cancel\" = \"Annuler\";\n\"Cancel\" = \"Quitter\";\n")
+  }
+  assert(is_err(duplicate))
+}
+
+pipeline test_shared_copy_projection_reads_authoritative_templates_and_rejects_absence() {
+  const source =
+    "pub fn suggested_model_disclosure() { format!(\"Prompts go to {}.\", provider) }\npub fn added_hosted_provider_notice() { format!(\"Added {}.\", names) }\npub const AUTOMATIC_ROUTING_DISCLOSURE: &str = \"Others too.\";"
+  const guard_source =
+    "return \"One\"; return \"Two\"; return \"Three\"; return \"Four\"; return \"Five\""
+  const projected = shared_native_copy_keys(source, guard_source)
+  assert_eq(
+    projected,
+    ["Prompts go to %@.", "Added %@.", "Others too.", "One", "Two", "Three", "Four", "Five"],
+  )
+  const partial = try {
+    shared_native_copy_keys(source, "return \"Partial\"")
+  }
+  assert(is_err(partial))
+  const absent = try {
+    shared_native_copy_keys("", "")
+  }
+  assert(is_err(absent))
+}

@@ -1,0 +1,428 @@
+import { language_catalog_profile } from "../lang/catalog"
+/**
+ * Deterministic context-digest synthesis.
+ *
+ * Burin supplies resolved directory metadata and scanner file facts. Harn owns
+ * language resolution, projection policy, markdown rendering, and sibling
+ * promotion. The host only persists the returned closed records.
+ */
+import { path_blurb_purpose } from "path-blurbs"
+
+fn field(metadata: dict, namespace: string, key: string) {
+  return metadata?.namespaces?.[namespace]?.[key]
+}
+
+fn text_field(metadata: dict, namespace: string, key: string) -> string {
+  return to_string(field(metadata, namespace, key) ?? "").trim()
+}
+
+fn list_field(metadata: dict, namespace: string, key: string) -> list {
+  const value = field(metadata, namespace, key)
+  return type_of(value) == "list" ? value : []
+}
+
+fn limited_lines(values: list, limit: int, prefix: string, code: bool) -> string {
+  let out = ""
+  let count = 0
+  for value in values ?? [] {
+    const text = to_string(value ?? "").trim()
+    if text && count < limit {
+      out = out + prefix + (code ? "`${text}`" : text) + "\n"
+      count = count + 1
+    }
+  }
+  return out
+}
+
+fn first_test_command(profile: dict) -> string {
+  const commands = profile?.testCommands ?? profile?.test_commands ?? {}
+  guard type_of(commands) == "dict" else {
+    return ""
+  }
+  for key in keys(commands).sorted() {
+    const command = to_string(commands[key] ?? "").trim()
+    if command {
+      return command
+    }
+  }
+  return ""
+}
+
+pub fn sanitize_context_digest_import_block(raw: string) -> string {
+  const trimmed = to_string(raw ?? "").trim()
+  guard trimmed else {
+    return ""
+  }
+  const raw_lines = trimmed.split("\n")
+  guard len(raw_lines) > 1 && to_string(raw_lines[0] ?? "").trim() == "import (" else {
+    return trimmed
+  }
+  let lines = ["import ("]
+  for raw_line in raw_lines[1:] {
+    let line = to_string(raw_line ?? "").trim()
+    if !line || line == ")" {
+      continue
+    }
+    if line.starts_with("import ") {
+      line = line.substring(7, len(line))
+    }
+    lines = lines + [line]
+  }
+  return join(lines + [")"], "\n")
+}
+
+fn directory_matches_file(directory: string, path: string) -> bool {
+  const normalized = regex_replace("^/+|/+$", "", directory.trim())
+  return !normalized || normalized == "." || path == normalized
+    || path.starts_with(normalized + "/")
+}
+
+fn scanner_language(directory: string, files: list) -> string {
+  let counts = {}
+  for file in files ?? [] {
+    const path = regex_replace("^/+|/+$", "", to_string(file?.path ?? "").trim())
+    if !directory_matches_file(directory, path) {
+      continue
+    }
+    const extension = to_string(file?.extension ?? file?.language ?? "").trim().replace(".", "")
+      .lower()
+    if extension {
+      counts[extension] = (counts[extension] ?? 0) + 1
+    }
+  }
+  let selected = ""
+  let selected_count = 0
+  for extension in keys(counts).sorted() {
+    const count = to_int(counts[extension]) ?? 0
+    if count > selected_count {
+      selected = extension
+      selected_count = count
+    }
+  }
+  return selected
+}
+
+fn verification_facts_section(metadata: dict, profile: dict, test_command: string) -> string {
+  const build_command = text_field(metadata, "codebase", "buildCommand")
+  const lint_command = text_field(metadata, "classification", "lintCommand")
+  const fast_check = to_string(profile?.fastCheck ?? profile?.fast_check ?? "").trim()
+  let facts = []
+  if build_command {
+    facts = facts + ["- Build: `${build_command}`"]
+  }
+  if fast_check {
+    facts = facts + ["- Fast check: `${fast_check}`"]
+  }
+  if test_command {
+    facts = facts + ["- Test: `${test_command}`"]
+  }
+  if lint_command {
+    facts = facts + ["- Lint: `${lint_command}`"]
+  }
+  return len(facts) > 0 ? "## Verification facts\n${join(facts, "\n")}\n\n" : ""
+}
+
+fn relevant_behavior_notes(metadata: dict, behavior_notes: dict) -> list {
+  let result = []
+  for dependency in list_field(metadata, "facts", "availableDependencies") {
+    for note in behavior_notes[to_string(dependency ?? "")] ?? [] {
+      result = result + [note]
+    }
+  }
+  return result
+}
+
+fn safe_directory_slug(directory: string) -> string {
+  const slug = regex_replace("^-+|-+$", "", directory.replace("/", "-"))
+  return slug ? slug : "root"
+}
+
+fn test_digest(harness: Harness, entry: dict, files: list, behavior_notes: dict) {
+  const directory = regex_replace("^/+|/+$", "", to_string(entry?.directory ?? "").trim())
+  const metadata = entry?.metadata ?? {}
+  const language = scanner_language(directory, files)
+  guard language else {
+    return nil
+  }
+  const profile = language_catalog_profile(harness, language)
+  const language_name = to_string(profile?.name ?? profile?.language ?? language)
+  const metadata_command = text_field(metadata, "test", "command")
+  const test_command = metadata_command ? metadata_command : first_test_command(profile)
+  let body = "# Create test file in ${directory ? directory : "."}/\n\n"
+    + "## Language: ${language_name}\n"
+  const framework = text_field(metadata, "test", "framework")
+  if framework {
+    body = body + "## Framework: ${framework}\n"
+  }
+  const scoping_hint =
+    to_string(profile?.testScopingHint ?? profile?.test_scoping_hint ?? "").trim()
+  if scoping_hint {
+    body = body + "## Test scoping\n${scoping_hint}\n"
+  }
+  body = body + "\n"
+  const test_imports = text_field(metadata, "facts", "testImports")
+  const source_imports = text_field(metadata, "facts", "sourceImports")
+  const imports = sanitize_context_digest_import_block(test_imports ? test_imports : source_imports)
+  const default_imports = profile?.defaultTestImports ?? profile?.default_test_imports ?? []
+  if imports {
+    body = body + "## Imports observed in local tests\n```${language}\n${imports}\n```\n\n"
+  } else if len(default_imports) > 0 {
+    body = body
+      + "## Imports (language defaults)\n```${language}\n${join(default_imports, "\n")}\n```\n\n"
+  }
+  const metadata_assertions = list_field(metadata, "test", "assertionAPI")
+  const assertions = len(metadata_assertions) > 0 ? metadata_assertions : profile?.assertionPatterns
+    ?? profile?.assertion_patterns
+    ?? []
+  if len(assertions) > 0 {
+    body = body + "## Assertion style\n" + limited_lines(assertions, 5, "- ", true) + "\n"
+  }
+  const helpers = list_field(metadata, "facts", "helperSignatures")
+  if len(helpers) > 0 {
+    body = body
+      + "## Helper functions already declared\n"
+      + limited_lines(helpers, 10, "- ", true)
+      + "\n"
+  }
+  const setup = text_field(metadata, "test", "setupFileContents")
+  if setup {
+    body = body + "## Fixture signatures from local setup files\n```${language}\n${setup}\n```\n\n"
+  }
+  const helper_imports = list_field(metadata, "test", "helperImports")
+  if len(helper_imports) > 0 {
+    body = body
+      + "## Helper imports already used locally\n"
+      + limited_lines(helper_imports, 10, "- ", true)
+      + "\n"
+  }
+  const fixtures = list_field(metadata, "test", "fixturePatterns")
+  if len(fixtures) > 0 {
+    body = body
+      + "## Fixture patterns already used locally\n"
+      + limited_lines(fixtures, 10, "- ", true)
+      + "\n"
+  }
+  const instantiations = list_field(metadata, "test", "instantiationExamples")
+  if len(instantiations) > 0 {
+    body = body
+      + "## How to create instances\n"
+      + limited_lines(instantiations, 5, "- ", true)
+      + "\n"
+  }
+  const namespace_warning = to_string(profile?.namespaceWarning ?? profile?.namespace_warning ?? "")
+    .trim()
+  if namespace_warning {
+    body = body + "## Namespace rules\n${namespace_warning}\n\n"
+  }
+  body = body + verification_facts_section(metadata, profile, test_command)
+  const notes = relevant_behavior_notes(metadata, behavior_notes)
+  if len(notes) > 0 {
+    body = body + "## Known gotchas\n" + limited_lines(notes, len(notes), "- ", false) + "\n"
+  }
+  const patterns = list_field(metadata, "codebase", "codePatterns")
+  if len(patterns) > 0 {
+    body = body
+      + "## Code patterns in this directory\n"
+      + limited_lines(patterns, 5, "- ", false)
+      + "\n"
+  }
+  const dependencies = list_field(metadata, "codebase", "dependencies")
+  if len(dependencies) > 0 {
+    body = body
+      + "## Key dependencies\n"
+      + limited_lines(dependencies, 10, "- ", false)
+      + "\n"
+  }
+  const file_pattern = text_field(metadata, "codebase", "fileCreationPattern")
+  if file_pattern {
+    body = body + "## File creation pattern\n${file_pattern}\n\n"
+  }
+  return {
+    id: "test-${safe_directory_slug(directory)}",
+    name: "Create test in ${directory ? directory : "."}",
+    language: language,
+    task_type: "tests",
+    directory: directory ? directory : nil,
+    body: body,
+    test_command: test_command ? test_command : nil,
+  }
+}
+
+fn source_digest(harness: Harness, entry: dict, files: list) {
+  const directory = regex_replace("^/+|/+$", "", to_string(entry?.directory ?? "").trim())
+  const metadata = entry?.metadata ?? {}
+  const language = scanner_language(directory, files)
+  guard language else {
+    return nil
+  }
+  const profile = language_catalog_profile(harness, language)
+  const language_name = to_string(profile?.name ?? profile?.language ?? language)
+  const purpose = path_blurb_purpose(harness.project, directory ? directory : ".")
+  let body = "# Working in ${directory ? directory : "."}/\n\n"
+    + "## Language: ${language_name}\n"
+  if purpose {
+    body = body + "## Purpose: ${purpose}\n"
+  }
+  body = body + "\n"
+  const patterns = list_field(metadata, "codebase", "codePatterns")
+  if len(patterns) > 0 {
+    body = body + "## Patterns observed in this directory\n"
+      + limited_lines(patterns, 5, "- ", false)
+      + "\n"
+  }
+  const anti_patterns = list_field(metadata, "codebase", "antiPatterns")
+  if len(anti_patterns) > 0 {
+    body = body
+      + "## Recorded anti-patterns\n"
+      + limited_lines(anti_patterns, 5, "- ", false)
+      + "\n"
+  }
+  const modules = list_field(metadata, "facts", "internalModulePaths")
+  if len(modules) > 0 {
+    body = body
+      + "## Internal module paths\n"
+      + limited_lines(modules, 10, "- ", true)
+      + "\n"
+  }
+  const file_pattern = text_field(metadata, "codebase", "fileCreationPattern")
+  if file_pattern {
+    body = body + "## File creation pattern\n${file_pattern}\n\n"
+  }
+  const metadata_command = text_field(metadata, "test", "command")
+  const test_command = metadata_command ? metadata_command : first_test_command(profile)
+  body = body + verification_facts_section(metadata, profile, test_command)
+  return {
+    id: "source-${safe_directory_slug(directory)}",
+    name: "Working in ${directory ? directory : "."}",
+    language: language,
+    task_type: "feature",
+    directory: directory ? directory : nil,
+    body: body,
+    test_command: nil,
+  }
+}
+
+fn source_digest_eligible(project: HarnessProject, directory: string, metadata: dict) -> bool {
+  if text_field(metadata, "enrichment", "lastStatus") == "failed" {
+    return false
+  }
+  return path_blurb_purpose(project, directory ? directory : ".")
+    || len(list_field(metadata, "codebase", "codePatterns"))
+      > 0
+    || len(list_field(metadata, "codebase", "antiPatterns")) > 0
+    || text_field(metadata, "codebase", "buildCommand")
+    || text_field(metadata, "codebase", "fileCreationPattern")
+}
+
+fn normalized_digest_body(digest: dict) -> string {
+  const body = to_string(digest?.body ?? "")
+  let lines = body.split("\n")
+  let normalized = join(lines[1:], "\n")
+  const directory = to_string(digest?.directory ?? "")
+  if directory {
+    normalized = normalized.replace(directory, "DIR")
+  }
+  return normalized.trim()
+}
+
+fn common_parent(directories: list) -> string {
+  guard len(directories) > 0 else {
+    return ""
+  }
+  const first_parts = to_string(directories[0] ?? "").split("/")
+  let common = []
+  let index = 0
+  for part in first_parts {
+    let shared = true
+    for directory in directories {
+      const parts = to_string(directory ?? "").split("/")
+      if index >= len(parts) || parts[index] != part {
+        shared = false
+      }
+    }
+    if !shared {
+      return join(common, "/")
+    }
+    common = common + [part]
+    index = index + 1
+  }
+  return join(common, "/")
+}
+
+fn promoted_body(body: string, directory: string) -> string {
+  let lines = body.split("\n")
+  guard len(lines) > 0 else {
+    return body
+  }
+  const header = to_string(lines[0] ?? "")
+  const marker = " in "
+  const parts = header.split(marker)
+  if len(parts) == 2 {
+    lines[0] = (parts[0] ?? "") + marker + (directory ? directory : ".") + "/"
+  }
+  return join(lines, "\n")
+}
+
+fn deduplicate_digests(digests: list) -> list {
+  let groups = {}
+  for digest in digests {
+    const key = to_string(digest?.language ?? "") + ":" + to_string(digest?.task_type ?? "")
+    groups[key] = (groups[key] ?? []) + [digest]
+  }
+  let result = []
+  for key in keys(groups).sorted() {
+    const group = groups[key] ?? []
+    let content_groups = {}
+    for digest in group {
+      const normalized = normalized_digest_body(digest)
+      const hash = sha256(normalized)
+      content_groups[hash] = (content_groups[hash] ?? []) + [digest]
+    }
+    for hash in keys(content_groups).sorted() {
+      const same = content_groups[hash] ?? []
+      if len(same) <= 1 {
+        result = result + same
+        continue
+      }
+      const directories = same.map({ digest -> digest?.directory ?? "" })
+      const parent = common_parent(directories)
+      const first = same[0]
+      result = result
+        + [
+          {
+            id: to_string(first?.task_type ?? "") + "-" + safe_directory_slug(parent),
+            name: first?.name,
+            language: first?.language,
+            task_type: first?.task_type,
+            directory: parent ? parent : nil,
+            body: promoted_body(to_string(first?.body ?? ""), parent),
+            test_command: first?.test_command,
+          },
+        ]
+    }
+  }
+  return result.sorted_by({ digest -> to_string(digest?.id ?? "") })
+}
+
+/** Build the full, deterministic digest projection from host-owned facts. */
+pub fn synthesize_context_digests(harness: Harness, input: dict) -> list {
+  const files = input?.files ?? []
+  const behavior_notes = input?.behavior_notes ?? {}
+  let drafts = []
+  for entry in input?.entries ?? [] {
+    const metadata = entry?.metadata ?? {}
+    if field(metadata, "classification", "isTestDirectory") {
+      const digest = test_digest(harness, entry, files, behavior_notes)
+      if digest {
+        drafts = drafts + [digest]
+      }
+    }
+    if source_digest_eligible(harness.project, to_string(entry?.directory ?? ""), metadata) {
+      const digest = source_digest(harness, entry, files)
+      if digest {
+        drafts = drafts + [digest]
+      }
+    }
+  }
+  return deduplicate_digests(drafts)
+}

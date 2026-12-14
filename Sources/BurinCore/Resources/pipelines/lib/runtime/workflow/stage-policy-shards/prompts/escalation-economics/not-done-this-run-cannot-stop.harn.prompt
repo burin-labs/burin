@@ -1,0 +1,2 @@
+The last successful edit is still unverified. {{ detail }}
+Run the verification command now and examine any failure. Fix failures caused by or required for the task. If a failure predates the task and is outside its scope, leave it unchanged and report the evidence and the checks that passed for the changed area. If its origin is uncertain, say so. Do not report the project check as passed.

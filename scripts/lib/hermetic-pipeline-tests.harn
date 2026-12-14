@@ -1,0 +1,118 @@
+const QUERY = """
+(call_expression
+  function: (property_access
+    object: (property_access object: (identifier) @root property: (_) @group)
+    property: (_) @method)
+  (argument_list . (_) @first)?)
+(comment) @comment
+"""
+
+pub type PipelineTestFile = {file: string, source: string}
+
+pub type LiveReachFinding = {
+  file: string,
+  line: int,
+  reach: "network" | "absolute-path",
+  detail: string,
+}
+
+pub type HermeticPipelineVerdict = {
+  errors: list<string>,
+  scanned: int,
+  marked_live: list<string>,
+  findings: list<LiveReachFinding>,
+}
+
+type Capture = {text: string, range: {start_row: int}}
+
+type Search = {
+  result: string,
+  had_errors: bool,
+  truncated: bool,
+  matches: list<{captures: dict<string, Capture>}>,
+}
+
+fn inspect(
+  ast: HarnessAst,
+  file: PipelineTestFile,
+) -> {marked: bool, findings: list<LiveReachFinding>} {
+  const result = schema_expect(
+    ast.search({source: file.source, language: "harn", query: QUERY}),
+    schema_of(Search),
+  )
+  require result.result == "ok" && !result.had_errors && !result.truncated,
+    "${file.file}: cannot judge incomplete Harn syntax"
+  let marked = false
+  let findings: list<LiveReachFinding> = []
+  for matched in result.matches {
+    const captures = matched.captures
+    const comment = captures["comment"]
+    if comment != nil {
+      marked = marked || regex_match(r"(?m)^\s*(?://|/\*|\*)?\s*@live\b", comment.text) != nil
+      continue
+    }
+    const root = captures["root"]
+    if root == nil || root.text != "harness" {
+      continue
+    }
+    const group = captures["group"]?.text ?? ""
+    const method = captures["method"]?.text ?? ""
+    const first = captures["first"]?.text ?? ""
+    const network = group == "net"
+    if !network
+      && (!["fs", "env", "process", "time"].contains(group)
+        || regex_match(r#"^(?:r#*)?"+(?:/|~/)"#, first) == nil) {
+      continue
+    }
+    findings.push(
+      {
+        file: file.file,
+        line: root.range.start_row + 1,
+        reach: network ? "network" : "absolute-path",
+        detail:
+          network ? "calls the network directly; use a scenario fixture instead" : "passes an absolute host path to harness.${group}.${method}; use a scenario root instead",
+      },
+    )
+  }
+  return {marked: marked, findings: findings}
+}
+
+/** Require an explicit, current registration for every live regression. */
+pub fn judge_hermetic_pipeline_tests(
+  ast: HarnessAst,
+  files: list<PipelineTestFile>,
+  declared_live: list<string>,
+) -> HermeticPipelineVerdict {
+  let errors: list<string> = []
+  let marked_live: list<string> = []
+  let findings: list<LiveReachFinding> = []
+  if len(files) == 0 {
+    errors.push("no pipeline-test files were read; this run measured nothing")
+  }
+  require len(declared_live.unique()) == len(declared_live), "duplicate live pipeline registrations"
+  for file in files {
+    const observed = inspect(ast, file)
+    if observed.marked {
+      marked_live.push(file.file)
+      if !declared_live.contains(file.file) {
+        errors.push("${file.file}: @live requires a registration with a reason")
+      }
+      if len(observed.findings) == 0 {
+        errors.push("${file.file}: @live reaches no live state; remove the stale marker")
+      }
+    } else {
+      findings += observed.findings
+      for finding in observed.findings {
+        errors.push(
+          "${finding.file}:${finding.line}: ${finding.detail}; register and mark @live if required",
+        )
+      }
+    }
+  }
+  for file in declared_live {
+    if !marked_live.contains(file) {
+      errors.push("${file}: registered live regression is missing or carries no @live marker")
+    }
+  }
+  return {errors: errors, scanned: len(files), marked_live: marked_live, findings: findings}
+}

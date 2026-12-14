@@ -1,0 +1,124 @@
+import { with_scenario } from "std/testing"
+import { ToolRegistry } from "std/tools"
+import { install_llm_mock_fixture_text } from "../../pipelines/lib/runtime/llm-mock-fixtures"
+import { run_dfs_research_queue } from "../../pipelines/lib/runtime/research"
+import { empty_runtime_input_mocks } from "./test_fixtures"
+
+fn read_fixture_text(fs: HarnessFs, path: string) -> string {
+  const loaded = try {
+    fs.read_text(path)
+  } catch {
+    ""
+  }
+  return loaded?.content ?? loaded ?? ""
+}
+
+fn stub_research_worker_tools() -> ToolRegistry {
+  let tools = tool_registry()
+  tools = tool_define(
+    tools,
+    "search",
+    "Search the repo",
+    {
+      handler: { args -> "search result for ${args?.query ?? ""}" },
+      parameters: {query: {type: "string", required: false}},
+      returns: {type: "string"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "look",
+    "Inspect a file",
+    {
+      handler: { args -> "look result for ${args?.file ?? args?.path ?? ""}" },
+      parameters: {
+        file: {type: "string", required: false},
+        path: {type: "string", required: false},
+        intent: {type: "string", required: false},
+      },
+      returns: {type: "string"},
+    },
+  )
+  return tools
+}
+
+pipeline test_research_queue_runs_depth_first_follow_up_before_sibling(
+  harness: Harness,
+  task: any,
+) {
+  // The research queue installs its own LLM mocks via
+  // `install_llm_mock_fixture_text`, so we only need a fresh LLM scope
+  // around the body. Host mocks cover runtime/project lookups the
+  // research pipeline performs during initialization.
+  const result = with_scenario(
+    harness,
+    {capabilities: empty_runtime_input_mocks(), llm: []},
+    { _ ->
+      const installed = install_llm_mock_fixture_text(
+        pick(harness, ["obs", "llm"]),
+        read_fixture_text(harness.fs, "fixtures/research-depth2-queue.jsonl"),
+      )
+      assert(installed == 8, "research queue fixture should load 8 mock rows; got ${installed}")
+      return run_dfs_research_queue(
+        harness,
+        "Explain how the API auth stack is wired.",
+        ["packages/server/src/routes/api.ts"],
+        {
+          research: {
+            max_depth: 2,
+            max_actions: 4,
+            max_root_actions: 2,
+            max_follow_ups: 2,
+            max_worker_iterations: 3,
+          },
+          worker_tools: stub_research_worker_tools(),
+        },
+      )
+    },
+  )
+  const trace = (result?.queue_trace ?? []).map({ item -> item?.id ?? "" })
+  assert(
+    trace == ["inspect_api", "inspect_rate_limit_helper", "inspect_auth"],
+    "DFS queue should run child follow-up before returning to the sibling root question; got ${trace}",
+  )
+  assert(len(result?.facts ?? []) == 3, "depth-2 fixture should accumulate 3 grounded facts")
+  assert(result?.facts[1]?.depth == 2, "second fact should come from the depth-2 follow-up")
+  assert(
+    (result?.final_response ?? "").contains("rateLimit"),
+    "final synthesis should include the grounded depth-2 finding",
+  )
+}
+
+pipeline test_research_queue_respects_depth_limit(harness: Harness, task: any) {
+  const result = with_scenario(
+    harness,
+    {capabilities: empty_runtime_input_mocks(), llm: []},
+    { _ ->
+      let _ = install_llm_mock_fixture_text(
+        pick(harness, ["obs", "llm"]),
+        read_fixture_text(harness.fs, "fixtures/research-depth2-queue.jsonl"),
+      )
+      return run_dfs_research_queue(
+        harness,
+        "Explain how the API auth stack is wired.",
+        ["packages/server/src/routes/api.ts"],
+        {
+          research: {
+            max_depth: 1,
+            max_actions: 4,
+            max_root_actions: 2,
+            max_follow_ups: 2,
+            max_worker_iterations: 3,
+          },
+          worker_tools: stub_research_worker_tools(),
+        },
+      )
+    },
+  )
+  const trace = (result?.queue_trace ?? []).map({ item -> item?.id ?? "" })
+  assert(
+    trace == ["inspect_api", "inspect_auth"],
+    "depth limit should suppress depth-2 follow-ups; got ${trace}",
+  )
+  assert(len(result?.facts ?? []) == 2, "depth-limited run should stop after the two root facts")
+}

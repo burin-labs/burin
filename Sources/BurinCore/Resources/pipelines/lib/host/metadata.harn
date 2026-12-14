@@ -1,0 +1,799 @@
+import { path_blurb_purpose } from "../context/path-blurbs"
+import { canonical_language_id } from "../lang/catalog"
+import { as_dict, as_list } from "../types/coerce"
+// lib/host/metadata.harn
+//
+// Harn-owned metadata wrappers plus Burin host surfaces for outline and skills.
+import { host_ast_symbols } from "./ast"
+pub import {
+  MetadataSnapshotStats,
+  MetadataValues,
+  host_metadata_cache_reset,
+  host_metadata_log_snapshot_stats,
+  host_metadata_root_aliases,
+  host_metadata_snapshot_stats,
+} from "./metadata-snapshot"
+import { host_metadata_snapshot_get } from "./metadata-snapshot"
+import { read_project_intake_status } from "./project-intake"
+import { host_file_exists, host_read_text } from "./workspace"
+
+/** Fixed inspection receipt normalized from the raw metadata host response. */
+pub struct MetadataInspectResult {
+  resolved: MetadataValues
+  origin_dir: string
+  inspected_dir: string
+  stale_tier1: bool
+  stale_tier2: bool
+  missing_structure_hash: bool
+  missing_content_hash: bool
+}
+
+/** Provenance and freshness facts for one metadata namespace. */
+pub struct MetadataNamespaceContract {
+  dir: string
+  namespace: string
+  fields: MetadataValues
+  origin_dir: string
+  inspected_dir: string
+  freshness: string
+  source: string
+  stale_tier1: bool
+  stale_tier2: bool
+}
+
+/** Flattened fixed metadata facts consumed by prompt and oracle assembly. */
+pub struct MetadataDirectoryContract {
+  dir: string
+  test: MetadataNamespaceContract
+  conventions: MetadataNamespaceContract
+  codebase: MetadataNamespaceContract
+  enrichment: MetadataNamespaceContract
+  facts: MetadataNamespaceContract
+  test_framework: string
+  test_command: string
+  test_function_template: string
+  test_file_template: string
+  module_under_test_import: string
+  mock_library: string
+  assertion_api: list<string>
+  instantiation_examples: list<string>
+  test_data_patterns: string
+  setup_function: string
+  test_runner_plugins: list<string>
+  setup_files: list<string>
+  helper_imports: list<string>
+  fixture_patterns: list<string>
+  setup_file_contents: string
+  import_conventions: list<string>
+  test_imports: string
+  source_imports: string
+  helper_signatures: list<string>
+  internal_module_paths: list<string>
+  available_dependencies: list<string>
+  purpose: string
+  code_patterns: list<string>
+  anti_patterns: list<string>
+  available_helpers: list<string>
+  build_command: string
+  file_creation_pattern: string
+  test_conventions: MetadataValues
+  source_conventions: MetadataValues
+  cross_file_conventions: MetadataValues
+}
+
+/** One stable outline symbol projected from the AST adapter. */
+pub struct FileOutlineSymbol {
+  name: string
+  kind: string
+  line: int
+  end_line: int
+  signature: string
+}
+
+/** Fixed context-digest artifact fields; producer-specific additions stay in `raw`. */
+pub struct ContextDigestArtifact {
+  id: string
+  file: string
+  path_scope: string
+  language: string
+  output_role: string
+  freshness: string
+  raw: MetadataValues
+}
+
+/** Durable context-digest manifest consumed by artifact selection. */
+pub struct ContextDigestManifest {
+  version: int
+  artifacts: list<ContextDigestArtifact>
+}
+
+/** One scored digest candidate, including why it was not eligible. */
+pub struct ContextDigestScore {
+  eligible: bool
+  reason: string
+  score: int
+  id: string
+  file: string
+  artifact: ContextDigestArtifact?
+}
+
+/** Deterministic selection result; unsuccessful outcomes carry a reason and no artifact. */
+pub struct ContextDigestSelection {
+  reason: string
+  artifact: ContextDigestArtifact?
+  score: int
+  candidates: list<string>
+}
+
+/** Public skill lookup result projected from a digest selection and body read. */
+pub struct ContextDigestSkill {
+  name: string
+  body: string
+  artifact: ContextDigestArtifact?
+  score: int
+  reason: string
+  candidates: list<string>
+}
+
+/** Fixed receipt for one preread-cache mutation. */
+pub struct CachedFileResult {
+  cached: bool
+}
+
+fn metadata_values_from_value(raw: unknown) -> MetadataValues {
+  return as_dict(raw)
+}
+
+fn metadata_string_list(raw: unknown) -> list<string>? {
+  guard type_of(raw) == "list" else {
+    return nil
+  }
+  let values: list<string> = []
+  for value in raw {
+    guard type_of(value) == "string" else {
+      return nil
+    }
+    values = values + [value]
+  }
+  return values
+}
+
+fn metadata_string(raw: unknown) -> string {
+  if type_of(raw) == "string" {
+    return raw
+  }
+  return ""
+}
+
+fn metadata_first_string(first: string, fallback: string) -> string {
+  if first {
+    return first
+  }
+  return fallback
+}
+
+fn metadata_bool(raw: unknown) -> bool {
+  return type_of(raw) == "bool" && raw
+}
+
+/** Get metadata for a directory, optionally filtered by namespace. */
+pub fn host_metadata_get(project: HarnessProject, dir: string, ns: string) -> MetadataValues? {
+  return host_metadata_snapshot_get(project, dir, ns)
+}
+
+/** Inspect resolved metadata plus origin and staleness details for a directory. */
+pub fn host_metadata_inspect(
+  obs: HarnessObs,
+  dir: string,
+  ns: string,
+  key: string? = nil,
+) -> MetadataInspectResult {
+  let args: dict = {dir: dir}
+  if ns {
+    args = args + {namespace: ns}
+  }
+  if key {
+    args = args + {key: key}
+  }
+  const result = try {
+    host_call("project.metadata_inspect", args)
+  }
+  const key_display = key ?? "nil"
+  if !is_ok(result) {
+    obs.log_info(
+      "METADATA_INSPECT: host_call failed dir=${dir} ns=${ns} key=${key_display} err=${unwrap_err(result)}",
+    )
+    return metadata_inspect_from_value({}, dir)
+  }
+  const value = unwrap(result)
+  if !value {
+    obs.log_info("METADATA_INSPECT: host_call returned nil dir=${dir} ns=${ns} key=${key_display}")
+    return metadata_inspect_from_value({}, dir)
+  }
+  return metadata_inspect_from_value(value, dir)
+}
+
+/** Return an explicit empty inspection receipt when no metadata directory was selected. */
+pub fn empty_metadata_inspect_result(inspected_dir: string = "") -> MetadataInspectResult {
+  return metadata_inspect_from_value({}, inspected_dir)
+}
+
+fn metadata_inspect_from_value(raw: unknown, fallback_dir: string) -> MetadataInspectResult {
+  const source = as_dict(raw)
+  return MetadataInspectResult {
+    resolved: metadata_values_from_value(source?.resolved ?? {}),
+    origin_dir: metadata_string(source?.origin_dir),
+    inspected_dir: metadata_first_string(metadata_string(source?.inspected_dir), fallback_dir),
+    stale_tier1: metadata_bool(source?.stale_tier1),
+    stale_tier2: metadata_bool(source?.stale_tier2),
+    missing_structure_hash: metadata_bool(source?.missing_structure_hash),
+    missing_content_hash: metadata_bool(source?.missing_content_hash),
+  }
+}
+
+fn metadata_contract_freshness(inspect: MetadataInspectResult) -> string {
+  if inspect.stale_tier2 {
+    return "stale-tier2"
+  }
+  if inspect.stale_tier1 {
+    return "stale-tier1"
+  }
+  if inspect.missing_structure_hash || inspect.missing_content_hash {
+    return "unknown"
+  }
+  return "fresh"
+}
+
+fn metadata_contract_source(inspect: MetadataInspectResult, fallback_dir: string) -> string {
+  const source_dir = if inspect.origin_dir {
+    inspect.origin_dir
+  } else {
+    inspect.inspected_dir || fallback_dir
+  }
+  return "project_metadata:${if source_dir { source_dir } else { "." }}"
+}
+
+/** Return a normalized contract for one metadata namespace. */
+pub fn host_metadata_namespace_contract(
+  obs: HarnessObs,
+  dir: string,
+  namespace: string,
+) -> MetadataNamespaceContract {
+  const inspect = host_metadata_inspect(obs, dir, namespace)
+  const fields = inspect.resolved
+  return MetadataNamespaceContract {
+    dir: dir,
+    namespace: namespace,
+    fields: fields,
+    origin_dir: inspect.origin_dir,
+    inspected_dir: inspect.inspected_dir,
+    freshness: metadata_contract_freshness(inspect),
+    source: metadata_contract_source(inspect, dir),
+    stale_tier1: inspect.stale_tier1,
+    stale_tier2: inspect.stale_tier2,
+  }
+}
+
+/** Return the shared flattened metadata contract consumers should use. */
+pub fn host_metadata_directory_contract(
+  harness: {obs: HarnessObs, project: HarnessProject},
+  dir: string,
+) -> MetadataDirectoryContract {
+  const obs = harness.obs
+  const test = host_metadata_namespace_contract(obs, dir, "test")
+  const conventions = host_metadata_namespace_contract(obs, dir, "conventions")
+  const codebase = host_metadata_namespace_contract(obs, dir, "codebase")
+  const enrichment = host_metadata_namespace_contract(obs, dir, "enrichment")
+  const facts = host_metadata_namespace_contract(obs, dir, "facts")
+  const cross_file = host_metadata_namespace_contract(obs, "", "facts")
+  const test_conventions = metadata_values_from_value(facts.fields["test_conventions"])
+  const source_conventions = metadata_values_from_value(facts.fields["source_conventions"])
+  const cross_file_conventions = metadata_values_from_value(
+    cross_file.fields["cross_file_conventions"],
+  )
+  return MetadataDirectoryContract {
+    dir: dir,
+    test: test,
+    conventions: conventions,
+    codebase: codebase,
+    enrichment: enrichment,
+    facts: facts,
+    test_framework: metadata_string(test.fields["framework"]),
+    test_command: metadata_string(test.fields["command"]),
+    test_function_template: metadata_string(test.fields["functionTemplate"]),
+    test_file_template: metadata_string(test.fields["testFileTemplate"]),
+    module_under_test_import: metadata_string(test.fields["moduleUnderTestImport"]),
+    mock_library: metadata_string(test.fields["mockLibrary"]),
+    assertion_api: metadata_string_list(test.fields["assertionAPI"]) ?? [],
+    instantiation_examples: metadata_string_list(test.fields["instantiationExamples"]) ?? [],
+    test_data_patterns: metadata_first_string(
+      metadata_string(test.fields["dataPatterns"]),
+      metadata_string(test.fields["testDataPatterns"]),
+    ),
+    setup_function: metadata_string(test.fields["setupFunction"]),
+    test_runner_plugins: metadata_string_list(test.fields["runnerPlugins"])
+      ?? metadata_string_list(test.fields["testRunnerPlugins"])
+      ?? [],
+    setup_files: metadata_string_list(test.fields["setupFiles"]) ?? [],
+    helper_imports: metadata_string_list(test.fields["helperImports"]) ?? [],
+    fixture_patterns: metadata_string_list(test.fields["fixturePatterns"]) ?? [],
+    setup_file_contents: metadata_string(test.fields["setupFileContents"]),
+    import_conventions: metadata_string_list(conventions.fields["importConventions"]) ?? [],
+    test_imports: metadata_string(facts.fields["testImports"]),
+    source_imports: metadata_string(facts.fields["sourceImports"]),
+    helper_signatures: metadata_string_list(facts.fields["helperSignatures"]) ?? [],
+    internal_module_paths: metadata_string_list(facts.fields["internalModulePaths"]) ?? [],
+    available_dependencies: metadata_string_list(facts.fields["availableDependencies"]) ?? [],
+    purpose: path_blurb_purpose(harness.project, dir),
+    code_patterns: metadata_string_list(codebase.fields["codePatterns"]) ?? [],
+    anti_patterns: metadata_string_list(codebase.fields["antiPatterns"]) ?? [],
+    available_helpers: metadata_string_list(codebase.fields["helpers"]) ?? [],
+    build_command: metadata_string(codebase.fields["buildCommand"]),
+    file_creation_pattern: metadata_string(codebase.fields["fileCreationPattern"]),
+    test_conventions: test_conventions,
+    source_conventions: source_conventions,
+    cross_file_conventions: cross_file_conventions,
+  }
+}
+
+/** Set metadata for a directory under a specific namespace. */
+pub fn host_metadata_set(
+  project: HarnessProject,
+  dir: string,
+  namespace: string,
+  value: MetadataValues,
+) -> nil {
+  const _ = try {
+    project.metadata_set({dir: dir, namespace: namespace, value: value})
+  }
+  for alias in host_metadata_root_aliases(dir) {
+    const _ = try {
+      project.metadata_set({dir: alias, namespace: namespace, value: value})
+    }
+  }
+  // A parent write can change the resolved view of every cached descendant.
+  // Invalidate the small turn snapshot as a unit instead of maintaining a
+  // second ancestry model beside the metadata owner.
+  host_metadata_cache_reset()
+  return nil
+}
+
+/** Persist metadata to disk. */
+pub fn host_metadata_save(project: HarnessProject) -> nil {
+  const _ = try {
+    project.metadata_save({})
+  }
+  return nil
+}
+
+/** Get the AST file outline for a file path. */
+pub fn host_get_file_outline(harness: Harness, path: string) -> list<FileOutlineSymbol> {
+  const symbols = host_ast_symbols(harness, path).symbols
+  let outline: list<FileOutlineSymbol> = []
+  for symbol in symbols {
+    outline = outline
+      + [
+        FileOutlineSymbol {
+          name: symbol.name,
+          kind: symbol.kind,
+          line: symbol.start_row + 1,
+          end_line: symbol.end_row + 1,
+          signature: symbol.signature,
+        },
+      ]
+  }
+  return outline
+}
+
+/** Cache a value in the session preread store for a path. */
+pub fn host_cache_file(path: string, value: string) -> CachedFileResult {
+  const result = try {
+    host_call("session.preread_put", {path: path, value: value})
+  }
+  if is_ok(result) {
+    return CachedFileResult {cached: true}
+  }
+  return CachedFileResult {cached: false}
+}
+
+/** Return false when generated context digests are known to lag metadata. */
+pub fn host_context_digests_are_usable() -> bool {
+  const read = read_project_intake_status()
+  if read.kind == "unavailable" {
+    return true
+  }
+  if read.kind == "malformed" {
+    return false
+  }
+  return read.value.stale_context_digest_count == 0
+}
+
+/**
+ * Find a matching context-digest file for a language and output role.
+ * Reads `.burin/context-digests/manifest.json` and scores artifacts by
+ * language, output role, path ancestry, task evidence, and freshness.
+ * Ambiguous matches return `{reason: "ambiguous_context_digest"}` with
+ * no body rather than injecting an arbitrary sibling digest.
+ */
+pub fn host_find_skill(
+  harness: Harness,
+  language: string,
+  output_role: string,
+  dir: string = "",
+  task_evidence: MetadataValues = {},
+) -> ContextDigestSkill {
+  guard host_context_digests_are_usable() else {
+    return context_digest_skill_result("stale_context_digests")
+  }
+  // Project-root-anchored existence check: raw `harness.fs.exists` resolves the
+  // relative `.burin/context-digests` path against the VM cwd, which is NOT the
+  // project root on the headless eval surface, so the digest directory would
+  // read "missing" and suppress skill selection against the real project.
+  guard host_file_exists(harness, ".burin/context-digests") else {
+    return context_digest_skill_result("missing_context_digest_directory")
+  }
+  const manifest = host_context_digest_manifest(harness)
+  guard manifest else {
+    return context_digest_skill_result("missing_context_digest_manifest")
+  }
+  const selection = select_context_digest_artifact(
+    harness,
+    manifest,
+    language,
+    output_role,
+    dir,
+    task_evidence,
+  )
+  const artifact = selection.artifact
+  guard artifact else {
+    return context_digest_skill_result(selection.reason, selection.candidates)
+  }
+  const selected = context_digest_artifact_file(artifact)
+  const path = ".burin/context-digests/${selected}"
+  const body = host_read_text(harness, path)
+  guard body else {
+    return context_digest_skill_result("missing_context_digest_body", [], artifact)
+  }
+  return ContextDigestSkill {
+    name: context_digest_artifact_id(artifact),
+    body: body,
+    artifact: artifact,
+    score: selection.score,
+    reason: "selected",
+    candidates: selection.candidates,
+  }
+}
+
+fn context_digest_skill_result(
+  reason: string,
+  candidates: list<string> = [],
+  artifact: ContextDigestArtifact? = nil,
+) -> ContextDigestSkill {
+  return ContextDigestSkill {
+    name: "",
+    body: "",
+    artifact: artifact,
+    score: 0,
+    reason: reason,
+    candidates: candidates,
+  }
+}
+
+/** Load the generated context-digest manifest from the project workspace. */
+pub fn host_context_digest_manifest(harness: Harness) -> ContextDigestManifest? {
+  const raw = host_read_text(harness, ".burin/context-digests/manifest.json")
+  guard raw else {
+    return nil
+  }
+  const parsed = try {
+    json_parse(raw)
+  } catch {
+    nil
+  }
+  return context_digest_manifest_from_value(parsed)
+}
+
+/** Normalize the JSON artifact once; malformed manifests are unavailable, not partial data. */
+pub fn context_digest_manifest_from_value(raw: unknown) -> ContextDigestManifest? {
+  const source = as_dict(raw)
+  guard len(keys(source)) > 0 else {
+    return nil
+  }
+  let artifacts: list<ContextDigestArtifact> = []
+  for raw_artifact in as_list(source?.artifacts ?? []) {
+    const artifact = context_digest_artifact_from_value(raw_artifact)
+    if artifact {
+      artifacts = artifacts + [artifact]
+    }
+  }
+  return ContextDigestManifest {version: to_int(source?.version) ?? 0, artifacts: artifacts}
+}
+
+fn context_digest_artifact_from_value(raw: unknown) -> ContextDigestArtifact? {
+  const source = as_dict(raw)
+  guard len(keys(source)) > 0 else {
+    return nil
+  }
+  const file = metadata_first_string(
+    metadata_first_string(metadata_string(source?.file), metadata_string(source?.filename)),
+    basename(metadata_string(source?.path)),
+  )
+  guard file else {
+    return nil
+  }
+  const id = metadata_first_string(metadata_string(source?.id), file.replace(".md", ""))
+  return ContextDigestArtifact {
+    id: id,
+    file: file,
+    path_scope: metadata_first_string(
+      metadata_first_string(
+        metadata_string(source?.pathScope),
+        metadata_string(source?.path_scope),
+      ),
+      metadata_string(source?.directory),
+    ),
+    language: metadata_string(source?.language),
+    output_role: metadata_first_string(
+      metadata_string(source?.outputRole),
+      metadata_string(source?.output_role),
+    ),
+    freshness: metadata_string(source?.freshness),
+    raw: source,
+  }
+}
+
+/**
+ * Select one manifest artifact by language, output role, path scope, and task evidence.
+ * Ties intentionally return an ambiguity reason instead of arbitrary content.
+ */
+pub fn select_context_digest_artifact(
+  harness: Harness,
+  manifest: ContextDigestManifest,
+  language: string,
+  output_role: string,
+  dir: string = "",
+  task_evidence: MetadataValues = {},
+) -> ContextDigestSelection {
+  if manifest.version != 2 {
+    return ContextDigestSelection {
+      reason: "unsupported_context_digest_manifest",
+      artifact: nil,
+      score: 0,
+      candidates: [],
+    }
+  }
+  const artifacts = manifest.artifacts
+  guard len(artifacts) > 0 else {
+    return ContextDigestSelection {
+      reason: "missing_context_digest_artifacts",
+      artifact: nil,
+      score: 0,
+      candidates: [],
+    }
+  }
+  let scored: list<ContextDigestScore> = []
+  for artifact in artifacts {
+    const score = context_digest_score_artifact(
+      harness,
+      artifact,
+      language,
+      output_role,
+      dir,
+      task_evidence,
+    )
+    if score.eligible {
+      scored = scored + [score]
+    }
+  }
+  guard len(scored) > 0 else {
+    return ContextDigestSelection {
+      reason: "no_matching_context_digest",
+      artifact: nil,
+      score: 0,
+      candidates: [],
+    }
+  }
+  let best = scored[0]
+  let ties: list<ContextDigestScore> = []
+  for item in scored {
+    if item.score > best.score {
+      best = item
+      ties = [item]
+    } else if item.score == best.score {
+      ties = ties + [item]
+    }
+  }
+  if len(ties) > 1 {
+    let candidates: list<string> = []
+    for item in ties {
+      candidates = candidates + [metadata_first_string(item.id, item.file)]
+    }
+    return ContextDigestSelection {
+      reason: "ambiguous_context_digest",
+      artifact: nil,
+      score: 0,
+      candidates: candidates,
+    }
+  }
+  return ContextDigestSelection {
+    reason: "selected",
+    artifact: best.artifact,
+    score: best.score,
+    candidates: [metadata_first_string(best.id, best.file)],
+  }
+}
+
+fn context_digest_score_artifact(
+  harness: Harness,
+  artifact: ContextDigestArtifact,
+  language: string,
+  output_role: string,
+  dir: string,
+  task_evidence: MetadataValues,
+) -> ContextDigestScore {
+  const file = context_digest_artifact_file(artifact)
+  guard file.ends_with(".md") else {
+    return context_digest_ineligible("missing_file")
+  }
+  const requested_language = context_digest_language(harness, language)
+  const artifact_language = context_digest_language(harness, artifact.language)
+  if requested_language && !artifact_language {
+    return context_digest_ineligible("missing_language")
+  }
+  if requested_language && artifact_language && requested_language != artifact_language {
+    return context_digest_ineligible("language_mismatch")
+  }
+  const requested_role = context_digest_output_role(output_role)
+  const artifact_role = context_digest_output_role(artifact.output_role)
+  let score: int = 0
+  if requested_role == "mixed" {
+    const role_score = if artifact_role == "mixed" {
+      80
+    } else {
+      35
+    }
+    score = score + role_score
+  } else if artifact_role == requested_role {
+    score = score + 80
+  } else if artifact_role == "mixed" {
+    score = score + 20
+  } else {
+    return context_digest_ineligible("role_mismatch")
+  }
+  if requested_language && artifact_language == requested_language {
+    score = score + 60
+  }
+  const path_score = context_digest_path_score(artifact.path_scope, dir)
+  if dir && path_score < 0 {
+    return context_digest_ineligible("path_scope_mismatch")
+  }
+  score = score + max(path_score, 0)
+  const freshness = artifact.freshness.trim().lower()
+  if freshness != "fresh" && freshness != "ready" {
+    return context_digest_ineligible("stale_artifact")
+  }
+  score = score + 20
+  score = score
+    + context_digest_task_evidence_score(artifact.path_scope, task_evidence)
+  return ContextDigestScore {
+    eligible: true,
+    reason: "eligible",
+    score: score,
+    id: context_digest_artifact_id(artifact),
+    file: file,
+    artifact: artifact,
+  }
+}
+
+fn context_digest_ineligible(reason: string) -> ContextDigestScore {
+  return ContextDigestScore {
+    eligible: false,
+    reason: reason,
+    score: 0,
+    id: "",
+    file: "",
+    artifact: nil,
+  }
+}
+
+fn context_digest_artifact_file(artifact: ContextDigestArtifact) -> string {
+  return artifact.file
+}
+
+fn context_digest_artifact_id(artifact: ContextDigestArtifact) -> string {
+  const id = artifact.id
+  if id {
+    return id
+  }
+  return context_digest_artifact_file(artifact).replace(".md", "")
+}
+
+fn context_digest_language(harness: Harness, raw: string) -> string {
+  let normalized = (raw ?? "").trim().lower()
+  if normalized.starts_with(".") {
+    normalized = normalized[1:len(normalized)]
+  }
+  // The catalog owns extension/alias → canonical-id resolution (py→python,
+  // tsx→typescript, golang→go, …). Fall back to the normalized token for
+  // languages the catalog does not describe.
+  const id = canonical_language_id(harness, normalized)
+  return id ? id : normalized
+}
+
+fn context_digest_output_role(raw: string) -> string {
+  const normalized = (raw ?? "").trim().lower()
+  if normalized == "test" || normalized == "tests" {
+    return "test"
+  }
+  if normalized == "mixed" {
+    return "mixed"
+  }
+  return "source"
+}
+
+fn context_digest_path_score(scope: string, requested_dir: string) -> int {
+  const artifact_scope = context_digest_dir(scope)
+  const dir = context_digest_dir(requested_dir)
+  if !requested_dir {
+    return if artifact_scope == "" {
+      10
+    } else {
+      0
+    }
+  }
+  if artifact_scope == dir {
+    return 120
+  }
+  if artifact_scope == "" {
+    return 20
+  }
+  if dir.starts_with("${artifact_scope}/") {
+    return 70 + len(split(artifact_scope, "/"))
+  }
+  return -1
+}
+
+fn context_digest_task_evidence_score(scope: string, task_evidence: MetadataValues) -> int {
+  guard task_evidence else {
+    return 0
+  }
+  const artifact_scope = context_digest_dir(scope)
+  let score: int = 0
+  const target_path = metadata_string(task_evidence["target_path"])
+  if target_path {
+    score = max(score, context_digest_evidence_path_score(artifact_scope, dirname(target_path)))
+  }
+  for path in as_list(task_evidence["target_paths"]) {
+    score = max(
+      score,
+      context_digest_evidence_path_score(artifact_scope, dirname(metadata_string(path))),
+    )
+  }
+  const raw_dirs = task_evidence["dirs"] ?? task_evidence["candidate_dirs"]
+  for dir in as_list(raw_dirs) {
+    score = max(score, context_digest_evidence_path_score(artifact_scope, metadata_string(dir)))
+  }
+  return score
+}
+
+fn context_digest_evidence_path_score(scope: string, raw_dir: string) -> int {
+  const dir = context_digest_dir(raw_dir)
+  if scope == dir {
+    return 30
+  }
+  if scope == "" || dir.starts_with("${scope}/") {
+    return 10
+  }
+  return 0
+}
+
+fn context_digest_dir(raw: string) -> string {
+  let normalized = (raw ?? "").trim().replace("\\", "/")
+  while normalized.ends_with("/") && len(normalized) > 1 {
+    normalized = normalized[0:len(normalized) - 1]
+  }
+  if normalized == "." || normalized == "/" {
+    return ""
+  }
+  return normalized
+}

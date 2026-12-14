@@ -1,0 +1,98 @@
+import { compiler_diagnostic_signature_matches } from "../grounding/compiler-diagnostic-signatures"
+import { failure_marker_identity_lines } from "../host/output"
+
+pub type CompilerDiagnosticClass = "none" | "parse_structural" | "other"
+
+/** Normalize line-index prefixes from model-facing output (`L42:` / `L42 ERROR:`). */
+pub fn compiler_diagnostic_strip_scan_line_prefix(line: string) -> string {
+  const trimmed = to_string(line ?? "").trim()
+  const colon_stripped = regex_replace(r"^L\d+:\s*", "", trimmed).trim()
+  return regex_replace(r"(?i)^L\d+\s+", "", colon_stripped).trim()
+}
+
+/** Conservative polyglot compile/build diagnostic line predicate. */
+pub fn compiler_diagnostic_line_is_match(harness: Harness, line: string) -> bool {
+  const normalized = compiler_diagnostic_strip_scan_line_prefix(line)
+  if compiler_diagnostic_signature_matches(harness, normalized, "compiler_exclusion") {
+    return false
+  }
+  return compiler_diagnostic_signature_matches(harness, normalized, "compiler")
+}
+
+/**
+ * Distinct compiler/build diagnostic identities from a body.
+ *
+ * This is the shared machine-input classifier for live no-progress policy and
+ * eval telemetry. It starts with Harn's canonical failure-marker identities so
+ * existing build-marker behavior stays aligned, then adds compiler-only shapes
+ * that are common in edit diagnostics and external toolchains.
+ */
+pub fn compiler_diagnostic_lines(harness: Harness, text: string) -> list {
+  const raw = text.trim()
+  guard raw else {
+    return []
+  }
+  let seen: list = []
+  for marker in failure_marker_identity_lines(raw) {
+    if !compiler_diagnostic_line_is_match(harness, marker) {
+      continue
+    }
+    const normalized = regex_replace(
+      r"\s+",
+      " ",
+      compiler_diagnostic_strip_scan_line_prefix(marker),
+    )
+      .trim()
+    if normalized && !seen.contains(normalized) {
+      seen = seen + [normalized]
+    }
+  }
+  for raw_line in raw.split("\n") {
+    if !compiler_diagnostic_line_is_match(harness, raw_line) {
+      continue
+    }
+    const normalized = regex_replace(
+      r"\s+",
+      " ",
+      compiler_diagnostic_strip_scan_line_prefix(raw_line),
+    )
+      .trim()
+    if normalized && !seen.contains(normalized) {
+      seen = seen + [normalized]
+    }
+  }
+  return seen
+}
+
+/**
+ * Coarse compiler-diagnostic family used by harness recovery policy.
+ *
+ * This intentionally classifies GENERIC parse/structure shapes, not language
+ * names, using compiler-owned structural wording that appears across toolchains.
+ */
+pub fn compiler_diagnostic_class(harness: Harness, line: string) -> CompilerDiagnosticClass {
+  const normalized = compiler_diagnostic_strip_scan_line_prefix(line)
+  guard compiler_diagnostic_line_is_match(harness, normalized) else {
+    return "none"
+  }
+  for pattern in [
+    r"(?i)\bsyntax error\b",
+    r"(?i)\b(parse error|parser error)\b",
+    r"(?i)\b(expected|unexpected|missing|extraneous|unclosed|mismatched)\b",
+    r"(?i)\b(declaration or statement expected|non-declaration statement outside function body)\b",
+    r"(?i)\b(redefinition|redeclaration|already defined|duplicate (definition|declaration|symbol|function|method))\b",
+  ] {
+    if regex_match(pattern, normalized) != nil {
+      return "parse_structural"
+    }
+  }
+  return "other"
+}
+
+pub fn compiler_diagnostic_is_parse_structural(harness: Harness, line: string) -> bool {
+  return compiler_diagnostic_class(harness, line) == "parse_structural"
+}
+
+pub fn compiler_diagnostic_count(harness: Harness, text: string) -> int {
+  return len(compiler_diagnostic_lines(harness, text))
+}

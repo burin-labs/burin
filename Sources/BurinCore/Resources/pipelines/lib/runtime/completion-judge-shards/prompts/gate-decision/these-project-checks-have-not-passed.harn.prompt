@@ -1,0 +1,2 @@
+{{# // tool-name-lint: ignore-next-line — `verify` is the genuine verify-tool token; prompt templates cannot call tool_ref #}}
+Not done yet: this repository checks a change with more than one command, and these have not passed since your last edit: {{ missing }}. Run each of them now, or call `verify`, which runs them all. If one cannot run on this host, say plainly in your final answer which one and why.

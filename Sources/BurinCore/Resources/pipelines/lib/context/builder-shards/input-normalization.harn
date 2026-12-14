@@ -1,0 +1,135 @@
+import { host_pipeline_input } from "../../host/runtime"
+import { host_scope_test_command } from "../../host/testing"
+import {
+  command_is_scoped_to_target,
+  profile_for_test_path,
+  resolve_test_command,
+  test_command_language_mismatch,
+} from "../../runtime/test-command"
+import { declared_verify_command_input_value } from "../../runtime/verify-command"
+import { evidence_verification_command } from "../primitives/mod"
+import { enrichment_verification_command } from "../primitives/verification-command"
+
+/**
+ * lib/context/builder/input-normalization.harn
+ *
+ * Verification-command resolution and other small input-normalization helpers
+ * shared across builder shards.
+ * Normalize a verification command by stripping JSON and count flags.
+ */
+pub fn builder_normalize_verification_command(command: string) -> string {
+  guard command else {
+    return ""
+  }
+  return command
+    |> { c -> c.replace(" -json", "") }
+    |> { c -> c.replace(" -count=1", "") }
+    |> { c -> c.replace(" -count 1", "") }
+}
+
+/**
+ * Whether `command` exercises at least one of `paths`.
+ *
+ * With no target paths there is nothing to be scoped to, so the answer is
+ * true: the project command is the right answer to "verify this project" and
+ * calling it unscoped would be noise.
+ */
+pub fn builder_verification_command_covers_paths(command: string, paths: list) -> bool {
+  guard command else {
+    return false
+  }
+  guard (paths.count ?? 0) > 0 else {
+    return true
+  }
+  for target_path in paths {
+    if command_is_scoped_to_target(command, to_string(target_path ?? "")) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Why the resolved command is not scoped to `paths`, or "" when there is
+ * nothing to say. A runner from another language cannot take this language's
+ * file filter (#7865), and a reader who is not told that reads a broad suite's
+ * result as evidence about the change.
+ */
+pub fn builder_verification_scope_reason(harness: Harness, command: string, paths: list) -> string {
+  guard command else {
+    return ""
+  }
+  for target_path in paths ?? [] {
+    const normalized = to_string(target_path ?? "")
+    guard normalized else {
+      continue
+    }
+    const reason = test_command_language_mismatch(
+      command,
+      normalized,
+      profile_for_test_path(harness, normalized),
+    )
+    if reason {
+      return reason
+    }
+  }
+  return ""
+}
+
+/** Resolve a scoped verification command from a list of target paths. */
+pub fn builder_context_verification_command(harness: Harness, paths: list) -> string {
+  if (paths.count ?? 0) > 0 {
+    for target_path in paths {
+      const scoped = try {
+        builder_normalize_verification_command(resolve_test_command(harness, "", target_path ?? ""))
+      } catch {
+        builder_normalize_verification_command(
+          host_scope_test_command(harness, "", target_path ?? "") ?? "",
+        )
+      }
+      if scoped {
+        return scoped
+      }
+    }
+  }
+  return try {
+    builder_normalize_verification_command(resolve_test_command(harness, ""))
+  } catch {
+    builder_normalize_verification_command(host_scope_test_command(harness, "") ?? "")
+  }
+}
+
+/** Read the closest enrichment-derived verification command for the given target paths. */
+pub fn builder_enrichment_verification_command(project: HarnessProject, paths: list) -> string {
+  return builder_normalize_verification_command(enrichment_verification_command(project, paths))
+}
+
+/** Pick the best verification command from enrichment, scoped resolution, or evidence fallback. */
+pub fn builder_preferred_verification_command(
+  harness: Harness,
+  paths: list,
+  evidence: list,
+) -> string {
+  const enriched = builder_enrichment_verification_command(harness.project, paths)
+  if enriched {
+    return enriched
+  }
+  const pipeline_input = host_pipeline_input(harness.env) ?? {}
+  const configured = builder_normalize_verification_command(
+    declared_verify_command_input_value(pipeline_input),
+  )
+  if configured {
+    return configured
+  }
+  const evidenced = builder_normalize_verification_command(
+    evidence_verification_command(harness.clock, evidence),
+  )
+  if evidenced {
+    return evidenced
+  }
+  const scoped = builder_context_verification_command(harness, paths)
+  if scoped {
+    return scoped
+  }
+  return ""
+}

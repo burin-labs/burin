@@ -1,0 +1,210 @@
+// Tests for oneshot/notification-summary.harn — the optional LLM-summarized
+// notification headline shared by the TUI and IDE hosts.
+//
+// Covers the pure route resolver (concrete alias wins, auto degrades to nil
+// when nothing resolves, local-then-cloud preference), the envelope shaper,
+// the prompt builder, and the end-to-end schema-shaping of the structured
+// call under a mocked LLM. The live probes (llm_healthcheck / credentials)
+// are NOT exercised here — resolution is injectable via a facts dict, so the
+// graceful-degradation contract is tested hermetically.
+import { llm_text, with_llm_script } from "std/testing"
+import {
+  resolve_auto_model_route,
+  served_ollama_model,
+} from "../../pipelines/lib/runtime/auto-model-ladder"
+import {
+  build_notification_summary,
+  build_summary_prompt,
+  shape_summary_envelope,
+} from "../../pipelines/oneshot/notification-summary"
+
+pipeline test_resolve_route_prefers_concrete_alias(task: any) {
+  const route = resolve_auto_model_route(
+    "sonnet",
+    {local: {healthy: true, model: "gemma"}, cloud: []},
+  )
+  assert(route != nil, "a concrete alias must resolve")
+  assert(route.model == "sonnet", "concrete alias wins outright; got ${route.model}")
+  assert(route.provider == nil, "concrete alias leaves provider to Harn alias resolution")
+}
+
+pipeline test_resolve_route_auto_returns_nil_when_nothing_resolves(task: any) {
+  const route = resolve_auto_model_route("auto", {local: {healthy: false}, cloud: []})
+  assert(route == nil, "auto with no local + no cloud must return nil so the host falls back")
+  const blank = resolve_auto_model_route("", {local: {healthy: false}, cloud: []})
+  assert(blank == nil, "empty model is treated like auto and also degrades to nil")
+}
+
+pipeline test_resolve_route_prefers_local_then_cloud() {
+  const local_facts = {
+    local: {healthy: true, model: "gemma-4-e4b-it"},
+    cloud: [{provider: "openrouter", model: "cheap"}],
+  }
+  const local = resolve_auto_model_route("auto", local_facts)
+  assert(local?.provider == "local", "a reachable local endpoint wins in auto mode")
+  assert(local?.model == "gemma-4-e4b-it", "local model carries through; got ${local?.model}")
+  assert(local?.is_local == true, "the chosen route identifies a local model for budget policy")
+  const ollama = resolve_auto_model_route(
+    "auto",
+    {local: {healthy: true, provider: "ollama", model: "devstral-small-2:24b"}, cloud: []},
+  )
+  assert(
+    ollama?.provider == "ollama" && ollama?.model == "devstral-small-2:24b"
+      && ollama?.is_local == true,
+    "a healthy catalog Ollama route stays local even without LOCAL_LLM_BASE_URL",
+  )
+  const cloud_facts = {
+    local: {healthy: false},
+    cloud: [{provider: "openrouter", model: "cheap"}, {provider: "anthropic", model: "haiku"}],
+  }
+  const cloud = resolve_auto_model_route("auto", cloud_facts)
+  assert(
+    cloud?.provider == "openrouter",
+    "first credentialed cloud route wins; got ${cloud?.provider}",
+  )
+  assert(cloud?.model == "cheap", "cloud model carries through; got ${cloud?.model}")
+  assert(!(cloud?.is_local ?? false), "a cloud route cannot bypass the caption spend cap")
+}
+
+pipeline test_ollama_route_uses_only_a_served_model() {
+  const missing_default = {
+    valid: false,
+    status: "model_missing",
+    available_models: ["devstral-small-2:24b"],
+  }
+  assert(
+    served_ollama_model("llama3.2", false, missing_default) == "devstral-small-2:24b",
+    "a sole installed model can replace an unserved catalog default",
+  )
+  assert(
+    served_ollama_model("llama3.2", true, missing_default) == nil,
+    "an explicit missing model must not silently choose another model",
+  )
+  assert(
+    served_ollama_model("llama3.2", false, missing_default + {available_models: ["a", "b"]}) == nil,
+    "multiple installed models need an explicit choice when the default is missing",
+  )
+  assert(
+    served_ollama_model("llama3.2", false, {valid: true}) == "llama3.2",
+    "a served catalog default keeps its own model identity",
+  )
+}
+
+pipeline test_shape_summary_envelope_ok_and_urgency(task: any) {
+  const ok = shape_summary_envelope(
+    {headline: "  Fix the failing auth test  ", urgency: "ATTENTION"},
+  )
+  assert(ok?.ok, "a non-empty headline yields ok:true")
+  assert(ok?.headline == "Fix the failing auth test", "headline is trimmed; got ${ok?.headline}")
+  assert(ok?.urgency == "attention", "urgency is normalized to the enum; got ${ok?.urgency}")
+  const defaulted = shape_summary_envelope({headline: "Ready for review"})
+  assert(defaulted?.urgency == "normal", "missing/unknown urgency defaults to normal")
+  const empty = shape_summary_envelope({headline: "   "})
+  assert(!(empty?.ok ?? true), "a blank headline degrades to ok:false")
+}
+
+pipeline test_build_summary_prompt_includes_context(task: any) {
+  const prompt = build_summary_prompt(
+    {
+      event: "needs_input",
+      project: "burin-code",
+      session_title: "rate-limit middleware",
+      pending_question: "Should the limiter be per-user or global?",
+    },
+  )
+  assert(prompt.contains("needs_input"), "prompt names the event")
+  assert(prompt.contains("burin-code"), "prompt names the project")
+  assert(prompt.contains("rate-limit middleware"), "prompt names the session")
+  assert(prompt.contains("Pending question"), "needs_input labels the detail as a pending question")
+  assert(prompt.contains("per-user or global"), "prompt carries the pending question text")
+}
+
+pipeline test_build_notification_summary_shapes_mocked_call(harness: Harness, task: any) {
+  with_llm_script(
+    harness.llm,
+    [
+      llm_text(
+        "{\"headline\": \"Auth refactor needs a scope decision\", \"urgency\": \"attention\"}",
+      ),
+    ],
+    { _ ->
+      const result = build_notification_summary(
+        harness,
+        {
+          event: "needs_input",
+          project: "burin-code",
+          session_title: "auth refactor",
+          pending_question: "Widen the token scope?",
+          model: "mock-model",
+        },
+      )
+      assert(
+        result?.ok,
+        "a mocked structured response yields ok:true; got ${result?.error ?? "<none>"}",
+      )
+      assert(
+        result?.headline == "Auth refactor needs a scope decision",
+        "headline comes straight from the model; got ${result?.headline}",
+      )
+      assert(result?.urgency == "attention", "urgency carries through; got ${result?.urgency}")
+    },
+  )
+}
+
+pipeline test_build_notification_summary_degrades_on_provider_failure(harness: Harness, task: any) {
+  // A concrete alias resolves a route (no ambient probing), but the mocked
+  // provider returns non-JSON, so the structured call fails and the summary
+  // degrades to ok:false — the graceful-degradation contract the hosts rely on.
+  with_llm_script(
+    harness.llm,
+    [llm_text("not json at all")],
+    { _ ->
+      const result = build_notification_summary(
+        harness,
+        {event: "turn_complete", project: "p", session_title: "t", model: "mock-model"},
+      )
+      assert(!(result?.ok ?? true), "a failed structured response degrades to ok:false")
+    },
+  )
+}
+
+/**
+ * bc#9419. A person keyed only for the session's own provider, which the fixed
+ * cloud list does not name, still gets a route. Falsifier: drop the session
+ * rung and this resolves to nil.
+ */
+pipeline test_resolve_route_prefers_the_sessions_credentialed_route(task: any) {
+  const keyed_only_for_session = {
+    session: {
+      provider: "fireworks",
+      model: "accounts/fireworks/models/gpt-oss-120b",
+      available: true,
+    },
+    local: {healthy: false},
+    cloud: [{provider: "openrouter", model: "cheap"}],
+  }
+  const route = resolve_auto_model_route("auto", keyed_only_for_session)
+  assert(route?.provider == "fireworks", "the session route leads the cloud rungs")
+  assert(route?.model == "accounts/fireworks/models/gpt-oss-120b", "with its own model")
+  const with_local = resolve_auto_model_route(
+    "auto",
+    keyed_only_for_session + {local: {healthy: true, model: "gemma"}},
+  )
+  assert(with_local?.provider == "local", "a healthy on-device model still comes first")
+  const alone = resolve_auto_model_route(
+    "auto",
+    {session: keyed_only_for_session.session, local: {healthy: false}, cloud: []},
+  )
+  assert(alone?.provider == "fireworks", "a Fireworks-only session still gets a route")
+  const unkeyed = resolve_auto_model_route(
+    "auto",
+    {
+      session: {provider: "fireworks", model: "m", available: false},
+      local: {healthy: false},
+      cloud: [{provider: "openrouter", model: "cheap"}],
+    },
+  )
+  assert(unkeyed?.provider == "openrouter", "an unkeyed session route falls back to the ladder")
+  const pinned = resolve_auto_model_route("some-alias", keyed_only_for_session)
+  assert(pinned?.model == "some-alias", "a pinned title model still wins")
+}

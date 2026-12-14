@@ -1,0 +1,99 @@
+type ScoopManifest = {
+  version: string,
+  url: string,
+  hash: string,
+  depends: string,
+  license: {identifier: string, url: string},
+  bin: list<list<string>>,
+  shortcuts: list<list<string>>,
+  checkver: {github: string},
+  autoupdate: {url: string, hash: {jsonpath: string}},
+  installer: {script: list<string>},
+}
+
+pipeline test_scoop_cli_preserves_the_install_contract_and_refuses_invalid_releases(
+  harness: Harness,
+) {
+  const source = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const root = harness.fs.mkdtemp_in_workspace("scoop-manifest-")
+  defer {
+    harness.fs.delete(root)
+  }
+  const workspace = path_join(root, "checkout")
+  harness.fs.mkdir(workspace)
+  const initialized = harness.process.run(
+    {program: "git", args: ["init", "--quiet", workspace], cwd: root},
+  )
+  assert(initialized.success, initialized.stderr)
+  const script = path_join(workspace, "generate-scoop-manifest.harn")
+  harness.fs.write_text(
+    script,
+    harness.fs.read_text(path_join(source, "scripts/release/generate-scoop-manifest.harn")),
+  )
+  harness.fs.write_text(
+    path_join(workspace, "public-repository.json"),
+    harness.fs.read_text(path_join(source, "scripts/release/public-repository.json")),
+  )
+  const manifest_path = path_join(root, "release.json")
+  const output_path = path_join(workspace, "burin.json")
+  const url =
+    "https://github.com/burin-labs/burin-releases/releases/download/v0.1.7/burin-cli-0.1.7.tgz"
+  const tarball = {path: "burin-cli-0.1.7.tgz", sha256: "b".repeat(64), url: url}
+  const release = {version: "0.1.7", artifacts: {"cli-npm-tarball": tarball}}
+  const ungranted_args = ["run", script, "--", "--manifest", manifest_path, "--output", output_path]
+  harness.fs.write_text(manifest_path, json_stringify(release))
+  const denied = harness.process.run(
+    {program: path_join(source, "scripts/harnw"), args: ungranted_args, cwd: workspace},
+  )
+  assert(!denied.success && denied.stderr.contains("HARN-CAP-201"), denied.stderr)
+  assert(!harness.fs.exists(output_path))
+  const args = ["run", "--read-only-root", manifest_path] + ungranted_args.slice(1)
+  const generated = harness.process.run(
+    {program: path_join(source, "scripts/harnw"), args: args, cwd: workspace},
+  )
+  assert(generated.success, generated.stderr)
+  const content = harness.fs.read_text(output_path)
+  const scoop = schema_expect(json_parse(content), schema_of(ScoopManifest))
+  assert_eq(scoop.version, "0.1.7")
+  assert_eq(scoop.url, url)
+  assert_eq(scoop.hash, "sha256:${tarball.sha256}")
+  assert_eq(
+    scoop.license,
+    {
+      identifier: "Proprietary",
+      url: "https://github.com/burin-labs/burin-releases/blob/main/LICENSE",
+    },
+  )
+  assert_eq(scoop.depends, "main/nodejs-lts")
+  assert_eq(scoop.bin, [["bin\\burin.cmd", "burin"]])
+  assert_eq(scoop.shortcuts, [["bin\\burin.cmd", "Burin Code"]])
+  assert_eq(scoop.checkver.github, "https://github.com/burin-labs/burin-releases")
+  assert_eq(scoop.autoupdate.hash.jsonpath, "$.artifacts['cli-npm-tarball'].sha256")
+  assert(scoop.autoupdate.url.contains("v$version/burin-cli-$version.tgz"))
+  assert_eq(len(scoop.installer.script), 6)
+  assert(unwrap(scoop.installer.script[1]).contains("--ignore-scripts"))
+  assert_eq(scoop.installer.script[3], "& node.exe \"$dir\\scripts\\postinstall.mjs\"")
+  assert(content.ends_with("\n"))
+  for invalid in [
+    release + {version: ""},
+    release + {artifacts: {}},
+    release + {artifacts: {"cli-npm-tarball": tarball + {sha256: "invalid"}}},
+  ] {
+    harness.fs.write_text(manifest_path, json_stringify(invalid))
+    const refused = harness.process.run(
+      {program: path_join(source, "scripts/harnw"), args: args, cwd: workspace},
+    )
+    assert(!refused.success && refused.stderr != "")
+    assert_eq(
+      harness.fs.read_text(output_path),
+      content,
+      "refusal overwrote the last valid manifest",
+    )
+  }
+  harness.fs.write_text(manifest_path, json_stringify(release))
+  const unbound = harness.process.run(
+    {program: path_join(source, "scripts/harnw"), args: args + ["unexpected"], cwd: workspace},
+  )
+  assert(!unbound.success, "an unknown positional argument was silently ignored")
+  assert_eq(harness.fs.read_text(output_path), content)
+}

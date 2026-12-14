@@ -1,0 +1,152 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_get_preread_files, host_parallel_read } from "../../pipelines/lib/host/context"
+import {
+  EnrichmentDirectoryTarget,
+  EnrichmentManifestTarget,
+  build_dir_entries,
+  build_manifest_entries,
+  load_scan_result_for_enrichment,
+} from "../../pipelines/lib/host/enrichment-strategy"
+import { host_changed_paths } from "../../pipelines/lib/host/explore"
+import {
+  WorkspaceMutationResult,
+  WorkspaceOperationResult,
+  WorkspaceStructuredValidationResult,
+  host_delete_file,
+  host_workspace_append_jsonl,
+  host_workspace_invalidate_caches,
+  host_workspace_validate_structured,
+  host_write_file,
+} from "../../pipelines/lib/host/workspace"
+
+/**
+ * The only generic maps in this host-facts wave are path-keyed session caches
+ * and enrichment's user-defined script map. This runs their actual producers
+ * and proves that closed records surround every fixed-shape result.
+ */
+pipeline test_host_fact_result_contracts_are_live_at_their_owners(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "session",
+        method: "preread_get",
+        unregistered_ok: true,
+        result: {"src/main.py": {content: "cached"}},
+      },
+      {
+        capability: "session",
+        method: "preread_read_many",
+        unregistered_ok: true,
+        result: {"src/main.py": {content: "refreshed"}},
+      },
+      {
+        capability: "session",
+        method: "changed_paths",
+        unregistered_ok: true,
+        result: ["src/main.py"],
+      },
+      {
+        capability: "workspace",
+        method: "validate_structured",
+        unregistered_ok: true,
+        result: {valid: false, message: "bad json"},
+      },
+      {
+        capability: "workspace",
+        method: "append_jsonl",
+        unregistered_ok: true,
+        result: {success: true},
+      },
+      {
+        capability: "workspace",
+        method: "invalidate_caches",
+        unregistered_ok: true,
+        result: {success: true},
+      },
+    ],
+    { _ ->
+      const persisted_scan = load_scan_result_for_enrichment(harness)
+      if persisted_scan {
+        assert(type_of(persisted_scan.files) == "list", "persisted file facts are typed at load")
+      }
+      const preread = host_get_preread_files()
+      assert_eq(
+        preread["src/main.py"]?.content,
+        "cached",
+        "preread stays an opaque path-keyed cache map",
+      )
+      const refreshed = host_parallel_read(["src/main.py"])
+      assert_eq(
+        refreshed["src/main.py"]?.content,
+        "refreshed",
+        "parallel preread preserves the host-owned path key",
+      )
+      const changed: list<string> = host_changed_paths()
+      assert(changed.contains("src/main.py"), "changed paths normalize to typed path strings")
+      const validation: WorkspaceStructuredValidationResult = host_workspace_validate_structured(
+        "{",
+        "json",
+      )
+      assert(
+        validation.available && !validation.valid && validation.error == "bad json",
+        "the host message reaches the typed validation error steel thread",
+      )
+      const appended: WorkspaceOperationResult = host_workspace_append_jsonl(
+        "facts.jsonl",
+        {ok: true},
+      )
+      const invalidated: WorkspaceOperationResult = host_workspace_invalidate_caches("src/main.py")
+      assert(appended.success, "append result reaches its typed host producer")
+      assert(invalidated.success, "invalidation result reaches its typed host producer")
+      return nil
+    },
+  )
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const source = path_join(root, "src/main.py")
+      const manifest = path_join(root, "package.json")
+      harness.fs.mkdir(path_join(root, "src"))
+      harness.fs.write_text(source, "print('hello')\n")
+      harness.fs.write_text(manifest, "{\"scripts\": {\"check\": \"pytest -q\"}}\n")
+      const directories: list<EnrichmentDirectoryTarget> = build_dir_entries(
+        harness,
+        {[path_join(root, "src")]: [source]},
+        "source",
+      )
+      assert_eq(directories.count, 1, "typed directory target reaches the enrichment producer")
+      const directory = directories[0]
+      guard directory else {
+        throw "expected one directory target"
+      }
+      const sample = directory.samples[0]
+      guard sample else {
+        throw "expected one enrichment sample"
+      }
+      assert_eq(sample.content, "print('hello')\n", "sample is typed")
+      const manifests: list<EnrichmentManifestTarget> = build_manifest_entries(harness, [manifest])
+      assert_eq(manifests.count, 1, "typed manifest target reaches the enrichment producer")
+      const manifest_target = manifests[0]
+      guard manifest_target else {
+        throw "expected one manifest target"
+      }
+      const script = manifest_target.scripts[0]
+      guard script else {
+        throw "expected one typed manifest script"
+      }
+      assert_eq(script.name, "check", "manifest script name is typed")
+      assert_eq(script.command, "pytest -q", "manifest script command is typed")
+      const write: WorkspaceMutationResult = host_write_file(
+        harness,
+        source,
+        "print('updated')\n",
+        true,
+      )
+      assert(write.success && write.changed_lines == 2, "typed native write result is live")
+      const deleted: WorkspaceMutationResult = host_delete_file(harness, source)
+      assert(deleted.success, "typed native delete result is live")
+      return nil
+    },
+  )
+}

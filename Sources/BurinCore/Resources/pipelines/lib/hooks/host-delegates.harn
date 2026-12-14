@@ -1,0 +1,144 @@
+// lib/hooks/host-delegates.harn — VM hook handlers that delegate every
+// PreToolUse / PostToolUse fire to Burin's Swift host hook engine.
+//
+// `lib.harn` thin-wraps these so the package manifest can resolve the
+// hook handlers by their `burin_code::...` name; tests import them
+// directly from this module to exercise the delegation logic without
+// going through `agent_loop`.
+import { HostHookExecutionResult, host_execute_hook } from "../host/runtime"
+import { subagent_category } from "../tools/surface-delegation"
+
+/**
+ * Run Burin's host-side PreToolUse hook engine for every tool dispatch.
+ * Returning `{deny: ...}` aborts the tool call before the agent loop
+ * dispatches it — equivalent to the per-handler `run_pre_tool_hook`
+ * wrapper that lib/tools/surface.harn used to call from each
+ * `hooked_*_handler` body.
+ */
+pub fn delegate_pre_tool_use(runtime: HarnessRuntime, event: any) {
+  const tool_name = (event?.tool?.name ?? "").trim()
+  guard tool_name else {
+    return nil
+  }
+  const response = host_execute_hook(
+    runtime,
+    {event: "PreToolUse", tool_name: tool_name, tool_input: event?.tool?.args ?? {}},
+  )
+  if response.blocked {
+    return hook_response_with_effects(
+      response,
+      {
+        deny: if response.message {
+          response.message
+        } else {
+          "PreToolUse hook blocked ${tool_name}"
+        },
+      },
+    )
+  }
+  return hook_response_with_effects(response, nil)
+}
+
+/**
+ * Run Burin's host-side PostToolUse hook engine after every tool dispatch.
+ * Typed `reminders` from the host become Harn hook reminder effects so
+ * they land in the `system_reminder` lifecycle lane instead of being
+ * appended to the tool result as fake user-visible text. Warnings still
+ * annotate the visible tool result. A blocking response carries a stable
+ * denial kind so callers do not have to infer failure from message wording.
+ */
+pub fn delegate_post_tool_use(runtime: HarnessRuntime, event: any) {
+  const tool_name = (event?.tool?.name ?? "").trim()
+  guard tool_name else {
+    return nil
+  }
+  const result_text = event?.result?.text ?? ""
+  if tool_name == "remove_session_input" {
+    const removed = try {
+      json_parse(result_text)
+    }
+    if is_ok(removed) && type_of(unwrap(removed)?.removed) == "bool" {
+      // The runtime revokes first. The trusted hook also removes the host's
+      // conversation grant so the next execution cannot restore it.
+      host_call("session_inputs.remove", {name: event?.tool?.args?.name})
+    }
+  }
+  const response = host_execute_hook(
+    runtime,
+    {
+      event: "PostToolUse",
+      tool_name: tool_name,
+      tool_input: event?.tool?.args ?? {},
+      tool_response: {result: result_text},
+    },
+  )
+  if response.blocked {
+    return blocked_post_tool_action(
+      response,
+      if response.message {
+        response.message
+      } else {
+        "PostToolUse hook blocked ${tool_name}"
+      },
+    )
+  }
+  if tool_name == "subagent" {
+    // SubagentStop fires here rather than in the `subagent` handler: Harn
+    // refuses every `host_call` made inside a tool handler body, while hook
+    // handlers run outside both that scope and the parent's roster ceiling.
+    const category = subagent_category(event?.tool?.args?.category)
+    const stop = host_execute_hook(
+      runtime,
+      {
+        event: "SubagentStop",
+        payload: {
+          stop_hook_active: false,
+          agent_type: category,
+          last_assistant_message: result_text,
+        },
+      },
+    )
+    if stop.blocked {
+      const reason = stop.message ?? "blocked"
+      return blocked_post_tool_action(stop, "SubagentStop hook blocked ${category}: ${reason}")
+    }
+  }
+  const lines = post_hook_warning_lines(response)
+  const action = if len(lines) > 0 {
+    {result: "${result_text}\n\n${join(lines, "\n")}"}
+  } else {
+    nil
+  }
+  return hook_response_with_effects(response, action)
+}
+
+/** Replace a tool result with a typed host-hook denial. */
+fn blocked_post_tool_action(response: HostHookExecutionResult, message: string) {
+  return hook_response_with_effects(
+    response,
+    {result: "Error: ${message}", denial: {kind: "host_hook_blocked", message: message}},
+  )
+}
+
+/** Attach typed reminder effects to a hook action without changing that action. */
+pub fn hook_response_with_effects(response: HostHookExecutionResult, action: any) {
+  const reminders = response.reminders
+  guard len(reminders) > 0 else {
+    return action
+  }
+  if action == nil {
+    return {effects: reminders}
+  }
+  return action + {effects: reminders}
+}
+
+/** Render hook-supplied warnings back into the tool result for the model. */
+pub fn post_hook_warning_lines(response: HostHookExecutionResult) -> list {
+  let lines: list = []
+  for warning in response.warnings {
+    if warning {
+      lines = lines + ["Hook warning: ${warning}"]
+    }
+  }
+  return lines
+}

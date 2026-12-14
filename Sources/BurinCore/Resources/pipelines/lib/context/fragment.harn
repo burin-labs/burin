@@ -1,0 +1,204 @@
+// lib/context/fragment.harn — one typed record and one chokepoint for every
+// fragment of per-turn context Burin injects into a session.
+//
+// THE MEASURED GAP (docs/design/context-assembly.md). Across twelve preserved
+// eval runs, thirteen distinct reminder emitters fired 2,326 times carrying
+// 4.1 MB of bodies. Two of them accounted for 87% of those bytes and repeated
+// bytes the model had already seen on about nine fires in ten. Attributing any
+// of that to an owning module required a hand-maintained table in
+// `scripts/context-hygiene-census.harn`, because the `reminder_emitted` event
+// records `source: "stdlib_provider" | "in_pipeline"` and a free-form tag list,
+// neither of which names the module that decided to spend the bytes. One
+// emitter in the corpus, `grounded_review+code_review`, fires in preserved runs
+// and has no owner anywhere in the tree or in pinned Harn: it was deleted
+// without its receipts being retired, and nothing noticed.
+//
+// THE CONTRACT. `ContextFragment` is that missing record, and
+// `context_fragment_reminder` is the only place a Burin reminder is shaped.
+// Every fragment states, in typed fields rather than in a tag convention:
+//
+//   emitter   the owning module path, so the census reads provenance instead of
+//             guessing it from a family name.
+//   reason    a stable slug for why this fired, so a fragment that fires for two
+//             different reasons is two rows and can be retired separately.
+//   family    the tag namespace consumers already key on. Preserved verbatim so
+//             this record changes who can explain a fragment, not who receives
+//             it.
+//   kind      the specific fragment within the family.
+//   max_bytes the bound. Invariant I3 requires every reminder to be bounded, and
+//             a bound that lives in the emitter is a bound each new emitter can
+//             forget.
+//
+// PROVENANCE RIDES IN THE TAGS, DELIBERATELY. Harn owns the reminder record and
+// its `reminder_emitted` projection; Burin does not get to add fields to it from
+// a pipeline. The tag list is the one channel Burin owns end to end, so the
+// emitter and reason are projected into it as `emitter:<path>` and
+// `reason:<slug>` alongside the existing family and kind tags. Consumers that
+// key on `tags[0]` and `tags[1]` are unaffected because those positions are
+// unchanged. When Harn grows typed provenance fields, this function is the one
+// place that has to move.
+//
+// WHAT THIS IS NOT. This does not decide whether a fragment fires, what it says,
+// or when it is retired. Those stay with the emitter that owns the behavior.
+// This owns the shape, the bound, and the receipt.
+/** Byte ceiling applied when a fragment does not name a tighter one. */
+pub const CONTEXT_FRAGMENT_DEFAULT_MAX_BYTES: int = 9000
+
+/**
+ * How the host renders a fragment. `user_block` is absent on purpose: Harn
+ * renders a `user_block` directive inside `<context-directives
+ * speaker="person">`, which tells the model the person wrote it. Every
+ * fragment shaped here is written by harness machinery, so the person's voice
+ * is not a value this record can carry.
+ */
+pub type ContextFragmentRoleHint = "system" | "developer" | "ephemeral_cache"
+
+/** Tag prefix carrying the owning module path. */
+pub const CONTEXT_FRAGMENT_EMITTER_TAG_PREFIX: string = "emitter:"
+
+/** Tag prefix carrying the stable reason slug. */
+pub const CONTEXT_FRAGMENT_REASON_TAG_PREFIX: string = "reason:"
+
+/**
+ * One fragment of per-turn context, with the provenance a census needs.
+ *
+ * `emitter` and `reason` are required in practice even though the record makes
+ * them optional: `context_fragment_reminder` throws on either being blank. They
+ * are declared optional only so a record literal can name fields in any order.
+ */
+pub struct ContextFragment {
+  /** Owning module path, relative to the pipelines root. */
+  emitter?: string
+  /** Stable slug naming why this fragment fired. */
+  reason?: string
+  /** Tag namespace this fragment belongs to (`tags[0]`). */
+  family?: string
+  /** Specific fragment within the family (`tags[1]`). */
+  kind?: string
+  /**
+   * Optional third tag, for families that already emit one.
+   *
+   * This exists so the projection is strictly additive: every tag an emitter
+   * published before routing through this module still appears, in the same
+   * position. Tag membership is load-bearing elsewhere (see the
+   * tag-membership checks over reminder effects), so
+   * dropping a tag to tidy the shape would be a behavior change disguised as a
+   * refactor.
+   */
+  detail?: string
+  /** The rendered body. Truncated to `max_bytes` with an explicit marker. */
+  body?: string
+  /** Slot key. A later fragment with the same key replaces the earlier one. */
+  dedupe_key?: string
+  /** Turns to live. `nil` means durable until replaced or compacted. */
+  ttl_turns?: int
+  /** `contract` for structural state, `corrective` for a nudge. */
+  authority?: string
+  /** How the host should render it. Never the person's voice. */
+  role_hint?: ContextFragmentRoleHint
+  /** Whether compaction preserves this fragment. */
+  preserve_on_compact?: bool
+  /** Propagation scope: `session` or `none`. */
+  propagate?: string
+  /** Byte ceiling for the body. */
+  max_bytes?: int
+}
+
+/** Truncate `body` to `limit`, marking the cut so a reader is never misled. */
+pub fn context_fragment_clamp(body: string, limit: int) -> string {
+  const text = to_string(body ?? "")
+  const ceiling = if limit > 0 {
+    limit
+  } else {
+    CONTEXT_FRAGMENT_DEFAULT_MAX_BYTES
+  }
+  if len(text) <= ceiling {
+    return text
+  }
+  return text[:ceiling] + "\n[context fragment truncated at ${to_string(ceiling)} bytes]"
+}
+
+/**
+ * The tag list for one fragment: family, kind, then typed provenance.
+ *
+ * Positions 0 and 1 stay family and kind so every existing consumer keying on
+ * them is unaffected. A blank kind is omitted rather than emitted as an empty
+ * tag, which would shift the provenance tags into position 1.
+ */
+pub fn context_fragment_tags(fragment: ContextFragment) -> list<string> {
+  const family = to_string(fragment.family ?? "").trim()
+  const kind = to_string(fragment.kind ?? "").trim()
+  const detail = to_string(fragment.detail ?? "").trim()
+  let tags: list<string> = []
+  if family != "" {
+    tags = tags + [family]
+  }
+  if kind != "" {
+    tags = tags + [kind]
+  }
+  if detail != "" {
+    tags = tags + [detail]
+  }
+  return tags
+    + [
+      "${CONTEXT_FRAGMENT_EMITTER_TAG_PREFIX}${to_string(fragment.emitter ?? "").trim()}",
+      "${CONTEXT_FRAGMENT_REASON_TAG_PREFIX}${to_string(fragment.reason ?? "").trim()}",
+    ]
+}
+
+/**
+ * Recover the owning module path from a tag list, or `""` when absent.
+ *
+ * The census uses this instead of a hand-maintained family table. A fragment
+ * that did not route through `context_fragment_reminder` yields `""`, which the
+ * census reports as a gap rather than silently attributing to some module.
+ */
+pub fn context_fragment_emitter_from_tags(tags: any) -> string {
+  if type_of(tags) == "list" {
+    for tag in tags {
+      const text = to_string(tag)
+      if text.starts_with(CONTEXT_FRAGMENT_EMITTER_TAG_PREFIX) {
+        return text[len(CONTEXT_FRAGMENT_EMITTER_TAG_PREFIX):]
+      }
+    }
+  }
+  return ""
+}
+
+/**
+ * Shape one fragment into the reminder dict Harn's session surface accepts.
+ *
+ * Throws on a fragment that cannot name its emitter or reason. A fragment that
+ * cannot say who spent the bytes and why is exactly the shape this module
+ * exists to make impossible, so it fails loudly at the seam rather than
+ * producing an unattributable row in a later census.
+ */
+pub fn context_fragment_reminder(fragment: ContextFragment) -> dict {
+  const emitter = to_string(fragment.emitter ?? "").trim()
+  guard emitter != "" else {
+    throw "context fragment has no emitter; every fragment must name the module that spends the bytes"
+  }
+  const reason = to_string(fragment.reason ?? "").trim()
+  guard reason != "" else {
+    throw "context fragment '${emitter}' has no reason; a fragment that cannot say why it fired cannot be retired"
+  }
+  const body = context_fragment_clamp(
+    to_string(fragment.body ?? ""),
+    fragment.max_bytes ?? CONTEXT_FRAGMENT_DEFAULT_MAX_BYTES,
+  )
+  let reminder: dict = {
+    body: body,
+    tags: context_fragment_tags(fragment),
+    dedupe_key: to_string(fragment.dedupe_key ?? ""),
+    authority: to_string(fragment.authority ?? "contract"),
+    role_hint: fragment.role_hint ?? "developer",
+    preserve_on_compact: fragment.preserve_on_compact ?? false,
+    propagate: to_string(fragment.propagate ?? "none"),
+  }
+  // `ttl_turns` is absent rather than null for a durable fragment: Harn reads a
+  // present key as an explicit lifetime.
+  if fragment.ttl_turns != nil {
+    reminder = reminder + {ttl_turns: fragment.ttl_turns}
+  }
+  return reminder
+}

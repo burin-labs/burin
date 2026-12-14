@@ -1,0 +1,21 @@
+{
+  "description": "从兼容 VS Code 的编辑器中启动或附加 Burin/Harn 编码会话。",
+  "burin.startOrAttach.title": "Burin：开始或附加会话",
+  "burin.newSession.title": "Burin：新建会话",
+  "burin.attachSession.title": "Burin：附加会话",
+  "burin.sendSelectedContext.title": "Burin：发送所选上下文",
+  "burin.approveRequest.title": "Burin：批准待处理请求",
+  "burin.denyRequest.title": "Burin：拒绝待处理请求",
+  "burin.copySessionLink.title": "Burin：复制会话链接",
+  "burin.shareSession.title": "Burin：共享会话定位器",
+  "burin.exportSession.title": "Burin：导出会话 JSON",
+  "burin.showWorkflowTriggerRuns.title": "Burin：显示工作流触发运行",
+  "burin.openNative.title": "Burin：在原生应用中打开",
+  "burin.refreshStatus.title": "Burin：刷新状态",
+  "burin.serverUrl.description": "本地 Harn/Burin Agents API 基础 URL。",
+  "burin.serverToken.description": "本地 Agents API 的 Bearer token。对于未启用身份验证的 localhost 服务器留空。",
+  "burin.command.description": "在回退到集成终端时使用的命令。",
+  "burin.nativeUriScheme.description": "原生 Burin Code 应用使用的 URI scheme。",
+  "burin.statusPollIntervalSeconds.description": "状态栏刷新之间的秒数。设为 0 可禁用轮询。",
+  "burin.includeOpenTabPaths.description": "发送上下文时包含当前可见编辑器标签页的路径。除非选中，否则不包含文件内容。"
+}

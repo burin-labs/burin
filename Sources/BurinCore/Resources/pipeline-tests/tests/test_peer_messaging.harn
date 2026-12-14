@@ -1,0 +1,164 @@
+// tests/test_peer_messaging.harn
+//
+// MECHANISM-FITNESS mini-eval for the Agent Coordination Protocol message seam
+// (`lib/runtime/peer-messaging.harn`, gated by the default-OFF
+// `agent.peer_coordination` flag). Below the gauntlet, above the host unit
+// tests: a deterministic mock-host fixture scripting the `project.peer_message`
+// capability, asserting the Harn-side policy of the structured channel:
+//
+//   * flag OFF                      => every primitive is a NO-OP.
+//   * send/poll                     => thread the host result faithfully.
+//   * intent_query reply "release"  => peer_query_intent returns "release".
+//   * intent_query reply "keep"     => peer_query_intent returns "keep".
+//   * no reply (empty inbox)        => peer_query_intent returns "timeout"
+//                                      (the caller then falls back to the pivot).
+//   * responder: paths still overlap => answers "keep".
+//   * responder: paths cleared       => answers "release".
+//   * paths_overlap policy           => empty-set safety bias + prefix match.
+//
+// The host transport (per-recipient mailbox, atomic write, read-and-remove) is
+// unit-tested in `crates/burin-tui/host/src/peer_message.rs`. This test pins the
+// PIPELINE policy: the envelope kinds, the handshake verdict logic, and the
+// conservative overlap test.
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import {
+  paths_overlap,
+  peer_message_poll,
+  peer_message_send,
+  peer_messaging_enabled,
+  peer_query_intent,
+  respond_to_intent_queries,
+} from "../../pipelines/lib/runtime/peer-messaging"
+
+fn pin_coordination(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set("burin.peer_coordination.test_variant_override", variant)
+  return nil
+}
+
+fn peer_message_mock(result: dict) -> list<CapabilityFixture> {
+  return [{capability: "project", method: "peer_message", unregistered_ok: true, result: result}]
+}
+
+pipeline test_primitives_are_noop_when_flag_off(harness: Harness) {
+  pin_coordination(harness.runtime, nil)
+  assert(!peer_messaging_enabled(harness), "default must be OFF")
+  assert(
+    !peer_message_send(harness, "a", "b", "log", "hi", {}, ""),
+    "send is a no-op when the flag is OFF",
+  )
+  assert(len(peer_message_poll(harness, "a", nil)) == 0, "poll is a no-op when the flag is OFF")
+  assert(
+    peer_query_intent(harness, "a", "b", ["src/foo"], 100) == "timeout",
+    "intent query is a no-op (timeout) when the flag is OFF",
+  )
+}
+
+pipeline test_send_threads_host_result(harness: Harness) {
+  pin_coordination(harness.runtime, "on")
+  const sent = with_capability_fixtures(
+    harness.testing,
+    peer_message_mock({sent: true, id: "m1"}),
+    { _ -> peer_message_send(harness, "agent-a", "agent-b", "msg", "hello", {}, "") },
+  )
+  pin_coordination(harness.runtime, nil)
+  assert(sent, "send returns true when the host accepts the message")
+}
+
+pipeline test_intent_query_returns_release_on_peer_reply(harness: Harness) {
+  pin_coordination(harness.runtime, "on")
+  // The mocked host returns a verdict reply for any peer_message op (the test
+  // harness keys on capability+operation, not the inner send/poll arg).
+  const verdict = with_capability_fixtures(
+    harness.testing,
+    peer_message_mock(
+      {
+        sent: true,
+        messages: [
+          {
+            id: "v1",
+            from: "agent-a",
+            to: "agent-b",
+            kind: "intent_verdict",
+            reply_to: "",
+            data: {verdict: "release"},
+          },
+        ],
+      },
+    ),
+    { _ -> peer_query_intent(harness, "agent-b", "agent-a", ["src/foo/**"], 500) },
+  )
+  pin_coordination(harness.runtime, nil)
+  assert(verdict == "release", "a peer that released the paths yields 'release', got ${verdict}")
+}
+
+pipeline test_intent_query_returns_keep_on_peer_reply(harness: Harness) {
+  pin_coordination(harness.runtime, "on")
+  const verdict = with_capability_fixtures(
+    harness.testing,
+    peer_message_mock(
+      {
+        sent: true,
+        messages: [
+          {
+            id: "v2",
+            from: "agent-a",
+            to: "agent-b",
+            kind: "intent_verdict",
+            reply_to: "",
+            data: {verdict: "keep"},
+          },
+        ],
+      },
+    ),
+    { _ -> peer_query_intent(harness, "agent-b", "agent-a", ["src/foo/**"], 500) },
+  )
+  pin_coordination(harness.runtime, nil)
+  assert(verdict == "keep", "a peer still working yields 'keep', got ${verdict}")
+}
+
+pipeline test_intent_query_times_out_when_no_reply(harness: Harness) {
+  pin_coordination(harness.runtime, "on")
+  // Empty inbox => no verdict => the handshake times out and the caller pivots.
+  const verdict = with_capability_fixtures(
+    harness.testing,
+    peer_message_mock({sent: true, messages: []}),
+    { _ -> peer_query_intent(harness, "agent-b", "agent-a", ["src/foo/**"], 50) },
+  )
+  pin_coordination(harness.runtime, nil)
+  assert(verdict == "timeout", "no reply => timeout (safe pivot), got ${verdict}")
+}
+
+pipeline test_responder_keeps_when_paths_still_overlap(harness: Harness) {
+  pin_coordination(harness.runtime, "on")
+  // A pending intent_query about paths I am STILL working on => answer "keep".
+  const answered = with_capability_fixtures(
+    harness.testing,
+    peer_message_mock(
+      {
+        sent: true,
+        messages: [
+          {
+            id: "q1",
+            from: "agent-a",
+            to: "agent-b",
+            kind: "intent_query",
+            data: {paths: ["src/foo/bar.rs"]},
+          },
+        ],
+      },
+    ),
+    { _ -> respond_to_intent_queries(harness, "agent-b", ["src/foo/**"]) },
+  )
+  pin_coordination(harness.runtime, nil)
+  assert(answered == 1, "the responder answered exactly one query, got ${answered}")
+}
+
+pipeline test_paths_overlap_policy() {
+  // Empty set on either side => "could touch anything" => overlap (safety bias).
+  assert(paths_overlap([], ["src/foo"]), "empty mine overlaps anything")
+  assert(paths_overlap(["src/foo"], []), "empty theirs overlaps anything")
+  // Directory-prefix overlap.
+  assert(paths_overlap(["src/foo/**"], ["src/foo/bar.rs"]), "a glob and a file under it overlap")
+  // Disjoint directories do NOT overlap.
+  assert(!paths_overlap(["src/foo/**"], ["src/baz/**"]), "disjoint directories do not overlap")
+}

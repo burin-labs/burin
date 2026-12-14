@@ -1,0 +1,148 @@
+import { agent_tool_annotations } from "std/agent/tool_annotations"
+import { capability_policy_for_tools } from "../../pipelines/lib/capabilities/roles"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+import { agent_tool_names, tool_contracts } from "../../pipelines/lib/tools/surface"
+
+const HANDLE_SCOPED_TOOLS: list = ["poll_command", "wait_command", "kill_command"]
+
+fn contract_policy_for(contracts: dict, name: string) -> dict {
+  for entry in contracts?.tools ?? [] {
+    if entry?.name == name {
+      return entry?.policy ?? {}
+    }
+  }
+  return {}
+}
+
+/**
+ * A call scoped to an existing background-command handle grants no new
+ * authority: the process was authorized when the originating `run` was
+ * approved, and waiting on it, polling it, or cancelling it cannot execute
+ * anything the user did not already say yes to.
+ *
+ * The founder repro (interactive TUI v0.2.1, 2026-09-01): approving
+ * `run make test ... background: true` and then being asked a second time for
+ * `wait_command {handle_id, timeout_ms}` on the handle that `run` returned.
+ *
+ * The approval decision is keyed on the DECLARED side effect, not the tool
+ * name. `harn_vm::orchestration::policy::approval_rules::EvaluationContext::new`
+ * reads `current_tool_annotations(tool)`, which is
+ * `CapabilityPolicy.tool_annotations` — the registry this asserts — and Burin's
+ * TUI re-evaluates that same context off
+ * `toolCall._meta.harn.policyDecision`. So `process_exec` here is exactly what
+ * made `mode-prompt-write-side-effects` and `mode-auto-edit-side-effects` fire
+ * a second card.
+ *
+ * This asserts through the lookup the evaluator performs — the policy Burin
+ * builds, read back by Harn's resolver — rather than the registry literal, so
+ * it also fails if the annotation stops reaching the policy.
+ *
+ * Falsifier: restore `side_effect_level: "process_exec"` on
+ * `background_command_annotations()` and this goes red on all three tools.
+ */
+pipeline test_handle_scoped_commands_declare_no_new_side_effect(task: any) {
+  const policy = capability_policy_for_tools(["look", "edit", "run"] + HANDLE_SCOPED_TOOLS)
+  for name in HANDLE_SCOPED_TOOLS {
+    const annotations = agent_tool_annotations(nil, policy, name)
+    assert(
+      annotations?.side_effect_level == "read_only",
+      "${name} is scoped to an already-approved handle and must not re-request process execution",
+    )
+  }
+  // Direction control: a totality check over "the background tools are
+  // read_only" passes green if the ORIGINATING command went read_only too,
+  // which would stop every command approval in the product. Pin the tool that
+  // must keep asking.
+  const run = agent_tool_annotations(nil, policy, "run")
+  assert(
+    run?.side_effect_level == "process_exec",
+    "run starts the process and must remain the call that asks",
+  )
+}
+
+/**
+ * The handle-scoped tools stay `kind: "execute"`.
+ *
+ * Lowering the side-effect level answers the approval question. Relabelling the
+ * kind would answer a different one: the VM derives concurrent-dispatch
+ * eligibility from `kind.is_read_only()`, and `loop-detector.harn` /
+ * `tool-gating.harn` classify calls by kind. A wait that became `kind: "read"`
+ * would be eligible for parallel dispatch alongside the writes it is supposed
+ * to be sequencing behind.
+ */
+pipeline test_handle_scoped_commands_stay_execute_kind(task: any) {
+  const registry = tool_annotations_registry()
+  for name in HANDLE_SCOPED_TOOLS {
+    assert(
+      registry[name]?.kind == "execute",
+      "${name} must stay kind=execute so concurrency and loop classification are unchanged",
+    )
+    assert(
+      len(registry[name]?.capabilities?.process ?? []) > 0,
+      "${name} must keep declaring the process capability it exercises",
+    )
+  }
+}
+
+/**
+ * Two declarations name the side effect for these tools and they must agree.
+ *
+ * `tool_annotations_registry()` feeds `CapabilityPolicy.tool_annotations`, which
+ * is what Harn's approval evaluator reads. `tool_define(..., policy: ...)` in
+ * `surface.harn` feeds `harn_vm::tool_surface::tool_capability_policy_from_spec`,
+ * which re-derives a `ToolAnnotations` from the registered tool spec for
+ * workflow nodes (`orchestration::workflow` and `stdlib::workflow::policy`
+ * intersect it). A run must not get `read_only` from one decoder and
+ * `process_exec` from the other.
+ *
+ * `background_handle_runtime_policy()` reads the tier back off the annotation
+ * rather than restating it, so this asserts the equality AND the literal: a
+ * nil-valued read would satisfy equality against a nil annotation while
+ * declaring nothing to either decoder.
+ *
+ * Falsifier: restate `side_effect_level: "process_exec"` in
+ * `background_handle_runtime_policy()` and this goes red while the annotations
+ * test above stays green.
+ */
+pipeline test_handle_scoped_contract_policy_matches_the_registry(harness: Harness, task: any) {
+  const contracts = tool_contracts(harness)
+  const registry = tool_annotations_registry()
+  for name in HANDLE_SCOPED_TOOLS {
+    const contract = contract_policy_for(contracts, name)
+    assert(
+      contract?.side_effect_level == registry[name]?.side_effect_level,
+      "${name}: tool_define policy declares ${contract?.side_effect_level} but the annotations registry declares ${registry[name]?.side_effect_level}",
+    )
+    assert(
+      contract?.side_effect_level == "read_only",
+      "${name}: the tool_define policy must declare a tier, not nil: got ${contract?.side_effect_level}",
+    )
+  }
+}
+
+/**
+ * Lowering these three cannot lower any roster's ceiling.
+ *
+ * `capability_policy_for_tools` infers `side_effect_level` as the maximum over
+ * the active roster, so dropping a tool's level would normally risk narrowing
+ * the policy a stage runs under. It cannot here:
+ * `with_background_command_tools` adds the handle tools only when `run` is
+ * already on the roster, and `run` is `process_exec`. This pins that structural
+ * guarantee rather than trusting it.
+ */
+pipeline test_background_tools_never_appear_without_run(harness: Harness, task: any) {
+  const names = agent_tool_names(harness)
+  const ceiling = capability_policy_for_tools(names)?.side_effect_level
+  for name in HANDLE_SCOPED_TOOLS {
+    if (names ?? []).contains(name) {
+      assert(
+        (names ?? []).contains("run"),
+        "${name} may only be offered alongside the run that creates its handle",
+      )
+    }
+  }
+  assert(
+    ceiling == "process_exec" || ceiling == "network" || ceiling == "desktop_control",
+    "the default agent roster keeps a command-capable ceiling: got ${ceiling}",
+  )
+}

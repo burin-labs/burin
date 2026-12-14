@@ -1,0 +1,818 @@
+// lib/host/runtime.harn
+//
+// Burin-owned wrapper surface for runtime/lifecycle builtins used by pipelines.
+import { as_dict } from "../types/coerce"
+
+/** Resolved runtime storage paths for the active execution. */
+pub struct HostRuntimePaths {
+  state_root: string
+  run_root: string
+  worktree_root: string
+}
+
+/** Propagation scopes accepted by Harn's reminder lifecycle. */
+pub type HostReminderPropagate = "all" | "session" | "none"
+
+/** Model-facing roles accepted by Harn's reminder lifecycle. */
+pub type HostReminderRoleHint = "system" | "developer" | "user_block" | "ephemeral_cache"
+
+/** One host-supplied reminder after wire defaults and field types are normalized. */
+pub struct HostReminderSpec {
+  id: string?
+  body: string
+  tags: list<string>
+  dedupe_key: string?
+  ttl_turns: int?
+  preserve_on_compact: bool
+  propagate: HostReminderPropagate
+  role_hint: HostReminderRoleHint
+}
+
+/** Fixed counters produced by one hook event or execution. */
+pub struct HostHookTelemetry {
+  matched_count: int
+  fired_count: int
+  blocked_count: int
+}
+
+/** Lifecycle-hook outcome from Burin's host hook engine. */
+pub struct HostHookExecutionResult {
+  blocked: bool
+  message: string
+  reminders: list<HostReminderSpec>
+  warnings: list<string>
+  telemetry: HostHookTelemetry
+}
+
+/** Optional match conditions for one project reminder rule. */
+pub struct HostReminderRuleMatch {
+  path_glob: string?
+  tool_glob: string?
+  output_size_min: int?
+  after_seconds: int?
+  threshold_pct: float?
+}
+
+/** One normalized user-authored project reminder rule. */
+pub struct HostReminderRule {
+  id: string
+  event: string
+  matcher: HostReminderRuleMatch
+  body: string
+  tags: list<string>
+  dedupe_key: string?
+  ttl_turns: int?
+  preserve_on_compact: bool
+  propagate: HostReminderPropagate
+  role_hint: HostReminderRoleHint
+  source_path: string
+}
+
+/** One deterministic parse diagnostic for a project reminder rule. */
+pub struct HostReminderRuleDiagnostic {
+  path: string
+  message: string
+  severity: string
+}
+
+/** Parsed project reminder-rule snapshot supplied by the host. */
+pub struct HostReminderRulesSnapshot {
+  project_root: string
+  rules: list<HostReminderRule>
+  diagnostics: list<HostReminderRuleDiagnostic>
+}
+
+/** Aggregate host hook telemetry for the current run. */
+pub struct HostHookStats {
+  matched_count: int
+  fired_count: int
+  blocked_count: int
+  per_event: dict<string, HostHookTelemetry>
+}
+
+fn host_runtime_optional_string(raw: unknown) -> string? {
+  if raw == nil {
+    return nil
+  }
+  if type_of(raw) == "string" {
+    return raw
+  }
+  return nil
+}
+
+fn host_runtime_optional_int(raw: unknown) -> int? {
+  if type_of(raw) == "int" {
+    return raw
+  }
+  return nil
+}
+
+fn host_runtime_string_list(raw: unknown) -> list<string> {
+  if type_of(raw) != "list" {
+    return []
+  }
+  let values: list<string> = []
+  for value in raw {
+    if type_of(value) == "string" {
+      values = values + [value]
+    }
+  }
+  return values
+}
+
+fn host_reminder_propagate(raw: unknown) -> HostReminderPropagate {
+  if raw == "all" {
+    return "all"
+  }
+  if raw == "none" {
+    return "none"
+  }
+  return "session"
+}
+
+fn host_reminder_role_hint(raw: unknown) -> HostReminderRoleHint {
+  if raw == "system" {
+    return "system"
+  }
+  if raw == "user_block" {
+    return "user_block"
+  }
+  if raw == "ephemeral_cache" {
+    return "ephemeral_cache"
+  }
+  return "developer"
+}
+
+fn host_reminder_spec_from_value(raw: unknown) -> HostReminderSpec? {
+  guard type_of(raw) == "dict" && type_of(raw?.body) == "string" else {
+    return nil
+  }
+  return HostReminderSpec {
+    id: host_runtime_optional_string(raw?.id),
+    body: raw?.body,
+    tags: host_runtime_string_list(raw?.tags),
+    dedupe_key: host_runtime_optional_string(raw?.dedupe_key),
+    ttl_turns: host_runtime_optional_int(raw?.ttl_turns),
+    preserve_on_compact: type_of(raw?.preserve_on_compact) == "bool"
+      && raw?.preserve_on_compact,
+    propagate: host_reminder_propagate(raw?.propagate),
+    role_hint: host_reminder_role_hint(raw?.role_hint),
+  }
+}
+
+fn host_reminder_specs_from_value(raw: unknown) -> list<HostReminderSpec> {
+  if type_of(raw) != "list" {
+    return []
+  }
+  let reminders: list<HostReminderSpec> = []
+  for value in raw {
+    const reminder = host_reminder_spec_from_value(value)
+    if reminder {
+      reminders = reminders + [reminder]
+    }
+  }
+  return reminders
+}
+
+fn host_hook_telemetry_from_value(raw: unknown) -> HostHookTelemetry {
+  const payload = as_dict(raw)
+  return HostHookTelemetry {
+    matched_count: to_int(payload?.matched_count) ?? 0,
+    fired_count: to_int(payload?.fired_count) ?? 0,
+    blocked_count: to_int(payload?.blocked_count) ?? 0,
+  }
+}
+
+fn host_reminder_rule_match_from_value(raw: unknown) -> HostReminderRuleMatch {
+  const payload = as_dict(raw)
+  return HostReminderRuleMatch {
+    path_glob: host_runtime_optional_string(payload?.path_glob),
+    tool_glob: host_runtime_optional_string(payload?.tool_glob),
+    output_size_min: host_runtime_optional_int(payload?.output_size_min),
+    after_seconds: host_runtime_optional_int(payload?.after_seconds),
+    threshold_pct: if type_of(payload?.threshold_pct) == "int"
+      || type_of(payload?.threshold_pct)
+        == "float" {
+      to_float(payload?.threshold_pct)
+    } else {
+      nil
+    },
+  }
+}
+
+fn host_reminder_rule_from_value(raw: unknown) -> HostReminderRule? {
+  guard type_of(raw) == "dict"
+    && type_of(raw?.id) == "string"
+    && type_of(raw?.event) == "string"
+    && type_of(raw?.body) == "string" else {
+    return nil
+  }
+  return HostReminderRule {
+    id: raw?.id,
+    event: raw?.event,
+    matcher: host_reminder_rule_match_from_value(raw?.match),
+    body: raw?.body,
+    tags: host_runtime_string_list(raw?.tags),
+    dedupe_key: host_runtime_optional_string(raw?.dedupe_key),
+    ttl_turns: host_runtime_optional_int(raw?.ttl_turns),
+    preserve_on_compact: type_of(raw?.preserve_on_compact) == "bool"
+      && raw?.preserve_on_compact,
+    propagate: host_reminder_propagate(raw?.propagate),
+    role_hint: host_reminder_role_hint(raw?.role_hint),
+    source_path: to_string(raw?.source_path ?? ""),
+  }
+}
+
+fn host_reminder_rules_from_value(raw: unknown) -> list<HostReminderRule> {
+  if type_of(raw) != "list" {
+    return []
+  }
+  let rules: list<HostReminderRule> = []
+  for value in raw {
+    const rule = host_reminder_rule_from_value(value)
+    if rule {
+      rules = rules + [rule]
+    }
+  }
+  return rules
+}
+
+fn host_reminder_diagnostic_from_value(raw: unknown) -> HostReminderRuleDiagnostic? {
+  guard type_of(raw) == "dict"
+    && type_of(raw?.path) == "string"
+    && type_of(raw?.message) == "string" else {
+    return nil
+  }
+  return HostReminderRuleDiagnostic {
+    path: raw?.path,
+    message: raw?.message,
+    severity: to_string(raw?.severity ?? "error"),
+  }
+}
+
+fn host_reminder_diagnostics_from_value(raw: unknown) -> list<HostReminderRuleDiagnostic> {
+  if type_of(raw) != "list" {
+    return []
+  }
+  let diagnostics: list<HostReminderRuleDiagnostic> = []
+  for value in raw {
+    const diagnostic = host_reminder_diagnostic_from_value(value)
+    if diagnostic {
+      diagnostics = diagnostics + [diagnostic]
+    }
+  }
+  return diagnostics
+}
+
+fn host_hook_telemetry_map(raw: unknown) -> dict<string, HostHookTelemetry> {
+  if type_of(raw) != "dict" {
+    return {}
+  }
+  let values: dict<string, HostHookTelemetry> = {}
+  for key in keys(raw) {
+    if type_of(key) == "string" && type_of(raw[key]) == "dict" {
+      values = values + {[key]: host_hook_telemetry_from_value(raw[key])}
+    }
+  }
+  return values
+}
+
+fn host_runtime_paths_from_value(raw: unknown) -> HostRuntimePaths {
+  const payload = as_dict(raw)
+  return HostRuntimePaths {
+    state_root: to_string(payload?.state_root ?? ".harn"),
+    run_root: to_string(payload?.run_root ?? ".harn-runs"),
+    worktree_root: to_string(payload?.worktree_root ?? ".harn/worktrees"),
+  }
+}
+
+fn host_hook_execution_result_from_value(raw: unknown) -> HostHookExecutionResult {
+  const payload = as_dict(raw)
+  return HostHookExecutionResult {
+    blocked: payload?.blocked ?? false,
+    message: to_string(payload?.message ?? ""),
+    reminders: host_reminder_specs_from_value(payload?.reminders),
+    warnings: host_runtime_string_list(payload?.warnings),
+    telemetry: host_hook_telemetry_from_value(payload?.telemetry),
+  }
+}
+
+/** Normalize one host/user fixture snapshot before reminder rules become runtime policy. */
+pub fn host_reminder_rules_snapshot_from_value(raw: unknown) -> HostReminderRulesSnapshot {
+  const payload = as_dict(raw)
+  return HostReminderRulesSnapshot {
+    project_root: to_string(payload?.project_root ?? ""),
+    rules: host_reminder_rules_from_value(payload?.rules),
+    diagnostics: host_reminder_diagnostics_from_value(payload?.diagnostics),
+  }
+}
+
+fn host_hook_stats_from_value(raw: unknown) -> HostHookStats {
+  const payload = as_dict(raw)
+  return HostHookStats {
+    matched_count: to_int(payload?.matched_count) ?? 0,
+    fired_count: to_int(payload?.fired_count) ?? 0,
+    blocked_count: to_int(payload?.blocked_count) ?? 0,
+    per_event: host_hook_telemetry_map(payload?.per_event),
+  }
+}
+
+fn host_runtime_bool(raw: unknown) -> bool {
+  if type_of(raw) == "bool" {
+    return raw
+  }
+  return false
+}
+
+/** Get the current task description from the runtime input. */
+pub fn host_task(env: HarnessEnv) -> string {
+  const input = host_pipeline_input(env)
+  for key in ["task", "message", "prompt", "value"] {
+    const value = input[key]
+    if type_of(value) == "string" && value.trim() {
+      return value
+    }
+  }
+  const env_task = env.get("HARN_TASK") ?? ""
+  if env_task.trim() {
+    return env_task
+  }
+  return ""
+}
+
+/**
+ * Get the host-injected pipeline input payload.
+ *
+ * This remains an opaque dict: its shape is mode-specific and owned by each
+ * typed mode boundary, not by the runtime transport.
+ */
+pub fn host_pipeline_input(env: HarnessEnv) -> dict<string, unknown> {
+  const binding = tool_invocation_binding()
+  if binding != nil && keys(binding).contains("burin_pipeline_input") {
+    const input = binding.burin_pipeline_input
+    require type_of(input) == "dict", "prepared pipeline input must be a map"
+    return input
+  }
+  const result = try {
+    host_call("runtime.pipeline_input", {})
+  }
+  if is_ok(result) {
+    const input = unwrap(result)
+    require type_of(input) == "dict", "host pipeline input must be a map"
+    return input
+  }
+  const error = unwrap_err(result)
+  // Harn exposes string errors; only an absent standalone transport permits this fallback.
+  if error != "Runtime error: host_call: unsupported operation runtime.pipeline_input"
+    || (env.get("BURIN_PIPELINE_INPUT_JSON") ?? "").trim() == "" {
+    throw error
+  }
+  return host_environment_pipeline_input(env)
+}
+
+/**
+ * The workspace the host opened this session in.
+ *
+ * `assistant` is the one assistant (coordinator overlay, `remember`, connected
+ * services); otherwise this is a plain project session. `consented_roots` are
+ * the folders the person let the assistant read, edit and start workers in;
+ * the host mounts each one into the session. `project_tools_enabled` is false
+ * only for the assistant's private workspace with no consented folder, where
+ * file, code and command tools are off.
+ */
+pub struct HostWorkspace {
+  assistant: bool
+  project_tools_enabled: bool
+  root: string
+  consented_roots: list<string>
+}
+
+/**
+ * Read the host's `workspace: {mode, projectToolsEnabled, root, consentedRoots}`
+ * record once.
+ *
+ * `spec/workspace-record-vectors.json` pins the record for this reader and the
+ * Rust writer. A session with no record (the IDE, eval fixtures) is a project
+ * session.
+ */
+pub fn host_workspace(input: dict) -> HostWorkspace {
+  const raw = input?.workspace
+  if type_of(raw) != "dict" {
+    return HostWorkspace {
+      assistant: false,
+      project_tools_enabled: true,
+      root: "",
+      consented_roots: [],
+    }
+  }
+  const roots = type_of(raw?.consentedRoots) == "list" ? raw.consentedRoots : []
+  return HostWorkspace {
+    assistant: raw?.mode == "assistant",
+    project_tools_enabled: raw?.projectToolsEnabled != false,
+    root: type_of(raw?.root) == "string" ? raw.root : "",
+    consented_roots: roots.filter({ root -> type_of(root) == "string" }).to_list(),
+  }
+}
+
+/** Decode the explicit standalone input without consulting the host transport. */
+pub fn host_environment_pipeline_input(env: HarnessEnv) -> dict<string, unknown> {
+  const raw = env.get("BURIN_PIPELINE_INPUT_JSON") ?? ""
+  if raw {
+    const parsed = try {
+      json_parse(raw)
+    }
+    require is_ok(parsed), "BURIN_PIPELINE_INPUT_JSON must contain valid JSON"
+    const value = unwrap(parsed)
+    require type_of(value) == "dict", "BURIN_PIPELINE_INPUT_JSON must contain an object"
+    return value
+  }
+  return {}
+}
+
+/**
+ * Agent-loop options carrying the host's identity for this turn's prompt.
+ * Harn echoes it with the prompt's canonical history id, which a host rewind
+ * forks before.
+ */
+pub fn task_message_opts(input: dict) -> {initial_user_message_id?: string} {
+  const message_id = to_string(input?.task_message_id ?? "").trim()
+  return if message_id == "" {
+    {}
+  } else {
+    {initial_user_message_id: message_id}
+  }
+}
+
+/**
+ * Return the Burin-owned root for user-scoped product state.
+ *
+ * Current hosts project this typed boundary under `BURIN_HOME`. The fallback
+ * preserves direct-pipeline and older-host behavior in Burin's namespace;
+ * never fall through to standalone Harn's own state root.
+ */
+pub fn host_user_state_root(harness: {fs: HarnessFs, env: HarnessEnv}) -> string {
+  const root = to_string(host_pipeline_input(harness.env).user_state_root ?? "").trim()
+  if root != "" {
+    return root
+  }
+  const burin_home = to_string(harness.env.get("BURIN_HOME") ?? "").trim()
+  if burin_home != "" {
+    return path_join(burin_home, "agent-context")
+  }
+  return path_join(harness.fs.home_dir(), ".burin", "agent-context")
+}
+
+/** Check whether the current pipeline input marks this run as a dry run. */
+pub fn host_runtime_dry_run(env: HarnessEnv) -> bool {
+  return host_runtime_bool(host_pipeline_input(env).dry_run)
+}
+
+/**
+ * Whether this run must serve context that depends only on repository content.
+ *
+ * The eval/headless host sets this; interactive IDE/TUI hosts leave it unset so
+ * the product path is unchanged. Some context layers are discovered from the
+ * operator's own machine — external skill catalogs under `.claude/skills` and
+ * `.burin/skills` are the live example — and a run that admits them serves a
+ * system prompt that is a function of the workstation rather than the repo,
+ * which makes prompts non-reproducible and eval comparisons unsound.
+ *
+ * Takes the already-resolved pipeline input rather than the env so a turn that
+ * has read `runtime.pipeline_input` once does not issue a second host call.
+ */
+pub fn host_runtime_hermetic_context(input: dict = {}) -> bool {
+  return host_runtime_bool(input?.hermetic_context)
+}
+
+fn host_runtime_has(runtime: HarnessRuntime, operation: string) -> bool {
+  const result = try {
+    runtime.host_has("runtime", operation)
+  }
+  if is_ok(result) {
+    return unwrap(result)
+  }
+  return false
+}
+
+/** Return the resolved runtime path model for the current execution. */
+pub fn host_runtime_paths(fs: HarnessFs) -> HostRuntimePaths {
+  return host_runtime_paths_from_value(fs.runtime_paths())
+}
+
+/** Return the configured Harn state root for the current project. */
+pub fn host_state_root(fs: HarnessFs) -> string {
+  return host_runtime_paths(fs).state_root
+}
+
+/** Return the configured Harn run-record root for the current project. */
+pub fn host_run_root(fs: HarnessFs) -> string {
+  return host_runtime_paths(fs).run_root
+}
+
+/** Record metadata about a completed run via the runtime. */
+pub fn host_record_run(args: dict) -> bool {
+  const result = try {
+    host_call("runtime.record_run", args)
+  }
+  if is_ok(result) {
+    return unwrap(result) ?? false
+  }
+  return false
+}
+
+/** Set the final result text for the pipeline run. */
+pub fn host_set_result(harness: Harness, text: string) -> nil {
+  // Standalone subprocess bridges consume the result from stdout. Keep this
+  // explicit: newer Harn runtimes expose `runtime.set_result` even when no
+  // embedding host is present to capture its payload.
+  if host_pipeline_input(harness.env).emit_result_to_stdio ?? false {
+    harness.stdio.print(text + "\n")
+    return nil
+  }
+  // Prefer privileged-wire `host_call` here. `HarnessRuntime.set_result` is not a
+  // dict-taking typed method on v0.10.58 (only `record_run` accepts args), so the
+  // capability-migration rewrite to `harness.runtime.set_result({text})` fails
+  // arity, gets swallowed by `try`, and silently falls through to stdio — which
+  // leaves BurinHostResponder.take_result empty under ACP.
+  if host_runtime_has(harness.runtime, "set_result") {
+    const result = try {
+      host_call("runtime.set_result", {text: text})
+    }
+    if is_ok(result) {
+      return unwrap(result)
+    }
+  }
+  // Stdio fallback when no host set_result capability is present, such as
+  // running this pipeline directly via `harn run` for debugging.
+  harness.stdio.print(text + "\n")
+  return nil
+}
+
+/**
+ * Report the RESOLVED feature-flag map (flag key -> resolved variant) the
+ * executing pipeline actually applied this run, so the host can surface it in the
+ * headless `--print-json` envelope as `resolved_flags`. The eval harness asserts
+ * requested-armed-flags ⊆ this map and LOUD-aborts as an infra-skip when an armed
+ * flag is silently absent (kills the stale-pipeline silent-flag-omission class).
+ *
+ * Best-effort + capability-gated: a host without `runtime.set_resolved_flags`
+ * (an older binary, or `harn run` with no mocked runtime) is a silent no-op, and
+ * an empty map (no overlay pinned) is skipped so the byte-identical no-overlay
+ * baseline emits no snapshot.
+ */
+pub fn host_set_resolved_flags(runtime: HarnessRuntime, flags: dict) -> nil {
+  if len(flags) == 0 {
+    return nil
+  }
+  if !host_runtime_has(runtime, "set_resolved_flags") {
+    return nil
+  }
+  const _ = try {
+    host_call("runtime.set_resolved_flags", {flags: flags})
+  }
+  return nil
+}
+
+/**
+ * Report the RUN FEATURE AUDIT TRAIL source (the layer-1 flag-eval records + the
+ * layer-2 expected-active manifest, from lib/runtime/feature-audit.harn) so the host
+ * can surface it in the headless `--print-json` envelope as `feature_audit`, where a
+ * reader (`harn run features` / the harness-debugger `feature_audit` MCP tool)
+ * audits it against the run's transcript firing signals post-run.
+ *
+ * DELIBERATELY a SEPARATE channel from `runtime.set_resolved_flags`: that witness is
+ * a FLAT `{flag: variant}` map the eval harness iterates as flags; the audit source
+ * is a nested `{schema, records, expected}` object. Keeping them apart means RFAT
+ * adds zero risk to the resolved-flags subset check.
+ *
+ * Best-effort + capability-gated: a host without `runtime.set_feature_audit` (an
+ * older binary, or a standalone `harn run`) is a silent no-op, and a nil/empty
+ * source is skipped so a run with RFAT OFF emits nothing (byte-identical).
+ */
+pub fn host_set_feature_audit(runtime: HarnessRuntime, source: any) -> nil {
+  if type_of(source) != "dict" || len(source) == 0 {
+    return nil
+  }
+  if !host_runtime_has(runtime, "set_feature_audit") {
+    return nil
+  }
+  const _ = try {
+    host_call("runtime.set_feature_audit", {source: source})
+  }
+  return nil
+}
+
+/**
+ * Report Harn's ABANDONMENT RECORD for a run its terminal policy convicted of
+ * not doing the work (harn#7915), so the host can name the reason on a surface
+ * a person reads: the headless `--print-json` envelope's `abandonment` and the
+ * TUI status line. The payload is Harn's own record: `{cause,
+ * natural_stop_reason, attempted_tool_calls, succeeded_tool_calls,
+ * last_rejection_category}`.
+ *
+ * Harn owns the decision and this owns nothing but the carry. Without it the
+ * only thing that crosses the seam is the terminal KIND — `completion
+ * unverified` — which tells a reader that the run failed and nothing about why,
+ * so a run blocked by a denied approval and a run whose every tool call errored
+ * reach the surface as the same sentence.
+ *
+ * Reported ONLY when Harn convicted the run. An absent record means the rule
+ * did not fire, never that a default was stamped, so a reader can tell "not
+ * abandoned" from "not checked" the same way Harn can.
+ *
+ * Best-effort + capability-gated: a host without `runtime.set_abandonment` (an
+ * older binary, or a standalone `harn run`) is a silent no-op.
+ */
+pub fn host_set_abandonment(runtime: HarnessRuntime, record: any) -> nil {
+  if type_of(record) != "dict" || len(record) == 0 {
+    return nil
+  }
+  if !host_runtime_has(runtime, "set_abandonment") {
+    return nil
+  }
+  const _ = try {
+    host_call("runtime.set_abandonment", {record: record})
+  }
+  return nil
+}
+
+/**
+ * Forward the PRODUCT-WRITTEN COMPLETION RECEIPT so the host can surface it in
+ * the headless `--print-json` envelope as `completion_receipt`.
+ *
+ * The receipt is the product's own answer to two questions a reader previously
+ * had to reconstruct: what ended the run, and what closed each acceptance row.
+ * Reconstruction is a parallel implementation of a decision that was already
+ * made, and the eval's version read an absent signal as a voluntary finish. See
+ * lib/runtime/completion-receipt.harn for the shape and its tri-state rules.
+ *
+ * Reported whenever the completion gate ran, including for a run it rejected.
+ * An absent receipt therefore means the gate never reached a decision, which is
+ * a different fact from a decision that went against the run, and a reader must
+ * be able to tell them apart.
+ *
+ * Best-effort + capability-gated: a host without `runtime.set_completion_receipt`
+ * (an older binary, or a standalone `harn run`) is a silent no-op.
+ */
+pub fn host_set_completion_receipt(runtime: HarnessRuntime, receipt: any) -> nil {
+  if type_of(receipt) != "dict" || len(receipt) == 0 {
+    return nil
+  }
+  if !host_runtime_has(runtime, "set_completion_receipt") {
+    return nil
+  }
+  const _ = try {
+    host_call("runtime.set_completion_receipt", {receipt: receipt})
+  }
+  return nil
+}
+
+/**
+ * Forward the CONTEXT-ASSEMBLY RECEIPT so the host can surface it in the
+ * headless `--print-json` envelope as `context_assembly`.
+ *
+ * The receipt is the census of what actually reached the model this turn: each
+ * guidance file by path and size with whether the budget delivered it, each
+ * context layer's size, and the tool-catalog counts. It exists because a reader
+ * auditing a run could otherwise only grep the session store for a filename and
+ * find nothing, and that zero is indistinguishable from the file never being
+ * read — the store keeps per-call accounting, never the assembled prompt.
+ *
+ * Sizes only, never bodies. This value lands in an envelope printed to stdout,
+ * which is not a private prompt channel.
+ *
+ * Best-effort + capability-gated: a host without `runtime.set_context_assembly`
+ * (an older binary, or a standalone `harn run`) is a silent no-op.
+ */
+pub fn host_set_context_assembly(runtime: HarnessRuntime, receipt: any) -> nil {
+  if type_of(receipt) != "dict" || len(receipt) == 0 {
+    return nil
+  }
+  if !host_runtime_has(runtime, "set_context_assembly") {
+    return nil
+  }
+  const _ = try {
+    host_call("runtime.set_context_assembly", {receipt: receipt})
+  }
+  return nil
+}
+
+/**
+ * Report the CONCURRENT-AGENT START-GATE decision
+ * (lib/runtime/peer-coordination.harn) so the host can surface it in the
+ * headless `--print-json` envelope as `peer_coordination`. The payload is the
+ * gate's own decision dict: `{active, verdict, worktree_path, peer_count}`.
+ *
+ * Reported on EVERY run, including `{active: false, verdict: "disabled"}` when
+ * the flag is OFF. That is the point: without it, "the gate ran and decided to
+ * proceed", "the gate ran and was disabled", and "this pipeline never reached
+ * the gate at all" are the same observation — absent — and a reader has to infer
+ * the verdict from lease files and worktree side effects. A run that pivoted and
+ * a run that never fired then look identical to any probe.
+ *
+ * Best-effort + capability-gated: a host without `runtime.set_peer_coordination`
+ * (an older binary, or a standalone `harn run`) is a silent no-op.
+ */
+pub fn host_set_peer_coordination(runtime: HarnessRuntime, decision: dict) -> nil {
+  if type_of(decision) != "dict" || len(decision) == 0 {
+    return nil
+  }
+  if !host_runtime_has(runtime, "set_peer_coordination") {
+    return nil
+  }
+  const _ = try {
+    host_call("runtime.set_peer_coordination", {decision: decision})
+  }
+  return nil
+}
+
+/** Run a named sub-pipeline via the runtime. */
+pub fn host_run_pipeline(name: string) -> unknown {
+  const result = try {
+    host_call("runtime.run_pipeline", {name: name})
+  }
+  if is_ok(result) {
+    return unwrap(result)
+  }
+  return nil
+}
+
+/** Emit a streaming response chunk to the UI. */
+pub fn host_emit_response(
+  harness: {stdio: HarnessStdio, runtime: HarnessRuntime},
+  text: string,
+) -> nil {
+  if host_runtime_has(harness.runtime, "emit_response") {
+    const result = try {
+      host_call("runtime.emit_response", {text: text})
+    }
+    if is_ok(result) {
+      return unwrap(result)
+    }
+  }
+  // Same stdio fallback rationale as `host_set_result` above.
+  harness.stdio.print(text + "\n")
+  return nil
+}
+
+/** Set the tool guard configuration for the current run. */
+pub fn host_set_tool_guard(runtime: HarnessRuntime, config: dict) -> nil {
+  if !host_runtime_has(runtime, "set_tool_guard") {
+    return nil
+  }
+  return host_call("runtime.set_tool_guard", config)
+}
+
+/** Read a bundled resource file by path. */
+pub fn host_read_resource(path: string) -> string {
+  guard path else {
+    return ""
+  }
+  const result = host_call("runtime.read_resource", {path: path})
+  if type_of(result) == "string" {
+    return result
+  }
+  const payload = as_dict(result)
+  if payload?.is_error {
+    return ""
+  }
+  const content = payload?.content
+  if type_of(content) == "string" {
+    return content
+  }
+  return ""
+}
+
+/**
+ * Execute a host lifecycle hook and return its structured outcome.
+ *
+ * Gated on runtime capability support so the manifest-level
+ * PreToolUse / PostToolUse handlers in `lib/hooks/host-delegates.harn`
+ * are no-ops when no embedder host is attached (eg. `harn test`,
+ * `harn run` against a freestanding `.harn` file). The empty response
+ * dict is interpreted as `not blocked, no reminders or warnings` by every
+ * caller.
+ */
+pub fn host_execute_hook(runtime: HarnessRuntime, args: dict) -> HostHookExecutionResult {
+  if !host_runtime_has(runtime, "execute_hook") {
+    return host_hook_execution_result_from_value({})
+  }
+  return host_hook_execution_result_from_value(host_call("runtime.execute_hook", args))
+}
+
+/** Return parsed project reminder-rule TOML files from the host. */
+pub fn host_user_reminder_rules(runtime: HarnessRuntime) -> HostReminderRulesSnapshot {
+  if !host_runtime_has(runtime, "reminder_rules") {
+    return host_reminder_rules_snapshot_from_value({})
+  }
+  return host_reminder_rules_snapshot_from_value(host_call("runtime.reminder_rules", {}))
+}
+
+/** Return aggregate hook telemetry for the current run. */
+pub fn host_hook_stats() -> HostHookStats {
+  try {
+    return host_hook_stats_from_value(host_call("runtime.hook_stats", {}))
+  } catch {
+    return host_hook_stats_from_value({})
+  }
+}

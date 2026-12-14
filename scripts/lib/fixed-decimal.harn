@@ -1,0 +1,41 @@
+/**
+ * `x` with exactly `digits` places after the point, rounded from the exact
+ * binary value with ties away from zero: JavaScript's `toFixed`, so reports
+ * ported from Node print the same digits.
+ *
+ * `round(x, digits)` scales the float before rounding, and the scaling itself
+ * rounds: 23/20 is stored just below 1.15, yet `round(23.0 / 20.0, 1)` is 1.2.
+ * A decimal holds the stored value exactly enough to see which side of the tie
+ * it is on.
+ */
+pub fn fixed_decimal(x: float, digits: int) -> string {
+  let scale = 1
+  for _ in range(digits) {
+    scale = scale * 10
+  }
+  const scaled = decimal(
+    if x < 0.0 {
+      -x
+    } else {
+      x
+    },
+  )
+    * decimal(scale)
+  const truncated = to_int(scaled)
+  if truncated == nil {
+    throw "fixed_decimal: cannot truncate " + to_string(scaled)
+  }
+  let units: int = truncated
+  if scaled - decimal(units) >= decimal("0.5") {
+    units = units + 1
+  }
+  const sign = if x < 0.0 {
+    "-"
+  } else {
+    ""
+  }
+  if digits == 0 {
+    return sign + to_string(units)
+  }
+  return sign + to_string(units / scale) + "." + to_string(units % scale).pad_left(digits, "0")
+}

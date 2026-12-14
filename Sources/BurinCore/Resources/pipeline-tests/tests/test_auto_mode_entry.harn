@@ -1,0 +1,133 @@
+import { CapabilityFixture, with_capability_fixtures, with_scenario } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { host_run_pipeline } from "../../pipelines/lib/host/runtime"
+import { completion_receipt_latest_store_key } from "../../pipelines/lib/runtime/completion-receipt"
+import { run_auto_mode } from "../../pipelines/mode/auto"
+import { completion_judge_reply } from "./completion_judge_fixture"
+
+pipeline test_runtime_subpipeline_transport_preserves_opaque_result(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "run_pipeline", result: {status: "custom"}}],
+    { _ ->
+      const result = host_run_pipeline("infra/prompt-librarian-refresh")
+      assert_eq(result?.status, "custom", "runtime transport does not invent a result schema")
+      return nil
+    },
+  )
+}
+
+fn auto_mode_host_mocks(
+  dry_run: bool = false,
+  change_events: list = [],
+) -> list<CapabilityFixture> {
+  const current_seq = if len(change_events) > 0 {
+    len(change_events)
+  } else {
+    0
+  }
+  const runtime_input = {
+    task: "hello",
+    dry_run: dry_run,
+    selected_tool_format: "native",
+    selected_provider: "mock",
+    selected_model: "mock-model",
+    task_intent_classifier_enabled: false,
+  }
+  return [{capability: "runtime", method: "pipeline_input", result: runtime_input, repeat: true}]
+    + [
+      {capability: "runtime", method: "record_run", result: true},
+      {capability: "runtime", method: "emit_response", unregistered_ok: true, result: true},
+      {capability: "runtime", method: "set_result", unregistered_ok: true, result: true},
+      {capability: "project", method: "skills", unregistered_ok: true, result: []},
+      {
+        capability: "workspace",
+        method: "project_root",
+        result: "/tmp/burin-auto-mode-test-project",
+      },
+      {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+      {capability: "code_index", method: "current_seq", result: current_seq},
+      {capability: "code_index", method: "changes_since", result: change_events},
+    ]
+}
+
+fn call_count(calls: list, capability: string, operation: string) -> int {
+  let count = 0
+  for call in calls ?? [] {
+    if call?.capability == capability && call?.operation == operation {
+      count = count + 1
+    }
+  }
+  return count
+}
+
+pipeline test_auto_mode_builds_bootstrap_from_the_code_index(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: auto_mode_host_mocks(
+        false,
+        [{seq: 1, op: "write", path: "src/auto_mode_sentinel.rs", size: 7}],
+      ),
+      llm: [
+        {text: "Done.\n${done_sentinel()}"},
+        completion_judge_reply({verdict: "done", detail: "The mocked turn completed."}),
+      ],
+    },
+    { _ ->
+      const result = run_auto_mode(harness)
+      const calls = harness.testing.calls()
+      assert(result.contains("Done"), "auto mode should complete the mocked turn")
+      const receipt = harness.runtime.store_get(completion_receipt_latest_store_key())
+      assert_eq(
+        receipt?.terminal?.kind,
+        "natural",
+        "the actual auto reporting path must carry Harn's reached terminal",
+      )
+      assert(
+        call_count(calls, "runtime", "run_pipeline") == 0,
+        "auto mode starts no sub-pipeline before the first reply; calls: ${calls}",
+      )
+      assert(
+        call_count(calls, "code_index", "current_seq") >= 1,
+        "bootstrap context must consult canonical code_index current_seq; calls: ${calls}",
+      )
+      assert(
+        call_count(calls, "code_index", "changes_since") >= 1,
+        "nonzero code_index seq must drive canonical changes_since; calls: ${calls}",
+      )
+      assert(
+        call_count(calls, "codeindex", "current_seq") == 0,
+        "auto mode should not use the legacy codeindex capability; calls: ${calls}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_auto_mode_dry_run_returns_preview_without_llm(harness: Harness) {
+  with_scenario(
+    harness,
+    {capabilities: auto_mode_host_mocks(true), llm: []},
+    { _ ->
+      const result = run_auto_mode(harness)
+      assert(result.contains("No LLM call was made."), "dry-run must not enter the LLM loop")
+      assert(
+        result.contains("----- BEGIN SERVED SYSTEM PROMPT -----"),
+        "dry-run should dump the provider-bound system prompt",
+      )
+      assert(
+        result.contains("Workspace outline files: 0"),
+        "dry-run must not walk the workspace outline",
+      )
+      assert(
+        result.contains("Recent activity files: 0"),
+        "dry-run must not warm/read recent activity",
+      )
+      assert(result.contains("----- BEGIN USER TASK -----"), "dry-run should include the task text")
+      assert(result.contains("Selected tools:"), "dry-run should include tool-surface selection")
+      assert(len(harness.llm.mock_calls()) == 0, "dry-run must not consume or request LLM mocks")
+      return nil
+    },
+  )
+}

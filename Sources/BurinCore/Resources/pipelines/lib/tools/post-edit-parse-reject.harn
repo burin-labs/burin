@@ -1,0 +1,390 @@
+import { agent_emit_event } from "std/agent/state"
+import { host_read_text } from "../host/workspace"
+import { catalog_has_authoritative_check } from "../lang/catalog-authoritative-check"
+import { language_for_path } from "../lang/runtime"
+import "../types/edit-dispatch"
+import {
+  clear_rejected_candidate,
+  render_candidate_error_excerpt,
+  retain_rejected_candidate,
+} from "./edit-candidate-repair"
+import { path_extension } from "path-utils"
+import { static_check_envelope_from_value } from "static-check-contract"
+import { authoritative_check_fallback } from "static-check-fallback"
+
+/** Stable event schema consumed by run-eval and the debugger. */
+pub fn post_edit_parse_reject_decision_schema() -> string {
+  return "burin.post_edit_parse_reject_decision.v1"
+}
+
+fn parse_reject_state(language: string, fields: dict = {}) -> AuthoritativeParseRejectState {
+  return AuthoritativeParseRejectState {
+    applicable: fields?.applicable ?? false,
+    available: fields?.available ?? false,
+    language: language,
+    catalog_authoritative: fields?.applicable ?? false,
+    pre_available: fields?.pre_available ?? false,
+    pre_errors: fields?.pre_errors ?? 0,
+    post_available: fields?.post_available ?? false,
+    post_errors: fields?.post_errors ?? 0,
+    post_clean: fields?.post_clean ?? false,
+    regression: fields?.regression ?? false,
+    should_reject: fields?.should_reject ?? false,
+    detail: fields?.detail ?? "",
+    reason_code: fields?.reason_code ?? "",
+    check_unavailable_reason: fields?.check_unavailable_reason ?? "",
+    scratch_error: fields?.scratch_error ?? "",
+    post_check: static_check_envelope_from_value(fields?.post_check),
+  }
+}
+
+/** Empty state for disabled, deferred, and new-file branches. */
+pub fn post_edit_parse_reject_not_applicable_state() -> AuthoritativeParseRejectState {
+  return parse_reject_state("")
+}
+
+fn run_authoritative_checker(
+  harness: Harness,
+  path: string,
+  language: string,
+  checker_fn: any = nil,
+) -> dict? {
+  return try {
+    if checker_fn {
+      checker_fn(path, language)
+    } else {
+      authoritative_check_fallback(harness, path, language)
+    }
+  } catch {
+    nil
+  }
+}
+
+fn authoritative_check_text(
+  harness: Harness,
+  path: string,
+  language: string,
+  content: string,
+  checker_fn: any = nil,
+) -> dict? {
+  const ext = path_extension(path)
+  const suffix = ext != "" ? "." + ext : ""
+  const scratch_dir = try {
+    to_string(harness.fs.mkdtemp_in_workspace("burin-authoritative-preedit"))
+  } catch {
+    ""
+  }
+  guard scratch_dir != "" else {
+    return {
+      scratch_error: "could not create an in-workspace scratch dir for the pre-edit baseline check",
+    }
+  }
+  const temp_path = path_join(scratch_dir, "preedit" + suffix)
+  return try {
+    const wrote = try {
+      harness.fs.write_text(temp_path, content ?? "")
+      true
+    } catch {
+      false
+    }
+    if !wrote {
+      {scratch_error: "could not write the in-workspace pre-edit baseline scratch copy"}
+    } else {
+      const result = run_authoritative_checker(harness, temp_path, language, checker_fn)
+      result
+    }
+  } finally {
+    try {
+      harness.fs.delete(scratch_dir)
+    } catch {
+      nil
+    }
+  }
+}
+
+/**
+ * Validate a candidate string with the authoritative checker WITHOUT touching
+ * `path` (writes to an in-workspace scratch copy). Returns
+ * `{available, error_count, diagnostics}` — the shape the region-repair rung
+ * needs to decide whether a repaired candidate is clean enough to promote.
+ */
+pub fn authoritative_check_candidate(
+  harness: Harness,
+  path: string,
+  content: string,
+  checker_fn: any = nil,
+) -> dict {
+  const language = try {
+    language_for_path(harness, path)
+  } catch {
+    ""
+  }
+  guard language != "" && catalog_has_authoritative_check(harness, language) else {
+    return {available: false, error_count: 0, diagnostics: []}
+  }
+  const result = authoritative_check_text(harness, path, language, content, checker_fn)
+  guard result && (result?.available ?? false) else {
+    return {available: false, error_count: 0, diagnostics: []}
+  }
+  return {
+    available: true,
+    error_count: to_int(result?.error_count) ?? 0,
+    diagnostics: result?.diagnostics ?? [],
+  }
+}
+
+fn authoritative_reject_message(diags: dict, language: string) -> string {
+  const provenance = to_string(diags?.provenance ?? "authoritative-check")
+  const first = (diags?.diagnostics ?? [])[0]
+  if first {
+    return "authoritative syntax check for ${language} (${provenance}) found a new error at L${to_int(first?.line ?? 0)}: ${to_string(first?.message ?? "syntax error")}"
+  }
+  return "authoritative syntax check for ${language} (${provenance}) found a new error"
+}
+
+fn authoritative_unavailable_reason(stage: string, result: dict?) -> string {
+  const provenance = to_string(result?.provenance ?? "").trim()
+  if provenance {
+    return "${stage}: ${provenance}"
+  }
+  return "${stage}: authoritative checker unavailable"
+}
+
+/** Dependency-injected seam used by the edit boundary and deterministic tests. */
+pub fn authoritative_parse_reject_state_with_checker(
+  harness: Harness,
+  path: string,
+  original_text: string,
+  checker_fn: any = nil,
+) -> AuthoritativeParseRejectState {
+  const language = try {
+    language_for_path(harness, path)
+  } catch {
+    ""
+  }
+  guard language != "" && catalog_has_authoritative_check(harness, language) else {
+    return parse_reject_state(language)
+  }
+  const pre = authoritative_check_text(harness, path, language, original_text ?? "", checker_fn)
+  if pre?.scratch_error != nil {
+    const scratch_error = to_string(pre?.scratch_error)
+    const reason = "pre: " + scratch_error
+    return parse_reject_state(
+      language,
+      {
+        applicable: true,
+        available: true,
+        should_reject: true,
+        detail: "authoritative pre-edit baseline check could not run: " + scratch_error,
+        reason_code: "authoritative_check_infrastructure",
+        check_unavailable_reason: reason,
+        scratch_error: scratch_error,
+      },
+    )
+  }
+  guard pre && (pre?.available ?? false) else {
+    const reason = authoritative_unavailable_reason("pre", pre)
+    return parse_reject_state(
+      language,
+      {
+        applicable: true,
+        detail: "authoritative pre-edit baseline check unavailable: " + reason,
+        reason_code: "authoritative_pre_check_unavailable",
+        check_unavailable_reason: reason,
+      },
+    )
+  }
+  const pre_errors = to_int(pre?.error_count) ?? 0
+  const post = run_authoritative_checker(harness, path, language, checker_fn)
+  guard post && (post?.available ?? false) else {
+    const reason = authoritative_unavailable_reason("post", post)
+    return parse_reject_state(
+      language,
+      {
+        applicable: true,
+        pre_available: true,
+        pre_errors: pre_errors,
+        detail: "authoritative post-edit check unavailable: " + reason,
+        reason_code: "authoritative_post_check_unavailable",
+        check_unavailable_reason: reason,
+      },
+    )
+  }
+  const post_errors = to_int(post?.error_count) ?? 0
+  if post_errors <= pre_errors {
+    // The edit did not add authoritative errors, so any retained region-repair
+    // candidate for this file is now stale — drop it so a later stale-anchor
+    // exact_patch cannot promote obsolete bytes.
+    clear_rejected_candidate(pick(harness, ["code_index", "runtime"]), path)
+  }
+  if post_errors > pre_errors {
+    // The post check ran against the candidate still on disk at `path`, so the
+    // offending line(s) must be rendered in candidate coordinates and the
+    // candidate retained as the region-repair scratch buffer BEFORE the caller
+    // rolls the file back — the reverted file no longer contains the cited line.
+    const candidate_content = host_read_text(harness, path) ?? ""
+    const excerpt = render_candidate_error_excerpt(candidate_content, post)
+    if excerpt != "" {
+      // Pin retention to the reverted base the caller restores after rollback,
+      // so a later promote applies only while the file still equals it.
+      retain_rejected_candidate(
+        pick(harness, ["code_index", "runtime"]),
+        path,
+        candidate_content,
+        original_text ?? "",
+      )
+    }
+    const reject_detail = if excerpt != "" {
+      "${authoritative_reject_message(post, language)}\n\n${excerpt}"
+    } else {
+      authoritative_reject_message(post, language)
+    }
+    return parse_reject_state(
+      language,
+      {
+        applicable: true,
+        available: true,
+        pre_available: true,
+        pre_errors: pre_errors,
+        post_available: true,
+        post_errors: post_errors,
+        regression: true,
+        should_reject: true,
+        detail: reject_detail,
+        reason_code: "authoritative_parse_regression",
+        post_check: post,
+      },
+    )
+  }
+  return parse_reject_state(
+    language,
+    {
+      applicable: true,
+      available: true,
+      pre_available: true,
+      pre_errors: pre_errors,
+      post_available: true,
+      post_errors: post_errors,
+      post_clean: post_errors == 0,
+      post_check: post,
+    },
+  )
+}
+
+fn post_edit_parse_reject_decision(
+  session_id: string,
+  path: string,
+  action: string,
+  enabled: bool,
+  batch_deferred: bool,
+  existed_before: bool,
+  state: AuthoritativeParseRejectState,
+  rejected: bool,
+  rollback: dict? = nil,
+) -> PostEditParseRejectDecision {
+  const rollback_completed = rejected && to_string(rollback?.rollback ?? "") == "completed"
+  const check_available = state.pre_available && state.post_available
+  const handled = if !state.applicable {
+    false
+  } else if rejected {
+    rollback_completed
+  } else {
+    state.available
+  }
+  return PostEditParseRejectDecision {
+    schema: post_edit_parse_reject_decision_schema(),
+    receipt_kind: "post_edit_parse_reject_decision",
+    session_id: session_id,
+    path: path,
+    action: action,
+    enabled: enabled,
+    batch_deferred: batch_deferred,
+    existed_before: existed_before,
+    applicable: state.applicable,
+    handled: handled,
+    language: state.language,
+    catalog_authoritative: state.catalog_authoritative,
+    check_available: check_available,
+    pre_available: state.pre_available,
+    pre_errors: state.pre_errors,
+    post_available: state.post_available,
+    post_errors: state.post_errors,
+    regression: state.regression,
+    should_reject: state.should_reject,
+    reason_code: state.reason_code,
+    check_unavailable_reason: state.check_unavailable_reason,
+    scratch_error: state.scratch_error,
+    rejected: rejected,
+    rollback_completed: rollback_completed,
+    rollback_error: to_string(rollback?.rollback_error ?? ""),
+  }
+}
+
+/** Normalize an event-log value once at the schema-owning boundary. */
+pub fn normalize_post_edit_parse_reject_decision(value: dict) -> PostEditParseRejectDecision? {
+  guard to_string(value?.schema ?? "") == post_edit_parse_reject_decision_schema()
+    && to_string(value?.receipt_kind ?? "")
+      == "post_edit_parse_reject_decision" else {
+    return nil
+  }
+  return PostEditParseRejectDecision {
+    schema: post_edit_parse_reject_decision_schema(),
+    receipt_kind: "post_edit_parse_reject_decision",
+    session_id: to_string(value?.session_id ?? ""),
+    path: to_string(value?.path ?? ""),
+    action: to_string(value?.action ?? ""),
+    enabled: value?.enabled == true,
+    batch_deferred: value?.batch_deferred == true,
+    existed_before: value?.existed_before == true,
+    applicable: value?.applicable == true,
+    handled: value?.handled == true,
+    language: to_string(value?.language ?? ""),
+    catalog_authoritative: value?.catalog_authoritative == true,
+    check_available: value?.check_available == true,
+    pre_available: value?.pre_available == true,
+    pre_errors: to_int(value?.pre_errors) ?? 0,
+    post_available: value?.post_available == true,
+    post_errors: to_int(value?.post_errors) ?? 0,
+    regression: value?.regression == true,
+    should_reject: value?.should_reject == true,
+    reason_code: to_string(value?.reason_code ?? ""),
+    check_unavailable_reason: to_string(value?.check_unavailable_reason ?? ""),
+    scratch_error: to_string(value?.scratch_error ?? ""),
+    rejected: value?.rejected == true,
+    rollback_completed: value?.rollback_completed == true,
+    rollback_error: to_string(value?.rollback_error ?? ""),
+  }
+}
+
+/** Emit the exact branch taken without leaking source bytes or relying on prose. */
+pub fn emit_post_edit_parse_reject_decision(
+  agent: HarnessAgent,
+  path: string,
+  action: string,
+  enabled: bool,
+  batch_deferred: bool,
+  existed_before: bool,
+  state: AuthoritativeParseRejectState,
+  rejected: bool = false,
+  rollback: dict? = nil,
+) -> nil {
+  const session_id = to_string(agent.current_id() ?? "").trim()
+  guard session_id != "" else {
+    return nil
+  }
+  const decision = post_edit_parse_reject_decision(
+    session_id,
+    path,
+    action,
+    enabled,
+    batch_deferred,
+    existed_before,
+    state,
+    rejected,
+    rollback,
+  )
+  const _ = try {
+    agent_emit_event(agent, session_id, "typed_checkpoint", decision)
+  }
+  return nil
+}

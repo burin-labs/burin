@@ -1,0 +1,45 @@
+import { TaskDeliverable } from "../../pipelines/lib/runtime/task-intent"
+
+pub fn task_intent_fixture(
+  deliverable: TaskDeliverable,
+  requires_write: bool,
+  forbids_write: bool,
+  read_only_agent: bool,
+) -> dict {
+  return {
+    deliverable: deliverable,
+    requires_workspace_write: requires_write,
+    forbids_workspace_write: forbids_write,
+    should_use_read_only_agent: read_only_agent,
+    confidence: 0.96,
+    language: "test",
+    reasons: ["fixture"],
+    execution_requirements: {delegation: "unspecified", parallelism: "unspecified"},
+  }
+}
+
+pub fn read_only_task_intent_fixture() -> dict {
+  return task_intent_fixture("answer", false, true, true)
+}
+
+pub fn required_tool_task_intent_fixture(tool_name: string, quote: string) -> dict {
+  return read_only_task_intent_fixture()
+    + {required_tool_directives: [{tool: tool_name, quote: quote}]}
+}
+
+/**
+ * A confident write-shaped classification.
+ *
+ * `skill_ids` is what activation reads since skill selection moved onto this
+ * classifier, so a fixture that omits it is asserting "the classifier chose no
+ * skills" rather than "this test does not care". A live assertion about a skill
+ * body in the prompt has to name the skill here.
+ */
+pub fn write_task_intent_fixture(skill_ids: list = []) -> dict {
+  return task_intent_fixture("workspace_change", true, false, false)
+    + {skill_ids: skill_ids}
+}
+
+pub fn answer_task_intent_fixture() -> dict {
+  return task_intent_fixture("answer", false, false, false)
+}

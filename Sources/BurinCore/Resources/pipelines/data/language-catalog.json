@@ -1,0 +1,3891 @@
+[
+  {
+    "id": "c",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)CTestTestfile\\.cmake$",
+        "note": "CTest's generated test registry."
+      },
+      {
+        "path": "(^|/)CMakeLists\\.txt$",
+        "line": "add_test|enable_testing|set_tests_properties|WILL_FAIL|CTEST",
+        "note": "CMakeLists.txt is shared build configuration; only its test registration counts."
+      }
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "\\bassert\\(\\s*true\\s*\\)",
+        "caseSensitive": true,
+        "note": "Bare assert(true). C assert.h spells it this way, and so do Scala stdlib and ScalaTest; the accessor unions rows, so one home is enough."
+      }
+    ],
+    "skipVectors": [
+      {
+        "pattern": "\\bTEST_IGNORE(_MESSAGE)?\\s*\\(",
+        "caseSensitive": true,
+        "note": "Unity (C) in-body skip macros."
+      }
+    ],
+    "name": "C",
+    "extensions": [
+      "c",
+      "h"
+    ],
+    "testFilePatterns": [
+      "_test.c",
+      "test_"
+    ],
+    "importPrefixes": [
+      "#include "
+    ],
+    "importPathRegex": "#include\\s+\"([\\w\\-/.]+)\"",
+    "testFrameworks": [
+      "unity",
+      "cmocka",
+      "criterion"
+    ],
+    "testFrameworkParsers": {
+      "ctest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "tests passed,",
+              "Test #"
+            ],
+            "totalPatterns": [
+              "out of (\\d+)"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+tests?\\s+failed"
+            ],
+            "timePatterns": [
+              "Total Test time \\(real\\) =\\s+([0-9.]+ sec)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "Test\\s+#\\d+:\\s+(\\S+).*\\*\\*\\*(?:Failed|Timeout|Exception)",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "unity": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              " Tests ",
+              " Failures ",
+              "OK\n",
+              "FAIL\n"
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+Tests\\s+\\d+\\s+Failures"
+            ],
+            "failedPatterns": [
+              "\\d+\\s+Tests\\s+(\\d+)\\s+Failures"
+            ],
+            "skippedPatterns": [
+              "\\d+\\s+Tests\\s+\\d+\\s+Failures\\s+(\\d+)\\s+Ignored"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^.+?:\\d+:(\\w+):FAIL.*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "cmocka": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "test(s) run",
+              "[==========]",
+              "[  FAILED  ]"
+            ],
+            "totalPatterns": [
+              "\\[==========\\]\\s+(\\d+)\\s+test\\(s\\)\\s+run"
+            ],
+            "failedPatterns": [
+              "\\[\\s*FAILED\\s*\\]\\s+(\\d+)\\s+test\\(s\\)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\[\\s*FAILED\\s*\\]\\s+(\\S+)\\s*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "criterion": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "Synthesis:",
+              "Tested:",
+              "Failing:"
+            ],
+            "totalPatterns": [
+              "Tested:\\s+(\\d+)"
+            ],
+            "passedPatterns": [
+              "Passing:\\s+(\\d+)"
+            ],
+            "failedPatterns": [
+              "Failing:\\s+(\\d+)"
+            ],
+            "skippedPatterns": [
+              "Skipped:\\s+(\\d+)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\[FAIL\\]\\s+(\\S+)::(\\S+):",
+                "template": "{0}::{1}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "test_helpers.h",
+      "test_utils.h"
+    ],
+    "resolveExtensions": [
+      "h",
+      "c"
+    ],
+    "testCommands": {
+      "ctest": "rm -rf build/burin-intent-test && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B build/burin-intent-test -G Ninja; else cmake -S . -B build/burin-intent-test; fi; } && cmake --build build/burin-intent-test && ctest --test-dir build/burin-intent-test -N | grep -Eq 'Total Tests: [1-9][0-9]*' && ctest --test-dir build/burin-intent-test --output-on-failure",
+      "make": "rm -rf build/burin-intent-test && cmake -S . -B build/burin-intent-test && cmake --build build/burin-intent-test && ctest --test-dir build/burin-intent-test -N | grep -Eq 'Total Tests: [1-9][0-9]*' && ctest --test-dir build/burin-intent-test --output-on-failure"
+    },
+    "buildCommands": {
+      "cmake": "rm -rf build/burin-intent-test && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B build/burin-intent-test -G Ninja; else cmake -S . -B build/burin-intent-test; fi; } && cmake --build build/burin-intent-test",
+      "make": "make"
+    },
+    "warmBuild": {
+      "cmake": "rm -rf {build_dir} && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B {build_dir} -G Ninja; else cmake -S . -B {build_dir}; fi; } && cmake --build {build_dir}"
+    },
+    "fastCheck": null,
+    "staticCheck": {
+      "command": "$COMPILER -fsyntax-only -Wall $FLAGS$FILE 2>&1",
+      "tier": "semantic",
+      "skipGuard": "unresolved-include",
+      "note": "clang/clang++ -fsyntax-only single-file pass; skips when only unresolved-#include fatals and no compile_commands.json (project headers unseen). Compiler + project flags injected by the adapter."
+    },
+    "defaultTestImports": [
+      "#include \"unity.h\""
+    ],
+    "assertionPatterns": [
+      "TEST_ASSERT_EQUAL_INT(expected, actual)",
+      "TEST_ASSERT_TRUE(condition)"
+    ],
+    "scaffoldStub": "\t/* TODO: implement */",
+    "trivialBody": "    /* trivial */",
+    "compileErrorPatterns": [
+      "error:",
+      "fatal error:",
+      "undefined reference"
+    ],
+    "compileErrorExitCode": 2,
+    "testFilterDisabled": true,
+    "importAutoFixEnabled": true,
+    "passedCountPatterns": [
+      "(\\d+)\\s+tests?\\s+passed",
+      "(\\d+)\\s+(?:passed|passing)"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+tests?\\s+failed",
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "100% tests passed"
+    ],
+    "formatters": [
+      {
+        "name": "clang-format",
+        "kind": "deterministic_in_place",
+        "check": "clang-format --dry-run --Werror $FILE",
+        "apply": "clang-format -i $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "entryPointFiles": [
+      "main.c"
+    ],
+    "projectChecks": [{"manifest": "CMakeLists.txt", "test": "rm -rf build/burin-intent-test && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B build/burin-intent-test -G Ninja; else cmake -S . -B build/burin-intent-test; fi; } && cmake --build build/burin-intent-test && ctest --test-dir build/burin-intent-test -N | grep -Eq 'Total Tests: [1-9][0-9]*' && ctest --test-dir build/burin-intent-test --output-on-failure", "build": "cmake -S . -B build && cmake --build build"}],
+    "packageManifests": [
+      "CMakeLists.txt",
+      "Makefile"
+    ],
+    "sourceCorroboratedManifests": [
+      "Makefile"
+    ],
+    "testDirectoryNames": [
+      "tests",
+      "test"
+    ],
+    "testScopingHint": "Run 'ctest -R test_name' to scope to specific tests, or run the test binary directly.",
+    "testFilterTemplate": "-R {testName}"
+  },
+  {
+    "id": "cpp",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)meson\\.build$",
+        "line": "\\btest\\s*\\(",
+        "note": "meson.build is shared; only its test() registrations count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "ctest"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "EXPECT_TRUE\\(\\s*true\\s*\\)",
+        "caseSensitive": true,
+        "note": "gtest non-fatal boolean tautology."
+      },
+      {
+        "pattern": "ASSERT_TRUE\\(\\s*true\\s*\\)",
+        "caseSensitive": true,
+        "note": "gtest fatal boolean tautology."
+      }
+    ],
+    "skipVectors": [
+      {
+        "pattern": "\\bGTEST_SKIP\\s*\\(",
+        "caseSensitive": true,
+        "note": "gtest in-body skip macro."
+      },
+      {
+        "pattern": "\\bTEST(_F|_P)?\\s*\\(\\s*(DISABLED_|[A-Za-z_][A-Za-z0-9_]*\\s*,\\s*DISABLED_)",
+        "caseSensitive": true,
+        "note": "gtest DISABLED_ prefix on the suite or the test name: both TEST(DISABLED_Suite, name) and TEST_F(Suite, DISABLED_name) are dropped from the run while --gtest_list_tests stays >= 1 and ctest exits 0."
+      }
+    ],
+    "name": "C++",
+    "taskIntentAliases": [
+      "cpp",
+      "c plus plus"
+    ],
+    "extensions": [
+      "cpp",
+      "cc",
+      "cxx",
+      "hpp",
+      "hh",
+      "hxx",
+      "h"
+    ],
+    "testFilePatterns": [
+      "_test.cpp",
+      "_test.cc",
+      "test_"
+    ],
+    "importPrefixes": [
+      "#include "
+    ],
+    "importPathRegex": "#include\\s+\"([\\w\\-/.]+)\"",
+    "testFrameworks": [
+      "gtest",
+      "catch2",
+      "doctest"
+    ],
+    "testFrameworkParsers": {
+      "ctest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "tests passed,",
+              "Test #"
+            ],
+            "totalPatterns": [
+              "out of (\\d+)"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+tests?\\s+failed"
+            ],
+            "timePatterns": [
+              "Total Test time \\(real\\) =\\s+([0-9.]+ sec)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "Test\\s+#\\d+:\\s+(\\S+).*\\*\\*\\*(?:Failed|Timeout|Exception)",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "test_helpers.h",
+      "test_utils.h"
+    ],
+    "resolveExtensions": [
+      "h",
+      "hpp",
+      "cpp",
+      "cc"
+    ],
+    "testCommands": {
+      "ctest": "rm -rf build/burin-intent-test && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B build/burin-intent-test -G Ninja; else cmake -S . -B build/burin-intent-test; fi; } && cmake --build build/burin-intent-test && ctest --test-dir build/burin-intent-test -N | grep -Eq 'Total Tests: [1-9][0-9]*' && ctest --test-dir build/burin-intent-test --output-on-failure",
+      "make": "rm -rf build/burin-intent-test && cmake -S . -B build/burin-intent-test && cmake --build build/burin-intent-test && ctest --test-dir build/burin-intent-test -N | grep -Eq 'Total Tests: [1-9][0-9]*' && ctest --test-dir build/burin-intent-test --output-on-failure"
+    },
+    "buildCommands": {
+      "cmake": "rm -rf build/burin-intent-test && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B build/burin-intent-test -G Ninja; else cmake -S . -B build/burin-intent-test; fi; } && cmake --build build/burin-intent-test",
+      "make": "make"
+    },
+    "warmBuild": {
+      "cmake": "rm -rf {build_dir} && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B {build_dir} -G Ninja; else cmake -S . -B {build_dir}; fi; } && cmake --build {build_dir}"
+    },
+    "fastCheck": null,
+    "staticCheck": {
+      "command": "$COMPILER -fsyntax-only -Wall $FLAGS$FILE 2>&1",
+      "tier": "semantic",
+      "skipGuard": "unresolved-include",
+      "note": "clang/clang++ -fsyntax-only single-file pass; skips when only unresolved-#include fatals and no compile_commands.json (project headers unseen). Compiler + project flags injected by the adapter."
+    },
+    "defaultTestImports": [
+      "#include <gtest/gtest.h>"
+    ],
+    "assertionPatterns": [
+      "EXPECT_EQ(a, b)",
+      "ASSERT_TRUE(condition)"
+    ],
+    "scaffoldStub": "\t// TODO: implement",
+    "trivialBody": "    // trivial",
+    "compileErrorPatterns": [
+      "error:",
+      "fatal error:",
+      "undefined reference"
+    ],
+    "compileErrorExitCode": 2,
+    "testFilterDisabled": true,
+    "importAutoFixEnabled": true,
+    "passedCountPatterns": [
+      "(\\d+)\\s+tests?\\s+passed",
+      "(\\d+)\\s+(?:passed|passing)"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+tests?\\s+failed",
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "100% tests passed"
+    ],
+    "formatters": [
+      {
+        "name": "clang-format",
+        "kind": "deterministic_in_place",
+        "check": "clang-format --dry-run --Werror $FILE",
+        "apply": "clang-format -i $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "entryPointFiles": [
+      "main.cpp",
+      "main.c"
+    ],
+    "packageManifests": [
+      "CMakeLists.txt",
+      "Makefile"
+    ],
+    "sourceCorroboratedManifests": [
+      "Makefile"
+    ],
+    "testDirectoryNames": [
+      "tests",
+      "test"
+    ],
+    "testScopingHint": "Run 'ctest -R test_name' to scope to specific tests, or run the test binary directly.",
+    "testFilterTemplate": "-R {testName}",
+    "testCommandAliases": [
+      "ctest"
+    ]
+  },
+  {
+    "id": "csharp",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)[^/]+\\.runsettings$",
+        "note": "dotnet test run settings."
+      },
+      {
+        "path": "(^|/)xunit\\.runner\\.json$",
+        "note": "xUnit runner configuration."
+      },
+      {
+        "path": "(^|/)Directory\\.Build\\.props$",
+        "line": "IsTestProject|VSTest|TreatWarningsAsErrors|NoWarn",
+        "note": "Directory.Build.props is shared build configuration; only the test and warning keys count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "dotnet"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "\\b(?:Classic)?Assert\\.True\\(\\s*true\\s*\\)",
+        "caseSensitive": true,
+        "note": "xUnit/NUnit Assert.True(true) and NUnit's ClassicAssert.True(true)."
+      }
+    ],
+    "workspaceTestCommands": [
+      "dotnet test(\\s|$)"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "\\[(Fact|Theory)\\s*\\(\\s*Skip\\s*=",
+        "caseSensitive": true,
+        "note": "xUnit [Fact(Skip = \"...\")] / [Theory(Skip = \"...\")] attributes (the @-sigil decorator arm never matches C# bracket attributes)."
+      },
+      {
+        "pattern": "\\[Ignore\\s*(\\]|\\()",
+        "caseSensitive": true,
+        "note": "NUnit/MSTest [Ignore] / [Ignore(\"...\")] attributes."
+      }
+    ],
+    "name": "C#",
+    "taskIntentAliases": [
+      "csharp",
+      "c sharp",
+      "dotnet",
+      ".net"
+    ],
+    "extensions": [
+      "cs"
+    ],
+    "testFilePatterns": [
+      "Tests.cs",
+      "Test.cs",
+      "_test.cs"
+    ],
+    "importPrefixes": [
+      "using "
+    ],
+    "importPathRegex": "using\\s+([\\w.]+)\\s*;",
+    "testFrameworks": [
+      "xunit",
+      "nunit",
+      "mstest"
+    ],
+    "testFrameworkParsers": {
+      "dotnet": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "Passed:",
+              "Failed:"
+            ],
+            "detectContainsAll": [
+              "Total:"
+            ],
+            "totalPatterns": [
+              "Total:\\s+(\\d+)"
+            ],
+            "passedPatterns": [
+              "Passed:\\s+(\\d+)"
+            ],
+            "failedPatterns": [
+              "Failed:\\s+(\\d+)"
+            ],
+            "skippedPatterns": [
+              "Skipped:\\s+(\\d+)"
+            ]
+          }
+        ]
+      },
+      "nunit": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "Passed:",
+              "Failed:"
+            ],
+            "detectContainsAll": [
+              "Total:"
+            ],
+            "totalPatterns": [
+              "Total:\\s+(\\d+)"
+            ],
+            "passedPatterns": [
+              "Passed:\\s+(\\d+)"
+            ],
+            "failedPatterns": [
+              "Failed:\\s+(\\d+)"
+            ],
+            "skippedPatterns": [
+              "Skipped:\\s+(\\d+)"
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [],
+    "resolveExtensions": [
+      "cs"
+    ],
+    "testCommands": {
+      "dotnet": "dotnet test"
+    },
+    "buildCommands": {
+      "build": "dotnet build",
+      "lint": "dotnet format --verify-no-changes"
+    },
+    "warmBuild": {
+      "dotnet": "dotnet build"
+    },
+    "fastCheck": "dotnet build --no-restore",
+    "defaultTestImports": [
+      "using Xunit;"
+    ],
+    "assertionPatterns": [
+      "Assert.Equal(expected, actual)",
+      "Assert.True(condition)",
+      "Assert.Throws<Exception>(() => {})"
+    ],
+    "scaffoldStub": "{ throw new NotImplementedException(); }",
+    "trivialBody": "    return;",
+    "placeholderDeclaration": "public void {name}() {\n{body}\n}",
+    "compileErrorPatterns": [
+      "error CS",
+      "Build FAILED"
+    ],
+    "compileErrorExitCode": 1,
+    "testFilterTemplate": "--filter {testClass}",
+    "passedCountPatterns": [
+      "Passed:\\s+(\\d+)",
+      "Passed!\\s+-\\s+Failed:\\s+0"
+    ],
+    "failedCountPatterns": [
+      "Failed:\\s+(\\d+)"
+    ],
+    "testPassIndicators": [
+      "Passed!",
+      "Failed:   0"
+    ],
+    "totalCountPatterns": [
+      "Total tests:\\s+(\\d+)",
+      "Total:\\s+(\\d+)"
+    ],
+    "namespacePattern": "^namespace\\s+[\\w.]+\\s*[;{]?",
+    "namespaceTemplate": "namespace {package};",
+    "namespaceDerivation": "dotpath",
+    "namespaceRoots": [
+      "src",
+      "test",
+      "tests",
+      "Source",
+      "Sources"
+    ],
+    "entryPointFiles": [
+      "Program.cs"
+    ],
+    "projectChecks": [{"manifest": "*.sln", "test": "dotnet test", "build": "dotnet build", "lint": "dotnet format --verify-no-changes"}, {"manifest": "*.slnx", "test": "dotnet test", "build": "dotnet build", "lint": "dotnet format --verify-no-changes"}, {"manifest": "*.csproj", "test": "dotnet test", "build": "dotnet build", "lint": "dotnet format --verify-no-changes"}],
+    "packageManifests": [
+      "Directory.Build.props"
+    ],
+    "testDirectoryNames": [
+      "Tests",
+      "tests"
+    ],
+    "testScopingHint": "Run 'dotnet test --filter FullyQualifiedName~ClassName' to scope to a specific test class.",
+    "formatters": [
+      {
+        "name": "dotnet format",
+        "kind": "deterministic_in_place",
+        "check": "dotnet format whitespace --folder --include $FILE --verify-no-changes",
+        "apply": "dotnet format whitespace --folder --include $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ]
+  },
+  {
+    "id": "dart",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)dart_test\\.ya?ml$",
+        "note": "package:test runner configuration."
+      },
+      {
+        "path": "(^|/)analysis_options\\.ya?ml$",
+        "note": "Dart analyzer configuration, which an analyze-shaped verify command enforces."
+      }
+    ],
+    "name": "Dart",
+    "extensions": [
+      "dart"
+    ],
+    "testFilePatterns": [
+      "_test.dart"
+    ],
+    "importPrefixes": [
+      "import ",
+      "export ",
+      "part "
+    ],
+    "importPathRegex": "(?:import|export|part)\\s+['\"]([^'\"]+)['\"]",
+    "testFrameworks": [
+      "flutter_test",
+      "test"
+    ],
+    "testHelperNames": [
+      "test_helpers.dart",
+      "test_utils.dart",
+      "mock_data.dart"
+    ],
+    "resolveExtensions": [
+      "dart"
+    ],
+    "testCommands": {
+      "flutter": "flutter test",
+      "dart": "dart test"
+    },
+    "buildCommands": {
+      "analyze": "dart analyze",
+      "build": "flutter build"
+    },
+    "fastCheck": "dart analyze",
+    "defaultTestImports": [
+      "import 'package:test/test.dart';"
+    ],
+    "assertionPatterns": [
+      "expect(x, equals(y))",
+      "expect(x, isTrue)"
+    ],
+    "scaffoldStub": "{ throw UnimplementedError(); }",
+    "trivialBody": "    // trivial",
+    "testFilterTemplate": "{file}",
+    "formatters": [
+      {
+        "name": "dart format",
+        "kind": "deterministic_in_place",
+        "check": "dart format --output=none --set-exit-if-changed $FILE",
+        "apply": "dart format $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "entryPointFiles": [
+      "main.dart"
+    ],
+    "packageManifests": [
+      "pubspec.yaml"
+    ],
+    "testDirectoryNames": [
+      "test"
+    ],
+    "testScopingHint": "Run 'dart test path/to/test_file.dart' to scope to a specific test file."
+  },
+  {
+    "id": "elixir",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)test/test_helper\\.exs$",
+        "note": "ExUnit's global configuration hook."
+      },
+      {
+        "path": "(^|/)mix\\.exs$",
+        "line": "test_paths|preferred_cli_env|elixirc_paths|test_coverage",
+        "note": "mix.exs is shared; only its test-path and CLI-env keys count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "mix"
+    ],
+    "name": "Elixir",
+    "extensions": [
+      "ex",
+      "exs"
+    ],
+    "testFilePatterns": [
+      "_test.exs"
+    ],
+    "importPrefixes": [
+      "import ",
+      "use ",
+      "require ",
+      "alias "
+    ],
+    "importPathRegex": "(?:import|use|alias|require)\\s+([A-Z][\\w.]+)",
+    "testFrameworks": [
+      "ExUnit"
+    ],
+    "testFrameworkParsers": {
+      "exunit": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAll": ["Finished in "],
+            "detectRegexes": ["(?m)^Result:\\s+\\d+/\\d+\\s+passed", "(?m)^Failed:\\s+[1-9]\\d*\\s+tests?"],
+            "rejectRegexes": ["(?m)^Result:\\s+\\d+\\s+passed"],
+            "passedPatterns": ["(?m)^Result:\\s+(\\d+)/\\d+\\s+passed"],
+            "failedPatterns": ["(?m)^Failed:\\s+(\\d+)\\s+tests?"],
+            "skippedPatterns": ["(\\d+)\\s+(?:skipped|excluded)"],
+            "countAggregation": "sum",
+            "timePatterns": ["Finished in\\s+([0-9.]+)\\s+seconds"],
+            "failurePatterns": [{"pattern": "\\d+\\)\\s+(test .+?)\\s+\\(", "template": "{0}", "message": "See output above"}]
+          },
+          {
+            "kind": "unstructured",
+            "detectContainsAll": ["Finished in "],
+            "detectRegexes": ["(?m)^Result:\\s+\\d+\\s+passed"],
+            "rejectRegexes": ["(?m)^Result:\\s+\\d+/\\d+\\s+passed", "(?m)^Failed:\\s+\\d+\\s+tests?"],
+            "passedPatterns": ["(?m)^Result:\\s+(\\d+)\\s+passed"],
+            "failedPatterns": ["(?m)^Failed:\\s+(\\d+)\\s+tests?"],
+            "skippedPatterns": ["(\\d+)\\s+(?:skipped|excluded)"],
+            "countAggregation": "sum",
+            "timePatterns": ["Finished in\\s+([0-9.]+)\\s+seconds"]
+          },
+          {
+            "kind": "unstructured",
+            "detectContainsAll": [
+              "Finished in "
+            ],
+            "detectRegexes": [
+              "\\d+\\s+tests?,\\s+\\d+\\s+failures?"
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+tests?,"
+            ],
+            "failedPatterns": [
+              "\\d+\\s+tests?,\\s+(\\d+)\\s+failures?"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+excluded",
+              "(\\d+)\\s+skipped"
+            ],
+            "timePatterns": [
+              "Finished in\\s+([0-9.]+s)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "\\d+\\)\\s+(test .+?)\\s+\\(",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "test_helper.exs",
+      "conn_case.ex",
+      "data_case.ex"
+    ],
+    "resolveExtensions": [
+      "ex",
+      "exs"
+    ],
+    "testCommands": {
+      "mix": "mix test"
+    },
+    "buildCommands": {
+      "build": "mix compile",
+      "lint": "mix credo"
+    },
+    "warmBuild": {
+      "mix": "mix deps.get --quiet && mix compile"
+    },
+    "fastCheck": "mix compile --warnings-as-errors",
+    "defaultTestImports": [
+      "use ExUnit.Case"
+    ],
+    "assertionPatterns": [
+      "assert x == y",
+      "assert_raise(Error, fn -> end)",
+      "refute condition"
+    ],
+    "scaffoldStub": "raise \"not implemented\"",
+    "trivialBody": "    :ok",
+    "compileErrorPatterns": [
+      "** (CompileError)",
+      "== Compilation error"
+    ],
+    "compileErrorExitCode": 1,
+    "passedCountPatterns": [
+      "(\\d+) tests?, 0 failures"
+    ],
+    "failedCountPatterns": [
+      "(\\d+) failures?"
+    ],
+    "testPassIndicators": [
+      "0 failures"
+    ],
+    "failedTestNamePatterns": [
+      "\\d+\\)\\s+test\\s+(.+)"
+    ],
+    "formatters": [
+      {
+        "name": "mix format",
+        "kind": "deterministic_in_place",
+        "check": "mix format --check-formatted $FILE",
+        "apply": "mix format $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "entryPointFiles": [
+      "application.ex"
+    ],
+    "projectChecks": [{"manifest": "mix.exs", "test": "mix test", "build": "mix compile", "lint": "mix format --check-formatted"}],
+    "packageManifests": [
+      "mix.exs"
+    ],
+    "testDirectoryNames": [
+      "test"
+    ],
+    "testScopingHint": "Run 'mix test path/to/test_file.exs' to scope to a specific test file. Use 'mix test path/to/test_file.exs:42' to scope to a specific line number."
+  },
+  {
+    "id": "go",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)\\.golangci\\.ya?ml$",
+        "note": "golangci-lint configuration, which a lint-shaped verify command enforces."
+      }
+    ],
+    "testRunnerStubNames": [
+      "go"
+    ],
+    "workspaceTestCommands": [
+      "go test\\s+\\./\\.\\.\\."
+    ],
+    "skipVectors": [
+      {
+        "pattern": "\\bt\\.Skip\\(",
+        "caseSensitive": false,
+        "note": "Go testing.T skip."
+      }
+    ],
+    "name": "Go",
+    "testSymbolPrefix": "Test",
+    "testSymbolCase": "pascal",
+    "taskIntentAliases": [
+      "golang"
+    ],
+    "extensions": [
+      "go"
+    ],
+    "formatters": [
+      {
+        "name": "goimports",
+        "kind": "deterministic_in_place",
+        "check": "goimports -l $FILE",
+        "apply": "goimports -w $FILE",
+        "cleanWhen": "exit_zero_and_silent"
+      },
+      {
+        "name": "gofmt",
+        "kind": "deterministic_in_place",
+        "check": "gofmt -l $FILE",
+        "apply": "gofmt -w $FILE",
+        "cleanWhen": "exit_zero_and_silent"
+      },
+      {
+        "name": "go mod tidy",
+        "kind": "deterministic_in_place",
+        "scope": "module",
+        "check": "go mod tidy -diff",
+        "apply": "go mod tidy",
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [
+            "go.mod"
+          ],
+          "manifestKeys": []
+        }
+      }
+    ],
+    "testFilePatterns": [
+      "_test.go"
+    ],
+    "importPrefixes": [
+      "import "
+    ],
+    "importPathRegex": "\"(\\.\\S+)\"",
+    "testFrameworks": [
+      "testing"
+    ],
+    "testFrameworkParsers": {
+      "go-test": {
+        "formats": [
+          {
+            "kind": "structured_json",
+            "jsonMode": "ndjson",
+            "detectContainsAny": [
+              "\"Action\""
+            ],
+            "eventField": "Action",
+            "eventMap": {
+              "run": "run",
+              "output": "output",
+              "pass": "pass",
+              "fail": "fail",
+              "skip": "skip"
+            },
+            "testField": "Test",
+            "classnameField": "Package",
+            "outputField": "Output"
+          },
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "--- PASS:",
+              "--- FAIL:"
+            ],
+            "passedLinePatterns": [
+              "^--- PASS:"
+            ],
+            "failedLinePatterns": [
+              "^--- FAIL:"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^--- FAIL: (\\S+)",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "helpers_test.go",
+      "testutil.go",
+      "mock.go"
+    ],
+    "resolveExtensions": [
+      "go"
+    ],
+    "testCommands": {
+      "go": "go test -json ./..."
+    },
+    "buildCommands": {
+      "build": "go build ./...",
+      "lint": "golangci-lint run"
+    },
+    "warmBuild": {
+      "go": "go build ./..."
+    },
+    "fastCheck": "go vet ./...",
+    "staticCheck": {
+      "command": "cd $DIR && go vet ./... 2>&1",
+      "tier": "semantic",
+      "note": "go vet ./... scoped to the edited file's directory; module-aware (catches undefined symbols + type misuse), so no separate go build subprocess."
+    },
+    "checkerInfrastructureMarkers": [
+      "is not in std"
+    ],
+    "defaultTestImports": [
+      "import (\n\t\"testing\"\n)"
+    ],
+    "assertionPatterns": [
+      "t.Errorf()",
+      "t.Fatalf()",
+      "t.Fatal()",
+      "t.Error()"
+    ],
+    "scaffoldStub": "\t// TODO: implement",
+    "trivialBody": "    // trivial",
+    "placeholderDeclaration": "func {name}() {\n{body}\n}",
+    "testPlaceholderDeclaration": "func {name}(t *testing.T) {\n{body}\n}",
+    "compileErrorPatterns": [
+      "build failed",
+      "cannot ",
+      "undefined:",
+      "imported and not used"
+    ],
+    "compileErrorExitCode": 2,
+    "testFilterTemplate": "./{dir}/",
+    "passedCountPatterns": [
+      "(\\d+)\\s+(?:passed|passing)"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "PASS",
+      "ok "
+    ],
+    "namespacePattern": "^package\\s+\\S+",
+    "namespaceTemplate": "package {package}",
+    "namespaceDerivation": "dirname",
+    "testNamespaceSharing": true,
+    "namespaceWarning": "Go test files in the same directory share a package namespace. Functions defined in sibling _test.go files are automatically available — DO NOT redeclare them.",
+    "failedTestNamePatterns": [
+      "--- FAIL: (\\w+)"
+    ],
+    "toolchainVersion": {
+      "manifests": [
+        {
+          "path": "go.mod",
+          "patterns": [
+            "(?m)^go\\s+([0-9][0-9.]*)"
+          ]
+        }
+      ],
+      "toolVersionsTool": "go"
+    },
+    "entryPointFiles": [
+      "main.go"
+    ],
+    "projectChecks": [{"manifest": "go.mod", "test": "go test ./...", "build": "go build ./...", "lint": "go vet ./..."}],
+    "packageManifests": [
+      "go.mod"
+    ],
+    "testDirectoryNames": [
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "CRITICAL: Go tests run per-PACKAGE, not per-file. Use 'go test ./path/to/package/' where the path ends with the DIRECTORY containing _test.go files. NEVER use 'go test file.go' or 'go test path/to/file_test.go'.",
+    "buildIntegration": {
+      "createdTestVerifySurface": "build"
+    },
+    "dependencyResolve": {
+      "command": "cd $DIR && go mod download 2>&1",
+      "manifests": [
+        "go.mod"
+      ]
+    },
+    "testCommandAliases": [
+      "go test"
+    ],
+    "testOutputFingerprints": [
+      "=== RUN",
+      "--- FAIL:"
+    ]
+  },
+  {
+    "id": "haskell",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)[^/]+\\.cabal$",
+        "line": "test-suite|ghc-options",
+        "note": "A cabal file is shared; only its test-suite stanza and compiler options count."
+      },
+      {
+        "path": "(^|/)package\\.ya?ml$",
+        "line": "tests:|ghc-options:",
+        "note": "hpack package.yaml is shared; only its tests and compiler options count."
+      }
+    ],
+    "name": "Haskell",
+    "extensions": [
+      "hs",
+      "lhs"
+    ],
+    "testFilePatterns": [
+      "Spec.hs",
+      "Test.hs"
+    ],
+    "importPrefixes": [
+      "import "
+    ],
+    "importPathRegex": "import\\s+(?:qualified\\s+)?([A-Z][\\w.]+)",
+    "testFrameworks": [
+      "hspec",
+      "tasty",
+      "HUnit"
+    ],
+    "testHelperNames": [
+      "SpecHelper.hs",
+      "TestHelper.hs"
+    ],
+    "resolveExtensions": [
+      "hs"
+    ],
+    "testCommands": {
+      "cabal": "cabal test",
+      "stack": "stack test"
+    },
+    "buildCommands": {
+      "build": "cabal build",
+      "lint": "hlint ."
+    },
+    "fastCheck": "cabal build",
+    "defaultTestImports": [
+      "import Test.Hspec"
+    ],
+    "assertionPatterns": [
+      "shouldBe expected actual",
+      "shouldReturn action expected",
+      "shouldThrow action selector"
+    ],
+    "scaffoldStub": "undefined",
+    "trivialBody": "  undefined",
+    "compileErrorPatterns": [
+      "error:",
+      "Error:",
+      "Could not find module"
+    ],
+    "compileErrorExitCode": 1,
+    "passedCountPatterns": [
+      "(\\d+)\\s+examples?,\\s+0 failures"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failures?"
+    ],
+    "testPassIndicators": [
+      "0 failures",
+      "All \\d+ tests passed"
+    ],
+    "failedTestNamePatterns": [
+      "FAIL\\s+(.+)"
+    ],
+    "entryPointFiles": [
+      "Main.hs"
+    ],
+    "projectChecks": [{"manifest": "stack.yaml", "test": "stack test", "build": "stack build"}, {"manifest": "cabal.project", "test": "cabal test", "build": "cabal build"}, {"manifest": "*.cabal", "test": "cabal test", "build": "cabal build"}],
+    "packageManifests": [
+      "package.yaml",
+      "stack.yaml"
+    ],
+    "testDirectoryNames": [
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "Run 'cabal test' or 'stack test' to run all tests. Use '--test-option --match \"pattern\"' to filter by test name.",
+    "formatters": [
+      {
+        "name": "ormolu",
+        "kind": "deterministic_in_place",
+        "check": "ormolu --mode check $FILE",
+        "apply": "ormolu --mode inplace $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ]
+  },
+  {
+    "id": "java",
+    "formatters": [
+      {
+        "name": "google-java-format",
+        "kind": "deterministic_in_place",
+        "check": "google-java-format --dry-run --set-exit-if-changed $FILE",
+        "apply": "google-java-format -i $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)junit-platform\\.properties$",
+        "note": "JUnit Platform runner configuration."
+      },
+      {
+        "path": "(^|/)pom\\.xml$",
+        "line": "surefire|failsafe|<skipTests>|<testFailureIgnore>|maven-compiler-plugin",
+        "note": "pom.xml is shared build configuration; only the test-plugin elements count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "gradle",
+      "gradlew",
+      "mvn"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "\\bassertTrue\\(\\s*true\\s*\\)",
+        "caseSensitive": false,
+        "note": "JUnit assertTrue(true). Case-insensitive because the argument spelling varies across JVM languages (Kotlin `true`, older suites `TRUE`)."
+      }
+    ],
+    "workspaceTestCommands": [
+      "mvn test(\\s|$)",
+      "gradle test(\\s|$)",
+      "(bash\\s+)?\\./gradlew test(\\s|$)"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "@Ignore\\b|@Disabled\\b",
+        "caseSensitive": false,
+        "note": "JUnit 4/5 annotations. Also reached by Kotlin/Scala JUnit suites; the accessor unions rows, so one home is enough."
+      }
+    ],
+    "name": "Java",
+    "extensions": [
+      "java"
+    ],
+    "testFilePatterns": [
+      "Test.java",
+      "Tests.java",
+      "IT.java"
+    ],
+    "importPrefixes": [
+      "import "
+    ],
+    "importPathRegex": null,
+    "testFrameworks": [
+      "junit",
+      "testng"
+    ],
+    "testFrameworkParsers": {
+      "junit": {
+        "formats": [
+          {
+            "kind": "junit_xml"
+          }
+        ]
+      },
+      "gradle": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "tests completed"
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+tests?\\s+completed"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+failed"
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "TestHelper.java",
+      "BaseTest.java"
+    ],
+    "resolveExtensions": [
+      "java"
+    ],
+    "testCommands": {
+      "maven": "mvn test",
+      "gradle": "gradle cleanTest test --rerun-tasks"
+    },
+    "buildCommands": {
+      "maven": "mvn compile",
+      "gradle": "gradle build"
+    },
+    "warmBuild": {
+      "gradle": "{launcher} --console=plain testClasses",
+      "maven": "mvn -q -o test-compile"
+    },
+    "fastCheck": null,
+    "defaultTestImports": [
+      "import org.junit.jupiter.api.Test;",
+      "import static org.junit.jupiter.api.Assertions.*;"
+    ],
+    "assertionPatterns": [
+      "assertEquals(expected, actual)",
+      "assertTrue(condition)",
+      "assertThrows(Exception.class, () -> {})"
+    ],
+    "scaffoldStub": "{ throw new UnsupportedOperationException(\"TODO\"); }",
+    "trivialBody": "    return;",
+    "placeholderDeclaration": "void {name}() {\n{body}\n}",
+    "compileErrorPatterns": [
+      "error:",
+      "BUILD FAILED",
+      "COMPILATION ERROR"
+    ],
+    "compileErrorExitCode": 1,
+    "testFilterTemplate": "--tests *{testClass}",
+    "passedCountPatterns": [
+      "(\\d+)\\s+tests?\\s+completed",
+      "(\\d+)\\s+tests?\\s+successful"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failures?",
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "Failures: 0",
+      "BUILD SUCCESSFUL in"
+    ],
+    "totalCountPatterns": [
+      "Tests run:\\s+(\\d+)",
+      "(\\d+)\\s+tests?\\s+completed"
+    ],
+    "namespacePattern": "^package\\s+[\\w.]+;?",
+    "namespaceTemplate": "package {package};",
+    "namespaceDerivation": "dotpath",
+    "namespaceRoots": [
+      "src/main/java",
+      "src/test/java"
+    ],
+    "entryPointFiles": [
+      "App.java",
+      "Main.java",
+      "Application.java"
+    ],
+    "projectChecks": [{"manifest": "mvnw", "test": "./mvnw test", "build": "./mvnw compile"}, {"manifest": "gradlew", "test": "./gradlew test", "build": "./gradlew build"}, {"manifest": "pom.xml", "test": "mvn test", "build": "mvn compile"}, {"manifest": "build.gradle", "test": "gradle test", "build": "gradle build"}, {"manifest": "build.gradle.kts", "test": "gradle test", "build": "gradle build"}],
+    "packageManifests": [
+      "pom.xml",
+      "build.gradle",
+      "build.gradle.kts",
+      "gradlew",
+      "gradlew.bat"
+    ],
+    "testDirectoryNames": [
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "Use '--tests *ClassName' with Gradle or '-Dtest=ClassName' with Maven to scope to a specific test class.",
+    "testCommandAliases": [
+      "gradle",
+      "gradlew",
+      "./gradlew"
+    ]
+  },
+  {
+    "id": "javascript",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)jest\\.config\\.[a-z]+$",
+        "note": "Jest runner configuration."
+      },
+      {
+        "path": "(^|/)jest\\.setup\\.[a-z]+$",
+        "note": "Jest setup file executed before every suite."
+      },
+      {
+        "path": "(^|/)\\.mocharc\\.[a-z]+$",
+        "note": "Mocha runner configuration."
+      },
+      {
+        "path": "(^|/)karma\\.conf\\.[a-z]+$",
+        "note": "Karma runner configuration."
+      },
+      {
+        "path": "(^|/)\\.nycrc(\\.[a-z]+)?$",
+        "note": "nyc coverage thresholds a verify command can assert on."
+      },
+      {
+        "path": "(^|/)package\\.json$",
+        "line": "\"(pre|post)?test(:[A-Za-z0-9_.:-]+)?\"\\s*:|\"(jest|mocha|ava|vitest)\"\\s*:",
+        "note": "package.json is shared with dependency metadata; only the test script and runner blocks count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "jest",
+      "vitest",
+      "mocha"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "expect\\(\\s*true\\s*\\)\\.toBe\\(\\s*true\\s*\\)",
+        "caseSensitive": false,
+        "note": "Jest/Vitest expect(true).toBe(true)."
+      }
+    ],
+    "workspaceTestCommands": [
+      "npm test(\\s|$)",
+      "pnpm test(\\s|$)",
+      "yarn test(\\s|$)",
+      "bun test(\\s|$)"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "\\.skip\\(|it\\.skip|describe\\.skip",
+        "caseSensitive": false,
+        "note": "Jest/Mocha/Vitest member skips: it.skip / describe.skip / .skip(."
+      }
+    ],
+    "name": "JavaScript",
+    "taskIntentAliases": [
+      "js",
+      "node",
+      "node.js"
+    ],
+    "extensions": [
+      "js",
+      "jsx",
+      "mjs",
+      "cjs"
+    ],
+    "testFilePatterns": [
+      ".test.js",
+      ".spec.js",
+      ".integration.test.js"
+    ],
+    "importPrefixes": [
+      "import ",
+      "} from ",
+      "require(",
+      "const "
+    ],
+    "importPathRegex": "from\\s+['\"](\\.\\S+)['\"]",
+    "testFrameworks": [
+      "vitest",
+      "jest",
+      "mocha",
+      "ava",
+      "tap"
+    ],
+    "testFrameworkParsers": {
+      "vitest": {
+        "formats": [
+          {
+            "kind": "structured_json",
+            "jsonMode": "json",
+            "detectContainsAll": [
+              "\"numTotalTests\"",
+              "\"testResults\""
+            ],
+            "recordsPath": "testResults",
+            "nestedRecordsPath": "assertionResults",
+            "suiteNameField": "name",
+            "classnameField": "classname",
+            "nameField": "fullName",
+            "statusField": "status",
+            "messageField": "failureMessages",
+            "statusMap": {
+              "passed": "pass",
+              "failed": "fail",
+              "pending": "skip",
+              "todo": "skip"
+            },
+            "totalPath": "numTotalTests",
+            "passedPath": "numPassedTests",
+            "failedPath": "numFailedTests",
+            "skippedPath": "numPendingTests"
+          },
+          {
+            "kind": "unstructured",
+            "detectRegexes": [
+              "(?m)^\\s*Tests\\s+\\d+\\s+(?:failed|passed|skipped|todo)"
+            ],
+            "totalPatterns": [
+              "(?m)^\\s*Tests\\s+.*?\\((\\d+)\\)\\s*$"
+            ],
+            "passedPatterns": [
+              "(?m)^\\s*Tests\\s+.*?(\\d+)\\s+passed"
+            ],
+            "failedPatterns": [
+              "(?m)^\\s*Tests\\s+.*?(\\d+)\\s+failed"
+            ],
+            "skippedPatterns": [
+              "(?m)^\\s*Tests\\s+.*?(\\d+)\\s+skipped"
+            ],
+            "timePatterns": [
+              "Duration\\s+([0-9.]+m?s)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*FAIL\\s+(.+?)\\s*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "jest": {
+        "formats": [
+          {
+            "kind": "structured_json",
+            "jsonMode": "json",
+            "detectContainsAll": [
+              "\"numTotalTests\"",
+              "\"testResults\""
+            ],
+            "recordsPath": "testResults",
+            "nestedRecordsPath": "assertionResults",
+            "suiteNameField": "name",
+            "classnameField": "classname",
+            "nameField": "fullName",
+            "statusField": "status",
+            "messageField": "failureMessages",
+            "statusMap": {
+              "passed": "pass",
+              "failed": "fail",
+              "pending": "skip",
+              "todo": "skip"
+            },
+            "totalPath": "numTotalTests",
+            "passedPath": "numPassedTests",
+            "failedPath": "numFailedTests",
+            "skippedPath": "numPendingTests"
+          },
+          {
+            "kind": "unstructured",
+            "detectRegexes": [
+              "(?m)^Tests:\\s+.*?\\d+\\s+total"
+            ],
+            "totalPatterns": [
+              "(?m)^Tests:\\s+.*?(\\d+)\\s+total"
+            ],
+            "passedPatterns": [
+              "(?m)^Tests:\\s+.*?(\\d+)\\s+passed"
+            ],
+            "failedPatterns": [
+              "(?m)^Tests:\\s+.*?(\\d+)\\s+failed"
+            ],
+            "skippedPatterns": [
+              "(?m)^Tests:\\s+.*?(\\d+)\\s+(?:skipped|todo)"
+            ],
+            "timePatterns": [
+              "Time:\\s+([0-9.]+\\s*s)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*(?:✕|×)\\s+(.+?)(?:\\s+\\(\\d+\\s*ms\\))?\\s*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "mocha": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              " passing",
+              " failing"
+            ],
+            "passedPatterns": [
+              "(\\d+)\\s+passing"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+failing"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*\\d+\\)\\s+(.+)$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "integration-helpers.js",
+      "test-utils.js",
+      "helpers.js",
+      "setup.js"
+    ],
+    "resolveExtensions": [
+      "js",
+      "jsx",
+      "mjs",
+      "cjs"
+    ],
+    "testCommands": {
+      "vitest": "npx vitest run",
+      "jest": "npx jest",
+      "mocha": "npx mocha"
+    },
+    "toolchainProbe": {
+      "vitest": "{node_exec} vitest --version",
+      "jest": "{node_exec} jest --version",
+      "mocha": "{node_exec} mocha --version"
+    },
+    "buildCommands": {
+      "lint": "npx eslint"
+    },
+    "fastCheck": "npx eslint --no-eslintrc --rule '{\"no-undef\": \"error\"}'",
+    "staticCheck": {
+      "command": null,
+      "tier": "skip",
+      "note": "No cheap single-file fallback (shares the typescript skip): per-edit type/semantic checking is deferred to the agent-driven verify / E2 oracle."
+    },
+    "defaultTestImports": [
+      "import { describe, it, expect } from 'vitest'"
+    ],
+    "assertionPatterns": [
+      "expect(x).toBe(y)",
+      "expect(x).toEqual(y)"
+    ],
+    "scaffoldStub": "{ throw new Error(\"TODO\") }",
+    "trivialBody": "    // trivial",
+    "placeholderDeclaration": "export function {name}() {\n{body}\n}",
+    "testPlaceholderDeclaration": "it(\"{name}\", () => {\n{body}\n})",
+    "passedCountPatterns": [
+      "Tests:\\s+(\\d+)\\s+passed",
+      "(\\d+)\\s+(?:passed|passing)"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failed"
+    ],
+    "testFilterTemplate": "-- {file}",
+    "testPassIndicators": [
+      "0 failed"
+    ],
+    "formatters": [
+      {
+        "name": "prettier",
+        "kind": "deterministic_in_place",
+        "check": "node_modules/.bin/prettier --list-different $FILE",
+        "apply": "node_modules/.bin/prettier --write $FILE",
+        "cleanWhen": "exit_zero_and_silent",
+        "declaredBy": {
+          "files": [
+            ".prettierrc",
+            ".prettierrc.json",
+            ".prettierrc.yaml",
+            ".prettierrc.yml",
+            ".prettierrc.json5",
+            ".prettierrc.js",
+            ".prettierrc.cjs",
+            ".prettierrc.mjs",
+            ".prettierrc.ts",
+            ".prettierrc.cts",
+            ".prettierrc.mts",
+            ".prettierrc.toml",
+            "prettier.config.js",
+            "prettier.config.cjs",
+            "prettier.config.mjs",
+            "prettier.config.ts",
+            "prettier.config.cts",
+            "prettier.config.mts"
+          ],
+          "manifestKeys": [
+            {
+              "manifest": "package.json",
+              "keyPath": [
+                "prettier"
+              ]
+            },
+            {
+              "manifest": "package.json",
+              "keyPath": [
+                "devDependencies",
+                "prettier"
+              ]
+            },
+            {
+              "manifest": "package.json",
+              "keyPath": [
+                "dependencies",
+                "prettier"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "entryPointFiles": [
+      "index.js",
+      "main.js",
+      "app.js",
+      "server.js"
+    ],
+    "packageManifests": [
+      "package.json"
+    ],
+    "testDirectoryNames": [
+      "__tests__",
+      "tests",
+      "test",
+      "spec"
+    ],
+    "testScopingHint": "Run tests for a specific file: 'npx jest path/to/file.test.js' or 'npx vitest run path/to/file.test.js'.",
+    "dependencyResolve": {
+      "command": "cd $DIR && npm install --package-lock-only --no-audit --no-fund 2>&1",
+      "manifests": [
+        "package.json"
+      ]
+    },
+    "testCommandAliases": [
+      "vitest",
+      "jest",
+      "mocha"
+    ],
+    "testOutputFingerprints": [
+      "expect(",
+      "toBe("
+    ]
+  },
+  {
+    "id": "kotlin",
+    "formatters": [
+      {
+        "name": "ktlint",
+        "kind": "deterministic_in_place",
+        "check": "ktlint $FILE",
+        "apply": "ktlint -F $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)build\\.gradle(\\.kts)?$",
+        "line": "\\btest\\s*[({]|useJUnitPlatform|ignoreFailures|excludeTestsMatching|filter\\s*\\{",
+        "note": "A Gradle build file is shared; only its test-task configuration counts."
+      }
+    ],
+    "name": "Kotlin",
+    "extensions": [
+      "kt",
+      "kts"
+    ],
+    "testFilePatterns": [
+      "Test.kt",
+      "Tests.kt",
+      "Spec.kt"
+    ],
+    "importPrefixes": [
+      "import "
+    ],
+    "importPathRegex": null,
+    "testFrameworks": [
+      "junit",
+      "kotest"
+    ],
+    "testFrameworkParsers": {
+      "kotest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAll": [
+              "Tests: ",
+              "Passed: "
+            ],
+            "totalPatterns": [
+              "Tests:\\s+(\\d+),",
+              "(\\d+)\\s+tests?\\s+completed"
+            ],
+            "passedPatterns": [
+              "Passed:\\s+(\\d+)"
+            ],
+            "failedPatterns": [
+              "Failed:\\s+(\\d+)",
+              "(\\d+)\\s+failed"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+skipped"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*(.+\\S)\\s+FAILED$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "TestHelper.kt",
+      "BaseTest.kt"
+    ],
+    "resolveExtensions": [
+      "kt"
+    ],
+    "testCommands": {
+      "gradle": "gradle cleanTest test --rerun-tasks"
+    },
+    "buildCommands": {
+      "gradle": "gradle build"
+    },
+    "fastCheck": null,
+    "defaultTestImports": [
+      "import kotlin.test.Test",
+      "import kotlin.test.assertEquals"
+    ],
+    "assertionPatterns": [
+      "assertEquals(expected, actual)",
+      "assertFailsWith<Exception> {}"
+    ],
+    "scaffoldStub": "{ TODO() }",
+    "trivialBody": "    return",
+    "placeholderDeclaration": "void {name}() {\n{body}\n}",
+    "compileErrorPatterns": [
+      "error:",
+      "BUILD FAILED",
+      "COMPILATION ERROR"
+    ],
+    "compileErrorExitCode": 1,
+    "testFilterTemplate": "--tests *{testClass}",
+    "passedCountPatterns": [
+      "(\\d+)\\s+tests?\\s+completed",
+      "(\\d+)\\s+tests?\\s+successful"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failures?",
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "Failures: 0",
+      "BUILD SUCCESSFUL in"
+    ],
+    "totalCountPatterns": [
+      "Tests run:\\s+(\\d+)",
+      "(\\d+)\\s+tests?\\s+completed"
+    ],
+    "namespacePattern": "^package\\s+[\\w.]+",
+    "namespaceTemplate": "package {package}",
+    "namespaceDerivation": "dotpath",
+    "namespaceRoots": [
+      "src/main/kotlin",
+      "src/test/kotlin",
+      "lib/src/main/kotlin",
+      "lib/src/test/kotlin"
+    ],
+    "entryPointFiles": [
+      "Main.kt",
+      "App.kt",
+      "Application.kt"
+    ],
+    "packageManifests": [
+      "build.gradle",
+      "build.gradle.kts",
+      "gradlew",
+      "gradlew.bat"
+    ],
+    "testDirectoryNames": [
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "Use '--tests *ClassName' with Gradle or '-Dtest=ClassName' with Maven to scope to a specific test class.",
+    "testCommandAliases": [
+      "gradle",
+      "gradlew",
+      "./gradlew"
+    ]
+  },
+  {
+    "id": "lua",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)\\.busted$",
+        "note": "Busted runner configuration."
+      }
+    ],
+    "name": "Lua",
+    "lineComment": "--",
+    "extensions": [
+      "lua"
+    ],
+    "testFilePatterns": [
+      "_spec.lua",
+      "_test.lua",
+      "test_"
+    ],
+    "importPrefixes": [
+      "require "
+    ],
+    "importPathRegex": "require\\s*[\"'(]([^\"')]+)[\"')]",
+    "testFrameworks": [
+      "busted",
+      "luaunit"
+    ],
+    "testHelperNames": [
+      "helpers.lua",
+      "test_helper.lua"
+    ],
+    "resolveExtensions": [
+      "lua"
+    ],
+    "testCommands": {
+      "busted": "busted",
+      "luaunit": "lua test.lua"
+    },
+    "buildCommands": {
+      "lint": "luacheck ."
+    },
+    "fastCheck": "luac -p $FILE",
+    "defaultTestImports": [],
+    "assertionPatterns": [
+      "assert.are.equal(expected, actual)",
+      "assert.is_true(condition)"
+    ],
+    "scaffoldStub": "error('not implemented')",
+    "trivialBody": "    -- trivial",
+    "compileErrorPatterns": [
+      "syntax error",
+      "unexpected symbol"
+    ],
+    "compileErrorExitCode": 1,
+    "passedCountPatterns": [
+      "(\\d+)\\s+successes"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failures?"
+    ],
+    "testPassIndicators": [
+      "0 failures",
+      "successes"
+    ],
+    "failedTestNamePatterns": [
+      "Failure.*:\\s+(.+)"
+    ],
+    "entryPointFiles": [
+      "main.lua",
+      "init.lua"
+    ],
+    "packageManifests": [],
+    "testDirectoryNames": [
+      "spec",
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "Run 'busted spec/file_spec.lua' to scope to a specific test file. Use '--filter \"pattern\"' to filter by test name."
+  },
+  {
+    "id": "php",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)phpunit\\.xml(\\.dist)?$",
+        "note": "PHPUnit runner configuration."
+      },
+      {
+        "path": "(^|/)tests/Pest\\.php$",
+        "note": "Pest's global configuration hook."
+      },
+      {
+        "path": "(^|/)composer\\.json$",
+        "line": "\"scripts\"\\s*:|\"test\"\\s*:",
+        "note": "composer.json is shared with dependency metadata; only its script block counts."
+      }
+    ],
+    "testRunnerStubNames": [
+      "pest",
+      "phpunit"
+    ],
+    "workspaceTestCommands": [
+      "composer test(\\s|$)",
+      "php artisan test(\\s|$)",
+      "(\\./)?vendor/bin/pest(\\s|$)",
+      "pest(\\s|$)"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "\\bmarkTestSkipped\\s*\\(",
+        "caseSensitive": false,
+        "note": "PHPUnit method skip."
+      },
+      {
+        "pattern": "\\)\\s*->\\s*(skip|todo)\\s*\\(|^\\s*->\\s*(skip|todo)\\s*\\(",
+        "caseSensitive": false,
+        "note": "Pest chained modifiers: it('...')->skip(...) / ->todo(...). The arrow call must chain off a call result (`)`) or LEAD the line, so a query-builder pagination call on a plain variable receiver ($query->skip(10)) does not false-positive."
+      }
+    ],
+    "name": "PHP",
+    "extensions": [
+      "php"
+    ],
+    "testFilePatterns": [
+      "Test.php",
+      "_test.php"
+    ],
+    "importPrefixes": [
+      "use ",
+      "require ",
+      "include "
+    ],
+    "importPathRegex": "(?:use|require(?:_once)?|include(?:_once)?)\\s+['\"]?([\\w\\\\/.]+)['\"]?",
+    "testFrameworks": [
+      "phpunit",
+      "pest"
+    ],
+    "testFrameworkParsers": {
+      "pest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectRegexes": [
+              "(?m)^\\s*Tests:\\s+\\d+\\s+(?:passed|failed|skipped|pending|todo|incomplete|risked|deprecated|warned)"
+            ],
+            "passedPatterns": [
+              "(\\d+)\\s+passed"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+failed"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+(?:skipped|pending|todo|incomplete)"
+            ],
+            "timePatterns": [
+              "Duration:\\s+([0-9.]+m?s)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*FAILED\\s+(.+?)\\s*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "phpunit": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "OK (",
+              "Assertions:"
+            ],
+            "totalPatterns": [
+              "Tests:\\s+(\\d+)",
+              "OK \\((\\d+)\\s+tests?"
+            ],
+            "failedPatterns": [
+              "Failures:\\s+(\\d+)"
+            ],
+            "errorPatterns": [
+              "Errors:\\s+(\\d+)"
+            ],
+            "skippedPatterns": [
+              "Skipped:\\s+(\\d+)"
+            ],
+            "timePatterns": [
+              "Time:\\s+([0-9:.]+)"
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "bootstrap.php"
+    ],
+    "resolveExtensions": [
+      "php"
+    ],
+    "testCommands": {
+      "phpunit": "./vendor/bin/phpunit",
+      "pest": "./vendor/bin/pest"
+    },
+    "buildCommands": {
+      "lint": "./vendor/bin/phpcs"
+    },
+    "warmBuild": {
+      "composer": "composer install --no-interaction --quiet"
+    },
+    "fastCheck": "php -l",
+    "authoritativeCheck": {
+      "argv": ["php", "-l", "$FILE"],
+      "outputFormat": "php-lint",
+      "tier": "syntactic",
+      "firstErrorOnly": true,
+      "note": "PHP's built-in linter parses one file without executing it or emitting artifacts. firstErrorOnly ground-truthed against php 8.x through the declared command: a file with two independent missing-`;` defects reports exactly one parse error."
+    },
+    "defaultTestImports": [
+      "use PHPUnit\\Framework\\TestCase;"
+    ],
+    "assertionPatterns": [
+      "$this->assertEquals($expected, $actual)",
+      "$this->assertTrue($condition)"
+    ],
+    "scaffoldStub": "{ throw new \\Exception(\"TODO\"); }",
+    "trivialBody": "    return;",
+    "placeholderDeclaration": "public function {name}(): void {\n{body}\n}",
+    "compileErrorPatterns": [
+      "Parse error:",
+      "Fatal error:",
+      "Class .* not found"
+    ],
+    "compileErrorExitCode": 255,
+    "testFilterTemplate": "--filter {testClass}",
+    "passedCountPatterns": [
+      "(\\d+)\\s+passed",
+      "OK \\((\\d+)\\s+tests?"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failures?",
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "0 failures",
+      "OK ("
+    ],
+    "totalCountPatterns": [
+      "Tests:\\s+(\\d+)",
+      "(\\d+)\\s+tests?,\\s+\\d+\\s+assertions?"
+    ],
+    "namespacePattern": "^namespace\\s+[\\w\\\\]+\\s*;",
+    "namespaceTemplate": "namespace {package};",
+    "namespaceDerivation": "backslash",
+    "namespaceRoots": [
+      "app",
+      "src",
+      "lib"
+    ],
+    "entryPointFiles": [
+      "index.php"
+    ],
+    "packageManifests": [
+      "composer.json"
+    ],
+    "testDirectoryNames": [
+      "tests",
+      "test"
+    ],
+    "testScopingHint": "Run 'phpunit --filter ClassName' or 'phpunit path/to/TestFile.php' to scope to a specific test.",
+    "formatters": [
+      {
+        "name": "php-cs-fixer",
+        "kind": "deterministic_in_place",
+        "check": "php-cs-fixer fix --dry-run $FILE",
+        "apply": "php-cs-fixer fix $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ]
+  },
+  {
+    "id": "python",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)conftest\\.py$",
+        "note": "pytest's per-directory hook file: pytest_addoption there makes an otherwise unrecognized verify flag legal."
+      },
+      {
+        "path": "(^|/)pytest\\.ini$",
+        "note": "pytest's dedicated settings file."
+      },
+      {
+        "path": "(^|/)tox\\.ini$",
+        "line": "\\[pytest\\]|\\baddopts\\b|\\bcommands\\b|\\btestpaths\\b",
+        "note": "tox.ini is a shared file; only its pytest/command sections define what the verifier accepts."
+      },
+      {
+        "path": "(^|/)setup\\.cfg$",
+        "line": "\\[tool:pytest\\]|\\baddopts\\b|\\btestpaths\\b|\\bpython_files\\b",
+        "note": "setup.cfg is shared with packaging metadata."
+      },
+      {
+        "path": "(^|/)pyproject\\.toml$",
+        "line": "\\[tool\\.(pytest|tox|nox|coverage)|\\baddopts\\b|\\btestpaths\\b|\\bpython_files\\b|\\bnorecursedirs\\b|\\bfilterwarnings\\b|\\bmarkers\\b",
+        "note": "pyproject.toml is shared with dependency metadata; only the test-runner keys count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "pytest",
+      "pytest3"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "\\bassert\\s+True\\b",
+        "caseSensitive": true,
+        "note": "Python `assert True`. Case-SENSITIVE: lowercase `assert true` is not Python's literal, and matching it would flag other languages' identifiers."
+      },
+      {
+        "pattern": "\\bassert\\s+1\\s*==\\s*1\\b",
+        "caseSensitive": true,
+        "note": "Numeric literal tautology `assert 1 == 1`."
+      }
+    ],
+    "skipVectors": [
+      {
+        "pattern": "@(pytest\\.mark\\.)?skip",
+        "caseSensitive": false,
+        "note": "pytest / JUnit-style decorator skips: @skip / @pytest.mark.skip(if)."
+      },
+      {
+        "pattern": "\\bxfail\\b",
+        "caseSensitive": false,
+        "note": "pytest expected-failure marker."
+      },
+      {
+        "pattern": "unittest\\.skip|\\bskipTest\\s*\\(",
+        "caseSensitive": false,
+        "note": "Python unittest module + method skips."
+      }
+    ],
+    "name": "Python",
+    "testSymbolPrefix": "test_",
+    "testSymbolCase": "snake",
+    "lineComment": "#",
+    "taskIntentAliases": [
+      "py"
+    ],
+    "extensions": [
+      "py"
+    ],
+    "testFilePatterns": [
+      "test_",
+      "_test.py",
+      "tests.py"
+    ],
+    "importPrefixes": [
+      "import ",
+      "from "
+    ],
+    "importPathRegex": "^from\\s+(\\.\\S+)\\s+import",
+    "testFrameworks": [
+      "pytest",
+      "unittest",
+      "nose"
+    ],
+    "testFrameworkParsers": {
+      "pytest": {
+        "formats": [
+          {
+            "kind": "structured_json",
+            "jsonMode": "json",
+            "detectContainsAll": [
+              "\"summary\"",
+              "\"tests\""
+            ],
+            "recordsPath": "tests",
+            "nameField": "nodeid",
+            "statusField": "outcome",
+            "messageField": "call.crash.message",
+            "statusMap": {
+              "passed": "pass",
+              "failed": "fail",
+              "skipped": "skip",
+              "error": "error"
+            },
+            "totalPath": "summary.total",
+            "passedPath": "summary.passed",
+            "failedPath": "summary.failed",
+            "skippedPath": "summary.skipped",
+            "errorsPath": "summary.error"
+          },
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "pytest",
+              "test session starts"
+            ],
+            "totalPatterns": [
+              "collected (\\d+) items?"
+            ],
+            "passedPatterns": [
+              "(\\d+) passed"
+            ],
+            "failedPatterns": [
+              "(\\d+) failed"
+            ],
+            "skippedPatterns": [
+              "(\\d+) skipped"
+            ],
+            "errorPatterns": [
+              "(\\d+) error"
+            ],
+            "timePatterns": [
+              "in ([0-9.]+s)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^FAILED\\s+(.+?)(?:\\s+-\\s+.+)?$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "unittest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "Ran ",
+              "FAILED (",
+              "\nOK"
+            ],
+            "totalPatterns": [
+              "Ran\\s+(\\d+)\\s+tests?"
+            ],
+            "failedPatterns": [
+              "failures=(\\d+)"
+            ],
+            "errorPatterns": [
+              "errors=(\\d+)"
+            ],
+            "skippedPatterns": [
+              "skipped=(\\d+)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^(?:FAIL|ERROR): (\\S+) \\(([^)]+)\\)",
+                "template": "{0} ({1})",
+                "messagePattern": "^((?:[A-Za-z_][A-Za-z0-9_.]*)?(?:Error|Exception|Failure)\\b.*)$"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "conftest.py",
+      "helpers.py",
+      "fixtures.py",
+      "factories.py"
+    ],
+    "resolveExtensions": [
+      "py"
+    ],
+    "testCommands": {
+      "pytest": "python -m pytest",
+      "unittest": "python -m unittest discover"
+    },
+    "buildCommands": {
+      "typecheck": "python -m mypy",
+      "lint": "python -m ruff check"
+    },
+    "fastCheck": "python -m py_compile",
+    "staticCheck": {
+      "argv": ["ruff", "check", "--no-cache", "--isolated", "--select=F,E9", "--output-format=json", "--exit-zero", "$FILE"],
+      "tier": "cheap",
+      "note": "ruff F,E9: undefined names (F821), unused/ missing imports (F401), syntax errors (E9). --isolated ignores project config; --exit-zero keeps exit 0 (JSON body read directly)."
+    },
+    "defaultTestImports": [
+      "import pytest"
+    ],
+    "assertionPatterns": [
+      "assert x == y",
+      "pytest.raises(Exception)",
+      "assert x is not None"
+    ],
+    "scaffoldStub": "    pass",
+    "trivialBody": "    pass",
+    "placeholderDeclaration": "def {name}():\n{body}",
+    "compileErrorPatterns": [
+      "SyntaxError:",
+      "IndentationError:",
+      "ImportError:",
+      "ModuleNotFoundError:"
+    ],
+    "compileErrorExitCode": 1,
+    "testFilterTemplate": "{file}",
+    "passedCountPatterns": [
+      "(\\d+)\\s+passed"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "passed",
+      "OK"
+    ],
+    "namespaceWarning": "Python imports must use the FULL module path from the package root (e.g. 'from mypackage.services.module import Class'), NOT bare module names. Check pyproject.toml or src/ layout to determine the root package name.",
+    "toolchainVersion": {
+      "manifests": [
+        {
+          "path": ".python-version",
+          "patterns": [
+            "([0-9][0-9.]*)"
+          ]
+        },
+        {
+          "path": "pyproject.toml",
+          "patterns": [
+            "requires-python\\s*=\\s*\"[^0-9]*([0-9][0-9.]*)"
+          ]
+        }
+      ]
+    },
+    "entryPointFiles": [
+      "main.py",
+      "__main__.py"
+    ],
+    "packageManifests": [
+      "pyproject.toml",
+      "setup.py",
+      "setup.cfg"
+    ],
+    "testDirectoryNames": [
+      "tests",
+      "test"
+    ],
+    "layoutSearchDirectoryNames": [
+      "src"
+    ],
+    "testScopingHint": "Run pytest with the file path: 'python -m pytest path/to/test_file.py'. Use '-k test_name' to filter to a specific test function.",
+    "buildIntegration": {
+      "createdTestVerifySurface": "standalone"
+    },
+    "usesIndentation": true,
+    "testCommandAliases": [
+      "pytest"
+    ],
+    "testOutputFingerprints": [
+      "pytest",
+      "AssertionError"
+    ],
+    "formatters": [
+      {
+        "name": "black",
+        "kind": "deterministic_in_place",
+        "check": "python -m black --check -q $FILE",
+        "apply": "python -m black -q $FILE",
+        "cleanWhen": "exit_zero"
+      },
+      {
+        "name": "isort",
+        "kind": "deterministic_in_place",
+        "check": "python -m isort --check-only -q $FILE",
+        "apply": "python -m isort -q $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ]
+  },
+  {
+    "id": "r",
+    "formatters": [
+      {
+        "name": "styler",
+        "kind": "deterministic_in_place",
+        "check": "Rscript -e 'styler::style_file(commandArgs(TRUE)[1], dry = \"fail\")' $FILE",
+        "apply": "Rscript -e 'styler::style_file(commandArgs(TRUE)[1])' $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)tests/testthat\\.R$",
+        "note": "testthat's entry script, which selects what runs."
+      },
+      {
+        "path": "(^|/)DESCRIPTION$",
+        "line": "Config/testthat",
+        "note": "DESCRIPTION is shared package metadata; only its testthat configuration counts."
+      }
+    ],
+    "name": "R",
+    "extensions": [
+      "r",
+      "R",
+      "Rmd"
+    ],
+    "testFilePatterns": [
+      "test-",
+      "test_"
+    ],
+    "importPrefixes": [
+      "library(",
+      "require(",
+      "source("
+    ],
+    "importPathRegex": "(?:library|require)\\(([\"']?[\\w.]+[\"']?)\\)",
+    "testFrameworks": [
+      "testthat",
+      "tinytest"
+    ],
+    "testHelperNames": [
+      "helper.R",
+      "setup.R"
+    ],
+    "resolveExtensions": [
+      "r",
+      "R"
+    ],
+    "testCommands": {
+      "testthat": "Rscript -e 'testthat::test_dir(\"tests/testthat\")'"
+    },
+    "buildCommands": {
+      "check": "R CMD check .",
+      "lint": "Rscript -e 'lintr::lint_dir()'"
+    },
+    "fastCheck": "Rscript -e 'parse(\"$FILE\")'",
+    "defaultTestImports": [
+      "library(testthat)"
+    ],
+    "assertionPatterns": [
+      "expect_equal(actual, expected)",
+      "expect_true(condition)",
+      "expect_error(expr)"
+    ],
+    "scaffoldStub": "stop('not implemented')",
+    "trivialBody": "    NULL",
+    "compileErrorPatterns": [
+      "Error in",
+      "unexpected ",
+      "could not find function"
+    ],
+    "compileErrorExitCode": 1,
+    "passedCountPatterns": [
+      "OK:\\s*(\\d+)"
+    ],
+    "failedCountPatterns": [
+      "Failed:\\s*(\\d+)"
+    ],
+    "testPassIndicators": [
+      "OK:",
+      "0 failures"
+    ],
+    "failedTestNamePatterns": [
+      "Failure.*test[_-](.+)\\.R"
+    ],
+    "entryPointFiles": [
+      "app.R",
+      "server.R",
+      "ui.R"
+    ],
+    "packageManifests": [
+      "DESCRIPTION"
+    ],
+    "testDirectoryNames": [
+      "tests",
+      "testthat"
+    ],
+    "testScopingHint": "Run 'Rscript -e testthat::test_file(\"path/to/test-file.R\")' to scope to a specific test file."
+  },
+  {
+    "id": "ruby",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)\\.rspec$",
+        "note": "RSpec's default command-line options file."
+      },
+      {
+        "path": "(^|/)spec/spec_helper\\.rb$",
+        "note": "RSpec's global configuration hook."
+      },
+      {
+        "path": "(^|/)spec/rails_helper\\.rb$",
+        "note": "Rails RSpec configuration hook."
+      },
+      {
+        "path": "(^|/)\\.rubocop\\.ya?ml$",
+        "note": "RuboCop configuration, which a lint-shaped verify command enforces."
+      }
+    ],
+    "testRunnerStubNames": [
+      "rspec"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "^\\s*(pending|skip)\\s*(\\(|[\"'])",
+        "caseSensitive": false,
+        "note": "RSpec line-leading pending/skip."
+      },
+      {
+        "pattern": "\\b(xit|xdescribe|xcontext)\\b",
+        "caseSensitive": false,
+        "note": "RSpec/Jasmine x-prefixed declarations. Jasmine is JavaScript; the accessor unions rows, so one home is enough."
+      }
+    ],
+    "name": "Ruby",
+    "lineComment": "#",
+    "extensions": [
+      "rb"
+    ],
+    "testFilePatterns": [
+      "_test.rb",
+      "_spec.rb",
+      "test_"
+    ],
+    "importPrefixes": [
+      "require ",
+      "require_relative "
+    ],
+    "importPathRegex": "require(?:_relative)?\\s+['\"]([^'\"]+)['\"]",
+    "testFrameworks": [
+      "rspec",
+      "minitest"
+    ],
+    "testFrameworkParsers": {
+      "rspec": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "examples",
+              "failures"
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+examples?"
+            ],
+            "failedPatterns": [
+              "\\d+\\s+examples?,\\s+(\\d+)\\s+failures?"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+pending"
+            ],
+            "timePatterns": [
+              "Finished in ([0-9.]+ seconds)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*\\d+\\)\\s+(.+)$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "minitest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              " runs, ",
+              " assertions, "
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+runs?"
+            ],
+            "failedPatterns": [
+              "\\d+\\s+runs?,\\s+\\d+\\s+assertions?,\\s+(\\d+)\\s+failures?"
+            ],
+            "errorPatterns": [
+              "\\d+\\s+runs?,\\s+\\d+\\s+assertions?,\\s+\\d+\\s+failures?,\\s+(\\d+)\\s+errors?"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+skips?"
+            ]
+          }
+        ]
+      },
+      "rake": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              " runs, ",
+              " assertions, "
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+runs?"
+            ],
+            "failedPatterns": [
+              "\\d+\\s+runs?,\\s+\\d+\\s+assertions?,\\s+(\\d+)\\s+failures?"
+            ],
+            "errorPatterns": [
+              "\\d+\\s+runs?,\\s+\\d+\\s+assertions?,\\s+\\d+\\s+failures?,\\s+(\\d+)\\s+errors?"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+skips?"
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "spec_helper.rb",
+      "test_helper.rb",
+      "rails_helper.rb"
+    ],
+    "resolveExtensions": [
+      "rb"
+    ],
+    "testCommands": {
+      "rspec": "bundle exec rspec",
+      "minitest": "bundle exec ruby -Itest"
+    },
+    "buildCommands": {
+      "lint": "bundle exec rubocop"
+    },
+    "toolchainProbe": {
+      "rspec": "bundle exec rspec --dry-run"
+    },
+    "fastCheck": "ruby -c",
+    "defaultTestImports": [
+      "require 'rspec'"
+    ],
+    "assertionPatterns": [
+      "expect(x).to eq(y)",
+      "expect { block }.to raise_error(Error)"
+    ],
+    "scaffoldStub": "raise NotImplementedError",
+    "trivialBody": "    nil",
+    "placeholderDeclaration": "def {name}\n{body}\nend",
+    "testPlaceholderDeclaration": "it \"{name}\" do\n{body}\nend",
+    "compileErrorPatterns": [
+      "SyntaxError",
+      "LoadError",
+      "NameError"
+    ],
+    "compileErrorExitCode": 1,
+    "testFilterTemplate": "{file}",
+    "passedCountPatterns": [
+      "(\\d+)\\s+examples?,\\s+0\\s+failures",
+      "(\\d+)\\s+(?:passed|passing)"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failures?",
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "0 failures"
+    ],
+    "entryPointFiles": [
+      "app.rb",
+      "main.rb"
+    ],
+    "packageManifests": [
+      "Gemfile"
+    ],
+    "testDirectoryNames": [
+      "spec",
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "Run 'rspec path/to/spec_file.rb' or 'ruby -Itest path/to/test_file.rb' to scope to a specific file.",
+    "dependencyResolve": {
+      "command": "cd $DIR && bundle lock 2>&1",
+      "manifests": [
+        "Gemfile"
+      ]
+    },
+    "formatters": [
+      {
+        "name": "rubocop",
+        "kind": "deterministic_in_place",
+        "check": "rubocop --only Layout --format quiet $FILE",
+        "apply": "rubocop --autocorrect --only Layout --format quiet $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ]
+  },
+  {
+    "id": "rust",
+    "inlineTestSourcePatterns": ["(?m)^\\s*#\\[(?:[A-Za-z_][A-Za-z_0-9]*::)*test(?:\\([^\\]\\n]*\\))?\\]"],
+    "inlineTestScopePatterns": ["(?m)^\\s*#\\[cfg\\(test\\)\\]"],
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)\\.config/nextest\\.toml$",
+        "note": "cargo-nextest runner configuration."
+      },
+      {
+        "path": "(^|/)nextest\\.toml$",
+        "note": "cargo-nextest runner configuration."
+      },
+      {
+        "path": "(^|/)Cargo\\.toml$",
+        "line": "\\[\\[test\\]\\]|\\[profile\\.test\\]|\\bharness\\s*=|\\brequired-features\\s*=",
+        "note": "Cargo.toml is shared with dependency metadata; only the test-target keys count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "cargo"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "assert_eq!\\(\\s*true\\s*,\\s*true\\s*\\)",
+        "caseSensitive": true,
+        "note": "Rust assert_eq!(true, true)."
+      }
+    ],
+    "workspaceTestCommands": [
+      "cargo test(\\s|$)"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "#\\[ignore\\]",
+        "caseSensitive": false,
+        "note": "Rust #[ignore]."
+      }
+    ],
+    "name": "Rust",
+    "testSymbolPrefix": "test_",
+    "testSymbolCase": "snake",
+    "extensions": [
+      "rs"
+    ],
+    "testFilePatterns": [
+      "_test.rs",
+      "tests.rs"
+    ],
+    "importPrefixes": [
+      "use ",
+      "mod "
+    ],
+    "importPathRegex": null,
+    "testFrameworks": [],
+    "testFrameworkParsers": {
+      "cargo": {
+        "formats": [
+          {
+            "kind": "structured_json",
+            "jsonMode": "ndjson",
+            "detectContainsAll": [
+              "\"type\"",
+              "\"event\""
+            ],
+            "recordTypeField": "type",
+            "recordTypeValues": [
+              "test"
+            ],
+            "eventField": "event",
+            "eventMap": {
+              "started": "run",
+              "ok": "pass",
+              "failed": "fail",
+              "ignored": "skip"
+            },
+            "testField": "name",
+            "outputField": "stdout"
+          },
+          {
+            "kind": "unstructured",
+            "countAggregation": "sum",
+            "detectContainsAny": [
+              "test result:"
+            ],
+            "passedPatterns": [
+              "test result:\\s+\\w+\\.\\s+(\\d+) passed"
+            ],
+            "failedPatterns": [
+              "test result:\\s+\\w+\\.\\s+\\d+ passed;\\s+(\\d+) failed"
+            ],
+            "skippedPatterns": [
+              "test result:\\s+\\w+\\.\\s+\\d+ passed;\\s+\\d+ failed;\\s+(\\d+) ignored"
+            ],
+            "timePatterns": [
+              "finished in ([0-9.]+s)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*test\\s+(\\S+)\\s+\\.\\.\\.\\s+FAILED$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "mod.rs",
+      "common.rs"
+    ],
+    "resolveExtensions": [
+      "rs"
+    ],
+    "testCommands": {
+      "cargo": "cargo test"
+    },
+    "buildCommands": {
+      "build": "cargo build",
+      "lint": "cargo clippy"
+    },
+    "warmBuild": {
+      "cargo": "cargo test --workspace --no-run"
+    },
+    "fastCheck": "cargo check",
+    "staticCheck": {
+      "command": "rustc --emit=metadata --error-format=short $FILE -o /dev/null 2>&1",
+      "tier": "semantic",
+      "skipGuard": "cargo-workspace",
+      "note": "rustc --emit=metadata is a full borrow-check; skips single-file when a sibling/parent Cargo.toml means the file is a crate member (cross-module false positives)."
+    },
+    "defaultTestImports": [],
+    "assertionPatterns": [
+      "assert_eq!(left, right)",
+      "assert!(condition)",
+      "assert_ne!(a, b)"
+    ],
+    "scaffoldStub": "todo!()",
+    "trivialBody": "    unimplemented!()",
+    "placeholderDeclaration": "pub fn {name}() {\n{body}\n}",
+    "testPlaceholderDeclaration": "#[test]\nfn {name}() {\n{body}\n}",
+    "compileErrorPatterns": [
+      "error[E",
+      "error: aborting due to",
+      "error: could not compile"
+    ],
+    "compileErrorExitCode": 101,
+    "passedCountPatterns": [
+      "(\\d+)\\s+passed"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "test result: ok"
+    ],
+    "formatters": [
+      {
+        "name": "rustfmt",
+        "kind": "deterministic_in_place",
+        "check": "rustfmt --check $FILE",
+        "apply": "rustfmt $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "toolchainVersion": {
+      "manifests": [
+        {
+          "path": "Cargo.toml",
+          "patterns": [
+            "rust-version\\s*=\\s*\"([^\"]+)\"",
+            "edition\\s*=\\s*\"([^\"]+)\""
+          ]
+        }
+      ],
+      "toolVersionsTool": "rust"
+    },
+    "entryPointFiles": [
+      "main.rs",
+      "lib.rs"
+    ],
+    "projectChecks": [{"manifest": "Cargo.toml", "test": "cargo test", "build": "cargo build", "lint": "cargo clippy --all-targets"}],
+    "packageManifests": [
+      "Cargo.toml"
+    ],
+    "testDirectoryNames": [
+      "tests"
+    ],
+    "testScopingHint": "Run 'cargo test module::submodule::test_name' to scope to specific tests. Use 'cargo test -p package_name' for workspace packages.",
+    "buildIntegration": {
+      "createdTestVerifySurface": "build"
+    },
+    "dependencyResolve": {
+      "command": "cd $DIR && cargo metadata --format-version 1 2>&1",
+      "manifests": [
+        "Cargo.toml"
+      ]
+    },
+    "testCommandAliases": [
+      "cargo test"
+    ],
+    "testOutputFingerprints": [
+      "assert_eq!",
+      "thread 'test"
+    ]
+  },
+  {
+    "id": "scala",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)build\\.sbt$",
+        "line": "\\bTest\\s*/|testOptions|testFrameworks",
+        "note": "build.sbt is shared; only its Test-scoped settings count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "sbt"
+    ],
+    "workspaceTestCommands": [
+      "sbt(\\s+-batch)?(\\s+-no-colors)?\\s+(test|testonly)\\b"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "^\\s*ignore\\s*\\(",
+        "caseSensitive": true,
+        "note": "ScalaTest ignore(\"...\") { ... } - the flip of a failing test(...) to ignore(...). Anchored at line start like the RSpec pending/skip row so identifiers merely CONTAINING \"ignore\" (ignoreCase(x), parser.ignoreErrors) and prose comments never match."
+      }
+    ],
+    "name": "Scala",
+    "usesIndentation": true,
+    "extensions": [
+      "scala",
+      "sc"
+    ],
+    "testFilePatterns": [
+      "Spec.scala",
+      "Test.scala",
+      "Suite.scala"
+    ],
+    "importPrefixes": [
+      "import "
+    ],
+    "importPathRegex": "import\\s+([\\w.]+(?:\\._|\\{[^}]+\\})?)",
+    "testFrameworks": [
+      "scalatest",
+      "specs2",
+      "munit"
+    ],
+    "testFrameworkParsers": {
+      "scalatest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "Tests: succeeded",
+              "*** FAILED ***",
+              "All tests passed"
+            ],
+            "passedPatterns": [
+              "Tests:\\s+succeeded\\s+(\\d+)"
+            ],
+            "failedPatterns": [
+              "Tests:.*?failed\\s+(\\d+)"
+            ],
+            "skippedPatterns": [
+              "Tests:.*?ignored\\s+(\\d+)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*-\\s+(.+?)\\s+\\*\\*\\* FAILED \\*\\*\\*",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "specs2": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              " examples, ",
+              " failures",
+              " errors"
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+examples?,"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+failures?"
+            ],
+            "errorPatterns": [
+              "(\\d+)\\s+errors?"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+skipped"
+            ]
+          }
+        ]
+      },
+      "munit": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "==> ",
+              " tests, ",
+              " passed, "
+            ],
+            "totalPatterns": [
+              "==>\\s+(\\d+)\\s+tests?,",
+              "(\\d+)\\s+tests?,\\s+\\d+\\s+passed"
+            ],
+            "passedPatterns": [
+              "(\\d+)\\s+passed"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+failed"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^==>\\s+X\\s+(.+?)\\s*$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "TestBase.scala",
+      "TestHelper.scala",
+      "BaseSpec.scala"
+    ],
+    "resolveExtensions": [
+      "scala",
+      "sc"
+    ],
+    "testCommands": {
+      "sbt": "sbt test",
+      "mill": "mill _.test"
+    },
+    "buildCommands": {
+      "build": "sbt compile",
+      "lint": "sbt scalafmtCheckAll"
+    },
+    "warmBuild": {
+      "sbt": "sbt -batch -no-colors Test/compile"
+    },
+    "fastCheck": "sbt compile",
+    "authoritativeCheck": {
+      "argv": ["scalac", "-Ystop-after:parser", "-color:never", "$FILE"],
+      "outputFormat": "scala3",
+      "tier": "syntactic",
+      "note": "Authoritative fast single-file SYNTAX checker PREFERRED over the bundled tree-sitter grammar on the post-edit advisory (agent.post_edit_authoritative_checker). `scalac -Ystop-after:parser` runs the Scala 3 compiler's PARSER stage only (stops before typer/symbol resolution), so it reports located syntax errors where the lagging tree-sitter grammar (0.26.0) under-models Scala 3 indentation/`given`/`enum` and storms valid source with phantoms. Parse-only, so it tolerates unresolved imports and needs no classpath; single-file, side-effect-free (writes no .tasty/.class), runs nothing, never touches the grader oracle. Scala 3 emits `-- [Exxx] ... Error: file:line:col`-shaped diagnostics, parsed by the authoritative-check rung."
+    },
+    "defaultTestImports": [
+      "import org.scalatest.flatspec.AnyFlatSpec"
+    ],
+    "assertionPatterns": [
+      "x shouldBe y",
+      "x should equal(y)"
+    ],
+    "scaffoldStub": "{ ??? }",
+    "trivialBody": "    ???",
+    "compileErrorPatterns": [
+      "error:",
+      "not found:",
+      "Compilation failed"
+    ],
+    "compileErrorExitCode": 1,
+    "formatters": [
+      {
+        "name": "scalafmt",
+        "kind": "deterministic_in_place",
+        "check": "scalafmt --test $FILE",
+        "apply": "scalafmt $FILE",
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [
+            ".scalafmt.conf"
+          ],
+          "manifestKeys": []
+        }
+      }
+    ],
+    "toolchainVersion": {
+      "manifests": [
+        {
+          "path": "build.sbt",
+          "patterns": [
+            "scalaVersion\\s*:=\\s*\"([^\"]+)\"",
+            "(?:val|let)\\s+scala\\w*[Vv]ersion\\s*=\\s*\"([^\"]+)\""
+          ]
+        }
+      ],
+      "toolVersionsTool": "scala"
+    },
+    "entryPointFiles": [
+      "Main.scala",
+      "App.scala"
+    ],
+    "projectChecks": [{"manifest": "build.sbt", "test": "sbt -batch -no-colors test", "build": "sbt -batch -no-colors compile"}],
+    "packageManifests": [
+      "build.sbt"
+    ],
+    "testDirectoryNames": [
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "Run 'sbt testOnly *ClassName' to scope to a specific test class.",
+    "forbiddenImportRules": [
+      {
+        "marker": "scala.util.parsing.json",
+        "advice": "`scala.util.parsing.json` was removed from the Scala standard library and is not on this project's classpath (build.sbt depends only on scalatest), so this import fails to compile (`value parsing is not a member of util`). Hand-roll the simple JSON format with plain String building / pattern matching instead of pulling in a parser library."
+      },
+      {
+        "marker": "scala.util.parsing.combinator",
+        "advice": "`scala.util.parsing.combinator` lives in the separate `scala-parser-combinators` artifact, which is NOT a dependency of this project (build.sbt has only scalatest). This import will not compile. Implement the parsing by hand rather than adding a dependency."
+      }
+    ],
+    "missingDependencyRecoveryClause": "hand-roll the functionality with the standard library and already-declared dependencies when the task only needs a simple JSON format rather than reaching for a library that is not declared",
+    "manifestBuildThrashAdvisory": "[repeated dependency-resolution failure] You have now edited the build manifest and re-run the build at least twice, and the build STILL fails with the same missing-dependency error - the dependency you are adding is not resolving onto the classpath in this environment, and editing the manifest again will keep failing the same way. Stop trying to add or reconfigure an external dependency. Solve the task with ONLY the standard library and the dependencies the project ALREADY declares: hand-roll the functionality (for a simple JSON format, build the encoding/decoding by hand with plain string handling) instead of pulling in a new library.",
+    "dependencyResolve": {
+      "command": "cd $DIR && sbt -batch update 2>&1",
+      "manifests": [
+        "build.sbt"
+      ]
+    }
+  },
+  {
+    "id": "shell",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)Makefile$",
+        "line": "^\\s*\\.?[A-Za-z0-9_.-]*test[A-Za-z0-9_.-]*\\s*:",
+        "note": "A Makefile is shared; only its test targets define what the verifier runs."
+      },
+      {
+        "path": "(^|/)justfile$",
+        "line": "^\\s*[A-Za-z0-9_.-]*test[A-Za-z0-9_.-]*\\s*:",
+        "note": "A justfile is shared; only its test recipes count."
+      },
+      {
+        "path": "(^|/)test/test_helper\\.bash$",
+        "note": "Bats' global setup hook."
+      },
+      {
+        "path": "(^|/)tests/test_helper\\.bash$",
+        "note": "Bats' global setup hook."
+      }
+    ],
+    "testRunnerStubNames": [
+      "bats"
+    ],
+    "name": "Shell/Bash",
+    "lineComment": "#",
+    "extensions": [
+      "sh",
+      "bash",
+      "zsh"
+    ],
+    "testFilePatterns": [
+      ".bats",
+      "_test.sh",
+      ".test.sh"
+    ],
+    "importPrefixes": [
+      "source ",
+      ". "
+    ],
+    "importPathRegex": "(?:source|\\.)\\s+(?:['\"]([^'\"]+)['\"]|([^\\s]+))",
+    "testFrameworks": [
+      "bats",
+      "shunit2"
+    ],
+    "testFrameworkParsers": {
+      "bats": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectRegexes": [
+              "(?m)^(?:not )?ok \\d+"
+            ],
+            "totalPatterns": [
+              "(\\d+) tests?,\\s+\\d+ failures?"
+            ],
+            "failedPatterns": [
+              "\\d+ tests?,\\s+(\\d+) failures?"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^not ok \\d+\\s+(.+)$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "test_helper.bash",
+      "test_helper.sh",
+      "setup.sh"
+    ],
+    "resolveExtensions": [
+      "sh",
+      "bash",
+      "zsh"
+    ],
+    "testCommands": {
+      "bats": "bats test/",
+      "shunit2": "bash test_runner.sh"
+    },
+    "buildCommands": {
+      "lint": "shellcheck"
+    },
+    "fastCheck": "bash -n",
+    "staticCheck": {
+      "command": "shellcheck --format=json $FILE 2>/dev/null",
+      "tier": "cheap",
+      "note": "shellcheck JSON; error-level findings only (warnings are style, not post-edit regressions)."
+    },
+    "defaultTestImports": [],
+    "assertionPatterns": [],
+    "scaffoldStub": "echo \"TODO\"",
+    "entryPointFiles": [],
+    "packageManifests": [
+      "Makefile"
+    ],
+    "sourceCorroboratedManifests": [
+      "Makefile"
+    ],
+    "testDirectoryNames": [
+      "tests",
+      "test"
+    ],
+    "testScopingHint": "Run 'bats path/to/test_file.bats' or 'bash path/to/test_script.sh' to scope to a specific test file.",
+    "testFileCommand": {
+      "sh": "bash {file}",
+      "bash": "bash {file}",
+      "zsh": "zsh {file}",
+      "bats": "bats {file}"
+    }
+  },
+  {
+    "id": "swift",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)Package\\.swift$",
+        "line": "\\.testTarget|swiftSettings|unsafeFlags|\\.enableUpcomingFeature",
+        "note": "Package.swift is shared; only its test-target and compiler-setting calls count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "swift"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "#(?:expect|require)\\(\\s*true\\s*\\)",
+        "caseSensitive": false,
+        "note": "Swift Testing #expect(true) / #require(true) macros."
+      },
+      {
+        "pattern": "XCTAssertTrue\\(\\s*true\\s*\\)",
+        "caseSensitive": true,
+        "note": "XCTest XCTAssertTrue(true). Case-SENSITIVE: the XCTAssert prefix is capitalized by the framework."
+      }
+    ],
+    "workspaceTestCommands": [
+      "swift test(\\s|$)"
+    ],
+    "name": "Swift",
+    "testSymbolPrefix": "test",
+    "testSymbolCase": "pascal",
+    "extensions": [
+      "swift"
+    ],
+    "testFilePatterns": [
+      "Tests.swift",
+      "Test.swift",
+      "Spec.swift"
+    ],
+    "importPrefixes": [
+      "import ",
+      "@testable import "
+    ],
+    "importPathRegex": null,
+    "testFrameworks": [
+      "XCTest",
+      "Testing"
+    ],
+    "testFrameworkParsers": {
+      "xctest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "Test Suite",
+              "Executed "
+            ],
+            "totalPatterns": [
+              "Executed\\s+(\\d+)\\s+tests?"
+            ],
+            "failedPatterns": [
+              "with\\s+(\\d+)\\s+failures?"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^Test Case '.*?\\[(\\w+)\\s+(\\w+)\\]' failed",
+                "template": "{0}.{1}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "swift-testing": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "◇ Test run started.",
+              "✔ Test run with",
+              "✘ Test "
+            ],
+            "totalPatterns": [
+              "[✔✘] Test run with (\\d+) tests?"
+            ],
+            "passedPatterns": [
+              "✔ Test run with (\\d+) tests? passed"
+            ],
+            "failedPatterns": [
+              "✘ Test run with (\\d+) tests? failed"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^✘ Test (.+?\\(\\)) failed",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "TestHelpers.swift",
+      "Mocks.swift",
+      "Fixtures.swift"
+    ],
+    "resolveExtensions": [
+      "swift"
+    ],
+    "testCommands": {
+      "swift": "swift test"
+    },
+    "buildCommands": {
+      "build": "swift build"
+    },
+    "warmBuild": {
+      "swift": "swift build --build-tests --disable-sandbox --manifest-cache local --cache-path .build/burin-cache"
+    },
+    "fastCheck": "swiftc -typecheck",
+    "authoritativeCheck": {
+      "argv": ["swiftc", "-parse", "$FILE"],
+      "outputFormat": "positional",
+      "tier": "syntactic",
+      "note": "Authoritative fast single-file SYNTAX checker PREFERRED over the bundled tree-sitter grammar on the post-edit advisory (agent.post_edit_authoritative_checker). `swiftc -parse` is a real parse-only pass (no type-check, no codegen, no module resolution) that reports located syntax errors where the lagging tree-sitter grammar (0.7.3, predates macros/typed-throws/~Copyable/parameter-packs) mis-parses valid modern Swift into a phantom error storm. Parse-only, so it ignores unresolved imports and needs no package classpath (unlike staticCheck's -typecheck); single-file, side-effect-free (emits no artifacts), runs nothing, never touches the grader oracle."
+    },
+    "staticCheck": {
+      "command": "swiftc -typecheck -suppress-warnings $FILE 2>&1",
+      "tier": "semantic",
+      "skipGuard": "swift-package-member",
+      "note": "swiftc -typecheck is a full type-check for STANDALONE files; skips package members (a Package.swift at/above the file) to avoid phantom cross-module errors — package type signal comes from agent-driven verify + the E2 oracle."
+    },
+    "defaultTestImports": [
+      "import XCTest"
+    ],
+    "assertionPatterns": [
+      "XCTAssertEqual(a, b)",
+      "XCTAssertTrue(condition)",
+      "XCTAssertThrowsError(try expr)"
+    ],
+    "scaffoldStub": "{ fatalError(\"TODO\") }",
+    "trivialBody": "    fatalError()",
+    "placeholderDeclaration": "func {name}() {\n{body}\n}",
+    "compileErrorPatterns": [
+      "error:",
+      "cannot find",
+      "has no member",
+      "build had errors"
+    ],
+    "compileErrorExitCode": 1,
+    "testFilterTemplate": "--filter {testClass}",
+    "passedCountPatterns": [
+      "Executed\\s+(\\d+)\\s+tests?,\\s+with\\s+0\\s+failures"
+    ],
+    "failedCountPatterns": [
+      "with\\s+(\\d+)\\s+failures"
+    ],
+    "testPassIndicators": [
+      "with 0 failures"
+    ],
+    "formatters": [
+      {
+        "name": "swiftformat",
+        "kind": "deterministic_in_place",
+        "check": "swiftformat --lint $FILE",
+        "apply": "swiftformat $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "toolchainVersion": {
+      "manifests": [
+        {
+          "path": "Package.swift",
+          "patterns": [
+            "swift-tools-version\\s*:\\s*([0-9][0-9.]*)"
+          ]
+        }
+      ],
+      "toolVersionsTool": "swift"
+    },
+    "entryPointFiles": [
+      "main.swift"
+    ],
+    "projectChecks": [{"manifest": "Package.swift", "test": "swift test", "build": "swift build"}],
+    "packageManifests": [
+      "Package.swift"
+    ],
+    "testDirectoryNames": [
+      "Tests"
+    ],
+    "testScopingHint": "Run 'swift test --filter ClassName' to scope to a specific test class or test case.",
+    "testCommandAliases": [
+      "swift test"
+    ],
+    "testOutputFingerprints": [
+      "XCTAssert",
+      "Test Case"
+    ]
+  },
+  {
+    "id": "typescript",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)vitest\\.config\\.[a-z]+$",
+        "note": "Vitest runner configuration."
+      },
+      {
+        "path": "(^|/)vitest\\.workspace\\.[a-z]+$",
+        "note": "Vitest workspace projection of which suites run."
+      },
+      {
+        "path": "(^|/)tsconfig([.-][A-Za-z0-9_.-]+)?\\.json$",
+        "line": "\"(strict|strictNullChecks|noImplicitAny|noUnusedLocals|noUnusedParameters|skipLibCheck|exclude|include|types|typeRoots)\"\\s*:",
+        "note": "tsconfig is shared build configuration; only the strictness and file-selection keys change what a type-checking verify accepts."
+      }
+    ],
+    "name": "TypeScript",
+    "taskIntentAliases": [
+      "ts"
+    ],
+    "extensions": [
+      "ts",
+      "tsx",
+      "mts",
+      "cts"
+    ],
+    "testFilePatterns": [
+      ".test.ts",
+      ".spec.ts",
+      ".integration.test.ts",
+      ".e2e.test.ts"
+    ],
+    "importPrefixes": [
+      "import ",
+      "} from ",
+      "require("
+    ],
+    "importPathRegex": "from\\s+['\"](\\.\\S+)['\"]",
+    "testFrameworks": [
+      "vitest",
+      "jest",
+      "mocha"
+    ],
+    "testHelperNames": [
+      "integration-helpers.ts",
+      "integration-helpers.js",
+      "integration-setup.ts",
+      "test-utils.ts",
+      "helpers.ts"
+    ],
+    "resolveExtensions": [
+      "ts",
+      "tsx",
+      "js",
+      "jsx"
+    ],
+    "testCommands": {
+      "vitest": "npx vitest run",
+      "jest": "npx jest",
+      "mocha": "npx mocha"
+    },
+    "toolchainProbe": {
+      "vitest": "{node_exec} vitest --version",
+      "jest": "{node_exec} jest --version",
+      "mocha": "{node_exec} mocha --version"
+    },
+    "buildCommands": {
+      "typecheck": "npx tsc --noEmit",
+      "lint": "npx eslint"
+    },
+    "fastCheck": "npx tsc --noEmit",
+    "staticCheck": {
+      "command": null,
+      "tier": "skip",
+      "note": "No cheap single-file fallback: tsc --noEmit on one file is noisy without a project-scoped invocation. Semantic checking is deferred to the agent-driven verify / E2 oracle (run via the tsconfig project)."
+    },
+    "defaultTestImports": [
+      "import { describe, it, expect } from 'vitest'"
+    ],
+    "assertionPatterns": [
+      "expect(x).toBe(y)",
+      "expect(x).toEqual(y)",
+      "expect(x).toBeDefined()"
+    ],
+    "scaffoldStub": "{ throw new Error(\"TODO\") }",
+    "trivialBody": "    // trivial",
+    "placeholderDeclaration": "export function {name}() {\n{body}\n}",
+    "testPlaceholderDeclaration": "it(\"{name}\", () => {\n{body}\n})",
+    "compileErrorPatterns": [
+      "error TS",
+      "Cannot find module",
+      "has no exported member"
+    ],
+    "compileErrorExitCode": 2,
+    "testFilterTemplate": "-- {file}",
+    "passedCountPatterns": [
+      "Tests:\\s+(\\d+)\\s+passed",
+      "(\\d+)\\s+(?:passed|passing)"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "0 failed"
+    ],
+    "formatters": [
+      {
+        "name": "prettier",
+        "kind": "deterministic_in_place",
+        "check": "node_modules/.bin/prettier --list-different $FILE",
+        "apply": "node_modules/.bin/prettier --write $FILE",
+        "cleanWhen": "exit_zero_and_silent",
+        "declaredBy": {
+          "files": [
+            ".prettierrc",
+            ".prettierrc.json",
+            ".prettierrc.yaml",
+            ".prettierrc.yml",
+            ".prettierrc.json5",
+            ".prettierrc.js",
+            ".prettierrc.cjs",
+            ".prettierrc.mjs",
+            ".prettierrc.ts",
+            ".prettierrc.cts",
+            ".prettierrc.mts",
+            ".prettierrc.toml",
+            "prettier.config.js",
+            "prettier.config.cjs",
+            "prettier.config.mjs",
+            "prettier.config.ts",
+            "prettier.config.cts",
+            "prettier.config.mts"
+          ],
+          "manifestKeys": [
+            {
+              "manifest": "package.json",
+              "keyPath": [
+                "prettier"
+              ]
+            },
+            {
+              "manifest": "package.json",
+              "keyPath": [
+                "devDependencies",
+                "prettier"
+              ]
+            },
+            {
+              "manifest": "package.json",
+              "keyPath": [
+                "dependencies",
+                "prettier"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "entryPointFiles": [
+      "index.ts",
+      "main.ts",
+      "app.ts",
+      "server.ts",
+      "mod.ts"
+    ],
+    "packageManifests": [
+      "package.json"
+    ],
+    "testDirectoryNames": [
+      "__tests__",
+      "tests",
+      "test",
+      "spec"
+    ],
+    "testScopingHint": "Run tests for a specific file: 'npx vitest run path/to/file.test.ts' or 'npx jest path/to/file.test.ts'.",
+    "dependencyResolve": {
+      "command": "cd $DIR && npm install --package-lock-only --no-audit --no-fund 2>&1",
+      "manifests": [
+        "package.json"
+      ]
+    },
+    "testCommandAliases": [
+      "vitest",
+      "jest",
+      "mocha"
+    ],
+    "testOutputFingerprints": [
+      "expect(",
+      "toBe("
+    ]
+  },
+  {
+    "id": "zig",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)build\\.zig$",
+        "line": "addTest|test_step|test_filters",
+        "note": "build.zig is shared; only its test-step configuration counts."
+      }
+    ],
+    "testRunnerStubNames": [
+      "zig"
+    ],
+    "workspaceTestCommands": [
+      "zig build test(\\s|$)"
+    ],
+    "name": "Zig",
+    "extensions": [
+      "zig",
+      "zon"
+    ],
+    "testFilePatterns": [
+      "test.zig",
+      "_test.zig"
+    ],
+    "importPrefixes": [
+      "@import("
+    ],
+    "importPathRegex": "@import\\(\"([^\"]+)\"\\)",
+    "multilineString": {
+      "style": "linePrefix",
+      "bodyLinePrefix": "\\\\"
+    },
+    "diagnosticCategories": {
+      "patterns": [
+        {
+          "pattern": "\\b(expected (?:type expression|expression|statement|declaration|';')|syntax error|unexpected token|invalid token)",
+          "category": "syntax"
+        },
+        {
+          "pattern": "\\b(no member named|cannot find symbol|undeclared identifier|no module named|file exists in modules)\\b",
+          "category": "resolution"
+        },
+        {
+          "pattern": "\\b(type mismatch|expected type|incompatible type|cannot coerce)\\b",
+          "category": "type"
+        }
+      ]
+    },
+    "standaloneFileImportPolicy": {
+      "allowedBareImports": [
+        "std",
+        "builtin",
+        "root"
+      ],
+      "diagnostic": "`zig test $TARGET` runs this file as a standalone module, so package import `@import(\"$IMPORT\")` is unavailable here (`no module named`). Use sibling file imports such as `@import(\"parser.zig\")` / `@import(\"root.zig\")`, or make the directly-tested file self-contained."
+    },
+    "buildIntegration": {
+      "createdTestVerifySurface": "build"
+    },
+    "staticPatternDiagnostics": [
+      {
+        "id": "zig-json-parser-removed",
+        "pattern": "\\bstd\\.json\\.Parser\\b",
+        "targets": ">=0.16",
+        "message": "`std.json.Parser` is removed in Zig 0.16. Use `std.json.parseFromSlice(T, allocator, bytes, .{})` or `std.json.parseFromSliceLeaky(...)`; for dynamic object keys use `std.json.ArrayHashMap`, not `std.StringHashMap`."
+      },
+      {
+        "id": "zig-arraylist-managed-init-removed",
+        "pattern": "\\bstd\\.ArrayList\\([^\\n]+\\)\\.init\\s*\\(",
+        "targets": ">=0.16",
+        "message": "`std.ArrayList(T).init(allocator)` is the old managed API and does not compile in Zig 0.16. Use `var list: std.ArrayList(T) = .empty`, then pass the allocator to calls such as `list.append(allocator, item)`, `list.toOwnedSlice(allocator)`, and `list.deinit(allocator)`."
+      }
+    ],
+    "staticBlockDiagnostics": [
+      {
+        "id": "zig-defer-block-semicolon",
+        "openerPattern": "^\\s*defer\\s*\\{\\s*$",
+        "badCloserPattern": "^\\s*\\};\\s*$",
+        "goodCloserPattern": "^\\s*\\}\\s*$",
+        "message": "A Zig `defer { ... }` block is a statement; close it with `}` only. `};` after a defer block is a syntax error (`expected statement, found ';'`)."
+      }
+    ],
+    "testFrameworks": [],
+    "testFrameworkParsers": {
+      "zig": {
+        "formats": [
+          {
+            "kind": "unstructured",
+          "detectContainsAny": [
+            "All ",
+            " passed; ",
+            " failed.",
+            " tests passed"
+          ],
+          "totalPatterns": [
+            "All\\s+(\\d+)\\s+tests passed",
+            "(\\d+) passed;\\s+\\d+ skipped;\\s+\\d+ failed\\.",
+            "\\d+/(\\d+) tests passed"
+          ],
+          "passedPatterns": [
+            "All\\s+(\\d+)\\s+tests passed",
+            "(\\d+) passed;\\s+\\d+ skipped;\\s+\\d+ failed\\.",
+            "(\\d+)/\\d+ tests passed"
+            ],
+            "failedPatterns": [
+              "\\d+ passed;\\s+\\d+ skipped;\\s+(\\d+) failed\\."
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "FAIL.*test\\s+\"([^\"]+)\"",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [],
+    "resolveExtensions": [
+      "zig"
+    ],
+    "testCommands": {
+      "zig": "zig build test --summary all"
+    },
+    "buildCommands": {
+      "build": "zig build",
+      "lint": "zig fmt --check ."
+    },
+    "warmBuild": {
+      "zig": "zig build"
+    },
+    "fastCheck": "zig build",
+    "authoritativeCheck": {
+      "argv": ["zig", "ast-check", "$FILE"],
+      "outputFormat": "positional",
+      "tier": "semantic",
+      "firstErrorOnly": true,
+      "note": "Authoritative fast single-file checker PREFERRED over the bundled tree-sitter grammar on the post-edit advisory (agent.post_edit_authoritative_checker). `zig ast-check` is a real single-file AstGen pass (parse + early semantic checks) that reports the ONE real error where the lagging tree-sitter grammar (1.1.2) mis-lexes valid `\\` multiline strings into a phantom 'unexpected ...' storm. Single-file, runs nothing, never touches the grader oracle. firstErrorOnly ground-truthed against zig 0.16 through the declared command: a file with two independent missing-`;` defects reports exactly one error, so error_count is structurally capped at 1 and count-decrease gates can never observe a partial improvement."
+    },
+    "coverageCheck": {
+      "command": "zig test -fno-emit-bin $FILE 2>&1",
+      "tier": "semantic",
+      "note": "Sema-complete single-file type-check used by the changed-file verify-coverage backstop (NOT the fast per-edit ast-check). -fno-emit-bin compiles the file incl its inline test blocks for full type errors (e.g. 'cannot dereference non-pointer json.dynamic.Value') that the parse-only 'zig ast-check' misses, while emitting no binary and RUNNING nothing — it never executes the file's tests and never touches the grader oracle/expected output."
+    },
+    "defaultTestImports": [],
+    "assertionPatterns": [
+      "try std.testing.expect(condition)",
+      "try std.testing.expectEqual(expected, actual)"
+    ],
+    "scaffoldStub": "unreachable",
+    "trivialBody": "    unreachable;",
+    "compileErrorPatterns": [
+      "error:",
+      "error("
+    ],
+    "compileErrorExitCode": 1,
+    "passedCountPatterns": [
+      "(\\d+)\\s+passed",
+      "All\\s+(\\d+)\\s+tests passed"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "passed",
+      "All \\d+ tests passed"
+    ],
+    "failedTestNamePatterns": [
+      "FAIL.*test\\s+\"([^\"]+)\""
+    ],
+    "formatters": [
+      {
+        "name": "zig fmt",
+        "kind": "deterministic_in_place",
+        "check": "zig fmt --check $FILE",
+        "apply": "zig fmt $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "toolchainVersion": {
+      "manifests": [
+        {
+          "path": "build.zig.zon",
+          "patterns": [
+            "\\.minimum_zig_version\\s*=\\s*\"([^\"]+)\""
+          ]
+        }
+      ],
+      "toolVersionsTool": "zig",
+      "commands": [
+        [
+          "zig",
+          "version"
+        ]
+      ]
+    },
+    "entryPointFiles": [
+      "main.zig"
+    ],
+    "projectChecks": [{"manifest": "build.zig", "test": "zig build test --summary all", "build": "zig build", "lint": "zig fmt --check ."}],
+    "packageManifests": [
+      "build.zig",
+      "build.zig.zon"
+    ],
+    "testDirectoryNames": [
+      "test"
+    ],
+    "testScopingHint": "Zig tests are inline (test \"name\" { } blocks inside source files). Run 'zig build test' to run all tests. Use 'zig test src/file.zig --test-filter \"name\"' to scope to specific tests."
+  }
+]

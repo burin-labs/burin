@@ -1,0 +1,23 @@
+{{# // tool-name-lint: ignore-start — canonical tool names below are intentional prompt copy, not bare refs #}}
+### C / C++ guidance
+
+- Layout varies: `src/` + `include/` with CMake, Bazel, or Makefile builds. Read the root build file first.
+- Common test frameworks: GoogleTest (`TEST(Suite, Case) { EXPECT_EQ(a, b); }`), Catch2 (`TEST_CASE(...) { REQUIRE(...); }`), Boost.Test. Match the repo.
+- Include order: matching header, stdlib, third-party, project headers — separated by blank lines.
+- Verification (CMake): the `build/` dir is gitignored, so on a fresh checkout you MUST configure it before building — `cmake --build build` alone fails with "build is not a directory". Run, in one shot: `cmake -S . -B build && cmake --build build && ctest --test-dir build --output-on-failure`. Prefer Ninja when present (much faster, parallel by default): `cmake -S . -B build -G Ninja && cmake --build build && ctest --test-dir build --output-on-failure`. Or `make test` / the project's Bazel invocation if that is the build system.
+- Speed: building one target is far faster than the whole project — `cmake --build build --target <test_name>` then run that binary directly or `ctest --test-dir build -R "<test_name>"`. For a focused case: `./build/bin/foo_test --gtest_filter="Suite.Case"`.
+- Run a verification command ONCE per attempt, exactly as written — do not retype a long compound command by hand (nested `"$(...)"` / `'...'` quoting is easy to corrupt). If a command fails, read the error before re-running.
+- Keep RAII discipline; do not introduce raw `new` / `delete` when smart pointers are the norm. Avoid `using namespace std;` in headers.
+
+Example edit — replace one method body inside a class:
+
+{{ raw }}
+<tool_call>
+edit({ action: "replace_body", path: "src/widget.cc", function_name: "Widget::Normalize", new_body: <<EOF
+std::string trimmed = absl::StripAsciiWhitespace(input);
+return absl::StrJoin(absl::StrSplit(trimmed, ' ', absl::SkipEmpty()), " ");
+EOF
+})
+</tool_call>
+{{ endraw }}
+{{# // tool-name-lint: ignore-end #}}

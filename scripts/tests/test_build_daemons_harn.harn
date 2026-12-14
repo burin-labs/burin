@@ -1,0 +1,387 @@
+// Fast, deterministic coverage for the leaked-build-daemon logic AND the reap
+// escalation state machine. The matcher/parser/census/select assertions are
+// pure; the escalation scenarios drive reap_daemons_with with MOCKED ps/kill
+// seams (a phase-scripted census + a marker-file signal recorder), so they
+// exercise the TERM -> re-census -> KILL escalation with no real processes.
+// Every harn test pays a fresh workspace/module init (~0.3s local, up to seconds
+// under CI parallel contention) and this gate's 60s budget cannot absorb many,
+// so assertions group into as few pipelines as stays coherent. The real-process
+// integration smoke lives in the env-gated test_build_daemons_live_harn.harn so
+// this default gate stays fast.
+import { with_temp_dir } from "std/testing"
+import {
+  ProcessFactsMeasurement,
+  census_build_daemons,
+  daemon_census_from_measurement,
+  headless_cache_marker,
+  is_build_daemon_cmdline,
+  parse_process_facts,
+  process_facts_measurement_with,
+  reap_daemons_with,
+  select_daemon_pids,
+} from "../lib/build-daemons"
+
+/** A fixture cache root that a sbt/gradle daemon carries in its command line. */
+fn fixture_cache(fixture: string) -> string {
+  return path_join("/eval/burin-examples", fixture, ".burin", "headless-cache")
+}
+
+pipeline test_failed_process_census_cannot_prove_cleanup() {
+  const receipt = reap_daemons_with(
+    fixture_cache("denied-census"),
+    { _phase ->
+      process_facts_measurement_with({ _argv, _options -> {success: false, stdout: ""} })
+    },
+    { _pids, _signal -> nil },
+    { -> nil },
+  )
+  assert_eq(
+    false,
+    receipt.measured,
+    "a failed census is an unmeasured cleanup, never a measured zero",
+  )
+  assert_eq(nil, receipt.survivors, "unknown survivors must stay unknown")
+}
+
+fn measured_facts(facts: list) -> ProcessFactsMeasurement {
+  return {measured: true, reason: "probe_succeeded", facts: facts}
+}
+
+pipeline test_reaper_preserves_missing_measurement_at_every_stage() {
+  const cache = fixture_cache("measurement-stages")
+  for failure in ["initial", "after_term", "after_kill"] {
+    const receipt = reap_daemons_with(
+      cache,
+      { phase ->
+        if phase == failure {
+          return process_facts_measurement_with(
+            { _argv, _options -> {success: false, timed_out: true} },
+          )
+        }
+        return measured_facts(
+          if phase == "after_kill" {
+            []
+          } else {
+            [daemon_fact(42, cache)]
+          },
+        )
+      },
+      { _pids, _signal -> nil },
+      { -> nil },
+    )
+    assert_eq(false, receipt.measured)
+    assert_eq(nil, receipt.reaped)
+    assert_eq(nil, receipt.survivors)
+    assert_eq(failure, receipt.pending_phase)
+    assert_eq("probe_timed_out", receipt.measurements[len(receipt.measurements) - 1]?.reason)
+  }
+}
+
+pipeline test_process_census_reports_missing_measurements_when_spawn_is_denied() {
+  const denied = process_facts_measurement_with(
+    { _argv, _options ->
+      throw "hostlib_tools_run_command: spawn failed: Operation not permitted (os error 1)"
+    },
+  )
+  assert(
+    !denied.measured && denied.facts == [] && denied.reason == "probe_errored",
+    "a sandbox-denied census retains its missing-measurement status",
+  )
+  const measurement = process_facts_measurement_with(
+    { _argv, _options ->
+      {
+        success: true,
+        stdout_truncated: false,
+        stdout:
+          "  42 /usr/bin/java -Dsbt.global.base=/eval/x/.burin/headless-cache/sbt-global xsbt.boot.Boot\n",
+      }
+    },
+  )
+  assert(
+    measurement.measured && len(measurement.facts) == 1 && measurement.facts[0].pid == 42,
+    "a successful census has a positive process witness",
+  )
+  const timed_out = process_facts_measurement_with(
+    { _argv, _options -> {success: false, timed_out: true, stdout: ""} },
+  )
+  assert(!timed_out.measured, "a timed-out census is not reported as a measured zero")
+  assert(timed_out.reason == "probe_timed_out", "the missing measurement names its cause")
+  assert(timed_out.facts == [], "a missing measurement carries no invented process facts")
+  const empty = process_facts_measurement_with(
+    { _argv, _options -> {success: true, stdout_truncated: false, stdout: ""} },
+  )
+  assert(
+    !empty.measured && empty.reason == "probe_empty",
+    "empty output cannot witness a host process census",
+  )
+  const clipped = process_facts_measurement_with(
+    { _argv, _options -> {success: true, stdout_truncated: true, stdout: "42 /usr/bin/java\n"} },
+  )
+  assert(!clipped.measured, "a clipped process census cannot prove a zero")
+  const unknown = daemon_census_from_measurement(clipped)
+  assert(unknown.count == nil && unknown.processes == nil, "unmeasured is not zero")
+  const missing = process_facts_measurement_with(
+    { _argv, _options -> {success: true, stdout: "42 /usr/bin/java\n"} },
+  )
+  assert(!missing.measured, "an unreported truncation status is not a complete census")
+  const measured_zero = daemon_census_from_measurement(
+    process_facts_measurement_with(
+      { _argv, _options -> {success: true, stdout_truncated: false, stdout: "42 /usr/bin/ps\n"} },
+    ),
+  )
+  assert(
+    measured_zero.measured && measured_zero.count == 0,
+    "a complete positive census proves zero",
+  )
+}
+
+/** A process fact for a fixture daemon rooted at `cache_root`. */
+fn daemon_fact(pid: int, cache_root: string) -> dict {
+  return {
+    pid: pid,
+    cmdline: "/usr/bin/java -Dsbt.global.base=" + path_join(cache_root, "sbt-global")
+      + " xsbt.boot.Boot",
+  }
+}
+
+/**
+ * A mocked kill seam: record the pids each signal targeted to a marker file
+ * `<dir>/<tag>-<signal>`, so a test can assert which signals fired and at whom.
+ */
+fn record_signal(fs: HarnessFs, dir: string, tag: string, signal: string, pids: list<int>) -> nil {
+  fs.write_text(path_join(dir, tag + "-" + signal), to_string(pids))
+  return nil
+}
+
+pipeline test_daemon_cmdline_matcher_and_process_parse(task: any) {
+  const scala_cache = fixture_cache("scala")
+  const sbt_cmdline = "/usr/bin/java -Dsbt.global.base=" + path_join(scala_cache, "sbt-global")
+    + " -Dsbt.boot.directory="
+    + path_join(scala_cache, "sbt-boot")
+    + " xsbt.boot.Boot"
+  assert(
+    is_build_daemon_cmdline(sbt_cmdline, scala_cache),
+    "an sbt daemon rooted at this fixture's headless-cache must match",
+  )
+  const kotlin_cache = fixture_cache("kotlin")
+  const gradle_cmdline = "/usr/bin/java -cp "
+    + path_join(kotlin_cache, "gradle", "wrapper", "dists", "gradle-9.4.1", "lib")
+    + " org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.4.1"
+  assert(
+    is_build_daemon_cmdline(gradle_cmdline, kotlin_cache),
+    "a gradle daemon whose classpath is under this fixture's cache must match",
+  )
+  assert(
+    !is_build_daemon_cmdline("/usr/bin/java -jar /opt/tool/app.jar", scala_cache),
+    "a bare java with no fixture-cache path must NOT match (never kill by process name)",
+  )
+  const kotlin_daemon = "/usr/bin/java -Dsbt.global.base=" + path_join(kotlin_cache, "sbt-global")
+    + " xsbt.boot.Boot"
+  assert(
+    !is_build_daemon_cmdline(kotlin_daemon, scala_cache),
+    "a daemon rooted at a DIFFERENT fixture must not match this fixture's cache root",
+  )
+  assert(
+    !is_build_daemon_cmdline("grep -r foo " + scala_cache, scala_cache),
+    "a transient grep that merely references the cache path must NOT match (no build token)",
+  )
+  const output =
+    "  1234 /usr/bin/java -Dsbt.global.base=/eval/x/.burin/headless-cache/sbt-global xsbt.boot.Boot\n"
+    + "   57 /usr/bin/gradle --daemon\n"
+    + "\n"
+    + "garbage line without pid\n"
+  const facts = parse_process_facts(output)
+  assert(
+    len(facts) == 2,
+    "two well-formed process lines parse; blanks/garbage drop: ${to_string(facts)}",
+  )
+  assert(facts[0].pid == 1234, "first pid parses as int")
+  assert(
+    facts[0].cmdline.contains("sbt.global.base"),
+    "the space-bearing command line is preserved after the pid",
+  )
+  assert(facts[1].pid == 57, "a right-justified pid still parses")
+}
+
+pipeline test_census_and_select_are_fixture_scoped(task: any) {
+  const census = census_build_daemons(
+    [
+      {
+        pid: 10,
+        cmdline: "/usr/bin/java -Dsbt.global.base="
+          + path_join(fixture_cache("scala"), "sbt-global")
+          + " xsbt.boot.Boot",
+      },
+      {
+        pid: 11,
+        cmdline: "/usr/bin/java org.gradle.launcher.daemon.bootstrap.GradleDaemon 9.4.1 -cp "
+          + path_join(fixture_cache("kotlin"), "gradle"),
+      },
+      {pid: 12, cmdline: "/usr/bin/java -jar /opt/unrelated/app.jar"},
+      {pid: 13, cmdline: "/bin/zsh -l"},
+    ],
+  )
+  assert(
+    census.count == 2,
+    "only the two fixture-cache-rooted JVM daemons are counted: ${to_string(census)}",
+  )
+  const census_pids = census.processes.map({ p -> p.pid }).to_list()
+  assert(
+    contains(census_pids, 10) && contains(census_pids, 11),
+    "the two leaked daemons are in the receipt",
+  )
+  assert(
+    !contains(census_pids, 12) && !contains(census_pids, 13),
+    "unrelated java and a shell are excluded",
+  )
+  assert(
+    headless_cache_marker().contains(".burin")
+      && headless_cache_marker().contains("headless-cache"),
+    "the census marker is the fixture-relative headless-cache path",
+  )
+  const scala_cache = fixture_cache("scala")
+  const pids = select_daemon_pids(
+    [
+      {
+        pid: 100,
+        cmdline: "/usr/bin/java -Dsbt.global.base=" + path_join(scala_cache, "sbt-global")
+          + " xsbt.boot.Boot",
+      },
+      {
+        pid: 101,
+        cmdline: "/usr/bin/java -Dsbt.boot.directory=" + path_join(scala_cache, "sbt-boot")
+          + " xsbt.boot.Boot",
+      },
+      {
+        pid: 200,
+        cmdline: "/usr/bin/java -Dsbt.global.base="
+          + path_join(fixture_cache("kotlin"), "sbt-global")
+          + " xsbt.boot.Boot",
+      },
+      {pid: 300, cmdline: "/usr/bin/java -jar /opt/tool/app.jar"},
+    ],
+    scala_cache,
+  )
+  assert(
+    contains(pids, 100) && contains(pids, 101),
+    "both scala-fixture daemons are selected for reap",
+  )
+  assert(!contains(pids, 200), "the kotlin-fixture daemon is NOT reaped by a scala reset")
+  assert(!contains(pids, 300), "an unrelated java is never reaped")
+  assert(len(pids) == 2, "exactly the two scala daemons: ${to_string(pids)}")
+  const cmd = "/usr/bin/java -Dsbt.global.base=" + path_join(scala_cache, "sbt-global")
+    + " xsbt.boot.Boot"
+  const deduped = select_daemon_pids(
+    [{pid: 42, cmdline: cmd}, {pid: 42, cmdline: cmd}],
+    scala_cache,
+  )
+  assert(deduped == [42], "a pid appearing twice is reaped once: ${to_string(deduped)}")
+}
+
+pipeline test_reap_escalation_state_machine(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const cache = path_join(dir, ".burin", "headless-cache")
+      const no_settle = { -> nil }
+      const cleared_by_term = reap_daemons_with(
+        cache,
+        { phase ->
+          if phase == "initial" {
+            return measured_facts([daemon_fact(10, cache), daemon_fact(11, cache)])
+          }
+          return measured_facts([])
+        },
+        { pids, signal -> record_signal(harness.fs, dir, "term-only", signal, pids) },
+        no_settle,
+      )
+      assert(
+        cleared_by_term.reaped == 2,
+        "both daemons reaped by TERM: ${to_string(cleared_by_term)}",
+      )
+      assert(len(cleared_by_term.survivors) == 0, "no survivors after TERM cleared them")
+      assert(harness.fs.exists(path_join(dir, "term-only-TERM")), "TERM was dispatched")
+      assert(
+        !harness.fs.exists(path_join(dir, "term-only-KILL")),
+        "KILL must NOT fire when TERM already cleared every daemon",
+      )
+      const cleared_by_kill = reap_daemons_with(
+        cache,
+        { phase ->
+          if phase == "initial" {
+            return measured_facts([daemon_fact(10, cache), daemon_fact(11, cache)])
+          }
+          if phase == "after_term" {
+            return measured_facts([daemon_fact(11, cache)])
+          }
+          return measured_facts([])
+        },
+        { pids, signal -> record_signal(harness.fs, dir, "escalate", signal, pids) },
+        no_settle,
+      )
+      assert(
+        cleared_by_kill.reaped == 2,
+        "both reaped once KILL finishes the survivor: ${to_string(cleared_by_kill)}",
+      )
+      assert(len(cleared_by_kill.survivors) == 0, "no survivors after KILL re-census")
+      assert(
+        harness.fs.read_text(path_join(dir, "escalate-KILL")) == to_string([11]),
+        "KILL targets ONLY the TERM survivor, not the whole batch",
+      )
+      const kill_lied = reap_daemons_with(
+        cache,
+        { phase ->
+          if phase == "initial" {
+            return measured_facts([daemon_fact(10, cache), daemon_fact(11, cache)])
+          }
+          return measured_facts([daemon_fact(11, cache)])
+        },
+        { pids, signal -> record_signal(harness.fs, dir, "lied", signal, pids) },
+        no_settle,
+      )
+      assert(
+        kill_lied.reaped == 1,
+        "only the daemon that actually died is counted reaped: ${to_string(kill_lied)}",
+      )
+      assert(
+        kill_lied.survivors == [11],
+        "a daemon still resident after KILL is reported as a survivor",
+      )
+      const recycled = reap_daemons_with(
+        cache,
+        { phase ->
+          if phase == "initial" {
+            return measured_facts([daemon_fact(10, cache)])
+          }
+          return measured_facts([{pid: 10, cmdline: "/bin/zsh -l"}])
+        },
+        { pids, signal -> record_signal(harness.fs, dir, "recycled", signal, pids) },
+        no_settle,
+      )
+      assert(
+        recycled.reaped == 1,
+        "a pid recycled into a non-daemon is treated as reaped: ${to_string(recycled)}",
+      )
+      assert(len(recycled.survivors) == 0, "a recycled pid is not a false survivor")
+      assert(
+        !harness.fs.exists(path_join(dir, "recycled-KILL")),
+        "no KILL escalation once the signature no longer matches",
+      )
+      const nothing = reap_daemons_with(
+        cache,
+        { _phase -> measured_facts([{pid: 300, cmdline: "/usr/bin/java -jar /opt/tool/app.jar"}]) },
+        { pids, signal -> record_signal(harness.fs, dir, "nothing", signal, pids) },
+        no_settle,
+      )
+      assert(
+        nothing.reaped == 0,
+        "nothing reaped when no fixture daemon is present: ${to_string(nothing)}",
+      )
+      assert(nothing.pids == [], "no pids targeted")
+      assert(
+        !harness.fs.exists(path_join(dir, "nothing-TERM")),
+        "no TERM when there is nothing to reap",
+      )
+    },
+  )
+}

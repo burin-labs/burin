@@ -1,0 +1,18 @@
+[package]
+name = "burin-tui-widgets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+burin-tui-util = { path = "../util" }
+nucleo-matcher = { workspace = true }
+ratatui = { workspace = true }
+
+[dev-dependencies]
+insta = "1"
+# Shared leaf `TestBackend` snapshot helper (#1421). Test-only dev-dependency
+# with the `test-backend` feature (pulls ratatui, already here).
+burin-tui-util = { path = "../util", features = ["test-backend"] }

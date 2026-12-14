@@ -1,0 +1,9 @@
+Not done yet: this run must pass its required checks before it ends, and Burin ran them when you stopped.
+{{ for check in checks }}
+- `{{ check.name }}` {{ check.observed }}{{ if check.reason }} ({{ check.reason }}){{ end }}{{ if check.output }}. The end of its output:
+```
+{{ check.output }}
+```
+{{ end }}
+{{ end }}
+Fix what the output shows, run the check yourself until it passes, then stop again.

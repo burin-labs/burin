@@ -1,0 +1,86 @@
+// The same-file `ops` batching rule has one owner, and it leans the way the
+// edit transaction actually behaves.
+//
+// Three prompts stated this rule and two leaned against batching. That is worse
+// than the read-tool ladder's six-wordings-one-rule drift: a model reading the
+// action catalog and a stage override in the same turn got opposite advice
+// about the same call. The owning contract decides it — `agent_edit` applies
+// `ops` as one transaction and rolls the whole batch back on a final-state
+// failure, so a batch is safer than the piecemeal calls the overrides preferred.
+/** Every rendered line that carries the batching rule. */
+fn batching_lines(fs: HarnessFs, asset: string, bindings: dict) -> list<string> {
+  let found: list<string> = []
+  for line in fs.render_prompt(asset, bindings).split("\n") {
+    if line.contains("same-file `ops` batch") {
+      found = found + [line.trim()]
+    }
+  }
+  return found
+}
+
+/** The single rule line an asset renders, or "" when it renders none or many. */
+fn batching_line(fs: HarnessFs, asset: string, bindings: dict) -> string {
+  const found = batching_lines(fs, asset, bindings)
+  if len(found) != 1 {
+    return ""
+  }
+  return to_string(found[0] ?? "")
+}
+
+/** Each site. The rule is ungated at every site, so no bindings select it. */
+fn batching_sites() -> list<string> {
+  return [
+    "@partials/edit-action-catalog.harn.prompt",
+    "@prompts/lib/runtime/workflow-owned-action-override.harn.prompt",
+  ]
+}
+
+/** Every surface renders the rule exactly once. */
+pipeline test_every_surface_renders_the_batching_rule_once(harness: Harness) {
+  for asset in batching_sites() {
+    const found = batching_lines(harness.fs, to_string(asset), {})
+    assert(len(found) == 1, "${asset} must render the batching rule once, got ${len(found)}")
+  }
+}
+
+/**
+ * The rendered text is byte-identical everywhere. Restating the rule in any one
+ * asset fails here, which is what the two overrides did when they told the
+ * model to avoid the batch the catalog told it to prefer.
+ */
+pipeline test_every_surface_renders_the_same_batching_rule(harness: Harness) {
+  const sites = batching_sites()
+  const first = batching_line(harness.fs, to_string(sites[0]), {})
+  assert(first != "", "the first site must render exactly one batching rule line")
+  for asset in sites {
+    assert(
+      batching_line(harness.fs, to_string(asset), {}) == first,
+      "${asset} renders a different batching rule than the owner",
+    )
+  }
+}
+
+/**
+ * The rule prefers the batch, and says why.
+ *
+ * The reason is the load-bearing part: "prefer a batch" without the transaction
+ * semantics is just an assertion the next author can talk themselves out of,
+ * which is how two of the three surfaces came to say the opposite. Pinning the
+ * rollback claim ties the wording to `agent_edit`'s behavior — if that ever
+ * stops being one transaction, this sentence has to change too.
+ */
+pipeline test_the_batching_rule_prefers_the_batch_and_gives_the_reason(harness: Harness) {
+  const rule = batching_line(harness.fs, "@partials/edit-action-catalog.harn.prompt", {})
+  assert(
+    rule.contains("prefer one same-file `ops` batch"),
+    "the rule must prefer the batch, not merely permit it: ${rule}",
+  )
+  assert(
+    rule.contains("one transaction") && rule.contains("rolls the whole batch back"),
+    "the rule must give the transaction reason the preference rests on: ${rule}",
+  )
+  assert(
+    rule.contains("that single `path`"),
+    "the rule must keep the single-path restriction: ${rule}",
+  )
+}

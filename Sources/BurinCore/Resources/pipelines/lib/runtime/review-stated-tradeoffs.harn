@@ -1,0 +1,82 @@
+//! Standing policy a pull request may state as its tradeoff, and what a
+//! finding about that tradeoff may do.
+//!
+//! bc#10059. A pull request that says "the Mac smoke moves after merge, per the
+//! Linux-first CI tiering" has made a tradeoff the project already chose, and a
+//! blocking finding that re-argues it costs a round for nothing. So a finding
+//! that names a tradeoff the pull request states, by a typed
+//! `Stated tradeoff: <id>` line in its body, posts as a comment. It still blocks
+//! in two cases: the change does not do what it states (#10208: the guard still
+//! ran the job on main pushes, and the smoke it moved never ran), or it touches a
+//! safety area. The policy list is data here, not prose the reviewer interprets.
+import { review_path_is_protected } from "./review-protected-paths"
+
+/** One standing tradeoff a pull request may state. */
+pub type ReviewStatedTradeoff = {id: string, policy: string}
+
+/** The tradeoffs this project has already chosen. */
+pub const REVIEW_STATED_TRADEOFFS: list<ReviewStatedTradeoff> = [
+  {
+    id: "mac-ci-after-merge",
+    policy:
+      "Mac and Windows checks run after merge or nightly, not before merge (Linux-first CI tiering).",
+  },
+  {
+    id: "no-compat-shim",
+    policy:
+      "No compatibility shim or migration for a format no release shipped (pre-launch, direct cutover).",
+  },
+]
+
+/** The tradeoff ids a pull-request body states, one `Stated tradeoff: <id>` line each. */
+pub fn review_declared_tradeoffs(body: string) -> list<string> {
+  let ids: list<string> = []
+  for line in to_string(body ?? "").split("\n") {
+    const found = regex_captures("^\\s*Stated tradeoff:\\s*`?([a-z0-9-]+)`?\\s*$", line) ?? []
+    const id = to_string((found[0]?.groups ?? [])[0] ?? "")
+    if id != "" && REVIEW_STATED_TRADEOFFS.any({ known -> known.id == id }) && !ids.contains(id) {
+      ids = ids + [id]
+    }
+  }
+  return ids
+}
+
+/** Whether a path sits in a safety area. */
+pub fn review_touches_safety_area(path: string) -> bool {
+  return review_path_is_protected(path)
+}
+
+/** What a finding that names a tradeoff may do: refused, kept blocking, or posted as a comment. */
+pub type ReviewTradeoffDecision = {refusal: string, demote: bool}
+
+/**
+ * Decide a finding's `tradeoff` against what the pull request states.
+ *
+ * Naming a tradeoff the pull request does not state is refused back, so a
+ * reviewer cannot soften its own finding by citing policy nobody invoked.
+ */
+pub fn review_tradeoff_decision(
+  tradeoff: string,
+  contradicts_claim: bool,
+  file: string,
+  blocking: bool,
+  declared: list<string>,
+  changed_files: list<string>,
+) -> ReviewTradeoffDecision {
+  if tradeoff == "" {
+    return {refusal: "", demote: false}
+  }
+  if !declared.contains(tradeoff) {
+    return {
+      refusal: "names tradeoff `${tradeoff}`, which this pull request does not state with a "
+        + "`Stated tradeoff: ${tradeoff}` line; drop `tradeoff` and judge the finding on its own",
+      demote: false,
+    }
+  }
+  return {
+    refusal: "",
+    demote: blocking && !contradicts_claim && !review_touches_safety_area(file)
+      && len(changed_files) > 0
+      && !changed_files.any({ path -> review_touches_safety_area(path) }),
+  }
+}

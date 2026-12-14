@@ -1,0 +1,51 @@
+/** Normalize planner values without importing the planner runtime. */
+pub fn planner_value_shape(value: unknown) -> string {
+  guard value != nil else {
+    return ""
+  }
+  const encoded = try {
+    json_stringify(value)
+  }
+  guard is_ok(encoded) else {
+    return ""
+  }
+  const raw = (unwrap(encoded) ?? "").trim()
+  if raw.starts_with("{") {
+    return "dict"
+  }
+  if raw.starts_with("[") {
+    return "list"
+  }
+  if raw.starts_with("\"") {
+    return "string"
+  }
+  return ""
+}
+
+pub fn trimmed_planner_string(value: unknown) -> string {
+  const shape = planner_value_shape(value)
+  if shape != "string" {
+    return ""
+  }
+  return to_string(value ?? "").trim()
+}
+
+/** Normalize a planner field into a list while tolerating explicit JSON nulls. */
+pub fn planner_value_list(value: unknown) -> list {
+  const shape = planner_value_shape(value)
+  if shape == "list" {
+    let items: list = []
+    for item in value ?? [] {
+      items = items + [item]
+    }
+    return items
+  }
+  if shape == "dict" {
+    return [value]
+  }
+  const text = trimmed_planner_string(value)
+  if text {
+    return [text]
+  }
+  return []
+}

@@ -1,0 +1,713 @@
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+import { with_capability_fixtures, with_llm_script, with_temp_dir } from "std/testing"
+import { host_pipeline_input } from "../../pipelines/lib/host/runtime"
+import { agent_run_result } from "../../pipelines/lib/host/tools"
+import {
+  burin_loop_mode_completion_policy,
+} from "../../pipelines/lib/runtime/agent-loop-completion-policy"
+import { review_executed_commands } from "../../pipelines/lib/runtime/review-command-evidence"
+import {
+  partial_review_receipt_for_context,
+} from "../../pipelines/lib/runtime/review-forced-receipt"
+import { review_loop_policy } from "../../pipelines/lib/runtime/review-policy"
+import {
+  anchor_review_findings,
+  emit_review_handler,
+  normalize_review_findings,
+  review_context_for_input,
+  stage_review_findings,
+} from "../../pipelines/lib/runtime/review-receipt"
+import { bind_tool_pipeline_input } from "../../pipelines/lib/tools/pipeline-input"
+import { define_review_tool } from "../../pipelines/lib/tools/review-tool"
+import {
+  RUN_TOOL_OUTPUT_SCHEMA,
+  handler_run_result,
+} from "../../pipelines/lib/tools/surface-run-result"
+import { measured_review_diff_fields } from "./review_diff_test_helpers"
+
+// The reported defect concerns an existing caller; this recovery only changes
+// cleanup. Head-only evidence cannot establish that this change added a suite.
+const RECOVERY_DIFF = "diff --git a/fixture.harn b/fixture.harn\n"
+  + "--- a/fixture.harn\n+++ b/fixture.harn\n@@ -1,3 +1,3 @@\n"
+  + " fn full_suite_check() {\n-  delete(copy)\n+  try { delete(copy) }\n }\n"
+
+const HISTORICAL_FILE: string =
+  "Sources/BurinCore/Resources/pipeline-tests/tests/test_review_change_attribution.harn"
+
+const HISTORICAL_QUOTE: string = "returns: {type: \"string\"},"
+
+const HISTORICAL_SOURCE: string = "\n".repeat(411) + "              " + HISTORICAL_QUOTE + "\n"
+
+fn historical_diff(file: string) -> string {
+  return "diff --git a/.harn-version b/.harn-version\n"
+    + "--- a/.harn-version\n+++ b/.harn-version\n@@ -1,1 +1,1 @@\n-v0.10.153\n+v0.10.155\n"
+    + "diff --git a/${file} b/${file}\n"
+    + "--- a/${file}\n+++ b/${file}\n"
+    + "@@ -380,1 +380,1 @@\n-  const path = old_path\n+  const path = new_path\n"
+}
+
+fn historical_review_input(
+  receipt_path: string,
+  truncated: bool = false,
+  file: string = HISTORICAL_FILE,
+) -> dict {
+  return {
+    review: {
+      receipt_path: receipt_path,
+      pr: "10000",
+      repository: "example-org/example-repo",
+      head_sha: "c849bf067c91286d664b46b77c33ebd98a5dcebb",
+      diff: historical_diff(file),
+      context: {
+        changed_file_contents: {
+          available: true,
+          reason: "",
+          entries: [
+            {
+              path: file,
+              kind: "source",
+              diff_bytes: 60,
+              carried: true,
+              truncated: truncated,
+              content: HISTORICAL_SOURCE,
+            },
+          ],
+        },
+      },
+    },
+  }
+}
+
+fn historical_finding(file: string = HISTORICAL_FILE) -> dict {
+  return {
+    file: file,
+    rule: "review-run-test-declares-text-schema-for-envelope",
+    claim:
+      "The test declares a text result schema for an object envelope, so the native command receipt assertion fails.",
+    severity: "issue",
+    blocking: true,
+    quote: HISTORICAL_QUOTE,
+    line: 412,
+    attribution: {
+      cause: "change_caused",
+      reason: "The Harn runtime bump validates the new handler result envelope.",
+      evidence: "The tracked test fails after the command exits successfully.",
+      change: {file: ".harn-version", removed_line: "v0.10.153", added_line: "v0.10.155"},
+    },
+    acceptance: {
+      approach: "Declare the command result envelope at its owning fixture.",
+      cases: [
+        {
+          input: "the run handler returns an object",
+          expected: "the command reaches the review receipt",
+        },
+      ],
+      tests: "one assertion on the command receipt",
+    },
+  }
+}
+
+pipeline test_head_only_causality_cannot_become_a_blocking_finding(harness: Harness) {
+  const result = anchor_review_findings(
+    harness.fs,
+    RECOVERY_DIFF,
+    normalize_review_findings(
+      [
+        {
+          file: "fixture.harn",
+          rule: "full-suite-command-not-forwarded",
+          quote: "try { delete(copy) }",
+          claim: "The newly added full-suite command is not forwarded by the caller.",
+          blocking: true,
+          verified: true,
+          evidence_command: "rg fullSuiteCommand caller.harn catalog.json",
+          attribution: {
+            cause: "change_caused",
+            reason: "This change adds the full-suite implementation and catalog.",
+            evidence: "The current caller omits the catalog command.",
+          },
+        },
+      ],
+    ),
+  )
+  assert(len(result.findings) == 0, "a matching comment line does not prove causality")
+  assert(len(result.rejected) == 1, "preserve the unsupported finding for correction")
+}
+
+pipeline test_historical_10000_finding_uses_carried_source_in_normal_receipt(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const changed_file = path_join(root, HISTORICAL_FILE)
+      harness.fs.write_text(changed_file, "stale workspace copy\n" + HISTORICAL_QUOTE + "\n")
+      const context = unwrap(
+        review_context_for_input(historical_review_input(path, false, changed_file), root),
+      )
+      assert(
+        len(context.anchor_sources) == 1,
+        "a complete carried host file is available to the anchor",
+      )
+      const response = emit_review_handler(
+        harness,
+        context,
+        {
+          findings: [historical_finding(changed_file)],
+          summary: "The runtime bump breaks the test fixture.",
+        },
+      )
+      assert(response.status == "completed", response.text)
+      const receipt = json_parse(harness.fs.read_text(path))
+      assert(len(receipt.findings) == 1, "the genuine outside-hunk finding must be recorded")
+      assert(receipt.findings[0].file == changed_file, "keep the exact changed path")
+      assert(
+        receipt.findings[0].line == 412,
+        "anchor to immutable source, not stale workspace line 2",
+      )
+      assert(receipt.findings[0].quote == HISTORICAL_QUOTE, "retain the actual historical quote")
+    },
+  )
+}
+
+pipeline test_historical_10000_finding_uses_carried_source_in_forced_receipt(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const changed_file = path_join(root, HISTORICAL_FILE)
+      harness.fs.write_text(changed_file, "stale workspace copy\n" + HISTORICAL_QUOTE + "\n")
+      const context = unwrap(
+        review_context_for_input(historical_review_input(path, false, changed_file), root),
+      )
+      const staged = normalize_review_findings([historical_finding(changed_file)])
+      assert(
+        stage_review_findings(harness.fs, context, staged),
+        "stage the real candidate for forced recovery",
+      )
+      const written = partial_review_receipt_for_context(
+        harness.clock,
+        harness.fs,
+        context,
+        "policy_budget",
+      )
+      assert(written.ok, written.error)
+      const receipt = json_parse(harness.fs.read_text(path))
+      assert(receipt.partial == true, "the forced path remains explicitly partial")
+      assert(len(receipt.findings) == 1, "the outside-hunk finding survives forced recovery")
+      assert(receipt.findings[0].line == 412, "forced recovery uses the same immutable source line")
+    },
+  )
+}
+
+pipeline test_truncated_host_source_cannot_anchor_a_touched_file(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const changed_file = path_join(root, HISTORICAL_FILE)
+      harness.fs.write_text(changed_file, "stale workspace copy\n" + HISTORICAL_QUOTE + "\n")
+      const context = unwrap(
+        review_context_for_input(historical_review_input(path, true, changed_file), root),
+      )
+      assert(context.anchor_sources == [], "truncated source must not be projected as an anchor")
+      const result = anchor_review_findings(
+        harness.fs,
+        context.diff,
+        normalize_review_findings([historical_finding(changed_file)]),
+        context.anchor_sources,
+      )
+      assert(len(result.findings) == 0, "the mutable workspace must not rescue a truncated source")
+      assert(len(result.rejected) == 1, "truncation remains an explicit refusal")
+    },
+  )
+}
+
+fn finding(change: dict) -> dict {
+  return {
+    file: "fixture.harn",
+    rule: "cleanup-policy-hides-the-failure",
+    quote: "fn full_suite_check() {",
+    claim: "The changed cleanup policy hides the failure.",
+    blocking: true,
+    verified: true,
+    evidence_command: "fixture-probe",
+    attribution: {
+      cause: "change_caused",
+      reason: "The changed cleanup branch makes the failure reachable.",
+      evidence: "The base throws and the candidate returns.",
+      change: change,
+      change_verified: true,
+    },
+    acceptance: {
+      cases: [
+        {input: "cleanup throws", expected: "the failure surfaces"},
+        {input: "cleanup succeeds", expected: "no failure"},
+      ],
+      approach: "let the cleanup failure propagate",
+      tests: "one test per listed case",
+    },
+  }
+}
+
+pipeline test_actual_edit_is_separate_from_comment_location(harness: Harness) {
+  const result = anchor_review_findings(
+    harness.fs,
+    RECOVERY_DIFF,
+    normalize_review_findings(
+      [
+        finding(
+          {file: "fixture.harn", removed_line: "delete(copy)", added_line: "try { delete(copy) }"},
+        ),
+      ],
+    ),
+  )
+  assert(result.rejected == [], "a real edit can cause a defect located on existing context")
+  assert(result.findings[0]?.attribution?.change_verified == true, "the runtime binds the witness")
+}
+
+pipeline test_context_wrong_side_and_invented_edits_do_not_prove_change(harness: Harness) {
+  for change in [
+    {file: "fixture.harn", added_line: "fn full_suite_check() {"},
+    {file: "fixture.harn", added_line: "delete(copy)"},
+    {file: "catalog.json", added_line: "try { delete(copy) }"},
+    {file: "fixture.harn", removed_line: "missing()", added_line: "try { delete(copy) }"},
+  ] {
+    const result = anchor_review_findings(
+      harness.fs,
+      RECOVERY_DIFF,
+      normalize_review_findings([finding(change)]),
+    )
+    assert(len(result.rejected) == 1, "model-supplied change_verified cannot bypass diff proof")
+  }
+}
+
+pipeline test_a_refused_witness_names_what_to_change(harness: Harness) {
+  const cases: list<dict> = [
+    {change: {file: "catalog.json", added_line: "x()"}, says: "does not change"},
+    {
+      change: {file: "fixture.harn", added_line: "fn full_suite_check() {"},
+      says: "not a removed or added line in one hunk of `fixture.harn`",
+    },
+    {change: {file: "fixture.harn"}, says: "needs a file and an exact removed_line"},
+  ]
+  for case in cases {
+    const result = anchor_review_findings(
+      harness.fs,
+      RECOVERY_DIFF,
+      normalize_review_findings([finding(case.change)]),
+    )
+    const reason = to_string(result.rejected.first()?.reason ?? "")
+    assert(reason.contains(case.says), "expected `${case.says}` in `${reason}`")
+  }
+  const indented = anchor_review_findings(
+    harness.fs,
+    RECOVERY_DIFF,
+    normalize_review_findings(
+      [finding({file: "fixture.harn", added_line: "  try { delete(copy) }  "})],
+    ),
+  )
+  assert(indented.rejected == [], "a witness quoted with its indent still names the edit")
+}
+
+pipeline test_removed_guard_and_added_only_change_are_valid_witnesses(harness: Harness) {
+  for change in [
+    {file: "fixture.harn", removed_line: "delete(copy)"},
+    {file: "fixture.harn", added_line: "try { delete(copy) }"},
+  ] {
+    const result = anchor_review_findings(
+      harness.fs,
+      RECOVERY_DIFF,
+      normalize_review_findings([finding(change)]),
+    )
+    assert(result.rejected == [], "a witness may identify an addition or a removal")
+  }
+}
+
+pipeline test_an_unchanged_caller_can_locate_a_change_caused_defect(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const caller = path_join(root, "caller.harn")
+      harness.fs.write_text(caller, "full_suite_check()\n")
+      const raw = finding({file: "fixture.harn", added_line: "try { delete(copy) }"})
+        + {file: caller, quote: "full_suite_check()"}
+      const result = anchor_review_findings(
+        harness.fs,
+        RECOVERY_DIFF,
+        normalize_review_findings([raw]),
+      )
+      assert(result.rejected == [], "an unchanged caller is valid when a real edit makes it fail")
+      assert(result.findings[0]?.file == caller, "placement does not become causality")
+    },
+  )
+}
+
+pipeline test_witness_sides_must_belong_to_the_same_hunk(harness: Harness) {
+  const diff = RECOVERY_DIFF + "@@ -30,1 +30,1 @@\n-old()\n+new()\n"
+  const raw = finding({file: "fixture.harn", removed_line: "delete(copy)", added_line: "new()"})
+  const result = anchor_review_findings(harness.fs, diff, normalize_review_findings([raw]))
+  assert(len(result.rejected) == 1, "separate edits cannot be fabricated into one before/after")
+}
+
+pipeline test_deleting_a_file_can_supply_a_removed_witness(harness: Harness) {
+  const diff = "diff --git a/guard.harn b/guard.harn\n--- a/guard.harn\n+++ /dev/null\n"
+    + "@@ -1,1 +0,0 @@\n-check_permission()\n"
+  const raw = finding({file: "guard.harn", removed_line: "check_permission()"})
+    + {file: "guard.harn", quote: "check_permission()"}
+  const result = anchor_review_findings(harness.fs, diff, normalize_review_findings([raw]))
+  assert(result.rejected == [], "a deleted guard is a real change, even without a new-side file")
+  assert(
+    result.findings[0]?.line == 1,
+    "a deleted-file finding retains a valid line for the poster",
+  )
+}
+
+pipeline test_refused_attribution_remains_visible_if_review_is_interrupted(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const context = unwrap(
+        review_context_for_input(
+          {review: {receipt_path: path} + measured_review_diff_fields(RECOVERY_DIFF)},
+          root,
+        ),
+      )
+      const response = emit_review_handler(
+        harness,
+        context,
+        {findings: [finding({})], summary: "The caller does not forward the command."},
+      )
+      assert(response.text.contains("not recorded"), "the model must be told to repair its witness")
+      assert(response.status == "completed", "a correctable refusal keeps the turn going")
+      assert(!harness.fs.exists(path), "a refused finding cannot create a complete receipt")
+      const written = partial_review_receipt_for_context(
+        harness.clock,
+        harness.fs,
+        context,
+        "interrupted",
+      )
+      assert(written.ok, "interruption still writes terminal evidence")
+      const receipt = json_parse(harness.fs.read_text(path))
+      assert(receipt.partial == true, "the fallback remains explicitly incomplete")
+      assert(len(receipt.rejected) == 1, "the unsupported claim survives for inspection")
+      assert(receipt.rejected[0].claim.contains("cleanup"), "the original claim is preserved")
+    },
+  )
+}
+
+pipeline test_refused_attribution_can_be_corrected_through_the_live_review_policy(
+  harness: Harness,
+) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const refused = finding({})
+      const repaired = finding(
+        {file: "fixture.harn", removed_line: "delete(copy)", added_line: "try { delete(copy) }"},
+      )
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {
+              mode: "review",
+              review: {receipt_path: path} + measured_review_diff_fields(RECOVERY_DIFF),
+            },
+          },
+        ],
+        { _ ->
+          with_llm_script(
+            harness.llm,
+            [
+              {
+                tool_calls: [
+                  {
+                    id: "refused",
+                    name: "emit_review",
+                    arguments: {
+                      findings: [refused],
+                      resolutions: [],
+                      summary: "One cleanup issue.",
+                    },
+                  },
+                ],
+              },
+              {
+                tool_calls: [
+                  {
+                    id: "repaired",
+                    name: "emit_review",
+                    arguments: {
+                      findings: [repaired],
+                      resolutions: [],
+                      summary: "One cleanup issue.",
+                    },
+                  },
+                ],
+              },
+            ],
+            { ->
+              const session = "review-attribution-repair-" + harness.random.uuid()
+              const options = review_loop_policy(harness)
+                + burin_loop_mode_completion_policy(harness, session, "review")
+                + {
+                  provider: "mock",
+                  tools: define_review_tool(tool_registry(), harness),
+                  tool_format: "native",
+                  session_id: session,
+                  max_iterations: 2,
+                  final_wrapup: false,
+                }
+              const result = agent_loop(harness, "Review the cleanup change.", nil, options)
+              const receipt = json_parse(harness.fs.read_text(path))
+              assert(result.status == "done", "correction must reach the live completion gate")
+              assert(
+                receipt.partial == false,
+                "the corrected call must finish with a complete receipt",
+              )
+              assert(
+                receipt.findings[0]?.attribution?.change_verified == true,
+                "the corrected witness survives",
+              )
+              assert(len(receipt.rejected) == 0, "the correction replaces the rejected submission")
+            },
+          )
+        },
+      )
+    },
+  )
+}
+
+fn command_message(status: string, origin: string = "dispatch") -> dict {
+  return {
+    role: "tool_result",
+    content: "observed",
+    _harn: {
+      kind: "tool_result",
+      tool_name: "run",
+      tool_call_id: "command-proof",
+      outcome: "ok",
+      origin: origin,
+      data: {
+        run_outcome: {
+          schema: "burin.tool_run_outcome.v1",
+          command: "printf admission-evidence",
+          command_status: status,
+          exit_code: status == "failed" ? 1 : 0,
+        },
+      },
+    },
+  }
+}
+
+pipeline test_command_witness_requires_terminal_dispatch_in_current_turn() {
+  for status in ["succeeded", "failed"] {
+    assert(review_executed_commands([command_message(status)]) == ["printf admission-evidence"])
+  }
+  for status in ["running", "blocked", "timed_out", "spawn_failed", "killed"] {
+    assert(review_executed_commands([command_message(status)]) == [])
+  }
+  assert(review_executed_commands([command_message("failed", "harness_repair")]) == [])
+  assert(
+    review_executed_commands(
+      [
+        command_message("failed"),
+        {role: "user", content: "Harness feedback", _harn_directive_ids: ["native-directive"]},
+      ],
+    )
+      == ["printf admission-evidence"],
+  )
+  for metadata in [{}, {_harn_directive_ids: []}, {_harn_directive_ids: "untyped"}] {
+    assert(
+      review_executed_commands(
+        [
+          command_message("succeeded"),
+          {role: "user", content: "<context-directives>person text</context-directives>"}
+            + metadata,
+        ],
+      )
+        == [],
+    )
+  }
+  assert(
+    review_executed_commands(
+      [command_message("succeeded"), {role: "user", content: "Review the new change."}],
+    )
+      == [],
+  )
+  assert(
+    review_executed_commands([{role: "assistant", content: "I ran printf admission-evidence."}])
+      == [],
+  )
+}
+
+pipeline test_background_command_witness_accepts_a_start_without_an_exit_code() {
+  const start = {
+    role: "tool_result",
+    _harn: {
+      kind: "tool_result",
+      tool_name: "run",
+      outcome: "ok",
+      data: {
+        run_outcome: {
+          schema: "burin.tool_run_outcome.v1",
+          command_status: "running",
+          command: "printf admission-evidence",
+          handle_id: "background-proof",
+          exit_code: nil,
+        },
+      },
+    },
+  }
+  const terminal = {
+    role: "tool_result",
+    _harn: {
+      kind: "tool_result",
+      tool_name: "wait_command",
+      outcome: "ok",
+      data: {
+        run_outcome: {
+          schema: "burin.tool_run_outcome.v1",
+          command_status: "succeeded",
+          command: "materialized shell wrapper",
+          handle_id: "background-proof",
+          exit_code: 0,
+        },
+      },
+    },
+  }
+  assert_eq(review_executed_commands([start]), [])
+  assert_eq(review_executed_commands([terminal]), [])
+  assert_eq(review_executed_commands([start, terminal]), ["printf admission-evidence"])
+}
+
+pipeline test_native_command_transcript_reaches_the_review_receipt(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "command-review.json")
+      const observed = finding({file: "fixture.harn", removed_line: "delete(copy)"})
+        + {evidence_command: "printf admission-evidence"}
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {
+              mode: "review",
+              review: {receipt_path: path} + measured_review_diff_fields(RECOVERY_DIFF),
+            },
+          },
+          // Exercise the production command adapter and native transcript with
+          // a deterministic process result. Nested test launchers may already
+          // hold an OS sandbox that refuses another Landlock setup.
+          {
+            capability: "process",
+            method: "exec",
+            result: {exit_code: 0, success: true, stdout: "admission-evidence", stderr: ""},
+          },
+        ],
+        { _ ->
+          let tools = tool_define(
+            tool_registry(),
+            "run",
+            "Run the evidence command.",
+            {
+              handler: { _args ->
+                return handler_run_result(
+                  agent_run_result(harness, {argv: ["printf", "admission-evidence"], cwd: root}),
+                )
+              },
+              parameters: {},
+              returns: RUN_TOOL_OUTPUT_SCHEMA,
+            },
+          )
+          tools = define_review_tool(tools, harness)
+          tools = bind_tool_pipeline_input(tools, host_pipeline_input(harness.env))
+          with_llm_script(
+            harness.llm,
+            [
+              {tool_calls: [{id: "command-proof", name: "run", arguments: {}}]},
+              {
+                tool_calls: [
+                  {
+                    id: "write-proof",
+                    name: "emit_review",
+                    arguments: {
+                      findings: [observed],
+                      resolutions: [],
+                      summary: "One cleanup issue.",
+                    },
+                  },
+                ],
+              },
+            ],
+            { ->
+              const options: AgentSpec = {
+                provider: "mock",
+                model: "mock",
+                tools: tools,
+                tool_format: "native",
+                max_iterations: 2,
+                final_wrapup: false,
+              }
+              agent_loop(
+                harness,
+                "Run the evidence command, then record the finding.",
+                nil,
+                options,
+              )
+            },
+          )
+          const receipt = json_parse(harness.fs.read_text(path))
+          // The dispatch survived the native transcript: the receipt knows the
+          // command completed and how it exited. `printf` reads nothing the
+          // project runs, so it is inspection and does not verify (bc#10059).
+          assert_eq(receipt.findings[0].evidence_kind, "inspection")
+          assert_eq(receipt.findings[0].evidence_exit, 0)
+          assert_eq(receipt.findings[0].verified, false)
+        },
+      )
+    },
+  )
+}
+
+pipeline test_never_executed_command_stays_unverified_in_final_receipt(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "unexecuted-review.json")
+      const context = unwrap(
+        review_context_for_input(
+          {review: {receipt_path: path} + measured_review_diff_fields(RECOVERY_DIFF)},
+          root,
+        ),
+      )
+      const raw = finding({file: "fixture.harn", removed_line: "delete(copy)"})
+        + {evidence_command: "a-command-that-this-test-never-executes", blocking: false}
+      emit_review_handler(harness, context, {findings: [raw], summary: "One cleanup issue."})
+      const receipt = json_parse(harness.fs.read_text(path))
+      assert(len(receipt.findings) == 1, "lack of execution evidence must not discard a finding")
+      assert(receipt.findings[0].verified == false, "model claims cannot supply command execution")
+      assert(receipt.findings[0].verification == "unverified")
+      const partial = partial_review_receipt_for_context(
+        harness.clock,
+        harness.fs,
+        context,
+        "interrupted",
+      )
+      assert(partial.ok)
+      const interrupted = json_parse(harness.fs.read_text(path))
+      assert(
+        interrupted.findings[0].verified == false,
+        "staging must not elevate an unexecuted command",
+      )
+    },
+  )
+}

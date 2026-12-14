@@ -1,0 +1,129 @@
+pub fn markdown_destinations(source: string) -> list<string> {
+  const text = regex_replace(r"(?s)```.*?```", "", source)
+  return regex_captures(
+    r#"!?\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\s*\)"#,
+    text,
+  )
+    .map({ row -> row.groups[0] ?? row.groups[1] ?? "" })
+    .to_list()
+}
+
+pub fn heading_anchors(source: string) -> list<string> {
+  let anchors: list<string> = []
+  let occurrences: dict<string, int> = {}
+  for line in source.lines() {
+    const explicit = regex_captures(r#"(?i)<a\s+(?:name|id)=["']([^"']+)["']"#, line)
+    if len(explicit) > 0 {
+      anchors.push(explicit[0]?.groups[0] ?? "")
+    }
+    const heading = regex_captures(r"^#{1,6}\s+(.+?)\s*#*\s*$", line)
+    if len(heading) == 0 {
+      continue
+    }
+    let base = regex_replace(r"<[^>]+>", "", heading[0]?.groups[0] ?? "")
+    base = regex_replace(r"[`*_~]", "", base).lower()
+    base = regex_replace(r"[^\p{L}\p{N}\s-]", "", base).trim()
+    base = regex_replace(r"\s+", "-", base)
+    const count = occurrences[base] ?? 0
+    occurrences[base] = count + 1
+    anchors.push(count == 0 ? base : "${base}-${count}")
+  }
+  return anchors
+}
+
+fn decode_link(text: string) -> string {
+  require !regex_replace(r"(?i)%[0-9a-f]{2}", "", text).contains("%"),
+    "invalid percent-encoded link: ${text}"
+  const hex = regex_captures(r"%([0-9a-fA-F]{2})|([^%]+)", text).map(
+    { token -> token.groups[0] ?? bytes_to_hex(bytes_from_string(token.groups[1] ?? "")) },
+  )
+    .to_list()
+  return bytes_to_string(bytes_from_hex(join(hex, "")))
+}
+
+fn local_target(
+  fs: HarnessFs,
+  root: string,
+  file: string,
+  destination: string,
+) -> {path: string, anchor: string}? {
+  if destination == "" || destination.starts_with("#") || destination.starts_with("//")
+    || regex_match(r"(?i)^[a-z][a-z0-9+.-]*:", destination) != nil
+    || regex_match(r"[{$*\[]", destination) != nil {
+    return nil
+  }
+  const parts = destination.split("#")
+  const path = decode_link((parts[0] ?? "").split("?")[0] ?? "")
+  const anchor = parts[1] ?? ""
+  if path.starts_with("/help/") {
+    return {
+      path: path_join(root, "site/src/content/help/en", "${regex_replace("/$", "", path[6:])}.mdx"),
+      anchor: anchor,
+    }
+  }
+  if path.starts_with("/") {
+    return nil
+  }
+  const candidate = path_normalize(path_join(root, dirname(file) ?? "", path))
+  const options = [
+    candidate,
+    "${candidate}.md",
+    "${candidate}.mdx",
+    path_join(candidate, "README.md"),
+    path_join(candidate, "index.md"),
+    path_join(candidate, "index.mdx"),
+  ]
+  return {path: options.find({ option -> fs.exists(option) }) ?? candidate, anchor: anchor}
+}
+
+/**
+ * Every broken local link in `files`. `placed_at` maps a file that is published
+ * under another path (an open-source export overlay) to that path, whose
+ * directory its relative links resolve against.
+ */
+pub fn link_errors(
+  fs: HarnessFs,
+  root: string,
+  files: list<string>,
+  placed_at: dict<string, string>,
+) -> list<string> {
+  let errors: list<string> = []
+  for file in files {
+    for destination in markdown_destinations(fs.read_text(path_join(root, file))) {
+      if file.starts_with("site/src/content/") {
+        const repo = regex_captures(
+          r"^https?://(?:www\.)?github\.com/burin-labs/([A-Za-z0-9._-]+)",
+          destination,
+        )
+        if len(repo) > 0 {
+          const name = regex_replace(r"\.git$", "", repo[0]?.groups[0] ?? "")
+          if !["harn", "homebrew-burin"].contains(name) {
+            errors.push(
+              "${file}: published content links to non-public repository burin-labs/${name} (${destination})",
+            )
+          }
+        }
+      }
+      const parsed = try {
+        local_target(fs, root, placed_at[file] ?? file, destination)
+      }
+      match parsed {
+        Result.Err(error) -> { errors.push("${file}: ${error.message}") }
+        Result.Ok(target) -> {
+          if target == nil {
+            continue
+          }
+          if !fs.exists(target.path) {
+            errors.push("${file}: missing local link target ${destination}")
+          } else if target.anchor != "" && regex_match(r"\.mdx?$", target.path) != nil
+            && !heading_anchors(fs.read_text(target.path)).contains(
+              decode_link(target.anchor).lower(),
+            ) {
+            errors.push("${file}: missing heading anchor ${destination}")
+          }
+        }
+      }
+    }
+  }
+  return errors
+}

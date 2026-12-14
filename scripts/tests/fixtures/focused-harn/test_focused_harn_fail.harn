@@ -1,0 +1,19 @@
+/**
+ * Adjacent-file sentinel: the focused runner must NEVER execute this file when
+ * it was pointed at a sibling. It is `assert(false)` under a focused pass for
+ * exactly that reason.
+ *
+ * It lives under `scripts/tests/`, which a directory sweep also globs, and a
+ * sweep running it is legitimate rather than a contract violation — so the
+ * assertion is gated on the runner's positive FOCUSED_HARN_TEST_RUN marker
+ * instead of firing unconditionally. Gating on the marker's PRESENCE, never on
+ * the absence of some other signal, keeps a runner that executes adjacent files
+ * caught while a sweep stays green.
+ */
+pipeline test_FOCUSED_HARN_FAIL_SENTINEL(harness: Harness) {
+  if trim(to_string(harness.env.get("FOCUSED_HARN_TEST_RUN") ?? "")) != "1" {
+    return nil
+  }
+  harness.stdio.eprintln("FOCUSED_HARN_CHILD_STDERR")
+  assert(false, "this adjacent sentinel must never run during a focused pass")
+}

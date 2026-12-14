@@ -1,0 +1,193 @@
+import {
+  CodeIndexReferences,
+  CodeIndexSymbolDefinition,
+  host_codeindex_indexed_path,
+  host_codeindex_language_server,
+  host_codeindex_references_if_built,
+} from "./codeindex"
+import { host_ast_capable_languages } from "./codeindex-rename-capability"
+// lib/host/search-rename-note.harn
+//
+// The one owner of the note a text search appends when the searched name is one
+// declared code symbol that the matches reach in two or more files.
+//
+// A model that finds one name in many files tends to hand-edit each file. When
+// the code index says the name is declared exactly once, one `rename_symbol`
+// call is the better move, and the note says so. Every unresolved case returns
+// "" instead of a guess: an ambiguous name, fewer than two reached files, an
+// index that is unbuilt or belongs to another project, a truncated result, or a
+// matched or declaring file the session has edited since the index was read.
+import { host_project_root, host_session_edited_paths } from "./workspace"
+
+/**
+ * Which engines can rename the declaration at `path`, as hostlib decides: its
+ * language-server lookup, and whether its syntax-tree engine reads the language.
+ */
+fn rename_engines(
+  hostlib: {ast: HarnessAst, code_index: HarnessCodeIndex},
+  project_root: string,
+  path: string,
+) -> {server: bool, syntax: bool} {
+  const lookup = host_codeindex_language_server(hostlib.code_index, project_root, path)
+  const syntax = lookup.language != ""
+    && (host_ast_capable_languages(hostlib.ast, "rename_symbol")[lookup.language] ?? false)
+  return {server: lookup.resolvable, syntax: syntax}
+}
+
+/** The identifier a search pattern names exactly, or "" for anything else. */
+fn searched_identifier(pattern: string) -> string {
+  let text = to_string(pattern ?? "").trim()
+  if text.starts_with("\\b") && text.ends_with("\\b") && len(text) > 4 {
+    text = text[2:len(text) - 2]
+  }
+  if len(text) < 2 || regex_match("^[A-Za-z_][A-Za-z0-9_]*$", text) == nil {
+    return ""
+  }
+  return text
+}
+
+/** The file of a `path:line:text` match row, or "" for any other line. */
+fn match_row_path(row: string) -> string {
+  const parts = row.split(":")
+  let index = 1
+  while index + 1 < len(parts) {
+    if regex_match("^[0-9]+$", parts[index]) != nil {
+      return join(parts[0:index], ":")
+    }
+    index = index + 1
+  }
+  return ""
+}
+
+/**
+ * The distinct files of a search result's match rows, or nil when the result
+ * is truncated and so cannot name every file the name appears in.
+ */
+fn matched_files(search_text: string) -> list<string>? {
+  let files: list<string> = []
+  for row in to_string(search_text ?? "").split("\n") {
+    if row.trim() == "... truncated" {
+      return nil
+    }
+    const path = match_row_path(row)
+    if path != "" && !files.contains(path) {
+      files = files + [path]
+    }
+  }
+  return files
+}
+
+/** The files the symbol's declaration and references reach, in the index's path shape. */
+fn symbol_files(symbol: CodeIndexReferences) -> list<string> {
+  let files: list<string> = []
+  for definition in symbol.definitions {
+    files = files + [host_codeindex_indexed_path(definition.path)]
+  }
+  for site in symbol.call_sites {
+    files = files + [host_codeindex_indexed_path(site.path)]
+  }
+  for path in symbol.referencing_files {
+    files = files + [host_codeindex_indexed_path(path)]
+  }
+  return files
+}
+
+/** The most declarations a note will list; beyond this the choice is the model's to ground. */
+const MAX_LISTED_DECLARATIONS: int = 3
+
+/** Declarations in a fixed order: path, then line. */
+fn ordered_declarations(declarations: list<CodeIndexSymbolDefinition>) -> list<string> {
+  const sites = declarations.map(
+    { declaration ->
+      "${host_codeindex_indexed_path(declaration.path)}:${to_string(declaration.line)}"
+    },
+  )
+    .to_list()
+  return sites.sorted()
+}
+
+fn listed_sites(sites: list<string>) -> string {
+  if len(sites) == 2 {
+    return "${sites[0]} and ${sites[1]}"
+  }
+  return join(sites[0:len(sites) - 1], ", ") + " and " + (sites.last() ?? "")
+}
+
+/**
+ * The note for a search result, or "" when the claim cannot be proven.
+ *
+ * It asserts only what the index establishes: the name is declared once (or
+ * two or three times) as a function or type, and at least two matched files
+ * mention that name where a declaration reaches. It does not claim that every
+ * match is a reference. With several declarations a rename needs a language
+ * server to tell them apart, so the note needs one installed.
+ */
+pub fn search_rename_note(harness: Harness, pattern: string, search_text: string) -> string {
+  const name = searched_identifier(pattern)
+  if name == "" {
+    return ""
+  }
+  const files = matched_files(search_text)
+  if files == nil || len(files) < 2 {
+    return ""
+  }
+  const project_root = host_project_root(harness)
+  const symbol = host_codeindex_references_if_built(
+    pick(harness, ["env", "code_index"]),
+    name,
+    project_root,
+  )
+  if symbol == nil {
+    return ""
+  }
+  // A module's name may be a file stem, not a symbol a rename would target.
+  const declarations = symbol.definitions.filter(
+    { definition -> definition.kind == "Function" || definition.kind == "Type" },
+  )
+    .to_list()
+  if len(declarations) < 1 || len(declarations) > MAX_LISTED_DECLARATIONS {
+    return ""
+  }
+  // The index is read unrefreshed, so a file this session edited may no longer match it.
+  const edited = host_session_edited_paths().map({ path -> host_codeindex_indexed_path(path) })
+    .to_list()
+  for file in files + declarations.map({ declaration -> declaration.path }).to_list() {
+    if edited.contains(host_codeindex_indexed_path(file)) {
+      return ""
+    }
+  }
+  const reachable = symbol_files(symbol)
+  const reached = files.filter({ file -> reachable.contains(host_codeindex_indexed_path(file)) })
+    .to_list()
+  if len(reached) < 2 {
+    return ""
+  }
+  if len(declarations) == 1 {
+    const declaration = declarations[0]
+    // Other languages return `unsupported_language` unless a server answers.
+    const engines = rename_engines(
+      pick(harness, ["ast", "code_index"]),
+      project_root,
+      declaration.path,
+    )
+    if !engines.syntax && !engines.server {
+      return ""
+    }
+    return "Note: `${declaration.qualified_name}` is declared once in this workspace, at ${host_codeindex_indexed_path(declaration.path)}:${to_string(declaration.line)}. "
+      + "One `rename_symbol` call renames that declaration and every reference to it in one step; other symbols that share the name are not touched."
+  }
+  // Without a language server the indexed rename refuses a name with competing declarations.
+  for declaration in declarations {
+    if !rename_engines(pick(harness, ["ast", "code_index"]), project_root, declaration.path)
+      .server {
+      return ""
+    }
+  }
+  const others = if len(declarations) == 2 {
+    "the other declaration"
+  } else {
+    "the other declarations"
+  }
+  return "Note: `${name}` is declared ${to_string(len(declarations))} times in this workspace: ${listed_sites(ordered_declarations(declarations))}. "
+    + "One `rename_symbol` call with the declaration's `path` and `line` renames that declaration and every reference to it in one step; ${others} and anything else that shares the name are not touched."
+}

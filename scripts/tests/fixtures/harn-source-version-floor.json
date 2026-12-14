@@ -1,0 +1,18 @@
+[
+  {"source":"0.10.187-dev","tag":"v0.10.186","matches":true},
+  {"source":"v0.10.187","tag":"0.10.186","matches":true},
+  {"source":"0.11.0-dev","tag":"v0.10.186","matches":true},
+  {"source":"1.0.0-dev","tag":"v0.10.186","matches":true},
+  {"source":"0.10.186","tag":"v0.10.186","matches":true},
+  {"source":"0.10.187-dev","tag":"v0.10.187-dev","matches":true},
+  {"source":"0.10.187-rc.1+build.7","tag":"v0.10.187-rc.1+build.7","matches":true},
+  {"source":"0.10.186-dev","tag":"v0.10.186","matches":false},
+  {"source":"0.10.185","tag":"v0.10.186","matches":false},
+  {"source":"0.9.999","tag":"v0.10.186","matches":false},
+  {"source":"0.10.187-rc.1","tag":"v0.10.186","matches":false},
+  {"source":"0.10.187-dev.1","tag":"v0.10.186","matches":false},
+  {"source":"0.10.187+build.7","tag":"v0.10.186","matches":false},
+  {"source":"0.10.188","tag":"v0.10.187-dev","matches":false},
+  {"source":"unknown","tag":"unknown","matches":false},
+  {"source":"v01.10.187","tag":"v0.10.186","matches":false}
+]

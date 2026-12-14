@@ -1,0 +1,30 @@
+{
+  "artifact": "web-tree-sitter runtime",
+  "files": {
+    "LICENSE": {
+      "sha256": "5f9cf9fb6acb1972b35ae29119ce563bb60ec097656bc4b69b9bac2d04c7a147",
+      "bytes": 1085
+    },
+    "tree-sitter.js": {
+      "sha256": "d4fc466df6358055253bc4cdaab23cdf84fe00741fa5a4ff56506c06c533da42",
+      "bytes": 150999
+    },
+    "tree-sitter.wasm": {
+      "sha256": "f38dcc4b43b818f9a0785bc1c6d5611a75ac4cdd428ff3f02757c34ca4e46d7f",
+      "bytes": 205488
+    },
+    "web-tree-sitter.d.ts": {
+      "sha256": "6b399f896607ce2567b6fb2fe5e0b9fb703b900add968c818c4018caa338af16",
+      "bytes": 37856
+    }
+  },
+  "source": {
+    "npm": "web-tree-sitter",
+    "version": "0.25.10",
+    "license": "MIT"
+  },
+  "why": "Vendored, not depended on. The job that runs this check installs no dependencies at all: it checks out, fetches Harn and runs `npm run ...` against a tree with no node_modules, so a bare `web-tree-sitter` import resolves nowhere and the check dies before reading a single file (run 35563308260). The runtime loads its own tree-sitter.wasm relative to this module's URL, which is why the two files sit together. Refresh by reinstalling the package, copying these four files and recording the new digests here; the test verifies them on every run.",
+  "notVendored": {
+    "tree-sitter.d.ts": "Hand-written here, not copied: it re-exports the upstream ambient module so the relative import is typed."
+  }
+}

@@ -1,0 +1,757 @@
+import { AgentToolLifecycleErrorCategory } from "std/agent/tool_lifecycle"
+import { side_effect_level_allows_network } from "../capabilities/roles"
+import { shell_words } from "../lang/runtime"
+import { SandboxNetworkGrants } from "../types/process-sandbox"
+import "../types/run-dispatch"
+import { tool_run_outcome_from_facts } from "./run-result-classify"
+
+/** A failed or empty test run cannot certify a file observation. */
+fn passed_direct_file_test(status: RunCommandStatus, test_outcome: TestOutputResult?) -> bool {
+  return status == "succeeded"
+    && test_outcome?.execution == "executed"
+    && test_outcome?.status == "passed"
+    && (test_outcome?.passed ?? 0) >= 1
+    && (test_outcome?.failed ?? 0) == 0
+    && (test_outcome?.errors ?? 0) == 0
+    && (test_outcome?.total ?? 0) >= 1
+}
+
+/** Accept only the focused pytest forms emitted by the test-intent resolver. */
+fn focused_pytest_file(words: list<string>) -> string {
+  let pytest_at = 0
+  if len(words) >= 2 && (words[0] == "uv" || words[0] == "poetry")
+    && words[1] == "run" {
+    pytest_at = 2
+  }
+  let arguments_at = -1
+  if len(words) > pytest_at && words[pytest_at] == "pytest" {
+    arguments_at = pytest_at + 1
+  } else if len(words) > pytest_at + 2
+    && (words[pytest_at] == "python" || words[pytest_at] == "python3")
+    && words[pytest_at + 1] == "-m"
+    && words[pytest_at + 2] == "pytest" {
+    arguments_at = pytest_at + 3
+  }
+  if arguments_at < 0 || len(words) <= arguments_at {
+    return ""
+  }
+  let path = ""
+  for argument in words[arguments_at:] {
+    if argument == "-q" || argument == "-x" || argument == "-v" || argument == "-vv"
+      || argument == "--disable-warnings"
+      || ["--tb=auto", "--tb=long", "--tb=short", "--tb=line", "--tb=native", "--tb=no"].contains(
+        argument,
+      ) {
+      continue
+    }
+    if path || !argument.ends_with(".py") {
+      return ""
+    }
+    path = argument
+  }
+  return path
+}
+
+/** Certify only a direct test of one literal workspace file. */
+fn direct_file_test_observation(
+  command: string,
+  status: RunCommandStatus,
+  test_outcome: TestOutputResult?,
+) -> ArtifactProbeObservation? {
+  if !passed_direct_file_test(status, test_outcome) {
+    return nil
+  }
+  const source = trim(command)
+  for forbidden in [";", "&", "|", "`", "$", "<", ">", "*", "?", "\\", "\n", "\r"] {
+    if source.contains(forbidden) {
+      return nil
+    }
+  }
+  const words = shell_words(source)
+  let path = ""
+  let extension = ""
+  if len(words) == 3 && words[0] == "zig" && words[1] == "test" {
+    path = words[2] ?? ""
+    extension = ".zig"
+  } else {
+    path = focused_pytest_file(words)
+    extension = ".py"
+  }
+  if !path || path.starts_with("/") || path.starts_with("-") || !path.ends_with(extension)
+    || extension == ""
+    || path.split("/").contains("..") {
+    return nil
+  }
+  return {schema: "burin.artifact_probe_observation.v1", path: path, evidence: "direct_file_test"}
+}
+
+/**
+ * One typed refusal record. The fields are the questions a consumer asks of a
+ * denial — WHICH gate refused, WHAT class of thing it refused over, whether the
+ * refusal is a model fumble the gate blocks by design (`advisory: true`) or the
+ * environment failing (`advisory: false`, operator-fixable and loud), and the
+ * specific resource when the gate knows it.
+ *
+ * Only the refusing gate can answer the advisory question, which is why it is
+ * recorded here instead of being re-derived from the refusal's prose downstream.
+ *
+ * `resource` is optional and additive: most gates refuse over the command as a
+ * whole and have no single resource to name.
+ */
+pub fn burin_tool_policy_denial(
+  gate: string,
+  risk_class: string,
+  advisory: bool,
+  command: string,
+  resource: string? = nil,
+) -> ToolPolicyDenial {
+  // A denial that cannot name what it refused is not a record. One reached an
+  // eval as `{gate: "sandbox_denial", resource: null}` and the operator, told
+  // to fix the gate or the envelope, had no way to learn which command was
+  // refused; the run was quarantined and reported nothing about its own
+  // failure (bc#9001). Refusing here rather than writing the nameless record
+  // keeps that silence from being producible at all, and every call site has
+  // the command in hand.
+  const named = trim(to_string(command ?? ""))
+  if named == "" {
+    throw "burin_tool_policy_denial: gate '" + to_string(gate)
+      + "' recorded a refusal without naming the command it refused"
+  }
+  return {
+    schema: "burin.tool_policy_denial.v1",
+    gate: gate,
+    risk_class: risk_class,
+    advisory: advisory,
+    command: named,
+    resource: resource,
+  }
+}
+
+/** Legacy runners without a typed refusal retain their output-based attribution. */
+fn os_permission_refusal_resource(text: string) -> string? {
+  const haystack = to_string(text ?? "")
+  guard haystack else {
+    return nil
+  }
+  // The POSIX `<path>: <refusal>` form every shell utility and libc wrapper
+  // uses. Checked first because it binds the path and the refusal to each
+  // other, so a match cannot pair a refusal with an unrelated path elsewhere in
+  // the output.
+  const posix_captures = regex_captures(
+    r"(?i)([/~][^\s:]{1,400}): (?:operation not permitted|permission denied)\b",
+    haystack,
+  )
+    ?? []
+  const posix_groups = posix_captures[0]?.groups ?? []
+  const posix_path = to_string(posix_groups[0] ?? "").trim()
+  if posix_path {
+    return posix_path
+  }
+  // The same pair in the other order, which is what a shell says when the
+  // refusal is on a REDIRECT rather than on an argument: zsh writes
+  // `zsh:1: operation not permitted: /path`, bash writes
+  // `bash: line 1: /path: Operation not permitted`. The second is the forward
+  // form above; the first is this one, and without it the most common way an
+  // agent hits the write jail reported `resource: null` for a refusal that had
+  // just named the path. Observed on bc#8085's negative control: a refused
+  // `echo > ~/.burin/<file>` produced `permission_denied` with no resource.
+  //
+  // It binds path and refusal to each other exactly as tightly as the forward
+  // form, and the path must still start with `/` or `~`, so prose of the shape
+  // `permission denied: the cache` cannot match.
+  //
+  // `\S` rather than the forward form's `[^\s:]`: here the path is the last
+  // thing on the line, so no character has to be held back for a delimiter and a
+  // colon inside the path survives. `/tmp/build:2/out` truncated to
+  // `/tmp/build` would point the operator at a path that was never refused,
+  // which is worse than naming none. The forward form cannot do the same: there
+  // the trailing `: <refusal>` is what ends the path, so excluding the colon is
+  // load-bearing and a colon-bearing path stays ambiguous in that order.
+  const reversed_captures = regex_captures(
+    r"(?i)(?:operation not permitted|permission denied): ([/~]\S{1,400})",
+    haystack,
+  )
+    ?? []
+  const reversed_groups = reversed_captures[0]?.groups ?? []
+  const reversed_path = to_string(reversed_groups[0] ?? "").trim()
+  if reversed_path {
+    return reversed_path
+  }
+  // Everything below requires the refusal to be present at all. The errno form
+  // is the strong signal: a toolchain that prints `os error 1` or `os error 13`
+  // is quoting errno, which prose about permissions never does.
+  const has_errno = regex_match(r"(?i)\bos error (?:1|13)\b", haystack) != nil
+  const has_refusal = regex_match(
+    r"(?i)\b(?:operation not permitted|permission denied)\b",
+    haystack,
+  )
+    != nil
+  guard has_errno || has_refusal else {
+    return nil
+  }
+  // Rust, Go and Node print the errno and the path in either order, so the path
+  // is read separately rather than anchored to the refusal.
+  const path_captures = regex_captures(r#"at path "([^"]{1,400})""#, haystack) ?? []
+  const path_groups = path_captures[0]?.groups ?? []
+  const quoted_path = to_string(path_groups[0] ?? "").trim()
+  if quoted_path {
+    return quoted_path
+  }
+  // The refusal is present but named no resource. Still a denial, still worth
+  // recording as one; the resource stays absent rather than being guessed.
+  return ""
+}
+
+/**
+ * The endpoint a NETWORK refusal names, or `nil` when the refusal was not a
+ * network one.
+ *
+ * # Why egress needs its own class
+ *
+ * A socket refused with EPERM and a file refused with EPERM produce the same
+ * record today: `sandbox_denial` / `permission_denied` with no resource, because
+ * a socket has no path for `os_permission_refusal_resource` to bind to. The
+ * reader is then left with the toolchain's own words, and on the network path
+ * those words actively mislead — a resolver that cannot reach a registry says
+ * the registry is unreachable, never that a profile refused the socket. A lane
+ * reading that goes and fixes the registry.
+ *
+ * # Why EPERM is enough to say "denied"
+ *
+ * A network that is merely down answers ECONNREFUSED, ETIMEDOUT, or a name it
+ * cannot resolve. `Operation not permitted` on a connect, bind, or socket is a
+ * POLICY refusal by definition: something between the child and the kernel
+ * decided, which under a confining profile is the sandbox. That is why this
+ * function requires the refusal (established by its only caller) AND a socket
+ * verb, and why it does not try to classify a DNS failure, a refused connection,
+ * or an unreachable network. Those are genuinely ambiguous from the text alone,
+ * and this recognizer may only name a cause it can positively identify; the
+ * run's egress posture is what resolves them (`network_failure_endpoint`).
+ * `network is unreachable` belongs on that list rather than among the verbs: it
+ * reads like one and is not, being what a host with no route says, which a
+ * profile and an outage produce alike.
+ *
+ * Returns `""` when the refusal is a network one that named no endpoint, which
+ * is still worth recording as a network denial with the resource left absent.
+ */
+fn network_egress_refusal_endpoint(text: string) -> string? {
+  const haystack = to_string(text ?? "")
+  guard haystack else {
+    return nil
+  }
+  // The socket verb has to be present. Without it a bare `Operation not
+  // permitted` says nothing about the network, and claiming otherwise would
+  // relabel every pathless file denial as an egress one.
+  const is_network = regex_match(
+    r"(?i)\b(?:failed to connect to|could not connect to|dial (?:tcp|udp)|connect to host|connect:|socket:|bind:)",
+    haystack,
+  )
+    != nil
+  guard is_network else {
+    return nil
+  }
+  // `curl`, `git` and most libc wrappers: `Failed to connect to HOST port N`.
+  const curl_captures = regex_captures(
+    r"(?i)(?:failed|could not) to? ?connect to ([^\s:]{1,253})(?: port (\d{1,5}))?",
+    haystack,
+  )
+    ?? []
+  const curl_groups = curl_captures[0]?.groups ?? []
+  const curl_host = to_string(curl_groups[0] ?? "").trim()
+  if curl_host {
+    const port = to_string(curl_groups[1] ?? "").trim()
+    return if port {
+      curl_host + ":" + port
+    } else {
+      curl_host
+    }
+  }
+  // Go's dialer: `dial tcp 140.82.113.4:443: connect: operation not permitted`.
+  // ONE pattern, not a fallback chain: `regex_captures` answers an EMPTY LIST
+  // when it does not match, and `??` does not fall through an empty list.
+  const dial_captures = regex_captures(r"(?i)dial (?:tcp|udp) (\S{1,300}?):?(?:\s|$)", haystack)
+    ?? []
+  const dial_groups = dial_captures[0]?.groups ?? []
+  const dial_target = to_string(dial_groups[0] ?? "").trim()
+  if dial_target {
+    return dial_target
+  }
+  // A URL is the last thing worth reading, and only its authority.
+  const url_captures = regex_captures(r#"(?i)https?://([^/\s'"]{1,253})"#, haystack) ?? []
+  const url_groups = url_captures[0]?.groups ?? []
+  const url_host = to_string(url_groups[0] ?? "").trim()
+  if url_host {
+    return url_host
+  }
+  // A network refusal that named nothing is still a network refusal.
+  return ""
+}
+
+/**
+ * Whether the profile a command ran under let it reach the network.
+ *
+ * `denied`, `proxied` and `permitted` are positive facts; `unknown` is the honest
+ * answer when the run cannot say, and no reader may resolve it either way.
+ * `proxied` is a child with no direct route: it reaches the network only through
+ * Harn's proxy, so a tool that ignores the proxy cannot resolve or reach anything.
+ */
+pub type ProcessEgressPosture = "denied" | "proxied" | "permitted" | "unknown"
+
+/**
+ * The egress posture of one command, from the facts Harn owns: whether the OS
+ * sandbox confined the child (the runner's per-command `sandbox.enforced`), what
+ * network it was granted at spawn (`sandbox.network`), and the side-effect ceiling
+ * of the execution policy it was spawned under
+ * (`harness.runtime.current_policy()`, the policy Harn's spawn reads).
+ *
+ * A child the sandbox did not confine reaches the network exactly as the
+ * operator can, so its network failure is the network's. A confined child
+ * under a ceiling below `network`, or granted no direct route and no proxy,
+ * reaches no remote host at all, so its network failure is the profile's. Every
+ * missing fact is `unknown`, never a posture: a runner that did not report
+ * `sandbox.enforced`, a confined child with no policy in hand, and a ceiling that
+ * is absent or off the ladder.
+ */
+pub fn process_egress_posture(
+  sandbox_enforced: bool?,
+  policy: dict?,
+  network: SandboxNetworkGrants? = nil,
+) -> ProcessEgressPosture {
+  if sandbox_enforced == nil {
+    return "unknown"
+  }
+  if !sandbox_enforced {
+    return "permitted"
+  }
+  if policy == nil {
+    return "unknown"
+  }
+  const allows = side_effect_level_allows_network(policy?.side_effect_level)
+  if allows == nil {
+    return "unknown"
+  }
+  if !allows {
+    return "denied"
+  }
+  if network == nil || network.direct_network {
+    return "permitted"
+  }
+  return if network.managed_proxy {
+    "proxied"
+  } else {
+    "denied"
+  }
+}
+
+/**
+ * Each toolchain's own words for a remote host it could not resolve or reach,
+ * with the host captured.
+ *
+ * Every row is the line a real toolchain printed when the sandbox refused its
+ * egress on macOS (bc#8427), or the Linux spelling of the same failure. Each is
+ * anchored to that toolchain's prefix (`curl: (6)`, `unable to access '...'`,
+ * libcurl's `[6]`, `getaddrinfo ENOTFOUND`, Go's `dial tcp: lookup`, urllib3's
+ * `Failed to resolve`) so prose that merely mentions a host or a fetch, such as
+ * a compile error or an assertion message, matches none of them.
+ */
+const NETWORK_FAILURE_SHAPES: list<string> = [
+  r"(?i)curl: \((?:6|7)\) (?:could not resolve host: |couldn't resolve host: |failed to connect to )([^\s'\x22)]{1,253})",
+  r"(?i)unable to access '[^']*': (?:could not resolve host: |couldn't resolve host: )([^\s'\x22)]{1,253})",
+  r"(?i)unable to access '[a-z+]+://([^/:'\s]{1,253})[^']*': (?:failed to connect|couldn't connect to server|could not connect to server)",
+  r"(?i)\[(?:6|7)\] [^\n(]*\((?:could not resolve host: |couldn't resolve host: |failed to connect to )([^\s'\x22)]{1,253})",
+  r"(?i)getaddrinfo (?:enotfound|eai_again|eai_noname) ([^\s'\x22)]{1,253})",
+  r"(?i)dial (?:tcp|udp)[46]?: lookup ([^\s:]{1,253})",
+  r"(?i)dial (?:tcp|udp)[46]? (\S{1,300}?): connect: (?:network is unreachable|connection refused|no route to host)",
+  r"(?i)failed to resolve '([^'\s]{1,253})'",
+  r"(?i)host='([^'\s]{1,253})'[^\n]*(?:nodename nor servname provided|name or service not known|temporary failure in name resolution|network is unreachable)",
+  r"(?i)(?:get|head|post|put) https?://([^/\s'\x22]{1,253})\S*: fetch failed",
+]
+
+/** The same failure in SSH's words. Git prints these for an `ssh://` or `git@` remote. */
+const SSH_FAILURE_SHAPES: list<string> = [
+  r"(?i)\bssh: could not resolve hostname ([^\s:'\x22)]{1,253})",
+  r"(?i)\bssh: connect to host (\S{1,253}) port \d+: (?:network is unreachable|connection refused|no route to host|operation timed out|connection timed out)",
+]
+
+/** A loopback endpoint is a local socket, never egress, whatever the profile. */
+fn network_endpoint_is_loopback(endpoint: string) -> bool {
+  // `[::1]:443` and `host:443` carry a port; a bare `::1` does not.
+  const lowered = endpoint.lower().trim()
+  const parts = lowered.split(":")
+  const host = if lowered.starts_with("[") {
+    (lowered.split("]")[0] ?? "").replace("[", "")
+  } else if len(parts) == 2 {
+    parts[0]
+  } else {
+    lowered
+  }
+  return host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.")
+    || host == "::1"
+    || host == "0.0.0.0"
+}
+
+/**
+ * The remote host a failed network operation names, or `nil` when the output
+ * names none in a shape a toolchain prints.
+ *
+ * These shapes carry no refusal at all: a host that is down and a profile that
+ * refused the lookup print the same words. That is why only one caller reads
+ * them, and only once the run's posture says the child has no direct route,
+ * which is what turns the ambiguous words into a positive fact.
+ */
+fn network_failure_endpoint(text: string) -> string? {
+  return first_failure_endpoint(NETWORK_FAILURE_SHAPES, text)
+    ?? first_failure_endpoint(SSH_FAILURE_SHAPES, text)
+}
+
+fn first_failure_endpoint(shapes: list<string>, text: string) -> string? {
+  const haystack = to_string(text ?? "")
+  guard haystack else {
+    return nil
+  }
+  for shape in shapes {
+    // `regex_captures` answers an EMPTY LIST on no match, so each shape is
+    // read on its own rather than chained with `??`.
+    const groups = (regex_captures(shape, haystack) ?? [])[0]?.groups ?? []
+    const endpoint = to_string(groups[0] ?? "").trim()
+    if endpoint && !network_endpoint_is_loopback(endpoint) {
+      return endpoint
+    }
+  }
+  return nil
+}
+
+/**
+ * The sentence a person reads when the sandbox refused the run's network.
+ *
+ * The typed denial is what a gate or a census reads; this is what the operator
+ * and the model read. Without it the transcript carries only the toolchain's
+ * own words, and those words name the network as the cause and the profile as
+ * nothing.
+ */
+pub fn network_egress_denial_note(endpoint: string?) -> string {
+  const target = to_string(endpoint ?? "").trim()
+  const named = if target {
+    " to " + target
+  } else {
+    ""
+  }
+  return "\n\nNetwork egress" + named
+    + " was denied by the sandbox profile, not by the remote host. The command"
+    + " ran and the profile refused its network access; retrying it will be refused the same"
+    + " way. Fix this by widening the profile or by fetching what it needs"
+    + " outside the sandbox, not by changing the code under test."
+}
+
+/** Whether a command's output is SSH's own words for a host it could not reach. */
+pub fn network_failure_is_ssh(text: string) -> bool {
+  return first_failure_endpoint(SSH_FAILURE_SHAPES, text) != nil
+}
+
+/**
+ * An OS channel a command touches for its own bookkeeping, never for its
+ * result, and the exact paths it is reached through.
+ */
+pub type SandboxOptionalSideChannel = {channel: string, paths: list<string>}
+
+/**
+ * Every optional side channel, the one registry the denial classifier and its
+ * readers share.
+ *
+ * A sandbox denial on one of these paths is still recorded, because it is
+ * true, but it says nothing about what the command was asked to do. The case
+ * that put it here: a tracked fleet wrapper calls `logger` on an unhealthy
+ * exit, `logger` connects to `/dev/log`, the review profile denies the socket,
+ * and the reviewer's evidence for a real defect was voided even though the
+ * wrapper ran and printed its status.
+ *
+ * Matching is by exact path. A denial on anything else, including any file
+ * the command reads or writes, stays a denial that voids evidence.
+ */
+pub const SANDBOX_OPTIONAL_SIDE_CHANNELS: list<SandboxOptionalSideChannel> = [
+  {
+    channel: "syslog",
+    paths: [
+      "/dev/log",
+      "/run/systemd/journal/socket",
+      "/run/systemd/journal/dev-log",
+      "/var/run/syslog",
+      "/private/var/run/syslog",
+    ],
+  },
+]
+
+/** The registered side channel `path` reaches, or `""`. */
+fn sandbox_side_channel_of_path(path: string) -> string {
+  const entry = SANDBOX_OPTIONAL_SIDE_CHANNELS.find(
+    { channel -> channel.paths.contains(to_string(path ?? "").trim()) },
+  )
+  return to_string(entry?.channel ?? "")
+}
+
+/**
+ * The optional side channel a typed denial refused, or `""` when the denial is
+ * over anything that could bear on the command's result.
+ *
+ * Only a path-named sandbox `permission_denied` qualifies. The dispatcher names
+ * a side-channel path only when it was the sole refusal in the child's output,
+ * so this reading cannot hide a second denial behind the first.
+ */
+pub fn sandbox_denial_side_channel(denial: dict?) -> string {
+  guard denial != nil else {
+    return ""
+  }
+  if to_string(denial?.gate ?? "") != "sandbox_denial"
+    || to_string(denial?.risk_class ?? "") != "permission_denied" {
+    return ""
+  }
+  return sandbox_side_channel_of_path(to_string(denial?.resource ?? ""))
+}
+
+/**
+ * The typed refusal for a command the OS denied mid-run, or `nil` when the
+ * failure is an ordinary one.
+ *
+ * `advisory: false` is the load-bearing part. The fields answer which gate
+ * refused, WHICH COMMAND it refused, what it refused over, and whether this is
+ * a model fumble the gate blocks by design or the environment failing. A
+ * sandbox denial is the second: operator-fixable and loud, not something the
+ * model should route around.
+ *
+ * The command is threaded in rather than recovered from the child's prose: the
+ * dispatcher that spawned it is holding it, and a record that could not name it
+ * is what made an eval abort unactionable (bc#9001).
+ */
+fn os_permission_denial(
+  command_status: RunCommandStatus,
+  text: string,
+  command: string,
+  egress: ProcessEgressPosture = "unknown",
+) -> ToolPolicyDenial? {
+  guard run_command_status_is_failure(command_status) else {
+    return nil
+  }
+  const resource = os_permission_refusal_resource(text)
+  guard resource != nil else {
+    // No refusal in the output. Under a profile that denies egress, a remote
+    // host the command could not resolve or reach was refused by that profile,
+    // because the request never left the sandbox; under any other posture the
+    // same words are an outage and stay a plain failure. A proxied child has no
+    // direct route, so the same holds for a tool that went around the proxy.
+    guard egress == "denied" || egress == "proxied" else {
+      return nil
+    }
+    const endpoint = network_failure_endpoint(text)
+    guard endpoint != nil else {
+      return nil
+    }
+    return burin_tool_policy_denial("sandbox_denial", "network_denied", false, command, endpoint)
+  }
+  // A side-channel refusal is named only when it is the sole one. Any other
+  // refusal in the output, path-named or not, is the denial that counts, so
+  // the side-channel lines are set aside and the rest is classified again.
+  if sandbox_side_channel_of_path(resource) {
+    const residual = to_string(text ?? "").split("\n").filter(
+      { line ->
+        !sandbox_side_channel_of_path(to_string(os_permission_refusal_resource(line) ?? ""))
+      },
+    )
+      .join("\n")
+    const other = os_permission_denial(command_status, residual, command, egress)
+    if other != nil {
+      return other
+    }
+    return burin_tool_policy_denial("sandbox_denial", "permission_denied", false, command, resource)
+  }
+  // A refusal that NAMED A PATH is a file denial and stays one; only a refusal
+  // with no resource to bind to can be a socket. Checking in this order is what
+  // keeps `head: /etc/resolv.conf: Operation not permitted` a file denial even
+  // though a resolver file is network-shaped to a careless reader.
+  if resource == "" {
+    const endpoint = network_egress_refusal_endpoint(text)
+    if endpoint != nil {
+      return burin_tool_policy_denial(
+        "sandbox_denial",
+        "network_denied",
+        false,
+        command,
+        endpoint ? endpoint : nil,
+      )
+    }
+  }
+  return burin_tool_policy_denial(
+    "sandbox_denial",
+    "permission_denied",
+    false,
+    command,
+    resource ? resource : nil,
+  )
+}
+
+/**
+ * A run result whose command facts came straight from the runner envelope.
+ *
+ * This is the whole point of the typed lane: `result.status` and
+ * `result.exit_code` are already in hand here, so they are kept as values
+ * instead of being spent on a header for a downstream verdict to prefix-match.
+ */
+pub fn run_dispatch_result(
+  text: string,
+  result: dict,
+  command: string = "",
+  intent: string = "",
+  test_outcome: TestOutputResult? = nil,
+  workspace_root_cwd: bool = false,
+  egress: ProcessEgressPosture = "unknown",
+  cwd: string? = nil,
+) -> RunDispatchResult {
+  const command_status = run_command_status_from_result(result ?? {})
+  const refusal = result?.sandbox_denial
+  const denial = if refusal != nil && run_command_status_is_failure(command_status) {
+    burin_tool_policy_denial(
+      "sandbox_denial",
+      if refusal.mechanism == "egress" {
+        "network_denied"
+      } else {
+        "permission_denied"
+      },
+      false,
+      command,
+      refusal.resource,
+    )
+  } else {
+    os_permission_denial(command_status, text, command, egress)
+  }
+  // `explain_sandbox_refusal` words a proxied refusal: the profile did not deny it.
+  const body = if to_string(denial?.risk_class ?? "") == "network_denied" && egress != "proxied" {
+    to_string(text ?? "") + network_egress_denial_note(denial?.resource)
+  } else {
+    text
+  }
+  return {
+    text: body,
+    run_outcome: tool_run_outcome_from_facts(
+      command_status,
+      to_int(result?.exit_code),
+      command,
+      intent,
+      to_int(result?.duration_ms),
+      to_string(result?.handle_id ?? ""),
+      type_of(result?.signal) == "string" ? result.signal : nil,
+      type_of(result?.timed_out) == "bool" ? result.timed_out : nil,
+      cwd,
+    ),
+    test_outcome: test_outcome,
+    artifact_observation: if denial == nil && workspace_root_cwd {
+      direct_file_test_observation(command, command_status, test_outcome)
+    } else {
+      nil
+    },
+    dispatch_error: false,
+    dispatch_error_category: nil,
+    // A command that RAN and was refused by the OS mid-flight is a denial, not
+    // a plain failure. Recording it here is what lets a reader, a cohort halt,
+    // or the model itself tell an infrastructure block from a code defect.
+    denial: denial,
+    verifier_unavailable: nil,
+  }
+}
+
+/**
+ * A run result for a dispatch that never reached the command runner — an invalid
+ * argument shape, a disabled feature flag, a policy denial before spawn, or no
+ * verification command for `verify` to run.
+ *
+ * `command_status` is `unknown` rather than `failed`: no command ran, so there is
+ * no command outcome to report. It projects to `""` on the flat envelope, which is
+ * exactly what the header parser returns for these bodies today, so a typed-first
+ * reader sees no change.
+ *
+ * `dispatch_error` is the separate axis that says the TOOL CALL failed. It exists
+ * because in-band `Error: ...` prose is not a receipt: a bare string return is a
+ * SUCCESS by the agent-loop contract, so every refusal built here was receipted
+ * `ok: true` and read as a completed call by anything counting outcomes. That
+ * fail-open blinded loop control — bc#6245 caught a headless run spending ~73% of
+ * its wall clock on 39 consecutive refused `verify` calls, all receipted ok, with
+ * nothing bounding the spiral. `tool_result_is_textual_failure` still classifies
+ * the prose for the readers that scan text; this flag is what the handler seam
+ * turns into a structured not-ok envelope.
+ */
+pub fn run_dispatch_error(
+  text: string,
+  command: string = "",
+  error_category: AgentToolLifecycleErrorCategory = "tool_error",
+) -> RunDispatchResult {
+  return {
+    text: text,
+    run_outcome: tool_run_outcome_from_facts("unknown", nil, command, ""),
+    test_outcome: nil,
+    artifact_observation: nil,
+    dispatch_error: true,
+    dispatch_error_category: error_category,
+    denial: nil,
+    verifier_unavailable: nil,
+  }
+}
+
+/**
+ * A run result whose typed status is known but whose envelope is not, used by the
+ * policy-status path (`blocked` / `dry_run` / `explain_only`) where the runner
+ * reported a status and no exit code.
+ */
+pub fn run_dispatch_status_result(
+  text: string,
+  command_status: RunCommandStatus,
+  command: string = "",
+  denial: ToolPolicyDenial? = nil,
+) -> RunDispatchResult {
+  return {
+    text: text,
+    run_outcome: tool_run_outcome_from_facts(command_status, nil, command, ""),
+    test_outcome: nil,
+    artifact_observation: nil,
+    dispatch_error: false,
+    dispatch_error_category: nil,
+    // The refusal as a FACT. `text` still carries the model-facing prose; a
+    // counter, a gate audit, or a cohort halt reads this instead of grepping it.
+    denial: denial,
+    verifier_unavailable: nil,
+  }
+}
+
+/**
+ * Fold a fanout of independent runs into one aggregate result.
+ *
+ * The aggregate is the FIRST non-success in call order, not a severity ranking: the
+ * statuses are not ordered by badness, and the property that matters is only that
+ * "did this run succeed" cannot read as true when any command in the array failed.
+ * `succeeded` is reported only when at least one command succeeded and none failed;
+ * an empty or all-abstaining batch stays `unknown`.
+ *
+ * `command` is left empty because the batch has no single command, and `exit_code` is
+ * dropped for the same reason — a caller that needs per-command facts must read them
+ * from the individual rendered sections, not from an averaged code.
+ */
+pub fn run_dispatch_bulk_result(text: string, statuses: list) -> RunDispatchResult {
+  let aggregate: RunCommandStatus = "unknown"
+  for raw in statuses ?? [] {
+    const status = to_string(raw ?? "")
+    if run_command_status_is_failure(status) {
+      aggregate = status
+      break
+    }
+    if status == "succeeded" && aggregate == "unknown" {
+      aggregate = "succeeded"
+    }
+  }
+  return {
+    text: text,
+    run_outcome: tool_run_outcome_from_facts(aggregate, nil, "", ""),
+    test_outcome: nil,
+    artifact_observation: nil,
+    dispatch_error: false,
+    dispatch_error_category: nil,
+    denial: nil,
+    verifier_unavailable: nil,
+  }
+}

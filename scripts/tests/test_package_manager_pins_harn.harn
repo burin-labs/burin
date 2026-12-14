@@ -1,0 +1,92 @@
+import { check_pins } from "../check-package-manager-pins"
+
+fn fixture(fs: HarnessFs, pins: list<string?>) -> string {
+  const root = fs.mkdtemp_in_workspace("package-pins-")
+  // Establish a project boundary inside scratch so .gitignore controls are real.
+  fs.mkdir(path_join(root, ".git"))
+  fs.write_text(path_join(root, "package.json"), json_stringify({packageManager: "pnpm@10.31.0"}))
+  for index in range(0, len(pins)) {
+    const directory = path_join(root, "nested-" + to_string(index))
+    fs.mkdir(directory)
+    fs.write_text(path_join(directory, "pnpm-lock.yaml"), "")
+    const manifest = if pins[index] == nil {
+      {name: "fixture", scripts: {}, extra: {preserved: true}}
+    } else {
+      {packageManager: pins[index], scripts: {}, extra: {preserved: true}}
+    }
+    fs.write_text(path_join(directory, "package.json"), json_stringify(manifest))
+  }
+  return root
+}
+
+pipeline test_matching_missing_and_drifted_pins(harness: Harness) {
+  const root = fixture(harness.fs, ["pnpm@10.31.0", nil, "pnpm@9.0.0"])
+  defer {
+    harness.fs.delete(root)
+  }
+  const verdict = check_pins(harness.fs, root)
+  assert_eq(verdict.projects, 3)
+  assert_eq(len(verdict.errors), 2)
+  assert(unwrap(verdict.errors[0]).contains("no packageManager pin"))
+  assert(unwrap(verdict.errors[1]).contains("pnpm@9.0.0"))
+  assert_eq(check_pins(harness.fs, root, true).errors, [])
+  assert_eq(check_pins(harness.fs, root).errors, [])
+  for index in range(0, 3) {
+    const manifest = json_parse(
+      harness.fs.read_text(path_join(root, "nested-" + to_string(index), "package.json")),
+    )
+    assert_eq(manifest.extra.preserved, true)
+    assert_eq(manifest.packageManager, "pnpm@10.31.0")
+  }
+}
+
+pipeline test_empty_discovery_and_missing_authority_fail(harness: Harness) {
+  const root = fixture(harness.fs, [])
+  defer {
+    harness.fs.delete(root)
+  }
+  assert(
+    is_err(
+      try {
+        check_pins(harness.fs, root)
+      },
+    ),
+  )
+  harness.fs.write_text(path_join(root, "package.json"), "{}")
+  assert(
+    is_err(
+      try {
+        check_pins(harness.fs, root)
+      },
+    ),
+  )
+}
+
+pipeline test_lockfileless_directories_are_not_projects(harness: Harness) {
+  const root = fixture(harness.fs, ["pnpm@10.31.0"])
+  defer {
+    harness.fs.delete(root)
+  }
+  harness.fs.write_text(path_join(root, ".gitignore"), "nested-*\n")
+  harness.fs.mkdir(path_join(root, "docs-only"))
+  harness.fs.write_text(path_join(root, "docs-only/package.json"), "{}")
+  assert_eq(check_pins(harness.fs, root).projects, 1)
+}
+
+pipeline test_census_excludes_runtime_state_but_reads_ignored_projects(harness: Harness) {
+  const root = fixture(harness.fs, ["pnpm@10.31.0", "pnpm@9.0.0"])
+  defer {
+    harness.fs.delete(root)
+  }
+  harness.fs.write_text(path_join(root, ".gitignore"), "nested-*\n")
+  for directory in [".harn-tmp", ".harn-runs", ".harn", "node_modules", ".build"] {
+    const retained = path_join(root, directory, "retained-project")
+    harness.fs.mkdir(retained)
+    harness.fs.write_text(path_join(retained, "pnpm-lock.yaml"), "")
+    harness.fs.write_text(path_join(retained, "package.json"), "{}")
+  }
+  const verdict = check_pins(harness.fs, root)
+  assert_eq(verdict.projects, 2)
+  assert_eq(len(verdict.errors), 1)
+  assert(unwrap(verdict.errors[0]).contains("nested-1/package.json"))
+}

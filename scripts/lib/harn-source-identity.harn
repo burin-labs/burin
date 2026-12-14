@@ -1,0 +1,24 @@
+/**
+ * Name the Harn a run actually linked, as `{kind, version, revision, path}`.
+ *
+ * `kind` is `"source_linked"` when the executable was built against a local
+ * Harn checkout and `"release_pin"` when it was built against a released tag.
+ * A reader that only has `harn_version` cannot tell those apart, and for an
+ * unreleased candidate the version string resolves to nothing.
+ */
+pub fn harn_source_identity(runtime_preflight: dict?, fallback_version: any) -> dict {
+  const linked = runtime_preflight?.headless?.linkedHarn
+  return {
+    kind: trim(to_string(linked?.source?.kind ?? "release_pin")),
+    // Same precedence the run summary has always used for the version string:
+    // what the executable links, then what the runtime preflight resolved,
+    // then the checked-in pin. The facets below say which of those it is.
+    version: trim(
+      to_string(
+        linked?.version ?? runtime_preflight?.harn?.resolvedVersion ?? fallback_version ?? "",
+      ),
+    ),
+    revision: trim(to_string(linked?.source?.revision ?? linked?.revision ?? "")),
+    path: trim(to_string(linked?.source?.path ?? "")),
+  }
+}

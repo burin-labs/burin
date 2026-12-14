@@ -1,0 +1,1 @@
+Your previous line-range edit was missing its location. Make one corrected raw `edit` call next using `range_start`/`range_end` from the attached snapshot or `anchor: "exact line text"`. If you are intentionally rewriting the whole attached file, use `edit({ action: "create", path: "...", overwrite: true, content: <<EOF\n...\nEOF })` instead.

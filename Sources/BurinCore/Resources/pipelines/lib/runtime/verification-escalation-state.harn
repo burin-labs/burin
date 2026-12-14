@@ -1,0 +1,94 @@
+import { EscalationReceipt, validate_escalation_receipt } from "./escalation-receipt-contract"
+
+/**
+ * Shared state keys and route normalization for within-run verification
+ * escalation. Keeping these in one place prevents receipt emitters, completion
+ * attribution, and eval ingestion helpers from drifting on stringly store keys.
+ */
+fn verification_escalation_session_fragment(session_id: string) -> string {
+  return to_string(session_id ?? "").trim()
+}
+
+pub fn verification_escalation_applied_store_key(session_id: string) -> string {
+  return "burin.verification_escalation.${verification_escalation_session_fragment(session_id)}.applied"
+}
+
+pub fn verification_escalation_intent_receipt_store_key(session_id: string) -> string {
+  return "burin.verification_escalation.${verification_escalation_session_fragment(session_id)}.receipt"
+}
+
+pub fn verification_escalation_served_receipt_store_key(session_id: string) -> string {
+  return "burin.verification_escalation.${verification_escalation_session_fragment(session_id)}.served_receipt"
+}
+
+pub fn verification_escalation_target_store_key(session_id: string) -> string {
+  return "burin.verification_escalation.${verification_escalation_session_fragment(session_id)}.target"
+}
+
+pub fn verification_escalation_turn_store_key(session_id: string) -> string {
+  return "burin.verification_escalation.${verification_escalation_session_fragment(session_id)}.turn"
+}
+
+pub fn verification_escalation_route_identity(route: dict?) -> string {
+  const provider = to_string(route?.provider ?? "").trim().lower()
+  const model = to_string(route?.model ?? "").trim().lower()
+  if !provider && !model {
+    return ""
+  }
+  return "${provider}/${model}"
+}
+
+/** Snapshot Harn's alias resolution when the escalation target is chosen. */
+pub fn resolved_verification_escalation_target(llm: HarnessLlm, route: dict) -> dict {
+  const provider = to_string(route?.provider ?? "").trim().lower()
+  const model = to_string(route?.model ?? "").trim()
+  if !provider || !model {
+    return route
+  }
+  const resolved = try {
+    llm.execution_contract(model)
+  }
+  if is_err(resolved) {
+    return route
+  }
+  const contract = unwrap(resolved)
+  if to_string(contract?.resolved_provider ?? "").trim().lower() != provider {
+    return route
+  }
+  const canonical_model = to_string(contract?.resolved_model ?? "").trim()
+  if !canonical_model {
+    return route
+  }
+  return route + {resolved_model: canonical_model}
+}
+
+pub fn verification_escalation_intent_receipt_for_session(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> EscalationReceipt? {
+  const sid = verification_escalation_session_fragment(session_id)
+  if !sid {
+    return nil
+  }
+  const receipt = runtime.store_get(verification_escalation_intent_receipt_store_key(sid))
+  const checked = validate_escalation_receipt(receipt)
+  if is_ok(checked) && unwrap(checked).receipt_kind == "verification_escalation" {
+    return unwrap(checked)
+  }
+  return nil
+}
+
+pub fn verification_escalation_target_for_session(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> dict? {
+  const sid = verification_escalation_session_fragment(session_id)
+  if !sid {
+    return nil
+  }
+  const target = runtime.store_get(verification_escalation_target_store_key(sid))
+  if type_of(target) == "dict" {
+    return target
+  }
+  return nil
+}

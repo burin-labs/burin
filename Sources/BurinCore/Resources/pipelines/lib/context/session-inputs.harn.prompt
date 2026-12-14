@@ -1,0 +1,4 @@
+Named secrets and variables are available for this conversation:
+{{ inputs }}
+
+Secret values stay private. Use their names in tools that support private bindings. Respect expiry and website limits. Ask to add missing secrets through the private entry controls. Never ask for a secret value in chat or try to reveal, transform, print, or save it.

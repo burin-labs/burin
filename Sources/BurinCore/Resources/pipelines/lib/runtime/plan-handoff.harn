@@ -1,0 +1,31 @@
+// lib/runtime/plan-handoff.harn — the plan the host hands a turn.
+//
+// The host attaches an approved plan (to execute) or a plan under revision (to
+// rework) as typed turn input. This module renders it as the model-facing task.
+const APPROVED_PLAN_INTRO: string = "The user approved the plan below. Execute it now."
+
+/** The approved plan the host attached to this turn's input, or nil when the turn executes none. */
+pub fn approved_plan_document(input: dict = {}) -> dict? {
+  const document = input?.approved_plan_document
+  if type_of(document) == "dict" {
+    return document
+  }
+  return nil
+}
+
+/**
+ * The model-facing task: the host's plain message, or the plan hand-off the host
+ * attached to the input. An approved plan executes; a plan under revision is
+ * reworked as the message asks.
+ */
+pub fn plan_handoff_task(input: dict = {}, task: string = "") -> string {
+  const approved = approved_plan_document(input)
+  if approved != nil {
+    return "${APPROVED_PLAN_INTRO}\n\n${json_stringify(approved)}"
+  }
+  const revision = input?.revise_plan_document
+  if type_of(revision) == "dict" {
+    return "Please revise this plan before execution.\n\nCurrent plan:\n${json_stringify(revision)}\n\nRequested changes:\n${task}"
+  }
+  return task
+}

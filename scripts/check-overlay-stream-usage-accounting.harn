@@ -1,0 +1,516 @@
+// Fails when a Burin-declared provider that streams over OpenAI SSE never says
+// whether it reports token usage in that stream — the "silent zero-token" hole.
+//
+// WHY THIS GUARD EXISTS
+// Harn asks a streaming provider for its token counts only when the provider's
+// row opts in. `provider_reports_stream_usage` (harn crates/harn-vm/src/llm/api/
+// dialect.rs) is `stream_usage_accounting == Some(true)`, so an undeclared row
+// is false, and false is silent: the request simply omits
+// `stream_options {include_usage: true}` and the server, having not been asked,
+// sends no `usage` object. Nothing errors. The call succeeds, the content is
+// correct, and the token counts are gone.
+//
+// The same field is read a second time, by `awaits_stream_usage`, to decide
+// whether the SSE reader stays open past the finish-reason frame. OpenAI-style
+// servers put usage in a trailing empty-`choices` chunk AFTER that frame, so an
+// undeclared row also discards usage a server volunteers unasked. One missing
+// declaration closes both doors.
+//
+// bc#7091 hit this on `llamacpp`: every local eval trial recorded
+// `input_tokens: 0`, `output_tokens: 0`, `usage_unknown_calls == call count`.
+// It was not a parser bug — the parse sites are correct and were never reached,
+// because the request never asked. Verified on the wire against llama.cpp
+// b10603-c060ca974: without `stream_options` the SSE body carries no `usage`
+// object anywhere; with it, the trailing chunk carries prompt/completion counts.
+// The route had reported real tokens until harn#6712 replaced an unconditional
+// "OpenAI SSE always asks" with this per-provider lookup, and Burin's local rows
+// had no declaration to inherit.
+//
+// Zero tokens is not a cosmetic gap. It is the input to spend accounting,
+// cost-per-solved, eval spend caps, and every local-vs-cloud comparison, and it
+// reads as "this call was free" rather than "this call was not measured".
+//
+// SCOPE — BURIN-DECLARED ROWS ONLY
+// This gate covers providers Burin's own `[providers]` overlay declares, which
+// are the rows this repository owns and can fix. Harn's baseline carries the
+// same silence on ~25 further providers; those are upstream declarations to
+// report to harn, not facts to copy into Burin's overlay (that would hand Burin
+// a second copy of a fact harn owns — the duplication
+// scripts/check-provider-overlay-audit.ts exists to prevent).
+//
+// The declaration is read from the GENERATED catalog, not from the overlay TOML,
+// because the effective value is the merge: `openai` and `openrouter` declare
+// nothing in Burin's overlay and correctly inherit `true` from harn's baseline.
+// Reading the TOML alone would flag them falsely. Reading the merge also means a
+// row declared in the overlay but not yet projected fails here until
+// `pnpm run codegen:models` runs, which is the intended coupling.
+//
+// THE RULE
+// For each provider id in the overlay's `[providers]` table, find its generated
+// catalog row. If that row speaks `openai_chat_completions` and is not routed as
+// Ollama's NDJSON dialect, it must carry an explicit `stream_usage_accounting`.
+// Absent fails. The fix is to add the field to the provider's entry in
+// Sources/BurinCore/Resources/providers.toml and re-run
+// `pnpm run codegen:models`.
+//
+// A provider whose real behavior we have not observed belongs in
+// UNVERIFIED_STREAM_USAGE below with a reason, not in a guessed `true`.
+import { require_evidence } from "./lib/gate-evidence"
+
+pub type AccountingField = "stream_usage_accounting" | "cache_usage_accounting"
+
+/** The only generated endpoint field this accounting gate consumes. */
+pub struct AccountingEndpoint {
+  chat_endpoint: string
+}
+
+/** A generated provider row narrowed to the accounting gate's owning facts. */
+pub struct AccountingProvider {
+  id: string
+  classification: string
+  endpoint: AccountingEndpoint
+  protocols: list<string>
+  local_wire_protocol: string?
+  stream_usage_accounting: bool?
+  cache_usage_accounting: bool?
+}
+
+/** Validated catalog and overlay membership consumed by every accounting scan. */
+pub struct AccountingInputs {
+  providers: list<AccountingProvider>
+  overlay_provider_ids: list<string>
+}
+
+/** One deliberate, reviewable exception to an accounting declaration. */
+pub struct AccountingWaiver {
+  provider_id: string
+  reason: string
+}
+
+/** One provider whose generated row lacks an accounting declaration. */
+pub struct UndeclaredAccounting {
+  provider_id: string
+  field: AccountingField
+  chat_endpoint: string
+  classification: string
+}
+
+type RawAccountingProvider = {
+  id: string,
+  classification: string,
+  endpoint: {chat_endpoint: string},
+  protocols: list<string>,
+  local_runtime?: {wire_protocol?: string},
+  stream_usage_accounting?: bool,
+  cache_usage_accounting?: bool,
+}
+
+/**
+ * Resolve inputs relative to this script's own location, not the process cwd,
+ * so the CLI and `harn test` (which runs from scripts/tests) agree.
+ */
+fn repo_root(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), ".."))
+}
+
+fn committed_catalog_path(fs: HarnessFs) -> string {
+  return path_join(
+    repo_root(fs),
+    "Sources",
+    "BurinCore",
+    "Resources",
+    "provider-catalog",
+    "provider-catalog.json",
+  )
+}
+
+fn overlay_path(fs: HarnessFs) -> string {
+  return path_join(repo_root(fs), "Sources", "BurinCore", "Resources", "providers.toml")
+}
+
+/**
+ * Ollama's OpenAI-compat path is not OpenAI SSE. Harn routes it as
+ * `StreamProtocol::OllamaNdjson` and derives `include_usage` from the endpoint
+ * carrying `/v1/` rather than from this field, so a declaration on an Ollama-
+ * dialect row would be inert config that reads as though it were doing work.
+ */
+const OLLAMA_WIRE_PROTOCOL = "ollama_api"
+
+const OPENAI_CHAT_PROTOCOL = "openai_chat_completions"
+
+const STREAM_USAGE_FIELD = "stream_usage_accounting"
+
+const CACHE_USAGE_FIELD = "cache_usage_accounting"
+
+/**
+ * Providers whose streaming-usage behavior Burin has not observed, mapped to
+ * why, and to what would settle it.
+ *
+ * An entry here is a deliberate, reviewed gap: the route keeps working and its
+ * token counts stay unknown, which is the status quo, not a regression. Do NOT
+ * add an entry — or a guessed `true` — to make the gate quiet. A wrong `true`
+ * is worse than a known gap in both directions: it can send a body field a
+ * strict server rejects outright, turning a telemetry gap into a dead route,
+ * and it holds the SSE reader open for an accounting frame that never arrives.
+ *
+ * Settling one is cheap and does not need this repo. Point `curl` at the
+ * provider's chat endpoint twice with `stream: true`, once with
+ * `stream_options: {"include_usage": true}` and once without, and see whether a
+ * `usage` object appears. Then declare the observed value in providers.toml,
+ * re-run `pnpm run codegen:models`, and delete the entry here.
+ */
+pub const UNVERIFIED_STREAM_USAGE = [
+  AccountingWaiver {
+    provider_id: "local",
+    reason: "The vLLM row. vLLM documents stream_options.include_usage, but no "
+      + "vLLM server was running to observe it and an unobserved `true` risks a strict-parse "
+      + "rejection on a route that currently works. Start vLLM on :8000 and run the two-curl "
+      + "check.",
+  },
+]
+
+/**
+ * Same waiver contract as UNVERIFIED_STREAM_USAGE, for the cache sibling
+ * (bc#7164). Undeclared `cache_usage_accounting` is worse than a missing stream
+ * declaration: Harn zeroes `cache_read_tokens` and labels the route
+ * `cache_visibility: "unsupported"`, so an unmeasured field reads as an audited
+ * zero. Do NOT guess `true`.
+ *
+ * Fireworks already declares stream usage; its cache reporting is still
+ * unobserved, so it lives here and not in a guessed declaration.
+ */
+pub const UNVERIFIED_CACHE_USAGE = [
+  AccountingWaiver {
+    provider_id: "local",
+    reason: "The vLLM row. Prompt-cache reporting is unobserved; an unobserved `true` "
+      + "would label a supported-looking zero. Start vLLM on :8000 and compare two identical "
+      + "bounded completions for cached_tokens.",
+  },
+  AccountingWaiver {
+    provider_id: "huggingface",
+    reason: "Hosted router; the underlying serving stack varies per model, so one "
+      + "cache observation would not generalize across the row.",
+  },
+]
+
+fn normalize_provider(raw: unknown, index: int, source: string) -> AccountingProvider {
+  if !schema_is(raw, RawAccountingProvider) {
+    throw source
+      + ".providers["
+      + to_string(index)
+      + "] must contain string id/classification/chat_endpoint, string protocols, and only "
+      + "boolean accounting declarations"
+  }
+  return AccountingProvider {
+    id: raw.id,
+    classification: raw.classification,
+    endpoint: AccountingEndpoint {chat_endpoint: raw.endpoint.chat_endpoint},
+    protocols: raw.protocols,
+    local_wire_protocol: raw.local_runtime?.wire_protocol,
+    stream_usage_accounting: raw.stream_usage_accounting,
+    cache_usage_accounting: raw.cache_usage_accounting,
+  }
+}
+
+/**
+ * Validate the generated JSON and overlay TOML once, then discard every field
+ * this gate does not own. Downstream scans cannot observe an open parsed dict.
+ */
+pub fn normalize_accounting_inputs(
+  catalog_raw: unknown,
+  overlay_raw: unknown,
+  source: string = "accounting inputs",
+) -> AccountingInputs {
+  if type_of(catalog_raw) != "dict" || type_of(catalog_raw?.providers) != "list" {
+    throw source + ".catalog must contain a providers array"
+  }
+  if type_of(overlay_raw) != "dict" || type_of(overlay_raw?.providers) != "dict" {
+    throw source + ".overlay must contain a [providers] table"
+  }
+  let providers: list<AccountingProvider> = []
+  for index in range(0, len(catalog_raw.providers)) {
+    providers = providers
+      + [normalize_provider(catalog_raw.providers[index], index, source + ".catalog")]
+  }
+  let provider_ids: list<string> = []
+  for provider_id in keys(overlay_raw.providers) {
+    if provider_id.trim() == "" {
+      throw source + ".overlay provider IDs must be non-empty strings"
+    }
+    provider_ids = provider_ids + [provider_id]
+  }
+  return AccountingInputs {providers: providers, overlay_provider_ids: provider_ids}
+}
+
+fn read_inputs(
+  fs: HarnessFs,
+  catalog_path: string,
+  provider_overlay_path: string,
+) -> AccountingInputs {
+  const catalog_raw = fs.read_text(catalog_path)
+  if catalog_raw == nil {
+    throw "catalog at " + catalog_path + " is missing"
+  }
+  const overlay_raw = fs.read_text(provider_overlay_path)
+  if overlay_raw == nil {
+    throw "overlay at " + provider_overlay_path + " is missing"
+  }
+  return normalize_accounting_inputs(
+    json_parse(catalog_raw),
+    toml_parse(overlay_raw),
+    "committed provider accounting inputs",
+  )
+}
+
+fn committed_inputs(fs: HarnessFs) -> AccountingInputs {
+  return read_inputs(fs, committed_catalog_path(fs), overlay_path(fs))
+}
+
+/**
+ * Whether harn will stream this provider over OpenAI SSE, which is the only
+ * dialect where `stream_usage_accounting` decides anything.
+ */
+pub fn rides_openai_sse(row: AccountingProvider) -> bool {
+  let speaks_openai = false
+  for protocol in row.protocols {
+    if protocol == OPENAI_CHAT_PROTOCOL {
+      speaks_openai = true
+    }
+  }
+  if !speaks_openai {
+    return false
+  }
+  return (row.local_wire_protocol ?? "") != OLLAMA_WIRE_PROTOCOL
+}
+
+/**
+ * Every Burin-declared provider that rides OpenAI SSE and carries no explicit
+ * `stream_usage_accounting`. Each entry carries the fields the CLI prints.
+ */
+pub fn find_undeclared_stream_usage(inputs: AccountingInputs) -> list<UndeclaredAccounting> {
+  return scan_undeclared_accounting(inputs, true, STREAM_USAGE_FIELD, UNVERIFIED_STREAM_USAGE)
+}
+
+/** Cache sibling of `find_undeclared_stream_usage` (bc#7164). */
+pub fn find_undeclared_cache_usage(inputs: AccountingInputs) -> list<UndeclaredAccounting> {
+  return scan_undeclared_accounting(inputs, true, CACHE_USAGE_FIELD, UNVERIFIED_CACHE_USAGE)
+}
+
+fn field_is_declared(row: AccountingProvider, field: AccountingField) -> bool {
+  if field == STREAM_USAGE_FIELD {
+    return row.stream_usage_accounting != nil
+  }
+  return row.cache_usage_accounting != nil
+}
+
+fn is_waived(waivers: list<AccountingWaiver>, provider_id: string) -> bool {
+  return waivers.any({ waiver -> waiver.provider_id == provider_id })
+}
+
+/**
+ * One scan for both sibling accounting fields. The vacuity guard, overlay
+ * membership, and OpenAI-SSE filter live here so the cache half cannot drift
+ * from the stream half.
+ */
+fn scan_undeclared_accounting(
+  inputs: AccountingInputs,
+  apply_waiver: bool,
+  field: AccountingField,
+  waivers: list<AccountingWaiver>,
+) -> list<UndeclaredAccounting> {
+  let catalog_by_id: dict<string, AccountingProvider> = {}
+  for row in inputs.providers {
+    catalog_by_id[row.id] = row
+  }
+  let undeclared: list<UndeclaredAccounting> = []
+  let evaluated = 0
+  for provider_id in inputs.overlay_provider_ids {
+    const generated = catalog_by_id[provider_id]
+    if generated == nil {
+      // Suppressed or renamed out of the generated catalog;
+      // check-provider-overlay-audit.ts owns that divergence, not this gate.
+      continue
+    }
+    if !rides_openai_sse(generated) {
+      continue
+    }
+    evaluated = evaluated + 1
+    if field_is_declared(generated, field) {
+      continue
+    }
+    if apply_waiver && is_waived(waivers, provider_id) {
+      continue
+    }
+    undeclared = undeclared
+      + [
+        UndeclaredAccounting {
+          provider_id: provider_id,
+          field: field,
+          chat_endpoint: generated.endpoint.chat_endpoint,
+          classification: generated.classification,
+        },
+      ]
+  }
+  // Rows are skipped above for several independent reasons (absent from the
+  // generated catalog, not OpenAI SSE, Ollama's NDJSON dialect). If the
+  // catalog's shape drifts — a renamed `providers` array, a moved `protocols`
+  // key — every row skips and an empty list would read as a clean overlay.
+  // Assert the corpus was non-empty so vacuity fails loudly instead of passing
+  // quietly.
+  require_evidence(
+    evaluated,
+    "check-overlay-stream-usage-accounting",
+    "Burin-declared providers the catalog routes over OpenAI SSE",
+  )
+  return undeclared
+}
+
+/**
+ * Waivers that no longer describe a real gap — the provider now declares its
+ * streaming-usage behavior, or stopped being an OpenAI-SSE row Burin declares.
+ *
+ * Without this, UNVERIFIED_STREAM_USAGE is a one-way ratchet: the day someone
+ * observes a provider's real behavior, the waiver survives as dead config that
+ * would silently re-waive the row if the declaration were ever dropped again. A
+ * waiver is a live statement about a live gap, so it has to expire with the gap.
+ */
+pub fn find_stale_waivers(inputs: AccountingInputs) -> list<string> {
+  return find_stale_waivers_for(inputs, STREAM_USAGE_FIELD, UNVERIFIED_STREAM_USAGE)
+}
+
+pub fn find_stale_cache_waivers(inputs: AccountingInputs) -> list<string> {
+  return find_stale_waivers_for(inputs, CACHE_USAGE_FIELD, UNVERIFIED_CACHE_USAGE)
+}
+
+fn find_stale_waivers_for(
+  inputs: AccountingInputs,
+  field: AccountingField,
+  waivers: list<AccountingWaiver>,
+) -> list<string> {
+  let gapped: dict<string, bool> = {}
+  for row in scan_undeclared_accounting(inputs, false, field, waivers) {
+    gapped[row.provider_id] = true
+  }
+  let stale: list<string> = []
+  for waiver in waivers {
+    if gapped[waiver.provider_id] == nil {
+      stale = stale + [waiver.provider_id]
+    }
+  }
+  return stale
+}
+
+/**
+ * Load the committed catalog and overlay, and return their undeclared rows.
+ * The committed generated catalog, read the way this gate reads it. Exposed so
+ * a caller asserting a specific row's declarations does not need a second copy
+ * of the artifact's path.
+ */
+pub fn committed_catalog(fs: HarnessFs) -> list<AccountingProvider> {
+  return committed_inputs(fs).providers
+}
+
+pub fn check_committed_undeclared_stream_usage(fs: HarnessFs) -> list<UndeclaredAccounting> {
+  return find_undeclared_stream_usage(committed_inputs(fs))
+}
+
+/** Load the committed catalog and overlay, and return their stale waivers. */
+pub fn check_committed_stale_waivers(fs: HarnessFs) -> list<string> {
+  return find_stale_waivers(committed_inputs(fs))
+}
+
+pub fn check_committed_undeclared_cache_usage(fs: HarnessFs) -> list<UndeclaredAccounting> {
+  return find_undeclared_cache_usage(committed_inputs(fs))
+}
+
+pub fn check_committed_stale_cache_waivers(fs: HarnessFs) -> list<string> {
+  return find_stale_cache_waivers(committed_inputs(fs))
+}
+
+fn report_stale_waivers(stdio: HarnessStdio, table: string, stale: list<string>) -> bool {
+  if len(stale) == 0 {
+    return false
+  }
+  stdio.eprintln(
+    "check-overlay-stream-usage-accounting: STALE WAIVER — these providers are listed in\n"
+      + "  "
+      + table
+      + " but no longer have an undeclared gap. A waiver that outlives its gap is dead\n"
+      + "  config that would silently re-waive the row if its declaration were dropped again.\n"
+      + "  Delete each entry below from "
+      + table
+      + " in this script.\n",
+  )
+  for provider_id in stale {
+    stdio.eprintln("    " + provider_id)
+  }
+  return true
+}
+
+fn main(harness: Harness) {
+  const stale_stream = check_committed_stale_waivers(harness.fs)
+  const stale_cache = check_committed_stale_cache_waivers(harness.fs)
+  let failed = report_stale_waivers(harness.stdio, "UNVERIFIED_STREAM_USAGE", stale_stream)
+  if report_stale_waivers(harness.stdio, "UNVERIFIED_CACHE_USAGE", stale_cache) {
+    failed = true
+  }
+  if failed {
+    harness.runtime.exit(1)
+  }
+  const undeclared_stream = check_committed_undeclared_stream_usage(harness.fs)
+  const undeclared_cache = check_committed_undeclared_cache_usage(harness.fs)
+  if len(undeclared_stream) == 0 && len(undeclared_cache) == 0 {
+    harness.stdio.println(
+      "check-overlay-stream-usage-accounting: OK — every OpenAI-SSE provider Burin declares "
+        + "says whether it reports streaming token usage and prompt-cache usage, and no "
+        + "waiver has outlived its gap.",
+    )
+    return nil
+  }
+  if len(undeclared_stream) > 0 {
+    harness.stdio.eprintln(
+      "check-overlay-stream-usage-accounting: SILENT ZERO-TOKEN HOLE — these providers stream\n"
+        + "  over OpenAI SSE but never declare `stream_usage_accounting`, and undeclared is false.\n"
+        + "  Harn will not send `stream_options {include_usage: true}`, so the server is never\n"
+        + "  asked for token counts and never sends them, and the SSE reader also stops before the\n"
+        + "  trailing accounting chunk. Calls succeed with correct content and no usage at all:\n"
+        + "  input_tokens 0, output_tokens 0, usage_unknown_calls == call count. That zero then\n"
+        + "  feeds spend accounting and cost comparisons as though the calls were free.\n\n"
+        + "  Declare the observed value in Sources/BurinCore/Resources/providers.toml and re-run\n"
+        + "  `pnpm run codegen:models`. To observe it, curl the provider's chat endpoint twice\n"
+        + "  with `stream: true`, once with `stream_options {\"include_usage\": true}` and once\n"
+        + "  without, and see whether a `usage` object appears.\n\n"
+        + "  If the provider's real behavior cannot be observed, add it to\n"
+        + "  UNVERIFIED_STREAM_USAGE in this script with a reason — never a guessed `true`.\n",
+    )
+    for row in undeclared_stream {
+      harness.stdio.eprintln(
+        "    " + row.provider_id + " (" + row.classification + "):\n"
+          + "      chat_endpoint="
+          + row.chat_endpoint
+          + ", stream_usage_accounting absent -> streaming token counts silently dropped.",
+      )
+    }
+  }
+  if len(undeclared_cache) > 0 {
+    harness.stdio.eprintln(
+      "check-overlay-stream-usage-accounting: SILENT CACHE ZERO — these providers stream\n"
+        + "  over OpenAI SSE but never declare `cache_usage_accounting`. Harn zeroes\n"
+        + "  cache_read_tokens and labels the route cache_visibility=unsupported, so an\n"
+        + "  unmeasured field reads as an audited zero.\n\n"
+        + "  Declare the observed value in Sources/BurinCore/Resources/providers.toml and re-run\n"
+        + "  `pnpm run codegen:models`. Never guess `true`.\n\n"
+        + "  If the provider's real cache reporting cannot be observed, add it to\n"
+        + "  UNVERIFIED_CACHE_USAGE in this script with a reason.\n",
+    )
+    for row in undeclared_cache {
+      harness.stdio.eprintln(
+        "    " + row.provider_id + " (" + row.classification + "):\n"
+          + "      chat_endpoint="
+          + row.chat_endpoint
+          + ", cache_usage_accounting absent -> cache reads labelled unsupported.",
+      )
+    }
+  }
+  harness.runtime.exit(1)
+}

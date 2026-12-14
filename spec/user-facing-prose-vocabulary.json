@@ -1,0 +1,76 @@
+{
+  "schema": "burin.user_facing_prose_vocabulary.v1",
+  "doc": "Control-plane words the agent must never put in a user-facing closing message. The tool-name and stop-reason halves are GENERATED from their Burin owners at check time and are deliberately absent here. This file carries only the terms whose owner lives in Harn, which Burin cannot import, so they are vendored under a version pin that fails when the pin moves.",
+  "vendoredFrom": {
+    "harnVersion": "v0.10.204",
+    "reason": "DirectiveAuthority, the completion-judge vocabulary, and the directive envelope are Harn-owned. Burin has no importable projection of them.",
+    "sources": [
+      "crates/harn-vm/src/llm/helpers/options/reminders.rs (directive envelope)",
+      "crates/harn-stdlib/src/stdlib/agent/judge_internals.harn (gap classes)",
+      "crates/harn-stdlib/src/stdlib/llm/prompts/directive_envelope_instructions.harn.prompt"
+    ],
+    "previousHarnVersion": "v0.10.200"
+  },
+  "phrases": [
+    {
+      "phrase": "corrective directive",
+      "owner": "DirectiveAuthority::Corrective, rendered into the directive envelope",
+      "evidence": "observed 2026-09-01: \"I got stuck in a loop trying to satisfy corrective directives\""
+    },
+    {
+      "phrase": "context-directives",
+      "owner": "the directive envelope element name",
+      "evidence": "the literal XML element wrapped around every injected directive"
+    },
+    {
+      "phrase": "ttl_turns",
+      "owner": "the directive envelope lifetime attribute",
+      "evidence": "attribute name the model is told to obey and can therefore repeat"
+    },
+    {
+      "phrase": "done-judge",
+      "owner": "the completion judge, named informally",
+      "evidence": "observed 2026-09-01: \"the done-judge cap was reached\""
+    },
+    {
+      "phrase": "judge cap",
+      "owner": "the completion judge's veto budget",
+      "evidence": "observed 2026-09-01, same span"
+    },
+    {
+      "phrase": "completion judge",
+      "owner": "the completion judge itself",
+      "evidence": "founder behavioral note 1 names this exact self-reference"
+    },
+    {
+      "phrase": "task contract",
+      "owner": "Harn's active completion requirements",
+      "evidence": "observed 2026-09-01: \"The task contract required listing changelog.d\""
+    },
+    {
+      "phrase": "system prompt",
+      "owner": "the prompt floor",
+      "evidence": "founder behavioral note 1: never say \"my system prompt forbids me\""
+    },
+    {
+      "phrase": "missing_artifact",
+      "owner": "COMPLETION_JUDGE_GAP_CLASSES",
+      "evidence": "a judge gap class the model can relay verbatim"
+    },
+    {
+      "phrase": "unmet_manner_clause",
+      "owner": "COMPLETION_JUDGE_GAP_CLASSES",
+      "evidence": "a judge gap class the model can relay verbatim"
+    },
+    {
+      "phrase": "failed_verification",
+      "owner": "COMPLETION_JUDGE_GAP_CLASSES",
+      "evidence": "a judge gap class the model can relay verbatim"
+    },
+    {
+      "phrase": "unresolved_authorization",
+      "owner": "COMPLETION_JUDGE_GAP_CLASSES",
+      "evidence": "a judge gap class the model can relay verbatim"
+    }
+  ]
+}

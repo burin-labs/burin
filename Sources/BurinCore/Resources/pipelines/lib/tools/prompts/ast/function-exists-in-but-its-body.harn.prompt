@@ -1,0 +1,1 @@
+Function '{{ function_name }}' exists in {{ path }} but its body could not be isolated. The file likely contains a syntax error near '{{ function_name }}' or uses a construct the body extractor cannot handle. Read the current file and use edit({ action: "replace_range", ... }) or edit({ action: "exact_patch", ... }) against the current span instead of retrying replace_body.

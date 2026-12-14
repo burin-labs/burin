@@ -1,0 +1,1 @@
+- skill_ids lists the ids of skills below whose guidance this task actually needs, most relevant first, or [] when none apply. Judge what the task is asking for, not which words it happens to use. Skill ids are code tokens and must not be translated.

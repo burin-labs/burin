@@ -1,0 +1,829 @@
+import { CapabilityFixture, with_capability_fixtures, with_scenario } from "std/testing"
+import { prompt_floor_segments } from "../../pipelines/lib/agent/prompt-floor"
+import { host_workspace } from "../../pipelines/lib/host/runtime"
+import { define_connected_service_tools } from "../../pipelines/lib/integrations/assistant-tools"
+import { book_test_flight, find_flights } from "../../pipelines/lib/integrations/flight-tools"
+import {
+  change_calendar,
+  change_email,
+} from "../../pipelines/lib/integrations/google-workspace-tools"
+import { mode_overlay_lines } from "../../pipelines/lib/runtime/agent-loop"
+import {
+  assistant_unavailable_service_lines,
+  workspace_gated_tool_names,
+} from "../../pipelines/lib/runtime/assistant"
+import { burin_agent_post_turn_callback } from "../../pipelines/lib/runtime/workflow/mod"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+import { unified_loop_host_mocks, unified_loop_turn_preview } from "./unified_loop_test_helpers"
+
+fn pipeline_input_fixture(input: dict) -> CapabilityFixture {
+  return {capability: "runtime", method: "pipeline_input", result: input, repeat: true}
+}
+
+pipeline test_automatic_service_credentials_remain_visibly_unmeasured(harness: Harness) {
+  const input = {
+    workspace: {mode: "assistant", projectToolsEnabled: false},
+    connected_services: {
+      unavailable: [
+        {
+          id: "github",
+          name: "GitHub",
+          status: "unknown",
+          recovery: "Run /services to check this service's status.",
+        },
+      ],
+    },
+  }
+  const lines = assistant_unavailable_service_lines(harness.fs, input)
+  assert(len(lines) > 0)
+  assert(lines.join("\n").contains("GitHub"))
+  assert(lines.join("\n").contains("Run /services"))
+  assert(!lines.join("\n").contains("missing_auth"))
+  assert(
+    assistant_unavailable_service_lines(
+      harness.fs,
+      {
+        workspace: {mode: "assistant", projectToolsEnabled: false},
+        connected_services: {
+          unavailable: [
+            {id: "github", name: "GitHub", status: "unrecognized", recovery: "Unsafe state"},
+          ],
+        },
+      },
+    )
+      == [],
+  )
+}
+
+fn assistant_completion_verdict(
+  harness: Harness,
+  input: dict,
+  base_info: dict,
+  successful_tools: list<string>,
+) -> dict | string {
+  const info = base_info + {session_successful_tools: successful_tools}
+  return with_capability_fixtures(
+    harness.testing,
+    [pipeline_input_fixture(input)],
+    fn() { return burin_agent_post_turn_callback(harness, info) },
+  )
+}
+
+pipeline test_assistant_workspace_removes_coding_tools() {
+  const input = {
+    workspace: {mode: "assistant", projectToolsEnabled: false},
+    connected_services: {enabled: ["duffel", "google_workspace"]},
+  }
+  const tools = workspace_gated_tool_names(
+    [
+      "look",
+      "edit",
+      "run",
+      "lsp",
+      "web_search",
+      "web_fetch",
+      "ask_user",
+      "computer",
+      "current_model",
+    ],
+    input,
+  )
+  assert(
+    tools
+      == [
+        "web_search",
+        "web_fetch",
+        "ask_user",
+        "current_model",
+        "remember",
+        "find_flights",
+        "book_test_flight",
+        "check_calendar",
+        "change_calendar",
+        "read_email",
+        "change_email",
+      ],
+  )
+}
+
+pipeline test_assistant_workspace_can_enable_computer_without_project_tools() {
+  const tools = workspace_gated_tool_names(
+    ["look", "edit", "run", "web_search", "computer"],
+    {
+      workspace: {mode: "assistant", projectToolsEnabled: false},
+      feature_flag_variants: {"agent.computer_use": "on"},
+    },
+  )
+  assert(tools == ["web_search", "computer", "remember"])
+}
+
+pipeline test_assistant_dry_run_projects_the_live_connected_service_surface(harness: Harness) {
+  const input = {
+    workspace: {mode: "assistant", projectToolsEnabled: false},
+    connected_services: {enabled: ["duffel", "google_workspace"]},
+    web_tools_enabled: true,
+  }
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks(input), llm: []},
+    { _ ->
+      const preview = unified_loop_turn_preview(
+        harness,
+        "Compare flights, check my calendar, and prepare an email draft.",
+        "agent",
+        {},
+        define_connected_service_tools,
+      )
+      const tools = preview.tool_names
+      assert(tools.contains("find_flights"), "dry-run must expose enabled Duffel reads")
+      assert(tools.contains("book_test_flight"), "dry-run must expose governed Duffel writes")
+      assert(tools.contains("check_calendar"), "dry-run must expose enabled Calendar reads")
+      assert(tools.contains("change_email"), "dry-run must expose governed Gmail drafts")
+      assert(
+        !tools.contains("edit") && !tools.contains("run"),
+        "assistant dry-run must hide project tools",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_assistant_post_turn_never_injects_coding_write_pressure(harness: Harness) {
+  const input = {
+    workspace: {mode: "assistant", projectToolsEnabled: false},
+    connected_services: {enabled: ["duffel"]},
+    task: "Find current flights and create one governed test order.",
+  }
+  const result = assistant_completion_verdict(
+    harness,
+    input,
+    {
+      session_id: "assistant_no_coding_pressure",
+      iteration: 3,
+      tool_names: ["find_flights"],
+      successful_tool_names: ["find_flights"],
+      tool_results: [{tool_name: "find_flights", status: "ok", result: "offers"}],
+      session_has_edit: false,
+      consecutive_single_tool_turns: 0,
+      last_assistant_text: "The refreshed offers are ready for comparison.",
+    },
+    ["find_flights"],
+  )
+  const message = to_string(result?.message ?? result ?? "")
+  assert(!message.contains("edit("), "assistant feedback must not request code edits")
+  assert(!message.contains("scaffold("), "assistant feedback must not request scaffolding")
+  assert(!message.contains("run_codemod("), "assistant feedback must not request codemods")
+  assert(
+    !message.contains("GROUND THEN WRITE"),
+    "assistant feedback must not require code grounding",
+  )
+}
+
+pipeline test_assistant_service_tools_are_declared_and_invalid_calls_fail_before_credentials(
+  harness: Harness,
+) {
+  const registry = define_connected_service_tools(harness, tool_registry())
+  const names = registry.tools.map({ entry -> entry.name }).to_list()
+  assert(
+    names
+      == [
+        "find_flights",
+        "book_test_flight",
+        "check_calendar",
+        "change_calendar",
+        "read_email",
+        "change_email",
+        "read_connected_service",
+      ],
+  )
+  const invalid = find_flights(harness, {action: "book"})
+  assert(!invalid.ok)
+  assert(invalid.error.code == "invalid_action")
+  const booking = registry.tools.filter({ entry -> entry.name == "book_test_flight" }).to_list()[0]
+  const passenger = booking.parameters.passengers.items
+  assert(!passenger.additionalProperties)
+  assert(
+    passenger.required == ["id", "type"],
+    "the model-facing schema must carry only refreshed-offer passenger references",
+  )
+  assert(
+    passenger.properties.given_name == nil && passenger.properties.born_on == nil,
+    "protected profile values must not enter model tool arguments",
+  )
+  assert(booking.parameters.passenger_identities_required.type == "boolean")
+  assert(booking.parameters.passenger_identities_required.required)
+  assert(
+    !booking.parameters.retry_of_receipt_id.required,
+    "a retry must be explicit and must not alter first-time booking calls",
+  )
+  const calendar = registry.tools.filter({ entry -> entry.name == "change_calendar" }).to_list()[0]
+  const email = registry.tools.filter({ entry -> entry.name == "change_email" }).to_list()[0]
+  assert(
+    !calendar.parameters.retry_of_receipt_id.required
+      && !email.parameters.retry_of_receipt_id.required,
+    "every connected-service mutation must expose the same explicit retry control",
+  )
+}
+
+pipeline test_assistant_action_tools_can_reach_the_governed_action_boundary() {
+  const action = tool_annotations_registry().book_test_flight
+  assert(action.capabilities.runtime == ["pipeline_input"])
+  assert(action.capabilities.permission == ["request"])
+  assert(action.capabilities.external_action.contains("authorize"))
+  assert(action.capabilities.external_action.contains("record"))
+}
+
+pipeline test_assistant_google_action_passes_host_credential_to_adapter(harness: Harness) {
+  harness.testing.http_mock_clear()
+  harness.testing.http_mock(
+    "POST",
+    "https://www.googleapis.com/calendar/v3/calendars/primary/events*",
+    {responses: [{status: 200, body: json_stringify({id: "calendar_fixture"}), headers: {}}]},
+  )
+  const observed = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "credentials",
+        method: "get",
+        unregistered_ok: true,
+        result: {value: "google_access_fixture"},
+        repeat: true,
+      },
+      {
+        capability: "external_action",
+        method: "authorize",
+        unregistered_ok: true,
+        result: {
+          outcome: "authorized",
+          reasonCode: "managed_policy_authorized",
+          message: "The exact Calendar action is allowed.",
+          authorizationMethod: "managed_policy",
+          authenticationAssurance: "session",
+          grantTtlMs: 300000,
+          policyEvaluations: [
+            {
+              layer: "managed_policy",
+              outcome: "allowed",
+              reasonCode: "managed_policy_authorized",
+              policyId: "google-action-test-policy",
+            },
+          ],
+        },
+      },
+      {
+        capability: "external_action",
+        method: "record",
+        unregistered_ok: true,
+        result: {recorded: true},
+      },
+    ],
+    fn() {
+      const result = change_calendar(
+        harness,
+        {
+          action: "create",
+          calendar_id: "primary",
+          event: {
+            summary: "Toronto trip hold",
+            start: {dateTime: "2026-09-05T00:00:00-07:00"},
+            end: {dateTime: "2026-09-11T00:00:00-07:00"},
+          },
+          summary: "Create the Toronto trip calendar hold",
+        },
+      )
+      return {
+        result: result,
+        calls: harness.testing.calls(),
+        http_calls: harness.testing.http_mock_calls({include_sensitive: false}),
+      }
+    },
+  )
+  assert(
+    observed.result.ok,
+    "the governed Calendar action must confirm: " + json_stringify(observed.result),
+  )
+  assert(observed.result.receipt.status == "confirmed", "the provider receipt must be confirmed")
+  const authorization_calls = observed.calls.filter(
+    { call -> call?.capability == "external_action" && call?.operation == "authorize" },
+  )
+    .to_list()
+  assert(len(authorization_calls) == 1, "Calendar must receive its own exact authorization")
+  assert(authorization_calls[0].params.capability == "calendar.events.write")
+  assert(authorization_calls[0].params.operation == "calendar.events.create")
+  assert(authorization_calls[0].params.environment == "live")
+  assert(len(observed.http_calls) == 1, "the configured Google adapter must dispatch exactly once")
+}
+
+pipeline test_assistant_gmail_draft_has_its_own_governed_action(harness: Harness) {
+  harness.testing.http_mock_clear()
+  harness.testing.http_mock(
+    "POST",
+    "https://gmail.googleapis.com/gmail/v1/users/me/drafts*",
+    {
+      responses: [
+        {
+          status: 200,
+          body: json_stringify({id: "draft_fixture", message: {id: "message_fixture"}}),
+          headers: {},
+        },
+      ],
+    },
+  )
+  const observed = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "credentials",
+        method: "get",
+        unregistered_ok: true,
+        result: {value: "google_access_fixture"},
+        repeat: true,
+      },
+      {
+        capability: "external_action",
+        method: "authorize",
+        unregistered_ok: true,
+        result: {
+          outcome: "authorized",
+          reasonCode: "managed_policy_authorized",
+          message: "The exact Gmail draft is allowed.",
+          authorizationMethod: "managed_policy",
+          authenticationAssurance: "session",
+          grantTtlMs: 300000,
+          policyEvaluations: [
+            {
+              layer: "managed_policy",
+              outcome: "allowed",
+              reasonCode: "managed_policy_authorized",
+              policyId: "gmail-draft-test-policy",
+            },
+          ],
+        },
+      },
+      {
+        capability: "external_action",
+        method: "record",
+        unregistered_ok: true,
+        result: {recorded: true},
+      },
+    ],
+    fn() {
+      const result = change_email(
+        harness,
+        {
+          action: "create_draft",
+          raw:
+            "TWVzc2FnZS1JRDogPGRyYWZ0LWZpeHR1cmVAZXhhbXBsZS50ZXN0Pg0KVG86IHRlc3RAZXhhbXBsZS50ZXN0DQpTdWJqZWN0OiBUb3JvbnRvIHRyaXANCg0KVG9yb250byB0cmlwIGRyYWZ0",
+          rfc822_message_id: "<draft-fixture@example.test>",
+          summary: "Create the Toronto trip Gmail draft",
+        },
+      )
+      return {
+        result: result,
+        calls: harness.testing.calls(),
+        http_calls: harness.testing.http_mock_calls({include_sensitive: false}),
+      }
+    },
+  )
+  assert(observed.result.ok, "the governed Gmail draft must confirm")
+  assert(observed.result.receipt.status == "confirmed")
+  const authorization_calls = observed.calls.filter(
+    { call -> call?.capability == "external_action" && call?.operation == "authorize" },
+  )
+    .to_list()
+  assert(len(authorization_calls) == 1, "Gmail must receive its own exact authorization")
+  assert(authorization_calls[0].params.capability == "gmail.drafts.write")
+  assert(authorization_calls[0].params.operation == "gmail.drafts.create")
+  assert(authorization_calls[0].params.environment == "live")
+  assert(
+    len(observed.http_calls) == 1 && observed.http_calls[0].method == "POST",
+    "the configured Gmail adapter must dispatch exactly one draft create",
+  )
+}
+
+pipeline test_assistant_booking_requests_connector_owned_protected_disclosure(harness: Harness) {
+  harness.testing.http_mock_clear()
+  harness.testing.http_mock(
+    "GET",
+    "https://api.duffel.com/air/offers/*",
+    {
+      responses: [
+        {
+          status: 200,
+          headers: {"Content-Type": "application/json"},
+          body: json_stringify(
+            {
+              data: {
+                id: "off_fixture",
+                total_amount: "123.45",
+                total_currency: "USD",
+                expires_at: "2099-09-03T16:00:00Z",
+                passenger_identity_documents_required: false,
+                passengers: [{id: "pas_fixture", type: "adult"}],
+                slices: [
+                  {
+                    origin: {iata_code: "SFO"},
+                    destination: {iata_code: "YYZ"},
+                    duration: "PT5H",
+                    segments: [
+                      {
+                        origin: {iata_code: "SFO"},
+                        destination: {iata_code: "YYZ"},
+                        departing_at: "2099-09-03T08:00:00",
+                        arriving_at: "2099-09-03T16:00:00",
+                        marketing_carrier: {name: "Fixture Air"},
+                        marketing_carrier_flight_number: "123",
+                        operating_carrier: {name: "Fixture Air"},
+                        stops: [],
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          ),
+        },
+      ],
+    },
+  )
+  const observed = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "credentials",
+        method: "get",
+        unregistered_ok: true,
+        result: {value: "duffel_test_fixture"},
+        repeat: true,
+      },
+      {
+        capability: "external_action",
+        method: "authorize",
+        unregistered_ok: true,
+        result: {
+          outcome: "authorized",
+          reasonCode: "managed_test_mode",
+          message: "The exact test action is allowed.",
+          authorizationMethod: "managed_policy",
+          authenticationAssurance: "session",
+          grantTtlMs: 300000,
+          maxExternalSpend: {currency: "USD", amount_minor: 12345},
+          policyEvaluations: [
+            {
+              layer: "managed_policy",
+              outcome: "allowed",
+              reasonCode: "managed_test_mode",
+              policyId: "protected-profile-test-policy",
+            },
+          ],
+        },
+      },
+      {capability: "protected_profile", method: "disclose", unregistered_ok: true, result: {}},
+      {
+        capability: "external_action",
+        method: "record",
+        unregistered_ok: true,
+        result: {recorded: true},
+      },
+    ],
+    fn() {
+      const result = book_test_flight(
+        harness,
+        {
+          offer_id: "off_fixture",
+          total_amount: "123.45",
+          currency: "USD",
+          amount_minor: 12345,
+          passengers: [{id: "pas_fixture", type: "adult"}],
+          passenger_identities_required: false,
+          summary: "Create one fictional Duffel test order for USD 123.45",
+        },
+      )
+      return {
+        result: result,
+        calls: harness.testing.calls(),
+        http_calls: harness.testing.http_mock_calls({include_sensitive: false}),
+      }
+    },
+  )
+  assert(!observed.result.ok, "invalid protected data must fail before provider dispatch")
+  const disclosure_calls = observed.calls.filter(
+    { call -> call?.capability == "protected_profile" && call?.operation == "disclose" },
+  )
+    .to_list()
+  assert(
+    len(disclosure_calls) == 1,
+    "authorization must request one protected disclosure; calls="
+      + json_stringify(
+        observed.calls.map({ call -> {capability: call?.capability, operation: call?.operation} }),
+      ),
+  )
+  assert(
+    disclosure_calls[0].params.request.field_classes
+      == ["legal_identity", "birth_date", "contact_details"],
+    "the connector-owned disclosure plan must reach Burin's protected-profile host",
+  )
+  assert(
+    disclosure_calls[0].params.request.source == "fictional_test_fixture",
+    "test orders must explicitly request the fictional profile",
+  )
+  assert(
+    len(observed.http_calls) == 1 && observed.http_calls[0].method == "GET",
+    "approval must use one fresh offer read, while invalid protected data stops before POST",
+  )
+}
+
+pipeline test_assistant_service_distinguishes_unavailable_credential_from_missing_setup(
+  harness: Harness,
+) {
+  const unavailable = with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "credentials",
+          method: "get",
+          unregistered_ok: true,
+          result: {error: "credential lookup did not finish within 60 seconds"},
+          repeat: true,
+        },
+      ],
+    },
+    fn() { return find_flights(harness, {action: "places", query: "SFO"}) },
+  )
+  assert(!unavailable.ok)
+  assert(unavailable.error.code == "credential_unavailable")
+  assert(unavailable.error.message.contains("could not open the saved credential"))
+  assert(!unavailable.error.message.contains("duffel/test-access-token"))
+  const missing = with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "credentials",
+          method: "get",
+          unregistered_ok: true,
+          result: {value: nil},
+          repeat: true,
+        },
+      ],
+    },
+    fn() { return find_flights(harness, {action: "places", query: "SFO"}) },
+  )
+  assert(!missing.ok)
+  assert(missing.error.code == "credential_missing")
+  assert(missing.error.message.contains("needs setup"))
+}
+
+pipeline test_assistant_flight_search_returns_a_bounded_offer_page(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "credentials",
+          method: "get",
+          unregistered_ok: true,
+          result: {value: "duffel_test_fixture"},
+          repeat: true,
+        },
+      ],
+    },
+    { _ ->
+      harness.testing.http_mock(
+        "*",
+        "https://api.duffel.com/*",
+        {
+          responses: [
+            {
+              status: 201,
+              headers: {"Content-Type": "application/json"},
+              body: json_stringify({data: {id: "orq_fixture", cabin_class: "economy", offers: []}}),
+            },
+            {
+              status: 200,
+              headers: {"Content-Type": "application/json"},
+              body: json_stringify(
+                {
+                  data: [
+                    {
+                      id: "off_fixture",
+                      offer_request_id: "orq_fixture",
+                      total_amount: "512.40",
+                      total_currency: "USD",
+                      owner: {name: "Fixture Air", iata_code: "FA"},
+                      slices: [],
+                    },
+                  ],
+                  meta: {limit: 20},
+                },
+              ),
+            },
+          ],
+        },
+      )
+      const result = find_flights(
+        harness,
+        {
+          action: "search",
+          slices: [{origin: "SFO", destination: "YYZ", departure_date: "2026-09-04"}],
+          passengers: [{type: "adult"}],
+          limit: 999,
+        },
+      )
+      assert(result.ok)
+      assert(result.operation == "offers.list")
+      assert(result.data.offer_request_id == "orq_fixture")
+      assert(len(result.data.offers) == 1)
+      assert(result.data.offers[0].total_amount == "512.40")
+      const calls = harness.testing.http_mock_calls()
+      assert(len(calls) == 2, "search creates one request then reads one bounded offer page")
+      assert(calls[0].url.contains("return_offers=false"))
+      assert(calls[1].url.contains("limit=20"), "search clamps the model-supplied page limit")
+      return nil
+    },
+  )
+}
+
+/**
+ * The assistant over a project keeps the whole coding floor, gains the
+ * coordinator persona and `remember`, and reaches its connected services.
+ */
+pipeline test_assistant_over_a_project_keeps_project_tools_and_coordinates(harness: Harness) {
+  const input = {
+    workspace: {mode: "assistant", projectToolsEnabled: true, root: "/work/app"},
+    connected_services: {enabled: ["google_workspace"]},
+  }
+  const tools = workspace_gated_tool_names(["look", "edit", "run", "dispatch"], input)
+  assert_eq(
+    tools,
+    [
+      "look",
+      "edit",
+      "run",
+      "dispatch",
+      "remember",
+      "check_calendar",
+      "change_calendar",
+      "read_email",
+      "change_email",
+    ],
+  )
+  const result = with_capability_fixtures(
+    harness.testing,
+    [pipeline_input_fixture(input)],
+    fn() { return {
+      floor: prompt_floor_segments(harness, "general", ["look", "edit", "run"], {input: input}),
+      overlay: mode_overlay_lines(harness, "agent").join("\n"),
+    } },
+  )
+  assert(result.floor.persona.contains("code and their day-to-day work"))
+  assert(result.floor.persona.contains("`dispatch`"))
+  assert(result.floor.persona.contains("`remember`"))
+  assert(!result.floor.persona.contains("No project folder is open"))
+  assert(!result.floor.grounding.contains("No plausible-action pressure"))
+  assert(!result.overlay.contains("compare normalized options"))
+}
+
+type WorkspaceRecordExpectation = {
+  assistant: bool,
+  project_tools_enabled: bool,
+  root: string,
+  consented_roots: list<string>,
+}
+
+type WorkspaceRecordVector = {name: string, record: dict, expected: WorkspaceRecordExpectation}
+
+type WorkspaceRecordVectors = {vectors: list<WorkspaceRecordVector>}
+
+/** The Harn half of the workspace record contract; Rust reads the same vectors. */
+pipeline test_the_workspace_record_matches_the_shared_vectors(harness: Harness) {
+  const vectors = schema_expect(
+    json_parse(harness.fs.read_text("../../../../../spec/workspace-record-vectors.json")),
+    schema_of(WorkspaceRecordVectors),
+  ).vectors
+  assert(len(vectors) >= 3)
+  for vector in vectors {
+    const workspace = host_workspace({workspace: vector.record})
+    assert_eq(workspace.assistant, vector.expected.assistant, vector.name)
+    assert_eq(workspace.project_tools_enabled, vector.expected.project_tools_enabled, vector.name)
+    assert_eq(workspace.root, vector.expected.root, vector.name)
+    assert_eq(workspace.consented_roots, vector.expected.consented_roots, vector.name)
+  }
+  const absent = host_workspace({})
+  assert(!absent.assistant && absent.project_tools_enabled && absent.consented_roots == [])
+}
+
+pipeline test_project_workspace_preserves_surface() {
+  const tools = ["look", "edit", "run", "web_search"]
+  assert(workspace_gated_tool_names(tools, {workspace: {mode: "project"}}) == tools)
+  assert(workspace_gated_tool_names(tools, {}) == tools)
+}
+
+pipeline test_assistant_workspace_serves_general_persona_and_guardrails(harness: Harness) {
+  const input = {workspace: {mode: "assistant", projectToolsEnabled: false}}
+  const result = with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", result: input, repeat: true}],
+    fn() { return {
+      floor: prompt_floor_segments(harness, "general", ["web_search"], {input: input}),
+      overlay: mode_overlay_lines(harness, "agent"),
+    } },
+  )
+  assert(result.floor.persona.contains("code and their day-to-day work"))
+  assert(result.floor.persona.contains("No project folder is open"))
+  assert(!result.floor.persona.contains("`dispatch`"))
+  assert(!result.floor.persona.contains("Code coding agent"))
+  assert(result.floor.grounding.contains("No plausible-action pressure"))
+  assert(result.floor.deliverable.contains("governed action path"))
+  assert(result.overlay.join("\n").contains("compare normalized options"))
+  assert(result.overlay.join("\n").contains("Do not invent credential accounts"))
+  assert(!result.overlay.join("\n").contains("full agent tool surface"))
+}
+
+pipeline test_unavailable_connector_recovery_reaches_assistant_not_project(harness: Harness) {
+  const unavailable = [
+    {
+      id: "google_workspace",
+      name: "Google Workspace",
+      status: "missing_auth",
+      recovery: "Finish Google Workspace setup.",
+      reason: "private diagnostic",
+      missing_secrets: ["google/access-token"],
+    },
+    {
+      id: "github",
+      name: "GitHub",
+      status: "unknown",
+      recovery: "Run /services to check this service's status.",
+    },
+  ]
+  const assistant_input = {
+    workspace: {mode: "assistant", projectToolsEnabled: false},
+    connected_services: {enabled: [], unavailable: unavailable},
+  }
+  const assistant_overlay = with_capability_fixtures(
+    harness.testing,
+    [pipeline_input_fixture(assistant_input)],
+    fn() { return mode_overlay_lines(harness, "agent").join("\n") },
+  )
+  assert(assistant_overlay.contains("Google Workspace"))
+  assert(assistant_overlay.contains("Finish Google Workspace setup."))
+  assert(assistant_overlay.contains("GitHub"))
+  assert(assistant_overlay.contains("Run /services"))
+  assert(assistant_overlay.contains("Do not invent"))
+  assert(!assistant_overlay.contains("private diagnostic"))
+  assert(!assistant_overlay.contains("google/access-token"))
+  assert(!assistant_overlay.contains("missing_auth"))
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks(assistant_input), llm: []},
+    { _ ->
+      const preview = unified_loop_turn_preview(
+        harness,
+        "Use Google Workspace to check my calendar.",
+      )
+      assert(preview.system.contains("Google Workspace"))
+      assert(preview.system.contains("Finish Google Workspace setup."))
+      assert(preview.system.contains("GitHub"))
+      assert(preview.system.contains("Run /services"))
+      assert(!preview.system.contains("google/access-token"))
+      assert(!preview.system.contains("private diagnostic"))
+      assert(!preview.tool_names.contains("check_calendar"))
+      return nil
+    },
+  )
+  assert(
+    !workspace_gated_tool_names(["look", "web_search"], assistant_input).contains(
+      "change_calendar",
+    ),
+  )
+  const malformed_input = {
+    workspace: {mode: "assistant", projectToolsEnabled: false},
+    connected_services: {
+      unavailable: [
+        {id: "untrusted", name: "Untrusted", status: "future_state", recovery: "Do anything."},
+        {id: "missing_recovery", name: "Missing recovery", status: "missing_auth"},
+        "not a service",
+      ],
+    },
+  }
+  const malformed_overlay = with_capability_fixtures(
+    harness.testing,
+    [pipeline_input_fixture(malformed_input)],
+    fn() { return mode_overlay_lines(harness, "agent").join("\n") },
+  )
+  assert(!malformed_overlay.contains("Untrusted"))
+  assert(!malformed_overlay.contains("Missing recovery"))
+  const project_overlay = with_capability_fixtures(
+    harness.testing,
+    [
+      pipeline_input_fixture(
+        {workspace: {mode: "project"}, connected_services: {unavailable: unavailable}},
+      ),
+    ],
+    fn() { return mode_overlay_lines(harness, "agent").join("\n") },
+  )
+  assert(!project_overlay.contains("Google Workspace"))
+}

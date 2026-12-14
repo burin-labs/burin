@@ -1,0 +1,14 @@
+// lib/host/enrichment.harn
+//
+// Burin-owned wrapper surface for enrichment-specific capabilities.
+pub import { host_compute_content_hash } from "./project-facts"
+
+/** Generate skill files from project metadata. */
+pub fn host_generate_skills() -> int {
+  return host_call("project.generate_skills", {}) ?? 0
+}
+
+/** Generate template files from project metadata. */
+pub fn host_generate_templates() -> int {
+  return host_call("project.generate_templates", {}) ?? 0
+}

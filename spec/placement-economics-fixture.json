@@ -1,0 +1,102 @@
+{
+  "feed": {
+    "events": [
+      {
+        "id": "event-a-pass",
+        "category": "receipt",
+        "envelope": {
+          "receipt_id": "receipt-a-pass",
+          "status": "success",
+          "started_at": "2026-07-30T10:00:00Z",
+          "finished_at": "2026-07-30T10:00:10Z",
+          "placement": { "loop": "cloud", "verify": "cloud", "inference": "openai" },
+          "model_route": { "provider": "openai", "model": "gpt-5.6" },
+          "cost_summary": { "total_cost_usd": 0.12, "duration_ms": 10000 },
+          "verify": { "passed": true }
+        }
+      },
+      {
+        "id": "event-a-fail",
+        "category": "receipt",
+        "envelope": {
+          "receipt_id": "receipt-a-fail",
+          "status": "failed",
+          "started_at": "2026-07-30T11:00:00Z",
+          "finished_at": "2026-07-30T11:00:20Z",
+          "placement": { "loop": "cloud", "verify": "cloud", "inference": "openai" },
+          "model_route": { "route_label": "openai/gpt-5.6" },
+          "cost_summary": { "total_cost_usd": 0.18, "duration_ms": 20000 },
+          "verify": { "passed": false }
+        }
+      },
+      {
+        "id": "event-b-pass",
+        "category": "receipt",
+        "envelope": {
+          "receipt_id": "receipt-b-pass",
+          "status": "success",
+          "started_at": "2026-07-30T12:00:00Z",
+          "finished_at": "2026-07-30T12:00:08Z",
+          "placement": { "loop": "customer-node:acme", "verify": "cloud", "inference": "anthropic" },
+          "model_route": { "provider": "anthropic", "model": "claude-opus-4.1" },
+          "cost_summary": { "total_cost_usd": 0.05, "duration_ms": 8000 },
+          "verify": { "passed": true }
+        }
+      },
+      {
+        "id": "event-b-unknown",
+        "category": "receipt",
+        "envelope": {
+          "receipt_id": "receipt-b-unknown",
+          "status": "success",
+          "started_at": "2026-07-30T13:00:00Z",
+          "finished_at": "2026-07-30T13:00:12Z",
+          "placement": { "loop": "customer-node:acme", "verify": "cloud", "inference": "anthropic" },
+          "model_route": { "provider": "anthropic", "model": "claude-opus-4.1" },
+          "cost_summary": { "total_cost_usd": 0.07, "duration_ms": 12000 }
+        }
+      }
+    ]
+  },
+  "expected": {
+    "schema": "burin.placement_economics.v1",
+    "receipt_count": 4,
+    "placement_count": 2,
+    "verified_count": 3,
+    "unknown_count": 1,
+    "placements": [
+      {
+        "placement": "loop=cloud / verify=cloud / inference=openai",
+        "run_count": 2,
+        "verified_count": 2,
+        "passed_count": 1,
+        "failed_count": 1,
+        "unknown_count": 0,
+        "reliability": 0.5,
+        "total_cost_usd": 0.3,
+        "cost_per_solved_usd": 0.3,
+        "average_wall_ms": 15000,
+        "routes": ["openai/gpt-5.6"]
+      },
+      {
+        "placement": "loop=customer-node:acme / verify=cloud / inference=anthropic",
+        "run_count": 2,
+        "verified_count": 1,
+        "passed_count": 1,
+        "failed_count": 0,
+        "unknown_count": 1,
+        "reliability": 1,
+        "total_cost_usd": 0.12,
+        "cost_per_solved_usd": 0.12,
+        "average_wall_ms": 10000,
+        "routes": ["anthropic/claude-opus-4.1"]
+      }
+    ],
+    "runs": [
+      { "receipt_id": "receipt-b-unknown", "placement": "loop=customer-node:acme / verify=cloud / inference=anthropic", "status": "success", "outcome": "unknown", "cost_usd": 0.07, "wall_ms": 12000, "route": "anthropic/claude-opus-4.1", "started_at": "2026-07-30T13:00:00Z", "finished_at": "2026-07-30T13:00:12Z" },
+      { "receipt_id": "receipt-b-pass", "placement": "loop=customer-node:acme / verify=cloud / inference=anthropic", "status": "success", "outcome": "pass", "cost_usd": 0.05, "wall_ms": 8000, "route": "anthropic/claude-opus-4.1", "started_at": "2026-07-30T12:00:00Z", "finished_at": "2026-07-30T12:00:08Z" },
+      { "receipt_id": "receipt-a-fail", "placement": "loop=cloud / verify=cloud / inference=openai", "status": "failed", "outcome": "fail", "cost_usd": 0.18, "wall_ms": 20000, "route": "openai/gpt-5.6", "started_at": "2026-07-30T11:00:00Z", "finished_at": "2026-07-30T11:00:20Z" },
+      { "receipt_id": "receipt-a-pass", "placement": "loop=cloud / verify=cloud / inference=openai", "status": "success", "outcome": "pass", "cost_usd": 0.12, "wall_ms": 10000, "route": "openai/gpt-5.6", "started_at": "2026-07-30T10:00:00Z", "finished_at": "2026-07-30T10:00:10Z" }
+    ]
+  }
+}

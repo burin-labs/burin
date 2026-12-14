@@ -1,0 +1,733 @@
+import { disclosure_trailer } from "std/context/disclosure"
+/**
+ * lib/grounding/lang-authoring.harn
+ *
+ * Eager per-language authoring grounding for the LIVE agent loop, rendered from
+ * the SINGLE source of truth: the bundled `lib/skills/<id>-scripting/SKILL.md`
+ * body.
+ *
+ * ── Why this exists (the convergence lever) ──
+ *
+ * The registered, discoverable canonical grounding for a language lives in its
+ * `SKILL.md` (Zig 0.16 stdlib deltas, Swift Sendable/IOKit traps, Scala "do not
+ * add a JSON dependency", ...). But the cheap model reaches that BODY only by
+ * calling `load_skill`, which fw-gpt-oss-120b calls ~0 times across tens of
+ * thousands of tool calls — so only the ~1-line teaser card ever enters context
+ * and the substance never does. This module pushes the SKILL.md BODY into the
+ * bootstrap system prompt EAGERLY for the fingerprinted project language(s), with
+ * NO reliance on the model invoking `load_skill`.
+ *
+ * ── Single source of truth (DRY) ──
+ *
+ * The body comes straight from `bundled_skill_registry()` — the SAME registry the
+ * teaser cards and `load_skill` resolve against, whose entries carry the SKILL.md
+ * markdown body in their `prompt` field (see `lib/host/adapter.harn`). There is no
+ * second per-language corpus to drift: the redundant `partials/lang/<id>.harn.prompt`
+ * files for the skill-backed languages were deleted in favor of this path.
+ *
+ * ── Language-agnostic dispatch (no per-case logic) ──
+ *
+ * The detected language ids come from the per-turn `project_fingerprint`, are
+ * normalized through the language catalog to canonical ids, and mapped to their
+ * bundled skill id by the SAME `skill_name_for_tag` table the activation layer
+ * uses. Adding a language is adding a SKILL.md + a catalog/tag row — no branch
+ * here.
+ *
+ * ── Polyglot budget cap ──
+ *
+ * A polyglot repo must not balloon the prompt with every language's full body.
+ * We inject the PRIMARY language first, then additional detected languages in
+ * fingerprint order only while the cumulative rendered size stays under a token
+ * cap. Primary-language grounding is always preserved even if it alone exceeds the
+ * cap.
+ *
+ * ── Gate ──
+ *
+ * This module renders; it does not decide. `agent_context_profile` owns whether
+ * the block is served, through its typed `include_lang_authoring` field, which
+ * is computed from the languages the CURRENT TASK names. There is no separate
+ * feature flag: one decision, one owner.
+ */
+import { estimate_text_tokens } from "std/llm/budget"
+import { disclosure_skill_recovery } from "../context/disclosure"
+import { skill_name_for_tag } from "../context/skill-activation"
+import {
+  bundled_skill_body,
+  bundled_skill_registry,
+  unresolved_skill_placeholders,
+} from "../host/adapter"
+import { host_project_root } from "../host/workspace"
+import { catalog_source_extensions_with_dots } from "../lang/catalog"
+import { is_test_file_path } from "../lang/runtime"
+import { language_for_path, language_profile_for_id } from "../lang/runtime"
+import { lane_target_paths_from_options } from "../runtime/lane-targets"
+import { toolchain_version, version_targets_verdict } from "./toolchain-version"
+
+// Token budget for the whole eager-grounding block in a polyglot repo. The
+// primary language is always rendered (even if it alone exceeds this); additional
+// detected languages are appended only while the cumulative estimate stays under
+// the cap, so a many-language repo gets the dominant language's grounding without
+// ballooning the prompt with every secondary language's full body.
+const EAGER_GROUNDING_BUDGET_TOKENS: int = 2600
+
+fn bool_signal(value: any) -> bool {
+  if type_of(value) == "bool" {
+    return value ?? false
+  }
+  return false
+}
+
+fn signal_string(value: any) -> string {
+  return to_string(value ?? "").trim().lower()
+}
+
+fn signal_string_list(value: any) -> list {
+  if type_of(value) == "list" {
+    return (value ?? []).map({ raw -> to_string(raw ?? "").trim() }).filter({ item -> item != "" })
+      .to_list()
+  }
+  const scalar = to_string(value ?? "").trim()
+  if scalar {
+    return [scalar]
+  }
+  return []
+}
+
+fn append_unique_string(items: list, value: string) -> list {
+  const normalized = to_string(value ?? "").trim()
+  guard normalized else {
+    return items ?? []
+  }
+  if (items ?? []).contains(normalized) {
+    return items ?? []
+  }
+  return (items ?? []) + [normalized]
+}
+
+fn provider_test_strategy_paths(signals: dict) -> list {
+  let merged = lane_target_paths_from_options(signals ?? {})
+  for key in [
+    "paths",
+    "path_items",
+    "pathItems",
+    "known_paths",
+    "knownPaths",
+    "source_paths",
+    "sourcePaths",
+    "test_paths",
+    "testPaths",
+  ] {
+    const value = (signals ?? {})[key]
+    if type_of(value) == "list" {
+      for item in value ?? [] {
+        const path = to_string(item?.path ?? item ?? "").trim()
+        if path {
+          merged = append_unique_string(merged, path)
+        }
+      }
+    }
+  }
+  let out: list = []
+  for path in merged ?? [] {
+    out = append_unique_string(out, path)
+  }
+  return out
+}
+
+fn provider_test_strategy_effective_signals(task_text: string, signals: dict = {}) -> dict {
+  const task_paths = lane_target_paths_from_options({target_paths: task_text ?? ""})
+  if len(task_paths) == 0 {
+    return signals ?? {}
+  }
+  let merged = provider_test_strategy_paths(signals ?? {})
+  for path in task_paths {
+    merged = append_unique_string(merged, path)
+  }
+  return (signals ?? {}) + {target_paths: merged}
+}
+
+fn provider_test_strategy_has_test_authoring_signal(harness: Harness, signals: dict) -> bool {
+  const data = signals ?? {}
+  for key in [
+    "authors_tests",
+    "authorsTests",
+    "test_authoring",
+    "testAuthoring",
+    "requires_tests",
+    "requiresTests",
+    "test_output_requested",
+    "testOutputRequested",
+  ] {
+    if bool_signal(data[key]) {
+      return true
+    }
+  }
+  for key in ["output_role", "outputRole", "target_role", "targetRole"] {
+    if signal_string(data[key]) == "test" {
+      return true
+    }
+  }
+  const rubric = signal_string(data?.rubric_task_type ?? data?.rubricTaskType)
+  if rubric.contains("test") {
+    return true
+  }
+  for path in provider_test_strategy_paths(data) {
+    if is_test_file_path(harness, path) {
+      return true
+    }
+  }
+  return false
+}
+
+fn provider_surface_path(path: string) -> bool {
+  const normalized = (path ?? "").replace("\\", "/").trim()
+  guard normalized else {
+    return false
+  }
+  const lower = basename(normalized).lower()
+  for marker in [
+    "provider",
+    "adapter",
+    "client",
+    "connector",
+    "reader",
+    "writer",
+    "driver",
+    "transport",
+  ] {
+    if lower.contains(marker) {
+      return true
+    }
+  }
+  return false
+}
+
+fn provider_test_strategy_has_surface_signal(signals: dict) -> bool {
+  const data = signals ?? {}
+  for key in [
+    "provider_surface",
+    "providerSurface",
+    "system_api_surface",
+    "systemApiSurface",
+    "external_state_surface",
+    "externalStateSurface",
+    "runtime_surface",
+    "runtimeSurface",
+  ] {
+    if bool_signal(data[key]) {
+      return true
+    }
+  }
+  const tags = signal_string_list(
+    data?.surface_tags ?? data?.surfaceTags ?? data?.provider_surface_tags
+      ?? data?.providerSurfaceTags,
+  )
+  for tag in tags {
+    const normalized = tag.lower().replace("_", "-")
+    if [
+      "provider",
+      "system-api",
+      "external-api",
+      "external-state",
+      "hardware",
+      "os",
+      "clock",
+      "filesystem",
+      "network",
+      "process",
+      "runtime",
+    ]
+      .contains(normalized) {
+      return true
+    }
+  }
+  for path in provider_test_strategy_paths(data) {
+    if provider_surface_path(path) {
+      return true
+    }
+  }
+  return false
+}
+
+/** True when structural task facts indicate provider/system API code plus tests. */
+pub fn provider_test_strategy_task_matches(
+  harness: Harness,
+  task_text: string = "",
+  signals: dict = {},
+) -> bool {
+  const data = provider_test_strategy_effective_signals(task_text, signals)
+  return provider_test_strategy_has_test_authoring_signal(harness, data)
+    && provider_test_strategy_has_surface_signal(data)
+}
+
+/**
+ * High-salience test-strategy grounding for provider/system API tasks. Structural
+ * lane signals drive the gate so localized task prose and provider names route
+ * through the same live-bootstrap block.
+ */
+pub fn provider_test_strategy_grounding_section(
+  harness: Harness,
+  task_text: string,
+  signals: dict = {},
+) -> string {
+  if !provider_test_strategy_task_matches(harness, task_text, signals) {
+    return ""
+  }
+  return join(
+    [
+      "## Provider test strategy",
+      "This task asks for provider/system API code and tests.",
+      "- Put parsing/mapping of external state behind the smallest production-used seam: a pure mapper, injected reader, adapter method, or equivalent helper.",
+      harness.fs.render_prompt(
+        "prompts/lang-authoring/write-deterministic-tests-against-that-seam.harn.prompt",
+        {},
+      ),
+      "- A live call to the OS, hardware, clock, network, or provider is smoke coverage only; by itself it does not prove mapping, boundary, no-resource, or error behavior.",
+      harness.fs.render_prompt(
+        "prompts/lang-authoring/reuse-sibling-provider-test-patterns-and.harn.prompt",
+        {},
+      ),
+    ],
+    "\n",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// Language detection -> canonical dispatch id (pure table normalization).
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Normalize one fingerprint language name/extension to its canonical catalog id.
+ * Returns "" when the catalog does not know the language, so the caller drops it.
+ */
+fn dispatch_id_for(harness: Harness, candidate: string) -> string {
+  const profile = language_profile_for_id(harness, candidate)
+  return (profile?.id ?? "").trim().lower()
+}
+
+fn append_dispatch_id(harness: Harness, ids: list, candidate: string) -> list {
+  const id = dispatch_id_for(harness, candidate ?? "")
+  guard id else {
+    return ids ?? []
+  }
+  if (ids ?? []).contains(id) {
+    return ids ?? []
+  }
+  return (ids ?? []) + [id]
+}
+
+/**
+ * Add the catalog-known languages the project fingerprint reports present,
+ * de-duped through the same catalog normalization as every other grounding
+ * path. The fingerprint's single primary language is not read: in a polyglot
+ * tree it names a language the task may not touch.
+ */
+fn append_fingerprint_dispatch_ids(harness: Harness, ids: list, fingerprint: dict) -> list {
+  let out = ids ?? []
+  for language in fingerprint?.languages ?? [] {
+    out = append_dispatch_id(harness, out, language ?? "")
+  }
+  return out
+}
+
+/**
+ * Resolve catalog-known dispatch ids for grounding from the two evidence sources
+ * available before the loop starts:
+ *
+ *   1. bounded non-vendored source-file scan, dominant language first;
+ *   2. host fingerprint metadata, appended as secondary evidence.
+ *
+ * The scan wins when it has evidence because host fingerprints can rank
+ * manifest-only helper ecosystems ahead of the actual source language (Laravel
+ * + Vite was observed as `typescript, python, php` even with zero `.ts` files).
+ * Fingerprint metadata is still appended so real polyglot repos keep secondary
+ * language cards without making a manifest-only helper the primary grounding.
+ */
+pub fn ranked_dispatch_ids_for_grounding(
+  harness: Harness,
+  project_root: string,
+  fingerprint: dict = {},
+) -> list {
+  const root = (project_root ?? "").trim()
+  const resolved = root ? root : "."
+  let ids = dispatch_ids_from_fs_scan(harness, resolved)
+  ids = append_fingerprint_dispatch_ids(harness, ids, fingerprint ?? {})
+  return ids
+}
+
+/**
+ * The catalog-known dispatch ids present in `project_root`, most-present first.
+ * Degrades to `[]` on any scan/fingerprint error, so this never blocks the loop.
+ */
+pub fn detected_dispatch_ids(harness: Harness, project_root: string) -> list {
+  const root = (project_root ?? "").trim()
+  const resolved = root ? root : "."
+  const fingerprint = try {
+    harness.project.fingerprint(resolved)
+  } catch {
+    {}
+  }
+  return ranked_dispatch_ids_for_grounding(harness, resolved, fingerprint)
+}
+
+/** Conventional source dirs to scan, with hard entry/dir caps, for the fallback. */
+const FS_SCAN_DIRS: list<string> = ["", "src", "lib", "source", "app", "tests", "test"]
+
+const FS_SCAN_ENTRY_CAP: int = 240
+
+const FS_SCAN_DIR_CAP: int = 80
+
+const FS_SCAN_SKIP_DIRS: list<string> = [
+  ".burin",
+  ".git",
+  ".harn",
+  ".next",
+  ".swiftpm",
+  ".venv",
+  "build",
+  "coverage",
+  "dist",
+  "node_modules",
+  "target",
+  "vendor",
+]
+
+fn fs_scan_should_skip_dir(name: string) -> bool {
+  const normalized = (name ?? "").trim().lower()
+  return normalized == "" || FS_SCAN_SKIP_DIRS.contains(normalized)
+}
+
+fn fs_scan_is_code_file(path: string, code_extensions: list) -> bool {
+  const normalized = to_string(path ?? "").trim().lower()
+  guard normalized else {
+    return false
+  }
+  for ext in code_extensions ?? [] {
+    const suffix = to_string(ext ?? "").trim().lower()
+    if suffix && normalized.ends_with(suffix) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Infer dispatch ids from a bounded recursive filesystem scan of `root` plus a
+ * few conventional source dirs, dominant-language first. Daemon-independent
+ * (`harness.fs.list_dir`), bounded by entry/dir caps, skips dependency/build
+ * dirs, counts only catalog code extensions, and stays DRY (the language
+ * catalog's `language_for_path` + the same `append_dispatch_id` normalization).
+ * Returns [] when nothing source-like is found, so a truly empty/unknown project
+ * still degrades silently.
+ */
+pub fn dispatch_ids_from_fs_scan(harness: Harness, root: string) -> list {
+  const base = (root ?? "").trim()
+  guard base else {
+    return []
+  }
+  let counts: dict = {}
+  const code_extensions = catalog_source_extensions_with_dots(harness)
+  let scanned_entries = 0
+  let scanned_dirs = 0
+  let seen_dirs: dict = {}
+  let queue: list = [base]
+  for sub in FS_SCAN_DIRS {
+    if sub {
+      queue = queue + [path_join(base, sub)]
+    }
+  }
+  while len(queue) > 0 && scanned_entries < FS_SCAN_ENTRY_CAP && scanned_dirs < FS_SCAN_DIR_CAP {
+    const dir = to_string(queue[0] ?? "").trim()
+    queue = queue[1:]
+    guard dir else {
+      continue
+    }
+    const normalized_dir = path_normalize(dir)
+    if seen_dirs[normalized_dir] ?? false {
+      continue
+    }
+    seen_dirs = seen_dirs + {[normalized_dir]: true}
+    const names = try {
+      harness.fs.list_dir(dir) ?? []
+    } catch {
+      []
+    }
+    if len(names) == 0 {
+      continue
+    }
+    scanned_dirs = scanned_dirs + 1
+    for name in names {
+      if scanned_entries >= FS_SCAN_ENTRY_CAP {
+        break
+      }
+      const child_name = to_string(name ?? "").trim()
+      guard child_name else {
+        continue
+      }
+      scanned_entries = scanned_entries + 1
+      if fs_scan_is_code_file(child_name, code_extensions) {
+        const lang = (language_for_path(harness, child_name) ?? "").trim().lower()
+        if lang && lang != "unknown" && lang != "mixed" {
+          counts = counts + {[lang]: (to_int(counts[lang]) ?? 0) + 1}
+          continue
+        }
+      }
+      if !fs_scan_should_skip_dir(child_name) {
+        queue = queue + [path_join(dir, child_name)]
+      }
+    }
+  }
+  // Rank dominant-first so the grounding primary is the most-present language.
+  let pairs: list = []
+  for k in keys(counts) {
+    pairs = pairs + [{id: k, n: to_int(counts[k]) ?? 0}]
+  }
+  let ids: list = []
+  for p in pairs.sorted_by({ p -> 0 - p.n }) {
+    ids = append_dispatch_id(harness, ids, to_string(p?.id ?? ""))
+  }
+  return ids
+}
+
+// -------------------------------------------------------------------------------------------------
+// SKILL.md body lookup (the single source).
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * The canonical SKILL.md body for a dispatch id, read straight from the bundled
+ * skill registry (the SAME registry the teaser cards and `load_skill` resolve
+ * against). The id is mapped to its bundled skill name by `skill_name_for_tag`,
+ * the same table the activation layer uses, and the body is rendered through
+ * `bundled_skill_body` — the SAME substitution `load_skill` applies, so the
+ * eagerly delivered body and a model-promoted one are byte-identical instead of
+ * this path serving a raw `${HARN_SESSION_ID}` (bc#6640).
+ * Returns "" for ids with no bundled skill, so polyglot/unknown languages drop
+ * silently.
+ */
+fn skill_body_for_dispatch_id(
+  harness: Harness,
+  dispatch_id: string,
+  session_id: string = "",
+) -> string {
+  const id = (dispatch_id ?? "").trim().lower()
+  guard id else {
+    return ""
+  }
+  const skill_name = skill_name_for_tag(id)
+  guard skill_name else {
+    return ""
+  }
+  return bundled_skill_body(harness, skill_name, session_id)
+}
+
+/**
+ * The optional `targets` version constraint declared in the card's frontmatter
+ * (e.g. `zig >=0.16`), or "" when the card is version-agnostic. Read from the
+ * SAME bundled registry entry as the body, so the constraint and the body never
+ * drift.
+ */
+fn targets_for_dispatch_id(harness: Harness, dispatch_id: string) -> string {
+  const id = (dispatch_id ?? "").trim().lower()
+  guard id else {
+    return ""
+  }
+  const skill_name = skill_name_for_tag(id)
+  guard skill_name else {
+    return ""
+  }
+  const entry = skill_find(bundled_skill_registry(harness), skill_name)
+  guard entry else {
+    return ""
+  }
+  return to_string(entry?.targets ?? "").trim()
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// Version-aware grounding (#2965): caveat a version-pinned card whose targets do
+// not match the repo's detected toolchain version. Default-preserving — a card
+// with no `targets`, or a repo whose version is unknown / matches, is injected
+// byte-identically to today.
+
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Render a human-readable target label for the caveat (e.g. `Zig >=0.16`). Uses
+ * the catalog display name when available, falling back to the raw dispatch id.
+ */
+fn version_target_label(harness: Harness, dispatch_id: string, targets: string) -> string {
+  const profile = language_profile_for_id(harness, dispatch_id ?? "")
+  const name = to_string(profile?.display_name ?? profile?.name ?? "").trim()
+  const lang = name ? name : to_string(dispatch_id ?? "").trim()
+  // The frontmatter `targets` value already carries the constraint (e.g.
+  // `zig >=0.16`); strip a leading language token to avoid `Zig zig >=0.16`.
+  const constraint = to_string(targets ?? "").trim()
+  const parts = constraint.split(" ")
+  const tail = if len(parts) >= 2 && !to_string(parts[0] ?? "").starts_with(">") {
+    join(parts[1:], " ").trim()
+  } else {
+    constraint
+  }
+  return "${lang} ${tail}".trim()
+}
+
+/**
+ * Prepend a provenance staleness caveat to `body` when the card's `targets`
+ * constraint is MISMATCHED against the repo's detected toolchain version. On
+ * match / unknown version / no targets, returns `body` UNCHANGED (the
+ * no-regression invariant). Mirrors the advisory tone of
+ * `lib/tools/edit-dispatch.harn` (the compiler / repo is authoritative).
+ */
+fn apply_version_caveat(
+  harness: Harness,
+  dispatch_id: string,
+  body: string,
+  project_root: string,
+) -> string {
+  const targets = targets_for_dispatch_id(harness, dispatch_id)
+  guard targets else {
+    return body
+  }
+  const detected = toolchain_version(harness, dispatch_id, project_root ?? "")
+  const verdict = version_targets_verdict(targets, detected)
+  if verdict != "mismatch" {
+    return body
+  }
+  const target_label = version_target_label(harness, dispatch_id, targets)
+  const caveat = harness.fs.render_prompt(
+    "prompts/lang-authoring/this-cards-version-specific-api-notes.harn.prompt",
+    {target_label: target_label, detected: detected},
+  )
+  return "${caveat}\n\n${body}"
+}
+
+// -------------------------------------------------------------------------------------------------
+// The gated section.
+// -------------------------------------------------------------------------------------------------
+
+const SECTION_HEADER: string = "## Language authoring guidance (read-only)"
+
+/**
+ * Render the eager-grounding bodies for `dispatch_ids`, primary first, capped by
+ * `EAGER_GROUNDING_BUDGET_TOKENS`. The primary (first) language is always
+ * rendered; each additional language is appended only while the cumulative token
+ * estimate stays under the cap. Returns "" when no id resolves to a bundled body.
+ */
+fn render_skill_bodies(
+  harness: Harness,
+  dispatch_ids: list,
+  project_root: string = "",
+  session_id: string = "",
+) -> string {
+  guard len(dispatch_ids ?? []) > 0 else {
+    return ""
+  }
+  const root = (project_root ?? "").trim()
+  const resolved_root = root ? root : host_project_root(harness)
+  let bodies: list = []
+  let seen_skills: list = []
+  let omitted_skills: list = []
+  let used_tokens: int = 0
+  for dispatch_id in dispatch_ids ?? [] {
+    const id = to_string(dispatch_id ?? "").trim().lower()
+    // Two distinct dispatch ids can resolve to the SAME bundled skill (e.g.
+    // `typescript` and `javascript` both map to `typescript-scripting`). Dedup on
+    // the RESOLVED skill name — the id-keyed dedup upstream lets both ids through,
+    // so without this a TS+JS polyglot repo injects the identical SKILL.md body
+    // twice into the bootstrap prompt.
+    const skill_name = skill_name_for_tag(id)
+    if skill_name == "" || seen_skills.contains(skill_name) {
+      continue
+    }
+    const raw_body = skill_body_for_dispatch_id(harness, id, session_id)
+    guard raw_body else {
+      continue
+    }
+    // Substitution upstream is fail-open, so a lane that assembles this section
+    // without a session id serves `${HARN_SESSION_ID}` to the model and reports
+    // success. Name the residue here or the gap is invisible (bc#6640).
+    const unresolved = unresolved_skill_placeholders(raw_body)
+    if len(unresolved) > 0 {
+      harness.obs.log_warn(
+        "LANG_AUTHORING: skill '${skill_name}' body served with unresolved placeholders ${join(
+          unresolved,
+          ", ",
+        )}; the assembling lane supplied no value for them",
+      )
+    }
+    // Version-aware grounding: a version-pinned card whose `targets` mismatches
+    // the repo's detected toolchain version gets an advisory caveat prepended;
+    // match / unknown / no-targets is byte-identical to today (#2965).
+    const body = apply_version_caveat(harness, id, raw_body, resolved_root)
+    seen_skills = seen_skills + [skill_name]
+    const body_tokens = estimate_text_tokens(body)
+    // The PRIMARY body is still budget-exempt. Bounding it (cut C3) is NOT
+    // shipped here: at any ceiling that binds on zig-scripting (24,425 bytes,
+    // ~6,100 tokens) the cut removes the nested-`fn` and shadowing warnings
+    // that `test_lang_authoring_grounding.harn` pins as load-bearing, and the
+    // only recovery for a bundled card is `load_skill` — which this module
+    // exists precisely because the cheap models do not call. Bounding it needs
+    // section reordering so the pinned guidance survives, gated on the zig-feat
+    // cell rather than shipped blind.
+    if len(bodies) == 0 || used_tokens + body_tokens <= EAGER_GROUNDING_BUDGET_TOKENS {
+      bodies = bodies + [body]
+      used_tokens = used_tokens + body_tokens
+    } else {
+      omitted_skills = omitted_skills + [skill_name]
+    }
+  }
+  guard len(bodies) > 0 else {
+    return ""
+  }
+  let section = join([SECTION_HEADER, "", join(bodies, "\n\n")], "\n")
+  if len(omitted_skills) > 0 {
+    // A dropped secondary language used to leave NO signal at all — the model
+    // was never told the card existed, let alone how to fetch it.
+    section = "${section}\n\n${disclosure_trailer(
+      len(bodies),
+      len(bodies) + len(omitted_skills),
+      "language cards",
+      disclosure_skill_recovery(omitted_skills),
+    )}"
+  }
+  return section
+}
+
+/**
+ * The section: "" unless the project fingerprint resolves to at least one
+ * bundled-skill language. Whether this is called at all is the profile's
+ * decision, not this module's.
+ *
+ * Renders the detected languages' SKILL.md bodies (primary first, polyglot
+ * budget-capped) — the canonical grounding for the language the cheap model is
+ * actually authoring in, delivered WITHOUT any `load_skill` call. Wrapped in a
+ * tagged block so the model can locate it precisely.
+ */
+pub fn lang_authoring_grounding_section(
+  harness: Harness,
+  project_root: string,
+  session_id: string = "",
+) -> string {
+  const ids = detected_dispatch_ids(harness, project_root)
+  guard len(ids) > 0 else {
+    return ""
+  }
+  return render_skill_bodies(harness, ids, project_root, session_id)
+}
+
+/**
+ * Explicit-language twin of `lang_authoring_grounding_section` for tests: drives
+ * the render against a caller-supplied language id WITHOUT depending on the live
+ * fingerprint. Still honors the flag gate.
+ */
+pub fn lang_authoring_grounding_section_for(
+  harness: Harness,
+  language: string,
+  session_id: string = "",
+) -> string {
+  const id = dispatch_id_for(harness, language ?? "")
+  guard id else {
+    return ""
+  }
+  return render_skill_bodies(harness, [id], "", session_id)
+}

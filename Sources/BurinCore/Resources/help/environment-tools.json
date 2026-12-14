@@ -1,0 +1,262 @@
+[
+  {
+    "id": "homebrew",
+    "name": "Homebrew",
+    "shortDescription": "The missing package manager for macOS",
+    "longDescription": "Homebrew is the most popular package manager for macOS, used to install command-line tools, libraries, and applications. It manages dependencies automatically and installs packages to /opt/homebrew (Apple Silicon) or /usr/local (Intel).",
+    "whenToUse": "Use Homebrew to install most development tools, languages, and utilities on macOS. It is the recommended way to install tools like Node.js, Python, Go, and many others.",
+    "installInstructions": "Run: /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"",
+    "officialDocsURL": "https://docs.brew.sh",
+    "relatedTools": ["node", "python", "go", "cmake"]
+  },
+  {
+    "id": "node",
+    "name": "Node.js",
+    "shortDescription": "JavaScript runtime built on V8",
+    "longDescription": "Node.js is a JavaScript runtime that executes JS code outside a web browser. It is essential for running TypeScript/JavaScript backend services, build tools, and package managers like npm and yarn.",
+    "whenToUse": "Required for any JavaScript or TypeScript project. Needed for running npm packages, build tools like Vite or webpack, and backend services built with frameworks like Express or Hono.",
+    "installInstructions": "Install via Homebrew: brew install node. For version management, use nvm instead: brew install nvm, then nvm install --lts.",
+    "officialDocsURL": "https://nodejs.org/en/docs",
+    "relatedTools": ["nvm", "homebrew"]
+  },
+  {
+    "id": "python",
+    "name": "Python",
+    "shortDescription": "General-purpose programming language",
+    "longDescription": "Python is a versatile programming language widely used for scripting, data science, machine learning, web development, and automation. macOS ships with a system Python, but a user-managed installation is recommended for development.",
+    "whenToUse": "Required for Python projects, data science workflows, many CLI tools, and build scripts. Also needed as a dependency for some Node.js native modules.",
+    "installInstructions": "Install via Homebrew: brew install python@3.12. For version management, use pyenv instead: brew install pyenv, then pyenv install 3.12.",
+    "officialDocsURL": "https://docs.python.org/3/",
+    "relatedTools": ["pyenv", "homebrew"]
+  },
+  {
+    "id": "ruby",
+    "name": "Ruby",
+    "shortDescription": "Dynamic programming language",
+    "longDescription": "Ruby is a dynamic, object-oriented language known for developer happiness. It powers the Rails web framework and is used by CocoaPods for iOS/macOS dependency management. macOS includes a system Ruby, but a user-managed version is recommended.",
+    "whenToUse": "Needed for Ruby on Rails projects, CocoaPods (iOS/macOS dependency management), Jekyll static sites, and Fastlane for mobile CI/CD.",
+    "installInstructions": "Install via Homebrew: brew install ruby. For version management, use rbenv: brew install rbenv, then rbenv install 3.3.0.",
+    "officialDocsURL": "https://www.ruby-lang.org/en/documentation/",
+    "relatedTools": ["rbenv", "homebrew"]
+  },
+  {
+    "id": "go",
+    "name": "Go",
+    "shortDescription": "Statically typed, compiled language by Google",
+    "longDescription": "Go (Golang) is a statically typed, compiled language designed for simplicity, concurrency, and performance. It compiles to a single binary with no external dependencies, making it ideal for CLI tools, servers, and cloud infrastructure.",
+    "whenToUse": "Required for Go projects and many cloud-native tools. Needed when building or contributing to tools like Docker, Kubernetes, Terraform, and other infrastructure software.",
+    "installInstructions": "Install via Homebrew: brew install go. Binaries install to $(go env GOPATH)/bin, which defaults to ~/go/bin.",
+    "officialDocsURL": "https://go.dev/doc/",
+    "relatedTools": ["homebrew", "docker", "kubectl"]
+  },
+  {
+    "id": "rust",
+    "name": "Rust",
+    "shortDescription": "Systems programming language focused on safety",
+    "longDescription": "Rust is a systems programming language that guarantees memory safety without a garbage collector. It offers zero-cost abstractions, move semantics, and fearless concurrency. Rust is installed and managed via rustup.",
+    "whenToUse": "Required for Rust projects and native extensions. Many modern CLI tools (ripgrep, fd, bat) are written in Rust. Also used for WebAssembly compilation and performance-critical native modules.",
+    "installInstructions": "Install via rustup (recommended): curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh. Alternatively: brew install rustup-init && rustup-init.",
+    "officialDocsURL": "https://doc.rust-lang.org/book/",
+    "relatedTools": ["rustup", "homebrew", "cmake"]
+  },
+  {
+    "id": "java",
+    "name": "Java JDK",
+    "shortDescription": "Java Development Kit for JVM applications",
+    "longDescription": "The Java Development Kit provides the compiler, runtime, and tools needed to build and run Java applications. It powers the JVM ecosystem including Kotlin, Scala, and Groovy. Multiple distributions are available (OpenJDK, Temurin, GraalVM).",
+    "whenToUse": "Required for Java, Kotlin, or Scala projects. Also needed for Android development (Android Studio), Gradle/Maven build tools, and many enterprise applications.",
+    "installInstructions": "Install via Homebrew: brew install openjdk. For version management, use SDKMAN: curl -s https://get.sdkman.io | bash, then sdk install java.",
+    "officialDocsURL": "https://docs.oracle.com/en/java/",
+    "relatedTools": ["sdkman", "homebrew"]
+  },
+  {
+    "id": "swift",
+    "name": "Swift",
+    "shortDescription": "Apple's programming language for all platforms",
+    "longDescription": "Swift is Apple's modern programming language for iOS, macOS, watchOS, tvOS, and server-side development. It is included with Xcode and the Xcode Command Line Tools, providing the compiler, standard library, and Swift Package Manager.",
+    "whenToUse": "Required for building native Apple platform applications and Swift packages. Needed for this project's frontend and core modules. Also used for server-side Swift with frameworks like Vapor.",
+    "installInstructions": "Install Xcode from the Mac App Store, or install just the CLI tools: xcode-select --install. Swift is included automatically.",
+    "officialDocsURL": "https://www.swift.org/documentation/",
+    "relatedTools": ["xcode-cli", "homebrew"]
+  },
+  {
+    "id": "dart",
+    "name": "Dart",
+    "shortDescription": "Language for Flutter and multi-platform apps",
+    "longDescription": "Dart is a client-optimized language developed by Google, primarily used with the Flutter framework for building cross-platform mobile, web, and desktop applications from a single codebase. The Dart SDK includes the compiler, analyzer, and package manager (pub).",
+    "whenToUse": "Required for Flutter projects and Dart backend services. Use when building cross-platform mobile apps or web applications with Flutter.",
+    "installInstructions": "Install via Homebrew: brew install dart (Dart only) or brew install --cask flutter (includes Dart). For Flutter, also run flutter doctor to verify setup.",
+    "officialDocsURL": "https://dart.dev/guides",
+    "relatedTools": ["homebrew"]
+  },
+  {
+    "id": "php",
+    "name": "PHP",
+    "shortDescription": "Server-side scripting language for the web",
+    "longDescription": "PHP is a widely-used server-side scripting language especially suited for web development. It powers WordPress, Laravel, Symfony, and many other web frameworks. macOS no longer ships with PHP by default as of Monterey.",
+    "whenToUse": "Required for PHP web applications, WordPress development, Laravel/Symfony projects, and Composer package management.",
+    "installInstructions": "Install via Homebrew: brew install php. For a specific version: brew install php@8.3. Install Composer: brew install composer.",
+    "officialDocsURL": "https://www.php.net/docs.php",
+    "relatedTools": ["homebrew"]
+  },
+  {
+    "id": "dotnet",
+    "name": ".NET SDK",
+    "shortDescription": "Microsoft's cross-platform development framework",
+    "longDescription": ".NET is a free, cross-platform, open-source developer platform for building many kinds of applications. The SDK includes the runtime, libraries, and CLI tools for C#, F#, and Visual Basic development.",
+    "whenToUse": "Required for C#, F#, or Visual Basic projects. Needed for ASP.NET web applications, .NET MAUI cross-platform apps, and Azure Functions.",
+    "installInstructions": "Install via Homebrew: brew install --cask dotnet-sdk. Alternatively, download the installer from https://dotnet.microsoft.com/download.",
+    "officialDocsURL": "https://learn.microsoft.com/en-us/dotnet/",
+    "relatedTools": ["homebrew"]
+  },
+  {
+    "id": "nvm",
+    "name": "nvm",
+    "shortDescription": "Node.js version manager",
+    "longDescription": "nvm (Node Version Manager) allows you to install and switch between multiple versions of Node.js on the same machine. It manages per-project Node versions via .nvmrc files, ensuring consistent environments across teams.",
+    "whenToUse": "Use nvm when you work on multiple projects that require different Node.js versions, or when a project specifies a Node version in .nvmrc or .node-version.",
+    "installInstructions": "Install via Homebrew: brew install nvm. Add to shell profile: export NVM_DIR=\"$HOME/.nvm\" && source $(brew --prefix nvm)/nvm.sh. Then: nvm install --lts.",
+    "officialDocsURL": "https://github.com/nvm-sh/nvm#readme",
+    "relatedTools": ["node", "homebrew"]
+  },
+  {
+    "id": "pyenv",
+    "name": "pyenv",
+    "shortDescription": "Python version manager",
+    "longDescription": "pyenv lets you install and manage multiple Python versions on macOS. It intercepts Python commands using shims, directing them to the correct version based on per-directory .python-version files or global settings.",
+    "whenToUse": "Use pyenv when you need multiple Python versions for different projects, or to avoid modifying the system Python. Especially useful for data science and ML projects with specific version requirements.",
+    "installInstructions": "Install via Homebrew: brew install pyenv. Add to shell profile: eval \"$(pyenv init -)\". Then install a version: pyenv install 3.12.",
+    "officialDocsURL": "https://github.com/pyenv/pyenv#readme",
+    "relatedTools": ["python", "homebrew"]
+  },
+  {
+    "id": "rbenv",
+    "name": "rbenv",
+    "shortDescription": "Ruby version manager",
+    "longDescription": "rbenv is a lightweight Ruby version manager that uses shims to intercept Ruby commands and direct them to the appropriate version. It supports per-project Ruby versions via .ruby-version files.",
+    "whenToUse": "Use rbenv when you work on multiple Ruby projects with different version requirements, or to avoid using the macOS system Ruby for development.",
+    "installInstructions": "Install via Homebrew: brew install rbenv. Add to shell profile: eval \"$(rbenv init -)\". Then: rbenv install 3.3.0 && rbenv global 3.3.0.",
+    "officialDocsURL": "https://github.com/rbenv/rbenv#readme",
+    "relatedTools": ["ruby", "homebrew"]
+  },
+  {
+    "id": "sdkman",
+    "name": "SDKMAN!",
+    "shortDescription": "JVM ecosystem version manager",
+    "longDescription": "SDKMAN! is a tool for managing parallel versions of multiple JVM-based SDKs including Java, Kotlin, Scala, Gradle, and Maven. It provides a convenient CLI to install, switch, and manage SDK versions.",
+    "whenToUse": "Use SDKMAN when you need to manage multiple Java/JDK versions, or need to install JVM ecosystem tools like Gradle, Maven, Kotlin, or Scala.",
+    "installInstructions": "Install via curl: curl -s https://get.sdkman.io | bash. Then open a new terminal and run: sdk install java (installs latest LTS).",
+    "officialDocsURL": "https://sdkman.io/usage",
+    "relatedTools": ["java", "homebrew"]
+  },
+  {
+    "id": "rustup",
+    "name": "rustup",
+    "shortDescription": "Rust toolchain installer and manager",
+    "longDescription": "rustup is the official installer and version manager for the Rust programming language. It manages Rust toolchains (stable, beta, nightly), compilation targets, and associated tools like rustfmt and clippy.",
+    "whenToUse": "Use rustup to install Rust, update toolchains, switch between stable/nightly, add cross-compilation targets, and install components like rust-analyzer for IDE support.",
+    "installInstructions": "Install via the official script: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh. Or via Homebrew: brew install rustup-init && rustup-init.",
+    "officialDocsURL": "https://rust-lang.github.io/rustup/",
+    "relatedTools": ["rust", "homebrew"]
+  },
+  {
+    "id": "xcode-cli",
+    "name": "Xcode Command Line Tools",
+    "shortDescription": "Essential Apple developer tools for the terminal",
+    "longDescription": "Xcode Command Line Tools provide essential development utilities including the Apple Clang compiler, linker, Make, Git, and other UNIX tools. They are required for compiling native code on macOS and are a prerequisite for Homebrew.",
+    "whenToUse": "Required as a foundation for almost all development on macOS. Needed before installing Homebrew, compiling native extensions, and building Swift or Objective-C code from the command line.",
+    "installInstructions": "Run: xcode-select --install. For the full Xcode IDE, install from the Mac App Store. Verify with: xcode-select -p.",
+    "officialDocsURL": "https://developer.apple.com/xcode/resources/",
+    "relatedTools": ["swift", "make", "git", "homebrew"]
+  },
+  {
+    "id": "cmake",
+    "name": "CMake",
+    "shortDescription": "Cross-platform build system generator",
+    "longDescription": "CMake is an open-source, cross-platform build system generator. It controls the software compilation process using platform-independent configuration files, generating native build scripts for Make, Ninja, Xcode, and other build tools.",
+    "whenToUse": "Required when building C/C++ projects that use CMake for their build system. Often needed for compiling native dependencies, scientific libraries, and game engines.",
+    "installInstructions": "Install via Homebrew: brew install cmake. Verify with: cmake --version.",
+    "officialDocsURL": "https://cmake.org/documentation/",
+    "relatedTools": ["make", "homebrew", "xcode-cli"]
+  },
+  {
+    "id": "make",
+    "name": "GNU Make",
+    "shortDescription": "Classic build automation tool",
+    "longDescription": "Make is a build automation tool that reads Makefiles to determine how to compile and link programs. It is one of the oldest and most widely used build tools, included with Xcode Command Line Tools on macOS.",
+    "whenToUse": "Used when a project includes a Makefile. Common in C/C++ projects, system utilities, and many open-source projects that use Make as their build system.",
+    "installInstructions": "Included with Xcode Command Line Tools: xcode-select --install. For GNU Make (newer version): brew install make (available as gmake).",
+    "officialDocsURL": "https://www.gnu.org/software/make/manual/",
+    "relatedTools": ["cmake", "xcode-cli", "homebrew"]
+  },
+  {
+    "id": "docker",
+    "name": "Docker Desktop",
+    "shortDescription": "Container platform for building and running apps",
+    "longDescription": "Docker Desktop provides a local container runtime for macOS, enabling you to build, run, and manage containerized applications. It includes Docker Engine, Docker CLI, Docker Compose, and a graphical dashboard for container management.",
+    "whenToUse": "Use Docker when you need to run databases (PostgreSQL, Redis), develop with containerized services, ensure consistent dev/prod environments, or work with microservices architectures.",
+    "installInstructions": "Install via Homebrew: brew install --cask docker. Launch Docker Desktop from Applications. Alternatively, download from https://www.docker.com/products/docker-desktop.",
+    "officialDocsURL": "https://docs.docker.com/desktop/install/mac-install/",
+    "relatedTools": ["podman", "kubectl", "homebrew"]
+  },
+  {
+    "id": "podman",
+    "name": "Podman",
+    "shortDescription": "Daemonless container engine (Docker alternative)",
+    "longDescription": "Podman is a daemonless, rootless container engine that is compatible with Docker CLI commands. It runs containers without requiring a background daemon process, offering improved security and resource usage compared to Docker Desktop.",
+    "whenToUse": "Use Podman as an alternative to Docker Desktop, especially when you want daemonless container management, rootless containers for improved security, or want to avoid Docker Desktop licensing requirements.",
+    "installInstructions": "Install via Homebrew: brew install podman. Initialize the machine: podman machine init && podman machine start.",
+    "officialDocsURL": "https://podman.io/docs",
+    "relatedTools": ["docker", "kubectl", "homebrew"]
+  },
+  {
+    "id": "kubectl",
+    "name": "kubectl",
+    "shortDescription": "Kubernetes command-line tool",
+    "longDescription": "kubectl is the official command-line tool for interacting with Kubernetes clusters. It allows you to deploy applications, inspect and manage cluster resources, and view logs across your Kubernetes infrastructure.",
+    "whenToUse": "Required when working with Kubernetes clusters for deploying, debugging, and managing containerized applications. Needed for production operations, staging environments, and local Kubernetes development with minikube.",
+    "installInstructions": "Install via Homebrew: brew install kubectl. Configure with: kubectl config use-context <context-name>. Verify with: kubectl version --client.",
+    "officialDocsURL": "https://kubernetes.io/docs/reference/kubectl/",
+    "relatedTools": ["helm", "minikube", "docker", "homebrew"]
+  },
+  {
+    "id": "helm",
+    "name": "Helm",
+    "shortDescription": "Kubernetes package manager",
+    "longDescription": "Helm is the package manager for Kubernetes, using charts to define, install, and upgrade complex Kubernetes applications. It templates Kubernetes manifests, manages releases, and handles rollbacks.",
+    "whenToUse": "Use Helm when deploying applications to Kubernetes that have pre-built Helm charts, or when you need to template and manage complex multi-resource Kubernetes deployments.",
+    "installInstructions": "Install via Homebrew: brew install helm. Add a chart repo: helm repo add stable https://charts.helm.sh/stable.",
+    "officialDocsURL": "https://helm.sh/docs/",
+    "relatedTools": ["kubectl", "minikube", "homebrew"]
+  },
+  {
+    "id": "minikube",
+    "name": "minikube",
+    "shortDescription": "Local Kubernetes cluster for development",
+    "longDescription": "minikube runs a single-node Kubernetes cluster on your local machine for development and testing. It supports multiple container runtimes (Docker, containerd, CRI-O) and provides add-ons for common services like dashboards and ingress controllers.",
+    "whenToUse": "Use minikube to test Kubernetes deployments locally before pushing to staging or production clusters. Ideal for learning Kubernetes and developing cloud-native applications without a remote cluster.",
+    "installInstructions": "Install via Homebrew: brew install minikube. Start a cluster: minikube start. Access dashboard: minikube dashboard.",
+    "officialDocsURL": "https://minikube.sigs.k8s.io/docs/",
+    "relatedTools": ["kubectl", "helm", "docker", "homebrew"]
+  },
+  {
+    "id": "terraform",
+    "name": "Terraform",
+    "shortDescription": "Infrastructure as Code provisioning tool",
+    "longDescription": "Terraform by HashiCorp is an Infrastructure as Code tool that lets you define cloud and on-premises resources in declarative configuration files. It manages the full lifecycle of infrastructure, including provisioning, updating, and destroying resources across multiple cloud providers.",
+    "whenToUse": "Use Terraform when you need to provision and manage cloud infrastructure (AWS, GCP, Azure), set up CI/CD pipelines, or automate any infrastructure that has a Terraform provider.",
+    "installInstructions": "Install via Homebrew: brew install terraform. Or via HashiCorp tap: brew tap hashicorp/tap && brew install hashicorp/tap/terraform.",
+    "officialDocsURL": "https://developer.hashicorp.com/terraform/docs",
+    "relatedTools": ["kubectl", "docker", "homebrew"]
+  },
+  {
+    "id": "git",
+    "name": "Git",
+    "shortDescription": "Distributed version control system",
+    "longDescription": "Git is the industry-standard distributed version control system for tracking changes in source code. It supports branching, merging, and collaboration workflows. macOS includes Git via Xcode Command Line Tools, but Homebrew provides a newer version.",
+    "whenToUse": "Required for virtually all software development. Used to track code changes, collaborate with teams, manage branches, and interact with platforms like GitHub, GitLab, and Bitbucket.",
+    "installInstructions": "Included with Xcode Command Line Tools: xcode-select --install. For the latest version: brew install git. Configure with: git config --global user.name and git config --global user.email.",
+    "officialDocsURL": "https://git-scm.com/doc",
+    "relatedTools": ["xcode-cli", "homebrew"]
+  }
+]

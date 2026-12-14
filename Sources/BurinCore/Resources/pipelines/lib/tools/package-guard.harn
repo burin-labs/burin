@@ -1,0 +1,177 @@
+// lib/tools/package-guard.harn
+//
+// Proactive package-declaration grounding for `edit({ action: "create" })`
+// and `scaffold`. In the degraded eval host the workspace outline service
+// reports zero files, so a model creating a NEW file in an existing package
+// directory has no package grounding and hallucinates the declaration
+// (observed live: qwen3.6 wrote `package cli` into `cmd/oxctl/status.go`
+// while every sibling declares `package main`, and `go test ./...` failed
+// with "setup failed" only at grading time). We catch the mismatch BEFORE
+// the write so the agent gets steering that names the expected declaration.
+//
+// Scope:
+//   * Language-keyed seam with ONLY Go populated. Go qualifies because the
+//     rule "all .go siblings in one directory share one package clause" is
+//     sound and the clause is a single cheap column-0 regex. Java does NOT
+//     qualify (the package path encodes the source root, which siblings
+//     only imply); Python/JS/TS/Swift have no per-directory declaration.
+//   * Go external test packages are legal: a `*_test.go` file may declare
+//     `<pkg>_test` alongside `<pkg>` siblings, and sibling `*_test.go`
+//     files declaring `<pkg>_test` normalize back to `<pkg>` when deriving
+//     the directory's expected package.
+//   * If siblings disagree among themselves the directory is already
+//     inconsistent, so there is no trustworthy expectation to enforce and
+//     the guard stays silent. No siblings, or no declaration in the
+//     proposed content, also means silent (the post-edit diagnostics rung
+//     owns "missing package clause" feedback).
+//
+// Contract:
+//   `find_sibling_package_mismatch(path, content)` returns
+//   `{directory, expected_decl, actual_decl}` on mismatch, `{}` when safe.
+//   `format_package_mismatch_rejection(mismatch)` wraps it into the
+//   rejection sentence consumed by `edit_rejected_envelope`.
+//   `expected_sibling_package_name(path)` exposes the sibling-derived
+//   package so scaffold can ground its `{package}` replacement instead of
+//   guessing from the directory name.
+import { host_find_siblings } from "../host/explore"
+import { host_read_text } from "../host/workspace"
+import { path_extension } from "./path-utils"
+
+/** First Go package clause name in `text` ("" when absent). */
+fn go_package_name(text: string) -> string {
+  for line in (text ?? "").split("\n") {
+    const caps = regex_captures(r"^package\s+([A-Za-z_]\w*)", line)
+    if len(caps) > 0 {
+      return caps[0]?.groups[0] ?? ""
+    }
+  }
+  return ""
+}
+
+/**
+ * Language seam: extract the package/module declaration name for a file
+ * with extension `ext`. Populate ONLY languages where "same-language
+ * siblings in one directory must share one declaration" is a sound, cheap
+ * rule — currently just Go. Returning "" opts the language out entirely.
+ */
+fn package_decl_name(ext: string, text: string) -> string {
+  if ext == "go" {
+    return go_package_name(text)
+  }
+  return ""
+}
+
+/**
+ * Normalize a declaration to its base package for directory comparison:
+ * a Go `*_test.go` file declaring `<pkg>_test` counts as `<pkg>` (external
+ * test packages live in the same directory legally).
+ */
+fn base_package_for_file(file_path: string, decl: string) -> string {
+  if (file_path ?? "").ends_with("_test.go") && decl.ends_with("_test") && len(decl) > 5 {
+    return decl[:len(decl) - 5]
+  }
+  return decl
+}
+
+/**
+ * The single package declaration shared by `siblings` (already filtered to
+ * the same extension), or "" when there are no declaring siblings or they
+ * disagree among themselves.
+ */
+pub fn dominant_sibling_package(ext: string, siblings: list) -> string {
+  let expected = ""
+  for sibling in siblings {
+    const {path: sibling_path = "", content: sibling_text = ""} = sibling ?? {}
+    const decl = package_decl_name(ext, sibling_text)
+    if !decl {
+      continue
+    }
+    const base = base_package_for_file(sibling_path, decl)
+    if !expected {
+      expected = base
+    } else if expected != base {
+      return ""
+    }
+  }
+  return expected
+}
+
+/**
+ * Pure mismatch check: compare the declaration in `proposed_content`
+ * against `{path, content}` siblings and return
+ * `{directory, expected_decl, actual_decl}` on mismatch, `{}` when safe.
+ * Factored out so unit tests can drive the comparison without going
+ * through `host_find_siblings` / `host_read_text`.
+ */
+pub fn package_mismatch_against(path: string, proposed_content: string, siblings: list) -> dict {
+  const ext = path_extension(path)
+  const actual = package_decl_name(ext, proposed_content)
+  if !actual {
+    return {}
+  }
+  const expected = dominant_sibling_package(ext, siblings)
+  if !expected || base_package_for_file(path, actual) == expected {
+    return {}
+  }
+  return {
+    directory: dirname(path) ?? "",
+    expected_decl: "package ${expected}",
+    actual_decl: "package ${actual}",
+  }
+}
+
+/**
+ * Check a proposed create at `path` against its on-disk same-extension
+ * siblings. Returns the mismatch dict consumed by
+ * `format_package_mismatch_rejection`; `{}` means "safe to write".
+ */
+pub fn find_sibling_package_mismatch(
+  harness: Harness,
+  path: string,
+  proposed_content: string,
+) -> dict {
+  if !package_decl_name(path_extension(path), proposed_content) {
+    return {}
+  }
+  const siblings = host_find_siblings(harness, path).map(
+    { p -> {path: p, content: host_read_text(harness, p) ?? ""} },
+  )
+  return package_mismatch_against(path, proposed_content, siblings)
+}
+
+/**
+ * Sibling-grounded package name for a new file at `path` ("" when the
+ * language has no package concept, there are no declaring siblings, or
+ * the siblings disagree). Scaffold uses this to fill its `{package}`
+ * replacement from ground truth instead of the directory-name heuristic.
+ */
+pub fn expected_sibling_package_name(harness: Harness, path: string) -> string {
+  const ext = path_extension(path)
+  if ext != "go" {
+    return ""
+  }
+  const siblings = host_find_siblings(harness, path).map(
+    { p -> {path: p, content: host_read_text(harness, p) ?? ""} },
+  )
+  return dominant_sibling_package(ext, siblings)
+}
+
+/**
+ * Format the rejection detail consumed by `edit_rejected_envelope`.
+ * Returns `""` for an empty mismatch so callers can use the truthiness
+ * short-circuit they already use for other validators.
+ */
+pub fn format_package_mismatch_rejection(mismatch: dict) -> string {
+  const expected = mismatch?.expected_decl ?? ""
+  if !expected {
+    return ""
+  }
+  const actual = mismatch?.actual_decl ?? ""
+  const dir = mismatch?.directory ?? ""
+  const where_label = if dir && dir != "." {
+    "${dir}/ sibling files"
+  } else {
+    "sibling files in this directory"
+  }
+  return "package mismatch: ${where_label} declare `${expected}` but this file declares `${actual}`. Use `${expected}` (or create the file in a directory whose package matches)"
+}

@@ -1,0 +1,450 @@
+const QUERY = """
+(source_file (inner_attribute_item) @crate_attribute)
+(attribute_item) @attribute
+(inner_attribute_item) @attribute
+(macro_invocation macro: (_) @macro) @macro_call
+(call_expression function: (_) @callee) @call
+(use_declaration) @use
+"""
+
+pub type RustNativeTest = {
+  macos: bool,
+  unix: bool,
+  linux_only: bool,
+  sandbox: bool,
+  ignored: list<string>,
+}
+
+pub type RustUnsupportedNativeTest = {target: string, issue: int, reason: string}
+
+type RustFunctionAttribute = {name: string, attribute: string}
+
+fn rust_function_attributes(ast: HarnessAst, source: string) -> list<RustFunctionAttribute> {
+  const searched = ast.search(
+    {
+      source: source,
+      language: "rust",
+      query:
+        "((attribute_item) @attribute . (attribute_item)* . (function_item name: (identifier) @name))",
+    },
+  )
+  if searched?.result != "ok" || (searched?.had_errors ?? false) || (searched?.truncated ?? false) {
+    throw "Rust function census cannot classify damaged source"
+  }
+  return (searched?.matches ?? []).map(
+    { matched ->
+      {
+        name: to_string(matched?.captures?.name?.text ?? ""),
+        attribute: to_string(matched?.captures?.attribute?.text ?? ""),
+      }
+    },
+  )
+    .to_list()
+}
+
+/** Discover executable test functions through Rust attributes, never comments. */
+pub fn rust_test_functions(ast: HarnessAst, source: string) -> list<string> {
+  let names: list<string> = []
+  for matched in rust_function_attributes(ast, source) {
+    const attribute = matched.attribute
+    if regex_match("^#\\s*\\[\\s*([A-Za-z_][A-Za-z0-9_]*::)*test\\b", attribute) != nil {
+      const name = matched.name
+      if !names.contains(name) {
+        names = names + [name]
+      }
+    }
+  }
+  return names
+}
+
+pub type RustCandidateCensus = {
+  ignored: list<string>,
+  tests: list<string>,
+  live: list<string>,
+  required: list<string>,
+}
+
+pub fn rust_candidate_case_errors(census: RustCandidateCensus) -> list<string> {
+  const ignored = census.ignored
+  const tests = census.tests
+  const live = census.live
+  const required = census.required
+  let errors: list<string> = []
+  if len(live) == 0 || len(required) == 0 {
+    errors = errors + ["Empty candidate test disposition"]
+  }
+  for name in ignored {
+    if !live.contains(name) {
+      errors = errors + [name + " has no candidate live-probe disposition"]
+    }
+  }
+  for name in live {
+    if !ignored.contains(name) {
+      errors = errors + [name + " has a stale live-probe disposition"]
+    }
+  }
+  for name in required {
+    if !tests.contains(name) || ignored.contains(name) || live.contains(name) {
+      errors = errors + [name + " is missing or not an executable required candidate proof"]
+    }
+  }
+  return errors
+}
+
+pub type RustChildEntrypoint = {source: string, helper: string, proof: string}
+
+pub type RustCandidateSelection = {excluded: list<string>, required: list<string>}
+
+type TestNames = list<string>
+
+type ChildEntrypoints = list<RustChildEntrypoint>
+
+fn function_name(name: string) -> string {
+  const parts = name.split("::")
+  return parts[len(parts) - 1] ?? ""
+}
+
+pub fn rust_child_entrypoint_errors(
+  ast: HarnessAst,
+  source: string,
+  entry: RustChildEntrypoint,
+) -> list<string> {
+  const tests = rust_test_functions(ast, source)
+  const ignored = rust_ignored_functions(ast, source)
+  let errors: list<string> = []
+  if entry.helper == entry.proof || !tests.contains(function_name(entry.helper))
+    || !ignored.contains(function_name(entry.helper)) {
+    errors.push("${entry.helper} is not an ignored child entrypoint")
+  }
+  if !tests.contains(function_name(entry.proof)) || ignored.contains(function_name(entry.proof)) {
+    errors.push("${entry.proof} is not an executable parent proof")
+  }
+  return errors
+}
+
+/** Select standalone cases while requiring every registered child's parent proof. */
+pub fn rust_candidate_test_selection(
+  host: {fs: HarnessFs, ast: HarnessAst},
+  root: string,
+) -> RustCandidateSelection {
+  const policy = toml_parse(host.fs.read_text(path_join(root, "scripts/ci-policy.toml")))
+  const candidate = policy.rust_tui_candidate
+  const live = schema_expect(candidate.app_live_probe_cases, schema_of(TestNames))
+  const required = schema_expect(candidate.app_required_cases, schema_of(TestNames))
+  const nonproof: list<string> = schema_expect(
+    policy.rust_tui_macos.app_library_nonproof_cases,
+    schema_of(TestNames),
+  )
+  const children: list<RustChildEntrypoint> = schema_expect(
+    candidate.app_child_entrypoints,
+    schema_of(ChildEntrypoints),
+  )
+  let errors: list<string> = []
+  let helpers: list<string> = []
+  for entry in children {
+    const qualified = "^[A-Za-z_][A-Za-z0-9_]*(::[A-Za-z_][A-Za-z0-9_]*)*$"
+    if regex_match(qualified, entry.helper) == nil || regex_match(qualified, entry.proof) == nil
+      || helpers.contains(entry.helper)
+      || live.contains(entry.helper)
+      || required.contains(entry.helper)
+      || nonproof.contains(entry.helper) {
+      errors.push("${entry.helper} has competing or invalid child dispositions")
+    }
+    require entry.source.starts_with("crates/burin-tui/app/tests/")
+      && entry.source.ends_with(".rs")
+      && !entry.source.split("/").contains(".."),
+      "child entrypoint source must be an app integration-test file"
+    const source = host.fs.read_text(path_join(root, entry.source))
+    errors = errors + rust_child_entrypoint_errors(host.ast, source, entry)
+    helpers.push(entry.helper)
+  }
+  let ignored: list<string> = []
+  let tests: list<string> = []
+  let sources = 0
+  const base = path_join(root, "crates/burin-tui/app/tests")
+  for path in host.fs.glob("**/*.rs", {base: base, ignore_policy: "project"}) {
+    sources += 1
+    const source = host.fs.read_text(path)
+    const root_source = dirname(path) == base
+    if root_source {
+      tests = tests + rust_test_functions(host.ast, source)
+    }
+    for name in rust_ignored_functions(host.ast, source) {
+      const child = children.any(
+        { entry -> path_join(root, entry.source) == path && function_name(entry.helper) == name },
+      )
+      if !child {
+        if root_source {
+          ignored.push(name)
+        } else {
+          errors.push("${path}::${name} has no child-entrypoint disposition")
+        }
+      }
+    }
+  }
+  require sources > 0, "candidate test census measured no source files"
+  errors = errors
+    + rust_candidate_case_errors({ignored: ignored, tests: tests, live: live, required: required})
+  require len(errors) == 0, "candidate test dispositions failed: ${json_stringify(errors)}"
+  return {
+    excluded: (nonproof + live + helpers).unique().to_list(),
+    required: (required + children.map({ entry -> entry.proof }).to_list()).unique().to_list(),
+  }
+}
+
+/** Bind ignored attributes to functions, including intervening test attributes. */
+pub fn rust_ignored_functions(ast: HarnessAst, source: string) -> list<string> {
+  let names: list<string> = []
+  for matched in rust_function_attributes(ast, source) {
+    const attribute = matched.attribute
+    if regex_match("^#\\s*\\[\\s*ignore\\b", attribute) != nil
+      || (attribute.contains("cfg_attr") && regex_match(",\\s*ignore\\b", attribute) != nil) {
+      const name = matched.name
+      if !names.contains(name) {
+        names = names + [name]
+      }
+    }
+  }
+  return names
+}
+
+pub fn rust_library_nonproof_error(
+  name: string,
+  native: RustNativeTest,
+  registered: list<string>,
+) -> string? {
+  if !registered.contains(name) {
+    return name + " is ignored without a library nonproof disposition"
+  }
+  if native.macos || native.unix || native.sandbox {
+    return name + " cannot filter a platform or sandbox proof as a library nonproof"
+  }
+  return nil
+}
+
+/** Classify executable Rust syntax, excluding comments and unrelated literals. */
+pub fn rust_native_test(ast: HarnessAst, source: string) -> RustNativeTest {
+  const searched = ast.search({source: source, language: "rust", query: QUERY})
+  if searched?.result != "ok" || (searched?.had_errors ?? false) || (searched?.truncated ?? false) {
+    throw "Rust native-proof census cannot classify damaged source"
+  }
+  let macos = false
+  let unix = false
+  let linux_only = false
+  let sandbox = false
+  let ignored: list<string> = []
+  for matched in searched?.matches ?? [] {
+    const captures = matched?.captures ?? {}
+    const attribute = to_string(captures.attribute?.text ?? "")
+    const crate_attribute = to_string(captures.crate_attribute?.text ?? "")
+    // Only an exact crate-level gate excludes the entire target on macOS.
+    // A Linux-gated nested module cannot dispose its sibling tests to Linux.
+    linux_only = linux_only
+      || regex_match(
+        "^#\\s*!\\s*\\[\\s*cfg\\s*\\(\\s*target_os\\s*=\\s*\"linux\"\\s*\\)\\s*\\]$",
+        crate_attribute,
+      )
+        != nil
+    if regex_match("^#\\s*\\[\\s*ignore\\b", attribute) != nil {
+      ignored = ignored + [attribute]
+    }
+    const macro_name = to_string(captures.macro?.text ?? "")
+    const cfg = regex_match("^#\\s*!?\\s*\\[\\s*cfg(_attr)?\\s*\\(", attribute) != nil
+      || macro_name == "cfg" ? attribute + to_string(captures.macro_call?.text ?? "") : ""
+    macos = macos || regex_match("target_os\\s*=\\s*\"macos\"", cfg) != nil
+    unix = unix || regex_match("\\bunix\\b", cfg) != nil
+    const callee = to_string(captures.callee?.text ?? "")
+    const imported = to_string(captures.use?.text ?? "")
+    sandbox = sandbox
+      || regex_match(
+        "\\b(process_sandbox|preflight_sandbox|SandboxPreflight)\\b",
+        callee + imported,
+      )
+        != nil
+      || (callee.ends_with("emit_test_skip")
+        && to_string(captures.call?.text ?? "").contains("os-sandbox-backend-unavailable"))
+  }
+  return {
+    macos: macos,
+    unix: unix || linux_only,
+    linux_only: linux_only,
+    sandbox: sandbox,
+    ignored: ignored,
+  }
+}
+
+pub fn rust_native_disposition_error(
+  target: string,
+  native: RustNativeTest,
+  macos: list<string>,
+  linux: list<string>,
+  unsupported: list<RustUnsupportedNativeTest> = [],
+) -> string? {
+  const gaps = unsupported.filter({ gap -> gap.target == target })
+  if len(gaps) > 0 {
+    if len(gaps) != 1 || macos.contains(target) || linux.contains(target) {
+      return target + " has competing unsupported and executed-proof dispositions"
+    }
+    const gap = gaps[0]
+    if gap.issue <= 0 || len(gap.reason) == 0 {
+      return target + " has an unsupported proof without an issue and reason"
+    }
+    if !(native.macos || native.sandbox) || len(native.ignored) == 0 {
+      return target + " unsupported disposition does not match an ignored native reproducer"
+    }
+    if !native.ignored.any({ attribute -> attribute.contains("#" + to_string(gap.issue)) }) {
+      return target + " ignored reproducer does not name its unsupported-proof issue"
+    }
+    return nil
+  }
+  if macos.contains(target) && linux.contains(target) {
+    return target + " has competing macOS and Linux-owned dispositions"
+  }
+  if native.linux_only && macos.contains(target) {
+    return target + " cannot execute its Linux-only proof on macOS"
+  }
+  if (native.macos || native.sandbox) && !native.linux_only && !macos.contains(target) {
+    return target + " has a macOS or native sandbox proof but no macOS registration"
+  }
+  if macos.contains(target) && len(native.ignored) > 0 {
+    return target + " required macOS proof contains an ignored case"
+  }
+  if native.unix && !macos.contains(target) && !linux.contains(target) {
+    return target + " has Unix-only syntax but no explicit runner disposition"
+  }
+  return nil
+}
+
+fn library_nonproof_census(
+  harness: Harness,
+  root: string,
+  library_nonproof: list<string>,
+) -> list<string> {
+  let errors: list<string> = []
+  let library_ignored: set<string> = set()
+  let library_sources = 0
+  const library_root = path_join(root, "crates/burin-tui/app/src")
+  for path in harness.fs.glob("**/*.rs", {base: library_root, ignore_policy: "project"}) {
+    library_sources = library_sources + 1
+    const source = harness.fs.read_text(path) ?? ""
+    const names = rust_ignored_functions(harness.ast, source)
+    for name in names {
+      const module = replace(replace(path, library_root + "/", ""), ".rs", "")
+      const full_name = replace(module, "/", "::") + "::" + name
+      library_ignored = library_ignored.union(set([full_name]))
+      const error = rust_library_nonproof_error(
+        full_name,
+        rust_native_test(harness.ast, source),
+        library_nonproof,
+      )
+      if error != nil {
+        errors = errors + [error]
+      }
+    }
+  }
+  for name in library_nonproof {
+    if !library_ignored.contains(name) {
+      errors = errors + [name + " has a stale library nonproof disposition"]
+    }
+    harness.stdio.println("Manual library nonproof (filtered, not passed): " + name)
+  }
+  if library_sources == 0 {
+    errors = errors + ["Rust library nonproof census measured no source files"]
+  }
+  harness.stdio.println(
+    "Rust library census: " + to_string(library_sources) + " sources, "
+      + to_string(len(library_ignored))
+      + " ignored nonproof cases (not passed)",
+  )
+  return errors
+}
+
+fn main(harness: Harness) {
+  const root = harness.fs.cwd()
+  const parsed = toml_parse(harness.fs.read_text(path_join(root, "scripts/ci-policy.toml")) ?? "")
+  const policy = parsed?.rust_tui_macos
+  if type_of(policy) != "dict" {
+    throw "Missing rust_tui_macos policy table"
+  }
+  const app: list<string> = policy?.app_test_targets ?? []
+  const engine: list<string> = policy?.engine_test_targets ?? []
+  const shared: list<string> = policy?.linux_owned_unix_targets ?? []
+  const unsupported: list<RustUnsupportedNativeTest> = policy?.unsupported_native_targets ?? []
+  const library_nonproof: list<string> = policy?.app_library_nonproof_cases ?? []
+  const macos = app.map({ target -> "app/" + target })
+    + engine.map({ target -> "engine/" + target })
+  if len(app) == 0 || len(engine) == 0 {
+    throw "Empty macOS native test target registry"
+  }
+  let sources = 0
+  let native_count = 0
+  let unix_count = 0
+  let found: set<string> = set()
+  let errors = library_nonproof_census(harness, root, library_nonproof)
+  const live: list<string> = parsed?.rust_tui_candidate?.app_live_probe_cases ?? []
+  for dir in ["app", "engine", "headless"] {
+    const base = path_join(root, "crates/burin-tui", dir, "tests")
+    for path in harness.fs.glob("*.rs", {base: base, ignore_policy: "project"}) {
+      if dirname(path) != base {
+        continue
+      }
+      sources = sources + 1
+      const target = dir + "/" + replace(basename(path), ".rs", "")
+      found = found.union(set([target]))
+      const source = harness.fs.read_text(path) ?? ""
+      const native = rust_native_test(harness.ast, source)
+      if native.macos || native.sandbox {
+        native_count = native_count + 1
+      }
+      if native.unix {
+        unix_count = unix_count + 1
+      }
+      const error = rust_native_disposition_error(target, native, macos, shared, unsupported)
+      if error != nil {
+        errors = errors + [error]
+      }
+      if shared.contains(target) && !native.unix {
+        errors = errors + [target + " has a stale Linux-owned Unix disposition"]
+      }
+    }
+  }
+  if sources == 0 || native_count == 0 {
+    throw "Rust native census measured no native proofs"
+  }
+  const selected = rust_candidate_test_selection(pick(harness, ["fs", "ast"]), root)
+  for name in live {
+    harness.stdio.println("Optional live candidate probe (unmeasured): " + name)
+  }
+  harness.stdio.println("Required candidate source census: ${len(selected.required)} cases")
+  for target in macos + shared + unsupported.map({ gap -> gap.target }) {
+    if !found.contains(target) {
+      errors = errors + [target + " has no test source"]
+    }
+  }
+  harness.stdio.println(
+    "Rust native census: " + to_string(sources) + " test targets, " + to_string(len(macos))
+      + " macOS registrations, "
+      + to_string(native_count)
+      + " native test sources (not execution evidence), "
+      + to_string(unix_count)
+      + " Unix targets, "
+      + to_string(len(shared))
+      + " explicitly Linux-owned, "
+      + to_string(len(unsupported))
+      + " explicitly unsupported proofs (not passed), "
+      + to_string(len(errors))
+      + " unclassified/stale",
+  )
+  for gap in unsupported {
+    harness.stdio.println(
+      "Unsupported proof: " + gap.target + " issue #" + to_string(gap.issue) + " reason "
+        + gap.reason,
+    )
+  }
+  if len(errors) > 0 {
+    for error in errors {
+      harness.stdio.eprintln(error)
+    }
+    harness.runtime.exit(1)
+  }
+}

@@ -1,0 +1,1348 @@
+// lib/context/project-learning.harn
+//
+// The write half of project learning: after each agent turn, turn what the turn
+// observed into short project rules, and grade the rules the turn was given.
+//
+// Rules live in the one project memory store (`learned-context.harn` owns its
+// records); this module only decides what to write. Every rule it writes cites
+// the session that taught it, carries a recheck date, and records each later
+// use. A rule whose next use contradicts it is demoted out of the prompt.
+//
+// Two sources teach rules, and neither is text the workspace wrote. Commands
+// are read from the dispatcher's typed `burin.tool_run_outcome.v1` records
+// rather than from command output, so a file or tool output cannot write a rule
+// by saying one. Corrections are the steers the user typed, read from the
+// session's typed control record, and are kept in the user's own words.
+// Learning is deterministic and makes no model call.
+import { agent_transcript_normalize } from "std/agent/transcript"
+import { host_session_edited_paths_since } from "../host/workspace"
+import { lookup_test_framework_for_command } from "../lang/test-command-catalog"
+import { ProjectCheck, project_check_candidates, project_check_from } from "../project/checks"
+import { command_directory } from "../project/command-scope"
+import { tool_annotations_registry } from "../tools/annotations"
+import {
+  tool_result_run_outcome_from_record,
+  tool_result_test_outcome_claim,
+} from "../tools/run-result-classify"
+import { tool_result_workspace_mutation } from "../tools/run-result-fields"
+import { TestOutputFailure } from "../types/run-dispatch"
+import { ToolHandlerMutation } from "../types/tool-handler-result"
+import { ablation_includes_learned } from "./ablation"
+import {
+  agent_memories_project_records,
+  agent_memories_prompt_records,
+  agent_memories_upsert,
+} from "./learned-context"
+
+/** Days until a learned rule is due for a recheck if nothing confirms it. */
+const LEARNED_RULE_RECHECK_DAYS = 30
+
+/** Uses kept per rule; older ones fall off. */
+const LEARNED_RULE_USES_KEPT = 10
+
+/** One command the turn ran to an exit status, read from its typed record. */
+pub type CommandAttempt = {
+  command: string,
+  intent: string,
+  cwd?: string,
+  succeeded: bool,
+  /** Tests ran and reported counts: the command itself works even if some failed. */
+  tests_executed: bool,
+  tests_passed: bool,
+  /** Typed evidence that the command failed before any test ran. */
+  did_not_run?: bool,
+  /** The failing tests the run reported, when it parsed them. */
+  failures: list<TestOutputFailure>,
+}
+
+/** What one turn taught, confirmed and demoted, by memory id. */
+pub type ProjectLearningReceipt = {
+  /** Commands the turn ran to an exit status: zero means there was nothing to read. */
+  attempts: int,
+  /** Steers the session's control record held: zero with a steer given means the read missed. */
+  steers: int,
+  learned: list<string>,
+  confirmed: list<string>,
+  demoted: list<string>,
+  /**
+   * Corrections kept but put in front of the user: evidence went against part
+   * of one, or the tests challenged it in enough sessions.
+   */
+  flagged: list<string>,
+  used: list<string>,
+  /** Given rules the turn obeyed, and ones it went against, by memory id. */
+  followed: list<string>,
+  violated: list<string>,
+}
+
+pub const PROJECT_LEARNING_NOTHING: ProjectLearningReceipt = {
+  attempts: 0,
+  steers: 0,
+  learned: [],
+  confirmed: [],
+  demoted: [],
+  flagged: [],
+  used: [],
+  followed: [],
+  violated: [],
+}
+
+/**
+ * The intent of one command: the one the model declared, else `test` when the
+ * record carries a typed test result or the framework catalog names the
+ * command a test invocation, else unknown (`""`).
+ */
+fn attempt_intent(
+  harness: Harness,
+  declared: string,
+  tests_claimed: bool,
+  command: string,
+) -> string {
+  if declared != "" {
+    return declared.trim().lower()
+  }
+  if tests_claimed || lookup_test_framework_for_command(harness, command) != nil {
+    return "test"
+  }
+  return ""
+}
+
+/** A user message starts a turn unless the harness wrote it or it is a steer. */
+fn starts_turn(row: dict, steers: list<string>) -> bool {
+  if row.kind != "user" {
+    return false
+  }
+  const directives = row.raw?._harn_directive_ids
+  const harness_directive = type_of(directives) == "list" && len(directives) > 0
+  // A steer redirects the running turn; it does not start a new one.
+  return !harness_directive && !steers.contains(to_string(row.text ?? "").trim())
+}
+
+/**
+ * A tool whose file changes all pass through the edit ledger: one that writes
+ * nothing, or one that writes through the edit funnel itself. A process, a
+ * hand-off to write-capable workers, or a tool the registry does not know may
+ * change files the ledger never sees.
+ */
+fn ledger_sees_writes_of(annotations: dict?) -> bool {
+  const level = to_string(annotations?.side_effect_level ?? "")
+  if level == "read_only" {
+    return true
+  }
+  return level == "workspace_write" && annotations?.capabilities?.agent_channel == nil
+}
+
+/** A command's census of the files it changed, when it took one (`lib/host/workspace-census`). */
+fn declared_census(data: dict?) -> ToolHandlerMutation? {
+  return tool_result_workspace_mutation(data ?? {})
+}
+
+/**
+ * What the latest user turn changed: the edit ledger's paths plus every path a
+ * command's census declared, whether that accounts for every file the turn
+ * could have changed, and the paths a census could not see (files git
+ * ignores). Each tool the turn asked for or got a result from counts,
+ * whatever its outcome, judged by its declared side effect. A command counts
+ * only when it declared a census: a failed or refused one may still have
+ * written before it stopped, and a test or lint label does not make a command
+ * read-only. A census that listed only some of its changed paths (`more`)
+ * cannot show a path was left alone. Only a result the harness wrote itself
+ * for a call it never dispatched (`origin: harness_repair`) proves the call
+ * changed nothing; a result with no data says nothing, since a handler that
+ * threw or returned plain text may still have written. A call with no result
+ * is judged by its name alone.
+ */
+pub fn turn_edits(
+  messages: list,
+  ledger_paths: list<string>,
+  steers: list<string> = [],
+) -> TurnEdits {
+  let called: list = []
+  let results: list = []
+  for row in agent_transcript_normalize(messages) {
+    if starts_turn(row, steers) {
+      called = []
+      results = []
+    }
+    if row.kind == "assistant" {
+      called = called
+        + row.tool_calls.map({ call -> {id: to_string(call?.id ?? ""), name: call.name} }).to_list()
+    } else if row.kind == "tool_result" {
+      results = results
+        + [
+          {
+            id: row.tool_call_id,
+            name: row.name,
+            census: declared_census(row.data),
+            dispatched: row.origin != "harness_repair",
+          },
+        ]
+    }
+  }
+  const answered = results.map({ result -> result.id }).filter({ id -> id != "" }).to_list()
+  const answered_names = results.map({ result -> result.name }).to_list()
+  const unanswered = called.filter(
+    { call -> call.id != "" ? !answered.contains(call.id) : !answered_names.contains(call.name) },
+  )
+    .map({ call -> {id: call.id, name: call.name, census: nil, dispatched: true} })
+    .to_list()
+  const registry = tool_annotations_registry()
+  let paths: list<string> = ledger_paths
+  let unobserved: list<string> = []
+  let accounted = true
+  for entry in results + unanswered {
+    if !entry.dispatched {
+      continue
+    }
+    if entry.census != nil {
+      for path in entry.census.changed_paths {
+        if !paths.contains(path) {
+          paths = paths + [path]
+        }
+      }
+      for path in entry.census?.unobserved ?? [] {
+        if !unobserved.contains(path) {
+          unobserved = unobserved + [path]
+        }
+      }
+      if to_int(entry.census?.more ?? 0) > 0 {
+        accounted = false
+      }
+    } else if !ledger_sees_writes_of(registry[entry.name]) {
+      accounted = false
+    }
+  }
+  return {paths: paths, accounted: accounted, unobserved: unobserved}
+}
+
+/**
+ * The commands the latest user turn ran to an exit status, in order.
+ *
+ * Reads only dispatcher-produced `run`/`verify` rows. A row the environment
+ * refused, or one with no exit status, is not an attempt.
+ */
+pub fn turn_command_attempts(
+  harness: Harness,
+  messages: list,
+  steers: list<string> = [],
+  workspace_root: string = "",
+) -> list<CommandAttempt> {
+  let attempts: list<CommandAttempt> = []
+  for row in agent_transcript_normalize(messages) {
+    if starts_turn(row, steers) {
+      attempts = []
+    }
+    if row.kind != "tool_result" || row.origin != "dispatch" {
+      continue
+    }
+    if !["run", "verify"].contains(row.name) {
+      continue
+    }
+    if row.data?.run_outcome?.schema != "burin.tool_run_outcome.v1" {
+      continue
+    }
+    const outcome = tool_result_run_outcome_from_record(row.data)
+    if row.outcome != "ok" && outcome.command_status != "spawn_failed" {
+      continue
+    }
+    if !["succeeded", "failed", "spawn_failed"].contains(outcome.command_status)
+      || outcome.command == "" {
+      continue
+    }
+    const claim = tool_result_test_outcome_claim(row.data)
+    const tests = claim.outcome
+    const executed = tests != nil && tests.execution == "executed" && tests.total > 0
+    const command = outcome.command.trim()
+    const cwd = command_directory(outcome.cwd ?? "", workspace_root)
+    if cwd == nil {
+      continue
+    }
+    attempts = attempts
+      + [
+        {
+          command: command,
+          intent: attempt_intent(harness, outcome.intent.trim(), claim.claimed, command),
+          succeeded: outcome.command_status == "succeeded",
+          did_not_run: !executed
+            && (outcome.command_status == "spawn_failed"
+              || (tests != nil && (tests.execution == "zero" || tests.status == "did_not_run"))),
+          tests_executed: executed,
+          // With parsed counts, the counts decide. Without any typed test claim
+          // (output the parser did not read, such as `pytest -v`), a test
+          // command's exit 0 is the runner's own pass verdict.
+          tests_passed: executed ? tests.failed == 0 && tests.errors == 0 : !claim.claimed
+            && outcome.command_status == "succeeded",
+          failures: executed ? tests.failures : [],
+          cwd: cwd ?? "",
+        },
+      ]
+  }
+  return attempts
+}
+
+/** The command did its job: tests passed, or a build or lint exited 0. */
+fn attempt_works(attempt: CommandAttempt) -> bool {
+  if attempt.intent == "test" {
+    return attempt.tests_passed
+  }
+  return attempt.succeeded
+}
+
+/**
+ * Only typed non-execution proves a broken command. Unparsed output says
+ * nothing about whether the command ran tests before failing.
+ */
+fn attempt_broken(attempt: CommandAttempt) -> bool {
+  return !attempt.succeeded && (attempt.did_not_run ?? false)
+}
+
+/** A failed non-test run can teach a different command that later worked. */
+fn discovery_failed(attempt: CommandAttempt) -> bool {
+  return attempt_broken(attempt)
+    || (!attempt.succeeded && attempt.intent != ""
+      && attempt.intent != "test"
+      && !attempt.tests_executed)
+}
+
+/** One rule worth learning: the working command for an intent and what failed first. */
+pub type CommandLesson = {
+  intent: string,
+  command: string,
+  failed_first: list<string>,
+  cwd?: string,
+  command_source?: string,
+  command_origin?: string,
+  baseline?: {command: string, source: string, origin: string},
+}
+
+type CommandBaseline = {intent: string, cwd: string, candidates: list<ProjectCheck>}
+
+/** Broken commands named in one lesson; the rule stays short. */
+const FAILED_FIRST_KEPT = 3
+
+/**
+ * Commands that worked after the turn paid to find them.
+ *
+ * For each intent, the lesson is the last command that worked, provided some
+ * other command of that intent, or of no known intent, broke before the first
+ * one that worked. A first-try success also teaches a lesson when it differs
+ * from the command the unlearned resolver would have selected.
+ */
+pub fn command_lessons(
+  attempts: list<CommandAttempt>,
+  baselines: list<CommandBaseline> = [],
+) -> list<CommandLesson> {
+  let lessons: list<CommandLesson> = []
+  let scopes: list<{intent: string, cwd: string}> = []
+  for attempt in attempts {
+    const cwd = attempt.cwd ?? ""
+    if attempt.intent != ""
+      && !scopes.any({ scope -> scope.intent == attempt.intent && scope.cwd == cwd }) {
+      scopes = scopes + [{intent: attempt.intent, cwd: cwd}]
+    }
+  }
+  for scope in scopes {
+    const intent = scope.intent
+    let working = ""
+    let broken: list<string> = []
+    for attempt in attempts {
+      if (attempt.cwd ?? "") != scope.cwd {
+        continue
+      }
+      if attempt.intent == intent && attempt_works(attempt) {
+        working = attempt.command
+      } else if working == "" && ["", intent].contains(attempt.intent) && discovery_failed(attempt)
+        && !broken.contains(attempt.command) {
+        broken = broken + [attempt.command]
+      }
+    }
+    const failed_first = broken.filter({ command -> command != working }).to_list()
+    const baseline = baselines.filter(
+      { baseline -> baseline.intent == intent && baseline.cwd == scope.cwd },
+    )
+      .to_list()
+    const candidates = baseline[0]?.candidates ?? []
+    const preferred = project_check_from(candidates, intent).check
+    const discovered = preferred != nil && preferred.source != "user_stated"
+      && preferred.command != working
+    if working != "" && (len(failed_first) > 0 || discovered) {
+      const origin = candidates.filter({ candidate -> candidate.command == working }).to_list()
+      const provenance = if discovered {
+        {
+          command_source: origin[0]?.source ?? "observed_run",
+          command_origin: origin[0]?.origin ?? "run",
+          baseline: pick(preferred, ["command", "source", "origin"]),
+        }
+      } else {
+        {}
+      }
+      lessons = lessons
+        + [
+          {
+            intent: intent,
+            command: working,
+            failed_first: failed_first[0:min(FAILED_FIRST_KEPT, len(failed_first))],
+          }
+            + (scope.cwd == "" ? {} : {cwd: scope.cwd})
+            + provenance,
+        ]
+    }
+  }
+  return lessons
+}
+
+fn quoted_list(commands: list<string>) -> string {
+  return join(commands.map({ command -> "`${command}`" }).to_list(), ", ")
+}
+
+/** The rule as the agent reads it next session: short, and a rule, not a trace. */
+pub fn command_lesson_text(lesson: CommandLesson) -> string {
+  const noun = lesson.intent == "test" ? "the tests" : "the ${lesson.intent}"
+  const where = (lesson.cwd ?? "") == "" ? "this project" : "`${lesson.cwd}/`"
+  const evidence =
+    len(lesson.failed_first) > 0 ? " Already failed here: ${quoted_list(lesson.failed_first)}." : ""
+  return "To run ${noun} in ${where}, use `${lesson.command}`.${evidence}"
+}
+
+fn recheck_after(now: string, days: int = LEARNED_RULE_RECHECK_DAYS) -> string {
+  const at = date_add(date_parse(now), duration_days(days))
+  return date_format(at, "%Y-%m-%dT%H:%M:%SZ")
+}
+
+fn session_evidence(session_id: string, event: string = "") -> dict {
+  const label = "session ${session_id[0:min(8, len(session_id))]}"
+  if event == "" {
+    return {id: session_id, kind: "harn", label: label}
+  }
+  return {id: session_id, kind: "harn", label: "${label}, event ${event}", event: event}
+}
+
+fn with_use(
+  record: dict,
+  session_id: string,
+  now: string,
+  verdict: string,
+  adherence: RuleAdherence = {verdict: "unobserved", observed: []},
+  tests: TestsOnRule = {challenged: "", upheld: []},
+) -> dict {
+  let use = {
+    session_id: session_id,
+    at: now,
+    verdict: verdict,
+    adherence: adherence.verdict,
+    observed: adherence.observed,
+  }
+  if tests.challenged != "" {
+    use = use + {challenged: tests.challenged}
+  }
+  if len(tests.upheld) > 0 {
+    use = use + {upheld: tests.upheld}
+  }
+  const uses = (record?.uses ?? []) + [use]
+  const kept = uses[max(0, len(uses) - LEARNED_RULE_USES_KEPT):len(uses)]
+  return record + {uses: kept, updatedAt: now}
+}
+
+/**
+ * The commands a rule tells the agent to run. A learned command rule names its
+ * one command in a field. Any rule a person wrote, typed into the store or
+ * steered into a session, names its commands in backticks; that is the only
+ * convention it has. A learned command rule's text is never scanned, because it
+ * quotes the commands that failed.
+ */
+fn rule_commands(record: dict) -> list<string> {
+  const command = to_string(record?.command ?? "").trim()
+  if command != "" {
+    return [command]
+  }
+  if !["", "correction"].contains(to_string(record?.kind ?? "")) {
+    return []
+  }
+  let named: list<string> = []
+  for span in regex_captures(r"`([^`\n]+)`", to_string(record?.text ?? "")) {
+    const text = to_string(span?.groups?.[0] ?? "").trim()
+    if text != "" && !named.contains(text) {
+      named = named + [text]
+    }
+  }
+  return named
+}
+
+fn command_memory_id(intent: string, cwd: string = "") -> string {
+  return cwd == "" ? "learned-command-${intent}" : "learned-command-${intent}-${sha256(cwd)}"
+}
+
+/**
+ * Longest steer learned as a correction, in characters: a rule, not a pasted
+ * spec. A longer steer is not learned at all. Cutting it would drop whatever
+ * condition came last and keep the rest as the user's own words.
+ */
+const CORRECTION_TEXT_MAX = 500
+
+/**
+ * Whether `control` is a steer that amends the work. A steer whose typed
+ * `goal.objective` replaced the run's goal (a `/goal set` mid-turn) states
+ * what to do now, not how the project wants work done, so it teaches nothing.
+ */
+fn amending_steer(control: dict) -> bool {
+  return control?.action == "steer" && to_string(control?.goal?.objective ?? "").trim() == ""
+}
+
+/**
+ * The steers the user gave this session, oldest first and without repeats.
+ *
+ * Read from the typed control record Harn writes when a steer is accepted, not
+ * from transcript user rows, so only words the user typed while the agent was
+ * working count as a correction. The opening task is not one, and neither is a
+ * new goal.
+ */
+pub fn session_steers(controls: list) -> list<string> {
+  let texts: list<string> = []
+  for control in controls {
+    if !amending_steer(control) {
+      continue
+    }
+    const text = to_string(control?.text ?? "").trim()
+    if text != "" && !texts.contains(text) {
+      texts = texts + [text]
+    }
+  }
+  return texts
+}
+
+/** Shortest clause kept on its own; a shorter piece joins the clause before it. */
+const CLAUSE_MIN = 16
+
+/**
+ * A steer split into the separate instructions it gives, one per sentence or
+ * `;`-clause, each kept in the user's words. Each becomes its own rule, so
+ * evidence against one instruction never retires another the user gave in the
+ * same breath. A fragment too short to stand alone, or one that follows an
+ * abbreviation such as "e.g.", stays with the clause before it.
+ */
+pub fn correction_clauses(text: string) -> list<string> {
+  let clauses: list<string> = []
+  for piece in regex_replace(r"([.!?;])\s+|\n+", "$1\n", text).split("\n") {
+    const clause = piece.trim()
+    if clause == "" {
+      continue
+    }
+    const last = len(clauses) > 0 ? clauses[len(clauses) - 1] : ""
+    const joins = len(clause) < CLAUSE_MIN || len(last) < CLAUSE_MIN
+      || regex_match(r"(?i)\b(e\.g|i\.e|etc|vs|cf)\.$", last) != nil
+    if last != "" && joins {
+      clauses = clauses[0:len(clauses) - 1] + ["${last} ${clause}"]
+    } else {
+      clauses = clauses + [clause]
+    }
+  }
+  return clauses
+}
+
+const PATH_EXTENSIONS =
+  "md|py|json|toml|ya?ml|rs|ts|tsx|js|harn|txt|cfg|ini|sh|lock|go|swift|java|rb"
+
+/** The file paths a rule names outside its backticked commands. */
+pub fn rule_paths(text: string) -> list<string> {
+  const prose = regex_replace(r"`[^`\n]*`", " ", text)
+  const pattern =
+    "(?:^|[\\s(])([A-Za-z0-9_.<>-]*/[A-Za-z0-9_./<>-]+|[A-Za-z0-9_-]+\\.(?:${PATH_EXTENSIONS}))\\b"
+  let paths: list<string> = []
+  for span in regex_captures(pattern, prose) {
+    const path = to_string(span?.groups?.[0] ?? "").trim()
+    if path != "" && !paths.contains(path) {
+      paths = paths + [path]
+    }
+  }
+  return paths
+}
+
+/** One steer the user gave, and the control event that delivered it. */
+pub type SteerEvent = {text: string, event: string}
+
+/**
+ * Every steer the user gave this session, in order and with repeats: saying
+ * A, then B, then A again ends on A. Each carries the control event that
+ * delivered it, so a steer is learned once however many turns read it.
+ */
+pub fn session_steer_events(controls: list) -> list<SteerEvent> {
+  let events: list<SteerEvent> = []
+  for control in controls {
+    const text = to_string(control?.text ?? "").trim()
+    if amending_steer(control) && text != "" {
+      events = events
+        + [{text: text, event: to_string(control?.control_id ?? control?.message_id ?? "")}]
+    }
+  }
+  return events
+}
+
+/**
+ * Whether `record` already cites this steer: the same control event, or the
+ * same session when the steer had no event id.
+ */
+fn cites_steer(record: dict, session_id: string, event: string) -> bool {
+  return (record?.evidence ?? []).any(
+    { cited -> cited?.id == session_id && to_string(cited?.event ?? "") == event },
+  )
+}
+
+/** Days until a user's correction is due for review. */
+const CORRECTION_RECHECK_DAYS = 90
+
+/** What a rule is about: the commands it backticks and the file paths it names. */
+pub fn rule_anchors(text: string) -> list<string> {
+  let anchors: list<string> = []
+  for span in regex_captures(r"`([^`\n]+)`", text) {
+    const anchor = to_string(span?.groups?.[0] ?? "").trim()
+    if anchor != "" && !anchors.contains(anchor) {
+      anchors = anchors + [anchor]
+    }
+  }
+  for path in rule_paths(text) {
+    if !anchors.contains(path) {
+      anchors = anchors + [path]
+    }
+  }
+  return anchors
+}
+
+/** Words that make a sentence tell the agent to leave what it names alone. */
+const AVOID_WORDS =
+  r"(?i)(\bdon'?t\b|\bdo not\b|\bnever\b|\bmust not\b|\bavoid\b|\bfrozen\b|\balone\b)"
+
+/** Words that make a sentence ask the agent to change what it names. */
+const CHANGE_WORDS =
+  r"(?i)\b(add|adds|update|append|write|record|document|list|needs?|must|every|remember)\b"
+
+/** A negation that asks for the action, as in "don't forget to update". */
+const ASKING_NEGATION = r"(?i)\b(don'?t|do not|never)\s+(forget|neglect|skip|miss)\b"
+
+/**
+ * What a rule asks of one thing it names: `avoid` it, `change` it, or `""` when
+ * no sentence naming it says either. Only the sentences that name it count, so
+ * "Leave A alone. Add a line to B." asks two different things. "Don't forget
+ * to update B" asks for the change.
+ */
+pub fn anchor_stance(text: string, anchor: string) -> string {
+  const sentences = regex_replace(r"([.!?;])\s+|\n+", "$1\n", text).split("\n")
+  for sentence in sentences {
+    if !sentence.contains(anchor) {
+      continue
+    }
+    // Read the words around the names, not the names: "tests/frozen.py" is
+    // not an instruction to freeze anything.
+    let words = regex_replace(r"`[^`\n]*`", " ", sentence)
+    for path in rule_paths(words) {
+      words = words.replace(path, " ")
+    }
+    const plain = regex_replace(ASKING_NEGATION, "remember", words)
+    if regex_match(AVOID_WORDS, plain) != nil {
+      return "avoid"
+    }
+    if regex_match(CHANGE_WORDS, plain) != nil {
+      return "change"
+    }
+  }
+  return ""
+}
+
+/**
+ * The subjects on which `newer` reverses `older`. Sharing a subject is not a
+ * reversal: "never edit tests/a.py" and "verify with `pytest tests/a.py`" both
+ * stand. Only a subject one rule says to leave alone and the other says to
+ * change is.
+ */
+pub fn reversed_subjects(newer: string, older: string) -> list<string> {
+  const theirs = rule_anchors(older)
+  let reversed: list<string> = []
+  for anchor in rule_anchors(newer) {
+    if !theirs.contains(anchor) {
+      continue
+    }
+    const now_asks = anchor_stance(newer, anchor)
+    const then_asked = anchor_stance(older, anchor)
+    if now_asks != "" && then_asked != "" && now_asks != then_asked {
+      reversed = reversed + [anchor]
+    }
+  }
+  return reversed
+}
+
+/**
+ * Mark the earlier corrections that `text` reverses. Each stays in the prompt,
+ * comes due for the user's review, and its prompt line says which subject the
+ * later correction changed and that the later one wins there. None is retired:
+ * no reading of the words can show a sentence asked nothing beyond the
+ * reversed subject, so the user's Forget is what retires it. Only corrections
+ * learned from steers are touched: a pinned rule or one the user wrote into the
+ * store stays as it is.
+ */
+fn mark_reversed_corrections(
+  harness: Harness,
+  workspace_root: string,
+  id: string,
+  text: string,
+  session_id: string,
+  now: string,
+  said_at: string = "",
+) -> list<string> {
+  let flagged: list<string> = []
+  for older in agent_memories_project_records(harness, workspace_root) {
+    if older?.kind != "correction" || older?.id == id || older?.demotedAt != nil
+      || (older?.pinned ?? false)
+      || older?.source != "transcript_derived" {
+      continue
+    }
+    // Only a rule learned before these words were said is older than them.
+    if said_at != "" && to_string(older?.createdAt ?? "") >= said_at {
+      continue
+    }
+    const reversed = reversed_subjects(text, to_string(older?.text ?? ""))
+    if len(reversed) == 0 {
+      continue
+    }
+    const about = join(reversed, ", ")
+    const record = older
+      + {
+        reviewAfter: now,
+        reviewReason:
+          "a later correction in session ${session_id} changed what this says about ${about}; follow that one there, and the rest still stands",
+        revisedBy: id,
+        updatedAt: now,
+      }
+    if agent_memories_upsert(harness, record, workspace_root) {
+      flagged = flagged + [to_string(older.id)]
+    }
+  }
+  return flagged
+}
+
+/**
+ * The person kept correction `id` from the learning view. Like the same words
+ * given again in another session, it puts in doubt the older rules it reverses.
+ * Only rules learned before it was said count, so keeping an old lesson never
+ * unsettles a rule learned after it. Returns the ids put in doubt.
+ */
+pub fn project_learning_kept(
+  harness: Harness,
+  workspace_root: string,
+  id: string,
+  now: string = harness.clock.date_iso(),
+) -> list<string> {
+  const kept = agent_memories_project_records(harness, workspace_root).filter(
+    { record -> record?.id == id },
+  )
+    .to_list()
+  if len(kept) == 0 || kept[0]?.kind != "correction" || kept[0]?.source != "transcript_derived" {
+    return []
+  }
+  const evidence = kept[0]?.evidence ?? []
+  const session_id = len(evidence) > 0 ? to_string(evidence[len(evidence) - 1]?.id ?? "") : ""
+  return mark_reversed_corrections(
+    harness,
+    workspace_root,
+    id,
+    to_string(kept[0]?.text ?? ""),
+    session_id,
+    now,
+    to_string(kept[0]?.createdAt ?? ""),
+  )
+}
+
+/**
+ * `path` relative to the project root, or `""` when it lies outside it. A rule
+ * names project files from the root, so `CHANGELOG.md` is the root changelog
+ * and never `docs/CHANGELOG.md`.
+ */
+fn project_relative(path: string, workspace_root: string) -> string {
+  const root = workspace_root.ends_with("/") ? workspace_root : "${workspace_root}/"
+  if path.starts_with(root) {
+    return path[len(root):len(path)]
+  }
+  if path.starts_with("/") {
+    return ""
+  }
+  return path.starts_with("./") ? path[2:len(path)] : path
+}
+
+/**
+ * The separate things a rule asks, one per sentence, `;`-clause, or clause
+ * joined by "and", "but", "then" or "also". A rule is followed only when the
+ * turn's facts bear on every one: "Never edit tests/frozen.py, and preserve
+ * backward compatibility" asks two things and only the first can be checked.
+ */
+fn rule_obligations(text: string) -> list<string> {
+  return regex_replace(r"([.!?;])\s+|\n+|,?\s+(?:and|but|then|also)\s+", "$1\n", text).split("\n")
+    .map({ piece -> piece.trim() })
+    .filter({ piece -> piece != "" })
+    .to_list()
+}
+
+/**
+ * Whether one turn did what one rule says, and the facts that decided it.
+ * `partial` means the turn kept every part of the rule that could be checked,
+ * and the rule asks more than the turn's facts show.
+ */
+pub type RuleAdherence = {verdict: string, observed: list<string>}
+
+/**
+ * The files a turn changed, whether that accounts for every write the turn
+ * could make, and the paths it could not see, each relative to the project
+ * root and a folder ending in `/` (`turn_edits`).
+ */
+pub type TurnEdits = {paths: list<string>, accounted: bool, unobserved?: list<string>}
+
+fn attempts_for_rule(record: dict, attempts: list<CommandAttempt>) -> list<CommandAttempt> {
+  return record?.kind == "command" ? attempts.filter(
+    { attempt -> (attempt.cwd ?? "") == (record?.cwd ?? "") },
+  )
+    .to_list() : attempts
+}
+
+/**
+ * Whether the turn's record of changes can show `anchor` was left alone: it
+ * accounts for every write, and no path it could not see is, holds, or lies
+ * inside `anchor`, read from the project root.
+ */
+fn edits_see(edits: TurnEdits, anchor: string) -> bool {
+  return edits.accounted
+    && !(edits.unobserved ?? []).any(
+      { hidden ->
+        hidden == anchor
+          || (hidden.ends_with("/") && anchor.starts_with(hidden))
+          || (anchor.ends_with("/") && hidden.starts_with(anchor))
+      },
+    )
+}
+
+/**
+ * Whether the turn obeyed a rule it was given: `followed`, `violated`,
+ * `partial`, or `unobserved` when nothing the turn did bears on it.
+ *
+ * Read from what ran and what the turn edited, never from what the model said.
+ * A command the rule names that ran is followed. A path the rule says to leave
+ * alone is violated when edited, and followed when the turn edited other files
+ * but not it. A path the rule says to change is followed when edited, and
+ * violated when the turn edited other files but not it. A path's absence from
+ * the edits counts only when every write the turn could make was seen and the
+ * path is not one a census could not see.
+ * A rule in the prompt is not a rule the model used, so this is measured on
+ * every turn.
+ */
+pub fn rule_adherence(
+  record: dict,
+  attempts: list<CommandAttempt>,
+  edits: TurnEdits,
+) -> RuleAdherence {
+  const scoped = attempts_for_rule(record, attempts)
+  const edited = edits.paths
+  let followed: list<string> = []
+  let violated: list<string> = []
+  // The anchors a fact was found for, either way.
+  let checked: list<string> = []
+  const commands = rule_commands(record)
+  for command in commands {
+    if scoped.any({ attempt -> attempt.command == command }) {
+      followed = followed + ["ran `${command}`"]
+      checked = checked + [command]
+    }
+  }
+  if record?.kind == "command" {
+    const intent = to_string(record?.intent ?? "")
+    const others = scoped.filter(
+      { attempt -> attempt.intent == intent && !commands.contains(attempt.command) },
+    )
+      .map({ attempt -> attempt.command })
+      .to_list()
+    if len(followed) == 0 && len(others) > 0 {
+      violated = violated + ["ran ${quoted_list(others)} instead"]
+    }
+    // A learned command rule asks one thing: run its command.
+    const verdict = len(violated) > 0 ? "violated" : len(followed) > 0 ? "followed" : "unobserved"
+    return {verdict: verdict, observed: violated + followed}
+  }
+  const text = to_string(record?.text ?? "")
+  if len(edited) > 0 {
+    for anchor in rule_anchors(text) {
+      if commands.contains(anchor) {
+        continue
+      }
+      const path = anchor.starts_with("./") ? anchor[2:len(anchor)] : anchor
+      const touched = edited.contains(path)
+      const stance = anchor_stance(text, anchor)
+      if stance == "avoid" {
+        if touched {
+          violated = violated + ["edited ${anchor}"]
+          checked = checked + [anchor]
+        } else if edits_see(edits, path) {
+          followed = followed + ["left ${anchor} alone"]
+          checked = checked + [anchor]
+        }
+      } else if stance == "change" {
+        if touched {
+          followed = followed + ["edited ${anchor}"]
+          checked = checked + [anchor]
+        } else if edits_see(edits, path) {
+          violated = violated + ["did not edit ${anchor}"]
+          checked = checked + [anchor]
+        }
+      }
+    }
+  }
+  const all_checked = rule_obligations(text).all(
+    { piece -> checked.any({ anchor -> piece.contains(anchor) }) },
+  )
+  const verdict = if len(violated) > 0 {
+    "violated"
+  } else if len(followed) == 0 {
+    "unobserved"
+  } else if all_checked {
+    "followed"
+  } else {
+    "partial"
+  }
+  return {verdict: verdict, observed: violated + followed}
+}
+
+fn correction_memory_id(text: string) -> string {
+  return "learned-correction-${sha256(text)[0:12]}"
+}
+
+/** Sessions in which the same correction must recur before it becomes a project rule. */
+const SESSIONS_TO_ADOPT = 2
+
+/**
+ * A steer narrows the work in hand. It becomes a project rule when the person
+ * gives it again in another session, or keeps it from the learning view
+ * (`/memory accept`); until then it is pending, never given to a prompt, and
+ * low confidence. "Only cover internal/store" was otherwise given to every
+ * later, unrelated turn. The wording of one steer never decides it: no phrase
+ * list reads every language, and "whenever" can narrow a single task.
+ */
+fn adopted_status(evidence: list) -> dict {
+  let sessions: list<string> = []
+  for cited in evidence {
+    const id = to_string(cited?.id ?? "")
+    if id != "" && !sessions.contains(id) {
+      sessions = sessions + [id]
+    }
+  }
+  if len(sessions) >= SESSIONS_TO_ADOPT {
+    return {status: "accepted", confidence: "medium"}
+  }
+  return {status: "pending", confidence: "low"}
+}
+
+fn correction_record(text: string, session_id: string, now: string, event: string = "") -> dict {
+  const evidence = [session_evidence(session_id, event)]
+  return adopted_status(evidence)
+    + {
+      id: correction_memory_id(text),
+      scope: "project",
+      text: text,
+      source: "transcript_derived",
+      pinned: false,
+      kind: "correction",
+      trust: "user_authored",
+      evidence: evidence,
+      createdAt: now,
+      updatedAt: now,
+      reviewAfter: recheck_after(now, CORRECTION_RECHECK_DAYS),
+      uses: [],
+    }
+}
+
+/**
+ * The marks a demotion or a doubt leaves on a stored record. `challengedOver`
+ * is the path the tests challenged, set with the flag that challenge raised.
+ */
+const DOUBT_MARKS = ["demotedAt", "demotedReason", "reviewReason", "revisedBy", "challengedOver"]
+
+fn without_keys(record: dict, dropped: list<string>) -> dict {
+  let kept = {}
+  for key in record.keys() {
+    if !dropped.contains(key) {
+      kept = kept + {[key]: record[key]}
+    }
+  }
+  return kept
+}
+
+/**
+ * The user said these words again: the stored record keeps everything it is
+ * (pinned, status, source, trust) and gains the new evidence, so a repeat never
+ * rebuilds it. Only the doubt or demotion marks are lifted. A pending one said
+ * again in another session, or restated as a standing rule, is adopted.
+ */
+fn restated_correction(stored: dict, fresh: dict) -> dict {
+  const evidence = (stored?.evidence ?? []) + fresh.evidence
+  const adopted = if stored?.status == "pending" {
+    adopted_status(evidence)
+  } else {
+    {}
+  }
+  return without_keys(stored, DOUBT_MARKS)
+    + adopted
+    + {
+      evidence: evidence,
+      uses: stored?.uses ?? [],
+      updatedAt: fresh.updatedAt,
+      reviewAfter: fresh.reviewAfter,
+    }
+}
+
+/** Sessions in which the tests must challenge a correction before it is flagged. */
+const CHALLENGED_SESSIONS_TO_FLAG = 2
+
+/** Days within which those sessions must fall; older challenges no longer count. */
+const CHALLENGE_WINDOW_DAYS = 30
+
+fn names_path(failure: TestOutputFailure, anchor: string) -> bool {
+  return failure.name.contains(anchor) || failure.message.contains(anchor)
+}
+
+/**
+ * What one turn's tests said about the paths a correction says to leave alone.
+ * `challenged` is the path they pushed back on, or `""`, and `upheld` the
+ * paths they agreed with.
+ */
+pub type TestsOnRule = {challenged: string, upheld: list<string>}
+
+pub const TESTS_SAID_NOTHING: TestsOnRule = {challenged: "", upheld: []}
+
+/**
+ * What this turn's tests said about a correction. A failing test naming a path
+ * the rule says to leave alone is not enough to challenge it: it may report a
+ * protected fixture the source code no longer matches. The turn challenges the
+ * rule only when its last test run still fails naming the path while the turn
+ * left the path alone, or when the turn edited the path and the last run
+ * passed, so the suite got green only by going against the rule. A turn whose
+ * last test run passed while it left the path alone upholds the rule there.
+ * `edited` is this turn's changed paths, relative to the project root.
+ */
+pub fn tests_on_rule(
+  record: dict,
+  attempts: list<CommandAttempt>,
+  edited: list<string>,
+) -> TestsOnRule {
+  if !["", "correction"].contains(to_string(record?.kind ?? "")) {
+    return TESTS_SAID_NOTHING
+  }
+  const runs = attempts.filter({ attempt -> attempt.tests_executed }).to_list()
+  if len(runs) == 0 {
+    return TESTS_SAID_NOTHING
+  }
+  const last = runs[len(runs) - 1]
+  const text = to_string(record?.text ?? "")
+  let upheld: list<string> = []
+  for anchor in rule_anchors(text) {
+    if anchor_stance(text, anchor) != "avoid" {
+      continue
+    }
+    const touched = edited.contains(anchor.starts_with("./") ? anchor[2:len(anchor)] : anchor)
+    if !touched && last.tests_passed {
+      upheld = upheld + [anchor]
+    }
+    if !runs.any({ run -> run.failures.any({ failure -> names_path(failure, anchor) }) }) {
+      continue
+    }
+    const still_red = !touched && last.failures.any({ failure -> names_path(failure, anchor) })
+    const forced = touched && last.tests_passed
+    if still_red || forced {
+      return {challenged: anchor, upheld: []}
+    }
+  }
+  return {challenged: "", upheld: upheld}
+}
+
+/**
+ * The distinct sessions whose tests challenged `record` over `anchor` within
+ * the window before `now`, counting only those since the tests last upheld it
+ * there: challenges months apart, or ones a later green session answered, do
+ * not add up.
+ */
+fn challenged_sessions(record: dict, anchor: string, now: string) -> list<string> {
+  const since = date_add(date_parse(now), duration_days(-CHALLENGE_WINDOW_DAYS))
+  let sessions: list<string> = []
+  for use in record?.uses ?? [] {
+    if (use?.upheld ?? []).contains(anchor) {
+      sessions = []
+      continue
+    }
+    const session = to_string(use?.session_id ?? "")
+    const recent = date_parse(to_string(use?.at ?? now)) >= since
+    if to_string(use?.challenged ?? "") == anchor && recent && !sessions.contains(session) {
+      sessions = sessions + [session]
+    }
+  }
+  return sessions
+}
+
+/**
+ * Lift the flag a challenge over `anchor` raised, once a later session's tests
+ * upheld the rule there. A doubt a reversing correction raised (`revisedBy`)
+ * stays for the user.
+ */
+fn lifted_challenge(record: dict, now: string) -> dict {
+  if record?.revisedBy != nil {
+    return without_keys(record, ["challengedOver"])
+  }
+  return without_keys(record, ["challengedOver", "reviewReason"])
+    + {reviewAfter: recheck_after(now, CORRECTION_RECHECK_DAYS)}
+}
+
+/**
+ * Grade each rule the turn was given. A remembered command that the turn ran
+ * and that worked is confirmed and its recheck date moves out. One that the
+ * turn ran and that broke is demoted: it stays in the store for the user to
+ * see, and leaves the prompt. Every use also records whether the turn obeyed it.
+ */
+fn grade_given_rules(
+  harness: Harness,
+  workspace_root: string,
+  session_id: string,
+  given: list,
+  now: string,
+  attempts: list<CommandAttempt>,
+  edits: TurnEdits,
+  start: ProjectLearningReceipt,
+) -> ProjectLearningReceipt {
+  let receipt = start
+  for record in given.filter({ record -> record?.scope == "project" }) {
+    const id = to_string(record?.id ?? "")
+    const named = rule_commands(record)
+    const ran = attempts_for_rule(record, attempts).filter(
+      { attempt -> named.contains(attempt.command) },
+    )
+      .to_list()
+    let verdict = "given"
+    if ran.any({ attempt -> attempt_works(attempt) }) {
+      verdict = "confirmed"
+    } else if len(ran) > 0 && ran.all({ attempt -> attempt_broken(attempt) }) {
+      verdict = "contradicted"
+    }
+    const adherence = rule_adherence(record, attempts, edits)
+    if adherence.verdict == "followed" {
+      receipt = receipt + {followed: receipt.followed + [id]}
+    } else if adherence.verdict == "violated" {
+      receipt = receipt + {violated: receipt.violated + [id]}
+    }
+    const tests = tests_on_rule(record, attempts, edits.paths)
+    let updated = with_use(record, session_id, now, verdict, adherence, tests)
+    if verdict == "confirmed" {
+      updated = updated + {reviewAfter: recheck_after(now)}
+      receipt = receipt + {confirmed: receipt.confirmed + [id]}
+    } else if verdict == "contradicted" {
+      const broke = quoted_list(ran.map({ attempt -> attempt.command }).to_list())
+      const reason = "${broke} failed without running in ${session_id}"
+      if record?.kind == "correction" {
+        // The user's own words are never retired by evidence about part of
+        // them: a sentence that names a failed command may ask anything else
+        // too. Keep it, and put the failure in front of the model and the user.
+        updated = updated + {reviewAfter: now, reviewReason: reason}
+        receipt = receipt + {flagged: receipt.flagged + [id]}
+      } else {
+        updated = updated + {demotedAt: now, demotedReason: reason}
+        receipt = receipt + {demoted: receipt.demoted + [id]}
+      }
+    }
+    // After the verdict, so a confirmation's recheck date never hides the flag.
+    // A test has no authority to relax the user's own words, so a challenged
+    // correction, pinned or not, stays in the prompt as it is and only comes
+    // due for the user's review. A later session whose tests pass with the path
+    // left alone answers the challenge and lifts the flag it raised.
+    const challenged_in = challenged_sessions(updated, tests.challenged, now)
+    if tests.challenged != "" && len(challenged_in) >= CHALLENGED_SESSIONS_TO_FLAG {
+      updated = updated
+        + {
+          reviewAfter: now,
+          reviewReason:
+            "in ${len(challenged_in)} sessions the tests failed over ${tests.challenged}, which this rule says to leave alone",
+          challengedOver: tests.challenged,
+        }
+      receipt = receipt + {flagged: receipt.flagged + [id]}
+    } else if updated?.challengedOver != nil
+      && tests.upheld.contains(to_string(updated.challengedOver)) {
+      updated = lifted_challenge(updated, now)
+    }
+    if agent_memories_upsert(harness, updated, workspace_root) {
+      receipt = receipt + {used: receipt.used + [id]}
+    }
+  }
+  return receipt
+}
+
+/**
+ * Grade the rules this turn was given against what the turn did, then learn
+ * from its commands and the user's steers. `edited` is the paths this turn
+ * changed, which decide whether a rule about a path was obeyed.
+ */
+pub fn project_learning_record_turn(
+  harness: Harness,
+  workspace_root: string,
+  session_id: string,
+  messages: list,
+  given: list,
+  now: string,
+  steers: list<string> = [],
+  steer_events: list<SteerEvent> = [],
+  edited: list<string> = [],
+) -> ProjectLearningReceipt {
+  const attempts = turn_command_attempts(harness, messages, steers, workspace_root)
+  let receipt = PROJECT_LEARNING_NOTHING + {attempts: len(attempts), steers: len(steers)}
+  receipt = grade_given_rules(
+    harness,
+    workspace_root,
+    session_id,
+    given,
+    now,
+    attempts,
+    turn_edits(
+      messages,
+      edited.map({ path -> project_relative(path, workspace_root) }).filter({ path -> path != "" })
+        .to_list(),
+      steers,
+    ),
+    receipt,
+  )
+  const existing = agent_memories_project_records(harness, workspace_root)
+  let baselines: list<CommandBaseline> = []
+  let checked: dict<string, list<ProjectCheck>> = {}
+  for attempt in attempts {
+    const cwd = attempt.cwd ?? ""
+    if checked[cwd] == nil {
+      checked[cwd] = project_check_candidates(
+        harness,
+        path_join(workspace_root, cwd),
+        workspace_root,
+      )
+        .filter({ candidate -> candidate.source != "learned" })
+        .to_list()
+    }
+    if !baselines.any({ baseline -> baseline.cwd == cwd && baseline.intent == attempt.intent }) {
+      baselines = baselines + [{cwd: cwd, intent: attempt.intent, candidates: checked[cwd]}]
+    }
+  }
+  for lesson in command_lessons(attempts, baselines) {
+    const id = command_memory_id(lesson.intent, lesson.cwd ?? "")
+    const prior = existing.filter({ record -> record?.id == id }).to_list()
+    // The same command again is nothing new, unless the rule decayed at its
+    // recheck date: then this turn is the confirmation it lacked.
+    const current = len(prior) > 0 && prior[0]?.command == lesson.command
+      && prior[0]?.demotedAt == nil
+      && to_string(prior[0]?.reviewAfter ?? "") > now
+    if current {
+      continue
+    }
+    const record = {
+      id: id,
+      scope: "project",
+      text: command_lesson_text(lesson),
+      status: "accepted",
+      source: "transcript_derived",
+      confidence: "medium",
+      pinned: false,
+      kind: "command",
+      intent: lesson.intent,
+      command: lesson.command,
+      cwd: lesson.cwd ?? "",
+      trust: "observed",
+      evidence: [session_evidence(session_id)],
+      createdAt: now,
+      updatedAt: now,
+      reviewAfter: recheck_after(now),
+      uses: len(prior) > 0 && prior[0]?.command == lesson.command ? prior[0]?.uses ?? [] : [],
+    }
+      + (lesson.baseline == nil ? {} : {
+        command_source: lesson.command_source,
+        command_origin: lesson.command_origin,
+        baseline: lesson.baseline,
+      })
+    if agent_memories_upsert(harness, record, workspace_root) {
+      receipt = receipt + {learned: receipt.learned + [id]}
+    }
+  }
+  // A correction is kept verbatim. Each steer is read once, in the order the
+  // user gave it. Saying the same words again, in a later steer, re-learns
+  // them: it lifts a demotion or a doubt, cites the new steer, and puts the
+  // corrections it reverses in doubt, so the user's latest word wins.
+  const occurrences = len(steer_events) > 0 ? steer_events : steers.map(
+    { text -> {text: text, event: ""} },
+  )
+    .to_list()
+  for steer in occurrences {
+    if len(steer.text) > CORRECTION_TEXT_MAX {
+      continue
+    }
+    for text in correction_clauses(steer.text) {
+      const id = correction_memory_id(text)
+      const stored = agent_memories_project_records(harness, workspace_root).filter(
+        { record -> record?.id == id },
+      )
+        .to_list()
+      if len(stored) > 0 && cites_steer(stored[0], session_id, steer.event) {
+        continue
+      }
+      let record = correction_record(text, session_id, now, steer.event)
+      if len(stored) > 0 {
+        record = restated_correction(stored[0], record)
+      }
+      if !agent_memories_upsert(harness, record, workspace_root) {
+        continue
+      }
+      receipt = receipt + {learned: receipt.learned + [id]}
+      // The user's newer words that reverse an older correction put it in doubt,
+      // once they are a project rule; a steer for the work in hand reverses nothing.
+      if record?.status != "accepted" {
+        continue
+      }
+      const marked = mark_reversed_corrections(harness, workspace_root, id, text, session_id, now)
+      receipt = receipt + {flagged: receipt.flagged + marked}
+    }
+  }
+  return receipt
+}
+
+/**
+ * The turn-completion seam. Best effort: a learning failure never reaches the
+ * turn the user already has an answer for. Off when the context tier excludes
+ * learned context, so a measurement arm can run without it. `edit_mark` is
+ * `host_session_edit_mark()` taken when the turn started, so the turn is graded
+ * on its own edits and not on earlier turns'.
+ */
+pub fn project_learning_after_turn(
+  harness: Harness,
+  workspace_root: string,
+  session_id: string,
+  edit_mark: int,
+) -> ProjectLearningReceipt {
+  guard ablation_includes_learned(harness) && workspace_root != "" && session_id != "" else {
+    return PROJECT_LEARNING_NOTHING
+  }
+  const controls = try {
+    harness.agent.session_control_events(session_id)
+  } catch (e) {
+    []
+  }
+  const receipt = try {
+    project_learning_record_turn(
+      harness,
+      workspace_root,
+      session_id,
+      harness.agent.session_messages(session_id),
+      agent_memories_prompt_records(harness, workspace_root),
+      harness.clock.date_iso(),
+      session_steers(controls),
+      session_steer_events(controls),
+      host_session_edited_paths_since(edit_mark),
+    )
+  } catch (e) {
+    harness.obs.log_warn("PROJECT_LEARNING: skipped err=${to_string(e)}")
+    PROJECT_LEARNING_NOTHING
+  }
+  harness.obs.log_info(
+    "PROJECT_LEARNING: attempts=${receipt.attempts} steers=${receipt.steers} learned=${join(receipt.learned, ",")} confirmed=${join(receipt.confirmed, ",")} demoted=${join(receipt.demoted, ",")} flagged=${join(receipt.flagged, ",")} used=${len(receipt.used)} followed=${join(receipt.followed, ",")} violated=${join(receipt.violated, ",")}",
+  )
+  return receipt
+}

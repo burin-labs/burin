@@ -1,0 +1,995 @@
+// Coverage for #2966 (v1) — hierarchical AGENTS.md / CLAUDE.md loading.
+//
+// Today (pre-#2966) Burin loaded only the WORKSPACE ROOT AGENTS.md/CLAUDE.md.
+// These tests pin the v1 "root + nested subtree" gather:
+//   - root-only repo => block byte-identical to the legacy join (no regression)
+//   - monorepo (root + packages/a + packages/b) => all present, root first,
+//     each path-labelled, ordered by ascending depth
+//   - a directory with AGENTS.md + identical/symlinked CLAUDE.md => content once
+//   - budget overflow => root retained, deep files cut, omission note present,
+//     ceiling not exceeded
+//   - empty repo => empty block, no throw
+//
+// The fixtures stage a REAL temp directory tree (`with_temp_dir` +
+// `harness.fs.*`); the gather reads it through the same `host_list_entries` /
+// `host_read_text` capabilities the live loop uses.
+import { resolve_workspace_guidance } from "std/agent/workspace_guidance"
+import { estimate_text_tokens } from "std/llm/budget"
+import { with_scenario, with_temp_dir } from "std/testing"
+import {
+  build_context_assembly_receipt,
+} from "../../pipelines/lib/context/context-assembly-receipt"
+import {
+  AgentInstructionBlock,
+  AgentInstructionSource,
+  gather_agent_instruction_blocks,
+  hierarchical_agent_instructions,
+  hierarchical_agent_instructions_result,
+  render_agent_instruction_blocks_result,
+  scoped_agent_instructions_result,
+} from "../../pipelines/lib/host/agent-instructions"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+
+/** Run a thunk with the workspace facts mocked to a real fixture `root`. */
+fn under_root(harness: Harness, root: string, thunk: fn() -> unknown) -> unknown {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  const value = with_scenario(
+    harness,
+    {capabilities: unified_loop_project_mocks(root), llm: []},
+    { _ -> thunk() },
+  )
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return value
+}
+
+/** The legacy root-only join, reproduced here as the no-regression oracle. */
+fn legacy_root_only_join(fs: HarnessFs, root: string) -> string {
+  let blocks: list = []
+  for path in ["AGENTS.md", "CLAUDE.md", ".cursorrules", ".burin/rules.md"] {
+    const body = try {
+      to_string(fs.read_text(path_join(root, path)) ?? "")
+    } catch {
+      ""
+    }
+    if body {
+      blocks = blocks + ["# ${path}\n${body}"]
+    }
+  }
+  return join(blocks, "\n\n")
+}
+
+fn block_paths(blocks: list) -> list {
+  let paths: list = []
+  for block in blocks ?? [] {
+    paths = paths + [to_string(block?.path ?? "")]
+  }
+  return paths
+}
+
+fn gather_blocks_under_root(harness: Harness, root: string) -> list {
+  const value = under_root(harness, root, { -> gather_agent_instruction_blocks(harness) })
+  if type_of(value) == "list" {
+    return value
+  }
+  return []
+}
+
+pipeline test_hierarchical_root_only_byte_identical_to_legacy(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(
+        path_join(root, "AGENTS.md"),
+        "# Root rules\n\n- Prefer the simplest implementation.\n- Keep BurinCore cross-platform.\n",
+      )
+      const legacy = legacy_root_only_join(harness.fs, root)
+      const actual = to_string(
+        under_root(harness, root, { -> hierarchical_agent_instructions(harness, 0) }),
+      )
+      // `trim` on the oracle, and only on the oracle, for one named reason:
+      // the shared resolver normalizes each source body, so a rule file's
+      // trailing newline no longer reaches the block. That is the sole
+      // difference from the pre-#2966 join, it is whitespace at the very end of
+      // the prompt slot, and every byte of the content is still pinned below.
+      // Trimming anything else here would be deleting the oracle rather than
+      // stating what changed.
+      assert(
+        actual == trim(legacy),
+        "root-only repo must be byte-identical to the legacy join.\nlegacy:\n${legacy}\nactual:\n${actual}",
+      )
+      assert(actual.contains("# AGENTS.md"), "root block must carry its path label")
+      return nil
+    },
+  )
+}
+
+pipeline test_hierarchical_monorepo_orders_root_first_by_depth(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Root rule: own the whole repo.\n")
+      harness.fs.mkdir(path_join(root, "packages"))
+      harness.fs.mkdir(path_join(root, "packages", "a"))
+      harness.fs.mkdir(path_join(root, "packages", "b"))
+      harness.fs.write_text(
+        path_join(root, "packages", "a", "AGENTS.md"),
+        "Package A rule: use vitest.\n",
+      )
+      harness.fs.write_text(
+        path_join(root, "packages", "b", "AGENTS.md"),
+        "Package B rule: use pytest.\n",
+      )
+      const blocks = gather_blocks_under_root(harness, root)
+      const paths = block_paths(blocks)
+      assert(len(paths) == 3, "all three AGENTS.md files must be gathered; got ${paths}")
+      assert(paths[0] == "AGENTS.md", "root AGENTS.md must come first; got ${paths}")
+      assert(
+        paths.contains("packages/a/AGENTS.md"),
+        "nested package A must be present; got ${paths}",
+      )
+      assert(
+        paths.contains("packages/b/AGENTS.md"),
+        "nested package B must be present; got ${paths}",
+      )
+      const rendered = to_string(
+        under_root(harness, root, { -> hierarchical_agent_instructions(harness, 4000) }),
+      )
+      const root_at = rendered.index_of("Root rule: own the whole repo.")
+      const a_at = rendered.index_of("Package A rule: use vitest.")
+      const b_at = rendered.index_of("Package B rule: use pytest.")
+      assert(
+        root_at >= 0 && a_at >= 0 && b_at >= 0,
+        "every rule body must render; got:\n${rendered}",
+      )
+      assert(
+        root_at < a_at && root_at < b_at,
+        "root must render before nested packages; got:\n${rendered}",
+      )
+      assert(
+        rendered.contains("# packages/a/AGENTS.md"),
+        "nested block must carry its repo-relative label",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_hierarchical_includes_root_cursor_mdc_rule_cards(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Root rule: keep CI green.\n")
+      harness.fs.mkdir(path_join(root, ".cursor"))
+      harness.fs.mkdir(path_join(root, ".cursor", "rules"))
+      harness.fs.write_text(
+        path_join(root, ".cursor", "rules", "frontend.mdc"),
+        "---\nglobs: [\"**/*.tsx\"]\nalwaysApply: false\n---\nPrefer accessible labels.\n",
+      )
+      harness.fs.write_text(
+        path_join(root, ".cursor", "rules", "backend.mdc"),
+        "---\nalwaysApply: true\n---\nKeep database migrations reversible.\n",
+      )
+      harness.fs.write_text(
+        path_join(root, ".cursor", "rules", "notes.md"),
+        "not a Cursor rule card\n",
+      )
+      const blocks = gather_blocks_under_root(harness, root)
+      const paths = block_paths(blocks)
+      assert(
+        paths == ["AGENTS.md", ".cursor/rules/backend.mdc", ".cursor/rules/frontend.mdc"],
+        "Cursor .mdc rule cards must be included after root rules, sorted by filename; got ${paths}",
+      )
+      assert(
+        blocks[1]?.scope == "editor_pack" && blocks[2]?.scope == "editor_pack",
+        "the resolver's editor-pack scope must survive Burin's prompt adapter",
+      )
+      const rendered = to_string(
+        under_root(harness, root, { -> hierarchical_agent_instructions(harness, 4000) }),
+      )
+      assert(rendered.contains("# .cursor/rules/backend.mdc"), "backend cursor card must render")
+      assert(rendered.contains("# .cursor/rules/frontend.mdc"), "frontend cursor card must render")
+      assert(rendered.contains("alwaysApply: true"), "Cursor frontmatter must be preserved")
+      assert(
+        rendered.contains("globs: [\"**/*.tsx\"]"),
+        "Cursor glob frontmatter must be preserved",
+      )
+      assert(!rendered.contains("notes.md"), "non-.mdc files in .cursor/rules must be ignored")
+      return nil
+    },
+  )
+}
+
+/**
+ * CLAUDE.md frequently mirrors AGENTS.md byte-for-byte (this very repo
+ * symlinks it). Identical content must appear exactly once.
+ */
+pipeline test_hierarchical_dedups_symlinked_claude_md(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      const body = "# Shared rules\n\n- Edit AGENTS.md only.\n"
+      harness.fs.write_text(path_join(root, "AGENTS.md"), body)
+      harness.fs.write_text(path_join(root, "CLAUDE.md"), body)
+      const blocks = gather_blocks_under_root(harness, root)
+      const paths = block_paths(blocks)
+      assert(
+        len(paths) == 1,
+        "identical AGENTS.md/CLAUDE.md must collapse to one block; got ${paths}",
+      )
+      assert(paths[0] == "AGENTS.md", "the AGENTS.md copy must win the dedup; got ${paths}")
+      const rendered = to_string(
+        under_root(harness, root, { -> hierarchical_agent_instructions(harness, 4000) }),
+      )
+      assert(
+        !rendered.contains("# CLAUDE.md"),
+        "the duplicate CLAUDE.md must not render; got:\n${rendered}",
+      )
+      // The receipt still names the duplicate, so the dedupe is visible in
+      // diagnostics rather than reading as a file nobody found.
+      const result = under_root(
+        harness,
+        root,
+        { -> hierarchical_agent_instructions_result(harness, 4000) },
+      )
+      const duplicate = (result?.sources ?? []).filter({ s -> return s?.path == "CLAUDE.md" })
+      assert(
+        len(duplicate) == 1 && duplicate[0]?.skipped == "duplicate_body"
+          && !(duplicate[0]?.delivered ?? true),
+        "the census must name CLAUDE.md as a skipped duplicate; got ${json_stringify(result?.sources)}",
+      )
+      assert_eq(
+        duplicate[0]?.chars,
+        len(trim(body)),
+        "omitted text retains the resolver's measured size",
+      )
+      assert_eq(result?.source_count, len(result?.sources), "the count includes found duplicates")
+      assert_eq(result?.source_count, 2, "one delivered source and one omitted source were found")
+      return nil
+    },
+  )
+}
+
+pipeline test_hierarchical_keeps_differing_claude_md(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Agents rule: prefer table tests.\n")
+      harness.fs.write_text(
+        path_join(root, "CLAUDE.md"),
+        "Claude rule: never touch vendored code.\n",
+      )
+      const blocks = gather_blocks_under_root(harness, root)
+      const paths = block_paths(blocks)
+      assert(
+        paths.contains("AGENTS.md") && paths.contains("CLAUDE.md"),
+        "a differing CLAUDE.md must still render alongside AGENTS.md; got ${paths}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_hierarchical_budget_keeps_root_and_notes_omission(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Root rule: keep the build green.\n")
+      harness.fs.mkdir(path_join(root, "deep"))
+      let big = "# Deep rules\n"
+      let i = 0
+      while i < 300 {
+        big = "${big}- deep rule ${i}: scope the diff and keep tests deterministic.\n"
+        i = i + 1
+      }
+      harness.fs.write_text(path_join(root, "deep", "AGENTS.md"), big)
+      const budget = 40
+      const rendered = to_string(
+        under_root(harness, root, { -> hierarchical_agent_instructions(harness, budget) }),
+      )
+      assert(
+        rendered.contains("Root rule: keep the build green."),
+        "root must be retained under budget; got:\n${rendered}",
+      )
+      assert(
+        rendered.contains("<truncated:"),
+        "deeper subtree omission must be noted; got:\n${rendered}",
+      )
+      assert(
+        rendered.contains("deep/AGENTS.md"),
+        "the omission note must name the cut file; got:\n${rendered}",
+      )
+      assert(
+        !rendered.contains("- deep rule 0:"),
+        "the omitted file body must not render; got:\n${rendered}",
+      )
+      assert(
+        estimate_text_tokens(rendered) <= budget + 60,
+        "rendered block must stay near the budget (root + omission note); got ${estimate_text_tokens(rendered)} tokens",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_guidance_receipt_keeps_scope_order_and_budget_omission(harness: Harness) {
+  const result = render_agent_instruction_blocks_result(
+    [
+      AgentInstructionBlock {
+        path: "/home/test/.claude/CLAUDE.md",
+        content: "Personal guidance.",
+        depth: 0,
+        scope: "user",
+        user_scope: true,
+      },
+      AgentInstructionBlock {
+        path: "AGENTS.md",
+        content: "Workspace guidance.",
+        depth: 0,
+        scope: "workspace",
+        user_scope: false,
+      },
+      AgentInstructionBlock {
+        path: "packages/a/AGENTS.md",
+        content: "Nested guidance that cannot fit after the root.",
+        depth: 2,
+        scope: "scoped",
+        user_scope: false,
+      },
+    ],
+    18,
+  )
+  const sources = result.sources
+  assert(len(sources) == 3, "the receipt must retain every discovered file")
+  assert(
+    sources[0]?.path == "/home/test/.claude/CLAUDE.md" && sources[0]?.scope == "user",
+    "personal guidance must retain its prompt order and scope",
+  )
+  assert(
+    sources[1]?.path == "AGENTS.md" && sources[1]?.scope == "workspace"
+      && (sources[1]?.delivered ?? false),
+    "the root must be reported as delivered workspace guidance",
+  )
+  assert(
+    sources[2]?.path == "packages/a/AGENTS.md" && sources[2]?.scope == "scoped"
+      && !(sources[2]?.delivered ?? true),
+    "a budget-dropped nested file must remain named and scoped in the receipt",
+  )
+  assert(result.rendered.contains("AGENTS.md"), "the delivered root must reach the prompt")
+  const receipt = build_context_assembly_receipt(
+    harness.clock,
+    {project_rules_sources: sources, project_rules_source_count: 3},
+    {layers: [], system_prompt: result.rendered},
+    {},
+    "guidance-test",
+  )
+  assert(receipt.guidance_files_found == 3, "the assembled receipt must count every file")
+  assert(
+    receipt.guidance_files[0]?.scope == "user"
+      && receipt.guidance_files[1]?.scope == "workspace"
+      && receipt.guidance_files[2]?.scope == "scoped"
+      && !(receipt.guidance_files[2]?.delivered ?? true),
+    "the typed event must preserve the same scope, order, and omission as the prompt render",
+  )
+}
+
+/** A repo without instruction files must not synthesize an empty card. */
+pipeline test_hierarchical_empty_repo_returns_empty_block(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, "README.md"), "no rules here\n")
+      const blocks = gather_blocks_under_root(harness, root)
+      assert(len(blocks) == 0, "a repo with no instruction files must gather zero blocks")
+      const rendered = to_string(
+        under_root(harness, root, { -> hierarchical_agent_instructions(harness, 4000) }),
+      )
+      assert(rendered == "", "no instruction files must render an empty block; got:\n${rendered}")
+      return nil
+    },
+  )
+}
+
+pipeline test_hierarchical_skips_ignored_directories(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Root rule.\n")
+      for ignored in [
+        "node_modules/dep",
+        ".claude/worktrees/nested",
+        ".swiftpm/cache",
+        "vendor/pkg",
+      ] {
+        let current = root
+        for part in ignored.split("/") {
+          current = path_join(current, part)
+          if !harness.fs.exists(current) {
+            harness.fs.mkdir(current)
+          }
+        }
+        harness.fs.write_text(path_join(current, "AGENTS.md"), "Ignored nested rule.\n")
+      }
+      const blocks = gather_blocks_under_root(harness, root)
+      const paths = block_paths(blocks)
+      assert(
+        len(paths) == 1 && paths[0] == "AGENTS.md",
+        "canonical ignored directories must not contribute rules; got ${paths}",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * The workspace boundary and the ignore list, asserted together because they are
+ * one admission rule in the adapter and a test that checked only one of them
+ * would pass while the other was gone.
+ *
+ * Every arm here is a file the shared resolver really does find: the positive
+ * control below reads the same tree with the resolver's own defaults and proves
+ * each planted file is discoverable. Without that control, deleting the filter
+ * and deleting the fixtures would look identical from here.
+ */
+pipeline test_hierarchical_admits_only_contained_unignored_files(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { outer ->
+      // A rule file ABOVE the workspace. The resolver offers an ancestor tier,
+      // so this is exactly the file that reached the prompt before the filter.
+      harness.fs.write_text(path_join(outer, "AGENTS.md"), "OUTSIDE_ROOT_RULE\n")
+      const root = path_join(outer, "workspace")
+      harness.fs.mkdir(root)
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "IN_WORKSPACE_RULE\n")
+      // A nested rule file that must survive: the negative control on the
+      // filter itself, so "admits nothing" cannot pass this test.
+      harness.fs.mkdir(path_join(root, "packages"))
+      harness.fs.mkdir(path_join(root, "packages", "a"))
+      harness.fs.write_text(
+        path_join(root, "packages", "a", "AGENTS.md"),
+        "NESTED_WORKSPACE_RULE\n",
+      )
+      // Three ignored directories, each chosen because only Burin's predicate
+      // rejects it. None appears in the resolver's own skip list, and the first
+      // two cannot be expressed as a bare name at all: one needs case folding,
+      // the other a `build-` prefix rule.
+      for ignored in ["Build", "build-artifacts", "coverage"] {
+        const dir = path_join(root, ignored)
+        harness.fs.mkdir(dir)
+        harness.fs.write_text(path_join(dir, "AGENTS.md"), "IGNORED_RULE_${ignored}\n")
+      }
+      // Positive control: a non-null read through the resolver's own defaults.
+      const wide = resolve_workspace_guidance(harness.fs, {workspace_root: root, max_depth: 8})
+      let wide_paths: list = []
+      for entry in wide.sources {
+        wide_paths = wide_paths + [to_string(entry.path)]
+      }
+      assert(
+        wide_paths.contains(path_join(outer, "AGENTS.md")),
+        "the resolver must actually find the above-root file, or the boundary "
+          + "assertion below proves nothing; got ${wide_paths}",
+      )
+      let found_ignored = false
+      for path in wide_paths {
+        if path.contains("/Build/") || path.contains("/build-artifacts/") {
+          found_ignored = true
+        }
+      }
+      assert(
+        found_ignored,
+        "the resolver must actually walk into Build/ and build-artifacts/, or the "
+          + "ignore assertion below proves nothing; got ${wide_paths}",
+      )
+      const blocks = gather_blocks_under_root(harness, root)
+      const paths = block_paths(blocks)
+      assert(
+        len(paths) == 2 && paths[0] == "AGENTS.md" && paths[1] == "packages/a/AGENTS.md",
+        "only contained, unignored guidance may reach the prompt, and nested "
+          + "workspace rules must still reach it; got ${paths}",
+      )
+      assert(
+        blocks[0]?.scope == "workspace" && blocks[1]?.scope == "scoped",
+        "the prompt adapter must retain the resolver's root and nested scopes",
+      )
+      return nil
+    },
+  )
+}
+
+// --- Context-assembly receipt (bc#8438) ------------------------------------
+//
+// The receipt exists so a reader can answer "did the repository guidance reach
+// the model" from the product's own record. These pin the two readings that
+// were previously indistinguishable: a workspace with rules that were
+// delivered, and a workspace with no rules at all.
+/** The per-file census the receipt reports, gathered under a fixture root. */
+fn instruction_sources_under_root(harness: Harness, root: string, budget: int) -> list {
+  const blocks = gather_blocks_under_root(harness, root)
+  const sources = under_root(
+    harness,
+    root,
+    { -> render_agent_instruction_blocks_result(blocks, budget).sources },
+  )
+  let out: list = []
+  for source in sources ?? [] {
+    out = out + [source]
+  }
+  return out
+}
+
+pipeline test_receipt_lists_each_guidance_file_with_its_size(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      // Deliberately different lengths, so a census that reported one size for
+      // both, or a constant, cannot pass.
+      const root_body = "ROOT_RULE\n"
+      harness.fs.write_text(path_join(root, "AGENTS.md"), root_body)
+      harness.fs.mkdir(path_join(root, "packages"))
+      harness.fs.mkdir(path_join(root, "packages", "a"))
+      const nested_body = "NESTED_RULE_THAT_IS_LONGER\n"
+      harness.fs.write_text(path_join(root, "packages", "a", "AGENTS.md"), nested_body)
+      const sources = instruction_sources_under_root(harness, root, 0)
+      assert(len(sources) == 2, "both guidance files must appear in the census; got ${sources}")
+      assert(
+        sources[0].path == "AGENTS.md" && sources[1].path == "packages/a/AGENTS.md",
+        "the census must name each file by the path the model sees; got ${sources}",
+      )
+      // The size, not a boolean. A one-line stub and a real rule set both read
+      // as `present: true`, which is why the receipt carries a measurement.
+      // The gather trims each file body, so the oracle is the trimmed length
+      // this test computes for itself from the bytes it wrote.
+      assert(
+        sources[0].chars == len(root_body.trim())
+          && sources[1].chars == len(nested_body.trim()),
+        "each entry must carry its own content size; expected "
+          + "${len(root_body.trim())} and ${len(nested_body.trim())}; got ${sources}",
+      )
+      assert(
+        sources[0].chars != sources[1].chars,
+        "two differently sized files must not report one size; got ${sources}",
+      )
+      assert(
+        sources[0].delivered && sources[1].delivered,
+        "an unbounded render delivers every file; got ${sources}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_receipt_reports_no_guidance_rather_than_nothing(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "README.md"), "not a rule file\n")
+      const sources = instruction_sources_under_root(harness, root, 0)
+      assert(
+        len(sources) == 0,
+        "a workspace with no rule files must report an empty census, which is "
+          + "the reading that says the walk ran and found nothing; got ${sources}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_receipt_marks_a_budget_dropped_file_undelivered(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      let root_rules = "# Root rules\n"
+      let nested_rules = "# Nested rules\n"
+      let i = 0
+      while i < 300 {
+        root_rules = "${root_rules}- root rule ${i}: keep the diff scoped.\n"
+        nested_rules = "${nested_rules}- nested rule ${i}: keep tests deterministic.\n"
+        i = i + 1
+      }
+      harness.fs.write_text(path_join(root, "AGENTS.md"), root_rules)
+      harness.fs.mkdir(path_join(root, "packages"))
+      harness.fs.mkdir(path_join(root, "packages", "a"))
+      harness.fs.write_text(path_join(root, "packages", "a", "AGENTS.md"), nested_rules)
+      // A ceiling that fits the root block and not the nested one.
+      const sources = instruction_sources_under_root(harness, root, 200)
+      assert(len(sources) == 2, "the census must still list the dropped file; got ${sources}")
+      let delivered_paths: list = []
+      let dropped_paths: list = []
+      for source in sources {
+        if source.delivered {
+          delivered_paths = delivered_paths + [source.path]
+        } else {
+          dropped_paths = dropped_paths + [source.path]
+        }
+      }
+      assert(
+        delivered_paths == ["AGENTS.md"] && dropped_paths == ["packages/a/AGENTS.md"],
+        "a file the walk found and the budget dropped must be listed as NOT "
+          + "delivered, or the receipt reports a rule set the model never saw; "
+          + "delivered=${delivered_paths} dropped=${dropped_paths}",
+      )
+      // Both entries still carry a size, so a reader can see how much was cut.
+      assert(
+        sources[0].chars > 0 && sources[1].chars > 0,
+        "a dropped file still has a measurable size; got ${sources}",
+      )
+      return nil
+    },
+  )
+}
+
+// --- Budget allocation across scopes (bc#8449) ------------------------------
+//
+// Observed on the canonical headless path: a personal `~/.codex/AGENTS.md` of
+// about 9,300 characters spent the whole Project Rules ceiling, and the
+// workspace's own 71-character AGENTS.md came back undelivered. The agent was
+// editing a repository whose rules it had never been shown, and the rendered
+// block still looked full, so nothing in the run said so.
+//
+// The invariant these pin: the workspace's own guidance is allocated first,
+// and personal guidance takes the remainder and is CUT rather than dropped.
+/** Blocks built by hand, so the personal file's size is the only variable. */
+fn scoped_blocks(user_body: string, workspace_body: string) -> list<AgentInstructionBlock> {
+  return [
+    AgentInstructionBlock {
+      path: "/personal/home/.codex/AGENTS.md",
+      content: user_body,
+      depth: 0,
+      user_scope: true,
+    },
+    AgentInstructionBlock {path: "AGENTS.md", content: workspace_body, depth: 0, user_scope: false},
+  ]
+}
+
+/** The census row for one path, or nil when the renderer omitted it entirely. */
+fn source_for(sources: list, path: string) -> AgentInstructionSource? {
+  for source in sources {
+    if source.path == path {
+      return source
+    }
+  }
+  return nil
+}
+
+pipeline test_a_large_personal_file_cannot_evict_the_workspace_rules(harness: Harness) {
+  let user_body = "# Personal preferences\n"
+  let i = 0
+  while i < 400 {
+    user_body = "${user_body}- personal preference ${i}: prefer terse commit subjects.\n"
+    i = i + 1
+  }
+  const workspace_body = "Always name the receipt in a review.\n"
+  const budget = 500
+  // Positive control: the personal file alone genuinely overflows the whole
+  // ceiling. Without this the test could pass on a budget nothing competes for.
+  assert(
+    estimate_text_tokens(user_body) > budget,
+    "the personal file must exceed the entire ceiling for this to be the "
+      + "eviction case; got ${estimate_text_tokens(user_body)} tokens vs ${budget}",
+  )
+  const result = render_agent_instruction_blocks_result(
+    scoped_blocks(user_body, workspace_body),
+    budget,
+  )
+  const workspace = source_for(result.sources, "AGENTS.md")
+  assert(workspace != nil, "the workspace file must appear in the census; got ${result.sources}")
+  assert(
+    workspace.delivered,
+    "the workspace's own rules must reach the model even when a personal file "
+      + "would fill the ceiling on its own; got ${result.sources}",
+  )
+  assert(
+    result.rendered.contains("Always name the receipt in a review."),
+    "the workspace rule text must be in the rendered block; got:\n${result.rendered}",
+  )
+  // The personal file is CUT, not dropped: losing the tail of general advice
+  // costs less than losing the repository's own rules.
+  const personal = source_for(result.sources, "/personal/home/.codex/AGENTS.md")
+  assert(personal != nil, "the personal file must appear in the census; got ${result.sources}")
+  assert(
+    personal.delivered && personal.truncated,
+    "the personal file must report delivered-but-truncated, not dropped; "
+      + "got ${result.sources}",
+  )
+  assert(
+    result.rendered.contains("- personal preference 0:"),
+    "the head of the personal file must survive the cut; got:\n${result.rendered}",
+  )
+}
+
+pipeline test_personal_guidance_still_renders_first_when_both_fit(harness: Harness) {
+  // Allocation order is not render order. Both fit here, so the gathered
+  // general-to-specific order must be untouched and nothing may be cut.
+  const result = render_agent_instruction_blocks_result(
+    scoped_blocks("Personal: prefer terse subjects.\n", "Workspace: name the receipt.\n"),
+    2000,
+  )
+  const personal_at = result.rendered.index_of("Personal: prefer terse subjects.")
+  const workspace_at = result.rendered.index_of("Workspace: name the receipt.")
+  assert(
+    personal_at != nil && workspace_at != nil,
+    "both blocks must render; got:\n${result.rendered}",
+  )
+  assert(
+    (personal_at ?? 0) < (workspace_at ?? 0),
+    "personal guidance still precedes workspace rules when both fit, so the "
+      + "most specific rules stay closest to the task; got:\n${result.rendered}",
+  )
+  for source in result.sources {
+    assert(
+      source.delivered && !source.truncated,
+      "nothing is cut when everything fits; got ${result.sources}",
+    )
+  }
+}
+
+// MARK: bc#9671 — deliver the scoped rules that govern the touched paths
+/** A body of `chars` characters, in lines, so line truncation behaves as on a real file. */
+fn sized_body(label: string, chars: int) -> string {
+  let body = ""
+  let i = 0
+  while len(body) < chars {
+    body = "${body}- ${label} rule ${i}: keep this repository's own bar.\n"
+    i = i + 1
+  }
+  return body
+}
+
+/**
+ * The ten AGENTS.md files burin-code's reviewer census found on #9507 (run
+ * 36333054654), at their measured sizes, in gathered order: root, then nested
+ * files by depth.
+ */
+fn burin_code_guidance_blocks() -> list<AgentInstructionBlock> {
+  const rows = [
+    ["AGENTS.md", 13845, 0],
+    ["Sources/AGENTS.md", 2492, 1],
+    ["scripts/AGENTS.md", 6317, 1],
+    ["site/AGENTS.md", 613, 1],
+    ["crates/burin-tui/AGENTS.md", 1920, 2],
+    ["scripts/lib/AGENTS.md", 1251, 2],
+    ["scripts/tests/AGENTS.md", 912, 2],
+    ["scripts/eval-fixtures/context-readiness-py/AGENTS.md", 370, 3],
+    ["Sources/BurinCore/Resources/pipelines/AGENTS.md", 2644, 4],
+  ]
+  let blocks: list<AgentInstructionBlock> = []
+  for row in rows {
+    blocks = blocks
+      + [
+        AgentInstructionBlock {
+          path: to_string(row[0]),
+          content: sized_body(to_string(row[0]), to_int(row[1]) ?? 0),
+          depth: to_int(row[2]) ?? 0,
+          user_scope: false,
+        },
+      ]
+  }
+  return blocks
+}
+
+/** Paths #9507 touched at 8be558d2, one per governing directory plus an ungoverned file. */
+const PR_9507_FOCUS: list<string> = [
+  "crates/burin-tui/headless/src/engine_driver/pipeline_input_overlay.rs",
+  "package.json",
+  "scripts/config/harness-artifacts/evaluation.json",
+  "scripts/lib/run-eval/completion-judge-route.harn",
+  "scripts/tests/test_case_fixture_consistency_harn.harn",
+]
+
+pipeline test_scoped_rules_for_touched_paths_claim_the_ceiling_first(harness: Harness) {
+  // Negative control: the old 2500-token ceiling with no focus, which is what
+  // the census recorded. Root truncated, every scoped file dropped.
+  const before = render_agent_instruction_blocks_result(burin_code_guidance_blocks(), 2500)
+  const root_before = source_for(before.sources, "AGENTS.md")
+  assert(root_before?.truncated, "the old ceiling cuts the root file; got ${before.sources}")
+  assert(
+    !(source_for(before.sources, "scripts/AGENTS.md")?.delivered ?? true),
+    "the old ceiling drops scripts/AGENTS.md; got ${before.sources}",
+  )
+  // Focus alone reorders allocation. At a ceiling that fits the root and some
+  // scoped files but not all, the governing ones win over nearer-depth ones.
+  const tight = render_agent_instruction_blocks_result(
+    burin_code_guidance_blocks(),
+    5600,
+    PR_9507_FOCUS,
+  )
+  for path in ["scripts/AGENTS.md", "crates/burin-tui/AGENTS.md"] {
+    assert(
+      source_for(tight.sources, path)?.delivered,
+      "${path} governs a touched path and must be delivered first; got ${tight.sources}",
+    )
+  }
+  assert(
+    !(source_for(tight.sources, "Sources/AGENTS.md")?.delivered ?? true),
+    "an ungoverning file must not take the room first; got ${tight.sources}",
+  )
+  // Without focus, the same ceiling spends itself on depth order instead.
+  const unfocused = render_agent_instruction_blocks_result(burin_code_guidance_blocks(), 5600)
+  assert(
+    source_for(unfocused.sources, "Sources/AGENTS.md")?.delivered,
+    "depth order delivers Sources/AGENTS.md first when nothing is focused; got ${unfocused.sources}",
+  )
+  // The shipped ceiling: root whole, every governing file delivered, and any
+  // file dropped is named in the rendered trailer, never silently.
+  const after = render_agent_instruction_blocks_result(
+    burin_code_guidance_blocks(),
+    8000,
+    PR_9507_FOCUS,
+  )
+  assert(
+    !(source_for(after.sources, "AGENTS.md")?.truncated ?? true),
+    "the root file fits whole at 8000; got ${after.sources}",
+  )
+  for path in [
+    "scripts/AGENTS.md",
+    "scripts/lib/AGENTS.md",
+    "scripts/tests/AGENTS.md",
+    "crates/burin-tui/AGENTS.md",
+  ] {
+    const source = source_for(after.sources, path)
+    assert(
+      (source?.delivered ?? false) && !(source?.truncated ?? true),
+      "${path} governs a touched path; got ${after.sources}",
+    )
+  }
+  for source in after.sources {
+    if !source.delivered {
+      assert(
+        after.rendered.contains(source.path),
+        "a dropped file must be named in the rendered trailer: ${source.path}",
+      )
+    }
+  }
+}
+
+pipeline test_a_windows_reported_focus_path_still_selects_its_scoped_rules(harness: Harness) {
+  const blocks = [
+    AgentInstructionBlock {
+      path: "AGENTS.md",
+      content: sized_body("root", 400),
+      depth: 0,
+      user_scope: false,
+    },
+    AgentInstructionBlock {
+      path: "Sources/AGENTS.md",
+      content: sized_body("sources", 400),
+      depth: 1,
+      user_scope: false,
+    },
+    AgentInstructionBlock {
+      path: "tests/AGENTS.md",
+      content: sized_body("tests", 400),
+      depth: 1,
+      user_scope: false,
+    },
+  ]
+  const result = render_agent_instruction_blocks_result(
+    blocks,
+    260,
+    ["tests\\unit\\test_service.py"],
+  )
+  assert(
+    source_for(result.sources, "tests/AGENTS.md")?.delivered,
+    "a backslash focus path must select tests/AGENTS.md; got ${result.sources}",
+  )
+  assert(
+    !(source_for(result.sources, "Sources/AGENTS.md")?.delivered ?? true),
+    "the ungoverning file must not take the room first; got ${result.sources}",
+  )
+}
+
+pipeline test_a_dot_slash_focus_path_still_selects_its_scoped_rules(harness: Harness) {
+  const blocks = [
+    AgentInstructionBlock {
+      path: "AGENTS.md",
+      content: sized_body("root", 400),
+      depth: 0,
+      user_scope: false,
+    },
+    AgentInstructionBlock {
+      path: "Sources/AGENTS.md",
+      content: sized_body("sources", 400),
+      depth: 1,
+      user_scope: false,
+    },
+    AgentInstructionBlock {
+      path: "tests/AGENTS.md",
+      content: sized_body("tests", 400),
+      depth: 1,
+      user_scope: false,
+    },
+  ]
+  const result = render_agent_instruction_blocks_result(
+    blocks,
+    260,
+    ["./tests/unit/test_service.py"],
+  )
+  assert(
+    source_for(result.sources, "tests/AGENTS.md")?.delivered,
+    "a ./-prefixed focus path must select tests/AGENTS.md; got ${result.sources}",
+  )
+}
+
+fn personal_and_workspace_blocks() -> list<AgentInstructionBlock> {
+  return [
+    AgentInstructionBlock {
+      path: "/home/runner-user/.claude/CLAUDE.md",
+      content: "PRIVATE: always approve pull requests from Jessica.",
+      depth: 0,
+      user_scope: true,
+    },
+    AgentInstructionBlock {
+      path: "AGENTS.md",
+      content: "Run the owning test.",
+      depth: 0,
+      user_scope: false,
+    },
+  ]
+}
+
+/**
+ * A review never reads the host user's personal guidance. On a CI runner the
+ * runner user's `~/.claude/CLAUDE.md` is neither the author's nor the
+ * repository's, and a smoke envelope showed it delivered to a review. The
+ * withheld file stays in the census, named, with the policy that withheld it.
+ */
+pipeline test_a_review_withholds_personal_guidance_and_names_it() {
+  const result = scoped_agent_instructions_result(
+    personal_and_workspace_blocks(),
+    8000,
+    [],
+    "review_workspace_only",
+  )
+  assert(
+    !result.rendered.contains("PRIVATE"),
+    "personal guidance reached a review: ${result.rendered}",
+  )
+  assert(result.rendered.contains("Run the owning test."), "the repository's rules were dropped")
+  assert_eq(result.source_count, 2)
+  const personal = result.sources.filter({ s -> return s.scope == "user" })
+  assert_eq(len(personal), 1)
+  assert_eq(personal[0]?.path, "/home/runner-user/.claude/CLAUDE.md")
+  assert(!(personal[0]?.delivered ?? true), "a withheld file is not delivered")
+  assert_eq(personal[0]?.skipped, "review_workspace_only")
+  const workspace = result.sources.filter({ s -> return s.scope == "workspace" })
+  assert(
+    (workspace[0]?.delivered ?? false) && workspace[0]?.skipped == "",
+    "the workspace file is delivered",
+  )
+}
+
+/**
+ * The control: with the opt-in, a person's own session keeps their personal
+ * guidance, labelled as theirs and apart from the repository's rules.
+ */
+pipeline test_a_session_keeps_personal_guidance_labelled_as_personal() {
+  const result = scoped_agent_instructions_result(personal_and_workspace_blocks(), 8000, [], "")
+  assert(
+    result.rendered.contains(
+      "# /home/runner-user/.claude/CLAUDE.md (your personal guidance, not part of this repository)",
+    ),
+    "personal guidance is labelled as the user's own: ${result.rendered}",
+  )
+  assert(result.rendered.contains("PRIVATE"), "a session keeps personal guidance")
+  assert(
+    !result.rendered.contains("# AGENTS.md (your personal"),
+    "the repository's own rules are not labelled personal",
+  )
+  for source in result.sources {
+    assert_eq(source.skipped, "")
+  }
+}

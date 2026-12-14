@@ -1,0 +1,31 @@
+// Behavioral coverage for the task-routing interface. Keep these assertions on
+// returned routes rather than source spelling: annotations, formatting, and
+// internal decomposition are not part of the contract.
+import { detect_task_type } from "../../pipelines/lib/runtime/pipeline"
+
+pipeline test_task_type_routing_honors_structured_classification(harness: Harness) {
+  const route = detect_task_type(
+    harness,
+    {taskType: "bugfix", tier: "simple", rationale: "reported regression"},
+    "Repair the upload retry policy.",
+  )
+  assert(route.task_type == "bugfix", "structured task type reaches the execution route")
+  assert(route.tier == "simple", "structured tier reaches the execution route")
+  assert(route.rationale == "reported regression", "structured rationale is preserved")
+}
+
+pipeline test_task_type_routing_uses_paths_not_task_prose(harness: Harness) {
+  const test_only = detect_task_type(harness, "", "Update tests/test_retry.py")
+  assert(test_only.task_type == "tests", "a test-only target routes as test work")
+  const prose_only = detect_task_type(
+    harness,
+    "",
+    "Explain why pytest retries sometimes hide a production defect.",
+  )
+  assert(
+    prose_only.task_type == "unknown",
+    "mentioning a test runner without a test target does not classify the task",
+  )
+  const mixed = detect_task_type(harness, "", "Update Sources/Retry.swift and tests/test_retry.py")
+  assert(mixed.task_type == "unknown", "mixed source and test targets do not become test-only work")
+}

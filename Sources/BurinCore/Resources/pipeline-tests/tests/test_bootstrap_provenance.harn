@@ -1,0 +1,131 @@
+import { render_bootstrap_section } from "../../pipelines/lib/context/bootstrap"
+import {
+  ContextFact,
+  context_fact_default_confidence,
+  render_context_fact,
+  render_diagnostic_lines,
+} from "../../pipelines/lib/context/provenance"
+
+pipeline test_partial_workspace_scan_caveat_reaches_model_prompt(harness: Harness) {
+  const rendered = render_bootstrap_section(
+    harness,
+    {
+      workspace_outline: [{path: "src/main.zig", line_count: 40, summary: "fn main()"}],
+      workspace_outline_truncation: {
+        truncated: false,
+        inventory_source: "walk_no_git",
+        inventory_complete: false,
+        inventory_degraded: true,
+      },
+      workspace_outline_observed_at: "2026-09-25T02:00:00Z",
+      context_budget_ladder: [],
+    },
+  )
+  assert(rendered.contains("src/main.zig"), "the fixture must reach the prompt")
+  assert(
+    rendered.contains("[scan, observed 2026-09-25T02:00:00Z, partial]"),
+    "the model must see the scan's source, recency, and incomplete coverage",
+  )
+}
+
+pipeline test_git_inventory_without_untracked_receipt_stays_partial(harness: Harness) {
+  const rendered = render_bootstrap_section(
+    harness,
+    {
+      workspace_outline: [{path: "src/main.zig", line_count: 40, summary: "fn main()"}],
+      workspace_outline_truncation: {
+        truncated: false,
+        inventory_source: "git",
+        inventory_complete: true,
+        inventory_degraded: false,
+      },
+      context_budget_ladder: [],
+    },
+  )
+  assert(rendered.contains("src/main.zig"), "the complete scan must reach the prompt")
+  assert(
+    rendered.contains("[scan, time unknown, partial]"),
+    "Git's complete bit alone cannot prove the untracked-file read succeeded",
+  )
+}
+
+pipeline test_bounded_non_git_walk_cannot_claim_verified_inventory(harness: Harness) {
+  const rendered = render_bootstrap_section(
+    harness,
+    {
+      workspace_outline: [{path: "src/main.zig", line_count: 40, summary: "fn main()"}],
+      workspace_outline_truncation: {
+        truncated: false,
+        inventory_source: "walk_no_git",
+        inventory_complete: true,
+        inventory_degraded: false,
+      },
+      context_budget_ladder: [],
+    },
+  )
+  assert(rendered.contains("src/main.zig"), "the bounded walk must reach the prompt")
+  assert(
+    rendered.contains("[scan, time unknown, partial]"),
+    "a bounded non-Git walk cannot prove that its unseen files were enumerated",
+  )
+}
+
+pipeline test_skill_and_index_context_keep_their_uncertainty_visible(harness: Harness) {
+  const rendered = render_bootstrap_section(
+    harness,
+    {
+      active_skills: "Zig toolchain card for version 0.16",
+      structural_repo_map: {rendered: "src/main.zig -> parse"},
+      context_budget_ladder: [],
+    },
+  )
+  assert(rendered.contains("Zig toolchain card"), "the skill card must reach the prompt")
+  assert(rendered.contains("src/main.zig -> parse"), "the index map must reach the prompt")
+  assert(
+    rendered.contains("[skill card, time unknown, partial]"),
+    "a version-sensitive card must carry the catalog's conservative caveat",
+  )
+  assert(
+    rendered.contains("[index, time unknown, partial]"),
+    "an index-backed map without an observation time must not claim freshness",
+  )
+}
+
+pipeline test_grounding_lookups_keep_source_and_uncertainty_visible(harness: Harness) {
+  const rendered = render_bootstrap_section(
+    harness,
+    {
+      provider_test_strategy_grounding: "Run zig build test for the package",
+      context_budget_ladder: [],
+    },
+  )
+  assert(
+    rendered.contains("<provider_test_strategy>\n[grounding lookup, time unknown, partial]"),
+    "repository lookup strategy must carry the same provenance contract",
+  )
+}
+
+pipeline test_context_fact_catalog_defaults_and_missing_body() {
+  assert(
+    context_fact_default_confidence("skill card") == "partial",
+    "a version-sensitive skill card has a conservative catalog default",
+  )
+  assert(
+    render_context_fact(ContextFact {source: "index", body: "symbol Foo", observed_at: "turn 3"})
+      == "[index, observed turn 3, partial]\nsymbol Foo",
+    "the typed fact must carry source, recency, and catalog confidence together",
+  )
+  assert(
+    render_context_fact(ContextFact {source: "index", body: "  "}) == "",
+    "empty context cannot create a fact-shaped caveat",
+  )
+  assert(
+    render_diagnostic_lines("verifier unavailable")
+      == [
+        "<env_diagnosis>",
+        "[diagnostic, time unknown, unknown]\nverifier unavailable",
+        "</env_diagnosis>",
+      ],
+    "diagnostics without a measurement receipt must not claim confidence or freshness",
+  )
+}

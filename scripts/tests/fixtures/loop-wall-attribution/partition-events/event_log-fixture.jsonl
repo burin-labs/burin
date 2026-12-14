@@ -1,0 +1,15 @@
+{"index": 0, "emitted_at_ms": 1789740000000, "session_id": "loop-wall-partition", "type": "iteration_start", "iteration": 1}
+{"index": 1, "emitted_at_ms": 1789740000200, "session_id": "loop-wall-partition", "type": "tool_call", "tool_call_id": "a", "tool_name": "look", "status": "pending"}
+{"index": 2, "emitted_at_ms": 1789740005000, "session_id": "loop-wall-partition", "type": "llm_call_log", "provider": "fixture", "model": "fixture", "status": "ok", "latency_ms": 5000, "iteration": 1, "attempt": 1}
+{"index": 3, "emitted_at_ms": 1789740005200, "session_id": "loop-wall-partition", "type": "tool_call_update", "tool_call_id": "a", "tool_name": "look", "status": "in_progress"}
+{"index": 4, "emitted_at_ms": 1789740006200, "session_id": "loop-wall-partition", "type": "tool_call_update", "tool_call_id": "a", "tool_name": "look", "status": "completed"}
+{"index": 5, "emitted_at_ms": 1789740006300, "session_id": "loop-wall-partition", "type": "tool_call", "tool_call_id": "d", "tool_name": "run", "status": "pending"}
+{"index": 6, "emitted_at_ms": 1789740007200, "session_id": "loop-wall-partition", "type": "tool_call_update", "tool_call_id": "d", "tool_name": "run", "status": "failed"}
+{"index": 7, "emitted_at_ms": 1789740008200, "session_id": "loop-wall-partition", "type": "typed_checkpoint", "checkpoint": {"kind": "fixture_note", "note": "fixture"}}
+{"index": 8, "emitted_at_ms": 1789740008300, "session_id": "loop-wall-partition", "type": "loop_checkpoint", "iteration": 1, "kind": "iteration", "delivered": true}
+{"index": 9, "emitted_at_ms": 1789740011300, "session_id": "loop-wall-partition", "type": "tool_call_update", "tool_call_id": "b", "tool_name": "run", "status": "in_progress"}
+{"index": 10, "emitted_at_ms": 1789740012300, "session_id": "loop-wall-partition", "type": "llm_call_log", "provider": "fixture", "model": "fixture", "status": "ok", "latency_ms": 4000, "iteration": 2, "attempt": 1}
+{"index": 11, "emitted_at_ms": 1789740013300, "session_id": "loop-wall-partition", "type": "tool_call_update", "tool_call_id": "b", "tool_name": "run", "status": "completed"}
+{"index": 12, "emitted_at_ms": 1789740014300, "session_id": "loop-wall-partition", "type": "llm_call_log", "provider": "fixture", "model": "fixture", "status": "error", "iteration": 3, "attempt": 1}
+{"index": 13, "emitted_at_ms": 1789740015300, "session_id": "loop-wall-partition", "type": "tool_call_update", "tool_call_id": "c", "tool_name": "run", "status": "in_progress"}
+{"index": 14, "emitted_at_ms": 1789740016300, "session_id": "loop-wall-partition", "type": "typed_checkpoint", "checkpoint": {"note": "fixture-final"}}

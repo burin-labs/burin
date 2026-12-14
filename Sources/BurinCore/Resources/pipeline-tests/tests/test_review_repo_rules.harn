@@ -1,0 +1,113 @@
+// A review reads the repository's own bar from the REVIEW.md files that govern
+// the change: the root profile and one per directory down to each changed
+// file, never a sibling directory's. The rules reach the model as user data on
+// the real turn assembler, and the census names what was delivered.
+import { with_scenario, with_temp_dir } from "std/testing"
+import { review_mode_user_content } from "../../pipelines/lib/runtime/review-receipt"
+import {
+  review_repo_rules_for_paths,
+  review_rules_candidates,
+} from "../../pipelines/lib/runtime/review-repo-rules"
+import { measured_review_diff_fields } from "./review_diff_test_helpers"
+import { unified_loop_project_mocks, unified_loop_turn_preview } from "./unified_loop_test_helpers"
+
+const ROOT_RULE: string = "Known non-defect: size_of is in the Rust prelude since 1.80."
+
+const SCOPED_RULE: string = "Scoped rule: a deleted test must name the defect path it guarded."
+
+const SIBLING_RULE: string = "Sibling rule that governs nothing this change touches."
+
+fn stage_tree(fs: HarnessFs, root: string) {
+  fs.mkdir(path_join(root, ".git"))
+  fs.write_text(path_join(root, "AGENTS.md"), "Agent rule, delivered as Project Rules.\n")
+  fs.write_text(path_join(root, "REVIEW.md"), "<!-- generated -->\n${ROOT_RULE}\n")
+  fs.mkdir(path_join(root, "crates"))
+  fs.mkdir(path_join(root, "crates", "tui"))
+  fs.mkdir(path_join(root, "crates", "tui", "src"))
+  fs.write_text(path_join(root, "crates", "tui", "REVIEW.md"), "${SCOPED_RULE}\n")
+  fs.mkdir(path_join(root, "server"))
+  fs.write_text(path_join(root, "server", "REVIEW.md"), "${SIBLING_RULE}\n")
+}
+
+fn review_input(changed: list<string>) -> dict {
+  return {
+    selected_mode: "review",
+    review: {
+      receipt_path: "/tmp/review.json",
+      changed_files: changed.map({ path -> {path: path} }),
+    }
+      + measured_review_diff_fields(""),
+  }
+}
+
+pipeline test_candidates_run_root_first_down_each_changed_path() {
+  assert_eq(
+    review_rules_candidates(
+      ["crates/tui/src/main.rs", "README.md", "crates/tui/Cargo.toml", "../outside/x.rs"],
+    ),
+    ["REVIEW.md", "crates/REVIEW.md", "crates/tui/REVIEW.md", "crates/tui/src/REVIEW.md"],
+  )
+}
+
+pipeline test_rules_govern_the_changed_paths_and_no_sibling(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      stage_tree(harness.fs, root)
+      const rules = review_repo_rules_for_paths(harness.fs, root, ["crates/tui/src/main.rs"])
+      assert_eq(rules.census.delivered, ["REVIEW.md", "crates/tui/REVIEW.md"])
+      assert_eq(rules.census.found, 2)
+      assert(rules.text.contains(ROOT_RULE), "the root profile must be delivered")
+      assert(rules.text.contains(SCOPED_RULE), "the governing scoped file must be delivered")
+      assert(!rules.text.contains(SIBLING_RULE), "a sibling directory's rules must not apply")
+      assert(!rules.text.contains("Agent rule"), "AGENTS.md is Project Rules, not review rules")
+      assert(!rules.text.contains("generated"), "HTML comments are stripped like any guidance")
+      return nil
+    },
+  )
+}
+
+pipeline test_no_review_file_is_no_block_and_a_measured_zero(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      const rules = review_repo_rules_for_paths(harness.fs, root, ["src/a.rs"])
+      assert_eq(rules.text, "")
+      assert_eq(rules.census, {found: 0, delivered: [], truncated: [], omitted: []})
+      return nil
+    },
+  )
+}
+
+pipeline test_rules_reach_the_review_turn_as_user_data(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      stage_tree(harness.fs, root)
+      with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(root, review_input(["crates/tui/src/main.rs"])),
+          llm: [],
+        },
+        { _ ->
+          const preview = unified_loop_turn_preview(harness, "Review this change.", "review")
+          const data = to_string(preview.initial_content[1]?.text ?? "")
+          assert(data.contains("<repository_review_rules>"), "the rules block must be delivered")
+          assert(data.contains(SCOPED_RULE), "the scoped rule must reach the model")
+          assert(
+            !to_string(preview.served_system_prompt).contains(ROOT_RULE),
+            "repository rules must not enter the cached system prompt",
+          )
+          const census = preview.system_prompt.review_context.review_rules
+          assert_eq(census.delivered, ["REVIEW.md", "crates/tui/REVIEW.md"])
+          const direct = review_mode_user_content(harness, "Review this change.", nil)
+          assert_eq(direct.census.review_rules?.found, 2)
+          return nil
+        },
+      )
+      return nil
+    },
+  )
+}

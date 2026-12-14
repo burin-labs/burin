@@ -1,0 +1,137 @@
+name: Public CI
+
+# The CI of the open-source repository, burin-labs/burin. The private source
+# repository exports this file and never runs it: every job is gated on the
+# public repository's name. Jobs use GitHub-hosted Linux and macOS runners and no
+# secrets.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: public-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  rust:
+    name: Rust TUI and headless
+    if: github.repository == 'burin-labs/burin'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: crates/burin-tui
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/burin-tui/target
+          key: rust-${{ runner.os }}-${{ hashFiles('crates/burin-tui/Cargo.lock', 'crates/burin-tui/rust-toolchain.toml') }}
+          restore-keys: rust-${{ runner.os }}-
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Check the TUI and headless binaries
+        run: cargo check --locked -p burin-tui-app -p burin-tui-headless
+
+  harn:
+    name: Harn pipelines
+    if: github.repository == 'burin-labs/burin'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - name: Install the host tools the pipeline tests probe for
+        # Verifier discovery treats a missing pytest as "no runner", and the
+        # read-only run tests prove refusals with ripgrep.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ripgrep
+          python3 -m pip install --user --break-system-packages 'pytest>=8'
+          rg --version | head -1
+          python3 -m pytest --version
+      - name: Install the pinned Harn runtime
+        run: ./scripts/fetch-harn.sh
+      - name: Run the pipeline regression tests
+        env:
+          HARN_STATE_DIR: Sources/BurinCore/Resources/pipeline-tests/tests/.harn-state
+        run: |
+          mkdir -p "$RUNNER_TEMP/harn-test"
+          TMPDIR="$RUNNER_TEMP/harn-test" ./scripts/harnw test Sources/BurinCore/Resources/pipeline-tests/tests/ --parallel
+
+  swift:
+    name: Swift package (macOS)
+    if: github.repository == 'burin-labs/burin'
+    # The host core links the system SQLite, and its Rust binding calls
+    # sqlite3_set_clientdata, which macOS 15's libsqlite3 lacks at run time.
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select the newest installed Xcode
+        run: |
+          xcode="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          sudo xcode-select -s "$xcode"
+          swift --version
+      - name: Fetch SSH-addressed package submodules over HTTPS
+        run: git config --global url."https://github.com/".insteadOf "git@github.com:"
+      - name: Install the pinned Harn runtime
+        run: ./scripts/fetch-harn.sh
+      - name: Build the package and the Rust host core it links
+        run: make swift-build ARGS=--build-tests
+      - name: Run the Swift tests
+        # A CI runner has no login keychain to unlock; window-driving UI tests
+        # need an interactive session. Hosted macOS runners also run with System
+        # Integrity Protection off, so Burin refuses to start its agent sandbox
+        # there by design; the suites that start a real agent run are skipped.
+        # The run timeline's wall-clock budgets measure dedicated hardware, not a
+        # shared hosted runner.
+        env:
+          BURIN_SKIP_KEYCHAIN: "1"
+        run: >-
+          make swift-test ARGS='--skip-build --parallel --skip UITests
+          --skip NativeNotebookAcceptanceTests --skip ModelAccessReadinessTests
+          --skip ProviderTurnGateTests --skip LocalModelTurnReadinessTests
+          --skip AssistantModelRecoveryTests --skip ComposerAdmissionDraftTests
+          --skip testThePaneDetectorFindsGitThroughTheHarnAnswer
+          --skip testLargeRunPaintsFirstCallWithin300ms
+          --skip testManySpanCallBuildsItsFragmentsOnceAndQuickly'
+
+  # The required check of the public repository's branch protection. It fails unless
+  # every job above succeeded, so a skipped or cancelled job never reads as green.
+  status:
+    name: CI status
+    if: always() && github.repository == 'burin-labs/burin'
+    needs: [rust, harn, swift]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          test "$RESULTS" = "success success success"

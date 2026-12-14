@@ -1,0 +1,408 @@
+import "../../context/prompt-format"
+import { BurinArtifact, burin_artifact } from "../../types/artifact"
+import { as_dict } from "../../types/coerce"
+import { first_order_plan_ready, first_order_plan_valid } from "./plan-readiness"
+import { planner_value_list } from "./planner-values"
+import { normalized_plan_mode, plan_mode_label, planning_verify_command } from "./planning-routing"
+
+// lib/runtime/workflow/graph.harn
+//
+// First-order plan parsing, normalization, rendering, and persistence helpers.
+/** Render a structured plan for the persisted result. */
+pub fn first_order_plan_json(plan: dict?) -> string {
+  guard plan else {
+    return ""
+  }
+  return try {
+    json_stringify(plan)
+  } catch {
+    to_string(plan)
+  }
+}
+
+/** Render a planner task item into a compact human-readable line. */
+pub fn render_plan_task_item(item: unknown) -> string {
+  const payload = as_dict(item)
+  if payload?.goal || payload?.path || payload?.kind {
+    let parts: list = []
+    const {kind = "", path = "", goal = ""} = payload ?? {}
+    if kind {
+      parts = parts + ["[${kind}]"]
+    }
+    if path {
+      parts = parts + ["`${path}`"]
+    }
+    if goal {
+      parts = parts + [goal]
+    }
+    return join(parts, " ").trim()
+  }
+  return to_string(item ?? "").trim()
+}
+
+/**
+ * Fill obvious workflow-owned gaps in a parsed plan without trusting a model
+ * to self-certify readiness.
+ */
+pub fn finalized_first_order_plan(
+  plan: dict?,
+  verify_command: string = "",
+  target_paths: list = [],
+) -> dict? {
+  guard plan else {
+    return nil
+  }
+  let finalized = normalize_first_order_plan(plan)
+  const fallback_verify = planning_verify_command(verify_command)
+  if len(finalized?.verification ?? []) == 0 && fallback_verify {
+    finalized = finalized + {verification: [fallback_verify]}
+  }
+  if len(finalized?.verification ?? []) == 0 {
+    finalized = finalized
+      + {
+        verification: [
+          "Review the target files and run the narrowest relevant project check before finishing.",
+        ],
+      }
+  }
+  if len(finalized?.targets ?? []) == 0 && len(target_paths ?? []) > 0 {
+    finalized = finalized + {targets: target_paths ?? []}
+  }
+  return finalized + {ready: first_order_plan_ready(finalized)}
+}
+
+/** Normalize a single grounding entry into {path, role, why}. */
+fn normalize_grounding_entry(entry: unknown) -> dict? {
+  const payload = as_dict(entry)
+  const path = to_string(payload?.path ?? "").trim()
+  guard path else {
+    return nil
+  }
+  const role = to_string(payload?.role ?? "").trim()
+  const why = to_string(payload?.why ?? "").trim()
+  return {path: path, role: role, why: why}
+}
+
+/** Normalize the planner's grounding[] list into a stable shape. */
+fn normalize_plan_grounding(value: unknown) -> list {
+  let out: list = []
+  for entry in planner_value_list(value) {
+    const normalized = normalize_grounding_entry(entry)
+    if normalized {
+      out = out + [normalized]
+    }
+  }
+  return out
+}
+
+/** Normalize a parsed plan object into the workflow-owned shape. */
+fn normalize_first_order_plan(plan: unknown) -> dict {
+  const payload = as_dict(plan)
+  const normalized = {
+    mode: normalized_plan_mode(payload?.mode ?? ""),
+    direction: (payload?.direction ?? "").trim(),
+    targets: planner_value_list(payload?.targets),
+    grounding: normalize_plan_grounding(payload?.grounding),
+    tasks: planner_value_list(payload?.tasks),
+    verification: planner_value_list(payload?.verification),
+    unknowns: planner_value_list(payload?.unknowns),
+  }
+  return normalized + {ready: payload?.ready ?? first_order_plan_ready(normalized)}
+}
+
+/** Select the most useful plan-shaped object from a parsed JSON value. */
+fn first_order_plan_candidate(value: unknown) -> dict? {
+  const shape = if type_of(value) == "dict" {
+    "dict"
+  } else if type_of(value) == "list" {
+    "list"
+  } else {
+    ""
+  }
+  if shape == "dict" {
+    return normalize_first_order_plan(value)
+  }
+  if shape == "list" {
+    let items: list = []
+    for item in value ?? [] {
+      items = items + [item]
+    }
+    let i = len(items) - 1
+    while i >= 0 {
+      const candidate = first_order_plan_candidate(items[i])
+      if candidate {
+        return candidate
+      }
+      i = i - 1
+    }
+  }
+  return nil
+}
+
+/**
+ * Try to extract a first-order plan from one candidate text by attempting
+ * `json_extract` (lenient) then `json_parse` (strict) and normalizing each
+ * successful parse through `first_order_plan_candidate`.
+ */
+fn first_order_plan_from_candidate(candidate: string) -> dict? {
+  const extracted = try {
+    json_extract(candidate)
+  }
+  if is_ok(extracted) {
+    const normalized = first_order_plan_candidate(unwrap(extracted))
+    if normalized {
+      return normalized
+    }
+  }
+  const parsed = try {
+    json_parse(candidate)
+  }
+  if is_ok(parsed) {
+    const normalized = first_order_plan_candidate(unwrap(parsed))
+    if normalized {
+      return normalized
+    }
+  }
+  return nil
+}
+
+/** Append `text` to `acc` if non-empty and not already present. */
+fn dedup_append(acc: list, text: string) -> list {
+  if !text || acc.contains(text) {
+    return acc
+  }
+  return acc + [text]
+}
+
+/** Pull the first capture group (or full match) from each regex hit. */
+fn capture_texts(captures: list) -> list {
+  let texts: list = []
+  for capture in captures {
+    const candidate = (capture?.groups ?? [])[0] ?? capture?.match ?? ""
+    texts = dedup_append(texts, candidate)
+  }
+  return texts
+}
+
+@complexity(allow)
+/** Parse the planner response into the workflow-owned first-order plan shape. */
+pub fn parsed_first_order_plan(text: string) -> dict? {
+  const raw = text ?? ""
+  const before_done = if raw.contains("##DONE") {
+    raw.split("##DONE")[0] ?? raw
+  } else {
+    raw
+  }
+  let candidate_texts: list = dedup_append([], before_done.trim())
+  for fenced in capture_texts(
+    regex_captures("(?s)```(?:json)?\\s*(\\{.*?\\})\\s*```", before_done) ?? [],
+  ) {
+    candidate_texts = dedup_append(candidate_texts, fenced)
+  }
+  for fenced in capture_texts(regex_captures("(?s)```[^\\n]*\\n(.*?)```", before_done) ?? []) {
+    candidate_texts = dedup_append(candidate_texts, fenced)
+  }
+  const plan_objects = regex_captures(
+    "(?s)(\\{\\s*\"mode\"\\s*:\\s*\"(?:fast_execute|plan_then_execute)\".*?\\})",
+    before_done,
+  )
+    ?? []
+  for plan_text in capture_texts(plan_objects) {
+    candidate_texts = dedup_append(candidate_texts, plan_text)
+  }
+  const fence_stripped = before_done.replace("```json", "").replace("```", "").trim()
+  candidate_texts = dedup_append(candidate_texts, fence_stripped)
+  for candidate in candidate_texts {
+    const plan = first_order_plan_from_candidate(candidate)
+    if plan {
+      return plan
+    }
+  }
+  const regex_candidates = capture_texts(
+    regex_captures("(?s)(\\{.*\"mode\".*\\})", before_done) ?? [],
+  )
+  let i = len(regex_candidates) - 1
+  while i >= 0 {
+    const plan = first_order_plan_from_candidate(regex_candidates[i])
+    if plan {
+      return plan
+    }
+    i = i - 1
+  }
+  const plan = first_order_plan_from_candidate(before_done)
+  if plan {
+    return plan
+  }
+  const leading = capture_texts(regex_captures(r"(?s)^\s*(\{.*?\})", before_done) ?? [])
+  if len(leading) > 0 {
+    return first_order_plan_from_candidate(leading[0])
+  }
+  return nil
+}
+
+/** Render the first-order plan into a concise user-facing summary. */
+pub fn render_first_order_plan(plan: dict?) -> string {
+  guard plan else {
+    return ""
+  }
+  const direction = (plan?.direction ?? "").trim()
+  const {verification = [], targets = [], unknowns = []} = plan ?? {}
+  let lines: list = ["## First-order plan", ""]
+  lines = lines + ["- Mode: ${plan_mode_label(plan?.mode ?? "")}"]
+  lines = lines + ["- Ready: ${first_order_plan_ready(plan) ? "yes" : "no"}"]
+  if direction {
+    lines = lines + ["- Direction: ${direction}"]
+  }
+  if len(targets) > 0 {
+    lines = lines + ["", "## Targets", ""]
+    for target in targets {
+      const rendered = to_string(target ?? "").trim()
+      if rendered {
+        lines = lines + ["- `${rendered}`"]
+      }
+    }
+  }
+  if len(plan?.grounding ?? []) > 0 {
+    lines = lines + ["", "## Grounding", ""]
+    for entry in plan?.grounding ?? [] {
+      const path = (entry?.path ?? "").trim()
+      if path {
+        const role = (entry?.role ?? "").trim()
+        const why = (entry?.why ?? "").trim()
+        const role_part = if role {
+          " (${role})"
+        } else {
+          ""
+        }
+        const why_part = if why {
+          " — ${why}"
+        } else {
+          ""
+        }
+        lines = lines + ["- `${path}`${role_part}${why_part}"]
+      }
+    }
+  }
+  if len(plan?.tasks ?? []) > 0 {
+    lines = lines + ["", "## Tasks", ""]
+    for task_item in plan?.tasks ?? [] {
+      const rendered = render_plan_task_item(task_item)
+      if rendered {
+        lines = lines + ["- ${rendered}"]
+      }
+    }
+  }
+  if len(verification) > 0 {
+    lines = lines + ["", "## Verification", ""]
+    for command in verification {
+      const rendered = to_string(command ?? "").trim()
+      if rendered {
+        lines = lines + ["- `${rendered}`"]
+      }
+    }
+  }
+  if len(unknowns) > 0 {
+    lines = lines + ["", "## Unknowns", ""]
+    for unknown in unknowns {
+      const rendered = to_string(unknown ?? "").trim()
+      if rendered {
+        lines = lines + ["- ${rendered}"]
+      }
+    }
+  }
+  return join(lines, "\n").trim()
+}
+
+/** Build a reusable plan artifact from the parsed planner output. */
+pub fn first_order_plan_artifact(
+  plan: dict?,
+  source: string = "planner",
+  relevance: float = 0.95,
+) -> BurinArtifact? {
+  guard first_order_plan_valid(plan) else {
+    return nil
+  }
+  return burin_artifact(
+    {
+      kind: "plan",
+      title: "First-order plan",
+      text: render_first_order_plan(plan),
+      source: source,
+      freshness: "fresh",
+      relevance: relevance,
+    },
+  )
+}
+
+/** Build structured metadata for persisted planning results and eval logs. */
+pub fn planning_result_metadata(
+  planning_route: string,
+  task_type: string,
+  plan_only: bool,
+  parsed_plan: dict?,
+  run: dict? = nil,
+) -> dict {
+  return {
+    planning_route: planning_route,
+    task_type: task_type,
+    plan_only: plan_only,
+    planner_mode: normalized_plan_mode(parsed_plan?.mode ?? ""),
+    planner_ready: first_order_plan_ready(parsed_plan),
+    planner_task_count: len(parsed_plan?.tasks ?? []),
+    planner_verification_count: len(parsed_plan?.verification ?? []),
+    planner_target_count: len(parsed_plan?.targets ?? []),
+    planner_unknown_count: len(parsed_plan?.unknowns ?? []),
+    planner_has_question: false,
+    planner_question: "",
+    planner_source_run_path: run?.path ?? "",
+    planner_stage_count: len(run?.stages ?? []),
+    planner_llm_calls: run?.usage?.call_count ?? 0,
+    planner_input_tokens: run?.usage?.input_tokens ?? 0,
+    planner_output_tokens: run?.usage?.output_tokens ?? 0,
+  }
+}
+
+fn plan_value_from_emit_plan_arg(value: unknown) -> dict? {
+  if value == nil {
+    return nil
+  }
+  if type_of(value) == "dict" {
+    return finalized_first_order_plan(value)
+  }
+  return finalized_first_order_plan(parsed_first_order_plan(to_string(value ?? "")))
+}
+
+/** Extract the first structured `emit_plan` payload from an agent-loop run. */
+pub fn emitted_plan_from_run(run: dict) -> dict? {
+  for call in run?.tools?.calls ?? [] {
+    if call?.name == "emit_plan" {
+      const plan = plan_value_from_emit_plan_arg(call?.arguments?.plan ?? call?.args?.plan)
+      if plan {
+        return plan
+      }
+    }
+  }
+  for event in run?.transcript?.events ?? [] {
+    const rendered_type = (event?.type ?? event?.kind ?? "").trim()
+    if rendered_type == "provider_payload" {
+      for call in event?.metadata?.tool_calls ?? [] {
+        if call?.name == "emit_plan" {
+          const plan = plan_value_from_emit_plan_arg(call?.arguments?.plan ?? call?.args?.plan)
+          if plan {
+            return plan
+          }
+        }
+      }
+    }
+    const tool_name = event?.metadata?.tool_name ?? event?.name ?? ""
+    if tool_name == "emit_plan" {
+      const plan = plan_value_from_emit_plan_arg(
+        event?.metadata?.arguments?.plan ?? event?.arguments?.plan,
+      )
+      if plan {
+        return plan
+      }
+    }
+  }
+  return nil
+}

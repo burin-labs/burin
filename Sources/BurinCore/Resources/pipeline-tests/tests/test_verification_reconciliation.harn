@@ -1,0 +1,951 @@
+import { agent_session_commit_directives } from "std/agent/state"
+import { with_capability_fixtures } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import {
+  burin_completion_verification_status_for_session,
+  session_evidence,
+} from "../../pipelines/lib/runtime/completion-judge"
+import {
+  completion_gate_status_from_state,
+} from "../../pipelines/lib/runtime/completion-judge-shards/gate-decision"
+import { build_completion_receipt } from "../../pipelines/lib/runtime/completion-receipt"
+import { record_turn_evidence } from "../../pipelines/lib/runtime/evidence/callback"
+import { clear_pending_evidence } from "../../pipelines/lib/runtime/evidence/history"
+import { VerificationRules } from "../../pipelines/lib/runtime/evidence/model"
+import { source_version_from_messages } from "../../pipelines/lib/runtime/evidence/source-version"
+import {
+  write_changes_source,
+  write_was_applied,
+} from "../../pipelines/lib/runtime/evidence/writes"
+import {
+  clear_structural_remaining_failures_for,
+  record_structural_remaining_failures_for,
+  structural_working_set_reminder_effects,
+} from "../../pipelines/lib/runtime/structural-compaction"
+import { burin_agent_post_turn_callback } from "../../pipelines/lib/runtime/workflow/mod"
+import { post_edit_verify_feedback } from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  post_write_verification_nudge,
+} from "../../pipelines/lib/runtime/workflow/stage-policy-shards/write-recovery"
+import {
+  clear_host_verification_result_for_session,
+  host_verification_result_for_session,
+} from "../../pipelines/lib/types/host-verification"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import {
+  with_empty_project,
+  workflow_command_result_fixture,
+} from "./workflow_runtime_test_helpers"
+
+fn remaining_failure(harness: Harness, session_id: string) -> string {
+  for effect in structural_working_set_reminder_effects(
+    pick(harness, ["agent", "runtime"]),
+    session_id,
+  ) {
+    const body = to_string(effect?.reminder?.body ?? "")
+    if body.contains("## Remaining verification failures") {
+      return body
+    }
+  }
+  return ""
+}
+
+fn typed_run(tool_name: string, command: string, status: string) -> dict {
+  return {
+    tool_name: tool_name,
+    status: "completed",
+    result: {
+      text: "producer wording is deliberately irrelevant",
+      data: {
+        run_outcome: {
+          schema: "burin.tool_run_outcome.v1",
+          command: command,
+          command_status: status,
+          exit_code: status == "succeeded" ? 0 : 1,
+          intent: "test",
+        },
+      },
+    },
+  }
+}
+
+fn typed_write(path: string) -> dict {
+  return {
+    tool_name: "edit",
+    status: "completed",
+    result: {text: "mutation applied", data: {mutation_status: "applied", changed_paths: [path]}},
+  }
+}
+
+pipeline test_post_edit_host_check_binds_to_pending_write(harness: Harness) {
+  const command = "pytest -q"
+  const rules = VerificationRules {
+    declared_command: command,
+    project_command: "",
+    host_run_verification: true,
+    max_change_credit: 0,
+  }
+  for row in [{ok: true, exit: 0}, {ok: false, exit: 1}] {
+    const sid = "post-edit-pending-${row.ok}-" + harness.random.uuid_v7()
+    const flag = "burin.post_edit_verify_loop.${sid}.test_variant_override"
+    const command_key = "burin.host_run_verify.${sid}.command_override"
+    harness.agent.open(sid)
+    harness.runtime.store_set(flag, "on")
+    harness.runtime.store_set(command_key, command)
+    try {
+      const edit = record_turn_evidence(harness, sid, command, [typed_write("src/feature.py")])
+      assert_eq(edit.kind, "invalidated")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "process",
+            method: "exec",
+            result: {
+              status: "completed",
+              exit_code: row.exit,
+              success: row.ok,
+              combined: row.ok ? "1 passed" : "FAILED tests/old.py::test_old",
+              inline_output: row.ok ? "1 passed" : "FAILED tests/old.py::test_old",
+            },
+          },
+        ],
+        { _ -> post_edit_verify_feedback(harness, sid) },
+      )
+      const fact = host_verification_result_for_session(harness.runtime, sid)
+      assert_eq(fact?.source_write_count, 1, "host check must bind to the pending source edit")
+      assert_eq(fact?.ok, row.ok)
+      const observed = session_evidence(harness, {transcript: "[]"}, rules, sid)
+      assert_eq(observed.declared_verifier_passed, row.ok)
+      assert_eq(observed.failed_after_last_write, !row.ok)
+      const status = completion_gate_status_from_state(harness, {}, sid, command, observed)
+      assert_eq(status.ok, row.ok)
+      assert_eq(status.reason, row.ok ? "verified_after_write" : "failed_verification")
+      const receipt = build_completion_receipt(
+        sid,
+        status.ok,
+        status.reason,
+        command,
+        nil,
+        observed,
+      )
+      assert_eq(receipt.product_session.declared_verifier_passed, row.ok)
+      assert_eq(receipt.gate_reason, status.reason)
+      record_turn_evidence(harness, sid, command, [typed_write("src/another.py")])
+      const stale = session_evidence(harness, {transcript: "[]"}, rules, sid)
+      assert(!stale.declared_verifier_passed, "a later edit must invalidate the earlier check")
+    } finally {
+      clear_host_verification_result_for_session(harness.runtime, sid)
+      clear_pending_evidence(harness.runtime, sid)
+      harness.runtime.store_set(flag, nil)
+      harness.runtime.store_set(command_key, nil)
+      harness.agent.close(sid)
+    }
+  }
+}
+
+pipeline test_post_edit_host_check_cannot_replace_a_different_declared_check(harness: Harness) {
+  const sid = "post-edit-wrong-command-" + harness.random.uuid_v7()
+  const declared = "pytest -q"
+  const flag = "burin.post_edit_verify_loop.${sid}.test_variant_override"
+  const command_key = "burin.host_run_verify.${sid}.command_override"
+  const rules = VerificationRules {
+    declared_command: declared,
+    project_command: "",
+    host_run_verification: true,
+    max_change_credit: 0,
+  }
+  harness.agent.open(sid)
+  harness.runtime.store_set(flag, "on")
+  harness.runtime.store_set(command_key, "python -m compileall src")
+  try {
+    record_turn_evidence(harness, sid, declared, [typed_write("src/feature.py")])
+    with_capability_fixtures(
+      harness.testing,
+      [
+        {
+          capability: "process",
+          method: "exec",
+          result: {
+            status: "completed",
+            exit_code: 0,
+            success: true,
+            combined: "ok",
+            inline_output: "ok",
+          },
+        },
+      ],
+      { _ -> post_edit_verify_feedback(harness, sid) },
+    )
+    const fact = host_verification_result_for_session(harness.runtime, sid)
+    assert(
+      fact?.ok == true && fact?.command == "python -m compileall src",
+      "the different host check must actually run",
+    )
+    const observed = session_evidence(harness, {transcript: "[]"}, rules, sid)
+    const status = completion_gate_status_from_state(harness, {}, sid, declared, observed)
+    assert(
+      !status.ok && status.reason == "missing_verification",
+      "a different green check must not satisfy the declared verifier: ${json_stringify(status)}",
+    )
+  } finally {
+    clear_host_verification_result_for_session(harness.runtime, sid)
+    clear_pending_evidence(harness.runtime, sid)
+    harness.runtime.store_set(flag, nil)
+    harness.runtime.store_set(command_key, nil)
+    harness.agent.close(sid)
+  }
+}
+
+pipeline test_completed_declared_check_does_not_prefill_the_same_check_again(harness: Harness) {
+  const sid = "post-edit-green-nudge-" + harness.random.uuid_v7()
+  const command = "pytest -q"
+  const flag = "burin.post_edit_verify_loop.${sid}.test_variant_override"
+  const command_key = "burin.host_run_verify.${sid}.command_override"
+  harness.agent.open(sid)
+  seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix the feature",
+    {verify_command: command, verify_command_source: "user"},
+  )
+  harness.runtime.store_set(flag, "on")
+  harness.runtime.store_set(command_key, command)
+  try {
+    let write = typed_write("src/feature.py")
+    write.result.text = "Updated src/feature.py"
+    const event = workflow_command_result_fixture(harness, command, "1 passed in 0.01s", 0, "")
+    const verified = {
+      tool_name: "verify",
+      status: "completed",
+      result: {text: event.content, data: event.data},
+    }
+    const info = {
+      session_id: sid,
+      tool_names: ["edit", "verify"],
+      successful_tool_names: ["edit", "verify"],
+      tool_results: [write, verified],
+    }
+    record_turn_evidence(harness, sid, command, [write, verified])
+    with_capability_fixtures(
+      harness.testing,
+      [
+        {capability: "runtime", method: "pipeline_input", result: {}},
+        {
+          capability: "process",
+          method: "exec",
+          result: {
+            status: "completed",
+            exit_code: 0,
+            success: true,
+            combined: "1 passed",
+            inline_output: "1 passed",
+          },
+        },
+      ],
+      { _ ->
+        const nudge = post_write_verification_nudge(harness, info)
+        const fact = host_verification_result_for_session(harness.runtime, sid)
+        assert(
+          fact?.ok == true && fact?.command == command,
+          "the completed check must reach the host receipt",
+        )
+        assert_eq(
+          len(harness.testing.calls().filter({ call -> call?.capability == "process" }).to_list()),
+          0,
+          "a completed declared verifier must not spawn another check",
+        )
+        assert(
+          nudge == nil,
+          "a completed green check must not prefill the same verifier again: ${json_stringify(nudge)}",
+        )
+        assert_eq(
+          agent_session_commit_directives(harness.agent, sid),
+          1,
+          "the pass must reach the agent",
+        )
+        assert(
+          json_stringify(harness.agent.session_messages(sid)).contains(
+            "The active verifier passed after the latest write.",
+          ),
+          "the agent must receive the real check result",
+        )
+      },
+    )
+  } finally {
+    clear_host_verification_result_for_session(harness.runtime, sid)
+    clear_pending_evidence(harness.runtime, sid)
+    harness.runtime.store_set(flag, nil)
+    harness.runtime.store_set(command_key, nil)
+    reset_session_goal(harness.agent, sid)
+    harness.agent.close(sid)
+  }
+}
+
+pipeline test_recommended_check_does_not_start_or_nudge_an_automatic_check(harness: Harness) {
+  const sid = "post-edit-recommended-" + harness.random.uuid_v7()
+  const command = "pytest -q"
+  const flag = "burin.post_edit_verify_loop.${sid}.test_variant_override"
+  const command_key = "burin.host_run_verify.${sid}.command_override"
+  harness.agent.open(sid)
+  seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix the feature",
+    {verify_command: command, verify_command_source: "project_scan"},
+  )
+  harness.runtime.store_set(flag, "on")
+  harness.runtime.store_set(command_key, command)
+  try {
+    const write = typed_write("src/feature.py")
+    with_capability_fixtures(
+      harness.testing,
+      [{capability: "runtime", method: "pipeline_input", result: {}}],
+      { _ ->
+        const nudge = post_write_verification_nudge(
+          harness,
+          {
+            session_id: sid,
+            tool_names: ["edit"],
+            successful_tool_names: ["edit"],
+            tool_results: [write],
+          },
+        )
+        assert_eq(nudge, nil)
+        assert_eq(host_verification_result_for_session(harness.runtime, sid), nil)
+        assert_eq(
+          len(harness.testing.calls().filter({ call -> call?.capability == "process" }).to_list()),
+          0,
+        )
+      },
+    )
+  } finally {
+    clear_host_verification_result_for_session(harness.runtime, sid)
+    clear_pending_evidence(harness.runtime, sid)
+    harness.runtime.store_set(flag, nil)
+    harness.runtime.store_set(command_key, nil)
+    reset_session_goal(harness.agent, sid)
+    harness.agent.close(sid)
+  }
+}
+
+pipeline test_post_edit_other_green_still_asks_for_the_declared_check(harness: Harness) {
+  const sid = "post-edit-other-green-" + harness.random.uuid_v7()
+  const command = "pytest -q"
+  const other = "python -m compileall src"
+  const flag = "burin.post_edit_verify_loop.${sid}.test_variant_override"
+  const command_key = "burin.host_run_verify.${sid}.command_override"
+  harness.agent.open(sid)
+  seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix the feature",
+    {verify_command: command, verify_command_source: "user"},
+  )
+  harness.runtime.store_set(flag, "on")
+  harness.runtime.store_set(command_key, other)
+  try {
+    let write = typed_write("src/feature.py")
+    write.result.text = "Updated src/feature.py"
+    const info = {
+      session_id: sid,
+      tool_names: ["edit"],
+      successful_tool_names: ["edit"],
+      tool_results: [write],
+    }
+    record_turn_evidence(harness, sid, command, [write])
+    with_capability_fixtures(
+      harness.testing,
+      [
+        {capability: "runtime", method: "pipeline_input", result: {}},
+        {
+          capability: "process",
+          method: "exec",
+          result: {
+            status: "completed",
+            exit_code: 0,
+            success: true,
+            combined: "ok",
+            inline_output: "ok",
+          },
+        },
+      ],
+      { _ ->
+        const nudge = post_write_verification_nudge(harness, info)
+        const fact = host_verification_result_for_session(harness.runtime, sid)
+        assert(fact?.ok == true && fact?.command == other, "the other host check must actually run")
+        assert(
+          nudge?.kind == "verify_after_required_outputs",
+          "a different green check must not suppress the declared check",
+        )
+      },
+    )
+  } finally {
+    clear_host_verification_result_for_session(harness.runtime, sid)
+    clear_pending_evidence(harness.runtime, sid)
+    harness.runtime.store_set(flag, nil)
+    harness.runtime.store_set(command_key, nil)
+    reset_session_goal(harness.agent, sid)
+    harness.agent.close(sid)
+  }
+}
+
+pipeline test_reconciliation_orders_write_verify_and_rejects_unrelated_results(harness: Harness) {
+  const command = "go test ./... -count=1"
+  const sid = "reconcile-ordered-" + harness.random.uuid_v7()
+  const green = record_turn_evidence(
+    harness,
+    sid,
+    command,
+    [typed_write("cmd/oxctl/status.go"), typed_run("run", command, "succeeded")],
+  )
+  assert_eq(green.kind, "passed")
+  const fact = host_verification_result_for_session(harness.runtime, sid)
+  assert(
+    fact?.ok == true && fact?.source_write_count == 1,
+    "exact current-turn run establishes green",
+  )
+  const docs = record_turn_evidence(harness, sid, command, [typed_write("README.md")])
+  assert_eq(docs.kind, "unchanged")
+  assert(
+    host_verification_result_for_session(harness.runtime, sid)?.ok == true,
+    "docs preserve green",
+  )
+  const invalidated = record_turn_evidence(
+    harness,
+    sid,
+    command,
+    [typed_write("cmd/oxctl/next.go"), typed_run("run", "git status", "succeeded")],
+  )
+  assert_eq(invalidated.kind, "invalidated")
+  assert(
+    host_verification_result_for_session(harness.runtime, sid) == nil,
+    "source write invalidates prior green",
+  )
+  clear_pending_evidence(harness.runtime, sid)
+  const unknown_sid = "reconcile-unknown-path-" + harness.random.uuid_v7()
+  let unknown_write = typed_write("README.md")
+  unknown_write.result.data.changed_paths = []
+  unknown_write.result.text = "Updated README.md"
+  const unknown = record_turn_evidence(
+    harness,
+    unknown_sid,
+    command,
+    [typed_run("verify", command, "succeeded"), unknown_write],
+  )
+  assert_eq(unknown.kind, "invalidated")
+  assert(
+    host_verification_result_for_session(harness.runtime, unknown_sid) == nil,
+    "typed write without path proof must not trust a documentation claim in prose",
+  )
+  clear_pending_evidence(harness.runtime, unknown_sid)
+}
+
+pipeline test_reconciliation_rejects_nonexecuted_or_malformed_producer_claims(harness: Harness) {
+  const sid = "reconcile-rejected-" + harness.random.uuid_v7()
+  const command = "go test ./... -count=1"
+  let deferred = typed_run("verify", command, "succeeded")
+  deferred.status = "deferred"
+  const blocked = typed_run("verify", command, "blocked")
+  let malformed = typed_run("verify", command, "succeeded")
+  malformed.result.data.run_outcome.exit_code = "zero"
+  malformed.result.text = "Command succeeded (exit 0): ${command}"
+  let wrong = typed_run("run", "git status", "succeeded")
+  wrong.result.text = "Command succeeded (exit 0): ${command}"
+  const result = record_turn_evidence(harness, sid, command, [deferred, blocked, malformed, wrong])
+  assert_eq(result.kind, "unchanged")
+  assert(
+    host_verification_result_for_session(harness.runtime, sid) == nil,
+    "no rejected fact establishes authority",
+  )
+}
+
+/**
+ * Reconciliation and the completion gate must classify one live write the same
+ * way, so the post-turn epoch and every later completion read agree. The live
+ * envelope nests its mutation receipt under `result.data`.
+ */
+pipeline test_completion_gate_reads_the_live_write_reconciliation_reads(harness: Harness) {
+  const source = typed_write("cmd/oxctl/status.go")
+  const docs = typed_write("README.md")
+  assert(
+    write_was_applied(harness, source)
+      && write_changes_source(harness, source),
+    "the completion gate must see a nested live source write",
+  )
+  assert(
+    write_was_applied(harness, docs)
+      && !write_changes_source(harness, docs),
+    "a nested documentation write lands but keeps evidence fresh",
+  )
+  let unknown = typed_write("README.md")
+  unknown.result.data.changed_paths = []
+  unknown.result.text = "Updated README.md"
+  assert(
+    write_changes_source(harness, unknown),
+    "a typed receipt without paths must not fall back to a prose documentation claim",
+  )
+  const epoch = source_version_from_messages(harness, [source, docs, unknown])
+  assert_eq(epoch.source_write_count, 2)
+  assert_eq(epoch.last_source_write_index, 2)
+}
+
+pipeline test_replayed_semantic_rename_counts_as_source_write(harness: Harness) {
+  const replayed = {
+    role: "user",
+    content:
+      "[result of rename_symbol]\n{applied: true, status: applied, touched_files: [src/record.rs]}",
+  }
+  assert(
+    write_was_applied(harness, replayed),
+    "the completion gate must count a replayed rename as a write",
+  )
+  assert(
+    write_changes_source(harness, replayed),
+    "the replayed rename must invalidate stale source verification",
+  )
+}
+
+pipeline test_reconciliation_records_terminal_verifier_failures_as_red(harness: Harness) {
+  const command = "go test ./... -count=1"
+  for case in [
+    {status: "timed_out", exit_code: nil},
+    {status: "killed", exit_code: 137},
+    {status: "spawn_failed", exit_code: nil},
+  ] {
+    const sid = "reconcile-terminal-${case.status}-" + harness.random.uuid_v7()
+    let verifier = typed_run("verify", command, "failed")
+    verifier.result.data.run_outcome.command_status = case.status
+    verifier.result.data.run_outcome.exit_code = case.exit_code
+    const result = record_turn_evidence(
+      harness,
+      sid,
+      command,
+      [typed_write("cmd/oxctl/status.go"), verifier],
+    )
+    assert_eq(result.kind, "failed")
+    assert(
+      host_verification_result_for_session(harness.runtime, sid)?.ok == false,
+      "a ${case.status} verifier is a recorded red, not a missing verification",
+    )
+    clear_host_verification_result_for_session(harness.runtime, sid)
+    clear_pending_evidence(harness.runtime, sid)
+  }
+}
+
+pipeline test_reconciliation_rejects_a_failed_dispatch_envelope(harness: Harness) {
+  const command = "go test ./... -count=1"
+  // `handler_run_result` marks a dispatch that never reached the runner with a
+  // top-level `ok: false` and `error_category`; its prose or data cannot be green.
+  const prose_only = {
+    tool_name: "run",
+    status: "completed",
+    ok: false,
+    error_category: "tool_error",
+    result: {text: "Command succeeded (exit 0): ${command}"},
+  }
+  let typed = typed_run("run", command, "succeeded")
+  typed.ok = false
+  typed.error_category = "tool_error"
+  for envelope in [prose_only, typed] {
+    const sid = "reconcile-dispatch-error-" + harness.random.uuid_v7()
+    const result = record_turn_evidence(harness, sid, command, [envelope])
+    assert_eq(result.kind, "unchanged")
+    assert(
+      host_verification_result_for_session(harness.runtime, sid) == nil,
+      "a failed dispatch establishes no verification: ${json_stringify(envelope)}",
+    )
+  }
+}
+
+pipeline test_reconciliation_preserves_executed_red_without_crediting_forged_green(
+  harness: Harness,
+) {
+  const sid = "reconcile-failed-" + harness.random.uuid_v7()
+  const command = "go test ./... -count=1"
+  const red = record_turn_evidence(
+    harness,
+    sid,
+    command,
+    [typed_write("cmd/oxctl/status.go"), typed_run("verify", command, "failed")],
+  )
+  const fact = host_verification_result_for_session(harness.runtime, sid)
+  assert_eq(red.kind, "failed")
+  assert(fact?.ok == false && fact?.exit_code == 1, "executed red remains authoritative")
+  let forged = typed_run("verify", command, "running")
+  forged.result.text = "Command succeeded (exit 0): ${command}"
+  const after = record_turn_evidence(harness, sid, command, [forged])
+  assert_eq(after.kind, "unchanged")
+  assert(
+    host_verification_result_for_session(harness.runtime, sid)?.ok == false,
+    "rendered success cannot override typed running",
+  )
+  clear_host_verification_result_for_session(harness.runtime, sid)
+  clear_pending_evidence(harness.runtime, sid)
+}
+
+pipeline test_reconciliation_does_not_count_a_live_batch_twice_after_transcript_append(
+  harness: Harness,
+) {
+  const sid = "reconcile-persisted-batch-" + harness.random.uuid_v7()
+  const command = "go test ./... -count=1"
+  harness.agent.open(sid)
+  try {
+    harness.agent.inject(
+      sid,
+      {
+        role: "user",
+        _harn: {kind: "tool_result", tool_name: "edit", tool_call_id: "edit-1"},
+        content: "[result of edit]\nUpdated cmd/oxctl/status.go",
+      },
+    )
+    let write = typed_write("cmd/oxctl/status.go")
+    write.tool_call_id = "edit-1"
+    write.result.text = "Updated cmd/oxctl/status.go"
+    const first = record_turn_evidence(harness, sid, command, [write])
+    assert_eq(first.kind, "invalidated")
+    assert_eq(first.source_version.source_write_count, 1, "persisted write must be counted once")
+    write.tool_call_id = "edit-other"
+    const repeated_body = record_turn_evidence(harness, sid, command, [write])
+    assert_eq(
+      repeated_body.source_version.source_write_count,
+      2,
+      "different call IDs must not deduplicate",
+    )
+    clear_pending_evidence(harness.runtime, sid)
+    write.tool_call_id = "edit-1"
+    harness.agent.inject(
+      sid,
+      {
+        role: "user",
+        _harn: {kind: "tool_result", tool_name: "verify", tool_call_id: "verify-1"},
+        content: "[result of verify]\nCommand succeeded (exit 0): ${command}\nok package 0.01s",
+      },
+    )
+    const second = record_turn_evidence(
+      harness,
+      sid,
+      command,
+      [typed_run("verify", command, "succeeded")],
+    )
+    const fact = host_verification_result_for_session(harness.runtime, sid)
+    assert_eq(second.kind, "passed")
+    assert(
+      fact?.ok == true && fact?.source_write_count == 1,
+      "persisted batch must not advance the epoch twice",
+    )
+    const payload = {transcript: json_stringify(harness.agent.session_messages(sid))}
+    const rules = VerificationRules {
+      declared_command: command,
+      project_command: "",
+      host_run_verification: true,
+      max_change_credit: 0,
+    }
+    const live = session_evidence(harness, payload, rules, sid)
+    const replay = session_evidence(harness, payload, rules, sid + "-replay")
+    assert(live.declared_verifier_passed, "live completion must accept the current verifier")
+    assert(replay.declared_verifier_passed, "replay must accept the same verifier")
+    assert_eq(live.verification_after_last_write, replay.verification_after_last_write)
+    // A new call with identical output is still a new write awaiting persistence.
+    write.tool_call_id = "edit-2"
+    const later_write = record_turn_evidence(harness, sid, command, [write])
+    assert_eq(later_write.source_version.source_write_count, 2)
+    const stale = session_evidence(harness, payload, rules, sid)
+    assert(!stale.declared_verifier_passed, "a later live write must revoke the old verifier")
+  } finally {
+    clear_host_verification_result_for_session(harness.runtime, sid)
+    clear_pending_evidence(harness.runtime, sid)
+    harness.agent.close(sid)
+  }
+}
+
+pipeline test_callback_reads_current_turn_write_and_verify_before_transcript_commit(
+  harness: Harness,
+) {
+  const sid = "reconcile-live-turn-" + harness.random.uuid_v7()
+  const command = "go test ./... -count=1"
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix status and verify",
+    {verify_command: command},
+  )
+  harness.agent.open(sid)
+  try {
+    const turn = {
+      session_id: sid,
+      iteration: 2,
+      tool_names: ["edit", "verify"],
+      successful_tool_names: ["edit", "verify"],
+      session_successful_tools: ["edit", "verify"],
+      session_has_edit: true,
+      tool_results: [typed_write("cmd/oxctl/status.go"), typed_run("verify", command, "succeeded")],
+      consecutive_single_tool_turns: 0,
+      last_assistant_text: "",
+    }
+    with_capability_fixtures(
+      harness.testing,
+      [
+        {
+          capability: "runtime",
+          method: "pipeline_input",
+          result: {
+            verify_command: command,
+            selected_provider: "openai",
+            selected_model: "gpt-5.6-luna",
+          },
+        },
+      ],
+      { _ ->
+        const verdict = burin_agent_post_turn_callback(harness, turn)
+        const fact = host_verification_result_for_session(harness.runtime, sid)
+        const status = burin_completion_verification_status_for_session(
+          harness,
+          sid,
+          "<done>${done_sentinel()}</done>",
+          "post_turn",
+        )
+        assert(
+          fact?.ok == true && fact?.source_write_count == 1,
+          "current write and verify reach host ledger",
+        )
+        assert(
+          status?.ok && status?.reason == "verified_after_write",
+          "callback policy sees live batch: ${json_stringify(status)}; verdict=${json_stringify(verdict)}",
+        )
+      },
+    )
+  } finally {
+    clear_host_verification_result_for_session(harness.runtime, sid)
+    clear_pending_evidence(harness.runtime, sid)
+    reset_session_goal(harness.agent, sid)
+    harness.agent.close(sid)
+  }
+}
+
+pipeline test_callback_current_turn_write_revokes_persisted_green_before_transcript_commit(
+  harness: Harness,
+) {
+  const sid = "reconcile-live-invalidate-" + harness.random.uuid_v7()
+  const command = "go test ./... -count=1"
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix status and verify",
+    {verify_command: command},
+  )
+  harness.agent.open(sid)
+  try {
+    harness.agent.inject(
+      sid,
+      {role: "tool", name: "edit", content: "[result of edit]\nUpdated cmd/oxctl/status.go"},
+    )
+    harness.agent.inject(
+      sid,
+      {
+        role: "tool",
+        name: "verify",
+        content: "[result of verify]\nCommand succeeded (exit 0): ${command}\n1 passed",
+      },
+    )
+    with_empty_project(
+      pick(harness, ["fs", "testing"]),
+      [{capability: "runtime", method: "pipeline_input", result: {verify_command: command}}],
+      { _ ->
+        const before = burin_completion_verification_status_for_session(
+          harness,
+          sid,
+          "<done>${done_sentinel()}</done>",
+          "post_turn",
+        )
+        assert(
+          before?.ok,
+          "persisted green must be valid before a new write: ${json_stringify(before)}",
+        )
+        const _ = burin_agent_post_turn_callback(
+          harness,
+          {
+            session_id: sid,
+            iteration: 3,
+            tool_names: ["edit"],
+            successful_tool_names: ["edit"],
+            session_successful_tools: ["edit", "verify"],
+            session_has_edit: true,
+            tool_results: [typed_write("cmd/oxctl/next.go")],
+            consecutive_single_tool_turns: 0,
+            last_assistant_text: "",
+          },
+        )
+        const after = burin_completion_verification_status_for_session(
+          harness,
+          sid,
+          "<done>${done_sentinel()}</done>",
+          "post_turn",
+        )
+        assert(
+          !after?.ok,
+          "current write must revoke old green before transcript commit: ${json_stringify(after)}",
+        )
+      },
+    )
+  } finally {
+    clear_host_verification_result_for_session(harness.runtime, sid)
+    clear_pending_evidence(harness.runtime, sid)
+    reset_session_goal(harness.agent, sid)
+    harness.agent.close(sid)
+  }
+}
+
+pipeline test_current_turn_green_verify_reaches_completion_before_early_policy(harness: Harness) {
+  const sid = "current-turn-reconciliation-" + harness.random.uuid_v7()
+  const command = "go test ./... -count=1"
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix status and verify",
+    {verify_command: command},
+  )
+  harness.agent.open(sid)
+  try {
+    harness.agent.inject(
+      sid,
+      {role: "tool", name: "edit", content: "[result of edit]\nUpdated cmd/oxctl/status.go"},
+    )
+    record_structural_remaining_failures_for(
+      pick(harness, ["agent", "runtime"]),
+      sid,
+      "## Remaining verification failures\nVerification is missing after the latest workspace write.",
+    )
+    assert(remaining_failure(harness, sid) != "", "the stale reminder must exist before the turn")
+    const turn = {
+      session_id: sid,
+      iteration: 4,
+      tool_names: ["verify"],
+      successful_tool_names: ["verify"],
+      session_successful_tools: ["edit", "verify"],
+      session_has_edit: true,
+      tool_results: [
+        {
+          tool_name: "verify",
+          status: "completed",
+          raw_output: {
+            schema: "harn.agent_tool_handler_result.v2",
+            outcome: "ok",
+            text: "Command succeeded (exit 0): ${command}\n1 passed, 0 failed",
+            data: {
+              run_outcome: {
+                schema: "burin.tool_run_outcome.v1",
+                command: command,
+                command_status: "succeeded",
+                exit_code: 0,
+                intent: "test",
+              },
+            },
+          },
+        },
+      ],
+      consecutive_single_tool_turns: 0,
+      last_assistant_text: "",
+    }
+    with_capability_fixtures(
+      harness.testing,
+      [
+        {
+          capability: "runtime",
+          method: "pipeline_input",
+          result: {
+            selected_provider: "openai",
+            selected_model: "gpt-5.6-luna",
+            selected_tool_format: "native",
+            verify_command: command,
+          },
+        },
+      ],
+      { _ ->
+        const verdict = burin_agent_post_turn_callback(harness, turn)
+        const fact = host_verification_result_for_session(harness.runtime, sid)
+        assert(fact?.ok == true, "current-turn typed verify must establish green before policy")
+        assert(
+          !to_string(verdict?.message ?? verdict ?? "").contains("Verification is missing"),
+          "policy cannot contradict the green verifier",
+        )
+        const status = burin_completion_verification_status_for_session(
+          harness,
+          sid,
+          "<done>${done_sentinel()}</done>",
+          "post_turn",
+        )
+        assert(
+          remaining_failure(harness, sid) == "",
+          "green must clear the stale reminder: ${remaining_failure(harness, sid)}; fact=${json_stringify(fact)}; status=${json_stringify(status)}",
+        )
+        assert(
+          status?.ok && status?.reason == "verified_after_write",
+          "completion must read current-turn green: ${json_stringify(status)}",
+        )
+      },
+    )
+  } finally {
+    clear_host_verification_result_for_session(harness.runtime, sid)
+    clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), sid)
+    reset_session_goal(harness.agent, sid)
+    harness.agent.close(sid)
+  }
+}
+
+/** Per-turn status reads must not order a verify before the session has written anything. */
+pipeline test_status_read_reports_an_unchecked_write_without_a_directive(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "verify-directive-needs-write-" + harness.random.uuid_v7()
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Rename Span to TextSpan",
+        {verify_command: "cargo test --workspace"},
+      )
+      harness.agent.open(sid)
+      try {
+        harness.agent.inject(
+          sid,
+          {
+            role: "tool",
+            name: "search",
+            content: "[result of search]\ncrates/core/src/span.rs:7:pub struct Span",
+          },
+        )
+        const before = burin_completion_verification_status_for_session(
+          harness,
+          sid,
+          "",
+          "post_turn",
+        )
+        assert(!before.saw_write, "searching is not a workspace write")
+        assert_eq(remaining_failure(harness, sid), "")
+        harness.agent.inject(
+          sid,
+          {
+            role: "tool",
+            name: "edit",
+            content: "[result of edit]\nUpdated crates/core/src/span.rs",
+          },
+        )
+        const after = burin_completion_verification_status_for_session(
+          harness,
+          sid,
+          "",
+          "post_turn",
+        )
+        assert(after.saw_write && after.reason == "missing_verification", json_stringify(after))
+        assert_eq(after.feedback, nil)
+        assert_eq(remaining_failure(harness, sid), "")
+      } finally {
+        clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), sid)
+        reset_session_goal(harness.agent, sid)
+        harness.agent.close(sid)
+      }
+    },
+  )
+}

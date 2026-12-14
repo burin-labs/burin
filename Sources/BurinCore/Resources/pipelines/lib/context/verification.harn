@@ -1,0 +1,10 @@
+/** Normalize a verification command by stripping JSON and count flags. */
+pub fn normalize_verification_command(command: string) -> string {
+  guard command else {
+    return ""
+  }
+  return command
+    |> { c -> c.replace(" -json", "") }
+    |> { c -> c.replace(" -count=1", "") }
+    |> { c -> c.replace(" -count 1", "") }
+}

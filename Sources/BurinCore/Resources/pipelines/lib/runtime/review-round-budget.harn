@@ -1,0 +1,167 @@
+import { command_policy_shell_parts } from "../tools/shell-segments"
+/**
+ * Whether a new finding may still withhold approval on a late review round.
+ *
+ * #10100 ran ten rounds and #10034 six: each round the reviewer raised one
+ * more real sibling case in the code the author had just rewritten, and each
+ * finding was change-caused and broke behavior, so nothing else ended the
+ * loop. From round `REVIEW_ROUND_BUDGET + 1` a NEW finding withholds only when
+ * it shows a later push broke behavior an earlier reviewed head of this pull
+ * request had right, or when it sits on a protected path
+ * (`review-protected-paths`). Everything else posts advisory. A finding carried
+ * from an earlier round is re-decided on its own thread, not capped here.
+ *
+ * A regression against the BASE does not count: every change differs from its
+ * base, so that would exempt everything.
+ */
+import { as_dict } from "../types/coerce"
+import { ReviewCommandEvidence } from "./review-command-evidence"
+import { review_command_words } from "./review-command-prefixes"
+import {
+  REVIEW_EVIDENCE_PROJECT_CHECK,
+  REVIEW_EVIDENCE_REPRODUCTION,
+  review_command_exit_proves_behavior,
+  review_evidence_kind_of,
+} from "./review-evidence-kind"
+import { review_path_is_protected } from "./review-protected-paths"
+
+/** Rounds whose new findings withhold under the ordinary rules. */
+pub const REVIEW_ROUND_BUDGET: int = 2
+
+/** A finding's claim that a later push broke behavior an earlier reviewed head had right. */
+pub type ReviewRegressionClaim = {head: string, command: string}
+
+/** This review's round on the pull request: one more than the heads reviewed before it. */
+pub fn review_round_number(reviewed_heads: list<string>) -> int {
+  return len(reviewed_heads) + 1
+}
+
+/** The one decision: may a new finding on this round withhold approval. */
+pub fn review_round_allows_withhold(round: int, regression: bool, protected: bool) -> bool {
+  return round <= REVIEW_ROUND_BUDGET || regression || protected
+}
+
+/** What the round rule reads from the review, apart from the finding. */
+pub type ReviewRoundFacts = {
+  /** Heads this reviewer reviewed earlier on the pull request; their count is the round. */
+  reviewed_heads: list<string>,
+  /** Rules of findings carried from earlier rounds; a restatement is re-decided, not capped. */
+  carried_rules: list<string>,
+}
+
+/**
+ * Whether this finding may withhold on this round. `regression_head` is a
+ * claim `review_regression_refusal` already accepted, or "".
+ */
+pub fn review_round_allows_finding(
+  facts: ReviewRoundFacts,
+  rule: string,
+  regression_head: string,
+  locations: list<string>,
+) -> bool {
+  return facts.carried_rules.contains(rule)
+    || review_round_allows_withhold(
+      review_round_number(facts.reviewed_heads),
+      regression_head != "",
+      review_locations_protected(locations),
+    )
+}
+
+/** Whether any of a finding's locations is a protected path. */
+pub fn review_locations_protected(paths: list<string>) -> bool {
+  return paths.any({ path -> path != "" && review_path_is_protected(path) })
+}
+
+/** Read the model's `regression` object, or a staged row's copy of it. */
+pub fn normalize_review_regression(raw: unknown) -> ReviewRegressionClaim {
+  const claim = as_dict(raw)
+  return {
+    head: to_string(claim?.head ?? "").trim().lower(),
+    command: to_string(claim?.command ?? "").trim(),
+  }
+}
+
+/** Five successful steps bind the behavior check to a fresh tree of the named head. */
+fn review_regression_reads_head(command: string, head: string) -> bool {
+  const parts = command_policy_shell_parts(command)
+  if len(parts) != 5 || parts.any({ part -> part.separator != "" && part.separator != "&&" }) {
+    return false
+  }
+  const archive = review_command_words(unwrap(parts[0]).command)
+  const mkdir = review_command_words(unwrap(parts[1]).command)
+  const extract = review_command_words(unwrap(parts[2]).command)
+  const enter = review_command_words(unwrap(parts[3]).command)
+  return len(archive) == 5 && archive[0] == "git" && archive[1] == "archive"
+    && archive[2] == head
+    && archive[3] == "--output"
+    && archive[4] != ""
+    && len(mkdir) == 2
+    && mkdir[0] == "mkdir"
+    && mkdir[1] != ""
+    && !to_string(mkdir[1]).starts_with("-")
+    && len(extract) == 5
+    && extract[0] == "tar"
+    && extract[1] == "-xf"
+    && extract[2] == archive[4]
+    && extract[3] == "-C"
+    && extract[4] == mkdir[1]
+    && len(enter) == 2
+    && enter[0] == "cd"
+    && enter[1] == mkdir[1]
+}
+
+/**
+ * Why this regression claim does not prove itself, or "" when it does or no claim was made.
+ *
+ * The head must be one this reviewer reviewed earlier on the pull request, and
+ * the command must have run this turn, exercised that head by name, and
+ * succeeded as a reproduction or project check: commit identity or source
+ * inspection does not prove historical behavior.
+ */
+pub fn review_regression_refusal(
+  claim: ReviewRegressionClaim,
+  reviewed_heads: list<string>,
+  head_sha: string,
+  evidence: ReviewCommandEvidence,
+  tracked: list<string>,
+  changed: list<string>,
+) -> string {
+  const head = claim.head
+  if head == "" {
+    return ""
+  }
+  if regex_match(r"^[0-9a-f]{40}$", head) == nil || head == head_sha
+    || !reviewed_heads.contains(head) {
+    return "`regression.head` must be the full sha of an EARLIER head this review reviewed on this "
+      + "pull request: ${join(reviewed_heads, ", ")}. A difference from the base branch is not a "
+      + "regression here; drop `regression` or name such a head"
+  }
+  const command = claim.command
+  const kind = review_evidence_kind_of(command, tracked, changed)
+  if command == "" || !evidence.completed.contains(command)
+    || type_of(evidence.exits.get(command)) != "int"
+    || evidence.exits.get(command) != 0
+    || ![REVIEW_EVIDENCE_REPRODUCTION, REVIEW_EVIDENCE_PROJECT_CHECK].contains(kind)
+    || !review_command_exit_proves_behavior(command)
+    || !review_regression_reads_head(command, head) {
+    return "`regression.command` must be a command you ran this turn that exercises head "
+      + "${head.substring(0, 12)} in a fresh tree: `git archive <full head> --output <archive> && "
+      + "mkdir <new directory> && tar -xf <archive> -C <new directory> && cd <new directory> && <check>`, "
+      + "with a recorded successful project check or reproduction showing the behavior was right there; "
+      + "commit identity or source inspection does not prove historical behavior"
+  }
+  return ""
+}
+
+/** The round rule, stated to the reviewer once it applies. */
+pub fn review_round_prompt_block(reviewed_heads: list<string>) -> string {
+  const round = review_round_number(reviewed_heads)
+  if round <= REVIEW_ROUND_BUDGET {
+    return ""
+  }
+  return "<review_round>\nThis is review round ${to_string(round)} of this pull request. From round "
+    + "${to_string(REVIEW_ROUND_BUDGET + 1)} a new finding posts as a comment unless a later push broke "
+    + "behavior an earlier reviewed head had right (`regression`: {head, command}, with a command you "
+    + "ran this turn using a fresh `git archive` tree) or it sits on a sandbox, permission, consent, "
+    + "credential, or egress path. Earlier reviewed heads: ${join(reviewed_heads, ", ")}.\n</review_round>"
+}

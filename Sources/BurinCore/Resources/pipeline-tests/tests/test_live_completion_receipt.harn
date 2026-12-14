@@ -1,0 +1,203 @@
+import { with_capability_fixtures } from "std/testing"
+import {
+  burin_completion_verification_gate,
+  burin_completion_verification_status_for_messages,
+} from "../../pipelines/lib/runtime/completion-judge"
+import { completion_receipt_for_session } from "../../pipelines/lib/runtime/completion-receipt"
+import { record_turn_evidence } from "../../pipelines/lib/runtime/evidence/callback"
+import { clear_pending_evidence } from "../../pipelines/lib/runtime/evidence/history"
+import {
+  clear_host_verification_result_for_session,
+} from "../../pipelines/lib/types/host-verification"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+fn complete_and_read_status(harness: Harness, messages: list, session_id: string) -> dict {
+  burin_completion_verification_gate(
+    harness,
+    {
+      session_id: session_id,
+      transcript: json_stringify(messages),
+      text: "Fixed and verified.",
+      stop_reason: "terminal",
+    },
+  )
+  return burin_completion_verification_status_for_messages(
+    harness,
+    messages,
+    "Fixed and verified.",
+    "terminal",
+    session_id,
+  )
+}
+
+/**
+ * Exercise Harn's real dispatch-to-history writer, including the JSON channel
+ * used by the live Fireworks run in #9957. A role:tool fixture supplies a name
+ * the text channel stores only in metadata. The mutation's wording deliberately
+ * carries no legacy write prefix, so its producer receipt must establish the
+ * source-write epoch before the passing verifier is reconciled.
+ */
+pipeline test_live_dispatch_and_replay_agree_on_completion(harness: Harness) {
+  const command = "python3 -m pytest tests/test_calculator.py -q"
+  for format in ["json", "native"] {
+    const sid = "live-receipt-${format}-" + harness.random.uuid_v7()
+    with_capability_fixtures(
+      harness.testing,
+      unified_loop_host_mocks(
+        {
+          task: "Use search, fix addition, and verify the change.",
+          verify_command: command,
+          task_intent_result: {
+            deliverable: "workspace_change",
+            requires_workspace_write: true,
+            forbids_workspace_write: false,
+            should_use_read_only_agent: false,
+            confidence: 0.95,
+            language: "en",
+            reasons: ["write_code"],
+            required_tool_directives: [{tool: "search", quote: "Use search", kind: "tool_call"}],
+            execution_requirements: {delegation: "unspecified", parallelism: "unspecified"},
+          },
+        },
+      ),
+      { _ ->
+        harness.agent.session_init(
+          "Fix addition",
+          "",
+          {
+            session_id: sid,
+            provider: "fireworks",
+            model: "accounts/fireworks/models/gpt-oss-120b",
+            tool_format: format,
+          },
+        )
+        harness.agent.session_claim_tool_format(sid, format)
+        try {
+          seed_session_goal(harness.agent, sid, "Fix addition", {verify_command: command})
+          const edits = [
+            {
+              tool_name: "search",
+              tool_call_id: "tc_2",
+              ok: true,
+              observation: "[result of search]\ncalculator.py:1: def add(a, b):",
+            },
+            {
+              tool_name: "edit",
+              tool_call_id: "tc_11",
+              ok: true,
+              observation: "[result of edit]\nMutation applied",
+              result: {data: {mutation_status: "applied", changed_paths: ["calculator.py"]}},
+            },
+          ]
+          harness.agent.session_record_tool_results(sid, edits)
+          record_turn_evidence(harness, sid, command, edits)
+          const verifiers = [
+            {
+              tool_name: "verify",
+              tool_call_id: "tc_17",
+              ok: true,
+              observation: "[result of verify]\nCommand succeeded (exit 0): ${command}\n5 passed",
+              result: {
+                data: {
+                  run_outcome: {
+                    schema: "burin.tool_run_outcome.v1",
+                    command: command,
+                    command_status: "succeeded",
+                    exit_code: 0,
+                    intent: "test",
+                  },
+                },
+              },
+            },
+          ]
+          harness.agent.session_record_tool_results(sid, verifiers)
+          record_turn_evidence(harness, sid, command, verifiers)
+          const messages = harness.agent.session_messages(sid)
+          assert_eq(
+            messages[1].role,
+            format == "json" ? "user" : "tool_result",
+            "channel: ${json_stringify(messages)}",
+          )
+          const live = complete_and_read_status(harness, messages, sid)
+          const receipt = completion_receipt_for_session(harness.runtime, sid)
+          assert_eq(
+            len(messages),
+            4,
+            "task and real dispatch records must reach the session: ${json_stringify(messages)}",
+          )
+          assert(receipt != nil, "completion must publish a receipt")
+          assert_eq(
+            receipt.instructed_steps_required,
+            ["search"],
+            "search obligation must be measured",
+          )
+          assert(
+            receipt.product_session.declared_verifier_passed,
+            "${format} verifier: ${json_stringify(receipt)}",
+          )
+          assert_eq(receipt.instructed_steps_unattempted, [], "${format} search was dispatched")
+          assert(live.ok, "${format} completion: ${json_stringify(live)}")
+          seed_session_goal(
+            harness.agent,
+            sid + "-replay",
+            "Fix addition",
+            {verify_command: command},
+          )
+          const replay = complete_and_read_status(
+            harness,
+            json_parse(json_stringify(messages)),
+            sid + "-replay",
+          )
+          const replay_receipt = completion_receipt_for_session(harness.runtime, sid + "-replay")
+          assert_eq(live.ok, replay.ok)
+          assert_eq(
+            receipt.product_session.declared_verifier_passed,
+            replay_receipt.product_session.declared_verifier_passed,
+          )
+          assert_eq(
+            receipt.instructed_steps_unattempted,
+            replay_receipt.instructed_steps_unattempted,
+          )
+          // A new write must still revoke the pass. It is not the same edit
+          // merely because its output and path match.
+          const later = (edits[1] ?? {}) + {tool_call_id: "tc_21"}
+          harness.agent.session_record_tool_results(sid, [later])
+          record_turn_evidence(harness, sid, command, [later])
+          const stale = complete_and_read_status(harness, harness.agent.session_messages(sid), sid)
+          const stale_receipt = completion_receipt_for_session(harness.runtime, sid)
+          assert(!stale.ok, "a write after verification cannot complete")
+          assert(
+            !stale_receipt.product_session.declared_verifier_passed,
+            "the old verifier must be stale",
+          )
+          // Canonical runner facts must also overrule misleading green prose.
+          let failed = verifiers[0] ?? {}
+          failed.tool_call_id = "tc_23"
+          failed.result.data.run_outcome.command_status = "failed"
+          failed.result.data.run_outcome.exit_code = 1
+          harness.agent.session_record_tool_results(sid, [failed])
+          const red = complete_and_read_status(
+            harness,
+            harness.agent.session_messages(sid),
+            sid + "-replay",
+          )
+          const red_receipt = completion_receipt_for_session(harness.runtime, sid + "-replay")
+          assert(!red.ok, "a typed failure cannot complete over rendered success")
+          assert(
+            red_receipt.product_session.any_verification_ran,
+            "the failed verifier must be measured",
+          )
+          assert(!red_receipt.product_session.declared_verifier_passed, "the typed red must win")
+        } finally {
+          clear_pending_evidence(harness.runtime, sid)
+          clear_host_verification_result_for_session(harness.runtime, sid)
+          reset_session_goal(harness.agent, sid)
+          reset_session_goal(harness.agent, sid + "-replay")
+          harness.agent.session_finalize(sid, {final_status: "cancelled"})
+          harness.agent.close(sid)
+        }
+      },
+    )
+  }
+}

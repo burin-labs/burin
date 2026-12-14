@@ -1,0 +1,114 @@
+import { bundled_diagnostic_catalog } from "../../data/bundled_catalogs_generated.harn"
+
+let _diagnostic_catalog_cache: list? = nil
+
+/** Immutable diagnostic rows, available without a host resource capability. */
+pub fn diagnostic_catalog() -> list {
+  if _diagnostic_catalog_cache == nil {
+    _diagnostic_catalog_cache = bundled_diagnostic_catalog()
+  }
+  return _diagnostic_catalog_cache ?? []
+}
+
+/** Convert a one-based capture group to its zero-based index, or -1 when absent. */
+pub fn group_index(value: unknown) -> int {
+  if value == nil {
+    return -1
+  }
+  const n = to_int(to_string(value))
+  guard n != nil else {
+    return -1
+  }
+  const idx = (n ?? 1) - 1
+  return idx < 0 ? -1 : idx
+}
+
+/**
+ * The GENERIC member-set / name-not-found matcher: try every `rows` entry
+ * whose `shape` equals `shape`, IN ORDER (row order encodes precedence — the
+ * first match wins), against `text`. Returns `{type, member}` for a
+ * "member-set" hit (both groups must resolve to non-empty text) or
+ * `{type: nil, member}` for a "name-not-found" hit, else `nil`.
+ *
+ * Pure over the supplied rows; callers use the compiled immutable catalog.
+ */
+pub fn match_diagnostic_rows(text: string, rows: list, shape: string) -> dict? {
+  const line = to_string(text ?? "")
+  guard line else {
+    return nil
+  }
+  for row in rows ?? [] {
+    if to_string(row?.shape ?? "") != shape {
+      continue
+    }
+    const pattern = to_string(row?.regex ?? "")
+    guard pattern else {
+      continue
+    }
+    const caps = regex_captures(pattern, line)
+    if len(caps) == 0 {
+      continue
+    }
+    const groups = caps[0]?.groups ?? []
+    const member_idx = group_index(row?.member_group)
+    if member_idx < 0 || member_idx >= len(groups) {
+      continue
+    }
+    const member = to_string(groups[member_idx] ?? "").trim()
+    guard member else {
+      continue
+    }
+    const type_idx = group_index(row?.type_group)
+    if type_idx < 0 {
+      return {type: nil, member: member}
+    }
+    if type_idx >= len(groups) {
+      continue
+    }
+    const type_name = to_string(groups[type_idx] ?? "").trim()
+    guard type_name else {
+      continue
+    }
+    return {type: type_name, member: member}
+  }
+  return nil
+}
+
+/**
+ * The GENERIC multi-symbol "bare unresolved identifier" scanner: applies
+ * every `"name-not-found"` row in `rows` to every non-blank line of `body`, in
+ * row order, collecting up to `cap` DISTINCT symbols in first-seen order.
+ * Mirrors the pre-refactor `symbol_grounding_missing_symbols` loop exactly
+ * (line-by-line, pattern-by-pattern, first captured group per row). Pure over
+ * `rows` — the unit-test seam.
+ */
+pub fn extract_missing_symbols_generic(body: string, rows: list, cap: int) -> list {
+  const text = to_string(body ?? "")
+  guard text.trim() else {
+    return []
+  }
+  let found: list = []
+  for raw_line in text.split("\n") {
+    const line = (raw_line ?? "").trim()
+    guard line else {
+      continue
+    }
+    for row in rows ?? [] {
+      if to_string(row?.shape ?? "") != "name-not-found" {
+        continue
+      }
+      const hit = match_diagnostic_rows(line, [row], "name-not-found")
+      guard hit else {
+        continue
+      }
+      const symbol = to_string(hit?.member ?? "").trim()
+      if symbol && !found.contains(symbol) {
+        found = found + [symbol]
+        if cap > 0 && len(found) >= cap {
+          return found
+        }
+      }
+    }
+  }
+  return found
+}

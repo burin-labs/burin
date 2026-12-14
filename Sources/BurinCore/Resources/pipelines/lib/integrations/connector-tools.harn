@@ -1,0 +1,183 @@
+import { ToolRegistry } from "std/tools"
+import { host_pipeline_input } from "../host/runtime"
+import { tool_handler_object_envelope } from "../types/tool-handler-result"
+import { connector_service_read } from "./connected-services"
+import {
+  ConnectorOperationFact,
+  ConnectorParameterFact,
+  ConnectorServiceFact,
+  PROJECTED_CONNECTOR_TOOL,
+  connector_read_operations,
+  projected_connector_services,
+} from "./connector-manifest"
+
+/**
+ * One tool for every connected service Burin does not model by hand.
+ *
+ * Installing a connector used to give the agent nothing: a provider being
+ * usable is not the same as it having tools, and reaching the model meant
+ * someone writing a provider-specific module first. This projects whatever the
+ * installed connectors declare about themselves into a single tool, so a
+ * connector installed after this build shipped is reachable without a Burin
+ * change (bc#6296).
+ *
+ * The tool is registered unconditionally and describes only the services this
+ * session may actually use. Admission stays where it already lived — the tool
+ * name list — rather than becoming a second thing that varies the registry.
+ */
+fn parameter_note(parameter: ConnectorParameterFact) -> string {
+  let notes = [parameter.value_type]
+  if parameter.required {
+    notes = notes + ["required"]
+  }
+  if len(parameter.allowed_values) > 0 {
+    notes = notes + ["one of ${join(parameter.allowed_values, ", ")}"]
+  }
+  return "${parameter.name} (${join(notes, "; ")})"
+}
+
+fn operation_line(operation: ConnectorOperationFact) -> string {
+  const purpose = operation.purpose == "" ? "" : " ${operation.purpose}"
+  if len(operation.parameters) == 0 {
+    return "- ${operation.id}:${purpose} This connector does not describe its arguments; pass what the service expects in params."
+  }
+  let described: list<string> = []
+  for parameter in operation.parameters {
+    described = described + [parameter_note(parameter)]
+  }
+  return "- ${operation.id}:${purpose} Arguments: ${join(described, ", ")}."
+}
+
+fn service_block(service: ConnectorServiceFact) -> list<string> {
+  let lines = ["## ${service.provider} (${service.name})"]
+  if service.description != "" {
+    lines = lines + [service.description]
+  }
+  for operation in connector_read_operations(service) {
+    lines = lines + [operation_line(operation)]
+  }
+  return lines
+}
+
+/** Describe the reachable services so the model can pick an exact operation. */
+pub fn projected_connector_description(services: list<ConnectorServiceFact>) -> string {
+  if len(services) == 0 {
+    return "Read data from a connected service. No connected service currently offers operations through this tool."
+  }
+  let lines = [
+    "Read data from a connected service. This only reads; it never changes anything in the service.",
+    "",
+    "Use the service and operation exactly as listed below, and put the operation's arguments in params.",
+    "",
+  ]
+  for service in services {
+    lines = lines + service_block(service) + [""]
+  }
+  return trim(join(lines, "\n"))
+}
+
+fn declared_operation(
+  services: list<ConnectorServiceFact>,
+  service_id: string,
+  operation_id: string,
+) -> ConnectorOperationFact? {
+  for service in services {
+    if service.provider != service_id {
+      continue
+    }
+    for operation in connector_read_operations(service) {
+      if operation.id == operation_id {
+        return operation
+      }
+    }
+  }
+  return nil
+}
+
+fn unavailable(message: string) -> dict {
+  return {ok: false, error: {code: "operation_not_allowed", message: message}}
+}
+
+/**
+ * Dispatch one read against a connected service.
+ *
+ * The manifest is re-read here rather than captured when the tool was
+ * registered, so a service the user turned off mid-session stops answering
+ * even though its tool contract is still on the registry.
+ */
+pub fn read_connected_service(harness: {env: HarnessEnv, net: HarnessNet}, args: dict) -> unknown {
+  const services = projected_connector_services(host_pipeline_input(harness.env) ?? {})
+  const service_id = lowercase(trim(to_string(args?.service ?? "")))
+  const operation_id = trim(to_string(args?.operation ?? ""))
+  if declared_operation(services, service_id, operation_id) == nil {
+    return unavailable(
+      "That service and operation pair is not available. Check the tool description for the exact operations each connected service offers.",
+    )
+  }
+  const params = args?.params ?? {}
+  if type_of(params) != "dict" {
+    return unavailable("The params argument must be an object of operation arguments.")
+  }
+  return connector_service_read(harness.net, service_id, operation_id, params)
+}
+
+fn service_names(services: list<ConnectorServiceFact>) -> list<string> {
+  return services.map({ service -> service.provider }).to_list()
+}
+
+fn operation_names(services: list<ConnectorServiceFact>) -> list<string> {
+  let names: list<string> = []
+  for service in services {
+    for operation in connector_read_operations(service) {
+      if !names.contains(operation.id) {
+        names = names + [operation.id]
+      }
+    }
+  }
+  return names
+}
+
+fn choice_field(description: string, choices: list<string>) -> dict {
+  const base = {type: "string", description: description, required: true}
+  return len(choices) == 0 ? base : base + {enum: choices}
+}
+
+/**
+ * Register the generic connected-service tool.
+ *
+ * Registration is unconditional so the tool contract stays independent of what
+ * happens to be installed, matching every other tool on this registry. What
+ * varies is the description and the allowed choices, which is exactly the part
+ * that has to reflect the machine the user is on.
+ */
+pub fn define_projected_connector_tools(
+  harness: {env: HarnessEnv, net: HarnessNet},
+  registry: ToolRegistry,
+) -> ToolRegistry {
+  const services = projected_connector_services(host_pipeline_input(harness.env) ?? {})
+  return tool_define(
+    registry,
+    PROJECTED_CONNECTOR_TOOL,
+    projected_connector_description(services),
+    {
+      namespace: "read",
+      executor: "harn",
+      handler: { args ->
+        tool_handler_object_envelope(read_connected_service(pick(harness, ["env", "net"]), args))
+      },
+      parameters: {
+        service: choice_field("Which connected service to read from.", service_names(services)),
+        operation: choice_field(
+          "Which of that service's operations to run.",
+          operation_names(services),
+        ),
+        params: {
+          type: "object",
+          description: "Arguments for the operation, as named in the tool description.",
+          required: false,
+        },
+      },
+      returns: {type: "object"},
+    },
+  )
+}

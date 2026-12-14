@@ -1,0 +1,402 @@
+pub type NativeCatalog = dict<string, string>
+
+type NativeMessage = string
+
+type NativeSwiftValue = {value: string}
+
+pub type NativeLookupCensus = {literals: list<string>, interpolated: int}
+
+pub type NativeReadScope = {root: string, sources: list<string>, files: dict<string, string>}
+
+type NativeReadRegistry = {
+  gates: dict<
+    string,
+    {reads?: list<{root: string, extensions: list<string>}>, files?: dict<string, string>}
+  >,
+}
+
+pub fn native_catalog_read_scope(source: string) -> NativeReadScope {
+  const registry = schema_expect(json_parse(source), schema_of(NativeReadRegistry))
+  const entry = registry.gates["check-native-localizations"]
+  require entry != nil, "Native catalog gate has no declared read scope"
+  const reads = entry.reads
+  const files = entry.files
+  if reads == nil || files == nil {
+    throw "Native catalog gate must declare its catalog root and canonical sources"
+  }
+  const catalogs = reads.filter({ read -> read.extensions == [".strings"] }).to_list()
+  require len(catalogs) == 1, "Native catalog gate must declare one catalog root"
+  const catalog = catalogs[0]
+  require catalog != nil, "Native catalog gate must declare one catalog root"
+  const sources = reads.filter({ read -> read.extensions == [".swift"] }).map({ read -> read.root })
+    .to_list()
+  require len(sources) > 0, "Native catalog gate must declare the Swift sources it scans"
+  require len(catalogs) + len(sources) == len(reads),
+    "Native catalog gate reads only strings catalogs and Swift sources"
+  return {root: catalog.root, sources: sources, files: files}
+}
+
+/**
+ * Literal VoiceOver hints and labels. SwiftUI's `accessibilityHint(_:)` and
+ * `accessibilityLabel(_:)` look a literal up in the catalog, so one with no
+ * entry is spoken in English in every locale. Interpolated literals are
+ * formatted keys and are left to the catalog's own format checks.
+ */
+pub fn native_accessibility_literals(source: string) -> list<string> {
+  const captures = schema_expect(
+    regex_captures(
+      "\\.accessibility(?:Hint|Label)\\(\\s*(\"(?:[^\"\\\\]|\\\\.)*\")\\s*\\)",
+      source,
+    ),
+    schema_of(Captures),
+  )
+  return captures.map({ entry -> entry.groups[0] ?? "" }).filter(
+    { literal -> !literal.contains("\\(") },
+  )
+    .map({ literal -> schema_expect(json_parse(literal), schema_of(NativeMessage)) })
+    .filter({ value -> value.trim() != "" })
+    .to_list()
+}
+
+/** Swift localization keys; interpolated keys are reported separately. */
+pub fn native_localized_lookup_census(source: string) -> NativeLookupCensus {
+  const captures = schema_expect(
+    regex_captures(
+      r"(?m)^[ \t]*//[^\n]*|\bString\s*\(\s*localized:\s*(\x22{3}[\s\S]*?\x22{3}|\x22(?:[^\x22\\]|\\.)*\x22)",
+      source,
+    ),
+    schema_of(Captures),
+  )
+  let literals: list<string> = []
+  let interpolated = 0
+  for capture in captures {
+    const literal = capture.groups[0] ?? ""
+    if literal == "" {
+      continue
+    }
+    const value = native_swift_literal(literal)
+    if value == nil {
+      interpolated = interpolated + 1
+    } else if value.trim() != "" {
+      literals.push(value)
+    }
+  }
+  return {literals: literals, interpolated: interpolated}
+}
+
+fn native_swift_literal_body(literal: string) -> string {
+  if literal.starts_with("\"\"\"") {
+    const lines =
+      substring(literal, 3, len(literal) - 3).replace("\r\n", "\n").split("\n").to_list()
+    require len(lines) >= 2 && lines[0] == "", "Swift multiline strings start on a new line"
+    const indent = lines[len(lines) - 1] ?? ""
+    require indent.trim() == "", "Swift multiline closing quotes must follow indentation"
+    let content: list<string> = []
+    let index = 1
+    while index < len(lines) - 1 {
+      const line = lines[index] ?? ""
+      require line.trim() == "" || line.starts_with(indent), "Invalid Swift multiline indentation"
+      content.push(
+        if line.starts_with(indent) {
+          substring(line, len(indent))
+        } else {
+          ""
+        },
+      )
+      index = index + 1
+    }
+    return content.join("\n")
+  }
+  return substring(literal, 1, len(literal) - 1)
+}
+
+fn native_swift_literal(literal: string) -> string? {
+  if !literal.starts_with("\"\"\"") && !literal.contains("\\") {
+    return schema_expect(json_parse(literal), schema_of(NativeMessage))
+  }
+  const body = native_swift_literal_body(literal)
+  let normalized = ""
+  let escaped = false
+  let unicode_pending = false
+  let unicode_digits: string? = nil
+  for character in body.iter() {
+    if unicode_digits != nil {
+      if character == "}" {
+        let hex = unicode_digits ?? ""
+        require len(hex) > 0 && len(hex) <= 8, "Invalid Swift Unicode escape"
+        while len(hex) < 8 {
+          hex = "0${hex}"
+        }
+        normalized = "${normalized}\\U${hex}"
+        unicode_digits = nil
+      } else {
+        unicode_digits = "${unicode_digits ?? ""}${character}"
+      }
+    } else if unicode_pending {
+      require character == "{", "Invalid Swift Unicode escape"
+      unicode_digits = ""
+      unicode_pending = false
+    } else if escaped {
+      escaped = false
+      if character == "(" {
+        return nil
+      } else if character == "u" {
+        unicode_pending = true
+      } else if character == "0" {
+        normalized = "${normalized}\\u0000"
+      } else if character == "'" {
+        normalized = "${normalized}'"
+      } else if character == "\n" {
+        // Swift's escaped physical newline joins multiline string lines.
+        continue
+      } else {
+        normalized = "${normalized}\\${character}"
+      }
+    } else if character == "\\" {
+      escaped = true
+    } else if character == "\"" {
+      normalized = "${normalized}\\\""
+    } else if character == "\n" {
+      normalized = "${normalized}\\n"
+    } else if character == "\t" {
+      normalized = "${normalized}\\t"
+    } else {
+      normalized = "${normalized}${character}"
+    }
+  }
+  require !escaped && !unicode_pending && unicode_digits == nil, "Incomplete Swift string escape"
+  return schema_expect(toml_parse("value = \"${normalized}\""), schema_of(NativeSwiftValue)).value
+}
+
+pub fn native_catalog_read_path(scope: NativeReadScope, role: string) -> string {
+  const path = scope.files[role]
+  if path == nil || path == "" {
+    throw "Native catalog read scope has no ${role} source"
+  }
+  return path
+}
+
+type CatalogNote = {note?: string?}
+
+type CatalogProviderCopy = {data_controls?: CatalogNote?}
+
+type CatalogValueCopy = {label: string, plain_description?: string?}
+
+type CatalogDimensionCopy = {
+  label: string,
+  kind: string,
+  plain_description?: string?,
+  ordered_values: list<CatalogValueCopy>,
+}
+
+type CatalogPresetCopy = {label: string, plain_blurb: string}
+
+type CatalogFamilyCopy = {
+  plain_description: string,
+  dimensions: list<CatalogDimensionCopy>,
+  presets: list<CatalogPresetCopy>,
+}
+
+type CatalogCopy = {
+  providers: list<CatalogProviderCopy>,
+  models: list<CatalogProviderCopy>,
+  families: list<CatalogFamilyCopy>,
+}
+
+type Capture = {match: string, groups: list<string?>}
+
+type Captures = list<Capture>
+
+type NativeEntry = {key: string, value: string}
+
+/** Read the checked-in UTF-8 strings projection without a macOS-only parser. */
+pub fn parse_native_catalog(source: string) -> NativeCatalog {
+  let catalog: NativeCatalog = {}
+  for raw_line in source.split("\n") {
+    const line = raw_line.trim()
+    if line == "" || line.starts_with("/*") {
+      continue
+    }
+    const matches = schema_expect(
+      regex_captures("^(\"(?:[^\"\\\\]|\\\\.)*\") = (\"(?:[^\"\\\\]|\\\\.)*\");$", line),
+      schema_of(Captures),
+    )
+    if len(matches) != 1 {
+      throw "Invalid native localization entry: ${line}"
+    }
+    const entry = matches[0]
+    const parsed = schema_expect(
+      {key: json_parse(entry.groups[0] ?? ""), value: json_parse(entry.groups[1] ?? "")},
+      schema_of(NativeEntry),
+    )
+    if catalog[parsed.key] != nil {
+      throw "Duplicate native localization key: ${parsed.key}"
+    }
+    catalog[parsed.key] = parsed.value
+  }
+  return catalog
+}
+
+fn interpolation_slots(value: string) -> dict<string, int> {
+  let slots: dict<string, int> = {}
+  const captures = schema_expect(
+    regex_captures(r"%%|%(?:\d+\$)?[-+#0]*(?:\d+|\*)?(?:\.\d+)?(?:ll|l|z)?[@diufgsc]", value),
+    schema_of(Captures),
+  )
+  for capture in captures {
+    slots[capture.match] = (slots[capture.match] ?? 0) + 1
+  }
+  return slots
+}
+
+/** Count missing or malformed messages, including a nonempty-catalog control. */
+pub fn native_catalog_errors(english: NativeCatalog, translated: NativeCatalog) -> list<string> {
+  let errors: list<string> = []
+  if len(english) == 0 || english["Cancel"] != "Cancel" {
+    errors.push("English catalog has no known Cancel entry")
+  }
+  if len(english) != len(translated) {
+    errors.push("Catalog key count differs: expected ${len(english)}, received ${len(translated)}")
+  }
+  for key in keys(english) {
+    const source = english[key] ?? ""
+    const translation = translated[key]
+    if translation == nil || (source.trim() != "" && translation.trim() == "") {
+      errors.push("Missing translation: ${key}")
+      continue
+    }
+    const expected = interpolation_slots(source)
+    const actual = interpolation_slots(translation)
+    if expected != actual {
+      errors.push("Interpolation slots differ: ${key}")
+    }
+  }
+  return errors
+}
+
+/** Project shared-owner copy used through native runtime localization lookup. */
+pub fn shared_native_copy_keys(disclosure_source: string, guard_source: string) -> list<string> {
+  let result: list<string> = []
+  for symbol in ["suggested_model_disclosure", "added_hosted_provider_notice"] {
+    const matches = schema_expect(
+      regex_captures(
+        "pub fn ${symbol}\\([\\s\\S]*?format!\\(\\s*(\"(?:[^\"\\\\]|\\\\.)*\")",
+        disclosure_source,
+      ),
+      schema_of(Captures),
+    )
+    if len(matches) != 1 {
+      throw "Expected one canonical disclosure template: ${symbol}"
+    }
+    const first = matches[0]
+    if first == nil {
+      throw "Canonical disclosure template capture is absent: ${symbol}"
+    }
+    const template = schema_expect(json_parse(first.groups[0] ?? ""), schema_of(NativeMessage))
+    result.push(template.replace("{}", "%@"))
+  }
+  const automatic = schema_expect(
+    regex_captures(
+      "pub const AUTOMATIC_ROUTING_DISCLOSURE: &str =\\s*(\"(?:[^\"\\\\]|\\\\.)*\")",
+      disclosure_source,
+    ),
+    schema_of(Captures),
+  )
+  if len(automatic) != 1 || automatic[0] == nil {
+    throw "Expected one canonical disclosure constant: AUTOMATIC_ROUTING_DISCLOSURE"
+  }
+  result.push(schema_expect(json_parse(automatic[0].groups[0] ?? ""), schema_of(NativeMessage)))
+  const guard_returns = schema_expect(
+    regex_captures(r"return\s+\x22{3}([\s\S]*?)\x22{3}|return\s+(\x22[^\x22]*\x22)", guard_source),
+    schema_of(Captures),
+  )
+  if len(guard_returns) != 5 {
+    throw "Expected five canonical guard availability messages, measured ${len(guard_returns)}"
+  }
+  for entry in guard_returns {
+    const body = entry.groups[0]
+    if body != nil {
+      result.push(regex_replace(r"\\\r?\n[ \t]*", "", body).trim())
+    } else {
+      result.push(schema_expect(json_parse(entry.groups[1] ?? ""), schema_of(NativeMessage)))
+    }
+  }
+  return result
+}
+
+pub fn native_catalog_copy_keys(source: string) -> list<string> {
+  const catalog = schema_expect(json_parse(source), schema_of(CatalogCopy))
+  if len(catalog.providers) == 0 || len(catalog.families) == 0 {
+    throw "Canonical model catalog copy inventory is empty"
+  }
+  let result: list<string> = []
+  for provider in catalog.providers + catalog.models {
+    const note = provider.data_controls?.note
+    if note != nil && note.trim() != "" {
+      result.push(note)
+    }
+  }
+  for family in catalog.families {
+    result.push(family.plain_description)
+    for dimension in family.dimensions {
+      result.push(dimension.label)
+      for value in dimension.ordered_values {
+        if dimension.kind != "model" {
+          result.push(value.label)
+        }
+      }
+    }
+    for preset in family.presets {
+      result.push(preset.label)
+      result.push(preset.plain_blurb)
+    }
+  }
+  return result
+}
+
+pub fn native_copy_literal_fields(source: string, fields: list<string>) -> list<string> {
+  const captures = schema_expect(
+    regex_captures("(?:${fields.join("|")}):\\s*(\"(?:[^\"\\\\]|\\\\.)*\")", source),
+    schema_of(Captures),
+  )
+  if len(captures) == 0 {
+    throw "No canonical display fields were measured"
+  }
+  return captures.map(
+    { entry -> schema_expect(json_parse(entry.groups[0] ?? ""), schema_of(NativeMessage)) },
+  )
+    .filter({ value -> value.trim() != "" })
+    .to_list()
+}
+
+pub fn native_guard_catalog_copy_keys(source: string) -> list<string> {
+  const paragraphs = source.split("\n").filter({ line -> line.starts_with("      ") }).map(
+    { line -> line.trim() },
+  )
+    .to_list()
+  if len(paragraphs) < 3 {
+    throw "Canonical guard catalog copy is incomplete: ${len(paragraphs)} paragraphs"
+  }
+  return paragraphs
+}
+
+pub fn native_settings_category_copy_keys(source: string) -> list<string> {
+  const properties = schema_expect(
+    regex_captures(r"public var displayName: String \{([\s\S]*?)\n    \}", source),
+    schema_of(Captures),
+  )
+  if len(properties) != 1 {
+    throw "Expected one canonical settings category display property"
+  }
+  const property = properties[0]
+  require property != nil, "Settings category display property was not observed"
+  const branches = schema_expect(
+    regex_captures(r"case \.[A-Za-z]+: return (\x22[^\x22]+\x22)", property.groups[0] ?? ""),
+    schema_of(Captures),
+  )
+  require len(branches) > 0, "No settings category labels were observed"
+  return branches.map(
+    { branch -> schema_expect(json_parse(branch.groups[0] ?? ""), schema_of(NativeMessage)) },
+  )
+    .to_list()
+}

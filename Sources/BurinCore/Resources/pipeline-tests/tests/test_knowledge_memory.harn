@@ -1,0 +1,350 @@
+// test_knowledge_memory.harn - `/memory` dispatch over the one memory store.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { memory_command_result } from "../../pipelines/knowledge/memory"
+import { agent_memories_prompt_records } from "../../pipelines/lib/context/learned-context"
+import { project_learning_record_turn } from "../../pipelines/lib/context/project-learning"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import * as learning_fixture from "./project-learning-fixtures"
+
+const NOW: string = "2026-11-01T00:00:00Z"
+
+const WORKS: string = "python3 -m pytest -q"
+
+/** A failed command that ran no tests, or a successful three-test run. */
+fn ran(command: string, exit_code: int) -> dict {
+  return learning_fixture.ran(command, "test", exit_code, exit_code == 0 ? [3, 0] : nil)
+}
+
+/** A turn where the documented command broke and another one worked. */
+fn lesson_turn() -> list {
+  return [{role: "user", content: "Fix the rounding bug."}, ran("make test", 2), ran(WORKS, 0)]
+}
+
+fn with_project(
+  harness: {fs: HarnessFs, testing: HarnessTesting},
+  body: fn(string, string) -> nil,
+) -> nil {
+  // Learned rules come due for recheck 30 days after NOW, and prompt
+  // eligibility reads the clock. Pin it to NOW so the wall date cannot expire
+  // the rule a test just learned.
+  harness.testing.clock_set(1793491200000)
+  try {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        with_temp_dir(
+          harness.fs,
+          { user_root ->
+            host_project_root_reset_cache()
+            with_capability_fixtures(
+              harness.testing,
+              [
+                {capability: "workspace", method: "project_root", result: root},
+                {
+                  capability: "runtime",
+                  method: "pipeline_input",
+                  result: {user_state_root: user_root},
+                },
+              ],
+              { _ ->
+                body(root, user_root)
+                return nil
+              },
+            )
+            return nil
+          },
+        )
+        return nil
+      },
+    )
+    return nil
+  } finally {
+    host_project_root_reset_cache()
+    harness.testing.clock_reset()
+  }
+}
+
+fn learn_from_turn(harness: Harness, root: string, session_id: string) -> list {
+  return project_learning_record_turn(harness, root, session_id, lesson_turn(), [], NOW).learned
+}
+
+pipeline test_memory_list_shows_where_a_learned_rule_came_from_and_its_last_use(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    { root, _user_root ->
+      assert_eq(learn_from_turn(harness, root, "session-aaaaaaaa1"), ["learned-command-test"])
+      project_learning_record_turn(
+        harness,
+        root,
+        "session-bbbbbbbb2",
+        [{role: "user", content: "Run the tests."}, ran(WORKS, 0)],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+      )
+      const listed = memory_command_result(harness, {action: "list", args: []})
+      assert(listed.ok, "list succeeds: ${listed.text}")
+      const record = listed.payload.records[0]
+      assert_eq(record.id, "learned-command-test")
+      assert_eq(record.trust, "observed")
+      assert_eq(record.command, WORKS)
+      assert_eq(record.evidence[0].id, "session-aaaaaaaa1")
+      assert_eq(record.last_use.verdict, "confirmed")
+      assert_eq(record.last_use.session_id, "session-bbbbbbbb2")
+      assert(listed.text.contains("What Burin learned about this project"), listed.text)
+      assert(listed.text.contains("learned from commands it ran"), listed.text)
+      assert(listed.text.contains("it worked"), listed.text)
+      // A person reads where a rule came from, not a cut-off session id.
+      assert(listed.text.contains("From an earlier session"), listed.text)
+      assert(!listed.text.contains("session-"), listed.text)
+      return nil
+    },
+  )
+}
+
+pipeline test_memory_forget_deletes_a_learned_rule_and_the_learner_does_not_relearn_it(
+  harness: Harness,
+) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    { root, _user_root ->
+      learn_from_turn(harness, root, "session-one")
+      const forgot = memory_command_result(harness, {action: "forget", args: ["learned-command"]})
+      assert(forgot.ok, "forget resolves a unique id prefix: ${forgot.text}")
+      assert_eq(forgot.payload.id, "learned-command-test")
+      assert_eq(memory_command_result(harness, {action: "list"}).payload.records, [])
+      assert_eq(
+        agent_memories_prompt_records(harness, root),
+        [],
+        "a forgotten rule leaves the prompt",
+      )
+      assert_eq(
+        learn_from_turn(harness, root, "session-two"),
+        [],
+        "the same lesson in a later session must not bring the rule back",
+      )
+      assert_eq(memory_command_result(harness, {action: "list"}).payload.records, [])
+      return nil
+    },
+  )
+}
+
+pipeline test_memory_add_then_review_and_forget_round_trip(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    { _root, _user_root ->
+      const added = memory_command_result(
+        harness,
+        {action: "add", args: ["--status", "pending", "Use", "tabs", "in", "Makefiles."]},
+      )
+      assert(added.ok, added.text)
+      const id = added.payload.record.id
+      assert_eq(added.payload.record.trust, "user_authored")
+      assert_eq(added.payload.record.status, "pending")
+      const again = memory_command_result(
+        harness,
+        {action: "add", text: "use tabs in makefiles.", output_format: "json"},
+      )
+      assert(again.payload.deduplicated, "the same text is not stored twice")
+      const accepted = memory_command_result(harness, {action: "accept", id: id})
+      assert(accepted.ok, accepted.text)
+      assert_eq(accepted.payload.record.status, "accepted")
+      const user_scoped = memory_command_result(
+        harness,
+        {action: "add", args: ["--scope", "user", "Answer", "briefly."]},
+      )
+      assert_eq(user_scoped.payload.record.scope, "user")
+      const project_only = memory_command_result(
+        harness,
+        {action: "list", args: ["--scope", "project"]},
+      )
+      assert_eq(project_only.payload.records.map({ record -> record.id }).to_list(), [id])
+      // The words match the Keep and Don't keep controls on every surface.
+      assert(accepted.text.starts_with("Kept "), accepted.text)
+      assert(project_only.text.contains("(this project, kept)"), project_only.text)
+      const rejected = memory_command_result(harness, {action: "reject", args: [id]})
+      assert_eq(rejected.payload.record.status, "rejected")
+      assert(rejected.text.starts_with("Did not keep "), rejected.text)
+      assert(
+        memory_command_result(harness, {action: "list", args: ["--scope", "project"]}).text
+          .contains("(this project, not kept)"),
+        "a rule not kept says so",
+      )
+      assert(memory_command_result(harness, {action: "forget", id: id}).ok, "forget by exact id")
+      assert(
+        memory_command_result(harness, {action: "forget", id: user_scoped.payload.record.id}).ok,
+        "forget reaches the user scope",
+      )
+      assert_eq(memory_command_result(harness, {action: "list"}).payload.records, [])
+      return nil
+    },
+  )
+}
+
+pipeline test_memory_refuses_bad_requests_with_usage(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    { _root, _user_root ->
+      for input in [
+        {action: "frobnicate"},
+        {action: "forget"},
+        {action: "add"},
+        {action: "list", args: ["--scope", "galaxy"]},
+        {action: "list", args: ["--bogus"]},
+      ] {
+        const result = memory_command_result(harness, input)
+        assert(!result.ok, "refused: ${json_stringify(input)}")
+        assert(result.text.contains("Usage: /memory"), result.text)
+      }
+      const missing = memory_command_result(harness, {action: "forget", id: "nope"})
+      assert(!missing.ok && missing.text.contains("No memory has the id nope"), missing.text)
+      assert_eq(missing.payload.code, "not_found", "a client tells gone from unreadable by code")
+      return nil
+    },
+  )
+}
+
+/**
+ * Make a scope's existing store unopenable. `newer_schema` marks it as
+ * migrated by a newer Harn, which this Harn refuses to open: the case a store
+ * shared by builds at different Harn pins meets. `not_a_database` replaces
+ * the file with bytes SQLite cannot read.
+ */
+fn poison_store(harness: {fs: HarnessFs, sqlite: HarnessSqlite}, root: string, how: string) -> nil {
+  const path = path_join(root, ".harn", "session-store.sqlite")
+  if how == "newer_schema" || how == "older_schema" {
+    const shift = how == "newer_schema" ? "+ 1000" : "- 1"
+    const db = harness.sqlite.open(path, {})
+    sqlite_execute(
+      db,
+      "update _harn_sqlite_schema_versions set version = version ${shift} where name = 'session_store'",
+    )
+    sqlite_close(db)
+    return nil
+  }
+  harness.fs.write_text(path, "this is not a SQLite database")
+  return nil
+}
+
+/**
+ * An unreadable store is never reported as an empty one. Each scope is
+ * poisoned in turn, both ways, while the other holds a record, so the list
+ * must refuse with that scope named, still show what it could read, and every
+ * lookup in the poisoned scope must say "unavailable", not "no memory has the
+ * id".
+ */
+pipeline test_memory_reports_an_unreadable_store_instead_of_an_empty_list(harness: Harness) {
+  for poisoning in [
+    ["project", "newer_schema"],
+    ["user", "newer_schema"],
+    ["project", "not_a_database"],
+    ["user", "not_a_database"],
+  ] {
+    const poisoned = poisoning[0] ?? ""
+    with_project(
+      pick(harness, ["fs", "testing"]),
+      { root, user_root ->
+        const healthy = poisoned == "project" ? "user" : "project"
+        const kept = memory_command_result(
+          harness,
+          {action: "add", text: "Keep this ${healthy} rule.", scope: healthy},
+        )
+        assert(kept.ok, kept.text)
+        const doomed = memory_command_result(
+          harness,
+          {action: "add", text: "Lose this ${poisoned} rule.", scope: poisoned},
+        )
+        assert(doomed.ok, doomed.text)
+        // Negative control: with both stores readable the list is complete.
+        const before = memory_command_result(harness, {action: "list"})
+        assert(before.ok && len(before.payload.records) == 2, before.text)
+        poison_store(
+          pick(harness, ["fs", "sqlite"]),
+          poisoned == "project" ? root : user_root,
+          poisoning[1] ?? "",
+        )
+        const listed = memory_command_result(harness, {action: "list"})
+        assert(
+          !listed.ok,
+          "an unreadable ${poisoned} store must not list as complete: ${listed.text}",
+        )
+        assert_eq(listed.payload.code, "store_unavailable")
+        assert_eq(listed.payload.unavailable, [poisoned])
+        assert_eq(
+          listed.payload.records.map({ record -> record.id }).to_list(),
+          [kept.payload.record.id],
+          "the readable scope still shows",
+        )
+        assert(!listed.text.contains("has not learned anything"), listed.text)
+        const healthy_only = memory_command_result(harness, {action: "list", scope: healthy})
+        assert(
+          healthy_only.ok,
+          "a list of only the readable scope is complete: ${healthy_only.text}",
+        )
+        for action in ["forget", "accept", "reject"] {
+          const refused = memory_command_result(
+            harness,
+            {action: action, id: doomed.payload.record.id, scope: poisoned},
+          )
+          assert(!refused.ok, "${action} on an unreadable store must refuse")
+          assert_eq(refused.payload.code, "store_unavailable", "${action}: ${refused.text}")
+        }
+        const unscoped = memory_command_result(harness, {action: "forget", id: "nope"})
+        assert_eq(
+          unscoped.payload.code,
+          "store_unavailable",
+          "an unknown id may live in the unread store",
+        )
+        const added = memory_command_result(
+          harness,
+          {action: "add", text: "Another ${poisoned} rule.", scope: poisoned},
+        )
+        assert_eq(added.payload.code, "store_unavailable", added.text)
+        return nil
+      },
+    )
+  }
+}
+
+/**
+ * A store an older release wrote is upgraded, not reported as unreadable.
+ * Harn's read-only snapshot refuses a store whose schema predates the
+ * runtime; the memory run owns the store's writes, so it opens the store as
+ * its writer, which migrates it, and the list, a forget and a new rule all
+ * work.
+ */
+pipeline test_memory_upgrades_a_store_an_older_release_wrote(harness: Harness) {
+  for scope in ["project", "user"] {
+    with_project(
+      pick(harness, ["fs", "testing"]),
+      { root, user_root ->
+        const kept = memory_command_result(
+          harness,
+          {action: "add", text: "Keep this ${scope} rule.", scope: scope},
+        )
+        assert(kept.ok, kept.text)
+        poison_store(
+          pick(harness, ["fs", "sqlite"]),
+          scope == "project" ? root : user_root,
+          "older_schema",
+        )
+        const listed = memory_command_result(harness, {action: "list"})
+        assert(listed.ok, "an older ${scope} store must be upgraded and listed: ${listed.text}")
+        assert_eq(
+          listed.payload.records.map({ record -> record.id }).to_list(),
+          [kept.payload.record.id],
+        )
+        const added = memory_command_result(
+          harness,
+          {action: "add", text: "Another ${scope} rule.", scope: scope},
+        )
+        assert(added.ok, added.text)
+        const forgot = memory_command_result(
+          harness,
+          {action: "forget", id: kept.payload.record.id, scope: scope},
+        )
+        assert(forgot.ok, forgot.text)
+        return nil
+      },
+    )
+  }
+}

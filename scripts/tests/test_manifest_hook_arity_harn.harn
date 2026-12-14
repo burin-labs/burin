@@ -1,0 +1,68 @@
+import { eval_repo_root } from "../lib/repo-root"
+
+/**
+ * Structural guard.
+ *
+ * Manifest `[[hooks]]` handlers are entered as `[harness, event]` on Harn
+ * tool/lifecycle dispatch after the typed Harness cutover. A one-parameter
+ * `(event)` signature binds the root Harness and drops the payload, so
+ * PreToolUse denials become silent allows. This locks the source shape.
+ */
+fn handler_names_from_manifest(manifest: string) -> list {
+  let names: list = []
+  let expecting_handler = false
+  for raw_line in split(manifest, "\n") {
+    const line = raw_line.trim()
+    if line == "[[hooks]]" {
+      expecting_handler = true
+      continue
+    }
+    if expecting_handler && line.starts_with("handler") {
+      const parts = split(line, "\"")
+      if len(parts) >= 2 {
+        const qualified = parts[1]
+        const segs = split(qualified, "::")
+        names = names + [segs[len(segs) - 1]]
+      }
+      expecting_handler = false
+    }
+  }
+  return names
+}
+
+fn declares_leading_harness(source: string, fn_name: string) -> bool {
+  const needle = "pub fn " + fn_name + "("
+  const start = source.index_of(needle)
+  if start < 0 {
+    return false
+  }
+  const after = source.substring(start + len(needle), len(source))
+  const close = after.index_of(")")
+  if close < 0 {
+    return false
+  }
+  const params = after.substring(0, close).trim()
+  return params.contains("Harness")
+    && (params.starts_with("_harness") || params.starts_with("harness"))
+}
+
+pipeline test_manifest_hook_handlers_declare_leading_harness(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  const manifest = harness.fs.read_text(path_join(root, "harn.toml")) ?? ""
+  const source = harness.fs.read_text(path_join(root, "lib.harn")) ?? ""
+  const handlers = handler_names_from_manifest(manifest)
+  // NON-VACUITY FLOOR, not a claim about how many hooks the product should have:
+  // the loop below passes trivially against an empty list, so this proves the
+  // manifest parser actually found handlers before anything is asserted about
+  // them. Lowered 5 -> 4 when the repeat-tool PostTurn hook was deleted
+  // — that hook's pattern could never match, so it had never
+  // once fired. Adjust this floor when a hook is added or removed; it is the
+  // parse guard, not the inventory.
+  assert(len(handlers) >= 4, "package manifest should register the known hook handlers")
+  for name in handlers {
+    assert(
+      declares_leading_harness(source, name),
+      "manifest hook " + name + " must declare leading Harness",
+    )
+  }
+}

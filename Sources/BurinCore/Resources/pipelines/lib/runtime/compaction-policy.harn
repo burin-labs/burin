@@ -1,0 +1,160 @@
+import { OBSERVATION_MASK_TUNING_FLAG_KEY, treatment_enabled } from "../host/feature-flags"
+import { host_pipeline_input } from "../host/runtime"
+import { normalize_mode } from "./agent-tool-vocabulary"
+import { dict_without_key } from "./dict-utils"
+import { apply_structural_compaction_policy } from "./structural-compaction"
+
+const AUTO_COMPACT_OVERRIDE_KEYS = [
+  "enabled",
+  "token_threshold",
+  "compact_threshold",
+  "compact_strategy",
+  "tool_output_max_chars",
+  "keep_last",
+  "compact_keep_last",
+  "hard_limit_tokens",
+  "hard_limit_strategy",
+  "summarize_prompt",
+]
+
+pub fn observation_mask_tuned_keep_last() -> int {
+  return 8
+}
+
+pub fn observation_mask_tuned_tool_output_max_chars() -> int {
+  return 4000
+}
+
+/** Apply the #2011 observation-mask tuning arm while preserving explicit host overrides. */
+pub fn apply_observation_mask_tuning(
+  harness: Harness,
+  policy: dict,
+  pipeline_input: dict = {},
+) -> dict {
+  if !treatment_enabled(harness, OBSERVATION_MASK_TUNING_FLAG_KEY) || policy?.enabled == false
+    || policy?.compact_strategy
+      != "observation_mask" {
+    return policy
+  }
+  const explicit_auto = pipeline_input?.auto_compact
+  let out = policy
+  if type_of(explicit_auto) != "dict" || explicit_auto?.keep_last == nil {
+    const tuned_keep_last = max(to_int(out?.keep_last) ?? 0, observation_mask_tuned_keep_last())
+    out = out + {keep_last: tuned_keep_last, compact_keep_last: tuned_keep_last}
+  } else if type_of(explicit_auto) != "dict" || explicit_auto?.compact_keep_last == nil {
+    out = out + {compact_keep_last: explicit_auto.keep_last}
+  }
+  if type_of(explicit_auto) != "dict" || explicit_auto?.tool_output_max_chars == nil {
+    const current_cap = to_int(out?.tool_output_max_chars) ?? 0
+    const tuned_cap = observation_mask_tuned_tool_output_max_chars()
+    if current_cap == 0 || current_cap > tuned_cap {
+      out = out + {tool_output_max_chars: tuned_cap}
+    }
+  }
+  return out
+}
+
+/** Merge host-supplied auto-compaction tuning into a base agent_loop policy. */
+pub fn apply_host_auto_compact_overrides(
+  harness: Harness,
+  policy: dict,
+  pipeline_input: dict,
+) -> dict {
+  const overrides = pipeline_input?.auto_compact
+  if type_of(overrides) != "dict" {
+    return apply_structural_compaction_policy(
+      apply_observation_mask_tuning(harness, policy, pipeline_input),
+      pipeline_input,
+    )
+  }
+  let out = apply_observation_mask_tuning(harness, policy, pipeline_input)
+  for key in AUTO_COMPACT_OVERRIDE_KEYS {
+    if overrides[key] != nil {
+      out = out + {[key]: overrides[key]}
+    }
+  }
+  if overrides?.token_threshold != nil && overrides?.compact_threshold == nil {
+    out = out + {compact_threshold: overrides.token_threshold}
+  }
+  if overrides?.keep_last != nil && overrides?.compact_keep_last == nil {
+    out = out + {compact_keep_last: overrides.keep_last}
+  }
+  if out?.enabled == false {
+    out = dict_without_key(out, "summarize_prompt")
+  }
+  return apply_structural_compaction_policy(out, pipeline_input)
+}
+
+/** Build the loop auto-compaction policy from normalized mode and runtime input. */
+pub fn unified_loop_auto_compact_policy_for_mode(
+  harness: Harness,
+  mode: string,
+  input: dict,
+) -> dict {
+  const pipeline_input = input ?? {}
+  const normalized_mode = normalize_mode(mode)
+  const model_window = pipeline_input?.selected_model_context_window ?? 0
+  const request_compaction = pipeline_input?.request_model_compaction ?? false
+  // The trigger scales with the model window. Fractions are host-tunable
+  // (default 0.45 soft / 0.55 hard), so an experiment can defer compaction to
+  // the window edge and measure a model using its full context. Values are
+  // clamped to a sane band; the hard limit never sits below the soft threshold.
+  const threshold_fraction = min(
+    0.98,
+    max(0.05, to_float(pipeline_input?.compact_threshold_fraction) ?? 0.45),
+  )
+  const hard_fraction = min(
+    1.0,
+    max(threshold_fraction, to_float(pipeline_input?.hard_limit_fraction) ?? 0.55),
+  )
+  const base_threshold = if model_window > 0 {
+    max(1200, to_int(model_window * threshold_fraction))
+  } else {
+    24000
+  }
+  const threshold = if request_compaction {
+    1
+  } else {
+    base_threshold
+  }
+  const hard_limit = if request_compaction {
+    max(threshold + 1, 2)
+  } else if model_window > 0 {
+    max(threshold + 2000, to_int(model_window * hard_fraction))
+  } else {
+    32000
+  }
+  const keep_last = if normalized_mode == "ask" || normalized_mode == "architect" {
+    4
+  } else {
+    6
+  }
+  let policy = {
+    enabled: true,
+    token_threshold: threshold,
+    compact_threshold: threshold,
+    compact_strategy: "observation_mask",
+    tool_output_max_chars: 6000,
+    // No-goal sessions have no goal object to re-pin, so the first user message is
+    // the only record of the task; keep_first carries it through every compaction.
+    keep_first: 1,
+    keep_last: keep_last,
+    compact_keep_last: keep_last,
+    hard_limit_tokens: hard_limit,
+    hard_limit_strategy: "truncate",
+  }
+  const compaction_policy = pipeline_input?.compaction_policy
+  if type_of(compaction_policy) == "dict" {
+    policy = policy + {policy: compaction_policy}
+  }
+  return apply_host_auto_compact_overrides(harness, policy, pipeline_input)
+}
+
+/** The loop auto-compaction policy for `mode` from the live pipeline input. */
+pub fn unified_loop_auto_compact_policy(harness: Harness, mode: string) -> dict {
+  return unified_loop_auto_compact_policy_for_mode(
+    harness,
+    mode,
+    host_pipeline_input(harness.env) ?? {},
+  )
+}

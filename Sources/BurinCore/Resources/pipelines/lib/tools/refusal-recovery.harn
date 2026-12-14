@@ -1,0 +1,229 @@
+// lib/tools/refusal-recovery.harn
+//
+// WHAT TO DO INSTEAD. Every command the agent's `run` tool refuses must name a
+// recovery the agent can take itself. A refusal that only says "no" leaves the
+// model to invent a workaround, and the workaround can be worse than the
+// refused command.
+//
+// Falsifier (headless Burin, #9435 -> PR #9769, 2026-09-28): after its PR was
+// open the agent amended the already-pushed commit, the harness refused the
+// force-push with a generic "recursive deletes ... ask the user" text, and the
+// agent reconciled by rebasing onto its own published commit. It hit a conflict
+// and the iteration budget ended the run mid-rebase. Nobody asked for an amend
+// or a rebase; "add a new commit on top" was the recovery nobody said.
+//
+// Two owners live here:
+//   - `published_history_rewrite_reason`: refuses `git commit --amend` and
+//     `git rebase` when HEAD is already on its upstream (a published commit),
+//     before the rewrite happens, with the new-commit recovery.
+//   - `destructive_refusal_recovery`: one recovery line per class the Harn
+//     command-risk scanner refuses, appended to the refusal.
+import { host_process_exec } from "../host/process"
+import { shell_words } from "../lang/runtime"
+import { command_policy_shell_segments } from "./shell-segments"
+
+const NEW_COMMIT_RECOVERY: string =
+  "Add a new commit on top instead: make the change, run `git commit` (not `--amend`), then `git push` normally. If the push is refused because the remote moved, run `git pull --no-rebase` and push again."
+
+/** Each simple command's words, split with the one shared shell segmenter. */
+fn command_word_segments(command: string) -> list<list<string>> {
+  let segments: list<list<string>> = []
+  for segment in command_policy_shell_segments(command) {
+    segments = segments + [shell_words(to_string(segment ?? ""))]
+  }
+  return segments
+}
+
+/** `path` resolved against `dir` (absolute paths stand as given). */
+fn resolve_dir(dir: string, path: string) -> string {
+  if path_is_absolute(path) {
+    return path
+  }
+  return path_join(dir, path)
+}
+
+// Words that run the word after them as the command.
+const COMMAND_WRAPPERS: list<string> = ["command", "exec", "env", "nohup", "time"]
+
+// Wrapper options that take the next word as their value.
+const WRAPPER_OPTIONS_WITH_VALUE: list<string> = ["-u", "--unset", "-S", "--split-string", "-a"]
+
+// Options that name the repository git operates on, apart from `-C`.
+const REPOSITORY_OPTIONS: list<string> = ["--git-dir", "--work-tree"]
+
+/**
+ * The git subcommand, its arguments, the directory it runs in, and the
+ * repository options it names (`--git-dir`, `--work-tree`, resolved) for one
+ * simple command run from `dir`, or nil when it is not git. `-C <dir>` options
+ * compose, as git applies them.
+ */
+fn git_invocation(words: list<string>, dir: string) -> dict? {
+  let i = 0
+  // Skip leading `VAR=value` assignments and the wrappers that run the next
+  // word as the command (`command git`, `env -i X=1 git`, `exec git`), with
+  // their own options. A wrapper option that takes a value (`env -u NAME`)
+  // skips the value too.
+  let in_wrapper = false
+  while i < len(words) {
+    const word = to_string(words[i] ?? "")
+    if regex_match(r"^[A-Za-z_][A-Za-z0-9_]*=", word) != nil || COMMAND_WRAPPERS.contains(word) {
+      in_wrapper = in_wrapper || COMMAND_WRAPPERS.contains(word)
+      i = i + 1
+    } else if in_wrapper && word.starts_with("-") {
+      i = i
+        + if WRAPPER_OPTIONS_WITH_VALUE.contains(word) {
+          2
+        } else {
+          1
+        }
+    } else {
+      break
+    }
+  }
+  guard i < len(words) && basename(to_string(words[i] ?? "")) == "git" else {
+    return nil
+  }
+  i = i + 1
+  let git_dir = dir
+  let repository_args: list<string> = []
+  // Global options before the subcommand: `-c k=v`, `-C dir`, `--git-dir=...`.
+  while i < len(words) && to_string(words[i] ?? "").starts_with("-") {
+    const option = to_string(words[i] ?? "")
+    const name = option.split("=")[0] ?? ""
+    const takes_next = option == "-c" || option == "-C" || REPOSITORY_OPTIONS.contains(option)
+    if option == "-C" && i + 1 < len(words) {
+      git_dir = resolve_dir(git_dir, to_string(words[i + 1] ?? ""))
+    } else if REPOSITORY_OPTIONS.contains(name) {
+      const value = if option.contains("=") {
+        option.substring(len(name) + 1, len(option))
+      } else {
+        to_string(words[i + 1] ?? "")
+      }
+      repository_args = repository_args + [name + "=" + resolve_dir(git_dir, value)]
+    }
+    i = i + if takes_next {
+      2
+    } else {
+      1
+    }
+  }
+  guard i < len(words) else {
+    return nil
+  }
+  return {
+    subcommand: to_string(words[i] ?? ""),
+    args: words[i + 1:],
+    dir: git_dir,
+    repository_args: repository_args,
+  }
+}
+
+// `git rebase` forms that finish or leave a rebase already under way. They
+// rewrite nothing new, and blocking them would strand a conflicted rebase.
+const REBASE_RECOVERY_OPTIONS: list<string> = [
+  "--abort",
+  "--continue",
+  "--skip",
+  "--quit",
+  "--edit-todo",
+  "--show-current-patch",
+]
+
+/** Whether a git invocation starts rewriting HEAD's history (an amend or a new rebase). */
+fn starts_history_rewrite(git: dict) -> bool {
+  if git.subcommand == "commit" {
+    return git.args.contains("--amend")
+  }
+  guard git.subcommand == "rebase" else {
+    return false
+  }
+  for option in REBASE_RECOVERY_OPTIONS {
+    if git.args.contains(option) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Where the first command that rewrites HEAD's history (an amend or a new
+ * rebase) runs: its directory and repository options, following `cd <dir>`,
+ * `git -C <dir>`, `--git-dir` and `--work-tree` from `dir`. Nil when none does.
+ */
+fn history_rewrite_target(command: string, dir: string) -> dict? {
+  let current = dir
+  for words in command_word_segments(command) {
+    if len(words) >= 2 && to_string(words[0] ?? "") == "cd" {
+      current = resolve_dir(current, to_string(words[1] ?? ""))
+      continue
+    }
+    const git = git_invocation(words, current)
+    if git == nil {
+      continue
+    }
+    if starts_history_rewrite(git) {
+      return {dir: git.dir, repository_args: git.repository_args}
+    }
+  }
+  return nil
+}
+
+fn git_ok(harness: Harness, target: dict, args: list<string>) -> dict {
+  const result = host_process_exec(
+    harness,
+    {
+      mode: "argv",
+      argv: ["git", "-C", target.dir] + target.repository_args + args,
+      cwd: target.dir,
+      timeout_ms: 10000,
+    },
+  )
+  return {ok: result.success, out: to_string(result.stdout ?? "").trim()}
+}
+
+/**
+ * Refuse an amend or rebase that would rewrite a commit already on the
+ * branch's upstream, or nil. Published means HEAD is an ancestor of `@{u}`:
+ * rewriting it can only be pushed with a force-push, which is refused anyway.
+ */
+pub fn published_history_rewrite_reason(harness: Harness, command: string, dir: string) -> string? {
+  guard dir else {
+    return nil
+  }
+  const repo = history_rewrite_target(command, dir)
+  guard repo else {
+    return nil
+  }
+  const upstream = git_ok(
+    harness,
+    repo,
+    ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+  )
+  guard upstream.ok && upstream.out else {
+    return nil
+  }
+  guard git_ok(harness, repo, ["merge-base", "--is-ancestor", "HEAD", "@{u}"]).ok else {
+    return nil
+  }
+  return "this branch is already pushed (HEAD is on `${upstream.out}`), and an amend or rebase would rewrite a published commit that only a force-push could replace. ${NEW_COMMIT_RECOVERY}"
+}
+
+/** The recovery for one refused destructive or catastrophic command. */
+pub fn destructive_refusal_recovery(labels: list, command: string) -> string {
+  if labels.contains("git_force_push") {
+    return "A pushed branch is never rewritten. ${NEW_COMMIT_RECOVERY}"
+  }
+  for words in command_word_segments(command) {
+    const git = git_invocation(words, "")
+    if git?.subcommand == "reset" && git.args.contains("--hard") {
+      return "To discard your own change to one file, run `git restore <path>` for that file; to undo a commit, add a revert commit with `git revert <commit>`."
+    }
+    if git?.subcommand == "clean" {
+      return "Remove only the files you created, by path (`git rm` or `rm <path>`); list them first with `git status --short`."
+    }
+  }
+  if labels.contains("destructive") {
+    return "Delete only the specific files or directories you created, by relative path inside the workspace."
+  }
+  return "No agent-side equivalent is allowed: tell the person the exact command and target you wanted, and continue with the rest of the task."
+}

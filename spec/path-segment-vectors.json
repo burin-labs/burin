@@ -1,0 +1,209 @@
+{
+  "$comment": "Source of truth for 'is this string safe as ONE path component'. Both surfaces implement the rule and both test suites read these vectors, so the two cannot drift: crates/burin-tui/util/src/path_segment.rs and burin-portal/src/server/lib/path-safety.ts.",
+  "rule": [
+    "A segment is safe when it is non-empty; is not '.' or '..'; contains no control character (C0 or DEL); contains no path separator ('/' or '\\'); contains no character Windows forbids (< > : \" | ? *); does not end in a space or a period; and is not a Windows reserved device name, with or without an extension.",
+    "This is deliberately stricter than a POSIX-only rule. A name legal on Linux but not on Windows becomes a bug the first time the project is opened on the other platform, and this product ships on both."
+  ],
+  "vectors": [
+    {
+      "segment": "notes",
+      "safe": true,
+      "why": "ordinary name"
+    },
+    {
+      "segment": "a b",
+      "safe": true,
+      "why": "an interior space is fine"
+    },
+    {
+      "segment": "a.txt",
+      "safe": true,
+      "why": "an interior period is fine"
+    },
+    {
+      "segment": ".hidden",
+      "safe": true,
+      "why": "a leading period is an ordinary dotfile"
+    },
+    {
+      "segment": "..a",
+      "safe": true,
+      "why": "only exactly '..' is traversal"
+    },
+    {
+      "segment": "-x",
+      "safe": true,
+      "why": "a leading dash is a name, not a flag, at this layer"
+    },
+    {
+      "segment": "~a",
+      "safe": true,
+      "why": "tilde is only special to a shell"
+    },
+    {
+      "segment": "\u00fcn\u00efcode",
+      "safe": true,
+      "why": "non-ASCII is not by itself unsafe"
+    },
+    {
+      "segment": "",
+      "safe": false,
+      "why": "empty resolves to the parent directory"
+    },
+    {
+      "segment": ".",
+      "safe": false,
+      "why": "the directory itself"
+    },
+    {
+      "segment": "..",
+      "safe": false,
+      "why": "traversal to the parent"
+    },
+    {
+      "segment": "a/b",
+      "safe": false,
+      "why": "a separator makes it two components"
+    },
+    {
+      "segment": "a\\b",
+      "safe": false,
+      "why": "a Windows separator makes it two components"
+    },
+    {
+      "segment": "/",
+      "safe": false,
+      "why": "separator only"
+    },
+    {
+      "segment": "a\u0000b",
+      "safe": false,
+      "why": "NUL truncates the path in any C-based syscall"
+    },
+    {
+      "segment": "a\nb",
+      "safe": false,
+      "why": "a newline breaks every line-oriented format built from these"
+    },
+    {
+      "segment": "a\tb",
+      "safe": false,
+      "why": "control character"
+    },
+    {
+      "segment": "a\u001bb",
+      "safe": false,
+      "why": "an ANSI escape injects terminal control when a TUI renders the name"
+    },
+    {
+      "segment": "a\u007fb",
+      "safe": false,
+      "why": "DEL is a control character"
+    },
+    {
+      "segment": "C:",
+      "safe": false,
+      "why": "a bare drive letter is drive-relative on Windows, not a name"
+    },
+    {
+      "segment": "C:foo",
+      "safe": false,
+      "why": "drive-relative; resolves against that drive's working directory"
+    },
+    {
+      "segment": "a:b",
+      "safe": false,
+      "why": "colon opens an NTFS alternate data stream"
+    },
+    {
+      "segment": ":x",
+      "safe": false,
+      "why": "colon is forbidden wherever it appears, not only at index 1"
+    },
+    {
+      "segment": "a|b",
+      "safe": false,
+      "why": "Windows forbids the pipe in a filename"
+    },
+    {
+      "segment": "a*b",
+      "safe": false,
+      "why": "Windows forbids the asterisk, and it globs"
+    },
+    {
+      "segment": "a?b",
+      "safe": false,
+      "why": "Windows forbids the question mark, and it globs"
+    },
+    {
+      "segment": "a<b",
+      "safe": false,
+      "why": "Windows forbids the angle bracket"
+    },
+    {
+      "segment": "a>b",
+      "safe": false,
+      "why": "Windows forbids the angle bracket"
+    },
+    {
+      "segment": "a\"b",
+      "safe": false,
+      "why": "Windows forbids the double quote"
+    },
+    {
+      "segment": "a ",
+      "safe": false,
+      "why": "Windows silently strips a trailing space, so the name written is not the name asked for"
+    },
+    {
+      "segment": "a.",
+      "safe": false,
+      "why": "Windows silently strips a trailing period"
+    },
+    {
+      "segment": "con",
+      "safe": false,
+      "why": "reserved device name; opening it talks to the console"
+    },
+    {
+      "segment": "CON",
+      "safe": false,
+      "why": "device names are case-insensitive"
+    },
+    {
+      "segment": "con.txt",
+      "safe": false,
+      "why": "an extension does not escape the device name"
+    },
+    {
+      "segment": "nul",
+      "safe": false,
+      "why": "reserved device name"
+    },
+    {
+      "segment": "com1",
+      "safe": false,
+      "why": "reserved device name"
+    },
+    {
+      "segment": "lpt9",
+      "safe": false,
+      "why": "reserved device name"
+    },
+    {
+      "segment": "conx",
+      "safe": true,
+      "why": "only the exact device names are reserved"
+    },
+    {
+      "segment": "com0",
+      "safe": true,
+      "why": "COM0 is not among the reserved names"
+    },
+    {
+      "segment": "a\u0085b",
+      "safe": true,
+      "why": "a C1 control is legal on every platform; only C0 and DEL are refused"
+    }
+  ]
+}

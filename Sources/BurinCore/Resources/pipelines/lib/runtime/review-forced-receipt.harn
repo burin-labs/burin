@@ -1,0 +1,202 @@
+import { ReviewOwnershipExecutionCensus } from "../types/review-ownership"
+import {
+  REVIEW_NO_COMMAND_EVIDENCE,
+  ReviewCommandEvidence,
+  ReviewRefusedCommand,
+  review_command_evidence,
+  review_tracked_operands,
+} from "./review-command-evidence"
+import { ReviewDiffCoverage } from "./review-diff-completeness"
+import { review_diff_progress } from "./review-diff-progress"
+import { prior_finding_rule } from "./review-prior-findings"
+import { review_ownership_execution } from "./review-readers"
+import {
+  AnchoredReviewFindings,
+  ReviewContext,
+  ReviewCoverage,
+  ReviewFindingRejection,
+  ReviewReceiptWrite,
+  anchor_review_findings,
+  build_review_receipt,
+  distinct_from_refusals,
+  review_changed_file_paths,
+  review_context,
+  review_coverage,
+  review_findings_decided,
+  staged_review_findings,
+  write_review_receipt,
+} from "./review-receipt"
+import { review_findings_in_round_scope } from "./review-round-scope"
+
+/**
+ * The harness's own final `emit_review`, run at a loop terminal.
+ *
+ * The rule this enforces is that an exhausted review can never produce
+ * nothing. A run that is about to die should spend its last act on the
+ * receipt, and that act cannot be left to the model, because the thing the
+ * budget took away IS the model's next turn.
+ *
+ * A receipt already on disk is left exactly as the model wrote it. This never
+ * overwrites a real review; it only fills an absence.
+ */
+/**
+ * Whether this run's receipt is already on disk.
+ *
+ * The one question the forced-emit net must ask. It used to ask whether the
+ * turn had CALLED `emit_review`, which is a different question and reads the
+ * same only while every call writes something. A refused emit makes the two
+ * disagree, and the net went silent exactly when it was needed (bc#8770).
+ *
+ * Reads through `stat` rather than an existence predicate, so a scope denial
+ * cannot collapse into a confident "no file": an unreadable path answers
+ * false here and the worst case is a forced write that
+ * `partial_review_receipt_for_context` then declines, never a silent absence.
+ */
+pub fn review_receipt_exists(fs: HarnessFs, receipt_path: string) -> bool {
+  if !receipt_path {
+    return false
+  }
+  const existing = try {
+    fs.stat(receipt_path)
+  }
+  return is_ok(existing) && unwrap(existing) != nil
+}
+
+pub fn partial_review_receipt_for_context(
+  clock: HarnessClock,
+  fs: HarnessFs,
+  context: ReviewContext,
+  terminal: string,
+  refused_commands: list<ReviewRefusedCommand> = [],
+  evidence: ReviewCommandEvidence = REVIEW_NO_COMMAND_EVIDENCE,
+  tracked: list<string> = [],
+  reader_routing: ReviewOwnershipExecutionCensus? = nil,
+  delivery: ReviewDiffCoverage? = nil,
+) -> ReviewReceiptWrite {
+  if !context.receipt_path {
+    return ReviewReceiptWrite {
+      ok: false,
+      path: "",
+      error: "no review receipt path was configured for this run",
+    }
+  }
+  if review_receipt_exists(fs, context.receipt_path) {
+    return ReviewReceiptWrite {ok: true, path: context.receipt_path, error: ""}
+  }
+  // Re-anchored, not trusted. Staging is a file on disk between two turns, and
+  // a forced emit that passed its rows straight into the receipt would admit
+  // any row that file happened to contain — including one quoting code that is
+  // nowhere in the change, at whatever line it claimed, marked verified. Every
+  // finding in a receipt has been matched against the diff exactly once,
+  // whoever wrote it, and this is the same call a live `emit_review` makes.
+  // Verification is re-decided the same way, from this turn's dispatch
+  // records: a staged row's own evidence fields are a file a review command
+  // could rewrite, so nothing on it is believed (bc#10059).
+  // The stated-tradeoff and round-budget rules are re-applied too, so a row
+  // the emit refused, for naming a tradeoff the pull request does not state or
+  // for an unproven regression claim, stays refused here.
+  const scoped = review_findings_in_round_scope(
+    context.previous_round,
+    context.prior_findings.map({ prior -> prior_finding_rule(prior.body) }),
+    staged_review_findings(fs, context),
+  )
+  const outcomes = review_findings_decided(context, scoped.kept, evidence, tracked)
+  const tradeoff_refused = outcomes.filter({ outcome -> outcome.refusal != "" }).map(
+    { outcome ->
+      ReviewFindingRejection {
+        file: outcome.finding.file,
+        quote: outcome.finding.quote,
+        claim: outcome.finding.claim,
+        reason: outcome.refusal,
+      }
+    },
+  )
+  const decided = outcomes.filter({ outcome -> outcome.refusal == "" }).map(
+    { outcome -> outcome.finding },
+  )
+  const anchored_once = anchor_review_findings(fs, context.diff, decided, context.anchor_sources)
+  const re_anchored = AnchoredReviewFindings {
+    findings: anchored_once.findings,
+    rejected: tradeoff_refused + anchored_once.rejected,
+  }
+  // Re-decided here too, for the same reason the rows are re-anchored: a row
+  // the emit path refused for opening a second thread on a file that already
+  // carries an open rule is still staged, and admitting it through the
+  // terminal would publish exactly what emit_review declined to record. No
+  // resolutions exist on this path, so every prior reads as open.
+  const undistinguished = distinct_from_refusals(re_anchored.findings, context.prior_findings, [])
+  const undistinguished_quotes = undistinguished.map({ rejection -> rejection.quote })
+  const anchored = AnchoredReviewFindings {
+    findings: re_anchored.findings.filter(
+      { finding -> !undistinguished_quotes.contains(finding.quote) },
+    ),
+    rejected: re_anchored.rejected + undistinguished,
+  }
+  const staged = anchored.findings
+  const named = to_string(terminal ?? "").trim()
+  const reason = named ? named : "unknown"
+  const refused: int = len(anchored.rejected)
+  const refused_note: string =
+    refused > 0 ? " ${refused} staged finding(s) did not match the change." : ""
+  // Counts only. The receipt's `coverage` field names the files; a summary
+  // that repeated them put all 32 paths of #11292 in front of a reader who
+  // could do nothing with them.
+  const coverage: ReviewCoverage = review_coverage(review_changed_file_paths(context), staged)
+  const unreached: int = len(coverage.files_without_findings)
+  const summary: string =
+    "Partial review: stopped at `${reason}` before the reviewer finished, with "
+    + "${len(staged)} confirmed finding(s); ${unreached} of ${len(coverage.changed_files)} changed "
+    + "file(s) carry none.${refused_note}"
+  return write_review_receipt(
+    fs,
+    context.receipt_path,
+    build_review_receipt(
+      clock,
+      context,
+      AnchoredReviewFindings {findings: staged, rejected: anchored.rejected},
+      summary,
+      true,
+      reason,
+      nil,
+      [],
+      [],
+      "",
+      refused_commands,
+      scoped.left_out,
+      reader_routing,
+      delivery,
+    ),
+  )
+}
+
+/**
+ * The forced terminal emit for a live run: resolve the context, then emit.
+ *
+ * Split from `partial_review_receipt_for_context` the same way `review_context`
+ * is split from `review_context_for_input`, so the rule can be exercised
+ * without a host projecting a review block.
+ */
+pub fn force_partial_review_receipt(harness: Harness, terminal: string) -> ReviewReceiptWrite {
+  // The transcript's refusals ride the forced path too: a review that ran out
+  // of budget after the sandbox refused a recorded re-check still says the
+  // command was refused rather than that nothing was sent for it.
+  const agent = harness.agent
+  const session = agent != nil ? to_string(agent.current_id() ?? "") : ""
+  const messages = session ? agent.session_messages(session) : []
+  const evidence = review_command_evidence(messages)
+  const context = unwrap(review_context(harness))
+  const commands = staged_review_findings(harness.fs, context).map(
+    { finding -> finding.evidence_command },
+  )
+  return partial_review_receipt_for_context(
+    harness.clock,
+    harness.fs,
+    context,
+    terminal,
+    evidence.refused,
+    evidence,
+    review_tracked_operands(harness, commands),
+    review_ownership_execution(harness.runtime),
+    review_diff_progress(harness, context.diff_input),
+  )
+}

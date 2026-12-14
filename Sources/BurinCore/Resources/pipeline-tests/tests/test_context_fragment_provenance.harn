@@ -1,0 +1,184 @@
+// tests/test_context_fragment_provenance.harn
+//
+// Guards invariant I3 of docs/design/context-assembly.md: every reminder Burin
+// injects carries a typed provenance record naming the module that spent the
+// bytes and the reason it fired, and every body is bounded.
+//
+// WHY THIS TEST EXISTS. The context census had to attribute reminders to owning
+// modules through a hand-maintained family table, because the emitted event
+// records only `source: "stdlib_provider" | "in_pipeline"` and a free-form tag
+// list. That table went stale without anyone noticing: the preserved runs
+// contain a `grounded_review+code_review` emitter that exists nowhere in the
+// tree or in pinned Harn. A convention cannot notice that; a check can.
+//
+// SHAPE OF THE EVIDENCE. Asserting `context_fragment_reminder` in isolation
+// would pass while every production emitter bypassed it, so the second half of
+// this file drives the four real injection sites through a real session and
+// reads the provenance back off the session snapshot. That is the leg that
+// proves the chokepoint is reached, rather than merely present.
+import { agent_session_inject_reminder } from "std/agent/state"
+import {
+  CONTEXT_FRAGMENT_DEFAULT_MAX_BYTES,
+  ContextFragment,
+  context_fragment_clamp,
+  context_fragment_emitter_from_tags,
+  context_fragment_reminder,
+  context_fragment_tags,
+} from "../../pipelines/lib/context/fragment"
+import {
+  verification_prompt_contract_reminder,
+} from "../../pipelines/lib/runtime/verification-prompt"
+import { corrective_emit } from "../../pipelines/lib/runtime/workflow/corrective-lifecycle"
+
+/** Every `system_reminder` directive carried by a session. */
+fn session_reminders(agent: HarnessAgent, session_id: string) -> list {
+  return transcript_events_by_kind(agent.snapshot(session_id), "system_reminder").to_list()
+}
+
+pipeline test_fragment_carries_emitter_and_reason() {
+  const reminder = context_fragment_reminder(
+    ContextFragment {
+      emitter: "lib/runtime/example.harn",
+      reason: "example_reason",
+      family: "example_family",
+      kind: "example_kind",
+      body: "body",
+      dedupe_key: "example/key",
+    },
+  )
+  assert(
+    context_fragment_emitter_from_tags(reminder.tags) == "lib/runtime/example.harn",
+    "the owning module must be recoverable from the tag list",
+  )
+}
+
+pipeline test_fragment_preserves_leading_tag_positions() {
+  // Tag membership is load-bearing elsewhere in the tree, so provenance is
+  // appended and never displaces an existing tag.
+  const tags = context_fragment_tags(
+    ContextFragment {
+      emitter: "lib/runtime/example.harn",
+      reason: "r",
+      family: "fam",
+      kind: "knd",
+      detail: "dtl",
+    },
+  )
+  assert(tags[0] == "fam", "family stays at position 0, got ${tags[0]}")
+  assert(tags[1] == "knd", "kind stays at position 1, got ${tags[1]}")
+  assert(tags[2] == "dtl", "detail stays at position 2, got ${tags[2]}")
+  assert(tags.contains("fam") && tags.contains("dtl"), "no pre-existing tag is dropped")
+}
+
+pipeline test_fragment_without_a_kind_does_not_shift_positions() {
+  // An empty kind emitted as an empty tag would push provenance into position 1
+  // and silently break a consumer keying on it.
+  const tags = context_fragment_tags(
+    ContextFragment {emitter: "lib/runtime/example.harn", reason: "r", family: "fam"},
+  )
+  assert(tags[0] == "fam", "family stays at position 0")
+  assert(!tags.contains(""), "an absent kind must not become an empty tag")
+}
+
+pipeline test_fragment_without_an_emitter_is_refused() {
+  // The falsifier for I3: a fragment that cannot name who spent the bytes must
+  // fail at the seam, not produce an unattributable row in a later census.
+  const outcome = try {
+    context_fragment_reminder(ContextFragment {reason: "r", family: "fam", body: "b"})
+  }
+  assert(!is_ok(outcome), "a fragment with no emitter must be refused")
+}
+
+pipeline test_fragment_without_a_reason_is_refused() {
+  const outcome = try {
+    context_fragment_reminder(
+      ContextFragment {emitter: "lib/runtime/example.harn", family: "fam", body: "b"},
+    )
+  }
+  assert(!is_ok(outcome), "a fragment with no reason must be refused")
+}
+
+pipeline test_fragment_body_is_bounded() {
+  const oversized = "x".repeat(120)
+  const clamped = context_fragment_clamp(oversized, 50)
+  assert(len(clamped) < len(oversized), "an oversized body must be truncated")
+  assert(clamped.contains("truncated"), "truncation must be marked, never silent")
+  const reminder = context_fragment_reminder(
+    ContextFragment {
+      emitter: "lib/runtime/example.harn",
+      reason: "r",
+      body: oversized,
+      max_bytes: 50,
+    },
+  )
+  assert(len(reminder.body) < len(oversized), "the bound applies through the chokepoint")
+  assert(
+    context_fragment_clamp("short", CONTEXT_FRAGMENT_DEFAULT_MAX_BYTES) == "short",
+    "a body within the bound is returned unchanged",
+  )
+}
+
+pipeline test_durable_fragment_declares_no_ttl() {
+  // A present `ttl_turns` is an explicit lifetime; a durable fragment must omit
+  // the key rather than send a null the runtime would have to interpret.
+  const durable = context_fragment_reminder(
+    ContextFragment {emitter: "lib/runtime/example.harn", reason: "r", body: "b"},
+  )
+  assert(durable?.ttl_turns == nil, "a durable fragment carries no ttl")
+  const bounded = context_fragment_reminder(
+    ContextFragment {emitter: "lib/runtime/example.harn", reason: "r", body: "b", ttl_turns: 1},
+  )
+  assert(bounded.ttl_turns == 1, "a bounded fragment carries its ttl")
+}
+
+/**
+ * The production leg: drive the real injection sites and read provenance back.
+ *
+ * Asserting the helper alone would stay green while every emitter bypassed it.
+ */
+pipeline test_production_emitters_carry_provenance(harness: Harness) {
+  const sid = "context-fragment-provenance"
+  harness.agent.open(sid)
+  // 1. lib/runtime/workflow/corrective-lifecycle.harn
+  corrective_emit(
+    pick(harness, ["agent", "runtime"]),
+    sid,
+    "advisory_write_pressure",
+    "PROVENANCE_STEER",
+    "workspace_write",
+    2,
+  )
+  // 2. lib/runtime/verification-prompt.harn, via its contract-reminder shape.
+  agent_session_inject_reminder(
+    harness.agent,
+    sid,
+    verification_prompt_contract_reminder(sid, "outstanding", "PROVENANCE_VERIFICATION"),
+  )
+  const reminders = session_reminders(harness.agent, sid)
+  assert(len(reminders) >= 2, "both production emitters must land, got ${len(reminders)}")
+  let emitters: list<string> = []
+  for entry in reminders {
+    const tags = entry?.reminder?.tags ?? []
+    const emitter = context_fragment_emitter_from_tags(tags)
+    assert(
+      emitter != "",
+      "a reminder reached the session with no emitter provenance: tags=${to_string(tags)}",
+    )
+    assert(
+      len(to_string(entry?.reminder?.body ?? "")) <= CONTEXT_FRAGMENT_DEFAULT_MAX_BYTES,
+      "a reminder reached the session over the byte bound",
+    )
+    if !emitters.contains(emitter) {
+      emitters = emitters + [emitter]
+    }
+  }
+  assert(
+    emitters.contains("lib/runtime/workflow/corrective-lifecycle.harn"),
+    "the corrective emitter must attribute itself, saw ${to_string(emitters)}",
+  )
+  assert(
+    emitters.contains("lib/runtime/verification-prompt.harn"),
+    "the verification-prompt emitter must attribute itself, saw ${to_string(emitters)}",
+  )
+  harness.agent.close(sid)
+}

@@ -1,0 +1,4 @@
+{
+  "approvable": ["git push origin :feature", "git restore ."],
+  "floor": ["git push origin +main"]
+}

@@ -1,0 +1,13 @@
+import { ExternalActionActivityRecord } from "std/external_action"
+
+/**
+ * Persist Harn's canonical value-free activity snapshot through Burin's local
+ * product store. The activity type structurally excludes payloads, protected
+ * values, credentials, and reusable grants before this host boundary.
+ */
+pub fn burin_record_external_action(activity: ExternalActionActivityRecord) -> bool {
+  const recorded = try {
+    host_call("external_action.record", {activity: activity})
+  }
+  return is_ok(recorded) && unwrap(recorded)?.recorded == true
+}

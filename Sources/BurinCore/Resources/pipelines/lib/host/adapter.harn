@@ -1,0 +1,825 @@
+// lib/host/adapter.harn
+//
+// Harn-owned composition layer for project snapshot and artifact helpers.
+// Swift should expose raw capabilities; this module turns them into prompt sections
+// and runtime artifacts for Burin pipelines.
+import "std/context"
+import { render_grounded_file_context } from "../tools/result-format"
+import { burin_artifact } from "../types/artifact"
+import { as_dict, parse_json_or_nil } from "../types/coerce"
+import "../types/host-adapter"
+import { host_pipelines_root } from "./pipelines-root"
+pub import {
+  derived_build_commands,
+  derived_test_commands,
+  derived_test_filter_template,
+  load_scan_result,
+  resolved_project_topology,
+} from "./project-facts"
+import { host_hook_stats, host_pipeline_input, host_record_run, host_run_root } from "./runtime"
+
+/**
+ * Harn skill registries are intentionally keyed by independently authored
+ * skill id. Their entries accept new SKILL.md fields over time, so this is an
+ * honest generic map rather than a product-owned fixed record.
+ */
+pub type SkillRegistry = dict<string, unknown>
+
+/**
+ * Return Harn's ambient startup skill registry when the embedding mode
+ * provides it, otherwise fall back to a valid empty registry.
+ *
+ * `harn test` and plain `harn run` expose `skills`, but ACP server
+ * embeddings do not always bind that ambient variable before pipeline
+ * code executes. Keep the only direct ambient read here so call sites do
+ * not crash in ACP/TUI runs.
+ */
+pub fn runtime_skill_registry() -> dict<string, unknown> {
+  return try {
+    skills
+  } catch {
+    skill_registry()
+  }
+}
+
+// Bundled SKILL.md ids shipped under `pipelines/lib/skills/`. ACP server
+// embeddings (the in-process Rust TUI/headless engine and the macOS IDE)
+// never bind Harn's ambient `skills` global, so the shipping path is
+// `bundled_skill_registry()` re-reading the same files through the
+// `@prompts/` asset root (#2119, #6658). The repo-root harn.toml `[skills]`
+// table still binds the ambient registry for `harn run` / `harn test`.
+// `harn-runtime.toml` must not declare `[skills]`: that table looks like the
+// shipping wire and is never read on ACP surfaces.
+const BUNDLED_SKILL_IDS: list = [
+  "bash-scripting",
+  "c-scripting",
+  "ci-workflows",
+  "code-review",
+  "codebase-etiquette",
+  "dependency-maintenance",
+  "docker-workflows",
+  "environment-secrets",
+  "fish-scripting",
+  "git",
+  "git-worktrees",
+  "github-pr-lifecycle",
+  "go-scripting",
+  "harn-prompt-evolution",
+  "kotlin-scripting",
+  "long-running-commands",
+  "monorepo-workflows",
+  "package-manager-workflows",
+  "php-scripting",
+  "pr-green",
+  "python-scripting",
+  "remote-environment-ops",
+  "review-feedback",
+  "rust-scripting",
+  "scala-scripting",
+  "shell-scripting",
+  "swift-scripting",
+  "typescript-scripting",
+  "zsh-scripting",
+  "zig-scripting",
+]
+
+/** Strip optional wrapping quotes from a frontmatter scalar. */
+fn frontmatter_scalar_value(raw: string) -> string {
+  const value = (raw ?? "").trim()
+  if len(value) >= 2
+    && ((value.starts_with("\"") && value.ends_with("\""))
+      || (value.starts_with("'")
+        && value.ends_with("'"))) {
+    return value[1:len(value) - 1]
+  }
+  return value
+}
+
+fn frontmatter_bool_value(raw: string) -> bool? {
+  const value = frontmatter_scalar_value(raw).lower()
+  if value == "true" || value == "yes" || value == "1" {
+    return true
+  }
+  if value == "false" || value == "no" || value == "0" {
+    return false
+  }
+  return nil
+}
+
+fn frontmatter_list_value(raw: string) -> list {
+  const parsed = parse_json_or_nil((raw ?? "").trim())
+  if type_of(parsed) == "list" {
+    return parsed
+  }
+  const value = frontmatter_scalar_value(raw)
+  if value {
+    return [value]
+  }
+  return []
+}
+
+/**
+ * Whether `raw` (a frontmatter value's remainder after a key's colon, before
+ * trimming) is exactly a YAML block-scalar indicator rather than a plain
+ * scalar: `>`/`>-`/`>+` (folded) or `|`/`|-`/`|+` (literal). Returns
+ * `"folded"`, `"literal"`, or `nil`. Digit indentation indicators (e.g.
+ * `|2`) are not recognized — no bundled or project SKILL.md uses one.
+ */
+fn frontmatter_block_scalar_kind(raw: string) -> string? {
+  const value = (raw ?? "").trim()
+  if value == ">" || value == ">-" || value == ">+" {
+    return "folded"
+  }
+  if value == "|" || value == "|-" || value == "|+" {
+    return "literal"
+  }
+  return nil
+}
+
+/**
+ * Collect a YAML block-scalar body starting at `lines[start]`.
+ *
+ * Every blank line and every non-blank line carrying leading whitespace
+ * belongs to the block; the first non-blank line with NO leading whitespace
+ * (a sibling frontmatter key or the closing `---`) ends it, without being
+ * consumed. This is what keeps a continuation line that happens to contain
+ * its own colon (e.g. a URL, or "Use when X: Y") from being misread as a new
+ * frontmatter key by the caller's line-scanning loop — it is never
+ * re-examined as its own line.
+ *
+ * `kind == "folded"` joins the collected lines with a single space (YAML
+ * `>`, matching how a paragraph wraps); `kind == "literal"` preserves line
+ * breaks (YAML `|`). Trailing blank lines are dropped before joining. The
+ * caller always runs the result through `frontmatter_scalar_value`, which
+ * trims it, so YAML's `-`/`+` chomping indicators need no separate handling
+ * here — clip, strip, and keep are indistinguishable after that trim.
+ */
+fn frontmatter_block_scalar_body(
+  lines: list,
+  start: int,
+  kind: string,
+) -> {value: string, next: int} {
+  let content: list = []
+  let k: int = start
+  while k < len(lines) {
+    const candidate = lines[k] ?? ""
+    if candidate.trim() == "---" {
+      break
+    }
+    if candidate.trim() == "" {
+      content = content + [""]
+      k = k + 1
+      continue
+    }
+    if candidate.trim_start() == candidate {
+      break
+    }
+    content = content + [candidate.trim_start()]
+    k = k + 1
+  }
+  while len(content) > 0 && (content[len(content) - 1] ?? "") == "" {
+    content = content[0:len(content) - 1]
+  }
+  if kind == "folded" {
+    return {value: join(content, " "), next: k}
+  }
+  return {value: join(content, "\n"), next: k}
+}
+
+/**
+ * Parse a SKILL.md document into a `skill_define` config. Handles the
+ * subset of frontmatter the bundled skills use (`name`, `short`,
+ * `description`, `license`, `compatibility`, `metadata`, `when-to-use`,
+ * `user-invocable`, `disable-model-invocation`, `targets`, `allowed-tools`,
+ * and `paths`); the markdown body becomes `prompt` so `load_skill` promotion
+ * works. Documents without frontmatter become a body-only config.
+ *
+ * A value may be a YAML block scalar (`>`, `>-`, `>+` folded; `|`, `|-`,
+ * `|+` literal) instead of a plain single-line scalar; see
+ * `frontmatter_block_scalar_body` for how those are collected and joined
+ * before the ordinary per-key dispatch below runs.
+ *
+ * `pub` so this seam is directly testable without going through the
+ * bundled-skill filesystem path.
+ */
+@complexity(allow)
+pub fn skill_config_from_markdown(markdown: string) -> dict<string, unknown> {
+  const text = markdown ?? ""
+  const lines = split(text, "\n")
+  guard len(lines) > 0 && (lines[0] ?? "").trim() == "---" else {
+    return {prompt: text.trim()}
+  }
+  let config: dict = {}
+  let body_start: int = len(lines)
+  let i: int = 1
+  while i < len(lines) {
+    const line = lines[i] ?? ""
+    if line.trim() == "---" {
+      body_start = i + 1
+      break
+    }
+    const sep = line.index_of(":")
+    if sep > 0 {
+      const key = line[0:sep].trim().lower()
+      let raw_value = line[sep + 1:len(line)]
+      const block_kind = frontmatter_block_scalar_kind(raw_value)
+      if block_kind != nil {
+        const block = frontmatter_block_scalar_body(lines, i + 1, block_kind)
+        raw_value = block.value
+        i = block.next - 1
+      }
+      if key == "name" {
+        config = config + {name: frontmatter_scalar_value(raw_value)}
+      } else if key == "short" {
+        config = config + {short: frontmatter_scalar_value(raw_value)}
+      } else if key == "description" {
+        config = config + {description: frontmatter_scalar_value(raw_value)}
+      } else if key == "license" {
+        config = config + {license: frontmatter_scalar_value(raw_value)}
+      } else if key == "compatibility" {
+        const values = frontmatter_list_value(raw_value)
+        if len(values) > 0 {
+          config = config + {compatibility: values}
+        }
+      } else if key == "metadata" {
+        const parsed = parse_json_or_nil(raw_value.trim())
+        if type_of(parsed) == "dict" {
+          config = config + {metadata: parsed}
+        }
+      } else if key == "when-to-use" || key == "when_to_use" {
+        config = config + {when_to_use: frontmatter_scalar_value(raw_value)}
+      } else if key == "user-invocable" || key == "user_invocable" {
+        const value = frontmatter_bool_value(raw_value)
+        if value != nil {
+          config = config + {user_invocable: value}
+        }
+      } else if key == "disable-model-invocation" || key == "disable_model_invocation" {
+        const value = frontmatter_bool_value(raw_value)
+        if value != nil {
+          config = config + {disable_model_invocation: value}
+        }
+      } else if key == "targets" {
+        // Optional version-targets constraint (e.g. `zig >=0.16`) for
+        // version-aware grounding (#2965). Cards without it are version-agnostic.
+        config = config + {targets: frontmatter_scalar_value(raw_value)}
+      } else if key == "allowed-tools" || key == "allowed_tools" {
+        const values = frontmatter_list_value(raw_value)
+        if len(values) > 0 {
+          config = config + {allowed_tools: values}
+        }
+      } else if key == "paths" {
+        const values = frontmatter_list_value(raw_value)
+        if len(values) > 0 {
+          config = config + {paths: values}
+        }
+      }
+    }
+    i = i + 1
+  }
+  let body_lines: list = []
+  let j: int = body_start
+  while j < len(lines) {
+    body_lines = body_lines + [lines[j] ?? ""]
+    j = j + 1
+  }
+  return config + {prompt: join(body_lines, "\n").trim()}
+}
+
+// Memoized bundled registry — the SKILL.md set is immutable for the life
+// of one VM run, and `merged_skill_registry()` is called more than once
+// per turn.
+let _bundled_skill_registry_cache: SkillRegistry = {}
+
+let _bundled_skill_registry_loaded: bool = false
+
+pub fn bundled_skill_markdown_from_filesystem(
+  harness: {fs: HarnessFs, env: HarnessEnv},
+  id: string,
+) -> string {
+  const skill_id = (id ?? "").trim()
+  guard skill_id && !skill_id.contains("/") && !skill_id.contains("..") else {
+    return ""
+  }
+  const root = host_pipelines_root(harness.env)
+  guard root else {
+    return ""
+  }
+  return try {
+    harness.fs.read_text(path_join(root, "lib/skills/${skill_id}/SKILL.md"))
+  } catch {
+    ""
+  }
+}
+
+fn bundled_skill_markdown(harness: {fs: HarnessFs, env: HarnessEnv}, id: string) -> string {
+  const via_prompt = try {
+    harness.fs.render_prompt("@prompts/lib/skills/${id}/SKILL.md", {})
+  } catch {
+    ""
+  }
+  if (via_prompt ?? "").trim() {
+    return via_prompt
+  }
+  return bundled_skill_markdown_from_filesystem(harness, id)
+}
+
+/**
+ * Load the Burin-bundled SKILL.md files (`pipelines/lib/skills/`) into a
+ * fresh `skill_registry`, reading each document through the `@prompts/`
+ * asset root first and then the pipeline-root filesystem fallback. The
+ * fallback covers delegated `harn run <absolute pipeline>` calls where the
+ * TUI/GUI knows the pipeline file but the standalone Harn prompt alias has
+ * no package asset root. Unreadable entries are logged and skipped so one
+ * bad file cannot blank the whole registry.
+ */
+pub fn bundled_skill_registry(harness: Harness) -> dict<string, unknown> {
+  if _bundled_skill_registry_loaded {
+    return _bundled_skill_registry_cache
+  }
+  let registry = skill_registry()
+  for id in BUNDLED_SKILL_IDS {
+    const markdown = bundled_skill_markdown(pick(harness, ["fs", "env"]), id)
+    if !(markdown ?? "").trim() {
+      harness.obs.log_info(
+        "SKILL_FALLBACK: bundled skill '${id}' unreadable via @prompts or pipeline-root filesystem fallback; its card is unavailable on this surface",
+      )
+      continue
+    }
+    const config = skill_config_from_markdown(markdown)
+    const name = (config?.name ?? "").trim()
+    registry = skill_define(registry, name ? name : id, config)
+  }
+  _bundled_skill_registry_cache = registry
+  _bundled_skill_registry_loaded = true
+  return registry
+}
+
+/**
+ * The SKILL.md body for a bundled skill, with `$ARGUMENTS`/`$N`/`${HARN_*}`
+ * substituted — the ONE owner of "the body as the model should see it".
+ *
+ * `load_skill` renders through the same substitution engine, so a body promoted
+ * by the model and the same body delivered eagerly by a grounding module are
+ * byte-identical. Reading `entry.prompt` directly instead skips substitution and
+ * serves the raw placeholder (bc#6640: the eval/headless lane served the literal
+ * `${HARN_SESSION_ID}` inside `<lang_authoring>`).
+ *
+ * `session_id` resolves `${HARN_SESSION_ID}`; pass the assembling lane's session
+ * id. Substitution is fail-open upstream, so an unresolved placeholder survives
+ * into the returned text rather than throwing — callers that serve this to a
+ * model should report it (see `unresolved_skill_placeholders`).
+ */
+pub fn bundled_skill_body(harness: Harness, skill_name: string, session_id: string = "") -> string {
+  const name = (skill_name ?? "").trim()
+  guard name else {
+    return ""
+  }
+  const entry = skill_find(bundled_skill_registry(harness), name)
+  guard entry else {
+    return ""
+  }
+  guard to_string(entry?.prompt ?? "").trim() else {
+    return ""
+  }
+  return harness.agent.skill_render(entry, [], {session_id: (session_id ?? "").trim()}).trim()
+}
+
+/**
+ * The `${HARN_*}` placeholders still unresolved in a rendered skill body, in
+ * source order and de-duplicated. Empty for a fully substituted body.
+ *
+ * Substitution upstream is fail-open: a missing source leaves the placeholder
+ * text in place and returns success, so the only way a lane gap becomes visible
+ * is for the serving surface to look for the residue. Absence of a session id
+ * reads exactly like a body that never had a placeholder unless someone checks.
+ */
+pub fn unresolved_skill_placeholders(body: string) -> list<string> {
+  const text = to_string(body ?? "")
+  guard text.contains("HARN_") else {
+    return []
+  }
+  // Assembled from pieces: a literal `${` in Harn source opens Harn's OWN
+  // string interpolation, which is a parse error on an un-Harn name.
+  const opener = "$" + "{HARN_"
+  let found: list<string> = []
+  let first = true
+  // `split` keeps the text BEFORE the first delimiter as segment 0; only the
+  // segments after a delimiter actually start inside a placeholder.
+  for segment in text.split(opener) {
+    if first {
+      first = false
+      continue
+    }
+    const close = segment.index_of("}")
+    if close < 0 {
+      continue
+    }
+    const token = opener + segment.substring(0, close) + "}"
+    if !found.contains(token) {
+      found = found + [token]
+    }
+  }
+  return found
+}
+
+fn stage_node_id(stage: unknown) -> string {
+  const record = as_dict(stage)
+  return to_string(record?.node_id ?? record?.name ?? record?.node ?? "")
+}
+
+fn count_repair_cycles(run: WorkflowRunRecord) -> int {
+  let count = 0
+  for stage in run.stages ?? [] {
+    if stage_node_id(stage).contains("repair_local") {
+      count = count + 1
+    }
+  }
+  return count
+}
+
+fn count_repair_escalations(run: WorkflowRunRecord) -> int {
+  let count = 0
+  for stage in run.stages ?? [] {
+    if stage_node_id(stage).contains("repair_escalation") || (stage.outcome ?? "") == "escalated" {
+      count = count + 1
+    }
+  }
+  return count
+}
+
+/** Stable id for a persisted workflow run, derived from its run-record path. */
+pub fn checkpoint_run_id(harness: Harness, _clock: HarnessClock, raw_run: unknown) -> string {
+  const run = workflow_run_record_from_value(as_dict(raw_run))
+  const path = run.path ? run.path : run.persisted_path
+  if path {
+    const name = basename(path)
+    const ext = extname(name)
+    const stem = if ext {
+      name.replace(ext, "")
+    } else {
+      name
+    }
+    if stem {
+      return stem
+    }
+  }
+  const explicit = run.run_id ? run.run_id : run.id
+  if explicit {
+    return to_string(explicit)
+  }
+  return "run-${harness.elapsed()}"
+}
+
+/** Directory that holds canonical checkpoint artifacts for a run record. */
+pub fn checkpoint_directory(
+  _harness: Harness,
+  harness: {clock: HarnessClock, fs: HarnessFs},
+  raw_run: unknown,
+) -> string {
+  const run = workflow_run_record_from_value(as_dict(raw_run))
+  const run_id = checkpoint_run_id(_harness, harness.clock, raw_run)
+  const path = run.path ? run.path : run.persisted_path
+  if path {
+    return path_join(dirname(path) ?? host_run_root(harness.fs), run_id, "checkpoints")
+  }
+  return path_join(host_run_root(harness.fs), run_id, "checkpoints")
+}
+
+fn ensure_checkpoint_directory(fs: HarnessFs, path: string) -> nil {
+  const parent = dirname(path) ?? ""
+  if parent {
+    fs.mkdir(parent)
+  }
+  fs.mkdir(path)
+  return nil
+}
+
+/**
+ * Write one canonical checkpoint artifact for a run.
+ *
+ * `name` is a file name such as `01-intake.json` or `05-context.md`.
+ * Rewrites are intentional: checkpoint writes are idempotent and a later
+ * stage snapshot replaces an earlier incomplete one for the same run id.
+ */
+pub fn write_checkpoint(
+  _harness: Harness,
+  harness: {clock: HarnessClock, fs: HarnessFs},
+  name: string,
+  payload: unknown,
+  run: unknown = {},
+) -> string {
+  const filename = (name ?? "").trim()
+  guard filename && !filename.contains("/") && !filename.contains("..") else {
+    return ""
+  }
+  const directory = checkpoint_directory(_harness, harness, run)
+  guard directory else {
+    return ""
+  }
+  const content = try {
+    if type_of(payload) == "string" {
+      to_string(payload)
+    } else {
+      json_stringify(payload)
+    }
+  } catch {
+    ""
+  }
+  guard content else {
+    return ""
+  }
+  ensure_checkpoint_directory(harness.fs, directory)
+  const path = path_join(directory, filename)
+  harness.fs.write_text(path, content.ends_with("\n") ? content : "${content}\n")
+  return path
+}
+
+/** Record metadata about a completed workflow run. */
+pub fn record_run_metadata(raw_run: unknown, workflow_name: string) -> bool {
+  const run = workflow_run_record_from_value(as_dict(raw_run))
+  const path = run.path
+  guard path else {
+    return false
+  }
+  let args = {workflow: workflow_name, path: path, status: run.status}
+  if run.raw?.run?.replay_fixture?._type {
+    args = args + {fixture_type: run.raw?.run?.replay_fixture?._type}
+  }
+  // Capture execution contract fields for operator visibility
+  const metadata = run.metadata
+  if metadata?.lane {
+    args = args + {lane: metadata?.lane}
+  }
+  if metadata?.output_role {
+    args = args + {output_role: metadata?.output_role}
+  }
+  if metadata?.planning_route {
+    args = args + {planning_route: metadata?.planning_route}
+  }
+  if metadata?.classification_mode {
+    args = args + {classification_mode: metadata?.classification_mode}
+  }
+  const stage_count = len(run.stages ?? [])
+  if stage_count > 0 {
+    args = args + {stage_count: stage_count}
+  }
+  const artifact_count = len(run.artifacts ?? [])
+  if artifact_count > 0 {
+    args = args + {artifact_count: artifact_count}
+  }
+  const repair_cycles = count_repair_cycles(run)
+  if repair_cycles > 0 {
+    args = args + {repair_cycles: repair_cycles}
+  }
+  const repair_escalations = count_repair_escalations(run)
+  if repair_escalations > 0 {
+    args = args + {repair_escalations: repair_escalations}
+  }
+  const hook_stats = host_hook_stats()
+  if hook_stats.matched_count > 0 {
+    args = args
+      + {
+        hook_match_count: hook_stats.matched_count,
+        hook_fire_count: hook_stats.fired_count,
+        hook_block_count: hook_stats.blocked_count,
+      }
+  }
+  return host_record_run(args) ?? false
+}
+
+@complexity(allow)
+/**
+ * Build context sections from project state for the system prompt.
+ * The output_role parameter controls repo-map inclusion: test-only output
+ * roles suppress the full repo map to save context budget.
+ */
+pub fn base_project_sections(
+  env: HarnessEnv,
+  project_state: unknown,
+  output_role: string = "",
+) -> list<BurinArtifact> {
+  const typed_project_state = project_state_from_value(project_state)
+  let sections: list<BurinArtifact> = []
+  const scan = typed_project_state.scan
+  const topology = typed_project_state.topology
+  const projects = topology.projects
+  const commands = typed_project_state.test_commands
+  const build_commands = typed_project_state.build_commands
+  const agent_instructions = typed_project_state.agent_instructions
+  const lessons = typed_project_state.lessons
+  const pipeline_input = host_pipeline_input(env) ?? {}
+  const repo_agent = pipeline_input?.repo_agent ?? {}
+  if len(projects) > 0 {
+    let lines: list = []
+    if !topology.is_monorepo && len(projects) == 1 {
+      const marker = projects[0]?.project_marker ?? ""
+      let summary: string = "Single project root with no sub-projects detected."
+      if marker && marker != "workspace" {
+        summary = "${summary} Marker: `${marker}`."
+      }
+      lines = lines + [summary]
+    } else if topology.is_monorepo {
+      lines = lines
+        + [
+          "- This repository contains multiple project roots. Resolve commands and imports from the nearest relevant project root.",
+        ]
+      for project in projects {
+        const path = project.path
+        const name = project.name
+        const language = project.marker_language
+        const marker = project.project_marker
+        const parent_path = project.parent_path
+        let line: string = "- `${path}`"
+        if name && name != path && name != "." {
+          line = "${line} — ${name}"
+        }
+        if language {
+          line = "${line} [language: ${language}]"
+        }
+        if marker && marker != "workspace" {
+          line = "${line} [marker: ${marker}]"
+        }
+        if parent_path {
+          line = "${line} [parent: ${parent_path}]"
+        }
+        lines = lines + [line]
+      }
+    }
+    sections = sections + [section("topology", join(lines, "\n"), {priority: 95})]
+  }
+  if scan.repo_map && output_role != "test" {
+    let content: string = "${scan.overview}\n"
+    if scan.lang_summary {
+      content = "${content}Languages: ${scan.lang_summary}\n\n"
+    }
+    content = "${content}--- Repo map (key symbols by importance) ---\n${scan.repo_map}\n--- End repo map ---"
+    sections = sections + [section("repo_map", content, {priority: 80})]
+  }
+  if len(keys(commands)) > 0 || len(keys(build_commands)) > 0 {
+    sections = sections
+      + [
+        section(
+          "commands",
+          "Available test commands:\n${json_stringify(commands)}\n\nAvailable build commands:\n${json_stringify(build_commands)}",
+          {priority: 70},
+        ),
+      ]
+  }
+  if agent_instructions {
+    sections = sections
+      + [section("agent_instructions", agent_instructions, {priority: 85})]
+  }
+  if repo_agent?.instructions {
+    const {path: source_path = "", scope_root = ""} = repo_agent ?? {}
+    const header =
+      "Repo agent: ${repo_agent?.name ?? "Unnamed"}\nDefinition: `${source_path}`\nScope: `${scope_root}`\nThe user's instructions take precedence over this definition."
+    sections = sections
+      + [section("repo_agent", "${header}\n\n${repo_agent?.instructions}", {priority: 93})]
+  }
+  if lessons {
+    sections = sections
+      + [section("lessons", "Known gotchas from prior sessions:\n${lessons}", {priority: 88})]
+  }
+  return sections
+}
+
+/** Read workspace files by path and return normalized context artifacts. */
+pub fn host_context_artifacts(harness: Harness, paths: list) -> list<BurinArtifact> {
+  let artifacts: list<BurinArtifact> = []
+  let count: int = 0
+  for path in paths ?? [] {
+    if count >= 6 {
+      return artifacts
+    }
+    // `paths` routinely contains files that do not exist yet (e.g. a
+    // test target the agent is about to create). The native `read_file`
+    // builtin throws on ENOENT, so wrap it to skip cleanly instead of
+    // bubbling an uncaught error up through build_system_prompt.
+    const body = try {
+      harness.fs.read_text(path)
+    } catch {
+      nil
+    }
+    const text_body = body?.content ?? body
+    if !text_body || body?.is_error {
+      continue
+    }
+    const artifact_text = render_grounded_file_context(
+      harness,
+      path,
+      text_body,
+      "Attached workspace file",
+    )
+    const artifact_body = if artifact_text {
+      artifact_text
+    } else {
+      text_body
+    }
+    artifacts = artifacts
+      + [
+        burin_artifact(
+          {
+            kind: "workspace_file",
+            title: path,
+            text: artifact_body,
+            source: "workspace",
+            freshness: "live",
+            relevance: 0.9,
+            metadata: {path: path},
+          },
+        ),
+      ]
+    count = count + 1
+  }
+  return artifacts
+}
+
+/**
+ * Load the project's SKILL.md catalog from the IDE host into a Harn
+ * skill_registry. Feed this into `agent_loop({skills: ...})` so the
+ * matcher can activate per-turn and narrow the visible tool
+ * vocabulary via each skill's `allowed_tools` frontmatter.
+ *
+ * The host bridge (`ConversationManager+AgentLoop.registerSkillCatalogCallback`)
+ * returns a list of dicts with keys matching `skill_define`'s config
+ * schema: `name`, `description`, `when_to_use`, `body` (copied into
+ * `prompt`), `allowed_tools`, etc. Unknown keys are passed through —
+ * `skill_define` allows extras.
+ *
+ * Returns an empty registry when the host has no skills or isn't
+ * available (CLI standalone, test harness). `agent_loop` treats an
+ * empty registry as "no skills active", so callers can unconditionally
+ * pass this through.
+ */
+pub fn skill_registry_from_entries(entries: list) -> dict<string, unknown> {
+  let registry = skill_registry()
+  for entry in entries ?? [] {
+    const name = entry?.name ?? ""
+    guard name else {
+      continue
+    }
+    // Build the skill_define config from the host entry. `prompt` is
+    // the SKILL.md Markdown body; `allowed_tools` narrows the turn's
+    // tool schema. Everything else passes through so future SKILL.md
+    // fields (e.g. `mcp:`, `paths:`) don't need a helper update.
+    let config = {}
+    if entry?.description {
+      config = config + {description: entry?.description}
+    }
+    if entry?.when_to_use {
+      config = config + {when_to_use: entry?.when_to_use}
+    }
+    if entry?.targets {
+      config = config + {targets: entry?.targets}
+    }
+    if entry?.body {
+      config = config + {prompt: entry?.body}
+    }
+    if entry?.license {
+      config = config + {license: entry?.license}
+    }
+    if entry?.compatibility {
+      config = config + {compatibility: entry?.compatibility}
+    }
+    if entry?.metadata {
+      config = config + {metadata: entry?.metadata}
+    }
+    if entry?.allowed_tools {
+      config = config + {allowed_tools: entry?.allowed_tools}
+    }
+    if entry?.paths {
+      config = config + {paths: entry?.paths}
+    }
+    if entry?.mcp {
+      config = config + {mcp: entry?.mcp}
+    }
+    if entry?.requires_mcp {
+      config = config + {requires_mcp: entry?.requires_mcp}
+    }
+    if entry?.user_invocable != nil {
+      config = config + {user_invocable: entry?.user_invocable}
+    }
+    if entry?.disable_model_invocation != nil {
+      config = config + {disable_model_invocation: entry?.disable_model_invocation}
+    }
+    registry = skill_define(registry, name, config)
+  }
+  return registry
+}
+
+pub fn skill_registry_from_host() -> dict<string, unknown> {
+  // Routing: Harn splits at first dot → capability="project", op="skills".
+  // Host embedders expose this as the canonical `project.skills`
+  // capability, matching every other two-segment `project.*` call.
+  //
+  // CLI standalone runs and test harnesses that don't register the
+  // capability throw "host_call: unsupported operation project.skills".
+  // We catch and return the empty list so callers can pass the registry
+  // through to `agent_loop({skills: ...})` unconditionally.
+  const entries = try {
+    host_call("project.skills", {}) ?? []
+  } catch {
+    []
+  }
+  return skill_registry_from_entries(entries)
+}

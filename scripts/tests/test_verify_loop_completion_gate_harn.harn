@@ -1,0 +1,527 @@
+import {
+  with_empty_project,
+} from "../../Sources/BurinCore/Resources/pipeline-tests/tests/empty_project_fixture"
+import {
+  reset_session_goal,
+  seed_session_goal,
+} from "../../Sources/BurinCore/Resources/pipeline-tests/tests/goal_session_fixture"
+import {
+  workflow_command_result_fixture,
+} from "../../Sources/BurinCore/Resources/pipeline-tests/tests/workflow_runtime_test_helpers"
+import { parse_test_output } from "../../Sources/BurinCore/Resources/pipelines/lib/host/test-output"
+import { host_project_root } from "../../Sources/BurinCore/Resources/pipelines/lib/host/workspace"
+import {
+  burin_completion_verification_gate,
+  burin_completion_verification_status_for_messages,
+  clear_host_verification_result_for_session,
+  host_verification_result_for_session,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge"
+import {
+  completion_receipt_for_session,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/runtime/completion-receipt"
+import {
+  configured_verification_command,
+  turn_has_successful_configured_verification_result,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/runtime/workflow/turn-inspection"
+// Seed host verification through its OWNING writer, never a hand-built store
+// dict: the store record is a typed contract whose decoder rejects a partial
+// value outright (types/host-verification.harn). A fixture that writes the raw
+// dict silently stops reaching the gate the day the contract gains a field —
+// which is exactly how the red and stale-green cases below rotted.
+import {
+  HostVerificationWriteEpoch,
+  host_verification_read_for_session,
+  host_verification_write_epoch,
+  record_host_verification_result_for_session_at_epoch,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/types/host-verification"
+
+// Same nonempty ScalaTest receipt as test_output_parsing.harn's owning positive.
+const SCALATEST_GREEN_OUTPUT =
+  "[info] Tests: succeeded 4, failed 0, canceled 0, ignored 0, pending 0\n[success] Total time: 1 s"
+
+/**
+ * Seed one host verification fact for `session_id` and PIN that the store hands
+ * it back. The pin is what keeps these fixtures falsifiable: a record the typed
+ * decoder rejects reads back as "this session has no host verification at all",
+ * and the stale-green case below asserts exactly what an absent fact produces.
+ * Without the pin that case passes while proving nothing.
+ */
+fn seed_host_verification(
+  runtime: HarnessRuntime,
+  session_id: string,
+  command: string,
+  run: dict,
+  epoch: HostVerificationWriteEpoch,
+) -> nil {
+  clear_host_verification_result_for_session(runtime, session_id)
+  record_host_verification_result_for_session_at_epoch(runtime, session_id, command, run, epoch)
+  guard host_verification_result_for_session(runtime, session_id) else {
+    throw "the seeded host verification fact must survive its own typed store contract"
+  }
+  return nil
+}
+
+/** A completed runner fact with measured workspace scope and no command-side mutation. */
+fn completed_run_message(harness: Harness, command: string, body: string, exit_code: int) -> dict {
+  const root = host_project_root(harness) ?? ""
+  assert(root != "", "the fixture must observe its execution workspace")
+  return workflow_command_result_fixture(harness, command, body, exit_code, root, "test")
+}
+
+/** Repeated final answers cannot turn an unchecked edit into verified work. */
+pipeline test_natural_stop_never_greenlights_unverified_final_write(harness: Harness) {
+  const session_id = "test-final-write-must-stay-unverified"
+  harness.runtime.store_set("burin.completion_gate.${session_id}.veto_count", nil)
+  harness.runtime.store_set("burin.completion_gate.${session_id}.no_write_veto_count", nil)
+  harness.runtime.store_set("burin.completion_gate.${session_id}.post_write_vetoes", nil)
+  const messages = [
+    {
+      role: "tool",
+      name: "edit",
+      content: "[result of edit]\nEdited src/main.zig\n[end of edit result]",
+    },
+  ]
+  const payload = {
+    transcript: json_stringify(messages),
+    text: "<done>##DONE##</done>",
+    stop_reason: "sentinel",
+    session_id: session_id,
+  }
+  for _attempt in [1, 2, 3, 4] {
+    const decision = burin_completion_verification_gate(harness, payload)
+    assert(type_of(decision) != "string" && decision?.confirm != false, "a final answer may stop")
+    const receipt = completion_receipt_for_session(harness.runtime, session_id)
+    assert_eq(receipt?.stop_decision?.accepted, true)
+    assert_eq(receipt?.gate_passed, false)
+  }
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    messages,
+    "<done>##DONE##</done>",
+    "sentinel",
+    session_id,
+  )
+  assert(!status.ok, "veto budget must not convert an unverified final source write into done")
+  assert(status.saw_write, "fixture records the source write")
+  assert(!status.verification_after_last_write, "fixture has no green verifier after the write")
+  assert(
+    status.reason == "missing_verification",
+    "unchecked evidence stays unchecked, got ${status.reason}",
+  )
+  assert(
+    harness.runtime.store_get("burin.completion_gate.${session_id}.veto_count") == nil,
+    "an unchecked final answer must not spend protocol retries",
+  )
+}
+
+pipeline test_natural_stop_preserves_failed_verify_after_final_write(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const session_id = "test-final-write-red-verify-stays-red"
+      harness.runtime.store_set("burin.completion_gate.${session_id}.veto_count", nil)
+      harness.runtime.store_set("burin.completion_gate.${session_id}.no_write_veto_count", nil)
+      clear_host_verification_result_for_session(harness.runtime, session_id)
+      const messages = [
+        {
+          role: "tool",
+          name: "edit",
+          content: "[result of edit]\nEdited src/main.zig\n[end of edit result]",
+        },
+        completed_run_message(
+          harness,
+          "zig test src/main.zig",
+          "[result of run]\nCommand failed: zig test src/main.zig\nerror: expected expression, found '}'\n[end of run result]",
+          1,
+        ),
+      ]
+      const payload = {
+        transcript: json_stringify(messages),
+        text: "<done>##DONE##</done>",
+        stop_reason: "sentinel",
+        session_id: session_id,
+      }
+      const feedback = burin_completion_verification_gate(harness, payload)
+      assert(
+        type_of(feedback) != "string" && feedback?.confirm != false,
+        "a red check cannot refuse a final answer",
+      )
+      const receipt = completion_receipt_for_session(harness.runtime, session_id)
+      assert_eq(receipt?.stop_decision?.accepted, true)
+      assert_eq(receipt?.gate_passed, false)
+      const status = burin_completion_verification_status_for_messages(
+        harness,
+        messages,
+        "<done>##DONE##</done>",
+        "sentinel",
+        session_id,
+      )
+      assert(!status.ok, "failed verifier after the write must not report done")
+      assert(status.saw_write, "fixture records the source write")
+      assert(!status.verification_after_last_write, "fixture has no green verifier after the write")
+      assert(status.failed_after_last_write, "fixture records the red verifier after the write")
+      assert(
+        status.reason == "failed_verification",
+        "status uses the failed-verification reason, got ${status.reason}",
+      )
+      assert(
+        status.consecutive_failed_verifications == 1,
+        "failed verifier increments the red streak",
+      )
+    },
+  )
+}
+
+pipeline test_completion_gate_accepts_current_green_host_verify_after_final_write(
+  harness: Harness,
+) {
+  const session_id = "test-current-host-green-verifies-final-write"
+  harness.runtime.store_set("burin.completion_gate.${session_id}.veto_count", nil)
+  harness.runtime.store_set("burin.completion_gate.${session_id}.no_write_veto_count", nil)
+  seed_host_verification(
+    harness.runtime,
+    session_id,
+    "zig build test",
+    {ok: true, body: "", output: "", exit_code: 0},
+    host_verification_write_epoch(1, 0, 1),
+  )
+  const messages = [
+    {
+      role: "tool",
+      name: "edit",
+      content: "[result of edit]\nEdited src/main.zig\n[end of edit result]",
+    },
+  ]
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    messages,
+    "<done>##DONE##</done>",
+    "sentinel",
+    session_id,
+  )
+  assert(status.ok, "matching green host verify satisfies the final source write")
+  assert(status.saw_write, "fixture records the source write")
+  assert(status.verification_after_last_write, "host green is attached to the current write epoch")
+  assert(!status.failed_after_last_write, "green host verify clears red state")
+  assert(
+    status.reason == "verified_after_write",
+    "matching green host verify is the same completion class as transcript verify, got ${status.reason}",
+  )
+}
+
+pipeline test_configured_verifier_reads_session_goal(harness: Harness) {
+  const session_id = "test-configured-verifier-session-goal"
+  reset_session_goal(harness.agent, session_id)
+  const _ = seed_session_goal(
+    harness.agent,
+    session_id,
+    "Repair parser",
+    {verify_command: "zig build test"},
+  )
+  assert(
+    configured_verification_command(pick(harness, ["env", "agent"]), session_id)
+      == "zig build test",
+    "configured verifier should fall back to the active session-goal verify command",
+  )
+  assert(
+    turn_has_successful_configured_verification_result(
+      harness,
+      {
+        session_id: session_id,
+        tool_results: [
+          {
+            tool_name: "run",
+            command: "zig build test",
+            content: "Command succeeded: zig build test\nBuild Summary: 3/3 steps succeeded",
+          },
+        ],
+      },
+    ),
+    "post-turn inspection should recognize the session-goal verifier's green run",
+  )
+  reset_session_goal(harness.agent, session_id)
+}
+
+pipeline test_completion_gate_rejects_current_red_host_verify_after_final_write(harness: Harness) {
+  const session_id = "test-current-host-red-vetoes-final-write"
+  harness.runtime.store_set("burin.completion_gate.${session_id}.veto_count", nil)
+  harness.runtime.store_set("burin.completion_gate.${session_id}.no_write_veto_count", nil)
+  seed_host_verification(
+    harness.runtime,
+    session_id,
+    "zig build test",
+    {
+      ok: false,
+      body: "Command failed: zig build test\nerror: expected expression, found '}'",
+      output: "error: expected expression, found '}'",
+      exit_code: 1,
+    },
+    host_verification_write_epoch(1, 0, 1),
+  )
+  const messages = [
+    {
+      role: "tool",
+      name: "edit",
+      content: "[result of edit]\nEdited src/main.zig\n[end of edit result]",
+    },
+  ]
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    messages,
+    "<done>##DONE##</done>",
+    "sentinel",
+    session_id,
+  )
+  assert(!status.ok, "matching red host verify vetoes the final source write")
+  assert(status.saw_write, "fixture records the source write")
+  assert(!status.verification_after_last_write, "red host verify is not a green verify")
+  assert(
+    status.failed_after_last_write,
+    "red host verify stays attached to the current write epoch",
+  )
+  assert(
+    status.consecutive_failed_verifications == 1,
+    "red host verify preserves the failed streak",
+  )
+  assert(
+    status.reason == "failed_verification",
+    "matching red host verify blocks completion as failed verification, got ${status.reason}",
+  )
+  assert(
+    host_verification_read_for_session(harness.runtime, session_id).status == "established",
+    "a readable record reads established",
+  )
+}
+
+/**
+ * A record the typed contract refuses must not read as a session that never
+ * verified.
+ *
+ * This is the bc#6724 shape from the gate's side: the fixtures wrote a store
+ * record missing two contract fields, the decoder refused it, and every status
+ * field went quiet in a way that was indistinguishable from "no host verify was
+ * ever run". The completion verdict is deliberately the SAME for both — an
+ * unreadable record establishes nothing, so the write stays unverified — and
+ * that is exactly why the verdict cannot carry the distinction. The status field
+ * has to.
+ */
+pipeline test_completion_status_separates_unreadable_host_verify_from_none(harness: Harness) {
+  const session_id = "test-host-verify-record-unreadable"
+  harness.runtime.store_set("burin.completion_gate.${session_id}.veto_count", nil)
+  harness.runtime.store_set("burin.completion_gate.${session_id}.no_write_veto_count", nil)
+  clear_host_verification_result_for_session(harness.runtime, session_id)
+  const messages = [
+    {
+      role: "tool",
+      name: "edit",
+      content: "[result of edit]\nEdited src/main.zig\n[end of edit result]",
+    },
+  ]
+  const none_status = burin_completion_verification_status_for_messages(
+    harness,
+    messages,
+    "<done>##DONE##</done>",
+    "sentinel",
+    session_id,
+  )
+  const none_read = host_verification_read_for_session(harness.runtime, session_id)
+  assert(none_read.status == "absent", "no stored record reads absent, got ${none_read.status}")
+  assert(none_read.reason == "", "absent carries no refusal reason")
+  assert(!none_status.ok, "an unverified write is not done")
+  // The exact bc#6724 fixture shape: every field the gate reads, minus the two
+  // the typed contract later added.
+  harness.runtime.store_set(
+    "burin.host_verification.${session_id}.result",
+    {
+      ok: false,
+      command: "zig build test",
+      body: "Command failed: zig build test",
+      source_write_count: 1,
+      last_source_write_index: 0,
+      message_count: 1,
+      consecutive_failed_after_write: 1,
+    },
+  )
+  const unreadable_status = burin_completion_verification_status_for_messages(
+    harness,
+    messages,
+    "<done>##DONE##</done>",
+    "sentinel",
+    session_id,
+  )
+  const unreadable_read = host_verification_read_for_session(harness.runtime, session_id)
+  assert(
+    unreadable_read.status == "rejected",
+    "an unreadable record reads rejected, got ${unreadable_read.status}",
+  )
+  assert(unreadable_read.reason != "", "a rejected record names why it was refused")
+  assert(
+    unreadable_read.status != none_read.status,
+    "attempted-but-unreadable and never-attempted must be distinguishable",
+  )
+  // The completion verdict is deliberately IDENTICAL for both, which is the
+  // whole reason the distinction cannot live in the verdict.
+  assert(!unreadable_status.ok, "an unreadable record does not verify the write")
+  assert(
+    unreadable_status.verification_after_last_write == none_status.verification_after_last_write,
+    "the verdict cannot tell the two apart, so it must not be asked to",
+  )
+  clear_host_verification_result_for_session(harness.runtime, session_id)
+}
+
+pipeline test_completion_gate_ignores_stale_green_host_verify_after_later_final_write(
+  harness: Harness,
+) {
+  const session_id = "test-stale-host-green-does-not-verify-later-write"
+  harness.runtime.store_set("burin.completion_gate.${session_id}.veto_count", nil)
+  harness.runtime.store_set("burin.completion_gate.${session_id}.no_write_veto_count", nil)
+  // One write old on purpose: the transcript below carries two, so this green
+  // fact belongs to the PREVIOUS epoch and must not verify the later write.
+  seed_host_verification(
+    harness.runtime,
+    session_id,
+    "zig build test",
+    {ok: true, body: "", output: "", exit_code: 0},
+    host_verification_write_epoch(1, 0, 1),
+  )
+  const messages = [
+    {
+      role: "tool",
+      name: "edit",
+      content: "[result of edit]\nEdited src/parser.zig\n[end of edit result]",
+    },
+    {
+      role: "tool",
+      name: "edit",
+      content: "[result of edit]\nEdited src/main.zig\n[end of edit result]",
+    },
+  ]
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    messages,
+    "<done>##DONE##</done>",
+    "sentinel",
+    session_id,
+  )
+  assert(!status.ok, "stale green host verify must not bless a later source write")
+  assert(status.saw_write, "fixture records source writes")
+  assert(
+    !status.verification_after_last_write,
+    "stale host green is ignored after the source epoch advances",
+  )
+  assert(!status.failed_after_last_write, "stale green does not fabricate a red verifier")
+  assert(
+    status.reason == "missing_verification",
+    "later source write requires fresh verification, got ${status.reason}",
+  )
+}
+
+fn scala_source_edit_then_run_status(
+  harness: Harness,
+  command: string,
+  content: string = "",
+) -> dict {
+  return with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const session_id = "test-sbt-receipt"
+      harness.runtime.store_set("burin.completion_gate.${session_id}.veto_count", nil)
+      harness.runtime.store_set("burin.completion_gate.${session_id}.no_write_veto_count", nil)
+      clear_host_verification_result_for_session(harness.runtime, session_id)
+      const body = if content {
+        content
+      } else {
+        "[result of run]\nCommand succeeded: ${command}\n${SCALATEST_GREEN_OUTPUT}\n[end of run result]"
+      }
+      const messages = [
+        {
+          role: "tool",
+          name: "edit",
+          content:
+            "[result of edit]\nEdited src/main/scala/rulekit/RuleSerializer.scala\n[end of edit result]",
+        },
+        completed_run_message(harness, command, body, 0),
+      ]
+      return burin_completion_verification_status_for_messages(
+        harness,
+        messages,
+        "<done>##DONE##</done>",
+        "sentinel",
+        session_id,
+      )
+    },
+  )
+}
+
+pipeline test_completion_gate_accepts_sbt_test_as_scala_receipt(harness: Harness) {
+  const status = scala_source_edit_then_run_status(harness, "sbt test")
+  assert(status.ok, "sbt test should verify a Scala source write: ${json_stringify(status)}")
+  assert(status.saw_write, "fixture records the Scala source write")
+  assert(status.verification_after_last_write, "sbt test is a post-write verifier")
+  assert(
+    status.reason == "verified_after_write",
+    "sbt test should use verified_after_write, got ${status.reason}",
+  )
+}
+
+pipeline test_completion_gate_accepts_quoted_sbt_testonly_as_scala_receipt(harness: Harness) {
+  const command = "sbt -batch -no-colors 'testOnly rulekit.RuleSerializerSpec'"
+  const status = scala_source_edit_then_run_status(harness, command)
+  assert(status.ok, "quoted sbt testOnly should verify a Scala source write")
+  assert(status.verification_after_last_write, "quoted sbt testOnly is a post-write verifier")
+  assert(
+    status.last_successful_verify_command == command,
+    "completion gate preserves the sbt verification command, got ${status.last_successful_verify_command}",
+  )
+}
+
+pipeline test_completion_gate_accepts_body_parsed_sbt_testonly_as_scala_receipt(harness: Harness) {
+  const command = "sbt -batch \"testOnly rulekit.RuleSerializerSpec\""
+  const status = scala_source_edit_then_run_status(
+    harness,
+    "",
+    "[result of run]\nCommand succeeded: ${command}\n${SCALATEST_GREEN_OUTPUT}\n[end of run result]",
+  )
+  assert(status.ok, "body-parsed sbt testOnly should verify a Scala source write")
+  assert(status.verification_after_last_write, "body-parsed sbt testOnly is a post-write verifier")
+  assert(
+    status.last_successful_verify_command == command,
+    "completion gate extracts the sbt verification command from the run body, got ${status.last_successful_verify_command}",
+  )
+}
+
+pipeline test_completion_gate_rejects_unrelated_sbt_testonly(harness: Harness) {
+  const status = scala_source_edit_then_run_status(
+    harness,
+    "sbt -batch 'testOnly rulekit.OtherSpec'",
+  )
+  assert(!status.ok, "an unrelated Scala test class must not verify the edit")
+}
+
+pipeline test_completion_gate_rejects_sbt_summary_without_execution_evidence(harness: Harness) {
+  const command = "sbt test"
+  const body =
+    "[result of run]\nCommand succeeded: ${command}\nTotal number of tests run: 1\nAll tests passed\n[end of run result]"
+  const parsed = parse_test_output(harness, body, 0, command)
+  assert_eq(parsed?.execution, "unproven")
+  const status = scala_source_edit_then_run_status(harness, command, body)
+  assert(!status.ok, "an exit-zero summary with unproven execution cannot verify changed work")
+}
+
+pipeline test_completion_gate_rejects_compound_sbt_task_as_scoped_evidence(harness: Harness) {
+  const status = scala_source_edit_then_run_status(
+    harness,
+    "sbt -batch 'testOnly rulekit.RuleSerializerSpec; reload'",
+  )
+  assert(!status.ok, "a compound sbt task must not be inferred as a scoped check")
+}
+
+pipeline test_completion_gate_rejects_another_sbt_task_naming_the_source(harness: Harness) {
+  const status = scala_source_edit_then_run_status(
+    harness,
+    "sbt -batch 'testOnly rulekit.OtherSpec' 'show rulekit.RuleSerializerSpec'",
+  )
+  assert(!status.ok, "another sbt task must not supply the matching test class")
+}

@@ -1,0 +1,1283 @@
+import { AgentResult } from "std/agent/contracts"
+import { agent_emit_event } from "std/agent/state"
+import { done_sentinel } from "../agent/contract"
+import {
+  FLOOR_LANE_DELEGATED,
+  FLOOR_LANE_GENERAL,
+  delegated_floor_prompt_parts,
+  prompt_floor_directive_lines,
+  prompt_floor_segments,
+} from "../agent/prompt-floor"
+import {
+  begin_session_goal_turn,
+  emit_active_session_goal_observation,
+  merge_session_goal_into_pipeline_input,
+  prepare_session_goal_pipeline_input,
+  session_goal_id_from,
+} from "../agent/session_goal"
+import { run_session_goal_loop, session_goal_context } from "../agent/session_goal_loop"
+import { agent_context_profile_for } from "../context/agent-context-profile"
+// lib/runtime/agent-loop.harn — unified agent loop entry (#406 / #407).
+//
+// One transcript per turn. The model sees the full transcript plus the
+// always-on bootstrap (workspace outline + recent activity + active skill
+// cards + USER_PROFILE.md) and decides what tools to call.
+// The selected mode owns the tool surface. Task labels and named files do not
+// narrow Agent mode; workspace permissions and explicit caller limits still apply.
+//
+// The transcript dict is opaque-ish and stable across turns. Callers
+// thread it through unchanged — typical shape is
+// `{session_id, mode, last_run, text}`. Passing `{}` (or `nil`) starts a
+// fresh session. Subsequent turns reuse the embedded `session_id` so the
+// transcript accumulates inside Harn's session store.
+//
+// Tool surfaces are mode-specific:
+//   - "agent": full surface (read + edit + codemod + run + scaffold + look
+//              + search + ask_user + web tools).
+//   - "plan":  read tools (look, search, scan_workspace, glob, bundle) + runtime
+//              introspection + `emit_plan` + `save_user_pref` (Phase 5 /
+//              #411). No `ask_user` — plan mode emits questions as final
+//              user-facing text and ends the turn. `emit_plan` is terminal:
+//              the unified-loop options carry `stop_after_successful_tools:
+//              ["emit_plan"]`.
+//   - "ask":   read-only (look, search, scan_workspace, glob, bundle) + runtime
+//              introspection. No execute, no write, no ask_user.
+//              Conversational.
+//
+// Termination: the loop ends when the model emits no tool calls. Cancellation
+// propagates as an `AgentResult` whose terminal owner is the user; callers
+// project `stop_reason` for diagnostics.
+//
+// Auto mode now calls this path directly. The old routing/lane
+// composer path was deleted in the Phase 4 cutover.
+import {
+  build_bootstrap_context,
+  emit_context_records,
+  render_bootstrap_section,
+} from "../context/bootstrap"
+import { experiment_prompt_override } from "../context/builder-shards/system-prompt"
+import { context_profile_for_loop, context_profile_root } from "../context/context-profile"
+import {
+  build_pattern_learning_block,
+  curate_due_pattern_learning,
+  sync_pattern_learning_evidence,
+  workflow_learning_eligibility,
+} from "../context/pattern_learning"
+import { build_prompt_librarian_block } from "../context/prompt_librarian"
+import { session_input_context } from "../context/session-inputs"
+import {
+  active_skill_selection_for_project,
+  begin_active_skill_detection_turn,
+  end_active_skill_detection_turn,
+  merged_skill_registry,
+} from "../context/skill-activation"
+pub import { loop_system_text } from "../context/system-prompt-parts"
+pub import { unified_loop_user_language_directive } from "../context/user-language"
+import { feature_flags_freeze, purpose_labels_enabled, turn_cap } from "../host/feature-flags"
+import { host_metadata_cache_reset, host_metadata_log_snapshot_stats } from "../host/metadata"
+import { host_pipeline_input, host_workspace, task_message_opts } from "../host/runtime"
+import { burin_tool_caller, burin_tools_with_middleware } from "../tools/middleware"
+import { burin_tool_precheck_supported, with_burin_command_policy } from "../tools/run-policy"
+import { burin_command_precheck } from "../tools/run-policy-steering"
+import { ToolRegistryExtension, select_tools } from "../tools/surface"
+import { agent_capability_policy_for_tools } from "./agent-capability-policy"
+import { apply_agent_deadline } from "./agent-deadline"
+import { burin_loop_mode_completion_policy } from "./agent-loop-completion-policy"
+import { with_burin_approval_contract } from "./approval-reviewer"
+import {
+  assistant_continuation_options,
+  assistant_unavailable_service_lines,
+  private_workspace_mode_lines_for_input,
+} from "./assistant"
+import { unified_loop_auto_compact_policy } from "./compaction-policy"
+import { completion_message_guidance } from "./completion-guidance"
+import { render_agent_loop_dry_run } from "./dry-run-render"
+import { emit_flag_delivery_witness } from "./flag-delivery-witness"
+pub import {
+  headless_verify_command_seed_receipt_kind,
+  seed_session_goal_verify_command,
+} from "./headless-verify-seed"
+import { default_llm_caller } from "./llm-caller"
+pub import { with_pipeline_llm_timeout } from "./llm-policy"
+import { apply_selected_model, runtime_session_model_input } from "./model-selection"
+import { ask_text_turn_feedback, planner_text_turn_feedback } from "./planner-feedback"
+import { expand_typed_attachments, initial_user_content_for_loop } from "./prompt-attachments"
+import {
+  ProviderToolSurface,
+  project_harn_provider_tool_surface,
+  with_resolved_mcp_tools,
+} from "./provider-tool-surface"
+import { emit_resolved_flags_witness } from "./resolved-flags-witness"
+import { review_changeset_emit, review_changeset_reset } from "./review-changeset"
+import { review_loop_policy, review_wall_freeze } from "./review-policy"
+import { review_mode_prompt_lines, review_mode_user_content } from "./review-receipt"
+import { ensure_session_id } from "./run-session"
+import { emit_runtime_preflight_receipt } from "./runtime-preflight"
+import { preview_served_system } from "./served-system-preview"
+import { stall_diagnostics_config } from "./stall-diagnostics"
+import { active_task_intent, task_intent_skill_ids } from "./task-intent"
+import { terminal_wrapup_loop_options } from "./terminal-wrapup"
+import { tool_contract_options_for_input } from "./tool-contract-options"
+import {
+  product_gated_tool_names,
+  web_gated_tool_names,
+  web_tools_enabled_for_input,
+  with_agent_dynamic_tools,
+  with_computer_tools,
+} from "./tool-surface-gates"
+import { emit_ttft_phase } from "./ttft-phase"
+import { resolve_turn_authority } from "./turn-authority"
+import { activate_loop_runtime } from "./turn-runtime-activation"
+import {
+  burin_agent_post_turn_callback,
+  burin_terminal_post_turn_callback,
+  emitted_plan_from_run,
+  finalized_first_order_plan,
+  first_order_plan_artifact,
+  first_order_plan_json,
+  first_order_plan_ready,
+  install_workflow_stage_sinks,
+  parsed_first_order_plan,
+  persist_inline_result,
+  planning_result_metadata,
+} from "./workflow/mod"
+pub import "execution-profile"
+pub import "lane-targets"
+pub import "mode-tool-surface"
+
+// Per-turn iteration cap for the full coding-agent task. The unified loop can
+// drive a multi-step task in one turn, but pathological loops should still bail
+// before burning the entire token budget. These ceilings are the only thing that
+// ends a run that is not finishing; nothing watches for repeats or thrash.
+//
+// `initial` is the guaranteed floor before adaptive control is first consulted;
+// the budget then extends by `extend_by` each time it hits the boundary while
+// the model is still making progress, up to `max`. A methodical model
+// refactoring across ~6 files was previously cut off at ~32 iterations mid-work;
+// the floor stays modest (so adaptive control still shapes the common case) but
+// the max is generous so a genuinely large, productive task can climb to it.
+const AGENT_INITIAL_ITERATIONS: int = 24
+
+const AGENT_MAX_ITERATIONS: int = 96
+
+const ASK_MAX_ITERATIONS: int = 12
+
+const PLAN_MAX_ITERATIONS: int = 16
+
+const VERIFY_ATTEMPTS_DEFAULT: int = 20
+
+const ASK_VERIFY_ATTEMPTS: int = 3
+
+const PLAN_VERIFY_ATTEMPTS: int = 6
+
+/**
+ * Live ask/agent identity steer. Tests pin this exact string so wording
+ *  drift cannot silently green a stale substring check.
+ */
+pub fn runtime_introspection_prompt_nudge(fs: HarnessFs) -> string {
+  return fs.render_prompt("runtime-introspection.harn.prompt", {}).trim()
+}
+
+/** Return the canonical tool-name surface for a normalized unified-loop mode. */
+pub fn tool_names_for_mode(mode: string) -> list {
+  match mode {
+    "plan" -> { return PLAN_TOOL_NAMES }
+    "ask" -> { return ASK_TOOL_NAMES }
+    "architect" -> { return ARCHITECT_TOOL_NAMES }
+    "review" -> { return REVIEW_TOOL_NAMES }
+    _ -> { return AGENT_TOOL_NAMES }
+  }
+}
+
+/** Resolve the exact prompt, options, and tool contract after Burin selection. */
+fn resolve_provider_tool_surface(
+  harness: Harness,
+  mode: string,
+  input: dict,
+  precomputed_project_root: string = "",
+  precomputed_project_signature: unknown = nil,
+  agent_context_profile: dict = {},
+  live_turn: bool = true,
+  extend_tools: ToolRegistryExtension? = nil,
+) -> ProviderToolSurface {
+  const base_names = mode_tool_names_for_input(harness, mode, input)
+  const names = product_gated_tool_names(
+    harness,
+    with_agent_dynamic_tools(harness, repo_agent_narrowed_tool_names(base_names, input), input),
+    input,
+    mode == "ask",
+  )
+  const contracts = tool_contract_options_for_input(
+    harness,
+    input,
+    agent_context_profile,
+    live_turn,
+  )
+  const selected_tools = select_tools(harness, names, contracts, extend_tools)
+  const base_tools = burin_tools_with_middleware(harness, selected_tools)
+  const project_workspace_root = loop_project_workspace_root(harness, precomputed_project_root)
+  const project_signature = loop_project_signature(
+    pick(harness, ["obs", "project"]),
+    project_workspace_root,
+    precomputed_project_signature,
+  )
+  // Activation gets the classifier's decision, never the task's text: a module
+  // that cannot see the words cannot grow a phrase table back. Same cached
+  // classification the run already makes, so no extra call.
+  const intent_skill_ids = task_intent_skill_ids(active_task_intent(harness, live_turn))
+  const skill_selection = active_skill_selection_for_project(
+    harness,
+    project_workspace_root,
+    project_signature,
+    intent_skill_ids,
+    {include_external_skills: agent_context_profile?.include_external_skills ?? true},
+  )
+  const progress_tool = progress_tool_config_for_mode(harness, mode, input)
+  // `load_skill` is served whether or not a skill was pre-selected. Gating it
+  // on pre-selection made the selector the only route, so its blind spots were
+  // the product's.
+  const provisional_policy_names = names + runtime_injected_tool_names(harness, mode, input)
+  let projection: dict = {
+    tools: base_tools,
+    policy: agent_capability_policy_for_tools(harness.runtime, provisional_policy_names),
+  }
+  if progress_tool != nil {
+    projection = projection + {progress_tool: progress_tool}
+  }
+  // Manual matching exposes the complete skill registry without a catalog block.
+  // Keep selected bodies eager: a measured lazy-pointer run spent $1.48 over
+  // 73 calls without a receipt; eager guidance found the defect for $0.11.
+  projection = projection
+    + {skills: merged_skill_registry(harness), skill_match: {strategy: "manual"}}
+  projection = with_context_profile_policy(
+    harness.project,
+    projection,
+    input,
+    project_workspace_root,
+    project_signature,
+  )
+  const harn_projection = project_harn_provider_tool_surface(harness, projection, input)
+  const policy_tools = harn_projection.policy_names
+  return {
+    prompt_projection: harn_projection.prompt_projection,
+    options: projection
+      + {policy: agent_capability_policy_for_tools(harness.runtime, policy_tools)},
+    selected_names: names,
+    policy_names: policy_tools,
+    skill_selection: skill_selection,
+    tool_contract_options: contracts,
+    mcp_server_specs: harn_projection.mcp_server_specs,
+  }
+}
+
+fn web_gated_agent_lane(lane: dict, input: dict = {}) -> dict {
+  return lane + {tool_names: web_gated_tool_names(lane?.tool_names ?? [], input)}
+}
+
+/** Return the active tool-name surface for a mode and current user task. */
+pub fn tool_names_for_mode_and_task(
+  harness: Harness,
+  mode: string,
+  task: string,
+  lane_options: dict = {},
+) -> list {
+  const normalized = normalize_mode(mode)
+  const input = host_pipeline_input(harness.env) ?? {}
+  if normalized == "agent" {
+    return mode_tool_names_for_input(harness, normalized, input)
+  }
+  return tool_names_for_mode(normalized)
+}
+
+fn mode_tool_names_for_input(harness: Harness, mode: string, input: dict = {}) -> list {
+  const normalized = normalize_mode(mode)
+  if normalized == "agent" {
+    return with_computer_tools(
+      harness,
+      web_gated_tool_names(with_agent_dynamic_tools(harness, AGENT_TOOL_NAMES, input), input),
+    )
+  }
+  return tool_names_for_mode(normalized)
+}
+
+/** Keep prompt instructions within the selected mode's editing and command surface. */
+fn floor_tool_surface_for_mode(harness: Harness, mode: string, agent_lane: dict) -> list {
+  const normalized = normalize_mode(mode)
+  if normalized != "agent" {
+    return tool_names_for_mode(normalized)
+  }
+  const lane_names = agent_lane?.tool_names
+  if type_of(lane_names) == "list" && len(lane_names) > 0 {
+    return lane_names
+  }
+  return AGENT_TOOL_NAMES
+}
+
+pub fn mode_overlay_lines(harness: Harness, active_mode: string) -> list {
+  const pipeline_input = host_pipeline_input(harness.env) ?? {}
+  const service_lines = assistant_unavailable_service_lines(harness.fs, pipeline_input)
+  const private_lines = private_workspace_mode_lines_for_input(
+    harness.fs,
+    pipeline_input,
+    normalize_mode(active_mode),
+    completion_message_guidance(harness.fs, "agent"),
+    completion_message_guidance(harness.fs, "ask"),
+  )
+  if private_lines != nil {
+    return private_lines + service_lines
+  }
+  return active_mode_lines(harness, active_mode) + service_lines
+}
+
+fn active_mode_lines(harness: Harness, active_mode: string) -> list {
+  match active_mode {
+    "plan" -> { return [
+      "<active_mode>plan</active_mode>",
+      harness.fs.render_prompt("@prompts/mode/plan-system.harn.prompt", {}),
+      runtime_introspection_prompt_nudge(harness.fs),
+    ] }
+    "ask" -> { return [
+      "<active_mode>ask</active_mode>",
+      harness.fs.render_prompt("@prompts/mode/ask-surface.harn.prompt", {}),
+      runtime_introspection_prompt_nudge(harness.fs),
+      "Answer the user's question grounded in the project. Do not propose plans, write code, or run commands.",
+      harness.fs.render_prompt("@prompts/mode/ask-keep-short.harn.prompt", {}),
+      harness.fs.render_prompt("@prompts/mode/ask-stop-gathering.harn.prompt", {}),
+      completion_message_guidance(harness.fs, "ask"),
+    ] }
+    "architect" -> { return [
+      "<active_mode>architect</active_mode>",
+      harness.fs.render_prompt("@prompts/mode/architect-surface.harn.prompt", {}),
+      harness.fs.render_prompt("@prompts/mode/architect-tool-ceiling.harn.prompt", {}),
+      runtime_introspection_prompt_nudge(harness.fs),
+      harness.fs.render_prompt("@prompts/mode/architect-investigate.harn.prompt", {}),
+      "Once the design is grounded, answer directly or call `emit_plan`.",
+      completion_message_guidance(harness.fs, "architect"),
+    ] }
+    "review" -> { return review_mode_prompt_lines(
+      harness,
+      runtime_introspection_prompt_nudge(harness.fs),
+    ) }
+    _ -> {
+      const general_lines = [
+        "<active_mode>agent</active_mode>",
+        harness.fs.render_prompt("@prompts/mode/agent-full-surface.harn.prompt", {}),
+        runtime_introspection_prompt_nudge(harness.fs),
+        harness.fs.render_prompt("@prompts/mode/agent-use-tools.harn.prompt", {}),
+        completion_message_guidance(harness.fs, "agent"),
+      ]
+      // The ordered directive tail — read-economy, background
+      // commands, the stop cord, anchor disambiguation, tool-use calibration,
+      // verify cadence, missing-input honesty, scope
+      // discipline, act-don't-narrate — is owned by `prompt_floor_directive_lines`
+      // (lib/agent/prompt-floor.harn), which every lane including delegated child
+      // transcripts consumes. Each entry still returns nothing when its flag is
+      // off, so this lane's served bytes are unchanged.
+      return general_lines + prompt_floor_directive_lines(harness, FLOOR_LANE_GENERAL)
+    }
+  }
+}
+
+/**
+ * Decompose the unified-loop system prompt into Harn's composable parts:
+ *   - `preamble`: stable persona header + mode overlay (caches across turns).
+ *   - `body`: per-turn bootstrap, prompt-librarian, and pattern-learning signals.
+ *   - `appendix`: stable tool-call discipline footer.
+ *
+ * Threading these as list-form `system` fragments (`position: "before"` /
+ * `"after"`) around the primary body lets the underlying provider keep the
+ * stable head/tail in the prompt-cache while only the body churns.
+ *
+ * THE `deferred_tail` ARM IS GONE (docs/design/context-assembly.md). It existed
+ * to lift a churning per-turn body out of the system slot on the premise that
+ * the composed system prefix was never byte-identical across turns. The census
+ * over twelve preserved runs measured the opposite: the system slot serves
+ * exactly one distinct system-prompt hash in 45 of 46 lanes, and the served
+ * message list was a strict prefix of the next one in all 273 comparable actor
+ * pairs with zero interior rewrites. The premise did not hold, so the arm was
+ * deleted rather than flipped: turning it on would have moved byte-stable bytes
+ * out of the cached region into a per-turn tail.
+ */
+fn build_system_prompt_parts_for_turn(
+  harness: Harness,
+  mode: string,
+  bootstrap_section: string,
+  librarian_block: string,
+  learned_block: string,
+  agent_lane: dict = {},
+) -> dict {
+  const prompt_override = experiment_prompt_override(harness)
+  if prompt_override != nil {
+    return {preamble: "", body: "", appendix: "", replacement: prompt_override}
+  }
+  const mode_block = join(mode_overlay_lines(harness, mode), "\n")
+  const librarian_section = if librarian_block {
+    "\n${librarian_block}\n"
+  } else {
+    ""
+  }
+  const learned_section = if learned_block {
+    "\n${learned_block}\n"
+  } else {
+    ""
+  }
+  const web_section = if mode == "agent"
+    && web_tools_enabled_for_input(host_pipeline_input(harness.env) ?? {}) {
+    harness.fs.render_prompt(
+      "@partials/agent-web-tools.harn.prompt",
+      {today: date_format(harness.clock.timestamp(), "%Y-%m-%d") ?? ""},
+    )
+  } else {
+    ""
+  }
+  // Preserve prompt-floor's shared segments and the meter-frozen prefix order.
+  const floor = prompt_floor_segments(
+    harness,
+    FLOOR_LANE_GENERAL,
+    floor_tool_surface_for_mode(harness, mode, agent_lane),
+    {
+      footer_lane: to_string(agent_lane?.lane ?? ""),
+      task: agent_lane?.task ?? "",
+      read_only: mode == "ask",
+    },
+  )
+  const preamble = join(
+    [
+      to_string(floor?.persona ?? ""),
+      "",
+      to_string(floor?.grounding ?? ""),
+      "",
+      to_string(floor?.deliverable ?? ""),
+      "",
+      mode_block,
+    ],
+    "\n",
+  )
+  const input_section = session_input_context(harness.secrets, harness.fs)
+  const body = join(
+    [bootstrap_section, web_section, librarian_section, learned_section, input_section],
+    "\n",
+  )
+  // Language directive lands at the very start of the appendix so it
+  // sits between the per-turn body and the tool-call discipline footer,
+  // giving it recency weight just before the user message. It changes only
+  // when the person changes the setting, so it pins to the cached suffix and
+  // does not churn the prefix.
+  const language_directive = unified_loop_user_language_directive(
+    harness.fs,
+    host_pipeline_input(harness.env) ?? {},
+  )
+  const discipline_footer = to_string(floor?.discipline_footer ?? "")
+  const appendix = if language_directive {
+    join([language_directive, discipline_footer], "\n\n")
+  } else {
+    discipline_footer
+  }
+  return {preamble: preamble, body: body, appendix: appendix, review_context: nil}
+}
+
+/**
+ * Adaptive iteration budget for the unified loop. `agent` mode owns the
+ * full coding-agent task; `ask`/`plan` are tighter, so their budgets stay
+ * close to the legacy static caps.
+ *
+ * The iteration cap ends a run that is not finishing, and a healthy turn ends
+ * on its own when the model stops emitting tool calls. So agent mode starts
+ * with a generous floor (`AGENT_INITIAL_ITERATIONS`) rather than depending
+ * on the loop_control policy to extend a low initial cap: a methodical model
+ * working a large multi-file task (e.g. a refactor spanning 6 files) was
+ * being cut off mid-progress at ~32 iterations because the extension grants
+ * tapered off while the model was still productively editing. The floor must
+ * exceed what a genuinely large, *productive* task needs; extensions then add
+ * headroom up to `AGENT_MAX_ITERATIONS`.
+ */
+pub fn iteration_budget_for_mode(harness: Harness, mode: string) -> dict {
+  // `agent.turn_cap` (default off) pins a HARD ceiling. Harn owns enforcement and
+  // terminates with `stop_reason: "max_iterations"`; this only picks the budget shape,
+  // the same one ask mode already uses. `expose_decisions` asks harn to record WHY
+  // each extension was granted or refused; without it the loop reports only that it
+  // stopped at a ceiling, which is what let an iteration cut read as a clean finish.
+  const cap = turn_cap(harness)
+  if cap > 0 {
+    return {mode: "fixed", initial: cap, max: cap, extend_by: 0, expose_decisions: true}
+  }
+  const adaptive = {mode: "adaptive", expose_decisions: true}
+  match mode {
+    "ask" -> { return adaptive + {initial: 4, max: ASK_MAX_ITERATIONS, extend_by: 2} }
+    "plan" -> { return adaptive + {initial: 4, max: PLAN_MAX_ITERATIONS, extend_by: 2} }
+    "architect" -> { return adaptive + {initial: 4, max: PLAN_MAX_ITERATIONS, extend_by: 2} }
+    _ -> { return adaptive
+      + {initial: AGENT_INITIAL_ITERATIONS, max: AGENT_MAX_ITERATIONS, extend_by: 8} }
+  }
+}
+
+fn max_verify_attempts_for_mode(mode: string) -> int {
+  match mode {
+    "ask" -> { return ASK_VERIFY_ATTEMPTS }
+    "plan" -> { return PLAN_VERIFY_ATTEMPTS }
+    "architect" -> { return PLAN_VERIFY_ATTEMPTS }
+    _ -> { return VERIFY_ATTEMPTS_DEFAULT }
+  }
+}
+
+/**
+ * Fingerprint the workspace once per turn. Shared by language skill cards and
+ * context-profile resolution so the tree is scanned once. Unreadable roots
+ * degrade to an empty fingerprint.
+ */
+fn project_signature_for(
+  harness: {obs: HarnessObs, project: HarnessProject},
+  root: string,
+) -> dict {
+  return try {
+    harness.project.fingerprint(root)
+  } catch {
+    harness.obs.log_info(
+      "FINGERPRINT_FALLBACK: project_fingerprint failed for root='${root}'; skill cards and context profile degrade to empty this turn",
+    )
+    {}
+  }
+}
+
+fn loop_project_workspace_root(harness: Harness, precomputed_project_root: string = "") -> string {
+  const root = (precomputed_project_root ?? "").trim()
+  return root ? root : context_profile_root(harness)
+}
+
+fn loop_project_signature(
+  harness: {obs: HarnessObs, project: HarnessProject},
+  root: string,
+  precomputed_project_signature: unknown = nil,
+) -> dict {
+  if type_of(precomputed_project_signature) == "dict" {
+    return precomputed_project_signature
+  }
+  return project_signature_for(harness, root)
+}
+
+// #2119: never degrade silently — an empty fingerprint blanks the
+// language skill cards and the context profile for the whole turn.
+/**
+ * Resolve the project context profile against the real workspace root and
+ * merge it into `model_policy`. Burin owns resolution here, so it pins
+ * `auto_context_profile: false` to keep `agent_loop_options` from running a
+ * second resolution against the VM cwd.
+ */
+fn with_context_profile_policy(
+  project: HarnessProject,
+  model_policy: dict,
+  input: dict,
+  root: string,
+  fingerprint: dict,
+) -> dict {
+  const base = model_policy + {auto_context_profile: false}
+  const profile = context_profile_for_loop(project, input, root, fingerprint)
+  if type_of(profile) == "dict" {
+    return base + {context_profile: profile}
+  }
+  return base
+}
+
+/**
+ * Resolve the Harn `system_prompt_parts` for a lane.
+ *
+ * A caller that composed its own parts (the main lane) keeps them. A DELEGATED
+ * child lane hand-builds only its ROLE prompt and passes none, which is why the
+ * safety/grounding floor never reached it (bc#5591); it gets the floor built from
+ * `names` — the same resolved surface that produces the child's tool ceiling — so
+ * the floor and the surface it guards cannot drift apart.
+ */
+fn lane_system_prompt_parts(
+  harness: Harness,
+  system_prompt_parts: unknown,
+  delegated_lane_kind: string,
+  names: list,
+) -> unknown {
+  if type_of(system_prompt_parts) == "dict" {
+    return system_prompt_parts
+  }
+  if delegated_lane_kind {
+    return delegated_floor_prompt_parts(harness, names, {lane_kind: delegated_lane_kind})
+  }
+  return system_prompt_parts
+}
+
+fn build_loop_options(
+  harness: Harness,
+  mode: string,
+  system_prompt: string,
+  session_id: string,
+  system_prompt_parts: unknown = nil,
+  task: string = "",
+  precomputed_project_root: string = "",
+  precomputed_project_signature: unknown = nil,
+  agent_context_profile: dict = {},
+  delegated_lane_kind: string = "",
+  activate_runtime: bool = true,
+  resolved_provider_surface: ProviderToolSurface? = nil,
+  resolved_input: dict? = nil,
+) -> dict {
+  const captured_input = resolved_input ?? host_pipeline_input(harness.env) ?? {}
+  if activate_runtime {
+    activate_loop_runtime(harness, session_id, task, mode, captured_input)
+  }
+  const input = resolved_input
+    ?? prepare_session_goal_pipeline_input(
+      harness.agent,
+      runtime_session_model_input(harness, captured_input),
+      session_id,
+    )
+  // Apply the host-selected injection posture (off, spotlight, or strict).
+  // Absence keeps the runtime's spotlight default.
+  if type_of(input?.security_policy) == "dict" {
+    harness.system.security_policy(input?.security_policy)
+  }
+  const provider_surface: ProviderToolSurface = resolved_provider_surface
+    ?? resolve_provider_tool_surface(
+      harness,
+      mode,
+      input,
+      precomputed_project_root,
+      precomputed_project_signature,
+      agent_context_profile,
+      activate_runtime,
+    )
+  const names = provider_surface.selected_names
+  const resolved_system_prompt_parts = lane_system_prompt_parts(
+    harness,
+    system_prompt_parts,
+    delegated_lane_kind,
+    provider_surface.prompt_projection.names,
+  )
+  const tool_contract_options = provider_surface.tool_contract_options
+  const skill_selection = provider_surface.skill_selection
+  if session_id {
+    const _ = try {
+      agent_emit_event(
+        harness.agent,
+        session_id,
+        "typed_checkpoint",
+        skill_selection?.checkpoint
+          ?? {
+            schema: "burin.skill_state.v1",
+            kind: "skill_state",
+            schema_version: 1,
+            source: "skill_activation_report",
+            states: [],
+          },
+      )
+    }
+  }
+  let model_policy: any = provider_surface.options
+    + {
+      tool_caller: burin_tool_caller(harness),
+      tool_surface_narrowing: tool_surface_narrowing_config_for_mode(mode),
+      iteration_budget: iteration_budget_for_mode(harness, mode),
+      loop_until_done: true,
+      max_verify_attempts: max_verify_attempts_for_mode(mode),
+      stall_diagnostics: stall_diagnostics_config(),
+      cache: true,
+      system: system_prompt,
+      auto_compact: unified_loop_auto_compact_policy(harness, mode),
+      llm_caller: default_llm_caller(harness),
+      llm_caller_transport: {forwards_assistant_prefill: true},
+    }
+  model_policy = with_pipeline_llm_timeout(model_policy, input)
+  if to_string(tool_contract_options?.tool_format ?? "").trim() != "" {
+    model_policy = model_policy + {tool_format: tool_contract_options?.tool_format}
+  }
+  // Admit the host's enabled MCP servers so Harn boots them and projects their
+  // tools into both the agent surface and the tool ceiling — making any
+  // configured MCP server's tools actually callable, not just visible.
+  model_policy = with_resolved_mcp_tools(model_policy, provider_surface.mcp_server_specs)
+  // A named experiment replacement owns the complete provider-bound system
+  // prompt. Harn structurally suppresses every additive source for this root;
+  // the positional system argument is empty because the parts builder also
+  // empties `body`.
+  if type_of(resolved_system_prompt_parts) == "dict" {
+    const replacement = to_string(resolved_system_prompt_parts?.replacement ?? "")
+    if replacement {
+      model_policy = model_policy + {system: {mode: "replace", content: replacement}}
+    } else {
+      // Ordinary prompts keep stable head/tail fragments around the positional
+      // body so provider prompt caching retains deterministic boundaries.
+      const preamble = to_string(resolved_system_prompt_parts?.preamble ?? "").trim()
+      const appendix = to_string(resolved_system_prompt_parts?.appendix ?? "").trim()
+      let system_fragments = []
+      // `loop_system_text` promotes the preamble into the primary block when the
+      // per-turn body is empty (bc#6975); recognise that by identity and skip
+      // the fragment, or it ships in both slots. A delegated child passes its
+      // own role prompt as the primary, so its floor preamble still rides here.
+      const preamble_is_primary = preamble && to_string(system_prompt ?? "").trim() == preamble
+      if preamble && !preamble_is_primary {
+        system_fragments = system_fragments + [{content: preamble, position: "before"}]
+      }
+      if appendix {
+        system_fragments = system_fragments + [{content: appendix, position: "after"}]
+      }
+      if len(system_fragments) > 0 {
+        model_policy = model_policy + {system: system_fragments}
+      }
+    }
+  }
+  if session_id {
+    model_policy = model_policy + {session_id: session_id}
+  }
+  // Deterministic pre-approval deny seam: register the command deny-pattern
+  // steering so a blocked `run` command is refused BEFORE any approval prompt
+  // (2026-07-18 dogfood: prompt-then-deny ordering fix). Gated on runtime
+  // capability — on a harn that predates the seam the option is simply absent,
+  // so the linked runtime ignores it and behavior is unchanged.
+  if burin_tool_precheck_supported(harness.runtime) {
+    model_policy = model_policy + {tool_precheck: burin_command_precheck(harness.env)}
+  }
+  model_policy = model_policy
+    + burin_loop_mode_completion_policy(harness, session_id, mode)
+  if mode == "agent" {
+    model_policy = model_policy
+      + {
+        done_sentinel: done_sentinel(),
+        // Use the resolved surface, including gates and lane narrowing, so
+        // post-turn guidance names only tools available to this model.
+        post_turn_callback: { info ->
+          burin_agent_post_turn_callback(harness, info + {active_tool_names: names})
+        },
+        // Harn consults the terminal callback on stuck/max-iteration loop exits
+        // (a one-shot continue seam). Without it wired here, the terminal
+        // escalation converters only exist on the workflow-stage surface and a
+        // stuck agent-mode run can never hand off at its terminal.
+        terminal_callback: { info -> burin_terminal_post_turn_callback(harness, info) },
+      }
+    if delegated_lane_kind == "" {
+      model_policy = model_policy
+        + assistant_continuation_options(
+          harness,
+          input,
+          model_policy.post_turn_callback,
+          mode == "ask",
+        )
+    }
+  }
+  if mode == "plan" || mode == "architect" {
+    model_policy = model_policy
+      + {
+        loop_until_done: false,
+        max_nudges: 3,
+        stop_after_successful_tools: PLAN_STOP_AFTER_TOOLS,
+        post_turn_callback: { info -> planner_text_turn_feedback(harness, info) },
+      }
+  }
+  if mode == "review" {
+    // The numbers live with the receipt they exist to produce, so the mode word
+    // is a caller rather than the owner: it reads the diff and the turn cap.
+    model_policy = model_policy + review_loop_policy(harness, model_policy)
+  }
+  if mode == "ask" {
+    // Ask-mode is tighter than the generic iteration_budget_for_mode
+    // because the user is waiting for a single answer; cap the loop at
+    // 4 read-only turns total, no extension.
+    model_policy = model_policy
+      + {
+        loop_until_done: false,
+        iteration_budget: {mode: "fixed", initial: 4, max: 4, extend_by: 0},
+        max_nudges: 1,
+        post_turn_callback: { info -> ask_text_turn_feedback(harness, info) },
+      }
+  }
+  model_policy = with_burin_approval_contract(harness, model_policy, input, session_id, mode, task)
+  if names.contains("run") {
+    model_policy = with_burin_command_policy(harness, model_policy, ["run"])
+  }
+  // Terminal wrap-up is attached HERE, at the base every loop-running lane goes
+  // through, not one level up in `build_loop_options` (bc#5592). The base-vs-full
+  // options split was acting as an undocumented policy boundary: it reads as an
+  // implementation detail but decided whether an authored, default-ON product
+  // behavior shipped, and the delegated-worker lane lost it silently.
+  model_policy = model_policy + terminal_wrapup_loop_options(harness, delegated_lane_kind != "")
+  return apply_selected_model(harness, model_policy, input)
+}
+
+fn dry_run_turn_preview_from_bootstrap(
+  harness: Harness,
+  transcript: dict,
+  message: string,
+  mode: string,
+  provided_bootstrap: dict? = nil,
+  extend_tools: ToolRegistryExtension? = nil,
+) -> dict {
+  const session_id = to_string(transcript?.session_id ?? "").trim()
+  const input = merge_session_goal_into_pipeline_input(
+    harness.agent,
+    runtime_session_model_input(harness, host_pipeline_input(harness.env) ?? {}),
+    session_id,
+  )
+  const normalized_mode = resolve_turn_authority(mode, input).mode
+  const lane_options = lane_options_from_pipeline_input(input)
+  const agent_lane = if normalized_mode == "agent" {
+    web_gated_agent_lane(agent_lane_for_task_with_options(harness, message, lane_options), input)
+  } else {
+    {
+      lane: normalized_mode,
+      reason: "mode_${normalized_mode}",
+      target_paths: [],
+      tool_names: tool_names_for_mode(normalized_mode),
+    }
+  }
+  const agent_context_profile = agent_context_profile_for(harness, input, agent_lane, false)
+  const project_workspace_root = context_profile_root(harness)
+  const project_signature = project_signature_for(
+    pick(harness, ["obs", "project"]),
+    project_workspace_root,
+  )
+  const bootstrap = provided_bootstrap
+    ?? build_bootstrap_context(
+      harness,
+      session_id,
+      project_signature,
+      message,
+      agent_context_profile,
+    )
+  const bootstrap_section = render_bootstrap_section(harness, bootstrap)
+  const librarian_block = build_prompt_librarian_block(harness, session_id, message)
+  const learned_block = build_pattern_learning_block(harness, session_id, message)
+  let provider_surface: ProviderToolSurface? = nil
+  let system_prompt_parts: dict = {}
+  let served_system: dict = {}
+  begin_active_skill_detection_turn()
+  try {
+    provider_surface = resolve_provider_tool_surface(
+      harness,
+      normalized_mode,
+      input,
+      project_workspace_root,
+      project_signature,
+      agent_context_profile,
+      false,
+      extend_tools,
+    )
+    system_prompt_parts = build_system_prompt_parts_for_turn(
+      harness,
+      normalized_mode,
+      bootstrap_section,
+      librarian_block,
+      learned_block,
+      agent_lane + {task: message},
+    )
+    // A preview reuses its resolved goal input without a live session identity.
+    const preview_options = build_loop_options(
+      harness,
+      normalized_mode,
+      loop_system_text(system_prompt_parts),
+      "",
+      system_prompt_parts,
+      message,
+      project_workspace_root,
+      project_signature,
+      agent_context_profile,
+      "",
+      false,
+      provider_surface,
+      input,
+    )
+    served_system = preview_served_system(
+      harness,
+      loop_system_text(system_prompt_parts),
+      preview_options,
+    )
+  } finally {
+    end_active_skill_detection_turn()
+  }
+  const served_system_prompt = to_string(served_system?.system ?? "")
+  let initial_content = expand_typed_attachments(harness.fs, initial_user_content_for_loop())
+  if normalized_mode == "review" && system_prompt_parts?.replacement == nil
+    && host_workspace(input).project_tools_enabled {
+    const delivered = review_mode_user_content(harness, message, initial_content)
+    initial_content = delivered.content
+    system_prompt_parts = system_prompt_parts + {review_context: delivered.census}
+  }
+  guard provider_surface != nil else {
+    throw "Provider tool surface was not resolved for this preview"
+  }
+  const goal_context = session_goal_context(harness.fs, input?.session_goal, true)
+  const text = render_agent_loop_dry_run(
+    {
+      mode: normalized_mode,
+      session_id: session_id,
+      lane: agent_lane,
+      // Selected tools is Burin's pre-session selection; provider projection is separate.
+      tool_names: provider_surface.selected_names,
+      bootstrap: bootstrap,
+      system_prompt: system_prompt_parts,
+      served_system: served_system,
+      served_system_prompt: served_system_prompt,
+      initial_content: initial_content,
+      session_goal_context: goal_context,
+      message: message,
+    },
+  )
+  return {
+    dry_run: true,
+    session_id: session_id,
+    mode: normalized_mode,
+    lane: agent_lane,
+    agent_context_profile: agent_context_profile,
+    tool_names: provider_surface.selected_names,
+    bootstrap_seq: bootstrap?.seq ?? 0,
+    system_prompt: system_prompt_parts,
+    served_system_prompt: served_system_prompt,
+    served_system_manifest: served_system,
+    initial_content: initial_content,
+    session_goal_context: goal_context,
+    auto_compact: unified_loop_auto_compact_policy(harness, normalized_mode),
+    text: text,
+  }
+}
+
+/**
+ * Build the deterministic context preview for `agent --dry-run`.
+ *
+ * This mirrors the front half of `run_turn` through mode/lane/tool selection and
+ * prompt assembly, including the same deterministic project/context bootstrap,
+ * then stops before `agent_loop`; using the live bootstrap makes the rendered
+ * prompt an exact preview rather than a reduced approximation.
+ */
+pub fn dry_run_turn_preview(
+  harness: Harness,
+  transcript: dict,
+  message: string,
+  mode: string,
+  extend_tools: ToolRegistryExtension? = nil,
+) -> dict {
+  return dry_run_turn_preview_from_bootstrap(harness, transcript, message, mode, nil, extend_tools)
+}
+
+/**
+ * Test and diagnostic variant of `dry_run_turn_preview` for callers that need
+ * prompt/tool selection without performing a live project scan.
+ */
+pub fn dry_run_turn_preview_with_bootstrap(
+  harness: Harness,
+  transcript: dict,
+  message: string,
+  mode: string,
+  bootstrap: dict,
+  extend_tools: ToolRegistryExtension? = nil,
+) -> dict {
+  return dry_run_turn_preview_from_bootstrap(
+    harness,
+    transcript,
+    message,
+    mode,
+    bootstrap,
+    extend_tools,
+  )
+}
+
+/**
+ * Build normal loop options for an isolated sub-agent child transcript.
+ *
+ * A delegated lane earns the child its safety prompt floor (bc#5591) and terminal wrap-up (bc#5592). Both are attached
+ * inside the base builder from facts it already has, so this stays a thin call
+ * rather than a second place that composes child policy.
+ */
+pub fn loop_options_for_subagent_mode(
+  harness: Harness,
+  mode: string,
+  system_prompt: string,
+  task: string = "",
+  delegated_lane_kind: string = FLOOR_LANE_DELEGATED,
+) -> dict {
+  return build_loop_options(
+    harness,
+    normalize_mode(mode),
+    system_prompt,
+    "",
+    nil,
+    task,
+    "",
+    nil,
+    {},
+    delegated_lane_kind,
+  )
+}
+
+// Compatibility facade: callers keep importing the terminal-text contract from
+// the unified-loop module while its independent policy remains locally owned.
+pub import {
+  ensure_non_empty_turn_text,
+  extract_visible_text,
+  turn_ended_cleanly,
+} from "./turn-terminal-text"
+
+fn persist_folded_plan_result(harness: Harness, task: string, run: dict, plan: dict?) -> dict {
+  guard plan else {
+    return run
+  }
+  const plan_text = first_order_plan_json(plan)
+  const artifact_value = first_order_plan_artifact(plan, "unified_loop_emit_plan", 0.95)
+  const artifacts = artifact_value ? [artifact_value] : []
+  const metadata = planning_result_metadata("folded", "plan_mode", true, plan, run)
+  const persisted = persist_inline_result(
+    harness,
+    "plan_mode",
+    task,
+    {text: plan_text, visible_text: plan_text},
+    artifacts,
+    "completed",
+    metadata,
+  )
+  return persisted + {tools: run?.tools ?? {}, transcript: run?.transcript ?? {}, source_run: run}
+}
+
+fn finalize_plan_mode_run(harness: Harness, message: string, run: dict, visible: string) -> dict {
+  const parsed_from_text = finalized_first_order_plan(parsed_first_order_plan(visible))
+  const plan = emitted_plan_from_run(run) ?? parsed_from_text
+  if !plan {
+    return run
+  }
+  harness.obs.log_info(
+    "PLANNER: route=folded reason=unified_loop_emit_plan targets=${len(plan?.targets ?? [])} exec_targets=${len(plan?.targets ?? [])} plan_only=yes",
+  )
+  harness.obs.log_info(
+    "PLANNER: ready=${first_order_plan_ready(plan) ? "yes" : "no"} mode=${plan?.mode ?? ""} tasks=${len(plan?.tasks ?? [])} verification=${len(plan?.verification ?? [])}",
+  )
+  return persist_folded_plan_result(harness, message, run, plan)
+}
+
+fn plan_mode_stop_reason(run: dict, reason: string) -> string {
+  const normalized = (reason ?? "").trim().lower()
+  if emitted_plan_from_run(run) && (!normalized || normalized == "natural") {
+    return "stop_after_successful_tools"
+  }
+  return reason
+}
+
+/**
+ * Drive one turn of the unified agent loop.
+ *
+ * Builds the system prompt from the always-on bootstrap context plus the
+ * mode-specific overlay, hands the mode-filtered tool surface to the
+ * model, and lets `agent_loop` drive the call/respond cycle until the
+ * model emits a response with no tool calls. Hard-cancel signals from
+ * the host bridge propagate through `agent_loop` and surface on the
+ * returned transcript as `stop_reason: "cancelled"`.
+ *
+ * The returned dict carries the session id, the mode that was active,
+ * the raw run object (for telemetry / drift analysis), the visible
+ * response text, and the stop reason. Callers thread it back into the
+ * next `run_turn` to keep the conversation on the same session.
+ */
+pub fn run_turn(
+  harness: Harness,
+  transcript: dict,
+  message: string,
+  mode: string,
+  extend_tools: ToolRegistryExtension? = nil,
+) -> dict {
+  const turn_started_ms = review_wall_freeze(harness.clock)
+  host_metadata_cache_reset()
+  // Freeze one flag vector before policy reads it; missing delivery degrades to all-OFF.
+  feature_flags_freeze(harness.env)
+  const session_id = ensure_session_id(pick(harness, ["env", "agent"]), transcript)
+  // One run spans preparation and the loop, so pre-loop model calls are priced in its usage.
+  return harness.agent.with_run(
+    session_id,
+    {session_id: session_id},
+    { ->
+      const input = runtime_session_model_input(harness, host_pipeline_input(harness.env) ?? {})
+      const authority = resolve_turn_authority(mode, input)
+      // The goal turn opens before the input or pin reads the goal, so a dropped
+      // predecessor's goal is retired first; Harn closes the mark at the run's end.
+      begin_session_goal_turn(harness.agent, session_id, input)
+      return run_session_turn(
+        harness,
+        message,
+        input,
+        authority.mode,
+        session_id,
+        turn_started_ms,
+        extend_tools,
+      )
+    },
+  )
+}
+
+/** The body of `run_turn` once the session is resolved, inside its goal turn. */
+fn run_session_turn(
+  harness: Harness,
+  message: string,
+  authority_input: dict,
+  normalized_mode: string,
+  session_id: string,
+  turn_started_ms: int,
+  extend_tools: ToolRegistryExtension? = nil,
+) -> dict {
+  review_changeset_reset(harness.runtime, session_id)
+  emit_flag_delivery_witness(pick(harness, ["env", "agent"]), session_id)
+  activate_loop_runtime(harness, session_id, message, normalized_mode, authority_input)
+  const input = merge_session_goal_into_pipeline_input(harness.agent, authority_input, session_id)
+  const lane_options = lane_options_from_pipeline_input(input)
+  const agent_lane = if normalized_mode == "agent" {
+    web_gated_agent_lane(agent_lane_for_task_with_options(harness, message, lane_options), input)
+  } else {
+    {
+      lane: normalized_mode,
+      reason: "mode_${normalized_mode}",
+      target_paths: [],
+      tool_names: tool_names_for_mode(normalized_mode),
+    }
+  }
+  const agent_context_profile = agent_context_profile_for(harness, input, agent_lane)
+  const _ = emit_resolved_flags_witness(
+    harness,
+    {session_id: session_id, profile: agent_context_profile},
+  )
+  if normalized_mode == "agent" {
+    install_workflow_stage_sinks(harness, session_id, "agent")
+  }
+  const project_workspace_root = context_profile_root(harness)
+  const project_signature = project_signature_for(
+    pick(harness, ["obs", "project"]),
+    project_workspace_root,
+  )
+  let bootstrap: dict = {}
+  let system_body: string = ""
+  let base_opts: dict = {}
+  let provider_surface: ProviderToolSurface? = nil
+  begin_active_skill_detection_turn()
+  try {
+    provider_surface = resolve_provider_tool_surface(
+      harness,
+      normalized_mode,
+      input,
+      project_workspace_root,
+      project_signature,
+      agent_context_profile,
+      true,
+      extend_tools,
+    )
+    bootstrap = build_bootstrap_context(
+      harness,
+      session_id,
+      project_signature,
+      message,
+      agent_context_profile,
+    )
+    emit_ttft_phase(harness.agent, session_id, "bootstrap_built")
+    const bootstrap_section = render_bootstrap_section(harness, bootstrap)
+    const librarian_block = build_prompt_librarian_block(harness, session_id, message)
+    const learned_block = build_pattern_learning_block(harness, session_id, message)
+    let system_prompt_parts = build_system_prompt_parts_for_turn(
+      harness,
+      normalized_mode,
+      bootstrap_section,
+      librarian_block,
+      learned_block,
+      agent_lane + {task: message},
+    )
+    emit_ttft_phase(harness.agent, session_id, "system_prompt_built")
+    host_metadata_log_snapshot_stats(harness.obs)
+    // Constraint: deferred-tail content stays out of the stable system prefix.
+    system_body = loop_system_text(system_prompt_parts)
+    let initial_content = expand_typed_attachments(harness.fs, initial_user_content_for_loop())
+    if normalized_mode == "review" && system_prompt_parts?.replacement == nil
+      && host_workspace(input).project_tools_enabled {
+      const delivered = review_mode_user_content(harness, message, initial_content, true)
+      initial_content = delivered.content
+      system_prompt_parts = system_prompt_parts + {review_context: delivered.census}
+    }
+    const _ = emit_context_records(
+      harness,
+      session_id,
+      bootstrap,
+      system_prompt_parts,
+      provider_surface,
+    )
+    emit_active_session_goal_observation(harness.agent, input, session_id, "before_loop")
+    base_opts = build_loop_options(
+      harness,
+      normalized_mode,
+      system_body,
+      session_id,
+      system_prompt_parts,
+      message,
+      project_workspace_root,
+      project_signature,
+      agent_context_profile,
+      "",
+      false,
+      provider_surface,
+      input,
+    )
+    if initial_content {
+      base_opts = base_opts + {initial_user_content: initial_content}
+    }
+  } finally {
+    end_active_skill_detection_turn()
+  }
+  let opts = base_opts
+  const learning_eligibility = workflow_learning_eligibility(
+    harness.env,
+    normalized_mode,
+    input,
+    opts,
+  )
+  opts = opts + {workflow_learning_eligibility: learning_eligibility}
+  const deadline_caps = pick(harness, ["agent", "clock"])
+  opts = apply_agent_deadline(deadline_caps, session_id, input, opts, turn_started_ms)
+  opts = opts + {purpose_labels: purpose_labels_enabled(harness)} + task_message_opts(input)
+  guard provider_surface != nil else {
+    throw "Provider tool surface was not resolved for this turn"
+  }
+  emit_runtime_preflight_receipt(harness.agent, session_id)
+  const run: AgentResult = run_session_goal_loop(
+    harness,
+    message,
+    system_body,
+    opts,
+    session_goal_id_from(harness.agent, input, session_id),
+    true,
+  )
+  emit_active_session_goal_observation(harness.agent, input, session_id, "after_loop")
+  review_changeset_emit(harness, session_id)
+  const learning = sync_pattern_learning_evidence(harness, learning_eligibility)
+  const curation = curate_due_pattern_learning(harness, learning)
+  const stop_reason = run.stop_reason
+  const visible = extract_visible_text(run)
+  const final_run = if normalized_mode == "plan" {
+    finalize_plan_mode_run(harness, message, run, visible)
+  } else {
+    run
+  }
+  const final_visible = if normalized_mode == "plan" {
+    extract_visible_text(final_run) ? extract_visible_text(final_run) : visible
+  } else {
+    visible
+  }
+  const final_stop_reason = if normalized_mode == "plan" {
+    plan_mode_stop_reason(run, stop_reason)
+  } else {
+    stop_reason
+  }
+  // Backstop the empty-text / `end_turn` short-circuit (#1391). Cancelled
+  // and errored turns keep their empty text so the host sees the real reason.
+  const guarded_visible = ensure_non_empty_turn_text(
+    harness,
+    final_visible,
+    final_run,
+    final_stop_reason,
+    session_id,
+    system_body,
+  )
+  return {
+    session_id: session_id,
+    mode: normalized_mode,
+    last_run: final_run,
+    text: guarded_visible,
+    stop_reason: final_stop_reason,
+    // Nil means the loop did not report, NOT that no cut happened.
+    adaptive_budget: final_run?.adaptive_budget,
+    bootstrap_seq: bootstrap?.seq ?? 0,
+    pattern_learning: learning + {curation: curation},
+  }
+}

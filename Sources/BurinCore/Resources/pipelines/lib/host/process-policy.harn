@@ -1,0 +1,87 @@
+// Shared child-process environment policy.
+//
+// Keep inherited Harn/eval state out of child commands while preserving the
+// user's normal executable lookup environment. Both full host commands and
+// source-compiled read-only probes project this single policy.
+const HARN_CHILD_PROCESS_ENV_REMOVE = [
+  "HARN_EVENT_LOG_BACKEND",
+  "HARN_EVENT_LOG_DIR",
+  "HARN_EVENT_LOG_QUEUE_DEPTH",
+  "HARN_EVENT_LOG_SQLITE_PATH",
+  "HARN_LLM_TRANSCRIPT_DIR",
+  "BURIN_EVAL_MODEL_EVALUATOR",
+  "BURIN_LLM_MOCK_PATH",
+]
+
+/** Supported hostlib environment modes after legacy aliases are normalized. */
+pub type ProcessEnvironmentMode = "patch" | "inherit_clean" | "replace"
+
+/** The complete sanitized environment projection for one child process. */
+pub struct ProcessEnvironmentPolicy {
+  env_mode: ProcessEnvironmentMode
+  env_remove: list<string>
+  env: dict<string, string>
+}
+
+fn process_environment_mode(value: unknown) -> ProcessEnvironmentMode {
+  if value == "inherit_clean" {
+    return "inherit_clean"
+  }
+  if value == "replace" {
+    return "replace"
+  }
+  // `inherit` was the legacy Burin spelling; an absent or malformed value
+  // must not leak a host-specific mode through this reusable boundary.
+  return "patch"
+}
+
+fn process_environment_remove(value: unknown) -> list<string> {
+  if type_of(value) != "list" {
+    return []
+  }
+  let out: list<string> = []
+  for raw in value {
+    if type_of(raw) != "string" {
+      continue
+    }
+    const key = raw.trim()
+    if key && !out.contains(key) {
+      out = out + [key]
+    }
+  }
+  return out
+}
+
+fn process_environment_map(value: unknown) -> dict<string, string> {
+  if type_of(value) != "dict" {
+    return {}
+  }
+  let out: dict<string, string> = {}
+  for raw_key in keys(value) {
+    const key = if type_of(raw_key) == "string" {
+      raw_key.trim()
+    } else {
+      ""
+    }
+    const raw_value = value[raw_key]
+    if key && type_of(raw_value) == "string" {
+      out = out + {[key]: raw_value}
+    }
+  }
+  return out
+}
+
+/** Environment fields shared by every Burin child-process request. */
+pub fn host_process_environment_policy(params: dict) -> ProcessEnvironmentPolicy {
+  let env_remove = process_environment_remove(params?.env_remove)
+  for key in HARN_CHILD_PROCESS_ENV_REMOVE {
+    if !env_remove.contains(key) {
+      env_remove = env_remove + [key]
+    }
+  }
+  return ProcessEnvironmentPolicy {
+    env_mode: process_environment_mode(params?.env_mode),
+    env_remove: env_remove,
+    env: {TERM: "dumb", LANG: "en_US.UTF-8"} + process_environment_map(params?.env),
+  }
+}

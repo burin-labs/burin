@@ -1,0 +1,123 @@
+import { burin_command_denial_reason } from "../../pipelines/lib/tools/run-policy"
+import {
+  burin_command_precheck_in_mode,
+  burin_command_steering_mode_of,
+  burin_command_steering_refusal_in_mode,
+  burin_command_steering_suggestion_in_mode,
+} from "../../pipelines/lib/tools/run-policy-steering"
+
+/** The four exploration commands the fleet census caught this list refusing. */
+fn census_commands() -> list<string> {
+  return [
+    "mkdir -p .harn-toolchain-cache/probe",
+    "touch /tmp/lane-probe",
+    "ls -la .harn-toolchain-cache",
+    "find . -maxdepth 3 -name Cargo.toml",
+  ]
+}
+
+/**
+ * The exploration steering list is a preference, not a refusal.
+ *
+ * A 48 h fleet census found one lane unable to inspect its own environment
+ * because every diagnostic it reached for was refused by this list: creating a
+ * temp directory, touching a probe file, listing the cache it had just been
+ * refused a write to. The list is model steering, and its own ownership note
+ * says it is deliberately not registered with Harn's command policy, which made
+ * it a second refusal owner with no consent routing and no receipt.
+ */
+pipeline test_the_steering_list_does_not_refuse_by_default(task: any) {
+  assert(burin_command_steering_mode_of("") == "suggest", "the unset default must be suggest")
+  for command in census_commands() {
+    assert(
+      burin_command_steering_refusal_in_mode("", command) == nil,
+      "the default mode must not refuse `${command}`",
+    )
+  }
+}
+
+/**
+ * Direction control. Strict mode still refuses every one of them, so the
+ * default above is a deliberate choice rather than the list having been
+ * disconnected.
+ */
+pipeline test_strict_mode_still_refuses_all_of_them(task: any) {
+  assert(burin_command_steering_mode_of("strict") == "strict", "strict must parse")
+  for command in census_commands() {
+    assert(
+      burin_command_steering_refusal_in_mode("strict", command) != nil,
+      "strict mode must still refuse `${command}`",
+    )
+  }
+}
+
+/**
+ * Classification survives the change. The suggestion is what makes this
+ * receipt-only rather than simply switched off: the preference is still
+ * computed, so the steering list can be measured and tuned.
+ */
+pipeline test_a_matching_command_still_produces_a_suggestion(task: any) {
+  const suggestion = burin_command_steering_suggestion_in_mode("", "mkdir -p build/out")
+  assert(suggestion != nil, "a command matching the steering list must still yield a suggestion")
+  assert(
+    to_string(suggestion.model_cue ?? "") != "",
+    "the suggestion must name the tool the wrapper would have preferred",
+  )
+  // The classifier itself is unchanged, which is what lets enforcement move
+  // without losing the preference.
+  assert(
+    burin_command_denial_reason("mkdir -p build/out") != nil,
+    "the classifier must still recognize the pattern",
+  )
+  // Strict mode refuses instead of suggesting; the refusal is already the message.
+  assert(
+    burin_command_steering_suggestion_in_mode("strict", "mkdir -p build/out") == nil,
+    "strict mode refuses rather than suggesting",
+  )
+}
+
+/**
+ * A command the list never matched is neither refused nor suggested about, in
+ * either mode. Without this the assertions above could pass vacuously by the
+ * functions always returning nil.
+ */
+pipeline test_an_unmatched_command_yields_nothing(task: any) {
+  for mode in ["", "strict"] {
+    assert(
+      burin_command_steering_refusal_in_mode(mode, "cargo test --all") == nil,
+      "an unmatched command is not refused in mode `${mode}`",
+    )
+    assert(
+      burin_command_steering_suggestion_in_mode(mode, "cargo test --all") == nil,
+      "an unmatched command produces no suggestion in mode `${mode}`",
+    )
+  }
+}
+
+/** An unrecognized value is the safe default, not an error and not strict. */
+pipeline test_an_unknown_mode_falls_back_to_the_default(task: any) {
+  assert(burin_command_steering_mode_of("STRICT") == "strict", "the value is case-insensitive")
+  assert(
+    burin_command_steering_mode_of("banana") == "suggest",
+    "an unknown value takes the default",
+  )
+}
+
+/**
+ * The precheck seam, in both modes.
+ *
+ * The strict half is the contract the seam has always had, and it is asserted
+ * in `test_run_policy.harn`. The half worth stating here is the default: the
+ * seam allows, so the command reaches the runner instead of being refused
+ * before any approval could be asked for.
+ */
+pipeline test_the_precheck_seam_allows_by_default(task: any) {
+  const call = {tool: "run", arguments: {command: "ls src"}}
+  assert(
+    burin_command_precheck_in_mode("")(call) == nil,
+    "the default precheck must allow a steering-list command through",
+  )
+  const denied = burin_command_precheck_in_mode("strict")(call)
+  assert(denied != nil, "strict mode must still refuse it at the same seam")
+  assert(denied.deny == true, "the strict verdict carries an explicit deny")
+}

@@ -1,0 +1,74 @@
+// infra/prompt-librarian-refresh.harn — offline k-means hotspot
+// consolidation (#241).
+//
+// Runs as a Burin maintenance pipeline (CLI: `burin headless librarian
+// refresh`; IDE: scheduled background sweep) over the harvested
+// conversation session-event log.
+// Tenant-scoped to the per-repo id so hotspots from project A never
+// leak into project B.
+//
+// Wraps `prompt_library_hotspots(...)` from Harn's `std/prompt_library`
+// (shipped in v0.7.32). All clustering, common-prefix extraction,
+// utility scoring, and proposal shaping lives in the Harn stdlib;
+// this pipeline is the thin session-store integration that pulls the
+// input from disk and writes the proposal queue back.
+//
+// Flags / env knobs (read from `pipeline_input(harness.env)`):
+//   - daily_invocation_count    : avg invocations per fragment per day
+//                                 (default 50)
+//   - dollars_per_token         : cost-per-token model (default 3e-9)
+//   - min_monthly_savings_usd   : drop clusters that don't clear this
+//                                 ROI bar (default 0 — keep all)
+//   - max_prefix_tokens         : per-cluster prefix cap (default 1200)
+//   - min_fraction              : prefix must appear in >= this share
+//                                 of cluster members (default 0.8)
+//   - min_shared_tokens         : reject clusters whose prefix is
+//                                 shorter than this (default 8)
+import { to_float_or, to_int_or } from "std/coerce"
+import "std/prompt_library"
+import {
+  prompt_librarian_evict_below_floor,
+  prompt_librarian_harvested_conversations,
+  prompt_librarian_replace_pending,
+  prompt_librarian_tenant_id,
+} from "../lib/context/prompt-librarian-store"
+import "../lib/runtime/one-shot"
+
+pipeline prompt_librarian_refresh(harness: Harness, task: any) {
+  const input = pipeline_input(harness.env) ?? {}
+  const conversations = prompt_librarian_harvested_conversations(harness)
+  const tenant = prompt_librarian_tenant_id(harness)
+  if len(conversations) == 0 {
+    pipeline_result(harness, "conversations=0 proposals=0 — nothing to cluster yet")
+    return
+  }
+  const options = {
+    tenant_id: tenant,
+    max_prefix_tokens: to_int_or(input?.max_prefix_tokens, 1200),
+    min_fraction: to_float_or(input?.min_fraction, 0.8),
+    min_shared_tokens: to_int_or(input?.min_shared_tokens, 8),
+    daily_invocation_count: to_int_or(input?.daily_invocation_count, 50),
+    dollars_per_token: to_float_or(input?.dollars_per_token, 0.000000003),
+    min_monthly_savings_usd: to_float_or(input?.min_monthly_savings_usd, 0.0),
+    tags: ["hotspot"],
+  }
+  const proposals = prompt_library_hotspots(conversations, options)
+  const outcome = prompt_librarian_replace_pending(harness, proposals)
+  const replaced = to_int_or(outcome?.replaced, 0)
+  // Prune already-accepted fragments whose utility score has decayed
+  // below the floor so the same refresh that surfaces fresh hotspots
+  // also retires stale ones — closes the eviction half of the
+  // utility-scoring loop in the issue spec.
+  const evict_outcome = prompt_librarian_evict_below_floor(harness)
+  const evicted = to_int_or(evict_outcome?.evicted_count, 0)
+  let tokens_saved: int = 0
+  let monthly: float = 0.0
+  for proposal in proposals {
+    tokens_saved = tokens_saved + to_int_or(proposal?.tokens_saved, 0)
+    monthly = monthly + to_float_or(proposal?.monthly_savings_usd, 0.0)
+  }
+  pipeline_result(
+    harness,
+    "conversations=${len(conversations)} proposals=${replaced} evicted=${evicted} tokens_saved=${tokens_saved} monthly_savings_usd=${monthly}",
+  )
+}

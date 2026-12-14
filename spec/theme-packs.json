@@ -1,0 +1,155 @@
+{
+  "schemaVersion": 1,
+  "packs": [
+    {
+      "id": "cornflowerGarden",
+      "name": "Cornflower Garden",
+      "isDefault": true,
+      "schemes": {
+        "dark": {
+          "roles": {
+            "background": "#0B1020",
+            "surface": "#111827",
+            "surfaceMuted": "#1F2937",
+            "selectedBackground": "#203A68",
+            "selectedText": "#F8FAFC",
+            "text": "#F3F4F6",
+            "muted": "#CBD5E1",
+            "subtle": "#AAB8CA",
+            "placeholder": "#94A3B8",
+            "border": "#64748B",
+            "accent": "#6495ED",
+            "onEmphasis": "#0B1020",
+            "info": "#4FC3C8",
+            "warning": "#FACC15",
+            "success": "#78BFA3",
+            "danger": "#FF7A70",
+            "code": "#79D4D8",
+            "codeBackground": "#111827",
+            "reasoning": "#A99BF0",
+            "overlayBorder": "#6495ED",
+            "overlayText": "#F3F4F6",
+            "scrim": "#020617",
+            "shadow": "#020617"
+          },
+          "modeAccents": {
+            "agent": "#6495ED",
+            "plan": "#4FC3C8",
+            "ask": "#78BFA3",
+            "architect": "#F4B860",
+            "research": "#E79FC4"
+          }
+        },
+        "light": {
+          "roles": {
+            "background": "#F8FAFC",
+            "surface": "#FFFFFF",
+            "surfaceMuted": "#EAF0F7",
+            "selectedBackground": "#D9E6FA",
+            "selectedText": "#10213D",
+            "text": "#111827",
+            "muted": "#374151",
+            "subtle": "#475569",
+            "placeholder": "#64748B",
+            "border": "#7D8DA4",
+            "accent": "#315FBD",
+            "onEmphasis": "#FFFFFF",
+            "info": "#287F82",
+            "warning": "#8A4B08",
+            "success": "#287556",
+            "danger": "#B42318",
+            "code": "#286D73",
+            "codeBackground": "#EAF0F7",
+            "reasoning": "#5B45B8",
+            "overlayBorder": "#315FBD",
+            "overlayText": "#111827",
+            "scrim": "#0F172A",
+            "shadow": "#0F172A"
+          },
+          "modeAccents": {
+            "agent": "#315FBD",
+            "plan": "#287F82",
+            "ask": "#287556",
+            "architect": "#95520A",
+            "research": "#A3245F"
+          }
+        }
+      }
+    },
+    {
+      "id": "heritageViolet",
+      "name": "Heritage Violet",
+      "isDefault": false,
+      "schemes": {
+        "dark": {
+          "roles": {
+            "background": "#111018",
+            "surface": "#191624",
+            "surfaceMuted": "#272238",
+            "selectedBackground": "#3B2E59",
+            "selectedText": "#FAF7FF",
+            "text": "#F4EFFB",
+            "muted": "#D3C9E2",
+            "subtle": "#B8AACD",
+            "placeholder": "#9E91B1",
+            "border": "#746486",
+            "accent": "#B794F6",
+            "onEmphasis": "#111018",
+            "info": "#73BDF2",
+            "warning": "#F2C66D",
+            "success": "#7BCB9F",
+            "danger": "#FF837A",
+            "code": "#9DD5F5",
+            "codeBackground": "#191624",
+            "reasoning": "#E7A0DC",
+            "overlayBorder": "#B794F6",
+            "overlayText": "#F4EFFB",
+            "scrim": "#08040F",
+            "shadow": "#08040F"
+          },
+          "modeAccents": {
+            "agent": "#B794F6",
+            "plan": "#73BDF2",
+            "ask": "#7BCB9F",
+            "architect": "#F2B766",
+            "research": "#8FD6C4"
+          }
+        },
+        "light": {
+          "roles": {
+            "background": "#FBF9FD",
+            "surface": "#FFFFFF",
+            "surfaceMuted": "#F0EBF5",
+            "selectedBackground": "#E8DDF5",
+            "selectedText": "#251638",
+            "text": "#201A29",
+            "muted": "#4B4058",
+            "subtle": "#5F526E",
+            "placeholder": "#71637F",
+            "border": "#9486A2",
+            "accent": "#6D28D9",
+            "onEmphasis": "#FFFFFF",
+            "info": "#176B9A",
+            "warning": "#8A4B08",
+            "success": "#287556",
+            "danger": "#B42318",
+            "code": "#176B9A",
+            "codeBackground": "#F0EBF5",
+            "reasoning": "#A32C8C",
+            "overlayBorder": "#6D28D9",
+            "overlayText": "#201A29",
+            "scrim": "#201A29",
+            "shadow": "#201A29"
+          },
+          "modeAccents": {
+            "agent": "#6D28D9",
+            "plan": "#176B9A",
+            "ask": "#287556",
+            "architect": "#95520A",
+            "research": "#0F6B5C"
+          }
+        }
+      }
+    }
+  ]
+}

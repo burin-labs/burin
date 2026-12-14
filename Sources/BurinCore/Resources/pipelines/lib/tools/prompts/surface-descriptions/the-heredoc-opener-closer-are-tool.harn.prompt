@@ -1,0 +1,1 @@
+ {{ text_multiline_heredoc_guard }} The heredoc opener/closer are tool-call delimiters only: do not include `<<EOF`, another `<<...` opener, or the closing sentinel inside the file text.

@@ -1,0 +1,85 @@
+/** One failing test read from runner output. */
+pub type FrameworkFailure = {name: string, classname: string, message: string}
+
+/** Lines after a failure line searched for its message. */
+const FAILURE_MESSAGE_LOOKAHEAD = 40
+
+fn render_capture_template(template: string, groups: list) -> string {
+  if !template {
+    return groups[0] ?? ""
+  }
+  let rendered = template
+  let idx: int = 0
+  for group in groups ?? [] {
+    rendered = rendered.replace("{${idx}}", group ?? "")
+    idx = idx + 1
+  }
+  return rendered.trim()
+}
+
+/** The failure a pattern entry reads from one output line, or nil when it does not match. */
+pub fn failure_entry_from_line(line: string, pattern_entry: dict) -> FrameworkFailure? {
+  const caps = regex_captures(pattern_entry?.pattern ?? "", line)
+  guard len(caps) > 0 else {
+    return nil
+  }
+  const groups = caps[0]?.groups ?? []
+  const name = render_capture_template(pattern_entry?.template ?? "", groups)
+  const message = if pattern_entry?.message_template ?? "" {
+    render_capture_template(pattern_entry?.message_template ?? "", groups)
+  } else if pattern_entry?.message ?? "" {
+    pattern_entry?.message ?? ""
+  } else {
+    line.trim()
+  }
+  return {
+    name: if name {
+      name
+    } else {
+      line.trim()
+    },
+    classname: "",
+    message: message,
+  }
+}
+
+/**
+ * The message a runner prints on a later line than the failure's name, such as
+ * unittest's `AssertionError: ...` under its `FAIL: ...` header. A pattern entry
+ * opts in with `messagePattern`; the search stops at the next failure header.
+ * Returns "" when there is none.
+ */
+fn following_failure_message(lines: list, index: int, pattern_entry: dict) -> string {
+  const message_pattern = to_string(pattern_entry?.messagePattern ?? "")
+  guard message_pattern else {
+    return ""
+  }
+  const end = min(len(lines), index + 1 + FAILURE_MESSAGE_LOOKAHEAD)
+  for line in lines[index + 1:end] {
+    const text = to_string(line ?? "")
+    if regex_match(to_string(pattern_entry?.pattern ?? ""), text) != nil {
+      return ""
+    }
+    const caps = regex_captures(message_pattern, text)
+    if len(caps) > 0 {
+      return to_string(caps[0]?.groups?.[0] ?? "").trim()
+    }
+  }
+  return ""
+}
+
+/**
+ * The failure `pattern_entry` reads at `lines[index]`, with its later-line message when it has one.
+ */
+pub fn failure_entry_at(lines: list, index: int, pattern_entry: dict) -> FrameworkFailure? {
+  const matched = failure_entry_from_line(to_string(lines[index] ?? ""), pattern_entry)
+  guard matched else {
+    return nil
+  }
+  const later = following_failure_message(lines, index, pattern_entry)
+  return if later == "" {
+    matched
+  } else {
+    {name: matched.name, classname: matched.classname, message: later}
+  }
+}

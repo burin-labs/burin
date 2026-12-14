@@ -1,0 +1,36 @@
+// bc#9681: the per-review shadow budget line, `REVIEW_BUDGET_SHADOW`, which
+// records what a turn ceiling would have cut before any review is cut by it.
+import {
+  REVIEW_SHADOW_KEY,
+  review_loop_policy,
+  review_shadow_line,
+} from "../../pipelines/lib/runtime/review-policy"
+
+pipeline test_the_shadow_line_says_what_a_ceiling_of_30_would_cut(harness: Harness) {
+  const long = review_shadow_line(
+    {turns: 38, first_emit_turn: 31, last_run_turn: 22},
+    "emit_review",
+  )
+  assert(long.contains("turns=38"), long)
+  assert(long.contains("would_cut=true"), long)
+  assert(long.contains("turns_after_first_emit=7"), long)
+  assert(long.contains("turns_after_last_run=16"), long)
+  const short = review_shadow_line({turns: 12, first_emit_turn: 0, last_run_turn: 0}, "wall")
+  assert(short.contains("would_cut=false"), short)
+  assert(short.contains("turns_after_first_emit=-1"), "no emit reads as -1, never as 0: ${short}")
+}
+
+/**
+ * The record is one review's. The session store outlives a process on a host,
+ * and the bc#9711 calibration read counts that had piled up across 120
+ * reviews: a note-off review reported `reread_notes=26`. Building the policy
+ * for a new review starts its record empty.
+ */
+pipeline test_each_review_starts_its_own_shadow_record(harness: Harness) {
+  harness.runtime.store_set(REVIEW_SHADOW_KEY, {turns: 57, first_emit_turn: 3, last_run_turn: 40})
+  const _ = review_loop_policy(harness)
+  assert(
+    harness.runtime.store_get(REVIEW_SHADOW_KEY) == nil,
+    "a new review inherited the previous review's shadow record",
+  )
+}

@@ -1,0 +1,500 @@
+import { active_session_verify_command } from "../agent/session_goal"
+import { host_ast_diagnose_undefined } from "../host/ast"
+import { catalog_has_authoritative_check } from "../lang/catalog-authoritative-check"
+import { checker_infrastructure_advisory } from "../lang/catalog-checker-infrastructure"
+import "../types/edit-dispatch"
+import { path_extension } from "./path-utils"
+import { bounded_diagnostic_message, prepend_edit_outcome_header } from "./result-format"
+import { static_check_fallback, tree_sitter_parse_diagnostics } from "./static-check-fallback"
+
+/**
+ * Append a diagnostics summary to a tool result. Prefer the catalog compiler,
+ * then in-process tree-sitter syntax errors, a subprocess linter, and the
+ * offline tree-sitter undefined-name check. Each tier only fires when the
+ * previous reports `available: false`, so happy-path edits never pay the
+ * subprocess or extra-parse cost. The syntax-error tier runs before the
+ * subprocess linter because a file that doesn't parse makes the semantic
+ * checkers either fail outright or report misleading noise; it also covers
+ * hosted / zero-tool environments where neither an LSP nor a language
+ * toolchain is on PATH.
+ */
+/**
+ * Pure classification of a diagnostic tier's `provenance` into a coverage
+ * class — derived from the SAME `provenance` string already threaded through
+ * `append_diagnostics_to_result`, NOT a second independent enum (round-2
+ * item D). Three classes:
+ *   - `"semantic"`     — a real type/semantic checker ran (LSP, or a
+ *                        static-check tool: ruff / shellcheck / go vet /
+ *                        clang / clang++ / rustc / swiftc -typecheck).
+ *   - `"syntactic_only"` — only a parse-level check ran (tree-sitter, or the
+ *                        legacy `swiftc -parse`); a clean result does NOT
+ *                        prove type-correctness.
+ *   - `"unavailable"`  — no tier ran at all (nil / empty provenance).
+ *
+ * The syntactic set is small and stable; everything else that names a tier
+ * (lsp / a static-check tool) is semantic. An empty/nil provenance — the
+ * all-tiers-unavailable bottom path — is `unavailable`.
+ */
+pub fn diagnostics_coverage(provenance: string) -> string {
+  const p = (provenance ?? "").trim()
+  guard p != "" else {
+    return "unavailable"
+  }
+  if p.starts_with("tree-sitter") || p == "swiftc -parse" || p == "zsh -n" {
+    return "syntactic_only"
+  }
+  return "semantic"
+}
+
+/**
+ * Verification has one authority per run. Prefer the raw `verify({})` surface
+ * when that authority exists; retyping its command through `run(...)` bypasses
+ * the verifier receipt and can be denied by command policy. Ordinary sessions
+ * without an active verifier retain the project-test fallback.
+ */
+pub fn unchecked_edit_next_step(harness: Harness) -> string {
+  const active_verifier = active_session_verify_command(pick(harness, ["env", "agent"]))
+  return if active_verifier {
+    "Use raw verify({}) to run the active verifier; do not retype its command into run(...)."
+  } else {
+    "Run the project's build/tests via run(...) to confirm before relying on this edit."
+  }
+}
+
+/** Explain the coverage limit without changing the session's verification route. */
+fn non_semantic_coverage_note(harness: Harness, coverage: string) -> string {
+  const detail = if coverage == "unavailable" {
+    "no semantic, type, or even syntax checker was available on this host"
+  } else {
+    "only syntax-level checking ran on this host (no semantic/type checker available)"
+  }
+  return "\n## Coverage: ${coverage}\nNote: ${detail} — a clean result here does NOT prove type-correctness. ${unchecked_edit_next_step(harness)}"
+}
+
+/**
+ * Per-severity census of the rows a render can actually show, uncapped.
+ * `error_count` on the envelope counts every FINDING a tier produced, so a tier
+ * whose rows are all ADVISORY — the best-effort undefined-name pass — reads as
+ * "N errors" to anything that trusts that field alone. Counting ERROR and
+ * ADVISORY rows separately is what lets the header name the kind honestly and
+ * keeps an advisory from being carded as blocking.
+ */
+fn severity_row_totals(diags: dict?) -> dict {
+  let errors: int = 0
+  let advisories: int = 0
+  for d in diags?.diagnostics ?? [] {
+    const severity = to_string(d?.severity_label ?? "")
+    if severity == "ERROR" {
+      errors = errors + 1
+    } else if severity == "ADVISORY" {
+      advisories = advisories + 1
+    }
+  }
+  return {errors: errors, advisories: advisories}
+}
+
+/**
+ * How many ERRORS an envelope really carries — the one owner of that question
+ * for both the rendered header and the typed post-edit check.
+ *
+ * A producer may declare more findings than it shipped rows for (rows are
+ * capped), so an envelope with no ADVISORY rows keeps trusting `error_count`
+ * exactly as before. Once ADVISORY rows are present that field mixes both kinds
+ * and only the row census is honest.
+ */
+fn envelope_error_total(diags: dict?) -> int {
+  const totals = severity_row_totals(diags)
+  if (to_int(totals.advisories) ?? 0) > 0 {
+    return to_int(totals.errors) ?? 0
+  }
+  return to_int(diags?.error_count) ?? 0
+}
+
+fn producer_diagnostics_error_count(diags: dict?, provenance: string) -> int? {
+  if diags?.infrastructure ?? false {
+    return nil
+  }
+  if diags?.available ?? false {
+    return envelope_error_total(diags)
+  }
+  if provenance.trim() != "" {
+    return 0
+  }
+  return nil
+}
+
+fn producer_has_advisory_diagnostics(diags: dict?) -> bool {
+  for diagnostic in diags?.diagnostics ?? [] {
+    if to_string(diagnostic?.severity_label ?? "") == "ADVISORY" {
+      return true
+    }
+  }
+  return false
+}
+
+fn producer_post_edit_check(diags: dict?, provenance: string, coverage: string) -> PostEditCheck {
+  const error_count = producer_diagnostics_error_count(diags, provenance)
+  const status: PostEditCheckStatus = if diags?.infrastructure ?? false {
+    "unchecked"
+  } else if coverage == "unavailable" {
+    "unchecked"
+  } else if (error_count ?? 0) > 0 {
+    "blocking"
+  } else if coverage == "syntactic_only" {
+    "unchecked"
+  } else if producer_has_advisory_diagnostics(
+    diags,
+  ) {
+    "advisory"
+  } else {
+    "ok"
+  }
+  return {
+    schema: "burin.post_edit_check.v1",
+    status: status,
+    blocking_diagnostics: status == "blocking",
+    diff_sanity_advisory: false,
+    needs_next_turn_before_verify: status == "blocking",
+  }
+}
+
+/**
+ * Whether the file's language declares an AUTHORITATIVE FAST single-file checker
+ * — a real compiler front-end pass cheap enough for the per-edit ladder — that
+ * should be PREFERRED over the bundled tree-sitter grammar for the post-edit
+ * advisory (flag `agent.post_edit_authoritative_checker`).
+ *
+ * CATALOG-DRIVEN (#3010 was zig-only; this generalizes it). The answer is read
+ * from the language catalog's `authoritativeCheck` capability via
+ * `catalog_has_authoritative_check`, NOT a hardcoded `ext == "zig"` branch: any
+ * lagging-grammar language earns this escape by declaring an `authoritativeCheck`
+ * entry, with no pipeline edit. zig ships one (`zig ast-check`, a real single-file
+ * AstGen pass) because its bundled grammar (1.1.2) mis-lexes valid `\\` multiline
+ * strings into a phantom `unexpected '...'` storm; a language with no cheap
+ * single-file authoritative checker simply omits the catalog field and stays on
+ * the existing tree-sitter-first ladder.
+ */
+fn language_has_authoritative_fast_checker(harness: Harness, ext: string) -> bool {
+  return catalog_has_authoritative_check(harness, ext)
+}
+
+/**
+ * The AUTHORITATIVE-CHECKER branch of the post-edit diagnostics ladder (flag
+ * `agent.post_edit_authoritative_checker`), extracted so
+ * `append_diagnostics_to_result` stays under the cyclomatic-complexity bar.
+ *
+ * For a lagging-grammar language with a cheap authoritative single-file checker
+ * (zig -> `zig ast-check`), run THAT first: when it is available its located, real
+ * diagnostics win and the tree-sitter phantom location storm is never consulted.
+ * Returns nil when the rung does not apply (flag OFF, no authoritative checker for
+ * the language, or the checker is unavailable / sandboxed) so the caller falls
+ * through to the existing ladder, byte-identical to today.
+ *
+ * The checker result describes the authored bytes without changing them.
+ */
+fn authoritative_diagnostics_result(
+  harness: Harness,
+  result: string,
+  path: string,
+) -> PostEditDiagnosticsResult? {
+  guard language_has_authoritative_fast_checker(harness, path_extension(path)) else {
+    return nil
+  }
+  // The FULL static ladder, not `authoritative_check_fallback`: this envelope is
+  // what gets RENDERED to the agent, and it short-circuits the ladder below on a
+  // non-nil return. The authoritative checker runs only the catalog's parse
+  // command, so narrowing it here silently drops every broader rung (a forbidden
+  // Scala import, dependency-resolution findings) for exactly the languages that
+  // have an authoritative checker — the file parses clean, so the edit renders
+  // clean and the advisory never reaches the agent.
+  const authoritative = try {
+    static_check_fallback(harness, path, "")
+  } catch {
+    nil
+  }
+  guard authoritative && (authoritative?.available ?? false) else {
+    return nil
+  }
+  const provenance = to_string(authoritative?.provenance ?? "static-check")
+  const coverage = diagnostics_coverage(provenance)
+  return PostEditDiagnosticsResult {
+    result: render_diagnostics_result(harness, result, path, authoritative, provenance, coverage),
+    post_edit_check: producer_post_edit_check(authoritative, provenance, coverage),
+    diagnostics_error_count: producer_diagnostics_error_count(authoritative, provenance),
+  }
+}
+
+fn dialect_syntax_precheck(harness: Harness, path: string) {
+  if path_extension(path).lower() != "zsh" {
+    return nil
+  }
+  const fallback = try {
+    static_check_fallback(harness, path, "zsh")
+  } catch {
+    nil
+  }
+  if fallback && (fallback?.available ?? false) {
+    return fallback
+  }
+  return nil
+}
+
+pub fn append_diagnostics_to_result_state(
+  harness: Harness,
+  result: string,
+  path: string,
+) -> PostEditDiagnosticsResult {
+  let diags = nil
+  const authoritative = authoritative_diagnostics_result(harness, result, path)
+  if authoritative != nil {
+    return authoritative
+  }
+  // `provenance` is the canonical record of WHICH tier produced the signal.
+  // It must be empty until a tier actually runs, so the all-unavailable bottom
+  // path stays honest (coverage -> "unavailable") instead of lying "lsp".
+  let provenance: string = ""
+  const dialect_precheck = dialect_syntax_precheck(harness, path)
+  if dialect_precheck != nil {
+    diags = dialect_precheck
+    provenance = dialect_precheck?.provenance ?? "static-check"
+  } else {
+    // Syntax errors are the most fundamental signal and need no LSP or
+    // subprocess, so check them first: a file that doesn't parse makes the
+    // semantic checkers below either fail outright or report misleading
+    // noise. This is what lets the model fix a botched edit immediately
+    // instead of discovering it via a slow verification build.
+    const parse_diags = try {
+      tree_sitter_parse_diagnostics(harness, path)
+    } catch {
+      nil
+    }
+    if parse_diags && parse_diags?.available && (parse_diags?.error_count ?? 0) > 0 {
+      diags = parse_diags
+      provenance = parse_diags?.provenance ?? "tree-sitter-parse"
+    } else {
+      const fallback = try {
+        static_check_fallback(harness, path, "")
+      } catch {
+        nil
+      }
+      if fallback && fallback?.available {
+        diags = fallback
+        provenance = fallback?.provenance ?? "static-check"
+      } else if fallback && (fallback?.infrastructure ?? false) {
+        // The checker RAN but the environment blocked it (sandbox cache /
+        // permission denial). Retain the typed infrastructure envelope — even
+        // though it is `available: false` — so the render surfaces an honest
+        // environment-limitation advisory instead of falling through to a
+        // false clean.
+        diags = fallback
+        provenance = fallback?.provenance ?? "static-check"
+      } else if parse_diags && parse_diags?.available
+        && len(parse_diags?.diagnostics ?? []) > 0 {
+        diags = parse_diags
+        provenance = parse_diags.provenance
+      } else {
+        const ts_fallback = host_ast_diagnose_undefined(harness, path)
+        if ts_fallback.available {
+          diags = ts_fallback
+          provenance = ts_fallback.provenance
+        } else if parse_diags && parse_diags?.available {
+          // The file parses cleanly but NO semantic tier could run (no LSP,
+          // no static-check tool, no undefined-name pass). Record that the
+          // only signal was syntax-level so the clean path below stays honest.
+          provenance = parse_diags?.provenance ?? "tree-sitter-parse"
+        }
+      }
+    }
+  }
+  const coverage = diagnostics_coverage(provenance)
+  return PostEditDiagnosticsResult {
+    result: render_diagnostics_result(harness, result, path, diags, provenance, coverage),
+    post_edit_check: producer_post_edit_check(diags, provenance, coverage),
+    diagnostics_error_count: producer_diagnostics_error_count(diags, provenance),
+  }
+}
+
+pub fn append_diagnostics_to_result(harness: Harness, result: string, path: string) -> string {
+  return append_diagnostics_to_result_state(harness, result, path).result
+}
+
+/**
+ * Partition the surfaced rows by severity, capped at the 8 rows a single edit
+ * receipt may carry. ADVISORY rows come from the tree-sitter parse rung's
+ * stale-grammar down-tone (#2943) and from the best-effort undefined-name pass;
+ * neither may be framed as "fix before verify" — the compiler/verify is the
+ * authority. ERROR rows (localized tree-sitter errors, or LSP/compiler
+ * diagnostics) keep the blocking-toned, fix-first framing.
+ */
+fn diagnostic_row_lines(diags: dict?) -> dict {
+  let error_lines: list = []
+  let advisory_lines: list = []
+  let shown: int = 0
+  for d in diags?.diagnostics ?? [] {
+    if shown >= 8 {
+      break
+    }
+    const severity = to_string(d?.severity_label ?? "")
+    if severity == "ERROR" {
+      error_lines = error_lines
+        + ["  L${d?.line ?? 0} ERROR: ${bounded_diagnostic_message(to_string(d?.message ?? ""))}"]
+      shown = shown + 1
+    } else if severity == "ADVISORY" {
+      advisory_lines = advisory_lines
+        + [
+          "  L${d?.line ?? 0} ADVISORY: ${bounded_diagnostic_message(to_string(d?.message ?? ""))}",
+        ]
+      shown = shown + 1
+    }
+  }
+  return {errors: error_lines, advisories: advisory_lines}
+}
+
+/**
+ * Name the truncation the row cap performs. Counts are uncapped and rows are
+ * not, so a bare count renders as "23 errors" above 8 rows and the model reads
+ * the 8 it can see as the whole story.
+ */
+fn truncation_note(shown: int, total: int) -> string {
+  if shown >= total {
+    return ""
+  }
+  return "; showing ${shown} of ${total}"
+}
+
+/**
+ * Header for a render that carries at least one ERROR row. `${error_total}
+ * errors, via ${provenance}` stays contiguous: it is the marker
+ * `data/tool-result-classification.json` keys the blocking/diagnostic classes
+ * on, so any extra count belongs after the provenance, never inside that span.
+ */
+fn diagnostics_block_header(
+  error_total: int,
+  advisory_total: int,
+  provenance: string,
+  shown: int,
+  total: int,
+) -> string {
+  const advisories = if advisory_total > 0 {
+    "; ${advisory_total} advisories"
+  } else {
+    ""
+  }
+  return "\n## Diagnostics (${error_total} errors, via ${provenance}${advisories}${truncation_note(shown, total)})"
+}
+
+/** Header for an advisory-only render, which has no errors to count. */
+fn advisory_block_header(advisory_total: int, provenance: string, shown: int) -> string {
+  return "\n## Advisory notes (${advisory_total} advisories, not errors; via ${provenance}${truncation_note(shown, advisory_total)})"
+}
+
+fn advisory_only_lines(header: string, advisory_lines: list) -> list {
+  return [header] + advisory_lines
+    + [
+      "-> advisory findings (the compiler/verify is authoritative) — a best-effort grammar and scope pass that cannot see your toolchain version, import graph, or framework-injected names, so these are likely NOT real errors. Confirm against the build before acting; if the build is clean, ignore this.",
+    ]
+}
+
+/**
+ * Render the resolved post-edit diagnostics envelope into the edit-result suffix.
+ * The full-file-rewrite hint is gated on syntactic-only coverage: a semantic
+ * checker reports real localized errors, so the model should fix those lines in
+ * place instead of rewriting the file.
+ */
+fn render_diagnostics_result(
+  harness: Harness,
+  result: string,
+  path: string,
+  diags: dict?,
+  provenance: string,
+  coverage: string,
+) -> string {
+  // The checker ran but the environment blocked it: surface an honest
+  // environment-limitation advisory naming the knob, never a "still failing"
+  // error (the infrastructure envelope carries no ERROR diagnostics, so
+  // `edit_outcome_header` adds no applied_still_failing header) and never a
+  // false clean. This is the ONE consumer that renders the infra verdict; every
+  // other consumer leans on the envelope's `available:false`/empty diagnostics.
+  if diags?.infrastructure ?? false {
+    return prepend_edit_outcome_header(
+      "${result}${checker_infrastructure_advisory(provenance)}",
+      path,
+      diags,
+      coverage,
+    )
+  }
+  const totals = severity_row_totals(diags)
+  const error_total = envelope_error_total(diags)
+  const advisory_total = to_int(totals.advisories) ?? 0
+  if !diags || error_total + advisory_total == 0 {
+    // Clean non-semantic results are false-cleans unless the coverage caveat is
+    // model-visible.
+    if coverage == "semantic" {
+      return prepend_edit_outcome_header(result, path, diags, coverage)
+    }
+    return prepend_edit_outcome_header(
+      "${result}${non_semantic_coverage_note(harness, coverage)}",
+      path,
+      diags,
+      coverage,
+    )
+  }
+  const rows = diagnostic_row_lines(diags)
+  const error_lines = to_list(rows?.errors) ?? []
+  const advisory_lines = to_list(rows?.advisories) ?? []
+  const shown = len(error_lines) + len(advisory_lines)
+  // Advisory-only rows must name the compiler/build as arbiter, never "fix
+  // before verify".
+  if len(error_lines) == 0 && len(advisory_lines) > 0 {
+    const block = advisory_only_lines(
+      advisory_block_header(advisory_total, provenance, shown),
+      advisory_lines,
+    )
+    return prepend_edit_outcome_header("${result}${join(block, "\n")}", path, diags, coverage)
+  }
+  let lines: list = [
+    diagnostics_block_header(
+      error_total,
+      advisory_total,
+      provenance,
+      shown,
+      error_total + advisory_total,
+    ),
+  ]
+  lines = lines + error_lines + advisory_lines
+  if coverage == "semantic" {
+    lines = lines + ["-> Fix these errors before running verification."]
+  } else {
+    lines = lines
+      + [
+        harness.fs.render_prompt(
+          "prompts/post-edit-diagnostics/syntax-level-checker-reported-findings-treat.harn.prompt",
+          {},
+        ),
+      ]
+  }
+  if len(advisory_lines) > 0 {
+    lines = lines
+      + [
+        "-> ADVISORY rows are best-effort findings, not errors; the build/tests are the authority on those.",
+      ]
+  }
+  if coverage != "semantic" {
+    // Only syntactic-only errors may be stale-grammar storms broad enough to
+    // justify a full-file rewrite hint.
+    lines = lines
+      + [
+        harness.fs.render_prompt(
+          "prompts/post-edit-diagnostics/if-this-is-a-newly-created.harn.prompt",
+          {},
+        ),
+      ]
+    // Even when a syntactic tier FOUND errors, a clean-of-remaining-errors does
+    // not prove type-correctness; tell the model the checker tier was limited.
+    lines = lines
+      + [
+        "-> (coverage: ${coverage}) syntax-level only; run(...) the build/tests to catch type errors.",
+      ]
+  }
+  return prepend_edit_outcome_header("${result}${join(lines, "\n")}", path, diags, coverage)
+}

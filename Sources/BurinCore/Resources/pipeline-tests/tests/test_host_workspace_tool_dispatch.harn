@@ -1,0 +1,188 @@
+import { agent_loop } from "std/agent/loop"
+import { with_scenario, with_temp_dir } from "std/testing"
+import {
+  host_compare_swap_file,
+  host_mutation_receipts_enabled,
+  host_project_root,
+  host_project_root_reset_cache,
+  host_write_file,
+  host_write_receipt_text,
+} from "../../pipelines/lib/host/workspace"
+
+pipeline test_workspace_root_validates_the_host_response(harness: Harness) {
+  for response in ["/workspace/project", {path: "/workspace/project"}] {
+    host_project_root_reset_cache()
+    with_scenario(
+      harness,
+      {
+        capabilities: [
+          {
+            capability: "workspace",
+            method: "project_root",
+            unregistered_ok: true,
+            result: response,
+          },
+        ],
+      },
+      { _ ->
+        const outcome = try {
+          host_project_root(harness)
+        }
+        const calls = harness.testing.calls().filter(
+          { call -> call?.capability == "workspace" && call?.operation == "project_root" },
+        )
+          .to_list()
+        assert_eq(len(calls), 1, "the response must come from the host")
+        if type_of(response) == "string" {
+          assert_eq(unwrap(outcome), "/workspace/project")
+        } else {
+          assert(!is_ok(outcome), "a malformed host response must not become a path")
+          assert(to_string(unwrap_err(outcome)).contains("non-string path"))
+        }
+      },
+    )
+  }
+  host_project_root_reset_cache()
+}
+
+pipeline test_workspace_writes_keep_the_host_boundary_inside_tool_handlers(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "fixture.txt")
+      harness.fs.write_text(path, "original")
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {
+              capability: "workspace",
+              method: "write_text",
+              unregistered_ok: true,
+              result: {success: true, message: "host write honored"},
+            },
+            {
+              capability: "workspace",
+              method: "compare_swap_text",
+              unregistered_ok: true,
+              result: {success: true, result: "applied", message: "host compare-swap honored"},
+            },
+          ],
+          llm: [
+            {
+              tool_calls: [
+                {id: "write", name: "write_fixture", arguments: {}},
+                {id: "patch", name: "patch_fixture", arguments: {}},
+              ],
+            },
+            {text: "Done."},
+          ],
+        },
+        { _ ->
+          let tools = tool_registry()
+          tools = tool_define(
+            tools,
+            "write_fixture",
+            "Write the fixture",
+            {
+              parameters: {},
+              returns: {type: "object"},
+              handler: { _ -> host_write_file(harness, path, "written", true, false) },
+            },
+          )
+          tools = tool_define(
+            tools,
+            "patch_fixture",
+            "Patch the fixture",
+            {
+              parameters: {},
+              returns: {type: "object"},
+              handler: { _ ->
+                host_compare_swap_file(
+                  harness,
+                  path,
+                  "patched",
+                  "sha256:${sha256("original")}",
+                  false,
+                )
+              },
+            },
+          )
+          const run = agent_loop(
+            harness,
+            "Update the fixture",
+            "Use the provided tools",
+            {
+              provider: "mock",
+              tools: tools,
+              tool_format: "native",
+              max_iterations: 2,
+              turn_policy: {require_action_or_yield: false},
+            },
+          )
+          const calls = harness.testing.calls().filter(
+            { call ->
+              call?.capability == "workspace"
+                && ["write_text", "compare_swap_text"].contains(call?.operation)
+            },
+          )
+            .to_list()
+          assert_eq(len(calls), 2, "both writes must reach the host from their tool handlers")
+          assert_eq(calls[0].params.path, path)
+          assert_eq(calls[0].params.content, "written")
+          assert_eq(calls[1].params.path, path)
+          assert_eq(calls[1].params.content, "patched")
+          assert_eq(calls[1].params.expected_hash, "sha256:${sha256("original")}")
+          const transcript = json_stringify(transcript_messages(run.transcript))
+          assert(
+            transcript.contains("host write honored"),
+            "the model must receive the host write result",
+          )
+          assert(
+            transcript.contains("host compare-swap honored"),
+            "the model must receive the host patch result",
+          )
+          assert_eq(
+            harness.fs.read_text(path),
+            "original",
+            "host-handled writes must not fall back to native writes",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * bc#9209. The write receipt states the file's size after the write, so a
+ * 12-line insert into a 2,818-line file does not read as 2,830 lines written.
+ */
+pipeline test_write_receipt_states_the_file_size_after_the_write() {
+  assert_eq(host_write_receipt_text("src/a.ts", 2830), "Wrote src/a.ts (file is now 2830 lines)")
+  assert_eq(host_write_receipt_text("src/b.ts", 1), "Wrote src/b.ts (file is now 1 line)")
+}
+
+fn receipts_enabled_for(harness: Harness, pipeline_input: dict) -> bool {
+  return with_scenario(
+    harness,
+    {capabilities: [{capability: "runtime", method: "pipeline_input", result: pipeline_input}]},
+    { _ -> host_mutation_receipts_enabled(harness.env) },
+  )
+}
+
+/**
+ * bc#9209. Under ACP the pipeline's stdout is assistant text, so a host that
+ * renders edits as tool rows switches the receipts off; every other host keeps
+ * them, because headless and eval parsers read that channel.
+ */
+pipeline test_mutation_receipts_follow_the_hosts_stdout_marker_switch(harness: Harness) {
+  assert(receipts_enabled_for(harness, {}), "receipts stay on by default")
+  assert(
+    receipts_enabled_for(harness, {emit_write_stdout_markers: true}),
+    "an explicit opt-in keeps receipts on",
+  )
+  assert(
+    !receipts_enabled_for(harness, {emit_write_stdout_markers: false}),
+    "an interactive host that switched receipts off must get none",
+  )
+}

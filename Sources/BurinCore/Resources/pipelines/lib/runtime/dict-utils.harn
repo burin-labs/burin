@@ -1,0 +1,22 @@
+/**
+ * Shared dict helpers for the runtime layer.
+ *
+ * Lifted from four verbatim copies (compaction-policy, model-selection,
+ * structural-compaction, workflow/tool-outcome-sink) so the nil-guard cannot drift
+ * between them — the outcome-sink copy had silently dropped the `?? {}` guard,
+ * which would hard-error on a nil receiver.
+ */
+/**
+ * Return a copy of `value` with `target_key` removed. Nil receivers are
+ * treated as empty so callers never have to pre-guard.
+ */
+pub fn dict_without_key(value: dict?, target_key: string) -> dict {
+  const source = value ?? {}
+  let filtered = {}
+  for key in keys(source) {
+    if key != target_key {
+      filtered[key] = source[key]
+    }
+  }
+  return filtered
+}

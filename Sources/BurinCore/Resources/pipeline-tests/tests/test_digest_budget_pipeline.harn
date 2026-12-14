@@ -1,0 +1,102 @@
+// tests/test_digest_budget_pipeline.harn
+//
+// B7 (#2288, epic #2285) — the digest-injection budget cutover. Proves the
+// SELECTION semantics the infra/digest-budget.harn pipeline applies, exercising
+// the SAME two code paths it runs against the pinned binary:
+//   1. the Harn-side flag resolver `digest_injection_variant` (default `budget`,
+//      with the store-backed test override), and
+//   2. `std/context::context_artifact_budget` (rank + dedupe + drop-stale +
+//      token-cap).
+//
+// THE NON-REGRESSION GUARD (gate A): for any set whose fresh digests already fit
+// the budget — every eval fixture, every small repo — the budget variant keeps
+// the SAME id set as the legacy `all` push-all. Only a set that exceeds the cap
+// or carries stale/dupe artifacts is trimmed.
+import { context_artifact, context_artifact_budget } from "std/context"
+import { digest_injection_variant } from "../../pipelines/lib/host/feature-flags"
+
+const OVERRIDE_KEY: string = "burin.digest_injection.test_variant_override"
+
+fn fresh(id: string, dir: string, tokens: int) -> dict {
+  return context_artifact(
+    {
+      kind: "context_digest",
+      id: id,
+      title: id,
+      path: dir,
+      body: "body of ${id}",
+      freshness: "fresh",
+      token_estimate: tokens,
+      provenance: {authority: "host_generated"},
+    },
+  )
+}
+
+fn ids_of(artifacts: list) -> list {
+  let out = []
+  for art in artifacts ?? [] {
+    out = out + [to_string(art?.id ?? "")]
+  }
+  return out.sorted()
+}
+
+/** Default (no overlay, no store) resolves to the non-regressing `budget` cutover. */
+pipeline test_digest_injection_default_is_budget(harness: Harness) {
+  harness.runtime.store_set(OVERRIDE_KEY, nil)
+  assert(digest_injection_variant(harness) == "budget", "default must be budget")
+}
+
+/** The store override drives the resolver to `all` and `off`; unknown normalizes to `budget`. */
+pipeline test_digest_injection_variant_resolution(harness: Harness) {
+  harness.runtime.store_set(OVERRIDE_KEY, "all")
+  assert(digest_injection_variant(harness) == "all", "override all failed")
+  harness.runtime.store_set(OVERRIDE_KEY, "off")
+  assert(digest_injection_variant(harness) == "off", "override off failed")
+  harness.runtime.store_set(OVERRIDE_KEY, "garbage")
+  assert(digest_injection_variant(harness) == "budget", "unknown must normalize to budget")
+  harness.runtime.store_set(OVERRIDE_KEY, nil)
+}
+
+/**
+ * NON-REGRESSION (gate A): two fresh digests that fit a generous budget are kept
+ * UNCHANGED by the budget variant — the same id set the legacy `all` push-all
+ * would inject. The eval-fixture case (0-few small digests) is exactly this.
+ */
+pipeline test_budget_keeps_fitting_set_unchanged() {
+  const artifacts = [fresh("source-src", "src", 40), fresh("tests-tests", "tests", 30)]
+  const kept = context_artifact_budget(artifacts, {max_tokens: 6000, drop_stale: true})
+  assert(
+    ids_of(kept?.artifacts ?? []) == ["source-src", "tests-tests"],
+    "a set that fits the budget must be kept unchanged, got ${ids_of(kept?.artifacts ?? [])}",
+  )
+}
+
+/** A token cap trims an over-budget set (only large enriched repos hit this). */
+pipeline test_budget_caps_oversized_set() {
+  const artifacts = [fresh("a", "a", 40), fresh("b", "b", 40), fresh("big", "big", 90)]
+  const kept = context_artifact_budget(artifacts, {max_tokens: 100, drop_stale: true})
+  assert(len(kept?.artifacts ?? []) < 3, "an over-budget set must be trimmed")
+  assert(to_int(kept?.total_tokens ?? 0) <= 100, "kept tokens must respect the cap")
+}
+
+/** Stale digests are hard-dropped, and identical-identity digests are deduped. */
+pipeline test_budget_drops_stale_and_dedupes() {
+  const f = fresh("dup", "dup", 30)
+  const stale = context_artifact(
+    {
+      kind: "context_digest",
+      id: "stale",
+      title: "stale",
+      path: "old",
+      body: "old",
+      freshness: "stale",
+      token_estimate: 10,
+      provenance: {authority: "host_generated"},
+    },
+  )
+  const kept = context_artifact_budget([f, f, stale], {max_tokens: 6000, drop_stale: true})
+  assert(
+    ids_of(kept?.artifacts ?? []) == ["dup"],
+    "stale dropped + dupes merged, got ${ids_of(kept?.artifacts ?? [])}",
+  )
+}

@@ -1,0 +1,187 @@
+import { regex_first_capture } from "std/text"
+
+pub const CATALOG = "spec/keybinding-catalog.json"
+
+pub const MENU_SOURCE = "Sources/BurinApp/burinApp.swift"
+
+pub const EDITOR_SOURCE = "Sources/BurinApp/Services/Navigation/KeybindingsManager.swift"
+
+pub const TUI_SOURCE = "crates/burin-tui/input/src/defaults.rs"
+
+pub type CommandLabel = {
+  id: string,
+  label: string,
+  menuLabel?: string,
+  section: string,
+  menu?: string,
+  action?: string,
+  tui?: string,
+}
+
+pub type KeyCatalog = {
+  sections: list<{id: string, surface: string, title: string}>,
+  commands: list<CommandLabel>,
+}
+
+pub type MenuItem = {notification: string, chord: string}
+
+pub type EditorBinding = {action: string, chord: string}
+
+pub type Bindings = {
+  menu: list<MenuItem>,
+  editor: dict<string, string>,
+  command_ids: dict<string, string>,
+  tui: dict<string, list<string>>,
+  declared_ids: list<string>,
+  single_hand: list<EditorBinding>,
+}
+
+fn capture(pattern: string, source: string) -> string? {
+  return regex_first_capture(pattern, source)
+}
+
+pub fn format_chord(modifiers: string, key: string) -> string {
+  const unescaped = regex_replace(r"\\(.)", "$1", key)
+  const named = {
+    "+": "Plus",
+    "-": "Minus",
+    " ": "Space",
+    up: "Up",
+    down: "Down",
+    left: "Left",
+    right: "Right",
+    backspace: "Delete",
+    enter: "Return",
+  }
+  const display = named[unescaped]
+    ?? (len(unescaped) == 1 || regex_match(r"^f\d{1,2}$", unescaped) != nil ? unescaped
+      .upper() : unescaped)
+  let parts: list<string> = []
+  for modifier in [
+    {key: "command", title: "Cmd"},
+    {key: "option", title: "Option"},
+    {key: "shift", title: "Shift"},
+    {key: "control", title: "Control"},
+  ] {
+    if modifiers.contains(modifier.key) {
+      parts.push(modifier.title)
+    }
+  }
+  return join(parts + [display], "+")
+}
+
+pub fn format_tui_chord(key: string) -> string {
+  const names = {
+    ctrl: "Ctrl",
+    alt: "Alt",
+    shift: "Shift",
+    cmd: "Cmd",
+    escape: "Esc",
+    backspace: "Backspace",
+    tab: "Tab",
+    enter: "Enter",
+    pageup: "Page Up",
+    pagedown: "Page Down",
+    left: "Left",
+    right: "Right",
+    up: "Up",
+    down: "Down",
+  }
+  return join(
+    regex_captures(r"(\S+)", key).map(
+      { part ->
+        join(
+          (part.groups[0] ?? "").split("+").map(
+            { token -> names[token] ?? (len(token) == 1 ? token.upper() : token) },
+          )
+            .to_list(),
+          "+",
+        )
+      },
+    )
+      .to_list(),
+    " ",
+  )
+}
+
+pub fn menu_items(source: string) -> list<MenuItem> {
+  return regex_captures(
+    r#"menuItem\(notification:\s*\.(\w+)[^)\n]*?shortcut:\s*"((?:[^"\\]|\\.)+)"(?:,\s*modifiers:\s*(\[[^\]]*\]|\.\w+))?"#,
+    source,
+  )
+    .map(
+      { row ->
+        {
+          notification: row.groups[0] ?? "",
+          chord: format_chord(row.groups[2] ?? ".command", row.groups[1] ?? ""),
+        }
+      },
+    )
+    .to_list()
+}
+
+fn editor_bindings(source: string, name: string) -> list<EditorBinding> {
+  const block = (source.split("static let ${name}: [Keybinding] = [")[1] ?? "").split("\n    ]")[0]
+    ?? ""
+  require block != "", "${EDITOR_SOURCE}: could not find ${name} array"
+  let rows: list<EditorBinding> = []
+  for entry in block.split("Keybinding(")[1:] {
+    const key = capture(r#"key: "((?:[^"\\]|\\.)+)""#, entry)
+    const modifiers = capture(r"modifiers: ([\s\S]+?),\s*action:", entry)
+    const action = capture(r"action: \.([A-Za-z0-9]+)", entry)
+    require key != nil && modifiers != nil && action != nil,
+      "${EDITOR_SOURCE}: malformed ${name} binding"
+    rows.push({action: action, chord: format_chord(modifiers, key)})
+  }
+  require len(rows) > 0, "${EDITOR_SOURCE}: empty ${name} array"
+  return rows
+}
+
+pub fn read_bindings(fs: HarnessFs, root: string) -> Bindings {
+  const editor_source = fs.read_text(path_join(root, EDITOR_SOURCE))
+  let ids: dict<string, string> = {}
+  for row in regex_captures(r#"(?m)^ {4}case (\w+) = "(burin\.[^"]+)"$"#, editor_source) {
+    ids[row.groups[0] ?? ""] = row.groups[1] ?? ""
+  }
+  require len(ids) > 0, "${EDITOR_SOURCE}: no command ids"
+  let editor: dict<string, string> = {}
+  for row in editor_bindings(editor_source, "defaults") {
+    if editor[row.action] == nil {
+      editor[row.action] = row.chord
+    }
+  }
+  const source = fs.read_text(path_join(root, TUI_SOURCE))
+  const defaults = (source.split("DEFAULT_BINDINGS")[1] ?? "").split("];")[0] ?? ""
+  const declared = (source.split("ALL_COMMAND_IDS")[1] ?? "").split("];")[0] ?? ""
+  require defaults != "" && declared != "", "${TUI_SOURCE}: missing default tables"
+  let tui: dict<string, list<string>> = {}
+  for row in regex_captures(r#"\("([^"]+)",\s*"([^"]+)"\)"#, defaults) {
+    const id = row.groups[1] ?? ""
+    tui[id] = (tui[id] ?? []) + [row.groups[0] ?? ""]
+  }
+  return {
+    menu: menu_items(fs.read_text(path_join(root, MENU_SOURCE))),
+    editor: editor,
+    command_ids: ids,
+    tui: tui,
+    declared_ids: regex_captures(r#""([^"]+)""#, declared).map({ row -> row.groups[0] ?? "" })
+      .to_list(),
+    single_hand: editor_bindings(editor_source, "singleHandProfile"),
+  }
+}
+
+pub fn same_command(notification: string, action: string, command_id: string?) -> bool {
+  const name = regex_replace("command$", "", notification.lower())
+  return [action, (command_id ?? "").split(".").last() ?? ""].any(
+    { value -> regex_replace("command$", "", value.lower()) == name },
+  )
+}
+
+pub fn read_key_catalog(fs: HarnessFs, root: string) -> KeyCatalog {
+  const catalog = schema_expect(
+    json_parse(fs.read_text(path_join(root, CATALOG))),
+    schema_of(KeyCatalog),
+  )
+  require len(catalog.sections) > 0 && len(catalog.commands) > 0, "${CATALOG}: empty catalog"
+  return catalog
+}

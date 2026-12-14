@@ -1,0 +1,450 @@
+{
+  "version": 1,
+  "generated_at": "1793580731",
+  "source_trace_count": 2,
+  "excluded_trace_count": 0,
+  "selected_candidate_id": "candidate_1201396ee4fe9c9a",
+  "candidates": [
+    {
+      "id": "candidate_1201396ee4fe9c9a",
+      "name": "composition_read_trace",
+      "confidence": 0.99,
+      "cluster_key": {
+        "goal": "composition_read_trace",
+        "tool_sequence": [
+          "read_file"
+        ],
+        "touched_artifact_types": [],
+        "success_criteria": []
+      },
+      "sequence_signature": [
+        "composition_run:execute_composition:binding_manifest_hash,language,requested_side_effect_ceiling,snippet_hash",
+        "tool_call:read_file:path"
+      ],
+      "parameters": [
+        {
+          "name": "binding_manifest_hash",
+          "source_paths": [
+            "steps[0].parameters.binding_manifest_hash"
+          ],
+          "examples": [
+            "sha256:composition-manifest"
+          ],
+          "required": true
+        },
+        {
+          "name": "language",
+          "source_paths": [
+            "steps[0].parameters.language"
+          ],
+          "examples": [
+            "harn"
+          ],
+          "required": true
+        },
+        {
+          "name": "path",
+          "source_paths": [
+            "steps[1].parameters.path"
+          ],
+          "examples": [
+            "README.md"
+          ],
+          "required": true
+        },
+        {
+          "name": "requested_side_effect_ceiling",
+          "source_paths": [
+            "steps[0].parameters.requested_side_effect_ceiling"
+          ],
+          "examples": [
+            "read_only"
+          ],
+          "required": true
+        },
+        {
+          "name": "snippet_hash",
+          "source_paths": [
+            "steps[0].parameters.snippet_hash"
+          ],
+          "examples": [
+            "sha256:composition-snippet"
+          ],
+          "required": true
+        }
+      ],
+      "steps": [
+        {
+          "index": 1,
+          "kind": "composition_run",
+          "name": "execute_composition",
+          "segment": "deterministic",
+          "parameter_refs": [
+            "binding_manifest_hash",
+            "language",
+            "requested_side_effect_ceiling",
+            "snippet_hash"
+          ],
+          "constants": {
+            "deterministic": true,
+            "kind": "composition_run",
+            "name": "execute_composition"
+          },
+          "preconditions": [
+            "capability 'workspace.read_text' is available"
+          ],
+          "side_effects_known": false,
+          "side_effects": [],
+          "capabilities": [
+            "workspace.read_text"
+          ],
+          "required_secrets": [],
+          "approval": null,
+          "expected_output": {
+            "text": "hello"
+          },
+          "review_notes": []
+        },
+        {
+          "index": 2,
+          "kind": "tool_call",
+          "name": "read_file",
+          "segment": "deterministic",
+          "parameter_refs": [
+            "path"
+          ],
+          "constants": {
+            "deterministic": true,
+            "kind": "tool_call",
+            "name": "read_file"
+          },
+          "preconditions": [
+            "capability 'workspace.read_text' is available"
+          ],
+          "side_effects_known": false,
+          "side_effects": [],
+          "capabilities": [
+            "workspace.read_text"
+          ],
+          "required_secrets": [],
+          "approval": null,
+          "expected_output": {
+            "text": "hello"
+          },
+          "review_notes": []
+        }
+      ],
+      "examples": [
+        {
+          "trace_id": "composition_a",
+          "source_hash": "sha256:composition-snippet",
+          "start_index": 0,
+          "action_ids": [
+            "composition_parent",
+            "composition_child_0"
+          ]
+        },
+        {
+          "trace_id": "composition_b",
+          "source_hash": "sha256:composition-snippet",
+          "start_index": 0,
+          "action_ids": [
+            "composition_parent",
+            "composition_child_0"
+          ]
+        }
+      ],
+      "capabilities": [
+        "workspace.read_text"
+      ],
+      "required_secrets": [],
+      "approval_points": [],
+      "side_effects": [],
+      "expected_outputs": [
+        {
+          "text": "hello"
+        },
+        {
+          "text": "hello"
+        }
+      ],
+      "expected_receipts": [
+        {
+          "binding_manifest_hash": "sha256:composition-manifest",
+          "failure_category": null,
+          "kind": "composition_parent",
+          "ok": true,
+          "requested_side_effect_ceiling": "read_only",
+          "result": {
+            "text": "hello"
+          },
+          "run_id": "composition-run-a",
+          "schema_version": 1,
+          "snippet_hash": "sha256:composition-snippet",
+          "stdout": ""
+        },
+        {
+          "error_category": null,
+          "input": {
+            "path": "README.md"
+          },
+          "kind": "composition_child",
+          "operation_index": 0,
+          "output": {
+            "text": "hello"
+          },
+          "requested_side_effect_level": "read_only",
+          "run_id": "composition-run-a",
+          "status": "completed",
+          "tool_call_id": "composition-run-a:0",
+          "tool_name": "read_file"
+        }
+      ],
+      "warnings": [],
+      "rejection_reasons": [],
+      "promotion": {
+        "source_trace_hashes": [
+          "sha256:composition-snippet"
+        ],
+        "author": null,
+        "approver": null,
+        "created_at": "1793580731",
+        "version": "0.1.0",
+        "package_name": "composition-workflows",
+        "capability_set": [
+          "workspace.read_text"
+        ],
+        "secrets_required": [],
+        "rollback_target": "keep source traces and previous package version",
+        "eval_pack_link": null,
+        "sample_count": 2,
+        "confidence": 0.99,
+        "shadow_success_count": 2,
+        "shadow_failure_count": 0,
+        "divergence_history": [],
+        "approval_history": [],
+        "criteria": {
+          "min_examples": 2,
+          "min_confidence": 0.8,
+          "requires_shadow_pass": true,
+          "requires_no_rejections": true,
+          "requires_human_approval": true,
+          "approval_reason": "workflow candidates start in shadow mode and require explicit human approval before promotion",
+          "status": "needs_approval",
+          "reasons": [
+            "human approval has not been recorded"
+          ]
+        },
+        "estimated_time_token_savings": {
+          "model_calls_avoided": 0,
+          "input_tokens_avoided": 0,
+          "output_tokens_avoided": 0,
+          "estimated_cost_usd_avoided": 0.0,
+          "wall_ms_avoided": 4,
+          "cpu_runtime_cost_usd": 0.0,
+          "remaining_model_calls": 0
+        }
+      },
+      "savings": {
+        "model_calls_avoided": 0,
+        "input_tokens_avoided": 0,
+        "output_tokens_avoided": 0,
+        "estimated_cost_usd_avoided": 0.0,
+        "wall_ms_avoided": 4,
+        "cpu_runtime_cost_usd": 0.0,
+        "remaining_model_calls": 0
+      },
+      "shadow": {
+        "pass": true,
+        "compared_traces": 2,
+        "failures": [],
+        "traces": [
+          {
+            "trace_id": "composition_a",
+            "source_hash": "sha256:composition-snippet",
+            "pass": true,
+            "details": [],
+            "compared_receipts": 2,
+            "replay_oracle": {
+              "name": "composition_read_trace_shadow_receipts_composition_a",
+              "expectation": "match",
+              "passed": true,
+              "first_run_counts": {
+                "event_log_entries": 4,
+                "trigger_firings": 0,
+                "llm_interactions": 0,
+                "protocol_interactions": 0,
+                "approval_interactions": 0,
+                "effect_receipts": 2,
+                "persona_runtime_states": 0,
+                "agent_transcript_deltas": 0,
+                "final_artifacts": 0,
+                "policy_decisions": 1,
+                "channel_receipts": 0,
+                "lifecycle_receipts": 0
+              },
+              "second_run_counts": {
+                "event_log_entries": 4,
+                "trigger_firings": 0,
+                "llm_interactions": 0,
+                "protocol_interactions": 0,
+                "approval_interactions": 0,
+                "effect_receipts": 2,
+                "persona_runtime_states": 0,
+                "agent_transcript_deltas": 0,
+                "final_artifacts": 0,
+                "policy_decisions": 1,
+                "channel_receipts": 0,
+                "lifecycle_receipts": 0
+              },
+              "protocol_fixture_refs": [],
+              "divergence": null
+            }
+          },
+          {
+            "trace_id": "composition_b",
+            "source_hash": "sha256:composition-snippet",
+            "pass": true,
+            "details": [],
+            "compared_receipts": 2,
+            "replay_oracle": {
+              "name": "composition_read_trace_shadow_receipts_composition_b",
+              "expectation": "match",
+              "passed": true,
+              "first_run_counts": {
+                "event_log_entries": 4,
+                "trigger_firings": 0,
+                "llm_interactions": 0,
+                "protocol_interactions": 0,
+                "approval_interactions": 0,
+                "effect_receipts": 2,
+                "persona_runtime_states": 0,
+                "agent_transcript_deltas": 0,
+                "final_artifacts": 0,
+                "policy_decisions": 1,
+                "channel_receipts": 0,
+                "lifecycle_receipts": 0
+              },
+              "second_run_counts": {
+                "event_log_entries": 4,
+                "trigger_firings": 0,
+                "llm_interactions": 0,
+                "protocol_interactions": 0,
+                "approval_interactions": 0,
+                "effect_receipts": 2,
+                "persona_runtime_states": 0,
+                "agent_transcript_deltas": 0,
+                "final_artifacts": 0,
+                "policy_decisions": 1,
+                "channel_receipts": 0,
+                "lifecycle_receipts": 0
+              },
+              "protocol_fixture_refs": [],
+              "divergence": null
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "rejected_candidates": [],
+  "rejected_skill_candidates": [
+    {
+      "schema": "harn.crystallization.skill_candidate",
+      "schema_version": 1,
+      "id": "skill_e535e013448ee4db",
+      "workflow_candidate_id": "candidate_1201396ee4fe9c9a",
+      "name": "composition_read_trace_skill",
+      "short": "Use for sibling tasks that need read_file in the replay-gated composition_read_trace workflow.",
+      "description": "Replay-gated skill induced from the composition_read_trace workflow candidate; use it to guide sibling tasks that follow execute_composition -> read_file.",
+      "when_to_use": "The task asks for the same outcome as workflow `composition_read_trace`. Expected step pattern: execute_composition, read_file.",
+      "allowed_tools": [
+        "read_file"
+      ],
+      "paths": [],
+      "source_trace_hashes": [
+        "sha256:composition-snippet"
+      ],
+      "evidence_refs": [
+        {
+          "trace_id": "composition_a",
+          "source_hash": "sha256:composition-snippet",
+          "source_url": "composition_run",
+          "action_ids": [
+            "composition_parent",
+            "composition_child_0"
+          ],
+          "role": "source"
+        },
+        {
+          "trace_id": "composition_b",
+          "source_hash": "sha256:composition-snippet",
+          "source_url": "composition_run",
+          "action_ids": [
+            "composition_parent",
+            "composition_child_0"
+          ],
+          "role": "source"
+        }
+      ],
+      "replay_gate": {
+        "original_replay_pass": true,
+        "heldout_replay_pass": false,
+        "original_trace_count": 2,
+        "heldout_trace_count": 0,
+        "compared_trace_count": 2,
+        "failures": [
+          "skill induction requires at least one held-out sibling trace before acceptance"
+        ],
+        "receipt": {
+          "_type": "harn.skill_induction.replay_gate.v1",
+          "schema_version": 1,
+          "skill_candidate_id": "skill_e535e013448ee4db",
+          "workflow_candidate_id": "candidate_1201396ee4fe9c9a",
+          "accepted": false,
+          "decision": "rejected",
+          "original_trace_count": 2,
+          "heldout_trace_count": 0,
+          "compared_trace_count": 2,
+          "failures": [
+            "skill induction requires at least one held-out sibling trace before acceptance"
+          ],
+          "replay_trace_ids": [
+            "composition_a",
+            "composition_b"
+          ],
+          "heldout_trace_ids": []
+        }
+      },
+      "skill_markdown": "---\nname: \"composition_read_trace_skill\"\nshort: \"Use for sibling tasks that need read_file in the replay-gated composition_read_trace workflow.\"\ndescription: \"Replay-gated skill induced from the composition_read_trace workflow candidate; use it to guide sibling tasks that follow execute_composition -> read_file.\"\nwhen_to_use: \"The task asks for the same outcome as workflow `composition_read_trace`. Expected step pattern: execute_composition, read_file.\"\nallowed_tools:\n  - \"read_file\"\npaths: []\nuser_invocable: false\n---\n\n# composition_read_trace_skill\n\n## Scope\n\nUse this skill only for tasks matching the activation metadata and the replay evidence below. Do not load it as global guidance, and do not copy trace-specific values unless the current task supplies the same parameter.\n\n## Replay Gate\n\n- decision: rejected\n- source traces: 2\n- held-out sibling traces: 0\n- compared traces: 2\n- failures:\n  - skill induction requires at least one held-out sibling trace before acceptance\n\n## Evidence\n\n- source: `composition_a` hash `sha256:composition-snippet` actions `composition_parent, composition_child_0`\n- source: `composition_b` hash `sha256:composition-snippet` actions `composition_parent, composition_child_0`\n\n## Procedure\n\n1. `composition_run` `execute_composition` (deterministic); parameterize `binding_manifest_hash`, `language`, `requested_side_effect_ceiling`, `snippet_hash`\n2. `tool_call` `read_file` (deterministic); parameterize `path`\n\n## Generalization Rules\n\n- Generalize parameter names and step intent; do not memorize repository names, branches, ids, timestamps, or outputs from the evidence traces.\n- Keep side-effect, secret, and approval boundaries at least as strict as the source workflow candidate.\n- Prefer existing Harn workflows, stdlib helpers, and host capabilities over new host glue.\n",
+      "warnings": [],
+      "rejection_reasons": [
+        "skill induction requires at least one held-out sibling trace before acceptance"
+      ]
+    }
+  ],
+  "warnings": [],
+  "input_format": {
+    "name": "harn.crystallization.trace",
+    "version": 1,
+    "required_fields": [
+      "id",
+      "actions"
+    ],
+    "preserved_fields": [
+      "ordered actions",
+      "tool calls",
+      "model calls",
+      "human approvals",
+      "file mutations",
+      "external API calls",
+      "observed outputs",
+      "costs",
+      "timestamps",
+      "source hashes",
+      "Flow provenance references"
+    ]
+  },
+  "harn_code_path": null,
+  "eval_pack_path": null
+}

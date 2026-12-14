@@ -1,0 +1,124 @@
+// test_qwen36_sampling_defaults.harn
+//
+// Guards the Qwen 3.6 sampling defaults in the Burin provider overlay
+// (Sources/BurinCore/Resources/providers.toml). harn resolves model_defaults
+// by merging EVERY glob-matching pattern block and taking the last value per
+// key in sorted pattern order, with no most-specific preference. A
+// provider-prefixed id like "qwen/qwen3.6-plus" matches BOTH the 3.6 block
+// (pattern "qwen/qwen3.6" + glob) AND the broad legacy block (pattern "qwen/"
+// + glob), which sets presence_penalty = 1.5 (the 3.5 value the overlay
+// documents as too aggressive for 3.6's post-trained distribution and long
+// thinking traces).
+//
+// Before the fix the 3.6 blocks set only temperature/top_p/top_k, so the broad
+// block's presence_penalty = 1.5 leaked through to every cloud/HF Qwen3.6
+// route (or-qwen3.6-flash, or-qwen3.6-35b, tog-qwen3.6, HF Qwen3.6-35B-A3B).
+// Pinning presence_penalty = 0.0 on the 3.6 blocks (which sort after the broad
+// ones) overrides it back to canonical 0. OpenRouter's supported-parameters
+// metadata does not include top_k for `qwen/qwen3.6-*`, so that provider block
+// intentionally omits top_k instead of relying on runtime pruning.
+//
+// llm_model_defaults reads the same overlay the live agent loop uses, so this
+// test exercises the resolution end-to-end without mocking. The runner loads
+// the overlay via scripts/harnw (HARN_PROVIDERS_CONFIG).
+import { assert_provider_overlay_loaded } from "./test_fixtures"
+
+/**
+ * Every provider-prefixed / umbrella-overlapping Qwen3.6 id resolves to the
+ * documented canonical sampling profile, with presence_penalty pinned to 0.0
+ * instead of inheriting the broad legacy 1.5.
+ */
+pipeline test_qwen36_openrouter_routes_pin_presence_without_unsupported_top_k(
+  harness: Harness,
+  task: any,
+) {
+  assert_provider_overlay_loaded(harness.llm)
+  for model_id in ["qwen/qwen3.6-plus", "qwen/qwen3.6-flash", "qwen/qwen3.6-35b-a3b"] {
+    const defaults = harness.llm.model_defaults(model_id)
+    assert(
+      defaults?.presence_penalty == 0.0,
+      "${model_id}: presence_penalty must be canonical 0.0, got ${defaults?.presence_penalty} (broad legacy 1.5 leaked through)",
+    )
+    assert(
+      defaults?.temperature == 0.6,
+      "${model_id}: temperature must be the 3.6 card value 0.6, got ${defaults?.temperature}",
+    )
+    assert(
+      defaults?.top_p == 0.95,
+      "${model_id}: top_p must be the 3.6 card value 0.95, got ${defaults?.top_p}",
+    )
+    assert(
+      defaults?.top_k == nil,
+      "${model_id}: OpenRouter does not advertise top_k support, got ${defaults?.top_k}",
+    )
+  }
+}
+
+/**
+ * Non-OpenRouter provider-prefixed / umbrella-overlapping Qwen3.6 ids keep the
+ * model-card top_k value while still pinning presence_penalty away from the
+ * broad legacy 1.5.
+ */
+pipeline test_qwen36_non_openrouter_routes_keep_model_card_top_k(harness: Harness, task: any) {
+  assert_provider_overlay_loaded(harness.llm)
+  for model_id in ["Qwen/Qwen3.6-35B-A3B", "Qwen/Qwen3.6-Plus", "Qwen/Qwen3.6-27B"] {
+    const defaults = harness.llm.model_defaults(model_id)
+    assert(
+      defaults?.presence_penalty == 0.0,
+      "${model_id}: presence_penalty must be canonical 0.0, got ${defaults?.presence_penalty} (broad legacy 1.5 leaked through)",
+    )
+    assert(
+      defaults?.temperature == 0.6,
+      "${model_id}: temperature must be the 3.6 card value 0.6, got ${defaults?.temperature}",
+    )
+    assert(
+      defaults?.top_p == 0.95,
+      "${model_id}: top_p must be the 3.6 card value 0.95, got ${defaults?.top_p}",
+    )
+    assert(
+      defaults?.top_k == 20,
+      "${model_id}: top_k must be the 3.6 card value 20, got ${defaults?.top_k}",
+    )
+  }
+}
+
+/**
+ * Bare local / unprefixed Qwen3.6 ids never overlapped a broad qwen umbrella,
+ * so they were already clean — assert the fix did not regress them (they carry
+ * the pinned 0.0 too, and never the legacy 1.5).
+ */
+pipeline test_qwen36_bare_local_routes_stay_clean(harness: Harness, task: any) {
+  assert_provider_overlay_loaded(harness.llm)
+  for model_id in [
+    "qwen3.6-35b-a3b-ud-q4-k-xl",
+    "unsloth/Qwen3.6-27B-FP8",
+    "qwen3.6:35b",
+    "qwen3p6-plus",
+  ] {
+    const defaults = harness.llm.model_defaults(model_id)
+    assert(
+      defaults?.presence_penalty != 1.5,
+      "${model_id}: must never carry the legacy 3.5 presence_penalty 1.5, got ${defaults?.presence_penalty}",
+    )
+    assert(
+      defaults?.temperature == 0.6,
+      "${model_id}: temperature must be the 3.6 card value 0.6, got ${defaults?.temperature}",
+    )
+  }
+}
+
+/**
+ * The broad legacy qwen and Qwen blocks still carry presence_penalty 1.5 for
+ * non-3.6 ids — the fix narrows the override to 3.6, it does not delete the
+ * legacy block.
+ */
+pipeline test_broad_qwen_legacy_block_unchanged(harness: Harness, task: any) {
+  assert_provider_overlay_loaded(harness.llm)
+  for model_id in ["qwen/qwen3.5-coder", "Qwen/Qwen3.5-72B"] {
+    const defaults = harness.llm.model_defaults(model_id)
+    assert(
+      defaults?.presence_penalty == 1.5,
+      "${model_id}: legacy broad block must keep presence_penalty 1.5, got ${defaults?.presence_penalty}",
+    )
+  }
+}

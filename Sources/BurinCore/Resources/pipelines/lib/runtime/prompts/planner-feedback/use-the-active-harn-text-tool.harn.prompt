@@ -1,0 +1,1 @@
+Use the active Harn text tool syntax exactly. Do not use `<function=...>` blocks. If you have enough evidence, call `<tool_call>emit_plan({ plan: {...} })</tool_call>` with the complete plan. Otherwise call one read-only tool such as `<tool_call>look({ file: "path/to/file.ext", intent: "read", offset: 1, limit: 80 })</tool_call>` or a `bundle` call.

@@ -1,0 +1,461 @@
+#![cfg(any(target_os = "linux", target_os = "macos"))]
+
+mod common;
+#[allow(dead_code)]
+#[path = "support/reasoning_provider.rs"]
+mod reasoning_provider;
+
+use std::path::Path;
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+const FOREGROUND: &str = r#"from pathlib import Path
+import sys
+
+assert Path('original-marker').read_text() == 'original canary\n'
+if sys.argv[1] == 'run':
+    Path('branch-marker').write_text('foreground command ran\n')
+    print('STUDIO_FOREGROUND_COMPLETED', flush=True)
+else:
+    assert sys.argv[1] == 'check'
+    assert Path('branch-marker').read_text() == 'foreground command ran\n'
+    print('STUDIO_FOREGROUND_GRADED', flush=True)
+"#;
+
+#[test]
+fn native_branch_projects_the_declared_verifier_binding_before_validation() {
+    let _environment =
+        reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
+    let command = "python3 verifier.py";
+    let provider = reasoning_provider::Provider::start_with_run(command);
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let artifacts = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("input.txt"), "original canary\n").unwrap();
+    std::fs::write(
+        project.path().join("verifier.py"),
+        "from pathlib import Path\nassert Path('input.txt').read_text() == 'original canary\\n'\nprint('DECLARED_VERIFIER_EXECUTED')\n",
+    )
+    .unwrap();
+    let config = provider.host_config(artifacts.path()).display().to_string();
+    let environment = [
+        ("HOME", home.path().display().to_string()),
+        ("GROQ_BASE_URL", format!("{}/groq/v1", provider.root())),
+        ("HARN_HOST_PROVIDERS_CONFIG", config.clone()),
+        ("HARN_PROVIDERS_CONFIG", config),
+        ("GROQ_API_KEY", "synthetic-loopback-fixture".into()),
+        ("BURIN_CACHE_DISABLE", "1".into()),
+    ];
+    let recording = artifacts.path().join("recording");
+    let (stdout, code) = common::run_headless_with_env(
+        project.path(),
+        &[
+            "agent",
+            "--print-json",
+            "--model",
+            "groq/openai/gpt-oss-120b",
+            "--approve",
+            "auto",
+            "--trust-workspace",
+            "--no-web",
+            "--needs-link",
+            "false",
+            "--timeout",
+            common::AGENT_TEST_TIMEOUT_SECONDS,
+            "--record-tape",
+            recording.to_str().unwrap(),
+            "--verify-command",
+            command,
+            "--task",
+            "Run python3 verifier.py exactly once and report its result.",
+        ],
+        None,
+        &environment,
+    );
+    let baseline: Value = serde_json::from_str(&stdout).unwrap();
+    let assert_executed = |report: &Value, code: i32| {
+        assert_eq!(code, 0, "{report}");
+        assert_eq!(report["session_close"]["status"], "closed", "{report}");
+        assert_eq!(report["studio"]["check"]["status"], "passed", "{report}");
+        let runs: Vec<_> = report["transcript"]["tool_calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|call| call["name"] == "run")
+            .collect();
+        assert_eq!(
+            runs.len(),
+            1,
+            "the agent must execute the exact declared verifier: {report}"
+        );
+        assert_eq!(runs[0]["input"]["command"], command, "{report}");
+        assert_eq!(
+            runs[0]["output"]["data"]["command_status"], "succeeded",
+            "{report}"
+        );
+        assert!(
+            runs[0]["output"]
+                .to_string()
+                .contains("DECLARED_VERIFIER_EXECUTED"),
+            "{report}"
+        );
+    };
+    assert_executed(&baseline, code);
+    let original_storage = common::file_inventory(workspace(&baseline).parent().unwrap());
+    let branch_recording = artifacts.path().join("branch");
+    let (stdout, code) = common::run_headless_with_env(
+        project.path(),
+        &[
+            "agent",
+            "--print-json",
+            "--trust-workspace",
+            "--branch-from",
+            recording.to_str().unwrap(),
+            "--live-after",
+            "0",
+            "--record-tape",
+            branch_recording.to_str().unwrap(),
+            "--timeout",
+            common::AGENT_TEST_TIMEOUT_SECONDS,
+        ],
+        None,
+        &environment,
+    );
+    let branch: Value = serde_json::from_str(&stdout).unwrap();
+    assert_executed(&branch, code);
+    assert_ne!(workspace(&branch), workspace(&baseline));
+    assert_eq!(branch["studio"]["branch"]["served_calls"], 0, "{branch}");
+    assert!(branch["studio"]["branch"]["live_calls"].as_u64().unwrap() > 0);
+    assert_eq!(
+        common::file_inventory(workspace(&baseline).parent().unwrap()),
+        original_storage
+    );
+}
+
+fn json(path: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+fn workspace(report: &Value) -> PathBuf {
+    PathBuf::from(report["studio"]["workspace"].as_str().unwrap())
+}
+
+fn assert_foreground_completed(report: &Value) {
+    assert_eq!(report["session_close"]["status"], "closed", "{report}");
+    assert_eq!(report["studio"]["check"]["status"], "passed", "{report}");
+    let calls = report["transcript"]["tool_calls"].as_array().unwrap();
+    let runs: Vec<_> = calls.iter().filter(|call| call["name"] == "run").collect();
+    assert_eq!(runs.len(), 1, "{report}");
+    assert!(runs[0]["input"]["background"].is_null());
+    assert!(runs[0]["input"]["background_after_ms"].is_null());
+    assert_eq!(
+        runs[0]["output"]["data"]["run_outcome"]["command_status"], "succeeded",
+        "the normal automatic handoff must preserve a finished foreground command: {report}"
+    );
+    assert!(
+        runs[0]["output"]
+            .to_string()
+            .contains("STUDIO_FOREGROUND_COMPLETED"),
+        "{report}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace(report).join("branch-marker")).unwrap(),
+        "foreground command ran\n"
+    );
+}
+
+fn preview_state(
+    root: &Path,
+) -> (
+    std::collections::BTreeMap<PathBuf, common::FileSnapshot>,
+    std::collections::BTreeMap<PathBuf, Value>,
+) {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut metadata = std::collections::BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let entry = std::fs::symlink_metadata(&path).unwrap();
+        metadata.insert(
+            path.strip_prefix(root).unwrap().to_path_buf(),
+            serde_json::json!({
+                "device": entry.dev(), "inode": entry.ino(), "mode": entry.mode(),
+                "size": entry.size(), "mtime": [entry.mtime(), entry.mtime_nsec()],
+                "ctime": [entry.ctime(), entry.ctime_nsec()],
+            }),
+        );
+        if entry.is_dir() {
+            pending.extend(
+                std::fs::read_dir(path)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        }
+    }
+    (common::file_inventory(root), metadata)
+}
+
+fn assert_preview_is_read_only_under_a_real_lease(
+    project: &Path,
+    recording: &Path,
+    storage: &Path,
+    artifacts: &Path,
+    environment: &[(&str, String)],
+    provider: &reasoning_provider::Provider,
+) {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+
+    struct LeaseHolder(Child);
+    impl Drop for LeaseHolder {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(storage.join("workspace/branch-marker")).unwrap(),
+        "foreground command ran\n"
+    );
+    assert!(!storage.join("seed/branch-marker").exists());
+    let requests_before = provider.requests().len();
+    assert!(
+        requests_before > 0,
+        "a working provider must calibrate the no-call assertion"
+    );
+    let pool = || {
+        std::fs::read_dir(storage.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let pool_before = pool();
+    let roots = [project, recording, storage];
+    let before = roots.map(preview_state);
+    let mut held = LeaseHolder(Command::new("python3")
+        .args(["-I", "-u", "-c", "import fcntl, sys\nwith open(sys.argv[1], 'rb') as lease:\n fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)\n print('STUDIO_LEASE_HELD', flush=True)\n sys.stdin.readline()\n"])
+        .arg(storage.join("workspace.lease"))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+    let mut ready = String::new();
+    BufReader::new(held.0.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready, "STUDIO_LEASE_HELD\n");
+    assert!(held.0.try_wait().unwrap().is_none());
+    let prospective = artifacts.join("preview-must-not-create-this-run");
+    let (stdout, code) = common::run_headless_with_env(
+        project,
+        &[
+            "--print-json",
+            "agent",
+            "--trust-workspace",
+            "--dry-run",
+            "--branch-from",
+            recording.to_str().unwrap(),
+            "--live-after",
+            "0",
+            "--record-tape",
+            prospective.to_str().unwrap(),
+            "--timeout",
+            "30",
+        ],
+        None,
+        environment,
+    );
+    let preview: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(code, 0, "{preview}");
+    assert_eq!(
+        preview["schema"], "burin.studio_branch_plan.v1",
+        "{preview}"
+    );
+    assert_eq!(preview["planned"]["live_after_calls"], 0, "{preview}");
+    assert!(!prospective.exists());
+    assert_eq!(
+        roots.map(preview_state),
+        before,
+        "preview changed fixture state"
+    );
+    assert_eq!(
+        pool(),
+        pool_before,
+        "preview changed the retained workspace pool"
+    );
+    let (stdout, code) = common::run_headless_with_env(
+        project,
+        &[
+            "--print-json",
+            "agent",
+            "--trust-workspace",
+            "--branch-from",
+            recording.to_str().unwrap(),
+            "--live-after",
+            "0",
+            "--max-spend-usd",
+            "0.000001",
+            "--timeout",
+            "30",
+        ],
+        None,
+        environment,
+    );
+    assert_ne!(
+        code, 0,
+        "the ordinary branch ignored the held lease: {stdout}"
+    );
+    assert!(
+        stdout.contains("already in use") && stdout.contains(storage.to_str().unwrap()),
+        "the native branch did not observe this lease: {stdout}"
+    );
+    assert_eq!(
+        provider.requests().len(),
+        requests_before,
+        "preview or refused branch called a provider"
+    );
+    assert_eq!(
+        roots.map(preview_state),
+        before,
+        "the refused branch changed its source"
+    );
+    assert_eq!(pool(), pool_before);
+    assert!(held.0.try_wait().unwrap().is_none());
+}
+
+#[test]
+fn native_branches_keep_foreground_results_in_distinct_workspaces() {
+    let _environment =
+        reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
+    let provider = reasoning_provider::Provider::start_with_run("python3 foreground.py run");
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let artifacts = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("foreground.py"), FOREGROUND).unwrap();
+    std::fs::write(project.path().join("original-marker"), "original canary\n").unwrap();
+    let config = provider
+        .host_config(artifacts.path())
+        .to_string_lossy()
+        .into_owned();
+    let environment = [
+        ("HOME", home.path().to_string_lossy().into_owned()),
+        ("GROQ_BASE_URL", format!("{}/groq/v1", provider.root())),
+        ("HARN_HOST_PROVIDERS_CONFIG", config.clone()),
+        ("HARN_PROVIDERS_CONFIG", config),
+        ("GROQ_API_KEY", "synthetic-loopback-fixture".into()),
+        ("BURIN_CACHE_DISABLE", "1".into()),
+    ];
+    let recording = artifacts.path().join("recording");
+    let (stdout, code) = common::run_headless_with_env(
+        project.path(),
+        &[
+            "--print-json",
+            "agent",
+            "--model",
+            "groq/openai/gpt-oss-120b",
+            "--approve",
+            "auto",
+            "--trust-workspace",
+            "--no-web",
+            "--needs-link",
+            "false",
+            "--timeout",
+            common::AGENT_TEST_TIMEOUT_SECONDS,
+            "--inactivity-timeout",
+            common::AGENT_TEST_INACTIVITY_TIMEOUT_SECONDS,
+            "--record-tape",
+            recording.to_str().unwrap(),
+            "--verify-command",
+            "python3 foreground.py check",
+            "--task",
+            "Run python3 foreground.py run once, then report its result.",
+        ],
+        None,
+        &environment,
+    );
+    let baseline: Value = serde_json::from_str(&stdout).expect("native recording envelope");
+    assert_eq!(code, 0, "{baseline}");
+    assert_foreground_completed(&baseline);
+    assert_eq!(
+        baseline["studio"]["check_before"]["status"], "failed",
+        "{baseline}"
+    );
+    let baseline_workspace = workspace(&baseline);
+    let baseline_storage = baseline_workspace.parent().unwrap().to_path_buf();
+    assert!(!baseline_storage.join("seed/branch-marker").exists());
+    assert_preview_is_read_only_under_a_real_lease(
+        project.path(),
+        &recording,
+        &baseline_storage,
+        artifacts.path(),
+        &environment,
+        &provider,
+    );
+    let original_tape = common::file_inventory(&recording);
+    let original_storage = common::file_inventory(&baseline_storage);
+    let mut retained = vec![baseline_workspace];
+
+    for generation in 1..=2 {
+        let parent = if generation == 1 {
+            recording.clone()
+        } else {
+            artifacts.path().join(format!("branch-{}", generation - 1))
+        };
+        let parent_recipe = json(&parent.join("studio-run.json"));
+        let parent_storage =
+            Path::new(parent_recipe["workspace"]["storage_root"].as_str().unwrap());
+        let parent_tape_before = common::file_inventory(&parent);
+        let parent_storage_before = common::file_inventory(parent_storage);
+        let destination = artifacts.path().join(format!("branch-{generation}"));
+        let (stdout, code) = common::run_headless_with_env(
+            project.path(),
+            &[
+                "--print-json",
+                "agent",
+                "--trust-workspace",
+                "--branch-from",
+                parent.to_str().unwrap(),
+                "--live-after",
+                "0",
+                "--record-tape",
+                destination.to_str().unwrap(),
+                "--timeout",
+                common::AGENT_TEST_TIMEOUT_SECONDS,
+                "--inactivity-timeout",
+                common::AGENT_TEST_INACTIVITY_TIMEOUT_SECONDS,
+            ],
+            None,
+            &environment,
+        );
+        let branch: Value = serde_json::from_str(&stdout).expect("native branch envelope");
+        assert_eq!(code, 0, "{branch}");
+        assert_foreground_completed(&branch);
+        assert_eq!(branch["studio"]["branch"]["served_calls"], 0, "{branch}");
+        assert!(branch["studio"]["branch"]["live_calls"].as_u64().unwrap() > 0);
+        let root = workspace(&branch);
+        assert!(
+            !retained.contains(&root),
+            "a descendant reused an ancestor workspace"
+        );
+        let recipe = json(&destination.join("studio-run.json"));
+        let storage = Path::new(recipe["workspace"]["storage_root"].as_str().unwrap());
+        assert_eq!(storage.join("workspace"), root);
+        assert!(!storage.join("seed/branch-marker").exists());
+        retained.push(root);
+        assert_eq!(common::file_inventory(&parent), parent_tape_before);
+        assert_eq!(
+            common::file_inventory(parent_storage),
+            parent_storage_before
+        );
+        assert_eq!(common::file_inventory(&recording), original_tape);
+        assert_eq!(common::file_inventory(&baseline_storage), original_storage);
+        assert!(!project.path().join("branch-marker").exists());
+        assert_eq!(
+            std::fs::read_to_string(project.path().join("original-marker")).unwrap(),
+            "original canary\n"
+        );
+    }
+    assert!(
+        provider.requests().len() >= 3,
+        "the positive recording never reached the provider"
+    );
+}

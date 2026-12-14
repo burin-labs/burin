@@ -1,0 +1,213 @@
+import { edit_nearest_anchor_blocks } from "std/edit"
+import { leading_whitespace } from "../index/edit"
+import "../types/edit-dispatch"
+import { rejected_edit_dispatch_result } from "./edit-dispatch-result"
+import { multiline_field_example } from "./edit-error-messages"
+import { extend_anchor_to_block_end } from "./edit-insertion-point"
+import { render_anchor_candidate_lines } from "./edit-multiline-anchor"
+
+/** Refuse an ambiguous anchor with the current candidates and typed cause. */
+pub fn ambiguous_anchor_rejection(
+  path: string,
+  anchor: string,
+  original_text: string,
+  candidates: list,
+) -> EditDispatchResult {
+  const rendered = render_anchor_candidate_lines(original_text, candidates)
+  const message = if rendered != "" {
+    "Error: anchor '${anchor}' matched ${to_string(len(candidates))} lines in ${path}. The anchor field only works for a line that appears once. Target ONE occurrence by passing its exact line number as range_start:\n${rendered}\nIf you need the same replacement at several matching lines in this file, prefer one same-file `ops` batch with explicit range_start values, or use `exact_patch` with a larger copied old_string span that covers all intended changes. Do not retry the same ambiguous anchor."
+  } else {
+    "Error: anchor '${anchor}' matched more than one line in ${path}. Pass an explicit range_start line number, a longer unique anchor, one same-file `ops` batch for several replacements, or an `exact_patch` with a larger copied old_string span. Do not retry the same ambiguous anchor."
+  }
+  return rejected_edit_dispatch_result(message, "anchor_error")
+}
+
+/** Refuse a missing anchor with current source hints and typed cause. */
+pub fn missing_anchor_rejection(
+  path: string,
+  anchor: string,
+  original_text: string,
+) -> EditDispatchResult {
+  const nearest = edit_nearest_anchor_blocks(original_text, anchor)
+  const message = if nearest != "" {
+    "Error: anchor '${anchor}' did not match any line in ${path}. Anchors must be copied verbatim from the CURRENT file. Closest matching lines in the CURRENT file (copy an anchor from here exactly, preserving the indentation shown, or pass its line number as range_start):\n\n${nearest}"
+  } else {
+    "Error: anchor '${anchor}' did not match any line in ${path}. Anchors must be copied verbatim from the CURRENT file; re-read it with look({ file: \"${path}\", intent: \"read\" }) and copy an exact line, or pass an explicit range_start."
+  }
+  return rejected_edit_dispatch_result(message, "anchor_error")
+}
+
+/** Refusal text when the anchor resolves to a different line than `range_start`. */
+pub fn anchor_range_mismatch_message(
+  path: string,
+  anchor: string,
+  anchor_line: int,
+  range_start: int,
+) -> string {
+  return "Error: anchor/range mismatch in ${path}: anchor '${anchor}' resolves to line ${to_string(anchor_line)}, but range_start is ${to_string(range_start)}. The edit was NOT applied. Use either anchor alone, or set range_start: ${to_string(anchor_line)} and range_end to the exact intended span after re-reading the current file."
+}
+
+/** Refusal text when `range_end` runs past the file the anchor resolved in. */
+pub fn anchor_range_end_mismatch_message(
+  path: string,
+  anchor: string,
+  anchor_line: int,
+  range_end: int,
+  total_lines: int,
+) -> string {
+  return "Error: anchor/range mismatch in ${path}: anchor '${anchor}' resolves to line ${to_string(anchor_line)}, but range_end is ${to_string(range_end)} and the current file has ${to_string(total_lines)} visible line${total_lines == 1 ? "" : "s"}. The edit was NOT applied. Re-read the current file and pass an explicit in-file range_start/range_end, use anchor alone for a one-line edit, or use exact_patch with old_string copied from the current file."
+}
+
+/** Refusal text when `range_end` sits before the anchor's line. */
+pub fn anchor_range_end_before_anchor_message(
+  path: string,
+  anchor: string,
+  anchor_line: int,
+  range_end: int,
+) -> string {
+  return "Error: anchor/range mismatch in ${path}: anchor '${anchor}' resolves to line ${to_string(anchor_line)}, but range_end is ${to_string(range_end)}. The edit was NOT applied. Re-read the current file and pass an explicit range_end greater than or equal to range_start, use anchor alone for a one-line edit, or use exact_patch with old_string copied from the current file."
+}
+
+/** An insert_after or insert_before with no range_start or anchor. */
+pub fn insert_missing_start_message(harness: Harness, action: string, path: string) -> string {
+  return harness.fs.render_prompt(
+    "prompts/edit-range-messages/insert-missing-start.harn.prompt",
+    {
+      action: action,
+      path: path,
+      multiline_field_example: multiline_field_example(harness, "content"),
+    },
+  )
+}
+
+/** An insert_after or insert_before with no content. */
+pub fn insert_missing_content_message(harness: Harness, action: string, path: string) -> string {
+  return harness.fs.render_prompt(
+    "prompts/edit-range-messages/insert-missing-content.harn.prompt",
+    {
+      action: action,
+      path: path,
+      multiline_field_example: multiline_field_example(harness, "content"),
+    },
+  )
+}
+
+/** A replace_range with no range_start or anchor. */
+pub fn replace_missing_start_message(harness: Harness, path: string) -> string {
+  return harness.fs.render_prompt(
+    "prompts/edit-range-messages/replace-missing-start.harn.prompt",
+    {path: path, multiline_field_example: multiline_field_example(harness, "content")},
+  )
+}
+
+/** A replace_range with a resolved span but no content. */
+pub fn replace_missing_content_message(
+  harness: Harness,
+  path: string,
+  range_start: any,
+  range_end: any,
+) -> string {
+  return harness.fs.render_prompt(
+    "prompts/edit-range-messages/replace-missing-content.harn.prompt",
+    {
+      path: path,
+      range_start: to_string(range_start),
+      range_end: to_string(range_end),
+      multiline_field_example: multiline_field_example(harness, "content"),
+    },
+  )
+}
+
+/**
+ * For a block-opening line at `open_line` (1-based), compute the matching
+ * block-CLOSING line with the SAME deterministic brace/indent walk
+ * `extend_anchor_to_block_end` uses, and render a one-shot `range_start/range_end`
+ * suggestion the model can re-issue directly. Returns "" when the close line does
+ * not advance past the opener (degenerate/one-line block, or a walk that found no
+ * larger span), so the caller falls back to its generic re-read guidance.
+ *
+ * Constraint: when the multiline `replace_range` guard resolves a block-opening
+ * line, the matching block close is deterministic from the same buffer. Return
+ * that concrete span instead of only telling the model to re-read. Still
+ * fail-closed: the multiline splice is NEVER applied silently; the model must
+ * re-issue with the span.
+ */
+fn braces_close(lines: list, first: int, last: int) -> bool {
+  let depth = 0
+  const stop = last + 1
+  for idx in first..stop {
+    for ch in (lines[idx - 1] ?? "").chars() {
+      if ch == "{" {
+        depth = depth + 1
+      } else if ch == "}" {
+        depth = depth - 1
+      }
+    }
+  }
+  return depth <= 0
+}
+
+fn block_close_suggestion(text: string, open_line: int) -> string {
+  if open_line < 1 {
+    return ""
+  }
+  const lines = text.split("\n")
+  if open_line > len(lines) {
+    return ""
+  }
+  const header = lines[open_line - 1] ?? ""
+  const close_line = extend_anchor_to_block_end(lines, open_line, leading_whitespace(header))
+  if close_line <= open_line {
+    return ""
+  }
+  // An unclosed `{` walks to end of file; name a span only when it closes.
+  if header.trim().ends_with("{") && !braces_close(lines, open_line, close_line) {
+    return ""
+  }
+  return " The block runs to line ${to_string(close_line)}; re-issue this edit with range_start: ${to_string(open_line)}, range_end: ${to_string(close_line)} to replace the whole block (re-read first if the file changed)."
+}
+
+/**
+ * A multi-line replace_range anchored on a block-opening line with no range_end.
+ * Names the block-closing line when it can be inferred from `original_text`.
+ */
+pub fn unsafe_block_message(
+  fs: HarnessFs,
+  path: string,
+  anchor: string,
+  original_text: string,
+  range_start: any,
+) -> string {
+  const suggest = block_close_suggestion(original_text, to_int(range_start) ?? 0)
+  const fallback = if suggest == "" {
+    " Re-read the current file and pass explicit range_start/range_end covering the whole block,"
+  } else {
+    " Otherwise"
+  }
+  return fs.render_prompt(
+    "prompts/edit-range-messages/unsafe-block-replace.harn.prompt",
+    {
+      path: path,
+      anchor: anchor,
+      range_start: to_string(range_start),
+      suggest: suggest,
+      fallback: fallback,
+    },
+  )
+}
+
+/** A delete_range with no range_start or anchor. */
+pub fn delete_missing_start_message(fs: HarnessFs, path: string) -> string {
+  return fs.render_prompt(
+    "prompts/edit-range-messages/delete-missing-start.harn.prompt",
+    {path: path},
+  )
+}
+
+/** A delete_range with a start but no range_end. */
+pub fn delete_missing_end_message(fs: HarnessFs, path: string, range_start: any) -> string {
+  return fs.render_prompt(
+    "prompts/edit-range-messages/delete-missing-end.harn.prompt",
+    {path: path, range_start: to_string(range_start)},
+  )
+}

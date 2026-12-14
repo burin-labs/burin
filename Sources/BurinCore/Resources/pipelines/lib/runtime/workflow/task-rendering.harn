@@ -1,0 +1,182 @@
+import { done_sentinel } from "../../agent/contract"
+import "../../context/primitives/mod"
+import { normalize_verification_command } from "../../context/verification"
+import "../../host/adapter"
+import { host_read_text_best_effort } from "../../host/workspace"
+import { resolve_test_command } from "../test-command"
+
+/** Shared workflow payload, task rendering, and visible-text helpers. */
+fn workflow_evidence_value_string(items: list, kind: string) -> string {
+  for item in items ?? [] {
+    if item?.kind == kind {
+      const value = to_string(item?.value ?? "").trim()
+      if value {
+        return value
+      }
+    }
+  }
+  return ""
+}
+
+/**
+ * Hydrate a workflow result from its persisted run record so runtime logging,
+ * metrics, and reflection operate on the final materialized workflow state.
+ */
+pub fn materialize_persisted_run(harness: Harness, run: dict) -> dict {
+  const run_path = run?.path ?? run?.persisted_path ?? ""
+  guard run_path else {
+    return run
+  }
+  const raw = try {
+    host_read_text_best_effort(harness, run_path)
+  } catch {
+    ""
+  }
+  guard raw else {
+    return run
+  }
+  const parsed = try {
+    json_parse(raw)
+  } catch {
+    nil
+  }
+  guard parsed else {
+    return run
+  }
+  let hydrated = parsed + {path: run_path}
+  if run?.visible_text && !hydrated?.visible_text {
+    hydrated = hydrated + {visible_text: run?.visible_text}
+  }
+  if run?.text && !hydrated?.text {
+    hydrated = hydrated + {text: run?.text}
+  }
+  if run?.transcript && !hydrated?.transcript {
+    hydrated = hydrated + {transcript: run?.transcript}
+  }
+  if (run?.artifacts?.count ?? 0) > 0 && (hydrated?.artifacts?.count ?? 0) == 0 {
+    hydrated = hydrated + {artifacts: run?.artifacts}
+  }
+  return hydrated
+}
+
+/** Resolve the normalized, scoped verification command for the task context. */
+pub fn scoped_verification_command(harness: Harness, ctx: dict) -> string {
+  const base_command = workflow_evidence_value_string(ctx?.evidence ?? [], "verification_command")
+  const path_count = ctx?.paths?.count ?? 0
+  if path_count == 1 {
+    return normalize_verification_command(
+      resolve_test_command(harness, base_command, ctx?.paths[0]),
+    )
+  } else if path_count > 1 {
+    let commands: list = []
+    for target_path in ctx?.paths ?? [] {
+      const scoped = resolve_test_command(harness, base_command, target_path ?? "")
+      if scoped && !commands.contains(scoped) {
+        commands = commands + [scoped]
+      }
+    }
+    if len(commands) > 0 {
+      return normalize_verification_command(join(commands, " && "))
+    }
+  }
+  return normalize_verification_command(resolve_test_command(harness, base_command))
+}
+
+/** Strip fenced code blocks and tool result envelopes from visible text. */
+pub fn sanitized_visible_text(text: string?) -> string {
+  guard text else {
+    return ""
+  }
+  // Strip any fenced code block the model wrote to display code alongside
+  // narration, and strip tool result envelopes the harness injects after
+  // each invocation (both old <tool_result> and new [result of ...] formats).
+  return text
+    |> regex_replace(r"(?s)```[^\n]*\n.*?```", "", _)
+    |> regex_replace(r"(?s)<tool_result[^>]*>.*?</tool_result>", "", _)
+    |> regex_replace(r"(?s)\[result of [^\]]+\].*?\[end of [^\]]+\]", "", _)
+    |> regex_replace(r"(?s)<tool_call>.*?</tool_call>", "", _)
+    |> regex_replace(r"(?s)<done>.*?</done>", "", _)
+    |> regex_replace(r"(?s)<assistant_prose>\s*(.*?)\s*</assistant_prose>", "$1", _)
+    |> regex_replace("(?m)^\\s*" + done_sentinel() + "\\s*$", "", _)
+    |> regex_replace(r"(?m)^\s*PLAN_READY\s*$", "", _)
+    |> { result -> result.trim() }
+}
+
+/** Extract the visible user-facing text from a workflow run. */
+pub fn visible_run_text(run: dict) -> string {
+  if run?.visible_text {
+    const cleaned = sanitized_visible_text(run?.visible_text)
+    if cleaned {
+      return cleaned
+    }
+  }
+  if run?.transcript {
+    const rendered = sanitized_visible_text(transcript_render_visible(run?.transcript))
+    if rendered {
+      return rendered
+    }
+  }
+  if (run?.artifacts?.count ?? 0) > 0 {
+    let i = len(run?.artifacts) - 1
+    while i >= 0 {
+      const artifact_item = run?.artifacts[i]
+      const artifact_text = workflow_result_text(artifact_item)
+      if artifact_text {
+        const cleaned = sanitized_visible_text(artifact_text)
+        if cleaned {
+          return cleaned
+        }
+      }
+      i = i - 1
+    }
+  }
+  return sanitized_visible_text(run?.text ?? "")
+}
+
+/**
+ * Extract the most useful textual payload from a post-turn or workflow result.
+ *
+ * Slot order alone is not enough to pick the body. Tool-result envelopes split
+ * typed facts from prose (a captured `harn.agent_tool_handler_result.v2` puts
+ * run facts in a dict and the readable body in `text`), so when a non-string
+ * lands in an earlier candidate slot than the body, taking the first merely
+ * truthy candidate returns that dict stringified. Every caller here parses or
+ * clamps prose and wants none of it: it reads as a body while matching nothing,
+ * so a passing verify registers as no pass.
+ *
+ * Preference is therefore by SHAPE first and slot second: any string beats a
+ * non-string, then a body nested one level inside a dict, and only then the
+ * original first-truthy behavior so no shape that used to yield text now yields
+ * "". Mirrors the `type_of(...) == "string"` guard in `completion_gate_raw_message_text`.
+ */
+pub fn workflow_result_text(result: dict) -> string {
+  const candidates = [
+    result?.result,
+    result?.text,
+    result?.message,
+    result?.output,
+    result?.content,
+    result?.value,
+  ]
+  for candidate in candidates {
+    if type_of(candidate) == "string" && candidate {
+      return to_string(candidate)
+    }
+  }
+  for candidate in candidates {
+    if type_of(candidate) == "dict" {
+      for key in ["text", "message", "output", "content", "value"] {
+        const nested = candidate?.[key]
+        if type_of(nested) == "string" && nested {
+          return to_string(nested)
+        }
+      }
+    }
+  }
+  for candidate in candidates {
+    if candidate {
+      return to_string(candidate)
+    }
+  }
+  return ""
+}

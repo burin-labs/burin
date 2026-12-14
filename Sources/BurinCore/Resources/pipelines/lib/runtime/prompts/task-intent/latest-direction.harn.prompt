@@ -1,0 +1,4 @@
+{{ task }}
+
+Later instructions from the person, sent while the agent was working, oldest first. Where one conflicts with anything above it, the later instruction is the task now:
+{{ steers }}

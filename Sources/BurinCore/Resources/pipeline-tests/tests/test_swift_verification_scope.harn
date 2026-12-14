@@ -1,0 +1,86 @@
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { feature_flags_reset_freeze } from "../../pipelines/lib/host/feature-flags"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/completion-judge"
+import {
+  workflow_command_result_fixture,
+  workflow_completion_gate_payload,
+} from "./workflow_runtime_test_helpers"
+
+fn pin_no_project_command(runtime: HarnessRuntime, sid: string, enabled: bool) -> nil {
+  const flag = "burin.host_run_verify.${sid}.test_variant_override"
+  const command = "burin.host_run_verify.${sid}.command_override"
+  runtime.store_set(flag, enabled ? "on" : nil)
+  runtime.store_set(command, enabled ? {force_no_command: true} : nil)
+  return nil
+}
+
+pipeline test_host_run_verify_on_xctest_without_command_header_needs_a_typed_result(
+  harness: Harness,
+  task: any,
+) {
+  feature_flags_reset_freeze()
+  const run = {
+    role: "tool",
+    name: "run",
+    content:
+      "Command succeeded (exit 0). 1 passed, 0 failed (1 total)\n\nTest Suite 'BatteryProviderTests' started at 2026-07-05 14:04:09.942.\nTest Case '-[SysMonCoreTests.BatteryProviderTests testSample]' passed (0.001 seconds).\nTest Suite 'BatteryProviderTests' passed at 2026-07-05 14:04:09.943.\n\t Executed 1 test, with 0 failures (0 unexpected) in 0.001 seconds",
+  }
+  const typed = workflow_command_result_fixture(harness, "swift test", run.content, 0, "")
+  assert_eq(typed.data.test_outcome.execution, "executed")
+  for arm in [{typed: true, result: typed}, {typed: false, result: run}] {
+    const sid = "host-run-verify-no-project-xctest-typed-${arm.typed}"
+    pin_no_project_command(harness.runtime, sid, true)
+    const edit = {
+      role: "tool",
+      name: "edit",
+      content: "Created Tests/SysMonCoreTests/Providers/BatteryProviderTests.swift",
+    }
+    const done = {role: "assistant", content: "<done>${done_sentinel()}</done>"}
+    const status = burin_completion_verification_status(
+      harness,
+      workflow_completion_gate_payload([edit, arm.result, done]) + {session_id: sid},
+    )
+    assert(status.ok == arm.typed, "only the typed XCTest result verifies (typed=${arm.typed})")
+    if arm.typed {
+      assert(status.reason == "verified_after_write", "XCTest result keeps the verified reason")
+      assert(status.verification_after_last_write, "XCTest result should count after the write")
+    }
+    pin_no_project_command(harness.runtime, sid, false)
+  }
+  feature_flags_reset_freeze()
+}
+
+pipeline test_swift_check_scope_rejects_selection_unknown_flags_and_other_cwd(
+  harness: Harness,
+  task: any,
+) {
+  feature_flags_reset_freeze()
+  const output =
+    "Test Suite 'Selected tests' passed at 2026-07-05 14:04:09.943.\n    Executed 1 test, with 0 failures (0 unexpected) in 0.001 seconds"
+  for row in [
+    {command: "swift test --filter OtherTests", cwd: ""},
+    {command: "swift test --skip BatteryProviderTests", cwd: ""},
+    {command: "swift test --unknown-option", cwd: ""},
+    {command: "swift test", cwd: "unrelated"},
+  ] {
+    const sid = "swift-scope-${row.command}-${row.cwd}"
+    pin_no_project_command(harness.runtime, sid, true)
+    const run = workflow_command_result_fixture(harness, row.command, output, 0, row.cwd)
+    assert_eq(run.data.test_outcome.execution, "executed")
+    const status = burin_completion_verification_status(
+      harness,
+      workflow_completion_gate_payload(
+        [
+          {role: "tool", name: "edit", content: "Created Tests/BatteryProviderTests.swift"},
+          run,
+          {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+        ],
+      )
+        + {session_id: sid},
+    )
+    assert(!status.ok, "${row.command} in ${row.cwd} does not prove the changed work")
+    assert_eq(status.reason, "missing_verification")
+    pin_no_project_command(harness.runtime, sid, false)
+  }
+  feature_flags_reset_freeze()
+}

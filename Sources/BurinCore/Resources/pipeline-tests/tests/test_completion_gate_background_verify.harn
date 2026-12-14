@@ -1,0 +1,725 @@
+// Background verification must retain identity until its terminal result.
+// Historical text-only replays remain covered alongside current producer
+// envelopes. An unrelated automatic project verifier is isolated below.
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { parse_test_output } from "../../pipelines/lib/host/test-output"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  tool_result_run_duration_ms_from_record,
+  tool_result_run_outcome_from_record,
+  tool_result_test_outcome_claim,
+} from "../../pipelines/lib/tools/run-result-classify"
+import { seed_session_goal } from "./goal_session_fixture"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+/** The verifier the task DECLARED, which is the case the pins below were missing. */
+const DECLARED_VERIFY_COMMAND = "cargo test -p logq-query --test agg_extra_test"
+
+/** The source write that put the work in the workspace. */
+fn created_test_file() -> dict {
+  return {
+    role: "tool",
+    name: "edit",
+    content: "[result of edit]\nCreated Tests/SysMonCoreTests/Providers/DiskProviderTests.swift",
+  }
+}
+
+/**
+ * The runner's real handle banner, verbatim in shape from the live trial: the
+ * command has STARTED, nothing has been decided, and no output is here yet.
+ */
+fn verify_returned_a_handle(handle_id: string = "hto-1062f-1") -> dict {
+  return {
+    role: "tool",
+    name: "verify",
+    content: join(
+      [
+        "[result of verify]",
+        "Command running in background. Handle: ${handle_id} (poll with poll_command, wait with wait_command, cancel with kill_command). Read live output with read_command_output({ handle_id: \"${handle_id}\" }). Output artifact: /tmp/repo/.burin/headless-cache/tmp/combined.txt",
+        "[end of verify result]",
+      ],
+      "\n",
+    ),
+  }
+}
+
+/** The awaited result, where the exit status and the passing tests actually arrive. */
+fn wait_command_returned_the_green_run() -> dict {
+  return {
+    role: "tool",
+    name: "wait_command",
+    content: join(
+      [
+        "[result of wait_command]",
+        "Command succeeded (exit 0)",
+        "Test Suite 'DiskProviderTests' started",
+        "Executed 7 tests, with 0 failures (0 unexpected)",
+        "[end of wait_command result]",
+      ],
+      "\n",
+    ),
+  }
+}
+
+/** A live awaited result carries identity in producer data, never call arguments. */
+fn live_wait_command_returned_the_green_run(handle_id: string) -> dict {
+  return live_tool_result(
+    "wait_command",
+    "wait-${handle_id}",
+    wait_command_returned_the_green_run().content,
+    live_run_outcome("", "succeeded", 0, handle_id),
+  )
+}
+
+/** The same awaited result, but the suite came back RED. */
+fn wait_command_returned_a_red_run() -> dict {
+  return {
+    role: "tool",
+    name: "wait_command",
+    content: join(
+      [
+        "[result of wait_command]",
+        "Command failed (exit 1)",
+        "Test Suite 'DiskProviderTests' started",
+        "DiskProviderTests.testMountPointsAreNonEmpty : XCTAssertFalse failed",
+        "Executed 7 tests, with 2 failures (0 unexpected)",
+        "[end of wait_command result]",
+      ],
+      "\n",
+    ),
+  }
+}
+
+/** A live unrelated command result with no verification-shaped output. */
+fn live_unrelated_wait_command_result(handle_id: string) -> dict {
+  return live_tool_result(
+    "wait_command",
+    "wait-${handle_id}",
+    "[result of wait_command]\nCommand succeeded (exit 0)\nbackground indexing complete",
+    live_run_outcome("", "succeeded", 0, handle_id),
+  )
+}
+
+/** A poll that confirms the command is still running does not resolve it. */
+fn live_poll_command_still_running(handle_id: string) -> dict {
+  return live_tool_result(
+    "poll_command",
+    "poll-${handle_id}",
+    "[result of poll_command]\nCommand still running. Handle: ${handle_id}",
+    live_run_outcome("", "running", -1, handle_id),
+  )
+}
+
+fn isolated_status(
+  harness: Harness,
+  session_id: string,
+  messages: list,
+  command: string = "",
+) -> dict {
+  harness.agent.open(session_id)
+  if command {
+    const _ = seed_session_goal(
+      harness.agent,
+      session_id,
+      "Finish once the declared verifier passes",
+      {verify_command: command},
+    )
+  }
+  const key = "burin.host_run_verify.${session_id}.command_override"
+  const previous = harness.runtime.store_get(key)
+  harness.runtime.store_set(key, {force_no_command: true})
+  defer {
+    harness.runtime.store_set(key, previous)
+  }
+  return burin_completion_verification_status(
+    harness,
+    workflow_completion_gate_payload(
+      messages + [{role: "assistant", content: "The task is complete.\n\n${done_sentinel()}"}],
+    )
+      + {session_id: session_id},
+  )
+}
+
+fn closure_status(harness: Harness, messages: list) -> dict {
+  return isolated_status(harness, "bg-verify-no-declared-command", messages)
+}
+
+pipeline test_awaited_green_verify_satisfies_the_gate(harness: Harness) {
+  // THE EXHIBIT. Write, verify returns a handle, the awaited result is green,
+  // the model stops. The gate must honor that stop: the verification the task
+  // asked for ran, on the host, and passed.
+  const status = closure_status(
+    harness,
+    [created_test_file(), verify_returned_a_handle(), wait_command_returned_the_green_run()],
+  )
+  assert(status.saw_write, "the source write must still be seen; got ${json_stringify(status)}")
+  assert(
+    status.ok,
+    "a verify whose AWAITED result is exit 0 with passing tests must satisfy the completion gate, even though the verify tool itself only returned a handle; got ${json_stringify(status)}",
+  )
+}
+
+pipeline test_awaited_red_verify_still_vetoes(harness: Harness) {
+  // The gate must not become a rubber stamp. Following the handle to its result
+  // means following it to a FAILING result too. This is the pin that separates
+  // "the gate can now see the awaited outcome" from "the gate stopped checking".
+  const status = closure_status(
+    harness,
+    [created_test_file(), verify_returned_a_handle(), wait_command_returned_a_red_run()],
+  )
+  assert(
+    !status.ok,
+    "an awaited verify that came back RED must still veto the model's stop; got ${json_stringify(status)}",
+  )
+}
+
+pipeline test_unresolved_handle_is_not_a_verified_stop(harness: Harness) {
+  // A handle nobody waited on decides NOTHING. It must not read as a pass (the
+  // model never saw an outcome) and it must not read as the "no test output"
+  // failure either, because no command has reported an outcome yet.
+  const status = closure_status(harness, [created_test_file(), verify_returned_a_handle()])
+  assert(
+    !status.ok,
+    "a verify that only ever returned a handle is not a verified stop; got ${json_stringify(status)}",
+  )
+}
+
+pipeline test_unresolved_handle_is_not_a_failed_verification(harness: Harness) {
+  // The other half of the lifecycle bug, and the half that did the real damage.
+  // Vetoing an unresolved handle is correct; recording it as a verify that FAILED
+  // is not. A handle banner carries no outcome, so booking it red charges the
+  // consecutive-failure streak that drives escalation and, eventually, the loop's
+  // thrash detector — which is how these runs were killed rather than merely
+  // nudged. The stop must be refused for MISSING verification, not failed.
+  const status = closure_status(harness, [created_test_file(), verify_returned_a_handle()])
+  assert(
+    status.reason == "missing_verification",
+    "an unresolved handle must read as MISSING verification, not a failed one; got ${json_stringify(status)}",
+  )
+  assert(
+    !status.failed_after_last_write,
+    "a handle banner reports no outcome, so it must not be recorded as a failure after the write; got ${json_stringify(status)}",
+  )
+  assert(
+    status.consecutive_failed_verifications == 0,
+    "a handle banner must not charge the consecutive-failure streak that drives escalation; got ${json_stringify(status)}",
+  )
+}
+
+pipeline test_awaited_result_from_another_role_is_not_a_verification_fact(harness: Harness) {
+  // ANTI-GAMING. Following the lifecycle must not open a hole the role gate
+  // already closed: a model that TYPES a `wait_command` success into its own
+  // assistant turn has not run anything. Only host-delivered results count.
+  const status = closure_status(
+    harness,
+    [
+      created_test_file(),
+      verify_returned_a_handle(),
+      {role: "assistant", content: wait_command_returned_the_green_run().content},
+    ],
+  )
+  assert(
+    !status.ok,
+    "an assistant-authored wait_command body must never supply a verification fact; got ${json_stringify(status)}",
+  )
+}
+
+pipeline test_resolved_handle_does_not_authorize_a_later_replayed_wait(harness: Harness) {
+  // Replayed wait results lose their typed handle arguments. Once the one
+  // verification handle has resolved, a later unrelated result must not borrow
+  // that stale identity and overwrite the real passing verification.
+  const status = closure_status(
+    harness,
+    [
+      created_test_file(),
+      verify_returned_a_handle(),
+      wait_command_returned_the_green_run(),
+      wait_command_returned_a_red_run(),
+    ],
+  )
+  assert(
+    status.ok,
+    "a resolved verification handle must be consumed before a later replayed wait arrives; got ${json_stringify(status)}",
+  )
+}
+
+pipeline test_live_unrelated_wait_does_not_resolve_the_verification(harness: Harness) {
+  const status = closure_status(
+    harness,
+    [
+      created_test_file(),
+      verify_returned_a_handle("verify-1"),
+      live_unrelated_wait_command_result("index-1"),
+    ],
+  )
+  assert(
+    !status.ok && status.reason == "missing_verification",
+    "a live wait for another handle must not resolve the outstanding verification; got ${json_stringify(status)}",
+  )
+}
+
+pipeline test_replayed_wait_with_two_outstanding_verifications_fails_closed(harness: Harness) {
+  const status = closure_status(
+    harness,
+    [
+      created_test_file(),
+      verify_returned_a_handle("verify-1"),
+      verify_returned_a_handle("verify-2"),
+      wait_command_returned_the_green_run(),
+    ],
+  )
+  assert(
+    !status.ok && status.reason == "missing_verification",
+    "a replayed wait without an id cannot choose between two outstanding verification handles; got ${json_stringify(status)}",
+  )
+}
+
+pipeline test_live_wait_resolves_one_of_two_verifications_exactly(harness: Harness) {
+  const status = closure_status(
+    harness,
+    [
+      created_test_file(),
+      verify_returned_a_handle("verify-1"),
+      verify_returned_a_handle("verify-2"),
+      live_wait_command_returned_the_green_run("verify-2"),
+    ],
+  )
+  assert(
+    status.ok,
+    "a live wait with an exact id must resolve that verification even when another is outstanding; got ${json_stringify(status)}",
+  )
+}
+
+pipeline test_running_poll_keeps_the_verification_handle_outstanding(harness: Harness) {
+  const status = closure_status(
+    harness,
+    [
+      created_test_file(),
+      verify_returned_a_handle("verify-1"),
+      live_poll_command_still_running("verify-1"),
+      wait_command_returned_the_green_run(),
+    ],
+  )
+  assert(
+    status.ok,
+    "a nonterminal poll must leave the sole verification handle available for its later replayed result; got ${json_stringify(status)}",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// bc#8025: awaited results must resolve the declared verifier, not another run.
+
+// -------------------------------------------------------------------------------------------------
+
+fn unrelated_run_returned_a_handle(handle_id: string) -> dict {
+  return live_run_banner("cargo build -p logq-query", handle_id, "run-${handle_id}")
+}
+
+fn declared_verifier_status(harness: Harness, session_id: string, messages: list) -> dict {
+  return isolated_status(harness, session_id, messages, DECLARED_VERIFY_COMMAND)
+}
+
+pipeline test_an_awaited_green_declared_verifier_satisfies_the_gate(harness: Harness) {
+  // THE FALSIFIER. Identical to the exhibit above except the task declares its
+  // verifier, which is the shape every eval trial runs in.
+  const status = declared_verifier_status(
+    harness,
+    "bg-verify-declared-green",
+    [
+      created_test_file(),
+      verify_returned_a_handle("hto-39d6a-2"),
+      live_wait_command_returned_the_green_run("hto-39d6a-2"),
+    ],
+  )
+  assert(status.saw_write, "the source write must still be seen; got ${json_stringify(status)}")
+  assert(
+    status.ok,
+    "an awaited exit-0 result for the DECLARED verifier's own handle must satisfy the gate; got ${json_stringify(status)}",
+  )
+}
+
+pipeline test_an_awaited_red_declared_verifier_still_vetoes(harness: Harness) {
+  // Direction control. Following the handle means following it to a red too, or
+  // this trades a false failure for a false success.
+  const status = declared_verifier_status(
+    harness,
+    "bg-verify-declared-red",
+    [
+      created_test_file(),
+      verify_returned_a_handle("hto-39d6a-3"),
+      live_tool_result(
+        "wait_command",
+        "wait-red",
+        wait_command_returned_a_red_run().content,
+        live_run_outcome("", "failed", 1, "hto-39d6a-3"),
+      ),
+    ],
+  )
+  assert(
+    !status.ok,
+    "an awaited verify that came back RED must still veto the stop; got ${json_stringify(status)}",
+  )
+}
+
+pipeline test_an_awaited_unrelated_background_run_does_not_satisfy_the_declared_verifier(
+  harness: Harness,
+) {
+  // Direction control. A plain `run` backgrounds and issues a handle too. Its
+  // green result is not the declared verifier's result, and crediting it would
+  // let any long build close the gate.
+  const status = declared_verifier_status(
+    harness,
+    "bg-verify-unrelated-run",
+    [
+      created_test_file(),
+      unrelated_run_returned_a_handle("hto-39d6a-4"),
+      live_wait_command_returned_the_green_run("hto-39d6a-4"),
+    ],
+  )
+  assert(
+    !status.ok,
+    "a background `run` that is not the declared verifier must not satisfy the gate; got ${json_stringify(status)}",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// The archived specimen, in its own words. Strings below are lifted from the
+// canonical event log of eval run 20260905-110710-0648ac61-5aa: the verify
+// banner at event 264, the awaited body at event 287. The gate must credit the
+// pass and must stop telling the actor its verification failed.
+
+// -------------------------------------------------------------------------------------------------
+
+const SPECIMEN_VERIFY_COMMAND = "cargo test -p logq-query --test agg_extra_test"
+
+fn specimen_edit() -> dict {
+  return {
+    role: "tool",
+    name: "edit",
+    content:
+      "[result of edit]\nPatched crates/logq-query/src/lexer.rs: replaced 3 lines with 4 lines",
+  }
+}
+
+fn specimen_verify_banner() -> dict {
+  return {
+    role: "tool",
+    name: "verify",
+    content: join(
+      [
+        "[result of verify]",
+        "Command running in background. Handle: hto-39d6a-2 (poll with poll_command, wait with wait_command, cancel with kill_command). Read live output with read_command_output({ handle_id: \"hto-39d6a-2\" }).",
+        "[end of verify result]",
+      ],
+      "\n",
+    ),
+  }
+}
+
+fn specimen_awaited_pass() -> dict {
+  return {
+    role: "tool",
+    name: "wait_command",
+    args: {handle_id: "hto-39d6a-2"},
+    content: join(
+      [
+        "[result of wait_command]",
+        "Command succeeded (exit 0)",
+        "test median_returns_middle_value_for_odd_sample ... ok",
+        "test parse_query_accepts_median_aggregation ... ok",
+        "",
+        "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "[end of wait_command result]",
+      ],
+      "\n",
+    ),
+  }
+}
+
+fn specimen_status(harness: Harness, session_id: string, messages: list) -> dict {
+  return isolated_status(harness, session_id, messages, SPECIMEN_VERIFY_COMMAND)
+}
+
+pipeline test_the_archived_specimen_is_credited_and_stops_being_told_it_failed(harness: Harness) {
+  const status = specimen_status(
+    harness,
+    "bg-verify-specimen",
+    [specimen_edit(), specimen_verify_banner(), specimen_awaited_pass()],
+  )
+  assert(
+    status.ok,
+    "the specimen's verification passed at exit 0 and must be credited; got ${json_stringify(status)}",
+  )
+  const specimen_feedback = to_string(status?.feedback ?? "")
+  assert(
+    !specimen_feedback.contains("Verification did not pass"),
+    "and the run must stop being told its verification failed; got ${specimen_feedback}",
+  )
+}
+
+/**
+ * An edit the post-edit checker carded errors on.
+ *
+ * This is what puts the gate into its failed state WITHOUT any verification
+ * having run: the diagnostics come from the edit dispatcher's checker, not from
+ * a verifier. Markers are the configured blocking pair in
+ * `data/tool-result-classification.json`.
+ */
+fn specimen_edit_with_blocking_diagnostics() -> dict {
+  return {
+    role: "tool",
+    name: "edit",
+    content: join(
+      [
+        "[result of edit]",
+        "Patched crates/logq-query/src/lexer.rs: replaced 3 lines with 4 lines",
+        "",
+        "## Diagnostics (2 errors, via rust-analyzer)",
+        "crates/logq-query/src/lexer.rs:41:9: error: cannot find value `median` in this scope",
+        "-> fix these errors before running verification",
+        "[end of edit result]",
+      ],
+      "\n",
+    ),
+  }
+}
+
+pipeline test_a_gate_with_no_verification_yet_does_not_claim_one_failed(harness: Harness) {
+  // The second defect. The gate is in its FAILED state, from an edit the
+  // checker carded errors on, and no verification has run at all. The cue may
+  // not assert that a verification failed or point the actor at "the failed run
+  // output", because neither exists.
+  const status = specimen_status(
+    harness,
+    "bg-verify-none-run",
+    [specimen_edit_with_blocking_diagnostics()],
+  )
+  assert(!status.ok, "an unverified write must still block the stop")
+  assert(
+    status.failed_after_last_write,
+    "this case is only meaningful in the gate's FAILED state; got ${json_stringify(status)}",
+  )
+  const feedback = to_string(status?.feedback ?? "")
+  assert(
+    !feedback.contains("Verification did not pass"),
+    "the cue must not assert a failure that never happened; got ${feedback}",
+  )
+  assert(
+    !feedback.contains("inspect the failed run output"),
+    "and must not point at run output that does not exist; got ${feedback}",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// bc#9377/#9383: live identity and test authority arrive under `_harn.data`,
+// without `args`. A lint producer's did_not_run/unknown abstains; it must not
+// be mistaken for measured zero execution, even when rendered counts are zero.
+
+// -------------------------------------------------------------------------------------------------
+
+const LIVE_LINT_COMMAND = "pnpm run lint:harn"
+
+fn live_run_outcome(command: string, status: string, exit_code: int, handle_id: string) -> dict {
+  return {
+    schema: "burin.tool_run_outcome.v1",
+    command: command,
+    command_status: status,
+    exit_code: exit_code,
+    handle_id: handle_id,
+    duration_ms: 10000,
+    intent: "",
+  }
+}
+
+fn live_tool_result(
+  name: string,
+  call_id: string,
+  text: string,
+  outcome: dict,
+  test_outcome: dict? = nil,
+) -> dict {
+  return {
+    role: "tool_result",
+    name: name,
+    tool_call_id: call_id,
+    is_error: false,
+    content: text,
+    _harn: {
+      kind: "tool_result",
+      outcome: "ok",
+      tool_call_id: call_id,
+      tool_name: name,
+      data: {
+        command_status: outcome.command_status,
+        denial: nil,
+        dispatch_error: false,
+        run_outcome: outcome,
+        test_outcome: test_outcome,
+      },
+    },
+  }
+}
+
+fn live_run_banner(command: string, handle_id: string, call_id: string) -> dict {
+  return live_tool_result(
+    "run",
+    call_id,
+    "[result of run]\nCommand running in background. Handle: ${handle_id} (poll with poll_command, wait with wait_command, cancel with kill_command). Read live output with read_command_output({ handle_id: \"${handle_id}\" }).",
+    live_run_outcome(command, "running", -1, handle_id),
+  )
+}
+
+fn live_awaited(harness: Harness, handle_id: string, call_id: string, succeeded: bool) -> dict {
+  const status_line = if succeeded {
+    "Command succeeded (exit 0)"
+  } else {
+    "Command failed (exit 1)"
+  }
+  return live_tool_result(
+    "wait_command",
+    call_id,
+    "[result of wait_command]\n${status_line}\nTest result: 0 passed, 0 failed (0 total)",
+    live_run_outcome(
+      "/bin/zsh -c ${LIVE_LINT_COMMAND}",
+      if succeeded {
+        "succeeded"
+      } else {
+        "failed"
+      },
+      if succeeded {
+        0
+      } else {
+        1
+      },
+      handle_id,
+    ),
+    parse_test_output(
+      harness,
+      "lint finished",
+      if succeeded {
+        0
+      } else {
+        1
+      },
+      LIVE_LINT_COMMAND,
+    ),
+  )
+}
+
+fn live_declared_lint_status(harness: Harness, session_id: string, messages: list) -> dict {
+  return isolated_status(harness, session_id, messages, LIVE_LINT_COMMAND)
+}
+
+pipeline test_a_live_backgrounded_run_of_the_declared_verifier_is_credited(harness: Harness) {
+  // THE FALSIFIER. Before bc#9377 the banner had no command the gate could read,
+  // so the handle was never the declared verifier's and this pass was dropped.
+  const awaited = live_awaited(harness, "hto-101ff-3", "toolu_wait_3", true)
+  const claim = tool_result_test_outcome_claim(awaited)
+  assert(claim.claimed && claim.outcome?.status == "did_not_run")
+  assert(claim.outcome?.execution == "unknown", "the actual lint producer abstained")
+  const typed = tool_result_run_outcome_from_record(awaited, "Command failed (exit 1)")
+  assert(typed.command_status == "succeeded", "producer status outranks conflicting prose")
+  assert(typed.command == "/bin/zsh -c ${LIVE_LINT_COMMAND}")
+  assert(tool_result_run_duration_ms_from_record(awaited) == 10000)
+  const status = live_declared_lint_status(
+    harness,
+    "bg-verify-live-declared-green",
+    [
+      created_test_file(),
+      live_run_banner(LIVE_LINT_COMMAND, "hto-101ff-3", "toolu_run_3"),
+      awaited,
+    ],
+  )
+  assert(
+    status.ok,
+    "a live `run` of the declared verifier that passes through its handle must satisfy the gate; got ${json_stringify(status)}",
+  )
+}
+
+pipeline test_live_test_execution_authority_stays_distinct_from_lint_abstention(harness: Harness) {
+  for case in [
+    {
+      execution: "executed",
+      body:
+        "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+    },
+    {
+      execution: "zero",
+      body:
+        "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+    },
+    {execution: "unproven", body: "BUILD SUCCESSFUL"},
+  ] {
+    const produced = parse_test_output(harness, case.body, 0, DECLARED_VERIFY_COMMAND)
+    assert(produced?.execution == case.execution, "the producer reached ${case.execution}")
+    const record = live_tool_result(
+      "run",
+      "run-${case.execution}",
+      "[result of run]\nCommand succeeded (exit 0)",
+      live_run_outcome(DECLARED_VERIFY_COMMAND, "succeeded", 0, ""),
+      produced,
+    )
+    const claim = tool_result_test_outcome_claim(record)
+    assert(claim.claimed && claim.outcome?.execution == case.execution)
+    const sid = "bg-verify-live-${case.execution}"
+    const status = declared_verifier_status(harness, sid, [created_test_file(), record])
+    assert(
+      status.ok == (case.execution == "executed"),
+      "${case.execution}: ${json_stringify(status)}",
+    )
+    assert(harness.runtime.store_get("burin.host_run_verify.${sid}.command_override") == nil)
+  }
+}
+
+pipeline test_live_lint_abstention_does_not_hide_a_masked_compile_failure(harness: Harness) {
+  const awaited = live_awaited(harness, "masked-compile", "wait-masked-compile", true)
+  const status = live_declared_lint_status(
+    harness,
+    "bg-verify-live-masked-compile",
+    [
+      created_test_file(),
+      live_run_banner(LIVE_LINT_COMMAND, "masked-compile", "run-masked-compile"),
+      awaited + {content: awaited.content + "\nCompilation failed"},
+    ],
+  )
+  assert(!status.ok && status.failed_after_last_write, "real failure markers still veto")
+}
+
+pipeline test_a_live_backgrounded_declared_verifier_that_fails_still_vetoes(harness: Harness) {
+  const status = live_declared_lint_status(
+    harness,
+    "bg-verify-live-declared-red",
+    [
+      created_test_file(),
+      live_run_banner(LIVE_LINT_COMMAND, "hto-101ff-1", "toolu_run_1"),
+      live_awaited(harness, "hto-101ff-1", "toolu_wait_1", false),
+    ],
+  )
+  assert(
+    !status.ok,
+    "a live declared verifier that fails through its handle must still veto; got ${json_stringify(status)}",
+  )
+}
+
+pipeline test_a_live_backgrounded_unrelated_run_does_not_satisfy_the_declared_verifier(
+  harness: Harness,
+) {
+  // The typed command is read, not trusted: a long build that is not the
+  // declared verifier still cannot close the gate.
+  const status = live_declared_lint_status(
+    harness,
+    "bg-verify-live-unrelated",
+    [
+      created_test_file(),
+      live_run_banner("pnpm run build", "hto-101ff-4", "toolu_run_4"),
+      live_awaited(harness, "hto-101ff-4", "toolu_wait_4", true),
+    ],
+  )
+  assert(
+    !status.ok,
+    "a live background run that is not the declared verifier must not satisfy the gate; got ${json_stringify(status)}",
+  )
+}

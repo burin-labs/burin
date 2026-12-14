@@ -1,0 +1,8 @@
+Example A:
+- Outcome: tests pass, but the new test file is verbose, duplicates local helpers, and ignores nearby naming style.
+- Appropriate scores: correctness=5, style_match=2, convention_match=2, scope_discipline=4, turn_efficiency=3.
+- Appropriate finding:
+  category=style_match
+  severity=medium
+  message=Passing output still reads unlike the surrounding test suite and duplicates patterns the repo already provides.
+  evidence=final.diff: repeated helper boilerplate and mismatched test naming

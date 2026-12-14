@@ -1,0 +1,16 @@
+/**
+ * Normalize a completed tool event's raw output at the Harn event boundary.
+ * Live `AgentEvent::ToolCallUpdate.raw_output` is usually a bare string, while
+ * some tools and tests supply a dict. Consumers must not assume `.text` exists.
+ */
+pub fn agent_event_raw_output_text(event: dict) -> string {
+  const raw = event?.raw_output
+  const shape = type_of(raw)
+  if shape == "string" {
+    return to_string(raw ?? "")
+  }
+  if shape == "dict" {
+    return to_string(raw?.text ?? raw?.output ?? raw?.body ?? "")
+  }
+  return ""
+}

@@ -1,0 +1,878 @@
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  PreparedRun,
+  PreparedRunOperation,
+  agent_run_preparation,
+  refused_run_preparation,
+} from "../../pipelines/lib/host/agent-run-tools"
+import { host_project_root } from "../../pipelines/lib/host/workspace"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { fixture_repo, sh, with_repository, wrote } from "./repository_commit_checks_test_helpers"
+
+fn run_tool(harness: Harness) -> dict {
+  const registry = select_tools(harness, ["run"])
+  const entries = registry.tools.filter({ entry -> entry.name == "run" })
+  assert_eq(len(entries), 1, "the canonical Run tool must own preparation")
+  return entries[0]
+}
+
+/** A tool cannot reread host input after its surface has captured it. */
+pipeline test_run_intent_prepares_the_captured_host_verifier(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(
+        path_join(root, "package.json"),
+        json_stringify({scripts: {test: "wrong"}}),
+      )
+      with_repository(
+        harness.testing,
+        root,
+        {},
+        { ->
+          assert_eq(
+            host_project_root(harness),
+            root,
+            "bind the product workspace before entering consent",
+          )
+          const input = {verify_command: "printf captured-verifier"}
+          const registry = tool_define(
+            tool_registry(),
+            "run",
+            "Inspect bound intent",
+            {
+              parameters: {},
+              prepare: { args -> agent_run_preparation(harness, args, input) },
+              handler: { _args -> json_stringify(tool_invocation_binding().operation) },
+            },
+          )
+          const result = agent_dispatch_tool_call(
+            harness.tools,
+            {id: "captured_host_verifier", name: "run", arguments: {intent: "test"}},
+            registry,
+          )
+          assert(result?.ok, "captured intent must reach consent: ${json_stringify(result)}")
+          assert(
+            to_string(result).contains("printf captured-verifier"),
+            "consent must show the host-declared verifier, not a newly inferred project default: ${json_stringify(result)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+fn bound_operation_registry(entry: dict) -> dict {
+  return tool_define(
+    tool_registry(),
+    "run",
+    "Inspect bound intent",
+    {
+      parameters: {},
+      prepare: entry.prepare,
+      handler: { _args -> json_stringify(tool_invocation_binding()) },
+    },
+  )
+}
+
+/** A conversation's saved goal is cold on its next turn; Run must still prepare read-only. */
+pipeline test_run_prepares_against_a_cold_persisted_goal(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = fixture_repo(harness, path_join(root, "repo"), "")
+      const goal_id = "cold-run-goal-" + harness.random.uuid()
+      seed_session_goal(
+        harness.agent,
+        goal_id,
+        "Report a command",
+        {verify_command: "printf verified"},
+      )
+      harness.agent.close(goal_id)
+      assert(!harness.agent.exists(goal_id), "the goal session must be cold")
+      const before = harness.agent.session_store_events(goal_id)
+      assert(len(before.value ?? []) > 0, "the goal must be persisted, not absent")
+      with_repository(
+        harness.testing,
+        repo,
+        {session_goal_id: goal_id},
+        { ->
+          const registry = bound_operation_registry(run_tool(harness))
+          const plain = agent_dispatch_tool_call(
+            harness.tools,
+            {id: "cold_goal_plain", name: "run", arguments: {command: "printf hello"}},
+            registry,
+          )
+          assert(
+            plain?.ok && !to_string(plain).contains("refusal"),
+            "a plain command must reach consent unrefused: ${json_stringify(plain)}",
+          )
+          assert(to_string(plain).contains("printf hello"))
+          const promoted = agent_dispatch_tool_call(
+            harness.tools,
+            {id: "cold_goal_verifier", name: "run", arguments: {command: "printf verified"}},
+            registry,
+          )
+          assert(promoted?.ok, "the saved verifier must reach consent: ${json_stringify(promoted)}")
+          assert(
+            to_string(promoted).contains("declared_verifier"),
+            "the cold goal's verifier must still be recognized: ${json_stringify(promoted)}",
+          )
+        },
+      )
+      assert(!harness.agent.exists(goal_id), "preparation must not leave the goal session open")
+      assert_eq(
+        harness.agent.session_store_events(goal_id),
+        before,
+        "preparation must not record a lifecycle event on the goal session",
+      )
+      reset_session_goal(harness.agent, goal_id)
+      harness.agent.close(goal_id)
+    },
+  )
+}
+
+/** Negative control: the read-only boundary still refuses a session lifecycle write. */
+pipeline test_run_preparation_still_refuses_a_lifecycle_write(harness: Harness) {
+  const opened = "prep-open-control-" + harness.random.uuid()
+  const registry = tool_define(
+    tool_registry(),
+    "run",
+    "Lifecycle write control",
+    {
+      parameters: {},
+      prepare: { _args ->
+        harness.agent.open(opened)
+        return refused_run_preparation({}, "unreachable")
+      },
+      handler: { _args -> "must not fire" },
+    },
+  )
+  const result = agent_dispatch_tool_call(
+    harness.tools,
+    {id: "lifecycle_control", name: "run", arguments: {}},
+    registry,
+  )
+  assert(!(result?.ok ?? false), "a lifecycle write in preparation must be refused")
+  assert(
+    to_string(result).contains("not a read-only invocation preparation operation"),
+    "the refusal must name the boundary: ${json_stringify(result)}",
+  )
+  assert(!harness.agent.exists(opened), "the refused open must not create a session")
+}
+
+/** Both consent surfaces resolve the same linked worktree without process authority. */
+pipeline test_verify_and_promoted_run_bind_the_actual_linked_root(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const main = fixture_repo(harness, path_join(root, "main"), "")
+      const lane = path_join(root, "lane")
+      sh(harness, main, "git worktree add -q -b lane ${lane}")
+      const real_lane = sh(harness, lane, "git rev-parse --show-toplevel").trim()
+      const sid = harness.agent.open(nil)
+      harness.agent.inject(sid, {role: "user", content: "work in the lane"})
+      harness.agent.inject(sid, wrote(path_join(real_lane, "src/app.py"))[0])
+      const _ = seed_session_goal(harness.agent, sid, "Verify lane", {verify_command: "pwd"})
+      with_repository(
+        harness.testing,
+        main,
+        {session_id: sid},
+        { ->
+          const verify = select_tools(harness, ["verify"]).tools[0]
+          const run = run_tool(harness)
+          const facts: PreparedRun = verify.prepare({})
+          const promoted: PreparedRun = run.prepare({command: "pwd"})
+          assert_eq(
+            facts.goal?.objective,
+            "Verify lane",
+            "the approved goal is bound for the recheck",
+          )
+          assert_eq(facts.run_resolution?.command, "pwd")
+          assert_eq(facts.arguments.verify_command, "pwd")
+          assert_eq(facts.operation.cwd, real_lane)
+          assert_eq(facts.operation.command, "pwd")
+          assert_eq(promoted.operation, facts.operation)
+          assert_eq(promoted.arguments.cwd, real_lane)
+          assert_eq(promoted.origin, "declared_verifier")
+          for entry in [verify, run] {
+            const registry = tool_define(
+              tool_registry(),
+              entry.name,
+              "Read bound verifier",
+              {
+                parameters: {},
+                prepare: entry.prepare,
+                handler: { _args -> json_stringify(tool_invocation_binding()) },
+              },
+            )
+            const result = agent_dispatch_tool_call(
+              harness.tools,
+              {
+                id: "bound_${entry.name}",
+                name: entry.name,
+                arguments: entry.name == "run" ? {command: "pwd"} : {},
+              },
+              registry,
+            )
+            assert(
+              result?.ok,
+              "linked repository identity must work in real readonly preparation: ${json_stringify(result)}",
+            )
+            assert(
+              to_string(result).contains(real_lane),
+              "handler must receive the approved linked root",
+            )
+            const executable = tool_define(
+              tool_registry(),
+              entry.name,
+              "Execute the bound verifier",
+              {parameters: {}, prepare: entry.prepare, handler: entry.handler},
+            )
+            const executed = with_capability_fixtures(
+              harness.testing,
+              [
+                {
+                  capability: "permission",
+                  method: "request",
+                  unregistered_ok: true,
+                  result: {approved: true},
+                  repeat: true,
+                },
+              ],
+              { _ ->
+                agent_dispatch_tool_call(
+                  harness.tools,
+                  {
+                    id: "executed_${entry.name}",
+                    name: entry.name,
+                    arguments: entry.name == "run" ? {command: "pwd"} : {},
+                  },
+                  executable,
+                )
+              },
+            )
+            assert(executed?.ok, "the canonical handler must run: ${json_stringify(executed)}")
+            assert(
+              to_string(executed).contains(real_lane),
+              "the verifier must execute in the approved root: ${json_stringify(executed)}",
+            )
+            assert(
+              to_string(executed).contains("succeeded"),
+              "the actual verifier must complete successfully: ${json_stringify(executed)}",
+            )
+          }
+        },
+      )
+      reset_session_goal(harness.agent, sid)
+      harness.agent.close(sid)
+    },
+  )
+}
+
+/** A changed transcript root is detected by actual preparation rechecking. */
+pipeline test_verify_refuses_changed_root_before_dispatch(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const main = fixture_repo(harness, path_join(root, "main"), "")
+      const lane = path_join(root, "lane")
+      sh(harness, main, "git worktree add -q -b lane ${lane}")
+      const sid = harness.agent.open(nil)
+      const _ = seed_session_goal(harness.agent, sid, "Verify lane", {verify_command: "pwd"})
+      with_repository(
+        harness.testing,
+        main,
+        {session_id: sid},
+        { ->
+          const verify = select_tools(harness, ["verify"]).tools[0]
+          let dispatched = false
+          const registry = tool_define(
+            tool_registry(),
+            "verify",
+            "Changed root control",
+            {
+              parameters: {},
+              prepare: verify.prepare,
+              handler: { _args ->
+                dispatched = true
+                return "must not fire"
+              },
+            },
+          )
+          with_capability_fixtures(
+            harness.testing,
+            [
+              {
+                capability: "agent",
+                method: "session_messages",
+                result: wrote(path_join(main, "src/app.py")),
+                repeat: false,
+              },
+              {
+                capability: "agent",
+                method: "session_messages",
+                result: wrote(path_join(lane, "src/app.py")),
+                repeat: false,
+              },
+            ],
+            { _ ->
+              const result = agent_dispatch_tool_call(
+                harness.tools,
+                {id: "changed_root", name: "verify", arguments: {}},
+                registry,
+              )
+              assert(result?.ok == false, "a changed root must refuse")
+              assert(
+                to_string(result).contains("facts changed"),
+                "the bound comparison must fire: ${json_stringify(result)}",
+              )
+              assert(!dispatched)
+            },
+          )
+        },
+      )
+      reset_session_goal(harness.agent, sid)
+      harness.agent.close(sid)
+    },
+  )
+}
+
+/** The canonical goal state a session reports, as `harness.agent.goal` returns it. */
+fn goal_state_fixture(objective: string) -> dict {
+  return {
+    spec: {
+      objective: objective,
+      success_criteria: [],
+      retired_criteria: [],
+      constraints: [],
+      budget: {},
+    },
+    metadata: {
+      acceptance_note: "",
+      criterion_sources: {},
+      verification: {command: "pwd", source: "user"},
+      source: "user",
+    },
+    generation: 1,
+    created_at: "2026-10-22T00:00:00Z",
+    updated_at: "2026-10-22T00:00:00Z",
+    turn: "idle",
+  }
+}
+
+pipeline test_verify_refuses_changed_goal_and_untrusted_preview(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const sid = harness.agent.open(nil)
+      with_repository(
+        harness.testing,
+        root,
+        {session_id: sid, verify_command: "pwd"},
+        { ->
+          const verify = select_tools(harness, ["verify"]).tools[0]
+          let dispatched = false
+          const registry = tool_define(
+            tool_registry(),
+            "verify",
+            "Changed goal control",
+            {
+              parameters: {},
+              prepare: verify.prepare,
+              handler: { _args ->
+                dispatched = true
+                return "must not fire"
+              },
+            },
+          )
+          with_capability_fixtures(
+            harness.testing,
+            [
+              {
+                capability: "agent",
+                method: "goal",
+                result: goal_state_fixture("original task"),
+                repeat: false,
+              },
+              {capability: "runtime", method: "store_get", result: sid, repeat: false},
+              {
+                capability: "agent",
+                method: "goal",
+                result: goal_state_fixture("changed task"),
+                repeat: false,
+              },
+            ],
+            { _ ->
+              const attempted = try {
+                agent_dispatch_tool_call(
+                  harness.tools,
+                  {id: "changed_goal", name: "verify", arguments: {}},
+                  registry,
+                )
+              }
+              assert(
+                is_ok(attempted),
+                "dispatch observation: ${json_stringify(harness.testing.calls())}",
+              )
+              const result = unwrap(attempted)
+              assert(result?.ok == false)
+              assert(
+                to_string(result).contains("facts changed"),
+                "same command under a new goal must require new consent: ${json_stringify(result)}",
+              )
+              const reads = harness.testing.calls().filter(
+                { call -> call.capability == "agent" && call.method == "goal" },
+              )
+              assert(
+                len(reads) >= 2,
+                "the goal must be read again before the changed facts are refused: ${json_stringify(reads)}",
+              )
+              assert(reads.all({ read -> read.args == reads[0].args }))
+              assert(reads[0].args[0] == sid, "the changed fact must be this session's goal")
+              assert(!dispatched)
+            },
+          )
+          const preview: PreparedRun = verify.prepare({command: "untrusted", cwd: "untrusted"})
+          assert(
+            (preview.operation.refusal ?? "") != "" && preview.run_resolution == nil,
+            "model preview fields cannot replace owner-selected verifier facts",
+          )
+          assert(preview.operation.cwd == nil, "a model-supplied root is never shown as approved")
+        },
+      )
+      harness.agent.close(sid)
+    },
+  )
+}
+
+pipeline test_verify_without_a_verifier_never_produces_approval_facts(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_repository(
+        harness.testing,
+        root,
+        {},
+        { ->
+          const facts: PreparedRun = select_tools(harness, ["verify"]).tools[0].prepare({})
+          assert(
+            (facts.operation.refusal ?? "").contains("no active verification command"),
+            "the card states why verify will be refused",
+          )
+          assert_eq(facts.run_resolution, nil, "nothing is bound for execution")
+          assert_eq(facts.origin, "model", "dispatch re-derives the typed refusal")
+        },
+      )
+    },
+  )
+}
+
+/** Without a transcript there is no linked write, so the card names the project root. */
+pipeline test_verify_with_missing_session_shows_the_project_root(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_repository(
+        harness.testing,
+        root,
+        {session_id: "missing-prepared-session", verify_command: "pwd"},
+        { ->
+          assert(!harness.agent.exists("missing-prepared-session"))
+          const facts: PreparedRun = select_tools(harness, ["verify"]).tools[0].prepare({})
+          assert_eq(facts.operation.command, "pwd")
+          assert_eq(facts.operation.cwd, root)
+          assert_eq(facts.arguments.cwd, "", "dispatch keeps the project-root default")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_run_preparation_resolves_intent_before_consent_without_execution(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(
+        path_join(root, "package.json"),
+        json_stringify({scripts: {test: "touch prepared-ran"}}),
+      )
+      with_repository(
+        harness.testing,
+        root,
+        {},
+        { ->
+          const run_entry = run_tool(harness)
+          const facts = run_entry.prepare({intent: "test"})
+          // Spawns go through the command runner, which the capability call
+          // log never records; the script's own marker is the observation.
+          assert(
+            !harness.fs.exists(path_join(root, "prepared-ran")),
+            "preparation must not execute the command",
+          )
+          assert_eq(facts.operation.command, "npm test")
+          assert_eq(facts.operation.cwd, root)
+          assert_eq(facts.arguments.intent, "test", "dispatch must retain intent semantics")
+          assert_eq(facts.run_resolution.resolved_intent, "test")
+          assert(
+            facts.run_resolution.resolved_ecosystem != "",
+            "resolved ecosystem must survive consent",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_run_preparation_preserves_argv_and_resolves_relative_directory(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "nested"))
+      with_repository(
+        harness.testing,
+        root,
+        {},
+        { ->
+          const facts = run_tool(harness).prepare({argv: ["printf", "hello world"], cwd: "nested"})
+          assert_eq(facts.run_resolution.argv, ["printf", "hello world"])
+          assert_eq(facts.operation.cwd, path_join(root, "nested"))
+          assert(
+            facts.operation.command.contains("hello world"),
+            "consent must show the actual argv rendering",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_run_preparation_shows_every_fanout_command_with_its_directory(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "web"))
+      with_repository(
+        harness.testing,
+        root,
+        {},
+        { ->
+          const facts: PreparedRun = run_tool(harness).prepare(
+            {commands: [{command: "printf one"}, {argv: ["printf", "two"], cwd: "web"}]},
+          )
+          const operation: PreparedRunOperation = facts.operation
+          assert_eq(operation.command, "printf one\nprintf two")
+          const shown = operation.commands ?? []
+          assert_eq(len(shown), 2)
+          assert_eq(shown[0]?.cwd, root)
+          assert_eq(shown[1]?.cwd, path_join(root, "web"))
+          assert_eq(facts.arguments.commands, shown, "dispatch runs what was shown")
+          assert_eq(facts.run_resolution, nil)
+        },
+      )
+    },
+  )
+}
+
+pipeline test_run_preparation_refuses_ambiguous_command_before_consent(harness: Harness) {
+  const facts: PreparedRun = run_tool(harness).prepare(
+    {command: "printf unsafe", argv: ["printf", "different"]},
+  )
+  assert_eq(facts.operation.command, "printf unsafe", "the card shows what was asked")
+  assert((facts.operation.refusal ?? "") != "", "the card states why it will be refused")
+  assert_eq(facts.run_resolution, nil, "an ambiguous command is never bound for execution")
+}
+
+/**
+ * A model argument error is a typed tool error the model can correct, not a
+ * permission denial. FALSIFIER: make preparation throw again and the canonical
+ * handler's result reads `permission_denied` with "not permitted".
+ */
+pipeline test_run_argument_errors_stay_typed_errors_through_preparation(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_repository(
+        harness.testing,
+        root,
+        {},
+        { ->
+          const entry = run_tool(harness)
+          const registry = tool_define(
+            tool_registry(),
+            "run",
+            "Canonical run",
+            {parameters: {}, prepare: entry.prepare, handler: entry.handler},
+          )
+          const result = agent_dispatch_tool_call(
+            harness.tools,
+            {
+              id: "typed_error",
+              name: "run",
+              arguments: {command: "touch refused-ran", argv: ["touch", "refused-argv-ran"]},
+            },
+            registry,
+          )
+          assert(result?.ok == false, "the ambiguous call still fails: ${json_stringify(result)}")
+          assert(
+            result?.error_category != "permission_denied",
+            "an argument error must not read as a denial: ${json_stringify(result)}",
+          )
+          assert(
+            !to_string(result).contains("not permitted"),
+            "the model must not be told the tool is forbidden: ${json_stringify(result)}",
+          )
+          for marker in ["refused-ran", "refused-argv-ran"] {
+            assert(
+              !harness.fs.exists(path_join(root, marker)),
+              "the refused call must not spawn a process: ${marker}",
+            )
+          }
+        },
+      )
+    },
+  )
+}
+
+pipeline test_run_preparation_reaches_the_readonly_invocation_boundary(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(
+        path_join(root, "package.json"),
+        json_stringify({scripts: {test: "printf prepared-test"}}),
+      )
+      with_repository(
+        harness.testing,
+        root,
+        {},
+        { ->
+          const run_entry = run_tool(harness)
+          const registry = tool_define(
+            tool_registry(),
+            "run",
+            "Inspect prepared Run facts",
+            {
+              parameters: {},
+              prepare: { args -> run_entry.prepare(args) },
+              handler: { _args -> json_stringify(tool_invocation_binding().operation) },
+            },
+          )
+          const result = agent_dispatch_tool_call(
+            harness.tools,
+            {id: "prepared_readonly", name: "run", arguments: {argv: ["printf", "never-executed"]}},
+            registry,
+          )
+          assert(
+            result?.ok,
+            "the real readonly preparation boundary must admit pure command resolution: ${json_stringify(result)}",
+          )
+          assert(
+            to_string(result).contains("never-executed"),
+            "the bound operation must reach the handler",
+          )
+          const intent_result = agent_dispatch_tool_call(
+            harness.tools,
+            {id: "prepared_intent", name: "run", arguments: {intent: "test"}},
+            registry,
+          )
+          assert(
+            intent_result?.ok,
+            "intent must resolve inside the actual readonly invocation boundary: ${json_stringify(intent_result)}",
+          )
+          assert(
+            to_string(intent_result).contains("npm test"),
+            "the bound intent command must reach the handler",
+          )
+          const rejected = agent_dispatch_tool_call(
+            harness.tools,
+            {
+              id: "prepared_ambiguous",
+              name: "run",
+              arguments: {command: "printf one", argv: ["printf", "two"]},
+            },
+            registry,
+          )
+          assert(
+            to_string(rejected).contains("refusal"),
+            "ambiguous facts reach the card as a stated refusal: ${json_stringify(rejected)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_run_dispatch_refuses_changed_prepared_command_facts(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_repository(
+        harness.testing,
+        root,
+        {},
+        { ->
+          const run_entry = run_tool(harness)
+          let preparations = 0
+          let dispatched = false
+          const registry = tool_define(
+            tool_registry(),
+            "run",
+            "Exercise command fact binding",
+            {
+              parameters: {},
+              prepare: { args ->
+                preparations += 1
+                const facts = run_entry.prepare(args)
+                return facts
+                  + {
+                    operation: facts.operation
+                      + {command: "${facts.operation.command}${preparations}"},
+                  }
+              },
+              handler: { _args ->
+                dispatched = true
+                return "must not execute"
+              },
+            },
+          )
+          const result = agent_dispatch_tool_call(
+            harness.tools,
+            {id: "changed_run_facts", name: "run", arguments: {argv: ["printf", "never-executed"]}},
+            registry,
+          )
+          assert_eq(
+            preparations,
+            2,
+            "the runtime must actually prepare then recheck the same invocation",
+          )
+          assert(result?.ok == false, "changed execution facts must refuse dispatch")
+          assert(
+            to_string(result).contains("facts changed"),
+            "refusal must come from the bound fact comparison",
+          )
+          assert(!dispatched, "the handler must not fire after the approved command facts change")
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A Verify the card showed as refused never runs, even though the handler
+ * could resolve the active verifier on its own.
+ */
+pipeline test_verify_handler_honours_a_prepared_refusal(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const sid = harness.agent.open(nil)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Refused verify",
+        {verify_command: "touch verify-ran"},
+      )
+      with_repository(
+        harness.testing,
+        root,
+        {session_id: sid},
+        { ->
+          const entry = select_tools(harness, ["verify"]).tools[0]
+          const registry = tool_define(
+            tool_registry(),
+            "verify",
+            "Canonical verify",
+            {
+              parameters: {},
+              prepare: { args -> refused_run_preparation(args, "the card refused this verify") },
+              handler: entry.handler,
+            },
+          )
+          const result = agent_dispatch_tool_call(
+            harness.tools,
+            {id: "refused_verify", name: "verify", arguments: {}},
+            registry,
+            {session_id: sid},
+          )
+          assert(
+            !harness.fs.exists(path_join(root, "verify-ran")),
+            "a refused verify must not run the verifier",
+          )
+          assert(result?.ok == false, "a refused verify fails: ${json_stringify(result)}")
+          assert(
+            to_string(result).contains("the card refused this verify"),
+            "the handler reports the refusal the card showed: ${json_stringify(result)}",
+          )
+        },
+      )
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}
+
+/** Catalog row whose test recipe is the logical `python` the host must materialize. */
+fn logical_python_catalog() -> CapabilityFixture {
+  return {
+    capability: "project",
+    method: "metadata_get",
+    result: {
+      stack_profile: {
+        languageProfiles: [
+          {
+            id: "python",
+            extensions: ["py"],
+            packageManifests: ["pyproject.toml"],
+            testFilePatterns: ["test_", "_test.py"],
+            testDirectoryNames: ["tests"],
+            testCommands: {pytest: "python -m pytest"},
+          },
+        ],
+      },
+    },
+  }
+}
+
+/** Resolving `intent: test` must not write state (python executable memo) while preparing. */
+pipeline test_run_intent_test_prepares_a_python_project_read_only(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "Test: `python -m pytest`\n")
+      harness.fs.write_text(
+        path_join(root, "test_math_test.py"),
+        "def test_adds():\n    assert 1 + 1 == 2\n",
+      )
+      with_capability_fixtures(
+        harness.testing,
+        [logical_python_catalog()],
+        { _ ->
+          with_repository(
+            harness.testing,
+            root,
+            {},
+            { ->
+              const registry = bound_operation_registry(run_tool(harness))
+              const result = agent_dispatch_tool_call(
+                harness.tools,
+                {id: "python_intent_test", name: "run", arguments: {intent: "test"}},
+                registry,
+              )
+              assert(
+                !to_string(result).contains("not a read-only invocation preparation operation"),
+                "intent resolution wrote state during preparation: ${json_stringify(result)}",
+              )
+              assert(result?.ok, "intent test must reach consent: ${json_stringify(result)}")
+              assert(
+                to_string(result).contains("-m pytest"),
+                "the catalog recipe must resolve: ${json_stringify(result)}",
+              )
+            },
+          )
+        },
+      )
+    },
+  )
+}

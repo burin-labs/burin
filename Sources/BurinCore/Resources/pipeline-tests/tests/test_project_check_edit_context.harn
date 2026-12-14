@@ -1,0 +1,173 @@
+import { command_run } from "std/command"
+import { with_capability_fixtures } from "std/testing"
+import { memory_command_result } from "../../pipelines/knowledge/memory"
+import { agent_run } from "../../pipelines/lib/host/tools"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { project_check } from "../../pipelines/lib/project/checks"
+import { check_row_of, with_project } from "./project-check-fixtures"
+
+pipeline test_run_intent_uses_the_saved_checks_folder_even_from_another_folder(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "checks.mk", body: "test:\n\t@printf 'root-suite\\n'\n"},
+      {name: "web/checks.mk", body: "test:\n\t@printf 'web-suite\\n'\n"},
+    ],
+    { root ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", repeat: true, result: root}],
+        { _ ->
+          for item in [
+            {saved: "web", requested: root, expected: "web-suite", wrong: "root-suite"},
+            {
+              saved: ".",
+              requested: path_join(root, "web"),
+              expected: "root-suite",
+              wrong: "web-suite",
+            },
+          ] {
+            const saved = memory_command_result(
+              harness,
+              {
+                action: "checks",
+                verb: "set",
+                intent: "test",
+                command: "make -f checks.mk test",
+                cwd: item.saved,
+              },
+            )
+            assert(saved.ok, saved.text)
+            const output = agent_run(harness, {intent: "test", cwd: item.requested})
+            assert(output.contains(item.expected), output)
+            assert(!output.contains(item.wrong), output)
+          }
+        },
+      )
+    },
+  )
+}
+
+pipeline test_editing_a_declared_check_preserves_its_execution_folder(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "checks.mk", body: "test:\n\t@printf 'root-suite\\n'\n"},
+      {name: "web/checks.mk", body: "test:\n\t@printf 'web-suite\\n'\n"},
+      {
+        name: ".github/workflows/ci.yml",
+        body:
+          "on: [push]\njobs:\n  web:\n    steps:\n      - run: make -f checks.mk test\n        working-directory: web\n",
+      },
+    ],
+    { root ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: root}],
+        { _ ->
+          assert_eq(project_check(harness, root, "test", root).check?.cwd, "web")
+          const listed = memory_command_result(harness, {action: "checks", verb: "list"})
+          assert(listed.ok, listed.text)
+          const row = check_row_of(listed, "test")
+          const saved = memory_command_result(
+            harness,
+            {
+              action: "checks",
+              verb: "set",
+              intent: "test",
+              command: row.command,
+              cwd: to_string(row?.cwd ?? ""),
+            },
+          )
+          assert(saved.ok, saved.text)
+          const relisted = memory_command_result(harness, {action: "checks", verb: "list"})
+          const chosen = project_check(harness, root, "test", root).check
+          if chosen == nil {
+            throw "the edited check must still resolve"
+          }
+          const execution = command_run(
+            harness.tools,
+            {argv: chosen.command.split(" "), cwd: path_join(root, chosen.cwd)},
+          )
+          assert(execution.success, execution.stderr)
+          assert_eq(execution.stdout.trim(), "web-suite")
+          assert_eq(check_row_of(relisted, "test").cwd, "web")
+          const at_root = memory_command_result(
+            harness,
+            {action: "checks", verb: "set", intent: "test", command: row.command, cwd: "."},
+          )
+          assert(at_root.ok, at_root.text)
+          const root_check = project_check(harness, root, "test", root).check
+          if root_check == nil {
+            throw "an explicit root command must resolve"
+          }
+          const root_execution = command_run(
+            harness.tools,
+            {argv: root_check.command.split(" "), cwd: path_join(root, root_check.cwd)},
+          )
+          assert(root_execution.success, root_execution.stderr)
+          assert_eq(root_execution.stdout.trim(), "root-suite")
+          assert_eq(check_row_of(at_root, "test").cwd, "")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_check_edit_rejects_outside_folders_without_replacing_the_saved_context(
+  harness: Harness,
+) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [{name: "web/marker", body: "fixture"}],
+    { root ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: root}],
+        { _ ->
+          const saved = memory_command_result(
+            harness,
+            {
+              action: "checks",
+              verb: "set",
+              intent: "test",
+              command: "make test",
+              cwd: " web/./ ",
+              gate: true,
+            },
+          )
+          assert(saved.ok, saved.text)
+          assert_eq(check_row_of(saved, "test").cwd, "web")
+          assert(check_row_of(saved, "test").gate)
+          for invalid in ["../peer", "/tmp", "C:\\outside", "web/../../peer", "web\0peer"] {
+            const refused = memory_command_result(
+              harness,
+              {action: "checks", verb: "set", intent: "test", command: "wrong test", cwd: invalid},
+            )
+            assert(!refused.ok, "outside project folder must refuse: ${invalid}")
+            assert_eq(refused.payload.code, "invalid_directory")
+            const retained = project_check(harness, root, "test", root).check
+            assert_eq(retained?.cwd, "web")
+            assert_eq(retained?.command, "make test")
+            assert(retained?.gate)
+          }
+          const malformed = memory_command_result(
+            harness,
+            {action: "checks", verb: "set", intent: "test", command: "wrong test", cwd: true},
+          )
+          assert(!malformed.ok)
+          assert_eq(malformed.payload.code, "invalid_edit")
+          const terminal = memory_command_result(
+            harness,
+            {action: "checks", args: ["set", "test", "--cwd", "web/../web", "make", "test"]},
+          )
+          assert(terminal.ok, terminal.text)
+          assert_eq(check_row_of(terminal, "test").cwd, "web")
+        },
+      )
+    },
+  )
+}

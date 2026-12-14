@@ -1,0 +1,89 @@
+# burin-tui-headless — the Rust port of the TS `tui/src/headless/*` surface.
+#
+# Drops the NDJSON envelope wrapper the TS surface used (envelope.ts): each
+# subcommand is a plain `fn(...) -> anyhow::Result<serde_json::Value>` and a
+# top-level runner serializes the final result to stdout (pretty by default,
+# compact with `--print-json`), mapping the old exit codes (0 ok, 70 no
+# response, 2 bad usage, 130/143 signals).
+#
+# This is a LIBRARY-ONLY crate: the interactive `burin` binary
+# (`burin-tui-app`) reuses `run_from_args` for its `burin headless ...`
+# subcommand, so there is no separate `burin-headless` binary. Links harn
+# transitively via `burin-tui-engine` (the agent/scan subcommands drive the
+# in-process ACP engine), so it is heavy to build and needs cross-repo auth — it
+# is kept OUT of the workspace `default-members` fast lane, mirroring `engine`.
+# Build/test with `-p burin-tui-headless`; the runnable surface is `burin
+# headless`.
+[package]
+name = "burin-tui-headless"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+zeroize = { workspace = true }
+burin-feature-flags = { path = "../burin-feature-flags-rs" }
+# `engine` re-exports the harn-linked in-process ACP transport + the harn-free
+# protocol types; we drive it for the agent/scan subcommands.
+burin-tui-engine = { path = "../engine" }
+burin-tui-protocol = { path = "../protocol" }
+# The thin host responder for project/session/runtime facts and permissions.
+# The engine installs harn-hostlib for filesystem, git, search, scanner, and
+# process operations; `LocalHostResponder` is only a null stub. Leaf crate:
+# depends only on protocol + serde_json, so it does not widen the already-heavy
+# harn build path.
+burin-tui-host = { path = "../host" }
+# Shared leaf helpers, including the local Agents API attach client. Leaf, no
+# harn — does not widen this crate's already-heavy build path.
+burin-tui-util = { path = "../util", features = ["local-agent-attach", "notifications"] }
+# Shared local permission/approval policy commands. Leaf, no harn.
+burin-tui-permissions = { path = "../permissions" }
+burin-tui-external-actions = { path = "../external-actions" }
+# Shared, UI-free per-turn reduction policy (burin#3754): the engine driver's
+# `DrainedPromptTurn` folds each decoded frame through `TurnAccumulator`. Leaf,
+# no harn — does not widen this crate's already-heavy build path.
+burin-tui-session-core = { path = "../session-core" }
+clap = { workspace = true }
+# Shares the upstream help projection while wording and BURIN_LOCALE remain
+# owned by the terminal product. Requires the release carrying cli-localization.
+harn-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", default-features = false, features = ["cli-localization"] }
+harn-session-store = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
+# Needed directly by `engine_driver`: the in-process driver builds its own
+# runtime to `block_on` the frame loop and uses `tokio::time::timeout` +
+# `tokio::sync::mpsc::UnboundedReceiver` (the type `engine::take_frames` hands
+# back). The `engine` crate links tokio too but does not re-export it.
+tokio = { workspace = true }
+# harn 0.10.123 declares `PreparedRunExecutor` with `#[async_trait]`, so the
+# impl in `engine_driver` must carry the same attribute to match the desugared
+# method signature and lifetimes.
+async-trait = "0.1"
+# `PreparedRunExecutor::execute` is async (via `#[async_trait]`). This driver is
+# synchronous and the executor future completes without yielding, so it drives
+# that future with `futures::executor::block_on` (a bare executor, no reactor)
+# at the sole call site in `engine_driver`.
+futures = "0.3"
+
+# `serve` forwards an operator's SIGTERM to the harn child it spawned and, on
+# Linux, arms `PR_SET_PDEATHSIG` so a crashed wrapper still takes the child
+# down (bc#6480). `std::process::Child::kill` is SIGKILL only.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+burin-tui-engine = { path = "../engine", features = ["test-support"] }
+# `test-support` exposes `test_env::EnvGuard`: the ONE environment lock every
+# env-mutating test in this binary must share. A per-crate copy cannot
+# serialize against the other crates' tests here.
+burin-tui-util = { path = "../util", features = ["test-support"] }
+# `start_paused`/`tokio::time::advance` for the long-turn liveness acceptance
+# test (#1287) — virtual time, no real 30-minute sleep. Mirrors the engine
+# crate's dev-dep pattern; adds no third-party crate (already in the lockfile).
+tokio = { workspace = true, features = ["test-util"] }
+tempfile = "3"

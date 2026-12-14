@@ -1,0 +1,91 @@
+import {
+  catalog_test_runner_stub_names,
+  catalog_trivial_assertion_patterns,
+  catalog_workspace_test_commands,
+} from "../../pipelines/lib/lang/catalog-integrity-tables"
+
+fn row_patterns(rows: list) -> list<string> {
+  return rows.map({ row -> to_string(row?.pattern ?? "") }).to_list()
+}
+
+/**
+ * Runner names are spliced into a regex alternation by
+ * `is_test_runner_stub_path`, so a name carrying regex metacharacters would
+ * silently reshape that pattern instead of failing loudly.
+ */
+pipeline test_test_runner_stub_names_are_regex_safe(harness: Harness) {
+  const names = catalog_test_runner_stub_names(harness)
+  assert(len(names) >= 20, "runner-stub corpus must be substantive, got ${len(names)}")
+  for raw in names {
+    const name = to_string(raw ?? "")
+    assert(
+      regex_match("^[a-z0-9]+$", name) != nil,
+      "runner name `${name}` must stay identifier-shaped; it is spliced into a regex alternation",
+    )
+  }
+  // The historical alternation, verbatim. `pytest`/`pytest3` and
+  // `gradle`/`gradlew` are prefix pairs, so a corpus that dropped the longer
+  // name would still pass every shorter-name assertion.
+  for name in ["rspec", "pytest3", "gradlew", "phpunit", "ctest", "bats", "mix"] {
+    assert(names.contains(name), "${name} must survive the lift")
+  }
+  return nil
+}
+
+/**
+ * Workspace-command fragments must carry NO shell-position anchor: the
+ * consuming predicate prepends one. A row that embedded its own would be
+ * double-anchored and stop matching.
+ */
+pipeline test_workspace_test_commands_are_unanchored_fragments(harness: Harness) {
+  const commands = catalog_workspace_test_commands(harness)
+  assert(len(commands) >= 17, "workspace-command corpus must be substantive, got ${len(commands)}")
+  for command in commands {
+    assert(
+      !command.contains("[;&|]"),
+      "`${command}` embeds the shell-position anchor the consumer owns",
+    )
+    assert(!command.starts_with("^"), "`${command}` is anchored; the consumer anchors instead")
+  }
+  // Shapes that only survive if the rows moved verbatim rather than being
+  // re-derived from `testCommands` (which holds full canonical commands).
+  assert(commands.contains("go test\\s+\\./\\.\\.\\."), "go's workspace form must survive verbatim")
+  assert(
+    commands.contains("sbt(\\s+-batch)?(\\s+-no-colors)?\\s+(test|testonly)\\b"),
+    "sbt's batch/no-colors variants must survive verbatim",
+  )
+  return nil
+}
+
+/**
+ * Both casing modes must survive the tautology lift. Folding every row to
+ * case-insensitive would match unrelated identifiers; folding to case-sensitive
+ * would miss the lowercase dialects.
+ */
+pipeline test_trivial_assertion_rows_span_both_casing_modes(harness: Harness) {
+  const rows = catalog_trivial_assertion_patterns(harness)
+  assert(len(rows) >= 11, "tautology corpus must be substantive, got ${len(rows)}")
+  let sensitive = 0
+  let insensitive = 0
+  for row in rows {
+    assert(to_string(row?.pattern ?? "") != "", "every tautology row carries a non-empty pattern")
+    assert(type_of(row?.caseSensitive) == "bool", "every tautology row carries an explicit flag")
+    if row?.caseSensitive ?? false {
+      sensitive = sensitive + 1
+    } else {
+      insensitive = insensitive + 1
+    }
+  }
+  assert(sensitive > 0, "case-SENSITIVE dialects (assert True, XCTAssertTrue) must survive")
+  assert(
+    insensitive > 0,
+    "case-insensitive dialects (assertTrue(true), #expect(true)) must survive",
+  )
+  const patterns = row_patterns(rows)
+  assert(patterns.contains("\\bassert\\s+True\\b"), "Python's `assert True` row must survive")
+  assert(
+    patterns.contains("assert_eq!\\(\\s*true\\s*,\\s*true\\s*\\)"),
+    "Rust's assert_eq!(true, true) row must survive",
+  )
+  return nil
+}

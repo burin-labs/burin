@@ -1,0 +1,580 @@
+import { agent_capture_events } from "std/agent/events"
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+import { with_llm_script } from "std/testing"
+import { ToolRegistry } from "std/tools"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import {
+  burin_completion_verification_gate,
+  burin_completion_verification_status_for_session,
+} from "../../pipelines/lib/runtime/completion-judge"
+import { changed_paths } from "../../pipelines/lib/runtime/evidence/writes"
+import {
+  clear_structural_remaining_failures_for,
+  record_structural_remaining_failures_for,
+  register_structural_working_set_provider,
+  structural_working_set_reminder_effects,
+} from "../../pipelines/lib/runtime/structural-compaction"
+import { burin_self_verifying_post_turn_callback } from "../../pipelines/lib/runtime/workflow/mod"
+import { completion_judge_reply } from "./completion_judge_fixture"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { seed_green_verify } from "./workflow_runtime_test_helpers"
+import { with_empty_project } from "./workflow_runtime_test_helpers"
+
+pipeline test_legacy_mutation_receipts_preserve_dot_paths(harness: Harness) {
+  for path in [
+    ".env",
+    ".github/workflows/ci.yml",
+    ".worktrees/task/main.rs",
+    "./src/main.rs",
+    "../src/main.rs",
+  ] {
+    assert(changed_paths({content: "Updated " + path + "."}) == [path])
+  }
+  for path in [
+    ".env",
+    ".env.",
+    ".gitignore",
+    ".github/workflows/ci.yml",
+    ".worktrees/task/main.rs",
+    "./src/main.rs",
+    "../src/main.rs",
+  ] {
+    const paths = changed_paths({content: "Updated `" + path + "`."})
+    assert(
+      paths == [path],
+      "the receipt must retain the edited path: " + path + ": " + to_string(paths),
+    )
+  }
+  assert(
+    changed_paths({content: "Updated ... . : ;"}) == [],
+    "prose punctuation cannot invent changed paths",
+  )
+  assert(
+    changed_paths(
+      {
+        mutation_status: "applied",
+        changed_paths: [".github/actual.yml"],
+        content: "Updated .github/other.yml",
+      },
+    )
+      == [".github/actual.yml"],
+    "typed receipts remain authoritative over prose",
+  )
+}
+
+fn remaining_verification_failure(harness: Harness, session_id: string) -> string {
+  for effect in structural_working_set_reminder_effects(
+    pick(harness, ["agent", "runtime"]),
+    session_id,
+  ) {
+    const body = to_string(effect?.reminder?.body ?? "")
+    if body.contains("## Remaining verification failures") {
+      return body
+    }
+  }
+  return ""
+}
+
+fn verification_whipsaw_tools() -> ToolRegistry {
+  let tools: ToolRegistry = tool_registry()
+  tools = tool_define(
+    tools,
+    "edit",
+    "Edit the source file.",
+    {parameters: {}, handler: { _args -> "Updated src/calc.py" }},
+  )
+  tools = tool_define(
+    tools,
+    "verify",
+    "Run the active verifier.",
+    {
+      parameters: {},
+      handler: { _args -> "Command succeeded (exit 0): pytest -q\n5 passed, 0 failed" },
+    },
+  )
+  tools = tool_define(
+    tools,
+    "artifact_status",
+    "Inspect the bounded artifact status.",
+    {parameters: {}, handler: { _args -> "Only the expected answer file changed" }},
+  )
+  return tools
+}
+
+fn exact_run_verification_tools() -> ToolRegistry {
+  let tools: ToolRegistry = tool_registry()
+  tools = tool_define(
+    tools,
+    "edit",
+    "Edit the source file.",
+    {parameters: {}, handler: { _args -> "Updated src/calc.py" }},
+  )
+  tools = tool_define(
+    tools,
+    "run",
+    "Run a command.",
+    {
+      parameters: {command: {type: "string"}},
+      handler: { args ->
+        const command = to_string(args?.command ?? "")
+        return "Command succeeded (exit 0): ${command}\n5 passed, 0 failed"
+      },
+    },
+  )
+  return tools
+}
+
+fn completion_directive_receipts(events: list) -> list {
+  let receipts = []
+  for event in events {
+    for candidate in [
+      event,
+      event?.payload,
+      event?.checkpoint,
+      event?.event?.payload,
+      event?.event?.checkpoint,
+      event?.event?.payload?.checkpoint,
+    ] {
+      if candidate?.schema == "harn.completion_directive_receipt.v1" {
+        receipts = receipts + [candidate]
+        break
+      }
+    }
+  }
+  return receipts
+}
+
+/** The newest harness directive block the final request carries, or "". */
+fn latest_directive_block(calls: list) -> string {
+  let latest = ""
+  for message in calls[len(calls) - 1]?.messages ?? [] {
+    const content = to_string(message?.content ?? "")
+    if content.contains("<context-directives speaker=\"harness\"") {
+      latest = content
+    }
+  }
+  return latest
+}
+
+pipeline test_green_verify_retires_the_missing_claim_and_orders_nothing(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "green-verify-directive-owner-" + harness.random.uuid()
+      reset_session_goal(harness.agent, sid)
+      clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), sid)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Fix the calculation and verify it",
+        {verify_command: "pytest -q"},
+      )
+      record_structural_remaining_failures_for(
+        pick(harness, ["agent", "runtime"]),
+        sid,
+        "## Remaining verification failures\nVerification is missing for the active session goal.",
+      )
+      register_structural_working_set_provider(harness)
+      try {
+        with_llm_script(
+          harness.llm,
+          [
+            {tool_calls: [{id: "edit-1", name: "edit", arguments: {}}]},
+            {tool_calls: [{id: "verify-1", name: "verify", arguments: {}}]},
+            {text: "<done>${done_sentinel()}</done>"},
+          ],
+          { ->
+            const options: AgentSpec = {
+              provider: "mock",
+              session_id: sid,
+              max_iterations: 3,
+              loop_until_done: true,
+              tools: verification_whipsaw_tools(),
+              tool_format: "native",
+              post_turn_callback: { info ->
+                return burin_self_verifying_post_turn_callback(harness, info)
+              },
+            }
+            const _ = agent_loop(
+              harness,
+              "Fix the calculation and verify it",
+              "Use the tools and finish after verification passes.",
+              options,
+            )
+            // The request after the green verify carries no stale "missing" claim,
+            // and no pass directive orders the stop: the model decides.
+            const block = latest_directive_block(harness.llm.mock_calls())
+            assert(block, "the request after the green verify carries its directive block")
+            assert(
+              !block.contains("Verification is missing"),
+              "a green verify must retire the missing-verification claim: ${block}",
+            )
+            assert(
+              !block.contains("Do not call more tools"),
+              "a pass must not order the stop: ${block}",
+            )
+          },
+        )
+      } finally {
+        clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), sid)
+        reset_session_goal(harness.agent, sid)
+        harness.agent.close(sid)
+      }
+    },
+  )
+}
+
+pipeline test_terminal_completion_judge_repair_reopens_tools_after_green_final_turn(
+  harness: Harness,
+) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "green-verify-judge-repair-" + harness.random.uuid()
+      reset_session_goal(harness.agent, sid)
+      clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), sid)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Fix the calculation, verify it, and validate the changed artifacts",
+        {verify_command: "pytest -q"},
+      )
+      try {
+        with_llm_script(
+          harness.llm,
+          [
+            {tool_calls: [{id: "edit-1", name: "edit", arguments: {}}]},
+            {tool_calls: [{id: "verify-1", name: "verify", arguments: {}}]},
+            {text: "Implemented the fix and the verifier passes. <done>${done_sentinel()}</done>"},
+            completion_judge_reply(
+              {
+                verdict: "continue",
+                detail: "Run the bounded artifact-status check before finishing.",
+              },
+            ),
+            {tool_calls: [{id: "status-1", name: "artifact_status", arguments: {}}]},
+            {
+              text:
+                "Implemented the fix; verification and artifact status both pass. <done>${done_sentinel()}</done>",
+            },
+            completion_judge_reply(
+              {
+                verdict: "done",
+                detail: "Verification and the bounded artifact status satisfy the task.",
+              },
+            ),
+          ],
+          { ->
+            const options: AgentSpec = {
+              provider: "mock",
+              session_id: sid,
+              max_iterations: 5,
+              loop_until_done: true,
+              done_sentinel: done_sentinel(),
+              tools: verification_whipsaw_tools(),
+              tool_format: "native",
+              post_turn_callback: { info ->
+                return burin_self_verifying_post_turn_callback(harness, info)
+              },
+              turn_end_condition: {provider: "mock", max_invocations: 2},
+            }
+            const result = agent_loop(
+              harness,
+              "Fix the calculation, verify it, and validate the changed artifacts",
+              nil,
+              options,
+            )
+            assert(
+              result?.status == "done",
+              "judge repair must converge; got ${json_stringify(result)}",
+            )
+            const calls = harness.llm.mock_calls()
+            assert(
+              len(calls) == 7,
+              "expected five agent turns and two judge calls; got ${len(calls)}",
+            )
+            const repair_call = calls[4]
+            assert(
+              repair_call?.tool_choice != "none",
+              "judge-requested repair turn must not inherit the one-turn final-response tool lock: ${json_stringify(repair_call)}",
+            )
+            assert(
+              json_stringify(repair_call).contains("artifact_status"),
+              "the judge-requested repair turn must expose the artifact-status tool",
+            )
+            assert(
+              !json_stringify(repair_call).contains("Verification passed. Do not call more tools"),
+              "the judge repair turn must not retain the expired green-finalization directive",
+            )
+            const snapshot = json_stringify(harness.agent.snapshot(sid).messages)
+            assert(
+              snapshot.contains("Only the expected answer file changed"),
+              "the canonical loop must dispatch the judge-requested artifact check",
+            )
+          },
+        )
+      } finally {
+        clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), sid)
+        reset_session_goal(harness.agent, sid)
+        harness.agent.close(sid)
+      }
+    },
+  )
+}
+
+/**
+ * A bounded judge cannot reopen a verifier that the deterministic gate has
+ * already observed passing. The positive fact travels as typed gate evidence;
+ * no natural-language completion feedback participates in this decision.
+ */
+pipeline test_exact_run_verifier_pass_prevents_terminal_judge_whipsaw(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      // The whipsaw this case is named for is now prevented one step earlier, and
+      // more strongly. It used to be prevented by letting the terminal judge refuse
+      // and having the gate contradict the refusal; the run then had to carry a
+      // converted veto on its receipt. Since the verified-after-write terminal
+      // landed, a declared verifier that passed over a source write on the sealed
+      // final answer means the judge is never asked at all, so there is no false
+      // veto to contradict. Three model calls, one per agent turn, and no fourth.
+      //
+      // The conversion path has NOT gone away and is covered by the case below,
+      // where the same green verifier ran with no source write behind it and the
+      // judge therefore keeps its authority.
+      const sid = "exact-run-verifier-evidence-" + harness.random.uuid()
+      reset_session_goal(harness.agent, sid)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Fix the calculation and verify it",
+        {verify_command: "pytest -q"},
+      )
+      try {
+        with_llm_script(
+          harness.llm,
+          [
+            {tool_calls: [{id: "edit-1", name: "edit", arguments: {}}]},
+            {tool_calls: [{id: "run-1", name: "run", arguments: {command: "pytest -q"}}]},
+            {text: "Implemented and verified. <done>${done_sentinel()}</done>"},
+            // A judge refusal is still scripted. It must go UNCONSUMED: if the loop
+            // ever asks, it gets a false veto and the call count says so.
+            {
+              text: json_stringify(
+                {
+                  verdict: "continue",
+                  detail: "One bounded completion requirement remains.",
+                  gap_class: "failed_verification",
+                },
+              ),
+            },
+          ],
+          { ->
+            const captured = agent_capture_events(
+              harness.agent,
+              sid,
+              { ->
+                const options: AgentSpec = {
+                  provider: "mock",
+                  session_id: sid,
+                  max_iterations: 4,
+                  loop_until_done: true,
+                  done_sentinel: done_sentinel(),
+                  tools: exact_run_verification_tools(),
+                  tool_format: "native",
+                  verify_completion: { payload ->
+                    burin_completion_verification_gate(harness, payload)
+                  },
+                  turn_end_condition: {provider: "mock", max_invocations: 1},
+                }
+                return agent_loop(harness, "Fix the calculation and verify it", nil, options)
+              },
+            )
+            assert(captured?.result?.status == "done", json_stringify(captured?.result))
+            assert(
+              len(harness.llm.mock_calls()) == 3,
+              "the verified terminal must not spend a judge call at all",
+            )
+            const receipts = completion_directive_receipts(captured?.events ?? [])
+            assert(len(receipts) == 1, json_stringify(receipts))
+            const receipt = receipts[0]
+            assert(receipt?.outcome == "skipped_verified_after_write", json_stringify(receipt))
+            assert(receipt?.source == "gate", json_stringify(receipt))
+            assert(receipt?.reason == "verified_after_write", json_stringify(receipt))
+            assert(receipt?.action == "accept", json_stringify(receipt))
+            assert(receipt?.invoked?.deterministic == true, json_stringify(receipt))
+            assert(
+              receipt?.invoked?.verify_completion_judge == false
+                && receipt?.invoked?.turn_end_condition == false,
+              "a judge that never ran must not be recorded as invoked",
+            )
+            assert(receipt?.verification?.observed == "passed", json_stringify(receipt))
+            assert(receipt?.verification?.command == "pytest -q", json_stringify(receipt))
+          },
+        )
+      } finally {
+        reset_session_goal(harness.agent, sid)
+        harness.agent.close(sid)
+      }
+    },
+  )
+}
+
+pipeline test_a_false_veto_on_a_stalled_terminal_is_still_converted_by_the_gate(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      // THE DIRECTION CONTROL, and the case that keeps the conversion path covered.
+      //
+      // Same source write and the same green verifier, but the run STALLS instead
+      // of sealing a final answer, so the verified-after-write terminal does not
+      // fire and the judge keeps its full authority. It then refuses falsely, and
+      // the gate must contradict the refusal rather than let it stand. That
+      // contradiction is the whipsaw the case above used to measure and no longer
+      // can, because it no longer lets the judge speak at all.
+      //
+      // Without this case the fix above would silently delete the only coverage
+      // `failed_verification_contradicted_by_gate` has anywhere in this repository.
+      // Two other shapes were tried first and could not reach it: with no write at
+      // all, and with a cosmetic-only write, the gate reports no verifier reading
+      // (`observed: not_run`, `oracle_expected: false`) and so has nothing to
+      // contradict with. A source write is what makes the gate read the oracle.
+      const sid = "stalled-green-verifier-conversion-" + harness.random.uuid()
+      reset_session_goal(harness.agent, sid)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Check the calculation",
+        {verify_command: "pytest -q"},
+      )
+      try {
+        with_llm_script(
+          harness.llm,
+          [
+            {tool_calls: [{id: "edit-1", name: "edit", arguments: {}}]},
+            {tool_calls: [{id: "run-1", name: "run", arguments: {command: "pytest -q"}}]},
+            {text: "I believe that is everything."},
+            completion_judge_reply(
+              {
+                verdict: "continue",
+                detail: "One bounded completion requirement remains.",
+                gap_class: "failed_verification",
+              },
+            ),
+            {text: "Nothing further. <done>${done_sentinel()}</done>"},
+          ],
+          { ->
+            const captured = agent_capture_events(
+              harness.agent,
+              sid,
+              { ->
+                const options: AgentSpec = {
+                  provider: "mock",
+                  session_id: sid,
+                  max_iterations: 4,
+                  loop_until_done: true,
+                  done_sentinel: done_sentinel(),
+                  tools: exact_run_verification_tools(),
+                  tool_format: "native",
+                  verify_completion: { payload ->
+                    burin_completion_verification_gate(harness, payload)
+                  },
+                  turn_end_condition: {provider: "mock", max_invocations: 1},
+                }
+                return agent_loop(harness, "Check the calculation", nil, options)
+              },
+            )
+            const receipts = completion_directive_receipts(captured?.events ?? [])
+            assert(len(receipts) >= 1, json_stringify(captured?.result))
+            const receipt = receipts[0]
+            assert(
+              receipt?.outcome != "skipped_verified_after_write",
+              "a stall is not the sealed final answer, so the judge must keep its authority: "
+                + json_stringify(receipt),
+            )
+            assert(
+              receipt?.converted_from == "failed_verification_contradicted_by_gate",
+              json_stringify(receipt),
+            )
+            assert(receipt?.verification?.observed == "passed", json_stringify(receipt))
+          },
+        )
+      } finally {
+        reset_session_goal(harness.agent, sid)
+        harness.agent.close(sid)
+      }
+    },
+  )
+}
+
+pipeline test_green_verify_clears_stale_completion_failure_before_done(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "green_verify_clears_stale_completion_failure"
+  reset_session_goal(harness.agent, sid)
+  clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), sid)
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix status and verify",
+    {verify_command: "go test ./... -count=1"},
+  )
+  record_structural_remaining_failures_for(
+    pick(harness, ["agent", "runtime"]),
+    sid,
+    "## Remaining verification failures\nVerification is missing after the latest workspace write.",
+  )
+  assert(
+    remaining_verification_failure(harness, sid) != "",
+    "test setup must pin the stale failure",
+  )
+  seed_green_verify(harness.agent, sid)
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          selected_provider: "fireworks",
+          selected_model: "accounts/fireworks/models/gpt-oss-120b",
+          selected_tool_format: "native",
+          verify_command: "go test ./... -count=1",
+        },
+      },
+    ],
+    { _ ->
+      const result = burin_self_verifying_post_turn_callback(
+        harness,
+        {session_id: sid, session_has_edit: true, last_assistant_text: ""},
+      )
+      // A pass orders nothing; the model decides whether it is done.
+      assert(
+        result?.kind != "verification_passed_emit_done" && !(result?.stop ?? false),
+        "a green status must not order the stop: ${json_stringify(result)}",
+      )
+      assert(
+        remaining_verification_failure(harness, sid) == "",
+        "a green status must clear the stale completion reminder in the same status read",
+      )
+      const status = burin_completion_verification_status_for_session(
+        harness,
+        sid,
+        "<done>${done_sentinel()}</done>",
+        "post_turn",
+      )
+      assert(
+        status?.ok && status?.reason == "verified_after_write",
+        "completion and post-turn must consume the same green authority: ${json_stringify(status)}",
+      )
+    },
+  )
+  clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), sid)
+  reset_session_goal(harness.agent, sid)
+}

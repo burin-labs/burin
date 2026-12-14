@@ -1,0 +1,212 @@
+import { agent_emit_event } from "std/agent/state"
+import {
+  ProcessExecutionResult,
+  host_process_background_exec,
+  host_process_cancel,
+  host_process_wait,
+} from "./process"
+import { run_command_policy } from "./run-trust"
+
+/** Schema of the progress checkpoint a host-run check emits while it works. */
+pub const HOST_CHECK_PROGRESS_SCHEMA: string = "burin.host_check_progress.v1"
+
+/**
+ * How often a running check reports progress. Well under the headless 300 s
+ * inactivity window, so a session waiting on a busy check is never read as idle.
+ */
+pub const HOST_CHECK_POLL_MS: int = 10000
+
+/**
+ * The total wall time a check Burin runs on its own (after an edit, or for the
+ * baseline) may take when its caller sets no `timeout_ms`. Silence is not a stop
+ * signal: a type checker or a compile can print nothing for minutes. Sized from
+ * a measured project suite (see the PR that introduced it) with a wide margin.
+ */
+pub const HOST_CHECK_WALL_LIMIT_MS: int = 900000
+
+/** One sample of a check Burin runs on its own, as the event log records it. */
+pub type HostCheckProgress = {
+  schema: string,
+  session_id: string,
+  command: string,
+  phase: "started" | "running" | "finished" | "timed_out",
+  elapsed_ms: int,
+  limit_ms: int,
+  output_bytes: int,
+  new_output_bytes: int,
+}
+
+/**
+ * Execute a harness-resolved project verifier under Burin's shared command
+ * policy. Resolver trust selects the command; this boundary still preserves the
+ * universal credential, egress, consent, and catastrophic-command guards.
+ */
+pub fn host_project_verifier_exec(
+  harness: Harness,
+  command: string,
+  session_id: string = "",
+) -> ProcessExecutionResult {
+  return host_project_verifier_run(harness, {mode: "shell", command: command}, session_id)
+}
+
+/**
+ * The same boundary for a full process request: argv or shell, a working
+ * directory, environment additions, and a `timeout_ms` after which the command
+ * comes back `timed_out` (default `HOST_CHECK_WALL_LIMIT_MS`). The request runs
+ * under the agent's `run` command policy, so it meets the same sandbox and
+ * consent as the agent's own commands.
+ *
+ * The check runs as a background handle. While it has not exited, every
+ * `HOST_CHECK_POLL_MS` (or the request's `progress_poll_ms`) emits a `running`
+ * `HOST_CHECK_PROGRESS_SCHEMA` checkpoint for `session_id`, whether or not it
+ * printed: a live process is the liveness signal, so the headless inactivity
+ * window measures a silent model, never a busy check. At the wall bound the
+ * check's process tree is cancelled and the result is `timed_out` with the
+ * reason, which no caller may read as a pass.
+ */
+pub fn host_project_verifier_run(
+  harness: Harness,
+  request: dict,
+  session_id: string = "",
+) -> ProcessExecutionResult {
+  const requested_limit = to_int(request?.timeout_ms) ?? 0
+  const limit_ms = if requested_limit > 0 {
+    requested_limit
+  } else {
+    HOST_CHECK_WALL_LIMIT_MS
+  }
+  const poll_ms = min(limit_ms, max(1, to_int(request?.progress_poll_ms) ?? HOST_CHECK_POLL_MS))
+  // The bound is enforced here, not by the runner: a background handle runs
+  // until this loop stops it.
+  let process_request: dict = {}
+  for key in request.keys() {
+    if !["timeout_ms", "progress_poll_ms"].contains(key) {
+      process_request = process_request + {[key]: request[key]}
+    }
+  }
+  harness.runtime.command_policy_push(run_command_policy(harness))
+  const started = try {
+    host_process_background_exec(
+      harness,
+      process_request
+        + {
+          env_mode: "inherit",
+          policy_context: {tool: "run", reason: "host-resolved project verification"},
+        },
+    )
+  }
+  harness.runtime.command_policy_pop()
+  const start = unwrap(started)
+  if start.status != "running" || !start.handle_id {
+    return start
+  }
+  // The request's own words, not the runner's `/bin/bash -c ...` wrapper.
+  const requested = to_string(request?.command ?? "").trim()
+  const command = requested ? requested : start.command
+  const clock_start = harness.clock.monotonic_ms()
+  let last_bytes = 0
+  check_progress(harness.agent, session_id, command, "started", 0, limit_ms, 0, 0)
+  while true {
+    const elapsed_before = harness.clock.monotonic_ms() - clock_start
+    const waited = host_process_wait(
+      harness.tools,
+      {handle_id: start.handle_id, timeout_ms: max(1, min(poll_ms, limit_ms - elapsed_before))},
+    )
+    const elapsed_ms = harness.clock.monotonic_ms() - clock_start
+    const new_bytes = max(0, waited.byte_count - last_bytes)
+    last_bytes = max(last_bytes, waited.byte_count)
+    if waited.status != "running" {
+      check_progress(
+        harness.agent,
+        session_id,
+        command,
+        "finished",
+        elapsed_ms,
+        limit_ms,
+        waited.byte_count,
+        new_bytes,
+      )
+      return waited
+    }
+    if elapsed_ms >= limit_ms {
+      check_progress(
+        harness.agent,
+        session_id,
+        command,
+        "timed_out",
+        elapsed_ms,
+        limit_ms,
+        waited.byte_count,
+        new_bytes,
+      )
+      return timed_out_check(harness.tools, start.handle_id, waited, limit_ms)
+    }
+    check_progress(
+      harness.agent,
+      session_id,
+      command,
+      "running",
+      elapsed_ms,
+      limit_ms,
+      waited.byte_count,
+      new_bytes,
+    )
+  }
+}
+
+/** Cancel the check's process tree and return a result no caller can read as a pass. */
+fn timed_out_check(
+  tools: HarnessTools,
+  handle_id: string,
+  last: ProcessExecutionResult,
+  limit_ms: int,
+) -> ProcessExecutionResult {
+  const cancelled = host_process_cancel(tools, {handle_id: handle_id, wait_result_ms: 2000})
+  const drained = cancelled.result ?? last
+  const reason =
+    "Burin stopped this check because it did not finish within its ${limit_ms / 1000} s limit; it has not passed."
+  return drained
+    + {
+      status: "timed_out",
+      success: false,
+      is_error: true,
+      timed_out: true,
+      exit_code: if drained.exit_code == 0 {
+        -1
+      } else {
+        drained.exit_code
+      },
+      combined: join([drained.combined, reason].filter({ text -> text != "" }), "\n"),
+      inline_output: join([drained.inline_output, reason].filter({ text -> text != "" }), "\n"),
+      error: reason,
+    }
+}
+
+fn check_progress(
+  agent: HarnessAgent,
+  session_id: string,
+  command: string,
+  phase: string,
+  elapsed_ms: int,
+  limit_ms: int,
+  output_bytes: int,
+  new_output_bytes: int,
+) -> nil {
+  guard session_id else {
+    return nil
+  }
+  const progress: HostCheckProgress = {
+    schema: HOST_CHECK_PROGRESS_SCHEMA,
+    session_id: session_id,
+    command: command,
+    phase: phase,
+    elapsed_ms: elapsed_ms,
+    limit_ms: limit_ms,
+    output_bytes: output_bytes,
+    new_output_bytes: new_output_bytes,
+  }
+  const _ = try {
+    agent_emit_event(agent, session_id, "typed_checkpoint", progress)
+  }
+  return nil
+}

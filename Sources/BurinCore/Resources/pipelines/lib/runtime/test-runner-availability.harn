@@ -1,0 +1,678 @@
+// lib/runtime/test-runner-availability.harn
+//
+// Whether the runner a resolved test command names can actually execute here.
+//
+// bc#7875 item 2: the resolver picks a candidate without asking whether its
+// runner exists on this machine, so a missing toolchain surfaces as the change
+// being wrong rather than the environment being incomplete. The eval fleet has
+// the same shape recorded from the other side: a trial that cannot run its
+// verifier is an infrastructure block, and grading it as a capability failure
+// attributes a host defect to the model.
+//
+// THREE STATES, NOT TWO. `unknown` is not a polite `available`, and it is not
+// `unavailable` either. A scan that failed, a command no single runner owns,
+// and a runner the environment catalog has never heard of are all cases where
+// this module MEASURED NOTHING, and a caller that collapses them into either
+// verdict has invented an answer. Only `unavailable` licenses "the check could
+// not run"; only `available` licenses treating a failure as the change's fault.
+//
+// The presence question already has an owner, `lib/host/env.harn` over the
+// `env.scan` capability, so this module asks it rather than shelling out to a
+// second, competing notion of what is installed.
+import {
+  EnvironmentCatalog,
+  EnvironmentScanResult,
+  host_env_list,
+  host_env_scan,
+} from "../host/env"
+import { command_single_words } from "../host/shell-command-shape"
+import { python_module_runner } from "./verifier-runner-shadow"
+import { verify_executable } from "./verify-command"
+
+/** Whether a resolved command's runner can execute on this host. */
+pub type TestRunnerAvailabilityState = "available" | "unavailable" | "unknown"
+
+/**
+ * The single executable a command is dispatched through, or "" when none is.
+ *
+ * A chained or piped command names a build system rather than a runner, so it
+ * gets "" and the caller lands on `unknown`. Guessing the first token there
+ * would report on `cd`.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn test_runner_token(command: string) -> string {
+  const head = to_string(command_single_words(command)[0] ?? "").trim()
+  guard head else {
+    return ""
+  }
+  const parts = head.split("/")
+  return to_string(parts[len(parts) - 1] ?? "")
+}
+
+/**
+ * Probe whether `command`'s runner is present, as a typed three-state verdict.
+ *
+ * Returns `{state, runner, reason, measured}`. `measured` is false for every
+ * `unknown`, so a caller can tell "we asked and it is missing" from "we never
+ * got an answer" without parsing `reason`.
+ *
+ * A runner the catalog does not carry is `unknown`, NEVER `unavailable`:
+ * absence from a catalog is not absence from a machine, and reporting it as
+ * missing would refuse to run perfectly good commands. A `version_mismatch` is
+ * `available`, because the runner exists and will execute; a version that is
+ * too old makes the check FAIL, which is a different answer this module must
+ * not pre-empt.
+ *
+ * @effects: [host]
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn test_runner_availability(harness: Harness, command: string) -> dict {
+  const runner = test_runner_token(command)
+  guard runner else {
+    return test_runner_unowned_verdict()
+  }
+  const scan = host_env_scan(harness, [runner])
+  return test_runner_verdict_from_scan(runner, scan)
+}
+
+/** The verdict for a command no single runner owns. */
+fn test_runner_unowned_verdict() -> dict {
+  return {
+    state: "unknown",
+    runner: "",
+    measured: false,
+    reason: "no single runner owns this command",
+  }
+}
+
+/**
+ * Map one runner's entry in an `env.scan` result to the typed three-state
+ * verdict. The single owner of that mapping: both the one-command probe and
+ * the batched, memoized probe read a scan through this function, so they
+ * cannot drift into two notions of what `found` means.
+ */
+fn test_runner_verdict_from_scan(runner: string, scan: EnvironmentScanResult) -> dict {
+  if !scan.ok {
+    return {
+      state: "unknown",
+      runner: runner,
+      measured: false,
+      reason: "environment scan did not answer: " + to_string(scan.error ?? "unknown error"),
+    }
+  }
+  for detected in scan.tools ?? [] {
+    if to_string(detected.id ?? "") != runner {
+      continue
+    }
+    const status = to_string(detected.status.kind ?? "")
+    if status == "not_found" {
+      return {
+        state: "unavailable",
+        runner: runner,
+        measured: true,
+        reason: runner + " is not installed on this host",
+      }
+    }
+    // A probe that timed out, or that the scan's budget cut, measured nothing.
+    // Reporting it as unavailable would tell the agent a runner is absent on
+    // the strength of a check that never ran (bc#8991).
+    if status == "never_answered" {
+      return {
+        state: "unknown",
+        runner: runner,
+        measured: false,
+        reason: "the check for "
+          + runner
+          + " never answered: "
+          + to_string(detected.status.reason ?? "no reason given"),
+      }
+    }
+    if status == "found" || status == "version_mismatch" {
+      return {
+        state: "available",
+        runner: runner,
+        measured: true,
+        reason: runner + " resolves on this host (" + status + ")",
+      }
+    }
+    return {
+      state: "unknown",
+      runner: runner,
+      measured: false,
+      reason: "environment scan returned an unrecognised status for " + runner,
+    }
+  }
+  // Asked, and the catalog had nothing to say. That is not a missing runner.
+  return test_runner_uncataloged_verdict(runner)
+}
+
+/** A runner the environment catalog does not carry: unknown, never missing. */
+fn test_runner_uncataloged_verdict(runner: string, catalog_note: string = "") -> dict {
+  return {
+    state: "unknown",
+    runner: runner,
+    measured: false,
+    reason: runner + " is not in the environment catalog, so its presence was never measured"
+      + catalog_note,
+  }
+}
+
+/**
+ * Why this catalog may not carry a runner it should. An unreadable or partly
+ * unreadable catalog demotes a real runner to "unknown" exactly like a catalog
+ * that genuinely omits it, and only this note tells the two apart (bc#8962).
+ */
+fn catalog_shortfall_note(catalog: EnvironmentCatalog) -> string {
+  if !catalog.ok {
+    return " (the host could not answer: " + to_string(catalog.error ?? "no reason given") + ")"
+  }
+  if len(catalog.dropped) > 0 {
+    return " (the catalog dropped " + to_string(len(catalog.dropped))
+      + " unreadable entries: "
+      + join(catalog.dropped, ", ")
+      + ")"
+  }
+  return ""
+}
+
+// -------------------------------------------------------------------------------------------------
+// Batched, run-scoped probe.
+// -------------------------------------------------------------------------------------------------
+
+//
+// bc#8951: a caller choosing between candidate commands asked this module about
+// every candidate separately, so resolving one test command in a repository
+// whose manifest carries hundreds of scripts spent hundreds of `env.scan` calls
+// asking the identical question ("is pnpm installed") hundreds of times, once
+// per turn.
+//
+// Two facts fix that at this seam rather than at each caller. A command's
+// runner is a TOKEN, so many candidates collapse to a handful of distinct
+// runners, and `env.scan` already takes a LIST of ids, so those runners cost
+// one host call between them. And a runner's presence is a property of the
+// HOST for the length of the run, not of the command or the turn, so the
+// answer is remembered in the process-global run store and every later
+// resolution costs nothing.
+//
+// Only a scan that ANSWERED is remembered. A failed scan yields `unknown` and
+// is deliberately not cached, so a transient host failure cannot pin every
+// later resolution to an answer nobody measured.
+/** Run-store key holding the runner -> verdict memo for this process. */
+const TEST_RUNNER_PROBE_CACHE_KEY: string = "burin.test_runner_availability.probe_cache"
+
+/**
+ * Forget every remembered runner verdict.
+ *
+ * The run store is process-global, so a test that asserts a scan COUNT must
+ * clear the memo first or it reads another test's answers as its own.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn test_runner_probe_cache_reset(runtime: HarnessRuntime) -> nil {
+  runtime.store_set(TEST_RUNNER_PROBE_CACHE_KEY, nil)
+  return nil
+}
+
+/**
+ * Probe every DISTINCT runner named by `commands`, in at most one host scan,
+ * and remember the answers for the rest of the run.
+ *
+ * Returns a dict keyed by the command strings passed in, each holding the same
+ * `{state, runner, reason, measured}` verdict `test_runner_availability`
+ * returns for that command alone. A command no single runner owns is answered
+ * without asking the host at all.
+ *
+ * @effects: [host]
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn test_runner_availability_for_commands(harness: Harness, commands: list) -> dict {
+  let runner_of: dict = {}
+  let wanted: list<string> = []
+  for raw_command in commands ?? [] {
+    const command = to_string(raw_command ?? "")
+    if keys(runner_of).contains(command) {
+      continue
+    }
+    const runner = test_runner_token(command)
+    runner_of[command] = runner
+    if runner && !wanted.contains(runner) {
+      wanted = wanted + [runner]
+    }
+  }
+  const cached = if type_of(harness.runtime.store_get(TEST_RUNNER_PROBE_CACHE_KEY)) == "dict" {
+    harness.runtime.store_get(TEST_RUNNER_PROBE_CACHE_KEY)
+  } else {
+    {}
+  }
+  let missing: list<string> = []
+  for runner in wanted {
+    if type_of(cached[runner]) != "dict" {
+      missing = missing + [runner]
+    }
+  }
+  let verdicts = cached
+  if len(missing) > 0 {
+    // ONE UNKNOWN ID REJECTS THE WHOLE REQUEST. The host refuses an `env.scan`
+    // naming an id its catalog does not carry, before scanning anything, so a
+    // project whose candidates name both a cataloged runner and a custom one
+    // would get "the scan did not answer" for BOTH and stop demoting a runner
+    // that is genuinely missing. Splitting the set here keeps a custom runner
+    // from erasing a real measurement: it is answered as uncataloged, which is
+    // what it is, and never reaches the request.
+    const catalog = host_env_list()
+    const catalog_note = catalog_shortfall_note(catalog)
+    let catalog_ids: list<string> = []
+    for entry in catalog.entries {
+      const id = to_string(entry.id)
+      if id {
+        catalog_ids = catalog_ids + [id]
+      }
+    }
+    let scannable: list<string> = []
+    let learned = cached
+    for runner in missing {
+      if catalog_ids.contains(runner) {
+        scannable = scannable + [runner]
+      } else {
+        const verdict = test_runner_uncataloged_verdict(runner, catalog_note)
+        verdicts[runner] = verdict
+        learned[runner] = verdict
+      }
+    }
+    let scan_answered = true
+    if len(scannable) > 0 {
+      const scan = host_env_scan(harness, scannable.sorted())
+      scan_answered = scan.ok
+      for runner in scannable {
+        const verdict = test_runner_verdict_from_scan(runner, scan)
+        verdicts[runner] = verdict
+        // A scan that did not answer is not an answer worth keeping.
+        if scan.ok {
+          learned[runner] = verdict
+        }
+      }
+    }
+    // An empty catalog is itself a non-answer: remembering "uncataloged" for
+    // every runner would pin the run to a verdict the host never gave.
+    if scan_answered && len(catalog_ids) > 0 {
+      harness.runtime.store_set(TEST_RUNNER_PROBE_CACHE_KEY, learned)
+    }
+  }
+  let answers: dict = {}
+  for command in keys(runner_of) {
+    const runner = to_string(runner_of[command] ?? "")
+    answers[command] = if !runner {
+      test_runner_unowned_verdict()
+    } else {
+      verdicts[runner]
+    }
+  }
+  return answers
+}
+
+/**
+ * True only when the probe positively established the runner is missing.
+ *
+ * The narrow shape callers want: `unknown` answers false here, so a run is
+ * never refused on an answer the probe did not have.
+ *
+ * @effects: [host]
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn test_runner_is_absent(harness: Harness, command: string) -> bool {
+  const probe = test_runner_availability(harness, command)
+  return probe.state == "unavailable" && probe.measured
+}
+
+// -------------------------------------------------------------------------------------------------
+// A verifier whose executable is missing.
+// -------------------------------------------------------------------------------------------------
+
+//
+// The probe above answers BEFORE a run and only for runners the environment
+// catalog carries. The run itself answers for every executable: a shell that
+// cannot find the command exits 127 and names it. That answer used to reach
+// the agent as an ordinary failed check with a hint to "check the executable
+// name", and the agent did: on a Mac with only `python3` it wrote `python`
+// shims into the user's repository and the toolchain cache, and a conftest
+// that rewrote PATH. A verifier that cannot start is the host's gap, so it is
+// reported as one and never handed to the model as a repair task.
+//
+// The record is per session: `{session_id: [runner, ...]}`. A runner is
+// named by its basename, and one session's `./.venv/bin/python` or
+// `PATH=... python` says nothing about another session's `python`.
+const MISSING_VERIFIER_COMMANDS_KEY: string = "burin.verifier_availability.missing_commands"
+
+// zsh `zsh:1: command not found: python`; fish `fish: Unknown command: python`;
+// bash `bash: line 1: python: command not found`; dash `sh: 1: python: not found`;
+// and the bare `python: command not found`. A path runner is not looked up, it
+// is exec'd, so its absence is the exec's ENOENT: zsh `zsh:1: no such file or
+// directory: ./.venv/bin/python`, bash `bash: line 1: ./.venv/bin/python: No
+// such file or directory`. `env` execs its program the same way, and BSD and
+// GNU spell it `env: python: ...`, `env: 'python': ...` or `env: ‘python’: ...`.
+// Hostlib's structured spawn error (`kind: not_found`) never reaches a verifier:
+// both verifier paths run through a shell, which exits 127 and prints one of
+// these lines instead.
+const SHELL_MISSING_COMMAND_PATTERNS: list<string> = [
+  r"(?im)^zsh:(?:\d+:)? (?:command not found|no such file or directory): (\S+)\s*$",
+  r"(?im)^fish: Unknown command:? (\S+)\s*$",
+  r"(?im)^(?:\S*/)?(?:bash|sh|dash)(?:: line \d+|: \d+)?: (\S+): (?:(?:command )?not found|No such file or directory)\s*$",
+  r"(?im)^([A-Za-z0-9_.+-]+): command not found\s*$",
+  r"(?im)^env: ['‘]?([^'’\s]+)['’]?: No such file or directory\s*$",
+]
+
+/**
+ * Whether the interpreter itself said it has no module `module` to run, the
+ * line `python -m` prints and exits 1 on before anything is imported
+ * (`/usr/bin/python3: No module named pytest`). A test that fails with
+ * ModuleNotFoundError prints a traceback, not this line.
+ */
+fn python_reported_no_module(output: string, module: string) -> bool {
+  for capture in regex_captures(
+    r"(?im)^(?:\S*/)?python[\d.]*(?:\.exe)?: No module named (\S+?)\s*$",
+    output,
+  )
+    ?? [] {
+    if to_string(capture?.groups?.[0] ?? "").replace("'", "").replace("\"", "") == module {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * The runner of `command` when a shell reported it could not find it, or "".
+ * A `python -m <module>` whose interpreter reported no such module answers
+ * with the module: the interpreter started, but the runner it was asked for
+ * is not installed, and a check that never ran is the same gap either way.
+ *
+ * Requires exit 127, the POSIX "command not found" status, AND a shell's own
+ * not-found line naming the command's own runner. Each alone is not enough: a
+ * test suite can exit 127 for its own reasons, a test can print "command not
+ * found", and a missing helper the tests call is the tests failing, not the
+ * check being unable to start.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn missing_command_from_shell_output(
+  command: string,
+  exit_code: int?,
+  output: string,
+) -> string {
+  const text = to_string(output ?? "")
+  const module = python_module_runner(command)
+  if exit_code == 1 && module && python_reported_no_module(text, module) {
+    return module
+  }
+  const runner = verifier_runner(command)
+  guard exit_code == 127 && runner else {
+    return ""
+  }
+  for pattern in SHELL_MISSING_COMMAND_PATTERNS {
+    for capture in regex_captures(pattern, text) ?? [] {
+      const parts = to_string(capture?.groups?.[0] ?? "").trim().split("/")
+      if to_string(parts[len(parts) - 1] ?? "") == runner {
+        return runner
+      }
+    }
+  }
+  return ""
+}
+
+/**
+ * What one verifier run reported: the runner's typed command status
+ * (`RunCommandStatus`), its exit code, and its output.
+ */
+pub type VerifierAttempt = {status: string, exit_code: int?, output: string}
+
+/**
+ * Classify one verifier attempt and record what it showed, returning the
+ * runner that could not start or "".
+ *
+ * The record follows the latest attempt rather than the first: a runner found
+ * missing is remembered, and a runner that started (the check passed or failed
+ * on its own terms) is forgotten. Installing the program therefore lifts every
+ * rule that reads the record, the gate's `verifier_unavailable` and the edit
+ * refusals, at the next verify in the same session. Both verifier paths, the
+ * `verify` tool and the gate's host run, record through here.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn record_verifier_attempt(
+  runtime: HarnessRuntime,
+  session_id: string,
+  command: string,
+  attempt: VerifierAttempt,
+) -> string {
+  const {status, exit_code, output} = attempt
+  // The host could not launch the command at all (`spawn_failed`: an absent
+  // program in argv mode, a missing working directory, a refused sandbox).
+  // Nothing ran, and no edit to the project can change that.
+  const missing = if status == "spawn_failed" {
+    verifier_runner(command)
+  } else {
+    missing_command_from_shell_output(command, exit_code, output)
+  }
+  if missing {
+    record_missing_verifier_command(runtime, session_id, missing)
+    return missing
+  }
+  // A dispatch that ran to an exit code with no missing-command diagnostic
+  // supersedes a stale absence record, even if the test itself chose
+  // shell-conventional status 126 or 127. The gate's host run reports the raw
+  // runner status (`completed`); the `verify` tool reports the typed one
+  // (`succeeded` or `failed`).
+  const started = ["completed", "succeeded", "failed"].contains(status)
+    && exit_code != nil
+    && exit_code >= 0
+  const runners = verifier_runner_names(command)
+  const known = missing_verifier_commands(runtime, session_id)
+  if started && known.any({ name -> runners.contains(name) }) {
+    store_missing_verifier_commands(
+      runtime,
+      session_id,
+      known.filter({ name -> !runners.contains(name) }).to_list(),
+    )
+  }
+  return ""
+}
+
+fn store_missing_verifier_commands(
+  runtime: HarnessRuntime,
+  session_id: string,
+  names: list<string>,
+) -> nil {
+  const raw = runtime.store_get(MISSING_VERIFIER_COMMANDS_KEY)
+  const by_session = if type_of(raw) == "dict" {
+    raw
+  } else {
+    {}
+  }
+  runtime.store_set(MISSING_VERIFIER_COMMANDS_KEY, by_session + {[session_id.trim()]: names})
+  return nil
+}
+
+/**
+ * Remember that session `session_id`'s verifier executable is missing on this
+ * host, until a later attempt in that session starts it
+ * (`record_verifier_attempt`).
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn record_missing_verifier_command(
+  runtime: HarnessRuntime,
+  session_id: string,
+  command_name: string,
+) -> nil {
+  const name = to_string(command_name ?? "").trim()
+  guard name else {
+    return nil
+  }
+  const known = missing_verifier_commands(runtime, session_id)
+  if !known.contains(name) {
+    store_missing_verifier_commands(runtime, session_id, known + [name])
+  }
+  return nil
+}
+
+/**
+ * Every verifier executable session `session_id` found missing.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn missing_verifier_commands(runtime: HarnessRuntime, session_id: string) -> list<string> {
+  const raw = runtime.store_get(MISSING_VERIFIER_COMMANDS_KEY)
+  guard type_of(raw) == "dict" else {
+    return []
+  }
+  const names = raw[session_id.trim()]
+  guard type_of(names) == "list" else {
+    return []
+  }
+  return names.map({ value -> to_string(value ?? "") }).filter({ name -> name != "" }).to_list()
+}
+
+/**
+ * Forget every recorded missing verifier executable. For tests: the run store
+ * is process-global.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn missing_verifier_commands_reset(runtime: HarnessRuntime) -> nil {
+  runtime.store_set(MISSING_VERIFIER_COMMANDS_KEY, nil)
+  return nil
+}
+
+/**
+ * Whether `command`'s own runner is an executable a verifier in session
+ * `session_id` found missing on this host. A missing tool the tests
+ * themselves call is not the runner, so that check keeps reading as the
+ * change failing.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn verifier_runner_known_missing(
+  runtime: HarnessRuntime,
+  session_id: string,
+  command: string,
+) -> bool {
+  const runners = verifier_runner_names(command)
+  return missing_verifier_commands(runtime, session_id).any({ name -> runners.contains(name) })
+}
+
+/**
+ * The program a verifier command runs, as the shell names it when it cannot
+ * find it: past `env`, variable assignments and a leading `cd`, basename only.
+ */
+fn verifier_runner(command: string) -> string {
+  const parts = to_string(verify_executable(command) ?? "").split("/")
+  return to_string(parts[len(parts) - 1] ?? "")
+}
+
+/** Every name a missing runner of `command` is recorded under: the program, and its `-m` module. */
+fn verifier_runner_names(command: string) -> list<string> {
+  return [verifier_runner(command), python_module_runner(command)].filter({ name -> name != "" })
+    .to_list()
+}
+
+/**
+ * What the agent reads when the verifier could not start. The first line is
+ * the turn's verdict, stated so the final report can repeat it verbatim.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn verifier_unavailable_text(
+  command_name: string,
+  command: string,
+  status: string = "",
+) -> string {
+  const launch_failed = status == "spawn_failed"
+  const module_missing = !launch_failed && python_module_runner(command) == command_name
+  const verdict = if launch_failed {
+    "verifier unavailable: ${command_name} could not be started"
+  } else {
+    "verifier unavailable: ${command_name} not found"
+  }
+  const cause = if launch_failed {
+    "this host could not launch it"
+  } else if module_missing {
+    "this host's Python has no `${command_name}` module installed"
+  } else {
+    "this host has no `${command_name}` executable (exit 127)"
+  }
+  const reason = if launch_failed {
+    "`${command_name}` could not be started on this host"
+  } else {
+    "`${command_name}` is not installed"
+  }
+  return join(
+    [
+      verdict,
+      "The verification command `${command}` could not start: ${cause}. No check ran, so this says nothing about your change.",
+      "Do not work around it. Do not create interpreter shims, wrapper scripts or modules named after the runner, change PATH, or edit test configuration to make the command start: those changes would land in the user's repository and still would not verify anything.",
+      "Check your change another way if the project has one, such as its test framework run directly. If nothing else can run, finish the task and report that verification could not run because ${reason}.",
+    ],
+    "\n",
+  )
+}
+
+/** A completed verifier process that collected no tests measured no change. */
+pub fn verifier_zero_tests_unavailable_text(command: string) -> string {
+  return join(
+    [
+      "verifier unavailable: no tests collected",
+      "The command `${command}` ran but found no tests, so it did not verify the requested change.",
+      "Do not create test files or alter project setup just to make this check green unless the task asks for tests. Report that this check could not verify the change.",
+    ],
+    "\n",
+  )
+}
+
+/** How a verification run terminated, once its runner has been asked about. */
+pub type VerificationRunOutcome = "passed" | "failed" | "could_not_run"
+
+/**
+ * Separate "the check failed" from "the check could not run".
+ *
+ * `ok` is the run's own verdict; `probe` is `test_runner_availability` for the
+ * command it dispatched, or `{}` when nobody asked. A failure is demoted to
+ * `could_not_run` only on a MEASURED absence, so an unasked or unanswerable
+ * probe leaves the failure attributed to the change. That direction is
+ * deliberate: mislabelling a real failure as an environment gap hides a broken
+ * change, which is the more expensive mistake of the two.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn verification_run_outcome(ok: bool, probe: dict) -> VerificationRunOutcome {
+  if ok {
+    return "passed"
+  }
+  if to_string(probe?.state ?? "") == "unavailable" && (probe?.measured ?? false) {
+    return "could_not_run"
+  }
+  return "failed"
+}

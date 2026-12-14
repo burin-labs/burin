@@ -1,0 +1,22 @@
+### Shell guidance
+
+- Scripts usually live under `scripts/` or `bin/`, helpers in `lib/` or sourced files. Start scripts with a shebang matching the shell used (`#!/usr/bin/env bash`, `#!/usr/bin/env sh`).
+- Always set `set -euo pipefail` (bash/zsh) early unless the repo style differs. Quote variable expansions (`"$var"`), prefer `[[ ... ]]` over `[ ... ]` in bash.
+- Tests use bats (`@test "does X" { run widget normalize; [ "$status" -eq 0 ]; [ "$output" = "a b" ]; }`) or shellcheck-only flows.
+- Verification: `shellcheck scripts/*.sh`, `bats tests/`, or `bash -n script.sh` for syntax-only.
+- Do not spawn shells with unsanitized strings, do not use `eval` on external input, and prefer `printf` over `echo -e` for portability.
+
+Example edit - wrap a dangerous command behind a confirmation gate:
+
+{{ raw }}
+<tool_call>
+edit({ action: "replace_body", path: "scripts/release.sh", function_name: "publish", new_body: <<EOF
+read -r -p "About to publish. Continue? [y/N] " reply
+case "$reply" in
+  y|Y) npm publish --provenance ;;
+  *)   echo "aborted" ; exit 1 ;;
+esac
+EOF
+})
+</tool_call>
+{{ endraw }}

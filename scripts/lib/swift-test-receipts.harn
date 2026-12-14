@@ -1,0 +1,247 @@
+pub type SwiftCase = {
+  classname: string,
+  name: string,
+  status: "passed" | "failed" | "skipped" | "errored",
+  message: string?,
+  evidence?: dict<string, string>,
+}
+
+pub type ExecutionPolicy = {
+  filters: list<string>,
+  skip_allowlist: list<string>,
+  skip_evidence?: dict<string, dict<string, string>>,
+}
+
+type ObservedCase = {
+  classname: string,
+  name: string,
+  status: "passed" | "failed" | "skipped",
+  evidence?: dict<string, string>,
+}
+
+type XCTestReceipt = {
+  schema: "burin.xctest-execution.v1",
+  complete: bool,
+  cases: list<ObservedCase>,
+}
+
+/** Reconcile every XML case with exactly one completed native observation. */
+pub fn reconcile_xctest_receipts(
+  cases: list<SwiftCase>,
+  receipts: list<unknown>,
+) -> list<SwiftCase> {
+  require len(cases) > 0 && len(receipts) > 0, "XCTest execution evidence is empty"
+  let observed: dict<string, ObservedCase> = {}
+  for raw in receipts {
+    const receipt = schema_expect(raw, schema_of(XCTestReceipt))
+    require receipt.complete && len(receipt.cases) > 0, "XCTest receipt is partial or empty"
+    for item in receipt.cases {
+      const key = "${item.classname}/${item.name}"
+      require observed[key] == nil, "duplicate XCTest observation: ${key}"
+      observed[key] = item
+    }
+  }
+  let remaining = keys(observed).to_set()
+  const reconciled = cases.map(
+    { item ->
+      const key = "${item.classname}/${item.name}"
+      require remaining.contains(key), "missing or duplicate XCTest case: ${key}"
+      remaining.remove(key)
+      const actual = observed[key]
+      require actual != nil, "unobserved XCTest case: ${key}"
+      // A failed report or observer must never be promoted to success.
+      const status = if item.status != "passed" {
+        item.status
+      } else {
+        (actual ?? {classname: "", name: "", status: "failed"}).status
+      }
+      const evidence = actual.evidence
+      if evidence != nil {
+        return item + {status: status, evidence: evidence ?? {}}
+      }
+      return item + {status: status}
+    },
+  )
+    .to_list()
+  require len(remaining) == 0,
+    "XCTest observations absent from XML: ${join(remaining.to_list(), ", ")}"
+  return reconciled
+}
+
+pub fn read_xctest_receipts(fs: HarnessFs, directory: string) -> list<unknown> {
+  const names = fs.list_dir(directory)
+  require len(names) > 0 && names.all({ name -> name.ends_with(".json") }),
+    "XCTest receipt directory is empty or contains unexpected entries"
+  return names.sorted().map({ name -> json_parse(fs.read_text(path_join(directory, name))) })
+    .to_list()
+}
+
+pub type PolicyTable = "swift_macos" \
+  | "swift_subprocess_linux" \
+  | "swift_subprocess_macos" \
+  | "swift_subprocess_macos_backstop"
+
+type PolicyRow = {
+  test_filters?: list<string>,
+  skip_allowlist?: list<string>,
+  skip_evidence?: dict<string, dict<string, string>>,
+}
+
+pub fn parse_swift_report(xml: string) -> list<SwiftCase> {
+  const records = match parse_junit_xml_result(xml) {
+    Result.Ok(value) -> { value }
+    Result.Err(error) -> {
+      throw "invalid Swift test report: ${error.message}"
+    }
+  }
+  return records.map(
+    { record ->
+      // Swift type names cannot contain `::`; Harn uses it to qualify JUnit names.
+      const parts = record.name.split("::")
+      return {
+        classname: len(parts) > 1 ? parts[0] ?? "" : "",
+        name: len(parts) > 1 ? join(parts[1:], "::") : record.name,
+        status: record.status,
+        message: record.message,
+      }
+    },
+  )
+    .to_list()
+}
+
+fn policy_row(document: dict, table: string) -> PolicyRow {
+  return schema_expect(document[table], schema_of(PolicyRow))
+}
+
+pub fn read_execution_policy(source: string, table: PolicyTable) -> ExecutionPolicy {
+  const document = toml_parse(source)
+  const row = policy_row(document, table)
+  if table == "swift_macos" {
+    // The full native pass defers subprocess execution to its dedicated lanes.
+    // Their typed selectors own that exemption; do not duplicate their cases.
+    const linux = policy_row(document, "swift_subprocess_linux")
+    const macos = policy_row(document, "swift_subprocess_macos")
+    return {
+      filters: row.test_filters ?? [],
+      skip_allowlist: (row.skip_allowlist ?? []) + (linux.test_filters ?? [])
+        + (macos.test_filters ?? []),
+      skip_evidence: row.skip_evidence ?? {},
+    }
+  }
+  if table == "swift_subprocess_macos_backstop" {
+    const linux = policy_row(document, "swift_subprocess_linux")
+    const macos = policy_row(document, "swift_subprocess_macos")
+    return {
+      filters: (linux.test_filters ?? []) + (macos.test_filters ?? []),
+      skip_allowlist: (macos.skip_allowlist ?? []) + (row.skip_allowlist ?? []),
+      skip_evidence: (macos.skip_evidence ?? {}) + (row.skip_evidence ?? {}),
+    }
+  }
+  return {
+    filters: row.test_filters ?? [],
+    skip_allowlist: row.skip_allowlist ?? [],
+    skip_evidence: row.skip_evidence ?? {},
+  }
+}
+
+fn selector(test: SwiftCase) -> string {
+  const classname = test.classname.split(".").last() ?? test.classname
+  return "${classname}/${test.name}"
+}
+
+fn matches_filter(test: SwiftCase, filter: string) -> bool {
+  const selected = selector(test)
+  return selected == filter || selected.starts_with("${filter}/")
+    || test.classname.ends_with(".${filter}")
+    || test.classname == filter
+    || test.classname.starts_with("${filter}.")
+    || test.name == filter
+}
+
+pub fn execution_defects(cases: list<SwiftCase>, policy: ExecutionPolicy) -> list<string> {
+  let defects: list<string> = []
+  if len(policy.filters) == 0 {
+    defects.push("execution policy contains zero registered filters")
+  }
+  if len(cases) == 0 {
+    defects.push("test report contains zero test cases")
+  }
+  for test in cases {
+    const name = selector(test)
+    if test.status == "failed" || test.status == "errored" {
+      defects.push("${name}: ${test.status} (${test.message ?? "no diagnostic"})")
+    }
+    if test.status == "skipped"
+      && !policy.skip_allowlist.any({ allowed -> matches_filter(test, allowed) })
+      && !policy.skip_allowlist.contains(test.classname) {
+      const conditions = policy.skip_evidence ?? {}
+      const evidence = test.evidence ?? {}
+      const measured = keys(conditions).any(
+        { filter ->
+          const required = conditions[filter] ?? {}
+          return matches_filter(test, filter) && len(required) > 0
+            && keys(required).all({ key -> evidence[key] == required[key] })
+        },
+      )
+      if !measured {
+        defects.push(
+          "${name} skipped without an allowlist entry or measured precondition (${test.message ?? "no reason"})",
+        )
+      }
+    }
+  }
+  for filter in policy.filters {
+    if !cases.any({ test -> matches_filter(test, filter) }) {
+      defects.push("registered filter ${filter} executed zero tests")
+    }
+  }
+  return defects
+}
+
+pub fn discovered_tests(source: string) -> list<string> {
+  return source.lines().map({ line -> line.trim() }).filter({ line -> line != "" }).to_list()
+}
+
+pub fn discovery_defects(expected: list<string>, cases: list<SwiftCase>) -> list<string> {
+  let defects: list<string> = []
+  if len(expected) == 0 {
+    defects.push("Swift Testing discovery measured zero tests")
+  }
+  if len(cases) == 0 {
+    defects.push("Swift Testing receipt measured zero tests")
+  }
+  if expected.any({ name -> !name.contains("/") }) || len(expected.unique()) != len(expected) {
+    defects.push("Swift Testing discovery contains malformed or duplicate test identities")
+  }
+  for test in cases {
+    const name = "${test.classname}/${test.name}"
+    if test.status != "passed" {
+      defects.push("${name}: ${test.status}")
+    }
+    if !expected.contains(name) {
+      defects.push("${name} has no compiler discovery identity")
+    }
+  }
+  for name in expected {
+    if !cases.any(
+      { test -> "${test.classname}/${test.name}" == name && test.status != "skipped" },
+    ) {
+      defects.push("${name} was discovered but did not execute")
+    }
+  }
+  return defects
+}
+
+pub fn print_verdict(stdio: HarnessStdio, cases: list<SwiftCase>, defects: list<string>) -> int {
+  const skipped = len(cases.filter({ test -> test.status == "skipped" }).to_list())
+  const failed = len(
+    cases.filter({ test -> test.status == "failed" || test.status == "errored" }).to_list(),
+  )
+  stdio.println(
+    "Swift tests: observed=${len(cases)} skipped=${skipped} failed=${failed} defects=${len(defects)}",
+  )
+  for defect in defects {
+    stdio.eprintln("::error::${defect}")
+  }
+  return len(defects) == 0 ? 0 : 1
+}

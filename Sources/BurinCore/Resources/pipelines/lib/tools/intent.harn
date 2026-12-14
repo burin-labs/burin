@@ -1,0 +1,300 @@
+// lib/tools/intent.harn
+//
+// Intent dispatch for the workflow names the project states or learns.
+//
+// The repository says how it is checked; this module never guesses a
+// command. `project_check` (lib/project/checks.harn) owns the choice: what
+// the user stated, then what this project learned, then what the repository
+// declares, then a strong manifest's recipe. With none of those the intent
+// refuses and names what it looked for.
+//
+// Returns a structured envelope so callers can produce coherent error
+// messages without parsing strings:
+//   { ok, command, ecosystem, source, origin, error }
+import { host_file_exists, host_is_dir, host_project_root } from "../host/workspace"
+import { lookup_framework_for_command } from "../lang/catalog"
+import { shell_quote_arg } from "../lang/shell"
+import { project_check, project_check_origin_text } from "../project/checks"
+import { declared_verify_command_input_value } from "../runtime/verify-command"
+
+const SUPPORTED_INTENTS = ["test", "build", "lint"]
+
+const CONTEXT_TEXT_KEYS = ["task", "message", "prompt", "context", "constraints", "instructions"]
+
+/** Package managers whose test script forwards a name filter to the runner. */
+const SCRIPT_FILTER_SEPARATOR = {npm: " -- -t ", pnpm: " -- -t ", yarn: " -t ", bun: " -t "}
+
+/** Catalog-owned filter support, validated at the execution boundary. */
+type FrameworkFilterSpec = {kind: "pytest" | "option" | "positional" | "file_only", option?: string}
+
+/** Common intent names for help; learned workflows may declare other names. */
+pub fn intent_supported_list() -> list {
+  return SUPPORTED_INTENTS
+}
+
+fn collect_constraint_text(params: dict) -> string {
+  let parts = []
+  for key in CONTEXT_TEXT_KEYS {
+    const value = params[key]
+    if type_of(value) == "string" && value.trim() {
+      parts = parts + [value]
+    }
+  }
+  const input = params?.pipeline_input ?? params?.runtime_input ?? {}
+  if type_of(input) == "dict" {
+    for key in CONTEXT_TEXT_KEYS {
+      const value = input[key]
+      if type_of(value) == "string" && value.trim() {
+        parts = parts + [value]
+      }
+    }
+  }
+  return regex_replace(r"\s+", " ", join(parts, "\n").lower().trim())
+}
+
+fn explicit_verify_command(params: dict) -> string {
+  const direct = declared_verify_command_input_value(params)
+  if direct {
+    return direct
+  }
+  const input = params?.pipeline_input ?? params?.runtime_input ?? {}
+  return declared_verify_command_input_value(input)
+}
+
+fn context_forbids_uv(params: dict) -> bool {
+  const text = collect_constraint_text(params)
+  guard text.contains("uv") else {
+    return false
+  }
+  const direct_matches = regex_match(
+    r"\b(do not|don't|dont|must not|never|avoid|without|no)\s+(?:the\s+)?(?:use\s+|using\s+|run\s+|running\s+)?(?:the\s+)?uv\b",
+    text,
+  )
+    ?? []
+  const suffix_matches = regex_match(
+    r"\buv\b.{0,48}\b(forbidden|disallowed|not allowed|blocked|off limits)\b",
+    text,
+  )
+    ?? []
+  return len(direct_matches) > 0 || len(suffix_matches) > 0
+}
+
+fn command_uses_uv(command: string) -> bool {
+  const normalized = regex_replace(r"\s+", " ", (command ?? "").lower().trim())
+  return len(regex_match(r"(^|[;&|()\s/])uv($|[;&|()\s])", normalized) ?? []) > 0
+}
+
+fn forbidden_toolchain_for_command(command: string, params: dict) -> string {
+  if context_forbids_uv(params) && command_uses_uv(command) {
+    return "uv"
+  }
+  return ""
+}
+
+fn pytest_filter_looks_like_path(filter: string) -> bool {
+  const trimmed = (filter ?? "").trim()
+  if !trimmed {
+    return false
+  }
+  return trimmed.contains("/") || trimmed.contains("\\")
+    || len(regex_match(r"(^|[./\\])[^ \t]*\.py($|::|[ \t])", trimmed) ?? [])
+      > 0
+}
+
+fn append_pytest_filter(system: HarnessSystem, filter: string) -> string {
+  if pytest_filter_looks_like_path(filter) {
+    return " ${shell_quote_arg(system, filter)}"
+  }
+  return " -k ${shell_quote_arg(system, filter)}"
+}
+
+fn framework_test_filter_command(
+  harness: Harness,
+  request: {command: string, framework: dict, filter: string, cwd: string},
+) -> dict {
+  const checked = schema_check(request.framework?.testFilter, schema_of(FrameworkFilterSpec))
+  if request.filter == "" {
+    if is_ok(checked) && unwrap(checked).kind == "file_only" {
+      return {
+        ok: false,
+        command: "",
+        error:
+          "The configured test runner needs a runnable test file. Pass `filter:` with its path or `command:` explicitly.",
+      }
+    }
+    return {ok: true, command: request.command, error: ""}
+  }
+  if is_err(checked) {
+    return {
+      ok: false,
+      command: "",
+      error:
+        "The configured test framework does not declare filter support. Pass `command:` explicitly.",
+    }
+  }
+  const spec = unwrap(checked)
+  if spec.kind == "pytest" {
+    return {
+      ok: true,
+      command: request.command + append_pytest_filter(harness.system, request.filter),
+      error: "",
+    }
+  }
+  const argument = shell_quote_arg(harness.system, request.filter)
+  if spec.kind == "positional" {
+    return {ok: true, command: request.command + " " + argument, error: ""}
+  }
+  if spec.kind == "file_only" {
+    const path = path_join(request.cwd ? request.cwd : ".", request.filter)
+    if host_file_exists(harness, path) && !host_is_dir(harness, path) {
+      return {ok: true, command: request.command + " " + argument, error: ""}
+    }
+    return {
+      ok: false,
+      command: "",
+      error:
+        "The configured test runner needs a runnable test file before it can filter test names. Pass `command:` explicitly.",
+    }
+  }
+  const option = (spec.option ?? "").trim()
+  if option == "" {
+    return {
+      ok: false,
+      command: "",
+      error: "The configured test framework has no name-filter option. Pass `command:` explicitly.",
+    }
+  }
+  return {ok: true, command: request.command + " " + option + " " + argument, error: ""}
+}
+
+/** Every inferred command crosses the same task-policy boundary. */
+fn resolved_intent_command(
+  intent: string,
+  command: string,
+  ecosystem: string,
+  params: dict,
+) -> dict {
+  guard command else {
+    return {
+      ok: false,
+      command: "",
+      ecosystem: ecosystem,
+      error: "intent '${intent}' is not supported for ecosystem '${ecosystem}'.",
+    }
+  }
+  const forbidden = forbidden_toolchain_for_command(command, params)
+  if forbidden {
+    return {
+      ok: false,
+      command: "",
+      ecosystem: ecosystem,
+      error:
+        "intent '${intent}' would run `${command}`, but the task/context forbids `${forbidden}`. Pass `command:` explicitly or use the provided verifier command.",
+    }
+  }
+  return {ok: true, command: command, ecosystem: ecosystem, error: ""}
+}
+
+/**
+ * `command` narrowed to `filter`. A package script forwards it the way its
+ * manager does; any other runner must declare filter support in the catalog,
+ * so a Make or just target refuses rather than receive an argument it would
+ * read as another target.
+ */
+fn filtered_test_command(harness: Harness, command: string, filter: string, cwd: string) -> dict {
+  const words = command.split(" ")
+  const manager = words[0] ?? ""
+  const separator = SCRIPT_FILTER_SEPARATOR[manager]
+  if separator != nil && (words[1] ?? "") != "exec" {
+    guard filter else {
+      return {ok: true, command: command, error: ""}
+    }
+    return {
+      ok: true,
+      command: command + separator + shell_quote_arg(harness.system, filter),
+      error: "",
+    }
+  }
+  return framework_test_filter_command(
+    harness,
+    {
+      command: command,
+      filter: filter,
+      cwd: cwd,
+      framework: lookup_framework_for_command(harness, command) ?? {},
+    },
+  )
+}
+
+/** The project-relative directory `cwd` names, "" for the project root. */
+fn requested_directory(harness: Harness, cwd: string) -> string {
+  let requested = cwd.trim()
+  const root = host_project_root(harness)
+  if root && requested.starts_with(root + "/") {
+    requested = requested[len(root) + 1:]
+  } else if requested == root {
+    requested = ""
+  }
+  while requested.starts_with("./") {
+    requested = requested[2:]
+  }
+  return requested == "." ? "" : requested
+}
+
+/**
+ * Resolve `(intent, cwd, params)` into a shell command. An explicit
+ * verification command wins; otherwise the project's own stated check does,
+ * run in the directory that states it. `filter` narrows a test run when its
+ * runner supports it. An intent the project never states refuses.
+ */
+pub fn intent_resolve_command(harness: Harness, intent: string, cwd: string, params: dict) -> dict {
+  const normalized = intent.trim().lower()
+  guard normalized != "" else {
+    const supported = join(SUPPORTED_INTENTS, ", ")
+    return {
+      ok: false,
+      command: "",
+      ecosystem: "",
+      error: "unknown intent '${intent}'. Supported: ${supported}.",
+    }
+  }
+  const verifier = explicit_verify_command(params)
+  if normalized == "test" && verifier {
+    return {ok: true, command: verifier, ecosystem: "verifier", source: "verify_command", error: ""}
+  }
+  const resolution = project_check(harness, cwd, normalized)
+  const chosen = resolution.check
+  guard chosen != nil else {
+    const where = cwd ? cwd : "the workspace root"
+    return {
+      ok: false,
+      command: "",
+      ecosystem: "",
+      source: "unknown",
+      error: (!SUPPORTED_INTENTS.contains(normalized) ? "unknown intent '${intent}' in this project. " : "")
+        + harness.fs.render_prompt(
+          "prompts/intent/burin-could-not-choose-a-command.harn.prompt",
+          {normalized: normalized, where: where},
+        ),
+    }
+  }
+  const check = chosen ?? unreachable("checked above")
+  const run_cwd = check.cwd
+  const filtered = if normalized == "test" {
+    filtered_test_command(harness, check.command, to_string(params?.filter ?? ""), run_cwd)
+  } else {
+    {ok: true, command: check.command, error: ""}
+  }
+  const ecosystem = check.command.split(" ")[0] ?? ""
+  const provenance = {source: check.source, origin: project_check_origin_text(check)}
+  if filtered.ok != true {
+    return filtered + {ecosystem: ecosystem} + provenance
+  }
+  // The check runs where the project runs it; the request may name another directory.
+  const command = if check.cwd != requested_directory(harness, cwd) {
+    "cd ${shell_quote_arg(harness.system, path_join(host_project_root(harness), check.cwd))} && ${filtered.command}"
+  } else {
+    filtered.command
+  }
+  return resolved_intent_command(normalized, command, ecosystem, params) + provenance
+}

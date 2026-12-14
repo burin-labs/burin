@@ -1,0 +1,279 @@
+// lib/tools/edit-target-mistake-counter.harn — per-edit-target consecutive
+// mistake counter (SOTA "GAP-4", Cline per-target mistake limit).
+//
+// THE GAP THIS CLOSES. The fallback ladder (exact -> whitespace -> structural ->
+// single-line context -> stale-anchor re-ground) recovers a mis-shaped edit when
+// it CAN. When it cannot — a genuinely stale `old_string`, an anchor that no
+// longer exists, a persistently ambiguous anchor — a weak model re-issues the
+// SAME failing edit against the SAME target turn after turn. Forensic mining of
+// the eval transcripts attributed ~25% of wasted turns to these anchor-reject
+// loops: the model hammers one `(file, anchor)` 4-6 times, each time getting the
+// same "old_string not found" / "anchor did not match" rejection, never widening
+// its strategy. Cline caps this with a per-target consecutive-mistake limit.
+//
+// THE SIGNAL. We track, per session, a small map of `target_digest -> count` of
+// CONSECUTIVE failed apply attempts against the SAME target (file + anchor /
+// old_string). A SUCCESSFUL edit to a target resets that target's counter. After
+// K (=2) consecutive failures on the same target the next failure earns ONE
+// sharper advisory line: stop re-issuing the same anchor; switch strategy
+// (re-read the file and copy a fresh anchor, widen the surrounding context, use
+// an explicit line range, or rewrite the enclosing symbol). The counter is
+// STRICTLY PER-TARGET: a different file or a different anchor is a distinct
+// target with its own independent counter, so legitimate multi-edit work across
+// many targets is never throttled.
+//
+// SAFETY POSTURE — ADVISORY ONLY, NEVER BLOCKING; PURELY ADDITIVE. This layer
+// observes the rendered result and, on a repeated SAME-TARGET failure, appends a
+// single sentence to the observation the model already received. It never blocks
+// the edit, never stops the loop, never escalates, and — critically — it only
+// ever touches an ALREADY-FAILING edit result: a successful edit's observation
+// is returned byte-for-byte unchanged (the success branch resets the counter and
+// returns `result` untouched). The cost of a false trip is therefore one extra
+// sentence on a failed edit, never a changed successful edit. That is the
+// no-downside property the deterministic test pins.
+import {
+  loop_guard_append_advisory,
+  loop_guard_key,
+  loop_guard_read_dict,
+  loop_guard_result_text,
+  loop_guard_write_dict,
+} from "./loop-guard"
+import { tool_result_is_edit_tool_rejection } from "./result-classify"
+
+// After this many CONSECUTIVE same-target failures, the NEXT same-target failure
+// earns the advisory. K=2 matches Cline's per-target limit: two clean misses are
+// a normal "I had a stale anchor, let me retry" before the third is a loop.
+const EDIT_TARGET_MISTAKE_LIMIT: int = 2
+
+// Cap the per-session target map so a long multi-target session cannot grow the
+// store without bound. Anchor-reject loops cluster on one target, so a small
+// window of distinct recently-failing targets is plenty.
+const EDIT_TARGET_MISTAKE_WINDOW: int = 24
+
+fn edit_target_mistake_key(session_id: string) -> string {
+  return loop_guard_key("edit_target_mistake_counter", session_id, "targets")
+}
+
+fn edit_target_mistake_read(runtime: HarnessRuntime, session_id: string) -> dict {
+  return loop_guard_read_dict(runtime, edit_target_mistake_key(session_id))
+}
+
+fn edit_target_mistake_write(runtime: HarnessRuntime, session_id: string, value: dict) -> nil {
+  return loop_guard_write_dict(runtime, edit_target_mistake_key(session_id), value)
+}
+
+/**
+ * Clear the per-session target-counter map. The session store is process-global
+ * and persists across runs, so tests must reset before asserting. `pub` for the
+ * unit test; production never needs it (a fresh session has no state).
+ */
+pub fn edit_target_mistake_reset(runtime: HarnessRuntime, session_id: string) -> nil {
+  edit_target_mistake_write(runtime, (session_id ?? "").trim(), {})
+  return nil
+}
+
+/**
+ * True when `tool_name`/`kind` identify an EDIT-family tool call. Scoped exactly
+ * like `tool_result_is_edit_tool_rejection` so this layer only ever fires for
+ * the edit/scaffold surface.
+ */
+pub fn edit_target_is_edit_call(tool_name: string, kind: string) -> bool {
+  const normalized_tool = (tool_name ?? "").trim().lower()
+  const normalized_kind = (kind ?? "").trim().lower()
+  return normalized_tool == "edit" || normalized_tool == "scaffold" || normalized_kind == "edit"
+}
+
+/**
+ * A host hook can reject a completed tool call after the edit has run. Its
+ * readable `Error:` text is not evidence that the target anchor failed.
+ */
+fn edit_target_host_hook_blocked(result: dict) -> bool {
+  return result?.denial?.kind == "host_hook_blocked"
+}
+
+/** True only when the edit itself failed to apply at its target. */
+pub fn edit_target_apply_failed(
+  harness: Harness,
+  tool_name: string,
+  kind: string,
+  result: dict,
+) -> bool {
+  guard edit_target_is_edit_call(tool_name, kind) && !edit_target_host_hook_blocked(result) else {
+    return false
+  }
+  const text = loop_guard_result_text(result)
+  if tool_result_is_edit_tool_rejection(harness, tool_name, kind, text) {
+    return true
+  }
+  // Anchor-resolution failures still use in-band text until the edit
+  // dispatch surface supplies a typed failure receipt for every rung.
+  return (text ?? "").trim().starts_with("Error:")
+}
+
+/**
+ * Stable identity for the TARGET of an edit call: the file path plus the anchor
+ * the model is hammering (anchor / old_string / symbol_name / function_name /
+ * an explicit range). Two calls share a target only when they aim at the same
+ * file AND the same location handle, so distinct anchors in the same file — and
+ * the same anchor in distinct files — are independent targets with independent
+ * counters. Normalized (trimmed, whitespace-collapsed) so trivial reformatting
+ * of the same anchor still collapses to one target. Returns "" when there is no
+ * usable location handle (whole-file create / batch ops), which the observer
+ * treats as "do not count" so a create loop is never throttled here.
+ */
+pub fn edit_target_digest(tool_args: dict) -> string {
+  const path = to_string(tool_args?.path ?? "").trim()
+  guard path else {
+    return ""
+  }
+  const anchor = to_string(tool_args?.anchor ?? "").trim()
+  const old_string = to_string(tool_args?.old_string ?? "").trim()
+  const symbol = to_string(tool_args?.symbol_name ?? "").trim()
+  const function = to_string(tool_args?.function_name ?? "").trim()
+  const range_start = to_string(tool_args?.range_start ?? "").trim()
+  const range_end = to_string(tool_args?.range_end ?? "").trim()
+  const handle = if anchor != "" {
+    "anchor:${anchor}"
+  } else if old_string != "" {
+    "old:${old_string}"
+  } else if symbol != "" {
+    "sym:${symbol}"
+  } else if function != "" {
+    "fn:${function}"
+  } else if range_start != "" {
+    "range:${range_start}-${range_end}"
+  } else {
+    ""
+  }
+  guard handle else {
+    return ""
+  }
+  const normalized = handle |> regex_replace(r"\s+", " ", _) |> { collapsed -> collapsed.trim() }
+  const key = "${path}::${normalized}"
+  if len(key) > 240 {
+    return key.substring(0, 240)
+  }
+  return key
+}
+
+const EDIT_TARGET_MISTAKE_ADVISORY: string =
+  "[repeated same-target edit failure] You have now failed to apply an edit to THIS exact location more than once in a row, each time with the same kind of rejection — so re-issuing the same anchor/old_string will keep failing. Change strategy: re-read the file with look(...) and copy a FRESH anchor verbatim from the current text; OR widen old_string to include more surrounding context so it is unique; OR target an explicit line range (replace_range / delete_range with range_start/range_end). Use replace_body only for ordinary function/method bodies; for localized whole type/class rewrites use replace_range/exact_patch over the current span; for newly-created or broadly syntax-broken files, rewrite the full file with create and overwrite: true. Do not re-send the same failing edit again."
+
+/**
+ * Observe a completed edit dispatch result against the target it aimed at and,
+ * for an APPLY FAILURE that repeats on the SAME target beyond the limit, return
+ * the result with one advisory line appended to the observation. A SUCCESSFUL
+ * edit (or any non-edit / location-less call) resets that target's counter and
+ * returns `result` byte-for-byte unchanged — the no-downside property.
+ *
+ * Pure given `(session_id, tool_name, kind, tool_args, result)` plus the session
+ * store; `pub` so the unit test can drive it without a full agent loop.
+ */
+pub fn edit_target_mistake_observe(
+  harness: Harness,
+  session_id: string,
+  tool_name: string,
+  kind: string,
+  tool_args: dict,
+  result: dict,
+) -> dict {
+  const sid = (session_id ?? "").trim()
+  if !sid {
+    return result
+  }
+  if !edit_target_is_edit_call(tool_name, kind) {
+    return result
+  }
+  if edit_target_host_hook_blocked(result) {
+    return result
+  }
+  const digest = edit_target_digest(tool_args)
+  // No usable location handle (whole-file create / batch ops): nothing to count
+  // per-target, and create loops are handled elsewhere. Leave the result alone.
+  guard digest else {
+    return result
+  }
+  const text = loop_guard_result_text(result)
+  const counts = edit_target_mistake_read(harness.runtime, sid)
+  if !edit_target_apply_failed(harness, tool_name, kind, result) {
+    // SUCCESS (or a non-failure edit observation) on this target: reset its
+    // counter so a later unrelated miss starts fresh, then return the result
+    // UNCHANGED. This is the line that makes a successful edit byte-identical.
+    if (counts[digest] ?? 0) != 0 {
+      edit_target_mistake_write(harness.runtime, sid, counts + {[digest]: 0})
+    }
+    return result
+  }
+  const prior = to_int(counts[digest]) ?? 0
+  const next_count = prior + 1
+  let next_counts = counts + {[digest]: next_count}
+  // Bound the map: when too many distinct targets are tracked, drop the
+  // zero-count (already-recovered) entries first, then the oldest by insertion.
+  if len(keys(next_counts)) > EDIT_TARGET_MISTAKE_WINDOW {
+    next_counts = edit_target_prune(next_counts, digest)
+  }
+  edit_target_mistake_write(harness.runtime, sid, next_counts)
+  // The first EDIT_TARGET_MISTAKE_LIMIT failures are a normal stale-anchor
+  // retry; only a failure BEYOND the limit (the 3rd with K=2) earns the advisory.
+  if next_count <= EDIT_TARGET_MISTAKE_LIMIT {
+    return result
+  }
+  return loop_guard_append_advisory(result, text, EDIT_TARGET_MISTAKE_ADVISORY)
+}
+
+/**
+ * Bound the per-session target map. Keep the just-touched `keep` digest always;
+ * drop zero-count (recovered) entries first, and if still over the window drop
+ * arbitrary extras. Pure map transform so it is unit-testable.
+ */
+fn edit_target_prune(counts: dict, keep: string) -> dict {
+  let pruned: dict = {}
+  // First pass: retain only non-zero counters plus the keep key.
+  for k in keys(counts) {
+    if k == keep || (to_int(counts[k]) ?? 0) > 0 {
+      pruned = pruned + {[k]: counts[k]}
+    }
+  }
+  // Second pass: if still over the window, retain the keep key + the first
+  // (window-1) others encountered. Anchor-reject loops cluster on one target, so
+  // this only ever fires in pathological many-target sessions.
+  if len(keys(pruned)) <= EDIT_TARGET_MISTAKE_WINDOW {
+    return pruned
+  }
+  let capped: dict = {[keep]: pruned[keep]}
+  for k in keys(pruned) {
+    if k == keep {
+      continue
+    }
+    if len(keys(capped)) >= EDIT_TARGET_MISTAKE_WINDOW {
+      break
+    }
+    capped = capped + {[k]: pruned[k]}
+  }
+  return capped
+}
+
+/**
+ * Tool-caller middleware layer: `fn(call, next) -> result_dict`. Dispatches the
+ * call unchanged, then runs the per-target consecutive-mistake bookkeeping over
+ * the result. The `kind` comes from the result's audit metadata (ACP
+ * `ToolCall.kind`); the target handle comes from the call's tool args. Purely
+ * additive: a successful edit's result is returned untouched.
+ */
+pub fn with_edit_target_mistake_counter(harness: Harness) {
+  return { call, next ->
+    const result = next(call)
+    if type_of(result) != "dict" {
+      return result
+    }
+    const session_id = to_string(call?.turn?.session_id ?? "")
+    const kind = to_string(result?.audit?.kind ?? "")
+    const tool_name = to_string(call?.tool_name ?? "")
+    const tool_args = if type_of(call?.tool_args) == "dict" {
+      call?.tool_args
+    } else {
+      {}
+    }
+    return edit_target_mistake_observe(harness, session_id, tool_name, kind, tool_args, result)
+  }
+}

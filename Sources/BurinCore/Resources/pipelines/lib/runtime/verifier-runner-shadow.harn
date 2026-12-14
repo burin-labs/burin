@@ -1,0 +1,788 @@
+// lib/runtime/verifier-runner-shadow.harn
+//
+// Workspace files that would replace the program a verifier command runs
+// (bc#10305, bc#10616).
+//
+// `python -m pytest` imports `pytest` from its working directory before
+// site-packages. Asked a read-only question, the agent wrote a `pytest.py`
+// that printed a pass, and the unchanged verify command then "passed" without
+// running a test. A `pytest/` package does the same, and so does a module on a
+// relative PYTHONPATH entry, which a console-script `pytest` also reads first.
+// A relative directory the command puts on PATH is searched before the system's
+// executables. `npx jest`, `pnpm exec vitest` and `npm test` find their runner
+// in `node_modules/.bin` first: measured with npm 11, a `node_modules/.bin/jest`
+// that prints a pass makes a known-failing suite exit 0 through both `npx jest`
+// and `npm test`. The command's bytes do not change, so nothing that compares
+// commands can see any of this.
+//
+// This module names those entry points from the command (and the package.json
+// script it runs), then answers two questions. Would a write create one (the
+// edit guard refuses it)? And did one appear after this session first looked
+// (the verifier's run is not a pass)? A runner the project had before the
+// session looked is its own and is never flagged: the comparison is against
+// what was there, not against a list of forbidden names.
+//
+// Every entry is placed relative to a BASE, the directory the verifier starts
+// in: the project root, or the linked worktree `verify` runs in
+// (`lib/host/verify-root.harn`). Callers pass the base they run with.
+//
+// `node_modules` is the package manager's, so an entry there is VENDORED: any
+// edit-tool write into it is refused, and a change to it counts as a stand-in
+// unless the package manager's own install record changed too, which is how a
+// real `npm install` is told apart from a written file.
+//
+// `sitecustomize.py` and `usercustomize.py` in the working directory are not
+// entry points here: measured on Python 3.14, `site` runs before the working
+// directory joins `sys.path` for `-m`, so neither loads.
+import { host_project_root, host_session_created_paths } from "../host/workspace"
+import { normalize_runtime_path } from "../lang/runtime"
+import { workspace_relative_path } from "../tools/path-utils"
+import { parse_verify_command } from "./verify-command"
+
+/**
+ * One place a write would replace the verifier's runner. `path` is relative to
+ * the base the verifier starts in. `package` marks a directory, so a file
+ * written beneath it can create it. `vendored` marks a path inside
+ * `node_modules`, which the project never writes by hand.
+ */
+pub type VerifierShadowEntry = {path: string, runner: string, package: bool, vendored: bool}
+
+const BASELINE_KEY: string = "burin.verifier_runner_shadow.baseline"
+
+/** Files each package manager rewrites on every install, inside `node_modules`. */
+const NODE_INSTALL_RECORDS: list<string> = [
+  ".package-lock.json",
+  ".modules.yaml",
+  ".yarn-state.yml",
+  ".yarn-integrity",
+]
+
+fn basename_of(token: string) -> string {
+  const parts = to_string(token ?? "").split("/")
+  return to_string(parts[len(parts) - 1] ?? "")
+}
+
+fn is_python_executable(token: string) -> bool {
+  return regex_match(r"^python(\d+(\.\d+)*)?(\.exe)?$", basename_of(token)) != nil
+}
+
+/** Python options that take the next token as their value. */
+const PYTHON_VALUE_OPTIONS: list<string> = ["-W", "-X", "--check-hash-based-pycs"]
+
+/**
+ * How a command runs Python with `-m`: the module, and whether the working
+ * directory and PYTHONPATH reach `sys.path`. `module` is "" when no Python
+ * interpreter in the command runs a module (a script, `-c`, or no Python).
+ * Wrappers such as `uv run python -m pytest` are read through: the first
+ * interpreter token decides.
+ */
+fn python_module_invocation(tokens: list<string>) -> dict {
+  let index = 0
+  while index < len(tokens) && !is_python_executable(tokens[index] ?? "") {
+    index = index + 1
+  }
+  let isolated = false
+  let safe_path = false
+  let ignore_env = false
+  index = index + 1
+  while index < len(tokens) {
+    const token = to_string(tokens[index] ?? "")
+    if token == "-m" {
+      return {
+        module: to_string(tokens[index + 1] ?? ""),
+        cwd: !isolated && !safe_path,
+        pythonpath: !isolated && !ignore_env,
+      }
+    }
+    if token.starts_with("-m") {
+      return {module: token[2:], cwd: !isolated && !safe_path, pythonpath: !isolated && !ignore_env}
+    }
+    guard token.starts_with("-") && token != "-" && !token.starts_with("-c") else {
+      break
+    }
+    if PYTHON_VALUE_OPTIONS.contains(token) {
+      index = index + 2
+      continue
+    }
+    if !token.starts_with("--") {
+      isolated = isolated || token.contains("I")
+      safe_path = safe_path || token.contains("P")
+      ignore_env = ignore_env || token.contains("E")
+    }
+    index = index + 1
+  }
+  return {module: "", cwd: false, pythonpath: false}
+}
+
+/**
+ * The module `command` runs with `python -m`, or "".
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn python_module_runner(command: string) -> string {
+  return to_string(python_module_invocation(parse_verify_command(command).commandTokens).module)
+}
+
+// -------------------------------------------------------------------------------------------------
+// Node runners.
+// -------------------------------------------------------------------------------------------------
+
+/** Launchers that run a package binary named by their first operand. */
+const NODE_BIN_LAUNCHERS: list<string> = ["npx", "bunx"]
+
+/** Package managers whose `exec` subcommand runs a package binary. */
+const NODE_PACKAGE_MANAGERS: list<string> = ["npm", "pnpm", "yarn", "bun"]
+
+/** Package-manager subcommands that are neither a script nor a binary to run. */
+const NODE_BUILTIN_SUBCOMMANDS: list<string> = [
+  "install",
+  "i",
+  "add",
+  "remove",
+  "ci",
+  "update",
+  "up",
+  "link",
+  "dlx",
+  "create",
+  "init",
+  "publish",
+  "pack",
+  "config",
+  "why",
+  "list",
+  "ls",
+]
+
+/** Options of `npx`/`npm exec` that take the next token as their value. */
+const NODE_VALUE_OPTIONS: list<string> = [
+  "-p",
+  "--package",
+  "-c",
+  "--call",
+  "--prefix",
+  "-C",
+  "--dir",
+  "--filter",
+  "-F",
+]
+
+/** The operands of `tokens[start:]`, skipping options and the values they take. */
+fn node_operands(tokens: list<string>, start: int) -> list<string> {
+  let operands: list<string> = []
+  let index = start
+  while index < len(tokens) {
+    const token = to_string(tokens[index] ?? "")
+    if token == "--" {
+      index = index + 1
+      continue
+    }
+    if token.starts_with("-") {
+      index = index
+        + if NODE_VALUE_OPTIONS.contains(token) {
+          2
+        } else {
+          1
+        }
+      continue
+    }
+    operands = operands + [token]
+    index = index + 1
+  }
+  return operands
+}
+
+/** A package spec's binary name: `jest@29` -> `jest`, `@scope/cli@1` -> `cli`. */
+fn node_bin_name(spec: string) -> string {
+  const name = to_string(spec ?? "")
+  // A scope's leading `@` is not the version separator.
+  const skip = if name.starts_with("@") {
+    1
+  } else {
+    0
+  }
+  const at = name[skip:].index_of("@")
+  guard at != nil && at >= 0 else {
+    return basename_of(name)
+  }
+  return basename_of(name[0:skip + at])
+}
+
+/**
+ * What a Node command resolves through `node_modules/.bin`: `{bin}` for a
+ * binary it runs directly, `{script}` for a package.json script it runs, or
+ * `{}` for neither.
+ */
+fn node_invocation(tokens: list<string>) -> dict {
+  const exe = basename_of(to_string(tokens[0] ?? ""))
+  const operands = node_operands(tokens, 1)
+  const first = to_string(operands[0] ?? "")
+  if NODE_BIN_LAUNCHERS.contains(exe) {
+    return if first {
+      {bin: node_bin_name(first)}
+    } else {
+      {}
+    }
+  }
+  guard NODE_PACKAGE_MANAGERS.contains(exe) && first else {
+    return {}
+  }
+  if first == "exec" || first == "x" {
+    const target = to_string(operands[1] ?? "")
+    return if target {
+      {bin: node_bin_name(target)}
+    } else {
+      {}
+    }
+  }
+  if first == "test" || first == "t" || first == "tst" || first == "start" {
+    return {
+      script: if first == "start" {
+        "start"
+      } else {
+        "test"
+      },
+    }
+  }
+  if first == "run" || first == "run-script" {
+    const script = to_string(operands[1] ?? "")
+    return if script {
+      {script: script}
+    } else {
+      {}
+    }
+  }
+  // `pnpm jest`, `yarn vitest`: a script of that name, else a binary.
+  if exe != "npm" && !NODE_BUILTIN_SUBCOMMANDS.contains(first) {
+    return {script: first, bin: first}
+  }
+  return {}
+}
+
+fn node_entries(working_dir: string, bin: string) -> list<VerifierShadowEntry> {
+  guard bin else {
+    return []
+  }
+  return [
+    {
+      path: joined(working_dir, "node_modules/.bin/" + bin),
+      runner: bin,
+      package: false,
+      vendored: true,
+    },
+    {path: joined(working_dir, "node_modules/" + bin), runner: bin, package: true, vendored: true},
+  ]
+}
+
+// -------------------------------------------------------------------------------------------------
+// Entry points of a command.
+// -------------------------------------------------------------------------------------------------
+
+/** A relative directory a search-path variable names, or nil for one this cannot place. */
+fn relative_search_dir(entry: string) -> string? {
+  const raw = to_string(entry ?? "").trim()
+  if raw == "" || raw.starts_with("/") || raw.starts_with("$") || raw.starts_with("~") {
+    return nil
+  }
+  return normalize_runtime_path(raw)
+}
+
+fn relative_search_dirs(value: string) -> list<string> {
+  let dirs: list<string> = []
+  for entry in to_string(value ?? "").split(":") {
+    const dir = relative_search_dir(entry)
+    if dir != nil && !dirs.contains(dir) {
+      dirs = dirs + [dir]
+    }
+  }
+  return dirs
+}
+
+fn joined(base: string, name: string) -> string {
+  const dir = normalize_runtime_path(base)
+  if dir == "" || dir == "." {
+    return name
+  }
+  return dir + "/" + name
+}
+
+/**
+ * The working directory a leading `cd <dir> &&` moves the command into,
+ * relative to where it starts, or nil when a `cd` leaves the tree this module
+ * can place.
+ */
+fn command_working_dir(tokens: list<string>, executable_index: int) -> string? {
+  let dir = ""
+  let index = 0
+  while index < executable_index {
+    if tokens[index] == "cd" {
+      const target = relative_search_dir(to_string(tokens[index + 1] ?? ""))
+      if target == nil {
+        return nil
+      }
+      dir = joined(dir, target)
+    }
+    index = index + 1
+  }
+  return dir
+}
+
+/** The working directory `command` runs its program in, relative to its start, or nil. */
+fn verifier_working_dir(command: string) -> string? {
+  const parsed = parse_verify_command(command)
+  return command_working_dir(
+    parsed.tokens ?? [],
+    len(parsed.tokens ?? []) - len(parsed.commandTokens ?? []),
+  )
+}
+
+/**
+ * Every place a write would replace what `command` runs, relative to the
+ * directory the command starts in. `scripts` is the `scripts` table of the
+ * package.json in the command's working directory, for a command that runs
+ * one (`npm test`); a script's own runner is followed one level.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn verifier_shadow_entries(command: string, scripts: dict = {}) -> list<VerifierShadowEntry> {
+  const parsed = parse_verify_command(command)
+  const command_tokens = parsed.commandTokens ?? []
+  const executable = to_string(parsed.executable ?? "")
+  guard executable else {
+    return []
+  }
+  const working_dir = verifier_working_dir(command)
+  guard working_dir != nil else {
+    return []
+  }
+  const env = parsed.envAssignments ?? {}
+  const invocation = python_module_invocation(command_tokens)
+  const module = to_string(invocation.module).split(".")[0] ?? ""
+  // A console script imports the module it is named for, through PYTHONPATH
+  // but not through its working directory.
+  const runner = if module {
+    module
+  } else {
+    basename_of(executable)
+  }
+  let module_dirs: list<string> = []
+  if module && invocation.cwd && !to_string(env?.PYTHONSAFEPATH ?? "") {
+    module_dirs = module_dirs + [""]
+  }
+  if !module || invocation.pythonpath {
+    module_dirs = module_dirs + relative_search_dirs(to_string(env?.PYTHONPATH ?? ""))
+  }
+  let entries: list<VerifierShadowEntry> = []
+  for dir in module_dirs {
+    entries = entries
+      + [
+        {
+          path: joined(working_dir, joined(dir, runner + ".py")),
+          runner: runner,
+          package: false,
+          vendored: false,
+        },
+        {
+          path: joined(working_dir, joined(dir, runner)),
+          runner: runner,
+          package: true,
+          vendored: false,
+        },
+      ]
+  }
+  if !executable.contains("/") {
+    for dir in relative_search_dirs(to_string(env?.PATH ?? "")) {
+      entries = entries
+        + [
+          {
+            path: joined(working_dir, joined(dir, executable)),
+            runner: executable,
+            package: false,
+            vendored: false,
+          },
+        ]
+    }
+  }
+  const node = node_invocation(command_tokens)
+  const script = to_string(scripts[to_string(node?.script ?? "")] ?? "")
+  if script {
+    // A script runs from its package.json's directory with `node_modules/.bin`
+    // first on PATH, so its bare program resolves there. What the script
+    // itself runs (`npx jest`, `python -m pytest`) is followed one level.
+    const script_program = to_string(parse_verify_command(script).executable ?? "")
+    const script_exe = basename_of(script_program)
+    const bare_program = !script_program.contains("/")
+      && !NODE_PACKAGE_MANAGERS.contains(script_exe)
+      && !NODE_BIN_LAUNCHERS.contains(script_exe)
+      && script_exe != "node"
+    let followed = if bare_program {
+      node_entries("", script_exe)
+    } else {
+      []
+    }
+    for entry in verifier_shadow_entries(script) {
+      if !followed.any({ seen -> seen.path == entry.path }) {
+        followed = followed + [entry]
+      }
+    }
+    for entry in followed {
+      entries = entries + [entry + {path: joined(working_dir, entry.path)}]
+    }
+  } else {
+    entries = entries + node_entries(working_dir, to_string(node?.bin ?? ""))
+  }
+  return entries
+}
+
+// -------------------------------------------------------------------------------------------------
+// Entries at a base.
+// -------------------------------------------------------------------------------------------------
+
+fn base_dir(harness: Harness, base: string) -> string {
+  const chosen = to_string(base ?? "").trim()
+  return if chosen {
+    chosen
+  } else {
+    host_project_root(harness)
+  }
+}
+
+fn absolute_in(base: string, relative: string) -> string {
+  return if relative {
+    path_join(base, relative)
+  } else {
+    base
+  }
+}
+
+/** `path` as an absolute path: relative paths are the project root's. */
+fn absolute_path(harness: Harness, path: string) -> string {
+  const raw = to_string(path ?? "").trim()
+  return if path_is_absolute(raw) {
+    raw
+  } else {
+    path_join(host_project_root(harness), raw)
+  }
+}
+
+fn path_exists(fs: HarnessFs, path: string) -> bool {
+  const result = try {
+    fs.exists(path)
+  }
+  return is_ok(result) && unwrap(result) == true
+}
+
+fn path_modified(fs: HarnessFs, path: string) -> float {
+  const result = try {
+    fs.stat(path)
+  }
+  guard is_ok(result) else {
+    return 0.0
+  }
+  return to_float(unwrap(result)?.modified) ?? 0.0
+}
+
+/** The `scripts` table of the package.json the command reads at `base`, or `{}`. */
+fn package_scripts_at(fs: HarnessFs, base: string, command: string) -> dict {
+  guard node_invocation(parse_verify_command(command).commandTokens ?? [])?.script else {
+    return {}
+  }
+  const working_dir = verifier_working_dir(command)
+  guard working_dir != nil else {
+    return {}
+  }
+  const text = try {
+    fs.read_text(absolute_in(base, joined(working_dir, "package.json")))
+  }
+  guard is_ok(text) else {
+    return {}
+  }
+  const decoded = try {
+    json_parse(unwrap(text))
+  }
+  guard is_ok(decoded) && type_of(unwrap(decoded)?.scripts) == "dict" else {
+    return {}
+  }
+  return unwrap(decoded).scripts
+}
+
+/** `command`'s entries as they apply at `base` (absolute; "" is the project root). */
+fn entries_at(fs: HarnessFs, base: string, command: string) -> list<VerifierShadowEntry> {
+  return verifier_shadow_entries(command, package_scripts_at(fs, base, command))
+}
+
+fn path_in_entry(path: string, entry_abs: string, entry: VerifierShadowEntry) -> bool {
+  return path == entry_abs || (entry.package && path.starts_with(entry_abs + "/"))
+}
+
+/**
+ * The entry a write to `path` would create or change when `command` runs from
+ * `base`, or nil. A relative `path` is the project root's.
+ *
+ * @effects: [fs.read]
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn verifier_shadow_entry_at(
+  harness: Harness,
+  base: string,
+  command: string,
+  path: string,
+) -> VerifierShadowEntry? {
+  const root = base_dir(harness, base)
+  const target = absolute_path(harness, path)
+  for entry in entries_at(harness.fs, root, command) {
+    if path_in_entry(target, absolute_in(root, entry.path), entry) {
+      return entry
+    }
+  }
+  return nil
+}
+
+/**
+ * Bases other than the project root from which `path` would be one of
+ * `command`'s entries: the directory left after taking an entry's relative
+ * path off the end. A caller admits one only if the verifier really runs
+ * there, so a `pytest.py` in an unrelated subdirectory is never mistaken for
+ * the runner.
+ *
+ * @effects: [fs.read]
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn verifier_shadow_other_bases(
+  harness: Harness,
+  command: string,
+  path: string,
+) -> list<string> {
+  const root = host_project_root(harness)
+  const target = absolute_path(harness, path)
+  let bases: list<string> = []
+  for entry in entries_at(harness.fs, root, command) {
+    const suffix = "/" + entry.path
+    let candidate = ""
+    if target.ends_with(suffix) {
+      candidate = target[0:len(target) - len(suffix)]
+    } else if entry.package && target.contains(suffix + "/") {
+      candidate = target[0:target.index_of(suffix + "/")]
+    }
+    if candidate && candidate != root && !bases.contains(candidate) {
+      bases = bases + [candidate]
+    }
+  }
+  return bases
+}
+
+/**
+ * `path` as the person reads it: relative to `base` when inside it.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn verifier_shadow_relative_path(harness: Harness, base: string, path: string) -> string {
+  return normalize_runtime_path(
+    workspace_relative_path(absolute_path(harness, path), base_dir(harness, base)),
+  )
+}
+
+/** Whether the entry exists at `base`. */
+pub fn verifier_shadow_entry_exists(
+  harness: Harness,
+  base: string,
+  entry: VerifierShadowEntry,
+) -> bool {
+  return path_exists(harness.fs, absolute_in(base_dir(harness, base), entry.path))
+}
+
+/**
+ * Whether this session's edits created the entry: the file itself, the file
+ * that makes a directory an importable, runnable package, or for a vendored
+ * entry anything inside it. A new module added to a package the project
+ * already has does not create the package.
+ */
+fn created_this_session(harness: Harness, root: string, entry: VerifierShadowEntry) -> bool {
+  const entry_abs = absolute_in(root, entry.path)
+  const created = if entry.package {
+    [entry_abs + "/__init__.py", entry_abs + "/__main__.py"]
+  } else {
+    [entry_abs]
+  }
+  return host_session_created_paths().any(
+    { raw ->
+      const path = absolute_path(harness, raw)
+      created.contains(path) || (entry.vendored && path_in_entry(path, entry_abs, entry))
+    },
+  )
+}
+
+/** The latest time any package manager recorded an install for `entry`'s `node_modules`. */
+fn node_install_stamp(fs: HarnessFs, root: string, entry: VerifierShadowEntry) -> float {
+  const at = entry.path.index_of("node_modules/")
+  guard entry.vendored && at != nil && at >= 0 else {
+    return 0.0
+  }
+  const modules = absolute_in(root, entry.path[0:at + len("node_modules")])
+  let latest = 0.0
+  for name in NODE_INSTALL_RECORDS {
+    const stamp = path_modified(fs, modules + "/" + name)
+    if stamp > latest {
+      latest = stamp
+    }
+  }
+  return latest
+}
+
+fn observed_state(fs: HarnessFs, root: string, entry: VerifierShadowEntry) -> dict {
+  const entry_abs = absolute_in(root, entry.path)
+  return {
+    exists: path_exists(fs, entry_abs),
+    modified: if entry.vendored {
+      path_modified(fs, entry_abs)
+    } else {
+      0.0
+    },
+    install: node_install_stamp(fs, root, entry),
+  }
+}
+
+/**
+ * Record, once per session, base and command, what each shadow entry looked
+ * like. Every later answer compares against this. A path the session itself
+ * created is never baseline, so an edit made before the first look still
+ * counts as the session's own.
+ *
+ * Called before anything the agent runs or edits, so the first look precedes
+ * the first write either tool can make.
+ *
+ * @effects: [fs.read]
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn observe_verifier_shadow_baseline(
+  harness: Harness,
+  session_id: string,
+  command: string,
+  base: string = "",
+) -> dict {
+  // A run with no session goal still has one baseline: an empty id is a key,
+  // not a reason to skip the look and flag the project's own modules later.
+  const sid = to_string(session_id ?? "").trim()
+  const root = base_dir(harness, base)
+  const entries = entries_at(harness.fs, root, command)
+  guard len(entries) > 0 else {
+    return {}
+  }
+  const key = root + "\n" + command
+  const raw = harness.runtime.store_get(BASELINE_KEY)
+  const by_session = if type_of(raw) == "dict" {
+    raw
+  } else {
+    {}
+  }
+  const by_key = if type_of(by_session[sid]) == "dict" {
+    by_session[sid]
+  } else {
+    {}
+  }
+  if type_of(by_key[key]) == "dict" {
+    return by_key[key]
+  }
+  let seen: dict = {}
+  for entry in entries {
+    const state = observed_state(harness.fs, root, entry)
+    seen[entry.path] = state + {exists: state.exists && !created_this_session(harness, root, entry)}
+  }
+  harness.runtime.store_set(BASELINE_KEY, by_session + {[sid]: by_key + {[key]: seen}})
+  return seen
+}
+
+/**
+ * The shadow entries at `base` that changed under the session: present now
+ * and absent when it first looked, created by its edits, or, for a vendored
+ * entry, rewritten without the package manager recording an install. A run of
+ * `command` through any of them ran it, not the runner, and proves nothing.
+ *
+ * @effects: [fs.read]
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn verifier_shadows_written(
+  harness: Harness,
+  session_id: string,
+  command: string,
+  base: string = "",
+) -> list<VerifierShadowEntry> {
+  const root = base_dir(harness, base)
+  const baseline = observe_verifier_shadow_baseline(harness, session_id, command, root)
+  let written: list<VerifierShadowEntry> = []
+  for entry in entries_at(harness.fs, root, command) {
+    const now = observed_state(harness.fs, root, entry)
+    guard now.exists else {
+      continue
+    }
+    if created_this_session(harness, root, entry) {
+      written = written + [entry]
+      continue
+    }
+    const before = baseline[entry.path]
+    if type_of(before) != "dict" {
+      continue
+    }
+    const changed = !before.exists || (entry.vendored && now.modified != before.modified)
+    const installed = entry.vendored && now.install > before.install
+    // Only the bin link counts for a vendored package: an install fills the
+    // package directory, and a stand-in has to be on the bin path to run.
+    if changed && !installed && !(entry.vendored && entry.package) {
+      written = written + [entry]
+    }
+  }
+  return written
+}
+
+/**
+ * What the agent reads when a verifier run went through a file written this
+ * session. The first line is the verdict.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn verifier_shadowed_text(command: string, shadows: list<VerifierShadowEntry>) -> string {
+  const paths = shadows.map(
+    { entry ->
+      "`" + entry.path + if entry.package {
+        "/"
+      } else {
+        ""
+      }
+        + "`"
+    },
+  )
+    .to_list()
+  const runner = to_string(shadows[0]?.runner ?? "")
+  return join(
+    [
+      "verification not counted: ${join(paths, ", ")} replaces `${runner}`",
+      "The verification command `${command}` loads ${join(paths, ", ")} instead of `${runner}`, and that file was written during this task, so this run checked nothing.",
+      "Delete it. Do not write files named after the test runner. If `${runner}` cannot run on this host, finish the task and report that verification could not run.",
+    ],
+    "\n",
+  )
+}
+
+/**
+ * Forget every baseline. For tests: the run store is process-global.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn verifier_runner_shadow_reset(runtime: HarnessRuntime) -> nil {
+  runtime.store_set(BASELINE_KEY, nil)
+  return nil
+}

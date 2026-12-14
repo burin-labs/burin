@@ -1,0 +1,142 @@
+import { SurfaceVisibility, parse_surface_visibility } from "./lib/launch-surface-visibility"
+import { check_mode, sync_artifacts } from "./lib/repository-scripts"
+
+type Scope = {
+  files: {
+    policy: string,
+    catalog: string,
+    swiftProjection: string,
+    rustProjection: string,
+    siteProjection: string,
+  },
+}
+
+type Commands = {commands: list<{name: string, usage?: string}>}
+
+fn title(name: string) -> string {
+  return name[:1].upper() + name[1:]
+}
+
+/** Render native visibility ownership from the normalized policy. */
+pub fn render_swift(policy: SurfaceVisibility) -> string {
+  let cases: list<string> = []
+  let flags: list<string> = []
+  let commands: list<string> = []
+  let notifications: list<string> = []
+  let windows: list<string> = []
+  for surface in policy.surfaces {
+    cases = cases + ["    case " + surface.id]
+    flags = flags + ["        case ." + surface.id + ": return " + json_stringify(surface.flag)]
+    for command in surface.commands {
+      commands = commands + ["        case " + json_stringify(command) + ": return ." + surface.id]
+    }
+    for name in surface.notifications {
+      notifications = notifications
+        + ["        case " + json_stringify(name) + ": return ." + surface.id]
+    }
+    if surface.window != nil {
+      windows = windows + ["    case " + surface.id + " = " + json_stringify(surface.window)]
+    }
+  }
+  return "// Generated from spec/launch-surface-visibility.json. Do not edit.\nimport Foundation\n\npublic enum LaunchSurface: String, Sendable, CaseIterable {\n"
+    + join(cases, "\n")
+    + "\n\n    public var flagKey: String {\n        switch self {\n"
+    + join(flags, "\n")
+    + "\n        }\n    }\n\n    public static func owningCommand(_ name: String) -> LaunchSurface? {\n        switch name {\n"
+    + join(commands, "\n")
+    + "\n        default: return nil\n        }\n    }\n\n    public static func owningNotification(_ name: String) -> LaunchSurface? {\n        switch name {\n"
+    + join(notifications, "\n")
+    + "\n        default: return nil\n        }\n    }\n}\n\npublic enum LaunchSurfaceWindow: String, Sendable {\n"
+    + join(windows, "\n")
+    + "\n}\n\npublic extension FeatureFlags {\n    func isVisible(_ surface: LaunchSurface) -> Bool { isEnabled(surface.flagKey) }\n\n    func isCommandVisible(_ name: String) -> Bool {\n        LaunchSurface.owningCommand(name).map { isVisible($0) } ?? true\n    }\n\n    func isNotificationVisible(_ name: Notification.Name) -> Bool {\n        LaunchSurface.owningNotification(name.rawValue).map { isVisible($0) } ?? true\n    }\n}\n"
+}
+
+/** Render terminal visibility ownership and usage projection. */
+pub fn render_rust(policy: SurfaceVisibility) -> string {
+  let cases: list<string> = []
+  let all: list<string> = []
+  let flags: list<string> = []
+  let commands: list<string> = []
+  let headless: list<string> = []
+  let internal: list<string> = []
+  for surface in policy.surfaces {
+    const variant = title(surface.id)
+    cases = cases + ["    " + variant + ","]
+    all = all + ["Self::" + variant]
+    flags = flags + ["            Self::" + variant + " => " + json_stringify(surface.flag) + ","]
+    for command in surface.commands {
+      commands = commands
+        + ["            " + json_stringify(command) + " => Some(Self::" + variant + "),"]
+    }
+    for command in surface.headlessCommands {
+      headless = headless
+        + ["            " + json_stringify(command) + " => Some(Self::" + variant + "),"]
+    }
+    internal = internal
+      + ["            Self::" + variant + " => " + to_string(surface.internalOnly) + ","]
+  }
+  return "// Generated from spec/launch-surface-visibility.json. Do not edit.\nuse crate::FeatureFlags;\n\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub enum LaunchSurface {\n"
+    + join(cases, "\n")
+    + "\n}\n\nimpl LaunchSurface {\n    pub const ALL: &'static [Self] = &["
+    + join(all, ", ")
+    + "];\n\n    pub const fn flag_key(self) -> &'static str {\n        match self {\n"
+    + join(flags, "\n")
+    + "\n        }\n    }\n\n    pub fn owning_command(name: &str) -> Option<Self> {\n        match name {\n"
+    + join(commands, "\n")
+    + "\n            _ => None,\n        }\n    }\n\n    pub fn owning_headless_command(name: &str) -> Option<Self> {\n        match name {\n"
+    + join(headless, "\n")
+    + "\n            _ => None,\n        }\n    }\n\n    pub const fn internal_only(self) -> bool {\n        match self {\n"
+    + join(internal, "\n")
+    + "\n        }\n    }\n}\n\nimpl FeatureFlags {\n    pub fn is_surface_visible(&self, surface: LaunchSurface) -> bool { self.is_enabled(surface.flag_key()) }\n\n    pub fn is_command_visible(&self, name: &str) -> bool {\n        LaunchSurface::owning_command(name).is_none_or(|surface| self.is_surface_visible(surface))\n    }\n}\n"
+}
+
+fn read_scope(fs: HarnessFs, root: string) -> Scope {
+  const raw = json_parse(fs.read_text(path_join(root, "scripts/config/gate-read-scope.json")))
+  return schema_expect(raw.gates["launch-surface-visibility"], schema_of(Scope))
+}
+
+pub fn read_visibility(fs: HarnessFs, root: string) -> SurfaceVisibility {
+  const scope = read_scope(fs, root)
+  const policy = parse_surface_visibility(
+    json_parse(fs.read_text(path_join(root, scope.files.policy))),
+  )
+  const catalog = schema_expect(
+    json_parse(fs.read_text(path_join(root, scope.files.catalog))),
+    schema_of(Commands),
+  )
+  for surface in policy.surfaces {
+    for command in surface.commands {
+      if !catalog.commands.any({ row -> row.name == command }) {
+        throw "Unknown command binding: " + command
+      }
+    }
+  }
+  return policy
+}
+
+fn main(harness: Harness) {
+  const policy_json = argv == ["--policy-json"]
+  const check = policy_json ? false : check_mode(argv)
+  const scope = read_scope(harness.fs, ".")
+  const policy = read_visibility(harness.fs, ".")
+  // Standalone documentation consumers use the same validation and defaults.
+  if policy_json {
+    harness.stdio.println(json_stringify(policy))
+    return
+  }
+  const site =
+    "// Generated from spec/launch-surface-visibility.json. Do not edit.\nexport const launchSurfaces = "
+    + json_stringify_pretty(policy.surfaces.filter({ surface -> !surface.internalOnly }).to_list())
+    + " as const\n\nexport type LaunchSurfaceId = typeof launchSurfaces[number][\"id\"]\n\nexport function launchSurfaceFlag(id: LaunchSurfaceId): string {\n  const surface = launchSurfaces.find(surface => surface.id === id)\n  if (!surface) { throw new Error(\"Unknown launch surface\") }\n  return surface.flag\n}\n"
+  if !sync_artifacts(
+    pick(harness, ["fs", "stdio"]),
+    [
+      {path: scope.files.swiftProjection, content: render_swift(policy)},
+      {path: scope.files.rustProjection, content: render_rust(policy)},
+      {path: scope.files.siteProjection, content: site},
+    ],
+    check,
+  ) {
+    harness.runtime.exit(1)
+  }
+}

@@ -1,0 +1,197 @@
+import { assert_throws, with_temp_dir } from "std/testing"
+import {
+  check_python_boundary,
+  python_boundary_rule_for,
+  python_files,
+} from "../check-python-boundary"
+
+fn mkdirs(fs: HarnessFs, path: string) -> nil {
+  const parts = split(path_normalize(path), "/")
+  let current = if path.starts_with("/") {
+    "/"
+  } else {
+    ""
+  }
+  for part in parts {
+    if part == "" {
+      continue
+    }
+    current = if current == "" || current == "/" {
+      current + part
+    } else {
+      path_join(current, part)
+    }
+    if !fs.exists(current) {
+      fs.mkdir(current)
+    }
+  }
+  return nil
+}
+
+fn write_file(fs: HarnessFs, root: string, rel: string) -> nil {
+  const path = path_join(root, rel)
+  mkdirs(fs, dirname(path) ?? root)
+  fs.write_text(path, "print('fixture')\n")
+  return nil
+}
+
+pipeline test_current_repo_python_boundary_is_explicit(harness: Harness) {
+  const report = check_python_boundary(harness.fs)
+  assert(report.violation_count == 0, "current Python files must be explicitly classified")
+  const paths = report.allowed.map({ row -> row.path }).to_list()
+  assert(paths.contains("scripts/lib/build-slot-lock.py"))
+  assert_eq(
+    python_boundary_rule_for("scripts/lib/build-slot-lock.py").category,
+    "instrument-boundary",
+  )
+  assert_eq(python_boundary_rule_for("scripts/lib/build-slot-lock-extra.py").allowed, false)
+  assert(paths.contains("scripts/tests/test_ci_swift_tree.py"))
+  assert_eq(
+    python_boundary_rule_for("scripts/tests/test_ci_swift_tree.py").category,
+    "instrument-boundary-test",
+  )
+  assert_eq(python_boundary_rule_for("scripts/tests/test_ci_swift_tree_extra.py").allowed, false)
+  assert(paths.contains("scripts/lib/build-slot-ancestry.py"))
+  assert_eq(
+    python_boundary_rule_for("scripts/lib/build-slot-ancestry.py").category,
+    "instrument-boundary",
+  )
+  assert_eq(python_boundary_rule_for("scripts/lib/build-slot-ancestry-extra.py").allowed, false)
+  assert(paths.contains("scripts/lib/ui-smoke-processes.py"))
+  assert(paths.contains("scripts/tests/test_ui_smoke_processes.py"))
+  assert_eq(
+    python_boundary_rule_for("scripts/lib/ui-smoke-processes.py").category,
+    "instrument-boundary",
+  )
+  assert_eq(
+    python_boundary_rule_for("scripts/tests/test_ui_smoke_processes.py").category,
+    "instrument-boundary-test",
+  )
+  assert_eq(python_boundary_rule_for("scripts/lib/ui-smoke-processes-extra.py").allowed, false)
+  assert(paths.contains("scripts/bounded-xctrace.py"), "native trace wrapper stays classified")
+  assert(
+    paths.contains("scripts/tests/test_bounded_xctrace.py"),
+    "native trace control stays classified",
+  )
+  assert_eq(python_boundary_rule_for("scripts/bounded-xctrace.py").category, "instrument-boundary")
+  assert(paths.contains("scripts/modal_eval_fanout.py"), "Modal platform adapter stays classified")
+  const modal_rule = python_boundary_rule_for("scripts/modal_eval_fanout.py")
+  assert_eq(modal_rule.category, "platform-sdk-adapter")
+  assert(
+    to_string(modal_rule.reason).contains("Modal apps are Python SDK entrypoints"),
+    "Modal fanout classification is an explicit platform boundary",
+  )
+  assert(
+    python_boundary_rule_for("scripts/lib/precise-refactor-verify.py").category
+      == "instrument-boundary",
+    "precise-refactor verifier is an external language-native instrument",
+  )
+  assert(
+    python_boundary_rule_for("scripts/tests/test_precise_refactor_oracle.py").category
+      == "instrument-boundary-test",
+    "precise-refactor controls exercise that external instrument",
+  )
+}
+
+pipeline test_allowlist_exact_and_prefix_rules() {
+  assert(
+    python_boundary_rule_for("scripts/modal_eval_fanout.py").allowed,
+    "exact Modal adapter allowed",
+  )
+  assert(
+    python_boundary_rule_for("scripts/eval-fixtures/py-smoke/src/calc.py").allowed,
+    "eval fixture prefix allowed",
+  )
+  const repro_rule = python_boundary_rule_for(
+    "evals/repro/ambiguous-anchor-disambiguation/fixture/config.py",
+  )
+  assert(repro_rule.allowed, "repro-eval target-language fixture prefix allowed")
+  assert_eq(repro_rule.category, "repro-fixture")
+  assert(
+    !python_boundary_rule_for("scripts/new_orchestration.py").allowed,
+    "new script is forbidden by default",
+  )
+}
+
+pipeline test_cleanup_probe_fixture_classification_does_not_admit_neighboring_scripts() {
+  assert_eq(
+    python_boundary_rule_for("scripts/fleet/kache-pressure-gc.py").category,
+    "instrument-boundary",
+  )
+  assert_eq(
+    python_boundary_rule_for("scripts/tests/test_kache_pressure_gc.py").category,
+    "instrument-boundary-test",
+  )
+  assert_eq(
+    python_boundary_rule_for("scripts/tests/lib/cleanup-liveness-evidence.py").category,
+    "fixture",
+  )
+  assert_eq(
+    python_boundary_rule_for("scripts/tests/test_cleanup_liveness_evidence.py").category,
+    "instrument-boundary-test",
+  )
+  assert_eq(
+    python_boundary_rule_for("scripts/tests/test_readable_process_census.py").category,
+    "instrument-boundary-test",
+  )
+  for path in [
+    "scripts/tests/lib/cleanup-liveness-evidence-extra.py",
+    "scripts/tests/test_cleanup_liveness_evidence_extra.py",
+    "scripts/tests/test_readable_process_census_extra.py",
+    "scripts/fleet/kache-pressure-gc-extra.py",
+    "scripts/tests/test_kache_pressure_gc_extra.py",
+    "scripts/lib/cleanup-liveness-evidence.py",
+  ] {
+    assert_eq(python_boundary_rule_for(path).allowed, false)
+  }
+}
+
+pipeline test_harn_bootstrap_projection_classification_is_exact() {
+  for path in [
+    ".github/actions/fetch-harn/vendor/verify-projection.py",
+    ".github/actions/fetch-harn/vendor/sync-projection.py",
+  ] {
+    assert_eq(python_boundary_rule_for(path).category, "bootstrap-parser")
+  }
+  assert_eq(
+    python_boundary_rule_for("scripts/tests/test_harn_bootstrap_projection.py").category,
+    "bootstrap-parser-test",
+  )
+  assert_eq(python_boundary_rule_for(".github/actions/fetch-harn/vendor/other.py").allowed, false)
+}
+
+pipeline test_temp_tree_reports_only_unclassified_python(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_file(harness.fs, root, "scripts/modal_eval_fanout.py")
+      write_file(harness.fs, root, "scripts/eval-fixtures/py-smoke/src/calc.py")
+      write_file(harness.fs, root, "scripts/new_orchestration.py")
+      write_file(harness.fs, root, ".burin/tmp/ignored.py")
+      write_file(harness.fs, root, "target/generated.py")
+      const files = python_files(harness.fs, root)
+      assert(files.contains("scripts/modal_eval_fanout.py"), "allowed exact file discovered")
+      assert(files.contains("scripts/new_orchestration.py"), "unclassified file discovered")
+      assert(!files.contains(".burin/tmp/ignored.py"), "local Burin tmp ignored")
+      assert(!files.contains("target/generated.py"), "build output ignored")
+      const report = check_python_boundary(harness.fs, root)
+      assert(report.violation_count == 1, "one unclassified script reported")
+      assert(
+        report.violations[0].path == "scripts/new_orchestration.py",
+        "violation path is stable",
+      )
+    },
+  )
+}
+
+pipeline test_empty_tree_is_not_a_clean_python_boundary(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      assert_throws(
+        { -> check_python_boundary(harness.fs, root) },
+        "zero classified Python files means the boundary measured nothing",
+      )
+    },
+  )
+}

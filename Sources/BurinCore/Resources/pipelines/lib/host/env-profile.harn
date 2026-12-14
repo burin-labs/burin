@@ -1,0 +1,1471 @@
+// lib/host/env-profile.harn — deterministic repo environment profile.
+//
+// Single implementation of the profile derivation that used to exist twice
+// natively (Swift RepoEnvironmentProfileBuilder and Rust
+// crates/burin-tui/host/src/env_profile.rs). The profile is derived purely
+// from project marker files on disk (Package.swift, Cargo.toml,
+// package.json, ...) via Harn hostlib filesystem builtins — no host ops.
+// It NEVER consults the eval grader / def.verify; the contamination boundary
+// stays in run-eval.harn (test_command_overlaps_oracle).
+//
+// `checkCommands` and `conventionFiles` are the repository's own declared
+// checks (Makefile/justfile targets, package scripts, CI `run:` steps) and its
+// formatter/lint/toolchain config files, parsed by `repo-checks.harn`. Every
+// surface's agent bootstrap reads them back so the agent starts knowing them.
+//
+// Output field names are camelCase to match the persisted
+// `.burin/environment-profile.json` contract consumed by the IDE worktree
+// tooling, the TUI `/env` commands, and the eval best-of-N selector.
+import {
+  RepoCheck,
+  justfile_repo_checks,
+  makefile_repo_checks,
+  package_script_repo_checks,
+  repo_checks_dedupe,
+  repo_convention_files,
+  workflow_repo_checks,
+} from "./repo-checks"
+
+/** The finite artifact-isolation strategies understood by every product surface. */
+pub type EnvironmentArtifactStrategy = "exclude" \
+  | "isolatePerWorktree" \
+  | "linkOrInstallFromLockfile" \
+  | "syncFromMain"
+
+/** One executable command discovered from repository markers. */
+pub struct EnvironmentProfileCommand {
+  id: string
+  label: string
+  command: string
+  workingDirectory: string
+  environment: dict<string, string>
+  reason: string
+}
+
+/** One durable artifact policy in the persisted environment profile. */
+pub struct EnvironmentArtifactPolicy {
+  path: string
+  strategy: EnvironmentArtifactStrategy
+  cachePath: string?
+  reason: string
+}
+
+/** One exclusive-resource policy in the persisted environment profile. */
+pub struct EnvironmentConcurrencyGuard {
+  system: string
+  scope: string
+  policy: string
+  environment: dict<string, string>
+}
+
+/** Fully normalized repository execution profile. */
+pub struct EnvironmentProfile {
+  schemaVersion: int
+  packageManagers: list<string>
+  runtimes: list<string>
+  setupCommands: list<EnvironmentProfileCommand>
+  testCommands: list<EnvironmentProfileCommand>
+  serviceCommands: list<EnvironmentProfileCommand>
+  checkCommands: list<EnvironmentProfileCommand>
+  conventionFiles: list<string>
+  lockFiles: list<string>
+  containerRequirements: list<string>
+  artifactPolicies: list<EnvironmentArtifactPolicy>
+  concurrencyGuards: list<EnvironmentConcurrencyGuard>
+  mcpConfigPolicy: EnvironmentArtifactPolicy?
+}
+
+/** Receipt for an optional profile-file write. */
+pub struct EnvironmentProfileMaterialization {
+  path: string
+  wrote: bool
+  profile: EnvironmentProfile
+  write_error: string?
+}
+
+/** Directories that are never sub-projects (build artifacts, deps, caches). */
+const ENV_PROFILE_EXCLUDED_DIRS = [
+  "node_modules",
+  "dist",
+  "build",
+  "__pycache__",
+  "venv",
+  "target",
+  "Pods",
+  "DerivedData",
+  "vendor",
+  "coverage",
+  "egg-info",
+]
+
+/** Marker files that identify a sub-project directory. */
+const ENV_PROFILE_PROJECT_MARKERS = [
+  "package.json",
+  "Cargo.toml",
+  "go.mod",
+  "Package.swift",
+  "pyproject.toml",
+  "setup.py",
+  "build.gradle.kts",
+  "pom.xml",
+  "CMakeLists.txt",
+  "Gemfile",
+  "composer.json",
+  "pubspec.yaml",
+  "build.sbt",
+]
+
+/** Path of the persisted profile for `root`. */
+pub fn env_profile_file_path(root: string) -> string {
+  return path_join(root, ".burin", "environment-profile.json")
+}
+
+fn env_profile_required_string(value: unknown) -> string? {
+  if type_of(value) != "string" {
+    return nil
+  }
+  const text = value.trim()
+  return text ? text : nil
+}
+
+fn env_profile_optional_string(value: unknown) -> string? {
+  if value == nil {
+    return nil
+  }
+  return env_profile_required_string(value)
+}
+
+fn env_profile_string_list(value: unknown) -> list<string>? {
+  guard type_of(value) == "list" else {
+    return nil
+  }
+  let out: list<string> = []
+  for raw in value {
+    const text = env_profile_required_string(raw)
+    guard text else {
+      return nil
+    }
+    out = out + [text]
+  }
+  return out
+}
+
+fn env_profile_string_map(value: unknown) -> dict<string, string>? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  let out: dict<string, string> = {}
+  for key in keys(value) {
+    const normalized_key = env_profile_required_string(key)
+    const normalized_value = env_profile_required_string(value[key])
+    guard normalized_key && normalized_value else {
+      return nil
+    }
+    out = out + {[normalized_key]: normalized_value}
+  }
+  return out
+}
+
+fn env_profile_artifact_strategy(value: unknown) -> EnvironmentArtifactStrategy? {
+  if value == "exclude" {
+    return "exclude"
+  }
+  if value == "isolatePerWorktree" {
+    return "isolatePerWorktree"
+  }
+  if value == "linkOrInstallFromLockfile" {
+    return "linkOrInstallFromLockfile"
+  }
+  if value == "syncFromMain" {
+    return "syncFromMain"
+  }
+  return nil
+}
+
+fn env_profile_normalize_command(value: unknown) -> EnvironmentProfileCommand? {
+  guard type_of(value) == "dict" || type_of(value) == "struct" else {
+    return nil
+  }
+  const id = env_profile_required_string(value?.id)
+  const label = env_profile_required_string(value?.label)
+  const command = env_profile_required_string(value?.command)
+  const working_directory = env_profile_required_string(value?.workingDirectory)
+  const environment = env_profile_string_map(value?.environment)
+  const reason = env_profile_required_string(value?.reason)
+  guard id && label && command && working_directory && environment != nil && reason else {
+    return nil
+  }
+  return EnvironmentProfileCommand {
+    id: id,
+    label: label,
+    command: command,
+    workingDirectory: working_directory,
+    environment: environment,
+    reason: reason,
+  }
+}
+
+pub fn env_profile_normalize_commands(value: unknown) -> list<EnvironmentProfileCommand>? {
+  guard type_of(value) == "list" else {
+    return nil
+  }
+  let out: list<EnvironmentProfileCommand> = []
+  for raw in value {
+    const command = env_profile_normalize_command(raw)
+    guard command else {
+      return nil
+    }
+    out = out + [command]
+  }
+  return out
+}
+
+fn env_profile_normalize_artifact_policy(value: unknown) -> EnvironmentArtifactPolicy? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const path = env_profile_required_string(value?.path)
+  const strategy = env_profile_artifact_strategy(value?.strategy)
+  const cache_path_raw = value?.cachePath
+  const cache_path = env_profile_optional_string(cache_path_raw)
+  const reason = env_profile_required_string(value?.reason)
+  guard path && strategy && reason && (cache_path_raw == nil || cache_path != nil) else {
+    return nil
+  }
+  return EnvironmentArtifactPolicy {
+    path: path,
+    strategy: strategy,
+    cachePath: cache_path,
+    reason: reason,
+  }
+}
+
+fn env_profile_normalize_artifact_policies(value: unknown) -> list<EnvironmentArtifactPolicy>? {
+  guard type_of(value) == "list" else {
+    return nil
+  }
+  let out: list<EnvironmentArtifactPolicy> = []
+  for raw in value {
+    const policy = env_profile_normalize_artifact_policy(raw)
+    guard policy else {
+      return nil
+    }
+    out = out + [policy]
+  }
+  return out
+}
+
+fn env_profile_normalize_concurrency_guard(value: unknown) -> EnvironmentConcurrencyGuard? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const system = env_profile_required_string(value?.system)
+  const scope = env_profile_required_string(value?.scope)
+  const policy = env_profile_required_string(value?.policy)
+  const environment = env_profile_string_map(value?.environment)
+  guard system && scope && policy && environment != nil else {
+    return nil
+  }
+  return EnvironmentConcurrencyGuard {
+    system: system,
+    scope: scope,
+    policy: policy,
+    environment: environment,
+  }
+}
+
+fn env_profile_normalize_concurrency_guards(value: unknown) -> list<EnvironmentConcurrencyGuard>? {
+  guard type_of(value) == "list" else {
+    return nil
+  }
+  let out: list<EnvironmentConcurrencyGuard> = []
+  for raw in value {
+    const guard_policy = env_profile_normalize_concurrency_guard(raw)
+    guard guard_policy else {
+      return nil
+    }
+    out = out + [guard_policy]
+  }
+  return out
+}
+
+/** Decode an on-disk profile once before it can become product authority. */
+pub fn env_profile_from_value(value: unknown) -> EnvironmentProfile? {
+  guard type_of(value) == "dict" && value?.schemaVersion == 1 else {
+    return nil
+  }
+  const package_managers = env_profile_string_list(value?.packageManagers)
+  const runtimes = env_profile_string_list(value?.runtimes)
+  const setup_commands = env_profile_normalize_commands(value?.setupCommands)
+  const test_commands = env_profile_normalize_commands(value?.testCommands)
+  const service_commands = env_profile_normalize_commands(value?.serviceCommands)
+  const check_commands = env_profile_normalize_commands(value?.checkCommands)
+  const convention_files = env_profile_string_list(value?.conventionFiles)
+  const lock_files = env_profile_string_list(value?.lockFiles)
+  const container_requirements = env_profile_string_list(value?.containerRequirements)
+  const artifact_policies = env_profile_normalize_artifact_policies(value?.artifactPolicies)
+  const concurrency_guards = env_profile_normalize_concurrency_guards(value?.concurrencyGuards)
+  const mcp_raw = value?.mcpConfigPolicy
+  const mcp_config_policy = if mcp_raw == nil {
+    nil
+  } else {
+    env_profile_normalize_artifact_policy(mcp_raw)
+  }
+  guard package_managers != nil
+    && runtimes != nil
+    && setup_commands != nil
+    && test_commands != nil
+    && service_commands != nil
+    && check_commands != nil
+    && convention_files != nil
+    && lock_files != nil
+    && container_requirements != nil
+    && artifact_policies != nil
+    && concurrency_guards != nil
+    && (mcp_raw == nil || mcp_config_policy != nil) else {
+    return nil
+  }
+  return EnvironmentProfile {
+    schemaVersion: 1,
+    packageManagers: package_managers,
+    runtimes: runtimes,
+    setupCommands: setup_commands,
+    testCommands: test_commands,
+    serviceCommands: service_commands,
+    checkCommands: check_commands,
+    conventionFiles: convention_files,
+    lockFiles: lock_files,
+    containerRequirements: container_requirements,
+    artifactPolicies: artifact_policies,
+    concurrencyGuards: concurrency_guards,
+    mcpConfigPolicy: mcp_config_policy,
+  }
+}
+
+/**
+ * Replace the setup-command projection while preserving every other profile
+ * fact. Eval provisioning adds a small set of fixture-only commands through
+ * this owner so the typed profile is never reopened with dictionary merging.
+ */
+pub fn env_profile_with_setup_commands(
+  profile: EnvironmentProfile,
+  value: unknown,
+) -> EnvironmentProfile {
+  const setup_commands = env_profile_normalize_commands(value)
+  guard setup_commands != nil else {
+    throw "environment profile setup commands are malformed"
+  }
+  return EnvironmentProfile {
+    schemaVersion: profile.schemaVersion,
+    packageManagers: profile.packageManagers,
+    runtimes: profile.runtimes,
+    setupCommands: setup_commands,
+    testCommands: profile.testCommands,
+    serviceCommands: profile.serviceCommands,
+    checkCommands: profile.checkCommands,
+    conventionFiles: profile.conventionFiles,
+    lockFiles: profile.lockFiles,
+    containerRequirements: profile.containerRequirements,
+    artifactPolicies: profile.artifactPolicies,
+    concurrencyGuards: profile.concurrencyGuards,
+    mcpConfigPolicy: profile.mcpConfigPolicy,
+  }
+}
+
+fn env_profile_empty() -> EnvironmentProfile {
+  return EnvironmentProfile {
+    schemaVersion: 1,
+    packageManagers: [],
+    runtimes: [],
+    setupCommands: [],
+    testCommands: [],
+    serviceCommands: [],
+    checkCommands: [],
+    conventionFiles: [],
+    lockFiles: [],
+    containerRequirements: [],
+    artifactPolicies: [],
+    concurrencyGuards: [],
+    mcpConfigPolicy: nil,
+  }
+}
+
+fn env_profile_abs(root: string, relative: string) -> string {
+  if relative == "." {
+    return root
+  }
+  return path_join(root, relative)
+}
+
+fn env_profile_has_file(fs: HarnessFs, root: string, relative: string, file: string = "") -> bool {
+  const target = if file {
+    path_join(env_profile_abs(root, relative), file)
+  } else {
+    env_profile_abs(root, relative)
+  }
+  return try {
+    fs.exists(target) && (fs.stat(target)?.is_file ?? false)
+  } catch {
+    false
+  }
+}
+
+fn env_profile_read_text(fs: HarnessFs, root: string, relative: string, file: string) -> string {
+  return try {
+    fs.read_text(path_join(env_profile_abs(root, relative), file))
+  } catch {
+    ""
+  }
+}
+
+fn env_profile_read_json(fs: HarnessFs, root: string, relative: string, file: string) -> dict? {
+  const raw = env_profile_read_text(fs, root, relative, file)
+  if !raw {
+    return nil
+  }
+  const parsed = try {
+    json_parse(raw)
+  }
+  if !is_ok(parsed) {
+    return nil
+  }
+  const value = unwrap(parsed)
+  if type_of(value) != "dict" {
+    return nil
+  }
+  return value
+}
+
+fn env_profile_join_rel(relative: string, component: string) -> string {
+  if relative == "." {
+    return component
+  }
+  return "${relative}/${component}"
+}
+
+fn env_profile_command_id(prefix: string, relative: string) -> string {
+  const suffix = if relative == "." {
+    "root"
+  } else {
+    replace(replace(relative, "/", "-"), ".", "dot")
+  }
+  return "${prefix}-${suffix}"
+}
+
+fn env_profile_command(
+  id: string,
+  label: string,
+  command: string,
+  working_directory: string,
+  environment: dict,
+  reason: string,
+) -> dict {
+  return {
+    id: id,
+    label: label,
+    command: command,
+    workingDirectory: working_directory,
+    environment: environment,
+    reason: reason,
+  }
+}
+
+fn env_profile_policy(path: string, strategy: string, cache_path: string?, reason: string) -> dict {
+  let policy = {path: path, strategy: strategy, reason: reason}
+  if cache_path != nil {
+    policy = policy + {cachePath: cache_path}
+  }
+  return policy
+}
+
+fn env_profile_append_policy(acc: dict, policy: dict) -> dict {
+  for existing in acc.artifact_policies {
+    if existing?.path == policy?.path {
+      return acc
+    }
+  }
+  return acc + {artifact_policies: acc.artifact_policies + [policy]}
+}
+
+fn env_profile_append_guard(acc: dict, guard_policy: dict) -> dict {
+  for existing in acc.concurrency_guards {
+    if existing?.system == guard_policy?.system && existing?.scope == guard_policy?.scope {
+      return acc
+    }
+  }
+  return acc + {concurrency_guards: acc.concurrency_guards + [guard_policy]}
+}
+
+fn env_profile_add_unique(items: list, value: string) -> list {
+  if items.contains(value) {
+    return items
+  }
+  return items + [value]
+}
+
+/** --- Root-only facts (Harn runtime, docker) ------------------------------------ */
+fn env_profile_inspect_root(fs: HarnessFs, root: string, acc: dict) -> dict {
+  let next = acc
+  if env_profile_has_file(fs, root, ".", ".harn-version")
+    || env_profile_has_file(fs, root, ".", "scripts/fetch-harn.sh") {
+    next = next + {runtimes: env_profile_add_unique(next.runtimes, "harn")}
+    if env_profile_has_file(fs, root, ".", "scripts/fetch-harn.sh") {
+      next = next
+        + {
+          setup_commands: next.setup_commands
+            + [
+              env_profile_command(
+                "harn-fetch",
+                "Fetch Harn runtime",
+                "./scripts/fetch-harn.sh",
+                ".",
+                {},
+                "Repository pins or bundles Harn through scripts/fetch-harn.sh.",
+              ),
+            ],
+        }
+    }
+    next = env_profile_append_policy(
+      next,
+      env_profile_policy(
+        "Sources/BurinCore/Resources/bin",
+        "syncFromMain",
+        nil,
+        "Bundled Harn binaries are generated artifacts that can be seeded from the main checkout.",
+      ),
+    )
+  }
+  if env_profile_has_file(fs, root, ".", ".burin/mcp.json") {
+    next = next
+      + {
+        mcp_config_policy: env_profile_policy(
+          ".burin/mcp.json",
+          "syncFromMain",
+          nil,
+          "Project MCP configuration is part of the execution surface for isolated workers.",
+        ),
+      }
+  }
+  if env_profile_has_file(fs, root, ".", "docker-compose.yml")
+    || env_profile_has_file(fs, root, ".", "docker-compose.yaml")
+    || env_profile_has_file(fs, root, ".", "compose.yml") {
+    next = next
+      + {
+        container_requirements: env_profile_add_unique(
+          next.container_requirements,
+          "docker compose",
+        ),
+      }
+    next = next
+      + {
+        service_commands: next.service_commands
+          + [
+            env_profile_command(
+              "docker-compose-up",
+              "Start compose services",
+              "docker compose up --build",
+              ".",
+              {},
+              "Repository declares compose services.",
+            ),
+          ],
+      }
+    next = env_profile_append_guard(
+      next,
+      {
+        system: "docker",
+        scope: "project",
+        policy:
+          "Serialize compose lifecycle operations per repository to avoid competing container state.",
+        environment: {},
+      },
+    )
+  }
+  if env_profile_has_file(fs, root, ".", "Dockerfile") {
+    next = next
+      + {container_requirements: env_profile_add_unique(next.container_requirements, "docker")}
+  }
+  return next
+}
+
+/** --- Node ---------------------------------------------------------------------- */
+fn env_profile_package_scripts(fs: HarnessFs, root: string, relative: string) -> dict {
+  const json = env_profile_read_json(fs, root, relative, "package.json") ?? {}
+  const scripts = if type_of(json?.scripts) == "dict" {
+    json?.scripts ?? {}
+  } else {
+    {}
+  }
+  return {
+    has_test: scripts?.test != nil,
+    has_build: scripts?.build != nil,
+    has_dev: scripts?.dev != nil,
+    has_start: scripts?.start != nil,
+  }
+}
+
+fn env_profile_node_package_manager(fs: HarnessFs, root: string, relative: string) -> string {
+  if env_profile_has_file(fs, root, relative, "pnpm-lock.yaml") {
+    return "pnpm"
+  }
+  if env_profile_has_file(fs, root, relative, "yarn.lock") {
+    return "yarn"
+  }
+  return "npm"
+}
+
+fn env_profile_node_lock_file(fs: HarnessFs, root: string, relative: string) -> string? {
+  for candidate in ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"] {
+    if env_profile_has_file(fs, root, relative, candidate) {
+      return candidate
+    }
+  }
+  return nil
+}
+
+fn env_profile_declares_workspaces(fs: HarnessFs, root: string, relative: string) -> bool {
+  const json = env_profile_read_json(fs, root, relative, "package.json") ?? {}
+  const workspaces = json?.workspaces
+  if type_of(workspaces) == "list" {
+    return len(workspaces) > 0
+  }
+  if type_of(workspaces) == "dict" {
+    return len(keys(workspaces)) > 0
+  }
+  return false
+}
+
+fn env_profile_node_workspace_root(fs: HarnessFs, root: string, relative: string) -> bool {
+  return env_profile_has_file(fs, root, relative, "pnpm-workspace.yaml")
+    || env_profile_declares_workspaces(fs, root, relative)
+}
+
+fn env_profile_parent_relative(relative: string) -> string? {
+  if relative == "." {
+    return nil
+  }
+  if !relative.contains("/") {
+    return "."
+  }
+  let parts = relative.split("/")
+  parts = parts[0:len(parts) - 1]
+  return parts.join("/")
+}
+
+fn env_profile_node_managed_by_ancestor(fs: HarnessFs, root: string, relative: string) -> bool {
+  let current = env_profile_parent_relative(relative)
+  while current != nil {
+    const ancestor = to_string(current)
+    if env_profile_has_file(fs, root, ancestor, "package.json")
+      && env_profile_node_workspace_root(fs, root, ancestor) {
+      return true
+    }
+    current = env_profile_parent_relative(ancestor)
+  }
+  return false
+}
+
+fn env_profile_inspect_node(fs: HarnessFs, root: string, relative: string, acc: dict) -> dict {
+  let next = acc + {runtimes: env_profile_add_unique(acc.runtimes, "node")}
+  const scripts = env_profile_package_scripts(fs, root, relative)
+  const manager = env_profile_node_package_manager(fs, root, relative)
+  next = next + {package_managers: env_profile_add_unique(next.package_managers, manager)}
+  const lock = env_profile_node_lock_file(fs, root, relative)
+  if lock != nil {
+    next = next
+      + {
+        lock_files: env_profile_add_unique(
+          next.lock_files,
+          env_profile_join_rel(relative, to_string(lock)),
+        ),
+      }
+  }
+  const install_command = if manager == "pnpm" {
+    "pnpm install --frozen-lockfile"
+  } else if manager == "yarn" {
+    "yarn install --frozen-lockfile"
+  } else if lock == "package-lock.json" {
+    "npm ci"
+  } else {
+    "npm install"
+  }
+  next = next
+    + {
+      setup_commands: next.setup_commands
+        + [
+          env_profile_command(
+            env_profile_command_id("node-setup", relative),
+            "Install Node dependencies",
+            install_command,
+            relative,
+            {npm_config_cache: ".burin/cache/npm"},
+            "Node project detected from package.json.",
+          ),
+        ],
+    }
+  if scripts.has_test {
+    next = next
+      + {
+        test_commands: next.test_commands
+          + [
+            env_profile_command(
+              env_profile_command_id("node-test", relative),
+              "Run Node tests",
+              "${manager} test",
+              relative,
+              {},
+              "package.json declares a test script.",
+            ),
+          ],
+      }
+  }
+  if scripts.has_build {
+    const build = if manager == "npm" {
+      "npm run build"
+    } else {
+      "${manager} build"
+    }
+    next = next
+      + {
+        test_commands: next.test_commands
+          + [
+            env_profile_command(
+              env_profile_command_id("node-build", relative),
+              "Run Node build",
+              build,
+              relative,
+              {},
+              "package.json declares a build script.",
+            ),
+          ],
+      }
+  }
+  if scripts.has_dev {
+    const dev = if manager == "npm" {
+      "npm run dev"
+    } else {
+      "${manager} dev"
+    }
+    next = next
+      + {
+        service_commands: next.service_commands
+          + [
+            env_profile_command(
+              env_profile_command_id("node-dev", relative),
+              "Start Node dev server",
+              dev,
+              relative,
+              {},
+              "package.json declares a dev script.",
+            ),
+          ],
+      }
+  } else if scripts.has_start {
+    next = next
+      + {
+        service_commands: next.service_commands
+          + [
+            env_profile_command(
+              env_profile_command_id("node-start", relative),
+              "Start Node service",
+              "${manager} start",
+              relative,
+              {},
+              "package.json declares a start script.",
+            ),
+          ],
+      }
+  }
+  next = env_profile_append_policy(
+    next,
+    env_profile_policy(
+      env_profile_join_rel(relative, "node_modules"),
+      "linkOrInstallFromLockfile",
+      env_profile_join_rel(relative, ".burin/cache/npm"),
+      "Dependencies should be installed from lockfiles instead of copied between worktrees.",
+    ),
+  )
+  return env_profile_append_guard(
+    next,
+    {
+      system: "npm",
+      scope: relative,
+      policy:
+        "Use a project-local npm cache so parallel worktrees do not contend on global cache mutation.",
+      environment: {npm_config_cache: ".burin/cache/npm"},
+    },
+  )
+}
+
+/** --- Rust / Swift / Python / Go / PHP / CMake ------------------------------------ */
+fn env_profile_inspect_rust(fs: HarnessFs, root: string, relative: string, acc: dict) -> dict {
+  let next = acc + {runtimes: env_profile_add_unique(acc.runtimes, "rust")}
+  next = next + {package_managers: env_profile_add_unique(next.package_managers, "cargo")}
+  if env_profile_has_file(fs, root, relative, "Cargo.lock") {
+    next = next
+      + {
+        lock_files: env_profile_add_unique(
+          next.lock_files,
+          env_profile_join_rel(relative, "Cargo.lock"),
+        ),
+      }
+  }
+  const target_dir = ".burin/cache/cargo-target"
+  next = next
+    + {
+      setup_commands: next.setup_commands
+        + [
+          env_profile_command(
+            env_profile_command_id("cargo-fetch", relative),
+            "Fetch Cargo dependencies",
+            "cargo fetch",
+            relative,
+            {CARGO_TARGET_DIR: target_dir},
+            "Rust project detected from Cargo.toml.",
+          ),
+        ],
+      test_commands: next.test_commands
+        + [
+          env_profile_command(
+            env_profile_command_id("cargo-test", relative),
+            "Run Cargo tests",
+            "cargo test --target-dir ${target_dir}",
+            relative,
+            {CARGO_TARGET_DIR: target_dir},
+            "Rust project detected from Cargo.toml.",
+          ),
+        ],
+    }
+  next = env_profile_append_policy(
+    next,
+    env_profile_policy(
+      env_profile_join_rel(relative, "target"),
+      "isolatePerWorktree",
+      env_profile_join_rel(relative, target_dir),
+      "Cargo target directories are expensive and lock-heavy; isolate them per worktree.",
+    ),
+  )
+  return env_profile_append_guard(
+    next,
+    {
+      system: "cargo",
+      scope: relative,
+      policy: "Prefer per-worktree target dirs for concurrent Rust builds.",
+      environment: {CARGO_TARGET_DIR: target_dir},
+    },
+  )
+}
+
+fn env_profile_inspect_swift(fs: HarnessFs, root: string, relative: string, acc: dict) -> dict {
+  let next = acc + {runtimes: env_profile_add_unique(acc.runtimes, "swift")}
+  next = next + {package_managers: env_profile_add_unique(next.package_managers, "swiftpm")}
+  if env_profile_has_file(fs, root, relative, "Package.resolved") {
+    next = next
+      + {
+        lock_files: env_profile_add_unique(
+          next.lock_files,
+          env_profile_join_rel(relative, "Package.resolved"),
+        ),
+      }
+  }
+  const scratch = ".burin/cache/swift-build"
+  next = next
+    + {
+      setup_commands: next.setup_commands
+        + [
+          env_profile_command(
+            env_profile_command_id("swift-resolve", relative),
+            "Resolve Swift packages",
+            "swift package resolve",
+            relative,
+            {},
+            "SwiftPM project detected from Package.swift.",
+          ),
+        ],
+      test_commands: next.test_commands
+        + [
+          env_profile_command(
+            env_profile_command_id("swift-test", relative),
+            "Run Swift tests",
+            "swift test --scratch-path ${scratch}",
+            relative,
+            {},
+            "SwiftPM project detected from Package.swift.",
+          ),
+        ],
+    }
+  next = env_profile_append_policy(
+    next,
+    env_profile_policy(
+      env_profile_join_rel(relative, ".build"),
+      "isolatePerWorktree",
+      env_profile_join_rel(relative, scratch),
+      "Swift build directories are large and should stay local to each worktree.",
+    ),
+  )
+  return env_profile_append_guard(
+    next,
+    {
+      system: "swiftpm",
+      scope: relative,
+      policy: "Use a per-worktree scratch path for Swift builds and tests.",
+      environment: {SWIFTPM_BUILD_DIR: scratch},
+    },
+  )
+}
+
+fn env_profile_inspect_python(fs: HarnessFs, root: string, relative: string, acc: dict) -> dict {
+  let next = acc + {runtimes: env_profile_add_unique(acc.runtimes, "python")}
+  const has_uv = env_profile_has_file(fs, root, relative, "uv.lock")
+  const has_poetry = env_profile_has_file(fs, root, relative, "poetry.lock")
+  if has_uv {
+    next = next + {package_managers: env_profile_add_unique(next.package_managers, "uv")}
+    next = next
+      + {
+        lock_files: env_profile_add_unique(
+          next.lock_files,
+          env_profile_join_rel(relative, "uv.lock"),
+        ),
+      }
+    next = next
+      + {
+        setup_commands: next.setup_commands
+          + [
+            env_profile_command(
+              env_profile_command_id("uv-sync", relative),
+              "Sync Python environment",
+              "uv sync",
+              relative,
+              {UV_CACHE_DIR: ".burin/cache/uv"},
+              "uv.lock pins Python dependencies.",
+            ),
+          ],
+        test_commands: next.test_commands
+          + [
+            env_profile_command(
+              env_profile_command_id("uv-test", relative),
+              "Run Python tests",
+              "uv run pytest",
+              relative,
+              {},
+              "Python project uses uv.",
+            ),
+          ],
+      }
+  } else if has_poetry {
+    next = next + {package_managers: env_profile_add_unique(next.package_managers, "poetry")}
+    next = next
+      + {
+        lock_files: env_profile_add_unique(
+          next.lock_files,
+          env_profile_join_rel(relative, "poetry.lock"),
+        ),
+      }
+    next = next
+      + {
+        setup_commands: next.setup_commands
+          + [
+            env_profile_command(
+              env_profile_command_id("poetry-install", relative),
+              "Install Poetry environment",
+              "poetry install",
+              relative,
+              {},
+              "poetry.lock pins Python dependencies.",
+            ),
+          ],
+        test_commands: next.test_commands
+          + [
+            env_profile_command(
+              env_profile_command_id("poetry-test", relative),
+              "Run Python tests",
+              "poetry run pytest",
+              relative,
+              {},
+              "Python project uses Poetry.",
+            ),
+          ],
+      }
+  } else {
+    next = next + {package_managers: env_profile_add_unique(next.package_managers, "pip")}
+    next = next
+      + {
+        test_commands: next.test_commands
+          + [
+            env_profile_command(
+              env_profile_command_id("pytest", relative),
+              "Run Python tests",
+              "python -m pytest",
+              relative,
+              {},
+              "Python project detected from pyproject.toml or setup.py.",
+            ),
+          ],
+      }
+  }
+  return env_profile_append_policy(
+    next,
+    env_profile_policy(
+      env_profile_join_rel(relative, ".venv"),
+      "exclude",
+      nil,
+      "Virtual environments are machine-local and should be recreated from the profile.",
+    ),
+  )
+}
+
+fn env_profile_inspect_go(fs: HarnessFs, root: string, relative: string, acc: dict) -> dict {
+  let next = acc + {runtimes: env_profile_add_unique(acc.runtimes, "go")}
+  next = next + {package_managers: env_profile_add_unique(next.package_managers, "go")}
+  if env_profile_has_file(fs, root, relative, "go.sum") {
+    next = next
+      + {
+        lock_files: env_profile_add_unique(
+          next.lock_files,
+          env_profile_join_rel(relative, "go.sum"),
+        ),
+      }
+  }
+  return next
+    + {
+      setup_commands: next.setup_commands
+        + [
+          env_profile_command(
+            env_profile_command_id("go-mod-download", relative),
+            "Download Go modules",
+            "go mod download",
+            relative,
+            {GOMODCACHE: ".burin/cache/go-mod"},
+            "Go module detected from go.mod.",
+          ),
+        ],
+      test_commands: next.test_commands
+        + [
+          env_profile_command(
+            env_profile_command_id("go-test", relative),
+            "Run Go tests",
+            "go test ./...",
+            relative,
+            {GOMODCACHE: ".burin/cache/go-mod"},
+            "Go module detected from go.mod.",
+          ),
+        ],
+    }
+}
+
+fn env_profile_composer_has_package(
+  fs: HarnessFs,
+  root: string,
+  relative: string,
+  package_name: string,
+) -> bool {
+  const composer = env_profile_read_json(fs, root, relative, "composer.json") ?? {}
+  const required_packages = composer?.require ?? {}
+  const require_dev = composer["require-dev"] ?? {}
+  return required_packages[package_name] != nil || require_dev[package_name] != nil
+}
+
+fn env_profile_composer_has_test_script(fs: HarnessFs, root: string, relative: string) -> bool {
+  const composer = env_profile_read_json(fs, root, relative, "composer.json") ?? {}
+  return composer?.scripts?.test != nil
+}
+
+fn env_profile_php_test_command(fs: HarnessFs, root: string, relative: string) -> dict? {
+  if env_profile_composer_has_package(fs, root, relative, "pestphp/pest") {
+    return {
+      id: "pest-test",
+      label: "Run Pest tests",
+      command: "./vendor/bin/pest",
+      reason: "composer.json requires pestphp/pest.",
+    }
+  }
+  if env_profile_composer_has_package(fs, root, relative, "phpunit/phpunit") {
+    return {
+      id: "phpunit-test",
+      label: "Run PHPUnit tests",
+      command: "./vendor/bin/phpunit",
+      reason: "composer.json requires phpunit/phpunit.",
+    }
+  }
+  if env_profile_composer_has_test_script(fs, root, relative) {
+    return {
+      id: "composer-test",
+      label: "Run Composer test script",
+      command: "composer test",
+      reason: "composer.json declares a test script.",
+    }
+  }
+  return nil
+}
+
+fn env_profile_inspect_php(fs: HarnessFs, root: string, relative: string, acc: dict) -> dict {
+  let next = acc + {runtimes: env_profile_add_unique(acc.runtimes, "php")}
+  next = next + {package_managers: env_profile_add_unique(next.package_managers, "composer")}
+  if env_profile_has_file(fs, root, relative, "composer.lock") {
+    next = next
+      + {
+        lock_files: env_profile_add_unique(
+          next.lock_files,
+          env_profile_join_rel(relative, "composer.lock"),
+        ),
+      }
+  }
+  next = next
+    + {
+      setup_commands: next.setup_commands
+        + [
+          env_profile_command(
+            env_profile_command_id("composer-setup", relative),
+            "Install Composer dependencies",
+            "composer install --no-interaction --quiet",
+            relative,
+            {},
+            "PHP project detected from composer.json.",
+          ),
+        ],
+    }
+  const test = env_profile_php_test_command(fs, root, relative)
+  if test != nil {
+    next = next
+      + {
+        test_commands: next.test_commands
+          + [
+            env_profile_command(
+              env_profile_command_id(to_string(test?.id), relative),
+              to_string(test?.label),
+              to_string(test?.command),
+              relative,
+              {},
+              to_string(test?.reason),
+            ),
+          ],
+      }
+  }
+  return env_profile_append_policy(
+    next,
+    env_profile_policy(
+      env_profile_join_rel(relative, "vendor"),
+      "linkOrInstallFromLockfile",
+      nil,
+      "Composer dependencies should be installed from composer.lock instead of copied between worktrees.",
+    ),
+  )
+}
+
+fn env_profile_cmake_standalone(fs: HarnessFs, root: string, relative: string) -> bool {
+  const content = env_profile_read_text(fs, root, relative, "CMakeLists.txt")
+  if !content {
+    return false
+  }
+  return regex_match("(?mi)^\\s*cmake_minimum_required\\s*\\(", content) != nil
+    || regex_match("(?mi)^\\s*project\\s*\\(", content)
+      != nil
+}
+
+fn env_profile_inspect_cmake(root: string, relative: string, acc: dict) -> dict {
+  let next = acc + {runtimes: env_profile_add_unique(acc.runtimes, "c")}
+  next = next + {package_managers: env_profile_add_unique(next.package_managers, "cmake")}
+  const build_directory = "build/burin-env-setup"
+  next = next
+    + {
+      setup_commands: next.setup_commands
+        + [
+          env_profile_command(
+            env_profile_command_id("cmake-configure", relative),
+            "Configure CMake project",
+            "cmake -S . -B ${build_directory}",
+            relative,
+            {},
+            "Standalone CMake project detected from CMakeLists.txt.",
+          ),
+        ],
+      test_commands: next.test_commands
+        + [
+          env_profile_command(
+            env_profile_command_id("cmake-test", relative),
+            "Run CMake tests",
+            "cmake --build ${build_directory} && ctest --test-dir ${build_directory} --output-on-failure",
+            relative,
+            {},
+            "Standalone CMake project detected from CMakeLists.txt.",
+          ),
+        ],
+    }
+  return env_profile_append_policy(
+    next,
+    env_profile_policy(
+      env_profile_join_rel(relative, "build"),
+      "isolatePerWorktree",
+      env_profile_join_rel(relative, build_directory),
+      "CMake build directories are generator- and machine-local, so isolated workers should not share them.",
+    ),
+  )
+}
+
+/** --- Per-directory dispatch + sub-project walk ------------------------------------ */
+fn env_profile_inspect_project_directory(
+  fs: HarnessFs,
+  root: string,
+  relative: string,
+  acc: dict,
+) -> dict {
+  let next = acc
+  if env_profile_has_file(fs, root, relative, "package.json")
+    && !env_profile_node_managed_by_ancestor(fs, root, relative) {
+    next = env_profile_inspect_node(fs, root, relative, next)
+  }
+  if env_profile_has_file(fs, root, relative, "Cargo.toml") {
+    next = env_profile_inspect_rust(fs, root, relative, next)
+  }
+  if env_profile_has_file(fs, root, relative, "Package.swift") {
+    next = env_profile_inspect_swift(fs, root, relative, next)
+  }
+  if env_profile_has_file(fs, root, relative, "pyproject.toml")
+    || env_profile_has_file(fs, root, relative, "setup.py") {
+    next = env_profile_inspect_python(fs, root, relative, next)
+  }
+  if env_profile_has_file(fs, root, relative, "go.mod") {
+    next = env_profile_inspect_go(fs, root, relative, next)
+  }
+  if env_profile_has_file(fs, root, relative, "composer.json") {
+    next = env_profile_inspect_php(fs, root, relative, next)
+  }
+  if env_profile_has_file(fs, root, relative, "CMakeLists.txt")
+    && env_profile_cmake_standalone(fs, root, relative) {
+    next = env_profile_inspect_cmake(root, relative, next)
+  }
+  if relative == "." && env_profile_has_file(fs, root, relative, ".pre-commit-config.yaml") {
+    next = next
+      + {
+        setup_commands: next.setup_commands
+          + [
+            env_profile_command(
+              env_profile_command_id("pre-commit-install-hooks", relative),
+              "Prepare repository checks",
+              "pre-commit install-hooks",
+              relative,
+              {},
+              ".pre-commit-config.yaml declares repository checks.",
+            ),
+          ],
+      }
+  }
+  return next
+}
+
+fn env_profile_dir_has_marker(fs: HarnessFs, dir: string) -> bool {
+  for marker in ENV_PROFILE_PROJECT_MARKERS {
+    const candidate = path_join(dir, marker)
+    const hit = try {
+      fs.exists(candidate) && (fs.stat(candidate)?.is_file ?? false)
+    } catch {
+      false
+    }
+    if hit {
+      return true
+    }
+  }
+  return false
+}
+
+fn env_profile_walk_subprojects(
+  fs: HarnessFs,
+  root: string,
+  dir: string,
+  relative: string,
+  depth: int,
+  max_depth: int,
+) -> list {
+  if depth > max_depth {
+    return []
+  }
+  const entries = try {
+    fs.list_dir(dir)
+  } catch {
+    []
+  }
+  let found = []
+  for name in entries {
+    if starts_with(name, ".") || ENV_PROFILE_EXCLUDED_DIRS.contains(name) {
+      continue
+    }
+    const child = path_join(dir, name)
+    const is_dir = try {
+      fs.stat(child)?.is_dir ?? false
+    } catch {
+      false
+    }
+    if !is_dir {
+      continue
+    }
+    const child_relative = env_profile_join_rel(relative, name)
+    if env_profile_dir_has_marker(fs, child) {
+      found = found + [child_relative]
+    }
+    found = found
+      + env_profile_walk_subprojects(fs, root, child, child_relative, depth + 1, max_depth)
+  }
+  return found
+}
+
+fn env_profile_stable_commands(commands: list) -> list {
+  const ordered = commands.sorted_by(
+    { command -> [to_string(command?.workingDirectory), to_string(command?.id)] },
+  )
+  let seen = []
+  let out = []
+  for command in ordered {
+    const key = json_stringify([command?.workingDirectory, command?.command])
+    if seen.contains(key) {
+      continue
+    }
+    seen = seen + [key]
+    out = out + [command]
+  }
+  return out
+}
+
+/** --- Declared checks and convention files (root only) ----------------------------- */
+fn env_profile_root_entries(fs: HarnessFs, root: string) -> list<string> {
+  return try {
+    fs.list_dir(root)
+  } catch {
+    []
+  }
+}
+
+/**
+ * The repository's declared checks, most specific source first: Makefile and
+ * justfile targets name the repo's own entry points, package scripts the
+ * Node ones, and CI steps whatever the others did not already cover.
+ */
+fn env_profile_declared_checks(fs: HarnessFs, root: string) -> list<dict> {
+  let checks: list<RepoCheck> = []
+  for file in ["Makefile", "GNUmakefile", "makefile"] {
+    if env_profile_has_file(fs, root, ".", file) {
+      checks = checks + makefile_repo_checks(env_profile_read_text(fs, root, ".", file), file)
+      break
+    }
+  }
+  for file in ["justfile", "Justfile", ".justfile"] {
+    if env_profile_has_file(fs, root, ".", file) {
+      checks = checks + justfile_repo_checks(env_profile_read_text(fs, root, ".", file))
+      break
+    }
+  }
+  const package_json = env_profile_read_json(fs, root, ".", "package.json")
+  if type_of(package_json?.scripts) == "dict" {
+    checks = checks
+      + package_script_repo_checks(
+        package_json.scripts,
+        env_profile_node_package_manager(fs, root, "."),
+      )
+  }
+  const workflows_dir = path_join(root, ".github", "workflows")
+  const workflow_files = try {
+    fs.list_dir(workflows_dir)
+  } catch {
+    []
+  }
+  for name in workflow_files.sorted() {
+    if !ends_with(name, ".yml") && !ends_with(name, ".yaml") {
+      continue
+    }
+    const document = try {
+      yaml_parse(fs.read_text(path_join(workflows_dir, name)))
+    }
+    if is_ok(document) {
+      checks = checks
+        + workflow_repo_checks(unwrap(document), ".github/workflows/${name}")
+    }
+  }
+  return repo_checks_dedupe(checks).map(
+    { check -> env_profile_command(check.id, check.label, check.command, ".", {}, check.reason) },
+  )
+    .to_list()
+}
+
+/** Build the deterministic environment profile for `root` (camelCase keys). */
+pub fn env_profile_build(fs: HarnessFs, root: string) -> EnvironmentProfile {
+  let acc: dict = {
+    package_managers: [],
+    runtimes: [],
+    setup_commands: [],
+    test_commands: [],
+    service_commands: [],
+    lock_files: [],
+    container_requirements: [],
+    artifact_policies: [],
+    concurrency_guards: [],
+    mcp_config_policy: nil,
+  }
+  acc = env_profile_inspect_root(fs, root, acc)
+  acc = env_profile_inspect_project_directory(fs, root, ".", acc)
+  let subprojects = env_profile_walk_subprojects(fs, root, root, ".", 1, 2)
+  subprojects = subprojects.sorted()
+  let seen = []
+  for relative in subprojects {
+    if seen.contains(relative) {
+      continue
+    }
+    seen = seen + [relative]
+    acc = env_profile_inspect_project_directory(fs, root, relative, acc)
+  }
+  let raw_profile = {
+    schemaVersion: 1,
+    packageManagers: acc.package_managers.sorted(),
+    runtimes: acc.runtimes.sorted(),
+    setupCommands: env_profile_stable_commands(acc.setup_commands),
+    testCommands: env_profile_stable_commands(acc.test_commands),
+    serviceCommands: env_profile_stable_commands(acc.service_commands),
+    checkCommands: env_profile_declared_checks(fs, root),
+    conventionFiles: repo_convention_files(env_profile_root_entries(fs, root)),
+    lockFiles: acc.lock_files.sorted(),
+    containerRequirements: acc.container_requirements.sorted(),
+    artifactPolicies: acc.artifact_policies.sorted_by({ policy -> to_string(policy?.path) }),
+    concurrencyGuards: acc.concurrency_guards.sorted_by(
+      { g -> [to_string(g?.scope), to_string(g?.system)] },
+    ),
+  }
+  if acc.mcp_config_policy != nil {
+    raw_profile = raw_profile + {mcpConfigPolicy: acc.mcp_config_policy}
+  }
+  return env_profile_from_value(raw_profile) ?? env_profile_empty()
+}
+
+/**
+ * Build the profile and optionally persist it to
+ * `.burin/environment-profile.json` (pretty JSON, sorted keys — the same
+ * on-disk contract both native encoders produced).
+ */
+pub fn env_profile_materialize(
+  fs: HarnessFs,
+  root: string,
+  write: bool = false,
+) -> EnvironmentProfileMaterialization {
+  const profile = env_profile_build(fs, root)
+  const profile_path = env_profile_file_path(root)
+  let wrote = false
+  let write_error = nil
+  if write {
+    const attempted = try {
+      const burin_dir = path_join(root, ".burin")
+      if !fs.exists(burin_dir) {
+        fs.mkdir(burin_dir)
+      }
+      fs.write_text(profile_path, json_stringify_pretty(profile))
+      true
+    }
+    if is_ok(attempted) {
+      wrote = true
+    } else {
+      write_error = to_string(unwrap_err(attempted))
+    }
+  }
+  return EnvironmentProfileMaterialization {
+    path: profile_path,
+    wrote: wrote,
+    profile: profile,
+    write_error: write_error,
+  }
+}

@@ -1,0 +1,669 @@
+// scripts/lib/baseline-model-policy.harn
+//
+// Single owner of the BASELINE MODEL POLICY: which model id the eval meter
+// headlines (`primary`) and which $0 arm is pinned alongside any cost claim
+// (`zero_cost_control`).
+//
+// The governance doc's slot table and every model-id literal under `scripts/`
+// (outside `scripts/tests/`) are checked projections of these values. A literal
+// fails the gate until it is classified in `baseline_model_sites()`, so a new
+// default cannot land unclassified.
+/** The slot values every projection must agree with. */
+pub fn baseline_model_policy() -> dict {
+  return {
+    primary: "fw-gpt-oss-120b",
+    zero_cost_control: "local-qwen3.6",
+    primary_retirement: {
+      provider: "fireworks",
+      model_id: "accounts/fireworks/models/gpt-oss-120b",
+      sunset_date: "2026-11-07",
+    },
+  }
+}
+
+/** Keep the historical pairing identity without silently selecting a new measured arm. */
+pub fn suspended_baseline_refusal(
+  model: string,
+  policy: dict = baseline_model_policy(),
+) -> string? {
+  if policy?.primary_retirement == nil || model != policy.primary {
+    return nil
+  }
+  return "The headline baseline ${model} is suspended after its serverless route retired. "
+    + "Pass --model with an explicit active route; a replacement starts a separate measurement epoch."
+}
+
+/**
+ * Model ids exempted from the native-tool-calling requirement, each naming the
+ * tracking issue that will remove the exemption.
+ *
+ * A waiver is keyed on the exact model id, so repointing the declared primary at
+ * a DIFFERENT text-only route does not inherit this exemption — it reddens until
+ * someone writes down why. A waiver whose model is no longer declared is stale
+ * and also reddens, so the list cannot rot.
+ */
+pub fn native_tool_calling_waivers() -> list {
+  return []
+}
+
+/** docs/eval/measurement-governance.md under the given repo root. */
+pub fn baseline_policy_doc_path(root: string) -> string {
+  return path_join(root, "docs", "eval", "measurement-governance.md")
+}
+
+/**
+ * The generated provider catalog under the given repo root.
+ *
+ * One owner for the repo-relative location: `model-catalog` re-exposes it with
+ * an fs-defaulted root, and `capture-eval-baseline` uses it as the project rung
+ * of the runtime catalog precedence.
+ */
+pub fn repo_provider_catalog_path(root: string) -> string {
+  return path_join(
+    root,
+    "Sources",
+    "BurinCore",
+    "Resources",
+    "provider-catalog",
+    "provider-catalog.json",
+  )
+}
+
+/**
+ * Path to the generated selector projection beside the catalog.
+ *
+ * The Rust resolver in `crates/burin-tui/util/src/model_catalog_selector_routes.rs`
+ * authors this file by asking `resolve_from_catalog` about every selector the
+ * catalog declares. Eval readers look routes up in it instead of re-deciding
+ * the grammar, so there is one answer to "which route does this selector name".
+ */
+pub fn repo_selector_routes_path(root: string) -> string {
+  return path_join(root, "Sources", "BurinCore", "Resources", "selector-routes.generated.json")
+}
+
+/**
+ * Every place a policy model id appears in VALUE position under `scripts/`.
+ *
+ * `slots` maps a POLICY SLOT NAME to how many occurrences of that slot's model
+ * id the file is expected to hold. Slot names are `primary` and
+ * `zero_cost_control`; the check resolves each to its current model id, so the
+ * registry never repeats a literal.
+ *
+ * A count mismatch is a violation even when every occurrence has a legitimate
+ * value: a NEW default in an already-registered file is the same defect class as
+ * a new file, and the count is what forces it back through review.
+ *
+ * `role` records what the occurrence MEANS, which counts cannot express:
+ *   - "eval_default"   the model an unqualified run measures
+ *   - "pinned_control" a deliberately pinned $0 arm that must not be flipped
+ *   - "not_a_baseline" a model id used for something that is not an eval
+ *                      baseline (a narrator, a grader, a doc example)
+ */
+pub fn baseline_model_sites() -> list {
+  return [
+    {
+      path: "scripts/run-eval.sh",
+      slots: {primary: 1},
+      role: "eval_default",
+      why: "`BURIN_EVAL_MODEL` fallback — the model every unqualified eval run measures.",
+    },
+    {
+      path: "scripts/meter-run.sh",
+      slots: {primary: 1},
+      role: "eval_default",
+      why: "meter-run owns the meter gate's default model.",
+    },
+    {
+      path: "scripts/meter-stick.harn",
+      slots: {primary: 1},
+      role: "eval_default",
+      why: "`--primary` is the model the meter headlines.",
+    },
+    {
+      path: "scripts/staircase-run.sh",
+      slots: {primary: 1},
+      role: "eval_default",
+      why: "Thin wrapper over run-eval; repeats run-eval's default rather than inheriting it.",
+    },
+    {
+      path: "scripts/run-ablation.harn",
+      slots: {primary: 2},
+      role: "eval_default",
+      why: "`--model` default for live ablation arms, plus its parsed fallback.",
+    },
+    {
+      path: "scripts/burin-eval-pack.harn",
+      slots: {primary: 3},
+      role: "eval_default",
+      why: "`--model` default plus its two preset-aware fallbacks.",
+    },
+    {
+      path: "scripts/lib/burin-eval-pack.harn",
+      slots: {primary: 4},
+      role: "eval_default",
+      why: "Four copies of the same provenance/executor/manifest model fallback.",
+    },
+    {
+      path: "scripts/lib/eval-presets.harn",
+      slots: {primary: 3},
+      role: "eval_default",
+      why:
+        "The `primary` fallback, plus the frozen `baseline-holdout-fw-gpt-oss` preset's model list and primary.",
+    },
+    {
+      path: "scripts/lib/memorization-guard-probe.harn",
+      slots: {zero_cost_control: 2},
+      role: "pinned_control",
+      why:
+        "Blind-localization probe is pinned CHEAP on purpose ($0 local), plus its knowledge-cutoff row. Flipping it would put a paid model on a guardrail that runs on every meter trial.",
+    },
+    {
+      path: "scripts/lib/eval-agreement-llm.harn",
+      slots: {zero_cost_control: 1},
+      role: "pinned_control",
+      why:
+        "The affirming grader is pinned CHEAP on purpose ($0 local); it is a judge, not a measured arm.",
+    },
+    {
+      path: "scripts/lib/meter-regression-notifier-core.harn",
+      slots: {zero_cost_control: 1},
+      role: "pinned_control",
+      why:
+        "The weekly cron trigger in harn.toml carries `daily_cost_usd = 0.01`. A hosted primary would exhaust that budget on the first tick and silently stop the scheduled gate (`on_budget_exhausted = retry_later`).",
+    },
+    {
+      path: "scripts/lib/eval-judge-model-registry.harn",
+      slots: {zero_cost_control: 1},
+      role: "not_a_baseline",
+      why: "Doc-comment example of an alias that needs catalog expansion; not a default."
+        + " Moved here from eval-agreement-rubric.harn with `resolve_judge_route` when judge"
+        + " routing gained one owner (2026-08-30).",
+    },
+    {
+      path: "scripts/converge.sh",
+      slots: {primary: 1},
+      role: "eval_default",
+      why: "Convergence loop's default model argument.",
+    },
+    {
+      path: "scripts/meter-smoke.sh",
+      slots: {primary: 1},
+      role: "eval_default",
+      why: "`METER_SMOKE_MODEL` fallback for the meter smoke run.",
+    },
+    {
+      path: "scripts/modal-eval-fanout.harn",
+      slots: {primary: 1},
+      role: "eval_default",
+      why: "Modal fan-out's own primary constant.",
+    },
+    {
+      path: "scripts/lib/transcript-playbyplay.harn",
+      slots: {primary: 1},
+      role: "not_a_baseline",
+      why: "Narrator model for transcript prose. Not an eval arm and not paired into the ledger.",
+    },
+  ]
+}
+
+/** Path prefixes the site scan deliberately skips, with the reason. */
+pub fn baseline_scan_exclusions() -> list {
+  return [
+    // Test sources assert on both slots by construction (fixtures, expected
+    // argv, recorded ledger rows). Registering each would make the registry a
+    // mirror of the test suite without adding a real invariant.
+    "scripts/tests/",
+    // This module IS the owner. Its literals are the declaration the scan
+    // compares everything else against.
+    "scripts/lib/baseline-model-policy.harn",
+  ]
+}
+
+/**
+ * Count VALUE-position occurrences of `model` in `text`.
+ *
+ * Value position means the id appears as a complete quoted string literal
+ * (`"local-qwen3.6"`) or as a shell parameter-expansion default
+ * (`${VAR:-local-qwen3.6}`). Prose mentions, backticked doc references and
+ * example command lines are deliberately NOT counted: they carry no default and
+ * enumerating them would bury the real sites in noise.
+ *
+ * Both markers end on a character that cannot start a suffix, so sibling aliases
+ * (`local-qwen3.6-gguf`, `local-qwen3.6-27b`) do not match.
+ */
+pub fn value_position_occurrences(text: string, model: string) -> list {
+  let hits = []
+  const markers = ["\"" + model + "\"", ":-" + model + "}"]
+  let line_no = 0
+  for raw in text.split("\n") {
+    line_no = line_no + 1
+    const line = to_string(raw)
+    for marker in markers {
+      let rest = line
+      while rest.contains(marker) {
+        hits = hits + [{line: line_no, text: line.trim()}]
+        const idx = rest.index_of(marker)
+        rest = rest[idx + len(marker):]
+      }
+    }
+  }
+  return hits
+}
+
+fn is_excluded(path: string) -> bool {
+  for prefix in baseline_scan_exclusions() {
+    if path.starts_with(prefix) {
+      return true
+    }
+  }
+  return false
+}
+
+/** The distinct model ids this policy governs, for the site scan. */
+pub fn governed_model_ids(policy: dict = baseline_model_policy()) -> list {
+  let ids = []
+  for id in [policy.primary, policy.zero_cost_control] {
+    if !contains(ids, id) {
+      ids = ids + [id]
+    }
+  }
+  return ids
+}
+
+fn doc_row_model(doc_text: string, label: string) -> string {
+  for raw in doc_text.split("\n") {
+    const line = to_string(raw)
+    if !line.starts_with("|") || !line.contains("**" + label + "**") {
+      continue
+    }
+    const cells = line.split("|")
+    if len(cells) < 3 {
+      continue
+    }
+    const cell = to_string(cells[2]).trim()
+    if !cell.starts_with("`") {
+      return ""
+    }
+    const closing = cell[1:].index_of("`")
+    if closing < 0 {
+      return ""
+    }
+    return cell[1:closing + 1]
+  }
+  return ""
+}
+
+/**
+ * Resolve a catalog alias (or a bare model id) to its catalog model entry.
+ *
+ * Returns `{ok, model_id, provider, entry}`. `ok` is false when the alias or the
+ * model is absent, which is itself a violation: a declared primary that does not
+ * resolve cannot be measured.
+ */
+pub fn resolve_catalog_route(catalog: any, name: string) -> dict {
+  let model_id = name
+  let provider = nil
+  for alias in catalog?.aliases ?? [] {
+    if to_string(alias?.name ?? "") == name {
+      model_id = to_string(alias?.model_id ?? name)
+      provider = alias?.provider
+      break
+    }
+  }
+  for entry in catalog?.models ?? [] {
+    if to_string(entry?.id ?? "") != model_id {
+      continue
+    }
+    if provider != nil && to_string(entry?.provider ?? "") != to_string(provider) {
+      continue
+    }
+    return {ok: true, model_id: model_id, provider: to_string(entry?.provider ?? ""), entry: entry}
+  }
+  return {ok: false, model_id: model_id, provider: to_string(provider ?? ""), entry: nil}
+}
+
+/**
+ * Whether a catalog entry may serve the primary slot.
+ *
+ * Two conditions, both read from the catalog:
+ *   - `tool_support.native` must be true. AGENTS.md makes JSON <tool_call> the
+ *     canonical path and text/heredoc explicit compatibility, so a text-only
+ *     primary measures the compatibility parser rather than the product.
+ *   - `tool_support.parity` must not be "native_unreliable". A route that
+ *     ADVERTISES native but is recorded as unreliable is worse than one that
+ *     admits text-only, because the failure is silent.
+ *
+ * Residual this cannot see: `parity: "unknown"` means nobody has measured the
+ * route either way. `native` is a declaration, not a measurement.
+ */
+pub fn primary_route_capability(entry: any) -> dict {
+  const support = entry?.tool_support
+  const parity = to_string(support?.parity ?? "unknown")
+  if support?.native != true {
+    return {
+      ok: false,
+      parity: parity,
+      detail: "tool_support.native is " + json_stringify(support?.native)
+        + " (preferred_format "
+        + json_stringify(support?.preferred_format)
+        + ", parity `"
+        + parity
+        + "`)",
+    }
+  }
+  if parity == "native_unreliable" {
+    return {
+      ok: false,
+      parity: parity,
+      detail: "tool_support.native is true but parity is `native_unreliable`, so the native"
+        + " path is advertised and known to fail",
+    }
+  }
+  return {ok: true, parity: parity, detail: "native tool calling, parity `" + parity + "`"}
+}
+
+fn slot_model(slot: string, policy: dict) -> string {
+  if slot == "primary" {
+    return policy.primary
+  }
+  if slot == "zero_cost_control" {
+    return policy.zero_cost_control
+  }
+  return ""
+}
+
+fn audit_doc_rows(doc_text: string, policy: dict) -> list {
+  let violations = []
+  const rows = [
+    {label: "Headline primary", model: policy.primary},
+    {label: "Zero-cost control", model: policy.zero_cost_control},
+  ]
+  for row in rows {
+    const declared = doc_row_model(doc_text, row.label)
+    if declared == "" {
+      violations = violations
+        + [
+          {
+            kind: "doc_row_missing",
+            detail: "measurement-governance.md has no `| **" + row.label
+              + "** | `<model>` |` row",
+          },
+        ]
+    } else if declared != row.model {
+      violations = violations
+        + [
+          {
+            kind: "doc_row_mismatch",
+            detail: "measurement-governance.md declares " + row.label + " = `" + declared
+              + "` but scripts/lib/baseline-model-policy.harn says `"
+              + row.model
+              + "`",
+          },
+        ]
+    }
+  }
+  return violations
+}
+
+/** Resolve a site's `slots` to `{model_id: expected_count}`. */
+fn site_expectations(site: dict, policy: dict) -> dict {
+  let expected = {}
+  let errors = []
+  for slot in keys(site?.slots ?? {}).sorted() {
+    const model = slot_model(slot, policy)
+    if model == "" {
+      errors = errors
+        + [
+          {
+            kind: "unknown_site_slot",
+            detail: to_string(site.path) + " declares unknown slot `" + slot
+              + "`. Use primary or zero_cost_control.",
+          },
+        ]
+      continue
+    }
+    expected[model] = to_int(site.slots[slot]) ?? 0
+  }
+  return {expected: expected, errors: errors}
+}
+
+fn audit_sites(files: list, policy: dict) -> list {
+  let violations = []
+  const ids = governed_model_ids(policy)
+  let registered = {}
+  for site in baseline_model_sites() {
+    registered[site.path] = site
+  }
+  let seen = {}
+  for file in files {
+    const path = to_string(file?.path ?? "")
+    if is_excluded(path) {
+      continue
+    }
+    const text = to_string(file?.text ?? "")
+    let counts = {}
+    let total = 0
+    let lines = []
+    for id in ids {
+      const hits = value_position_occurrences(text, id)
+      counts[id] = len(hits)
+      total = total + len(hits)
+      for hit in hits {
+        lines = lines + [to_string(hit.line)]
+      }
+    }
+    if total == 0 {
+      continue
+    }
+    const site = registered[path]
+    if site == nil {
+      violations = violations
+        + [
+          {
+            kind: "unregistered_site",
+            detail: path + " holds " + to_string(total) + " baseline model literal(s) (line(s) "
+              + join(lines.sorted(), ", ")
+              + ") but is not in baseline_model_sites(). Register it with the slot(s) it means,"
+              + " a `role`, and a `why`.",
+          },
+        ]
+      continue
+    }
+    seen[path] = true
+    const resolved = site_expectations(site, policy)
+    violations = violations + resolved.errors
+    if len(resolved.errors) > 0 {
+      continue
+    }
+    for id in ids {
+      const actual = to_int(counts[id]) ?? 0
+      const want = to_int(resolved.expected[id]) ?? 0
+      if actual == want {
+        continue
+      }
+      violations = violations
+        + [
+          {
+            kind: "site_count_drift",
+            detail: path + " holds " + to_string(actual) + " literal(s) of `" + id
+              + "` but baseline_model_sites() expects "
+              + to_string(want)
+              + ". A changed or added default in a registered file is the same defect class as"
+              + " a new file — re-read the site, then update its slots.",
+          },
+        ]
+    }
+  }
+  for site in baseline_model_sites() {
+    // Absent and false both mean "no literal found", which is the violation.
+    if !seen[site.path] {
+      violations = violations
+        + [
+          {
+            kind: "stale_registration",
+            detail: site.path + " is registered in baseline_model_sites() but holds no"
+              + " baseline model literal. Either its default was repointed at a model in"
+              + " NEITHER slot — the drift this check exists to catch — or the site is"
+              + " genuinely gone and the entry should be dropped.",
+          },
+        ]
+    }
+  }
+  return violations
+}
+
+/**
+ * Counting cannot attribute a literal to a slot when both slots name one id, and
+ * a $0 control equal to the primary cannot back a cost claim anyway.
+ */
+fn audit_slots_distinct(policy: dict) -> list {
+  if policy.primary != policy.zero_cost_control {
+    return []
+  }
+  return [
+    {
+      kind: "slots_indistinguishable",
+      detail: "primary and zero_cost_control are both `" + policy.primary
+        + "`. The control must be a different, $0 route, and the site counts cannot be"
+        + " attributed until it is.",
+    },
+  ]
+}
+
+fn audit_native_tool_calling(catalog: any, policy: dict, waivers: list) -> list {
+  const retirement = policy?.primary_retirement
+  if retirement != nil {
+    const matching = (catalog?.models ?? []).filter(
+      { entry -> entry?.provider == retirement?.provider && entry?.id == retirement?.model_id },
+    )
+    const conflicting_aliases = (catalog?.aliases ?? []).filter(
+      { alias ->
+        alias?.name == policy.primary
+          && (alias?.provider != retirement?.provider || alias?.model_id != retirement?.model_id)
+      },
+    )
+    if len(matching) != 1
+      || to_string(retirement?.provider ?? "") == ""
+      || to_string(retirement?.model_id ?? "") == ""
+      || to_string(retirement?.sunset_date ?? "") == ""
+      || matching[0]?.deprecation?.status != "deprecated"
+      || matching[0]?.deprecation?.sunset_date != retirement.sunset_date
+      || len(conflicting_aliases) > 0 {
+      return [
+        {
+          kind: "primary_retirement_unproven",
+          detail:
+            "Suspended primary must name one exact deprecated provider/model and its catalog sunset date; its alias must not name another route.",
+        },
+      ]
+    }
+    if len(waivers) > 0 {
+      return [
+        {
+          kind: "stale_native_waiver",
+          detail: "A suspended primary cannot retain a native-tool waiver.",
+        },
+      ]
+    }
+    return []
+  }
+  let violations = []
+  const declared = policy.primary
+  const route = resolve_catalog_route(catalog, declared)
+  if !route.ok {
+    return [
+      {
+        kind: "primary_route_unresolved",
+        detail: "declared primary `" + declared
+          + "` does not resolve to any provider-catalog model (looked for `"
+          + route.model_id
+          + "`). A primary that does not resolve cannot be measured.",
+      },
+    ]
+  }
+  if route.entry?.deprecation?.status == "deprecated" {
+    return [
+      {
+        kind: "primary_route_retired",
+        detail: "An active primary cannot use a deprecated catalog route.",
+      },
+    ]
+  }
+  const capability = primary_route_capability(route.entry)
+  let waiver = nil
+  for candidate in waivers {
+    if to_string(candidate?.model ?? "") == declared {
+      waiver = candidate
+    } else {
+      violations = violations
+        + [
+          {
+            kind: "stale_native_waiver",
+            detail: "native_tool_calling_waivers() waives `" + to_string(candidate?.model ?? "")
+              + "`, which is not the declared primary (`"
+              + declared
+              + "`). Drop the waiver — an exemption must never outlive the model it excused.",
+          },
+        ]
+    }
+  }
+  if capability.ok {
+    if waiver != nil {
+      violations = violations
+        + [
+          {
+            kind: "unnecessary_native_waiver",
+            detail: "declared primary `" + declared + "` resolves to `" + route.model_id
+              + "` which already satisfies the native-tool-calling requirement ("
+              + capability.detail
+              + "). Remove its waiver.",
+          },
+        ]
+    }
+    return violations
+  }
+  if waiver == nil {
+    violations = violations
+      + [
+        {
+          kind: "primary_not_native_tool_calling",
+          detail: "declared primary `" + declared + "` resolves to `" + route.model_id + "` ["
+            + route.provider
+            + "]: "
+            + capability.detail
+            + ". Canonical tool calls are JSON <tool_call> blocks (AGENTS.md); a text-only"
+            + " primary measures the compatibility parser, not the product. Choose a native"
+            + " route, or record a waiver naming the tracking issue.",
+        },
+      ]
+  }
+  return violations
+}
+
+/**
+ * Audit the policy against the governance doc, the provider catalog, and every
+ * scanned script.
+ *
+ * `files` is a list of `{path, text}` for every `.sh`/`.harn` under `scripts/`.
+ * Every input is a parameter so the rules can be driven with arbitrary slot
+ * values in tests — the logic is not keyed to any particular model id.
+ */
+pub fn audit_baseline_model_policy(
+  files: list,
+  doc_text: string,
+  catalog: any = {},
+  policy: dict = baseline_model_policy(),
+  waivers: list = native_tool_calling_waivers(),
+) -> dict {
+  const distinct = audit_slots_distinct(policy)
+  const sites = if len(distinct) > 0 {
+    []
+  } else {
+    audit_sites(files, policy)
+  }
+  const violations = audit_doc_rows(doc_text, policy)
+    + distinct
+    + sites
+    + audit_native_tool_calling(catalog, policy, waivers)
+  return {ok: len(violations) == 0, violations: violations}
+}

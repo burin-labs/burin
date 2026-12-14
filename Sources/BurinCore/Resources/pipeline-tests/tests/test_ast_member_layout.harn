@@ -1,0 +1,223 @@
+// tests/test_ast_member_layout.harn
+//
+// Layout contracts for structural member edits, each found by replaying a
+// scripted plan through the edit tool on a 2-space Java service:
+//   1. insert_method nests the body one unit deeper using the unit the type's
+//      members already use, and rebases a body or signature whose first line
+//      is flush but whose later lines carry the file's absolute indent.
+//   2. A declaration-only member (interface method ending in `;`) gets no body.
+//   3. `position` reaches insert_method through agent_edit and places the
+//      member between its neighbors with blank separators.
+//   4. replace_body rebases the same flush-first-line shape.
+import { ast_insert_method, ast_replace_function_body } from "../../pipelines/lib/tools/ast"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import { deterministic_edit_mocks, with_edit_workspace } from "./edit_test_fixtures"
+
+fn java_service() -> string {
+  return join(
+    [
+      "package demo;",
+      "",
+      "public class TagService {",
+      "",
+      "  public int first() {",
+      "    return 1;",
+      "  }",
+      "",
+      "  public int last() {",
+      "    return 2;",
+      "  }",
+      "}",
+      "",
+    ],
+    "\n",
+  )
+}
+
+fn with_java(harness: Harness, name: string, source: string, body: fn(string) -> nil) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, name)
+      harness.fs.write_text(path, source)
+      body(path)
+    },
+  )
+}
+
+pipeline test_insert_method_uses_member_unit_and_rebases_absolute_lines(harness: Harness) {
+  with_java(
+    harness,
+    "TagService.java",
+    java_service(),
+    { path ->
+      const result = ast_insert_method(
+        harness,
+        {
+          path: path,
+          class: "TagService",
+          name: "update",
+          signature: "/** Updates. */\n  @Transactional\n  public int update(int a)",
+          body: "int b =\n        a + 1;\n    if (b > 2) {\n      return b;\n    }\n    return a;",
+        },
+      )
+      assert(result?.success, "insert must apply; got ${to_string(result)}")
+      const after = harness.fs.read_text(path) ?? ""
+      const expected = join(
+        [
+          "  /** Updates. */",
+          "  @Transactional",
+          "  public int update(int a) {",
+          "    int b =",
+          "        a + 1;",
+          "    if (b > 2) {",
+          "      return b;",
+          "    }",
+          "    return a;",
+          "  }",
+        ],
+        "\n",
+      )
+      assert(
+        after.contains(expected),
+        "member must match the file's 2-space layout; got:\n${after}",
+      )
+    },
+  )
+}
+
+pipeline test_insert_method_interface_declaration_has_no_body(harness: Harness) {
+  const source = join(
+    [
+      "package demo;",
+      "",
+      "public interface TagRepository {",
+      "",
+      "  boolean existsByName(String name);",
+      "}",
+      "",
+    ],
+    "\n",
+  )
+  with_java(
+    harness,
+    "TagRepository.java",
+    source,
+    { path ->
+      const result = ast_insert_method(
+        harness,
+        {
+          path: path,
+          class: "TagRepository",
+          name: "findAllSorted",
+          signature: "List<Tag> findAllSorted();",
+          body: "",
+        },
+      )
+      assert(result?.success, "insert must apply; got ${to_string(result)}")
+      const after = harness.fs.read_text(path) ?? ""
+      assert(
+        after.contains("  boolean existsByName(String name);\n\n  List<Tag> findAllSorted();\n}"),
+        "an interface method must be a bare declaration; got:\n${after}",
+      )
+    },
+  )
+}
+
+pipeline test_insert_method_position_reaches_handler_through_dispatch(harness: Harness) {
+  with_java(
+    harness,
+    "TagService.java",
+    java_service(),
+    { path ->
+      const _ = agent_edit(
+        harness,
+        {
+          action: "insert_method",
+          path: path,
+          class: "TagService",
+          name: "middle",
+          signature: "public int middle()",
+          body: "return 3;",
+          position: "after:first",
+        },
+      )
+      const after = harness.fs.read_text(path) ?? ""
+      assert(
+        after.contains(
+          "    return 1;\n  }\n\n  public int middle() {\n    return 3;\n  }\n\n  public int last()",
+        ),
+        "position after:first must place the member between its neighbors; got:\n${after}",
+      )
+    },
+  )
+}
+
+pipeline test_insert_method_position_skips_a_nested_namesake(harness: Harness) {
+  const source = join(
+    [
+      "package demo;",
+      "",
+      "public class Outer {",
+      "",
+      "  static class Inner {",
+      "    int first() {",
+      "      return 0;",
+      "    }",
+      "  }",
+      "",
+      "  public int first() {",
+      "    return 1;",
+      "  }",
+      "}",
+      "",
+    ],
+    "\n",
+  )
+  with_java(
+    harness,
+    "Outer.java",
+    source,
+    { path ->
+      const result = ast_insert_method(
+        harness,
+        {
+          path: path,
+          class: "Outer",
+          name: "middle",
+          signature: "public int middle()",
+          body: "return 3;",
+          position: "after:first",
+        },
+      )
+      assert(result?.success, "insert must apply; got ${to_string(result)}")
+      const after = harness.fs.read_text(path) ?? ""
+      assert(
+        after.contains("      return 0;\n    }\n  }\n")
+          && after.contains("    return 1;\n  }\n\n  public int middle() {\n    return 3;\n  }\n}"),
+        "after:first must anchor on Outer's own member, not Inner's; got:\n${after}",
+      )
+    },
+  )
+}
+
+pipeline test_replace_body_rebases_flush_first_line(harness: Harness) {
+  with_java(
+    harness,
+    "TagService.java",
+    java_service(),
+    { path ->
+      const result = ast_replace_function_body(
+        harness,
+        {path: path, function_name: "first", new_body: "int x = 1;\n    return x;"},
+      )
+      assert(result?.success, "replace_body must apply; got ${to_string(result)}")
+      const after = harness.fs.read_text(path) ?? ""
+      assert(
+        after.contains("  public int first() {\n    int x = 1;\n    return x;\n  }"),
+        "later lines given at the body's absolute indent must not stair-step; got:\n${after}",
+      )
+    },
+  )
+}

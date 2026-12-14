@@ -1,0 +1,110 @@
+/** Typed evidence records used by context gathering and grounding. */
+pub struct EvidenceProvenance {
+  source: string
+  at: float
+  upstream_ids: list<string>
+}
+
+/** Evidence item with explicit trust and freshness metadata. */
+pub struct EvidenceItem {
+  kind: string
+  value: unknown
+  authority: string
+  provenance: EvidenceProvenance
+  freshness: string
+  confidence: unknown
+  explanation: string
+}
+
+/** Build a typed provenance record. */
+pub fn make_evidence_provenance(
+  clock: HarnessClock,
+  source: string,
+  upstream_ids: list<string> = [],
+  at: float? = nil,
+) -> EvidenceProvenance {
+  return EvidenceProvenance {
+    source: source ?? "",
+    at: at ?? clock.timestamp(),
+    upstream_ids: upstream_ids ?? [],
+  }
+}
+
+/** Coerce a host/dict provenance payload into the typed evidence provenance record. */
+pub fn evidence_provenance_from_value(clock: HarnessClock, raw: dict) -> EvidenceProvenance {
+  let upstream_ids: list<string> = []
+  for id in raw?.upstream_ids ?? [] {
+    if type_of(id) == "string" {
+      upstream_ids = upstream_ids + [id]
+    }
+  }
+  return make_evidence_provenance(
+    clock,
+    to_string(raw?.source ?? "unknown"),
+    upstream_ids,
+    to_float(raw?.at),
+  )
+}
+
+/** Build a typed evidence item. */
+pub fn make_evidence_item(
+  kind: string,
+  value: unknown,
+  authority: string,
+  provenance: EvidenceProvenance,
+  freshness: string = "unknown",
+  confidence: any = nil,
+  explanation: string = "",
+) -> EvidenceItem {
+  return EvidenceItem {
+    kind: kind ?? "",
+    value: value,
+    authority: authority ?? "",
+    provenance: provenance,
+    freshness: freshness ?? "unknown",
+    confidence: confidence,
+    explanation: explanation ?? "",
+  }
+}
+
+/** Coerce a host/dict evidence payload into the typed evidence item record. */
+pub fn evidence_item_from_value(clock: HarnessClock, raw: dict) -> EvidenceItem {
+  return make_evidence_item(
+    to_string(raw?.kind ?? ""),
+    raw?.value,
+    to_string(raw?.authority ?? ""),
+    evidence_provenance_from_value(clock, raw?.provenance ?? {}),
+    to_string(raw?.freshness ?? "unknown"),
+    raw?.confidence,
+    to_string(raw?.explanation ?? ""),
+  )
+}
+
+/** Normalize a persisted/already-materialized evidence item without inventing a new timestamp. */
+pub fn evidence_item_from_persisted_value(raw: unknown) -> EvidenceItem {
+  const source = if type_of(raw) == "dict" || type_of(raw) == "struct" {
+    raw
+  } else {
+    {}
+  }
+  const provenance = source?.provenance
+  let upstream_ids: list<string> = []
+  for id in provenance?.upstream_ids ?? [] {
+    if type_of(id) == "string" {
+      upstream_ids = upstream_ids + [id]
+    }
+  }
+  return EvidenceItem {
+    kind: to_string(source?.kind ?? ""),
+    value: source?.value,
+    authority: to_string(source?.authority ?? ""),
+    provenance: EvidenceProvenance {
+      source: to_string(provenance?.source ?? "unknown"),
+      at: to_float(provenance?.at) ?? 0.0,
+      upstream_ids: upstream_ids,
+    },
+    freshness: to_string(source?.freshness ?? "unknown"),
+    confidence: source?.confidence,
+    explanation: to_string(source?.explanation ?? ""),
+  }
+}

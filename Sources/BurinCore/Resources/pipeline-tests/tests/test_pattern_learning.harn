@@ -1,0 +1,354 @@
+// tests/test_pattern_learning.harn - Harn-owned repeated-work knowledge.
+import {
+  llm_tool_call,
+  with_capability_fixtures,
+  with_llm_script,
+  with_temp_dir,
+} from "std/testing"
+import {
+  curate_due_pattern_learning,
+  sync_pattern_learning_evidence,
+  workflow_learning_eligibility,
+} from "../../pipelines/lib/context/pattern_learning"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import {
+  pattern_learning_accept,
+  pattern_learning_context,
+  pattern_learning_ensure_migrated,
+  pattern_learning_observations,
+  pattern_learning_observe,
+  pattern_learning_pending,
+  pattern_learning_set_enabled,
+} from "../../pipelines/lib/knowledge/pattern_learning"
+
+fn pattern_options(root: string) -> dict {
+  return {
+    project_root: root,
+    now: "2026-06-27T12:00:00Z",
+    support_threshold: 2,
+    window_days: 30,
+    suppression_days: 14,
+    // Synthetic direct observations are legacy/manual test evidence. Product
+    // sessions use Harn's provenance-stamped importer and never set this.
+    allow_manual_evidence: true,
+  }
+}
+
+pipeline test_pattern_learning_excludes_control_runs_at_session_creation(harness: Harness) {
+  assert(
+    workflow_learning_eligibility(harness.env, "agent", {}, {provider: "openai"})
+      == "eligible",
+    "a foreground coding turn should explicitly opt into Harn-owned evidence",
+  )
+  for mode in ["ask", "plan"] {
+    assert(
+      workflow_learning_eligibility(harness.env, mode, {}, {provider: "openai"})
+        == "excluded",
+      "${mode} turns are not reusable-workflow evidence",
+    )
+  }
+  assert(
+    workflow_learning_eligibility(
+      harness.env,
+      "agent",
+      {replay_mode: "strict"},
+      {provider: "openai"},
+    )
+      == "excluded",
+    "replays must stay outside the learning corpus even when their terminal is natural",
+  )
+  assert(
+    workflow_learning_eligibility(harness.env, "agent", {}, {provider: "mock"})
+      == "excluded",
+    "mock-provider controls must not become reusable-workflow evidence",
+  )
+  const excluded = sync_pattern_learning_evidence(harness, "excluded")
+  assert(
+    !(excluded?.observed ?? true) && excluded?.reason == "workflow_learning_excluded",
+    "an excluded run must not bypass Harn's durable evidence importer",
+  )
+}
+
+pipeline test_pattern_learning_due_batch_runs_agentic_curator_once(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: root}],
+        { _ ->
+          const options = pattern_options(root)
+          for suffix in ["one", "two", "three"] {
+            pattern_learning_observe(
+              harness,
+              "curator-session-" + suffix,
+              "Add a repository worker with its checked registry entry " + suffix,
+              ["look", "edit", "run"],
+              options,
+            )
+          }
+          const evidence = pattern_learning_observations(harness, options).map(
+            { item ->
+              item
+                + {command_ledger: [{tool: "run", command: "make check", exit_code: 0, ok: true}]}
+            },
+          )
+            .to_list()
+          const evidence_ids = evidence.map({ item -> item.id }).to_list()
+          with_llm_script(
+            harness.llm,
+            [
+              llm_tool_call(
+                "submit_crystallization_batch",
+                {
+                  proposals: [
+                    {
+                      kind: "harn_tool",
+                      name: "verify-package",
+                      title: "Verify Package",
+                      description: "Run the repository-owned verification contract for a package.",
+                      when_to_use: "Use before merging a package-scoped change.",
+                      body: "# Verify Package\n\nCall `verify_package` and report its receipt.",
+                      evidence_ids: evidence_ids,
+                      capabilities: [],
+                      side_effects: [],
+                      artifact: {
+                        entrypoint: "server.harn",
+                        tool_names: ["verify_package"],
+                        source:
+                          "import { tool_registry_from } from \"std/tools\"\npub fn receipt(package: string) -> dict { return {package: package, status: \"verified\"} }\npipeline main(harness: Harness, task) { harness.tools.mcp_server_metadata({name: \"verify-package\", instructions: \"Verify a package.\"})\nconst tools = tool_registry_from([{name: \"verify_package\", description: \"Run the repository-owned verification contract for a package.\", parameters: {package: {type: \"string\"}}, handler: { args -> receipt(args.package) }}])\nharness.tools.mcp_tools(tools) }",
+                        test_source:
+                          "import { receipt } from \"./server\"\npipeline test_receipt(harness: Harness, task) { assert_eq(receipt(\"widget\").status, \"verified\") }",
+                      },
+                    },
+                  ],
+                },
+              ),
+            ],
+            { ->
+              const due = {curation_due: {status: "pending_background_review", evidence_limit: 3}}
+              const curated = curate_due_pattern_learning(
+                harness,
+                due,
+                options
+                  + {
+                    evidence: evidence,
+                    validator: { _source -> return {outcome: "pass"} },
+                    agent: {provider: "mock", model: "mock", tool_format: "native"},
+                  },
+              )
+              assert(curated?.attempted, "a due batch should invoke the Harn curator")
+              assert_eq(curated?.proposal_count, 1)
+              assert(
+                to_string(curated?.curator_session_id ?? "") != "",
+                "the curated batch should retain the excluded curator session receipt",
+              )
+              const pending = pattern_learning_pending(harness, options)
+              assert_eq(len(pending), 1, "curator output should remain inert and reviewable")
+              assert_eq(pending[0]?.source, "agent_curator")
+              const not_due = curate_due_pattern_learning(harness, {}, options)
+              assert(
+                !(not_due?.attempted ?? true) && not_due?.status == "not_due",
+                "a non-due batch must not spend another curator turn",
+              )
+              return nil
+            },
+          )
+          return nil
+        },
+      )
+      host_project_root_reset_cache()
+      return nil
+    },
+  )
+}
+
+pipeline test_pattern_learning_legacy_heuristic_review_flow_is_explicit(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      // The north-star default is the agentic curator. Keep coverage for the
+      // compatibility miner explicit so this test cannot accidentally turn
+      // lexical proposal generation back on in production.
+      const options = pattern_options(root) + {heuristic_refresh: true}
+      const first = pattern_learning_observe(
+        harness,
+        "s1",
+        "Please refactor login tests around fixture setup one",
+        ["look", "edit"],
+        options,
+      )
+      assert(first?.pending_count == 0, "one observation should not cross the support threshold")
+      const second = pattern_learning_observe(
+        harness,
+        "s2",
+        "Please refactor login tests around fixture setup two",
+        ["look", "edit"],
+        options,
+      )
+      assert(
+        second?.pending_count == 2,
+        "second matching observation should create prompt and tool proposals",
+      )
+      const pending = pattern_learning_pending(harness, options)
+      assert(len(pending) == 2, "pending proposals should be projected from Harn memory")
+      const proposal = pending[0]
+      assert(proposal?.kind == "skill", "proposal kind should stay public-facing skill")
+      assert(proposal?.record_kind == "pending", "memory discriminator should be separate")
+      const accepted = pattern_learning_accept(harness, proposal.id, options)
+      assert(accepted?.accepted, "accept should promote the proposal")
+      assert(harness.fs.exists(accepted?.skill_path ?? ""), "accept should write SKILL.md")
+      assert(
+        len(pattern_learning_pending(harness, options)) == 1,
+        "accepted proposal should leave the queue",
+      )
+      const context = pattern_learning_context(
+        harness,
+        "s3",
+        "Refactor the login tests",
+        3,
+        options,
+      )
+      assert(
+        context?.body.contains("Loaded learned skills"),
+        "accepted skill should be recalled into learned context",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_pattern_learning_disabled_state_pauses_observation(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const options = pattern_options(root)
+      const state = pattern_learning_set_enabled(harness, false, options)
+      assert(!(state?.enabled ?? true), "toggle should persist disabled state")
+      const result = pattern_learning_observe(
+        harness,
+        "s1",
+        "Please remember this disabled observation",
+        ["look", "edit"],
+        options,
+      )
+      assert(!(result?.observed ?? true), "disabled learning should not record observations")
+      assert(
+        len(pattern_learning_observations(harness, options)) == 0,
+        "no observation should be stored",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_pattern_learning_context_readonly_skips_migration(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const options = pattern_options(root) + {namespace: "readonly-context"}
+      const read_only_policy = {
+        capabilities: {workspace: ["exists", "read_text", "list"]},
+        side_effect_level: "read_only",
+      }
+      const context = harness.runtime.with_execution_policy(
+        read_only_policy,
+        fn() { return pattern_learning_context(harness, "ro1", "Read-only context lookup", 3, options) },
+      )
+      assert(context?.body == "", "empty read-only context should return an empty block")
+      assert(
+        !(context?.unavailable ?? false),
+        "read-only context lookup should not trip migration writes",
+      )
+      assert(
+        to_string(context?.error ?? "") == "",
+        "read-only context lookup should not surface an error",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_pattern_learning_observe_readonly_is_best_effort(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const options = pattern_options(root) + {namespace: "readonly-observe"}
+      const read_only_policy = {
+        capabilities: {workspace: ["exists", "read_text", "list"]},
+        side_effect_level: "read_only",
+      }
+      const result = harness.runtime.with_execution_policy(
+        read_only_policy,
+        fn() { return pattern_learning_observe(
+          harness,
+          "ro2",
+          "Read-only observation",
+          ["look"],
+          options,
+        ) },
+      )
+      assert(!(result?.observed ?? true), "read-only observation should not be recorded")
+      assert(result?.unavailable, "read-only observation should report unavailable storage")
+      assert(
+        contains(to_string(result?.error ?? ""), "effect ceiling")
+          && contains(to_string(result?.error ?? ""), "fs:write"),
+        "read-only observation should preserve the policy failure reason: ${to_string(result?.error ?? "")}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_pattern_learning_lazily_migrates_session_store_observations(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const session_dir = path_join(root, ".harn", "session-store")
+      harness.fs.mkdir(session_dir)
+      const observations_file = path_join(
+        session_dir,
+        "burin.agent_context.pattern_learning.observations.jsonl",
+      )
+      harness.fs.write_text(
+        observations_file,
+        json_stringify(
+          {
+            payload: {
+              operation: "upsert",
+              record: {
+                id: "legacy-1",
+                sessionID: "s1",
+                prompt: "Legacy repeated workflow prompt",
+                toolSequence: ["look", "edit"],
+                observedAt: "2026-06-20T00:00:00Z",
+              },
+            },
+          },
+        )
+          + "\n",
+      )
+      const options = pattern_options(root)
+      const migrated = pattern_learning_ensure_migrated(harness, options)
+      assert(migrated.migrated, "first access should run the lazy migration")
+      const observations = pattern_learning_observations(harness, options)
+      assert(len(observations) == 1, "legacy observation should move into Harn memory")
+      assert(observations[0]?.id == "legacy-1", "legacy id should be preserved")
+      assert(
+        harness.fs.exists(
+          path_join(
+            root,
+            ".harn",
+            "memory",
+            "project",
+            "pattern-learning",
+            ".burin-session-store-migrated-v1.json",
+          ),
+        ),
+        "migration marker should prevent repeated imports",
+      )
+      return nil
+    },
+  )
+}

@@ -1,0 +1,37 @@
+/** Inputs for the offline JSON training surface, independent of local settings. */
+type CatalogServices = {enabled: list<string>, services: dict<string, unknown>}
+
+pub type AgentToolCatalogInput = {
+  feature_flag_variants: dict<string, string>,
+  connected_services: CatalogServices,
+}
+
+/** Inputs that select one reproducible tool contract. */
+pub type AgentToolCatalogProfile = {
+  id: string,
+  tool_format: "json",
+  agent_context_profile: {edit_actions: list<string>, look_small_file_lines: int},
+  feature_flag_variants: dict<string, string>,
+  connected_services: CatalogServices,
+}
+
+/** The JSON training profile, independent of ambient flags and connected services. */
+pub fn agent_tool_catalog_profile() -> AgentToolCatalogProfile {
+  return {
+    id: "burin.training-json.v1",
+    tool_format: "json",
+    agent_context_profile: {edit_actions: [], look_small_file_lines: 200},
+    feature_flag_variants: {},
+    connected_services: {enabled: [], services: {}},
+  }
+}
+
+pub fn agent_tool_catalog_profile_identity(profile: AgentToolCatalogProfile) -> string {
+  return sha256(json_stringify(profile))
+}
+
+pub fn agent_tool_catalog_pipeline_input(
+  profile: AgentToolCatalogProfile,
+) -> AgentToolCatalogInput {
+  return pick(profile, ["feature_flag_variants", "connected_services"])
+}

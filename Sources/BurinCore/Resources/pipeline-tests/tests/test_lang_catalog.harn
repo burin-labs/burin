@@ -1,0 +1,642 @@
+import { host_read_pipeline_resource } from "../../pipelines/lib/host/workspace"
+import {
+  assertion_apis_for_line,
+  canon_language_profile_extensions,
+  canon_pack_for_extension,
+  canon_pack_manifest,
+  catalog_forbidden_import_rules,
+  catalog_manifest_build_thrash_advisory,
+  catalog_missing_dependency_recovery_clause,
+  catalog_source_extensions_with_dots,
+  framework_error_matches,
+  framework_name_for_assertion_api,
+  framework_name_for_command,
+  framework_parse_output,
+  language_catalog,
+  language_catalog_profile,
+  lookup_framework,
+  lookup_framework_for_paths,
+  profile_diagnostic_categories,
+  profile_forbidden_import_rules,
+  profile_manifest_build_thrash_advisory,
+  profile_missing_dependency_recovery_clause,
+} from "../../pipelines/lib/lang/catalog"
+import {
+  catalog_authoritative_check_argv,
+  catalog_authoritative_check_output_format,
+  catalog_has_authoritative_check,
+  profile_authoritative_check_argv,
+  profile_authoritative_check_output_format,
+} from "../../pipelines/lib/lang/catalog-authoritative-check"
+import { parse_json_or_nil } from "../../pipelines/lib/types/coerce"
+
+pipeline test_canon_pack_manifest_routes_extensions(harness: Harness, task: any) {
+  const packs = canon_pack_manifest(harness)
+  assert(len(packs) >= 30, "bundled canon pack manifest must load through pipeline resources")
+  assert(
+    canon_pack_for_extension(harness, "pyw")?.id == "python",
+    "canon manifest routes .pyw to Python",
+  )
+  assert(
+    canon_pack_for_extension(harness, ".mts")?.id == "typescript",
+    "canon manifest routes dotted .mts",
+  )
+  assert(canon_pack_for_extension(harness, "zon")?.id == "zig", "canon manifest routes .zon to Zig")
+}
+
+pipeline test_language_profile_lookup_prefers_canon_pack_routes(harness: Harness, task: any) {
+  assert(
+    language_catalog_profile(harness, "pyw")?.id == "python",
+    "canon .pyw route resolves Python profile",
+  )
+  assert(
+    language_catalog_profile(harness, ".mts")?.id == "typescript",
+    "canon .mts route resolves TypeScript profile",
+  )
+  assert(
+    language_catalog_profile(harness, "zon")?.id == "zig",
+    "canon .zon route resolves Zig profile",
+  )
+}
+
+pipeline test_language_profile_exposes_data_only_diagnostic_categories(
+  harness: Harness,
+  task: any,
+) {
+  const categories = profile_diagnostic_categories(language_catalog_profile(harness, "zig"))
+  const patterns = categories?.patterns ?? []
+  assert(len(patterns) == 3, "Zig diagnostic category rules stay catalog-owned")
+  assert(patterns[0]?.category == "syntax", "syntax rules run before broader type wording")
+  assert(patterns[1]?.category == "resolution", "resolution rules are catalog data")
+  assert(patterns[2]?.category == "type", "type rules are catalog data")
+  const snake_case = profile_diagnostic_categories(
+    {diagnostic_categories: {codes: {"missing-symbol": "resolution"}}},
+  )
+  assert(
+    snake_case?.codes?.["missing-symbol"] == "resolution",
+    "project profiles may use snake_case diagnostic category data",
+  )
+}
+
+fn canon_manifest_declares_extension(harness: Harness, pack_id: string, extension: string) -> bool {
+  const normalized_id = to_string(pack_id ?? "").lower()
+  const normalized_ext = to_string(extension ?? "").replace(".", "").lower()
+  for pack in canon_pack_manifest(harness) {
+    if to_string(pack.id ?? "").lower() != normalized_id {
+      continue
+    }
+    for ext in pack.extensions ?? [] {
+      if ext == normalized_ext {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+pipeline test_canon_pack_routes_cover_language_catalog_extensions(harness: Harness, task: any) {
+  const catalog = language_catalog(harness)
+  assert(len(catalog) > 0, "language catalog must resolve for canon route coverage")
+  for entry in catalog {
+    const id = to_string(entry?.id ?? "")
+    for ext in entry?.extensions ?? [] {
+      assert(
+        canon_manifest_declares_extension(harness, id, ext),
+        "canon-packs.json must declare ${id} extension ${to_string(ext)}",
+      )
+    }
+  }
+}
+
+pipeline test_canon_language_profile_extensions_extend_source_routing(harness: Harness, task: any) {
+  const exts = canon_language_profile_extensions(harness)
+  assert(exts.contains("pyw"), "canon-routed Python .pyw must be source-routable")
+  assert(exts.contains("qmd"), "canon-routed R/Quarto .qmd must be source-routable")
+  assert(exts.contains("ksh"), "canon-routed shell .ksh must be source-routable")
+  assert(
+    catalog_source_extensions_with_dots(harness).contains(".pyw"),
+    "enrichment source set must include .pyw",
+  )
+  assert(
+    catalog_source_extensions_with_dots(harness).contains(".qmd"),
+    "enrichment source set must include .qmd",
+  )
+  assert(
+    catalog_source_extensions_with_dots(harness).contains(".ksh"),
+    "enrichment source set must include .ksh",
+  )
+}
+
+pipeline test_lookup_framework_resolves_names_and_languages(harness: Harness, task: any) {
+  assert(
+    lookup_framework(harness, "pytest")?.name == "pytest",
+    "lookup by framework name should round-trip",
+  )
+  assert(lookup_framework(harness, "python")?.name == "pytest", "python should default to pytest")
+  assert(
+    lookup_framework(harness, "rust")?.name == "cargo",
+    "rust should resolve through its cargo test command",
+  )
+  assert(
+    lookup_framework(harness, "go")?.name == "go-test",
+    "go should resolve to the go test framework",
+  )
+  assert(
+    lookup_framework(harness, "php")?.name == "phpunit",
+    "php should resolve through its PHPUnit/Pest catalog",
+  )
+  assert(
+    lookup_framework_for_paths(harness, ["apps/api/Package.swift"])?.name == "xctest",
+    "Package.swift should hint swift/xctest usage",
+  )
+  assert(
+    lookup_framework_for_paths(harness, ["phpunit.xml.dist"])?.name == "phpunit",
+    "phpunit.xml.dist should hint PHPUnit usage",
+  )
+  assert(
+    lookup_framework_for_paths(harness, ["tests/Pest.php"])?.name == "pest",
+    "tests/Pest.php should hint Pest usage",
+  )
+}
+
+pipeline test_framework_name_for_command_uses_catalog_aliases(harness: Harness, task: any) {
+  assert(
+    framework_name_for_command(harness, "uv run pytest tests/test_calc.py -q") == "pytest",
+    "pytest command aliases should resolve through the catalog",
+  )
+  assert(
+    framework_name_for_command(harness, "cargo test crate::module::test_name") == "cargo",
+    "cargo test commands should resolve through the catalog",
+  )
+  assert(
+    framework_name_for_command(harness, "go test ./pkg/...") == "go-test",
+    "go test commands should resolve through the catalog",
+  )
+  assert(
+    framework_name_for_command(
+      harness,
+      "vendor/bin/pest tests/Unit/Services/EntryExtraTest.php --fail-on-empty-test-suite",
+    )
+      == "pest",
+    "Pest vendor/bin commands should resolve through the catalog",
+  )
+  assert(
+    framework_name_for_command(harness, "./vendor/bin/phpunit --filter EntryTest") == "phpunit",
+    "PHPUnit vendor/bin commands should resolve through the catalog",
+  )
+}
+
+pipeline test_framework_assertion_apis_are_catalog_driven(harness: Harness, task: any) {
+  assert(
+    assertion_apis_for_line(harness, "with pytest.raises(ValueError):").contains("pytest.raises"),
+    "pytest.raises must be detected from framework catalog matchers",
+  )
+  assert(
+    framework_name_for_assertion_api(harness, ["pytest.raises"]) == "pytest",
+    "pytest assertion API should resolve through framework catalog metadata",
+  )
+  assert(
+    assertion_apis_for_line(harness, "assert_eq!(actual, expected);").contains("assert_eq!"),
+    "Rust assert_eq! must be detected from framework catalog matchers",
+  )
+  assert(
+    framework_name_for_assertion_api(harness, ["assert_eq!"]) == "cargo",
+    "Rust assertion API should resolve to cargo instead of silently returning empty",
+  )
+  assert(
+    assertion_apis_for_line(harness, "expect($entry)->toBeInstanceOf(Entry::class);").contains(
+      "pest.expect",
+    ),
+    "Pest expectation chains must be detected from framework catalog matchers",
+  )
+  assert(
+    framework_name_for_assertion_api(harness, ["pest.expect"]) == "pest",
+    "Pest assertion API should resolve through framework catalog metadata",
+  )
+  assert(
+    framework_name_for_assertion_api(harness, ["expect", "pest.expect"]) == "pest",
+    "specific assertion API tags must beat generic expect/assert fallbacks",
+  )
+}
+
+pipeline test_framework_parse_output_round_trips_pytest_summary(harness: Harness, task: any) {
+  const output =
+    "============================= test session starts =============================\nplatform darwin -- Python 3.12.0, pytest-8.4.0\ncollected 3 items\n\ntests/test_calc.py ..F\n\n=================================== FAILURES ===================================\nFAILED tests/test_calc.py::test_add\n========================= 2 passed, 1 failed in 0.12s ========================="
+  const parsed = framework_parse_output(harness, "pytest", output, 1) ?? {}
+  assert(parsed?.total == 3, "pytest parser should recover the total test count")
+  assert(parsed?.passed == 2, "pytest parser should recover passed count")
+  assert(parsed?.failed == 1, "pytest parser should recover failed count")
+}
+
+pipeline test_framework_error_regexes_cover_known_failure_lines(harness: Harness, task: any) {
+  const cases = [
+    {framework: "pytest", line: "FAILED tests/test_calc.py::test_add - AssertionError: expected 2"},
+    {framework: "unittest", line: "FAIL: test_add (tests.test_calc.CalcTests.test_add)"},
+    {framework: "go-test", line: "--- FAIL: TestAdd (0.00s)"},
+    {framework: "cargo", line: "test math::tests::adds_values ... FAILED"},
+    {framework: "vitest", line: " FAIL  tests/calc.test.ts > calc > adds values"},
+    {framework: "jest", line: " FAIL  src/calc.test.ts"},
+    {framework: "mocha", line: "  1) calc adds values"},
+    {framework: "rspec", line: "  1) Calculator adds values"},
+    {framework: "minitest", line: "1) Failure:"},
+    {framework: "phpunit", line: "FAILURES!"},
+    {
+      framework: "pest",
+      line: "  FAILED  Tests\\Unit\\Services\\EntryExtraTest > entry has required fields",
+    },
+    {framework: "xctest", line: "Test Case '-[CalcTests testAdd]' failed (0.001 seconds)."},
+    {framework: "dotnet", line: "  Failed MathTests.Adds [14 ms]"},
+    {framework: "bats", line: "not ok 1 adds values"},
+  ]
+  for sample in cases {
+    assert(
+      framework_error_matches(harness, sample.framework ?? "", sample.line ?? ""),
+      "framework regex should match known failure line for ${sample.framework}",
+    )
+  }
+}
+
+pipeline test_language_catalog_resolves_non_empty(harness: Harness, task: any) {
+  // #2238 part 1: the bundled catalog must resolve here. The headless host
+  // regression (runtime.read_resource unimplemented) silently memoized [],
+  // which degraded ast_add_import to line-1 prologue-corrupting splices.
+  const entries = language_catalog(harness)
+  assert(
+    len(entries) > 0,
+    "the bundled language catalog must resolve non-empty under the test runner",
+  )
+}
+
+pipeline test_scala_dependency_guidance_is_catalog_driven(harness: Harness, task: any) {
+  const rules = catalog_forbidden_import_rules(harness, "scala")
+  assert(
+    len(rules) == 2,
+    "scala forbidden-import policy must be catalog data; got ${json_stringify(rules)}",
+  )
+  assert(
+    to_string((rules[0] ?? {})?.marker ?? "").contains("scala.util.parsing"),
+    "scala forbidden-import row must expose a marker",
+  )
+  assert(
+    to_string((rules[0] ?? {})?.advice ?? "").contains("Hand-roll"),
+    "scala forbidden-import row must expose actionable advice",
+  )
+  assert(
+    catalog_missing_dependency_recovery_clause(harness, "scala").contains(
+      "already-declared dependencies",
+    ),
+    "scala catalog must resolve the missing-dep recovery clause",
+  )
+  assert(
+    catalog_manifest_build_thrash_advisory(harness, "scala").contains(
+      "[repeated dependency-resolution failure]",
+    ),
+    "scala manifest-build-thrash advisory must be catalog data",
+  )
+  const fixture = {
+    forbiddenImportRules: [{marker: "demo.bad", advice: "Use demo.good instead."}],
+    missingDependencyRecoveryClause: "use only declared demo deps",
+    manifestBuildThrashAdvisory: "demo thrash advisory",
+  }
+  assert(
+    len(profile_forbidden_import_rules(fixture)) == 1,
+    "profile forbidden-import rows should be read without loading the bundled catalog",
+  )
+  assert(
+    profile_missing_dependency_recovery_clause(fixture) == "use only declared demo deps",
+    "profile missing-dep recovery should be a pure reader",
+  )
+  assert(
+    profile_manifest_build_thrash_advisory(fixture) == "demo thrash advisory",
+    "profile manifest-thrash advisory should be a pure reader",
+  )
+}
+
+pipeline test_source_extensions_cover_canonical_source_extensions(harness: Harness, task: any) {
+  // Regression: `code_extensions_fallback` had drifted from the canonical
+  // `contracts/source_extensions.json` enum. The fallback backs
+  // `catalog_source_extensions_with_dots` when the catalog resolves empty, so
+  // drift silently demotes real source files out of enrichment's preferred
+  // source-sample slots.
+  const exts = catalog_source_extensions_with_dots(harness)
+  const contract = parse_json_or_nil(
+    harness.fs.read_text("../../contracts/source_extensions.json") ?? "",
+  )
+    ?? {}
+  const canonical = contract?.properties?.source_extensions?.items?.enum ?? []
+  assert(len(canonical) > 0, "source_extensions.json contract enum must resolve under harnw test")
+  for ext in canonical {
+    const dotted = "." + to_string(ext)
+    assert(
+      exts.contains(dotted),
+      "code_extensions_fallback must include ${dotted} from source_extensions.json",
+    )
+  }
+}
+
+pipeline test_catalog_authoritative_capability_is_config_driven(harness: Harness, task: any) {
+  // JOB 1: the authoritative-fast-checker escape (#3010) is now a per-language
+  // CATALOG CAPABILITY, not a hardcoded `ext == "zig"` branch. The bundled zig
+  // entry declares `authoritativeCheck.argv` (zig ast-check), so it reads as
+  // authoritative; a language that declares NO such field does not.
+  assert(
+    catalog_has_authoritative_check(harness, "zig"),
+    "zig declares authoritativeCheck (zig ast-check) and must read as authoritative",
+  )
+  assert(
+    catalog_authoritative_check_argv(harness, "zig").contains("ast-check"),
+    "zig authoritative command must be `zig ast-check`",
+  )
+  // A language with no cheap single-file authoritative checker (ruby) omits the
+  // catalog field and must NOT read as authoritative — it stays on the
+  // tree-sitter-first ladder.
+  assert(
+    !catalog_has_authoritative_check(harness, "ruby"),
+    "ruby declares no authoritativeCheck and must NOT read as authoritative",
+  )
+  // Extension aliases resolve through the same catalog lookup (the post-edit
+  // gate passes a bare file extension).
+  assert(
+    catalog_has_authoritative_check(harness, "zig")
+      == catalog_has_authoritative_check(harness, "ZIG"),
+    "language id lookup must be case-insensitive",
+  )
+}
+
+pipeline test_swift_scala_php_authoritative_checks_are_syntax_only(harness: Harness, task: any) {
+  // GENERALIZATION beyond zig: languages declare cheap, single-file,
+  // syntax-only, side-effect-free authoritative checkers in the catalog so
+  // post-edit rollback authority comes from the real parser, not a lagging
+  // tree-sitter grammar. Each command must be parse/lint-only, not a full
+  // typecheck/compile that needs a classpath or emits artifacts.
+  assert(
+    catalog_has_authoritative_check(harness, "swift"),
+    "swift must declare an authoritativeCheck (swiftc -parse)",
+  )
+  const swift_cmd = catalog_authoritative_check_argv(harness, "swift")
+  assert(
+    swift_cmd.contains("swiftc") && swift_cmd.contains("-parse"),
+    "swift authoritative command must be the parse-only `swiftc -parse`; got '${swift_cmd}'",
+  )
+  assert(
+    !swift_cmd.contains("-typecheck") && !swift_cmd.contains("-emit"),
+    "swift authoritative command must NOT type-check or emit artifacts; got '${swift_cmd}'",
+  )
+  assert(
+    swift_cmd.contains("$FILE"),
+    "swift authoritative command must be single-file ($FILE placeholder); got '${swift_cmd}'",
+  )
+  assert(
+    catalog_has_authoritative_check(harness, "scala"),
+    "scala must declare an authoritativeCheck (scalac -Ystop-after:parser)",
+  )
+  const scala_cmd = catalog_authoritative_check_argv(harness, "scala")
+  assert(
+    scala_cmd.contains("scalac") && scala_cmd.contains("-Ystop-after:parser"),
+    "scala authoritative command must stop after the PARSER stage; got '${scala_cmd}'",
+  )
+  assert(
+    scala_cmd.contains("$FILE"),
+    "scala authoritative command must be single-file ($FILE placeholder); got '${scala_cmd}'",
+  )
+  assert(
+    catalog_authoritative_check_output_format(harness, "scala") == "scala3",
+    "scala's multi-line compiler banner must select the scala3 parser from catalog data",
+  )
+  // The `.sc` extension alias resolves to the same scala authoritative checker.
+  assert(
+    catalog_has_authoritative_check(harness, "sc"),
+    "the `.sc` scala extension alias must read as authoritative too",
+  )
+  assert(
+    catalog_authoritative_check_output_format(harness, "sc") == "scala3",
+    "the `.sc` alias must inherit scala's authoritative output parser",
+  )
+  // Kotlin has NO cheap single-file syntax-only checker (kotlinc has no
+  // parse-only / -Xstop-after mode; a full compile emits .class artifacts), so
+  // it MUST stay on the down-toned tree-sitter ladder — no authoritativeCheck.
+  assert(
+    !catalog_has_authoritative_check(harness, "kotlin"),
+    "kotlin has no cheap single-file syntax checker and must NOT declare authoritativeCheck",
+  )
+  assert(
+    !catalog_has_authoritative_check(harness, "kt"),
+    "the `.kt` kotlin alias must also not read as authoritative",
+  )
+  assert(
+    catalog_has_authoritative_check(harness, "php"),
+    "php must declare an authoritativeCheck (php -l)",
+  )
+  const php_cmd = catalog_authoritative_check_argv(harness, "php")
+  assert(
+    php_cmd.contains("php") && php_cmd.contains("-l") && php_cmd.contains("$FILE"),
+    "php authoritative command must be single-file `php -l $FILE`; got '${php_cmd}'",
+  )
+  assert(
+    catalog_authoritative_check_output_format(harness, "php") == "php-lint",
+    "php -l output must select the catalog-declared php-lint parser",
+  )
+}
+
+pipeline test_cpp_build_commands_configure_before_building(harness: Harness, task: any) {
+  // C++ wall root cause: the bundled cpp/c testCommands + buildCommands used a
+  // bare `cmake --build build` with NO configure step. `build/` is gitignored,
+  // so on a fresh checkout that command fails with "build is not a directory" —
+  // the discovered "verification command" the oracle hands the model was broken
+  // by construction, forcing the model to hand-build a brittle compound command
+  // and corrupt its quoting. A self-sufficient command MUST configure the build
+  // dir (cmake -S . -B build / cmake -B build) before `cmake --build`.
+  const entries = language_catalog(harness)
+  for lang_id in ["cpp", "c"] {
+    let entry = {}
+    for candidate in entries {
+      if (candidate?.id ?? "") == lang_id {
+        entry = candidate
+      }
+    }
+    assert(len(keys(entry)) > 0, "the bundled catalog must define a `${lang_id}` entry")
+    const commands = (entry?.testCommands ?? entry?.test_commands ?? {})
+      + (entry?.buildCommands
+        ?? entry?.build_commands
+        ?? {})
+    assert(len(keys(commands)) > 0, "`${lang_id}` must declare test/build commands")
+    for key in keys(commands) {
+      const command = to_string(commands[key] ?? "")
+      // Make/Bazel wrappers configure internally; only guard the cmake-driven
+      // commands, which are the ones that fail on an unconfigured `build/`.
+      guard command.contains("cmake --build") else {
+        continue
+      }
+      assert(
+        command.contains("cmake -S . -B") || command.contains("cmake -B"),
+        "`${lang_id}` command `${key}` runs `cmake --build` without a configure step — "
+          + "fails on a fresh checkout where build/ is gitignored; got: ${command}",
+      )
+    }
+  }
+}
+
+pipeline test_cpp_build_commands_prefer_ninja_for_parallel_speed(harness: Harness, task: any) {
+  // Structural build-speed fix (not a bigger timeout): the default Make
+  // generator builds SERIALLY (~50s on the eval fixture) while Ninja parallels
+  // by default (~7s). The cmake-driven discovery command must prefer Ninja when
+  // it is present so a correct solution is not failed on a slow serial build.
+  const entries = language_catalog(harness)
+  let cpp: dict = {}
+  for candidate in entries {
+    if (candidate?.id ?? "") == "cpp" {
+      cpp = candidate
+    }
+  }
+  const ctest = to_string((cpp?.testCommands ?? cpp?.test_commands ?? {})?.ctest ?? "")
+  assert(ctest != "", "cpp must declare a ctest testCommand")
+  assert(
+    ctest.contains("-G Ninja") && ctest.contains("command -v ninja"),
+    "cpp ctest command must prefer Ninja when available for parallel build speed; got: ${ctest}",
+  )
+}
+
+pipeline test_cpp_fast_check_is_not_a_slow_full_build(harness: Harness, task: any) {
+  // C++ wall, in-loop half: the catalog `fastCheck` was prepended
+  // to every in-loop verify as a "surface compile errors in
+  // seconds" pre-clause. The cpp/c fastCheck used to be a bare
+  // `cmake -B build && cmake --build build` — a FULL project build on the
+  // DEFAULT (Make) generator, ~50s, into a DIFFERENT build dir than the verify's
+  // own configure+Ninja+single-target build — so every verify cycle paid a
+  // redundant slow whole-project Make build before the real (fast) verify. The
+  // verify already compiles via Ninja single-target, so the fast-check value is
+  // already captured; cpp/c fastCheck must NOT be a full cmake build. (java
+  // already ships fastCheck:null, so the consumer tolerates a missing entry.)
+  const entries = language_catalog(harness)
+  for lang_id in ["cpp", "c"] {
+    let profile = {}
+    for candidate in entries {
+      if (candidate?.id ?? "") == lang_id {
+        profile = candidate
+      }
+    }
+    const fast = to_string(profile?.fastCheck ?? profile?.fast_check ?? "")
+    assert(
+      !fast.contains("cmake --build"),
+      "`${lang_id}` fastCheck must not run a full `cmake --build` — it is prepended to "
+        + "every in-loop verify and the verify's own configure+Ninja+single-target build "
+        + "already compiles; got: ${fast}",
+    )
+  }
+}
+
+pipeline test_authoritative_capability_extends_by_config_only(task: any) {
+  // RE-VERIFY the generalization: a SECOND language earns the authoritative
+  // escape with config ALONE (a catalog `authoritativeCheck.argv`), no code
+  // branch. The pure profile-level reader proves this against a hand-built
+  // fixture profile — exactly what a config-only catalog edit would produce.
+  const go_like_fixture = {
+    id: "golike",
+    authoritativeCheck: {
+      argv: ["go", "vet", "$FILE"],
+      outputFormat: "positional",
+      tier: "semantic",
+    },
+  }
+  assert(
+    profile_authoritative_check_argv(go_like_fixture) == ["go", "vet", "$FILE"],
+    "a second language's authoritative checker is read straight from config — no per-language branch",
+  )
+  assert(
+    profile_authoritative_check_output_format(go_like_fixture) == "positional",
+    "a second language's output parser is read straight from config — no per-language branch",
+  )
+  // snake_case alias resolves identically (catalog normalization aliases both).
+  const snake_fixture = {
+    authoritative_check: {argv: ["deno", "check", "$FILE"], output_format: "scala3"},
+  }
+  assert(
+    profile_authoritative_check_argv(snake_fixture) == ["deno", "check", "$FILE"],
+    "snake_case authoritative_check must read the same as camelCase",
+  )
+  assert(
+    profile_authoritative_check_output_format(snake_fixture) == "scala3",
+    "snake_case output_format must read the same as camelCase outputFormat",
+  )
+  // A profile with no authoritative checker reads as "" (the non-authoritative
+  // verdict the post-edit gate keys on).
+  assert(
+    len(profile_authoritative_check_argv({id: "noauth"})) == 0,
+    "a profile with no authoritativeCheck must read as empty (non-authoritative)",
+  )
+  for malformed in [
+    [],
+    ["swiftc"],
+    ["$FILE", "swiftc"],
+    ["swiftc", "$FILE", "$FILE"],
+    ["swiftc", 42, "$FILE"],
+    ["swiftc", "", "$FILE"],
+  ] {
+    assert_eq(
+      profile_authoritative_check_argv({authoritativeCheck: {argv: malformed}}),
+      [],
+      "invalid checker arguments must not be launched",
+    )
+  }
+  assert(
+    profile_authoritative_check_output_format({id: "noauth"}) == "",
+    "a profile with no authoritativeCheck must not invent an output parser",
+  )
+}
+
+pipeline test_catalog_entries_satisfy_swift_registry_decode_contract(harness: Harness, task: any) {
+  // Single source of truth: the Swift `LanguageConfigRegistry` decodes THIS
+  // file (`data/language-catalog.json`) — the same resource this catalog reads —
+  // into `LanguageConfig`. Swift Codable ignores the pipeline-only keys but
+  // REQUIRES every non-optional property, so a future entry that drops one of
+  // these camelCase keys would crash the host at load. Guard the raw camelCase
+  // shape here so a catalog edit that breaks Swift decode fails in test:harn,
+  // not at app launch.
+  const raw = host_read_pipeline_resource(
+    pick(harness, ["fs", "env"]),
+    "data/language-catalog.json",
+  )
+  const entries = parse_json_or_nil(raw) ?? []
+  assert(len(entries) > 0, "raw catalog must parse for the Swift decode contract check")
+  const string_fields = ["id", "name"]
+  const list_fields = [
+    "extensions",
+    "testFilePatterns",
+    "importPrefixes",
+    "testFrameworks",
+    "testHelperNames",
+    "resolveExtensions",
+  ]
+  for entry in entries {
+    const id = to_string(entry?.id ?? "")
+    for field in string_fields {
+      assert(
+        to_string(entry[field] ?? "") != "",
+        "catalog entry `${id}` must carry non-empty string `${field}` for Swift decode",
+      )
+    }
+    for field in list_fields {
+      assert(
+        type_of(entry[field]) == "list",
+        "catalog entry `${id}` must carry list `${field}` for Swift decode; got ${type_of(entry[field])}",
+      )
+    }
+  }
+}
+
+pipeline test_unittest_failures_carry_the_assertion_message(harness: Harness, task: any) {
+  const output =
+    "F.\n======================================================================\nFAIL: test_lists_fields (tests.test_changelog.ChangelogTest.test_lists_fields)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"tests/test_changelog.py\", line 16, in test_lists_fields\n    self.assertIn(name, unreleased, msg)\nAssertionError: 'discontinued' not found in '' : CHANGELOG.md has no line for field 'discontinued'\n\n----------------------------------------------------------------------\nRan 2 tests in 0.002s\n\nFAILED (failures=1)\n"
+  const parsed = framework_parse_output(harness, "unittest", output, 1) ?? {}
+  assert_eq(parsed?.failed, 1)
+  assert_eq(
+    parsed?.failures?.[0]?.name,
+    "test_lists_fields (tests.test_changelog.ChangelogTest.test_lists_fields)",
+  )
+  assert(
+    to_string(parsed?.failures?.[0]?.message).ends_with(
+      "CHANGELOG.md has no line for field 'discontinued'",
+    ),
+    "the message is the assertion line, not a placeholder: ${parsed?.failures}",
+  )
+}

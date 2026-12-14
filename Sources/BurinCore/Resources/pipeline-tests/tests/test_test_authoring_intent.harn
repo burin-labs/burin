@@ -1,0 +1,270 @@
+import {
+  additive_only_intent_from_input,
+  feature_create_only_scope_targets_from_input,
+  test_authoring_only_intent_from_input,
+  test_authoring_task_text_from_input,
+  typed_test_authoring_scope_contract_from_input,
+  typed_test_authoring_scope_target_paths_from_input,
+  typed_test_authoring_write_admission_input,
+} from "../../pipelines/lib/runtime/test-authoring-intent"
+
+pipeline test_test_authoring_intent_uses_structured_metadata() {
+  assert(
+    test_authoring_only_intent_from_input(
+      {
+        task: "Author behavior coverage for the writer.",
+        intake: {task_type: "tests", output_role: "test"},
+      },
+    ),
+    "structured test task metadata must identify test-authoring without English add/write phrasing",
+  )
+  assert(
+    test_authoring_only_intent_from_input(
+      {task: "Exercise the checkout edge cases.", authorsTests: true},
+    ),
+    "explicit authorsTests=true must be authoritative for test-only output",
+  )
+  assert(
+    test_authoring_only_intent_from_input(
+      {task: "Create coverage.", base_ctx: {intake: {test_output_requested: true}}},
+    ),
+    "nested execution-frame intake metadata must be consulted",
+  )
+}
+
+pipeline test_typed_test_authoring_scope_requires_closed_test_only_contract() {
+  assert(
+    typed_test_authoring_scope_contract_from_input(
+      {task_contract: {authors_tests: true, output_role: "test"}},
+    ),
+    "the closed test-only contract must be authoritative without prose heuristics",
+  )
+  assert(
+    typed_test_authoring_scope_target_paths_from_input(
+      {
+        task_contract: {
+          authors_tests: true,
+          output_role: "test",
+          target_paths: ["tests\\unit\\test_experiment_service.py"],
+        },
+      },
+    )
+      == ["tests/unit/test_experiment_service.py"],
+    "typed target paths normalize cross-platform spellings at the contract boundary",
+  )
+  assert(
+    typed_test_authoring_write_admission_input(
+      {
+        task: "grader text must not cross the seam",
+        task_contract: {
+          authors_tests: true,
+          output_role: "test",
+          target_paths: ["tests\\unit\\test_experiment_service.py"],
+        },
+        expectedOutputs: ["src/forbidden.py"],
+      },
+    )
+      == {
+        task_contract: {
+          authors_tests: true,
+          output_role: "test",
+          target_paths: ["tests/unit/test_experiment_service.py"],
+        },
+      },
+    "write admission captures only normalized typed authority, never grader or task prose",
+  )
+  assert(
+    !typed_test_authoring_scope_contract_from_input(
+      {task: "Write tests.", rubricTaskType: "py-test"},
+    ),
+    "task prose and grader task types must not manufacture mutation scope",
+  )
+  assert(
+    !typed_test_authoring_scope_contract_from_input(
+      {task_contract: {authors_tests: true, output_role: "source"}},
+    ),
+    "a source-output contract must retain production-write authority",
+  )
+  assert(
+    !typed_test_authoring_scope_contract_from_input(
+      {task_contract: {authors_tests: true, output_role: "test", requires_production_change: true}},
+    ),
+    "a conflicting production-change contract must retain production-write authority",
+  )
+  assert(
+    !typed_test_authoring_scope_contract_from_input(
+      {task_contract: {authors_tests: false, output_role: "test"}},
+    ),
+    "an explicit authors_tests=false contract must fail closed",
+  )
+}
+
+pipeline test_test_authoring_intent_rejects_structured_production_work() {
+  assert(
+    !test_authoring_only_intent_from_input(
+      {task: "Write tests.", authorsTests: false, rubricTaskType: "py-test"},
+    ),
+    "explicit authorsTests=false must override test-shaped rubric metadata",
+  )
+  assert(
+    !test_authoring_only_intent_from_input(
+      {
+        task: "Fix the parser bug and add tests for it.",
+        intake: {task_type: "bugfix", output_role: "source"},
+      },
+    ),
+    "structured production-change metadata must suppress the test-only guard",
+  )
+  assert(
+    !test_authoring_only_intent_from_input(
+      {task: "Add tests and wire the CLI into the new command.", intake: {task_type: "tests"}},
+    ),
+    "non-explicit structured test metadata must still respect production-change prose",
+  )
+}
+
+pipeline test_test_authoring_intent_keeps_prose_fallback() {
+  assert(
+    test_authoring_only_intent_from_input({task: "Add tests for src/writer.zig."}),
+    "legacy English test-authoring prose remains a fallback signal",
+  )
+  assert(
+    !test_authoring_only_intent_from_input({task: "Fix the bug and add tests for it."}),
+    "legacy production-change prose still suppresses fallback test-authoring",
+  )
+  assert(
+    test_authoring_task_text_from_input({prompt: "Write tests for the queue."})
+      == "Write tests for the queue.",
+    "task text helper still falls back from task to prompt",
+  )
+}
+
+pipeline test_additive_intent_uses_structured_metadata() {
+  assert(
+    additive_only_intent_from_input({task: "", intake: {task_type: "feature"}}),
+    "structured feature tasks are additive for the net-negative LOC advisory",
+  )
+  assert(
+    additive_only_intent_from_input({task: "", intake: {test_output_requested: true}}),
+    "structured test-output requests are additive",
+  )
+  assert(
+    !additive_only_intent_from_input({task: "Add a helper while refactoring the module."}),
+    "shrinking prose suppresses additive fallback",
+  )
+  assert(
+    !additive_only_intent_from_input({task: "", intake: {task_type: "refactor"}}),
+    "structured refactor tasks are not additive-only",
+  )
+}
+
+pipeline test_feature_create_only_scope_targets_require_additive_non_test_contract(
+  harness: Harness,
+) {
+  assert(
+    feature_create_only_scope_targets_from_input(
+      harness,
+      {
+        task: "Add src/serializer.rs and tests/serializer_test.rs.",
+        intake: {task_type: "feature"},
+        target_paths: ["src/serializer.rs", "tests/serializer_test.rs"],
+      },
+    )
+      == ["src/serializer.rs", "tests/serializer_test.rs"],
+    "feature tasks with explicit targets should expose the create-only scope contract",
+  )
+  assert(
+    feature_create_only_scope_targets_from_input(
+      harness,
+      {
+        task: "Write tests for src/writer.rs.",
+        intake: {task_type: "tests", output_role: "test"},
+        target_paths: ["tests/writer_test.rs"],
+      },
+    )
+      == [],
+    "test-authoring tasks use the test-task guard, not the feature guard",
+  )
+  assert(
+    feature_create_only_scope_targets_from_input(
+      harness,
+      {
+        task: "Fix src/domain.rs while adding src/serializer.rs.",
+        intake: {task_type: "bugfix"},
+        target_paths: ["src/serializer.rs"],
+      },
+    )
+      == [],
+    "bugfix tasks may legitimately edit existing production outside new-file targets",
+  )
+}
+
+/**
+ * FALSIFIER for #8370. The observed run's task both CREATES a production file
+ * and adds tests for it, and the prose predicate classified it test-authoring
+ * only: `test_task_authoring_phrases()` matched "Add tests" while the escape
+ * list `test_task_production_change_phrases()` missed, because its nearest
+ * entry is the literal path prefix "create src/" and the file is
+ * internal/runtime/retry.go. The guards then told the model not to change
+ * production code, which was the deliverable.
+ *
+ * The typed verdict answers it directly. With no verdict the prose fallback is
+ * unchanged, which is the compatibility control.
+ */
+pipeline test_create_production_plus_tests_is_not_test_authoring_only() {
+  const task = "Add a generic retry-with-exponential-backoff helper to the runtime package "
+    + "and use it. Create internal/runtime/retry.go with a Retry function. "
+    + "Add tests in internal/runtime/retry_test.go covering the attempt budget."
+  assert(
+    test_authoring_only_intent_from_input({task: task}),
+    "without a verdict the prose fallback still reads this as test-authoring (the bug)",
+  )
+  assert(
+    !test_authoring_only_intent_from_input(
+      {task: task},
+      {authors_tests: true, requires_production_change: true},
+    ),
+    "the typed verdict must classify a create-production-plus-tests task as production",
+  )
+}
+
+/** DIRECTION CONTROL: a genuinely tests-only task stays test-authoring. */
+pipeline test_tests_only_task_stays_test_authoring_under_the_typed_verdict() {
+  const task = "Add tests for the existing parser covering the empty-input case."
+  assert(
+    test_authoring_only_intent_from_input(
+      {task: task},
+      {authors_tests: true, requires_production_change: false},
+    ),
+    "a tests-only verdict must keep the test-authoring guards armed",
+  )
+  assert(
+    !test_authoring_only_intent_from_input(
+      {task: "Fix the rounding defect in the totals helper."},
+      {authors_tests: false, requires_production_change: true},
+    ),
+    "a production-only verdict is not test-authoring",
+  )
+}
+
+/**
+ * A failed or ambiguous classification must NOT disarm the guards. The
+ * classifier's failure shape carries every boolean as false, which would read
+ * as "authors no tests, changes no production" and switch the test-authoring
+ * guards off on any run where the classifier errored. Passing nil instead
+ * leaves the prose fallback in charge, which is the pre-existing behavior.
+ */
+pipeline test_an_unusable_verdict_leaves_the_prose_fallback_in_charge() {
+  const task = "Add tests for the existing parser covering the empty-input case."
+  assert(
+    test_authoring_only_intent_from_input({task: task}, nil),
+    "no verdict must fall back to the phrase lists, not to a false verdict",
+  )
+  assert(
+    !test_authoring_only_intent_from_input(
+      {task: task},
+      {authors_tests: false, requires_production_change: false},
+    ),
+    "an all-false verdict IS authoritative when a caller supplies one deliberately",
+  )
+}

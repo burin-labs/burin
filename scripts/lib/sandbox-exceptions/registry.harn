@@ -1,0 +1,177 @@
+import { SandboxException, SwiftSandboxException } from "./types"
+
+/**
+ * Reviewed package-script exceptions only. Direct operator and workflow
+ * invocations are separate authority surfaces and are deliberately not hidden
+ * in this registry.
+ */
+const SANDBOX_EXCEPTIONS: list<SandboxException> = [
+  {
+    script: "audit:ci-cost",
+    entrypoint: "scripts/report-ci-cost.harn",
+    requiredCapabilities: ["GitHub CLI credential store", "process network"],
+    inputClass: "path",
+    boundary:
+      "canonical: operator-path-boundary resolves every fixture below the repository or runner-temp roots before the ledger reads it.",
+    reason: "The live ledger reads authenticated organization billing APIs through GitHub CLI.",
+    sandboxEvidence:
+      "2026-08-01: sandbox plus process network reached gh, but gh could not read its host credential store and requested authentication.",
+    evidenceKind: "observed_failure",
+  },
+  {
+    script: "audit:cross-repo-prs",
+    entrypoint: "scripts/run-cross-repo-pr-audit.harn",
+    requiredCapabilities: ["GitHub CLI credential store", "process network"],
+    inputClass: "path",
+    boundary:
+      "canonical: operator-path-boundary resolves the manifest and every output below the repository or runner-temp roots before parsing.",
+    reason: "The audit reads pull-request state in several allowlisted repositories.",
+    sandboxEvidence:
+      "2026-08-01: sandbox plus process network reached GitHub, then the audit failed because the repository-scoped token was unavailable.",
+    evidenceKind: "observed_failure",
+  },
+  {
+    script: "test:script:judge-calibration:live",
+    entrypoint: "scripts/judge-calibration.harn",
+    requiredCapabilities: ["provider credentials", "process network", "operator artifact path"],
+    inputClass: "path",
+    boundary:
+      "canonical: operator-path-boundary resolves the optional artifact environment value below repository, temp, ~/projects, or ~/.burin roots before writing.",
+    reason: "This is the explicitly live calibration surface and makes provider calls by design.",
+    sandboxEvidence:
+      "Source contract: run_judge_calibration performs live provider calls unless the process-wide LLM kill switch is set.",
+    evidenceKind: "source_contract",
+  },
+  {
+    script: "eval:golden:selftest",
+    entrypoint: "scripts/eval-golden-selftest.harn",
+    requiredCapabilities: ["isolated host-temporary checkouts", "child package tools"],
+    inputClass: "path",
+    boundary:
+      "canonical: selectors are identifiers and operator-path-boundary resolves receiptOut below the repository or runner-temp roots.",
+    reason:
+      "Golden replay intentionally grades in a checkout outside the source repository so package hooks cannot discover or mutate the host .git directory.",
+    sandboxEvidence:
+      "2026-08-01: darwin find-symbol-py reached replay, then HARN-CAP-201 rejected the isolated /private/.../burin-e2-reexec-work checkout.",
+    evidenceKind: "observed_failure",
+  },
+  {
+    script: "meter:stick",
+    entrypoint: "scripts/meter-stick.harn",
+    requiredCapabilities: [
+      "external eval artifacts",
+      "append-only meter ledger",
+      "optional provider network",
+    ],
+    inputClass: "path",
+    boundary:
+      "canonical: operator-path-boundary resolves ingest and calibration paths below repository, temp, ~/projects, or ~/.burin roots before parsing.",
+    reason:
+      "The meter ingests completed trials that can outlive their originating worktree and optionally drives live evals.",
+    sandboxEvidence:
+      "Source contract: --ingest accepts preserved trials outside the checkout and --run delegates to the live eval pack.",
+    evidenceKind: "source_contract",
+  },
+  {
+    script: "check:cooldown-operator-status",
+    entrypoint: "scripts/cooldown-operator-status.harn",
+    requiredCapabilities: [
+      "operator state directories",
+      "GitHub CLI credential store",
+      "process network",
+      "local debugger process",
+    ],
+    inputClass: "path",
+    boundary:
+      "canonical: operator-path-boundary resolves project, dogfood, and coordination roots below repository, temp, ~/projects, or ~/.burin roots before parsing.",
+    reason:
+      "The read-only status combines durable operator state, local debugger health, and live GitHub state.",
+    sandboxEvidence:
+      "2026-08-01: sandboxed liveness probe redirected both coordination and dogfood roots into .harn-toolchain-cache instead of inspecting operator state.",
+    evidenceKind: "observed_hidden_input",
+  },
+  {
+    script: "review:calibrate",
+    entrypoint: "scripts/review-calibration.harn",
+    requiredCapabilities: [
+      "nested headless reviewer process",
+      "extracted reviewed-tree checkouts",
+      "provider credentials",
+      "process network",
+    ],
+    inputClass: "path",
+    boundary:
+      "canonical: operator-path-boundary resolves the corpus directory, each extracted reviewed tree, and the receipt output below the repository or runner-temp roots before the reviewer is launched.",
+    reason:
+      "The runner launches `burin headless agent`, which owns its own confinement and declares its own workspace roots; nesting it inside this script's sandbox confines the child to roots its reviewer never chose.",
+    sandboxEvidence:
+      "2026-09-19: under the package sandbox the nested reviewer exited non-zero and wrote no receipt for injected-silent-revert-supported, leaving only an ACP engine detach warning, so every case reported as skipped rather than measured.",
+    evidenceKind: "observed_failure",
+  },
+]
+
+/** Return the reviewed package-script exception registry. */
+pub fn sandbox_exceptions() -> list<SandboxException> {
+  return SANDBOX_EXCEPTIONS
+}
+
+/**
+ * Reviewed Swift call sites that launch Harn with the run sandbox off.
+ *
+ * Separate from the package registry above because the surfaces are
+ * different: a package script is something an operator types, and these are
+ * something the desktop product does on its own. Both need the same thing
+ * from a reviewer, which is a reason and the evidence behind it, so they get
+ * the same required fields and the same two-directional check.
+ *
+ * Four more call sites used to belong here. They each carried their own copy
+ * of one conditional on the staging directory, so `HarnIPCInvocationFiles`
+ * now owns the argv and there is a single site to review (bc#8381).
+ */
+const SWIFT_SANDBOX_EXCEPTIONS: list<SwiftSandboxException> = [
+  {
+    site: "Sources/BurinCore/Harn/HarnIPCInvocationStaging.swift",
+    owner: "func runArguments()",
+    launches: [
+      {
+        site: "Sources/BurinCore/Identity/HarnDisclosureClient.swift",
+        anchor: "let result = try SubprocessDrain.run(",
+      },
+      {
+        site: "Sources/BurinCore/Personas/OncallCaptainSupervision.swift",
+        anchor: "return try SubprocessDrain.run(",
+      },
+      {
+        site: "Sources/BurinCore/Scanner/HarnHostlibScanner.swift",
+        anchor: "let processResult = try SubprocessDrain.run(",
+      },
+    ],
+    requiredCapabilities: ["operating-system temporary directory"],
+    reason:
+      "Only when the caller supplied no project root, which sends staging to the OS temporary directory. Harn's workspace sandbox cannot read that directory, so a confined run cannot load the invocation input it was just handed. Every caller that supplies a project root stages under `<projectRoot>/.burin/ipc` and runs confined.",
+    sandboxEvidence:
+      "Source contract: `prepareBaseDirectory` returns `requiresSandboxBypass: true` on exactly one branch, the empty-project-root fallback, and `runArguments` adds the flag on exactly that field.",
+    evidenceKind: "source_contract",
+  },
+  {
+    site: "Sources/BurinCore/AgentContext/HarnWorkspaceGuidanceClient.swift",
+    owner: "func resolve(",
+    launches: [
+      {
+        site: "Sources/BurinCore/AgentContext/HarnWorkspaceGuidanceClient.swift",
+        anchor: "let result = try SubprocessDrain.run(",
+      },
+    ],
+    requiredCapabilities: ["application bundle pipeline", "resolver-selected guidance files"],
+    reason:
+      "The pipeline imports a Burin module by a path relative to its own file, so it cannot be staged into the workspace the way its siblings are, and it reads personal and project guidance files the resolver selects from outside the workspace.",
+    sandboxEvidence:
+      "Source contract: the pipeline is loaded from the application bundle by `HarnHostPipelineResources.url`, which resolves outside any workspace root the sandbox would confine the run to.",
+    evidenceKind: "source_contract",
+  },
+]
+
+/** Return the reviewed Swift call-site exception registry. */
+pub fn swift_sandbox_exceptions_registry() -> list<SwiftSandboxException> {
+  return SWIFT_SANDBOX_EXCEPTIONS
+}

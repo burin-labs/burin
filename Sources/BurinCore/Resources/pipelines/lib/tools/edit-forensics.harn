@@ -1,0 +1,135 @@
+// lib/tools/edit-forensics.harn
+//
+// Persist REJECTED edit contents for post-run forensics (issue #2243).
+//
+// When the post-edit syntax gate rejects an edit, the would-be file content
+// previously evaporated — the transcript kept only the rejection sentence and
+// a 7-line snippet, so "was this a false reject?" could not be answered from
+// artifacts (issue #2243 spent a forensics pass reconstructing rejected Scala
+// from the LLM transcript's raw tool-call arguments). Each blocking rejection
+// now writes one bounded JSON record under
+// `<project_root>/.burin/rejected-edits/` (the same project-local `.burin/`
+// substrate other run artifacts use, e.g. `.burin/env-diagnosis.json`), and
+// the rejection envelope names the saved path.
+//
+// Failure-proof by construction: every write is wrapped so forensics can
+// NEVER break or change the edit path's verdict; persistence failures
+// degrade to the plain envelope.
+import { host_list_dir, host_write_file } from "../host/workspace"
+import { edit_rejected_envelope } from "./edit-error-messages"
+
+/** Project-relative directory rejected-edit records are written to. */
+const REJECTED_EDIT_DIR: string = ".burin/rejected-edits"
+
+/** Public accessor so tests pin the directory without duplicating the literal. */
+pub fn rejected_edit_dir() -> string {
+  return REJECTED_EDIT_DIR
+}
+
+// Bound each persisted record (a pathological generator can emit megabytes;
+// the forensic question only needs the real file-sized content) and the
+// record COUNT per directory (a rejection loop must not fill the disk).
+const REJECTED_EDIT_MAX_CONTENT_CHARS: int = 100000
+
+const REJECTED_EDIT_MAX_RECORDS: int = 40
+
+// In-session sequence, offset by the on-disk record count at first use so a
+// resumed session keeps appending instead of overwriting earlier records.
+let _rejected_edit_seq: int = 0
+
+let _rejected_edit_base: int = -1
+
+fn rejected_edit_next_index(harness: Harness) -> int {
+  if _rejected_edit_base < 0 {
+    _rejected_edit_base = len(
+      try {
+        host_list_dir(harness, REJECTED_EDIT_DIR)
+      } catch {
+        []
+      },
+    )
+  }
+  const index = _rejected_edit_base + _rejected_edit_seq
+  _rejected_edit_seq = _rejected_edit_seq + 1
+  return index
+}
+
+/** Zero-pad `n` to three digits for stable lexical ordering. */
+fn pad3(n: int) -> string {
+  const s = to_string(n)
+  if len(s) >= 3 {
+    return s
+  }
+  if len(s) == 2 {
+    return "0${s}"
+  }
+  return "00${s}"
+}
+
+/**
+ * Persist one rejected-edit record and return the project-relative path it was
+ * saved to, or "" when persistence was skipped (record cap reached) or failed.
+ * Never throws.
+ */
+pub fn persist_rejected_edit(
+  harness: Harness,
+  path: string,
+  content: string,
+  reason: string,
+) -> string {
+  return try {
+    persist_rejected_edit_record(harness, path ?? "", content ?? "", reason ?? "")
+  } catch {
+    ""
+  }
+}
+
+fn persist_rejected_edit_record(
+  harness: Harness,
+  path: string,
+  content: string,
+  reason: string,
+) -> string {
+  const index = rejected_edit_next_index(harness)
+  guard index < REJECTED_EDIT_MAX_RECORDS else {
+    return ""
+  }
+  const bounded = content[0:REJECTED_EDIT_MAX_CONTENT_CHARS]
+  const record: dict = {
+    path: path,
+    reason: reason,
+    content: bounded,
+    content_chars: len(content),
+    truncated: len(content) > REJECTED_EDIT_MAX_CONTENT_CHARS,
+  }
+  const name = "${pad3(index + 1)}-${basename(path)}.rejected.json"
+  const saved_path = "${REJECTED_EDIT_DIR}/${name}"
+  // Infrastructure write: `emit_marker: false` so the record neither surfaces
+  // as a fake agent write in eval accounting nor registers as a session edit.
+  const result = host_write_file(harness, saved_path, json_stringify(record), true, false)
+  guard result.success ?? false else {
+    return ""
+  }
+  return saved_path
+}
+
+/**
+ * The canonical `[Edit rejected]` envelope, plus rejected-content forensics:
+ * persists the rejected `content` and appends a one-line pointer to the saved
+ * record so transcript readers (and the post-run forensics pass) can find the
+ * exact bytes the gate refused. Drop-in for `edit_rejected_envelope` at the
+ * syntax-validator call sites.
+ */
+pub fn edit_rejected_envelope_forensic(
+  harness: Harness,
+  detail: string,
+  path: string,
+  content: string,
+) -> string {
+  const envelope = edit_rejected_envelope(detail, path)
+  const saved = persist_rejected_edit(harness, path, content, detail)
+  guard saved else {
+    return envelope
+  }
+  return "${envelope} (Rejected content saved to ${saved} for diagnostics; do not read it back — fix and retry.)"
+}

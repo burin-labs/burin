@@ -1,0 +1,116 @@
+import { rules_search } from "std/rules"
+import { require_evidence } from "./lib/gate-evidence"
+
+const GATE = "check-dead-inner-default"
+
+const RULE = """
+id = "dead-inner-default"
+language = "harn"
+[rule]
+pattern = "$CONVERT($VALUE ?? $INNER) ?? $OUTER"
+"""
+
+fn numeric_default(token: string) -> float? {
+  let value = token.trim()
+  if (value.starts_with("\"") && value.ends_with("\""))
+    || (value.starts_with("'") && value.ends_with("'")) {
+    value = value[1:len(value) - 1]
+  }
+  if regex_match("^-?[0-9]+(?:\\.[0-9]+)?$", value) != nil {
+    return to_float(value)
+  }
+  return nil
+}
+
+pub fn dead_defaults(rules: HarnessRules, source: string) -> list {
+  return filter_defaults(rules_search(rules, {rule: RULE, source: source, language: "harn"}))
+}
+
+fn filter_defaults(result: dict) -> list {
+  if !result.ok {
+    throw GATE + ": structural search failed: " + json_stringify(result)
+  }
+  let findings = []
+  for found in result.matches {
+    const captures = found.captures
+    if captures.CONVERT != "to_int" && captures.CONVERT != "to_float" {
+      continue
+    }
+    const inner = numeric_default(captures.INNER)
+    const outer = numeric_default(captures.OUTER)
+    if (inner != nil && outer != nil && inner == outer)
+      || captures.INNER.trim() == captures.OUTER.trim() {
+      findings = findings + [found]
+    }
+  }
+  return findings
+}
+
+pub fn default_sources(fs: HarnessFs, root: string) -> list {
+  const scope = json_parse(fs.read_text(path_join(root, "scripts/config/gate-read-scope.json")))
+  let files = []
+  const excluded = [
+    ".build",
+    ".harn",
+    ".harn-tmp",
+    "node_modules",
+    "dist",
+    ".git",
+    "harn-package-state",
+  ]
+  for input in scope.gates[GATE].reads {
+    let pending = [path_join(root, input.root)]
+    while len(pending) > 0 {
+      const directory = pending[0]!
+      pending = pending[1:]
+      const names = fs.list_dir(directory)
+      const entries = fs.walk(
+        directory,
+        {max_depth: 1, ignore_policy: "none", follow_symlinks: false},
+      )
+      // walk_dir currently drops walker errors; list_dir makes incomplete reads fail closed.
+      if len(entries) != len(names) + 1 {
+        throw GATE + ": incomplete directory read " + directory
+      }
+      for entry in entries {
+        if entry.depth == 0 {
+          continue
+        }
+        const name = path_basename(entry.path)
+        if entry.is_dir {
+          if !excluded.contains(name) {
+            pending = pending + [entry.path]
+          }
+        } else if entry.is_file
+          && input.extensions.any({ extension -> name.ends_with(extension) }) {
+          files = files + [entry.path]
+        }
+      }
+    }
+  }
+  require_evidence(len(files), GATE, "Harn source files")
+  return files.sorted()
+}
+
+pub fn scan_defaults(harness: {fs: HarnessFs, rules: HarnessRules}, root: string) -> list {
+  const files = default_sources(harness.fs, root)
+  // The native batch loader skips non-UTF8 input; force every discovered file through strict reading.
+  for file in files {
+    harness.fs.read_text(file)
+  }
+  return filter_defaults(rules_search(harness.rules, {rule: RULE, paths: files}))
+}
+
+fn main(harness: Harness) {
+  const root = path_normalize(path_join(harness.fs.source_dir(), ".."))
+  const findings = scan_defaults(pick(harness, ["fs", "rules"]), root)
+  for finding in findings {
+    harness.stdio.println(
+      finding.path + ":" + to_string(finding.start_row + 1) + " " + finding.text,
+    )
+  }
+  if len(findings) > 0 {
+    throw GATE + ": remove the duplicated inner numeric conversion default"
+  }
+  harness.stdio.println(GATE + ": OK")
+}

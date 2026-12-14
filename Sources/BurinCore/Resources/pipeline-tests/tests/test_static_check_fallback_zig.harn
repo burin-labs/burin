@@ -1,0 +1,484 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  static_check_fallback,
+  zig_catalog_static_diagnostics,
+  zig_standalone_package_import_diagnostics,
+  zig_standalone_verify_target,
+} from "../../pipelines/lib/tools/static-check-fallback"
+import {
+  exec_calls,
+  exec_mock,
+  pin_static_pattern_version_gate,
+  pin_toolchain_version,
+} from "./static_check_fallback_test_helpers"
+
+/**
+ * Zig — `zig ast-check` surfaces parse/AstGen errors (missing `;`, shadowed
+ * decls, unused/ignored values) in the `path:line:col: error: message` shape
+ * and exits 0 even when it reports them, so the adapter parses the OUTPUT not
+ * the exit code. This is also the dispatch GUARD: an edited `.zig` file with a
+ * semantic error MUST route to `zig_fallback` and yield a diagnostic envelope
+ * (`available == true`), NOT `unavailable_result`. If the zig dispatch case is
+ * ever deleted again (as the #2681 stale-base merge did to #2675), this test
+ * fails loudly. Before this adapter zig fell through to `unavailable`, so a
+ * malformed-Zig edit got no post-edit diagnostic and the model edited blind
+ * until the final `zig build test` (the zig-test meter-holdout failure mode).
+ */
+pipeline test_static_check_fallback_zig_ast_check(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          exit_code: 0,
+          status: 0,
+          success: true,
+          inline_output: "src/main.zig:9:17: error: expected ';' after statement\n",
+          output_path: "",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const result = static_check_fallback(harness, "src/main.zig", "zig")
+      assert(result.available, "zig ast-check ran — available must be true")
+      assert(
+        result.error_count == 1,
+        "one zig diagnostic expected; got ${result.error_count ?? -1}",
+      )
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert(first?.line == 9, "line must parse as 9; got ${first?.line ?? -1}")
+      assert(first?.column == 17, "column must parse as 17; got ${first?.column ?? -1}")
+      assert(
+        (first?.message ?? "").contains("expected ';'"),
+        "message must keep the diagnostic body; got '${first?.message ?? ""}'",
+      )
+      assert(
+        (result.provenance ?? "") == "zig ast-check",
+        "provenance must identify the checker; got '${result.provenance ?? ""}'",
+      )
+    },
+  )
+}
+
+/**
+ * Coverage mode (the changed-file verify-coverage backstop) must use a
+ * Sema-COMPLETE zig check — the catalog `coverageCheck` command
+ * `zig test -fno-emit-bin` — NOT the parse-only `zig ast-check` the fast per-edit
+ * path uses. This is the mechanism that catches a TYPE-error-only file (one that
+ * passes ast-check but fails Sema, e.g. `cannot dereference non-pointer
+ * json.dynamic.Value`). Asserts on the dispatched command so it is deterministic
+ * without a live toolchain.
+ */
+pipeline test_static_check_fallback_zig_coverage_mode_uses_sema(harness: Harness, task: any) {
+  const type_error =
+    "src/schema.zig:56:21: error: cannot dereference non-pointer type 'json.dynamic.Value'\n"
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock(type_error, 0)],
+    { _ ->
+      const result = static_check_fallback(harness, "src/schema.zig", "zig", "coverage")
+      const command = to_string((exec_calls(harness.testing)[0] ?? {})?.params?.command ?? "")
+      assert(
+        command.contains("zig test -fno-emit-bin"),
+        "coverage mode must dispatch the Sema-complete `zig test -fno-emit-bin` check; got '${command}'",
+      )
+      assert(
+        !command.contains("ast-check"),
+        "coverage mode must NOT use the parse-only ast-check; got '${command}'",
+      )
+      assert(result.available, "coverage check ran — available must be true")
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert(
+        (first?.message ?? "").contains("cannot dereference non-pointer"),
+        "coverage mode must surface the Sema type error ast-check would miss; got '${first?.message ?? ""}'",
+      )
+      assert(
+        (result.provenance ?? "").contains("zig test -fno-emit-bin"),
+        "provenance must name the Sema checker; got '${result.provenance ?? ""}'",
+      )
+    },
+  )
+}
+
+/** The fast (default) mode is unchanged: the cheap per-edit `zig ast-check`. */
+pipeline test_static_check_fallback_zig_fast_mode_uses_ast_check(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("", 0)],
+    { _ ->
+      const _ = static_check_fallback(harness, "src/schema.zig", "zig")
+      const command = to_string((exec_calls(harness.testing)[0] ?? {})?.params?.command ?? "")
+      assert(
+        command.contains("zig ast-check") && !command.contains("-fno-emit-bin"),
+        "default/fast mode must keep the cheap `zig ast-check`; got '${command}'",
+      )
+    },
+  )
+}
+
+pipeline test_zig_standalone_verify_target_extracts_single_file(task: any) {
+  assert(
+    zig_standalone_verify_target("test -f src/schema.zig && zig test src/schema.zig")
+      == "src/schema.zig",
+    "target extractor should find the standalone zig test target",
+  )
+  assert(
+    zig_standalone_verify_target("zig build test") == "",
+    "package-level zig build test must not be treated as standalone file mode",
+  )
+}
+
+pipeline test_zig_standalone_import_diagnostic_flags_package_import(harness: Harness, task: any) {
+  const content =
+    "const std = @import(\"std\");\nconst parser = @import(\"iniparse\");\nconst sibling = @import(\"parser.zig\");\n"
+  const findings = zig_standalone_package_import_diagnostics(
+    harness,
+    content,
+    "test -f src/schema.zig && zig test src/schema.zig",
+    "/tmp/project/src/schema.zig",
+  )
+  assert(
+    len(findings) == 1,
+    "only the package-name import should be flagged; got ${to_string(findings)}",
+  )
+  const first = findings[0] ?? {}
+  assert(first?.line == 2, "diagnostic should point at the offending import line")
+  assert(
+    (first?.message ?? "").contains("@import(\"iniparse\")")
+      && (first?.message ?? "").contains("zig test src/schema.zig"),
+    "diagnostic must name the unavailable import and verifier context: ${first?.message ?? ""}",
+  )
+}
+
+pipeline test_zig_standalone_import_diagnostic_ignores_package_build_or_other_file(
+  harness: Harness,
+  task: any,
+) {
+  const content = "const parser = @import(\"iniparse\");\n"
+  assert(
+    len(
+      zig_standalone_package_import_diagnostics(
+        harness,
+        content,
+        "zig build test",
+        "/tmp/project/src/schema.zig",
+      ),
+    )
+      == 0,
+    "package builds may legitimately use build.zig package imports; do not flag them",
+  )
+  assert(
+    len(
+      zig_standalone_package_import_diagnostics(
+        harness,
+        content,
+        "zig test src/other.zig",
+        "/tmp/project/src/schema.zig",
+      ),
+    )
+      == 0,
+    "standalone verifier for a different file must not flag this file",
+  )
+  assert(
+    len(
+      zig_standalone_package_import_diagnostics(
+        harness,
+        content,
+        "zig test src/schema.zig",
+        "/tmp/project/testdata/schema.zig",
+      ),
+    )
+      == 0,
+    "matching basenames in other directories must not be treated as the standalone verifier target",
+  )
+}
+
+pipeline test_zig_catalog_static_diagnostics_flag_removed_016_apis(harness: Harness, task: any) {
+  const content = "var parser = std.json.Parser.init(allocator, false);\n"
+    + "var errors = std.ArrayList([]const u8).init(allocator);\n"
+  const findings = zig_catalog_static_diagnostics(harness, content)
+  assert(
+    len(findings) == 2,
+    "both stale Zig 0.16 API patterns should be flagged: ${to_string(findings)}",
+  )
+  assert(
+    to_string((findings[0] ?? {})?.message ?? "").contains("parseFromSlice"),
+    "std.json.Parser diagnostic should point to the current JSON API",
+  )
+  assert(
+    to_string((findings[1] ?? {})?.message ?? "").contains(".empty"),
+    "ArrayList diagnostic should point to the unmanaged API shape",
+  )
+}
+
+pipeline test_zig_catalog_static_diagnostics_flags_defer_block_semicolon(
+  harness: Harness,
+  task: any,
+) {
+  const content = "defer {\n"
+    + "    allocator.free(items);\n"
+    + "};\n"
+  const findings = zig_catalog_static_diagnostics(harness, content)
+  assert(
+    len(findings) == 1,
+    "defer block `};` should produce one diagnostic: ${to_string(findings)}",
+  )
+  const first = findings[0] ?? {}
+  assert(first?.line == 3, "defer block diagnostic should point at the bad closer")
+  assert(
+    to_string(first?.message ?? "").contains("expected statement"),
+    "diagnostic should include the compiler symptom",
+  )
+}
+
+pipeline test_zig_catalog_static_diagnostics_ignores_regular_struct_literals(
+  harness: Harness,
+  task: any,
+) {
+  const content = "const Foo = struct {\n"
+    + "    value: usize,\n"
+    + "};\n"
+  const findings = zig_catalog_static_diagnostics(harness, content)
+  assert(
+    len(findings) == 0,
+    "regular Zig declarations ending in `};` must not trip defer-block rule",
+  )
+}
+
+pipeline test_static_pattern_version_gate_downtones_on_older_toolchain(
+  harness: Harness,
+  task: any,
+) {
+  // JOB 2: the catalog's `std.json.Parser` rule targets `>=0.16`. On a repo whose
+  // DETECTED toolchain is 0.13, the 0.16-authored pattern is a FALSE error. With
+  // the version gate ON it must DOWN-TONE to ADVISORY instead of a blocking ERROR.
+  const content = "var parser = std.json.Parser.init(allocator, false);\n"
+  pin_toolchain_version(harness, {zig: "0.13.0"})
+  pin_static_pattern_version_gate(harness.runtime, "on")
+  const findings = zig_catalog_static_diagnostics(harness, content)
+  pin_static_pattern_version_gate(harness.runtime, nil)
+  pin_toolchain_version(harness, nil)
+  assert(
+    len(findings) == 1,
+    "the rule still matches; only its severity changes: ${to_string(findings)}",
+  )
+  const first = findings[0] ?? {}
+  assert(
+    to_string(first?.severity_label ?? "") == "ADVISORY",
+    "a 0.16-only rule on a detected-0.13 repo must down-tone to ADVISORY; got: ${to_string(first?.severity_label)}",
+  )
+  assert(
+    to_string(first?.message ?? "").contains("targets >=0.16"),
+    "the down-toned message must carry the version-provenance caveat; got: ${to_string(first?.message)}",
+  )
+}
+
+pipeline test_static_pattern_version_gate_keeps_error_on_matching_toolchain(
+  harness: Harness,
+  task: any,
+) {
+  // The SAME rule on a detected 0.16 repo (inside the target range) stays a
+  // blocking ERROR — the gate suppresses ONLY version-inverted false errors.
+  const content = "var parser = std.json.Parser.init(allocator, false);\n"
+  pin_toolchain_version(harness, {zig: "0.16.0"})
+  pin_static_pattern_version_gate(harness.runtime, "on")
+  const findings = zig_catalog_static_diagnostics(harness, content)
+  pin_static_pattern_version_gate(harness.runtime, nil)
+  pin_toolchain_version(harness, nil)
+  assert(len(findings) == 1, "the matching-version rule must still fire: ${to_string(findings)}")
+  assert(
+    to_string((findings[0] ?? {})?.severity_label ?? "") == "ERROR",
+    "an in-range version must keep the blocking ERROR severity",
+  )
+}
+
+pipeline test_static_pattern_version_gate_off_is_byte_identical(harness: Harness, task: any) {
+  // DEFAULT-OFF byte-identical: even on a 0.13 repo, with the gate OFF the rule
+  // stays an ERROR (today's behavior is unchanged until the flag is flipped).
+  const content = "var parser = std.json.Parser.init(allocator, false);\n"
+  pin_toolchain_version(harness, {zig: "0.13.0"})
+  pin_static_pattern_version_gate(harness.runtime, nil)
+  const findings = zig_catalog_static_diagnostics(harness, content)
+  pin_toolchain_version(harness, nil)
+  assert(len(findings) == 1, "OFF: the rule must still fire: ${to_string(findings)}")
+  assert(
+    to_string((findings[0] ?? {})?.severity_label ?? "") == "ERROR",
+    "OFF (default) must keep the blocking ERROR — byte-identical to today",
+  )
+}
+
+pipeline test_static_pattern_version_gate_version_agnostic_rule_unaffected(
+  harness: Harness,
+  task: any,
+) {
+  // The defer-block-semicolon rule declares NO `targets` (a `};` after a defer
+  // block is a syntax error in ALL zig versions). The gate must NOT touch it: it
+  // stays an ERROR on a 0.13 repo with the flag ON.
+  const content = "defer {\n    allocator.free(items);\n};\n"
+  pin_toolchain_version(harness, {zig: "0.13.0"})
+  pin_static_pattern_version_gate(harness.runtime, "on")
+  const findings = zig_catalog_static_diagnostics(harness, content)
+  pin_static_pattern_version_gate(harness.runtime, nil)
+  pin_toolchain_version(harness, nil)
+  assert(
+    len(findings) == 1,
+    "the version-agnostic block rule must still fire: ${to_string(findings)}",
+  )
+  assert(
+    to_string((findings[0] ?? {})?.severity_label ?? "") == "ERROR",
+    "a rule with no `targets` is version-agnostic and must stay a blocking ERROR",
+  )
+}
+
+pipeline test_static_check_fallback_zig_surfaces_standalone_import_context(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "src/schema.zig")
+      harness.fs.mkdir(dirname(path))
+      harness.fs.write_text(
+        path,
+        "const std = @import(\"std\");\nconst parser = @import(\"iniparse\");\n",
+      )
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {verify_command: "test -f src/schema.zig && zig test src/schema.zig"},
+          },
+          exec_mock("", 0),
+        ],
+        { _ ->
+          const result = static_check_fallback(harness, path, "zig")
+          assert(result.available, "zig fallback should be available")
+          assert(result.error_count == 1, "standalone package import should produce one diagnostic")
+          assert(
+            (result.provenance ?? "").contains("zig-static-catalog"),
+            "provenance should identify the Zig static catalog rung; got ${result.provenance ?? ""}",
+          )
+          const message = to_string(((result.diagnostics ?? [])[0] ?? {})?.message ?? "")
+          assert(
+            message.contains("no module named") && message.contains("@import(\"iniparse\")"),
+            "diagnostic must explain the standalone module import failure; got ${message}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_static_check_fallback_zig_surfaces_catalog_static_context(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "src/schema.zig")
+      harness.fs.mkdir(dirname(path))
+      harness.fs.write_text(
+        path,
+        "const std = @import(\"std\");\n"
+          + "pub fn parse(allocator: std.mem.Allocator, input: []const u8) !void {\n"
+          + "    var parser = std.json.Parser.init(allocator, false);\n"
+          + "    _ = input;\n"
+          + "}\n",
+      )
+      with_capability_fixtures(
+        harness.testing,
+        [exec_mock("", 0)],
+        { _ ->
+          const result = static_check_fallback(harness, path, "zig")
+          assert(result.available, "zig fallback should be available")
+          assert(
+            result.error_count == 1,
+            "stale std.json.Parser should produce one catalog diagnostic",
+          )
+          assert(
+            (result.provenance ?? "").contains("zig-static-catalog"),
+            "provenance should identify the static catalog rung; got ${result.provenance ?? ""}",
+          )
+          const message = to_string(((result.diagnostics ?? [])[0] ?? {})?.message ?? "")
+          assert(
+            message.contains("std.json.Parser") && message.contains("parseFromSlice"),
+            "diagnostic must explain the current Zig JSON API; got ${message}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * ZIG coverage confirmation (build on #2675 `zig_fallback`, do not duplicate):
+ * the three AstGen-level malformed-zig failure modes observed in the gate's
+ * zig-feat/zig-test transcripts — `expected statement, found 'test'`,
+ * `redeclaration of local variable`, `use of undeclared identifier` — all emit
+ * the `path:line:col: error: message` shape that `zig ast-check` produces (exit
+ * 0, parse the output). Each must route to `zig_fallback` and surface as a
+ * diagnostic. `zig ast-check` does NOT catch semantic member/type errors
+ * (`has no member named 'init'`); those are correctly out of the cheap pre-verify
+ * band (they need a full compile) and remain the E2 oracle's job — confirmed by
+ * the no-false-clean coverage note on the caller side.
+ */
+pipeline test_zig_fallback_catches_astgen_failure_modes(harness: Harness, task: any) {
+  const gate_errors = [
+    "src/parser.zig:81:5: error: expected statement, found 'test'\n",
+    "src/parser.zig:142:9: error: redeclaration of local variable 'sec_it'\n",
+    "src/parser.zig:99:15: error: use of undeclared identifier 'owned_key'\n",
+  ]
+  for raw in gate_errors {
+    with_capability_fixtures(
+      harness.testing,
+      [exec_mock(raw, 0)],
+      { _ ->
+        const result = static_check_fallback(harness, "src/parser.zig", "zig")
+        assert(
+          result.available,
+          "AstGen error '${raw.trim()}' must route to zig ast-check (available); got ${to_string(result)}",
+        )
+        assert(
+          result.error_count == 1,
+          "the AstGen error must surface; got ${result.error_count ?? -1} for '${raw.trim()}'",
+        )
+        assert(
+          (result.provenance ?? "") == "zig ast-check",
+          "provenance must identify zig ast-check; got '${result.provenance ?? ""}'",
+        )
+        const first = (result.diagnostics ?? [])[0] ?? {}
+        assert(
+          (first?.message ?? "") != "",
+          "the diagnostic body must reach the agent; got '${first?.message ?? ""}'",
+        )
+      },
+    )
+  }
+}
+
+/**
+ * ZIG no-false-positive (the other direction): a CORRECT zig file that
+ * `zig ast-check` accepts (no AstGen output) must produce ZERO findings — the
+ * adapter reports a clean (`available:true`, error_count 0), never a phantom
+ * diagnostic.
+ */
+pipeline test_zig_fallback_clean_file_no_false_positive(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("", 0)],
+    { _ ->
+      const result = static_check_fallback(harness, "src/parser.zig", "zig")
+      assert(
+        result.error_count == 0,
+        "a clean zig file must yield zero findings; got ${result.error_count ?? -1}",
+      )
+    },
+  )
+}

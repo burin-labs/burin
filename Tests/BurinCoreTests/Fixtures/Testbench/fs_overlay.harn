@@ -1,0 +1,11 @@
+/**
+ * Smoke script for TestbenchHarnessTests.testFsOverlayIsolatesWrites.
+ * Receives the overlay root as argv[0] and writes a sentinel file under it.
+ * The harness asserts the write is visible only in the emitted overlay diff,
+ * not on the real filesystem.
+ */
+fn main(harness: Harness) {
+  const root = argv[0]
+  harness.fs.write_text("${root}/sentinel.txt", "overlay-only")
+  harness.stdio.println("wrote=${root}/sentinel.txt")
+}

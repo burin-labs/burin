@@ -1,0 +1,1 @@
+> ⚠ This card's version-specific API notes target {{ target_label }}; this repo appears to use {{ detected }}. Treat the version-pinned API deltas below as ADVISORY — the compiler / repo's actual stdlib and build are authoritative; verify against them. The version-agnostic guidance (layout, tests, idioms) still applies.

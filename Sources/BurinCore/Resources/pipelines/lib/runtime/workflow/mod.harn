@@ -1,0 +1,22 @@
+/**
+ * lib/runtime/workflow/mod.harn
+ *
+ * Public facade for the split workflow runtime shards. Callers should
+ * import this module (or selectively from it) instead of reaching into
+ * individual shard files; the shard layout is an implementation detail
+ * that may change without touching consumers.
+ */
+pub import "../completion-judge"
+pub import "../completion-judge-flags"
+pub import "checkpoints"
+pub import "execute"
+pub import "graph"
+pub import "model-change"
+pub import "plan-readiness"
+pub import "planner-helpers"
+pub import "planning-routing"
+pub import "stage-policies"
+pub import "task-rendering"
+pub import "tool-gating"
+pub import "tool-outcome-sink"
+pub import "turn-inspection"

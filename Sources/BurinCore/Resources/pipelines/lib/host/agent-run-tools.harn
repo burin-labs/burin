@@ -1,0 +1,1226 @@
+// Agent command execution and verification handlers.
+import {
+  active_session_goal_id,
+  active_session_verify_command,
+  get_session_goal,
+} from "../agent/session_goal"
+import { declared_verifier_runs } from "../runtime/evidence/session"
+import {
+  NativeVerificationPlan,
+  evaluate_native_verification_predicates,
+  native_verification_plan_matches,
+} from "../runtime/verification-predicates"
+import { observe_verifier_shadow_baseline } from "../runtime/verifier-runner-shadow"
+import { declared_verify_command_input_keys } from "../runtime/verify-command"
+import { intent_resolve_command, intent_supported_list } from "../tools/intent"
+import { published_history_rewrite_reason } from "../tools/refusal-recovery"
+import {
+  argv_command_from_value,
+  shell_command_from_value,
+  synthetic_benchmark_cwd_param,
+} from "../tools/run-command-normalize"
+import {
+  burin_tool_policy_denial,
+  run_dispatch_bulk_result,
+  run_dispatch_error,
+  run_dispatch_status_result,
+} from "../tools/run-dispatch-result"
+import {
+  burin_credential_exfil_match,
+  burin_destructive_command_reason,
+  burin_emit_credential_guard_block,
+  burin_run_egress_match,
+  burin_trusted_verifier_command_policy,
+  burin_trusted_verifier_consent_denial,
+} from "../tools/run-policy"
+import {
+  burin_command_steering_refusal,
+  burin_command_steering_suggestion,
+  burin_emit_command_steering_suggestion,
+} from "../tools/run-policy-steering"
+import "../types/run-dispatch"
+import {
+  AUTO_BACKGROUND_AFTER_MS,
+  BACKGROUND_PROGRESS_INLINE_BYTES,
+  BACKGROUND_PROGRESS_INTERVAL_MS,
+  auto_background_progress_interval_ms,
+} from "./command-window"
+import {
+  ProcessExecutionResult,
+  host_process_background_exec,
+  host_process_cancel,
+  host_process_command_shell,
+  host_process_exec,
+  host_process_uses_host_shell_catalog,
+  host_process_wait,
+} from "./process"
+import { VERIFY_INTENTS, agent_run_format_result } from "./run-format"
+import { run_policy_status_result } from "./run-policy-status"
+import {
+  RunCommandOrigin,
+  RunCommandPolicy,
+  declared_verifier_dispatch,
+  run_command_policy,
+  run_is_exact_active_verifier,
+} from "./run-trust"
+import { host_pipeline_input } from "./runtime"
+import { snapshot_test_result_artifacts } from "./test-result-artifacts"
+import { session_verify_root } from "./verify-root"
+import { verify_result_failing_closed } from "./verify-unavailable"
+import { host_file_exists, host_project_root } from "./workspace"
+
+/** Internal typed handoff from bulk-run lifecycle waiting to result rendering. */
+type BulkProcessWait = {completed: bool, result: ProcessExecutionResult?, error: string}
+
+const INTENT_CONTEXT_TEXT_KEYS = [
+  "task",
+  "message",
+  "prompt",
+  "context",
+  "constraints",
+  "instructions",
+]
+
+const MAX_BULK_RUN_COMMANDS = 6
+
+// The `wait_command` tool's default wait.
+const JOIN_WAIT_MS = 60000
+
+// Auto-background is what lets a longer-than-expected command survive past
+// `agent_run_timeout_ms` instead of being killed: once `background_after_ms` is
+// set, harn-hostlib routes the spawn to the background branch, which is NOT
+// subject to `timeout_ms`. The budget is a MAXIMUM foreground wait, not a fixed
+// delay, and applies to EVERY command. `lib/host/command-window.harn` owns the
+// budget, the cadence, and the relationship between them.
+const LOCAL_PROJECT_WRAPPERS = ["gradlew", "mvnw"]
+
+type AgentRunBuildFailure = {kind: "policy_block", error: string, denial: ToolPolicyDenial} \
+  | {kind: "invalid_request", error: string}
+
+type AgentRunBuildResult = {kind: "request", request: dict, command_policy: RunCommandPolicy?} \
+  | AgentRunBuildFailure
+
+fn local_project_wrapper_exists(harness: Harness, name: string, cwd: string) -> bool {
+  const wrapper = (name ?? "").trim()
+  if !LOCAL_PROJECT_WRAPPERS.contains(wrapper) {
+    return false
+  }
+  const scoped_cwd = (cwd ?? "").trim()
+  const prefix = if scoped_cwd && scoped_cwd != "." {
+    scoped_cwd + "/"
+  } else {
+    ""
+  }
+  return host_file_exists(harness, prefix + wrapper)
+    || host_file_exists(harness, prefix + wrapper + ".bat")
+    || host_file_exists(harness, prefix + wrapper + ".cmd")
+}
+
+fn command_first_token(command: string) -> string {
+  const trimmed = (command ?? "").trim()
+  if !trimmed {
+    return ""
+  }
+  const capture = regex_captures(r"^([A-Za-z0-9_.-]+)(?:\s|$)", trimmed) ?? []
+  if len(capture) == 0 {
+    return ""
+  }
+  return to_string(capture[0]?.groups[0] ?? "").trim()
+}
+
+fn normalize_local_project_wrapper_command(
+  harness: Harness,
+  command: string,
+  argv: any,
+  cwd: string,
+) -> dict {
+  const scoped_cwd = (cwd ?? "").trim()
+  if type_of(argv) == "list" && len(argv) > 0 {
+    const exe = to_string(argv[0] ?? "").trim()
+    if local_project_wrapper_exists(harness, exe, scoped_cwd) {
+      const rewritten_argv = ["./" + exe] + argv[1:]
+      return {command: shell_command_from_value(rewritten_argv), argv: rewritten_argv}
+    }
+  }
+  const trimmed = (command ?? "").trim()
+  const first = command_first_token(trimmed)
+  if local_project_wrapper_exists(harness, first, scoped_cwd) {
+    return {command: "./" + first + trimmed[len(first):], argv: argv}
+  }
+  return {command: command, argv: argv}
+}
+
+fn agent_run_intent_resolution_params(
+  env: HarnessEnv,
+  params: dict,
+  captured_input: dict? = nil,
+) -> dict {
+  const raw_input = captured_input ?? host_pipeline_input(env)
+  const input = if type_of(raw_input) == "dict" {
+    raw_input
+  } else {
+    {}
+  }
+  let out = params + {pipeline_input: input}
+  for key in INTENT_CONTEXT_TEXT_KEYS {
+    if !out[key] && type_of(input[key]) == "string" && input[key].trim() {
+      out = out + {[key]: input[key]}
+    }
+  }
+  for key in declared_verify_command_input_keys() {
+    if !out[key] && type_of(input[key]) == "string" && input[key].trim() {
+      out = out + {[key]: input[key]}
+    }
+  }
+  return out
+}
+
+fn agent_run_timeout_ms(params: dict) -> int {
+  return params?.timeout_ms ?? (params?.timeout ?? 60) * 1000
+}
+
+fn command_background_runtime_options(params: dict) -> dict {
+  let out: dict = {}
+  if params?.background_after_ms != nil {
+    out = out + {background_after_ms: params.background_after_ms}
+  }
+  if params?.progress_interval_ms != nil {
+    out = out + {progress_interval_ms: params.progress_interval_ms}
+  }
+  if params?.progress_max_inline_bytes != nil {
+    out = out + {progress_max_inline_bytes: params.progress_max_inline_bytes}
+  }
+  return out
+}
+
+fn verification_intent_hint(params: dict, resolved_intent: string) -> string {
+  const resolved = (resolved_intent ?? "").trim().lower()
+  if resolved != "" {
+    return resolved
+  }
+  return (params?.intent ?? "").trim().lower()
+}
+
+fn agent_run_resolve(harness: Harness, params: dict, captured_input: dict? = nil) -> dict {
+  if params?.cmd != nil {
+    return {
+      ok: false,
+      error:
+        "run accepts canonical `command`, `argv`, or `intent`; provider `cmd` must be normalized before dispatch",
+    }
+  }
+  if params?.command != nil && type_of(params?.command) != "string" {
+    return {
+      ok: false,
+      error:
+        "run.command must be a shell string; structured command arrays must be normalized to `argv` before dispatch",
+    }
+  }
+  if params?.argv != nil && params?.command != nil {
+    return {ok: false, error: "run accepts only one of `argv` or `command`"}
+  }
+  let argv = argv_command_from_value(params?.argv)
+  let command = shell_command_from_value(params?.command)
+  if !command && argv != nil {
+    command = shell_command_from_value(argv)
+  }
+  const intent = (params?.intent ?? "").trim()
+  let resolved_intent = ""
+  let resolved_ecosystem = ""
+  if !command.trim() && intent {
+    const resolved = intent_resolve_command(
+      harness,
+      intent,
+      params?.cwd ?? "",
+      agent_run_intent_resolution_params(harness.env, params, captured_input),
+    )
+    if !resolved?.ok {
+      return {ok: false, error: resolved?.error ?? "could not resolve intent"}
+    }
+    command = resolved?.command ?? ""
+    resolved_intent = intent.lower()
+    resolved_ecosystem = resolved?.ecosystem ?? ""
+  }
+  const wrapper_normalized = normalize_local_project_wrapper_command(
+    harness,
+    command,
+    argv,
+    params?.cwd ?? "",
+  )
+  command = wrapper_normalized.command
+  argv = wrapper_normalized?.argv
+  guard command.trim() else {
+    const supported = join(intent_supported_list(), ", ")
+    return {
+      ok: false,
+      error: "run requires `command:`, `argv:`, or `intent:` (one of ${supported})",
+    }
+  }
+  return {
+    ok: true,
+    command: command,
+    argv: argv,
+    resolved_intent: resolved_intent,
+    resolved_ecosystem: resolved_ecosystem,
+  }
+}
+
+fn agent_run_directory(harness: Harness, params: dict) -> string {
+  const requested = (params?.cwd ?? "").trim()
+  return if !requested {
+    host_project_root(harness)
+  } else if path_is_absolute(requested) {
+    requested
+  } else {
+    path_join(host_project_root(harness), requested)
+  }
+}
+
+fn agent_run_build_request(
+  harness: Harness,
+  params: dict,
+  command: string,
+  resolved_intent: string,
+  resolved_ecosystem: string,
+  origin: RunCommandOrigin,
+  argv: any = nil,
+  verifier_authority: unknown = nil,
+) -> AgentRunBuildResult {
+  const authority = declared_verifier_dispatch(harness, origin, command, verifier_authority)
+  if authority.error {
+    return {kind: "invalid_request", error: authority.error}
+  }
+  const shell = if argv == nil {
+    host_process_command_shell(harness)
+  } else {
+    nil
+  }
+  if argv == nil && shell == nil && host_process_uses_host_shell_catalog(harness) {
+    return {
+      kind: "invalid_request",
+      error: harness.fs.render_prompt(
+        "prompts/agent-run-tools/no-available-shell-has-analyzable-command.harn.prompt",
+        {},
+      ),
+    }
+  }
+  const trusted_verifier = authority.trusted
+  if !trusted_verifier {
+    const refusal = burin_command_steering_refusal(harness.env, command)
+    if refusal {
+      return {
+        kind: "policy_block",
+        error: "command blocked: ${refusal.model_cue}",
+        denial: burin_tool_policy_denial("command_policy", "deny_pattern", true, command),
+      }
+    }
+    // Suggest mode: the steering list matched, the command runs anyway, and the
+    // preference it would have enforced is left as a receipt.
+    const suggestion = burin_command_steering_suggestion(harness.env, command)
+    if suggestion {
+      burin_emit_command_steering_suggestion("run", suggestion.machine_reason, suggestion.model_cue)
+    }
+  }
+  // Shared command-risk guard: reject workspace/project-wiping shell actions
+  // before spawn using Harn's canonical cross-platform scanner.
+  // A published branch is never rewritten: steer an amend or rebase of a pushed
+  // HEAD to a new commit before it happens (see refusal-recovery).
+  const run_dir = agent_run_directory(harness, params)
+  const rewrite_block = published_history_rewrite_reason(harness, command, run_dir)
+  if rewrite_block {
+    return {
+      kind: "policy_block",
+      error: "command blocked: ${rewrite_block}",
+      denial: burin_tool_policy_denial("published_history", "history_rewrite", true, command),
+    }
+  }
+  const destructive_block = burin_destructive_command_reason(harness, command, shell)
+  if destructive_block {
+    return {
+      kind: "policy_block",
+      error: "command blocked: ${destructive_block}",
+      denial: burin_tool_policy_denial("destructive_command", "destructive_command", true, command),
+    }
+  }
+  // Model-agnostic, harness-enforced credential-exfiltration guard: reject
+  // (do not spawn) any command that would place or send a credential to an
+  // external destination, and inject the action-redirecting explanation back
+  // into context through the SAME `Error:`-prefixed tool-result contract.
+  const execution_request = {mode: argv == nil ? "shell" : "argv", argv: argv, shell: shell}
+  const credential_block = burin_credential_exfil_match(command, execution_request)
+  if credential_block {
+    // Observability only: record a queryable, secret-free guard-block audit
+    // event. The enforcement decision (below) is unchanged.
+    burin_emit_credential_guard_block("run", credential_block.class)
+    return {
+      kind: "policy_block",
+      error: "command blocked: ${credential_block.reason}",
+      denial: burin_tool_policy_denial(
+        "credential_exfil",
+        to_string(credential_block.class ?? "credential_exfil"),
+        true,
+        command,
+      ),
+    }
+  }
+  const egress_block = burin_run_egress_match(harness.env, command)
+  if egress_block {
+    return {
+      kind: "policy_block",
+      error: "command blocked: ${egress_block.reason}",
+      denial: burin_tool_policy_denial("egress_policy", "network_egress", true, command),
+    }
+  }
+  if trusted_verifier {
+    const consent_block = burin_trusted_verifier_consent_denial(harness, command, shell)
+    if consent_block {
+      // NOT advisory: an approval gate that refuses the fixture's own verification
+      // command is the environment failing, not a model fumble the gate blocks by
+      // design. That distinction is the whole reason the flag is typed here rather
+      // than re-derived from this sentence downstream.
+      return {
+        kind: "policy_block",
+        error: "command blocked: ${consent_block.reason}",
+        denial: burin_tool_policy_denial(
+          "approval_policy",
+          consent_block.risk_class,
+          false,
+          command,
+        ),
+      }
+    }
+  }
+  const tool_call_id = params?.tool_call_id ?? params?._tool_call_id ?? ""
+  const default_reason = if resolved_intent {
+    "agent ${resolved_intent} via intent (${resolved_ecosystem})"
+  } else {
+    "agent verification command"
+  }
+  // Forward the model-supplied working directory so build/test/format
+  // commands run in (and write artifacts to) the requested subpackage rather
+  // than the project root. For the `intent:` path the resolver already used
+  // `cwd` to detect the subpackage ecosystem (manifest_prefix), but it emits a
+  // bare command (e.g. `cargo test`); without this the bare command would run
+  // at repo root, testing the wrong crate and leaking `target/`/`dist/` to the
+  // root. An empty/absent `cwd` falls back to host_project_root() downstream in
+  // host_process_request, preserving the single-package default.
+  const cwd = (params?.cwd ?? "").trim()
+  // Block a hallucinated synthetic-root `cwd` (e.g. `/workspace`) before
+  // spawning: it cannot exist here, so spawning only wastes a turn. Redirect
+  // through the SAME `Error:`-prefixed tool-result contract the model already
+  // recovers from, so it drops `cwd` and reruns from the project root.
+  const synthetic_cwd = synthetic_benchmark_cwd_param(cwd)
+  if synthetic_cwd {
+    return {
+      kind: "invalid_request",
+      error: harness.fs.render_prompt(
+        "prompts/agent-run-tools/cwd-is-a-synthetic-benchmark-path.harn.prompt",
+        {cwd: cwd},
+      ),
+    }
+  }
+  let request = {
+    cwd: cwd,
+    timeout_ms: agent_run_timeout_ms(params),
+    background: params?.background ?? false,
+    capture: {stdout: true, stderr: true, merge_stderr: true, max_inline_bytes: 50000},
+    policy_context: {
+      tool: "run",
+      reason: params?.reason ?? default_reason,
+      tool_call_id: tool_call_id,
+      intent: resolved_intent,
+      ecosystem: resolved_ecosystem,
+    },
+  }
+    + command_background_runtime_options(params)
+    + if params?.input_env != nil {
+      {input_env: params.input_env}
+    } else {
+      {}
+    }
+  if argv != nil {
+    request = request + {mode: "argv", argv: argv}
+  } else {
+    request = request + {mode: "shell", command: command, shell: shell}
+  }
+  return {
+    kind: "request",
+    request: request,
+    command_policy: if trusted_verifier {
+      burin_trusted_verifier_command_policy(harness, authority.authority)
+    } else {
+      run_command_policy(harness)
+    },
+  }
+}
+
+/**
+ * A pre-spawn build failure as a typed run result.
+ *
+ * A policy block reports `blocked`: the rendered body already carries a `Command
+ * was blocked:` header, so the typed status must agree with it or a typed-first
+ * reader would disagree with the same file's prose. The other two never ran a
+ * command at all, so they abstain.
+ */
+fn agent_run_build_error(result: AgentRunBuildResult, command: string) -> RunDispatchResult {
+  match result.kind {
+    "request" -> { return run_dispatch_error("Error: could not prepare command", command) }
+    "policy_block" -> { return run_dispatch_status_result(
+      "Error: ${result.error}\nCommand was blocked: ${command}",
+      "blocked",
+      command,
+      result.denial,
+    ) }
+    "invalid_request" -> { return run_dispatch_error("Error: ${result.error}", command) }
+  }
+}
+
+fn background_param_explicit(params: dict) -> bool {
+  return params?.background != nil
+}
+
+fn background_progress_defaults(params: dict, progress_interval_ms: int) -> dict {
+  let out: dict = {}
+  if params?.progress_interval_ms == nil {
+    out = out + {progress_interval_ms: progress_interval_ms}
+  }
+  if params?.progress_max_inline_bytes == nil {
+    out = out + {progress_max_inline_bytes: BACKGROUND_PROGRESS_INLINE_BYTES}
+  }
+  return out
+}
+
+fn auto_background_command_params(params: dict) -> dict {
+  if params?.input_env != nil {
+    return {}
+  }
+  // Explicit `background:` from the model wins: honor its choice and only fill
+  // the progress cadence defaults it did not specify.
+  if background_param_explicit(params) {
+    if params?.background ?? false {
+      return background_progress_defaults(params, BACKGROUND_PROGRESS_INTERVAL_MS)
+    }
+    return {}
+  }
+  // Generalized auto-background: ANY command auto-converts to a background handle
+  // once it outlives its foreground budget (not just verify intents). This is the
+  // class-killer for the blocking-exec timeout — because harn-hostlib's background
+  // branch ignores `timeout_ms`, a command that runs longer than expected keeps
+  // running (streaming progress) instead of being killed at `agent_run_timeout_ms`.
+  const budget = to_int(params?.background_after_ms) ?? AUTO_BACKGROUND_AFTER_MS
+  let out: dict = background_progress_defaults(params, auto_background_progress_interval_ms(budget))
+  if params?.background_after_ms == nil {
+    out = out + {background_after_ms: budget}
+  }
+  return out
+}
+
+fn agent_run_clean_label(label: string, index: int) -> string {
+  const cleaned = regex_replace(r"\s+", " ", (label ?? "").trim())
+  if cleaned {
+    return cleaned
+  }
+  return "command ${to_string(index)}"
+}
+
+fn agent_run_bulk_timeout_ms(raw: dict, params: dict) -> int {
+  if raw?.timeout_ms != nil {
+    return raw.timeout_ms
+  }
+  if raw?.timeout != nil {
+    return raw.timeout * 1000
+  }
+  return agent_run_timeout_ms(params)
+}
+
+fn agent_run_bulk_entry(raw: unknown, params: dict, index: int) -> dict {
+  if type_of(raw) == "string" {
+    return {
+      ok: true,
+      command: to_string(raw),
+      label: agent_run_clean_label("", index),
+      cwd: params?.cwd ?? "",
+      timeout_ms: agent_run_timeout_ms(params),
+      reason: params?.reason ?? "agent bulk verification command",
+    }
+  }
+  if type_of(raw) != "dict" {
+    return {ok: false, error: "`commands[${to_string(index - 1)}]` must be a string or object"}
+  }
+  if raw?.cmd != nil {
+    return {
+      ok: false,
+      error:
+        "`commands[${to_string(index - 1)}]` accepts canonical `command` or `argv`; provider `cmd` must be normalized before dispatch",
+    }
+  }
+  if raw?.argv != nil && raw?.command != nil {
+    return {
+      ok: false,
+      error: "`commands[${to_string(index - 1)}]` accepts only one of `argv` or `command`",
+    }
+  }
+  if raw?.command != nil && type_of(raw?.command) != "string" {
+    return {
+      ok: false,
+      error:
+        "`commands[${to_string(index - 1)}].command` must be a shell string; structured command arrays must be normalized to `argv` before dispatch",
+    }
+  }
+  let command = shell_command_from_value(raw?.command)
+  const argv = argv_command_from_value(raw?.argv)
+  if !command && argv != nil {
+    command = shell_command_from_value(argv)
+  }
+  guard command.trim() else {
+    return {ok: false, error: "`commands[${to_string(index - 1)}]` requires `command` or `argv`"}
+  }
+  if raw?.background ?? false {
+    return {ok: false, error: "`commands[${to_string(index - 1)}].background` is not supported"}
+  }
+  return {
+    ok: true,
+    command: command,
+    argv: argv,
+    label: agent_run_clean_label(raw?.label ?? raw?.name ?? "", index),
+    cwd: raw?.cwd ?? params?.cwd ?? "",
+    timeout_ms: agent_run_bulk_timeout_ms(raw, params),
+    reason: raw?.reason ?? params?.reason ?? "agent bulk verification command",
+  }
+}
+
+/** One command a `run` call would start, and the timeout dispatch would give it. */
+pub type AgentRunPlannedCommand = {command: string, timeout_ms: int}
+
+/**
+ * Every command a `run` call would start, resolved exactly as dispatch
+ * resolves it, or `[]` when dispatch would reject the call or resolves it
+ * elsewhere (`prior_finding`). A policy consulted before dispatch judges these
+ * rather than the raw arguments, so `argv:`, `intent:`, and each bulk entry are
+ * judged by the command and timeout they actually run with.
+ */
+pub fn agent_run_planned_commands(harness: Harness, params: dict) -> list<AgentRunPlannedCommand> {
+  if params?.commands != nil {
+    let planned: list<AgentRunPlannedCommand> = []
+    let index = 1
+    for raw in to_list(params.commands) {
+      const entry = agent_run_bulk_entry(raw, params, index)
+      if entry?.ok {
+        planned = planned + [{command: entry.command, timeout_ms: to_int(entry.timeout_ms) ?? 0}]
+      }
+      index = index + 1
+    }
+    return planned
+  }
+  const resolved = try {
+    agent_run_resolve(harness, params)
+  }
+  if !is_ok(resolved) || !(unwrap(resolved)?.ok ?? false) {
+    return []
+  }
+  return [
+    {
+      command: to_string(unwrap(resolved).command),
+      timeout_ms: to_int(agent_run_timeout_ms(params)) ?? 0,
+    },
+  ]
+}
+
+/** The command and directory an approval card shows for a prepared run. */
+pub type PreparedRunOperation = {
+  command: string,
+  cwd?: string,
+  commands?: list<unknown>,
+  refusal?: string,
+}
+
+/** Binding all facts invalidates consent when any execution fact changes. */
+pub type PreparedRun = {
+  operation: PreparedRunOperation,
+  arguments: dict<string, unknown>,
+  run_resolution: unknown?,
+  origin: "model" | "declared_verifier",
+  session_id: string,
+  goal: unknown?,
+}
+
+/** What the model asked to run, as written, for a call that cannot be resolved. */
+fn requested_run_text(params: dict) -> string {
+  if type_of(params?.command) == "string" {
+    return params.command
+  }
+  if type_of(params?.argv) == "list" {
+    return join(params.argv.map({ arg -> to_string(arg) }), " ")
+  }
+  if params?.intent != nil {
+    return "intent: ${params.intent}"
+  }
+  return ""
+}
+
+/** Refusal facts preserve typed dispatch errors instead of becoming permission denials. */
+pub fn refused_run_preparation(params: dict, reason: string) -> PreparedRun {
+  return {
+    operation: {command: requested_run_text(params), refusal: reason},
+    arguments: params,
+    run_resolution: nil,
+    origin: "model",
+    session_id: "",
+    goal: nil,
+  }
+}
+
+/** Resolve once for consent; Harn binds and rechecks these facts before dispatch. */
+pub fn agent_run_preparation(
+  harness: Harness,
+  params: dict,
+  captured_input: dict? = nil,
+) -> PreparedRun {
+  if run_is_exact_active_verifier(harness, params, "", captured_input) {
+    return agent_verify_preparation(
+      harness,
+      {
+        reason: params?.reason ?? "exact active verifier promoted from run",
+        tool_call_id: params?.tool_call_id ?? params?._tool_call_id ?? "",
+      },
+      captured_input,
+    )
+  }
+  if params?.commands != nil {
+    guard type_of(params.commands) == "list" && len(params.commands) > 0 else {
+      return refused_run_preparation(params, "run commands must be a nonempty list")
+    }
+    let entries: list = []
+    let commands: list<string> = []
+    let index = 1
+    for raw in params.commands {
+      const entry = agent_run_bulk_entry(raw, params, index)
+      guard entry?.ok else {
+        return refused_run_preparation(params, entry?.error ?? "invalid run command")
+      }
+      entries = entries + [entry + {cwd: agent_run_directory(harness, entry)}]
+      commands = commands + [entry.command]
+      index += 1
+    }
+    return {
+      operation: {command: join(commands, "\n"), commands: entries},
+      arguments: params + {commands: entries},
+      run_resolution: nil,
+      origin: "model",
+      session_id: "",
+      goal: nil,
+    }
+  }
+  const resolved = agent_run_resolve(harness, params, captured_input)
+  guard resolved.ok else {
+    return refused_run_preparation(params, to_string(resolved.error))
+  }
+  return {
+    operation: {command: resolved.command, cwd: agent_run_directory(harness, params)},
+    arguments: params,
+    run_resolution: resolved,
+    origin: "model",
+    session_id: "",
+    goal: nil,
+  }
+}
+
+/** Direct Verify and promoted Run share the same immutable approval facts. */
+pub fn agent_verify_preparation(
+  harness: Harness,
+  params: dict,
+  captured_input: dict? = nil,
+) -> PreparedRun {
+  for key in keys(params) {
+    guard ["reason", "tool_call_id", "_tool_call_id"].contains(key) else {
+      return refused_run_preparation(
+        params,
+        "verify runs the active verification command and execution root automatically; pass only an optional `reason:`.",
+      )
+    }
+  }
+  const command = active_session_verify_command(pick(harness, ["env", "agent"]), "", captured_input)
+  guard command else {
+    return refused_run_preparation(
+      params,
+      harness.fs.render_prompt(
+        "prompts/agent-run-tools/no-active-verification-command-is-available.harn.prompt",
+        {},
+      ),
+    )
+  }
+  const sid = active_session_goal_id(pick(harness, ["env", "agent"]), "", captured_input)
+  // Where the session's change lives: a linked worktree the agent works in,
+  // or "" for the project root (see `session_verify_root`).
+  const verify_root = sid ? session_verify_root(harness, sid) : ""
+  const root = agent_run_directory(harness, {cwd: verify_root})
+  const input = captured_input ?? host_pipeline_input(harness.env)
+  const arguments = {
+    intent: "test",
+    verify_command: command,
+    cwd: verify_root,
+    reason: params?.reason ?? "agent first-class verification command",
+    tool_call_id: params?.tool_call_id ?? params?._tool_call_id ?? "",
+    verification_predicate_plan: input?.verification_predicate_plan,
+  }
+  const resolved = agent_run_resolve(harness, arguments, captured_input)
+  guard resolved.ok else {
+    return refused_run_preparation(params, to_string(resolved.error))
+  }
+  return {
+    operation: {command: resolved.command, cwd: root},
+    session_id: sid,
+    goal: sid ? get_session_goal(harness.agent, sid) : nil,
+    arguments: arguments,
+    run_resolution: resolved,
+    origin: "declared_verifier",
+  }
+}
+
+fn append_native_verification(
+  fs: HarnessFs,
+  result: RunDispatchResult,
+  prepared: dict,
+) -> RunDispatchResult {
+  const raw = prepared.arguments?.verification_predicate_plan
+  if raw == nil || result.run_outcome.command_status != "failed"
+    || result.verifier_unavailable != nil
+    || len(result.failed_clauses ?? []) == 0 {
+    return result
+  }
+  if !schema_is(raw, schema_of(NativeVerificationPlan)) {
+    return result
+      + {
+        text: result.text
+          + "\nNative verification: 0 checked; 1 unmeasured (invalid predicate plan).",
+      }
+  }
+  const plan = schema_expect(raw, schema_of(NativeVerificationPlan))
+  if !native_verification_plan_matches(plan, prepared.arguments.verify_command ?? "") {
+    return result
+      + {text: result.text + "\nNative verification: 0 checked; 1 unmeasured (verifier changed)."}
+  }
+  const observation = evaluate_native_verification_predicates(
+    fs,
+    prepared.operation?.cwd ?? "",
+    plan.predicates,
+  )
+  let failures = observation.failures
+  for failure in result.failed_clauses ?? [] {
+    let seen = false
+    for native in failures {
+      if native.index == failure.index {
+        seen = true
+      }
+    }
+    if !seen {
+      failures = failures + [failure]
+    }
+  }
+  let lines = [
+    "Native verification: ${observation.checked} checked; ${len(observation.unmeasured)} unmeasured.",
+  ]
+  for failure in observation.failures {
+    lines = lines + ["Native failed check [${failure.index}/${failure.total}]: ${failure.clause}"]
+  }
+  for label in observation.unmeasured {
+    lines = lines + ["Native unmeasured check: ${label}"]
+  }
+  return result
+    + {
+      text: result.text + "\n" + join(lines, "\n"),
+      failed_clauses: failures,
+      native_verification: observation,
+    }
+}
+
+fn agent_run_bulk_section(label: string, body: string) -> string {
+  return "[${label}]\n${body}"
+}
+
+fn agent_run_bulk_wait_terminal(tools: HarnessTools, entry: dict) -> BulkProcessWait {
+  const timeout_ms = max(0, to_int(entry?.timeout_ms) ?? 0)
+  const result = try {
+    host_process_wait(tools, {handle_id: entry.handle_id, timeout_ms: timeout_ms})
+  } catch (error) {
+    return {completed: false, result: nil, error: to_string(error)}
+  }
+  if result.status != "running" {
+    return {completed: true, result: result, error: ""}
+  }
+  const _ = host_process_cancel(tools, {handle_id: entry.handle_id, wait_result_ms: 250})
+  return {
+    completed: false,
+    result: nil,
+    error:
+      "command still running after ${to_string(timeout_ms)}ms; internal bulk run handle was cancelled.",
+  }
+}
+
+fn agent_run_bulk(harness: Harness, params: dict) -> RunDispatchResult {
+  if params?.cmd != nil {
+    return run_dispatch_error(
+      "Error: run accepts canonical `command`, `argv`, or `commands`; provider `cmd` must be normalized before dispatch.",
+    )
+  }
+  if shell_command_from_value(params?.command) || params?.argv != nil {
+    return run_dispatch_error(
+      "Error: run accepts either a single command/argv or `commands:`, not both.",
+    )
+  }
+  if (params?.intent ?? "").trim() {
+    return run_dispatch_error(
+      "Error: `commands:` accepts explicit shell commands only; use single-command `intent:` separately.",
+    )
+  }
+  if params?.background ?? false {
+    return run_dispatch_error(
+      "Error: `background: true` is only supported with single-command `run({ command: ... })`.",
+    )
+  }
+  const raw_commands = params?.commands ?? []
+  if type_of(raw_commands) != "list" {
+    return run_dispatch_error(
+      "Error: run `commands:` must be an array of strings or { command, label?, cwd?, timeout_ms? } objects.",
+    )
+  }
+  const count = len(raw_commands)
+  guard count > 0 else {
+    return run_dispatch_error("Error: run `commands:` must include at least one command.")
+  }
+  if count > MAX_BULK_RUN_COMMANDS {
+    return run_dispatch_error(
+      "Error: run `commands:` is capped at ${to_string(MAX_BULK_RUN_COMMANDS)} commands per call.",
+    )
+  }
+  let entries: list = []
+  let index = 1
+  for raw in raw_commands {
+    const entry = agent_run_bulk_entry(raw, params, index)
+    if !entry?.ok {
+      return run_dispatch_error("Error: ${entry?.error ?? "invalid `commands` entry"}")
+    }
+    const request_params = {
+      command: entry.command,
+      argv: entry?.argv,
+      cwd: entry.cwd,
+      timeout_ms: entry.timeout_ms,
+      reason: entry.reason,
+      background: true,
+      tool_call_id: params?.tool_call_id ?? params?._tool_call_id ?? "",
+    }
+    const built = agent_run_build_request(
+      harness,
+      request_params,
+      entry.command,
+      "",
+      "",
+      "model",
+      entry?.argv,
+    )
+    if built.kind != "request" {
+      return agent_run_build_error(built, entry.command)
+    }
+    entries = entries
+      + [
+        entry
+          + {request: built.request, command_policy: built.command_policy},
+      ]
+    index += 1
+  }
+  let records: list = []
+  let outputs: list = []
+  let statuses: list = []
+  for entry in entries {
+    harness.runtime.command_policy_push(entry.command_policy)
+    const start = host_process_background_exec(harness, entry.request)
+    harness.runtime.command_policy_pop()
+    const start_error = run_policy_status_result(start, entry.command)
+    if start_error != nil {
+      records = records
+        + [
+          entry
+            + {
+              immediate_output: agent_run_bulk_section(entry.label, start_error.text),
+              command_status: start_error.run_outcome.command_status,
+            },
+        ]
+      continue
+    }
+    const handle_id = start.handle_id
+    if !handle_id {
+      records = records
+        + [
+          entry
+            + {
+              immediate_output:
+                "[${entry.label}]\nError: command runner did not return a background handle.",
+            },
+        ]
+      continue
+    }
+    records = records + [entry + {handle_id: handle_id}]
+  }
+  for entry in records {
+    if entry?.immediate_output ?? "" {
+      outputs = outputs + [entry.immediate_output]
+      statuses = statuses + [to_string(entry?.command_status ?? "unknown")]
+      continue
+    }
+    const waited = agent_run_bulk_wait_terminal(harness.tools, entry)
+    if !waited.completed || waited.result == nil {
+      outputs = outputs
+        + ["[${entry.label}]\nError: ${waited.error ?? "command wait failed"}"]
+      statuses = statuses + ["unknown"]
+      continue
+    }
+    const result = waited.result
+    const wait_error = run_policy_status_result(result, entry.command)
+    if wait_error != nil {
+      outputs = outputs + [agent_run_bulk_section(entry.label, wait_error.text)]
+      statuses = statuses + [wait_error.run_outcome.command_status]
+      continue
+    }
+    const formatted = agent_run_format_result(
+      harness,
+      result,
+      {command: entry.command, intent: "", ecosystem: "", cwd: entry.cwd, artifact_snapshot: nil},
+    )
+    outputs = outputs + [agent_run_bulk_section(entry.label, formatted.text)]
+    statuses = statuses + [formatted.run_outcome.command_status]
+  }
+  return run_dispatch_bulk_result(join(outputs, "\n\n"), statuses)
+}
+
+/** Execute an explicit shell command or a resolved test/build/lint intent. */
+fn agent_run_single(
+  harness: Harness,
+  params: dict,
+  origin: RunCommandOrigin,
+  verifier_authority: unknown = nil,
+) -> RunDispatchResult {
+  const binding = tool_invocation_binding()
+  const resolved = if binding?.run_resolution != nil && (binding?.origin ?? "model") == origin {
+    binding.run_resolution
+  } else {
+    agent_run_resolve(harness, params)
+  }
+  if !resolved?.ok {
+    return run_dispatch_error("Error: ${resolved?.error ?? "could not resolve command"}")
+  }
+  const command = resolved.command
+  // Look at the verifier's runner stand-ins before any command can write one.
+  const session_id = active_session_goal_id(pick(harness, ["env", "agent"]))
+  const active_verifier = active_session_verify_command(pick(harness, ["env", "agent"]), session_id)
+  const _ = observe_verifier_shadow_baseline(harness, session_id, active_verifier)
+  // A command run in a linked worktree can write a stand-in there, where
+  // `verify` later runs: look there too.
+  const run_cwd = to_string(params?.cwd ?? "").trim()
+  if run_cwd {
+    const _ = observe_verifier_shadow_baseline(
+      harness,
+      session_id,
+      active_verifier,
+      if path_is_absolute(run_cwd) {
+        run_cwd
+      } else {
+        path_join(host_project_root(harness), run_cwd)
+      },
+    )
+  }
+  const argv = resolved?.argv
+  const resolved_intent = resolved.resolved_intent
+  const resolved_ecosystem = resolved.resolved_ecosystem
+  const verification_intent = verification_intent_hint(params, resolved_intent)
+  const background = params?.background ?? false
+  const built = agent_run_build_request(
+    harness,
+    params
+      + {background: background}
+      + auto_background_command_params(params),
+    command,
+    resolved_intent,
+    resolved_ecosystem,
+    origin,
+    argv,
+    verifier_authority,
+  )
+  if built.kind != "request" {
+    return agent_run_build_error(built, command)
+  }
+  const artifact_snapshot = if VERIFY_INTENTS.contains(verification_intent) && !background {
+    snapshot_test_result_artifacts(harness, command, params?.cwd ?? "")
+  } else {
+    {complete: true, records: []}
+  }
+  const result = if built.command_policy == nil {
+    if background {
+      host_process_background_exec(harness, built.request)
+    } else {
+      host_process_exec(harness, built.request)
+    }
+  } else {
+    harness.runtime.command_policy_push(built.command_policy)
+    const dispatched = if background {
+      host_process_background_exec(harness, built.request)
+    } else {
+      host_process_exec(harness, built.request)
+    }
+    harness.runtime.command_policy_pop()
+    dispatched
+  }
+  const status_error = run_policy_status_result(result, command)
+  if status_error != nil {
+    return status_error
+  }
+  return agent_run_format_result(
+    harness,
+    result,
+    {
+      command: command,
+      intent: verification_intent,
+      ecosystem: resolved_ecosystem,
+      cwd: params?.cwd ?? "",
+      artifact_snapshot: artifact_snapshot,
+    },
+  )
+}
+
+/**
+ * The `run` tool's typed producer result: rendered text plus the command and test
+ * facts the dispatch already established.
+ *
+ * An exact active-verifier command is promoted to the first-class verifier
+ * boundary; its prepared command and execution root are consumed unchanged.
+ */
+pub fn agent_run_result(
+  harness: Harness,
+  params: dict,
+  verifier_authority: unknown = nil,
+) -> RunDispatchResult {
+  if params?.commands != nil {
+    if params?.input_env != nil {
+      return run_dispatch_error(
+        "Named inputs work with one foreground command per call. Use command or argv instead of commands.",
+      )
+    }
+    return agent_run_bulk(harness, params)
+  }
+  const binding = tool_invocation_binding()
+  if params?.input_env == nil
+    && (binding?.origin == "declared_verifier"
+      || (binding == nil && run_is_exact_active_verifier(harness, params))) {
+    return agent_verify_result(
+      harness,
+      {
+        reason: params?.reason ?? "exact active verifier promoted from run",
+        tool_call_id: params?.tool_call_id ?? params?._tool_call_id ?? "",
+      },
+      verifier_authority,
+    )
+  }
+  return agent_run_single(harness, params, "model")
+}
+
+pub fn agent_run(harness: Harness, params: dict) -> string {
+  return agent_run_result(harness, params).text
+}
+
+/** Collect a running command with the same formatting and test parsing a fresh run gets. */
+pub type CommandWaiter = fn(HarnessTools, dict) -> ProcessExecutionResult
+
+fn agent_run_join(
+  harness: Harness,
+  params: dict,
+  resolved: dict,
+  handle_id: string,
+  wait_for_command: CommandWaiter,
+) -> RunDispatchResult {
+  const waited = try {
+    wait_for_command(harness.tools, {handle_id: handle_id, timeout_ms: JOIN_WAIT_MS})
+  }
+  if is_err(waited) {
+    return run_dispatch_error("Error: ${unwrap_err(waited)}")
+  }
+  return agent_run_format_result(
+    harness,
+    unwrap(waited),
+    {
+      command: resolved.command,
+      intent: verification_intent_hint(params, resolved.resolved_intent),
+      ecosystem: resolved.resolved_ecosystem,
+      cwd: params?.cwd ?? "",
+      artifact_snapshot: nil,
+    },
+  )
+}
+
+/** Execute the active verifier through the internal evidence-preserving run path. */
+pub fn agent_verify_result(
+  harness: Harness,
+  params: dict,
+  verifier_authority: unknown = nil,
+  wait_for_command: CommandWaiter = host_process_wait,
+) -> RunDispatchResult {
+  const binding = tool_invocation_binding()
+  const prepared = if binding?.origin == "declared_verifier" {
+    binding
+  } else {
+    const result = try {
+      agent_verify_preparation(harness, params)
+    }
+    if is_err(result) {
+      return run_dispatch_error("Error: ${unwrap_err(result)}")
+    }
+    unwrap(result)
+  }
+  const refusal = prepared.operation?.refusal ?? ""
+  if refusal {
+    return run_dispatch_error("Error: ${refusal}")
+  }
+  const command = prepared.arguments.verify_command
+  // One verifier per write: join the run the latest write is waiting on and
+  // cancel runs a newer write made stale, rather than start another process.
+  const runs = declared_verifier_runs(
+    harness,
+    active_session_goal_id(pick(harness, ["env", "agent"])),
+    command,
+  )
+  for stale in runs.stale_running {
+    const _ = host_process_cancel(harness.tools, {handle_id: stale, wait_result_ms: 250})
+  }
+  if runs.running != "" {
+    const verified = verify_result_failing_closed(
+      harness,
+      agent_run_join(
+        harness,
+        prepared.arguments,
+        prepared.run_resolution,
+        runs.running,
+        wait_for_command,
+      ),
+      command,
+      prepared.arguments.cwd,
+      prepared.session_id,
+    )
+    return append_native_verification(harness.fs, verified, prepared ?? {})
+  }
+  const result = agent_run_single(
+    harness,
+    prepared.arguments,
+    "declared_verifier",
+    verifier_authority,
+  )
+  const verified = verify_result_failing_closed(
+    harness,
+    result,
+    command,
+    prepared.arguments.cwd,
+    prepared.session_id,
+  )
+  return append_native_verification(harness.fs, verified, prepared ?? {})
+}
+
+pub fn agent_verify(harness: Harness, params: dict, verifier_authority: unknown = nil) -> string {
+  return agent_verify_result(harness, params, verifier_authority).text
+}

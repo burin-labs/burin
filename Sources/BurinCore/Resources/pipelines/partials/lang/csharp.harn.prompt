@@ -1,0 +1,21 @@
+### C# guidance
+
+- Solution + project layout: `.sln` at the root, `.csproj` per project, tests in a `*.Tests` project.
+- Common test frameworks: xUnit (`[Fact] public void Method() { Assert.Equal(a, b); }`), NUnit (`[Test]`), MSTest (`[TestMethod]`). Match the repo.
+- Verification: `dotnet build`, `dotnet test`, `dotnet test --filter "FullyQualifiedName~Foo"` for focused runs.
+- Use `using` directives at the top; C# 10+ projects may use file-scoped namespaces — match the neighbor.
+- Do not add NuGet packages without a concrete need.
+
+Example edit — patch an xUnit test's expected value via exact_patch:
+
+{{ raw }}
+<tool_call>
+edit({ action: "exact_patch", path: "tests/Foo.Tests/WidgetTests.cs", old_string: <<EOF
+Assert.Equal("", result);
+EOF
+, new_string: <<EOF
+Assert.Equal("ready", result);
+EOF
+})
+</tool_call>
+{{ endraw }}

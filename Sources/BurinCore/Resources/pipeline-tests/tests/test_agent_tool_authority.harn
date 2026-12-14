@@ -1,0 +1,69 @@
+import { with_scenario } from "std/testing"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import {
+  loop_options_for_subagent_mode,
+  tool_names_for_mode_and_task,
+} from "../../pipelines/lib/runtime/agent-loop"
+import {
+  read_only_task_intent_fixture,
+  write_task_intent_fixture,
+} from "./task_intent_test_helpers"
+import { unified_loop_host_mocks, unified_loop_turn_preview } from "./unified_loop_test_helpers"
+
+pipeline test_agent_tools_do_not_treat_a_classifier_label_as_permission(harness: Harness) {
+  reset_bootstrap_cache("")
+  const task = "Inspect the implementation and explain what it does."
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {selected_tool_format: "native", task: task, task_intent: read_only_task_intent_fixture()},
+      ),
+      llm: [],
+    },
+    { _ ->
+      const names = tool_names_for_mode_and_task(harness, "agent", task)
+      assert(names.contains("look"), "the agent surface must have reached a real tool registry")
+      assert(names.contains("edit"), "an inferred task label must not hide the agent's edit tool")
+      assert(names.contains("run"), "an inferred task label must not hide command execution")
+      const opts = loop_options_for_subagent_mode(harness, "agent", "system", task)
+      assert(
+        opts?.read_only_stance == nil,
+        "the classifier must not arm a second permission policy",
+      )
+      assert((opts?.policy?.tools ?? []).contains("edit"), "the served edit tool must be callable")
+      const ask = tool_names_for_mode_and_task(harness, "ask", task)
+      assert(ask.contains("look"), "the explicitly selected ask mode must remain usable")
+      assert(!ask.contains("edit"), "the explicitly selected ask mode must still forbid writes")
+      assert(!ask.contains("run"), "the explicitly selected ask mode must still forbid execution")
+      assert_eq(len(harness.llm.mock_calls()), 0)
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_named_targets_do_not_hide_agent_capabilities(harness: Harness) {
+  reset_bootstrap_cache("")
+  const task = "Fix the clamp boundary.\n\n## TARGET FILES\n- EDIT: src/calc.py"
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {selected_tool_format: "native", task: task, task_intent: write_task_intent_fixture()},
+      ),
+      llm: [],
+    },
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, task, "agent")
+      assert_eq(preview?.lane?.target_paths, ["src/calc.py"])
+      const names = preview?.tool_names ?? []
+      assert(names.contains("edit"), "the named target must reach an editing surface")
+      assert(names.contains("dispatch"), "a named target must not hide delegation")
+      assert(names.contains("glob"), "a named target must not hide discovery")
+      assert_eq(len(harness.llm.mock_calls()), 0)
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}

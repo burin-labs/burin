@@ -1,0 +1,43 @@
+import { source_files } from "./lib/repository-scripts"
+
+/** Find executable-mode writes, excluding comment lines. */
+pub fn executable_mode_lines(source: string) -> list<int> {
+  let found: list<int> = []
+  let number = 0
+  for line in source.split("\n") {
+    number = number + 1
+    if regex_match(r"^\s*(?://|\*)", line) == nil
+      && regex_match(r"set_mode\s*\(\s*0o[1-7]?[1357]", line) != nil {
+      found = found + [number]
+    }
+  }
+  return found
+}
+
+fn main(harness: Harness) {
+  const sources = source_files(harness.fs, "crates/burin-tui", [".rs"])
+  let errors: list<string> = []
+  for path in sources {
+    if path.ends_with("/util/src/test_exec.rs") {
+      continue
+    }
+    const lines = executable_mode_lines(harness.fs.read_text(path))
+    if len(lines) > 0 {
+      errors = errors
+        + [
+          path + ":" + join(lines.map({ n -> to_string(n) }), ",")
+            + " marks a file executable; use burin_tui_util::test_exec::publish_shell_stub",
+        ]
+    }
+  }
+  harness.stdio.println(
+    "Exec-stub ownership: sources=" + to_string(len(sources)) + " problems="
+      + to_string(len(errors)),
+  )
+  for error in errors {
+    harness.stdio.eprintln(error)
+  }
+  if len(errors) > 0 {
+    harness.runtime.exit(1)
+  }
+}

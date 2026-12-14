@@ -1,0 +1,249 @@
+import { agent_emit_event } from "std/agent/state"
+
+/** Declare that every edit rejection in this session emits a typed metric event. */
+pub fn emit_edit_rejection_metric_contract_receipt(agent: HarnessAgent, session_id: string) -> nil {
+  const _ = try {
+    agent_emit_event(
+      agent,
+      session_id,
+      "typed_checkpoint",
+      {
+        schema: "burin.edit_rejection_metric_contract.v1",
+        receipt_kind: "edit_rejection_metric_contract",
+        event_schema: "burin.edit_rejection.v1",
+        session_id: session_id,
+      },
+    )
+  }
+  return nil
+}
+
+/** Record one tool-side edit rejection as the metric's semantic source event. */
+pub fn emit_edit_rejection_metric_receipt(
+  agent: HarnessAgent,
+  session_id: string,
+  tool_call_id: string,
+  tool_name: string,
+  path: string,
+  rejection_class: string,
+) -> nil {
+  const _ = try {
+    agent_emit_event(
+      agent,
+      session_id,
+      "typed_checkpoint",
+      {
+        schema: "burin.edit_rejection.v1",
+        receipt_kind: "edit_rejection",
+        tool_call_id: tool_call_id,
+        tool_name: tool_name,
+        path: path,
+        rejection_class: rejection_class,
+        session_id: session_id,
+      },
+    )
+  }
+  return nil
+}
+
+fn edit_rejection_path_from_result(text: string) -> string {
+  const lower = (text ?? "").lower()
+  const marker = "not applied to "
+  const pos = lower.index_of(marker)
+  if pos < 0 {
+    return ""
+  }
+  const tail = to_string(text ?? "")[pos + len(marker):]
+  const end = tail.index_of(". Fix")
+  const raw = if end >= 0 {
+    tail[0:end]
+  } else {
+    tail.split("\n")[0] ?? ""
+  }
+  return raw.trim()
+}
+
+fn edit_rejection_path(raw_input: dict, text: string) -> string {
+  for key in ["path", "target_path", "file", "filename"] {
+    const value = to_string(raw_input[key] ?? "").trim()
+    if value {
+      return value
+    }
+  }
+  return edit_rejection_path_from_result(text)
+}
+
+/** Emit the typed metric receipt and return its canonical rejected path. */
+pub fn record_edit_rejection_metric(
+  agent: HarnessAgent,
+  session_id: string,
+  tool_call_id: string,
+  tool_name: string,
+  raw_input: dict,
+  normalized_result_text: string,
+  error_class: string,
+) -> string {
+  const path = edit_rejection_path(raw_input, normalized_result_text)
+  emit_edit_rejection_metric_receipt(agent, session_id, tool_call_id, tool_name, path, error_class)
+  return path
+}
+
+/**
+ * STALL-LADDER RECEIPTS (bc#4903).
+ *
+ * Steering lanes used to leave only prose behind. Mechanism attribution then had to be argued from flag presence, which cannot
+ * separate the two ways a stall lane produces silence — it was never ARMED for
+ * the session, or it was armed, saw the stall, and correctly DECLINED to act.
+ * Both read as "no receipt", and that ambiguity is what makes a post-hoc
+ * "did this lever cause the regression?" question unanswerable.
+ *
+ * The family therefore has two receipt kinds and they are only useful together:
+ *
+ *   `stall_ladder_arming`  — the RESOLVED arming state of one lane, plus the
+ *                            resolved session treatments that modulate it.
+ *                            Emitted on the lane's first evaluation and again
+ *                            whenever the resolved state CHANGES, so an armed
+ *                            lane that never got an opportunity is still visible.
+ *   `stall_ladder_decision` — one decision at an OPPORTUNITY: the lane reached a
+ *                            rung and either acted (`nudge`/`stop`/`warn`/
+ *                            `escalated_warn`) or declined (`none` plus the
+ *                            vetoing `reason`).
+ *
+ * Absence is then unambiguous. No arming receipt at all means the detector never
+ * ran; `armed: false` names why the lane was off; `armed: true` with no decision
+ * receipt means the stall never happened; `armed: true` with a decision receipt
+ * carrying `acted: false` means the lane saw the stall and a guard vetoed it.
+ */
+pub fn stall_ladder_receipt_schema() -> string {
+  return "burin.stall_ladder.v1"
+}
+
+pub fn stall_ladder_arming_receipt_kind() -> string {
+  return "stall_ladder_arming"
+}
+
+pub fn stall_ladder_decision_receipt_kind() -> string {
+  return "stall_ladder_decision"
+}
+
+/** Receipt name used by archived exploration-pressure trials. */
+pub fn stall_ladder_exploration_lane() -> string {
+  return "exploration_budget"
+}
+
+/** The same-file, same-class edit-rejection strategy lane. */
+pub fn stall_ladder_edit_rejection_lane() -> string {
+  return "edit_rejection_loop"
+}
+
+/** The runtime-owned lane census consumed by receipt and liveness projections. */
+pub fn stall_ladder_lanes() -> list<string> {
+  return [stall_ladder_edit_rejection_lane()]
+}
+
+/** Record the strategy chosen for a repeated edit rejection. */
+pub fn emit_edit_rejection_decision_receipt(
+  agent: HarnessAgent,
+  session_id: string,
+  action: string,
+  reason: string,
+  rejection_count: int,
+  path: string,
+  rejection_class: string,
+) -> nil {
+  return emit_stall_ladder_decision_receipt(
+    agent,
+    session_id,
+    stall_ladder_edit_rejection_lane(),
+    "strategy_feedback",
+    action,
+    reason,
+    rejection_count,
+    {path: path, rejection_class: rejection_class},
+  )
+}
+
+/** The `action` value a decision receipt carries when a guard vetoed the rung. */
+pub fn stall_ladder_declined_action() -> string {
+  return "none"
+}
+
+/**
+ * Record one lane's RESOLVED arming state. `treatments` carries the resolved
+ * value of every session-scoped flag the lane consults — resolved, never the
+ * flag's declared default, because those differ and conflating them is exactly
+ * the attribution error this family exists to prevent.
+ */
+pub fn emit_stall_ladder_arming_receipt(
+  agent: HarnessAgent,
+  session_id: string,
+  lane: string,
+  armed: bool,
+  arm_reason: string,
+  treatments: dict = {},
+) -> nil {
+  if !session_id {
+    return nil
+  }
+  const _ = try {
+    agent_emit_event(
+      agent,
+      session_id,
+      "typed_checkpoint",
+      {
+        schema: stall_ladder_receipt_schema(),
+        receipt_kind: stall_ladder_arming_receipt_kind(),
+        kind: stall_ladder_arming_receipt_kind(),
+        status: "fired",
+        lane: lane,
+        armed: armed,
+        arm_reason: arm_reason,
+        treatments: treatments,
+        session_id: session_id,
+      },
+    )
+  }
+  return nil
+}
+
+/**
+ * Record one lane's decision at an opportunity. `acted` is derived from `action`
+ * so a consumer never has to re-derive "did it do anything" from a string table,
+ * and `reason` names the rung that fired or the guard that vetoed it.
+ */
+pub fn emit_stall_ladder_decision_receipt(
+  agent: HarnessAgent,
+  session_id: string,
+  lane: string,
+  rung: string,
+  action: string,
+  reason: string,
+  streak: int,
+  facts: dict = {},
+) -> nil {
+  if !session_id {
+    return nil
+  }
+  const _ = try {
+    agent_emit_event(
+      agent,
+      session_id,
+      "typed_checkpoint",
+      {
+        schema: stall_ladder_receipt_schema(),
+        receipt_kind: stall_ladder_decision_receipt_kind(),
+        kind: stall_ladder_decision_receipt_kind(),
+        status: "fired",
+        lane: lane,
+        rung: rung,
+        action: action,
+        acted: action != stall_ladder_declined_action(),
+        reason: reason,
+        streak: streak,
+        facts: facts,
+        session_id: session_id,
+      },
+    )
+  }
+  return nil
+}

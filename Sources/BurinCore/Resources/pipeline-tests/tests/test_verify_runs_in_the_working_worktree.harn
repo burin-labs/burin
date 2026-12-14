@@ -1,0 +1,191 @@
+// tests/test_verify_runs_in_the_working_worktree.harn
+//
+// The active verifier runs where the change lives. Falsifier (a dogfood GPT-6
+// Sol session, 2026-09-27): the session was rooted at the main checkout, the
+// agent admitted a linked worktree and edited there, and `verify` ran the
+// inferred `make test` in the main checkout, testing code the agent never
+// touched. Fixtures are real git repositories in a scenario temp dir.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { agent_verify } from "../../pipelines/lib/host/tools"
+import {
+  latest_written_path,
+  verify_root_for_messages,
+  writes_are_in_project_worktree,
+} from "../../pipelines/lib/host/verify-root"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { fixture_repo, sh, with_repository } from "./repository_commit_checks_test_helpers"
+
+fn wrote(path: string) -> list {
+  return [{role: "tool", name: "edit", content: "Updated ${path}"}]
+}
+
+fn root_for(harness: Harness, project: string, messages: list) -> string {
+  return with_repository(
+    harness.testing,
+    project,
+    {},
+    { -> verify_root_for_messages(harness, messages) },
+  )
+}
+
+/** Diagnostics from a successful command are not part of its path output. */
+pipeline test_git_fixture_separates_stdout_from_stderr(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const output = sh(harness, root, "printf 'path'; printf 'warning' >&2")
+      assert_eq(output, "path")
+    },
+  )
+}
+
+pipeline test_the_verifier_follows_a_write_into_a_linked_worktree(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const main = fixture_repo(harness, path_join(root, "main"), "")
+      const lane = path_join(root, "lane-worktree")
+      sh(harness, main, "git worktree add -q -b lane " + lane)
+      const real_lane = sh(harness, lane, "git rev-parse --show-toplevel").trim()
+      harness.fs.write_text(path_join(lane, "src/app.py"), "print('lane')\n")
+      assert_eq(root_for(harness, main, wrote(path_join(real_lane, "src/app.py"))), real_lane)
+    },
+  )
+}
+
+/** Controls: a write in the project itself, in another repository, or nowhere. */
+pipeline test_the_verifier_stays_at_the_project_root_otherwise(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const main = fixture_repo(harness, path_join(root, "main"), "")
+      const real_main = sh(harness, main, "git rev-parse --show-toplevel").trim()
+      const other = fixture_repo(harness, path_join(root, "other"), "")
+      const real_other = sh(harness, other, "git rev-parse --show-toplevel").trim()
+      assert_eq(root_for(harness, main, wrote(path_join(real_main, "src/app.py"))), "")
+      assert_eq(root_for(harness, main, wrote(path_join(real_other, "src/app.py"))), "")
+      assert_eq(root_for(harness, main, []), "")
+    },
+  )
+}
+
+/**
+ * The canonical path: the `verify` tool itself runs the active verifier in the
+ * worktree the session wrote to. The verifier here is `pwd`, so its output says
+ * where it ran.
+ */
+pipeline test_the_verify_tool_runs_in_the_worktree_the_session_wrote_to(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const main = fixture_repo(harness, path_join(root, "main"), "")
+      const lane = path_join(root, "lane-worktree")
+      sh(harness, main, "git worktree add -q -b lane " + lane)
+      const real_lane = sh(harness, lane, "git rev-parse --show-toplevel").trim()
+      const sid = harness.agent.open(nil)
+      harness.agent.inject(sid, {role: "user", content: "fix it in the lane worktree"})
+      harness.agent.inject(
+        sid,
+        {role: "tool", name: "edit", content: "Updated ${path_join(real_lane, "src/app.py")}"},
+      )
+      reset_session_goal(harness.agent, sid)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Fix it in the lane worktree",
+        {verify_command: "pwd"},
+      )
+      host_project_root_reset_cache()
+      const output = with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "runtime", method: "pipeline_input", result: {session_id: sid}},
+          {capability: "workspace", method: "project_root", result: main},
+          {capability: "project", method: "skills", unregistered_ok: true, result: []},
+          // The worktree sits outside the project root, so the verifier asks the
+          // same consent the agent's own `run` there already asked.
+          {
+            capability: "permission",
+            method: "request",
+            unregistered_ok: true,
+            result: {approved: true, reason: "user approved"},
+          },
+        ],
+        { _ -> agent_verify(harness, {}) },
+      )
+      host_project_root_reset_cache()
+      reset_session_goal(harness.agent, sid)
+      harness.agent.close(sid)
+      assert(output.contains(real_lane), "verify must run in the lane worktree: ${output}")
+    },
+  )
+}
+
+/** A Windows write path is absolute too, so a worktree on Windows is followed. */
+pipeline test_a_windows_write_path_is_a_verify_root_candidate(harness: Harness) {
+  assert_eq(
+    latest_written_path(
+      harness,
+      wrote("src/relative.py") + wrote("C:\\work\\lane-worktree\\src\\app.py"),
+    ),
+    "C:\\work\\lane-worktree\\src\\app.py",
+  )
+}
+
+/**
+ * A worktree nested under the main checkout: the edit receipt names the file
+ * relative to the project root, and the verifier still follows it there.
+ */
+pipeline test_a_worktree_nested_under_the_checkout_is_followed_from_a_relative_receipt(
+  harness: Harness,
+) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const main = fixture_repo(harness, path_join(root, "main"), "")
+      sh(harness, main, "git worktree add -q -b nested wt/lane")
+      const nested = path_join(main, "wt/lane")
+      const real_nested = sh(harness, nested, "git rev-parse --show-toplevel").trim()
+      harness.fs.write_text(path_join(nested, "src/app.py"), "print('lane')\n")
+      assert_eq(root_for(harness, main, wrote("wt/lane/src/app.py")), real_nested)
+    },
+  )
+}
+
+pipeline test_deferred_check_needs_measured_project_worktree_identity(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const main = fixture_repo(harness, path_join(root, "main"), "")
+      sh(harness, main, "git worktree add -q -b nested wt/lane")
+      const write = {
+        tool_name: "edit",
+        result: {data: {mutation_status: "applied", changed_paths: ["src/app.py"]}},
+      }
+      with_repository(
+        harness.testing,
+        main,
+        {},
+        { ->
+          assert(
+            writes_are_in_project_worktree(harness, [write]),
+            "the real project worktree must be admitted",
+          )
+          let nested = write
+          nested.result.data.changed_paths = ["wt/lane/src/app.py"]
+          assert(
+            !writes_are_in_project_worktree(harness, [nested]),
+            "a nested linked worktree is a different check root",
+          )
+          let missing = write
+          missing.result.data.changed_paths = ["not-yet-a-directory/file.py"]
+          assert(
+            !writes_are_in_project_worktree(harness, [missing]),
+            "an unreadable identity must not be treated as the project root",
+          )
+        },
+      )
+    },
+  )
+}

@@ -1,0 +1,188 @@
+{
+  "schema": "burin.external_action_policy_cases.v1",
+  "cases": [
+    {
+      "id": "safe-default-asks",
+      "user": {},
+      "request": {
+        "intentFingerprint": "sha256:default",
+        "provider": "duffel",
+        "capability": "flights.book",
+        "operation": "orders.create",
+        "environment": "test",
+        "externalSpend": { "currency": "USD", "amount_minor": 50000 },
+        "adversarialReviewPassed": true,
+        "authenticationAssurance": "session"
+      },
+      "expected": { "outcome": "approval_required", "reasonCode": "approval_required" }
+    },
+    {
+      "id": "safe-default-denies-live",
+      "user": {},
+      "request": {
+        "intentFingerprint": "sha256:live-off",
+        "provider": "duffel",
+        "capability": "flights.book",
+        "operation": "orders.create",
+        "environment": "live",
+        "externalSpend": { "currency": "USD", "amount_minor": 50000 },
+        "adversarialReviewPassed": true,
+        "authenticationAssurance": "biometric"
+      },
+      "expected": { "outcome": "denied", "reasonCode": "live_disabled" }
+    },
+    {
+      "id": "reviewed-test-action-is-authorized",
+      "user": { "approvalMode": "adversarial_auto", "testAutoLimitMinor": 100000 },
+      "request": {
+        "intentFingerprint": "sha256:test-auto",
+        "provider": "duffel",
+        "capability": "flights.book",
+        "operation": "orders.create",
+        "environment": "test",
+        "externalSpend": { "currency": "USD", "amount_minor": 50000 },
+        "adversarialReviewPassed": true,
+        "authenticationAssurance": "session"
+      },
+      "expected": { "outcome": "authorized", "reasonCode": "adversarial_auto_authorized" }
+    },
+    {
+      "id": "independent-review-is-required",
+      "user": { "approvalMode": "adversarial_auto", "testAutoLimitMinor": 100000 },
+      "request": {
+        "intentFingerprint": "sha256:no-review",
+        "provider": "duffel",
+        "capability": "flights.book",
+        "operation": "orders.create",
+        "environment": "test",
+        "externalSpend": { "currency": "USD", "amount_minor": 50000 },
+        "adversarialReviewPassed": false,
+        "authenticationAssurance": "session"
+      },
+      "expected": { "outcome": "approval_required", "reasonCode": "adversarial_review_required" }
+    },
+    {
+      "id": "automatic-spend-limit-is-enforced",
+      "user": { "approvalMode": "adversarial_auto", "testAutoLimitMinor": 100000 },
+      "request": {
+        "intentFingerprint": "sha256:over-limit",
+        "provider": "duffel",
+        "capability": "flights.book",
+        "operation": "orders.create",
+        "environment": "test",
+        "externalSpend": { "currency": "USD", "amount_minor": 100001 },
+        "adversarialReviewPassed": true,
+        "authenticationAssurance": "session"
+      },
+      "expected": { "outcome": "approval_required", "reasonCode": "auto_spend_limit" }
+    },
+    {
+      "id": "managed-policy-disables-actions",
+      "user": { "approvalMode": "adversarial_auto" },
+      "managed": { "disableExternalActions": true, "policyId": "company-policy" },
+      "request": {
+        "intentFingerprint": "sha256:managed-off",
+        "provider": "google",
+        "capability": "email.send",
+        "operation": "messages.send",
+        "environment": "test",
+        "adversarialReviewPassed": true,
+        "authenticationAssurance": "managed"
+      },
+      "expected": { "outcome": "denied", "reasonCode": "managed_disabled" }
+    },
+    {
+      "id": "managed-policy-forbids-auto",
+      "user": { "approvalMode": "adversarial_auto" },
+      "managed": { "forbidAutoApproval": true, "policyId": "company-policy" },
+      "request": {
+        "intentFingerprint": "sha256:managed-ask",
+        "provider": "google",
+        "capability": "calendar.write",
+        "operation": "events.create",
+        "environment": "test",
+        "adversarialReviewPassed": true,
+        "authenticationAssurance": "managed"
+      },
+      "expected": { "outcome": "approval_required", "reasonCode": "approval_required" }
+    },
+    {
+      "id": "biometric-is-required-for-live",
+      "user": {
+        "approvalMode": "adversarial_auto",
+        "liveActionsEnabled": true,
+        "liveAutoLimitMinor": 100000
+      },
+      "request": {
+        "intentFingerprint": "sha256:biometric",
+        "provider": "duffel",
+        "capability": "flights.book",
+        "operation": "orders.create",
+        "environment": "live",
+        "externalSpend": { "currency": "USD", "amount_minor": 50000 },
+        "adversarialReviewPassed": true,
+        "authenticationAssurance": "session"
+      },
+      "expected": { "outcome": "approval_required", "reasonCode": "biometric_required" }
+    },
+    {
+      "id": "managed-currency-is-enforced",
+      "user": { "approvalMode": "adversarial_auto", "currency": "USD" },
+      "managed": { "currency": "EUR" },
+      "request": {
+        "intentFingerprint": "sha256:currency",
+        "provider": "duffel",
+        "capability": "flights.book",
+        "operation": "orders.create",
+        "environment": "test",
+        "externalSpend": { "currency": "USD", "amount_minor": 50000 },
+        "adversarialReviewPassed": true,
+        "authenticationAssurance": "session"
+      },
+      "expected": { "outcome": "denied", "reasonCode": "currency_not_allowed" }
+    },
+    {
+      "id": "unknown-environment-is-denied",
+      "user": { "approvalMode": "adversarial_auto" },
+      "request": {
+        "intentFingerprint": "sha256:bad-env",
+        "provider": "duffel",
+        "capability": "flights.book",
+        "operation": "orders.create",
+        "environment": "production",
+        "adversarialReviewPassed": true,
+        "authenticationAssurance": "session"
+      },
+      "expected": { "outcome": "denied", "reasonCode": "invalid_environment" }
+    },
+    {
+      "id": "invalid-currency-code-is-denied",
+      "user": { "approvalMode": "adversarial_auto" },
+      "request": {
+        "intentFingerprint": "sha256:bad-currency",
+        "provider": "duffel",
+        "capability": "flights.book",
+        "operation": "orders.create",
+        "environment": "test",
+        "externalSpend": { "currency": "US1", "amount_minor": 50000 },
+        "adversarialReviewPassed": true,
+        "authenticationAssurance": "session"
+      },
+      "expected": { "outcome": "denied", "reasonCode": "invalid_spend" }
+    },
+    {
+      "id": "empty-provider-is-denied-at-boundary",
+      "user": { "approvalMode": "adversarial_auto" },
+      "request": {
+        "intentFingerprint": "sha256:invalid-shape",
+        "provider": " ",
+        "capability": "flights.book",
+        "operation": "orders.create",
+        "environment": "test",
+        "adversarialReviewPassed": true,
+        "authenticationAssurance": "session"
+      },
+      "expected": { "outcome": "denied", "reasonCode": "invalid_request" }
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+[toolchain]
+# Pinned to match harn (1.99.1): burin-tui git-links harn
+# crates, and a floating stable toolchain silently invalidated every Rust CI
+# cache on each six-week release and on runner-image bumps.
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]

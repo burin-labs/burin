@@ -1,0 +1,144 @@
+// Gate for the baseline model policy: the governance doc's slot table, every
+// model-id literal under scripts/, and the primary's catalog route must agree
+// with scripts/lib/baseline-model-policy.harn.
+//
+// It reads (and therefore must be TRIGGERED by):
+//   - scripts/lib/baseline-model-policy.harn         the owner
+//   - docs/eval/measurement-governance.md            the declared projection
+//   - every tracked scripts/**/*.{sh,harn}           the code projection
+//   - Sources/BurinCore/Resources/provider-catalog/  the route capability facts
+// The governance doc is listed in the CI `harn` path filter explicitly for this.
+import { parse_args } from "std/cli"
+import { read_json } from "std/fs"
+import { git_run } from "std/git"
+import {
+  audit_baseline_model_policy,
+  baseline_model_policy,
+  baseline_policy_doc_path,
+  native_tool_calling_waivers,
+  primary_route_capability,
+  repo_provider_catalog_path,
+  resolve_catalog_route,
+} from "./lib/baseline-model-policy"
+
+fn root_dir(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), ".."))
+}
+
+fn arg_spec() -> list {
+  return [
+    {kind: "flag", name: "json", flags: ["--json"], default: false},
+    {kind: "flag", name: "help", flags: ["--help", "-h"], default: false},
+  ]
+}
+
+fn usage() -> string {
+  return join(
+    [
+      "usage: harn run scripts/check-baseline-model-policy.harn -- [--json]",
+      "",
+      "Fails when the baseline model policy in scripts/lib/baseline-model-policy.harn",
+      "disagrees with docs/eval/measurement-governance.md, with any model-id literal",
+      "under scripts/ (outside scripts/tests/), or with the provider catalog's",
+      "tool_support or exact retirement facts for the declared primary's route.",
+    ],
+    "\n",
+  )
+}
+
+fn scanned_paths(process: HarnessProcess, root: string) -> list {
+  const child = git_run(
+    process,
+    ["ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "scripts"],
+    {repo: root, timeout_ms: 30000, max_inline_bytes: 4000000},
+  )
+  if !child.success {
+    throw "could not list scripts/ sources: "
+      + to_string(child.stderr ?? child.combined ?? "git ls-files failed")
+  }
+  return to_string(child.stdout ?? "").split("\0").filter(
+    { path -> path.ends_with(".sh") || path.ends_with(".harn") },
+  )
+    .sorted()
+}
+
+/** A green run under a waiver must still say which route is exempt. */
+fn print_waivers(stdio: HarnessStdio, catalog: any) {
+  for waiver in native_tool_calling_waivers() {
+    const route = resolve_catalog_route(catalog, to_string(waiver.model))
+    const capability = primary_route_capability(route.entry ?? {})
+    stdio.println(
+      "  native-tool-calling waiver (" + to_string(waiver.issue) + "): `"
+        + to_string(waiver.model)
+        + "` -> `"
+        + route.model_id
+        + "` ["
+        + route.provider
+        + "] "
+        + capability.detail,
+    )
+  }
+}
+
+fn main(harness: Harness) {
+  const parsed = parse_args(argv, arg_spec())
+  if parsed.help {
+    harness.stdio.println(usage())
+    return nil
+  }
+  const root = root_dir(harness.fs)
+  let files = []
+  for path in scanned_paths(harness.process, root) {
+    files = files + [{path: path, text: harness.fs.read_text(path_join(root, path))}]
+  }
+  const catalog = read_json(harness.fs, repo_provider_catalog_path(root))
+  const policy = baseline_model_policy()
+  const result = audit_baseline_model_policy(
+    files,
+    harness.fs.read_text(baseline_policy_doc_path(root)),
+    catalog,
+  )
+  if parsed.json {
+    harness.stdio.println(
+      json_stringify(
+        result
+          + {
+            policy: policy,
+            native_waivers: native_tool_calling_waivers(),
+            scanned_files: len(files),
+          },
+      ),
+    )
+    if !result.ok {
+      harness.runtime.exit(1)
+    }
+    return nil
+  }
+  if !result.ok {
+    harness.stdio.eprintln("baseline model policy is out of sync:")
+    for violation in result.violations {
+      harness.stdio.eprintln("  [" + violation.kind + "] " + violation.detail)
+    }
+    harness.stdio.eprintln("")
+    harness.stdio.eprintln(
+      "The slot values live in scripts/lib/baseline-model-policy.harn. Change them there,"
+        + " then make the doc, the code defaults and the catalog route agree.",
+    )
+    harness.runtime.exit(1)
+  }
+  harness.stdio.println(
+    "baseline model policy is consistent across " + to_string(len(files))
+      + " scripts/ sources, docs/eval/measurement-governance.md and the provider catalog"
+      + " (primary `"
+      + policy.primary
+      + "`, zero-cost control `"
+      + policy.zero_cost_control
+      + "`).",
+  )
+  print_waivers(harness.stdio, catalog)
+  if policy?.primary_retirement != nil {
+    harness.stdio.println(
+      "Headline measurements are suspended; choose an explicit active model for a separate measurement epoch.",
+    )
+  }
+}

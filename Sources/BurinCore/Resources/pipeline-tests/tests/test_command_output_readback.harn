@@ -1,0 +1,141 @@
+// tests/test_command_output_readback.harn
+//
+// bc#9531. A finished command's summarized output must stay readable.
+//
+// The command runner writes each command's output to an artifact under the OS
+// temp directory, outside the workspace. In a live session the code index is
+// built over the workspace and a workspace-rooted execution policy is in force,
+// so a reader that goes through the code index or the workspace file API is
+// refused for that artifact. The summary then prints empty head and tail
+// windows, and a read by handle answers "No command output available" while the
+// artifact is still on disk. The agent's only way to see the output is to rerun
+// the command.
+//
+// The fixture reproduces the live shape: the code index is initialised over the
+// workspace and the reads run under a workspace-rooted execution policy. Without
+// that shape the index falls back to a raw path read and the test passes
+// whatever the reader does.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_codeindex_ensure_initialised } from "../../pipelines/lib/host/codeindex"
+import { agent_read_command_output, agent_run_result } from "../../pipelines/lib/host/tools"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+import { typed_wait_command_handler } from "../../pipelines/lib/tools/typed-surface-handlers"
+import { empty_runtime_input_mocks } from "./test_fixtures"
+
+const BACKGROUND_OVERRIDE_KEY: string = "burin.background_commands.test_variant_override"
+
+const LINE_COUNT: int = 300
+
+fn handle_from_start(result: string) -> string {
+  const captures = regex_captures(r"Handle: ([^ ]+)", result) ?? []
+  const handle_id = captures[0]?.groups[0] ?? ""
+  if handle_id == "" {
+    throw "background start must render a handle id: ${result}"
+  }
+  return handle_id
+}
+
+fn hinted_path(summary: string) -> string {
+  const captures = regex_captures(r#"read_command_output\(\{ path: "([^"]+)""#, summary) ?? []
+  const path = captures[0]?.groups[0] ?? ""
+  if path == "" {
+    throw "a truncated summary must name the read that fetches the omitted lines: ${summary}"
+  }
+  return path
+}
+
+/**
+ * Every omitted line of a finished command reads back by handle and by the
+ * path the summary's hint names, and the summary's own windows are not blank.
+ */
+@serial(group: "codeindex")
+pipeline test_finished_command_output_reads_back_outside_the_workspace(harness: Harness) {
+  harness.runtime.store_set(BACKGROUND_OVERRIDE_KEY, "on")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "main.go"), "package main\n")
+      const stats = host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      assert(stats != nil, "the code index must be built over the workspace, as in a live session")
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          const started = agent_run_result(
+            harness,
+            {command: "seq 1 ${LINE_COUNT}", cwd: dir, background: true},
+          )
+          const handle_id = handle_from_start(started.text)
+          const policy = {workspace_roots: [dir]}
+          harness.runtime.with_execution_policy(
+            policy,
+            fn() {
+              const waited = typed_wait_command_handler(
+                harness,
+                {handle_id: handle_id, timeout_ms: 30000},
+              )
+              const summary = waited.text
+              assert_eq(waited.data.command_status, "succeeded")
+              const by_handle = agent_read_command_output(
+                harness.tools,
+                {handle_id: handle_id, offset: 150, limit: 3},
+              )
+              assert_eq(
+                by_handle.trim(),
+                "150\n151\n152",
+                "an omitted range must read back by handle after the command finished",
+              )
+              const path = hinted_path(summary)
+              const by_path = agent_read_command_output(
+                harness.tools,
+                {path: path, offset: 150, limit: 3},
+              )
+              assert_eq(
+                by_path.trim(),
+                "150\n151\n152",
+                "an omitted range must read back by the path the hint names",
+              )
+              const whole = agent_read_command_output(
+                harness.tools,
+                {handle_id: handle_id, offset: 1, limit: 500},
+              )
+              assert_eq(
+                len(whole.trim().split("\n")),
+                LINE_COUNT,
+                "a whole-output read returns every line",
+              )
+              assert(
+                summary.contains("---\n1\n") && summary.contains("\n${LINE_COUNT}"),
+                "the summary's head and tail windows must show the first and last lines: ${summary}",
+              )
+              return nil
+            },
+          )
+          const outside = agent_read_command_output(
+            harness.tools,
+            {path: path_join(dir, "main.go"), offset: 1, limit: 5},
+          )
+          assert(
+            !outside.contains("package main"),
+            "the command-output reader must not read a file that is not a command artifact: ${outside}",
+          )
+        },
+      )
+    },
+  )
+  harness.runtime.store_set(BACKGROUND_OVERRIDE_KEY, nil)
+}
+
+/**
+ * The hint names `read_command_output` with a `path` under the OS temp
+ * directory. A workspace path parameter would put that argument through the
+ * workspace boundary before the handler runs, and the boundary refuses it.
+ */
+pipeline test_read_command_output_path_is_not_a_workspace_path(harness: Harness) {
+  const annotations = tool_annotations_registry()?.read_command_output ?? {}
+  assert(
+    !(annotations?.arg_schema?.path_params ?? []).contains("path"),
+    "the artifact path must not be declared a workspace path parameter",
+  )
+}

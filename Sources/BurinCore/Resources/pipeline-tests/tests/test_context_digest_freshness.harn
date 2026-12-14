@@ -1,0 +1,193 @@
+import { with_scenario } from "std/testing"
+import { ensure_skills_exist } from "../../pipelines/lib/host/enrichment-strategy"
+import {
+  ContextDigestArtifact,
+  ContextDigestManifest,
+  context_digest_manifest_from_value,
+  host_context_digests_are_usable,
+  select_context_digest_artifact,
+} from "../../pipelines/lib/host/metadata"
+import {
+  ProjectIntakeStatus,
+  empty_project_intake_status,
+} from "../../pipelines/lib/host/project-intake"
+
+fn stale_intake_status(count: int) -> ProjectIntakeStatus {
+  let status = empty_project_intake_status()
+  status.stale_context_digest_count = count
+  return status
+}
+
+fn digest_artifact(
+  id: string,
+  file: string,
+  scope: string,
+  language: string,
+  role: string,
+) -> ContextDigestArtifact {
+  return ContextDigestArtifact {
+    id: id,
+    file: file,
+    path_scope: scope,
+    language: language,
+    output_role: role,
+    freshness: "fresh",
+    raw: {tokenCount: 64, confidence: 1.0},
+  }
+}
+
+fn polyglot_digest_manifest() -> ContextDigestManifest {
+  return ContextDigestManifest {
+    version: 2,
+    artifacts: [
+      digest_artifact(
+        "test-packages-api-tests",
+        "test-packages-api-tests.md",
+        "packages/api/tests",
+        "py",
+        "test",
+      ),
+      digest_artifact(
+        "test-packages-web-tests",
+        "test-packages-web-tests.md",
+        "packages/web/tests",
+        "ts",
+        "test",
+      ),
+      digest_artifact(
+        "source-packages-api",
+        "source-packages-api.md",
+        "packages/api",
+        "py",
+        "source",
+      ),
+    ],
+  }
+}
+
+pipeline test_stale_context_digest_count_blocks_prompt_digest_lookup(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "project",
+          method: "intake_status",
+          unregistered_ok: true,
+          result: stale_intake_status(1),
+        },
+      ],
+    },
+    { _ ->
+      assert(
+        !host_context_digests_are_usable(),
+        "stale generated digests must not be prompt-usable",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_malformed_project_intake_blocks_prompt_digest_lookup(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "project",
+          method: "intake_status",
+          unregistered_ok: true,
+          result: {stale_context_digest_count: 0},
+        },
+      ],
+    },
+    { _ ->
+      assert(!host_context_digests_are_usable(), "malformed freshness authority must fail closed")
+      return nil
+    },
+  )
+}
+
+pipeline test_stale_context_digest_count_regenerates_legacy_skills(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "project",
+          method: "intake_status",
+          unregistered_ok: true,
+          result: stale_intake_status(2),
+        },
+        {capability: "project", method: "generate_skills", unregistered_ok: true, result: 3},
+      ],
+    },
+    { _ ->
+      assert(
+        ensure_skills_exist(harness) == 3,
+        "stale generated digests should trigger regeneration",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_context_digest_selector_uses_language_role_and_path_ancestry(harness: Harness) {
+  const manifest = polyglot_digest_manifest()
+  const selected = select_context_digest_artifact(
+    harness,
+    manifest,
+    "python",
+    "test",
+    "packages/api/tests/unit",
+  )
+  assert(
+    selected.artifact?.id == "test-packages-api-tests",
+    "nested Python test target should select the Python test digest; got ${to_string(selected)}",
+  )
+  const wrong_language = select_context_digest_artifact(
+    harness,
+    manifest,
+    "typescript",
+    "test",
+    "packages/api/tests/unit",
+  )
+  assert(
+    !wrong_language.artifact,
+    "TypeScript sibling test digest must not satisfy a Python package path; got ${to_string(wrong_language)}",
+  )
+}
+
+pipeline test_context_digest_selector_returns_reason_when_ambiguous(harness: Harness) {
+  const unsupported = select_context_digest_artifact(
+    harness,
+    ContextDigestManifest {version: 1, artifacts: []},
+    "py",
+    "test",
+    "",
+  )
+  assert(
+    unsupported.reason == "unsupported_context_digest_manifest",
+    "selector should reject unsupported manifest versions; got ${to_string(unsupported)}",
+  )
+  const manifest = ContextDigestManifest {
+    version: 2,
+    artifacts: [
+      digest_artifact("test-api", "test-api.md", "packages/api/tests", "py", "test"),
+      digest_artifact("test-worker", "test-worker.md", "packages/worker/tests", "py", "test"),
+    ],
+  }
+  const selected = select_context_digest_artifact(harness, manifest, "py", "test", "")
+  assert(!selected.artifact, "ambiguous selection must not return a digest")
+  assert(
+    selected.reason == "ambiguous_context_digest",
+    "ambiguous selection should explain why it returned no digest; got ${to_string(selected)}",
+  )
+}
+
+pipeline test_context_digest_manifest_normalizer_rejects_artifacts_without_files() {
+  const malformed = context_digest_manifest_from_value(
+    {version: 2, artifacts: [{id: "missing-file", language: "python", freshness: "fresh"}]},
+  )
+  assert(!malformed || len(malformed.artifacts) == 0, "malformed artifact must not reach selector")
+}

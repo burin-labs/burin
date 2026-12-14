@@ -1,0 +1,783 @@
+import { RankedProjectSymbol, host_enrichment_targets, host_rank_symbols } from "../../host/context"
+import { EnrichmentTargets } from "../../host/enrichment-strategy"
+import { host_metadata_get } from "../../host/metadata"
+import { PATH_EVIDENCE_CALL_ROLE, with_call_role } from "../../runtime/call-roles"
+import { cached_structured_call } from "../../runtime/llm-caller"
+import { apply_selected_model } from "../../runtime/model-selection"
+import { as_list } from "../../types/coerce"
+import { path_blurb_purpose } from "../path-blurbs"
+import "path-evidence-core"
+
+/**
+ * Discovery scoring, LLM triage, and candidate directory selection.
+ * Build a summary card line for a candidate directory.
+ */
+pub fn candidate_card_line(harness: Harness, dir: string, dir_info: dict) -> string {
+  const purpose = path_blurb_purpose(harness.project, dir)
+  const patterns = as_list(host_metadata_get(harness.project, dir, "codebase")?.codePatterns)
+  const signatures = as_list(host_metadata_get(harness.project, dir, "facts")?.functionSignatures)
+  const helpers = as_list(
+    host_metadata_get(harness.project, dir, "codebase")?.helpers
+      ?? host_metadata_get(harness.project, dir, "facts")?.helperSignatures,
+  )
+  const samples = discovery_sample_paths_for_dir(harness, dir, dir_info)
+  let parts: list = ["DIR=${dir}"]
+  if purpose {
+    parts = parts + ["PURPOSE=${purpose}"]
+  }
+  if (patterns.count ?? 0) > 0 {
+    parts = parts + ["PATTERNS=${preview_list(patterns, 3)}"]
+  }
+  if (signatures.count ?? 0) > 0 {
+    parts = parts + ["SIGNATURES=${preview_list(signatures, 3)}"]
+  }
+  if (helpers.count ?? 0) > 0 {
+    parts = parts + ["HELPERS=${preview_list(helpers, 3)}"]
+  }
+  if (samples.count ?? 0) > 0 {
+    parts = parts + ["SAMPLES=${preview_list(samples, 3)}"]
+  }
+  return join(parts, " | ")
+}
+
+/** Normalize free text into space-delimited lowercase discovery terms. */
+pub fn normalize_discovery_text(value: string) -> string {
+  return (value ?? "")
+    |> { s -> s.lower() }
+    |> { s -> s.replace("/", " ") }
+    |> { s -> s.replace("\\", " ") }
+    |> { s -> s.replace("_", " ") }
+    |> { s -> s.replace("-", " ") }
+    |> { s -> s.replace(".", " ") }
+    |> { s -> s.replace("(", " ") }
+    |> { s -> s.replace(")", " ") }
+    |> { s -> s.replace("[", " ") }
+    |> { s -> s.replace("]", " ") }
+    |> { s -> s.replace("{", " ") }
+    |> { s -> s.replace("}", " ") }
+    |> { s -> s.replace(":", " ") }
+    |> { s -> s.replace(",", " ") }
+    |> { s -> s.replace(";", " ") }
+    |> { s -> s.replace("'", " ") }
+    |> { s -> s.replace("\"", " ") }
+    |> { s -> s.replace("`", " ") }
+    |> { s -> s.replace("\n", " ") }
+    |> { s -> s.replace("\t", " ") }
+}
+
+/** Tokenize text into deduplicated discovery terms. */
+pub fn discovery_terms_from_text(value: string) -> list {
+  let terms: list = []
+  for token in normalize_discovery_text(value).split(" ") {
+    const term = token.trim()
+    if !term || len(term) < 2 {
+      continue
+    }
+    if [
+      "a",
+      "an",
+      "the",
+      "to",
+      "of",
+      "in",
+      "on",
+      "for",
+      "and",
+      "or",
+      "by",
+      "with",
+      "from",
+      "into",
+      "this",
+      "that",
+      "these",
+      "those",
+      "add",
+      "make",
+      "create",
+      "write",
+      "implement",
+      "update",
+      "fix",
+      "new",
+      "feature",
+      "task",
+      "code",
+      "file",
+    ]
+      .contains(term) {
+      continue
+    }
+    terms = append_unique(terms, term)
+  }
+  return terms
+}
+
+@complexity(allow)
+/** Expand task terms into simple surface-affinity evidence. */
+pub fn expanded_discovery_terms(task: string) -> list {
+  let terms = discovery_terms_from_text(task)
+  const lowered = lowercase_string_list(terms)
+  const apiish = lowered.contains("api")
+    || lowered.contains("request")
+    || lowered.contains("response")
+    || lowered.contains("http")
+    || lowered.contains("endpoint")
+    || lowered.contains("route")
+    || lowered.contains("routes")
+    || lowered.contains("middleware")
+    || lowered.contains("rpc")
+    || lowered.contains("webhook")
+  const uiish = lowered.contains("ui")
+    || lowered.contains("page")
+    || lowered.contains("component")
+    || lowered.contains("screen")
+    || lowered.contains("dialog")
+    || lowered.contains("modal")
+    || lowered.contains("button")
+    || lowered.contains("frontend")
+    || lowered.contains("react")
+    || lowered.contains("view")
+    || lowered.contains("form")
+  const dbish = lowered.contains("db")
+    || lowered.contains("database")
+    || lowered.contains("sql")
+    || lowered.contains("migration")
+    || lowered.contains("migrations")
+    || lowered.contains("schema")
+    || lowered.contains("orm")
+    || lowered.contains("query")
+  const testish = lowered.contains("test")
+    || lowered.contains("tests")
+    || lowered.contains("spec")
+    || lowered.contains("assert")
+    || lowered.contains("fixture")
+    || lowered.contains("mock")
+  if apiish {
+    for term in ["server", "route", "routes", "middleware", "handler", "service", "services"] {
+      terms = append_unique(terms, term)
+    }
+  }
+  if uiish {
+    for term in ["web", "component", "components", "feature", "features", "page", "pages", "ui"] {
+      terms = append_unique(terms, term)
+    }
+  }
+  if dbish {
+    for term in ["db", "database", "schema", "migration", "migrations", "sql", "model", "models"] {
+      terms = append_unique(terms, term)
+    }
+  }
+  if testish {
+    for term in ["test", "tests", "spec", "fixture", "fixtures"] {
+      terms = append_unique(terms, term)
+    }
+  }
+  return lowercase_string_list(terms)
+}
+
+/** Build the token set used to score a directory against a task. */
+pub fn discovery_dir_terms(harness: Harness, dir: string, dir_info: dict) -> list {
+  let terms: list = []
+  terms = terms + discovery_terms_from_text(dir)
+  for sample in dir_info?.samples ?? [] {
+    const sample_path = normalized_path_value(sample)
+    if !sample_path {
+      continue
+    }
+    terms = terms + discovery_terms_from_text(sample_path)
+  }
+  if (terms.count ?? 0) <= 2 {
+    for sample in discovery_sample_paths_for_dir(harness, dir, dir_info) {
+      terms = terms + discovery_terms_from_text(sample)
+    }
+  }
+  return lowercase_string_list(terms)
+}
+
+/** Score how strongly a directory matches the task language. */
+pub fn discovery_affinity_score(
+  harness: Harness,
+  task: string,
+  dir: string,
+  dir_info: dict,
+) -> int {
+  const task_terms = expanded_discovery_terms(task)
+  const dir_terms = discovery_dir_terms(harness, dir, dir_info)
+  let score: int = 0
+  for term in task_terms {
+    if dir_terms.contains(term) {
+      score = score + 2
+    }
+  }
+  return score
+}
+
+/** Normalize selected directory names against the known candidate list. */
+pub fn normalize_triage_dirs(selected_dirs: list, candidate_dirs: list) -> list {
+  let normalized: list = []
+  for selected_dir in normalized_string_list(selected_dirs ?? []) {
+    if candidate_dirs.contains(selected_dir) {
+      normalized = append_unique(normalized, selected_dir)
+      continue
+    }
+    const lowered_selected = selected_dir.lower()
+    for candidate_dir in candidate_dirs ?? [] {
+      const normalized_candidate = (candidate_dir ?? "").lower()
+      const path_parts = normalized_candidate.split("/")
+      const leaf = path_parts[-1] ?? normalized_candidate
+      const tail = if (path_parts.count ?? 0) >= 2 {
+        "${path_parts[(path_parts.count ?? 0) - 2]}/${leaf}"
+      } else {
+        normalized_candidate
+      }
+      if normalized_candidate.starts_with("${lowered_selected}/")
+        || lowered_selected.starts_with("${normalized_candidate}/")
+        || (leaf && leaf == lowered_selected)
+        || (tail && tail == lowered_selected) {
+        normalized = append_unique(normalized, candidate_dir)
+      }
+    }
+  }
+  return normalized
+}
+
+fn discovery_triage_schema() -> dict {
+  return {
+    type: "object",
+    additional_properties: false,
+    properties: {
+      taskShape: {type: "string"},
+      focusTerms: {type: "array", items: {type: "string"}},
+      candidateDirs: {type: "array", items: {type: "string"}},
+    },
+  }
+}
+
+/** Triage a task against candidate directories using an LLM call. */
+pub fn triage_task_surface(
+  harness: Harness,
+  task: string,
+  candidate_dirs: list,
+  candidate_surface: string,
+) -> dict {
+  const prompt = harness.fs.render_prompt(
+    "prompts/path-evidence-discovery/task-candidate-areas-return-a-json.harn.prompt",
+    {task: task, candidate_surface: candidate_surface},
+  )
+  const opts = apply_selected_model(
+    harness,
+    {
+      system: "You triage coding tasks into likely codebase areas.",
+      temperature: 0.1,
+      max_tokens: 260,
+      timeout_ms: 10000,
+      schema_retries: 2,
+    },
+  )
+  const envelope = cached_structured_call(
+    harness,
+    prompt,
+    discovery_triage_schema(),
+    with_call_role(opts, PATH_EVIDENCE_CALL_ROLE),
+  )
+  if !(envelope?.ok ?? false) {
+    harness.obs.log_info(
+      "DISCOVERY_TRIAGE_FAIL: category=${envelope?.error_category ?? "unknown"} attempts=${envelope?.attempts ?? 0} ${envelope?.error ?? ""}",
+    )
+    return {focus_terms: [], candidate_dirs: [], task_shape: "", raw: envelope?.raw_text ?? ""}
+  }
+  const triage = envelope?.value ?? envelope?.data ?? {}
+  const normalized_dirs = normalize_triage_dirs(triage?.candidatedirs ?? [], candidate_dirs)
+  const focus_terms = lowercase_string_list(triage?.focusterms ?? [])
+  const task_shape = triage?.taskshape ?? ""
+  const raw_dirs_str = if (normalized_dirs.count ?? 0) > 0 {
+    preview_list(normalized_dirs, 8)
+  } else {
+    "<none>"
+  }
+  const focus_terms_str = if (focus_terms.count ?? 0) > 0 {
+    preview_list(focus_terms, 8)
+  } else {
+    "<none>"
+  }
+  const shape_str = if task_shape {
+    task_shape
+  } else {
+    "<none>"
+  }
+  harness.obs.log_info(
+    "TRIAGE_PARSE: raw_dirs=${raw_dirs_str} focus_terms=${focus_terms_str} shape=${shape_str}",
+  )
+  return {
+    focus_terms: focus_terms,
+    candidate_dirs: normalized_dirs,
+    task_shape: task_shape,
+    raw: envelope?.raw_text ?? json_stringify(triage),
+  }
+}
+
+/** Walk two levels of a project directory to find candidate subdirectories. */
+pub fn structural_discovery_dirs(harness: Harness, project_dir: string) -> list {
+  const root_dir = if project_dir && project_dir != "" {
+    project_dir
+  } else {
+    "."
+  }
+  let dirs: list = []
+  for entry in directory_entry_names(harness, root_dir) {
+    const entry_name = normalized_path_value(entry)
+    if !entry_name {
+      continue
+    }
+    const first_level = if root_dir == "." {
+      entry_name
+    } else {
+      "${root_dir}/${entry_name}"
+    }
+    if !looks_like_directory_path(first_level) {
+      continue
+    }
+    const child_entries = directory_entry_names(harness, first_level)
+    if (child_entries.count ?? 0) == 0 {
+      continue
+    }
+    dirs = append_unique(dirs, first_level)
+    let child_count: int = 0
+    for child in child_entries {
+      const child_name = normalized_path_value(child)
+      if !child_name {
+        continue
+      }
+      if child_count >= 6 {
+        break
+      }
+      const second_level = "${first_level}/${child_name}"
+      if !looks_like_directory_path(second_level) {
+        continue
+      }
+      if (directory_entry_names(harness, second_level).count ?? 0) > 0 {
+        dirs = append_unique(dirs, second_level)
+        child_count = child_count + 1
+      }
+    }
+  }
+  return dirs
+}
+
+/** Compute a structural richness score for a candidate directory. */
+pub fn structural_richness_score(harness: Harness, dir: string, dir_info: dict) -> int {
+  const depth = dir.split("/").count ?? 0
+  const sample_count = discovery_sample_paths_for_dir(harness, dir, dir_info).count ?? 0
+  const pattern_count = host_metadata_get(harness.project, dir, "codebase")?.codePatterns?.count
+    ?? 0
+  const purpose_bonus = if path_blurb_purpose(harness.project, dir) {
+    1
+  } else {
+    0
+  }
+  return depth + sample_count + pattern_count + purpose_bonus
+}
+
+/** Whether a ranked symbol's file belongs under a candidate directory. */
+pub fn symbol_path_belongs_to_dir(dir: string, file_path: string) -> bool {
+  const normalized_dir = normalized_path_value(dir)
+  const normalized_file = normalized_path_value(file_path)
+  guard normalized_dir && normalized_file else {
+    return false
+  }
+  if normalized_dir == "." {
+    return false
+  }
+  return normalized_file == normalized_dir || normalized_file.starts_with("${normalized_dir}/")
+}
+
+/** Score a candidate directory from ranked symbol hits returned by the host. */
+pub fn symbol_affinity_score_for_dir(
+  ranked_symbols: list<RankedProjectSymbol>,
+  dir: string,
+) -> int {
+  let score = 0
+  let count = 0
+  for entry in ranked_symbols {
+    const file_path = entry.file_path
+    guard symbol_path_belongs_to_dir(dir, file_path) else {
+      continue
+    }
+    const symbol_score = entry.score
+    if symbol_score > 0 {
+      score = score + max(1, to_int(symbol_score * 10.0))
+      count = count + 1
+    }
+    if count >= 4 {
+      break
+    }
+  }
+  return min(score, 60)
+}
+
+/** Append a candidate to the list if its directory is not already present. */
+pub fn append_scored_candidate(candidates: list, candidate: dict) -> list {
+  const candidate_dir = candidate?.dir ?? ""
+  guard candidate_dir else {
+    return candidates
+  }
+  for existing in candidates ?? [] {
+    if existing?.dir == candidate_dir {
+      return candidates
+    }
+  }
+  return candidates + [candidate]
+}
+
+/** Insert a candidate into a score-sorted list, preserving sort order. */
+pub fn sorted_candidate_insert(candidates: list, candidate: dict) -> list {
+  const candidate_dir = candidate?.dir ?? ""
+  guard candidate_dir else {
+    return candidates
+  }
+  let inserted = false
+  let result: list = []
+  for existing in candidates ?? [] {
+    if existing?.dir == candidate_dir {
+      return candidates
+    }
+    if !inserted && (candidate?.score ?? 0) > (existing?.score ?? 0) {
+      result = result + [candidate]
+      inserted = true
+    }
+    result = result + [existing]
+  }
+  if !inserted {
+    result = result + [candidate]
+  }
+  return result
+}
+
+/** Choose discovery dirs while correcting obviously weak LLM triage with ranked candidates. */
+pub fn choose_discovery_dirs(
+  triage_dirs: list,
+  ranked_candidates: list,
+  max_dirs: int = 6,
+) -> list {
+  if (ranked_candidates.count ?? 0) == 0 {
+    return []
+  }
+  const top_affinity = ranked_candidates[0]?.affinity ?? 0
+  const normalized_triage = normalized_string_list(triage_dirs)
+  if (normalized_triage.count ?? 0) == 0 {
+    let fallback: list = []
+    for candidate in ranked_candidates ?? [] {
+      const dir = candidate?.dir ?? ""
+      if dir {
+        fallback = append_unique(fallback, dir)
+      }
+      if (fallback.count ?? 0) >= max_dirs {
+        break
+      }
+    }
+    return fallback
+  }
+  let triage_best_affinity: int = 0
+  for candidate in ranked_candidates ?? [] {
+    if normalized_triage.contains(candidate?.dir ?? "") {
+      triage_best_affinity = max(triage_best_affinity, candidate?.affinity ?? 0)
+    }
+  }
+  let selected: list = []
+  const rebalance = top_affinity >= triage_best_affinity + 2
+  if rebalance {
+    for candidate in ranked_candidates ?? [] {
+      const dir = candidate?.dir ?? ""
+      if dir {
+        selected = append_unique(selected, dir)
+      }
+      if (selected.count ?? 0) >= min(max_dirs, 3) {
+        break
+      }
+    }
+  }
+  for dir in normalized_triage {
+    selected = append_unique(selected, dir)
+    if (selected.count ?? 0) >= max_dirs {
+      return selected
+    }
+  }
+  for candidate in ranked_candidates ?? [] {
+    const dir = candidate?.dir ?? ""
+    if dir {
+      selected = append_unique(selected, dir)
+    }
+    if (selected.count ?? 0) >= max_dirs {
+      break
+    }
+  }
+  return selected
+}
+
+/** Look up the enrichment target entry for a directory. */
+pub fn target_dir_entry(targets: dict, dir: string) -> dict {
+  const {source_dirs = [], test_dirs = []} = targets ?? {}
+  for dir_info in source_dirs + test_dirs {
+    if normalized_path_value(dir_info) == dir {
+      return dir_info
+    }
+  }
+  return {}
+}
+
+/** Gather up to two sample file paths from a directory for discovery context. */
+pub fn discovery_sample_paths_for_dir(harness: Harness, dir: string, dir_info: dict) -> list {
+  let paths: list = []
+  for sample in dir_info?.samples ?? [] {
+    const sample_path = normalized_path_value(sample)
+    if sample_path {
+      paths = append_unique(paths, sample_path)
+    }
+    if (paths.count ?? 0) >= 2 {
+      return paths
+    }
+  }
+  for entry in directory_entry_names(harness, dir) {
+    const candidate = "${dir}/${entry}"
+    if workspace_file_exists(harness, candidate) {
+      paths = append_unique(paths, candidate)
+    } else {
+      for child in directory_entry_names(harness, candidate) {
+        const nested = "${candidate}/${child}"
+        if workspace_file_exists(harness, nested) {
+          paths = append_unique(paths, nested)
+          break
+        }
+      }
+    }
+    if (paths.count ?? 0) >= 2 {
+      break
+    }
+  }
+  return paths
+}
+
+@complexity(allow)
+/** Run full discovery: enumerate directories, triage, and score candidates. */
+pub fn discovery_surface(harness: Harness, task: string, task_type: string) -> dict {
+  const targets = discovery_targets_to_value(host_enrichment_targets(harness))
+  let all_dirs: list = []
+  const {source_dirs = [], test_dirs = []} = targets ?? {}
+  for dir_info in source_dirs + test_dirs {
+    const dir = normalized_path_value(dir_info)
+    if dir {
+      all_dirs = append_unique(all_dirs, dir)
+    }
+  }
+  for dir in structural_discovery_dirs(harness, ".") {
+    all_dirs = append_unique(all_dirs, dir)
+  }
+  let prompt_candidates: list = []
+  for dir in all_dirs {
+    const normalized_dir = normalized_path_value(dir)
+    if !normalized_dir || !looks_like_directory_path(normalized_dir) {
+      continue
+    }
+    const dir_info = target_dir_entry(targets, normalized_dir)
+    const affinity = discovery_affinity_score(harness, task, normalized_dir, dir_info)
+    const structural = structural_richness_score(harness, normalized_dir, dir_info)
+    prompt_candidates = sorted_candidate_insert(
+      prompt_candidates,
+      {
+        dir: normalized_dir,
+        card: candidate_card_line(harness, normalized_dir, dir_info),
+        affinity: affinity,
+        score: affinity * 100 + structural,
+      },
+    )
+  }
+  let candidate_cards: list = []
+  let candidate_surface = ""
+  for candidate in prompt_candidates {
+    const card = candidate?.card ?? ""
+    if !card {
+      continue
+    }
+    candidate_cards = append_unique(candidate_cards, card)
+    if (candidate_cards.count ?? 0) <= 24 {
+      candidate_surface = "${candidate_surface}- ${card}\n"
+    }
+  }
+  if (candidate_cards.count ?? 0) <= 1 && (all_dirs.count ?? 0) > 1 {
+    candidate_surface = "- ${join(all_dirs, "\n- ")}\n"
+  }
+  const dirs_preview = if (all_dirs.count ?? 0) > 0 {
+    preview_list(all_dirs, 12)
+  } else {
+    "<none>"
+  }
+  harness.obs.log_info(
+    "DISCOVERY_INPUT: all_dirs=${all_dirs.count ?? 0} candidate_cards=${candidate_cards.count ?? 0} dirs=${dirs_preview}",
+  )
+  const ranked_symbols = host_rank_symbols(task, 32)
+  const triage = triage_task_surface(harness, task, all_dirs, candidate_surface)
+  const triage_dirs = normalize_triage_dirs(triage?.candidate_dirs ?? [], all_dirs)
+  const lowered_triage_dirs = lowercase_string_list(triage_dirs)
+  const triage_dirs_preview = if (triage_dirs.count ?? 0) > 0 {
+    preview_list(triage_dirs, 8)
+  } else {
+    "<none>"
+  }
+  const triage_raw_preview = if triage?.raw {
+    triage?.raw.replace("\n", " | ")
+  } else {
+    "<none>"
+  }
+  harness.obs.log_info(
+    "DISCOVERY_TRIAGE: normalized_dirs=${triage_dirs_preview} raw=${triage_raw_preview}",
+  )
+  const focus_terms = lowercase_string_list(triage?.focus_terms ?? [])
+  let triage_candidates: list = []
+  let fallback_candidates: list = []
+  let score_debug: list = []
+  for raw_dir in all_dirs {
+    const dir = normalized_path_value(raw_dir)
+    if !dir {
+      continue
+    }
+    if !looks_like_directory_path(dir) {
+      continue
+    }
+    const dir_info = target_dir_entry(targets, dir)
+    const affinity = discovery_affinity_score(harness, task, dir, dir_info)
+    const structural = structural_richness_score(harness, dir, dir_info)
+    const symbol_affinity = symbol_affinity_score_for_dir(ranked_symbols, dir)
+    const score = affinity * 100 + symbol_affinity + structural
+    const candidate = {
+      dir: dir,
+      affinity: affinity,
+      symbol_affinity: symbol_affinity,
+      score: score,
+      purpose: path_blurb_purpose(harness.project, dir),
+      samples: discovery_sample_paths_for_dir(harness, dir, dir_info),
+      files: dir_info?.files ?? [],
+    }
+    if score > 0 || lowered_triage_dirs.contains(dir.lower()) {
+      score_debug = append_unique(score_debug, "${dir}:${affinity}+sym${symbol_affinity}/${score}")
+    }
+    if lowered_triage_dirs.contains(dir.lower()) {
+      triage_candidates = sorted_candidate_insert(triage_candidates, candidate)
+      continue
+    }
+    fallback_candidates = sorted_candidate_insert(fallback_candidates, candidate)
+  }
+  let candidates: list = []
+  for candidate in triage_candidates {
+    candidates = append_scored_candidate(candidates, candidate)
+  }
+  for candidate in fallback_candidates {
+    if (candidates.count ?? 0) >= 6 {
+      break
+    }
+    candidates = append_scored_candidate(candidates, candidate)
+  }
+  let preferred_samples: list = []
+  let sorted_dirs: list = []
+  for candidate in candidates {
+    const dir = candidate?.dir ?? ""
+    if dir {
+      sorted_dirs = append_unique(sorted_dirs, dir)
+    }
+    for sample in candidate?.samples ?? [] {
+      const sample_path = sample?.path ?? sample
+      if sample_path {
+        preferred_samples = append_unique(preferred_samples, sample_path)
+      }
+    }
+    if (preferred_samples.count ?? 0) >= 6 {
+      break
+    }
+  }
+  const selected_dirs = choose_discovery_dirs(triage_dirs, candidates, 6)
+  let selected_samples: list = []
+  for dir in selected_dirs {
+    for sample in discovery_sample_paths_for_dir(harness, dir, target_dir_entry(targets, dir)) {
+      const sample_path = sample?.path ?? sample
+      if sample_path {
+        selected_samples = append_unique(selected_samples, sample_path)
+      }
+      if (selected_samples.count ?? 0) >= 6 {
+        break
+      }
+    }
+    if (selected_samples.count ?? 0) >= 6 {
+      break
+    }
+  }
+  const result = {
+    keywords: focus_terms,
+    candidate_dirs: selected_dirs,
+    sample_paths: selected_samples,
+    task_shape: triage?.task_shape ?? task_type,
+    triage_dirs: triage_dirs,
+    debug_scores: score_debug,
+    all_dirs_preview: all_dirs[0:min(all_dirs.count ?? 0, 12)],
+    triage_raw: triage?.raw ?? "",
+    candidate_cards_preview: candidate_cards[0:min(candidate_cards.count ?? 0, 8)],
+    candidate_cards_count: candidate_cards.count ?? 0,
+    candidate_surface: candidate_surface,
+    candidate_dirs_debug: json_stringify(selected_dirs),
+    triage_dirs_debug: json_stringify(triage_dirs),
+  }
+  const disc_focus = if (focus_terms.count ?? 0) > 0 {
+    join(focus_terms, ", ")
+  } else {
+    "<none>"
+  }
+  const disc_triage = if (triage_dirs.count ?? 0) > 0 {
+    preview_list(triage_dirs, 6)
+  } else {
+    "<none>"
+  }
+  const disc_scored = if (score_debug.count ?? 0) > 0 {
+    preview_list(score_debug, 10)
+  } else {
+    "<none>"
+  }
+  const disc_candidates = if (selected_dirs.count ?? 0) > 0 {
+    preview_list(selected_dirs, 6)
+  } else {
+    "<none>"
+  }
+  const disc_samples = if (selected_samples.count ?? 0) > 0 {
+    preview_list(selected_samples, 6)
+  } else {
+    "<none>"
+  }
+  harness.obs.log_info(
+    "DISCOVERY: task_type=${task_type} focus_terms=${disc_focus} triage_dirs=${disc_triage} scored=${disc_scored} candidate_dirs=${disc_candidates} sample_paths=${disc_samples}",
+  )
+  return result
+}
+
+/** Keep the discovery scorer's legacy dynamic target helpers behind one local projection. */
+fn discovery_targets_to_value(targets: EnrichmentTargets) -> dict {
+  return {
+    source_dirs: targets.source_dirs.map(
+      { entry ->
+        {
+          dir: entry.dir,
+          files: entry.files,
+          samples: entry.samples.map({ sample -> pick(sample, ["path", "content"]) }),
+          helpers: entry.helpers.map({ helper -> pick(helper, ["path", "content"]) }),
+        }
+      },
+    ),
+    test_dirs: targets.test_dirs.map(
+      { entry ->
+        {
+          dir: entry.dir,
+          files: entry.files,
+          samples: entry.samples.map({ sample -> pick(sample, ["path", "content"]) }),
+          helpers: entry.helpers.map({ helper -> pick(helper, ["path", "content"]) }),
+        }
+      },
+    ),
+  }
+}

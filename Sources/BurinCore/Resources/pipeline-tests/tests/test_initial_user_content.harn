@@ -1,0 +1,30 @@
+import { initial_user_content_for_loop } from "../../pipelines/lib/runtime/prompt-attachments"
+
+/**
+ * ACP prompt content blocks, such as image attachments, must be preserved as the
+ * loop's initial user content rather than dropped to nil. harn-serve binds those
+ * blocks to the `prompt_content` ambient global, which `harn test` cannot set,
+ * so this test exercises the production ambient read through injected content.
+ */
+pipeline test_initial_user_content_preserves_blocks() {
+  const text_block = {type: "text", text: "describe the attached image"}
+  const image_block = {type: "image", mimeType: "image/png", data: "AAAA"}
+  const result = initial_user_content_for_loop([text_block, image_block])
+  assert(result != nil, "non-empty prompt content must reach the first turn, not be nil'd")
+  assert(len(result) == 2, "all content blocks are preserved")
+  assert(result[1].type == "image", "the multimodal block survives into initial_user_content")
+}
+
+pipeline test_initial_user_content_empty_is_nil() {
+  // Empty content yields nil, so harn falls back to seeding the turn with the
+  // plain text message — the unchanged non-attachment behavior.
+  assert(initial_user_content_for_loop([]) == nil, "empty content resolves to nil")
+  assert(
+    initial_user_content_for_loop(nil) == nil,
+    "no injected content and no ACP global resolves to nil",
+  )
+}
+
+pipeline test_initial_user_content_non_list_is_nil() {
+  assert(initial_user_content_for_loop("not a list") == nil, "non-list content resolves to nil")
+}

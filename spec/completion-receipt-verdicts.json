@@ -1,0 +1,139 @@
+{
+  "schema": "burin.completion_receipt_verdicts.v1",
+  "owner": "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-receipt.harn",
+  "readers": {
+    "headless": "crates/burin-tui/headless/src/completion_verdict.rs",
+    "tui": "crates/burin-tui/headless/src/completion_verdict.rs",
+    "ide": "Sources/BurinCore/Harn/HarnCompletionReceiptVerdict.swift"
+  },
+  "cases": [
+    {
+      "name": "checked and passed",
+      "stop_reported": true,
+      "receipt": {"stop_decision": {"accepted": true}, "gate_passed": true, "gate_reason": "verified_after_write", "product_session": {"any_verification_ran": true, "saw_write": true}},
+      "completion": "complete",
+      "work_landed": true,
+      "rejected": false
+    },
+    {
+      "name": "the gate accepted without running any verification",
+      "stop_reported": true,
+      "receipt": {"stop_decision": {"accepted": true}, "gate_passed": true, "gate_reason": "no_write", "product_session": {"any_verification_ran": false, "saw_write": false}},
+      "completion": "unverified",
+      "work_landed": false,
+      "rejected": false
+    },
+    {
+      "name": "the declared verifier never ran and no edit occurred",
+      "stop_reported": true,
+      "receipt": {"stop_decision": {"accepted": true}, "gate_passed": false, "gate_reason": "declared_verifier_missing", "product_session": {"any_verification_ran": false, "saw_write": false}},
+      "completion": "unverified",
+      "work_landed": false,
+      "rejected": false
+    },
+    {
+      "name": "verification ran but none after the last write",
+      "stop_reported": true,
+      "receipt": {"stop_decision": {"accepted": true}, "gate_passed": false, "gate_reason": "missing_verification", "product_session": {"any_verification_ran": true, "saw_write": true}},
+      "completion": "unverified",
+      "work_landed": true,
+      "rejected": false
+    },
+    {
+      "name": "no verifier was declared and nothing verified the edit",
+      "stop_reported": true,
+      "receipt": {"stop_decision": {"accepted": true}, "gate_passed": false, "gate_reason": "missing_verification", "product_session": {"any_verification_ran": false, "saw_write": true}},
+      "completion": "unverified",
+      "work_landed": true,
+      "rejected": false
+    },
+    {
+      "name": "the turn produced no visible reply",
+      "stop_reported": true,
+      "receipt": {"stop_decision": {"accepted": false}, "gate_passed": false, "gate_reason": "missing_visible_reply", "product_session": {"any_verification_ran": false, "saw_write": false}},
+      "completion": "unverified",
+      "work_landed": false,
+      "rejected": true
+    },
+    {
+      "name": "the declared verifier never ran",
+      "stop_reported": true,
+      "receipt": {"stop_decision": {"accepted": true}, "gate_passed": false, "gate_reason": "declared_verifier_missing", "product_session": {"any_verification_ran": true, "saw_write": true}},
+      "completion": "unverified",
+      "work_landed": true,
+      "rejected": false
+    },
+    {
+      "name": "the declared verifier's program is missing on this host",
+      "stop_reported": true,
+      "receipt": {"stop_decision": {"accepted": true}, "gate_passed": false, "gate_reason": "verifier_unavailable", "product_session": {"any_verification_ran": true, "saw_write": true}},
+      "completion": "unverified",
+      "work_landed": true,
+      "rejected": false
+    },
+    {
+      "name": "the verifier passed before the first write",
+      "stop_reported": true,
+      "receipt": {"stop_decision": {"accepted": true}, "gate_passed": false, "gate_reason": "verifier_green_before_any_write", "product_session": {"any_verification_ran": true, "saw_write": true}},
+      "completion": "unverified",
+      "work_landed": true,
+      "rejected": false
+    },
+    {
+      "name": "the repository's commit checks could not run",
+      "stop_reported": true,
+      "receipt": {"stop_decision": {"accepted": false}, "gate_passed": false, "gate_reason": "required_checks_unmeasured", "product_session": {"any_verification_ran": true, "saw_write": true}},
+      "completion": "unverified",
+      "work_landed": true,
+      "rejected": true
+    },
+    {
+      "name": "the repository's commit checks refused the change",
+      "stop_reported": true,
+      "receipt": {"stop_decision": {"accepted": false}, "gate_passed": false, "gate_reason": "required_checks_failed", "product_session": {"any_verification_ran": true, "saw_write": true}},
+      "completion": "incomplete",
+      "work_landed": true,
+      "rejected": true
+    },
+    {
+      "name": "accepted undo despite an unrelated failing check",
+      "stop_reported": true,
+      "receipt": {"stop_decision": {"accepted": true}, "gate_passed": false, "gate_reason": "verification_failed", "product_session": {"any_verification_ran": true, "saw_write": true}},
+      "completion": "incomplete",
+      "work_landed": true,
+      "rejected": false
+    },
+    {
+      "name": "unreported stop decision",
+      "stop_reported": false,
+      "receipt": {"stop_decision": {"accepted": null}, "gate_passed": true, "gate_reason": "verified_after_write", "product_session": {"any_verification_ran": true, "saw_write": true}},
+      "completion": "complete",
+      "work_landed": true,
+      "rejected": false
+    },
+    {
+      "name": "missing stop decision despite passing verification",
+      "stop_reported": false,
+      "receipt": {"gate_passed": true, "gate_reason": "verified_after_write", "product_session": {"any_verification_ran": true, "saw_write": true}},
+      "completion": "complete",
+      "work_landed": true,
+      "rejected": false
+    },
+    {
+      "name": "a refusal is independent of passing check evidence",
+      "stop_reported": true,
+      "receipt": {"stop_decision": {"accepted": false}, "gate_passed": true, "gate_reason": "verified_after_write", "product_session": {"any_verification_ran": true, "saw_write": true}},
+      "completion": "complete",
+      "work_landed": true,
+      "rejected": true
+    },
+    {
+      "name": "no gate verdict on the receipt",
+      "stop_reported": null,
+      "receipt": {"product_session": {"any_verification_ran": true, "saw_write": true}},
+      "completion": null,
+      "work_landed": null,
+      "rejected": null
+    }
+  ]
+}

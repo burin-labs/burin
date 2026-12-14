@@ -1,0 +1,317 @@
+import { with_temp_dir } from "std/testing"
+import { write_workflow_checkpoints } from "../../pipelines/lib/runtime/workflow/mod"
+
+fn with_checkpoint_root(fs: HarnessFs, body: any) {
+  return with_temp_dir(
+    fs,
+    { root ->
+      fs.mkdir(path_join(root, ".harn-runs"))
+      body(root)
+    },
+  )
+}
+
+fn checkpoint_dir(root: string, run_id: string) -> string {
+  return path_join(root, ".harn-runs", run_id, "checkpoints")
+}
+
+fn checkpoint_json(fs: HarnessFs, root: string, run_id: string, name: string) -> dict {
+  return json_parse(fs.read_text(path_join(checkpoint_dir(root, run_id), name)))
+}
+
+fn checkpoint_require(condition: bool, message: string) {
+  if !condition {
+    throw message
+  }
+}
+
+fn context_checkpoint_metadata(fs: HarnessFs, root: string, run_id: string) -> dict {
+  const raw = fs.read_text(path_join(checkpoint_dir(root, run_id), "05-context.md"))
+  checkpoint_require(
+    raw.starts_with("---\n"),
+    "context checkpoint should start with JSON front matter",
+  )
+  const parts = raw.split("---")
+  checkpoint_require(len(parts) >= 3, "context checkpoint should contain closing front matter")
+  return json_parse((parts[1] ?? "").trim())
+}
+
+fn assert_common_checkpoint_fields(payload: dict, expected_stage: string) {
+  for key in ["run_id", "lane", "stage", "at", "schema_version"] {
+    checkpoint_require(
+      payload[key] != nil,
+      "${expected_stage} checkpoint missing common field ${key}",
+    )
+  }
+  checkpoint_require(
+    payload?.stage == expected_stage,
+    "checkpoint stage should be ${expected_stage}",
+  )
+  checkpoint_require(payload?.schema_version == 1, "checkpoint schema version should be 1")
+}
+
+fn assert_json_checkpoint(
+  fs: HarnessFs,
+  root: string,
+  run_id: string,
+  name: string,
+  stage: string,
+  keys: list,
+) {
+  const payload = checkpoint_json(fs, root, run_id, name)
+  assert_common_checkpoint_fields(payload, stage)
+  for key in keys {
+    checkpoint_require(payload[key] != nil, "${name} missing stage-specific field ${key}")
+  }
+}
+
+fn synthetic_run(root: string, run_id: string) -> dict {
+  return {
+    path: path_join(root, ".harn-runs", "${run_id}.json"),
+    status: "completed",
+    stages: [
+      {node_id: "execute", kind: "stage", outcome: "completed"},
+      {
+        node_id: "verify_0",
+        kind: "verify",
+        outcome: "failed",
+        verify: {command: "pytest -q"},
+        result: {exit_code: 1, stdout: "1 failed"},
+      },
+      {node_id: "repair_local_1", kind: "stage", outcome: "completed"},
+      {
+        node_id: "verify_1",
+        kind: "verify",
+        outcome: "verified",
+        verify: {command: "pytest -q"},
+        result: {exit_code: 0, stdout: "1 passed"},
+      },
+    ],
+    artifacts: [
+      {
+        kind: "plan",
+        title: "First-order plan",
+        text: "Patch tests/test_calc.py",
+        source: "workflow",
+      },
+      {kind: "command_result", title: "Verification command", text: "pytest -q", source: "testing"},
+    ],
+    usage: {call_count: 3, input_tokens: 1200, output_tokens: 240, total_duration_ms: 950},
+    metadata: {
+      lane: "grounded_patch",
+      output_role: "test",
+      planning_route: "fast",
+      agenda_item_count: 1,
+      agenda_blocking_count: 1,
+      agenda_answered_count: 1,
+      agenda_needs_user_count: 0,
+      agenda_artifact_path: path_join(root, ".harn-runs", "agenda-${run_id}.json"),
+      agenda_parse_ok: true,
+    },
+    transcript: {
+      events: [
+        {
+          kind: "tool_execution",
+          metadata: {
+            tool_name: "edit",
+            arguments: {path: "tests/test_calc.py"},
+            status: "ok",
+            result: {success: true},
+          },
+        },
+      ],
+    },
+    visible_text: "Implemented and verified.",
+  }
+}
+
+fn synthetic_options() -> dict {
+  return {
+    execution_frame: {
+      task_type: "tests",
+      complexity: "standard",
+      lane: "grounded_patch",
+      output_role: "test",
+      read_only: false,
+      execution_mode: "write_from_context",
+      verify_command: "pytest -q",
+      paths: ["tests/test_calc.py"],
+      evidence: [{kind: "target_file", value: "tests/test_calc.py"}],
+      contract: {lane: "grounded_patch", output_role: "test", execution_mode: "write_from_context"},
+    },
+    checkpoint_state: {
+      task: "Add calculator tests.",
+      task_type: "tests",
+      planning_route: "fast",
+      planning_route_reason: "single grounded target",
+      execution_targets: ["tests/test_calc.py"],
+      parsed_plan: {
+        mode: "fast_execute",
+        tasks: ["Patch tests/test_calc.py"],
+        verification: ["pytest -q"],
+        ready: true,
+      },
+      verify_command: "pytest -q",
+      evidence: [{kind: "target_file", value: "tests/test_calc.py"}],
+      agenda: {item_count: 1, items: [{id: "agenda_item_0", status: "answered"}]},
+    },
+  }
+}
+
+pipeline test_checkpoint_coverage_writes_canonical_unified_loop_artifacts(harness: Harness) {
+  with_checkpoint_root(
+    harness.fs,
+    { root ->
+      const run_id = "auto-123"
+      const paths = write_workflow_checkpoints(
+        harness,
+        synthetic_run(root, run_id),
+        "auto",
+        "Add calculator tests.",
+        synthetic_options(),
+      )
+      assert(len(paths) == 10, "full run should write every canonical checkpoint")
+      for name in [
+        "01-intake.json",
+        "02-agenda.json",
+        "03-lane.json",
+        "04-evidence.json",
+        "05-context.md",
+        "06-plan.json",
+        "07-implement.json",
+        "08-verify.json",
+        "09-repair.json",
+        "10-complete.json",
+      ] {
+        assert(
+          harness.fs.exists(path_join(checkpoint_dir(root, run_id), name)),
+          "missing checkpoint ${name}",
+        )
+      }
+      assert_json_checkpoint(
+        harness.fs,
+        root,
+        run_id,
+        "01-intake.json",
+        "intake",
+        ["task", "task_type", "execution_mode"],
+      )
+      assert_json_checkpoint(
+        harness.fs,
+        root,
+        run_id,
+        "02-agenda.json",
+        "agenda",
+        ["item_count", "artifact_path", "parse_ok"],
+      )
+      assert_json_checkpoint(
+        harness.fs,
+        root,
+        run_id,
+        "03-lane.json",
+        "lane",
+        ["planning_route", "execution_contract", "target_paths"],
+      )
+      assert_json_checkpoint(
+        harness.fs,
+        root,
+        run_id,
+        "04-evidence.json",
+        "evidence",
+        ["evidence", "verification_command", "artifacts"],
+      )
+      assert_common_checkpoint_fields(
+        context_checkpoint_metadata(harness.fs, root, run_id),
+        "context",
+      )
+      assert_json_checkpoint(
+        harness.fs,
+        root,
+        run_id,
+        "06-plan.json",
+        "plan",
+        ["planning_route", "parsed_plan", "plan_artifacts"],
+      )
+      assert_json_checkpoint(
+        harness.fs,
+        root,
+        run_id,
+        "07-implement.json",
+        "implement",
+        ["tool_calls", "stage_summaries", "artifacts"],
+      )
+      assert_json_checkpoint(
+        harness.fs,
+        root,
+        run_id,
+        "08-verify.json",
+        "verify",
+        ["command", "verify_stages", "parsed_output"],
+      )
+      assert_json_checkpoint(
+        harness.fs,
+        root,
+        run_id,
+        "09-repair.json",
+        "repair",
+        ["repair_cycles", "repair_cycle_count"],
+      )
+      assert_json_checkpoint(
+        harness.fs,
+        root,
+        run_id,
+        "10-complete.json",
+        "complete",
+        ["status", "stage_summaries", "token_breakdown"],
+      )
+    },
+  )
+}
+
+pipeline test_checkpoint_coverage_omits_unreached_conditional_artifacts(harness: Harness) {
+  with_checkpoint_root(
+    harness.fs,
+    { root ->
+      const run_id = "ask-456"
+      const run = {
+        path: path_join(root, ".harn-runs", "${run_id}.json"),
+        status: "completed",
+        stages: [
+          {node_id: "execute", kind: "stage", outcome: "completed"},
+          {node_id: "verify_0", kind: "verify", outcome: "verified", verify: {command: "true"}},
+        ],
+        artifacts: [],
+        usage: {call_count: 1, input_tokens: 100, output_tokens: 20},
+        metadata: {lane: "read_only"},
+      }
+      const paths = write_workflow_checkpoints(
+        harness,
+        run,
+        "ask",
+        "Explain the project.",
+        {execution_frame: {lane: "read_only", read_only: true, paths: [], verify_command: "true"}},
+      )
+      assert(len(paths) == 7, "minimal run should write only mandatory checkpoints")
+      for name in [
+        "01-intake.json",
+        "03-lane.json",
+        "04-evidence.json",
+        "05-context.md",
+        "07-implement.json",
+        "08-verify.json",
+        "10-complete.json",
+      ] {
+        assert(
+          harness.fs.exists(path_join(checkpoint_dir(root, run_id), name)),
+          "missing mandatory checkpoint ${name}",
+        )
+      }
+      for name in ["02-agenda.json", "06-plan.json", "09-repair.json"] {
+        assert(
+          !harness.fs.exists(path_join(checkpoint_dir(root, run_id), name)),
+          "unexpected conditional checkpoint ${name}",
+        )
+      }
+    },
+  )
+}

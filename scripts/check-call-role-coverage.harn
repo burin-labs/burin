@@ -1,0 +1,412 @@
+// scripts/check-call-role-coverage.harn
+//
+// Every Burin LLM call site must declare its purpose.
+//
+// Harn carries call purpose as `call_role` (same field as `mock_scope`) and
+// defaults an undeclared call to `unattributed`. `unattributed` is
+// indistinguishable from "not yet stamped", so a call site nobody remembered to
+// declare degrades silently: eval telemetry cannot tell its response from agent
+// narration (bc#5565) and `--llm-mock` cannot give it its own fixture bucket
+// (bc#4969). Neither failure is loud, so the invariant needs a structural check
+// rather than review attention.
+//
+// This walks the pipeline sources for LLM entry points and asserts each one
+// either declares a role or routes through a seam that declares one for it.
+// `agent_loop` is exempt: Harn's own loop stamps `agent.main`.
+import { find_files } from "std/fs"
+
+const PIPELINES_DIR = "Sources/BurinCore/Resources/pipelines"
+
+/**
+ * Call forms that reach a provider directly. Each must carry a role at the call
+ * site, because nothing downstream will add one.
+ */
+fn direct_call_patterns() -> list<string> {
+  return [
+    "llm_call(",
+    "llm_call_structured(",
+    "llm_call_structured_result(",
+    // `default_llm_caller()` bound to a local and invoked directly reaches the
+    // provider with the caller's own opts and nothing downstream adds a role.
+    // It named none of the call forms above, so the first version of this check
+    // could not see it and three sites hid behind that gap — the primary-error
+    // extractor and both reflection calls. A gate that cannot see a call shape
+    // reports full coverage over the shapes it happens to know, which reads
+    // exactly like a clean repository.
+    "default_llm_caller(",
+    // Fill-in-the-middle inline completion. Added after the #4969 lane audited
+    // this check's whitelist against an independently derived census of the
+    // call forms the CODEBASE contains, and found `oneshot/ghost-text.harn`
+    // reaching a provider through a form the whitelist did not list. A
+    // whitelist cannot be audited from the inside; see `census_violations`.
+    "llm_completion(",
+  ]
+}
+
+/**
+ * Call forms whose name looks like an LLM entry point but which never reach a
+ * provider with a prompt, each with the reason it carries no role.
+ *
+ * This exists so the census below can be exhaustive. Every LLM-shaped call form
+ * is either a provider call that must declare a purpose, or is listed here.
+ */
+fn non_provider_llm_forms() -> dict {
+  return {
+    "__wrap_llm_result(": "envelope wrapper, no dispatch",
+    "llm_cache_key(": "derives a cache key",
+    "llm_healthcheck(": "readiness probe; takes no prompt",
+    "llm_mock(": "test fixture plumbing",
+    "llm_mock_known_scopes(": "reads Harn's published scope vocabulary",
+    "llm_mock_load_jsonl(":
+      "installs a fixture document; queues responses rather than requesting one",
+    "llm_model_info(": "model metadata lookup",
+    "llm_provider_status(": "provider readiness metadata",
+    "llm_qc_default_model(": "model selection",
+    "llm_resolve_model(": "model selection",
+  }
+}
+
+/**
+ * True when `default_llm_caller()` on this line is being handed to `agent_loop`
+ * as its `llm_caller` rather than invoked directly. Harn's loop stamps
+ * `agent.main` on those calls, so the site declares nothing itself and must not
+ * be reported.
+ */
+fn is_agent_loop_caller_option(line: string) -> bool {
+  return regex_match(r"llm_caller\s*:", line) != nil
+}
+
+/**
+ * Call forms that route through `lib/runtime/llm-caller.harn`, which stamps a
+ * default role. A named role at the site is better, but the seam guarantees the
+ * call is never `unattributed`.
+ */
+fn seam_call_patterns() -> list<string> {
+  return ["cached_structured_call(", "cached_call(", "safe_structured_call("]
+}
+
+/** Files that OWN the seam or the vocabulary; they are the definition, not a call site. */
+fn exempt_files() -> list<string> {
+  return [
+    path_join(PIPELINES_DIR, "lib", "runtime", "llm-caller.harn"),
+    path_join(PIPELINES_DIR, "lib", "runtime", "call-roles.harn"),
+  ]
+}
+
+fn is_exempt(path: string) -> bool {
+  for exempt in exempt_files() {
+    if path.ends_with(exempt) || path == exempt {
+      return true
+    }
+  }
+  return false
+}
+
+/** Strip line comments and doc blocks so prose naming a call form is not a hit. */
+fn code_lines(source: string) -> list<string> {
+  let out = []
+  let in_block = false
+  for line in split(source, "\n") {
+    const trimmed = trim(line)
+    if in_block {
+      if regex_match(r"\*/", trimmed) != nil {
+        in_block = false
+      }
+      continue
+    }
+    if trimmed.starts_with("/*") {
+      if regex_match(r"\*/", trimmed) == nil {
+        in_block = true
+      }
+      continue
+    }
+    if trimmed.starts_with("//") || trimmed.starts_with("*") {
+      continue
+    }
+    out = out + [line]
+  }
+  return out
+}
+
+/**
+ * True when the call at `index` declares a role. The declaration may sit on the
+ * call line, in the options dict that follows it, or on the options binding
+ * built just above it, so this reads a window around the call rather than the
+ * single line.
+ */
+fn line_has_role(line: string) -> bool {
+  return regex_match(r"with_call_role\(|call_role\s*:|mock_scope\s*:", line) != nil
+}
+
+fn paren_delta(line: string) -> int {
+  return len(regex_captures(r"\(", line) ?? []) - len(regex_captures(r"\)", line) ?? [])
+}
+
+/**
+ * True when the call starting at `index` declares a role.
+ *
+ * The forward span is the call's own argument list, walked by paren balance
+ * rather than a fixed line count, so an options dict written inline reads to its
+ * real end and a role belonging to the NEXT call can never be miscredited to
+ * this one. The backward window covers the options binding built immediately
+ * above the call, which is the other shape in this codebase.
+ */
+fn declares_role(lines: list<string>, index: int) -> bool {
+  let back = max(0, index - 12)
+  while back < index {
+    if line_has_role(to_string(lines[back] ?? "")) {
+      return true
+    }
+    back = back + 1
+  }
+  let depth = 0
+  let i = index
+  while i < len(lines) {
+    const line = to_string(lines[i] ?? "")
+    if line_has_role(line) {
+      return true
+    }
+    depth = depth + paren_delta(line)
+    if i > index && depth <= 0 {
+      return false
+    }
+    if i == index && depth <= 0 {
+      return false
+    }
+    i = i + 1
+  }
+  return false
+}
+
+fn scan_file(fs: HarnessFs, path: string, patterns: list<string>) -> list<dict> {
+  const source = try {
+    fs.read_text(path)
+  }
+  if is_err(source) {
+    return []
+  }
+  const lines = code_lines(unwrap(source))
+  let hits = []
+  let index = 0
+  while index < len(lines) {
+    const line = to_string(lines[index] ?? "")
+    for pattern in patterns {
+      if contains(line, pattern)
+        && !(pattern == "default_llm_caller("
+          && is_agent_loop_caller_option(line)) {
+        hits = hits
+          + [{path: path, pattern: pattern, declared: declares_role(lines, index)}]
+      }
+    }
+    index = index + 1
+  }
+  return hits
+}
+
+/**
+ * LLM-shaped call forms present in the sources that this check does not
+ * classify — neither a known provider call nor a listed non-provider form.
+ *
+ * A whitelist can only be audited against an independently derived census. On
+ * its own, "the gate passes" means "passes over the shapes it happens to know",
+ * which is indistinguishable from a clean repository — the same measurement
+ * failure this check exists to prevent. `llm_completion(` hid in exactly that
+ * gap. So the whitelist is now diffed against the forms the codebase actually
+ * contains, and an unclassified one FAILS instead of vanishing.
+ *
+ * Locally defined helpers are excluded: a `fn llm_difficulty(...)` in the
+ * pipelines is Burin's own wrapper, not a provider entry point, and it reaches
+ * the provider through one of the forms below anyway.
+ */
+pub fn census_violations(fs: HarnessFs, root: string = fs.cwd()) -> list<string> {
+  const dir = path_join(root, PIPELINES_DIR)
+  let defined = {}
+  let seen = {}
+  for path in find_files(fs, dir, "**/*.harn") {
+    const source = try {
+      fs.read_text(path)
+    }
+    if is_err(source) {
+      continue
+    }
+    for line in code_lines(unwrap(source)) {
+      for capture in regex_captures(r"\bfn ([a-z_]*llm[a-z_]*)\(", line) ?? [] {
+        defined[to_string(capture?.groups[0] ?? "") + "("] = true
+      }
+      for capture in regex_captures(r"\b([a-z_]*llm[a-z_]*)\(", line) ?? [] {
+        seen[to_string(capture?.groups[0] ?? "") + "("] = true
+      }
+    }
+  }
+  const classified = non_provider_llm_forms()
+  let violations = []
+  for form in keys(seen).sorted() {
+    if defined[form] ?? false {
+      continue
+    }
+    if contains(direct_call_patterns(), form) || contains(seam_call_patterns(), form) {
+      continue
+    }
+    if classified[form] != nil {
+      continue
+    }
+    violations = violations + [form]
+  }
+  return violations
+}
+
+pub fn call_role_coverage(fs: HarnessFs, root: string = fs.cwd()) -> dict {
+  const dir = path_join(root, PIPELINES_DIR)
+  let direct = []
+  let seam = []
+  for path in find_files(fs, dir, "**/*.harn") {
+    if is_exempt(path) {
+      continue
+    }
+    direct = direct + scan_file(fs, path, direct_call_patterns())
+    seam = seam + scan_file(fs, path, seam_call_patterns())
+  }
+  let undeclared = []
+  for hit in direct {
+    if !hit.declared {
+      undeclared = undeclared + [hit]
+    }
+  }
+  let seam_undeclared = []
+  for hit in seam {
+    if !hit.declared {
+      seam_undeclared = seam_undeclared + [hit]
+    }
+  }
+  return {
+    directCallCount: len(direct),
+    directUndeclared: undeclared,
+    seamCallCount: len(seam),
+    seamUndeclared: seam_undeclared,
+  }
+}
+
+/**
+ * THE verdict over a coverage record: one row per call site that must change.
+ *
+ * Both the CI check (`main` below) and the repository test read this, so they
+ * cannot disagree about what counts. They did once: the check failed only on
+ * undeclared DIRECT calls and merely reported seam calls leaning on the seam
+ * default, while the test asserted the seam count was zero. #7780 added a seam
+ * call with no role; the check in the Harn lint job passed it, and the test
+ * that would have failed sat in a path-gated job that did not run (bc#7806).
+ * A seam call without a role reaches the provider as the seam's fallback role,
+ * which is the same telemetry and fixture-bucket loss as an undeclared direct
+ * call, so it is a violation, not a note.
+ */
+pub fn call_role_coverage_violations(coverage: dict) -> list<string> {
+  let rows = []
+  for hit in coverage.directUndeclared ?? [] {
+    rows = rows + ["${hit.path}: ${hit.pattern} declares no call_role"]
+  }
+  for hit in coverage.seamUndeclared ?? [] {
+    rows = rows + ["${hit.path}: ${hit.pattern} leans on the seam default instead of naming a role"]
+  }
+  return rows
+}
+
+/**
+ * One-shot pipelines are separate VM sessions, so each entry must install the
+ * environment-selected replay fixture before it can reach a provider. Requiring
+ * the preparation call in every one-shot file keeps new product one-shots on
+ * the same fixture queue as the main agent instead of silently adding another
+ * uncovered delivery path.
+ */
+pub fn oneshot_fixture_violations(fs: HarnessFs, root: string = fs.cwd()) -> list<string> {
+  const dir = path_join(root, PIPELINES_DIR, "oneshot")
+  let violations = []
+  for path in find_files(fs, dir, "*.harn") {
+    const source = try {
+      fs.read_text(path)
+    }
+    if is_err(source) {
+      continue
+    }
+    let has_pipeline = false
+    let prepares_fixture = false
+    for line in code_lines(unwrap(source)) {
+      if regex_match(r"\bpipeline\s+", line) != nil {
+        has_pipeline = true
+      }
+      if regex_match(r"\bprepare_one_shot\s*\(\s*harness\s*\)", line) != nil {
+        prepares_fixture = true
+      }
+    }
+    if has_pipeline && !prepares_fixture {
+      violations = violations + [path]
+    }
+  }
+  return violations
+}
+
+fn main(harness: Harness) {
+  const unclassified = census_violations(harness.fs, harness.fs.cwd())
+  if len(unclassified) > 0 {
+    harness.stdio.eprintln("LLM-shaped call form(s) this check does not classify:")
+    for form in unclassified {
+      harness.stdio.eprintln("  - ${form}")
+    }
+    harness.stdio.eprintln("")
+    harness.stdio.eprintln(
+      "Add it to `direct_call_patterns()` if it reaches a provider with a prompt, or to",
+    )
+    harness.stdio.eprintln(
+      "`non_provider_llm_forms()` with the reason it carries no role. Leaving it unlisted",
+    )
+    harness.stdio.eprintln("makes this check silently blind to it.")
+    harness.runtime.exit(1)
+  }
+  const unprepared_oneshots = oneshot_fixture_violations(harness.fs, harness.fs.cwd())
+  if len(unprepared_oneshots) > 0 {
+    harness.stdio.eprintln("One-shot pipelines missing the shared LLM mock fixture preparation:")
+    for path in unprepared_oneshots {
+      harness.stdio.eprintln("  - ${path}")
+    }
+    harness.stdio.eprintln("")
+    harness.stdio.eprintln(
+      "Call `prepare_one_shot(harness)` before reading input or making a model call.",
+    )
+    harness.runtime.exit(1)
+  }
+  const coverage = call_role_coverage(harness.fs, harness.fs.cwd())
+  const violations = call_role_coverage_violations(coverage)
+  if len(violations) > 0 {
+    harness.stdio.eprintln("Burin LLM call sites without a declared purpose:")
+    for row in violations {
+      harness.stdio.eprintln("  - ${row}")
+    }
+    harness.stdio.eprintln("")
+    harness.stdio.eprintln(
+      "Every provider call, direct or through the llm-caller seam, must pass `call_role`",
+    )
+    harness.stdio.eprintln(
+      "(see pipelines/lib/runtime/call-roles.harn). Without one Harn records the call as",
+    )
+    harness.stdio.eprintln(
+      "`unattributed` or as the seam's fallback role, which is indistinguishable from an",
+    )
+    harness.stdio.eprintln(
+      "agent turn to eval telemetry and from the main-turn queue to --llm-mock.",
+    )
+    harness.runtime.exit(1)
+  }
+  harness.stdio.println(
+    "call-role coverage: ${to_string(coverage.directCallCount)} direct call site(s) and "
+      + "${to_string(coverage.seamCallCount)} llm-caller seam call site(s), all declared.",
+  )
+  // The see-ability boundary travels WITH the number, not in a document beside
+  // it. This count was twice reported as complete while undeclared sites
+  // existed — once for `default_llm_caller(` (3 sites), once for
+  // `llm_completion(` (1 site) — and neither gap was found by reading this
+  // file. A reader who sees only the number will believe it means more than it
+  // does, so the number is never printed without its scope.
+  harness.stdio.println(
+    "  scope: call forms matching an LLM-shaped name; a provider call reached "
+      + "through an indirection with no `llm` in its name is not visible to this check.",
+  )
+}

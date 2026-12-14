@@ -1,0 +1,183 @@
+import "../types/run-dispatch"
+// Line-level toolchain failure markers, shared by verdict and presentation readers.
+import { source_location_from_line } from "./source-locations"
+import { test_outcome_is_non_authoritative } from "./test-authority"
+import { strip_ansi } from "./text"
+
+/** The output renderer's scan heading. It prints on green runs too, so it is never a verdict. */
+pub const FAILURE_SCAN_HEADING: string = "--- Failing lines ---"
+
+/** The output renderer's parsed-failures heading. It prints only when failures parsed. */
+pub const PARSED_FAILURES_HEADING: string = "--- Failures ---"
+
+/**
+ * The one owner of test and build verdict lines: Go `--- FAIL:`, TAP `not ok`,
+ * a leading `FAIL`/`FAILED`, `compilation failed`/`build failed`/`tests failed`,
+ * and the renderer's parsed-failures heading. Takes an ANSI-stripped, trimmed line.
+ */
+pub fn is_test_verdict_line(trimmed: string) -> bool {
+  if trimmed == FAILURE_SCAN_HEADING {
+    return false
+  }
+  if trimmed == PARSED_FAILURES_HEADING {
+    return true
+  }
+  if regex_match(
+    r"(?i)^(compilation failed|build failed|---\s+fail\b|not ok\b|tests? failed)",
+    trimmed,
+  ) {
+    return true
+  }
+  if regex_match(r"^(FAILED|FAIL)\b", trimmed) {
+    return true
+  }
+  return false
+}
+
+/**
+ * A LOCATED compiler error diagnostic — `path:line:col: error: msg`,
+ * `path(line,col): error C2065: msg`, or `path:line: fatal error: msg` — where
+ * the severity token follows a real source location and so is NOT at line start.
+ * Requires an actual `source_location_from_line` match so prose containing
+ * "error:" mid-line (or a bare `warning:` line, which this never matches) does
+ * not get promoted. Warnings/notes stay at priority 1 and rank below the error.
+ */
+pub fn is_located_compiler_error_line(trimmed: string) -> bool {
+  guard regex_match(r"(?i):\s+(fatal\s+)?error(\s+[A-Za-z]?\d+)?:\s", trimmed) else {
+    return false
+  }
+  return source_location_from_line(trimmed) != nil
+}
+
+/**
+ * A single output line that is an UNAMBIGUOUS compile- or test-FAILURE marker,
+ * used by the authoritative-verify guard (`output_body_has_failure_marker`) to
+ * catch a DECEPTIVE exit code: a self-authored verify pipeline like
+ * `sbt ... testOnly ... && grep 'All tests passed'` can return exit 0 while the
+ * captured build output still reports unresolved compile errors, so trusting the
+ * exit code alone lets a broken build pass.
+ *
+ * Deliberately CONSERVATIVE — it must never fire on a benign `[warn]`,
+ * deprecation note, or the word "error" inside prose. It matches only
+ * structured failure headers emitted by build/test toolchains:
+ *   * `[error] ...` / `[ERROR] ...` line-leading bracket tags (sbt/scala, Maven,
+ *     gradle, many JVM tools) — but NOT `[warn]`/`[info]`/`[debug]`.
+ *   * rustc/scalac diagnostic-code errors: `error[E0599]`, `[E007]`, `-- [E007]`.
+ *   * a line-leading `error:` / `fatal error:` / `compilation failed` /
+ *     `build failed` / `FAILED` / `--- FAIL` test verdict.
+ *   * a LOCATED compiler diagnostic (`path:line:col: error: …`), which zig and
+ *     the C family emit INSTEAD of any line-leading or bracket-tagged form.
+ * The bracket-tag branch is what the scanner's `is_failure_signal_line` (anchored
+ * on a LEADING bare `error`) misses, which is exactly the sbt case that slipped
+ * through.
+ */
+pub fn is_compile_or_test_failure_marker_line(line: string) -> bool {
+  // ANSI-strip first: sbt/Maven/gradle wrap the `[error]` tag in SGR color
+  // (`\x1b[31m[error]\x1b[0m`), so without this the authoritative-verify guard
+  // never sees the leading bracket tag and a broken build's compile error is
+  // dropped from `verify` feedback (the bug this fixes).
+  const trimmed = strip_ansi(line ?? "").trim()
+  guard trimmed else {
+    return false
+  }
+  // Line-leading severity bracket tag `[error]`/`[ERROR]` (sbt/Maven/gradle/JVM
+  // tools). `[warn]`/`[info]`/`[debug]` are explicitly NOT failures.
+  if regex_match(r"(?i)^\[\s*error\s*\]", trimmed) {
+    return true
+  }
+  // Diagnostic-code error: rustc `error[E0599]`, scalac `-- [E007]`, a bare
+  // `[E007]`. The bracketed `[E<digits>]` form is a compiler error code.
+  if regex_match(r"(?i)(^|\W)error\[[A-Z]?\d+\]", trimmed) {
+    return true
+  }
+  if regex_match(r"^--\s*\[E\d+\]|^\[E\d+\]", trimmed) {
+    return true
+  }
+  if regex_match(r"(?i)^(error:|fatal error:)", trimmed) || is_test_verdict_line(trimmed) {
+    return true
+  }
+  // LOCATED compiler diagnostics (`src/writer.zig:777:53: error: …`,
+  // `foo.cpp(9,4): error C2065: …`), where the severity token follows a source
+  // location and so is not line-leading. zig and the C family emit ONLY this
+  // form, so a real compile failure yielded an EMPTY marker set: the
+  // authoritative-verify guard could not veto a masked exit 0, and
+  // `failure_marker_identity_lines` fed the progress comparators either nothing
+  // or zig's build epilogue, which is constant across every failing build.
+  // Receipt: test_marker_identity_tracks_the_real_recurring_zig_error. Reuses
+  // `is_located_compiler_error_line`, which already requires a real
+  // `source_location_from_line`, so prose and `warning:`/`note:` rows stay out.
+  return is_located_compiler_error_line(trimmed)
+}
+
+/**
+ * A line that is an UNAMBIGUOUS, STRUCTURED toolchain FAILURE marker — the strict
+ * subset of `is_compile_or_test_failure_marker_line` that a program practically
+ * never prints as its OWN intended output: a `[error]` severity tag, a
+ * `error[E…]` / `[E…]` diagnostic CODE, `compilation failed` / `build failed`,
+ * a `--- FAIL` / `not ok` / `tests failed` test verdict, or a leading
+ * `FAILED`/`FAIL`.
+ *
+ * It deliberately EXCLUDES the bare leading `error:` / `fatal error:` shape,
+ * because that is AMBIGUOUS on an exit-0 run: a CLI correctly rejecting bad input
+ * prints `error: missing required key ...` and the verify still exits 0
+ * (zig-feat). This narrower predicate is PRESENTATION-ONLY — it gates the
+ * model-facing `deceptive_exit_warning` so the ambiguous bare-`error:`-on-exit-0
+ * case reads as a pass instead of a false "you failed" — and is NOT used by the
+ * authoritative-verify grading guard (which keeps the full
+ * `output_body_has_failure_marker`, so a masked `sbt … | grep passed` broken
+ * build is still vetoed: verifier-preserving).
+ */
+pub fn is_structured_failure_marker_line(line: string) -> bool {
+  const trimmed = strip_ansi(line ?? "").trim()
+  guard trimmed else {
+    return false
+  }
+  if regex_match(r"(?i)^\[\s*error\s*\]", trimmed) {
+    return true
+  }
+  if regex_match(r"(?i)(^|\W)error\[[A-Z]?\d+\]", trimmed) {
+    return true
+  }
+  if regex_match(r"^--\s*\[E\d+\]|^\[E\d+\]", trimmed) {
+    return true
+  }
+  return is_test_verdict_line(trimmed)
+}
+
+/** Whether a body carries any UNAMBIGUOUS structured failure marker (presentation-only). */
+pub fn output_body_has_structured_failure_marker(body: string) -> bool {
+  guard body else {
+    return false
+  }
+  for line in to_string(body).split("\n") {
+    if is_structured_failure_marker_line(line) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Find an unambiguous compile/test failure in a captured verify body regardless
+ * of exit code, so `... && grep 'passed'` cannot mask a broken build. Conservative
+ * by construction: structured failures and zero/unproven results, never prose.
+ */
+pub fn output_body_has_failure_marker(
+  harness: Harness,
+  body: string,
+  command: string = "",
+  test_outcome: TestOutputResult? = nil,
+) -> bool {
+  guard body else {
+    return false
+  }
+  if test_outcome_is_non_authoritative(harness, test_outcome, body, command) {
+    return true
+  }
+  for line in to_string(body).split("\n") {
+    if is_compile_or_test_failure_marker_line(line) {
+      return true
+    }
+  }
+  return false
+}

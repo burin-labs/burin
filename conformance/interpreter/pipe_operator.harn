@@ -1,0 +1,7 @@
+pipeline test(harness: Harness, task: any) {
+  fn double(x: any) {
+    return x * 2
+  }
+  const result = 5 |> double
+  harness.stdio.log(result)
+}

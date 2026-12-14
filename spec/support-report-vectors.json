@@ -1,0 +1,41 @@
+{
+  "$comment": "Shared vectors for spec/support-report.json. The server must accept every `accepted` report, and the Swift and Rust clients must encode the same field names. Every surface's disposition function must agree with `dispositions`.",
+  "accepted": [
+    {
+      "schemaVersion": 1,
+      "id": "6f1c2a8e-4b1d-4f0e-9a51-3c2d7e8f9a10",
+      "surface": "tui",
+      "appVersion": "0.2.2",
+      "build": "a2fa45b896",
+      "os": "macOS 26.5 (arm64)",
+      "createdAt": "2026-10-03T12:00:00Z",
+      "message": "The diff view froze after I accepted an edit.",
+      "replyEmail": "someone@example.com",
+      "sessionId": "sess-123",
+      "attachments": [{ "kind": "transcript", "contentBase64": "dXNlcjogaGVsbG8K" }]
+    },
+    {
+      "schemaVersion": 1,
+      "id": "0b7d3c1e-2f4a-4c6b-8d9e-1a2b3c4d5e6f",
+      "surface": "ide",
+      "appVersion": "0.2.2",
+      "os": "macOS 26.5 (arm64)",
+      "createdAt": "2026-10-03T12:00:00Z",
+      "message": "Report with no reply address and no attachments.",
+      "attachments": []
+    }
+  ],
+  "dispositions": [
+    { "status": null, "disposition": "retry" },
+    { "status": 202, "disposition": "delivered" },
+    { "status": 200, "disposition": "delivered" },
+    { "status": 400, "disposition": "rejected" },
+    { "status": 404, "disposition": "rejected" },
+    { "status": 413, "disposition": "rejected" },
+    { "status": 408, "disposition": "retry" },
+    { "status": 429, "disposition": "retry" },
+    { "status": 500, "disposition": "retry" },
+    { "status": 503, "disposition": "retry" },
+    { "status": 302, "disposition": "retry" }
+  ]
+}

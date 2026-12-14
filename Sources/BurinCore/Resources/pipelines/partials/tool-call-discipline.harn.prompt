@@ -1,0 +1,4 @@
+Tool-call discipline:
+{{ if serial }}- Emit exactly one tool call per turn, even when calls look independent. Wait for its result before deciding the next call.{{ else }}- Batch independent tool calls only within one effect phase. After observation calls, inspect their results before proposing later-phase mutation, process-verification, or terminal calls.{{ end }}
+- Use only supplied schemas. There is no `read` or `read_file` tool; read text with `look` and `intent: "read"`.
+- Inspect single facts with `look`{{ if has_search }} / `search`{{ end }}, not shell{{ if has_scan }}; `scan_workspace` needs a structural `pattern` and `language`{{ end }}.

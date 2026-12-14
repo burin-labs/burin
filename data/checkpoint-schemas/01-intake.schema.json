@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://burin.dev/schemas/checkpoints/01-intake.schema.json",
+  "type": "object",
+  "required": ["run_id", "lane", "stage", "at", "schema_version", "task", "task_type"],
+  "properties": {
+    "run_id": { "type": "string", "minLength": 1 },
+    "lane": { "type": "string" },
+    "stage": { "const": "intake" },
+    "at": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "workflow": { "type": "string" },
+    "run_record_path": { "type": "string" },
+    "task": { "type": "string" },
+    "task_type": { "type": "string" },
+    "complexity": { "type": "string" },
+    "read_only": { "type": "boolean" },
+    "output_role": { "type": "string" },
+    "execution_mode": { "type": "string" }
+  },
+  "additionalProperties": true
+}

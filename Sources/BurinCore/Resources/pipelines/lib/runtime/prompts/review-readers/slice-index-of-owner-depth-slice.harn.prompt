@@ -1,0 +1,7 @@
+
+
+<slice index="{{ reader_number }}" of="{{ slices_count }}" owner="{{ owner }}" depth="{{ depth }}">
+{{ slice }}
+</slice>
+
+Review only this slice for the declared owner. Do not infer a verdict for other owners.

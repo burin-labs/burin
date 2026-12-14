@@ -1,0 +1,99 @@
+/** Whether the producer declared an applied mutation, or nil when undeclared. */
+pub fn declared_write(message: dict) -> bool? {
+  const status = to_string(message?.mutation_status ?? message?.data?.mutation_status ?? "").trim()
+    .lower()
+  if status == "applied" {
+    return true
+  }
+  if status == "not_applied" {
+    return false
+  }
+  return nil
+}
+
+/** Whether an idempotent mutation tool confirmed the requested state already exists. */
+pub fn declared_goal_state_satisfied(message: dict) -> bool {
+  const status = to_string(message?.mutation_status ?? message?.data?.mutation_status ?? "").trim()
+    .lower()
+  return status == "unchanged"
+}
+
+/**
+ * Whether an atomic write tool certified exact read-after-write postconditions
+ * for every path in its mutation receipt. The closed schema prevents prose or
+ * an unrelated success field from bypassing ordinary repository verification.
+ */
+pub fn declared_tool_postcondition_passed(message: dict) -> bool {
+  const receipt = message?.verification ?? message?.data?.verification
+  if to_string(receipt?.schema ?? "") != "harn.agent_tool_postcondition.v1"
+    || to_string(receipt?.status ?? "")
+      != "passed" {
+    return false
+  }
+  const changed = message?.changed_paths ?? message?.data?.changed_paths ?? []
+  const verified = receipt?.verified_paths ?? []
+  if type_of(changed) != "list" || type_of(verified) != "list" || len(changed) == 0
+    || len(changed)
+      != len(verified) {
+    return false
+  }
+  for path in changed {
+    const normalized = to_string(path ?? "").trim()
+    if normalized == "" || !verified.contains(normalized) {
+      return false
+    }
+  }
+  for path in verified {
+    const normalized = to_string(path ?? "").trim()
+    if normalized == "" || !changed.contains(normalized) {
+      return false
+    }
+  }
+  return true
+}
+
+pub fn mutation_strip_path_token(raw: string) -> string {
+  let token = (raw ?? "").trim()
+  // Strip prose punctuation before unwrapping a quoted path. A leading dot
+  // belongs to the path; punctuation inside matching quotes does too.
+  while len(token) > 0 && [",", ".", ":", ";", ")", "]"].contains(token[len(token) - 1:]) {
+    token = token[0:len(token) - 1]
+  }
+  while len(token) > 0 && ["(", "[", ")", "]", ",", ":", ";"].contains(token[0:1]) {
+    token = token[1:]
+  }
+  for quote in ["`", "\"", "'"] {
+    if token.starts_with(quote) {
+      return if len(token) >= 2 && token.ends_with(quote) {
+        token[1:len(token) - 1]
+      } else {
+        ""
+      }
+    }
+  }
+  return token
+}
+
+/** Canonical producer paths plus the legacy first-line fallback, without duplicates. */
+pub fn declared_changed_paths(message: dict, legacy_text: string = "") -> list<string> {
+  let out: list<string> = []
+  for raw_path in message?.changed_paths ?? message?.data?.changed_paths ?? [] {
+    const path = to_string(raw_path ?? "").trim()
+    if path && !out.contains(path) {
+      out = out + [path]
+    }
+  }
+  const first_line = to_string((legacy_text ?? "").split("\n")[0] ?? "")
+  for raw_token in first_line.split(" ") {
+    const token = mutation_strip_path_token(raw_token)
+    if !token {
+      continue
+    }
+    const ext = extname(token).lower()
+    if (token.contains("/") || token.starts_with(".") || (ext != "" && ext != "."))
+      && !out.contains(token) {
+      out = out + [token]
+    }
+  }
+  return out
+}

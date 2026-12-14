@@ -1,0 +1,213 @@
+import { host_ast_diagnose_undefined } from "../host/ast"
+import { treatment_enabled } from "../host/feature-flags"
+import { host_fs_cache_invalidate_all, host_resolve_workspace_path } from "../host/workspace"
+import {
+  PreciseEditProof,
+  PreciseEditProofSemantics,
+  precise_edit_proof_from_value,
+} from "../types/precise-edit-proof"
+
+const PROOF_CHECK_BUDGET_MS = 2000
+
+pub type PreciseEditFileImage = {path: string, before: string, after: string}
+
+pub fn precise_edit_proof_enabled(harness: Harness) -> bool {
+  return treatment_enabled(harness, "agent.precise_edit_proof")
+}
+
+pub fn precise_edit_proof_request(harness: Harness, args: dict) -> dict {
+  return precise_edit_proof_enabled(harness) ? args + {proof: true} : args
+}
+
+/** Compare final bytes after formatting and repair, rather than the proposed edit. */
+pub fn precise_edit_file_proof(
+  harness: Harness,
+  path: string,
+  before: string,
+) -> PreciseEditProof? {
+  if !precise_edit_proof_enabled(harness) {
+    return nil
+  }
+  const after: string? = try {
+    harness.fs.read_text(host_resolve_workspace_path(harness, path))
+  } catch {
+    nil
+  }
+  if after == nil {
+    return nil
+  }
+  return precise_edit_images_proof(harness, [{path: path, before: before, after: after}])
+}
+
+pub fn precise_edit_images_proof(
+  harness: Harness,
+  files: list<PreciseEditFileImage>,
+) -> PreciseEditProof? {
+  if !precise_edit_proof_enabled(harness) || len(files) == 0 {
+    return nil
+  }
+  let images: list<PreciseEditFileImage> = []
+  for file in files {
+    const prior = images.filter({ image -> image.path == file.path }).to_list()
+    if len(prior) == 0 {
+      images = images + [file]
+    } else {
+      // Sequential rules compose; independent previews of one baseline do not.
+      const previous = prior[0]
+      if previous == nil || previous.after != file.before {
+        return nil
+      }
+      images = images.map(
+        { image -> image.path == file.path ? image + {after: file.after} : image },
+      )
+        .to_list()
+    }
+  }
+  const result: unknown = try {
+    harness.ast.changeset_summary({files: images, proof: true})
+  } catch {
+    nil
+  }
+  const proof = type_of(result) == "dict" ? precise_edit_proof_from_value(result.proof) : nil
+  if proof == nil || proof.file_count != len(images)
+    || !proof.files.all({ file -> images.any({ image -> image.path == file.path }) }) {
+    return nil
+  }
+  return proof
+}
+
+fn unchecked_semantics(detail: string) -> PreciseEditProofSemantics {
+  return {status: "unsupported", engine: "", elapsed_ms: nil, detail: detail}
+}
+
+/** A name scan is advisory. It never establishes that the project type-checks. */
+fn index_check(harness: Harness, proof: PreciseEditProof) -> PreciseEditProofSemantics {
+  const started = harness.clock.monotonic_ms()
+  host_fs_cache_invalidate_all()
+  let findings = 0
+  let checked = 0
+  for file in proof.files {
+    if harness.clock.monotonic_ms() - started >= PROOF_CHECK_BUDGET_MS {
+      return {
+        status: "timed_out",
+        engine: "tree_sitter_names",
+        elapsed_ms: harness.clock.monotonic_ms() - started,
+        detail: "Name-scan budget exhausted; project types and behavior remain unchecked.",
+      }
+    }
+    const result = host_ast_diagnose_undefined(harness, file.path)
+    if result.available {
+      checked += 1
+      findings += result.error_count
+    }
+  }
+  return {
+    status: if checked != len(proof.files) || checked == 0 {
+      "unsupported"
+    } else if findings > 0 {
+      "failed"
+    } else {
+      "passed"
+    },
+    engine: "tree_sitter_names",
+    elapsed_ms: harness.clock.monotonic_ms() - started,
+    detail:
+      "Single-file advisory name scan: ${checked}/${len(proof.files)} files checked, ${findings} findings. Project types, dynamic uses, and behavior remain unchecked.",
+  }
+}
+
+pub fn precise_edit_check_proof(harness: Harness, proof: PreciseEditProof) -> PreciseEditProof {
+  if len(proof.files) == 0 {
+    return proof + {semantics: unchecked_semantics("No touched files were reported.")}
+  }
+  if proof.files.any({ file -> file.syntax.status == "failed" }) {
+    return proof
+      + {
+        semantics: {
+          status: "not_run",
+          engine: "",
+          elapsed_ms: nil,
+          detail: "Syntax failed; semantic checks were not run.",
+        },
+      }
+  }
+  // Project builds use the explicit verify/run tools and their command approval.
+  return proof + {semantics: index_check(harness, proof)}
+}
+
+pub fn precise_edit_proof_summary(proof: PreciseEditProof, action: string) -> string {
+  const parsed = proof.files.filter({ file -> file.syntax.status == "passed" }).to_list()
+  const failed = proof.files.filter({ file -> file.syntax.status == "failed" }).to_list()
+  const unavailable = proof.file_count - len(parsed) - len(failed)
+  const preserved = if proof.preserved.status == "checked" {
+    " ${proof.preserved.site_count} namesake site(s) left unchanged."
+  } else {
+    " Namesake bindings were not checked."
+  }
+  return "${action}: ${proof.site_count} site(s) in ${proof.file_count} file(s).${preserved} Syntax: ${len(parsed)} parsed, ${len(failed)} failing, ${unavailable} unchecked. Semantic check: ${proof.semantics.status} (${proof.semantics.engine})."
+}
+
+/** The full producer record remains available to the mutation adapter. */
+pub fn precise_edit_model_result(result: dict) -> dict {
+  if result?.proof == nil || result?.ok != true {
+    return result
+  }
+  let compact: dict = {
+    message: result.message,
+    proof: result.proof,
+    ok: result.ok,
+    status: result.status,
+  }
+  for key in ["applied", "dry_run", "preview_id"] {
+    if result[key] != nil {
+      compact = compact + {[key]: result[key]}
+    }
+  }
+  return compact
+}
+
+pub fn precise_edit_result_text(result: dict) -> string {
+  return result?.proof == nil ? to_string(result) : json_stringify(
+    precise_edit_model_result(result),
+  )
+}
+
+/** Keep producer mutation fields internal while returning one compact proof shape. */
+pub fn precise_edit_proof_result(
+  harness: Harness,
+  result: dict,
+  proof: PreciseEditProof?,
+  action: string,
+  applied: bool,
+  expected_paths: list<string>,
+) -> dict {
+  if !precise_edit_proof_enabled(harness) || proof == nil || result?.ok != true
+    || len(result?.blocked_safety ?? []) > 0 {
+    return result
+  }
+  if len(unique(expected_paths)) != proof.file_count
+    || !proof.files.all({ file -> expected_paths.contains(file.path) }) {
+    return result
+  }
+  const checked = applied ? precise_edit_check_proof(harness, proof) : proof
+  return result + {message: precise_edit_proof_summary(checked, action), proof: checked}
+}
+
+/** Keep the checked proof and its model text together for machine transport. */
+pub fn precise_edit_proof_feedback(
+  harness: Harness,
+  proof: PreciseEditProof?,
+  action: string,
+  warnings: string = "",
+) -> {text: string, proof: PreciseEditProof}? {
+  if !precise_edit_proof_enabled(harness) || proof == nil {
+    return nil
+  }
+  const checked = precise_edit_check_proof(harness, proof)
+  return {
+    text: json_stringify(
+      {message: precise_edit_proof_summary(checked, action), proof: checked, warnings: warnings},
+    ),
+    proof: checked,
+  }
+}

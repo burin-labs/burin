@@ -1,0 +1,511 @@
+// knowledge/memory.harn
+//
+// Shared `/memory` and `burin headless memory {list|add|forget|accept|reject}`
+// backend, and the IDE's memory screen. Burin's memories live in one place,
+// the Harn session store owned by `lib/context/learned-context.harn`; every
+// surface lists and changes them through this pipeline.
+//
+// Callers pass `{action, args, output_format}` like `/learn`. The IDE passes
+// the same fields structured (`id`, `scope`, `status`, `text`, `pinned`,
+// `fields`) instead of argv, and reads the JSON envelope.
+//
+// `action: "checks"` is the "How Burin checks this project" view (`/checks`
+// and the IDE settings section). A command the user sets there is a memory,
+// so it lives in the same store and crosses the same write grant.
+import {
+  agent_memories_add,
+  agent_memories_forget,
+  agent_memories_list,
+  agent_memories_resolve,
+  agent_memories_set_status,
+  agent_memories_unavailable,
+} from "../lib/context/learned-context"
+import { project_learning_kept } from "../lib/context/project-learning"
+import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
+import { host_project_root } from "../lib/host/workspace"
+import {
+  PROJECT_CHECK_INTENTS,
+  ProjectCheckEdit,
+  project_check_clear,
+  project_check_rows,
+  project_check_set,
+} from "../lib/project/checks"
+
+const MEMORY_USAGE =
+  "Usage: /memory list [--scope project|user] [--status accepted|pending|rejected]\n"
+  + "       /memory add [--scope project|user] [--pin] <text>\n"
+  + "       /memory forget <id>\n"
+  + "       /memory accept <id> | reject <id>"
+
+/** One normalized request, whether it came from argv or from structured input. */
+type MemoryRequest = {
+  action: string,
+  id: string,
+  scope: string,
+  status: string,
+  text: string,
+  pinned: bool,
+  fields: dict,
+  error: string,
+}
+
+fn input_text(value: any) -> string {
+  return to_string(value ?? "").trim()
+}
+
+fn memory_request(input: dict) -> MemoryRequest {
+  let scope = ""
+  let status = ""
+  let pinned = false
+  let positional: list<string> = []
+  let error = ""
+  const args = (input?.args ?? []).map({ arg -> to_string(arg ?? "") }).to_list()
+  let index = 0
+  while index < len(args) {
+    const arg = args[index]
+    if arg == "--scope" || arg == "--status" || arg == "--output" || arg == "-o" {
+      const value = index + 1 < len(args) ? args[index + 1] : ""
+      if value == "" {
+        error = "${arg} needs a value."
+      } else if arg == "--scope" {
+        scope = value
+      } else if arg == "--status" {
+        status = value
+      }
+      index = index + 2
+      continue
+    }
+    if arg == "--pin" {
+      pinned = true
+    } else if arg.starts_with("--scope=") {
+      scope = arg[len("--scope="):]
+    } else if arg.starts_with("--status=") {
+      status = arg[len("--status="):]
+    } else if arg.starts_with("-") {
+      if !["--json", "--jsonl"].contains(arg) && !arg.starts_with("--output=") {
+        error = "Unknown option ${arg}."
+      }
+    } else {
+      positional = positional + [arg]
+    }
+    index = index + 1
+  }
+  const action = input_text(input?.action).lower()
+  const first = len(positional) > 0 ? input_text(positional[0]) : ""
+  const id = input_text(input?.id) != "" ? input_text(input?.id) : first
+  const text = input_text(input?.text) != "" ? input_text(
+    input?.text,
+  ) : join(positional, " ").trim()
+  return {
+    action: action == "" ? "list" : action,
+    id: id,
+    scope: input_text(input?.scope) != "" ? input_text(input?.scope).lower() : scope.lower(),
+    status: input_text(input?.status) != "" ? input_text(input?.status).lower() : status.lower(),
+    text: text,
+    pinned: (input?.pinned ?? false) || pinned,
+    fields: input?.fields ?? {},
+    error: error,
+  }
+}
+
+fn short_day(value: any) -> string {
+  const raw = input_text(value)
+  return len(raw) >= 10 ? raw[0:10] : raw
+}
+
+fn status_words(record: dict) -> string {
+  if input_text(record?.demoted_at) != "" {
+    return "set aside"
+  }
+  const status = input_text(record?.status)
+  if status == "pending" {
+    return "not kept yet"
+  }
+  if status == "rejected" {
+    return "not kept"
+  }
+  return "kept"
+}
+
+fn origin_words(record: dict) -> string {
+  const trust = input_text(record?.trust)
+  if trust == "observed" {
+    return "learned from commands it ran"
+  }
+  if trust == "user_authored" {
+    return "your own words"
+  }
+  if trust == "proposed" {
+    return "suggested by the agent"
+  }
+  return "written by hand"
+}
+
+fn verdict_words(verdict: string) -> string {
+  if verdict == "confirmed" {
+    return "it worked"
+  }
+  if verdict == "contradicted" {
+    return "it did not work"
+  }
+  return "given, not checked"
+}
+
+/** Plain-language lines for one memory; the IDE renders the same fields. */
+fn record_lines(record: dict) -> list<string> {
+  const scope = input_text(record?.scope)
+  let lines = [
+    "  ${input_text(record?.id)}  (${scope == "user" ? "every project" : "this project"}, ${status_words(record)})",
+    "    ${input_text(record?.text)}",
+  ]
+  const evidence = record?.evidence ?? []
+  const from = if evidence.any({ item -> input_text(item?.kind) == "harn" }) {
+    "From an earlier session, ${origin_words(record)}"
+  } else {
+    "From ${origin_words(record)}"
+  }
+  lines = lines + ["    ${from}"]
+  const last_use = record?.last_use
+  if last_use != nil {
+    const verdict = verdict_words(input_text(last_use?.verdict))
+    lines = lines + ["    Last used ${short_day(last_use?.at)}: ${verdict}"]
+  } else {
+    lines = lines + ["    Not used yet"]
+  }
+  if input_text(record?.demoted_at) != "" {
+    lines = lines
+      + ["    Set aside ${short_day(record?.demoted_at)}: ${input_text(record?.demoted_reason)}"]
+  }
+  return lines
+}
+
+fn list_action(harness: Harness, request: MemoryRequest) -> dict {
+  if request.scope != "" && !["project", "user"].contains(request.scope) {
+    return {ok: false, text: MEMORY_USAGE, payload: {action: "list", error: "invalid_scope"}}
+  }
+  const listed = agent_memories_list(harness, host_project_root(harness), request.status)
+  if listed?.is_error ?? false {
+    return {
+      ok: false,
+      text: "memory list failed: ${input_text(listed?.error)}",
+      payload: {action: "list", error: input_text(listed?.error)},
+    }
+  }
+  const records = (listed?.records ?? []).filter(
+    { record -> request.scope == "" || record?.scope == request.scope },
+  )
+    .to_list()
+  let unread = []
+  let unread_errors = []
+  for index in range(0, len(listed?.unavailable ?? [])) {
+    if request.scope == "" || listed.unavailable[index] == request.scope {
+      unread = unread + [listed.unavailable[index]]
+      unread_errors = unread_errors + [listed.errors[index]]
+    }
+  }
+  if len(unread) > 0 {
+    // A store Burin could not read is not an empty one: say so, and show only
+    // what it did read.
+    const unavailable = agent_memories_unavailable(unread, unread_errors)
+    let lines = [unavailable.error]
+    if len(records) > 0 {
+      lines = lines + ["What Burin could read (${len(records)}):"]
+      for record in records {
+        lines = lines + record_lines(record)
+      }
+    }
+    return {
+      ok: false,
+      text: join(lines, "\n"),
+      payload: {action: "list", records: records} + unavailable,
+    }
+  }
+  if len(records) == 0 {
+    return {
+      ok: true,
+      text: "Burin has not learned anything about this project yet.",
+      payload: {action: "list", records: []},
+    }
+  }
+  let lines = ["What Burin learned about this project (${len(records)}):"]
+  for record in records {
+    lines = lines + record_lines(record)
+  }
+  // A correction the person gave once is held until they say it should stick
+  // or give it again in another session.
+  if records.any({ record -> input_text(record?.status) == "pending" }) {
+    lines = lines
+      + ["Keep one for this project: /memory accept <id>", "Don't keep one: /memory reject <id>"]
+  }
+  lines = lines + ["Forget one: /memory forget <id>"]
+  return {ok: true, text: join(lines, "\n"), payload: {action: "list", records: records}}
+}
+
+/**
+ * The typed part of a refusal. `code` is `not_found`, `ambiguous`,
+ * `store_unavailable` or empty; a client branches on it, never on `error`.
+ */
+fn failure_fields(outcome: any) -> dict {
+  return {
+    error: input_text(outcome?.error),
+    code: input_text(outcome?.code),
+    unavailable: outcome?.unavailable ?? [],
+  }
+}
+
+fn add_action(harness: Harness, request: MemoryRequest) -> dict {
+  if request.text == "" {
+    return {ok: false, text: MEMORY_USAGE, payload: {action: "add", error: "missing_text"}}
+  }
+  const outcome = agent_memories_add(
+    harness,
+    pick(request, ["text", "scope", "status", "pinned", "fields"]),
+  )
+  if outcome?.is_error ?? false {
+    return {
+      ok: false,
+      text: "memory add failed: ${input_text(outcome?.error)}",
+      payload: {action: "add", added: false} + failure_fields(outcome),
+    }
+  }
+  const record = outcome?.record ?? {}
+  if outcome?.deduplicated ?? false {
+    return {
+      ok: true,
+      text: "Burin already remembers that (${input_text(record?.id)}).",
+      payload: {action: "add", added: false, deduplicated: true, record: record},
+    }
+  }
+  return {
+    ok: true,
+    text: "Remembered: ${input_text(record?.text)} (${input_text(record?.id)})",
+    payload: {action: "add", added: true, record: record},
+  }
+}
+
+fn forget_action(harness: Harness, request: MemoryRequest) -> dict {
+  if request.id == "" {
+    return {ok: false, text: MEMORY_USAGE, payload: {action: "forget", error: "missing_id"}}
+  }
+  const outcome = agent_memories_forget(harness, request.id, request.scope)
+  if !(outcome?.forgotten ?? false) {
+    return {
+      ok: false,
+      text: "memory forget failed: ${input_text(outcome?.error)}",
+      payload: {action: "forget", id: request.id, forgotten: false} + failure_fields(outcome),
+    }
+  }
+  const record = outcome?.record ?? {}
+  return {
+    ok: true,
+    text: "Forgot ${input_text(record?.id)}. Burin will not use or re-learn it.",
+    payload: {action: "forget", id: input_text(record?.id), forgotten: true, record: record},
+  }
+}
+
+fn review_action(harness: Harness, request: MemoryRequest, status: string) -> dict {
+  const action = request.action
+  if request.id == "" {
+    return {ok: false, text: MEMORY_USAGE, payload: {action: action, error: "missing_id"}}
+  }
+  const root = host_project_root(harness)
+  const resolved = agent_memories_resolve(harness, root, request.id, request.scope)
+  if resolved?.record == nil {
+    return {
+      ok: false,
+      text: "memory ${action} failed: ${input_text(resolved?.error)}",
+      payload: {action: action, id: request.id, updated: false} + failure_fields(resolved),
+    }
+  }
+  const record = resolved.record
+  const outcome = agent_memories_set_status(
+    harness,
+    input_text(record?.id),
+    input_text(record?.scope),
+    status,
+    root,
+  )
+  if !(outcome?.updated ?? false) {
+    return {
+      ok: false,
+      text: "memory ${action} failed: ${input_text(outcome?.error)}",
+      payload: {action: action, id: request.id, updated: false} + failure_fields(outcome),
+    }
+  }
+  // A kept correction reverses older rules the way the same words given again
+  // would; the learner owns that rule.
+  const flagged = if status == "accepted" && input_text(record?.scope) == "project" {
+    project_learning_kept(harness, root, input_text(record?.id))
+  } else {
+    []
+  }
+  const verb = status == "accepted" ? "Kept" : "Did not keep"
+  const doubt = if len(flagged) > 0 {
+    " It changes ${len(flagged)} earlier rule(s), now marked for review: ${join(flagged, ", ")}."
+  } else {
+    ""
+  }
+  return {
+    ok: true,
+    text: "${verb} ${input_text(record?.id)}.${doubt}",
+    payload: {
+      action: action,
+      id: input_text(record?.id),
+      updated: true,
+      record: outcome?.record,
+      flagged: flagged,
+    },
+  }
+}
+
+const CHECKS_USAGE = "Usage: /checks\n"
+  + "       /checks set <test|build|lint|verify> [--cwd <folder>] <command>\n"
+  + "       /checks clear <test|build|lint|verify>"
+
+const CHECK_LABELS = {test: "Test", build: "Build", lint: "Lint", verify: "Verify"}
+
+fn checks_view(harness: Harness, root: string, notice: string, verb: string) -> dict {
+  const rows = project_check_rows(harness, root, root)
+  // One line per row: the TUI shows a command's notice in a short footer.
+  let lines = [
+    notice ? "${notice} How Burin checks this project now:" : "How Burin checks this project:",
+  ]
+  for row in rows {
+    const label = CHECK_LABELS[row.intent]
+    const padding = "        "[len(label):]
+    const gate = row.gate ? ", must pass before Burin finishes" : ""
+    const detail = row.command ? "${row.command}  (${row.origin_text}${gate})" : row.origin_text
+    lines = lines + ["  ${label}${padding}${detail}"]
+  }
+  lines = lines
+    + ["Change one: /checks set <intent> <command>. Undo yours: /checks clear <intent>."]
+  return {ok: true, text: join(lines, "\n"), payload: {action: "checks", verb: verb, checks: rows}}
+}
+
+/**
+ * `/checks`: list how Burin checks this project, or set or clear the user's
+ * command for one intent. Argv is `[verb, intent, command...]`; the IDE passes
+ * `verb`, `intent` and `command` structured instead.
+ */
+fn checks_action(harness: Harness, input: dict) -> dict {
+  const args = (input?.args ?? []).map({ arg -> to_string(arg ?? "") }).to_list()
+  const verb = input_text(input?.verb) != "" ? input_text(input?.verb).lower() : input_text(
+    args[0] ?? "list",
+  )
+    .lower()
+  const intent = input_text(input?.intent) != "" ? input_text(input?.intent).lower() : input_text(
+    args[1] ?? "",
+  )
+    .lower()
+  const has_folder = len(args) > 2 && args[2] == "--cwd"
+  const command_start = has_folder ? 4 : 2
+  const command = input_text(input?.command) != "" ? input_text(input?.command) : join(
+    len(args) > command_start ? args[command_start:] : [],
+    " ",
+  )
+    .trim()
+  const root = host_project_root(harness)
+  if verb == "list" || verb == "ls" || verb == "" {
+    return checks_view(harness, root, "", "list")
+  }
+  if !["set", "clear"].contains(verb) || !PROJECT_CHECK_INTENTS.contains(intent) {
+    return {ok: false, text: CHECKS_USAGE, payload: {action: "checks", verb: verb, error: "usage"}}
+  }
+  if verb == "set" {
+    if command == "" {
+      return {
+        ok: false,
+        text: CHECKS_USAGE,
+        payload: {action: "checks", verb: verb, error: "missing_command"},
+      }
+    }
+    const edit = schema_parse(
+      {
+        intent: intent,
+        command: command,
+        cwd: keys(input).contains("cwd") ? input.cwd : has_folder ? args[3] ?? "" : "",
+        gate: keys(input).contains("gate") ? input.gate : false,
+      },
+      schema_of(ProjectCheckEdit),
+    )
+    if is_err(edit) {
+      return {
+        ok: false,
+        text: "Give this check a command and a project-relative folder.",
+        payload: {
+          action: "checks",
+          verb: verb,
+          code: "invalid_edit",
+          error: "Give this check a command and a project-relative folder.",
+        },
+      }
+    }
+    const saved = project_check_set(harness, root, unwrap(edit))
+    if is_err(saved) {
+      const failure = unwrap_err(saved)
+      return {
+        ok: false,
+        text: failure.message,
+        payload: {action: "checks", verb: verb, code: failure.code, error: failure.message},
+      }
+    }
+    return checks_view(harness, root, "Burin will ${intent} this project with `${command}`.", verb)
+  }
+  const cleared = project_check_clear(harness, root, intent)
+  if cleared.error {
+    return {
+      ok: false,
+      text: "Burin could not clear the ${intent} command: ${cleared.error}",
+      payload: {action: "checks", verb: verb, error: cleared.error},
+    }
+  }
+  const notice =
+    cleared.cleared ? "Cleared your ${intent} command." : "You had not set a ${intent} command."
+  return checks_view(harness, root, notice, verb)
+}
+
+pub fn memory_command_result(harness: Harness, input: dict = {}) -> dict {
+  if input_text(input?.action).lower() == "checks" {
+    return checks_action(harness, input)
+  }
+  const request = memory_request(input)
+  if request.error != "" {
+    return {
+      ok: false,
+      text: "${request.error}\n${MEMORY_USAGE}",
+      payload: pick(request, ["action", "error"]),
+    }
+  }
+  if request.action == "list" || request.action == "ls" || request.action == "status" {
+    return list_action(harness, request)
+  }
+  if request.action == "add" || request.action == "remember" {
+    return add_action(harness, request)
+  }
+  if request.action == "forget" || request.action == "delete" || request.action == "remove" {
+    return forget_action(harness, request)
+  }
+  if request.action == "accept" {
+    return review_action(harness, request, "accepted")
+  }
+  if request.action == "reject" {
+    return review_action(harness, request, "rejected")
+  }
+  if request.action == "help" {
+    return {ok: true, text: MEMORY_USAGE, payload: {action: "help"}}
+  }
+  return {ok: false, text: MEMORY_USAGE, payload: {action: request.action, error: "unknown_action"}}
+}
+
+/** Pipeline entry point. Reads `{action, args, output_format}` plus structured fields. */
+pipeline knowledge_memory(harness: Harness, task: any) {
+  const input: dict = host_pipeline_input(harness.env) ?? {}
+  const result = memory_command_result(harness, input)
+  const output_format = to_string(input?.output_format ?? "text").lower()
+  const payload: dict = (result?.payload ?? {}) + {ok: result?.ok ?? false}
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(harness, json_stringify(payload))
+    return
+  }
+  host_set_result(harness, to_string(result?.text ?? ""))
+}

@@ -1,0 +1,31 @@
+packages: []
+engineStrict: true
+
+# Setup and the sandboxed local checks must resolve the same dependency layout
+# even though the checks set CI=true. pnpm otherwise changes this default.
+enableGlobalVirtualStore: false
+optimisticRepeatInstall: false
+
+# Worktree setup must be able to repair a dependency tree created by another
+# pnpm version in a non-interactive agent/CI shell. This belongs to pnpm's
+# workspace configuration; placing it in .npmrc is ignored by pnpm 11 and
+# makes every npm invocation emit an unknown-project-config warning.
+confirmModulesPurge: false
+
+minimumReleaseAgeExclude:
+  - js-yaml@4.3.1
+
+overrides:
+  # GHSA-g3hv-75wg-m249: development consumers still request minimatch 10.
+  "minimatch@^10": "^11.0.1"
+  # Keep the patched floor without downgrading newer direct dependencies.
+  js-yaml@<4.3.2: "^4.3.2"
+  js-yaml@>=5.0.0 <5.4.1: "^5.4.1"
+  # GHSA-238p-pmpm-9mq7. micromark-extension-math 3.1.0 is the latest release
+  # and still declares `katex: ^0.16.0`; the render API is unchanged in 0.18.
+  # 0.18.11 is deprecated upstream as an accidental breaking release.
+  katex@<0.18.2: ">=0.18.10"
+  markdown-it: "^15.0.3"
+  smol-toml@<1.9.0: "^1.9.0"
+  # markdownlint 0.42.0 is the latest release and pins re2js 2.8.6 exactly.
+  re2js@<2.8.7: "^2.8.7"

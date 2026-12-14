@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "profiles": [
+    {
+      "id": "c",
+      "path": "native/c.json"
+    },
+    {
+      "id": "cpp",
+      "path": "native/cpp.json"
+    },
+    {
+      "id": "csharp",
+      "path": "dotnet/csharp.json"
+    },
+    {
+      "id": "dart",
+      "path": "mobile/dart.json"
+    },
+    {
+      "id": "elixir",
+      "path": "beam/elixir.json"
+    },
+    {
+      "id": "go",
+      "path": "go/go.json"
+    },
+    {
+      "id": "haskell",
+      "path": "haskell/haskell.json"
+    },
+    {
+      "id": "java",
+      "path": "jvm/java.json"
+    },
+    {
+      "id": "javascript",
+      "path": "web/javascript.json"
+    },
+    {
+      "id": "kotlin",
+      "path": "jvm/kotlin.json"
+    },
+    {
+      "id": "lua",
+      "path": "scripting/lua.json"
+    },
+    {
+      "id": "php",
+      "path": "scripting/php.json"
+    },
+    {
+      "id": "python",
+      "path": "scripting/python.json"
+    },
+    {
+      "id": "r",
+      "path": "scripting/r.json"
+    },
+    {
+      "id": "ruby",
+      "path": "scripting/ruby.json"
+    },
+    {
+      "id": "rust",
+      "path": "native/rust.json"
+    },
+    {
+      "id": "scala",
+      "path": "jvm/scala.json"
+    },
+    {
+      "id": "shell",
+      "path": "scripting/shell.json"
+    },
+    {
+      "id": "swift",
+      "path": "apple/swift.json"
+    },
+    {
+      "id": "typescript",
+      "path": "web/typescript.json"
+    },
+    {
+      "id": "zig",
+      "path": "native/zig.json"
+    }
+  ]
+}

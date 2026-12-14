@@ -1,0 +1,116 @@
+import {
+  format_harn_sources,
+  migration_count,
+  plan_is_clean,
+  prepare_harn_sources,
+} from "../lib/harn-source-maintenance"
+
+fn fixture(fs: HarnessFs, root: string) -> nil {
+  for path in ["Sources", "scripts"] {
+    fs.mkdir(path_join(root, path, "nested"))
+    fs.write_text(
+      path_join(root, path, "nested/example.harn"),
+      "fn sample() -> int {\n  return 1\n}\n",
+    )
+  }
+}
+
+fn binary(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), "../../Sources/BurinCore/Resources/bin/harn"))
+}
+
+pipeline test_harn_format_reaches_nested_sources_and_recovers_after_formatting(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("harn-format-")
+  defer {
+    harness.fs.delete(root)
+  }
+  fixture(harness.fs, root)
+  const source = path_join(root, "Sources/nested/example.harn")
+  const malformed = "fn sample()->int{return 1}\n"
+  harness.fs.write_text(source, malformed)
+  const _ = pick(harness, ["fs", "process", "stdio"])
+  assert(!format_harn_sources(harness, root, binary(harness.fs), true))
+  assert(format_harn_sources(harness, root, binary(harness.fs), false))
+  assert(harness.fs.read_text(source) != malformed)
+  assert(format_harn_sources(harness, root, binary(harness.fs), true))
+  harness.fs.delete(source)
+  assert(
+    is_err(
+      try {
+        format_harn_sources(harness, root, binary(harness.fs), true)
+      },
+    ),
+  )
+}
+
+pipeline test_harn_prepare_applies_a_real_removed_method_before_formatting(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("harn-prepare-")
+  defer {
+    harness.fs.delete(root)
+  }
+  fixture(harness.fs, root)
+  const script = path_join(root, "scripts/nested/example.harn")
+  harness.fs.write_text(
+    script,
+    """fn main(harness: Harness) {
+  let values = [1]
+  values = values.appending(2)
+  harness.stdio.println(json_stringify(values))
+}
+""",
+  )
+  const result = prepare_harn_sources(harness, root, binary(harness.fs))
+  assert_eq(result, {files: 2, applied: 1})
+  assert(harness.fs.read_text(script).contains("values.push(2)"))
+  const run = harness.process.run({program: binary(harness.fs), args: ["run", script], cwd: root})
+  assert(run.success, run.stderr)
+  assert_eq(json_parse(run.stdout), [1, 2])
+}
+
+pipeline test_harn_prepare_refuses_incomplete_or_unmeasured_apply_receipts() {
+  const receipt = {
+    schemaVersion: 2,
+    dryRun: false,
+    applied: [
+      {path: "source.harn", diagnostic_code: "HARN-NAM-013", repair_id: "methods/migrate-removed"},
+    ],
+    skipped: [],
+    skippedFiles: [],
+    post_apply_diagnostics_count: 0,
+  }
+  assert_eq(migration_count(json_stringify(receipt)), 1)
+  for invalid in [
+    {},
+    receipt + {dryRun: true},
+    receipt + {applied: [{}]},
+    receipt + {skipped: [{reason: "no_edits"}]},
+    receipt + {skippedFiles: [{path: "unreadable.harn"}]},
+  ] {
+    assert(
+      is_err(
+        try {
+          migration_count(json_stringify(invalid))
+        },
+      ),
+    )
+  }
+}
+
+pipeline test_harn_prepare_skips_apply_only_for_a_plan_with_nothing_to_repair() {
+  const clean = {schemaVersion: 2, diagnostics: [], repairs: [], skippedFiles: []}
+  assert(plan_is_clean(json_stringify(clean)))
+  for pending in [
+    clean + {diagnostics: [{code: "HARN-NAM-013"}]},
+    clean + {repairs: [{id: "methods/migrate-removed"}]},
+    clean + {skippedFiles: [{path: "unreadable.harn"}]},
+  ] {
+    assert(!plan_is_clean(json_stringify(pending)))
+  }
+  assert(
+    is_err(
+      try {
+        plan_is_clean(json_stringify(clean + {schemaVersion: 1}))
+      },
+    ),
+  )
+}

@@ -1,0 +1,1 @@
+Your latest edit was applied, but the project check `{{ command }}` that Burin ran afterwards did not finish within its time limit, so Burin stopped it. It has neither passed nor failed. Do not report the project check as passed. Run a narrower check that covers the code you changed, and say in your final report that the full check did not finish.

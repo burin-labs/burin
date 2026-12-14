@@ -1,0 +1,82 @@
+import {
+  churn_grounded_high_churn_targets,
+  churn_grounded_record_from_llm,
+} from "../../pipelines/lib/context/churn-grounded-facts"
+import { ScanResult, scan_result_from_value } from "../../pipelines/lib/types/host-adapter"
+
+fn scan_fixture() -> ScanResult? {
+  return scan_result_from_value(
+    {
+      project: {totalFiles: 4, totalLines: 40, languages: []},
+      files: [
+        {relative_path: "src/hot/handler.py", language: "python", churn_score: 4.0},
+        {relative_path: "src/hot/model.py", language: "python", churn_score: 2.0},
+        {relative_path: "src/cold/static.py", language: "python", churn_score: 0.1},
+        {relative_path: "tests/hot/test_handler.py", language: "python", churn_score: 3.0},
+      ],
+    },
+  )
+}
+
+pipeline test_churn_grounded_targets_only_high_churn_dirs() {
+  const entries = [
+    {dir: "src/hot", files: ["src/hot/handler.py", "src/hot/model.py"]},
+    {dir: "src/cold", files: ["src/cold/static.py"]},
+    {dir: "tests/hot", files: ["tests/hot/test_handler.py"]},
+  ]
+  const targets = churn_grounded_high_churn_targets(scan_fixture(), entries, 2, 1.0)
+  const dirs = targets.map({ target -> target?.dir ?? "" }).to_list()
+  assert(dirs == ["src/hot", "tests/hot"], "expected high-churn dirs first, got ${to_string(dirs)}")
+  assert(
+    targets[0]?.churn_score == 6.0,
+    "src/hot should aggregate subtree file churn, got ${to_string(targets[0])}",
+  )
+}
+
+pipeline test_churn_grounded_root_target_counts_nested_files() {
+  const targets = churn_grounded_high_churn_targets(scan_fixture(), [{dir: "."}], 1, 1.0)
+  assert(len(targets) == 1, "root target should include nested source and test files")
+  assert(
+    targets[0]?.churn_score == 9.1,
+    "root target should aggregate all project file churn, got ${to_string(targets)}",
+  )
+}
+
+pipeline test_churn_grounded_record_drops_unanchored_claims() {
+  const anchors = [
+    {
+      file: "src/hot/handler.py",
+      file_id: 42,
+      content_hash: "hash-live",
+      imports: ["src/hot/model.py"],
+      importers: ["tests/hot/test_handler.py"],
+    },
+  ]
+  const record = churn_grounded_record_from_llm(
+    {dir: "src/hot", churn_score: 6.0},
+    anchors,
+    {
+      facts: [
+        {
+          claim: "Handler coordinates the high-churn model path.",
+          anchor_file: "src/hot/handler.py",
+          symbol: "handle",
+          links: ["src/hot/model.py", "README.md"],
+          confidence: 0.8,
+        },
+        {claim: "This should be dropped.", anchor_file: "src/missing.py", confidence: 0.9},
+      ],
+    },
+    "local:test",
+    "2026-06-17T00:00:00Z",
+  )
+  assert(len(record?.facts ?? []) == 1, "only anchored claims should remain: ${to_string(record)}")
+  assert(
+    record?.facts[0]?.anchor?.content_hash == "hash-live",
+    "stored fact must carry the anchor hash",
+  )
+  assert(
+    record?.facts[0]?.links == ["src/hot/model.py"],
+    "links must be derived from dependency edges only: ${to_string(record?.facts[0]?.links)}",
+  )
+}

@@ -1,0 +1,84 @@
+import { with_capability_fixtures } from "std/testing"
+import { resolve_tool_format } from "../../pipelines/lib/runtime/tool-format"
+
+/**
+ * A classifier's wire format must not shape the agent's prompt.
+ *
+ * Runtime introspection reports the most recent `llm_call` on the thread
+ * regardless of call role. Burin runs structured classifiers (fenced-JSON, no
+ * tools) before the agent's tool surface is built, so a resolver that reads
+ * `introspection().tool_format` shapes the AGENT for the CLASSIFIER's format.
+ * On the route that produced the bug that taught the model fenced-JSON while
+ * its own calls ran the heredoc grammar, and every tool call it made was
+ * dropped with no result, no error, and no nudge.
+ *
+ * These cases use an Anthropic route, whose catalog format (`native`) differs
+ * from the poisoned `json` in both the test sandbox and a full runtime. The
+ * route from the original report is deliberately NOT used as the
+ * discriminator, for two reasons that have both changed since this was
+ * written and neither of which restores it. That route's own format is no
+ * longer `text`: it is a recorded, measured flip to `json`, so it can no
+ * longer discriminate against the poisoned value at all. And the sandbox
+ * limitation this docblock used to cite as the reason is gone; see
+ * `test_pipeline_test_catalog_fidelity.harn`, which pins that provider-specific
+ * formats now reach the sandbox.
+ */
+const NATIVE_MODEL: string = "claude-sonnet-4-20250514"
+
+fn with_last_call(testing: HarnessTesting, snapshot: dict, input: dict, body: any) {
+  with_capability_fixtures(
+    testing,
+    [
+      {capability: "runtime", method: "introspection", result: snapshot},
+      {capability: "runtime", method: "pipeline_input", result: input},
+    ],
+    body,
+  )
+}
+
+pipeline test_classifier_json_call_does_not_teach_the_agent_json(harness: Harness, task: any) {
+  // The poisoning sequence: the last call on this thread was a structured
+  // classifier pinned to `json`, on the same route the agent is about to use.
+  with_last_call(
+    harness.testing,
+    {provider: "anthropic", model: NATIVE_MODEL, tool_format: "json"},
+    {selected_model: NATIVE_MODEL, selected_provider: "anthropic"},
+    { _ ->
+      assert(
+        resolve_tool_format(harness, {}) == "native",
+        "a classifier's json wire format must not become the agent's taught grammar",
+      )
+    },
+  )
+}
+
+pipeline test_live_route_still_beats_a_stale_selected_model(harness: Harness, task: any) {
+  // The route identity from introspection stays authoritative: a runtime model
+  // switch must win over whatever `selected_model` last recorded.
+  with_last_call(
+    harness.testing,
+    {provider: "anthropic", model: NATIVE_MODEL, tool_format: "json"},
+    {selected_model: "qwen3.6:35b-a3b-coding-nvfp4", selected_provider: "ollama"},
+    { _ ->
+      assert(
+        resolve_tool_format(harness, {}) == "native",
+        "the live route must decide the format, not a stale selected_model",
+      )
+    },
+  )
+}
+
+pipeline test_explicit_option_still_wins(harness: Harness, task: any) {
+  // An explicit pin threaded by the workflow is still the highest precedence.
+  with_last_call(
+    harness.testing,
+    {provider: "anthropic", model: NATIVE_MODEL, tool_format: "json"},
+    {selected_model: NATIVE_MODEL, selected_provider: "anthropic"},
+    { _ ->
+      assert(
+        resolve_tool_format(harness, {tool_format: "text"}) == "text",
+        "an explicit tool_format must outrank every derived signal",
+      )
+    },
+  )
+}

@@ -1,0 +1,345 @@
+/**
+ * lib/grounding/mod.harn
+ *
+ * Anti-hallucination grounding lint. Previously lived inside the Harn
+ * VM core (`grounding_lint_scan`, `harvest_grounded_refs_from_result`,
+ * `GROUNDING_PATH_EXTENSIONS`, `TaskLedger.grounded_refs`) — the VM is
+ * now coding-agnostic so this work has moved here.
+ *
+ * Mechanism:
+ *
+ *   install_grounding_sink(session_id)
+ *       └── agent_subscribe(session_id, fn(event))
+ *             ├── on tool_call with kind ∈ {read, search}:
+ *             │     harvest path-shaped tokens from raw_input
+ *             ├── on tool_call_update (Completed):
+ *             │     harvest path-shaped tokens from raw_output; append
+ *             │     (clipped) raw_output to the suppression pool
+ *             └── on agent_message_chunk:
+ *                   tokenize prose, flag source-extension-shaped
+ *                   tokens not grounded by prior reads/searches, and
+ *                   call agent_inject_feedback("grounding_violation", msg)
+ *
+ * Fixes the Bug-3 regression by suppressing tokens that literally
+ * appear in prior tool raw_output bodies — when a model cites a path
+ * that `search` just returned, that's grounded even if the model
+ * hasn't inspected it.
+ *
+ * ─── State storage ───────────────────────────────────────────────────
+ * Harn module-level `var` assignments don't persist across function
+ * calls (they behave as compile-time constants inside fn bodies), so
+ * per-session state lives in the `store_*` builtin namespace. Each
+ * session is keyed on `"burin.grounding.${session_id}.{field}"`. Tests
+ * that drive the router directly should call
+ * `fresh_grounding_test_session(session_id)` so feedback injection has
+ * a registered session and scenarios don't leak into each other.
+ */
+import { source_extensions } from "../lang/catalog"
+import { agent_event_raw_output_text } from "../tools/result-classify"
+
+/**
+ * Bound retained raw_output state across a long session. Path-token extraction
+ * still scans each complete result once so a surfaced path remains grounded no
+ * matter where it appears; only the substring-suppression history is clipped.
+ */
+const SUPPRESSION_BODY_BYTES: int = 4096
+
+const SUPPRESSION_HISTORY_SIZE: int = 20
+
+fn grounded_key(session_id: string, kind: string) -> string {
+  return "burin.grounding.${session_id}.${kind}"
+}
+
+fn read_dict(runtime: HarnessRuntime, session_id: string, kind: string) -> dict {
+  return runtime.store_get(grounded_key(session_id, kind)) ?? {}
+}
+
+fn write_dict(runtime: HarnessRuntime, session_id: string, kind: string, value: dict) -> nil {
+  runtime.store_set(grounded_key(session_id, kind), value)
+  return nil
+}
+
+fn read_list(runtime: HarnessRuntime, session_id: string, kind: string) -> list {
+  return runtime.store_get(grounded_key(session_id, kind)) ?? []
+}
+
+fn write_list(runtime: HarnessRuntime, session_id: string, kind: string, value: list) -> nil {
+  runtime.store_set(grounded_key(session_id, kind), value)
+  return nil
+}
+
+fn read_bool(runtime: HarnessRuntime, session_id: string, kind: string) -> bool {
+  return runtime.store_get(grounded_key(session_id, kind)) ?? false
+}
+
+fn write_bool(runtime: HarnessRuntime, session_id: string, kind: string, value: bool) -> nil {
+  runtime.store_set(grounded_key(session_id, kind), value)
+  return nil
+}
+
+/**
+ * Clip a text body to the suppression cap so the substring pool
+ * stays bounded per session. Long tool results are truncated on the
+ * trailing side — the beginning of a search/read result carries the
+ * paths we care about for grounding.
+ */
+fn clip_for_suppression(body: string) -> string {
+  const s = body ?? ""
+  const encoded = bytes_from_string(s)
+  if bytes_len(encoded) <= SUPPRESSION_BODY_BYTES {
+    return s
+  }
+  // Slice bytes rather than characters so the declared memory bound is real.
+  // Lossy decoding replaces only a final partial UTF-8 code point.
+  return bytes_to_string_lossy(bytes_slice(encoded, 0, SUPPRESSION_BODY_BYTES))
+}
+
+// ── Path-token detection ────────────────────────────────────────────
+/**
+ * Does `token` have a source-file extension (from the language
+ * catalog)? Extension check is the minimum bar for "this prose
+ * token looks like a workspace path". Tokens without a source
+ * extension are never flagged as unbacked.
+ *
+ * The caller materializes the catalog as a set once per text blob. Ordinary
+ * words are rejected before lowercasing or splitting, so large tool results do
+ * not repeatedly rebuild and scan the language catalog for every word.
+ */
+fn token_has_source_extension(token: string, extensions: dict<string, bool>) -> bool {
+  const raw = token ?? ""
+  if !raw.contains(".") {
+    return false
+  }
+  const lower = raw.lower()
+  const parts = lower.split(".")
+  const extension = parts[len(parts) - 1] ?? ""
+  if !extension || len(lower) <= len(extension) + 1 {
+    return false
+  }
+  return extensions[extension] ?? false
+}
+
+fn source_extension_set(harness: Harness) -> dict<string, bool> {
+  let extensions: dict<string, bool> = {}
+  for extension in source_extensions(harness) {
+    extensions[extension] = true
+  }
+  return extensions
+}
+
+/**
+ * Split a text blob into whitespace-and-punctuation-delimited tokens,
+ * then keep only those that look like source paths. Used for both
+ * prose linting (find cited paths) and tool-result harvesting (find
+ * surfaced paths).
+ */
+pub fn grounding_path_tokens(harness: Harness, text: string) -> list<string> {
+  const raw = text ?? ""
+  if !raw {
+    return []
+  }
+  // One regex split tokenizes the complete body in a single pass. The old
+  // replace-per-delimiter loop rescanned and reallocated the whole result for
+  // every punctuation kind, which made long search output dominate a shard.
+  // Keep quote characters out so "src/foo.rs" matches src/foo.rs.
+  const extensions = source_extension_set(harness)
+  let tokens: list<string> = []
+  for piece in regex_split(raw, "[\\s`\"',;:()\\[\\]{}<>]+") {
+    const normalized = piece.trim()
+    if normalized && token_has_source_extension(normalized, extensions) {
+      tokens = tokens + [normalized]
+    }
+  }
+  return tokens
+}
+
+/**
+ * ── Event handlers ─────────────────────────────────────────────────
+ */
+fn handle_iteration_start(runtime: HarnessRuntime, session_id: string) -> nil {
+  write_dict(runtime, session_id, "injected_this_turn", {})
+  return nil
+}
+
+fn handle_tool_call(harness: Harness, session_id: string, event: dict) -> nil {
+  const kind = event?.kind ?? "other"
+  if kind != "read" && kind != "search" {
+    return nil
+  }
+  // Harvest path tokens from raw_input (paths mentioned in the
+  // query / args) so "search pattern with 'foo.py' in it" counts
+  // as the agent having considered foo.py.
+  const raw_input = event?.raw_input ?? {}
+  const rendered = "${raw_input}"
+  let grounded = read_dict(harness.runtime, session_id, "grounded_tokens")
+  for token in grounding_path_tokens(harness, rendered) {
+    grounded[token] = true
+  }
+  write_dict(harness.runtime, session_id, "grounded_tokens", grounded)
+  return nil
+}
+
+fn handle_tool_call_update(harness: Harness, session_id: string, event: dict) -> nil {
+  const status = event?.status ?? ""
+  if status != "completed" {
+    return nil
+  }
+  // Live `raw_output` is a bare string (or null), not a `{ text: ... }` dict —
+  // route extraction through the shared helper so the suppression-history sink
+  // sees the real tool body instead of an empty string.
+  const text = agent_event_raw_output_text(event)
+  if !text {
+    return nil
+  }
+  // Harvest the complete result once. Clipping before this scan loses paths
+  // surfaced after the first 4 KiB and turns grounded prose into a false
+  // violation. The tokenizer is linear; only retained substring state is capped.
+  let grounded = read_dict(harness.runtime, session_id, "grounded_tokens")
+  for token in grounding_path_tokens(harness, text) {
+    grounded[token] = true
+  }
+  write_dict(harness.runtime, session_id, "grounded_tokens", grounded)
+  const suppression_body = clip_for_suppression(text)
+  let bodies = read_list(harness.runtime, session_id, "recent_raw_output")
+  bodies = bodies + [suppression_body]
+  if len(bodies) > SUPPRESSION_HISTORY_SIZE {
+    bodies = bodies.slice(len(bodies) - SUPPRESSION_HISTORY_SIZE)
+  }
+  write_list(harness.runtime, session_id, "recent_raw_output", bodies)
+  return nil
+}
+
+fn handle_agent_message_chunk(harness: Harness, session_id: string, event: dict) -> nil {
+  const content = event?.content ?? ""
+  if !content {
+    return nil
+  }
+  let grounded = read_dict(harness.runtime, session_id, "grounded_tokens")
+  const bodies = read_list(harness.runtime, session_id, "recent_raw_output")
+  let injected_this_turn = read_dict(harness.runtime, session_id, "injected_this_turn")
+  let unbacked: list = []
+  for token in grounding_path_tokens(harness, content) {
+    if grounded[token] {
+      continue
+    }
+    // Substring suppression against prior raw_output bodies — if the
+    // model cites a token that literally appears in a prior tool
+    // result, consider it grounded by reference (Bug-3 fix).
+    let suppressed = false
+    for body in bodies {
+      if (body ?? "").contains(token) {
+        suppressed = true
+        grounded[token] = true
+        break
+      }
+    }
+    if suppressed {
+      continue
+    }
+    if injected_this_turn[token] {
+      continue
+    }
+    unbacked = unbacked + [token]
+  }
+  write_dict(harness.runtime, session_id, "grounded_tokens", grounded)
+  if len(unbacked) == 0 {
+    return nil
+  }
+  for t in unbacked {
+    injected_this_turn[t] = true
+  }
+  write_dict(harness.runtime, session_id, "injected_this_turn", injected_this_turn)
+  const joined = unbacked.join(", ")
+  const msg = harness.fs.render_prompt(
+    "prompts/mod/grounding-check-your-prose-references-item.harn.prompt",
+    {unbacked_count: len(unbacked), joined: joined},
+  )
+  let recorded = read_list(harness.runtime, session_id, "injections_recorded")
+  recorded = recorded + [msg]
+  write_list(harness.runtime, session_id, "injections_recorded", recorded)
+  harness.agent.inject_feedback(session_id, "grounding_violation", msg)
+  return nil
+}
+
+// ── Subscriber handler ──────────────────────────────────────────────
+/**
+ * The single event-router for one grounding sink. Takes an event
+ * dict and mutates per-session state / injects feedback as needed.
+ *
+ * Factored out of `install_grounding_sink` so tests can drive it
+ * directly without spinning up a live agent loop.
+ */
+pub fn grounding_event_router(harness: Harness, session_id: string, event: dict) -> nil {
+  const event_type = event?.type ?? ""
+  if event_type == "iteration_start" {
+    return handle_iteration_start(harness.runtime, session_id)
+  }
+  if event_type == "tool_call" {
+    return handle_tool_call(harness, session_id, event)
+  }
+  if event_type == "tool_call_update" {
+    return handle_tool_call_update(harness, session_id, event)
+  }
+  if event_type == "agent_message_chunk" {
+    return handle_agent_message_chunk(harness, session_id, event)
+  }
+  return nil
+}
+
+/**
+ * Install a grounding sink for `session_id`. Subscribes to the agent
+ * event stream for the duration of that session; the sink is cleared
+ * when the VM's session registry is cleared (loop end or
+ * `clear_session_sinks`). Idempotent — a second install for the same
+ * session is a no-op so workflow builder chains don't register
+ * duplicate handlers that fire the same injection twice.
+ */
+pub fn install_grounding_sink(harness: Harness, session_id: string) -> nil {
+  if read_bool(harness.runtime, session_id, "sink_installed") {
+    return nil
+  }
+  write_bool(harness.runtime, session_id, "sink_installed", true)
+  const handler = { event -> grounding_event_router(harness, session_id, event) }
+  harness.agent.subscribe(session_id, handler)
+  return nil
+}
+
+/**
+ * Reset all grounding state for `session_id`. Pipeline tests use this
+ * between scenarios to get a clean slate without standing up fresh
+ * sessions.
+ */
+pub fn reset_grounding_state(runtime: HarnessRuntime, session_id: string) -> nil {
+  runtime.store_delete(grounded_key(session_id, "grounded_tokens"))
+  runtime.store_delete(grounded_key(session_id, "recent_raw_output"))
+  runtime.store_delete(grounded_key(session_id, "injected_this_turn"))
+  runtime.store_delete(grounded_key(session_id, "injections_recorded"))
+  runtime.store_delete(grounded_key(session_id, "sink_installed"))
+  return nil
+}
+
+/**
+ * Open a registered agent session and reset grounding state for tests
+ * that drive `grounding_event_router` directly. The session must exist
+ * before the router can call `agent_inject_feedback`.
+ */
+pub fn fresh_grounding_test_session(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+) -> nil {
+  harness.agent.open(session_id)
+  reset_grounding_state(harness.runtime, session_id)
+  return nil
+}
+
+/**
+ * Test introspection helper — returns the list of grounding-violation
+ * messages the router injected via `agent_inject_feedback` for this
+ * session. Pipeline tests use this to assert both the positive
+ * (injection fires) and negative (nothing injected) paths without
+ * standing up a live agent loop. Returns an empty list when the
+ * session has no recorded injections.
+ */
+pub fn grounding_injections_for(runtime: HarnessRuntime, session_id: string) -> list {
+  return read_list(runtime, session_id, "injections_recorded")
+}

@@ -1,0 +1,119 @@
+// lib/host/merge-captain.harn
+//
+// Thin wrappers around the `merge_captain.*` host capability, which
+// bridges to the persona manifest discovery + harn-binary invocation
+// that BurinCore's deleted `MergeCaptainSweepHost` +
+// `MergeCaptainSupervisionService` used to drive. Issue #821 ported
+// merge-captain orchestration from Swift to `.harn`; these wrappers are
+// the only surviving Rust↔Harn boundary for the sweep + lifecycle path.
+//
+// Raw host JSON is validated here once. Pipelines receive a closed read result
+// and never inspect partial host payloads.
+import {
+  MergeCaptainLifecycleEnvelope,
+  MergeSweepSummary,
+  merge_captain_host_error,
+  validate_lifecycle_envelope,
+  validate_merge_sweep_summary,
+} from "../captain/envelope"
+
+pub type MergeCaptainSweepRead = {kind: "sweep", value: MergeSweepSummary} \
+  | {kind: "error", message: string}
+
+pub type MergeCaptainLifecycleRead = {kind: "lifecycle", value: MergeCaptainLifecycleEnvelope} \
+  | {kind: "unavailable", message: string} \
+  | {kind: "invalid", message: string}
+
+/**
+ * Run a single merge-captain sweep against the registered persona manifest.
+ * Returns a validated `merge_sweep_summary` on success.
+ */
+pub fn host_merge_captain_sweep() -> MergeCaptainSweepRead {
+  const result = try {
+    host_call("merge_captain.sweep", {})
+  }
+  if !is_ok(result) {
+    return {kind: "error", message: "merge_captain.sweep host call failed"}
+  }
+  const value = unwrap(result)
+  const declared_error = merge_captain_host_error(value)
+  if declared_error != nil {
+    return {kind: "error", message: declared_error}
+  }
+  const checked = validate_merge_sweep_summary(value)
+  if is_err(checked) {
+    const failure = unwrap_err(checked)
+    return {
+      kind: "error",
+      message: "merge_captain.sweep returned malformed data: ${failure.kind}: ${failure.detail}",
+    }
+  }
+  return {kind: "sweep", value: unwrap(checked)}
+}
+
+/**
+ * Fetch the current persona lifecycle (state, queue depth, last error,
+ * budget). Returns one validated lifecycle projection.
+ */
+pub fn host_merge_captain_status() -> MergeCaptainLifecycleRead {
+  const result = try {
+    host_call("merge_captain.status", {})
+  }
+  if !is_ok(result) {
+    return {kind: "unavailable", message: "merge_captain.status host call failed"}
+  }
+  return lifecycle_read(unwrap(result), "status")
+}
+
+/** Pause the merge_captain persona lifecycle. */
+pub fn host_merge_captain_pause() -> MergeCaptainLifecycleRead {
+  const result = try {
+    host_call("merge_captain.pause", {})
+  }
+  if !is_ok(result) {
+    return {kind: "unavailable", message: "merge_captain.pause host call failed"}
+  }
+  return lifecycle_read(unwrap(result), "pause")
+}
+
+/** Resume the merge_captain persona lifecycle. */
+pub fn host_merge_captain_resume() -> MergeCaptainLifecycleRead {
+  const result = try {
+    host_call("merge_captain.resume", {})
+  }
+  if !is_ok(result) {
+    return {kind: "unavailable", message: "merge_captain.resume host call failed"}
+  }
+  return lifecycle_read(unwrap(result), "resume")
+}
+
+/**
+ * Disable (stop) the merge_captain persona lifecycle. Returns the
+ * updated lifecycle dict.
+ */
+pub fn host_merge_captain_disable() -> MergeCaptainLifecycleRead {
+  const result = try {
+    host_call("merge_captain.disable", {})
+  }
+  if !is_ok(result) {
+    return {kind: "unavailable", message: "merge_captain.disable host call failed"}
+  }
+  return lifecycle_read(unwrap(result), "disable")
+}
+
+fn lifecycle_read(value: unknown, action: string) -> MergeCaptainLifecycleRead {
+  const declared_error = merge_captain_host_error(value)
+  if declared_error != nil {
+    return {kind: "unavailable", message: declared_error}
+  }
+  const checked = validate_lifecycle_envelope(value)
+  if is_err(checked) {
+    const failure = unwrap_err(checked)
+    return {
+      kind: "invalid",
+      message:
+        "merge_captain.${action} returned malformed data: ${failure.kind}: ${failure.detail}",
+    }
+  }
+  return {kind: "lifecycle", value: unwrap(checked)}
+}

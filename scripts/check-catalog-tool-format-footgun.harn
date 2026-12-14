@@ -1,0 +1,198 @@
+// Fails when a committed catalog alias would drive a model through a tool-call
+// wire format its own empirical `parity` verdict says corrupts — the
+// "tool-format footgun".
+//
+// WHY THIS GUARD EXISTS
+// Every model-facing call resolves a wire format ("native" / "json" / "text")
+// via lib/runtime/tool-format.harn: an explicit alias `tool_format` wins, else
+// the model's catalog `preferred_format`. When that resolved format does not
+// round-trip cleanly for the model, the user sees raw tool-call failures —
+// dropped calls, `<vendor:tool_call>` envelope slips, backslash-mangled bodies,
+// empty completions. The provider-catalog already records, per model, a
+// `tool_support.parity` verdict measured by forced-format sweeps:
+//
+//   native_unreliable — native (and usually fenced-JSON) drop/garble calls;
+//                        only the escape-free text channel round-trips.
+//   text_only         — only the text channel round-trips at all.
+//   native_only       — only native round-trips (text/json unsupported).
+//   native            — native round-trips cleanly.
+//   interchangeable   — native and text both round-trip.
+//   unknown           — not yet swept.
+//
+// THE RULE (divergence, not mere forbiddenness)
+// A footgun is an alias whose effective format BOTH (a) is forbidden by the
+// model's parity verdict AND (b) DIVERGES from the model's own
+// `preferred_format`. The second clause keeps the gate honest:
+//
+//   - An alias that pins (or inherits) the model's `preferred_format` is never a
+//     footgun. `preferred_format` is the catalog's own best-format pick — if it
+//     is itself wrong, that is a harn-base measurement bug for
+//     generate-model-catalog.ts/harn to fix, not an alias-level override.
+//   - The footgun is specifically an alias that OVERRIDES the catalog's chosen
+//     format onto a parity-forbidden one — exactly the legacy `di-qwen3.6`
+//     `tool_format = "native"` pin on a `native_unreliable`, `preferred=text`
+//     model. That override is a deliberate, alias-local decision the model's
+//     own measured evidence contradicts.
+//
+// SCOPE
+// This guard reads ONLY the committed catalog (no harn re-export), so it is a
+// fast, deterministic, offline lint. `generate-model-catalog.ts --check` owns
+// "is the catalog a faithful render of harn+overlay"; this guard owns "does any
+// alias override the model's chosen format onto one its parity verdict rejects".
+// The fix is always to pin (or inherit) the model's `preferred_format` on the
+// alias in providers.toml with a comment recording the sweep.
+import { require_evidence } from "./lib/gate-evidence"
+
+/**
+ * Resolve the committed catalog relative to this script's own location, not the
+ * process cwd, so the CLI and `harn test` (which runs from scripts/tests) agree.
+ */
+fn committed_catalog_path(fs: HarnessFs) -> string {
+  const root = path_normalize(path_join(fs.source_dir(), ".."))
+  return path_join(
+    root,
+    "Sources",
+    "BurinCore",
+    "Resources",
+    "provider-catalog",
+    "provider-catalog.json",
+  )
+}
+
+// Formats a given `parity` verdict treats as risky. `text` is never forbidden —
+// it is the universal escape-free fallback, so it is the always-safe pin.
+//
+// The divergence clause in find_footguns (`effective != preferred`) makes these
+// safe to list broadly: for a `native_unreliable` model whose own
+// `preferred_format` is `json`, a `json` pin equals preferred and is NOT flagged
+// — only a divergent override (e.g. onto `native`) is. So `json` here only ever
+// bites an alias that overrides AWAY from a json-preferred model onto a
+// forbidden format, never a json pin the model itself prefers.
+pub const FORBIDDEN_FORMATS = {
+  native_unreliable: ["native", "json"],
+  text_only: ["native", "json"],
+  native_only: ["text", "json"],
+}
+
+fn read_catalog(fs: HarnessFs, path: string) -> dict {
+  const raw = fs.read_text(path)
+  if raw == nil {
+    throw "catalog at " + path + " is missing"
+  }
+  const parsed = json_parse(raw)
+  if type_of(parsed) != "dict" || type_of(parsed?.models) != "list"
+    || type_of(parsed?.aliases)
+      != "list" {
+    throw "catalog at " + path + " is missing a models or aliases array"
+  }
+  return parsed
+}
+
+/**
+ * Every alias whose effective tool-call format is both parity-forbidden and a
+ * divergence from the model's own preferred_format. Each entry carries the
+ * fields the CLI prints: alias, provider, model_id, parity, effective, source.
+ */
+pub fn find_footguns(catalog: dict) -> list {
+  let model_by_id = {}
+  for model in catalog?.models ?? [] {
+    model_by_id[to_string(model?.id ?? "")] = model
+  }
+  let footguns = []
+  let evaluated = 0
+  for alias in catalog?.aliases ?? [] {
+    const model = model_by_id[to_string(alias?.model_id ?? "")]
+    if model == nil {
+      // Dangling alias (model suppressed/absent) is generate-model-catalog's
+      // concern, not ours.
+      continue
+    }
+    const parity = to_string(model?.tool_support?.parity ?? "unknown")
+    const forbidden = FORBIDDEN_FORMATS[parity]
+    if forbidden == nil {
+      continue
+    }
+    evaluated = evaluated + 1
+    const alias_pin = to_string(alias?.tool_format ?? "").trim()
+    const preferred = to_string(model?.tool_support?.preferred_format ?? "").trim()
+    const effective = if len(alias_pin) > 0 {
+      alias_pin
+    } else {
+      preferred
+    }
+    if len(effective) == 0 {
+      // No resolvable format at all (no pin, no preferred). The runtime applies
+      // its own global default; a parity-based gate can't conclude a footgun.
+      continue
+    }
+    // Divergence clause: only an alias that OVERRIDES the model's own chosen
+    // format onto a forbidden one is a footgun. An alias that lands on the
+    // model's `preferred_format` is never flagged — a wrong preferred_format is
+    // a harn-base measurement bug, not an alias override.
+    if forbidden.contains(effective) && effective != preferred {
+      footguns = footguns
+        + [
+          {
+            alias: to_string(alias?.name ?? ""),
+            provider: to_string(alias?.provider ?? ""),
+            model_id: to_string(alias?.model_id ?? ""),
+            parity: parity,
+            effective: effective,
+            source: if len(alias_pin) > 0 {
+              "alias pin"
+            } else {
+              "model preferred_format"
+            },
+          },
+        ]
+    }
+  }
+  // Aliases whose parity carries no forbidden-format rule are skipped above, so
+  // a parity vocabulary that drifts away from FORBIDDEN_FORMATS' keys skips
+  // EVERY alias and reports a clean catalog. The corpus is what was actually
+  // judged, not what was iterated.
+  require_evidence(
+    evaluated,
+    "check-catalog-tool-format-footgun",
+    "aliases with a known parity verdict",
+  )
+  return footguns
+}
+
+/** Load the committed catalog and return its footguns. */
+pub fn check_committed_footguns(fs: HarnessFs) -> list {
+  return find_footguns(read_catalog(fs, committed_catalog_path(fs)))
+}
+
+fn main(harness: Harness) {
+  const footguns = check_committed_footguns(harness.fs)
+  if len(footguns) == 0 {
+    harness.stdio.println(
+      "check-catalog-tool-format-footgun: OK — every catalog alias resolves to a tool-call "
+        + "format its model's parity verdict accepts.",
+    )
+    return nil
+  }
+  harness.stdio.eprintln(
+    "check-catalog-tool-format-footgun: TOOL-FORMAT FOOTGUN — an alias resolves to a wire\n"
+      + "  format its model's own `parity` verdict says corrupts tool calls. Users would see\n"
+      + "  raw tool-call failures (dropped calls, vendor-tag/backslash slips, empty completions)\n"
+      + "  on these routes. Pin `tool_format = \"text\"` on the alias in\n"
+      + "  Sources/BurinCore/Resources/providers.toml (with a comment recording the sweep) and\n"
+      + "  regenerate with `pnpm run codegen:models`, or correct the model's parity verdict\n"
+      + "  upstream in harn if the route was re-measured as reliable.\n",
+  )
+  for fg in footguns {
+    harness.stdio.eprintln(
+      "    " + fg.alias + " (" + fg.provider + " -> " + fg.model_id + "):\n"
+        + "      parity="
+        + fg.parity
+        + " forbids '"
+        + fg.effective
+        + "', resolved via "
+        + fg.source
+        + ".",
+    )
+  }
+  harness.runtime.exit(1)
+}

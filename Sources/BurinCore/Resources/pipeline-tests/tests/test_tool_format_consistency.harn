@@ -1,0 +1,228 @@
+// tests/test_tool_format_consistency.harn
+//
+// Guards the per-format tool-call guidance invariant: Burin's prompt and
+// tool-description renderers must show the model the SAME wire format the
+// runtime actually parses for it.
+//
+//   - text   → the heredoc (`<<EOF`) + `<tool_call>` exemplars weak text-channel
+//     models need (unchanged from before this fix).
+//   - json   → fenced-JSON (```tool) guidance; NO heredoc-as-instruction and NO
+//     `<tool_call>` tag. This is the default for cheap models like
+//     `local-qwen3.6`; showing them heredoc examples was the root cause of the
+//     `<<EOF` heredoc-leak in json transcripts.
+//   - native → no text exemplar at all; the provider tool API and the runtime's
+//     native contract own the call envelope.
+//
+// Each assertion is paired with the gating it protects; reverting that gate
+// flips the active branch back to the text/heredoc copy and fails the test.
+import { CapabilityFixture, with_scenario } from "std/testing"
+import {
+  prompt_edit_create,
+  prompt_edit_existing,
+  prompt_read,
+  prompt_scaffold,
+} from "../../pipelines/lib/context/prompt-format"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { assert_provider_overlay_loaded } from "./test_fixtures"
+
+// Provider-bound prompt assembly for all three formats is exercised by
+// test_unified_loop_dry_run_matches_served_system_prompt. The checks below
+// cover the workflow renderers and schemas that still have production callers.
+// ─── prompt-format renderers ───────────────────────────────────────
+/**
+ * `prompt_read` is a scalar-only call. Text renders the bare `look({ ... })`
+ * form; json wraps it in a ```tool fenced JSON object. Both must name `look`.
+ */
+pipeline test_prompt_read_is_format_aware(harness: Harness) {
+  const text_call = prompt_read(harness, "src/a.py", {tool_format: "text"})
+  assert(
+    text_call.contains("look({") && !text_call.contains("```tool"),
+    "text prompt_read should render the bare look(...) form; got: ${text_call}",
+  )
+  const json_call = prompt_read(harness, "src/a.py", {tool_format: "json"})
+  assert(
+    json_call.contains("```tool") && json_call.contains("\"look\""),
+    "json prompt_read should render a fenced-JSON look call; got: ${json_call}",
+  )
+}
+
+/**
+ * `prompt_edit_create` carries `content` on the body channel. Text uses a
+ * heredoc; json must use a JSON string with no `<<EOF`.
+ */
+pipeline test_prompt_edit_create_is_format_aware(harness: Harness) {
+  const text_call = prompt_edit_create(harness, "src/a.py", "...", {tool_format: "text"})
+  assert(
+    text_call.contains("<<EOF"),
+    "text prompt_edit_create should use a heredoc body; got: ${text_call}",
+  )
+  const json_call = prompt_edit_create(harness, "src/a.py", "...", {tool_format: "json"})
+  assert(
+    !json_call.contains("<<EOF"),
+    "json prompt_edit_create must not use a heredoc body; got: ${json_call}",
+  )
+  assert(
+    json_call.contains("```tool"),
+    "json prompt_edit_create should render a fenced-JSON call; got: ${json_call}",
+  )
+}
+
+/**
+ * `prompt_edit_existing` renders three alternative edit calls. Text keeps
+ * heredoc bodies; json renders fenced-JSON alternatives with no heredoc.
+ */
+pipeline test_prompt_edit_existing_is_format_aware(harness: Harness) {
+  const text_call = prompt_edit_existing(harness, "src/a.py", {tool_format: "text"})
+  assert(
+    text_call.contains("<<EOF"),
+    "text prompt_edit_existing should keep heredoc bodies; got: ${text_call}",
+  )
+  const json_call = prompt_edit_existing(harness, "src/a.py", {tool_format: "json"})
+  assert(
+    !json_call.contains("<<EOF"),
+    "json prompt_edit_existing must not use heredoc bodies; got: ${json_call}",
+  )
+  assert(
+    json_call.contains("```tool"),
+    "json prompt_edit_existing should render fenced-JSON calls; got: ${json_call}",
+  )
+}
+
+/**
+ * `prompt_scaffold` is scalar-only; json wraps it in fenced JSON naming
+ * `scaffold`, text renders the bare call.
+ */
+pipeline test_prompt_scaffold_is_format_aware(harness: Harness) {
+  const text_call = prompt_scaffold(harness, "src/a.py", nil, {tool_format: "text"})
+  assert(
+    text_call.contains("scaffold({") && !text_call.contains("```tool"),
+    "text prompt_scaffold should render the bare scaffold(...) form; got: ${text_call}",
+  )
+  const json_call = prompt_scaffold(harness, "src/a.py", nil, {tool_format: "json"})
+  assert(
+    json_call.contains("```tool") && json_call.contains("\"scaffold\""),
+    "json prompt_scaffold should render a fenced-JSON scaffold call; got: ${json_call}",
+  )
+}
+
+/**
+ * ─── edit-tool SCHEMA freeze resolves the model's catalog format ────
+ * The `edit` tool surface is registered ONCE up front (loop.harn), before the
+ * first llm_call populates `runtime_introspection().tool_format`. On the
+ * headless eval surface the pipeline input carries no explicit `tool_format`,
+ * so without a catalog backstop the `content`/`new_text` param descriptions
+ * would default to the text/heredoc branch — teaching a NATIVE model `<<EOF`
+ * delimiters it would then pass literally into the tool-API content argument
+ * and corrupt the file write. These tests pin only `selected_model` (no
+ * `tool_format`, no runtime fact) and assert the frozen schema resolves the
+ * MODEL's catalog format. `or-qwen3.6-35b` → native, `or-gemini-flash` → json,
+ * and a `tool_format: "text"` request still yields heredoc. (The local
+ * `local-qwen3.6` GGUF route was re-pinned from native to the family fenced-JSON
+ * channel on 2026-07-17, so the native example uses a still-native route.)
+ */
+fn pin_selected_model(model: string) -> list<CapabilityFixture> {
+  return [
+    {capability: "runtime", method: "pipeline_input", result: {selected_model: model}},
+    {capability: "project", method: "skills", unregistered_ok: true, result: []},
+  ]
+}
+
+/**
+ * Resolve the `edit` tool's `content` param description at REGISTRATION time
+ * (the moment the schema freezes), with no explicit format threaded.
+ */
+fn edit_content_description(harness: Harness, model: string) -> string {
+  return with_scenario(
+    harness,
+    {capabilities: pin_selected_model(model)},
+    { _ ->
+      const entry = tool_find(select_tools(harness, ["edit"], {tool_format: ""}), "edit")
+      return to_string(entry?.parameters?.content?.description ?? "")
+    },
+  )
+}
+
+/** The `edit` tool's own description at registration time, as above. */
+fn edit_tool_description(harness: Harness, model: string) -> string {
+  return with_scenario(
+    harness,
+    {capabilities: pin_selected_model(model)},
+    { _ ->
+      const entry = tool_find(select_tools(harness, ["edit"], {tool_format: ""}), "edit")
+      return to_string(entry?.description ?? "")
+    },
+  )
+}
+
+/**
+ * A native model (`or-qwen3.6-35b` resolves to tool_format=native in the
+ * catalog) must get the raw-string guidance and NOT the heredoc instruction.
+ * This is the headless-surface leak the catalog backstop closes; reverting it
+ * defaults the empty case to text and reintroduces `Use heredoc`.
+ */
+pipeline test_edit_schema_native_model_drops_heredoc(harness: Harness) {
+  assert_provider_overlay_loaded(harness.llm)
+  const desc = edit_content_description(harness, "or-qwen3.6-35b")
+  const tool_desc = edit_tool_description(harness, "or-qwen3.6-35b")
+  assert(
+    tool_desc.contains("raw native string arguments") && tool_desc.contains("`content`"),
+    "native edit description must teach the raw-string envelope for `content`; got: ${tool_desc}",
+  )
+  assert(
+    !desc.contains("Use heredoc"),
+    "native edit content description must NOT instruct heredoc; got: ${desc}",
+  )
+}
+
+/**
+ * An explicit `tool_format: "json"` request yields Harn's body-transport
+ * guidance and not the heredoc instruction. Pinned explicitly (rather than via
+ * a model whose catalog default is json) so the assertion is independent of any
+ * tool_format the live runtime fact may already carry inside a shared test
+ * worker — the threaded format always wins over both runtime introspection and
+ * the catalog.
+ *
+ * `select_tools` and `tool_contracts` used to answer this question differently:
+ * one taught JSON-string escaping, the other the fenced verbatim body. Harn
+ * collapsed the duplicated instructions into one runtime-owned hint without
+ * changing the accepted wire grammar, so both paths now teach the body
+ * transport and this test pins that they agree.
+ */
+pipeline test_edit_schema_json_uses_json_string(harness: Harness) {
+  const desc = with_scenario(
+    harness,
+    {capabilities: pin_selected_model("or-gemini-flash")},
+    { _ ->
+      const entry = tool_find(select_tools(harness, ["edit"], {tool_format: "json"}), "edit")
+      return to_string(entry?.parameters?.content?.description ?? "")
+    },
+  )
+  assert(
+    desc.contains("<<BODY") && desc.contains("```tool"),
+    "json edit content description must teach the fenced verbatim body; got: ${desc}",
+  )
+  assert(
+    !desc.contains("Use heredoc"),
+    "json edit content description must NOT instruct heredoc; got: ${desc}",
+  )
+}
+
+/**
+ * An explicit `tool_format: "text"` request still yields the heredoc
+ * instruction — the catalog backstop only fills the EMPTY case, it never
+ * overrides a threaded format, so the text/heredoc path is unchanged.
+ */
+pipeline test_edit_schema_explicit_text_keeps_heredoc(harness: Harness) {
+  const desc = with_scenario(
+    harness,
+    {capabilities: pin_selected_model("local-qwen3.6")},
+    { _ ->
+      const entry = tool_find(select_tools(harness, ["edit"], {tool_format: "text"}), "edit")
+      return to_string(entry?.parameters?.content?.description ?? "")
+    },
+  )
+  assert(
+    desc.contains("Use heredoc"),
+    "explicit text edit content description must keep the heredoc instruction; got: ${desc}",
+  )
+}

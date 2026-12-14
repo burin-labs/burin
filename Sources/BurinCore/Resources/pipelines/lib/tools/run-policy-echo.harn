@@ -1,0 +1,48 @@
+/**
+ * Whether a shell command contains an unquoted, unescaped output redirect.
+ *
+ * The shared write classifier owns target semantics after this lexical guard
+ * distinguishes a real redirect from text such as `echo "left > right"`.
+ */
+pub fn command_policy_echo_has_output_redirect(command: string) -> bool {
+  const source = command ?? ""
+  let quote = ""
+  let escaping = false
+  let i = 0
+  while i < len(source) {
+    const ch = source[i:i + 1]
+    if escaping {
+      escaping = false
+      i = i + 1
+      continue
+    }
+    if ch == "\\" && quote != "'" {
+      escaping = true
+      i = i + 1
+      continue
+    }
+    if ch == "'" && quote != "\"" {
+      quote = if quote == "'" {
+        ""
+      } else {
+        "'"
+      }
+      i = i + 1
+      continue
+    }
+    if ch == "\"" && quote != "'" {
+      quote = if quote == "\"" {
+        ""
+      } else {
+        "\""
+      }
+      i = i + 1
+      continue
+    }
+    if ch == ">" && quote == "" {
+      return true
+    }
+    i = i + 1
+  }
+  return false
+}

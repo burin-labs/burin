@@ -1,0 +1,388 @@
+// tests/test_verify_dispatch_receipt_polarity.harn
+//
+// RECEIPT POLARITY for run/verify dispatch failures (bc#6245).
+//
+// THE BUG: a `verify` call with no resolvable verification command returned its
+// refusal as bare prose ("Error: no active verification command is available for
+// this task."). A bare string is a SUCCESS by the agent-loop contract — Harn's
+// `ok_result_failure_category` only reads structured envelopes — so the refusal
+// was receipted `ok: true`. On a headless rung-1 run that produced 38/38 and
+// 92/92 refused `verify` calls all recorded as successes, ~73% of wall clock in
+// a spiral nothing bounded, and a mechanism-liveness manifest that read clean.
+//
+// THE FIX: `run_dispatch_error` marks the result `dispatch_error: true`, and the
+// `handler_run_result` seam projects that as a top-level `ok: false` /
+// `error_category: "tool_error"` on the handler envelope.
+//
+// These tests drive the real TOOL HANDLERS (`handler_verify` / `handler_run`) —
+// the dispatch seam whose return value becomes the receipt — and assert through
+// Harn's OWN `agent_tool_result_outcome` contract rather than burin's private
+// field, so they bind to what the agent loop actually reads.
+import { agent_tool_result_is_ok, agent_tool_result_outcome } from "std/agent/tool_lifecycle"
+import { with_capability_fixtures } from "std/testing"
+import { session_goal_verify_command } from "../../pipelines/lib/agent/session_goal"
+import { seed_session_goal_verify_command } from "../../pipelines/lib/runtime/agent-loop"
+import { PriorReviewFinding } from "../../pipelines/lib/runtime/review-prior-findings"
+import {
+  RunDispatchSetup,
+  handler_run,
+  handler_verify,
+} from "../../pipelines/lib/tools/surface-run-result"
+import { in_goal_run, reset_session_goal } from "./goal_session_fixture"
+
+/** Seed the verifier into the goal the way the turn activation does, inside its run. */
+fn seed_verify_command_in_run(harness: Harness, mode: string, session_id: string, task: string) {
+  return in_goal_run(
+    harness.agent,
+    session_id,
+    { -> seed_session_goal_verify_command(harness, mode, session_id, task) },
+  )
+}
+
+// `agent_tool_result_is_ok` is TRI-STATE (`bool?`): `nil` means "no structured
+// verdict", which the agent loop reads as NOT-failed (fail-open). These
+// wrappers pin each polarity in a form that is already a fixed point of
+// `harn fix --apply --safety behavior-preserving` — the fleet bump bot runs
+// that autofix on every runtime repin, and its LNT-032 repair rewrites
+// `x != false`/`x == false` into bare truthiness, silently dropping the
+// load-bearing nil handling (harn#6695 broke the v0.10.97 and v0.10.98 bumps).
+/** The agent loop's read: ok unless the envelope EXPLICITLY says failed. */
+fn receipted_ok(outcome: any) -> bool {
+  return agent_tool_result_is_ok(outcome) ?? true
+}
+
+/** Strict not-ok: the envelope must carry an explicit `false` verdict. */
+fn receipted_not_ok(outcome: any) -> bool {
+  // Written as the negation of the fail-open read (rather than `== false`) so
+  // a `nil` verdict stays not-not-ok and LNT-032 has nothing to rewrite.
+  return !(agent_tool_result_is_ok(outcome) ?? true)
+}
+
+/** Capability fixtures with NO declared verification command. */
+fn no_verify_command_fixtures() -> list {
+  return [
+    {capability: "runtime", method: "pipeline_input", result: {}},
+    {capability: "workspace", method: "project_root", result: "/workspace"},
+    {capability: "process", method: "exec", result: {status: "completed", exit_code: 0}},
+  ]
+}
+
+/** Capability fixtures whose declared verifier RUNS and reports `exit_code`. */
+fn verify_command_fixtures(exit_code: int, success: bool) -> list {
+  return [
+    {capability: "runtime", method: "pipeline_input", result: {verify_command: "cargo test"}},
+    {capability: "workspace", method: "project_root", result: "/workspace"},
+    {
+      capability: "process",
+      method: "exec",
+      result: {
+        status: "completed",
+        exit_code: exit_code,
+        success: success,
+        inline_output: "test output",
+      },
+    },
+  ]
+}
+
+/**
+ * A structurally-refused `verify` must be receipted as a FAILED tool call.
+ *
+ * Asserted through `agent_tool_result_outcome`, the contract the agent loop and
+ * the host tool-result classifiers both converge on — not through the burin
+ * field that feeds it.
+ */
+pipeline test_verify_unavailable_is_receipted_not_ok(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    no_verify_command_fixtures(),
+    { _ ->
+      const envelope = handler_verify(harness, {})
+      const outcome = agent_tool_result_outcome(envelope)
+      assert(
+        outcome.kind == "error",
+        "a verify refusal must classify as kind=error, got '${outcome.kind}' — the fail-open receipt is back",
+      )
+      assert(
+        receipted_not_ok(outcome),
+        "the agent loop's is-ok verdict must be false for a refused verify",
+      )
+      assert(
+        outcome.from_structured,
+        "the verdict must come from the STRUCTURED envelope, not from prose scanning",
+      )
+      // The refusal must still read as the same actionable guidance: the fix is
+      // receipt polarity, not a change to what the model is told.
+      assert(
+        envelope.schema == "harn.agent_tool_handler_result.v2",
+        "the handler-result schema must survive, or the model gets raw JSON instead of the message",
+      )
+      assert(
+        envelope.text.starts_with("Error: no active verification command"),
+        "the remedy prose must be unchanged",
+      )
+      assert(
+        envelope.text.contains("Run this project's tests") && !envelope.text.contains("({"),
+        "the refusal must keep naming the remedy, in plain words",
+      )
+      // Producer facts still lift from `data`.
+      assert(
+        envelope.data.dispatch_error,
+        "the typed dispatch_error fact must be preserved on data",
+      )
+      assert(
+        envelope.data.command_status == "unknown",
+        "no command ran, so command_status must stay the `unknown` abstain — not a fabricated failure",
+      )
+    },
+  )
+}
+
+/**
+ * SCOPE GUARD — the one that keeps this fix honest.
+ *
+ * A verifier that RAN and failed is a SUCCESSFUL tool call reporting a real
+ * result. If this flipped to not-ok too, every ordinary red test run would be
+ * receipted as a broken tool and the signal would be worth nothing.
+ */
+pipeline test_failing_verify_command_still_receipts_ok(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    verify_command_fixtures(1, false),
+    { _ ->
+      const envelope = handler_verify(harness, {})
+      const outcome = agent_tool_result_outcome(envelope)
+      assert(
+        receipted_ok(outcome),
+        "a verifier that ran and FAILED must not be receipted as a failed tool call",
+      )
+      assert(
+        envelope.data.command_status == "failed",
+        "the command outcome must still report the real failure, got '${to_string(envelope.data.command_status)}'",
+      )
+      assert(
+        !(envelope.data.dispatch_error ?? false),
+        "a command that reached the runner is not a dispatch error",
+      )
+    },
+  )
+}
+
+/** A verifier that ran and passed stays an ordinary success. */
+pipeline test_passing_verify_command_receipts_ok(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    verify_command_fixtures(0, true),
+    { _ ->
+      const envelope = handler_verify(harness, {})
+      const outcome = agent_tool_result_outcome(envelope)
+      assert(
+        receipted_ok(outcome),
+        "a green verifier must never be receipted as a failed tool call",
+      )
+      assert(envelope.data.command_status == "succeeded")
+    },
+  )
+}
+
+/**
+ * CLASS COVERAGE: the fix lives in `run_dispatch_error`, so it is not
+ * verify-specific. A `run` rejected before it could spawn is the same fail-open
+ * shape and must receipt not-ok too.
+ */
+pipeline test_run_rejected_before_spawn_is_receipted_not_ok(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    no_verify_command_fixtures(),
+    { _ ->
+      const envelope = handler_run(harness, {commands: []})
+      const outcome = agent_tool_result_outcome(envelope)
+      assert(
+        receipted_not_ok(outcome),
+        "an argument-shape rejection never reached the runner and must receipt not-ok",
+      )
+      assert(
+        envelope.text.starts_with("Error:"),
+        "the rejection prose must still be delivered to the model",
+      )
+    },
+  )
+}
+
+/**
+ * END STATE (bc#6245 action 4, the follow-up #6258 left open).
+ *
+ * The tests above prove the refusal is now HONEST. This one proves the refusal
+ * no longer happens by default: with the headless verify-command seed at its new
+ * default (flag unset), a session that had no declared verifier gets the SAFE
+ * scanner-resolved project command, and the very next `handler_verify` RUNS it
+ * and receipts an ordinary success.
+ *
+ * Asserted at the same dispatch seam and through the same
+ * `agent_tool_result_outcome` contract as the polarity cases, so the before and
+ * after are read by one consumer rather than two.
+ */
+pipeline test_default_seed_turns_the_refusal_into_a_real_run(harness: Harness) {
+  const sid = "verify-polarity-default-seed"
+  reset_session_goal(harness.agent, sid)
+  // The seed's own test override is left UNSET on purpose: this must be what
+  // production resolves with nobody expressing an opinion about the flag.
+  harness.runtime.store_set("burin.headless_verify_command_seed.test_variant_override", nil)
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", "pytest -q")
+  const envelope = with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "runtime", method: "pipeline_input", result: {session_id: sid}},
+      {capability: "workspace", method: "project_root", result: "/workspace"},
+      {
+        capability: "process",
+        method: "exec",
+        result: {status: "completed", exit_code: 0, success: true, inline_output: "1 passed"},
+      },
+    ],
+    { _ ->
+      seed_verify_command_in_run(harness, "agent", sid, "Implement the calculator")
+      assert(
+        session_goal_verify_command(harness.agent, sid) == "pytest -q",
+        "the default seed must declare the SAFE project verifier before verify is called",
+      )
+      return handler_verify(harness, {})
+    },
+  )
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  const outcome = agent_tool_result_outcome(envelope)
+  assert(
+    receipted_ok(outcome),
+    "with the seed at its default the verifier RUNS, so the call is an ordinary success",
+  )
+  assert(
+    !envelope.text.starts_with("Error: no active verification command"),
+    "the unavailability refusal must not be reachable once the default seed has fired",
+  )
+  assert(
+    envelope.data.command_status == "succeeded",
+    "a real command outcome must replace the `unknown` abstain, got '${to_string(envelope.data.command_status)}'",
+  )
+  assert(
+    !(envelope.data.dispatch_error ?? false),
+    "a dispatch that reached the runner is not a dispatch error",
+  )
+  reset_session_goal(harness.agent, sid)
+}
+
+/**
+ * `verify` rejecting an execution-root override is also a pre-spawn refusal.
+ * Guards the path the trusted-verifier policy test covers for TEXT, at the
+ * receipt layer it never checked.
+ */
+pipeline test_verify_policy_rejection_is_receipted_not_ok(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    verify_command_fixtures(0, true),
+    { _ ->
+      const envelope = handler_verify(harness, {cwd: "different-package"})
+      const outcome = agent_tool_result_outcome(envelope)
+      assert(receipted_not_ok(outcome), "a policy refusal that never spawned must receipt not-ok")
+      const calls = harness.testing.calls().filter(
+        { call -> call?.capability == "process" && call?.operation == "exec" },
+      )
+      assert(len(calls) == 0, "the refused verify must not have executed anything")
+    },
+  )
+}
+
+/**
+ * THE SAME CLASS, ONE STEP FURTHER: prose is not a RECORD either.
+ *
+ * A pre-spawn refusal delivered its only evidence as the `Error: command
+ * blocked: ...` line in `text`. Eval trials with 18-30 approval blocks therefore
+ * reported `tool_denied_count: 0` and `tool_denied_event_log_count: 0` — the
+ * counters read typed fields, and there were none to read. The refusal now states
+ * itself as a fact beside the prose: WHICH gate refused, WHAT it refused over,
+ * and whether it is a model fumble the gate blocks by design.
+ */
+pipeline test_a_policy_blocked_run_states_its_denial_as_a_fact(harness: Harness) {
+  // A destructive command, not an exploration one. The exploration steering
+  // list now steers rather than refusing, so the refusal this test is about --
+  // that a pre-spawn block states itself as a typed fact -- is exercised
+  // through a gate that still refuses by default.
+  const envelope = handler_run(harness, {command: "rm -rf /"})
+  assert_eq(
+    to_string(envelope.data.command_status),
+    "blocked",
+    "a destructive command is refused before spawn: ${envelope.text}",
+  )
+  const denial = envelope.data.denial
+  assert(denial != nil, "a refusal states itself as a fact, not only as prose: ${envelope.text}")
+  assert_eq(
+    to_string(denial?.gate),
+    "destructive_command",
+    "the record names the gate that refused",
+  )
+  assert_eq(
+    to_string(denial?.schema),
+    "burin.tool_policy_denial.v1",
+    "the record is schema-stamped so a consumer can tell it from a bag of strings",
+  )
+  assert(
+    denial?.advisory == true,
+    "a steering denial is a model fumble the gate blocks BY DESIGN, and must not read as a gate fault",
+  )
+}
+
+/** A command that RAN carries no denial record — the field is not decoration. */
+pipeline test_a_command_that_ran_carries_no_denial_record(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    verify_command_fixtures(0, true),
+    { _ ->
+      const envelope = handler_verify(harness, {})
+      assert_eq(
+        envelope.data.denial,
+        nil,
+        "a green verifier is not a denial: ${to_string(envelope.data)}",
+      )
+    },
+  )
+}
+
+/**
+ * A `run` refused while resolving `prior_finding` never reaches dispatch, yet
+ * the tool advertises an object output schema. Both refusal branches must
+ * return the failed-call envelope, not bare prose that schema validation
+ * rejects before the model ever sees the remedy.
+ */
+pipeline test_prior_finding_refusals_are_failed_call_envelopes(harness: Harness) {
+  const finding: PriorReviewFinding = {
+    fingerprint: "f1",
+    thread_ids: ["T-f1"],
+    file: "src/lib.rs",
+    body: "an earlier defect",
+    evidence_command: "cargo test",
+    original_heads: ["a".repeat(40)],
+  }
+  const cases = [
+    {
+      args: {prior_finding: "f1"},
+      dispatch: RunDispatchSetup {parameters: {}, prior_findings: [], input: {}},
+      prose: "this turn carries no review packet",
+    },
+    {
+      args: {prior_finding: "missing"},
+      dispatch: RunDispatchSetup {parameters: {}, prior_findings: [finding], input: {}},
+      prose: "no prior finding with fingerprint missing",
+    },
+  ]
+  for case in cases {
+    const envelope = handler_run(harness, case.args, nil, case.dispatch)
+    assert(type_of(envelope) == "dict", "a refusal must be an object, got ${type_of(envelope)}")
+    assert(
+      receipted_not_ok(agent_tool_result_outcome(envelope)),
+      "a prior_finding refusal must receipt not-ok",
+    )
+    assert(
+      envelope.text.contains(case.prose),
+      "the refusal prose must reach the model: ${envelope.text}",
+    )
+  }
+}

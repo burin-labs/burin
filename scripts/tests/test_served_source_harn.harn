@@ -1,0 +1,52 @@
+/**
+ * A report served out of a working tree must name that tree.
+ *
+ * The defect this pins: the debugger MCP resolves its scripts from a shared
+ * checkout other sessions park on their own branches. `worktree_janitor`
+ * answered from a branch predating a merged fix, returned the old behaviour,
+ * and said nothing about where the answer came from.
+ */
+import { with_temp_dir } from "std/testing"
+import { render_served_source, served_repo_root, served_source } from "../lib/served-source"
+
+pipeline test_served_source_names_this_checkout(harness: Harness) {
+  const source = served_source(harness, pick(harness, ["fs", "tools"]))
+  assert(source.ok, "the running checkout is identifiable")
+  assert(source.revision != "", "it carries a revision")
+  assert(harness.fs.exists(path_join(source.root, "scripts", "harnw")), "the root is a checkout")
+  const line = render_served_source(source)
+  assert(line.contains(source.root), "the rendered line names the root")
+  assert(line.contains(source.revision), "and the revision")
+}
+
+pipeline test_a_directory_outside_any_checkout_is_reported_not_guessed(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      // `served_repo_root` walks up looking for scripts/harnw. A temp dir under
+      // /tmp has no checkout above it, and "unknown" must not render like a
+      // successful identification.
+      const source = served_source(harness, pick(harness, ["fs", "tools"]), dir)
+      if source.ok {
+        // Some sandboxes place temp dirs inside a checkout; then the contract is
+        // just that whatever it names really is one.
+        assert(
+          harness.fs.exists(path_join(source.root, "scripts", "harnw")),
+          "an ok source names a real checkout",
+        )
+      } else {
+        assert(source.root == "" || source.revision == "", "a failure carries no false root")
+        assert(to_string(source.error) != "", "and says why")
+        assert(render_served_source(source).contains("unknown"), "which renders as unknown")
+      }
+    },
+  )
+}
+
+pipeline test_served_repo_root_is_empty_above_the_filesystem_root(harness: Harness) {
+  assert(served_repo_root(harness.fs, "/") == "", "there is no checkout above /")
+  assert(
+    render_served_source({ok: false, error: "no checkout"}).contains("unknown"),
+    "an unidentified source never renders as a location",
+  )
+}

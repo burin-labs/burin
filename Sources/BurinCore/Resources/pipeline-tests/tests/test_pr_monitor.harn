@@ -1,0 +1,561 @@
+// test_pr_monitor.harn
+//
+// Coverage for the `pr/monitor.harn` host capability wrappers. The
+// pipeline itself runs end-to-end against the live `prmonitor.*` host
+// capability surface in `burin headless pr-monitor`; the contract these
+// tests guard is that the Harn wrappers in `lib/host/prmonitor.harn`
+// round-trip every `prmonitor.*` op into the report shape the Swift
+// `PRMonitorWorkflowReport` Codable type expects (issue #822 P6).
+import { with_capability_fixtures } from "std/testing"
+import {
+  PRMonitorSnapshot,
+  host_pr_commit_and_push,
+  host_pr_gh_snapshot,
+  host_pr_log_query,
+  host_pr_now_iso,
+  host_pr_persist_bundle,
+  host_pr_persist_report,
+  host_pr_prepare_worktree,
+  host_pr_run_commands,
+  host_pr_schedule_iso,
+  pr_monitor_snapshot_from_value,
+} from "../../pipelines/lib/host/prmonitor"
+import {
+  current_checks,
+  failing_checks,
+  has_merge_conflict,
+  normalize_pr_monitor_input,
+  run_repair_flow,
+  trigger_for_snapshot,
+} from "../../pipelines/pr/monitor"
+
+fn trigger_for_typed_snapshot(snapshot: PRMonitorSnapshot) -> string {
+  return trigger_for_snapshot(pick(snapshot, ["isMerged", "mergeable", "checks", "reviews"]))
+}
+
+pipeline test_pr_monitor_unknown_mergeability_is_not_a_conflict(task: any) {
+  const unknown = pr_monitor_snapshot_from_value(
+    {
+      pullRequestNumber: 561,
+      mergeable: nil,
+      checks: [
+        {
+          context: "ci",
+          workflowName: "PR gates",
+          status: "COMPLETED",
+          conclusion: "SUCCESS",
+          detailsUrl: "https://ci.example/run",
+        },
+        "malformed",
+      ],
+      reviews: [{author: {login: "reviewer"}, state: "APPROVED"}, 42],
+    },
+  )
+  assert_eq(unknown.mergeable, nil, "GitHub UNKNOWN mergeability remains indeterminate")
+  assert_eq(unknown.checks[0]?.name, "ci", "legacy check context normalizes to a named check")
+  assert_eq(
+    unknown.checks[0]?.detailsURL,
+    "https://ci.example/run",
+    "check URL casing is normalized once",
+  )
+  assert_eq(unknown.reviews[0]?.author, "reviewer", "review authors normalize to login strings")
+  assert_eq(len(unknown.checks), 1, "malformed check rows do not cross the host boundary")
+  assert_eq(len(unknown.reviews), 1, "malformed review rows do not cross the host boundary")
+  assert(
+    !has_merge_conflict({mergeable: unknown.mergeable}),
+    "an indeterminate snapshot must continue polling",
+  )
+  assert_eq(
+    trigger_for_typed_snapshot(unknown),
+    "poll",
+    "the normalized tri-state snapshot must reach the monitor consumer unchanged",
+  )
+}
+
+fn snapshot_mock_result() -> dict {
+  return {
+    pullRequestNumber: 561,
+    title: "PR #561",
+    headRef: "feature/x",
+    baseRef: "main",
+    headSHA: "deadbeef",
+    isMerged: false,
+    mergeable: true,
+    checks: [],
+    reviews: [],
+  }
+}
+
+pipeline test_pr_monitor_gh_snapshot_propagates_payload(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "prmonitor",
+        method: "gh_snapshot",
+        unregistered_ok: true,
+        result: snapshot_mock_result(),
+      },
+    ],
+    { _ ->
+      const snapshot = host_pr_gh_snapshot("example-org/example-repo", 561, "/tmp/proj")
+      assert_eq(type_of(snapshot), "struct", "snapshot wrapper returns PRMonitorSnapshot")
+      assert(snapshot.pullRequestNumber == 561, "pr_number must propagate")
+      assert(snapshot.headRef == "feature/x", "head_ref must propagate")
+      assert(!snapshot.isMerged, "isMerged must propagate")
+    },
+  )
+}
+
+pipeline test_pr_monitor_normalizes_owner_repo_and_number_arg(task: any) {
+  const input = normalize_pr_monitor_input(
+    {args: ["example-org/example-repo 2889", "--json"], project_root: "/tmp/proj"},
+  )
+  assert(input?.repository == "example-org/example-repo", "owner/repo must parse from argv")
+  assert(input?.pr_number == 2889, "PR number must parse from argv")
+}
+
+pipeline test_pr_monitor_normalizes_owner_repo_hash_number_arg(task: any) {
+  const input = normalize_pr_monitor_input(
+    {args: ["example-org/example-repo#2889", "--json"], project_root: "/tmp/proj"},
+  )
+  assert(input?.repository == "example-org/example-repo", "owner/repo must parse before #")
+  assert(input?.pr_number == 2889, "PR number must parse after #")
+}
+
+pipeline test_pr_monitor_normalizes_github_pr_url(task: any) {
+  const input = normalize_pr_monitor_input(
+    {args: ["https://github.com/burin-labs/harn/pull/3538", "--json"], project_root: "/tmp/proj"},
+  )
+  assert(input?.repository == "burin-labs/harn", "repository must parse from GitHub PR URL")
+  assert(input?.pr_number == 3538, "PR number must parse from GitHub PR URL")
+}
+
+pipeline test_pr_monitor_normalizes_bare_number_from_origin(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "prmonitor",
+        method: "resolve_repository",
+        unregistered_ok: true,
+        result: "example-org/example-repo",
+      },
+    ],
+    { _ ->
+      const input = normalize_pr_monitor_input(
+        {args: ["2889", "--json"], project_root: "/tmp/proj"},
+      )
+      assert(
+        input?.repository == "example-org/example-repo",
+        "bare number must resolve current repo",
+      )
+      assert(input?.pr_number == 2889, "bare number must parse")
+    },
+  )
+}
+
+pipeline test_pr_monitor_preserves_structured_input(task: any) {
+  const input = normalize_pr_monitor_input(
+    {
+      args: ["burin-labs/ignored 1", "--json"],
+      repository: "example-org/example-repo",
+      pr_number: 2889,
+      project_root: "/tmp/proj",
+    },
+  )
+  assert(input?.repository == "example-org/example-repo", "explicit repository must win")
+  assert(input?.pr_number == 2889, "explicit PR number must win")
+}
+
+pipeline test_pr_monitor_unknown_mergeability_does_not_mean_conflict(task: any) {
+  const trigger = trigger_for_snapshot(
+    {
+      isMerged: false,
+      checks: [{name: "CI status", conclusion: "SUCCESS", status: "COMPLETED"}],
+      reviews: [],
+    },
+  )
+  assert(trigger == "poll", "unknown mergeability should not be treated as a conflict")
+}
+
+pipeline test_pr_monitor_latest_check_rerun_replaces_old_failure(task: any) {
+  const snapshot = {
+    isMerged: false,
+    mergeable: true,
+    checks: [
+      {
+        name: "Changelog fragment",
+        workflowName: "PR gates",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        completedAt: "2026-06-22T23:38:44Z",
+      },
+      {
+        name: "Changelog fragment",
+        workflowName: "PR gates",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        completedAt: "2026-06-22T23:38:59Z",
+      },
+    ],
+    reviews: [],
+  }
+  assert(len(current_checks(snapshot)) == 1, "rerun should collapse to the current check state")
+  assert(len(failing_checks(snapshot)) == 0, "superseded failed check should not trigger repair")
+  assert(trigger_for_snapshot(snapshot) == "poll", "green rerun should leave the monitor polling")
+}
+
+pipeline test_pr_monitor_check_timestamp_beats_rollup_order(task: any) {
+  const snapshot = {
+    isMerged: false,
+    mergeable: true,
+    checks: [
+      {
+        name: "Changelog fragment",
+        workflowName: "PR gates",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        completedAt: "2026-06-22T23:38:59Z",
+      },
+      {
+        name: "Changelog fragment",
+        workflowName: "PR gates",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        completedAt: "2026-06-22T23:38:44Z",
+      },
+    ],
+    reviews: [],
+  }
+  assert(len(failing_checks(snapshot)) == 0, "newer timestamp should win even if listed first")
+}
+
+pipeline test_pr_monitor_same_named_checks_in_different_workflows_stay_distinct(task: any) {
+  const snapshot = {
+    isMerged: false,
+    mergeable: true,
+    checks: [
+      {
+        name: "Build",
+        workflowName: "Linux",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        completedAt: "2026-06-22T23:38:44Z",
+      },
+      {
+        name: "Build",
+        workflowName: "macOS",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        completedAt: "2026-06-22T23:38:59Z",
+      },
+    ],
+    reviews: [],
+  }
+  assert(len(current_checks(snapshot)) == 2, "workflow name should keep same-named jobs distinct")
+  assert(len(failing_checks(snapshot)) == 1, "a failing sibling workflow should still trigger")
+  assert(
+    trigger_for_snapshot(snapshot) == "checkFailure",
+    "distinct failing workflow should not be hidden",
+  )
+}
+
+pipeline test_pr_monitor_prepare_worktree_reuses_existing(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "prmonitor",
+        method: "prepare_worktree",
+        unregistered_ok: true,
+        result: {path: "/tmp/proj/.burin/worktrees/pr-monitor/pr-561", reused: true},
+      },
+    ],
+    { _ ->
+      const handle = host_pr_prepare_worktree("/tmp/proj", 561, "feature/x", "deadbeef")
+      assert_eq(type_of(handle), "struct", "worktree wrapper returns PRMonitorWorktree")
+      assert(handle.path == "/tmp/proj/.burin/worktrees/pr-monitor/pr-561", "path must propagate")
+      assert(handle.reused, "reused must propagate")
+    },
+  )
+}
+
+pipeline test_pr_monitor_run_commands_returns_per_command_results(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "prmonitor",
+        method: "run_commands",
+        unregistered_ok: true,
+        result: [
+          {command: "swift test", exit_code: 0, output: ""},
+          {command: "npm test", exit_code: 1, output: "boom"},
+        ],
+      },
+    ],
+    { _ ->
+      const results = host_pr_run_commands("/tmp/worktree", ["swift test", "npm test"])
+      assert(len(results) == 2, "two results expected")
+      assert(results[0]?.exit_code == 0, "first command succeeds")
+      assert(results[1]?.exit_code == 1, "second command fails")
+    },
+  )
+}
+
+pipeline test_pr_monitor_commit_and_push_propagates_exit_code(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "prmonitor",
+        method: "commit_and_push",
+        unregistered_ok: true,
+        result: {command: "git push origin HEAD:feature/x", exit_code: 0, output: ""},
+      },
+    ],
+    { _ ->
+      const push = host_pr_commit_and_push(
+        "/tmp/worktree",
+        "feature/x",
+        "Repair PR #561 monitor failure",
+      )
+      assert_eq(type_of(push), "struct", "push wrapper returns PRMonitorCommandResult")
+      assert(push.exit_code == 0, "push must succeed")
+    },
+  )
+}
+
+pipeline test_pr_monitor_persist_bundle_returns_path(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "prmonitor",
+        method: "persist_bundle",
+        unregistered_ok: true,
+        result: "/tmp/proj/.burin/workflows/pr-monitor/pr-561/bundle.json",
+      },
+    ],
+    { _ ->
+      const path = host_pr_persist_bundle("/tmp/proj", 561, {id: "pr-monitor-561"})
+      assert(
+        path == "/tmp/proj/.burin/workflows/pr-monitor/pr-561/bundle.json",
+        "path must propagate",
+      )
+    },
+  )
+}
+
+pipeline test_pr_monitor_persist_report_returns_path(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "prmonitor",
+        method: "persist_report",
+        unregistered_ok: true,
+        result: "/tmp/proj/.burin/workflows/pr-monitor/pr-561/report.json",
+      },
+    ],
+    { _ ->
+      const path = host_pr_persist_report("/tmp/proj", 561, {status: "merged"})
+      assert(
+        path == "/tmp/proj/.burin/workflows/pr-monitor/pr-561/report.json",
+        "path must propagate",
+      )
+    },
+  )
+}
+
+pipeline test_pr_monitor_log_query_healthy(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "prmonitor",
+        method: "log_query",
+        unregistered_ok: true,
+        result: {
+          connector_id: "datadog",
+          status: "healthy",
+          summary: "No new error log lines.",
+          matching_lines: 0,
+          queried_at: "2026-05-17T22:10:00.000Z",
+        },
+      },
+    ],
+    { _ ->
+      const result = host_pr_log_query(
+        {connectorId: "datadog", query: "level=error", delaySeconds: 600, prompt: "diagnose"},
+        {pullRequestNumber: 561},
+        snapshot_mock_result(),
+      )
+      assert_eq(type_of(result), "struct", "log-query wrapper returns PRMonitorLogQueryResult")
+      assert(result.status == "healthy", "status must propagate")
+      assert(result.matching_lines == 0, "matching_lines must propagate")
+    },
+  )
+}
+
+pipeline test_pr_monitor_log_query_anomalies_propagates_detail(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "prmonitor",
+        method: "log_query",
+        unregistered_ok: true,
+        result: {
+          connector_id: "datadog",
+          status: "anomalies_detected",
+          summary: "5 anomalous log lines.",
+          matching_lines: 5,
+          detail: "TypeError on prod-3",
+          queried_at: "2026-05-17T22:10:00.000Z",
+        },
+      },
+    ],
+    { _ ->
+      const result = host_pr_log_query(
+        {connectorId: "datadog", query: "level=error", delaySeconds: 600, prompt: "diagnose"},
+        {pullRequestNumber: 561},
+        snapshot_mock_result(),
+      )
+      assert(result.status == "anomalies_detected", "status must propagate")
+      assert(result.matching_lines == 5, "matching_lines must propagate")
+      assert(result.detail == "TypeError on prod-3", "detail must propagate")
+    },
+  )
+}
+
+pipeline test_pr_monitor_log_query_connector_unavailable_falls_back(harness: Harness, task: any) {
+  // No matching mock — the wrapper must fall back to the synthetic
+  // connector_unavailable result so the pipeline always has a status
+  // to report (matching the legacy `MockPRMonitorLogQueryProvider`'s
+  // unavailable branch).
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "prmonitor",
+        method: "now_iso",
+        unregistered_ok: true,
+        result: "2026-05-17T22:10:00.000Z",
+      },
+    ],
+    { _ ->
+      const result = host_pr_log_query(
+        {connectorId: "datadog", query: "level=error", delaySeconds: 600, prompt: "diagnose"},
+        {pullRequestNumber: 561},
+        snapshot_mock_result(),
+      )
+      assert(result.status == "connector_unavailable", "must default to connector_unavailable")
+    },
+  )
+}
+
+pipeline test_pr_monitor_now_iso_round_trips(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "prmonitor",
+        method: "now_iso",
+        unregistered_ok: true,
+        result: "2026-05-17T22:00:00.000Z",
+      },
+    ],
+    { _ ->
+      const stamp = host_pr_now_iso()
+      assert(stamp == "2026-05-17T22:00:00.000Z", "stamp must propagate")
+    },
+  )
+}
+
+pipeline test_pr_monitor_schedule_iso_round_trips(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "prmonitor",
+        method: "schedule_iso",
+        unregistered_ok: true,
+        result: "2026-05-17T22:10:00.000Z",
+      },
+    ],
+    { _ ->
+      const stamp = host_pr_schedule_iso(600)
+      assert(stamp == "2026-05-17T22:10:00.000Z", "scheduled stamp must propagate")
+    },
+  )
+}
+
+/**
+ * A failing check sends the monitor into the repair flow, which prepares an
+ * isolated worktree and then runs the setup commands in it. The worktree
+ * arrives as a `PRMonitorWorktree` struct, reused or fresh, and the flow must
+ * get past it to the first setup command.
+ */
+pipeline test_pr_monitor_repair_flow_reaches_setup_in_the_prepared_worktree(
+  harness: Harness,
+  task: any,
+) {
+  const path = "/tmp/proj/.burin/worktrees/pr-monitor/pr-561"
+  for reused in [true, false] {
+    with_capability_fixtures(
+      harness.testing,
+      [
+        {
+          capability: "prmonitor",
+          method: "now_iso",
+          unregistered_ok: true,
+          result: "2026-11-09T00:00:00Z",
+        },
+        {
+          capability: "prmonitor",
+          method: "prepare_worktree",
+          unregistered_ok: true,
+          result: {path: path, reused: reused},
+        },
+        {
+          capability: "prmonitor",
+          method: "run_commands",
+          unregistered_ok: true,
+          result: [{command: "make setup", exit_code: 1, output: "setup stopped"}],
+        },
+      ],
+      { _ ->
+        const bundle = {
+          pullRequestNumber: 561,
+          headRef: "feature/x",
+          headSHA: "deadbeef",
+          setupCommands: ["make setup"],
+        }
+        const report = run_repair_flow(
+          {bundle: bundle, events: [], receipts: [], command_results: []},
+          bundle,
+          "checkFailure",
+          [{name: "CI", conclusion: "FAILURE"}],
+          false,
+          "/tmp/proj",
+          true,
+        )
+        const label = reused ? "reused" : "fresh"
+        assert_eq(report.worktree, {path: path, reused: reused}, "${label}: worktree summary")
+        assert_eq(
+          report.events.map({ event -> event.kind }),
+          [reused ? "worktree_reused" : "worktree_created"],
+          "${label}: worktree event",
+        )
+        assert_eq(
+          report.commandResults.map({ result -> result.command }),
+          ["make setup"],
+          "${label}: the first setup command must run",
+        )
+        assert_eq(report.status, "blocked", "${label}: a failed setup blocks the flow")
+      },
+    )
+  }
+}

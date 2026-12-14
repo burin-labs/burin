@@ -1,0 +1,48 @@
+import {
+  STRUCTURAL_REPO_MAP_CONTEXT_FLAG_KEY,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/host/feature-flags"
+
+fn grounding_count(facts: dict, key: string) -> int {
+  const runtime = facts?.runtime ?? {}
+  const grounding = facts?.grounding_feedback ?? runtime?.grounding_feedback ?? {}
+  return to_int(grounding[key]) ?? 0
+}
+
+/**
+ * Liveness row for the structural repo map (bc#4667). Opportunity = an eligible
+ * multi-file lane reached the assembly. FIRED = the map rendered and was
+ * delivered for every opportunity. DEGRADED = it dropped while the code index
+ * was cold (`index_unavailable`) — a silent byte-identical-to-OFF collapse that
+ * looks like "no map needed". INERT = it dropped despite a warm index, a real
+ * assembly bug.
+ */
+pub fn structural_repo_map_liveness_row() -> dict {
+  return {
+    flag_key: STRUCTURAL_REPO_MAP_CONTEXT_FLAG_KEY,
+    label: "structural_repo_map_context",
+    family: "grounding",
+    severity: "high",
+    precondition: { facts -> grounding_count(facts, "structural_repo_map_opportunity_count") > 0 },
+    fired: { facts ->
+      grounding_count(facts, "structural_repo_map_handled_count")
+        >= grounding_count(facts, "structural_repo_map_opportunity_count")
+    },
+    degraded_signal: { facts ->
+      grounding_count(facts, "structural_repo_map_handled_count")
+        < grounding_count(facts, "structural_repo_map_opportunity_count")
+        && grounding_count(facts, "structural_repo_map_index_unavailable_count") > 0
+    },
+    describe: { facts ->
+      "structural-repo-map opportunities="
+        + to_string(grounding_count(facts, "structural_repo_map_opportunity_count"))
+        + ", delivered="
+        + to_string(grounding_count(facts, "structural_repo_map_handled_count"))
+        + ", index unavailable="
+        + to_string(grounding_count(facts, "structural_repo_map_index_unavailable_count"))
+        + ", entries="
+        + to_string(grounding_count(facts, "structural_repo_map_entry_total"))
+        + ", rendered chars="
+        + to_string(grounding_count(facts, "structural_repo_map_rendered_chars_total"))
+    },
+  }
+}

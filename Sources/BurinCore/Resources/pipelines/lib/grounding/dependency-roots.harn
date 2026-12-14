@@ -1,0 +1,606 @@
+import { host_process_run } from "../host/process"
+// lib/grounding/dependency-roots.harn
+//
+// Toolchain-DERIVED, read-only dependency / SDK roots for the active
+// project. This is the root-cause fix for the "model hallucinates a library
+// API" failure class: `look`/`search`/the code index are project-root scoped,
+// so an SDK symbol that lives OUTSIDE the workspace (e.g. macOS IOKit's
+// `kIOPSTimeToFullChargeKey` in `IOPSKeys.h`, a Rust crate's registry source,
+// a Go module in `$GOMODCACHE`, a Python site-packages module) is invisible.
+// The model then guesses a plausible-but-wrong symbol, thrashes, and times
+// out. Surfacing the real dependency roots lets the grounding tools find the
+// real symbol instead.
+//
+// ── Ownership / SSOT ─────────────────────────────────────────────────
+// This module is the SINGLE SOURCE OF TRUTH for which roots the AGENT-FACING
+// grounding tools (look / search / code index / look_not_found) consult. The
+// derivation is policy: it belongs in Harn, not in IDE/host bridge heuristics.
+//
+// The Rust engine's process sandbox (`crates/burin-tui/engine/src/
+// dependency_roots.rs`) needs the SAME roots so child `run` processes and
+// `harness.fs.read_text` can actually OPEN dep files. The sandbox is assembled
+// BEFORE any VM exists (pre-pipeline), so the engine cannot call this module at
+// that point. Both sides now consume the same bundled
+// `data/dependency-root-derivers.json` policy rows; Rust only mirrors the
+// pre-VM evaluator.
+//
+// ── Invariants ───────────────────────────────────────────────────────
+//   * READ-ONLY: these roots are never writable. The engine appends them to
+//     the sandbox's read-only roots only; writes must never escape the
+//     project. (The harn VM enforces read-but-not-write; see harn-vm test
+//     `read_only_roots_are_granted_read_but_never_write`.)
+//   * Toolchain-derived: paths come from environment overrides, project-local
+//     cache locations, or read-only toolchain probes such as xcrun, go env,
+//     python, npm, and pnpm.
+//   * Tolerant: a missing toolchain returns [] — never throws.
+//   * Existence-checked, absolute, deduped, and capped.
+//   * Memoized per project_root for the lifetime of the VM (like
+//     host_project_root), so the shell-outs run at most once per ecosystem.
+import {
+  host_file_exists,
+  host_is_dir,
+  host_project_root,
+  host_read_pipeline_resource,
+} from "../host/workspace"
+import { host_search_hostlib_request, host_search_request } from "../host/workspace-search-host"
+import { language_profile_entries } from "../lang/catalog"
+import { parse_json_or_nil } from "../types/coerce"
+
+// Hard cap so a pathological toolchain (or a monorepo with many checkouts)
+// can never flood search / the sandbox with thousands of roots.
+const MAX_DEPENDENCY_ROOTS: int = 24
+
+// ── Test seams ───────────────────────────────────────────────────────
+// Production reads the real process + env. Tests inject deterministic
+// toolchain output / env values via `store_set` (the same override pattern
+// feature-flags and the grounding sink use), so the unit tests never shell
+// out. Keys are namespaced under `burin.dependency_roots.test.*`.
+const TEST_CMD_KEY: string = "burin.dependency_roots.test.command_output"
+
+const TEST_ENV_KEY: string = "burin.dependency_roots.test.env"
+
+// Test seam for the loose dep-root search: a `pattern -> labelled-block` map
+// that stands in for the real `hostlib_tools_search` fan-out over dep roots, so
+// callers (e.g. the symbol-grounding candidate lookup) can be unit-tested
+// without real SDK roots on the test machine.
+const TEST_SEARCH_KEY: string = "burin.dependency_roots.test.search"
+
+/**
+ * Run `argv` and return trimmed stdout, or "" on any failure (non-zero exit,
+ * missing tool, spawn failure). Never throws. In tests, a `store_set` override
+ * keyed on the joined argv supplies canned stdout so no real process spawns.
+ */
+fn dep_run(harness: Harness, argv: list) -> string {
+  const canned_map = harness.runtime.store_get(TEST_CMD_KEY)
+  if canned_map != nil && type_of(canned_map) == "dict" {
+    const key = join(argv, " ")
+    const canned = canned_map[key]
+    if canned != nil {
+      return to_string(canned).trim()
+    }
+    // An override map is present but has no entry for this command: model a
+    // missing toolchain so tests can assert the empty-toolchain path.
+    return ""
+  }
+  const result = host_process_run(harness, argv)
+  if (result.exit_code ?? -1) != 0 {
+    return ""
+  }
+  return to_string(result.stdout ?? "").trim()
+}
+
+/**
+ * Read an environment variable, honoring a `store_set` test override map.
+ * Returns "" when unset.
+ */
+fn dep_env(harness: {env: HarnessEnv, runtime: HarnessRuntime}, name: string) -> string {
+  const env_map = harness.runtime.store_get(TEST_ENV_KEY)
+  if env_map != nil && type_of(env_map) == "dict" {
+    return to_string(env_map[name] ?? "").trim()
+  }
+  return to_string(harness.env.get(name) ?? "").trim()
+}
+
+/**
+ * Is `path` an existing directory? Tolerant: any failure (e.g. the fs host
+ * capability is unavailable in a bare test VM) is treated as "no", so the
+ * resolver never throws on a missing capability.
+ */
+fn dir_exists(harness: Harness, path: string) -> bool {
+  return try {
+    host_file_exists(harness, path) && host_is_dir(harness, path)
+  } catch {
+    false
+  }
+}
+
+/** Keep only existing directories; drop blanks and non-dirs. */
+fn keep_existing_dirs(harness: Harness, candidates: list) -> list {
+  let kept: list = []
+  for raw in candidates {
+    const path = to_string(raw ?? "").trim()
+    if path && path.starts_with("/") && dir_exists(harness, path) {
+      kept = kept + [path]
+    }
+  }
+  return kept
+}
+
+/**
+ * Ecosystem-specific dependency-root knowledge is DATA. Each row declares which
+ * project fingerprint package manager id(s) it serves plus a small, typed root rule list.
+ * Adding a package manager or repo-local stack profile should add rows, not
+ * branch pipeline logic.
+ */
+pub fn dependency_root_derivers_resource_path() -> string {
+  return "data/dependency-root-derivers.json"
+}
+
+let _dependency_root_derivers_cache: list = []
+
+let _dependency_root_derivers_loaded: bool = false
+
+let _dependency_root_derivers_empty_diagnosed: bool = false
+
+fn strings_from(raw: any) -> list {
+  if raw == nil {
+    return []
+  }
+  if type_of(raw) == "list" {
+    return (raw ?? []).map({ value -> to_string(value ?? "").trim() }).filter(
+      { value -> value != "" },
+    )
+      .to_list()
+  }
+  const value = to_string(raw ?? "").trim()
+  return value ? [value] : []
+}
+
+fn dicts_from(raw: any) -> list {
+  if raw == nil {
+    return []
+  }
+  if type_of(raw) == "dict" {
+    return [raw]
+  }
+  if type_of(raw) == "list" {
+    return (raw ?? []).filter({ value -> type_of(value) == "dict" }).to_list()
+  }
+  return []
+}
+
+fn argv_from(raw: any) -> list {
+  if type_of(raw) == "list" {
+    return strings_from(raw)
+  }
+  if type_of(raw) == "dict" {
+    return strings_from(raw?.argv ?? raw?.args)
+  }
+  return []
+}
+
+fn read_dependency_root_derivers_raw(harness: Harness) -> string {
+  return host_read_pipeline_resource(
+    pick(harness, ["fs", "env"]),
+    dependency_root_derivers_resource_path(),
+  )
+}
+
+pub fn dependency_root_derivers_empty_diagnostic(raw: string) -> string {
+  const cause = if raw {
+    "the resource was readable but parsed to zero rows"
+  } else {
+    "neither the host resource reader nor the supplied pipelines root provided the resource"
+  }
+  return "[dependency-root-derivers] WARNING: bundled dependency root catalog '${dependency_root_derivers_resource_path()}' resolved EMPTY — ${cause}. Dependency / SDK grounding roots degrade to project-local search only."
+}
+
+fn note_empty_dependency_root_derivers(stdio: HarnessStdio, raw: string) -> nil {
+  if _dependency_root_derivers_empty_diagnosed {
+    return nil
+  }
+  _dependency_root_derivers_empty_diagnosed = true
+  stdio.eprintln(dependency_root_derivers_empty_diagnostic(raw))
+  return nil
+}
+
+/** Bundled deriver catalog rows, memoized per VM. */
+pub fn dependency_root_deriver_catalog(harness: Harness) -> list {
+  if _dependency_root_derivers_loaded {
+    return _dependency_root_derivers_cache
+  }
+  const raw = read_dependency_root_derivers_raw(harness)
+  const parsed = parse_json_or_nil(raw) ?? []
+  let rows: list = []
+  if type_of(parsed) == "list" {
+    for row in parsed {
+      if type_of(row) == "dict" {
+        rows = rows + [row]
+      }
+    }
+  }
+  _dependency_root_derivers_cache = rows
+  _dependency_root_derivers_loaded = true
+  if len(rows) == 0 {
+    note_empty_dependency_root_derivers(harness.stdio, raw)
+  }
+  return rows
+}
+
+/**
+ * Optional repo-local deriver rows from the stack profile. Project rows are
+ * prepended so proprietary stacks can add/override roots without changing the
+ * bundled catalog.
+ */
+fn project_dependency_root_derivers(harness: Harness) -> list {
+  let rows: list = []
+  for profile in language_profile_entries(harness) {
+    for row in dicts_from(profile?.dependencyRootDerivers ?? profile?.dependency_root_derivers) {
+      rows = rows + [row]
+    }
+  }
+  return rows
+}
+
+/** Resolved deriver rows in precedence order: repo-local first, bundled second. */
+pub fn dependency_root_deriver_rows(harness: Harness) -> list {
+  return project_dependency_root_derivers(harness) + dependency_root_deriver_catalog(harness)
+}
+
+fn deriver_ecosystems(row: dict) -> list {
+  const ecosystems = strings_from(row?.ecosystems ?? row?.ecosystem)
+  if len(ecosystems) > 0 {
+    return ecosystems
+  }
+  const id = to_string(row?.id ?? "").trim()
+  return id ? [id] : []
+}
+
+fn append_suffix(path: string, suffix: string) -> string {
+  const base = to_string(path ?? "").trim()
+  const tail = to_string(suffix ?? "").trim()
+  guard base else {
+    return ""
+  }
+  if !tail {
+    return base
+  }
+  if base.ends_with("/") {
+    return base + tail
+  }
+  return "${base}/${tail}"
+}
+
+fn apply_rule_suffix(candidates: list, rule: dict) -> list {
+  const suffix = to_string(rule?.suffix ?? "").trim()
+  if !suffix {
+    return candidates
+  }
+  let out: list = []
+  for candidate in candidates {
+    const with_suffix = append_suffix(to_string(candidate ?? ""), suffix)
+    if with_suffix {
+      out = out + [with_suffix]
+    }
+  }
+  return out
+}
+
+fn command_candidates(harness: Harness, rule: dict) -> list {
+  const argv = argv_from(rule?.argv ?? rule?.args ?? rule?.command)
+  if len(argv) == 0 {
+    return []
+  }
+  const out = dep_run(harness, argv)
+  if !out {
+    return []
+  }
+  const split_lines = rule?.splitLines ?? rule?.split_lines ?? false
+  const candidates = if split_lines {
+    out.split("\n").map({ line -> to_string(line ?? "").trim() }).filter({ line -> line != "" })
+      .to_list()
+  } else {
+    [out]
+  }
+  return apply_rule_suffix(candidates, rule)
+}
+
+fn env_candidates(harness: {env: HarnessEnv, runtime: HarnessRuntime}, rule: dict) -> list {
+  const name = to_string(rule?.name ?? rule?.env ?? "").trim()
+  guard name else {
+    return []
+  }
+  const value = dep_env(pick(harness, ["env", "runtime"]), name)
+  if !value {
+    return []
+  }
+  return apply_rule_suffix([value], rule)
+}
+
+fn env_fallback_candidates(
+  harness: {env: HarnessEnv, runtime: HarnessRuntime},
+  rule: dict,
+) -> list {
+  for candidate in dicts_from(rule?.candidates ?? rule?.envs) {
+    const roots = env_candidates(pick(harness, ["env", "runtime"]), candidate)
+    if len(roots) > 0 {
+      return roots
+    }
+  }
+  return []
+}
+
+fn project_path_candidates(project_root: string, rule: dict) -> list {
+  const rel = to_string(rule?.path ?? rule?.relative ?? "").trim()
+  guard rel else {
+    return []
+  }
+  const raw = if rel.starts_with("/") {
+    rel
+  } else {
+    append_suffix(project_root, rel)
+  }
+  return apply_rule_suffix([raw], rule)
+}
+
+fn root_candidates_from_rule(harness: Harness, project_root: string, rule: dict) -> list {
+  const kind = to_string(rule?.type ?? rule?.kind ?? "").trim()
+  if kind == "projectPath" || kind == "project_path" {
+    return project_path_candidates(project_root, rule)
+  }
+  if kind == "env" {
+    return env_candidates(pick(harness, ["env", "runtime"]), rule)
+  }
+  if kind == "envFallback" || kind == "env_fallback" {
+    return env_fallback_candidates(pick(harness, ["env", "runtime"]), rule)
+  }
+  if kind == "command" {
+    return command_candidates(harness, rule)
+  }
+  if kind == "firstNonempty" || kind == "first_nonempty" {
+    for candidate in dicts_from(rule?.candidates ?? rule?.rules) {
+      const roots = root_candidates_from_rule(harness, project_root, candidate)
+      if len(roots) > 0 {
+        return roots
+      }
+    }
+    return []
+  }
+  return []
+}
+
+fn deriver_root_rules(row: dict) -> list {
+  return dicts_from(row?.roots ?? row?.rootRules ?? row?.root_rules)
+}
+
+// ── Memoization ──────────────────────────────────────────────────────
+// The shell-outs are the expensive part, so memoize the FINAL resolved list
+// per project_root for the lifetime of the VM. Stored under the `store_*`
+// namespace (module-level vars don't persist across fn calls in Harn).
+/** Per-project memo key for the resolved dependency-root list. */
+fn memo_key(project_root: string) -> string {
+  return "burin.dependency_roots.memo.${project_root}"
+}
+
+/**
+ * Resolve the read-only dependency / SDK roots for `project_root`, derived from
+ * the active toolchain. Existence-checked, absolute, deduped, capped, and
+ * memoized. Returns [] when the ecosystem is unknown or its toolchain is
+ * absent. Never throws.
+ */
+pub fn dependency_roots(harness: Harness, project_root: string) -> list {
+  const root = to_string(project_root ?? "").trim()
+  guard root else {
+    return []
+  }
+  const cached = harness.runtime.store_get(memo_key(root))
+  if cached != nil && type_of(cached) == "list" {
+    return cached
+  }
+  // Every ecosystem present has dependency roots, not one primary one: a row
+  // applies when one of its own manifests is in the root or the project
+  // fingerprint names its package manager.
+  const fingerprinted = try {
+    strings_from(harness.project.fingerprint(root).package_managers)
+  } catch {
+    []
+  }
+  let candidates = []
+  for row in dependency_root_deriver_rows(harness) {
+    const manifests = strings_from(row?.manifests)
+    const present = manifests.any({ name -> host_file_exists(harness, path_join(root, name)) })
+    if present || deriver_ecosystems(row ?? {}).any({ id -> fingerprinted.contains(id) }) {
+      for rule in deriver_root_rules(row ?? {}) {
+        candidates = candidates + root_candidates_from_rule(harness, root, rule ?? {})
+      }
+    }
+  }
+  const existing = keep_existing_dirs(harness, candidates)
+  // Dedup, preserving first-seen order, and cap.
+  let seen: dict = {}
+  let deduped: list = []
+  for path in existing {
+    if !seen[path] && len(deduped) < MAX_DEPENDENCY_ROOTS {
+      seen[path] = true
+      deduped = deduped + [path]
+    }
+  }
+  harness.runtime.store_set(memo_key(root), deduped)
+  return deduped
+}
+
+/**
+ * Search the configured dependency / SDK roots for `params` (the same loose
+ * search shape `host_search` accepts) and return a per-root-labelled block, or
+ * "" when there are no dep roots or no hits. Each root is searched independently
+ * so a hit names its real external file (`<root>/IOPSKeys.h:NN: ...`). This is
+ * how an SDK symbol that lives OUTSIDE the workspace becomes discoverable via
+ * the agent's `search` tool; the caller labels the block as read-only.
+ */
+pub fn dependency_roots_search(harness: Harness, params: dict) -> string {
+  const canned_map = harness.runtime.store_get(TEST_SEARCH_KEY)
+  if canned_map != nil && type_of(canned_map) == "dict" {
+    const key = to_string((params ?? {})?.pattern ?? "").trim()
+    return to_string(canned_map[key] ?? "")
+  }
+  const roots = dependency_roots(harness, host_project_root(harness) ?? "")
+  if len(roots) == 0 {
+    return ""
+  }
+  let blocks: list = []
+  for root in roots {
+    const request = host_search_request(harness, (params ?? {}) + {path: root})
+    const hostlib = host_search_hostlib_request(request)
+    let hostlib_payload: dict = pick(hostlib, ["pattern", "path", "max_matches"])
+    if hostlib.glob {
+      hostlib_payload = hostlib_payload + {glob: hostlib.glob}
+    }
+    if hostlib.case_insensitive != nil {
+      hostlib_payload = hostlib_payload + {case_insensitive: hostlib.case_insensitive}
+    }
+    if hostlib.fixed_strings != nil {
+      hostlib_payload = hostlib_payload + {fixed_strings: hostlib.fixed_strings}
+    }
+    if hostlib.include_hidden != nil {
+      hostlib_payload = hostlib_payload + {include_hidden: hostlib.include_hidden}
+    }
+    if hostlib.exclude_globs != nil {
+      hostlib_payload = hostlib_payload + {exclude_globs: hostlib.exclude_globs}
+    }
+    if hostlib.context_before != nil {
+      hostlib_payload = hostlib_payload + {context_before: hostlib.context_before}
+    }
+    if hostlib.context_after != nil {
+      hostlib_payload = hostlib_payload + {context_after: hostlib.context_after}
+    }
+    const result = try {
+      harness.tools.search(hostlib_payload)
+    } catch {
+      nil
+    }
+    if result != nil && type_of(result) == "dict" {
+      const matches = result?.matches ?? []
+      let lines: list = []
+      for item in matches {
+        lines = lines + ["${item?.path ?? ""}:${item?.line ?? 0}:${item?.text ?? ""}"]
+      }
+      if len(lines) > 0 {
+        blocks = blocks + [join(lines, "\n")]
+      }
+    }
+  }
+  if len(blocks) == 0 {
+    return ""
+  }
+  return "─── dependency / SDK roots (read-only) ───\n" + join(blocks, "\n")
+}
+
+// Maximum dependency-root references to surface for a single symbol hint, so a
+// common identifier can't flood a `look` result.
+const MAX_SYMBOL_HINT_HITS: int = 5
+
+// Test seam for the symbol-hint search: a `query -> "path:line\n..."` map that
+// stands in for the real `hostlib_tools_search` fan-out over dep roots.
+const TEST_HINT_KEY: string = "burin.dependency_roots.test.symbol_hint"
+
+/**
+ * Search the configured dependency roots for an exact-identifier `query` and
+ * return up to MAX_SYMBOL_HINT_HITS `path:line` reference lines (or "" when
+ * there are no dep roots or no hits). This is the look_not_found seam: it lets a
+ * "symbol not in the workspace" miss become "here is the real symbol in
+ * <dep file>" instead of the "do not fabricate" guardrail.
+ */
+pub fn dependency_root_symbol_hint(harness: Harness, query: string) -> string {
+  const needle = to_string(query ?? "").trim()
+  guard needle else {
+    return ""
+  }
+  const hint_map = harness.runtime.store_get(TEST_HINT_KEY)
+  if hint_map != nil && type_of(hint_map) == "dict" {
+    return to_string(hint_map[needle] ?? "").trim()
+  }
+  const roots = dependency_roots(harness, host_project_root(harness) ?? "")
+  if len(roots) == 0 {
+    return ""
+  }
+  let lines: list = []
+  for root in roots {
+    if len(lines) >= MAX_SYMBOL_HINT_HITS {
+      break
+    }
+    const result = try {
+      harness.tools.search(
+        {pattern: needle, path: root, fixed_strings: true, max_matches: MAX_SYMBOL_HINT_HITS},
+      )
+    } catch {
+      nil
+    }
+    if result != nil && type_of(result) == "dict" {
+      for item in result?.matches ?? [] {
+        if len(lines) < MAX_SYMBOL_HINT_HITS {
+          lines = lines + ["${item?.path ?? ""}:${item?.line ?? 0}: ${(item?.text ?? "").trim()}"]
+        }
+      }
+    }
+  }
+  return join(lines, "\n")
+}
+
+/**
+ * Reset the per-project memo. Tests that swap the toolchain/env between
+ * scenarios call this so a prior resolution doesn't leak.
+ */
+pub fn dependency_roots_reset_cache(runtime: HarnessRuntime, project_root: string) -> nil {
+  runtime.store_delete(memo_key(to_string(project_root ?? "").trim()))
+  return nil
+}
+
+/**
+ * Test seam: install canned `argv -> stdout` toolchain output and an env map.
+ * Pass `nil` for either to clear it. Production never calls this.
+ */
+pub fn dependency_roots_install_test_doubles(
+  runtime: HarnessRuntime,
+  command_output: dict?,
+  env: dict?,
+) -> nil {
+  if command_output == nil {
+    runtime.store_delete(TEST_CMD_KEY)
+  } else {
+    runtime.store_set(TEST_CMD_KEY, command_output)
+  }
+  if env == nil {
+    runtime.store_delete(TEST_ENV_KEY)
+  } else {
+    runtime.store_set(TEST_ENV_KEY, env)
+  }
+  return nil
+}
+
+/**
+ * Test seam: install a canned `symbol -> "path:line: text"` map that
+ * `dependency_root_symbol_hint` returns instead of running the real dep-root
+ * search. Pass `nil` to clear. Production never calls this.
+ */
+pub fn dependency_roots_install_symbol_hint_double(runtime: HarnessRuntime, hints: dict?) -> nil {
+  if hints == nil {
+    runtime.store_delete(TEST_HINT_KEY)
+  } else {
+    runtime.store_set(TEST_HINT_KEY, hints)
+  }
+  return nil
+}
+
+/**
+ * Test seam: install a canned `pattern -> labelled-block` map that
+ * `dependency_roots_search` returns instead of fanning out over the real dep
+ * roots. Pass `nil` to clear. Production never calls this.
+ */
+pub fn dependency_roots_install_search_double(runtime: HarnessRuntime, blocks: dict?) -> nil {
+  if blocks == nil {
+    runtime.store_delete(TEST_SEARCH_KEY)
+  } else {
+    runtime.store_set(TEST_SEARCH_KEY, blocks)
+  }
+  return nil
+}

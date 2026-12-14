@@ -1,0 +1,19 @@
+import { BurinArtifact, burin_artifact } from "../../pipelines/lib/types/artifact"
+
+pipeline test_context_artifact_has_one_typed_projection() {
+  const note: BurinArtifact = burin_artifact(
+    {
+      kind: "analysis_note",
+      title: "Typed artifact",
+      text: "owner projection",
+      source: "test",
+      freshness: "fresh",
+      relevance: 0.9,
+      metadata: {path: "src/main.rs"},
+    },
+  )
+  assert(note._type == "artifact" && note.id != "", "the Harn artifact owner stamps identity")
+  assert(note.kind == "analysis_note" && note.text == "owner projection", "fields survive")
+  assert(note.data == nil, "optional opaque artifact data remains explicit")
+  assert(note.metadata["path"] == "src/main.rs", "extensible artifact metadata remains a map")
+}

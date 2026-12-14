@@ -1,0 +1,50 @@
+// The healthcheck reports whether keys work, so it must not report success
+// over rows that were never tried. These cases pin presence and validity apart.
+import { health_summary } from "../../pipelines/lib/health/check"
+
+fn present_only(provider: string) -> dict {
+  return {
+    provider: provider,
+    valid: false,
+    message: "Key configured; live validation was not run by this surface.",
+    metadata: {source: ".env", validation: "not_run"},
+  }
+}
+
+fn validated(provider: string, works: bool) -> dict {
+  return {provider: provider, valid: works, message: "", metadata: {source: ".env"}}
+}
+
+pipeline test_presence_only_rows_never_report_a_validated_key() {
+  const summary = health_summary([present_only("Anthropic"), present_only("OpenAI")])
+  assert_eq(summary.configured_count, 2, "both configured keys are counted as present")
+  assert_eq(summary.validated_count, 0, "a row marked not_run was never tried")
+  assert_eq(summary.valid_count, 0, "an untried key cannot count as working")
+  assert_eq(summary.validation_ran, false, "the reader is told plainly that nothing was validated")
+}
+
+pipeline test_a_failed_key_makes_the_run_not_ok() {
+  const summary = health_summary([validated("Anthropic", true), validated("OpenAI", false)])
+  assert_eq(summary.validated_count, 2, "both keys were tried")
+  assert_eq(summary.valid_count, 1, "one of them worked")
+  assert_eq(summary.ok, false, "a provider that failed its check makes the run not ok")
+}
+
+pipeline test_all_keys_working_is_ok_and_says_it_checked() {
+  const summary = health_summary([validated("Anthropic", true)])
+  assert_eq(summary.ok, true, "a tried key that works reports ok")
+  assert_eq(summary.validation_ran, true, "and reports that validation actually ran")
+}
+
+pipeline test_ok_alone_cannot_separate_all_passed_from_nothing_checked() {
+  // Both runs report ok, which is why ok alone is not the answer a reader
+  // needs. This is the exact confusion the command shipped with: every row
+  // said it checked nothing while the run reported success.
+  const nothing_checked = health_summary([present_only("Anthropic")])
+  const all_passed = health_summary([validated("Anthropic", true)])
+  assert_eq(nothing_checked.ok, all_passed.ok, "ok is true in both runs")
+  assert(
+    nothing_checked.validation_ran != all_passed.validation_ran,
+    "so validation_ran is what separates them, and it must differ",
+  )
+}

@@ -1,0 +1,28 @@
+Grade this completed agent session against its task-type rubric.
+
+Run identity:
+- eval_name: {{ eval_name }}
+- rubric_task_type: {{ rubric_task_type }}
+
+Task text:
+{{ task_text }}
+
+Run summary:
+{{ run_summary }}
+
+Transcript summary:
+{{ transcript_summary }}
+
+Final diff:
+{{ final_diff }}
+
+Run log excerpt:
+{{ run_log_excerpt }}
+
+Summary JSON:
+{{ summary_json }}
+
+Task-type calibration examples from the rubric:
+{{ few_shot_json }}
+
+Now emit the grade object.

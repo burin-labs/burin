@@ -1,0 +1,29 @@
+These were posted on merged pull requests of this repository. They are the shape, not templates.
+
+A review comment is a how-to. The reader already wants to decide what to change. Do not write an explanation of how you reviewed. Do not dump a list of files you opened. Those are other [Diátaxis](https://diataxis.fr/) modes.
+
+Write the way a person writes after slopwash: short words, one idea per sentence, no warm-up, no restating the change.
+
+## Copy these
+
+Merged pull request #8458, on `docs/pull-request-review.md`:
+
+> Remove `review-override` after an outage and the old approval still satisfies the required-review rule. The override workflow listens only for labeled, synchronize, and reopened, and its approval step only posts or skips a duplicate; it has no label-removal event or review dismissal. This sentence promises revocation that never happens, so an override remains usable after the label is removed. Add an `unlabeled` revocation path or state that removing the label does not revoke the approval.
+
+Merged pull request #8348, on `terminal-evidence-gate.harn`:
+
+> Not resolving, but the stated mechanism does not hold and the fix is different from the one implied.
+>
+> `terminal-evidence-gate.harn` is seventeen lines and its whole body is `return policy.evidence_reason`. It carries no verifier check and no acceptance-ledger check of its own, so there are not two owners that can drift. `verified_terminal_policy` computes `evidence_reason` once, in the same guard chain that already decides `verified_after_write` and `ledger_settled`, and this module only reads the field back out.
+>
+> The real problem is the opposite of duplication: the module adds nothing. It costs a file, an import, and a `bundle-projection.json` row to hand back a struct field the caller already holds. `stop-policy-routing.harn` binds `terminal_policy` one line earlier and can read `terminal_policy.evidence_reason` directly.
+>
+> Deleting the module and reading the field satisfies this thread and the pass-through concern at once. Worth doing in the same push: `evidence_reason` is typed `string` while it only ever takes three values, so a closed union of them would make the contract checkable.
+
+## Do not copy this
+
+Merged pull request #8348, later on the same change:
+
+> LGTM. Nothing here needs to change before this lands.
+
+That comment names no scene, no place, and no fix. The same pull request already had a real defect.

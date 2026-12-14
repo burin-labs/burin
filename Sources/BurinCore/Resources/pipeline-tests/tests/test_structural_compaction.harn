@@ -1,0 +1,582 @@
+import { agent_capture_events } from "std/agent/events"
+import { agent_parse_tool_calls } from "std/agent/primitives"
+import {
+  agent_reminder_providers_fire,
+  agent_session_finalize,
+  agent_session_init,
+  agent_session_messages,
+} from "std/agent/state"
+import {
+  unified_loop_auto_compact_policy_for_mode,
+} from "../../pipelines/lib/runtime/compaction-policy"
+import {
+  apply_structural_compaction_policy,
+  evaluate_structural_working_set_reminders,
+  record_structural_file_view_for,
+  record_structural_guardrails_for,
+  record_structural_remaining_failures_for,
+  register_structural_working_set_provider,
+  reset_structural_working_set,
+  structural_tool_output_max_chars,
+} from "../../pipelines/lib/runtime/structural-compaction"
+import { render_edited_window } from "../../pipelines/lib/tools/result-format"
+import { seed_session_goal } from "./goal_session_fixture"
+import { with_pipeline_test_temp_dir } from "./test_fixtures"
+
+fn reminder_bodies(agent: HarnessAgent, session_id: string) -> string {
+  const reminders = transcript_events_by_kind(agent.snapshot(session_id), "system_reminder")
+  let bodies: list = []
+  for event in reminders {
+    bodies = bodies + [to_string(event?.reminder?.body ?? "")]
+  }
+  return join(bodies, "\n---\n")
+}
+
+/**
+ * Total character size of a session's live message list (a proxy for the
+ * context the model re-sends every turn). Used by the reclaim tests below to
+ * assert compaction actually SHRINKS the working set rather than no-op'ing.
+ */
+fn session_content_chars(agent: HarnessAgent, session_id: string) -> int {
+  let total = 0
+  for message in agent_session_messages(agent, session_id) {
+    total = total + len(to_string(message?.content ?? ""))
+  }
+  return total
+}
+
+/**
+ * Seed a session with `turns` synthetic (user, tool, assistant) triples whose
+ * tool observations are large, so a compaction has real volume to reclaim.
+ */
+fn seed_bulky_session_append(agent: HarnessAgent, session_id: string, turns: int) -> nil {
+  let idx = 0
+  while idx < turns {
+    agent.inject(session_id, {role: "user", content: "request ${to_string(idx)}"})
+    agent.inject(
+      session_id,
+      {
+        role: "tool",
+        name: "run",
+        tool_call_id: "tc${to_string(idx)}",
+        content: "command output line ${to_string(idx)} " + "x" * 3000,
+      },
+    )
+    agent.inject(session_id, {role: "assistant", content: "noted ${to_string(idx)}"})
+    idx = idx + 1
+  }
+  return nil
+}
+
+fn seed_bulky_session(agent: HarnessAgent, session_id: string, turns: int) -> nil {
+  agent.reset(session_id)
+  seed_bulky_session_append(agent, session_id, turns)
+  return nil
+}
+
+pipeline test_structural_working_set_survives_forced_compaction_without_marker(
+  harness: Harness,
+  task: any,
+) {
+  for strategy in ["observation_mask", "truncate"] {
+    const session = harness.agent.open("structural-compaction-survives-" + strategy)
+    harness.agent.reset(session)
+    reset_structural_working_set(harness.runtime, session)
+    seed_session_goal(harness.agent, session, "Fix calc", {verify_command: "pytest -q"})
+    record_structural_file_view_for(
+      pick(harness, ["agent", "runtime"]),
+      session,
+      "src/calc.py",
+      "## Edited region now reads (line 2, +/-1 context)\n```\n2\treturn left + right\n```",
+    )
+    record_structural_remaining_failures_for(
+      pick(harness, ["agent", "runtime"]),
+      session,
+      "## Remaining verification failures\npytest -q still fails: AssertionError: expected 4",
+    )
+    harness.agent.clear_reminder_providers()
+    register_structural_working_set_provider(harness)
+    const report = agent_reminder_providers_fire(
+      harness.agent,
+      session,
+      "post_compact",
+      {session: {id: session}},
+      {},
+    )
+    assert(report?.fired_count == 2, strategy + ": file view and failure reminders should fire")
+    const before = reminder_bodies(harness.agent, session)
+    assert(!before.contains("Objective: Fix calc"), strategy + ": the goal is not pinned")
+    assert(
+      before.contains("Live edited window: src/calc.py"),
+      strategy + ": file-view reminder should be present before compaction",
+    )
+    assert(
+      before.contains("AssertionError: expected 4"),
+      strategy + ": failure reminder should be present before compaction",
+    )
+    assert(
+      !before.contains("[no-compact]"),
+      strategy + ": structural reminders must not depend on marker text",
+    )
+    harness.agent.compact(
+      session,
+      {compact_strategy: strategy, keep_last: 0, token_threshold: 1, tool_output_max_chars: 200},
+    )
+    const after = reminder_bodies(harness.agent, session)
+    assert(!after.contains("Objective: Fix calc"), strategy + ": compaction does not pin the goal")
+    assert(
+      after.contains("Live edited window: src/calc.py"),
+      strategy + ": file-view reminder should survive compaction",
+    )
+    assert(
+      after.contains("AssertionError: expected 4"),
+      strategy + ": failure reminder should survive compaction",
+    )
+    assert(
+      !after.contains("[no-compact]"),
+      strategy + ": survival should be independent of no-compact marker emission",
+    )
+    harness.agent.clear_reminder_providers()
+    reset_structural_working_set(harness.runtime, session)
+  }
+}
+
+pipeline test_structural_file_views_are_lru_capped(harness: Harness, task: any) {
+  const session = harness.agent.open("structural-compaction-lru")
+  harness.agent.reset(session)
+  reset_structural_working_set(harness.runtime, session)
+  let idx = 1
+  while idx <= 5 {
+    record_structural_file_view_for(
+      pick(harness, ["agent", "runtime"]),
+      session,
+      "src/file${to_string(idx)}.py",
+      "## Edited region now reads\n```\n${to_string(idx)}\tvalue = ${to_string(idx)}\n```",
+    )
+    idx = idx + 1
+  }
+  const rendered = json_stringify(
+    evaluate_structural_working_set_reminders(harness, {session_id: session}),
+  )
+  assert(
+    !rendered.contains("src/file1.py"),
+    "oldest file view should fall out of the structural LRU",
+  )
+  assert(rendered.contains("src/file2.py"), "second file view should remain")
+  assert(rendered.contains("src/file5.py"), "newest file view should remain")
+  reset_structural_working_set(harness.runtime, session)
+}
+
+/**
+ * ONE OWNER for the post-edit file state (context-assembly cut 4).
+ *
+ * The audited go-feat trial served every post-edit window TWICE in adjacent,
+ * permanent messages: once inside the `edit` tool result and again as a
+ * `## Live edited window` contract directive on the next turn. This pins the
+ * contract in both directions:
+ *
+ *   - PRESENT: the window is served exactly once before compaction — by the
+ *     tool-result rendering that `render_edited_window` returns.
+ *   - NOT DUPLICATED: the durable working-set provider does not re-serve it.
+ *   - NOT LOST: once compaction has fired, the tool result can no longer be
+ *     assumed present, so the durable copy takes over and IS served.
+ *
+ * Deleting BOTH renderings is the PASS regression this guards against, so the
+ * first and third assertions must stay.
+ */
+pipeline test_post_edit_state_is_served_exactly_once(harness: Harness, task: any) {
+  const session = agent_session_init(
+    harness.agent,
+    "record edited window",
+    nil,
+    {session_id: "structural-render-record"},
+  )
+  const sid = session.session_id ?? ""
+  reset_structural_working_set(harness.runtime, sid)
+  with_pipeline_test_temp_dir(
+    pick(harness, ["fs", "random"]),
+    "structural-render-record",
+    { dir ->
+      const path = path_join(dir, "calc.py")
+      harness.fs.write_text(path, "def add(left, right):\n    return left + right\n")
+      const out = render_edited_window(harness, path, {line: 2, end_line: 2}, 1)
+      assert(
+        out.contains("return left + right"),
+        "the edit tool result must carry the post-edit window (deleting both renderings is a regression)",
+      )
+      const live = json_stringify(
+        evaluate_structural_working_set_reminders(harness, {session_id: sid}),
+      )
+      assert(
+        !live.contains("return left + right"),
+        "the durable file view must NOT re-serve a window the tool result already carries",
+      )
+      const after_compact = json_stringify(
+        evaluate_structural_working_set_reminders(harness, {session_id: sid, event: "PostCompact"}),
+      )
+      assert(
+        after_compact.contains("return left + right"),
+        "after compaction the durable file view must take over as the owner of the post-edit state",
+      )
+    },
+  )
+  agent_session_finalize(harness.agent, sid, "done")
+  reset_structural_working_set(harness.runtime, sid)
+}
+
+/**
+ * Negative control for the suppression above: a whole-file snapshot exists
+ * NOWHERE else (the tool result for a whole-file write carries only the header
+ * and the outline), so it is served from turn one, before any compaction.
+ */
+pipeline test_non_inline_file_view_is_served_before_compaction(harness: Harness, task: any) {
+  const session = harness.agent.open("structural-compaction-non-inline")
+  harness.agent.reset(session)
+  reset_structural_working_set(harness.runtime, session)
+  record_structural_file_view_for(
+    pick(harness, ["agent", "runtime"]),
+    session,
+    "src/whole.py",
+    "## Current file after latest whole-file write: src/whole.py (1 lines, 12 bytes)\n```\n1\tvalue = 1\n```",
+  )
+  const rendered = json_stringify(
+    evaluate_structural_working_set_reminders(harness, {session_id: session}),
+  )
+  assert(
+    rendered.contains("Current file after latest whole-file write"),
+    "a whole-file snapshot is not duplicated in the transcript and must be served immediately",
+  )
+  reset_structural_working_set(harness.runtime, session)
+}
+
+pipeline test_structural_compaction_policy_is_applied_and_bounded(harness: Harness, task: any) {
+  // Structural compaction is UNCONDITIONAL — the auto-compaction policy is always
+  // tightened + bounded (no off state to compare against).
+  const on = unified_loop_auto_compact_policy_for_mode(
+    harness,
+    "agent",
+    {selected_model_context_window: 80000},
+  )
+  assert(
+    (on?.tool_output_max_chars ?? 0) == structural_tool_output_max_chars(),
+    "structural policy caps stale tool-output digest size",
+  )
+  assert(
+    json_stringify(on?.policy ?? {}).contains("current user instructions"),
+    "structural policy preserves the current instructions",
+  )
+  // keep_first pins the first user message (the only record of the task on a
+  // no-goal interactive session) through every compaction. transcript_auto_compact
+  // reads keep_first straight off this policy dict, so a value of 1 here is live.
+  assert(
+    (on?.keep_first ?? 0) == 1,
+    "structural policy keeps the first message so the original task statement is never archived",
+  )
+  const merged = apply_structural_compaction_policy(
+    {
+      enabled: true,
+      compact_threshold: 10000,
+      tool_output_max_chars: 10000,
+      policy: {
+        mode: "host-mode",
+        author: "host-author",
+        instructions: "Keep host instructions.",
+        extend_default_instructions: false,
+        preserve: ["custom keep"],
+        drop: ["custom drop"],
+      },
+    },
+    {},
+  )
+  assert(
+    (merged?.compact_threshold ?? 0) < 10000,
+    "structural policy compacts earlier than the caller-supplied cliff threshold",
+  )
+  const merged_policy = json_stringify(merged?.policy ?? {})
+  assert(
+    merged_policy.contains("custom keep"),
+    "structural policy should keep existing preserve rules",
+  )
+  assert(
+    merged_policy.contains("current user instructions"),
+    "structural policy should append preserve rules",
+  )
+  assert(merged_policy.contains("custom drop"), "structural policy should keep existing drop rules")
+  assert_eq(merged.policy.mode, "host-mode")
+  assert_eq(merged.policy.author, "host-author")
+  assert_eq(merged.policy.extend_default_instructions, false)
+  assert(merged.policy.instructions.contains("Keep host instructions."))
+  assert(
+    merged_policy.contains("superseded file snapshots"),
+    "structural policy should append drop rules",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// COMPACTION ACTUALLY RECLAIMS (not a no-op). The surrounding tests prove the
+// structural working-set reminders SURVIVE compaction; these prove the opposite
+// half of the contract — that compaction SHRINKS the live transcript. Without
+// this, a compaction that quietly stopped reclaiming (e.g. the strategy lost its
+// tool-output cap) would pass every existing test while ballooning the context
+// the model re-sends every turn. This is the fast POST check the selftest reads.
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_truncate_compaction_reclaims_messages(harness: Harness) {
+  const session = harness.agent.open("compaction-reclaim-truncate")
+  seed_bulky_session(harness.agent, session, 30)
+  const before = len(agent_session_messages(harness.agent, session))
+  const before_chars = session_content_chars(harness.agent, session)
+  assert(before > 0, "session has messages before compaction; got ${to_string(before)}")
+  harness.agent.compact(session, {compact_strategy: "truncate", keep_last: 4, token_threshold: 1})
+  const after = len(agent_session_messages(harness.agent, session))
+  const after_chars = session_content_chars(harness.agent, session)
+  assert(
+    after < before,
+    "truncate compaction must drop messages: ${to_string(before)} -> ${to_string(after)}",
+  )
+  assert(
+    after_chars < before_chars,
+    "truncate compaction must reclaim characters: ${to_string(before_chars)} -> ${to_string(after_chars)}",
+  )
+  harness.agent.reset(session)
+}
+
+pipeline test_keep_first_pins_the_original_task_statement(harness: Harness) {
+  // Liveness proof for the keep_first policy knob. The unified auto-compaction
+  // policy feeds `transcript_auto_compact` (the loop compaction path), which reads
+  // keep_first straight off the options dict. A no-goal session's first user
+  // message is the only record of the task, so keep_first must carry it through
+  // even the most aggressive compaction (keep_last: 0). The distinctive marker
+  // proves the FIRST message specifically survived, not just that some prefix did.
+  let messages: list = [{role: "user", content: "TASK-MARKER build a JSON parser"}]
+  let idx = 0
+  while idx < 30 {
+    messages = messages
+      + [
+        {
+          role: "tool",
+          name: "run",
+          tool_call_id: "tc${to_string(idx)}",
+          content: "output ${to_string(idx)} " + "x" * 3000,
+        },
+        {role: "assistant", content: "noted ${to_string(idx)}"},
+      ]
+    idx = idx + 1
+  }
+  const result = harness.agent.transcript_auto_compact(
+    messages,
+    {compact_strategy: "truncate", keep_first: 1, keep_last: 0, token_threshold: 1},
+  )
+  assert((result.archived ?? 0) > 0, "compaction must still reclaim messages with keep_first set")
+  const after_messages = result.messages ?? []
+  assert(
+    to_string(after_messages[0]?.content ?? "").contains("TASK-MARKER build a JSON parser"),
+    "keep_first pins the original task statement as message[0] through compaction",
+  )
+}
+
+fn post_compaction_tools() {
+  return {
+    _type: "tool_registry",
+    tools: [{name: "look", description: "Read one file.", parameters: {path: {type: "string"}}}],
+  }
+}
+
+pipeline test_multi_compaction_cascade_preserves_working_set_and_canonical_tool_dialect(
+  harness: Harness,
+) {
+  const session = harness.agent.open("compaction-cascade-" + harness.random.uuid())
+  harness.agent.reset(session)
+  reset_structural_working_set(harness.runtime, session)
+  seed_session_goal(harness.agent, session, "Repair src/parser.rs", {verify_command: "cargo test"})
+  harness.agent.clear_reminder_providers()
+  register_structural_working_set_provider(harness)
+  const reminder_report = agent_reminder_providers_fire(
+    harness.agent,
+    session,
+    "post_compact",
+    {session: {id: session}},
+    {},
+  )
+  assert(reminder_report?.fired_count == 0, "the saved goal must not become a reminder")
+  harness.agent.inject(
+    session,
+    {role: "user", content: "TASK-MARKER repair src/parser.rs and run cargo test"},
+  )
+  seed_bulky_session_append(harness.agent, session, 12)
+  const tools = post_compaction_tools()
+  const captured = agent_capture_events(
+    harness.agent,
+    session,
+    fn() {
+      harness.agent.compact(
+        session,
+        {
+          compact_strategy: "observation_mask",
+          keep_last: 6,
+          token_threshold: 1,
+          tool_output_max_chars: 200,
+        },
+      )
+      // The model's first action after the few-shot prefix has been archived
+      // must still enter through Harn's canonical tagged text-tool grammar.
+      const parsed = agent_parse_tool_calls(
+        harness.agent,
+        "<tool_call>look({ \"path\": \"src/parser.rs\" })</tool_call>",
+        tools,
+        "text",
+      )
+      assert(len(parsed?.tool_calls ?? []) == 1, "post-compaction call parses exactly once")
+      assert(
+        len(parsed?.tool_parse_errors ?? []) == 0,
+        "post-compaction canonical call has no parse errors",
+      )
+      assert(parsed?.tool_calls[0]?.name == "look", "post-compaction call resolves the look tool")
+      assert(
+        parsed?.tool_calls[0]?.arguments?.path == "src/parser.rs",
+        "post-compaction parser preserves the canonical tool arguments",
+      )
+      harness.agent.inject(session, {role: "assistant", content: parsed?.canonical_text ?? ""})
+      harness.agent.inject(
+        session,
+        {
+          role: "tool",
+          name: "look",
+          tool_call_id: parsed?.tool_calls[0]?.id ?? "post-compact-look",
+          content: "contents of src/parser.rs",
+        },
+      )
+      // Fresh work makes a second keep_last=6 amputation necessary. The tiny
+      // hard cap forces the configured observation-mask tier to escalate to
+      // truncate, exercising summary-of-summary handling in one bounded case.
+      seed_bulky_session_append(harness.agent, session, 12)
+      harness.agent.compact(
+        session,
+        {
+          compact_strategy: "observation_mask",
+          keep_last: 6,
+          token_threshold: 1,
+          tool_output_max_chars: 200,
+          hard_limit_tokens: 1,
+          hard_limit_strategy: "truncate",
+        },
+      )
+      return nil
+    },
+  )
+  const compactions = (captured?.events ?? []).filter(
+    { event -> event?.type == "transcript_compacted" },
+  )
+    .to_list()
+  assert(len(compactions) == 2, "the bounded long session must compact twice")
+  assert(
+    compactions[0]?.receipt?.engine_strategy == "observation_mask",
+    "first compaction uses the production observation-mask tier",
+  )
+  assert(
+    compactions[1]?.receipt?.engine_strategy == "truncate",
+    "second compaction escalates through the configured hard-limit tier",
+  )
+  assert(
+    (compactions[0]?.receipt?.archived_messages ?? 0) > 0
+      && (compactions[1]?.receipt?.archived_messages
+          ?? 0)
+        > 0,
+    "both cascade stages archive real history",
+  )
+  harness.agent.clear_reminder_providers()
+  reset_structural_working_set(harness.runtime, session)
+  harness.agent.reset(session)
+}
+
+pipeline test_observation_mask_reclaims_when_capped(harness: Harness) {
+  // observation_mask masks tool output ABOVE tool_output_max_chars. With the cap
+  // set (the production path supplies one via the compaction policy), it must
+  // reclaim. This pins the cap-present behavior so a regression that masks
+  // nothing is caught fast.
+  const session = harness.agent.open("compaction-reclaim-obsmask")
+  seed_bulky_session(harness.agent, session, 30)
+  const before_chars = session_content_chars(harness.agent, session)
+  harness.agent.compact(
+    session,
+    {
+      compact_strategy: "observation_mask",
+      keep_last: 4,
+      token_threshold: 1,
+      tool_output_max_chars: 200,
+    },
+  )
+  const after_chars = session_content_chars(harness.agent, session)
+  assert(
+    after_chars < before_chars,
+    "observation_mask with a tool-output cap must reclaim characters: ${to_string(before_chars)} -> ${to_string(after_chars)}",
+  )
+  harness.agent.reset(session)
+}
+
+pipeline test_observation_mask_without_cap_still_bounds_via_default_recap_budget(harness: Harness) {
+  // harn #4731 (eb399ccd4, "Durable, bounded, result-preserving compaction
+  // recap") gave the observation-mask builder a default recap byte budget
+  // (recap_budget_bytes, 16k) that it spends newest-first on load-bearing tool
+  // results while reducing assistant turns to a bounded preview. Because of that
+  // default budget, observation_mask now reclaims characters even when NO
+  // explicit tool_output_max_chars cap is supplied — the pre-#4731 "no cap =
+  // no-op" edge no longer exists. The production compaction policy still supplies
+  // an explicit cap (see compaction-policy.harn observation-mask tuning); this
+  // test pins that the default-budget bounding is itself load-bearing, so a
+  // regression back to an unbounded no-cap path would be caught fast.
+  const session = harness.agent.open("compaction-reclaim-obsmask-nocap")
+  seed_bulky_session(harness.agent, session, 30)
+  const before_chars = session_content_chars(harness.agent, session)
+  harness.agent.compact(
+    session,
+    {compact_strategy: "observation_mask", keep_last: 4, token_threshold: 1},
+  )
+  const after_chars = session_content_chars(harness.agent, session)
+  assert(
+    after_chars < before_chars,
+    "observation_mask without an explicit cap still reclaims via the default recap budget (harn #4731): ${to_string(before_chars)} -> ${to_string(after_chars)}",
+  )
+  harness.agent.reset(session)
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// Project guardrails reach Harn's preserved reminder lifecycle.
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_guardrails_survive_forced_compaction_without_pinning_the_goal(harness: Harness) {
+  const session = harness.agent.open("structural-contract-guardrails")
+  harness.agent.reset(session)
+  reset_structural_working_set(harness.runtime, session)
+  seed_session_goal(harness.agent, session, "Build a calculator", {verify_command: "pytest -q"})
+  record_structural_guardrails_for(
+    pick(harness, ["agent", "runtime"]),
+    session,
+    ["Never use the tool name in imports.", "All money math must use integer cents."],
+  )
+  harness.agent.clear_reminder_providers()
+  register_structural_working_set_provider(harness)
+  const report = agent_reminder_providers_fire(
+    harness.agent,
+    session,
+    "post_compact",
+    {session: {id: session}},
+    {},
+  )
+  assert(report?.fired_count >= 1, "the guardrail reminder should fire")
+  const before = reminder_bodies(harness.agent, session)
+  assert(!before.contains("Build a calculator"), "the saved goal must not become a system reminder")
+  assert(before.contains("integer cents"), "guardrail present before compaction")
+  // Force the most aggressive compaction and confirm the guardrails survive.
+  harness.agent.compact(session, {compact_strategy: "truncate", keep_last: 0, token_threshold: 1})
+  const after = reminder_bodies(harness.agent, session)
+  assert(!after.contains("Build a calculator"), "compaction must not pin the saved goal")
+  assert(after.contains("integer cents"), "guardrail must survive compaction")
+  assert(after.contains("Project guardrails"), "guardrail heading must survive compaction")
+  harness.agent.clear_reminder_providers()
+  reset_structural_working_set(harness.runtime, session)
+}

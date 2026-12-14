@@ -1,0 +1,7 @@
+/** Return only canonical runtime-feedback directives from a session snapshot. */
+pub fn runtime_feedback_directives(agent: HarnessAgent, session_id: string) -> list {
+  return transcript_events_by_kind(agent.snapshot(session_id), "system_reminder").filter(
+    { event -> to_string(event?.reminder?.dedupe_key ?? "").starts_with("runtime_feedback/") },
+  )
+    .to_list()
+}

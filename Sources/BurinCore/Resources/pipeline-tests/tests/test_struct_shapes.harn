@@ -1,0 +1,654 @@
+import { with_capability_fixtures } from "std/testing"
+import { host_runtime_paths } from "../../pipelines/lib/host/runtime"
+import {
+  WorkflowInspectResult,
+  WorkflowPatchResult,
+  host_workflow_inspect_bundle,
+  host_workflow_list,
+  host_workflow_patch,
+  host_workflow_run_bundle,
+} from "../../pipelines/lib/host/workflow"
+import { tool_bundle } from "../../pipelines/lib/index/bundle"
+import { one_shot_text } from "../../pipelines/lib/runtime/one-shot"
+import { execution_contract_from_intake } from "../../pipelines/lib/runtime/pipeline"
+import {
+  build_tool_summary_from_trace_spans,
+  reflection_profile_for_run,
+} from "../../pipelines/lib/runtime/reflection"
+import {
+  post_edit_parse_reject_not_applicable_state,
+} from "../../pipelines/lib/tools/post-edit-parse-reject"
+import {
+  EditDispatchRequest,
+  EditFailureReceipt,
+  edit_dispatch_action,
+  edit_dispatch_operations,
+  edit_dispatch_request_from_value,
+  edit_failure_receipt_from_value,
+} from "../../pipelines/lib/types/edit-dispatch"
+import {
+  EvidenceItem,
+  evidence_item_from_value,
+  make_evidence_item,
+  make_evidence_provenance,
+} from "../../pipelines/lib/types/evidence"
+import {
+  execution_frame_from_value,
+  task_intake_from_value,
+} from "../../pipelines/lib/types/execution"
+import {
+  WorkflowRunRecord,
+  WorkflowToolRecording,
+  WorkflowTraceSpan,
+  WorkflowTranscriptEvent,
+  project_state_from_value,
+  workflow_run_record_from_value,
+} from "../../pipelines/lib/types/host-adapter"
+import {
+  reflection_profile_from_value,
+  tool_usage_summary,
+  verification_run,
+} from "../../pipelines/lib/types/reflection"
+import {
+  ToolCallResult,
+  bundle_tool_call_from_value,
+  tool_call_result,
+} from "../../pipelines/lib/types/tool-call"
+import {
+  workflow_artifact_summary_from_value,
+  workflow_checkpoint_options_from_value,
+  workflow_stage_summary_from_value,
+} from "../../pipelines/lib/types/workflow-checkpoint"
+
+pipeline test_execution_frame_and_lane_contract_are_structs(harness: Harness) {
+  const contract = execution_contract_from_intake(
+    harness,
+    task_intake_from_value(
+      {
+        task_type: "bugfix",
+        tier: "standard",
+        operations: [{type: "edit", file: "Sources/Foo.swift"}],
+        effective_paths: ["Sources/Foo.swift"],
+        source_paths: ["Sources/Foo.swift"],
+        target_role: "source",
+      },
+    ),
+    "Fix Sources/Foo.swift",
+  )
+  assert_eq(type_of(contract), "struct", "execution_contract_from_intake returns LaneContract")
+  assert_eq(contract.lane, "grounded_patch", "lane field remains accessible")
+  const frame = execution_frame_from_value(
+    {
+      task_type: "bugfix",
+      complexity: "standard",
+      contract: contract,
+      paths: ["Sources/Foo.swift"],
+      lane: contract.lane,
+      output_role: contract.output_role,
+      read_only: contract.read_only,
+      execution_mode: contract.execution_mode,
+    },
+  )
+  assert_eq(type_of(frame), "struct", "execution frame helper returns ExecutionFrame")
+  assert_eq(frame.contract.lane, frame.lane, "nested LaneContract round-trips")
+  const rebuilt = execution_frame_from_value(json_parse(json_stringify(frame)))
+  assert_eq(rebuilt.contract.lane, frame.contract.lane, "ExecutionFrame survives JSON round-trip")
+  assert_eq(rebuilt.paths[0], "Sources/Foo.swift", "ExecutionFrame preserves path list")
+}
+
+pipeline test_evidence_item_is_struct(harness: Harness) {
+  const provenance = make_evidence_provenance(harness.clock, "struct-test", ["upstream"])
+  const item: EvidenceItem = make_evidence_item(
+    "target_file",
+    "Sources/Foo.swift",
+    "tier1_scan",
+    provenance,
+    "fresh",
+  )
+  assert_eq(type_of(item), "struct", "make_evidence_item returns EvidenceItem")
+  assert(item.confidence == nil, "EvidenceItem confidence preserves the provider-owned scale")
+  assert_eq(item.provenance.source, "struct-test", "nested provenance is typed")
+  const rebuilt = evidence_item_from_value(harness.clock, json_parse(json_stringify(item)))
+  assert_eq(rebuilt.kind, item.kind, "EvidenceItem kind round-trips")
+  assert_eq(rebuilt.provenance.upstream_ids[0], "upstream", "Evidence provenance round-trips")
+}
+
+pipeline test_tool_result_structs(harness: Harness) {
+  const call = bundle_tool_call_from_value({tool: "look", args: {file: "Sources"}}, 0)
+  // BundleToolCall.args and ToolCallResult.args are deliberately tool-owned maps;
+  // ToolCallResult.result preserves each tool's independently typed result payload.
+  const result: ToolCallResult = tool_call_result(
+    call.call_id,
+    call.tool_name,
+    call.args,
+    {content: "ok"},
+  )
+  assert_eq(type_of(result), "struct", "tool_call_result returns ToolCallResult")
+  assert_eq(result.tool_name, "look", "tool name round-trips")
+  const legacy_call = bundle_tool_call_from_value(
+    {name: "run", params: {command: "true"}, id: "legacy-1"},
+    0,
+  )
+  assert_eq(legacy_call.tool_name, "run", "legacy tool-call name aliases normalize")
+  assert_eq(legacy_call.call_id, "legacy-1", "legacy tool-call ids normalize")
+  assert_eq(legacy_call.args.command, "true", "legacy params normalize to args")
+  const bundled = tool_bundle(harness, [{id: "unknown-tool", tool: "unknown", args: {}}])
+  const bundled_result = bundled[0]
+  assert_eq(type_of(bundled_result), "struct", "tool_bundle emits ToolCallResult envelopes")
+  assert_eq(bundled_result.call_id, "unknown-tool", "bundle preserves the typed call id")
+  assert_eq(bundled_result.status, "error", "unknown bundled tools remain typed errors")
+}
+
+pipeline test_one_shot_text_accepts_loose_result_envelopes() {
+  assert_eq(one_shot_text({text: "done"}), "done", "one-shot text extracts model text")
+  assert_eq(
+    one_shot_text({}, "fallback"),
+    "fallback",
+    "one-shot text preserves fallback for empty envelopes",
+  )
+  assert_eq(
+    one_shot_text("raw", "fallback"),
+    "fallback",
+    "one-shot text tolerates non-dict results",
+  )
+}
+
+/** Host adapters normalize their concrete product envelopes before consumers read them. */
+pipeline test_runtime_and_workflow_host_results_are_structs(harness: Harness) {
+  const paths = host_runtime_paths(harness.fs)
+  assert_eq(type_of(paths), "struct", "runtime paths wrapper returns HostRuntimePaths")
+  assert(paths.state_root != "", "runtime paths must expose a state root")
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workflow",
+        method: "list",
+        unregistered_ok: true,
+        result: [
+          {
+            kind: "bundle",
+            path: "/tmp/demo.bundle.json",
+            display_name: "Demo",
+            summary: "typed inventory entry",
+            source_root: "/tmp",
+          },
+        ],
+      },
+      {
+        capability: "workflow",
+        method: "inspect_bundle",
+        unregistered_ok: true,
+        result: {text: "valid bundle", valid: true, json: {id: "demo"}},
+      },
+      {
+        capability: "workflow",
+        method: "run_bundle",
+        unregistered_ok: true,
+        result: {text: "ran", exit_code: 0, saved_to: "/tmp/receipt.json", receipt_json: "{}"},
+      },
+      {
+        capability: "workflow",
+        method: "patch",
+        unregistered_ok: true,
+        result: {
+          text: "valid patch",
+          valid: true,
+          output_bundle_path: "/tmp/output.bundle.json",
+          json: {graph_export: {nodes: []}},
+        },
+      },
+    ],
+    { _ ->
+      const entries = host_workflow_list("/tmp", [])
+      const preview: WorkflowInspectResult = host_workflow_inspect_bundle(
+        "/tmp/demo.bundle.json",
+        "/tmp",
+      )
+      const run = host_workflow_run_bundle(
+        "/tmp/demo.bundle.json",
+        "/tmp",
+        "/tmp/receipt.json",
+        "trigger",
+        "event",
+        60,
+      )
+      const patch: WorkflowPatchResult = host_workflow_patch(
+        "preview",
+        "/tmp/proposal",
+        "/tmp",
+        "",
+        "",
+      )
+      assert_eq(type_of(entries[0]), "struct", "workflow list emits WorkflowPackageEntry")
+      assert_eq(entries[0]?.display_name, "Demo", "workflow entry preserves display name")
+      assert_eq(type_of(preview), "struct", "workflow inspect emits WorkflowInspectResult")
+      assert(preview.valid, "workflow preview preserves validation")
+      assert(preview.json?.id == "demo", "WorkflowInspectResult.json preserves Harn output")
+      assert_eq(type_of(run), "struct", "workflow run emits WorkflowRunResult")
+      assert_eq(run.saved_to, "/tmp/receipt.json", "workflow receipt path survives normalization")
+      assert(
+        patch.json?.graph_export?.nodes == [],
+        "WorkflowPatchResult.json preserves independently versioned Harn output",
+      )
+    },
+  )
+}
+
+pipeline test_edit_host_and_checkpoint_shapes_are_structs() {
+  const edit_request: EditDispatchRequest = edit_dispatch_request_from_value(
+    {path: "Sources/Foo.swift", old: "before", new: "after"},
+  )
+  assert_eq(type_of(edit_request), "struct", "edit dispatch requests are typed")
+  assert_eq(type_of(edit_request.content), "string", "EditDispatchRequest.content is closed")
+  assert_eq(edit_request.raw.new, "after", "EditDispatchRequest.raw preserves tool-owned aliases")
+  assert_eq(
+    edit_dispatch_action(edit_request),
+    "exact_patch",
+    "edit dispatch aliases exact patches",
+  )
+  const bounded_line_replacement = edit_dispatch_request_from_value(
+    {path: "Sources/Foo.swift", range_start: 12, range_end: 14, content: "replacement"},
+  )
+  assert_eq(
+    edit_dispatch_action(bounded_line_replacement),
+    "replace_range",
+    "bounded actionless line edits infer replace_range",
+  )
+  const bounded_line_replacement_alias = edit_dispatch_request_from_value(
+    {path: "Sources/Foo.swift", range_start: 12, range_end: 14, new_string: "replacement"},
+  )
+  assert_eq(
+    edit_dispatch_action(bounded_line_replacement_alias),
+    "replace_range",
+    "bounded actionless line edits accept replacement-text aliases",
+  )
+  const ambiguous_single_line = edit_dispatch_request_from_value(
+    {path: "Sources/Foo.swift", range_start: 12, content: "replacement"},
+  )
+  assert_eq(
+    edit_dispatch_action(ambiguous_single_line),
+    "",
+    "single-point actionless line edits remain ambiguous",
+  )
+  const batch = edit_dispatch_request_from_value(
+    {
+      path: "Sources/Foo.swift",
+      ops: [{op: "replace_body", function_name: "render", new_body: "return body"}],
+    },
+  )
+  const ops = edit_dispatch_operations(batch)
+  assert_eq(type_of(batch.ops[0]), "struct", "EditDispatchRequest.ops is normalized recursively")
+  assert_eq(ops[0]?.path, "Sources/Foo.swift", "batch ops inherit the parent path")
+  assert_eq(ops[0]?.function_name, "render", "batch ops preserve structural targets")
+  const line_edit = edit_dispatch_request_from_value(
+    {
+      action: "insert_after",
+      path: "Sources/Foo.swift",
+      anchor: "func render() {",
+      content: "return body",
+    },
+  )
+  const renormalized_line_edit = edit_dispatch_request_from_value(line_edit)
+  assert_eq(
+    renormalized_line_edit.action,
+    "insert_after",
+    "line edit action survives re-normalization",
+  )
+  assert_eq(
+    renormalized_line_edit.anchor,
+    "func render() {",
+    "line edit anchor survives re-normalization",
+  )
+  const reject_state = post_edit_parse_reject_not_applicable_state()
+  assert_eq(type_of(reject_state.post_check), "struct", "post_check uses StaticCheckEnvelope")
+  assert(!reject_state.post_check.available, "an absent post-check is explicitly unavailable")
+  const failure: EditFailureReceipt? = edit_failure_receipt_from_value(
+    {
+      schema: "burin.edit_failure.v1",
+      path: "Sources/Foo.swift",
+      action: "replace_range",
+      phase: "postcondition",
+      reason_code: "fixture",
+      detector: "fixture_detector",
+      mutated: true,
+      rollback: "completed",
+      recovery_verb: "retry",
+      facts: {fixture_detector: {signal: "crossed"}},
+    },
+    "burin.edit_failure.v1",
+  )
+  assert(failure != nil, "the typed edit failure fixture decodes")
+  if failure != nil {
+    assert_eq(failure.mutated, "yes", "legacy boolean mutation truth normalizes to the enum")
+    assert(
+      json_stringify(failure.facts).contains("\"signal\":\"crossed\""),
+      "EditFailureReceipt.facts preserves detector-owned evidence",
+    )
+  }
+  const project = project_state_from_value(
+    {
+      project_root: "/tmp/repo",
+      scan: {overview: "Swift project"},
+      test_commands: {swift: "swift test"},
+    },
+  )
+  assert_eq(type_of(project), "struct", "host project state is typed")
+  assert_eq(project.project_root, "/tmp/repo", "project root round-trips")
+  const run: WorkflowRunRecord = workflow_run_record_from_value(
+    {
+      path: "/tmp/repo/.harn-runs/run-1.json",
+      status: "completed",
+      stages: [
+        {
+          node_id: "verify_0",
+          kind: "verify",
+          verify: {command: "swift test"},
+          result: {exit_code: 0},
+        },
+      ],
+      artifacts: [
+        {kind: "plan", title: "Plan", text: "Patch Foo", source: "workflow", relevance: 0.9},
+      ],
+      transcript: {
+        events: [
+          {
+            kind: "tool_execution",
+            metadata: {tool_name: "look", status: "ok", result: {content: "read"}},
+          },
+        ],
+      },
+      trace_spans: [
+        {
+          kind: "tool_call",
+          name: "edit",
+          arguments: {path: "Sources/Foo.swift"},
+          result: {status: "applied"},
+        },
+      ],
+      tool_recordings: [
+        {tool_name: "verify", arguments: {command: "swift test"}, result: {exit_code: 0}},
+      ],
+      metadata: {lane: "grounded_patch"},
+      usage: {input_tokens: 12},
+      verification_result: {status: "passed"},
+      test_result: {framework: "swift"},
+    },
+  )
+  assert_eq(type_of(run), "struct", "workflow run records are typed")
+  const stage = workflow_stage_summary_from_value(run.stages[0])
+  assert_eq(stage.command, "swift test", "stage summaries normalize verify commands")
+  assert_eq(stage.result.exit_code, 0, "stage results expose typed checkpoint authority")
+  const artifact = workflow_artifact_summary_from_value(run.artifacts[0])
+  assert_eq(artifact.text, "Patch Foo", "artifact summaries normalize text payloads")
+  assert_eq(artifact.relevance, 0.9, "artifact relevance is a typed optional score")
+  const event: WorkflowTranscriptEvent? = run.transcript.events[0]
+  assert_eq(event?.metadata?.["tool_name"], "look", "transcript metadata stays tool-owned")
+  const span: WorkflowTraceSpan? = run.trace_spans[0]
+  assert_eq(span?.arguments?.["path"], "Sources/Foo.swift", "trace arguments stay tool-owned")
+  const recording: WorkflowToolRecording? = run.tool_recordings[0]
+  assert(
+    json_stringify(recording?.result).contains("\"exit_code\":0"),
+    "recording results preserve tool-owned payloads",
+  )
+  assert_eq(run.metadata["lane"], "grounded_patch", "run metadata stays provider-owned")
+  assert_eq(run.usage["input_tokens"], 12, "run usage stays provider-owned")
+  assert(
+    json_stringify(run.verification_result).contains("\"status\":\"passed\""),
+    "verification result remains opaque",
+  )
+  assert(
+    json_stringify(run.test_result).contains("\"framework\":\"swift\""),
+    "test result remains opaque",
+  )
+  assert_eq(run.raw["path"], "/tmp/repo/.harn-runs/run-1.json", "raw provenance is retained")
+  const frame = execution_frame_from_value(
+    {
+      task_type: "bugfix",
+      contract: {
+        lane: "grounded_patch",
+        output_role: "source",
+        execution_mode: "write_from_context",
+      },
+      lane: "grounded_patch",
+      output_role: "source",
+      read_only: false,
+      execution_mode: "write_from_context",
+    },
+  )
+  const checkpoint_options = workflow_checkpoint_options_from_value(
+    {
+      execution_frame: frame,
+      checkpoint_state: {
+        task: "Fix Foo",
+        execution_targets: ["Sources/Foo.swift", 7],
+        parsed_plan: {
+          mode: "fast_execute",
+          tasks: ["Patch Foo"],
+          verification: ["swift test"],
+          ready: true,
+        },
+        evidence: [{kind: "target_file", value: "Sources/Foo.swift"}, "malformed"],
+        agenda: {item_count: 2, blocking_count: 1},
+      },
+    },
+  )
+  assert_eq(type_of(checkpoint_options), "struct", "checkpoint options are typed")
+  assert_eq(
+    checkpoint_options.execution_frame.lane,
+    "grounded_patch",
+    "checkpoint frame stays typed",
+  )
+  assert_eq(
+    checkpoint_options.checkpoint_state.execution_targets,
+    ["Sources/Foo.swift"],
+    "checkpoint target authority rejects malformed collection rows",
+  )
+  assert_eq(
+    checkpoint_options.checkpoint_state.parsed_plan?.verification,
+    ["swift test"],
+    "checkpoint plan authority is normalized once",
+  )
+  assert_eq(
+    checkpoint_options.checkpoint_state.evidence[0]?.value,
+    "Sources/Foo.swift",
+    "checkpoint evidence is a closed durable projection",
+  )
+  assert_eq(
+    checkpoint_options.checkpoint_state.agenda?.blocking_count,
+    1,
+    "checkpoint agenda authority is typed",
+  )
+}
+
+pipeline test_workflow_checkpoint_authority_contracts() {
+  const stage = workflow_stage_summary_from_value(
+    {node_id: "verify_0", kind: "verify", result: {exit_code: 0, stdout: "ok"}},
+  )
+  assert_eq(stage.result.exit_code, 0, "checkpoint stage result is typed authority")
+  assert_eq(stage.result.stdout, "ok", "checkpoint stage output normalizes once")
+  const artifact = workflow_artifact_summary_from_value(
+    {kind: "plan", title: "Plan", relevance: 0.9, text: "Patch Foo"},
+  )
+  assert_eq(artifact.relevance, 0.9, "checkpoint artifact relevance is a typed score")
+  const options = workflow_checkpoint_options_from_value(
+    {
+      checkpoint_state: {
+        task: "Fix Foo",
+        execution_targets: ["Sources/Foo.swift", 7],
+        parsed_plan: {
+          mode: "fast_execute",
+          tasks: ["Patch Foo"],
+          verification: ["swift test"],
+          ready: true,
+        },
+        evidence: [{kind: "target_file", value: "Sources/Foo.swift"}, "malformed"],
+        agenda: {
+          item_count: 1,
+          blocking_count: 1,
+          items: [{id: "a1", status: "answered", question_text: "Which file?"}],
+        },
+      },
+    },
+  )
+  assert_eq(
+    options.checkpoint_state.execution_targets,
+    ["Sources/Foo.swift"],
+    "malformed checkpoint target rows do not cross the owner boundary",
+  )
+  assert_eq(
+    options.checkpoint_state.parsed_plan?.verification,
+    ["swift test"],
+    "checkpoint plan authority is a named contract",
+  )
+  assert_eq(
+    options.checkpoint_state.evidence[0]?.value,
+    "Sources/Foo.swift",
+    "checkpoint evidence is a closed durable projection",
+  )
+  assert_eq(
+    options.checkpoint_state.agenda?.items?.[0]?.id,
+    "a1",
+    "checkpoint agenda collections retain typed items",
+  )
+}
+
+pipeline test_reflection_summary_structs() {
+  const verification = verification_run(true, "Command succeeded")
+  assert_eq(type_of(verification), "struct", "verification observations are typed")
+  const summary = tool_usage_summary({run: 1}, ["run"], [verification], ["Sources/Foo.swift"], [])
+  assert_eq(type_of(summary), "struct", "tool usage summaries are typed")
+  assert_eq(
+    summary.verification_runs[0]?.snippet,
+    "Command succeeded",
+    "verification payload stays nested",
+  )
+  const profile = reflection_profile_from_value(
+    {failed: false, repair_heavy: false, llm_reflection: false, persist_lessons: false},
+  )
+  assert_eq(type_of(profile), "struct", "reflection profile is typed")
+  assert_eq(profile.mode, "factual_only", "reflection profile defaults to factual mode")
+}
+
+pipeline test_reflection_treats_codemod_as_workspace_write() {
+  const summary = build_tool_summary_from_trace_spans(
+    [
+      {
+        kind: "tool_call",
+        metadata: {tool_name: "run_codemod", declared_paths: ["Sources/Foo.swift"]},
+      },
+    ],
+  )
+  assert_eq(summary.tool_counts?.run_codemod, 1, "codemod calls are counted")
+  assert_eq(summary.write_paths[0], "Sources/Foo.swift", "codemod paths are tracked as writes")
+  const profile = reflection_profile_for_run(
+    {status: "completed"},
+    tool_usage_summary(
+      {edit: 1, scaffold: 1, run_codemod: 2},
+      ["edit", "scaffold", "run_codemod", "run_codemod"],
+      [verification_run(true, "ok")],
+      [],
+      [],
+    ),
+  )
+  assert(profile.repair_heavy, "codemod writes contribute to repair-heavy reflection heuristics")
+}
+
+/**
+ * Recovered-run learning: a run that hit real errors across >=2 verification
+ * attempts but ENDED GREEN must persist its gotcha (so the next run remembers
+ * it). Before this, only FAILED runs persisted — a flail-then-recover run lost
+ * the lesson. The signal is the anchor scenario (build/dep gotcha overcome).
+ */
+pipeline test_reflection_persists_recovered_run() {
+  const profile = reflection_profile_for_run(
+    {status: "completed"},
+    tool_usage_summary(
+      {edit: 2},
+      ["edit", "run", "edit", "run"],
+      [
+        verification_run(false, "unresolved dependency: ujson;2.2.0: not found"),
+        verification_run(true, "ok"),
+      ],
+      ["build.sbt"],
+      ["unresolved dependency: ujson;2.2.0: not found"],
+    ),
+  )
+  assert(!profile.failed, "final verification is green — not a failed run")
+  assert(profile.llm_reflection, "a recovered run with captured errors must trigger reflection")
+  assert(profile.persist_lessons, "the recovered gotcha must be persisted for the next run")
+  assert_eq(profile.mode, "recovered_llm", "recovered runs route through the recovered_llm mode")
+}
+
+/**
+ * Guard: a clean run with NO captured errors must NOT over-persist — only
+ * genuine gotchas (error samples present) become lessons.
+ */
+pipeline test_reflection_clean_run_does_not_persist() {
+  const profile = reflection_profile_for_run(
+    {status: "completed"},
+    tool_usage_summary(
+      {edit: 1},
+      ["edit", "run"],
+      [verification_run(true, "ok")],
+      ["Sources/Foo.swift"],
+      [],
+    ),
+  )
+  assert(!profile.persist_lessons, "a clean run (no errors) must not persist a lesson")
+  assert_eq(profile.mode, "factual_only", "a clean run stays factual_only")
+}
+
+pipeline test_edit_dispatch_infers_only_unambiguous_structural_action_from_fields() {
+  // function_name + new_body is an unambiguous replace_body even without `action`.
+  const body = edit_dispatch_request_from_value(
+    {path: "Sources/Foo.swift", function_name: "sample", new_body: "return 1"},
+  )
+  assert_eq(
+    edit_dispatch_action(body),
+    "replace_body",
+    "function_name + new_body infers replace_body",
+  )
+  // symbol_name + new_text is an unambiguous replace_symbol.
+  const sym = edit_dispatch_request_from_value(
+    {path: "Sources/Foo.swift", symbol_name: "Foo", new_text: "struct Foo {}"},
+  )
+  assert_eq(
+    edit_dispatch_action(sym),
+    "replace_symbol",
+    "symbol_name + new_text infers replace_symbol",
+  )
+  // name + signature/body is an unambiguous insert_function.
+  const ins = edit_dispatch_request_from_value(
+    {path: "Sources/Foo.swift", name: "ping", signature: "func ping()", body: "{}"},
+  )
+  assert_eq(edit_dispatch_action(ins), "insert_function", "name + signature infers insert_function")
+  // import_statement is unique to add_import.
+  const imp = edit_dispatch_request_from_value(
+    {path: "Sources/Foo.swift", import_statement: "import IOKit"},
+  )
+  assert_eq(edit_dispatch_action(imp), "add_import", "import_statement infers add_import")
+  // An explicit action ALWAYS wins over inference — well-formed calls unchanged.
+  const explicit = edit_dispatch_request_from_value(
+    {
+      action: "replace_symbol",
+      path: "Sources/Foo.swift",
+      function_name: "sample",
+      new_body: "return 1",
+    },
+  )
+  assert_eq(
+    edit_dispatch_action(explicit),
+    "replace_symbol",
+    "explicit action overrides field-based inference",
+  )
+  // No recognizable fields → still empty, so the actionable reject fires.
+  const bare = edit_dispatch_request_from_value({path: "Sources/Foo.swift"})
+  assert_eq(edit_dispatch_action(bare), "", "bare path still has no inferable action")
+  // Line-range edits are ambiguous without action (insert vs replace), so they
+  // must reject instead of inferring a write.
+  const line_range = edit_dispatch_request_from_value(
+    {path: "Sources/Foo.swift", anchor: "let old = true", content: "let old = false"},
+  )
+  assert_eq(edit_dispatch_action(line_range), "", "line-range edit requires explicit action")
+}

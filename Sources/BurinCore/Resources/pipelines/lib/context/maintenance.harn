@@ -1,0 +1,163 @@
+import { host_enrichment_targets } from "../host/context"
+import { EnrichmentManifestTarget } from "../host/enrichment-strategy"
+import { host_metadata_get } from "../host/metadata"
+import { path_blurb_purpose } from "path-blurbs"
+
+/** Return the list of unique directories from a set of changed file paths. */
+pub fn changed_dirs(changed_paths: list) -> list {
+  return unique(changed_paths.map({ p -> dirname(p) ?? "." }))
+}
+
+/** Filter entries whose dir matches any of the changed paths. */
+pub fn impacted_entries(changed_paths: list, entries: list) -> list {
+  let matched: list = []
+  let seen: dict = {}
+  for entry in entries {
+    const dir = entry?.dir ?? "."
+    if seen[dir] {
+      continue
+    }
+    for path in changed_paths {
+      const matches = if dir == "." || dir == "" {
+        !path.contains("/")
+      } else {
+        path == dir || path.starts_with("${dir}/")
+      }
+      if matches {
+        seen[dir] = true
+        matched = matched + [entry]
+        break
+      }
+    }
+  }
+  return matched
+}
+
+/** Return a deduplicated list of directories for entry dicts with a `dir` field. */
+pub fn entry_dirs(entries: list) -> list {
+  return unique((entries ?? []).map({ e -> e?.dir ?? "." }))
+}
+
+/** Filter manifests whose path matches any of the changed paths. */
+pub fn impacted_manifests(
+  changed_paths: list,
+  manifests: list<EnrichmentManifestTarget>,
+) -> list<EnrichmentManifestTarget> {
+  let exact_matches: list<EnrichmentManifestTarget> = []
+  let exact_seen: dict = {}
+  for manifest in manifests {
+    const exact_manifest_path = manifest.path
+    if !exact_manifest_path || exact_seen[exact_manifest_path] {
+      continue
+    }
+    for path in changed_paths {
+      if path == exact_manifest_path {
+        exact_seen[exact_manifest_path] = true
+        exact_matches = exact_matches + [manifest]
+        break
+      }
+    }
+  }
+  if (exact_matches.count ?? 0) > 0 {
+    return exact_matches
+  }
+  let result: list<EnrichmentManifestTarget> = []
+  let seen: dict = {}
+  for manifest in manifests {
+    const fallback_manifest_path = manifest.path
+    if !fallback_manifest_path || seen[fallback_manifest_path] {
+      continue
+    }
+    for path in changed_paths {
+      if path == fallback_manifest_path || basename(path) == manifest.fileName {
+        seen[fallback_manifest_path] = true
+        result = result + [manifest]
+        break
+      }
+    }
+  }
+  return result
+}
+
+/** Return a deduplicated list of manifest directories. */
+pub fn manifest_dirs(manifests: list<EnrichmentManifestTarget>) -> list<string> {
+  return unique(manifests.map({ m -> m.dir }))
+}
+
+/** Resolve impacted enrichment targets for a set of changed paths. */
+pub fn maintenance_batch(harness: Harness, changed_paths: list) -> dict {
+  const targets = host_enrichment_targets(harness)
+  const test_dirs = impacted_entries(changed_paths, targets.test_dirs)
+  const source_dirs = impacted_entries(changed_paths, targets.source_dirs)
+  const manifests = impacted_manifests(changed_paths, targets.manifests)
+  return {
+    changed_dirs: changed_dirs(changed_paths),
+    test_dirs: test_dirs,
+    source_dirs: source_dirs,
+    manifests: manifests,
+  }
+}
+
+/** Check if a test directory needs enrichment followup. */
+pub fn needs_test_followup(project: HarnessProject, dir: string) -> bool {
+  const test_meta = host_metadata_get(project, dir, "test") ?? {}
+  const has_setup_files = (test_meta?.setupFiles?.count ?? 0) > 0
+  const has_helper_imports = (test_meta?.helperImports?.count ?? 0) > 0
+  const has_fixture_patterns = (test_meta?.fixturePatterns?.count ?? 0) > 0
+  const needs_setup_followup = has_setup_files
+    && (!test_meta?.setupFileContents || !has_helper_imports
+      || !has_fixture_patterns)
+  const has_grounding = (test_meta?.instantiationExamples?.count ?? 0) > 0
+    || !!(test_meta?.moduleUnderTestImport
+      ?? "")
+    || !!(test_meta?.testFileTemplate ?? "")
+    || has_helper_imports
+    || has_fixture_patterns
+  return !test_meta?.framework || !((test_meta?.assertionAPI?.count ?? 0) > 0) || !has_grounding
+    || needs_setup_followup
+}
+
+/**
+ * Check if a source directory needs enrichment followup.
+ *
+ * Asks only for what source enrichment writes. A folder's caption comes from
+ * repository text that enrichment cannot create, so requiring one would keep
+ * every uncaptioned folder queued forever.
+ */
+pub fn needs_source_followup(project: HarnessProject, dir: string) -> bool {
+  const code_meta = host_metadata_get(project, dir, "codebase") ?? {}
+  const facts_meta = host_metadata_get(project, dir, "facts") ?? {}
+  const has_identity = !!path_blurb_purpose(project, dir)
+    || (facts_meta?.functionSignatures?.count ?? 0)
+      > 0
+    || !!(facts_meta?.sourceImports ?? "")
+  const has_conventions = (code_meta?.codePatterns?.count ?? 0) > 0
+    || !!(code_meta?.fileCreationPattern ?? "")
+    || (facts_meta?.internalModulePaths?.count ?? 0)
+      > 0
+  return has_identity && !has_conventions
+}
+
+/** Return directories that still need fuzzy librarian followup. */
+pub fn pending_librarian_dirs(project: HarnessProject, test_dirs: list, source_dirs: list) -> list {
+  let pending_dirs: list = []
+  for dir in entry_dirs(test_dirs) {
+    if needs_test_followup(project, dir) {
+      pending_dirs = pending_dirs + [dir]
+    }
+  }
+  for dir in entry_dirs(source_dirs) {
+    if needs_source_followup(project, dir) && !pending_dirs.contains(dir) {
+      pending_dirs = pending_dirs + [dir]
+    }
+  }
+  return pending_dirs
+}
+
+/** Whether a maintenance batch has any librarian-relevant work. */
+pub fn has_librarian_work(batch: dict) -> bool {
+  return (batch?.test_dirs?.count ?? 0) > 0 || (batch?.source_dirs?.count ?? 0) > 0
+    || (batch?.manifests?.count
+        ?? 0)
+      > 0
+}

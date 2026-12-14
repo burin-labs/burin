@@ -1,0 +1,229 @@
+import { path_pattern_matches, workspace_relative_path } from "../tools/path-utils"
+import {
+  ToolHandlerDispatchResult,
+  tool_handler_completed,
+  tool_handler_rejected,
+} from "../types/tool-handler-result"
+import { host_list_entries, host_project_root } from "./workspace"
+
+// Sentinel that opens `agent_recursive_listing`'s truncation marker line. The
+// single owner of this string; `recursive_listing_was_truncated` reads it back.
+const RECURSIVE_LISTING_TRUNCATION_MARKER_PREFIX = "[listing truncated at "
+
+fn glob_skip_dir(name: string) -> bool {
+  return [
+    ".git",
+    ".harn",
+    ".harn-tmp",
+    ".burin",
+    ".codex",
+    ".target",
+    ".build",
+    ".swiftpm",
+    "target",
+    "node_modules",
+    "dist",
+    "build",
+  ]
+    .contains(name)
+}
+
+fn glob_skip_file(name: string) -> bool {
+  const normalized = to_string(name ?? "").trim()
+  return normalized.contains(".harn-tmp")
+}
+
+fn glob_workspace_relative_path(harness: Harness, raw_path: string) -> string {
+  return workspace_relative_path(raw_path, host_project_root(harness) ?? "")
+}
+
+/** Find workspace files by a bounded glob-like path pattern. */
+pub fn agent_glob_result(harness: Harness, params: dict) -> ToolHandlerDispatchResult {
+  const pattern = params?.pattern ?? params?.query ?? params?.path ?? ""
+  guard pattern else {
+    return tool_handler_rejected("Error: glob requires `pattern`", "schema_validation")
+  }
+  const raw_limit = params?.limit ?? params?.max_results ?? 80
+  const limit = min(max(to_int(raw_limit), 1), 500)
+  const raw_max_depth = params?.max_depth ?? params?.depth
+  let max_depth: int = -1
+  if raw_max_depth != nil {
+    max_depth = min(max(to_int(raw_max_depth), 0), 64)
+  }
+  // `host_list_entries` anchors each relative folder to the selected project.
+  const requested_folder = (params?.folder ?? ".").trim()
+  let pending: list = [{path: requested_folder ? requested_folder : ".", depth: 0}]
+  let matches: list = []
+  let scanned_dirs: int = 0
+  let hit_limit: bool = false
+  while len(pending) > 0 && len(matches) < limit && scanned_dirs < 2000 {
+    const current = pending[0]
+    pending = pending[1:]
+    const folder = to_string(current?.path ?? "")
+    const depth = to_int(current?.depth ?? 0)
+    scanned_dirs = scanned_dirs + 1
+    for entry in host_list_entries(harness, folder) {
+      const name = entry.name
+      const path = entry.path
+      if !name || !path {
+        continue
+      }
+      if entry.is_dir {
+        if !glob_skip_dir(name) && (max_depth < 0 || depth < max_depth) {
+          pending = pending + [{path: path, depth: depth + 1}]
+        }
+        continue
+      }
+      if glob_skip_file(name) {
+        continue
+      }
+      const relative_path = glob_workspace_relative_path(harness, path)
+      if path_pattern_matches(pattern, relative_path) || path_pattern_matches(pattern, path) {
+        matches = matches + [relative_path]
+        if len(matches) >= limit {
+          hit_limit = true
+          break
+        }
+      }
+    }
+  }
+  if len(matches) == 0 {
+    return tool_handler_completed("No files matched ${pattern}")
+  }
+  let lines: list = ["Found ${len(matches)} file(s) matching ${pattern}:"]
+  for path in matches {
+    lines = lines + ["- ${path}"]
+  }
+  if scanned_dirs >= 2000 {
+    lines = lines + ["(stopped after scanning 2000 directories)"]
+  }
+  if hit_limit {
+    lines = lines
+      + [
+        harness.fs.render_prompt(
+          "prompts/workspace-glob/stopped-after-reaching-limit-there-may.harn.prompt",
+          {limit: to_string(limit)},
+        ),
+      ]
+  }
+  return tool_handler_completed(join(lines, "\n"))
+}
+
+/** Compatibility text projection for internal callers outside the registered tool seam. */
+pub fn agent_glob(harness: Harness, params: dict) -> string {
+  return agent_glob_result(harness, params).text
+}
+
+/**
+ * Render a recursive directory listing in `ls -R` shape from the same
+ * structured workspace facts `agent_glob` walks (`host_list_entries`), so a
+ * `run` recursive-listing intent (`ls -R`, `tree`) can be SERVED as the stdout
+ * that command would have produced instead of being relabeled as a `glob`
+ * result the model never called: the model that emitted `ls -R` gets output
+ * shaped like `ls -R`, so call-result correspondence is preserved.
+ *
+ * Breadth-first so shallow directories are always visible before deep leaves
+ * under the cap; each directory contributes a `dir:` header followed by its
+ * name-sorted immediate children, with a blank line between directories.
+ * Bounded by TOTAL LINES (never mid-line); when the cap is reached, a final
+ * marker line names how many entries were dropped and how to narrow.
+ *
+ * `params`: { folder?, max_depth?, line_cap? }. `folder`/`max_depth` come from
+ * the same `shell_listing_folder` parse the rewrite uses. Directory listings
+ * are anchored to the selected project by `host_list_entries`.
+ */
+pub fn agent_recursive_listing(harness: Harness, params: dict) -> string {
+  const requested_folder = to_string(params?.folder ?? ".").trim()
+  const start = requested_folder ? requested_folder : "."
+  const raw_max_depth = params?.max_depth ?? params?.depth
+  let max_depth: int = -1
+  if raw_max_depth != nil {
+    max_depth = min(max(to_int(raw_max_depth), 0), 64)
+  }
+  const line_cap = min(max(to_int(params?.line_cap ?? 400), 4), 4000)
+  // Breadth-first directory walk. Each dequeued directory yields a block of its
+  // immediate children (dirs suffixed `/`, name-sorted); child directories are
+  // enqueued so they render their own block later — shallow structure first.
+  let pending: list = [{path: start, depth: 0}]
+  let blocks: list = []
+  let total_entries: int = 0
+  let scanned_dirs: int = 0
+  while len(pending) > 0 && scanned_dirs < 2000 {
+    const current = pending[0]
+    pending = pending[1:]
+    const folder = to_string(current?.path ?? "")
+    const depth = to_int(current?.depth ?? 0)
+    scanned_dirs = scanned_dirs + 1
+    let names: list = []
+    let child_dirs: list = []
+    for entry in host_list_entries(harness, folder) {
+      const name = entry.name
+      const path = entry.path
+      if !name {
+        continue
+      }
+      if entry.is_dir {
+        if glob_skip_dir(name) {
+          continue
+        }
+        names = names + [name + "/"]
+        if max_depth < 0 || depth < max_depth {
+          child_dirs = child_dirs + [{path: path, depth: depth + 1}]
+        }
+      } else {
+        if glob_skip_file(name) {
+          continue
+        }
+        names = names + [name]
+      }
+    }
+    names = names.sorted()
+    total_entries = total_entries + len(names)
+    const rel = glob_workspace_relative_path(harness, folder)
+    const header = rel == "" || rel == "." ? "." : rel
+    blocks = blocks + [{header: header, names: names}]
+    pending = pending + child_dirs
+  }
+  // Render blocks into lines under the cap. One line is reserved for the
+  // truncation marker so a directory block is never split without disclosure.
+  let lines: list = []
+  let rendered_entries: int = 0
+  let truncated = false
+  for block in blocks {
+    if truncated {
+      break
+    }
+    // Header plus at least one entry plus the reserved marker line must fit.
+    if len(lines) + 2 > line_cap - 1 {
+      truncated = true
+      break
+    }
+    lines = lines + ["${block.header}:"]
+    for name in block.names {
+      if len(lines) >= line_cap - 1 {
+        truncated = true
+        break
+      }
+      lines = lines + [name]
+      rendered_entries = rendered_entries + 1
+    }
+    if !truncated {
+      lines = lines + [""]
+    }
+  }
+  if truncated {
+    const remaining = max(total_entries - rendered_entries, 0)
+    lines = lines
+      + [
+        "${RECURSIVE_LISTING_TRUNCATION_MARKER_PREFIX}${line_cap} lines — ${remaining} more entries; narrow with a subdirectory path]",
+      ]
+  } else if scanned_dirs >= 2000 {
+    lines = lines + ["(stopped after scanning 2000 directories)"]
+  }
+  return join(lines, "\n")
+}
+
+/** True when an `agent_recursive_listing` render hit its line cap. */
+pub fn recursive_listing_was_truncated(listing_text: string) -> bool {
+  return to_string(listing_text ?? "").contains(RECURSIVE_LISTING_TRUNCATION_MARKER_PREFIX)
+}

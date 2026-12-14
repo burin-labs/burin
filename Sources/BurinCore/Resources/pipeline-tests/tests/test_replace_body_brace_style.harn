@@ -1,0 +1,154 @@
+// test_replace_body_brace_style.harn
+//
+// Regression proofs for the replace_body body-integrity defect class
+// (#4808 forensics, battery-4685 e91 scala t3/t5). The language catalog marks
+// Scala `usesIndentation: true` (Scala 3 optional braces), so EVERY
+// replace_body on a brace-style Scala file went through the indentation
+// splice, which drops the body's closing `}`; the in-memory integrity oracle
+// then rejected the corrupted candidate with a bare "Body replacement would
+// remove or corrupt ..." — for every payload the model could author,
+// including correct statements-only bodies (e91 t5: 4 such rejections, t3:
+// the terminal turn's correct fix). The rejection also carried no machine
+// class, so the loop-detector's `edit_rejection_loop` escalation could never
+// count it (armed-lever-unreachable-precondition class).
+//
+// Contract pinned here:
+//   1. the catalog-preferred splice is tried first, and when it fails the
+//      syntax+extraction oracle the OTHER style is tried before rejecting —
+//      so brace-style Scala bodies (real e91 payload shapes) now APPLY;
+//   2. an indentation-language body (Python) still applies unchanged;
+//   3. a genuinely body-corrupting payload is rejected with the actionable
+//      #4788-contract message (what was detected, the current body span,
+//      the exact_patch/replace_range route), a typed edit-failure receipt
+//      (`body_splice_corruption`), and classifies as `body_integrity` so the
+//      live `edit_rejection_loop` escalation can count it;
+//   4. with `agent.feedback_enrichment` ON, the SAME rejection twice earns
+//      the strategy-switch enrichment block.
+import { with_temp_dir } from "std/testing"
+import { ast_replace_function_body } from "../../pipelines/lib/tools/ast"
+
+/**
+ * Brace-style Scala fixture mirroring the e91 rulekit RuleSerializer shape:
+ * an `object` with several brace-bodied methods, one of which the model
+ * repeatedly tried to repair via replace_body.
+ */
+fn write_scala_fixture(fs: HarnessFs, dir: string) -> string {
+  const path = path_join(dir, "RuleSerializer.scala")
+  fs.write_text(
+    path,
+    join(
+      [
+        "package rulekit",
+        "",
+        "object RuleSerializer {",
+        "",
+        "  def toJson(rule: String): String = {",
+        "    rule",
+        "  }",
+        "",
+        "  def parseRule(obj: Map[String, Any]): String = {",
+        "    val typ = obj(\"type\").toString",
+        "    typ",
+        "  }",
+        "",
+        "  private def parseValue(raw: String): Any = {",
+        "    raw",
+        "  }",
+        "}",
+      ],
+      "\n",
+    ),
+  )
+  return path
+}
+
+pipeline test_scala_brace_body_statements_only_applies(harness: Harness, task: any) {
+  // FAIL-ON-MAIN → PASS: on main the indent splice (Scala's catalog default)
+  // dropped the closing brace and this CORRECT statements-only body was
+  // rejected "would remove or corrupt 'parseRule'".
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = write_scala_fixture(harness.fs, dir)
+      const new_body =
+        "val typ = obj(\"type\").toString\ntyp match {\n  case \"Predicate\" =>\n    typ\n  case other => throw new IllegalArgumentException(s\"Unknown type: $other\")\n}"
+      const result = ast_replace_function_body(
+        harness,
+        {path: path, function_name: "parseRule", new_body: new_body},
+      )
+      assert(
+        result?.success,
+        "a correct statements-only body must apply on brace-style Scala; got: ${result?.message ?? ""}",
+      )
+      const after = harness.fs.read_text(path) ?? ""
+      assert(
+        after.contains("case \"Predicate\" =>"),
+        "the replacement body must land on disk; got: ${after}",
+      )
+      assert(
+        after.contains("def toJson(rule: String): String = {")
+          && after.contains("private def parseValue"),
+        "sibling declarations must survive the splice; got: ${after}",
+      )
+    },
+  )
+}
+
+pipeline test_scala_brace_body_real_e91_wrapped_payload_applies(harness: Harness, task: any) {
+  // The verbatim e91 t5 terminal-turn payload shape: the model wraps the body
+  // in its own outer `{ ... }`. The brace splice re-adds the declaration's
+  // braces around it, which still parses (a block expression), so this must
+  // apply instead of dead-ending the run.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = write_scala_fixture(harness.fs, dir)
+      const new_body =
+        "{\n  val typ = parseValue(obj(\"type\")).asInstanceOf[String]\n  typ match {\n    case \"Predicate\" =>\n      typ\n    case other => throw new IllegalArgumentException(s\"Unknown type: $other\")\n  }\n}"
+      const result = ast_replace_function_body(
+        harness,
+        {path: path, function_name: "parseRule", new_body: new_body},
+      )
+      assert(
+        result?.success,
+        "the real e91 brace-wrapped payload must apply on brace-style Scala; got: ${result?.message ?? ""}",
+      )
+      const after = harness.fs.read_text(path) ?? ""
+      assert(
+        after.contains("parseValue(obj(\"type\")).asInstanceOf[String]"),
+        "the replacement body must land on disk; got: ${after}",
+      )
+    },
+  )
+}
+
+pipeline test_python_indent_body_still_applies(harness: Harness, task: any) {
+  // Collateral-damage guard: the indentation-preferred path must stay the
+  // first candidate for genuinely indentation-based languages and keep
+  // applying byte-identically.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "serializer.py")
+      harness.fs.write_text(
+        path,
+        "def to_json(rule):\n    return rule\n\n\ndef parse_rule(obj):\n    typ = obj[\"type\"]\n    return typ\n",
+      )
+      const result = ast_replace_function_body(
+        harness,
+        {
+          path: path,
+          function_name: "parse_rule",
+          new_body: "typ = str(obj[\"type\"])\nreturn typ.upper()",
+        },
+      )
+      assert(
+        result?.success,
+        "a Python body replacement must still apply; got: ${result?.message ?? ""}",
+      )
+      const after = harness.fs.read_text(path) ?? ""
+      assert(after.contains("return typ.upper()"), "the Python body must land; got: ${after}")
+      assert(after.contains("def to_json(rule):"), "sibling defs must survive; got: ${after}")
+    },
+  )
+}

@@ -1,0 +1,1259 @@
+import { MetadataDirectoryContract, host_metadata_directory_contract } from "../host/metadata"
+import { host_file_exists, host_read_text, host_write_file } from "../host/workspace"
+import { assertion_apis_for_line, catalog_test_symbol, line_comment_prefix } from "../lang/catalog"
+import {
+  default_test_import_block,
+  is_test_file_path,
+  language_for_path_with_override,
+  language_profile_for_id,
+  namespace_for_directory,
+  placeholder_declaration,
+  scaffold_body_for_language,
+} from "../lang/runtime"
+import { applied_edit_changed_paths } from "../tools/edit-dispatch-result"
+import { expected_sibling_package_name } from "../tools/package-guard"
+import {
+  auto_format_edited_file,
+  capture_post_edit_format_baseline,
+} from "../tools/post-edit-format"
+import { tool_edit_outcome_from_facts } from "../tools/result-classify"
+import { actionable_outline_symbol_names, append_snapshot_to_result } from "../tools/result-format"
+// lib/runtime/template.harn
+//
+// Harn-owned runtime for deterministic file templates.
+// Swift is responsible for discovering and validating templates into
+// `.burin/templates/`; selection, rendering, and scaffolding happen here.
+import { as_list, parse_json_or_nil } from "../types/coerce"
+import { EditDispatchResult } from "../types/edit-dispatch"
+
+pub type TemplateManifestEntry = {
+  id: string,
+  label: string,
+  description: string,
+  category: string,
+  language: string,
+  scope: string,
+  directory: string?,
+  sampleFile: string?,
+  relatedPath: string?,
+  fileName: string,
+  placeholders: list<string>,
+  compilable: bool,
+  compiledAt: string?,
+}
+
+pub type TemplateManifest = {version: int, templates: list<TemplateManifestEntry>}
+
+fn template_optional_string(value: unknown) -> string? {
+  return type_of(value) == "string" ? value : nil
+}
+
+fn template_manifest_entry(value: unknown) -> TemplateManifestEntry? {
+  if type_of(value) != "dict"
+    || type_of(value.id) != "string"
+    || type_of(value.label) != "string"
+    || type_of(value.description) != "string"
+    || type_of(value.category) != "string"
+    || type_of(value.language) != "string"
+    || type_of(value.scope) != "string"
+    || type_of(value.fileName) != "string"
+    || type_of(value.compilable) != "bool" {
+    return nil
+  }
+  let placeholders: list<string> = []
+  for raw in as_list(value.placeholders) {
+    if type_of(raw) != "string" {
+      return nil
+    }
+    placeholders = placeholders + [raw]
+  }
+  const base = {
+    id: value.id,
+    label: value.label,
+    description: value.description,
+    category: value.category,
+    language: value.language,
+    scope: value.scope,
+    fileName: value.fileName,
+    placeholders: placeholders,
+    compilable: value.compilable,
+  }
+  const optional = {
+    directory: template_optional_string(value.directory),
+    sampleFile: template_optional_string(value.sampleFile),
+    relatedPath: template_optional_string(value.relatedPath),
+    compiledAt: template_optional_string(value.compiledAt),
+  }
+  return base + optional
+}
+
+fn template_manifest_from_value(value: unknown) -> TemplateManifest? {
+  if type_of(value) != "dict" || type_of(value.version) != "int" {
+    return nil
+  }
+  let templates: list<TemplateManifestEntry> = []
+  for raw in as_list(value.templates) {
+    const entry = template_manifest_entry(raw)
+    if entry == nil {
+      return nil
+    }
+    templates = templates + [entry]
+  }
+  return {version: value.version, templates: templates}
+}
+
+/** Return the path to the template manifest file. */
+pub fn template_manifest_path() -> string {
+  return ".burin/templates/manifest.json"
+}
+
+/** Return the path to a template file by name. */
+pub fn template_file_path(file_name: string) -> string {
+  return ".burin/templates/files/${file_name}"
+}
+
+/** Load and parse the template manifest from disk. */
+pub fn load_template_manifest(harness: Harness) -> TemplateManifest? {
+  const raw = host_read_text(harness, template_manifest_path()) ?? ""
+  guard raw else {
+    return nil
+  }
+  const parsed = parse_json_or_nil(raw)
+  return template_manifest_from_value(parsed)
+}
+
+/** List template entries filtered by optional language and category. */
+pub fn list_template_entries(
+  harness: Harness,
+  language: string? = nil,
+  category: string? = nil,
+) -> list<TemplateManifestEntry> {
+  const manifest = load_template_manifest(harness)
+  if manifest == nil {
+    return []
+  }
+  let results: list<TemplateManifestEntry> = []
+  for tmpl in manifest.templates {
+    if language && tmpl.language != language {
+      continue
+    }
+    if category && tmpl.category != category {
+      continue
+    }
+    results = results + [tmpl]
+  }
+  return results
+}
+
+/** Normalize a template path by stripping leading slashes and dots. */
+pub fn normalize_template_path(path: string) -> string {
+  let value = (path ?? "").replace("\\", "/").trim()
+  guard value else {
+    return ""
+  }
+  if value == "." || value == "/" {
+    return "."
+  }
+  while value.starts_with("./") {
+    value = value[2:]
+  }
+  while value.starts_with("/") {
+    value = value[1:]
+  }
+  while value.ends_with("/") {
+    value = value[0:len(value) - 1]
+  }
+  return value
+}
+
+/** Extract the lowercase file extension without the dot. */
+pub fn template_file_extension(path: string) -> string {
+  return extname(path).replace(".", "").lower()
+}
+
+/** Strip common test suffixes and prefixes from a file name. */
+pub fn strip_test_suffixes_and_prefixes(name: string, ext: string) -> string {
+  let result = name
+  if ext == "py" && result.starts_with("test_") {
+    result = result[5:]
+  }
+  for suffix in [
+    ".integration.test",
+    ".e2e.test",
+    ".test",
+    ".spec",
+    "_test",
+    "_spec",
+    "Tests",
+    "Test",
+    "Spec",
+  ] {
+    if result.ends_with(suffix) {
+      result = result[0:len(result) - len(suffix)]
+      break
+    }
+  }
+  return result
+}
+
+/** Split a name into parts by underscores, hyphens, and dots. */
+pub fn split_name_parts(name: string) -> list {
+  const normalized = (name ?? "").replace("-", "_").replace(".", "_").replace("/", "_")
+  return normalized.split("_").filter({ p -> p != "" }).to_list()
+}
+
+/** Convert a name to PascalCase. */
+pub fn to_pascal_case(value: string) -> string {
+  guard value else {
+    return value
+  }
+  return join(
+    split_name_parts(value).filter({ p -> p != "" }).map({ p -> "${uppercase(p[0:1])}${p[1:]}" }),
+    "",
+  )
+}
+
+/** Derive a language-appropriate test declaration name from a file path. */
+pub fn derive_test_name(harness: Harness, path: string, language: string = "") -> string {
+  const stem = basename(path).replace(extname(path), "")
+  const ext = template_file_extension(path)
+  const base = strip_test_suffixes_and_prefixes(stem, ext)
+  const parts = split_name_parts(base)
+  const snake = join(parts, "_").lower()
+  const pascal = to_pascal_case(base)
+  const symbol = catalog_test_symbol(harness, language ? language : ext)
+  const prefix = to_string(symbol?.prefix ?? "")
+  guard prefix else {
+    return pascal
+  }
+  const is_snake = to_string(symbol?.case ?? "") == "snake"
+  const body = if is_snake {
+    snake
+  } else {
+    pascal
+  }
+  const nonempty_body = if body {
+    body
+  } else if is_snake {
+    "case"
+  } else {
+    "Case"
+  }
+  return "${prefix}${nonempty_body}"
+}
+
+/**
+ * Derive the `{testName}` replacement used by scaffold templates.
+ *
+ * Template definitions already encode language-specific test prefixes
+ * like `Test`, `test_`, or `test`, so this helper returns the suffix/body
+ * portion that should be interpolated into those templates.
+ */
+pub fn derive_template_test_name(harness: Harness, path: string, language: string = "") -> string {
+  const symbol = derive_test_name(harness, path, language)
+  const ext = template_file_extension(path)
+  const prefix = to_string(catalog_test_symbol(harness, language ? language : ext)?.prefix ?? "")
+  if prefix && symbol.starts_with(prefix) {
+    return symbol[len(prefix):]
+  }
+  return symbol
+}
+
+/** Derive the subject name for template variable replacement. */
+pub fn derive_template_subject(path: string, source_path: string? = nil) -> string {
+  const canonical = source_path ?? path
+  guard canonical else {
+    return ""
+  }
+  const stem = basename(canonical).replace(extname(canonical), "")
+  const ext = template_file_extension(canonical)
+  const stripped = strip_test_suffixes_and_prefixes(stem, ext).lower()
+  let components = split_name_parts(stripped).map({ p -> p.lower() })
+  while len(components) > 0
+    && [
+      "extra",
+      "extras",
+      "additional",
+      "basic",
+      "simple",
+      "integration",
+      "e2e",
+      "unit",
+      "spec",
+      "test",
+      "tests",
+      "example",
+      "examples",
+      "case",
+      "cases",
+    ]
+      .contains(components[len(components) - 1]) {
+    components = components[0:len(components) - 1]
+  }
+  return join(components, "-")
+}
+
+/**
+ * Package name for a scaffold at `path`: ground on sibling declarations
+ * first — the directory-name heuristic guesses `oxctl` for `cmd/oxctl/`
+ * even when every sibling declares `package main` (the live
+ * create-grounding defect) — then fall back to `namespace_for_directory`.
+ */
+pub fn scaffold_package_name(harness: Harness, path: string, language: string) -> string {
+  const sibling_package = expected_sibling_package_name(harness, path)
+  if sibling_package {
+    return sibling_package
+  }
+  return namespace_for_directory(harness, dirname(path) ?? "", language)
+}
+
+/** Render an optional namespace/package header for a path. */
+pub fn scaffold_namespace_header(harness: Harness, path: string, language: string) -> string {
+  const profile = language_profile_for_id(harness, language)
+  const template = profile?.namespaceTemplate ?? profile?.namespace_template ?? ""
+  const package_name = scaffold_package_name(harness, path, language)
+  if !template || !package_name {
+    return ""
+  }
+  return template.replace("{package}", package_name)
+}
+
+/** Choose the placeholder comment prefix for a language (catalog-owned). */
+pub fn scaffold_comment_prefix(harness: Harness, language: string) -> string {
+  return line_comment_prefix(harness, language)
+}
+
+fn unique_scaffold_lines(items: list) -> list {
+  return unique((items ?? []).map({ x -> (x ?? "").trim() }).filter({ s -> s != "" }))
+}
+
+fn cleaned_metadata_import_hint(import_line: string) -> string {
+  return (import_line ?? "").replace(" (unverified)", "").replace(" (derived)", "").replace(
+    " (derived from file index)",
+    "",
+  )
+    .trim()
+}
+
+fn metadata_import_hint_is_trustworthy(import_line: string) -> bool {
+  const raw = import_line ?? ""
+  const clean = cleaned_metadata_import_hint(raw)
+  guard clean else {
+    return false
+  }
+  if raw.contains("(unverified") || raw.contains("(derived") {
+    return false
+  }
+  const lower = clean.lower()
+  if lower.ends_with(" import") || lower.ends_with(" from") || lower.ends_with("{")
+    || lower.ends_with("(")
+    || lower.ends_with(",") {
+    return false
+  }
+  return true
+}
+
+/**
+ * Render `body` as a sequence of language-appropriate single-line
+ * comments under an optional `heading`. Empty `body` returns "".
+ */
+pub fn metadata_comment_block(
+  harness: Harness,
+  language: string,
+  heading: string,
+  body: string,
+) -> string {
+  guard body else {
+    return ""
+  }
+  const prefix = scaffold_comment_prefix(harness, language)
+  const head = if heading {
+    ["${prefix} ${heading}"]
+  } else {
+    []
+  }
+  const body_lines = (body ?? "").split("\n").map({ line -> (line ?? "").trim() }).filter(
+    { line -> line != "" },
+  )
+    .map({ line -> "${prefix} ${line}" })
+    .to_list()
+  return join(head + body_lines, "\n")
+}
+
+fn metadata_test_template_result(
+  harness: Harness,
+  path: string,
+  source_path: string?,
+  language: string,
+  contract: MetadataDirectoryContract,
+) -> dict? {
+  const stored_template = contract.test_file_template
+  const trusted_module_import = if metadata_import_hint_is_trustworthy(
+    contract.module_under_test_import,
+  ) {
+    cleaned_metadata_import_hint(contract.module_under_test_import)
+  } else {
+    ""
+  }
+  const has_grounding = stored_template
+    || contract.test_function_template
+    || len(contract.import_conventions) > 0
+    || len(contract.helper_imports) > 0
+    || trusted_module_import
+    || contract.setup_file_contents
+    || len(contract.fixture_patterns) > 0
+  guard has_grounding else {
+    return nil
+  }
+  let content = stored_template
+  if !content {
+    let imports = unique_scaffold_lines(contract.import_conventions)
+    for helper_import in contract.helper_imports {
+      const trimmed = (helper_import ?? "").trim()
+      if trimmed && !imports.contains(trimmed) {
+        imports = imports + [trimmed]
+      }
+    }
+    if trusted_module_import && !imports.contains(trusted_module_import) {
+      imports = imports + [trusted_module_import]
+    }
+    const import_block = if len(imports) > 0 {
+      join(imports, "\n")
+    } else {
+      default_test_import_block(harness, language)
+    }
+    const test_name = derive_template_test_name(harness, path, language)
+    const test_symbol = derive_test_name(harness, path, language)
+    const body = scaffold_body_for_language(harness, language)
+    const declaration = if contract.test_function_template {
+      render_template_content(
+        contract.test_function_template,
+        {
+          testName: test_name,
+          body: body,
+          name: to_pascal_case(derive_template_subject(path, source_path ?? "")),
+        },
+      )
+    } else {
+      placeholder_declaration(harness, test_symbol, language, body, true)
+    }
+    const setup_comment = metadata_comment_block(
+      harness,
+      language,
+      "Setup signatures",
+      contract.setup_file_contents,
+    )
+    const fixture_comment = metadata_comment_block(
+      harness,
+      language,
+      "Fixture patterns",
+      join(contract.fixture_patterns, "\n"),
+    )
+    let parts: list = []
+    if import_block {
+      parts = parts + [import_block]
+    }
+    if setup_comment {
+      parts = parts + [setup_comment]
+    }
+    if fixture_comment {
+      parts = parts + [fixture_comment]
+    }
+    if declaration {
+      parts = parts + [declaration]
+    }
+    content = join(parts, "\n\n").trim() + "\n"
+  }
+  guard content else {
+    return nil
+  }
+  return {
+    template: {
+      id: "metadata-test-template",
+      label: "Metadata test scaffold",
+      language: language,
+      category: infer_template_category(path),
+      scope: "metadata",
+      directory: if contract.test.origin_dir {
+        contract.test.origin_dir
+      } else {
+        dirname(path) ?? "."
+      },
+      relatedPath: source_path ?? "",
+      source: contract.test.source,
+      freshness: contract.test.freshness,
+      placeholders: ["testName", "body", "name"],
+    },
+    content: content,
+  }
+}
+
+fn metadata_source_template_result(
+  harness: Harness,
+  path: string,
+  language: string,
+  contract: MetadataDirectoryContract,
+) -> dict? {
+  const import_lines = unique_scaffold_lines(contract.import_conventions)
+  const purpose = contract.purpose
+  const pattern = contract.file_creation_pattern
+  guard len(import_lines) > 0 || purpose || pattern else {
+    return nil
+  }
+  const source_contract = if pattern {
+    contract.codebase
+  } else if purpose {
+    contract.enrichment
+  } else {
+    contract.conventions
+  }
+  const namespace_header = scaffold_namespace_header(harness, path, language)
+  const todo_line =
+    "${scaffold_comment_prefix(harness, language)} TODO: implement ${derive_template_subject(path, "")}"
+  const metadata_notes = metadata_comment_block(
+    harness,
+    language,
+    "Local metadata",
+    join(
+      unique_scaffold_lines(
+        [
+          if purpose {
+            "Purpose: ${purpose}"
+          } else {
+            ""
+          },
+          if pattern {
+            "Pattern: ${pattern}"
+          } else {
+            ""
+          },
+        ],
+      ),
+      "\n",
+    ),
+  )
+  let parts: list = []
+  if namespace_header {
+    parts = parts + [namespace_header]
+  }
+  if len(import_lines) > 0 {
+    parts = parts + [join(import_lines, "\n")]
+  }
+  if metadata_notes {
+    parts = parts + [metadata_notes]
+  }
+  parts = parts + [todo_line]
+  return {
+    template: {
+      id: "metadata-source-template",
+      label: "Metadata source scaffold",
+      language: language,
+      category: infer_template_category(path),
+      scope: "metadata",
+      directory: if source_contract.origin_dir {
+        source_contract.origin_dir
+      } else {
+        dirname(path) ?? "."
+      },
+      relatedPath: "",
+      source: source_contract.source,
+      freshness: source_contract.freshness,
+      placeholders: ["name", "body"],
+    },
+    content: join(parts, "\n\n").trim() + "\n",
+  }
+}
+
+fn metadata_template_request(harness: Harness, path: string, source_path: string? = nil) -> dict? {
+  const directory = dirname(path ?? "") ?? "."
+  const language = language_for_path_with_override(harness, path, "")
+  guard language else {
+    return nil
+  }
+  const contract = host_metadata_directory_contract(pick(harness, ["obs", "project"]), directory)
+  if is_test_file_path(harness, path) {
+    return metadata_test_template_result(harness, path, source_path, language, contract)
+  }
+  return metadata_source_template_result(harness, path, language, contract)
+}
+
+/** Build a generic test shell for a path when no template matches. */
+pub fn generic_test_scaffold(harness: Harness, path: string, language: string) -> string {
+  const imports = default_test_import_block(harness, language)
+  const namespace_header = scaffold_namespace_header(harness, path, language)
+  const test_name = derive_test_name(harness, path, language)
+  const body = scaffold_body_for_language(harness, language)
+  const declaration = placeholder_declaration(harness, test_name, language, body, true)
+  let parts: list = []
+  if namespace_header {
+    parts = parts + [namespace_header]
+  }
+  if imports {
+    parts = parts + [imports]
+  }
+  if declaration {
+    parts = parts + [declaration]
+  }
+  return join(parts, "\n\n").trim() + "\n"
+}
+
+/** Build a generic placeholder shell for non-test files. */
+pub fn generic_source_scaffold(
+  harness: Harness,
+  path: string,
+  language: string,
+  source_path: string? = nil,
+) -> string {
+  const namespace_header = scaffold_namespace_header(harness, path, language)
+  const subject = derive_template_subject(path, source_path)
+  const comment_prefix = scaffold_comment_prefix(harness, language)
+  const subject_suffix = if subject {
+    " ${subject}"
+  } else {
+    ""
+  }
+  const todo_line = "${comment_prefix} TODO: implement${subject_suffix}"
+  let parts: list = []
+  if namespace_header {
+    parts = parts + [namespace_header]
+  }
+  parts = parts + [todo_line]
+  return join(parts, "\n\n").trim() + "\n"
+}
+
+/** Build a deterministic generic scaffold when no template matches. */
+pub fn generic_scaffold_content(
+  harness: Harness,
+  path: string,
+  source_path: string? = nil,
+  language: string = "",
+) -> string {
+  const resolved_language = language_for_path_with_override(harness, path, language)
+  if is_test_file_path(harness, path) {
+    return generic_test_scaffold(harness, path, resolved_language)
+  }
+  return generic_source_scaffold(harness, path, resolved_language, source_path)
+}
+
+/** Count shared normalized subject parts between two template subjects. */
+pub fn shared_subject_part_count(left: string, right: string) -> int {
+  guard left && right else {
+    return 0
+  }
+  const left_parts = split_name_parts(left)
+  const right_parts = split_name_parts(right)
+  let seen = []
+  let shared = 0
+  for part in left_parts {
+    if part && right_parts.contains(part) && !seen.contains(part) {
+      seen = seen + [part]
+      shared = shared + 1
+    }
+  }
+  return shared
+}
+
+/** Infer the template category from a file path. */
+pub fn infer_template_category(path: string) -> string {
+  const lower = (path ?? "").lower()
+  if lower.contains("integration") || lower.contains("e2e") {
+    return "integration-test"
+  }
+  if lower.contains("__tests__") || lower.contains("_test") || lower.contains(".test.")
+    || lower.contains(".spec.")
+    || lower.contains("spec/")
+    || lower.contains("tests/") {
+    return "unit-test"
+  }
+  if lower.contains("handler") || lower.contains("controller") {
+    return "handler"
+  }
+  if lower.contains("middleware") {
+    return "middleware"
+  }
+  if lower.contains("model") {
+    return "model"
+  }
+  if lower.contains("service") {
+    return "service"
+  }
+  if lower.contains("helper") || lower.contains("util") {
+    return "helper"
+  }
+  return "class"
+}
+
+@complexity(allow)
+/** Score a template candidate against the target path and subject. */
+pub fn score_template_candidate(
+  tmpl: dict,
+  requested_directory: string,
+  target_path: string,
+  source_path: string,
+  target_subject: string,
+) -> int {
+  let score = 0
+  const template_directory = normalize_template_path(tmpl?.directory ?? "")
+  const template_related = normalize_template_path(tmpl?.relatedPath ?? "")
+  if source_path && template_related && template_related == source_path {
+    score = score + 400
+  } else if source_path && template_related {
+    score = score - 220
+  } else if target_path && template_related && template_related == target_path {
+    score = score + 250
+  }
+  const sample_subject = derive_template_subject(
+    tmpl?.sampleFile ?? tmpl?.relatedPath ?? "",
+    tmpl?.relatedPath,
+  )
+  if target_subject && sample_subject == target_subject {
+    score = score + 120
+  } else if target_subject && sample_subject {
+    const shared_parts = shared_subject_part_count(target_subject, sample_subject)
+    if shared_parts > 0 {
+      score = score + shared_parts * 20
+    } else if (tmpl?.scope ?? "") == "file" {
+      score = score - 140
+    } else {
+      score = score - 60
+    }
+  }
+  if requested_directory {
+    if template_directory == requested_directory {
+      score = score + 80
+    } else if template_directory && requested_directory.starts_with(template_directory + "/") {
+      score = score + 50
+    } else if !template_directory || template_directory == "." {
+      score = score + 20
+    }
+  } else if !template_directory || template_directory == "." {
+    score = score + 10
+  }
+  if tmpl?.compilable {
+    score = score + 5
+  }
+  // Penalize e2e/integration templates when the target is NOT in an e2e directory.
+  // This prevents e2e templates (which use Playwright/Cypress) from matching
+  // when the target is a unit test in a different directory.
+  const lower_template_dir = template_directory.lower()
+  const lower_target = (target_path ?? "").lower()
+  if (lower_template_dir.contains("e2e") || lower_template_dir.contains("integration"))
+    && !lower_target.contains("e2e")
+    && !lower_target.contains("integration") {
+    score = score - 200
+  }
+  return score
+}
+
+/**
+ * Minimum score a template candidate must reach to be trusted for
+ * deterministic scaffolding. File-scoped templates must be much better
+ * grounded than directory-scoped generics.
+ */
+pub fn minimum_template_score(tmpl: dict) -> int {
+  if (tmpl?.scope ?? "") == "file" {
+    return 100
+  }
+  return 20
+}
+
+/** Find the best matching template for the given language, category, and path. */
+pub fn best_template_match(
+  harness: Harness,
+  language: string,
+  category: string,
+  path: string? = nil,
+  source_path: string? = nil,
+) -> dict? {
+  let templates = list_template_entries(harness, language, category)
+  // Fall back to sibling test category when no exact match exists.
+  if (templates.count ?? 0) == 0 {
+    if category == "unit-test" {
+      templates = list_template_entries(harness, language, "integration-test")
+    } else if category == "integration-test" {
+      templates = list_template_entries(harness, language, "unit-test")
+    }
+  }
+  const requested_directory = normalize_template_path(dirname(path ?? "") ?? "")
+  const normalized_target_path = normalize_template_path(path ?? "")
+  const normalized_source_path = normalize_template_path(source_path ?? "")
+  const target_subject = derive_template_subject(path ?? "", source_path)
+  const is_test_category = category == "unit-test" || category == "integration-test"
+  // Score all candidates, then try them in order until one passes content validation.
+  let scored: list = []
+  for tmpl in templates {
+    const score = score_template_candidate(
+      tmpl,
+      requested_directory,
+      normalized_target_path,
+      normalized_source_path,
+      target_subject,
+    )
+    scored = scored + [{tmpl: tmpl, score: score}]
+  }
+  // Sort by score descending — try best first
+  const sorted = scored.sorted_by(
+    { a, b ->
+      const sa = a?.score ?? -1
+      const sb = b?.score ?? -1
+      sb - sa
+    },
+  )
+  for entry in sorted {
+    const tmpl = entry?.tmpl
+    if (entry?.score ?? -999) < minimum_template_score(tmpl) {
+      continue
+    }
+    const file_path = template_file_path(tmpl?.fileName ?? "")
+    const content = host_read_text(harness, file_path) ?? ""
+    if !content {
+      harness.obs.log_info(
+        "TEMPLATE_SKIP: manifest references ${file_path} but host_read_text returned nil (id=${tmpl?.id ?? ""})",
+      )
+      continue
+    }
+    // For test categories, validate the template actually contains a test
+    // function declaration. A test template that produces no test functions
+    // (e.g. only helpers) is worse than no template at all.
+    if is_test_category && !template_has_test_declaration(content) {
+      continue
+    }
+    return {template: tmpl, content: content}
+  }
+  return nil
+}
+
+/** Check whether content contains a test function declaration. */
+pub fn template_has_test_declaration(content: string) -> bool {
+  guard content else {
+    return false
+  }
+  // Check for test function patterns across all supported languages.
+  // These patterns match the declaration line, not the body.
+  return content.contains("#[test]")
+    || content.contains("#[tokio::test]")
+    || content.contains("def test_")
+    || content.contains("func Test")
+    || content.contains("@Test")
+    || content.contains("@test")
+    || content.contains("it(\"")
+    || content.contains("it('")
+    || content.contains("test(\"")
+    || content.contains("test('")
+    || content.contains("describe(")
+    || content.contains("fn test_")
+}
+
+/** Resolve a template request by ID, label, or best match. */
+pub fn resolve_template_request(harness: Harness, params: dict) -> dict? {
+  const manifest = load_template_manifest(harness)
+  if !manifest {
+    const path = params?.path ?? ""
+    return metadata_template_request(harness, path, params?.source_path ?? "")
+  }
+  if params?.id {
+    for tmpl in manifest.templates {
+      if tmpl.id == params?.id {
+        const content = host_read_text(harness, template_file_path(tmpl.fileName)) ?? ""
+        if content {
+          return {template: tmpl, content: content}
+        }
+      }
+    }
+  }
+  if params?.label {
+    const desired = (params?.label ?? "").lower()
+    for tmpl in manifest.templates {
+      if tmpl.label.lower() == desired {
+        const content = host_read_text(harness, template_file_path(tmpl.fileName)) ?? ""
+        if content {
+          return {template: tmpl, content: content}
+        }
+      }
+    }
+  }
+  const path = params?.path ?? ""
+  const language = language_for_path_with_override(harness, path, params?.language ?? "")
+  const category = params?.category ?? infer_template_category(path)
+  guard language else {
+    return nil
+  }
+  const manifest_match = best_template_match(
+    harness,
+    language,
+    category,
+    path,
+    params?.source_path ?? "",
+  )
+  if manifest_match {
+    return manifest_match
+  }
+  return metadata_template_request(harness, path, params?.source_path ?? "")
+}
+
+/** Render template content by replacing placeholder keys with values. */
+pub fn render_template_content(content: string, replacements: dict) -> string {
+  let rendered = content ?? ""
+  for key in keys(replacements ?? {}) {
+    rendered = rendered.replace("{${key}}", replacements[key] ?? "")
+  }
+  return rendered
+}
+
+fn placeholder_line_reason(line: string) -> string {
+  const raw = line ?? ""
+  const lower = raw.lower()
+  const normalized = lower.trim()
+  guard normalized else {
+    return ""
+  }
+  if lower.contains("todo!()") {
+    return "todo macro"
+  }
+  if lower.contains("notimplementederror") {
+    return "not-implemented sentinel"
+  }
+  if lower.contains("{body}") {
+    return "unfilled template body"
+  }
+  for phrase in [
+    "add your test cases here",
+    "placeholder for test cases",
+    "example test case",
+    "replace with actual test logic",
+    "replace with actual logic",
+    "placeholder implementation",
+    "test case not implemented",
+  ] {
+    if lower.contains(phrase) {
+      return phrase
+    }
+  }
+  if regex_match(r"(?i)^\s*(//|#)\s*TODO(?::|\b)", raw) {
+    return "TODO comment"
+  }
+  if regex_match(r"(?i)^\s*(//|#)\s*trivial\b", raw) {
+    return "trivial comment"
+  }
+  if lower.contains("panic!(\"todo\")") || lower.contains("panic(\"todo\")") {
+    return "todo panic"
+  }
+  if normalized.starts_with("pytest.skip(") || normalized.starts_with("skip(")
+    || normalized.starts_with("pending(")
+    || normalized.starts_with("todo(")
+    || normalized == "pass" {
+    return "placeholder statement"
+  }
+  if regex_match(r"^assert\s+(true|1|1\s*==\s*1)$", normalized)
+    || regex_match(
+      r"^expect\s*\(\s*(true|1)\s*\)\s*\.\s*tobe\s*\(\s*(true|1)\s*\)\s*;?$",
+      normalized,
+    )
+    || regex_match(r"^(true|1)\s*;?$", normalized) {
+    return "trivial assertion"
+  }
+  return ""
+}
+
+fn scaffold_noise_line(line: string) -> bool {
+  const normalized = (line ?? "").trim().lower()
+  if !normalized {
+    return true
+  }
+  if normalized.starts_with("#")
+    || normalized.starts_with("//")
+    || normalized.starts_with("/*")
+    || normalized.starts_with("*")
+    || normalized.starts_with("@")
+    || regex_match(r"^(import|from|package|using)\b", normalized)
+    || regex_match(r"^(async\s+def|def|class|func|fn|function)\b", normalized)
+    || regex_match(r"^(test|it|describe|context|suite)\s*\(", normalized)
+    || normalized == "{"
+    || normalized == "}"
+    || normalized == "end"
+    || normalized.ends_with("{")
+    || normalized.ends_with(":") {
+    return true
+  }
+  return false
+}
+
+fn scaffold_line_is_substantive(harness: Harness, line: string) -> bool {
+  const normalized = (line ?? "").trim().lower()
+  guard normalized else {
+    return false
+  }
+  // A trivial assertion such as `assert True` is placeholder evidence, never substantive.
+  if placeholder_line_reason(line) != "" {
+    return false
+  }
+  // Checked before the framework catalog, which every line would otherwise scan.
+  if !scaffold_noise_line(line) {
+    return true
+  }
+  if len(assertion_apis_for_line(harness, line)) > 0 {
+    return true
+  }
+  if regex_match(r"^assert\b", normalized)
+    || normalized.contains("pytest.raises(")
+    || normalized.contains(".assert_called")
+    || normalized.contains(".assert_awaited")
+    || normalized.contains(".assert_")
+    || normalized.contains("expect(")
+    || normalized.contains("require.")
+    || normalized.contains("assert.")
+    || normalized.contains("t.fail(")
+    || normalized.contains("t.fatal(")
+    || normalized.contains("t.error(") {
+    return true
+  }
+  return false
+}
+
+/**
+ * Structured placeholder analysis for edit rollback decisions.
+ *
+ * A TODO/trivial placeholder line is not enough to reject an entire file: many
+ * real task domains legitimately mention TODO/IN_PROGRESS/DONE. The structural
+ * guard rejects only when placeholder evidence exists and no substantive code or
+ * assertion evidence exists anywhere in the same body/file. It also returns the
+ * first triggering line so edit feedback can be actionable instead of looping on
+ * an opaque "still placeholder" message.
+ */
+pub fn scaffold_text_placeholder_body_analysis(
+  harness: Harness,
+  path: string,
+  content: string,
+) -> dict {
+  const text = content ?? ""
+  guard text else {
+    return {placeholder: false, reason: "empty"}
+  }
+  let first_reason = ""
+  let first_line_text = ""
+  let first_line_number: int = 0
+  let placeholder_count: int = 0
+  let substantive_count: int = 0
+  let line_number: int = 1
+  for line in text.split("\n") {
+    const reason = placeholder_line_reason(line)
+    if reason {
+      placeholder_count = placeholder_count + 1
+      if first_line_number == 0 {
+        first_line_number = line_number
+        first_line_text = to_string(line ?? "").trim()
+        first_reason = reason
+      }
+    }
+    if scaffold_line_is_substantive(harness, line) {
+      substantive_count = substantive_count + 1
+    }
+    line_number = line_number + 1
+  }
+  const placeholder = placeholder_count > 0 && substantive_count == 0
+  return {
+    placeholder: placeholder,
+    placeholder_count: placeholder_count,
+    substantive_count: substantive_count,
+    reason: first_reason,
+    line: first_line_number,
+    line_text: first_line_text,
+  }
+}
+
+/** Detect whether text still looks like a placeholder or vacuous scaffold body. */
+pub fn scaffold_text_has_placeholder_body(harness: Harness, path: string, content: string) -> bool {
+  return scaffold_text_placeholder_body_analysis(harness, path, content)?.placeholder ?? false
+}
+
+/** Format a template result as a human-readable string with metadata and content. */
+pub fn format_template_result(tmpl: dict, content: string) -> string {
+  let out = "## ${tmpl?.label ?? ""}\n"
+  out = "${out}ID: ${tmpl?.id ?? ""}\n"
+  out = "${out}Language: ${tmpl?.language ?? ""}, Category: ${tmpl?.category ?? ""}, Scope: ${tmpl?.scope ?? ""}\n"
+  if tmpl?.sampleFile {
+    out = "${out}Sample: ${tmpl?.sampleFile}\n"
+  }
+  if tmpl?.relatedPath {
+    out = "${out}Related path: ${tmpl?.relatedPath}\n"
+  }
+  if tmpl?.source {
+    out = "${out}Source: ${tmpl?.source} (${tmpl?.freshness ?? "unknown"})\n"
+  }
+  out = "${out}Placeholders: ${join(tmpl?.placeholders ?? [], ", ")}\n"
+  if tmpl?.compilable {
+    out = "${out}Status: compile-validated\n"
+  }
+  out = out + "\n```\n" + content + "\n```"
+  return out
+}
+
+/** Handle a scaffold({ intent: "list" }) request and return formatted results. */
+pub fn template_list_handler(harness: Harness, params: dict) -> string {
+  const manifest = load_template_manifest(harness)
+  if !manifest {
+    return "No template library loaded. Run scan first."
+  }
+  const {language = "", category = ""} = params ?? {}
+  const templates = list_template_entries(harness, language, category)
+  if len(templates) == 0 {
+    if language {
+      return "No templates found for ${language}"
+    }
+    return "No templates found"
+  }
+  let lines = []
+  for tmpl in templates {
+    const compiled = if tmpl.compilable {
+      " [compiled]"
+    } else {
+      ""
+    }
+    const dir = if tmpl.directory {
+      " (${tmpl.directory})"
+    } else {
+      ""
+    }
+    const sample = if tmpl.sampleFile {
+      " sample=${tmpl.sampleFile}"
+    } else {
+      ""
+    }
+    const related = if tmpl.relatedPath {
+      " related=${tmpl.relatedPath}"
+    } else {
+      ""
+    }
+    lines = lines
+      + [
+        "- ${tmpl.id}: ${tmpl.label} [${tmpl.scope}, ${tmpl.category}]${dir}${sample}${related}${compiled}",
+      ]
+  }
+  return join(lines, "\n")
+}
+
+/** Handle a scaffold({ intent: "get" }) request and return formatted template content. */
+pub fn template_get_handler(harness: Harness, params: dict) -> string {
+  const manifest = load_template_manifest(harness)
+  if !manifest {
+    return "No template library loaded. Run scan first."
+  }
+  const result = resolve_template_request(harness, params)
+  if !result {
+    return "Template not found. Use scaffold({ intent: \"list\" }) to see available IDs."
+  }
+  return format_template_result(result?.template ?? {}, result?.content ?? "")
+}
+
+fn scaffold_dispatch_result(
+  text: string,
+  mutation_status: EditMutationStatus,
+  rejection_class: string,
+  changed_paths: list<string> = [],
+) -> EditDispatchResult {
+  const post_edit_check = {
+    schema: "burin.post_edit_check.v1",
+    status: "none",
+    blocking_diagnostics: false,
+    diff_sanity_advisory: false,
+    needs_next_turn_before_verify: false,
+  }
+  return {
+    text: text,
+    edit_outcome: tool_edit_outcome_from_facts(mutation_status, rejection_class, post_edit_check),
+    diagnostics_error_count: nil,
+    changed_paths: changed_paths,
+  }
+}
+
+/** Handle a scaffold request and retain its mutation outcome for live dispatch. */
+pub fn template_scaffold_result(harness: Harness, params: dict) -> EditDispatchResult {
+  const intent = (params?.intent ?? "").trim()
+  if intent == "list" {
+    return scaffold_dispatch_result(template_list_handler(harness, params), "none", "none")
+  }
+  if intent == "get" {
+    return scaffold_dispatch_result(template_get_handler(harness, params), "none", "none")
+  }
+  if intent && intent != "create" {
+    return scaffold_dispatch_result(
+      "Error: unknown intent '${intent}'. Valid intents: list, get, create (default).",
+      "not_applied",
+      "invalid_request",
+    )
+  }
+  const path = params?.path ?? ""
+  guard path else {
+    return scaffold_dispatch_result(
+      "Missing required parameter: path",
+      "not_applied",
+      "invalid_request",
+    )
+  }
+  const overwrite = params?.overwrite ?? false
+  if host_file_exists(harness, path) && !overwrite {
+    return scaffold_dispatch_result(
+      "File already exists: ${path}. scaffold only creates new files. Use edit() instead.",
+      "not_applied",
+      "stale_source",
+    )
+  }
+  const result = resolve_template_request(harness, params)
+  const language = if result {
+    result?.template?.language
+      ?? language_for_path_with_override(harness, path, params?.language ?? "")
+  } else {
+    language_for_path_with_override(harness, path, params?.language ?? "")
+  }
+  let replacements = {
+    body: params?.body ?? scaffold_body_for_language(harness, language),
+    testName: params?.test_name ?? derive_template_test_name(harness, path, language),
+    name: params?.name ?? to_pascal_case(derive_template_subject(path, params?.source_path ?? "")),
+  }
+  const package_name = scaffold_package_name(harness, path, language)
+  if package_name {
+    replacements = replacements + {package: package_name}
+  }
+  const content = if result {
+    render_template_content(result?.content ?? "", replacements)
+  } else {
+    generic_scaffold_content(harness, path, params?.source_path ?? "", params?.language ?? "")
+  }
+  const _ = capture_post_edit_format_baseline(harness, path)
+  const write_result = host_write_file(harness, path, content, overwrite) ?? {}
+  if !write_result.success {
+    return scaffold_dispatch_result("Error: ${write_result.message}", "not_applied", "other")
+  }
+  const format_note = auto_format_edited_file(harness, path).note.trim()
+  // host_write_file already emits the uniform `host_write_receipt_text`
+  // stdout marker consumed by eval reporting.
+  let lines = if result {
+    ["Scaffolded ${path} from template ${result?.template?.id ?? ""}"]
+  } else {
+    [
+      "Scaffolded ${path} from generic ${if is_test_file_path(harness, path) { "test" } else { "file" }} shell",
+    ]
+  }
+  if result?.template?.source {
+    lines = lines
+      + [
+        "Template source: ${result?.template?.source} (${result?.template?.freshness ?? "unknown"})",
+      ]
+  }
+  lines = lines + [write_result.message] + (format_note ? [format_note] : [])
+  const symbols = actionable_outline_symbol_names(harness, path)
+  if len(symbols) > 0 {
+    lines = lines + ["Editable symbols: ${join(symbols, ", ")}"]
+  }
+  return scaffold_dispatch_result(
+    append_snapshot_to_result(harness, join(lines, "\n"), path),
+    "applied",
+    "none",
+    applied_edit_changed_paths(harness, path),
+  )
+}
+
+/** Compatibility wrapper for direct callers that only consume rendered text. */
+pub fn template_scaffold_handler(harness: Harness, params: dict) -> string {
+  return template_scaffold_result(harness, params).text
+}

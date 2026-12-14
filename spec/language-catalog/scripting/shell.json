@@ -1,0 +1,116 @@
+  {
+    "id": "shell",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)Makefile$",
+        "line": "^\\s*\\.?[A-Za-z0-9_.-]*test[A-Za-z0-9_.-]*\\s*:",
+        "note": "A Makefile is shared; only its test targets define what the verifier runs."
+      },
+      {
+        "path": "(^|/)justfile$",
+        "line": "^\\s*[A-Za-z0-9_.-]*test[A-Za-z0-9_.-]*\\s*:",
+        "note": "A justfile is shared; only its test recipes count."
+      },
+      {
+        "path": "(^|/)test/test_helper\\.bash$",
+        "note": "Bats' global setup hook."
+      },
+      {
+        "path": "(^|/)tests/test_helper\\.bash$",
+        "note": "Bats' global setup hook."
+      }
+    ],
+    "testRunnerStubNames": [
+      "bats"
+    ],
+    "name": "Shell/Bash",
+    "lineComment": "#",
+    "extensions": [
+      "sh",
+      "bash",
+      "zsh"
+    ],
+    "testFilePatterns": [
+      ".bats",
+      "_test.sh",
+      ".test.sh"
+    ],
+    "importPrefixes": [
+      "source ",
+      ". "
+    ],
+    "importPathRegex": "(?:source|\\.)\\s+(?:['\"]([^'\"]+)['\"]|([^\\s]+))",
+    "testFrameworks": [
+      "bats",
+      "shunit2"
+    ],
+    "testFrameworkParsers": {
+      "bats": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectRegexes": [
+              "(?m)^(?:not )?ok \\d+"
+            ],
+            "totalPatterns": [
+              "(\\d+) tests?,\\s+\\d+ failures?"
+            ],
+            "failedPatterns": [
+              "\\d+ tests?,\\s+(\\d+) failures?"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^not ok \\d+\\s+(.+)$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "test_helper.bash",
+      "test_helper.sh",
+      "setup.sh"
+    ],
+    "resolveExtensions": [
+      "sh",
+      "bash",
+      "zsh"
+    ],
+    "testCommands": {
+      "bats": "bats test/",
+      "shunit2": "bash test_runner.sh"
+    },
+    "buildCommands": {
+      "lint": "shellcheck"
+    },
+    "fastCheck": "bash -n",
+    "staticCheck": {
+      "command": "shellcheck --format=json $FILE 2>/dev/null",
+      "tier": "cheap",
+      "note": "shellcheck JSON; error-level findings only (warnings are style, not post-edit regressions)."
+    },
+    "defaultTestImports": [],
+    "assertionPatterns": [],
+    "scaffoldStub": "echo \"TODO\"",
+    "entryPointFiles": [],
+    "packageManifests": [
+      "Makefile"
+    ],
+    "sourceCorroboratedManifests": [
+      "Makefile"
+    ],
+    "testDirectoryNames": [
+      "tests",
+      "test"
+    ],
+    "testScopingHint": "Run 'bats path/to/test_file.bats' or 'bash path/to/test_script.sh' to scope to a specific test file.",
+    "testFileCommand": {
+      "sh": "bash {file}",
+      "bash": "bash {file}",
+      "zsh": "zsh {file}",
+      "bats": "bats {file}"
+    }
+  }

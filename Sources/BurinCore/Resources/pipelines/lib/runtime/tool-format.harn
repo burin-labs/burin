@@ -1,0 +1,116 @@
+// lib/runtime/tool-format.harn — the ONE canonical tool-call wire-format
+// resolver shared by every model-facing seam.
+//
+// The active wire format ("text" / "json" / "native") decides how each
+// model-facing surface shapes itself: the edit tool SCHEMA descriptions, the
+// edit-error recovery examples, the prompt-format exemplars, and the
+// assistant-prefill text-tag suppression. Before this leaf existed those seams
+// each re-derived the format with subtly different precedence — and prefill in
+// particular lacked the catalog backstop, so an empty runtime fact let a native
+// model receive a `<tool_call>` text tag in its native channel.
+//
+// Keeping the resolver here, importing only the dependency-free `host/runtime`
+// wrapper plus the `runtime_introspection` / `llm_resolve_model` builtins, lets
+// the tool-surface, edit-error, and prefill modules all route through exactly
+// one resolution path with no import cycle.
+import { host_pipeline_input } from "../host/runtime"
+import { runtime_session_model_input } from "./model-selection"
+
+/**
+ * The catalog's default tool-call wire format for the currently selected model,
+ * or "" when no model is selected / the catalog can't resolve it.
+ *
+ * This is the registration-time backstop. Several seams freeze their shape ONCE
+ * up front — before the first llm_call populates
+ * `runtime_introspection().tool_format` — and on the headless eval surface the
+ * pipeline input never carries an explicit `tool_format`. Without this lookup
+ * the format would resolve to "" and the text/heredoc branch would be taught to
+ * a NATIVE model (passing `<<EOF` delimiters literally into the tool-API content
+ * argument).
+ *
+ * `llm_resolve_model(<selected model>).tool_format` is the same catalog signal
+ * Harn's own resolver uses, so callers register with the model's REAL format
+ * (native for a native model, json for a fenced-JSON model such as local-qwen3.6,
+ * text for a heredoc-pinned model). Model-agnostic: nothing here is hardcoded to
+ * a format.
+ */
+pub fn selected_model_default_tool_format(harness: Harness) -> string {
+  const input = runtime_session_model_input(harness, host_pipeline_input(harness.env) ?? {})
+  const selected_format = to_string(input?.selected_tool_format ?? "").trim()
+  if selected_format {
+    return selected_format
+  }
+  const model = to_string(input?.selected_model ?? "").trim()
+  if !model {
+    return ""
+  }
+  const resolved = try {
+    harness.llm.resolve_model(model)
+  } catch {
+    nil
+  }
+  return to_string(resolved?.tool_format ?? "").trim()
+}
+
+/**
+ * The catalog's tool format for the LIVE route, or "" before any call has run.
+ *
+ * Runtime introspection reports facts for the most recent `llm_call` on this
+ * thread — whatever its call role. Its `tool_format` is therefore a property of
+ * that CALL, not of the route we are about to shape. Burin runs structured
+ * classifier calls (fenced-JSON, no tools) before the agent's tool surface is
+ * built, so reading that field taught the agent fenced-JSON while the agent's
+ * own calls ran the route's heredoc grammar — and every call the model made was
+ * dropped with no result, no error, and no nudge.
+ *
+ * The route IDENTITY is still the right thing to take from introspection: it
+ * follows a runtime model switch that a stale `selected_model` would miss. So
+ * read provider/model from the live snapshot and ask the catalog for the
+ * format, exactly as the registration-time backstop does.
+ */
+fn live_route_default_tool_format(harness: {llm: HarnessLlm, runtime: HarnessRuntime}) -> string {
+  const snapshot = try {
+    harness.runtime.introspection()
+  } catch {
+    nil
+  }
+  const model = to_string(snapshot?.model ?? "").trim()
+  if !model {
+    return ""
+  }
+  const resolved = try {
+    harness.llm.resolve_model(model)
+  } catch {
+    nil
+  }
+  return to_string(resolved?.tool_format ?? "").trim()
+}
+
+/**
+ * Resolve the active tool-call wire format ("text" / "json" / "native").
+ *
+ * Prefers an explicit `tool_format` carried on the options dict (what the
+ * workflow threads through when it has already resolved the model), then the
+ * live route's catalog format, then the selected model's catalog default.
+ * The catalog default is what keeps an up-front shape-freeze correct on surfaces
+ * where neither an explicit format nor a populated runtime fact is available yet
+ * (the headless eval surface): without it the empty case fell through to the
+ * text/heredoc branch and mis-taught native models. Returns "" only when none of
+ * the three resolve — callers hand that "" to the Harn seam, which applies the
+ * runtime's own global default.
+ *
+ * This is the single format-detection path; every model-facing Burin seam routes
+ * through it (tool surface, edit-error examples, assistant-prefill suppression)
+ * so no surface resolves the format differently.
+ */
+pub fn resolve_tool_format(harness: Harness, options: dict = {}) -> string {
+  const direct = to_string(options?.tool_format ?? options?.selected_tool_format ?? "").trim()
+  if direct {
+    return direct
+  }
+  const live = live_route_default_tool_format(pick(harness, ["llm", "runtime"]))
+  if live {
+    return live
+  }
+  return selected_model_default_tool_format(harness)
+}

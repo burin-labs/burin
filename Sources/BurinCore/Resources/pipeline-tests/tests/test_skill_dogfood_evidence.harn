@@ -1,0 +1,72 @@
+import { skill_dogfood_evidence_index } from "../../pipelines/lib/eval/skill-dogfood/evidence-index"
+import {
+  finalize_skill_dogfood_report,
+  render_skill_dogfood_markdown,
+} from "../../pipelines/lib/eval/skill-dogfood/report"
+
+fn report_with_headless_artifacts() -> dict {
+  return {
+    schema_version: 1,
+    kind: "skill_dogfood_report",
+    summary: {status: "pass", passed: 1, total: 1, max_card_tokens: 321, failures: []},
+    card_budget_tokens: 900,
+    live_model_trials_summary: {
+      status: "pass",
+      passed: 1,
+      total: 1,
+      failures: [],
+      input_tokens: 1000,
+      output_tokens: 20,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+      transcript_quality_passed: 1,
+      transcript_quality_failures: [],
+      transcript_quality_warnings: [],
+      prompt_cache_observations: {},
+      prompt_cache_warnings: [],
+      estimated_context_tokens: 100,
+    },
+    live_model_trials: [
+      {
+        id: "zsh-worktree-agent-rules",
+        mode: "mock_headless",
+        artifact_dir: "/tmp/headless",
+        project_root: "/tmp/headless/zsh-worktree-agent-rules",
+        conversation: {
+          session_store_path: "/tmp/headless/zsh-worktree-agent-rules/.harn/session-store.sqlite",
+        },
+        transcript_quality: {llm_artifact: {path: "/tmp/headless/llm-mock.jsonl"}},
+      },
+    ],
+  }
+}
+
+pipeline test_skill_dogfood_evidence_index_promotes_headless_artifact_files(task: any) {
+  const report = report_with_headless_artifacts()
+  const index = skill_dogfood_evidence_index(report, 900)
+  const files = index?.headless?.artifact_files ?? []
+  assert(len(files) == 1, "expected one headless artifact file row")
+  assert(files[0]?.id == "zsh-worktree-agent-rules", "artifact row should keep fixture id")
+  assert(files[0]?.mode == "mock_headless", "artifact row should keep probe mode")
+  assert(files[0]?.artifact_dir == "/tmp/headless", "artifact row should expose artifact dir")
+  assert(
+    files[0]?.session_store_path
+      == "/tmp/headless/zsh-worktree-agent-rules/.harn/session-store.sqlite",
+    "artifact row should expose canonical session store path",
+  )
+  assert(
+    files[0]?.llm_artifact_path == "/tmp/headless/llm-mock.jsonl",
+    "artifact row should expose raw LLM JSONL path",
+  )
+}
+
+pipeline test_skill_dogfood_markdown_renders_headless_artifact_files(task: any) {
+  const report = finalize_skill_dogfood_report(report_with_headless_artifacts())
+  const markdown = render_skill_dogfood_markdown(report)
+  assert(
+    markdown.contains("### Headless Artifact Files"),
+    "markdown should include artifact file table",
+  )
+  assert(markdown.contains("/tmp/headless/llm-mock.jsonl"), "markdown should link raw LLM JSONL")
+  assert(markdown.contains("session-store.sqlite"), "markdown should link canonical session store")
+}

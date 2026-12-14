@@ -1,0 +1,82 @@
+import {
+  fresh_tool_outcome_test_session,
+  tool_outcome_event_router,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+import { verify_cadence_of } from "../../pipelines/lib/runtime/workflow/verify-cadence"
+
+fn run_call(tool_call_id: string) -> dict {
+  return {
+    type: "tool_call",
+    tool_call_id: tool_call_id,
+    tool_name: "run",
+    kind: "execute",
+    raw_input: {command: "pytest"},
+  }
+}
+
+fn counted_as_executed(runtime: HarnessRuntime, session_id: string) -> bool {
+  return verify_cadence_of(runtime, session_id).checkRuns == 1
+}
+
+pipeline test_tool_outcomes_require_typed_nonexecution_evidence(harness: Harness) {
+  const sid = "batch_disposition_prose_" + harness.random.uuid()
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  tool_outcome_event_router(harness, sid, run_call("executed_failure"))
+  tool_outcome_event_router(
+    harness,
+    sid,
+    {
+      type: "tool_call_update",
+      tool_call_id: "executed_failure",
+      tool_name: "run",
+      status: "completed",
+      raw_output: {
+        text: "[skipped dependent `run` call from this turn]\nThis call was not executed.",
+      },
+    },
+  )
+  assert(
+    counted_as_executed(harness.runtime, sid),
+    "prose without a typed receipt must not suppress an executed check",
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/**
+ * The disposition table the TUI's decoded tool-call update is tested against
+ * too (engine/tests/tool_batch_dispositions.rs), so the two readers of Harn's
+ * receipt cannot disagree about which calls ran.
+ */
+pipeline test_tool_outcomes_agree_with_the_shared_disposition_table(harness: Harness) {
+  const table = json_parse(harness.fs.read_text("../fixtures/tool-batch-dispositions.json"))
+  assert(len(table?.cases ?? []) > 0, "the disposition table has cases")
+  for case in table.cases {
+    const receipt = {
+      schema: case?.schema ?? table.schema,
+      disposition: case.disposition,
+      reason: "effect_phase_boundary",
+    }
+    const sid = "batch_disposition_table_" + harness.random.uuid()
+    fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+    tool_outcome_event_router(harness, sid, run_call("table_call"))
+    let update = {
+      type: "tool_call_update",
+      tool_call_id: "table_call",
+      tool_name: "run",
+      status: "completed",
+      raw_output: {text: "not run"},
+    }
+    if case.location == "top_level" {
+      update = update + {dispatch_receipt: receipt}
+    } else {
+      update = update + {raw_output: {text: "not run", dispatch_receipt: receipt}}
+    }
+    tool_outcome_event_router(harness, sid, update)
+    assert_eq(
+      counted_as_executed(harness.runtime, sid),
+      !case.not_executed,
+      "case ${json_stringify(case)}",
+    )
+    fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  }
+}

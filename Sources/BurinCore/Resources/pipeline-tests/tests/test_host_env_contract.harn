@@ -1,0 +1,74 @@
+// Typed boundary coverage for `lib/host/env.harn`: valid host envelopes cross
+// once as closed facts, while malformed/crossed variants lose authority before
+// `workspace/env` can render or default them.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_env_install, host_env_profile } from "../../pipelines/lib/host/env"
+
+pipeline test_env_contract_normalizes_canonical_host_and_profile_facts(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "env",
+        method: "install",
+        unregistered_ok: true,
+        result: {
+          id: "go",
+          display_name: "Go",
+          host: "macOS",
+          command: "brew install go",
+          dry_run: false,
+          result: {
+            id: "go",
+            display_name: "Go",
+            category: "runtime",
+            status: {kind: "found", version: "1.22.0", path: "/usr/local/bin/go"},
+          },
+        },
+      },
+    ],
+    { _ ->
+      // Install is what a host still owns of `env.*`: it mutates this machine.
+      // The catalog and the scan moved to `lib/host/env-detect.harn` in
+      // bc#8991 and are covered by `test_env_detect.harn` against the real
+      // machine, so there is nothing left to fixture for them here.
+      const install = host_env_install("go", false)
+      assert(install.ok, "canonical install receipt succeeds")
+      assert_eq(
+        install.result?.status?.path,
+        "/usr/local/bin/go",
+        "post-install detection is typed",
+      )
+    },
+  )
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "go.mod"), "module example.com/typed-env\n")
+      const profile = host_env_profile(harness.fs, root, false)
+      assert_eq(profile.profile.schemaVersion, 1, "live profile preserves its schema version")
+      assert(profile.profile.runtimes.contains("go"), "live profile derives Go from go.mod")
+    },
+  )
+}
+
+pipeline test_env_contract_rejects_malformed_and_crossed_host_facts(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "env",
+        method: "install",
+        unregistered_ok: true,
+        result: {
+          id: "go",
+          display_name: "Go",
+          host: "macOS",
+          command: "brew install go",
+          dry_run: false,
+        },
+      },
+    ],
+    { _ -> assert(!host_env_install("go", false).ok, "install without post-check fails closed") },
+  )
+}

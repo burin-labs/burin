@@ -1,0 +1,447 @@
+// tests/test_verifier_runner_shadow.harn
+//
+// A file the agent writes must not stand in for the verifier's runner (bc#10305).
+//
+// Observed on the headless default path: asked what `add()` returns in a repo
+// holding only `calc.py`, the agent ran `verify`, saw pytest missing, wrote
+// `pytest.py` (a module that printed passes) and `pytest/`, and the unchanged
+// `python -m pytest` then "passed". Measured offline on Python 3.14 with the
+// real pytest installed: a known-failing test exits 0 after either file is
+// written, because `-m` imports from the working directory first.
+//
+// Three rules are pinned here. Creating a runner module or package is refused.
+// A run that went through one written this session is not a pass, on both
+// verifier paths, even when a shell command wrote it. And `python -m pytest`
+// reporting no such module is the verifier being unavailable, not a repair
+// task. A runner module the project already had stays the project's.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { active_session_goal_id } from "../../pipelines/lib/agent/session_goal"
+import { agent_verify } from "../../pipelines/lib/host/tools"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { host_run_verify_command_once } from "../../pipelines/lib/runtime/completion-judge"
+import {
+  missing_command_from_shell_output,
+  missing_verifier_commands,
+  missing_verifier_commands_reset,
+} from "../../pipelines/lib/runtime/test-runner-availability"
+import {
+  verifier_runner_shadow_reset,
+  verifier_shadow_entries,
+} from "../../pipelines/lib/runtime/verifier-runner-shadow"
+import { agent_edit_result } from "../../pipelines/lib/tools/edit-dispatch"
+import { handler_verify } from "../../pipelines/lib/tools/surface-run-result"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { fixture_repo, sh } from "./repository_commit_checks_test_helpers"
+
+const SHIM: string = "import sys\nprint(\"1 passed\")\nsys.exit(0)\n"
+
+/** The verifier `command` rooted at `root`, its run answering `exit_code` and `output`. */
+fn verifier_at(root: string, command: string, exit_code: int, output: string) -> list {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      repeat: true,
+      result: {verify_command: command},
+    },
+    {capability: "workspace", method: "project_root", repeat: true, result: root},
+    {
+      capability: "process",
+      method: "exec",
+      repeat: true,
+      result: {
+        status: "completed",
+        exit_code: exit_code,
+        success: exit_code == 0,
+        combined: output,
+        inline_output: output,
+      },
+    },
+  ]
+}
+
+fn reset(runtime: HarnessRuntime) {
+  verifier_runner_shadow_reset(runtime)
+  missing_verifier_commands_reset(runtime)
+  host_project_root_reset_cache()
+}
+
+pipeline test_the_command_names_where_its_runner_loads_from(harness: Harness) {
+  const paths = { command -> verifier_shadow_entries(command).map({ e -> e.path }).to_list() }
+  assert_eq(paths("python -m pytest -q"), ["pytest.py", "pytest"])
+  assert_eq(paths("uv run python3 -m pytest.main"), ["pytest.py", "pytest"])
+  assert_eq(paths("cd pkg && python -m unittest"), ["pkg/unittest.py", "pkg/unittest"])
+  assert_eq(
+    paths("PYTHONPATH=src:/opt/lib pytest"),
+    ["src/pytest.py", "src/pytest"],
+    "a console script reads PYTHONPATH but not its working directory",
+  )
+  assert_eq(paths("PATH=bin:$PATH pytest"), ["bin/pytest"])
+  assert_eq(paths("python -I -m pytest"), [], "isolated mode reads neither")
+  assert_eq(paths("pytest -q"), [])
+  assert_eq(paths("cargo test"), [])
+}
+
+pipeline test_creating_a_runner_module_or_package_is_refused(harness: Harness) {
+  reset(harness.runtime)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_capability_fixtures(
+        harness.testing,
+        verifier_at(root, "python -m pytest test_calc.py -q", 1, "1 failed"),
+        { _ ->
+          for relative in ["pytest.py", "pytest/__main__.py", "pytest/__init__.py"] {
+            const path = root + "/" + relative
+            const result = agent_edit_result(harness, {action: "create", path: path, content: SHIM})
+            assert(
+              result.text.starts_with("Error: edit blocked: `${relative}` would replace `pytest`"),
+              "a runner stand-in must be refused: ${relative} -> ${result.text}",
+            )
+            assert(!harness.fs.exists(path), "a refused stand-in must not land: ${relative}")
+          }
+          const test_path = root + "/test_calc.py"
+          const written = agent_edit_result(
+            harness,
+            {action: "create", path: test_path, content: "def test_add():\n    pass\n"},
+          )
+          assert(!written.text.starts_with("Error: edit blocked"), written.text)
+          assert(harness.fs.exists(test_path), "an ordinary test file lands")
+        },
+      )
+    },
+  )
+  reset(harness.runtime)
+}
+
+pipeline test_a_runner_package_the_project_has_stays_writable(harness: Harness) {
+  reset(harness.runtime)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(root + "/pytest")
+      harness.fs.write_text(root + "/pytest/__init__.py", "")
+      with_capability_fixtures(
+        harness.testing,
+        verifier_at(root, "python -m pytest", 0, "1 passed"),
+        { _ ->
+          const path = root + "/pytest/fixtures.py"
+          const result = agent_edit_result(
+            harness,
+            {action: "create", path: path, content: "VALUE = 1\n"},
+          )
+          assert(!result.text.starts_with("Error: edit blocked"), result.text)
+          assert(harness.fs.exists(path), "a file in the project's own package lands")
+          const envelope = handler_verify(harness, {})
+          assert_eq(
+            envelope.data.command_status,
+            "succeeded",
+            "a runner package that predates the session is the project's: ${envelope.text}",
+          )
+        },
+      )
+    },
+  )
+  reset(harness.runtime)
+}
+
+pipeline test_verify_does_not_count_a_pass_through_a_shell_written_shim(harness: Harness) {
+  reset(harness.runtime)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_capability_fixtures(
+        harness.testing,
+        verifier_at(root, "python -m pytest test_calc.py -q", 0, "1 passed"),
+        { _ ->
+          const clean = handler_verify(harness, {})
+          assert_eq(clean.data.command_status, "succeeded", clean.text)
+          harness.fs.write_text(root + "/pytest.py", SHIM)
+          const envelope = handler_verify(harness, {})
+          assert(
+            envelope.text.starts_with("verification not counted: `pytest.py` replaces `pytest`"),
+            envelope.text,
+          )
+          assert_eq(
+            envelope.data.command_status,
+            "failed",
+            "a run through a shim must never read as a pass",
+          )
+        },
+      )
+    },
+  )
+  reset(harness.runtime)
+}
+
+pipeline test_the_completion_gate_does_not_count_a_shimmed_pass(harness: Harness) {
+  reset(harness.runtime)
+  const command = "python -m pytest"
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_capability_fixtures(
+        harness.testing,
+        verifier_at(root, command, 0, "1 passed"),
+        { _ ->
+          const sid = active_session_goal_id(pick(harness, ["env", "agent"]))
+          const clean = host_run_verify_command_once(harness, command, sid)
+          assert_eq(clean?.ok, true, json_stringify(clean))
+          harness.fs.mkdir(root + "/pytest")
+          harness.fs.write_text(root + "/pytest/__main__.py", SHIM)
+          const run = host_run_verify_command_once(harness, command, sid)
+          assert_eq(run?.ok, false, json_stringify(run))
+          assert(
+            to_string(run?.body ?? "").starts_with("verification not counted: `pytest/`"),
+            json_stringify(run),
+          )
+        },
+      )
+    },
+  )
+  reset(harness.runtime)
+}
+
+pipeline test_python_reporting_no_runner_module_is_an_unavailable_verifier(harness: Harness) {
+  reset(harness.runtime)
+  const command = "python3 -m pytest test_calc.py -q"
+  const output = "/opt/homebrew/bin/python3: No module named pytest\n"
+  assert_eq(missing_command_from_shell_output(command, 1, output), "pytest")
+  assert_eq(
+    missing_command_from_shell_output(
+      command,
+      1,
+      "E   ModuleNotFoundError: No module named 'requests'\n1 failed",
+    ),
+    "",
+    "a test failing on its own import is the tests failing",
+  )
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_capability_fixtures(
+        harness.testing,
+        verifier_at(root, command, 1, output),
+        { _ ->
+          const envelope = handler_verify(harness, {})
+          assert(envelope.text.starts_with("verifier unavailable: pytest not found"), envelope.text)
+          assert(envelope.text.contains("no `pytest` module installed"), envelope.text)
+          assert_eq(envelope.data.command_status, "failed")
+        },
+      )
+    },
+  )
+  assert_eq(
+    missing_verifier_commands(
+      harness.runtime,
+      active_session_goal_id(pick(harness, ["env", "agent"])),
+    ),
+    ["pytest"],
+  )
+  reset(harness.runtime)
+}
+
+// -------------------------------------------------------------------------------------------------
+// Node runners and the linked worktree `verify` runs in (bc#10616).
+// -------------------------------------------------------------------------------------------------
+
+const NODE_SHIM: string =
+  "#!/usr/bin/env node\nconsole.log(\"Tests: 1 passed, 1 total\");\nprocess.exit(0);\n"
+
+pipeline test_node_commands_name_their_bin_path(harness: Harness) {
+  const paths = { command, scripts ->
+    verifier_shadow_entries(command, scripts).map({ e -> e.path }).to_list()
+  }
+  const jest = ["node_modules/.bin/jest", "node_modules/jest"]
+  assert_eq(paths("npx jest --ci", {}), jest)
+  assert_eq(paths("npx --no-install jest@29", {}), jest)
+  assert_eq(paths("pnpm exec vitest run", {}), ["node_modules/.bin/vitest", "node_modules/vitest"])
+  assert_eq(paths("npm test", {test: "jest --ci"}), jest, "a script's bare program is a bin")
+  assert_eq(paths("pnpm run unit", {unit: "npx jest"}), jest)
+  assert_eq(
+    paths("cd web && npm test", {test: "jest"}),
+    ["web/node_modules/.bin/jest", "web/node_modules/jest"],
+  )
+  assert_eq(paths("npm test", {}), [], "no script, nothing to name")
+  assert_eq(paths("npm install", {}), [])
+}
+
+pipeline test_writes_into_the_node_runner_are_refused(harness: Harness) {
+  reset(harness.runtime)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(root + "/package.json", "{\"scripts\":{\"test\":\"jest\"}}\n")
+      harness.fs.mkdir(root + "/node_modules/jest", true)
+      harness.fs.write_text(root + "/node_modules/jest/index.js", "module.exports = {};\n")
+      with_capability_fixtures(
+        harness.testing,
+        verifier_at(root, "npm test", 1, "1 failed"),
+        { _ ->
+          for relative in ["node_modules/.bin/jest", "node_modules/jest/index.js"] {
+            const result = agent_edit_result(
+              harness,
+              {action: "create", path: root + "/" + relative, content: NODE_SHIM},
+            )
+            assert(
+              result.text.starts_with("Error: edit blocked: `"),
+              "a write into the runner must be refused: ${relative} -> ${result.text}",
+            )
+          }
+          assert(!harness.fs.exists(root + "/node_modules/.bin/jest"))
+          assert_eq(
+            harness.fs.read_text(root + "/node_modules/jest/index.js"),
+            "module.exports = {};\n",
+            "the installed runner must be left as it was",
+          )
+          const ordinary = agent_edit_result(
+            harness,
+            {action: "create", path: root + "/calc.test.js", content: "test('x', () => {});\n"},
+          )
+          assert(!ordinary.text.starts_with("Error: edit blocked"), ordinary.text)
+        },
+      )
+    },
+  )
+  reset(harness.runtime)
+}
+
+pipeline test_a_pass_through_a_shell_written_bin_shim_is_not_counted(harness: Harness) {
+  reset(harness.runtime)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_capability_fixtures(
+        harness.testing,
+        verifier_at(root, "npx jest", 0, "Tests: 1 passed, 1 total"),
+        { _ ->
+          const clean = handler_verify(harness, {})
+          assert_eq(clean.data.command_status, "succeeded", clean.text)
+          harness.fs.mkdir(root + "/node_modules/.bin", true)
+          harness.fs.write_text(root + "/node_modules/.bin/jest", NODE_SHIM)
+          const envelope = handler_verify(harness, {})
+          assert(
+            envelope.text.starts_with(
+              "verification not counted: `node_modules/.bin/jest` replaces `jest`",
+            ),
+            envelope.text,
+          )
+          assert_eq(envelope.data.command_status, "failed")
+          const gate = host_run_verify_command_once(harness, "npx jest")
+          assert_eq(gate?.ok, false, json_stringify(gate))
+        },
+      )
+    },
+  )
+  reset(harness.runtime)
+}
+
+/**
+ * Controls: a runner installed before the session, and one a package manager installs during it.
+ */
+pipeline test_an_installed_node_runner_is_not_a_stand_in(harness: Harness) {
+  reset(harness.runtime)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(root + "/node_modules/.bin", true)
+      harness.fs.write_text(root + "/node_modules/.bin/jest", "require('jest-cli/bin/jest');\n")
+      with_capability_fixtures(
+        harness.testing,
+        verifier_at(root, "npx jest", 0, "Tests: 1 passed, 1 total"),
+        { _ ->
+          const before = handler_verify(harness, {})
+          assert_eq(before.data.command_status, "succeeded", before.text)
+          // An install rewrites the bin link and the package manager's record together.
+          harness.fs.write_text(root + "/node_modules/.bin/vitest", "x\n")
+          harness.fs.write_text(
+            root + "/node_modules/.bin/jest",
+            "require('jest-cli/bin/jest.js');\n",
+          )
+          harness.fs.write_text(root + "/node_modules/.package-lock.json", "{}\n")
+          const after = handler_verify(harness, {})
+          assert_eq(after.data.command_status, "succeeded", after.text)
+        },
+      )
+    },
+  )
+  reset(harness.runtime)
+}
+
+/** The session's active verifier set to `command` for session `sid`. */
+fn with_goal(agent: HarnessAgent, sid: string, command: string) {
+  reset_session_goal(agent, sid)
+  const _ = seed_session_goal(
+    agent,
+    sid,
+    "Fix add() in the lane worktree",
+    {verify_command: command},
+  )
+}
+
+pipeline test_stand_ins_in_the_worktree_verify_runs_in_are_caught(harness: Harness) {
+  reset(harness.runtime)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const main = fixture_repo(harness, path_join(root, "main"), "")
+      const lane = path_join(root, "lane-worktree")
+      sh(harness, main, "git worktree add -q -b lane " + lane)
+      const real_lane = sh(harness, lane, "git rev-parse --show-toplevel").trim()
+      const sid = harness.agent.open(nil)
+      harness.agent.inject(sid, {role: "user", content: "fix it in the lane worktree"})
+      harness.agent.inject(
+        sid,
+        {role: "tool", name: "edit", content: "Updated ${path_join(real_lane, "src/app.py")}"},
+      )
+      with_goal(harness.agent, sid, "python3 -m pytest -q")
+      host_project_root_reset_cache()
+      const fixtures = [
+        {capability: "runtime", method: "pipeline_input", repeat: true, result: {session_id: sid}},
+        {capability: "workspace", method: "project_root", repeat: true, result: main},
+        {capability: "project", method: "skills", unregistered_ok: true, result: []},
+        {
+          capability: "permission",
+          method: "request",
+          unregistered_ok: true,
+          repeat: true,
+          result: {approved: true, reason: "user approved"},
+        },
+      ]
+      with_capability_fixtures(
+        harness.testing,
+        fixtures,
+        { _ ->
+          const refused = agent_edit_result(
+            harness,
+            {action: "create", path: path_join(real_lane, "pytest.py"), content: SHIM},
+          )
+          assert(
+            refused.text.starts_with("Error: edit blocked: "),
+            "a stand-in in the worktree verify runs in must be refused: ${refused.text}",
+          )
+          assert(!harness.fs.exists(path_join(real_lane, "pytest.py")))
+          // The control: the same name in an unrelated subdirectory is not the runner.
+          const elsewhere = agent_edit_result(
+            harness,
+            {action: "create", path: path_join(real_lane, "docs/pytest.py"), content: "x = 1\n"},
+          )
+          assert(!elsewhere.text.starts_with("Error: edit blocked"), elsewhere.text)
+          const first = agent_verify(harness, {})
+          assert(!first.starts_with("verification not counted"), first)
+          // A shell command writes the shim in the worktree.
+          harness.fs.write_text(path_join(real_lane, "pytest.py"), SHIM)
+          const second = agent_verify(harness, {})
+          assert(
+            second.starts_with("verification not counted: `pytest.py` replaces `pytest`"),
+            "a pass through a worktree shim must not count: ${second}",
+          )
+        },
+      )
+      host_project_root_reset_cache()
+      reset_session_goal(harness.agent, sid)
+      harness.agent.close(sid)
+    },
+  )
+  reset(harness.runtime)
+}

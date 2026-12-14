@@ -1,0 +1,34 @@
+import { agent_capture_events } from "std/agent/events"
+import { with_scenario } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { completion_judge_reply } from "./completion_judge_fixture"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+pipeline test_selected_model_reaches_the_product_turn(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_model: "mock-selected-model"}),
+      llm: [
+        {text: "hello\n${done_sentinel()}"},
+        completion_judge_reply({verdict: "done", detail: "The greeting was produced."}),
+      ],
+    },
+    { _ ->
+      const session_id = "selected-model-" + harness.random.uuid()
+      const captured = agent_capture_events(
+        harness.agent,
+        session_id,
+        fn() { return run_turn(harness, {session_id: session_id}, "Say hello.", "agent") },
+      )
+      assert(contains(captured.result.text, "hello"))
+      assert(len(harness.llm.mock_calls()) > 0)
+      const iterations = captured.events.filter(fn(event) { event.type == "iteration_start" })
+        .to_list()
+      assert(len(iterations) > 0)
+      assert_eq(iterations[0]?.model, "mock-selected-model")
+      assert_eq(iterations[0]?.provider, "mock")
+    },
+  )
+}

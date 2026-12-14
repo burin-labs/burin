@@ -1,0 +1,24 @@
+---
+source: render/src/transcript/tests.rs
+expression: terminal.backend()
+---
+"╭──────────────────────────────────────────────╮"
+"│ ── You ───────────────────────────────────── │"
+"│ Add a hello function.                        │"
+"│                                              │"
+"│ Burin                                        │"
+"│ Here's the function:                         │"
+"│                                              │"
+"│   │ rust                                     │"
+"│ 1 │ fn hello() {                             │"
+"│ 2 │     println!("hi");                      │"
+"│ 3 │ }                                        │"
+"│                                              │"
+"│ Done.                                        │"
+"│                                              │"
+"│ ✓ Edited src/lib.rs                     0.0s │"
+"│                                              │"
+"│                                              │"
+"│                                              │"
+"│                                              │"
+"╰──────────────────────────────────────────────╯"

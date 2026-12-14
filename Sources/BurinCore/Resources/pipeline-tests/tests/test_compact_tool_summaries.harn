@@ -1,0 +1,86 @@
+// tests/test_compact_tool_summaries.harn
+//
+// Every tool declared `compact: true` is served `tool_description_summary` of
+// its description instead of the full text. The summary must end at a real
+// sentence boundary: a cut at an abbreviation or inside a parenthetical hands
+// the model half a clause (scan_workspace once shipped ending at "(e.g.").
+import { tool_contracts } from "../../pipelines/lib/tools/surface"
+
+const ABBREVIATION_ENDINGS = ["e.g.", "i.e.", "vs."]
+
+fn count_of(text: string, needle: string) -> int {
+  return len(text.split(needle)) - 1
+}
+
+/** The first structural defect in `summary`, or "" when it ends at a real boundary. */
+fn summary_defect(description: string, summary: string) -> string {
+  const flat = description.trim()
+  if summary == "" {
+    return "the summary is empty"
+  }
+  if !flat.starts_with(summary) {
+    return "the summary is not a prefix of the description"
+  }
+  const rest = flat.substring(len(summary), len(flat))
+  if rest != "" && !rest.starts_with(" ") && !rest.starts_with("\n") {
+    return "the cut falls inside a word or token"
+  }
+  const last = summary.substring(len(summary) - 1, len(summary))
+  if ![".", "!", "?"].contains(last) && rest != "" {
+    return "the summary stops without sentence punctuation"
+  }
+  for abbreviation in ABBREVIATION_ENDINGS {
+    if lowercase(summary).ends_with(abbreviation) && rest != "" {
+      return "the summary ends at the abbreviation ${abbreviation}"
+    }
+  }
+  if count_of(summary, "(") != count_of(summary, ")") {
+    return "the summary cuts inside a parenthetical"
+  }
+  if count_of(summary, "`") % 2 != 0 {
+    return "the summary cuts inside a code span"
+  }
+  return ""
+}
+
+pipeline test_every_compact_tool_summary_ends_at_a_sentence_boundary(harness: Harness) {
+  const registry = tool_contracts(harness, {})
+  let compact_names: list<string> = []
+  let defects: list<string> = []
+  for entry in registry.tools {
+    if entry?.compact != true {
+      continue
+    }
+    compact_names = compact_names + [to_string(entry.name)]
+    const description = to_string(entry.description)
+    const defect = summary_defect(description, tool_description_summary(description))
+    if defect != "" {
+      defects = defects + ["${entry.name}: ${defect}"]
+    }
+  }
+  assert(len(compact_names) >= 20, "the census reached the compact tools, got ${compact_names}")
+  for name in ["scan_workspace", "rename_symbol", "move_symbol", "extract_function"] {
+    assert(compact_names.contains(name), "${name} is a compact tool")
+  }
+  assert(len(defects) == 0, "compact summaries must end at sentence boundaries: ${defects}")
+}
+
+/** Negative control: the checker rejects the shipped scan_workspace cut. */
+pipeline test_summary_checker_rejects_a_cut_at_an_abbreviation() {
+  const description =
+    "Structural AST/code scan returning matches plus data tables. Use only for syntactic code patterns with `pattern` + `language` (e.g. languages, kinds). Results are capped."
+  assert_eq(
+    summary_defect(
+      description,
+      "Structural AST/code scan returning matches plus data tables. Use only for syntactic code patterns with `pattern` + `language` (e.g.",
+    ),
+    "the summary ends at the abbreviation e.g.",
+  )
+  assert_eq(
+    summary_defect(
+      description,
+      "Structural AST/code scan returning matches plus data tables. Use only for syntactic code patterns with `pattern` + `language` (e.g. languages, kinds).",
+    ),
+    "",
+  )
+}

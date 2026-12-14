@@ -1,0 +1,494 @@
+// lib/tools/find-references.harn
+//
+// The `find_references` agent tool: a thin Burin host adapter that prefers the
+// live LSP server when the caller supplies a concrete file position, then falls
+// back to harn-hostlib's typed symbol graph (the `hostlib_code_index_cypher`
+// builtin). The deterministic graph traversal — CALLS edges for precise function
+// call sites, REFS edges for cross-file by-name references, and the
+// symbol-definition lookup — lives in harn-hostlib. This file only:
+//
+//   1. validates + normalizes the flat tool args,
+//   2. ensures the workspace index is built, runs the reference query, and
+//   3. formats the result into one model-facing dict whose `message` tells the
+//      model exactly which sites reference the symbol (so it can do a guided,
+//      grounded multi-site edit) and — when nothing resolves — re-grounds it
+//      toward locating the symbol. It NEVER silently no-ops.
+//
+// Read-only (no writes): this is a discovery primitive that collapses several
+// fumbling text searches into ONE typed-graph call, ahead of a guided edit. It
+// is the read-only sibling of the write-side `rename_symbol` tool (#3003).
+//
+// Capability-gated on the broad coding surface in
+// lib/runtime/tool-surface-gates.harn::with_find_references_tool (the retired
+// `agent.find_references_tool` flag is no longer a gate).
+import {
+  CodeIndexReferences,
+  CodeIndexSourceLocation,
+  CodeIndexSymbolDefinition,
+  host_codeindex_ensure_initialised,
+  host_codeindex_find_references,
+} from "../host/codeindex"
+import {
+  LspReferenceLocation,
+  LspReferenceLocations,
+  host_lsp_references_from_tool,
+} from "../host/lsp"
+import { withheld_precise_edit_refusal } from "../host/precise-edit-tools"
+import { host_project_root, host_resolve_workspace_path } from "../host/workspace"
+import { as_dict } from "../types/coerce"
+import {
+  PreciseEditProof,
+  PreciseEditProofFile,
+  PreciseEditProofSite,
+  precise_edit_proof_from_value,
+} from "../types/precise-edit-proof"
+import {
+  ToolHandlerDispatchResult,
+  tool_handler_completed,
+  tool_handler_rejected,
+} from "../types/tool-handler-result"
+import { workspace_relative_path } from "./path-utils"
+import {
+  precise_edit_model_result,
+  precise_edit_proof_enabled,
+  precise_edit_proof_summary,
+} from "./precise-edit-proof"
+
+const REFERENCE_PROOF_EXCERPTS = 12
+
+const REFERENCE_PROOF_EXCERPT_CHARS = 180
+
+fn reference_line_contains_name(text: string, symbol: string) -> bool {
+  // Keep a conservative superset across languages: Unicode identifiers,
+  // Java currency/format characters, and JavaScript's dollar sign.
+  const identifier = r"[\p{XID_Start}\p{Sc}\p{Pc}$][\p{XID_Continue}\p{Sc}\p{Cf}$]*"
+  if regex_match("^" + identifier + "$", symbol) != nil {
+    return (regex_match(identifier, text) ?? []).contains(symbol)
+  }
+  return text.contains(symbol)
+}
+
+/** Keep a short excerpt around the name, rather than the start of a long source line. */
+fn reference_proof_excerpt(text: string, symbol: string) -> string {
+  const start = max(0, text.index_of(symbol) - 64)
+  return substring(text, start, min(len(text), start + REFERENCE_PROOF_EXCERPT_CHARS))
+}
+
+/**
+ * Evidence for exact reported locations only. Every line is read now and must
+ * still contain the queried name. A missing or stale line rejects the proof;
+ * an index's file-level reference never becomes an invented line location.
+ */
+pub fn precise_reference_proof(
+  harness: Harness,
+  locations: list<CodeIndexSourceLocation>,
+  symbol: string,
+) -> PreciseEditProof? {
+  if !precise_edit_proof_enabled(harness) || len(locations) == 0 || symbol.trim() == "" {
+    return nil
+  }
+  const root = host_project_root(harness)
+  let normalized: list<CodeIndexSourceLocation> = []
+  for location in locations {
+    if location.path.trim() == "" || location.line < 1 {
+      return nil
+    }
+    const path: string? = try {
+      harness.fs.workspace_canonicalize_existing(
+        host_resolve_workspace_path(harness, location.path),
+        root,
+      )
+    } catch {
+      nil
+    }
+    if path == nil || path == "" {
+      return nil
+    }
+    normalized = normalized + [CodeIndexSourceLocation {path: path, line: location.line}]
+  }
+  const paths = unique(normalized.map({ site -> site.path }).to_list())
+  let files: list<PreciseEditProofFile> = []
+  let sampled = 0
+  for path in paths {
+    const content: string? = try {
+      harness.fs.read_text(host_resolve_workspace_path(harness, path))
+    } catch {
+      nil
+    }
+    if content == nil {
+      return nil
+    }
+    const lines = content.split("\n")
+    const references = normalized.filter({ site -> site.path == path }).to_list()
+    let sites: list<PreciseEditProofSite> = []
+    for reference in references {
+      const line = lines[reference.line - 1]
+      if line == nil || !reference_line_contains_name(line, symbol) {
+        return nil
+      }
+      if sampled < REFERENCE_PROOF_EXCERPTS {
+        const excerpt = reference_proof_excerpt(line, symbol)
+        if !reference_line_contains_name(excerpt, symbol) {
+          return nil
+        }
+        sites = sites
+          + [
+            {
+              before_line: reference.line,
+              after_line: reference.line,
+              before: excerpt,
+              after: excerpt,
+            },
+          ]
+        sampled += 1
+      }
+    }
+    files = files
+      + [
+        {
+          path: path,
+          site_kind: "references",
+          site_count: len(references),
+          sites: sites,
+          omitted_sites: len(references) - len(sites),
+          syntax: {
+            status: "not_run",
+            engine: "",
+            detail: "Read-only query; syntax was not checked.",
+          },
+        },
+      ]
+  }
+  return precise_edit_proof_from_value(
+    {
+      schema: "harn.edit_proof.v1",
+      files: files,
+      file_count: len(files),
+      site_count: len(normalized),
+      preserved: {status: "unavailable", site_count: nil, sites: [], omitted_sites: 0},
+      semantics: {
+        status: "not_run",
+        engine: "",
+        elapsed_ms: nil,
+        detail: "Read-only reference query; project types and behavior were not checked.",
+      },
+    },
+  )
+}
+
+fn with_reference_proof(
+  harness: Harness,
+  result: dict,
+  locations: list<CodeIndexSourceLocation>,
+  symbol: string,
+) -> dict {
+  const proof = precise_reference_proof(harness, locations, symbol)
+  if proof == nil {
+    return result
+  }
+  return result
+    + {
+      proof: proof,
+      message: precise_edit_proof_summary(proof, "Found reported references to `${symbol}`")
+        + " No files were changed. File-level references and definitions remain listed separately.",
+    }
+}
+
+/** Drop repeated site arrays only when the proof excerpts every exact location. */
+pub fn precise_reference_model_result(harness: Harness, result: dict) -> dict {
+  if result?.proof == nil || result?.ok != true {
+    return result
+  }
+  const proof: PreciseEditProof = result.proof
+  const sites: list<CodeIndexSourceLocation> = result.call_sites
+  const root = host_project_root(harness)
+  const exact_paths = unique(
+    sites.map({ site -> workspace_relative_path(site.path, root) }).to_list(),
+  )
+  if proof.site_count != len(sites) || proof.file_count != len(exact_paths)
+    || proof.files.any({ file -> file.omitted_sites > 0 })
+    || !proof.files.all({ file -> exact_paths.contains(file.path) }) {
+    return result
+  }
+  const referencing_files: list<string> = result.referencing_files
+  const has_unlocated_files = referencing_files.any(
+    { path -> !exact_paths.contains(workspace_relative_path(path, root)) },
+  )
+  let compact = precise_edit_model_result(result) + {has_unlocated_files: has_unlocated_files}
+  for key in [
+    "definitions",
+    "referencing_files",
+    "call_site_count",
+    "referencing_file_count",
+    "source",
+  ] {
+    if result[key] != nil {
+      compact = compact + {[key]: result[key]}
+    }
+  }
+  // One semantic cursor can seed a rename without repeating every location.
+  const locations: list<LspReferenceLocation> = result.locations ?? []
+  const cursor = locations[0]
+  if cursor != nil {
+    compact = compact + {reference_cursor: cursor}
+  }
+  if has_unlocated_files {
+    compact = compact
+      + {
+        message: to_string(compact.message)
+          + " Some listed files have only file-level references; their exact sites remain unmeasured.",
+      }
+  }
+  return compact
+}
+
+/** A structured error result (never throws) so the model always gets guidance. */
+fn find_references_error(message: string) -> dict {
+  return {
+    ok: false,
+    status: "error",
+    message: message,
+    call_sites: [],
+    referencing_files: [],
+    definitions: [],
+  }
+}
+
+/** First non-empty trimmed string among the candidate keys, else "". */
+fn first_arg(params: dict, keys: list) -> string {
+  for key in keys {
+    const value = to_string(params[key] ?? "").trim()
+    if value != "" {
+      return value
+    }
+  }
+  return ""
+}
+
+/** First positive integer among candidate keys, accepting numeric strings. */
+fn positive_int_arg(params: dict, keys: list) -> int {
+  for key in keys {
+    const value = params[key]
+    if type_of(value) == "int" && value >= 1 {
+      return value
+    }
+    const parsed = to_int(to_string(value ?? "").trim()) ?? 0
+    if parsed >= 1 {
+      return parsed
+    }
+  }
+  return 0
+}
+
+/** Append `value` only once. */
+fn append_unique(items: list, value: string) -> list {
+  if value == "" || items.contains(value) {
+    return items
+  }
+  return items + [value]
+}
+
+/** Render call sites as a compact, comma-joined list of `path:line` hints. */
+fn call_site_hints(call_sites: list<CodeIndexSourceLocation>) -> string {
+  const sites = call_sites.map({ s -> "${s.path}:${to_string(s.line)}" }).to_list()
+  return join(sites, ", ")
+}
+
+/** Render the referencing-file set as a comma-joined path list. */
+fn referencing_file_hints(files: list<string>) -> string {
+  return join(files, ", ")
+}
+
+/** Render definition sites as `path:line (kind)` hints. */
+fn definition_hints(definitions: list<CodeIndexSymbolDefinition>) -> string {
+  const sites = definitions.map(
+    { definition -> "${definition.path}:${to_string(definition.line)} (${definition.kind})" },
+  )
+    .to_list()
+  return join(sites, ", ")
+}
+
+/**
+ * Map the raw graph result into a single model-facing dict. `ok` and `message`
+ * are the load-bearing fields; the structured `call_sites` / `referencing_files`
+ * / `definitions` ride along for any caller that wants them.
+ */
+pub fn format_find_references_result(raw: CodeIndexReferences, symbol: string) -> dict {
+  const call_sites = raw.call_sites
+  const referencing_files = raw.referencing_files
+  const definitions = raw.definitions
+  const base = {
+    symbol: symbol,
+    call_sites: call_sites,
+    referencing_files: referencing_files,
+    definitions: definitions,
+    call_site_count: len(call_sites),
+    referencing_file_count: len(referencing_files),
+  }
+  const total = len(call_sites) + len(referencing_files)
+  if total == 0 && len(definitions) == 0 {
+    return base
+      + {
+        ok: false,
+        status: "not_found",
+        message:
+          "No symbol named `${symbol}` resolved against the indexed graph, and it is referenced nowhere. Confirm the name (use `search`/`look` to ground it), or it may live in a file the index has not seen.",
+      }
+  }
+  if total == 0 {
+    return base
+      + {
+        ok: true,
+        status: "definition_only",
+        message:
+          "`${symbol}` is DEFINED at ${definition_hints(definitions)} but the typed graph found no call sites or cross-file references — it appears unused outside its definition. Verify with `search` before deleting (the by-name edge can miss dynamic or macro uses).",
+      }
+  }
+  let parts: list = []
+  if len(call_sites) > 0 {
+    parts = parts + ["${to_string(len(call_sites))} call site(s): ${call_site_hints(call_sites)}"]
+  }
+  if len(referencing_files) > 0 {
+    parts = parts
+      + [
+        "${to_string(len(referencing_files))} referencing file(s): ${referencing_file_hints(referencing_files)}",
+      ]
+  }
+  let def_clause = ""
+  if len(definitions) > 0 {
+    def_clause = " Defined at ${definition_hints(definitions)}."
+  }
+  return base
+    + {
+      ok: true,
+      status: "found",
+      message:
+        "`${symbol}` is referenced at ${join(parts, "; ")}.${def_clause} Use these grounded `path:line` sites to drive a precise edit — call sites carry exact lines; referencing files are file-level (re-`look` to pin the line).",
+    }
+}
+
+/**
+ * Map an LSP `references` response into the same model-facing contract as the
+ * code-index path. LSP returns exact locations, so every reference is a
+ * `call_sites`-style path/line/column hint and the file set is derived from it.
+ */
+fn format_lsp_references_result(raw: LspReferenceLocations, symbol: string) -> dict? {
+  if !raw.success {
+    return nil
+  }
+  const locations = raw.locations
+  if len(locations) == 0 {
+    return {
+      ok: true,
+      status: "no_references",
+      source: "lsp",
+      symbol: symbol,
+      call_sites: [],
+      referencing_files: [],
+      definitions: [],
+      locations: [],
+      call_site_count: 0,
+      referencing_file_count: 0,
+      message:
+        "The project language server found no references at this file position. Confirm that the position still names `${symbol}` before treating it as unused.",
+    }
+  }
+  let call_sites: list<CodeIndexSourceLocation> = []
+  let files: list = []
+  for item in locations {
+    call_sites = call_sites + [CodeIndexSourceLocation {path: item.path, line: item.line}]
+    files = append_unique(files, item.path)
+  }
+  const formatted = format_find_references_result(
+    CodeIndexReferences {
+      name: symbol,
+      call_sites: call_sites,
+      referencing_files: files,
+      definitions: [],
+    },
+    symbol,
+  )
+  return formatted
+    + {
+      source: "lsp",
+      locations: locations,
+      message:
+        "${to_string(formatted?.message)} LSP supplied exact semantic reference locations for the provided file position; if these look stale, retry without `path`/`line`/`col` to use the indexed graph fallback.",
+    }
+}
+
+/** A missing position is different from an attempted LSP query with no usable reply. */
+fn lsp_find_references_attempt(tools: HarnessTools?, params: dict, symbol: string) -> dict {
+  const path = first_arg(params, ["path", "file"])
+  if path == "" {
+    return {attempted: false, result: nil}
+  }
+  const line = positive_int_arg(params, ["line", "symbol_line"])
+  const col = positive_int_arg(params, ["col", "column", "character"])
+  if line < 1 || col < 1 {
+    return {attempted: false, result: nil}
+  }
+  const raw = host_lsp_references_from_tool(tools, path, line, col, symbol)
+  return {attempted: true, result: format_lsp_references_result(raw, symbol)}
+}
+
+/**
+ * The `find_references` tool handler. Validates the flat args, ensures the
+ * workspace code index is built, runs the typed-graph reference query, and
+ * returns one model-facing result dict.
+ */
+pub fn find_references_handler(
+  harness: Harness,
+  raw_params: unknown,
+  tools: HarnessTools? = nil,
+) -> dict {
+  const withheld = withheld_precise_edit_refusal(harness, "find_references")
+  if withheld != nil {
+    return find_references_error(withheld)
+  }
+  const params = as_dict(raw_params)
+  const symbol = first_arg(params, ["symbol", "name", "identifier"])
+  if symbol == "" {
+    return find_references_error(
+      "find_references requires `symbol` — the function, type, or module-level name to locate references for.",
+    )
+  }
+  const lsp = lsp_find_references_attempt(tools, params, symbol)
+  if lsp.result != nil {
+    const locations: list<CodeIndexSourceLocation> = lsp.result.call_sites
+    return with_reference_proof(harness, lsp.result, locations, symbol)
+  }
+  host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]))
+  const raw = host_codeindex_find_references(pick(harness, ["env", "code_index"]), symbol)
+  const indexed = format_find_references_result(raw, symbol)
+  if lsp.attempted == true && indexed.status == "not_found" {
+    return indexed
+      + {
+        status: "unverified",
+        message: harness.fs.render_prompt(
+          "prompts/find-references/the-project-language-server-did-not.harn.prompt",
+          {symbol: symbol},
+        ),
+      }
+  }
+  return with_reference_proof(harness, indexed, raw.call_sites, symbol)
+}
+
+/** Preserve discovery and refusal facts at Harn's typed lifecycle boundary. */
+pub fn find_references_handler_result(
+  harness: Harness,
+  params: dict,
+  tools: HarnessTools? = nil,
+) -> ToolHandlerDispatchResult {
+  const result = find_references_handler(harness, params, tools)
+  // An unavailable precise query is not a completed negative observation.
+  // Indexed not-found and a measured LSP zero remain completed searches.
+  if result.status == "error" || result.status == "unverified" {
+    return tool_handler_rejected(json_stringify(result))
+  }
+  return tool_handler_completed(
+    json_stringify(precise_reference_model_result(harness, result)),
+    nil,
+    result?.proof,
+  )
+}

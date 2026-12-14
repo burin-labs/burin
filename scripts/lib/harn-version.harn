@@ -1,0 +1,52 @@
+// The one grammar for a Harn version, restated from `scripts/lib/harn-version.ts`
+// (`HARN_VERSION_ERE_BODY`). `scripts/tests/test-harn-version-grammar.ts` holds
+// this constant byte-identical to that owner once its string escapes are read;
+// read versions through the functions below rather than spelling another pattern.
+pub const HARN_VERSION_ERE_BODY: string =
+  "v?(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?"
+
+/** Validate a Harn version and return its bare SemVer identity. */
+pub fn harn_normalize_version(value: string) -> string? {
+  if regex_match("^" + HARN_VERSION_ERE_BODY + "$", value) == nil {
+    return nil
+  }
+  return value.starts_with("v") ? value[1:] : value
+}
+
+/** Whether `value` is a Harn version tag: the grammar with its `v` prefix. */
+pub fn harn_version_is_tag(value: string) -> bool {
+  return value.starts_with("v") && harn_normalize_version(value) != nil
+}
+
+/** Match the shared shell owner's release floor for an exact source revision. */
+pub fn harn_source_version_at_or_after_tag(source_value: string, tag_value: string) -> bool {
+  const source = harn_normalize_version(source_value)
+  const tag = harn_normalize_version(tag_value)
+  if source == nil || tag == nil {
+    return false
+  }
+  if source == tag {
+    return true
+  }
+  const core = if source.ends_with("-dev") {
+    source[0:len(source) - 4]
+  } else {
+    source
+  }
+  if core.contains("-") || core.contains("+") || tag.contains("-") || tag.contains("+") {
+    return false
+  }
+  const source_parts = core.split(".")
+  const tag_parts = tag.split(".")
+  for index in range(3) {
+    const source_part = to_int(source_parts[index] ?? "")
+    const tag_part = to_int(tag_parts[index] ?? "")
+    if source_part > tag_part {
+      return true
+    }
+    if source_part < tag_part {
+      return false
+    }
+  }
+  return false
+}

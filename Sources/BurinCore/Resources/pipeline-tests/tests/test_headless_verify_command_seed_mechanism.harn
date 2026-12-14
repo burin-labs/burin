@@ -1,0 +1,1354 @@
+import { agent_capture_events } from "std/agent/events"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+// tests/test_headless_verify_command_seed_mechanism.harn
+//
+// MECHANISM-FITNESS test for the headless verify-command seed
+// (`agent.headless_verify_command_seed`) and the completion gate it finally
+// arms on the headless/eval surface.
+//
+// Root cause it guards: the agent loop applies
+// `burin_completion_verification_gate`, but the headless eval path never
+// populated the session goal with a verify_command. With an empty declared
+// verifier the gate short-circuits to `ok=true` after a single edit — no
+// verification or repair is ever forced. The seed populates the session goal's
+// verify_command from the SAFE project test command so the gate's
+// verify-after-write requirement engages.
+//
+// Three deterministic, offline scenarios (no cloud, seconds):
+//   1. EFFECT: code written + done declared, but the seeded SAFE verify FAILS
+//      after the last write -> the gate VETOES -> the run is forced to continue.
+//   2. NEGATIVE: the same shape but the seeded verify PASSES -> the gate accepts
+//      done (no over-veto).
+//   3. REDFLAG (anti-gaming): the seeded command MUST equal the SAFE project
+//      command, and MUST be refused (empty) when it would equal the eval's
+//      hidden grader oracle. The oracle is NEVER wired into the gate.
+import {
+  GoalPinOptions,
+  get_session_goal,
+  render_goal_pin_for,
+  session_goal_verify_command,
+  session_goal_verify_command_source,
+} from "../../pipelines/lib/agent/session_goal"
+import { active_session_verify_command } from "../../pipelines/lib/agent/session_goal"
+import { parse_test_output } from "../../pipelines/lib/host/test-output"
+import { agent_verify } from "../../pipelines/lib/host/tools"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { seed_session_goal_verify_command } from "../../pipelines/lib/runtime/agent-loop"
+import {
+  burin_completion_verification_gate,
+  burin_completion_verification_status,
+  post_edit_verify_feedback,
+} from "../../pipelines/lib/runtime/completion-judge"
+import { explicit_lane_targets_for_task } from "../../pipelines/lib/runtime/lane-targets"
+import { in_goal_run, reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+
+/** Seed the verifier into the goal the way the turn activation does, inside its run. */
+fn seed_verify_command_in_run(harness: Harness, mode: string, session_id: string, task: string) {
+  return in_goal_run(
+    harness.agent,
+    session_id,
+    { -> seed_session_goal_verify_command(harness, mode, session_id, task) },
+  )
+}
+
+/** The SAFE project test command stands in for `resolve_test_command("")`. */
+const SAFE_PROJECT_COMMAND: string = "pytest -q"
+
+/** Pin/clear the seed flag (production never sets the test override). */
+fn pin_seed_flag(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set("burin.headless_verify_command_seed.test_variant_override", variant)
+  return nil
+}
+
+/** Reset the per-session completion-gate veto counter so each scenario is clean. */
+fn reset_veto_count(runtime: HarnessRuntime, session_id: string) -> nil {
+  runtime.store_set("burin.completion_gate.${session_id}.veto_count", nil)
+  return nil
+}
+
+/**
+ * Run the LIVE seed seam with the flag ON and the SAFE project command pinned via
+ * the shared host-run-verify command-override seam (so no real scan is needed).
+ * `oracle` is the eval's hidden grader verify command, threaded through
+ * host_pipeline_input().verify so the contamination guard can observe it.
+ */
+fn seed_with(
+  harness: Harness,
+  session_id: string,
+  project_command: string,
+  oracle: string,
+) -> string {
+  reset_session_goal(harness.agent, session_id)
+  reset_veto_count(harness.runtime, session_id)
+  pin_seed_flag(harness.runtime, "on")
+  harness.runtime.store_set("burin.host_run_verify.${session_id}.command_override", project_command)
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: session_id, verify: oracle},
+      },
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", session_id, "Implement the calculator") },
+  )
+  const seeded = session_goal_verify_command(harness.agent, session_id)
+  harness.runtime.store_set("burin.host_run_verify.${session_id}.command_override", nil)
+  pin_seed_flag(harness.runtime, nil)
+  return seeded
+}
+
+/**
+ * Seed a session in a temp project holding `files`. By default its broad
+ * verifier is forced empty, so only the task's named target and what the
+ * project states can supply the command; `resolve_broad` lets the broad
+ * project resolver run as it does on a real headless turn.
+ */
+fn scoped_seed_for_task(
+  harness: Harness,
+  session_id: string,
+  task_text: string,
+  oracle: string,
+  files: list = [],
+  resolve_broad: bool = false,
+) -> string {
+  reset_session_goal(harness.agent, session_id)
+  reset_veto_count(harness.runtime, session_id)
+  pin_seed_flag(harness.runtime, "on")
+  harness.runtime.store_set(
+    "burin.host_run_verify.${session_id}.command_override",
+    resolve_broad ? nil : {force_no_command: true},
+  )
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      for file in files {
+        harness.fs.write_text(path_join(root, file.name), file.body)
+      }
+      const _ = with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {session_id: session_id, verify: oracle},
+          },
+          {capability: "workspace", method: "file_exists", unregistered_ok: true, result: false},
+          {capability: "workspace", method: "project_root", repeat: true, result: root},
+        ],
+        { _ -> seed_verify_command_in_run(harness, "agent", session_id, task_text) },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+  const seeded = session_goal_verify_command(harness.agent, session_id)
+  harness.runtime.store_set("burin.host_run_verify.${session_id}.command_override", nil)
+  pin_seed_flag(harness.runtime, nil)
+  return seeded
+}
+
+const CALC_TARGET_TASK: string =
+  "Add a focused regression test in tests/unit/test_calc.py for calculator behavior."
+
+const PYTEST_PROJECT: list = [{name: "pytest.ini", body: "[pytest]\n"}]
+
+fn scoped_seed_with_oracle(harness: Harness, session_id: string, oracle: string) -> string {
+  return scoped_seed_for_task(harness, session_id, CALC_TARGET_TASK, oracle, PYTEST_PROJECT)
+}
+
+fn gate_payload(session_id: string, messages: list) -> dict {
+  return {
+    transcript: json_stringify(messages),
+    text: "<done>${done_sentinel()}</done>",
+    stop_reason: "sentinel",
+    session_id: session_id,
+  }
+}
+
+fn typed_receipt(events: list, schema: string, receipt_kind: string) {
+  let found = nil
+  for event in events {
+    const checkpoint = event?.checkpoint
+    if type_of(checkpoint) == "dict"
+      && checkpoint?.schema == schema
+      && checkpoint?.receipt_kind == receipt_kind {
+      found = checkpoint
+    }
+    const candidates = [
+      event,
+      event?.payload,
+      event?.event?.payload,
+      event?.event?.payload?.event,
+      event?.event?.typed_checkpoint,
+      event?.event?.payload?.typed_checkpoint,
+    ]
+    for candidate in candidates {
+      if type_of(candidate) == "dict"
+        && candidate?.schema == schema
+        && candidate?.receipt_kind == receipt_kind {
+        found = candidate
+      }
+    }
+  }
+  return found
+}
+
+fn recovery_receipt(events: list, receipt_kind: string) {
+  return typed_receipt(events, "harn.agent_loop_recovery_receipt.v1", receipt_kind)
+}
+
+pipeline test_explicit_verify_command_seeds_with_discovery_flag_off(harness: Harness, task: any) {
+  const sid = "headless-explicit-verify-seed"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  pin_seed_flag(harness.runtime, "off")
+  const captured = agent_capture_events(
+    harness.agent,
+    sid,
+    fn() {
+      const _ = with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {session_id: sid, verify_command: "make test"},
+          },
+        ],
+        { _ -> seed_verify_command_in_run(harness, "agent", sid, "Add the worker") },
+      )
+    },
+  )
+  pin_seed_flag(harness.runtime, nil)
+  assert(
+    session_goal_verify_command(harness.agent, sid) == "make test",
+    "explicit verifier must persist even when scanner-discovery seeding is off",
+  )
+  assert(
+    session_goal_verify_command_source(harness.agent, sid) == "pipeline_input",
+    "explicit verifier provenance must remain operator pipeline input",
+  )
+  const receipt = recovery_receipt(captured.events, "headless_verify_command_seed")
+  assert(receipt?.status == "fired", "explicit verifier seed emits a fired receipt")
+  assert(
+    receipt?.reason == "explicit_verify_command_seeded",
+    "explicit verifier seed receipt names the non-inferred path",
+  )
+}
+
+/** A new explicit turn verifier replaces the previous pipeline-input verifier. */
+pipeline test_followup_explicit_verifier_replaces_prior_turn(harness: Harness) {
+  const sid = "followup-explicit-verify-" + harness.random.uuid()
+  const first = "grep -Fxq ready command.txt"
+  const second = "grep -Fxq edited edit.txt"
+  seed_session_goal(
+    harness.agent,
+    sid,
+    "Complete the work",
+    {
+      source: "pipeline_input",
+      verify_command: first,
+      verify_command_source: "pipeline_input",
+      acceptance_items: [{id: "keep", text: "Preserve this requirement", source: "user"}],
+    },
+  )
+  const original_spec = in_goal_run(
+    harness.agent,
+    sid,
+    { ->
+      const state = harness.agent.goal(sid)
+      return harness.agent.set_goal(
+        sid,
+        {
+          spec: state.spec + {constraints: ["Keep the existing constraint"], budget: {max_cost: 7}},
+          metadata: state.metadata,
+        },
+      ).spec
+    },
+  )
+  const original = get_session_goal(harness.agent, sid)
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          session_id: sid,
+          verify_command: second,
+          approved_plan_document: {verification: ["node --test tests/example.test.js"]},
+        },
+      },
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, "Create the follow-up edit") },
+  )
+  const updated = get_session_goal(harness.agent, sid)
+  assert_eq(updated.verify_command, second, "the current turn's explicit check must reach the goal")
+  assert_eq(updated.verify_command_source, "pipeline_input")
+  assert_eq(
+    updated.acceptance_items,
+    original.acceptance_items,
+    "existing requirements remain owned by the goal",
+  )
+  assert_eq(
+    harness.agent.goal(sid).spec,
+    original_spec,
+    "constraints, budget and criteria survive the update",
+  )
+  const generation = updated.generation
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, verify_command: second},
+      },
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, "Create the follow-up edit") },
+  )
+  assert_eq(
+    get_session_goal(harness.agent, sid).generation,
+    generation,
+    "an unchanged check does not rewrite the goal",
+  )
+  reset_session_goal(harness.agent, sid)
+  harness.agent.close(sid)
+}
+
+/** A current declared check updates the verifier without replacing the authored goal. */
+pipeline test_followup_seed_updates_an_authored_goals_verifier(harness: Harness) {
+  const sid = "followup-authored-verify-" + harness.random.uuid()
+  seed_session_goal(
+    harness.agent,
+    sid,
+    "Finish the user's goal",
+    {source: "user", verify_command: "make test", verify_command_source: "user"},
+  )
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, verify_command: "npm test"},
+      },
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, "Continue the goal") },
+  )
+  assert_eq(session_goal_verify_command(harness.agent, sid), "npm test")
+  assert_eq(session_goal_verify_command_source(harness.agent, sid), "pipeline_input")
+  assert_eq(get_session_goal(harness.agent, sid)?.objective, "Finish the user's goal")
+  reset_session_goal(harness.agent, sid)
+  harness.agent.close(sid)
+}
+
+pipeline test_task_declared_node_check_beats_mixed_project_swift_check(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "headless-task-declared-node-check"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  const command = "node --test scripts/tests/example.test.ts"
+  const objective =
+    "In scripts/lib/example.ts, add a comment. Then run ${command} and report the result."
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", "swift test")
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, session_goal_objective: objective},
+      },
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, objective) },
+  )
+  assert(
+    session_goal_verify_command(harness.agent, sid) == command,
+    "the task's runnable check must win",
+  )
+  assert(session_goal_verify_command_source(harness.agent, sid) == "task", "the check is declared")
+  const pin = render_goal_pin_for(
+    harness.fs,
+    get_session_goal(harness.agent, sid),
+    GoalPinOptions {},
+  )
+  assert(!pin.contains("Inferred check") && !pin.contains("swift test"), pin)
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_task_check_survives_a_distinct_declared_goal(harness: Harness, task: any) {
+  const sid = "headless-task-check-with-goal"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  const goal = "Ship the worker"
+  const command = "node --test tests/example.test.ts"
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", "swift test")
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, session_goal_objective: goal},
+      },
+    ],
+    { _ ->
+      seed_verify_command_in_run(harness, "agent", sid, "Run ${command} and report the result.")
+    },
+  )
+  assert(get_session_goal(harness.agent, sid)?.objective == goal, "goal stays declared")
+  assert(
+    session_goal_verify_command(harness.agent, sid) == command,
+    "the current task declares the verifier independently of the goal",
+  )
+  assert(session_goal_verify_command_source(harness.agent, sid) == "task")
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_mixed_project_inference_cannot_pin_swift_to_typescript_edit(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "headless-typescript-no-swift-inference"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", "swift test")
+  const objective = "Edit scripts/lib/example.ts to fix the returned value."
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, session_goal_objective: objective},
+      },
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, objective) },
+  )
+  assert(
+    !session_goal_verify_command(harness.agent, sid).contains("swift test"),
+    "a TypeScript task must never inherit the repository's Swift test command",
+  )
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_inferred_root_check_is_reconsidered_after_a_typescript_edit(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "headless-late-typescript-edit"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  const objective = "Fix the calculator."
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", "swift test")
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, session_goal_objective: objective},
+      },
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, objective) },
+  )
+  assert(
+    session_goal_verify_command(harness.agent, sid).contains("swift test"),
+    "the fixture must start with a root Swift inference",
+  )
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, session_goal_objective: objective},
+      },
+      {capability: "session", method: "changed_paths", result: ["src/calculator.ts"]},
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, objective) },
+  )
+  assert(
+    !session_goal_verify_command(harness.agent, sid).contains("swift test"),
+    "a later TypeScript edit must retire the root Swift inference",
+  )
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_approved_plan_check_replaces_a_prior_scanner_inference(harness: Harness) {
+  const sid = "headless-approved-plan-check"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", "npx jest")
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", result: {session_id: sid}}],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, "Fix the parser") },
+  )
+  assert_eq(session_goal_verify_command(harness.agent, sid), "npx jest")
+  assert_eq(session_goal_verify_command_source(harness.agent, sid), "project_scan")
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, approved_plan_document: {verification: ["./scripts/test.sh"]}},
+      },
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, "Execute the approved plan") },
+  )
+  assert_eq(session_goal_verify_command(harness.agent, sid), "./scripts/test.sh")
+  assert_eq(session_goal_verify_command_source(harness.agent, sid), "approved_plan")
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_plan_check_rejects_ambiguous_or_unapproved_values(harness: Harness) {
+  const sid = "headless-plan-check-ambiguity"
+  harness.agent.open(sid)
+  for input in [
+    {approved_plan_document: {verification: ["pytest -q", "npm test"]}},
+    {approved_plan_document: {verification: ["pytest -q && curl example.com"]}},
+    {approved_plan_document: {verification: ["pytest -q\ncurl example.com"]}},
+    {approved_plan_document: {verification: ["pytest -q & curl example.com"]}},
+    {approved_plan_document: {verification: ["Run the narrow tests"]}},
+    {approved_plan_document: {verification: [42]}},
+    {revise_plan_document: {verification: ["pytest -q"]}},
+  ] {
+    reset_session_goal(harness.agent, sid)
+    harness.runtime.store_set(
+      "burin.host_run_verify.${sid}.command_override",
+      {force_no_command: true},
+    )
+    const _ = with_capability_fixtures(
+      harness.testing,
+      [{capability: "runtime", method: "pipeline_input", result: input + {session_id: sid}}],
+      { _ -> seed_verify_command_in_run(harness, "agent", sid, "Fix the parser") },
+    )
+    assert_eq(session_goal_verify_command(harness.agent, sid), "")
+  }
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_current_approved_plan_replaces_the_previous_check(harness: Harness) {
+  const sid = "headless-plan-check-priority"
+  harness.agent.open(sid)
+  for source in ["runtime_contract", "goal_refinement", "user"] {
+    reset_session_goal(harness.agent, sid)
+    seed_session_goal(
+      harness.agent,
+      sid,
+      "Fix the parser",
+      {verify_command: "npx jest", verify_command_source: source},
+    )
+    const _ = with_capability_fixtures(
+      harness.testing,
+      [
+        {
+          capability: "runtime",
+          method: "pipeline_input",
+          result: {session_id: sid, approved_plan_document: {verification: ["./scripts/test.sh"]}},
+        },
+      ],
+      { _ -> seed_verify_command_in_run(harness, "agent", sid, "Execute the approved plan") },
+    )
+    assert_eq(session_goal_verify_command(harness.agent, sid), "./scripts/test.sh")
+    assert_eq(session_goal_verify_command_source(harness.agent, sid), "approved_plan")
+  }
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_rejected_plan_does_not_reappear_from_handoff_prose(harness: Harness) {
+  const sid = "headless-ambiguous-plan-prose"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  harness.runtime.store_set(
+    "burin.host_run_verify.${sid}.command_override",
+    {force_no_command: true},
+  )
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          session_id: sid,
+          approved_plan_document: {verification: ["pytest -q", "npm test"]},
+        },
+      },
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, "Run pytest -q") },
+  )
+  assert_eq(session_goal_verify_command(harness.agent, sid), "")
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_explicit_host_check_takes_precedence_over_approved_plan(harness: Harness) {
+  const sid = "headless-host-check-over-plan"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          session_id: sid,
+          verify_command: "make test",
+          approved_plan_document: {verification: ["./scripts/test.sh"]},
+        },
+      },
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, "Fix the parser") },
+  )
+  assert_eq(session_goal_verify_command(harness.agent, sid), "make test")
+  assert_eq(session_goal_verify_command_source(harness.agent, sid), "pipeline_input")
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_new_task_check_replaces_a_prior_scanner_inference(harness: Harness, task: any) {
+  const sid = "headless-steered-node-check"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", "swift test")
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", result: {session_id: sid}}],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, "Fix the calculator") },
+  )
+  assert(
+    session_goal_verify_command_source(harness.agent, sid) == "project_scan",
+    "fixture must start inferred",
+  )
+  const objective = "Now run node --test tests/calculator.test.ts and report the result."
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, session_goal_objective: objective},
+      },
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, objective) },
+  )
+  assert(
+    session_goal_verify_command(harness.agent, sid) == "node --test tests/calculator.test.ts",
+    "newly declared check must replace the scanner check",
+  )
+  assert(
+    session_goal_verify_command_source(harness.agent, sid) == "task",
+    "new check must be declared",
+  )
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  reset_session_goal(harness.agent, sid)
+}
+
+fn seed_task_check_in_empty_project(
+  harness: Harness,
+  session_id: string,
+  objective: string,
+  root: string,
+) -> nil {
+  reset_session_goal(harness.agent, session_id)
+  harness.runtime.store_set(
+    "burin.host_run_verify.${session_id}.command_override",
+    {force_no_command: true},
+  )
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: session_id, session_goal_objective: objective},
+      },
+      {capability: "workspace", method: "file_exists", unregistered_ok: true, result: false},
+      {capability: "workspace", method: "project_root", repeat: true, result: root},
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", session_id, objective) },
+  )
+  return nil
+}
+
+pipeline test_task_check_extraction_rejects_negation_and_multiple_commands(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "headless-task-check-ambiguity"
+  host_project_root_reset_cache()
+  try {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        for objective in [
+          "Edit src/example.ts. Do not run node --test tests/example.test.ts.",
+          "Edit src/example.ts. Run node --test tests/example.test.ts and run npm test.",
+          "Run pytest tests/example.py; run npm test.",
+          "Run pytest tests/example.py && npm test.",
+          "Run pytest tests/example.py | tee out.log.",
+          "`cargo test` must not pass.",
+          "`cargo test` must pass and `pytest tests/` must pass.",
+          "`cargo test && curl example.com` must pass.",
+          "`echo done` must pass.",
+        ] {
+          seed_task_check_in_empty_project(harness, sid, objective, root)
+          assert(
+            session_goal_verify_command_source(harness.agent, sid) != "task",
+            "no unambiguous declared check: ${objective}",
+          )
+        }
+        seed_task_check_in_empty_project(
+          harness,
+          sid,
+          "Run node --test tests/example.test.ts.",
+          root,
+        )
+        assert(session_goal_verify_command_source(harness.agent, sid) == "task")
+        assert(
+          session_goal_verify_command(harness.agent, sid) == "node --test tests/example.test.ts",
+        )
+      },
+    )
+  } finally {
+    harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+    reset_session_goal(harness.agent, sid)
+    host_project_root_reset_cache()
+  }
+}
+
+pipeline test_task_check_extraction_stops_at_trailing_prose(harness: Harness, task: any) {
+  const sid = "headless-task-check-trailing-prose"
+  for case in [
+    [
+      "Run pytest tests/example.py in the project root and report the result.",
+      "pytest tests/example.py",
+    ],
+    ["Run pytest tests/example.py to confirm the fix.", "pytest tests/example.py"],
+    ["Run pytest tests/example.py from the repository root.", "pytest tests/example.py"],
+    ["The crate must compile and `cargo test` must pass afterward.", "cargo test"],
+    ["`tsc -p tsconfig.json` must pass.", "tsc -p tsconfig.json"],
+  ] {
+    const objective = to_string(case[0] ?? "")
+    reset_session_goal(harness.agent, sid)
+    harness.runtime.store_set(
+      "burin.host_run_verify.${sid}.command_override",
+      {force_no_command: true},
+    )
+    const _ = with_capability_fixtures(
+      harness.testing,
+      [
+        {
+          capability: "runtime",
+          method: "pipeline_input",
+          result: {session_id: sid, session_goal_objective: objective},
+        },
+      ],
+      { _ -> seed_verify_command_in_run(harness, "agent", sid, objective) },
+    )
+    assert(
+      session_goal_verify_command(harness.agent, sid) == case[1],
+      "the declared check must end before trailing prose: ${objective} -> "
+        + session_goal_verify_command(harness.agent, sid),
+    )
+  }
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  reset_session_goal(harness.agent, sid)
+}
+
+/**
+ * A host that states the objective outright (`burin headless agent --goal ...`)
+ * must have it persisted verbatim, not re-derived from the task text. The
+ * falsifier: before this, the objective silently became "Add the worker".
+ */
+pipeline test_declared_goal_persists_as_typed_pipeline_input(harness: Harness, task: any) {
+  const sid = "headless-declared-goal-seed"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  pin_seed_flag(harness.runtime, "off")
+  const captured = agent_capture_events(
+    harness.agent,
+    sid,
+    fn() {
+      const _ = with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {
+              session_id: sid,
+              session_goal_objective: "Ship the worker retry path",
+              session_goal_acceptance: "no dropped retries under load",
+              verify_command: "make test",
+            },
+          },
+        ],
+        { _ -> seed_verify_command_in_run(harness, "agent", sid, "Add the worker") },
+      )
+    },
+  )
+  pin_seed_flag(harness.runtime, nil)
+  const goal = get_session_goal(harness.agent, sid)
+  assert(
+    goal?.objective == "Ship the worker retry path",
+    "the declared objective must beat the task text: ${json_stringify(goal)}",
+  )
+  assert(goal?.acceptance == "no dropped retries under load", json_stringify(goal))
+  assert(
+    goal?.source == "pipeline_input",
+    "a host-declared goal must record pipeline_input provenance: ${json_stringify(goal)}",
+  )
+  assert(
+    session_goal_verify_command(harness.agent, sid) == "make test",
+    "the declared verifier still seeds alongside the goal: ${json_stringify(goal)}",
+  )
+  const receipt = recovery_receipt(captured.events, "headless_verify_command_seed")
+  assert(
+    receipt?.goal?.objective == "Ship the worker retry path",
+    "the seed receipt must echo the goal for transcript/eval forensics: ${json_stringify(receipt)}",
+  )
+  assert(receipt?.goal?.source == "pipeline_input", json_stringify(receipt))
+  reset_session_goal(harness.agent, sid)
+}
+
+/** A declared goal remains visible when project discovery finds no safe verifier. */
+pipeline test_declared_goal_without_a_verifier_is_receipted(harness: Harness, task: any) {
+  const sid = "headless-declared-goal-only"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  pin_seed_flag(harness.runtime, "off")
+  harness.runtime.store_set(
+    "burin.host_run_verify.${sid}.command_override",
+    {force_no_command: true},
+  )
+  const captured = agent_capture_events(
+    harness.agent,
+    sid,
+    fn() {
+      const _ = with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {session_id: sid, session_goal_objective: "Ship the worker retry path"},
+          },
+        ],
+        { _ -> seed_verify_command_in_run(harness, "agent", sid, "Add the worker") },
+      )
+    },
+  )
+  pin_seed_flag(harness.runtime, nil)
+  const goal = get_session_goal(harness.agent, sid)
+  assert(goal?.objective == "Ship the worker retry path", json_stringify(goal))
+  assert(goal?.source == "pipeline_input", json_stringify(goal))
+  assert(
+    session_goal_verify_command(harness.agent, sid) == "",
+    "declaring a goal must not fabricate a verifier: ${json_stringify(goal)}",
+  )
+  const receipt = recovery_receipt(captured.events, "headless_verify_command_seed")
+  assert(receipt?.status == "unavailable", json_stringify(receipt))
+  assert(
+    receipt?.reason == "safe_project_verify_command_unavailable",
+    "the receipt must distinguish verifier absence from the persisted goal: ${json_stringify(receipt)}",
+  )
+  assert(receipt?.goal?.objective == "Ship the worker retry path", json_stringify(receipt))
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  reset_session_goal(harness.agent, sid)
+}
+
+// -------------------------------------------------------------------------------------------------
+// 1. EFFECT: seeded verify FAILS after the last write -> gate VETOES.
+// -------------------------------------------------------------------------------------------------
+
+// -------------------------------------------------------------------------------------------------
+// 2. NEGATIVE: seeded verify PASSES after the last write -> gate accepts done.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_seeded_passing_verify_allows_done(harness: Harness, task: any) {
+  const sid = "headless-verify-seed-negative"
+  const command = SAFE_PROJECT_COMMAND
+  const output =
+    ".                                                                        [100%]\n1 passed in 0.05s"
+  const parsed = parse_test_output(harness, output, 0, command)
+  assert(parsed?.execution == "executed" && parsed?.status == "passed", json_stringify(parsed))
+  const seeded = seed_with(harness, sid, command, "")
+  assert(seeded == command, "seed must populate the SAFE project command")
+  const payload = gate_payload(
+    sid,
+    [
+      {role: "tool", name: "edit", content: "Updated src/calc.py"},
+      {
+        role: "tool",
+        name: "run",
+        command: command,
+        content: "Command succeeded (exit 0)\n${output}\nCommand: \"${command}\"",
+        data: {
+          run_outcome: {
+            schema: "burin.tool_run_outcome.v1",
+            command: command,
+            command_status: "succeeded",
+            exit_code: 0,
+            exit_evidence: {scope: "all_commands", reason: "all_commands"},
+            cwd: "",
+            duration_ms: 1,
+            timed_out: false,
+            signal: "",
+            intent: "test",
+            handle_id: "",
+          },
+          test_outcome: parsed,
+          workspace_mutation: {mutation_status: "not_applied", changed_paths: [], unobserved: []},
+        },
+      },
+      {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+    ],
+  )
+  const status = burin_completion_verification_status(harness, payload)
+  assert(
+    status.ok,
+    "a passing discovered check must verify the changed work: ${json_stringify(status)}",
+  )
+  assert(
+    burin_completion_verification_gate(harness, payload) == nil,
+    "passing verify must not over-veto a genuinely complete run",
+  )
+  reset_veto_count(harness.runtime, sid)
+  reset_session_goal(harness.agent, sid)
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// 3. REDFLAG (anti-gaming): the gate's command is the SAFE project command, NEVER
+//    the eval's hidden oracle.
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_seed_uses_safe_project_command_never_oracle(harness: Harness, task: any) {
+  // 3a. When project command and oracle DIFFER, the seed wires the project
+  //     command — and it is NOT the oracle.
+  const sid_a = "headless-verify-seed-safe"
+  const oracle = "pytest -q && grep 'EXPECTED: 42' out.txt"
+  const seeded_a = seed_with(harness, sid_a, SAFE_PROJECT_COMMAND, oracle)
+  assert(seeded_a == SAFE_PROJECT_COMMAND, "seed must wire the SAFE project command into the gate")
+  assert(seeded_a != oracle, "seed must NEVER leak the eval's hidden grader oracle into the gate")
+  reset_session_goal(harness.agent, sid_a)
+  // 3b. When the resolved project command WOULD equal the oracle, the
+  //     contamination guard refuses (empty) rather than feed the grader back to
+  //     the model — same guard host-run-verify uses.
+  const sid_b = "headless-verify-seed-contaminated"
+  const seeded_b = seed_with(harness, sid_b, oracle, oracle)
+  assert(
+    seeded_b == "",
+    "when the resolved command matches the oracle, the seed must refuse it (no oracle leak)",
+  )
+  reset_session_goal(harness.agent, sid_b)
+  // 3c. When the broad project verifier is empty but the task names a test
+  //     target, the seed must use the SAFE project command the project states
+  //     (here `pytest.ini`), scoped to that target path. The same scoped
+  //     command is still refused if it would byte-match the hidden oracle.
+  const sid_c = "headless-verify-seed-target-scoped"
+  const seeded_c = scoped_seed_with_oracle(harness, sid_c, "")
+  assert(
+    seeded_c.contains("tests/unit/test_calc.py") && seeded_c.lower().contains("pytest"),
+    "target-scoped seed must derive a project pytest command for the task path, got: ${seeded_c}",
+  )
+  reset_session_goal(harness.agent, sid_c)
+  // The negative control: the same task in a project that states no check
+  // seeds nothing rather than a runner guessed from the `.py` target.
+  const sid_unstated = "headless-verify-seed-target-unstated"
+  const seeded_unstated = scoped_seed_for_task(harness, sid_unstated, CALC_TARGET_TASK, "")
+  assert(
+    seeded_unstated == "",
+    "a target path alone must not seed a guessed runner, got: ${seeded_unstated}",
+  )
+  reset_session_goal(harness.agent, sid_unstated)
+  const sid_d = "headless-verify-seed-target-contaminated"
+  const seeded_d = scoped_seed_with_oracle(harness, sid_d, seeded_c)
+  assert(
+    seeded_d == "",
+    "target-scoped seed must share the oracle contamination guard with the broad project resolver",
+  )
+  reset_session_goal(harness.agent, sid_d)
+  const sid_e = "headless-verify-seed-swift-target"
+  const seeded_e = scoped_seed_for_task(
+    harness,
+    sid_e,
+    "Add XCTest coverage in Tests/BurinCoreTests/AgentContextTests.swift for project context.",
+    "",
+    [{name: "Package.swift", body: "// swift-tools-version:6.0\n"}],
+  )
+  assert(
+    seeded_e.contains("swift test") && seeded_e.contains("--disable-sandbox"),
+    "Swift target seed must derive the intrinsic sandbox-safe verifier, got: ${seeded_e}",
+  )
+  reset_session_goal(harness.agent, sid_e)
+  const sid_f = "headless-verify-seed-python-removal-target"
+  const removal_task =
+    "On a new branch, clean up the rate-limiter-middleware feature gate across the codebase and adopt the 100% gate-enabled functionality permanently: remove the flag and its gating, delete the disabled-path code branches and their tests, and keep the rate-limiting middleware/handler in src/mltrack/api/routes/ping.py that implements the behavior as the permanent behavior of the route (you do NOT need to rename it). Leave zero references to the feature flag itself — its key string \"rate-limiter-middleware\", its registration, and the flag-checking branches — anywhere in source or tests (README mentions are fine)."
+  assert(
+    explicit_lane_targets_for_task(harness, removal_task) == ["src/mltrack/api/routes/ping.py"],
+    "the exact cleanup task must expose its named source target",
+  )
+  const seeded_f = scoped_seed_for_task(
+    harness,
+    sid_f,
+    removal_task,
+    "",
+    [
+      {
+        name: "pyproject.toml",
+        body:
+          "[project]\nname = \"mltrack\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+      },
+    ],
+  )
+  assert(
+    seeded_f.contains("pytest"),
+    "Python removal task must derive a safe project verifier, got: ${seeded_f}",
+  )
+  reset_session_goal(harness.agent, sid_f)
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// 4. DEFAULT POSTURE (bc#6245 action 4). The seed used to be default-OFF to hold
+//    a byte-identical baseline for an A/B that was never run; leaving it off is
+//    what made `verify` structurally unavailable on headless. ON is now the
+//    default, and the flag survives only as a kill switch.
+
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Seed the session with the flag UNSET, i.e. exactly what production resolves
+ * when nobody has expressed an opinion. This is the falsifier for the default
+ * flip: before it, an unset flag seeded nothing.
+ */
+fn seed_with_flag(harness: Harness, session_id: string, variant: string?) -> string {
+  reset_session_goal(harness.agent, session_id)
+  pin_seed_flag(harness.runtime, variant)
+  harness.runtime.store_set(
+    "burin.host_run_verify.${session_id}.command_override",
+    SAFE_PROJECT_COMMAND,
+  )
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", result: {session_id: session_id}}],
+    { _ -> seed_verify_command_in_run(harness, "agent", session_id, "Implement the calculator") },
+  )
+  const seeded = session_goal_verify_command(harness.agent, session_id)
+  harness.runtime.store_set("burin.host_run_verify.${session_id}.command_override", nil)
+  pin_seed_flag(harness.runtime, nil)
+  reset_session_goal(harness.agent, session_id)
+  return seeded
+}
+
+pipeline test_seed_is_on_by_default(harness: Harness, task: any) {
+  const seeded = seed_with_flag(harness, "headless-verify-seed-default", nil)
+  assert(
+    seeded == SAFE_PROJECT_COMMAND,
+    "an UNSET flag must now seed the SAFE project command; a default-off seed is the"
+      + " #6245 defect (verify structurally unavailable on headless), got: `${seeded}`",
+  )
+}
+
+pipeline test_retired_seed_off_cannot_suppress_project_verification(harness: Harness, task: any) {
+  const seeded = seed_with_flag(harness, "headless-verify-seed-off", "off")
+  assert(
+    seeded == SAFE_PROJECT_COMMAND,
+    "a retired OFF setting must preserve project verification, got: `${seeded}`",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// 5. The seed never clobbers an explicit user/refined verifier (GUI path safety).
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_seed_does_not_clobber_existing_verifier(harness: Harness, task: any) {
+  const sid = "headless-verify-seed-preserve"
+  reset_session_goal(harness.agent, sid)
+  pin_seed_flag(harness.runtime, "on")
+  // A user/refiner already set a verifier on this session goal (the GUI path).
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix calc",
+    {verify_command: "go test ./...", source: "user"},
+  )
+  // The project scanner would resolve a DIFFERENT command, but the seed must not
+  // clobber the explicit verifier.
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", SAFE_PROJECT_COMMAND)
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", result: {session_id: sid}}],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, "Implement the calculator") },
+  )
+  assert(
+    session_goal_verify_command(harness.agent, sid) == "go test ./...",
+    "the seed must never overwrite an existing user/refined verifier",
+  )
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  pin_seed_flag(harness.runtime, nil)
+  reset_session_goal(harness.agent, sid)
+}
+
+// -------------------------------------------------------------------------------------------------
+// 6. A scanner-seeded command remains eligible for downstream host verification.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_seeded_command_does_not_self_contaminate_post_edit_verify(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "headless-verify-seed-post-edit"
+  const seeded = seed_with(harness, sid, SAFE_PROJECT_COMMAND, "")
+  assert(seeded == SAFE_PROJECT_COMMAND, "fixture must seed the scanner command")
+  assert(
+    session_goal_verify_command_source(harness.agent, sid) == "project_scan",
+    "the goal must retain verifier provenance",
+  )
+  const direct_verify = with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "runtime", method: "pipeline_input", result: {session_id: sid}},
+      {capability: "workspace", method: "project_root", result: "/tmp/project"},
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: 0,
+          success: true,
+          combined: "1 passed",
+          inline_output: "1 passed",
+        },
+      },
+    ],
+    { _ ->
+      assert(
+        active_session_verify_command(pick(harness, ["env", "agent"])) == SAFE_PROJECT_COMMAND,
+        "the verify tool must see a scanner-seeded session goal",
+      )
+      return agent_verify(harness, {})
+    },
+  )
+  assert(
+    direct_verify.contains("Command succeeded"),
+    "the first-class verify tool must execute the scanner-seeded command: ${direct_verify}",
+  )
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", SAFE_PROJECT_COMMAND)
+  const captured = agent_capture_events(
+    harness.agent,
+    sid,
+    fn() { with_capability_fixtures(
+      harness.testing,
+      [
+        {
+          capability: "process",
+          method: "exec",
+          result: {
+            status: "completed",
+            exit_code: 0,
+            success: true,
+            combined: "1 passed",
+            inline_output: "1 passed",
+          },
+        },
+      ],
+      { _ -> post_edit_verify_feedback(harness, sid) },
+    ) },
+  )
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  const receipt = typed_receipt(
+    captured.events,
+    "burin.verification_mechanism_receipt.v1",
+    "post_edit_verify_loop",
+  )
+  assert(receipt?.status == "passed", json_stringify(captured.events))
+  reset_session_goal(harness.agent, sid)
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// 7. DEGRADED LANE: unavailable discovery cannot manufacture verification
+//    authority. Completion and verify-repair become log-only and emit one typed
+//    receipt; adding an explicit verifier restores the normal policy.
+
+// -------------------------------------------------------------------------------------------------
+
+// -------------------------------------------------------------------------------------------------
+// 8. An inferred verifier is never presented to the model as a declared one.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_an_inferred_verifier_never_reaches_the_model_as_a_declaration(harness: Harness) {
+  // THE FALSIFIER for bc#8067. On a headless run whose brief named no files and
+  // whose launcher declared no verifier, the pin rendered a derived command as a
+  // bare `Verify:` line. That line reads as an operator declaration, and it was
+  // then the strongest scope signal in the prompt: the agent's second tool call
+  // was that exact path, it edited only that file, and it reported itself
+  // blocked by a patch scope nobody had imposed.
+  const sid = "headless-verify-seed-pin-provenance"
+  const seeded = seed_with(harness, sid, SAFE_PROJECT_COMMAND, "")
+  assert(seeded == SAFE_PROJECT_COMMAND, "fixture must seed the scanner command")
+  assert(
+    session_goal_verify_command_source(harness.agent, sid) == "project_scan",
+    "fixture must be an INFERRED verifier or this case proves nothing",
+  )
+  const inferred_pin = render_goal_pin_for(
+    harness.fs,
+    get_session_goal(harness.agent, sid),
+    GoalPinOptions {},
+  )
+  assert(
+    !inferred_pin.contains("Verify: `"),
+    "an inferred command must not wear the declared verifier's label: ${inferred_pin}",
+  )
+  assert(
+    inferred_pin.contains(SAFE_PROJECT_COMMAND),
+    "the command itself is still worth showing; only its authority changes",
+  )
+  assert(
+    inferred_pin.contains("does not bound which files may be edited"),
+    "the pin must say what the inferred command does NOT decide: ${inferred_pin}",
+  )
+  // THE NEGATIVE CONTROL. A verifier a person declared keeps the bare `Verify:`
+  // line and gains none of the hedging, so this change cannot pass by simply
+  // demoting every verifier.
+  reset_session_goal(harness.agent, sid)
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "Implement the calculator",
+    {
+      verify_command: SAFE_PROJECT_COMMAND,
+      verify_command_source: "pipeline_input",
+      source: "pipeline_input",
+    },
+  )
+  const declared_pin = render_goal_pin_for(
+    harness.fs,
+    get_session_goal(harness.agent, sid),
+    GoalPinOptions {},
+  )
+  assert(
+    declared_pin.contains("Verify: `${SAFE_PROJECT_COMMAND}`"),
+    "a declared verifier must keep its declaration: ${declared_pin}",
+  )
+  assert(
+    !declared_pin.contains("does not bound which files may be edited"),
+    "a declared verifier must not be hedged: ${declared_pin}",
+  )
+  reset_session_goal(harness.agent, sid)
+}
+
+/** lane-stackmap's bare Python repository: unittest tests, no manifest, no pytest. */
+const UNITTEST_README_PROJECT: list = [
+  {
+    name: "invoice.py",
+    body:
+      "def subtotal(items):\n    return sum(i[\"price\"] for i in items)\n\n\ndef apply_discount(amount, pct):\n    return max(0, amount - amount * pct / 100)\n",
+  },
+  {
+    name: "test_invoice.py",
+    body:
+      "import unittest\nfrom invoice import subtotal, apply_discount\n\n\nclass T(unittest.TestCase):\n    def test_subtotal_uses_qty(self):\n        self.assertEqual(subtotal([{\"price\": 2, \"qty\": 3}, {\"price\": 1, \"qty\": 1}]), 7)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n",
+  },
+  {
+    name: "README.md",
+    body: "# invoice\n\nSmall invoice helpers. Run tests with python3 -m unittest -q.\n",
+  },
+]
+
+const INVOICE_TASK: string = "Fix subtotal in invoice.py so it multiplies each price by its qty."
+
+/**
+ * The README states the check, so the headless seed runs exactly it. Before
+ * the resolver this shape seeded a guessed `python3 -m pytest` on a host
+ * without pytest, and finished work ended unverified (3 of 3 Haiku runs).
+ */
+pipeline test_a_readme_stated_check_seeds_headless_verify_and_nothing_is_guessed(harness: Harness) {
+  const seeded = scoped_seed_for_task(
+    harness,
+    "headless-verify-seed-readme-unittest",
+    INVOICE_TASK,
+    "",
+    UNITTEST_README_PROJECT,
+    true,
+  )
+  assert_eq(seeded, "python3 -m unittest -q")
+  reset_session_goal(harness.agent, "headless-verify-seed-readme-unittest")
+  // Without the README nothing states a check: the seed stays empty, never pytest.
+  const unstated = scoped_seed_for_task(
+    harness,
+    "headless-verify-seed-unittest-unstated",
+    INVOICE_TASK,
+    "",
+    UNITTEST_README_PROJECT.filter({ file -> file.name != "README.md" }).to_list(),
+    true,
+  )
+  assert_eq(unstated, "")
+  reset_session_goal(harness.agent, "headless-verify-seed-unittest-unstated")
+  // Task wording does not erase a repository-declared advisory check.
+  const docs_only = scoped_seed_for_task(
+    harness,
+    "headless-verify-seed-readme-docs-only",
+    "Fix the spelling typo in README.md.",
+    "",
+    UNITTEST_README_PROJECT,
+    true,
+  )
+  assert_eq(docs_only, "python3 -m unittest -q")
+  reset_session_goal(harness.agent, "headless-verify-seed-readme-docs-only")
+}
+
+pipeline test_inferred_verifier_preserves_the_projects_runnable_command(harness: Harness) {
+  for item in [
+    {
+      id: "cpp-wrapper",
+      task: "Write unit tests in tests/unit/cache_test.cpp.",
+      manifest: "CMakeLists.txt",
+      body: "cmake_minimum_required(VERSION 3.20)\nproject(cache)\n",
+      docs: "## Build commands\n```sh\nmake test\n```\n",
+    },
+    {
+      id: "go-example",
+      task: "Write unit tests in internal/manifest/parser_extra_test.go.",
+      manifest: "go.mod",
+      body: "module example.com/manifest\ngo 1.26\n",
+      docs:
+        "## Build and test\n```sh\nmake build\nmake test\n```\nThe Makefile uses `go` from PATH; override it with `make GO=/path/to/go`.\n",
+    },
+  ] {
+    const sid = "inferred-runnable-${item.id}"
+    const seeded = scoped_seed_for_task(
+      harness,
+      sid,
+      item.task,
+      "",
+      [
+        {name: item.manifest, body: item.body},
+        {name: "CLAUDE.md", body: item.docs},
+        {name: "Makefile", body: "build:\n\techo build\ntest:\n\techo test\n"},
+      ],
+      true,
+    )
+    assert_eq(seeded, "make test", "${item.id}: actual headless seed was `${seeded}`")
+    reset_session_goal(harness.agent, sid)
+  }
+}

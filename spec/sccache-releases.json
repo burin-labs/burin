@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "platforms": {
+    "linux-x64": {"version": "0.16.0", "target": "x86_64-unknown-linux-musl", "sha256": "aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588", "binarySha256": "91544c5e9e3440aa0b75e0299cd3e880ac0be91ac537333adee69b507b3495c6"},
+    "linux-arm64": {"version": "0.16.0", "target": "aarch64-unknown-linux-musl", "sha256": "f73a5c39f96bb6ebb89cc7915cf182260d4cbf30765322c5e793d0fe8bd80784", "binarySha256": "42998f3f9740df2a53d824cc1008f93337a85002a8801d4f4dc1d739b18aa787"},
+    "darwin-x64": {"version": "0.17.0", "target": "x86_64-apple-darwin", "sha256": "c2144cafbfe3d22e34ae637f9974ce53613543ac19477fdb287df22ea3668261", "binarySha256": "f9dc67b783a4493ee31dc578d55748b4dd43330c83ae664b567fb4ce9b324aa5"},
+    "darwin-arm64": {"version": "0.17.0", "target": "aarch64-apple-darwin", "sha256": "0c560bfba31aef5bdfb4fb3d2677f6e61d71c5c00952f2a83344f47aa31f00f1", "binarySha256": "af205fcb0fbca2b051dd293f8a96d3177cfb74b06324a948d7ee7dbadf367b78"}
+  }
+}

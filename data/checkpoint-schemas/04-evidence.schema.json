@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://burin.dev/schemas/checkpoints/04-evidence.schema.json",
+  "type": "object",
+  "required": ["run_id", "lane", "stage", "at", "schema_version", "evidence", "verification_command"],
+  "properties": {
+    "run_id": { "type": "string", "minLength": 1 },
+    "lane": { "type": "string" },
+    "stage": { "const": "evidence" },
+    "at": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "workflow": { "type": "string" },
+    "run_record_path": { "type": "string" },
+    "evidence": { "type": "array" },
+    "target_paths": { "type": "array" },
+    "verification_command": { "type": "string" },
+    "artifacts": { "type": "array" }
+  },
+  "additionalProperties": true
+}

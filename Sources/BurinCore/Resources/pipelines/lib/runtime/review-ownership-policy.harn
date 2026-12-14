@@ -1,0 +1,353 @@
+//! Typed ownership, risk-depth, and coverage policy for Burin reviews.
+import {
+  ReviewOwnershipCensus,
+  ReviewOwnershipCoverageReport,
+  ReviewOwnershipDepth,
+  ReviewOwnershipNode,
+  ReviewOwnershipPathFacts,
+  ReviewOwnershipRegistry,
+  ReviewOwnershipResolution,
+} from "../types/review-ownership"
+
+pub const REVIEW_OWNERSHIP_SCHEMA: string = "burin.review-ownership/v1"
+
+pub const REVIEW_OWNERSHIP_PATH: string =
+  "Sources/BurinCore/Resources/pipelines/data/review-ownership.json"
+
+fn depth_rank(depth: ReviewOwnershipDepth) -> int {
+  if depth == "light" {
+    return 0
+  }
+  if depth == "standard" {
+    return 1
+  }
+  return 2
+}
+
+fn depth_for_rank(rank: int) -> ReviewOwnershipDepth {
+  if rank <= 0 {
+    return "light"
+  }
+  if rank == 1 {
+    return "standard"
+  }
+  return "thorough"
+}
+
+fn effective_depth(
+  label_override: "light" | "thorough" | nil,
+  fallback: ReviewOwnershipDepth,
+) -> ReviewOwnershipDepth {
+  if label_override == "light" {
+    return "light"
+  }
+  if label_override == "thorough" {
+    return "thorough"
+  }
+  return fallback
+}
+
+fn without_trailing_slash(path: string) -> string {
+  return if path.ends_with("/") {
+    path.slice(0, len(path) - 1)
+  } else {
+    path
+  }
+}
+
+fn canonical_relative_path(path: string) -> bool {
+  if path == "" || path.starts_with("/") || path.contains("\\") || path.contains("//") {
+    return false
+  }
+  return path.split("/").all({ segment -> segment != "" && segment != "." && segment != ".." })
+}
+
+fn node_by_id(registry: ReviewOwnershipRegistry, id: string) -> ReviewOwnershipNode? {
+  return registry.nodes.find({ node -> node.id == id })
+}
+
+/** Structural validation and canonical ordering happen once at the registry boundary. */
+pub fn normalize_review_ownership_registry(
+  raw: unknown,
+  origin: string = "review ownership registry",
+) -> ReviewOwnershipRegistry {
+  const parsed = schema_expect(raw, schema_of(ReviewOwnershipRegistry))
+  require parsed.schema == REVIEW_OWNERSHIP_SCHEMA,
+    "${origin} declares schema ${parsed.schema}, expected ${REVIEW_OWNERSHIP_SCHEMA}"
+  require parsed.repository.trim() != "", "${origin} needs an exact repository owner/name"
+  require parsed.nodes.len() > 0, "${origin} must declare at least one product owner"
+  let node_ids: list<string> = []
+  let exact_owners = {}
+  let prefix_owners = {}
+  for node in parsed.nodes {
+    require node.id.trim() != "" && node.label.trim() != "",
+      "${origin} has an empty owner id or label"
+    require !node_ids.contains(node.id), "${origin} repeats owner id ${node.id}"
+    node_ids = node_ids + [node.id]
+    require node.prefixes.len() + node.exactPaths.len() > 0,
+      "${origin} owner ${node.id} has no path ownership"
+    for prefix in node.prefixes {
+      require prefix.ends_with("/") && canonical_relative_path(prefix.slice(0, len(prefix) - 1)),
+        "${origin} owner ${node.id} has malformed directory prefix ${prefix}"
+      if prefix_owners[prefix] != nil {
+        require prefix_owners[prefix] == node.id,
+          "${origin} has ambiguous same-prefix owners for ${prefix}: ${prefix_owners[prefix]} and ${node.id}"
+        throw "${origin} repeats prefix ${prefix} for owner ${node.id}"
+      }
+      prefix_owners[prefix] = node.id
+    }
+    for path in node.exactPaths {
+      require canonical_relative_path(path) && !path.ends_with("/"),
+        "${origin} owner ${node.id} has malformed exact path ${path}"
+      if exact_owners[path] != nil {
+        require exact_owners[path] == node.id,
+          "${origin} has ambiguous exact-path owners for ${path}: ${exact_owners[path]} and ${node.id}"
+        throw "${origin} repeats exact path ${path} for owner ${node.id}"
+      }
+      exact_owners[path] = node.id
+    }
+  }
+  let contract_ids: list<string> = []
+  let contract_pairs = {}
+  for edge in parsed.contracts {
+    require edge.id.trim() != "", "${origin} has an empty contract id"
+    require !contract_ids.contains(edge.id), "${origin} repeats contract id ${edge.id}"
+    contract_ids = contract_ids + [edge.id]
+    require edge.left != edge.right,
+      "${origin} contract ${edge.id} must connect two distinct owners"
+    const left = node_by_id(parsed, edge.left)
+    const right = node_by_id(parsed, edge.right)
+    require left != nil && right != nil, "${origin} contract ${edge.id} names an unknown owner"
+    const pair = if edge.left < edge.right {
+      edge.left + "\t" + edge.right
+    } else {
+      edge.right + "\t" + edge.left
+    }
+    require contract_pairs[pair] == nil,
+      "${origin} repeats contract edge between ${edge.left} and ${edge.right}"
+    contract_pairs[pair] = edge.id
+    require edge.leftPaths.len() > 0 && edge.rightPaths.len() > 0,
+      "${origin} contract ${edge.id} needs interface paths on both owners"
+    for path in edge.leftPaths {
+      require canonical_relative_path(without_trailing_slash(path)),
+        "${origin} contract ${edge.id} has malformed left interface path ${path}"
+      require resolves_to_owner(parsed, path, edge.left),
+        "${origin} contract ${edge.id} left interface ${path} is not owned by ${edge.left}"
+    }
+    for path in edge.rightPaths {
+      require canonical_relative_path(without_trailing_slash(path)),
+        "${origin} contract ${edge.id} has malformed right interface path ${path}"
+      require resolves_to_owner(parsed, path, edge.right),
+        "${origin} contract ${edge.id} right interface ${path} is not owned by ${edge.right}"
+    }
+  }
+  return parsed
+    + {
+      nodes: parsed.nodes.sorted_by({ node -> node.id }),
+      contracts: parsed.contracts.sorted_by({ edge -> edge.id }),
+    }
+}
+
+fn most_specific_owner(registry: ReviewOwnershipRegistry, path: string) -> ReviewOwnershipNode? {
+  let selected: ReviewOwnershipNode? = nil
+  let specificity = -1
+  for node in registry.nodes {
+    if node.exactPaths.contains(path) && len(path) + 1 > specificity {
+      selected = node
+      specificity = len(path) + 1
+    }
+    for prefix in node.prefixes {
+      if path.starts_with(prefix) && len(prefix) > specificity {
+        selected = node
+        specificity = len(prefix)
+      }
+    }
+  }
+  return selected
+}
+
+fn resolves_to_owner(registry: ReviewOwnershipRegistry, path: string, owner_id: string) -> bool {
+  return most_specific_owner(registry, path)?.id == owner_id
+}
+
+/** Owner lookup uses component-safe prefixes and the most-specific declaration. */
+pub fn review_owner_for_path(
+  registry: ReviewOwnershipRegistry,
+  path: string,
+) -> ReviewOwnershipNode? {
+  return most_specific_owner(registry, path)
+}
+
+/** Owner and explicit trusted label are separate, inspectable routing bases. */
+pub fn resolve_review_ownership(
+  registry: ReviewOwnershipRegistry?,
+  repository: string,
+  path: string,
+  label_override: "light" | "thorough" | nil = nil,
+) -> ReviewOwnershipResolution {
+  const applies = registry != nil && registry.repository == repository
+  if !applies {
+    return {
+      repository: repository,
+      granularity: "repository",
+      basis: if label_override == "light" {
+        "label_light"
+      } else if label_override == "thorough" {
+        "label_thorough"
+      } else {
+        "repository_fallback"
+      },
+      depth: effective_depth(label_override, "standard"),
+      owner: nil,
+      labelOverride: label_override,
+    }
+  }
+  const owner = most_specific_owner(unwrap(registry), path)
+  return {
+    repository: repository,
+    granularity: "owner",
+    basis: if label_override == "light" {
+      "label_light"
+    } else if label_override == "thorough" {
+      "label_thorough"
+    } else {
+      "owner_risk"
+    },
+    depth: effective_depth(
+      label_override,
+      if owner != nil {
+        owner.depth
+      } else {
+        "thorough"
+      },
+    ),
+    owner: owner?.id,
+    labelOverride: label_override,
+  }
+}
+
+/** All changed reviewable paths are accounted for, without a foreign-repo owner claim. */
+pub fn review_ownership_census(
+  registry: ReviewOwnershipRegistry?,
+  repository: string,
+  paths: list<string>,
+  label_override: "light" | "thorough" | nil = nil,
+) -> ReviewOwnershipCensus {
+  if registry == nil || registry.repository != repository {
+    const route = resolve_review_ownership(registry, repository, "", label_override)
+    return {
+      granularity: "repository",
+      planned: paths.len(),
+      owned: 0,
+      unowned: paths,
+      owners: [],
+      depth: route.depth,
+      basis: route.basis,
+    }
+  }
+  const selected_registry = unwrap(registry)
+  let owners: list<string> = []
+  let unowned: list<string> = []
+  let depth_rank_max = depth_rank(selected_registry.defaultDepth)
+  for path in paths {
+    const owner = most_specific_owner(selected_registry, path)
+    if owner == nil {
+      unowned = unowned + [path]
+      depth_rank_max = max(depth_rank_max, depth_rank("thorough"))
+    } else {
+      if !owners.contains(owner.id) {
+        owners = owners + [owner.id]
+      }
+      depth_rank_max = max(depth_rank_max, depth_rank(owner.depth))
+    }
+  }
+  return {
+    granularity: "owner",
+    planned: paths.len(),
+    owned: paths.len() - unowned.len(),
+    unowned: unowned,
+    owners: owners.sorted(),
+    depth: effective_depth(label_override, depth_for_rank(depth_rank_max)),
+    basis: if label_override == "light" {
+      "label_light"
+    } else if label_override == "thorough" {
+      "label_thorough"
+    } else if unowned.len() > 0 {
+      "unowned_path_thorough_fallback"
+    } else {
+      "owner_risk"
+    },
+  }
+}
+
+/** The tracked-path checker refuses owner gaps only for the exact matching registry. */
+pub fn validate_review_ownership_coverage(
+  registry: ReviewOwnershipRegistry,
+  repository: string,
+  paths: list<string>,
+) -> list<string> {
+  if registry.repository != repository {
+    return [
+      "registry repository ${registry.repository} does not match measured repository ${repository}",
+    ]
+  }
+  let errors: list<string> = []
+  for path in paths {
+    if most_specific_owner(registry, path) == nil {
+      errors = errors + ["reviewable tracked path has no product owner: " + path]
+    }
+  }
+  return errors
+}
+
+/**
+ * Check a measured tracked-path census. A foreign repository gets a visible
+ * repository fallback and is never checked against Burin's module map.
+ */
+pub fn review_ownership_coverage_report(
+  registry: ReviewOwnershipRegistry,
+  facts: ReviewOwnershipPathFacts,
+) -> ReviewOwnershipCoverageReport {
+  require facts.trackedCount > 0,
+    "git tracked-path census is empty; refusing to report ownership over nothing"
+  require facts.reviewablePaths.len() <= facts.trackedCount,
+    "reviewable-path census exceeds the measured tracked-file count"
+  let seen: list<string> = []
+  for path in facts.reviewablePaths {
+    require canonical_relative_path(path),
+      "tracked-path census contains a non-canonical path: ${path}"
+    require !seen.contains(path), "tracked-path census repeats reviewable path: ${path}"
+    seen = seen + [path]
+  }
+  const applies = registry.repository == facts.repository
+  const census = review_ownership_census(
+    if applies {
+      registry
+    } else {
+      nil
+    },
+    facts.repository,
+    facts.reviewablePaths,
+  )
+  if applies {
+    const errors = validate_review_ownership_coverage(
+      registry,
+      facts.repository,
+      facts.reviewablePaths,
+    )
+    require errors.len() == 0, join(errors, "\n")
+  }
+  return {
+    repository: facts.repository,
+    trackedCount: facts.trackedCount,
+    reviewableCount: facts.reviewablePaths.len(),
+    granularity: census.granularity,
+    ownedCount: census.owned,
+    unownedPaths: if applies {
+      census.unowned
+    } else {
+      []
+    },
+    depth: census.depth,
+  }
+}

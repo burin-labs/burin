@@ -1,0 +1,207 @@
+import { agent_loop } from "std/agent/loop"
+import { with_llm_mocks, with_scenario } from "std/testing"
+import {
+  corrective_emit,
+  corrective_live_keys,
+  corrective_retire_on_workspace_write,
+} from "../../pipelines/lib/runtime/workflow/corrective-lifecycle"
+import {
+  burin_post_turn_callback,
+  install_workflow_stage_sinks,
+} from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  tool_outcome_event_router,
+  tool_outcome_feedbacks_for,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+fn reading_input() -> dict {
+  return {
+    task: "Inspect the reference files before implementing the parser fix.",
+    task_intent: write_task_intent_fixture(),
+    selected_provider: "anthropic",
+    selected_model: "claude-sonnet-4-20250514",
+    selected_tool_format: "text",
+  }
+}
+
+pipeline test_post_turn_callback_leaves_first_edit_timing_to_the_agent(harness: Harness) {
+  const session = harness.agent.open(nil)
+  defer {
+    harness.agent.close(session)
+  }
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks(reading_input())},
+    { _ ->
+      install_workflow_stage_sinks(harness, session, "agent")
+      for iteration in range(0, 12) {
+        const result = burin_post_turn_callback(
+          harness,
+          {
+            session_id: session,
+            iteration: iteration,
+            tool_names: ["look"],
+            successful_tool_names: ["look"],
+            session_successful_tools: ["look"],
+            tool_results: [{tool_name: "look", status: "ok", result: "reference contents"}],
+            consecutive_single_tool_turns: 1,
+            last_assistant_text: "Inspecting the next reference file before editing.",
+          },
+        )
+        assert_eq(to_string(result?.prefill ?? ""), "", "reading must not prefill an edit call")
+        assert_eq(
+          to_string(result?.message ?? result ?? ""),
+          "",
+          "reading must not order a first edit",
+        )
+        assert(!(result?.stop ?? false), "a read turn must remain live")
+        assert_eq(corrective_live_keys(harness.runtime, session), [], "no first-edit corrective")
+      }
+    },
+  )
+}
+
+pipeline test_read_events_do_not_inject_first_edit_demands(harness: Harness) {
+  const session = harness.agent.open(nil)
+  defer {
+    harness.agent.close(session)
+  }
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks(reading_input())},
+    { _ ->
+      install_workflow_stage_sinks(harness, session, "agent")
+      for iteration in range(0, 12) {
+        const call = "read-${iteration}"
+        tool_outcome_event_router(
+          harness,
+          session,
+          {
+            type: "tool_call",
+            tool_call_id: call,
+            tool_name: "look",
+            kind: "read",
+            raw_input: {path: "reference-${iteration}.md"},
+          },
+        )
+        tool_outcome_event_router(
+          harness,
+          session,
+          {
+            type: "tool_call_update",
+            tool_call_id: call,
+            tool_name: "look",
+            status: "completed",
+            raw_output: {text: "reference contents"},
+          },
+        )
+        tool_outcome_event_router(
+          harness,
+          session,
+          {
+            type: "iteration_end",
+            iteration: iteration,
+            iteration_info: {tool_count: 1, text: "Reading."},
+          },
+        )
+      }
+      assert_eq(
+        tool_outcome_feedbacks_for(harness.runtime, session),
+        [],
+        "the actual read-event path must leave the inspection phase alone",
+      )
+    },
+  )
+}
+
+pipeline test_a_denied_write_explains_the_permission_blocker_once(harness: Harness) {
+  const session = harness.agent.open(nil)
+  defer {
+    harness.agent.close(session)
+  }
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks(reading_input())},
+    { _ ->
+      for iteration in range(0, 12) {
+        const denied = iteration == 0
+        const result = burin_post_turn_callback(
+          harness,
+          {
+            session_id: session,
+            iteration: iteration,
+            tool_names: denied ? ["edit"] : ["look"],
+            successful_tool_names: denied ? [] : ["look"],
+            session_successful_tools: ["look"],
+            tool_results: denied ? [
+              {
+                tool_name: "edit",
+                status: "error",
+                error_category: "tool_rejected",
+                result: "Denied by workspace policy. Do not retry the same call.",
+              },
+            ] : [{tool_name: "look", status: "ok", result: "reference contents"}],
+            consecutive_single_tool_turns: 1,
+            last_assistant_text: "Inspecting the remaining permitted files.",
+          },
+        )
+        const message = to_string(result?.message ?? result ?? "")
+        if denied {
+          assert(
+            message.contains("`edit`") && message.contains("permission")
+              && message.contains("Do not retry"),
+            "the actual rejected write must explain its permission blocker: ${message}",
+          )
+        } else {
+          assert_eq(message, "", "later reads must not repeat the denial or demand a write")
+        }
+        assert_eq(to_string(result?.prefill ?? ""), "", "a refusal must not prefill a retry")
+        assert(!(result?.stop ?? false), "permission feedback must leave the model in control")
+      }
+    },
+  )
+}
+
+pipeline test_harness_corrective_renders_with_the_harness_speaker(harness: Harness) {
+  const steer = "corrective-speaker-marker"
+  with_llm_mocks(
+    harness.llm,
+    [{text: "done"}],
+    { _ ->
+      const session = harness.agent.open(nil)
+      defer {
+        harness.agent.close(session)
+      }
+      assert(
+        corrective_emit(
+          pick(harness, ["agent", "runtime"]),
+          session,
+          "speaker_probe",
+          steer,
+          corrective_retire_on_workspace_write(),
+        ),
+      )
+      const _ = agent_loop(
+        harness,
+        "answer the question",
+        "system prompt",
+        {provider: "mock", session_id: session, max_iterations: 1, tool_format: "native"},
+      )
+      const calls = harness.llm.mock_calls()
+      assert(len(calls) >= 1, "the provider must receive the corrective")
+      let envelope = ""
+      for message in calls[0]?.messages ?? [] {
+        const content = to_string(message?.content ?? "")
+        if content.contains(steer) {
+          envelope = content
+        }
+      }
+      assert(
+        envelope.starts_with("<context-directives speaker=\"harness\""),
+        "a harness corrective must identify its speaker: ${envelope}",
+      )
+    },
+  )
+}

@@ -1,0 +1,1764 @@
+{
+  "schema": "burin.test-env-write-baseline.v1",
+  "note": "Bare process-environment writes in Rust test code, banked as debt. Shrink-only: a new site is refused, and a site that is gone must be removed from here. Identity is the file, the enclosing item and the call, never a line number, so an edit above a banked site does not move it.",
+  "entries": [
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_defaults.rs",
+      "item": "a_fresh_session_edits_without_asking_and_still_asks_before_a_command",
+      "call": "set_var(\"BURIN_PERMISSION_POLICY_USER_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_defaults.rs",
+      "item": "a_fresh_session_edits_without_asking_and_still_asks_before_a_command",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_defaults.rs",
+      "item": "a_fresh_session_edits_without_asking_and_still_asks_before_a_command",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_defaults.rs",
+      "item": "an_mcp_shaped_tool_with_no_declared_side_effect_parks_a_modal",
+      "call": "set_var(\"BURIN_PERMISSION_POLICY_USER_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_defaults.rs",
+      "item": "an_mcp_shaped_tool_with_no_declared_side_effect_parks_a_modal",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_defaults.rs",
+      "item": "an_mcp_shaped_tool_with_no_declared_side_effect_parks_a_modal",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_defaults.rs",
+      "item": "prompt_writes_mode_auto_approves_reads_and_prompts_writes",
+      "call": "set_var(\"BURIN_PERMISSION_POLICY_USER_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_defaults.rs",
+      "item": "prompt_writes_mode_auto_approves_reads_and_prompts_writes",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_defaults.rs",
+      "item": "prompt_writes_mode_auto_approves_reads_and_prompts_writes",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_defaults.rs",
+      "item": "unremembered_tool_still_parks_modal",
+      "call": "set_var(\"BURIN_PERMISSION_POLICY_USER_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_defaults.rs",
+      "item": "unremembered_tool_still_parks_modal",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_defaults.rs",
+      "item": "unremembered_tool_still_parks_modal",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_keyboard.rs",
+      "item": "an_arrow_and_enter_answer_the_trust_card",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_keyboard.rs",
+      "item": "an_arrow_and_enter_answer_the_trust_card",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_keyboard.rs",
+      "item": "opening_an_overlay_resolves_a_lingering_trust_card",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_keyboard.rs",
+      "item": "opening_an_overlay_resolves_a_lingering_trust_card",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_keyboard.rs",
+      "item": "submitting_a_prompt_resolves_a_lingering_trust_card",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approval_keyboard.rs",
+      "item": "submitting_a_prompt_resolves_a_lingering_trust_card",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approvals.rs",
+      "item": "a_user_rule_borrowing_the_builtin_id_does_not_fake_an_untrusted_workspace",
+      "call": "set_var(\"BURIN_PERMISSION_POLICY_USER_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approvals.rs",
+      "item": "a_user_rule_borrowing_the_builtin_id_does_not_fake_an_untrusted_workspace",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approvals.rs",
+      "item": "a_user_rule_borrowing_the_builtin_id_does_not_fake_an_untrusted_workspace",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approvals.rs",
+      "item": "harn_two_option_request_remembers_only_its_acp_path_scope",
+      "call": "set_var(\"BURIN_PERMISSION_POLICY_USER_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approvals.rs",
+      "item": "harn_two_option_request_remembers_only_its_acp_path_scope",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approvals.rs",
+      "item": "harn_two_option_request_remembers_only_its_acp_path_scope",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approvals.rs",
+      "item": "trust_card_esc_is_the_read_only_answer",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approvals.rs",
+      "item": "trust_card_esc_is_the_read_only_answer",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approvals.rs",
+      "item": "trust_card_grant_records_the_workspace_and_lifts_the_read_only_guard",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/approvals.rs",
+      "item": "trust_card_grant_records_the_workspace_and_lifts_the_read_only_guard",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/bang.rs",
+      "item": "explicit_deny_rule_blocks_bang_execution",
+      "call": "set_var(\"BURIN_PERMISSION_POLICY_USER_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/bang.rs",
+      "item": "explicit_deny_rule_blocks_bang_execution",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/bang.rs",
+      "item": "explicit_deny_rule_blocks_bang_execution",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/keyboard.rs",
+      "item": "bracketed_paste_coalesces_and_submits_full_payload",
+      "call": "set_var(\"BURIN_TUI_LARGE_PASTE_THRESHOLD_LINES\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/keyboard.rs",
+      "item": "mcp_catalog_response_populates_picker_and_enter_toggles_mcp_json",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/keyboard.rs",
+      "item": "settings_overlay_toggles_notification_and_persists_to_config",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/misc.rs",
+      "item": "a_settling_response_does_not_overwrite_the_policy_stop_explanation",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/misc.rs",
+      "item": "a_settling_response_does_not_overwrite_the_policy_stop_explanation",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/misc.rs",
+      "item": "matrix_supported_tui_slash_commands_do_not_hit_not_wired_fallback",
+      "call": "set_var(\"BURIN_HARN_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/misc.rs",
+      "item": "matrix_supported_tui_slash_commands_do_not_hit_not_wired_fallback",
+      "call": "set_var(\"BURIN_PIPELINE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/misc.rs",
+      "item": "matrix_supported_tui_slash_commands_do_not_hit_not_wired_fallback",
+      "call": "set_var(\"BURIN_SKIP_KEYCHAIN\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/misc.rs",
+      "item": "matrix_supported_tui_slash_commands_do_not_hit_not_wired_fallback",
+      "call": "set_var(\"HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/misc.rs",
+      "item": "matrix_supported_tui_slash_commands_do_not_hit_not_wired_fallback",
+      "call": "set_var(\"USERPROFILE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/misc.rs",
+      "item": "tool_policy_terminal_in_a_trusted_workspace_points_at_the_rules",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/misc.rs",
+      "item": "tool_policy_terminal_in_a_trusted_workspace_points_at_the_rules",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/misc.rs",
+      "item": "tool_policy_terminal_names_the_policy_not_a_runtime_error",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/misc.rs",
+      "item": "tool_policy_terminal_names_the_policy_not_a_runtime_error",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/mod.rs",
+      "item": "install_fake_clipboard",
+      "call": "set_var(\"BURIN_TEST_CLIPBOARD_OUTPUT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/mod.rs",
+      "item": "prepare_matrix_command_environment",
+      "call": "set_var(\"BURIN_CREDENTIAL_STORE_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/mod.rs",
+      "item": "prepare_matrix_command_environment",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/mod.rs",
+      "item": "prepare_matrix_command_environment",
+      "call": "set_var(\"BURIN_PORTAL_URL\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/plan_document_workspace.rs",
+      "item": "plan_round_trips_through_the_configured_external_editor",
+      "call": "remove_var(\"VISUAL\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/plan_document_workspace.rs",
+      "item": "plan_round_trips_through_the_configured_external_editor",
+      "call": "set_var(\"EDITOR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/sessions.rs",
+      "item": "mcp_auth_required_event_requests_harn_authorize",
+      "call": "set_var(\"BURIN_MCP_CLIENT_SECRET_STORE_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/sessions.rs",
+      "item": "mcp_auth_required_event_requests_harn_authorize",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/sessions.rs",
+      "item": "mcp_auth_required_event_requests_harn_authorize",
+      "call": "set_var(\"HARN_SECRET_NAMESPACE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/sessions.rs",
+      "item": "subagents_cancel_dispatches_harn_control_pipeline",
+      "call": "set_var(\"BURIN_HARN_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/sessions.rs",
+      "item": "subagents_cancel_dispatches_harn_control_pipeline",
+      "call": "set_var(\"BURIN_PIPELINE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/sessions.rs",
+      "item": "subagents_overlay_prepares_real_state_from_harn_registry",
+      "call": "set_var(\"BURIN_HARN_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/sessions.rs",
+      "item": "subagents_overlay_prepares_real_state_from_harn_registry",
+      "call": "set_var(\"BURIN_PIPELINE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/settings_preferences.rs",
+      "item": "settings_overlay_adjusts_and_persists_the_display_preferences",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_approve.rs",
+      "item": "slash_approve_reaches_the_reviewer_and_never_rungs_and_publishes_the_resolver",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_approve.rs",
+      "item": "slash_approve_saves_the_standing_rung_and_session_scope_does_not",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_approve.rs",
+      "item": "slash_approve_sets_session_approval_rung",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_checkpoint.rs",
+      "item": "the_automatic_checkpoint_records_its_id_without_announcing_itself",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_harn_skills_lists_canonical_corpus",
+      "call": "set_var(\"BURIN_HARN_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_llama_server_start_runs_configured_launcher",
+      "call": "set_var(\"BURIN_LLAMA_SERVER_LAUNCHER\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_llama_server_status_uses_shared_local_server_helper",
+      "call": "set_var(\"BURIN_LLAMA_SERVER_LAUNCHER\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_llama_server_status_uses_shared_local_server_helper",
+      "call": "set_var(\"LLAMACPP_BASE_URL\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_mcp_add_http_hidden_entry_stores_secret_by_reference",
+      "call": "set_var(\"BURIN_MCP_CLIENT_SECRET_STORE_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_mcp_add_http_hidden_entry_stores_secret_by_reference",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_mcp_add_http_hidden_entry_stores_secret_by_reference",
+      "call": "set_var(\"HARN_SECRET_NAMESPACE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_mcp_add_http_rejects_inline_secret_value",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_mcp_add_http_stores_env_secret_by_reference",
+      "call": "set_var(\"BURIN_MCP_CLIENT_SECRET_STORE_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_mcp_add_http_stores_env_secret_by_reference",
+      "call": "set_var(\"BURIN_TEST_MCP_SECRET\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_mcp_add_http_stores_env_secret_by_reference",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_mcp_add_http_stores_env_secret_by_reference",
+      "call": "set_var(\"HARN_SECRET_NAMESPACE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_mcp_auth_resolves_configured_server_url",
+      "call": "set_var(\"BURIN_MCP_CLIENT_SECRET_STORE_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_mcp_auth_resolves_configured_server_url",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_mcp_auth_resolves_configured_server_url",
+      "call": "set_var(\"HARN_SECRET_NAMESPACE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_mcp_opens_picker_and_requests_harn_catalog",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_ollama_status_uses_shared_local_ollama_helper",
+      "call": "set_var(\"BURIN_OLLAMA_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_ollama_status_uses_shared_local_ollama_helper",
+      "call": "set_var(\"OLLAMA_HOST\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/catalog_and_apply.rs",
+      "item": "slash_ollama_unload_stops_named_model",
+      "call": "set_var(\"BURIN_OLLAMA_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/settings_and_environment.rs",
+      "item": "slash_env_lifecycle_edit_round_trips_through_external_editor",
+      "call": "set_var(\"BURIN_HARN_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/settings_and_environment.rs",
+      "item": "slash_env_lifecycle_edit_round_trips_through_external_editor",
+      "call": "set_var(\"EDITOR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/settings_and_environment.rs",
+      "item": "slash_env_profile_edit_round_trips_through_external_editor",
+      "call": "set_var(\"BURIN_HARN_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/settings_and_environment.rs",
+      "item": "slash_env_profile_edit_round_trips_through_external_editor",
+      "call": "set_var(\"BURIN_PIPELINE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/settings_and_environment.rs",
+      "item": "slash_env_profile_edit_round_trips_through_external_editor",
+      "call": "set_var(\"EDITOR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/settings_and_environment.rs",
+      "item": "slash_env_sync_edit_round_trips_through_external_editor",
+      "call": "set_var(\"BURIN_HARN_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_model/settings_and_environment.rs",
+      "item": "slash_env_sync_edit_round_trips_through_external_editor",
+      "call": "set_var(\"EDITOR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_native_harn.rs",
+      "item": "slash_native_harn_commands_reuse_headless_argument_mapping",
+      "call": "set_var(\"BURIN_HARN_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_session.rs",
+      "item": "slash_keys_hidden_entry_can_cancel_without_storing_secret",
+      "call": "set_var(\"BURIN_CREDENTIAL_STORE_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_session.rs",
+      "item": "slash_portal_open_links_active_session_when_health_is_running",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_session.rs",
+      "item": "slash_portal_open_links_active_session_when_health_is_running",
+      "call": "set_var(\"BURIN_PORTAL_URL\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_session.rs",
+      "item": "slash_subagents_stop_accepts_boolean_flags_before_handle",
+      "call": "set_var(\"BURIN_HARN_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_session.rs",
+      "item": "slash_subagents_stop_accepts_boolean_flags_before_handle",
+      "call": "set_var(\"BURIN_PIPELINE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_session.rs",
+      "item": "slash_subagents_stop_records_recursive_handoff_and_parent_takeover",
+      "call": "set_var(\"BURIN_HARN_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_session.rs",
+      "item": "slash_subagents_stop_records_recursive_handoff_and_parent_takeover",
+      "call": "set_var(\"BURIN_PIPELINE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/display_and_copy.rs",
+      "item": "slash_expand_open_launches_spooled_tool_output_with_override",
+      "call": "set_var(\"BURIN_TUI_OPEN_COMMAND\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/display_and_copy.rs",
+      "item": "slash_language_persists_shared_runtime_setting",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/display_and_copy.rs",
+      "item": "slash_peek_open_hands_diff_to_pager_with_override",
+      "call": "set_var(\"BURIN_TUI_OPEN_COMMAND\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/display_and_copy.rs",
+      "item": "slash_show_paste_opens_paste_in_pager_by_default",
+      "call": "set_var(\"BURIN_TUI_LARGE_PASTE_THRESHOLD_LINES\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/display_and_copy.rs",
+      "item": "slash_show_paste_opens_paste_in_pager_by_default",
+      "call": "set_var(\"BURIN_TUI_OPEN_COMMAND\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/display_and_copy.rs",
+      "item": "slash_show_paste_previews_coalesced_composer_paste",
+      "call": "set_var(\"BURIN_TUI_LARGE_PASTE_THRESHOLD_LINES\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_approvals_lists_and_revokes_shared_policy_rules",
+      "call": "set_var(\"BURIN_PERMISSION_POLICY_USER_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_approvals_lists_and_revokes_shared_policy_rules",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_keys_get_copies_secret_without_rendering_it",
+      "call": "set_var(\"BURIN_CREDENTIAL_STORE_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_keys_get_copies_secret_without_rendering_it",
+      "call": "set_var(\"BURIN_TEST_SECRET_KEY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_keys_set_reads_secret_from_env_without_argv_leak",
+      "call": "set_var(\"BURIN_HARN_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_keys_set_reads_secret_from_env_without_argv_leak",
+      "call": "set_var(\"BURIN_SKIP_KEYCHAIN\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_keys_set_reads_secret_from_env_without_argv_leak",
+      "call": "set_var(\"BURIN_TEST_SECRET_KEY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_permissions_adds_lists_and_explains_shared_policy_rules",
+      "call": "set_var(\"BURIN_PERMISSION_POLICY_USER_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_permissions_adds_lists_and_explains_shared_policy_rules",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_permissions_explain_names_the_rules_it_could_not_evaluate",
+      "call": "set_var(\"BURIN_PERMISSION_POLICY_USER_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_permissions_explain_names_the_rules_it_could_not_evaluate",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_permissions_trust_lifts_the_untrusted_workspace_guard",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_permissions_trust_lifts_the_untrusted_workspace_guard",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_status_commands_remain_notice_backed_without_overlay",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_status_commands_remain_notice_backed_without_overlay",
+      "call": "set_var(\"BURIN_PORTAL_URL\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_status_commands_remain_notice_backed_without_overlay",
+      "call": "set_var(\"BURIN_SKIP_KEYCHAIN\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_trust_grants_and_revokes_workspace_trust_in_plain_words",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_trust_grants_and_revokes_workspace_trust_in_plain_words",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_voice_reports_diagnostics_without_generic_fallback",
+      "call": "remove_var(\"OPENAI_API_KEY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_voice_reports_diagnostics_without_generic_fallback",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_voice_reports_diagnostics_without_generic_fallback",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_voice_reports_diagnostics_without_generic_fallback",
+      "call": "set_var(\"BURIN_TUI_VOICE_ENABLED\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_voice_reports_diagnostics_without_generic_fallback",
+      "call": "set_var(\"PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/core/tests/slash_view/services_and_policy.rs",
+      "item": "slash_voice_reports_diagnostics_without_generic_fallback",
+      "call": "set_var(\"PATHEXT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/live_session.rs",
+      "item": "interactive_startup_prompts_for_trust_once_per_session",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/live_session.rs",
+      "item": "interactive_startup_prompts_for_trust_once_per_session",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/live_session.rs",
+      "item": "session_startup_announces_an_untrusted_workspace_and_stays_quiet_otherwise",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/live_session.rs",
+      "item": "session_startup_announces_an_untrusted_workspace_and_stays_quiet_otherwise",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/live_session.rs",
+      "item": "the_trust_card_yields_to_a_trusted_workspace_and_to_a_waiting_approval",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/src/live_session.rs",
+      "item": "the_trust_card_yields_to_a_trusted_workspace_and_to_a_waiting_approval",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/env_passthrough.rs",
+      "item": "bucket2_env_reaches_in_process_engine",
+      "call": "remove_var(PROBE_VAR)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/env_passthrough.rs",
+      "item": "bucket2_env_reaches_in_process_engine",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/env_passthrough.rs",
+      "item": "bucket2_env_reaches_in_process_engine",
+      "call": "set_var(\"HARN_STATE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/env_passthrough.rs",
+      "item": "bucket2_env_reaches_in_process_engine",
+      "call": "set_var(PROBE_VAR)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/headless_lanes.rs",
+      "item": "with_lane_env",
+      "call": "remove_var(HEADLESS_LANE_COUNT_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/headless_lanes.rs",
+      "item": "with_lane_env",
+      "call": "remove_var(HEADLESS_LANE_DIR_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/headless_lanes.rs",
+      "item": "with_lane_env",
+      "call": "set_var(HEADLESS_LANE_COUNT_ENV)",
+      "occurrences": 2
+    },
+    {
+      "file": "crates/burin-tui/app/tests/headless_lanes.rs",
+      "item": "with_lane_env",
+      "call": "set_var(HEADLESS_LANE_DIR_ENV)",
+      "occurrences": 2
+    },
+    {
+      "file": "crates/burin-tui/app/tests/tool_turn_host.rs",
+      "item": "project_facts_round_trip_through_burin_host_responder",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/tool_turn_host.rs",
+      "item": "project_facts_round_trip_through_burin_host_responder",
+      "call": "set_var(\"HARN_STATE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/tool_turn_host.rs",
+      "item": "tool_using_turn_with_hostlib_and_thin_host_completes",
+      "call": "set_var(\"HARN_LLM_MODEL\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/tool_turn_host.rs",
+      "item": "tool_using_turn_with_hostlib_and_thin_host_completes",
+      "call": "set_var(\"HARN_LLM_PROVIDER\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/tool_turn_host.rs",
+      "item": "tool_using_turn_with_hostlib_and_thin_host_completes",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/tool_turn_host.rs",
+      "item": "tool_using_turn_with_hostlib_and_thin_host_completes",
+      "call": "set_var(\"HARN_STATE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/turn_integration.rs",
+      "item": "exercise_prompt_turn",
+      "call": "set_var(\"HARN_LLM_MODEL\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/turn_integration.rs",
+      "item": "exercise_prompt_turn",
+      "call": "set_var(\"HARN_LLM_PROVIDER\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/turn_integration.rs",
+      "item": "harn_state_guard",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/app/tests/turn_integration.rs",
+      "item": "harn_state_guard",
+      "call": "set_var(\"HARN_STATE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/burin-feature-flags-rs/src/lib.rs",
+      "item": "drop",
+      "call": "remove_var(self.name)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/burin-feature-flags-rs/src/lib.rs",
+      "item": "drop",
+      "call": "set_var(self.name)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/burin-feature-flags-rs/src/lib.rs",
+      "item": "env_paths_trim_whitespace_and_ignore_blank_values",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 2
+    },
+    {
+      "file": "crates/burin-tui/burin-feature-flags-rs/src/lib.rs",
+      "item": "env_paths_trim_whitespace_and_ignore_blank_values",
+      "call": "set_var(\"HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "a_config_opt_out_still_names_the_config_setting",
+      "call": "remove_var(\"BURIN_SPEND_LIMIT_TOKENS\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "a_config_opt_out_still_names_the_config_setting",
+      "call": "remove_var(\"BURIN_SPEND_LIMIT_USD\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "a_token_only_process_override_names_the_token_variable",
+      "call": "remove_var(\"BURIN_SPEND_LIMIT_USD\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "a_token_only_process_override_names_the_token_variable",
+      "call": "set_var(\"BURIN_SPEND_LIMIT_TOKENS\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "a_two_dimension_process_override_names_both_variables",
+      "call": "set_var(\"BURIN_SPEND_LIMIT_TOKENS\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "a_two_dimension_process_override_names_both_variables",
+      "call": "set_var(\"BURIN_SPEND_LIMIT_USD\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "an_environment_opt_out_moves_the_request_and_not_the_stated_ceiling",
+      "call": "remove_var(\"BURIN_SPEND_LIMIT_TOKENS\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "an_environment_opt_out_moves_the_request_and_not_the_stated_ceiling",
+      "call": "set_var(\"BURIN_SPEND_LIMIT_USD\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "an_environment_opt_out_names_the_variable_not_the_config_file",
+      "call": "remove_var(\"BURIN_SPEND_LIMIT_TOKENS\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "an_environment_opt_out_names_the_variable_not_the_config_file",
+      "call": "set_var(\"BURIN_SPEND_LIMIT_USD\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "an_opted_out_resolution_installs_no_spec",
+      "call": "remove_var(\"BURIN_SPEND_LIMIT_TOKENS\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "an_opted_out_resolution_installs_no_spec",
+      "call": "remove_var(\"BURIN_SPEND_LIMIT_USD\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "the_resolver_carries_the_persisted_ceiling_into_the_installed_spec",
+      "call": "remove_var(\"BURIN_SPEND_LIMIT_TOKENS\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/budget.rs",
+      "item": "the_resolver_carries_the_persisted_ceiling_into_the_installed_spec",
+      "call": "remove_var(\"BURIN_SPEND_LIMIT_USD\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/run_authority_tests.rs",
+      "item": "a_process_override_moves_the_request_and_never_the_ceiling",
+      "call": "remove_var(\"BURIN_SPEND_LIMIT_TOKENS\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/run_authority_tests.rs",
+      "item": "a_process_override_moves_the_request_and_never_the_ceiling",
+      "call": "set_var(\"BURIN_SPEND_LIMIT_USD\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/transport/tests.rs",
+      "item": "tui_event_sink_policy_preserves_explicit_debug_logs",
+      "call": "remove_var(BURIN_TUI_ACP_TRACE_ENV)",
+      "occurrences": 2
+    },
+    {
+      "file": "crates/burin-tui/engine/src/transport/tests.rs",
+      "item": "tui_event_sink_policy_preserves_explicit_debug_logs",
+      "call": "remove_var(BURIN_TUI_DEBUG_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/transport/tests.rs",
+      "item": "tui_event_sink_policy_preserves_explicit_debug_logs",
+      "call": "set_var(BURIN_TUI_ACP_TRACE_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/transport/tests.rs",
+      "item": "tui_event_sink_policy_preserves_explicit_debug_logs",
+      "call": "set_var(BURIN_TUI_DEBUG_ENV)",
+      "occurrences": 2
+    },
+    {
+      "file": "crates/burin-tui/engine/src/transport/tests.rs",
+      "item": "tui_event_sink_policy_suppresses_harn_info_logs_by_default",
+      "call": "remove_var(BURIN_TUI_ACP_TRACE_ENV)",
+      "occurrences": 2
+    },
+    {
+      "file": "crates/burin-tui/engine/src/transport/tests.rs",
+      "item": "tui_event_sink_policy_suppresses_harn_info_logs_by_default",
+      "call": "remove_var(BURIN_TUI_DEBUG_ENV)",
+      "occurrences": 2
+    },
+    {
+      "file": "crates/burin-tui/engine/src/transport/tests.rs",
+      "item": "tui_event_sink_policy_suppresses_harn_info_logs_by_default",
+      "call": "set_var(BURIN_TUI_ACP_TRACE_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/src/transport/tests.rs",
+      "item": "tui_event_sink_policy_suppresses_harn_info_logs_by_default",
+      "call": "set_var(BURIN_TUI_DEBUG_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/authoritative_reject_sandbox.rs",
+      "item": "authoritative_reject_rejects_and_restores_under_enforced_roots",
+      "call": "remove_var(\"PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/authoritative_reject_sandbox.rs",
+      "item": "authoritative_reject_rejects_and_restores_under_enforced_roots",
+      "call": "set_var(\"BURIN_REJECT_PROBE_TARGET\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/authoritative_reject_sandbox.rs",
+      "item": "authoritative_reject_rejects_and_restores_under_enforced_roots",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/authoritative_reject_sandbox.rs",
+      "item": "authoritative_reject_rejects_and_restores_under_enforced_roots",
+      "call": "set_var(\"HARN_STATE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/authoritative_reject_sandbox.rs",
+      "item": "authoritative_reject_rejects_and_restores_under_enforced_roots",
+      "call": "set_var(\"PATH\")",
+      "occurrences": 2
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/capability_tier_warm.rs",
+      "item": "run_stats_probe",
+      "call": "remove_var(BURIN_CODE_INDEX_SESSION_WARM_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/capability_tier_warm.rs",
+      "item": "run_stats_probe",
+      "call": "remove_var(BURIN_EVAL_CAPABILITY_TIER_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/capability_tier_warm.rs",
+      "item": "run_stats_probe",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/capability_tier_warm.rs",
+      "item": "run_stats_probe",
+      "call": "set_var(\"HARN_STATE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/capability_tier_warm.rs",
+      "item": "run_stats_probe",
+      "call": "set_var(BURIN_CODE_INDEX_SESSION_WARM_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/capability_tier_warm.rs",
+      "item": "run_stats_probe",
+      "call": "set_var(BURIN_EVAL_CAPABILITY_TIER_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/flag_overlay_sandbox.rs",
+      "item": "run_probe",
+      "call": "set_var(\"BURIN_FLAGS_LOCAL_FILE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/flag_overlay_sandbox.rs",
+      "item": "run_probe",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/flag_overlay_sandbox.rs",
+      "item": "run_probe",
+      "call": "set_var(\"HARN_STATE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/macos_toolchain_sandbox.rs",
+      "item": "in_process_engine_can_run_swift_test_with_toolchain_sandbox",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/macos_toolchain_sandbox.rs",
+      "item": "in_process_engine_can_run_swift_test_with_toolchain_sandbox",
+      "call": "set_var(\"HARN_STATE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/macos_toolchain_sandbox.rs",
+      "item": "in_process_engine_can_run_swift_test_with_toolchain_sandbox",
+      "call": "set_var(BURIN_SANDBOX_CONFIG_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/rules_host_wiring.rs",
+      "item": "run_rules_probe",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/engine/tests/rules_host_wiring.rs",
+      "item": "run_rules_probe",
+      "call": "set_var(\"HARN_STATE_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/engine_driver_pipeline_input_tests.rs",
+      "item": "active_prepared_run_binds_an_env_declared_verifier",
+      "call": "set_var(\"BURIN_HEADLESS_PIPELINE_INPUT_JSON\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/engine_driver_pipeline_input_tests.rs",
+      "item": "active_prepared_run_overwrites_an_ambient_verifier_authority_replay",
+      "call": "set_var(\"BURIN_HEADLESS_PIPELINE_INPUT_JSON\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/engine_driver_pipeline_input_tests.rs",
+      "item": "runtime_pipeline_input_overlay_overrides_env_overlay",
+      "call": "set_var(\"BURIN_HEADLESS_PIPELINE_INPUT_JSON\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/runner.rs",
+      "item": "run_applies_persisted_shared_config_before_dispatch",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/subcommands/engine/observability.rs",
+      "item": "headless_usage_append_requires_opt_in_flag",
+      "call": "set_var(\"BURIN_HEADLESS_USAGE_STORE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/subcommands/engine/observability.rs",
+      "item": "prompt_error_artifacts_preserve_typed_class",
+      "call": "set_var(\"BURIN_HEADLESS_USAGE_STORE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
+      "item": "a_fetched_pull_request_binds_its_packet_to_the_fetched_head",
+      "call": "set_var(\"BURIN_GH_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
+      "item": "explicit_verify_command_reaches_the_agent_pipeline",
+      "call": "set_var(\"BURIN_VERIFY_COMMAND\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
+      "item": "smart_escalation_overlay_honors_eval_surface_env_alias",
+      "call": "set_var(\"BURIN_EVAL_SMART_MODEL\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
+      "item": "smart_escalation_overlay_honors_eval_surface_env_alias",
+      "call": "set_var(\"BURIN_EVAL_SMART_PROVIDER\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
+      "item": "smart_escalation_overlay_injects_nothing_without_explicit_override",
+      "call": "set_var(\"BURIN_SMART_ESCALATION\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
+      "item": "smart_escalation_overlay_passes_override_without_host_side_arming",
+      "call": "set_var(\"BURIN_SMART_MODEL\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
+      "item": "smart_escalation_overlay_passes_override_without_host_side_arming",
+      "call": "set_var(\"BURIN_SMART_TOOL_FORMAT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
+      "item": "verify_command_flag_supersedes_the_legacy_env_var",
+      "call": "set_var(\"BURIN_VERIFY_COMMAND\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/subcommands/keys.rs",
+      "item": "set_reads_value_from_safe_env_name",
+      "call": "remove_var(\"BURIN_HEADLESS_KEYS_TEST_SECRET\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/subcommands/keys.rs",
+      "item": "set_reads_value_from_safe_env_name",
+      "call": "set_var(\"BURIN_HEADLESS_KEYS_TEST_SECRET\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/headless/src/subcommands/session_runs.rs",
+      "item": "structured_review_failure_is_preserved",
+      "call": "set_var(\"BURIN_FAKE_REVIEW_FAIL\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/src/permission_policy/paths.rs",
+      "item": "the_provisioned_assistant_workspace_is_trusted_and_a_sibling_is_not",
+      "call": "remove_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/src/permission_policy/paths.rs",
+      "item": "the_provisioned_assistant_workspace_is_trusted_and_a_sibling_is_not",
+      "call": "remove_var(key)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/src/permission_policy/paths.rs",
+      "item": "the_provisioned_assistant_workspace_is_trusted_and_a_sibling_is_not",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/src/permission_policy/paths.rs",
+      "item": "the_provisioned_assistant_workspace_is_trusted_and_a_sibling_is_not",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/src/permission_policy/paths.rs",
+      "item": "the_provisioned_assistant_workspace_is_trusted_and_a_sibling_is_not",
+      "call": "set_var(key)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/src/permission_policy/paths.rs",
+      "item": "user_policy_resolves_and_loads_from_burin_home",
+      "call": "remove_var(\"BURIN_PERMISSION_POLICY_USER_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/src/permission_policy/paths.rs",
+      "item": "user_policy_resolves_and_loads_from_burin_home",
+      "call": "remove_var(key)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/src/permission_policy/paths.rs",
+      "item": "user_policy_resolves_and_loads_from_burin_home",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/src/permission_policy/paths.rs",
+      "item": "user_policy_resolves_and_loads_from_burin_home",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/src/permission_policy/paths.rs",
+      "item": "user_policy_resolves_and_loads_from_burin_home",
+      "call": "set_var(key)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/tests/mutation_receipts.rs",
+      "item": "drop",
+      "call": "remove_var(key)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/tests/mutation_receipts.rs",
+      "item": "drop",
+      "call": "set_var(key)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/tests/mutation_receipts.rs",
+      "item": "new",
+      "call": "remove_var(\"NODE_ENV\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/tests/mutation_receipts.rs",
+      "item": "new",
+      "call": "remove_var(\"VITEST\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/tests/mutation_receipts.rs",
+      "item": "new",
+      "call": "set_var(\"BURIN_PERMISSION_POLICY_USER_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/tests/mutation_receipts.rs",
+      "item": "new",
+      "call": "set_var(\"BURIN_TESTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/permissions/tests/mutation_receipts.rs",
+      "item": "new",
+      "call": "set_var(\"BURIN_WORKSPACE_TRUST_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/render/src/glyphs.rs",
+      "item": "drop",
+      "call": "remove_var(name)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/render/src/glyphs.rs",
+      "item": "drop",
+      "call": "set_var(name)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/render/src/glyphs.rs",
+      "item": "new",
+      "call": "remove_var(n)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/render/src/glyphs.rs",
+      "item": "resolve_glyph_mode_honors_legacy_burin_no_emoji_alias",
+      "call": "set_var(\"BURIN_NO_EMOJI\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/render/src/glyphs.rs",
+      "item": "resolve_glyph_mode_honors_tui_no_emoji_env",
+      "call": "set_var(\"BURIN_TUI_NO_EMOJI\")",
+      "occurrences": 3
+    },
+    {
+      "file": "crates/burin-tui/render/src/transcript/tests.rs",
+      "item": "visible_turns_from_env_falls_back",
+      "call": "remove_var(\"BURIN_TUI_VISIBLE_TURNS\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/github_pr_context.rs",
+      "item": "builds_agent_task_from_fake_gh",
+      "call": "set_var(GH_BINARY_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/harn_driver/workspace_service.rs",
+      "item": "runtime_diagnostics_input_uses_catalog_filtered_env_and_dotenv",
+      "call": "set_var(\"BURIN_TUI_TEST_API_KEY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/harn_driver/workspace_service.rs",
+      "item": "runtime_diagnostics_input_uses_catalog_filtered_env_and_dotenv",
+      "call": "set_var(\"BURIN_TUI_TEST_BASE_URL\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/harn_driver/workspace_service.rs",
+      "item": "runtime_diagnostics_input_uses_catalog_filtered_env_and_dotenv",
+      "call": "set_var(\"UNRELATED_API_KEY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/harn_skills.rs",
+      "item": "run_command_invokes_harn_skill_cli",
+      "call": "set_var(\"BURIN_HARN_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/harnpack_import.rs",
+      "item": "import_pack_invokes_preview_then_run_and_persists_trust",
+      "call": "set_var(\"BURIN_HARN_BINARY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/harnpack_import.rs",
+      "item": "import_pack_invokes_preview_then_run_and_persists_trust",
+      "call": "set_var(\"BURIN_HOME\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/legacy_env.rs",
+      "item": "clear",
+      "call": "remove_var(legacy)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/legacy_env.rs",
+      "item": "clear",
+      "call": "remove_var(modern)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/legacy_env.rs",
+      "item": "explicit_modern_value_wins_over_legacy",
+      "call": "set_var(\"BURIN_PIPELINE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/legacy_env.rs",
+      "item": "explicit_modern_value_wins_over_legacy",
+      "call": "set_var(\"HARN_PIPELINE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/legacy_env.rs",
+      "item": "longer_prefix_is_not_swallowed",
+      "call": "set_var(\"HARN_PIPELINE_TESTS\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/legacy_env.rs",
+      "item": "longer_prefix_is_not_swallowed",
+      "call": "set_var(\"HARN_PIPELINE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/legacy_env.rs",
+      "item": "moves_legacy_value_to_modern_name_and_unsets_legacy",
+      "call": "set_var(\"HARN_PIPELINE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/mcp_config.rs",
+      "item": "catalog_request_passes_allowlists_and_known_items_to_harn",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/mcp_config.rs",
+      "item": "configured_http_authorization_uses_project_overlay_auth_reference",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/mcp_config.rs",
+      "item": "configured_server_url_uses_project_overlay",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/mcp_config.rs",
+      "item": "runtime_server_configs_return_harn_ready_specs",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/model_catalog_credential_precedence_tests.rs",
+      "item": "environment_precedes_the_durable_store",
+      "call": "set_var(\"BURIN_TEST_FIXTURE_API_KEY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/model_catalog_credential_precedence_tests.rs",
+      "item": "preflight_treats_an_unreadable_durable_store_as_missing",
+      "call": "set_var(\"BURIN_TEST_FIXTURE_API_KEY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/model_catalog_selector_tests.rs",
+      "item": "equivalent_selectors_converge_on_the_one_credentialed_route",
+      "call": "set_var(\"BURIN_TEST_PROXY_API_KEY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/model_catalog_selector_tests.rs",
+      "item": "garbage_selector_aborts_instead_of_silently_reaching_a_local_provider",
+      "call": "set_var(\"BURIN_TEST_PROXY_API_KEY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/model_catalog.rs",
+      "item": "omitted_model_requires_catalog_owned_default",
+      "call": "set_var(\"BURIN_PROVIDER_CATALOG_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/model_catalog.rs",
+      "item": "preflight_checks_declared_key_env",
+      "call": "set_var(\"BURIN_TEST_FIXTURE_API_KEY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/model_selection_config.rs",
+      "item": "explicit_selection_applies_only_without_an_environment_pin",
+      "call": "set_var(MODEL_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/model_selection_config.rs",
+      "item": "explicit_selection_applies_only_without_an_environment_pin",
+      "call": "set_var(PROVIDER_ENV)",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/paths_tests.rs",
+      "item": "ensure_harn_providers_config_layers_project_overlay_below_user_config",
+      "call": "remove_var(\"BURIN_PROVIDERS_CONFIG\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/paths_tests.rs",
+      "item": "ensure_harn_providers_config_layers_project_overlay_below_user_config",
+      "call": "remove_var(\"HARN_HOST_PROVIDERS_CONFIG\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/paths_tests.rs",
+      "item": "ensure_harn_providers_config_layers_project_overlay_below_user_config",
+      "call": "set_var(\"HARN_HOST_PROVIDERS_CONFIG\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/paths_tests.rs",
+      "item": "ensure_harn_providers_config_layers_project_overlay_below_user_config",
+      "call": "set_var(\"HARN_PROVIDERS_CONFIG\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/provider_env.rs",
+      "item": "assistant_workspace_root_still_reaches_the_launch_project_dotenv",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/provider_env.rs",
+      "item": "bounded_value_lookup_uses_canonical_precedence_and_requested_order",
+      "call": "set_var(\"BURIN_EVAL_ENV_FILE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/provider_env.rs",
+      "item": "caller_root_dotenv_outranks_the_launch_project_dotenv",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/provider_env.rs",
+      "item": "canonical_env_file_override_precedes_project_and_user_dotenv",
+      "call": "set_var(\"BURIN_EVAL_ENV_FILE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/provider_env.rs",
+      "item": "canonical_env_file_still_outranks_the_launch_project_dotenv",
+      "call": "set_var(\"BURIN_EVAL_ENV_FILE\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/provider_env.rs",
+      "item": "canonical_env_file_still_outranks_the_launch_project_dotenv",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/provider_env.rs",
+      "item": "loader_preserves_existing_env_and_loads_missing_keys",
+      "call": "set_var(\"BURIN_TEST_EXISTING\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "dismissal_persists_and_resets",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "dotenv_key_satisfies_hosted_default",
+      "call": "set_var(\"BURIN_PROVIDER_CATALOG_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "dotenv_key_satisfies_hosted_default",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "isolated_config_without_any_key_reports_missing",
+      "call": "set_var(\"BURIN_PROVIDER_CATALOG_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "isolated_config_without_any_key_reports_missing",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "isolated_config_without_any_key_reports_missing",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "missing_process_key_opens_setup_for_hosted_default",
+      "call": "set_var(\"BURIN_PROVIDER_CATALOG_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "missing_process_key_opens_setup_for_hosted_default",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "process_key_satisfies_hosted_default",
+      "call": "set_var(\"BURIN_PROVIDER_CATALOG_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "process_key_satisfies_hosted_default",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "process_key_satisfies_hosted_default",
+      "call": "set_var(\"OPENROUTER_API_KEY\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "the_guide_follows_the_selection_it_is_handed_not_the_environment",
+      "call": "set_var(\"BURIN_PROVIDER_CATALOG_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "the_guide_follows_the_selection_it_is_handed_not_the_environment",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "the_guide_follows_the_selection_it_is_handed_not_the_environment",
+      "call": "set_var(\"HARN_LLM_MODEL\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "the_guide_follows_the_selection_it_is_handed_not_the_environment",
+      "call": "set_var(\"HARN_LLM_PROVIDER\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "user_scope_dotenv_satisfies_hosted_default",
+      "call": "set_var(\"BURIN_PROVIDER_CATALOG_PATH\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "user_scope_dotenv_satisfies_hosted_default",
+      "call": "set_var(\"BURIN_TUI_CONFIG_DIR\")",
+      "occurrences": 1
+    },
+    {
+      "file": "crates/burin-tui/util/src/setup_guide.rs",
+      "item": "user_scope_dotenv_satisfies_hosted_default",
+      "call": "set_var(\"HARN_PROJECT_ROOT\")",
+      "occurrences": 1
+    }
+  ]
+}

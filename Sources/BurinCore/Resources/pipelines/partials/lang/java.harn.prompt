@@ -1,0 +1,21 @@
+### Java guidance
+
+- Maven / Gradle layout: source in `src/main/java/<package>/`, tests in `src/test/java/<package>/`.
+- Tests use JUnit 5 (`@Test void bar() { assertEquals(a, b); }`) or JUnit 4 (`@Test public void bar()`). Match the repo.
+- Package declaration at the top of each file must mirror its directory path.
+- Verification: `mvn test` / `mvn -pl <module> test -Dtest=FooTest#method`, or `./gradlew test` / `./gradlew :module:test --tests "com.example.FooTest.bar"`.
+- Do not add dependencies to `pom.xml` / `build.gradle` unless the task genuinely requires them.
+
+Example edit — add a focused JUnit 5 test method:
+
+{{ raw }}
+<tool_call>
+edit({ action: "insert_after", path: "src/test/java/com/example/WidgetTest.java", anchor: "existingTest", content: <<EOF
+@Test
+void normalizesWhitespace() {
+    assertEquals("a b", Widget.normalize("  a  b  "));
+}
+EOF
+})
+</tool_call>
+{{ endraw }}

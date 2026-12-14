@@ -1,0 +1,2 @@
+Repair IndexedSet after out-of-order tail removals and additions, reject non-integer pop indices, support multiple operands for intersection/difference updates, and handle one-shot iterator operands and repeated symmetric-difference values correctly. Complement set &, ^ and their in-place variants must agree with ordinary set algebra for every positive/negative representation pair.
+Keep existing APIs and behavior outside these fixes. The visible repro is only a small example; preserve the rest of the package. Run python3 regression.py.

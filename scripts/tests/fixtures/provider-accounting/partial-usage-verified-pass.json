@@ -1,0 +1,22 @@
+{
+  "note": [
+    "Real provider-accounting shape from a VERIFIED PASS that main quarantined.",
+    "Source: lane-paired-25 T1 arm, run 20260902-204700-4d07ec7f-ab3, case py-smoke trial 1,",
+    "burin-tui v0.2.1 51ce4b7 (harn v0.10.127), model gpt-5.6-luna, --run-profile measurement.",
+    "That trial recorded verification PASS with three concurring graders",
+    "(e1=pass, e2=pass via clean-checkout re-exec, rubric=pass).",
+    "One provider call hit a timeout (provider_error_count=1, category provider_unavailable)",
+    "and carried no usage accounting, leaving 7 of 8 calls priced and a real",
+    "known_cost_usd lower bound. main classified it provider_accounting_incomplete",
+    "and reported the whole cell as 0/5 pass, 100% skip rate."
+  ],
+  "transcript_measured": true,
+  "cost_projection": {
+    "costUsd": null,
+    "knownCostUsd": 0.05432318999999999,
+    "costKnown": false,
+    "observedCalls": 8,
+    "unpricedCalls": 1,
+    "usageUnknownCalls": 1
+  }
+}

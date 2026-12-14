@@ -1,0 +1,26 @@
+import { session_store_append } from "std/session-store"
+
+pipeline test_FOCUSED_HARN_PASS_SENTINEL(harness: Harness) {
+  // Only a focused pass can satisfy these contracts; a directory sweep provides
+  // no session store. Gate on the runner's POSITIVE marker so a focused run that
+  // forgot the session-store root still fails the assertions below.
+  if trim(to_string(harness.env.get("FOCUSED_HARN_TEST_RUN") ?? "")) != "1" {
+    return nil
+  }
+  const root = trim(to_string(harness.env.get("HARN_SESSION_STORE_ROOT") ?? ""))
+  const forbidden = trim(
+    to_string(harness.env.get("FOCUSED_HARN_FORBIDDEN_SESSION_STORE_ROOT") ?? ""),
+  )
+  assert(root != "", "the focused runner must provide a session-store root")
+  assert(root != forbidden, "the focused runner must replace an inherited session-store root")
+  const event = session_store_append(
+    harness.agent,
+    "focused-harn-session-store-probe",
+    {status: "ok"},
+  )
+  assert_eq(
+    event.session_id,
+    "focused-harn-session-store-probe",
+    "the isolated session store must be writable",
+  )
+}

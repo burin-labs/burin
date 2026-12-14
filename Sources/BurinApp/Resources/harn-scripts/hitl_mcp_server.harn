@@ -1,0 +1,6 @@
+fn main(_harness: Harness) {
+  // The generic Harn MCP server requires a registered tool registry even
+  // when the client only uses the runtime-provided `harn.hitl.respond`
+  // JSON-RPC method.
+  _harness.tools.mcp_tools(tool_registry())
+}

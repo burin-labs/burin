@@ -1,0 +1,18 @@
+// Records `run.tape` for RunTimelineTests: one prompt render with a value, an
+// `if` and a loop that renders twice, sent as the system prompt of one mocked
+// model call. Regenerate with a branch-capable Harn recording at `full`.
+import { llm_text, with_llm_mocks } from "std/testing"
+
+fn main(harness: Harness) -> int {
+  const system = harness.fs.render_prompt(
+    "@/prompts/system.harn.prompt",
+    {persona: "a fixture agent", strict: true, rules: ["cite files", "run tests"]},
+  )
+  const reply = with_llm_mocks(
+    harness.llm,
+    [llm_text("Done.")],
+    { -> harness.llm.call("Fix the bug.", system, {provider: "mock", model: "mock"}) },
+  )
+  harness.stdio.println(reply.text)
+  return 0
+}

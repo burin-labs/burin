@@ -1,0 +1,275 @@
+import { agent_emit_event } from "std/agent/state"
+
+/**
+ * lib/grounding/context-assembly-liveness.harn
+ *
+ * Reach receipts for the context-assembly mechanisms.
+ *
+ * `mechanism_liveness` tracked 52 mechanisms and none of them answered "did the
+ * workspace outline, the project rules, or the goal-scoped context actually
+ * reach the prompt this turn". Answering that meant reading a served system
+ * prompt byte by byte. Absence of a context mechanism from the trial file read
+ * as nothing at all — the classic arming failure.
+ *
+ * Each receipt carries the ENTRY COUNT and the RENDERED SIZE, never a bare
+ * boolean, so an outline that rendered zero entries reads as UNREACHED rather
+ * than as "the outline was attached".
+ */
+pub type ContextAssemblyPhase = "opportunity" | "handled"
+
+pub struct ContextAssemblyDecision {
+  schema: string
+  receipt_kind: string
+  session_id: string
+  mechanism: string
+  phase: ContextAssemblyPhase
+  entry_count: int
+  rendered_chars: int
+  delivered: bool
+  /**
+   * Did this mechanism have anything to render THIS assembly?
+   *
+   * A rendered-zero block has two unrelated causes: the mechanism ran and
+   * dropped its input, or it ran and its input was empty -- a workspace with no
+   * AGENTS.md. Only the first is a
+   * defect, and `entry_count == 0` states both. Without this field the census
+   * read every rules-less workspace as INERT_BUG, which is the same "absence
+   * reads as a verdict" failure this module was written to stop, pointed the
+   * other way.
+   *
+   * `nil` means the producer did not answer. It is NOT false: a receipt written
+   * before this field existed must keep reading exactly as it did, so consumers
+   * treat nil as "unknown" and fall back to the entry count alone.
+   */
+  source_available: bool?
+}
+
+pub fn context_assembly_decision_schema() -> string {
+  return "burin.context_assembly_decision.v1"
+}
+
+/**
+ * The context-assembly mechanisms this receipt covers, in the order they are
+ * emitted. Read by the eval-side census so the registry and the emitter can
+ * never disagree on the mechanism set.
+ *
+ * Two mechanisms are deliberately absent, for the same reason: each already has
+ * its own decision receipt and its own liveness row, and two receipts for one
+ * mechanism is exactly the drift this module exists to avoid.
+ *
+ *   `structural_repo_map`  `lib/grounding/repo-map-liveness.harn`
+ *   `workspace_outline`    `lib/grounding/outline-liveness.harn`
+ *                          (`burin.workspace_outline_decision.v1`)
+ *
+ * The outline's own receipt strictly dominates the generic one it replaces: it
+ * carries the token ceiling, the omitted count, `truncated`, and the inventory
+ * source and its `inventory_degraded` discriminator. A generic entry-count and
+ * rendered-size pair cannot express "the outline rendered, and silently dropped
+ * the package the task edits", which is the question that receipt exists to
+ * answer. Keeping both would have left the census with two owners disagreeing
+ * about one mechanism.
+ */
+pub fn context_assembly_mechanisms() -> list<string> {
+  return ["project_rules", "goal_scoped_context", "active_skills"]
+}
+
+/** Normalize the event shape once, at the producer-owned schema boundary. */
+pub fn normalize_context_assembly_decision(value: dict) -> ContextAssemblyDecision? {
+  guard to_string(value?.schema ?? "") == context_assembly_decision_schema()
+    && to_string(value?.receipt_kind ?? "")
+      == "context_assembly_decision" else {
+    return nil
+  }
+  const phase = to_string(value?.phase ?? "")
+  guard phase == "opportunity" || phase == "handled" else {
+    return nil
+  }
+  const mechanism = to_string(value?.mechanism ?? "")
+  guard context_assembly_mechanisms().contains(mechanism) else {
+    return nil
+  }
+  return ContextAssemblyDecision {
+    schema: context_assembly_decision_schema(),
+    receipt_kind: "context_assembly_decision",
+    session_id: to_string(value?.session_id ?? ""),
+    mechanism: mechanism,
+    phase: phase,
+    entry_count: to_int(value?.entry_count) ?? 0,
+    rendered_chars: to_int(value?.rendered_chars) ?? 0,
+    delivered: value?.delivered == true,
+    // Absent stays nil. Coercing a missing field to false would silently retire
+    // every INERT finding on an archived run.
+    source_available: type_of(value?.source_available) == "bool" ? value.source_available : nil,
+  }
+}
+
+fn decision(
+  session_id: string,
+  mechanism: string,
+  phase: ContextAssemblyPhase,
+  entry_count: int,
+  rendered_chars: int,
+  delivered: bool,
+  source_available: bool?,
+) -> ContextAssemblyDecision {
+  return ContextAssemblyDecision {
+    schema: context_assembly_decision_schema(),
+    receipt_kind: "context_assembly_decision",
+    session_id: session_id,
+    mechanism: mechanism,
+    phase: phase,
+    entry_count: entry_count,
+    rendered_chars: rendered_chars,
+    delivered: delivered,
+    source_available: source_available,
+  }
+}
+
+fn emit_one(
+  agent: HarnessAgent,
+  session_id: string,
+  mechanism: string,
+  entry_count: int,
+  rendered_chars: int,
+  source_available: bool? = nil,
+) -> nil {
+  // DELIVERED means bytes reached the prompt. A mechanism that ran and produced
+  // an empty block is an opportunity WITHOUT a handled receipt — the census then
+  // reports it INERT instead of letting a measured zero read as a measured
+  // nothing.
+  const delivered = entry_count > 0 && rendered_chars > 0
+  const _ = try {
+    agent_emit_event(
+      agent,
+      session_id,
+      "typed_checkpoint",
+      decision(
+        session_id,
+        mechanism,
+        "opportunity",
+        entry_count,
+        rendered_chars,
+        delivered,
+        source_available,
+      ),
+    )
+  }
+  if delivered {
+    const _ = try {
+      agent_emit_event(
+        agent,
+        session_id,
+        "typed_checkpoint",
+        decision(
+          session_id,
+          mechanism,
+          "handled",
+          entry_count,
+          rendered_chars,
+          delivered,
+          source_available,
+        ),
+      )
+    }
+  }
+  return nil
+}
+
+/**
+ * Did active-skill cards have an owned shape this assembly?
+ *
+ * The block renders "" three ways: the ablation excluded enrichment, the
+ * registry offered no candidate for this project, or candidates were found and
+ * their cards were dropped. Only the third is a defect, and the string is
+ * identical in all three, so the producer's own answer is carried in the
+ * context rather than re-derived here. A context written before the producer
+ * answered leaves both fields absent, and `nil` keeps the consumer on the
+ * entry count exactly as before.
+ */
+fn active_skills_source_available(context: dict) -> bool? {
+  if type_of(context?.active_skills_enabled) == "bool" && !context.active_skills_enabled {
+    return false
+  }
+  if type_of(context?.active_skills_source_available) == "bool" {
+    return context.active_skills_source_available
+  }
+  return nil
+}
+
+fn list_size(value: any) -> int {
+  if type_of(value) != "list" {
+    return 0
+  }
+  return len(value)
+}
+
+/**
+ * Emit one opportunity (+ handled, when bytes were produced) receipt per
+ * context-assembly mechanism for an assembled bootstrap context.
+ *
+ * Observe-only: reads the already-built context dict, so the assembled prompt is
+ * byte-identical to today. Called on every assembly, including cache hits, since
+ * the question is "what reached the prompt THIS turn".
+ */
+pub fn emit_context_assembly_decisions(
+  agent: HarnessAgent,
+  session_id: string,
+  context: dict,
+) -> nil {
+  // The workspace outline is NOT emitted here. `lib/grounding/outline-liveness.harn`
+  // owns it with a receipt that carries the truncation and inventory facts this
+  // generic shape cannot express.
+  const rules = to_string(context?.project_rules ?? "").trim()
+  // The producer counts the instruction files the walk found, so a workspace
+  // with none is DISTINGUISHABLE from a walk whose output was dropped. A context
+  // that does not carry the count leaves it nil rather than asserting a zero.
+  const rules_sources = to_int(context?.project_rules_source_count)
+  emit_one(
+    agent,
+    session_id,
+    "project_rules",
+    rules ? 1 : 0,
+    len(rules),
+    rules_sources == nil ? nil : rules_sources > 0,
+  )
+  // `goal_scoped_context` is NOT emitted here. Its receipt is owned by
+  // `emit_goal_scoped_context_decision`, called from the render site, because
+  // only the render knows how many bytes the block actually contributed. This
+  // function sees the target list and nothing else, so both halves of the pair
+  // would be the same count and `delivered` could never be false: an assembly
+  // that found targets and rendered nothing would report handled.
+  const skills = to_string(context?.active_skills ?? "").trim()
+  emit_one(
+    agent,
+    session_id,
+    "active_skills",
+    skills ? 1 : 0,
+    len(skills),
+    active_skills_source_available(context),
+  )
+  return nil
+}
+
+/**
+ * Emit the `goal_scoped_context` receipt from the site that renders the block.
+ *
+ * Separate from `emit_context_assembly_decisions` on purpose. That function
+ * reads the assembled context dict, where the only fact about this mechanism
+ * is the target list. Counting the same list as both the opportunity and the
+ * delivered size made `delivered` true whenever targets existed, so the census
+ * could not tell "the block reached the prompt" from "targets were found and
+ * the block was dropped" — the second is the defect the receipt exists to
+ * catch, and it read as success.
+ *
+ * `rendered_chars` is the size of the block the caller actually put in the
+ * prompt, so zero means the bytes did not land whatever the target list says.
+ */
+pub fn emit_goal_scoped_context_decision(
+  agent: HarnessAgent,
+  session_id: string,
+  targets: any,
+  rendered_chars: int,
+) -> nil {
+  emit_one(agent, session_id, "goal_scoped_context", list_size(targets), rendered_chars)
+  return nil
+}

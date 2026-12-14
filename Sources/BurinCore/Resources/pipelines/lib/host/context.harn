@@ -1,0 +1,285 @@
+// lib/host/context.harn
+//
+// Burin-owned wrapper surface for host-provided context and discovery capabilities.
+// Pipelines should call these functions instead of naming host operations directly.
+import { is_test_file_path } from "../lang/runtime"
+import { as_dict } from "../types/coerce"
+import { EnrichmentTargets, enrichment_targets } from "./enrichment-strategy"
+
+/** One path fact from the native project-file index. */
+pub struct ProjectFileIndexEntry {
+  path: string
+}
+
+/** One exact symbol-index match used by deterministic collision checks. */
+pub struct ProjectSymbolMatch {
+  name: string
+  file_path: string
+  line: int
+  kind: string
+  signature: string
+}
+
+/** One host-ranked symbol fact used by directory-affinity scoring. */
+pub struct RankedProjectSymbol {
+  file_path: string
+  score: float
+}
+
+fn required_project_fact_string(value: any) -> string? {
+  if type_of(value) != "string" {
+    return nil
+  }
+  const text = value.trim()
+  if text == "" {
+    return nil
+  }
+  return text
+}
+
+fn normalize_project_file_index_entry(value: any) -> ProjectFileIndexEntry? {
+  const raw_path = if type_of(value) == "string" {
+    value
+  } else if type_of(value) == "dict" {
+    value?.path ?? value?.file_path
+  } else {
+    nil
+  }
+  const path = required_project_fact_string(raw_path)
+  guard path else {
+    return nil
+  }
+  return ProjectFileIndexEntry {path: path}
+}
+
+fn normalize_project_file_index(value: any) -> list<ProjectFileIndexEntry> {
+  if type_of(value) != "list" {
+    return []
+  }
+  let entries: list<ProjectFileIndexEntry> = []
+  for raw in value {
+    const entry = normalize_project_file_index_entry(raw)
+    guard entry else {
+      return []
+    }
+    entries = entries + [entry]
+  }
+  return entries
+}
+
+fn normalize_project_symbol_match(value: any) -> ProjectSymbolMatch? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const name = required_project_fact_string(value?.name)
+  const file_path = required_project_fact_string(value?.file_path ?? value?.path)
+  const line = to_int(value?.line)
+  const kind = required_project_fact_string(value?.kind)
+  const signature = to_string(value?.signature ?? "")
+  guard name && file_path && line != nil && line > 0 && kind else {
+    return nil
+  }
+  return ProjectSymbolMatch {
+    name: name,
+    file_path: file_path,
+    line: line,
+    kind: kind,
+    signature: signature,
+  }
+}
+
+fn normalize_ranked_project_symbol(value: any) -> RankedProjectSymbol? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const file_path = required_project_fact_string(value?.file_path ?? value?.path)
+  const score = to_float(value?.score)
+  guard file_path && score != nil && score >= 0.0 else {
+    return nil
+  }
+  return RankedProjectSymbol {file_path: file_path, score: score}
+}
+
+/** Return enrichment targets (test dirs, source dirs, manifests) from the scan result. */
+pub fn host_enrichment_targets(harness: Harness) -> EnrichmentTargets {
+  return enrichment_targets(harness)
+}
+
+/** Normalize the host-owned project-path cache without inventing its payload schema. */
+fn preread_payloads_from_host(raw: unknown) -> dict<string, unknown> {
+  const source = as_dict(raw)
+  let payloads: dict<string, unknown> = {}
+  for raw_path in keys(source) {
+    const path = to_string(raw_path).trim()
+    if path {
+      payloads[path] = source[raw_path]
+    }
+  }
+  return payloads
+}
+
+/**
+ * Get pre-read files from the session cache.
+ *
+ * Registry exception: this is intentionally a generic map keyed by project
+ * path. Each value is the opaque pre-read cache payload owned by the session
+ * host, so a closed struct would falsely discard valid path-specific facts.
+ */
+pub fn host_get_preread_files() -> dict<string, unknown> {
+  const raw = try {
+    host_call("session.preread_get", {}) ?? {}
+  } catch {
+    {}
+  }
+  return preread_payloads_from_host(raw)
+}
+
+/**
+ * Read multiple files in parallel via the session cache.
+ *
+ * Registry exception: like `host_get_preread_files`, this is a path-keyed
+ * opaque cache map. Normalize its outer host value once without imposing a
+ * fake common schema on the per-path entries.
+ */
+pub fn host_parallel_read(paths: list) -> dict<string, unknown> {
+  const raw = try {
+    host_call("session.preread_read_many", {paths: paths}) ?? {}
+  } catch {
+    {}
+  }
+  return preread_payloads_from_host(raw)
+}
+
+/** Find a symbol by exact name in the project symbol index. */
+pub fn host_find_symbol(symbol: string) -> list<ProjectSymbolMatch> {
+  guard symbol else {
+    return []
+  }
+  let matches: list<ProjectSymbolMatch> = []
+  const index_result = try {
+    host_call("project.symbol_index", {}) ?? []
+  } catch {
+    []
+  }
+  if type_of(index_result) != "list" {
+    return []
+  }
+  for raw in index_result {
+    const entry = normalize_project_symbol_match(raw)
+    if entry == nil {
+      continue
+    }
+    if entry.name == symbol {
+      matches = matches + [entry]
+      if len(matches) >= 5 {
+        return matches
+      }
+    }
+  }
+  return matches
+}
+
+/** Rank project symbols against a task using the host's symbol relevance scorer. */
+pub fn host_rank_symbols(task: string, limit: int = 24) -> list<RankedProjectSymbol> {
+  guard task else {
+    return []
+  }
+  const result = try {
+    host_call("project.symbol_rank", {task: task, max_results: limit}) ?? []
+  }
+  if is_ok(result) {
+    const raw = unwrap(result)
+    if type_of(raw) != "list" {
+      return []
+    }
+    let ranked: list<RankedProjectSymbol> = []
+    for value in raw {
+      const entry = normalize_ranked_project_symbol(value)
+      guard entry else {
+        return []
+      }
+      ranked = ranked + [entry]
+    }
+    return ranked
+  }
+  return []
+}
+
+/** Return the host's project file index, degrading to [] when unavailable. */
+pub fn host_project_file_index() -> list<ProjectFileIndexEntry> {
+  const index_result = try {
+    host_call("project.file_index", {}) ?? []
+  } catch {
+    []
+  }
+  return normalize_project_file_index(index_result)
+}
+
+/** Find files whose basename or stem matches `name`. */
+pub fn host_find_file_name(
+  harness: Harness,
+  name: string,
+  include_tests: bool = true,
+) -> list<string> {
+  const normalized_name = basename((name ?? "").trim()).lower()
+  guard normalized_name else {
+    return []
+  }
+  const query_ext = extname(normalized_name)
+  const normalized_stem = if query_ext {
+    normalized_name.replace(query_ext, "")
+  } else {
+    normalized_name
+  }
+  let matches: list<string> = []
+  for entry in host_project_file_index() {
+    const path = entry.path
+    if !path {
+      continue
+    }
+    if !include_tests && is_test_file_path(harness, path) {
+      continue
+    }
+    const file_name = basename(path).lower()
+    const file_stem = file_name.replace(extname(file_name), "")
+    if file_name == normalized_name
+      || (!query_ext && normalized_stem && file_stem == normalized_stem) {
+      matches = matches + [path]
+      if len(matches) >= 12 {
+        return matches
+      }
+    }
+  }
+  return matches
+}
+
+/** Find files whose stem matches a given name, excluding test files. */
+pub fn host_find_file_stem(stem: string) -> list<string> {
+  const normalized = (stem ?? "").lower()
+  guard normalized else {
+    return []
+  }
+  let matches: list<string> = []
+  for entry in host_project_file_index() {
+    const path = entry.path
+    const path_lower = path.lower()
+    const file_stem = basename(path).replace(extname(path), "").lower()
+    const is_test = path_lower.contains("/tests/")
+      || path_lower.contains("/test/")
+      || path_lower.contains("__tests__")
+      || file_stem.starts_with("test_")
+      || file_stem.ends_with("_test")
+      || file_stem.ends_with("_spec")
+      || file_stem.contains(".test")
+      || file_stem.contains(".spec")
+    if !is_test
+      && (file_stem == normalized || file_stem.ends_with(normalized)
+        || normalized.ends_with(file_stem)) {
+      matches = matches + [path]
+      if len(matches) >= 8 {
+        return matches
+      }
+    }
+  }
+  return matches
+}

@@ -1,0 +1,80 @@
+// A shell command's structure has one owner, `lib/host/shell-command-shape`,
+// which reads the shell grammar instead of searching the text for `&&`.
+//
+// Each case below is a line the substring checks misread: an operator inside
+// quotes was taken for a chain, a pipe filter followed by a later command was
+// taken for the stage that sets the exit status, an unreadable line was taken
+// for one runner, and a quoted `&&` split one predicate in two.
+import { format_command_result } from "../../pipelines/lib/host/output"
+import {
+  command_chain_members,
+  command_ends_with_masking_filter,
+  command_has_shell_chaining,
+  command_single_words,
+} from "../../pipelines/lib/host/shell-command-shape"
+import { preference_score } from "../../pipelines/lib/runtime/test-command"
+import { test_runner_token } from "../../pipelines/lib/runtime/test-runner-availability"
+
+fn operators(command: string, shell: string = "sh") -> list<string> {
+  return command_chain_members(command, shell).map({ member -> member.operator }).to_list()
+}
+
+pipeline test_an_unspaced_and_is_a_two_command_chain(harness: Harness, task: any) {
+  assert_eq(operators("make lint&&make test"), ["", "&&"])
+  assert(command_has_shell_chaining("make lint&&make test"))
+  assert_eq(test_runner_token("make lint&&make test"), "")
+}
+
+pipeline test_every_sequence_operator_is_a_chain_joint(harness: Harness, task: any) {
+  assert_eq(operators("make lint; make test || exit 1"), ["", ";", "||"])
+}
+
+pipeline test_a_quoted_operator_is_argument_text(harness: Harness, task: any) {
+  assert_eq(operators("echo \"a && b\""), [""])
+  assert(!command_has_shell_chaining("echo \"a && b\""))
+  assert_eq(test_runner_token("pytest -k \"slow or db|net\""), "pytest")
+  assert_eq(
+    preference_score("pytest -k 'a;b'"),
+    preference_score("pytest -k 'a_b'"),
+    "a quoted `;` must not score the command as a chain",
+  )
+}
+
+pipeline test_an_unreadable_line_is_never_one_plain_command(harness: Harness, task: any) {
+  assert(command_has_shell_chaining("echo \"open"))
+  assert_eq(command_chain_members("echo \"open"), [])
+  assert_eq(test_runner_token("echo \"open"), "")
+  assert(!command_has_shell_chaining(""))
+}
+
+pipeline test_the_last_chain_member_owns_the_exit_status(harness: Harness, task: any) {
+  assert(command_ends_with_masking_filter("cargo test 2>&1 | tail -5"))
+  assert(!command_ends_with_masking_filter("cargo test 2>&1 | tail -5; echo done"))
+  assert(!command_ends_with_masking_filter("make test || tail -5 log.txt"))
+  assert(!command_ends_with_masking_filter("grep -E \"a|tail\" notes.txt"))
+}
+
+pipeline test_powershell_lines_read_with_the_powershell_grammar(harness: Harness, task: any) {
+  assert_eq(operators("npm ci && npm test || exit 1", "pwsh"), ["", "&&", "||"])
+  assert_eq(command_single_words("Write-Host 'a && b'", "pwsh"), ["Write-Host", "a && b"])
+  assert(!command_has_shell_chaining("Write-Host 'a && b'", "pwsh"))
+}
+
+pipeline test_a_quoted_and_stays_inside_its_predicate_snippet(harness: Harness, task: any) {
+  const predicate = "test \"$OUT\" = \"ok && done\""
+  const out = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output: "  Determining projects to restore...",
+      line_count: 1,
+    },
+    "make build && OUT=$(cat build.log) && " + predicate,
+  )
+  assert(
+    out.contains("Likely false predicate(s): " + predicate + "."),
+    "the snippet must be the whole predicate, not the text before its quoted `&&`; got:\n${out}",
+  )
+}

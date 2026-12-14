@@ -1,0 +1,90 @@
+// Closed scored-symbol contract and presentation helpers for `look`.
+import { as_dict } from "../types/coerce"
+
+/** One named scored symbol or suggestion used by the local ranker. */
+pub struct ScoredLookResult {
+  name: string
+  kind: string
+  file_path: string
+  line: int
+  signature: string
+  container: string
+  importance: float
+  ref_count: int
+  score: int
+}
+
+/** Normalize a legacy score row before it reaches the typed sort boundary. */
+pub fn scored_look_result_from_value(value: unknown) -> ScoredLookResult {
+  const raw = as_dict(value)
+  return ScoredLookResult {
+    name: to_string(raw?.name ?? ""),
+    kind: to_string(raw?.kind ?? ""),
+    file_path: to_string(raw?.file_path ?? ""),
+    line: to_int(raw?.line) ?? 0,
+    signature: to_string(raw?.signature ?? ""),
+    container: to_string(raw?.container ?? ""),
+    importance: to_float(raw?.importance) ?? 0.0,
+    ref_count: to_int(raw?.ref_count) ?? 0,
+    score: to_int(raw?.score) ?? 0,
+  }
+}
+
+/** Sort scored results in descending order by score (insertion sort). */
+pub fn sort_scored(results: list<ScoredLookResult>) -> list<ScoredLookResult> {
+  let sorted: list<ScoredLookResult> = []
+  for item in results {
+    let inserted: bool = false
+    let new_sorted: list<ScoredLookResult> = []
+    for existing in sorted {
+      if !inserted && item.score > existing.score {
+        new_sorted = new_sorted + [item]
+        inserted = true
+      }
+      new_sorted = new_sorted + [existing]
+    }
+    if !inserted {
+      new_sorted = new_sorted + [item]
+    }
+    sorted = new_sorted
+  }
+  return sorted
+}
+
+/** Format a single symbol result as a one-line summary with index number. */
+pub fn format_symbol_line(index: int, sym: ScoredLookResult) -> string {
+  let prefix: string = "${index}. ${sym.name}"
+  if sym.kind {
+    prefix = "${prefix} [${sym.kind}]"
+  }
+  prefix = "${prefix} ${sym.file_path}:${sym.line}"
+  if sym.container {
+    prefix = "${prefix} (in ${sym.container})"
+  }
+  if sym.signature {
+    return "${prefix}\n   ${sym.signature}"
+  }
+  return prefix
+}
+
+/** Format detailed info for a single top result with optional LSP hover info. */
+pub fn format_detail(sym: ScoredLookResult, lsp_info: string) -> string {
+  let lines: list = []
+  lines = lines + ["Symbol: ${sym.name}"]
+  if sym.kind {
+    lines = lines + ["Kind: ${sym.kind}"]
+  }
+  lines = lines + ["File: ${sym.file_path}:${sym.line}"]
+  if sym.signature {
+    lines = lines + ["Signature: ${sym.signature}"]
+  }
+  if sym.container {
+    lines = lines + ["Container: ${sym.container}"]
+  }
+  if lsp_info && lsp_info != "(no hover info)" {
+    lines = lines + [""]
+    lines = lines + ["Type info (LSP):"]
+    lines = lines + ["  ${lsp_info}"]
+  }
+  return join(lines, "\n")
+}

@@ -1,0 +1,441 @@
+import { with_capability_fixtures, with_llm_mocks, with_scenario } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import {
+  normalize_review_ownership_registry,
+} from "../../pipelines/lib/runtime/review-ownership-policy"
+import {
+  review_owner_diff_groups,
+  review_parallel_readers,
+  review_reader_candidates,
+  review_reader_plan,
+} from "../../pipelines/lib/runtime/review-readers"
+import { ReviewChangedFile } from "../../pipelines/lib/types/review-changed-file"
+import { collect_mock_prompt_text, unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+pipeline test_reader_plan_routes_owned_unknown_and_cross_owner_paths() {
+  const registry = normalize_review_ownership_registry(
+    {
+      schema: "burin.review-ownership/v1",
+      repository: "example-org/example-repo",
+      defaultDepth: "standard",
+      nodes: [
+        {
+          id: "core",
+          label: "Core",
+          depth: "standard",
+          prefixes: ["Sources/BurinCore/"],
+          exactPaths: [],
+        },
+        {
+          id: "pipeline",
+          label: "Pipeline",
+          depth: "thorough",
+          prefixes: ["Sources/BurinCore/Resources/pipelines/"],
+          exactPaths: [],
+        },
+      ],
+      contracts: [
+        {
+          id: "pipeline-core-tool",
+          left: "pipeline",
+          right: "core",
+          trigger: "either",
+          leftPaths: ["Sources/BurinCore/Resources/pipelines/lib/runtime/"],
+          rightPaths: ["Sources/BurinCore/Tools/CoreToolExecutor.swift"],
+        },
+      ],
+    },
+  )
+  const pipeline_path = "Sources/BurinCore/Resources/pipelines/lib/runtime/review-policy.harn"
+  const core_path = "Sources/BurinCore/Tools/CoreToolExecutor.swift"
+  const unknown_path = "future/Unknown.swift"
+  const diff = "diff --git a/${pipeline_path} b/${pipeline_path}\n+pipeline\n"
+    + "diff --git a/${core_path} b/${core_path}\n+core\n"
+    + "diff --git a/${unknown_path} b/${unknown_path}\n+unknown\n"
+  const files = [
+    ReviewChangedFile {path: pipeline_path, diff_bytes: 10, kind: "source"},
+    ReviewChangedFile {path: core_path, diff_bytes: 10, kind: "source"},
+    ReviewChangedFile {path: unknown_path, diff_bytes: 10, kind: "source"},
+  ]
+  const groups = review_owner_diff_groups(diff, files, registry, "example-org/example-repo")
+  const plan = review_reader_plan(diff, files, registry, "example-org/example-repo")
+  assert(groups.len() == 3, "each path remains in its owner group")
+  assert(plan.unowned == [unknown_path], "an unknown owner stays explicit")
+  assert(plan.basis == "unowned_path_thorough_fallback" && plan.depth == "thorough")
+  assert(plan.contracts.len() == 1 && plan.contracts[0]?.id == "pipeline-core-tool")
+  assert(plan.work.len() == 3, "thorough and cross-owner work reaches readers")
+  assert(plan.work.any({ item -> item.owner == "pipeline" && item.diff.contains(pipeline_path) }))
+  assert(plan.work.any({ item -> item.owner == "core" && item.diff.contains(core_path) }))
+  assert(plan.work.any({ item -> item.owner == "unmapped" && item.diff.contains(unknown_path) }))
+  const one_side = review_reader_plan(
+    "diff --git a/${pipeline_path} b/${pipeline_path}\n+pipeline\n",
+    [ReviewChangedFile {path: pipeline_path, diff_bytes: 10, kind: "source"}],
+    registry,
+    "example-org/example-repo",
+  )
+  assert(
+    one_side.contracts.len() == 1,
+    "an either-side contract must include an unchanged consumer",
+  )
+  const other_side = review_reader_plan(
+    "diff --git a/${core_path} b/${core_path}\n+core\n",
+    [ReviewChangedFile {path: core_path, diff_bytes: 10, kind: "source"}],
+    registry,
+    "example-org/example-repo",
+  )
+  assert(
+    other_side.contracts.len() == 1,
+    "either-side contracts must also fire from the other owner",
+  )
+  const neither = review_reader_plan(
+    "diff --git a/${unknown_path} b/${unknown_path}\n+unknown\n",
+    [ReviewChangedFile {path: unknown_path, diff_bytes: 10, kind: "source"}],
+    registry,
+    "example-org/example-repo",
+  )
+  assert(neither.contracts.len() == 0, "unrelated changes must not trigger the contract")
+}
+
+pipeline test_live_reader_loads_registry_and_fires_owner_reads_and_join(harness: Harness) {
+  const pipeline_path = "Sources/BurinCore/Resources/pipelines/lib/runtime/review-policy.harn"
+  const core_path = "Sources/BurinCore/Tools/CoreToolExecutor.swift"
+  const unknown_path = "future/Unknown.swift"
+  const diff = "diff --git a/${pipeline_path} b/${pipeline_path}\n+pipeline change\n"
+    + "diff --git a/${core_path} b/${core_path}\n+core change\n"
+    + "diff --git a/${unknown_path} b/${unknown_path}\n+unknown change\n"
+  const files = [
+    ReviewChangedFile {path: pipeline_path, diff_bytes: 20, kind: "source"},
+    ReviewChangedFile {path: core_path, diff_bytes: 20, kind: "source"},
+    ReviewChangedFile {path: unknown_path, diff_bytes: 20, kind: "source"},
+  ]
+  const registry = {
+    schema: "burin.review-ownership/v1",
+    repository: "example-org/example-repo",
+    defaultDepth: "standard",
+    nodes: [
+      {
+        id: "core",
+        label: "Core",
+        depth: "standard",
+        prefixes: ["Sources/BurinCore/"],
+        exactPaths: [],
+      },
+      {
+        id: "pipeline",
+        label: "Pipeline",
+        depth: "thorough",
+        prefixes: ["Sources/BurinCore/Resources/pipelines/"],
+        exactPaths: [],
+      },
+    ],
+    contracts: [
+      {
+        id: "pipeline-core-tool",
+        left: "pipeline",
+        right: "core",
+        trigger: "both",
+        leftPaths: ["Sources/BurinCore/Resources/pipelines/lib/runtime/"],
+        rightPaths: [core_path],
+      },
+    ],
+  }
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({review: {repository: "example-org/example-repo"}}),
+      llm: [],
+    },
+    { _ ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {review: {repository: "example-org/example-repo", full_diff: diff, diff: diff}},
+          },
+          {
+            capability: "runtime",
+            method: "read_resource",
+            result: {content: json_stringify(registry)},
+            unregistered_ok: true,
+          },
+        ],
+        { _ ->
+          with_llm_mocks(
+            harness.llm,
+            range(0, 4).map(
+              { _ ->
+                {
+                  text:
+                    "<user_response>{\"findings\":[{\"file\":\"a.txt\",\"quote\":\"x\",\"claim\":\"c\",\"severity\":\"issue\",\"rule\":\"r\"}]}</user_response><done>${done_sentinel()}</done>",
+                }
+              },
+            )
+              .to_list(),
+            { _ ->
+              const result = review_parallel_readers(harness, files, "example-org/example-repo")
+              const prompts = collect_mock_prompt_text(harness.llm.mock_calls())
+              assert(
+                result.contains("basis=\"unowned_path_thorough_fallback\""),
+                "active registry did not resolve: " + result,
+              )
+              assert(result.contains("planned_slices=\"3\""), "unexpected plan: " + result)
+              assert(
+                len(review_reader_candidates(harness.runtime)) == 4,
+                "every returned finding must reach the lead's candidate store",
+              )
+              assert(
+                result.contains("unowned_paths=\"${unknown_path}\""),
+                "unknown path was hidden: " + result,
+              )
+              assert(
+                result.contains("joins_touched=\"1\""),
+                "contract edge was not planned: " + result,
+              )
+              assert(
+                result.contains("joins_returned=\"1\""),
+                "contract join did not return: " + result,
+              )
+              assert(
+                len(harness.llm.mock_calls()) == 4,
+                "three owner reads and one interface join actually fired; got ${len(harness.llm.mock_calls())}",
+              )
+              assert(
+                prompts.contains(pipeline_path)
+                  && prompts.contains(core_path)
+                  && prompts.contains(unknown_path),
+                "reader prompts omitted a planned path: " + prompts,
+              )
+              assert(
+                prompts.contains("<contract_join id=\"pipeline-core-tool\">"),
+                "join prompt did not reach the provider: " + prompts,
+              )
+              return nil
+            },
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_one_changed_side_fires_join_with_unchanged_interface_path(harness: Harness) {
+  const changed = "Sources/BurinCore/Resources/pipelines/lib/runtime/review-verifier.harn"
+  const unchanged = "scripts/config/review-calibration/"
+  const diff = "diff --git a/${changed} b/${changed}\n+changed result\n"
+  const files = [ReviewChangedFile {path: changed, diff_bytes: len(diff), kind: "source"}]
+  const registry = {
+    schema: "burin.review-ownership/v1",
+    repository: "example-org/example-repo",
+    defaultDepth: "standard",
+    nodes: [
+      {
+        id: "pipeline",
+        label: "Pipeline",
+        depth: "thorough",
+        prefixes: ["Sources/BurinCore/Resources/pipelines/"],
+        exactPaths: [],
+      },
+      {
+        id: "delivery",
+        label: "Delivery",
+        depth: "standard",
+        prefixes: ["scripts/"],
+        exactPaths: [],
+      },
+    ],
+    contracts: [
+      {
+        id: "results-to-fixtures",
+        left: "pipeline",
+        right: "delivery",
+        trigger: "either",
+        leftPaths: [changed],
+        rightPaths: [unchanged],
+      },
+    ],
+  }
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({review: {repository: "example-org/example-repo"}}),
+      llm: [],
+    },
+    { _ ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {review: {repository: "example-org/example-repo", full_diff: diff, diff: diff}},
+          },
+          {
+            capability: "runtime",
+            method: "read_resource",
+            result: {content: json_stringify(registry)},
+            unregistered_ok: true,
+          },
+        ],
+        { _ ->
+          with_llm_mocks(
+            harness.llm,
+            range(0, 2).map(
+              { _ ->
+                {
+                  text:
+                    "<user_response>{\"findings\":[]}</user_response><done>${done_sentinel()}</done>",
+                }
+              },
+            )
+              .to_list(),
+            { _ ->
+              const result = review_parallel_readers(harness, files, "example-org/example-repo")
+              const prompts = collect_mock_prompt_text(harness.llm.mock_calls())
+              assert(
+                result.contains("joins_touched=\"1\"") && result.contains("joins_returned=\"1\""),
+              )
+              assert_eq(len(harness.llm.mock_calls()), 2, "owner and one-sided join must both fire")
+              assert(
+                prompts.contains("Declared paths: ${unchanged}"),
+                "unchanged interface must reach the reader",
+              )
+              assert(
+                prompts.contains("Read unchanged paths at this head"),
+                "the join must direct inspection beyond the diff",
+              )
+              assert(
+                prompts.contains("trace a concrete input through the old and new behavior")
+                  && prompts.contains("cases that distinguish those outcomes")
+                  && prompts.contains("actual bytes across platform checkout")
+                  && prompts.contains("Report a broken consumer separately"),
+                "the join must trace contract changes to distinguishing consumers and bytes",
+              )
+              return nil
+            },
+          )
+          with_llm_mocks(
+            harness.llm,
+            [
+              {
+                text:
+                  "<user_response>{\"findings\":[]}</user_response><done>${done_sentinel()}</done>",
+              },
+              {text: "invalid join result"},
+            ],
+            { _ ->
+              const result = review_parallel_readers(harness, files, "example-org/example-repo")
+              assert(
+                result.contains("joins_failed=\"1\""),
+                "an invalid join is not a clean verdict",
+              )
+              assert(result.contains("<failed_contract_join"))
+              assert(
+                result.contains(unchanged),
+                "the lead must receive the unchanged interface on failure",
+              )
+              return nil
+            },
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_checked_in_contracts_route_the_two_unchanged_consumers(harness: Harness) {
+  const raw = json_parse(harness.fs.read_text("../../pipelines/data/review-ownership.json"))
+  const registry = normalize_review_ownership_registry(raw)
+  const paths = [
+    {
+      path: "Sources/BurinCore/Resources/pipelines/lib/runtime/review-verifier.harn",
+      contract: "review-results-to-calibration",
+    },
+    {
+      path: ".github/actions/fetch-harn/vendor/verify-projection.py",
+      contract: "bootstrap-projection-to-checkout-bytes",
+    },
+  ]
+  for row in paths {
+    const diff = "diff --git a/${row.path} b/${row.path}\n+changed\n"
+    const plan = review_reader_plan(
+      diff,
+      [ReviewChangedFile {path: row.path, diff_bytes: len(diff), kind: "source"}],
+      registry,
+      registry.repository,
+    )
+    assert(
+      plan.contracts.any({ edge -> edge.id == row.contract }),
+      "missing real contract for ${row.path}",
+    )
+  }
+}
+
+pipeline test_thorough_owner_fires_without_an_empty_contract_fanout(harness: Harness) {
+  const path = "Sources/BurinCore/Resources/pipelines/lib/runtime/review-policy.harn"
+  const diff = "diff --git a/${path} b/${path}\n+small owned change\n"
+  const files = [ReviewChangedFile {path: path, diff_bytes: len(diff), kind: "source"}]
+  const registry = {
+    schema: "burin.review-ownership/v1",
+    repository: "example-org/example-repo",
+    defaultDepth: "standard",
+    nodes: [
+      {
+        id: "pipeline",
+        label: "Pipeline",
+        depth: "thorough",
+        prefixes: ["Sources/BurinCore/Resources/pipelines/"],
+        exactPaths: [],
+      },
+    ],
+    contracts: [],
+  }
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({review: {repository: "example-org/example-repo"}}),
+      llm: [],
+    },
+    { _ ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {review: {repository: "example-org/example-repo", full_diff: diff, diff: diff}},
+          },
+          {
+            capability: "runtime",
+            method: "read_resource",
+            result: {content: json_stringify(registry)},
+            unregistered_ok: true,
+          },
+        ],
+        { _ ->
+          with_llm_mocks(
+            harness.llm,
+            [
+              {
+                text:
+                  "<user_response>{\"findings\":[]}</user_response><done>${done_sentinel()}</done>",
+              },
+            ],
+            { _ ->
+              const result = review_parallel_readers(harness, files, "example-org/example-repo")
+              assert(result.contains("planned_slices=\"1\""))
+              assert(result.contains("joins_touched=\"0\""))
+              assert(result.contains(path))
+              assert(
+                len(harness.llm.mock_calls()) == 1,
+                "one owned thorough slice reaches one reader",
+              )
+              return nil
+            },
+          )
+        },
+      )
+    },
+  )
+}

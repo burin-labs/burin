@@ -1,0 +1,1136 @@
+import {
+  PATH_BLURB_NAMESPACE,
+  REPO_BLURB_VERSION,
+  path_blurb_normalize,
+  path_blurb_record,
+  repo_path_blurb,
+} from "../lib/context/path-blurbs"
+import { git_inventory } from "../lib/context/workspace-inventory"
+import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
+import {
+  host_project_root,
+  host_read_text_best_effort,
+  host_resolve_workspace_path,
+} from "../lib/host/workspace"
+import { AutoModelRoute, resolve_auto_model_route_live } from "../lib/runtime/auto-model-ladder"
+import { FILE_BLURB_CALL_ROLE, with_call_role } from "../lib/runtime/call-roles"
+import { cached_structured_call } from "../lib/runtime/llm-caller"
+import { apply_model_role_defaults, apply_selected_model } from "../lib/runtime/model-selection"
+import { prepare_one_shot } from "../lib/runtime/one-shot"
+// Fill only gaps left by human-written repository material. The record lives
+// in the same exact-path Harn namespace as the deterministic pass.
+import {
+  allowed_path,
+  current_path_blurb_hash,
+  directory_blurb_evidence,
+  ignored_paths,
+  refresh_repo_path_blurbs,
+} from "path-blurbs"
+
+const MODEL_BLURB_VERSION = "model-v1"
+
+const RECONCILED_BLURB_VERSION = "model-v1+parent-v1"
+
+const SCAN_CURSOR_VERSION = "path-blurb-scan-v1"
+
+const SCAN_STATE_NAMESPACE = "burin:path_blurb_scan"
+
+const SCAN_INVENTORY_PATH = "__burin_path_blurb_inventory__"
+
+const MAX_INVENTORY_PATHS = 20000
+
+const BLURB_SCHEMA = {type: "object", properties: {blurb: {type: "string"}}, required: ["blurb"]}
+
+/** One inference policy for visible captions and resumable background scans. */
+pub fn file_blurb_policy(input: dict) -> dict {
+  const settings = input?.settings ?? {}
+  const enabled = settings?.enabled == true
+  const requested_model = to_string(settings?.model ?? "auto").trim()
+  const model = if requested_model {
+    requested_model
+  } else {
+    "auto"
+  }
+  const daily_cap = max(0.0, min(to_float(settings?.daily_spend_cap_usd) ?? 0.0, 100.0))
+  const budget_status = to_string(input?.budget_status ?? "unavailable")
+  const usable_budget = budget_status == "reserved" || budget_status == "exhausted"
+  const model_enabled = enabled && usable_budget
+  const local_only = budget_status != "reserved" || daily_cap <= 0.0
+  return {
+    model_enabled: model_enabled,
+    model_reason: if !enabled {
+      "off"
+    } else if !usable_budget {
+      "usage_unavailable"
+    } else {
+      ""
+    },
+    local_only: local_only,
+    model: model,
+    // A cloud budget outage can advance the local-only cursor past files that
+    // need a cloud caption. Restore must revisit those files. Key the epoch
+    // by effective eligibility, not the raw reservation status.
+    scan_epoch:
+      "file-blurb-v4:${REPO_BLURB_VERSION}:${enabled}:${model_enabled}:${local_only}:${model}:${daily_cap}",
+  }
+}
+
+fn path_depth(path: string) -> int {
+  return len(path.split("/"))
+}
+
+pub fn bottom_up(paths: list) -> list {
+  return paths.sorted_by(
+    { request ->
+      const depth = path_depth(to_string(request?.path ?? ""))
+      return if request?.kind == "file" {
+        0 - 1000 - depth
+      } else {
+        0 - depth
+      }
+    },
+  )
+}
+
+fn breadth_first(paths: list) -> list {
+  return paths.sorted_by(
+    { request ->
+      const depth = path_depth(to_string(request?.path ?? ""))
+      return depth * 2 + if request?.kind == "dir" {
+        0
+      } else {
+        1
+      }
+    },
+  )
+}
+
+fn repository_paths(harness: Harness, root: string) -> dict {
+  const result = git_inventory(harness, root)
+  if !result.complete || len(result.paths) >= MAX_INVENTORY_PATHS {
+    return {
+      ok: false,
+      paths: [],
+      reason: "inventory_incomplete",
+      inventory_count: len(result.paths),
+    }
+  }
+  let paths: list = []
+  let directories: dict = {}
+  let directory_count = 0
+  let overflow = false
+  for raw in result.paths {
+    if overflow {
+      break
+    }
+    const path = path_blurb_normalize(raw)
+    if !allowed_path(path) {
+      continue
+    }
+    if len(paths) + directory_count >= MAX_INVENTORY_PATHS {
+      overflow = true
+      break
+    }
+    paths = paths + [{path: path, kind: "file"}]
+    const pieces = path.split("/")
+    let parent = ""
+    for piece in pieces[:len(pieces) - 1] {
+      parent = if parent {
+        "${parent}/${piece}"
+      } else {
+        piece
+      }
+      if allowed_path(parent) && !directories[parent] {
+        if len(paths) + directory_count >= MAX_INVENTORY_PATHS {
+          overflow = true
+          break
+        }
+        directories[parent] = true
+        directory_count = directory_count + 1
+      }
+    }
+  }
+  if overflow {
+    return {ok: false, paths: [], reason: "inventory_path_cap", inventory_count: len(result.paths)}
+  }
+  for path in keys(directories).sorted() {
+    paths = paths + [{path: path, kind: "dir"}]
+  }
+  return {ok: true, paths: paths, inventory_count: len(result.paths)}
+}
+
+fn background_path_blurb_state(project: HarnessProject, scan_epoch: string) -> dict {
+  const result = try {
+    {
+      readable: true,
+      value: project.path_metadata_get(
+        {path: ".", namespace: SCAN_STATE_NAMESPACE, options: {kind: "dir"}},
+      ),
+      snapshot: project.path_metadata_get(
+        {path: SCAN_INVENTORY_PATH, namespace: SCAN_STATE_NAMESPACE, options: {kind: "file"}},
+      ),
+    }
+  } catch {
+    {readable: false}
+  }
+  const inventory = if result?.snapshot?.snapshot_version == SCAN_CURSOR_VERSION
+    && result?.snapshot?.scan_epoch == scan_epoch
+    && type_of(result?.snapshot?.inventory_snapshot) == "list" {
+    result?.snapshot?.inventory_snapshot
+  } else {
+    []
+  }
+  return {
+    readable: result?.readable ?? false,
+    // A cursor only describes progress through the matching inventory
+    // snapshot. A changed scan epoch starts at the front of a new snapshot.
+    cursor: if len(inventory) > 0 && result?.value?.cursor_version == SCAN_CURSOR_VERSION {
+      to_string(result?.value?.scan_cursor ?? "")
+    } else {
+      ""
+    },
+    inventory: inventory,
+    phase: if len(inventory) > 0 && result?.value?.cursor_version == SCAN_CURSOR_VERSION {
+      to_string(result?.value?.scan_phase ?? "discovery")
+    } else {
+      "discovery"
+    },
+    queue: if len(inventory) > 0 && result?.value?.cursor_version == SCAN_CURSOR_VERSION
+      && type_of(result?.snapshot?.pending_paths) == "list" {
+      result?.snapshot?.pending_paths
+    } else {
+      []
+    },
+    snapshot_version: to_string(result?.snapshot?.snapshot_version ?? ""),
+  }
+}
+
+pub fn persist_background_path_blurb_cursor(
+  project: HarnessProject,
+  cursor: string,
+  inventory: list = [],
+  more_work: bool = true,
+  scan_epoch: string = "",
+  phase: string = "discovery",
+  queue: list = [],
+) -> bool {
+  const snapshot_hash = sha256(
+    join(inventory.map({ item -> "${item?.kind}:${item?.path}" }).to_list(), "\n"),
+  )
+  const queue_hash = sha256(
+    join(queue.map({ item -> "${item?.kind}:${item?.path}" }).to_list(), "\n"),
+  )
+  const snapshot_state = try {
+    {
+      readable: true,
+      value: project.path_metadata_get(
+        {path: SCAN_INVENTORY_PATH, namespace: SCAN_STATE_NAMESPACE, options: {kind: "file"}},
+      ),
+    }
+  } catch {
+    {readable: false}
+  }
+  if !(snapshot_state?.readable ?? false) {
+    return false
+  }
+  const snapshot_already_saved = more_work
+    && snapshot_state?.value?.snapshot_hash == snapshot_hash
+    && snapshot_state?.value?.scan_epoch == scan_epoch
+    && snapshot_state?.value?.scan_phase == phase
+    && snapshot_state?.value?.pending_paths_hash == queue_hash
+  if !snapshot_already_saved {
+    const snapshot_saved = try {
+      project.path_metadata_set(
+        {
+          path: SCAN_INVENTORY_PATH,
+          namespace: SCAN_STATE_NAMESPACE,
+          options: {kind: "file"},
+          data: {
+            path: SCAN_INVENTORY_PATH,
+            kind: "file",
+            snapshot_version: if more_work {
+              SCAN_CURSOR_VERSION
+            } else {
+              ""
+            },
+            scan_epoch: if more_work {
+              scan_epoch
+            } else {
+              ""
+            },
+            snapshot_hash: if more_work {
+              snapshot_hash
+            } else {
+              ""
+            },
+            scan_phase: if more_work {
+              phase
+            } else {
+              "discovery"
+            },
+            pending_paths_hash: if more_work {
+              queue_hash
+            } else {
+              ""
+            },
+            pending_paths: if more_work {
+              queue
+            } else {
+              []
+            },
+            inventory_snapshot: if more_work {
+              inventory
+            } else {
+              []
+            },
+          },
+        },
+      )
+      true
+    } catch {
+      false
+    }
+    if !snapshot_saved {
+      return false
+    }
+  }
+  return try {
+    project.path_metadata_set(
+      {
+        path: ".",
+        namespace: SCAN_STATE_NAMESPACE,
+        options: {kind: "dir"},
+        data: {
+          path: ".",
+          kind: "dir",
+          cursor_version: SCAN_CURSOR_VERSION,
+          scan_cursor: if more_work {
+            cursor
+          } else {
+            ""
+          },
+          scan_phase: if more_work {
+            phase
+          } else {
+            "discovery"
+          },
+        },
+      },
+    )
+    true
+  } catch {
+    false
+  }
+}
+
+pub fn finish_background_path_blurb_batch(
+  project: HarnessProject,
+  cursor: string,
+  inventory: list,
+  more_work: bool,
+  scan_epoch: string,
+  successful: bool,
+  phase: string = "discovery",
+  queue: list = [],
+) -> bool {
+  if !successful {
+    return true
+  }
+  return persist_background_path_blurb_cursor(
+    project,
+    cursor,
+    inventory,
+    more_work,
+    scan_epoch,
+    phase,
+    queue,
+  )
+}
+
+pub fn next_background_path_blurb_batch(
+  harness: Harness,
+  root: string,
+  limit: int,
+  scan_epoch: string = "",
+) -> dict {
+  const state = background_path_blurb_state(harness.project, scan_epoch)
+  if !(state?.readable ?? false) {
+    return {ok: false, paths: [], reason: "scan_cursor_unavailable"}
+  }
+  let inventory = state?.inventory ?? []
+  let inventory_count = len(inventory)
+  const needs_inventory = state?.snapshot_version != SCAN_CURSOR_VERSION || len(inventory) == 0
+  if needs_inventory {
+    const inventory_result = repository_paths(harness, root)
+    if !(inventory_result?.ok ?? false) {
+      return {ok: false, paths: [], reason: inventory_result?.reason ?? "repository_unavailable"}
+    }
+    inventory = inventory_result?.paths ?? []
+    inventory_count = inventory_result?.inventory_count ?? 0
+  }
+  // Saved inventories are already sorted when their first page is persisted.
+  // Sorting all 20k candidates on every bounded page wastes scan time.
+  if needs_inventory {
+    inventory = breadth_first(inventory)
+  }
+  if len(inventory) == 0 {
+    // Every tracked path can be generated state that allowed_path excludes.
+    // That repository has nothing to caption: finish the scan, do not report
+    // it as unavailable.
+    if !persist_background_path_blurb_cursor(harness.project, "", [], false, scan_epoch) {
+      return {ok: false, paths: [], reason: "scan_cursor_unavailable"}
+    }
+    return {
+      ok: true,
+      paths: [],
+      cursor: "",
+      more_work: false,
+      phase: "discovery",
+      queue: [],
+      inventory_count: inventory_count,
+      inventory_snapshot: [],
+      scan_epoch: scan_epoch,
+    }
+  }
+  const phase = to_string(state?.phase ?? "discovery")
+  const queue = if phase == "discovery" {
+    inventory
+  } else {
+    state?.queue ?? []
+  }
+  const prior = to_string(state?.cursor ?? "")
+  let start = 0
+  if prior {
+    let found = false
+    let index = 0
+    while index < len(queue) {
+      const request = queue[index]
+      if "${request?.kind}:${request?.path}" == prior {
+        start = index + 1
+        found = true
+        break
+      }
+      index = index + 1
+    }
+    if !found {
+      start = 0
+    }
+  }
+  const bounded = max(1, min(limit, 128))
+  let selected: list = []
+  const stop = min(start + bounded, len(queue))
+  let index = start
+  while index < stop {
+    selected = selected + [queue[index]]
+    index = index + 1
+  }
+  const last = selected[len(selected) - 1]
+  return {
+    ok: true,
+    paths: selected,
+    cursor: "${last?.kind}:${last?.path}",
+    more_work: stop < len(queue),
+    phase: phase,
+    queue: if phase == "discovery" {
+      []
+    } else {
+      queue
+    },
+    inventory_count: inventory_count,
+    inventory_snapshot: inventory,
+    scan_epoch: scan_epoch,
+  }
+}
+
+fn prioritized_paths(
+  harness: Harness,
+  root: string,
+  visible: list,
+  limit: int,
+  background: bool,
+  scan_epoch: string,
+) -> dict {
+  let selected: list = []
+  let seen: dict = {}
+  if !background {
+    // Preserve viewport order: the first record in the result is the topmost
+    // visible row, so its caption is delivered before later rows can add work.
+    for request in visible {
+      const path = path_blurb_normalize(to_string(request?.path ?? ""))
+      const kind = to_string(request?.kind ?? "")
+      const key = "${kind}:${path}"
+      if allowed_path(path) && (kind == "file" || kind == "dir") && !seen[key] {
+        selected = selected + [{path: path, kind: kind}]
+        seen[key] = true
+      }
+    }
+    return {ok: true, paths: selected[:limit]}
+  }
+  const batch = next_background_path_blurb_batch(harness, root, limit, scan_epoch)
+  return {
+    ok: batch?.ok ?? false,
+    paths: batch?.paths ?? [],
+    cursor: batch?.cursor ?? "",
+    more_work: batch?.more_work ?? false,
+    inventory_snapshot: batch?.inventory_snapshot ?? [],
+    scan_epoch: batch?.scan_epoch ?? "",
+    phase: batch?.phase ?? "discovery",
+    queue: batch?.queue ?? [],
+  }
+}
+
+fn parent_folder(path: string) -> string {
+  const components = path.split("/")
+  return if len(components) > 1 {
+    join(components[:len(components) - 1], "/")
+  } else {
+    "."
+  }
+}
+
+fn parent_caption(harness: Harness, path: string) -> string {
+  const parent = parent_folder(path)
+  const record = path_blurb_record(harness.project, parent, "dir")
+    ?? if parent == "." {
+      repo_path_blurb(harness, parent, "dir")
+    } else {
+      nil
+    }
+  return to_string(record?.blurb ?? "")
+}
+
+fn file_identity_evidence(harness: Harness, path: string) -> string {
+  const name_parts = path.split("/")
+  const name = to_string(name_parts[len(name_parts) - 1] ?? path)
+  const parent = parent_folder(path)
+  let lines = ["Repository path: ${path}", "Filename: ${name}"]
+  const caption = parent_caption(harness, path)
+  if caption {
+    lines = lines + ["Parent folder caption: ${caption}"]
+  }
+  const parent_absolute = host_resolve_workspace_path(harness, parent)
+  const siblings = try {
+    harness.fs.list_dir(parent_absolute) ?? []
+  } catch {
+    []
+  }
+  let nearby: list = []
+  for sibling in siblings.sorted()[:24] {
+    const sibling_name = to_string(sibling)
+    if sibling_name != name && allowed_path("${parent}/${sibling_name}") {
+      nearby = nearby + [sibling_name]
+    }
+  }
+  if len(nearby) > 0 {
+    lines = lines + ["Nearby sibling names: ${join(nearby[:12], ", ")}"]
+  }
+  return join(lines, "\n")
+}
+
+fn file_evidence(harness: Harness, path: string) -> string {
+  const absolute = host_resolve_workspace_path(harness, path)
+  const stat = try {
+    harness.fs.stat(absolute)
+  } catch {
+    nil
+  }
+  const lower = path.lower()
+  const binary_asset = [
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".ico",
+    ".icns",
+    ".pdf",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".eot",
+    ".mp4",
+    ".mov",
+    ".zip",
+  ]
+    .any({ suffix -> lower.ends_with(suffix) })
+  if binary_asset || !(stat?.is_file ?? false) || (to_int(stat?.size) ?? 0) > 65536 {
+    return file_identity_evidence(harness, path)
+  }
+  const text = to_string(host_read_text_best_effort(harness, path) ?? "")
+  return if text.trim() {
+    text[:2200]
+  } else {
+    file_identity_evidence(harness, path)
+  }
+}
+
+fn evidence_for(harness: Harness, path: string, kind: string, top_down: bool = false) -> string {
+  let context = ""
+  if kind == "dir" {
+    context = directory_blurb_evidence(harness, path)
+  } else {
+    context = file_evidence(harness, path)
+  }
+  if !top_down {
+    return context
+  }
+  const parent = if path.contains("/") {
+    path[0:len(path) - len(path.split("/")[len(path.split("/")) - 1]) - 1]
+  } else {
+    "."
+  }
+  const parent_record = path_blurb_record(harness.project, parent, "dir")
+    ?? if parent == "." {
+      repo_path_blurb(harness, parent, "dir")
+    } else {
+      nil
+    }
+  if parent_record?.blurb {
+    return "Parent folder (${parent}): ${parent_record.blurb}\n\nCurrent item evidence:\n${context}"
+  }
+  return context
+}
+
+fn model_options(harness: Harness, route: AutoModelRoute) -> dict {
+  let base = {temperature: 0.2, max_tokens: 96}
+  if route.provider {
+    base = base + {provider: route.provider}
+  }
+  if route.model {
+    base = base + {model: route.model}
+  }
+  // The path metadata hash is the durable answer cache. Replaying an LLM
+  // envelope here would replay its old usage receipt as a new bill.
+  return apply_selected_model(harness, apply_model_role_defaults(base, "summarize", "small"))
+    + {cache: {disable: true}}
+}
+
+fn clean_model_blurb(raw: string) -> string {
+  const blurb = to_string(raw ?? "").replace("\n", " ").trim()
+  if len(blurb) < 16 || len(blurb) > 160 || blurb.contains("``` ") {
+    return ""
+  }
+  return blurb
+}
+
+fn invoke_file_blurb(harness: Harness, prompt: string, options: dict, is_local: bool) -> dict {
+  const envelope = try {
+    cached_structured_call(
+      harness,
+      prompt,
+      BLURB_SCHEMA,
+      with_call_role(options, FILE_BLURB_CALL_ROLE),
+    )
+  } catch {
+    {ok: false}
+  }
+  const usage = envelope?.usage ?? {}
+  const blurb = clean_model_blurb(envelope?.value?.blurb ?? "")
+  return {
+    ok: (envelope?.ok ?? false) && blurb,
+    blurb: blurb,
+    input_tokens: to_int(usage?.input_tokens) ?? 0,
+    output_tokens: to_int(usage?.output_tokens) ?? 0,
+    cost_usd: to_float(usage?.cost_usd) ?? 0.0,
+    accounting_complete: is_local
+      || (usage?.accounting_status == "reported" && usage?.cost_usd != nil),
+  }
+}
+
+fn route_is_local(route: AutoModelRoute?) -> bool {
+  return route?.is_local ?? false
+}
+
+fn candidate_paths(requested: list) -> list {
+  let paths: list = []
+  for request in requested {
+    const path = path_blurb_normalize(to_string(request?.path ?? ""))
+    if allowed_path(path) {
+      paths = paths + [path]
+    }
+  }
+  return paths
+}
+
+fn needs_model(project: HarnessProject, path: string, kind: string, hash: string) -> bool {
+  const previous = path_blurb_record(project, path, kind)
+  return previous?.provenance != "repo"
+    && !(previous?.provenance == "model"
+      && previous?.content_hash == hash
+      && (previous?.prompt_version == MODEL_BLURB_VERSION
+        || previous?.prompt_version == RECONCILED_BLURB_VERSION))
+}
+
+/**
+ * A completed discovery page can leave a parent stale after a child was
+ * captioned on another page. Keep the repair queue in the same durable scan
+ * state, and bound every subsequent page by the caller's model-call limit.
+ */
+fn stale_parent_paths(harness: Harness, inventory: list) -> list {
+  let pending: list = []
+  for request in bottom_up(inventory) {
+    if request?.kind != "dir" {
+      continue
+    }
+    const path = to_string(request?.path ?? "")
+    if !allowed_path(path) {
+      continue
+    }
+    const current = path_blurb_record(harness.project, path, "dir")
+    if current?.provenance != "model" {
+      continue
+    }
+    const hash = current_path_blurb_hash(harness, path, "dir")
+    if hash && needs_model(harness.project, path, "dir", hash) {
+      pending = pending + [request]
+    }
+  }
+  return pending
+}
+
+fn stale_child_paths(harness: Harness, inventory: list) -> list {
+  let pending: list = []
+  for request in breadth_first(inventory) {
+    const path = to_string(request?.path ?? "")
+    const kind = to_string(request?.kind ?? "")
+    if !allowed_path(path) {
+      continue
+    }
+    const current = path_blurb_record(harness.project, path, kind)
+    const parent = parent_caption(harness, path)
+    if current?.provenance == "model" && parent
+      && (current?.prompt_version != RECONCILED_BLURB_VERSION
+        || current?.parent_blurb_hash != sha256(parent))
+      && current?.content_hash == current_path_blurb_hash(harness, path, kind) {
+      pending = pending + [request]
+    }
+  }
+  return pending
+}
+
+fn next_scan_continuation(
+  harness: Harness,
+  inventory: list,
+  phase: string,
+  queue: list,
+  more_work: bool,
+) -> dict {
+  if more_work {
+    return {phase: phase, queue: queue, more_work: true}
+  }
+  if phase == "discovery" {
+    const parents = stale_parent_paths(harness, inventory)
+    if len(parents) > 0 {
+      return {phase: "parents", queue: parents, more_work: true}
+    }
+  }
+  if phase == "discovery" || phase == "parents" {
+    const children = stale_child_paths(harness, inventory)
+    if len(children) > 0 {
+      return {phase: "children", queue: children, more_work: true}
+    }
+  }
+  return {phase: "discovery", queue: [], more_work: false}
+}
+
+/** The same path, provenance, hash and spend receipt shape on every surface. */
+pub fn fill_model_path_blurbs(harness: Harness, input: dict) -> dict {
+  return fill_model_path_blurbs_with_route(harness, input, nil)
+}
+
+/** Inject a resolved route for focused policy tests; production uses live Harn facts. */
+// This is the single orchestration owner for visible fill and resumable background scans.
+@complexity(allow)
+pub fn fill_model_path_blurbs_with_route(
+  harness: Harness,
+  input: dict,
+  route_override: AutoModelRoute?,
+) -> dict {
+  const policy = file_blurb_policy(input)
+  const root = host_project_root(harness)
+  const max_paths = max(1, min(to_int(input?.max_paths) ?? 128, 128))
+  const background = input?.background ?? false
+  const visible = if background {
+    []
+  } else {
+    (input?.paths ?? [])[:max_paths]
+  }
+  const model_enabled = policy?.model_enabled ?? false
+  const route = if model_enabled {
+    route_override
+      ?? resolve_auto_model_route_live(pick(harness, ["env", "llm"]), policy?.model)
+  } else {
+    nil
+  }
+  const can_infer = route && !((policy?.local_only ?? true) && !route_is_local(route))
+  // `max_paths` limits model calls. When inference cannot run, scan a full
+  // deterministic page instead of launching one VM per small model batch.
+  const selection_limit = if background && !can_infer {
+    128
+  } else {
+    max_paths
+  }
+  const requested_scan_epoch = to_string(input?.scan_epoch ?? policy?.scan_epoch ?? "")
+  const selection = prioritized_paths(
+    harness,
+    root,
+    visible,
+    selection_limit,
+    background,
+    requested_scan_epoch,
+  )
+  if !(selection?.ok ?? false) {
+    return {ok: false, reason: "repository_unavailable", attempted: 0, records: [], selected: 0}
+  }
+  const requested = selection?.paths ?? []
+  const scan_cursor = to_string(selection?.cursor ?? "")
+  const more_work = selection?.more_work ?? false
+  const inventory_snapshot = selection?.inventory_snapshot ?? []
+  const scan_epoch = to_string(selection?.scan_epoch ?? "")
+  const scan_phase = to_string(selection?.phase ?? "discovery")
+  const scan_queue = selection?.queue ?? []
+  const repo = refresh_repo_path_blurbs(harness, requested)
+  if !(repo?.ok ?? false) {
+    return {ok: false, reason: "repository_unavailable", attempted: 0, records: repo?.records ?? []}
+  }
+  const ignore = ignored_paths(harness, root, candidate_paths(requested))
+  if !(ignore?.ok ?? false) {
+    return {ok: false, reason: "repository_unavailable", attempted: 0, records: repo?.records ?? []}
+  }
+  if background && scan_phase != "discovery" && !can_infer {
+    // A temporary provider or budget outage must not consume pending model
+    // repair pages. A later run with the same epoch resumes the saved queue.
+    return {
+      ok: true,
+      reason: "model_unavailable",
+      attempted: 0,
+      deterministic_written: repo?.wrote ?? 0,
+      selected: 0,
+      more_work: false,
+      records: repo?.records ?? [],
+    }
+  }
+  if !model_enabled {
+    if background && scan_cursor
+      && !finish_background_path_blurb_batch(
+        harness.project,
+        scan_cursor,
+        inventory_snapshot,
+        more_work,
+        scan_epoch,
+        true,
+      ) {
+      return {
+        ok: false,
+        reason: "scan_cursor_unavailable",
+        attempted: 0,
+        records: repo?.records ?? [],
+      }
+    }
+    return {
+      ok: true,
+      reason: to_string(policy?.model_reason ?? ""),
+      model_enabled: false,
+      attempted: 0,
+      deterministic_written: repo?.wrote ?? 0,
+      selected: len(requested),
+      visible: len(visible),
+      priority: if background {
+        "breadth_first"
+      } else {
+        "visible"
+      },
+      more_work: background && more_work,
+      cursor: scan_cursor,
+      records: repo?.records ?? [],
+      usage: {
+        provider: "none",
+        model: "none",
+        is_local: false,
+        input_tokens: 0,
+        output_tokens: 0,
+        cost_usd: 0.0,
+        accounting_complete: true,
+      },
+    }
+  }
+  if !route || ((policy?.local_only ?? true) && !route_is_local(route)) {
+    if background && scan_cursor {
+      const persisted = finish_background_path_blurb_batch(
+        harness.project,
+        scan_cursor,
+        inventory_snapshot,
+        more_work,
+        scan_epoch,
+        true,
+      )
+      if persisted {
+        return {
+          ok: true,
+          reason: "model_unavailable",
+          model_enabled: false,
+          attempted: 0,
+          deterministic_written: repo?.wrote ?? 0,
+          selected: len(requested),
+          visible: len(visible),
+          priority: "breadth_first",
+          more_work: more_work,
+          cursor: scan_cursor,
+          records: repo?.records ?? [],
+          usage: {
+            provider: "none",
+            model: "none",
+            is_local: false,
+            input_tokens: 0,
+            output_tokens: 0,
+            cost_usd: 0.0,
+            accounting_complete: true,
+          },
+        }
+      }
+      return {
+        ok: false,
+        reason: "scan_cursor_unavailable",
+        attempted: 0,
+        records: repo?.records ?? [],
+      }
+    }
+    return {ok: false, reason: "model_unavailable", attempted: 0, records: repo?.records ?? []}
+  }
+  const options = model_options(harness, route)
+  let records: list = repo?.records ?? []
+  let attempted = 0
+  let wrote = 0
+  let input_tokens = 0
+  let output_tokens = 0
+  let cost_usd = 0.0
+  let accounting_complete = true
+  let had_model_failure = false
+  let had_stale_result = false
+  let seen: dict = {}
+  let generated_this_pass: dict = {}
+  const generation_requests = if scan_phase == "children" {
+    []
+  } else {
+    requested
+  }
+  for request in bottom_up(generation_requests) {
+    const path = path_blurb_normalize(to_string(request?.path ?? ""))
+    const kind = to_string(request?.kind ?? "")
+    const key = "${kind}:${path}"
+    if seen[key] || !allowed_path(path) || (kind != "file" && kind != "dir")
+      || ignore?.ignored?.[path] {
+      continue
+    }
+    seen[key] = true
+    const hash = current_path_blurb_hash(harness, path, kind)
+    if !hash {
+      continue
+    }
+    if !needs_model(harness.project, path, kind, hash) {
+      continue
+    }
+    const prior_parent_blurb = parent_caption(harness, path)
+    const prior_parent_hash = if prior_parent_blurb {
+      sha256(prior_parent_blurb)
+    } else {
+      ""
+    }
+    const evidence = evidence_for(harness, path, kind, prior_parent_blurb != "")
+    if !evidence {
+      continue
+    }
+    const prompt = harness.fs.render_prompt(
+      "@prompts/infra/file-blurb.harn.prompt",
+      {path: path, kind: kind, context: evidence},
+    )
+    attempted = attempted + 1
+    const outcome = invoke_file_blurb(harness, prompt, options, route_is_local(route))
+    input_tokens = input_tokens + (outcome?.input_tokens ?? 0)
+    output_tokens = output_tokens + (outcome?.output_tokens ?? 0)
+    cost_usd = cost_usd + (outcome?.cost_usd ?? 0.0)
+    if !(outcome?.accounting_complete ?? false) {
+      accounting_complete = false
+    }
+    if !(outcome?.ok ?? false) {
+      had_model_failure = true
+      continue
+    }
+    // A file edit or repository caption can land while the model answers.
+    // The paid response is still metered, but cannot replace fresher evidence.
+    if current_path_blurb_hash(harness, path, kind) != hash
+      || !needs_model(harness.project, path, kind, hash)
+      || parent_caption(harness, path) != prior_parent_blurb {
+      had_stale_result = true
+      continue
+    }
+    let record = {
+      path: path,
+      kind: kind,
+      blurb: outcome?.blurb,
+      base_blurb: outcome?.blurb,
+      provenance: "model",
+      source: "${route.provider ?? "selected"}:${route.model ?? "auto"}",
+      content_hash: hash,
+      prompt_version: if prior_parent_hash {
+        RECONCILED_BLURB_VERSION
+      } else {
+        MODEL_BLURB_VERSION
+      },
+      generated_at: harness.clock.date_iso(),
+    }
+    if prior_parent_hash {
+      record = record + {parent_blurb_hash: prior_parent_hash}
+    }
+    harness.project.path_metadata_set(
+      {path: path, namespace: PATH_BLURB_NAMESPACE, data: record, options: {kind: kind}},
+    )
+    records = records + [record]
+    wrote = wrote + 1
+    generated_this_pass[key] = true
+  }
+  // Revisit older model-written captions in breadth-first order. A child
+  // generated above waits for a later visit before buying parent context.
+  let reconciled = 0
+  const reconciliation_requests = if scan_phase == "parents" {
+    []
+  } else {
+    requested
+  }
+  for request in breadth_first(reconciliation_requests) {
+    const path = path_blurb_normalize(to_string(request?.path ?? ""))
+    const kind = to_string(request?.kind ?? "")
+    if !allowed_path(path) {
+      continue
+    }
+    const key = "${kind}:${path}"
+    const current = path_blurb_record(harness.project, path, kind)
+    if current?.provenance != "model" || generated_this_pass[key] {
+      continue
+    }
+    const parent_blurb = parent_caption(harness, path)
+    if !parent_blurb {
+      continue
+    }
+    const parent_hash = sha256(parent_blurb)
+    if current?.prompt_version == RECONCILED_BLURB_VERSION
+      && current?.parent_blurb_hash == parent_hash {
+      continue
+    }
+    const parent_context = evidence_for(harness, path, kind, true)
+    if !parent_context || attempted >= max_paths {
+      continue
+    }
+    const prompt = harness.fs.render_prompt(
+      "@prompts/infra/file-blurb.harn.prompt",
+      {path: path, kind: kind, context: parent_context},
+    )
+    attempted = attempted + 1
+    const outcome = invoke_file_blurb(harness, prompt, options, route_is_local(route))
+    input_tokens = input_tokens + (outcome?.input_tokens ?? 0)
+    output_tokens = output_tokens + (outcome?.output_tokens ?? 0)
+    cost_usd = cost_usd + (outcome?.cost_usd ?? 0.0)
+    if !(outcome?.accounting_complete ?? false) {
+      accounting_complete = false
+    }
+    if !(outcome?.ok ?? false) {
+      had_model_failure = true
+      continue
+    }
+    const latest = path_blurb_record(harness.project, path, kind)
+    if latest?.provenance != "model"
+      || latest?.content_hash != current?.content_hash
+      || latest?.blurb != current?.blurb
+      || latest?.source != current?.source
+      || latest?.prompt_version != current?.prompt_version
+      || latest?.parent_blurb_hash != current?.parent_blurb_hash
+      || latest?.generated_at != current?.generated_at
+      || current_path_blurb_hash(harness, path, kind) != current?.content_hash
+      || sha256(parent_caption(harness, path)) != parent_hash {
+      had_stale_result = true
+      continue
+    }
+    const updated = (current ?? {})
+      + {
+        blurb: outcome?.blurb,
+        base_blurb: current?.base_blurb ?? current?.blurb,
+        source: "${route.provider ?? "selected"}:${route.model ?? "auto"}",
+        prompt_version: RECONCILED_BLURB_VERSION,
+        parent_blurb_hash: parent_hash,
+        generated_at: harness.clock.date_iso(),
+      }
+    harness.project.path_metadata_set(
+      {path: path, namespace: PATH_BLURB_NAMESPACE, data: updated, options: {kind: kind}},
+    )
+    records = records + [updated]
+    reconciled = reconciled + 1
+  }
+  const continuation = if background && !had_model_failure && !had_stale_result {
+    next_scan_continuation(harness, inventory_snapshot, scan_phase, scan_queue, more_work)
+  } else {
+    {phase: scan_phase, queue: scan_queue, more_work: more_work}
+  }
+  const continuation_cursor = if continuation?.phase != scan_phase {
+    ""
+  } else {
+    scan_cursor
+  }
+  if background && scan_cursor
+    && !finish_background_path_blurb_batch(
+      harness.project,
+      continuation_cursor,
+      inventory_snapshot,
+      continuation?.more_work ?? false,
+      scan_epoch,
+      !had_model_failure && !had_stale_result,
+      continuation?.phase ?? "discovery",
+      continuation?.queue ?? [],
+    ) {
+    return {
+      ok: false,
+      reason: "scan_cursor_unavailable",
+      attempted: attempted,
+      records: records,
+      selected: len(requested),
+    }
+  }
+  return {
+    ok: true,
+    reason: if had_stale_result {
+      "stale_input"
+    } else if had_model_failure {
+      "provider_failed"
+    } else {
+      ""
+    },
+    attempted: attempted,
+    wrote: wrote,
+    reconciled: reconciled,
+    selected: len(requested),
+    visible: len(visible),
+    priority: if background {
+      "breadth_first"
+    } else {
+      "visible"
+    },
+    more_work: background && ((continuation?.more_work ?? false) || had_stale_result)
+      && !had_model_failure,
+    retry_pending: background && had_model_failure,
+    records: records,
+    usage: {
+      provider: route.provider ?? "selected",
+      model: route.model ?? "auto",
+      is_local: route_is_local(route),
+      input_tokens: input_tokens,
+      output_tokens: output_tokens,
+      cost_usd: cost_usd,
+      accounting_complete: accounting_complete,
+    },
+  }
+}
+
+pipeline default(harness: Harness) {
+  const _ = prepare_one_shot(harness)
+  const report = fill_model_path_blurbs(harness, host_pipeline_input(harness.env) ?? {})
+  host_set_result(harness, json_stringify(report))
+}

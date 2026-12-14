@@ -1,0 +1,5 @@
+{"schemaVersion":1,"strictScopes":false}
+{"id":"task-intent","scope":"burin.classify.task_intent","consume":"sticky","match":"*","text":"{\"deliverable\":\"answer\",\"requires_workspace_write\":false,\"forbids_workspace_write\":false,\"should_use_read_only_agent\":true,\"confidence\":0.99,\"language\":\"en\",\"reasons\":[\"direct_reply\"],\"required_tool_directives\":[],\"execution_requirements\":{\"delegation\":\"unspecified\",\"parallelism\":\"unspecified\"},\"verification_profile\":\"none\",\"verification_scope\":[]}"}
+{"id":"completion-judge","scope":"completion.judge","consume":"sticky","match":"*","text":"{\"verdict\":\"done\",\"detail\":\"The requested reply is present.\"}"}
+{"id":"auxiliary","scope":"default","consume":"sticky","match":"*","text":"generic"}
+{"id":"reply","scope":"agent.main","consume":"sticky","match":"*","text":"<user_response>UI_SMOKE_FIXTURE_OWNED_REPLY</user_response><done>##DONE##</done>"}

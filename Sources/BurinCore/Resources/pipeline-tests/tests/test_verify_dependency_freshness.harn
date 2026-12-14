@@ -1,0 +1,187 @@
+// A dependency can change without changing a tracked source file or Git tree.
+// A previous green verifier must not mask the new failure.
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { run_is_exact_active_verifier } from "../../pipelines/lib/host/run-trust"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { fixture_repo, sh } from "./repository_commit_checks_test_helpers"
+
+fn dependency_freshness(harness: Harness, use_run: bool, external_toolchain: bool) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = fixture_repo(harness, root, "")
+      const dependency = external_toolchain ? path_join(root, "external-toolchain.sh") : path_join(
+        repo,
+        ".venv/ready",
+      )
+      harness.fs.mkdir(path_join(repo, ".venv"), true)
+      harness.fs.write_text(path_join(repo, ".git/info/exclude"), ".venv/\n")
+      harness.fs.write_text(dependency, external_toolchain ? "exit 0\n" : "ready\n")
+      if !external_toolchain {
+        sh(harness, repo, "git check-ignore -q .venv/ready")
+      }
+      const before = sh(harness, repo, "git status --porcelain")
+      const command =
+        external_toolchain ? "sh '${dependency}'" : "test \"$(cat .venv/ready)\" = ready"
+      const sid = harness.agent.open(nil)
+      reset_session_goal(harness.agent, sid)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Check the project",
+        {verify_command: command},
+      )
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "runtime", method: "pipeline_input", result: {session_id: sid}},
+          {capability: "workspace", method: "project_root", result: repo},
+          {capability: "project", method: "skills", unregistered_ok: true, result: []},
+          {
+            capability: "permission",
+            method: "request",
+            unregistered_ok: true,
+            repeat: true,
+            result: {approved: true},
+          },
+        ],
+        { _ ->
+          if use_run {
+            assert(
+              run_is_exact_active_verifier(harness, {command: command}),
+              "the model-issued run must reach the active verifier boundary",
+            )
+          }
+          const name = use_run ? "run" : "verify"
+          const arguments = use_run ? {command: command} : {}
+          const registry = select_tools(harness, [name])
+          const green = agent_dispatch_tool_call(
+            harness.tools,
+            {id: "dependency-green", name: name, arguments: arguments},
+            registry,
+          )
+          assert_eq(green.data.command_status, "succeeded")
+          assert(green.ok && !green.data.dispatch_error, "the initial check must actually run")
+          assert_eq(green.data.run_outcome.exit_code, 0)
+          assert_eq(green.data.run_outcome.command, command)
+          if !external_toolchain {
+            assert(
+              (green.data.workspace_mutation?.unobserved ?? []).contains(".venv/"),
+              "the workspace census must expose the ignored dependency as unobserved",
+            )
+          }
+          harness.fs.write_text(dependency, external_toolchain ? "exit 1\n" : "broken\n")
+          assert_eq(sh(harness, repo, "git status --porcelain"), before)
+          const red = agent_dispatch_tool_call(
+            harness.tools,
+            {id: "dependency-red", name: name, arguments: arguments},
+            registry,
+          )
+          assert_eq(red.data.command_status, "failed")
+          assert(
+            red.ok && !red.data.dispatch_error,
+            "the changed-dependency check must actually run",
+          )
+          assert_eq(red.data.run_outcome.exit_code, 1)
+          assert_eq(red.data.run_outcome.command, command)
+        },
+      )
+      host_project_root_reset_cache()
+      reset_session_goal(harness.agent, sid)
+      harness.agent.close(sid)
+    },
+  )
+}
+
+pipeline test_verify_observes_a_changed_ignored_dependency(harness: Harness) {
+  dependency_freshness(harness, false, false)
+}
+
+pipeline test_exact_run_observes_a_changed_ignored_dependency(harness: Harness) {
+  dependency_freshness(harness, true, false)
+}
+
+pipeline test_verify_observes_a_changed_external_toolchain(harness: Harness) {
+  dependency_freshness(harness, false, true)
+}
+
+pipeline test_exact_run_observes_a_changed_external_toolchain(harness: Harness) {
+  dependency_freshness(harness, true, true)
+}
+
+fn verifier_effects_recur(harness: Harness, use_run: bool) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = fixture_repo(harness, root, "")
+      const calls = path_join(repo, ".venv/calls")
+      harness.fs.mkdir(path_join(repo, ".venv"), true)
+      harness.fs.write_text(path_join(repo, ".git/info/exclude"), ".venv/\n")
+      const before = sh(harness, repo, "git status --porcelain")
+      const command = "printf x >> .venv/calls"
+      const sid = harness.agent.open(nil)
+      reset_session_goal(harness.agent, sid)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Run the project check",
+        {verify_command: command},
+      )
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "runtime", method: "pipeline_input", result: {session_id: sid}},
+          {capability: "workspace", method: "project_root", result: repo},
+          {capability: "project", method: "skills", unregistered_ok: true, result: []},
+          {
+            capability: "permission",
+            method: "request",
+            unregistered_ok: true,
+            repeat: true,
+            result: {approved: true},
+          },
+        ],
+        { _ ->
+          if use_run {
+            assert(
+              run_is_exact_active_verifier(harness, {command: command}),
+              "the model-issued run must reach the active verifier boundary",
+            )
+          }
+          const name = use_run ? "run" : "verify"
+          const arguments = use_run ? {command: command} : {}
+          const registry = select_tools(harness, [name])
+          for expected in ["x", "xx"] {
+            const result = agent_dispatch_tool_call(
+              harness.tools,
+              {id: "effect-${expected}", name: name, arguments: arguments},
+              registry,
+            )
+            assert(result.ok && !result.data.dispatch_error, "the verifier must actually run")
+            assert_eq(result.data.command_status, "succeeded")
+            assert_eq(result.data.run_outcome.exit_code, 0)
+            assert_eq(result.data.run_outcome.command, command)
+            assert_eq(harness.fs.read_text(calls), expected, "each call must perform its effect")
+            assert_eq(sh(harness, repo, "git status --porcelain"), before)
+          }
+        },
+      )
+      host_project_root_reset_cache()
+      reset_session_goal(harness.agent, sid)
+      harness.agent.close(sid)
+    },
+  )
+}
+
+pipeline test_verify_repeats_a_successful_verifiers_required_effect(harness: Harness) {
+  verifier_effects_recur(harness, false)
+}
+
+pipeline test_exact_run_repeats_a_successful_verifiers_required_effect(harness: Harness) {
+  verifier_effects_recur(harness, true)
+}

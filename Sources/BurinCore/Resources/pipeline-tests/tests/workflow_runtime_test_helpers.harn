@@ -1,0 +1,293 @@
+import { agent_completion_signal } from "std/agent/completion_signal"
+import { CapabilityFixture } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { parse_test_output } from "../../pipelines/lib/host/test-output"
+import {
+  burin_completion_verification_status,
+} from "../../pipelines/lib/runtime/completion-judge-shards/arbitration"
+import * as production_turns from "../../pipelines/lib/runtime/workflow/stage-policies"
+import { tool_outcome_event_router } from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+import {
+  tool_result_run_outcome_read,
+  tool_run_outcome_from_facts,
+} from "../../pipelines/lib/tools/run-result-classify"
+import { tool_result_workspace_mutation } from "../../pipelines/lib/tools/run-result-fields"
+import { as_dict } from "../../pipelines/lib/types/coerce"
+import { ToolHandlerMutation } from "../../pipelines/lib/types/tool-handler-result"
+pub import { with_empty_project } from "./empty_project_fixture"
+
+/**
+ * Known completed-command facts with an explicit execution cwd and a measured
+ * no-project-mutation census. Keep intentionally unknown or writing events raw.
+ */
+pub fn workflow_command_result_fixture(
+  harness: Harness,
+  command: string,
+  body: string,
+  exit_code: int,
+  cwd: string,
+  intent: string = "",
+  mutation: ToolHandlerMutation? = {mutation_status: "not_applied", changed_paths: [], unobserved: []},
+) -> dict {
+  const outcome = tool_run_outcome_from_facts(
+    exit_code == 0 ? "succeeded" : "failed",
+    exit_code,
+    command,
+    intent,
+    1,
+    "",
+    "",
+    false,
+    cwd,
+  )
+  const message = {
+    role: "tool",
+    name: "run",
+    command: command,
+    content: body,
+    data: {
+      run_outcome: as_dict(outcome)
+        + {exit_evidence: {scope: "all_commands", reason: "all_commands"}},
+      test_outcome: parse_test_output(harness, body, exit_code, command),
+      workspace_mutation: mutation,
+    },
+  }
+  const read = tool_result_run_outcome_read(message, body)
+  assert_eq(read.status, "established")
+  const normalized = read.outcome
+  guard normalized else {
+    throw "the typed command fixture must survive its owning reader"
+  }
+  assert_eq(normalized.command, command)
+  assert_eq(normalized.cwd, cwd)
+  assert_eq(normalized.exit_code, exit_code)
+  if mutation == nil {
+    assert_eq(tool_result_workspace_mutation(message), nil)
+  } else {
+    assert_eq(tool_result_workspace_mutation(message)?.mutation_status, mutation.mutation_status)
+  }
+  return message
+}
+
+/** Seed one applied source write followed by a known failed Swift build. */
+pub fn inject_red_post_write_verify_transcript(harness: Harness, session_id: string) -> nil {
+  harness.agent.inject(
+    session_id,
+    {role: "tool", name: "edit", content: "[result of edit]\nUpdated Sources/App/main.swift"},
+  )
+  harness.agent.inject(
+    session_id,
+    workflow_command_result_fixture(
+      harness,
+      "swift build",
+      "[result of run]\nCommand failed: swift build\nerror: cannot find type 'StatusReporter' in scope",
+      1,
+      "",
+    ),
+  )
+  return nil
+}
+
+/** Construct runtime response facts for synthetic post-turn callback inputs. */
+fn post_turn_fixture_input(info: dict) -> dict {
+  if info?.completion_signal != nil {
+    return info
+  }
+  const raw = to_string(
+    info?.raw_text ?? info?.last_assistant_text ?? info?.text ?? info?.visible_text ?? "",
+  )
+  return info
+    + {
+      raw_text: raw,
+      completion_signal: agent_completion_signal(raw, done_sentinel(), info?.parsed_done_marker),
+    }
+}
+
+/** Exercise agent recovery with the runtime's typed response facts. */
+pub fn burin_agent_post_turn_callback(harness: Harness, info: dict) -> dict | string {
+  return production_turns.burin_agent_post_turn_callback(harness, post_turn_fixture_input(info))
+}
+
+/** Exercise workflow recovery with the runtime's typed response facts. */
+pub fn burin_post_turn_callback(harness: Harness, info: dict) -> dict | string {
+  return production_turns.burin_post_turn_callback(harness, post_turn_fixture_input(info))
+}
+
+/** Exercise self-verifying recovery with the runtime's typed response facts. */
+pub fn burin_self_verifying_post_turn_callback(harness: Harness, info: dict) -> dict | string {
+  return production_turns.burin_self_verifying_post_turn_callback(
+    harness,
+    post_turn_fixture_input(info),
+  )
+}
+
+/** Return every prompt language used by broad system-prompt rendering tests. */
+pub fn all_prompt_example_languages() -> list {
+  return [
+    "swift",
+    "rust",
+    "typescript",
+    "javascript",
+    "python",
+    "go",
+    "c",
+    "cpp",
+    "csharp",
+    "java",
+    "kotlin",
+    "ruby",
+    "php",
+    "scala",
+    "dart",
+    "elixir",
+    "haskell",
+    "lua",
+    "r",
+    "shell",
+    "zig",
+    "harn",
+  ]
+}
+
+/** Build a completion-gate payload with the canonical done sentinel. */
+pub fn workflow_completion_gate_payload(messages: list) -> dict {
+  return {
+    transcript: json_stringify(messages),
+    text: "<done>${done_sentinel()}</done>",
+    stop_reason: "sentinel",
+  }
+}
+
+/**
+ * The production agent post-turn callback, run in an empty project. For a case
+ * that drives the callback directly and binds no fixtures of its own.
+ */
+pub fn post_turn_in_empty_project(harness: Harness, info: dict) -> dict | string {
+  return with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ -> production_turns.burin_agent_post_turn_callback(harness, info) },
+  )
+}
+
+/** Read completion status with host process exec fixed, so no real project verifier runs. */
+pub fn completion_status_with_exec(
+  harness: Harness,
+  exec: CapabilityFixture,
+  messages: list,
+  session_id: string,
+) -> dict {
+  const payload = workflow_completion_gate_payload(messages) + {session_id: session_id}
+  return with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [exec],
+    { _ -> burin_completion_verification_status(harness, payload) },
+  )
+}
+
+/** Seed the canonical session transcript with a landed edit and green verifier. */
+pub fn seed_green_verify(agent: HarnessAgent, session_id: string) -> nil {
+  agent.open(session_id)
+  agent.inject(
+    session_id,
+    {role: "tool", name: "edit", content: "[result of edit]\nUpdated cmd/oxctl/status.go"},
+  )
+  agent.inject(
+    session_id,
+    {
+      role: "tool",
+      name: "verify",
+      content: "[result of verify]\nCommand succeeded (exit 0)\n1 passed, 0 failed",
+    },
+  )
+  return nil
+}
+
+/** Emit a complete loop-detector tool-call pair for workflow callback tests. */
+pub fn workflow_emit_loop_result(
+  harness: Harness,
+  session_id: string,
+  tool_call_id: string,
+  tool_name: string,
+  kind: string,
+  raw_input: dict,
+  status: string,
+  raw_output: dict,
+) -> nil {
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {
+      type: "tool_call",
+      tool_call_id: tool_call_id,
+      tool_name: tool_name,
+      kind: kind,
+      raw_input: raw_input,
+    },
+  )
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {
+      type: "tool_call_update",
+      tool_call_id: tool_call_id,
+      tool_name: tool_name,
+      status: status,
+      raw_output: raw_output,
+    },
+  )
+  return nil
+}
+
+/** Emit one eight-turn repair-budget cycle with healthy or failing tools. */
+pub fn workflow_emit_repair_budget_cycle(
+  harness: Harness,
+  session_id: string,
+  indices: list,
+  failing_edits: bool = false,
+) -> nil {
+  for idx in indices {
+    const tool_name = if failing_edits {
+      "edit"
+    } else {
+      "run"
+    }
+    workflow_emit_loop_result(
+      harness,
+      session_id,
+      "${tool_name}_${to_string(idx)}",
+      tool_name,
+      if failing_edits {
+        "edit"
+      } else {
+        "execute"
+      },
+      if failing_edits {
+        {
+          action: "replace",
+          path: "src/main.rs",
+          old: "anchor_${to_string(idx)}",
+          new: "replacement",
+        }
+      } else {
+        {command: "go test ./... --run Case${to_string(idx)}"}
+      },
+      if failing_edits {
+        "failed"
+      } else {
+        "completed"
+      },
+      if failing_edits {
+        {text: "Error: anchor 'anchor_${to_string(idx)}' did not match any line in src/main.rs."}
+      } else {
+        {text: "Command failed: go test ./...\n--- FAIL: TestCase${to_string(idx)}"}
+      },
+    )
+    tool_outcome_event_router(
+      harness,
+      session_id,
+      {type: "iteration_end", iteration: idx, iteration_info: {tool_count: 1, text: ""}},
+    )
+  }
+  return nil
+}

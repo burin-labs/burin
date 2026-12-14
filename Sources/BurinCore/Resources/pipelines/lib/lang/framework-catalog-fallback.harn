@@ -1,0 +1,457 @@
+/** Parse descriptor for pytest's JSON, banner, and quiet-summary output forms. */
+pub fn pytest_parse_descriptor_fallback() -> dict {
+  const summary = {
+    kind: "unstructured",
+    passedPatterns: [r"(\d+) passed", r"(\d+) xpassed"],
+    failedPatterns: [r"(\d+) failed"],
+    skippedPatterns: [r"(\d+) skipped", r"(\d+) xfailed"],
+    errorPatterns: [r"(\d+) errors?"],
+    timePatterns: [r"in ([0-9.]+s)"],
+    failurePatterns: [
+      {pattern: r"^FAILED\s+(.+?)(?:\s+-\s+.+)?$", template: "{0}", message: "See output above"},
+    ],
+  }
+  return {
+    formats: [
+      {
+        kind: "structured_json",
+        jsonMode: "json",
+        detectContainsAll: ["\"summary\"", "\"tests\""],
+        recordsPath: "tests",
+        nameField: "nodeid",
+        statusField: "outcome",
+        messageField: "call.crash.message",
+        statusMap: {passed: "pass", failed: "fail", skipped: "skip", error: "error"},
+        totalPath: "summary.total",
+        passedPath: "summary.passed",
+        failedPath: "summary.failed",
+        skippedPath: "summary.skipped",
+        errorsPath: "summary.error",
+      },
+      summary + {detectContainsAny: ["pytest", "test session starts"]},
+      summary
+        + {
+          detectContainsAny: [
+            " passed in ",
+            " failed in ",
+            " skipped in ",
+            " error in ",
+            " errors in ",
+          ],
+        },
+      summary
+        + {
+          detectRegexes: [
+            r"(?m)(?:^|=+\s*)\d+\s+(?:passed|failed|skipped|errors?|xfailed|xpassed)\b.*\bin\s+[0-9.]+s(?:\s*=+)?$",
+          ],
+        },
+    ],
+  }
+}
+
+/** Parse descriptor for Go's JSON, verbose-test, and package-status output forms. */
+pub fn go_test_parse_descriptor_fallback() -> dict {
+  return {
+    formats: [
+      {
+        kind: "structured_json",
+        jsonMode: "ndjson",
+        detectContainsAny: ["\"Action\""],
+        eventField: "Action",
+        eventMap: {run: "run", output: "output", pass: "pass", fail: "fail", skip: "skip"},
+        testField: "Test",
+        classnameField: "Package",
+        outputField: "Output",
+      },
+      {
+        kind: "unstructured",
+        detectContainsAny: ["--- PASS:", "--- FAIL:"],
+        passedLinePatterns: [r"^--- PASS:"],
+        failedLinePatterns: [r"^--- FAIL:"],
+        failurePatterns: [
+          {pattern: r"^--- FAIL: (\S+)", template: "{0}", message: "See output above"},
+        ],
+      },
+      {
+        kind: "unstructured",
+        detectRegexes: [r"(?m)^ok\s+\S+\s+(?:[0-9.]+s|\(cached\))\s*$"],
+        passedLinePatterns: [r"(?m)^ok\s+\S+\s+(?:[0-9.]+s|\(cached\))\s*$"],
+      },
+    ],
+  }
+}
+
+/** Parse descriptor for Zig's direct-test and build-summary output forms. */
+pub fn zig_parse_descriptor_fallback() -> dict {
+  return {
+    formats: [
+      {
+        kind: "unstructured",
+        detectContainsAny: ["All ", " passed; ", " failed.", " tests passed"],
+        totalPatterns: [
+          r"All\s+(\d+)\s+tests passed",
+          r"(\d+) passed;\s+\d+ skipped;\s+\d+ failed\.",
+          r"\d+/(\d+) tests passed",
+        ],
+        passedPatterns: [
+          r"All\s+(\d+)\s+tests passed",
+          r"(\d+) passed;\s+\d+ skipped;\s+\d+ failed\.",
+          r"(\d+)/\d+ tests passed",
+        ],
+        failedPatterns: [r"\d+ passed;\s+\d+ skipped;\s+(\d+) failed\."],
+        failurePatterns: [
+          {
+            pattern: "FAIL.*test\\s+\\\"([^\\\"]+)\\\"",
+            template: "{0}",
+            message: "See output above",
+          },
+        ],
+      },
+    ],
+  }
+}
+
+/** Static fallback parse-descriptor table, keyed by framework name. */
+pub fn build_parse_descriptor_fallback_catalog() -> dict {
+  return {
+    pytest: pytest_parse_descriptor_fallback(),
+    ctest: {
+      formats: [
+        {
+          kind: "unstructured",
+          detectContainsAny: ["tests passed,", "Test #"],
+          totalPatterns: [r"out of (\d+)"],
+          failedPatterns: [r"(\d+)\s+tests?\s+failed"],
+          timePatterns: [r"Total Test time \(real\) =\s+([0-9.]+ sec)"],
+          failurePatterns: [
+            {
+              pattern: r"Test\s+#\d+:\s+(\S+).*\*\*\*(?:Failed|Timeout|Exception)",
+              template: "{0}",
+              message: "See output above",
+            },
+          ],
+        },
+      ],
+    },
+    unittest: {
+      formats: [
+        {
+          kind: "unstructured",
+          detectContainsAny: ["Ran ", "FAILED (", "\nOK"],
+          totalPatterns: [r"Ran\s+(\d+)\s+tests?"],
+          failedPatterns: [r"failures=(\d+)"],
+          errorPatterns: [r"errors=(\d+)"],
+          skippedPatterns: [r"skipped=(\d+)"],
+          failurePatterns: [
+            {
+              pattern: r"^(?:FAIL|ERROR): (\S+) \(([^)]+)\)",
+              template: "{0} ({1})",
+              messagePattern: r"^((?:[A-Za-z_][A-Za-z0-9_.]*)?(?:Error|Exception|Failure)\b.*)$",
+            },
+          ],
+        },
+      ],
+    },
+    "node-test": {
+      formats: [
+        {
+          kind: "unstructured",
+          detectContainsAll: ["TAP version 13", "# tests ", "# pass ", "# fail "],
+          totalPatterns: [r"(?m)^# tests (\d+)\s*$"],
+          passedPatterns: [r"(?m)^# pass (\d+)\s*$"],
+          failedPatterns: [r"(?m)^# fail (\d+)\s*$"],
+          skippedPatterns: [r"(?m)^# skipped (\d+)\s*$", r"(?m)^# todo (\d+)\s*$"],
+          errorPatterns: [r"(?m)^# cancelled (\d+)\s*$"],
+        },
+        {
+          kind: "unstructured",
+          detectContainsAll: ["ℹ tests ", "ℹ pass ", "ℹ fail "],
+          totalPatterns: [r"(?m)^ℹ tests (\d+)\s*$"],
+          passedPatterns: [r"(?m)^ℹ pass (\d+)\s*$"],
+          failedPatterns: [r"(?m)^ℹ fail (\d+)\s*$"],
+          skippedPatterns: [r"(?m)^ℹ skipped (\d+)\s*$"],
+          failurePatterns: [
+            {
+              pattern: r"^✖\s+(.+?)(?:\s+\([^)]+\))?$",
+              template: "{0}",
+              message: "See output above",
+            },
+          ],
+        },
+      ],
+    },
+    vitest: {
+      formats: [
+        {
+          kind: "structured_json",
+          jsonMode: "json",
+          detectContainsAll: ["\"numTotalTests\"", "\"testResults\""],
+          recordsPath: "testResults",
+          nestedRecordsPath: "assertionResults",
+          suiteNameField: "name",
+          classnameField: "classname",
+          nameField: "fullName",
+          statusField: "status",
+          messageField: "failureMessages",
+          statusMap: {passed: "pass", failed: "fail", pending: "skip", todo: "skip"},
+          totalPath: "numTotalTests",
+          passedPath: "numPassedTests",
+          failedPath: "numFailedTests",
+          skippedPath: "numPendingTests",
+        },
+        {
+          kind: "unstructured",
+          detectRegexes: [r"(?m)^\s*Tests\s+\d+\s+(?:failed|passed|skipped|todo)"],
+          totalPatterns: [r"(?m)^\s*Tests\s+.*?\((\d+)\)\s*$"],
+          passedPatterns: [r"(?m)^\s*Tests\s+.*?(\d+)\s+passed"],
+          failedPatterns: [r"(?m)^\s*Tests\s+.*?(\d+)\s+failed"],
+          skippedPatterns: [r"(?m)^\s*Tests\s+.*?(\d+)\s+skipped"],
+          timePatterns: [r"Duration\s+([0-9.]+m?s)"],
+          failurePatterns: [
+            {pattern: r"^\s*FAIL\s+(.+?)\s*$", template: "{0}", message: "See output above"},
+          ],
+        },
+      ],
+    },
+    jest: {
+      formats: [
+        {
+          kind: "structured_json",
+          jsonMode: "json",
+          detectContainsAll: ["\"numTotalTests\"", "\"testResults\""],
+          recordsPath: "testResults",
+          nestedRecordsPath: "assertionResults",
+          suiteNameField: "name",
+          classnameField: "classname",
+          nameField: "fullName",
+          statusField: "status",
+          messageField: "failureMessages",
+          statusMap: {passed: "pass", failed: "fail", pending: "skip", todo: "skip"},
+          totalPath: "numTotalTests",
+          passedPath: "numPassedTests",
+          failedPath: "numFailedTests",
+          skippedPath: "numPendingTests",
+        },
+        {
+          kind: "unstructured",
+          detectRegexes: [r"(?m)^Tests:\s+.*?\d+\s+total"],
+          totalPatterns: [r"(?m)^Tests:\s+.*?(\d+)\s+total"],
+          passedPatterns: [r"(?m)^Tests:\s+.*?(\d+)\s+passed"],
+          failedPatterns: [r"(?m)^Tests:\s+.*?(\d+)\s+failed"],
+          skippedPatterns: [r"(?m)^Tests:\s+.*?(\d+)\s+(?:skipped|todo)"],
+          timePatterns: [r"Time:\s+([0-9.]+\s*s)"],
+          failurePatterns: [
+            {
+              pattern: r"^\s*(?:✕|×)\s+(.+?)(?:\s+\(\d+\s*ms\))?\s*$",
+              template: "{0}",
+              message: "See output above",
+            },
+          ],
+        },
+      ],
+    },
+    mocha: {
+      formats: [
+        {
+          kind: "unstructured",
+          detectContainsAny: [" passing", " failing"],
+          passedPatterns: [r"(\d+)\s+passing"],
+          failedPatterns: [r"(\d+)\s+failing"],
+          failurePatterns: [
+            {pattern: r"^\s*\d+\)\s+(.+)$", template: "{0}", message: "See output above"},
+          ],
+        },
+      ],
+    },
+    cargo: {
+      formats: [
+        {
+          kind: "structured_json",
+          jsonMode: "ndjson",
+          detectContainsAll: ["\"type\"", "\"event\""],
+          recordTypeField: "type",
+          recordTypeValues: ["test"],
+          eventField: "event",
+          eventMap: {started: "run", ok: "pass", failed: "fail", ignored: "skip"},
+          testField: "name",
+          outputField: "stdout",
+        },
+        {
+          kind: "unstructured",
+          detectContainsAny: ["test result:"],
+          countAggregation: "sum",
+          passedPatterns: [r"test result:\s+\w+\.\s+(\d+) passed"],
+          failedPatterns: [r"test result:\s+\w+\.\s+\d+ passed;\s+(\d+) failed"],
+          skippedPatterns: [r"test result:\s+\w+\.\s+\d+ passed;\s+\d+ failed;\s+(\d+) ignored"],
+          timePatterns: [r"finished in ([0-9.]+s)"],
+          failurePatterns: [
+            {
+              pattern: r"^\s*test\s+(\S+)\s+\.\.\.\s+FAILED$",
+              template: "{0}",
+              message: "See output above",
+            },
+          ],
+        },
+      ],
+    },
+    "go-test": go_test_parse_descriptor_fallback(),
+    rspec: {
+      formats: [
+        {
+          kind: "unstructured",
+          detectContainsAny: ["examples", "failures"],
+          totalPatterns: [r"(\d+)\s+examples?"],
+          failedPatterns: [r"\d+\s+examples?,\s+(\d+)\s+failures?"],
+          skippedPatterns: [r"(\d+)\s+pending"],
+          timePatterns: [r"Finished in ([0-9.]+ seconds)"],
+          failurePatterns: [
+            {pattern: r"^\s*\d+\)\s+(.+)$", template: "{0}", message: "See output above"},
+          ],
+        },
+      ],
+    },
+    minitest: {
+      formats: [
+        {
+          kind: "unstructured",
+          detectContainsAny: [" runs, ", " assertions, "],
+          totalPatterns: [r"(\d+)\s+runs?"],
+          failedPatterns: [r"\d+\s+runs?,\s+\d+\s+assertions?,\s+(\d+)\s+failures?"],
+          errorPatterns: [
+            r"\d+\s+runs?,\s+\d+\s+assertions?,\s+\d+\s+failures?,\s+(\d+)\s+errors?",
+          ],
+          skippedPatterns: [r"(\d+)\s+skips?"],
+        },
+      ],
+    },
+    rake: {
+      formats: [
+        {
+          kind: "unstructured",
+          detectContainsAny: [" runs, ", " assertions, "],
+          totalPatterns: [r"(\d+)\s+runs?"],
+          failedPatterns: [r"\d+\s+runs?,\s+\d+\s+assertions?,\s+(\d+)\s+failures?"],
+          errorPatterns: [
+            r"\d+\s+runs?,\s+\d+\s+assertions?,\s+\d+\s+failures?,\s+(\d+)\s+errors?",
+          ],
+          skippedPatterns: [r"(\d+)\s+skips?"],
+        },
+      ],
+    },
+    bats: {
+      formats: [
+        {
+          // TAP-anchored: bats output always carries `ok N` / `not ok N` lines.
+          // Detecting on a bare `tests,` collided with ExUnit's `N tests, M
+          // failure` summary; the TAP regex is specific to bats.
+          kind: "unstructured",
+          detectRegexes: [r"(?m)^(?:not )?ok \d+"],
+          totalPatterns: [r"(\d+) tests?,\s+\d+ failures?"],
+          failedPatterns: [r"\d+ tests?,\s+(\d+) failures?"],
+          failurePatterns: [
+            {pattern: r"^not ok \d+\s+(.+)$", template: "{0}", message: "See output above"},
+          ],
+        },
+      ],
+    },
+    xctest: {
+      formats: [
+        {
+          kind: "unstructured",
+          detectContainsAny: ["Test Suite", "Executed "],
+          totalPatterns: [r"Executed\s+(\d+)\s+tests?"],
+          failedPatterns: [r"with\s+(\d+)\s+failures?"],
+          failurePatterns: [
+            {
+              pattern: r"^Test Case '.*?\[(\w+)\s+(\w+)\]' failed",
+              template: "{0}.{1}",
+              message: "See output above",
+            },
+          ],
+        },
+      ],
+    },
+    "swift-testing": {
+      formats: [
+        {
+          kind: "unstructured",
+          detectContainsAny: ["◇ Test run started.", "✔ Test run with", "✘ Test "],
+          totalPatterns: [r"[✔✘] Test run with (\d+) tests?"],
+          passedPatterns: [r"✔ Test run with (\d+) tests? passed"],
+          failedPatterns: [r"✘ Test run with (\d+) tests? failed"],
+          failurePatterns: [
+            {pattern: r"^✘ Test (.+?\(\)) failed", template: "{0}", message: "See output above"},
+          ],
+        },
+      ],
+    },
+    dotnet: {
+      formats: [
+        {
+          kind: "unstructured",
+          detectContainsAny: ["Passed:", "Failed:"],
+          detectContainsAll: ["Total:"],
+          totalPatterns: [r"Total:\s+(\d+)"],
+          passedPatterns: [r"Passed:\s+(\d+)"],
+          failedPatterns: [r"Failed:\s+(\d+)"],
+          skippedPatterns: [r"Skipped:\s+(\d+)"],
+        },
+      ],
+    },
+    nunit: {
+      formats: [
+        {
+          kind: "unstructured",
+          detectContainsAny: ["Passed:", "Failed:"],
+          detectContainsAll: ["Total:"],
+          totalPatterns: [r"Total:\s+(\d+)"],
+          passedPatterns: [r"Passed:\s+(\d+)"],
+          failedPatterns: [r"Failed:\s+(\d+)"],
+          skippedPatterns: [r"Skipped:\s+(\d+)"],
+        },
+      ],
+    },
+    junit: {formats: [{kind: "junit_xml"}]},
+    gradle: {
+      formats: [
+        {
+          kind: "unstructured",
+          detectContainsAny: ["tests completed"],
+          totalPatterns: [r"(\d+)\s+tests?\s+completed"],
+          failedPatterns: [r"(\d+)\s+failed"],
+        },
+      ],
+    },
+    pest: {
+      formats: [
+        {
+          kind: "unstructured",
+          detectRegexes: [
+            r"(?m)^\s*Tests:\s+\d+\s+(?:passed|failed|skipped|pending|todo|incomplete|risked|deprecated|warned)",
+          ],
+          passedPatterns: [r"(\d+)\s+passed"],
+          failedPatterns: [r"(\d+)\s+failed"],
+          skippedPatterns: [r"(\d+)\s+(?:skipped|pending|todo|incomplete)"],
+          timePatterns: [r"Duration:\s+([0-9.]+m?s)"],
+          failurePatterns: [
+            {pattern: r"^\s*FAILED\s+(.+?)\s*$", template: "{0}", message: "See output above"},
+          ],
+        },
+      ],
+    },
+    phpunit: {
+      formats: [
+        {
+          kind: "unstructured",
+          detectContainsAny: ["OK (", "Assertions:"],
+          totalPatterns: [r"Tests:\s+(\d+)", r"OK \((\d+)\s+tests?"],
+          failedPatterns: [r"Failures:\s+(\d+)"],
+          errorPatterns: [r"Errors:\s+(\d+)"],
+          skippedPatterns: [r"Skipped:\s+(\d+)"],
+          timePatterns: [r"Time:\s+([0-9:.]+)"],
+        },
+      ],
+    },
+    zig: zig_parse_descriptor_fallback(),
+  }
+}

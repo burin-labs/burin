@@ -1,0 +1,108 @@
+/** Keep missing routing predictions distinct from a predicted success. */
+fn difficulty_failure_prediction_text(difficulty: dict) -> string {
+  const prediction = difficulty?.meter_prediction?.cheap_primary_expected_to_fail
+  if prediction == nil {
+    return "unknown"
+  }
+  return if prediction {
+    "yes"
+  } else {
+    "no"
+  }
+}
+
+fn system_fragment_line(fragment: dict) -> string {
+  const state = if fragment?.included ?? false {
+    "included"
+  } else {
+    "excluded"
+  }
+  return "- ${state}: ${to_string(fragment?.id ?? "<unnamed>")}"
+    + " | producer=${to_string(fragment?.producer ?? fragment?.source ?? "unknown")}"
+    + " | bucket=${to_string(fragment?.bucket ?? "unknown")}"
+    + " | bytes=${to_string(fragment?.bytes ?? 0)}"
+    + " | reason=${to_string(fragment?.reason ?? "")}"
+}
+
+/** Render the inspectable, no-effect dry-run report from resolved turn facts. */
+pub fn render_agent_loop_dry_run(report: dict) -> string {
+  const mode = to_string(report?.mode ?? "")
+  const session_id = to_string(report?.session_id ?? "")
+  const lane = report?.lane ?? {}
+  const tools = report?.tool_names ?? []
+  const bootstrap = report?.bootstrap ?? {}
+  const system_prompt = report?.system_prompt ?? {}
+  const served_system = report?.served_system ?? {}
+  const served_system_prompt = to_string(report?.served_system_prompt ?? "")
+  const initial_content = report?.initial_content
+  const message = to_string(report?.message ?? "")
+  let lines: list = [
+    "# Burin Agent Dry Run",
+    "",
+    "No LLM call was made. No tools were executed.",
+    "",
+    "Mode: ${mode}",
+    "Session id: ${if session_id { session_id } else { "<none>" }}",
+    "Selected lane: ${lane?.lane ?? mode}",
+    "Lane reason: ${lane?.reason ?? ""}",
+    "Lane selector escalation: ${lane?.escalated ? "yes" : "no"}",
+    "Lane selector escalation reason: ${lane?.escalation_reason ?? ""}",
+    "Lane targets: ${join(lane?.target_paths ?? [], ", ")}",
+    "Task difficulty class: ${lane?.difficulty?.class ?? ""}",
+    "Task difficulty source: ${lane?.difficulty?.source ?? ""}",
+    "Task difficulty score: ${lane?.difficulty?.score ?? 0}",
+    "Task difficulty confidence: ${lane?.difficulty?.confidence ?? 0.0}",
+    "Meter cheap primary expected fail: ${difficulty_failure_prediction_text(lane?.difficulty ?? {})}",
+    "Selected tools: ${join(tools, ", ")}",
+    "Tool count: ${len(tools)}",
+    "Bootstrap seq: ${bootstrap?.seq ?? 0}",
+    "Workspace outline files: ${len(bootstrap?.workspace_outline ?? [])}",
+    "Recent activity files: ${len(bootstrap?.recent_activity ?? [])}",
+    "System replacement bytes: ${len(to_string(system_prompt?.replacement ?? ""))}",
+    "System preamble bytes: ${len(to_string(system_prompt?.preamble ?? ""))}",
+    "System body bytes: ${len(to_string(system_prompt?.body ?? ""))}",
+    "System appendix bytes: ${len(to_string(system_prompt?.appendix ?? ""))}",
+    "Served system bytes: ${served_system?.system_prompt_bytes ?? 0}",
+    "Served system root: ${to_string(served_system?.root ?? "unknown")}",
+    "Served system fragments included: ${served_system?.included ?? 0}",
+    "Served system fragments excluded: ${served_system?.excluded ?? 0}",
+    "Initial user content blocks: ${len(initial_content ?? [])}",
+    "",
+    "## Served system composition",
+    "",
+    "The block below is Harn's assembled first-turn system prompt in served order.",
+    "Fragment provenance:",
+  ]
+  for fragment in served_system?.fragments ?? [] {
+    lines = lines + [system_fragment_line(fragment)]
+  }
+  lines = lines
+    + [
+      "",
+      "----- BEGIN SERVED SYSTEM PROMPT -----",
+      served_system_prompt,
+      "----- END SERVED SYSTEM PROMPT -----",
+    ]
+  const goal_context = to_string(report?.session_goal_context ?? "")
+  if goal_context {
+    lines = lines
+      + [
+        "",
+        "----- BEGIN SAVED GOAL CONTEXT (harness context, not the user's message) -----",
+        goal_context,
+        "----- END SAVED GOAL CONTEXT -----",
+      ]
+  }
+  lines = lines
+    + ["", "----- BEGIN USER TASK -----", message, "----- END USER TASK -----"]
+  if len(initial_content ?? []) > 0 {
+    lines = lines
+      + [
+        "",
+        "----- BEGIN INITIAL USER CONTENT -----",
+        json_stringify(initial_content),
+        "----- END INITIAL USER CONTENT -----",
+      ]
+  }
+  return join(lines, "\n")
+}

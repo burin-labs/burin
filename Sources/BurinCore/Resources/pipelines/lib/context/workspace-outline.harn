@@ -1,0 +1,910 @@
+import { disclosure_trailer } from "std/context/disclosure"
+// Workspace orientation scanning — extracted from `bootstrap.harn` (bc#5379
+// follow-up) to keep that file under the 1500-line cap. This module owns ONE
+// responsibility: walking the project filesystem + code index to produce the
+// token-cheap orientation lists (the per-file outline and the recent-activity
+// list) that the bootstrap context assembler renders. It holds no cache and no
+// prompt-rendering logic — those stay in `bootstrap.harn`. Rendered output is
+// unchanged by the move; the functions and their behavior are byte-identical.
+import { estimate_text_tokens } from "std/llm/budget"
+import { host_codeindex_changes_since, host_codeindex_current_seq } from "../host/codeindex"
+import {
+  host_file_exists,
+  host_list_entries,
+  host_project_root,
+  host_read_text,
+} from "../host/workspace"
+import { lane_target_paths_from_options } from "../runtime/lane-targets"
+import { unique_strings } from "../runtime/pipeline"
+import { ablation_includes_scan } from "./ablation"
+import { outline_lead_words_for_path } from "./outline-summary-words"
+import { workspace_runtime_path, workspace_skip_entry } from "./workspace-ignore"
+import {
+  WorkspaceInventoryDrop,
+  git_inventory,
+  normalize_inventory_drops,
+  walk_inventory,
+  workspace_inventory_degraded,
+} from "./workspace-inventory"
+
+/**
+ * The outline is sized by the context budget ladder's `workspace_outline`
+ * token ceiling, not by a file count (bc: A/B on the 87-file `go-feat` fixture
+ * showed the old fixed `MAX_OUTLINE_FILES = 60` alphabetically exhausted
+ * `internal/` and never named `pkg/client`, the package the task edits — the
+ * model then spent 5 extra rounds and 5 extra model calls rediscovering it by
+ * hand). The ladder layer is the one owner of the cost policy; this constant
+ * only mirrors its default so a caller that passes nothing still gets the
+ * advertised ceiling.
+ */
+pub const DEFAULT_OUTLINE_TOKEN_CEILING: int = 1200
+
+/**
+ * The `workspace_outline` ladder layer also carries the recent-activity list
+ * (`MAX_RECENT_FILES` path+summary lines). Reserve that share so the outline
+ * cannot spend the whole layer and push the activity list over the ceiling.
+ */
+const RECENT_ACTIVITY_TOKEN_RESERVE: int = 300
+
+/**
+ * Headroom for the trailing truncation note. The note is only rendered when the
+ * budget bound, and it is the one line whose cost the admission loop cannot
+ * charge as it goes, so it is reserved up front. Without it the served block
+ * measures over the ceiling it claims to respect — the accounted total would be
+ * a number about a block nobody renders.
+ */
+const OUTLINE_TRUNCATION_NOTE_RESERVE: int = 32
+
+/**
+ * Upper bound on pinned entries before token admission. Filesystem discovery
+ * has its own work limits in `workspace-inventory`; the token ceiling decides
+ * how much of either inventory the model is served.
+ */
+const OUTLINE_HARD_FILE_BOUND: int = 2000
+
+const MAX_RECENT_FILES: int = 8
+
+const GOAL_SCOPED_OUTLINE_FILES: int = 16
+
+const GOAL_SCOPED_RECENT_FILES: int = 4
+
+const MAX_FIRSTLINE_CHARS: int = 100
+
+/**
+ * Language/tooling caches and build outputs. Without these a project with a
+ * populated `.venv` / `target` / `__pycache__` exhausts the outline budget on
+ * junk before the depth-first walk reaches `src/`/`tests/`, leaving the model
+ * with no outline of its actual source — the dominant cause of look-thrash on
+ * real projects (the model cannot see what files exist, so it gropes blindly).
+ */
+fn workspace_path(root: string, relative_path: string) -> string {
+  const trimmed_root = (root ?? "").trim()
+  const path = relative_path ?? ""
+  if path.starts_with("/") {
+    return path
+  }
+  if !trimmed_root || trimmed_root == "." {
+    return path
+  }
+  if !path {
+    return trimmed_root
+  }
+  if trimmed_root.ends_with("/") {
+    return "${trimmed_root}${path}"
+  }
+  return "${trimmed_root}/${path}"
+}
+
+fn leading_word(trimmed: string) -> string {
+  const parts = split(trimmed, " ")
+  for part in parts {
+    if part != "" {
+      // Drop a trailing punctuation tail so `func(`/`class:` still match.
+      let head = part.lower()
+      for stop in ["(", ":", "<", "{", "="] {
+        const idx = head.index_of(stop)
+        if idx != nil && idx >= 0 {
+          head = head[0:idx]
+        }
+      }
+      return head
+    }
+  }
+  return ""
+}
+
+fn looks_like_declaration(lead_words: dict, trimmed: string) -> bool {
+  const head = leading_word(trimmed)
+  if head == "" {
+    return false
+  }
+  return (lead_words?.declaration ?? []).contains(head)
+}
+
+fn looks_like_low_signal(lead_words: dict, trimmed: string) -> bool {
+  const head = leading_word(trimmed)
+  if head == "" {
+    return true
+  }
+  if (lead_words?.low_signal ?? []).contains(head) {
+    return true
+  }
+  // Comment-only or annotation-only lines are not orienting summaries.
+  return trimmed.starts_with("//") || trimmed.starts_with("#") || trimmed.starts_with("/*")
+}
+
+fn clamp_summary(trimmed: string) -> string {
+  if len(trimmed) > MAX_FIRSTLINE_CHARS {
+    return "${trimmed[0:MAX_FIRSTLINE_CHARS]}…"
+  }
+  return trimmed
+}
+
+fn outline_file_body(harness: Harness, root: string, path: string) -> string {
+  // Pinned targets, siblings and recent activity can bypass the Git inventory.
+  // Reject live runtime state before opening it, including failed text reads.
+  if workspace_runtime_path(path) {
+    return ""
+  }
+  return host_read_text(harness, workspace_path(root, path))
+}
+
+/**
+ * Per-file outline summary. Prefers the first top-level DECLARATION line (the
+ * file's API surface) over the first non-empty line, which for most source
+ * files is a low-signal `import`/`const std = @import("std")` boilerplate line.
+ * Fallback order: first declaration -> first non-low-signal line -> first
+ * non-empty line.
+ */
+fn first_nonempty_line(harness: Harness, root: string, path: string) -> string {
+  const body = outline_file_body(harness, root, path)
+  if !body {
+    return ""
+  }
+  const lead_words = outline_lead_words_for_path(harness, path)
+  let first_seen = ""
+  let first_substantive = ""
+  for line in split(body, "\n") {
+    const trimmed = line.trim()
+    if !trimmed {
+      continue
+    }
+    if first_seen == "" {
+      first_seen = trimmed
+    }
+    if looks_like_declaration(lead_words, trimmed) {
+      return clamp_summary(trimmed)
+    }
+    if first_substantive == "" && !looks_like_low_signal(lead_words, trimmed) {
+      first_substantive = trimmed
+    }
+  }
+  if first_substantive != "" {
+    return clamp_summary(first_substantive)
+  }
+  return clamp_summary(first_seen)
+}
+
+/**
+ * The per-file summary the outline serves. ONE seam.
+ *
+ * Today it is the lead-word heuristic above, driven by the per-extension
+ * registry. The eventual owner is the LLM enrichment fact set
+ * (`lib/context/enrich` `SourceDirectoryFacts.function_signatures`), which can
+ * replace this body without touching the outline's budget, ordering, or
+ * rendering; the heuristic stays as the fallback for a cold or absent
+ * enrichment. This change deliberately does not wire enrichment.
+ */
+pub fn outline_file_summary(harness: Harness, root: string, path: string) -> string {
+  return first_nonempty_line(harness, root, path)
+}
+
+fn line_count_for(harness: Harness, root: string, path: string) -> int {
+  const body = outline_file_body(harness, root, path)
+  if !body {
+    return 0
+  }
+  return len(split(body, "\n"))
+}
+
+fn parent_folder(path: string) -> string {
+  const trimmed = (path ?? "").trim()
+  const idx = trimmed.last_index_of("/")
+  if idx == nil || idx <= 0 {
+    return ""
+  }
+  return trimmed[0:idx]
+}
+
+fn child_path(folder: string, name: string) -> string {
+  if !folder {
+    return name
+  }
+  return "${folder}/${name}"
+}
+
+/**
+ * The served outline line for one entry. This module owns the format because
+ * it is also the unit the token budget is measured in — a renderer that spelled
+ * the line differently would make the budget measure something the model never
+ * sees. `bootstrap.harn` renders through this function.
+ */
+pub fn outline_entry_line(entry: dict) -> string {
+  const path = to_string(entry?.path ?? "")
+  const shown_path = if path != path.trim()
+    || path.contains("\n")
+    || path.contains("\r")
+    || path.contains("\t") {
+    json_stringify(path)
+  } else {
+    path
+  }
+  const summary = to_string(entry?.summary ?? "")
+  const line_count = to_int(entry?.line_count) ?? 0
+  const suffix = if summary {
+    "  ${summary}"
+  } else {
+    ""
+  }
+  return "  ${shown_path} (${line_count}L)${suffix}"
+}
+
+/**
+ * Trailing note the model sees in place of the entries the budget dropped. It
+ * names both numbers, because "showing 64 of 86" tells the model the outline is
+ * not the repository, while a bare count of omissions does not.
+ */
+pub fn outline_truncation_note(truncation: dict) -> string {
+  const omitted = to_int(truncation?.omitted) ?? 0
+  if omitted <= 0 {
+    return ""
+  }
+  const shown = to_int(truncation?.shown) ?? 0
+  // "use search/outline" named capabilities, not a call the model can make.
+  // The omitted entries are real workspace files, so the recovery is a glob it
+  // can issue directly rather than a copy of a listing it can regenerate.
+  return "  ${disclosure_trailer(
+    shown,
+    shown + omitted,
+    "files",
+    "reach the rest with glob({ pattern: \"**/*\" }) or search",
+  )}"
+}
+
+/** Groups of dropped paths the served note names before summarizing the rest. */
+const INVENTORY_DROP_NOTE_GROUPS: int = 3
+
+/** Longest path a drop phrase quotes, so the note's cost has a fixed bound. */
+const INVENTORY_DROP_NOTE_PATH_CHARS: int = 60
+
+fn drop_note_path(path: string) -> string {
+  return if len(path) > INVENTORY_DROP_NOTE_PATH_CHARS {
+    "…${path[len(path) - INVENTORY_DROP_NOTE_PATH_CHARS:len(path)]}"
+  } else {
+    path
+  }
+}
+
+fn inventory_drop_phrase(drop: WorkspaceInventoryDrop) -> string {
+  if drop.reason == "walk_limit" {
+    return "additional files (filesystem ${drop.after}; count unknown)"
+  }
+  if drop.reason == "walk_unreadable" {
+    const location = if drop.prefix {
+      drop_note_path(drop.prefix)
+    } else {
+      "the workspace root"
+    }
+    return "files at ${location} (${drop.after} unreadable; count unknown)"
+  }
+  const amount = if drop.count >= 0 {
+    "${drop.count} files"
+  } else {
+    "an unknown number of files"
+  }
+  if drop.reason == "untracked_listing_failed" {
+    return "untracked files (git could not list them)"
+  }
+  if drop.reason == "capture_unreadable" {
+    return if drop.after {
+      "${amount} git lists after ${drop_note_path(drop.after)} (listing unreadable)"
+    } else {
+      "${amount} git lists (listing unreadable)"
+    }
+  }
+  return if drop.prefix {
+    "${amount} under ${drop_note_path(drop.prefix)}/ (path limit)"
+  } else {
+    "${amount} at the repository root (path limit)"
+  }
+}
+
+/**
+ * Note naming what the repository inventory left out before the outline was
+ * built. Those paths were never candidates, so the budget note does not count
+ * them; without this line an outline over an incomplete inventory reads as the
+ * whole repository. Names at most `INVENTORY_DROP_NOTE_GROUPS` groups and
+ * counts the rest.
+ */
+pub fn outline_inventory_drop_note(truncation: dict) -> string {
+  const drops = normalize_inventory_drops(truncation?.inventory_dropped)
+  if len(drops) == 0 {
+    return ""
+  }
+  let phrases: list<string> = []
+  for drop in drops.slice(0, INVENTORY_DROP_NOTE_GROUPS) {
+    phrases = phrases + [inventory_drop_phrase(drop)]
+  }
+  const rest = len(drops) - len(phrases)
+  const tail = if rest > 0 {
+    "; ${rest} more groups"
+  } else {
+    ""
+  }
+  return "  Not in this outline: ${join(phrases, "; ")}${tail}. Reach them with glob or search."
+}
+
+/**
+ * Render the outline the model sees. This module owns the line format because
+ * it measures the token budget in these exact lines. A budget-bound outline
+ * ends with a note naming how many files it dropped, and an outline over an
+ * incomplete inventory with a note naming what the inventory left out, so a
+ * missing target never reads as a complete picture of the repository.
+ */
+pub fn render_outline_lines(outline: list, truncation: dict = {}) -> list {
+  let lines: list = []
+  for entry in outline ?? [] {
+    const path = entry?.path ?? ""
+    if !path {
+      continue
+    }
+    lines = lines + [outline_entry_line(entry ?? {})]
+  }
+  const note = outline_truncation_note(truncation ?? {})
+  if note {
+    lines = lines + [note]
+  }
+  const drop_note = outline_inventory_drop_note(truncation ?? {})
+  if drop_note {
+    lines = lines + [drop_note]
+  }
+  return lines
+}
+
+fn top_level_segment(path: string) -> string {
+  const trimmed = (path ?? "").trim()
+  const idx = trimmed.index_of("/")
+  if idx == nil || idx <= 0 {
+    return ""
+  }
+  return trimmed[0:idx]
+}
+
+fn path_depth(path: string) -> int {
+  let depth: int = 0
+  for ch in split(to_string(path), "/") {
+    if ch != "" {
+      depth = depth + 1
+    }
+  }
+  return depth
+}
+
+/** Stable shallow-first ordering within one top-level directory. */
+fn shallow_first(paths: list) -> list {
+  let out: list = []
+  let depth: int = 1
+  while depth <= 64 && len(out) < len(paths) {
+    for path in paths {
+      if path_depth(path) == depth {
+        out = out + [path]
+      }
+    }
+    depth = depth + 1
+  }
+  if len(out) < len(paths) {
+    for path in paths {
+      if !out.contains(path) {
+        out = out + [path]
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * How closely a candidate sits to the paths the task names. Zero is unrelated.
+ *
+ * A hint only counts when the shared prefix reaches the hint's own directory,
+ * so the score means "this file, a sibling of it, or something under its
+ * folder" and never "we both start with `src`". Without that bound a single
+ * named path would promote most of the repository and the ranking would carry
+ * no information.
+ */
+fn path_relevance(path: string, hints: list) -> int {
+  const parts = split(to_string(path), "/")
+  let best: int = 0
+  for hint in hints ?? [] {
+    const hint_parts = split(to_string(hint), "/")
+    let shared: int = 0
+    while shared < len(parts) && shared < len(hint_parts) && parts[shared] == hint_parts[shared] {
+      shared = shared + 1
+    }
+    if shared >= len(hint_parts) - 1 && shared > best {
+      best = shared
+    }
+  }
+  return best
+}
+
+/** Admit one priority band of candidates, round-robin across top-level dirs. */
+@complexity(allow)
+fn admit_band(
+  harness: Harness,
+  root: string,
+  band_paths: list,
+  max_files: int,
+  token_budget: int,
+  state: dict,
+) -> dict {
+  let admitted: dict = state?.admitted ?? {}
+  let admitted_count: int = to_int(state?.admitted_count) ?? 0
+  let used_tokens: int = to_int(state?.used_tokens) ?? 0
+  let order: list = state?.order ?? []
+  // Deliberately local, never carried in from the previous band: a band that
+  // fills ITS budget has not filled the outline's, and inheriting the flag
+  // would let the first band silently cancel the second.
+  let budget_spent: bool = false
+  let group_order: list = []
+  let groups: dict = {}
+  for path in band_paths ?? [] {
+    const group = top_level_segment(path)
+    if groups[group] == nil {
+      group_order = group_order + [group]
+      groups[group] = [path]
+    } else {
+      groups[group] = groups[group] + [path]
+    }
+  }
+  for group in group_order {
+    groups[group] = shallow_first(groups[group] ?? [])
+  }
+  let round: int = 0
+  let progressed: bool = true
+  while progressed && !budget_spent && admitted_count < max_files {
+    progressed = false
+    for group in group_order {
+      if budget_spent || admitted_count >= max_files {
+        break
+      }
+      const members = groups[group] ?? []
+      if round >= len(members) {
+        continue
+      }
+      progressed = true
+      const path = members[round]
+      const entry = {
+        path: path,
+        line_count: line_count_for(harness, root, path),
+        summary: outline_file_summary(harness, root, path),
+      }
+      const cost = estimate_text_tokens(outline_entry_line(entry) + "\n")
+      if used_tokens + cost > token_budget {
+        budget_spent = true
+        break
+      }
+      admitted[path] = entry
+      order = order + [path]
+      admitted_count = admitted_count + 1
+      used_tokens = used_tokens + cost
+    }
+    round = round + 1
+  }
+  return {
+    admitted: admitted,
+    admitted_count: admitted_count,
+    used_tokens: used_tokens,
+    order: order,
+  }
+}
+
+/**
+ * Choose which candidate paths fit the outline's token budget.
+ *
+ * `pinned` entries (the goal's lane targets and their siblings) are admitted
+ * unconditionally — they are the reason the outline is goal-scoped at all.
+ *
+ * The remaining paths are admitted round-robin across their top-level
+ * directory, shallowest first within each. Alphabetical exhaustion was the
+ * observed defect: on an 87-file Go repository the first directory
+ * (`internal/`) consumed the whole cap and `pkg/client`, the package the task
+ * edited, never appeared. Round-robin guarantees every top-level directory is
+ * represented before any one of them is exhausted.
+ *
+ * That round-robin runs twice: first over the candidates the task's own named
+ * paths make relevant, then over the rest. Directory order is not a relevance
+ * signal, and when the ceiling binds the outline was spending its budget on
+ * whatever sorted shallowest. Measured on the `best-run-by-metric` cell across
+ * three runs, it dropped 53 of 101 entries, and six of the dropped ones were
+ * files the run went on to read or edit, while `.gitignore`, `.python-version`
+ * and two notebooks survived. Two passes of one rule keep the anti-starvation
+ * property inside each band rather than adding a second admission path beside
+ * it.
+ *
+ * With no hints every candidate scores zero, the first band is empty, and the
+ * admitted set is identical to the single-pass walk.
+ *
+ * A candidate's file is read only when it is about to be admitted, and
+ * admission stops at the first entry that does not fit. Both matter: the
+ * inventory of a large repository can be tens of thousands of paths, and
+ * reading them all to build a 2,500-token block would cost far more than the
+ * block is worth.
+ *
+ * Admitted entries are emitted in the original candidate order, so an outline
+ * that fits entirely inside the budget is byte-identical to an unbudgeted walk.
+ */
+fn admit_within_budget(
+  harness: Harness,
+  root: string,
+  pinned: list,
+  candidate_paths: list,
+  max_files: int,
+  token_budget: int,
+  relevance_hints: list = [],
+) -> dict {
+  let entries: list = []
+  let used_tokens: int = 0
+  for entry in pinned ?? [] {
+    entries = entries + [entry]
+    used_tokens = used_tokens + estimate_text_tokens(outline_entry_line(entry) + "\n")
+  }
+  let relevant: list = []
+  let unrelated: list = []
+  for path in candidate_paths ?? [] {
+    if path_relevance(path, relevance_hints ?? []) > 0 {
+      relevant = relevant + [path]
+    } else {
+      unrelated = unrelated + [path]
+    }
+  }
+  let state: dict = {admitted: {}, admitted_count: len(pinned ?? []), used_tokens: used_tokens}
+  // The relevant band gets half the ceiling, not all of it. A task naming five
+  // files in five folders makes every file in those folders relevant, which on
+  // a wide repository is more candidates than the ceiling holds — relevance
+  // would then buy back the exact breadth collapse that round-robin exists to
+  // prevent. Half is enough for the named files and their neighbours and leaves
+  // the other half to reach every top-level directory.
+  state = admit_band(harness, root, relevant, max_files, token_budget / 2, state)
+  state = admit_band(harness, root, unrelated, max_files, token_budget, state)
+  const admitted = state?.admitted ?? {}
+  for path in candidate_paths ?? [] {
+    const entry = admitted[path]
+    if entry != nil {
+      entries = entries + [entry]
+    }
+  }
+  const omitted = len(pinned ?? []) + len(candidate_paths ?? []) - len(entries)
+  return {
+    entries: entries,
+    admission_order: state?.order ?? [],
+    truncation: {
+      truncated: omitted > 0,
+      shown: len(entries),
+      omitted: omitted,
+      estimated_tokens: to_int(state?.used_tokens) ?? 0,
+      token_ceiling: token_budget,
+    },
+  }
+}
+
+/**
+ * Admit entries so the whole served block, notes included, fits
+ * `outline_ceiling`. Entries are charged as they are admitted; the two trailing
+ * notes cannot be, so their cost comes off the top first. The truncation note
+ * takes its fixed reserve. The inventory drop note is rendered here and its
+ * measured cost reserved, which is bounded because the note names at most
+ * `INVENTORY_DROP_NOTE_GROUPS` groups and clips each quoted path.
+ *
+ * Per-entry charges are only a first pass: the estimator is not additive (a
+ * brace anywhere in the block, such as the truncation note's `glob({ ... })`,
+ * changes the rate for every character), so the rendered block is measured and
+ * entries are given back until it fits: the most recently admitted candidates
+ * first, then pinned entries from the last one. The ceiling is the context
+ * budget, so a long pinned path does not get to overrun it. Only the notes
+ * themselves can leave the block over a ceiling too small to hold them, and then
+ * no entry is served and `estimated_tokens` exceeds `token_ceiling` on the
+ * record. `estimated_tokens` is the rendered block's measured cost and
+ * `token_ceiling` the ceiling it is held to.
+ */
+pub fn admit_outline_within_ceiling(
+  harness: Harness,
+  root: string,
+  pinned: list,
+  candidates: list,
+  dropped: list<WorkspaceInventoryDrop>,
+  outline_ceiling: int,
+  relevance_hints: list = [],
+) -> dict {
+  const source_pinned = pinned.filter(
+    { entry -> !workspace_runtime_path(to_string(entry?.path ?? "")) },
+  )
+    .to_list()
+  const source_candidates = candidates.filter({ path -> !workspace_runtime_path(path) }).to_list()
+  const drop_note = outline_inventory_drop_note({inventory_dropped: dropped})
+  const drop_cost = if drop_note {
+    estimate_text_tokens(drop_note + "\n")
+  } else {
+    0
+  }
+  const result = admit_within_budget(
+    harness,
+    root,
+    source_pinned,
+    source_candidates,
+    OUTLINE_HARD_FILE_BOUND,
+    max(0, outline_ceiling - OUTLINE_TRUNCATION_NOTE_RESERVE - drop_cost),
+    relevance_hints,
+  )
+  const total = len(source_pinned) + len(source_candidates)
+  let entries: list = result.entries
+  // Popped from the end: admitted candidates newest first, then pinned entries.
+  let order: list = source_pinned.map({ entry -> entry?.path }).to_list() + result.admission_order
+  let truncation: dict = {}
+  let fitting = true
+  while fitting {
+    const omitted = total - len(entries)
+    truncation = {
+      truncated: omitted > 0,
+      shown: len(entries),
+      omitted: omitted,
+      estimated_tokens: 0,
+      token_ceiling: outline_ceiling,
+      inventory_dropped: dropped,
+    }
+    const measured = estimate_text_tokens(join(render_outline_lines(entries, truncation), "\n"))
+    truncation = truncation + {estimated_tokens: measured}
+    if measured <= outline_ceiling || len(order) == 0 {
+      fitting = false
+      continue
+    }
+    const give_back = order[len(order) - 1]
+    order = order.slice(0, len(order) - 1)
+    entries = entries.filter({ entry -> entry?.path != give_back }).to_list()
+  }
+  return {entries: entries, truncation: truncation}
+}
+
+/**
+ * Walk the workspace and return the entries — shaped `{path, line_count,
+ * summary}` — that fit the outline's token budget. Hidden tooling dirs
+ * (`.git`, `node_modules`, `.harn`, `.burin`, `.build`, etc.) are skipped.
+ */
+pub fn build_workspace_outline(harness: Harness) -> list {
+  return build_workspace_outline_for_targets(harness, [])
+}
+
+/**
+ * Workspace outline biased toward the active goal's lane targets. Targets are
+ * listed first even when the generic depth-first walk would not reach them
+ * before the budget binds; unrelated files fill the remaining budget.
+ */
+pub fn build_workspace_outline_for_targets(
+  harness: Harness,
+  target_paths: list = [],
+  token_ceiling: int = DEFAULT_OUTLINE_TOKEN_CEILING,
+) -> list {
+  return build_workspace_outline_result(harness, target_paths, token_ceiling)?.entries ?? []
+}
+
+/**
+ * The outline plus its typed truncation fact. Callers that render or record the
+ * outline use this; `build_workspace_outline_for_targets` is the entries-only
+ * projection. Truncation is never silent: an outline that dropped the target
+ * reads as truncated, not as a complete picture of the repository.
+ *
+ * Candidates come from the repository's own inventory when this is a git
+ * workspace, and from the name-filtered filesystem walk otherwise. The result
+ * records which, because a git call that failed and fell back to a shallow walk
+ * must not read as a small repository.
+ */
+pub fn build_workspace_outline_result(
+  harness: Harness,
+  target_paths: list = [],
+  token_ceiling: int = DEFAULT_OUTLINE_TOKEN_CEILING,
+  relevance_hints: list = [],
+) -> dict {
+  const empty_truncation = {
+    truncated: false,
+    shown: 0,
+    omitted: 0,
+    estimated_tokens: 0,
+    token_ceiling: 0,
+    inventory_source: "walk_no_git",
+    inventory_complete: true,
+    inventory_dropped: [],
+    inventory_failure: "",
+    inventory_degraded: false,
+  }
+  if !ablation_includes_scan(harness) {
+    return {entries: [], truncation: empty_truncation}
+  }
+  const root = host_project_root(harness)
+  const targets = lane_target_paths_from_options({target_paths: target_paths}).filter(
+    { path -> !workspace_runtime_path(path) },
+  )
+    .to_list()
+  // The goal-scoped bound applies to the PINNED head of the outline — the lane
+  // targets and their siblings — because that is a focus policy: how much
+  // nearby context to front-load. It must not bound admission of the rest, or
+  // a targeted lane silently keeps a 16-file outline and the ladder's ceiling
+  // is inert exactly where the product uses it. Cost has one owner, and it is
+  // the ladder.
+  const pinned_bound = if len(targets) > 0 {
+    GOAL_SCOPED_OUTLINE_FILES
+  } else {
+    OUTLINE_HARD_FILE_BOUND
+  }
+  const advertised = if token_ceiling > 0 {
+    token_ceiling
+  } else {
+    DEFAULT_OUTLINE_TOKEN_CEILING
+  }
+  const outline_ceiling = max(0, advertised - RECENT_ACTIVITY_TOKEN_RESERVE)
+  let pinned: list = []
+  let seen: dict = {}
+  for path in targets {
+    if len(pinned) >= pinned_bound {
+      break
+    }
+    if !path || seen[path] || !host_file_exists(harness, path) {
+      continue
+    }
+    pinned = pinned
+      + [
+        {
+          path: path,
+          line_count: line_count_for(harness, root, path),
+          summary: outline_file_summary(harness, root, path),
+        },
+      ]
+    seen[path] = true
+  }
+  for target in targets {
+    const folder = parent_folder(target)
+    const siblings = try {
+      host_list_entries(harness, workspace_path(root, folder))
+    }
+    if !is_ok(siblings) {
+      continue
+    }
+    for sibling in unwrap(siblings) {
+      if len(pinned) >= pinned_bound {
+        break
+      }
+      if sibling.is_dir {
+        continue
+      }
+      const name = sibling.name
+      if !name || workspace_skip_entry(name) {
+        continue
+      }
+      const path = child_path(folder, name)
+      if path && !seen[path] {
+        pinned = pinned
+          + [
+            {
+              path: path,
+              line_count: line_count_for(harness, root, path),
+              summary: outline_file_summary(harness, root, path),
+            },
+          ]
+        seen[path] = true
+      }
+    }
+  }
+  const inventory = git_inventory(harness, root)
+  const inventory_source = inventory.source
+  const inventory_failure = inventory.failure
+  const walk = if inventory.source != "git" {
+    walk_inventory(harness.fs, root)
+  } else {
+    {paths: [], complete: true, dropped: [], visited_directories: 0, examined_entries: 0}
+  }
+  const discovered = if inventory.source == "git" {
+    inventory.paths
+  } else {
+    walk.paths
+  }
+  let candidates: list = []
+  for path in discovered {
+    if path && !seen[path] {
+      candidates = candidates + [path]
+      seen[path] = true
+    }
+  }
+  // Ranking hints are deliberately not `targets`. Pinning is a focus feature a
+  // flag may switch off; deciding which entries survive the ceiling is the
+  // ceiling's own correctness, so it must never depend on that flag or on a
+  // host having supplied structured targets. Both were absent on the measured
+  // run, which is why the ranking that already existed here never fired.
+  const hints = unique_strings(
+    lane_target_paths_from_options({target_paths: relevance_hints}) + targets,
+  )
+  const result = admit_outline_within_ceiling(
+    harness,
+    root,
+    pinned,
+    candidates,
+    inventory.dropped + walk.dropped,
+    outline_ceiling,
+    hints,
+  )
+  return {
+    entries: result.entries,
+    truncation: result.truncation
+      + {
+        inventory_source: inventory_source,
+        inventory_failure: inventory_failure,
+        inventory_degraded: workspace_inventory_degraded(inventory_source),
+        inventory_complete: inventory.complete && walk.complete,
+        inventory_walk_directories: walk.visited_directories,
+        inventory_walk_entries: walk.examined_entries,
+      },
+  }
+}
+
+/** Rank recent change-stream events, biasing target paths before unrelated edits. */
+pub fn rank_recent_activity_events(
+  harness: Harness,
+  root: string,
+  events: list,
+  target_paths: list = [],
+) -> list {
+  const targets = lane_target_paths_from_options({target_paths: target_paths})
+  const max_files = if len(targets) > 0 {
+    GOAL_SCOPED_RECENT_FILES
+  } else {
+    MAX_RECENT_FILES
+  }
+  let seen: dict = {}
+  let target_ordered: list = []
+  let other_ordered: list = []
+  // Walk newest-first so the most-recent edit wins when a path appears
+  // multiple times. The change stream is append-only sequence-ordered, so
+  // reversing gives newest first.
+  let idx = len(events) - 1
+  while idx >= 0 {
+    const event = events[idx]
+    const path = event.path
+    if path && !seen[path] && !workspace_runtime_path(path) {
+      seen[path] = true
+      const entry = {path: path, summary: first_nonempty_line(harness, root, path)}
+      if targets.contains(path) {
+        target_ordered = target_ordered + [entry]
+      } else {
+        other_ordered = other_ordered + [entry]
+      }
+    }
+    idx = idx - 1
+  }
+  const ordered = target_ordered + other_ordered
+  return ordered[0:min(len(ordered), max_files)]
+}
+
+/** Recent activity biased toward target paths, with a lower unrelated-file cap. */
+pub fn build_recent_activity_for_targets(harness: Harness, target_paths: list = []) -> list {
+  if !ablation_includes_scan(harness) {
+    return []
+  }
+  const root = host_project_root(harness)
+  const current_seq = host_codeindex_current_seq(pick(harness, ["env", "code_index"]))
+  if current_seq <= 0 {
+    return []
+  }
+  const events = host_codeindex_changes_since(
+    pick(harness, ["env", "code_index"]),
+    0,
+    MAX_RECENT_FILES * 4,
+  )
+  return rank_recent_activity_events(harness, root, events, target_paths)
+}

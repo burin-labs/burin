@@ -1,0 +1,46 @@
+import { agent_emit_event } from "std/agent/state"
+
+fn verification_recovery_receipt(input: dict) -> dict {
+  const policy_variant = to_string(input?.policy_variant ?? "")
+  const receipt_kind = "${policy_variant}_stop_policy"
+  const status = input?.verification ?? {}
+  const loop_stop = input?.loop_stop ?? {}
+  const conversion_count_before = to_int(input?.conversion_count_before) ?? 0
+  return {
+    schema: "harn.agent_loop_recovery_receipt.v1",
+    kind: receipt_kind,
+    receipt_kind: receipt_kind,
+    status: "fired",
+    action: "continue",
+    reason: "${policy_variant}_before_stop",
+    policy_variant: policy_variant,
+    trigger_reason: "verification_red_or_missing_after_write",
+    session_id: input?.session_id ?? "",
+    iteration: to_int(input?.iteration) ?? 0,
+    conversion_count_before: conversion_count_before,
+    conversion_count_after: conversion_count_before + 1,
+    stop_kind: to_string(loop_stop?.kind ?? ""),
+    stop_reason: to_string(loop_stop?.stop_reason ?? loop_stop?.reason ?? ""),
+    verification: {
+      completion_status: status?.completion_status ?? "",
+      reason: status?.reason ?? "",
+      declared_verify_command: status?.declared_verify_command ?? "",
+      saw_write: status?.saw_write ?? false,
+      verification_after_last_write: status?.verification_after_last_write ?? false,
+      failed_after_last_write: status?.failed_after_last_write ?? false,
+      consecutive_failed_verifications: status?.consecutive_failed_verifications ?? 0,
+    },
+  }
+}
+
+/** Emit the shared typed receipt for a bounded verification-stop conversion. */
+pub fn emit_verification_recovery_receipt(agent: HarnessAgent, input: dict) -> nil {
+  const session_id = to_string(input?.session_id ?? "")
+  if !session_id || !to_string(input?.policy_variant ?? "") {
+    return nil
+  }
+  const _ = try {
+    agent_emit_event(agent, session_id, "typed_checkpoint", verification_recovery_receipt(input))
+  }
+  return nil
+}

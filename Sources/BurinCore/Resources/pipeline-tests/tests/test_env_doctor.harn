@@ -1,0 +1,230 @@
+// tests/test_env_doctor.harn — shared repo environment-profile doctor.
+//
+// Ports the pinned expectations from the deleted native twins (Swift
+// RepoEnvironmentProfileDoctor tests and Rust env_profile_commands doctor
+// tests) so the single Harn implementation keeps their exact contract.
+import { with_temp_dir } from "std/testing"
+import {
+  env_doctor_inspect,
+  env_doctor_report_for,
+  env_doctor_validate,
+} from "../../pipelines/lib/host/env-doctor"
+import { env_profile_file_path } from "../../pipelines/lib/host/env-profile"
+
+fn write_fixture(fs: HarnessFs, root: string, relative: string, content: string) {
+  const parts = relative.split("/")
+  if len(parts) > 1 {
+    let dir = root
+    for part in parts[0:len(parts) - 1] {
+      dir = path_join(dir, part)
+      fs.mkdir(dir)
+    }
+  }
+  fs.write_text(path_join(root, relative), content)
+}
+
+fn issues_contain(issues: list<string>, needle: string) -> bool {
+  for issue in issues {
+    if to_string(issue).contains(needle) {
+      return true
+    }
+  }
+  return false
+}
+
+pipeline test_doctor_uses_detected_profile_when_missing(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, "package.json", "{\"scripts\":{\"test\":\"vitest\"}}")
+      write_fixture(harness.fs, root, "package-lock.json", "{}")
+      const inspection = env_doctor_inspect(harness.fs, root)
+      const report = inspection.report
+      assert(!report.profileExists, "profile must not exist")
+      assert(report.source == "detected project markers", "detected source expected")
+      assert(report.valid, "detected profile must be valid")
+      assert(!inspection.usingDetectedFallback, "no fallback for missing profile")
+      assert(json_stringify(inspection.profile.packageManagers) == "[\"npm\"]", "npm expected")
+      assert(report.setupCommands.runnable == 1, "one runnable setup command")
+      assert(report.testCommands.runnable == 1, "one runnable test command")
+      return nil
+    },
+  )
+}
+
+pipeline test_doctor_reports_valid_saved_profile(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const profile = {
+        schemaVersion: 1,
+        packageManagers: [],
+        runtimes: [],
+        setupCommands: [
+          {
+            id: "setup",
+            label: "Setup",
+            command: "npm ci",
+            workingDirectory: ".",
+            environment: {},
+            reason: "Install dependencies.",
+          },
+        ],
+        testCommands: [
+          {
+            id: "test",
+            label: "Test",
+            command: "npm test",
+            workingDirectory: ".",
+            environment: {},
+            reason: "Run tests.",
+          },
+        ],
+        serviceCommands: [],
+        checkCommands: [],
+        conventionFiles: [],
+        lockFiles: [],
+        containerRequirements: [],
+        artifactPolicies: [
+          {
+            path: "node_modules",
+            strategy: "linkOrInstallFromLockfile",
+            reason: "Recreated from the lockfile.",
+          },
+        ],
+        concurrencyGuards: [],
+      }
+      write_fixture(harness.fs, root, ".burin/environment-profile.json", json_stringify(profile))
+      const inspection = env_doctor_inspect(harness.fs, root)
+      const report = inspection.report
+      assert(report.profileExists, "profile must exist")
+      assert(report.source == ".burin/environment-profile.json", "saved source expected")
+      assert(report.valid, "saved profile must be valid")
+      assert(!inspection.usingDetectedFallback, "no fallback for valid profile")
+      assert(report.setupCommands.total == 1, "one setup command")
+      assert(report.testCommands.runnable == 1, "one runnable test command")
+      assert(report.artifactPolicies == 1, "one artifact policy")
+      return nil
+    },
+  )
+}
+
+pipeline test_doctor_falls_back_when_saved_profile_is_invalid(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, "package.json", "{\"scripts\":{\"test\":\"vitest\"}}")
+      write_fixture(harness.fs, root, "package-lock.json", "{}")
+      write_fixture(harness.fs, root, ".burin/environment-profile.json", "{")
+      const inspection = env_doctor_inspect(harness.fs, root)
+      const report = inspection.report
+      assert(report.profileExists, "profile file exists")
+      assert(report.source == ".burin/environment-profile.json", "saved source expected")
+      assert(!report.valid, "unparseable profile is invalid")
+      assert(inspection.usingDetectedFallback, "fallback engaged")
+      assert(issues_contain(report.issues, "failed to load"), "failed to load issue")
+      assert(json_stringify(inspection.profile.packageManagers) == "[\"npm\"]", "derived npm")
+      assert(report.setupCommands.runnable == 0, "no summaries on parse failure")
+      return nil
+    },
+  )
+}
+
+pipeline test_doctor_validates_profile_semantics(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const profile = {
+        schemaVersion: 99,
+        packageManagers: [],
+        runtimes: [],
+        setupCommands: [
+          {id: "", label: "", command: " ", workingDirectory: "", environment: {}, reason: ""},
+        ],
+        testCommands: [],
+        serviceCommands: [],
+        checkCommands: [],
+        conventionFiles: [],
+        lockFiles: [],
+        containerRequirements: [],
+        artifactPolicies: [{path: "", strategy: "exclude", reason: ""}],
+        concurrencyGuards: [{system: "", scope: "", policy: "", environment: {}}],
+      }
+      const report = env_doctor_report_for(
+        profile,
+        env_profile_file_path(root),
+        "detected project markers",
+        false,
+        [],
+      )
+      assert(!report.valid, "semantically broken profile is invalid")
+      const issues = report.issues
+      assert(issues_contain(issues, "schemaVersion must be 1, got 99."), "schema issue")
+      assert(
+        issues_contain(issues, "setupCommands[0].id must be a non-empty string."),
+        "setup id issue",
+      )
+      assert(
+        issues_contain(issues, "artifactPolicies[0].path must be a non-empty string."),
+        "policy path issue",
+      )
+      assert(
+        issues_contain(issues, "concurrencyGuards[0].system must be a non-empty string."),
+        "guard system issue",
+      )
+      assert(report.setupCommands.total == 1, "one setup command counted")
+      assert(report.setupCommands.runnable == 0, "blank command not runnable")
+      return nil
+    },
+  )
+}
+
+pipeline test_doctor_flags_raw_json_shape_errors(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(
+        harness.fs,
+        root,
+        ".burin/environment-profile.json",
+        "{\"schemaVersion\":1,\"serviceCommands\":[{\"command\":\"make stack\"}]}",
+      )
+      const inspection = env_doctor_inspect(harness.fs, root)
+      const report = inspection.report
+      const issues = report.issues
+      assert(!report.valid, "incomplete profile is invalid")
+      assert(
+        inspection.usingDetectedFallback,
+        "a parseable but malformed document must not escape as profile authority",
+      )
+      assert(issues_contain(issues, "packageManagers must be an array."), "packageManagers array")
+      assert(
+        issues_contain(issues, "serviceCommands[0].id must be a non-empty string."),
+        "service id issue",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * A parseable-but-incomplete saved profile: the Rust-superset structural
+ * checks flag the missing string arrays and command shape.
+ */
+pipeline test_doctor_validate_returns_empty_for_clean_profile() {
+  const profile = {
+    schemaVersion: 1,
+    packageManagers: ["npm"],
+    runtimes: ["node"],
+    setupCommands: [],
+    testCommands: [],
+    serviceCommands: [],
+    checkCommands: [],
+    conventionFiles: [],
+    lockFiles: [],
+    containerRequirements: [],
+    artifactPolicies: [],
+    concurrencyGuards: [],
+  }
+  assert(len(env_doctor_validate(profile)) == 0, "clean profile has no issues")
+}

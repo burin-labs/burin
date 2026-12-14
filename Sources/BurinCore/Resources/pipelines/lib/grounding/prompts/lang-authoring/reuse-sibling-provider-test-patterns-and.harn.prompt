@@ -1,0 +1,1 @@
+- Reuse sibling provider test patterns and existing fixture/helper shapes. Do not invent fake keys, fake APIs, or a test-only path production never reads.

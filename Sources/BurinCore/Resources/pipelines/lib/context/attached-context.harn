@@ -1,0 +1,127 @@
+/**
+ * Facts about context actually served to a run. Assembly records paths and
+ * counts so liveness reports can distinguish omitted targets from covered ones.
+ */
+const ATTACHED_CONTEXT_SCHEMA: string = "burin.attached_context_fact.v1"
+
+/**
+ * What one assembled bootstrap actually attached. Sizes are recorded, not just
+ * booleans: an outline of zero entries reads as UNREACHED, never as "attached".
+ */
+pub type AttachedContextFact = {
+  schema: "burin.attached_context_fact.v1",
+  session_id: string,
+  outline_paths: list<string>,
+  outline_entry_count: int,
+  repo_map_paths: list<string>,
+  repo_map_entry_count: int,
+  repo_map_rendered_chars: int,
+  project_rules_chars: int,
+  target_paths: list<string>,
+}
+
+fn attached_context_key(session_id: string) -> string {
+  return "burin.attached_context.${(session_id ?? "").trim()}.fact"
+}
+
+fn clean_path_list(value: unknown) -> list<string> {
+  if type_of(value) != "list" {
+    return []
+  }
+  let out: list<string> = []
+  for raw in value {
+    const text = to_string(raw ?? "").trim()
+    if text && !out.contains(text) {
+      out = out + [text]
+    }
+  }
+  return out
+}
+
+fn entry_paths(entries: unknown) -> list<string> {
+  if type_of(entries) != "list" {
+    return []
+  }
+  let out: list<string> = []
+  for entry in entries {
+    const text = to_string(entry?.path ?? entry ?? "").trim()
+    if text && !out.contains(text) {
+      out = out + [text]
+    }
+  }
+  return out
+}
+
+/**
+ * Build the typed fact from the assembled bootstrap context dict. Pure, so the
+ * eval-side liveness census can project the same shape from a replayed context.
+ */
+pub fn attached_context_fact_from_context(
+  session_id: string,
+  context: dict,
+  target_paths: list = [],
+) -> AttachedContextFact {
+  const outline_paths = entry_paths(context?.workspace_outline)
+  const repo_map = context?.structural_repo_map ?? {}
+  const repo_map_paths = entry_paths(repo_map?.entries)
+  return {
+    schema: "burin.attached_context_fact.v1",
+    session_id: (session_id ?? "").trim(),
+    outline_paths: outline_paths,
+    outline_entry_count: len(outline_paths),
+    repo_map_paths: repo_map_paths,
+    repo_map_entry_count: len(repo_map_paths),
+    repo_map_rendered_chars: len(to_string(repo_map?.rendered ?? "").trim()),
+    project_rules_chars: len(to_string(context?.project_rules ?? "").trim()),
+    target_paths: clean_path_list(target_paths),
+  }
+}
+
+/** Record the fact for `session_id`. Last write for a turn wins. */
+pub fn record_attached_context(
+  runtime: HarnessRuntime,
+  session_id: string,
+  fact: AttachedContextFact,
+) -> nil {
+  runtime.store_set(attached_context_key(session_id), fact)
+  return nil
+}
+
+/** Read back the recorded fact; nil when this session never assembled one. */
+pub fn attached_context_fact(runtime: HarnessRuntime, session_id: string) -> AttachedContextFact? {
+  const raw = runtime.store_get(attached_context_key(session_id))
+  if type_of(raw) != "dict" || to_string(raw?.schema ?? "") != ATTACHED_CONTEXT_SCHEMA {
+    return nil
+  }
+  return {
+    schema: "burin.attached_context_fact.v1",
+    session_id: to_string(raw?.session_id ?? ""),
+    outline_paths: clean_path_list(raw?.outline_paths),
+    outline_entry_count: to_int(raw?.outline_entry_count) ?? 0,
+    repo_map_paths: clean_path_list(raw?.repo_map_paths),
+    repo_map_entry_count: to_int(raw?.repo_map_entry_count) ?? 0,
+    repo_map_rendered_chars: to_int(raw?.repo_map_rendered_chars) ?? 0,
+    project_rules_chars: to_int(raw?.project_rules_chars) ?? 0,
+    target_paths: clean_path_list(raw?.target_paths),
+  }
+}
+
+/** Target paths the served context demonstrably does NOT carry. */
+pub fn attached_context_uncovered_targets(fact: AttachedContextFact) -> list<string> {
+  let missing: list<string> = []
+  for target in fact.target_paths {
+    if !fact.outline_paths.contains(target) && !fact.repo_map_paths.contains(target) {
+      missing = missing + [target]
+    }
+  }
+  return missing
+}
+
+/**
+ * True only when the lane DECLARED what it must touch and every declared path
+ * is in the served outline or repo map. An empty target list is not coverage:
+ * it means nobody can check the claim, so the claim is not made.
+ */
+pub fn attached_context_covers_targets(fact: AttachedContextFact) -> bool {
+  return len(fact.target_paths) > 0 && len(attached_context_uncovered_targets(fact)) == 0
+}

@@ -1,0 +1,576 @@
+import { assert_throws, with_temp_dir } from "std/testing"
+import {
+  blame_violations,
+  build_baseline,
+  changed_paths,
+  check_baseline,
+  key_in_scope,
+  read_baseline,
+  refresh_baseline,
+  write_baseline,
+  write_refreshed_baseline,
+} from "../lib/count-ratchet"
+import {
+  apply_backstop_declarations,
+  census_counts,
+  census_limits,
+  count_argv_flag,
+  count_yaml_argv,
+  count_yaml_key_suffix,
+  read_backstop_declarations,
+} from "../lib/duration-limit-census"
+
+const VOCAB = {
+  unit: "limit(s)",
+  cap_label: "new-file cap",
+  entry_label: "recorded file",
+  refusal_label: "files with new limits",
+  cap_flag_name: "--max-new-limits",
+}
+
+fn blocking_keys(violations: list) -> list<string> {
+  return violations.filter({ v -> v.blocking }).map({ v -> v.key }).to_list().sorted()
+}
+
+fn advisory_keys(violations: list) -> list<string> {
+  return violations.filter({ v -> !v.blocking }).map({ v -> v.key }).to_list().sorted()
+}
+
+/**
+ * The direction that must fail. A ratchet that cannot say NO to a rise is not a
+ * ratchet — it is a report.
+ */
+pipeline test_a_new_entry_over_cap_blocks() {
+  const baseline = {cap: 0, existing: {"old.yml": 5}}
+  const violations = check_baseline({"old.yml": 5, "new.yml": 42}, baseline, VOCAB)
+  assert(blocking_keys(violations) == ["new.yml"], "a new entry over the cap must block")
+}
+
+pipeline test_a_grown_entry_blocks() {
+  const baseline = {cap: 0, existing: {"ci.yml": 66}}
+  const violations = check_baseline({"ci.yml": 67}, baseline, VOCAB)
+  assert(blocking_keys(violations) == ["ci.yml"], "an entry above its baseline must block")
+  assert(
+    violations[0]!.message.contains("exceeds existing baseline 66"),
+    "the failure names the baseline it broke, not just the new number",
+  )
+}
+
+/**
+ * The direction that must NOT fail. Failing a change for making something better
+ * is how a ratchet gets disabled, and it would force every concurrent change to
+ * rewrite a shared baseline.
+ */
+pipeline test_an_improvement_is_advisory_not_blocking() {
+  const baseline = {cap: 0, existing: {"ci.yml": 99}}
+  const violations = check_baseline({"ci.yml": 67}, baseline, VOCAB)
+  assert(blocking_keys(violations) == [], "an improvement must never block")
+  assert(advisory_keys(violations) == ["ci.yml"], "an improvement is surfaced as advisory")
+}
+
+pipeline test_a_finished_entry_is_advisory() {
+  const baseline = {cap: 0, existing: {"ci.yml": 5}}
+  const violations = check_baseline({}, baseline, VOCAB)
+  assert(blocking_keys(violations) == [], "a vanished entry must never block")
+  assert(advisory_keys(violations) == ["ci.yml"], "a vanished entry is advisory")
+}
+
+pipeline test_an_entry_at_the_cap_is_absent_from_a_built_baseline() {
+  const built = build_baseline({"a.yml": 0, "b.yml": 3}, 0)
+  assert(
+    keys(built.existing) == ["b.yml"],
+    "an entry at the cap is finished, so it is not recorded",
+  )
+}
+
+/** Tightening is the whole point: a shrunk entry records its NEW, smaller count. */
+pipeline test_refresh_tightens_and_drops() {
+  const baseline = {cap: 0, existing: {"a.yml": 9, "gone.yml": 2}}
+  const refreshed = refresh_baseline({"a.yml": 4}, baseline)
+  assert(refreshed.existing == {"a.yml": 4}, "refresh tightens to reality and drops what vanished")
+}
+
+/** `key_in_scope`: empty scope is the whole universe; a prefix restricts it. */
+pipeline test_key_in_scope_prefix_semantics() {
+  assert(key_in_scope("anything", []), "empty scope means every key is measured")
+  assert(key_in_scope("src/a.harn", ["src"]), "a key under the dir is in scope")
+  assert(key_in_scope("src", ["src"]), "the dir itself is in scope")
+  assert(!key_in_scope("scripts/a.harn", ["src"]), "a key outside the dir is out of scope")
+  assert(key_in_scope("src/a.harn", ["scripts", "src"]), "any listed dir puts a key in scope")
+  assert(key_in_scope("src/a.harn", ["src/"]), "a trailing slash on the scope dir is tolerated")
+  assert(!key_in_scope("srcextra/a.harn", ["src"]), "a sibling prefix is not a scope match")
+}
+
+/**
+ * The bc#5399 fix: a scoped refresh must preserve entries it did not measure.
+ * Without the scope argument, `gone.yml` (absent from counts) is dropped as
+ * vanished; WITH a scope that excludes it, it is preserved verbatim because the
+ * run never looked there.
+ */
+pipeline test_refresh_preserves_out_of_scope_entries() {
+  const baseline = {cap: 0, existing: {"src/a.yml": 9, "scripts/b.yml": 7}}
+  // Measured only `src`; `scripts/b.yml` was not walked, so it must survive.
+  const refreshed = refresh_baseline({"src/a.yml": 4}, baseline, ["src"])
+  assert(
+    refreshed.existing == {"src/a.yml": 4, "scripts/b.yml": 7},
+    "a scoped refresh tightens in-scope entries and preserves out-of-scope ones",
+  )
+}
+
+/**
+ * In-scope deletion still drops: a scoped refresh whose scope DOES cover an
+ * absent entry treats it as genuinely gone (the file was walked and not found).
+ */
+pipeline test_scoped_refresh_still_drops_in_scope_deletions() {
+  const baseline = {cap: 0, existing: {"src/a.yml": 9, "src/gone.yml": 3}}
+  const refreshed = refresh_baseline({"src/a.yml": 4}, baseline, ["src"])
+  assert(
+    refreshed.existing == {"src/a.yml": 4},
+    "an in-scope entry absent from counts is a real deletion and drops",
+  )
+}
+
+/** The missing-entry advisory must not fire for entries outside the scope. */
+pipeline test_check_missing_advisory_respects_scope() {
+  const baseline = {cap: 0, existing: {"src/a.yml": 9, "scripts/b.yml": 7}}
+  const scoped = check_baseline({"src/a.yml": 9}, baseline, VOCAB, ["src"])
+  assert(
+    advisory_keys(scoped) == [],
+    "a scoped check does not advise dropping an out-of-scope entry it never measured",
+  )
+  const unscoped = check_baseline({"src/a.yml": 9}, baseline, VOCAB)
+  assert(
+    advisory_keys(unscoped) == ["scripts/b.yml"],
+    "with no scope, an unmeasured entry is still reported missing",
+  )
+}
+
+/**
+ * The other half of that: a ratchet that can be loosened is not a ratchet.
+ *
+ * `check` rejects an entry that grew past its recorded baseline, and then
+ * advises "run with --write to tighten". Taking that advice used to raise the
+ * bar it had just failed and turn the next run green, having guarded nothing —
+ * observed on a real file that went 2806 -> 2837 lines. The refusal and the
+ * tightening below have to hold together: refusing everything would pass this
+ * test while making the tool useless.
+ */
+pipeline test_write_refuses_to_raise_an_existing_baseline(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "baseline.json")
+      write_baseline(harness.fs, path, {cap: 0, existing: {"grown.yml": 5}})
+      assert_throws(
+        { -> write_refreshed_baseline(harness.fs, path, {"grown.yml": 6}, nil, 0, VOCAB) },
+        "--write must refuse to raise an entry the check already rejected",
+      )
+      assert(
+        read_baseline(harness.fs, path).existing == {"grown.yml": 5},
+        "a refused write leaves the baseline untouched",
+      )
+      // Positive control: shrinking is exactly what --write is for.
+      write_refreshed_baseline(harness.fs, path, {"grown.yml": 4}, nil, 0, VOCAB)
+      assert(
+        read_baseline(harness.fs, path).existing == {"grown.yml": 4},
+        "a measured reduction is still recorded",
+      )
+    },
+  )
+}
+
+/** A ratchet whose own updater can baseline fresh debt is not a ratchet. */
+pipeline test_write_refuses_to_baseline_a_new_violation(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "baseline.json")
+      write_baseline(harness.fs, path, {cap: 0, existing: {"old.yml": 5}})
+      assert_throws(
+        { ->
+          write_refreshed_baseline(harness.fs, path, {"old.yml": 5, "new.yml": 1}, nil, 0, VOCAB)
+        },
+        "--write must refuse to enshrine a new violation",
+      )
+      assert(
+        read_baseline(harness.fs, path).existing == {"old.yml": 5},
+        "a refused write leaves the baseline untouched",
+      )
+    },
+  )
+}
+
+pipeline test_baseline_round_trips(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "baseline.json")
+      write_baseline(harness.fs, path, {cap: 0, existing: {"z.yml": 2, "a.yml": 1}})
+      const read = read_baseline(harness.fs, path)
+      assert(read.cap == 0, "cap round-trips")
+      assert(read.existing == {"a.yml": 1, "z.yml": 2}, "counts round-trip")
+    },
+  )
+}
+
+pipeline test_read_baseline_rejects_a_malformed_file(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "bad.json")
+      harness.fs.write_text(path, "{\"schemaVersion\": 1, \"cap\": -1, \"existing\": {}}")
+      assert_throws({ -> read_baseline(harness.fs, path) }, "a negative cap is rejected")
+    },
+  )
+}
+
+/**
+ * Counting by tokenizing, not by matching text: the census must not be fooled by
+ * a flag that merely CONTAINS the flag name, and must not count a value it
+ * cannot derive as if it were a literal.
+ */
+pipeline test_argv_flag_counting_is_token_exact() {
+  assert(
+    count_argv_flag("harn test --timeout 30000", "--timeout").literals == 1,
+    "space form counts",
+  )
+  assert(
+    count_argv_flag("harn test --timeout=30000", "--timeout").literals == 1,
+    "equals form counts",
+  )
+  assert(
+    count_argv_flag("harn test --timeout-ms 5 --no-timeout", "--timeout").literals == 0,
+    "a flag that merely contains the flag name must not count",
+  )
+  assert(
+    count_argv_flag("harn test --timeout $TIMEOUT", "--timeout").literals == 0,
+    "a non-literal value is not a number this cutover can derive",
+  )
+  assert(
+    count_argv_flag("harn test --timeout $TIMEOUT", "--timeout").expressions == 1,
+    "a non-literal value is still recorded",
+  )
+}
+
+/**
+ * A limit inside a workflow `run:` body is shell text, not a mapping key, so it
+ * is counted by tokenizing an argv — but only inside a real `run:` value.
+ */
+pipeline test_run_body_argv_is_counted_only_inside_run() {
+  const doc = {
+    jobs: {
+      a: {steps: [{run: "harn test --timeout 30000"}, {run: "echo --timeout 5 in a string"}]},
+      b: {name: "harn test --timeout 99", steps: [{run: "harn test --timeout 120"}]},
+    },
+  }
+  const found = count_yaml_argv(doc, "run", "--timeout")
+  assert(
+    found.literals == 3,
+    "every --timeout inside a run: body counts, wherever the body is nested",
+  )
+  const other = count_yaml_argv(doc, "run", "--nope")
+  assert(other.literals == 0, "a flag that appears nowhere counts zero")
+}
+
+/**
+ * The ratchet must not be satisfiable by moving a literal one hop into an env
+ * block. If this fails, `--timeout 120` -> `--timeout "$X"` + `env: X: "120"`
+ * drops the count while nothing improves.
+ */
+pipeline test_env_indirected_limits_are_counted() {
+  const doc = {
+    jobs: {
+      a: {
+        env: {
+          EVAL_GATE_TIMEOUT_SECONDS: "1200",
+          OTHER_GATE_TIMEOUT_SECONDS: 420,
+          // `${` opens a Harn interpolation, so an Actions expression cannot be
+          // written literally here; it is assembled to keep the fixture honest.
+          AGENT_TIMEOUT_SECONDS: "$" + "{{ github.event.inputs.x || 900 }}",
+          UNRELATED_VAR: "hello",
+        },
+      },
+    },
+  }
+  const found = count_yaml_key_suffix(doc, "_TIMEOUT_SECONDS")
+  assert(found.literals == 2, "a quoted and a bare int are both hand-set limits")
+  assert(found.expressions == 1, "an expression is recorded, not counted as a literal")
+}
+
+pipeline test_duration_census_rejects_a_surface_that_matched_no_files(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      assert_throws(
+        { ->
+          census_counts(
+            harness.fs,
+            root,
+            {
+              surfaces: [
+                {
+                  id: "renamed-workflows",
+                  kind: "yaml-key",
+                  root: ".github/workflows",
+                  pattern: "**/*.yml",
+                  key: "timeout-minutes",
+                },
+              ],
+            },
+          )
+        },
+        "a configured surface that matched no files measured nothing and must fail",
+      )
+    },
+  )
+}
+
+/**
+ * The declared category is real policy: the exact parsed limit passes when its
+ * sizing rule is present, and the same workflow fails the zero-cap ratchet when
+ * that declaration is removed.
+ */
+pipeline test_declared_backstop_passes_and_removed_declaration_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const github = path_join(root, ".github")
+      const workflows = path_join(github, "workflows")
+      harness.fs.mkdir(github)
+      harness.fs.mkdir(workflows)
+      harness.fs.write_text(
+        path_join(workflows, "review.yml"),
+        "jobs:\n  review:\n    timeout-minutes: 45\n",
+      )
+      const config = {
+        surfaces: [
+          {
+            id: "workflow-job-timeouts",
+            kind: "yaml-key",
+            root: ".github/workflows",
+            pattern: "**/*.yml",
+            key: "timeout-minutes",
+          },
+        ],
+      }
+      const limits = census_limits(harness.fs, root, config)
+      assert_eq(
+        limits,
+        [
+          {
+            file: ".github/workflows/review.yml",
+            surface: "workflow-job-timeouts",
+            location: "jobs.review.timeout-minutes",
+          },
+        ],
+      )
+      const declarations_path = path_join(root, "backstops.json")
+      harness.fs.write_text(
+        declarations_path,
+        json_stringify(
+          {
+            schemaVersion: 1,
+            backstops: [
+              {
+                file: ".github/workflows/review.yml",
+                surface: "workflow-job-timeouts",
+                location: "jobs.review.timeout-minutes",
+                sizingRule: "The job ceiling is below the sum of its two step ceilings.",
+              },
+            ],
+          },
+        ),
+      )
+      const declared = apply_backstop_declarations(
+        limits,
+        read_backstop_declarations(harness.fs, declarations_path),
+      )
+      assert_eq(declared.declared, 1)
+      assert_eq(blocking_keys(check_baseline(declared.counts, {cap: 0, existing: {}}, VOCAB)), [])
+      harness.fs.write_text(declarations_path, json_stringify({schemaVersion: 1, backstops: []}))
+      const undeclared = apply_backstop_declarations(
+        limits,
+        read_backstop_declarations(harness.fs, declarations_path),
+      )
+      assert_eq(undeclared.declared, 0)
+      assert_eq(
+        blocking_keys(check_baseline(undeclared.counts, {cap: 0, existing: {}}, VOCAB)),
+        [".github/workflows/review.yml"],
+      )
+      assert_throws(
+        { ->
+          apply_backstop_declarations(
+            limits,
+            [
+              {
+                file: ".github/workflows/review.yml",
+                surface: "workflow-job-timeouts",
+                location: "jobs.review.missing-timeout-minutes",
+                sizingRule: "An invented location must not weaken the cap.",
+              },
+            ],
+          )
+        },
+        "a stale or invented structural location must fail closed",
+      )
+    },
+  )
+}
+
+/**
+ * A step with an `id` is addressed by that id, so a declaration survives a step
+ * being inserted ahead of it. The falsifier is the reorder: the same
+ * declaration resolves before and after an unrelated step is added above, and
+ * a positional declaration for the same step no longer matches at all.
+ */
+pipeline test_backstop_declarations_address_steps_by_id_not_position(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const github = path_join(root, ".github")
+      const workflows = path_join(github, "workflows")
+      harness.fs.mkdir(github)
+      harness.fs.mkdir(workflows)
+      const config = {
+        surfaces: [
+          {
+            id: "workflow-job-timeouts",
+            kind: "yaml-key",
+            root: ".github/workflows",
+            pattern: "**/*.yml",
+            key: "timeout-minutes",
+          },
+        ],
+      }
+      const declaration = {
+        file: ".github/workflows/review.yml",
+        surface: "workflow-job-timeouts",
+        location: "jobs.review.steps[id=build].timeout-minutes",
+        sizingRule: "A cold build of one binary.",
+      }
+      const workflow = path_join(workflows, "review.yml")
+      harness.fs.write_text(
+        workflow,
+        "jobs:\n  review:\n    steps:\n      - name: Build\n        id: build\n        timeout-minutes: 25\n",
+      )
+      const before = census_limits(harness.fs, root, config)
+      assert_eq(
+        before.map({ limit -> limit.location }).to_list(),
+        ["jobs.review.steps[id=build].timeout-minutes"],
+      )
+      assert_eq(apply_backstop_declarations(before, [declaration]).declared, 1)
+      // An unlabeled step inserted ahead: the id-addressed declaration still
+      // resolves, and the unlabeled step itself stays addressable by index.
+      harness.fs.write_text(
+        workflow,
+        "jobs:\n  review:\n    steps:\n      - name: Restore cache\n        timeout-minutes: 5\n      - name: Build\n        id: build\n        timeout-minutes: 25\n",
+      )
+      const after = census_limits(harness.fs, root, config)
+      assert_eq(
+        after.map({ limit -> limit.location }).to_list(),
+        ["jobs.review.steps[0].timeout-minutes", "jobs.review.steps[id=build].timeout-minutes"],
+      )
+      assert_eq(apply_backstop_declarations(after, [declaration]).declared, 1)
+      assert_throws(
+        { ->
+          apply_backstop_declarations(
+            after,
+            [declaration + {location: "jobs.review.steps[1].timeout-minutes"}],
+          )
+        },
+        "a labeled step must not also answer to its position, or two declarations could name one limit",
+      )
+    },
+  )
+}
+
+pipeline test_backstop_declaration_requires_a_sizing_rule(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "backstops.json")
+      harness.fs.write_text(
+        path,
+        json_stringify(
+          {
+            schemaVersion: 1,
+            backstops: [
+              {
+                file: "review.yml",
+                surface: "workflow-job-timeouts",
+                location: "jobs.review.timeout-minutes",
+                sizingRule: "",
+              },
+            ],
+          },
+        ),
+      )
+      assert_throws(
+        { -> read_backstop_declarations(harness.fs, path) },
+        "an empty sizing rule cannot exempt a limit",
+      )
+    },
+  )
+}
+
+/**
+ * The class that made this ratchet read as flaky: a key someone else moved
+ * failed whoever pushed next, and the cheapest way out of a red you did not
+ * cause is to shave lines off a file you were not editing.
+ *
+ * The negative controls are in the same test: the key this change touched, the
+ * baseline entry this change edited, and a change set git could not read.
+ */
+pipeline test_blame_answers_only_for_the_keys_this_change_touched() {
+  const mine = {key: "a.harn", message: "grew", blocking: true}
+  const theirs = {key: "b.harn", message: "grew", blocking: true}
+  const owning = {"a.harn": "config/a.harn.json", "b.harn": "config/b.harn.json"}
+  const blamed = blame_violations([mine, theirs], ["a.harn"], owning, true)
+  assert_eq(blocking_keys(blamed), ["a.harn"])
+  assert_eq(advisory_keys(blamed), ["b.harn"])
+  // Editing a key's recorded baseline is touching that key.
+  const via_entry = blame_violations([mine, theirs], ["config/b.harn.json"], owning, true)
+  assert_eq(blocking_keys(via_entry), ["b.harn"])
+  // An unreadable change set blames everything, never nothing.
+  const unreadable = blame_violations([mine, theirs], [], owning, false)
+  assert_eq(blocking_keys(unreadable), ["a.harn", "b.harn"])
+  // A readable change set that touched neither blames neither, and an
+  // advisory finding stays advisory rather than being promoted by blame.
+  const untouched = blame_violations([mine, theirs], ["unrelated.md"], owning, true)
+  assert_eq(blocking_keys(untouched), [])
+  assert_eq(advisory_keys(untouched), ["a.harn", "b.harn"])
+}
+
+/** A change set is read off the working tree, so uncommitted work is blamed. */
+pipeline test_changed_paths_sees_uncommitted_and_untracked_work(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const git = { args: list<string> ->
+        const result = harness.process.run({program: "git", args: ["-C", root] + args})
+        assert(result.success, result.stderr)
+        result.stdout
+      }
+      git(["init", "-q", "."])
+      git(["config", "user.name", "Ratchet Test"])
+      git(["config", "user.email", "ratchet@example.invalid"])
+      git(["config", "commit.gpgsign", "false"])
+      harness.fs.write_text(path_join(root, "base.txt"), "base\n")
+      git(["add", "-A"])
+      git(["commit", "-q", "-m", "base"])
+      const base = trim(git(["rev-parse", "HEAD"]))
+      harness.fs.write_text(path_join(root, "committed.txt"), "committed\n")
+      git(["add", "-A"])
+      git(["commit", "-q", "-m", "committed change"])
+      harness.fs.write_text(path_join(root, "base.txt"), "edited in the working tree\n")
+      harness.fs.write_text(path_join(root, "untracked.txt"), "untracked\n")
+      const changed = changed_paths(harness.process, root, base)
+      assert_eq(changed.ok, true)
+      assert_eq(changed.paths.sorted(), ["base.txt", "committed.txt", "untracked.txt"])
+      // A base git cannot resolve is not an empty change set.
+      const unresolvable = changed_paths(harness.process, root, "refs/heads/does-not-exist")
+      assert_eq(unresolvable.ok, false)
+      assert_eq(unresolvable.paths, [])
+    },
+  )
+}

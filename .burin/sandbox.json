@@ -1,0 +1,6 @@
+{
+  "process": {
+    "allow_tcp_loopback": true,
+    "grants": ["burin-build-slots"]
+  }
+}

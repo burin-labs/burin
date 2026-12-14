@@ -1,0 +1,113 @@
+import { agent_emit_event } from "std/agent/state"
+import { WorkspaceInventoryDrop, normalize_inventory_drops } from "../context/workspace-inventory"
+
+/**
+ * Stable projection of one `<workspace_outline>` assembly and what it cost.
+ *
+ * The outline is sized by the context budget ladder's Workspace Outline token
+ * ceiling. When a repository does not fit, entries are dropped — and a dropped
+ * entry is invisible in the served prompt unless something records it. Without
+ * this receipt an outline that silently omitted the package the task edits is
+ * indistinguishable from an outline that showed the whole repository, which is
+ * exactly the failure this budget replaced (an 87-file Go repository whose
+ * fixed 60-file cap never reached `pkg/client`).
+ *
+ * `truncated` is therefore the load-bearing field: absence of truncation must
+ * be a measured `false`, not an unreported one.
+ *
+ * `inventory_degraded` is the second, and it needs its own field rather than a
+ * heuristic on the source: a shallower outline from a git call that failed is
+ * otherwise indistinguishable from an ordinary small repository. The source
+ * alone cannot carry it, because `walk` covers both an unversioned project
+ * (ordinary) and a git workspace that would not answer (the degrade), and
+ * receipts recorded before the inventory paged its capture carry a healthy
+ * `git_per_directory` source.
+ * `inventory_failure` names which read failed when it did.
+ *
+ * `inventory_dropped` names every group of paths git listed that the outline
+ * could not consider, by prefix or by the last path read, with a count. An
+ * incomplete inventory without it tells a reader something is missing but not
+ * what.
+ */
+pub struct WorkspaceOutlineDecision {
+  schema: string
+  receipt_kind: string
+  session_id: string
+  entry_count: int
+  omitted_count: int
+  estimated_tokens: int
+  token_ceiling: int
+  truncated: bool
+  inventory_source: string
+  inventory_failure: string
+  inventory_degraded: bool
+  inventory_dropped: list<WorkspaceInventoryDrop>
+}
+
+pub fn workspace_outline_decision_schema() -> string {
+  return "burin.workspace_outline_decision.v1"
+}
+
+/** Normalize the event shape once at the producer-owned schema boundary. */
+pub fn normalize_workspace_outline_decision(value: dict) -> WorkspaceOutlineDecision? {
+  guard to_string(value?.schema ?? "") == workspace_outline_decision_schema()
+    && to_string(value?.receipt_kind ?? "")
+      == "workspace_outline_decision" else {
+    return nil
+  }
+  return WorkspaceOutlineDecision {
+    schema: workspace_outline_decision_schema(),
+    receipt_kind: "workspace_outline_decision",
+    session_id: to_string(value?.session_id ?? ""),
+    entry_count: to_int(value?.entry_count) ?? 0,
+    omitted_count: to_int(value?.omitted_count) ?? 0,
+    estimated_tokens: to_int(value?.estimated_tokens) ?? 0,
+    token_ceiling: to_int(value?.token_ceiling) ?? 0,
+    truncated: value?.truncated == true,
+    inventory_source: to_string(value?.inventory_source ?? "walk_no_git"),
+    inventory_failure: to_string(value?.inventory_failure ?? ""),
+    inventory_degraded: value?.inventory_degraded == true,
+    inventory_dropped: normalize_inventory_drops(value?.inventory_dropped),
+  }
+}
+
+/** Build the receipt for one outline result without emitting it. */
+pub fn workspace_outline_decision(
+  session_id: string,
+  outline_result: dict,
+) -> WorkspaceOutlineDecision {
+  const truncation = outline_result?.truncation ?? {}
+  return WorkspaceOutlineDecision {
+    schema: workspace_outline_decision_schema(),
+    receipt_kind: "workspace_outline_decision",
+    session_id: session_id,
+    entry_count: len(outline_result?.entries ?? []),
+    omitted_count: to_int(truncation?.omitted) ?? 0,
+    estimated_tokens: to_int(truncation?.estimated_tokens) ?? 0,
+    token_ceiling: to_int(truncation?.token_ceiling) ?? 0,
+    truncated: truncation?.truncated == true,
+    inventory_source: to_string(truncation?.inventory_source ?? "walk_no_git"),
+    inventory_failure: to_string(truncation?.inventory_failure ?? ""),
+    inventory_degraded: truncation?.inventory_degraded == true,
+    inventory_dropped: normalize_inventory_drops(truncation?.inventory_dropped),
+  }
+}
+
+/**
+ * Emit the assembly receipt for one served workspace outline. Observe-only: it
+ * reads the already-built result and changes no served bytes. Emitted on every
+ * bootstrap cache-miss rebuild, so a run that assembled context has a
+ * non-null read and a run that did not has no row at all — the two are never
+ * confusable with each other.
+ */
+pub fn emit_workspace_outline_decision(
+  agent: HarnessAgent,
+  session_id: string,
+  outline_result: dict,
+) -> nil {
+  const receipt = workspace_outline_decision(session_id, outline_result)
+  const _ = try {
+    agent_emit_event(agent, session_id, "typed_checkpoint", receipt)
+  }
+  return nil
+}

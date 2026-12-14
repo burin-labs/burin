@@ -1,0 +1,180 @@
+// tests/test_agent_context_store.harn
+//
+// Contract tests for `lib/context/agent-context-store.harn`.
+//
+// Burin's agent-context stores live under roots that outlive one process: the
+// project root, and — for user scope — the per-user Burin home. A Burin build
+// linking an older Harn can therefore meet a session-store database another
+// build already migrated forward, and Harn refuses that open. On 2026-08-01 the
+// refusal escaped into `session/prompt` and hard-failed five of seven open PRs
+// on the self-hosted runners, because one `~/.burin/agent-context` store was
+// shared by lanes pinned to different Harn versions.
+//
+// Two invariants keep that structurally impossible:
+//
+//   1. An unusable store degrades the turn's optional context, never the turn.
+//      Reads return empty; mutations report `is_error` rather than claiming a
+//      save the store never accepted.
+//   2. `agent-context-store.harn` is the ONLY pipeline module that may import
+//      `std/session-store`, so no future call site can reintroduce a raw,
+//      throwing store read.
+import { with_temp_dir } from "std/testing"
+import {
+  agent_memories_list,
+  agent_memories_prompt_block,
+  agent_memories_set_status,
+  human_hypotheses_list,
+} from "../../pipelines/lib/context/learned-context"
+import {
+  prompt_librarian_library,
+  prompt_librarian_replace_pending,
+  prompt_librarian_state,
+  prompt_librarian_wipe,
+} from "../../pipelines/lib/context/prompt-librarian-store"
+
+const AGENT_CONTEXT_STORE_OWNER = "lib/context/agent-context-store.harn"
+
+/**
+ * Make `<root>/.harn/session-store.sqlite` exist but be unopenable.
+ *
+ * A file of non-database bytes reproduces the incident's shape — the path
+ * resolves, the open fails — without pinning the test to one schema number.
+ * Keying off "version 5 is newer than version 2" would quietly stop testing
+ * anything the moment Burin repins to a Harn whose schema is 5.
+ */
+fn poison_agent_context_store(fs: HarnessFs, root: string) -> string {
+  const path = path_join(root, ".harn", "session-store.sqlite")
+  fs.mkdir(path_join(root, ".harn"))
+  fs.write_text(path, "this is not a SQLite database")
+  return path
+}
+
+pipeline test_unopenable_store_degrades_memory_reads_instead_of_throwing(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = poison_agent_context_store(harness.fs, root)
+      assert(
+        harness.fs.exists(path),
+        "the poisoned store must exist, or this test proves nothing: ${path}",
+      )
+      // Every read the agent turn performs must survive an unusable store.
+      const listed = agent_memories_list(harness, root)
+      assert(
+        len(listed?.records ?? []) == 0,
+        "an unusable store must project no memories: ${to_string(listed)}",
+      )
+      assert(
+        (listed?.unavailable ?? []).contains("project"),
+        "a management list must name the store it could not read: ${to_string(listed)}",
+      )
+      assert(
+        agent_memories_prompt_block(harness, root, 100) == "",
+        "an unusable store must contribute no prompt block",
+      )
+      assert(
+        len(human_hypotheses_list(harness, root)?.records ?? []) == 0,
+        "an unusable store must project no hypotheses",
+      )
+      assert(
+        len(prompt_librarian_library(harness, root)) == 0,
+        "an unusable store must project no librarian fragments",
+      )
+      assert(
+        len(prompt_librarian_state(harness, root)?.optedOut ?? []) == 0,
+        "an unusable store must fall back to the caller's default state value",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_unopenable_store_reports_failed_writes_instead_of_claiming_success(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      poison_agent_context_store(harness.fs, root)
+      // These two entry points write without reading first, so they reach the
+      // append guard rather than short-circuiting on a degraded read. That is
+      // the path that could otherwise answer "saved" for a record the store
+      // never accepted.
+      const replaced = prompt_librarian_replace_pending(
+        harness,
+        [{id: "fragment", title: "Fragment", body: "body"}],
+        root,
+      )
+      assert(
+        replaced?.is_error == true && replaced?.replaced == 0,
+        "a rejected write must report failure, not a replaced count: ${to_string(replaced)}",
+      )
+      const wiped = prompt_librarian_wipe(harness, root)
+      assert(
+        wiped?.wiped == false && wiped?.is_error == true,
+        "a rejected clear must report failure: ${to_string(wiped)}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_unopenable_store_does_not_claim_a_status_change_it_could_not_read(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      poison_agent_context_store(harness.fs, root)
+      // The record is unreachable, so the mutation must decline rather than
+      // upsert a fabricated one on top of a store it cannot read.
+      const updated = agent_memories_set_status(harness, "some-id", "project", "accepted", root)
+      assert(
+        updated?.updated == false,
+        "an unusable store must not report a memory status update: ${to_string(updated)}",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * Read one globbed pipeline file.
+ *
+ * `harness.fs.glob` reports paths relative to its `base`, so the base is joined
+ * back on. The bare path is tried second so a future glob that returns absolute
+ * paths does not turn this scan into a silent no-match.
+ */
+fn pipeline_source(fs: HarnessFs, root: string, file: any) -> string {
+  const relative = fs.read_text(path_join(root, to_string(file)))
+  if relative != nil {
+    return to_string(relative)
+  }
+  return to_string(fs.read_text(to_string(file)) ?? "")
+}
+
+pipeline test_agent_context_store_is_the_only_session_store_importer(harness: Harness) {
+  // Anchor on this test's own directory: `harn test` does not guarantee a cwd
+  // at the repository root, and a glob that silently resolves to nothing is a
+  // gate that measures nothing.
+  const pipelines_root = path_normalize(path_join(harness.fs.source_dir(), "..", "..", "pipelines"))
+  const files = harness.fs.glob("**/*.harn", {base: pipelines_root})
+  assert(
+    len(files) > 50,
+    "the pipeline glob must reach the real tree; got ${to_string(len(files))} files",
+  )
+  let importers: list = []
+  for file in files {
+    if pipeline_source(harness.fs, pipelines_root, file).contains("\"std/session-store\"") {
+      importers = importers + [file]
+    }
+  }
+  // Non-vacuity: the owner itself must be found by the same scan that is
+  // supposed to reject everyone else. Without this the check reads as a pass
+  // when the glob or the read silently returns nothing.
+  assert(
+    importers.any({ file -> to_string(file).ends_with(AGENT_CONTEXT_STORE_OWNER) }),
+    "the scan must see the owning module import std/session-store; found ${to_string(importers)}",
+  )
+  assert(
+    len(importers) == 1,
+    "only ${AGENT_CONTEXT_STORE_OWNER} may import std/session-store; found ${to_string(importers)}",
+  )
+  return nil
+}

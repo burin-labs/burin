@@ -1,0 +1,215 @@
+/**
+ * Per-format tool-description and schema-prose helpers for the Burin tool
+ * surface.
+ *
+ * These render the wire-format-specific guidance ("text" heredoc, fenced-JSON
+ * body, or raw native string) that the tool schemas in `surface.harn` embed in
+ * every `description` and `tool_define` call. Splitting them out keeps the tool
+ * registry assembly in `surface.harn` focused on composition while the
+ * per-format phrasing lives here as one cohesive concern.
+ *
+ * `explicit_tool_format` is the canonical tool-call wire-format resolver other
+ * Burin pipeline shards import directly, so exemplars everywhere share one
+ * format-detection path.
+ */
+import { agent_tool_call_paradigm } from "std/agent/preflight"
+import { treatment_variant } from "../host/feature-flags"
+import { resolve_tool_format } from "../runtime/tool-format"
+import { edit_schema_offers_guarded_action } from "./edit-action-contract"
+
+// RC1 (harn#5033): the count-anchored verbatim edit-body lane the harn decoder
+// implements is ARMED here — offered only to a constrained (weak) route, behind
+// a default-off flag, so capable models keep plain JSON and are not bloated.
+const VERBATIM_EDIT_BODY_FLAG: string = "agent.verbatim_edit_body"
+
+/**
+ * True when the count-anchored verbatim edit-body lane is armed for this turn:
+ * RC1's default-off flag is on AND the model is a constrained route. The
+ * capability signal is `agent_context_profile.capability_class`, the SAME
+ * catalog-derived signal #5214's context profile computes — one shared signal,
+ * not a parallel one — populated unconditionally on every turn.
+ */
+pub fn verbatim_edit_body_enabled(harness: Harness, options: dict = {}) -> bool {
+  if treatment_variant(pick(harness, ["env", "runtime"]), VERBATIM_EDIT_BODY_FLAG, "off") != "on" {
+    return false
+  }
+  return to_string(options?.agent_context_profile?.capability_class ?? "") == "constrained"
+}
+
+/**
+ * The one sentence that teaches the count-anchored heredoc edit-body lane. The
+ * harn decoder binds an argument whose JSON value is a `<<TAG:N` opener to the
+ * trailing `<<TAG:N ... TAG` body via the shared `scan_heredoc` authority; the
+ * `:N` line count makes the close collision-proof, so nothing in the payload can
+ * forge it. Rendered only when [`verbatim_edit_body_enabled`].
+ */
+fn verbatim_edit_body_hint() -> string {
+  return " When a value is dense with backslashes, quotes, or newlines (Zig/Go multiline, raw strings, regex, LaTeX, Windows paths) and JSON escaping is error-prone, you MAY deliver it VERBATIM instead: set this field's value to a heredoc opener `<<TAG:N` (TAG a short uppercase name, N the exact number of content lines), then right after the JSON object write a line that is exactly `<<TAG:N`, the N content lines exactly as they belong in the file (NO escaping — backslashes, quotes, and backticks are all literal), and a closing line that is exactly `TAG`. The `:N` count fixes the close, so a `TAG` line or a fence inside the body is content."
+}
+
+/**
+ * Augment a `json` paradigm's `body_hint` with the verbatim edit-body lane when
+ * it is armed for this turn; a no-op for other formats or when not armed, so the
+ * paradigm is otherwise byte-identical to the runtime-owned seam.
+ */
+fn with_verbatim_edit_body_hint(harness: Harness, paradigm: dict, options: dict = {}) -> dict {
+  if paradigm?.kind != "json" || !verbatim_edit_body_enabled(harness, options) {
+    return paradigm
+  }
+  return paradigm + {body_hint: to_string(paradigm?.body_hint ?? "") + verbatim_edit_body_hint()}
+}
+
+pub fn text_multiline_heredoc_guard() -> string {
+  return "For multiline fields, put the heredoc opener as the field value (for example `content: <<EOF`) before the raw content; never paste raw multiline content directly after a field name without `<<EOF`."
+}
+
+/**
+ * Resolve the active tool-call wire format ("text" / "json" / "native").
+ *
+ * Thin re-export of the canonical resolver in `lib/runtime/tool-format.harn`,
+ * kept under this name because many context-builder shards import
+ * `explicit_tool_format` from the tool surface. Routing through the shared leaf
+ * means the tool schema, the edit-error examples, and assistant-prefill
+ * suppression all resolve the format identically — including the catalog
+ * backstop that keeps the up-front schema freeze correct on the headless eval
+ * surface (empty runtime fact → the selected model's REAL format, not "").
+ *
+ * Public so other Burin pipeline shards that render tool-call exemplars share
+ * exactly one format-detection path instead of re-deriving it.
+ */
+pub fn explicit_tool_format(harness: Harness, options: dict = {}) -> string {
+  return resolve_tool_format(harness, options)
+}
+
+pub fn edit_wrong_action_guard() -> string {
+  return "Wrong-action guard: add sibling/member -> `insert_function`/`insert_method`/`insert_after`; type/module/whole-file span -> `replace_range`/`exact_patch`/`create overwrite:true`; `replace_body` only a confirmed function/method body, and if the body cannot be isolated, re-read and use `replace_range` or `exact_patch`; `replace_symbol` only one declaration."
+}
+
+/**
+ * The guard for the slim edit description: present exactly when the schema
+ * still offers an action the guard restricts. Stated once, in the description.
+ */
+pub fn slim_edit_action_guard(harness: Harness, options: dict = {}) -> string {
+  if edit_schema_offers_guarded_action(options) {
+    return " " + edit_wrong_action_guard()
+  }
+  return ""
+}
+
+pub fn replace_body_new_body_description(harness: Harness, options: dict = {}) -> string {
+  return multiline_string_description(
+    harness,
+    harness.fs.render_prompt(
+      "prompts/surface-descriptions/replacement-body-for-action-replace-body.harn.prompt",
+      {},
+    ),
+    harness.fs.render_prompt(
+      "prompts/surface-descriptions/replacement-body-for-action-replace-body-2.harn.prompt",
+      {},
+    ),
+    options,
+  )
+}
+
+pub fn run_tool_description(fs: HarnessFs) -> string {
+  return fs.render_prompt("prompts/surface/run.harn.prompt", {}).trim()
+}
+
+pub fn verify_tool_description() -> string {
+  return "Run the active task verification command without retyping it. After any code edit, run `verify` early when a known verifier/build/test command exists: before the next change that depends on the edit and before declaring completion. Same process evidence as `run({ intent: \"test\" })`; do not pass `command:` (use `run({ command: ... })` for a different, justified command)."
+}
+
+pub fn read_command_output_tool_description() -> string {
+  return "Only read output from a prior `run` call: pass the output artifact `path`, `handle_id`, or `command_id` from that command result. Use `offset` and `limit` for line ranges, or `byte_offset` and `byte_limit` to page within a long line. This is not a workspace file reader; to read a source/workspace file use `look`, not this."
+}
+
+pub fn read_command_output_path_description() -> string {
+  return "Output artifact path from a prior run result; not a workspace source-file path."
+}
+
+/**
+ * Resolve the Harn tool-call paradigm for the active format. This is the single
+ * bridge from Burin's format detection into Harn's runtime-owned exemplar seam
+ * (`agent_tool_call_paradigm`), so every per-format string in Burin's prompts
+ * and tool descriptions traces back to one source of truth.
+ *
+ * We detect the format ourselves (Burin reads the live runtime fact, which the
+ * seam's own options resolution does not), then pass it back to the seam as an
+ * explicit `tool_format` so the seam returns the matching paradigm. When we
+ * can't resolve a format we hand the original options through untouched and let
+ * the seam apply its global default (fenced-JSON today).
+ */
+pub fn tool_call_paradigm_for(harness: Harness, options: dict = {}) -> dict {
+  const format = explicit_tool_format(harness, options)
+  const paradigm = if format {
+    agent_tool_call_paradigm(harness.llm, {tool_format: format})
+  } else {
+    agent_tool_call_paradigm(harness.llm, options)
+  }
+  return with_verbatim_edit_body_hint(harness, paradigm, options)
+}
+
+/**
+ * Per-format guidance for a multi-line / code-bearing string parameter. This is
+ * format-conditional (NOT compact-vs-verbose): the wording is one description
+ * that varies only by the resolved `tool_format`, so every format channel stays
+ * correct.
+ *
+ *   - text   → the heredoc (`<<EOF`) guidance weak text-channel models need.
+ *   - json   → the fenced-JSON body guidance from the Harn paradigm (`body_hint`).
+ *   - native → the bare description. The `edit` tool description states the
+ *     "raw string, no wrappers" rule once for every string field; repeating it
+ *     on each of five parameters re-sent the same sentence five more times on
+ *     every model call.
+ */
+pub fn multiline_string_description(
+  harness: Harness,
+  text_description: string,
+  native_description: string,
+  options: dict = {},
+) -> string {
+  const format = explicit_tool_format(harness, options)
+  if format == "native" {
+    return native_description
+  }
+  if format == "json" {
+    return native_description + " " + tool_call_paradigm_for(harness, options).body_hint
+  }
+  return text_description
+    + harness.fs.render_prompt(
+      "prompts/surface-descriptions/the-heredoc-opener-closer-are-tool.harn.prompt",
+      {text_multiline_heredoc_guard: text_multiline_heredoc_guard()},
+    )
+}
+
+/** The `edit` description's rule for passing multi-line values in the active wire format. */
+pub fn edit_multiline_guidance(harness: Harness, options: dict = {}) -> string {
+  const format = explicit_tool_format(harness, options)
+  if format == "native" {
+    return harness.fs.render_prompt("prompts/surface-descriptions/native-multiline.harn.prompt", {})
+  }
+  if format == "json" {
+    return tool_call_paradigm_for(harness, options).body_hint
+  }
+  return harness.fs.render_prompt(
+    "prompts/surface-descriptions/heredoc-multiline.harn.prompt",
+    {text_multiline_heredoc_guard: text_multiline_heredoc_guard()},
+  )
+}
+
+/** The `edit` description for a profile that offers only a few named actions. */
+pub fn slim_edit_description(
+  harness: Harness,
+  options: dict,
+  style_guidance: string,
+  multiline_guidance: string,
+) -> string {
+  return harness.fs.render_prompt(
+    "prompts/surface-descriptions/slim-edit-description.harn.prompt",
+    {
+      slim_edit_action_guard: slim_edit_action_guard(harness, options),
+      style_guidance: style_guidance,
+      multiline_guidance: multiline_guidance,
+    },
+  )
+}

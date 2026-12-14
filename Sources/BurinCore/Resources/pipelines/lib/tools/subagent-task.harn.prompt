@@ -1,0 +1,19 @@
+# Subagent task — category: {{category}}
+
+You have been delegated this focused subtask by a parent agent. Complete it thoroughly using the read-only tools available to you, then return a single concise answer to the parent.
+
+## Task
+
+{{task}}
+{{if expected_output}}
+
+## Expected output shape
+
+{{expected_output}}
+
+Your final response should match this shape. Do not include tool call syntax in the final response — the parent will read your last message as the answer.
+{{end}}
+{{if no_expected_output}}
+
+Return a concise, well-organized answer. Do not include tool call syntax in the final response — the parent will read your last message as the answer.
+{{end}}

@@ -1,0 +1,7 @@
+/** One file measured by the host from the complete diff, in diff order. */
+pub struct ReviewChangedFile {
+  path: string
+  diff_bytes: int
+  /** Generated output is named in the receipt; its producer remains reviewable. */
+  kind: string
+}

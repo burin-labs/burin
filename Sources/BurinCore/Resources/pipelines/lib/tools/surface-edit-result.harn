@@ -1,0 +1,77 @@
+import { TEXT_ONLY_EDIT_ACTIONS, precise_edit_tools_enabled } from "../host/precise-edit-tools"
+import { EditDispatchResult, EditMutationStatus, ToolEditOutcome } from "../types/edit-dispatch"
+import { PreciseEditProof } from "../types/precise-edit-proof"
+import { tool_handler_payload } from "../types/tool-handler-result"
+import { agent_edit_result, edit_dispatch_result } from "./edit-dispatch"
+import { rejected_edit_dispatch_result } from "./edit-dispatch-result"
+
+/** Machine payload validated by Harn independently of the model-facing text. */
+pub type EditToolData = {
+  mutation_status: EditMutationStatus,
+  edit_outcome: ToolEditOutcome,
+  diagnostics_error_count: int?,
+  changed_paths: list<string>,
+  proof?: PreciseEditProof,
+}
+
+pub const EDIT_TOOL_OUTPUT_SCHEMA = schema_to_json_schema(schema_of(EditToolData))
+
+/** Preserve edit facts while projecting only producer text to the model. */
+pub fn handler_edit_result(result: EditDispatchResult) {
+  const data: EditToolData = {
+    mutation_status: result.edit_outcome.mutation_status,
+    edit_outcome: result.edit_outcome,
+    diagnostics_error_count: result.diagnostics_error_count,
+    changed_paths: result.changed_paths,
+  }
+    + (result.proof == nil ? {} : {proof: result.proof})
+  return tool_handler_payload(
+    result.text,
+    data,
+    result.edit_outcome.edit_status != "rejected_not_applied",
+  )
+}
+
+/** Enforce a profile's edit-action subset before dispatch. */
+pub fn profile_edit_handler(
+  harness: Harness,
+  args: dict,
+  allowed_actions: list,
+  options: dict = {},
+) {
+  const precise = precise_edit_tools_enabled(harness)
+  const actions = if precise {
+    allowed_actions
+  } else {
+    TEXT_ONLY_EDIT_ACTIONS
+  }
+  if !precise && len(args?.ops ?? []) > 0 {
+    return handler_edit_result(
+      rejected_edit_dispatch_result(
+        "Error: edit batches are not available in this run.",
+        "invalid_request",
+      ),
+    )
+  }
+  if len(actions) == 0 {
+    return handler_edit_result(agent_edit_result(harness, args, options?.write_admission_input))
+  }
+  const action = to_string(args?.action ?? "").trim()
+  if action == "" || !actions.contains(action) {
+    return handler_edit_result(
+      edit_dispatch_result(
+        "Error: this context profile allows only edit actions: ${join(actions, ", ")}.",
+        "not_applied",
+        "invalid_request",
+        {
+          schema: "burin.post_edit_check.v1",
+          status: "none",
+          blocking_diagnostics: false,
+          diff_sanity_advisory: false,
+          needs_next_turn_before_verify: false,
+        },
+      ),
+    )
+  }
+  return handler_edit_result(agent_edit_result(harness, args, options?.write_admission_input))
+}

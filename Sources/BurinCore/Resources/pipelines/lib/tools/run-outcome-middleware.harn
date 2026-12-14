@@ -1,0 +1,23 @@
+import "../types/run-dispatch"
+import { handler_result_data } from "./handler-result"
+import { tool_run_outcome_from_facts } from "./run-result-classify"
+
+/**
+ * Stamp producer-owned command facts onto the flat tool-result envelope.
+ *
+ * `command_status` is the flat field readers ask for; `run_outcome` and
+ * `test_outcome` carry the full typed payload for the ones that need exit codes or
+ * test counts. A result with no producer facts is stamped `unknown`, which projects
+ * to `""` — so a stage that has always abstained on a headerless body keeps
+ * abstaining rather than being handed a fabricated status.
+ */
+pub fn annotate_run_outcome(result: dict) -> dict {
+  const facts = handler_result_data(result)
+  const outcome = facts?.run_outcome ?? tool_run_outcome_from_facts("unknown", nil, "", "")
+  return result
+    + {
+      run_outcome: outcome,
+      command_status: run_command_status_text(outcome?.command_status ?? "unknown"),
+      test_outcome: facts?.test_outcome,
+    }
+}

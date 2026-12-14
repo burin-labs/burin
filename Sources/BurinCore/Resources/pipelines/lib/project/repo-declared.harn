@@ -1,0 +1,580 @@
+/**
+ * lib/project/repo-declared.harn — the checks a repository declares and can run.
+ *
+ * Each source is read the way its own runner finds it: GNU Make reads the
+ * first of GNUmakefile, makefile, Makefile; just reads `justfile` in any case
+ * or `.justfile`; a package script runs through the package manager its
+ * lockfile or `packageManager` field names. A target counts only when it
+ * exists in the file the runner would read. CI steps come last: they say what
+ * the project runs, but often only on a CI machine.
+ *
+ * The text parsers live in `../host/repo-checks.harn`, shared with the
+ * environment profile; this module owns discovery and intent.
+ */
+import {
+  ci_check_lines,
+  justfile_check_recipes,
+  justfile_default_dependencies,
+  makefile_check_targets,
+  makefile_declared_targets,
+} from "../host/repo-checks"
+import { CheckIntent, check_intent_of } from "./check-intent"
+
+/**
+ * One declared check before the resolver tags its source. `cwd` is the
+ * directory the command runs in, relative to the scanned root; "" is the root.
+ */
+pub type RepoDeclaredCheck = {
+  intent: CheckIntent,
+  command: string,
+  file: string,
+  line: int,
+  cwd: string,
+}
+
+/** Matrix combinations past this many say nothing more about how to check the project. */
+const MAX_MATRIX_COMBINATIONS = 32
+
+/** GNU Make's own lookup order. */
+const MAKEFILE_NAMES: list<string> = ["GNUmakefile", "makefile", "Makefile"]
+
+/** The npm default script that only fails. */
+const NPM_PLACEHOLDER_TEST = "no test specified"
+
+/** pyproject task tables, each with the runner that executes its entries. */
+const PYPROJECT_TASK_TABLES: list<{path: list<string>, runner: string}> = [
+  {path: ["tool", "poe", "tasks"], runner: "poe"},
+  {path: ["tool", "pdm", "scripts"], runner: "pdm run"},
+  {path: ["tool", "hatch", "envs", "default", "scripts"], runner: "hatch run"},
+  {path: ["tool", "taskipy", "tasks"], runner: "task"},
+]
+
+fn read_or_empty(fs: HarnessFs, path: string) -> string {
+  return try {
+    fs.read_text(path)
+  } catch {
+    ""
+  }
+}
+
+fn root_entries(fs: HarnessFs, root: string) -> list<string> {
+  return try {
+    fs.list_dir(root)
+  } catch {
+    []
+  }
+}
+
+/** 1-based line of the first line containing `needle`, or 0. */
+fn line_of(text: string, needle: string) -> int {
+  let number = 0
+  for line in text.split("\n") {
+    number = number + 1
+    if line.contains(needle) {
+      return number
+    }
+  }
+  return 0
+}
+
+fn declared(
+  intent: CheckIntent?,
+  command: string,
+  file: string,
+  line: int,
+  cwd: string = "",
+) -> list<RepoDeclaredCheck> {
+  if intent == nil || !command.trim() {
+    return []
+  }
+  return [
+    {
+      intent: intent ?? unreachable("intent checked above"),
+      command: command.trim(),
+      file: file,
+      line: line,
+      cwd: cwd,
+    },
+  ]
+}
+
+fn makefile_checks(fs: HarnessFs, root: string, entries: list<string>) -> list<RepoDeclaredCheck> {
+  for name in MAKEFILE_NAMES {
+    if !entries.contains(name) {
+      continue
+    }
+    let out: list<RepoDeclaredCheck> = []
+    for target in makefile_check_targets(read_or_empty(fs, path_join(root, name))) {
+      out = out + declared(check_intent_of(target.name), "make " + target.name, name, target.line)
+    }
+    // Make reads only the first file it finds, whatever that file declares.
+    return out
+  }
+  return []
+}
+
+/**
+ * True when `command` is `make <target>...` and the file Make reads in `root`
+ * provably declares no such target, so running it can only fail with "No rule
+ * to make target". A command with flags or variables, or a Makefile that can
+ * declare targets this parse cannot see, is never judged undeclared.
+ */
+pub fn make_target_undeclared(fs: HarnessFs, root: string, command: string) -> bool {
+  const words = command.trim().split(" ").filter({ word -> word != "" }).to_list()
+  guard len(words) > 1 && words[0] == "make" else {
+    return false
+  }
+  const wanted = words[1:]
+  guard wanted.all({ word -> regex_match(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$", word) != nil }) else {
+    return false
+  }
+  const entries = root_entries(fs, root)
+  for name in MAKEFILE_NAMES {
+    if !entries.contains(name) {
+      continue
+    }
+    const declared = makefile_declared_targets(read_or_empty(fs, path_join(root, name)))
+    return declared.complete && wanted.any({ target -> !declared.targets.contains(target) })
+  }
+  // No file Make reads: no target is declared.
+  return true
+}
+
+fn justfile_checks(fs: HarnessFs, root: string, entries: list<string>) -> list<RepoDeclaredCheck> {
+  for name in entries.sorted() {
+    if name.lower() != "justfile" && name != ".justfile" {
+      continue
+    }
+    const text = read_or_empty(fs, path_join(root, name))
+    const recipes = justfile_check_recipes(text)
+    let out: list<RepoDeclaredCheck> = []
+    // A `default` that only runs the project's own test and lint recipes is
+    // its aggregate check, the one a bare `just` runs.
+    const aggregate = justfile_default_dependencies(text)
+    if aggregate != nil {
+      const intents = aggregate.deps.map(
+        { dep -> recipes.any({ recipe -> recipe.name == dep }) ? check_intent_of(dep) : nil },
+      )
+        .to_list()
+      if intents.all({ intent -> intent != nil }) && intents.any({ intent -> intent == "test" }) {
+        out = out + declared("verify", "just default", name, aggregate.line)
+      }
+    }
+    for recipe in recipes {
+      out = out + declared(check_intent_of(recipe.name), "just " + recipe.name, name, recipe.line)
+    }
+    return out
+  }
+  return []
+}
+
+/**
+ * Harn's package-manager decision for the root, read once by the resolver:
+ * `refused` when the manifest names a manager Harn will not run.
+ */
+pub type PackageDecision = {state: string, manager: string, commands: dict}
+
+fn package_script_checks(
+  fs: HarnessFs,
+  root: string,
+  entries: list<string>,
+  decision: PackageDecision,
+) -> list<RepoDeclaredCheck> {
+  guard entries.contains("package.json") && decision.state == "resolved" && decision.manager else {
+    return []
+  }
+  const text = read_or_empty(fs, path_join(root, "package.json"))
+  const parsed = try {
+    json_parse(text)
+  }
+  guard is_ok(parsed) && type_of(unwrap(parsed)) == "dict" else {
+    return []
+  }
+  const scripts = unwrap(parsed)?.scripts
+  guard type_of(scripts) == "dict" else {
+    return []
+  }
+  let out: list<RepoDeclaredCheck> = []
+  for name in keys(scripts) {
+    const body = to_string(scripts[name] ?? "")
+    if !body.trim() || body.contains(NPM_PLACEHOLDER_TEST) {
+      continue
+    }
+    // Harn spells the commands it owns; any other script runs through the manager.
+    const command = to_string(decision.commands[name] ?? "${decision.manager} run ${name}")
+    out = out
+      + declared(check_intent_of(name), command, "package.json", line_of(text, "\"${name}\""))
+  }
+  return out
+}
+
+fn table_at(document: any, path: list<string>) -> any {
+  let node = document
+  for key in path {
+    if type_of(node) != "dict" {
+      return nil
+    }
+    node = node[key]
+  }
+  return node
+}
+
+fn pyproject_checks(fs: HarnessFs, root: string, entries: list<string>) -> list<RepoDeclaredCheck> {
+  guard entries.contains("pyproject.toml") else {
+    return []
+  }
+  const text = read_or_empty(fs, path_join(root, "pyproject.toml"))
+  const parsed = try {
+    toml_parse(text)
+  }
+  guard is_ok(parsed) else {
+    return []
+  }
+  const document = unwrap(parsed)
+  let out: list<RepoDeclaredCheck> = []
+  for table in PYPROJECT_TASK_TABLES {
+    const tasks = table_at(document, table.path)
+    if type_of(tasks) != "dict" {
+      continue
+    }
+    for name in keys(tasks) {
+      out = out
+        + declared(
+          check_intent_of(name),
+          table.runner + " " + name,
+          "pyproject.toml",
+          line_of(text, name),
+        )
+    }
+  }
+  return out
+}
+
+fn cargo_alias_checks(fs: HarnessFs, root: string) -> list<RepoDeclaredCheck> {
+  for file in [".cargo/config.toml", ".cargo/config"] {
+    const text = read_or_empty(fs, path_join(root, file))
+    if !text {
+      continue
+    }
+    const parsed = try {
+      toml_parse(text)
+    }
+    const aliases = is_ok(parsed) ? table_at(unwrap(parsed), ["alias"]) : nil
+    if type_of(aliases) != "dict" {
+      return []
+    }
+    let out: list<RepoDeclaredCheck> = []
+    for name in keys(aliases ?? {}) {
+      out = out + declared(check_intent_of(name), "cargo " + name, file, line_of(text, name))
+    }
+    return out
+  }
+  return []
+}
+
+/** The scalar-valued keys of one matrix row, or nil when a value is not a literal. */
+fn matrix_row(value: any) -> dict? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  let row = {}
+  for key in keys(value) {
+    const cell = value[key]
+    if !["string", "int", "float", "bool"].contains(type_of(cell)) {
+      return nil
+    }
+    row = row + {[key]: to_string(cell)}
+  }
+  return row
+}
+
+fn row_matches(row: dict, pattern: dict) -> bool {
+  return keys(pattern).all({ key -> row[key] == pattern[key] })
+}
+
+fn include_matches(original: dict, addition: dict) -> bool {
+  return keys(original).all({ key -> addition[key] == nil || original[key] == addition[key] })
+}
+
+/**
+ * The literal rows a job's `strategy.matrix` runs, the way GitHub expands it:
+ * the product of the list-valued keys, minus `exclude`, with each `include`
+ * row merged into the rows it matches or added on its own. A matrix built
+ * from an expression has no literal rows, so it gives one empty row and any
+ * `matrix.*` reference stays unresolved.
+ */
+fn matrix_rows(strategy: any) -> list<dict> {
+  const matrix = strategy?.matrix
+  guard type_of(matrix) == "dict" else {
+    return [{}]
+  }
+  let rows: list<dict> = [{}]
+  for key in keys(matrix) {
+    if key == "include" || key == "exclude" || type_of(matrix[key]) != "list" {
+      continue
+    }
+    let next: list<dict> = []
+    for row in rows {
+      for cell in matrix[key] {
+        const scalar = matrix_row({[key]: cell})
+        if scalar != nil {
+          next = next + [row + (scalar ?? {})]
+        }
+      }
+    }
+    rows = next
+  }
+  for excluded in matrix?.exclude ?? [] {
+    const pattern = matrix_row(excluded)
+    if pattern != nil {
+      rows = rows.filter({ row -> !row_matches(row, pattern ?? {}) }).to_list()
+    }
+  }
+  const originals = rows.filter({ row -> len(keys(row)) > 0 }).to_list()
+  rows = originals
+  let standalone: list<dict> = []
+  for included in matrix?.include ?? [] {
+    const extra = matrix_row(included)
+    if extra == nil {
+      continue
+    }
+    const addition = extra ?? {}
+    let merged = false
+    let out: list<dict> = []
+    // Later includes may overwrite additions, but never an original matrix value.
+    for {index, value} in originals.enumerate() {
+      const row = rows[index] ?? value
+      if include_matches(value, addition) {
+        out = out + [row + addition]
+        merged = true
+      } else {
+        out = out + [row]
+      }
+    }
+    rows = out
+    if !merged {
+      standalone = standalone + [addition]
+    }
+  }
+  return (rows + standalone)[:MAX_MATRIX_COMBINATIONS]
+}
+
+/** `text` with each literal `matrix.<key>` expression replaced by the row's value. */
+fn with_matrix(text: string, row: dict) -> string {
+  let out = text
+  for key in keys(row) {
+    const value = to_string(row[key])
+    if regex_match(r"^[A-Za-z0-9_-]+$", key) == nil || value.contains("$") {
+      continue
+    }
+    out = regex_replace(r"\$\{\{\s*matrix\." + key + r"\s*\}\}", value, out)
+  }
+  return out
+}
+
+/** A step's working directory, relative to the repository; nil when it only resolves on CI. */
+fn step_cwd(directory: string) -> string? {
+  let cwd = directory.trim()
+  // An expression or environment variable resolves only on the CI runner.
+  if cwd.contains("$") || cwd.starts_with("/") || cwd.starts_with("~") {
+    return nil
+  }
+  while cwd.starts_with("./") {
+    cwd = cwd[2:]
+  }
+  while cwd.ends_with("/") {
+    cwd = cwd[:len(cwd) - 1]
+  }
+  return cwd == "." ? "" : cwd
+}
+
+fn defaults_directory(node: any) -> string {
+  return to_string(node?.defaults?.run?.["working-directory"] ?? "")
+}
+
+/**
+ * Each trimmed line of `text`, and each one-line `run:` value, mapped to the 1-based number it first appears on.
+ */
+fn first_lines(text: string) -> dict {
+  let out: dict = {}
+  let number = 0
+  for line in text.split("\n") {
+    number = number + 1
+    const trimmed = line.trim()
+    // A one-line step reads `- run: <command>`; its command starts after the key.
+    const command = regex_replace(r"^(-\s+)?run:\s*", "", trimmed)
+    for key in [trimmed, command] {
+      if key && out[key] == nil {
+        out[key] = number
+      }
+    }
+  }
+  return out
+}
+
+/** Events after which a workflow checks a code change. */
+const CHANGE_EVENTS: list<string> = ["push", "pull_request", "pull_request_target", "merge_group"]
+
+/**
+ * True when the workflow runs on a code change. A scheduled, release or
+ * manual-only workflow says how the project is shipped or maintained, not how
+ * a change is checked. YAML 1.1 reads a bare `on:` key as `true`.
+ */
+fn runs_on_changes(document: any) -> bool {
+  const triggers = document?.on ?? document?.["true"]
+  return match type_of(triggers) {
+    "string" -> { CHANGE_EVENTS.contains(triggers) }
+    "list" -> { triggers.any({ event -> CHANGE_EVENTS.contains(to_string(event)) }) }
+    "dict" -> { keys(triggers).any({ event -> CHANGE_EVENTS.contains(event) }) }
+    _ -> { false }
+  }
+}
+
+/**
+ * Check commands the repository's CI runs, each with the directory its step
+ * runs in: the step's `working-directory`, else the job's then the
+ * workflow's `defaults.run`. A step whose directory or command only an
+ * unresolved expression names is left out rather than run in the wrong place.
+ */
+fn workflow_checks(fs: HarnessFs, root: string) -> list<RepoDeclaredCheck> {
+  const dir = path_join(root, ".github", "workflows")
+  let out: list<RepoDeclaredCheck> = []
+  let seen: dict = {}
+  for name in root_entries(fs, dir).sorted() {
+    if !name.ends_with(".yml") && !name.ends_with(".yaml") {
+      continue
+    }
+    const file = ".github/workflows/${name}"
+    const text = read_or_empty(fs, path_join(dir, name))
+    const parsed = try {
+      yaml_parse(text)
+    }
+    const document = is_ok(parsed) ? unwrap(parsed) : nil
+    const jobs = document?.jobs
+    if type_of(jobs) != "dict" || !runs_on_changes(document) {
+      continue
+    }
+    const lines = first_lines(text)
+    const workflow_directory = defaults_directory(document)
+    for job_id in keys(jobs ?? {}) {
+      const job = jobs[job_id]
+      const steps = job?.steps
+      if type_of(steps) != "list" {
+        continue
+      }
+      const job_directory = defaults_directory(job)
+      const rows = matrix_rows(job?.strategy)
+      for step in steps {
+        if type_of(step?.run) != "string" {
+          continue
+        }
+        const own = to_string(step?.["working-directory"] ?? "")
+        const directory = own ? own : job_directory ? job_directory : workflow_directory
+        for row in rows {
+          const cwd = step_cwd(with_matrix(directory, row))
+          if cwd == nil {
+            continue
+          }
+          for line in ci_check_lines(with_matrix(step.run, row)) {
+            const key = "${cwd ?? ""}\\u{0}${line}"
+            if seen[key] == nil {
+              seen[key] = true
+              const number = to_int(lines[step.run.trim()]) ?? 0
+              for item in declared(check_intent_of(line, false), line, file, number, cwd ?? "") {
+                out.push(item)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
+/** True when `origin` is a CI workflow file, the place a CI-run check is declared. */
+pub fn origin_is_ci_workflow(origin: string) -> bool {
+  return origin.starts_with(".github/workflows/") || origin.contains("/.github/workflows/")
+}
+
+/**
+ * Every `run:` block the repository's CI runs after a code change, including
+ * the multi-line blocks `workflow_checks` cannot split into single commands.
+ * A recipe one of these blocks invokes is a check CI runs.
+ */
+pub fn ci_run_blocks(fs: HarnessFs, root: string) -> list<string> {
+  const dir = path_join(root, ".github", "workflows")
+  let out: list<string> = []
+  for name in root_entries(fs, dir).sorted() {
+    if !name.ends_with(".yml") && !name.ends_with(".yaml") {
+      continue
+    }
+    const parsed = try {
+      yaml_parse(read_or_empty(fs, path_join(dir, name)))
+    }
+    const document = is_ok(parsed) ? unwrap(parsed) : nil
+    const jobs = document?.jobs
+    if type_of(jobs) != "dict" || !runs_on_changes(document) {
+      continue
+    }
+    for job_id in keys(jobs ?? {}) {
+      for step in jobs[job_id]?.steps ?? [] {
+        if type_of(step?.run) == "string" && step.run.trim() {
+          out.push(step.run)
+        }
+      }
+    }
+  }
+  return out
+}
+
+/** True when one of `blocks` runs `command` as a whole command, not a prefix of another. */
+pub fn ci_blocks_run_command(blocks: list<string>, command: string) -> bool {
+  const wanted = command.trim()
+  guard wanted else {
+    return false
+  }
+  return blocks.any(
+    { block ->
+      let start = 0
+      while start < len(block) {
+        const found = block.substring(start).index_of(wanted)
+        if found < 0 {
+          return false
+        }
+        const at = start + found
+        const end = at + len(wanted)
+        const prior = at > 0 ? block.substring(at - 1, at) : ""
+        const after = end < len(block) ? block.substring(end, end + 1) : ""
+        if command_edge(prior) && command_edge(after) {
+          return true
+        }
+        start = at + 1
+      }
+      return false
+    },
+  )
+}
+
+/** True when `char` cannot continue a command word: an edge, space, quote or shell operator. */
+fn command_edge(char: string) -> bool {
+  return char == "" || " \t\r\n;&|()'\"`".contains(char)
+}
+
+/**
+ * Every check `root` declares, task runners first in the order a developer
+ * reaches for them, then CI steps.
+ */
+pub fn repo_declared_checks(
+  fs: HarnessFs,
+  root: string,
+  package: PackageDecision = {state: "absent", manager: "", commands: {}},
+) -> list<RepoDeclaredCheck> {
+  const entries = root_entries(fs, root)
+  return makefile_checks(fs, root, entries)
+    + justfile_checks(fs, root, entries)
+    + package_script_checks(fs, root, entries, package)
+    + pyproject_checks(fs, root, entries)
+    + cargo_alias_checks(fs, root)
+    + workflow_checks(fs, root)
+}

@@ -1,0 +1,40 @@
+/**
+ * lib/grounding/repo-checks.harn
+ *
+ * The repository's declared checks and convention files, delivered in the
+ * first turn's bootstrap so the agent does not spend turns reading Makefile
+ * and CI workflows to rediscover them.
+ *
+ * The source is the persisted environment profile
+ * (`.burin/environment-profile.json`), which setup writes once per project:
+ * `burin headless setup`, `env profile --write`, or the IDE opening a project.
+ * A project nobody set up has no profile, and this section is empty: the
+ * agent then starts cold, which is the comparison the learned-vs-cold eval
+ * measures. Nothing here derives the profile live.
+ */
+import { env_profile_file_path, env_profile_from_value } from "../host/env-profile"
+import { host_read_text } from "../host/workspace"
+import { parse_json_or_nil } from "../types/coerce"
+
+/** Rendered `<repo_checks>` body for the project at `project_root`, or "". */
+pub fn repo_checks_context_section(harness: Harness, project_root: string) -> string {
+  guard project_root.trim() else {
+    return ""
+  }
+  const raw = host_read_text(harness, env_profile_file_path(project_root))
+  guard raw.trim() else {
+    return ""
+  }
+  const profile = env_profile_from_value(parse_json_or_nil(raw))
+  guard profile && len(profile.checkCommands) > 0 else {
+    return ""
+  }
+  return harness.fs.render_prompt(
+    "repo-checks.harn.prompt",
+    {
+      checks: profile.checkCommands.map({ check -> pick(check, ["command", "reason"]) }).to_list(),
+      convention_files: join(profile.conventionFiles, ", "),
+    },
+  )
+    .trim()
+}

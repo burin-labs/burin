@@ -1,0 +1,735 @@
+import { session_store_append } from "std/session-store"
+import { with_temp_dir } from "std/testing"
+import {
+  audit_headless_skill_probe,
+  env_patch_from_values,
+  headless_env,
+  resolved_headless_binary,
+  summarize_headless_skill_probes,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/eval/skill-dogfood/live-evidence"
+import {
+  finalize_skill_dogfood_report,
+  render_skill_dogfood_markdown,
+  run_skill_dogfood_report,
+  skill_dogfood_report_artifact_paths,
+  skill_dogfood_run_profile,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/eval/skill-dogfood/report"
+
+fn row_by_id(report: dict, id: string) -> dict {
+  for row in report?.rows ?? [] {
+    if row?.id == id {
+      return row
+    }
+  }
+  throw "missing row " + id
+}
+
+fn has_raw_artifact(report: dict, kind: string) -> bool {
+  for artifact in report?.evidence_index?.artifacts?.raw ?? [] {
+    if artifact?.kind == kind && to_string(artifact?.path ?? "").trim() != "" {
+      return true
+    }
+  }
+  return false
+}
+
+fn seed_probe_session_store(
+  harness: {fs: HarnessFs, agent: HarnessAgent},
+  root: string,
+  session_id: string,
+  assistant_text: string,
+) -> string {
+  harness.fs.mkdir(path_join(root, ".harn"), true)
+  session_store_append(
+    harness.agent,
+    session_id,
+    {
+      transcript_event: {
+        kind: "message",
+        role: "user",
+        visibility: "public",
+        text: "Write a zsh-safe loop.",
+      },
+    },
+    {root: root},
+  )
+  session_store_append(
+    harness.agent,
+    session_id,
+    {
+      transcript_event: {
+        kind: "message",
+        role: "assistant",
+        visibility: "public",
+        text: assistant_text,
+      },
+    },
+    {root: root},
+  )
+  return path_join(root, ".harn", "session-store.sqlite")
+}
+
+pipeline test_skill_dogfood_report_passes_core_fixtures(harness: Harness) {
+  const report = run_skill_dogfood_report(harness, {})
+  assert(report?.summary?.status == "pass", json_stringify_pretty(report?.summary ?? {}))
+  assert(report?.summary?.total >= 6, "report should carry a broad fixture set")
+  assert(report?.run_profile?.kind == "skill_dogfood_run_profile", "report carries a run profile")
+  assert(
+    report?.run_profile?.suites?.deterministic_selection?.enabled,
+    "deterministic-selection suite is always explicit in the run profile",
+  )
+  assert(
+    report?.run_profile?.headless_probe?.mode == "off",
+    "default dogfood report is explicitly out-of-loop",
+  )
+  assert(
+    report?.evidence_index?.run_profile?.headless_probe?.mode == "off",
+    "evidence index mirrors the normalized run profile",
+  )
+  const zsh = row_by_id(report, "zsh-worktree-agent-rules")
+  assert((zsh?.rendered ?? []).contains("zsh-scripting"), "zsh fixture renders zsh card")
+  assert(
+    (zsh?.activation_rendered ?? []).contains("zsh-scripting"),
+    "activation report should expose rendered skill names for audits",
+  )
+  assert(
+    type_of(zsh?.activation_omitted ?? []) == "list",
+    "activation report should expose budget-omitted skill names",
+  )
+  const zsh_reasons = zsh?.activation_reasons ?? {}
+  assert(type_of(zsh_reasons) == "dict", "activation report should expose skill evidence by name")
+  assert(
+    len(zsh_reasons["zsh-scripting"] ?? []) > 0,
+    "zsh fixture should explain why zsh-scripting was activated",
+  )
+  assert((zsh?.rendered ?? []).contains("git-worktrees"), "zsh fixture renders worktree card")
+  assert(len(zsh?.body_leaks ?? []) == 0, "zsh fixture must not eagerly dump full skill body")
+  const ci = row_by_id(report, "github-ci-node-monorepo")
+  assert((ci?.rendered ?? []).contains("github-pr-lifecycle"), "CI fixture renders PR lifecycle")
+  assert((ci?.rendered ?? []).contains("pr-green"), "CI fixture renders PR green")
+  assert((ci?.rendered ?? []).contains("environment-secrets"), "CI fixture renders env/secrets")
+  const project_skill = row_by_id(report, "project-skill-path-metadata")
+  assert(
+    (project_skill?.rendered ?? []).contains("release-runbook"),
+    "project skill fixture renders matched path-scoped external card",
+  )
+  assert(
+    (project_skill?.activation_external ?? []).contains("release-runbook"),
+    "project skill fixture tracks rendered external cards",
+  )
+  assert(
+    (project_skill?.activation_suppressed_external ?? []).contains("docs-only"),
+    "project skill fixture suppresses nonmatching path-scoped external cards",
+  )
+  assert(
+    !(project_skill?.rendered ?? []).contains("docs-only"),
+    "nonmatching docs-only project skill must not render",
+  )
+  assert(
+    !(project_skill?.rendered ?? []).contains("manual-release"),
+    "disable_model_invocation project skill must not render automatically",
+  )
+  assert(
+    len(project_skill?.body_leaks ?? []) == 0,
+    "project skill fixture must not eagerly dump external SKILL.md bodies",
+  )
+  const sparse = row_by_id(report, "sparse-task-intent-pr-green")
+  assert(
+    (sparse?.rendered ?? []).contains("github-pr-lifecycle"),
+    "sparse fixture renders PR lifecycle from task intent",
+  )
+  assert(
+    (sparse?.rendered ?? []).contains("pr-green"),
+    "sparse fixture renders PR green from task intent",
+  )
+  const sparse_reasons = sparse?.activation_reasons ?? {}
+  assert(
+    to_string((sparse_reasons["pr-green"] ?? [])[0] ?? "").contains("current task"),
+    "sparse fixture should prove task text, not project files, activated pr-green",
+  )
+  const prompt_tokens = row_by_id(report, "prompt-cache-token-budget")
+  assert(
+    (prompt_tokens?.rendered ?? []).contains("git"),
+    "prompt-token fixture keeps repo-level git card",
+  )
+  assert(
+    !(prompt_tokens?.rendered ?? []).contains("environment-secrets"),
+    "prompt/cache token-count work should not activate environment-secret guidance",
+  )
+  const access_token = row_by_id(report, "access-token-secret-intent")
+  assert(
+    (access_token?.rendered ?? []).contains("environment-secrets"),
+    "access-token task intent should still activate environment-secret guidance",
+  )
+  const generic_workspace = row_by_id(report, "generic-workspace-notes")
+  assert(
+    !(generic_workspace?.rendered ?? []).contains("monorepo-workflows"),
+    "generic workspace UX wording should not activate monorepo guidance",
+  )
+  const package_workspace = row_by_id(report, "sparse-package-workspace-intent")
+  assert(
+    (package_workspace?.rendered ?? []).contains("monorepo-workflows"),
+    "package-workspace task intent should still activate monorepo guidance",
+  )
+  const http_timeout = row_by_id(report, "http-timeout-not-command-intent")
+  assert(
+    !(http_timeout?.rendered ?? []).contains("long-running-commands"),
+    "HTTP timeout product work should not activate long-running command guidance",
+  )
+  const command_timeout = row_by_id(report, "sparse-command-timeout-intent")
+  assert(
+    (command_timeout?.rendered ?? []).contains("long-running-commands"),
+    "command-timeout task intent should still activate long-running command guidance",
+  )
+  const notes = row_by_id(report, "repo-notes-no-toolchain")
+  assert((notes?.rendered ?? []).contains("git"), "notes fixture keeps repo-level git card")
+  assert(
+    !(notes?.rendered ?? []).contains("shell-scripting"),
+    "notes fixture should not invent shell/toolchain cards",
+  )
+}
+
+pipeline test_skill_dogfood_markdown_is_actionable(harness: Harness) {
+  const report = run_skill_dogfood_report(harness, {})
+  const md = render_skill_dogfood_markdown(report)
+  assert(md.contains("# Skill Dogfood Report"), "markdown has title")
+  assert(md.contains("| Fixture | Status |"), "markdown has fixture table")
+  assert(md.contains("Evidence"), "markdown should expose activation evidence")
+  assert(md.contains("Registry Gaps"), "markdown should expose registry gap audit column")
+  assert(md.contains("Omitted"), "markdown should expose budget omission audit column")
+  assert(md.contains("Skipped External"), "markdown should expose metadata-skipped external skills")
+  assert(md.contains("Prompt cache observations"), "markdown should expose cache classification")
+  assert(md.contains("Transcript quality"), "markdown should expose transcript artifact quality")
+  assert(md.contains("Run profile"), "markdown should expose the normalized run profile")
+  assert(md.contains("zsh-worktree-agent-rules"), "markdown includes named fixtures")
+  assert(md.contains("Headless probes"), "markdown exposes headless probe summary")
+}
+
+pipeline test_skill_dogfood_run_profile_and_raw_report_artifacts_are_first_class(harness: Harness) {
+  const artifact_dir = path_normalize(
+    path_join(harness.fs.cwd(), ".tmp", "skill-dogfood-profile-artifacts"),
+  )
+  const report = finalize_skill_dogfood_report(
+    run_skill_dogfood_report(harness, {}),
+    skill_dogfood_report_artifact_paths(artifact_dir),
+  )
+  assert(
+    report?.run_profile?.artifact_retention?.report_json_path
+      == path_join(artifact_dir, "report.json"),
+    "finalized run profile points at the JSON report artifact",
+  )
+  assert(
+    has_raw_artifact(report, "report_json"),
+    "evidence index exposes report JSON as raw evidence",
+  )
+  assert(
+    has_raw_artifact(report, "report_markdown"),
+    "evidence index exposes report Markdown as raw evidence",
+  )
+  const live_profile = skill_dogfood_run_profile(
+    {live_headless: true, model: "or-sonnet46", repeat: 2, timeout_seconds: 90},
+    8,
+  )
+  assert(live_profile?.suites?.live_headless_quality?.enabled, "live-headless suite is explicit")
+  assert(
+    live_profile?.suites?.prompt_cache_repeat?.enabled,
+    "repeat live suite enables cache probe",
+  )
+  assert(live_profile?.headless_probe?.repeat == 2, "repeat count is normalized into the profile")
+  assert(
+    live_profile?.budget_limits?.timeout_seconds == 90,
+    "timeout budget is normalized into the profile",
+  )
+  assert(
+    live_profile?.model_matrix[0]?.model == "or-sonnet46",
+    "model matrix records the live model under test",
+  )
+}
+
+pipeline test_headless_skill_probe_audit_requires_load_skill_body(harness: Harness) {
+  const fixture = {id: "zsh-worktree-agent-rules"}
+  const activation = {
+    rendered_names: ["zsh-scripting", "git"],
+    activation_reasons: {"zsh-scripting": ["project contains .zsh scripts"]},
+  }
+  const process_result = {
+    exit_code: 0,
+    stdout: "{\"completed\":true}",
+    stderr: "",
+    command: "burin",
+  }
+  const headless_result = {
+    completed: true,
+    model: {provider: "fixture", model_id: "fixture-fast-2026", tool_format: "native"},
+    usage: {input_tokens: 1000, output_tokens: 120, cache_read_tokens: 0, llm_call_attempts: 2},
+    tool_call_events: [
+      {
+        tool_name: "load_skill",
+        status: "completed",
+        raw_output:
+          "### zsh-scripting\n# zsh scripting\nNative zsh is not Bash with a different prompt.",
+      },
+    ],
+    conversation_artifacts: {},
+  }
+  const report = audit_headless_skill_probe(
+    harness,
+    fixture,
+    activation,
+    process_result,
+    headless_result,
+    {skill_name: "zsh-scripting", body_markers: ["Native zsh is not Bash"], mode: "mock_headless"},
+  )
+  assert(report?.status == "fail", "missing conversation artifacts should fail the full audit")
+  assert(
+    report?.load_skill_event_seen,
+    "audit should still recognize the completed load_skill body",
+  )
+  assert(
+    report?.load_skill_event?.body_marker_seen,
+    "compact load_skill event should retain marker evidence",
+  )
+  assert(
+    report?.prompt_cache?.observation == "unsupported_zero",
+    "probe audit should classify prompt-cache telemetry with model route context",
+  )
+  assert(
+    report?.prompt_cache?.support?.status == "cache_unsupported",
+    "fixture route should resolve to an explicit no-cache support classification",
+  )
+  assert(report?.prompt_cache?.provider == "fixture", "probe audit should record provider route")
+  assert(
+    (report?.failures ?? []).contains("canonical_session_store_missing"),
+    "canonical session store absence is an explicit failure",
+  )
+  assert(
+    (report?.failures ?? []).contains("assistant_response_missing"),
+    "missing assistant response is an explicit transcript-quality failure",
+  )
+  assert(
+    report?.transcript_quality?.status == "fail",
+    "transcript quality contributes to audit status",
+  )
+}
+
+pipeline test_live_cache_probe_warns_only_after_warmup_repeat(harness: Harness) {
+  const common_result = {
+    completed: true,
+    model: {provider: "openrouter", model_id: "anthropic/claude-sonnet-4.6", tool_format: "native"},
+    usage: {input_tokens: 1000, output_tokens: 120, cache_read_tokens: 0, llm_call_attempts: 1},
+    tool_call_events: [],
+    conversation_artifacts: {},
+  }
+  const first = audit_headless_skill_probe(
+    harness,
+    {id: "zsh-worktree-agent-rules"},
+    {rendered_names: ["zsh-scripting"], activation_reasons: {"zsh-scripting": ["fixture"]}},
+    {exit_code: 0, stdout: "{\"completed\":true}", stderr: "", command: "burin"},
+    common_result,
+    {skill_name: "zsh-scripting", mode: "live_headless", trial_index: 1, trial_total: 2},
+  )
+  assert(
+    first?.prompt_cache?.observation == "insufficient_runs",
+    "one aggregate usage record cannot prove repeat-cache behavior",
+  )
+  assert(
+    len(first?.prompt_cache?.warnings ?? []) == 0,
+    "first repeated live run is treated as cache warm-up, not a warning",
+  )
+  const second = audit_headless_skill_probe(
+    harness,
+    {id: "zsh-worktree-agent-rules"},
+    {rendered_names: ["zsh-scripting"], activation_reasons: {"zsh-scripting": ["fixture"]}},
+    {exit_code: 0, stdout: "{\"completed\":true}", stderr: "", command: "burin"},
+    common_result,
+    {skill_name: "zsh-scripting", mode: "live_headless", trial_index: 2, trial_total: 2},
+  )
+  assert(
+    (second?.prompt_cache?.warnings ?? []).contains("prompt_cache_insufficient_measurements"),
+    "a trial label cannot substitute for captured repeat measurements",
+  )
+}
+
+pipeline test_headless_env_forwards_only_nonempty_live_provider_values(harness: Harness) {
+  const patch = env_patch_from_values(
+    {
+      OPENROUTER_API_KEY: " sk-live ",
+      ANTHROPIC_API_KEY: "",
+      LOCAL_LLM_BASE_URL: " http://127.0.0.1:8000 ",
+    },
+    ["OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "LOCAL_LLM_BASE_URL"],
+  )
+  assert(patch?.OPENROUTER_API_KEY == "sk-live", "trims and forwards live provider keys")
+  assert(
+    patch?.LOCAL_LLM_BASE_URL == "http://127.0.0.1:8000",
+    "forwards local endpoint overrides for live probes",
+  )
+  assert(
+    !keys(patch).contains("ANTHROPIC_API_KEY"),
+    "empty provider keys stay out of the child env",
+  )
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const mock_env = headless_env(
+        pick(harness, ["fs", "env"]),
+        root,
+        root,
+        "mock_headless",
+        path_join(root, "mock"),
+      )
+      assert(
+        mock_env?.HARN_HANDLER_SANDBOX == nil,
+        "headless probes must not select confinement through ambient Harn state",
+      )
+      assert(
+        mock_env?.HARN_PROJECT_ROOT == root,
+        "headless probes pass the fixture project root to the child",
+      )
+      assert(
+        to_string(mock_env?.BURIN_PROVIDER_CATALOG ?? "").contains("provider-catalog.json"),
+        "mock probes keep using the fixture provider catalog",
+      )
+    },
+  )
+}
+
+pipeline test_headless_skill_probe_audits_transcript_quality_artifacts(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const explicit_split = "$" + "{="
+      const array_elements = "$" + "{paths[@]}"
+      const session_id = "probe-session"
+      const session_store_path = seed_probe_session_store(
+        pick(harness, ["fs", "agent"]),
+        root,
+        session_id,
+        "Use explicit zsh splitting with paths=(${explicit_split}) and iterate \"${array_elements}\". ##DONE##",
+      )
+      session_store_append(
+        harness.agent,
+        session_id,
+        {
+          transcript_event: {
+            kind: "message",
+            role: "assistant",
+            visibility: "internal",
+            text: "private canonical message",
+          },
+          raw_message: {role: "assistant", text: "legacy bait must stay private"},
+        },
+        {root: root},
+      )
+      session_store_append(
+        harness.agent,
+        "unrelated-agent-session",
+        {raw_message: {role: "assistant", text: "tempting but wrong", toolCalls: []}},
+        {root: root},
+      )
+      harness.fs.write_text(
+        path_join(root, "llm-mock.jsonl"),
+        "{\"tool_calls\":[{\"name\":\"load_skill\"}]}\n{\"text\":\"<done>##DONE##</done>\"}\n",
+      )
+      const report = audit_headless_skill_probe(
+        harness,
+        {id: "zsh-worktree-agent-rules", headless_answer_markers: [explicit_split, "paths[@]"]},
+        {rendered_names: ["zsh-scripting"], activation_reasons: {"zsh-scripting": ["fixture"]}},
+        {exit_code: 0, stdout: "{\"completed\":true}", stderr: "", command: "burin"},
+        {
+          completed: true,
+          model: {provider: "fixture", model_id: "fixture-fast-2026", tool_format: "native"},
+          usage: {
+            input_tokens: 1000,
+            output_tokens: 120,
+            cache_read_tokens: 0,
+            llm_call_attempts: 2,
+          },
+          tool_call_events: [
+            {
+              tool_name: "load_skill",
+              status: "completed",
+              raw_output:
+                "### zsh-scripting\n# zsh scripting\nNative zsh is not Bash with a different prompt.",
+            },
+          ],
+          session_id: session_id,
+          conversation_artifacts: {session_store: session_store_path},
+        },
+        {
+          skill_name: "zsh-scripting",
+          body_markers: ["Native zsh is not Bash"],
+          mode: "mock_headless",
+          artifact_dir: root,
+        },
+      )
+      assert(report?.status == "pass", json_stringify_pretty(report))
+      assert(
+        report?.transcript_quality?.status == "pass",
+        "quality audit passes complete artifacts",
+      )
+      assert(
+        report?.transcript_quality?.llm_artifact?.records == 2,
+        "quality audit counts raw JSONL artifact records",
+      )
+      assert(
+        len(report?.conversation?.missing_answer_markers ?? []) == 0,
+        "final assistant text carries expected task-answer markers",
+      )
+      assert(
+        report?.conversation?.last_assistant_text_excerpt.contains("explicit zsh splitting")
+          && !report?.conversation?.last_assistant_text_excerpt.contains("tempting but wrong")
+          && !report?.conversation?.last_assistant_text_excerpt.contains(
+            "legacy bait must stay private",
+          ),
+        "the exact outer public projection wins over unrelated and private messages",
+      )
+      assert(
+        len(report?.conversation?.visible_protocol_leaks ?? []) == 0,
+        "plain completion markers are allowed; XML/tool-call protocol tags are leaks",
+      )
+    },
+  )
+}
+
+pipeline test_live_headless_prompt_cache_prefers_raw_llm_artifact_usage(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const explicit_split = "$" + "{="
+      const array_elements = "$" + "{paths[@]}"
+      const session_id = "probe-session-live"
+      const session_store_path = seed_probe_session_store(
+        pick(harness, ["fs", "agent"]),
+        root,
+        session_id,
+        "Use paths=(${explicit_split}path_list) and iterate \"${array_elements}\". ##DONE##",
+      )
+      harness.fs.write_text(
+        path_join(root, "llm-recording.jsonl"),
+        json_stringify({input_tokens: 18000, output_tokens: 40, cache_read_tokens: 17500})
+          + "\n"
+          + json_stringify(
+            {
+              text: "##DONE##",
+              input_tokens: 4000,
+              output_tokens: 10,
+              cache_read_tokens: 0,
+              cache_write_tokens: 3900,
+            },
+          )
+          + "\n",
+      )
+      const report = audit_headless_skill_probe(
+        harness,
+        {id: "zsh-worktree-agent-rules", headless_answer_markers: [explicit_split, "paths[@]"]},
+        {rendered_names: ["zsh-scripting"], activation_reasons: {"zsh-scripting": ["fixture"]}},
+        {exit_code: 0, stdout: "{\"completed\":true}", stderr: "", command: "burin"},
+        {
+          completed: true,
+          model: {
+            provider: "openrouter",
+            model_id: "anthropic/claude-sonnet-4.6",
+            tool_format: "native",
+          },
+          usage: {
+            input_tokens: 18000,
+            output_tokens: 50,
+            cache_read_tokens: 0,
+            llm_call_attempts: 2,
+          },
+          tool_call_events: [
+            {
+              tool_name: "load_skill",
+              status: "completed",
+              raw_output: "### zsh-scripting\nNative zsh is not Bash with a different prompt.",
+            },
+          ],
+          session_id: session_id,
+          conversation_artifacts: {session_store: session_store_path},
+        },
+        {
+          skill_name: "zsh-scripting",
+          body_markers: ["Native zsh is not Bash"],
+          mode: "live_headless",
+          artifact_dir: root,
+          trial_index: 2,
+          trial_total: 2,
+        },
+      )
+      assert(report?.status == "pass", json_stringify_pretty(report))
+      assert(
+        report?.prompt_cache?.observation == "cache_supported_miss",
+        "the initial read must not hide the measured repeat miss",
+      )
+      assert(
+        report?.prompt_cache?.report?.bucket_counts?.cache_effective == 1,
+        "the initial cache read remains visible in the canonical report",
+      )
+      assert(
+        report?.prompt_cache?.cache_read_tokens == 17500,
+        "uses raw JSONL cache-read telemetry",
+      )
+      assert(
+        report?.prompt_cache?.input_tokens == 22000,
+        "sums measured prompts instead of taking maxima",
+      )
+      assert(report?.prompt_cache?.measured_response_count == 2, "both raw records are measured")
+      assert(
+        report?.prompt_cache?.telemetry_source == "llm_artifact",
+        "records the telemetry source",
+      )
+      assert(
+        (report?.prompt_cache?.warnings ?? []).contains("prompt_cache_supported_but_zero_read"),
+        "a measured repeat miss warns even after an initial cache read",
+      )
+    },
+  )
+}
+
+pipeline test_cache_repeat_summary_rejects_missing_measurements_and_project_identity() {
+  const missing_root = summarize_headless_skill_probes(
+    [
+      {
+        id: "read-without-project",
+        mode: "live_headless",
+        status: "pass",
+        trial_index: 2,
+        trial_total: 2,
+        prompt_cache: {observation: "cache_effective", support: {status: "cache_supported"}},
+      },
+    ],
+  )
+  assert(
+    missing_root.prompt_cache_repeat_probe.status == "warn",
+    "missing project identity cannot pass",
+  )
+  assert(missing_root.prompt_cache_repeat_probe.missing_project_roots == 1, "missing root count")
+  assert(
+    !missing_root.prompt_cache_repeat_probe.stable_project_root,
+    "no root is not a stable root",
+  )
+  const missing_usage = summarize_headless_skill_probes(
+    [
+      {
+        id: "project-without-measurement",
+        mode: "live_headless",
+        status: "pass",
+        trial_index: 2,
+        trial_total: 2,
+        project_root: "/tmp/known-project",
+      },
+    ],
+  )
+  assert(missing_usage.prompt_cache_repeat_probe.status == "warn", "missing usage cannot pass")
+  assert(missing_usage.prompt_cache_repeat_probe.unmeasured_runs == 1, "unmeasured run count")
+  assert(
+    missing_usage.prompt_cache_observations.cache_usage_unreported_run_count == 1,
+    "absence is counted",
+  )
+}
+
+pipeline test_headless_skill_probe_summary_counts_usage() {
+  const summary = summarize_headless_skill_probes(
+    [
+      {
+        id: "one",
+        mode: "live_headless",
+        trial_index: 1,
+        trial_total: 2,
+        project_root: "/tmp/stable-project",
+        status: "pass",
+        usage: {input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 7},
+        prompt_cache: {
+          observation: "cache_supported_miss",
+          support: {status: "cache_supported"},
+          warnings: [],
+        },
+        transcript_quality: {status: "pass", failures: [], warnings: []},
+      },
+      {
+        id: "two",
+        mode: "live_headless",
+        trial_index: 2,
+        trial_total: 2,
+        project_root: "/tmp/stable-project",
+        status: "fail",
+        failures: ["load_skill_body_not_observed"],
+        usage: {input_tokens: 20, cache_read_tokens: 12},
+        prompt_cache: {
+          observation: "cache_effective",
+          support: {status: "cache_supported"},
+          warnings: [],
+        },
+        transcript_quality: {
+          status: "fail",
+          failures: ["assistant_missing_expected_answer_markers"],
+          warnings: ["live_llm_artifact_missing_done_marker"],
+        },
+      },
+    ],
+  )
+  assert(summary?.status == "fail", "one failing probe fails the live summary")
+  assert(summary?.passed == 1, "one probe passed")
+  assert(summary?.failed == 1, "one probe failed")
+  assert(summary?.input_tokens == 30, "input tokens roll up")
+  assert(summary?.cache_write_tokens == 7, "cache-write tokens roll up")
+  assert(
+    summary?.prompt_cache_observations?.cache_effective_run_count == 1,
+    "cache-effective observations roll up",
+  )
+  assert(
+    summary?.prompt_cache_observations?.cache_supported_miss_run_count == 1,
+    "supported cache misses roll up",
+  )
+  assert(len(summary?.prompt_cache_warnings ?? []) == 0, "warm-up cache misses do not warn")
+  assert(
+    summary?.prompt_cache_repeat_probe?.status == "pass",
+    "repeat probe passes when a later live trial reports cache reads",
+  )
+  assert(
+    summary?.prompt_cache_repeat_probe?.stable_project_root,
+    "repeat probe records stable project-root reuse",
+  )
+  assert(summary?.transcript_quality_passed == 1, "transcript quality pass count rolls up")
+  assert(
+    len(summary?.transcript_quality_failures ?? []) == 1,
+    "quality failures roll up with fixture ids",
+  )
+  assert(
+    len(summary?.transcript_quality_warnings ?? []) == 1,
+    "quality warnings roll up with fixture ids",
+  )
+}
+
+pipeline test_headless_binary_resolution_is_repo_root_relative(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "crates", "burin-tui", "target", "codex", "debug"), true)
+      const codex_debug = path_join(
+        root,
+        "crates",
+        "burin-tui",
+        "target",
+        "codex",
+        "debug",
+        "burin",
+      )
+      harness.fs.write_text(codex_debug, "")
+      assert(
+        resolved_headless_binary(
+          harness.fs,
+          root,
+          {headless_binary: "crates/burin-tui/target/codex/debug/burin"},
+        )
+          == codex_debug,
+        "relative explicit --headless-binary should resolve from the repo root, not the fixture cwd",
+      )
+      assert(
+        resolved_headless_binary(harness.fs, root, {}) == codex_debug,
+        "default lookup should find the codex target dir used by isolated TUI builds",
+      )
+    },
+  )
+}

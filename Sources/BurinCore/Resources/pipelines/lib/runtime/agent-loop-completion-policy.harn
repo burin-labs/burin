@@ -1,0 +1,30 @@
+import { burin_completion_verification_gate_option } from "./completion-judge"
+import { review_completion_gate } from "./review-receipt"
+
+/**
+ * One completion policy for every interactive loop mode.
+ *
+ * The model's own stop ends the turn. No mode pays for a completion judge: the
+ * user's latest words are the spec, and a model asked whether the work "looks
+ * finished" is a second stop authority that rejected correct answers after a
+ * redirect. Agent and plan modes share one deterministic gate,
+ * which vetoes only for protocol failures and the repository's own commit
+ * checks, and records what verification ran for the receipt.
+ *
+ * Review mode owes a receipt. Its completion is settled by whether that file
+ * exists, which is a deterministic gate.
+ */
+pub fn burin_loop_mode_completion_policy(
+  harness: Harness,
+  session_id: string,
+  mode: string,
+) -> dict {
+  const no_judge = {verify_completion_judge: false, turn_end_condition: false}
+  if mode == "review" {
+    return no_judge + {verify_completion: { _payload -> review_completion_gate(harness) }}
+  }
+  if mode != "agent" && mode != "plan" {
+    return no_judge
+  }
+  return no_judge + burin_completion_verification_gate_option(harness, session_id)
+}

@@ -1,0 +1,3 @@
+fn checklist() -> string {
+  return "Checklist for this turn:\n- Inspect the failing test output first\n- Edit only the files the failure names\n- Rerun the same test command afterwards"
+}

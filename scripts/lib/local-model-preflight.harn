@@ -1,0 +1,133 @@
+/**
+ * Decide whether a local model run may start, from what the host is HOLDING
+ * rather than from what a claim row says (bc#8992).
+ *
+ * The coordination `hardware_claim` protocol serializes use. What collides is
+ * residency: a lane releases the host honestly while its server still holds the
+ * weights. On 2026-09-21 that put two models on one 48 GiB machine, dropped free
+ * memory to 0.6 GB, and ended seven of seven dogfood sessions on a bare
+ * "provider error" while an eval arm died on the other server.
+ *
+ * A bare provider error is the failure this replaces. The operator could not
+ * tell a broken provider from a machine that was full, so the refusal here
+ * names the model that is resident, the runtime holding it, and how much it is
+ * holding.
+ *
+ * # Unknown is a refusal, not a warning
+ *
+ * A host whose residency could not be established is refused by default. The
+ * whole defect being closed is a reading that could not distinguish "nothing is
+ * resident" from "I could not see", so admitting on the second would rebuild it
+ * one layer up. `allow_unmeasured` exists for the operator who has decided to
+ * proceed anyway, and it makes that decision visible in the reason rather than
+ * silent.
+ */
+import {
+  HostResidency,
+  ResidencyVerdict,
+  residency_admission_verdict,
+} from "./local-model-residency"
+
+pub type LocalModelAdmission = {admitted: bool, state: string, reason: string, evicts: list}
+
+fn gigabytes(bytes: any) -> string? {
+  const value = to_int(bytes)
+  if value == nil || value <= 0 {
+    return nil
+  }
+  return to_string(to_float(value) / 1000000000.0)[0:4] + " GB"
+}
+
+/**
+ * The resident set as a reader needs it: each model, its runtime, and its size.
+ *
+ * Sizes come from the runtime's own accounting, which is not the size on disk.
+ * The daemon reported 20.0 GB resident for a model its library lists at 15 GB,
+ * and the number that collides is the former.
+ */
+pub fn residency_summary(residency: HostResidency) -> string {
+  // A runtime that was asked and did not answer makes the whole set unmeasured.
+  // Found on the real path: a confined read with one silent runtime rendered
+  // "nothing resident" beside a refusal that said residency could not be
+  // established, which reads as a contradiction and invites the wrong fix.
+  if !residency.attempted || len(residency.unreadable) > 0 {
+    return "unmeasured"
+  }
+  let parts = []
+  for model in residency.models {
+    const size = gigabytes(model.sizeBytes)
+    parts = parts
+      + [
+        model.runtime + " holds " + model.model
+          + if size == nil {
+            ""
+          } else {
+            " (" + to_string(size) + ")"
+          },
+      ]
+  }
+  if len(parts) == 0 {
+    return "nothing resident"
+  }
+  return join(parts, "; ")
+}
+
+/**
+ * Admit or refuse a local model start.
+ *
+ * Pure, and takes the measured residency rather than reading it, so a test can
+ * state a host without one running.
+ */
+pub fn local_model_admission(
+  residency: HostResidency,
+  wanted: string,
+  allow_evict: bool = false,
+  allow_unmeasured: bool = false,
+) -> LocalModelAdmission {
+  const verdict: ResidencyVerdict = residency_admission_verdict(residency, wanted)
+  if verdict.state == "clear" {
+    return {admitted: true, state: "clear", reason: "", evicts: []}
+  }
+  const summary = residency_summary(residency)
+  if verdict.state == "unknown" {
+    if allow_unmeasured {
+      return {
+        admitted: true,
+        state: "unknown",
+        reason: "starting " + wanted + " without knowing what this host holds, because the"
+          + " operator allowed an unmeasured start: "
+          + verdict.reason,
+        evicts: [],
+      }
+    }
+    return {
+      admitted: false,
+      state: "unknown",
+      reason: "refusing to start " + wanted
+        + " because this host's model residency could not be established, and an unmeasured"
+        + " host is not an empty one: "
+        + verdict.reason,
+      evicts: [],
+    }
+  }
+  if allow_evict {
+    return {
+      admitted: true,
+      state: "would_evict",
+      reason: "starting " + wanted + " will displace another consumer's model, which the"
+        + " operator allowed: "
+        + summary,
+      evicts: verdict.evicts,
+    }
+  }
+  return {
+    admitted: false,
+    state: "would_evict",
+    reason: "refusing to start " + wanted
+      + " because this host is already holding another consumer's model, and starting"
+      + " would displace it: "
+      + summary
+      + ". Free it or start elsewhere",
+    evicts: verdict.evicts,
+  }
+}

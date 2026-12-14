@@ -1,0 +1,8 @@
+{
+  "GitHub access used your gh login": "GitHub 访问使用了你的 gh 登录",
+  "Let the agent use your GitHub login?": "允许代理使用你的 GitHub 登录信息吗?",
+  "Read-only gh commands, like listing issues, would use your gh login and can see your private repositories. Burin keeps it in memory and gives it to gh alone. Commands that change anything never get it.": "只读 gh 命令(例如列出议题)会使用你的 gh 登录信息,并能看到你的私有仓库。Burin 仅将其保存在内存中,且只提供给 gh。会更改内容的命令绝不会获得它。",
+  "Not now": "暂不",
+  "GitHub login": "GitHub 登录",
+  "Could not save your answer. The agent will not use your GitHub login.": "无法保存你的回答。代理不会使用你的 GitHub 登录信息。"
+}

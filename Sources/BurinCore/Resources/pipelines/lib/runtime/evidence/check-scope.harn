@@ -1,0 +1,485 @@
+import { command_sequence_plan } from "std/command"
+import { host_project_root } from "../../host/workspace"
+import { catalog_workspace_test_commands } from "../../lang/catalog-integrity-tables"
+import { catalog_check_command_heads, is_test_file_path } from "../../lang/runtime"
+import { path_normalize } from "../../tools/path-utils"
+import { parse_verify_command_with_options, verify_command_and_clauses } from "../verify-command"
+import {
+  completion_gate_command_has_test_runner,
+  completion_gate_command_satisfies_declared,
+} from "./messages"
+import { completion_gate_normalize_command } from "./messages"
+import { CommandObservation, VerificationRules } from "./model"
+
+/** Runner options that report or collect without executing the requested check. */
+const NON_EXECUTING_CHECK_FLAGS: list<string> = [
+  "--help",
+  "--version",
+  "-V",
+  "--collect-only",
+  "--collectonly",
+  "--co",
+  "--list",
+  "--list-tests",
+  "-list",
+  "--dry-run",
+  "--dryrun",
+]
+
+type ScopedCheckClause = {raw: string, executable: string, args: list<string>, invocation: string}
+
+fn scoped_check_clause(command: string) -> ScopedCheckClause {
+  const parsed = parse_verify_command_with_options(command, {skipGuards: false, skipSetup: false})
+  const path = to_string(parsed?.executable ?? "").replace("\\", "/")
+  const name = basename(path).lower()
+  const executable = name.ends_with(".exe") ? name[0:len(name) - 4] : name
+  const args: list<string> = (parsed?.args ?? []).map({ arg -> to_string(arg) }).to_list()
+  return {
+    raw: command,
+    executable: executable,
+    args: args,
+    invocation: ([executable] + args).join(" ").trim().lower(),
+  }
+}
+
+/** Extract operands without treating a runner or feature value as a target. */
+fn scoped_check_target_args(clause: ScopedCheckClause) -> list<string> {
+  let args = clause.args
+  if clause.executable.starts_with("python") && (args[0] ?? "") == "-m" {
+    args = args[2:]
+  } else if clause.executable == "cargo" && (args[0] ?? "") == "test" {
+    args = cargo_without_feature_options(args[1:])
+  } else if ["go", "make", "harn", "composer", "gradlew", "sbt", "swift"].contains(clause.executable)
+    && (args[0] ?? "") == "test" {
+    args = args[1:]
+  } else if ["npm", "pnpm", "yarn", "bun"].contains(clause.executable)
+    && (args[0] ?? "") == "run" {
+    args = args[2:]
+  }
+  if clause.executable == "sbt" {
+    let targets: list<string> = []
+    for arg in args {
+      if arg.contains(";") || arg.contains("|") || arg.contains("&") {
+        return []
+      }
+      if arg.starts_with("-") && len(targets) == 0 {
+        continue
+      }
+      const words = arg.trim().split(" ").filter({ word -> word != "" }).to_list()
+      if len(targets) != 0 || len(words) != 2 || (words[0] ?? "").lower() != "testonly" {
+        return []
+      }
+      targets = [words[1] ?? ""]
+    }
+    args = targets
+  }
+  return args
+}
+
+fn operand_targets_written_path(operand: string, raw_path: string, is_sbt: bool) -> bool {
+  let path = raw_path.replace("\\", "/").trim().lower()
+  if path.starts_with("./") {
+    path = path[2:]
+  }
+  if !path {
+    return false
+  }
+  const base = basename(path)
+  const dir = dirname(path) ?? ""
+  if operand == path || operand.ends_with("/${path}") || operand == base
+    || (dir != "" && dir != "." && (operand == dir || operand.ends_with("/${dir}"))) {
+    return true
+  }
+  const stem = base.replace(extname(base), "")
+  const operand_base = basename(operand)
+  const operand_stem = operand_base.replace(extname(operand_base), "")
+  const dotted = operand_base.split(".")
+  const symbol = dotted[len(dotted) - 1] ?? ""
+  if is_sbt && stem != "" && symbol == "${stem}spec" {
+    return true
+  }
+  return stem != ""
+    && [
+      "test_${stem}",
+      "${stem}_test",
+      "${stem}_tests",
+      "${stem}.test",
+      "${stem}.tests",
+      "${stem}test",
+      "${stem}tests",
+      "verify-${stem}",
+    ]
+      .contains(operand_stem)
+}
+
+/** Scope comes from path operands, not substrings in runner names or flags. */
+fn clause_targets_written_work(clause: ScopedCheckClause, paths: list<string>) -> bool {
+  for arg in scoped_check_target_args(clause) {
+    const operand = arg.replace("\\", "/").lower()
+    if !operand || operand.starts_with("-") {
+      continue
+    }
+    for path in paths {
+      if operand_targets_written_path(operand, path, clause.executable == "sbt") {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/** Cargo feature values configure the build; they are not test-name filters. */
+fn cargo_without_feature_options(args: list<string>) -> list<string> {
+  let remaining: list<string> = []
+  let feature_value = false
+  let test_binary_args = false
+  for arg in args {
+    if feature_value {
+      feature_value = false
+      if !arg.starts_with("-") {
+        continue
+      }
+      // A missing value is not a known unfiltered invocation.
+      remaining = remaining + ["--features"]
+    }
+    if !test_binary_args && (arg == "--features" || arg == "-F") {
+      feature_value = true
+      continue
+    }
+    if !test_binary_args
+      && (arg.starts_with("--features=")
+        || (arg.starts_with("-F") && len(arg) > 2)
+        || ["--all-features", "--no-default-features"].contains(arg)) {
+      continue
+    }
+    if arg == "--" {
+      test_binary_args = true
+    }
+    remaining = remaining + [arg]
+  }
+  if feature_value {
+    remaining = remaining + ["--features"]
+  }
+  return remaining
+}
+
+/** A check must reach the changed work. Looking at it is not checking it. */
+pub fn checks_written_work(harness: Harness, run: CommandObservation, paths: list<string>) -> bool {
+  const command = run.command
+  // The exit code proves an AND chain only when its shell structure is known.
+  // A quoted runner name or a model-supplied intent is not an invocation.
+  const split = verify_command_and_clauses(command)
+  if !split.safe {
+    return false
+  }
+  if !check_keeps_workspace_scope(harness, run) {
+    return false
+  }
+  for text in split.clauses {
+    const clause = scoped_check_clause(text)
+    if requests_check_information_only(clause) {
+      continue
+    }
+    const references = clause_targets_written_work(clause, paths)
+    const runner = completion_gate_command_has_test_runner(harness, clause.invocation)
+      || invokes_package_test(clause)
+    if runner
+      || uses_project_check(harness, clause)
+      || clause.executable == "verify"
+      || invokes_test_script(harness, clause) {
+      if selects_tests(clause) {
+        continue
+      }
+      if len(paths) == 0 || references
+        || (command_checks_whole_project(harness, clause.raw) && unfiltered_test_run(clause))
+        || command_covers_changed_package(clause.raw, paths)
+        || (runner && run.intent == "test" && unfiltered_test_run(clause)) {
+        return true
+      }
+    }
+    if quiet_searches_written_file(clause, paths) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Relative targets and whole-project checks require an observed workspace cwd. */
+fn check_keeps_workspace_scope(harness: Harness, run: CommandObservation) -> bool {
+  const observed_cwd = run.cwd
+  if observed_cwd == nil {
+    return false
+  }
+  const root = host_project_root(harness)
+  if !root {
+    return false
+  }
+  const cwd = path_normalize(observed_cwd)
+  if cwd != "" && cwd != "." && cwd != path_normalize(root) {
+    return false
+  }
+  const plan = command_sequence_plan(run.command)
+  return plan.status == "measured" && len(plan.steps) > 0
+    && plan.steps.all({ step -> step.cwd == "" })
+}
+
+/** Selection can omit failing tests even when another argument names the changed file. */
+fn selects_tests(clause: ScopedCheckClause) -> bool {
+  let args = clause.args
+  if clause.executable.starts_with("python") && (args[0] ?? "") == "-m" {
+    args = args[2:]
+  }
+  // Cargo and its test binary accept a positional test-name filter. Unknown
+  // option values also decline inference because their scope is not established.
+  if clause.executable == "cargo" && (args[0] ?? "") == "test" {
+    args = cargo_without_feature_options(args[1:])
+    for arg in args {
+      if arg != "--" && !arg.starts_with("-") {
+        return true
+      }
+    }
+  }
+  for arg in args {
+    const flag = arg.split("=")[0]
+    if clause.executable == "node" && flag == "--test" {
+      continue
+    }
+    if [
+      "-k",
+      "--keyword",
+      "-m",
+      "--markexpr",
+      "--deselect",
+      "--ignore",
+      "--ignore-glob",
+      "--ignored",
+      "--skip",
+      "--exclude",
+      "--filter",
+      "-run",
+      "--run",
+      "--test",
+      "--tests",
+      "--test-name-pattern",
+      "--test-only",
+      "--test-shard",
+      "--test-skip-pattern",
+      "--package",
+      "-p",
+    ]
+      .contains(flag)
+      || (arg.starts_with("-k") && len(arg) > 2) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Package-manager test scripts must be the invoked script, not text in an argument. */
+fn invokes_package_test(clause: ScopedCheckClause) -> bool {
+  if !["npm", "pnpm", "yarn", "bun"].contains(clause.executable) || len(clause.args) < 2
+    || clause.args[0] != "run" {
+    return false
+  }
+  const script = clause.args[1] ?? ""
+  return script == "test" || script.starts_with("test:")
+}
+
+/** Unknown arguments may select a subset, even when they do not look like paths. */
+fn unfiltered_test_run(clause: ScopedCheckClause) -> bool {
+  let args = clause.args
+  if clause.executable.starts_with("python") && (args[0] ?? "") == "-m" {
+    const module = args[1] ?? ""
+    args = args[2:]
+    if module == "unittest" && (args[0] ?? "") == "discover" {
+      args = args[1:]
+    }
+  }
+  if clause.executable == "go" && (args[0] ?? "") == "test" && (args[1] ?? "") == "./..." {
+    args = args[2:]
+  } else if clause.executable == "cargo" && (args[0] ?? "") == "test" {
+    args = cargo_without_feature_options(args[1:])
+  } else if ["make", "harn", "composer", "gradlew", "sbt", "swift"].contains(clause.executable)
+    && (args[0] ?? "") == "test" {
+    args = args[1:]
+  } else if ["npm", "pnpm", "yarn", "bun"].contains(clause.executable)
+    && (args[0] ?? "") == "run"
+    && (args[1] ?? "") == "test" {
+    args = args[2:]
+  }
+  for arg in args {
+    if ![
+      "-q",
+      "-v",
+      "--quiet",
+      "--verbose",
+      "--disable-warnings",
+      "--color=no",
+      "--color=yes",
+      "--color=auto",
+    ]
+      .contains(arg) {
+      return false
+    }
+  }
+  return true
+}
+
+fn uses_project_check(harness: Harness, clause: ScopedCheckClause) -> bool {
+  for head in catalog_check_command_heads(harness) {
+    if clause.invocation == head || clause.invocation.starts_with(head + " ") {
+      return true
+    }
+  }
+  return false
+}
+
+fn requests_check_information_only(clause: ScopedCheckClause) -> bool {
+  return clause.args.any(
+    { arg ->
+      const flag = to_string(arg).split("=")[0]
+      return NON_EXECUTING_CHECK_FLAGS.contains(flag)
+        || (flag == "--no-run" && clause.executable == "cargo")
+        || (flag == "-h" && clause.executable != "grep")
+    },
+  )
+}
+
+/** An interpreter must execute the test path, not mention it inside code passed to -c. */
+fn invokes_test_script(harness: Harness, clause: ScopedCheckClause) -> bool {
+  if !["sh", "bash", "zsh", "python", "python3", "node", "ruby", "php"].contains(
+    clause.executable,
+  ) {
+    return false
+  }
+  const index = if clause.executable == "zsh" && (clause.args[0] ?? "") == "-f" {
+    1
+  } else {
+    0
+  }
+  const script = clause.args[index] ?? ""
+  return script != "" && !script.starts_with("-") && is_test_file_path(harness, script)
+}
+
+/** A quiet search checks an explicit changed-file operand, not its pattern text. */
+fn quiet_searches_written_file(clause: ScopedCheckClause, paths: list<string>) -> bool {
+  const args = clause.args
+  if !["grep", "rg"].contains(clause.executable) || len(args) < 3
+    || !(args.contains("-q") || args.contains("--quiet")) {
+    return false
+  }
+  const operand = to_string(args[len(args) - 1] ?? "")
+  if operand.starts_with("-") {
+    return false
+  }
+  const normalized = operand.starts_with("./") ? operand[2:] : operand
+  return paths.any({ path -> normalized == (path.starts_with("./") ? path[2:] : path) })
+}
+
+/** Apply the current check rules to the shared command facts. */
+pub fn is_active_check(
+  harness: Harness,
+  run: CommandObservation,
+  rules: VerificationRules,
+  paths: list<string>,
+) -> bool {
+  if run.tool == "verify" {
+    return true
+  }
+  if rules.declared_command {
+    return run.is_declared_check
+  }
+  if !rules.host_run_verification {
+    return true
+  }
+  if rules.project_command
+    && completion_gate_command_satisfies_declared(harness, run.command, rules.project_command) {
+    return check_keeps_workspace_scope(harness, run)
+  }
+  return checks_written_work(harness, run, paths)
+}
+
+pub fn command_mentions_changed_path(command: string, written_paths: list) -> bool {
+  const lower = to_string(command ?? "").lower()
+  guard lower else {
+    return false
+  }
+  for raw_path in written_paths ?? [] {
+    const path = to_string(raw_path ?? "").trim().lower()
+    if !path {
+      continue
+    }
+    if lower.contains(path) {
+      return true
+    }
+    const base = basename(path).lower()
+    if base && lower.contains(base) {
+      return true
+    }
+    const stem = base.replace(extname(base), "")
+    if len(stem) >= 4 && lower.contains(stem) {
+      return true
+    }
+    const dir = dirname(path) ?? ""
+    if dir && dir != "." && lower.contains(dir.lower()) {
+      return true
+    }
+  }
+  return false
+}
+
+pub fn command_covers_changed_package(command: string, written_paths: list) -> bool {
+  const lower = to_string(command ?? "").lower()
+  guard lower else {
+    return false
+  }
+  for raw_path in written_paths ?? [] {
+    const path = to_string(raw_path ?? "").trim().lower()
+    if !path {
+      continue
+    }
+    // Only these six build files prove package coverage. The full language
+    // catalog also lists files that do not prove it.
+    for manifest in [
+      ".csproj",
+      "build.gradle",
+      "build.gradle.kts",
+      "pom.xml",
+      "composer.json",
+      "package.json",
+    ] {
+      if !lower.contains(manifest) {
+        continue
+      }
+      for token in lower.split(" ") {
+        const normalized = regex_replace("^[ '\"]+|[ '\"]+$", "", token)
+        if !normalized.contains(manifest) {
+          continue
+        }
+        const dir = dirname(normalized) ?? ""
+        if dir && dir != "." && (path == dir || path.starts_with("${dir}/")) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+pub fn command_checks_whole_project(harness: Harness, command: string) -> bool {
+  const lower = completion_gate_normalize_command(command).lower().replace("\"", "").replace(
+    "'",
+    "",
+  )
+  guard lower else {
+    return false
+  }
+  // The caller supplies one parsed clause, so a name inside its arguments
+  // cannot stand in for the executable at the start.
+  for workspace_pattern in catalog_workspace_test_commands(harness) {
+    if len(regex_captures(r"^" + workspace_pattern, lower) ?? []) > 0 {
+      return true
+    }
+  }
+  return false
+}

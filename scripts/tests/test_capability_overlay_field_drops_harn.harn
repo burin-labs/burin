@@ -1,0 +1,115 @@
+import { assert_error_contains } from "std/testing"
+import {
+  capability_section,
+  find_field_drops,
+  overlay_rows,
+  probe_model,
+} from "../check-capability-overlay-field-drops"
+
+fn require_first<T>(items: list<T>, message: string) -> T {
+  const first = items[0]
+  if first != nil {
+    return first
+  }
+  throw message
+}
+
+/**
+ * A manifest carrying exactly one capability row. `anthropic/claude-*` on
+ * OpenRouter is useful because Harn declares fields there (notably
+ * `cache_breakpoint_style = "top_level"`) that a bare row would drop, so the
+ * fixture exercises a real registry disagreement rather than a synthetic one.
+ */
+fn manifest(body: string) -> string {
+  return "[project]\nname = \"fixture\"\n\n[[capabilities.provider.openrouter]]\nmodel_match = \"anthropic/claude-*\"\n"
+    + body
+    + "\n\n[other]\nkey = \"value\"\n"
+}
+
+pipeline test_bare_row_dropping_a_harn_field_is_flagged(harness: Harness) {
+  const findings = find_field_drops(harness.llm, manifest("native_tools = true\n"))
+  assert(len(findings) == 1, "the bare row is flagged")
+  const finding = require_first(findings, "expected one bare-row finding")
+  const fields = finding.dropped.map(fn(d) { d.field })
+  assert(
+    fields.contains("cache_breakpoint_style"),
+    "the dropped field is named: " + to_string(fields),
+  )
+}
+
+/** Same row and fields, one line added: the gate must go quiet. */
+pipeline test_extends_row_is_never_a_drop(harness: Harness) {
+  const findings = find_field_drops(harness.llm, manifest("extends = true\nnative_tools = true\n"))
+  assert(len(findings) == 0, "an extends row is never a drop: " + to_string(findings))
+}
+
+/** A stated override is intentional; only omitted fields are findings. */
+pipeline test_stated_override_is_not_a_drop(harness: Harness) {
+  const stated = find_field_drops(harness.llm, manifest("cache_breakpoint_style = \"none\"\n"))
+  const fields = if len(stated) == 0 {
+    []
+  } else {
+    require_first(stated, "expected a stated-override finding").dropped.map(fn(d) { d.field })
+  }
+  assert(
+    !fields.contains("cache_breakpoint_style"),
+    "a field the row states is not a silent drop: " + to_string(fields),
+  )
+}
+
+/**
+ * Filling a wildcard with a filler segment (`...plusprobe`) stops matching the
+ * narrower Harn rows a real id reaches. That false negative hid the
+ * `qwen/qwen3.6-plus*` prompt-caching drop while this gate was being built.
+ */
+pipeline test_trailing_wildcard_is_dropped_not_filled() {
+  assert(probe_model("qwen/qwen3.6-plus*") == "qwen/qwen3.6-plus", "trailing star is dropped")
+  assert(probe_model("anthropic/claude-*") == "anthropic/claude-", "glob keeps its prefix")
+  assert(probe_model("openai/gpt-oss-120b") == "openai/gpt-oss-120b", "exact ids pass through")
+}
+
+pipeline test_capability_section_is_standalone_document() {
+  const section = capability_section(manifest("native_tools = true\n"))
+  assert(section.contains("[[provider.openrouter]]"), "header loses the capabilities prefix")
+  assert(!section.contains("[project]"), "unrelated manifest tables are excluded")
+  assert(!section.contains("[other]"), "copying stops at the next table")
+}
+
+pipeline test_rows_carry_provider_match_and_extends() {
+  const rows = overlay_rows(capability_section(manifest("extends = true\nnative_tools = true\n")))
+  assert(len(rows) == 1, "one row parsed")
+  const row = require_first(rows, "expected one parsed overlay row")
+  assert(row.provider == "openrouter", "provider parsed")
+  assert(row.model_match == "anthropic/claude-*", "model_match parsed")
+  assert(row.layered, "extends recognized")
+}
+
+/**
+ * These calls load this repository's harn.toml through Harn's real capability
+ * registry. Keep both the headline caching flag and the accounting details
+ * observable; either can be lost independently.
+ */
+pipeline test_project_overlays_inherit_harn_cache_contract(harness: Harness) {
+  const claude = harness.llm.provider_capabilities("openrouter", "anthropic/claude-sonnet-4")
+  assert(claude.cache_breakpoint_style == "top_level", "Claude keeps explicit cache breakpoints")
+  assert(
+    claude.cache_control.cache_read_usage_field == "usage.prompt_tokens_details.cached_tokens",
+    "Claude keeps cache-read accounting",
+  )
+  const qwen = harness.llm.provider_capabilities("openrouter", "qwen/qwen3.6-plus")
+  assert(qwen.prompt_caching, "Qwen keeps prompt caching enabled")
+  assert(qwen.cache_breakpoint_style == "last_block", "Qwen keeps its cache marker strategy")
+  assert(
+    qwen.cache_control.cache_read_usage_field == "usage.prompt_tokens_details.cached_tokens",
+    "Qwen keeps cache-read accounting",
+  )
+  assert(qwen.cache_control.min_useful_prefix_tokens == 1024, "Qwen keeps its cache threshold")
+}
+
+/** A missing capability section must fail instead of reporting a vacuous pass. */
+pipeline test_manifest_without_capability_rows_fails_loudly(harness: Harness) {
+  assert_error_contains(
+    fn() { find_field_drops(harness.llm, "[project]\nname = \"fixture\"\n") },
+    "capability overlay rows",
+  )
+}

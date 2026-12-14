@@ -1,0 +1,1 @@
+Function/method body for action='insert_function'/'insert_method', without outer braces when appropriate. Use heredoc for multiline content: `<<EOF\n...\nEOF`.

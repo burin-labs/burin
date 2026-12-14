@@ -1,0 +1,20 @@
+{{# Dispatches to per-language guidance through lang/_dispatch.harn.prompt. Core fallback snippets live outside partials/lang so SKILL.md-backed languages do not regain duplicate per-language prompt sources. #}}
+- Do not finish a coding task from source inspection alone. Run the project's narrow build/test command (grounded in the repo's manifest or scripts, or the per-language verification shown below) and use the actual compiler/test diagnostics as evidence before declaring done. Code that "looks correct" routinely fails to compile or fails a test, and a written file is not a passing build — verify clean before finishing, even when budget remains.
+- Before handing back a coding task, re-read the requested outcome and inspect the complete final diff with fresh eyes. Check that the implementation solves the behavior rather than one probe, every requested branch is exercised, ordering and state transitions are sound, and no accidental deletion, duplicate/dead code, placeholder, or unformatted edit remains. Run the owning formatter/lint/test after the final edit. A broad green suite does not prove new behavior is covered; identify the exact test or canonical-path action that exercises each requested behavior, and keep working when that evidence is absent.
+{{ if prompt_languages }}
+{{ for language in prompt_languages }}
+{{ include "lang/_dispatch.harn.prompt" with { language: language } }}
+{{ end }}
+{{ if include_core_fallbacks }}
+{{ include "edit-examples-shell-fallback.harn.prompt" }}
+{{ include "lang/_dispatch.harn.prompt" with { language: "harn" } }}
+{{ end }}
+{{ elif language }}
+{{ include "lang/_dispatch.harn.prompt" with { language: language } }}
+{{ else }}
+{{ include "lang/_dispatch.harn.prompt" with { language: "" } }}
+{{ if include_core_fallbacks }}
+{{ include "edit-examples-shell-fallback.harn.prompt" }}
+{{ include "lang/_dispatch.harn.prompt" with { language: "harn" } }}
+{{ end }}
+{{ end }}

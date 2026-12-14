@@ -1,0 +1,836 @@
+use std::collections::HashSet;
+use std::path::Path;
+
+use anyhow::Result;
+use burin_tui_commands::{dispatch, parse, ParsedCommand};
+use burin_tui_engine::AcpClientTransport;
+use burin_tui_host::{McpClientSecretStore, ProviderCredentialStore};
+use burin_tui_render::{FileMentionChip, PasteChip, FOLLOW_TRANSCRIPT_TAIL};
+use burin_tui_state::{AgentStatus, MessageRole};
+// `ImageAttachment` is referenced by full path in `image_block`.
+use burin_tui_util::{
+    git_checkpoint::{checkpoints_available, create_checkpoint},
+    mcp_config, session_config,
+};
+use serde_json::{json, Value};
+
+use crate::commands::AppCommandContext;
+
+use crate::core::app::{App, PendingCredentialTarget};
+use crate::core::background_update::{
+    BackgroundUpdate, PendingCheckpointSubmission, PromptCheckpointOutcome,
+};
+
+const DEFAULT_EMBED_THRESHOLD_BYTES: u64 = 100 * 1024;
+const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+
+/// Submit the composer buffer. A `/`-prefixed line is parsed + dispatched as a
+/// slash command (mutating state / sending ACP / opening overlays via
+/// [`AppCommandContext`]); a `!`-prefixed line runs as a local shell command
+/// whose output lands in the transcript + a composer paste chip (#2222);
+/// anything else is sent as a `session/prompt`. No-op when the composer is
+/// empty.
+pub(in crate::core) fn submit_prompt(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+) -> Result<()> {
+    submit_prompt_with_checkpoint_policy(app, transport, PromptCheckpointPolicy::Configured)
+}
+
+/// Send the message a person pressed Enter on before the session could take it,
+/// once the new runtime is up and no card is waiting. Text they changed
+/// since then is theirs to send, so it stays in the box. Returns true when sent.
+pub(in crate::core) fn submit_held_prompt(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+) -> Result<bool> {
+    if app.prompt_held_until_ready.is_none()
+        || app.pending_privacy_edit.is_some()
+        || app.model_change_pending()
+        || app.restart_harn_requested
+        || app.approval.is_some()
+    {
+        return Ok(false);
+    }
+    let held = app.prompt_held_until_ready.take();
+    if held.as_deref() != Some(app.composer.text().as_str()) {
+        return Ok(false);
+    }
+    submit_prompt(app, transport)?;
+    Ok(true)
+}
+
+/// Exercise composer submission without crossing the Git checkpoint boundary.
+///
+/// Routing-focused unit tests use this seam so their result depends on the
+/// composer and transport contract they claim to verify, not on the checkout
+/// that happened to contain the test process. The dedicated checkpoint tests
+/// continue to call [`submit_prompt`] and cover the production policy.
+#[cfg(test)]
+pub(in crate::core) fn submit_prompt_without_checkpoint(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+) -> Result<()> {
+    submit_prompt_with_checkpoint_policy(app, transport, PromptCheckpointPolicy::Skip)
+}
+
+#[derive(Clone, Copy)]
+enum PromptCheckpointPolicy {
+    Configured,
+    #[cfg(test)]
+    Skip,
+}
+
+fn submit_prompt_with_checkpoint_policy(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+    checkpoint_policy: PromptCheckpointPolicy,
+) -> Result<()> {
+    let reconfiguration_control = parse(&app.composer.text())
+        .and_then(|command| burin_tui_commands::resolve(&command.name))
+        .is_some_and(|name| matches!(name, "/restart-harn" | "/quit" | "/cancel"));
+    if (app.pending_privacy_edit.is_some() || app.model_change_pending())
+        && !reconfiguration_control
+    {
+        // The text stays in the box and goes out under the choice being applied.
+        // Work from before the choice was already withdrawn with the edit.
+        if !app.composer.is_empty() {
+            app.prompt_held_until_ready = Some(app.composer.text());
+        }
+        app.set_ui_notice_sticky(Some(
+            "Your message will send once your choice is applied.".to_string(),
+        ));
+        return Ok(());
+    }
+    if submit_pending_credential(app, transport) {
+        return Ok(());
+    }
+    // A prompt is already parked on its checkpoint. Keep the composer text and
+    // say why nothing happened rather than queueing a second parked prompt.
+    if app.turn_waiting_for_checkpoint() {
+        app.set_ui_notice(Some(
+            "Still taking the safety checkpoint for the previous message.".to_string(),
+        ));
+        return Ok(());
+    }
+    // No-op only when there is nothing to send: an empty text buffer *and* no
+    // attached images. An images-only prompt (#3219) is a valid turn.
+    if app.composer.is_empty() && app.composer.images().is_empty() {
+        return Ok(());
+    }
+    // A genuine submit ends any in-progress Up/Down history recall (#4051).
+    app.reset_history_recall();
+    // A genuine submit means the user is back at this session: clear any
+    // lingering tab-title "ready" indicator (a fallback reset for terminals
+    // that don't report focus changes).
+    app.clear_ready_indicator();
+    // `!` shell passthrough. Bare `!` is a no-op (the composer keeps its
+    // text); `!cmd` never becomes a prompt turn.
+    if let Some(command) = app.composer.text().trim().strip_prefix('!') {
+        let command = command.trim().to_string();
+        if command.is_empty() {
+            return Ok(());
+        }
+        app.composer.take();
+        app.composer_menu = None;
+        super::bang::run_shell_passthrough(app, &command);
+        return Ok(());
+    }
+    // Read chip metadata before `take()` clears it. Slash commands consume
+    // text only; prompt turns also send ACP resource blocks for active chips.
+    let blocks = composer_prompt_blocks(app);
+    // A descriptive label for an images-only turn so the local transcript bubble
+    // isn't blank (the ACP text block is harmless when empty; this is purely the
+    // client-side echo). Captured before `take()` clears the attachments.
+    let image_only_label = if app.composer.is_empty() && !app.composer.images().is_empty() {
+        Some(app.composer.image_strip_label())
+    } else {
+        None
+    };
+    let text = app.composer.take();
+    // The raw typed line, captured before any images-only label substitution
+    // so history stores exactly what the user typed (#4051).
+    let typed_prompt = text.clone();
+    let text = match image_only_label {
+        Some(label) if text.trim().is_empty() => label,
+        _ => text,
+    };
+    app.composer_menu = None;
+    if let Some(parsed) = parse(&text) {
+        // A custom markdown command (#2220) renders its prompt template and
+        // submits it as a normal prompt turn. Builtins always win: the loader
+        // never registers a colliding name, and the registry is checked first.
+        if burin_tui_commands::resolve(&parsed.name).is_none() {
+            let rendered = app
+                .custom_commands
+                .iter()
+                .find(|command| command.name == parsed.name)
+                .map(|command| {
+                    burin_tui_commands::render_custom_command(&command.template, &parsed.args)
+                });
+            if let Some(rendered) = rendered {
+                return app.submit_text(transport, &rendered);
+            }
+        }
+        // It's a slash command — dispatch it against the real app stores/bridge.
+        dispatch_builtin_slash_command(app, transport, &parsed);
+        return Ok(());
+    }
+    // Not a command: submit as a prompt turn. Record the raw typed line in the
+    // project-local prompt history for Up/Down recall + Ctrl+R search (#4051).
+    // Empty/whitespace (e.g. an images-only turn) is skipped inside `append`.
+    app.record_input_history(&typed_prompt);
+    app.note_typed_words(&typed_prompt);
+    // If the prompt names a well-known MCP server that isn't connected yet,
+    // surface a one-line connect card so the user sees the sign-in/add step this
+    // turn instead of the agent silently proceeding without the tool.
+    surface_uninstalled_mcp_mentions(app, &text);
+    if !should_create_git_checkpoint(app, checkpoint_policy) {
+        return app.submit_prompt_blocks(transport, &text, blocks);
+    }
+    // The checkpoint must exist before the agent can touch the tree, so the
+    // prompt waits for it — but the *loop* does not. `create_checkpoint` takes a
+    // process-wide lock and runs `git add -A` (and, once retention trims,
+    // `git gc`) across the whole worktree: measured at ~2s on this repository
+    // and unbounded when another Burin process holds the lock. Run inline, that
+    // is exactly as long as the keyboard and the screen are dead.
+    start_prompt_checkpoint(app, text, blocks, typed_prompt);
+    Ok(())
+}
+
+/// Hand the pre-turn checkpoint to a worker and park the prompt until it lands.
+fn start_prompt_checkpoint(app: &mut App, text: String, blocks: Vec<Value>, typed_prompt: String) {
+    // Answer Enter at once: the prompt goes on the transcript and the turn
+    // clock starts now, not when the checkpoint lands a second or two later.
+    // Until then the prompt looked swallowed. If the turn never starts, the
+    // bubble is retracted and the text goes back to the composer.
+    let echoed_message_id = app.timeline.append_message(MessageRole::User, text.clone());
+    app.scroll = FOLLOW_TRANSCRIPT_TAIL;
+    app.last_prompt_checkpoint_ticket += 1;
+    let ticket = app.last_prompt_checkpoint_ticket;
+    app.pending_checkpoint_submission = Some(PendingCheckpointSubmission {
+        text,
+        blocks,
+        typed_prompt,
+        echoed_message_id,
+        ticket,
+    });
+    // Routine preparation is part of starting the turn. Keep the working
+    // indicator and cancellation active; disclose the checkpoint if it fails.
+    app.runtime.mark_running(None);
+    let project_root = app.project_root.clone();
+    let updates = app.background_sender();
+    // A plain thread, not `spawn_blocking`: this path is reached from every
+    // synchronous `apply_action` call site, including unit tests that run with
+    // no tokio runtime installed.
+    let spawned = std::thread::Builder::new()
+        .name("burin-prompt-checkpoint".to_string())
+        .spawn(move || {
+            let outcome = match create_checkpoint(&project_root, "tui-agent") {
+                Ok(checkpoint) => PromptCheckpointOutcome::Created(checkpoint.id),
+                // A workspace outside Git has no checkpoint to offer and never
+                // asked for one. Now that the safety net is on by default, that
+                // is an ordinary state, not a reason to refuse the prompt.
+                Err(_) if !checkpoints_available(&project_root) => {
+                    PromptCheckpointOutcome::Unavailable
+                }
+                Err(message) => PromptCheckpointOutcome::Failed(message),
+            };
+            let _ = updates.send(BackgroundUpdate::PromptCheckpointReady { ticket, outcome });
+        });
+    if spawned.is_err() {
+        // No worker means no checkpoint and no callback, so resolve here rather
+        // than leaving the prompt parked forever.
+        deliver_prompt_checkpoint_locally(
+            app,
+            PromptCheckpointOutcome::Failed("could not start the checkpoint worker".to_string()),
+        );
+    }
+}
+
+fn deliver_prompt_checkpoint_locally(app: &mut App, outcome: PromptCheckpointOutcome) {
+    let Some(pending) = app.pending_checkpoint_submission.take() else {
+        return;
+    };
+    withdraw_echoed_prompt(app, &pending);
+    if let PromptCheckpointOutcome::Failed(message) = outcome {
+        app.set_ui_notice_sticky(Some(format!(
+            "Could not create Git checkpoint; prompt was not submitted: {message}"
+        )));
+    }
+}
+
+/// Release a parked prompt now that its checkpoint has resolved.
+///
+/// Called from the frame loop, where the transport is in hand. A worker keeps
+/// running after Esc cancels its prompt, so its late result may arrive while a
+/// newer prompt is parked on a checkpoint of its own. `ticket` ties the result
+/// to the submission it was taken for; any other result releases nothing.
+pub(in crate::core) fn deliver_pending_checkpoint_submission(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+    ticket: u64,
+    outcome: PromptCheckpointOutcome,
+) -> Result<()> {
+    let checkpoint_id = match &outcome {
+        PromptCheckpointOutcome::Created(id) => Some(id.clone()),
+        _ => None,
+    };
+    if app
+        .pending_checkpoint_submission
+        .as_ref()
+        .is_none_or(|pending| pending.ticket != ticket)
+    {
+        return Ok(());
+    }
+    if matches!(outcome, PromptCheckpointOutcome::Failed(_)) {
+        deliver_prompt_checkpoint_locally(app, outcome);
+        return Ok(());
+    }
+    let Some(pending) = app.pending_checkpoint_submission.take() else {
+        return Ok(());
+    };
+    app.runtime.set_running_phase(None);
+    app.set_ui_notice(None);
+    let queued_before = app.queued_prompts.len();
+    // The bubble went up on Enter, so the submit must not echo it again.
+    let result = app.submit_prompt_blocks_with_existing_echo(
+        transport,
+        &pending.text,
+        pending.blocks.clone(),
+        pending.echoed_message_id.clone(),
+    );
+    if !app.is_turn_active() && app.queued_prompts.len() == queued_before {
+        // Neither sent nor held for later (the send failed, or a restore was
+        // still loading), so the early echo would claim a turn that never ran.
+        withdraw_echoed_prompt(app, &pending);
+    }
+    if result.is_ok() {
+        if let Some(id) = checkpoint_id {
+            // Silently. Now that the safety net runs on every prompt, announcing
+            // it would put two lines of chrome in front of the user every turn
+            // to report that nothing has gone wrong yet. The undo point is
+            // offered where it is actually wanted: the review window carries the
+            // revert id for the run just finished, and `/checkpoint list` names
+            // every checkpoint. An explicit `/checkpoint create` still confirms,
+            // because there the user asked.
+            app.overlay_data.review.set_run_checkpoint_id(Some(id));
+        }
+    }
+    result
+}
+
+/// Take the parked prompt's checkpoint on this thread and release it.
+///
+/// The production path never does this — that is the whole point of the parking
+/// — but a test that asserts on what reached the wire needs the two halves in
+/// one call. Tests that only care about routing use
+/// [`submit_prompt_without_checkpoint`] instead.
+#[cfg(test)]
+pub(in crate::core) fn settle_pending_checkpoint_submission(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+) -> Result<()> {
+    let Some(ticket) = app
+        .pending_checkpoint_submission
+        .as_ref()
+        .map(|pending| pending.ticket)
+    else {
+        return Ok(());
+    };
+    let outcome = match create_checkpoint(&app.project_root, "tui-agent") {
+        Ok(checkpoint) => PromptCheckpointOutcome::Created(checkpoint.id),
+        Err(_) if !checkpoints_available(&app.project_root) => PromptCheckpointOutcome::Unavailable,
+        Err(message) => PromptCheckpointOutcome::Failed(message),
+    };
+    deliver_pending_checkpoint_submission(app, transport, ticket, outcome)
+}
+
+/// Details about work cancelled alongside a prompt waiting on its checkpoint.
+pub(in crate::core) struct CancelledCheckpointSubmission {
+    pub deferred_command: Option<String>,
+}
+
+/// Discard a prompt that is still waiting on its checkpoint, returning the text
+/// to the composer and dropping work queued behind the prompt.
+pub(in crate::core) fn cancel_pending_checkpoint_submission(
+    app: &mut App,
+) -> Option<CancelledCheckpointSubmission> {
+    let pending = app.pending_checkpoint_submission.take()?;
+    let deferred_command = app.discard_deferred_conversation_command();
+    withdraw_echoed_prompt(app, &pending);
+    Some(CancelledCheckpointSubmission { deferred_command })
+}
+
+/// Undo the early echo of a prompt whose turn never started: drop its bubble,
+/// stop the turn clock, and hand the typed text back to the composer.
+///
+/// The composer stays live during the checkpoint, so it may hold a new draft
+/// by now. That draft wins: the withdrawn prompt was recorded in prompt
+/// history on Enter, so Up recalls it, while overwriting the draft would lose
+/// it for good.
+fn withdraw_echoed_prompt(app: &mut App, pending: &PendingCheckpointSubmission) {
+    app.timeline.retract_message(&pending.echoed_message_id);
+    app.runtime.set_running_phase(None);
+    app.runtime.set_status(AgentStatus::Idle);
+    if app.composer.is_empty() && app.composer.images().is_empty() {
+        app.composer.set_text(&pending.typed_prompt);
+    }
+}
+
+/// Run the one conversation-mutating command that the dispatcher deferred
+/// while a turn was active. This is intentionally called only after a terminal
+/// render event; local cancellation is a lifecycle transition that discards the
+/// queued intent rather than pretending the engine reached a safe boundary.
+pub(in crate::core) fn run_deferred_conversation_command(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+) -> bool {
+    if app.turn_in_flight() {
+        return false;
+    }
+    let Some(parsed) = app.take_deferred_conversation_command() else {
+        return false;
+    };
+    dispatch_builtin_slash_command(app, transport, &parsed);
+    true
+}
+
+fn dispatch_builtin_slash_command(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+    parsed: &ParsedCommand,
+) {
+    app.clear_notices();
+    let mut ctx = AppCommandContext::new(app, transport);
+    match dispatch(&mut ctx, parsed) {
+        Ok(Some(message)) => app.set_ui_notice(Some(message)),
+        Ok(None) => {}
+        Err(message) => app.set_ui_notice_sticky(Some(message)),
+    }
+}
+
+/// Push a persistent connect card when the prompt references a well-known MCP
+/// server (from Harn's preset catalog) that is not yet in `mcp.json`. It only
+/// nudges for servers the user hasn't configured — an already-configured server
+/// that merely needs re-auth is handled reactively by the `mcp_auth_required`
+/// path. Quiet by construction: no mention, or all mentioned servers already
+/// configured, writes nothing.
+fn surface_uninstalled_mcp_mentions(app: &mut App, text: &str) {
+    let mut names = Vec::new();
+    for preset in crate::mcp_presets::detect_mentions(text) {
+        // On a read error, err toward silence rather than a spurious prompt.
+        let configured =
+            mcp_config::server_is_configured(&app.project_root, &preset.id).unwrap_or(true);
+        if !configured {
+            names.push((preset.id.clone(), preset.name.clone()));
+        }
+    }
+    if names.is_empty() {
+        return;
+    }
+    let card = if names.len() == 1 {
+        let (id, name) = &names[0];
+        format!("🔌 {name} isn't connected yet. Run `/mcp add {id}` to connect it and I'll use it.")
+    } else {
+        let list = names
+            .iter()
+            .map(|(id, name)| format!("{name} (`/mcp add {id}`)"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("🔌 These servers aren't connected yet: {list}.")
+    };
+    app.set_app_notice(card);
+}
+
+fn should_create_git_checkpoint(app: &App, policy: PromptCheckpointPolicy) -> bool {
+    match policy {
+        PromptCheckpointPolicy::Configured => git_checkpoint_enabled_for_submission(
+            app.session_id.is_some(),
+            app.is_turn_active(),
+            &session_config::load(),
+        ),
+        #[cfg(test)]
+        PromptCheckpointPolicy::Skip => false,
+    }
+}
+
+fn git_checkpoint_enabled_for_submission(
+    has_session: bool,
+    turn_active: bool,
+    config: &session_config::SessionConfig,
+) -> bool {
+    has_session && !turn_active && config.git_checkpoint_enabled()
+}
+
+fn submit_pending_credential(app: &mut App, transport: &dyn AcpClientTransport) -> bool {
+    let Some(target) = app
+        .pending_credential_entry
+        .as_ref()
+        .map(|pending| pending.target.clone())
+    else {
+        return false;
+    };
+    let label = target.label();
+    let secret = zeroize::Zeroizing::new(app.composer.text().to_string());
+    if super::private_input::submit(app, transport, &target, &secret) {
+        return true;
+    }
+    if secret.trim().is_empty() {
+        app.set_ui_notice_sticky(Some(format!("Credential for {label} cannot be empty.")));
+        return true;
+    }
+    if secret.contains(['\n', '\r']) {
+        app.set_ui_notice_sticky(Some(format!("Credential for {label} must be one line.")));
+        return true;
+    }
+
+    app.composer.clear();
+    app.composer_menu = None;
+    app.pending_credential_entry = None;
+    let message = match target {
+        PendingCredentialTarget::Provider { provider } => {
+            store_provider_credential(app, &provider, &provider, &secret)
+        }
+        PendingCredentialTarget::ConnectedService { account, service } => {
+            store_connected_service_credential(app, &account, &service, &secret)
+        }
+        PendingCredentialTarget::McpClientSecret { server } => {
+            store_mcp_client_secret(app, transport, &server, &secret)
+        }
+        PendingCredentialTarget::SessionInput { .. } => unreachable!(),
+    };
+    app.set_ui_notice(Some(message));
+    true
+}
+
+fn store_provider_credential(app: &mut App, account: &str, label: &str, secret: &str) -> String {
+    match ProviderCredentialStore::new().and_then(|store| store.set(account, secret)) {
+        Ok(()) => {
+            app.refresh_setup_guide();
+            let source =
+                burin_tui_util::model_catalog::ProviderCatalog::load_for_project(&app.project_root)
+                    .and_then(|catalog| {
+                        let provider = catalog
+                            .providers
+                            .iter()
+                            .find(|provider| provider.id == account)?;
+                        burin_tui_util::provider_env::resolve_credential(
+                            &app.project_root,
+                            account,
+                            &provider.auth.env,
+                            None,
+                        )
+                        .ok()
+                        .flatten()
+                        .map(|(source, _)| source)
+                    });
+            use burin_tui_util::provider_env::CredentialSource;
+            match source {
+                Some(CredentialSource::Environment(name)) => format!(
+                    "Stored credential for {label}. This session still uses {name} from its launch environment. Update it, or unset it in your shell or .env file to use the saved key, then restart Burin."
+                ),
+                Some(CredentialSource::Dotenv(name)) => format!(
+                    "Stored credential for {label}. {name} in your .env file takes priority over the saved key. Update it, or remove it to use the saved key, then restart Burin."
+                ),
+                _ => format!("Stored credential for {label}"),
+            }
+        }
+        Err(error) => format!("Could not store credential for {label}: {error}"),
+    }
+}
+
+fn store_connected_service_credential(
+    app: &mut App,
+    account: &str,
+    label: &str,
+    secret: &str,
+) -> String {
+    if let Err(error) = ProviderCredentialStore::new().and_then(|store| store.set(account, secret))
+    {
+        return format!("Could not store credential for {label}: {error}");
+    }
+    app.refresh_setup_guide();
+    let Some(service) = burin_tui_util::connected_services::ConnectedService::parse(label) else {
+        return format!("Stored credential for {label}");
+    };
+    match burin_tui_util::connected_services::set_enabled(service, true) {
+        Ok(_) => {
+            match crate::commands::refresh_connected_services(app) {
+                Ok(_) => format!("Stored the {label} key and refreshed this session. Run /services to check stored credentials in a new session."),
+                Err(error) => format!("Stored the {label} key, but could not refresh service availability: {error}"),
+            }
+        }
+        Err(error) => {
+            format!("Stored credential for {label}, but Burin could not enable it: {error}")
+        }
+    }
+}
+
+fn store_mcp_client_secret(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+    server: &mcp_config::McpHttpServerConfig,
+    secret: &str,
+) -> String {
+    let Some(secret_id) = server.client_secret_id.as_deref() else {
+        return format!(
+            "Could not store MCP client secret for {}: OAuth client secret id was not resolved.",
+            server.name
+        );
+    };
+    if let Err(error) =
+        McpClientSecretStore::new(&app.project_root).set_client_secret(secret_id, secret)
+    {
+        return format!(
+            "Could not store MCP client secret for {}: {error}",
+            server.name
+        );
+    }
+    let path = match mcp_config::upsert_user_http_server(server) {
+        Ok(path) => path,
+        Err(error) => {
+            return format!(
+                "Stored OAuth client secret as {secret_id}, but could not write MCP config for {}: {error}",
+                server.name
+            );
+        }
+    };
+    let refresh = app
+        .request_mcp_catalog(transport)
+        .err()
+        .map(|error| format!(" Catalog refresh failed: {error}"))
+        .unwrap_or_default();
+    format!(
+        "Added MCP HTTP server {} in {}; stored OAuth client secret as {}.{}",
+        server.name,
+        path.display(),
+        secret_id,
+        refresh
+    )
+}
+
+fn composer_prompt_blocks(app: &App) -> Vec<Value> {
+    let text = app.composer.text();
+    let mut blocks = vec![json!({ "type": "text", "text": text.trim() })];
+    let mut attached = HashSet::new();
+
+    for chip in app.composer.file_mentions() {
+        if !text.contains(&chip.label()) || !attached.insert(chip.id.clone()) {
+            continue;
+        }
+        if let Some(block) = file_mention_block(chip) {
+            blocks.push(block);
+        }
+    }
+
+    for chip in app.composer.pastes() {
+        if !text.contains(&chip.label()) || !attached.insert(chip.id.clone()) {
+            continue;
+        }
+        blocks.push(paste_chip_block(chip));
+    }
+
+    // Image attachments (#3219) have no inline buffer label — they always ship
+    // as ACP `image` content blocks. Harn (>= v0.8.154) normalizes these and
+    // forwards them as a multimodal message part to vision-capable providers
+    // (see `harn-serve` `normalize_acp_prompt_block`).
+    for image in app.composer.images() {
+        blocks.push(image_block(image));
+    }
+
+    blocks
+}
+
+/// An ACP `image` content block carrying base64 bytes. The shape matches
+/// `harn-serve`'s `AcpContentBlock::Image` (mimeType + data), which it
+/// re-emits to the provider as a multimodal image part.
+fn image_block(image: &burin_tui_render::ImageAttachment) -> Value {
+    json!({
+        "type": "image",
+        "mimeType": image.mime_type,
+        "data": image.data_base64,
+    })
+}
+
+fn file_mention_block(chip: &FileMentionChip) -> Option<Value> {
+    let uri = file_uri(&chip.absolute_path);
+    let mime_type = guess_mime_type(&chip.absolute_path);
+    if chip.is_dir {
+        return Some(json!({
+            "type": "resource_link",
+            "uri": uri,
+            "name": chip.relative_path,
+            "mimeType": mime_type,
+        }));
+    }
+    let size = chip.byte_len.unwrap_or_else(|| {
+        std::fs::metadata(&chip.absolute_path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0)
+    });
+    if size <= DEFAULT_EMBED_THRESHOLD_BYTES && !is_likely_binary(&chip.absolute_path) {
+        if let Ok(text) = std::fs::read_to_string(&chip.absolute_path) {
+            return Some(json!({
+                "type": "resource",
+                "resource": {
+                    "uri": uri,
+                    "name": chip.relative_path,
+                    "mimeType": mime_type,
+                    "text": text,
+                },
+            }));
+        }
+    }
+    Some(json!({
+        "type": "resource_link",
+        "uri": uri,
+        "name": chip.relative_path,
+        "mimeType": mime_type,
+        "size": size,
+    }))
+}
+
+fn paste_chip_block(chip: &PasteChip) -> Value {
+    json!({
+        "type": "resource",
+        "resource": {
+            "uri": format!("memory://composer-paste/{}", chip.id),
+            "name": format!("pasted-{}.txt", chip.id),
+            "mimeType": "text/plain",
+            "text": chip.full_text.clone(),
+        },
+    })
+}
+
+fn is_likely_binary(path: &str) -> bool {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return true;
+    };
+    let mut buf = [0_u8; BINARY_SNIFF_BYTES];
+    match std::io::Read::read(&mut file, &mut buf) {
+        Ok(n) => buf[..n].contains(&0),
+        Err(_) => true,
+    }
+}
+
+fn guess_mime_type(path: &str) -> &'static str {
+    match Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("txt") => "text/plain",
+        Some("md" | "markdown") => "text/markdown",
+        Some("json") => "application/json",
+        Some("jsonl") => "application/x-ndjson",
+        Some("yaml" | "yml") => "application/yaml",
+        Some("toml") => "application/toml",
+        Some("xml") => "application/xml",
+        Some("pdf") => "application/pdf",
+        Some("rtf") => "application/rtf",
+        Some("doc") => "application/msword",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("ppt") => "application/vnd.ms-powerpoint",
+        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        Some("xls") => "application/vnd.ms-excel",
+        Some("xlsx") => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some("odt") => "application/vnd.oasis.opendocument.text",
+        Some("odp") => "application/vnd.oasis.opendocument.presentation",
+        Some("ods") => "application/vnd.oasis.opendocument.spreadsheet",
+        Some("csv") => "text/csv",
+        Some("tsv") => "text/tab-separated-values",
+        Some("html") => "text/html",
+        Some("css") => "text/css",
+        Some("js" | "jsx") => "text/javascript",
+        Some("ts" | "tsx") => "text/typescript",
+        Some("swift") => "text/x-swift",
+        Some("rs") => "text/rust",
+        Some("go") => "text/x-go",
+        Some("py") => "text/x-python",
+        Some("rb") => "text/x-ruby",
+        Some("java") => "text/x-java-source",
+        Some("c" | "h") => "text/x-c",
+        Some("cpp" | "hpp") => "text/x-c++",
+        Some("sh" | "bash" | "zsh") => "text/x-shellscript",
+        Some("harn") => "text/x-harn",
+        _ => "application/octet-stream",
+    }
+}
+
+fn file_uri(path: &str) -> String {
+    let normalized = if std::path::MAIN_SEPARATOR == '\\' {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    };
+    let prefix = if normalized.starts_with('/') {
+        "file://"
+    } else {
+        "file:///"
+    };
+    format!("{prefix}{}", percent_encode_path(&normalized))
+}
+
+fn percent_encode_path(path: &str) -> String {
+    let mut out = String::new();
+    for byte in path.as_bytes() {
+        match *byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(char::from(*byte))
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{git_checkpoint_enabled_for_submission, guess_mime_type};
+    use burin_tui_util::session_config::SessionConfig;
+
+    #[test]
+    fn guesses_document_mime_types() {
+        let cases = [
+            ("report.PDF", "application/pdf"),
+            (
+                "findings.docx",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ),
+            (
+                "deck.pptx",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ),
+            (
+                "sheet.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ),
+            ("notes.odt", "application/vnd.oasis.opendocument.text"),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(guess_mime_type(path), expected);
+        }
+    }
+
+    #[test]
+    fn explicit_checkpoint_disable_blocks_the_submit_path() {
+        let config = SessionConfig {
+            git_checkpoint: Some(false),
+            ..SessionConfig::default()
+        };
+
+        assert!(!git_checkpoint_enabled_for_submission(true, false, &config));
+    }
+
+    /// A user who never opened settings still gets an undo point for the turn
+    /// that goes wrong, which is the only turn they would have wanted one for
+    /// (#4285).
+    #[test]
+    fn a_user_who_never_configured_anything_still_gets_a_checkpoint() {
+        let config = SessionConfig::default();
+
+        assert!(git_checkpoint_enabled_for_submission(true, false, &config));
+    }
+}

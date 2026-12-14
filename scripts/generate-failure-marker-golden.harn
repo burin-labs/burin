@@ -1,0 +1,147 @@
+// Generate (or check) the golden `failure_marker_lines` output for the real-body corpus.
+//
+// This is the acceptance instrument for bc#5582. `failure_marker_lines` decides WHICH
+// LINE a model is shown FIRST on a failed verify, so collapsing the four overlapping
+// marker tables behind one ordered classifier has to be proven byte-identical over real
+// toolchain output, not spot-checked per regex.
+//
+// Ordering matters for how this is used: the golden is generated BEFORE the collapse and
+// committed. The collapse then has to reproduce it exactly. A diff is a finding to report,
+// not a file to regenerate.
+//
+//   ./scripts/harnw run scripts/generate-failure-marker-golden.harn -- --write
+//   ./scripts/harnw run scripts/generate-failure-marker-golden.harn
+//
+// Without --write it exits non-zero when the current implementation disagrees with the
+// committed golden, and prints the first differing line per entry.
+import { parse_args } from "std/cli"
+import {
+  output_body_has_failure_marker,
+} from "../Sources/BurinCore/Resources/pipelines/lib/host/failure-markers"
+import {
+  clustered_failure_edit_hints,
+  failure_marker_identity_lines,
+  failure_marker_lines,
+  scan_failure_lines,
+} from "../Sources/BurinCore/Resources/pipelines/lib/host/output"
+
+const ARG_SPEC = [{kind: "flag", name: "write", flags: ["--write"], default: false}]
+
+const CORPUS =
+  "Sources/BurinCore/Resources/pipeline-tests/fixtures/failure-marker-corpus/corpus.jsonl"
+
+const GOLDEN =
+  "Sources/BurinCore/Resources/pipeline-tests/fixtures/failure-marker-corpus/golden.jsonl"
+
+fn read_jsonl(fs: HarnessFs, path: string) -> list {
+  guard fs.exists(path) else {
+    throw "${path} is missing"
+  }
+  let rows: list = []
+  for raw in split(to_string(fs.read_text(path) ?? ""), "\n") {
+    const line = to_string(raw ?? "").trim()
+    if !line {
+      continue
+    }
+    const parsed = try {
+      json_parse(line)
+    }
+    if is_ok(parsed) && type_of(unwrap(parsed)) == "dict" {
+      rows = rows + [unwrap(parsed)]
+    }
+  }
+  return rows
+}
+
+/**
+ * The golden row for one corpus body.
+ *
+ * `first_line` is recorded separately from `marker_lines` even though it is derivable:
+ * it is the single fact with direct product consequence (the line the model reads first),
+ * so a diff should name it explicitly rather than leaving a reviewer to spot position 0
+ * inside a list.
+ */
+fn golden_row(harness: Harness, entry: dict) -> dict {
+  const body = to_string(entry?.body ?? "")
+  const lines = failure_marker_lines(body)
+  // `scan_failure_lines` is the projection that matters for the collapse: it runs the
+  // `is_failure_signal_line` loop AND returns `hoist_failure_messages(picked)`, so both
+  // ordering tables are under instrument here. It is `pub` and body-only, which is why
+  // this needs no on-disk artifact and no synthetic padding past
+  // OUTPUT_SUMMARY_THRESHOLD to reach the failure-first scan.
+  const scan = scan_failure_lines(body)
+  return {
+    id: to_string(entry?.id ?? ""),
+    digest: to_string(entry?.digest ?? ""),
+    first_line: to_string(lines[0] ?? ""),
+    marker_lines: lines,
+    // The first SCAN line is the line a model actually reads first in the
+    // failure-first window, and it is the value the priority hoist decides.
+    scan_first_line: to_string(scan[0] ?? ""),
+    scan_lines: scan,
+    identity_lines: failure_marker_identity_lines(body),
+    cluster_hints: clustered_failure_edit_hints(harness, body),
+    has_failure_marker: output_body_has_failure_marker(harness, body),
+  }
+}
+
+fn main(harness: Harness) {
+  const parsed_args = parse_args(argv, ARG_SPEC)
+  const write = parsed_args.write ?? false
+  const corpus = read_jsonl(harness.fs, CORPUS)
+  guard len(corpus) > 0 else {
+    throw "${CORPUS} produced no entries"
+  }
+  let rows: list = []
+  for entry in corpus {
+    rows = rows + [golden_row(harness, entry)]
+  }
+  let serialized: list = []
+  for row in rows {
+    serialized = serialized + [json_stringify(row)]
+  }
+  const rendered = join(serialized, "\n") + "\n"
+  if write {
+    harness.fs.write_text(GOLDEN, rendered)
+    harness.stdio.println("wrote ${GOLDEN} (${to_string(len(rows))} entries)")
+    return
+  }
+  const expected = read_jsonl(harness.fs, GOLDEN)
+  guard len(expected) == len(rows) else {
+    throw "golden has ${to_string(len(expected))} entries, corpus produced ${to_string(len(rows))}"
+  }
+  let drift = 0
+  let index = 0
+  for row in rows {
+    const want = expected[index] ?? {}
+    if to_string(want?.first_line ?? "") != to_string(row?.first_line ?? "") {
+      drift = drift + 1
+      harness.stdio.eprintln(
+        "FIRST-LINE DRIFT ${to_string(row?.id ?? "")}: golden=${to_string(want?.first_line ?? "")} now=${to_string(row?.first_line ?? "")}",
+      )
+    } else if to_string(want?.scan_first_line ?? "") != to_string(row?.scan_first_line ?? "") {
+      drift = drift + 1
+      harness.stdio.eprintln(
+        "SCAN FIRST-LINE DRIFT ${to_string(row?.id ?? "")}: golden=${to_string(want?.scan_first_line ?? "")} now=${to_string(row?.scan_first_line ?? "")}",
+      )
+    } else {
+      for field in ["marker_lines", "scan_lines", "identity_lines", "cluster_hints"] {
+        if json_stringify(want?.[field] ?? []) != json_stringify(row?.[field] ?? []) {
+          drift = drift + 1
+          harness.stdio.eprintln("${field} DRIFT ${to_string(row?.id ?? "")}")
+        }
+      }
+      if (want?.has_failure_marker ?? false) != (row?.has_failure_marker ?? false) {
+        drift = drift + 1
+        harness.stdio.eprintln("has_failure_marker DRIFT ${to_string(row?.id ?? "")}")
+      }
+    }
+    index = index + 1
+  }
+  if drift > 0 {
+    throw "${to_string(drift)} of ${to_string(len(rows))} corpus bodies changed failure-marker output; a first-line change is a product-behavior finding, not a golden to regenerate"
+  }
+  harness.stdio.println(
+    "failure-marker golden matches for all ${to_string(len(rows))} real corpus bodies",
+  )
+}

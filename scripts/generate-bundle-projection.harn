@@ -1,0 +1,32 @@
+import {
+  BUNDLE_PROJECTION_PATH,
+  bundle_manifest,
+  missing_bundle_artifacts,
+} from "./lib/bundle-projection"
+import { check_mode, sync_artifacts } from "./lib/repository-scripts"
+
+fn main(harness: Harness) {
+  const args = argv
+  const check = if len(args) == 2 && args[0] == "--assert-bundle" {
+    false
+  } else {
+    check_mode(args)
+  }
+  const manifest = bundle_manifest(harness)
+  if len(args) == 2 && args[0] == "--assert-bundle" {
+    const root = args[1] ?? ""
+    const missing = missing_bundle_artifacts(harness.fs, root, manifest)
+    if len(missing) > 0 {
+      throw "built bundle is missing ${len(missing)} artifacts:\n${missing.join("\n")}"
+    }
+    harness.stdio.println("bundle projection satisfied (${len(manifest.artifacts)} artifacts)")
+    return
+  }
+  if !sync_artifacts(
+    pick(harness, ["fs", "stdio"]),
+    [{path: BUNDLE_PROJECTION_PATH, content: "${json_stringify_pretty(manifest)}\n"}],
+    check,
+  ) {
+    throw "bundle projection is stale; run pnpm run codegen:bundle-projection"
+  }
+}

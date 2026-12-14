@@ -1,0 +1,72 @@
+/**
+ * Decode retained critic-review activities in saved eval records.
+ * Closed vocabulary for critic-review activity persisted to the event log.
+ */
+pub type CriticVetActivityKind = "critic_vet_opportunity" \
+  | "critic_vet_review_dispatched" \
+  | "critic_vet_budget_suppressed" \
+  | "critic_vet_route_unavailable"
+
+/** Structural condition that can request a critic review. */
+pub type CriticVetTriggerReason = "scope_guard_rejections" | "unknown"
+
+/** One typed, normalized observation at the critic-review boundary. */
+pub struct CriticVetActivity {
+  schema: string
+  receipt_kind: CriticVetActivityKind
+  session_id: string
+  trigger_reason: CriticVetTriggerReason
+  iteration: int
+}
+
+pub fn critic_vet_activity_schema() -> string {
+  return "burin.critic_vet_activity.v1"
+}
+
+pub fn critic_vet_mechanism_key() -> string {
+  return "critic_vet_review"
+}
+
+pub fn critic_vet_steer_receipt_kind() -> string {
+  return "critic_vet_steer"
+}
+
+fn normalize_critic_vet_activity_kind(value: any) -> CriticVetActivityKind? {
+  const kind = to_string(value ?? "").trim()
+  if [
+    "critic_vet_opportunity",
+    "critic_vet_review_dispatched",
+    "critic_vet_budget_suppressed",
+    "critic_vet_route_unavailable",
+  ]
+    .contains(kind) {
+    return kind
+  }
+  return nil
+}
+
+fn normalize_critic_vet_trigger_reason(value: any) -> CriticVetTriggerReason {
+  const reason = to_string(value ?? "").trim()
+  if reason == "scope_guard_rejections" {
+    return reason
+  }
+  return "unknown"
+}
+
+/** Validate a persisted activity once at the producer-owned schema boundary. */
+pub fn normalize_critic_vet_activity(value: dict) -> CriticVetActivity? {
+  guard to_string(value?.schema ?? "") == critic_vet_activity_schema() else {
+    return nil
+  }
+  const kind = normalize_critic_vet_activity_kind(value?.receipt_kind)
+  guard kind != nil else {
+    return nil
+  }
+  return CriticVetActivity {
+    schema: critic_vet_activity_schema(),
+    receipt_kind: kind,
+    session_id: to_string(value?.session_id ?? "").trim(),
+    trigger_reason: normalize_critic_vet_trigger_reason(value?.trigger_reason),
+    iteration: to_int(value?.iteration) ?? 0,
+  }
+}

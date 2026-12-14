@@ -1,0 +1,21 @@
+// lib/tools/tool-call-shape.harn — the tool-call envelope's shared accessors.
+//
+// One owner for reading a middleware `call` record, so a layer never re-derives
+// the envelope's shape. Kept as a leaf module (no imports) because both
+// `middleware.harn` and the individual guard layers it composes depend on it.
+/**
+ * The call's arguments, or `{}` when the envelope carries no argument dict.
+ *
+ * `arguments` is the second spelling on purpose: the same record reaches a
+ * layer as `tool_args` on the way in and as `arguments` on a synthesized
+ * refusal result, and a reader that knows only one spelling silently sees an
+ * empty argument dict for half of them.
+ */
+pub fn burin_tool_args(call: dict) -> dict {
+  const raw_args = call?.tool_args ?? call?.arguments ?? {}
+  return if type_of(raw_args) == "dict" {
+    raw_args
+  } else {
+    {}
+  }
+}

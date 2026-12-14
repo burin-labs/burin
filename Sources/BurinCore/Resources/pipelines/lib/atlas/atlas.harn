@@ -1,0 +1,462 @@
+// The codebase atlas: one architecture model per project, cached at
+// `.burin/architecture/atlas.json` in the `burin.atlas.v1` shape. Harn's module
+// import graph supplies the derived facts (modules, files, import edges); the
+// caller supplies a caption per node. This module is the only writer of that file;
+// Swift and the iPad only read it.
+import { code_librarian_module_graph } from "std/code_librarian"
+import { replace_text } from "std/fs"
+import { pretty } from "std/json"
+import { host_process_run } from "../host/process"
+import { parse_json_or_nil } from "../types/coerce"
+
+pub const ATLAS_SCHEMA = "burin.atlas.v1"
+
+pub const ATLAS_RELATIVE_PATH = ".burin/architecture/atlas.json"
+
+/** Cache stamp sidecar. Kept out of the atlas so the v1 contract stays exact. */
+pub const ATLAS_STAMP_RELATIVE_PATH = ".burin/architecture/atlas.stamp.json"
+
+const ATLAS_STAMP_SCHEMA = "burin.atlas.stamp.v1"
+
+pub type AtlasNodeKind = "group" | "module"
+
+pub type AtlasNode = {
+  id: string,
+  parent: string?,
+  kind: AtlasNodeKind,
+  label: string,
+  files: int,
+  languages: list<string>,
+  summary: string?,
+  summary_stale: bool,
+  layer: string?,
+}
+
+pub type AtlasEdge = {from: string, to: string, weight: int, kind: "imports"}
+
+pub type AtlasLayer = {id: string, label: string, summary: string}
+
+pub type AtlasSource = {head: string?, index_seq: int}
+
+pub type Atlas = {
+  schema: string,
+  generated_at: string,
+  source: AtlasSource,
+  project: {name: string},
+  layers: list<AtlasLayer>,
+  nodes: list<AtlasNode>,
+  edges: list<AtlasEdge>,
+}
+
+/** A node's caption and whether the code under it changed since it was written. */
+pub type AtlasSummary = {summary: string?, stale: bool}
+
+/** The graph slice the atlas needs; `code_librarian_module_graph` returns a superset. */
+pub type AtlasGraphInput = {
+  nodes: list<{id: string, files: int, languages: list<string>}>,
+  edges: list<{from: string, to: string, weight: int}>,
+  index_seq: int,
+}
+
+/** The containing directory; top-level paths sit under the root `.`. */
+fn atlas_parent_dir(id: string) -> string? {
+  if id == "." {
+    return nil
+  }
+  const slash = id.last_index_of("/")
+  if slash <= 0 {
+    return "."
+  }
+  return id[0:slash]
+}
+
+fn atlas_label(id: string, parent: string?, project_name: string) -> string {
+  if id == "." {
+    return project_name
+  }
+  if parent && parent != "." {
+    return id[len(parent) + 1:]
+  }
+  return id
+}
+
+fn atlas_union(a: list<string>, b: list<string>) -> list<string> {
+  let seen: dict = {}
+  let out: list<string> = []
+  for item in a + b {
+    if !seen[item] {
+      seen[item] = true
+      out = out + [item]
+    }
+  }
+  return out.sorted()
+}
+
+/** Nearest ancestor that is a module or a candidate group. */
+fn atlas_raw_parent(id: string, modules: dict, groups: dict) -> string? {
+  if id == "." {
+    return nil
+  }
+  let dir = atlas_parent_dir(id)
+  while dir != nil && !modules[dir] && !groups[dir] {
+    dir = atlas_parent_dir(dir)
+  }
+  return dir
+}
+
+/** Nearest ancestor that survives collapsing single-child groups. */
+fn atlas_kept_parent(id: string, modules: dict, groups: dict, kept_groups: dict) -> string? {
+  let parent = atlas_raw_parent(id, modules, groups)
+  while parent != nil && groups[parent] && !kept_groups[parent] {
+    parent = atlas_raw_parent(parent, modules, groups)
+  }
+  return parent
+}
+
+/**
+ * Fold graph modules into a folder hierarchy. Every ancestor directory of a
+ * module becomes a group, then a group with a single child is dropped and its
+ * child re-parented, so the tree has no one-box-in-a-box chains. A module
+ * nested in another module's directory is that module's child. Every tree has
+ * one root `.` with no parent, labeled with the project name: a group, or the
+ * root module when the project has source files of its own.
+ */
+pub fn atlas_fold_nodes(graph: AtlasGraphInput, project_name: string) -> list<AtlasNode> {
+  let modules: dict = {}
+  for node in graph.nodes {
+    modules[node.id] = node
+  }
+  let groups: dict = {}
+  for node in graph.nodes {
+    let dir = atlas_parent_dir(node.id)
+    while dir != nil && !modules[dir] {
+      groups[dir] = true
+      dir = atlas_parent_dir(dir)
+    }
+  }
+  let child_count: dict = {}
+  for id in keys(modules) + keys(groups) {
+    const parent = atlas_raw_parent(id, modules, groups)
+    if parent {
+      child_count[parent] = (child_count[parent] ?? 0) + 1
+    }
+  }
+  let kept_groups: dict = {}
+  for id in keys(groups) {
+    if id == "." || (child_count[id] ?? 0) >= 2 {
+      kept_groups[id] = true
+    }
+  }
+  let nodes: dict = {}
+  for id in keys(modules) {
+    const module = modules[id]
+    const parent = atlas_kept_parent(id, modules, groups, kept_groups)
+    nodes[id] = {
+      id: id,
+      parent: parent,
+      kind: "module",
+      label: atlas_label(id, parent, project_name),
+      files: module.files,
+      languages: module.languages.sorted(),
+      summary: nil,
+      summary_stale: false,
+      layer: nil,
+    }
+  }
+  for id in keys(kept_groups) {
+    const parent = atlas_kept_parent(id, modules, groups, kept_groups)
+    nodes[id] = {
+      id: id,
+      parent: parent,
+      kind: "group",
+      label: atlas_label(id, parent, project_name),
+      files: 0,
+      languages: [],
+      summary: nil,
+      summary_stale: false,
+      layer: nil,
+    }
+  }
+  // Roll module totals up through every kept ancestor group.
+  for id in keys(modules) {
+    const module = modules[id]
+    let parent = nodes[id].parent
+    while parent != nil {
+      const group = nodes[parent]
+      if group.kind == "group" {
+        nodes[parent] = group
+          + {
+            files: group.files + module.files,
+            languages: atlas_union(group.languages, module.languages),
+          }
+      }
+      parent = group.parent
+    }
+  }
+  let out: list<AtlasNode> = []
+  for id in keys(nodes).sorted() {
+    out = out + [nodes[id]]
+  }
+  return out
+}
+
+/** Import edges between modules, sorted by endpoints. */
+pub fn atlas_edges(graph: AtlasGraphInput) -> list<AtlasEdge> {
+  let out: list<AtlasEdge> = []
+  for edge in graph.edges.sorted_by({ e -> e.from + "\n" + e.to }) {
+    out = out + [{from: edge.from, to: edge.to, weight: edge.weight, kind: "imports"}]
+  }
+  return out
+}
+
+/**
+ * Assemble the v1 atlas without captions. Pure: the caller supplies the graph
+ * and the clock and git facts, so the same inputs give the same bytes.
+ */
+pub fn atlas_assemble(
+  graph: AtlasGraphInput,
+  project_name: string,
+  head: string?,
+  generated_at: string,
+) -> Atlas {
+  return {
+    schema: ATLAS_SCHEMA,
+    generated_at: generated_at,
+    source: {head: head, index_seq: graph.index_seq},
+    project: {name: project_name},
+    layers: [],
+    nodes: atlas_fold_nodes(graph, project_name),
+    edges: atlas_edges(graph),
+  }
+}
+
+/**
+ * A model caption is stale when the folder's current hash no longer matches
+ * the one it was written against. Repository captions are read fresh from
+ * their source file on every build, so they are never stale.
+ */
+pub fn atlas_caption_summary(
+  repo_blurb: string?,
+  model_record: dict?,
+  current_hash: string,
+) -> AtlasSummary {
+  if repo_blurb {
+    return {summary: repo_blurb, stale: false}
+  }
+  const blurb = model_record?.blurb ?? ""
+  if !blurb {
+    return {summary: nil, stale: false}
+  }
+  const recorded = model_record?.content_hash ?? ""
+  return {summary: blurb, stale: !current_hash || recorded != current_hash}
+}
+
+fn atlas_git(harness: Harness, root: string, argv: list) -> string? {
+  const result = host_process_run(harness, ["git"] + argv, root, "inherit", 30000)
+  if result.exit_code != 0 {
+    return nil
+  }
+  return result.stdout
+}
+
+/** HEAD commit, or nil outside a git checkout. */
+pub fn atlas_head(harness: Harness, root: string) -> string? {
+  const out = atlas_git(harness, root, ["rev-parse", "--verify", "HEAD"])
+  const head = (out ?? "").trim()
+  if !head {
+    return nil
+  }
+  return head
+}
+
+/** Blob hashes of `paths` (git hash-object, nothing written), batched to bound argv. */
+fn atlas_untracked_hashes(harness: Harness, root: string, paths: list<string>) -> string? {
+  let out = ""
+  let start = 0
+  while start < len(paths) {
+    const batch = paths.slice(start, start + 256)
+    const hashes = atlas_git(harness, root, ["hash-object", "--"] + batch)
+    if hashes == nil {
+      return nil
+    }
+    out = out + hashes
+    start = start + 256
+  }
+  return out
+}
+
+/**
+ * Cache stamp for the working tree: HEAD, uncommitted tracked changes, and
+ * every untracked file's path and content hash. Nil outside git, which forces
+ * a rebuild.
+ */
+pub fn atlas_tree_stamp(harness: Harness, root: string, head: string?) -> string? {
+  guard head else {
+    return nil
+  }
+  // `.burin/` holds this cache and `.harn/` the runtime's own state; in a repo
+  // that does not ignore them, every run would otherwise change the stamp.
+  const outside_state = ["--", ".", ":(exclude).burin", ":(exclude).harn"]
+  const diff = atlas_git(
+    harness,
+    root,
+    ["diff", "HEAD", "--no-ext-diff", "--no-color", "--binary"] + outside_state,
+  )
+  const untracked = atlas_git(
+    harness,
+    root,
+    ["ls-files", "--others", "--exclude-standard"] + outside_state,
+  )
+  if diff == nil || untracked == nil {
+    return nil
+  }
+  let paths: list<string> = []
+  for line in untracked.split("\n") {
+    if line {
+      paths = paths + [line]
+    }
+  }
+  const contents = atlas_untracked_hashes(harness, root, paths)
+  if contents == nil {
+    return nil
+  }
+  return sha256("${ATLAS_STAMP_SCHEMA}\n${head}\n${diff}\n${untracked}\n${contents}")
+}
+
+fn atlas_read_json(fs: HarnessFs, path: string) -> unknown {
+  const raw = try {
+    fs.read_text(path)
+  } catch {
+    ""
+  }
+  if !raw {
+    return nil
+  }
+  return parse_json_or_nil(raw)
+}
+
+/**
+ * The cached atlas when it was built from this exact tree, else nil. Captions
+ * live outside git, so a caller refreshes them with `atlas_with_summaries`.
+ */
+pub fn atlas_cached(fs: HarnessFs, root: string, tree_stamp: string?) -> Atlas? {
+  guard tree_stamp else {
+    return nil
+  }
+  const stamp = atlas_read_json(fs, path_join(root, ATLAS_STAMP_RELATIVE_PATH))
+  if stamp?.schema != ATLAS_STAMP_SCHEMA || stamp?.tree_stamp != tree_stamp {
+    return nil
+  }
+  const raw = atlas_read_json(fs, path_join(root, ATLAS_RELATIVE_PATH))
+  if raw?.schema != ATLAS_SCHEMA {
+    return nil
+  }
+  const typed = try {
+    schema_expect(raw, schema_of(Atlas))
+  }
+  if !is_ok(typed) {
+    return nil
+  }
+  return unwrap(typed)
+}
+
+/** Replace every node's caption and staleness from the current caption store. */
+pub fn atlas_with_summaries(atlas: Atlas, summary_for: fn(string) -> AtlasSummary) -> Atlas {
+  let nodes: list<AtlasNode> = []
+  for node in atlas.nodes {
+    const summary = summary_for(node.id)
+    nodes = nodes + [node + {summary: summary.summary, summary_stale: summary.stale}]
+  }
+  return atlas + {nodes: nodes}
+}
+
+/**
+ * Drop nodes the project ignores, and every edge touching one. The code index
+ * walks some ignored trees (vendored package state, generated output), and a
+ * map of them is noise.
+ */
+pub fn atlas_drop_ignored(graph: AtlasGraphInput, ignored: dict) -> AtlasGraphInput {
+  let nodes: list<{id: string, files: int, languages: list<string>}> = []
+  for node in graph.nodes {
+    if !ignored[node.id] {
+      nodes = nodes + [node]
+    }
+  }
+  let edges: list<{from: string, to: string, weight: int}> = []
+  for edge in graph.edges {
+    if !ignored[edge.from] && !ignored[edge.to] {
+      edges = edges + [edge]
+    }
+  }
+  return {nodes: nodes, edges: edges, index_seq: graph.index_seq}
+}
+
+/** Node ids git ignores under `root`, as a set. Empty outside git. */
+pub fn atlas_git_ignored(harness: Harness, root: string, ids: list<string>) -> dict {
+  let paths: list<string> = []
+  for id in ids {
+    if id != "." {
+      paths = paths + [id]
+    }
+  }
+  if len(paths) == 0 {
+    return {}
+  }
+  // Exit 1 means nothing matched; anything else non-zero leaves the map whole.
+  const result = host_process_run(
+    harness,
+    ["git", "check-ignore", "--"] + paths,
+    root,
+    "inherit",
+    30000,
+  )
+  let ignored: dict = {}
+  if result.exit_code != 0 {
+    return ignored
+  }
+  for line in result.stdout.split("\n") {
+    const path = line.trim()
+    if path {
+      ignored[path] = true
+    }
+  }
+  return ignored
+}
+
+/** Index `root`, read its module graph, and assemble the atlas. */
+pub fn atlas_build(
+  code_index: HarnessCodeIndex,
+  root: string,
+  head: string?,
+  generated_at: string,
+  summary_for: fn(string) -> AtlasSummary,
+  ignored_for: fn(list<string>) -> dict,
+) -> Atlas {
+  const _ = code_index.rebuild({root: root})
+  const indexed = code_librarian_module_graph(code_index, {granularity: "module"})
+  if !indexed.indexed {
+    throw {error: "index_empty", message: "the code index measured nothing for ${root}"}
+  }
+  let ids: list<string> = []
+  for node in indexed.nodes {
+    ids = ids + [node.id]
+  }
+  const graph = atlas_drop_ignored(indexed, ignored_for(ids))
+  const project_name = path_basename(root)
+  return atlas_with_summaries(atlas_assemble(graph, project_name, head, generated_at), summary_for)
+}
+
+/** Serialize the atlas with sorted keys and a trailing newline. */
+pub fn atlas_text(atlas: Atlas) -> string {
+  return pretty(atlas) + "\n"
+}
+
+/** Write the atlas, then the stamp that vouches for it. */
+pub fn atlas_write(fs: HarnessFs, root: string, atlas: Atlas, tree_stamp: string?) -> nil {
+  const atlas_path = path_join(root, ATLAS_RELATIVE_PATH)
+  const stamp_path = path_join(root, ATLAS_STAMP_RELATIVE_PATH)
+  replace_text(fs, atlas_path, atlas_text(atlas), {create_parents: true})
+  const stamp = {schema: ATLAS_STAMP_SCHEMA, tree_stamp: tree_stamp}
+  replace_text(fs, stamp_path, json_stringify(stamp) + "\n", {create_parents: true})
+  return nil
+}

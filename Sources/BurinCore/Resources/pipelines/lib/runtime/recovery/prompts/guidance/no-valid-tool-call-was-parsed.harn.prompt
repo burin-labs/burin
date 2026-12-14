@@ -1,0 +1,1 @@
+No valid tool call was parsed. Use one raw tool call next, following the shared examples already shown in the tool contract prompt. Keep commentary minimal and do not emit markdown fences, diffs, or bare code such as `test(...)`, `it(...)`, or `expect(...)`.

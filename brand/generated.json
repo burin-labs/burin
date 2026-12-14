@@ -1,0 +1,18 @@
+{
+  "inputs": {
+    "Sources/BurinApp/Resources/AppIcon.png": "de23b459ded79adf1b1613f03b711032e1f8017917659b4a60e02e77ed06e577",
+    "brand/icon-small.svg": "04d0f1c5cf35cc3a99292aa3846c4c61e2902220dbd73fdfc04c019541eff70e",
+    "scripts/build-icon.swift": "ec2b8a8dfd5190397d1342e1b47b35355e174535b3afdf875ce0abf7513acc0a",
+    "scripts/generate-brand-assets.mjs": "9a527f75e5af1bd9df7fd75e526d1c5053d3f9c1d5568476dfa62308d46a9fb9"
+  },
+  "native": {
+    "Sources/BurinApp/Resources/AppIcon.icns": "82b0c52a72cc7b74aac63f5fa64f8153a6272d3a8fa5af5de3c38be63dbcc627",
+    "Sources/BurinApp/Assets.xcassets/AppIcon.appiconset/icon_16x16.png": "2cccdcc4daf686a4ad2dfd3e0f20cbccdf2f893985611d858a308892afa1daf0",
+    "Sources/BurinApp/Assets.xcassets/AppIcon.appiconset/icon_32x32.png": "bbbeda0d8cfd4fbd16267622eaf512b8e46178e3983baab2987780752f832bbd",
+    "Sources/BurinApp/Assets.xcassets/AppIcon.appiconset/icon_64x64.png": "1ba2048e43975658019b51c9b7bb48117ff58c0fcffc68b85ce4971ac4e3b170",
+    "Sources/BurinApp/Assets.xcassets/AppIcon.appiconset/icon_128x128.png": "fee633fce89d8e5bf4578242469c70fea97adbc2f8eee24508326af61260a358",
+    "Sources/BurinApp/Assets.xcassets/AppIcon.appiconset/icon_256x256.png": "b825167f655e74531e581fdc936c02c24d678a31069fa47f00e37d4f6e64215e",
+    "Sources/BurinApp/Assets.xcassets/AppIcon.appiconset/icon_512x512.png": "d54995c22db0a18b795a6932b27ac13ea4f2b70c7d40bfb1a8f4091d0e39688c",
+    "Sources/BurinApp/Assets.xcassets/AppIcon.appiconset/icon_1024x1024.png": "d3609d38d4b01833c4ce31203477fb3c00202c5b64e08cefc240b75b1c32a747"
+  }
+}

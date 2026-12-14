@@ -1,0 +1,120 @@
+import { source_files } from "./repository-scripts"
+
+type GraphModule = {path: string, imports: list<string>}
+
+type GraphEnvelope = {
+  schemaVersion: int,
+  ok: bool,
+  data: {modules: list<GraphModule>}?,
+  error: unknown,
+}
+
+type SyntaxSearch = {
+  result: string,
+  had_errors: bool,
+  truncated: bool,
+  matches: list<{captures: dict<string, {text: string}>}>,
+}
+
+pub type ReachabilityVerdict = {
+  modules: int,
+  entries: int,
+  reachable: int,
+  unreachable: list<string>,
+}
+
+const PIPELINES = "Sources/BurinCore/Resources/pipelines"
+
+const ENTRY_QUERY = """
+(pipeline_declaration) @pipeline
+(fn_declaration name: (identifier) @function)
+"""
+
+/** Only executable declarations count; comments, strings and tests cannot create roots. */
+pub fn has_pipeline_entry(ast: HarnessAst, source: string) -> bool {
+  const parsed = schema_expect(
+    ast.search({source: source, language: "harn", query: ENTRY_QUERY}),
+    schema_of(SyntaxSearch),
+  )
+  require parsed.result == "ok" && !parsed.had_errors && !parsed.truncated,
+    "pipeline reachability: incomplete syntax cannot establish an entry"
+  return parsed.matches.any(
+    { matched ->
+      matched.captures["pipeline"] != nil || matched.captures["function"]?.text == "main"
+    },
+  )
+}
+
+fn repository_path(root: string, subtree: string, displayed: string) -> string {
+  const absolute = path_to_posix(root)
+  const prefix = absolute.starts_with("/") ? absolute[1:] : absolute
+  if displayed.starts_with("${prefix}/") {
+    return displayed[len(prefix) + 1:]
+  }
+  return subtree ? "${subtree}/${displayed}" : displayed
+}
+
+/** Walk Harn's resolved import graph. A test-only importer never keeps production code alive. */
+pub fn pipeline_reachability(harness: Harness, root: string, harnw: string) -> ReachabilityVerdict {
+  let imports: dict<string, list<string>> = {}
+  let entries: list<string> = []
+  let production: list<string> = []
+  const roots = harness.fs.exists(path_join(root, "lib.harn")) ? [
+    PIPELINES,
+    "scripts",
+    "lib.harn",
+  ] : [PIPELINES, "scripts"]
+  for subtree in roots {
+    const result = harness.process.run(
+      {program: harnw, args: ["graph", path_join(root, subtree), "--json"]},
+    )
+    require result.success,
+      "pipeline reachability: graph failed for ${subtree}: ${result.stdout} ${result.stderr}"
+    const envelope = json_decode(result.stdout, schema_of(GraphEnvelope))?
+    require envelope.schemaVersion == 2 && envelope.ok && envelope.data != nil,
+      "pipeline reachability: invalid graph for ${subtree}"
+    require len(envelope.data.modules) > 0, "pipeline reachability: empty graph for ${subtree}"
+    const prefix = subtree == "lib.harn" ? "" : subtree
+    for module in envelope.data.modules {
+      const file = repository_path(root, prefix, module.path)
+      imports[file] = module.imports.map({ path -> repository_path(root, prefix, path) }).to_list()
+    }
+    const files = subtree == "lib.harn" ? [path_join(root, subtree)] : source_files(
+      harness.fs,
+      path_join(root, subtree),
+      [".harn"],
+    )
+    for file in files {
+      const relative = path_to_posix(unwrap(path_relative_to(file, root)))
+      if subtree == PIPELINES {
+        production.push(relative)
+      }
+      if relative.starts_with("scripts/tests/") || relative.contains("/fixtures/") {
+        continue
+      }
+      if subtree == "lib.harn" || has_pipeline_entry(harness.ast, harness.fs.read_text(file)) {
+        entries.push(relative)
+      }
+      require imports[relative] != nil, "pipeline reachability: graph omitted ${relative}"
+    }
+  }
+  require len(production) > 0 && len(entries) > 0,
+    "pipeline reachability: no production modules or entries; measured nothing"
+  let visited: dict<string, bool> = {}
+  let pending = entries
+  while len(pending) > 0 {
+    const file = pending.pop() ?? ""
+    if visited[file] ?? false {
+      continue
+    }
+    visited[file] = true
+    pending += imports[file] ?? []
+  }
+  const unreachable = production.filter({ file -> !(visited[file] ?? false) }).to_list().sorted()
+  return {
+    modules: len(production),
+    entries: len(entries),
+    reachable: len(production) - len(unreachable),
+    unreachable: unreachable,
+  }
+}

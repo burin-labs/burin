@@ -1,0 +1,272 @@
+// lib/capabilities/roles.harn
+//
+// Central catalog for worker-role capability policies. Every nested
+// agent/stage boundary should request one of these roles explicitly so
+// the tool ceiling and side-effect ceiling stay reviewable in one place.
+import { tool_annotations_registry } from "../tools/annotations"
+pub import { side_effect_level_allows_network } from "./side_effect_levels_generated"
+import { side_effect_level_rank } from "./side_effect_levels_generated"
+import { read_only_discovery_tools } from "./tool-classes"
+
+// Consequential calls remain independently governed by std/external_action;
+// this roster grants only the Harn effect ceiling needed for typed provider
+// adapters to run inside a root execution stage.
+const CONNECTED_SERVICE_TOOLS: list = [
+  "find_flights",
+  "book_test_flight",
+  "check_calendar",
+  "change_calendar",
+  "read_email",
+  "change_email",
+]
+
+fn tool_name_list(values: list) -> list {
+  let out: list = []
+  for value in values ?? [] {
+    const name = to_string(value ?? "").trim()
+    if name && !out.contains(name) {
+      out = out + [name]
+    }
+  }
+  return out
+}
+
+fn filter_tools_to_available(entry_tools: list, available_tools: list) -> list {
+  const available = tool_name_list(available_tools)
+  let filtered: list = []
+  for name in entry_tools ?? [] {
+    const rendered = to_string(name ?? "").trim()
+    if rendered && available.contains(rendered) {
+      filtered = filtered + [rendered]
+    }
+  }
+  return filtered
+}
+
+fn inferred_side_effect_level(tool_names: list, annotations: dict) -> string {
+  const normalized = tool_name_list(tool_names)
+  if len(normalized) == 0 {
+    return "read_only"
+  }
+  let best_level = "read_only"
+  let best_rank = side_effect_level_rank(best_level) ?? 0
+  for tool_name in normalized {
+    const level = annotations[tool_name]?.side_effect_level ?? ""
+    const rank = side_effect_level_rank(level) ?? 0
+    if rank > best_rank {
+      best_rank = rank
+      best_level = level
+    }
+  }
+  return best_level
+}
+
+fn append_unique(values: list, value: string) -> list {
+  const rendered = (value ?? "").trim()
+  if rendered && !values.contains(rendered) {
+    return values + [rendered]
+  }
+  return values
+}
+
+fn merge_capability(caps: dict, capability: string, op: string) -> dict {
+  const cap = (capability ?? "").trim()
+  const operation = (op ?? "").trim()
+  if !cap || !operation {
+    return caps
+  }
+  return caps + {[cap]: append_unique(caps[cap] ?? [], operation)}
+}
+
+fn tool_capabilities(tool_names: list, annotations: dict) -> dict {
+  let caps: dict = {llm: ["call"]}
+  for tool_name in tool_name_list(tool_names) {
+    const tool_caps = annotations[tool_name]?.capabilities ?? {}
+    for capability in keys(tool_caps) {
+      for op in tool_caps[capability] ?? [] {
+        caps = merge_capability(caps, capability, op)
+      }
+    }
+  }
+  return caps
+}
+
+/** Build the complete policy contract for an exact active tool roster. */
+pub fn capability_policy_for_tools(tool_names: list, sandbox_profile: string = "worktree") -> dict {
+  const tools = tool_name_list(tool_names)
+  const annotations = tool_annotations_registry()
+  return {
+    tools: tools,
+    tool_annotations: annotations,
+    capabilities: tool_capabilities(tools, annotations),
+    side_effect_level: inferred_side_effect_level(tools, annotations),
+    // A nested agent policy intersects the active ACP policy. Omitting this
+    // field lets Harn's fail-closed wire default replace an explicit
+    // unrestricted/workspace_paths choice with Worktree at child spawn.
+    sandbox_profile: sandbox_profile,
+  }
+}
+
+/** Normalize a requested role name to a known catalog entry. */
+fn normalize_capability_role(role: string) -> string {
+  match (role ?? "").trim().lower() {
+    "investigator" -> { return "investigator" }
+    "planner" -> { return "planner" }
+    "planner_synthesis" -> { return "planner_synthesis" }
+    "subagent_investigator" -> { return "subagent_investigator" }
+    "subagent_planner" -> { return "subagent_planner" }
+    "subagent_implementer" -> { return "subagent_implementer" }
+    "implementer" -> { return "implementer" }
+    "implementer_verify" -> { return "implementer_verify" }
+    "verifier" -> { return "verifier" }
+    _ -> { return "investigator" }
+  }
+}
+
+/** The authoritative role -> allowlist/ceiling catalog. */
+pub fn capability_role_catalog() -> dict {
+  return {
+    investigator: {
+      tools: read_only_discovery_tools() + ["bundle", "code_bundle"],
+      side_effect_level: "read_only",
+    },
+    planner: {
+      tools: read_only_discovery_tools() + ["bundle", "code_bundle", "ask_user"],
+      side_effect_level: "read_only",
+    },
+    planner_synthesis: {tools: [], side_effect_level: "read_only"},
+    subagent_investigator: {
+      tools: read_only_discovery_tools(),
+      side_effect_level: "read_only",
+      recursion_limit: 0,
+    },
+    subagent_planner: {
+      tools: read_only_discovery_tools(),
+      side_effect_level: "read_only",
+      recursion_limit: 0,
+    },
+    // Write-capable delegate for `dispatch` fanout children. Deliberately
+    // NARROW: `look` (read its own file + the reference the parent names) plus
+    // scoped writes — the dispatcher passes each child's `targets` so
+    // edit/delete/scaffold/codemod stay arg-bounded to the files that child owns. No
+    // repo-wide discovery (glob/search/scan_workspace): a child that can
+    // enumerate the workspace sees the sibling files being migrated in parallel
+    // and wanders off to "help" with them, burning its budget on denied writes.
+    // No `run` — the parent owns build/test verification once the fanout
+    // settles, so ten children never each spawn the suite. No web/dashboard.
+    subagent_implementer: {
+      tools: ["look", "edit", "delete", "scaffold", "run_codemod"],
+      side_effect_level: "workspace_write",
+      recursion_limit: 0,
+    },
+    implementer: {
+      tools: [
+        "look",
+        "search",
+        "scan_workspace",
+        "edit",
+        "delete",
+        "run_codemod",
+        "scaffold",
+        "ask_user",
+        "web_search",
+        "web_fetch",
+        "dashboard_get_state",
+        "dashboard_patch_state",
+        "dashboard_create_task",
+        "dashboard_update_task",
+        "dashboard_open_canvas",
+        "dashboard_attach_widget",
+        "dashboard_schedule_job",
+        "dashboard_write_bulletin",
+      ]
+        + CONNECTED_SERVICE_TOOLS,
+      side_effect_level: "network",
+    },
+    implementer_verify: {
+      tools: [
+        "look",
+        "search",
+        "scan_workspace",
+        "edit",
+        "delete",
+        "run_codemod",
+        "scaffold",
+        "run",
+        "read_command_output",
+        "ask_user",
+        "web_search",
+        "web_fetch",
+        "dashboard_get_state",
+        "dashboard_patch_state",
+        "dashboard_create_task",
+        "dashboard_update_task",
+        "dashboard_open_canvas",
+        "dashboard_attach_widget",
+        "dashboard_schedule_job",
+        "dashboard_write_bulletin",
+      ]
+        + CONNECTED_SERVICE_TOOLS,
+      side_effect_level: "network",
+    },
+    verifier: {
+      tools: ["look", "search", "run", "read_command_output"],
+      side_effect_level: "process_exec",
+    },
+  }
+}
+
+/** Build scoped write constraints for path-bearing workspace write tools. */
+fn scoped_write_constraints(target_paths: list) -> list {
+  guard len(target_paths ?? []) > 0 else {
+    return []
+  }
+  return [
+    {tool: "edit", arg_patterns: target_paths ?? [], arg_key: "path"},
+    {tool: "delete", arg_patterns: target_paths ?? [], arg_key: "path"},
+    {tool: "scaffold", arg_patterns: target_paths ?? [], arg_key: "path"},
+    {tool: "run_codemod", arg_patterns: target_paths ?? [], arg_key: "path"},
+    {tool: "run_codemod", arg_patterns: target_paths ?? [], arg_key: "paths"},
+  ]
+}
+
+/** Build a full CapabilityPolicy for a worker role. */
+pub fn capability_policy_for_role(
+  obs: HarnessObs,
+  role: string,
+  target_paths: list = [],
+  available_tools: any = nil,
+) -> dict {
+  const normalized = normalize_capability_role(role)
+  const catalog = capability_role_catalog()
+  const entry = catalog[normalized] ?? catalog?.investigator ?? {}
+  const annotations = tool_annotations_registry()
+  const apply_tool_filter = type_of(available_tools) == "list"
+  const filtered_tools = if apply_tool_filter {
+    filter_tools_to_available(entry?.tools ?? [], available_tools ?? [])
+  } else {
+    tool_name_list(entry?.tools ?? [])
+  }
+  if apply_tool_filter {
+    const trimmed_web = tool_name_list(["web_search", "web_fetch"]).filter(
+      { name -> (entry?.tools ?? []).contains(name) && !(filtered_tools ?? []).contains(name) },
+    )
+    if len(trimmed_web) > 0 {
+      obs.log_info(
+        "CAPABILITY_POLICY: role=${normalized} trimmed_optional_tools=${join(trimmed_web, ",")} ceiling=${inferred_side_effect_level(filtered_tools, annotations)}",
+      )
+    }
+  }
+  let policy = capability_policy_for_tools(filtered_tools)
+  if !apply_tool_filter && to_string(entry?.side_effect_level ?? "") != "" {
+    policy = policy + {side_effect_level: entry?.side_effect_level}
+  }
+  if entry?.recursion_limit != nil {
+    policy = policy + {recursion_limit: entry.recursion_limit}
+  }
+  const constraints = scoped_write_constraints(target_paths)
+  if len(constraints) > 0 {
+    policy = policy + {tool_arg_constraints: constraints}
+  }
+  return policy
+}

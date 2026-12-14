@@ -1,0 +1,73 @@
+import {
+  format_threshold,
+  reading_level_report,
+  render_reading_level_table,
+} from "./lib/reading-level"
+
+/**
+ * Flesch-Kincaid grade level for Markdown and MDX pages.
+ *
+ * The house style guide (docs/style-guide.md) sets a target of grade 9 or
+ * below for reader-facing pages. This makes that target measurable instead of
+ * aspirational. Run it on a page before you ship the page.
+ *
+ *   ./scripts/harnw run scripts/reading-level.harn -- docs/style-guide.md
+ *   pnpm run check:reading-level docs/your-page.md
+ *
+ * With --max, the script exits 1 when any file is above the grade you name.
+ */
+fn usage() -> string {
+  return "usage: reading-level.harn [--max <grade>] <file.md|file.mdx>..."
+}
+
+/** The path as the report shows it: relative to where the command ran. */
+fn display_path(cwd: string, path: string) -> string {
+  const prefix = cwd + "/"
+  return if path.starts_with(prefix) {
+    path[len(prefix):len(path)]
+  } else {
+    path_normalize(path)
+  }
+}
+
+fn main(harness: Harness) {
+  let max: float? = nil
+  let has_max = false
+  let files = []
+  let i = 0
+  while i < len(argv) {
+    if argv[i] == "--max" {
+      has_max = true
+      max = if i + 1 < len(argv) {
+        to_float(argv[i + 1])
+      } else {
+        nil
+      }
+      i = i + 1
+    } else if argv[i] != "--longest" {
+      files = files + [argv[i]]
+    }
+    i = i + 1
+  }
+  if len(files) == 0 {
+    harness.stdio.eprintln(usage())
+    harness.runtime.exit(2)
+  }
+  const cwd = harness.fs.cwd()
+  const pages = files.map(
+    { path -> {path: path, display: display_path(cwd, path), text: harness.fs.read_text(path)} },
+  )
+    .to_list()
+  // An unparseable --max compares false against every grade, as it always has.
+  const report = reading_level_report(pages, max)
+  for page in report.over {
+    harness.stdio.eprintln("  longest unit in ${page.path}: ${page.longest}")
+  }
+  harness.stdio.println(render_reading_level_table(report.rows))
+  if has_max && report.failures > 0 {
+    harness.stdio.eprintln(
+      "\n${report.failures} file(s) above grade ${format_threshold(max ?? 0.0)}.",
+    )
+    harness.runtime.exit(1)
+  }
+}

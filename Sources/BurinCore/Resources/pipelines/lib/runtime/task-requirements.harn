@@ -1,0 +1,610 @@
+import {
+  CompletionRequirement,
+  CompletionRequirementContract,
+  CompletionRequirementEvidenceRole,
+} from "std/agent/options_types"
+import { agent_session_messages } from "std/agent/state"
+import {
+  SessionGoalAcceptanceItem,
+  session_goal_acceptance_items_from,
+} from "../agent/session_goal"
+import {
+  explicit_lane_targets_for_task_with_options,
+  lane_target_paths_from_options,
+} from "./lane-targets"
+import { task_clauses_from_text } from "./task-clauses"
+
+const TASK_REQUIREMENT_ECHO_CAP: int = 12
+
+/**
+ * Parse explicitly-stated requirement clauses from the user's task text only.
+ * This never reads grader/verifier/oracle fields.
+ */
+pub fn task_requirement_clauses_from_text(task_text: string) -> list<string> {
+  return task_clauses_from_text(task_text, TASK_REQUIREMENT_ECHO_CAP)
+}
+
+fn task_requirement_corpus_text(value: any) -> string {
+  return to_string(value ?? "").trim()
+}
+
+fn task_requirement_message_text(message: dict) -> string {
+  const content = message?.content ?? message?.body ?? message?.text ?? ""
+  if type_of(content) == "string" {
+    return to_string(content)
+  }
+  if type_of(content) == "list" {
+    let parts: list = []
+    for item in content ?? [] {
+      const text = task_requirement_corpus_text(item?.text ?? item?.content ?? "")
+      if text {
+        parts = parts + [text]
+      }
+    }
+    return join(parts, "\n")
+  }
+  if content != nil {
+    return json_stringify(content)
+  }
+  return ""
+}
+
+/** Authored tool evidence for settling task requirements, excluding model prose. */
+pub fn task_requirement_authored_corpus(agent: HarnessAgent, session_id: string) -> string {
+  const messages = try {
+    agent_session_messages(agent, session_id)
+  } catch {
+    []
+  }
+  let parts: list = []
+  for message in messages ?? [] {
+    const role = task_requirement_corpus_text(message?.role ?? "").lower()
+    const name = task_requirement_corpus_text(message?.name ?? message?.tool_name ?? "").lower()
+    if role == "tool" || role == "tool_result"
+      || ["edit", "create", "run", "verify", "write_file"].contains(name) {
+      const text = task_requirement_message_text(message)
+      if text {
+        parts = parts + [text]
+      }
+    }
+  }
+  return join(parts, "\n").lower()
+}
+
+/**
+ * Always-on deliverable decomposition guidance for the unified loop. This is
+ * intentionally task-agnostic: the task-specific parser/enforcer below owns the
+ * concrete clause extraction and conservative completion gates.
+ */
+pub fn deliverable_completeness_directive(fs: HarnessFs) -> string {
+  return fs.render_prompt("../../partials/deliverable-completeness.harn.prompt", {}).trim()
+}
+
+/**
+ * Trim surrounding punctuation/quotes off a path-shaped token so task text like
+ * `src/foo.go:` or `"cmd/status.go"` normalizes before extension checks.
+ */
+fn task_requirement_strip_path_token(raw: string) -> string {
+  let token = (raw ?? "").trim()
+  for fence in ["`", "\"", "'", "(", ")", "[", "]", ",", ".", ":", ";"] {
+    while token.starts_with(fence) {
+      token = token[1:]
+    }
+    while token.ends_with(fence) {
+      token = token[0:len(token) - 1]
+    }
+  }
+  return token
+}
+
+/**
+ * Backticked invocations contribute their leading command word. Arguments,
+ * placeholders, and flags are too literal/noisy for completion evidence.
+ */
+fn task_requirement_backticked_command_heads(text: string) -> list<string> {
+  let candidates: list<string> = []
+  let in_tick = false
+  let current = ""
+  for ch in to_string(text ?? "").split("") {
+    if ch == "`" {
+      if in_tick && current.trim() != "" {
+        const head = to_string(current.trim().split(" ")[0] ?? "")
+        if len(head) >= 3 && !head.starts_with("-") && !head.contains("<") {
+          candidates = candidates + [to_string(head.split("(")[0] ?? "")]
+        }
+      }
+      current = ""
+      in_tick = !in_tick
+      continue
+    }
+    if in_tick {
+      current = current + ch
+    }
+  }
+  return candidates
+}
+
+/** Return a strong token candidate for one whitespace-delimited word, if any. */
+fn task_requirement_word_candidate(raw_word: string) -> string {
+  const word = task_requirement_strip_path_token(to_string(raw_word ?? "")).trim()
+  if word == "" || len(word) < 3 || word.contains("<") || word.starts_with("-") {
+    return ""
+  }
+  const lower = word.lower()
+  if word.contains("(") {
+    const callee = to_string(word.split("(")[0] ?? "")
+    if len(callee) >= 3 {
+      return callee
+    }
+    return ""
+  }
+  const ext = extname(word).lower()
+  if word.contains("/") || (ext != "" && ext != ".") {
+    return word
+  }
+  if regex_match(r"^[A-Za-z][A-Za-z0-9_.]*$", word)
+    && (lower.contains("_") || word.contains(".")
+      || regex_match(r".[A-Z]", word)
+      || regex_match(r"[0-9]", word)) {
+    return lower
+  }
+  return ""
+}
+
+fn task_requirement_word_candidates(text: string) -> list<string> {
+  let candidates: list<string> = []
+  for raw_word in to_string(text ?? "").replace("\t", " ").split(" ") {
+    const candidate = task_requirement_word_candidate(raw_word)
+    if candidate {
+      candidates = candidates + [candidate]
+    }
+  }
+  return candidates
+}
+
+fn task_requirement_normalized_distinct_tokens(raw_candidates: list<string>) -> list<string> {
+  let tokens: list<string> = []
+  for raw in raw_candidates {
+    const token = task_requirement_strip_path_token(to_string(raw ?? "")).trim().lower()
+    if token != "" && len(token) >= 3 && !tokens.contains(token) {
+      tokens = tokens + [token]
+    }
+  }
+  return tokens
+}
+
+/**
+ * Extract strong, distinctive entrypoint tokens from a requirement clause:
+ * paths, file names, function callees, backticked command heads, and code-shaped
+ * identifiers. Generic prose is intentionally ignored.
+ */
+pub fn task_clause_strong_tokens(clause: string) -> list<string> {
+  const text = to_string(clause ?? "")
+  guard text.trim() else {
+    return []
+  }
+  return task_requirement_normalized_distinct_tokens(
+    task_requirement_backticked_command_heads(text) + task_requirement_word_candidates(text),
+  )
+}
+
+/** True when any token in `tokens` appears as a substring of `haystack`. */
+pub fn task_clause_any_token_present(tokens: list<string>, haystack: string) -> bool {
+  for token in tokens {
+    if haystack.contains(to_string(token ?? "")) {
+      return true
+    }
+  }
+  return false
+}
+
+pub fn task_clause_contains_any(text: string, needles: list<string>) -> bool {
+  const haystack = to_string(text ?? "").lower()
+  for needle in needles {
+    if haystack.contains(to_string(needle ?? "").lower()) {
+      return true
+    }
+  }
+  return false
+}
+
+pub fn task_clause_actionable_artifact(clause: string) -> bool {
+  return task_clause_contains_any(
+    clause,
+    [
+      "add ",
+      "create ",
+      "define ",
+      "implement ",
+      "register ",
+      "wire ",
+      "expose ",
+      "support ",
+      "route ",
+      "handler ",
+      "endpoint ",
+    ],
+  )
+}
+
+pub fn task_clause_mentions_cli_deliverable(clause: string) -> bool {
+  const text = to_string(clause ?? "").lower()
+  if !task_clause_actionable_artifact(text) {
+    return false
+  }
+  return text.contains(" cli")
+    || text.contains("cli ")
+    || text.contains("subcommand")
+    || text.contains(" command")
+    || text.contains("cmd/")
+}
+
+pub fn task_clause_mentions_route_deliverable(clause: string) -> bool {
+  const text = to_string(clause ?? "").lower()
+  if !task_clause_actionable_artifact(text) {
+    return false
+  }
+  return text.contains("route")
+    || text.contains("endpoint")
+    || text.contains("handler")
+    || text.contains(" api")
+}
+
+pub fn task_clause_cli_evidence_present(corpus: string) -> bool {
+  return task_clause_contains_any(
+    corpus,
+    [
+      "use:",
+      "addcommand",
+      "cobra.command",
+      "newcommand",
+      "subcommand",
+      "cli/",
+      "cmd/",
+      "bin/",
+      "src/main.",
+      "main.zig",
+      "main.go",
+      "main.rs",
+      "main.py",
+      "argparse",
+      "commander",
+      "program.command",
+      "click.command",
+      "clap::",
+      "command::new",
+      "structopt",
+      "urfave/cli",
+    ],
+  )
+}
+
+pub fn task_clause_route_evidence_present(clause: string, corpus: string) -> bool {
+  const text = to_string(clause ?? "").lower()
+  const route_evidence = task_clause_contains_any(
+    corpus,
+    [
+      "routes.",
+      "routes/",
+      "routes.go",
+      "handlefunc",
+      "mux.handle",
+      "router.",
+      ".handle(",
+      ".get(",
+      " get \"",
+      " get '",
+      "http.methodget",
+      "route(",
+    ],
+  )
+  const handler_evidence = task_clause_contains_any(
+    corpus,
+    ["handlers/", "handlerfunc", "handler(", "handle_", "handle-", "def handle", "func handle"],
+  )
+  if text.contains("route") && !route_evidence {
+    return false
+  }
+  if text.contains("handler") && !handler_evidence {
+    return false
+  }
+  if text.contains("endpoint") && !(route_evidence || handler_evidence) {
+    return false
+  }
+  if text.contains(" api") && !(route_evidence || handler_evidence) {
+    return false
+  }
+  return route_evidence || handler_evidence
+}
+
+pub fn task_clause_artifact_evidence_satisfied(clause: string, corpus: string) -> bool {
+  if task_clause_mentions_cli_deliverable(clause) && !task_clause_cli_evidence_present(corpus) {
+    return false
+  }
+  if task_clause_mentions_route_deliverable(clause)
+    && !task_clause_route_evidence_present(clause, corpus) {
+    return false
+  }
+  return true
+}
+
+pub fn task_requirement_clause_addressed(clause: string, corpus: string) -> bool {
+  if !task_clause_artifact_evidence_satisfied(clause, corpus) {
+    return false
+  }
+  const tokens = task_clause_strong_tokens(clause)
+  if len(tokens) == 0 {
+    return task_clause_mentions_cli_deliverable(clause)
+      || task_clause_mentions_route_deliverable(clause)
+  }
+  return task_clause_any_token_present(tokens, corpus)
+}
+
+fn task_requirement_contract_verify_command(contract: dict = {}) -> string {
+  return to_string(
+    contract?.verify_command ?? contract?.verifyCommand ?? contract?.verification_command
+      ?? contract?.verificationCommand
+      ?? contract?.verify
+      ?? "",
+  )
+    .trim()
+}
+
+fn task_requirement_contract_items(
+  harness: Harness,
+  task_text: string,
+  contract: dict = {},
+) -> list {
+  let items: list = []
+  const targets = explicit_lane_targets_for_task_with_options(harness, task_text, contract)
+  for path in targets {
+    const clean_path = to_string(path ?? "").trim()
+    if clean_path {
+      items = items
+        + [{text: "Modify the exact target path `${clean_path}`.", source: "target_path"}]
+    }
+  }
+  const verify_command = task_requirement_contract_verify_command(contract)
+  if verify_command {
+    items = items
+      + [
+        {
+          text: "Run the exact scoped verification command `${verify_command}`.",
+          source: "verify_command",
+        },
+        {
+          text:
+            "The scoped verification command is the acceptance bar; whole-suite green is NOT the bar when the repo has pre-existing unrelated failures.",
+          source: "verification_scope",
+        },
+      ]
+  }
+  return items
+}
+
+/** Drop empty and repeated rows, keeping the first occurrence of each text. */
+fn task_requirement_dedupe_items(raw_items: list) -> list {
+  let seen: dict = {}
+  let items: list = []
+  for raw in raw_items ?? [] {
+    const text = to_string(raw?.text ?? "").trim()
+    if !text || (seen[text] ?? false) {
+      continue
+    }
+    seen = seen + {[text]: true}
+    items = items + [raw]
+  }
+  return items
+}
+
+pub fn task_requirement_acceptance_items(
+  harness: Harness,
+  task_text: string,
+  acceptance: string = "",
+  contract: dict = {},
+) -> list {
+  let raw_items: list = []
+  for clause in task_requirement_clauses_from_text(task_text) {
+    raw_items = raw_items + [{text: clause, source: "task"}]
+  }
+  const acceptance_text = to_string(acceptance ?? "").trim()
+  if acceptance_text {
+    let acceptance_items: list = []
+    for clause in task_requirement_clauses_from_text("Acceptance:\n" + acceptance_text) {
+      acceptance_items = acceptance_items + [{text: clause, source: "acceptance"}]
+    }
+    if len(acceptance_items) == 0 {
+      acceptance_items = acceptance_items + [{text: acceptance_text, source: "acceptance"}]
+    }
+    raw_items = raw_items + acceptance_items
+  }
+  raw_items = raw_items + task_requirement_contract_items(harness, task_text, contract)
+  return task_requirement_dedupe_items(raw_items)
+}
+
+/**
+ * Acceptance rows that something DECLARED backs: a verifier the host or user
+ * named, an explicit target path, or acceptance prose someone actually wrote.
+ *
+ * THE DISTINCTION THIS EXISTS TO HOLD (bc#7759). `task_requirement_acceptance_items`
+ * also splits the request's own wording into clauses. That is useful as
+ * recitation prose, and it is not an acceptance criterion: it turned
+ * "What does this repo do?" into one formal row and a review request into
+ * three, which is the invented obligation the whole-task catch-all was,
+ * arriving through the clause parser instead of the fallback. Only the rows
+ * below reach the completion ledger, and they reach it on default settings
+ * rather than behind an experiment flag.
+ */
+pub fn task_requirement_declared_acceptance_items(
+  harness: Harness,
+  task_text: string,
+  acceptance: string = "",
+  contract: dict = {},
+) -> list {
+  let raw_items: list = []
+  const acceptance_text = to_string(acceptance ?? "").trim()
+  if acceptance_text {
+    let acceptance_items: list = []
+    for clause in task_requirement_clauses_from_text("Acceptance:\n" + acceptance_text) {
+      acceptance_items = acceptance_items + [{text: clause, source: "acceptance"}]
+    }
+    if len(acceptance_items) == 0 {
+      acceptance_items = acceptance_items + [{text: acceptance_text, source: "acceptance"}]
+    }
+    raw_items = raw_items + acceptance_items
+  }
+  // Target paths the host DECLARED in typed input, never paths a heuristic
+  // recovered from the request's wording. `explicit_lane_targets_for_task_with_options`
+  // unions both, and the parsed half is the same invented-obligation class as
+  // the catch-all: a GitHub PR trigger whose context block lists changed files
+  // turned an "inspect this" request into acceptance rows about editing them.
+  for path in lane_target_paths_from_options(contract) {
+    const clean_path = to_string(path ?? "").trim()
+    if clean_path {
+      raw_items = raw_items
+        + [{text: "Modify the exact target path `${clean_path}`.", source: "target_path"}]
+    }
+  }
+  // A DECLARED VERIFIER DELIBERATELY PRODUCES NO ROW, and that is a finding
+  // rather than an omission. The verifier is already a deterministic gate that
+  // decides the run; expressing it a second time as a ledger row creates a
+  // weaker second authority that vetoes verified-green work whenever the judge
+  // answers without itemizing it. Removing that hazard needs an unreported
+  // verification-only row to be closed by its own passing receipt, and Harn
+  // refuses that on purpose: a receipt says one verifier passed, not that it
+  // exercised the thing the row names. Three owned Harn tests encode the
+  // refusal, so the verifier keeps owning acceptance through the gate.
+  return task_requirement_dedupe_items(raw_items)
+}
+
+/**
+ * Which evidence closes one acceptance row.
+ *
+ * Decided from the row's typed `source` and from whether the contract declares
+ * a verifier — never from the wording of the row, which is authored prose and
+ * cannot carry a contract.
+ *
+ * Harn's vocabulary is two roles, and omitting `evidence_roles` inherits BOTH,
+ * so an authored row used to be closeable by the model asserting it. Every row
+ * states its roles, so there is no default left to inherit.
+ *
+ * The rule: when the task declares a verifier, prose does not close a row.
+ * The verifier's own row is settled by its passing receipt alone. An authored
+ * semantic row accepts only runtime-derived evidence, the verifier receipt or
+ * the recorded mutation summary, and never the assistant's own output. It also
+ * carries a second role on purpose: Harn settles a row from a receipt only when
+ * verification is its sole role, and one green command must not close every
+ * semantic row, so these rows need Harn's assessment tying evidence to their
+ * own requirement ID. When the task declares no verifier, prose is the only
+ * evidence there is, and the row says so out loud rather than by omission.
+ */
+fn acceptance_row_evidence_roles(
+  item: any,
+  verify_command: string,
+) -> list<CompletionRequirementEvidenceRole> {
+  if to_string(item?.source ?? "") == "verify_command" {
+    return ["deterministic_verification"]
+  }
+  return if to_string(verify_command ?? "").trim() {
+    ["deterministic_verification", "mutation_summary"]
+  } else {
+    ["assistant_output"]
+  }
+}
+
+/**
+ * Project the frozen Burin acceptance ledger into Harn's completion-judge
+ * contract. The ledger is the whole input: rows the session actually declared,
+ * and nothing else.
+ *
+ * THE DEFECT THIS EXISTS TO KILL (bc#7759). This used to fall back to the whole
+ * task statement as one synthesized "catch-all" row whenever nobody had written
+ * acceptance criteria. That invented an obligation out of the request itself,
+ * so `Say hello.` acquired a formal acceptance item (`say-hello-edb3b4d6`) that
+ * the completion judge then had to itemize. A judge answering with a plain
+ * verdict left the row unassessed, the completion fell closed, the feedback was
+ * identical on every iteration, and the run terminated as `policy_thrash`.
+ * The whole failure mode was manufactured by a requirement no one asked for.
+ *
+ * An acceptance row now exists only where something real backs it: a criterion
+ * the user or host wrote, a declared target path, or a declared verifier. A
+ * conversational task with nothing checkable projects no contract at all, and
+ * the judge is asked only its holistic done/continue question. The task
+ * statement is no longer a parameter, because it is no longer a source of rows.
+ */
+pub fn task_completion_requirement_contract(
+  frozen_items: list<SessionGoalAcceptanceItem> = [],
+  verify_command: string = "",
+) -> CompletionRequirementContract? {
+  const items = session_goal_acceptance_items_from(frozen_items)
+  if len(items) == 0 {
+    return nil
+  }
+  let requirements: list<CompletionRequirement> = []
+  for item in items {
+    // Standing policy is prose the model should read, never work the agent can
+    // close. As a ledger row it is unmeetable by construction, so the gate
+    // could never accept. `task_requirement_standing_policy_items` keeps it
+    // reaching the model on its own path.
+    if task_requirement_standing_policy_item(item) {
+      continue
+    }
+    // A verifier row is settled by the verifier's own passing receipt. Harn
+    // reads a receipt as settling an item only when the item's evidence kind IS
+    // verification; leaving the default roles (which include assistant_output)
+    // would make a green verifier unable to close its own row and hand the veto
+    // to the judge's citation formatting instead.
+    requirements = requirements
+      + [
+        {
+          requirement_id: item.id,
+          name: item.text,
+          evidence_roles: acceptance_row_evidence_roles(item, verify_command),
+        },
+      ]
+  }
+  if len(requirements) == 0 {
+    return nil
+  }
+  return {requirements: requirements}
+}
+
+/**
+ * Standing policy rows ride in the frozen ledger so they reach the model, but
+ * they are not work the agent can close. They are never "open", so an open-item
+ * delta must render them separately or lose them.
+ */
+pub fn task_requirement_standing_policy_item(item: any) -> bool {
+  return to_string(item?.source ?? "").trim() == "verification_scope"
+}
+
+pub fn task_requirement_item_statuses(items: list, corpus: string) -> list {
+  let statuses: list = []
+  for item in items ?? [] {
+    const text = to_string(item?.text ?? item).trim()
+    if !text {
+      continue
+    }
+    statuses = statuses
+      + [
+        {
+          id: to_string(item?.id ?? "").trim(),
+          text: text,
+          source: to_string(item?.source ?? "task").trim(),
+          addressed: task_requirement_standing_policy_item(item)
+            || task_requirement_clause_addressed(text, corpus),
+        },
+      ]
+  }
+  return statuses
+}
+
+pub fn task_requirement_open_items(items: list, corpus: string) -> list {
+  let open_items: list = []
+  for status in task_requirement_item_statuses(items, corpus) {
+    if !(status?.addressed ?? false) {
+      open_items = open_items + [status]
+    }
+  }
+  return open_items
+}

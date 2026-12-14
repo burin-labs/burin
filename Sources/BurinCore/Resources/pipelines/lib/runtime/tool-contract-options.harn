@@ -1,0 +1,25 @@
+import { TEXT_ONLY_EDIT_ACTIONS, precise_edit_tools_enabled } from "../host/precise-edit-tools"
+import { capture_declared_verifier_authority } from "../host/run-trust"
+import { typed_test_authoring_write_admission_input } from "./test-authoring-intent"
+
+/** Normalize the immutable task facts captured by live tool handlers. */
+pub fn tool_contract_options_for_input(
+  harness: Harness,
+  input: dict = {},
+  agent_context_profile: dict = {},
+  live_turn: bool = false,
+) -> dict {
+  const profile = if precise_edit_tools_enabled(harness) {
+    agent_context_profile
+  } else {
+    agent_context_profile + {edit_actions: TEXT_ONLY_EDIT_ACTIONS}
+  }
+  return {
+    tool_format: input?.selected_tool_format ?? input?.tool_format ?? "",
+    agent_context_profile: profile,
+    verifier_authority: capture_declared_verifier_authority(harness.runtime, input),
+    write_admission_input: typed_test_authoring_write_admission_input(input),
+    bind_service_credentials: live_turn,
+    enabled_service_providers: input?.connected_services?.enabled ?? [],
+  }
+}

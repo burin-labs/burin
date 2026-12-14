@@ -1,0 +1,25 @@
+import {
+  issue_ask_heading_declares_asks,
+  issue_ask_obligation_intro,
+  issue_ask_plain_label,
+} from "../../../Sources/BurinCore/Resources/pipelines/lib/runtime/issue-ask-headings"
+
+type Headings = list<string>
+
+fn main(harness: Harness) {
+  const headings = schema_expect(json_parse(argv[0] ?? "null"), schema_of(Headings))
+  require len(headings) > 0, "heading parity requires a measured corpus"
+  harness.stdio.println(
+    json_stringify(
+      headings.map(
+        { heading ->
+          [
+            issue_ask_heading_declares_asks(heading),
+            issue_ask_obligation_intro(heading),
+            issue_ask_plain_label(heading),
+          ]
+        },
+      ),
+    ),
+  )
+}

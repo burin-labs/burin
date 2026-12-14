@@ -1,0 +1,158 @@
+[
+  {
+    "name": "workflow_bundle_validate",
+    "description": "Validate a workflow bundle JSON file at PATH and return the validator report.",
+    "annotations": {
+      "kind": "read",
+      "side_effect_level": "read_only",
+      "arg_schema": {
+        "path_params": [
+          "bundle"
+        ],
+        "arg_aliases": {},
+        "required": []
+      },
+      "capabilities": {
+        "workspace": [
+          "read_text"
+        ]
+      },
+      "emits_artifacts": false,
+      "result_readers": [],
+      "inline_result": true
+    },
+    "arg_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "bundle": {
+          "description": "Filesystem path to a portable workflow bundle JSON file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bundle"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "workflow_bundle_preview",
+    "description": "Preview a workflow bundle: return the normalized graph, validation report, mermaid text, triggers, connectors, and editable fields.",
+    "annotations": {
+      "kind": "read",
+      "side_effect_level": "read_only",
+      "arg_schema": {
+        "path_params": [
+          "bundle"
+        ],
+        "arg_aliases": {},
+        "required": []
+      },
+      "capabilities": {
+        "workspace": [
+          "read_text"
+        ]
+      },
+      "emits_artifacts": false,
+      "result_readers": [],
+      "inline_result": true
+    },
+    "arg_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "bundle": {
+          "description": "Filesystem path to a portable workflow bundle JSON file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bundle"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "workflow_bundle_capability_ceiling",
+    "description": "Compute the capability ceiling that running this bundle would request of its parent runtime.",
+    "annotations": {
+      "kind": "think",
+      "side_effect_level": "read_only",
+      "arg_schema": {
+        "path_params": [
+          "bundle"
+        ],
+        "arg_aliases": {},
+        "required": []
+      },
+      "capabilities": {},
+      "emits_artifacts": false,
+      "result_readers": [],
+      "inline_result": true
+    },
+    "arg_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "bundle": {
+          "description": "Filesystem path to a portable workflow bundle JSON file.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "bundle"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "name": "workflow_patch_validate",
+    "description": "Apply a workflow patch JSON to a bundle in memory, run bundle validation, compute the structural diff and capability delta, and return the report.",
+    "annotations": {
+      "kind": "read",
+      "side_effect_level": "read_only",
+      "arg_schema": {
+        "path_params": [
+          "bundle"
+        ],
+        "arg_aliases": {},
+        "required": []
+      },
+      "capabilities": {
+        "workspace": [
+          "read_text"
+        ]
+      },
+      "emits_artifacts": false,
+      "result_readers": [],
+      "inline_result": true
+    },
+    "arg_schema": {
+      "additionalProperties": false,
+      "properties": {
+        "bundle": {
+          "description": "Filesystem path to a portable workflow bundle JSON file.",
+          "type": "string"
+        },
+        "parent_ceiling": {
+          "description": "Optional CapabilityPolicy of the executing parent context. The patch is rejected when it widens this ceiling.",
+          "type": "object"
+        },
+        "patch": {
+          "description": "Either an inline workflow patch object or a path string to a patch JSON file.",
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object"
+            }
+          ]
+        }
+      },
+      "required": [
+        "bundle",
+        "patch"
+      ],
+      "type": "object"
+    }
+  }
+]

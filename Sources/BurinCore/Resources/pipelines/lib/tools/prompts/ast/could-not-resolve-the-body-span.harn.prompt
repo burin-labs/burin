@@ -1,0 +1,1 @@
+Could not resolve the body span of '{{ class_name }}' in {{ path }}. Use edit({ action: "replace_range", ... }) over its current line span instead.

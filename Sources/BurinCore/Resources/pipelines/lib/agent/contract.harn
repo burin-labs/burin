@@ -1,0 +1,4 @@
+/** Return the DONE sentinel string used to signal task completion. */
+pub fn done_sentinel() -> string {
+  return "##DONE##"
+}

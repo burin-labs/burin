@@ -1,0 +1,77 @@
+// tests/test_verifier_evidence_absence.harn
+//
+// The falsifier for lib/types/verifier-evidence: a verifier fact must never say
+// a pass when no command was declared.
+//
+// The four headless sessions on release binary 58a95e2 all ended terminal by
+// sentinel over a verifier that had run and failed, and the completion gate
+// accepted `done` anyway. The accepting boundary's own receipt carries the
+// producer: `observed: "passed"` beside `command: ""` and
+// `oracle_expected: false`. Nothing ran, nothing was expected, and the reading
+// said it passed.
+//
+// That fact is not merely untidy. The harness arbitration converts a model
+// judge's `failed_verification` refusal into an acceptance on
+// `observed == "passed"` alone, so the receipts record
+// `converted_from: "failed_verification_contradicted_by_gate"` on runs whose
+// verifier never existed. A gate that never looked outranked a judge that did.
+//
+// The invariant was already written on the type and simply not enforced:
+// `observed` never promotes absence to success. The direction control is the
+// load-bearing half — a red reading with no declared command must stay red,
+// because downgrading it would promote absence to success from the other side.
+import { verifier_not_run, verifier_ran } from "../../pipelines/lib/types/verifier-evidence"
+
+pipeline test_a_pass_with_no_declared_command_is_recorded_as_not_run(harness: Harness) {
+  const evidence = verifier_ran("", true)
+  assert(!evidence.oracle_expected, "no command means no oracle was expected")
+  assert_eq(
+    evidence.observed,
+    "not_run",
+    "and with no oracle expected, a pass is a reading of nothing; it must record what happened",
+  )
+}
+
+pipeline test_a_whitespace_command_is_no_command(harness: Harness) {
+  // `oracle_expected` is derived from the trimmed command, so the observation
+  // has to be judged against the same trimmed reading or the two disagree again
+  // one space later.
+  const evidence = verifier_ran("   ", true)
+  assert(!evidence.oracle_expected, "whitespace is not a declared command")
+  assert_eq(evidence.observed, "not_run", "so it cannot carry a pass either")
+}
+
+pipeline test_a_failure_with_no_declared_command_is_preserved(harness: Harness) {
+  // THE DIRECTION CONTROL. The fix must not become "absence normalizes to
+  // not_run", which would erase a real red and complete the run it should stop.
+  const evidence = verifier_ran("", false)
+  assert(!evidence.oracle_expected, "still no oracle expected")
+  assert_eq(evidence.observed, "failed", "but a failure nobody declared a command for is a failure")
+}
+
+pipeline test_a_declared_command_keeps_every_reading(harness: Harness) {
+  // The other direction control. With a real command the constructor must be
+  // inert, or the guard passes by flattening every reading it sees.
+  const command = "pytest -q tests/test_calc.py"
+  const passed = verifier_ran(command, true)
+  assert(passed.oracle_expected, "a declared command expects an oracle")
+  assert_eq(passed.observed, "passed", "and a real pass survives untouched")
+  assert_eq(passed.command, command, "with the command it was declared with")
+  assert_eq(verifier_ran(command, false).observed, "failed", "a red survives untouched")
+  assert_eq(verifier_not_run(command).observed, "not_run", "so does an unrun oracle")
+}
+
+pipeline test_the_arbitration_can_no_longer_read_a_pass_out_of_absence(harness: Harness) {
+  // The specimen, stated as the property the receipts violated. The upstream
+  // conversion requires `observed == "passed"`; on the four sessions that was
+  // true while `oracle_expected` was false. No constructible fact may hold both
+  // again, which is the whole claim in one assertion.
+  const constructible = [verifier_ran("", true), verifier_ran("", false), verifier_not_run("")]
+  for evidence in constructible {
+    assert(
+      !(evidence.observed == "passed" && !evidence.oracle_expected),
+      "no verifier fact may report a pass while reporting that no oracle was expected; got: "
+        + json_stringify(evidence),
+    )
+  }
+}

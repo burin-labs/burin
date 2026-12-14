@@ -1,0 +1,119 @@
+import { EVALUATOR_CALL_ROLE, with_call_role } from "../lib/runtime/call-roles"
+import { cached_structured_call } from "../lib/runtime/llm-caller"
+import { maybe_install_llm_mock_fixture } from "../lib/runtime/llm-mock-fixtures"
+import { parse_json_or_nil } from "../lib/types/coerce"
+
+fn load_json_file(fs: HarnessFs, path: any) {
+  const parsed = parse_json_or_nil(fs.read_text(path))
+  guard parsed != nil else {
+    throw "Failed to parse JSON file: ${path}"
+  }
+  return parsed
+}
+
+fn evaluator_options(env: HarnessEnv, system: string) {
+  let opts = {system: system, temperature: 0, max_tokens: 900, timeout_ms: 20000, schema_retries: 2}
+  const model = env.get_or("BURIN_EVAL_MODEL_EVALUATOR", env.get_or("BURIN_EVAL_MODEL", ""))
+  if model != "" {
+    opts = opts + {model: model}
+  }
+  const provider_override = env.get_or("BURIN_EVAL_PROVIDER_EVALUATOR", "")
+  if env.get_or("BURIN_LLM_MOCK_PATH", "") != "" {
+    opts = opts + {provider: "mock"}
+  } else if provider_override != "" {
+    opts = opts + {provider: provider_override}
+  } else if model != "" && starts_with(model, "local:") {
+    opts = opts + {provider: "auto"}
+  }
+  return opts
+}
+
+fn evaluator_schema() {
+  return {
+    type: "object",
+    properties: {
+      scores: {
+        type: "object",
+        properties: {
+          correctness: {type: "integer"},
+          style_match: {type: "integer"},
+          convention_match: {type: "integer"},
+          scope_discipline: {type: "integer"},
+          turn_efficiency: {type: "integer"},
+        },
+        required: [
+          "correctness",
+          "style_match",
+          "convention_match",
+          "scope_discipline",
+          "turn_efficiency",
+        ],
+      },
+      findings: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            category: {type: "string"},
+            severity: {type: "string"},
+            message: {type: "string"},
+            evidence: {type: "string"},
+          },
+          required: ["category", "severity", "message", "evidence"],
+        },
+      },
+    },
+    required: ["scores", "findings"],
+  }
+}
+
+fn evaluator_system(fs: HarnessFs, input: any) {
+  return fs.render_prompt(
+    "@partials/evaluator/system.harn.prompt",
+    {rubric_json: json_stringify(input?.rubric ?? {})},
+  )
+}
+
+fn evaluator_prompt(fs: HarnessFs, input: any) {
+  return fs.render_prompt(
+    "@partials/evaluator/task.harn.prompt",
+    {
+      eval_name: input?.eval_name ?? "",
+      rubric_task_type: input?.rubric_task_type ?? "",
+      task_text: input?.task_text ?? "",
+      rubric_json: json_stringify(input?.rubric ?? {}),
+      run_summary: input?.run_summary ?? "",
+      transcript_summary: input?.transcript_summary ?? "",
+      final_diff: input?.final_diff ?? "",
+      run_log_excerpt: input?.run_log_excerpt ?? "",
+      few_shot_json: json_stringify(input?.rubric?.few_shot ?? []),
+      summary_json: json_stringify(input?.summary_json ?? {}),
+    },
+  )
+}
+
+pipeline default(harness: Harness) {
+  guard len(argv) > 1 else {
+    throw "Usage: harn run evaluator.harn -- <input.json> <output.json>"
+  }
+  const _ = maybe_install_llm_mock_fixture(harness)
+  const input = load_json_file(harness.fs, argv[0])
+  const envelope = cached_structured_call(
+    harness,
+    evaluator_prompt(harness.fs, input),
+    evaluator_schema(),
+    with_call_role(
+      evaluator_options(harness.env, evaluator_system(harness.fs, input)),
+      EVALUATOR_CALL_ROLE,
+    ),
+  )
+  if !(envelope?.ok ?? false) {
+    harness.stdio.println(
+      "evaluator_call_failed category=${envelope?.error_category ?? "unknown"} attempts=${envelope?.attempts ?? 0} error=${envelope?.error ?? ""}",
+    )
+  }
+  const data = envelope?.data ?? {}
+  harness.fs.write_text(argv[1], json_stringify(data))
+  harness.stdio.println("rubric_task_type=${input?.rubric_task_type ?? ""}")
+  harness.stdio.println("output=${argv[1]}")
+}

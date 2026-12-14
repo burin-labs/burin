@@ -1,0 +1,118 @@
+import { local_model_admission, residency_summary } from "../lib/local-model-preflight"
+import { HostResidency, ResidentModel } from "../lib/local-model-residency"
+
+fn host(models: list<ResidentModel>) -> HostResidency {
+  return {attempted: true, unreadable: [], models: models}
+}
+
+fn holding(runtime: string, model: string, size: int?) -> ResidentModel {
+  return {runtime: runtime, model: model, sizeBytes: size, source: "probe"}
+}
+
+pipeline test_a_clear_host_admits_and_says_nothing(harness: Harness) {
+  const admitted = local_model_admission(host([]), "qwen3.6:35b")
+  assert_eq(admitted.admitted, true)
+  assert_eq(admitted.state, "clear")
+  assert_eq(admitted.reason, "")
+  // The wanted model already being there is also clear: no displacement.
+  assert_eq(
+    local_model_admission(host([holding("ollama", "qwen3.6:35b", 1)]), "qwen3.6:35b").admitted,
+    true,
+  )
+}
+
+/**
+ * The refusal replaces a bare "internal reason: provider error".
+ *
+ * That message is what seven of seven dogfood sessions ended on while the
+ * machine was full, and it sent the reader to the provider instead of the host.
+ * So the refusal has to name the model, the runtime holding it, and the size.
+ */
+pipeline test_a_refusal_names_the_model_the_runtime_and_the_size(harness: Harness) {
+  const refused = local_model_admission(
+    host([holding("ollama", "devstral-small-2:24b", 20011936644)]),
+    "qwen3.6:35b",
+  )
+  assert_eq(refused.admitted, false)
+  assert_eq(refused.state, "would_evict")
+  assert(contains(refused.reason, "devstral-small-2:24b"), "the resident model")
+  assert(contains(refused.reason, "ollama"), "the runtime holding it")
+  assert(contains(refused.reason, "20.0 GB"), "and how much it is holding")
+  assert(contains(refused.reason, "qwen3.6:35b"), "and what was being started")
+  assert_eq(len(refused.evicts), 1)
+}
+
+/**
+ * An unmeasured host is refused, and this is the whole point.
+ *
+ * The defect being closed is a reading that could not tell "nothing is
+ * resident" from "I could not see". Admitting on the second rebuilds it one
+ * layer up, where it would be harder to find.
+ */
+pipeline test_an_unmeasured_host_is_refused_not_warned(harness: Harness) {
+  const nothing_asked = local_model_admission(
+    {attempted: false, unreadable: [], models: []},
+    "qwen3.6:35b",
+  )
+  assert_eq(nothing_asked.admitted, false)
+  assert_eq(nothing_asked.state, "unknown")
+  assert(contains(nothing_asked.reason, "an unmeasured host is not an empty one"))
+  // A runtime asked and silent, with an empty model list: the shape that reads
+  // as a free host if the two are folded together.
+  const silent = local_model_admission(
+    {attempted: true, unreadable: ["ollama"], models: []},
+    "qwen3.6:35b",
+  )
+  assert_eq(silent.admitted, false)
+  assert(contains(silent.reason, "ollama"))
+}
+
+/**
+ * Both overrides admit, and both say so in the reason.
+ *
+ * An override that admitted silently would leave a run that displaced somebody,
+ * or started blind, indistinguishable from one that was simply clear.
+ */
+pipeline test_an_override_admits_and_records_that_it_did(harness: Harness) {
+  const evicting = local_model_admission(
+    host([holding("ollama", "devstral-small-2:24b", 20011936644)]),
+    "qwen3.6:35b",
+    true,
+  )
+  assert_eq(evicting.admitted, true)
+  assert_eq(evicting.state, "would_evict", "the state is unchanged; only the decision moved")
+  assert(contains(evicting.reason, "the operator allowed"))
+  assert(contains(evicting.reason, "devstral-small-2:24b"), "and still names who is displaced")
+  const unmeasured = local_model_admission(
+    {attempted: true, unreadable: ["ollama"], models: []},
+    "qwen3.6:35b",
+    false,
+    true,
+  )
+  assert_eq(unmeasured.admitted, true)
+  assert_eq(unmeasured.state, "unknown")
+  assert(contains(unmeasured.reason, "without knowing what this host holds"))
+  // The eviction override does NOT admit an unmeasured host, and vice versa.
+  // One decision must not quietly grant the other.
+  assert_eq(
+    local_model_admission({attempted: true, unreadable: ["ollama"], models: []}, "q", true)
+      .admitted,
+    false,
+  )
+  assert_eq(
+    local_model_admission(host([holding("ollama", "other", 1)]), "q", false, true).admitted,
+    false,
+  )
+}
+
+pipeline test_the_summary_separates_unmeasured_from_empty(harness: Harness) {
+  assert_eq(residency_summary({attempted: false, unreadable: [], models: []}), "unmeasured")
+  assert_eq(residency_summary(host([])), "nothing resident")
+  // A silent runtime beside an empty model list is UNMEASURED, not empty. On the
+  // real path this rendered "nothing resident" next to a refusal saying
+  // residency could not be established, which reads as a contradiction.
+  assert_eq(residency_summary({attempted: true, unreadable: ["ollama"], models: []}), "unmeasured")
+  // A size the runtime did not report is left out rather than printed as zero.
+  assert_eq(residency_summary(host([holding("ollama", "m", nil)])), "ollama holds m")
+  assert_eq(residency_summary(host([holding("ollama", "m", 0)])), "ollama holds m")
+}

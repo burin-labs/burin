@@ -1,0 +1,65 @@
+pub import {
+  AstParseError,
+  AstParseErrorsResult,
+  AstParserHealth,
+  AstParserHealthCorpus,
+  AstParserHealthCoverage,
+  AstParserHealthGrammar,
+  AstParserHealthOperation,
+  AstParserHealthPackage,
+  AstParserHealthSource,
+  AstParserHealthSupport,
+} from "std/ast"
+
+/** One normalized flat symbol from the AST host surface. */
+pub type AstSymbol = {name: string, kind: string, signature: string, start_row: int, end_row: int}
+
+/** Complete result of `ast.symbols` across every Harn host surface. */
+pub type AstSymbolsResult = {path: string, language: string, symbols: list<AstSymbol>}
+
+/** One normalized import statement with the host's 1-based line, or 0 when unknown. */
+pub type AstImportStatement = {text: string, line: int}
+
+/** Complete import-extraction result across every Harn host surface. */
+pub type AstImportsResult = {supported: bool, statements: list<AstImportStatement>}
+
+/** One outline symbol plus the body-isolation projection used by structural edits. */
+pub type AstFunctionBody = {
+  name: string,
+  kind: string,
+  signature: string,
+  start_line: int,
+  end_line: int,
+  brace_based: bool,
+  body_text: string,
+  body_start_line: int,
+  body_end_line: int,
+  body_isolated: bool,
+}
+
+/** Result of extracting one function body from caller-provided source. */
+pub type AstFunctionBodyResult = {
+  found: bool,
+  body_text: string,
+  start_line: int,
+  end_line: int,
+  brace_based: bool,
+}
+
+/** Result of extracting one complete named symbol from a file. */
+pub type AstSymbolExtractionResult = {
+  found: bool,
+  text: string,
+  start_line: int,
+  end_line: int,
+  message: string,
+  health: AstParserHealth,
+}
+
+/** Closed projection shared by AST remove/replace operations. */
+pub type AstSymbolMutationResult = {
+  success: bool,
+  host_unavailable: bool,
+  message: string,
+  health: AstParserHealth,
+}

@@ -1,0 +1,35 @@
+// tests/served_system_test_helpers.harn
+//
+// Compare a provider-bound system prompt with the prompt Burin assembled.
+/**
+ * The served system prompt without Harn's per-session directive authority.
+ *
+ * The preview has no session. Render the pinned runtime's complete authority
+ * contract with the observed nonce, then remove only those exact bytes. This
+ * includes the envelope instructions added in 0.10.159 without copying their
+ * prose into Burin or ignoring unrelated prompt additions.
+ */
+pub fn served_system_without_session_authority(fs: HarnessFs, served: string) -> string {
+  const prefix = "Harn directive authority nonce for this session: "
+  if !served.contains(prefix) {
+    return served
+  }
+  const nonce = (served.split(prefix)[1] ?? "").split(".")[0] ?? ""
+  assert(nonce != "", "the served authority must contain a session nonce")
+  const authority = fs.render_prompt(
+    "std/llm/prompts/directive_nonce_authority.harn.prompt",
+    {nonce: nonce},
+  )
+    .trim()
+  const instructions = fs.render_prompt(
+    "std/llm/prompts/directive_envelope_instructions.harn.prompt",
+    {},
+  )
+    .trim()
+  const contract = "\n\n${authority}\n${instructions}"
+  assert(
+    served.contains(contract),
+    "the served session authority must equal the pinned Harn contract",
+  )
+  return served.split(contract).join("")
+}

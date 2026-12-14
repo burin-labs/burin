@@ -1,0 +1,78 @@
+  {
+    "id": "lua",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)\\.busted$",
+        "note": "Busted runner configuration."
+      }
+    ],
+    "name": "Lua",
+    "lineComment": "--",
+    "extensions": [
+      "lua"
+    ],
+    "testFilePatterns": [
+      "_spec.lua",
+      "_test.lua",
+      "test_"
+    ],
+    "importPrefixes": [
+      "require "
+    ],
+    "importPathRegex": "require\\s*[\"'(]([^\"')]+)[\"')]",
+    "testFrameworks": [
+      "busted",
+      "luaunit"
+    ],
+    "testHelperNames": [
+      "helpers.lua",
+      "test_helper.lua"
+    ],
+    "resolveExtensions": [
+      "lua"
+    ],
+    "testCommands": {
+      "busted": "busted",
+      "luaunit": "lua test.lua"
+    },
+    "buildCommands": {
+      "lint": "luacheck ."
+    },
+    "fastCheck": "luac -p $FILE",
+    "defaultTestImports": [],
+    "assertionPatterns": [
+      "assert.are.equal(expected, actual)",
+      "assert.is_true(condition)"
+    ],
+    "scaffoldStub": "error('not implemented')",
+    "trivialBody": "    -- trivial",
+    "compileErrorPatterns": [
+      "syntax error",
+      "unexpected symbol"
+    ],
+    "compileErrorExitCode": 1,
+    "passedCountPatterns": [
+      "(\\d+)\\s+successes"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failures?"
+    ],
+    "testPassIndicators": [
+      "0 failures",
+      "successes"
+    ],
+    "failedTestNamePatterns": [
+      "Failure.*:\\s+(.+)"
+    ],
+    "entryPointFiles": [
+      "main.lua",
+      "init.lua"
+    ],
+    "packageManifests": [],
+    "testDirectoryNames": [
+      "spec",
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "Run 'busted spec/file_spec.lua' to scope to a specific test file. Use '--filter \"pattern\"' to filter by test name."
+  }

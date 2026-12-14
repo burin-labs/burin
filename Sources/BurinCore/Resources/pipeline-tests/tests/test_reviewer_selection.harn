@@ -1,0 +1,47 @@
+// test_reviewer_selection.harn
+//
+// Guards the cross-family complementary-reviewer invariant the Idea-1 review
+// track (burin-code #2284 -> #2290) depends on: for the value/cheap coding
+// models the agent loop actually runs, the catalog must offer a STRUCTURALLY
+// INDEPENDENT reviewer (a priced, serverless, different-family peer) so an
+// adversarial plan/critique pass can never silently degrade to self-review
+// (the self-author + self-judge collapse).
+//
+// `complementary_reviewer` (harn std/llm/catalog -> pick_complementary_reviewer)
+// selects by family / price / serverless availability. The per-model
+// `complementary_with` rows are only a scoring PREFERENCE, not an eligibility
+// gate, so this invariant holds today with zero such rows in the overlay — the
+// selector finds a cross-family peer on its own. This test is the regression
+// guard: a future catalog edit that strips every priced serverless cross-family
+// peer for these authors (or misclassifies their availability/pricing) would
+// flip `fallback` to true and trip here.
+//
+// The runner loads the Burin provider overlay via scripts/harnw
+// (HARN_PROVIDERS_CONFIG), so this exercises the real catalog end-to-end.
+import "std/llm/catalog"
+
+/**
+ * Each value/cheap coding model resolves a different-family reviewer with no
+ * fallback to self-review (`fallback == false`, and no machine `fallback_code`,
+ * which is only set on the self-review fallback path).
+ */
+pipeline test_cheap_models_get_cross_family_reviewer(harness: Harness, task: any) {
+  for author in ["qwen/qwen3.6-35b-a3b", "qwen/qwen3.6-flash", "deepseek/deepseek-v3.2"] {
+    const selection = complementary_reviewer(
+      harness.llm,
+      {author_model: author, intent: "plan_review"},
+    )
+    assert(
+      selection?.fallback == false,
+      "${author}: complementary reviewer fell back to self-review (fallback_code=${selection?.fallback_code ?? "none"}) — no priced serverless cross-family peer resolved from the catalog",
+    )
+    assert(
+      selection?.fallback_code == nil,
+      "${author}: a successful cross-family selection must carry no fallback_code, got ${selection?.fallback_code}",
+    )
+    assert(
+      selection?.reviewer?.family != selection?.author?.family,
+      "${author}: reviewer family (${selection?.reviewer?.family}) must differ from author family (${selection?.author?.family})",
+    )
+  }
+}

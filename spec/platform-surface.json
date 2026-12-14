@@ -1,0 +1,167 @@
+{
+  "version": 1,
+  "roots": ["Sources/", "crates/"],
+  "platforms": ["linux", "macos"],
+  "rules": [
+    {
+      "id": "burin-app",
+      "platforms": ["macos"],
+      "include": ["Sources/BurinApp/**", "Sources/BurinApp/**/.*"],
+      "macosReason": "BurinApp is the native macOS IDE and depends on SwiftUI and AppKit."
+    },
+    {
+      "id": "swift-cross-platform-sources",
+      "platforms": ["linux", "macos"],
+      "include": [
+        "Sources/BurinCore/**/*.swift",
+        "Sources/BurinHostCoreBindings/**",
+        "Sources/BurinHostCoreFFI/**",
+        "Sources/BurinServices/**",
+        "Sources/CanvasCore/**",
+        "Sources/CollaborationEngine/**",
+        "Sources/LSPClient/**",
+        "Sources/BurinGauntletCLI/**",
+        "Sources/CBurinConfigFile/**",
+        "Sources/CSQLite/**"
+      ],
+      "macosReason": "These shared Swift targets compile on Linux and macOS; macOS also compiles conditional native paths."
+    },
+    {
+      "id": "swift-consumed-resources",
+      "platforms": ["linux", "macos"],
+      "include": [
+        "Sources/BurinCore/Resources/pipelines/**",
+        "Sources/BurinCore/Resources/contracts/**",
+        "Sources/BurinCore/Resources/help/**",
+        "Sources/BurinCore/Resources/host-pipelines/**",
+        "Sources/BurinCore/Resources/languages/**",
+        "Sources/BurinCore/Resources/skills/**",
+        "Sources/BurinCore/Resources/themes/**",
+        "Sources/BurinCore/Resources/approval-policy-vocabulary.fixture.json",
+        "Sources/BurinCore/Resources/bundle-projection.json",
+        "Sources/BurinCore/Resources/burin-artifact-catalog.gitignore",
+        "Sources/BurinCore/Resources/burin-artifact-catalog.json",
+        "Sources/BurinCore/Resources/feature-flag-cache-policy.fixture.json",
+        "Sources/BurinCore/Resources/harn-package-state/**",
+        "Sources/BurinCore/Resources/harn-runtime.toml",
+        "Sources/BurinCore/Resources/model-selection-config.fixture.json",
+        "Sources/BurinCore/Resources/notifications-config.fixture.json",
+        "Sources/BurinCore/Resources/permission-policy-parity.fixture.json",
+        "Sources/BurinCore/Resources/personas/fixtures/**/*.json",
+        "Sources/BurinCore/Resources/pipeline-tests/fixtures/tool-batch-dispositions.json",
+        "Sources/BurinCore/Resources/dap-servers.json",
+        "Sources/BurinCore/Resources/default-skills.json",
+        "Sources/BurinCore/Resources/doc-formats.json",
+        "Sources/BurinCore/Resources/harn-static-check-capabilities.json",
+        "Sources/BurinCore/Resources/environment-registry.json",
+        "Sources/BurinCore/Resources/environment-tool-catalog.json",
+        "Sources/BurinCore/Resources/lsp-servers.json",
+        "Sources/BurinCore/Resources/negative-knowledge-patterns.json",
+        "Sources/BurinCore/Resources/negative-knowledge-seeds.json",
+        "Sources/BurinCore/Resources/pipelines/disclosure-ipc.harn",
+        "Sources/BurinCore/Resources/pipelines/mode/auto.harn",
+        "Sources/BurinCore/Resources/provider-catalog/**",
+        "Sources/BurinCore/Resources/providers.toml"
+      ],
+      "macosPullRequestProof": [
+        "Sources/BurinCore/Resources/pipelines/**"
+      ],
+      "macosReason": "Bundled Harn pipelines drive the native first-turn gauntlet through mode/auto and its imports; other listed resources are consumed by Swift tests or runtime."
+    },
+    {
+      "id": "source-guidance",
+      "platforms": ["linux"],
+      "include": [
+        "Sources/AGENTS.md",
+        "Sources/CLAUDE.md",
+        "Sources/BurinCore/Platform/README.md",
+        "Sources/BurinCore/Transcript/README.md"
+      ]
+    },
+    {
+      "id": "linux-only-core-resources",
+      "platforms": ["linux"],
+      "include": [
+        "Sources/BurinCore/Resources/**",
+        "Sources/BurinCore/Resources/bin/.gitkeep",
+        "Sources/BurinCore/Resources/harn-package-state/.gitkeep",
+        "Sources/BurinCore/Resources/pipeline-tests/tests/.burin/index/scan-result.json"
+      ],
+      "excludeRules": ["swift-consumed-resources"]
+    },
+    {
+      "id": "rust-macos-app-dependency-crates",
+      "platforms": ["linux", "macos"],
+      "include": [
+        "crates/burin-tui/app/**",
+        "crates/burin-tui/build-stamp/**",
+        "crates/burin-tui/burin-feature-flags-rs/**",
+        "crates/burin-tui/commands/**",
+        "crates/burin-tui/durable-file/**",
+        "crates/burin-tui/engine/**",
+        "crates/burin-tui/external-actions/**",
+        "crates/burin-tui/frontmatter/**",
+        "crates/burin-tui/headless/**",
+        "crates/burin-tui/host/**",
+        "crates/burin-tui/host-core/**",
+        "crates/burin-tui/host-core-ffi/**",
+        "crates/burin-tui/input/**",
+        "crates/burin-tui/monitor/**",
+        "crates/burin-tui/permissions/**",
+        "crates/burin-tui/protected-profile/**",
+        "crates/burin-tui/protocol/**",
+        "crates/burin-tui/render/**",
+        "crates/burin-tui/session-core/**",
+        "crates/burin-tui/state/**",
+        "crates/burin-tui/util/**",
+        "crates/burin-tui/widgets/**"
+      ],
+      "macosPullRequestProof": true,
+      "macosReason": "These crates cover the app's local Cargo dependency closure and the native Swift host-core bridge, including build and test dependencies. They require macOS proof."
+    },
+    {
+      "id": "rust-macos-conditional-files",
+      "platforms": ["linux", "macos"],
+      "include": [
+        "crates/burin-tui/.cargo/**",
+        "crates/burin-tui/.config/nextest.toml",
+        "crates/burin-tui/**/Cargo.toml",
+        "crates/burin-tui/Cargo.lock",
+        "crates/burin-tui/**/build.rs",
+        "crates/burin-tui/headless/src/cli.rs",
+        "crates/burin-tui/headless/src/cli_forwarded.rs",
+        "crates/burin-tui/headless/src/control_socket.rs",
+        "crates/burin-tui/headless/src/subcommands/agent_server/serve.rs",
+        "crates/burin-tui/headless/src/surface_disposition.rs",
+        "crates/burin-tui/input/src/defaults.rs",
+        "crates/burin-tui/permissions/src/local.rs",
+        "crates/burin-tui/permissions/src/permission_policy/external_roots.rs",
+        "crates/burin-tui/permissions/src/permission_policy/model.rs",
+        "crates/burin-tui/permissions/src/permission_policy/trust.rs",
+        "crates/burin-tui/permissions/tests/mutation_receipts.rs",
+        "crates/burin-tui/render/src/workspace_trust.rs",
+        "crates/burin-tui/util/src/agent_config.rs",
+        "crates/burin-tui/util/src/env_profile_commands.rs",
+        "crates/burin-tui/util/src/gui_handoff.rs",
+        "crates/burin-tui/util/src/mutation_receipt.rs",
+        "crates/burin-tui/util/src/notification_config.rs",
+        "crates/burin-tui/util/src/permissions_config.rs",
+        "crates/burin-tui/util/src/provider_env.rs",
+        "crates/burin-tui/util/src/session_title_config.rs",
+        "crates/burin-tui/util/src/worktree_prune.rs",
+        "crates/burin-tui/xtask/src/doctor.rs",
+        "crates/burin-tui/xtask/src/linker.rs",
+        "crates/burin-tui/xtask/src/setup.rs"
+      ],
+      "excludeRules": ["rust-macos-app-dependency-crates"],
+      "macosPullRequestProof": true,
+      "macosReason": "These files contain macOS-specific branches or control the Cargo graph and build scripts for the native canary."
+    },
+    {
+      "id": "linux-only-rust",
+      "platforms": ["linux"],
+      "include": ["crates/burin-tui/**"],
+      "excludeRules": ["rust-macos-app-dependency-crates", "rust-macos-conditional-files"]
+    }
+  ]
+}

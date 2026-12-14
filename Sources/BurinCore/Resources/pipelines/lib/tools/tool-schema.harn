@@ -1,0 +1,26 @@
+/** Render only public tool descriptions from a profile-bound catalog. */
+pub fn render_tool_schema(name: string, tools_list: list) -> string {
+  for t in tools_list {
+    if t?.name == name {
+      let lines: list = ["## ${name}"]
+      lines = lines + [""]
+      lines = lines + [t?.description ?? "(no description)"]
+      lines = lines + [""]
+      lines = lines + ["### Parameters"]
+      const params = t?.parameters ?? {}
+      for param_name in keys(params) {
+        const p = params[param_name] ?? {}
+        const req = if !p?.required {
+          "optional"
+        } else {
+          "required"
+        }
+        const desc = p?.description ?? ""
+        const type_str = p?.type ?? "string"
+        lines = lines + ["- ${param_name} (${type_str}, ${req}): ${desc}"]
+      }
+      return join(lines, "\n")
+    }
+  }
+  return "Error: unknown tool '${name}'"
+}

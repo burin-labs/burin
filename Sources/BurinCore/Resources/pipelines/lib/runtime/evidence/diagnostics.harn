@@ -1,0 +1,206 @@
+import { is_test_verdict_line } from "../../host/failure-markers"
+import { failure_marker_identity_lines } from "../../host/output"
+import { catalog_source_extensions_with_dots } from "../../lang/catalog"
+import { compiler_diagnostic_is_parse_structural } from "../compile-diagnostics"
+import { ParseFailureProfile } from "./model"
+
+fn completion_gate_non_authoritative_diagnostic_context_prefixes() -> list<string> {
+  return [
+    "[verification: stale]",
+    "## parse notes (advisory",
+    "[syntax advisory]",
+    "[diff-sanity advisory]",
+    "the harness auto-corrected",
+    "-> harness auto-corrected",
+  ]
+}
+
+fn completion_gate_resolved_diagnostic_context_needles() -> list<string> {
+  return [
+    "authoritative checker confirmed",
+    "authoritative checker confirms the fix resolves",
+    "confirmed (no semantic change)",
+  ]
+}
+
+fn completion_gate_diagnostic_set_line_prefixes() -> list<string> {
+  return ["error:", "error ", "e ", "assert"]
+}
+
+fn completion_gate_diagnostic_set_line_needles() -> list<string> {
+  return [
+    ": error:",
+    ": error[",
+    ": fatal error:",
+    "error[e",
+    " error: ",
+    "assertion failed",
+    "test failed",
+  ]
+}
+
+pub fn completion_gate_non_authoritative_diagnostic_context_line(line: string) -> bool {
+  const normalized = to_string(line ?? "").trim()
+  guard normalized else {
+    return false
+  }
+  const lower = normalized.lower()
+  for prefix in completion_gate_non_authoritative_diagnostic_context_prefixes() {
+    if lower.starts_with(prefix) {
+      return true
+    }
+  }
+  for needle in completion_gate_resolved_diagnostic_context_needles() {
+    if lower.contains(needle) {
+      return true
+    }
+  }
+  return false
+}
+
+pub fn completion_gate_diagnostic_set_line(line: string) -> bool {
+  if is_test_verdict_line(to_string(line ?? "").trim()) {
+    return true
+  }
+  const lower = to_string(line ?? "").lower()
+  for prefix in completion_gate_diagnostic_set_line_prefixes() {
+    if lower.starts_with(prefix) {
+      return true
+    }
+  }
+  for needle in completion_gate_diagnostic_set_line_needles() {
+    if lower.contains(needle) {
+      return true
+    }
+  }
+  return false
+}
+
+fn completion_gate_strip_diag_location(line: string) -> string {
+  const normalized = to_string(line ?? "").trim()
+  guard normalized else {
+    return ""
+  }
+  // Ignore changing line numbers when comparing errors, while keeping the full path.
+  const stripped = regex_replace(r"^((?:[A-Za-z]:)?[\w./\\-]+):\d+(:\d+)?: ", "$1: ", normalized)
+  return stripped.trim()
+}
+
+fn completion_gate_strip_scan_line_prefix(line: string) -> string {
+  return regex_replace(r"^L\d+:\s*", "", to_string(line ?? "").trim()).trim()
+}
+
+fn completion_gate_normalize_diagnostic_identity(line: string) -> string {
+  const unwrapped = completion_gate_strip_scan_line_prefix(line)
+  guard unwrapped else {
+    return ""
+  }
+  return completion_gate_strip_diag_location(regex_replace(r"\s+", " ", unwrapped).trim())
+}
+
+pub fn completion_gate_verify_diagnostic_set(text: string) -> list<string> {
+  const raw = to_string(text ?? "").trim()
+  guard raw else {
+    return []
+  }
+  let seen: list<string> = []
+  for marker in failure_marker_identity_lines(raw) {
+    const normalized = completion_gate_normalize_diagnostic_identity(marker)
+    if normalized && !seen.contains(normalized) {
+      seen = seen + [normalized]
+    }
+  }
+  for raw_line in raw.split("\n") {
+    const line = completion_gate_strip_scan_line_prefix(raw_line)
+    const lower = line.lower()
+    if lower.starts_with("command failed") || lower.starts_with("exit=")
+      || lower.starts_with("command timed out") {
+      continue
+    }
+    if completion_gate_non_authoritative_diagnostic_context_line(line)
+      || !completion_gate_diagnostic_set_line(line) {
+      continue
+    }
+    const normalized = completion_gate_normalize_diagnostic_identity(line)
+    if normalized && !seen.contains(normalized) {
+      seen = seen + [normalized]
+    }
+  }
+  return seen
+}
+
+fn completion_gate_diagnostic_source_path(line: string) -> string {
+  const normalized = completion_gate_strip_diag_location(
+    completion_gate_strip_scan_line_prefix(to_string(line ?? "")),
+  )
+  const captures = regex_captures(
+    r"((?:[A-Za-z]:)?[/\\]?(?:[\w.-]+[/\\])*[\w.-]+\.[A-Za-z0-9_+-]+):",
+    normalized,
+  )
+    ?? []
+  if len(captures) == 0 {
+    return ""
+  }
+  return to_string(captures[0]?.groups[0] ?? "").trim()
+}
+
+fn completion_gate_unique_source_paths(harness: Harness, paths: list<string>) -> list<string> {
+  let out: list<string> = []
+  for raw_path in paths ?? [] {
+    const path = to_string(raw_path ?? "").trim()
+    if path && catalog_source_extensions_with_dots(harness).contains(extname(path).lower())
+      && !out.contains(path) {
+      out = out + [path]
+    }
+  }
+  return out
+}
+
+fn changed_path_for_diagnostic(path: string, changed_paths: list<string>) -> string {
+  const normalized = path.replace("\\", "/")
+  const matches = changed_paths.filter(
+    { changed ->
+      const known = regex_replace(r"^(?:\./)+", "", changed.replace("\\", "/"))
+      return known == normalized || normalized.ends_with("/" + known)
+    },
+  )
+    .to_list()
+  return len(matches) == 1 ? matches[0] ?? path : path
+}
+
+pub fn completion_gate_parse_structural_diagnostic_profile(
+  harness: Harness,
+  diag_set: list<string>,
+  fallback_paths: list<string>,
+) -> ParseFailureProfile {
+  if len(diag_set ?? []) == 0 {
+    return ParseFailureProfile {active: false, path: "", diagnostic_count: 0}
+  }
+  let paths: list<string> = []
+  let parse_structural_count = 0
+  for raw_diag in diag_set ?? [] {
+    const diag = to_string(raw_diag ?? "").trim()
+    if !compiler_diagnostic_is_parse_structural(harness, diag) {
+      return ParseFailureProfile {active: false, path: "", diagnostic_count: parse_structural_count}
+    }
+    parse_structural_count = parse_structural_count + 1
+    const path = changed_path_for_diagnostic(
+      completion_gate_diagnostic_source_path(diag),
+      fallback_paths,
+    )
+    if path && !paths.contains(path) {
+      paths = paths + [path]
+    }
+  }
+  if len(paths) == 0 {
+    paths = completion_gate_unique_source_paths(harness, fallback_paths)
+  }
+  if len(paths) != 1 {
+    return ParseFailureProfile {active: false, path: "", diagnostic_count: parse_structural_count}
+  }
+  return ParseFailureProfile {
+    active: true,
+    path: to_string(paths[0] ?? ""),
+    diagnostic_count: parse_structural_count,
+  }
+}

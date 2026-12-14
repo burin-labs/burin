@@ -1,0 +1,497 @@
+import { read_json, write_json } from "std/fs"
+import { write_stderr } from "std/io"
+
+/**
+ * A one-way ratchet over a map of key -> count.
+ *
+ * The metric is the caller's business. This owns the only thing every ratchet in
+ * this repo must agree on: which direction fails CI. A count that ROSE is
+ * blocking, because that is the direction the ratchet exists to stop. A count
+ * that FELL is advisory — the baseline could be tightened, but failing a change
+ * for an improvement is how a ratchet gets disabled, and it would force every
+ * concurrent PR to rewrite a shared baseline (the merge-conflict hotspot).
+ *
+ * Consumers: file lengths (lines per file), the duration-limit census (hand-set
+ * limits per surface), agent prose (run-on sentences per document), and prompt
+ * literals (inline directives per pipeline module). The last three take their
+ * verdict from `enforce_count_ratchet`.
+ */
+/**
+ * The words a ratchet uses, so shared logic speaks each consumer's language
+ * without either consumer's CI output being decided here.
+ */
+pub type RatchetVocabulary = {
+  /** Plural noun for a count, e.g. "lines". */
+  unit: string,
+  /** How the cap reads in a message, e.g. "new-file cap". */
+  cap_label: string,
+  /** How a baselined entry reads, e.g. "existing file". */
+  entry_label: string,
+  /** What `--write` refuses to enshrine, e.g. "new oversized files". */
+  refusal_label: string,
+  /** The CLI flag that sets the cap, e.g. "--max-new-file-lines". */
+  cap_flag_name: string,
+}
+
+/**
+ * A baseline: the cap for entries nobody has recorded, and the recorded count
+ * for every entry currently over it. An entry at or under the cap is absent —
+ * absence means finished, not unknown.
+ */
+pub type CountBaseline = {cap: int, existing: dict}
+
+pub type Violation = {key: string, message: string, blocking: bool}
+
+pub type RatchetReport = {blocking: int, advisory: int}
+
+/**
+ * A cap of 0 is meaningful: it is the terminal state of a cutover ratchet, where
+ * no new entry may carry any of the thing being counted. Entry counts stay
+ * strictly positive — an entry at 0 is not baselined, it is finished, and
+ * `build_baseline` drops it.
+ */
+fn is_non_negative_int(value: any) -> bool {
+  return type_of(value) == "int" && (to_int(value) ?? -1) >= 0
+}
+
+fn is_positive_int(value: any) -> bool {
+  return type_of(value) == "int" && (to_int(value) ?? 0) > 0
+}
+
+pub fn read_baseline(fs: HarnessFs, path: string) -> CountBaseline {
+  const parsed = read_json(fs, path)
+  return match type_of(parsed) {
+    "dict" -> {
+      if (to_int(parsed?.schemaVersion) ?? 0) != 1 {
+        throw path + " schemaVersion must be 1"
+      }
+      const cap = parsed?.cap
+      if !is_non_negative_int(cap) {
+        throw path + " cap must be a non-negative integer"
+      }
+      const existing = parsed?.existing
+      if type_of(existing) != "dict" {
+        throw path + " existing must be an object"
+      }
+      for key in keys(existing) {
+        if !is_positive_int(existing[key]) {
+          throw path + " existing." + key + " must be a positive integer"
+        }
+      }
+      {cap: to_int(cap) ?? 0, existing: existing}
+    }
+    _ -> {
+      throw path + " must contain a JSON object"
+    }
+  }
+}
+
+/** Entries at or under the cap are finished, so they are not recorded. */
+pub fn build_baseline(counts: dict, cap: int) -> CountBaseline {
+  let over = {}
+  for key in keys(counts) {
+    if (to_int(counts[key]) ?? 0) > cap {
+      over[key] = counts[key]
+    }
+  }
+  return {cap: cap, existing: over}
+}
+
+/**
+ * Whether `key` falls within a run's measured scope.
+ *
+ * An empty `scope_dirs` means the run measured the whole universe — every entry
+ * is in scope, the historical behavior. A non-empty list restricts scope to
+ * keys at or under one of those path prefixes, so a run that only walked a
+ * subset of the tree can tell "I looked here" from "I never looked".
+ */
+pub fn key_in_scope(key: string, scope_dirs: list<string>) -> bool {
+  if len(scope_dirs) == 0 {
+    return true
+  }
+  return scope_dirs.any(
+    { raw ->
+      const dir = if raw.ends_with("/") {
+        substring(raw, 0, len(raw) - 1)
+      } else {
+        raw
+      }
+      key == dir || key.starts_with(dir + "/")
+    },
+  )
+}
+
+/**
+ * Re-derive a baseline from current counts, keeping only entries it already
+ * tracked. This is what makes the ratchet tighten: a shrunk entry records its
+ * NEW, smaller count, and an entry that dropped to the cap disappears.
+ *
+ * `counts` only holds files the run actually measured, so a missing key means
+ * "not measured". That is ambiguous — the file was either deleted (drop it) or
+ * simply outside this run's `--include` scope (keep it). `scope_dirs` resolves
+ * it: an entry OUTSIDE the measured scope is preserved verbatim, never dropped
+ * on the strength of a measurement that never looked at it. Without this, a
+ * scoped `--write` silently deleted every grandfathered entry outside its
+ * include set (bc#5399).
+ */
+pub fn refresh_baseline(
+  counts: dict,
+  baseline: CountBaseline,
+  scope_dirs: list<string> = [],
+) -> CountBaseline {
+  let refreshed = {}
+  for key in keys(baseline.existing) {
+    if !key_in_scope(key, scope_dirs) {
+      refreshed[key] = baseline.existing[key]
+      continue
+    }
+    const count = counts[key]
+    if count != nil && (to_int(count) ?? 0) > baseline.cap {
+      refreshed[key] = count
+    }
+  }
+  return {cap: baseline.cap, existing: refreshed}
+}
+
+pub fn write_baseline(fs: HarnessFs, path: string, baseline: CountBaseline) {
+  write_json(
+    fs,
+    path,
+    {schemaVersion: 1, cap: baseline.cap, existing: baseline.existing},
+    {pretty: true},
+  )
+}
+
+pub fn check_baseline(
+  counts: dict,
+  baseline: CountBaseline,
+  vocabulary: RatchetVocabulary,
+  scope_dirs: list<string> = [],
+) -> list<Violation> {
+  let violations: list<Violation> = []
+  let seen = {}
+  for key in keys(counts) {
+    const count = to_int(counts[key]) ?? 0
+    const allowed_raw = baseline.existing[key]
+    if allowed_raw == nil {
+      if count > baseline.cap {
+        violations = violations
+          + [
+            {
+              key: key,
+              message: to_string(count) + " " + vocabulary.unit + " exceeds "
+                + vocabulary.cap_label
+                + " "
+                + to_string(baseline.cap),
+              blocking: true,
+            },
+          ]
+      }
+      continue
+    }
+    const allowed = to_int(allowed_raw) ?? 0
+    seen[key] = true
+    if count > allowed {
+      violations = violations
+        + [
+          {
+            key: key,
+            message: to_string(count) + " " + vocabulary.unit + " exceeds existing baseline "
+              + to_string(allowed),
+            blocking: true,
+          },
+        ]
+      continue
+    }
+    if count <= baseline.cap {
+      violations = violations
+        + [
+          {
+            key: key,
+            message: to_string(count) + " " + vocabulary.unit + " is now under cap "
+              + to_string(baseline.cap)
+              + "; run with --write to drop the entry",
+            blocking: false,
+          },
+        ]
+      continue
+    }
+    if count < allowed {
+      violations = violations
+        + [
+          {
+            key: key,
+            message: to_string(count) + " " + vocabulary.unit + " is below stale baseline "
+              + to_string(allowed)
+              + "; run with --write to tighten",
+            blocking: false,
+          },
+        ]
+    }
+  }
+  for key in keys(baseline.existing) {
+    if !(seen[key] ?? false) && key_in_scope(key, scope_dirs) {
+      violations = violations
+        + [
+          {
+            key: key,
+            message: vocabulary.entry_label + " is missing; run with --write to drop the entry",
+            blocking: false,
+          },
+        ]
+    }
+  }
+  return violations
+}
+
+/**
+ * Paths the change set under review added, deleted, or rewrote, plus whether
+ * git could answer.
+ *
+ * `--no-renames` keeps both sides of a rename: a rename is a key the ratchet
+ * must stop tracking and one it must start blaming, and rename detection
+ * reports only the destination.
+ */
+pub fn changed_paths(process: HarnessProcess, root: string, base_ref: string) -> dict {
+  const base = process.run({program: "git", args: ["-C", root, "merge-base", "HEAD", base_ref]})
+  const revision = if base.success && trim(base.stdout) != "" {
+    trim(base.stdout)
+  } else {
+    ""
+  }
+  if revision == "" {
+    return {
+      ok: false,
+      paths: [],
+      error: "could not resolve a merge base against " + base_ref + ": "
+        + trim(base.stderr),
+    }
+  }
+  // Diff the base against the WORKING TREE, not against HEAD. The counts this
+  // blames are read off the working tree, so a comparison that stopped at HEAD
+  // would call every uncommitted edit somebody else's problem. In CI the tree
+  // is clean and the two are the same answer.
+  const diff = process.run(
+    {program: "git", args: ["-C", root, "diff", "--name-only", "--no-renames", revision]},
+  )
+  if !diff.success {
+    return {
+      ok: false,
+      paths: [],
+      error: "could not list paths changed since " + revision + ": " + trim(diff.stderr),
+    }
+  }
+  const untracked = process.run(
+    {program: "git", args: ["-C", root, "ls-files", "--others", "--exclude-standard"]},
+  )
+  if !untracked.success {
+    return {
+      ok: false,
+      paths: [],
+      error: "could not list untracked paths: " + trim(untracked.stderr),
+    }
+  }
+  let paths: list<string> = []
+  for line in diff.stdout.lines() + untracked.stdout.lines() {
+    const path = replace(trim(line), "\\", "/")
+    if path != "" {
+      paths = paths + [path]
+    }
+  }
+  return {ok: true, paths: paths, revision: revision, error: ""}
+}
+
+/**
+ * Decide which violations this change set answers for.
+ *
+ * A per-key ratchet still compares every key against a recorded number, so a
+ * key someone else moved fails whoever pushes next. That misattribution is why
+ * a ratchet gets worked around instead of obeyed: the cheapest way out of a red
+ * you did not cause is to shave lines off a file you were not editing. Blame
+ * the keys this change actually touched, and keep a change set git could not
+ * read blaming everything rather than nothing.
+ */
+pub fn blame_violations(
+  violations: list<Violation>,
+  changed: list<string>,
+  owning_paths: dict,
+  change_set_known: bool,
+) -> list<Violation> {
+  return violations.map(
+    { violation ->
+      const owned = to_string(owning_paths[violation.key] ?? "")
+      const answerable = !change_set_known
+        || changed.contains(violation.key)
+        || (owned != "" && changed.contains(owned))
+      {...violation, blocking: answerable}
+    },
+  )
+    .to_list()
+}
+
+pub fn assert_cap_matches(baseline: CountBaseline, requested: any, vocabulary: RatchetVocabulary) {
+  if requested != nil && (to_int(requested) ?? -1) != baseline.cap {
+    throw "baseline cap " + to_string(baseline.cap) + " does not match "
+      + vocabulary.cap_flag_name
+      + " "
+      + to_string(requested)
+  }
+}
+
+/**
+ * `--write`: refresh a baseline in place, refusing to enshrine a NEW violation.
+ * A ratchet whose own updater can silently baseline fresh debt is not a ratchet.
+ */
+pub fn write_refreshed_baseline(
+  fs: HarnessFs,
+  path: string,
+  counts: dict,
+  requested_cap: any,
+  default_cap: int,
+  vocabulary: RatchetVocabulary,
+  scope_dirs: list<string> = [],
+) -> CountBaseline {
+  if !fs.exists(path) {
+    const built = build_baseline(counts, to_int(requested_cap) ?? default_cap)
+    write_baseline(fs, path, built)
+    return built
+  }
+  const existing = read_baseline(fs, path)
+  assert_cap_matches(existing, requested_cap, vocabulary)
+  const refreshed = refreshed_baseline_for_write(counts, existing, vocabulary, scope_dirs)
+  write_baseline(fs, path, refreshed)
+  return refreshed
+}
+
+/**
+ * Validate and derive the next baseline independently of its storage shape.
+ * File-backed consumers can persist the result as one document or as
+ * independently mergeable entry files without reimplementing the debt-refusal
+ * rule.
+ */
+pub fn refreshed_baseline_for_write(
+  counts: dict,
+  existing: CountBaseline,
+  vocabulary: RatchetVocabulary,
+  scope_dirs: list<string> = [],
+) -> CountBaseline {
+  let fresh: list<string> = []
+  for key in keys(counts) {
+    const count = to_int(counts[key]) ?? 0
+    const recorded = to_int(existing.existing[key])
+    if count > existing.cap && recorded == nil {
+      fresh = fresh
+        + [
+          "- " + key + ": " + to_string(count) + " " + vocabulary.unit + " exceeds "
+            + vocabulary.cap_label
+            + " "
+            + to_string(existing.cap),
+        ]
+    } else if recorded != nil && count > to_int(recorded) {
+      // A ratchet that can be loosened is not a ratchet. `check` already rejects
+      // this growth; without the same refusal here, the advice it prints —
+      // "run with --write to tighten" — quietly raises the bar it just failed,
+      // and the next run goes green having guarded nothing.
+      fresh = fresh
+        + [
+          "- " + key + ": " + to_string(count) + " " + vocabulary.unit
+            + " exceeds its existing baseline "
+            + to_string(recorded)
+            + "; --write only tightens, so shrink the file instead",
+        ]
+    }
+  }
+  if len(fresh) > 0 {
+    // The label names only the new-file case, so it cannot head a list that may
+    // also carry growth past an existing baseline.
+    throw "refusing to write the baseline (" + vocabulary.refusal_label + ", or growth past an "
+      + "existing entry):\n"
+      + join(fresh.sorted(), "\n")
+  }
+  return refresh_baseline(counts, existing, scope_dirs)
+}
+
+/**
+ * Report violations and decide the exit status.
+ *
+ * This is where "only a rise fails CI" is enforced, so both ratchets share it
+ * rather than each re-deciding. Advisory findings print and PASS: a change that
+ * makes something BETTER must never go red for it.
+ */
+pub fn report_violations(
+  harness: {stdio: HarnessStdio, env: HarnessEnv},
+  violations: list<Violation>,
+  headline: string,
+  write_hint: string,
+  pass_summary: string,
+  scope: {root: string, source: string},
+) -> RatchetReport {
+  const stdio = harness.stdio
+  const blocking = violations.filter({ v -> v.blocking }).to_list()
+  const advisory = violations.filter({ v -> !v.blocking }).to_list()
+  if len(advisory) > 0 {
+    stdio.log(headline + ": baseline could be tightened (advisory, not failing):")
+    for v in advisory {
+      stdio.log("- " + v.key + ": " + v.message)
+    }
+    stdio.log(write_hint)
+  }
+  if len(blocking) > 0 {
+    write_stderr(stdio, headline + " failed:\n")
+    for v in blocking {
+      write_stderr(stdio, "- " + v.key + ": " + v.message + "\n")
+    }
+  } else {
+    stdio.log(headline + " passed " + pass_summary)
+  }
+  // Startup and input failures cannot attest a completed source comparison.
+  const invocation = harness.env.get("BURIN_VERIFY_INVOCATION") ?? ""
+  if invocation != "" {
+    write_stderr(
+      stdio,
+      "BURIN_RATCHET_ASSERTION "
+        + json_stringify(
+          {
+            schema: "burin-ratchet-assertion/v1",
+            invocation: invocation,
+            checker: headline,
+            scope: scope,
+            violations: violations,
+          },
+        )
+        + "\n",
+    )
+  }
+  return {blocking: len(blocking), advisory: len(advisory)}
+}
+
+pub type RatchetMessages = {headline: string, write_hint: string, pass_summary: string}
+
+pub type RatchetVerdict = {report: RatchetReport, violations: list<Violation>}
+
+/**
+ * The one verdict for a count ratchet: compare, report, and return the exit
+ * decision in a single call. Only a rise blocks. The violations come back after
+ * the report has printed, so a caller can name offenders but cannot re-decide
+ * which ones block; exit 1 exactly when `verdict.report.blocking > 0`.
+ */
+pub fn enforce_count_ratchet(
+  harness: {stdio: HarnessStdio, env: HarnessEnv},
+  counts: dict,
+  baseline: CountBaseline,
+  vocabulary: RatchetVocabulary,
+  scope_dirs: list<string>,
+  messages: RatchetMessages,
+  scope: {root: string, source: string},
+) -> RatchetVerdict {
+  const violations = check_baseline(counts, baseline, vocabulary, scope_dirs)
+  const report = report_violations(
+    harness,
+    violations,
+    messages.headline,
+    messages.write_hint,
+    messages.pass_summary,
+    scope,
+  )
+  return {report: report, violations: violations}
+}

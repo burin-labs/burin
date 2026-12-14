@@ -1,0 +1,1258 @@
+/**
+ * Agent-delegation tool handlers for the Burin tool surface: the single
+ * blocking read-only `subagent` and the parallel write-capable `dispatch`
+ * fanout.
+ *
+ * Burin owns only the coding-specific wiring here — the per-category tool
+ * surfaces, target-scoped capability policies, child prompts, write-integrity
+ * accounting, and the combined report. The concurrency, wave bounding, join,
+ * and result normalization live in `std/agent/workers::agent_fanout`. The child
+ * surface never contains `dispatch` or `subagent`, so delegation stays one
+ * layer deep.
+ *
+ * PreToolUse / PostToolUse for the `subagent`/`dispatch` tools fire through the
+ * package-level `[[hooks]]` entries. SubagentStop rides the same PostToolUse
+ * bridge (`lib/hooks/host-delegates.harn`), because Harn refuses a `host_call`
+ * made inside a tool handler body.
+ *
+ * `select_tools` is imported back from `surface.harn` (the tool registry these
+ * child surfaces select from); Harn resolves the resulting module cycle.
+ */
+import { agent_progress } from "std/agent/progress"
+import { agent_fanout } from "std/agent/workers"
+import { sub_agent_run } from "std/agents"
+import {
+  FLOOR_LANE_DELEGATED_TARGET_SCOPED,
+  delegated_floor_system_prompt,
+} from "../agent/prompt-floor"
+import { capability_policy_for_role } from "../capabilities/roles"
+import { skill_registry_from_host } from "../host/adapter"
+import { host_resolve_workspace_path, host_workspace_file_exists } from "../host/workspace"
+import { apply_selected_model } from "../runtime/model-selection"
+import { terminal_wrapup_loop_options } from "../runtime/terminal-wrapup"
+import { as_dict, as_list } from "../types/coerce"
+import { path_normalize } from "./path-utils"
+import { select_tools } from "./surface"
+
+type ToolNameList = list
+
+/** Normalize a requested `subagent` category; unknown values research. */
+pub fn subagent_category(raw: any) -> string {
+  const category = to_string(raw ?? "").trim().lower()
+  if ["research", "plan", "explore"].contains(category) {
+    return category
+  }
+  return "research"
+}
+
+// ─── Subagent ────────────────────────────────────────────────────────────────
+// Delegate a scoped subtask to an isolated child agent loop with a restricted
+// tool surface and a focused prompt. Recursion is prevented syntactically: the
+// subagent's tool surface never includes `subagent` itself, so nothing it
+// emits can spawn further subagents. Prompt caching is enabled across all
+// providers via `cache: true` in the child options.
+/** Return the tool name list for a subagent category. */
+pub fn subagent_tool_names_for_category(category: string) -> ToolNameList {
+  // Read-only surfaces for research/plan/explore. A subagent never writes,
+  // runs commands, or mutates state — that is the parent's responsibility.
+  // Splitting categories here gives the tool description a clean contract
+  // even though today all three use the same read-only surface; future
+  // categories (e.g. "scratch_edit") could expose different surfaces.
+  match category {
+    "research" -> { return ["look", "search", "scan_workspace"] }
+    "plan" -> { return ["look", "search", "scan_workspace"] }
+    "explore" -> { return ["look", "search", "scan_workspace"] }
+    "implement" -> { return ["look", "edit", "delete", "scaffold", "run_codemod"] }
+    _ -> { return ["look"] }
+  }
+}
+
+// `implement` (dispatch fanout children) is deliberately NARROW: `look` to
+// read its own file and the reference the parent names, plus scoped writes.
+// No repo-wide discovery (glob/search/scan_workspace) — a child that can
+// enumerate the workspace sees the sibling files being migrated in parallel
+// and wanders off to "help", burning its budget on writes its target scope
+// denies. Keeping discovery off the surface keeps each child on its one unit.
+// `implement` is the write-capable delegate surface used by `dispatch`
+// fanout children: read the repo anywhere, write only through the scoped
+// edit/scaffold/codemod tools. Build/test `run` stays with the parent.
+/** Map a subagent category onto the capability role catalog. */
+fn subagent_capability_role(category: string) -> string {
+  match category {
+    "plan" -> { return "subagent_planner" }
+    "explore" -> { return "subagent_investigator" }
+    "research" -> { return "subagent_investigator" }
+    _ -> { return "subagent_investigator" }
+  }
+}
+
+/**
+ * The loop options for one read-only subagent child of this category.
+ *
+ * A child loop carries no `verify_completion`: the repository commit check and
+ * every other completion gate judge the parent's completion, over the tree the
+ * children wrote into. A child's finish is a tool result the parent reads.
+ */
+pub fn subagent_child_opts(harness: Harness, category: string) -> dict {
+  const tool_names = subagent_tool_names_for_category(category)
+  // A truncated child reports partial findings in product wording instead of
+  // harn's generic budget sentence — the parent consumes this text verbatim
+  // (bc#5592). `sub_agent_run` forwards unrecognized option keys into the child's
+  // `agent_loop`, so the directive reaches its finalize path. The SKILL.md
+  // catalog lets the child matcher narrow its already-narrow surface further;
+  // an empty registry from the host is a no-op. No `timeout_ms`: Harn reads it
+  // as each provider request's total deadline, and a fixed 15 s cut reasoning
+  // models off before their first token (bc#9978). Children share the parent's
+  // catalog deadline; Harn's first-token and idle checks still bound a dead
+  // stream.
+  return apply_selected_model(
+    harness,
+    {
+      tools: select_tools(harness, tool_names),
+      policy: capability_policy_for_role(
+        harness.obs,
+        subagent_capability_role(category),
+        [],
+        tool_names,
+      ),
+      max_iterations: 12,
+      loop_until_done: true,
+      auto_compact: false,
+      compact_keep_last: 10,
+      cache: true,
+      skills: skill_registry_from_host(),
+    }
+      + terminal_wrapup_loop_options(harness, true),
+  )
+}
+
+/** Handle the subagent tool by spawning an isolated read-only child agent. */
+pub fn subagent_handler_result(harness: Harness, params: dict) -> ToolHandlerDispatchResult {
+  const {category: raw_category = "research", task: raw_task = "", expected_output: raw_expected = ""} =
+    params
+    ?? {}
+  const category = subagent_category(raw_category)
+  const task = raw_task.trim()
+  guard task else {
+    return tool_handler_rejected(
+      "Error: subagent(task=\"...\") is required. Provide a clear, focused subtask description.",
+      "schema_validation",
+    )
+  }
+  const expected_output = raw_expected.trim()
+  const tool_names = subagent_tool_names_for_category(category)
+  const sub_user_prompt = harness.fs.render_prompt(
+    "subagent-task.harn.prompt",
+    {
+      category: category,
+      task: task,
+      expected_output: expected_output,
+      no_expected_output: !expected_output,
+    },
+  )
+  // The child's ROLE prompt now sits inside Burin's safety/grounding floor, keyed
+  // to this category's own tool surface (bc#5591). The child's role asset owns
+  // the fact that its reader is the parent; tool syntax does not restate it.
+  const sub_system = delegated_floor_system_prompt(
+    harness,
+    harness.fs.render_prompt("subagent-system.harn.prompt", {}),
+    tool_names,
+  )
+  const run_options: any = subagent_child_opts(harness, category) + {system: sub_system}
+  const result = sub_agent_run(harness, sub_user_prompt, run_options)
+  if !(result?.ok ?? false) {
+    const category_label = result.error?.category ?? "runtime"
+    const message = to_string(result.error?.message ?? "subagent failed").trim()
+    const tool_name = to_string(result.error?.tool ?? "").trim()
+    const tool_suffix = if tool_name {
+      " [tool: ${tool_name}]"
+    } else {
+      ""
+    }
+    return tool_handler_rejected(
+      "Error: subagent failed (${category_label})${tool_suffix}: ${message}",
+    )
+  }
+  const summary = to_string(result?.summary ?? "").trim()
+  const header = "## Subagent result (${category})"
+  if summary {
+    return tool_handler_completed("${header}\n${summary}")
+  }
+  return tool_handler_completed("${header}\n(subagent returned no summary)")
+}
+
+pub fn subagent_handler(harness: Harness, params: dict) -> string {
+  return subagent_handler_result(harness, params).text
+}
+
+// A truncated child reports partial findings in product wording instead of
+// harn's generic budget sentence — the parent consumes this text verbatim
+// (bc#5592). `sub_agent_run` forwards unrecognized option keys into the
+// child's `agent_loop`, so the directive reaches its finalize path.
+// ─── dispatch (parallel write-capable fanout) ────────────────────────────────
+// `dispatch` is the coding-agent face of Harn's general `agent_fanout`
+// primitive: it hands a LIST of independent units of work to concurrent
+// write-capable children and reports back. Burin owns only the coding-specific
+// wiring — the per-unit write surface, the target-scoped capability policy, the
+// porter system prompt, and a report shaped for a coding agent. The
+// concurrency, wave bounding, join, and result normalization live in
+// `std/agent/workers::agent_fanout`. The child surface never contains
+// `dispatch` or `subagent`, so delegation stays one layer deep.
+/** Coerce a value into a deduplicated list of non-empty trimmed strings. */
+fn dispatch_string_list(value: unknown) -> list<string> {
+  let texts: list<string> = []
+  for raw in as_list(value) {
+    texts = texts + [to_string(raw ?? "").trim()]
+  }
+  return texts.filter({ text -> text != "" }).to_list().unique()
+}
+
+/**
+ * One spelling per write target, so `./src/a.ts`, `src//a.ts`, and `src/a.ts`
+ * are the same claim to the collision check, the scope snapshot, the report,
+ * and the write grant the child receives.
+ */
+pub fn dispatch_normalize_target(raw: string) -> string {
+  let target = path_normalize(raw)
+  while target.contains("//") {
+    target = target.replace("//", "/")
+  }
+  while target.contains("/./") {
+    target = target.replace("/./", "/")
+  }
+  return target
+}
+
+fn dispatch_normalize_targets(value: unknown) -> list<string> {
+  let targets: list<string> = []
+  for raw in dispatch_string_list(value) {
+    targets = targets + [dispatch_normalize_target(raw)]
+  }
+  return targets.filter({ target -> target != "" }).to_list().unique()
+}
+
+/** Normalize one raw dispatch entry into {task, targets, name, expected_output}. */
+pub fn dispatch_normalize_task(entry: dict, index: int) -> dict {
+  const task = to_string(entry?.task ?? "").trim()
+  const raw_name = to_string(entry?.name ?? "").trim()
+  const name = if raw_name {
+    raw_name
+  } else {
+    "unit-${index + 1}"
+  }
+  return {
+    task: task,
+    targets: dispatch_normalize_targets(entry?.targets),
+    name: name,
+    expected_output: to_string(entry?.expected_output ?? "").trim(),
+  }
+}
+
+/**
+ * Disambiguate duplicate unit names so receipts/progress never show two
+ * identically-labeled units (same-named units are otherwise ambiguous in
+ * `list_agents`/progress). Result ordering is handle-based and unaffected — this
+ * is purely observability. Repeats get a `-2`, `-3`, … suffix, and the suffix
+ * loop skips any name already taken so a manufactured suffix can't re-collide.
+ */
+pub fn dispatch_dedupe_names(items: list) -> list {
+  let used: dict = {}
+  let out: list = []
+  let index = 0
+  for item in items ?? [] {
+    const base = to_string(item?.name ?? "unit-${index + 1}")
+    let candidate = base
+    let suffix = 1
+    while used[candidate] ?? false {
+      suffix = suffix + 1
+      candidate = "${base}-${suffix}"
+    }
+    used = used + {[candidate]: true}
+    out = out + [item + {name: candidate}]
+    index = index + 1
+  }
+  return out
+}
+
+/**
+ * True when a target names a set of paths rather than one path.
+ *
+ * Square brackets alone do not make a pattern: `app/[slug]/page.tsx` is a route
+ * directory in the frameworks that use bracketed segments, and the write grant
+ * admits that exact path either way.
+ */
+pub fn dispatch_target_is_glob(target: string) -> bool {
+  for ch in ["*", "?", "{"] {
+    if target.contains(ch) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * True when a write grant for `target` admits `path`: Harn's `glob_match` is the
+ * matcher capability policy applies to the child's scoped writes, so the report
+ * and the enforcement cannot disagree.
+ */
+fn dispatch_target_matches(target: string, path: string) -> bool {
+  return glob_match(target, path)
+}
+
+/**
+ * Cross-unit write-target analysis (pure — no spawn, no I/O), run BEFORE fan-out
+ * to uphold the "siblings never collide" invariant:
+ *   - two units that claim the SAME literal path → error (a guaranteed write
+ *     collision; the run should not start),
+ *   - one unit's literal path that a sibling's glob also covers → error (both
+ *     units hold a write grant on a path one of them will write),
+ *   - two units that share the SAME glob pattern → warning (their matched paths
+ *     may overlap),
+ *   - a unit with NO targets sitting beside scoped siblings → warning (it is
+ *     granted repo-wide write — `scoped_write_constraints([])` returns no
+ *     constraint, roles.harn — and can silently stomp a sibling's file).
+ * Assumes names are already deduped and targets normalized
+ * (`dispatch_normalize_task`). Returns { errors: list, warnings: list }.
+ */
+pub fn dispatch_scope_diagnostics(items: list) -> dict {
+  let errors: list = []
+  let warnings: list = []
+  let owner: dict = {}
+  let claims: list = []
+  let scoped_count = 0
+  let unscoped: list = []
+  let index = 0
+  for item in items ?? [] {
+    const name = to_string(item?.name ?? "unit-${index + 1}")
+    const targets = item?.targets ?? []
+    if len(targets) > 0 {
+      scoped_count = scoped_count + 1
+    } else {
+      unscoped = unscoped + [name]
+    }
+    for target in targets {
+      claims = claims + [{name: name, target: target}]
+      const prior = to_string(owner[target] ?? "")
+      if prior {
+        if dispatch_target_is_glob(target) {
+          warnings = warnings
+            + [
+              "units '${prior}' and '${name}' share write glob `${target}` — their matched paths may overlap",
+            ]
+        } else {
+          errors = errors
+            + ["units '${prior}' and '${name}' both claim write target `${target}`"]
+        }
+      } else {
+        owner = owner + {[target]: name}
+      }
+    }
+    index = index + 1
+  }
+  for literal in claims {
+    if dispatch_target_is_glob(literal.target) {
+      continue
+    }
+    for pattern in claims {
+      if pattern.name == literal.name || !dispatch_target_is_glob(pattern.target) {
+        continue
+      }
+      if dispatch_target_matches(pattern.target, literal.target) {
+        errors = errors
+          + [
+            "unit '${pattern.name}' glob `${pattern.target}` also covers unit '${literal.name}' target `${literal.target}`",
+          ]
+      }
+    }
+  }
+  if scoped_count > 0 && len(unscoped) > 0 {
+    warnings = warnings
+      + [
+        "unscoped unit(s) ${join(unscoped, ", ")} list NO targets and get repo-wide write while siblings are scoped — give every unit explicit targets so a stray write can't stomp a sibling",
+      ]
+  }
+  return {errors: errors, warnings: warnings}
+}
+
+/** Render a child's owned targets as a markdown bullet list (empty when none). */
+fn dispatch_render_targets(targets: list) -> string {
+  guard len(targets ?? []) > 0 else {
+    return ""
+  }
+  let lines: list = []
+  for target in targets {
+    lines = lines + ["- ${target}"]
+  }
+  return join(lines, "\n")
+}
+
+/**
+ * The system prompt every `dispatch` fanout child is served: its role asset
+ * wrapped in Burin's safety/grounding floor, keyed to the `implement` surface
+ * (bc#5591). `edit` is present so the anchor floor arms; `bundle` is absent so the
+ * read-economy directive stays off rather than naming a tool these children
+ * cannot call. The role asset states that the reader is the parent.
+ *
+ * One prompt shared by every unit in a batch, so the composed prefix stays
+ * cache-warm across the fan-out.
+ *
+ * Exported as a named seam because the fanout children cannot be observed at the
+ * provider boundary under `harn test` — `agent_fanout` exhausts its nested
+ * execution budget before any provider call — so this function is the only thing
+ * a regression can assert against for this lane.
+ */
+pub fn dispatch_child_system_prompt(harness: Harness) -> string {
+  return delegated_floor_system_prompt(
+    harness,
+    harness.fs.render_prompt("dispatch-child-system.harn.prompt", {}),
+    subagent_tool_names_for_category("implement"),
+    {lane_kind: FLOOR_LANE_DELEGATED_TARGET_SCOPED},
+  )
+}
+
+/**
+ * Build the child agent options for one dispatch unit (write-scoped to its
+ * targets). Like every child loop it carries no `verify_completion`; the
+ * parent's completion gate judges the tree the children wrote.
+ */
+pub fn dispatch_child_opts(harness: Harness, item: dict, sub_system: string) -> dict {
+  const tool_names = subagent_tool_names_for_category("implement")
+  // A WRITE-CAPABLE child that runs out of budget mid-edit is the case where the
+  // parent most needs an honest account of what landed and what did not (bc#5592).
+  // `agent_fanout` spawns through `sub_agent_run`, which forwards these keys into
+  // the child's `agent_loop`. Like `subagent_child_opts`, no `timeout_ms`.
+  return apply_selected_model(
+    harness,
+    {
+      tools: select_tools(harness, tool_names),
+      policy: capability_policy_for_role(
+        harness.obs,
+        "subagent_implementer",
+        item?.targets ?? [],
+        tool_names,
+      ),
+      max_iterations: 30,
+      loop_until_done: true,
+      auto_compact: true,
+      compact_keep_last: 12,
+      cache: true,
+      skills: skill_registry_from_host(),
+      system: sub_system,
+      // The child's terminal message is its typed `DispatchUnitReport`; Harn
+      // repairs a prose ending into this shape once before giving up.
+      returns: {schema: schema_to_json_schema(schema_of(DispatchUnitReport))},
+    }
+      + terminal_wrapup_loop_options(harness, true),
+  )
+}
+
+// A WRITE-CAPABLE child that runs out of budget mid-edit is the case where
+// the parent most needs an honest account of what landed and what did not
+// (bc#5592). `agent_fanout` spawns through `sub_agent_run`, which forwards
+// these keys into the child's `agent_loop`.
+/** Build the child prompt for one dispatch unit. */
+fn dispatch_child_prompt(fs: HarnessFs, item: dict, shared_context: string) -> string {
+  return fs.render_prompt(
+    "dispatch-child-task.harn.prompt",
+    {
+      shared_context: shared_context,
+      task: item?.task,
+      targets: dispatch_render_targets(item?.targets ?? []),
+      expected_output: item?.expected_output,
+    },
+  )
+}
+
+/** Render a normalized fanout error (dict or string) into a one-line blocker. */
+fn dispatch_error_text(error: any) -> string {
+  if type_of(error) == "dict" {
+    const message = to_string(error?.message ?? "").trim()
+    const category = to_string(error?.category ?? "").trim()
+    if message {
+      return if category {
+        "(${category}) ${message}"
+      } else {
+        message
+      }
+    }
+    return to_string(error).trim()
+  }
+  return to_string(error ?? "").trim()
+}
+
+/**
+ * Format one fanned-out unit (its plan + normalized result) into a report section.
+ * Pull a child's authoritative `files_written` list from a fanout result, or nil
+ * when the running Harn runtime does not report it (pre-`files_written` repin).
+ * nil = "unknown" → every write-integrity check is suppressed so an old runtime
+ * can never manufacture a false "wrote nothing" verdict; a list (possibly empty)
+ * = "known". The field is the deterministic hostlib write record (denied writes
+ * excluded), so it is authoritative even headless.
+ */
+fn dispatch_files_written(result: dict) -> list<string>? {
+  const written = result?.result?.files_written
+  if type_of(written) == "list" {
+    return dispatch_string_list(written)
+  }
+  return nil
+}
+
+/**
+ * Classify a child's changed paths by current on-disk state. Harn's
+ * `files_written` receipt is the authoritative changed-path list for writes and
+ * deletes; a path that no longer exists after the fanout is a deletion.
+ */
+pub type DispatchFileChangeAction = "written" | "deleted"
+
+pub type DispatchFileChange = {path: string, action: DispatchFileChangeAction}
+
+fn dispatch_file_changes(harness: Harness, result: dict) -> list<DispatchFileChange> {
+  const written = dispatch_files_written(result)
+  guard written != nil else {
+    return []
+  }
+  let changes: list<DispatchFileChange> = []
+  for path in written {
+    const path_str = to_string(path)
+    const action: DispatchFileChangeAction = if host_workspace_file_exists(harness, path_str) {
+      "written"
+    } else {
+      "deleted"
+    }
+    changes = changes + [{path: path_str, action: action}]
+  }
+  return changes
+}
+
+fn dispatch_change_paths(
+  changes: list<DispatchFileChange>,
+  action: DispatchFileChangeAction,
+) -> list<string> {
+  let paths: list<string> = []
+  for change in changes ?? [] {
+    if change.action == action {
+      paths = paths + [change.path]
+    }
+  }
+  return paths.filter({ path -> path != "" }).to_list()
+}
+
+/** True when `path` matches ANY of the unit's declared target globs. */
+fn dispatch_path_in_targets(path: string, targets: list) -> bool {
+  for target in targets ?? [] {
+    if dispatch_target_matches(to_string(target), path) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * The directory a glob target is enumerated from: its leading segments up to the
+ * first one carrying any glob syntax (brackets included, since a bracketed
+ * segment may be a character class). `test/users.*` scans `test`, a recursive
+ * pattern rooted at `src` scans `src`, and a bare `users.*` scans the project
+ * root.
+ */
+fn dispatch_target_scan_dir(target: string) -> string {
+  const segments = to_string(target ?? "").split("/")
+  let dirs: list<string> = []
+  let index = 0
+  for segment in segments {
+    const has_syntax = ["*", "?", "[", "{"].any({ ch -> segment.contains(ch) })
+    if index == len(segments) - 1 || has_syntax {
+      break
+    }
+    dirs = dirs + [segment]
+    index = index + 1
+  }
+  return join(dirs, "/")
+}
+
+/**
+ * The workspace files a unit's targets already match, read BEFORE the fan-out.
+ *
+ * This is the baseline the join needs to tell "created a second file" from
+ * "replaced the file". Without it a child that writes `test/users.integration.
+ * test.ts` inside `test/users.*` and never removes `test/users.test.ts` reports
+ * a completed rename while both files sit on disk, and the join believes it
+ * (bc#8256).
+ *
+ * A literal target costs one existence check. A glob target walks its non-glob
+ * directory prefix recursively (Harn's ignore-aware `glob`), because a pattern
+ * with a recursive segment reaches nested files: a one-level listing read an edit
+ * to a nested existing file as a creation and failed a correct unit. The walk is
+ * native and reads the disk directly, so no listing cache can make a file
+ * created this turn look pre-existing.
+ */
+pub fn dispatch_scope_snapshot(harness: Harness, targets: list<string>) -> list<string> {
+  let out: list<string> = []
+  let scanned: list<string> = []
+  for target in targets ?? [] {
+    const target_str = to_string(target)
+    if !dispatch_target_is_glob(target_str) {
+      if host_workspace_file_exists(harness, target_str) && !out.contains(target_str) {
+        out = out + [target_str]
+      }
+      continue
+    }
+    const dir = dispatch_target_scan_dir(target_str)
+    if scanned.contains(dir) {
+      continue
+    }
+    scanned = scanned + [dir]
+    const base = host_resolve_workspace_path(harness, dir ? dir : ".")
+    const found = try {
+      harness.fs.glob("**/*", {base: base})
+    }
+    guard is_ok(found) else {
+      continue
+    }
+    const prefix = if base.ends_with("/") {
+      base
+    } else {
+      base + "/"
+    }
+    for raw in unwrap(found) {
+      const absolute = to_string(raw)
+      guard absolute.starts_with(prefix) else {
+        continue
+      }
+      const below = absolute[len(prefix):]
+      const relative = if dir {
+        "${dir}/${below}"
+      } else {
+        below
+      }
+      if out.contains(relative) || !dispatch_path_in_targets(relative, targets) {
+        continue
+      }
+      const is_file = try {
+        harness.fs.stat(absolute).is_file
+      }
+      if is_ok(is_file) && unwrap(is_file) {
+        out = out + [relative]
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * What a unit replaced and what it left behind.
+ *
+ * `checked` is false when the baseline or `files_written` is unavailable, so an
+ * old runtime and a caller that did not snapshot the scope both fall through
+ * instead of manufacturing a verdict.
+ */
+pub struct ReplacementIntegrity {
+  checked: bool
+  created: list<string>
+  leftover: list<string>
+}
+
+/**
+ * Reconcile a unit's declared effects against the workspace: it created at least
+ * one in-scope path that did not exist before, and one or more pre-existing
+ * in-scope paths it never touched are still there.
+ *
+ * That is the half-finished rename the join used to report complete. It also
+ * catches the same shape for any replacement, which is the point — the join
+ * reports what the workspace holds, not what the child said about it.
+ */
+pub fn dispatch_replacement_integrity(
+  harness: Harness,
+  item: dict,
+  result: dict,
+) -> ReplacementIntegrity {
+  const written = dispatch_files_written(result)
+  const targets = dispatch_string_list(item?.targets)
+  const before = item?.scope_before
+  guard written != nil && len(targets) > 0 && type_of(before) == "list" else {
+    return ReplacementIntegrity {checked: false, created: [], leftover: []}
+  }
+  const baseline = dispatch_string_list(before)
+  let created: list<string> = []
+  for path in written {
+    const path_str = to_string(path)
+    if dispatch_path_in_targets(path_str, targets)
+      && !baseline.contains(path_str)
+      && host_workspace_file_exists(harness, path_str) {
+      created = created + [path_str]
+    }
+  }
+  guard len(created) > 0 else {
+    return ReplacementIntegrity {checked: true, created: [], leftover: []}
+  }
+  let leftover: list<string> = []
+  for path in baseline {
+    if !written.contains(path) && host_workspace_file_exists(harness, path) {
+      leftover = leftover + [path]
+    }
+  }
+  return ReplacementIntegrity {checked: true, created: created, leftover: leftover}
+}
+
+/**
+ * What a dispatch child says its unit came to, as a typed terminal result
+ * (`returns.schema` on the child loop) rather than prose the join would have to
+ * read. `changed`: the unit needed edits and the child made them.
+ * `no_change_needed`: the targets already conform or the unit was a read-only
+ * check, and `reason` says why. `blocked`: the child could not finish, and
+ * `reason` names what stopped it.
+ */
+pub type DispatchUnitOutcome = "changed" | "no_change_needed" | "blocked"
+
+pub type DispatchUnitReport = {summary: string, outcome: DispatchUnitOutcome, reason: string}
+
+/** The child's typed report, or nil when it returned none (an old runtime, or invalid output). */
+pub fn dispatch_unit_report(result: dict) -> DispatchUnitReport? {
+  const data = result?.result?.data
+  guard data != nil else {
+    return nil
+  }
+  const parsed = schema_parse(data, schema_of(DispatchUnitReport))
+  guard is_ok(parsed) else {
+    return nil
+  }
+  return unwrap(parsed)
+}
+
+/** True when the child reported, with a reason, that its unit needed no change. */
+fn dispatch_explained_no_change(report: DispatchUnitReport?) -> bool {
+  guard report != nil else {
+    return false
+  }
+  return report.outcome == "no_change_needed" && report.reason.trim() != ""
+}
+
+/**
+ * Per-child write-integrity verdict from the authoritative `files_written`
+ * (#28). `checked` is false when the runtime does not report writes — every flag
+ * is then suppressed. When checked:
+ *   - `in_scope` = written paths matching a declared target (or every write, for
+ *     an unscoped unit that holds a repo-wide grant),
+ *   - `stray` = written paths matching NO declared target (the cross-wiring /
+ *     out-of-scope-write red flag; only possible when the unit declared targets),
+ *   - `claimed_done_no_writes` = the unit reported ok and declared targets but
+ *     wrote nothing in scope, and did not report `no_change_needed` with a
+ *     reason — the false-success trap that makes a parent either trust an empty
+ *     result or redo the work. An explained no-change outcome is the one way out:
+ *     a bare success claim, or `changed` with nothing written, still fails.
+ */
+pub struct WriteIntegrity {
+  checked: bool
+  in_scope: list<string>
+  stray: list<string>
+  claimed_done_no_writes: bool
+}
+
+pub fn dispatch_write_integrity(item: dict, result: dict) -> WriteIntegrity {
+  const written = dispatch_files_written(result)
+  guard written != nil else {
+    return WriteIntegrity {checked: false, in_scope: [], stray: [], claimed_done_no_writes: false}
+  }
+  const targets = dispatch_string_list(item?.targets)
+  let in_scope: list<string> = []
+  let stray: list<string> = []
+  for path in written {
+    const path_str = to_string(path)
+    if len(targets) == 0 || dispatch_path_in_targets(path_str, targets) {
+      in_scope = in_scope + [path_str]
+    } else {
+      stray = stray + [path_str]
+    }
+  }
+  const ok = result?.ok ?? false
+  return WriteIntegrity {
+    checked: true,
+    in_scope: in_scope,
+    stray: stray,
+    claimed_done_no_writes: ok && len(targets) > 0 && len(in_scope) == 0
+      && !dispatch_explained_no_change(dispatch_unit_report(result)),
+  }
+}
+
+/**
+ * The join's verdict for one unit: the child's own success claim, discounted by
+ * every workspace fact that contradicts it and by a reported block.
+ */
+fn dispatch_unit_succeeded(
+  result: dict,
+  integrity: WriteIntegrity,
+  replacement: ReplacementIntegrity,
+) -> bool {
+  const report = dispatch_unit_report(result)
+  const blocked = report != nil && report.outcome == "blocked"
+  return (result?.ok ?? false)
+    && !integrity.claimed_done_no_writes
+    && len(replacement.leftover) == 0
+    && !blocked
+}
+
+/** The child's total token usage from the envelope (0 when not reported). */
+fn dispatch_total_tokens(result: dict) -> int {
+  const usage = result?.result?.usage ?? {}
+  const total = usage?.total_tokens ?? result?.result?.tokens_used ?? 0
+  return if type_of(total) == "int" {
+    total
+  } else {
+    0
+  }
+}
+
+/** A compact "wrote N file(s) · deleted M file(s) · K tokens" telemetry line. */
+fn dispatch_usage_line(harness: Harness, result: dict, integrity: WriteIntegrity) -> string {
+  let parts: list = []
+  if integrity.checked {
+    const changes = dispatch_file_changes(harness, result)
+    const written_count = len(dispatch_change_paths(changes, "written"))
+    const deleted_count = len(dispatch_change_paths(changes, "deleted"))
+    if written_count > 0 {
+      parts = parts + ["wrote ${written_count} file(s)"]
+    }
+    if deleted_count > 0 {
+      parts = parts + ["deleted ${deleted_count} file(s)"]
+    }
+    if written_count == 0 && deleted_count == 0 {
+      const count = len(integrity.in_scope) + len(integrity.stray)
+      if count > 0 {
+        parts = parts + ["changed ${count} file(s)"]
+      }
+    }
+  }
+  const tokens = dispatch_total_tokens(result)
+  if tokens > 0 {
+    parts = parts + ["${tokens} tokens"]
+  }
+  guard len(parts) > 0 else {
+    return ""
+  }
+  return "_" + join(parts, " · ") + "_"
+}
+
+fn dispatch_format_section(harness: Harness, item: dict, result: dict) -> dict {
+  const integrity = dispatch_write_integrity(item, result)
+  const replacement = dispatch_replacement_integrity(harness, item, result)
+  const report = dispatch_unit_report(result)
+  // A child that claims done but wrote nothing in its targets, without reporting
+  // why no change was needed, is NOT done: drop it to needs-attention so the
+  // parent verifies/finishes it instead of trusting an empty success (the
+  // false-success → parent-redo trap). A child that created a replacement and
+  // left the path it replaced on disk is the same class: the workspace does not
+  // hold what the report says it holds (bc#8256).
+  const succeeded = dispatch_unit_succeeded(result, integrity, replacement)
+  // The heading carries the unit's verdict, never the child run's status: a
+  // run that "completed" while its unit failed must not read as done.
+  const heading = if !succeeded {
+    "✗ needs attention"
+  } else if report?.outcome == "no_change_needed" {
+    "✓ no change needed"
+  } else {
+    "✓ done"
+  }
+  const targets = item?.targets ?? []
+  const target_str = if len(targets) > 0 {
+    " — ${join(targets, ", ")}"
+  } else {
+    ""
+  }
+  let body: list = ["### ${item?.name ?? "unit"}: ${heading}${target_str}"]
+  const summary = if report != nil {
+    report.summary.trim()
+  } else {
+    to_string(result?.result?.summary ?? "").trim()
+  }
+  if summary {
+    body = body + [summary]
+  }
+  const reported_blocker = if report != nil && report.outcome == "blocked" {
+    report.reason.trim()
+  } else {
+    ""
+  }
+  const error_blocker = dispatch_error_text(result?.error)
+  const blocker = error_blocker ? error_blocker : reported_blocker
+  if blocker {
+    body = body + ["**blocker:** ${blocker}"]
+  } else if report != nil && report.outcome == "blocked" {
+    body = body + ["**blocker:** the unit reported it was blocked without saying why"]
+  }
+  if dispatch_explained_no_change(report) && len(integrity.in_scope) == 0 {
+    body = body + ["**no change needed:** ${report.reason.trim()}"]
+  }
+  if !summary && !blocker {
+    body = body + ["(child returned no report)"]
+  }
+  if integrity.claimed_done_no_writes {
+    body = body
+      + [
+        "**verify:** reported done but wrote no file in its targets (${join(targets, ", ")}) — confirm the change landed or finish this unit yourself.",
+      ]
+  }
+  if len(replacement.leftover) > 0 {
+    body = body
+      + [
+        harness.fs.render_prompt(
+          "prompts/surface-delegation/verify-created-but-is-still-on.harn.prompt",
+          {created: join(replacement.created, ", "), leftover: join(replacement.leftover, ", ")},
+        ),
+      ]
+  }
+  if len(integrity.stray) > 0 {
+    body = body + ["**⚠ stray changes (outside its targets):** ${join(integrity.stray, ", ")}"]
+  }
+  const usage_line = dispatch_usage_line(harness, result, integrity)
+  if usage_line {
+    body = body + [usage_line]
+  }
+  return {section: join(body, "\n"), ok: succeeded}
+}
+
+/** One per-child receipt row for `burin.dispatch_receipt.v1`. */
+pub type DispatchChildReceipt = {
+  label: string,
+  status: string,
+  ok: bool,
+  reported_ok: bool,
+  outcome: DispatchUnitOutcome | "unreported",
+  outcome_reason: string,
+  targets_declared: list<string>,
+  files_written: list<string>,
+  file_changes: list<DispatchFileChange>,
+  files_deleted: list<string>,
+  files_written_known: bool,
+  stray_writes: list<string>,
+  claimed_done_no_writes: bool,
+  leftover_replaced_paths: list<string>,
+  total_tokens: int,
+  usage: dict<string, unknown>,
+  blocker: string,
+}
+
+pub type DispatchReceipt = {
+  schema: "burin.dispatch_receipt.v1",
+  run_id: string,
+  children: list<DispatchChildReceipt>,
+}
+
+fn dispatch_child_receipt(harness: Harness, item: dict, result: dict) -> DispatchChildReceipt {
+  const integrity = dispatch_write_integrity(item, result)
+  const replacement = dispatch_replacement_integrity(harness, item, result)
+  const written = dispatch_files_written(result)
+  const changes = dispatch_file_changes(harness, result)
+  const report = dispatch_unit_report(result)
+  return {
+    label: to_string(item?.name ?? "unit"),
+    status: to_string(result?.status ?? "unknown"),
+    ok: dispatch_unit_succeeded(result, integrity, replacement),
+    reported_ok: result?.ok ?? false,
+    outcome: if report != nil {
+      report.outcome
+    } else {
+      "unreported"
+    },
+    outcome_reason: if report != nil {
+      report.reason
+    } else {
+      ""
+    },
+    targets_declared: dispatch_string_list(item?.targets),
+    files_written: written ?? [],
+    file_changes: changes,
+    files_deleted: dispatch_change_paths(changes, "deleted"),
+    files_written_known: written != nil,
+    stray_writes: integrity.stray,
+    claimed_done_no_writes: integrity.claimed_done_no_writes,
+    leftover_replaced_paths: replacement.leftover,
+    total_tokens: dispatch_total_tokens(result),
+    usage: as_dict(result?.result?.usage),
+    blocker: dispatch_error_text(result?.error),
+  }
+}
+
+/**
+ * The `burin.dispatch_receipt.v1` structured record: one row per child plus the
+ * batch roll-up. Emitted as `agent_progress` metadata so it lands in the parent
+ * session's observability stream for the harness-debugger to read. `cost_usd` and
+ * `wall_ms` are intentionally omitted until the Harn worker timing fix lands real
+ * per-child millisecond timestamps; `files_written` / `usage` are authoritative now.
+ */
+pub fn dispatch_build_receipt(harness: Harness, items: list, results: list) -> DispatchReceipt {
+  let children: list<DispatchChildReceipt> = []
+  let index = 0
+  for item in items {
+    const result = if type_of(results) == "list" {
+      results[index] ?? {}
+    } else {
+      {}
+    }
+    children = children + [dispatch_child_receipt(harness, item, result)]
+    index = index + 1
+  }
+  return {schema: "burin.dispatch_receipt.v1", run_id: harness.random.uuid(), children: children}
+}
+
+/**
+ * The batch's aggregate workspace mutation, declared for the completion gate.
+ *
+ * The gate's authorship signal is the producer-declared `mutation_status` /
+ * `changed_paths` on a tool result. `dispatch` used to declare neither, so a
+ * turn whose every edit was delegated read as ZERO workspace writes and the
+ * no-write veto fired on a finished job — pushing the parent to write a decoy
+ * file with its own hands (bc#8257). Delegated edits are this session's edits.
+ *
+ * Deleted paths count: authorship is "this session changed the workspace here",
+ * not "this session created a file". A runtime that does not report
+ * `files_written` for ANY child yields nil, never a synthesized `not_applied` —
+ * unknown and "changed nothing" are different facts, and collapsing them would
+ * turn an old runtime into an authoritative denial of work that happened.
+ */
+pub fn dispatch_receipt_mutation(receipt: DispatchReceipt) -> ToolHandlerMutation? {
+  let known = false
+  let paths: list<string> = []
+  for child in receipt.children {
+    guard child.files_written_known else {
+      continue
+    }
+    known = true
+    paths = paths + dispatch_string_list(child.files_written)
+  }
+  guard known else {
+    return nil
+  }
+  paths = paths.unique()
+  const status: ToolHandlerMutationStatus = if len(paths) > 0 {
+    "applied"
+  } else {
+    "not_applied"
+  }
+  return {mutation_status: status, changed_paths: paths}
+}
+
+/** Format every unit + its fanout result into one combined report for the parent. */
+pub fn format_dispatch_report(harness: Harness, items: list, results: list) -> string {
+  let ok_count = 0
+  let sections: list = []
+  let index = 0
+  for item in items {
+    const result = if type_of(results) == "list" {
+      results[index] ?? {}
+    } else {
+      {}
+    }
+    const formatted = dispatch_format_section(harness, item, result)
+    if formatted?.ok {
+      ok_count = ok_count + 1
+    }
+    sections = sections + [formatted?.section ?? ""]
+    index = index + 1
+  }
+  const total = len(items)
+  const fail_count = total - ok_count
+  const suffix = if fail_count > 0 {
+    " — ${fail_count} need attention"
+  } else {
+    ""
+  }
+  const header = "## dispatch: ${ok_count}/${total} units completed${suffix}"
+  // A batch where nothing completed must not be told work was done: the
+  // parent would trust a claim no unit backs.
+  const next_step = if ok_count == 0 && total > 0 {
+    harness.fs.render_prompt("prompts/surface-delegation/no-units-completed.harn.prompt", {})
+  } else if fail_count > 0 {
+    harness.fs.render_prompt("prompts/surface-delegation/some-units-completed.harn.prompt", {})
+  } else {
+    harness.fs.render_prompt(
+      "prompts/surface-delegation/all-units-are-done-the-subagents.harn.prompt",
+      {},
+    )
+  }
+  return join([header] + sections, "\n\n") + next_step
+}
+
+/**
+ * One progress-list entry for a unit. `result == nil` is the pre-fanout snapshot
+ * (the unit is running). Post-join, EVERY unit's run has finished — so a failed
+ * unit is "completed" (its run is over), made distinct from a successful one by a
+ * "— failed" content marker, NOT by a "failed"/"blocked" status. `agent_progress`
+ * only renders pending|in_progress|completed and normalizes "failed"→in_progress
+ * and "blocked"→pending (std/agent/progress `__agent_progress_status`), so the
+ * status field cannot carry the outcome — and the old "pending" mapping made a
+ * failed child look never-started. The content marker is what lets the operator
+ * tell a denied/errored child from a queued one.
+ */
+pub fn dispatch_progress_entry(harness: Harness, item: dict, result: any, index: int) -> dict {
+  const label = to_string(item?.name ?? "unit ${index + 1}")
+  if result == nil {
+    return {content: label, status: "in_progress"}
+  }
+  const succeeded = dispatch_format_section(harness, item, result ?? {})?.ok ?? false
+  if succeeded {
+    return {content: label, status: "completed"}
+  }
+  return {content: "${label} — failed", status: "completed"}
+}
+
+/**
+ * Best-effort live progress so the user SEES the parallel fan-out instead of a
+ * silent wait: every unit shows as in_progress the moment dispatch fans out,
+ * then completed once the wave joins — with a failed unit flagged "— failed" in
+ * its label so it is distinguishable from a never-started unit (see
+ * `dispatch_progress_entry`). `results == nil` is the pre-fanout (all-running)
+ * snapshot. Emits a task-list to the parent session via `agent_progress`;
+ * wrapped so a progress hiccup never breaks the actual dispatch.
+ */
+fn dispatch_emit_progress(harness: Harness, items: list, results: any, metadata: dict = {}) {
+  let entries: list = []
+  let index = 0
+  for item in items {
+    const result = if results == nil {
+      nil
+    } else if type_of(results) == "list" {
+      results[index] ?? {}
+    } else {
+      {}
+    }
+    entries = entries + [dispatch_progress_entry(harness, item, result, index)]
+    index = index + 1
+  }
+  const message = if results == nil {
+    "Dispatched ${len(items)} subagents in parallel — running concurrently."
+  } else {
+    "Parallel dispatch complete (${len(items)} units)."
+  }
+  try {
+    agent_progress(
+      harness.agent,
+      {message: message, entries: entries, replace: true, metadata: metadata ?? {}},
+    )
+  } catch {
+    nil
+  }
+}
+
+/**
+ * Handle the dispatch tool: fan a list of independent units out to concurrent
+ * write-capable children via `agent_fanout`, then return a combined report.
+ */
+pub fn dispatch_handler_result(harness: Harness, params: dict) -> ToolHandlerDispatchResult {
+  const raw_tasks = params?.tasks ?? []
+  guard type_of(raw_tasks) == "list" && len(raw_tasks) > 0 else {
+    return tool_handler_rejected(
+      "Error: dispatch(tasks=[...]) requires a non-empty list of units, each { task, targets?, name?, expected_output? }.",
+      "schema_validation",
+    )
+  }
+  const shared_context = to_string(params?.shared_context ?? "").trim()
+  const raw_parallel = params?.max_parallel ?? 8
+  const max_parallel = if type_of(raw_parallel) != "int" {
+    8
+  } else if raw_parallel < 1 {
+    1
+  } else if raw_parallel > 16 {
+    16
+  } else {
+    raw_parallel
+  }
+  // Validate + normalize every unit up front so a malformed entry fails fast
+  // instead of spawning a doomed child.
+  let items: list = []
+  let index = 0
+  for entry in raw_tasks {
+    guard type_of(entry) == "dict" else {
+      return tool_handler_rejected(
+        "Error: dispatch task #${index + 1} must be an object { task, targets?, name?, expected_output? }.",
+        "schema_validation",
+      )
+    }
+    const normalized = dispatch_normalize_task(entry, index)
+    guard normalized?.task else {
+      return tool_handler_rejected(
+        "Error: dispatch task #${index + 1} is missing a non-empty `task`.",
+        "schema_validation",
+      )
+    }
+    items = items + [normalized]
+    index = index + 1
+  }
+  // Disambiguate duplicate unit names (observability) before anything keys off
+  // them, then check cross-unit write scoping so siblings never collide.
+  const scoped_items = dispatch_dedupe_names(items)
+  const scope = dispatch_scope_diagnostics(scoped_items)
+  guard len(scope?.errors ?? []) == 0 else {
+    return tool_handler_rejected(
+      harness.fs.render_prompt(
+        "prompts/surface-delegation/error-dispatch-target-collision-give-each.harn.prompt",
+        {errors: join(scope?.errors ?? [], "; ")},
+      ),
+      "schema_validation",
+    )
+  }
+  const scope_warnings = scope?.warnings ?? []
+  for warning in scope_warnings {
+    harness.obs.log_info("DISPATCH_SCOPE: ${warning}")
+  }
+  // Snapshot what each unit's targets already match BEFORE any child runs. The
+  // join needs this baseline to tell a replacement from an addition; taken after
+  // the fan-out it would already contain the children's own new files (bc#8256).
+  let snapshot_items: list = []
+  for item in scoped_items {
+    snapshot_items = snapshot_items
+      + [
+        item
+          + {scope_before: dispatch_scope_snapshot(harness, dispatch_string_list(item?.targets))},
+      ]
+  }
+  const sub_system = dispatch_child_system_prompt(harness)
+  let requests: list = []
+  for item in snapshot_items {
+    requests = requests
+      + [
+        {
+          task: dispatch_child_prompt(harness.fs, item, shared_context),
+          options: dispatch_child_opts(harness, item, sub_system),
+          label: item?.name,
+        },
+      ]
+  }
+  dispatch_emit_progress(harness, snapshot_items, nil)
+  const results = agent_fanout(harness, requests, {max_parallel: max_parallel})
+  // Merge integrity: agent_fanout returns one result per request in input order.
+  // A length mismatch means a child result was dropped or duplicated in the join,
+  // so the per-unit report below would silently mis-attribute results. Surface it
+  // loudly rather than report a wrong-but-plausible batch.
+  const result_count = if type_of(results) == "list" {
+    len(results)
+  } else {
+    0
+  }
+  guard result_count == len(snapshot_items) else {
+    return tool_handler_rejected(
+      harness.fs.render_prompt(
+        "prompts/surface-delegation/error-dispatch-merge-integrity-fanned-out.harn.prompt",
+        {snapshot_items_count: len(snapshot_items), result_count: result_count},
+      ),
+    )
+  }
+  const receipt = dispatch_build_receipt(harness, snapshot_items, results)
+  dispatch_emit_progress(harness, snapshot_items, results, {dispatch_receipt: receipt})
+  const report = format_dispatch_report(harness, snapshot_items, results)
+  const mutation = dispatch_receipt_mutation(receipt)
+  guard len(scope_warnings) > 0 else {
+    return tool_handler_completed(report, mutation)
+  }
+  let warn_lines: list = ["## dispatch scope warnings (fan-out proceeded)"]
+  for warning in scope_warnings {
+    warn_lines = warn_lines + ["- ${warning}"]
+  }
+  return tool_handler_completed(join(warn_lines, "\n") + "\n\n" + report, mutation)
+}
+
+import {
+  ToolHandlerDispatchResult,
+  ToolHandlerMutation,
+  ToolHandlerMutationStatus,
+  tool_handler_completed,
+  tool_handler_rejected,
+} from "../types/tool-handler-result"

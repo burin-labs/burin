@@ -1,0 +1,128 @@
+// tests/test_reminder_append_only_carry.harn
+//
+// bc#6864, the product half. Every production prompt cache is a PREFIX cache:
+// nothing after the first changed byte can be reused. The invariant that makes
+// an agent loop cacheable is mechanical — the serialized message array at
+// request N+1 must begin with the array at request N.
+//
+// The structural working set pins durable reminders for the whole session.
+// Harn's old reminder placement re-rendered and relocated a committed directive
+// every turn, which rewrote an EARLIER message and forced a full re-prefill.
+// Measured on this probe then: the first divergence sat at message index 0 on
+// one turn and index 3 on the next. Append-only placement, now Harn's only
+// behavior with no option to request it, diverges nowhere.
+//
+// Note what this is NOT: the served byte volume is essentially unchanged
+// (3551 -> 3549 bytes on this probe). A durable directive legitimately appears
+// once per request; the defect was never duplication inside one request, it was
+// position churn across requests. Asserting bytes here would pin the wrong
+// quantity and pass for the wrong reason.
+import { agent_loop } from "std/agent/loop"
+import { with_scenario } from "std/testing"
+import {
+  record_structural_remaining_failures_for,
+  register_structural_working_set_provider,
+} from "../../pipelines/lib/runtime/structural-compaction"
+import { empty_runtime_input_mocks } from "./test_fixtures"
+
+const MARKER: string = "SENTINEL_REMAINING_FAILURE_BODY_MARKER"
+
+fn recorded_calls(harness: Harness) -> list {
+  return with_scenario(
+    harness,
+    {
+      capabilities: empty_runtime_input_mocks(),
+      llm: [
+        {tool_calls: [{name: "inspect", arguments: {}}]},
+        {tool_calls: [{name: "inspect", arguments: {}}]},
+        {text: "finished ##DONE##"},
+      ],
+    },
+    { _ ->
+      const session = harness.agent.open(nil)
+      // The real provider and a real durable body: a synthetic scenario with an
+      // empty working set emits nothing and makes every assertion below vacuous.
+      register_structural_working_set_provider(harness)
+      record_structural_remaining_failures_for(
+        pick(harness, ["agent", "runtime"]),
+        session,
+        "## Remaining failures\n${MARKER}\n" + "filler line to make the body substantial\n" * 20,
+      )
+      const registry = tool_registry()
+      const tools = tool_define(
+        registry,
+        "inspect",
+        "Deterministic stand-in tool.",
+        {parameters: {}, handler: { _args -> return "inspected" }},
+      )
+      const _ = agent_loop(
+        harness,
+        "Investigate the failure.",
+        "append-only reminder placement probe",
+        {
+          provider: "mock",
+          session_id: session,
+          max_iterations: 3,
+          tools: tools,
+          tool_format: "native",
+        },
+      )
+      const calls = harness.llm.mock_calls()
+      harness.agent.close(session)
+      return calls
+    },
+  )
+}
+
+fn message_pairs(call: dict) -> list {
+  let out: list = []
+  for message in call?.messages ?? [] {
+    out = out + ["${to_string(message?.role ?? "")}|${to_string(message?.content ?? "")}"]
+  }
+  return out
+}
+
+/** First index where `next` stops agreeing with `previous`, or -1 when `next` extends it. */
+fn first_divergence(previous: list, next: list) -> int {
+  let i = 0
+  while i < len(previous) {
+    if i >= len(next) || previous[i] != next[i] {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+pipeline test_durable_reminder_keeps_the_request_prefix_append_only(harness: Harness) {
+  const calls = recorded_calls(harness)
+  assert(
+    len(calls) >= 2,
+    "the probe must capture at least two provider requests or the walk below proves nothing",
+  )
+  // "N+1 begins with N" is trivially true when the array never grows, which is
+  // exactly what a loop that appended nothing would produce.
+  assert(
+    len(calls[len(calls) - 1]?.messages ?? []) > len(calls[0]?.messages ?? []),
+    "the captured requests must actually grow, or the append-only walk is vacuous",
+  )
+  // And satisfiable by a run where the directive never fired at all.
+  let marker_hits = 0
+  for message in calls[len(calls) - 1]?.messages ?? [] {
+    marker_hits = marker_hits + len(to_string(message?.content ?? "").split(MARKER)) - 1
+  }
+  assert_eq(
+    marker_hits,
+    1,
+    "the durable structural body must be present exactly once in the final request — absent means the probe never exercised a reminder, more than once means it was duplicated within one request",
+  )
+  let i = 1
+  while i < len(calls) {
+    assert_eq(
+      first_divergence(message_pairs(calls[i - 1]), message_pairs(calls[i])),
+      -1,
+      "append-only prefix invariant violated: request ${i} must begin with request ${i - 1}, otherwise every provider re-prefills the whole prompt and the durable reminder's position churn defeats the prompt cache",
+    )
+    i = i + 1
+  }
+}

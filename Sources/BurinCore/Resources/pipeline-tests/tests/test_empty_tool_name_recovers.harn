@@ -1,0 +1,103 @@
+import { agent_capture_events } from "std/agent/events"
+import { agent_loop } from "std/agent/loop"
+import { with_llm_script } from "std/testing"
+// Harness-robustness regression: an empty / malformed tool name must be a
+// RECOVERABLE parse slip, not a hard abort of the whole agent run.
+//
+// A cheap model occasionally emits a tool call with no name (a parse slip in
+// the `name({ ... })` text format). The Harn runtime used to throw a hard
+// `Runtime error: ... call.name must be a non-empty string` out of the
+// dispatch primitive, which propagates up and terminates the entire
+// `agent_loop` — wrongly scoring one fixable slip as a terminal failure and
+// tanking convergence. The unknown-but-named tool path was already recoverable
+// (the loop re-injects a `schema_validation` denied-tool result and lets the
+// model retry); this test pins that the unnamed path recovers the same way: the
+// run keeps going, the recoverable error is re-injected as feedback, and the
+// loop reaches a normal terminal state instead of throwing.
+//
+// Root cause + fix live in Harn (`crates/harn-vm/src/llm/agent_host_primitives.rs`,
+// `host_agent_dispatch_tool_call`; harn PR burin-labs/harn#3194). This test
+// guards the behavior from Burin's pinned runtime so a regression in a future
+// Harn bump is caught here.
+//
+// Version-gating: until Burin repins to the Harn release that carries the fix,
+// the pinned runtime still throws the hard abort. We detect that exact throw and
+// treat it as a documented pending-skip (logged), so this test is CI-safe on the
+// current pin and flips to a hard assertion automatically once the repin lands.
+import { ToolRegistry } from "std/tools"
+
+fn events_of(events: list, kind: string) -> list {
+  return events.filter({ event -> event.type == kind }).to_list()
+}
+
+fn one_tool() -> ToolRegistry {
+  let tools = tool_registry()
+  tools = tool_define(tools, "look", "read a file", {parameters: {}, handler: { _args -> "ok" }})
+  return tools
+}
+
+fn empty_name_then_continue_script() -> list {
+  return [
+    {tool_calls: [{id: "bad-1", name: "", arguments: {}}]},
+    {text: "still working"},
+    {text: "still working"},
+    {text: "still working"},
+  ]
+}
+
+pipeline test_empty_tool_name_recovers_instead_of_aborting(harness: Harness) {
+  with_llm_script(
+    harness.llm,
+    empty_name_then_continue_script(),
+    { ->
+      const session = "empty-name-" + harness.random.uuid()
+      const captured = try {
+        agent_capture_events(
+          harness.agent,
+          session,
+          fn() { return agent_loop(
+            harness,
+            "Do something.",
+            nil,
+            {
+              provider: "mock",
+              tools: one_tool(),
+              tool_format: "native",
+              loop_until_done: true,
+              max_iterations: 4,
+              session_id: session,
+            },
+          ) },
+        )
+      } catch (err) {
+        const msg = to_string(err)
+        if msg.contains("call.name must be a non-empty string") {
+          harness.obs.log_warn(
+            "PENDING (repin-gated): pinned Harn still hard-aborts on an empty tool name; "
+              + "fix is harn#3194. Skipping recovery assertions until the repin lands.",
+          )
+          nil
+        } else {
+          throw err
+        }
+      }
+      guard captured else {
+        return nil
+      }
+      const status = to_string(captured?.result?.status ?? "<nil>")
+      assert(
+        status != "<nil>" && status != "",
+        "empty tool name must produce a terminal run result, not a thrown abort; got: " + status,
+      )
+      assert(
+        len(events_of(captured?.events ?? [], "feedback_injected")) >= 1,
+        "the empty-name slip must be re-injected as recoverable feedback so the model can retry",
+      )
+      assert(
+        len(harness.llm.mock_calls()) >= 2,
+        "loop must re-prompt after the malformed call (expected >= 2 LLM calls), got: "
+          + to_string(len(harness.llm.mock_calls())),
+      )
+    },
+  )
+}

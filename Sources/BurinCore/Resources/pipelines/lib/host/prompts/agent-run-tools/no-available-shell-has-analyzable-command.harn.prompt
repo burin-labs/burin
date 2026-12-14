@@ -1,0 +1,1 @@
+no available shell has analyzable command syntax. Pass the command as `argv` instead, one list item per argument (for example `argv: ["pytest", "-q"]`), with no shell operators.

@@ -1,0 +1,72 @@
+import { with_capability_fixtures } from "std/testing"
+// tests/test_one_session_per_run.harn
+//
+// A RUN JOURNALS INTO ONE SESSION.
+//
+// A first turn carries no session id in its transcript, and the run already has
+// one by then: the host opened a session before prompting. Opening with nil
+// instead minted a second id, and the run's transcript was then split across two
+// sessions. The minted one received the agent loop's events including its
+// terminal; the one the host knew received the title, the model, the usage and a
+// transcript rebuilt at exit.
+//
+// The consequence is a run record that cannot say how its run ended. Projected
+// from the id the host knows, it finds no terminal, and reports `completed`
+// because that session was closed. One measured eleven-minute run published a
+// record whose own clock spanned 84 milliseconds: it described the moment the
+// second session was created and closed, not the run.
+import { ensure_session_id } from "../../pipelines/lib/runtime/run-session"
+
+fn agent_mocks(current: any, opened: string) -> list {
+  return [
+    {capability: "agent", method: "current_id", unregistered_ok: true, result: current},
+    {capability: "agent", method: "open", unregistered_ok: true, result: opened},
+    {capability: "runtime", method: "pipeline_input", unregistered_ok: true, result: {}},
+  ]
+}
+
+pipeline test_a_first_turn_joins_the_session_the_host_already_opened(harness: Harness) {
+  // THE FALSIFIER. No session id in the transcript, but the host has one.
+  const resolved = with_capability_fixtures(
+    harness.testing,
+    agent_mocks("host-session", "freshly-minted-id"),
+    { _ -> ensure_session_id(pick(harness, ["env", "agent"]), {}) },
+  )
+  assert_eq(
+    resolved,
+    "host-session",
+    "a first turn minted a second session instead of joining the host's",
+  )
+  assert(resolved != "freshly-minted-id", "the run must not journal into an id nothing else knows")
+}
+
+pipeline test_a_continuing_turn_still_keeps_its_own_session(harness: Harness) {
+  // CONTROL. A resumed turn names its session, and that still wins over the
+  // host's current id, or a resume would silently move to another transcript.
+  const resolved = with_capability_fixtures(
+    harness.testing,
+    agent_mocks("host-session", "freshly-minted-id"),
+    { _ -> ensure_session_id(pick(harness, ["env", "agent"]), {session_id: "resumed-session"}) },
+  )
+  assert_eq(resolved, "resumed-session", "a continuing turn must keep its own session")
+}
+
+pipeline test_a_caller_with_no_session_at_all_still_gets_one(harness: Harness) {
+  // CONTROL, and the reason minting stays. A caller with no transcript session
+  // AND no host session is genuinely session-less and must still get an id,
+  // otherwise this change turns a working standalone run into a failure.
+  const resolved = with_capability_fixtures(
+    harness.testing,
+    agent_mocks(nil, "freshly-minted-id"),
+    { _ -> ensure_session_id(pick(harness, ["env", "agent"]), {}) },
+  )
+  assert_eq(resolved, "freshly-minted-id", "a session-less caller must still be given a session")
+  // A blank current id is the same case as none. It must not be adopted as a
+  // session name, which is how an empty string becomes a store key.
+  const blank = with_capability_fixtures(
+    harness.testing,
+    agent_mocks("   ", "freshly-minted-id"),
+    { _ -> ensure_session_id(pick(harness, ["env", "agent"]), {}) },
+  )
+  assert_eq(blank, "freshly-minted-id", "a blank host id must not be adopted as a session")
+}

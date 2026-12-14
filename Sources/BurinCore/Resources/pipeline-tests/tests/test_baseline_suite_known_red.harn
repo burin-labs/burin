@@ -1,0 +1,160 @@
+/**
+ * bc#5160: standing-lane suite known-red baseline — lazy pre-edit capture and
+ * report/don't-fix (ripcord) feedback.
+ */
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import {
+  baseline_red_report_dont_fix_cue,
+  baseline_verify_store_result,
+} from "../../pipelines/lib/runtime/baseline-suite-known-red"
+import {
+  host_run_first_failing_clause,
+  post_edit_verify_feedback,
+} from "../../pipelines/lib/runtime/workflow/mod"
+
+fn prefixed_assertion_exec_mock() -> CapabilityFixture {
+  const output = "failed_run: assertion failed in user test"
+  return {
+    capability: "process",
+    method: "exec",
+    result: {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      combined: output,
+      inline_output: output,
+    },
+  }
+}
+
+pipeline test_direct_verifier_preserves_assertion_that_looks_like_old_fallback(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [prefixed_assertion_exec_mock()],
+    { _ ->
+      const failed = host_run_first_failing_clause(harness, "pytest -q")
+      assert(
+        (failed?.detail ?? "").contains("failed_run: assertion failed in user test"),
+        "direct verifier feedback must retain the assertion: ${json_stringify(failed)}",
+      )
+    },
+  )
+}
+
+pipeline test_post_edit_verify_feedback_preserves_all_reported_failures(harness: Harness) {
+  const sid = "post-edit-multiple-failures"
+  const output = "FAILED tests/legacy.py::test_old\nFAILED tests/feature.py::test_new"
+  const flag = "burin.post_edit_verify_loop.${sid}.test_variant_override"
+  const command = "burin.host_run_verify.${sid}.command_override"
+  harness.runtime.store_set(flag, "on")
+  harness.runtime.store_set(command, "pytest -q")
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: 1,
+          success: false,
+          combined: output,
+          inline_output: output,
+        },
+      },
+    ],
+    { _ ->
+      const feedback = post_edit_verify_feedback(harness, sid)
+      assert(feedback.contains("tests/legacy.py::test_old"), "old failure must remain visible")
+      assert(feedback.contains("tests/feature.py::test_new"), "new failure must remain visible")
+      assert(
+        feedback.contains("it predates the task"),
+        "feedback must distinguish earlier failures",
+      )
+      assert(
+        feedback.contains("focused test or a small executable assertion"),
+        "feedback must ask for direct evidence about the changed behavior",
+      )
+      assert(
+        feedback.contains("what remains unverified")
+          && feedback.contains("Do not report the project check as passed"),
+        "feedback must keep the project failure and an unavailable focused check honest",
+      )
+    },
+  )
+  harness.runtime.store_set(command, nil)
+  harness.runtime.store_set(flag, nil)
+}
+
+pipeline test_matching_baseline_feedback_checks_the_changed_area(harness: Harness) {
+  const sid = "post-edit-matched-baseline"
+  const flag = "burin.post_edit_verify_loop.${sid}.test_variant_override"
+  const command_key = "burin.host_run_verify.${sid}.command_override"
+  const profile_key = "burin.verification_profile.test_override"
+  const command = "pytest -q"
+  const output = "FAILED tests/legacy.py::test_old"
+  harness.runtime.store_set(flag, "on")
+  harness.runtime.store_set(command_key, command)
+  harness.runtime.store_set(
+    profile_key,
+    {profile: "targeted_tests", confident: true, scope: ["src/feature.py"]},
+  )
+  try {
+    with_capability_fixtures(
+      harness.testing,
+      [
+        {
+          capability: "process",
+          method: "exec",
+          result: {
+            status: "completed",
+            exit_code: 1,
+            success: false,
+            combined: output,
+            inline_output: output,
+          },
+        },
+      ],
+      { _ ->
+        baseline_verify_store_result(
+          harness.runtime,
+          sid,
+          {ok: false, command: command, body: "Command failed (exit 1): ${command}\n${output}"},
+        )
+        const feedback = post_edit_verify_feedback(harness, sid)
+        assert(
+          feedback.contains("before the first recorded edit, produced the same output")
+            && feedback.contains("does not prove when the failure began"),
+          "matching baseline branch must be reached: ${feedback}",
+        )
+        assert(
+          feedback.contains("focused test or a small executable assertion"),
+          "matching baseline must request direct evidence",
+        )
+        assert(
+          feedback.contains("Leave unrelated tests unchanged")
+            && feedback.contains("Do not report the project check as passed"),
+          "matching red must stay visible",
+        )
+      },
+    )
+    with_capability_fixtures(
+      harness.testing,
+      [{capability: "runtime", method: "pipeline_input", result: {lane_mode: true}}],
+      { _ ->
+        const lane = baseline_red_report_dont_fix_cue(
+          pick(harness, ["env", "fs"]),
+          {clause: command},
+          command,
+        )
+        assert(lane.contains("then end the turn"), "a lane ripcord must retain its stop")
+        assert(!lane.contains("focused test"), "a lane ripcord must not ask for additional work")
+      },
+    )
+  } finally {
+    baseline_verify_store_result(harness.runtime, sid, {})
+    harness.runtime.store_set(flag, nil)
+    harness.runtime.store_set(command_key, nil)
+    harness.runtime.store_set(profile_key, nil)
+  }
+}

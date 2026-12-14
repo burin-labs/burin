@@ -1,0 +1,261 @@
+// lib/tools/edit-rejection-feedback.harn
+//
+// Shared projection for edit rejections: current-source
+// grounding, and machine-readable failure receipts. Keeping this outside the
+// dispatcher lets structural edit producers share one feedback contract.
+import { REPAIR_SOURCE_VIEW_FLAG_KEY, treatment_enabled } from "../host/feature-flags"
+import { render_current_source_site } from "../host/output"
+import "../types/edit-dispatch"
+import {
+  edit_dispatch_result,
+  non_mutating_edit_dispatch_result,
+  rejected_edit_dispatch_result,
+} from "./edit-dispatch-result"
+import {
+  tool_result_edit_failure_receipt_prefix,
+  tool_result_edit_failure_receipt_schema,
+} from "./result-classify"
+import { append_snapshot_to_result } from "./result-format"
+
+pub fn edit_changed_symbol(action: string, params: unknown) -> string {
+  const request = edit_dispatch_request_from_value(params)
+  if action == "replace_body" || action == "remove_symbol" {
+    return request.function_name
+  }
+  if action == "insert_function" {
+    return request.name
+  }
+  if action == "replace_symbol" {
+    return request.symbol_name
+  }
+  return ""
+}
+
+fn edit_rejection_source_view_suffix(
+  harness: Harness,
+  path: string,
+  line_no: int,
+  message: string,
+) -> string {
+  guard treatment_enabled(harness, REPAIR_SOURCE_VIEW_FLAG_KEY) else {
+    return ""
+  }
+  guard path && line_no > 0 else {
+    return ""
+  }
+  if message.contains("current source around line") {
+    return ""
+  }
+  const rendered = render_current_source_site(harness, path, line_no)
+  guard rendered else {
+    return ""
+  }
+  return "\n\n--- Current source at rejected edit target (current file content; retry against this text) ---\n"
+    + rendered
+}
+
+pub fn with_edit_rejection_source_view(
+  harness: Harness,
+  message: string,
+  path: string,
+  line_no: int,
+) -> string {
+  return message + edit_rejection_source_view_suffix(harness, path, line_no, message)
+}
+
+pub fn append_edit_failure_receipt(
+  harness: Harness,
+  message: string,
+  receipt: EditFailureReceipt,
+) -> string {
+  const grounded_message = if receipt.rollback == "completed" {
+    append_snapshot_to_result(harness, message, receipt.path)
+  } else {
+    message
+  }
+  return grounded_message + "\n\n" + tool_result_edit_failure_receipt_prefix(harness) + " "
+    + json_stringify(receipt)
+}
+
+pub fn edit_failure_receipt(
+  harness: Harness,
+  path: string,
+  action: string,
+  phase: string,
+  reason_code: string,
+  detector: string,
+  rollback: dict,
+  recovery_verb: string,
+  facts: dict = {},
+  rejection_class: string = "",
+) -> EditFailureReceipt {
+  return EditFailureReceipt {
+    schema: tool_result_edit_failure_receipt_schema(harness),
+    path: path,
+    action: action,
+    phase: phase,
+    reason_code: reason_code,
+    rejection_class: rejection_class,
+    detector: detector,
+    mutated: edit_mutation_truth_from_value(rollback?.mutated),
+    rollback: rollback?.rollback ?? "unknown",
+    before_sha256: rollback?.before_sha256,
+    original_sha256: rollback?.original_sha256,
+    restored_sha256: rollback?.restored_sha256,
+    after_sha256: rollback?.after_sha256,
+    rollback_error: rollback?.rollback_error,
+    recovery_verb: recovery_verb,
+    facts: edit_open_fields_from_value(facts),
+  }
+}
+
+/** Keep a failed operation's cause while reporting the whole batch rollback. */
+pub fn rolled_back_batch_edit_result(
+  harness: Harness,
+  path: string,
+  action: string,
+  rejected: EditDispatchResult,
+  rollback: dict,
+  facts: dict,
+) -> EditDispatchResult {
+  const restored = rollback?.rollback == "completed"
+  if restored && rejected.edit_outcome.mutation_status == "none" {
+    return non_mutating_edit_dispatch_result(rejected.text)
+  }
+  const rejection_class = if rejected.edit_outcome.rejection_class == "none" {
+    "other"
+  } else {
+    rejected.edit_outcome.rejection_class
+  }
+  const receipt = edit_failure_receipt(
+    harness,
+    path,
+    action,
+    "batch_op",
+    "batch_op_failed",
+    "agent_edit_batch",
+    rollback,
+    "read_current_file_then_retry_failed_op_only",
+    facts,
+    rejection_class,
+  )
+  const result = rejected_edit_dispatch_result(
+    append_edit_failure_receipt(
+      harness,
+      "Error: batch op[${to_string(facts.op_index)}] (${action}) failed: ${rejected.text}",
+      receipt,
+    ),
+    rejection_class,
+  )
+  return if restored {
+    result
+  } else {
+    edit_dispatch_result(
+      result.text,
+      "unknown",
+      rejection_class,
+      result.edit_outcome.post_edit_check,
+    )
+  }
+}
+
+/** Render the one typed rejection contract for preflight and rollback scope blocks. */
+pub fn explicit_test_target_scope_failure_receipt(
+  harness: Harness,
+  path: string,
+  action: string,
+  scope: dict,
+  mutation: dict,
+) -> string {
+  return append_edit_failure_receipt(
+    harness,
+    to_string(scope?.message ?? ""),
+    edit_failure_receipt(
+      harness,
+      path,
+      action,
+      "explicit_target_scope_guard",
+      "explicit_test_target_scope_violation",
+      "test_task_explicit_target_guard",
+      mutation,
+      "keep_declared_test_target_and_report_scope_noise",
+      {scope: scope},
+    ),
+  )
+}
+
+pub fn typed_failure_edit_result(
+  harness: Harness,
+  action: string,
+  path: string,
+  params: unknown,
+  message: string,
+  failure: dict,
+  in_batch: bool = false,
+) -> string {
+  const grounded = with_edit_rejection_source_view(
+    harness,
+    message,
+    path,
+    to_int(failure?.source_line) ?? 0,
+  )
+  if in_batch {
+    return grounded
+  }
+  return append_edit_failure_receipt(
+    harness,
+    grounded,
+    edit_failure_receipt(
+      harness,
+      path,
+      action,
+      to_string(failure?.phase ?? "apply"),
+      to_string(failure?.reason_code ?? "edit_apply_failed"),
+      to_string(failure?.detector ?? ""),
+      {mutated: "no", rollback: "not_needed"},
+      to_string(failure?.recovery_verb ?? "read_current_file_then_retry_exact_patch"),
+      if type_of(failure?.facts) == "dict" {
+        failure?.facts ?? {}
+      } else {
+        {}
+      },
+    ),
+  )
+}
+
+/** Label a rejection class for feedback; unknown classes use `edit-rejection`. */
+fn edit_rejection_class_label(error_class: string) -> string {
+  if error_class == "syntax_error" {
+    return "syntax-error"
+  }
+  if error_class == "anchor_error" {
+    return "anchor/range"
+  }
+  if error_class == "invalid_arguments" {
+    return "invalid-arguments"
+  }
+  if error_class == "no_op" || error_class == "body_integrity"
+    || error_class == "permission_denied" {
+    return error_class.replace("_", "-")
+  }
+  return "edit-rejection"
+}
+
+/** The generic repeated-edit-rejection nudge: stop retrying, switch strategy. */
+pub fn edit_rejection_loop_message(path: string, error_class: string, count: int) -> string {
+  const class_label = edit_rejection_class_label(error_class)
+  return "Repeated edit rejection: ${to_string(count)} edits to ${path} have been rejected with the same ${class_label} class before any change landed. STOP retrying the same line-range, symbol, or guessed-anchor patch. Re-read the full current file/snapshot for ${path}, then switch to a stable strategy: use `edit({ action: \"exact_patch\", path: \"${path}\", old_string: <verbatim current text>, new_string: <replacement> })`, or if you must rewrite the whole file use `edit({ action: \"create\", path: \"${path}\", overwrite: true, content: <complete final file> })`. Make one grounded edit from the current file contents."
+}
+
+/**
+ * The repeated-edit-rejection feedback at threshold: the generic anchor-strategy
+ * nudge. Pure; the caller records the feedback. Returns `{kind, action, message, fields}`.
+ */
+pub fn repeated_edit_rejection_feedback(path: string, error_class: string, count: int) -> dict {
+  return {
+    kind: "edit_rejection_loop",
+    action: "change_edit_strategy",
+    message: edit_rejection_loop_message(path, error_class, count),
+    fields: {},
+  }
+}

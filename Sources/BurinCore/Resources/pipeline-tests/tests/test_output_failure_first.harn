@@ -1,0 +1,1392 @@
+// tests/test_output_failure_first.harn
+//
+// KEYSTONE regression: a buried test-failure line (the `--- FAIL` verdict and
+// the `file.go:NNN:` assertion that says WHY) must survive the large-output
+// summary so a cheap model can see why its test failed instead of timing out
+// one edit from green.
+//
+// Evidence (eval-go-test transcript, idx 98 / 70): a 120+ line run result was
+// rendered through a BLIND positional head/tail truncator. The head showed
+// `=== RUN`/`--- PASS` noise, the banner said "(N lines omitted)", and the
+// tail showed more noise — the single `--- FAIL` + `parser_extra_test.go:181:`
+// assertion was truncated away entirely. This test pins two guarantees:
+//   (a) agent_run({ intent: "test" }) surfaces the failing assertion + the
+//       buried "mapping key" detail end-to-end (parsed + scan path), and
+//   (b) scan_failure_lines independently surfaces "parser_extra_test.go:181"
+//       even when no runner parser matched (parsed == nil backstop).
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  logical_command_resolver_install_test_doubles,
+} from "../../pipelines/lib/host/command-resolver"
+import {
+  FAILURE_SCAN_HEADING,
+  PARSED_FAILURES_HEADING,
+  is_compile_or_test_failure_marker_line,
+  output_body_has_failure_marker,
+} from "../../pipelines/lib/host/failure-markers"
+import {
+  clustered_failure_edit_hints,
+  failure_marker_lines,
+  format_command_result,
+  scan_failure_lines,
+} from "../../pipelines/lib/host/output"
+import { agent_run } from "../../pipelines/lib/host/tools"
+import {
+  completion_gate_diagnostic_set_line,
+} from "../../pipelines/lib/runtime/evidence/diagnostics"
+
+// The buried failure lines the blind head/tail used to truncate away.
+const FAIL_VERDICT = "--- FAIL: TestParse_DuplicateServiceKeys (0.00s)"
+
+const FAIL_ASSERT =
+  "    parser_extra_test.go:181: unexpected error: parse: yaml: line 6: mapping key \"web\" already defined"
+
+/**
+ * Build a >=120-line go-test artifact whose only failure signal is buried in
+ * the middle, padded above and below by `=== RUN` / `--- PASS` noise so a
+ * positional head/tail summary would lose it.
+ */
+fn buried_failure_output() -> string {
+  let lines: list = ["=== RUN   TestParse_Smoke", "--- PASS: TestParse_Smoke (0.00s)"]
+  // 70 lines of leading PASS noise (overflows the 60-line head window).
+  let i: int = 0
+  while i < 70 {
+    lines = lines
+      + ["=== RUN   TestNoise_${to_string(i)}", "--- PASS: TestNoise_${to_string(i)} (0.00s)"]
+    i = i + 1
+  }
+  // The buried failure — verdict then the file:line assertion with the cause.
+  lines = lines + [FAIL_VERDICT, FAIL_ASSERT]
+  // 70 lines of trailing PASS noise (pushes the failure out of the tail too).
+  let j: int = 0
+  while j < 70 {
+    lines = lines
+      + ["=== RUN   TestTail_${to_string(j)}", "--- PASS: TestTail_${to_string(j)} (0.00s)"]
+    j = j + 1
+  }
+  lines = lines + ["FAIL", "exit status 1", "FAIL\texample.com/x\t0.123s"]
+  return join(lines, "\n")
+}
+
+fn with_go_project(fs: HarnessFs, body: any) {
+  return with_temp_dir(
+    fs,
+    { dir ->
+      const _ = try {
+        fs.write_text(path_join(dir, "go.mod"), "module example.com/x\n")
+      } catch {
+        nil
+      }
+      body(dir)
+    },
+  )
+}
+
+/**
+ * (a) End-to-end: agent_run({ intent: "test" }) over a large failing artifact
+ * must surface the buried assertion line + the "mapping key" cause, not bury
+ * them behind a blind head/tail summary. The artifact is a real temp file so
+ * the formatter's large-output branch reads it back through the (un-mockable)
+ * code index, exactly like production.
+ */
+pipeline test_agent_run_surfaces_buried_test_failure(harness: Harness, task: any) {
+  const body = buried_failure_output()
+  const line_count = len(body.split("\n"))
+  assert(
+    line_count >= 120,
+    "fixture must exceed the 120-line summary threshold; got ${to_string(line_count)}",
+  )
+  with_go_project(
+    harness.fs,
+    { dir ->
+      const artifact = path_join(dir, "run-output.txt")
+      harness.fs.write_text(artifact, body)
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "runtime", method: "pipeline_input", result: {}},
+          {capability: "project", method: "skills", unregistered_ok: true, result: []},
+          {capability: "workspace", method: "project_root", result: dir},
+          {
+            capability: "process",
+            method: "exec",
+            result: {
+              status: "completed",
+              exit_code: 1,
+              success: false,
+              inline_output: body,
+              output_path: artifact,
+              line_count: line_count,
+            },
+          },
+        ],
+        { _ ->
+          const out = agent_run(harness, {intent: "test", cwd: dir})
+          assert(
+            out.contains("parser_extra_test.go:181"),
+            "the buried file:line assertion must survive the summary; got:\n${out}",
+          )
+          assert(
+            out.contains("mapping key \"web\" already defined"),
+            "the assertion CAUSE must be visible so the model knows WHY; got:\n${out}",
+          )
+          assert(
+            out.contains("--- Failing lines ---"),
+            "failure-first block must lead the large-output summary; got:\n${out}",
+          )
+          assert(
+            out.contains("TestParse_DuplicateServiceKeys"),
+            "the FAIL verdict must be surfaced; got:\n${out}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * (b) Backstop: even with no parsed runner result, the raw scan independently
+ * surfaces the buried file:line pointer (this is what protects arbitrary shell
+ * verify commands that no catalog parser recognizes).
+ */
+pipeline test_scan_failure_lines_surfaces_source_pointer(task: any) {
+  const hits = scan_failure_lines(buried_failure_output())
+  assert(len(hits) > 0, "scan must find at least one failure line")
+  const blob = join(hits, "\n")
+  assert(
+    blob.contains("parser_extra_test.go:181"),
+    "scan must surface the file:line source pointer; got:\n${blob}",
+  )
+  assert(
+    blob.contains("--- FAIL: TestParse_DuplicateServiceKeys"),
+    "scan must surface the FAIL verdict; got:\n${blob}",
+  )
+  // Each surfaced line is annotated with its 1-based source line number.
+  assert(blob.contains("L"), "scan lines carry a line-number prefix; got:\n${blob}")
+}
+
+/**
+ * Rust assertion failures carry the actual expected-vs-actual VALUES on the
+ * lines AFTER the panic header. Those value lines do not individually match the
+ * failure-signal regex; the scan must still surface them so the model fixes the
+ * specific expectation instead of blindly re-guessing (layer-3 content-
+ * correctness convergence lever). Pre-fix, only the panic LOCATION survived.
+ */
+pipeline test_scan_failure_lines_surfaces_assertion_values(task: any) {
+  const body = join(
+    [
+      "running 2 tests",
+      "test parse_sum_aggregation ... ok",
+      "test parse_count_aggregation ... FAILED",
+      "",
+      "failures:",
+      "",
+      "---- parse_count_aggregation stdout ----",
+      "thread 'parse_count_aggregation' panicked at crates/logq-query/tests/parser_extra_test.rs:188:55:",
+      "assertion `left == right` failed",
+      "  left: Aggregation { function: Count, field: Some(\"x\") }",
+      " right: Aggregation { function: Sum, field: None }",
+      "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+      "",
+      "test result: FAILED. 1 passed; 1 failed",
+    ],
+    "\n",
+  )
+  const blob = join(scan_failure_lines(body), "\n")
+  assert(
+    blob.contains("panicked at crates/logq-query/tests/parser_extra_test.rs:188"),
+    "scan must surface the panic location; got:\n${blob}",
+  )
+  assert(
+    blob.contains("left: Aggregation { function: Count"),
+    "scan must surface the ACTUAL `left:` value after the assertion header; got:\n${blob}",
+  )
+  assert(
+    blob.contains("right: Aggregation { function: Sum"),
+    "scan must surface the EXPECTED `right:` value after the assertion header; got:\n${blob}",
+  )
+}
+
+/**
+ * The other content-correctness sub-mode: tests that don't COMPILE. rustc emits
+ * `error[E0599]: ...` (bracket form, previously unmatched), then `--> `, the
+ * failing source line, and a `help:` suggestion. Pre-fix the model saw only the
+ * bare `--> file:line` pointer — not the error message or the fix. All must now
+ * surface so the model applies the suggestion instead of re-guessing.
+ */
+pipeline test_scan_failure_lines_surfaces_compiler_help(task: any) {
+  const body = join(
+    [
+      "   Compiling logq-query v0.1.0",
+      "error[E0599]: no method named `parse_q` found for struct `Parser` in the current scope",
+      "  --> crates/logq-query/tests/parser_extra_test.rs:25:45",
+      "   |",
+      "25 |     let result = parser.parse_q(input);",
+      "   |                         ^^^^^^^ help: there is a method `parse` with a similar name",
+      "",
+      "error: aborting due to 1 previous error",
+    ],
+    "\n",
+  )
+  const blob = join(scan_failure_lines(body), "\n")
+  assert(
+    blob.contains("error[E0599]: no method named"),
+    "scan must surface the rustc error MESSAGE (bracket form), not only the --> pointer; got:\n${blob}",
+  )
+  assert(
+    blob.contains("help: there is a method `parse`"),
+    "scan must surface the rustc `help:` suggestion telling the model how to fix; got:\n${blob}",
+  )
+}
+
+/**
+ * When compiler/test output points at several source locations in the SAME file,
+ * the formatter should summarize that cluster and nudge the agent toward the
+ * existing atomic same-file `edit({ path, ops: [...] })` batch instead of
+ * piecemeal one-edit-per-diagnostic repairs. This is format-level: no
+ * language-specific error strings are required.
+ */
+pipeline test_clustered_failure_edit_hints_group_same_file_locations(harness: Harness, task: any) {
+  const body = join(
+    [
+      "error: type mismatch",
+      "  --> src/parser.rs:12:9",
+      "error: missing branch",
+      "  --> src/parser.rs:27:5",
+      "error: unrelated file has one failure",
+      "  --> src/other.rs:4:1",
+    ],
+    "\n",
+  )
+  const hints = clustered_failure_edit_hints(harness, body)
+  const blob = join(hints, "\n")
+  assert(len(hints) == 1, "only same-file repeated locations should produce a hint; got:\n${blob}")
+  assert(
+    blob.contains("src/parser.rs"),
+    "cluster hint should name the repeated file; got:\n${blob}",
+  )
+  assert(
+    blob.contains("2 failure references"),
+    "cluster hint should count repeated references; got:\n${blob}",
+  )
+  assert(
+    blob.contains("lines 12, 27"),
+    "cluster hint should name the clustered lines; got:\n${blob}",
+  )
+  assert(
+    blob.contains("edit({ path: \"src/parser.rs\", ops: [...] })"),
+    "cluster hint should point to the existing path + ops batch shape; got:\n${blob}",
+  )
+  assert(
+    !blob.contains("src/other.rs"),
+    "single-location files should not be nudged into ops; got:\n${blob}",
+  )
+}
+
+pipeline test_warning_locations_do_not_invent_a_failure_repair_cluster(harness: Harness) {
+  const body = join(
+    [
+      "tests/unit/arena_test.cpp:35:5: warning: ignoring return value",
+      "tests/unit/arena_test.cpp:48:5: warning: ignoring return value",
+      "tests/unit/page_cache_extra_test.cpp:177: Failure",
+    ],
+    "\n",
+  )
+  assert_eq(
+    clustered_failure_edit_hints(harness, body),
+    [],
+    "repeated warnings must not tell the agent to repair an unrelated test file",
+  )
+}
+
+pipeline test_clustered_failure_edit_hints_ignore_external_toolchain_locations(
+  harness: Harness,
+  task: any,
+) {
+  const body = join(
+    [
+      "src/schema.zig:31:2: error: expected 'EOF', found '}'",
+      "/opt/homebrew/Cellar/zig/0.16.0_1/lib/zig/compiler/test_runner.zig:291:25: failure reported",
+      "/opt/homebrew/Cellar/zig/0.16.0_1/lib/zig/compiler/test_runner.zig:73:28: failure reported",
+    ],
+    "\n",
+  )
+  const hints = clustered_failure_edit_hints(harness, body)
+  const blob = join(hints, "\n")
+  assert(
+    len(hints) == 0,
+    "external toolchain frames must not tell the agent to edit compiler internals; got:\n${blob}",
+  )
+}
+
+pipeline test_clustered_failure_edit_hints_normalize_workspace_absolute_paths(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "project_root", result: "/work/project"}],
+    { _ ->
+      const body = join(
+        [
+          "error: first failure",
+          "  --> /work/project/src/parser.rs:12:9",
+          "error: second failure",
+          "  --> /work/project/src/parser.rs:27:5",
+        ],
+        "\n",
+      )
+      const hints = clustered_failure_edit_hints(harness, body)
+      const blob = join(hints, "\n")
+      assert(
+        len(hints) == 1,
+        "workspace absolute paths should still produce one project-local edit hint; got:\n${blob}",
+      )
+      assert(
+        blob.contains("edit({ path: \"src/parser.rs\", ops: [...] })"),
+        "workspace absolute path should be normalized before suggesting edit; got:\n${blob}",
+      )
+      assert(
+        !blob.contains("/work/project"),
+        "hint should not expose absolute project root; got:\n${blob}",
+      )
+    },
+  )
+}
+
+/**
+ * pytest COLLECTION errors (exit 5, "no tests ran") used to surface only
+ * "0 passed" — the actual `ERRORS` section that says WHY pytest couldn't
+ * import/collect the test module was stripped by the blind head/tail summary,
+ * so the model edited blind (evidence: eval-py-smoke-20260609-004556-t1 burned
+ * 19 edits / 5 runs). The scan must now surface the collection cause: the
+ * `ERRORS` header, the `ERROR collecting` line, the `E   ModuleNotFoundError`
+ * traceback cause, and the `Interrupted ... during collection` banner — none of
+ * which start with `error`/`panic`, so each needs its own signal branch.
+ */
+pipeline test_scan_failure_lines_surfaces_pytest_collection_error(task: any) {
+  const body = join(
+    [
+      "============================= test session starts ==============================",
+      "collected 0 items / 1 error",
+      "",
+      "==================================== ERRORS ====================================",
+      "________________ ERROR collecting tests/test_widget.py _________________________",
+      "ImportError while importing test module '/proj/tests/test_widget.py'.",
+      "Hint: make sure your test modules/packages have valid Python names.",
+      "Traceback:",
+      "tests/test_widget.py:3: in <module>",
+      "    from widget import Widget",
+      "E   ModuleNotFoundError: No module named 'widget'",
+      "=========================== short test summary info ============================",
+      "ERROR tests/test_widget.py",
+      "!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!!",
+      "=============================== 1 error in 0.12s ===============================",
+    ],
+    "\n",
+  )
+  const blob = join(scan_failure_lines(body), "\n")
+  assert(
+    blob.contains("E   ModuleNotFoundError: No module named 'widget'"),
+    "scan must surface the pytest collection CAUSE (`E   ModuleNotFoundError`); got:\n${blob}",
+  )
+  assert(
+    blob.contains("ERROR collecting tests/test_widget.py"),
+    "scan must surface the `ERROR collecting` line naming the failing module; got:\n${blob}",
+  )
+  assert(
+    blob.contains("Interrupted: 1 error during collection"),
+    "scan must surface the collection-interrupted banner; got:\n${blob}",
+  )
+}
+
+/**
+ * A buried pytest collection error must survive the >=120-line head/tail
+ * summary end-to-end through agent_run({ intent: "test" }), exactly like the
+ * buried go-test assertion. pytest exits 5 with "no tests ran"; the
+ * `E   ModuleNotFoundError` cause is in the middle, padded by collection noise,
+ * so a positional summary would lose it. The scan must lead with the cause.
+ */
+pipeline test_agent_run_surfaces_buried_pytest_collection_error(harness: Harness, task: any) {
+  let lines: list = [
+    "============================= test session starts ==============================",
+  ]
+  let i: int = 0
+  while i < 70 {
+    lines = lines + ["collected item ${to_string(i)} ... ok-noise-line padding the head window"]
+    i = i + 1
+  }
+  lines = lines
+    + [
+      "==================================== ERRORS ====================================",
+      "________________ ERROR collecting tests/test_widget.py _________________________",
+      "tests/test_widget.py:3: in <module>",
+      "    from widget import Widget",
+      "E   ModuleNotFoundError: No module named 'widget'",
+    ]
+  let j: int = 0
+  while j < 70 {
+    lines = lines + ["trailing collection noise line ${to_string(j)} padding the tail window"]
+    j = j + 1
+  }
+  lines = lines
+    + [
+      "!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!!",
+      "=============================== 1 error in 0.12s ===============================",
+    ]
+  const body = join(lines, "\n")
+  const line_count = len(lines)
+  assert(
+    line_count >= 120,
+    "fixture must exceed the summary threshold; got ${to_string(line_count)}",
+  )
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const _ = try {
+        harness.fs.write_text(
+          path_join(dir, "pyproject.toml"),
+          "[project]\nname = \"x\"\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+        )
+      } catch {
+        nil
+      }
+      const artifact = path_join(dir, "pytest-output.txt")
+      harness.fs.write_text(artifact, body)
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "runtime", method: "pipeline_input", result: {}},
+          {capability: "project", method: "skills", unregistered_ok: true, result: []},
+          {capability: "workspace", method: "project_root", result: dir},
+          {
+            capability: "process",
+            method: "exec",
+            result: {
+              status: "completed",
+              exit_code: 5,
+              success: false,
+              inline_output: body,
+              output_path: artifact,
+              line_count: line_count,
+            },
+          },
+        ],
+        { _ ->
+          logical_command_resolver_install_test_doubles(harness.runtime, {python: "python3"})
+          const out = agent_run(harness, {intent: "test", cwd: dir})
+          logical_command_resolver_install_test_doubles(harness.runtime, nil)
+          assert(
+            out.contains("E   ModuleNotFoundError: No module named 'widget'"),
+            "the buried pytest collection cause must survive the summary; got:\n${out}",
+          )
+          assert(
+            out.contains("--- Failing lines ---"),
+            "failure-first block must lead the large pytest collection summary; got:\n${out}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * OBS-1 regression: a deep LIBRARY traceback (a sqlite error raised through
+ * SQLAlchemy/aiosqlite) used to flood the failure scan with `.venv/.../
+ * site-packages/...py:NNN:` vendor frames — 24 vendor pointer-lines consumed
+ * the early scan budget and the root `E   sqlite3.ProgrammingError: ...` plus
+ * the USER-code frames were buried (or pushed past the cap). The scan must now
+ * (a) surface the root exception line, (b) surface the user's own failing
+ * frames, (c) hoist the exception MESSAGE ahead of the surviving frames, and
+ * (d) NOT surface bare `.venv/site-packages` library pointer lines as signal.
+ * Language-neutral: the fix keys on install-dir conventions, not error strings.
+ */
+pipeline test_scan_failure_lines_demotes_vendor_frames(task: any) {
+  const body = join(
+    [
+      "==================================== FAILURES ====================================",
+      "______________ test_create_experiment_persists ______________",
+      ".venv/lib/python3.13/site-packages/sqlalchemy/engine/base.py:1967: ",
+      ".venv/lib/python3.13/site-packages/sqlalchemy/engine/default.py:952: in do_execute",
+      ".venv/lib/python3.13/site-packages/sqlalchemy/dialects/sqlite/aiosqlite.py:182: in execute",
+      ".venv/lib/python3.13/site-packages/aiosqlite/core.py:160: in _execute",
+      "E               sqlite3.ProgrammingError: Error binding parameter 4: type 'User' is not supported",
+      ".venv/lib/python3.13/site-packages/aiosqlite/core.py:63: ProgrammingError",
+      "tests/unit/test_experiment_service.py:130: ",
+      "src/mltrack/services/experiment_service.py:41: in create_experiment",
+      "src/mltrack/db/repositories/experiment_repo.py:35: in create",
+      ".venv/lib/python3.13/site-packages/sqlalchemy/orm/session.py:4331: in flush",
+    ],
+    "\n",
+  )
+  const hits = scan_failure_lines(body)
+  const blob = join(hits, "\n")
+  // (a) The root exception line survives.
+  assert(
+    blob.contains(
+      "sqlite3.ProgrammingError: Error binding parameter 4: type 'User' is not supported",
+    ),
+    "the root `E   ...Error: ...` exception must survive the vendor flood; got:\n${blob}",
+  )
+  // (b) The user's own failing frames survive (these are what the model edits).
+  assert(
+    blob.contains("tests/unit/test_experiment_service.py:130"),
+    "the user test frame must survive; got:\n${blob}",
+  )
+  assert(
+    blob.contains("src/mltrack/services/experiment_service.py:41"),
+    "the user-code source frame must survive; got:\n${blob}",
+  )
+  // (c) The exception MESSAGE is hoisted ahead of any surviving frame.
+  const msg_idx = blob.index_of("sqlite3.ProgrammingError")
+  const user_frame_idx = blob.index_of("test_experiment_service.py:130")
+  assert(
+    msg_idx >= 0 && user_frame_idx >= 0 && msg_idx < user_frame_idx,
+    "the exception MESSAGE must lead the user-code frames; got:\n${blob}",
+  )
+  // (d) Bare `.venv/site-packages` library pointers are NOT surfaced as signal.
+  assert(
+    !blob.contains("site-packages/sqlalchemy/engine/base.py:1967"),
+    "library/vendor source pointers must be demoted, not surfaced; got:\n${blob}",
+  )
+  assert(
+    !blob.contains("aiosqlite/core.py:160"),
+    "library/vendor source pointers must be demoted, not surfaced; got:\n${blob}",
+  )
+}
+
+/**
+ * The vendor demotion must not silence a frame that ALSO carries an
+ * exception/panic MESSAGE — the panic/error/assertion branches are
+ * path-INDEPENDENT, only the bare positional source-pointer branch is gated by
+ * path. A Rust panic whose LOCATION is inside `.cargo/registry/...` must still
+ * surface the `panicked at` message (the WHAT) even though the WHERE is
+ * third-party; a line-start `error:` inside a vendor dir likewise surfaces.
+ */
+pipeline test_vendor_demotion_keeps_exception_messages(task: any) {
+  const body = join(
+    [
+      "running 1 test",
+      "test it_works ... FAILED",
+      "thread 'it_works' panicked at /home/u/.cargo/registry/src/index/serde-1.0/lib.rs:88:9:",
+      "called `Result::unwrap()` on an `Err` value: ParseError",
+      "error: could not compile `node_modules/pkg` due to previous error",
+    ],
+    "\n",
+  )
+  const blob = join(scan_failure_lines(body), "\n")
+  assert(
+    blob.contains("panicked at /home/u/.cargo/registry"),
+    "a panic MESSAGE inside a vendor path must still surface (path-independent); got:\n${blob}",
+  )
+  assert(
+    blob.contains("error: could not compile"),
+    "a line-start `error:` MESSAGE naming a vendor pkg must still surface; got:\n${blob}",
+  )
+}
+
+/**
+ * Bare exception/error CLASS-NAME lines (Ruby/Python/Java `SomeError::Class:
+ * message`) carry the root cause but don't start with `error`/`panic`/`E ` and
+ * aren't `file:line:` pointers, so pre-fix the failing-lines scan surfaced ONLY
+ * the surrounding vendor stack frames and dropped the exception class+message
+ * (evidence: eval-ruby-flag-remove `Bundler::GemRequireError: ... Operation not
+ * permitted @ rb_sysopen - /etc/resolv.conf`). The scan must now (a) surface
+ * the exception class+message line, path-INDEPENDENTLY, and (b) HOIST it ahead
+ * of the vendor frames it co-occurs with, while (c) NOT surfacing the bare
+ * vendor `file.rb:NNN:` pointers as signal.
+ */
+pipeline test_scan_failure_lines_surfaces_exception_class_name(task: any) {
+  const body = join(
+    [
+      "Running RSpec...",
+      "vendor/bundle/ruby/3.2.0/gems/bundler-2.5.6/lib/bundler/runtime.rb:60:in `block (2 levels) in require'",
+      "vendor/bundle/ruby/3.2.0/gems/bundler-2.5.6/lib/bundler.rb:174:in `require'",
+      "Bundler::GemRequireError: There was an error while trying to load the gem 'net-http'. (Operation not permitted @ rb_sysopen - /etc/resolv.conf)",
+      "spec/widget_spec.rb:12:in `block (2 levels) in <top (required)>'",
+      "vendor/bundle/ruby/3.2.0/gems/bundler-2.5.6/lib/bundler/runtime.rb:101:in `rescue in block in require'",
+    ],
+    "\n",
+  )
+  const hits = scan_failure_lines(body)
+  const blob = join(hits, "\n")
+  // (a) The root exception class+message line survives the vendor flood.
+  assert(
+    blob.contains(
+      "Bundler::GemRequireError: There was an error while trying to load the gem 'net-http'.",
+    ),
+    "the bare exception CLASS-NAME line must survive (path-independent); got:\n${blob}",
+  )
+  // The `rb_sysopen - /etc/resolv.conf` root cause rides on the exception line.
+  assert(
+    blob.contains("Operation not permitted @ rb_sysopen - /etc/resolv.conf"),
+    "the exception MESSAGE carrying the root cause must survive; got:\n${blob}",
+  )
+  // (b) The exception MESSAGE is hoisted ahead of the surviving user frame.
+  const msg_idx = blob.index_of("Bundler::GemRequireError")
+  const frame_idx = blob.index_of("spec/widget_spec.rb:12")
+  assert(
+    msg_idx >= 0 && frame_idx >= 0 && msg_idx < frame_idx,
+    "the exception MESSAGE must lead the surviving source frames; got:\n${blob}",
+  )
+  // (c) Bare vendor source pointers are NOT surfaced as signal.
+  assert(
+    !blob.contains("bundler/runtime.rb:60"),
+    "library/vendor source pointers must be demoted, not surfaced; got:\n${blob}",
+  )
+}
+
+/**
+ * NO FALSE-POSITIVE: the exception-class branch is anchored at line start and
+ * requires a trailing colon, so a benign success line mentioning "Error"/
+ * "Exception" mid-sentence must NOT trip the failure scan.
+ */
+pipeline test_scan_failure_lines_no_false_fire_on_error_prose(task: any) {
+  const body = join(
+    [
+      "Running RSpec...",
+      "All 42 examples passed; 0 errors handled gracefully.",
+      "Note: the legacy RuntimeError path was removed and no Exception was raised.",
+      "Finished in 1.23 seconds",
+    ],
+    "\n",
+  )
+  const hits = scan_failure_lines(body)
+  assert(
+    len(hits) == 0,
+    "prose mentioning Error/Exception mid-sentence must not trip the scan; got ${to_string(hits)}",
+  )
+}
+
+/** The scan stays quiet on clean all-pass output (no false-positive block). */
+pipeline test_scan_failure_lines_quiet_on_pass(task: any) {
+  let lines: list = []
+  let i: int = 0
+  while i < 130 {
+    lines = lines + ["--- PASS: TestThing_${to_string(i)} (0.00s)"]
+    i = i + 1
+  }
+  lines = lines + ["PASS", "ok  \texample.com/x\t0.123s"]
+  const hits = scan_failure_lines(join(lines, "\n"))
+  assert(len(hits) == 0, "clean PASS output must not trip the failure scan; got ${to_string(hits)}")
+}
+
+/** Fix 1: authoritative-verify failure-marker oracle (sbt `[error]` etc.). */
+pipeline test_failure_marker_catches_sbt_error_tag(task: any) {
+  // The scanner's `error(\[|:)` anchor (LEADING bare `error`) misses sbt's
+  // line-leading `[error]` bracket tag — exactly the scala-feat t1 gap.
+  assert(
+    is_compile_or_test_failure_marker_line("[error] -- [E007] Type Mismatch Error: Foo.scala:1:1"),
+    "an sbt `[error]` compile line is a failure marker",
+  )
+  assert(
+    is_compile_or_test_failure_marker_line("error[E0599]: no method named bar"),
+    "a rustc `error[E..]` line is a failure marker",
+  )
+  assert(
+    is_compile_or_test_failure_marker_line("FAILED tests/test_calc.py::test_add"),
+    "a pytest `FAILED` verdict is a failure marker",
+  )
+}
+
+pipeline test_failure_marker_ignores_warnings_and_prose(task: any) {
+  // NO FALSE-POSITIVE: warnings, info lines, and the word "error" in prose are
+  // NOT failure markers — a clean exit-0 build must not be reclassified.
+  assert(
+    !is_compile_or_test_failure_marker_line("[warn] deprecated option ignored"),
+    "a `[warn]` line is not a failure marker",
+  )
+  assert(
+    !is_compile_or_test_failure_marker_line("[info] compiling 1 Scala source ..."),
+    "an `[info]` line is not a failure marker",
+  )
+  assert(
+    !is_compile_or_test_failure_marker_line("All 12 tests passed; 0 errors handled gracefully."),
+    "the word `error` inside benign prose is not a failure marker",
+  )
+}
+
+pipeline test_output_body_has_failure_marker_over_deceptive_exit0(harness: Harness, task: any) {
+  const body = "Command succeeded (exit 0)\n[info] compiling ...\n"
+    + "[error] -- [E007] Type Mismatch Error: RuleSerializer.scala:267:50\n[error] one error found"
+  assert(
+    output_body_has_failure_marker(harness, body),
+    "a succeeded body carrying `[error]` compile lines must report a failure marker",
+  )
+  const clean = "Command succeeded (exit 0)\n[warn] deprecated\nAll tests passed"
+  assert(
+    !output_body_has_failure_marker(harness, clean),
+    "a clean succeeded body with only a [warn] must NOT report a failure marker",
+  )
+  const hoisted = failure_marker_lines(body)
+  assert(len(hoisted) >= 1, "the marker lines should be hoistable for the re-ground feedback")
+  assert(
+    join(hoisted, "\n").contains("E007"),
+    "the hoisted marker lines should carry the actual compile error",
+  )
+}
+
+pipeline test_a_green_verifier_is_not_failed_by_its_own_rendered_headers(
+  harness: Harness,
+  task: any,
+) {
+  // A Smart Ship repair on 2026-10-24 (#11923) ran a green lint verifier seven
+  // times: the gate read the renderer's `--- Failing lines ---` header as Go's
+  // `--- FAIL:` verdict and told the agent to fix it, until the turn timed out.
+  const command = "node scripts/lint-harn.ts --changed-since origin/main"
+  const body = "Command succeeded (exit 0)\nOutput: 54756 lines (combined.txt)\n\n"
+    + FAILURE_SCAN_HEADING
+    + "\n"
+    + "L394: [lint:pipeline-tests] tests/test_assertion_reconciliation_hint.harn: no issues found\n"
+    + "L3607: [lint:pipeline-tests] warning[HARN-LNT-038]: `require` in a test pipeline should usually be an assertion"
+  assert(
+    !output_body_has_failure_marker(harness, body, command),
+    "the scan's header is not a failure verdict",
+  )
+  assert(
+    is_compile_or_test_failure_marker_line("--- FAIL: TestParse_DuplicateServiceKeys (0.00s)"),
+    "Go's own verdict is still a failure marker",
+  )
+  assert(
+    is_compile_or_test_failure_marker_line(PARSED_FAILURES_HEADING),
+    "the parsed-failures section renders only when a runner reported failures",
+  )
+  assert(!completion_gate_diagnostic_set_line(FAILURE_SCAN_HEADING), "nor a diagnostic")
+  assert(completion_gate_diagnostic_set_line(PARSED_FAILURES_HEADING))
+  assert_eq(scan_failure_lines(FAILURE_SCAN_HEADING), [], "nor a line the next render hoists")
+}
+
+pipeline test_output_body_flags_ctest_zero_tests(harness: Harness, task: any) {
+  const body = "Test project /tmp/build\nNo tests were found!!!\n"
+  assert(
+    output_body_has_failure_marker(harness, body),
+    "CTest zero-test discovery must be treated as non-authoritative failure output",
+  )
+  assert(
+    output_body_has_failure_marker(harness, "100% tests passed, 0 tests failed out of 0"),
+    "CTest zero-total summary must be treated as non-authoritative failure output",
+  )
+}
+
+pipeline test_scan_failure_lines_uses_authoritative_failure_markers(task: any) {
+  const body = join(
+    [
+      "[info] compiling 1 Scala source",
+      "[warn] deprecated option ignored",
+      "[error] -- [E007] Type Mismatch Error: RuleSerializer.scala:267:50",
+      "[error] one error found",
+    ],
+    "\n",
+  )
+  const blob = join(scan_failure_lines(body), "\n")
+  assert(
+    blob.contains("E007") && blob.contains("Type Mismatch Error"),
+    "the failure-first scan must surface sbt `[error]` markers, not only the verifier veto; got:\n${blob}",
+  )
+  assert(
+    !blob.contains("[warn] deprecated"),
+    "warnings must stay out of the failure scan; got:\n${blob}",
+  )
+}
+
+pipeline test_scan_failure_lines_uses_authoritative_failure_markers_with_ansi(task: any) {
+  const body = join(
+    [
+      "[34m[info][0m compiling 1 Scala source",
+      "[31m[error][0m -- [E007] Type Mismatch Error: RuleSerializer.scala:267:50",
+      "[31m[error][0m one error found",
+    ],
+    "\n",
+  )
+  const blob = join(scan_failure_lines(body), "\n")
+  assert(
+    blob.contains("E007") && blob.contains("Type Mismatch Error"),
+    "ANSI-wrapped sbt `[error]` markers must survive the failure-first scan; got:\n${blob}",
+  )
+}
+
+// ─── FIX 1: exit-0 PASS legibility (post-green latency sink) ────────
+//
+// Ground truth (zig-feat, or-sonnet46, GENUINE pass): the verify command runs the
+// built CLI on a deliberately-BAD ini; the program CORRECTLY prints
+// `error: missing required key 'port' ...` to stderr AND the overall verify exits
+// 0. The model misread the exit-0-plus-`error:` rollup as a grader failure and
+// thrashed ~12 turns. The rollup on exit 0 must declare PASS and label the
+// program's own `error:` output as not-a-failure — WITHOUT weakening the
+// real-failure case (verifier-preserving).
+/** A small exit-0 result whose body is the program's own `error:` diagnostic output. */
+pipeline test_exit0_program_error_output_reads_as_pass(harness: Harness, task: any) {
+  const body = "error: missing required key 'port' in section 'server'\n"
+    + "error: missing required key 'host' in section 'server'"
+  const out = to_string(
+    format_command_result(
+      harness,
+      {status: "completed", exit_code: 0, success: true, inline_output: body, line_count: 2},
+      "./zig-out/bin/config-validate bad.ini",
+    ),
+  )
+  assert(
+    out.contains("Command succeeded (exit 0)"),
+    "the exit-0 header must read as succeeded; got:\n${out}",
+  )
+  assert(
+    out.contains("This command PASSED (exit 0)"),
+    "an exit-0 run whose body is the program's own `error:` output must declare PASS; got:\n${out}",
+  )
+  assert(
+    out.contains("NOT a test/verify failure"),
+    "the note must label the `error:` lines as not-a-failure; got:\n${out}",
+  )
+  // It must NOT carry the deceptive-exit `you failed` warning on this genuine pass.
+  assert(
+    !out.contains("the build/tests still report errors"),
+    "a genuine exit-0 pass must NOT also carry a completion-judge style failure",
+  )
+  assert(
+    !out.contains("does NOT mean success"),
+    "a genuine exit-0 program-output pass must NOT get the deceptive-exit `you failed` warning; got:\n${out}",
+  )
+}
+
+/**
+ * The deceptive-exit warning is PRESERVED for the real masked-failure shape: an
+ * exit-0 body carrying a STRUCTURED `[error]` / `error[E…]` marker (the piped
+ * `sbt … | tail` case) still reads as a failure, NOT as the new pass note. This
+ * is the verifier-preserving boundary for the presentation narrowing.
+ */
+pipeline test_exit0_structured_error_marker_still_warns_failure(harness: Harness, task: any) {
+  const body =
+    "[info] compiling ...\n[error] -- [E007] Type Mismatch: Rule.scala:267:50\n[error] one error found"
+  const out = to_string(
+    format_command_result(
+      harness,
+      {status: "completed", exit_code: 0, success: true, inline_output: body, line_count: 3},
+      "sbt test 2>&1 | tail -80",
+    ),
+  )
+  assert(
+    out.contains("does NOT mean success"),
+    "a structured `[error]` marker on exit 0 must still get the deceptive-exit warning; got:\n${out}",
+  )
+  assert(
+    !out.contains("This command PASSED (exit 0)"),
+    "a structured-failure-marker body must NOT also get the exit-0 PASS note (the two never both fire); got:\n${out}",
+  )
+}
+
+/**
+ * VERIFIER-PRESERVING: a NON-ZERO exit whose body carries `error:` lines must
+ * NEVER get the exit-0 PASS note — a real failure must still read as a failure.
+ */
+pipeline test_nonzero_exit_with_error_output_never_reads_as_pass(harness: Harness, task: any) {
+  const body = "error: undefined symbol `foo`\nerror: 1 error generated."
+  const out = to_string(
+    format_command_result(
+      harness,
+      {status: "completed", exit_code: 1, success: false, inline_output: body, line_count: 2},
+      "zig build test",
+    ),
+  )
+  assert(
+    out.contains("Command failed (exit 1)"),
+    "a non-zero exit must read as failed; got:\n${out}",
+  )
+  assert(
+    !out.contains("This command PASSED"),
+    "a non-zero exit must NEVER get the exit-0 PASS note (verifier-preserving); got:\n${out}",
+  )
+}
+
+/**
+ * NO over-fire: a plain successful run with only benign output (no leading
+ * `error:` line) must NOT get the pass note — it only fires when the program's
+ * own `error:` output is present to disambiguate.
+ */
+pipeline test_exit0_clean_output_has_no_pass_note(harness: Harness, task: any) {
+  const body = "All 29 tests passed.\nwarning: unused variable `x`"
+  const out = to_string(
+    format_command_result(
+      harness,
+      {status: "completed", exit_code: 0, success: true, inline_output: body, line_count: 2},
+      "zig build test",
+    ),
+  )
+  assert(
+    !out.contains("This command PASSED (exit 0)"),
+    "a clean exit-0 run with no program `error:` output must NOT get the pass note; got:\n${out}",
+  )
+}
+
+/**
+ * bc#9360: the exit-0 PASS note's premise is "the exit code belongs to THIS
+ * command". That premise breaks when the last pipeline stage is a masking
+ * filter (`| tail`/`| head`/`| grep`) that reports ITS OWN exit code — a real
+ * `harn run --no-sandbox ...` usage error exited non-zero, but piping to
+ * `tail -150` made the shell report `tail`'s exit 0, and a leading `error:`
+ * line in the captured body must NOT be waved off as "the program's own
+ * output" when the exit code cannot be trusted to belong to that program.
+ */
+pipeline test_exit0_piped_command_with_error_output_does_not_claim_pass(
+  harness: Harness,
+  task: any,
+) {
+  const body = "error: the argument '--no-sandbox' cannot be used with: --sandbox-read-root"
+  const out = to_string(
+    format_command_result(
+      harness,
+      {status: "completed", exit_code: 0, success: true, inline_output: body, line_count: 1},
+      "harn run --no-sandbox --sandbox-read-root . scripts/eval-golden-selftest.harn 2>&1 | tail -150",
+    ),
+  )
+  assert(
+    !out.contains("This command PASSED (exit 0)"),
+    "a masking-pipe exit 0 (`... 2>&1 | tail -N`) must NOT claim PASS over a leading `error:` line; got:\n${out}",
+  )
+  assert(
+    out.contains("exit code came from the LAST pipeline stage"),
+    "a masking-pipe exit 0 must warn that the exit code may belong to the pipe, not the command; got:\n${out}",
+  )
+}
+
+/**
+ * The zig-feat shape must be UNCHANGED by the masking-pipe guard: a BARE
+ * command (no pipe at all) that exits 0 and prints its own `error:` line still
+ * gets the exit-0 PASS note.
+ */
+pipeline test_exit0_bare_command_with_error_output_still_claims_pass(harness: Harness, task: any) {
+  const body = "error: missing required key 'port' in section 'server'"
+  const out = to_string(
+    format_command_result(
+      harness,
+      {status: "completed", exit_code: 0, success: true, inline_output: body, line_count: 1},
+      "./zig-out/bin/config-validate bad.ini",
+    ),
+  )
+  assert(
+    out.contains("This command PASSED (exit 0)"),
+    "a bare exit-0 command (no masking pipe) with its own `error:` output must still get the PASS note; got:\n${out}",
+  )
+}
+
+/**
+ * bc#9360 regression: `||` is the shell OR operator, not a pipe — `make test
+ * || tail -5 log.txt` runs `tail` only when `make test` FAILED, and even then
+ * `tail`'s own exit code is unrelated to whether the fallback ran. Splitting
+ * naively on every `|` character misreads the `||` as a masking `| tail`
+ * pipe, so a genuinely bare exit-0 command with its own `error:` output must
+ * still get the PASS note when the only `|` characters present are part of
+ * `||`.
+ */
+pipeline test_exit0_or_chained_command_with_error_output_still_claims_pass(
+  harness: Harness,
+  task: any,
+) {
+  const body = "error: 3 tests failed, see log.txt for details"
+  const out = to_string(
+    format_command_result(
+      harness,
+      {status: "completed", exit_code: 0, success: true, inline_output: body, line_count: 1},
+      "make test || tail -5 log.txt",
+    ),
+  )
+  assert(
+    out.contains("This command PASSED (exit 0)"),
+    "an `||` OR chain (not a masking `|` pipe) with its own `error:` output must still get the PASS note; got:\n${out}",
+  )
+}
+
+/**
+ * ANSI-COLOR regression: sbt/scalac/Maven/gradle and cargo emit SGR color codes
+ * even to a non-TTY pipe, so a real `[error]`/`error[E..]` marker arrives
+ * wrapped — e.g. `\x1b[0J\x1b[0m\x1b[31m[error]\x1b[0m Not found: ujson`. The
+ * matchers only `.trim()` WHITESPACE, so after trimming the line still STARTS
+ * with `\x1b[...` and every `^`-anchored regex missed it — `verify` returned a
+ * contentless "Command failed, 0 passed" and the model's actionable compile
+ * error was silently dropped (evidence: scala-feat sbt eval runs). The matchers
+ * must now strip ANSI (CSI + OSC) BEFORE anchoring.
+ */
+pipeline test_failure_marker_catches_ansi_wrapped_error(task: any) {
+  // sbt/scalac `[error]` tag wrapped in SGR color + a cursor-clear (CSI `0J`).
+  assert(
+    is_compile_or_test_failure_marker_line("[0J[0m[31m[error][0m Not found: ujson"),
+    "an ANSI-wrapped sbt `[error]` line must still be a failure marker",
+  )
+  // rustc `error[E0599]` wrapped in bold-red SGR.
+  assert(
+    is_compile_or_test_failure_marker_line(
+      "[1m[38;5;9merror[E0599][0m: no method named `parse_q`",
+    ),
+    "an ANSI-wrapped rustc `error[E0599]` line must still be a failure marker",
+  )
+  // OSC sequence (hyperlink, BEL-terminated) preceding the marker is stripped.
+  assert(
+    is_compile_or_test_failure_marker_line("]8;;file://x[31m[error][0m boom"),
+    "an OSC-wrapped `[error]` line must still be a failure marker",
+  )
+}
+
+/**
+ * NO OVER-FIRE under ANSI: an ANSI-wrapped `[warn]`/`[info]` must still NOT be a
+ * failure marker — stripping color must not make benign severity tags read as
+ * errors. Pairs with the plain-text negative case above.
+ */
+pipeline test_failure_marker_ignores_ansi_wrapped_warnings(task: any) {
+  assert(
+    !is_compile_or_test_failure_marker_line("[33m[warn][0m deprecated option"),
+    "an ANSI-wrapped `[warn]` line is not a failure marker",
+  )
+  assert(
+    !is_compile_or_test_failure_marker_line("[34m[info][0m compiling 1 Scala source"),
+    "an ANSI-wrapped `[info]` line is not a failure marker",
+  )
+}
+
+/**
+ * End-to-end over the authoritative-verify oracle: an exit-0 body whose only
+ * failure signal is ANSI-wrapped sbt `[error]` lines must (a) report a failure
+ * marker so the deceptive exit code is not trusted, and (b) hoist the actual
+ * compile error TEXT (color stripped) into the re-ground feedback — the exact
+ * gap that left `verify` blind on the scala/sbt path.
+ */
+pipeline test_output_body_has_failure_marker_over_ansi_wrapped_exit0(harness: Harness, task: any) {
+  const body = "Command succeeded (exit 0)\n[34m[info][0m compiling ...\n"
+    + "[31m[error][0m -- [E007] Type Mismatch Error: RuleSerializer.scala:267:50\n"
+    + "[31m[error][0m one error found"
+  assert(
+    output_body_has_failure_marker(harness, body),
+    "an ANSI-wrapped `[error]` body must report a failure marker over exit 0",
+  )
+  const hoisted = failure_marker_lines(body)
+  assert(len(hoisted) >= 1, "ANSI-wrapped marker lines must still be hoistable")
+  const blob = join(hoisted, "\n")
+  assert(
+    blob.contains("E007") && blob.contains("Type Mismatch Error"),
+    "the hoisted marker lines must carry the actual compile error TEXT; got:\n${blob}",
+  )
+}
+
+/**
+ * The raw failure scan (the backstop for arbitrary verify commands no catalog
+ * parser recognizes) must also see through ANSI: a cargo build whose
+ * `error[E0599]` header + `help:` suggestion are SGR-colored must still surface
+ * both, so the model applies the fix instead of re-guessing.
+ */
+pipeline test_scan_failure_lines_sees_through_ansi(task: any) {
+  const body = join(
+    [
+      "[1m[32m   Compiling[0m logq-query v0.1.0",
+      "[1m[38;5;9merror[E0599][0m[1m: no method named `parse_q`[0m",
+      "  [1m[38;5;12m-->[0m crates/logq-query/tests/parser_extra_test.rs:25:45",
+      "[1m[38;5;14mhelp[0m: there is a method `parse` with a similar name",
+    ],
+    "\n",
+  )
+  // The matchers strip ANSI only to RECOGNIZE the line; the surfaced text is
+  // the original (color intact, which the model's terminal renders). What
+  // matters is that the colored `error[E0599]` header + `help:` lines are now
+  // surfaced at all — pre-fix the ANSI prefix made `is_failure_signal_line`
+  // miss them and the scan returned nothing actionable.
+  const blob = join(scan_failure_lines(body), "\n")
+  assert(
+    blob.contains("error[E0599]") && blob.contains("no method named `parse_q`"),
+    "the scan must surface the ANSI-wrapped rustc error MESSAGE line; got:\n${blob}",
+  )
+  assert(
+    blob.contains("help") && blob.contains("there is a method `parse`"),
+    "the scan must surface the ANSI-wrapped `help:` suggestion line; got:\n${blob}",
+  )
+}
+
+// ─── OUTPUT-MANAGEMENT: every truncation names the EXACT fetch-the-rest call ───
+//
+// A large command output rendered through the head+tail summary ELIDES the middle
+// region. Pre-fix the model saw `... (N lines omitted) ...` with NO call to page
+// those lines — it had the artifact path in the header but no copy-pasteable
+// `read_command_output({ path, offset, limit })` to retrieve the elided region.
+// Every truncation that drops bytes must carry an impeccable fetch-the-rest call.
+/**
+ * The head+tail summary's omitted-middle note must name the EXACT
+ * `read_command_output({ path, offset, limit })` call paging the elided region,
+ * with the real artifact path and the offset right after the head window.
+ */
+pipeline test_head_tail_omitted_middle_names_exact_fetch_call(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      let lines: list = []
+      let i: int = 1
+      while i <= 200 {
+        lines = lines + ["benign output line ${to_string(i)} with no failure marker"]
+        i = i + 1
+      }
+      const body = join(lines, "\n")
+      const line_count = len(lines)
+      const artifact = path_join(dir, "big-run.txt")
+      harness.fs.write_text(artifact, body)
+      const out = to_string(
+        format_command_result(
+          harness,
+          {
+            status: "completed",
+            exit_code: 0,
+            success: true,
+            output_path: artifact,
+            line_count: line_count,
+          },
+          "echo big",
+        ),
+      )
+      assert(out.contains("lines omitted"), "a large output must elide the middle; got:\n${out}")
+      assert(
+        out.contains("read_command_output({ path: \"${artifact}\", offset: 61,"),
+        "the omitted-middle note must name the EXACT read_command_output call with the artifact path + offset 61; got:\n${out}",
+      )
+    },
+  )
+}
+
+/**
+ * GNU/Clang/Zig/MSVC diagnostics are `path:line:col: error: msg` — the severity
+ * token follows the source location, so the `^error:`-anchored priority
+ * patterns missed it and the error was ranked 1, TIED with `warning:` lines
+ * (same source-pointer fallback) and ordered by log position. On a multi-TU
+ * build the warnings from earlier units then precede the one fatal error in the
+ * hoisted block, and a cheap model reading top-down is led by cosmetic noise.
+ *
+ * Ground truth: cpp-storage t4 (meter-20260714T005037Z, FAIL, 46 turns), the
+ * `run make test -B` result (llm_transcript message_index 25). The sole cause
+ * of the build failure is the fatal include error, but it was emitted FOURTH,
+ * below three `-Wswitch`/`-Wunused` warnings and a note.
+ *
+ * The ordering guarantee this test originally pinned is now SUBSUMED by a
+ * stronger one (#5561): a line whose toolchain-DECLARED severity is not a
+ * failure is no longer surfaced into the failing-lines block at all, so a
+ * warning can neither lead nor trail the real error there. The assertions below
+ * pin the stronger invariant. Nothing is hidden from the model: the warnings
+ * still appear in the head/tail window (and in the artifact), just not in a
+ * section that claims they are failures.
+ */
+pipeline test_scan_hoists_located_compiler_error_over_warnings(task: any) {
+  const body = join(
+    [
+      "/proj/cpp/src/server/connection.cpp:60:13: warning: enumeration value 'kInvalid' not handled in switch [-Wswitch]",
+      "/proj/cpp/src/server/connection.cpp:60:13: note: add missing switch cases",
+      "/proj/cpp/src/txn/lock_manager.cpp:163:67: warning: unused parameter 'key' [-Wunused-parameter]",
+      "/proj/cpp/tests/unit/page_cache_extra_test.cpp:5:10: fatal error: 'tests/fixtures/test_util.h' file not found",
+    ],
+    "\n",
+  )
+  const blob = join(scan_failure_lines(body), "\n")
+  // The actionable fatal error survives (presence, unchanged behavior).
+  assert(
+    blob.contains("fatal error: 'tests/fixtures/test_util.h' file not found"),
+    "the located fatal compile error must be surfaced; got:\n${blob}",
+  )
+  // SEVERITY: the cosmetic `warning:`/`note:` diagnostics are not failure
+  // signal, so they never enter the block and cannot outrank the real error.
+  assert(
+    !blob.contains("enumeration value 'kInvalid' not handled"),
+    "a located `warning:` must not be surfaced as a failing line; got:\n${blob}",
+  )
+  assert(
+    !blob.contains("unused parameter 'key'"),
+    "a located `warning:` must not be surfaced as a failing line; got:\n${blob}",
+  )
+  assert(
+    !blob.contains("note: add missing switch cases"),
+    "a located `note:` must not be surfaced as a failing line; got:\n${blob}",
+  )
+}
+
+/**
+ * A gtest failure echoes the assertion MACRO source under the diagnostic:
+ * `  1453 |           ::testing::AssertionResult(expression))`. That echo line
+ * contains the substring "Assertion" and so matched the unanchored `assertion`
+ * priority branch, hoisting the macro noise ABOVE the real `error:` line.
+ * Ground truth: cpp-storage t4 verify result (llm_transcript message_index 65),
+ * where the emitted order was L13 FAILED, L46 the macro echo, L15 the error.
+ */
+pipeline test_scan_demotes_gtest_macro_echo_below_error(task: any) {
+  const body = join(
+    [
+      "FAILED: [code=1] CMakeFiles/page_cache_extra_test.dir/tests/unit/page_cache_extra_test.cpp.o",
+      " 1453 |           ::testing::AssertionResult(expression))                     \\",
+      "/proj/cpp/tests/unit/page_cache_extra_test.cpp:19:14: error: overload resolution selected deleted operator '='",
+    ],
+    "\n",
+  )
+  const blob = join(scan_failure_lines(body), "\n")
+  const err_idx = blob.index_of("error: overload resolution selected deleted operator")
+  const echo_idx = blob.index_of("::testing::AssertionResult(expression)")
+  assert(err_idx >= 0, "the located compile error must be surfaced; got:\n${blob}")
+  assert(
+    echo_idx < 0 || err_idx < echo_idx,
+    "the gtest macro-expansion echo must NOT outrank the real `error:` line; got:\n${blob}",
+  )
+}
+
+/**
+ * The zig form of the same convention: `path:line:col: error: msg`. A zig build
+ * with a benign note/warning ahead of the compile error must still lead with the
+ * error, proving the fix is generic to the C-family diagnostic shape, not cpp
+ * only.
+ */
+pipeline test_scan_hoists_zig_located_error_over_note(task: any) {
+  const body = join(
+    [
+      "src/schema.zig:12:5: note: struct declared here",
+      "src/parser.zig:31:2: error: expected type 'u32', found 'bool'",
+    ],
+    "\n",
+  )
+  const blob = join(scan_failure_lines(body), "\n")
+  const err_idx = blob.index_of("error: expected type 'u32', found 'bool'")
+  const note_idx = blob.index_of("note: struct declared here")
+  assert(
+    err_idx >= 0 && (note_idx < 0 || err_idx < note_idx),
+    "the located zig `error:` must lead the preceding `note:`; got:\n${blob}",
+  )
+}
+
+/**
+ * RECEIPT REGRESSION (#5561): a run that SUCCEEDED must not be rendered with a
+ * populated `--- Failing lines ---` section whose entire content is a WARNING.
+ *
+ * Ground truth, verbatim from
+ * `.burin-evals/old/20260717-004949/eval-scala-feat-20260717-004949-49547de2-77e.json`:
+ * a `sbt -batch -no-colors test` result reporting `Command succeeded (exit 0)`
+ * and `150 passed, 0 failed (150 total)` carried a failing-lines block holding
+ * exactly one line, the `[warn] -- [E029] Pattern Match Exhaustivity Warning`.
+ *
+ * Root cause: none of the severity-bearing branches matched it (sbt leads with
+ * `[warn] `, so the `^--\s*\[E\d+\]|^\[E\d+\]` bracket-code branch misses, and
+ * `is_compile_or_test_failure_marker_line` correctly excludes `[warn]`), but the
+ * line contains `.../RuleSerializer.scala:33:4` and so was picked by the
+ * structural `source_location_from_line` fallback on SHAPE alone while its own
+ * declared severity sat on the same line, ignored. Scala 3 reuses the `[Ennn]`
+ * code namespace for warnings, so the diagnostic code cannot stand in for
+ * severity here.
+ */
+pipeline test_scan_quiet_on_warning_only_passing_scala_build(task: any) {
+  const body = join(
+    [
+      "[info] compiling 1 Scala source to /proj/scala/target/scala-3.4.2/classes ...",
+      "[warn] -- [E029] Pattern Match Exhaustivity Warning: /proj/scala/src/main/scala/rulekit/RuleSerializer.scala:33:4 ",
+      "[warn] 33 |    rule match {",
+      "[warn]    |    ^^^^",
+      "[warn]    |    match may not be exhaustive.",
+      "[warn] there were 2 deprecation warnings; re-run with -deprecation for details",
+      "[warn] two warnings found",
+      "[info] done compiling",
+      "[info] Run completed in 1 second, 234 milliseconds.",
+      "[info] All tests passed.",
+      "[success] Total time: 12 s",
+    ],
+    "\n",
+  )
+  const picked = scan_failure_lines(body)
+  assert(
+    len(picked) == 0,
+    "a warning-only passing build must surface NO failing lines; got:\n${join(picked, "\n")}",
+  )
+}
+
+/**
+ * The severity gate must not blunt the DECEPTIVE-EXIT guard (#5561): an exit-0
+ * body whose warnings sit alongside a real sbt `[error]` still surfaces the
+ * error. This is the case the gate must never suppress, since a green exit over
+ * a genuine failure marker is exactly what `deceptive_exit_warning` exists for.
+ */
+pipeline test_severity_gate_keeps_real_error_on_exit0_body(harness: Harness, task: any) {
+  const body = join(
+    [
+      "[warn] -- [E029] Pattern Match Exhaustivity Warning: /proj/scala/src/main/scala/rulekit/RuleSerializer.scala:33:4 ",
+      "[error] -- [E006] Not Found Error: /proj/scala/src/main/scala/rulekit/RuleSerializer.scala:52:9 ",
+      "[error] Not found: parseRul",
+      "[error] one error found",
+    ],
+    "\n",
+  )
+  const blob = join(scan_failure_lines(body), "\n")
+  assert(
+    blob.contains("Not found: parseRul"),
+    "a real `[error]` line must still be surfaced; got:\n${blob}",
+  )
+  assert(
+    !blob.contains("Pattern Match Exhaustivity Warning"),
+    "the co-occurring `[warn]` must stay out of the block; got:\n${blob}",
+  )
+  assert(
+    output_body_has_failure_marker(harness, body),
+    "the deceptive-exit oracle must still see the failure marker",
+  )
+}
+
+/**
+ * FAILING-RUN GUARD for the severity gate (#5561 review, F3). sbt and scalatest
+ * print the ENTIRE test session under `[info]`, including the failing
+ * assertion's values and its source location. An early version of the severity
+ * classifier treated `[info]` as a declared non-failure severity, which deleted
+ * the single most informative line of a failing run on the exact toolchain the
+ * severity fix was written for.
+ *
+ * Log levels are not severities. `[info]`/`[debug]`/`[trace]` say WHERE a line
+ * was printed, not what it means; only `[warn]`-class diagnostic severities may
+ * suppress. The two other severity tests use a PASSING body and an
+ * already-`[error]` body, so this is the case that pins the failing direction.
+ */
+pipeline test_severity_gate_keeps_failing_scalatest_assertion(task: any) {
+  const body = join(
+    [
+      "[info] RuleSerializerSpec:",
+      "[info] - parses a rule *** FAILED ***",
+      "[info]   3 did not equal 4 (RuleSpec.scala:42)",
+      "[error] Failed tests:",
+      "[error] \trulekit.RuleSerializerSpec",
+    ],
+    "\n",
+  )
+  const blob = join(scan_failure_lines(body), "\n")
+  // The actionable line: the expected-vs-actual values AND the source location.
+  assert(
+    blob.contains("3 did not equal 4 (RuleSpec.scala:42)"),
+    "an `[info]`-tagged failing assertion must still be surfaced; got:\n${blob}",
+  )
+  // The `[error]` summary is authoritative and must also survive.
+  assert(
+    blob.contains("Failed tests:"),
+    "the `[error]` failure summary must be surfaced; got:\n${blob}",
+  )
+}
+
+/**
+ * LIVE ORDERING GUARD for `failure_line_priority` / `hoist_failure_messages`
+ * (#5561 review). The hoisting machinery must keep a MESSAGE line (priority 0)
+ * ahead of a bare source POINTER (priority 1) even when the pointer comes first
+ * in the log, so a model reading top-down sees WHAT failed before WHERE.
+ *
+ * Restored as a live check after the located-compiler-error test traded its
+ * ordering assertion for the stronger absence guarantee: warnings can no longer
+ * enter the block at all, so that test can no longer exercise the partition.
+ * This one uses two lines that BOTH survive the severity gate.
+ */
+pipeline test_scan_hoists_message_above_bare_source_pointer(task: any) {
+  const body = join(
+    [
+      "running 1 test",
+      "src/helpers.rs:22:1",
+      "thread 'parse_ok' panicked at src/parser.rs:88:5:",
+      "assertion `left == right` failed",
+    ],
+    "\n",
+  )
+  const blob = join(scan_failure_lines(body), "\n")
+  const msg_idx = blob.index_of("panicked at src/parser.rs:88")
+  const ptr_idx = blob.index_of("src/helpers.rs:22:1")
+  assert(msg_idx >= 0, "the panic MESSAGE must be surfaced; got:\n${blob}")
+  assert(ptr_idx >= 0, "the bare source pointer must still be surfaced; got:\n${blob}")
+  assert(
+    msg_idx < ptr_idx,
+    "the panic message must be hoisted ABOVE the bare pointer that precedes it in the log; got:\n${blob}",
+  )
+}

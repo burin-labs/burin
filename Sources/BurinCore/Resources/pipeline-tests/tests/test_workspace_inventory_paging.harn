@@ -1,0 +1,262 @@
+// Falsifiers for a git inventory larger than the host's inline stdout cap.
+//
+// The defect: the host returns at most 50,000 bytes of a capture inline. The
+// inventory re-asked per top-level directory to stay under it, which worked
+// until ONE directory's own listing exceeded the cap. Then every path in that
+// directory that sorted after the cut was gone, and the result said only
+// `complete: false`, so a consumer could not tell what was missing.
+//
+// These run real `git` through the real command runner, because the defect is
+// the interaction between git's output size and the host's capture; the argv
+// blind process mock cannot produce it.
+import { with_temp_dir } from "std/testing"
+import { render_bootstrap_section } from "../../pipelines/lib/context/bootstrap"
+import { git_inventory } from "../../pipelines/lib/context/workspace-inventory"
+import { workspace_outline_decision } from "../../pipelines/lib/grounding/outline-liveness"
+import { host_process_run } from "../../pipelines/lib/host/process"
+
+const LARGE_DIRECTORY_FILES: int = 1500
+
+fn new_file_patch(path: string) -> string {
+  return "diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+x\n"
+}
+
+/**
+ * A repository whose `aaa/` listing alone is over the 50,000-byte cap, plus a
+ * root file that sorts before it and a small directory that sorts after it.
+ *
+ * The files arrive as one patch applied to the index: 1,500 separate file
+ * writes through the sandboxed filesystem take about 45 seconds.
+ */
+fn build_large_directory_repo(harness: Harness, root: string, name_padding: string = "") {
+  let hunks: list<string> = [new_file_patch("README.md")]
+  let i = 0
+  while i < LARGE_DIRECTORY_FILES {
+    hunks = hunks
+      + [new_file_patch("aaa/${name_padding}generated_module_file_number_${to_string(i)}.txt")]
+    i = i + 1
+  }
+  for name in ["f1.txt", "f2.txt", "f3.txt"] {
+    hunks = hunks + [new_file_patch("zzz/${name}")]
+  }
+  const init = host_process_run(harness, ["git", "init", "-q"], root)
+  assert(init.exit_code == 0, "git init must succeed: ${init.stderr}")
+  harness.fs.write_text(path_join(root, ".git/fixture.patch"), join(hunks, ""))
+  const apply = host_process_run(harness, ["git", "apply", "--index", ".git/fixture.patch"], root)
+  assert(apply.exit_code == 0, "git apply must succeed: ${apply.stderr}")
+  // Non-vacuity: the one directory's listing must itself exceed the cap, or
+  // this passes on the old per-directory re-ask too.
+  const listing = host_process_run(harness, ["git", "ls-files", "--cached", "--", "aaa"], root)
+  assert(
+    listing.byte_count > 50000 && len(listing.stdout) < listing.byte_count,
+    "the aaa/ listing must be cut by the host's inline cap: ${to_string(listing.byte_count)} bytes, ${to_string(len(listing.stdout))} inline",
+  )
+}
+
+fn count_under(paths: list, prefix: string) -> int {
+  let n = 0
+  for path in paths {
+    if path.starts_with(prefix) {
+      n = n + 1
+    }
+  }
+  return n
+}
+
+/**
+ * Falsifier: read only the inline prefix (or re-ask per directory) and `aaa/`
+ * comes back with about 1,200 of its 1,500 paths and `complete: false`.
+ */
+pipeline test_git_inventory_reads_a_directory_larger_than_the_capture_cap(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      build_large_directory_repo(harness, root)
+      const inventory = git_inventory(harness, root)
+      assert(inventory.source == "git", "a healthy repository reads as git: ${inventory.source}")
+      assert(
+        count_under(inventory.paths, "aaa/") == LARGE_DIRECTORY_FILES,
+        "every path of the large directory must be listed: ${to_string(count_under(inventory.paths, "aaa/"))}",
+      )
+      assert(
+        count_under(inventory.paths, "zzz/") == 3 && inventory.paths.contains("README.md"),
+        "paths sorting before and after the large directory must be listed",
+      )
+      assert(
+        inventory.complete && len(inventory.dropped) == 0,
+        "a fully read inventory is complete and drops nothing: ${to_string(inventory.dropped)}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_git_inventory_pages_unicode_nul_records_without_losing_paths(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const padding =
+        "café_long_filename_component_abcdefghij_abcdefghij_abcdefghij_abcdefghij_abcdefghij_abcdefghij_abcdefghij_abcdefghij_abcdefghij_abcdefghij_abcdefghij_"
+      build_large_directory_repo(harness, root, padding)
+      const capture = host_process_run(harness, ["git", "ls-files", "-z", "--cached"], root)
+      assert(capture.byte_count > 262144, "the capture must cross an artifact page")
+      const inventory = git_inventory(harness, root)
+      assert(inventory.complete && len(inventory.dropped) == 0)
+      assert_eq(len(inventory.paths), LARGE_DIRECTORY_FILES + 4)
+      let index = 0
+      while index < LARGE_DIRECTORY_FILES {
+        const expected = "aaa/${padding}generated_module_file_number_${to_string(index)}.txt"
+        assert(inventory.paths.contains(expected), "a paged filename was lost: ${expected}")
+        index = index + 1
+      }
+      return nil
+    },
+  )
+}
+
+/**
+ * An inventory bounded by `max_paths` must say which paths it left out, per
+ * top-level prefix, as typed fields.
+ *
+ * Tracked paths come back sorted, so a bound of 1,000 keeps `README.md` and
+ * 999 of `aaa/`, and drops the other 501 of `aaa/` and all 3 of `zzz/`.
+ *
+ * Falsifier: drop the overflow count and `complete: false` names nothing.
+ */
+pipeline test_incomplete_inventory_names_its_dropped_prefixes(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      build_large_directory_repo(harness, root)
+      const inventory = git_inventory(harness, root, 1000)
+      assert(
+        len(inventory.paths) == 1000,
+        "the bound is honored: ${to_string(len(inventory.paths))}",
+      )
+      assert(!inventory.complete, "a bounded inventory is not complete")
+      assert(
+        inventory.dropped
+          == [
+            {reason: "candidate_limit", prefix: "aaa", after: "", count: 501},
+            {reason: "candidate_limit", prefix: "zzz", after: "", count: 3},
+          ],
+        "the drop must name each prefix and its count: ${to_string(inventory.dropped)}",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * What the inventory dropped must reach both readers of the outline: the model,
+ * in the served `<workspace_outline>` block, and the assembly receipt. Carried
+ * only on the local result, an incomplete inventory served an outline that read
+ * as the whole repository and a receipt that could not say what was missing.
+ *
+ * Falsifier: drop the note from `render_outline_lines`, or the field from
+ * `workspace_outline_decision`, and the matching assertion fails.
+ */
+pipeline test_inventory_drops_reach_the_served_outline_and_the_receipt(harness: Harness) {
+  const drops = [
+    {reason: "capture_unreadable", prefix: "", after: "src/a.rs", count: 42},
+    {reason: "candidate_limit", prefix: "docs", after: "", count: 7},
+    {reason: "candidate_limit", prefix: "", after: "", count: 2},
+    {reason: "candidate_limit", prefix: "site", after: "", count: 3},
+    {reason: "candidate_limit", prefix: "tools", after: "", count: 1},
+  ]
+  const truncation = {
+    truncated: false,
+    shown: 1,
+    omitted: 0,
+    inventory_source: "git",
+    inventory_complete: false,
+    inventory_dropped: drops,
+  }
+  const rendered = render_bootstrap_section(
+    harness,
+    {
+      workspace_outline: [{path: "src/a.rs", line_count: 3, summary: ""}],
+      workspace_outline_truncation: truncation,
+      recent_activity: [],
+      context_budget_ladder: [],
+    },
+  )
+  for expected in [
+    "42 files git lists after src/a.rs (listing unreadable)",
+    "7 files under docs/ (path limit)",
+    "2 files at the repository root (path limit)",
+    "2 more groups",
+  ] {
+    assert(rendered.contains(expected), "the served outline must name `${expected}`:\n${rendered}")
+  }
+  assert(
+    !rendered.contains("site/"),
+    "the note is bounded: groups past the cap are counted, not listed",
+  )
+  const receipt = workspace_outline_decision(
+    "session-drops",
+    {entries: [{path: "src/a.rs"}], truncation: truncation},
+  )
+  assert(
+    receipt.inventory_dropped == drops,
+    "the receipt must carry every drop: ${to_string(receipt.inventory_dropped)}",
+  )
+  const complete = workspace_outline_decision(
+    "session-complete",
+    {entries: [], truncation: truncation + {inventory_complete: true, inventory_dropped: []}},
+  )
+  assert(len(complete.inventory_dropped) == 0, "a complete inventory records no drops")
+  return nil
+}
+
+/**
+ * A tracked listing that succeeds beside an untracked listing git refuses is
+ * not a complete inventory: every file created since the last commit is gone.
+ * A directory where `.git/info/exclude` should be makes `--exclude-standard`
+ * exit 128 while `--cached` still answers.
+ *
+ * Falsifier: ignore a failed untracked listing and this reads `complete: true`
+ * with nothing dropped.
+ */
+pipeline test_a_refused_untracked_listing_is_not_a_complete_inventory(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const init = host_process_run(harness, ["git", "init", "-q"], root)
+      assert(init.exit_code == 0, "git init must succeed: ${init.stderr}")
+      harness.fs.write_text(path_join(root, "tracked.txt"), "x\n")
+      const add = host_process_run(harness, ["git", "add", "tracked.txt"], root)
+      assert(add.exit_code == 0, "git add must succeed: ${add.stderr}")
+      harness.fs.write_text(path_join(root, "created_since_commit.txt"), "y\n")
+      const remove = host_process_run(harness, ["rm", "-f", ".git/info/exclude"], root)
+      assert(remove.exit_code == 0, "the exclude file must be removable: ${remove.stderr}")
+      harness.fs.mkdir(path_join(root, ".git/info/exclude"))
+      const refused = host_process_run(
+        harness,
+        ["git", "ls-files", "--others", "--exclude-standard"],
+        root,
+      )
+      assert(refused.exit_code != 0, "the fixture must make the untracked listing fail")
+      const inventory = git_inventory(harness, root)
+      assert(
+        inventory.source == "git" && inventory.paths.contains("tracked.txt"),
+        "the tracked listing still answers: ${to_string(inventory.paths)}",
+      )
+      assert(!inventory.complete, "a refused untracked listing is not a complete inventory")
+      assert(
+        inventory.dropped
+          == [{reason: "untracked_listing_failed", prefix: "", after: "", count: -1}],
+        "the drop must name the refused listing: ${to_string(inventory.dropped)}",
+      )
+      const receipt = workspace_outline_decision(
+        "session-untracked",
+        {entries: [], truncation: {inventory_dropped: inventory.dropped}},
+      )
+      assert(
+        receipt.inventory_dropped == inventory.dropped,
+        "the receipt must carry the refused listing",
+      )
+      return nil
+    },
+  )
+}

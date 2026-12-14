@@ -1,0 +1,48 @@
+import { ToolRegistry } from "std/tools"
+
+pub const SETTINGS_TOOL_NAMES: list<string> = ["list_settings", "set_setting"]
+
+/**
+ * Burin settings tools. The host owns the settings file, its registry, and
+ * which keys an agent may change; these only name the host calls.
+ */
+pub fn define_settings_tools(registry: ToolRegistry) -> ToolRegistry {
+  const tools = tool_define(
+    registry,
+    "list_settings",
+    "List Burin's own settings (the user's ~/.burin/config.json): each key with its type, allowed values, current value, default, and whether you may change it. Use it before set_setting when someone asks to change how Burin behaves.",
+    {
+      namespace: "read",
+      defer_loading: true,
+      executor: "host_bridge",
+      host_capability: "settings.list",
+      parameters: {},
+      returns: {type: "object"},
+    },
+  )
+  return tool_define(
+    tools,
+    "set_setting",
+    "Change one Burin setting when the user asks, such as turning notifications on. Use the exact key from list_settings. Settings that decide what you may do, such as approvals or the sandbox, are refused; tell the user the control the refusal names. Most changes apply to the next session.",
+    {
+      namespace: "write",
+      defer_loading: true,
+      executor: "host_bridge",
+      host_capability: "settings.set",
+      parameters: {
+        key: {
+          type: "string",
+          required: true,
+          description: "Dotted key from list_settings, such as notifications.enabled.",
+        },
+        value: {
+          type: "string",
+          required: true,
+          description:
+            "New value as text: true or false, a number, one of the listed values, any text, or a JSON list of strings such as [\"a\"].",
+        },
+      },
+      returns: {type: "object"},
+    },
+  )
+}

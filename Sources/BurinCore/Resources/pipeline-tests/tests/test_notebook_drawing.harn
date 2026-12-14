@@ -1,0 +1,52 @@
+import { with_llm_mocks } from "std/testing"
+import { notebook_draw } from "../../pipelines/companion/notebook"
+import { expand_typed_attachments } from "../../pipelines/lib/runtime/prompt-attachments"
+
+pipeline test_notebook_visual_call_receives_original_image_and_has_no_tools(harness: Harness) {
+  const fixture = harness.fs.read_text("../../../../../testdata/companion/notebook-drawing.json")
+  with_llm_mocks(
+    harness.llm,
+    [{match: "*", text: fixture}],
+    { _ ->
+      const output = notebook_draw(
+        harness,
+        {
+          request: {note: "keep this through reopen", regionID: "paper-a", revision: 3},
+          images: [{type: "image", base64: "AAAA", media_type: "image/png"}],
+          route: {provider: "mock", model: "mock"},
+        },
+      )
+      assert_eq(
+        output.drawing,
+        json_parse(fixture),
+        "the model's relationships reach the diagram projection",
+      )
+      const calls = harness.llm.mock_calls()
+      assert_eq(len(calls), 1, "exactly one bounded interpretation fires")
+      assert_eq(
+        calls[0].messages[0].content[1].type,
+        "image",
+        "OCR never replaces the visual input",
+      )
+      assert_eq(calls[0].messages[0].content[1].base64, "AAAA")
+      assert_eq(calls[0].mock_scope, "burin.notebook.drawing")
+      assert_eq(len(calls[0].tools ?? []), 0, "interpreting cannot mutate the repository")
+    },
+  )
+}
+
+pipeline test_notebook_work_intent_uses_one_reading_brief(harness: Harness) {
+  const intent = {
+    type: "text",
+    media_type: "application/vnd.burin.work-intent+json",
+    text: "{\"mode\":\"execute\"}",
+  }
+  const expanded = expand_typed_attachments(harness.fs, [intent, intent])
+  assert_eq(len(expanded), 3)
+  assert_eq(
+    expanded[0].text,
+    harness.fs.render_prompt("@prompts/companion/work-intent-brief.harn.prompt", {}),
+  )
+  assert_eq(expanded[0]._meta.burinAttachmentBrief, true)
+  assert_eq(expanded[1], intent)
+}

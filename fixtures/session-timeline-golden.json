@@ -1,0 +1,154 @@
+{
+  "schemaVersion": 1,
+  "query": {
+    "sessionId": "session-golden",
+    "fromCursor": {
+      "topics": {}
+    },
+    "limit": 100000
+  },
+  "cursor": {
+    "topics": {
+      "session:session-golden": 5
+    }
+  },
+  "nodes": [
+    {
+      "id": "session:session-golden:run:run-1:turn:turn-1:message:user",
+      "children": [],
+      "category": "message",
+      "kind": "message",
+      "name": "inspect the canonical store",
+      "status": "completed",
+      "occurredAtMs": 1785528001000,
+      "attributes": {
+        "role": "user"
+      },
+      "references": [
+        {
+          "kind": "session",
+          "id": "session-golden"
+        },
+        {
+          "kind": "turn",
+          "id": "turn-1"
+        }
+      ],
+      "links": [],
+      "order": 0
+    },
+    {
+      "id": "session:session-golden:run:run-1:turn:turn-1:message:assistant",
+      "children": [
+        "session:session-golden:run:run-1:turn:turn-1:tool:tool-1"
+      ],
+      "category": "message",
+      "kind": "message",
+      "name": "I will inspect it.",
+      "status": "completed",
+      "occurredAtMs": 1785528002000,
+      "attributes": {
+        "role": "assistant"
+      },
+      "references": [
+        {
+          "kind": "session",
+          "id": "session-golden"
+        },
+        {
+          "kind": "run",
+          "id": "run-1"
+        },
+        {
+          "kind": "turn",
+          "id": "turn-1"
+        }
+      ],
+      "links": [],
+      "order": 1
+    },
+    {
+      "id": "session:session-golden:run:run-1:turn:turn-1:tool:tool-1",
+      "parentId": "session:session-golden:run:run-1:turn:turn-1:message:assistant",
+      "children": [],
+      "category": "tool",
+      "kind": "tool_result",
+      "name": "read_file",
+      "status": "completed",
+      "traceId": "trace-1",
+      "spanId": "span-tool-1",
+      "occurredAtMs": 1785528002300,
+      "startMs": 1785528002050,
+      "durationMs": 250,
+      "attributes": {
+        "role": "assistant",
+        "input": {
+          "path": "README.md"
+        },
+        "output": "contents",
+        "isError": false
+      },
+      "references": [
+        {
+          "kind": "session",
+          "id": "session-golden"
+        },
+        {
+          "kind": "run",
+          "id": "run-1"
+        },
+        {
+          "kind": "turn",
+          "id": "turn-1"
+        },
+        {
+          "kind": "event",
+          "topic": "session:session-golden",
+          "eventId": 4
+        }
+      ],
+      "links": [
+        {
+          "kind": "source",
+          "targetId": "session:session-golden:event:4",
+          "traceId": "trace-1",
+          "spanId": "span-tool-1"
+        }
+      ],
+      "order": 2
+    },
+    {
+      "id": "session:session-golden:run:run-1:turn:turn-1:terminal",
+      "children": [],
+      "category": "lifecycle",
+      "kind": "terminal",
+      "name": "completed",
+      "status": "completed",
+      "occurredAtMs": 1785528002400,
+      "attributes": {
+        "terminalClass": "success"
+      },
+      "references": [
+        {
+          "kind": "session",
+          "id": "session-golden"
+        },
+        {
+          "kind": "run",
+          "id": "run-1"
+        },
+        {
+          "kind": "turn",
+          "id": "turn-1"
+        }
+      ],
+      "links": [],
+      "order": 3
+    }
+  ],
+  "coverage": {
+    "returned": 4,
+    "available": 4,
+    "truncated": false
+  }
+}

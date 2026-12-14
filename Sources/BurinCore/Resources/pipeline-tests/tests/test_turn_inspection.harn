@@ -1,0 +1,343 @@
+import {
+  run_command_from_record,
+  run_command_from_text,
+  tool_result_indicates_codemod_apply,
+  turn_attempted_run_command,
+  turn_has_run_result_status,
+  turn_has_successful_write,
+  turn_has_verification_run_result_status,
+} from "../../pipelines/lib/runtime/workflow/turn-inspection"
+import { tool_run_outcome_from_facts } from "../../pipelines/lib/tools/run-result-classify"
+
+/** A concrete result must not borrow a different successful call's command. */
+pipeline test_typed_command_wins_without_a_command_header(harness: Harness) {
+  const command = "pytest -q"
+  const result = {
+    tool_name: "run",
+    result: "Command succeeded (exit 0)\n5 passed",
+    run_outcome: tool_run_outcome_from_facts("succeeded", 0, "cargo test", ""),
+  }
+  assert_eq(run_command_from_record(result), "cargo test")
+  const info = {tool_results: [result], tool_calls: [{tool_name: "run", args: {command: command}}]}
+  assert(!turn_has_verification_run_result_status(harness, info, command, "succeeded"))
+  assert(turn_has_verification_run_result_status(harness, info, "cargo test", "succeeded"))
+}
+
+pipeline test_turn_inspection_parses_current_command_result_header(harness: Harness, task: any) {
+  const command = "uv run pytest tests/unit/test_api.py"
+  const body =
+    "[result of run]\nCommand succeeded (exit 0): ${command}\n3 passed\n[end of run result]"
+  assert(
+    run_command_from_text(body) == command,
+    "text-only run result should expose the command from the current exit-code header",
+  )
+  const info = {tool_results: [{tool_name: "run", status: "ok", result: body}]}
+  assert(
+    turn_has_run_result_status(info, "succeeded"),
+    "current exit-code header should still count as a successful run result",
+  )
+  assert(
+    turn_has_verification_run_result_status(harness, info, command, "succeeded"),
+    "current exit-code header should satisfy the configured verifier command",
+  )
+  assert(
+    !turn_has_verification_run_result_status(harness, info, "cargo test", "succeeded"),
+    "a different command must not satisfy the configured verifier command",
+  )
+  const quiet_info = {
+    tool_results: [
+      {
+        tool_name: "run",
+        status: "ok",
+        result: "Command succeeded (exit 0): ${command} -q\n7 passed in 0.03s",
+      },
+    ],
+  }
+  assert(
+    turn_has_verification_run_result_status(harness, quiet_info, command, "succeeded"),
+    "quiet pytest verifier result should satisfy the configured verifier command",
+  )
+  const selected_info = {
+    tool_results: [
+      {
+        tool_name: "run",
+        status: "ok",
+        result: "Command succeeded (exit 0): ${command} -k create\n2 passed in 0.02s",
+      },
+    ],
+  }
+  assert(
+    !turn_has_verification_run_result_status(harness, selected_info, command, "succeeded"),
+    "pytest selector variants must not satisfy the configured verifier command",
+  )
+}
+
+/**
+ * bc#5261: structured tool calls are the sole authority for "did this turn
+ * attempt the verifier command". Assistant prose that mentions `run(` must not
+ * count — and the old substring also missed spaced `run (` / JSON tool_call forms.
+ */
+pipeline test_turn_attempted_run_command_ignores_assistant_text_fallback(harness: Harness) {
+  const command = "uv run pytest tests/unit/test_api.py"
+  assert(
+    !turn_attempted_run_command(
+      harness,
+      {
+        tool_results: [],
+        tool_calls: [],
+        parsed_tool_calls: [],
+        last_assistant_text: "I will run(${command}) next.",
+      },
+      command,
+    ),
+    "assistant prose containing run(command) must not count as an attempted run",
+  )
+  assert(
+    !turn_attempted_run_command(
+      harness,
+      {
+        tool_results: [],
+        tool_calls: [],
+        parsed_tool_calls: [],
+        last_assistant_text: "Next I will call run ( ${command} ) with the suite.",
+      },
+      command,
+    ),
+    "spaced run ( prose must not invent an attempted run either",
+  )
+  assert(
+    turn_attempted_run_command(
+      harness,
+      {
+        tool_results: [],
+        tool_calls: [{tool_name: "run", args: {command: command}}],
+        parsed_tool_calls: [],
+        last_assistant_text: "",
+      },
+      command,
+    ),
+    "a structured tool_call remains authoritative evidence of an attempted run",
+  )
+  // EXECUTING NEGATIVE: a command-less succeeded result + assistant prose that
+  // names the verifier used to false-pass via the `run(` substring fallback.
+  const prose_only_info = {
+    tool_results: [
+      {tool_name: "run", status: "ok", result: "Command succeeded (exit 0)\nAll checks PASS"},
+    ],
+    tool_calls: [],
+    parsed_tool_calls: [],
+    last_assistant_text: "I already ran run(${command}) and it passed.",
+  }
+  assert(
+    !turn_has_verification_run_result_status(harness, prose_only_info, command, "succeeded"),
+    "command-less succeeded result + prose run( must not satisfy the configured verifier",
+  )
+}
+
+pipeline test_turn_successful_write_accepts_applied_failed_status_advisory(
+  harness: Harness,
+  task: any,
+) {
+  const body =
+    "Applied 6 ops to src/main/scala/rulekit/RuleSerializer.scala\n\n[Diff-sanity advisory] Strong warning: the edit to src/main/scala/rulekit/RuleSerializer.scala was applied, but the diff looks destructive rather than corrective."
+  assert(
+    turn_has_successful_write(
+      harness,
+      {
+        tool_results: [{tool_name: "edit", kind: "edit", status: "failed", result: body}],
+        successful_tool_names: [],
+      },
+    ),
+    "applied edit mutation should count as a successful write even when advisory diagnostics set status=failed",
+  )
+}
+
+pipeline test_turn_successful_write_prefers_structured_mutation_status(harness: Harness) {
+  assert(
+    turn_has_successful_write(
+      harness,
+      {
+        tool_results: [
+          {
+            tool_name: "edit",
+            status: "completed",
+            mutation_status: "applied",
+            result: "Renderer wording changed completely.",
+          },
+        ],
+        successful_tool_names: ["edit"],
+      },
+    ),
+    "producer mutation facts must survive renderer wording changes",
+  )
+  assert(
+    !turn_has_successful_write(
+      harness,
+      {
+        tool_results: [
+          {
+            tool_name: "edit",
+            status: "completed",
+            mutation_status: "not_applied",
+            result: "Applied this phrase only exists to challenge the prose fallback.",
+          },
+        ],
+        successful_tool_names: ["edit"],
+      },
+    ),
+    "an explicit not-applied fact must outrank rendered prose",
+  )
+  assert(
+    !turn_has_successful_write(
+      harness,
+      {
+        tool_results: [
+          {tool_name: "delete", status: "completed", mutation_status: "not_applied", result: ""},
+        ],
+        successful_tool_names: ["delete"],
+      },
+    ),
+    "an explicit not-applied delete must outrank the legacy successful-name fallback",
+  )
+}
+
+pipeline test_turn_successful_write_requires_applied_mutation_vocabulary(
+  harness: Harness,
+  task: any,
+) {
+  assert(
+    !turn_has_successful_write(
+      harness,
+      {
+        tool_results: [
+          {tool_name: "edit", kind: "edit", status: "completed", result: "Operation finished"},
+        ],
+        successful_tool_names: ["edit"],
+      },
+    ),
+    "ambiguous edit text must not become a write solely because the status/name looks successful",
+  )
+}
+
+pipeline test_turn_successful_write_keeps_name_fallback_without_result_bodies(
+  harness: Harness,
+  task: any,
+) {
+  assert(
+    turn_has_successful_write(
+      harness,
+      {tool_results: [], successful_tool_names: [], tool_names: ["edit"]},
+    ),
+    "summary-only post-turn envelopes with no result bodies still preserve write evidence",
+  )
+  assert(
+    turn_has_successful_write(
+      harness,
+      {tool_results: [], successful_tool_names: ["edit"], tool_names: []},
+    ),
+    "summary-only post-turn envelopes with no result bodies still preserve write evidence",
+  )
+}
+
+pipeline test_turn_successful_write_keeps_name_fallback_for_empty_result_body(
+  harness: Harness,
+  task: any,
+) {
+  assert(
+    turn_has_successful_write(
+      harness,
+      {
+        tool_results: [{tool_name: "edit", kind: "edit", status: "completed"}],
+        successful_tool_names: ["edit"],
+      },
+    ),
+    "live-loop edit results with only a successful tool-name summary still preserve write evidence",
+  )
+}
+
+pipeline test_codemod_apply_text_branch_uses_shared_classifier(harness: Harness) {
+  // The `rewrote N files` marker (part of the result-classify SSoT) must count as
+  // applied — the previous inline re-impl was missing it and read this as no-op.
+  assert(
+    tool_result_indicates_codemod_apply(
+      harness,
+      {tool_name: "run_codemod", status: "completed", result: "rewrote 3 files"},
+    ),
+    "a `rewrote N files` codemod body must be recognized as applied via the shared classifier",
+  )
+  // A dry-run preview and an in-band failure still read as not-applied.
+  assert(
+    !tool_result_indicates_codemod_apply(
+      harness,
+      {tool_name: "run_codemod", status: "completed", result: "status: dry_run\nrewrote 3 files"},
+    ),
+    "a dry-run codemod preview must not read as applied",
+  )
+  // The typed dict branch is unchanged: an applied summary still counts.
+  assert(
+    tool_result_indicates_codemod_apply(
+      harness,
+      {
+        tool_name: "run_codemod",
+        status: "completed",
+        raw_output: {status: "applied", summary: {applied: 2}},
+      },
+    ),
+    "the typed codemod dict branch must still recognize an applied summary",
+  )
+}
+
+/**
+ * The consequence of the body reader picking a shape over a slot: a genuinely
+ * successful verify must be recognized when its record carries the live
+ * envelope shape, where `.result` is a DICT and the body sits inside it.
+ *
+ * Every predicate in this module reads bodies through `workflow_result_text`.
+ * While that returned the stringified dict, this predicate answered FALSE for a
+ * verify that had actually passed — a false negative, and the shape that makes a
+ * harness re-order verification it already has an answer for.
+ *
+ * The string-shaped leg is the control: it passed before and after, so a green
+ * result here cannot come from the predicate simply always agreeing.
+ */
+pipeline test_verification_status_prefers_a_string_body_over_a_dict_slot(
+  harness: Harness,
+  task: any,
+) {
+  const body = "Command succeeded: pytest -q\n2 passed"
+  const string_shaped = {tool_results: [{tool_name: "verify", command: "pytest -q", result: body}]}
+  // The invariant, not a claim about any producer: when a record carries a dict
+  // in an earlier slot and the readable body in a later one, the reader must
+  // return the body. A captured `harn.agent_tool_handler_result.v2` envelope has
+  // exactly that division of labor -- typed facts in a dict, prose in `text` --
+  // but whether the loop copies the dict onto `.result` is uncaptured, so this
+  // pins the reader, which is measured, and not the producer, which is not.
+  const dict_in_earlier_slot = {
+    tool_results: [
+      {
+        tool_name: "verify",
+        command: "pytest -q",
+        // NO typed `run_outcome` on purpose. With one, the predicate reads the
+        // typed status and never consults the body, so this test would pass
+        // whatever the body reader returned -- it did, with the fix reverted.
+        // Body reading is load-bearing exactly where the typed field is absent:
+        // replayed records and producers that predate the typed envelope.
+        result: {command_status: "succeeded", exit_code: 0},
+        text: body,
+      },
+    ],
+  }
+  assert(
+    turn_has_verification_run_result_status(harness, string_shaped, "pytest -q", "succeeded"),
+    "CONTROL: the string-bodied verify must be recognized, or this test proves nothing",
+  )
+  assert(
+    turn_has_verification_run_result_status(
+      harness,
+      dict_in_earlier_slot,
+      "pytest -q",
+      "succeeded",
+    ),
+    "a verify whose body sits behind a dict-valued slot must still be recognized as succeeded",
+  )
+}

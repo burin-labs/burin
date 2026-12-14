@@ -1,0 +1,51 @@
+/** Filtered commands need a declared verifier; unfiltered project checks remain accepted. */
+pub fn no_project_verify_accepted_commands() -> list {
+  return [
+    {
+      sid: "package-scope",
+      edit: "Created internal/manifest/parser_edge_test.go",
+      command: "go test ./internal/manifest -run TestParseDuplicateServiceNames",
+      output: "ok  \tgithub.com/example/project/internal/manifest\t0.012s",
+      expected: false,
+    },
+    {
+      sid: "workspace-scope",
+      edit: "Created internal/manifest/parser_edge_test.go",
+      command: "go test ./...",
+      output: "ok  \tgithub.com/example/project/internal/manifest\t0.012s",
+    },
+    {
+      sid: "dotnet-project",
+      edit: "Created tests/BurinExample.Tests/Services/TodoServiceTests.cs",
+      command:
+        "dotnet test tests/BurinExample.Tests/BurinExample.Tests.csproj --filter TodoServiceTests",
+      output: "Passed! - Failed: 0, Passed: 9, Skipped: 0, Total: 9, Duration: 1 s",
+      expected: false,
+    },
+    {
+      sid: "php-artisan-filter",
+      edit: "Created tests/Unit/Services/EntryExtraTest.php",
+      command: "php artisan test --filter EntryExtraTest",
+      output: "  Tests:    3 passed (3 assertions)",
+      expected: false,
+    },
+    {
+      sid: "pest-file",
+      edit: "Created tests/Unit/Services/EntryExtraTest.php",
+      command: "./vendor/bin/pest tests/Unit/Services/EntryExtraTest.php",
+      output: "  Tests:    3 passed (3 assertions)",
+    },
+    {
+      sid: "composer-test",
+      edit: "Created tests/Unit/Services/EntryExtraTest.php",
+      command: "composer test",
+      output: "PHPUnit 11.5.50\nOK (2 tests, 2 assertions)",
+    },
+    {
+      sid: "gradlew",
+      edit: "Created lib/src/test/kotlin/com/burinexample/TaskServiceTest.kt",
+      command: "./gradlew test",
+      output: "2 tests completed, 0 failed\nBUILD SUCCESSFUL",
+    },
+  ]
+}

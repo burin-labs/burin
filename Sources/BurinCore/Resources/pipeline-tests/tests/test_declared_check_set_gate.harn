@@ -1,0 +1,510 @@
+// The completion gate verifies a change against the repository's declared
+// check set, not one command.
+//
+// Observed on the headless agent path (sqlite-utils): the resolver inferred
+// `just test` from the Justfile, the agent ran it after its last edit, it
+// passed, and the gate recorded `verified_after_write`. The graded result
+// failed on black and flake8, which live in the repository's `just lint`
+// recipe, which its CI also runs.
+//
+// The session's verifier is now the set: verifier discovery seeds one command
+// that runs every member, so `verify` and the goal cover them all, and the
+// gate counts the change verified only when each member passed after the last
+// edit. A partly checked change gets one ask naming what is missing; a member
+// that cannot start on this host keeps the change unchecked and gets the one
+// ask any unstartable check gets.
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import {
+  get_session_goal,
+  render_goal_pin_for,
+  session_goal_verify_command,
+  session_goal_verify_command_source,
+} from "../../pipelines/lib/agent/session_goal"
+import {
+  host_project_root,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import { seed_session_goal_verify_command } from "../../pipelines/lib/runtime/agent-loop"
+import {
+  burin_completion_verification_gate,
+  burin_completion_verification_status,
+} from "../../pipelines/lib/runtime/completion-judge"
+import {
+  verify_command_and_clauses,
+  verify_command_grouped_and_clauses,
+} from "../../pipelines/lib/runtime/verify-command"
+import { in_goal_run, reset_session_goal } from "./goal_session_fixture"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+import { with_empty_project } from "./workflow_runtime_test_helpers"
+
+const JUSTFILE: string = "test:\n    pytest\n\nlint:\n    black . --check\n    flake8\n"
+
+fn workflow(steps: list<string>) -> string {
+  const runs = join(steps.map({ step -> "      - run: ${step}\n" }).to_list(), "")
+  return "name: test\non: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pip install -e '.[test]'\n${runs}"
+}
+
+/** Where the workflow above declares its second check step. */
+const SECOND_STEP: string = "declared in .github/workflows/test.yml line 10"
+
+const EDIT: dict = {role: "tool", name: "edit", content: "Updated sqlite_utils/db.py"}
+
+const DONE: string = "<done>${done_sentinel()}</done>"
+
+fn passed(command: string, output: string = "") -> dict {
+  return {role: "tool", name: "run", content: "Command succeeded (exit 0): ${command}\n${output}"}
+}
+
+fn typed_passed(command: string) -> dict {
+  return {
+    role: "tool_result",
+    name: "run",
+    content: "Command succeeded (exit 0): ${command}",
+    _harn: {
+      kind: "tool_result",
+      outcome: "ok",
+      tool_name: "run",
+      data: {
+        run_outcome: {
+          schema: "burin.tool_run_outcome.v1",
+          command: command,
+          command_status: "succeeded",
+          exit_code: 0,
+          duration_ms: 10,
+          handle_id: "",
+          intent: "",
+          signal: "",
+          timed_out: false,
+        },
+      },
+    },
+  }
+}
+
+fn unstarted(command: string) -> dict {
+  return {
+    role: "tool",
+    name: "run",
+    content: "Command failed (exit 127): ${command}\nzsh:1: command not found: ${command}",
+  }
+}
+
+fn input_fixtures(sid: string) -> list {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      repeat: true,
+      // A typed intent keeps the gate off the live task-intent classifier.
+      result: {
+        session_id: sid,
+        task: "fix the upsert bug in sqlite_utils/db.py",
+        task_intent: write_task_intent_fixture(),
+      },
+    },
+  ]
+}
+
+fn clear_gate(runtime: HarnessRuntime, sid: string) {
+  runtime.store_set("burin.completion_gate.${sid}.veto_count", nil)
+  runtime.store_set("burin.completion_gate.${sid}.post_write_vetoes", nil)
+}
+
+/** Write the repository, then let verifier discovery seed the session's verifier. */
+fn seed_from_repository(harness: Harness, sid: string, files: list) -> string {
+  const root = host_project_root(harness)
+  for file in files {
+    harness.fs.mkdir(dirname(path_join(root, file.name)))
+    harness.fs.write_text(path_join(root, file.name), file.body)
+  }
+  host_project_root_reset_cache()
+  clear_gate(harness.runtime, sid)
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  in_goal_run(
+    harness.agent,
+    sid,
+    { -> seed_session_goal_verify_command(harness, "agent", sid, "fix the upsert bug") },
+  )
+  return session_goal_verify_command(harness.agent, sid)
+}
+
+/** The sqlite-utils shape: a Justfile with `test` and `lint`, both run by CI. */
+fn seed_justfile_set(harness: Harness, sid: string) -> string {
+  return seed_from_repository(
+    harness,
+    sid,
+    [
+      {name: "Justfile", body: JUSTFILE},
+      {name: ".github/workflows/test.yml", body: workflow(["just test", "just lint"])},
+    ],
+  )
+}
+
+fn cleanup(harness: {agent: HarnessAgent, runtime: HarnessRuntime}, sid: string) {
+  clear_gate(harness.runtime, sid)
+  reset_session_goal(harness.agent, sid)
+}
+
+fn stop(sid: string, messages: list, text: string = "") -> dict {
+  const final_text = text ? "${text}\n${DONE}" : DONE
+  return {
+    transcript: json_stringify(messages + [{role: "assistant", content: final_text}]),
+    text: final_text,
+    stop_reason: "sentinel",
+    session_id: sid,
+  }
+}
+
+/**
+ * Verifier discovery seeds the set the repository declares as one command
+ * that runs every member, and the goal line names that command.
+ */
+pipeline test_verifier_discovery_seeds_the_declared_check_set(harness: Harness) {
+  const sid = "declared-check-set-seed"
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    input_fixtures(sid),
+    { _ ->
+      assert_eq(seed_justfile_set(harness, sid), "just test && just lint")
+      assert_eq(session_goal_verify_command_source(harness.agent, sid), "project_config")
+      const pin = render_goal_pin_for(harness.fs, get_session_goal(harness.agent, sid))
+      assert(pin.contains("`just test && just lint`"), pin)
+      cleanup(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+pipeline test_matching_failed_baseline_keeps_unrun_check_visible(harness: Harness) {
+  const sid = "declared-check-set-baseline-red"
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    input_fixtures(sid),
+    { _ ->
+      seed_justfile_set(harness, sid)
+      const body = "Command failed: just test\nFAILED tests/test_old.py::test_old"
+      harness.runtime.store_set(
+        "burin.baseline_verify.${sid}.result",
+        {ok: false, command: "just test", body: body},
+      )
+      harness.runtime.store_set("burin.baseline_diff_gate.${sid}.test_variant_override", "on")
+      harness.runtime.store_set(
+        "burin.verification_profile.test_override",
+        {profile: "targeted_tests", confident: true, scope: ["sqlite_utils/db.py"]},
+      )
+      const status = burin_completion_verification_status(
+        harness,
+        stop(sid, [EDIT, {role: "tool", name: "verify", content: body}]),
+      )
+      assert_eq(status.reason, "baseline_output_matches")
+      assert(!status.ok, json_stringify(status))
+      assert_eq(status.check_set?.unverified, ["just test", "just lint"])
+      harness.runtime.store_set("burin.baseline_verify.${sid}.result", nil)
+      harness.runtime.store_set("burin.baseline_diff_gate.${sid}.test_variant_override", nil)
+      harness.runtime.store_set("burin.verification_profile.test_override", nil)
+      cleanup(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+/**
+ * Tests passed after the edit and lint never ran: not verified. The gate asks
+ * once, naming the lint and where the repository declares it, and the next
+ * stop over the same source is accepted as unverified.
+ */
+pipeline test_a_set_whose_lint_never_ran_is_unverified_and_asked_once(harness: Harness) {
+  const sid = "declared-check-set-lint-missing"
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    input_fixtures(sid),
+    { _ ->
+      seed_justfile_set(harness, sid)
+      const payload = stop(sid, [EDIT, passed("just test", "12 passed in 0.40s")])
+      const status = burin_completion_verification_status(harness, payload)
+      assert(!status.ok, json_stringify(status))
+      assert_eq(status.reason, "missing_verification")
+      assert_eq(status.check_set?.unverified, ["just lint"])
+      const ask = burin_completion_verification_gate(harness, payload)
+      assert_eq(
+        type_of(ask),
+        "string",
+        "the partly checked stop must be asked: ${json_stringify(ask)}",
+      )
+      assert(to_string(ask).contains("`just lint` (${SECOND_STEP})"), to_string(ask))
+      assert(!to_string(ask).contains("`just test`"), to_string(ask))
+      assert(to_string(ask).starts_with("Not done yet"), to_string(ask))
+      // Bounded: the same stop over the same source is accepted the second time.
+      assert_eq(burin_completion_verification_gate(harness, payload), nil)
+      assert_eq(
+        burin_completion_verification_status(harness, payload).reason,
+        "missing_verification",
+      )
+      cleanup(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+/** Every member passed after the last edit, by whichever tool ran it: accepted, verified. */
+pipeline test_a_set_whose_members_all_passed_is_verified(harness: Harness) {
+  const sid = "declared-check-set-all-passed"
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    input_fixtures(sid),
+    { _ ->
+      for messages in [
+        [EDIT, passed("just test", "12 passed in 0.40s"), passed("just lint")],
+        [
+          EDIT,
+          {
+            role: "tool",
+            name: "verify",
+            content: "Command succeeded (exit 0): just test && just lint\n12 passed in 0.40s",
+          },
+        ],
+      ] {
+        seed_justfile_set(harness, sid)
+        const payload = stop(sid, messages)
+        assert_eq(burin_completion_verification_gate(harness, payload), nil)
+        const status = burin_completion_verification_status(harness, payload)
+        assert(status.ok, json_stringify(status))
+        assert_eq(status.reason, "verified_after_write")
+        assert_eq(status.check_set?.unverified, [])
+      }
+      // A member that passed before the last edit says nothing about it.
+      seed_justfile_set(harness, sid)
+      const stale = stop(
+        sid,
+        [passed("just lint"), EDIT, passed("just test", "12 passed in 0.40s")],
+      )
+      assert_eq(
+        burin_completion_verification_status(harness, stale).check_set?.unverified,
+        ["just lint"],
+      )
+      cleanup(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+pipeline test_masked_failure_does_not_pass_a_check_set_member(harness: Harness) {
+  const sid = "declared-check-set-masked-failure"
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    input_fixtures(sid),
+    { _ ->
+      seed_justfile_set(harness, sid)
+      const typed = stop(
+        sid,
+        [EDIT, typed_passed("just test && echo success || true"), typed_passed("just lint")],
+      )
+      const typed_status = burin_completion_verification_status(harness, typed)
+      assert(!typed_status.ok, json_stringify(typed_status))
+      assert_eq(typed_status.check_set?.unverified, ["just test"])
+      for command in [
+        "just test && echo success || true",
+        "(just test && echo success || true)",
+        "(just test || true) && echo done",
+        "(just test; true) && echo done",
+        "(just test | cat) && echo done",
+        "(just test && echo success) || true",
+        "exit 0 && just test",
+        "exec true && just test",
+        "command exit 0 && just test",
+        "$RUNNER 0 && just test",
+        "trap 'exit 0' ERR && just test",
+        "just test && echo success; true",
+        "just test && echo success | cat",
+      ] {
+        const payload = stop(sid, [EDIT, passed(command), passed("just lint")])
+        const status = burin_completion_verification_status(harness, payload)
+        assert(!status.ok, json_stringify(status))
+        assert_eq(status.check_set?.unverified, ["just test"])
+      }
+      cleanup(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+pipeline test_write_postcondition_does_not_pass_a_declared_check_set(harness: Harness) {
+  const sid = "declared-check-set-write-postcondition"
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    input_fixtures(sid),
+    { _ ->
+      seed_justfile_set(harness, sid)
+      const path = "sqlite_utils/db.py"
+      const mutation = {
+        role: "tool",
+        name: "repo-workflows__apply_fix",
+        content: "fix written and read back",
+        data: {
+          mutation_status: "applied",
+          changed_paths: [path],
+          verification: {
+            schema: "harn.agent_tool_postcondition.v1",
+            status: "passed",
+            verified_paths: [path],
+          },
+        },
+      }
+      const status = burin_completion_verification_status(harness, stop(sid, [mutation]))
+      assert(!status.ok, json_stringify(status))
+      assert_eq(status.check_set?.unverified, ["just test", "just lint"])
+      const partial = burin_completion_verification_status(
+        harness,
+        stop(sid, [mutation, passed("just test && echo success || true"), passed("just lint")]),
+      )
+      assert(!partial.ok, json_stringify(partial))
+      assert_eq(partial.check_set?.unverified, ["just test"])
+      cleanup(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+pipeline test_grouped_clause_parser_preserves_exit_status_semantics(harness: Harness) {
+  const command = "echo 'a && b' && (cd web && ruff check .) && echo done"
+  const parsed = verify_command_grouped_and_clauses(command)
+  assert(parsed.safe, json_stringify(parsed))
+  assert_eq(parsed.clauses, ["echo 'a && b'", "(cd web && ruff check .)", "echo done"])
+  assert(!verify_command_and_clauses(command).safe)
+  for unsafe in [
+    "(just test || true) && echo done",
+    "(just test; true) && echo done",
+    "(just test | cat) && echo done",
+    "(just test) || true",
+    "echo $(just test) && just lint",
+    "exit 0 && just lint",
+    "exec true && just lint",
+    "trap 'exit 0' ERR && just lint",
+    "(just test && just lint",
+    "just test) && just lint",
+  ] {
+    assert(!verify_command_grouped_and_clauses(unsafe).safe, unsafe)
+  }
+}
+
+const REPORTED: string =
+  "Fixed the upsert bug. `pytest` passed; `flake8` could not run because it is not installed on this host."
+
+/** The pytest-and-flake8 repository, seeded, for the cannot-start cases. */
+fn seed_pytest_flake8(harness: Harness, sid: string) {
+  const files = [{name: ".github/workflows/test.yml", body: workflow(["pytest", "flake8"])}]
+  assert_eq(seed_from_repository(harness, sid, files), "pytest && flake8")
+}
+
+/**
+ * A member that cannot start on this host leaves the change unchecked, however
+ * plainly the final answer reports it. The stop gets the one ask any
+ * unstartable check gets, then is accepted as `verifier_unavailable`, never as
+ * verified.
+ */
+pipeline test_a_member_that_cannot_start_keeps_the_change_unverified(harness: Harness) {
+  const sid = "declared-check-set-unstartable"
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    input_fixtures(sid),
+    { _ ->
+      seed_pytest_flake8(harness, sid)
+      const reported = stop(
+        sid,
+        [EDIT, passed("pytest", "12 passed in 0.40s"), unstarted("flake8")],
+        REPORTED,
+      )
+      const status = burin_completion_verification_status(harness, reported)
+      assert(!status.ok, json_stringify(status))
+      assert_eq(status.reason, "verifier_unavailable", json_stringify(status))
+      assert(!status.verified_after_write, json_stringify(status))
+      assert_eq(status.check_set?.unrunnable, ["flake8"])
+      assert_eq(status.check_set?.unverified, ["flake8"])
+      const ask = burin_completion_verification_gate(harness, reported)
+      assert(to_string(ask).contains("`flake8` could not start"), json_stringify(ask))
+      assert(!to_string(ask).contains("next check instead: `pytest`"), to_string(ask))
+      // Bounded: the same stop over the same source is accepted, still unverified.
+      assert_eq(burin_completion_verification_gate(harness, reported), nil)
+      assert_eq(
+        burin_completion_verification_status(harness, reported).reason,
+        "verifier_unavailable",
+      )
+      cleanup(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+/** A set none of whose members could start is never verified. */
+pipeline test_a_set_whose_members_all_cannot_start_is_never_verified(harness: Harness) {
+  const sid = "declared-check-set-none-started"
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    input_fixtures(sid),
+    { _ ->
+      seed_pytest_flake8(harness, sid)
+      const payload = stop(sid, [EDIT, unstarted("pytest"), unstarted("flake8")], REPORTED)
+      const status = burin_completion_verification_status(harness, payload)
+      assert(!status.ok && !status.verified_after_write, json_stringify(status))
+      assert_eq(status.reason, "verifier_unavailable")
+      assert_eq(status.check_set?.unrunnable, ["pytest", "flake8"])
+      assert_eq(type_of(burin_completion_verification_gate(harness, payload)), "string")
+      assert_eq(burin_completion_verification_gate(harness, payload), nil)
+      assert(!burin_completion_verification_status(harness, payload).verified_after_write)
+      cleanup(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+/**
+ * Members are matched by the folder they run in as well as their command: a
+ * lint that passed at the root says nothing about the same lint in `web/`.
+ */
+pipeline test_the_same_command_in_another_folder_is_another_member(harness: Harness) {
+  const sid = "declared-check-set-folders"
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    input_fixtures(sid),
+    { _ ->
+      const steps =
+        "      - run: pytest\n      - run: ruff check .\n      - run: ruff check .\n        working-directory: web\n"
+      const body =
+        "name: test\non: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n${steps}"
+      const seeded = seed_from_repository(
+        harness,
+        sid,
+        [
+          {name: "web/pyproject.toml", body: "[project]\nname = \"web\"\n"},
+          {name: ".github/workflows/test.yml", body: body},
+        ],
+      )
+      const parts = seeded.split(" && (")
+      assert_eq(len(parts), 2, seeded)
+      assert(seeded.starts_with("pytest && ruff check . && (cd "), seeded)
+      const in_web = (parts[1] ?? "").substring(0, len(parts[1] ?? "") - 1)
+      const root_only = stop(sid, [EDIT, passed("pytest"), passed("ruff check .")])
+      const status = burin_completion_verification_status(harness, root_only)
+      assert(!status.ok, json_stringify(status))
+      assert_eq(status.check_set?.unverified, ["ruff check ."])
+      const both = stop(sid, [EDIT, passed("pytest"), passed("ruff check ."), passed(in_web)])
+      clear_gate(harness.runtime, sid)
+      assert_eq(burin_completion_verification_status(harness, both).reason, "verified_after_write")
+      const grouped = stop(
+        sid,
+        [EDIT, passed("pytest"), passed("ruff check ."), passed("(${in_web})")],
+      )
+      clear_gate(harness.runtime, sid)
+      assert_eq(
+        burin_completion_verification_status(harness, grouped).reason,
+        "verified_after_write",
+      )
+      const grouped_and = stop(
+        sid,
+        [EDIT, passed("pytest"), passed("ruff check ."), passed("(${in_web}) && echo done")],
+      )
+      clear_gate(harness.runtime, sid)
+      assert_eq(
+        burin_completion_verification_status(harness, grouped_and).reason,
+        "verified_after_write",
+      )
+      const whole = stop(sid, [EDIT, passed(seeded)])
+      clear_gate(harness.runtime, sid)
+      assert_eq(burin_completion_verification_status(harness, whole).reason, "verified_after_write")
+      cleanup(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}

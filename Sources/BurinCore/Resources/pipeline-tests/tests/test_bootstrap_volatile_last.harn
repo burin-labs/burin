@@ -1,0 +1,101 @@
+// tests/test_bootstrap_volatile_last.harn
+//
+// `<bootstrap>` is the head of the system prompt's per-turn body, and a prompt
+// cache reuses a byte-identical PREFIX. The three live-workspace listings —
+// `<workspace_outline>`, `<structural_repo_map>`, `<recent_activity>` — change
+// while the agent works: the outline carries a line count and first line per
+// file, and recent activity IS the edit stream. Emitted early they strand every
+// stable block after them behind a break that fires on the agent's own first
+// edit.
+//
+// These pin the ordering contract: the stable blocks must all fall inside the
+// common prefix of two renders whose ONLY difference is the volatile listings.
+import { render_bootstrap_section } from "../../pipelines/lib/context/bootstrap"
+
+const STABLE_MARKERS: list<string> = [
+  "</project_rules>",
+  "</active_skills>",
+  "</user_profile>",
+  "</memories>",
+  "</human_hypotheses>",
+  "</output_style>",
+]
+
+// Closing tags, deliberately: the OPENING tag of the first volatile block is
+// itself byte-identical across turns, so it legitimately sits inside the shared
+// prefix — the divergence starts within the block's content. What must fall
+// outside the prefix is each listing's full body.
+const VOLATILE_MARKERS: list<string> = [
+  "</workspace_outline>",
+  "</structural_repo_map>",
+  "</recent_activity>",
+]
+
+fn ctx_with(outline: list, structural_map: string, recent: list) -> dict {
+  return {
+    workspace_outline: outline,
+    structural_repo_map: {rendered: structural_map, entries: [], truncated: false, overlay: nil},
+    recent_activity: recent,
+    active_skills: "skill: zig-authoring",
+    project_rules: "Always run the owning test before reporting success.",
+    user_profile: "prefers terse output",
+    memories: "the parser lives in src/parse.zig",
+    human_hypotheses: "the off-by-one is in the tokenizer",
+    output_style: "concise",
+    context_budget_ladder: [],
+    seq: 0,
+  }
+}
+
+/** Length of the longest common prefix of two strings. */
+fn common_prefix_len(a: string, b: string) -> int {
+  const limit = min(len(a), len(b))
+  let i = 0
+  while i < limit && a[i:i + 1] == b[i:i + 1] {
+    i = i + 1
+  }
+  return i
+}
+
+pipeline test_volatile_listings_do_not_strand_the_stable_blocks(harness: Harness) {
+  // Turn 2 surfaces a transient temp file the agent wrote mid-edit and a new
+  // recent-activity entry — the churn a working agent creates for itself.
+  const turn1 = render_bootstrap_section(
+    harness,
+    ctx_with(
+      [{path: "src/main.zig", line_count: 40, summary: ""}],
+      "src/main.zig -> parseArgs",
+      [],
+    ),
+  )
+  const turn2 = render_bootstrap_section(
+    harness,
+    ctx_with(
+      [
+        {path: "src/main.zig", line_count: 41, summary: ""},
+        {path: "src/.writer.zig.harn-tmp.97294.6", line_count: 12, summary: ""},
+      ],
+      "src/main.zig -> parseArgs, writeConfig",
+      [{path: "src/main.zig", change: "modified"}],
+    ),
+  )
+  // Precondition: the two renders genuinely differ, or everything below is vacuous.
+  assert(turn1 != turn2, "the volatile listings must differ across the two renders")
+  const shared = turn1[0:common_prefix_len(turn1, turn2)]
+  // THE CONTRACT: every stable block is fully inside the reusable prefix.
+  for marker in STABLE_MARKERS {
+    assert(
+      turn1.contains(marker),
+      "the fixture must render ${marker}, or its placement is untested",
+    )
+    assert(
+      shared.contains(marker),
+      "${marker} must fall inside the cacheable prefix; a volatile listing is "
+        + "emitted before it and strands it. shared_prefix=${len(shared)} of ${len(turn1)} bytes",
+    )
+  }
+  // And the listings themselves are what ends the prefix, not something else.
+  for marker in VOLATILE_MARKERS {
+    assert(!shared.contains(marker), "${marker} must sit AFTER the cacheable prefix ends")
+  }
+}

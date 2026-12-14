@@ -1,0 +1,108 @@
+import { approved_plan_document, plan_handoff_task } from "../../pipelines/lib/runtime/plan-handoff"
+import { planner_text_turn_feedback } from "../../pipelines/lib/runtime/planner-feedback"
+
+pipeline test_malformed_approved_plan_reads_as_no_plan() {
+  assert(
+    approved_plan_document({approved_plan_document: "not a dict"}) == nil,
+    "a malformed approved plan must read as no plan",
+  )
+}
+
+pipeline test_approved_plan_rides_input_not_message_prose() {
+  const plain = "Execute the approved plan."
+  assert(
+    plan_handoff_task({}, plain) == plain,
+    "without a typed plan the host's message is the task, unchanged",
+  )
+  assert(
+    plan_handoff_task({}, "The user approved the plan below. Execute it now.\n\n{}")
+      == "The user approved the plan below. Execute it now.\n\n{}",
+    "prose that merely resembles an approval must not be treated as one",
+  )
+  const task = plan_handoff_task(
+    {approved_plan_document: {direction: "Add calc tests", tasks: ["Add multiply coverage"]}},
+    plain,
+  )
+  assert(task.contains("Execute it now."), "the typed plan renders as the executor's task")
+  assert(task.contains("Add multiply coverage"), "the typed plan's steps reach the executor's task")
+  assert(!task.contains(plain), "the plain host message is replaced, not duplicated")
+  const revised = plan_handoff_task(
+    {revise_plan_document: {direction: "Add calc tests", tasks: ["Add multiply coverage"]}},
+    "Also cover division.",
+  )
+  assert(revised.contains("Add multiply coverage"), "the plan under revision reaches the planner")
+  assert(
+    revised.contains("Also cover division."),
+    "the person's request stays the requested change",
+  )
+}
+
+pipeline test_planner_text_only_callback_repairs_only_unparseable_turns(harness: Harness) {
+  const plan_payload = {
+    mode: "fast_execute",
+    direction: "Add focused multiply and divide coverage",
+    targets: ["tests/test_calc.py"],
+    grounding: [
+      {path: "tests/test_calc.py", role: "source_under_change", why: "existing pytest style"},
+    ],
+    tasks: ["Add one multiply test", "Add one divide test"],
+    verification: ["uv run pytest tests/test_calc.py -v"],
+    unknowns: [],
+    ready: true,
+  }
+  assert(
+    planner_text_turn_feedback(harness, {has_tool_calls: true, text: "ignored"}) == nil,
+    "tool-call turns should flow through normal agent_loop handling",
+  )
+  assert(
+    planner_text_turn_feedback(
+      harness,
+      {has_tool_calls: false, text: json_stringify(plan_payload)},
+    )
+      == nil,
+    "parseable text plans should stop naturally and use the parent host-emit fallback",
+  )
+  const feedback = planner_text_turn_feedback(
+    harness,
+    {
+      has_tool_calls: false,
+      text:
+        "I should inspect first.\n<tool_call>\n<function=look>\n<parameter=file>\ntests/test_calc.py\n</parameter>\n</function>\n</tool_call>",
+    },
+  )
+  assert(
+    to_string(feedback ?? "").contains("Harn text tool syntax"),
+    "malformed text-tool turns should get explicit syntax repair feedback",
+  )
+  assert(
+    to_string(feedback ?? "").contains("emit_plan"),
+    "feedback should preserve the terminal structured-plan path",
+  )
+}
+
+/**
+ * Generalization proof for `looks_like_unparsed_tool_attempt` (audit #21 /
+ * overfit-hunt): a non-English turn that names a real tool/edit-action
+ * identifier (`exact_patch`) in prose, with NO `<tool_call>`/`<function=`
+ * markup and no parseable plan. The old heuristic matched only fixed
+ * English needles ("let me ", "i should ", "i need to ", "i will ") and
+ * would have silently missed this Japanese narration, letting the turn
+ * fall through unrepaired. The replacement structural signal (does the
+ * text name a real tool identifier the model must reproduce verbatim to
+ * call it?) fires identically regardless of the surrounding sentence's
+ * language.
+ */
+pipeline test_planner_text_only_callback_repairs_non_english_unparseable_turn(harness: Harness) {
+  const feedback = planner_text_turn_feedback(
+    harness,
+    {has_tool_calls: false, text: "まず exact_patch を使って修正します。"},
+  )
+  assert(
+    to_string(feedback ?? "").contains("Harn text tool syntax"),
+    "non-English turns naming a real tool identifier should get the same syntax repair feedback",
+  )
+  assert(
+    to_string(feedback ?? "").contains("emit_plan"),
+    "feedback should preserve the terminal structured-plan path for non-English narration too",
+  )
+}

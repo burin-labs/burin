@@ -1,0 +1,334 @@
+// A failed task-intent classifier is a safe, immutable fallback for the rest of
+// one pipeline run. Re-reading task intent during prompt/policy construction
+// must not repeat the same timed-out utility request until the outer wall dies.
+import { llm_text, with_llm_script, with_scenario } from "std/testing"
+import {
+  classify_task_intent,
+  task_intent_confident,
+  task_intent_memo_key,
+  task_intent_requests_read_only_agent,
+  task_intent_requires_workspace_write,
+} from "../../pipelines/lib/runtime/task-intent"
+import { task_intent_fixture } from "./task_intent_test_helpers"
+import { unified_loop_host_mocks, unified_loop_turn_preview } from "./unified_loop_test_helpers"
+
+const RETRY_TASK: string = "Fix the fixture without changing its public API."
+
+// Its own task: a successful verdict lands in the shared classifier cache, and
+// the failure tests above must keep missing it.
+const STALE_FAILURE_TASK: string = "Rename the fixture helper and update its callers."
+
+fn transport_timeout() -> dict {
+  return {
+    error: {
+      kind: "transient",
+      reason: "timeout",
+      category: "timeout",
+      message: "fixture transport timeout",
+    },
+  }
+}
+
+fn transport_timeout_script(count: int) -> list {
+  let script: list = []
+  for _ in range(count) {
+    script = script + [transport_timeout()]
+  }
+  return script
+}
+
+pipeline test_task_intent_transport_failure_is_memoized_for_the_pipeline_run(harness: Harness) {
+  const input = {
+    task_intent_classifier: {
+      llm: {provider: "mock", model: "mock-model", schema_retries: 0, repair: {enabled: false}},
+    },
+  }
+  with_llm_script(
+    harness.llm,
+    [transport_timeout(), transport_timeout()],
+    { _ ->
+      const first = classify_task_intent(harness, RETRY_TASK, input)
+      const second = classify_task_intent(harness, RETRY_TASK, input)
+      assert(first?.source == "classifier_failed", "first timeout must use the safe fallback")
+      assert(
+        first?.deliverable == "not_classified",
+        "a provider failure is not evidence of an ambiguous task",
+      )
+      assert(second == first, "repeat reads must reuse the same fallback classification")
+      assert(
+        len(harness.llm.mock_calls()) == 1,
+        "repeat task-intent reads must not re-dispatch an identical failed request; got ${len(harness.llm.mock_calls())}",
+      )
+    },
+  )
+}
+
+/**
+ * Test cases run in isolated Harn runtimes. Using the same key as the test above
+ * proves a later runtime retries instead of inheriting a stale negative cache.
+ */
+pipeline test_task_intent_transport_failure_retries_in_a_fresh_pipeline_run(harness: Harness) {
+  const input = {
+    task_intent_classifier: {
+      llm: {provider: "mock", model: "mock-model", schema_retries: 0, repair: {enabled: false}},
+    },
+  }
+  with_llm_script(
+    harness.llm,
+    [transport_timeout()],
+    { _ ->
+      const intent = classify_task_intent(harness, RETRY_TASK, input)
+      assert(intent?.source == "classifier_failed", "fresh runtime must retry then fall back")
+      assert(
+        len(harness.llm.mock_calls()) == 1,
+        "fresh pipeline runtime must retry the transient classifier exactly once",
+      )
+    },
+  )
+}
+
+/**
+ * The run-local memo above must not reach `harness.runtime.store`: in a real
+ * session that store persists to store.json, so a stored failure would answer
+ * every later run with the same task (#10729).
+ */
+pipeline test_task_intent_transport_failure_is_not_persisted(harness: Harness) {
+  const input = {
+    task_intent_classifier: {
+      llm: {provider: "mock", model: "mock-model", schema_retries: 0, repair: {enabled: false}},
+    },
+  }
+  with_llm_script(
+    harness.llm,
+    [transport_timeout()],
+    { _ ->
+      const intent = classify_task_intent(harness, RETRY_TASK, input)
+      assert(
+        intent?.source == "classifier_failed",
+        "the timeout falls back: ${json_stringify(intent)}",
+      )
+      assert(
+        harness.runtime.store_get(task_intent_memo_key(harness, RETRY_TASK, input)) == nil,
+        "a failed classification must not be written to the persisted store",
+      )
+    },
+  )
+}
+
+/**
+ * A failure an earlier run left in the persisted store is not a verdict: this
+ * run classifies again, so a failing call and a succeeding call on the same task
+ * are two classifier calls, not one remembered failure.
+ */
+pipeline test_a_failure_persisted_by_an_earlier_run_is_classified_again(harness: Harness) {
+  const input = {
+    task_intent_classifier: {
+      // A fresh cache namespace per run: the success below lands in the on-disk
+      // classifier cache, and a rerun must still reach the mock.
+      llm: {
+        provider: "mock",
+        model: "mock-model",
+        schema_retries: 0,
+        repair: {enabled: false},
+        cache: {namespace: "test.task_intent.stale_failure.${harness.random.uuid()}"},
+      },
+    },
+  }
+  const key = task_intent_memo_key(harness, STALE_FAILURE_TASK, input)
+  harness.runtime.store_set(
+    key,
+    {
+      deliverable: "not_classified",
+      confidence: 0.0,
+      source: "classifier_failed",
+      reasons: ["classifier_failed"],
+    },
+  )
+  const verdict = task_intent_fixture("workspace_change", true, false, false)
+  with_llm_script(
+    harness.llm,
+    [llm_text(json_stringify(verdict))],
+    { _ ->
+      const intent = classify_task_intent(harness, STALE_FAILURE_TASK, input)
+      assert(
+        len(harness.llm.mock_calls()) == 1,
+        "an earlier run's stored failure must not stand in for a classification",
+      )
+      assert(intent?.source == "llm", "the classifier's answer is used: ${json_stringify(intent)}")
+      assert(
+        harness.runtime.store_get(key)?.source == "llm",
+        "a real verdict replaces the stale failure in the store",
+      )
+    },
+  )
+}
+
+pipeline test_default_turn_preview_reaches_prompt_without_an_intent_request(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({task: RETRY_TASK, selected_tool_format: "native"}),
+      llm: transport_timeout_script(12),
+    },
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, RETRY_TASK, "agent")
+      const task_intent_calls = harness.llm.mock_calls().filter(
+        { call -> call?.mock_scope == "burin.classify.task_intent" },
+      )
+        .to_list()
+      assert(
+        trim(to_string(preview?.system ?? "")) != "",
+        "the default turn must continue to a rendered prompt on the safe fallback",
+      )
+      assert(
+        len(task_intent_calls) == 0,
+        "preview must not dispatch task intent; got ${len(task_intent_calls)}",
+      )
+    },
+  )
+}
+
+pipeline test_low_confidence_is_unclassified_for_both_policy_consumers(harness: Harness) {
+  const input = {
+    task_intent_classifier: {
+      llm: {
+        provider: "mock",
+        model: "mock-model",
+        schema_retries: 0,
+        repair: {enabled: false},
+        cache: {disable: true},
+      },
+    },
+  }
+  const read = task_intent_fixture("answer", false, true, true) + {confidence: 0.3}
+  const write = task_intent_fixture("workspace_change", true, false, false) + {confidence: 0.3}
+  with_llm_script(
+    harness.llm,
+    [llm_text(json_stringify(read)), llm_text(json_stringify(write))],
+    { _ ->
+      for task in ["Explain the parser without editing it.", "Repair the parser implementation."] {
+        const intent = classify_task_intent(harness, task, input)
+        assert(
+          intent.source == "llm" && intent.deliverable == "not_classified",
+          "a measured uncertain answer is distinct from a confident ambiguity verdict",
+        )
+        assert(
+          !task_intent_requests_read_only_agent(intent),
+          "uncertainty cannot force a read-only lane",
+        )
+        assert(
+          !task_intent_requires_workspace_write(intent),
+          "uncertainty cannot require a workspace mutation",
+        )
+      }
+      assert(len(harness.llm.mock_calls()) == 2, "both candidate answers reached the classifier")
+    },
+  )
+}
+
+pipeline test_confident_ambiguity_remains_an_answer(harness: Harness) {
+  const reply = task_intent_fixture("ambiguous", false, false, false)
+  const input = {
+    task_intent_classifier: {
+      llm: {
+        provider: "mock",
+        model: "mock-model",
+        schema_retries: 0,
+        repair: {enabled: false},
+        cache: {disable: true},
+      },
+    },
+  }
+  with_llm_script(
+    harness.llm,
+    [llm_text(json_stringify(reply))],
+    { _ ->
+      const intent = classify_task_intent(harness, "The parser.", input)
+      assert(
+        intent.source == "llm" && intent.deliverable == "ambiguous"
+          && task_intent_confident(intent),
+        "a model that identifies genuine ambiguity remains distinguishable from failure",
+      )
+      assert(
+        len(harness.llm.mock_calls()) == 1,
+        "the positive ambiguity control actually classified",
+      )
+    },
+  )
+}
+
+pipeline test_disabled_empty_and_explicit_unclassified_never_assert_policy(harness: Harness) {
+  with_llm_script(
+    harness.llm,
+    [],
+    { _ ->
+      const empty = classify_task_intent(harness, "")
+      const disabled = classify_task_intent(
+        harness,
+        RETRY_TASK,
+        {task_intent_classifier_enabled: false},
+      )
+      const overridden = classify_task_intent(
+        harness,
+        RETRY_TASK,
+        {
+          task_intent: {
+            deliverable: "not_classified",
+            confidence: 1.0,
+            requires_workspace_write: true,
+          },
+        },
+      )
+      for intent in [empty, disabled, overridden] {
+        assert(
+          intent.deliverable == "not_classified" && !task_intent_confident(intent),
+          "non-classifications remain explicit even if an override supplies high confidence",
+        )
+        assert(
+          !task_intent_requests_read_only_agent(intent)
+            && !task_intent_requires_workspace_write(intent),
+          "both policy consumers retain their conservative default",
+        )
+      }
+      assert(len(harness.llm.mock_calls()) == 0, "these paths need no provider request")
+    },
+  )
+}
+
+pipeline test_invalid_measurements_cannot_become_confident_policy(harness: Harness) {
+  for confidence in ["inf", "-inf", "NaN", 1.2, -0.1] {
+    const intent = classify_task_intent(
+      harness,
+      RETRY_TASK,
+      {
+        task_intent: {
+          deliverable: "workspace_change",
+          confidence: confidence,
+          requires_workspace_write: true,
+        },
+      },
+    )
+    assert(
+      intent.deliverable == "not_classified" && !task_intent_requires_workspace_write(intent),
+      "invalid confidence cannot authorize policy",
+    )
+  }
+  const unknown = classify_task_intent(
+    harness,
+    RETRY_TASK,
+    {task_intent: {deliverable: "misspelled", confidence: 1.0, requires_workspace_write: true}},
+  )
+  assert(
+    unknown.deliverable == "not_classified" && !task_intent_requires_workspace_write(unknown),
+    "an unknown verdict is not genuine ambiguity",
+  )
+  const partial = classify_task_intent(
+    harness,
+    RETRY_TASK,
+    {task_intent: {requires_workspace_write: true}},
+  )
+  assert(
+    partial.source == "input" && task_intent_requires_workspace_write(partial),
+    "trusted partial host overrides retain their existing policy contract",
+  )
+}

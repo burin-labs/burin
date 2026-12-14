@@ -1,0 +1,75 @@
+# XcodeGen spec for Burin Draw. Run `xcodegen generate` in this directory.
+# The generated .xcodeproj is not
+# committed. Native qualification runs in the ui-smoke workflow's iPad suite.
+name: BurinCompanion
+options:
+  bundleIdPrefix: com.burinlabs
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+packages:
+  BurinCompanionKit:
+    path: BurinCompanionKit
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: 8SXG5TMV2X
+    CODE_SIGN_STYLE: Automatic
+targets:
+  BurinCompanionUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - BurinCompanionUITests
+    dependencies:
+      - target: BurinCompanion
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+  BurinCompanionTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - BurinCompanionTests
+    dependencies:
+      - target: BurinCompanion
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+  BurinCompanion:
+    type: application
+    platform: iOS
+    sources:
+      - BurinCompanion
+    dependencies:
+      - package: BurinCompanionKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.burinlabs.companion
+        TARGETED_DEVICE_FAMILY: "2"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Burin Draw
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Burin connects to the Burin Code IDE on your Mac to send drawings and follow the agent."
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Burin listens while you dictate a note or a message to the agent. Speech is transcribed on this iPad."
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Burin turns your dictation into text on this iPad."
+    info:
+      path: BurinCompanion/Info.plist
+      properties:
+        NSBonjourServices:
+          - _burin-companion._tcp
+schemes:
+  BurinCompanion:
+    build:
+      targets:
+        BurinCompanion: all
+    test:
+      environmentVariables:
+        BURIN_COMPANION_DEMO_HOSTS: ""
+      targets:
+        - BurinCompanionTests
+        - BurinCompanionUITests

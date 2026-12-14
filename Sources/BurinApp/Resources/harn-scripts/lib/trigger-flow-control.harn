@@ -1,0 +1,172 @@
+fn first_string(values: list) -> string {
+  for value in values {
+    const text = to_string(value ?? "").trim()
+    if text && text != "null" {
+      return text
+    }
+  }
+  return ""
+}
+
+fn first_float(values: list) -> float? {
+  for value in values {
+    const parsed = to_float(value)
+    if parsed != nil {
+      return parsed
+    }
+  }
+  return nil
+}
+
+fn trigger_id_for(event: dict) -> string {
+  const payload = event?.payload ?? {}
+  const headers = event?.headers ?? {}
+  return first_string(
+    [
+      payload?.binding_id,
+      payload?.bindingId,
+      payload?.trigger_id,
+      payload?.triggerId,
+      payload?.binding?.id,
+      payload?.trigger?.id,
+      payload?.dispatch?.binding_id,
+      payload?.dispatch?.trigger_id,
+      payload?.context?.binding_id,
+      payload?.context?.trigger_id,
+      payload?.meta?.binding_id,
+      payload?.meta?.trigger_id,
+      headers?.binding_id,
+      headers?.bindingId,
+      headers?.trigger_id,
+      headers?.triggerId,
+      headers?.binding?.id,
+      headers?.trigger?.id,
+    ],
+  )
+}
+
+fn queue_key_for(event: dict) -> string {
+  const payload = event?.payload ?? {}
+  const headers = event?.headers ?? {}
+  const key = first_string(
+    [
+      payload?.flow_key,
+      payload?.flowKey,
+      payload?.queue_key,
+      payload?.queueKey,
+      payload?.rate_limit_key,
+      payload?.rateLimitKey,
+      payload?.throttle_key,
+      payload?.throttleKey,
+      payload?.singleton_key,
+      payload?.singletonKey,
+      payload?.batch_key,
+      payload?.batchKey,
+      payload?.key,
+      payload?.flow_control?.key,
+      payload?.flowControl?.key,
+      headers?.flow_key,
+      headers?.queue_key,
+      headers?.key,
+    ],
+  )
+  if key {
+    return key
+  }
+  return "default"
+}
+
+fn cost_usd_for(event: dict) -> float? {
+  const payload = event?.payload ?? {}
+  const headers = event?.headers ?? {}
+  return first_float(
+    [
+      payload?.cost_usd,
+      payload?.costUsd,
+      payload?.cost?.usd,
+      payload?.cost?.used_usd,
+      payload?.cost?.usedUsd,
+      payload?.flow_control?.cost_usd,
+      payload?.flowControl?.costUsd,
+      payload?.billing?.cost_usd,
+      headers?.cost_usd,
+      headers?.costUsd,
+    ],
+  )
+}
+
+/** Build a compact trigger flow-control summary from recorded trigger events. */
+pub fn trigger_flow_control_approximation(input: dict) -> dict {
+  const window_seconds = to_int(input?.window_seconds) ?? 60
+  let triggers: dict = {}
+  for event in input?.events ?? [] {
+    const trigger_id = trigger_id_for(event)
+    if !trigger_id {
+      continue
+    }
+    const kind = to_string(event?.kind ?? "")
+    const queue_key = queue_key_for(event)
+    let entry: dict = triggers[trigger_id]
+      ?? {
+        queue_depth_by_key: {},
+        rate_limit_util: {window_sec: window_seconds, count: 0},
+        cost_budget: {},
+      }
+    let queue_depth_by_key: dict = entry?.queue_depth_by_key ?? {}
+    const current_depth = to_int(queue_depth_by_key[queue_key]) ?? 0
+    if kind == "trigger.throttled" || kind == "trigger.rate_limited" {
+      queue_depth_by_key[queue_key] = current_depth + 1
+    } else if kind == "trigger.dispatched" {
+      queue_depth_by_key[queue_key] = if current_depth > 0 {
+        current_depth - 1
+      } else {
+        0
+      }
+    }
+    let rate_limit_util = entry?.rate_limit_util ?? {window_sec: window_seconds, count: 0}
+    if kind == "trigger.dispatched" || kind == "trigger.rate_limited" {
+      const rate_limit_count = to_int(rate_limit_util.count) ?? 0
+      rate_limit_util = {
+        window_sec: to_int(rate_limit_util.window_sec) ?? window_seconds,
+        count: rate_limit_count + 1,
+      }
+    }
+    let cost_budget = entry?.cost_budget ?? {}
+    const cost_usd = cost_usd_for(event)
+    if cost_usd != nil {
+      const used_usd = to_float(cost_budget?.used_usd) ?? 0.0
+      cost_budget = {used_usd: used_usd + cost_usd}
+    }
+    entry = {
+      queue_depth_by_key: queue_depth_by_key,
+      rate_limit_util: rate_limit_util,
+      cost_budget: cost_budget,
+    }
+    triggers[trigger_id] = entry
+  }
+  let normalized: dict = {}
+  for trigger_id in keys(triggers).sorted() {
+    let entry: dict = triggers[trigger_id] ?? {}
+    const raw_queue_depth_by_key = entry?.queue_depth_by_key ?? {}
+    let queue_depth_by_key: dict = {}
+    for key in keys(raw_queue_depth_by_key).sorted() {
+      const depth = to_int(raw_queue_depth_by_key[key]) ?? 0
+      if depth > 0 {
+        queue_depth_by_key[key] = depth
+      }
+    }
+    const cost_budget = entry?.cost_budget ?? {}
+    const used_usd = to_float(cost_budget?.used_usd) ?? 0.0
+    const normalized_cost_budget = if used_usd <= 0 {
+      {}
+    } else {
+      cost_budget
+    }
+    normalized[trigger_id] = {
+      queue_depth_by_key: queue_depth_by_key,
+      rate_limit_util: entry?.rate_limit_util ?? {window_sec: window_seconds, count: 0},
+      cost_budget: normalized_cost_budget,
+    }
+  }
+  return {triggers: normalized}
+}

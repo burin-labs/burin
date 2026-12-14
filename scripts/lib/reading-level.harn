@@ -1,0 +1,209 @@
+import { fixed_decimal } from "./fixed-decimal"
+
+/**
+ * Flesch-Kincaid grade level for Markdown and MDX pages.
+ *
+ * It scores prose only. Frontmatter, code fences, inline code, JSX and HTML
+ * tags, tables, link targets, and bare URLs are removed first, because none of
+ * them is prose a reader parses as a sentence. Headings and list items are
+ * scored as their own units; treating a bulleted list as one long sentence
+ * inflates the grade of a scannable page by more than a full grade.
+ *
+ * Blind spot worth stating: this measures word and sentence length. It cannot
+ * see jargon density, which is the real barrier on a page thick with
+ * unexplained product nouns. A page can score grade 8 and still be unreadable.
+ * Use the score as a floor, not as proof.
+ */
+/**
+ * Markup removals, applied in order. The fence rule spells each fence kind
+ * out because the regex engine has no backreference to say "the same fence".
+ */
+const MARKUP_RULES = [
+  {pattern: r"\A---\n(?s:.*?)\n---\n", replacement: ""},
+  {pattern: r"(?m)^(import|export)\s+.*$", replacement: ""},
+  {pattern: r"(?ms)^[ \t]*```.*?^[ \t]*```[ \t]*$|^[ \t]*~~~.*?^[ \t]*~~~[ \t]*$", replacement: ""},
+  {pattern: r"(?ms)^[ \t]*(```|~~~).*\z", replacement: ""},
+  {pattern: r"(?m)^(?: {4}|\t)\S.*$", replacement: ""},
+  {pattern: r"(?m)^\s*\|.*$", replacement: ""},
+  {pattern: r"`[^`]*`", replacement: " "},
+  {pattern: r"!\[[^\]]*\]\([^)]*\)", replacement: " "},
+  {pattern: r"\[([^\]]*)\]\([^)]*\)", replacement: "$1"},
+  {pattern: r"(?s)<!--.*?-->", replacement: " "},
+  {pattern: r"<[^>]+>", replacement: " "},
+  {pattern: r"https?://\S+", replacement: " "},
+  {pattern: r"(?m)^\s*[-*_]{3,}\s*$", replacement: ""},
+]
+
+fn strip_markup(text: string) -> string {
+  let out = text
+  for rule in MARKUP_RULES {
+    out = regex_replace(rule.pattern, rule.replacement, out)
+  }
+  return out
+}
+
+/** Sentences end at `.`, `!`, or `?` followed by whitespace; the mark stays. */
+fn sentences_of(body: string) -> list<string> {
+  let pieces = []
+  let start = 0
+  for boundary in regex_captures(r"[.!?]\s+", body) {
+    pieces = pieces + [body[start:boundary.start + 1]]
+    start = boundary.end
+  }
+  return pieces + [body[start:len(body)]]
+}
+
+/**
+ * Split into units a reader parses separately. A heading is a unit. A list
+ * item is a unit. Otherwise, sentences end at . ! ? followed by whitespace.
+ */
+fn units_of(text: string) -> list<string> {
+  let units = []
+  for raw_line in text.split("\n") {
+    const line = raw_line.trim()
+    if line == "" {
+      continue
+    }
+    const heading = regex_captures(r"^#{1,6}\s+(.*)$", line)
+    if len(heading) > 0 {
+      units = units + [heading[0].groups[0]]
+      continue
+    }
+    const item = regex_captures(r"^(?:[-*+]|[0-9]+\.)\s+(.*)$", line)
+    const body = if len(item) > 0 {
+      item[0].groups[0]
+    } else {
+      line
+    }
+    units = units
+      + sentences_of(body).map({ piece -> piece.trim() }).filter({ piece -> piece != "" })
+  }
+  return units
+}
+
+fn count_syllables(raw_word: string) -> int {
+  const word = regex_replace(r"[^a-z]", "", raw_word.lower())
+  if word == "" {
+    return 0
+  }
+  if len(word) <= 3 {
+    return 1
+  }
+  const trimmed = regex_replace(
+    r"^y",
+    "",
+    regex_replace(r"(?:[^laeiouy]es|ed|[^laeiouy]e)$", "", word),
+  )
+  const groups = regex_match(r"[aeiouy]{1,2}", trimmed)
+  return if groups == nil {
+    1
+  } else {
+    len(groups)
+  }
+}
+
+fn word_count(unit: string) -> int {
+  return len(regex_split(unit, r"\s+"))
+}
+
+/**
+ * Score one page, or nil when it has no prose. `grade` is the Flesch-Kincaid
+ * grade level; `longest` is the unit with the most words.
+ */
+pub fn reading_level_score(markdown: string) -> dict? {
+  const units = units_of(strip_markup(markdown))
+  let words = []
+  for unit in units {
+    for token in regex_split(unit, r"\s+") {
+      const word = regex_replace(r"[^A-Za-z'-]", "", token)
+      if word != "" {
+        words = words + [word]
+      }
+    }
+  }
+  const sentences = len(units)
+  if sentences == 0 || len(words) == 0 {
+    return nil
+  }
+  const syllables = words.map({ word -> count_syllables(word) }).to_list().sum()
+  const words_per_sentence = to_float(len(words)) / to_float(sentences)
+  const syllables_per_word = to_float(syllables) / to_float(len(words))
+  let longest = ""
+  for unit in units {
+    if word_count(unit) > word_count(longest) {
+      longest = unit
+    }
+  }
+  return {
+    words: len(words),
+    sentences: sentences,
+    wordsPerSentence: words_per_sentence,
+    syllablesPerWord: syllables_per_word,
+    grade: 0.39 * words_per_sentence + 11.8 * syllables_per_word - 15.59,
+    ease: 206.835 - 1.015 * words_per_sentence - 84.6 * syllables_per_word,
+    longest: longest,
+  }
+}
+
+/** A threshold as the command line wrote it: `9`, not `9.0`. */
+pub fn format_threshold(value: float) -> string {
+  return if floor(value) == value {
+    to_string(to_int(value))
+  } else {
+    to_string(value)
+  }
+}
+
+/**
+ * Score each page against an optional maximum grade. Returns the table rows
+ * the CLI prints, the over-limit pages with their longest unit, and the
+ * failure count. `max` nil means report only.
+ */
+pub fn reading_level_report(pages: list, max: float?) -> dict {
+  let rows = []
+  let over_pages = []
+  for page in pages {
+    const result = reading_level_score(page.text)
+    if result == nil {
+      rows = rows + [[page.path, "-", "-", "-", "no prose"]]
+      continue
+    }
+    const over = max != nil && result.grade > max
+    if over {
+      over_pages = over_pages + [{path: page.path, longest: result.longest}]
+    }
+    rows = rows
+      + [
+        [
+          page.display,
+          to_string(result.words),
+          fixed_decimal(result.wordsPerSentence, 1),
+          fixed_decimal(result.grade, 1),
+          if over {
+            "OVER " + format_threshold(max)
+          } else {
+            "ok"
+          },
+        ],
+      ]
+  }
+  return {rows: rows, over: over_pages, failures: len(over_pages)}
+}
+
+pub fn render_reading_level_table(rows: list) -> string {
+  let width = 4
+  for row in rows {
+    width = max(width, len(row[0]))
+  }
+  let lines = ["file".pad_right(width) + "  words  avg-sent  grade  status"]
+  for row in rows {
+    lines = lines
+      + [
+        row[0].pad_right(width) + "  " + row[1].pad_left(5) + "  " + row[2].pad_left(8) + "  "
+          + row[3].pad_left(5)
+          + "  "
+          + row[4],
+      ]
+  }
+  return lines.join("\n")
+}

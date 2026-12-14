@@ -1,0 +1,15 @@
+/**
+ * Temporary checkouts must not leave JVM build servers writing after their
+ * command exits. Preserve cache and JVM options while overriding daemon policy.
+ * Kotlin reads a Gradle project property, not its deprecated system property.
+ */
+pub fn temporary_jvm_build_env(base: dict = {}) -> dict {
+  return {
+    GRADLE_OPTS: trim(
+      to_string(base?.GRADLE_OPTS ?? "") + " -Dorg.gradle.daemon=false"
+        + " -Dorg.gradle.project.kotlin.compiler.execution.strategy=in-process",
+    ),
+    SBT_OPTS: trim(to_string(base?.SBT_OPTS ?? "") + " -Dsbt.server.autostart=false"),
+    BURIN_EVAL_SBT_CLIENT: "0",
+  }
+}

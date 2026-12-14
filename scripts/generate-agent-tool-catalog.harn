@@ -1,0 +1,89 @@
+import { parse_args } from "std/cli"
+import { command_run } from "std/command"
+import { replace_text } from "std/fs"
+import { ToolCatalog } from "std/tools"
+import {
+  decode_agent_tool_catalog,
+} from "../Sources/BurinCore/Resources/pipelines/lib/tool-contracts/catalog"
+import {
+  agent_tool_catalog_pipeline_input,
+  agent_tool_catalog_profile,
+} from "../Sources/BurinCore/Resources/pipelines/lib/tool-contracts/profile"
+
+pub fn generate_agent_tool_catalog(harness: {fs: HarnessFs, tools: HarnessTools}) -> ToolCatalog {
+  const root = path_normalize(path_join(harness.fs.source_dir(), ".."))
+  const binary = path_join(root, "Sources", "BurinCore", "Resources", "bin", "harn")
+  const profile_input = json_stringify(
+    agent_tool_catalog_pipeline_input(agent_tool_catalog_profile()),
+  )
+  const child = command_run(
+    harness.tools,
+    [
+      binary,
+      "run",
+      "--environment-policy",
+      "granted",
+      "--grant",
+      "catalog_profile=env:BURIN_PIPELINE_INPUT_JSON,expose=BURIN_PIPELINE_INPUT_JSON,to=in_process",
+      path_join(root, "scripts", "export-agent-tool-catalog.harn"),
+    ],
+    {
+      cwd: root,
+      env: {BURIN_PIPELINE_INPUT_JSON: profile_input},
+      timeout_ms: 120000,
+      capture: {max_inline_bytes: 2000000},
+    },
+  )
+  if !child.success {
+    throw "agent tool catalog export failed: ${child.stderr}"
+  }
+  return decode_agent_tool_catalog(child.stdout, sha256(child.stdout))
+}
+
+fn update_artifact(fs: HarnessFs, path: string, body: string, check: bool) -> nil {
+  const exists = fs.exists(path)
+  const before = exists ? fs.read_text(path) : ""
+  if exists && before == body {
+    return nil
+  }
+  if check {
+    throw "${path} is stale; run pnpm run codegen:agent-tool-catalog"
+  }
+  const options = exists ? {overwrite: true, expected_sha256: "sha256:${sha256(before)}"} : {
+    create: true,
+    create_parents: true,
+  }
+  const receipt = replace_text(fs, path, body, options)
+  if receipt.status == "stale" {
+    throw "${path} changed during agent tool catalog generation"
+  }
+}
+
+/** Repair the catalog and its integrity sidecar through the same guarded writer. */
+pub fn write_agent_tool_catalog(
+  fs: HarnessFs,
+  path: string,
+  catalog: ToolCatalog,
+  check: bool,
+) -> nil {
+  const body = "${json_stringify_pretty(catalog)}\n"
+  update_artifact(fs, path, body, check)
+  update_artifact(fs, "${path}.sha256", "${sha256(body)}\n", check)
+}
+
+fn main(harness: Harness) -> nil {
+  const parsed = parse_args(
+    argv,
+    [{kind: "flag", name: "check", flags: ["--check"], default: false}],
+  )
+  const catalog = generate_agent_tool_catalog(pick(harness, ["fs", "tools"]))
+  const root = path_normalize(path_join(harness.fs.source_dir(), ".."))
+  const path = path_join(
+    root,
+    "Sources/BurinCore/Resources/pipelines/lib/tool-contracts/agent-tools.generated.json",
+  )
+  write_agent_tool_catalog(harness.fs, path, catalog, parsed.check)
+  harness.stdio.println(
+    "Agent tool catalog: ${len(catalog.tools)} tools; profile ${catalog.info?.name}",
+  )
+}

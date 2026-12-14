@@ -1,0 +1,524 @@
+import { agent_completion_obligations } from "std/agent/obligations"
+import { agent_session_messages } from "std/agent/state"
+/** Failed-verification repair and post-write target feedback. */
+import { read_or_discovery_tools } from "../../../capabilities/tool-classes"
+import { host_pipeline_input } from "../../../host/runtime"
+import { writes_are_in_project_worktree } from "../../../host/verify-root"
+import { host_verification_result_for_session } from "../../../types/host-verification"
+import { post_turn_carries_final_marker } from "../../completion-final-response"
+import {
+  burin_completion_verification_status_for_session,
+  post_edit_verify_feedback,
+  session_verifier_cannot_start,
+  test_task_regression_guard_feedback,
+  write_path_from_result,
+} from "../../completion-judge"
+import {
+  completion_gate_message_content_text,
+  completion_gate_missing_required_outputs,
+} from "../../completion-required-outputs"
+import { pending_command_from_results } from "../../evidence/session"
+import { explicit_lane_targets_for_task_with_options } from "../../lane-targets"
+import { with_prefill } from "../../prefill"
+import { task_declared_verify_command } from "../../task-declared-verifier"
+import { active_task_requests_read_only_agent } from "../../task-intent"
+import {
+  verification_awaiting_handle_prompt,
+  verification_prompt_retire,
+  verification_prompt_transition,
+} from "../../verification-prompt"
+import { derived_deliverable_grounding } from "../../verify-command"
+import { session_has_workspace_write } from "../session-write-state"
+import { post_turn_visible_response_text, verified_final_response_stop } from "../terminal-response"
+import {
+  configured_verification_command,
+  turn_attempted_run_command,
+  turn_attempted_tool,
+  turn_deferred_verification_commands,
+  turn_has_pending_post_edit_repair,
+  turn_has_successful_write,
+  turn_has_verification_run_result_status,
+  turn_observed_tool_names,
+} from "../turn-inspection"
+import { failed_verification_repair_response } from "../verification-recovery-feedback"
+import { verified_terminal_policy } from "../verified-terminal-policy"
+import { turn_failed_run_result_has_swallow_marker } from "../write-turn-policy"
+import { burin_verification_escalation_post_turn_callback } from "./escalation-economics"
+import { failed_verification_repair_session_id } from "./stage-basics"
+
+fn failed_verification_repair_key(session_id: string) -> string {
+  return "burin.failed_verification_repair.${session_id}.pending"
+}
+
+fn failed_verification_repair_lookup_key(session_id: string) -> string {
+  return "burin.failed_verification_repair.${session_id}.lookup_count"
+}
+
+/**
+ * Armed when the failed verify's tool result carried the formatter's
+ * `[no output captured]` swallow marker (#2253): the verify command's own
+ * `var=$(...)` capture/redirection discarded the diagnostics, so the repair
+ * nudge must steer toward RECOVERING the output (one bare run of the inner
+ * command) instead of claiming there is output to use as the authority.
+ */
+fn failed_verification_repair_swallowed_key(session_id: string) -> string {
+  return "burin.failed_verification_repair.${session_id}.swallowed_output"
+}
+
+fn clear_failed_verification_repair(runtime: HarnessRuntime, session_id: string) -> nil {
+  if session_id {
+    runtime.store_set(failed_verification_repair_key(session_id), nil)
+    runtime.store_set(failed_verification_repair_lookup_key(session_id), nil)
+    runtime.store_set(failed_verification_repair_swallowed_key(session_id), nil)
+  }
+  return nil
+}
+
+fn failed_verification_repair_ready(harness: Harness, session_id: string) -> bool {
+  if !configured_verification_command(pick(harness, ["env", "agent"]), session_id) {
+    return false
+  }
+  return len(completion_gate_missing_required_outputs(harness, nil, session_id)) == 0
+}
+
+pub fn post_write_touched_targets_key(session_id: string) -> string {
+  return "burin.post_write_verify.${session_id}.touched_targets"
+}
+
+pub fn unique_path_add(paths: list, path: string) -> list {
+  const normalized = (path ?? "").trim()
+  if !normalized || paths.contains(normalized) {
+    return paths
+  }
+  return paths + [normalized]
+}
+
+fn string_list_field(value: any) -> list {
+  if type_of(value) == "list" {
+    let out: list = []
+    for item in value ?? [] {
+      out = unique_path_add(out, to_string(item ?? ""))
+    }
+    return out
+  }
+  return []
+}
+
+fn declared_required_output_paths_from_input(input: dict) -> list {
+  let out: list = []
+  for key in ["required_output_paths", "requiredOutputPaths", "required_outputs", "requiredOutputs"] {
+    for path in string_list_field(input[key]) {
+      out = unique_path_add(out, path)
+    }
+  }
+  return out
+}
+
+fn post_write_target_task(input: dict) -> string {
+  return to_string(input?.task ?? input?.message ?? "").trim()
+}
+
+fn explicit_non_required_targets(harness: Harness, input: dict) -> list {
+  const required = declared_required_output_paths_from_input(input)
+  const targets = explicit_lane_targets_for_task_with_options(
+    harness,
+    post_write_target_task(input),
+    input,
+  )
+  let out: list = []
+  for path in targets ?? [] {
+    const normalized = to_string(path ?? "").trim()
+    if normalized && !required.contains(normalized) {
+      out = unique_path_add(out, normalized)
+    }
+  }
+  return out
+}
+
+fn post_write_record_touched_targets(
+  runtime: HarnessRuntime,
+  session_id: string,
+  info: dict,
+) -> list {
+  const sid = (session_id ?? "").trim()
+  if !sid {
+    return []
+  }
+  let touched = runtime.store_get(post_write_touched_targets_key(sid)) ?? []
+  for result in info?.tool_results ?? [] {
+    const tool_name = to_string(result?.tool_name ?? "")
+    if !["edit", "scaffold", "run_codemod"].contains(tool_name) {
+      continue
+    }
+    if to_string(result?.status ?? "") == "error" || (result?.rejected ?? false) {
+      continue
+    }
+    touched = unique_path_add(touched, write_path_from_result(result))
+  }
+  runtime.store_set(post_write_touched_targets_key(sid), touched)
+  return touched
+}
+
+fn post_write_pending_non_required_targets(
+  harness: Harness,
+  session_id: string,
+  info: dict,
+) -> list {
+  const sid = (session_id ?? "").trim()
+  if !sid {
+    return []
+  }
+  const input = host_pipeline_input(harness.env) ?? {}
+  const extra_targets = explicit_non_required_targets(harness, input)
+  if len(extra_targets) == 0 {
+    return []
+  }
+  const touched = post_write_record_touched_targets(harness.runtime, sid, info)
+  let pending: list = []
+  for path in extra_targets {
+    if !touched.contains(path) {
+      pending = pending + [path]
+    }
+  }
+  return pending
+}
+
+fn failed_verification_repair_edit_nudge(harness: Harness, reason: string) -> dict {
+  return with_prefill(
+    harness,
+    {
+      kind: "repair_after_failed_verification",
+      message: harness.fs.render_prompt(
+        "prompts/write-recovery/make-the-smallest-corrective-edit-now.harn.prompt",
+        {reason: reason},
+      ),
+    },
+    "<tool_call>\nedit(",
+  )
+}
+
+pub fn failed_verification_repair_nudge(
+  harness: Harness,
+  info: dict,
+  session_has_edit: bool,
+) -> dict? {
+  const session_id = failed_verification_repair_session_id(info)
+  const verified_done = verified_done_feedback_for_turn(harness, info)
+  if verified_done != nil {
+    return verified_done
+  }
+  const has_workspace_write = session_has_edit || session_has_workspace_write(harness, info)
+  const verify_command = configured_verification_command(
+    pick(harness, ["env", "agent"]),
+    session_id,
+  )
+  // A verifier that cannot start failed nothing the change could repair (bc#9348).
+  if turn_has_successful_write(harness, info)
+    || session_verifier_cannot_start(harness.runtime, session_id, verify_command) {
+    clear_failed_verification_repair(harness.runtime, session_id)
+    return nil
+  }
+  if !has_workspace_write || !failed_verification_repair_ready(harness, session_id) {
+    return nil
+  }
+  if turn_has_verification_run_result_status(harness, info, verify_command, "failed") {
+    // Swallowed-output verify failure (#2253): the tool result carries the
+    // formatter's `[no output captured]` marker — the verify command's own
+    // `var=$(...)` capture/redirection discarded the diagnostics, so there is
+    // NO output to use as the authority. Steer to the recovery run the tool
+    // result already names instead of demanding a blind repair edit.
+    const swallowed = turn_failed_run_result_has_swallow_marker(info)
+    if session_id {
+      harness.runtime.store_set(failed_verification_repair_key(session_id), true)
+      harness.runtime.store_set(failed_verification_repair_lookup_key(session_id), 0)
+      harness.runtime.store_set(failed_verification_repair_swallowed_key(session_id), swallowed)
+    }
+    return failed_verification_repair_response(harness, info, verify_command, swallowed)
+  }
+  if !session_id
+    || !(harness.runtime.store_get(failed_verification_repair_key(session_id)) ?? false) {
+    return nil
+  }
+  if turn_attempted_tool(info, ["run"]) {
+    // The one allowed diagnostics-recovery run after a swallowed-output verify
+    // failure (#2253): a non-verify `run` (the bare inner command) is exactly
+    // what the nudge asked for — consume the allowance instead of scolding.
+    if (harness.runtime.store_get(failed_verification_repair_swallowed_key(session_id)) ?? false)
+      && !turn_attempted_run_command(harness, info, verify_command) {
+      harness.runtime.store_set(failed_verification_repair_swallowed_key(session_id), false)
+      return nil
+    }
+    return failed_verification_repair_edit_nudge(
+      harness,
+      "Verification was rerun while the previous verifier failure was still unrepaired.",
+    )
+  }
+  const observed_names = turn_observed_tool_names(info)
+  if len(observed_names) > 0 && only_read_or_discovery_tools(observed_names) {
+    const used = to_int(
+      harness.runtime.store_get(failed_verification_repair_lookup_key(session_id)),
+    )
+      ?? 0
+    harness.runtime.store_set(failed_verification_repair_lookup_key(session_id), used + 1)
+    return failed_verification_repair_edit_nudge(
+      harness,
+      "The allowed targeted lookup after the verifier failure is complete.",
+    )
+  }
+  return nil
+}
+
+fn task_was_delivered(agent: HarnessAgent, session_id: string, task: string) -> bool {
+  const messages = try {
+    agent_session_messages(agent, session_id)
+  } catch {
+    nil
+  }
+  guard type_of(messages) == "list" else {
+    return false
+  }
+  for message in messages {
+    if message?.role == "user"
+      && completion_gate_message_content_text(message?.content).trim().ends_with(task) {
+      return true
+    }
+  }
+  return false
+}
+
+fn post_edit_verify_verdict(
+  harness: Harness,
+  info: dict,
+  routing: dict,
+  verify_command: string,
+) -> dict? {
+  const session_id = failed_verification_repair_session_id(info)
+  const deferred = turn_deferred_verification_commands(info, verify_command)
+  const same_root = len(deferred) > 0
+    && writes_are_in_project_worktree(harness, info?.tool_results ?? [])
+  const feedback = post_edit_verify_feedback(harness, session_id, same_root ? deferred : [])
+  guard feedback else {
+    return nil
+  }
+  if routing?.escalation_enabled ?? false {
+    const escalation = burin_verification_escalation_post_turn_callback(harness, info)
+    if escalation != nil {
+      return escalation
+    }
+  }
+  return with_prefill(
+    harness,
+    {kind: "post_edit_verify_repair", message: feedback},
+    "<tool_call>\n",
+  )
+}
+
+fn host_check_verified_after_write(harness: Harness, info: dict, session_id: string) -> bool {
+  if host_verification_result_for_session(harness.runtime, session_id)?.ok != true {
+    return false
+  }
+  const status = burin_completion_verification_status_for_session(
+    harness,
+    session_id,
+    info?.last_assistant_text ?? "",
+    "post_turn",
+    info,
+  )
+  return (status?.ok ?? false) && status?.reason == "verified_after_write"
+}
+
+pub fn post_write_verification_nudge(harness: Harness, info: dict, routing: dict = {}) -> dict? {
+  if !turn_has_successful_write(harness, info) {
+    return nil
+  }
+  clear_failed_verification_repair(harness.runtime, failed_verification_repair_session_id(info))
+  const verify_command = configured_verification_command(
+    pick(harness, ["env", "agent"]),
+    failed_verification_repair_session_id(info),
+  )
+  if !verify_command {
+    return nil
+  }
+  const missing_outputs = completion_gate_missing_required_outputs(
+    harness,
+    nil,
+    failed_verification_repair_session_id(info),
+  )
+  if len(missing_outputs) > 0 {
+    // Required outputs (per-case `expectedOutputs` OR verify-derived `test -f` /
+    // literal-file grep obligations) still missing after this write: the deliverable
+    // is incomplete, so do NOT steer the model to run verify yet. Instead ground it
+    // on the full contract — the missing hard files plus any soft "a file under
+    // <dir> matching <pattern>" obligation a recursive grep in the verify asserts.
+    const grounding = derived_deliverable_grounding(missing_outputs, verify_command)
+    if grounding != "" {
+      return with_prefill(
+        harness,
+        {kind: "deliverable_contract_incomplete", message: grounding},
+        "<tool_call>\n",
+      )
+    }
+    return nil
+  }
+  const pending_targets = post_write_pending_non_required_targets(
+    harness,
+    failed_verification_repair_session_id(info),
+    info,
+  )
+  if len(pending_targets) > 0 || turn_has_pending_post_edit_repair(harness, info) {
+    return nil
+  }
+  // Unconditional test-authoring advisory (retired `agent.test_task_regression_guard`):
+  // on a TEST-AUTHORING-only task, when this turn edited PRODUCTION source, steer
+  // the model back to doubting its own assertion (and revert + re-derive when a
+  // previously-green test regressed) instead of chasing its guess into production.
+  // Fires before the generic verify nudges so the test-task-specific guidance wins.
+  // Not a test-only task, or a test-only edit -> "" and the existing seams run intact.
+  const test_task_regression = test_task_regression_guard_feedback(
+    harness,
+    failed_verification_repair_session_id(info),
+    info,
+  )
+  if test_task_regression {
+    return with_prefill(
+      harness,
+      {kind: "test_task_regression_guard", message: test_task_regression},
+      "<tool_call>\n",
+    )
+  }
+  // The optional post-edit loop runs the verifier host-side; OFF falls through to this nudge.
+  const host_verify_verdict = post_edit_verify_verdict(harness, info, routing, verify_command)
+  if host_verify_verdict != nil {
+    return host_verify_verdict
+  }
+  const session_id = failed_verification_repair_session_id(info)
+  if host_check_verified_after_write(harness, info, session_id) {
+    verification_prompt_retire(pick(harness, ["agent", "runtime"]), session_id)
+    return nil
+  }
+  // A verify that auto-backgrounded is running RIGHT NOW; only the wait that
+  // resolves its handle will carry an exit status. Steering to verify again
+  // abandons it and starts another that backgrounds identically.
+  const outstanding_handle = pending_command_from_results(harness, info?.tool_results ?? [])
+  if outstanding_handle != "" {
+    return verification_awaiting_handle_prompt(
+      harness,
+      failed_verification_repair_session_id(info),
+      outstanding_handle,
+    )
+  }
+  const input = host_pipeline_input(harness.env) ?? {}
+  const original_task = to_string(input?.task ?? input?.prompt ?? input?.message ?? "").trim()
+  const active_names = info?.active_tool_names
+  const obligations = if session_id && original_task {
+    try {
+      agent_completion_obligations(harness.agent, session_id, original_task)
+    } catch {
+      nil
+    }
+  } else {
+    nil
+  }
+  if type_of(active_names) == "list" && active_names.contains("run") && original_task != ""
+    && obligations != nil
+    && len(obligations.steers) == 0
+    && obligations.retarget == nil
+    && obligations.accepted_stop == nil
+    && task_was_delivered(harness.agent, session_id, original_task)
+    && task_declared_verify_command(harness, original_task) == verify_command.trim() {
+    return verification_prompt_transition(
+      pick(harness, ["agent", "runtime"]),
+      failed_verification_repair_session_id(info),
+      "verify_next",
+      with_prefill(
+        harness,
+        {
+          kind: "verify_after_required_outputs",
+          message: harness.fs.render_prompt(
+            "prompts/write-recovery/run-the-task-verification-command.harn.prompt",
+            {},
+          ),
+        },
+        "<tool_call>\nrun(",
+      ),
+    )
+  }
+  return verification_prompt_transition(
+    pick(harness, ["agent", "runtime"]),
+    failed_verification_repair_session_id(info),
+    "verify_next",
+    with_prefill(
+      harness,
+      {
+        kind: "verify_after_required_outputs",
+        message: harness.fs.render_prompt(
+          "prompts/write-recovery/all-declared-required-output-files-now.harn.prompt",
+          {},
+        ),
+      },
+      "<tool_call>\nverify({})",
+    ),
+  )
+}
+
+pub fn verified_done_feedback_for_turn(harness: Harness, info: dict) -> dict? {
+  const session_id = failed_verification_repair_session_id(info)
+  const last_text = post_turn_visible_response_text(info)
+  if verified_terminal_policy(harness, session_id, last_text, info).verified_after_write
+    && !post_turn_carries_final_marker(info) {
+    clear_failed_verification_repair(harness.runtime, session_id)
+    verification_prompt_retire(pick(harness, ["agent", "runtime"]), session_id)
+    // The model's own stop goes through. A pass never ORDERS one: the gate may
+    // only prevent a premature stop, never cause one. A "Verification passed …
+    // do not call more tools" steer used to follow here, and in the Sol baseline
+    // (2026-09-28, #8720) it outranked the completion judge's "not complete"
+    // and ended a turn whose fix was never attempted. The passing result is
+    // already in the model's view as the tool result.
+    return verified_final_response_stop(info, last_text)
+  }
+  return nil
+}
+
+/**
+ * Structural, language-agnostic replacement for the old English-phrase-list
+ * heuristic (dropped needles like "i will use"/"let me call"/"i'll run").
+ * Matching the model's own narration against a fixed English verb list went
+ * silent for any non-English response describing the identical intent (a
+ * model narrating in French/Japanese/German that it is about to call a
+ * tool never matched, so the post-turn nudge never fired) and was pure
+ * whack-a-mole against phrasing — `emit-feedback-tool-intent.harn` had to
+ * add a SECOND English-only list ("here is the call", "call the run tool")
+ * for phrasings this one missed (audit #21).
+ *
+ * The generalized signal is TWO-PART, both language-agnostic:
+ *   1. Format/syntax: does the text carry tool-call MARKUP or a diff hunk
+ *      that never became a real tool call? Reuses the exact fence-aware
+ *      structural detector `completion_gate_text_looks_like_tool_call`
+ *      already uses to veto completion on unparsed call markup, so both
+ *      seams agree on what "looks like a dropped tool call" means (single
+ *      source of truth instead of two independently-drifting heuristics).
+ *   2. Vocabulary: does the text name an actual tool or edit-action
+ *      IDENTIFIER from the live tool contract (`edit`, `exact_patch`, ...) —
+ *      `text_names_known_tool` in `tools/tool-names.harn`? These are code
+ *      tokens the model must reproduce verbatim to invoke the tool, not
+ *      translated words — "Let me use exact_patch" and "Ahora usaré
+ *      exact_patch" both name the same token — so matching on the
+ *      identifier itself (not the surrounding verb) generalizes across
+ *      response languages where matching "let me"/"i will" cannot. Shared
+ *      with `looks_like_unparsed_tool_attempt` in `planner-feedback.harn` so
+ *      both post-turn heuristics agree on one tool-name vocabulary.
+ */
+pub fn readonly_agent_task_requested(harness: Harness, allow_llm: bool = true) -> bool {
+  return active_task_requests_read_only_agent(harness, allow_llm)
+}
+
+pub fn only_read_or_discovery_tools(names: list) -> bool {
+  const allowed = read_or_discovery_tools()
+  for name in names ?? [] {
+    const normalized = (name ?? "").trim()
+    if !allowed.contains(normalized) {
+      return false
+    }
+  }
+  return true
+}

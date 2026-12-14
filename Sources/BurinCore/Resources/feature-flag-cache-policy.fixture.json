@@ -1,0 +1,5 @@
+{
+  "refreshIntervalSeconds": 300,
+  "maximumCacheAgeSeconds": 900,
+  "maximumFutureSkewSeconds": 300
+}

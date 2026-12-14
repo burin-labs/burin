@@ -1,0 +1,586 @@
+// tests/test_find_references_tool.harn
+//
+// MECHANISM-FITNESS test for the `find_references` agent tool (the Burin host
+// adapter over harn-hostlib's typed symbol graph via `hostlib_code_index_cypher`).
+//
+// The deterministic graph traversal itself is unit-tested in harn-hostlib
+// (crates/harn-hostlib/src/code_index/cypher.rs + symbol_graph.rs). This suite
+// proves the BURIN dispatch + formatting + surface-gating path works end to end
+// against the REAL in-process code index over a temp workspace (no model, no
+// network):
+//
+//   (a) a clean query resolves a cross-file FUNCTION reference to a grounded
+//       `path:line` call site AND surfaces the cross-file referencing file —
+//       semantic (graph edges), NOT a substring scan: a name that appears only
+//       inside a string/comment is not reported as a code reference;
+//   (b) a TYPE used across files comes back via the file-level referencing set
+//       (the multi-language REFS edge), with its definition located;
+//   (c) a symbol that does not resolve returns an actionable not-found message
+//       (never a silent no-op);
+//   (d) the handler validates a missing `symbol` arg before touching the index;
+//   (e) the tool is present on the editing surface over a rename-capable
+//       workspace and absent otherwise — and the contract is always well-formed.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  host_codeindex_ensure_initialised,
+  host_codeindex_find_references,
+  host_codeindex_reset_indexed_root,
+} from "../../pipelines/lib/host/codeindex"
+import {
+  host_codeindex_workspace_supports_rename,
+} from "../../pipelines/lib/host/codeindex-rename-capability"
+import { normalize_lsp_reference_locations } from "../../pipelines/lib/host/lsp"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { tool_names_for_mode_and_task } from "../../pipelines/lib/runtime/agent-loop"
+import {
+  find_references_handler,
+  format_find_references_result,
+} from "../../pipelines/lib/tools/find-references"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+
+/**
+ * A two-file Rust workspace: a `widget_count` FUNCTION and a `Widget` TYPE are
+ * defined in lib.rs and used from main.rs. A string literal and a comment in
+ * lib.rs mention "widget_count" as DATA — those must NOT surface as code refs.
+ */
+fn seed_reference_workspace(fs: HarnessFs, dir: string) -> nil {
+  fs.mkdir(path_join(dir, "src"))
+  fs.write_text(
+    path_join(dir, "src", "lib.rs"),
+    join(
+      [
+        "// widget_count returns the number of widgets.",
+        "pub struct Widget {",
+        "    pub size: u32,",
+        "}",
+        "",
+        "pub fn widget_count() -> u32 {",
+        "    let _label = \"widget_count\";",
+        "    1",
+        "}",
+        "",
+      ],
+      "\n",
+    ),
+  )
+  fs.write_text(
+    path_join(dir, "src", "main.rs"),
+    join(
+      [
+        "use crate::Widget;",
+        "use crate::widget_count;",
+        "fn main() {",
+        "    let w: Widget = Widget { size: widget_count() };",
+        "    let _ = w.size;",
+        "}",
+        "",
+      ],
+      "\n",
+    ),
+  )
+  return nil
+}
+
+/** True when any call site's path ends with the given suffix. */
+fn has_call_site_in(call_sites: list, suffix: string) -> bool {
+  for site in call_sites ?? [] {
+    if to_string(site?.path ?? "").contains(suffix) {
+      return true
+    }
+  }
+  return false
+}
+
+/** The call-site line for a path whose suffix matches, or 0. */
+fn call_site_line(call_sites: list, suffix: string) -> int {
+  for site in call_sites ?? [] {
+    if to_string(site?.path ?? "").contains(suffix) {
+      return to_int(site?.line) ?? 0
+    }
+  }
+  return 0
+}
+
+/** True when the referencing-file set contains a path ending with the suffix. */
+fn references_file(files: list, suffix: string) -> bool {
+  for path in files ?? [] {
+    if to_string(path).contains(suffix) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * (a) A cross-file FUNCTION reference resolves to a grounded call site and the
+ *  result formatter surfaces the leverage; a string/comment mention is NOT a ref.
+ */
+@serial(group: "codeindex")
+pipeline test_find_references_resolves_function_call_site(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_reference_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const raw = host_codeindex_find_references(
+        pick(harness, ["env", "code_index"]),
+        "widget_count",
+      )
+      assert(
+        has_call_site_in(raw.call_sites ?? [], "main.rs"),
+        "the function call site in main.rs is found via the typed CALLS edge",
+      )
+      assert(
+        !has_call_site_in(raw.call_sites ?? [], "lib.rs"),
+        "a string/comment mention does not become a call site (graph, not substring)",
+      )
+      assert(len(raw.definitions ?? []) >= 1, "the function definition is located")
+      const formatted = format_find_references_result(raw, "widget_count")
+      assert(formatted?.ok == true, "formatter marks a resolved query ok")
+      assert_eq(to_string(formatted?.status), "found", "formatter status is found")
+      assert(
+        to_string(formatted?.message).contains("call site")
+          || to_string(formatted?.message).contains("referencing"),
+        "the message reports grounded reference sites",
+      )
+      assert(
+        to_string(formatted?.message).contains("main.rs"),
+        "the message names the grounded path so the model can drive a precise edit",
+      )
+    },
+  )
+}
+
+/** A single reference read refreshes once; a later read must refresh again. */
+@serial(group: "codeindex")
+pipeline test_find_references_refreshes_once_per_read(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "code_index",
+        method: "rebuild",
+        result: {files_indexed: 1, files_skipped: 0, elapsed_ms: 0},
+        repeat: true,
+      },
+      {capability: "code_index", method: "cypher", result: {rows: []}, repeat: true},
+    ],
+    { _ ->
+      host_codeindex_reset_indexed_root()
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), ".")
+      const before = len(
+        harness.testing.calls().filter(
+          { call -> call?.capability == "code_index" && call?.operation == "rebuild" },
+        )
+          .to_list(),
+      )
+      host_codeindex_find_references(pick(harness, ["env", "code_index"]), "target")
+      host_codeindex_find_references(pick(harness, ["env", "code_index"]), "target")
+      const after = len(
+        harness.testing.calls().filter(
+          { call -> call?.capability == "code_index" && call?.operation == "rebuild" },
+        )
+          .to_list(),
+      )
+      assert_eq(after - before, 2, "each reference read refreshes once")
+      const queries = harness.testing.calls().filter(
+        { call -> call?.capability == "code_index" && call?.operation == "cypher" },
+      )
+        .to_list()
+      assert_eq(len(queries), 6, "both reads still query calls, references, and definitions")
+      host_codeindex_reset_indexed_root()
+    },
+  )
+}
+
+/** Post-edit graph reads must report fresh path:line facts, not stale pre-edit lines. */
+@serial(group: "codeindex")
+pipeline test_find_references_reflects_post_edit_line(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "src"))
+      harness.fs.write_text(path_join(dir, "src", "lib.rs"), "pub fn target() -> u32 { 1 }\n")
+      harness.fs.write_text(
+        path_join(dir, "src", "main.rs"),
+        "use crate::target;\nfn main() { let _ = target(); }\n",
+      )
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const before = host_codeindex_find_references(pick(harness, ["env", "code_index"]), "target")
+      assert_eq(
+        call_site_line(before.call_sites ?? [], "main.rs"),
+        2,
+        "precondition: the call site starts at main.rs:2",
+      )
+      harness.fs.write_text(
+        path_join(dir, "src", "main.rs"),
+        "\n\n\n\n\nuse crate::target;\nfn main() { let _ = target(); }\n",
+      )
+      const after = host_codeindex_find_references(pick(harness, ["env", "code_index"]), "target")
+      assert_eq(
+        call_site_line(after.call_sites ?? [], "main.rs"),
+        7,
+        "after the edit, find_references must report the new main.rs:7 call site",
+      )
+    },
+  )
+}
+
+/** LSP is preferred when the caller provides a concrete symbol position. */
+@serial(group: "codeindex")
+pipeline test_find_references_prefers_lsp_position_when_available(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "lsp",
+        method: "references",
+        unregistered_ok: true,
+        result: {
+          success: true,
+          locations: [
+            {path: "src/lib.rs", line: 7, col: 8},
+            {path: "src/main.rs", line: 4, col: 28},
+          ],
+        },
+      },
+    ],
+    { _ ->
+      const result = find_references_handler(
+        harness,
+        {symbol: "Widget", path: "src/lib.rs", line: 7, col: 8},
+      )
+      assert(result?.ok == true, "LSP references should produce an ok result")
+      assert_eq(to_string(result?.source), "lsp", "result provenance should be LSP")
+      assert_eq(
+        result?.locations ?? [],
+        [{path: "src/lib.rs", line: 7, col: 8}, {path: "src/main.rs", line: 4, col: 28}],
+        "the tool keeps exact server columns for a subsequent edit",
+      )
+      assert_eq(
+        result?.call_site_count ?? 0,
+        2,
+        "each LSP location should become an exact call-site hint",
+      )
+      assert(
+        references_file(result?.referencing_files ?? [], "main.rs"),
+        "LSP files should be surfaced",
+      )
+      const calls = harness.testing.calls()
+      const lsp_calls = calls.filter(
+        { call -> call?.capability == "lsp" && call?.operation == "references" },
+      )
+      assert(len(lsp_calls) == 1, "the handler should call LSP exactly once")
+      assert_eq(
+        to_string((lsp_calls[0]?.params ?? {})?.path ?? ""),
+        "src/lib.rs",
+        "LSP path is forwarded",
+      )
+      assert_eq(
+        to_string((lsp_calls[0]?.params ?? {})?.expected_symbol ?? ""),
+        "Widget",
+        "the named symbol is forwarded to validate the cursor",
+      )
+    },
+  )
+}
+
+/** Empty/unavailable LSP results fall back to the deterministic code index. */
+@serial(group: "codeindex")
+pipeline test_find_references_falls_back_when_lsp_has_no_locations(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_reference_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "lsp",
+            method: "references",
+            unregistered_ok: true,
+            result: {success: false, locations: []},
+          },
+        ],
+        { _ ->
+          const result = find_references_handler(
+            harness,
+            {symbol: "widget_count", path: "src/lib.rs", line: 6, col: 8},
+          )
+          assert(result?.ok == true, "code-index fallback should still resolve the function")
+          assert_eq(
+            to_string(result?.source ?? "codeindex"),
+            "codeindex",
+            "fallback should not claim LSP",
+          )
+          assert(
+            has_call_site_in(result?.call_sites ?? [], "main.rs"),
+            "fallback should return graph call sites",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** A successful empty LSP response is evidence, while an unavailable one is not. */
+@serial(group: "codeindex")
+pipeline test_lsp_reference_zero_is_not_an_unavailable_query(harness: Harness) {
+  assert_eq(
+    normalize_lsp_reference_locations({success: true, locations: []}),
+    {success: true, locations: []},
+    "a successful empty result is a measured zero",
+  )
+  assert_eq(
+    normalize_lsp_reference_locations(
+      {success: false, locations: [{path: "src/source.vendor", line: 1, col: 1}]},
+    ),
+    {success: false, locations: []},
+    "a failed query cannot smuggle reference locations",
+  )
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "lsp",
+            method: "references",
+            unregistered_ok: true,
+            result: {success: true, locations: []},
+          },
+        ],
+        { _ ->
+          const result = find_references_handler(
+            harness,
+            {symbol: "unused", path: "src/source.vendor", line: 1, col: 1},
+          )
+          assert(result?.ok == true, "zero references is a completed query")
+          assert_eq(to_string(result?.source), "lsp", "zero stays attributed to LSP")
+          assert_eq(to_string(result?.status), "no_references", "zero has a distinct status")
+          assert_eq(len(result?.call_sites ?? []), 0, "the measured result is empty")
+          return nil
+        },
+      )
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "lsp",
+            method: "references",
+            unregistered_ok: true,
+            result: {success: false, locations: []},
+          },
+        ],
+        { _ ->
+          const unavailable = find_references_handler(
+            harness,
+            {symbol: "unused", path: "src/source.vendor", line: 1, col: 1},
+          )
+          assert(
+            to_string(unavailable?.source ?? "codeindex") != "lsp",
+            "an unavailable query cannot claim a measured LSP zero",
+          )
+          assert_eq(
+            to_string(unavailable?.status),
+            "unverified",
+            "an unavailable LSP plus empty index must not claim no references",
+          )
+          return nil
+        },
+      )
+      const indexed_only = find_references_handler(harness, {symbol: "unused"})
+      assert_eq(
+        to_string(indexed_only?.status),
+        "not_found",
+        "an indexed-only query keeps its own not-found status",
+      )
+    },
+  )
+}
+
+/** Crossed or malformed host locations cannot become model-facing LSP call-site hints. */
+@serial(group: "codeindex")
+pipeline test_find_references_rejects_crossed_lsp_locations(harness: Harness) {
+  assert(
+    normalize_lsp_reference_locations(
+      {success: true, locations: [{path: "src/main.rs", line: "not-a-line", col: 8}]},
+    )
+      == {success: false, locations: []},
+    "malformed LSP locations must fail closed at the owning host boundary",
+  )
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_reference_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "lsp",
+            method: "references",
+            unregistered_ok: true,
+            result: {success: false, locations: [{path: "src/main.rs", line: 7, col: 8}]},
+          },
+        ],
+        { _ ->
+          const result = find_references_handler(
+            harness,
+            {symbol: "widget_count", path: "src/lib.rs", line: 6, col: 8},
+          )
+          assert_eq(
+            to_string(result?.source ?? "codeindex"),
+            "codeindex",
+            "crossed LSP success and locations must fail closed to the typed graph fallback",
+          )
+        },
+      )
+    },
+  )
+}
+
+// The CALLS edge from main.rs's call expression must be present and grounded.
+// The lib.rs string literal + comment mention "widget_count" as DATA. They must
+// NOT manufacture a CALL site (this is the semantic-vs-substring guarantee).
+/** (b) A cross-file TYPE reference surfaces via the file-level REFS set + definition. */
+@serial(group: "codeindex")
+pipeline test_find_references_resolves_type_across_files(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_reference_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const raw = host_codeindex_find_references(pick(harness, ["env", "code_index"]), "Widget")
+      const formatted = format_find_references_result(raw, "Widget")
+      assert(
+        references_file(raw.referencing_files ?? [], "main.rs")
+          || has_call_site_in(raw.call_sites ?? [], "main.rs"),
+        "the cross-file type use in main.rs is discoverable via the typed graph",
+      )
+      assert(len(raw.definitions ?? []) >= 1, "the type definition is located")
+      assert(formatted?.ok == true, "a resolved type query is ok")
+    },
+  )
+}
+
+// `Widget` is used in main.rs; the by-name REFS edge surfaces that file.
+/** (c) An unresolved symbol returns an actionable not-found message, never a no-op. */
+@serial(group: "codeindex")
+pipeline test_find_references_not_found_is_actionable(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      seed_reference_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      const raw = host_codeindex_find_references(
+        pick(harness, ["env", "code_index"]),
+        "NoSuchSymbol",
+      )
+      const formatted = format_find_references_result(raw, "NoSuchSymbol")
+      assert(formatted?.ok == false, "formatter marks not-found as not-ok")
+      assert_eq(to_string(formatted?.status), "not_found", "formatter status is not_found")
+      assert(len(to_string(formatted?.message)) > 0, "not-found is never a silent no-op")
+      assert(
+        to_string(formatted?.message).contains("search")
+          || to_string(formatted?.message).contains("ground"),
+        "the message re-grounds the model toward locating the symbol",
+      )
+    },
+  )
+}
+
+/** (d) The handler validates args (never silently no-ops on a malformed call). */
+@serial(group: "codeindex")
+pipeline test_find_references_handler_rejects_invalid_args(harness: Harness) {
+  const no_symbol = find_references_handler(harness, {})
+  assert(no_symbol?.ok == false, "a missing symbol is rejected")
+  assert(
+    to_string(no_symbol?.message).contains("symbol"),
+    "the error names the missing `symbol` arg",
+  )
+  const blank = find_references_handler(harness, {symbol: "   "})
+  assert(blank?.ok == false, "a blank symbol is rejected")
+}
+
+/**
+ * (e) Surface gate over a REAL indexed workspace (#3082): capability-gated and
+ *  keyed on the EDITING surface. The tool surfaces on an editing task over a
+ *  capable workspace (including the explicit_patch lane); the read-only surface
+ *  does not carry it; and over an unsupported (source-less) workspace the
+ *  capability gate keeps it absent.
+ */
+@serial(group: "codeindex")
+pipeline test_find_references_is_surface_gated_by_capability(harness: Harness) {
+  with_workspace(
+    pick(harness, ["fs", "testing"]),
+    { dir ->
+      seed_reference_workspace(harness.fs, dir)
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      assert(
+        host_codeindex_workspace_supports_rename(harness),
+        "the Rust workspace is rename-capable",
+      )
+      const default_names = tool_names_for_mode_and_task(
+        harness,
+        "agent",
+        "Find and update every use of Widget.",
+      )
+      assert(
+        default_names.contains("find_references"),
+        "find_references surfaces on an editing task over a capable workspace",
+      )
+      const patch_names = tool_names_for_mode_and_task(
+        harness,
+        "agent",
+        "Update Widget in src/lib.rs",
+        {target_paths: ["src/lib.rs"], allow_llm: false},
+      )
+      assert(
+        patch_names.contains("find_references"),
+        "the explicit_patch lane carries find_references (editing-surface keyed, not `subagent`)",
+      )
+      const selected = select_tools(harness, ["find_references"], {})
+      const entries = selected.tools ?? []
+      assert_eq(len(entries), 1, "find_references resolves to exactly one contract")
+      assert_eq(
+        to_string(entries[0]?.name),
+        "find_references",
+        "the selected contract is find_references",
+      )
+      const readonly_names = tool_names_for_mode_and_task(
+        harness,
+        "ask",
+        "Find and update every use of Widget.",
+      )
+      assert(
+        !readonly_names.contains("find_references"),
+        "a read-only surface never carries find_references",
+      )
+    },
+  )
+}
+
+// An editing task surfaces it.
+// The explicit_patch lane (named target) carries it too.
+// The contract is defined unconditionally; selecting it yields a usable tool.
+// The read-only surface (no `edit`) never carries it.
+/** Bind surface capability queries to the same workspace the test indexes. */
+fn with_workspace(harness: {fs: HarnessFs, testing: HarnessTesting}, body: any) {
+  return with_temp_dir(
+    harness.fs,
+    { dir ->
+      host_project_root_reset_cache()
+      const result = with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: dir, repeat: true}],
+        { _ -> body(dir) },
+      )
+      host_project_root_reset_cache()
+      return result
+    },
+  )
+}

@@ -1,0 +1,253 @@
+// Fails when a Burin capability row in `harn.toml` silently overrides a field
+// Harn declares, by OMITTING it rather than by stating it.
+//
+// WHY THIS GUARD EXISTS
+// Harn capability lookup consults user overrides BEFORE builtins, is
+// FIRST-MATCH-WINS, and does NO field-wise merge. So a `[[capabilities.provider.X]]`
+// row in `harn.toml` that matches a route wins WHOLE: every field it does not
+// restate silently reverts to a default, discarding whatever Harn declared.
+// Nothing else compares the two layers, so the loss is invisible — the row looks
+// like it is adding one capability while it is quietly removing five.
+//
+// Three confirmed instances before this gate existed, all the same shape:
+//
+//   * openrouter `openai/gpt-oss-120b` re-permitted a reasoning-disable
+//     directive Harn had deliberately disabled (a live probe found
+//     `reasoning {enabled:false}` returns 0 tool_calls on that route because
+//     gpt-oss emits tool calls inside the reasoning channel), and dropped Harn's
+//     known-clean upstream allowlist. Fixed in #5769.
+//   * openrouter `qwen/qwen3.6-plus` resolves `prompt_caching: false` where Harn
+//     declares `true`, blanking the cache-read usage field — a possible spend
+//     leak. See #5772.
+//   * openrouter `anthropic/claude-*` drops `cache_breakpoint_style`. See #5772.
+//
+// THE RULE
+// A row may change anything it SAYS. It may not change anything it does not say.
+// The fix for a flagged row is always `extends = true`, which layers the fields
+// it sets and lets the rest keep resolving from Harn.
+//
+// HOW THE COMPARISON WORKS (no field-name mapping, no hand-maintained table)
+// For each row we resolve the same route twice through the real
+// `capabilities::lookup` path: once with the row exactly as written, and once
+// with `extends = true` added and nothing else changed. `extends` is precisely
+// "layer what I set, inherit the rest", so any field where the two differ is a
+// field the row changed WITHOUT stating it. That sidesteps mapping TOML keys to
+// resolved capability keys (`thinking_modes` feeds `thinking`,
+// `structured_output` feeds `json_schema`, several feed the `cache_control`
+// composite) — the runtime does the mapping for us, both times.
+//
+// SCOPE
+// Offline and deterministic: capability resolution is a pure registry lookup, no
+// network and no LLM. This guard owns "does a Burin row override by omission".
+// It says nothing about whether a stated override is a good idea — that is what
+// `check-catalog-tool-format-footgun` and the provider overlay audit are for.
+import { require_evidence } from "./lib/gate-evidence"
+
+type OverlayRow = {provider: string, model_match: string, layered: bool, body: string}
+
+type CapabilityDrop = {field: string, as_written: string, inherited: string}
+
+type CapabilityFinding = {provider: string, model_match: string, dropped: list<CapabilityDrop>}
+
+/**
+ * Rows that intentionally replace Harn's row wholesale. Each entry needs a
+ * reason a reader can check, because every waiver here re-opens the exact class
+ * this gate exists to close. Empty today, and it should stay that way: the
+ * remedy for a flagged row is `extends = true`, not an entry here.
+ */
+pub const REPLACEMENT_WAIVERS: dict<string, string> = {}
+
+fn manifest_path(fs: HarnessFs) -> string {
+  return path_join(path_normalize(path_join(fs.source_dir(), "..")), "harn.toml")
+}
+
+/**
+ * The `[capabilities]` section of `harn.toml`, re-rendered as a standalone
+ * capabilities document (`[[provider.X]]` rather than
+ * `[[capabilities.provider.X]]`) — the shape `provider_capabilities_install`
+ * accepts. Mirrors what `generate-model-catalog.ts` projects into
+ * `--capabilities-overlay`, so this gate reads the same overlay generation does.
+ */
+pub fn capability_section(source: string) -> string {
+  let out = []
+  let copying = false
+  for line in source.split("\n") {
+    const trimmed = line.trim()
+    if trimmed.starts_with("[[capabilities.") {
+      out = out + ["[[" + trimmed.slice(15, len(trimmed) - 2) + "]]"]
+      copying = true
+      continue
+    }
+    if trimmed.starts_with("[capabilities.") {
+      out = out + ["[" + trimmed.slice(14, len(trimmed) - 1) + "]"]
+      copying = true
+      continue
+    }
+    if trimmed.starts_with("[") {
+      copying = false
+    }
+    if copying {
+      out = out + [line]
+    }
+  }
+  return out.join("\n") + "\n"
+}
+
+/**
+ * One entry per `[[capabilities.provider.X]]` row: its provider, its
+ * `model_match`, whether it already sets `extends`, and its verbatim TOML body.
+ * Parsed from the manifest text rather than a TOML decode so each row's source
+ * can be re-emitted with one line added.
+ */
+pub fn overlay_rows(section: string) -> list<OverlayRow> {
+  let rows: list<OverlayRow> = []
+  let provider = ""
+  let body: list<string> = []
+  fn flush(prov: string, lines: list<string>) -> list<OverlayRow> {
+    if len(prov) == 0 {
+      return []
+    }
+    let model_match = ""
+    let layered = false
+    for line in lines {
+      const trimmed = line.trim()
+      if trimmed.starts_with("model_match") {
+        const parts = trimmed.split("\"")
+        model_match = to_string(parts[1] ?? "")
+      }
+      if trimmed.starts_with("extends") && trimmed.contains("true") {
+        layered = true
+      }
+    }
+    return [{provider: prov, model_match: model_match, layered: layered, body: lines.join("\n")}]
+  }
+  for line in section.split("\n") {
+    const trimmed = line.trim()
+    if trimmed.starts_with("[[provider.") {
+      rows = rows + flush(provider, body)
+      provider = trimmed.slice(11, len(trimmed) - 2)
+      body = []
+      continue
+    }
+    if len(provider) > 0 && !trimmed.starts_with("#") && len(trimmed) > 0 {
+      body = body + [line]
+    }
+  }
+  return rows + flush(provider, body)
+}
+
+/**
+ * A concrete model id that exercises `pattern`. A trailing `*` is dropped rather
+ * than filled: `qwen/qwen3.6-plus*` probes as `qwen/qwen3.6-plus`, a real id that
+ * still matches the row. Filling the wildcard instead (`...plusprobe`) silently
+ * MISSES findings — it stops matching the narrower Harn rows a real id would
+ * reach, so the comparison runs against a weaker baseline and reports clean. That
+ * false negative was observed while building this gate, on the very row that
+ * motivated it.
+ */
+pub fn probe_model(pattern: string) -> string {
+  return pattern.replace("*", "")
+}
+
+/** Render one row as a standalone capabilities document, optionally extended. */
+fn row_document(row: OverlayRow, extend: bool) -> string {
+  const header = "[[provider." + row.provider + "]]\n"
+  const extends_line = if extend && !row.layered {
+    "extends = true\n"
+  } else {
+    ""
+  }
+  return header + extends_line + row.body + "\n"
+}
+
+/**
+ * Field names where resolving the row as written differs from resolving it with
+ * `extends = true` — i.e. fields the row changed without naming them.
+ */
+pub fn silent_drops(llm: HarnessLlm, row: OverlayRow) -> list<CapabilityDrop> {
+  const provider = row.provider
+  const model = probe_model(row.model_match)
+  llm.provider_capabilities_install(row_document(row, false))
+  const as_written = llm.provider_capabilities(provider, model)
+  llm.provider_capabilities_install(row_document(row, true))
+  const extended = llm.provider_capabilities(provider, model)
+  llm.provider_capabilities_clear()
+  let dropped: list<CapabilityDrop> = []
+  for key in as_written.keys() {
+    if to_string(as_written[key]) != to_string(extended[key]) {
+      dropped = dropped
+        + [
+          {field: key, as_written: to_string(as_written[key]), inherited: to_string(extended[key])},
+        ]
+    }
+  }
+  return dropped
+}
+
+/** Every overlay row that overrides at least one field by omission. */
+pub fn find_field_drops(llm: HarnessLlm, manifest_source: string) -> list<CapabilityFinding> {
+  const rows = overlay_rows(capability_section(manifest_source))
+  let findings: list<CapabilityFinding> = []
+  let evaluated = 0
+  for row in rows {
+    if len(row.model_match) == 0 {
+      continue
+    }
+    evaluated = evaluated + 1
+    if row.layered {
+      continue
+    }
+    const key = row.provider + " " + row.model_match
+    if REPLACEMENT_WAIVERS[key] != nil {
+      continue
+    }
+    const dropped = silent_drops(llm, row)
+    if len(dropped) > 0 {
+      findings = findings
+        + [{provider: row.provider, model_match: row.model_match, dropped: dropped}]
+    }
+  }
+  // A manifest whose capability section moved, or a parser that stopped
+  // recognizing row headers, would iterate nothing and report a clean repo.
+  // Assert on rows actually resolved, not rows walked.
+  require_evidence(evaluated, "check-capability-overlay-field-drops", "capability overlay rows")
+  return findings
+}
+
+fn main(harness: Harness) {
+  const source = harness.fs.read_text(manifest_path(harness.fs))
+  if source == nil {
+    throw "harn.toml is missing at " + manifest_path(harness.fs)
+  }
+  const findings = find_field_drops(harness.llm, to_string(source))
+  if len(findings) == 0 {
+    harness.stdio.println(
+      "check-capability-overlay-field-drops: OK — no harn.toml capability row changes a field "
+        + "it does not state.",
+    )
+    return nil
+  }
+  harness.stdio.eprintln(
+    "check-capability-overlay-field-drops: SILENT CAPABILITY OVERRIDE — a harn.toml capability\n"
+      + "  row changes fields it never states. Harn capability lookup is first-match-wins with NO\n"
+      + "  field-wise merge, so a row without `extends = true` wins WHOLE and every field it omits\n"
+      + "  reverts to a default, discarding what Harn declared. Add `extends = true` to the row so\n"
+      + "  it layers the fields it sets and inherits the rest.\n",
+  )
+  for finding in findings {
+    harness.stdio.eprintln(
+      "    provider." + finding.provider + " model_match=\""
+        + finding.model_match
+        + "\":",
+    )
+    for drop in finding.dropped {
+      harness.stdio.eprintln(
+        "      " + drop.field + ": row resolves "
+          + drop.as_written
+          + ", Harn declares "
+          + drop.inherited,
+      )
+    }
+  }
+  harness.runtime.exit(1)
+}

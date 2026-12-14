@@ -1,0 +1,77 @@
+import { TurnFacts, TurnInput } from "./input"
+import { NextAction, TurnAction, TurnReply } from "./model"
+
+type SavedAction = {
+  identity: string,
+  action: TurnAction,
+  rule: string,
+  reply: TurnReply,
+  format: "empty" | "text" | "record",
+  allow_advice?: bool,
+}
+
+fn scope_key(session_id: string) -> string {
+  return "burin.recovery.${session_id}.active_turn"
+}
+
+fn saved_key(turn: TurnFacts) -> string {
+  return "burin.recovery.${turn.session_id}.${turn.kind}.last_action"
+}
+
+/** Start a user turn or workflow stage, including when it reuses a session. */
+pub fn begin_recovery_scope(runtime: HarnessRuntime, session_id: string) -> nil {
+  const key = scope_key(session_id)
+  runtime.store_set(key, (to_int(runtime.store_get(key)) ?? 0) + 1)
+  return nil
+}
+
+fn identity(runtime: HarnessRuntime, turn: TurnFacts) -> string {
+  return sha256(
+    json_stringify(
+      {
+        scope: runtime.store_get(scope_key(turn.session_id)),
+        input: pick(turn.input, keys(schema_of(TurnInput).properties)),
+      },
+    ),
+  )
+}
+
+pub fn cached_turn_action(runtime: HarnessRuntime, turn: TurnFacts) -> NextAction? {
+  if !turn.session_id || turn.iteration == nil
+    || runtime.store_get(scope_key(turn.session_id)) == nil {
+    return nil
+  }
+  const value = runtime.store_get(saved_key(turn))
+  if value == nil {
+    return nil
+  }
+  const saved = schema_expect(value, schema_of(SavedAction))
+  if saved.identity != identity(runtime, turn) {
+    return nil
+  }
+  return NextAction {
+    action: saved.action,
+    rule: saved.rule,
+    reply: saved.reply,
+    format: saved.format,
+    allow_advice: saved.allow_advice ?? false,
+  }
+}
+
+pub fn remember_turn_action(runtime: HarnessRuntime, turn: TurnFacts, chosen: NextAction) -> nil {
+  if turn.session_id && turn.iteration != nil
+    && runtime.store_get(scope_key(turn.session_id)) != nil {
+    runtime.store_set(
+      saved_key(turn),
+      {
+        identity: identity(runtime, turn),
+        action: chosen.action,
+        rule: chosen.rule,
+        reply: chosen.reply,
+        format: chosen.format,
+        allow_advice: chosen.allow_advice,
+      },
+    )
+  }
+  return nil
+}

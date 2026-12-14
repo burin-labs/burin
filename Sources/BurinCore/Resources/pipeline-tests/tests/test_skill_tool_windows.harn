@@ -1,0 +1,62 @@
+// Phase 2b — task-scoped tool windows. The ops skills (github-pr-lifecycle,
+// git-worktrees) previously shipped `allowed-tools: ["*"]`, which the skill
+// activator treats as "no restriction" (agent/skills.harn: the union is
+// unrestricted when it is empty or contains "*"). That makes the whole tool
+// surface visible while a narrow ops workflow runs — exactly the distractor
+// load that degrades tool selection.
+//
+// These tests pin the narrowing: each ops skill now declares the concrete
+// toolset its workflow uses, so activating it scopes the turn to that set.
+// The mechanism itself already exists in harn-stdlib; this proves the skill
+// CONTENT engages it (the frontmatter parsed to a non-wildcard list) and does
+// not silently drop back to the unrestricted "*" path.
+import { bundled_skill_registry } from "../../pipelines/lib/host/adapter"
+
+const PR_LIFECYCLE_TOOLS: list = ["git", "run", "read", "edit", "write", "verify", "glob", "search"]
+
+const WORKTREE_TOOLS: list = ["git", "run", "read", "verify", "glob", "search"]
+
+fn allowed_for(harness: Harness, skill_name: string) -> list {
+  const entry = skill_find(bundled_skill_registry(harness), skill_name)
+  assert(entry != nil, "bundled registry must contain '${skill_name}'")
+  return entry?.allowed_tools ?? []
+}
+
+pipeline test_pr_lifecycle_scopes_to_its_workflow_toolset(harness: Harness) {
+  const allowed = allowed_for(harness, "github-pr-lifecycle")
+  assert(
+    allowed == PR_LIFECYCLE_TOOLS,
+    "github-pr-lifecycle should scope to its ops toolset; got: ${json_stringify(allowed)}",
+  )
+  // The whole point: it must NOT be the unrestricted wildcard.
+  assert(!allowed.contains("*"), "github-pr-lifecycle must not fall back to the '*' wildcard")
+  // The structured git tool (which carries open_pr/pr_view/pr_checks/pr_merge)
+  // is the load-bearing verb surface for this workflow.
+  assert(allowed.contains("git"), "PR lifecycle must keep the structured git tool")
+}
+
+pipeline test_worktrees_scopes_to_its_workflow_toolset(harness: Harness) {
+  const allowed = allowed_for(harness, "git-worktrees")
+  assert(
+    allowed == WORKTREE_TOOLS,
+    "git-worktrees should scope to its ops toolset; got: ${json_stringify(allowed)}",
+  )
+  assert(!allowed.contains("*"), "git-worktrees must not fall back to the '*' wildcard")
+  assert(allowed.contains("git"), "worktree workflow must keep the structured git tool")
+}
+
+pipeline test_ops_skills_prune_the_heavy_surface(harness: Harness) {
+  // Narrowing is only useful if it actually drops distractors. Neither ops
+  // skill should expose the subagent / web / dashboard tools a PR or worktree
+  // flow never needs — those are the schemas whose presence dilutes selection.
+  const pruned: list = ["subagent", "web_search", "web_fetch", "dashboard_write_bulletin"]
+  for skill_name in ["github-pr-lifecycle", "git-worktrees"] {
+    const allowed = allowed_for(harness, skill_name)
+    for pruned_tool in pruned {
+      assert(
+        !allowed.contains(pruned_tool),
+        "'${skill_name}' should prune '${pruned_tool}' from its scoped window; got: ${json_stringify(allowed)}",
+      )
+    }
+  }
+}

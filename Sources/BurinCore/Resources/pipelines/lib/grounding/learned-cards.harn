@@ -1,0 +1,850 @@
+import { LEARNED_GOTCHA_CARDS_FLAG_KEY, treatment_enabled } from "../host/feature-flags"
+import { host_metadata_get, host_metadata_save, host_metadata_set } from "../host/metadata"
+import { path_pattern_matches } from "../tools/path-utils"
+import { compiler_diagnostic_signature_matches } from "./compiler-diagnostic-signatures"
+
+/**
+ * lib/grounding/learned-cards.harn
+ *
+ * CROSS-RUN LEARNED GROUNDING CARDS — the compounding link the loop was missing.
+ *
+ * ── Why this exists (closing the learning loop) ──
+ *
+ * Promoted lessons are matched to a recurring diagnostic rather than to a
+ * hand-maintained list of compiler errors.
+ *
+ * The reflection loop (`lib/runtime/reflection.harn`) already CAPTURES the fix:
+ * when a run recovers from a build/dep error mid-flight (`recovered_llm`) or
+ * fails after real errors (`failure_llm`), it distills a generalizable lesson and
+ * persists it to `lessons.md` + the per-directory `build_gotchas` namespace. But
+ * those captured lessons were originally re-injected PASSIVELY into the system
+ * prompt (lessons plus the now-retired context builder's build_gotchas section),
+ * dump-everything, no relevance ranking, and NEVER on the SHARP reactive path the
+ * static cards use. So a gotcha the agent learned the hard way last run is in
+ * context as one bullet among many, not delivered AT the exact error next run.
+ *
+ * This module is the missing edge: it turns a captured lesson + the error
+ * signature it recovered from into a LEARNED CARD, stored hierarchically per
+ * directory (same `host_metadata_*` substrate as `build_gotchas`), and lets
+ * `learned-card-feedback.harn` deliver a promoted lesson when that diagnostic
+ * recurs, deduplicated per lesson and session.
+ *
+ * ── Anti-overfit: cross-run confirmation before a learned card fires ──
+ *
+ * The SOTA failure mode (memory poisoning / overfit one-off "lessons") is real
+ * and severe. A single run is an anecdote, not a lesson — and a false-PASS or a
+ * spurious distillation must NOT poison the store into delivering wrong advice on
+ * every future run. So a learned card is PROBATIONARY until it has been
+ * independently rediscovered: its `confidence` (a count of distinct runs that hit
+ * the same normalized signature AND captured a lesson for it) must reach
+ * `LEARNED_CARD_PROMOTE_MIN` before `matching_learned_card` will return it. One
+ * run writes the card at confidence 1 (invisible); the SECOND run that hits the
+ * same wall bumps it to 2 and arms it. This mirrors the eval discipline: N=1 is
+ * not convergence evidence.
+ *
+ * ── Provenance + recency ──
+ *
+ * Each card carries `first_seen` / `last_seen` timestamps and a `confidence`
+ * count, so the store is auditable and a stale/poisoned card is traceable. The
+ * store is capped per directory (oldest-by-last_seen evicted) so it never grows
+ * unbounded.
+ *
+ * ── Flag gate (default OFF) ──
+ *
+ * Both the WRITE (`persist_learned_cards`) and the READ (`matching_learned_card`)
+ * are gated by `agent.learned_gotcha_cards` through the blessed `treatment_enabled`
+ * resolver. With the flag OFF, capture is a no-op and retrieval returns nil, so
+ * the loop is byte-for-byte identical to baseline. The feedback subscriber uses
+ * this same flag; it has no dependency on another grounding treatment.
+ */
+// The flag gate (`learned_gotcha_cards_enabled` / `learned_gotcha_cards_flag_key`)
+// lives in lib/host/feature-flags.harn alongside every other treatment gate, so
+// this module imports it rather than re-declaring it.
+
+// -------------------------------------------------------------------------------------------------
+// Tunables.
+// -------------------------------------------------------------------------------------------------
+
+// A learned card must be independently rediscovered across at least this many
+// distinct runs before it is eligible to fire (anti-overfit: N=1 is an anecdote).
+const LEARNED_CARD_PROMOTE_MIN: int = 2
+
+// Per-directory storage cap (oldest-by-last_seen evicted past this). Keeps the
+// hierarchical namespace bounded, mirroring build_gotchas' 20-bullet ceiling.
+const LEARNED_CARD_DIR_CAP: int = 24
+
+/** The metadata namespace the learned cards live under (sibling to build_gotchas). */
+fn learned_cards_namespace() -> string {
+  return "learned_gotcha_cards"
+}
+
+/** The structured gotcha namespace is intentionally separate from prose cards. */
+pub fn structured_gotcha_cards_namespace() -> string {
+  return "structured_gotcha_cards_v1"
+}
+
+/** Current structured gotcha card schema version. */
+pub fn structured_gotcha_card_schema_version() -> int {
+  return 1
+}
+
+// -------------------------------------------------------------------------------------------------
+// Signature normalization (the dedup/match KEY).
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Normalize a raw error line into a stable signature: strip the diagnostic's own
+ * `path:line:col:` location prefix, collapse timestamps / durations / temp paths,
+ * lower-case, and squeeze whitespace. The same error CLASS at a shifting
+ * `file:line:col` yields ONE signature, so a card learned at `schema.zig:132:13`
+ * still matches the recurrence at `schema.zig:104:9`. This learning key always
+ * collapses diagnostic locations, independently of the no-progress flag.
+ */
+pub fn learned_card_signature(line: string) -> string {
+  const raw = to_string(line ?? "")
+  guard raw.trim() else {
+    return ""
+  }
+  return raw
+    |> regex_replace(r"\d{4}-\d{2}-\d{2}[T ][0-9:\.]+(?:Z|[+-]\d{2}:?\d{2})?", "<ts>", _)
+    |> regex_replace(r"\b\d+(?:\.\d+)?(?:ns|us|ms|s|sec|secs|seconds|m|h)\b", "<dur>", _)
+    |> regex_replace(r"(?:/private)?/tmp/[A-Za-z0-9._/-]+", "/tmp/<temp>", _)
+    |> regex_replace(r"/var/folders/[A-Za-z0-9/_\.-]+", "/var/folders/<temp>", _)
+    |> regex_replace(r"^([\w./\\-]+):\d+(:\d+)?: ", "$1: ", _)
+    |> regex_replace(r"\s+", " ", _)
+    |> { collapsed -> collapsed.trim().lower() }
+}
+
+/** True when a line carries failure identity (a real diagnostic, not a header). */
+fn line_carries_failure(harness: Harness, line: string) -> bool {
+  return compiler_diagnostic_signature_matches(harness, line, "failure_identity")
+}
+
+/** True when a line carries a `path.ext:line` source-location pointer. */
+fn line_has_source_location(line: string) -> bool {
+  const pattern =
+    r"(?i)[A-Za-z0-9_./~@+-]+\.(?:go|rs|py|tsx?|jsx?|swift|java|kts?|rb|php|c|cc|cpp|cxx|h|hpp|hh|cs|scala|sc|zig|exs?)[:(]\d+"
+  return regex_match(pattern, to_string(line ?? "")) != nil
+}
+
+/**
+ * Pull the single most-signal error line out of a captured error sample. The
+ * reflection loop stores error samples as `"<tool>: <body>"`; the body is often
+ * multi-line — a generic runner header (`Command failed (exit 1): ...`) followed
+ * by the real diagnostic (`path:line:col: error: ...`). We PREFER a line that
+ * carries a `path:line` source-location pointer (the diagnostic itself), then
+ * fall back to the first failure-bearing line, so the signature keys on the
+ * actual error class — not the runner's "command failed" wrapper, which would
+ * collapse every distinct compile error into one useless signature. Returns ""
+ * when no error-bearing line is found (the sample is then skipped).
+ */
+pub fn learned_card_error_line(harness: Harness, sample: string) -> string {
+  const text = to_string(sample ?? "")
+  guard text else {
+    return ""
+  }
+  let first_failure: string = ""
+  for raw_line in text.split("\n") {
+    const line = raw_line.trim()
+    if !line || !line_carries_failure(harness, line) {
+      continue
+    }
+    if line_has_source_location(line) {
+      return line
+    }
+    if !first_failure {
+      first_failure = line
+    }
+  }
+  return first_failure
+}
+
+// -------------------------------------------------------------------------------------------------
+// Structured scoped gotcha cards (matcher/action data model).
+// -------------------------------------------------------------------------------------------------
+
+fn dict_string(value: dict, primary: string, secondary: string = "") -> string {
+  if secondary {
+    return to_string(value[primary] ?? value[secondary] ?? "").trim()
+  }
+  return to_string(value[primary] ?? "").trim()
+}
+
+fn normalized_signature_text(harness: Harness, text: string) -> string {
+  const line = learned_card_error_line(harness, text)
+  return learned_card_signature(line ? line : text)
+}
+
+fn structured_gotcha_schema_version(card: dict) -> int {
+  return to_int(card?.schema_version ?? card?.schemaVersion) ?? 0
+}
+
+/** True when a structured card has enough independent observations to fire. */
+pub fn structured_gotcha_card_armed(card: dict) -> bool {
+  if type_of(card) != "dict" {
+    return false
+  }
+  if structured_gotcha_schema_version(card) != structured_gotcha_card_schema_version() {
+    return false
+  }
+  return (to_int(card?.confidence) ?? 0) >= LEARNED_CARD_PROMOTE_MIN
+}
+
+fn normalized_toolchain(value: string) -> string {
+  return to_string(value ?? "").trim().lower()
+}
+
+fn context_toolchain(context: dict) -> string {
+  const explicit = dict_string(context, "toolchain", "toolchainId")
+  if explicit {
+    return normalized_toolchain(explicit)
+  }
+  return normalized_toolchain(
+    to_string(context?.language_id ?? context?.language ?? context?.tool ?? ""),
+  )
+}
+
+fn context_version(context: dict) -> string {
+  const explicit = dict_string(context, "version", "toolchainVersion")
+  if explicit {
+    return explicit
+  }
+  return dict_string(context, "toolchain_version")
+}
+
+fn context_path(context: dict) -> string {
+  for key in ["path", "file_path", "dir", "directory", "cwd", "working_dir"] {
+    const value = to_string(context[key] ?? "").trim()
+    if value {
+      return value
+    }
+  }
+  return ""
+}
+
+fn context_diagnostic(context: dict) -> string {
+  for key in ["diagnostic", "error", "stderr", "output", "text"] {
+    const value = to_string(context[key] ?? "").trim()
+    if value {
+      return value
+    }
+  }
+  return ""
+}
+
+fn structured_version_token(value: string) -> string {
+  let normalized = to_string(value ?? "").trim().lower()
+  while len(normalized) > 1 && normalized.starts_with("v") && regex_match(r"^\d", normalized[1:]) {
+    normalized = normalized[1:]
+  }
+  normalized = regex_replace(r"\+.*$", "", normalized)
+  normalized = regex_replace(r"^[^0-9a-z]+", "", normalized)
+  return normalized.replace("-", ".")
+}
+
+fn structured_version_segment_compare(left: string, right: string) -> int {
+  const l = regex_replace(r"[^0-9a-z]+", "", to_string(left ?? "").trim().lower())
+  const r = regex_replace(r"[^0-9a-z]+", "", to_string(right ?? "").trim().lower())
+  if !l && !r {
+    return 0
+  }
+  const left_numeric = regex_match(r"^\d+$", l) || (!l && regex_match(r"^\d+$", r))
+  const right_numeric = regex_match(r"^\d+$", r) || (!r && regex_match(r"^\d+$", l))
+  if left_numeric && right_numeric {
+    const li = to_int(l ? l : "0") ?? 0
+    const ri = to_int(r ? r : "0") ?? 0
+    if li < ri {
+      return -1
+    }
+    if li > ri {
+      return 1
+    }
+    return 0
+  }
+  if l < r {
+    return -1
+  }
+  if l > r {
+    return 1
+  }
+  return 0
+}
+
+fn structured_version_compare(left: string, right: string) -> int {
+  const left_norm = structured_version_token(left)
+  const right_norm = structured_version_token(right)
+  if !left_norm && !right_norm {
+    return 0
+  }
+  if !left_norm {
+    return -1
+  }
+  if !right_norm {
+    return 1
+  }
+  const left_parts = left_norm.split(".")
+  const right_parts = right_norm.split(".")
+  const total = max(len(left_parts), len(right_parts))
+  let idx: int = 0
+  while idx < total {
+    const l = if idx < len(left_parts) {
+      to_string(left_parts[idx] ?? "")
+    } else {
+      ""
+    }
+    const r = if idx < len(right_parts) {
+      to_string(right_parts[idx] ?? "")
+    } else {
+      ""
+    }
+    const cmp = structured_version_segment_compare(l, r)
+    if cmp != 0 {
+      return cmp
+    }
+    idx = idx + 1
+  }
+  return 0
+}
+
+fn structured_version_constraint_matches(version: string, raw_constraint: string) -> bool {
+  const constraint = to_string(raw_constraint ?? "").trim()
+  guard constraint else {
+    return true
+  }
+  let op = "=="
+  let expected = constraint
+  if constraint.starts_with(">=") {
+    op = ">="
+    expected = constraint[2:].trim()
+  } else if constraint.starts_with("<=") {
+    op = "<="
+    expected = constraint[2:].trim()
+  } else if constraint.starts_with("==") {
+    op = "=="
+    expected = constraint[2:].trim()
+  } else if constraint.starts_with(">") {
+    op = ">"
+    expected = constraint[1:].trim()
+  } else if constraint.starts_with("<") {
+    op = "<"
+    expected = constraint[1:].trim()
+  } else if constraint.starts_with("=") {
+    op = "=="
+    expected = constraint[1:].trim()
+  }
+  guard expected else {
+    return true
+  }
+  const cmp = structured_version_compare(version, expected)
+  if op == ">=" {
+    return cmp >= 0
+  }
+  if op == ">" {
+    return cmp > 0
+  }
+  if op == "<=" {
+    return cmp <= 0
+  }
+  if op == "<" {
+    return cmp < 0
+  }
+  return cmp == 0
+}
+
+/** Toolchain-agnostic versionRange matcher for structured gotcha cards. */
+pub fn structured_gotcha_version_matches(version_range: string, version: string) -> bool {
+  const range = to_string(version_range ?? "").trim()
+  if !range || range == "*" {
+    return true
+  }
+  const actual = to_string(version ?? "").trim()
+  guard actual else {
+    return false
+  }
+  const normalized_range = regex_replace(r"(>=|<=|==|=|>|<)\s+", "$1", range.replace(",", " "))
+  let saw_constraint = false
+  for token in normalized_range.split(" ") {
+    const constraint = to_string(token ?? "").trim()
+    if !constraint {
+      continue
+    }
+    saw_constraint = true
+    if !structured_version_constraint_matches(actual, constraint) {
+      return false
+    }
+  }
+  return saw_constraint
+}
+
+fn structured_matcher_toolchain_matches(matcher: dict, context: dict) -> bool {
+  const required = normalized_toolchain(dict_string(matcher, "toolchain"))
+  if !required {
+    return true
+  }
+  const actual = context_toolchain(context)
+  if !actual {
+    return false
+  }
+  return actual == required
+}
+
+fn structured_matcher_version_matches(matcher: dict, context: dict) -> bool {
+  const range = dict_string(matcher, "version_range", "versionRange")
+  if !range {
+    return true
+  }
+  return structured_gotcha_version_matches(range, context_version(context))
+}
+
+fn structured_matcher_dir_matches(matcher: dict, context: dict) -> bool {
+  const dir_glob = dict_string(matcher, "dir_glob", "dirGlob")
+  if !dir_glob {
+    return true
+  }
+  const path = context_path(context)
+  if !path {
+    return false
+  }
+  return path_pattern_matches(dir_glob, path)
+}
+
+fn structured_matcher_error_matches(harness: Harness, matcher: dict, context: dict) -> bool {
+  const expected = dict_string(matcher, "error_signature", "errorSignature")
+  if !expected {
+    return true
+  }
+  const actual_text = context_diagnostic(context)
+  guard actual_text else {
+    return false
+  }
+  const expected_signature = normalized_signature_text(harness, expected)
+  const actual_signature = normalized_signature_text(harness, actual_text)
+  guard expected_signature && actual_signature else {
+    return false
+  }
+  return actual_signature.contains(expected_signature)
+    || expected_signature.contains(actual_signature)
+}
+
+/** True when a structured gotcha card's scoped matcher applies to `context`. */
+pub fn structured_gotcha_card_matches(harness: Harness, card: dict, context: dict) -> bool {
+  if !structured_gotcha_card_armed(card) {
+    return false
+  }
+  const matcher = card?.matcher ?? {}
+  if type_of(matcher) != "dict" {
+    return false
+  }
+  return structured_matcher_toolchain_matches(matcher, context)
+    && structured_matcher_version_matches(matcher, context)
+    && structured_matcher_dir_matches(matcher, context)
+    && structured_matcher_error_matches(harness, matcher, context)
+}
+
+/** Return the action payload for a matched structured card, or `{}` for malformed cards. */
+pub fn structured_gotcha_card_action(card: dict) -> dict {
+  if type_of(card?.action) == "dict" {
+    return card?.action ?? {}
+  }
+  return {}
+}
+
+fn structured_gotcha_action_dict(action: dict, snake_key: string, camel_key: string = "") -> dict {
+  const value = if camel_key {
+    action[snake_key] ?? action[camel_key] ?? {}
+  } else {
+    action[snake_key] ?? {}
+  }
+  if type_of(value) == "dict" {
+    return value
+  }
+  return {}
+}
+
+fn structured_gotcha_append_env_value(existing: any, value: any) -> string {
+  const base = to_string(existing ?? "").trim()
+  const addition = to_string(value ?? "").trim()
+  if !addition {
+    return base
+  }
+  if !base {
+    return addition
+  }
+  return base + " " + addition
+}
+
+/**
+ * Build an environment patch from every armed structured card matching `context`.
+ * `action.env` sets deterministic values; `action.envAppend` appends shell-flag
+ * fragments onto an existing/base value. The caller remains responsible for
+ * choosing where to apply the returned patch.
+ */
+pub fn structured_gotcha_env_action_patch(
+  harness: Harness,
+  cards: list,
+  context: dict,
+  base_env: dict = {},
+) -> dict {
+  let patch: dict = {}
+  for card in cards ?? [] {
+    if !structured_gotcha_card_matches(harness, card, context) {
+      continue
+    }
+    const action = structured_gotcha_card_action(card)
+    const env = structured_gotcha_action_dict(action, "env")
+    for key in keys(env).sorted() {
+      const name = to_string(key ?? "").trim()
+      const value = to_string(env[name] ?? "").trim()
+      if name && value {
+        patch = patch + {[name]: value}
+      }
+    }
+    const append_env = structured_gotcha_action_dict(action, "env_append", "envAppend")
+    for key in keys(append_env).sorted() {
+      const name = to_string(key ?? "").trim()
+      const value = to_string(append_env[name] ?? "").trim()
+      if name && value {
+        patch = patch
+          + {[name]: structured_gotcha_append_env_value(patch[name] ?? base_env[name], value)}
+      }
+    }
+  }
+  return patch
+}
+
+// -------------------------------------------------------------------------------------------------
+// Capture (the WRITE half).
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Directories to scope the learned cards to: the dirname of each edited path
+ * (so a card learned while editing under `scala/` resurfaces there), or `"."`
+ * when no edits were recorded. Deduped, mirroring `persist_build_gotchas`.
+ */
+fn learned_card_dirs(write_paths: list) -> list {
+  let dirs: list = []
+  for p in write_paths ?? [] {
+    const parent = dirname(to_string(p ?? "")) ?? ""
+    const dir = parent ? parent : "."
+    if !dirs.contains(dir) {
+      dirs = dirs + [dir]
+    }
+  }
+  if (dirs.count ?? 0) == 0 {
+    dirs = ["."]
+  }
+  return dirs
+}
+
+/** Find the card with `signature` in an existing card list, or nil. */
+fn find_card(cards: list, signature: string) -> dict? {
+  for card in cards ?? [] {
+    if to_string(card?.signature ?? "") == signature {
+      return card
+    }
+  }
+  return nil
+}
+
+/** Replace (or append) the card carrying `signature` in `cards`. */
+fn upsert_card(cards: list, updated: dict) -> list {
+  const signature = to_string(updated?.signature ?? "")
+  let out: list = []
+  let replaced = false
+  for card in cards ?? [] {
+    if to_string(card?.signature ?? "") == signature {
+      out = out + [updated]
+      replaced = true
+    } else {
+      out = out + [card]
+    }
+  }
+  if !replaced {
+    out = out + [updated]
+  }
+  return out
+}
+
+/** Cap a card list to `LEARNED_CARD_DIR_CAP`, evicting the oldest by `last_seen`. */
+fn cap_cards(cards: list) -> list {
+  const total = cards.count ?? 0
+  if total <= LEARNED_CARD_DIR_CAP {
+    return cards
+  }
+  // Stable insertion sort by last_seen DESC, then keep the freshest CAP.
+  let sorted: list = []
+  for card in cards {
+    let inserted = false
+    let next: list = []
+    for existing in sorted {
+      const card_ts = to_string(card?.last_seen ?? "")
+      const existing_ts = to_string(existing?.last_seen ?? "")
+      if !inserted && card_ts > existing_ts {
+        next = next + [card]
+        inserted = true
+      }
+      next = next + [existing]
+    }
+    if !inserted {
+      next = next + [card]
+    }
+    sorted = next
+  }
+  return sorted[0:LEARNED_CARD_DIR_CAP]
+}
+
+/**
+ * The directive a learned card delivers: the generalizable lesson the reflection
+ * loop captured, prefixed so the model knows it is a learned recurrence fix. Kept
+ * short — the lesson bullet is already generalization-filtered by
+ * `lesson_is_generalizable`. Returns "" when there is no lesson to teach.
+ */
+fn learned_card_directive(lesson: string) -> string {
+  const trimmed = to_string(lesson ?? "").trim()
+  guard trimmed else {
+    return ""
+  }
+  // Strip a leading "- " bullet marker if present so the directive reads cleanly.
+  const body = trimmed.starts_with("- ") ? trimmed[2:len(trimmed)].trim() : trimmed
+  guard body else {
+    return ""
+  }
+  return "Learned from a prior session in this project: ${body} (This exact error recurred — apply the learned fix rather than re-deriving it.)"
+}
+
+/**
+ * CAPTURE: pair the run's dominant captured error signatures with the lessons the
+ * reflection distilled, and persist/bump them as learned cards scoped to the
+ * edited directories. Each (signature, lesson) becomes a probationary card at
+ * confidence 1; a rediscovery on a later run bumps confidence (arming it once it
+ * reaches `LEARNED_CARD_PROMOTE_MIN`). Best-effort: never throws into the
+ * reflection path. Returns the number of directories written.
+ *
+ * NO-OP when the `agent.learned_gotcha_cards` treatment is OFF, so the reflection
+ * write path is byte-identical to today by default.
+ *
+ * `error_samples` are the reflection's `factual_summary.error_samples`
+ * (`"<tool>: <body>"`), `lessons` the generalizable lesson bullets, `write_paths`
+ * the edited paths, `language` the run's primary language id (best-effort label).
+ */
+pub fn persist_learned_cards(
+  harness: Harness,
+  error_samples: list,
+  lessons: list,
+  write_paths: list,
+  language: string = "",
+) -> int {
+  if !treatment_enabled(harness, LEARNED_GOTCHA_CARDS_FLAG_KEY) {
+    return 0
+  }
+  // Build the candidate signatures from the captured error samples.
+  let signatures: list = []
+  for sample in error_samples ?? [] {
+    const line = learned_card_error_line(harness, to_string(sample ?? ""))
+    const sig = learned_card_signature(line)
+    if sig && !signatures.contains(sig) {
+      signatures = signatures + [sig]
+    }
+  }
+  // Build the directive from the FIRST non-empty generalizable lesson. The
+  // reflection already filtered to generalizable bullets; we pair the dominant
+  // captured error signature(s) with that distilled fix. A run with no lesson or
+  // no error signature contributes nothing.
+  let directive: string = ""
+  for lesson in lessons ?? [] {
+    const d = learned_card_directive(to_string(lesson ?? ""))
+    if d {
+      directive = d
+      break
+    }
+  }
+  guard (signatures.count ?? 0) > 0 && directive else {
+    return 0
+  }
+  const now = to_string(harness.clock.timestamp())
+  const lang = to_string(language ?? "").trim().lower()
+  const dirs = learned_card_dirs(write_paths)
+  let written = 0
+  for dir in dirs {
+    const existing = try {
+      host_metadata_get(harness.project, dir, learned_cards_namespace())
+    } catch {
+      {}
+    }
+    let cards = existing?.cards ?? []
+    for sig in signatures {
+      const prior = find_card(cards, sig)
+      if prior {
+        const bumped = prior
+          + {
+            confidence: (to_int(prior?.confidence) ?? 0) + 1,
+            last_seen: now,
+            // Keep the freshest directive — a later run may have a sharper lesson.
+            directive: directive,
+          }
+        cards = upsert_card(cards, bumped)
+      } else {
+        cards = upsert_card(
+          cards,
+          {
+            signature: sig,
+            directive: directive,
+            language: lang,
+            confidence: 1,
+            first_seen: now,
+            last_seen: now,
+          },
+        )
+      }
+    }
+    const capped = cap_cards(cards)
+    const set_ok = try {
+      host_metadata_set(harness.project, dir, learned_cards_namespace(), {cards: capped})
+      host_metadata_save(harness.project)
+      true
+    } catch {
+      false
+    }
+    if set_ok {
+      written = written + 1
+    }
+  }
+  return written
+}
+
+// -------------------------------------------------------------------------------------------------
+// Retrieve (the READ half — the SHARP reactive path).
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * The candidate directories to search for a learned card matching `text`: the
+ * project root (`"."`, where root-scoped cards live and the hierarchical resolve
+ * terminates) plus the dirname of every source path the failing diagnostic
+ * references (so a subtree-scoped card learned under `scala/` is found when the
+ * recurrence's diagnostic names a `scala/...` file). Format-level path scan over
+ * common source extensions — language-agnostic, no compiler-wording coupling.
+ * Deduped, root first. The hierarchical metadata resolve walks each dir up to the
+ * root, so this set is sufficient to reach every card that could apply.
+ */
+pub fn learned_card_candidate_dirs(text: string) -> list {
+  let dirs: list = ["."]
+  const body = to_string(text ?? "")
+  guard body else {
+    return dirs
+  }
+  const pattern =
+    r"(?i)([A-Za-z0-9_./~@+-]+\.(?:go|rs|py|tsx?|jsx?|swift|java|kts?|rb|php|c|cc|cpp|cxx|h|hpp|hh|cs|scala|sc|zig|exs?))[:(]"
+  // Scan line-by-line with the single-capture `regex_captures` (the builtin the
+  // codebase already uses; a diagnostic puts at most one source path per line).
+  for raw_line in body.split("\n") {
+    const line = raw_line.trim()
+    if !line {
+      continue
+    }
+    const caps = regex_captures(pattern, line)
+    if len(caps) == 0 {
+      continue
+    }
+    const path = to_string(caps[0]?.groups[0] ?? "")
+    if !path {
+      continue
+    }
+    const dir = dirname(path) ?? ""
+    if dir && dir != "." && !dirs.contains(dir) {
+      dirs = dirs + [dir]
+    }
+  }
+  return dirs
+}
+
+/** Read the (hierarchically resolved) learned cards stored on `dir`. */
+fn learned_cards_for_dir(project: HarnessProject, dir: string) -> list {
+  guard to_string(dir ?? "").trim() else {
+    return []
+  }
+  const meta = try {
+    host_metadata_get(project, dir, learned_cards_namespace())
+  } catch {
+    {}
+  }
+  return meta?.cards ?? []
+}
+
+/**
+ * True when a learned `card` is ARMED (eligible to fire): its confidence has
+ * reached the cross-run-confirmation floor AND, when a language is known on BOTH
+ * the card and the session, they agree. A card with no recorded language matches
+ * any session (an env/build idiom is often language-agnostic).
+ */
+fn learned_card_armed(card: dict, language_id: string) -> bool {
+  if (to_int(card?.confidence) ?? 0) < LEARNED_CARD_PROMOTE_MIN {
+    return false
+  }
+  const card_lang = to_string(card?.language ?? "").trim().lower()
+  const sess_lang = to_string(language_id ?? "").trim().lower()
+  if card_lang && sess_lang && card_lang != sess_lang {
+    return false
+  }
+  return true
+}
+
+/**
+ * RETRIEVE: the first ARMED learned card whose normalized signature is contained
+ * in the normalized failing `text`, searching the candidate directories the
+ * failing text references (plus the project root) most-specific-first. Returns
+ * nil when the treatment is OFF, no dir has an armed matching card, or `text`
+ * carries no failing line.
+ *
+ * Relevance is the signature SUBSTRING match on the same normalization the WRITE
+ * used, so a card learned at one `file:line:col` matches the recurrence at
+ * another. The de-dupe and delivery are the caller's
+ * (`learned-card-feedback.harn`) rather than this lookup.
+ *
+ * Returns `{id, directive}` with `id` set to `learned:<signature>` so repeated
+ * occurrences of a lesson share one identity.
+ */
+pub fn matching_learned_card(harness: Harness, language_id: string, text: string) -> dict? {
+  if !treatment_enabled(harness, LEARNED_GOTCHA_CARDS_FLAG_KEY) {
+    return nil
+  }
+  const normalized = learned_card_signature(learned_card_error_line(harness, to_string(text ?? "")))
+  guard normalized else {
+    return nil
+  }
+  const dirs = learned_card_candidate_dirs(to_string(text ?? ""))
+  let seen_dirs: list = []
+  for dir in dirs ?? [] {
+    const d = to_string(dir ?? "").trim()
+    if !d || seen_dirs.contains(d) {
+      continue
+    }
+    seen_dirs = seen_dirs + [d]
+    for card in learned_cards_for_dir(harness.project, d) {
+      if !learned_card_armed(card, language_id) {
+        continue
+      }
+      const sig = to_string(card?.signature ?? "")
+      const directive = to_string(card?.directive ?? "")
+      guard sig && directive else {
+        continue
+      }
+      // Substring match in EITHER direction: the live failing text usually
+      // contains the learned signature, but a learned signature captured from a
+      // longer multi-clause line may itself contain the live text. Either is a
+      // genuine recurrence of the same class.
+      if normalized.contains(sig) || sig.contains(normalized) {
+        return {id: "learned:${sig}", directive: directive}
+      }
+    }
+  }
+  return nil
+}
+
+// -------------------------------------------------------------------------------------------------
+// Test seam.
+// -------------------------------------------------------------------------------------------------
+
+/** The promotion floor (cross-run confirmations required to arm a card). */
+pub fn learned_card_promote_min() -> int {
+  return LEARNED_CARD_PROMOTE_MIN
+}

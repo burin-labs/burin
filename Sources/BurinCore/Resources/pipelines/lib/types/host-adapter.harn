@@ -1,0 +1,425 @@
+import { as_dict, as_list } from "coerce"
+import {
+  WorkflowArtifactSummary,
+  WorkflowStageSummary,
+  workflow_artifact_summary_from_value,
+  workflow_stage_summary_from_value,
+} from "workflow-checkpoint"
+
+/**
+ * An intentionally open, independently-versioned key/value payload.
+ *
+ * Host metadata, scanner command maps, and persisted workflow extras are
+ * extensible registries rather than records owned by this module. Keep their
+ * dynamic keys explicit in the type instead of disguising them as a fixed
+ * record.
+ */
+pub type HostValueMap = dict<string, unknown>
+
+/** Scanner/build command registry keyed by runner or command role. */
+pub type HostCommandMap = dict<string, string>
+
+/** One language row emitted by the workspace scanner. */
+pub struct ScanLanguageFact {
+  name: string
+  file_count: int
+  line_count: int
+}
+
+/** One file row emitted by the workspace scanner. */
+pub struct ScanFileFact {
+  relative_path: string
+  language: string
+  churn_score: float
+}
+
+/** Fixed scanner facts used by Harn's context and deterministic oracle paths. */
+pub struct ScanProjectFacts {
+  total_files: int
+  total_lines: int
+  languages: list<ScanLanguageFact>
+  test_commands: HostCommandMap
+  build_commands: HostCommandMap
+  detected_test_filter_template: string
+}
+
+/** Typed scan-result envelope. Unrecognized scanner additions stay in `raw`. */
+pub struct ScanResult {
+  project: ScanProjectFacts
+  files: list<ScanFileFact>
+}
+
+/** Stable prompt-facing summary projected from `ScanProjectFacts`. */
+pub struct ProjectScanSummary {
+  repo_map: string
+  lang_summary: string
+  overview: string
+}
+
+/** One independently discovered project root. `marker_language` comes from its project marker. */
+pub struct ProjectTopologyEntry {
+  path: string
+  name: string
+  marker_language: string
+  project_marker: string
+  parent_path: string
+}
+
+/** Fixed topology facts consumed by command routing and prompt assembly. */
+pub struct ProjectTopology {
+  workspace_roots: list<string>
+  active_roots: list<string>
+  projects: list<ProjectTopologyEntry>
+  project_count: int
+  is_monorepo: bool
+}
+
+/** Closed IDE context fields consumed by prompt assembly. */
+pub struct ProjectIDEContext {
+  user_rules: string
+  lsp_context: string
+  project_context: string
+}
+
+/** Closed tool-bearing event projection retained from a workflow transcript. */
+pub struct WorkflowTranscriptEvent {
+  kind: string
+  tool_name: string
+  status: string
+  rejected: bool
+  metadata: HostValueMap
+  arguments: HostValueMap
+  result: unknown
+}
+
+/** Transcript fields consumed by durable workflow checkpoint projection. */
+pub struct WorkflowTranscript {
+  events: list<WorkflowTranscriptEvent>
+}
+
+/** Closed tool-call span projection retained from a durable workflow run. */
+pub struct WorkflowTraceSpan {
+  kind: string
+  name: string
+  status: string
+  rejected: bool
+  metadata: HostValueMap
+  arguments: HostValueMap
+  result: unknown
+}
+
+/** Closed recorded tool-call projection retained from a durable workflow run. */
+pub struct WorkflowToolRecording {
+  tool_name: string
+  name: string
+  status: string
+  rejected: bool
+  arguments: HostValueMap
+  result: unknown
+}
+
+/** Stable project snapshot shape consumed by prompt-section assembly. */
+pub struct ProjectStateSnapshot {
+  project_root: string
+  scan: ProjectScanSummary
+  topology: ProjectTopology
+  test_commands: HostCommandMap
+  build_commands: HostCommandMap
+  ide_context: ProjectIDEContext
+  agent_instructions: string
+  lessons: string
+  mcp_config: string
+}
+
+/** Durable workflow run record fields the Harn adapter reads. */
+pub struct WorkflowRunRecord {
+  path: string
+  persisted_path: string
+  id: string
+  run_id: string
+  status: string
+  stages: list<WorkflowStageSummary>
+  artifacts: list<WorkflowArtifactSummary>
+  metadata: HostValueMap
+  usage: HostValueMap
+  transcript: WorkflowTranscript
+  trace_spans: list<WorkflowTraceSpan>
+  tool_recordings: list<WorkflowToolRecording>
+  verification_result: unknown
+  test_result: unknown
+  visible_text: string
+  text: string
+  raw: HostValueMap
+}
+
+fn workflow_stages_from_value(raw: unknown) -> list<WorkflowStageSummary> {
+  let stages: list<WorkflowStageSummary> = []
+  for stage in as_list(raw) {
+    stages = stages + [workflow_stage_summary_from_value(stage)]
+  }
+  return stages
+}
+
+fn workflow_artifacts_from_value(raw: unknown) -> list<WorkflowArtifactSummary> {
+  let artifacts: list<WorkflowArtifactSummary> = []
+  for artifact in as_list(raw) {
+    artifacts = artifacts + [workflow_artifact_summary_from_value(artifact)]
+  }
+  return artifacts
+}
+
+fn workflow_transcript_event_from_value(raw: unknown) -> WorkflowTranscriptEvent {
+  const source = as_dict(raw)
+  return WorkflowTranscriptEvent {
+    kind: to_string(source?.kind ?? ""),
+    tool_name: to_string(source?.tool_name ?? ""),
+    status: to_string(source?.status ?? ""),
+    rejected: source?.rejected == true,
+    metadata: as_dict(source?.metadata),
+    arguments: as_dict(source?.arguments),
+    result: source?.result,
+  }
+}
+
+fn workflow_transcript_from_value(raw: unknown) -> WorkflowTranscript {
+  const source = as_dict(raw)
+  let events: list<WorkflowTranscriptEvent> = []
+  for event in as_list(source?.events) {
+    events = events + [workflow_transcript_event_from_value(event)]
+  }
+  return WorkflowTranscript {events: events}
+}
+
+fn workflow_trace_span_from_value(raw: unknown) -> WorkflowTraceSpan {
+  const source = as_dict(raw)
+  return WorkflowTraceSpan {
+    kind: to_string(source?.kind ?? ""),
+    name: to_string(source?.name ?? ""),
+    status: to_string(source?.status ?? ""),
+    rejected: source?.rejected == true,
+    metadata: as_dict(source?.metadata),
+    arguments: as_dict(source?.arguments),
+    result: source?.result,
+  }
+}
+
+fn workflow_trace_spans_from_value(raw: unknown) -> list<WorkflowTraceSpan> {
+  let spans: list<WorkflowTraceSpan> = []
+  for span in as_list(raw) {
+    spans = spans + [workflow_trace_span_from_value(span)]
+  }
+  return spans
+}
+
+fn workflow_tool_recording_from_value(raw: unknown) -> WorkflowToolRecording {
+  const source = as_dict(raw)
+  return WorkflowToolRecording {
+    tool_name: to_string(source?.tool_name ?? ""),
+    name: to_string(source?.name ?? ""),
+    status: to_string(source?.status ?? ""),
+    rejected: source?.rejected == true,
+    arguments: as_dict(source?.arguments),
+    result: source?.result,
+  }
+}
+
+fn workflow_tool_recordings_from_value(raw: unknown) -> list<WorkflowToolRecording> {
+  let recordings: list<WorkflowToolRecording> = []
+  for recording in as_list(raw) {
+    recordings = recordings + [workflow_tool_recording_from_value(recording)]
+  }
+  return recordings
+}
+
+fn host_string_list(raw: unknown) -> list<string> {
+  let values: list<string> = []
+  for value in as_list(raw) {
+    if type_of(value) == "string" && value.trim() {
+      values = values + [value.trim()]
+    }
+  }
+  return values
+}
+
+fn host_string_map(raw: unknown) -> HostCommandMap {
+  const source = as_dict(raw)
+  let commands: HostCommandMap = {}
+  for key in keys(source) {
+    const value = source[key]
+    if type_of(key) == "string" && key.trim() && type_of(value) == "string" && value.trim() {
+      commands[key.trim()] = value.trim()
+    }
+  }
+  return commands
+}
+
+fn project_ide_context_from_value(raw: unknown) -> ProjectIDEContext {
+  const source = as_dict(raw)
+  return ProjectIDEContext {
+    user_rules: to_string(source?.userRules ?? source?.user_rules ?? ""),
+    lsp_context: to_string(source?.lspContext ?? source?.lsp_context ?? ""),
+    project_context: to_string(source?.projectContext ?? source?.project_context ?? ""),
+  }
+}
+
+fn host_bool_or(raw: unknown, fallback: bool) -> bool {
+  if type_of(raw) == "bool" {
+    return raw
+  }
+  return fallback
+}
+
+fn scan_language_fact_from_value(raw: unknown) -> ScanLanguageFact {
+  const source = as_dict(raw)
+  return ScanLanguageFact {
+    name: to_string(source?.name ?? ""),
+    file_count: to_int(source?.fileCount ?? source?.file_count) ?? 0,
+    line_count: to_int(source?.lineCount ?? source?.line_count) ?? 0,
+  }
+}
+
+fn scan_file_fact_from_value(raw: unknown) -> ScanFileFact? {
+  guard type_of(raw) == "dict" else {
+    return nil
+  }
+  const source = as_dict(raw)
+  const relative_path = source?.relativePath ?? source?.relative_path
+  const language = source?.language
+  const churn = source?.churnScore ?? source?.churn_score
+  guard type_of(relative_path) == "string" && relative_path.trim() else {
+    return nil
+  }
+  guard type_of(language) == "string" else {
+    return nil
+  }
+  guard churn == nil || to_float(churn) != nil else {
+    return nil
+  }
+  return ScanFileFact {
+    relative_path: relative_path.trim(),
+    language: language,
+    churn_score: to_float(churn) ?? 0.0,
+  }
+}
+
+/** Normalize one raw scanner project payload at the host/artifact boundary. */
+pub fn scan_project_facts_from_value(raw: unknown) -> ScanProjectFacts {
+  const source = as_dict(raw)
+  let languages: list<ScanLanguageFact> = []
+  for language in as_list(source?.languages ?? []) {
+    languages = languages + [scan_language_fact_from_value(language)]
+  }
+  return ScanProjectFacts {
+    total_files: to_int(source?.totalFiles ?? source?.total_files) ?? 0,
+    total_lines: to_int(source?.totalLines ?? source?.total_lines) ?? 0,
+    languages: languages,
+    test_commands: host_string_map(source?.testCommands ?? source?.test_commands ?? {}),
+    build_commands: host_string_map(source?.buildCommands ?? source?.build_commands ?? {}),
+    detected_test_filter_template: to_string(
+      source?.detectedTestFilterTemplate ?? source?.detected_test_filter_template ?? "",
+    ),
+  }
+}
+
+/** Normalize a complete scan result and reject payloads without project facts. */
+pub fn scan_result_from_value(raw: unknown) -> ScanResult? {
+  guard type_of(raw) == "dict" else {
+    return nil
+  }
+  const source = as_dict(raw)
+  const project = as_dict(source?.project ?? {})
+  guard len(keys(project)) > 0 else {
+    return nil
+  }
+  guard type_of(source?.files) == "list" else {
+    return nil
+  }
+  let files: list<ScanFileFact> = []
+  for raw_file in source.files {
+    const file = scan_file_fact_from_value(raw_file)
+    guard file else {
+      return nil
+    }
+    files = files + [file]
+  }
+  return ScanResult {project: scan_project_facts_from_value(project), files: files}
+}
+
+fn project_topology_entry_from_value(raw: unknown) -> ProjectTopologyEntry {
+  const source = as_dict(raw)
+  return ProjectTopologyEntry {
+    path: to_string(source?.path ?? "."),
+    name: to_string(source?.name ?? ""),
+    marker_language: to_string(source?.marker_language ?? ""),
+    project_marker: to_string(source?.project_marker ?? source?.projectMarker ?? ""),
+    parent_path: to_string(source?.parent_path ?? source?.parentPath ?? ""),
+  }
+}
+
+/** Normalize metadata/host topology into the one prompt and routing contract. */
+pub fn project_topology_from_value(raw: unknown) -> ProjectTopology {
+  const source = as_dict(raw)
+  let projects: list<ProjectTopologyEntry> = []
+  for project in as_list(source?.projects ?? []) {
+    const entry = project_topology_entry_from_value(project)
+    if entry.path {
+      projects = projects + [entry]
+    }
+  }
+  return ProjectTopology {
+    workspace_roots: host_string_list(source?.workspace_roots ?? source?.workspaceRoots ?? ["."]),
+    active_roots: host_string_list(source?.active_roots ?? source?.activeRoots ?? []),
+    projects: projects,
+    project_count: to_int(source?.project_count ?? source?.projectCount) ?? len(projects),
+    is_monorepo: host_bool_or(source?.is_monorepo ?? source?.isMonorepo, len(projects) > 1),
+  }
+}
+
+fn project_scan_summary_from_value(raw: unknown) -> ProjectScanSummary {
+  const source = as_dict(raw)
+  return ProjectScanSummary {
+    repo_map: to_string(source?.repo_map ?? source?.repoMap ?? ""),
+    lang_summary: to_string(source?.lang_summary ?? source?.langSummary ?? ""),
+    overview: to_string(source?.overview ?? ""),
+  }
+}
+
+/** Coerce raw host project state into the typed snapshot. */
+pub fn project_state_from_value(raw: unknown) -> ProjectStateSnapshot {
+  const source = as_dict(raw)
+  return ProjectStateSnapshot {
+    project_root: to_string(source?.project_root ?? ""),
+    scan: project_scan_summary_from_value(source?.scan ?? {}),
+    topology: project_topology_from_value(source?.topology ?? {}),
+    test_commands: host_string_map(source?.test_commands ?? {}),
+    build_commands: host_string_map(source?.build_commands ?? {}),
+    ide_context: project_ide_context_from_value(source?.ide_context ?? {}),
+    agent_instructions: to_string(source?.agent_instructions ?? ""),
+    lessons: to_string(source?.lessons ?? ""),
+    mcp_config: to_string(source?.mcp_config ?? ""),
+  }
+}
+
+/** Coerce persisted run records while keeping unstable provider payloads in `raw`. */
+pub fn workflow_run_record_from_value(raw: unknown) -> WorkflowRunRecord {
+  const source = as_dict(raw)
+  return WorkflowRunRecord {
+    path: to_string(source?.path ?? ""),
+    persisted_path: to_string(source?.persisted_path ?? ""),
+    id: to_string(source?.id ?? ""),
+    run_id: to_string(source?.run_id ?? ""),
+    status: to_string(source?.status ?? ""),
+    stages: workflow_stages_from_value(source?.stages),
+    artifacts: workflow_artifacts_from_value(source?.artifacts),
+    metadata: as_dict(source?.metadata ?? {}),
+    usage: as_dict(source?.usage ?? {}),
+    transcript: workflow_transcript_from_value(source?.transcript),
+    trace_spans: workflow_trace_spans_from_value(source?.trace_spans),
+    tool_recordings: workflow_tool_recordings_from_value(source?.tool_recordings),
+    verification_result: source?.verification_result,
+    test_result: source?.test_result,
+    visible_text: to_string(source?.visible_text ?? ""),
+    text: to_string(source?.text ?? ""),
+    raw: source,
+  }
+}

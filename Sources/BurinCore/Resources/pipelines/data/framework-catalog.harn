@@ -1,0 +1,320 @@
+/** Canonical framework records, imported without workspace or host resource reads. */
+pub fn bundled_framework_records() -> list {
+  return json_parse(
+    """
+[
+  {
+    "name": "pytest",
+    "testFilter": {"kind": "pytest"},
+    "aliases": ["pytest", "python -m pytest", "uv run pytest", "poetry run pytest"],
+    "projectTypes": ["python"],
+    "errorRegexes": ["^FAILED\\s+.+", "^E\\s+.+", "^_{3,}.+"],
+    "hintPaths": ["pytest.ini", "pyproject.toml", "conftest.py", "tox.ini"],
+    "parserKey": "pytest",
+    "testCommandAliases": ["pytest", "python -m pytest", "uv run pytest", "poetry run pytest"],
+    "fileCommand": "python -m pytest -p no:cacheprovider {file}",
+    "fileMarkers": ["(?m)^import pytest", "(?m)^from pytest import", "@pytest\\."],
+    "executionProof": "parsed-count",
+    "failureNamePatterns": [{"pattern": "^FAILED\\s+(.+)$", "template": "{0}"}],
+    "assertionApis": ["pytest.raises", "assert"],
+    "assertionApiMatchers": [
+      {"api": "pytest.raises", "contains": "pytest.raises("},
+      {"api": "assert", "startsWith": "assert "}
+    ],
+    "styleRules": [
+      {
+        "excerptContains": "def test_",
+        "excerptExcludes": "class Test",
+        "message": "This repo's local pytest style uses plain `def test_*` functions. Do not add `self` parameters or `Test*` classes unless the injected excerpt explicitly shows that pattern."
+      }
+    ]
+  },
+  {
+    "name": "unittest",
+    "testFilter": {"kind": "option", "option": "-k"},
+    "aliases": ["unittest", "python -m unittest", "python -m unittest discover"],
+    "projectTypes": ["python"],
+    "errorRegexes": ["^FAIL:\\s+.+", "^ERROR:\\s+.+", "^FAILED\\s+\\(.+\\)$"],
+    "hintPaths": ["pyproject.toml", "setup.py", "setup.cfg"],
+    "parserKey": "unittest",
+    "testCommandAliases": ["python -m unittest", "python -m unittest discover"],
+    "fileCommand": "python -m unittest {file}",
+    "fileMarkers": ["(?m)^import unittest", "(?m)^from unittest import"],
+    "executionProof": "parsed-count",
+    "assertionApis": ["self.assert"],
+    "assertionApiMatchers": [{"api": "self.assert", "contains": "self.assert"}]
+  },
+  {
+    "name": "go-test",
+    "testFilter": {"kind": "option", "option": "-run"},
+    "aliases": ["go test", "go test -json", "testing", "go-test-json", "go-testing"],
+    "projectTypes": ["go"],
+    "errorRegexes": ["^--- FAIL: \\S+", "^\\s*FAIL\\s*$"],
+    "hintPaths": ["go.mod"],
+    "parserKey": "go-test",
+    "testCommandAliases": ["go test"],
+    "fileCommand": "go test ./{dir}",
+    "executionProof": "parsed-count",
+    "failureNamePatterns": [{"pattern": "--- FAIL: (\\S+)", "template": "{0}"}],
+    "assertionApis": ["t.Fatal", "t.Error", "require", "assert"],
+    "assertionApiMatchers": [
+      {"api": "t.Fatal", "contains": [".Fatal(", ".Fatalf("]},
+      {"api": "t.Error", "contains": [".Error(", ".Errorf("]},
+      {"api": "require", "contains": "require."},
+      {"api": "assert", "contains": "assert."}
+    ]
+  },
+  {
+    "name": "cargo",
+    "testFilter": {"kind": "positional"},
+    "aliases": ["cargo", "cargo test", "rust test", "cargo-test", "rust-test"],
+    "projectTypes": ["rust"],
+    "errorRegexes": ["^\\s*test\\s+.+\\s+\\.\\.\\.\\s+FAILED$", "^\\s*failures:\\s*$"],
+    "hintPaths": ["Cargo.toml"],
+    "parserKey": "cargo",
+    "testCommandAliases": ["cargo test", "cargo nextest run"],
+    "executionProof": "parsed-count",
+    "failureNamePatterns": [{"pattern": "^\\s*test\\s+(.+?)\\s+\\.\\.\\.\\s+FAILED$", "template": "{0}"}],
+    "assertionApis": ["assert_eq!", "assert!"],
+    "assertionApiMatchers": [
+      {"api": "assert_eq!", "contains": "assert_eq!("},
+      {"api": "assert!", "contains": "assert!("}
+    ]
+  },
+  {
+    "name": "node-test",
+    "aliases": ["node --test", "node:test"],
+    "projectTypes": ["javascript", "typescript"],
+    "errorRegexes": ["(?m)^✖\\s+.+$", "(?m)^ℹ fail [1-9]\\d*$"],
+    "hintPaths": [],
+    "parserKey": "node-test",
+    "testCommandAliases": ["node --test"],
+    "executionProof": "parsed-count"
+  },
+  {
+    "name": "vitest",
+    "testFilter": {"kind": "option", "option": "-t"},
+    "aliases": ["vitest", "npx vitest", "npx vitest run"],
+    "projectTypes": ["javascript", "typescript"],
+    "errorRegexes": ["^\\s*(?:FAIL\\s+.+|[\\u2717\\u00d7]\\s+.+)$", "^Tests[:\\s]+.*?(\\d+)\\s+failed"],
+    "hintPaths": ["package.json", "vitest.config.ts", "vitest.config.js", "vite.config.ts", "vite.config.js"],
+    "parserKey": "js-test",
+    "testCommandAliases": ["vitest", "npx vitest", "pnpm vitest"],
+    "fileCommand": "npx vitest run {file}",
+    "executionProof": "parsed-count",
+    "assertionApis": ["expect", "vi."],
+    "assertionApiMatchers": [
+      {"api": "expect", "contains": "expect("},
+      {"api": "vi.", "contains": "vi."}
+    ]
+  },
+  {
+    "name": "jest",
+    "testFilter": {"kind": "option", "option": "-t"},
+    "aliases": ["jest", "npx jest"],
+    "projectTypes": ["javascript", "typescript"],
+    "errorRegexes": ["^\\s*(?:FAIL\\s+.+|[\\u2717\\u00d7]\\s+.+)$", "^Tests[:\\s]+.*?(\\d+)\\s+failed"],
+    "hintPaths": ["package.json", "jest.config.js", "jest.config.ts", "jest.config.cjs"],
+    "parserKey": "js-test",
+    "testCommandAliases": ["jest", "npx jest", "pnpm jest"],
+    "fileCommand": "npx jest {file}",
+    "executionProof": "parsed-count",
+    "assertionApis": ["expect", "jest."],
+    "assertionApiMatchers": [
+      {"api": "expect", "contains": "expect("},
+      {"api": "jest.", "contains": "jest."}
+    ]
+  },
+  {
+    "name": "mocha",
+    "testFilter": {"kind": "option", "option": "--grep"},
+    "aliases": ["mocha", "npx mocha"],
+    "projectTypes": ["javascript", "typescript"],
+    "errorRegexes": ["^\\s*(?:\\d+\\)\\s+.+|[\\u2717\\u00d7]\\s+.+)$", "^\\s*\\d+\\s+failing$"],
+    "hintPaths": ["package.json", ".mocharc.js", ".mocharc.json", ".mocharc.yml"],
+    "parserKey": "js-test",
+    "testCommandAliases": ["mocha", "npx mocha", "pnpm mocha"],
+    "executionProof": "parsed-count",
+    "assertionApis": ["expect", "assert"],
+    "assertionApiMatchers": [
+      {"api": "expect", "contains": "expect("},
+      {"api": "assert", "contains": "assert."}
+    ]
+  },
+  {
+    "name": "rspec",
+    "testFilter": {"kind": "option", "option": "--example"},
+    "aliases": ["rspec", "bundle exec rspec"],
+    "projectTypes": ["ruby"],
+    "errorRegexes": ["^\\s*\\d+\\)\\s+.+", "^\\d+\\s+examples?,\\s+\\d+\\s+failures?"],
+    "hintPaths": ["Gemfile", ".rspec", "spec/spec_helper.rb", "spec/rails_helper.rb"],
+    "parserKey": "rspec",
+    "testCommandAliases": ["rspec", "bundle exec rspec"],
+    "executionProof": "parsed-count",
+    "assertionApis": ["rspec.expect", "raise_error"],
+    "assertionApiMatchers": [
+      {"api": "rspec.expect", "contains": "expect("},
+      {"api": "raise_error", "contains": "raise_error"}
+    ]
+  },
+  {
+    "name": "minitest",
+    "testFilter": {"kind": "file_only"},
+    "aliases": ["minitest", "ruby -Itest", "bundle exec ruby -Itest"],
+    "projectTypes": ["ruby"],
+    "errorRegexes": ["^\\s*\\d+\\)\\s+(?:Failure|Error):", "^\\d+\\s+runs?,\\s+\\d+\\s+assertions?"],
+    "hintPaths": ["Gemfile", "test/test_helper.rb"],
+    "parserKey": "minitest",
+    "testCommandAliases": ["ruby -Itest", "bundle exec ruby -Itest"],
+    "executionProof": "parsed-count",
+    "assertionApis": ["assert_equal", "assert"],
+    "assertionApiMatchers": [
+      {"api": "assert_equal", "contains": "assert_equal"},
+      {"api": "assert", "startsWith": "assert "}
+    ]
+  },
+  {
+    "name": "phpunit",
+    "testFilter": {"kind": "option", "option": "--filter"},
+    "aliases": ["phpunit", "vendor/bin/phpunit", "./vendor/bin/phpunit", "php vendor/bin/phpunit"],
+    "projectTypes": ["php"],
+    "errorRegexes": ["^\\s*(?:FAILURES!|ERRORS!)$", "^\\s*\\d+\\)\\s+.+", "^Tests:\\s+\\d+,\\s+Assertions:\\s+\\d+,"],
+    "hintPaths": ["phpunit.xml", "phpunit.xml.dist"],
+    "parserKey": "phpunit",
+    "testCommandAliases": ["phpunit", "vendor/bin/phpunit", "./vendor/bin/phpunit"],
+    "executionProof": "parsed-count",
+    "assertionApis": ["phpunit.assert"],
+    "assertionApiMatchers": [
+      {"api": "phpunit.assert", "contains": ["$this->assert", "self::assert"]}
+    ]
+  },
+  {
+    "name": "pest",
+    "testFilter": {"kind": "option", "option": "--filter"},
+    "aliases": ["pest", "vendor/bin/pest", "./vendor/bin/pest", "php vendor/bin/pest"],
+    "projectTypes": ["php"],
+    "errorRegexes": ["^\\s*FAILED\\s+.+$", "^\\s*Tests:\\s+.*\\d+\\s+failed"],
+    "hintPaths": ["Pest.php", "tests/Pest.php"],
+    "parserKey": "pest",
+    "testCommandAliases": ["pest", "vendor/bin/pest", "./vendor/bin/pest"],
+    "executionProof": "parsed-count",
+    "assertionApis": ["pest.expect"],
+    "assertionApiMatchers": [
+      {"api": "pest.expect", "regex": "expect\\(.+\\)->"}
+    ]
+  },
+  {
+    "name": "xctest",
+    "testFilter": {"kind": "option", "option": "--filter"},
+    "aliases": ["xctest", "swift test", "xctest framework", "swift-test", "xc-test"],
+    "projectTypes": ["swift"],
+    "errorRegexes": ["^Test Case '.*' failed", "^Test Suite '.*' failed"],
+    "hintPaths": ["Package.swift"],
+    "parserKey": "xctest",
+    "testCommandAliases": ["swift test", "xctest"],
+    "executionProof": "parsed-count",
+    "failureNamePatterns": [{"pattern": "Test Case '.*?\\.(\\w+)\\s+(\\w+)'", "template": "{0}.{1}"}],
+    "assertionApis": ["XCTAssert"],
+    "assertionApiMatchers": [{"api": "XCTAssert", "contains": "XCTAssert"}]
+  },
+  {
+    "name": "dotnet",
+    "testFilter": {"kind": "option", "option": "--filter"},
+    "aliases": ["dotnet", "dotnet test"],
+    "projectTypes": ["csharp"],
+    "errorRegexes": ["^\\s*Failed\\s+.+\\s+\\[.*\\]$", "^Failed!\\s+-\\s+Failed:\\s+\\d+"],
+    "hintPaths": ["Directory.Build.props", ".sln"],
+    "parserKey": "dotnet",
+    "testCommandAliases": ["dotnet test"],
+    "executionProof": "parsed-count",
+    "assertionApis": ["Assert."],
+    "assertionApiMatchers": [{"api": "Assert.", "contains": "Assert."}]
+  },
+  {
+    "name": "junit",
+    "aliases": ["junit", "junit5", "junit-jupiter"],
+    "projectTypes": ["java", "kotlin"],
+    "assertionApis": ["assertEquals", "assertNull", "assertThat"],
+    "assertionApiMatchers": [
+      {
+        "api": "assertEquals",
+        "regex": "\\bassert(?:Equals|NotEquals|True|False|Null|NotNull|Same|NotSame|Throws)\\s*\\("
+      },
+      {"api": "assertThat", "contains": "assertThat("}
+    ]
+  },
+  {
+    "name": "kotest",
+    "aliases": ["kotest"],
+    "projectTypes": ["kotlin"],
+    "assertionApis": ["shouldBe", "shouldNotBe", "shouldThrow"],
+    "assertionApiMatchers": [
+      {"api": "shouldBe", "regex": "\\bshould(?:Not)?Be\\b"},
+      {"api": "shouldThrow", "contains": "shouldThrow"}
+    ]
+  },
+  {
+    "name": "ctest",
+    "aliases": ["ctest", "cmake test"],
+    "projectTypes": ["c", "cpp", "cmake"],
+    "errorRegexes": ["^The following tests FAILED:", "\\*\\*\\*(?:Failed|Timeout|Exception)"],
+    "hintPaths": ["CMakeLists.txt", "CTestTestfile.cmake"],
+    "parserKey": "ctest",
+    "testCommandAliases": ["ctest"],
+    "executionProof": "parsed-count"
+  },
+  {
+    "name": "gradle",
+    "testFilter": {"kind": "option", "option": "--tests"},
+    "aliases": ["gradle test", "gradlew test", "./gradlew test"],
+    "projectTypes": ["java", "kotlin", "gradle"],
+    "errorRegexes": ["^> Task .*test FAILED$", "^\\d+ tests? completed, \\d+ failed"],
+    "hintPaths": ["build.gradle", "build.gradle.kts", "gradlew"],
+    "parserKey": "gradle",
+    "testCommandAliases": [
+      "gradle test",
+      "gradlew test",
+      "./gradlew test",
+      "gradle cleanTest test",
+      "gradlew cleanTest test",
+      "./gradlew cleanTest test"
+    ],
+    "executionProof": "parsed-count",
+    "resultArtifactGlobs": ["**/build/test-results/test/*.xml"]
+  },
+  {
+    "name": "scalatest",
+    "aliases": ["scalatest", "sbt test", "sbt testOnly"],
+    "projectTypes": ["scala"],
+    "errorRegexes": ["\\*\\*\\* FAILED \\*\\*\\*", "^\\[error\\] Failed tests:"],
+    "hintPaths": ["build.sbt"],
+    "parserKey": "scalatest",
+    "testCommandAliases": ["sbt test", "sbt testOnly"],
+    "executionProof": "parsed-count"
+  },
+  {
+    "name": "zig",
+    "aliases": ["zig test", "zig build test"],
+    "projectTypes": ["zig"],
+    "errorRegexes": ["^FAIL.*test", "\\d+ passed; \\d+ skipped; \\d+ failed"],
+    "hintPaths": ["build.zig", "build.zig.zon"],
+    "parserKey": "zig",
+    "testCommandAliases": ["zig test", "zig build test"],
+    "executionProof": "parsed-count"
+  },
+  {
+    "name": "bats",
+    "aliases": ["bats", "bats test/", "bash test"],
+    "projectTypes": ["shell", "bash"],
+    "errorRegexes": ["^not ok \\d+\\s+.+$", "^\\d+\\s+tests?,\\s+\\d+\\s+failures?"],
+    "hintPaths": [".bats", "Batsfile", "test_helper.bash"],
+    "parserKey": "bats",
+    "testCommandAliases": ["bats", "bats test/"],
+    "executionProof": "parsed-count",
+    "assertionApis": ["bats.assert"],
+    "assertionApiMatchers": [{"api": "bats.assert", "contains": "assert_"}]
+  }
+]
+""",
+  )
+}

@@ -1,0 +1,53 @@
+fn source_count(facts: dict, key: string) -> int {
+  const runtime = facts?.runtime ?? {}
+  const source = facts?.source_repair_feedback ?? runtime?.source_repair_feedback ?? {}
+  return to_int(source[key] ?? runtime[key] ?? facts[key]) ?? 0
+}
+
+fn source_dict(facts: dict, key: string) -> dict {
+  const runtime = facts?.runtime ?? {}
+  const source = facts?.source_repair_feedback ?? runtime?.source_repair_feedback ?? {}
+  const value = source[key] ?? runtime[key] ?? facts[key] ?? {}
+  if type_of(value) != "dict" {
+    return {}
+  }
+  return value
+}
+
+pub fn post_edit_parse_reject_liveness_row() -> dict {
+  return {
+    flag_key: nil,
+    label: "post_edit_parse_reject",
+    family: "edit_repair",
+    severity: "high",
+    precondition: { facts -> source_count(facts, "post_edit_parse_reject_applicable_count") > 0 },
+    fired: { facts ->
+      source_count(facts, "post_edit_parse_reject_handled_count")
+        >= source_count(facts, "post_edit_parse_reject_applicable_count")
+        && source_count(facts, "post_edit_parse_reject_unavailable_count") == 0
+        && source_count(facts, "post_edit_parse_reject_rollback_failed_count")
+          == 0
+    },
+    degraded_signal: { facts ->
+      source_count(facts, "post_edit_parse_reject_unavailable_count") > 0
+    },
+    describe: { facts ->
+      "applicable decisions="
+        + to_string(source_count(facts, "post_edit_parse_reject_applicable_count"))
+        + ", handled="
+        + to_string(source_count(facts, "post_edit_parse_reject_handled_count"))
+        + ", regressions="
+        + to_string(source_count(facts, "post_edit_parse_reject_opportunity_count"))
+        + ", rejected+restored="
+        + to_string(source_count(facts, "post_edit_parse_reject_rejected_count"))
+        + ", unavailable="
+        + to_string(source_count(facts, "post_edit_parse_reject_unavailable_count"))
+        + ", unavailable_by_language="
+        + json_stringify(source_dict(facts, "post_edit_parse_reject_unavailable_by_language"))
+        + ", unavailable_by_reason="
+        + json_stringify(source_dict(facts, "post_edit_parse_reject_unavailable_by_reason"))
+        + ", rollback failures="
+        + to_string(source_count(facts, "post_edit_parse_reject_rollback_failed_count"))
+    },
+  }
+}

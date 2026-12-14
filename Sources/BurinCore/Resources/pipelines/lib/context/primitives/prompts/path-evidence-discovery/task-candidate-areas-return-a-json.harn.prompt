@@ -1,0 +1,10 @@
+Task:
+{{ task }}
+
+Candidate areas:
+{{ candidate_surface }}
+Return a JSON object with:
+- taskShape: a short label for the kind of work
+- focusTerms: 1-8 important terms to guide discovery
+- candidateDirs: 1-6 directory paths chosen exactly from the candidate areas when possible
+Prefer repository structure, helpers, signatures, and sample files over keyword matching. Include multiple directories when the task spans collaborating surfaces.

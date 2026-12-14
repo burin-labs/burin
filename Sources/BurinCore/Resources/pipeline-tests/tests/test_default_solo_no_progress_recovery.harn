@@ -1,0 +1,251 @@
+import { agent_capture_events } from "std/agent/events"
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+import { with_llm_script } from "std/testing"
+import { ToolRegistry } from "std/tools"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { burin_completion_verification_gate } from "../../pipelines/lib/runtime/completion-judge"
+import { default_llm_caller } from "../../pipelines/lib/runtime/llm-caller"
+import { stall_diagnostics_config } from "../../pipelines/lib/runtime/stall-diagnostics"
+import {
+  burin_agent_post_turn_callback,
+  burin_terminal_post_turn_callback,
+} from "../../pipelines/lib/runtime/workflow/mod"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { with_empty_project } from "./workflow_runtime_test_helpers"
+
+// The bound this suite means to hold: an empty terminal provider response
+// exhausts the three-attempt caller and the run ends there. Nothing should be
+// spent past the point where the model has stopped producing output.
+const TERMINAL_EMPTY_PROVIDER_CALL_BOUND = 3
+
+struct TerminalVerifierCase {
+  verify_exit_code: int
+  terminal_provider_empty: bool
+}
+
+struct TerminalVerifierRun {
+  result: AgentResult
+  events: list
+  provider_calls: list
+  assistant_completion_claims: int
+}
+
+fn empty_generation_response() -> dict {
+  // Exercise Burin's owning empty-response classifier, not a pre-classified
+  // transport error supplied by the fixture.
+  return {text: "", usage: {completion_tokens: 0}}
+}
+
+/** A successful served turn that makes no tool progress or completion claim. */
+fn progressless_text_turn() -> dict {
+  return {text: "I am still working.", usage: {completion_tokens: 4}}
+}
+
+fn terminal_verifier_tools(verify_exit_code: int) -> ToolRegistry {
+  let tools: ToolRegistry = tool_registry()
+  tools = tool_define(
+    tools,
+    "edit",
+    "Edit the source file.",
+    {
+      parameters: {},
+      handler: { _args -> "Updated src/calc.py" },
+      annotations: {kind: "edit", side_effect_level: "workspace_write"},
+    },
+  )
+  return tool_define(
+    tools,
+    "verify",
+    "Run the declared verifier.",
+    {
+      parameters: {},
+      handler: { _args ->
+        if verify_exit_code == 0 {
+          return "Command succeeded (exit 0): pytest -q\n5 passed, 0 failed"
+        }
+        return "Command failed (exit ${to_string(verify_exit_code)}): pytest -q\n1 failed, 4 passed"
+      },
+      // Match the real verifier's declared role so both completion and stall
+      // decisions receive its result through the canonical evidence contract.
+      annotations: {
+        kind: "execute",
+        side_effect_level: "read_only",
+        completion_evidence_role: "verification",
+      },
+    },
+  )
+}
+
+fn llm_call_logs_at_iteration(events: list, iteration: int) -> list {
+  return events.filter({ event -> event?.type == "llm_call_log" && event?.iteration == iteration })
+    .to_list()
+}
+
+fn reserved_terminal_phases(events: list) -> list {
+  return events.filter({ event -> event?.type == "reserved_terminal_verify" }).map(
+    { event -> event?.payload?.phase ?? "" },
+  )
+    .to_list()
+}
+
+fn tool_call_count(events: list, tool_name: string) -> int {
+  return len(
+    events.filter({ event -> event?.type == "tool_call" && event?.tool_name == tool_name }),
+  )
+}
+
+fn assistant_completion_claim_count(agent: HarnessAgent, session_id: string) -> int {
+  return len(
+    agent.snapshot(session_id).messages.filter(
+      { message ->
+        message?.role == "assistant"
+          && to_string(message?.content ?? "").contains(done_sentinel())
+      },
+    ),
+  )
+}
+
+fn terminal_verifier_script(case: TerminalVerifierCase) -> list {
+  if case.terminal_provider_empty {
+    return [empty_generation_response(), empty_generation_response(), empty_generation_response()]
+  }
+  return [
+    // Physical attempt 1 is empty. The default caller retries it inside this
+    // same logical agent turn, and physical attempt 2 supplies the edit.
+    empty_generation_response(),
+    {tool_calls: [{id: "edit-1", name: "edit", arguments: {}}]},
+    progressless_text_turn(),
+    progressless_text_turn(),
+    {tool_calls: [{id: "verify-1", name: "verify", arguments: {}}]},
+    {text: "Implemented the fix and ran the declared verifier.", usage: {completion_tokens: 9}},
+    progressless_text_turn(),
+    progressless_text_turn(),
+    progressless_text_turn(),
+  ]
+}
+
+fn run_terminal_verifier_case(harness: Harness, case: TerminalVerifierCase) -> TerminalVerifierRun {
+  const session_id = "terminal-verifier-policy-" + harness.random.uuid()
+  defer {
+    reset_session_goal(harness.agent, session_id)
+    harness.agent.close(session_id)
+  }
+  reset_session_goal(harness.agent, session_id)
+  const _ = seed_session_goal(
+    harness.agent,
+    session_id,
+    "Fix the calculation and verify it",
+    {verify_command: "pytest -q"},
+  )
+  return with_llm_script(
+    harness.llm,
+    terminal_verifier_script(case),
+    { _ ->
+      const base_options: AgentSpec = {
+        provider: "mock",
+        session_id: session_id,
+        max_iterations: 6,
+        max_nudges: 1,
+        loop_until_done: true,
+        done_sentinel: done_sentinel(),
+        tools: terminal_verifier_tools(case.verify_exit_code),
+        tool_format: "native",
+        llm_caller: default_llm_caller(harness),
+        post_turn_callback: { info -> burin_agent_post_turn_callback(harness, info) },
+      }
+      const options = base_options
+        + {
+          model: "mock-model",
+          max_verify_attempts: 20,
+          stall_diagnostics: stall_diagnostics_config(),
+          terminal_callback: { info -> burin_terminal_post_turn_callback(harness, info) },
+          verify_completion: { payload -> burin_completion_verification_gate(harness, payload) },
+        }
+      const captured = agent_capture_events(
+        harness.agent,
+        session_id,
+        fn() { return agent_loop(
+          harness,
+          "Fix the calculation and verify it",
+          "Use the tools. Do not claim completion unless you have a user-facing final answer.",
+          options,
+        ) },
+      )
+      return TerminalVerifierRun {
+        result: captured.result,
+        events: captured.events,
+        provider_calls: harness.llm.mock_calls(),
+        assistant_completion_claims: assistant_completion_claim_count(harness.agent, session_id),
+      }
+    },
+  )
+}
+
+/**
+ * bc#6761 product-path falsifier. One empty physical provider attempt recovers
+ * inside one logical turn, then a text stop ends the turn without reserving
+ * another verifier call or inventing a completion claim.
+ */
+pipeline test_model_text_stop_does_not_reserve_another_verifier_turn(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const run = run_terminal_verifier_case(
+        harness,
+        TerminalVerifierCase {verify_exit_code: 1, terminal_provider_empty: false},
+      )
+      assert(run.result?.status == "done", "the model's text stop must end the turn")
+      assert(
+        run.assistant_completion_claims == 0,
+        "the model must not claim completion in this case",
+      )
+      const first_turn_calls = llm_call_logs_at_iteration(run.events, 1)
+      assert(
+        len(first_turn_calls) == 2,
+        "the empty response and retry must remain inside one logical turn: ${json_stringify(first_turn_calls)}",
+      )
+      assert(first_turn_calls[0]?.attempt == 1, json_stringify(first_turn_calls))
+      assert(first_turn_calls[1]?.attempt == 2, json_stringify(first_turn_calls))
+      assert(len(run.provider_calls) == 3, "the empty retry and final reply must be the only calls")
+      assert(
+        reserved_terminal_phases(run.events) == [],
+        "a model stop must not reserve more verification work",
+      )
+      assert(
+        tool_call_count(run.events, "verify") == 0,
+        "no verification was requested by the model",
+      )
+      assert(
+        run.result?.visible_text == "I am still working.",
+        "the actual reply must stay visible",
+      )
+    },
+  )
+}
+
+pipeline test_terminal_provider_empty_does_not_read_as_verified_completion(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const run = run_terminal_verifier_case(
+        harness,
+        TerminalVerifierCase {verify_exit_code: 0, terminal_provider_empty: true},
+      )
+      assert(
+        run.result?.status != "done",
+        "three empty provider attempts must not read as completion",
+      )
+      assert(
+        len(run.provider_calls) == TERMINAL_EMPTY_PROVIDER_CALL_BOUND,
+        "the terminal empty must exhaust the ${TERMINAL_EMPTY_PROVIDER_CALL_BOUND}-attempt caller and stop; got ${len(run.provider_calls)}",
+      )
+      assert(
+        run.assistant_completion_claims == 0,
+        "an empty provider cannot author completion; got ${run.assistant_completion_claims}",
+      )
+    },
+  )
+}

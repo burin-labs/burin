@@ -1,0 +1,15 @@
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+
+pipeline default(harness: Harness) {
+  if prompt == "fail-before-start" {
+    throw "INVOCATION_USAGE_PRE_START_FAILURE"
+  }
+  const options: AgentSpec = {
+    provider: "groq",
+    model: "llama-3.3-70b-versatile",
+    stream: false,
+    max_iterations: 1,
+  }
+  agent_loop(harness, prompt, nil, options)
+}

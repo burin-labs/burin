@@ -1,0 +1,124 @@
+// lib/context/context-assembly-receipt.harn
+//
+// The per-turn census of what reached the model: guidance files by path and
+// size, context layers, and the tool catalog. Split out of `bootstrap.harn`,
+// which assembles the context; this module only describes what was assembled.
+import { ReviewContextCensus } from "../types/review-context-census"
+
+/** One project instruction file as the context-assembly receipt reports it. */
+pub type ContextAssemblyGuidanceFile = {
+  path: string,
+  chars: int,
+  delivered: bool,
+  // `truncated` is a different reading from `delivered: false`: the model
+  // saw the head of this file and not its tail. Personal guidance is cut
+  // this way so the workspace's own rules are never the thing dropped.
+  truncated: bool,
+  // The resolver's tier: `"user"`, `"workspace"`, `"scoped"`, or `"editor_pack"`.
+  scope: string,
+  // Why a found file was withheld by policy rather than by the budget, or "".
+  // `"review_workspace_only"`, `"other_agent_rules_off"`, or `"duplicate_body"`.
+  skipped: string,
+}
+
+/** One context layer's contribution to the assembled prompt. */
+pub type ContextAssemblyLayer = {id: string, chars: int, estimated_tokens: int, delivered: bool}
+
+/** What the turn offered the model, by count. */
+pub type ContextAssemblyToolCatalog = {selected: int, policy: int, skills: int}
+
+/** The census a reader opens to answer "what reached the model this turn". */
+pub type ContextAssemblyReceipt = {
+  schema: string,
+  assembled_at: string,
+  session_id: string,
+  system_prompt_chars: int,
+  guidance_files_found: int,
+  guidance_files: list<ContextAssemblyGuidanceFile>,
+  layers: list<ContextAssemblyLayer>,
+  tool_catalog: ContextAssemblyToolCatalog,
+  review_context: ReviewContextCensus?,
+}
+
+/**
+ * The context-assembly receipt: a census of what actually reached the model
+ * this turn, by name and size.
+ *
+ * Why this exists as a record and not as a log line. A reader auditing a run
+ * could previously only grep the session store for `AGENTS.md` and find
+ * nothing, because the store keeps per-call accounting and never the assembled
+ * prompt. That zero was indistinguishable from the file never being read, so
+ * the readiness question "did the repository guidance reach the model" had no
+ * answer the product could produce.
+ *
+ * Two rules the shape encodes:
+ *
+ * - Sizes, never booleans. `present: true` cannot tell a delivered rule set
+ *   from a one-line stub, and the sibling receipts in `attached-context.harn`
+ *   and `outline-liveness.harn` both carry that lesson in their own docstrings.
+ * - Absence is stated, not implied. `guidance_files: []` with
+ *   `guidance_files_found: 0` says the workspace has no rule files;
+ *   `guidance_files_found: 3` with one `delivered: false` entry says the walk
+ *   found three and the budget dropped one. A receipt that listed only what it
+ *   delivered would render the second case as the first.
+ *
+ * Layer sizes are projected from the very snapshot that `build_context_snapshot`
+ * returns, so the census and the host inspector cannot disagree about what a
+ * layer contained. Bodies are deliberately absent: this record travels to the
+ * headless envelope, which is not a private prompt channel.
+ */
+pub fn build_context_assembly_receipt(
+  clock: HarnessClock,
+  ctx: dict,
+  snapshot: dict,
+  tool_surface: dict,
+  session_id: string,
+  review_context: ReviewContextCensus? = nil,
+) -> ContextAssemblyReceipt {
+  let layers: list<ContextAssemblyLayer> = []
+  for layer in snapshot?.layers ?? [] {
+    const body = to_string(layer?.body ?? "")
+    layers = layers
+      + [
+        {
+          id: to_string(layer?.id ?? ""),
+          chars: len(body),
+          estimated_tokens: to_int(layer?.estimated_tokens) ?? 0,
+          delivered: len(body.trim()) > 0,
+        },
+      ]
+  }
+  let guidance: list<ContextAssemblyGuidanceFile> = []
+  for source in ctx?.project_rules_sources ?? [] {
+    guidance = guidance
+      + [
+        {
+          path: to_string(source?.path ?? ""),
+          chars: to_int(source?.chars) ?? 0,
+          delivered: source?.delivered ?? false,
+          truncated: source?.truncated ?? false,
+          scope: to_string(source?.scope ?? "workspace"),
+          skipped: to_string(source?.skipped ?? ""),
+        },
+      ]
+  }
+  const system_prompt = to_string(snapshot?.system_prompt ?? "")
+  return {
+    schema: "burin.context_assembly_receipt.v1",
+    assembled_at: clock.now().iso8601,
+    session_id: session_id,
+    system_prompt_chars: len(system_prompt),
+    review_context: review_context,
+    // The walk's own count, not `len(guidance)`. They are equal today; if a
+    // future renderer ever stops reporting a source it dropped, the mismatch
+    // is the defect and this field is what shows it.
+    guidance_files_found: to_int(ctx?.project_rules_source_count) ?? 0,
+    guidance_files: guidance,
+    layers: layers,
+    tool_catalog: {
+      selected: len(tool_surface?.selected_names ?? []),
+      policy: len(tool_surface?.policy_names ?? []),
+      skills: len(keys(tool_surface?.skills ?? {})),
+    },
+  }
+}

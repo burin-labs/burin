@@ -1,0 +1,342 @@
+// lib/tools/missing-dep-diagnostic.harn — run-result missing-dependency advisory.
+//
+// THE GAP THIS CLOSES (re-confirms #2681 / task #38). The #38 dep-resolver
+// (`manifest_resolution_fallback` in static-check-fallback.harn) only fires when
+// the model EDITS a dependency manifest (build.sbt / Cargo.toml / …): it runs the
+// resolver and surfaces an UNRESOLVABLE coordinate. But the dominant scala-feat
+// failure mode never edits the manifest at all — the model writes a SOURCE file
+// that `import`s a module which is not on the dependency graph, runs
+// `sbt compile` (a `run` tool call), and sees the DOWNSTREAM compile symptom
+// `value circe is not a member of io`. There is no diagnostic enricher on the
+// `run`-result path, so the model only ever sees the symptom and misreads it as a
+// version problem — it never learns the CAUSE (the referenced module is simply
+// not a declared dependency) and never notices that the manifest ALREADY declares
+// a usable JSON library (`com.lihaoyi %% ujson % 3.1.3`). Across the 9 live scala
+// transcripts NO dep-diagnostic text ever reached the model.
+//
+// THE FIX. This module is the missing run-result rung. When a `run` result body
+// carries a MISSING-MODULE compile-error shape (`value X is not a member of
+// <pkg>`, `unresolved import` / Rust E0432, JS `Cannot find module`, Go
+// `no required module provides package`, Ruby `cannot load such file`), it:
+//   1. names the CAUSE — a referenced module/package is not on this project's
+//      dependency graph (not a version mismatch) — and
+//   2. reads the project's MANIFEST (build.sbt / Cargo.toml / package.json /
+//      go.mod / Gemfile) and lists the deps it ALREADY declares, so the model
+//      can use a library that is actually available instead of hallucinating a
+//      coordinate or churning the version.
+//
+// SAFETY POSTURE — ADVISORY ONLY, NEVER BLOCKING; PURELY ADDITIVE. Exactly like
+// the futile-retry guard it sits beside: it only ever appends ONE block of text
+// to the observation the model already received on a FAILED `run`. It never
+// blocks the call, never stops the loop, never escalates. A result with no
+// missing-module shape, a missing manifest, or an off-catalog project is returned
+// byte-for-byte unchanged.
+import { host_file_exists, host_project_root, host_read_text_best_effort } from "../host/workspace"
+import {
+  catalog_missing_dependency_recovery_clause,
+  language_for_manifest_filename,
+  language_profile_entries,
+} from "../lang/catalog"
+
+/** Pull the model-visible text out of a dispatch-result envelope. */
+fn missing_dep_result_text(result: dict) -> string {
+  const observation = to_string(result?.observation ?? "")
+  if observation.trim() {
+    return observation
+  }
+  const rendered = to_string(result?.rendered_result ?? "")
+  if rendered.trim() {
+    return rendered
+  }
+  return to_string(result?.result ?? "")
+}
+
+/**
+ * True when this dispatch result is a FAILED `run` (command execution). Scoped to
+ * `run`: edit/codemod rejections are handled by the edit re-grounding path. A
+ * non-zero status, an `ok:false`, or an in-band textual compile failure all count
+ * — a missing-import compile error usually exits non-zero but a captured-output
+ * verify can report `ok:true` with the error in-band, so we also scan the body.
+ */
+fn missing_dep_is_failed_run(tool_name: string, result: dict) -> bool {
+  if (tool_name ?? "").trim().lower() != "run" {
+    return false
+  }
+  const status = to_string(result?.status ?? "").trim().lower()
+  if status == "error" || status == "failed" || status == "exception" {
+    return true
+  }
+  if !(result?.ok ?? true) {
+    return true
+  }
+  // A captured-output runner may report a success STATUS while the underlying
+  // build failed in-band; the missing-module marker scan below is the real gate,
+  // so a textual compile error is enough to consider the result for enrichment.
+  return true
+}
+
+/**
+ * Cross-language MISSING-MODULE / MISSING-DEPENDENCY compile-error markers, as a
+ * lower-cased substring set. These are the deterministic "you referenced
+ * something that is not on the dependency graph" shapes — distinct from a version
+ * mismatch (a resolved-but-wrong-version dependency) and from an ordinary
+ * type/syntax error. Best-effort, not exhaustive; lower-cased substring keeps it
+ * generalizable across scalac / rustc / tsc / node / go / ruby without
+ * per-compiler regex brittleness.
+ *
+ *   * Scala   — `value X is not a member of <pkg>`,
+ *               `object X is not a member of package <pkg>`, `not found: <pkg>`
+ *   * Rust    — `unresolved import`, `E0432`, `use of undeclared crate or module`,
+ *               `can't find crate`, `failed to resolve: use of undeclared`
+ *   * JS / TS — `cannot find module`, `module not found`, `cannot find package`
+ *   * Go      — `no required module provides package`, `cannot find package`,
+ *               `missing go.sum entry`
+ *   * Ruby    — `cannot load such file`, `loaderror`
+ *
+ * DELIBERATELY EXCLUDED: Go's `package X is not in std (<GOROOT>/src/X)`. It
+ * looks like a missing-import shape, but `go` emits it for EVERY std import at
+ * once when the build cache cannot be written (a `GOCACHE` sandbox denial) — it
+ * is a checker-INFRASTRUCTURE disguise, not a missing dependency, so routing it
+ * to `go mod` advice would be bogus. It is classified upstream by
+ * `catalog-checker-infrastructure.harn` (Go's `checkerInfrastructureMarkers`)
+ * and must stay out of `missing_dep_markers()` below.
+ *
+ * `is not a member of` (Scala) is deliberately broad: it also fires on a missing
+ * SYMBOL inside a present package, but the advisory only ADDS context (the cause
+ * + the available deps) and never blocks, so a slightly-wide trip costs one
+ * advisory block, never a vetoed legitimate result.
+ */
+fn missing_dep_markers() -> list {
+  return [
+    "is not a member of",
+    "is not a member of package",
+    "unresolved import",
+    "e0432",
+    "use of undeclared crate or module",
+    "can't find crate",
+    "failed to resolve: use of undeclared",
+    "cannot find module",
+    "module not found",
+    "cannot find package",
+    "no required module provides package",
+    "missing go.sum entry",
+    "cannot load such file",
+    "loaderror",
+  ]
+}
+
+/**
+ * True when the run-result body carries a missing-module / missing-dependency
+ * compile-error shape. PURE over the text — the unit-test seam.
+ */
+pub fn missing_dep_compile_error(text: string) -> bool {
+  const lower = to_string(text ?? "").lower()
+  guard lower.trim() else {
+    return false
+  }
+  for marker in missing_dep_markers() {
+    if lower.contains(marker) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Catalog-driven manifest basenames (`build.sbt`, `Cargo.toml`, `package.json`,
+ * `go.mod`, `Gemfile`, …) — read from each language profile's
+ * `dependencyResolve.manifests`. Single source of truth: the same list the
+ * dep-resolver rung uses, so the two paths never drift.
+ */
+fn dependency_manifest_basenames(harness: Harness) -> list {
+  let names: list = []
+  for entry in language_profile_entries(harness) {
+    const resolve = entry?.dependency_resolve ?? entry?.dependencyResolve ?? {}
+    for manifest in resolve?.manifests ?? [] {
+      const name = to_string(manifest ?? "").trim()
+      if name && !names.contains(name) {
+        names = names + [name]
+      }
+    }
+  }
+  // Built-in fallback for the same reason `dispatch` in static-check-fallback
+  // accepts raw extensions: a host that does not serve `runtime.read_resource`
+  // for the pipelines root resolves the catalog EMPTY (#2238), which would leave
+  // this list empty and silently kill the diagnostic. The canonical manifest
+  // basenames are stable, so fall back to them rather than to no coverage.
+  if len(names) == 0 {
+    return ["build.sbt", "Cargo.toml", "package.json", "go.mod", "Gemfile"]
+  }
+  return names
+}
+
+/**
+ * Locate the first dependency manifest at the project root. Returns
+ * `{path, name}` for the first existing catalog manifest, or `{}` when none is
+ * present. Best-effort: a project-root read that throws falls through to `{}`.
+ */
+fn locate_project_manifest(harness: Harness) -> dict {
+  const root = try {
+    host_project_root(harness)
+  } catch {
+    ""
+  }
+  guard root else {
+    return {}
+  }
+  for name in dependency_manifest_basenames(harness) {
+    const path = "${root}/${name}"
+    const exists = try {
+      host_file_exists(harness, path)
+    } catch {
+      false
+    }
+    if exists {
+      return {path: path, name: name}
+    }
+  }
+  return {}
+}
+
+/**
+ * Pull declared-dependency coordinate lines out of a manifest body, language-
+ * generically. We do NOT parse each manifest format — we keep the LINES that look
+ * like a declared coordinate so the model sees what the project already provides:
+ *
+ *   * build.sbt    — lines containing `%` (the `group %% artifact % version` DSL)
+ *   * Cargo.toml   — lines under-or-resembling a `name = "version"` dependency
+ *   * package.json — `"name": "version"` dependency entries
+ *   * go.mod       — `require` lines (`module v1.2.3`)
+ *   * Gemfile      — `gem "name"` lines
+ *
+ * Pure over `(name, body)` — the unit-test seam. Caps the surfaced lines so a
+ * huge lockfile-style manifest cannot blow up the observation.
+ */
+pub fn manifest_declared_dependency_lines(name: string, body: string) -> list<string> {
+  const manifest = (name ?? "").trim()
+  let lines: list<string> = []
+  for raw_line in (body ?? "").split("\n") {
+    if len(lines) >= 16 {
+      break
+    }
+    const trimmed = raw_line.trim()
+    guard trimmed else {
+      continue
+    }
+    // Skip comment lines across the manifest dialects.
+    if trimmed.starts_with("//") || trimmed.starts_with("#") || trimmed.starts_with("*") {
+      continue
+    }
+    const lower = trimmed.lower()
+    const looks_declared = if manifest == "build.sbt" {
+      trimmed.contains("%")
+    } else if manifest == "Cargo.toml" {
+      trimmed.contains("=") && trimmed.contains("\"") && !lower.starts_with("[")
+    } else if manifest == "package.json" {
+      trimmed.contains(":") && trimmed.contains("\"")
+    } else if manifest == "go.mod" {
+      lower.starts_with("require") || (trimmed.contains("/") && trimmed.contains(" v"))
+    } else if manifest == "Gemfile" {
+      lower.starts_with("gem ")
+    } else {
+      trimmed.contains("\"") || trimmed.contains("%")
+    }
+    if looks_declared {
+      lines = lines + [trimmed]
+    }
+  }
+  return lines
+}
+
+/**
+ * Build the missing-dependency advisory text for a located manifest. Names the
+ * CAUSE (a referenced module is not on the dependency graph — not a version
+ * mismatch) and lists the manifest's already-declared deps so the model uses an
+ * available library instead of hallucinating a coordinate or churning a version.
+ * PURE over `(manifest_name, manifest_body)` — the unit-test seam.
+ */
+pub fn missing_dep_advisory(
+  harness: Harness,
+  manifest_name: string,
+  manifest_body: string,
+) -> string {
+  const name = (manifest_name ?? "").trim()
+  const declared = manifest_declared_dependency_lines(name, manifest_body)
+  const head =
+    "[missing dependency] A symbol/module referenced in the source is NOT on this project's dependency graph — this is a MISSING (or wrong-coordinate) dependency, NOT a version mismatch: bumping a version will not resolve it. "
+  if name == "" || len(declared) == 0 {
+    return head
+      + harness.fs.render_prompt(
+        "prompts/missing-dep-diagnostic/either-use-only-what-the-standard.harn.prompt",
+        {},
+      )
+  }
+  const declared_block = "\n" + join(declared.map({ line -> "  " + line }), "\n")
+  const manifest_language = language_for_manifest_filename(harness, name)
+  const catalog_recovery_clause = catalog_missing_dependency_recovery_clause(
+    harness,
+    manifest_language,
+  )
+  const recovery_clause = if catalog_recovery_clause {
+    catalog_recovery_clause
+  } else {
+    "hand-roll the functionality rather than reaching for a library that is not declared"
+  }
+  return head
+    + harness.fs.render_prompt(
+      "prompts/missing-dep-diagnostic/the-manifest-already-declares-these-dependencies.harn.prompt",
+      {name: name, recovery_clause: recovery_clause, declared_block: declared_block},
+    )
+}
+
+/**
+ * Observe a completed `run` result and, when it carries a missing-module compile
+ * error, append the missing-dependency advisory (cause + the manifest's declared
+ * deps) to the observation. Pure given `(tool_name, result)` plus the host
+ * workspace reads; `pub` so the unit test can drive it without a full agent loop.
+ */
+pub fn missing_dep_observe(harness: Harness, tool_name: string, result: dict) -> dict {
+  if !missing_dep_is_failed_run(tool_name, result) {
+    return result
+  }
+  const text = missing_dep_result_text(result)
+  guard missing_dep_compile_error(text) else {
+    return result
+  }
+  const manifest = locate_project_manifest(harness)
+  const manifest_name = to_string(manifest?.name ?? "")
+  const manifest_body = if manifest_name {
+    try {
+      host_read_text_best_effort(harness, to_string(manifest?.path ?? ""))
+    } catch {
+      ""
+    }
+  } else {
+    ""
+  }
+  const advisory = missing_dep_advisory(harness, manifest_name, manifest_body)
+  const annotated = if text.trim() {
+    text.trim_end() + "\n\n" + advisory
+  } else {
+    advisory
+  }
+  return result + {observation: annotated}
+}
+
+/**
+ * Tool-caller middleware layer: `fn(call, next) -> result_dict`. Dispatches the
+ * call unchanged, then — on a FAILED `run` whose body carries a missing-module
+ * compile error — appends the cause+declared-deps advisory to the observation.
+ * Sits alongside `with_futile_retry_guard` as a run-result diagnostic enricher;
+ * advisory only, never blocks/stops/escalates.
+ */
+pub fn with_missing_dep_diagnostic(harness: Harness) {
+  return { call, next ->
+    const result = next(call)
+    if type_of(result) != "dict" {
+      return result
+    }
+    const tool_name = to_string(call?.tool_name ?? "")
+    return missing_dep_observe(harness, tool_name, result)
+  }
+}

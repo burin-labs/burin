@@ -1,0 +1,4 @@
+/** Final-response guidance shared by every working mode. */
+pub fn completion_message_guidance(fs: HarnessFs, mode: string) -> string {
+  return fs.render_prompt("./completion-guidance.harn.prompt", {mode: mode}).trim()
+}

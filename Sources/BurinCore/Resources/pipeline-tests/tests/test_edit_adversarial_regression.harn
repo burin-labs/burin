@@ -1,0 +1,1046 @@
+// tests/test_edit_adversarial_regression.harn
+//
+// EXHAUSTIVE ADVERSARIAL REGRESSION SUITE for the edit tool. Every recurring
+// edit-bug class becomes a PERMANENT regression test here, plus the SOTA
+// edge cases (CRLF/whitespace/indent variance, non-unique anchors, multi-hunk,
+// unicode, missing trailing newline, malformed body, missing discriminator,
+// idempotent no-op, whole-file-splice corruption). The bar this suite enforces:
+//
+//   A weak model's plausible-but-imperfect edit either APPLIES, or returns an
+//   ACTIONABLE single-step recovery (names the fix + shows real file content) —
+//   NEVER a silent corruption and NEVER a dead-end reject the model can only
+//   flail against.
+//
+// Bug-class coverage (each ties to a historical issue):
+//   #2432 — missing `action` discriminator on a coherent structural edit -> infer, apply.
+//   #2504 — missing `action` on line-range edit -> reject, never infer insert/replace.
+//   #2429 — anchor-not-found -> re-ground with nearest REAL lines (not a dead end).
+//   #117  — whole-file blob spliced into one symbol -> detected + rolled back.
+//   heredoc/malformed body -> leaked-heredoc opener is cause-named, not "line 0".
+//   non-unique anchor -> ambiguous report with candidate line numbers, never a
+//                        silent splice of the wrong site.
+//   stale anchor after prior edits -> fuzzy ladder recovers or re-grounds.
+//   idempotent no-op -> corrective feedback, not a silent success the model
+//                       loops on.
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_compare_swap_file, host_content_hash_label } from "../../pipelines/lib/host/workspace"
+import { normalize_content_hash } from "../../pipelines/lib/tools/content-hash-anchors"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import {
+  edit_dispatch_action,
+  edit_dispatch_request_from_value,
+} from "../../pipelines/lib/types/edit-dispatch"
+import { code_index_agent_id_mock, with_checked_host_mocks } from "./test_fixtures"
+
+fn current_content_hash(fs: HarnessFs, path: string) -> string {
+  return sha256(fs.read_text(path))
+}
+
+/** Host stubs so the FULL `agent_edit` path runs under the bare `harn test` CLI host. */
+fn dispatch_mocks() -> list<CapabilityFixture> {
+  return [
+    {capability: "workspace", method: "project_root", unregistered_ok: true, result: ""},
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    code_index_agent_id_mock(),
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {capability: "process", method: "exec", result: {exit_code: 0, stdout: "", stderr: ""}},
+    {
+      capability: "workspace",
+      method: "invalidate_caches",
+      unregistered_ok: true,
+      result: {success: true},
+    },
+  ]
+}
+
+fn is_error(result: any) -> bool {
+  return to_string(result).starts_with("Error:")
+}
+
+fn is_actionable_error(result: any) -> bool {
+  // An actionable reject names a concrete next step. Heuristic: it is an Error:
+  // AND it tells the model what to do (re-issue / pass / use / copy / range_start
+  // / line number / overwrite) rather than a bare "rejected".
+  const s = to_string(result)
+  if !s.starts_with("Error:") {
+    return false
+  }
+  return s.contains("Re-issue") || s.contains("re-issue") || s.contains("range_start")
+    || s.contains("line number")
+    || s.contains("copy")
+    || s.contains("overwrite")
+    || s.contains("create(")
+    || s.contains("Pass")
+    || s.contains("pass ")
+    || s.contains("Pick")
+    || s.contains("use ")
+    || s.contains("Provide")
+    || s.contains("provide")
+    || s.contains("unique")
+    || s.contains("more surrounding")
+    || s.contains("re-read")
+    || s.contains("Re-read")
+    || s.contains("matches exactly")
+    || s.contains("target the")
+}
+
+pipeline test_compare_swap_host_refusal_never_falls_back_to_native_write(
+  harness: Harness,
+  task: any,
+) {
+  with_checked_host_mocks(
+    harness.testing,
+    [
+      {capability: "workspace", method: "project_root", unregistered_ok: true, result: ""},
+      {
+        capability: "workspace",
+        method: "compare_swap_text",
+        unregistered_ok: true,
+        result: {success: false, result: "failed", message: "approval denied"},
+      },
+    ],
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          harness.fs.write_text(path, "before\n")
+          const expected_hash = host_content_hash_label("before\n")
+          const result = host_compare_swap_file(harness, path, "after\n", expected_hash)
+          assert(!(result.success ?? false), "a product-host refusal must remain a failure")
+          assert(result.message == "approval denied", "the host refusal must remain actionable")
+          assert(
+            harness.fs.read_text(path) == "before\n",
+            "host refusal must never fall through to a native write",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_compare_swap_pending_approval_never_claims_or_applies_bytes(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks()
+      + [
+        {
+          capability: "workspace",
+          method: "compare_swap_text",
+          unregistered_ok: true,
+          result: {
+            success: false,
+            result: "pending_approval",
+            message: "Pending approval: guarded edit",
+            bytes_written: 0,
+          },
+        },
+      ],
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          harness.fs.write_text(path, "alpha\nbeta\n")
+          const hash = current_content_hash(harness.fs, path)
+          const exact = agent_edit(
+            harness,
+            {
+              action: "exact_patch",
+              path: path,
+              old_string: "beta",
+              new_string: "BETA",
+              content_hash: hash,
+            },
+          )
+          assert(
+            !is_error(exact),
+            "queued exact patch is not an applied-write failure: ${to_string(exact)}",
+          )
+          assert(harness.fs.read_text(path) == "alpha\nbeta\n", "queued exact patch must not write")
+          const range = agent_edit(
+            harness,
+            {
+              action: "replace_range",
+              path: path,
+              range_start: 1,
+              range_end: 1,
+              content: "ALPHA",
+              content_hash: hash,
+            },
+          )
+          assert(
+            !is_error(range),
+            "queued line edit is not an applied-write failure: ${to_string(range)}",
+          )
+          assert(harness.fs.read_text(path) == "alpha\nbeta\n", "queued line edit must not write")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_text_edit_accepts_an_optional_hashline(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          const _ = agent_edit(harness, {action: "create", path: path, content: "alpha\nbeta\n"})
+          const hash = current_content_hash(harness.fs, path)
+          assert(hash != "", "the fixture must have a real hash")
+          assert(
+            normalize_content_hash("Content hash: ${hash} (pass `content_hash: \"${hash}\"`)")
+              == hash,
+            "hashline normalization must accept the rendered snapshot line",
+          )
+          const applied = agent_edit(
+            harness,
+            {
+              action: "exact_patch",
+              path: path,
+              old_string: "beta",
+              new_string: "BETA",
+              hashline: "Content hash: ${hash} (pass `content_hash: \"${hash}\"`)",
+            },
+          )
+          assert(
+            !is_error(applied),
+            "matching content_hash must allow the edit: ${to_string(applied)}",
+          )
+          assert(harness.fs.read_text(path).contains("BETA"), "matching-hash edit must write")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_content_hash_anchor_rejects_stale_hash(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          const _ = agent_edit(harness, {action: "create", path: path, content: "a\nb\nc\n"})
+          const stale = current_content_hash(harness.fs, path)
+          const first = agent_edit(
+            harness,
+            {
+              action: "replace_range",
+              path: path,
+              range_start: 2,
+              range_end: 2,
+              content: "B",
+              content_hash: stale,
+            },
+          )
+          assert(!is_error(first), "first matching-hash line edit must apply: ${to_string(first)}")
+          const second = agent_edit(
+            harness,
+            {
+              action: "replace_range",
+              path: path,
+              range_start: 3,
+              range_end: 3,
+              content: "C",
+              content_hash: stale,
+            },
+          )
+          assert(is_error(second), "reusing a stale content_hash must reject")
+          assert(
+            !to_string(second).contains(current_content_hash(harness.fs, path)),
+            "stale-hash rejection must require a fresh read instead of leaking a bypass hash",
+          )
+          assert(harness.fs.read_text(path).contains("c"), "stale-hash rejection must not write")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_content_hash_anchor_blocks_stale_in_bounds_wrong_block_retry(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "similar.txt")
+          const original = "first {\n  value = old\n}\nsecond {\n  value = old\n}\n"
+          const _ = agent_edit(harness, {action: "create", path: path, content: original})
+          const stale = current_content_hash(harness.fs, path)
+          const current = "inserted = true\n${original}"
+          harness.fs.write_text(path, current)
+          const result = agent_edit(
+            harness,
+            {
+              action: "replace_range",
+              path: path,
+              range_start: 2,
+              range_end: 2,
+              content: "  value = new",
+              content_hash: stale,
+            },
+          )
+          assert(is_error(result), "stale but in-bounds coordinates must reject")
+          assert(
+            harness.fs.read_text(path) == current,
+            "stale retry must preserve every current byte",
+          )
+          assert(
+            !to_string(result).contains(current_content_hash(harness.fs, path)),
+            "rejection must force a read rather than hand back a reusable hash",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_batch_accepts_an_optional_current_hash(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          const _ = agent_edit(harness, {action: "create", path: path, content: "a\nb\nc\n"})
+          const hash = current_content_hash(harness.fs, path)
+          const result = agent_edit(
+            harness,
+            {
+              path: path,
+              content_hash: hash,
+              ops: [
+                {op: "replace_range", range_start: 1, range_end: 1, content: "A"},
+                {op: "replace_range", range_start: 3, range_end: 3, content: "C"},
+              ],
+            },
+          )
+          assert(
+            !is_error(result),
+            "the default batch contract must accept its current hash: ${to_string(result)}",
+          )
+          const after = harness.fs.read_text(path)
+          assert(after == "A\nb\nC\n", "both default batch operations must apply: ${after}")
+        },
+      )
+    },
+  )
+}
+
+/**
+ * =================================================================================================
+ * BUG CLASS #2432 — missing `action` discriminator on a coherent structural edit.
+ * The action is INFERRED only when the present fields name exactly one action.
+ * =================================================================================================
+ */
+pipeline test_infer_replace_symbol_from_symbol_name_and_new_text(task: any) {
+  // symbol_name + new_text, no action -> replace_symbol (pure inference unit).
+  const req = edit_dispatch_request_from_value(
+    {path: "x.swift", symbol_name: "add", new_text: "func add() {}"},
+  )
+  assert(
+    edit_dispatch_action(req) == "replace_symbol",
+    "symbol_name + new_text must infer replace_symbol: ${edit_dispatch_action(req)}",
+  )
+}
+
+pipeline test_infer_replace_body_from_function_name_and_new_body(task: any) {
+  const req = edit_dispatch_request_from_value(
+    {path: "x.swift", function_name: "add", new_body: "return 1"},
+  )
+  assert(
+    edit_dispatch_action(req) == "replace_body",
+    "function_name + new_body must infer replace_body: ${edit_dispatch_action(req)}",
+  )
+}
+
+pipeline test_infer_remove_symbol_from_function_name_alone(task: any) {
+  const req = edit_dispatch_request_from_value({path: "x.swift", function_name: "dead"})
+  assert(
+    edit_dispatch_action(req) == "remove_symbol",
+    "function_name with no payload must infer remove_symbol: ${edit_dispatch_action(req)}",
+  )
+}
+
+pipeline test_infer_insert_function_from_name_and_signature(task: any) {
+  const req = edit_dispatch_request_from_value(
+    {path: "x.swift", name: "helper", signature: "func helper()", body: "return 0"},
+  )
+  assert(
+    edit_dispatch_action(req) == "insert_function",
+    "name + signature must infer insert_function: ${edit_dispatch_action(req)}",
+  )
+}
+
+pipeline test_infer_add_import_from_import_statement(task: any) {
+  const req = edit_dispatch_request_from_value(
+    {path: "x.swift", import_statement: "import Foundation"},
+  )
+  assert(
+    edit_dispatch_action(req) == "add_import",
+    "import_statement must infer add_import: ${edit_dispatch_action(req)}",
+  )
+}
+
+pipeline test_actionless_line_range_infers_only_bounded_replacement(task: any) {
+  const bounded = edit_dispatch_request_from_value(
+    {path: "x.txt", range_start: 2, range_end: 4, content: "new lines"},
+  )
+  assert(
+    edit_dispatch_action(bounded) == "replace_range",
+    "bounded actionless line-range calls must infer replace_range: ${edit_dispatch_action(bounded)}",
+  )
+  const single_point = edit_dispatch_request_from_value(
+    {path: "x.txt", range_start: 2, content: "new lines"},
+  )
+  assert(
+    edit_dispatch_action(single_point) == "",
+    "single-point line-range calls must pass explicit action: ${edit_dispatch_action(single_point)}",
+  )
+}
+
+pipeline test_line_range_does_not_infer_insert_after_from_anchor_and_content(task: any) {
+  const req = edit_dispatch_request_from_value(
+    {path: "x.txt", anchor: "marker line", content: "added"},
+  )
+  assert(
+    edit_dispatch_action(req) == "",
+    "anchor + content must pass explicit action, not infer insert_after: ${edit_dispatch_action(req)}",
+  )
+}
+
+pipeline test_exact_patch_wins_over_structural_inference(task: any) {
+  // old_string present alongside symbol_name -> exact_patch (strongest signal).
+  const req = edit_dispatch_request_from_value(
+    {path: "x.swift", symbol_name: "add", old_string: "a", new_string: "b"},
+  )
+  assert(
+    edit_dispatch_action(req) == "exact_patch",
+    "old_string must win over structural inference: ${edit_dispatch_action(req)}",
+  )
+}
+
+pipeline test_explicit_action_always_wins_over_inference(task: any) {
+  const req = edit_dispatch_request_from_value(
+    {action: "insert_after", path: "x.txt", symbol_name: "add", new_text: "ignored"},
+  )
+  assert(
+    edit_dispatch_action(req) == "insert_after",
+    "explicit action must win over any inference: ${edit_dispatch_action(req)}",
+  )
+}
+
+pipeline test_append_action_is_accepted_as_eof_insert(task: any) {
+  const req = edit_dispatch_request_from_value({action: "append", path: "x.txt", content: "tail"})
+  assert(
+    edit_dispatch_action(req) == "append",
+    "append action must be accepted: ${edit_dispatch_action(req)}",
+  )
+}
+
+pipeline test_no_handle_still_returns_empty_action(task: any) {
+  // A call with NO location handle still returns "" so the caller emits the
+  // missing-action guidance — inference must not guess from nothing.
+  const req = edit_dispatch_request_from_value({path: "x.txt"})
+  assert(
+    edit_dispatch_action(req) == "",
+    "a handle-less call must NOT infer an action: ${edit_dispatch_action(req)}",
+  )
+}
+
+pipeline test_append_action_appends_to_existing_file(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          const _ = agent_edit(harness, {action: "create", path: path, content: "one\ntwo\n"})
+          const res = agent_edit(harness, {action: "append", path: path, content: "three\n"})
+          assert(!is_error(res), "append action must apply through agent_edit: ${to_string(res)}")
+          const after = harness.fs.read_text(path)
+          assert(after == "one\ntwo\nthree\n", "append must add content at EOF: ${after}")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_missing_action_line_range_rejects_without_mutating(harness: Harness, task: any) {
+  // #2504: anchor/content without `action` is ambiguous between insertion and
+  // replacement. It must reject before writing, not infer insert_after.
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          const _ = agent_edit(
+            harness,
+            {action: "create", path: path, content: "one\ntwo\nthree\n"},
+          )
+          const res = agent_edit(harness, {path: path, anchor: "two", content: "TWO"})
+          assert(is_error(res), "missing action on line-range shape must reject: ${to_string(res)}")
+          assert(
+            to_string(res).contains("missing action") && to_string(res).contains("replace_range"),
+            "missing-action error must tell the model to choose an action: ${to_string(res)}",
+          )
+          const after = harness.fs.read_text(path)
+          assert(
+            after == "one\ntwo\nthree\n",
+            "missing-action reject must not mutate file: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * =================================================================================================
+ * BUG CLASS #2429 — anchor-not-found is re-grounded with the file's nearest REAL
+ * lines, never a bare dead-end reject.
+ * =================================================================================================
+ */
+pipeline test_anchor_not_found_reground_offers_real_lines(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.py")
+          const _ = agent_edit(
+            harness,
+            {
+              action: "create",
+              path: path,
+              content:
+                "def compute_total(items):\n    running_total = 0\n    for entry in items:\n        running_total += entry.price\n    return running_total\n",
+            },
+          )
+          const res = agent_edit(
+            harness,
+            {
+              action: "insert_after",
+              path: path,
+              anchor: "running_total = compute_total",
+              content: "        # noted",
+            },
+          )
+          assert(is_error(res), "a non-matching anchor must reject (not silently splice)")
+          assert(is_actionable_error(res), "anchor-not-found must be actionable: ${to_string(res)}")
+          assert(
+            to_string(res).contains("running_total") && to_string(res).contains("Closest"),
+            "anchor-not-found with overlap must re-ground with nearest real lines: ${to_string(res)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_stale_numeric_replace_range_is_rejected_not_relocated(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "schema.txt")
+          const original =
+            "let before = ArrayList(ValidationError).init(allocator)\nlet after = done\n"
+          const _ = agent_edit(harness, {action: "create", path: path, content: original})
+          const res = agent_edit(
+            harness,
+            {
+              action: "replace_range",
+              path: path,
+              range_start: 57,
+              range_end: 57,
+              content: "let before: ArrayList(ValidationError) = .empty",
+            },
+          )
+          assert(is_error(res), "a stale numeric range must be rejected: ${to_string(res)}")
+          assert(
+            to_string(res).contains("invalid range"),
+            "the error must be the invalid-range path: ${to_string(res)}",
+          )
+          assert(
+            harness.fs.read_text(path) == original,
+            "a rejected range must not mutate the file",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A half-remembered anchor: the model kept the distinctive identifiers
+ * but garbled the line shape (token drift). It does not match verbatim.
+ * #2429: with real token overlap it surfaces the CURRENT file's closest
+ * real lines so the model copies a fresh anchor instead of inventing one.
+ * =================================================================================================
+ * BUG CLASS (non-unique anchor) — ambiguity is REPORTED with candidate line
+ * numbers; the wrong site is NEVER silently spliced.
+ * =================================================================================================
+ */
+pipeline test_ambiguous_anchor_reports_candidates_never_silent(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          const _ = agent_edit(
+            harness,
+            {action: "create", path: path, content: "x = 1\nrepeat\ny = 2\nrepeat\nz = 3\n"},
+          )
+          const res = agent_edit(
+            harness,
+            {action: "insert_after", path: path, anchor: "repeat", content: "added"},
+          )
+          assert(is_error(res), "an ambiguous anchor must reject, not splice the first hit")
+          assert(is_actionable_error(res), "ambiguous anchor must be actionable: ${to_string(res)}")
+          assert(
+            to_string(res).contains("range_start") || to_string(res).contains("line"),
+            "ambiguous anchor must point the model at line-number disambiguation: ${to_string(res)}",
+          )
+          assert(
+            to_string(res).contains("ops") && to_string(res).contains("exact_patch"),
+            "ambiguous anchor feedback must steer multi-site repairs to a bulk edit path: ${to_string(res)}",
+          )
+          assert(
+            to_string(res).contains("Do not retry the same ambiguous anchor"),
+            "ambiguous anchor feedback must discourage retrying the same failing anchor: ${to_string(res)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * =================================================================================================
+ * BUG CLASS (idempotent no-op) — a byte-identical edit yields corrective
+ * feedback, not a silent success the model loops on.
+ * =================================================================================================
+ */
+pipeline test_noop_replace_range_gives_corrective_feedback(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          const _ = agent_edit(
+            harness,
+            {action: "create", path: path, content: "alpha\nbeta\ngamma\n"},
+          )
+          const res = agent_edit(
+            harness,
+            {action: "replace_range", path: path, range_start: 2, range_end: 2, content: "beta"},
+          )
+          assert(
+            to_string(res).contains("No-op") || to_string(res).contains("no change"),
+            "a byte-identical edit must surface no-op corrective feedback: ${to_string(res)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Replace line 2 with its exact current content -> no-op.
+ * =================================================================================================
+ * BUG CLASS #117 — whole-file blob spliced into a single symbol.
+ * PRE-CONDITION (module decl or >=2 top-level defs) AND the line-count-explosion
+ * POST-CONDITION both reject + roll back; the file is left unchanged.
+ * =================================================================================================
+ */
+pipeline test_whole_file_blob_precondition_rejects_and_preserves(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "calc.go")
+          const original = "package calc\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"
+          const _ = agent_edit(harness, {action: "create", path: path, content: original})
+          const before = harness.fs.read_text(path)
+          const blob =
+            "package calc\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n\nfunc Sub(a, b int) int {\n\treturn a - b\n}\n"
+          const res = agent_edit(
+            harness,
+            {action: "replace_symbol", path: path, symbol_name: "Add", new_text: blob},
+          )
+          assert(
+            is_error(res),
+            "a whole-file blob into one symbol must be rejected: ${to_string(res)}",
+          )
+          assert(
+            is_actionable_error(res),
+            "whole-file-blob reject must be actionable: ${to_string(res)}",
+          )
+          assert(
+            harness.fs.read_text(path) == before,
+            "a rejected whole-file-blob edit must leave the file UNCHANGED: ${harness.fs.read_text(path)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Pass the WHOLE FILE (leading `package` + two defs) as one symbol's source.
+ * =================================================================================================
+ * SOTA EDGE CASES — the matching ladder + validation must survive these.
+ * =================================================================================================
+ */
+pipeline test_exact_patch_whitespace_indent_variance_recovers(harness: Harness, task: any) {
+  // The model's old_string has different leading indentation than the file
+  // (uniform-offset drift) — aider's whitespace-flexible tier must recover it.
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.py")
+          const _ = agent_edit(
+            harness,
+            {
+              action: "create",
+              path: path,
+              content: "def outer():\n    if cond:\n        do_work()\n        more_work()\n",
+            },
+          )
+          const res = agent_edit(
+            harness,
+            {
+              action: "exact_patch",
+              path: path,
+              old_string: "do_work()\nmore_work()",
+              new_string: "do_other()",
+            },
+          )
+          assert(
+            !is_error(res),
+            "whitespace/indent-variant old_string must recover: ${to_string(res)}",
+          )
+          assert(
+            harness.fs.read_text(path).contains("do_other()"),
+            "patch did not apply: ${harness.fs.read_text(path)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_exact_patch_zig_multiline_escape_spacing_applies(harness: Harness, task: any) {
+  // In Zig multiline strings, spaces after the leading `\\` token are string
+  // content, not harmless formatting. The whitespace-only guard must not
+  // reject an exact_patch that only changes that escape-adjacent spacing.
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "schema.zig")
+          const original = join(["pub const schema =", "    \\\\    field: []const u8,", ";"], "\n")
+            + "\n"
+          const _ = agent_edit(harness, {action: "create", path: path, content: original})
+          const res = agent_edit(
+            harness,
+            {
+              action: "exact_patch",
+              path: path,
+              old_string: "    \\\\    field: []const u8,",
+              new_string: "    \\\\field: []const u8,",
+            },
+          )
+          assert(
+            !is_error(res),
+            "Zig escape-adjacent whitespace repair must apply: ${to_string(res)}",
+          )
+          const after = harness.fs.read_text(path)
+          assert(
+            after.contains("    \\\\field: []const u8,"),
+            "escape spacing repair did not land: ${after}",
+          )
+          assert(
+            !after.contains("    \\\\    field: []const u8,"),
+            "old escape spacing must be removed: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** old_string indented 0; file has it indented 8. Whitespace tier recovers. */
+pipeline test_exact_patch_unicode_content_round_trips(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          const _ = agent_edit(
+            harness,
+            {action: "create", path: path, content: "greet = \"héllo wörld 日本語 🎯\"\n"},
+          )
+          const res = agent_edit(
+            harness,
+            {
+              action: "exact_patch",
+              path: path,
+              old_string: "héllo wörld 日本語 🎯",
+              new_string: "ciào 世界 ✅",
+            },
+          )
+          assert(!is_error(res), "a unicode patch must apply: ${to_string(res)}")
+          const after = harness.fs.read_text(path)
+          assert(after.contains("ciào 世界 ✅"), "unicode replacement missing: ${after}")
+          assert(!after.contains("héllo"), "unicode old text not removed: ${after}")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_exact_patch_missing_trailing_newline_preserved(harness: Harness, task: any) {
+  // A file with NO trailing newline must not silently gain/lose one through a patch.
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          const _ = agent_edit(
+            harness,
+            {action: "create", path: path, content: "first\nlast-no-newline"},
+          )
+          const res = agent_edit(
+            harness,
+            {action: "exact_patch", path: path, old_string: "first", new_string: "FIRST"},
+          )
+          assert(
+            !is_error(res),
+            "patch on a no-trailing-newline file must apply: ${to_string(res)}",
+          )
+          const after = harness.fs.read_text(path)
+          assert(after.contains("FIRST"), "patch did not apply: ${after}")
+          assert(!after.ends_with("\n"), "patch must not append a trailing newline: |${after}|")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_exact_patch_non_unique_old_string_reports_ambiguity(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          const _ = agent_edit(
+            harness,
+            {action: "create", path: path, content: "v = 1\nv = 1\nv = 1\n"},
+          )
+          const res = agent_edit(
+            harness,
+            {action: "exact_patch", path: path, old_string: "v = 1", new_string: "v = 2"},
+          )
+          assert(is_error(res), "a non-unique old_string must reject, not splice the first hit")
+          assert(
+            is_actionable_error(res),
+            "non-unique old_string reject must be actionable: ${to_string(res)}",
+          )
+          assert(
+            to_string(res).contains("Do not retry the same ambiguous exact_patch"),
+            "ambiguous exact_patch feedback must discourage retrying the same old_string: ${to_string(res)}",
+          )
+          assert(
+            to_string(res).contains("ops") && to_string(res).contains("replace_range"),
+            "ambiguous exact_patch feedback must point repeated local repairs at one same-file range batch: ${to_string(res)}",
+          )
+          assert(
+            harness.fs.read_text(path) == "v = 1\nv = 1\nv = 1\n",
+            "an ambiguous patch must leave the file unchanged: ${harness.fs.read_text(path)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** The file must be untouched (no partial/ambiguous splice). */
+pipeline test_exact_patch_old_string_not_found_is_actionable(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.py")
+          const _ = agent_edit(
+            harness,
+            {action: "create", path: path, content: "def real():\n    return 1\n"},
+          )
+          const res = agent_edit(
+            harness,
+            {
+              action: "exact_patch",
+              path: path,
+              old_string: "def imaginary():\n    return 99",
+              new_string: "x",
+            },
+          )
+          assert(is_error(res), "a not-found old_string must reject")
+          assert(
+            is_actionable_error(res),
+            "old_string-not-found must be actionable: ${to_string(res)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_multi_hunk_batch_ops_apply_atomically(harness: Harness, task: any) {
+  // Multi-hunk: several edits to one file in one call apply atomically.
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          const _ = agent_edit(harness, {action: "create", path: path, content: "a\nb\nc\nd\n"})
+          const res = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {action: "replace_range", range_start: 1, range_end: 1, content: "A"},
+                {action: "replace_range", range_start: 3, range_end: 3, content: "C"},
+              ],
+            },
+          )
+          assert(!is_error(res), "an atomic multi-hunk batch must apply: ${to_string(res)}")
+          const after = harness.fs.read_text(path)
+          assert(after.contains("A") && after.contains("C"), "both hunks must apply: ${after}")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_batch_rolls_back_on_any_failure(harness: Harness, task: any) {
+  // If any hunk fails, the whole batch rolls back — no partial corruption.
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          const _ = agent_edit(harness, {action: "create", path: path, content: "a\nb\nc\n"})
+          const before = harness.fs.read_text(path)
+          const res = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {action: "replace_range", range_start: 1, range_end: 1, content: "A"},
+                {action: "insert_after", anchor: "nonexistent-line", content: "X"},
+              ],
+            },
+          )
+          assert(is_error(res), "a batch with a failing op must report an error")
+          assert(
+            harness.fs.read_text(path) == before,
+            "a failed batch must roll back ALL ops (no partial apply): ${harness.fs.read_text(path)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_create_overwrite_is_the_whole_file_path(harness: Harness, task: any) {
+  // The documented escape hatch for a whole-file rewrite is create(overwrite),
+  // and it must work cleanly (so the model is never stuck wanting to rewrite a file).
+  with_capability_fixtures(
+    harness.testing,
+    dispatch_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.py")
+          const _ = agent_edit(harness, {action: "create", path: path, content: "x = 1\n"})
+          const res = agent_edit(
+            harness,
+            {action: "create", path: path, overwrite: true, content: "y = 2\n"},
+          )
+          assert(
+            !is_error(res),
+            "create overwrite of an existing file must succeed: ${to_string(res)}",
+          )
+          assert(
+            harness.fs.read_text(path) == "y = 2\n",
+            "overwrite did not replace content: ${harness.fs.read_text(path)}",
+          )
+        },
+      )
+    },
+  )
+}

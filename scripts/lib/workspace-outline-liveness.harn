@@ -1,0 +1,74 @@
+fn grounding_count(facts: dict, key: string) -> int {
+  const runtime = facts?.runtime ?? {}
+  const grounding = facts?.grounding_feedback ?? runtime?.grounding_feedback ?? {}
+  return to_int(grounding[key]) ?? 0
+}
+
+/**
+ * Liveness row for the served `<workspace_outline>`, keyed on
+ * `burin.workspace_outline_decision.v1` — the mechanism's one owner. It used to
+ * carry a second, generic context-assembly row as well; two receipts for one
+ * mechanism is drift, and only this one carries the truncation and inventory
+ * facts the outline's failure mode is made of.
+ *
+ *   Opportunity  an outline was assembled (cache hits included).
+ *   FIRED        every assembly rendered at least one entry.
+ *   DEGRADED     the INVENTORY was shallower than the repository holds.
+ *   INERT        an assembly rendered nothing on a healthy inventory — a real
+ *                assembly bug, and the case a bare "outline attached" boolean
+ *                could never tell from success.
+ *
+ * DEGRADED is `inventory_degraded` and NOTHING else. Two near-misses are
+ * deliberately excluded:
+ *
+ *   `git_per_directory` is a HEALTHY source. It is the successful path for a
+ *   repository whose inventory exceeds the host's stdout capture cap, re-asked
+ *   per top-level directory so nothing is lost to sort order. Treating it as a
+ *   degrade would void every trial on every large repository forever.
+ *
+ *   `truncated` is the token budget WORKING. An outline that dropped entries at
+ *   its ceiling did its job; it is reported in the describe line, not in the
+ *   status.
+ *
+ * That narrowness is load-bearing rather than fussy: DEGRADED marks the trial
+ * harness-invalid (`eval-mechanism-liveness.harn:86`, applied at `:1514`), so a
+ * widened signal does not merely mislabel a row — it silently voids clean
+ * capability reads. Widen this only with a case where the outline really was
+ * shallower than the repository.
+ */
+pub fn workspace_outline_liveness_row() -> dict {
+  return {
+    flag_key: nil,
+    label: "workspace_outline",
+    family: "grounding",
+    severity: "high",
+    precondition: { facts -> grounding_count(facts, "workspace_outline_assembly_count") > 0 },
+    // FIRED requires entries on every assembly AND a healthy inventory. The
+    // inventory clause is what makes DEGRADED reachable at all: the census only
+    // consults `degraded_signal` when a row did NOT fire, so an outline that
+    // rendered entries off a shallow inventory would otherwise report FIRED and
+    // the degrade would never be seen. Rendering entries is not the claim; the
+    // claim is that the entries came from the whole repository.
+    fired: { facts ->
+      grounding_count(facts, "workspace_outline_delivered_count")
+        >= grounding_count(facts, "workspace_outline_assembly_count")
+        && grounding_count(facts, "workspace_outline_entry_total") > 0
+        && grounding_count(facts, "workspace_outline_degraded_count") == 0
+    },
+    degraded_signal: { facts -> grounding_count(facts, "workspace_outline_degraded_count") > 0 },
+    describe: { facts ->
+      "workspace outline assemblies="
+        + to_string(grounding_count(facts, "workspace_outline_assembly_count"))
+        + ", delivered="
+        + to_string(grounding_count(facts, "workspace_outline_delivered_count"))
+        + ", entries="
+        + to_string(grounding_count(facts, "workspace_outline_entry_total"))
+        + ", omitted at ceiling="
+        + to_string(grounding_count(facts, "workspace_outline_omitted_total"))
+        + ", truncated assemblies="
+        + to_string(grounding_count(facts, "workspace_outline_truncated_count"))
+        + ", degraded inventory="
+        + to_string(grounding_count(facts, "workspace_outline_degraded_count"))
+    },
+  }
+}

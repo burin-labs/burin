@@ -1,0 +1,206 @@
+import { connected_service_capabilities } from "./connected-service-capabilities"
+
+/**
+ * What the connected services on this machine say they can do.
+ *
+ * Harn's connector registry is the authority on which services are installed
+ * and credentialed. The host reads it outside the sandbox and injects the
+ * result as typed pipeline input; this module is the one place that turns that
+ * injected document into typed facts. Every consumer — tool projection,
+ * admission, evidence — reads these shapes, so none of them re-parses the wire
+ * form and a newly installed connector needs no hand-written module (bc#6296).
+ */
+/**
+ * The one tool every projected connector is reached through.
+ *
+ * A single name keeps the tool contract static while what it can do varies
+ * with the machine, so admission and annotation stay ordinary table entries
+ * rather than something generated per connector.
+ */
+pub const PROJECTED_CONNECTOR_TOOL = "read_connected_service"
+
+/** One declared argument of a connector operation. */
+pub struct ConnectorParameterFact {
+  name: string
+  description: string
+  value_type: string
+  required: bool
+  allowed_values: list<string>
+}
+
+/** One thing a connected service declares it can do. */
+pub struct ConnectorOperationFact {
+  id: string
+  capability: string
+  purpose: string
+  /** Either "read" or "consequential". */
+  effect: string
+  environments: list<string>
+  /**
+   * Empty until a connector's own repository declares argument schemas, which
+   * it cannot do until a Harn release carrying that manifest field reaches it.
+   * Empty therefore means "arguments not described", never "takes none".
+   */
+  parameters: list<ConnectorParameterFact>
+}
+
+/** One reachable connected service and its declared operations. */
+pub struct ConnectorServiceFact {
+  provider: string
+  name: string
+  description: string
+  operations: list<ConnectorOperationFact>
+}
+
+fn string_list(raw: unknown) -> list<string> {
+  if type_of(raw) != "list" {
+    return []
+  }
+  let out: list<string> = []
+  for item in raw {
+    const value = trim(to_string(item ?? ""))
+    if value != "" && !out.contains(value) {
+      out = out + [value]
+    }
+  }
+  return out
+}
+
+fn parameter_fact(raw: dict) -> ConnectorParameterFact? {
+  const name = trim(to_string(raw?.name ?? ""))
+  if name == "" {
+    return nil
+  }
+  const declared_type = lowercase(trim(to_string(raw["type"] ?? "")))
+  return ConnectorParameterFact {
+    name: name,
+    description: trim(to_string(raw?.description ?? "")),
+    value_type: declared_type == "" ? "string" : declared_type,
+    required: raw?.required == true,
+    allowed_values: string_list(raw?.allowed_values),
+  }
+}
+
+fn parameter_facts(raw: unknown) -> list<ConnectorParameterFact> {
+  if type_of(raw) != "list" {
+    return []
+  }
+  let out: list<ConnectorParameterFact> = []
+  for item in raw {
+    if type_of(item) != "dict" {
+      continue
+    }
+    const parameter = parameter_fact(item)
+    if parameter != nil {
+      out = out + [parameter]
+    }
+  }
+  return out
+}
+
+/**
+ * Normalize a declared effect.
+ *
+ * Only an operation that explicitly declares itself a read is treated as one.
+ * An effect this build cannot name is one whose blast radius it cannot reason
+ * about, so it reads as consequential and stays off the generic read path.
+ */
+fn operation_effect(raw: unknown) -> string {
+  return lowercase(trim(to_string(raw ?? ""))) == "read" ? "read" : "consequential"
+}
+
+fn operation_fact(raw: dict) -> ConnectorOperationFact? {
+  const id = trim(to_string(raw?.id ?? ""))
+  if id == "" {
+    return nil
+  }
+  return ConnectorOperationFact {
+    id: id,
+    capability: trim(to_string(raw?.capability ?? "")),
+    purpose: trim(to_string(raw?.purpose ?? "")),
+    effect: operation_effect(raw?.effect),
+    environments: string_list(raw?.environments),
+    parameters: parameter_facts(raw?.parameters),
+  }
+}
+
+fn service_fact(provider: string, raw: dict) -> ConnectorServiceFact? {
+  const id = lowercase(trim(provider))
+  if id == "" || type_of(raw?.operations) != "list" {
+    return nil
+  }
+  let operations: list<ConnectorOperationFact> = []
+  for item in raw?.operations {
+    if type_of(item) != "dict" {
+      continue
+    }
+    const operation = operation_fact(item)
+    if operation != nil {
+      operations = operations + [operation]
+    }
+  }
+  if len(operations) == 0 {
+    return nil
+  }
+  const declared_name = trim(to_string(raw?.name ?? ""))
+  return ConnectorServiceFact {
+    provider: id,
+    name: declared_name == "" ? id : declared_name,
+    description: trim(to_string(raw?.description ?? "")),
+    operations: operations,
+  }
+}
+
+/**
+ * The connected services this session may use, as they describe themselves.
+ *
+ * A service must be both declared by the injected registry document and
+ * present in the admitted list. The host builds the declared document from the
+ * connectors Harn reports as reachable; the admitted list additionally carries
+ * the user's explicit choices. Requiring both means a service the user turned
+ * off can never reach a tool surface by way of its manifest.
+ */
+pub fn connector_service_facts(input: dict = {}) -> list<ConnectorServiceFact> {
+  const declared = input?.connected_services?.services
+  const enabled = input?.connected_services?.enabled ?? []
+  if type_of(declared) != "dict" || type_of(enabled) != "list" {
+    return []
+  }
+  let out: list<ConnectorServiceFact> = []
+  for provider in keys(declared) {
+    if !enabled.contains(provider) || type_of(declared[provider]) != "dict" {
+      continue
+    }
+    const service = service_fact(provider, declared[provider])
+    if service != nil {
+      out = out + [service]
+    }
+  }
+  return out
+}
+
+/** The operations a service declares it can perform without changing anything. */
+pub fn connector_read_operations(service: ConnectorServiceFact) -> list<ConnectorOperationFact> {
+  return service.operations.filter({ operation -> operation.effect == "read" }).to_list()
+}
+
+/**
+ * Reachable services that the generic projection is responsible for.
+ *
+ * A service Burin already models with a purpose-built tool is excluded: two
+ * paths to the same provider would be two places to change its policy. A
+ * service that declares no readable operation is excluded too, because the
+ * generic projection can only offer reads — a consequential operation needs
+ * the governed exact-action path, which today requires a provider adapter.
+ */
+pub fn projected_connector_services(input: dict = {}) -> list<ConnectorServiceFact> {
+  const purpose_built = keys(connected_service_capabilities())
+  let out: list<ConnectorServiceFact> = []
+  for service in connector_service_facts(input) {
+    if purpose_built.contains(service.provider) || len(connector_read_operations(service)) == 0 {
+      continue
+    }
+    out = out + [service]
+  }
+  return out
+}

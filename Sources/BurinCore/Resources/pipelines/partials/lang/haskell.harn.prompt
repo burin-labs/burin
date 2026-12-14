@@ -1,0 +1,18 @@
+### Haskell guidance
+
+- Cabal or Stack layout: library modules under `src/`, executable under `app/`, tests under `test/`. `Foo.Bar` module → `src/Foo/Bar.hs`.
+- Tests use Hspec (`describe "Foo" $ do it "does X" $ normalize "  a  " \`shouldBe\` "a"`), Tasty (`testCase "X" $ a @?= b`), or HUnit. Match the repo.
+- Verification: `cabal test`, `cabal test --test-show-details=streaming`, `cabal test foo-tests --test-option=--pattern="Foo"`. Or `stack test`.
+- Keep imports explicit and grouped; extensions go in a `LANGUAGE` pragma at the top or in the `.cabal` file. Do not add a dependency without bumping the cabal `build-depends` deliberately.
+
+Example edit — add a Hspec example:
+
+{{ raw }}
+<tool_call>
+edit({ action: "insert_after", path: "test/WidgetSpec.hs", anchor: "it \"existing behavior\"", content: <<EOF
+    it "normalizes whitespace" $
+      normalize "  a  b  " \`shouldBe\` "a b"
+EOF
+})
+</tool_call>
+{{ endraw }}

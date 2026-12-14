@@ -1,0 +1,2531 @@
+{
+  "schema_version": 2,
+  "name": "cross_surface_feature_matrix",
+  "description": "Canonical inventory of user-facing capabilities across Burin surfaces, plus the OpenCode parity and Harn-moat audit rows tracked by issue #685. The companion check at scripts/check-cross-surface-matrix.harn asserts every slash command and capability area is represented, that OpenCode audit rows cover IDE/TUI/headless/web/extension/cloud, and that every partial or planned cell links to an owner issue.",
+  "owner_issue": "burin-labs/burin-code#505",
+  "render_command": "pnpm run docs:cross-surface-matrix",
+  "check_command": "pnpm run check:cross-surface-matrix",
+  "surfaces": [
+    {
+      "id": "ide",
+      "label": "IDE",
+      "description": "Native macOS SwiftUI/AppKit app (BurinApp)."
+    },
+    {
+      "id": "tui",
+      "label": "TUI",
+      "description": "Cross-platform Rust/ratatui terminal UI (crates/burin-tui/)."
+    }
+  ],
+  "statuses": {
+    "supported": "✅",
+    "partial": "🟡",
+    "non_goal": "📝",
+    "planned": "⏳"
+  },
+  "slash_commands": [
+    {
+      "name": "/help",
+      "description": "Show the shared slash-command catalog",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Messaging.swift:77"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (BUILTIN_COMMANDS) + formatSlashCommandHelp",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/portal",
+      "description": "Open, check, or stop the Burin Workbench portal",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The native IDE has its own workbench/session views; the portal is a terminal-launched local web companion for TUI conversations."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/portal) + crates/burin-tui/app/src/portal.rs",
+        "headless_supported": false,
+        "headless_reason": "Portal lifecycle is an interactive local-web companion for the TUI, not a batch headless command."
+      }
+    },
+    {
+      "name": "/notify",
+      "description": "Configure or test turn-end / needs-input notifications",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinCore/Settings/NotificationSettings.swift + Sources/BurinApp/Views/Settings/SettingsView+Notifications.swift (Notifications settings tab, shared ~/.burin/config.json notifications block)"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/util.rs (/notify) + crates/burin-tui/app/src/notify/mod.rs + crates/burin-tui/util/src/notification_config.rs",
+        "headless_supported": false,
+        "headless_reason": "Notifications are an interactive live-session UX (desktop toast / terminal bell); there is nothing to surface in a batch headless run."
+      }
+    },
+    {
+      "name": "/lane",
+      "description": "Run a guarded standing charter on an idle timer",
+      "ide": {
+        "status": "non_goal",
+        "reason": "Lane mode is a terminal operator workflow; the IDE does not expose a persistent autonomous-session control."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/lane.rs + crates/burin-tui/app/src/core/lane.rs + crates/burin-tui/util/src/lane_config.rs",
+        "headless_supported": false,
+        "headless_reason": "Headless standing lanes are launched and supervised externally; the slash command requires a live interactive TUI event loop."
+      }
+    },
+    {
+      "name": "/gui",
+      "description": "Open the current TUI context in the Burin Code GUI",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Models/Handoff/HandoffEnvelope.swift + Sources/BurinApp/Services/Handoff/HandoffLaunchStore.swift + Sources/BurinApp/Views/Editor/Shell/EditorView+Handoff.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/services.rs (/gui) + crates/burin-tui/util/src/gui_handoff.rs",
+        "headless_supported": true,
+        "headless_seam": "crates/burin-tui/headless/src/subcommands/selfcontained.rs (gui open)"
+      }
+    },
+    {
+      "name": "/prompts",
+      "description": "Browse bundled prompt templates",
+      "ide": {
+        "status": "supported",
+        "seam": "Prompt template spans via Sources/BurinApp/Views/Conversation/AgentModeView+StreamingUI.swift and .openPromptTemplateSpan observers"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/prompts) + crates/burin-tui/app/src/core/overlay_data/catalog.rs prompt_catalog_pane",
+        "headless_supported": false,
+        "headless_reason": "Prompt browsing is an interactive picker; headless callers pass the prompt/task text explicitly."
+      }
+    },
+    {
+      "name": "/usage",
+      "description": "Report local token and cost usage over a time window",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Quality/CostTracker.swift + Settings → Costs",
+        "note": "Measures locally tracked session, conversation and cumulative token costs."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/core/events.rs appends per-project usage deltas to <project>/.burin/usage.ndjson; crates/burin-tui/app/src/commands/util.rs renders /usage current|today|7d|30d|all; crates/burin-tui/util/src/usage_store.rs owns rollups.",
+        "note": "Measures local session spend, with a current-session fallback and per-project durable NDJSON rollups for explicit windows.",
+        "headless_supported": true,
+        "headless_seam": "crates/burin-tui/headless/src/subcommands/engine.rs preserves the run envelope and appends to the same usage store only when BURIN_HEADLESS_USAGE_STORE=1."
+      }
+    },
+    {
+      "name": "/activity",
+      "description": "Show recent governed actions taken in connected services",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The IDE will present the same external-action ledger in its conversation and settings UI; the slash command is a compact terminal view."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/external_actions/activity.rs (/activity) reads the shared typed SQLite ledger in crates/burin-tui/external-actions.",
+        "headless_supported": false,
+        "headless_reason": "This first projection is an interactive audit view; the typed host capability remains available to headless workflows."
+      }
+    },
+    {
+      "name": "/spend",
+      "description": "Summarize confirmed external-action spend from durable receipts",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The IDE will present the same spend ledger in its settings UI; the slash command is a compact terminal view."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/external_actions/activity.rs (/spend) reads confirmed spend from the shared typed SQLite ledger in crates/burin-tui/external-actions.",
+        "headless_supported": false,
+        "headless_reason": "This first projection is an interactive audit view; the typed host capability remains available to headless workflows."
+      }
+    },
+    {
+      "name": "/safety",
+      "description": "Review or change safeguards for actions in connected services",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The IDE will present the same typed policy in native settings; the slash command is a compact terminal control."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/external_actions/safety.rs (/safety) updates the externalActions subtree through the shared locked typed config transaction.",
+        "headless_supported": false,
+        "headless_reason": "Headless runs consume the saved policy but do not change user or organization safeguards during a run."
+      }
+    },
+    {
+      "name": "/skill-catalog",
+      "description": "Browse the resolved skill catalog",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/Workbench/WorkbenchSkillsTab.swift + Sources/BurinCore/Services/SkillCatalogService.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/skill-catalog) + crates/burin-tui/app/src/core/overlay_data/catalog.rs skill_catalog_pane",
+        "headless_supported": false,
+        "headless_reason": "The headless equivalent is explicit skill import/list commands rather than an interactive catalog overlay."
+      }
+    },
+    {
+      "name": "/analyze-feedback",
+      "description": "Analyze dogfooding feedback logs for the current session",
+      "ide": {
+        "status": "non_goal",
+        "reason": "Dogfooding feedback-log analysis is a local terminal reporting workflow; IDE feedback capture uses native UI affordances."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/analyze-feedback) + crates/burin-tui/util/src/feedback_analysis.rs + .claude/skills/analyze-burin-feedback/SKILL.md",
+        "headless_supported": false,
+        "headless_reason": "The analyzer is a report workflow, not a batch agent subcommand yet."
+      }
+    },
+    {
+      "name": "/restart-harn",
+      "description": "Restart the active Harn supervisor",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The IDE owns its Harn runtime lifecycle directly; restart is a native runtime control rather than a slash command."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/main.rs restart loop + crates/burin-tui/app/src/commands/mod.rs (/restart-harn)",
+        "note": "Interactive Rust TUI restarts its owned in-process Harn ACP supervisor, reloads the active session through session/load, and rejects active turns or external ACP endpoints explicitly.",
+        "headless_supported": false,
+        "headless_reason": "Headless runs start a fresh engine process per invocation or explicit serve command."
+      }
+    },
+    {
+      "name": "/limit",
+      "description": "Set, clear, or inspect the active session spend/token cap",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Quality/CostTracker.swift and agent budget controls in HarnAgentsAPIClient"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/limit) + burin_tui_protocol::method::SESSION_SET_BUDGET",
+        "headless_supported": false,
+        "headless_reason": "Headless caps a run at launch with burin headless agent --max-spend-usd, BURIN_SPEND_LIMIT_USD, or agent.spendingLimits; there is no mid-run slash command. Live spend streams to stderr and the control-socket status receipt."
+      }
+    },
+    {
+      "name": "/stats",
+      "description": "Open the current session overview",
+      "ide": {
+        "status": "supported",
+        "seam": "Conversation header usage/model summary and Settings → Costs",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/stats) opens Overlay::SessionOverview",
+        "headless_supported": false,
+        "headless_reason": "Headless runs emit machine-readable summaries instead of interactive session overlays."
+      }
+    },
+    {
+      "name": "/model",
+      "description": "Pick, list, switch, or tune model settings",
+      "ide": {
+        "status": "supported",
+        "seam": "Settings → Models pane reads and writes the shared top-level modelSelection record in ~/.burin/config.json through ModelSelectionSettings",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/model) persist the shared top-level modelSelection record; headless reads it before dispatch and still accepts burin headless agent --model <id> [--thinking] [--effort <level>] overrides",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/setup",
+      "description": "Inspect or dismiss first-run provider/model setup guidance",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The native IDE has dedicated settings surfaces; this guide is specific to the standalone TUI startup path."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/dispatch.rs + crates/burin-tui/app/src/commands/mod.rs (/setup) + crates/burin-tui/util/src/setup_guide.rs",
+        "headless_supported": false,
+        "headless_reason": "Headless runs use launch-time model/env flags and machine-readable errors instead of interactive first-run overlays."
+      }
+    },
+    {
+      "name": "/settings",
+      "description": "Show current TUI settings and the commands that change them",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/Settings/SettingsView.swift and its per-pane SettingsView extensions provide the native settings surfaces."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/settings)",
+        "headless_supported": false,
+        "headless_reason": "Headless settings are launch-time flags, environment, and machine-readable diagnostics rather than an interactive settings report."
+      }
+    },
+    {
+      "name": "/guard",
+      "description": "Manage prompt-injection guard mode and local guard models",
+      "ide": {
+        "status": "supported",
+        "seam": "Settings → Agent → Prompt-injection defense + Prompt-injection protection models; ConversationManager projects security_policy.guard_model for local-ml runs.",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/guard) + crates/burin-tui/util/src/session_config.rs",
+        "headless_supported": true,
+        "headless_seam": "crates/burin-tui/headless/src/engine_driver.rs merges the shared tui.session guard mode/model overlay into pipeline input."
+      }
+    },
+    {
+      "name": "/mode",
+      "description": "Switch agent mode (agent|plan|ask|architect)",
+      "ide": {
+        "status": "supported",
+        "seam": "Mode picker in input area",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/mode); Shift+Tab cycle; headless: burin headless agent --mode <agent|research|plan|architect|ask>",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/agent",
+      "description": "Switch to agent mode (full tool use)",
+      "ide": {
+        "status": "supported",
+        "seam": "Mode picker",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/agent); headless: crates/burin-tui/headless/src/subcommands/engine.rs (agent --task ... --mode agent)",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/architect",
+      "description": "Switch to architect mode (read-only design surface — no edits or shell)",
+      "ide": {
+        "status": "supported",
+        "seam": "Mode picker (ChatMode.architect)",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/architect); headless: crates/burin-tui/headless/src/subcommands/engine.rs (agent --task ... --mode architect). Runtime enforcement via Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn::ARCHITECT_TOOL_NAMES + Harn agent_loop policy.tools ceiling (#812).",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/ask",
+      "description": "Switch to ask mode (no tools, conversation)",
+      "ide": {
+        "status": "supported",
+        "seam": "Mode picker",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/ask); headless: crates/burin-tui/headless/src/subcommands/engine.rs (agent --task ... --mode ask)",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/attach",
+      "description": "Inspect a local Agents API server, or submit a task to it",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The IDE uses native attach views and session controls rather than TUI slash commands; local Agents API inspection and task submission are terminal-operator surfaces."
+      },
+      "tui": {
+        "status": "partial",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/attach) + crates/burin-tui/util/src/local_agent_attach.rs; headless: crates/burin-tui/headless/src/subcommands/agent_server.rs (attach)",
+        "note": "Interactive /attach reuses the same Agents API client as burin headless attach to inspect a local server and submit task envelopes in the background. Live interactive bridge takeover is tracked separately from the current slash surface.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/image",
+      "description": "Attach an image file to the next prompt (vision models)",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/Conversation/ImageAttachmentStrip.swift + LLMPanelView+InputArea.swift (attachedImages)"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/commands/src/dispatch.rs (/image) + crates/burin-tui/app/src/core/actions/image.rs; clipboard paste via crates/burin-tui/app/src/core/actions/mod.rs (Action::PasteImage)",
+        "note": "Clipboard-image paste (Ctrl+V) and /image <path> attach images as ACP image content blocks; gated on ACP promptCapabilities.image so non-vision routes warn and no-op.",
+        "headless_supported": false,
+        "headless_reason": "Image attachment is an interactive composer affordance; headless agent runs receive their task via --task."
+      }
+    },
+    {
+      "name": "/plan",
+      "description": "Create, review, revise, approve, and execute an editable collaborative plan",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/DayPlan/DayPlanPanelView.swift + Sources/BurinApp/Models/DayPlan/DayPlanPanelViewModel.swift",
+        "note": "The plan editor preserves markdown edits and hands executable steps to the agent; the separate inline plan-review action has been removed."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/core/plan_workspace.rs + crates/burin-tui/app/src/core/actions/plan_workspace.rs + Harn ACP session/plan_document/mutate; headless: crates/burin-tui/headless/src/subcommands/delegated.rs (plan-review)",
+        "note": "The TUI projects Harn's transcript-owned canonical document with optimistic revisions, stable comments, resolution receipts, Markdown preview/editor handoff, and exact-revision /apply; it keeps no duplicate durable plan store.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/goal",
+      "description": "Set, show, or clear the active session goal and optional verifier",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+SessionGoal.swift + SessionGoalBannerView"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/goal) + Sources/BurinCore/Resources/pipelines/session/goal.harn",
+        "headless_supported": false,
+        "headless_reason": "Headless runs receive the goal and verification contract at launch (`agent --goal/--goal-acceptance/--verify-command`, seeded by lib/runtime/headless-verify-seed.harn); mutable mid-conversation session goals remain an IDE/TUI conversation control."
+      }
+    },
+    {
+      "name": "/apply",
+      "description": "Execute the most recent plan, or flush staged-fs writes when apply_mode=staged",
+      "ide": {
+        "status": "supported",
+        "seam": "Plan card → Apply button",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/apply) + crates/burin-tui/app/src/core/events.rs RenderEvent::Plan + crates/burin-tui/protocol/src/lib.rs session/set_mode, session/prompt, session/fs_commit_staged",
+        "note": "Interactive /apply records the latest active-session plan event, switches Harn to code mode, and submits an execution prompt in live mode; staged mode continues to flush Harn staged-fs writes via ACP session/fs_commit_staged.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/apply-mode",
+      "description": "Switch the session between live and staged filesystem modes (apply_mode config)",
+      "ide": {
+        "status": "planned",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "note": "TUI surface shipped under #865 (closed); the IDE chip + menu surface is the open follow-up."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/apply-mode) + crates/burin-tui/protocol/src/lib.rs session/fs_mode",
+        "headless_supported": false,
+        "headless_reason": "Headless turns are atomic single-shots — staging an overlay with no interactive /apply step would be a foot-gun."
+      }
+    },
+    {
+      "name": "/discard-staged",
+      "description": "Throw away every pending staged-fs write for the session",
+      "ide": {
+        "status": "planned",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "note": "Paired with /apply-mode; IDE follow-up shares the same backing store."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/discard-staged) + crates/burin-tui/protocol/src/lib.rs session/fs_discard_staged",
+        "note": "Interactive /discard-staged now discards Harn staged-fs writes via ACP session/fs_discard_staged. Staged review UI remains future staged-FS UX work.",
+        "headless_supported": false,
+        "headless_reason": "No staged overlay exists in headless mode."
+      }
+    },
+    {
+      "name": "/accessibility",
+      "description": "Toggle screen-reader layout (on|off|auto)",
+      "ide": {
+        "status": "planned",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "note": "IDE accessibility foundation shipped in #769; a parallel /accessibility command is not yet wired."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/accessibility) + crates/burin-tui/render/src/accessibility.rs",
+        "headless_supported": false,
+        "headless_reason": "Headless mode renders no visual layout, so the SR mode is a no-op."
+      }
+    },
+    {
+      "name": "/mouse",
+      "description": "Turn mouse capture on or off (off lets the terminal drag-select text)",
+      "ide": {
+        "status": "non_goal",
+        "reason": "A native IDE window has no terminal mouse-capture mode; text selection is always native."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/dispatch.rs + crates/burin-tui/app/src/commands/mouse.rs + crates/burin-tui/render/src/mouse_mode.rs (tui.mouse) + app/src/main.rs (live DECSET flip)",
+        "headless_supported": false,
+        "headless_reason": "Headless has no terminal to capture."
+      }
+    },
+    {
+      "name": "/cancel",
+      "description": "Cancel current work",
+      "ide": {
+        "status": "supported",
+        "seam": "Cancel button + Cmd-.",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/cancel) + Esc",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/clear",
+      "description": "Clear the transcript",
+      "ide": {
+        "status": "supported",
+        "seam": "New conversation menu item",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/clear)",
+        "headless_supported": false,
+        "headless_reason": "Each headless invocation starts a fresh transcript unless --resume-session is passed."
+      }
+    },
+    {
+      "name": "/compact",
+      "description": "Compress message history",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Compression.swift:102"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/compact)",
+        "headless_supported": false,
+        "headless_reason": "Compaction is internal to the agent loop; headless mode doesn't expose history mid-run."
+      }
+    },
+    {
+      "name": "/copy",
+      "description": "Copy the last assistant message or a stored tool-call output",
+      "ide": {
+        "status": "non_goal",
+        "reason": "Native transcript copying uses standard selection/context-menu affordances rather than a slash command."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/copy) + crates/burin-tui/app/src/commands/tool_calls.rs",
+        "note": "Interactive Rust TUI resolves assistant/user/tool targets from the live timeline (latest/id/index/name) and copies their text, stored output/diff preview, or spooled result contents; /copy code [<n>] copies fenced code blocks from the latest assistant message, and /copy all copies the whole role-labeled transcript.",
+        "headless_supported": false,
+        "headless_reason": "Headless mode emits structured output for callers to capture directly; clipboard mutation is an interactive TUI concern."
+      }
+    },
+    {
+      "name": "/cost",
+      "description": "Show cumulative LLM spend and per-model breakdown",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Quality/CostTracker.swift + Settings → Costs"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/render/src/spend.rs + crates/burin-tui/state/src/runtime.rs (status-bar chip and /cost output)",
+        "headless_supported": true,
+        "headless_reason": "Headless agent runs emit usage.cost_usd through the Harn/TUI event dispatcher (crates/burin-tui/app/src/core/events.rs)."
+      }
+    },
+    {
+      "name": "/undo",
+      "description": "Roll back the most recent agent edits",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Messaging.swift:52"
+      },
+      "tui": {
+        "status": "non_goal",
+        "reason": "The Rust TUI omits /undo until Harn owns a coherent turn checkpoint stack that can restore workspace edits and transcript state together.",
+        "headless_supported": "non_goal",
+        "headless_reason": "Rollback is a live session mutation, not a batch headless command."
+      }
+    },
+    {
+      "name": "/redo",
+      "description": "Reapply the most recent rolled-back edits",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Messaging.swift:58"
+      },
+      "tui": {
+        "status": "non_goal",
+        "reason": "The Rust TUI omits /redo until the same Harn-owned checkpoint stack can safely reapply an immediately preceding undo.",
+        "headless_supported": "non_goal",
+        "headless_reason": "Redo is a live session mutation, not a batch headless command."
+      }
+    },
+    {
+      "name": "/restore",
+      "description": "Surgical per-tool-call workspace rollback via harn HQ2 FS snapshots",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Restore.swift restoreToolCall over Sources/BurinCore/Harn/HarnVMBridge+Restore.swift, with tool-call row restore actions in AgentModeView+Subviews.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/restore) + crates/burin-tui/protocol/src/lib.rs session/restore_tool_call",
+        "headless_supported": false,
+        "headless_reason": "/restore mutates the active session transcript/workspace from an interactive tool-call target; headless runs are atomic batch jobs."
+      }
+    },
+    {
+      "name": "/rewind",
+      "description": "Pick an earlier message to rewind to, the same as pressing Esc twice",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The native IDE exposes session undo/redo and restore controls directly instead of terminal slash commands."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/tool_calls/actions.rs (/rewind) + crates/burin-tui/app/src/core/app/rewind.rs (the Esc Esc rewind picker)",
+        "headless_supported": "non_goal",
+        "headless_reason": "/rewind forks a live interactive conversation from a picked message; headless runs remain atomic batch jobs."
+      }
+    },
+    {
+      "name": "/review",
+      "description": "Open the post-turn edit review pane (file list + per-hunk diff with discard marks)",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The IDE reviews agent edits through the always-on UnifiedDiffReviewView queue (#1471); a slash command adds nothing over that surface."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/dispatch.rs + crates/burin-tui/app/src/commands/mod.rs (/review apply) + crates/burin-tui/app/src/core/review_apply.rs + crates/burin-tui/app/src/core/overlay_data/review.rs",
+        "note": "Opens the two-pane review overlay populated from the turn's edit tool-call diffs; Enter or /review apply actuates per-hunk accept/discard decisions through staged-FS commit/discard, Harn restore, and validated inverse-patch writes as needed.",
+        "headless_supported": "non_goal",
+        "headless_reason": "The review pane is an interactive supervision overlay; headless runs emit their full change set in the --print-json envelope instead."
+      }
+    },
+    {
+      "name": "/checkpoint",
+      "description": "Create, inspect, or restore a Git checkpoint for the current workspace",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The native IDE uses its own edit review and restore controls instead of terminal slash commands."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/dispatch.rs + crates/burin-tui/app/src/commands/mod.rs (/checkpoint) + crates/burin-tui/util/src/git_checkpoint.rs + crates/burin-tui/app/src/view/overlays.rs review-pane rollback footer",
+        "note": "Interactive /checkpoint toggles automatic pre-run snapshots, creates manual hidden Git checkpoint commits, restores them, and shows the exact whole-run rollback command in the post-turn review pane when a run checkpoint exists.",
+        "headless_supported": true,
+        "headless_seam": "crates/burin-tui/headless/src/cli.rs --checkpoint + crates/burin-tui/headless/src/subcommands/engine.rs git_checkpoint artifact + crates/burin-tui/headless/src/subcommands/checkpoints.rs preview-bound restore through the shared checkpoint owner"
+      }
+    },
+    {
+      "name": "/pending",
+      "description": "List messages Harn holds that the agent has not read yet",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The IDE renders pending messages inline in the transcript; the list command is a TUI-only inspection affordance."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/context_impl.rs (pending_prompt_action -> session/pending_prompts)",
+        "headless_supported": "non_goal",
+        "headless_reason": "Headless runs are batch and do not expose an interactive list of pending messages."
+      }
+    },
+    {
+      "name": "/replace",
+      "description": "Change a pending message before Harn inserts it",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/Conversation/ChatMessageViews.swift pending-message context menu + ConversationManager.replacePendingUserMessage"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/core/app/prompt_deliveries.rs (replace_pending_prompt: $/cancel_request, then resend under the same messageId)",
+        "headless_supported": "non_goal",
+        "headless_reason": "Headless runs are batch and do not expose an interactive list of pending messages."
+      }
+    },
+    {
+      "name": "/withdraw",
+      "description": "Withdraw a pending message before Harn inserts it",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/Conversation/ChatMessageViews.swift pending-message context menu + ConversationManager.withdrawPendingUserMessage"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/core/app/prompt_deliveries.rs (withdraw_pending_prompt: $/cancel_request)",
+        "headless_supported": "non_goal",
+        "headless_reason": "Headless runs are batch and do not expose an interactive list of pending messages."
+      }
+    },
+    {
+      "name": "/good",
+      "description": "Flag the last response as helpful",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Messaging.swift:350"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/good); crates/burin-tui/host/src/lib.rs record_user_feedback",
+        "headless_supported": false,
+        "headless_reason": "Feedback is a per-turn signal; headless runs write artifacts the user reviews after the fact."
+      }
+    },
+    {
+      "name": "/bad",
+      "description": "Flag the last response as unhelpful",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Messaging.swift:355"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/bad); crates/burin-tui/host/src/lib.rs record_user_feedback",
+        "headless_supported": false,
+        "headless_reason": "Same as /good — headless surface."
+      }
+    },
+    {
+      "name": "/feedback",
+      "description": "Log a free-form dogfooding note to the per-session feedback log (also injects to the agent)",
+      "ide": {
+        "status": "non_goal",
+        "reason": "TUI-only by design. The BurinApp macOS IDE has its own in-process feedback affordances and does not need to mirror the TUI's separate-process REPL — the TUI surface exists specifically because the TUI lacks the IDE's native crash-survival guarantees."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/feedback); crates/burin-tui/app/src/commands/mod.rs (/feedback); crates/burin-tui/host/src/lib.rs appendAndInjectFeedback; Ctrl+K hotkey via crates/burin-tui/app/src/commands/mod.rs; standalone `burin feedback` REPL via crates/burin-tui/headless/src/subcommands/harn_driver.rs (repl)",
+        "headless_supported": false,
+        "headless_reason": "Feedback capture is an interactive-session affordance; headless runs already write their own artifacts (transcript JSON + ndjson) for post-hoc review."
+      }
+    },
+    {
+      "name": "/report",
+      "description": "Save a local problem report, with an opt-in transcript, to attach to a GitHub issue",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+MessagingCommands.swift:80 (/report) + Help > Report a Problem; Sources/BurinCore/Support/SupportReport.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/dispatch.rs (/report) + crates/burin-tui/app/src/core/support_report.rs; crates/burin-tui/util/src/support_report.rs",
+        "headless_supported": false,
+        "headless_reason": "Reporting a problem asks a person for consent and shows what the report contains; headless runs have nobody to ask."
+      }
+    },
+    {
+      "name": "/secrets",
+      "description": "Add and manage private named secrets for this conversation",
+      "ide": {
+        "status": "non_goal",
+        "reason": "Use the Secrets & variables panel beside either agent composer."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/session_inputs.rs + crates/burin-tui/host/src/session_inputs.rs",
+        "headless_supported": false,
+        "headless_reason": "Use --session-inputs FILE to preconfigure named inputs; batch mode has no private paste composer."
+      }
+    },
+    {
+      "name": "/variables",
+      "description": "Add and manage named environment variables for this conversation",
+      "ide": {
+        "status": "non_goal",
+        "reason": "Use the Secrets & variables panel beside either agent composer."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/session_inputs.rs + crates/burin-tui/host/src/session_inputs.rs",
+        "headless_supported": false,
+        "headless_reason": "Use --session-inputs FILE to preconfigure named inputs; batch mode has no private paste composer."
+      }
+    },
+    {
+      "name": "/keys",
+      "description": "Manage stored LLM provider credentials",
+      "ide": {
+        "status": "supported",
+        "seam": "Settings → Tools → Connectors / API keys",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/keys) + crates/burin-tui/host/src/credentials.rs; headless: crates/burin-tui/headless/src/subcommands/keys.rs",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/services",
+      "description": "Check and set up connected services",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Messaging.swift:82"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (integrations_action → connectors_action → burin_tui_util::connectors)",
+        "headless_supported": false,
+        "headless_reason": "Connector setup is an interactive flow. Headless surfaces raw credentials through auth/keys.harn; the panel is TUI-only."
+      }
+    },
+    {
+      "name": "/personal-details",
+      "description": "Manage encrypted personal details used by governed outside actions",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/Settings/ProtectedProfileEditorView.swift + Sources/BurinCore/ExternalActions/ProtectedProfileStore.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/protected_profile.rs + crates/burin-tui/protected-profile + crates/burin-tui/host/src/protected_profile.rs",
+        "headless_supported": false,
+        "headless_reason": "Headless runs can consume an already configured protected profile through the typed host boundary, but profile entry, plaintext export, and deletion require a human-controlled product surface."
+      }
+    },
+    {
+      "name": "/context",
+      "description": "Show repo context readiness and enrichment provenance",
+      "ide": {
+        "status": "supported",
+        "seam": "ContextInspectorView readiness panel + PipelineTraceView context provenance",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "partial",
+        "seam": "crates/burin-tui/app/src/commands/context_impl.rs (/context) + crates/burin-tui/util/src/harn_driver/workspace_service.rs context_pipeline_input",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "note": "Interactive Rust TUI delegates /context through knowledge/context.harn with a shared workspace-service readiness payload. Full BurinCore enrichment provenance and retry controls remain before this row is first-class.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/context-profile",
+      "description": "Show which project context profiles auto-activated, why, and the prompt-token saving versus the always-on catalog",
+      "ide": {
+        "status": "supported",
+        "seam": "ContextInspectorView project-context-profiles section backed by ContextProfileSummary",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/context_impl.rs (/context-profile) + crates/burin-tui/util/src/harn_driver/invocation.rs context-profile -> workspace/context-profile.harn",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/computer",
+      "description": "Check, enable, or disable computer control for new sessions",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The native IDE uses its settings surfaces for agent capabilities; it does not need a matching slash command."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/dispatch.rs + crates/burin-tui/app/src/commands/context_impl.rs (/computer) + crates/burin-tui/util/src/feature_flags.rs over Harn's agent.computer_use flag",
+        "headless_supported": false,
+        "headless_reason": "Headless callers set the same Harn feature flag in their run configuration; this command is the interactive TUI control."
+      }
+    },
+    {
+      "name": "/flags",
+      "description": "Show resolved Workbench feature-flag variants (server cache + local overlay) and the source each resolved from",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The native IDE reads the same ~/.burin/flags.json cache via FeatureFlags and surfaces gated features inline in Settings (e.g. the guard-neural runtime panel); it has no slash-command surface for raw flag inspection."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/dispatch.rs + crates/burin-tui/app/src/commands/mod.rs (/flags) + crates/burin-tui/util/src/feature_flags.rs over the burin-feature-flags read client",
+        "headless_supported": false,
+        "headless_reason": "Flag inspection is an interactive TUI diagnostic; headless eval runs pin flags via the BURIN_FLAGS_LOCAL_FILE overlay (scripts/lib/eval-flag-overlay.harn), not a command."
+      }
+    },
+    {
+      "name": "/learn",
+      "description": "Review and manage learned skill proposals",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Messaging.swift:87"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/learn) delegates to knowledge/learn.harn through the shared Harn pipeline driver.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/library",
+      "description": "Review and manage prompt-librarian k-means hotspot fragments",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Messaging.swift handleLibraryCommand"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/library) delegates to knowledge/librarian.harn through the shared Harn pipeline driver.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/memory",
+      "description": "See what Burin learned about this project, and add, review, or forget rules",
+      "ide": {
+        "status": "supported",
+        "seam": "AgentContextWorkbenchView + MemoriesReviewQueueView call knowledge/memory.harn through ProjectMemoryClient",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/context_impl.rs (/memory) delegates list/add/forget/accept/reject to knowledge/memory.harn through the shared Harn pipeline driver.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/checks",
+      "description": "See how Burin tests, builds, and lints this project, and change a command",
+      "ide": {
+        "status": "supported",
+        "seam": "Settings ProjectChecksSection calls knowledge/memory.harn action checks through ProjectMemoryClient",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/context_impl.rs (/checks) delegates to knowledge/memory.harn action checks through the shared Harn pipeline driver.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/skill",
+      "description": "List, run, or create skills",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+SlashCommands.swift (/skill list|show|load) + LoadSkillPickerView command-palette 'Load skill…' flow backed by Sources/BurinApp/Services/Conversation/ConversationManager+Skills.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "note": "Rust TUI lists/shows skills through the shared scanner, submits /skill run as a prompt turn carrying the resolved SKILL.md body plus invocation arguments, and scaffolds project skills under .claude/skills/<name>/SKILL.md.",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs + crates/burin-tui/app/src/commands/skills.rs (/skill list|show|run|create) + crates/burin-tui/util/src/skill_catalog.rs",
+        "headless_supported": true,
+        "headless_reason": "Headless exposes equivalent explicit skill import/list paths through burin headless import plus harn skill list/get; run-time slash injection is an interactive TUI affordance."
+      }
+    },
+    {
+      "name": "/skills",
+      "description": "Toggle, explain, and dogfood project/user skill activation",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+SkillSlashCommands.swift (/skills status|on|off|explain|dogfood) gates host.project.skills in Sources/BurinApp/Services/Conversation/ConversationManager+HostCallbacks.swift and reuses Sources/BurinCore/Resources/pipelines/workspace/skills.harn for explain provenance plus skill dogfood reports"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/skills.rs (/skills status|on|off|explain|dogfood) + crates/burin-tui/util/src/skill_activation.rs + Sources/BurinCore/Resources/pipelines/workspace/skills.harn + Sources/BurinCore/Resources/pipelines/lib/eval/skill-dogfood/report.harn + crates/burin-tui/host/src/lib.rs project.skills",
+        "note": "Rust TUI toggles automatic project/user SKILL.md injection for the live session, /skills explain shows which short skill cards the agent would see plus activation reasons, and /skills dogfood runs deterministic fixtures plus optional headless load_skill probes through the shared Harn reporter while saving full Markdown/JSON artifacts under .burin/reports/skill-dogfood. The same host responder serves project.skills to regular and headless engine turns.",
+        "headless_supported": true,
+        "headless_reason": "Headless engine turns use BurinHostResponder, which serves the shared project.skills catalog. There is no runtime slash-command toggle in headless mode."
+      }
+    },
+    {
+      "name": "/harn-skills",
+      "description": "Browse the canonical Harn skill corpus (list | get <name>)",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+SlashCommands.swift (/harn-skills list|get) + Sources/BurinApp/Views/Settings/HarnSkillsSection.swift canonical-corpus browser backed by Sources/BurinCore/Harn/HarnSkillsCLI.swift canonicalList/canonicalGet"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/util/src/harn_skills.rs calls `harn skill list/get --json`; crates/burin-tui/app/src/commands/mod.rs wires /harn-skills.",
+        "headless_supported": false,
+        "headless_reason": "Browsing the canonical corpus is an interactive read-only surface; headless runs invoke `harn skill get` directly from agent pipelines instead."
+      }
+    },
+    {
+      "name": "/import-pack",
+      "description": "Import + run a local .harnpack bundle; surfaces trust + Release receipt",
+      "ide": {
+        "status": "supported",
+        "seam": "File → Import Pack… (Sources/BurinApp/burinApp.swift) → HarnpackImporter.runImport (Sources/BurinApp/Services/Engine/HarnpackImporter.swift) → HarnWorkflowPreviewRunner + HarnWorkflowRunReceiptRunner; trust modal in HarnpackTrustAlert, receipt rendered via HarnpackReleaseAlert (persisted under <project>/.burin/receipts/ so AuditTrailPanel picks it up)."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/import-pack) + crates/burin-tui/util/src/harnpack_import.rs shared Harn workflow preview/run, per-bundle unsigned trust, and receipt persistence; headless: crates/burin-tui/headless/src/cli.rs (import-pack) delegates to the same helper.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/scan",
+      "description": "Re-run repo scan and restart project services",
+      "ide": {
+        "status": "supported",
+        "seam": "Project sidebar → Re-scan",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/context_impl.rs (/scan) records the shared Harn environment profile (lib/host/env-profile.harn) through burin_tui_util::env_profile_commands::record_repo_setup, the same path as `burin headless setup`.",
+        "note": "The TUI records the repository's declared checks and conventions that every agent session reads.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/worktree-prune",
+      "description": "List git worktrees with reclaim status and safely prune the disposable ones",
+      "ide": {
+        "status": "non_goal",
+        "reason": "Worktree/disk hygiene is a terminal-workflow maintenance command; the native IDE manages its own session/project state rather than a CLI worktree fleet."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/worktree-prune) -> burin_tui_util::worktree_prune (guarded git-worktree sweep, dry-run by default).",
+        "headless_supported": false,
+        "headless_reason": "Interactive maintenance command with a destructive --apply path; not a batch headless verb."
+      }
+    },
+    {
+      "name": "/env",
+      "description": "Inspect or edit the repo environment profile",
+      "ide": {
+        "status": "supported",
+        "seam": "WorktreeManagerView.swift + Sources/BurinCore/Environment/RepoEnvironmentProfile.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/env) serves lifecycle diagnostics natively through burin_tui_util::worktree_lifecycle and delegates scan/profile/list/install/host to the shared env pipeline/profile scanner.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/approve",
+      "description": "Set the approval rung (auto|auto-review|auto-edit|prompt|prompt-writes|never|status), saved for new sessions unless --session; auto-review is the default on both interactive surfaces",
+      "ide": {
+        "status": "supported",
+        "seam": "ApprovalModeManager.swift + Settings"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/approve) set the interactive session approval mode; crates/burin-tui/app/src/core/runtime.rs evaluates permission requests through the shared permission-policy engine. The mode is an overlay rather than an answer: it selects the policy Harn evaluates the user's rules under, and only a rule Harn cannot settle itself reaches the host as an ask.",
+        "headless_supported": "non_goal",
+        "headless_reason": "No headless /approve command; the mode is the --approve flag on burin headless agent, declared a non-goal by spec/slash-command-catalog.json. crates/burin-tui/headless/src/subcommands/engine.rs turns that flag into the ApprovalMode overlay Harn evaluates, and separately refuses every ask it is handed: permission_policy_for ignores the mode and answers approval_unavailable, because no human is reachable on this surface. Only --approve auto, or omitting the flag, also carries run authority; auto-edit, prompt, and prompt-writes leave it unavailable, which crates/burin-tui/engine/src/run_authority.rs denies before the executor or the model runs. Headless therefore keeps auto as its default while the interactive surfaces default to auto-edit; both answers are owned once, in DEFAULT_HEADLESS_APPROVAL_RUNG and DEFAULT_INTERACTIVE_APPROVAL_MODE."
+      }
+    },
+    {
+      "name": "/trust",
+      "description": "Trust this workspace so the agent may write, run commands, and use the network",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The native IDE grants workspace trust through its own folder-open prompt and WorkspaceTrustStore. Both surfaces write the same ~/.burin/workspace-trust.json ledger, so this is one decision with two entry points rather than a gap."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/context_impl.rs (trust_action); ledger write and effective-policy read-back in crates/burin-tui/permissions (run_trust, record_workspace_trust)",
+        "headless_supported": false,
+        "headless_reason": "Headless takes the trust decision as run input on --trust-workspace, which crates/burin-tui/headless/src/subcommands/engine.rs turns into the explicit TrustLevel overlay. A batch run has no one to ask mid-run, so the decision belongs to whoever launched it."
+      }
+    },
+    {
+      "name": "/sandbox",
+      "description": "Review or revoke extra project sandbox permissions",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The interactive project permissions card and slash command are owned by the TUI."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/context_impl.rs and core/app/project_permissions.rs reopen the project permissions card; the engine owns approval and revocation.",
+        "headless_supported": false,
+        "headless_reason": "Headless exposes project policy review and revocation through its sandbox subcommands rather than an interactive slash command."
+      }
+    },
+    {
+      "name": "/permissions",
+      "description": "View, explain, import, and edit Harn permission policy rules",
+      "ide": {
+        "status": "supported",
+        "seam": "IDEAgentDelegate.swift + Sources/BurinCore/Permissions/PermissionPolicy.swift approval-memory prompts"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/permissions); shared local policy engine in crates/burin-tui/permissions; headless: crates/burin-tui/headless/src/subcommands/mod.rs delegates to the same crate",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/approvals",
+      "description": "Audit and revoke remembered approval rules saved via the approval prompt",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The IDE exposes the broader permission policy and approval-memory prompts directly; the dedicated remembered-approval audit command stays a TUI/headless maintenance surface."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/approvals); shared local policy engine in crates/burin-tui/permissions; headless: crates/burin-tui/headless/src/subcommands/mod.rs delegates to the same crate",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/inbox",
+      "description": "List workflow notifications and blocked background sessions",
+      "ide": {
+        "status": "supported",
+        "seam": "WorkflowNotificationInboxView.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/inbox) + crates/burin-tui/util/src/workflow_supervisor.rs shared inbox projection",
+        "headless_supported": false,
+        "headless_reason": "The inbox is a notification queue surfaced to a live operator; headless consumers detect blocked/pending state via `burin headless --output json` exit envelopes and `--resume-session` rather than browsing an interactive list."
+      }
+    },
+    {
+      "name": "/sessions",
+      "description": "List saved conversations, inspect run evidence, and exchange portable Harn session bundles",
+      "ide": {
+        "status": "supported",
+        "seam": "Conversation history sidebar; chat header session portability menu",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/sessions); crates/burin-tui/util/src/session_catalog.rs; headless: crates/burin-tui/headless/src/subcommands/selfcontained.rs (sessions) (list|inspect|report|review|export|redaction-preview|import|validate), with report/review semantics delegated to pinned Harn",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/retention",
+      "description": "Show, set, or apply the local session-history retention window, or clear a project's history",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/NativeHistoryRetention.swift; ChatHistoryService.configure runs the Rust-owned sweep before loading history; Privacy settings expose the window and confirmed clear action"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/history.rs (/retention); policy in crates/burin-tui/util/src/history_retention.rs, swept at startup from app/src/main.rs and headless/src/subcommands/engine.rs; headless: crates/burin-tui/headless/src/subcommands/selfcontained.rs (sessions retention|sweep|clear --yes)",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/chats",
+      "description": "Alias for /sessions — open the resume-conversation picker",
+      "ide": {
+        "status": "supported",
+        "seam": "Conversation history sidebar; chat header session portability menu",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs routes /chats to sessionsCommand (same handler as /sessions)",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/history",
+      "description": "Alias for /sessions — open the resume-conversation picker",
+      "ide": {
+        "status": "supported",
+        "seam": "Conversation history sidebar; chat header session portability menu",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs routes /history to sessionsCommand (same handler as /sessions)",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/session",
+      "description": "List, inspect, resume, or delete a saved session",
+      "ide": {
+        "status": "supported",
+        "seam": "Conversation history sidebar → resume",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/session.rs + crates/burin-tui/util/src/session_commands.rs",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/rename",
+      "description": "Give the current session a name you choose",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The native IDE edits session names directly in the sessions drawer; a slash command would duplicate that control."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/dispatch.rs + crates/burin-tui/app/src/commands/session.rs + crates/burin-tui/util/src/session_commands.rs",
+        "headless_supported": false,
+        "headless_reason": "Renaming is an interactive current-session control; headless callers provide task titles through their explicit command inputs."
+      }
+    },
+    {
+      "name": "/roots",
+      "description": "List the active session's primary workspace anchor and mounted roots",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+WorkspaceAnchor.swift workspace-anchor subscription + Sources/BurinApp/Views/Conversation/AgentModeView+WorkspaceRoots.swift root mount/reanchor surfaces"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/roots) -> crates/burin-tui/util/src/workspace_anchor.rs -> Harn ACP harn.session_workspace_roots",
+        "note": "Interactive Rust TUI lists the active Harn session's primary anchor and mounted roots through the shared workspace-anchor helper.",
+        "headless_supported": false,
+        "headless_reason": "Workspace roots are live-session state; headless callers start with an explicit project root instead of browsing an interactive session."
+      }
+    },
+    {
+      "name": "/add-root",
+      "description": "Mount an additional workspace root into the active session",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/Conversation/AgentModeView+WorkspaceRoots.swift presentScopeAlertAddRoot + confirmAddRootRequest scope-alert action bar"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/add-root) -> crates/burin-tui/util/src/workspace_anchor.rs -> Harn ACP harn.session_add_root",
+        "note": "Interactive Rust TUI validates a local directory and mounts it into the active Harn session through the shared workspace-anchor helper.",
+        "headless_supported": false,
+        "headless_reason": "Adding a root mutates a live interactive session; headless runs should declare inputs up front."
+      }
+    },
+    {
+      "name": "/reanchor",
+      "description": "Move the active session's primary workspace anchor",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/Conversation/AgentModeView+WorkspaceRoots.swift presentScopeAlertReanchor + confirmReanchorRequest"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/reanchor) -> crates/burin-tui/util/src/workspace_anchor.rs -> Harn ACP harn.session_reanchor",
+        "note": "Interactive Rust TUI validates a local directory and re-anchors the active Harn session through the shared workspace-anchor helper.",
+        "headless_supported": false,
+        "headless_reason": "Re-anchoring is a live-session mutation; headless callers start a new invocation at the desired root."
+      }
+    },
+    {
+      "name": "/fork-to-new-session",
+      "description": "Fork the current session and hand it off to a different workspace anchor",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/Conversation/AgentModeView+WorkspaceRoots.swift presentScopeAlertHandoff/launchHandoff + Sources/BurinApp/Models/Handoff/HandoffEnvelope.swift + burin://handoff deep link (Sources/BurinApp/burinApp.swift)"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/context_impl.rs (/fork-to-new-session) + crates/burin-tui/app/src/core/app/mod.rs and session_load.rs pending fork handoff + crates/burin-tui/util/src/workspace_anchor.rs",
+        "note": "Interactive Rust TUI sends live session/fork, loads the forked session through session/load replay, then reuses harn.session_reanchor for the new workspace anchor.",
+        "headless_supported": false,
+        "headless_reason": "Fork handoff is interactive session control; headless callers resume or create explicit sessions by id/root."
+      }
+    },
+    {
+      "name": "/fork",
+      "description": "Branch the current session at its head; new branch becomes the active session",
+      "ide": {
+        "status": "planned",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "note": "TUI Renaissance S3 shipped the TUI surface; the IDE timeline tree (S6) will pick this up."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs + Harn session/fork (/fork) → HarnVMBridge.forkSession → session/fork",
+        "headless_supported": false,
+        "headless_reason": "Branching is an interactive flow today; headless callers use --resume-session with an explicit id."
+      }
+    },
+    {
+      "name": "/side",
+      "description": "Branch the current session at turn N; new branch becomes the active session",
+      "ide": {
+        "status": "planned",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "note": "TUI Renaissance S3 shipped the TUI surface; the IDE timeline tree (S6) will pick this up."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs + Harn session/fork (/side N) → HarnVMBridge.forkSession({ keepFirst }) → session/fork",
+        "headless_supported": false,
+        "headless_reason": "Rewinding to a specific turn is an interactive flow; headless callers pin --resume-session to a saved id."
+      }
+    },
+    {
+      "name": "/timeline",
+      "description": "Open the parent/child session timeline graph (ASCII tree of forks)",
+      "ide": {
+        "status": "planned",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "note": "TUI Renaissance S6 landed the TUI surface; the IDE-side timeline tree is the open follow-up."
+      },
+      "tui": {
+        "status": "partial",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "note": "Interactive Rust TUI opens a live transcript-event summary instead of the generic placeholder; the parent/child fork graph remains to wire against the session lineage store.",
+        "headless_supported": false,
+        "headless_reason": "The timeline view is an interactive ASCII overlay; headless callers list sessions via burin headless sessions list and resume by id."
+      }
+    },
+    {
+      "name": "/subagents",
+      "description": "Inspect and control delegated subagents for the current session",
+      "ide": {
+        "status": "supported",
+        "seam": "ChatHistoryService subagent activity rows + ConversationManager+WorkerControl.swift lifecycle intents"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/core/events.rs worker_update handling + crates/burin-tui/app/src/core/overlay_data/subagents.rs + crates/burin-tui/app/src/commands/mod.rs (/subagents)",
+        "note": "Interactive Rust TUI preserves /subagents overlay identity, refreshes open rows from Harn worker_update events, and dispatches pause/resume/cancel/stop through the same Harn pipelines as headless subagents.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/channels",
+      "description": "Inspect channel emits, matches, subscriber fanout, and batch progress",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinCore/Harn/ChannelReceipts.swift + Sources/BurinCore/Transcript/EventPresenter.swift channel receipt rendering"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/core/app/session_load.rs Harn session timeline subscription + crates/burin-tui/app/src/core/overlay_data/channels.rs",
+        "note": "Interactive Rust TUI preserves /channels overlay identity and refreshes open rows from the Harn session timeline subscription; headless channel list/inspect/emit remains backed by crates/burin-tui/headless/src/subcommands/channels.rs.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/workflow",
+      "description": "List/inspect/run/shadow Harn workflow + crystallization packages",
+      "ide": {
+        "status": "supported",
+        "seam": "HarnWorkflowPreviewView.swift + CrystallizationCandidateDetailView.swift"
+      },
+      "tui": {
+        "status": "partial",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/workflow supervisor ...) + crates/burin-tui/util/src/workflow_supervisor.rs",
+        "note": "Interactive Rust TUI and headless mode now share the local workflow-supervisor runner for /workflow supervisor <list|status|drain-dlq|replay|catchup>. Workflow package list/inspect/run/shadow semantics remain before this row is fully supported.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/persona",
+      "description": "Inspect Harn personas and supervise their lifecycle",
+      "ide": {
+        "status": "supported",
+        "seam": "PersonaManagerView + Sources/BurinCore/Personas/PersonaSupervisionHost.swift"
+      },
+      "tui": {
+        "status": "partial",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/context_impl.rs (/persona) + crates/burin-tui/util/src/harn_driver/invocation.rs",
+        "note": "Interactive Rust TUI now invokes the same native `harn persona ...` argument mapping as headless. Rich lifecycle overlays remain before this row can become supported.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/merge-captain",
+      "description": "Merge Captain supervision surface: queue, PR cards, approvals, repair workers, receipts, pause/resume/stop",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/MergeCaptain/MergeCaptainSupervisionView.swift + Sources/BurinApp/Services/MergeCaptain/MergeCaptainSupervisionStore.swift"
+      },
+      "tui": {
+        "status": "partial",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/context_impl.rs (/merge-captain) + crates/burin-tui/util/src/harn_driver/invocation.rs",
+        "note": "Interactive Rust TUI now invokes the same native `harn merge-captain ...` argument mapping as headless. Queue cards, approvals, and resident supervision overlays remain before this row can become supported.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/workflows",
+      "description": "Show local scheduled workflow runs and DLQ/catchup state",
+      "ide": {
+        "status": "supported",
+        "seam": "BackgroundTaskSidebarView.swift + workflow inbox"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/workflows) + crates/burin-tui/util/src/workflow_supervisor.rs",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/run",
+      "description": "Run a chosen Harn program (.harn entrypoint) in the in-process engine",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The native IDE drives Harn programs through its own run/agent surfaces; /run is a TUI affordance for dispatching an arbitrary in-process entrypoint with its tool calls surfaced for approval."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/commands/src/dispatch.rs (/run) + crates/burin-tui/app/src/commands/run_program.rs",
+        "headless_supported": false,
+        "headless_reason": "/run drives an interactive turn that surfaces approvals through the TUI modal; it is not a batch headless command."
+      }
+    },
+    {
+      "name": "/monitor-pr",
+      "description": "Start the background PR monitor steel thread",
+      "ide": {
+        "status": "supported",
+        "seam": "Background tasks panel",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "partial",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/monitor-pr) delegates to pr/monitor.harn through the shared Harn pipeline driver.",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "note": "Interactive Rust TUI now starts the Harn PR-monitor pipeline. A first-class background-task card with receipts and cancellation remains.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/eval",
+      "description": "Run a Harn eval fixture or eval pack",
+      "ide": {
+        "status": "non_goal",
+        "reason": "Evals run from the terminal where logs and reports are easiest to consume. The IDE links into burin-portal for review rather than launching evals itself."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/eval) delegates to eval/run.harn through the shared Harn pipeline driver.",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/mcp",
+      "description": "Inspect and manage MCP servers",
+      "ide": {
+        "status": "supported",
+        "seam": "Settings → Tools → MCP",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/mcp)",
+        "headless_supported": false,
+        "headless_reason": "MCP setup is an interactive auth flow; headless mode honors the persisted configuration but does not host the setup wizard."
+      }
+    },
+    {
+      "name": "/lsp",
+      "description": "Show LSP server status",
+      "ide": {
+        "status": "supported",
+        "seam": "LSPClient diagnostics surfaces",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/util/src/harn_driver/workspace_service.rs::render_lsp_status + crates/burin-tui/app/src/commands/context_impl.rs (/lsp)",
+        "headless_supported": false
+      }
+    },
+    {
+      "name": "/debug",
+      "description": "Toggle, filter, clear, or copy the debug overlay",
+      "ide": {
+        "status": "supported",
+        "seam": "HarnLogsView + debug menu",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "partial",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "note": "Interactive Rust TUI now wires /debug [on|off|status] to the session debug flag. Filter, clear, and copy affordances still need a real debug ring/overlay before this row can become supported.",
+        "headless_supported": false,
+        "headless_reason": "Debug overlay controls are interactive TUI state; headless logs already stream to stdout/stderr or JSON artifacts."
+      }
+    },
+    {
+      "name": "/doctor",
+      "description": "Show startup and environment diagnostics on demand",
+      "ide": {
+        "status": "supported",
+        "seam": "BurinApp settings, HarnLogsView, and project diagnostics surfaces expose equivalent environment and runtime diagnostics without polluting chat.",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/doctor) reports App.startup_diagnostics",
+        "headless_supported": true,
+        "headless_seam": "burin headless diagnose/status/preflight expose non-interactive diagnostic reports."
+      }
+    },
+    {
+      "name": "/verbose",
+      "description": "Toggle verbose tool-call rendering",
+      "ide": {
+        "status": "supported",
+        "seam": "Tool call panel verbosity toggle",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/mod.rs (/verbose, /v) toggles UiStateStore.verbose_tool_calls; crates/burin-tui/render/src/transcript.rs renders verbose tool-call blocks from RenderConfig.verbose_tool_calls; headless: burin headless agent --thinking",
+        "headless_supported": true
+      }
+    },
+    {
+      "name": "/expand",
+      "description": "Show the full output of a tool call (target|all|none|open)",
+      "ide": {
+        "status": "supported",
+        "seam": "AgentToolCallGroupView per-row chevron expands raw input + output / error via AgentToolCallView",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "headless_supported": false,
+        "headless_reason": "Headless --print already streams the full tool output verbatim, so an expand toggle is a no-op there.",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/context_impl.rs (/expand) pin a persistent expanded row that survives re-render; /expand none collapses, /expand open hands a very large spool to the pager, /expand all lists expandable rows."
+      }
+    },
+    {
+      "name": "/peek",
+      "description": "Toggle inline diff peek in transcript (target|none|open|full|compact)",
+      "ide": {
+        "status": "planned",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "note": "IDE renders diffs in the ReviewPane with o/Shift+O hunk folding and structural/syntax-aware + word-level intra-line diff rendering (StructuralDiffRenderer.swift); a parallel /peek surface is not yet wired."
+      },
+      "tui": {
+        "status": "supported",
+        "headless_supported": false,
+        "headless_reason": "Headless mode prints full tool output verbatim and never renders an inline peek row.",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/context_impl.rs (/peek) pin a persistent inline diff peek that survives re-render; /peek none collapses, /peek open hands a very large diff to the pager, /peek full|compact print a one-shot notice."
+      }
+    },
+    {
+      "name": "/show-paste",
+      "description": "Open a composer-paste spool in $PAGER (/show-paste [<chip-id>]; defaults to latest)",
+      "ide": {
+        "status": "planned",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "note": "IDE composer doesn't collapse large pastes yet — when it does, expanding a pasted chip will open the spooled body inline in a sheet rather than forking $PAGER."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/tool_calls.rs::open_paste_in_pager + crates/burin-tui/app/src/commands/mod.rs (/show-paste)",
+        "headless_supported": false,
+        "headless_reason": "Headless invocations don't go through the interactive composer, so there's no spool to page through."
+      }
+    },
+    {
+      "name": "/theme",
+      "description": "Set theme (auto|dark|light)",
+      "ide": {
+        "status": "supported",
+        "seam": "Settings → Appearance",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/theme)",
+        "headless_supported": false,
+        "headless_reason": "Headless mode inherits the terminal palette; theme switching is a TUI/IDE concern."
+      }
+    },
+    {
+      "name": "/language",
+      "description": "Set conversation language (system|en|fr|es|de|it|pt|ja|ko|zh-Hans|zh-Hant)",
+      "ide": {
+        "status": "supported",
+        "seam": "Settings → Agent → Conversation language",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/dispatch.rs + crates/burin-tui/app/src/commands/mod.rs (/language) + crates/burin-tui/util/src/session_config.rs saves it; the host serves pipeline_input.user_language",
+        "headless_supported": true,
+        "headless_seam": "crates/burin-tui/headless/src/runner.rs applies the shared tui.session conversationLanguage config before engine startup."
+      }
+    },
+    {
+      "name": "/ollama",
+      "description": "Inspect or unload local Ollama models",
+      "ide": {
+        "status": "non_goal",
+        "reason": "Local provider health belongs in the terminal where Ollama runs. The IDE delegates by linking to the TUI command."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/util/src/local_ollama.rs shared by the interactive /ollama command and future headless local-provider diagnostics",
+        "headless_supported": false,
+        "headless_reason": "Headless agent runs use the selected local provider implicitly; persistent model unloading remains an interactive operator command."
+      }
+    },
+    {
+      "name": "/llama-server",
+      "description": "Start, stop, or inspect the local llama-server helper",
+      "ide": {
+        "status": "non_goal",
+        "reason": "Same rationale as /ollama — local server lifecycle lives in the terminal."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/util/src/local_llama_server.rs shared by interactive /llama-server and headless llama.cpp preflight",
+        "headless_supported": false,
+        "headless_reason": "Headless agent runs use the shared strict llama.cpp preflight instead of exposing a persistent slash-command lifecycle surface."
+      }
+    },
+    {
+      "name": "/changelog",
+      "description": "Browse the TUI changelog",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The IDE ships from a different release channel than the TUI binary; per-binary changelogs surface in the TUI only. The IDE exposes its own release-notes flow via the in-app About panel."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/changelog) + crates/burin-tui/CHANGELOG.md; data from crates/burin-tui/CHANGELOG.md",
+        "headless_supported": false
+      }
+    },
+    {
+      "name": "/voice",
+      "description": "Dictate prompts via Whisper transcription (local whisper.cpp or OpenAI Whisper API)",
+      "ide": {
+        "status": "non_goal",
+        "reason": "Native macOS dictation (fn-fn) already routes into any text field in BurinApp; a parallel /voice surface would duplicate the OS-level affordance."
+      },
+      "tui": {
+        "status": "partial",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "note": "Rust TUI wires the gated diagnostic path: recorder probe, whisper.cpp probe, OpenAI API-key availability, and voice.backend from ~/.burin/config.json. Interactive hold-Space recording, transcription, and composer insertion remain the open piece.",
+        "seam": "crates/burin-tui/commands/src/registry.rs (/voice); crates/burin-tui/app/src/commands/voice.rs (/voice diagnostics)",
+        "headless_supported": false,
+        "headless_reason": "Voice dictation is inherently an interactive composer affordance; headless agent runs receive their task via --task."
+      }
+    },
+    {
+      "name": "/quit",
+      "description": "Exit the surface",
+      "ide": {
+        "status": "supported",
+        "seam": "Cmd-Q",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/quit)",
+        "headless_supported": false
+      }
+    },
+    {
+      "name": "/exit",
+      "description": "Alias of /quit",
+      "ide": {
+        "status": "supported",
+        "seam": "Cmd-Q (same as /quit)",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/exit)",
+        "headless_supported": false
+      }
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "edit_review",
+      "title": "Post-turn edit review — per-file, per-hunk accept/discard of agent edits",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/Editor/Diff/UnifiedDiffReviewView.swift + PendingEditsManager (single cross-file review queue, per-hunk accept/reject, ReviewDecisionLog) + Sources/BurinApp/Views/Editor/Diff/StructuralDiffRenderer.swift",
+        "note": "Diff lines render with structural/syntax-aware coloring and difftastic-style word-level intra-line emphasis (MultiLanguageHighlighter + Myers word diff) — rendering parity with the TUI; the IDE additionally owns the richer review workflow (hand-edit a proposed change before accept, inline post-edit LSP diagnostics)."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/core/overlay_data/review.rs + crates/burin-tui/app/src/core/review_apply.rs + crates/burin-tui/app/src/view/overlays.rs + crates/burin-tui/render/src/review.rs",
+        "note": "/review opens crates/burin-tui/render/src/review.rs over burin-tui-state ReviewStore, populated from the turn's edit tool-call diffs with per-hunk discard marks and syntax-aware + word-level intra-line structural diff rendering; /review apply and Enter actuate the decisions on disk in staged and live modes.",
+        "headless_supported": "non_goal",
+        "headless_reason": "Interactive supervision overlay; headless callers consume the run's change set from the --print-json envelope."
+      }
+    },
+    {
+      "id": "persona_library",
+      "title": "Persona / agent library — list, inspect, install, run",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/Personas (PersonaManagerView, PersonaDetailView, PersonaInstallSheet)"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/headless/src/subcommands/harn_driver.rs (persona) (/persona list|inspect|run) + crates/burin-tui/headless/src/subcommands/harn_driver.rs (persona); headless: crates/burin-tui/headless/src/subcommands/harn_driver.rs (persona) (list|inspect|run)",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "persona_supervision",
+      "title": "Persona supervision — pause, resume, disable, transcript inspection",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/Personas + Sources/BurinApp/Services/Workspace/HitlInboxModels.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/headless/src/subcommands/harn_driver.rs (persona) (/persona status|pause|resume|disable|transcript) and crates/burin-tui/headless/src/subcommands/harn_driver.rs (persona) dispatch the Harn persona pipeline",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "merge_captain_supervision",
+      "title": "Merge Captain supervision — repo tabs, PR cards, approvals, repair workers, receipts, pause/resume/stop",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/MergeCaptain/MergeCaptainSupervisionView.swift + Sources/BurinApp/Services/MergeCaptain/MergeCaptainSupervisionStore.swift"
+      },
+      "tui": {
+        "status": "partial",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "seam": "crates/burin-tui/headless/src/subcommands/harn_driver.rs (merge-captain) (/merge-captain sweep plus native Harn actions run|ladder|iterate|audit|mock|help); resident status/pause/resume/stop controls remain IDE-only",
+        "note": "TUI/headless expose the native Harn merge-captain actions, but the resident status/pause/resume/stop supervision controls remain IDE-only.",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "approval_flow",
+      "title": "Approval flow — single-edit, multi-edit, write/delete/exec",
+      "ide": {
+        "status": "supported",
+        "seam": "ApprovalModeManager.swift + FlowSliceRows.swift + ToolExecutor.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/render/src/approval.rs + crates/burin-tui/permissions + crates/burin-tui/state/src/queue.rs; headless: crates/burin-tui/headless/src/subcommands/engine.rs (--approve)",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "inline_ai_completions",
+      "title": "Inline AI completions with auditable replay tape",
+      "ide": {
+        "status": "supported",
+        "seam": "GhostTextService + InlineCompletionReplayRecorder + InlineCompletionTrustGraphSyncer + oneshot/ghost-text.harn — every accepted/rejected suggestion writes a tape entry under .burin/inline-completions and feeds Harn's trust graph (docs/features/inline-completions.md)."
+      },
+      "tui": {
+        "status": "non_goal",
+        "reason": "Inline ghost-text overlays only make sense in a native text buffer. The TUI and headless surfaces edit files through commands and agent tools, not a cursor-attached suggestion stream.",
+        "headless_supported": false,
+        "headless_reason": "Headless mode is non-interactive batch execution and has no cursor surface."
+      }
+    },
+    {
+      "id": "native_editor_multicursor",
+      "title": "Native editor multi-cursor and column selection",
+      "ide": {
+        "status": "supported",
+        "seam": "NativeCodeEditorView uses NSTextView selectedRanges plus NativeEditorSelectionEngine for multi-caret typing, Option-click caret toggles, Cmd-D occurrences, Option-Cmd-Up/Down vertical carets, and Option-drag column selection.",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "non_goal",
+        "reason": "Multi-cursor and block selection are native text-editor affordances. The TUI and headless CLI edit files through commands and agent tools rather than hosting an interactive code buffer.",
+        "headless_supported": false,
+        "headless_reason": "Headless mode is non-interactive batch execution and has no cursor surface."
+      }
+    },
+    {
+      "id": "permission_policy",
+      "title": "Permission policy editing and approval memory",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinCore/Permissions/PermissionPolicy.swift + IDEAgentDelegate.swift + ApprovalModeManager.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/permissions + crates/burin-tui/app/src/commands/mod.rs (/permissions, /approvals) + crates/burin-tui/render/src/approval.rs; headless: crates/burin-tui/headless/src/subcommands/mod.rs delegates policy commands to the same crate",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "transcript_inspection",
+      "title": "Transcript inspection / replay / diff",
+      "ide": {
+        "status": "supported",
+        "seam": "TranscriptView.swift + git sidebar diff + Sources/BurinApp/Views/Editor/Diff/StructuralDiffRenderer.swift",
+        "note": "Agent-edit diffs render structural/syntax-aware with word-level intra-line emphasis — rendering parity with the TUI."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/core/events.rs + crates/burin-tui/state/src/timeline.rs + crates/burin-tui/util/src/session_catalog.rs + crates/burin-tui/render/src/review.rs; headless: burin headless sessions",
+        "note": "Agent-edit diffs render syntax-aware with word-level intra-line emphasis.",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "memory_management",
+      "title": "Memory management — read, write, list",
+      "ide": {
+        "status": "supported",
+        "seam": "AgentContextWorkbenchView + MemoriesReviewQueueView call knowledge/memory.harn through ProjectMemoryClient",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/context_impl.rs (/memory) memory_action delegates list/add/forget/accept/reject to knowledge/memory.harn; `burin headless memory` uses the same pipeline.",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "skill_management",
+      "title": "Skill management — list, install, run",
+      "ide": {
+        "status": "supported",
+        "seam": "LoadSkillPickerView + SkillCatalog",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "note": "Rust TUI exposes read/list surfaces through /skill list|show, prompt-turn invocation through /skill run, project scaffolding through /skill create, /skill-catalog, /harn-skills, and /skills toggles the shared project.skills catalog injection used by agent runs. Headless exposes Harn librarian/import commands and the same project.skills host catalog.",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs + crates/burin-tui/app/src/commands/skills.rs (/skill list|show|run|create, /skills status|on|off) + crates/burin-tui/host/src/lib.rs project.skills + crates/burin-tui/util/src/skill_catalog.rs; headless: crates/burin-tui/headless/src/subcommands/harn_driver.rs (learn) + crates/burin-tui/headless/src/subcommands/harn_driver.rs (librarian/import)",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "lane_visibility",
+      "title": "Lane visibility + override (agent / plan / ask switching)",
+      "ide": {
+        "status": "supported",
+        "seam": "Mode picker in input area + Settings → Approval → mode",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/view.rs (mode + approval mode) + Shift+Tab cycling + /mode + /agent + /ask; headless: burin headless agent --mode <agent|research|plan|ask>",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "diagnostic_status",
+      "title": "Diagnostics — status, tool I/O, model trace",
+      "ide": {
+        "status": "supported",
+        "seam": "ProjectSidebarDetailViews + LLMPanelView + TranscriptView",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/view.rs + crates/burin-tui/render/src/transcript.rs; headless: crates/burin-tui/headless/src/subcommands/selfcontained.rs (status) + crates/burin-tui/headless/src/subcommands/selfcontained.rs (diagnose) + crates/burin-tui/headless/src/subcommands/selfcontained.rs (check)",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "diagnostic_cost_widget",
+      "title": "Cost widget — token / spend visibility",
+      "ide": {
+        "status": "supported",
+        "seam": "CostTracker.shared + LLMPanelView+InputArea.swift footer"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/view.rs (context window + token count); headless: crates/burin-tui/headless/src/subcommands/engine.rs (machine-readable run_result usage payload)",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "slash_command_catalog",
+      "title": "Slash command catalog (shared registry)",
+      "ide": {
+        "status": "supported",
+        "seam": "SlashCommandRegistry.shared + ConversationManager+Messaging.showSlashCommandHelp",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs BUILTIN_COMMANDS + primeSlashCommandsFromDaemon; headless: crates/burin-tui/headless/src/subcommands/selfcontained.rs (commands) + burin headless commands + crates/burin-tui/commands/src/custom.rs (project/user custom commands from <projectRoot>/.burin/commands/*.md and ~/.burin/commands/*.md; builtins win, project shadows user) + crates/burin-tui/commands/src/extensions.rs (extension-pack contributed commands)",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "hooks_and_agents",
+      "title": "Hooks, agent definitions, context packs (execute + import)",
+      "ide": {
+        "status": "supported",
+        "seam": "HookAuthoringSheetView + ContextPackSuggestionDetailView + RepoAgentCatalog",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "Hooks execute via runtime-host (crates/burin-tui/host/src/lib.rs); agent definitions are user-authored markdown under the project's `.claude/agents` directory; headless: crates/burin-tui/headless/src/subcommands/harn_driver.rs (agents) + crates/burin-tui/headless/src/subcommands/engine.rs",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "workflow_packages",
+      "title": "Harn workflow packages and crystallization candidates",
+      "ide": {
+        "status": "supported",
+        "seam": "HarnWorkflowPreviewView.swift + CrystallizationCandidateDetailView.swift + CrystallizationInboxStore.swift"
+      },
+      "tui": {
+        "status": "partial",
+        "tracking_issue": "burin-labs/burin-code#2231",
+        "seam": "crates/burin-tui/util/src/workflow_supervisor.rs + crates/burin-tui/headless/src/subcommands/workflow.rs adapter for local workflow-supervisor/DLQ/catchup state",
+        "note": "The shared Rust runner covers /workflows and /workflow supervisor <list|status|drain-dlq|replay|catchup>. Workflow package list/inspect/run/shadow semantics remain to wire before this capability is fully supported in the TUI.",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "connector_setup",
+      "title": "Connector setup and auth recovery",
+      "ide": {
+        "status": "supported",
+        "seam": "Settings → Tools → Connectors + Sources/BurinCore/Connectors/ConnectorRecovery.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "spec/slash-command-catalog.json + crates/burin-tui/app/src/commands/mod.rs (/services)",
+        "headless_supported": false,
+        "headless_reason": "Connector setup is an interactive auth wizard (OAuth, scope picking, recovery copy). Headless mode manages raw credentials through the auth/keys.harn pipeline and reads ConnectorRecovery state from .burin/, but does not host the wizard itself."
+      }
+    },
+    {
+      "id": "repo_environment_profiles",
+      "title": "Repo environment profile",
+      "ide": {
+        "status": "supported",
+        "seam": "WorktreeManagerView.swift + Sources/BurinCore/Environment/RepoEnvironmentProfile.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/env) + crates/burin-tui/headless/src/subcommands/selfcontained.rs (env); headless: crates/burin-tui/headless/src/subcommands/selfcontained.rs (env)",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "notifications_inbox",
+      "title": "Notifications / inbox / resumable background sessions",
+      "ide": {
+        "status": "supported",
+        "seam": "WorkflowNotificationInboxView.swift + BackgroundTaskSidebarView.swift + NotificationManager.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/inbox) + crates/burin-tui/util/src/workflow_supervisor.rs read-only inbox projection",
+        "headless_supported": false,
+        "headless_reason": "The inbox surfaces interactive workflow notifications. Headless consumers detect blocked/pending state via `burin headless --output json` exit envelopes and resume specific sessions with `--resume-session`."
+      }
+    },
+    {
+      "id": "session_portability",
+      "title": "Session portability — sanitized/local export, import, redaction preview",
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/Conversation/LLMPanelView+InputArea.swift session portability menu with sanitized/local export + HarnSessionBundleService"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/headless/src/subcommands/selfcontained.rs (sessions) (export|redaction-preview|import|validate) over Harn session bundle receipts",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "session_resume",
+      "title": "Session resume — multi-hour, durable",
+      "ide": {
+        "status": "supported",
+        "seam": "Conversation history sidebar → resume",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/util/src/session_catalog.rs; proof: crates/burin-tui/app/tests/session_resume_dogfood.rs; headless: crates/burin-tui/headless/src/subcommands/engine.rs (--resume-session / --resume-state)",
+        "headless_supported": true
+      }
+    },
+    {
+      "id": "machine_readable_output",
+      "title": "Machine-readable output (JSON envelope) for headless / CI use",
+      "ide": {
+        "status": "non_goal",
+        "reason": "IDE consumers read the in-app transcript; downstream tooling shells out to burin headless --output json."
+      },
+      "tui": {
+        "status": "supported",
+        "headless_supported": true,
+        "seam": "crates/burin-tui/headless/src/runner.rs + crates/burin-tui/headless/src/runner.rs + crates/burin-tui/headless/src/cli.rs"
+      }
+    }
+  ],
+  "opencode_audit_surfaces": [
+    {
+      "id": "ide",
+      "label": "IDE",
+      "description": "Native macOS SwiftUI/AppKit app (BurinApp)."
+    },
+    {
+      "id": "tui",
+      "label": "TUI",
+      "description": "Cross-platform Rust/ratatui terminal UI (crates/burin-tui/)."
+    },
+    {
+      "id": "headless",
+      "label": "Headless",
+      "description": "Machine-readable CLI/batch entry points under burin headless."
+    },
+    {
+      "id": "web",
+      "label": "Web",
+      "description": "Browser client attached to a local or cloud agent server."
+    },
+    {
+      "id": "extension",
+      "label": "Extension",
+      "description": "External IDE extension or ACP client bootstrap."
+    },
+    {
+      "id": "cloud",
+      "label": "Cloud",
+      "description": "Hosted/backend workflow, collaboration, or managed policy surface."
+    }
+  ],
+  "opencode_audit_capabilities": [
+    {
+      "id": "local_agent_server_sdk",
+      "title": "Local agent server and generated SDK",
+      "category": "OpenCode parity",
+      "evidence": [
+        "https://opencode.ai/docs/server/",
+        "https://opencode.ai/docs/sdk/"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Views/LocalAgent/LocalAgentAttachView.swift + LocalAgentAttachManager.swift attach to a running burin serve instance via BurinCore's LocalAgentServerClient, list sessions/events/permission requests, and answer prompts as a peer client."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/headless/src/subcommands/agent_server.rs wraps Harn's generated Agents API with burin serve and burin attach."
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "crates/burin-tui/headless/src/runner.rs + crates/burin-tui/headless/src/cli.rs exposes serve and attach envelopes over Harn's OpenAPI Agents API."
+      },
+      "web": {
+        "status": "supported",
+        "seam": "burin serve exposes a same-origin browser console on the web_url that proxies to Harn's OpenAPI Agents API.",
+        "seam_unverifiable": true
+      },
+      "extension": {
+        "status": "supported",
+        "seam": "editor-extension/src/generated/harn-agents-api vendors Harn's generated TypeScript Agents API SDK, and editor-extension/src/client.ts routes the local client through it."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "The local Agents API is a local/LAN trust boundary, not a hosted control plane; see docs/local-agent-server.md."
+      }
+    },
+    {
+      "id": "web_attach_clients",
+      "title": "Web client and attachable clients",
+      "category": "OpenCode parity",
+      "evidence": [
+        "https://opencode.ai/docs/web/"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "BurinApp is the native first-party attached client.",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "burin attach inspects sessions/events/permissions/tools, reports shared runtime counts, submits prompt tasks, and can wait on task completion through the local Agents API.",
+        "seam_unverifiable": true
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "burin headless attach emits server health, session/control counts, submitted task envelopes, and wait results as machine-readable JSON.",
+        "seam_unverifiable": true
+      },
+      "web": {
+        "status": "supported",
+        "seam": "The burin serve browser console inspects sessions/events/permissions/tools, submits prompt tasks, and exposes workspace diff/revert review through /local/workspace/diff and /local/workspace/revert.",
+        "seam_unverifiable": true
+      },
+      "extension": {
+        "status": "supported",
+        "seam": "editor-extension/src/app.ts can start, attach, create sessions, send selected context, handle permissions, export, and open native Burin using the local API."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "The local browser and attach clients are local-only; Burin Code has no hosted access path."
+      }
+    },
+    {
+      "id": "ide_extension_acp_bootstrap",
+      "title": "IDE extension and ACP bootstrap",
+      "category": "OpenCode parity",
+      "evidence": [
+        "https://opencode.ai/docs/ide/",
+        "https://opencode.ai/docs/acp/"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "BurinApp embeds ACPBridge and generated Harn protocol bindings; docs/editor-extension.md documents ACP bootstrap for external editor clients."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/engine/src/lib.rs consumes generated ACP/Harn bindings and runs the ACP channel server (harn_serve::run_acp_channel_server) in-process, with no harn serve acp subprocess (#1381)."
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "The bundled harn binary exposes the long-lived ACP server used by local editor clients.",
+        "seam_unverifiable": true
+      },
+      "web": {
+        "status": "supported",
+        "seam": "The burin serve browser console attaches to the local server through the same Harn Agents API contract; ACP-specific editor bootstrap remains covered by local extension/headless surfaces.",
+        "seam_unverifiable": true
+      },
+      "extension": {
+        "status": "supported",
+        "seam": "editor-extension/ ships a VS Code-compatible package with command registration, local Agents API attach, context injection, and docs/editor-extension.md manual QA/install guidance."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "ACP bootstrap is a local client integration concern; cloud may broker sessions but should not own editor install state."
+      }
+    },
+    {
+      "id": "headless_json_session_control",
+      "title": "Headless JSON parity for session/control commands",
+      "category": "OpenCode parity",
+      "evidence": [
+        "https://opencode.ai/docs/server/",
+        "https://opencode.ai/docs/sdk/"
+      ],
+      "ide": {
+        "status": "non_goal",
+        "reason": "The IDE renders transcript and control state directly instead of emitting batch JSON."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs and interactive control affordances."
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "crates/burin-tui/headless/src/runner.rs + crates/burin-tui/headless/src/cli.rs emits JSON envelopes for agent, sessions, serve, attach, env, keys, workflow, persona, merge-captain, scan, status, and diagnose flows; intentionally interactive-only commands are recorded in the slash table."
+      },
+      "web": {
+        "status": "supported",
+        "seam": "The local browser console proxies Harn Agents API health/session/event/permission/tool/task controls and adds workspace diff/revert endpoints for review.",
+        "seam_unverifiable": true
+      },
+      "extension": {
+        "status": "supported",
+        "seam": "editor-extension/src/client.ts routes workspace, session, task, permission, and export commands through Harn's generated Agents API client."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "Headless local-control envelopes are not cloud APIs; hosted live control requires a separate broker contract with tenant auth and audit."
+      }
+    },
+    {
+      "id": "config_layering_managed_policy",
+      "title": "Config layering and managed policy",
+      "category": "OpenCode parity",
+      "evidence": [
+        "https://opencode.ai/docs/config/"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinCore/Permissions/PermissionPolicy.swift merges policy layers; ApprovalModeManager, repo environment profiles, credentials, and connector recovery render the effective local config in the IDE."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/permissions, crates/burin-tui/util/src/model_catalog.rs, and /env read the same workspace/user config layers used by the runtime."
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "crates/burin-tui/permissions emits effective/user/workspace policy JSON and validates edits for non-interactive runs."
+      },
+      "web": {
+        "status": "non_goal",
+        "reason": "The local browser console is an attach/debug client for a running server; durable policy and config editing stay in IDE, TUI, and headless commands."
+      },
+      "extension": {
+        "status": "supported",
+        "seam": "editor-extension/src/client.ts delegates session and permission behavior to the local Agents API, so policy resolution stays server-side instead of duplicating an extension policy layer."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "Burin Code has no hosted service; it consumes local/effective policy state and refuses locked local edits."
+      }
+    },
+    {
+      "id": "permission_policy_approval_memory",
+      "title": "Permission policy editing and approval memory",
+      "category": "OpenCode parity",
+      "evidence": [
+        "https://opencode.ai/docs/permissions/",
+        "https://opencode.ai/docs/agents/"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinCore/Permissions/PermissionPolicy.swift + IDEAgentDelegate.swift + ApprovalModeManager.swift normalize permission requests and persist approval-memory rules."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/permissions + crates/burin-tui/render/src/approval.rs render matched rules, persistence choices, and remembered allow/deny decisions."
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "crates/burin-tui/permissions provides JSON policy list/add/remove/import/explain plus approval-memory audit/revoke flows for both interactive and headless runs."
+      },
+      "web": {
+        "status": "non_goal",
+        "reason": "The local browser console can answer pending permission requests, but policy editing and durable approval memory stay in IDE/TUI/headless where file writes and validation are explicit."
+      },
+      "extension": {
+        "status": "non_goal",
+        "reason": "External editor extensions forward permission requests to the local server contract; remembered policy editing remains a local Burin surface."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "Burin Code has no hosted service; it evaluates and edits local policy layers."
+      }
+    },
+    {
+      "id": "custom_tools_skills_plugins",
+      "title": "Custom tools, skills, plugin/package discovery and installation",
+      "category": "OpenCode parity",
+      "evidence": [
+        "https://opencode.ai/docs/plugins/",
+        "https://opencode.ai/docs/custom-tools/"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "LoadSkillPickerView, SkillCatalog, Sources/BurinCore/Resources/pipelines/knowledge/import.harn, and docs/imports.md cover skill discovery plus OpenCode/Claude/.agents compatibility import review."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/skill, /skills, /learn) exposes skills, while burin diagnose/import routes compatibility reports through knowledge/import.harn."
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "crates/burin-tui/headless/src/subcommands/harn_driver.rs (import) and Sources/BurinCore/Resources/pipelines/knowledge/import.harn emit structured diagnose/import reports and non-destructive OpenCode import output."
+      },
+      "web": {
+        "status": "non_goal",
+        "reason": "Compatibility import writes local Harn/Burin artifacts and needs explicit review, so it belongs in local IDE/TUI/headless flows rather than the browser console."
+      },
+      "extension": {
+        "status": "non_goal",
+        "reason": "External editor extensions may invoke local sessions but do not own trusted package discovery/import; users run the Burin import workflow locally."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "Cloud discovery must preserve local trust/provenance and is outside Burin Code; local import stays non-destructive and review-first."
+      }
+    },
+    {
+      "id": "session_export_import_share_redaction",
+      "title": "Session export/import/redaction",
+      "category": "OpenCode parity",
+      "evidence": [
+        "https://opencode.ai/docs/share/",
+        "https://opencode.ai/docs/sdk/"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "LLMPanelView+InputArea.swift exposes sanitized/local export, import, and redaction preview via HarnSessionBundleService."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/util/src/session_catalog.rs and /sessions expose portable Harn session bundle inspection and resume flows."
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "crates/burin-tui/headless/src/subcommands/selfcontained.rs (sessions) implements export, redaction-preview, import, and validate JSON commands over Harn bundle receipts."
+      },
+      "web": {
+        "status": "non_goal",
+        "reason": "Local export/import remains an IDE/TUI/headless workflow; the local browser console does not author bundles."
+      },
+      "extension": {
+        "status": "supported",
+        "seam": "editor-extension/src/app.ts includes export/share commands that delegate to the local Agents API/session-share workflow instead of inventing an extension bundle format."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "Burin Code has no hosted share service; sessions export and import locally."
+      }
+    },
+    {
+      "id": "provider_catalog_credentials",
+      "title": "Provider/model catalog and credential connection UX",
+      "category": "OpenCode parity",
+      "evidence": [
+        "https://opencode.ai/docs/providers/"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinCore/Providers/HarnProviderCatalog.generated.swift and ProviderRegistry.swift feed the IDE model/provider selector from Harn generated catalog data plus local overrides."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/util/src/model_catalog.rs, crates/burin-tui/util/src/model_catalog.rs, and crates/burin-tui/util/src/model_catalog.rs power /model, /keys, aliases, capabilities, and credential hints."
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "Generated provider catalog artifacts back headless model selection and provider config diagnostics through the same TypeScript catalog used by the TUI.",
+        "seam_unverifiable": true
+      },
+      "web": {
+        "status": "non_goal",
+        "reason": "The local web console does not configure model credentials; provider setup stays in IDE/TUI/headless surfaces that can validate local environment and secrets."
+      },
+      "extension": {
+        "status": "non_goal",
+        "reason": "External editor extensions delegate provider choice and credentials to the running local server instead of rendering an independent provider catalog."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "Burin Code has no hosted service; it consumes the generated local catalog and credential hints."
+      }
+    },
+    {
+      "id": "lsp_tooling_editor_context",
+      "title": "LSP/tooling parity and editor context injection",
+      "category": "OpenCode parity",
+      "evidence": [
+        "https://opencode.ai/docs/lsp/"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "Sources/BurinApp/Services/Language/LSPManager.swift + LSPContextProvider.swift + Sources/BurinCore/Harn/HarnHostServer.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/lsp) and the Harn host bridge expose local LSP diagnostics/status to the terminal surface."
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "Headless agent runs use daemon-backed LSP/context during execution; the dedicated /lsp status command remains an interactive diagnostic noted in the slash-command table.",
+        "seam_unverifiable": true
+      },
+      "web": {
+        "status": "non_goal",
+        "reason": "The local browser console does not own editor/LSP context injection; it reviews local agent state and diffs, while editor extensions provide selected file/context transport."
+      },
+      "extension": {
+        "status": "supported",
+        "seam": "editor-extension/src/context.ts and editor-extension/test/context.test.js package current file, selection, and workspace context for local Agents API sessions."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "Language servers and editor context stay local; cloud may receive sanitized derived context only."
+      }
+    },
+    {
+      "id": "github_gitlab_automations",
+      "title": "GitHub/GitLab/comment-triggered workflow entry points",
+      "category": "OpenCode parity",
+      "evidence": [
+        "https://opencode.ai/docs/github/",
+        "https://opencode.ai/docs/gitlab/"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "Workflow Center supervises Harn trigger bindings/runs/DLQ, and GitHub PR views, PR monitor, Merge Captain, and connector recovery cover local forge-driven workflows while Harn owns connector auth and comment-trigger semantics.",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "/workflow supervisor, /workflows, /monitor-pr, /merge-captain, and /attach observe Harn workflow-supervisor state plus recent /v1/workflow-trigger-runs without parsing forge webhooks.",
+        "seam_unverifiable": true
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "burin headless serve exposes Harn's local Agents API, including /v1/workflow-trigger-runs, and headless workflow supervisor/PR monitor/Merge Captain entry points inspect, replay, and catch up Harn-owned trigger runs.",
+        "seam_unverifiable": true
+      },
+      "web": {
+        "status": "supported",
+        "seam": "Local web clients consume the Harn Agents API /v1/workflow-trigger-runs resource exposed by burin headless serve/harn serve api; webhook parsing and connector auth stay out of the browser.",
+        "seam_unverifiable": true
+      },
+      "extension": {
+        "status": "supported",
+        "seam": "editor-extension/src/app.ts registers Burin: Show Workflow Trigger Runs, backed by editor-extension/src/client.ts listWorkflowTriggerRuns over the local /v1/workflow-trigger-runs API."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "Burin Code has no hosted service; it consumes explicit local trigger-run observations and handoff receipts."
+      }
+    },
+    {
+      "id": "replay_receipts",
+      "title": "Harn replay receipts",
+      "category": "Harn moat",
+      "evidence": [
+        "docs/replay/01-annotation-format.md"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "Testbench replay sidebar + docs/replay/01-annotation-format.md + HarnWorkflowRunReceiptRunner.swift"
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "burin headless workflow replay plus workflow receipt rendering paths.",
+        "seam_unverifiable": true
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "crates/burin-tui/util/src/workflow_supervisor.rs with the headless workflow adapter for replay/catchup commands."
+      },
+      "web": {
+        "status": "non_goal",
+        "reason": "Replay receipt authoring/review is a local Burin/Harn workflow; browser presentation only consumes explicitly shared/redacted receipts."
+      },
+      "extension": {
+        "status": "non_goal",
+        "reason": "Replay authoring belongs to Burin/Harn surfaces; extensions can deep-link once the server contract exists."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "Burin Code has no hosted service; it exports receipts and redacted bundles locally."
+      }
+    },
+    {
+      "id": "deterministic_session_bundles",
+      "title": "Deterministic session bundles",
+      "category": "Harn moat",
+      "evidence": [
+        "docs/replay/01-annotation-format.md",
+        "https://opencode.ai/docs/share/"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "HarnSessionBundleService plus the IDE session portability menu export/import deterministic sanitized or local bundles with redaction manifests.",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/util/src/session_catalog.rs lists, inspects, resumes, and hands off portable Harn session bundles."
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "crates/burin-tui/headless/src/subcommands/selfcontained.rs (sessions) implements deterministic export/import/validate/redaction-preview JSON envelopes for session bundles."
+      },
+      "web": {
+        "status": "non_goal",
+        "reason": "Local browser attach does not author bundles."
+      },
+      "extension": {
+        "status": "supported",
+        "seam": "editor-extension/src/app.ts delegates session export/share to the local server's session-bundle flow rather than serializing extension-local transcript state."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "Burin Code has no hosted share service; bundles stay local."
+      }
+    },
+    {
+      "id": "trust_boundary_dispatch",
+      "title": "Trust-boundary dispatch",
+      "category": "Harn moat",
+      "evidence": [
+        "docs/agent-supervision-closeout.md",
+        "spec/agent-supervision-closeout.json"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "OpenTrustGraph-backed trust timeline + HarnHostServer permission/session dispatch.",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/host/src/lib.rs and approval prompt dispatch over canonical session/request_permission."
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "crates/burin-tui/permissions and canonical session/request_permission events expose deterministic trust-boundary dispatch for batch flows."
+      },
+      "web": {
+        "status": "supported",
+        "seam": "burin serve exposes the permission queue through the local browser console and proxies canonical Agents API permission responses.",
+        "seam_unverifiable": true
+      },
+      "extension": {
+        "status": "supported",
+        "seam": "editor-extension/src/app.ts approve/deny commands call the local Agents API permission contract instead of duplicating policy evaluation."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "Burin Code has no hosted service; it keeps local trust-boundary dispatch explicit and auditable."
+      }
+    },
+    {
+      "id": "persona_workflow_taxi_stand",
+      "title": "Persona/workflow taxi stand hooks",
+      "category": "Harn moat",
+      "evidence": [
+        "docs/agent-supervision-closeout.md"
+      ],
+      "ide": {
+        "status": "supported",
+        "seam": "PersonaManagerView, WorkflowNotificationInboxView, HarnWorkflowPreviewView, and MergeCaptainSupervisionView.",
+        "seam_unverifiable": true
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "/persona, /workflow, /workflows, /merge-captain, /inbox runners.",
+        "seam_unverifiable": true
+      },
+      "headless": {
+        "status": "supported",
+        "seam": "crates/burin-tui/headless/src/subcommands/harn_driver.rs (persona) + crates/burin-tui/util/src/workflow_supervisor.rs + crates/burin-tui/headless/src/subcommands/harn_driver.rs (merge-captain)."
+      },
+      "web": {
+        "status": "non_goal",
+        "reason": "The local browser console is a generic Agents API attach/debug client; persona and workflow taxi-stand operations stay in IDE, TUI, and headless surfaces."
+      },
+      "extension": {
+        "status": "non_goal",
+        "reason": "External editor extensions launch or attach sessions, but persona/workflow taxi-stand supervision remains in Burin IDE/TUI/headless."
+      },
+      "cloud": {
+        "status": "non_goal",
+        "reason": "Burin Code has no hosted service; it owns local IDE/TUI/headless supervision and explicit local handoff."
+      }
+    }
+  ],
+  "tracked_owner_issues": [
+    {
+      "ref": "burin-labs/burin-code#2231",
+      "description": "Residual-gaps umbrella: small partial/planned cross-surface cells orphaned by closed tracking issues (/attach, /copy, /context, /scan, /session, /timeline fork graph, /peek, /show-paste, /voice, /debug, /expand, workflow packages, persona/merge-captain overlays, /monitor-pr card, IDE staged-fs + /accessibility surfaces)."
+    }
+  ]
+}

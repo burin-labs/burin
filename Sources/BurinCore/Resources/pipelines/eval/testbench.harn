@@ -1,0 +1,209 @@
+// eval/testbench.harn
+//
+// Developer-facing iterative eval wrapper. Per the #824 / P8 scope,
+// `testbench` is the iterative variant of `eval/run.harn` — same
+// selector resolution, same artifact layout, same envelope shape, but
+// defaults `kind` to merge-captain, defaults `watch` to true so the
+// underlying `harn merge-captain run --watch --max-sweeps N` keeps
+// sweeping until the budget is exhausted or the test passes, and
+// defaults `max_sweeps` to 5 (matching the value `scripts/run-eval.sh`
+// pre-baked for the value-gate harness).
+//
+// Reads the same input shape as `eval/run.harn`. Any explicit field
+// the caller passes overrides the testbench defaults — set
+// `watch: false` to fall back to the single-shot path or pass
+// `kind: "eval-pack"` to point testbench at a `harn.eval.toml`.
+import {
+  artifact_paths,
+  build_command,
+  ensure_run_directory,
+  failure_note,
+  kind_merge_captain,
+  normalize_kind,
+  resolve_path,
+  resolve_selector,
+  run_merge_captain_audit,
+} from "../lib/eval/runner"
+import { host_process_run } from "../lib/host/process"
+import { host_set_result } from "../lib/host/runtime"
+import { host_file_exists, host_project_root, host_write_file } from "../lib/host/workspace"
+import "../lib/runtime/one-shot"
+
+fn read_input(input: dict, key: string) -> string {
+  const value = input[key] ?? ""
+  return to_string(value) ?? ""
+}
+
+fn input_int(input: dict, key: string, fallback: int) -> int {
+  const raw = input[key]
+  if raw == nil {
+    return fallback
+  }
+  return to_int(raw) ?? fallback
+}
+
+fn input_bool_default(input: dict, key: string, default_value: bool) -> bool {
+  const raw = input[key]
+  if raw == nil {
+    return default_value
+  }
+  return (type_of(raw) == "bool" && raw) || raw == "true" || raw == 1
+}
+
+fn emit_error(harness: Harness, message: string, output_format: string) -> nil {
+  const payload = {_type: "burin_harn_eval_run", version: 1, success: false, error: message}
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(harness, json_stringify(payload))
+    return
+  }
+  host_set_result(harness, "Error: " + message)
+}
+
+/**
+ * Testbench pipeline entry point. Sets sensible iterative defaults
+ * (watch=true, max_sweeps=5, kind=merge-captain) on top of the
+ * eval/run.harn machinery so the developer-loop ergonomics match
+ * `harn merge-captain run --watch` while still emitting the canonical
+ * `burin_harn_eval_run` envelope the burin-portal consumes.
+ */
+pipeline eval_testbench(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const output_format = read_input(input, "output_format").lower()
+  const selector = read_input(input, "selector").trim()
+  guard selector else {
+    emit_error(harness, "No testbench selector was provided.", output_format)
+    return
+  }
+  const project_root = read_input(input, "project_root")
+  const resolved_root = if project_root {
+    project_root
+  } else {
+    host_project_root(harness)
+  }
+  const explicit_kind_raw = read_input(input, "kind")
+  const kind_token = if explicit_kind_raw {
+    normalize_kind(explicit_kind_raw)
+  } else {
+    kind_merge_captain()
+  }
+  if explicit_kind_raw && !kind_token {
+    emit_error(
+      harness,
+      "unknown testbench kind '" + explicit_kind_raw + "'. Use: merge-captain, eval-pack, release",
+      output_format,
+    )
+    return
+  }
+  const resolved = resolve_selector(harness, selector, kind_token, resolved_root)
+  if len(keys(resolved)) == 0 {
+    emit_error(
+      harness,
+      "Could not resolve testbench selector '" + selector
+        + "' as a known fixture, eval pack, or release fixture.",
+      output_format,
+    )
+    return
+  }
+  const harn_binary_override = read_input(input, "harn_binary")
+  const harn_binary_resolved = if harn_binary_override {
+    resolve_path(harness.env, harn_binary_override, resolved_root)
+  } else {
+    ""
+  }
+  guard harn_binary_resolved && host_file_exists(harness, harn_binary_resolved) else {
+    emit_error(
+      harness,
+      "Could not locate the harn binary. Run ./scripts/fetch-harn.sh or set BURIN_HARN_BINARY.",
+      output_format,
+    )
+    return
+  }
+  const run_dir = ensure_run_directory(
+    pick(harness, ["clock", "env"]),
+    resolved_root,
+    read_input(input, "output_root"),
+    read_input(input, "run_id"),
+    resolved?.kind ?? "",
+    resolved?.display_name ?? "",
+  )
+  const artifacts = artifact_paths(run_dir?.run_directory ?? "", resolved?.kind ?? "")
+  const request = {
+    project_root: resolved_root,
+    selector: selector,
+    model_route: read_input(input, "model_route"),
+    timeout_tier: read_input(input, "timeout_tier"),
+    watch: input_bool_default(input, "watch", true),
+    max_sweeps: input_int(input, "max_sweeps", 5),
+    shadow: input_bool_default(input, "shadow", false),
+  }
+  const command = build_command(harn_binary_resolved, resolved, request, artifacts)
+  const timeout_seconds = input_int(input, "timeout_seconds", 600)
+  const result = host_process_run(
+    harness,
+    command,
+    resolved_root,
+    "inherit",
+    timeout_seconds * 1000,
+  )
+  const exit_code = to_int(result.exit_code) ?? -1
+  const success = exit_code == 0
+  host_write_file(harness, artifacts.stdout ?? "", result.stdout ?? "", true, false)
+  host_write_file(harness, artifacts.stderr ?? "", result.stderr ?? "", true, false)
+  if resolved?.kind == kind_merge_captain() && (artifacts.transcript ?? "") != "" {
+    if host_file_exists(harness, artifacts.transcript ?? "") {
+      run_merge_captain_audit(
+        harness,
+        harn_binary_resolved,
+        artifacts.transcript ?? "",
+        artifacts.state_machine_report ?? "",
+        resolved_root,
+        timeout_seconds,
+      )
+    }
+  }
+  const note = failure_note(resolved?.kind ?? "", exit_code)
+  const envelope = {
+    _type: "burin_harn_eval_run",
+    version: 1,
+    kind: resolved?.kind ?? "",
+    selector: selector,
+    source: resolved?.source_path ?? "",
+    success: success,
+    exit_code: exit_code,
+    run_directory: run_dir?.run_directory ?? "",
+    artifacts: artifacts,
+    harn_command: command,
+    note: if note {
+      note
+    } else {
+      nil
+    },
+    mode: "testbench",
+  }
+  host_write_file(harness, artifacts.summary ?? "", json_stringify(envelope), true, false)
+  const command_record = {
+    _type: "burin_harn_eval_command",
+    version: 1,
+    kind: resolved?.kind ?? "",
+    selector: selector,
+    source: resolved?.source_path ?? "",
+    command: command,
+    exit_code: exit_code,
+    success: success,
+    mode: "testbench",
+  }
+  host_write_file(harness, artifacts.command ?? "", json_stringify(command_record), true, false)
+  if output_format == "text" {
+    const summary = if success {
+      "OK"
+    } else {
+      "FAIL"
+    }
+    host_set_result(
+      harness,
+      "${summary} testbench ${resolved?.kind ?? ""} ${selector} → ${run_dir?.run_directory ?? ""}",
+    )
+    return
+  }
+  host_set_result(harness, json_stringify(envelope))
+}

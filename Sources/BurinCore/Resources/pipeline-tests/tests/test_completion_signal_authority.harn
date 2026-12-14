@@ -1,0 +1,81 @@
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+import { llm_text, with_llm_script } from "std/testing"
+import {
+  post_turn_carries_final_marker,
+} from "../../pipelines/lib/runtime/completion-final-response"
+import {
+  turn_is_voluntary_completion_attempt,
+} from "../../pipelines/lib/runtime/workflow/completion-attempt"
+
+fn assert_runtime_and_product_share_marker_authority(harness: Harness, first: string) {
+  let readings: list = []
+  with_llm_script(
+    harness.llm,
+    [llm_text(first), llm_text("<user_response>Finished.</user_response><done>##DONE##</done>")],
+    { ->
+      const options: AgentSpec = {
+        provider: "mock",
+        tool_format: "text",
+        loop_until_done: true,
+        max_iterations: 3,
+        max_nudges: 2,
+        done_sentinel: "##DONE##",
+        post_turn_callback: { info ->
+          readings = readings
+            + [
+              {
+                runtime: info.completion_signal.declared,
+                product: post_turn_carries_final_marker(info),
+              },
+            ]
+          return nil
+        },
+      }
+      const result = agent_loop(harness, "Finish at the configured sentinel.", nil, options)
+      assert_eq(result.llm.iterations, 2)
+      assert_eq(len(harness.llm.mock_calls()), 2)
+      assert_eq(len(readings), 2)
+      assert_eq(readings[0].runtime, false)
+      assert_eq(readings[1].runtime, true)
+      assert_eq(readings[1].product, true)
+      assert_eq(
+        readings[0].product,
+        false,
+        "Product must preserve the parser-authoritative runtime decision",
+      )
+    },
+  )
+}
+
+pipeline test_parsed_marker_is_authoritative_over_raw_sentinel(harness: Harness) {
+  assert_runtime_and_product_share_marker_authority(
+    harness,
+    "<user_response>Still working. ##DONE##</user_response><done>not finished</done>",
+  )
+}
+
+pipeline test_non_sentinel_done_block_is_not_a_completion_marker(harness: Harness) {
+  assert_runtime_and_product_share_marker_authority(
+    harness,
+    "<user_response>Still working.</user_response><done>not done</done>",
+  )
+}
+
+pipeline test_marker_only_attempt_uses_the_runtime_decision(harness: Harness) {
+  assert(
+    turn_is_voluntary_completion_attempt(
+      {completion_signal: {declared: true, source: "raw_text"}},
+      "",
+    ),
+    "a runtime-declared marker remains a completion attempt when visible text is empty",
+  )
+  assert(
+    !turn_is_voluntary_completion_attempt(
+      {completion_signal: {declared: false, source: "raw_text"}},
+      "",
+    ),
+    "an undeclared marker with no response is not a completion attempt",
+  )
+  const _ = harness
+}

@@ -1,0 +1,24 @@
+{{# // tool-name-lint: ignore-start — canonical tool names below are intentional prompt copy, not bare refs #}}
+{{#
+  The one place the read-tool decision procedure is written.
+
+  Six prompts used to state this ladder in six wordings. They agreed on the
+  rule, which is why the drift was easy to miss and easy to widen: each new
+  surface copied whichever neighbour it happened to sit next to.
+
+  The tiers come from the tool contracts, not from averaging those wordings:
+  `bundle` is "up to 20 read-only look/search/glob calls in one turn" — a fixed
+  call list — and `code_bundle` is for composing those "through loops,
+  conditionals, and data joins", whose own description closes with "Prefer
+  `bundle` for a fixed call list and a direct read tool for a single fact."
+
+  `allow_code_bundle` is required, not defaulted: a stage without that tool must
+  not be shown it, and an undefined binding reads as false, which would silently
+  drop the tier everywhere else.
+#}}
+{{ if allow_code_bundle }}
+- Tool choice for read-only discovery: one ordinary fact = one direct `look(...)`, `search(...)`, or `glob(...)`; several independent fixed reads = one `bundle(...)` (up to 20 calls in one turn); looping, branching, or joining across read results = `code_bundle(...)`. Keep composition bounded to the repo question in front of you.
+{{ else }}
+- Tool choice for read-only discovery: one ordinary fact = one direct `look(...)`, `search(...)`, or `glob(...)`; several independent fixed reads = one `bundle(...)` (up to 20 calls in one turn). Keep composition bounded to the repo question in front of you.
+{{ end }}
+{{# // tool-name-lint: ignore-end #}}

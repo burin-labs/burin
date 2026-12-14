@@ -1,0 +1,56 @@
+import { CapabilityFixture } from "std/testing"
+import {
+  toolchain_version_install_version_double_for_root,
+} from "../../pipelines/lib/grounding/toolchain-version"
+import { host_project_root } from "../../pipelines/lib/host/workspace"
+import { shell_quote_argv } from "../../pipelines/lib/lang/shell"
+
+pub fn checker_call_starts_with(system: HarnessSystem, call: dict, argv: list<string>) -> bool {
+  return to_string(call?.params?.command ?? "").starts_with(shell_quote_argv(system, argv))
+}
+
+/** Pin the static-pattern version-gate flag. */
+pub fn pin_static_pattern_version_gate(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set("burin.static_pattern_version_gate.test_variant_override", variant)
+  return nil
+}
+
+pub fn pin_toolchain_version(harness: Harness, versions: dict?) -> nil {
+  toolchain_version_install_version_double_for_root(
+    harness.runtime,
+    host_project_root(harness),
+    versions,
+  )
+  return nil
+}
+
+/** All `process`/`exec` calls captured during a `with_mocks` block. */
+pub fn exec_calls(testing: HarnessTesting) -> list {
+  return testing.calls().filter(
+    { call -> call?.capability == "process" && call?.operation == "exec" },
+  )
+    .to_list()
+}
+
+/** A standard `process`/`exec` host mock returning the given inline output. */
+pub fn exec_mock(inline: string, exit: int = 0) -> CapabilityFixture {
+  return {
+    capability: "process",
+    method: "exec",
+    result: {
+      exit_code: exit,
+      status: exit,
+      success: exit == 0,
+      stdout: inline,
+      stderr: "",
+      inline_output: inline,
+      output_path: "",
+      line_count: 1,
+    },
+  }
+}
+
+/** A `workspace`/`file_exists` host mock with a fixed boolean answer. */
+pub fn file_exists_mock(present: bool) -> CapabilityFixture {
+  return {capability: "workspace", method: "file_exists", unregistered_ok: true, result: present}
+}

@@ -1,0 +1,14 @@
+{
+  "eval_name": "testbench-smoke",
+  "rubric_task_type": "smoke",
+  "task_text": "Exercise mode/evaluator.harn under a hermetic testbench so the tape replays byte-identically across reruns.",
+  "rubric": {
+    "criteria": ["completes"],
+    "few_shot": []
+  },
+  "run_summary": "agent produced expected output",
+  "transcript_summary": "single-turn synthetic transcript for replay-determinism coverage",
+  "final_diff": "",
+  "run_log_excerpt": "",
+  "summary_json": {}
+}

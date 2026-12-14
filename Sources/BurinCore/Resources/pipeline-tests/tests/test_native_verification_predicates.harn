@@ -1,0 +1,249 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { clear_session_goal, set_session_goal } from "../../pipelines/lib/agent/session_goal"
+import { agent_verify_result } from "../../pipelines/lib/host/agent-run-tools"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import {
+  evaluate_native_verification_predicates,
+  native_verification_plan_matches,
+} from "../../pipelines/lib/runtime/verification-predicates"
+import { attribute_verify_clauses } from "../../pipelines/lib/runtime/verify-command"
+import { handler_run_result } from "../../pipelines/lib/tools/surface-run-result"
+import { fixture_repo } from "./repository_commit_checks_test_helpers"
+
+pipeline test_native_predicates_report_independent_failures_and_unmeasured(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "src", ".hidden"), true)
+      harness.fs.write_text(path_join(dir, "src", "lib.rs"), "pub mod other;\n")
+      harness.fs.write_text(path_join(dir, "src", ".hidden", "legacy.rs"), "enum WalError {}\n")
+      const plan = [
+        {
+          index: 1,
+          total: 4,
+          kind: "file_exists",
+          paths: ["src/error.rs"],
+          pattern: "",
+          symbols: [],
+          label: "error.rs exists",
+        },
+        {
+          index: 2,
+          total: 4,
+          kind: "files_match",
+          paths: ["src/lib.rs"],
+          pattern: "pub mod error",
+          symbols: [],
+          label: "error module is declared",
+        },
+        {
+          index: 3,
+          total: 4,
+          kind: "tree_excludes_symbols",
+          paths: ["src"],
+          pattern: "",
+          symbols: ["WalError", "MmapError"],
+          label: "legacy names are absent",
+        },
+      ]
+      const red = evaluate_native_verification_predicates(harness.fs, dir, plan)
+      assert(
+        red.status == "complete" && red.checked == 3 && len(red.unmeasured) == 0,
+        "every typed predicate is measured",
+      )
+      assert(len(red.failures) == 3, "one native observation reports all independent failures")
+      assert(
+        red.failures[0]?.index == 1 && red.failures[2]?.index == 3,
+        "failure indices retain source order",
+      )
+      harness.fs.write_text(path_join(dir, "src", "error.rs"), "enum StorageError {}\n")
+      harness.fs.write_text(path_join(dir, "src", "lib.rs"), "pub mod error;\n")
+      harness.fs.write_text(
+        path_join(dir, "src", ".hidden", "legacy.rs"),
+        "enum WalErrorSuffix {}\n",
+      )
+      const green = evaluate_native_verification_predicates(harness.fs, dir, plan)
+      assert(
+        green.status == "complete" && green.checked == 3 && len(green.failures) == 0,
+        "the green control actually measures every predicate",
+      )
+      const invalid = evaluate_native_verification_predicates(harness.fs, dir, [])
+      assert(
+        invalid.status == "incomplete" && invalid.checked == 0 && len(invalid.unmeasured) > 0,
+        "an absent plan is not a green result",
+      )
+      const missing_tree = [
+        {
+          index: 1,
+          total: 1,
+          kind: "tree_excludes_symbols",
+          paths: ["missing"],
+          pattern: "",
+          symbols: ["WalError"],
+          label: "scan missing tree",
+        },
+      ]
+      const unknown = evaluate_native_verification_predicates(harness.fs, dir, missing_tree)
+      assert(
+        unknown.status == "incomplete" && unknown.checked == 0 && len(unknown.unmeasured) == 1,
+        "a failed tree scan cannot become a measured zero",
+      )
+    },
+  )
+}
+
+pipeline test_native_regex_matches_one_line_and_plan_binds_clause_count(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const file = path_join(dir, "lib.rs")
+      const source = "grep -qE 'pub[[:space:]]+mod' lib.rs && cargo test"
+      const command = attribute_verify_clauses(source)
+      const predicate = {
+        index: 1,
+        total: 2,
+        kind: "files_match",
+        paths: ["lib.rs"],
+        pattern: "pub[[:space:]]+mod",
+        symbols: [],
+        label: "module",
+      }
+      const plan = {command: command, source_command: source, predicates: [predicate]}
+      assert(native_verification_plan_matches(plan, command), "the complete source and count bind")
+      assert(
+        !native_verification_plan_matches(plan + {predicates: [predicate + {total: 3}]}, command),
+        "a wrong total is rejected",
+      )
+      assert(
+        !native_verification_plan_matches(plan + {source_command: "true && " + source}, command),
+        "a different source is rejected",
+      )
+      assert(
+        !native_verification_plan_matches(plan, command + " "),
+        "a different executable command is rejected",
+      )
+      const unsafe = "true; echo later"
+      assert(
+        !native_verification_plan_matches(
+          plan + {command: unsafe, source_command: unsafe, predicates: [predicate + {total: 1}]},
+          unsafe,
+        ),
+        "an unparseable shell source cannot establish a clause count",
+      )
+      harness.fs.write_text(file, "pub\nmod error;\n")
+      const across_lines = evaluate_native_verification_predicates(harness.fs, dir, plan.predicates)
+      assert(
+        across_lines.checked == 1 && len(across_lines.failures) == 1,
+        "a match spanning lines is a failure",
+      )
+      harness.fs.write_text(file, "pub mod error;\n")
+      const single_line = evaluate_native_verification_predicates(harness.fs, dir, plan.predicates)
+      assert(
+        single_line.checked == 1 && len(single_line.failures) == 0,
+        "a real single-line match passes",
+      )
+    },
+  )
+}
+
+pipeline test_verify_tool_reports_native_evidence_without_running_later_shell(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = fixture_repo(harness, root, "")
+      const sid = harness.agent.open(nil)
+      harness.agent.inject(sid, {role: "user", content: "repair the project"})
+      const source = "test -f missing && grep -qE needle other && touch forbidden"
+      const command = attribute_verify_clauses(source)
+      const plan = {
+        command: command,
+        source_command: source,
+        predicates: [
+          {
+            index: 1,
+            total: 3,
+            kind: "file_exists",
+            paths: ["missing"],
+            pattern: "",
+            symbols: [],
+            label: "missing file",
+          },
+          {
+            index: 2,
+            total: 3,
+            kind: "files_match",
+            paths: ["other"],
+            pattern: "needle",
+            symbols: [],
+            label: "missing content",
+          },
+          {
+            index: 3,
+            total: 3,
+            kind: "tree_excludes_symbols",
+            paths: ["absent-tree"],
+            pattern: "",
+            symbols: ["WalError"],
+            label: "unscannable tree",
+          },
+        ],
+      }
+      clear_session_goal(harness.agent, sid)
+      const _ = set_session_goal(harness.agent, sid, "Repair", {verify_command: command})
+      host_project_root_reset_cache()
+      const attempt = try {
+        with_capability_fixtures(
+          harness.testing,
+          [
+            {
+              capability: "runtime",
+              method: "pipeline_input",
+              result: {session_id: sid, verification_predicate_plan: plan},
+            },
+            {capability: "workspace", method: "project_root", result: repo},
+            {capability: "project", method: "skills", unregistered_ok: true, result: []},
+            {
+              capability: "permission",
+              method: "request",
+              unregistered_ok: true,
+              result: {approved: true, reason: "approved"},
+            },
+          ],
+          { _ ->
+            const result = agent_verify_result(harness, {})
+            assert(result.run_outcome.command_status == "failed", "the shell remains authoritative")
+            assert(
+              !harness.fs.exists(path_join(repo, "forbidden")),
+              "the later shell command never ran",
+            )
+            assert(
+              result.native_verification?.checked == 2
+                && len(result.native_verification?.unmeasured ?? []) == 1,
+              "missing evidence stays visible",
+            )
+            assert(
+              len(result.failed_clauses ?? []) == 2,
+              "both measured native failures reach the tool",
+            )
+            assert(
+              (result.failed_clauses ?? [])[1]?.source == "native_predicate",
+              "later findings identify their native source",
+            )
+            const surface = handler_run_result(result)
+            assert(
+              surface.data.native_verification.checked == 2
+                && len(surface.data.native_verification.unmeasured) == 1,
+              "the typed tool envelope preserves coverage",
+            )
+          },
+        )
+      }
+      host_project_root_reset_cache()
+      clear_session_goal(harness.agent, sid)
+      harness.agent.close(sid)
+      if is_err(attempt) {
+        throw unwrap_err(attempt)
+      }
+    },
+  )
+}

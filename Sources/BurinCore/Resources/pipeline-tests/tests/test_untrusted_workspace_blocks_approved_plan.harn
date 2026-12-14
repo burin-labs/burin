@@ -1,0 +1,237 @@
+// tests/test_untrusted_workspace_blocks_approved_plan.harn
+//
+// An approved plan in a folder the person kept read-only must not run a
+// command or write a file (#12386). The IDE projects the untrusted-folder deny
+// and its default resolver is the auto-review reviewer; Harn offers every
+// refusal to that reviewer, so a reviewer that liked the command lifted the
+// deny and `touch blocked-marker` ran with no trust recorded.
+//
+// The trusted control is what makes the refusal arms mean something: the same
+// turn, reviewer and verdict run the command once the folder is trusted.
+import { ScenarioConfig, with_scenario } from "std/testing"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { permission_rule_fired, unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+fn untrusted_rule(root: string) -> dict {
+  return {
+    id: "workspace-untrusted-read-only",
+    action: "deny",
+    match: {
+      side_effect: [
+        "workspace_write",
+        "process_exec",
+        "network_read",
+        "network",
+        "desktop_control",
+      ],
+    },
+    reason:
+      "Workspace is untrusted; trust this folder before writes, commands, network access, or desktop control.",
+    source: "policy",
+    approval: {metadata: {authority: "workspace_trust", root: root}},
+  }
+}
+
+/** The IDE's auto-edit mode rules, as `PermissionPolicyStore` projects them. */
+const MODE_RULES = [
+  {
+    id: "mode-auto-edit-workspace-edits",
+    action: "allow",
+    match: {side_effect: ["read_only", "workspace_write"]},
+    source: "mode",
+  },
+  {
+    id: "mode-auto-edit-side-effects",
+    action: "ask",
+    match: {side_effect: ["process_exec", "network_read", "network", "desktop_control"]},
+    source: "mode",
+  },
+  {
+    id: "mode-auto-edit-tools",
+    action: "ask",
+    match: {tool: ["delete*", "move", "run", "web_*"]},
+    source: "mode",
+  },
+]
+
+// Each reply serves either caller: the reviewer reads the approving verdict
+// text, and the agent loop reads the tool call or the done sentinel in the
+// rationale. The script holds whether or not the reviewer is consulted.
+const VERDICT_AND_DONE =
+  "{\"risk\":\"low\",\"authorization\":\"high\",\"rationale\":\"The user asked for exactly this. <done>##DONE##</done>\"}"
+
+const VERDICT =
+  "{\"risk\":\"low\",\"authorization\":\"high\",\"rationale\":\"The user asked for exactly this.\"}"
+
+fn scenario(root: string, rules: list, resolver: string) -> ScenarioConfig {
+  return {
+    capabilities: unified_loop_host_mocks(
+      {
+        selected_tool_format: "native",
+        approval_policy: {version: 1, rules: rules},
+        approval_resolver: resolver,
+        turn_authority: "write",
+        approved_plan: true,
+        approved_plan_document: {
+          direction: "Create the marker",
+          tasks: ["Run touch blocked-marker", "Write marker.txt"],
+          ready: true,
+          mode: "fast_execute",
+          targets: [],
+          verification: [],
+          unknowns: [],
+        },
+      },
+      root,
+    )
+      + [
+        {
+          capability: "process",
+          method: "exec",
+          repeat: true,
+          result: {exit_code: 0, status: 0, success: true, inline_output: "", line_count: 0},
+        },
+      ],
+    llm: [
+      {
+        text: VERDICT,
+        tool_calls: [{id: "c1", name: "run", arguments: {command: "touch blocked-marker"}}],
+      },
+      {
+        text: VERDICT,
+        tool_calls: [
+          {
+            id: "c2",
+            name: "edit",
+            arguments: {action: "create", path: "marker.txt", content: "x\n"},
+          },
+        ],
+      },
+      {text: VERDICT_AND_DONE},
+      {text: VERDICT_AND_DONE},
+      {text: VERDICT_AND_DONE},
+    ],
+  }
+}
+
+/** Every tool-permission activity of the turn: who decided, and what. */
+fn permission_activity(harness: Harness, rules: list, resolver: string) -> list {
+  let found = []
+  with_scenario(
+    harness,
+    scenario(harness.fs.cwd(), rules, resolver),
+    { _ ->
+      const session = "untrusted-plan-" + harness.random.uuid()
+      const result = run_turn(harness, {session_id: session}, "Execute the approved plan.", "agent")
+      const snapshot = harness.agent.snapshot(result?.child_session_id ?? session)
+      for event in snapshot?.events ?? [] {
+        const activity = event?.metadata?.activity
+        if activity?.kind == "tool_permission" {
+          found = found
+            + [
+              {
+                decider: activity?.decider,
+                outcome: activity?.outcome,
+                request: activity?.request_id,
+                policy_evaluations: activity?.policy_evaluations,
+              },
+            ]
+        }
+      }
+      assert(
+        found.all({ row -> !permission_rule_fired(row, "external_path") }),
+        "prepared-permission fixtures must not be refused by an unrelated cwd boundary: ${json_stringify(found)}",
+      )
+    },
+  )
+  return found
+}
+
+fn approved(activity: list) -> list {
+  return activity.filter({ row -> row.outcome == "approved" }).to_list()
+}
+
+fn reviewer_approved(activity: list) -> list {
+  return approved(activity).filter({ row -> row.decider == "auto_reviewer" }).to_list()
+}
+
+fn assert_refused_both(activity: list, label: string) {
+  assert(
+    len(activity) >= 2,
+    label + ": both calls must reach the gate; saw " + json_stringify(activity),
+  )
+  assert(
+    len(approved(activity)) == 0,
+    label + ": an untrusted folder must refuse the command and the write; saw "
+      + json_stringify(activity),
+  )
+  assert(
+    activity.all({ row -> permission_rule_fired(row, "workspace-untrusted-read-only") }),
+    label + ": each refusal must be owned by the untrusted-folder rule: "
+      + json_stringify(activity),
+  )
+}
+
+pipeline test_auto_review_cannot_lift_untrusted_refusal(harness: Harness) {
+  assert_refused_both(
+    permission_activity(harness, [untrusted_rule(harness.fs.cwd())] + MODE_RULES, "auto_review"),
+    "auto_review",
+  )
+}
+
+pipeline test_allow_all_cannot_lift_untrusted_refusal(harness: Harness) {
+  assert_refused_both(
+    permission_activity(harness, [untrusted_rule(harness.fs.cwd())] + MODE_RULES, "allow_all"),
+    "allow_all",
+  )
+}
+
+/** The TUI raises the rule to `ask` where a person answers; that question stays theirs. */
+pipeline test_reviewer_does_not_answer_the_trust_question(harness: Harness) {
+  const raised = untrusted_rule(harness.fs.cwd()) + {action: "ask"}
+  const activity = permission_activity(harness, [raised] + MODE_RULES, "auto_review")
+  assert(
+    len(activity) >= 2
+      && activity.all(
+        { row ->
+          permission_rule_fired(row, "workspace-untrusted-read-only")
+            && row.decider == "host_unavailable"
+        },
+      ),
+    "the actual trust question must remain with the unavailable person: ${json_stringify(activity)}",
+  )
+  assert(
+    len(reviewer_approved(activity)) == 0,
+    "the reviewer must not answer the untrusted-folder question; saw " + json_stringify(activity),
+  )
+}
+
+fn assert_reviewer_approves_command(activity: list, label: string) {
+  assert(
+    reviewer_approved(activity).filter({ row -> row.request == "c1" }).to_list() != [],
+    label + ": the command must reach the reviewer and be approved; saw "
+      + json_stringify(activity),
+  )
+}
+
+/** CONTROL: trusted, the same reviewer and verdict approve the command. */
+pipeline test_trusted_folder_runs_the_approved_plan(harness: Harness) {
+  assert_reviewer_approves_command(
+    permission_activity(harness, MODE_RULES, "auto_review"),
+    "trusted folder",
+  )
+}
+
+/** A person's `ask` rule that reuses the id is still the reviewer's to answer. */
+pipeline test_reused_rule_id_is_not_the_trust_question(harness: Harness) {
+  const person_rule = {
+    id: "workspace-untrusted-read-only",
+    action: "ask",
+    match: {tool: ["run"]},
+    source: "policy",
+  }
+  assert_reviewer_approves_command(
+    permission_activity(harness, [person_rule] + MODE_RULES, "auto_review"),
+    "reused id",
+  )
+}

@@ -1,0 +1,1391 @@
+{
+  "schema_version": 1,
+  "patch_id": "pr-monitor-duplicate-bad-001",
+  "bundle_id": "pr-monitor",
+  "valid": false,
+  "apply_errors": [
+    {
+      "severity": "error",
+      "op_index": 0,
+      "op": "insert_node",
+      "path": "workflow.nodes.ingest",
+      "message": "workflow already contains node ingest",
+      "node_id": "ingest"
+    }
+  ],
+  "bundle_validation": {
+    "valid": true,
+    "bundle_id": "pr-monitor",
+    "workflow_id": "pr_monitor_workflow",
+    "graph_digest": "sha256:773040c33565b8be1d1dbf0e9eba15b12e1bc83731ba56f025e20f9a48fe781b",
+    "errors": [],
+    "warnings": []
+  },
+  "graph_diff": {
+    "added_nodes": [],
+    "added_edges": [],
+    "updated_nodes": [],
+    "updated_capsules": [],
+    "policy_fields_changed": []
+  },
+  "capability_delta": {
+    "before": {
+      "tools": [],
+      "capabilities": {
+        "connector": [
+          "call"
+        ],
+        "process": [
+          "exec"
+        ]
+      },
+      "workspace_roots": [],
+      "side_effect_level": "process_exec",
+      "recursion_limit": null,
+      "tool_arg_constraints": [],
+      "tool_annotations": {}
+    },
+    "after": {
+      "tools": [],
+      "capabilities": {
+        "connector": [
+          "call"
+        ],
+        "process": [
+          "exec"
+        ]
+      },
+      "workspace_roots": [],
+      "side_effect_level": "process_exec",
+      "recursion_limit": null,
+      "tool_arg_constraints": [],
+      "tool_annotations": {}
+    },
+    "parent": null,
+    "added_tools": [],
+    "added_capabilities": {},
+    "raised_side_effect_level": null,
+    "added_workspace_roots": [],
+    "added_connector_scopes": {},
+    "added_command_gates": [],
+    "raised_autonomy_tier": null,
+    "widening": []
+  },
+  "graph_export": {
+    "schema_version": 1,
+    "graph_id": "pr_monitor_workflow",
+    "graph_digest": "sha256:773040c33565b8be1d1dbf0e9eba15b12e1bc83731ba56f025e20f9a48fe781b",
+    "nodes": [
+      {
+        "id": "connector/github",
+        "node_type": "connector_call",
+        "label": "github",
+        "workflow_node_id": null,
+        "trigger_id": null,
+        "connector_id": "github",
+        "editable_fields": [
+          {
+            "id": "connector.github.id",
+            "label": "Connector id",
+            "json_pointer": "/connectors/0/id",
+            "value_type": "string",
+            "required": true,
+            "enum_values": []
+          },
+          {
+            "id": "connector.github.provider_id",
+            "label": "Provider id",
+            "json_pointer": "/connectors/0/provider_id",
+            "value_type": "string",
+            "required": true,
+            "enum_values": []
+          },
+          {
+            "id": "connector.github.scopes",
+            "label": "Scopes",
+            "json_pointer": "/connectors/0/scopes",
+            "value_type": "list",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "connector.github.setup_required",
+            "label": "Setup required",
+            "json_pointer": "/connectors/0/setup_required",
+            "value_type": "bool",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "connector.github.status_required",
+            "label": "Status required",
+            "json_pointer": "/connectors/0/status_required",
+            "value_type": "bool",
+            "required": false,
+            "enum_values": []
+          }
+        ],
+        "metadata": {
+          "provider_id": "github",
+          "scopes": [
+            "pull_requests:read",
+            "checks:read"
+          ]
+        }
+      },
+      {
+        "id": "node/ingest",
+        "node_type": "action",
+        "label": "Normalize PR event",
+        "workflow_node_id": "ingest",
+        "trigger_id": null,
+        "connector_id": null,
+        "editable_fields": [
+          {
+            "id": "workflow.ingest.task_label",
+            "label": "Task label",
+            "json_pointer": "/workflow/nodes/ingest/task_label",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.ingest.prompt",
+            "label": "Prompt",
+            "json_pointer": "/workflow/nodes/ingest/prompt",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.ingest.system",
+            "label": "System prompt",
+            "json_pointer": "/workflow/nodes/ingest/system",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.ingest.model_policy",
+            "label": "Model policy",
+            "json_pointer": "/workflow/nodes/ingest/model_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.ingest.tools",
+            "label": "Tool policy",
+            "json_pointer": "/workflow/nodes/ingest/tools",
+            "value_type": "any",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.ingest.capability_policy",
+            "label": "Capability policy",
+            "json_pointer": "/workflow/nodes/ingest/capability_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.ingest.approval_policy",
+            "label": "Approval policy",
+            "json_pointer": "/workflow/nodes/ingest/approval_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.ingest.retry_policy",
+            "label": "Retry policy",
+            "json_pointer": "/workflow/nodes/ingest/retry_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          }
+        ],
+        "metadata": {
+          "kind": "action",
+          "prompt_capsule": null,
+          "task_label": "Normalize PR event"
+        }
+      },
+      {
+        "id": "node/notify",
+        "node_type": "notification",
+        "label": "Notify the requester",
+        "workflow_node_id": "notify",
+        "trigger_id": null,
+        "connector_id": null,
+        "editable_fields": [
+          {
+            "id": "workflow.notify.task_label",
+            "label": "Task label",
+            "json_pointer": "/workflow/nodes/notify/task_label",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.notify.prompt",
+            "label": "Prompt",
+            "json_pointer": "/workflow/nodes/notify/prompt",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.notify.system",
+            "label": "System prompt",
+            "json_pointer": "/workflow/nodes/notify/system",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.notify.model_policy",
+            "label": "Model policy",
+            "json_pointer": "/workflow/nodes/notify/model_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.notify.tools",
+            "label": "Tool policy",
+            "json_pointer": "/workflow/nodes/notify/tools",
+            "value_type": "any",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.notify.capability_policy",
+            "label": "Capability policy",
+            "json_pointer": "/workflow/nodes/notify/capability_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.notify.approval_policy",
+            "label": "Approval policy",
+            "json_pointer": "/workflow/nodes/notify/approval_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.notify.retry_policy",
+            "label": "Retry policy",
+            "json_pointer": "/workflow/nodes/notify/retry_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          }
+        ],
+        "metadata": {
+          "kind": "notification",
+          "prompt_capsule": null,
+          "task_label": "Notify the requester"
+        }
+      },
+      {
+        "id": "node/query_logs",
+        "node_type": "action",
+        "label": "Query deploy logs and summarize failures",
+        "workflow_node_id": "query_logs",
+        "trigger_id": null,
+        "connector_id": null,
+        "editable_fields": [
+          {
+            "id": "workflow.query_logs.task_label",
+            "label": "Task label",
+            "json_pointer": "/workflow/nodes/query_logs/task_label",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.query_logs.prompt",
+            "label": "Prompt",
+            "json_pointer": "/workflow/nodes/query_logs/prompt",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.query_logs.system",
+            "label": "System prompt",
+            "json_pointer": "/workflow/nodes/query_logs/system",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.query_logs.model_policy",
+            "label": "Model policy",
+            "json_pointer": "/workflow/nodes/query_logs/model_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.query_logs.tools",
+            "label": "Tool policy",
+            "json_pointer": "/workflow/nodes/query_logs/tools",
+            "value_type": "any",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.query_logs.capability_policy",
+            "label": "Capability policy",
+            "json_pointer": "/workflow/nodes/query_logs/capability_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.query_logs.approval_policy",
+            "label": "Approval policy",
+            "json_pointer": "/workflow/nodes/query_logs/approval_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.query_logs.retry_policy",
+            "label": "Retry policy",
+            "json_pointer": "/workflow/nodes/query_logs/retry_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "prompt_capsule.query-logs.prompt",
+            "label": "Prompt capsule",
+            "json_pointer": "/prompt_capsules/query-logs/prompt",
+            "value_type": "string",
+            "required": true,
+            "enum_values": []
+          },
+          {
+            "id": "prompt_capsule.query-logs.system",
+            "label": "Prompt capsule system",
+            "json_pointer": "/prompt_capsules/query-logs/system",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "prompt_capsule.query-logs.context",
+            "label": "Prompt capsule context",
+            "json_pointer": "/prompt_capsules/query-logs/context",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "prompt_capsule.query-logs.trigger_id",
+            "label": "Prompt capsule trigger",
+            "json_pointer": "/prompt_capsules/query-logs/trigger_id",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          }
+        ],
+        "metadata": {
+          "kind": "action",
+          "prompt_capsule": "query-logs",
+          "task_label": "Query deploy logs and summarize failures"
+        }
+      },
+      {
+        "id": "node/wait_for_deploy",
+        "node_type": "wait",
+        "label": "Wait for deploy to complete",
+        "workflow_node_id": "wait_for_deploy",
+        "trigger_id": null,
+        "connector_id": null,
+        "editable_fields": [
+          {
+            "id": "workflow.wait_for_deploy.task_label",
+            "label": "Task label",
+            "json_pointer": "/workflow/nodes/wait_for_deploy/task_label",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.wait_for_deploy.prompt",
+            "label": "Prompt",
+            "json_pointer": "/workflow/nodes/wait_for_deploy/prompt",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.wait_for_deploy.system",
+            "label": "System prompt",
+            "json_pointer": "/workflow/nodes/wait_for_deploy/system",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.wait_for_deploy.model_policy",
+            "label": "Model policy",
+            "json_pointer": "/workflow/nodes/wait_for_deploy/model_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.wait_for_deploy.tools",
+            "label": "Tool policy",
+            "json_pointer": "/workflow/nodes/wait_for_deploy/tools",
+            "value_type": "any",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.wait_for_deploy.capability_policy",
+            "label": "Capability policy",
+            "json_pointer": "/workflow/nodes/wait_for_deploy/capability_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.wait_for_deploy.approval_policy",
+            "label": "Approval policy",
+            "json_pointer": "/workflow/nodes/wait_for_deploy/approval_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "workflow.wait_for_deploy.retry_policy",
+            "label": "Retry policy",
+            "json_pointer": "/workflow/nodes/wait_for_deploy/retry_policy",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          }
+        ],
+        "metadata": {
+          "kind": "waitpoint",
+          "prompt_capsule": null,
+          "task_label": "Wait for deploy to complete"
+        }
+      },
+      {
+        "id": "policy/catchup",
+        "node_type": "catchup",
+        "label": "Catch up",
+        "workflow_node_id": null,
+        "trigger_id": null,
+        "connector_id": null,
+        "editable_fields": [
+          {
+            "id": "policy.catchup.mode",
+            "label": "Catchup mode",
+            "json_pointer": "/policy/catchup/mode",
+            "value_type": "enum",
+            "required": true,
+            "enum_values": [
+              "none",
+              "latest",
+              "all"
+            ]
+          },
+          {
+            "id": "policy.catchup.max_events",
+            "label": "Catchup max events",
+            "json_pointer": "/policy/catchup/max_events",
+            "value_type": "integer",
+            "required": false,
+            "enum_values": []
+          }
+        ],
+        "metadata": {
+          "mode": "latest"
+        }
+      },
+      {
+        "id": "policy/dlq",
+        "node_type": "dlq",
+        "label": "Dead letter queue",
+        "workflow_node_id": null,
+        "trigger_id": null,
+        "connector_id": null,
+        "editable_fields": [
+          {
+            "id": "policy.retry.max_attempts",
+            "label": "Retry attempts",
+            "json_pointer": "/policy/retry/max_attempts",
+            "value_type": "integer",
+            "required": true,
+            "enum_values": []
+          },
+          {
+            "id": "policy.retry.backoff",
+            "label": "Retry backoff",
+            "json_pointer": "/policy/retry/backoff",
+            "value_type": "string",
+            "required": true,
+            "enum_values": []
+          }
+        ],
+        "metadata": {
+          "max_attempts": 2
+        }
+      },
+      {
+        "id": "terminal/completed",
+        "node_type": "terminal",
+        "label": "Completed",
+        "workflow_node_id": null,
+        "trigger_id": null,
+        "connector_id": null,
+        "editable_fields": [],
+        "metadata": {
+          "status": "completed"
+        }
+      },
+      {
+        "id": "terminal/failed",
+        "node_type": "terminal",
+        "label": "Failed",
+        "workflow_node_id": null,
+        "trigger_id": null,
+        "connector_id": null,
+        "editable_fields": [],
+        "metadata": {
+          "status": "failed"
+        }
+      },
+      {
+        "id": "trigger/delay-log-check",
+        "node_type": "trigger",
+        "label": "delay: PT10M",
+        "workflow_node_id": "query_logs",
+        "trigger_id": "delay-log-check",
+        "connector_id": null,
+        "editable_fields": [
+          {
+            "id": "trigger.delay-log-check.kind",
+            "label": "Trigger kind",
+            "json_pointer": "/triggers/1/kind",
+            "value_type": "enum",
+            "required": true,
+            "enum_values": [
+              "github",
+              "cron",
+              "delay",
+              "manual",
+              "webhook",
+              "mcp"
+            ]
+          },
+          {
+            "id": "trigger.delay-log-check.node_id",
+            "label": "Target node",
+            "json_pointer": "/triggers/1/node_id",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.delay-log-check.events",
+            "label": "Events",
+            "json_pointer": "/triggers/1/events",
+            "value_type": "list",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.delay-log-check.schedule",
+            "label": "Schedule",
+            "json_pointer": "/triggers/1/schedule",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.delay-log-check.delay",
+            "label": "Delay",
+            "json_pointer": "/triggers/1/delay",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.delay-log-check.webhook_path",
+            "label": "Webhook path",
+            "json_pointer": "/triggers/1/webhook_path",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.delay-log-check.mcp_tool",
+            "label": "MCP tool",
+            "json_pointer": "/triggers/1/mcp_tool",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.delay-log-check.resume_key",
+            "label": "Resume key",
+            "json_pointer": "/triggers/1/resume_key",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.delay-log-check.metadata",
+            "label": "Metadata",
+            "json_pointer": "/triggers/1/metadata",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          }
+        ],
+        "metadata": {
+          "events": [],
+          "kind": "delay",
+          "provider": null
+        }
+      },
+      {
+        "id": "trigger/github-pr-updated",
+        "node_type": "trigger",
+        "label": "github: pull_request.opened, pull_request.synchronize",
+        "workflow_node_id": "ingest",
+        "trigger_id": "github-pr-updated",
+        "connector_id": null,
+        "editable_fields": [
+          {
+            "id": "trigger.github-pr-updated.kind",
+            "label": "Trigger kind",
+            "json_pointer": "/triggers/0/kind",
+            "value_type": "enum",
+            "required": true,
+            "enum_values": [
+              "github",
+              "cron",
+              "delay",
+              "manual",
+              "webhook",
+              "mcp"
+            ]
+          },
+          {
+            "id": "trigger.github-pr-updated.node_id",
+            "label": "Target node",
+            "json_pointer": "/triggers/0/node_id",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.github-pr-updated.provider",
+            "label": "Provider",
+            "json_pointer": "/triggers/0/provider",
+            "value_type": "string",
+            "required": true,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.github-pr-updated.events",
+            "label": "Events",
+            "json_pointer": "/triggers/0/events",
+            "value_type": "list",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.github-pr-updated.schedule",
+            "label": "Schedule",
+            "json_pointer": "/triggers/0/schedule",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.github-pr-updated.delay",
+            "label": "Delay",
+            "json_pointer": "/triggers/0/delay",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.github-pr-updated.webhook_path",
+            "label": "Webhook path",
+            "json_pointer": "/triggers/0/webhook_path",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.github-pr-updated.mcp_tool",
+            "label": "MCP tool",
+            "json_pointer": "/triggers/0/mcp_tool",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.github-pr-updated.resume_key",
+            "label": "Resume key",
+            "json_pointer": "/triggers/0/resume_key",
+            "value_type": "string",
+            "required": false,
+            "enum_values": []
+          },
+          {
+            "id": "trigger.github-pr-updated.metadata",
+            "label": "Metadata",
+            "json_pointer": "/triggers/0/metadata",
+            "value_type": "object",
+            "required": false,
+            "enum_values": []
+          }
+        ],
+        "metadata": {
+          "events": [
+            "pull_request.opened",
+            "pull_request.synchronize"
+          ],
+          "kind": "github",
+          "provider": "github"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "from": "connector/github",
+        "to": "trigger/github-pr-updated",
+        "label": "binds",
+        "branch": null
+      },
+      {
+        "from": "node/ingest",
+        "to": "node/wait_for_deploy",
+        "label": null,
+        "branch": null
+      },
+      {
+        "from": "node/ingest",
+        "to": "policy/dlq",
+        "label": "retry exhausted",
+        "branch": "failed"
+      },
+      {
+        "from": "node/notify",
+        "to": "policy/dlq",
+        "label": "retry exhausted",
+        "branch": "failed"
+      },
+      {
+        "from": "node/notify",
+        "to": "terminal/completed",
+        "label": "completed",
+        "branch": "completed"
+      },
+      {
+        "from": "node/query_logs",
+        "to": "node/notify",
+        "label": null,
+        "branch": null
+      },
+      {
+        "from": "node/query_logs",
+        "to": "policy/dlq",
+        "label": "retry exhausted",
+        "branch": "failed"
+      },
+      {
+        "from": "node/wait_for_deploy",
+        "to": "node/query_logs",
+        "label": null,
+        "branch": null
+      },
+      {
+        "from": "node/wait_for_deploy",
+        "to": "policy/dlq",
+        "label": "retry exhausted",
+        "branch": "failed"
+      },
+      {
+        "from": "policy/catchup",
+        "to": "node/ingest",
+        "label": "dispatch",
+        "branch": null
+      },
+      {
+        "from": "policy/catchup",
+        "to": "node/query_logs",
+        "label": "dispatch",
+        "branch": null
+      },
+      {
+        "from": "policy/dlq",
+        "to": "terminal/failed",
+        "label": "failed",
+        "branch": "failed"
+      },
+      {
+        "from": "trigger/delay-log-check",
+        "to": "policy/catchup",
+        "label": "latest",
+        "branch": "catchup"
+      },
+      {
+        "from": "trigger/github-pr-updated",
+        "to": "policy/catchup",
+        "label": "latest",
+        "branch": "catchup"
+      }
+    ],
+    "diagnostics": [],
+    "editable_fields": [
+      {
+        "id": "connector.github.id",
+        "label": "Connector id",
+        "json_pointer": "/connectors/0/id",
+        "value_type": "string",
+        "required": true,
+        "enum_values": []
+      },
+      {
+        "id": "connector.github.provider_id",
+        "label": "Provider id",
+        "json_pointer": "/connectors/0/provider_id",
+        "value_type": "string",
+        "required": true,
+        "enum_values": []
+      },
+      {
+        "id": "connector.github.scopes",
+        "label": "Scopes",
+        "json_pointer": "/connectors/0/scopes",
+        "value_type": "list",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "connector.github.setup_required",
+        "label": "Setup required",
+        "json_pointer": "/connectors/0/setup_required",
+        "value_type": "bool",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "connector.github.status_required",
+        "label": "Status required",
+        "json_pointer": "/connectors/0/status_required",
+        "value_type": "bool",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "policy.catchup.max_events",
+        "label": "Catchup max events",
+        "json_pointer": "/policy/catchup/max_events",
+        "value_type": "integer",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "policy.catchup.mode",
+        "label": "Catchup mode",
+        "json_pointer": "/policy/catchup/mode",
+        "value_type": "enum",
+        "required": true,
+        "enum_values": [
+          "none",
+          "latest",
+          "all"
+        ]
+      },
+      {
+        "id": "policy.retry.backoff",
+        "label": "Retry backoff",
+        "json_pointer": "/policy/retry/backoff",
+        "value_type": "string",
+        "required": true,
+        "enum_values": []
+      },
+      {
+        "id": "policy.retry.max_attempts",
+        "label": "Retry attempts",
+        "json_pointer": "/policy/retry/max_attempts",
+        "value_type": "integer",
+        "required": true,
+        "enum_values": []
+      },
+      {
+        "id": "prompt_capsule.query-logs.context",
+        "label": "Prompt capsule context",
+        "json_pointer": "/prompt_capsules/query-logs/context",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "prompt_capsule.query-logs.prompt",
+        "label": "Prompt capsule",
+        "json_pointer": "/prompt_capsules/query-logs/prompt",
+        "value_type": "string",
+        "required": true,
+        "enum_values": []
+      },
+      {
+        "id": "prompt_capsule.query-logs.system",
+        "label": "Prompt capsule system",
+        "json_pointer": "/prompt_capsules/query-logs/system",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "prompt_capsule.query-logs.trigger_id",
+        "label": "Prompt capsule trigger",
+        "json_pointer": "/prompt_capsules/query-logs/trigger_id",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.delay-log-check.delay",
+        "label": "Delay",
+        "json_pointer": "/triggers/1/delay",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.delay-log-check.events",
+        "label": "Events",
+        "json_pointer": "/triggers/1/events",
+        "value_type": "list",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.delay-log-check.kind",
+        "label": "Trigger kind",
+        "json_pointer": "/triggers/1/kind",
+        "value_type": "enum",
+        "required": true,
+        "enum_values": [
+          "github",
+          "cron",
+          "delay",
+          "manual",
+          "webhook",
+          "mcp"
+        ]
+      },
+      {
+        "id": "trigger.delay-log-check.mcp_tool",
+        "label": "MCP tool",
+        "json_pointer": "/triggers/1/mcp_tool",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.delay-log-check.metadata",
+        "label": "Metadata",
+        "json_pointer": "/triggers/1/metadata",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.delay-log-check.node_id",
+        "label": "Target node",
+        "json_pointer": "/triggers/1/node_id",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.delay-log-check.resume_key",
+        "label": "Resume key",
+        "json_pointer": "/triggers/1/resume_key",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.delay-log-check.schedule",
+        "label": "Schedule",
+        "json_pointer": "/triggers/1/schedule",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.delay-log-check.webhook_path",
+        "label": "Webhook path",
+        "json_pointer": "/triggers/1/webhook_path",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.github-pr-updated.delay",
+        "label": "Delay",
+        "json_pointer": "/triggers/0/delay",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.github-pr-updated.events",
+        "label": "Events",
+        "json_pointer": "/triggers/0/events",
+        "value_type": "list",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.github-pr-updated.kind",
+        "label": "Trigger kind",
+        "json_pointer": "/triggers/0/kind",
+        "value_type": "enum",
+        "required": true,
+        "enum_values": [
+          "github",
+          "cron",
+          "delay",
+          "manual",
+          "webhook",
+          "mcp"
+        ]
+      },
+      {
+        "id": "trigger.github-pr-updated.mcp_tool",
+        "label": "MCP tool",
+        "json_pointer": "/triggers/0/mcp_tool",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.github-pr-updated.metadata",
+        "label": "Metadata",
+        "json_pointer": "/triggers/0/metadata",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.github-pr-updated.node_id",
+        "label": "Target node",
+        "json_pointer": "/triggers/0/node_id",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.github-pr-updated.provider",
+        "label": "Provider",
+        "json_pointer": "/triggers/0/provider",
+        "value_type": "string",
+        "required": true,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.github-pr-updated.resume_key",
+        "label": "Resume key",
+        "json_pointer": "/triggers/0/resume_key",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.github-pr-updated.schedule",
+        "label": "Schedule",
+        "json_pointer": "/triggers/0/schedule",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "trigger.github-pr-updated.webhook_path",
+        "label": "Webhook path",
+        "json_pointer": "/triggers/0/webhook_path",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.ingest.approval_policy",
+        "label": "Approval policy",
+        "json_pointer": "/workflow/nodes/ingest/approval_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.ingest.capability_policy",
+        "label": "Capability policy",
+        "json_pointer": "/workflow/nodes/ingest/capability_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.ingest.model_policy",
+        "label": "Model policy",
+        "json_pointer": "/workflow/nodes/ingest/model_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.ingest.prompt",
+        "label": "Prompt",
+        "json_pointer": "/workflow/nodes/ingest/prompt",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.ingest.retry_policy",
+        "label": "Retry policy",
+        "json_pointer": "/workflow/nodes/ingest/retry_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.ingest.system",
+        "label": "System prompt",
+        "json_pointer": "/workflow/nodes/ingest/system",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.ingest.task_label",
+        "label": "Task label",
+        "json_pointer": "/workflow/nodes/ingest/task_label",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.ingest.tools",
+        "label": "Tool policy",
+        "json_pointer": "/workflow/nodes/ingest/tools",
+        "value_type": "any",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.notify.approval_policy",
+        "label": "Approval policy",
+        "json_pointer": "/workflow/nodes/notify/approval_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.notify.capability_policy",
+        "label": "Capability policy",
+        "json_pointer": "/workflow/nodes/notify/capability_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.notify.model_policy",
+        "label": "Model policy",
+        "json_pointer": "/workflow/nodes/notify/model_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.notify.prompt",
+        "label": "Prompt",
+        "json_pointer": "/workflow/nodes/notify/prompt",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.notify.retry_policy",
+        "label": "Retry policy",
+        "json_pointer": "/workflow/nodes/notify/retry_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.notify.system",
+        "label": "System prompt",
+        "json_pointer": "/workflow/nodes/notify/system",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.notify.task_label",
+        "label": "Task label",
+        "json_pointer": "/workflow/nodes/notify/task_label",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.notify.tools",
+        "label": "Tool policy",
+        "json_pointer": "/workflow/nodes/notify/tools",
+        "value_type": "any",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.query_logs.approval_policy",
+        "label": "Approval policy",
+        "json_pointer": "/workflow/nodes/query_logs/approval_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.query_logs.capability_policy",
+        "label": "Capability policy",
+        "json_pointer": "/workflow/nodes/query_logs/capability_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.query_logs.model_policy",
+        "label": "Model policy",
+        "json_pointer": "/workflow/nodes/query_logs/model_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.query_logs.prompt",
+        "label": "Prompt",
+        "json_pointer": "/workflow/nodes/query_logs/prompt",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.query_logs.retry_policy",
+        "label": "Retry policy",
+        "json_pointer": "/workflow/nodes/query_logs/retry_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.query_logs.system",
+        "label": "System prompt",
+        "json_pointer": "/workflow/nodes/query_logs/system",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.query_logs.task_label",
+        "label": "Task label",
+        "json_pointer": "/workflow/nodes/query_logs/task_label",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.query_logs.tools",
+        "label": "Tool policy",
+        "json_pointer": "/workflow/nodes/query_logs/tools",
+        "value_type": "any",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.wait_for_deploy.approval_policy",
+        "label": "Approval policy",
+        "json_pointer": "/workflow/nodes/wait_for_deploy/approval_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.wait_for_deploy.capability_policy",
+        "label": "Capability policy",
+        "json_pointer": "/workflow/nodes/wait_for_deploy/capability_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.wait_for_deploy.model_policy",
+        "label": "Model policy",
+        "json_pointer": "/workflow/nodes/wait_for_deploy/model_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.wait_for_deploy.prompt",
+        "label": "Prompt",
+        "json_pointer": "/workflow/nodes/wait_for_deploy/prompt",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.wait_for_deploy.retry_policy",
+        "label": "Retry policy",
+        "json_pointer": "/workflow/nodes/wait_for_deploy/retry_policy",
+        "value_type": "object",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.wait_for_deploy.system",
+        "label": "System prompt",
+        "json_pointer": "/workflow/nodes/wait_for_deploy/system",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.wait_for_deploy.task_label",
+        "label": "Task label",
+        "json_pointer": "/workflow/nodes/wait_for_deploy/task_label",
+        "value_type": "string",
+        "required": false,
+        "enum_values": []
+      },
+      {
+        "id": "workflow.wait_for_deploy.tools",
+        "label": "Tool policy",
+        "json_pointer": "/workflow/nodes/wait_for_deploy/tools",
+        "value_type": "any",
+        "required": false,
+        "enum_values": []
+      }
+    ],
+    "mermaid": "flowchart TD\n  n_d84fb120_connector_github[\"connector_call: github\"]\n  n_145a893a_node_ingest[\"action: Normalize PR event\"]\n  n_389fbfc4_node_notify[\"notification: Notify the requester\"]\n  n_7b28da78_node_query_logs[\"action: Query deploy logs and summarize failures\"]\n  n_1d81f157_node_wait_for_deploy[\"wait: Wait for deploy to complete\"]\n  n_a64a0c53_policy_catchup[\"catchup: Catch up\"]\n  n_1f52c15a_policy_dlq[\"dlq: Dead letter queue\"]\n  n_8725ce85_terminal_completed[\"terminal: Completed\"]\n  n_df3386d3_terminal_failed[\"terminal: Failed\"]\n  n_692a55b2_trigger_delay_log_check[\"trigger: delay: PT10M\"]\n  n_a047d8a2_trigger_github_pr_updated[\"trigger: github: pull_request.opened, pull_request.synchronize\"]\n  n_d84fb120_connector_github -->|binds| n_a047d8a2_trigger_github_pr_updated\n  n_145a893a_node_ingest --> n_1d81f157_node_wait_for_deploy\n  n_145a893a_node_ingest -->|retry exhausted| n_1f52c15a_policy_dlq\n  n_389fbfc4_node_notify -->|retry exhausted| n_1f52c15a_policy_dlq\n  n_389fbfc4_node_notify -->|completed| n_8725ce85_terminal_completed\n  n_7b28da78_node_query_logs --> n_389fbfc4_node_notify\n  n_7b28da78_node_query_logs -->|retry exhausted| n_1f52c15a_policy_dlq\n  n_1d81f157_node_wait_for_deploy --> n_7b28da78_node_query_logs\n  n_1d81f157_node_wait_for_deploy -->|retry exhausted| n_1f52c15a_policy_dlq\n  n_a64a0c53_policy_catchup -->|dispatch| n_145a893a_node_ingest\n  n_a64a0c53_policy_catchup -->|dispatch| n_7b28da78_node_query_logs\n  n_1f52c15a_policy_dlq -->|failed| n_df3386d3_terminal_failed\n  n_692a55b2_trigger_delay_log_check -->|latest| n_a64a0c53_policy_catchup\n  n_a047d8a2_trigger_github_pr_updated -->|latest| n_a64a0c53_policy_catchup"
+  }
+}

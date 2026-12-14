@@ -1,0 +1,113 @@
+import { with_capability_fixtures } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import {
+  session_goal_verify_command,
+  session_goal_verify_command_source,
+} from "../../pipelines/lib/agent/session_goal"
+import { seed_session_goal_verify_command } from "../../pipelines/lib/runtime/agent-loop"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/completion-judge"
+import { in_goal_run, reset_session_goal } from "./goal_session_fixture"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+const CHECK: string = "grep -Fx 'first proof' README.md"
+
+fn recorded_run(command: string, passed: bool) -> dict {
+  const status = passed ? "succeeded" : "failed"
+  return {
+    role: "tool_result",
+    name: "run",
+    content: passed ? "Command succeeded (exit 0)\nfirst proof" : "Command failed (exit 1)",
+    _harn: {
+      kind: "tool_result",
+      outcome: "ok",
+      tool_name: "run",
+      data: {
+        run_outcome: {
+          schema: "burin.tool_run_outcome.v1",
+          command: command,
+          command_status: status,
+          exit_code: passed ? 0 : 1,
+          intent: "",
+        },
+        test_outcome: nil,
+      },
+    },
+  }
+}
+
+fn background_result(name: string, command: string, status: string, exit_code: int) -> dict {
+  return {
+    role: "tool_result",
+    name: name,
+    content:
+      status == "running" ? "Command running in background. Handle: hto-proof" : "Command succeeded (exit 0)",
+    _harn: {
+      kind: "tool_result",
+      outcome: "ok",
+      tool_name: name,
+      data: {
+        run_outcome: {
+          schema: "burin.tool_run_outcome.v1",
+          command: command,
+          command_status: status,
+          exit_code: exit_code,
+          handle_id: "hto-proof",
+          intent: "",
+        },
+        test_outcome: nil,
+      },
+    },
+  }
+}
+
+pipeline test_approved_assertion_reaches_completion_and_requires_fresh_exact_success(
+  harness: Harness,
+) {
+  const edit = {role: "tool", name: "edit", content: "Updated README.md"}
+  const done = {role: "assistant", content: "<done>${done_sentinel()}</done>"}
+  const started = background_result("run", CHECK, "running", -1)
+  const waited = background_result("wait_command", "", "succeeded", 0)
+  for sample in [
+    {messages: [edit, recorded_run(CHECK, true), done], expected: true},
+    {messages: [edit, recorded_run(CHECK, false), done], expected: false},
+    {messages: [edit, recorded_run("grep -Fx 'other' README.md", true), done], expected: false},
+    {messages: [recorded_run(CHECK, true), edit, done], expected: false},
+    {messages: [edit, recorded_run(CHECK, true), edit, done], expected: false},
+    {messages: [edit, started, waited, done], expected: true},
+    {messages: [edit, started, edit, waited, done], expected: false},
+  ] {
+    const sid = "approved-read-only-verifier-" + harness.random.uuid()
+    harness.agent.open(sid)
+    harness.runtime.store_set(
+      "burin.host_run_verify.${sid}.command_override",
+      {force_no_command: true},
+    )
+    const _ = with_capability_fixtures(
+      harness.testing,
+      [
+        {
+          capability: "runtime",
+          method: "pipeline_input",
+          result: {session_id: sid, approved_plan_document: {verification: [CHECK]}},
+        },
+      ],
+      { _ ->
+        in_goal_run(
+          harness.agent,
+          sid,
+          { ->
+            seed_session_goal_verify_command(harness, "agent", sid, "Execute the approved plan.")
+          },
+        )
+      },
+    )
+    assert_eq(session_goal_verify_command(harness.agent, sid), CHECK)
+    assert_eq(session_goal_verify_command_source(harness.agent, sid), "approved_plan")
+    const payload = workflow_completion_gate_payload(sample.messages) + {session_id: sid}
+    const status = burin_completion_verification_status(harness, payload)
+    assert_eq(status.ok, sample.expected, json_stringify(status))
+    harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+    reset_session_goal(harness.agent, sid)
+    harness.agent.close(sid)
+  }
+}

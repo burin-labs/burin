@@ -1,0 +1,68 @@
+/** Counts tool calls by name in an agent loop transcript. */
+pub fn qmode_test_tool_event_count(run: dict, tool_name: string) -> int {
+  // Harn 0.10.26+ exposes both the canonical `run.tools.calls` projection and
+  // the corresponding transcript lifecycle events.  Prefer the projection
+  // when present so one executed call is not counted again from its
+  // `tool_call` event; older runtimes only exposed the transcript path.
+  const projected_calls = run?.tools?.calls ?? []
+  if len(projected_calls) > 0 {
+    let projected_count = 0
+    for call in projected_calls {
+      if call?.name == tool_name {
+        projected_count = projected_count + 1
+      }
+    }
+    return projected_count
+  }
+  let count = 0
+  for event in run?.transcript?.events ?? [] {
+    const rendered_type = (event?.type ?? event?.kind ?? "").trim()
+    if rendered_type == "provider_payload" {
+      for call in event?.metadata?.tool_calls ?? [] {
+        if call?.name == tool_name {
+          count = count + 1
+        }
+      }
+      continue
+    }
+    if rendered_type == "tool_call" && event?.metadata?.tool_name == tool_name {
+      count = count + 1
+    }
+  }
+  return count
+}
+
+/**
+ * Returns the last text result for a named executed tool.
+ *
+ * Harn normalized durable transcript history onto a provider-neutral IR in
+ * 0.10.112, where a tool result carries the role `tool_result` rather than
+ * `tool` (harn#7007). Both spellings are accepted so this helper reads the
+ * same result on either side of a runtime bump; the message still carries
+ * `name` and a string `content` in both.
+ */
+pub fn qmode_test_last_tool_result(run: dict, tool_name: string) -> string {
+  let text = ""
+  for message in run?.transcript?.messages ?? [] {
+    const role = message?.role ?? ""
+    if (role == "tool" || role == "tool_result") && message?.name == tool_name {
+      text = unwrap_tool_result_text(message?.content ?? "", tool_name)
+    }
+  }
+  for event in run?.transcript?.events ?? [] {
+    const rendered_type = (event?.type ?? event?.kind ?? "").trim()
+    if rendered_type == "tool_execution" && event?.metadata?.tool_name == tool_name {
+      text = event?.text ?? text
+    }
+  }
+  return text
+}
+
+fn unwrap_tool_result_text(text: string, tool_name: string) -> string {
+  const start = "[result of ${tool_name}]"
+  const finish = "[end of ${tool_name} result]"
+  if text.contains(start) && text.contains(finish) {
+    return trim(split(split(text, start)[1], finish)[0])
+  }
+  return text
+}

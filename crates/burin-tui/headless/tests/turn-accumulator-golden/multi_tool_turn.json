@@ -1,0 +1,124 @@
+{
+  "task": "edit a.rs",
+  "session_id": "sess-golden-multitool",
+  "session_close": {
+    "status": "skipped"
+  },
+  "session_mode_id": null,
+  "assistant_text": "Done.",
+  "assistant_messages": [
+    "Done."
+  ],
+  "transcript": {
+    "assistant_messages": [
+      "Done."
+    ],
+    "tool_calls": [
+      {
+        "id": "call_1",
+        "name": "look",
+        "status": "completed"
+      },
+      {
+        "id": "call_2",
+        "name": "edit",
+        "status": "completed",
+        "input": {
+          "path": "a.rs",
+          "old_string": "1",
+          "new_string": "2"
+        },
+        "output": {
+          "summary": "Edited a.rs"
+        }
+      }
+    ]
+  },
+  "completed": true,
+  "tool_calls": [
+    "look",
+    "edit"
+  ],
+  "tool_call_events": [
+    {
+      "tool_call_id": "call_1",
+      "tool_name": "look",
+      "status": "pending",
+      "event": "tool_call"
+    },
+    {
+      "tool_call_id": "call_1",
+      "tool_name": "look",
+      "status": "completed",
+      "event": "tool_call_update"
+    },
+    {
+      "tool_call_id": "call_2",
+      "tool_name": "edit",
+      "status": "pending",
+      "event": "tool_call",
+      "raw_input": {
+        "path": "a.rs",
+        "old_string": "1",
+        "new_string": "2"
+      }
+    },
+    {
+      "tool_call_id": "call_2",
+      "tool_name": "edit",
+      "status": "completed",
+      "event": "tool_call_update",
+      "raw_output": {
+        "summary": "Edited a.rs"
+      }
+    }
+  ],
+  "logs": [],
+  "logs_dropped": 0,
+  "stance_transitions": [],
+  "skill_states": [],
+  "control_requests": [
+    "session/prompt"
+  ],
+  "control_events": null,
+  "host_requests": [],
+  "tool_call_inactivity_extensions": 0,
+  "prompt_result": {
+    "stopReason": "end_turn"
+  },
+  "runtime_result": null,
+  "resolved_flags": null,
+  "feature_audit": null,
+  "peer_coordination": null,
+  "abandonment": null,
+  "completion_receipt": null,
+  "context_assembly": null,
+  "pipeline_root": null,
+  "phase_progress": {
+    "clock": "session_prompt",
+    "events": [],
+    "dropped": 0
+  },
+  "incomplete_reason": null,
+  "late_terminal": null,
+  "budget_exhausted": null,
+  "terminal": null,
+  "usage": {
+    "cost_and_token_coverage": "iteration_events_only",
+    "input_tokens": 1500,
+    "output_tokens": 240,
+    "cache_read_tokens": 64,
+    "cache_write_tokens": 16,
+    "cost_usd": 0.02,
+    "known_cost_usd": 0.02,
+    "llm_calls": 1,
+    "llm_call_attempts": 1,
+    "iteration_attempts": 0,
+    "wall_clock_ms": 0,
+    "ttft_ms": null,
+    "total_known_cost_usd": 0.02,
+    "total_cost_usd": 0.02,
+    "requested_models": []
+  },
+  "escalation_receipt": null
+}

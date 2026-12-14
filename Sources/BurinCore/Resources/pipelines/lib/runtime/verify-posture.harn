@@ -1,0 +1,138 @@
+// lib/runtime/verify-posture.harn
+//
+// Run-start VERIFICATION POSTURE (bc#6245 action 4).
+//
+// THE FAILURE THIS REMOVES: when a session has no resolvable verification
+// command, the only way the agent could learn that was to CALL `verify` and read
+// the refusal. On a rung-1 headless dogfood that produced 39 consecutive `verify`
+// calls with empty arguments, ~73% of wall clock, and (before bc#6258) a receipt
+// that said every one of them succeeded. bc#6258 made those refusals countable;
+// it deliberately did not change a byte of what the model is told, so the agent
+// still had to discover the unavailability the expensive way.
+//
+// THE CONTRACT: a turn with a mutation or verification goal is told ONCE when
+// verification is unavailable, so it need not discover this by being refused.
+// A Harn reminder provider delivers the statement where the agent reads it.
+//
+// SCOPE, deliberately narrow: the reminder is emitted ONLY for a classified
+// mutation or verification goal when no verification command resolves. A
+// session that has one needs no announcement, because `verify` simply works.
+import { active_session_verify_command, session_goal_id_from } from "../agent/session_goal"
+import {
+  task_intent_confident,
+  task_intent_required_tool_directives,
+  task_intent_requires_workspace_write,
+} from "./task-intent"
+import { runtime_verify_command_input_value } from "./verify-command"
+
+pub const VERIFY_POSTURE_PROVIDER_ID: string = "burin.verify_posture"
+
+/** The classified turn must request a mutation or an explicit verification. */
+pub fn verify_posture_goal_requires_guidance(intent: dict) -> bool {
+  if !task_intent_confident(intent) || intent?.deliverable == "ambiguous" {
+    return false
+  }
+  if task_intent_requires_workspace_write(intent) {
+    return true
+  }
+  for directive in task_intent_required_tool_directives(intent, ["run", "verify"]) {
+    if directive.kind == "verification" {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * The model-facing statement of an unavailable verifier.
+ *
+ * It names the remedy as an outcome, the same way the `verify` refusal does, and
+ * it names the anti-pattern explicitly, because the observed failure was
+ * repetition rather than misunderstanding. It carries no call syntax: the model
+ * copied a quoted `run({ intent: "test" })` into its reply to the person, and
+ * the `run` schema already says how to ask for the project's tests.
+ */
+fn verify_unavailable_body() -> string {
+  return join(
+    [
+      "Verification for this task",
+      "",
+      "No verification command is declared for this session, so `verify` has nothing"
+        + " to run and will refuse every call. Do not retry it.",
+      "Verify your own work instead: run this project's tests, or a specific command"
+        + " you can justify from local files.",
+    ],
+    "\n",
+  )
+}
+
+/**
+ * Reminder effects for one provider evaluation.
+ *
+ * Reads the SAME `active_session_verify_command` seam the `verify` handler reads,
+ * so the announcement and the tool can never disagree about availability. A
+ * verifier declared later in the session (`/goal`, the goal refiner, or the
+ * headless seed) makes this return nothing on any later evaluation.
+ */
+pub fn verify_posture_reminder_effects(
+  harness: Harness,
+  ctx: dict,
+  mode: string,
+  captured_input: dict,
+  turn_intent: dict,
+) -> list {
+  if mode != "agent" || !verify_posture_goal_requires_guidance(turn_intent) {
+    return []
+  }
+  const session_id = to_string(ctx?.session_id ?? ctx?.session?.id ?? "").trim()
+  if !session_id {
+    return []
+  }
+  if active_session_verify_command(pick(harness, ["env", "agent"]), session_id, captured_input)
+    .trim()
+    != "" {
+    return []
+  }
+  return [
+    {
+      reminder: {
+        body: verify_unavailable_body(),
+        tags: ["verify_posture", VERIFY_POSTURE_PROVIDER_ID],
+        dedupe_key: "verify-posture/${session_id}",
+        ttl_turns: 1,
+        preserve_on_compact: true,
+        propagate: "session",
+        role_hint: "developer",
+      },
+    },
+  ]
+}
+
+/**
+ * Register the run-start posture announcement.
+ *
+ * `SessionStart` only: the finite lifetime applies to the next assistant turn
+ * and does not carry the old goal's instruction into a later user request.
+ */
+pub fn register_verify_posture_provider(
+  harness: Harness,
+  mode: string,
+  captured_input: dict,
+  turn_intent: dict,
+) -> nil {
+  // Replace any prior agent provider even when this turn is read-only.
+  const goal_input = {
+    session_goal_id: session_goal_id_from(harness.agent, captured_input),
+    verify_command: runtime_verify_command_input_value(captured_input),
+  }
+  harness.agent.register_reminder_provider(
+    {
+      id: VERIFY_POSTURE_PROVIDER_ID,
+      subscribes_to: ["SessionStart"],
+      evaluate: { ctx ->
+        return verify_posture_reminder_effects(harness, ctx ?? {}, mode, goal_input, turn_intent)
+      },
+    },
+  )
+  return nil
+}

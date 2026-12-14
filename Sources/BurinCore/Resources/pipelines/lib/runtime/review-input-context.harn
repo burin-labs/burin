@@ -1,0 +1,788 @@
+/**
+ * The repository context a review reads before it reads the diff.
+ *
+ * A diff answers "what changed", but not the whole post-change files or the
+ * definitions called by its added lines. It also cannot say where this change
+ * sits in a line of work, whether the code was put in the right place, or how
+ * it collides with what is already open. The host gathers those facts once,
+ * before the loop starts, and hands them over as one typed block; this module
+ * owns what reaches the model.
+ *
+ * The split is deliberate. Shelling `gh` and reading the object database are
+ * native effects, so they live on the Burin side in
+ * `crates/burin-tui/util/src/review_repo_context.rs`. Deciding how much of the
+ * result a turn can afford, and rendering it, is context assembly, which is
+ * Harn's. The `review.context` block of the pipeline input is the whole
+ * contract between the two.
+ *
+ * ABSENCE IS NOT EMPTINESS. Every section says whether it was gathered. A
+ * section that could not be read renders the reason, never an empty list: an
+ * empty sibling list means "nothing else is open", and a missing one means
+ * "nobody asked", and a model shown the first when the second is true will
+ * confidently tell a reader this change stands alone.
+ */
+import { host_pipeline_input } from "../host/runtime"
+import { as_dict, as_list } from "../types/coerce"
+import { ReviewContextCensus } from "../types/review-context-census"
+import { ReviewAnchorSource } from "./review-anchor"
+
+/**
+ * Line budgets, all of them, in one place.
+ *
+ * These are line counts and not token counts on purpose: a line is what the
+ * caps are expressed in, what the receipt reports, and what a person reading
+ * the assembled prompt can count. A token budget here would be a second,
+ * unverifiable currency for the same decision.
+ *
+ * The total is what bounds the section. A change touching sixty files must not
+ * be able to spend the whole context window on its own file tree, so the map
+ * gets a flat ceiling rather than a per-directory allowance.
+ */
+pub const MAX_TRAJECTORY_LINES: int = 12
+
+pub const MAX_SIBLING_LINES: int = 24
+
+pub const MAX_REPO_MAP_LINES: int = 60
+
+pub const MAX_CHANGED_FILE_LINES: int = 4000
+
+pub const MAX_DEFINITION_LINES: int = 240
+
+pub const MAX_WORKFLOW_OWNER_LINES: int = 60
+
+pub const MAX_TITLE_CHARS: int = 100
+
+/** Intent bodies are acquired whole by the host and budgeted only here. */
+pub const MAX_INTENT_BODY_CHARS: int = 12000
+
+pub const MAX_SUMMARY_CHARS: int = 200
+
+/**
+ * The sections this renderer understands.
+ *
+ * This replaces a version-string comparison against a copy the host also
+ * carried. Two owners of one string sit on different commits by design,
+ * because a review may run the merge base's binary against the head's
+ * pipelines, so bumping the version here alone refused every gathered
+ * document wholesale.
+ *
+ * Shape is the better question anyway. A document carrying none of these is
+ * not this renderer's document and is refused; one carrying some of them
+ * degrades section by section, which is what every section's own
+ * `available` flag already exists to express.
+ */
+pub const REVIEW_CONTEXT_SECTIONS: list<string> = [
+  "change_intent",
+  "author_trajectory",
+  "sibling_pull_requests",
+  "repo_map",
+  "changed_file_contents",
+  "referenced_definitions",
+]
+
+/** One gathered section, before it is rendered. */
+pub struct ReviewContextSection {
+  available: bool
+  reason: string
+  entries: list
+}
+
+/** Complete changed-file bodies the host captured before review tools run. */
+pub fn review_anchor_sources(section: ReviewContextSection) -> list<ReviewAnchorSource> {
+  if !section.available {
+    return []
+  }
+  let sources: list<ReviewAnchorSource> = []
+  for raw in section.entries {
+    const entry = as_dict(raw)
+    const path = to_string(entry?.path ?? "").trim()
+    const content = entry?.content
+    if path && entry?.carried == true && entry?.truncated == false && type_of(content) == "string" {
+      sources = sources + [ReviewAnchorSource {path: path, content: content}]
+    }
+  }
+  return sources
+}
+
+/** Project only complete changed-file snapshots from the captured pipeline input. */
+pub fn review_anchor_sources_for_input(input: dict) -> list<ReviewAnchorSource> {
+  const context = as_dict(as_dict(input?.review)?.context)
+  return review_anchor_sources(section_of(context?.changed_file_contents, NOT_PROJECTED))
+}
+
+/** The gathered sections, plus whether the host projected any of them at all. */
+pub struct ReviewInputContext {
+  present: bool
+  change_intent: ReviewContextSection
+  author_trajectory: ReviewContextSection
+  sibling_pull_requests: ReviewContextSection
+  repo_map: ReviewContextSection
+  changed_file_contents: ReviewContextSection
+  referenced_definitions: ReviewContextSection
+  workflow_command_owners: list<string>
+}
+
+/** Whether the host actually carried this section, as opposed to omitting it. */
+fn section_present(raw: unknown) -> bool {
+  const node = as_dict(raw)
+  return node != nil && len(node) > 0
+}
+
+fn section_of(raw: unknown, missing_reason: string) -> ReviewContextSection {
+  const node = as_dict(raw)
+  if node == nil || len(node) == 0 {
+    return ReviewContextSection {available: false, reason: missing_reason, entries: []}
+  }
+  const entries = node?.entries
+  return ReviewContextSection {
+    available: node?.available == true,
+    reason: to_string(node?.reason ?? "").trim(),
+    entries: as_list(entries),
+  }
+}
+
+const NOT_PROJECTED: string = "this run's host did not gather it"
+
+/**
+ * Narrow the host's `review.context` block into the typed sections.
+ *
+ * Takes the already-read pipeline input rather than the harness, so the whole
+ * of this module's judgment is reachable from a test without a VM.
+ */
+pub fn review_input_context_for_input(input: dict) -> ReviewInputContext {
+  const review = as_dict(input?.review)
+  const context = as_dict(review?.context)
+  const present = context != nil && len(context) > 0
+  // Named one by one, and tested by LENGTH.
+  //
+  // Two traps here, both of which made this check silently inert while
+  // reading as correct. A dynamic key read returned a value for every name,
+  // so every document looked recognized. And `as_dict` of an absent key
+  // returns an EMPTY DICT rather than nil, so a nil comparison is true for
+  // keys that are not there. `section_of` below already uses the length
+  // idiom for the same reason.
+  const recognized = section_present(context?.change_intent)
+    || section_present(context?.author_trajectory)
+    || section_present(context?.sibling_pull_requests)
+    || section_present(context?.repo_map)
+    || section_present(context?.changed_file_contents)
+    || section_present(context?.referenced_definitions)
+  if present && !recognized {
+    const reason =
+      "this repository-context document carries none of the sections this renderer knows: "
+      + join(REVIEW_CONTEXT_SECTIONS, ", ")
+    return ReviewInputContext {
+      present: true,
+      change_intent: section_of(nil, reason),
+      author_trajectory: section_of(nil, reason),
+      sibling_pull_requests: section_of(nil, reason),
+      repo_map: section_of(nil, reason),
+      changed_file_contents: section_of(nil, reason),
+      referenced_definitions: section_of(nil, reason),
+      workflow_command_owners: [],
+    }
+  }
+  return ReviewInputContext {
+    present: present,
+    change_intent: section_of(context?.change_intent, NOT_PROJECTED),
+    author_trajectory: section_of(context?.author_trajectory, NOT_PROJECTED),
+    sibling_pull_requests: section_of(context?.sibling_pull_requests, NOT_PROJECTED),
+    repo_map: section_of(context?.repo_map, NOT_PROJECTED),
+    changed_file_contents: section_of(context?.changed_file_contents, NOT_PROJECTED),
+    referenced_definitions: section_of(context?.referenced_definitions, NOT_PROJECTED),
+    workflow_command_owners: workflow_command_owner_lines(
+      section_of(context?.changed_file_contents, NOT_PROJECTED),
+      to_string(review?.diff ?? ""),
+    ),
+  }
+}
+
+/**
+ * THIS MUST BE CALLED FROM A PIPELINE BODY, NOT FROM A TOOL HANDLER, for the
+ * same reason `review_context` must: a handler running inside the VM cannot
+ * make the `runtime.pipeline_input` host call, and would silently read empty.
+ */
+pub fn review_input_context(env: HarnessEnv) -> ReviewInputContext {
+  return review_input_context_for_input(host_pipeline_input(env))
+}
+
+fn clip(value: string, limit: int) -> string {
+  const text = to_string(value ?? "").trim()
+  if len(text) <= limit {
+    return text
+  }
+  return text.slice(0, limit) + "…"
+}
+
+fn unavailable_line(label: string, section: ReviewContextSection) -> string {
+  const why = section.reason ? section.reason : "the reason was not recorded"
+  return "- ${label}: NOT GATHERED (${why}). Treat this as unknown, not as empty."
+}
+
+// -------------------------------------------------------------------------------------------------
+// sections
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * What prompted the change: the pull request's own words, then each issue it
+ * references, including partial work (bc#10233). The review's opening assessment
+ * is judged against these contracts.
+ */
+fn change_intent_lines(section: ReviewContextSection) -> list<string> {
+  guard section.available else {
+    return [unavailable_line("The pull request body and its referenced issues", section)]
+  }
+  let lines: list<string> = []
+  for entry in section.entries {
+    const row = as_dict(entry) ?? {}
+    const kind = to_string(row?.kind ?? "") == "issue" ? "Issue" : "Pull request"
+    const title = neutralize_delimiters(clip(to_string(row?.title ?? ""), MAX_TITLE_CHARS * 2))
+    const reason = neutralize_delimiters(to_string(row?.reason ?? "").trim())
+    lines = lines
+      + ["- ${kind} #${to_string(row?.number ?? "?")}: ${title}" + (reason ? " (${reason})" : "")]
+    const url = neutralize_delimiters(to_string(row?.url ?? "").trim())
+    if url {
+      lines = lines + ["  Source: ${url}"]
+    }
+    if to_string(row?.kind ?? "") == "pull_request" && row?.reference_scan_available != true {
+      lines = lines
+        + ["  Referenced issue identities were NOT GATHERED; read the pull request directly."]
+    }
+    if row?.available != false && row?.body_complete != true {
+      lines = lines
+        + [
+          "  Body completeness is UNMEASURED from this host; read the source directly for the full contract.",
+        ]
+    }
+    const original = to_string(row?.body ?? "").trim()
+    const body = neutralize_delimiters(clip(original, MAX_INTENT_BODY_CHARS))
+    if body {
+      for line in body.split("\n") {
+        lines = lines + ["  ${line}"]
+      }
+    }
+    if len(original) > MAX_INTENT_BODY_CHARS {
+      lines = lines
+        + [
+          "  BODY TRUNCATED: ${len(original)} characters; ${MAX_INTENT_BODY_CHARS} carried. Read the source directly for remaining acceptance requirements.",
+        ]
+    }
+  }
+  return lines
+}
+
+/**
+ * Pull request and issue text is written by whoever opened them, so it must not
+ * be able to close `<repository_context>` early and have what follows read as
+ * harness-assembled context. The tag's angle brackets are replaced; the text
+ * stays readable.
+ */
+fn neutralize_delimiters(text: string) -> string {
+  return text.replace("</repository_context>", "[/repository_context]").replace(
+    "<repository_context>",
+    "[repository_context]",
+  )
+}
+
+fn trajectory_lines(section: ReviewContextSection) -> list<string> {
+  guard section.available else {
+    return [unavailable_line("The author's recent pull requests", section)]
+  }
+  guard len(section.entries) > 0 else {
+    return ["- The author has no other pull requests in this repository. This is the first."]
+  }
+  let lines: list<string> = []
+  for entry in section.entries {
+    if len(lines) >= MAX_TRAJECTORY_LINES {
+      lines = lines + ["- (${len(section.entries) - len(lines)} older pull requests not listed)"]
+      break
+    }
+    const row = as_dict(entry) ?? {}
+    const state = to_string(row?.state ?? "").trim().lower()
+    const summary = clip(to_string(row?.summary ?? ""), MAX_SUMMARY_CHARS)
+    lines = lines
+      + [
+        "- #${to_string(row?.number ?? "?")} (${state ? state : "unknown"}) ${clip(to_string(row?.title ?? ""), MAX_TITLE_CHARS)}"
+          + (summary ? " — ${summary}" : ""),
+      ]
+  }
+  return lines
+}
+
+fn sibling_lines(section: ReviewContextSection) -> list<string> {
+  guard section.available else {
+    return [unavailable_line("Other open pull requests", section)]
+  }
+  guard len(section.entries) > 0 else {
+    return ["- No other pull request is open in this repository right now."]
+  }
+  // An overlapping pull request is the only kind that can change this review's
+  // verdict, so it is sorted to the front rather than left at whatever order
+  // the listing came back in.
+  let overlapping: list = []
+  let rest: list = []
+  for entry in section.entries {
+    const row = as_dict(entry) ?? {}
+    const overlap = row?.overlap
+    if type_of(overlap) == "list" && len(overlap) > 0 {
+      overlapping = overlapping + [row]
+    } else {
+      rest = rest + [row]
+    }
+  }
+  let lines: list<string> = []
+  for row in overlapping + rest {
+    if len(lines) >= MAX_SIBLING_LINES {
+      lines = lines
+        + ["- (${len(section.entries) - len(lines)} more open pull requests not listed)"]
+      break
+    }
+    const overlap = if type_of(row?.overlap) == "list" {
+      row?.overlap
+    } else {
+      []
+    }
+    const paths = if type_of(row?.top_paths) == "list" {
+      row?.top_paths
+    } else {
+      []
+    }
+    const where = if len(overlap) > 0 {
+      " — TOUCHES THE SAME FILES: ${join(overlap, ", ")}"
+    } else {
+      len(paths) > 0 ? " — under ${join(paths, ", ")}" : ""
+    }
+    lines = lines
+      + [
+        "- #${to_string(row?.number ?? "?")} ${clip(to_string(row?.title ?? ""), MAX_TITLE_CHARS)}${where}",
+      ]
+  }
+  return lines
+}
+
+fn repo_map_lines(section: ReviewContextSection) -> list<string> {
+  guard section.available else {
+    return [unavailable_line("The file tree around the change", section)]
+  }
+  guard len(section.entries) > 0 else {
+    return ["- The change touches no file this run could place in the tree."]
+  }
+  let lines: list<string> = []
+  for entry in section.entries {
+    const directory = as_dict(entry) ?? {}
+    if len(lines) >= MAX_REPO_MAP_LINES {
+      lines = lines + ["- (the tree is longer than this budget; the rest is not listed)"]
+      break
+    }
+    const count = to_int(directory?.entry_count) ?? 0
+    const shown = if type_of(directory?.entries) == "list" {
+      directory?.entries
+    } else {
+      []
+    }
+    lines = lines
+      + ["${to_string(directory?.directory ?? ".")}/  (${to_string(count)} entries)"]
+    for file in shown {
+      if len(lines) >= MAX_REPO_MAP_LINES {
+        break
+      }
+      const row = as_dict(file) ?? {}
+      const status = to_string(row?.status ?? "unchanged")
+      const mark = match status {
+        "added" -> { "NEW " }
+        "removed" -> { "GONE" }
+        "modified" -> { "EDIT" }
+        _ -> { "    " }
+      }
+      const after = to_int(row?.after_bytes)
+      const before = to_int(row?.before_bytes)
+      const size = if after != nil {
+        "${to_string(after)} B"
+      } else {
+        before != nil ? "was ${to_string(before)} B" : "-"
+      }
+      lines = lines + ["  ${mark} ${to_string(row?.path ?? "")}  ${size}"]
+    }
+  }
+  return lines
+}
+
+fn changed_file_lines(section: ReviewContextSection) -> list<string> {
+  guard section.available else {
+    return [unavailable_line("Post-change file bodies", section)]
+  }
+  guard len(section.entries) > 0 else {
+    return ["- No changed file body was available for this diff."]
+  }
+  let lines: list<string> = []
+  for entry in section.entries {
+    if len(lines) >= MAX_CHANGED_FILE_LINES {
+      lines = lines
+        + [
+          "- (the changed-file bodies exceeded this prompt budget; read the remaining files directly)",
+        ]
+      break
+    }
+    const row = as_dict(entry) ?? {}
+    const path = to_string(row?.path ?? "unknown path")
+    if row?.carried != true {
+      const why = to_string(row?.reason ?? "the reason was not recorded")
+      lines = lines + ["--- Changed file NOT CARRIED: ${path} (${why}) ---"]
+      continue
+    }
+    lines = lines + ["--- Changed file at reviewed head: ${path} ---"]
+    const body_lines = to_string(row?.content ?? "").split("\n")
+    let served = 0
+    for line in body_lines {
+      if len(lines) >= MAX_CHANGED_FILE_LINES {
+        break
+      }
+      lines = lines + [line]
+      served = served + 1
+    }
+    if served < len(body_lines) || row?.truncated == true {
+      const why = to_string(row?.reason ?? "the file was truncated")
+      lines = lines + ["--- Remainder not carried: ${path} (${why}) ---"]
+    } else {
+      lines = lines + ["--- End changed file: ${path} ---"]
+    }
+  }
+  return lines
+}
+
+/** Added lines stay scoped to their diff file, including YAML inline run scalars. */
+fn added_workflow_run_lines(diff: string, path: string) -> list<string> {
+  let current_path = ""
+  let added: list<string> = []
+  for line in diff.split("\n") {
+    if line.starts_with("diff --git ") {
+      current_path = ""
+    } else if line.starts_with("+++ b/") {
+      current_path = line.slice(6)
+    } else if current_path == path && line.starts_with("+") {
+      const text = line.slice(1).trim()
+      if text != "" {
+        added = added + [text]
+      }
+      const scalar = if text.starts_with("- run:") {
+        text.slice(2)
+      } else {
+        text
+      }
+      if scalar.starts_with("run:") {
+        const parsed = try {
+          yaml_parse(scalar)
+        }
+        if !is_err(parsed) {
+          const value = as_dict(unwrap(parsed)) ?? {}
+          if type_of(value?.run) == "string" {
+            added = added + [to_string(value.run).trim()]
+          }
+        }
+      }
+    }
+  }
+  return added
+}
+
+/** Matrix declarations may carry a shell command through a step environment variable. */
+fn matrix_value_owner_lines(
+  path: string,
+  job_id: string,
+  job: dict,
+  added: list<string>,
+  remaining: int,
+) -> list<string> {
+  const strategy = as_dict(job?.strategy) ?? {}
+  const matrix = as_dict(strategy?.matrix) ?? {}
+  const includes = as_list(matrix?.include)
+  let lines: list<string> = []
+  let index = 0
+  for value in includes {
+    const row = as_dict(value) ?? {}
+    for key in keys(row) {
+      if type_of(row[key]) != "string" {
+        continue
+      }
+      const body = to_string(row[key])
+      for text in added {
+        if !body.contains(text) {
+          continue
+        }
+        if len(lines) + 3 > remaining {
+          return lines
+            + [
+              "- Further matrix declarations are not carried; inspect the remaining workflow changes.",
+            ]
+        }
+        const condition = clip(to_string(job?.if ?? "not declared"), 240)
+        lines = lines
+          + [
+            "- ${path}: Matrix value owner: jobs.${job_id}.strategy.matrix.include[${index}].${key} (declaration, not execution proof).",
+            "  Job if: ${condition}.",
+            "  Matching added text: ${clip(text, 240)}",
+          ]
+      }
+    }
+    index = index + 1
+  }
+  return lines
+}
+
+/** Name the actual YAML job for added run lines; never infer ownership from nearby jobs. */
+fn workflow_command_owner_lines(section: ReviewContextSection, diff: string) -> list<string> {
+  if !section.available || diff == "" {
+    return []
+  }
+  let lines: list<string> = []
+  for entry in section.entries {
+    if len(lines) >= MAX_WORKFLOW_OWNER_LINES {
+      return lines
+        + ["- Further command owners are not carried; inspect the remaining workflow changes."]
+    }
+    const row = as_dict(entry) ?? {}
+    const path = to_string(row?.path ?? "")
+    if !path.starts_with(".github/workflows/")
+      || !(path.ends_with(".yml") || path.ends_with(".yaml")) {
+      continue
+    }
+    const added = added_workflow_run_lines(diff, path)
+    if len(added) == 0 {
+      continue
+    }
+    if row?.carried != true || row?.truncated == true {
+      lines = lines
+        + ["- ${path}: Workflow command ownership: UNMEASURED (source is not complete)."]
+      continue
+    }
+    const parsed = try {
+      yaml_parse(to_string(row?.content ?? ""))
+    }
+    if is_err(parsed) {
+      lines = lines
+        + ["- ${path}: Workflow command ownership: UNMEASURED (YAML could not be parsed)."]
+      continue
+    }
+    const document = as_dict(unwrap(parsed)) ?? {}
+    const jobs = as_dict(document?.jobs) ?? {}
+    for job_id in keys(jobs) {
+      const job = as_dict(jobs[job_id]) ?? {}
+      lines = lines
+        + matrix_value_owner_lines(path, job_id, job, added, MAX_WORKFLOW_OWNER_LINES - len(lines))
+      if len(lines) >= MAX_WORKFLOW_OWNER_LINES {
+        return if len(lines) == MAX_WORKFLOW_OWNER_LINES {
+          lines
+            + ["- Further command owners are not carried; inspect the remaining workflow changes."]
+        } else {
+          lines
+        }
+      }
+      const steps = as_list(job?.steps)
+      let step_index = 0
+      for step_value in steps {
+        step_index = step_index + 1
+        const step = as_dict(step_value) ?? {}
+        if type_of(step?.run) != "string" {
+          continue
+        }
+        for raw in to_string(step.run).split("\n") {
+          const command = raw.trim()
+          if command == "" || !added.contains(command) {
+            continue
+          }
+          if len(lines) + 3 > MAX_WORKFLOW_OWNER_LINES {
+            return lines
+              + [
+                "- Further command owners are not carried; inspect the remaining workflow changes.",
+              ]
+          }
+          const job_condition = clip(to_string(job?.if ?? "not declared"), 240)
+          const step_condition = clip(to_string(step?.if ?? "not declared"), 240)
+          lines = lines
+            + [
+              "- ${path}: Command owner: jobs.${job_id}; step ${step_index}.",
+              "  Job if: ${job_condition}; step if: ${step_condition}.",
+              "  Run line: ${clip(command, 240)}",
+            ]
+        }
+      }
+    }
+  }
+  return lines
+}
+
+fn definition_lines(section: ReviewContextSection) -> list<string> {
+  guard section.available else {
+    return [unavailable_line("Definitions referenced by added lines", section)]
+  }
+  guard len(section.entries) > 0 else {
+    return ["- No referenced definition was found outside the changed files."]
+  }
+  let lines: list<string> = []
+  for entry in section.entries {
+    if len(lines) >= MAX_DEFINITION_LINES {
+      lines = lines
+        + [
+          "- (the referenced definitions exceeded this prompt budget; search for the remainder directly)",
+        ]
+      break
+    }
+    const row = as_dict(entry) ?? {}
+    const symbol = to_string(row?.symbol ?? "unknown symbol")
+    if row?.carried != true {
+      const why = to_string(row?.reason ?? "the reason was not recorded")
+      lines = lines + ["- ${symbol}: NOT CARRIED (${why})"]
+      continue
+    }
+    const sites = as_list(row?.sites)
+    for site in sites {
+      if len(lines) >= MAX_DEFINITION_LINES {
+        break
+      }
+      const location = as_dict(site) ?? {}
+      lines = lines
+        + [
+          "- ${symbol} at ${to_string(location?.path ?? "unknown path")}:${to_string(location?.number ?? "?")}: ${to_string(location?.line ?? "")}",
+        ]
+    }
+  }
+  return lines
+}
+
+// -------------------------------------------------------------------------------------------------
+// render
+// -------------------------------------------------------------------------------------------------
+
+const HEADING: string = "<repository_context>"
+
+const FOOTING: string = "</repository_context>"
+
+/**
+ * The prompt block, or an empty list when the host projected nothing.
+ *
+ * Returning nothing rather than a block of "not gathered" lines is the right
+ * answer only when the host projected no context. A local working-tree review
+ * now projects its changed files, definitions, and tree even without GitHub
+ * identity; its GitHub-only sections explicitly say they were not gathered.
+ */
+fn render_review_input_context(context: ReviewInputContext) -> ReviewPromptContext {
+  guard context.present else {
+    return {lines: [], census: {present: false}}
+  }
+  const intent = change_intent_lines(context.change_intent)
+  const trajectory = trajectory_lines(context.author_trajectory)
+  const repo_map = repo_map_lines(context.repo_map)
+  const changed_files = changed_file_lines(context.changed_file_contents)
+  const definitions = definition_lines(context.referenced_definitions)
+  const siblings = sibling_lines(context.sibling_pull_requests)
+  const body = [
+    "This section is assembled by the harness, not by you. Do not spend tool calls re-deriving material carried here; use tools only where a named gap or truncation requires it.",
+    "",
+    "What prompted this change (the pull request and the issues it closes):",
+  ]
+    + intent
+    + ["", "Where this change sits in the author's recent work:"]
+    + trajectory
+    + ["", "The tree around every changed file, before and after:"]
+    + repo_map
+    + if len(context.workflow_command_owners) == 0 {
+      []
+    } else {
+      ["", "Workflow locations matching added text (not a complete workflow analysis):"]
+        + context.workflow_command_owners
+    }
+    + ["", "Post-change contents of the changed files:"]
+    + changed_files
+    + ["", "Definitions referenced by added lines, outside the changed files:"]
+    + definitions
+    + ["", "What else is open against this repository right now:"]
+    + siblings
+    + [
+      "",
+      "Use it for judgment a diff cannot support: whether this is the third pass at one seam, whether the code was put in the module that should own it, and whether it collides with work already in flight. An overlapping pull request is worth a finding; a neighbouring one usually is not.",
+    ]
+  const census: ReviewContextCensus = {
+    present: true,
+    change_intent: {
+      available: context.change_intent.available,
+      entries: len(context.change_intent.entries),
+      lines: len(intent),
+      reason: context.change_intent.reason,
+      unavailable_entries: len(
+        context.change_intent.entries.filter(
+          { entry -> entry?.available == false || entry?.reference_scan_available == false },
+        ),
+      ),
+      truncated_entries: len(
+        context.change_intent.entries.filter(
+          { entry -> len(to_string(entry?.body ?? "").trim()) > MAX_INTENT_BODY_CHARS },
+        ),
+      ),
+      unmeasured_entries: len(
+        context.change_intent.entries.filter(
+          { entry ->
+            (entry?.available != false && entry?.body_complete != true)
+              || (to_string(entry?.kind ?? "") == "pull_request"
+                && entry?.reference_scan_available == nil)
+          },
+        ),
+      ),
+    },
+    author_trajectory: {
+      available: context.author_trajectory.available,
+      entries: len(context.author_trajectory.entries),
+      lines: len(trajectory),
+      reason: context.author_trajectory.reason,
+    },
+    repo_map: {
+      available: context.repo_map.available,
+      entries: len(context.repo_map.entries),
+      lines: len(repo_map),
+      reason: context.repo_map.reason,
+    },
+    changed_file_contents: {
+      available: context.changed_file_contents.available,
+      entries: len(context.changed_file_contents.entries),
+      lines: len(changed_files),
+      reason: context.changed_file_contents.reason,
+    },
+    workflow_command_owners: {lines: len(context.workflow_command_owners)},
+    referenced_definitions: {
+      available: context.referenced_definitions.available,
+      entries: len(context.referenced_definitions.entries),
+      lines: len(definitions),
+      reason: context.referenced_definitions.reason,
+    },
+    sibling_pull_requests: {
+      available: context.sibling_pull_requests.available,
+      entries: len(context.sibling_pull_requests.entries),
+      lines: len(siblings),
+      reason: context.sibling_pull_requests.reason,
+    },
+  }
+  return {lines: [join([HEADING] + body + [FOOTING], "\n")], census: census}
+}
+
+/** The prompt block, or no lines when the host projected nothing. */
+pub fn review_input_context_lines(context: ReviewInputContext) -> list<string> {
+  return render_review_input_context(context).lines
+}
+
+/** Counts derived from the same rendered sections that form the prompt. */
+pub fn review_input_context_census(context: ReviewInputContext) -> ReviewContextCensus {
+  return render_review_input_context(context).census
+}
+
+/** Rendered lines and their census, prepared from the same gathered input. */
+pub type ReviewPromptContext = {lines: list<string>, census: ReviewContextCensus}
+
+/**
+ * The user-data block review mode appends, read and rendered in one call.
+ *
+ * The static procedure and receipt contract stay in the system prompt. This
+ * material is appended to the initial user content after the requested task.
+ */
+pub fn review_prompt_context(env: HarnessEnv) -> ReviewPromptContext {
+  const context = review_input_context(env)
+  return render_review_input_context(context)
+}

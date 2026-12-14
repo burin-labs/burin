@@ -1,0 +1,243 @@
+// Mechanism-fitness contract: the smart-escalation target derivation reads
+// provider keyedness from the dispatch-layer authority
+// (`llm_provider_status()`) — the SAME source dispatch resolves, never
+// `harness.env` and never a host-threaded field. Platform-managed providers are
+// dispatch-reachable without an eager static key, so the ranked derivation
+// resolves a target and the escalation ladder FIRES. A capable primary has no
+// stronger ranked target, so the ladder no-ops but emits a SELF-SPEAKING
+// `escalation_target_unresolved` receipt instead of a silent zero-receipt bail.
+//
+// Both cases arm the EXISTING `agent.stop_policy=escalate_single` flag (no new
+// flag) and drive the real ranked derivation against the bundled catalog, so a
+// regression in either the keyedness source or the receipt fails here BEFORE
+// meter spend.
+import { agent_capture_events } from "std/agent/events"
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import { smart_escalation_reset_memo } from "../../pipelines/lib/runtime/smart-escalation"
+import { burin_post_turn_callback } from "../../pipelines/lib/runtime/workflow/mod"
+import { workflow_command_result_fixture } from "./workflow_runtime_test_helpers"
+
+const CHEAP_PROVIDER: string = "fireworks"
+
+// Catalog tier=mid, no agentic/coding strengths -> `primary_already_capable` is
+// false, so the ladder genuinely wants a stronger target (the fw-gpt-oss-120b
+// primary the climb canary ran on).
+const CHEAP_MODEL: string = "accounts/fireworks/models/gpt-oss-120b"
+
+fn pin_stop_policy_variant(runtime: HarnessRuntime, variant: string) -> nil {
+  runtime.store_set("burin.stop_policy.test_variant_override", variant)
+  return nil
+}
+
+fn clear_stop_policy_variant(runtime: HarnessRuntime) -> nil {
+  runtime.store_set("burin.stop_policy.test_variant_override", nil)
+  return nil
+}
+
+fn reset_escalation_state(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+) -> nil {
+  harness.agent.open(session_id)
+  smart_escalation_reset_memo()
+  harness.runtime.store_set("burin.verification_escalation.${session_id}.applied", nil)
+  harness.runtime.store_set("burin.verification_escalation.${session_id}.receipt", nil)
+  harness.runtime.store_set("burin.verification_escalation.${session_id}.target", nil)
+  harness.runtime.store_set("burin.completion_gate.${session_id}.veto_count", nil)
+  harness.runtime.store_set("burin.host_run_verify.${session_id}.command_override", "pytest -q")
+  harness.runtime.store_set("burin.escalation.${session_id}.target_unresolved_emitted", nil)
+  harness.runtime.store_set("burin.escalation.${session_id}.trigger_arming_emitted", nil)
+  harness.runtime.store_set(
+    "burin.escalate_on_compile_error.${session_id}.test_variant_override",
+    nil,
+  )
+  harness.runtime.store_set(
+    "burin.escalate_on_verify_fail.${session_id}.test_variant_override",
+    nil,
+  )
+  return nil
+}
+
+/**
+ * Three write -> failed-verify cycles: the VERIFY_FAILURE_ESCALATION_ATTEMPTS
+ * threshold that arms the within-run escalation, the same shape the in-loop
+ * verify gate walks.
+ */
+fn inject_failed_verify_cycles(harness: Harness, session_id: string, cycles: int) -> nil {
+  let i = 0
+  while i < cycles {
+    harness.agent.inject(
+      session_id,
+      {role: "tool", name: "edit", content: "[result of edit]\nUpdated src/calc.py"},
+    )
+    harness.agent.inject(
+      session_id,
+      workflow_command_result_fixture(
+        harness,
+        "pytest -q",
+        "[result of run]\nCommand failed: pytest -q\nE   assert add(2, 2) == 4\nexit=1",
+        1,
+        "",
+      ),
+    )
+    i = i + 1
+  }
+  return nil
+}
+
+fn post_turn_info(session_id: string) -> dict {
+  return {
+    session_id: session_id,
+    iteration: 7,
+    tool_names: ["run"],
+    tool_results: [{tool_name: "run", status: "failed", result: "Command failed: pytest -q"}],
+  }
+}
+
+/**
+ * The pipeline_input the loop reads. Keyedness comes from the dispatch authority
+ * (`llm_provider_status()`), not from any host-threaded field.
+ */
+fn overlay_mock(
+  provider: string = CHEAP_PROVIDER,
+  model: string = CHEAP_MODEL,
+) -> list<CapabilityFixture> {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {selected_provider: provider, selected_model: model},
+    },
+  ]
+}
+
+/**
+ * Filter captured events for the typed escalation-target-unresolved receipt,
+ * independent of event-envelope shape.
+ */
+fn target_unresolved_receipts(events: list) -> list {
+  let out = []
+  for event in events {
+    for candidate in [
+      event,
+      event?.checkpoint,
+      event?.payload,
+      event?.event?.payload,
+      event?.typed_checkpoint,
+    ] {
+      if type_of(candidate) == "dict"
+        && to_string(candidate?.schema ?? "")
+          == "harn.escalation_target_unresolved.v1" {
+        out = out + [candidate]
+        break
+      }
+    }
+  }
+  return out
+}
+
+fn trigger_arming_receipts(events: list) -> list {
+  let out = []
+  for event in events {
+    const candidate = event?.checkpoint ?? {}
+    if candidate?.schema == "burin.escalation_trigger_arming.v1" {
+      out = out + [candidate]
+    }
+  }
+  return out
+}
+
+/**
+ * KEYED -> the dispatch authority reports at least one dispatch-reachable
+ * provider, so the ranked derivation resolves a frontier target and the ladder
+ * FIRES: a model switch, a verification_escalation receipt (served dispatch),
+ * and NO unresolved receipt (the escalation-family inertness is gone).
+ */
+pipeline test_keyed_provider_resolves_target_and_escalation_fires(harness: Harness, task: any) {
+  pin_stop_policy_variant(harness.runtime, "escalate_single")
+  const sid = "escalation-keyedness-keyed"
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  inject_failed_verify_cycles(harness, sid, 3)
+  const captured = agent_capture_events(
+    harness.agent,
+    sid,
+    fn() { return with_capability_fixtures(
+      harness.testing,
+      overlay_mock(),
+      { _ -> burin_post_turn_callback(harness, post_turn_info(sid)) },
+    ) },
+  )
+  const result = captured.result ?? {}
+  assert(
+    type_of(result) == "dict" && result?.next_options != nil,
+    "keyed provider must resolve a target and switch models; got ${json_stringify(result)}",
+  )
+  assert(
+    to_string(result?.next_options?.model ?? "") != CHEAP_MODEL,
+    "the switch must target a dispatch-reachable frontier provider, not the cheap primary; got ${json_stringify(result?.next_options)}",
+  )
+  assert(
+    result?.receipt?.receipt_kind == "verification_escalation",
+    "a served dispatch records a verification_escalation receipt; got ${json_stringify(result?.receipt)}",
+  )
+  assert(
+    len(target_unresolved_receipts(captured.events ?? [])) == 0,
+    "a resolved target must NOT emit an escalation_target_unresolved receipt",
+  )
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  clear_stop_policy_variant(harness.runtime)
+}
+
+/**
+ * NO RANKED TARGET -> the primary is already frontier-capable, so the ladder
+ * no-ops. The inertness remains SELF-SPEAKING: exactly one
+ * escalation_target_unresolved receipt with the
+ * `no_ranked_escalation_candidate` reason, never a silent nil.
+ */
+pipeline test_capable_primary_emits_self_speaking_unresolved_receipt(harness: Harness, task: any) {
+  pin_stop_policy_variant(harness.runtime, "escalate_single")
+  const sid = "escalation-keyedness-no-ranked-target"
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  harness.runtime.store_set("burin.escalate_on_compile_error.${sid}.test_variant_override", "on")
+  harness.runtime.store_set(
+    "burin.escalate_on_verify_fail.${sid}.test_variant_override",
+    "first_write_fail",
+  )
+  inject_failed_verify_cycles(harness, sid, 3)
+  const captured = agent_capture_events(
+    harness.agent,
+    sid,
+    fn() { return with_capability_fixtures(
+      harness.testing,
+      overlay_mock("anthropic", "claude-opus-5"),
+      { _ -> burin_post_turn_callback(harness, post_turn_info(sid)) },
+    ) },
+  )
+  const result = captured.result ?? {}
+  assert(
+    !(type_of(result) == "dict" && result?.next_options != nil),
+    "an already-capable primary resolves no stronger target, so the ladder must NOT switch models; got ${json_stringify(result)}",
+  )
+  const unresolved = target_unresolved_receipts(captured.events ?? [])
+  assert(
+    len(unresolved) == 1,
+    "an armed-but-unresolved ladder must emit exactly one self-speaking receipt (not a silent nil); got ${json_stringify(unresolved)}",
+  )
+  const receipt = unresolved[0] ?? {}
+  assert(
+    receipt?.reason == "no_ranked_escalation_candidate" && (receipt?.armed ?? false),
+    "the receipt must name the no-ranked-candidate cause and mark the ladder armed; got ${json_stringify(receipt)}",
+  )
+  const arming = trigger_arming_receipts(captured.events ?? [])
+  assert_eq(1, len(arming), "the same unresolved-target run must carry one trigger-arming receipt")
+  for trigger in arming[0]?.triggers ?? [] {
+    assert(
+      trigger?.armed
+        && trigger?.reachability == "unreachable"
+        && trigger?.reason == "escalation_target_unresolved",
+      "an armed trigger with no stronger target cannot fire; got ${json_stringify(trigger)}",
+    )
+  }
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  clear_stop_policy_variant(harness.runtime)
+}

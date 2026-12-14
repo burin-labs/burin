@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://burin.dev/schemas/checkpoints/09-repair.schema.json",
+  "type": "object",
+  "required": ["run_id", "lane", "stage", "at", "schema_version", "repair_cycles", "repair_cycle_count"],
+  "properties": {
+    "run_id": { "type": "string", "minLength": 1 },
+    "lane": { "type": "string" },
+    "stage": { "const": "repair" },
+    "at": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "workflow": { "type": "string" },
+    "run_record_path": { "type": "string" },
+    "repair_cycles": { "type": "array" },
+    "repair_cycle_count": { "type": "number" }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,172 @@
+// Per-language lead words for the served `<workspace_outline>` summary.
+//
+// These were two hard-coded lists inside `workspace-outline.harn`, which made a
+// per-language fact a code change and produced a real defect: `package` sat in
+// the declaration list, so every Go file's summary short-circuited to
+// `package foo` and the symbol-summary heuristic was dead for the whole
+// language. The words are data now, keyed by file extension, so a customer
+// stack can be described without editing a predicate.
+//
+// This module owns loading and resolution only. `workspace-outline.harn` owns
+// the summary itself and calls in through one seam.
+import { host_read_pipeline_resource } from "../host/workspace"
+import { parse_json_or_nil } from "../types/coerce"
+
+/** Bundled registry resource path. */
+pub fn outline_summary_lead_words_resource_path() -> string {
+  return "data/outline-summary-lead-words.json"
+}
+
+/**
+ * Compiled-in fallback, kept in lockstep with the JSON. It exists so a build
+ * that cannot read the resource still produces summaries instead of silently
+ * degrading every file to its first line — a degrade that would look exactly
+ * like "this repository has no declarations".
+ */
+const FALLBACK_DECLARATION_LEAD_WORDS: list = [
+  "abstract",
+  "actor",
+  "async",
+  "class",
+  "def",
+  "enum",
+  "export",
+  "extension",
+  "final",
+  "fn",
+  "func",
+  "function",
+  "impl",
+  "interface",
+  "internal",
+  "object",
+  "private",
+  "protected",
+  "protocol",
+  "pub",
+  "public",
+  "sealed",
+  "static",
+  "struct",
+  "trait",
+]
+
+const FALLBACK_LOW_SIGNAL_LEAD_WORDS: list = [
+  "#import",
+  "#include",
+  "@import",
+  "from",
+  "import",
+  "module",
+  "package",
+  "require",
+  "use",
+  "using",
+]
+
+let _lead_word_registry_cache: dict = {}
+
+let _lead_word_registry_loaded: bool = false
+
+fn read_lead_word_registry_raw(harness: Harness) -> string {
+  return host_read_pipeline_resource(
+    pick(harness, ["fs", "env"]),
+    outline_summary_lead_words_resource_path(),
+  )
+}
+
+/** Load and memoize the bundled registry. Reads the resource at most once. */
+pub fn outline_lead_word_registry(harness: Harness) -> dict {
+  if _lead_word_registry_loaded {
+    return _lead_word_registry_cache
+  }
+  const parsed = parse_json_or_nil(read_lead_word_registry_raw(harness))
+  const registry = if type_of(parsed) == "dict" {
+    parsed
+  } else {
+    {}
+  }
+  _lead_word_registry_cache = registry
+  _lead_word_registry_loaded = true
+  return registry
+}
+
+/** Drop the memoized registry. Tests use this to exercise a reload. */
+pub fn reset_outline_lead_word_registry() -> nil {
+  _lead_word_registry_cache = {}
+  _lead_word_registry_loaded = false
+  return nil
+}
+
+/** Lowercase extension of a path, without the dot. "" when there is none. */
+pub fn outline_path_extension(path: string) -> string {
+  const trimmed = (path ?? "").trim()
+  const slash = trimmed.last_index_of("/")
+  const name = if slash == nil || slash < 0 {
+    trimmed
+  } else {
+    trimmed[slash + 1:]
+  }
+  const dot = name.last_index_of(".")
+  if dot == nil || dot <= 0 {
+    return ""
+  }
+  return name[dot + 1:].lower()
+}
+
+fn string_list(value: unknown) -> list {
+  if type_of(value) != "list" {
+    return []
+  }
+  let out: list = []
+  for item in value {
+    const word = to_string(item ?? "").trim().lower()
+    if word {
+      out = out + [word]
+    }
+  }
+  return out
+}
+
+fn without_words(words: list, removed: list) -> list {
+  if len(removed) == 0 {
+    return words
+  }
+  let out: list = []
+  for word in words {
+    if !removed.contains(word) {
+      out = out + [word]
+    }
+  }
+  return out
+}
+
+/**
+ * The declaration and low-signal word sets that apply to one path.
+ *
+ * Resolution: the registry defaults (or the compiled-in fallback when the
+ * resource is unreadable), plus the extension entry's additions, minus the
+ * extension entry's `demote` list — which also lands those words in
+ * low-signal, because demoting a declaration word without giving it a home
+ * would make it silently unclassified.
+ */
+pub fn outline_lead_words_for_path(harness: Harness, path: string) -> dict {
+  const registry = outline_lead_word_registry(harness)
+  const defaults = registry?.default ?? {}
+  const base_declaration = if len(string_list(defaults?.declaration)) > 0 {
+    string_list(defaults?.declaration)
+  } else {
+    FALLBACK_DECLARATION_LEAD_WORDS
+  }
+  const base_low_signal = if len(string_list(defaults?.lowSignal)) > 0 {
+    string_list(defaults?.lowSignal)
+  } else {
+    FALLBACK_LOW_SIGNAL_LEAD_WORDS
+  }
+  const entry = (registry?.byExtension ?? {})[outline_path_extension(path)] ?? {}
+  const demoted = string_list(entry?.demote)
+  return {
+    declaration: without_words(base_declaration + string_list(entry?.declaration), demoted),
+    low_signal: base_low_signal + string_list(entry?.lowSignal) + demoted,
+  }
+}

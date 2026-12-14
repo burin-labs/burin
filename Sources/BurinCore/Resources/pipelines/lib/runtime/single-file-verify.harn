@@ -1,0 +1,529 @@
+// lib/runtime/single-file-verify.harn
+//
+// The single OWNER of the catalog-driven single-file verify-surface backstop.
+// Two default-OFF policies compile a source file the whole-project verify does
+// NOT exercise and surface a located in-loop diagnostic on the green branch:
+//
+//   - `agent.changed_file_verify_coverage`: any CHANGED source file the project
+//     command does not name (a newly-added or build-graph-orphaned file that
+//     escaped the green verify).
+//   - `agent.created_file_narrow_verify`: a NON-TEST source file this session
+//     CREATED, compiled in its NARROWEST declared context, where a build-graph/
+//     package import copied into a file compiled standalone does not resolve.
+//     Gated on the language declaring the narrow-context DATA (a
+//     `standaloneFileImportPolicy` and/or an `authoritativeCheck`); a language
+//     declaring neither is DORMANT, so a legitimately build-graph-only file is
+//     never blocked. Created TEST files are DORMANT: standalone is not reliably
+//     the authoritative surface for a package-import test file, and which surface
+//     is authoritative for a created file is a catalog fact the language catalog
+//     will carry — until then package-scoped test files are excluded, never
+//     narrow-checked against a possibly-wrong surface.
+//
+// Both policies share ONE implementation: one bounded pass runs the project
+// toolchain single-file check (`static_check_fallback`) at most once per file
+// and returns the first located error. A file the created policy already
+// narrow-checked is never re-checked by the coverage policy in the same pass, so
+// enabling both never double-checks a file on a green verify. The check command
+// is derived purely from task-visible facts + catalog DATA; it never reads the
+// declared/withheld verify command, and a file the project command already
+// compiles file-scoped is skipped (no oracle-identical command).
+import { agent_emit_event } from "std/agent/state"
+import { inject_learned_diagnostic_card } from "../grounding/learned-card-feedback"
+import { host_changed_paths } from "../host/explore"
+import { created_file_narrow_verify_enabled } from "../host/feature-flags"
+import { host_session_created_paths } from "../host/workspace"
+import {
+  catalog_has_standalone_file_import_policy,
+  catalog_source_extensions_with_dots,
+} from "../lang/catalog"
+import { catalog_has_authoritative_check } from "../lang/catalog-authoritative-check"
+import { is_test_file_path, language_for_path } from "../lang/runtime"
+import { static_check_fallback } from "../tools/static-check-fallback"
+import { changed_file_verify_coverage_enabled } from "./completion-judge-flags"
+import { emit_verification_mechanism_receipt } from "./verification-mechanism-receipts"
+
+/**
+ * Max source files to static-check per green-verify turn (bounds the single-file
+ *  static-check subprocess fan-out; the FIRST real error wins).
+ */
+const SINGLE_FILE_VERIFY_MAX_FILES: int = 8
+
+/**
+ * Max distinct diagnostics surfaced for one file (so the model fixes the whole
+ *  batch in one pass instead of N slow one-error-at-a-time rounds).
+ */
+const SINGLE_FILE_VERIFY_MAX_DIAGNOSTICS: int = 5
+
+/** True when `path` is a source file Burin recognizes (a catalog code extension). */
+pub fn changed_path_is_source_file(harness: Harness, path: string) -> bool {
+  const ext = extname(to_string(path ?? "")).lower()
+  guard ext else {
+    return false
+  }
+  return catalog_source_extensions_with_dots(harness).contains(ext)
+}
+
+/**
+ * True when the resolved project test `command` textually exercises `path` — it
+ * names the file's relative path or its basename (e.g. `zig test src/parser.zig`
+ * / `pytest tests/test_writer.py`). A whole-project command like `zig build test`
+ * / `go test ./...` / `cargo test` references neither, so a newly-added or
+ * build-graph-orphaned file reads as NOT exercised and earns a direct single-file
+ * check. Best-effort and deliberately dumb: a false "covered" only skips a
+ * redundant check, and the green-gate (a directive fires ONLY on a real error the
+ * green command did not surface) makes a false-positive directive impossible.
+ */
+fn project_command_exercises_path(command: string, path: string) -> bool {
+  const cmd = to_string(command ?? "")
+  const rel = to_string(path ?? "").trim()
+  guard cmd && rel else {
+    return false
+  }
+  if cmd.contains(rel) {
+    return true
+  }
+  const base = basename(rel)
+  return base != "" && cmd.contains(base)
+}
+
+/**
+ * Render up to `SINGLE_FILE_VERIFY_MAX_DIAGNOSTICS` of `path`'s static-check
+ * diagnostics as `  - path:line — message` bullet lines, deduped by
+ * (line, message) so a checker that repeats the same finding does not pad the
+ * batch. Bounded + deterministic: the model gets the full set of the file's
+ * compile errors at once rather than one per verify round.
+ */
+fn single_file_diagnostic_lines(path: string, diagnostics: list) -> list {
+  let seen: dict = {}
+  let lines: list = []
+  for diag in diagnostics ?? [] {
+    if len(lines) >= SINGLE_FILE_VERIFY_MAX_DIAGNOSTICS {
+      break
+    }
+    const line_no = to_int(diag?.line) ?? 0
+    const message = to_string(diag?.message ?? "").trim()
+    const key = "${line_no}|${message}"
+    if seen[key] ?? false {
+      continue
+    }
+    seen[key] = true
+    const location = if line_no > 0 {
+      "${path}:${line_no}"
+    } else {
+      path
+    }
+    lines = lines + ["  - ${location} — ${message}"]
+  }
+  return lines
+}
+
+/**
+ * Render the coverage-policy repair directive for an uncovered changed file that
+ * failed its single-file static check. Lists ALL of `lines` (already bounded +
+ * deduped) so the model fixes the batch in one pass, and mirrors the post-write
+ * repair seam's shape so the same repair loop consumes it.
+ */
+fn changed_file_verify_repair_directive(
+  path: string,
+  lines: list,
+  provenance: string,
+  command: string,
+) -> string {
+  const count = len(lines)
+  const cmd_note = if command {
+    "The project verify (`${command}`) passed but does not compile this file"
+  } else {
+    "The project verify passed but does not compile this file"
+  }
+  const header = if count == 1 {
+    "Your latest edit was applied and the project verify passed, but `${path}` still fails its own ${provenance} check:"
+  } else {
+    "Your latest edit was applied and the project verify passed, but `${path}` still fails its own ${provenance} check with ${count} errors:"
+  }
+  const fix_instruction = if count == 1 {
+    "Make the smallest corrective edit to fix that error now"
+  } else {
+    "Fix ALL ${count} errors above in one pass now"
+  }
+  return "${header}\n${join(lines, "\n")}\n${cmd_note}, so a green verify does NOT prove it builds — most likely the file is not yet wired into the project's build/test target. ${fix_instruction} (and wire the file into the build/test target if it should be covered); do not re-run verification first."
+}
+
+/**
+ * Render the created-policy repair directive for a CREATED file that passed the
+ * whole-project verify but fails its own standalone compilation context. Names
+ * the compilation-context divergence so the model fixes the copied build-graph
+ * import — NOT the build — and stays about compilation-context congruence, never
+ * eval-specific grader behavior.
+ */
+fn created_file_narrow_verify_repair_directive(
+  path: string,
+  lines: list,
+  provenance: string,
+  command: string,
+) -> string {
+  const count = len(lines)
+  const cmd_note = if command {
+    "The project verify (`${command}`) compiles this file only inside the whole-project build graph"
+  } else {
+    "The project verify compiles this file only inside the whole-project build graph"
+  }
+  const header = if count == 1 {
+    "You CREATED `${path}` and the project verify passed — but that new file FAILS when compiled in its own standalone context (${provenance}):"
+  } else {
+    "You CREATED `${path}` and the project verify passed — but that new file FAILS with ${count} errors when compiled in its own standalone context (${provenance}):"
+  }
+  const fix_instruction = if count == 1 {
+    "Fix that error now"
+  } else {
+    "Fix ALL ${count} errors above in one pass now"
+  }
+  return "${header}\n${join(lines, "\n")}\n${cmd_note}, so a green whole-project verify does NOT prove this new file builds on its own in its narrower compilation context. Most likely a sibling's build-graph/package import was copied into a file compiled in a narrower context where it does not resolve; use a direct sibling/relative import or make the file self-contained. ${fix_instruction}; do not re-run verification first."
+}
+
+/**
+ * ─── Correlated liveness receipts (agent.created_file_narrow_verify) ───
+ * The OPPORTUNITY receipt is emitted by THIS producer the moment a real eligible
+ * narrow-context RED is surfaced and a directive is returned. The EFFECT receipt
+ * is emitted only by the CALLER acceptance seam
+ * (`confirm_created_file_narrow_verify_effect`), AFTER the returned directive is
+ * recorded into the repair loop. Emitting them at DIFFERENT seams makes the
+ * disconnect the meter must catch genuinely reachable: if the producer surfaces
+ * a RED but the caller never accepts/records it, opportunity>0 with effect=0 is
+ * INERT_BUG, not a silent DORMANT.
+ */
+fn created_file_narrow_verify_schema() -> string {
+  return "burin.created_file_narrow_verify.v1"
+}
+
+fn cfnv_opportunity_key(sid: string) -> string {
+  return "burin.created_file_narrow_verify.${sid}.opportunity"
+}
+
+fn cfnv_pending_key(sid: string) -> string {
+  return "burin.created_file_narrow_verify.${sid}.pending"
+}
+
+fn cfnv_effect_key(sid: string) -> string {
+  return "burin.created_file_narrow_verify.${sid}.effect"
+}
+
+/**
+ * Producer seam: a real eligible narrow-context RED exists and a directive is
+ * being returned. Records the target as pending caller acceptance and emits the
+ * opportunity receipt once per session.
+ */
+fn emit_created_file_narrow_verify_opportunity(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  sid: string,
+  target: string,
+) -> nil {
+  if !sid {
+    return nil
+  }
+  harness.runtime.store_set(cfnv_pending_key(sid), target)
+  if harness.runtime.store_get(cfnv_opportunity_key(sid)) ?? false {
+    return nil
+  }
+  harness.runtime.store_set(cfnv_opportunity_key(sid), true)
+  const _ = try {
+    agent_emit_event(
+      harness.agent,
+      sid,
+      "typed_checkpoint",
+      {
+        schema: created_file_narrow_verify_schema(),
+        receipt_kind: "created_file_narrow_verify_opportunity",
+        targets: [target],
+        session_id: sid,
+      },
+    )
+  }
+  return nil
+}
+
+/**
+ * Caller acceptance seam: emit the EFFECT receipt once, AFTER the caller records
+ * a returned created-narrow directive into the repair loop. No-op unless the
+ * producer left a pending opportunity this session (so a directive that came from
+ * the coverage policy, or no directive at all, never emits an effect).
+ */
+pub fn confirm_created_file_narrow_verify_effect(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string = "",
+) -> nil {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return nil
+  }
+  const pending = harness.runtime.store_get(cfnv_pending_key(sid))
+  guard pending else {
+    return nil
+  }
+  harness.runtime.store_set(cfnv_pending_key(sid), nil)
+  if harness.runtime.store_get(cfnv_effect_key(sid)) ?? false {
+    return nil
+  }
+  harness.runtime.store_set(cfnv_effect_key(sid), true)
+  const _ = try {
+    agent_emit_event(
+      harness.agent,
+      sid,
+      "typed_checkpoint",
+      {
+        schema: created_file_narrow_verify_schema(),
+        receipt_kind: "created_file_narrow_verify",
+        targets: [to_string(pending)],
+        session_id: sid,
+      },
+    )
+  }
+  return nil
+}
+
+fn cfvc_opportunity_key(sid: string) -> string {
+  return "burin.changed_file_verify_coverage.${sid}.opportunity"
+}
+
+fn cfvc_pending_key(sid: string) -> string {
+  return "burin.changed_file_verify_coverage.${sid}.pending"
+}
+
+fn cfvc_effect_key(sid: string) -> string {
+  return "burin.changed_file_verify_coverage.${sid}.effect"
+}
+
+fn emit_changed_file_verify_coverage_opportunity(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  sid: string,
+  target: string,
+  command: string,
+) -> nil {
+  if !sid {
+    return nil
+  }
+  harness.runtime.store_set(cfvc_pending_key(sid), target)
+  if harness.runtime.store_get(cfvc_opportunity_key(sid)) ?? false {
+    return nil
+  }
+  harness.runtime.store_set(cfvc_opportunity_key(sid), true)
+  emit_verification_mechanism_receipt(
+    harness.agent,
+    sid,
+    "changed_file_verify_coverage_opportunity",
+    "opportunity",
+    {command: command, path: target},
+  )
+  return nil
+}
+
+pub fn confirm_changed_file_verify_coverage_effect(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string = "",
+) -> nil {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return nil
+  }
+  const pending = harness.runtime.store_get(cfvc_pending_key(sid))
+  guard pending else {
+    return nil
+  }
+  harness.runtime.store_set(cfvc_pending_key(sid), nil)
+  if harness.runtime.store_get(cfvc_effect_key(sid)) ?? false {
+    return nil
+  }
+  harness.runtime.store_set(cfvc_effect_key(sid), true)
+  emit_verification_mechanism_receipt(
+    harness.agent,
+    sid,
+    "changed_file_verify_coverage",
+    "fired",
+    {path: to_string(pending)},
+  )
+  return nil
+}
+
+/**
+ * ONE implementation of the green-verify single-file backstop. Runs at most once
+ * per file, bounded, first-real-error wins. `allow_created` / `allow_coverage`
+ * select which policies this call may apply; each is additionally gated on its
+ * own default-OFF flag, so an all-OFF call is a byte-identical no-op that never
+ * reads a path set or runs a static check.
+ *
+ * PHASE 1 (created, narrow context): for each CREATED source file the project
+ * command does not exercise whose language declares the narrow-context catalog
+ * DATA, compile it standalone (`coverage` mode where a standalone-import policy
+ * is declared, else the `fast` single-file parse tier) and, on the first located
+ * error, emit the opportunity receipt and return the created directive.
+ *
+ * PHASE 2 (coverage): for each CHANGED source file the project command does not
+ * exercise AND that phase 1 did not already check, run the coverage-mode check
+ * and, on the first located error, return the coverage directive.
+ *
+ * A created file checked in phase 1 is recorded as seen and never re-checked in
+ * phase 2, so enabling both policies never double-checks a file on a green run.
+ */
+fn verify_surface_backstop(
+  harness: Harness,
+  session_id: string,
+  project_command: string,
+  allow_created: bool,
+  allow_coverage: bool,
+) -> string {
+  const sid = to_string(session_id ?? "").trim()
+  const created_on = allow_created && created_file_narrow_verify_enabled(harness, sid)
+  const coverage_on = allow_coverage && changed_file_verify_coverage_enabled(harness, sid)
+  if !created_on && !coverage_on {
+    return ""
+  }
+  let checked: int = 0
+  let seen: dict = {}
+  if created_on {
+    for raw_path in host_session_created_paths() ?? [] {
+      if checked >= SINGLE_FILE_VERIFY_MAX_FILES {
+        break
+      }
+      const path = to_string(raw_path ?? "").trim()
+      if !path || (seen[path] ?? false) || !changed_path_is_source_file(harness, path) {
+        continue
+      }
+      // A created TEST file is DORMANT: standalone is NOT reliably the authoritative
+      // compile surface for a package-import test file (it fails standalone with
+      // `no module named` even when correct in its build graph — a false red of the
+      // same class this mechanism must not create). Which surface is authoritative
+      // for a created file is a catalog fact the language catalog will carry; until
+      // that DATA lands, package-scoped test files are excluded rather than
+      // narrow-checked against a possibly-wrong surface.
+      if is_test_file_path(harness, path) {
+        continue
+      }
+      if project_command_exercises_path(project_command, path) {
+        continue
+      }
+      const language = try {
+        language_for_path(harness, path)
+      } catch {
+        ""
+      }
+      const has_policy = catalog_has_standalone_file_import_policy(harness, language)
+      const has_authoritative = catalog_has_authoritative_check(harness, language)
+      // DORMANT unless the catalog declares the narrow-context data for this
+      // language. An ineligible created file is left for the coverage phase (it
+      // is not marked seen), matching the pre-unification behavior.
+      if !has_policy && !has_authoritative {
+        continue
+      }
+      checked = checked + 1
+      seen[path] = true
+      const mode = if has_policy {
+        "coverage"
+      } else {
+        "fast"
+      }
+      const result = try {
+        static_check_fallback(harness, path, "", mode)
+      } catch {
+        {available: false}
+      }
+      if !(result?.available ?? false) {
+        continue
+      }
+      const lines = single_file_diagnostic_lines(path, result?.diagnostics ?? [])
+      guard len(lines) > 0 else {
+        continue
+      }
+      emit_created_file_narrow_verify_opportunity(pick(harness, ["agent", "runtime"]), sid, path)
+      inject_learned_diagnostic_card(harness, sid, join(lines, "\n"))
+      return created_file_narrow_verify_repair_directive(
+        path,
+        lines,
+        to_string(result?.provenance ?? "static check"),
+        project_command,
+      )
+    }
+  }
+  if coverage_on {
+    for raw_path in host_changed_paths() ?? [] {
+      if checked >= SINGLE_FILE_VERIFY_MAX_FILES {
+        break
+      }
+      const path = to_string(raw_path ?? "").trim()
+      if !path || (seen[path] ?? false) || !changed_path_is_source_file(harness, path) {
+        continue
+      }
+      if project_command_exercises_path(project_command, path) {
+        continue
+      }
+      checked = checked + 1
+      seen[path] = true
+      const result = try {
+        static_check_fallback(harness, path, "", "coverage")
+      } catch {
+        {available: false}
+      }
+      if !(result?.available ?? false) {
+        continue
+      }
+      const lines = single_file_diagnostic_lines(path, result?.diagnostics ?? [])
+      guard len(lines) > 0 else {
+        continue
+      }
+      emit_changed_file_verify_coverage_opportunity(
+        pick(harness, ["agent", "runtime"]),
+        sid,
+        path,
+        project_command,
+      )
+      inject_learned_diagnostic_card(harness, sid, join(lines, "\n"))
+      return changed_file_verify_repair_directive(
+        path,
+        lines,
+        to_string(result?.provenance ?? "static check"),
+        project_command,
+      )
+    }
+  }
+  return ""
+}
+
+/**
+ * The `agent.changed_file_verify_coverage` (default OFF) coverage backstop, in
+ * isolation (coverage policy only). Returns "" when the flag is OFF, no source
+ * file changed, every changed file is exercised, or every uncovered file checks
+ * clean — a byte-identical no-op with the flag OFF.
+ */
+pub fn changed_file_verify_feedback(
+  harness: Harness,
+  session_id: string = "",
+  project_command: string = "",
+) -> string {
+  return verify_surface_backstop(harness, session_id, project_command, false, true)
+}
+
+/**
+ * The `agent.created_file_narrow_verify` (default OFF) verify-surface congruence
+ * backstop, in isolation (created policy only). Returns "" when the flag is OFF,
+ * no file was created, no created file is catalog-eligible, every eligible file
+ * is exercised, or every checked file compiles clean — a byte-identical no-op
+ * with the flag OFF (it never reads the created set or runs a static check).
+ */
+pub fn created_file_narrow_verify_feedback(
+  harness: Harness,
+  session_id: string = "",
+  project_command: string = "",
+) -> string {
+  return verify_surface_backstop(harness, session_id, project_command, true, false)
+}
+
+/**
+ * The unified green-verify backstop the live seam calls: applies BOTH default-OFF
+ * policies in one bounded pass (created first, then coverage), checking each file
+ * at most once. When both flags are OFF this is a byte-identical no-op.
+ */
+pub fn verify_surface_backstop_feedback(
+  harness: Harness,
+  session_id: string = "",
+  project_command: string = "",
+) -> string {
+  return verify_surface_backstop(harness, session_id, project_command, true, true)
+}

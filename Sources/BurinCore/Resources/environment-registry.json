@@ -1,0 +1,331 @@
+{
+  "schemaVersion": 1,
+  "scope": "Stable BURIN_* and HARN_* environment variables whose semantics cross Swift, Rust TUI/headless, Harn pipeline, or user-facing documentation boundaries.",
+  "entries": [
+    {
+      "name": "BURIN_AUTO_START_LLAMACPP",
+      "description": "Opt-in: when the selected model is a llama.cpp model and llama-server is unreachable, launch it from the project's scripts/local-llama-qwen36.sh before the turn. Default OFF on every surface; only 1/true/yes/on enables it. Unset or unrecognized means off, and the IDE offers an explicit Start local server action instead. Each surface asserts the shared default in its own tests (LlamaServerPreflightTests.testShouldAutoStartDefaultsOff, local_llama_server::tests::auto_start_is_opt_in).",
+      "default": "off",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/util/src/local_llama_server.rs"],
+        "swift": ["Sources/BurinCore/LLM/LlamaServerPreflight.swift"]
+      }
+    },
+    {
+      "name": "BURIN_CREDENTIAL_FILE_KEY",
+      "description": "Passphrase that seals the credential-file fallback used where no OS keyring is reachable. When set, Rust hosts keep provider credentials in credentials.enc.json (Argon2id-derived key, AES-256-GCM) instead of plaintext credentials.json, and migrate any plaintext secrets in. A reachable keyring outranks it; it wins over BURIN_CREDENTIAL_FILE_KEY_FILE when both are set.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/host/src/credentials/encrypted_file.rs"]
+      }
+    },
+    {
+      "name": "BURIN_CREDENTIAL_FILE_KEY_FILE",
+      "description": "Path to a file whose contents are the credential-file passphrase, for deployments that mount secrets rather than export them. A trailing newline is not part of the key. Unreadable or blank is an error when the store opens, never a silent fall back to plaintext.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/host/src/credentials/encrypted_file.rs"]
+      }
+    },
+    {
+      "name": "BURIN_CREDENTIAL_STORE_PATH",
+      "description": "Test-only override pointing durable provider credentials at a JSON file instead of the OS credential store. Gated by TestOnlyOverridePolicy (Swift) and test_only_override (Rust): a release build ignores it unless BURIN_TESTING=1. Nothing in the product or the eval harness sets it.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/host/src/credentials.rs"],
+        "swift": ["Sources/BurinCore/Services/CredentialService.swift"]
+      }
+    },
+    {
+      "name": "BURIN_CTX_MODE",
+      "description": "Retired untracked context selector. Measurement refuses nonempty values; use --flag agent.context_tier=<tier> instead.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "harn": [
+          "scripts/lib/meter-environment.harn"
+        ]
+      }
+    },
+    {
+      "name": "BURIN_EVAL_ARCHIVE_DIR",
+      "description": "Selects the durable eval evidence archive resolved by the host before Harn enters its sandbox.",
+      "surfaces": {
+        "harn": ["scripts/lib/meter-artifact-archive.harn"],
+        "shell": ["scripts/harnw"]
+      }
+    },
+    {
+      "name": "BURIN_FLAGS_FILE",
+      "description": "Overrides the feature-flag cache read by native hosts before they deliver a snapshot to Harn.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/burin-feature-flags-rs/src/lib.rs"],
+        "swift": ["Sources/BurinCore/Services/FeatureFlags.swift"]
+      }
+    },
+    {
+      "name": "BURIN_FLAGS_LOCAL_FILE",
+      "description": "Overrides the local flag requests read by native hosts for evals and agent sessions.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/burin-feature-flags-rs/src/lib.rs"],
+        "swift": ["Sources/BurinCore/Services/FeatureFlags.swift"]
+      }
+    },
+    {
+      "name": "BURIN_HARN_SECRET_STORE_PATH",
+      "description": "Test-only override pointing Harn secret storage at a JSON file instead of the login Keychain. Gated by TestOnlyOverridePolicy: a release build ignores it unless BURIN_TESTING=1.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "swift": ["Sources/BurinCore/Security/HarnSecretStoreResolver.swift"]
+      }
+    },
+    {
+      "name": "BURIN_HARN_TEST_BODY_CEILING_MS",
+      "description": "Published by scripts/harnw to every `harn test` run: the body ceiling it resolved from its tier registry. A suite that bounds its own child processes derives those bounds a margin below this, because a child ceiling at or above the body's can never fire.",
+      "surfaces": {
+        "harn": ["scripts/tests/test_run_eval_help_model_catalog_harn.harn"],
+        "shell": ["scripts/harnw"]
+      }
+    },
+    {
+      "name": "BURIN_HARN_TEST_DEFAULT_EXECUTE_MS",
+      "description": "Retunes the default tier of the scripts/harnw test ceiling registry without editing a call site. Sized at 240000 from a measured 3.4x to 3.9x stretch between local and shared-runner execute phases. Named tiers, not this variable, are how a check group asks for a larger bound.",
+      "surfaces": {
+        "shell": ["scripts/harnw"]
+      }
+    },
+    {
+      "name": "BURIN_HOME",
+      "description": "Overrides the per-user Burin state directory read by native hosts.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/util/src/paths.rs"],
+        "swift": ["Sources/BurinCore/Platform/BurinPlatformPaths.swift"]
+      }
+    },
+    {
+      "name": "BURIN_HOOKS_USER_SETTINGS_PATH",
+      "description": "Test-only override for the user-level settings.json that hooks load from. Gated by TestOnlyOverridePolicy: a release build ignores it unless BURIN_TESTING=1. A hooks settings file runs shell commands on session start.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "swift": ["Sources/BurinCore/Hooks/HooksEngine.swift"]
+      }
+    },
+    {
+      "name": "BURIN_MCP_CLIENT_SECRET_STORE_PATH",
+      "description": "Test-only override pointing MCP OAuth client-secret storage at a JSON file instead of the OS keyring. Gated by test_only_override: a release build ignores it unless BURIN_TESTING=1.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/host/src/mcp_secrets.rs"]
+      }
+    },
+    {
+      "name": "BURIN_OLLAMA_NUM_CTX",
+      "description": "Burin-side Ollama context-window override mirrored into Harn Ollama settings when needed.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "swift": ["Sources/BurinCore/LLM/OllamaRuntimeSettings.swift"]
+      }
+    },
+    {
+      "name": "BURIN_PERMISSION_POLICY_USER_PATH",
+      "description": "Test-only override for the user-level permission-policy document. Gated by TestOnlyOverridePolicy (Swift) and test_only_override (Rust): a release build ignores it unless BURIN_TESTING=1. Honoring it in a shipped build would let an environment variable auto-approve every tool.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/permissions/src/permission_policy/paths.rs"],
+        "swift": ["Sources/BurinCore/Permissions/PermissionPolicyStore.swift"]
+      }
+    },
+    {
+      "name": "BURIN_PIPELINE",
+      "description": "Selects an explicit Harn pipeline file for Rust/headless startup.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/util/src/paths.rs"]
+      }
+    },
+    {
+      "name": "BURIN_PIPELINE_DIR",
+      "description": "Selects a bundled pipeline root for Rust/headless startup.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/util/src/paths.rs"]
+      }
+    },
+    {
+      "name": "BURIN_PIPELINE_INPUT_JSON",
+      "description": "Carries a JSON input overlay from Swift/headless launchers into reusable Harn runtime helpers.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "harn": ["Sources/BurinCore/Resources/pipelines/lib/host/runtime.harn"],
+        "rust": ["crates/burin-tui/headless/src/engine_driver/pipeline_once.rs"],
+        "swift": ["Sources/BurinCore/Environment/EnvironmentPipeline.swift"]
+      }
+    },
+    {
+      "name": "BURIN_PROJECT_SANDBOX_CONFIG",
+      "description": "Selects a repository's declared sandbox grants (registry ids and loopback only), merged onto the person's own policy.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/engine/src/sandbox.rs"]
+      }
+    },
+    {
+      "name": "BURIN_PROVIDER_CATALOG",
+      "description": "Overrides the provider catalog JSON consumed by Harn routing and health helpers.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "harn": [
+          "Sources/BurinCore/Resources/pipelines/lib/health/diagnose.harn",
+          "Sources/BurinCore/Resources/pipelines/lib/runtime/smart-escalation.harn"
+        ]
+      }
+    },
+    {
+      "name": "BURIN_QC_MODEL",
+      "description": "Overrides the Harn quality-control model without hardcoding provider-specific defaults in pipeline source.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/engine/src/run_authority/host_environment.rs"]
+      }
+    },
+    {
+      "name": "BURIN_SANDBOX_CONFIG",
+      "description": "Selects the local process-sandbox policy file, else sandbox.json in the config directory. NOT test-only and deliberately ungated: the eval harness sets it on the production path to grant each solve its shim read root. Only this key selects the file; no ambient variable does, and neither does BURIN_TESTING.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "harn": ["scripts/lib/run-eval/helper-sandbox.harn"],
+        "rust": ["crates/burin-tui/engine/src/sandbox.rs"]
+      }
+    },
+    {
+      "name": "BURIN_SEARCH_PROVIDER",
+      "description": "Selects the Harn web-search backend used by reusable pipeline tools.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "harn": ["Sources/BurinCore/Resources/pipelines/lib/tools/web.harn"]
+      }
+    },
+    {
+      "name": "BURIN_SKIP_KEYCHAIN",
+      "description": "Disables credential-store backends across Swift and Rust for hermetic or test runs.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/host/src/credentials.rs"],
+        "swift": ["Sources/BurinCore/Services/CredentialService.swift"]
+      }
+    },
+    {
+      "name": "BURIN_SPEND_LIMIT_TOKENS",
+      "description": "Caps Rust TUI/headless token spend for local agent runs.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/engine/src/budget.rs"]
+      }
+    },
+    {
+      "name": "BURIN_SPEND_LIMIT_USD",
+      "description": "Caps Rust TUI/headless dollar spend for local agent runs.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/engine/src/budget.rs"]
+      }
+    },
+    {
+      "name": "BURIN_TESTING",
+      "description": "The single opt-in that lets a release build honor a test-only override, compared for exactly \"1\". Swift and Rust each state the same two-term rule in one owner, and this entry's surfaces are what stop that pair drifting apart silently.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/util/src/test_only_override.rs"],
+        "swift": ["Sources/BurinCore/Platform/TestOnlyOverridePolicy.swift"]
+      }
+    },
+    {
+      "name": "BURIN_TUI_CONFIG_DIR",
+      "description": "Overrides Rust TUI config and MCP state directory while preserving the legacy fallback separate from BURIN_HOME.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/util/src/paths.rs"]
+      }
+    },
+    {
+      "name": "BURIN_VERIFY_COMMAND",
+      "description": "Pins the repository-owned verification command shared by headless preflight and the agent session goal.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": [
+          "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
+          "crates/burin-tui/headless/src/subcommands/selfcontained.rs"
+        ]
+      }
+    },
+    {
+      "name": "BURIN_WEB_FETCH_EXTRACTOR",
+      "description": "Selects the Harn web-fetch extraction backend.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "harn": ["Sources/BurinCore/Resources/pipelines/lib/tools/web.harn"]
+      }
+    },
+    {
+      "name": "BURIN_WEB_FETCH_RAW",
+      "description": "Requests raw web-fetch output from Harn web tooling.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "harn": ["Sources/BurinCore/Resources/pipelines/lib/tools/web.harn"]
+      }
+    },
+    {
+      "name": "HARN_LLM_MODEL",
+      "description": "Selects the Harn model ID shared by Swift model settings, Rust model resolution, and Harn pipeline tools.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "harn": ["Sources/BurinCore/Resources/pipelines/lib/tools/web.harn"],
+        "rust": ["crates/burin-tui/util/src/model_selection_config.rs"],
+        "swift": ["Sources/BurinApp/Services/Agent/HarnLLMEnvironment.swift"]
+      }
+    },
+    {
+      "name": "HARN_LLM_PROVIDER",
+      "description": "Selects the Harn provider ID shared by Swift model settings, Rust model resolution, and Harn pipeline tools.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "harn": ["Sources/BurinCore/Resources/pipelines/lib/tools/web.harn"],
+        "rust": ["crates/burin-tui/util/src/model_selection_config.rs"],
+        "swift": ["Sources/BurinApp/Services/Agent/HarnLLMEnvironment.swift"]
+      }
+    },
+    {
+      "name": "HARN_OLLAMA_NUM_CTX",
+      "description": "Harn-side Ollama context-window override mirrored from Burin when a Burin override is set.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "swift": ["Sources/BurinCore/LLM/OllamaRuntimeSettings.swift"]
+      }
+    },
+    {
+      "name": "HARN_PROJECT_ROOT",
+      "description": "Defines the project root shared by Swift Harn launchers, Rust in-process Harn, and Harn pipeline helpers.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "harn": ["Sources/BurinCore/Resources/pipelines/lib/host/codeindex.harn"],
+        "rust": ["crates/burin-tui/engine/src/lib.rs"],
+        "swift": [
+          "Sources/BurinCore/Harn/ExternalHarnRuntime.swift",
+          "Sources/BurinCore/Harn/HarnVMBridge+RuntimePaths.swift"
+        ]
+      }
+    },
+    {
+      "name": "HARN_STATE_DIR",
+      "description": "Defines the per-project Harn state directory shared by Swift and Rust launchers.",
+      "surfaces": {
+        "docs": ["crates/burin-tui/ENV.md"],
+        "rust": ["crates/burin-tui/util/src/paths.rs"],
+        "swift": ["Sources/BurinCore/Harn/HarnVMBridge+RuntimePaths.swift"]
+      }
+    }
+  ]
+}

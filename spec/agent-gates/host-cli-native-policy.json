@@ -1,0 +1,550 @@
+[
+  {
+    "default": "absent; only on/1/true force-enables beside agent.computer_use",
+    "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
+    "expiry": "2026-09-20",
+    "kind": "environment",
+    "layer": "runner",
+    "name": "BURIN_COMPUTER_USE",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "get"
+      }
+    ],
+    "reason": "Developer escape hatch bypasses the fingerprinted overlay; remove only after the same operator path uses the overlay.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "unset/false; explicit smart_model also arms target condition",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn', 'line': 1969, 'reader': 'pub fn escalation_target_configured'}]",
+    "expiry": "2026-09-20",
+    "kind": "environment",
+    "layer": "runner",
+    "name": "BURIN_SMART_ESCALATION",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/smart-escalation.harn",
+        "reader": "get"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "get"
+      }
+    ],
+    "reason": "Replace duplicate arming vocabulary with one typed routing policy after callers migrate; current active behavior cannot be removed as an alias alone.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "unified_loop_auto_compact_policy(harness, mode)",
+    "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
+    "expiry": "2026-09-20",
+    "kind": "native option",
+    "layer": "runner",
+    "name": "auto_compact",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+        "reader": "model_policy"
+      }
+    ],
+    "reason": "Context retention and compaction policy is live; retain until mapped to the canonical Harn contract.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "true in canonical model_policy",
+    "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
+    "expiry": "2026-09-20",
+    "kind": "native option",
+    "layer": "runner",
+    "name": "cache",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+        "reader": "model_policy"
+      }
+    ],
+    "reason": "Provider request cache behavior remains canonical Harn policy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "auto in headless",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'crates/burin-tui/headless/src/cli.rs', 'line': 463, 'reader': 'pub approve:'}] CLI spelling: --approve.",
+    "expiry": "2026-09-20",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.approve",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Keep approval authority separate from sandbox confinement and semantic completion.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "false (clap bool)",
+    "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
+    "expiry": "2026-09-20",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.assistant",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Selects the one assistant (WorkspaceMode::Assistant): the coordinator that plans, hands independent units to parallel dispatch workers, verifies, remembers what the user tells it, and reaches connected services, over the project or its private workspace.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "false (clap bool)",
+    "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
+    "expiry": "2026-09-20",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.checkpoint",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Pre-run Git snapshot protects undo; retain native effect authority.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "steer; strict opts into refusal by Burin extra gates",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'crates/burin-tui/headless/src/cli.rs', 'line': 488, 'reader': 'pub command_policy:'}] CLI spelling: --command-policy.",
+    "expiry": "2026-09-20",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.command_policy",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Keep operator command posture until one Harn policy owns it; do not conflate with native hard safety policy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "false (clap bool)",
+    "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
+    "expiry": "2026-09-20",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.dry_run",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Tool-effect suppression is an explicit operator contract.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "absent; route policy remains authoritative",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'crates/burin-tui/headless/src/cli.rs', 'line': 524, 'reader': 'pub effort:'}] CLI spelling: --effort.",
+    "expiry": "2026-09-20",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.effort",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Keep typed reasoning choice; do not infer a budget from model display strings.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "300 seconds, clamped to wall-clock timeout",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'crates/burin-tui/headless/src/cli.rs', 'line': 498, 'reader': 'pub inactivity_timeout:'}] CLI spelling: --inactivity-timeout.",
+    "expiry": "2026-09-20",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.inactivity_timeout",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Separate liveness from total spend budget; do not collapse these distinct bounds.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "no per-run request; the resolved agent.spendingLimits / BURIN_SPEND_LIMIT_USD ceiling applies",
+    "evidence": "Observed 2026-10-28 on the built headless binary: --max-spend-usd 0.05 stopped a live gemini-3.6-flash run with budget_exhausted kind total_budget_usd at $0.0419, spend_ceiling.source --max-spend-usd. CLI spelling: --max-spend-usd.",
+    "expiry": "2027-01-28",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.max_spend_usd",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Operator spend request for one run; BudgetConfig::with_command_line_cost projects it and Harn's budget policy enforces it.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "agent",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'crates/burin-tui/headless/src/cli.rs', 'line': 459, 'reader': 'pub mode:'}] CLI spelling: --mode.",
+    "expiry": "2026-09-20",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.mode",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Keep agent/review product purpose distinction; review has receipt-only completion and no writer.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "false",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'crates/burin-tui/headless/src/cli.rs', 'line': 501, 'reader': 'pub no_web:'}] CLI spelling: --no-web.",
+    "expiry": "2026-09-20",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.no_web",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Keep explicit capability removal independent of stop policy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "false (clap bool)",
+    "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
+    "expiry": "2026-09-20",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.require_tool_call_events",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Headless evidence refuses an LLM attempt with zero observed tool events; do not delete a non-vacuity control.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "worktree",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'crates/burin-tui/headless/src/cli.rs', 'line': 474, 'reader': 'pub sandbox_profile:'}] CLI spelling: --sandbox-profile.",
+    "expiry": "2026-09-20",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.sandbox_profile",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Keep authority/confinement boundary; not a removable experiment.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "false (clap bool)",
+    "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
+    "expiry": "2026-09-20",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.thinking",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Reasoning activation belongs model policy; retain until migrated to the canonical effort contract.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "resolved headless wall-clock default, not an unlimited run",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'crates/burin-tui/headless/src/cli.rs', 'line': 491, 'reader': 'pub timeout:'}] CLI spelling: --timeout.",
+    "expiry": "2026-09-20",
+    "kind": "CLI option",
+    "layer": "runner",
+    "name": "cli.timeout",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "crates/burin-tui/headless/src/cli_agent.rs",
+        "reader": "AgentArgs"
+      }
+    ],
+    "reason": "Keep wall budget as operator policy; the native runner owns enforcement.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "AgentPipelineConfig.dryRun=false (initializer line143)",
+    "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
+    "expiry": "2026-09-20",
+    "kind": "host option",
+    "layer": "runner",
+    "name": "dry_run",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Agent/AgentPipelineInput.swift",
+        "reader": "payload"
+      }
+    ],
+    "reason": "Projects the operator effect-suppression choice to the pipeline.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "AgentPipelineConfig.enableReflection=false (initializer line144)",
+    "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
+    "expiry": "2026-09-20",
+    "kind": "host option",
+    "layer": "runner",
+    "name": "enable_reflection",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+        "reader": "payload"
+      }
+    ],
+    "reason": "Host opt-in gates reflection persistence; separate from agent.reflection_write treatment.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "agent adaptive floor/max; ask/plan tighter",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn', 'line': 1063, 'reader': 'pub fn iteration_budget_for_mode'}]",
+    "expiry": "2026-09-20",
+    "kind": "pipeline/native option",
+    "layer": "runner",
+    "name": "iteration_budget",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+        "reader": "model_policy"
+      }
+    ],
+    "reason": "Harn owns extension/termination machinery; Burin supplies mode budget data.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "absent -> provider catalog policy",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'Sources/BurinCore/Resources/pipelines/lib/runtime/llm-policy.harn', 'line': 22, 'reader': 'pub fn with_pipeline_llm_timeout'}]",
+    "expiry": "2026-09-20",
+    "kind": "pipeline/native option",
+    "layer": "runner",
+    "name": "llm_timeout_ms",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/llm-policy.harn",
+        "reader": "burin-timeout-input"
+      }
+    ],
+    "reason": "Keep per-call deadline separate from total task and inactivity budgets.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "true in canonical model_policy",
+    "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
+    "expiry": "2026-09-20",
+    "kind": "native option",
+    "layer": "runner",
+    "name": "loop_until_done",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+        "reader": "model_policy"
+      }
+    ],
+    "reason": "Canonical loop termination must remain owned by Harn.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "mode-specific constants",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn', 'line': 1083, 'reader': 'fn max_verify_attempts_for_mode'}]",
+    "expiry": "2026-09-20",
+    "kind": "pipeline/native option",
+    "layer": "runner",
+    "name": "max_verify_attempts",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+        "reader": "model_policy"
+      }
+    ],
+    "reason": "Keep bounded actual verification attempts; consolidate competing completion budgets at native owner.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "AgentPipelineConfig.planOnly=false (initializer line145)",
+    "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
+    "expiry": "2026-09-20",
+    "kind": "host option",
+    "layer": "runner",
+    "name": "plan_only",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+        "reader": "payload"
+      }
+    ],
+    "reason": "Host planning stance requires reachability confirmation before any deletion.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "spotlight when absent",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn', 'line': 1238, 'reader': 'if type_of(input?.security_policy)'}]",
+    "expiry": "2026-09-20",
+    "kind": "pipeline/native option",
+    "layer": "runner",
+    "name": "security_policy",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+        "reader": "payload"
+      }
+    ],
+    "reason": "Keep native injection-defense authority; Burin supplies host-selected posture.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "enabled; three exempt asynchronous result tools",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn', 'line': 1296, 'reader': 'stall_diagnostics: stall_diagnostics_config'}]",
+    "expiry": "2026-09-20",
+    "kind": "pipeline/native option",
+    "layer": "runner",
+    "name": "stall_diagnostics",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+        "reader": "model_policy"
+      }
+    ],
+    "reason": "Native stall handler already exists; Burin should supply only selected product policy/facts.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "true unless host injects explicit false",
+    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'Sources/BurinCore/Resources/pipelines/lib/runtime/terminal-wrapup.harn', 'line': 58, 'reader': 'pub fn terminal_wrapup_enabled'}]",
+    "expiry": "2026-09-20",
+    "kind": "pipeline/native option",
+    "layer": "runner",
+    "name": "terminal_wrapup_enabled",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Settings/AgentSettings.swift",
+        "reader": "burin-host-agent-settings"
+      }
+    ],
+    "reason": "User-facing terminal narration is a product setting; no completion success authority comes from wrapup prose.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "tool_surface_narrowing_config_for_mode(mode)",
+    "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
+    "expiry": "2026-09-20",
+    "kind": "native option",
+    "layer": "runner",
+    "name": "tool_surface_narrowing",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+        "reader": "model_policy"
+      }
+    ],
+    "reason": "Mode-dependent tool eligibility is a product decision, not arbitrary runtime data.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "false in every canonical loop mode",
+    "evidence": "The canonical completion policy disables turn_end_condition. Deterministic loop controls cover accepting the final reply without a second model decision; no live-model reliability claim.",
+    "expiry": "2026-09-20",
+    "kind": "pipeline/native option",
+    "layer": "runner",
+    "name": "turn_end_condition",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop-completion-policy.harn",
+        "reader": "burin-completion-options"
+      }
+    ],
+    "reason": "A model's final reply ends its turn. An inferred completion judge does not own another stop decision.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "shared protocol and repository-check gate for agent/plan; review receipt gate",
+    "evidence": "The canonical gate records stop_decision separately from verification evidence. Deterministic product-loop controls exercise accepted red and unchecked stops plus repository refusals; no live-model reliability claim.",
+    "expiry": "2026-09-20",
+    "kind": "pipeline/native option",
+    "layer": "stop decision",
+    "name": "verify_completion",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop-completion-policy.harn",
+        "reader": "burin-completion-options"
+      }
+    ],
+    "reason": "Only protocol failures and repository-declared commit checks refuse an agent stop. Every surface consumes the recorded decision instead of inferring a refusal from check results.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "false in every canonical loop mode",
+    "evidence": "The canonical policy disables both verify_completion_judge and turn_end_condition. Deterministic loop controls exercise final replies without an extra judge call; no live-model reliability claim.",
+    "expiry": "2026-09-20",
+    "kind": "pipeline/native option",
+    "layer": "stop decision",
+    "name": "verify_completion_judge",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop-completion-policy.harn",
+        "reader": "burin-completion-options"
+      }
+    ],
+    "reason": "Check evidence remains visible without a model backstop that can overrule the final reply.",
+    "verdict": "KEEP-with-expiry"
+  }
+]

@@ -1,0 +1,28 @@
+/** One normalized directory-entry fact owned by the workspace adapter. */
+pub struct WorkspaceDirectoryEntry {
+  name: string
+  path: string
+  is_dir: bool
+}
+
+/** Reject malformed directory rows at the workspace boundary. */
+pub fn workspace_directory_entry_from_value(value: unknown) -> WorkspaceDirectoryEntry? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const name = value.name
+  const path = value.path
+  guard type_of(name) == "string" && type_of(path) == "string" else {
+    return nil
+  }
+  const normalized_name = name.trim()
+  const normalized_path = path.trim()
+  guard normalized_name && normalized_path && type_of(value.is_dir) == "bool" else {
+    return nil
+  }
+  return WorkspaceDirectoryEntry {
+    name: normalized_name,
+    path: normalized_path,
+    is_dir: value.is_dir,
+  }
+}

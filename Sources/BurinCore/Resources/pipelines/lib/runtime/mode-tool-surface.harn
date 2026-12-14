@@ -1,0 +1,162 @@
+/**
+ * The tool-name surface each unified-loop mode serves.
+ *
+ * One table, one owner. `tool_names_for_mode` projects it for the runtime's
+ * policy allowlist and the prompt floor's surface gate (#6867) reads the same
+ * rows, so a mode cannot be served a prompt that names a tool this table does
+ * not give it. `AGENT_TOOL_NAMES` — the write-capable surface — is owned by
+ * `execution-profile.harn`; everything narrower than it lives here.
+ */
+/**
+ * The read-only stance an agent-mode task can request: agent mode's reads with
+ * every write, execution, and delegation tool withheld.
+ */
+pub const AGENT_READONLY_TOOL_NAMES: list<string> = [
+  "look",
+  "search",
+  "scan_workspace",
+  "glob",
+  "bundle",
+  "code_bundle",
+  "web_search",
+  "web_fetch",
+  "current_model",
+  "current_provider",
+  "current_context_window",
+  "current_harn_version",
+  "current_harness",
+]
+
+/**
+ * Plan mode (#411) is the read surface plus two plan-mode-specific tools:
+ * `emit_plan` (terminal — surfaces the structured plan to the host's
+ * plan-approval UI and ends the turn) and `save_user_pref` (durable preference
+ * persistence). `ask_user` is intentionally absent — plan-mode questions go out
+ * as final user-facing text, the model ends its turn, and the user's reply is
+ * the next turn on the same transcript. The "one question at a time" discipline
+ * is enforced by the system-prompt overlay, not a tool.
+ */
+pub const PLAN_TOOL_NAMES: list = [
+  "look",
+  "search",
+  "scan_workspace",
+  "glob",
+  "bundle",
+  "code_bundle",
+  "emit_plan",
+  "save_user_pref",
+  "current_model",
+  "current_provider",
+  "current_context_window",
+  "current_harn_version",
+  "current_harness",
+]
+
+/** Ask mode: reads only, and no planning tools. The narrowest served surface. */
+pub const ASK_TOOL_NAMES: list = [
+  "look",
+  "search",
+  "scan_workspace",
+  "glob",
+  "bundle",
+  "code_bundle",
+  "current_model",
+  "current_provider",
+  "current_context_window",
+  "current_harn_version",
+  "current_harness",
+]
+
+/**
+ * Architect mode (#812) is the broadest read-only / planning surface: the ask
+ * read tools plus `emit_plan` and `save_user_pref` for capturing architectural
+ * decisions. No `edit`, no `run`, no shell — the runtime rejects any
+ * out-of-allowlist tool call with a `tool 'X' exceeds tool ceiling` error
+ * sourced from the same `policy.tools` gate that the worker-role catalog uses.
+ * Architect is a superset of ask (planning is allowed) but a strict subset of
+ * agent (no writes, no execution).
+ */
+pub const ARCHITECT_TOOL_NAMES: list = [
+  "look",
+  "search",
+  "scan_workspace",
+  "glob",
+  "bundle",
+  "code_bundle",
+  "emit_plan",
+  "save_user_pref",
+  "current_model",
+  "current_provider",
+  "current_context_window",
+  "current_harn_version",
+  "current_harness",
+]
+
+/**
+ * Review mode (#M24) is the ask read surface plus two things ask does not get.
+ *
+ * `run` is here because a review finding is only worth acting on when someone
+ * has checked it. The mode's whole contract is that a finding carries an
+ * `evidence_command`, and `verified: true` means the model actually ran that
+ * command this turn. Without `run` every finding would be an assertion, and
+ * the receipt's verified count — the number the scoreboard scores — would
+ * always be zero.
+ * Its background lifecycle tools collect terminal evidence and stop commands
+ * when the review's evidence budget expires.
+ *
+ * `emit_review` is the terminal tool: it writes the findings receipt and ends
+ * the turn, exactly as `emit_plan` does for plan mode.
+ *
+ * No `edit`, no `run_codemod`, no `scaffold`. A reviewer that can rewrite the
+ * code it is reviewing is not a reviewer.
+ */
+pub const REVIEW_TOOL_NAMES: list = [
+  "look",
+  "search",
+  "scan_workspace",
+  "glob",
+  "bundle",
+  "code_bundle",
+  "run",
+  "poll_command",
+  "wait_command",
+  "kill_command",
+  "read_command_output",
+  "emit_review",
+  "read_review_diff",
+  "current_model",
+  "current_provider",
+  "current_context_window",
+  "current_harn_version",
+  "current_harness",
+]
+
+/**
+ * Review mode terminates after a successful `emit_review`, for the same reason
+ * plan mode terminates after `emit_plan`: the receipt is the deliverable, so
+ * continuing past it only spends tokens and risks a second, conflicting write.
+ */
+pub const REVIEW_STOP_AFTER_TOOLS: list = ["emit_review"]
+
+/**
+ * Plan mode terminates after a successful `emit_plan` call. Listing the tool
+ * here is what the Harn agent_loop honours when deciding to stop; the system
+ * prompt overlay just teaches the model that calling it ends the turn. Without
+ * this entry the model could call emit_plan and keep going, which would cost
+ * tokens and pile junk into the next turn's transcript before the user has
+ * approved anything.
+ */
+pub const PLAN_STOP_AFTER_TOOLS: list = ["emit_plan"]
+
+/**
+ * Harn's tool-surface narrowing stays off in every mode. It prunes unused
+ * read-only tools after five model calls, which changes the tool list and the
+ * system prompt in the middle of a tool-use chain. Anthropic binds a signed
+ * thinking block to both, so the next call failed with HTTP 400 ("The block
+ * is bound to a different conversation") and the turn ended with no reply. It
+ * also pruned the read-only stance's own `request_write_access` escape tool.
+ * Re-enable once narrowing only applies at a user-message boundary.
+ */
+pub fn tool_surface_narrowing_config_for_mode(_mode: string) -> dict {
+  return {enabled: false}
+}

@@ -1,0 +1,279 @@
+pub type SwiftResourceArgument = string | nil | {expression: string}
+
+pub type SwiftResourceAccess = {
+  kind: "bundle-lookup",
+  source: string,
+  line?: int,
+  arguments: dict<string, SwiftResourceArgument>,
+} \
+  | {kind: "resource-root", source: string, line?: int, expression: string} \
+  | {kind: "source-path", source: string, line?: int, path: string}
+
+const RESOURCE_PREFIX = "Sources/BurinCore/Resources/"
+
+const RESOURCE_QUERY = """
+((call_expression
+  (navigation_expression
+    suffix: (navigation_suffix
+      suffix: (simple_identifier) @call_name))
+  (call_suffix (value_arguments
+    (value_argument name: (value_argument_label) @label value: (_) @value) @argument))) @call
+  (#any-of? @call_name "url" "path" "urls" "paths"))
+((value_argument name: (value_argument_label) @resource_label) @labelled_argument
+  (#any-of? @resource_label "forResource" "forResourcesWithExtension"))
+((navigation_expression
+  suffix: (navigation_suffix
+    suffix: (simple_identifier) @property_name)) @property
+  (#any-of? @property_name "resourceURL" "bundleURL"))
+(line_string_literal) @literal
+(raw_string_literal) @literal
+((simple_identifier) @identifier
+  (#any-of? @identifier "forResource" "forResourcesWithExtension" "resourceURL" "bundleURL"))
+"""
+
+fn starts(capture: dict) -> int {
+  return to_int(capture.range.start_byte)
+}
+
+/** The number of `#` characters opening a Swift raw string, zero for an ordinary one. */
+fn raw_string_hashes(text: string) -> int {
+  let count = 0
+  while count < len(text) && text[count:count + 1] == "#" {
+    count = count + 1
+  }
+  return count
+}
+
+/**
+ * Returns nil for computed Swift strings, including interpolation.
+ *
+ * A Swift raw string opens with ANY number of `#` and closes with the same
+ * number, and its interpolation escape carries that same count. Measuring the
+ * delimiter rather than assuming one hash matters here: a lookup written
+ * `##"catalog"##` is an ordinary literal to the compiler, and a normalizer that
+ * only knew `#"..."#` returned nil for it, so a literal resource PATH in that
+ * spelling was dropped from the census with nothing recorded to explain it.
+ */
+pub fn swift_literal_string(expression: string) -> string? {
+  const text = expression.trim()
+  const hashes = raw_string_hashes(text)
+  if hashes > 0 {
+    let fence = ""
+    for _ in range(0, hashes) {
+      fence = fence + "#"
+    }
+    if !text.starts_with(fence + "\"") || !text.ends_with("\"" + fence) {
+      return nil
+    }
+    // The opening and closing fences must not be the same characters, or a bare
+    // run of hashes would read as an empty literal.
+    if len(text) < 2 * hashes + 2 {
+      return nil
+    }
+    if text.contains("\\" + fence + "(") {
+      return nil
+    }
+    return text[hashes + 1:len(text) - hashes - 1]
+  }
+  if !text.starts_with("\"") || !text.ends_with("\"") || text.contains("\\(") {
+    return nil
+  }
+  try {
+    const value = json_parse(text)
+    if type_of(value) == "string" {
+      return to_string(value)
+    }
+  } catch (_) {
+  }
+  return nil
+}
+
+fn resource_argument(expression: string) -> SwiftResourceArgument {
+  const literal = swift_literal_string(expression)
+  if literal != nil {
+    return literal
+  }
+  if expression.trim() == "nil" {
+    return nil
+  }
+  return {expression: expression.trim()}
+}
+
+fn validate_parse_health(ast: HarnessAst, source: string, source_path: string, searched: dict) {
+  if searched?.result != "ok" || (searched?.truncated ?? true) {
+    throw "Swift resource census failed or was truncated for " + source_path + ": "
+      + json_stringify(pick(searched, ["result", "details", "truncated", "match_count"]))
+  }
+  const matches = searched.matches ?? []
+  if searched?.had_errors ?? false {
+    const parsed = ast.parse_errors({content: source, language: "swift"})
+    if !(parsed?.supported ?? false) || len(parsed?.errors ?? []) == 0 {
+      throw "Swift resource census cannot locate parse damage in " + source_path
+    }
+    for error in parsed.errors {
+      const overlaps_resource = matches.any(
+        { item ->
+          const capture = item.captures?.resource_label ?? item.captures?.identifier
+          return capture != nil
+            && ["forResource", "forResourcesWithExtension", "resourceURL", "bundleURL"].contains(
+              capture.text,
+            )
+            && to_int(capture.range.start_row) <= to_int(error.end_row)
+            && to_int(capture.range.end_row) >= to_int(error.start_row)
+        },
+      )
+      if overlaps_resource {
+        throw "Swift resource census cannot classify damaged resource syntax in " + source_path
+      }
+    }
+  }
+}
+
+/** Native Swift syntax owns discovery; comments and example strings are not calls. */
+pub fn swift_resource_accesses(
+  ast: HarnessAst,
+  source: string,
+  source_path: string,
+) -> list<SwiftResourceAccess> {
+  const searched = ast.search({source: source, language: "swift", query: RESOURCE_QUERY})
+  validate_parse_health(ast, source, source_path, searched)
+  const matches = searched.matches ?? []
+  const calls = matches.filter({ item -> item.captures?.call != nil })
+  let records: list<SwiftResourceAccess> = []
+  let classified_arguments: set<int> = set()
+  let classified_calls: set<int> = set()
+  for matched in calls {
+    const call = matched.captures.call
+    if classified_calls.contains(starts(call)) {
+      continue
+    }
+    classified_calls = classified_calls.union(set([starts(call)]))
+    let values: dict<string, SwiftResourceArgument> = {}
+    for item in calls {
+      // The query binds each argument to its immediate call, including nesting.
+      if starts(item.captures.call) != starts(call) {
+        continue
+      }
+      values[to_string(item.captures.label.text)] = resource_argument(
+        to_string(item.captures.value.text),
+      )
+      classified_arguments = classified_arguments.union(set([starts(item.captures.argument)]))
+    }
+    if keys(values).contains("forResource") || keys(values).contains("forResourcesWithExtension") {
+      records = records
+        + [
+          {
+            kind: "bundle-lookup",
+            source: source_path,
+            line: to_int(call.range.start_row) + 1,
+            arguments: values,
+          },
+        ]
+    }
+  }
+  for matched in matches {
+    const labelled = matched.captures?.labelled_argument
+    if labelled != nil
+      && ["forResource", "forResourcesWithExtension"].contains(matched.captures.resource_label.text)
+      && !classified_arguments.contains(starts(labelled)) {
+      throw "Swift resource census found an unclassified lookup in " + source_path
+        + ":"
+        + to_string(to_int(labelled.range.start_row) + 1)
+    }
+    const property = matched.captures?.property
+    if property != nil
+      && ["resourceURL", "bundleURL"].contains(matched.captures.property_name.text) {
+      records = records
+        + [
+          {
+            kind: "resource-root",
+            source: source_path,
+            line: to_int(property.range.start_row) + 1,
+            expression: to_string(property.text),
+          },
+        ]
+    }
+    const literal = matched.captures?.literal
+    if literal == nil {
+      continue
+    }
+    const value = swift_literal_string(to_string(literal.text))
+    if value != nil && value.starts_with(RESOURCE_PREFIX) {
+      records = records
+        + [
+          {
+            kind: "source-path",
+            source: source_path,
+            line: to_int(literal.range.start_row) + 1,
+            path: value,
+          },
+        ]
+    }
+  }
+  return records
+}
+
+fn source_paths(process: HarnessProcess, root: string, roots: list<string>) -> list<string> {
+  const listed = process.run(
+    {
+      program: "git",
+      args: ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--"]
+        + roots,
+      cwd: root,
+      sandbox_profile: "workspace_paths",
+    },
+  )
+  if !listed.success {
+    throw "could not enumerate Swift resource sources"
+  }
+  return split(to_string(listed.stdout ?? ""), "\0").filter({ path -> path != "" }).unique().sorted()
+}
+
+/**
+ * A resource root and the path filters that must select it. A delegation is
+ * only real while the filters gating the delegate's jobs still cover its root.
+ */
+pub type ResourceTriggerContract = {root: string, filters: list<string>, reason: string}
+
+/** Repository paths under a resource root, spelled as the path filters see them. */
+pub fn resource_root_inventory(
+  process: HarnessProcess,
+  root: string,
+  prefix: string,
+) -> list<string> {
+  return source_paths(process, root, [prefix])
+}
+
+/** Repository fixtures are inputs even when Package.swift does not copy them. */
+pub fn resource_source_inventory(process: HarnessProcess, root: string) -> list<string> {
+  return resource_root_inventory(process, root, RESOURCE_PREFIX).map(
+    { path -> path[len(RESOURCE_PREFIX):len(path)] },
+  )
+    .to_list()
+}
+
+/** Include new source files while excluding Swift examples copied as resources. */
+pub fn resource_consumer_census(harness: Harness, root: string) -> list<SwiftResourceAccess> {
+  const paths = source_paths(harness.process, root, ["Sources", "Tests"]).filter(
+    { path -> path.ends_with(".swift") && !path.contains("/Resources/") },
+  )
+  if len(paths) == 0 {
+    throw "Swift resource source census is empty"
+  }
+  let records: list<SwiftResourceAccess> = []
+  for path in paths {
+    const source = harness.fs.read_text(path_join(root, path))
+    // Identifier spelling only selects parser candidates. The AST below makes
+    // every semantic decision, including excluding comments and literals.
+    if !["forResource", "resourceURL", "bundleURL", RESOURCE_PREFIX].any(
+      { needle -> source.contains(needle) },
+    ) {
+      continue
+    }
+    records = records + swift_resource_accesses(harness.ast, source, path)
+  }
+  if len(records) == 0 {
+    throw "Swift resource access census is empty"
+  }
+  return records
+}

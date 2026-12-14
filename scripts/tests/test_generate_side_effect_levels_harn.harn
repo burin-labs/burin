@@ -1,0 +1,50 @@
+import {
+  SideEffectLadder,
+  render_side_effect_harn,
+  render_side_effect_rust,
+  side_effect_ladder,
+} from "../generate-side-effect-levels"
+
+fn measured_ladder() -> SideEffectLadder {
+  return side_effect_ladder(
+    {
+      schema: "burin.side_effect_ladder.v1",
+      undeclared: "none",
+      levels: [
+        {wire: "none", rank: 0, mutating: false, child_network: false},
+        {wire: "future_effect", rank: 1, mutating: true, child_network: true},
+      ],
+    },
+  )
+}
+
+pipeline test_effect_projection_preserves_new_protocol_levels(harness: Harness) {
+  const model = measured_ladder()
+  const rust = render_side_effect_rust(model)
+  const harn = render_side_effect_harn(model)
+  assert(rust.contains("\"future_effect\""))
+  assert(harn.contains("| \"future_effect\""))
+  assert(!harn.contains("workspace_write"), "projection must not invent unmeasured levels")
+  assert_eq(render_side_effect_rust(model), rust)
+  assert_eq(render_side_effect_harn(model), harn)
+}
+
+pipeline test_effect_projection_refuses_missing_or_inconsistent_measurement(harness: Harness) {
+  const model = measured_ladder()
+  const first = {wire: "none", rank: 0, mutating: false, child_network: false}
+  const invalid = [
+    model + {levels: []},
+    model + {levels: [first, first + {rank: 1}]},
+    model + {levels: [first + {rank: 1}]},
+    model + {undeclared: "missing"},
+  ]
+  for input in invalid {
+    let refused = false
+    try {
+      side_effect_ladder(input)
+    } catch (_error) {
+      refused = true
+    }
+    assert(refused, "empty, duplicate, reordered or missing-default ladders must fail closed")
+  }
+}

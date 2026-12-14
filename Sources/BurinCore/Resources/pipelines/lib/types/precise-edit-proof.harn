@@ -1,0 +1,133 @@
+import {
+  SchemaContract,
+  schema_contract,
+  schema_contract_check,
+  validation_issue,
+  validation_rule,
+} from "std/schema"
+
+/** Line-anchored excerpts around an edit, changed region, or reported reference. */
+pub type PreciseEditProofSite = {before_line: int, after_line: int, before: string, after: string}
+
+pub type PreciseEditProofSyntax = {
+  status: "passed" | "failed" | "unavailable" | "not_run",
+  engine: string,
+  detail: string,
+}
+
+pub type PreciseEditProofFile = {
+  path: string,
+  site_kind: "edits" | "line_regions" | "references",
+  site_count: int,
+  sites: list<PreciseEditProofSite>,
+  omitted_sites: int,
+  syntax: PreciseEditProofSyntax,
+}
+
+pub type PreciseEditProofPreservedSite = {path: string, line: int, text: string, reason: string}
+
+/** Unavailable means the tool did not measure namesakes, rather than measured zero. */
+pub type PreciseEditProofPreserved = {
+  status: "checked" | "unavailable",
+  site_count: int?,
+  sites: list<PreciseEditProofPreservedSite>,
+  omitted_sites: int,
+}
+
+pub type PreciseEditProofSemantics = {
+  status: "not_run" | "passed" | "failed" | "timed_out" | "unsupported",
+  engine: string,
+  elapsed_ms: int?,
+  detail: string,
+}
+
+/** Host-owned precise-tool facts. Product summaries are rendered separately. */
+pub type PreciseEditProof = {
+  schema: "harn.edit_proof.v1",
+  files: list<PreciseEditProofFile>,
+  file_count: int,
+  site_count: int,
+  preserved: PreciseEditProofPreserved,
+  semantics: PreciseEditProofSemantics,
+}
+
+fn precise_edit_proof_file_counts_match(proof: PreciseEditProof) -> bool {
+  if proof.file_count < 0 || proof.site_count < 0 || proof.file_count != len(proof.files) {
+    return false
+  }
+  let paths: list<string> = []
+  let site_count = 0
+  for file in proof.files {
+    if file.path.trim() == "" || paths.contains(file.path) || file.site_count < 0
+      || file.omitted_sites < 0
+      || file.site_count != len(file.sites) + file.omitted_sites {
+      return false
+    }
+    paths = paths + [file.path]
+    site_count = site_count + file.site_count
+    if (file.syntax.status == "passed" || file.syntax.status == "failed")
+      && file.syntax.engine.trim() == "" {
+      return false
+    }
+    for site in file.sites {
+      if site.before_line < 1 || site.after_line < 1 {
+        return false
+      }
+    }
+  }
+  return proof.site_count == site_count
+}
+
+fn precise_edit_proof_preserved_counts_match(proof: PreciseEditProof) -> bool {
+  const preserved = proof.preserved
+  if preserved.omitted_sites < 0 {
+    return false
+  }
+  if preserved.status == "checked" {
+    if preserved.site_count == nil || preserved.site_count < 0
+      || preserved.site_count != len(preserved.sites) + preserved.omitted_sites {
+      return false
+    }
+  } else if preserved.site_count != nil || len(preserved.sites) != 0
+    || preserved.omitted_sites != 0 {
+    return false
+  }
+  for site in preserved.sites {
+    if site.path.trim() == "" || site.line < 1 || site.reason.trim() == "" {
+      return false
+    }
+  }
+  return true
+}
+
+/** One boundary validates the shape and measured totals for every precise tool. */
+pub fn precise_edit_proof_contract() -> SchemaContract<PreciseEditProof> {
+  const counts_match = validation_rule(
+    "precise_edit_proof_counts_match",
+    fn(proof: PreciseEditProof) -> list<ValidationIssue> {
+      if precise_edit_proof_file_counts_match(proof)
+        && precise_edit_proof_preserved_counts_match(proof)
+        && (proof.semantics.elapsed_ms == nil || proof.semantics.elapsed_ms >= 0)
+        && (proof.semantics.status == "not_run" || proof.semantics.status == "unsupported"
+          || proof.semantics.engine.trim() != "") {
+        return []
+      }
+      return [
+        validation_issue(
+          "precise_edit_proof.inconsistent",
+          "proof totals, line anchors, or elapsed time are inconsistent",
+          "files",
+        ),
+      ]
+    },
+  )
+  return schema_contract(schema_of(PreciseEditProof), [counts_match])
+}
+
+/** Missing, unknown-version, or malformed proof cannot erase an applied edit. */
+pub fn precise_edit_proof_from_value(value: unknown) -> PreciseEditProof? {
+  match schema_contract_check(value, precise_edit_proof_contract()) {
+    Ok(proof) -> { return proof }
+    Err(_) -> { return nil }
+  }
+}

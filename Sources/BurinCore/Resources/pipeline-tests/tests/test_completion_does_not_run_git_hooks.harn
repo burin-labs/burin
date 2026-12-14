@@ -1,0 +1,68 @@
+import { with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { host_process_exec } from "../../pipelines/lib/host/process"
+import { completion_receipt_for_session } from "../../pipelines/lib/runtime/completion-receipt"
+import { burin_completion_verification_gate } from "../../pipelines/lib/runtime/workflow/mod"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { fixture_repo, with_repository } from "./repository_commit_checks_test_helpers"
+
+pipeline test_completion_leaves_repository_hooks_to_an_explicit_commit(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = fixture_repo(
+        harness,
+        root,
+        "#!/bin/sh\necho ran >> .git/completion-hook-probe\nexit 1\n",
+      )
+      const marker = path_join(repo, ".git/completion-hook-probe")
+      const control = host_process_exec(
+        harness,
+        {mode: "argv", argv: ["git", "hook", "run", "pre-commit"], cwd: repo},
+      )
+      assert(!control.success, "the real repository hook must refuse the control")
+      assert_eq(harness.fs.read_text(marker).trim(), "ran")
+      harness.fs.delete(marker)
+      harness.fs.write_text(path_join(repo, "src/app.py"), "print('fixed')\n")
+      const sid = "completion-without-automatic-hooks"
+      seed_session_goal(
+        harness.agent,
+        sid,
+        "Fix the module",
+        {verify_command: "python -m pytest -q"},
+      )
+      const messages = [
+        {role: "tool", name: "edit", content: "Updated src/app.py"},
+        {
+          role: "tool",
+          name: "run",
+          command: "python -m pytest -q",
+          content: "Command succeeded: python -m pytest -q\n1 passed, 0 failed",
+        },
+        {role: "assistant", content: "Fixed the module. <done>${done_sentinel()}</done>"},
+      ]
+      const decision = with_repository(
+        harness.testing,
+        repo,
+        {},
+        { ->
+          burin_completion_verification_gate(
+            harness,
+            {
+              transcript: json_stringify(messages),
+              text: "<done>${done_sentinel()}</done>",
+              stop_reason: "sentinel",
+              session_id: sid,
+            },
+          )
+        },
+      )
+      assert(type_of(decision) != "string" && decision?.confirm != false, to_string(decision))
+      assert(!harness.fs.exists(marker), "completion must not execute repository hooks")
+      const receipt = completion_receipt_for_session(harness.runtime, sid)
+      assert_eq(receipt?.stop_decision?.accepted, true)
+      assert_eq(receipt?.required_checks, [])
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}

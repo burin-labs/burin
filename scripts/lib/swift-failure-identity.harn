@@ -1,0 +1,112 @@
+/** Bind a complete Swift JUnit failure set to its XCTest assertion diagnostics. */
+import { parse_swift_report } from "./swift-test-receipts"
+
+pub type SwiftFailureIdentity = {
+  schema: int,
+  kind: string,
+  digest: string,
+  tests: int,
+  assertions: int,
+}
+
+/** XCTest's completed one-test summary is the assertion-count authority. */
+fn summary_count(summary: string) -> int {
+  const prefix = "Executed 1 test, with "
+  require summary.starts_with(prefix), "XCTest summary does not describe one failed test"
+  const suffix = summary[len(prefix):].split(" failure")
+  require len(suffix) == 2
+    && (unwrap(suffix[1]).starts_with(" (0 unexpected)")
+      || unwrap(suffix[1]).starts_with("s (0 unexpected)")),
+    "XCTest failure summary is malformed or unexpected"
+  const count = to_int(unwrap(suffix[0])) ?? 0
+  require count > 0, "XCTest failure summary has no assertions"
+  return count
+}
+
+/** Refuse a generic, incomplete, ambiguous, or unrecognized test failure. */
+pub fn swift_failure_identity(xml: string, log: string, workspace: string) -> SwiftFailureIdentity {
+  require path_is_absolute(workspace) && workspace != "/",
+    "test workspace is not an absolute checkout"
+  const root = path_normalize(workspace) + "/"
+  const cases = parse_swift_report(xml)
+  require len(cases) > 0, "Swift test report is empty"
+  const failures = cases.filter({ case -> case.status == "failed" || case.status == "errored" })
+    .to_list()
+  require len(failures) > 0 && failures.all({ case -> case.status == "failed" }),
+    "Swift report has no measured XCTest failures"
+  const names = failures.map({ case -> case.classname + "::" + case.name }).to_list()
+  require names.all({ name -> !name.starts_with("::") && !name.ends_with("::") })
+    && len(names.unique()) == len(names),
+    "Swift failures have missing or duplicate test identities"
+  let details: list<string> = []
+  let seen_tests: list<string> = []
+  let started: list<string> = []
+  let finished: list<string> = []
+  let verified: list<string> = []
+  let pending_summary = ""
+  for raw in log.lines() {
+    const line = raw
+    if line.starts_with("Test Case '-[") {
+      const case_line = line[len("Test Case '-["):].split("]' ")
+      require len(case_line) == 2, "XCTest case boundary is malformed"
+      const owner = unwrap(case_line[0]).split(" ")
+      require len(owner) == 2, "XCTest case identity is malformed"
+      const name = unwrap(owner[0]) + "::" + unwrap(owner[1])
+      const outcome = unwrap(case_line[1])
+      if names.contains(name) && outcome == "started." {
+        require pending_summary == "" && !started.contains(name), "XCTest case start is ambiguous"
+        started = started + [name]
+      } else if names.contains(name) && outcome.starts_with("failed ") {
+        require pending_summary == "" && started.contains(name) && !finished.contains(name),
+          "XCTest failure boundary is ambiguous"
+        finished = finished + [name]
+        pending_summary = name
+      }
+    }
+    const summary = trim(line)
+    if pending_summary != "" && summary.starts_with("Executed ") {
+      const count = summary_count(summary)
+      require count == len(seen_tests.filter({ name -> name == pending_summary })),
+        "XCTest assertion capture is incomplete"
+      verified = verified + [pending_summary]
+      pending_summary = ""
+    }
+    if !line.contains(": error:") {
+      continue
+    }
+    const pieces = line.split(": error: -[")
+    require len(pieces) == 2, "an error is not an attributable XCTest assertion"
+    const location = unwrap(pieces[0]).split(":")
+    require len(location) == 2 && unwrap(location[0]).starts_with(root),
+      "assertion source is outside the measured checkout"
+    const file = unwrap(location[0])[len(root):]
+    const number = to_int(unwrap(location[1])) ?? 0
+    require regex_match("^Tests/[A-Za-z0-9_./-]+\\.swift$", file) != nil
+      && path_normalize(file) == file
+      && number > 0,
+      "assertion source or line is invalid"
+    const assertion = unwrap(pieces[1]).split("] : ")
+    require len(assertion) == 2 && trim(unwrap(assertion[1])) != "",
+      "assertion identity or diagnostic is absent"
+    const owner = unwrap(assertion[0]).split(" ")
+    require len(owner) == 2, "assertion has an invalid XCTest identity"
+    const name = unwrap(owner[0]) + "::" + unwrap(owner[1])
+    require names.contains(name) && started.contains(name) && !finished.contains(name),
+      "assertion is outside its failed XCTest case"
+    const identity = json_stringify(
+      {test: name, file: file, line: number, message: unwrap(assertion[1])},
+    )
+    require !details.contains(identity), "assertion identity is duplicated"
+    details = details + [identity]
+    seen_tests = seen_tests + [name]
+  }
+  require pending_summary == "" && names.all({ name -> verified.contains(name) }),
+    "a failed test lacks a complete assertion summary"
+  return {
+    schema: 1,
+    kind: "swift-xctest-v1",
+    digest: sha256(json_stringify(details.sorted())),
+    tests: len(names),
+    assertions: len(details),
+  }
+}

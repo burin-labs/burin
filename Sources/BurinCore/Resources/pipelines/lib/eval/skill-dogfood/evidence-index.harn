@@ -1,0 +1,163 @@
+fn count_headless_load_skill_events(rows: list) -> int {
+  let count = 0
+  for row in rows ?? [] {
+    if row?.load_skill_event_seen ?? false {
+      count = count + 1
+    }
+  }
+  return count
+}
+
+fn count_headless_readable_session_stores(rows: list) -> int {
+  let count = 0
+  for row in rows ?? [] {
+    if row?.conversation?.session_store_readable ?? false {
+      count = count + 1
+    }
+  }
+  return count
+}
+
+fn count_headless_session_events(rows: list) -> int {
+  let count = 0
+  for row in rows ?? [] {
+    count = count + (to_int(row?.conversation?.event_records) ?? 0)
+  }
+  return count
+}
+
+fn headless_artifact_dirs(rows: list) -> list {
+  let dirs: list = []
+  for row in rows ?? [] {
+    const dir = to_string(row?.artifact_dir ?? "").trim()
+    if dir && !dirs.contains(dir) {
+      dirs = dirs + [dir]
+    }
+  }
+  return dirs
+}
+
+fn headless_artifact_files(rows: list) -> list {
+  let files: list = []
+  for row in rows ?? [] {
+    const id = to_string(row?.id ?? "unknown")
+    const mode = to_string(row?.mode ?? "")
+    const artifact_dir = to_string(row?.artifact_dir ?? "").trim()
+    const project_root = to_string(row?.project_root ?? "").trim()
+    const session_store_path = to_string(row?.conversation?.session_store_path ?? "").trim()
+    const llm_artifact_path = to_string(row?.transcript_quality?.llm_artifact?.path ?? "").trim()
+    if artifact_dir || project_root || session_store_path || llm_artifact_path {
+      files = files
+        + [
+          {
+            id: id,
+            mode: mode,
+            artifact_dir: artifact_dir,
+            project_root: project_root,
+            session_store_path: session_store_path,
+            llm_artifact_path: llm_artifact_path,
+          },
+        ]
+    }
+  }
+  return files
+}
+
+fn add_raw_artifact(out: list, id: string, mode: string, kind: string, path: string) -> list {
+  const normalized = to_string(path ?? "").trim()
+  if !normalized {
+    return out
+  }
+  return out
+    + [{id: id, mode: mode, kind: kind, path: normalized}]
+}
+
+fn report_raw_artifacts(report_artifacts: dict) -> list {
+  let out: list = []
+  out = add_raw_artifact(
+    out,
+    "report",
+    "report",
+    "report_json",
+    report_artifacts?.report_json_path ?? "",
+  )
+  out = add_raw_artifact(
+    out,
+    "report",
+    "report",
+    "report_markdown",
+    report_artifacts?.report_markdown_path ?? "",
+  )
+  return out
+}
+
+fn headless_raw_artifacts(rows: list) -> list {
+  let out: list = []
+  for file in headless_artifact_files(rows) {
+    const id = to_string(file?.id ?? "unknown")
+    const mode = to_string(file?.mode ?? "")
+    out = add_raw_artifact(out, id, mode, "artifact_dir", file?.artifact_dir ?? "")
+    out = add_raw_artifact(out, id, mode, "project_root", file?.project_root ?? "")
+    out = add_raw_artifact(out, id, mode, "session_store", file?.session_store_path ?? "")
+    out = add_raw_artifact(out, id, mode, "llm_jsonl", file?.llm_artifact_path ?? "")
+  }
+  return out
+}
+
+pub fn skill_dogfood_overall_status(report: dict) -> string {
+  if to_string(report?.summary?.status ?? "fail") != "pass" {
+    return "fail"
+  }
+  if to_string(report?.live_model_trials_summary?.status ?? "skipped") == "fail" {
+    return "fail"
+  }
+  return "pass"
+}
+
+pub fn skill_dogfood_evidence_index(report: dict, default_card_budget_tokens: int) -> dict {
+  const rows = report?.live_model_trials ?? []
+  const live_summary = report?.live_model_trials_summary ?? {}
+  return {
+    schema_version: 1,
+    overall_status: skill_dogfood_overall_status(report),
+    run_profile: report?.run_profile ?? {},
+    deterministic: {
+      status: report?.summary?.status ?? "fail",
+      passed: report?.summary?.passed ?? 0,
+      total: report?.summary?.total ?? 0,
+      failures: report?.summary?.failures ?? [],
+      max_card_tokens: report?.summary?.max_card_tokens ?? 0,
+      card_budget_tokens: report?.card_budget_tokens ?? default_card_budget_tokens,
+      within_card_budget: (to_int(report?.summary?.max_card_tokens) ?? 0)
+        <= (to_int(report?.card_budget_tokens)
+          ?? default_card_budget_tokens),
+    },
+    headless: {
+      status: live_summary?.status ?? "skipped",
+      passed: live_summary?.passed ?? 0,
+      total: live_summary?.total ?? 0,
+      failures: live_summary?.failures ?? [],
+      load_skill_events_seen: count_headless_load_skill_events(rows),
+      session_stores_readable: count_headless_readable_session_stores(rows),
+      session_events: count_headless_session_events(rows),
+      input_tokens: live_summary?.input_tokens ?? 0,
+      output_tokens: live_summary?.output_tokens ?? 0,
+      cache_read_tokens: live_summary?.cache_read_tokens ?? 0,
+      cache_write_tokens: live_summary?.cache_write_tokens ?? 0,
+      prompt_cache_observations: live_summary?.prompt_cache_observations ?? {},
+      prompt_cache_warnings: live_summary?.prompt_cache_warnings ?? [],
+      prompt_cache_repeat_probe: live_summary?.prompt_cache_repeat_probe ?? {},
+      transcript_quality_passed: live_summary?.transcript_quality_passed ?? 0,
+      transcript_quality_failures: live_summary?.transcript_quality_failures ?? [],
+      transcript_quality_warnings: live_summary?.transcript_quality_warnings ?? [],
+      estimated_context_tokens: live_summary?.estimated_context_tokens ?? 0,
+      artifact_dirs: headless_artifact_dirs(rows),
+      artifact_files: headless_artifact_files(rows),
+    },
+    artifacts: {
+      report: report?.report_artifacts ?? {},
+      raw: report_raw_artifacts(report?.report_artifacts ?? {}) + headless_raw_artifacts(rows),
+    },
+    report_artifacts: report?.report_artifacts ?? {},
+  }
+}

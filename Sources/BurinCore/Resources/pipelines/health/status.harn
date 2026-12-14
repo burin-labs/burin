@@ -1,0 +1,90 @@
+// health/status.harn
+//
+// Ports `burin headless status` to a pipeline. Swift gathers the live
+// workspace-service snapshot and intake status (those live behind
+// process-affine BurinCore APIs and aren't worth re-exposing as host
+// capabilities for one read path) and hands the structured payload
+// through `pipeline_input`. The pipeline owns the rendering — text
+// banner for humans, JSON envelope for `--json` callers.
+import { ProjectIntakeStatus, host_project_intake_status } from "../lib/host/project-intake"
+import { host_set_result } from "../lib/host/runtime"
+import { host_project_root } from "../lib/host/workspace"
+import "../lib/runtime/one-shot"
+
+fn intake_summary_line(intake: ProjectIntakeStatus) -> string {
+  const metadata = if intake.metadata_ready_state {
+    intake.metadata_ready_state
+  } else {
+    "<none>"
+  }
+  const skills_state = if intake.skills_ready {
+    "ready"
+  } else if intake.skills_exist {
+    "stale"
+  } else {
+    "missing"
+  }
+  return "ready=${if intake.ready { "yes" } else { "no" }} metadata=${metadata} skills=${intake.skill_count}(${skills_state}) templates=${intake.template_count}"
+}
+
+fn render_running(workspace: dict, intake: ProjectIntakeStatus) -> string {
+  const {pid = 0, project_root = "", uptime_seconds = 0, languages = [], socket_path: socket = ""} =
+    workspace
+    ?? {}
+  const langs_text = if len(languages) == 0 {
+    "none"
+  } else {
+    join(languages, ", ")
+  }
+  const mins = uptime_seconds / 60
+  const secs = uptime_seconds % 60
+  let lines: list = []
+  lines = lines + ["[burin headless workspace service]"]
+  lines = lines + ["  PID:       ${pid}"]
+  lines = lines + ["  Project:   ${project_root}"]
+  lines = lines + ["  Uptime:    ${mins}m ${secs}s"]
+  lines = lines + ["  LSP:       ${langs_text}"]
+  lines = lines + ["  Socket:    ${socket}"]
+  lines = lines + ["  Intake:    ${intake_summary_line(intake)}"]
+  return join(lines, "\n")
+}
+
+fn render_idle(project: string, intake: ProjectIntakeStatus, workspace: dict) -> string {
+  let lines: list = []
+  lines = lines + ["No workspace service running for this project"]
+  lines = lines + ["Reason: ${workspace?.reason ?? "not running"}"]
+  const degraded = workspace?.degraded_capabilities ?? []
+  if len(degraded) > 0 {
+    lines = lines + ["Degraded capabilities: ${join(degraded, ", ")}"]
+  }
+  lines = lines + ["Intake: ${intake_summary_line(intake)}"]
+  lines = lines + ["Run: burin headless setup --project ${project}"]
+  return join(lines, "\n")
+}
+
+/** Pipeline entry point. Reads `{workspace_service, output_format}`. */
+pipeline health_status(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const workspace = input?.workspace_service ?? {}
+  const reachable = workspace?.reachable ?? false
+  const intake = host_project_intake_status()
+  const project = host_project_root(harness)
+  const output_format = (input?.output_format ?? "text").lower()
+  if output_format == "json" || output_format == "jsonl" {
+    const payload = {
+      action: "status",
+      ok: true,
+      project: project,
+      reachable: reachable,
+      workspace_service: workspace,
+      intake: intake,
+    }
+    host_set_result(harness, json_stringify(payload))
+    return
+  }
+  if reachable {
+    host_set_result(harness, render_running(workspace, intake))
+    return
+  }
+  host_set_result(harness, render_idle(project, intake, workspace))
+}

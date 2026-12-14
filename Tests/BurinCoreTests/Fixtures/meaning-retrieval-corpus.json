@@ -1,0 +1,12 @@
+[
+  {"query":"where does the editor notice new project instructions without scanning every turn?","gold":"Sources/BurinCore/Agent/ProjectConfigWatcher.swift"},
+  {"query":"how does a restarted editor recover agents that are still running?","gold":"Sources/BurinCore/Agent/PersistentSessionRegistry.swift"},
+  {"query":"which component ranks symbols for the plan context?","gold":"Sources/BurinCore/Agent/SymbolRelevance.swift"},
+  {"query":"where does code search select between ripgrep and native scanning?","gold":"Sources/BurinCore/Tools/CoreToolExecutor+Search.swift"},
+  {"query":"what decides which files a workspace search may examine?","gold":"Sources/BurinCore/Tools/WorkspaceSearchScope.swift"},
+  {"query":"how are provider API keys turned into opaque references for the runtime?","gold":"Sources/BurinCore/Security/HarnProviderCredentialBroker.swift"},
+  {"query":"where are failed background context updates retried?","gold":"Sources/BurinCore/Scanner/IncrementalContextMaintenanceCoordinator.swift"},
+  {"query":"what prevents shell commands from deleting the current working directory?","gold":"Sources/BurinCore/Resources/pipelines/lib/tools/run-policy.harn"},
+  {"query":"where are settings entries matched to a person's search terms?","gold":"Sources/BurinCore/Settings/SettingsSearchIndex.swift"},
+  {"query":"where is a problem report saved as a local file to attach to an issue?","gold":"Sources/BurinCore/Support/SupportReport.swift"}
+]

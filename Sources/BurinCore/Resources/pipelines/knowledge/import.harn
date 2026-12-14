@@ -1,0 +1,105 @@
+// knowledge/import.harn
+//
+// Headless import/diagnose renderer for `burin headless import <importer>
+// [--dry-run]` and `diagnose imports`. Host callbacks run the scanner and
+// hand the structured report through `pipeline_input`, and the pipeline selects between the
+// human-readable summary and the canonical JSON envelope.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+fn usage_text() -> string {
+  return join(
+    [
+      "Usage:",
+      "  burin headless import opencode [--dry-run] [--json]",
+      "",
+      "Import writes Burin/Harn-native artifacts and never edits source OpenCode files.",
+    ],
+    "\n",
+  )
+}
+
+fn render_report(report: dict) -> string {
+  const command = to_string(report?.command ?? "")
+  const project = to_string(report?.project_root ?? "")
+  const {dry_run = false, summary = {}} = report ?? {}
+  let lines: list = [
+    "[burin headless] import diagnostics",
+    "",
+    "  command: ${command}",
+    "  project: ${project}",
+    "  dry run: ${if dry_run { "yes" } else { "no" }}",
+    "",
+    "Summary:",
+    "  imported: ${summary?.imported ?? 0}",
+    "  partial: ${summary?.partially_supported ?? 0}",
+    "  unsupported: ${summary?.unsupported ?? 0}",
+    "  risky: ${summary?.risky ?? 0}",
+    "",
+  ]
+  for item in report?.items ?? [] {
+    const status = to_string(item?.status ?? "")
+    const path = to_string(item?.path ?? "")
+    const title = to_string(item?.title ?? "")
+    const item_summary = to_string(item?.summary ?? "")
+    const recommended = to_string(item?.recommended_action ?? "")
+    lines = lines
+      + ["  [${status}] ${path} - ${title}", "    ${item_summary}", "    ${recommended}"]
+  }
+  const planned = report?.planned_writes ?? []
+  if len(planned) > 0 {
+    lines = lines + ["", "Planned writes:"]
+    for path in planned {
+      lines = lines + ["  ${to_string(path ?? "")}"]
+    }
+  }
+  const written = report?.written_paths ?? []
+  if len(written) > 0 {
+    lines = lines + ["", "Written:"]
+    for path in written {
+      lines = lines + ["  ${to_string(path ?? "")}"]
+    }
+  }
+  const skipped = report?.skipped_paths ?? []
+  if len(skipped) > 0 {
+    lines = lines + ["", "Unchanged:"]
+    for path in skipped {
+      lines = lines + ["  ${to_string(path ?? "")}"]
+    }
+  }
+  return join(lines, "\n")
+}
+
+fn render_error(message: string, output_format: string) -> dict {
+  if output_format == "json" || output_format == "jsonl" {
+    const payload = {schema_version: 1, type: "import_error", success: false, error: message}
+    return {ok: false, text: json_stringify(payload), payload: payload}
+  }
+  return {
+    ok: false,
+    text: "Error: ${message}",
+    payload: {schema_version: 1, type: "import_error", success: false, error: message},
+  }
+}
+
+/** Pipeline entry point. Reads `{report, error, usage, output_format}`. */
+pipeline knowledge_import(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const output_format = to_string(input?.output_format ?? "text").lower()
+  if input?.usage {
+    host_set_result(harness, usage_text())
+    return
+  }
+  if input?.error {
+    const error_message = to_string(input?.error ?? "")
+    const result = render_error(error_message, output_format)
+    host_set_result(harness, to_string(result?.text ?? ""))
+    return
+  }
+  const report = input?.report ?? {}
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(harness, json_stringify(report))
+    return
+  }
+  host_set_result(harness, render_report(report))
+}

@@ -1,0 +1,138 @@
+import {
+  context_assembly_mechanisms,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/grounding/context-assembly-liveness"
+import { structural_repo_map_liveness_row } from "./structural-repo-map-liveness"
+import { workspace_outline_liveness_row } from "./workspace-outline-liveness"
+
+/**
+ * Liveness rows for the context-assembly mechanisms.
+ *
+ * The census tracked 52 mechanisms and not one of them answered "did the
+ * workspace outline / project rules / goal-scoped context reach the prompt".
+ * A context mechanism's absence from the trial file therefore read as nothing
+ * at all, which is indistinguishable from "it worked" — the arming failure.
+ *
+ * Every row reports a MEASURED SIZE, not a boolean:
+ *   FIRED    every assembly that reached the mechanism produced bytes.
+ *   INERT    the assembly reached it and it produced NOTHING. A rendered-zero
+ *            block is a bug, never a satisfied condition.
+ *   DORMANT  the mechanism was never reached (no opportunity).
+ *
+ * What that size MEANS is mechanism-specific, and the describe lines say which
+ * — see `assembly_measure_line`. A number printed under the wrong noun is the
+ * same class of defect as no number at all.
+ */
+fn assembly_counter(facts: dict, bucket: string, mechanism: string) -> int {
+  const runtime = facts?.runtime ?? {}
+  const grounding = facts?.grounding_feedback ?? runtime?.grounding_feedback ?? {}
+  return to_int(grounding[bucket]?.[mechanism]) ?? 0
+}
+
+fn opportunities(facts: dict, mechanism: string) -> int {
+  return assembly_counter(facts, "context_assembly_opportunity_counts", mechanism)
+}
+
+fn handled(facts: dict, mechanism: string) -> int {
+  return assembly_counter(facts, "context_assembly_handled_counts", mechanism)
+}
+
+fn entry_total(facts: dict, mechanism: string) -> int {
+  return assembly_counter(facts, "context_assembly_entry_totals", mechanism)
+}
+
+fn rendered_chars(facts: dict, mechanism: string) -> int {
+  return assembly_counter(facts, "context_assembly_rendered_chars_totals", mechanism)
+}
+
+/**
+ * Assemblies whose producer reported there was NOTHING to render.
+ *
+ * INERT is a claim that the mechanism ran and dropped its input. A workspace
+ * with no AGENTS.md/CLAUDE.md/.cursorrules renders an empty project-rules block
+ * for a reason that is not a defect, and the entry count alone states the same
+ * zero for both. That misread is what this counter exists to stop; before it,
+ * every fixture repo without rule files reported INERT_BUG on a healthy run.
+ *
+ * A receipt written before the producer answered contributes nothing here, so an
+ * archived trial keeps exactly the verdict it had.
+ */
+fn source_absent(facts: dict, mechanism: string) -> int {
+  return assembly_counter(facts, "context_assembly_source_absent_counts", mechanism)
+}
+
+/**
+ * Flags whose runtime resolution arms a context-assembly mechanism. A mechanism
+ * with no flag is unconditional: it is armed on every assembly, so `nil` keeps
+ * it out of the "requested but resolved off" arm-drop check while still holding
+ * it to its reached receipt.
+ */
+fn assembly_flag_key(mechanism: string) -> string? {
+  if mechanism == "goal_scoped_context" {
+    return "agent.goal_scoped_context"
+  }
+  return nil
+}
+
+/**
+ * What the receipt's two numbers MEAN differs by mechanism, so the line has to
+ * say which rather than printing "entries" and "rendered chars" over both.
+ *
+ *   project_rules / active_skills
+ *     the block is a single rendered string. `entry_count` is a PRESENCE BIT
+ *     (1 or 0), so its total is the number of assemblies that carried a block,
+ *     never a count of rules or skills. `rendered_chars` is a real size.
+ *     "entries=1" read as one rule; it never meant that.
+ *
+ *   goal_scoped_context
+ *     the emitter records the TARGET COUNT in both fields; no rendered size is
+ *     measured for it. Printing that number again under "rendered chars" stated
+ *     a byte size nothing had measured — the worse of the two, because a small
+ *     count reads as a plausibly small block.
+ */
+fn assembly_measure_line(facts: dict, mechanism: string) -> string {
+  if mechanism == "goal_scoped_context" {
+    return "targets=${to_string(entry_total(facts, mechanism))} (no rendered size is recorded for this mechanism)"
+  }
+  return "assemblies carrying a block=${to_string(entry_total(facts, mechanism))}, rendered chars=${to_string(rendered_chars(facts, mechanism))}"
+}
+
+fn context_assembly_row(mechanism: string) -> dict {
+  return {
+    flag_key: assembly_flag_key(mechanism),
+    label: "context_assembly.${mechanism}",
+    family: "grounding",
+    severity: "high",
+    // Reached means an assembly ran it AND had something for it to render. An
+    // assembly whose input was empty is not an opportunity to deliver bytes.
+    precondition: { facts -> opportunities(facts, mechanism) > source_absent(facts, mechanism) },
+    // FIRED requires bytes on every opportunity. Counting opportunities alone
+    // would let an assembly that rendered an empty block report as reached.
+    fired: { facts ->
+      handled(facts, mechanism) >= opportunities(facts, mechanism)
+        && entry_total(facts, mechanism) > 0
+        && rendered_chars(facts, mechanism) > 0
+    },
+    describe: { facts ->
+      "${mechanism} assemblies=${to_string(opportunities(facts, mechanism))}, delivered=${to_string(handled(facts, mechanism))}, ${assembly_measure_line(facts, mechanism)}, assemblies with no source input=${to_string(source_absent(facts, mechanism))}"
+    },
+  }
+}
+
+/**
+ * Every context-assembly liveness row, in one place so nobody has to ask which
+ * file a context mechanism's row lives in:
+ *   - one row per mechanism the generic assembly receipt covers, generated from
+ *     the emitter's own set so the registry and the receipt cannot disagree;
+ *   - the workspace outline, which keeps its own truncation and inventory
+ *     receipt and its shallow-inventory DEGRADED discriminator;
+ *   - the structural repo map, which keeps its own index-state receipt and its
+ *     cold-index DEGRADED discriminator.
+ *
+ * The outline and the repo map are absent from `context_assembly_mechanisms()`
+ * for the same reason they appear here by hand: one mechanism, one owner.
+ */
+pub fn context_assembly_liveness_rows() -> list<dict> {
+  return context_assembly_mechanisms().map({ mechanism -> context_assembly_row(mechanism) })
+    .to_list()
+    + [workspace_outline_liveness_row(), structural_repo_map_liveness_row()]
+}

@@ -1,0 +1,80 @@
+// Regression coverage: `skill_config_from_markdown` parses SKILL.md
+// frontmatter line-by-line and previously had no handling for YAML block
+// scalars (`>-`, `|`, ...). A real bundled skill,
+// `.claude/skills/review-harn-pipelines/SKILL.md`, writes its `description`
+// as:
+//
+//   description: >-
+//     Code-review Harn (.harn) pipeline changes for Burin/Harn-specific
+//     defect classes ...
+//
+// The old parser took the colon's remainder on the KEY's own line as the
+// whole value, so `description` came back as the literal two characters
+// `>-` and every indented continuation line was either silently dropped
+// (no colon on the line) or, worse, misread as a brand-new frontmatter key
+// whenever a continuation line happened to contain its own colon —
+// `review-harn-pipelines`'s own body has exactly that shape ("Harn (.harn)
+// pipeline changes ... Use when reviewing a diff that touches
+// Sources/BurinCore/Resources/pipelines/**, ...").
+//
+// This fixture reproduces both failure modes in one document: a folded
+// (`>-`) `description` and a folded `when-to-use`, each with an indented
+// continuation line that itself contains a colon.
+import { skill_config_from_markdown } from "../../pipelines/lib/host/adapter"
+
+const FIXTURE_MARKDOWN = """---
+name: multiline-frontmatter-fixture
+description: >-
+  Regression fixture for a folded frontmatter value: it spans several
+  lines and one of them has its own colon, like a URL: https://example.com,
+  which must not be read as a new key.
+when-to-use: >-
+  Use when the task needs: exactly this behavior, not a substring of it.
+license: MIT
+---
+
+# Body
+
+The markdown body is unaffected by frontmatter parsing.
+"""
+
+pipeline test_folded_frontmatter_value_is_joined_not_truncated(harness: Harness) {
+  const config = skill_config_from_markdown(FIXTURE_MARKDOWN)
+  // The bug: description came back as the literal indicator "> -"/">-"
+  // (2 characters) instead of the folded body.
+  assert(
+    config?.description != ">-",
+    "description must not be the raw '>-' block-scalar indicator; got: ${json_stringify(config?.description)}",
+  )
+  assert(
+    (config?.description ?? "").contains("Regression fixture for a folded frontmatter value"),
+    "description must contain the block scalar's first line; got: ${json_stringify(config?.description)}",
+  )
+  assert(
+    (config?.description ?? "").contains("which must not be read as a new key"),
+    "description must contain the block scalar's LAST line, proving every continuation line was collected; got: ${json_stringify(config?.description)}",
+  )
+  // The colon inside a continuation line ("https://example.com,") must not
+  // have been read as a new frontmatter key, which would both corrupt the
+  // description (missing that line's text) and inject a bogus key the
+  // dispatch chain silently ignores.
+  assert(
+    (config?.description ?? "").contains("like a URL: https://example.com,"),
+    "a colon inside a continuation line must stay part of the value, not become a new key; got: ${json_stringify(config?.description)}",
+  )
+  assert(config?.when_to_use != ">-", "when_to_use must not be the raw '>-' block-scalar indicator")
+  assert(
+    (config?.when_to_use ?? "").contains("Use when the task needs: exactly this behavior"),
+    "when_to_use must contain its own continuation line, colon included; got: ${json_stringify(config?.when_to_use)}",
+  )
+  // A plain scalar on the same document must still parse normally —
+  // block-scalar handling must not regress the ordinary case.
+  assert(config?.license == "MIT", "plain scalar frontmatter fields must still parse")
+  assert(config?.name == "multiline-frontmatter-fixture", "name must still parse")
+  // The body must still start after the closing `---`, unaffected by how
+  // many lines the frontmatter values consumed.
+  assert(
+    (config?.prompt ?? "").contains("The markdown body is unaffected"),
+    "body must still be extracted correctly after a folded frontmatter block; got: ${json_stringify(config?.prompt)}",
+  )
+}

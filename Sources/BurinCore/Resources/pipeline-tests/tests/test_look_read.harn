@@ -1,0 +1,1465 @@
+// test_look_read.harn
+//
+// Unit coverage for lib/host/look.harn read/folder paths and the pure scoring
+// helpers. Locks in three fixes found by adversarial transcript mining:
+//   A) intent:"read" with offset:0 (0-based mental model) must clamp to line 1
+//      and the disk fallback must resolve against the project root, not error.
+//   C) a file passed via folder: must show its outline, not "does not exist".
+//   D) look({file}) on a language with NO tree-sitter outline (Go, plain text)
+//      must auto-fall-through to a head-of-file read instead of returning a
+//      redirect the model has to burn a whole turn acting on — the per-file
+//      wasted-turn tax observed in go-test/go-feat transcripts.
+//   E) look({file: <dir>, intent: "read"}) returned an EMPTY string, sending
+//      weak models into a degenerate retry loop until they abandoned lookup and
+//      wrote files blind (go-feat-20260607 idx 33/34, 92/98/104). It must list
+//      the directory instead, just like look({file: <dir>}) (no intent) does.
+//      The same rule applies to look({folder: <dir>, intent: "read"}).
+//   F) intent:"read" output now carries a 1-based line-number gutter so the
+//      read view and edit's line-addressed actions (replace_range/insert_after/
+//      delete_range) share ONE coordinate frame.
+// Plus pure-function coverage that previously had no dedicated test.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  agent_look,
+  agent_look_with_options,
+  agent_look_with_options_result,
+  look_dedup_decision,
+  look_full_text_live,
+  look_note_served_detail,
+  look_search_scope,
+  score_symbol,
+  split_identifier_tokens,
+} from "../../pipelines/lib/host/look"
+import { scored_look_result_from_value, sort_scored } from "../../pipelines/lib/host/look-scoring"
+import {
+  host_read_text,
+  host_record_session_edit,
+  host_write_file,
+} from "../../pipelines/lib/host/workspace"
+
+pipeline test_split_identifier_boundaries(task: any) {
+  assert(
+    to_string(split_identifier_tokens("HTMLParser")) == to_string(["html", "parser"]),
+    "acronym split",
+  )
+  assert(
+    to_string(split_identifier_tokens("get_user_by_id")) == to_string(["get", "user", "by", "id"]),
+    "snake_case split",
+  )
+}
+
+pipeline test_search_scope_shapes(task: any) {
+  assert(look_search_scope("a.go", "") == "a.go", "file scope")
+  assert(look_search_scope("", "dir") == "dir/**/*", "folder glob scope")
+  assert(look_search_scope("", "") == "", "empty scope")
+}
+
+pipeline test_score_symbol_kind_boosts(task: any) {
+  assert(
+    score_symbol("foo", {name: "Foo", kind: "class", file_path: "a", importance: 0.0}, "", "")
+      == 120,
+    "class exact match = 90 + 30",
+  )
+  assert(
+    score_symbol(
+      "foo",
+      {name: "MyFooBar", kind: "function", file_path: "a", importance: 0.0},
+      "",
+      "",
+    )
+      == 60,
+    "substring fn = 40 + 20",
+  )
+  assert(
+    score_symbol("zzz", {name: "Foo", kind: "class", file_path: "a", importance: 0.0}, "", "") == 0,
+    "no match = 0",
+  )
+}
+
+pipeline test_sort_scored_descending(task: any) {
+  const s = sort_scored(
+    [{name: "A", score: 50}, {name: "B", score: 90}, {name: "C", score: 70}].map(
+      { raw -> scored_look_result_from_value(raw) },
+    )
+      .to_list(),
+  )
+  assert(s[0]?.name == "B" && s[1]?.name == "C" && s[2]?.name == "A", "descending by score")
+}
+
+pipeline test_read_preserves_plain_numbered_content(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "anchored.txt")
+      harness.fs.write_text(path, "alpha\nbeta\n")
+      const result = agent_look(harness, {file: path, intent: "read", offset: 1, limit: 2})
+      assert(!result.contains("Content hash:"), "the default read has no hash requirement")
+      assert(result.contains("1\talpha"), "the read must preserve its 1-based coordinate frame")
+    },
+  )
+}
+
+/**
+ * Fix D — the core wasted-turn-tax removal.
+ *
+ * A file whose extension has NO tree-sitter grammar (plain text, config) has an
+ * empty symbol outline, the same signal the old code turned into a "No symbol
+ * outline … use intent: read" redirect. That redirect cost every weak model a
+ * full turn on the FIRST read of every such file. We use a `.txt` fixture here:
+ * `hostlib_ast_symbols` throws on the unknown extension and the `host_call`
+ * fallback (mocked empty) yields no outline, so the fallthrough exercises the
+ * genuine read path. The result must be the file's head content, not an
+ * error/redirect the model has to act on.
+ *
+ * (This previously used a Go fixture on the now-false premise that "the harness
+ * has no Go grammar wired" — restoring the headless AST capability means Go DOES
+ * resolve an outline, so a no-grammar extension is the correct no-outline case.)
+ */
+pipeline test_look_no_outline_falls_through_to_read(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}}],
+        { _ ->
+          const path = path_join(dir, "notes.txt")
+          let body: string = "Run the engine\nprintln hello\nplain prose, no grammar\n"
+          let i: int = 0
+          while i < 220 {
+            body = body + "filler prose line ${i}\n"
+            i = i + 1
+          }
+          harness.fs.write_text(path, body)
+          const result = agent_look(harness, {file: path})
+          assert(!result.starts_with("Error:"), "no-outline look must not error; got: ${result}")
+          assert(
+            !result.starts_with("No symbol outline"),
+            "no-outline look must serve content, not the bare intent:read redirect the model burns a turn on; got: ${result}",
+          )
+          assert(
+            result.contains("no symbol outline"),
+            "no-outline look should note that no outline exists; got: ${result}",
+          )
+          assert(
+            result.contains("Run the engine"),
+            "no-outline look must serve the file's head content directly; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * LARGE files (>200 lines, so the #2115 content-on-first-look path does not
+ * apply) on languages that DO support a tree-sitter outline keep getting
+ * the outline — but the outline must now carry the #2115 escalation
+ * affordance, because the transcripts show models re-issuing the same bare
+ * look (instead of the documented intent escalation) when the result does not
+ * say how to get the actual source.
+ */
+pipeline test_look_with_outline_still_returns_outline(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "ast",
+            method: "symbols",
+            unregistered_ok: true,
+            result: {
+              symbols: [
+                {
+                  name: "Service",
+                  kind: "class",
+                  start_row: 0,
+                  end_row: 9,
+                  signature: "class Service",
+                },
+              ],
+            },
+          },
+        ],
+        { _ ->
+          const path = path_join(dir, "service.py")
+          let body: string = "class Service:\n    pass\n"
+          let i: int = 0
+          while i < 220 {
+            body = body + "# filler line ${i}\n"
+            i = i + 1
+          }
+          harness.fs.write_text(path, body)
+          const result = agent_look(harness, {file: path})
+          assert(
+            result.starts_with("Outline of"),
+            "a large file with outline support must still render the outline; got: ${result}",
+          )
+          assert(
+            result.contains("Service") && result.contains("[class]"),
+            "the rendered outline must list the indexed symbol; got: ${result}",
+          )
+          assert(
+            !result.contains("no symbol outline"),
+            "the outline path must not emit the no-outline fallthrough note; got: ${result}",
+          )
+          assert(
+            result.contains("NOT in your context") && result.contains("intent: \"read\""),
+            "the outline must say the source is not in context and name the escalation call; got: ${result}",
+          )
+          assert(
+            result.contains("intent: \"full_text\""),
+            "the outline must also name the one-symbol full_text escalation; got: ${result}",
+          )
+          assert(
+            !result.contains("SymbolName") && result.contains("query: \"Service\""),
+            "the outline hint must use a real symbol from the outline instead of the placeholder attractor; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * #2115 content-on-first-look: a bare look({ file }) on a SMALL file (≤200
+ * lines) must serve the full numbered source immediately — even when the
+ * language supports an outline. 45% of look results were outline skeletons
+ * and 148 files needed a second/third fetch in the measured corpus; for small
+ * files the outline saves nothing and costs a whole extra round trip.
+ */
+pipeline test_look_small_file_bare_serves_full_content(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "ast",
+            method: "symbols",
+            unregistered_ok: true,
+            result: {
+              symbols: [
+                {
+                  name: "Service",
+                  kind: "class",
+                  start_row: 0,
+                  end_row: 1,
+                  signature: "class Service",
+                },
+              ],
+            },
+          },
+        ],
+        { _ ->
+          const path = path_join(dir, "small_service.py")
+          harness.fs.write_text(path, "import logging\n\nclass Service:\n    pass\n")
+          const result = agent_look(harness, {file: path})
+          assert(
+            !result.starts_with("Outline of"),
+            "a small file must NOT serve an outline skeleton on the first look; got: ${result}",
+          )
+          assert(
+            result.contains("full content"),
+            "the small-file result must say it is the full content; got: ${result}",
+          )
+          assert(
+            result.contains("1\timport logging") && result.contains("3\tclass Service:"),
+            "the small-file result must serve the numbered source (incl. imports); got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_look_line_start_end_aliases_read_range(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "range.txt")
+      harness.fs.write_text(path, "one\ntwo\nthree\nfour\n")
+      const result = agent_look(harness, {file: path, line_start: 2, line_end: 3})
+      assert(result.contains("2\ttwo"), "line_start should become read offset; got: ${result}")
+      assert(result.contains("3\tthree"), "line_end should become read limit; got: ${result}")
+      assert(!result.contains("4\tfour"), "line_end should bound the read range; got: ${result}")
+    },
+  )
+}
+
+pipeline test_look_structured_query_param_returns_repair_feedback(harness: Harness, task: any) {
+  const result = agent_look(harness, {query: {name: "WidgetService"}})
+  assert(result.starts_with("Error:"), "structured query must return a tool error; got: ${result}")
+  assert(
+    result.contains("`query`") && result.contains("dict") && result.contains("string or scalar"),
+    "query error must name the bad parameter, actual type, and expected shape; got: ${result}",
+  )
+  assert(
+    result.contains("look({ query: \"SymbolName\" })"),
+    "query error must include a copyable repair example; got: ${result}",
+  )
+}
+
+pipeline test_look_structured_path_params_return_repair_feedback(harness: Harness, task: any) {
+  const file_result = agent_look(harness, {file: {path: "src/main.swift"}, intent: "read"})
+  assert(
+    file_result.starts_with("Error:"),
+    "structured file must return a tool error; got: ${file_result}",
+  )
+  assert(
+    file_result.contains("`file`") && file_result.contains("dict"),
+    "file error must name file/dict",
+  )
+  const path_result = agent_look(
+    harness,
+    {
+      path: {file: "Sources/Daemon/FileSystemWatcher.swift", intent: "read", offset: 1, limit: 200},
+      reason: "show file content with line numbers",
+    },
+  )
+  assert(
+    path_result.starts_with("Error:"),
+    "structured path must return a tool error; got: ${path_result}",
+  )
+  assert(
+    path_result.contains("`path`") && path_result.contains("dict"),
+    "path error must name path/dict",
+  )
+  const folder_result = agent_look(harness, {folder: {dir: "Sources"}, intent: "read"})
+  assert(
+    folder_result.starts_with("Error:"),
+    "structured folder must return a tool error; got: ${folder_result}",
+  )
+  assert(
+    folder_result.contains("`folder`") && folder_result.contains("dict"),
+    "folder error must name folder/dict",
+  )
+  const intent_result = agent_look(harness, {file: "src/main.swift", intent: ["read"]})
+  assert(
+    intent_result.starts_with("Error:"),
+    "structured intent must return a tool error; got: ${intent_result}",
+  )
+  assert(
+    intent_result.contains("`intent`") && intent_result.contains("list"),
+    "intent error must name intent/list",
+  )
+}
+
+pipeline test_look_scalar_params_coerce_without_runtime_crash(harness: Harness, task: any) {
+  const result = agent_look(harness, {file: 12345, intent: "read"})
+  assert(
+    type_of(result) == "string",
+    "scalar-coerced look result must be a string; got: ${type_of(result)}",
+  )
+  assert(
+    result.contains("12345") || result.starts_with("Error:"),
+    "scalar file parameter must be coerced into normal look dispatch, not crash; got: ${result}",
+  )
+  assert(
+    !result.contains("has no method 'trim'"),
+    "scalar file parameter must not expose a runtime trim failure; got: ${result}",
+  )
+}
+
+/**
+ * A genuinely missing path must still report non-existence — the fallthrough
+ * only triggers for files that exist but have no outline.
+ */
+pipeline test_look_missing_path_still_reports_absent(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}}],
+        { _ ->
+          const result = agent_look(harness, {file: path_join(dir, "does_not_exist.go")})
+          assert(
+            result.contains("does not exist"),
+            "a missing path must still report non-existence; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Fix E — the empty-result loop killer.
+ *
+ * look({ file: <dir>, intent: "read" }) used to return "" (the code index and
+ * disk read both yield nothing for a directory), sending weak models into a
+ * degenerate retry loop until they abandoned lookup and created files blind
+ * (go-feat-20260607 transcript idx 33/34 on pkg/client, 92/98/104 on
+ * internal/store). It must now list the directory, exactly like the no-intent
+ * outline branch already does for look({ file: <dir> }).
+ */
+pipeline test_look_read_on_directory_lists_contents(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}}],
+        { _ ->
+          harness.fs.write_text(path_join(dir, "client.go"), "package client\n")
+          harness.fs.write_text(path_join(dir, "session.go"), "package client\n")
+          const result = agent_look(harness, {file: dir, intent: "read"})
+          assert(result != "", "intent:read on a directory must not return an empty string")
+          assert(
+            !result.starts_with("Error:"),
+            "intent:read on a directory must list contents, not error; got: ${result}",
+          )
+          assert(
+            result.contains("client.go") && result.contains("session.go"),
+            "the directory listing must name its child files; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_look_read_on_folder_lists_contents(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}}],
+        { _ ->
+          harness.fs.write_text(path_join(dir, "client.go"), "package client\n")
+          harness.fs.write_text(path_join(dir, "session.go"), "package client\n")
+          const result = agent_look(harness, {folder: dir, intent: "read"})
+          assert(result != "", "intent:read on folder must not return an empty string")
+          assert(
+            !result.starts_with("Error:"),
+            "intent:read on folder must list contents; got: ${result}",
+          )
+          assert(
+            result.contains("client.go") && result.contains("session.go"),
+            "folder listing must name its child files; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Bug A — the no-outline pagination trap (or-qwen3.6 rust-test, 33-turn loop).
+ *
+ * A `look({ file, offset, limit })` with NO explicit intent on a no-outline
+ * language stays on the outline path and hits look_outline_fallthrough_read.
+ * That helper used to HARDCODE offset:1/limit:120 and serve the head every
+ * time, silently dropping the caller's offset — so a model paginating with
+ * offset:121 got lines 1-120 FOREVER and timed out in a read-loop. The
+ * fallthrough must now honor the caller's offset/limit and return the
+ * requested window, not the head.
+ */
+pipeline test_look_no_outline_honors_pagination(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}}],
+        { _ ->
+          const path = path_join(dir, "big.txt")
+          harness.fs.write_text(path, "one\ntwo\nthree\nfour\nfive\n")
+          const window = agent_look(harness, {file: path, offset: 3, limit: 2})
+          assert(
+            !window.starts_with("Error:"),
+            "paginated no-outline look must not error; got: ${window}",
+          )
+          assert(
+            window.contains("3\tthree") && window.contains("4\tfour"),
+            "paginated no-outline look must return the requested window (lines 3-4), not the head; got: ${window}",
+          )
+          assert(
+            !window.contains("1\tone") && !window.contains("5\tfive"),
+            "paginated no-outline look must not leak the head or lines outside the window; got: ${window}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// 5 lines so a window starting at line 3 is unambiguous.
+// No explicit intent — the bare-file outline path with a window.
+/**
+ * A bare `look({ file })` with NO offset on a LARGE no-outline file must keep
+ * serving the head plus the "use intent: read offset: N" hint — the existing
+ * wasted-turn-tax fix (Fix D) is preserved; only the paginated case changed.
+ * (Small no-outline files now serve their FULL content via the #2115
+ * content-on-first-look path instead.)
+ */
+pipeline test_look_no_outline_bare_still_serves_head(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}}],
+        { _ ->
+          const path = path_join(dir, "head.txt")
+          let body: string = "first\nsecond\nthird\n"
+          let i: int = 0
+          while i < 220 {
+            body = body + "filler line ${i}\n"
+            i = i + 1
+          }
+          harness.fs.write_text(path, body)
+          const result = agent_look(harness, {file: path})
+          assert(
+            result.contains("1\tfirst") && result.contains("first"),
+            "a bare no-outline look must still serve the head from line 1; got: ${result}",
+          )
+          assert(
+            result.contains("no symbol outline"),
+            "a bare no-outline look should still note that no outline exists; got: ${result}",
+          )
+          assert(
+            result.contains("for more"),
+            "the truncated head must keep the pagination affordance; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Fix F — shared coordinate frame.
+ *
+ * intent:"read" now prefixes each line with its 1-based line number and a tab,
+ * so the read view and edit's line-addressed actions (replace_range/
+ * insert_after/insert_before/delete_range, all 1-based) read off ONE coordinate frame. A
+ * windowed read (offset 2, limit 2) must number from the requested offset, not
+ * from 1.
+ */
+pipeline test_look_read_emits_one_based_line_gutter(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}}],
+        { _ ->
+          const path = path_join(dir, "lines.txt")
+          harness.fs.write_text(path, "alpha\nbravo\ncharlie\ndelta\n")
+          const full = agent_look(harness, {file: path, intent: "read"})
+          assert(
+            full.contains("1\talpha"),
+            "the first line must carry a 1-based gutter; got: ${full}",
+          )
+          assert(
+            full.contains("2\tbravo") && full.contains("4\tdelta"),
+            "subsequent lines must carry their 1-based numbers; got: ${full}",
+          )
+          const window = agent_look(harness, {file: path, intent: "read", offset: 2, limit: 2})
+          assert(
+            window.contains("2\tbravo") && window.contains("3\tcharlie"),
+            "a windowed read must number from the requested offset; got: ${window}",
+          )
+          assert(
+            !window.contains("alpha") && !window.contains("delta"),
+            "a windowed read must not leak lines outside the range; got: ${window}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * OUTPUT-MANAGEMENT (truncation context): a WINDOWED `intent:read` (explicit
+ * `limit`) that served a FULL window on a file with MORE lines must carry an
+ * EXACT, copy-pasteable continuation call so the model never edits against a
+ * half-seen file with no way to page the rest. A window that reached EOF (served
+ * < limit) carries NO note — the model already has the tail.
+ */
+pipeline test_look_windowed_read_emits_continuation_when_more_remains(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}}],
+        { _ ->
+          const path = path_join(dir, "windowed.txt")
+          let body: string = ""
+          let i: int = 1
+          while i <= 40 {
+            body = body + "line ${to_string(i)}\n"
+            i = i + 1
+          }
+          harness.fs.write_text(path, body)
+          const window = agent_look(harness, {file: path, intent: "read", offset: 1, limit: 10})
+          assert(
+            window.contains("1\tline 1") && window.contains("10\tline 10"),
+            "the requested window must be served; got: ${window}",
+          )
+          assert(
+            window.contains("the file may continue"),
+            "a full window with more lines remaining must note the file continues; got: ${window}",
+          )
+          assert(
+            window.contains("look({ file: ")
+              && window.contains("windowed.txt")
+              && window.contains("intent: \"read\", offset: 11, limit: 10 })"),
+            "the continuation must name the EXACT next look(...) call (offset 11, limit 10); got: ${window}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// Read lines 1-10 of a 40-line file: the window FILLS, more remains.
+// The continuation must be an EXACT, copy-pasteable look(...) call paging
+// the NEXT region (offset 11, same limit) — not a vague "read more".
+/**
+ * NEGATIVE: a windowed read whose window reaches EOF (served fewer lines than the
+ * requested limit) must NOT emit the continuation note — there is nothing more to
+ * fetch and a spurious "the file may continue" would mislead.
+ */
+pipeline test_look_windowed_read_at_eof_has_no_continuation(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}}],
+        { _ ->
+          const path = path_join(dir, "short.txt")
+          harness.fs.write_text(path, "alpha\nbravo\ncharlie\n")
+          const window = agent_look(harness, {file: path, intent: "read", offset: 1, limit: 100})
+          assert(
+            window.contains("1\talpha") && window.contains("3\tcharlie"),
+            "the full short file must be served; got: ${window}",
+          )
+          assert(
+            !window.contains("the file may continue"),
+            "a window that reached EOF must NOT claim the file continues; got: ${window}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * NEGATIVE (exact boundary): a windowed read whose window EXACTLY fills `limit`
+ * AND lands ON the file's last line must NOT emit a continuation — the next
+ * offset would be past EOF. Guards against a "window filled, so assume more"
+ * heuristic pointing the model at a non-existent region (a 3-line file read with
+ * offset:2, limit:2 serves lines 2-3 and ends at EOF).
+ */
+pipeline test_look_windowed_read_filling_window_at_eof_has_no_continuation(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}}],
+        { _ ->
+          const path = path_join(dir, "exact.txt")
+          harness.fs.write_text(path, "alpha\nbravo\ncharlie\n")
+          const window = agent_look(harness, {file: path, intent: "read", offset: 2, limit: 2})
+          assert(
+            window.contains("2\tbravo") && window.contains("3\tcharlie"),
+            "the boundary window must serve lines 2-3; got: ${window}",
+          )
+          assert(
+            !window.contains("the file may continue"),
+            "a filled window landing ON the last line must NOT claim the file continues; got: ${window}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// offset 2, limit 2 → serves lines 2-3; the window FILLS (2 == limit) but
+// line 3 is the last line, so nothing remains.
+// Request 100 lines of a 3-line file: the window does NOT fill (EOF).
+// ─── Redundant-read dedup (turn-count / context-growth convergence lever) ───
+/**
+ * A byte-identical content read of an UNMODIFIED file, repeated within the
+ * recency window AND whose prior result actually carried the content, points
+ * back instead of re-sending — and only then is the "already in the
+ * conversation above" claim true (#2115 honesty fix: 54/81 live pointer
+ * firings had an outline-only prior, making the claim false).
+ */
+pipeline test_look_dedup_points_back_on_unmodified_repeat(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "session", method: "changed_paths", unregistered_ok: true, result: []}],
+        { _ ->
+          const path = path_join(dir, "dedup_unmod_alpha.go")
+          harness.fs.write_text(path, "package alpha\nfunc Run() {}\n")
+          const k = "read|${path}||0|0"
+          const first = look_dedup_decision(harness, path, k, path)
+          assert(to_string(first.action ?? "") == "", "first read must NOT dedup")
+          look_note_served_detail(pick(harness, ["agent", "runtime"]), k, "content", path)
+          const second = look_dedup_decision(harness, path, k, path)
+          assert(
+            to_string(second.action ?? "") == "pointer",
+            "identical re-read after a CONTENT-bearing result must point back; got: ${to_string(second)}",
+          )
+          const msg = to_string(second.message ?? "")
+          assert(
+            msg.contains("already in the conversation above"),
+            "the pointer may claim in-context presence only after content was served; got: ${msg}",
+          )
+          assert(
+            msg.contains("intent: \"full_text\""),
+            "the pointer must name the full_text escalation for deeper detail; got: ${msg}",
+          )
+          assert(
+            !msg.contains("SymbolName") && msg.contains("query: \"Run\"")
+              && msg.contains("another real name from the current outline"),
+            "the pointer must use a real outline symbol and avoid the placeholder attractor; got: ${msg}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * #2115 core fix: when the dedup matches but the PRIOR result was
+ * OUTLINE-ONLY, the repeat is the model telling us the outline was not enough
+ * — the decision must be a one-step escalation to full content, never the
+ * reuse pointer (whose "already in the conversation" claim would be false).
+ * An un-noted record (no detail recorded) must also escalate, not point.
+ */
+pipeline test_look_dedup_outline_prior_escalates(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "session", method: "changed_paths", unregistered_ok: true, result: []}],
+        { _ ->
+          const path = path_join(dir, "dedup_outline_beta.go")
+          harness.fs.write_text(path, "package beta\nfunc Run() {}\n")
+          const k = "|${path}||0|0"
+          assert(
+            to_string(look_dedup_decision(harness, path, k, path).action ?? "") == "",
+            "first read must NOT dedup",
+          )
+          look_note_served_detail(pick(harness, ["agent", "runtime"]), k, "outline", path)
+          const second = look_dedup_decision(harness, path, k, path)
+          assert(
+            to_string(second.action ?? "") == "escalate",
+            "a repeat after an outline-only result must escalate to content, not refuse; got: ${to_string(second)}",
+          )
+          const unkn = "|${path}|unnoted|0|0"
+          assert(
+            to_string(look_dedup_decision(harness, path, unkn, path).action ?? "") == "",
+            "first read records",
+          )
+          const repeat = look_dedup_decision(harness, path, unkn, path)
+          assert(
+            to_string(repeat.action ?? "") == "escalate",
+            "a repeat with NO noted detail must escalate (never falsely claim content is in context); got: ${to_string(repeat)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// A REAL on-disk file whose bytes stay put between the two reads: the
+// size|mtime fingerprint matches, so the dedup is free to point back.
+/**
+ * Safety: a file edited this session (in session.changed_paths) must NEVER be
+ * deduped — its content may have changed, so a re-read must always run fresh.
+ */
+pipeline test_look_dedup_never_suppresses_edited_file(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "session",
+        method: "changed_paths",
+        unregistered_ok: true,
+        result: ["dedup_edited_beta.go"],
+      },
+    ],
+    { _ ->
+      const k = "read|dedup_edited_beta.go||1|200"
+      assert(
+        to_string(look_dedup_decision(harness, "dedup_edited_beta.go", k, k).action ?? "") == "",
+        "first read",
+      )
+      look_note_served_detail(pick(harness, ["agent", "runtime"]), k, "content", k)
+      assert(
+        to_string(look_dedup_decision(harness, "dedup_edited_beta.go", k, k).action ?? "") == "",
+        "an edited file must re-read fresh, never dedup (content may have changed)",
+      )
+    },
+  )
+}
+
+/**
+ * Regression: dedup must NOT suppress a re-read after an EXTERNAL (subprocess)
+ * mutation, and must never assert the file "has not changed".
+ *
+ * The exact state after `run({ command: "gofmt -w main.go" })`: the run() tool
+ * records nothing in session.changed_paths (only write_file/delete_file do), so
+ * the tool-driven change set is EMPTY — yet the on-disk bytes were rewritten.
+ * The size|mtime fingerprint captured at the first read no longer matches, so
+ * the corrective re-read must run fresh rather than point the model back to its
+ * stale in-context copy with a false "has not changed since" claim it cannot
+ * detect. We mock changed_paths -> [] to pin that post-external-mutation state.
+ */
+pipeline test_look_dedup_never_suppresses_external_mutation(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "session", method: "changed_paths", unregistered_ok: true, result: []}],
+        { _ ->
+          const path = path_join(dir, "main.go")
+          harness.fs.write_text(path, "package main\nfunc  main(){}\n")
+          const k = "read|${path}||0|0"
+          assert(
+            to_string(look_dedup_decision(harness, path, k, path).action ?? "") == "",
+            "first read must NOT dedup",
+          )
+          look_note_served_detail(pick(harness, ["agent", "runtime"]), k, "content", path)
+          harness.fs.write_text(path, "package main\n\nfunc main() {}\n")
+          const p = look_dedup_decision(harness, path, k, path)
+          assert(
+            to_string(p.action ?? "") == "",
+            "a re-read after an external on-disk mutation must run fresh, never dedup; got: ${to_string(p)}",
+          )
+          assert(
+            !to_string(p.message ?? "").contains("has not changed since"),
+            "the dedup must never assert an externally-mutated file is unchanged; got: ${to_string(p)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// External reformat (gofmt -w) rewrites the bytes — same key, different
+// on-disk content, and an EMPTY tool-driven changed_paths set.
+/**
+ * Regression: on the Rust TUI/headless EVAL surface `session.changed_paths` is
+ * ALWAYS null → [] (only the Swift macOS IDE serves it), so the host capability
+ * can never report an edit. The redundant-read dedup must still NOT suppress a
+ * post-edit re-read on that surface — otherwise a stale reuse pointer hides the
+ * agent's own edit and can drive a follow-up edit off a pre-edit coordinate
+ * frame. The pipeline-level write/delete funnel records the edit independently
+ * of the host capability, so `look_file_changed` stays correct on every surface.
+ *
+ * Mocks `session.changed_paths → []` to exercise the eval surface explicitly
+ * (the sibling test above mocks `["..."]`, i.e. the Swift-IDE world, and never
+ * hits this []-case).
+ */
+pipeline test_look_dedup_never_suppresses_after_funnel_edit_on_eval_surface(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "session", method: "changed_paths", unregistered_ok: true, result: []}],
+    { _ ->
+      const k = "read|dedup_eval_surface.go||1|120"
+      assert(
+        to_string(look_dedup_decision(harness, "dedup_eval_surface.go", k, k).action ?? "") == "",
+        "first read must NOT dedup (records the key)",
+      )
+      look_note_served_detail(pick(harness, ["agent", "runtime"]), k, "content", k)
+      host_record_session_edit(harness.agent, "dedup_eval_surface.go")
+      assert(
+        to_string(look_dedup_decision(harness, "dedup_eval_surface.go", k, k).action ?? "") == "",
+        "post-edit re-read on the eval surface must re-read fresh, never suppress (the funnel-recorded edit must count even when session.changed_paths is [])",
+      )
+    },
+  )
+}
+
+// Simulate the user-visible edit the agent just made: the write/delete
+// funnel records it here even though `session.changed_paths` is [].
+/**
+ * End-to-end through the real write funnel: a user-visible `host_write_file`
+ * (emit_marker defaults to true) must register the path as edited so a
+ * subsequent identical read is not deduped — even with `session.changed_paths`
+ * forced to [] (the eval surface).
+ */
+pipeline test_look_dedup_respects_host_write_file_on_eval_surface(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "workspace", method: "project_root", unregistered_ok: true, result: ""},
+          {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+        ],
+        { _ ->
+          const path = path_join(dir, "funnel_edit.go")
+          harness.fs.write_text(path, "package main\n\nfunc main() {}\n")
+          const k = "read|${path}||1|120"
+          assert(
+            to_string(look_dedup_decision(harness, path, k, path).action ?? "") == "",
+            "first read must NOT dedup",
+          )
+          look_note_served_detail(pick(harness, ["agent", "runtime"]), k, "content", path)
+          const write_result = host_write_file(
+            harness,
+            path,
+            "package main\n\nfunc main() { x := 1 }\n",
+            true,
+          )
+          assert(write_result.success, "host_write_file must succeed in the temp dir")
+          assert(
+            to_string(look_dedup_decision(harness, path, k, path).action ?? "") == "",
+            "a file just written via host_write_file must re-read fresh, never dedup",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * #2115 end-to-end through agent_look: a LARGE outline-bearing file. The first
+ * bare look serves the outline; the identical second look must serve the FULL
+ * content (the escalation), never the refusal pointer — in 54/81 live pointer
+ * firings the prior was outline-only and the false "already in the
+ * conversation" steer caused a wrong-import write in one run. The third
+ * identical look (content now genuinely in context) gets the honest pointer.
+ */
+pipeline test_look_repeat_after_outline_serves_content_then_pointer(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "ast",
+            method: "symbols",
+            unregistered_ok: true,
+            result: {
+              symbols: [
+                {
+                  name: "System",
+                  kind: "class",
+                  start_row: 2,
+                  end_row: 3,
+                  signature: "class System",
+                },
+              ],
+            },
+          },
+          {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+        ],
+        { _ ->
+          const path = path_join(dir, "system.py")
+          let body: string = "import logging\n\nclass System:\n    pass\n"
+          let i: int = 0
+          while i < 220 {
+            body = body + "# filler line ${i}\n"
+            i = i + 1
+          }
+          harness.fs.write_text(path, body)
+          const first = agent_look_with_options(harness, {file: path}, {conversation_id: path})
+          assert(
+            first.starts_with("Outline of"),
+            "first bare look at a large file serves the outline; got: ${first}",
+          )
+          const second = agent_look_with_options(harness, {file: path}, {conversation_id: path})
+          assert(
+            !second.contains("already in the conversation above"),
+            "the repeat after an outline-only result must NOT emit the reuse pointer; got: ${second}",
+          )
+          assert(
+            second.contains("1\timport logging") && second.contains("Serving the full content"),
+            "the repeat after an outline-only result must serve the full numbered source; got: ${second}",
+          )
+          const third = agent_look_with_options(harness, {file: path}, {conversation_id: path})
+          assert(
+            third.contains("already in the conversation above"),
+            "once the content was actually served, the next identical look gets the honest pointer; got: ${third}",
+          )
+          assert(
+            !third.contains("1\timport logging"),
+            "the pointer must not re-send the content; got: ${third}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * #2115 end-to-end honesty pin for the SMALL-file path: the first bare look
+ * already serves the full content, so an identical repeat gets the reuse
+ * pointer — and there its "already in the conversation above" claim is true.
+ */
+pipeline test_look_repeat_after_small_file_content_points_back(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}},
+          {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+        ],
+        { _ ->
+          const path = path_join(dir, "tiny.go")
+          harness.fs.write_text(path, "package main\n\nimport \"log/slog\"\n\nfunc main() {}\n")
+          const first = agent_look_with_options(harness, {file: path}, {conversation_id: path})
+          assert(
+            first.contains("full content") && first.contains("3\timport \"log/slog\""),
+            "first bare look at a small file serves the full numbered content; got: ${first}",
+          )
+          const second = agent_look_with_options(harness, {file: path}, {conversation_id: path})
+          assert(
+            second.contains("already in the conversation above"),
+            "the repeat after full content was served gets the honest reuse pointer; got: ${second}",
+          )
+          assert(
+            !second.contains("3\timport"),
+            "the pointer must not re-send the content; got: ${second}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A3 — cross-intent dedup. The dedup key previously embedded the RAW intent
+ * verb, so `look({file, intent: "full_text"})` then a bare `look({file})` —
+ * both serving the SAME numbered full source — computed DIFFERENT keys and the
+ * dedup never matched (measured ~85% leak; the harness's own post-edit nudge
+ * says `full_text` while the model habitually does bare `look`, guaranteeing
+ * the split). The key now normalizes the equivalent full-content verbs to one
+ * bucket, so the second read fires the reuse pointer regardless of verb.
+ */
+pipeline test_look_dedup_collapses_equivalent_full_content_intents(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}},
+          {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+        ],
+        { _ ->
+          const path = path_join(dir, "tiny.go")
+          harness.fs.write_text(path, "package main\n\nimport \"log/slog\"\n\nfunc main() {}\n")
+          const first = agent_look_with_options(
+            harness,
+            {file: path, intent: "full_text"},
+            {conversation_id: path},
+          )
+          assert(
+            first.contains("3\timport \"log/slog\""),
+            "first full_text look serves the full numbered content; got: ${first}",
+          )
+          const second = agent_look_with_options(harness, {file: path}, {conversation_id: path})
+          assert(
+            second.contains("already in the conversation above"),
+            "a bare look after a full_text read of the same file must fire the reuse pointer (cross-intent dedup); got: ${second}",
+          )
+          assert(
+            !second.contains("3\timport"),
+            "the pointer must not re-send the content; got: ${second}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Query-bearing default lookup and query-bearing full_text lookup are NOT
+ * equivalent. The default path serves symbol/index detail; full_text serves the
+ * symbol's exact source. The dedup key may collapse whole-file full-content
+ * aliases, but it must not let a prior detail lookup suppress source extraction.
+ */
+pipeline test_look_dedup_keeps_symbol_detail_and_source_distinct(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "project",
+            method: "symbol_index",
+            unregistered_ok: true,
+            result: [
+              {
+                name: "beta",
+                kind: "function",
+                file_path: path_join(dir, "extract_target.rs"),
+                line: 5,
+                signature: "pub fn beta() -> i32",
+              },
+            ],
+          },
+          {capability: "lsp", method: "hover", unregistered_ok: true, result: {contents: ""}},
+          {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+        ],
+        { _ ->
+          const path = path_join(dir, "extract_target.rs")
+          harness.fs.write_text(
+            path,
+            "pub fn alpha() -> i32 {\n    1\n}\n\npub fn beta() -> i32 {\n    alpha() + 1\n}\n",
+          )
+          const detail = agent_look(harness, {file: path, query: "beta"})
+          assert(
+            detail.contains("Symbol: beta"),
+            "default file+query lookup must serve symbol detail; got: ${detail}",
+          )
+          assert(
+            !detail.contains("## beta"),
+            "default file+query detail must not masquerade as exact source; got: ${detail}",
+          )
+          const source = agent_look(harness, {file: path, query: "beta", intent: "full_text"})
+          assert(
+            !source.contains("already in the conversation above"),
+            "full_text after symbol detail must not be deduped to a reuse pointer; got: ${source}",
+          )
+          assert(
+            source.contains("## beta") && source.contains("pub fn beta() -> i32")
+              && source.contains("alpha() + 1"),
+            "full_text after symbol detail must serve exact source; got: ${source}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// First read via the explicit full_text verb serves the full content.
+// A bare `look({file})` (no intent) is an EQUIVALENT full-content read —
+// it must dedup against the prior full_text read, not split the key.
+/**
+ * A3 don't-over-collapse guard. The intent normalization must NOT falsely
+ * dedup reads that serve DIFFERENT content. A ranged read (offset/limit) and a
+ * query/grep-shaped read keep distinct keys via their own key components, so a
+ * bare full read followed by a ranged read of the same file is NOT suppressed.
+ */
+pipeline test_look_dedup_keeps_distinct_content_reads_distinct(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}},
+          {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+        ],
+        { _ ->
+          const path = path_join(dir, "ranged.go")
+          let body: string = "package main\n"
+          let i: int = 0
+          while i < 40 {
+            body = body + "// line ${to_string(i)}\n"
+            i = i + 1
+          }
+          harness.fs.write_text(path, body)
+          const _ = agent_look(harness, {file: path})
+          const ranged = agent_look(harness, {file: path, line_start: 10, line_end: 12})
+          assert(
+            !ranged.contains("already in the conversation above"),
+            "a ranged read after a full read must NOT be falsely deduped (different content); got: ${ranged}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// Full read first.
+// A RANGED read of the same file serves DIFFERENT content (a slice) — it
+// must NOT be falsely deduped to the prior full read's pointer.
+/**
+ * Fix G — actionable past-EOF diagnostic (cheap-model turn-budget guard).
+ *
+ * When a model reads line ranges after an edit shifts line numbers, the
+ * requested start frequently lands past the file's last line. Previously the
+ * result was a SILENT EMPTY string — indistinguishable from "the file is
+ * empty" — causing cheap models to retry the same read repeatedly until the
+ * turn budget ran out. The read path must now return an actionable diagnostic
+ * that names the file's actual line count and suggests a valid range.
+ *
+ * Two sub-cases:
+ *  (a) disk-fallback path: code index returns nil, host_read_text is used.
+ *  (b) in-range valid read: an in-range read must return content, not the
+ *      diagnostic (regression guard).
+ */
+pipeline test_look_read_past_eof_returns_diagnostic(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}}],
+        { _ ->
+          const path = path_join(dir, "short.txt")
+          harness.fs.write_text(path, "line one\nline two\nline three")
+          const result = agent_look(harness, {file: path, intent: "read", offset: 120, limit: 50})
+          assert(
+            result.starts_with("Error:"),
+            "past-EOF read must return an Error: diagnostic, not an empty string; got: ${result}",
+          )
+          assert(
+            result.contains("has 3 line(s)") && result.contains("requested start 120"),
+            "the diagnostic must name the file's actual line count (3) and the bad start (120); got: ${result}",
+          )
+          assert(
+            result.contains("past EOF"),
+            "the diagnostic must say the start is past EOF; got: ${result}",
+          )
+          assert(
+            result.contains("offset: 1"),
+            "the diagnostic must suggest a valid read call; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// Start well past the end — 3-line file, request from line 120
+/**
+ * Fix — stale post-edit read (the edit→read→fix loop breaker).
+ *
+ * Real eval evidence: a model edited a file up to 557 lines (the `edit` result
+ * confirmed `557 lines`), then `look({ offset: 434 })` to read the region it
+ * just added returned "has 431 line(s); requested start 434 is past EOF"
+ * THIRTY-EIGHT times — a direct contradiction (edit saw 557, look saw the
+ * pre-edit 431) that sent the model into a ~40-turn re-read thrash to the turn
+ * cap. Root cause: look's raw-read path (and its past-EOF line-count guard) drew
+ * from look's MEMOIZED read cache — after an edit that cache still held the
+ * PRE-edit bytes, so the served view and the line count were both stale.
+ *
+ * This exercises the exact coherence mechanism DETERMINISTICALLY: the memoized
+ * `host_read_text` cache genuinely goes stale after an off-funnel on-disk grow
+ * (asserted directly below), and `look_full_text_live` — the freshness gate the
+ * raw-read path and the past-EOF guard now share — must return the LIVE grown
+ * bytes for a file the session change signal marks as edited, never the stale
+ * cached short view. Pre-fix the raw-read path used `host_read_text` unguarded
+ * and would serve the stale bytes / a false past-EOF; post-fix the change signal
+ * forces a fresh disk read.
+ *
+ * (The persistent code index is the OTHER post-edit lag source in the real
+ * runtime; the unit harness's `hostlib_code_index_read_range` reads live from
+ * disk, so index lag is not reproducible here — the look.harn gate skips the
+ * index for a changed file so a warm-index lag is covered too, and a host-level
+ * index invalidation would additionally fix every other index reader.)
+ */
+@serial(group: "codeindex")
+pipeline test_look_read_after_edit_serves_fresh_not_stale_eof(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "session", method: "changed_paths", unregistered_ok: true, result: []}],
+        { _ ->
+          const path = path_join(dir, "writer.txt")
+          harness.fs.write_text(path, "line one\nline two\nline three\n")
+          const pre = look_full_text_live(harness, path, path)
+          assert(
+            len(pre.split("\n")) <= 4,
+            "the pre-edit read must see the short file; got ${to_string(len(pre.split("\n")))} lines",
+          )
+          let grown: string = ""
+          let i: int = 1
+          while i <= 30 {
+            grown = grown + "grown line ${to_string(i)}\n"
+            i = i + 1
+          }
+          harness.fs.write_text(path, grown)
+          assert(
+            len(host_read_text(harness, path).split("\n")) <= 4,
+            "precondition: the memoized read cache must still hold the stale short view after an off-funnel grow",
+          )
+          host_record_session_edit(harness.agent, path)
+          const live = look_full_text_live(harness, path, path)
+          assert(
+            len(live.split("\n")) >= 30,
+            "post-edit the freshness gate must serve the LIVE grown file, not the stale short cache; got ${to_string(len(live.split("\n")))} lines",
+          )
+          assert(
+            live.contains("grown line 20") && live.contains("grown line 30"),
+            "the freshness gate must serve the newly added lines; got: ${live}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// Start SHORT: 3 lines. The first read populates the memoized read cache
+// at this pre-edit length (as a context-build read would).
+// GROW the file past the old length directly on disk WITHOUT going through
+// the write funnel — exactly the stale state after an edit whose bytes the
+// memoized read cache has not caught up to.
+// The memoized cache is now provably STALE: an unguarded cached read still
+// returns the pre-edit short view. This is the byte-level bug the false
+// past-EOF error was computed from.
+// The change signal the real edit funnel records for a user-visible edit.
+// The freshness gate MUST bypass the stale cache and serve the LIVE file,
+// so a read of the just-added region resolves to real content — not a
+// stale line count that falsely rejects offset 20 as past a 3-line EOF.
+// Read short → grow on disk past the old EOF → record the edit → the freshness
+// gate must serve the grown bytes, not the stale memoized cache.
+/**
+ * Companion (no-regression): an UNCHANGED file — never touched by the session
+ * edit funnel — keeps serving from the fast memoized path. The freshness bypass
+ * fires ONLY on the change signal, so a file the agent never edited must NOT pay
+ * a cold disk read: an off-funnel external mutation is intentionally NOT
+ * reflected here (that distinct case is covered by the dedup fingerprint), which
+ * proves `look_full_text_live` returned the CACHED bytes rather than re-reading.
+ */
+@serial(group: "codeindex")
+pipeline test_look_read_unchanged_file_uses_fast_path(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "session", method: "changed_paths", unregistered_ok: true, result: []}],
+        { _ ->
+          const path = path_join(dir, "unchanged.txt")
+          harness.fs.write_text(path, "alpha\nbravo\ncharlie\ndelta\n")
+          const first = look_full_text_live(harness, path, path)
+          assert(
+            first.contains("alpha") && first.contains("delta"),
+            "the fast path must serve content; got: ${first}",
+          )
+          harness.fs.write_text(path, "x\ny\nz\n")
+          const second = look_full_text_live(harness, path, path)
+          assert(
+            second.contains("alpha") && !second.contains("x\ny\nz"),
+            "an UNCHANGED (no session-edit) file must keep serving the fast cached path, not a fresh cold read; got: ${second}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// Prime the memoized cache at the current 4-line length.
+// Mutate on disk WITHOUT recording a session edit: look_file_changed stays
+// false, so the gate keeps the fast (cached) path — no cold re-read.
+// Never-recorded-as-edited file: no change signal, so the fast cached path is
+// preserved — the freshness bypass is scoped to files the session marked edited.
+/**
+ * Regression guard: a valid in-range read must still return its content
+ * unchanged — the past-EOF check must NOT fire for reads that land inside
+ * the file.
+ */
+@serial(group: "codeindex")
+pipeline test_look_read_valid_range_unaffected(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "ast", method: "symbols", unregistered_ok: true, result: {symbols: []}}],
+        { _ ->
+          const path = path_join(dir, "inrange.txt")
+          harness.fs.write_text(path, "alpha\nbravo\ncharlie\n")
+          const result = agent_look(harness, {file: path, intent: "read", offset: 2, limit: 2})
+          assert(
+            result.contains("2\tbravo") && result.contains("3\tcharlie"),
+            "an in-range read must still return the requested lines; got: ${result}",
+          )
+          assert(
+            !result.starts_with("Error:"),
+            "an in-range read must NOT emit the past-EOF error; got: ${result}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * bc#8443. A path outside the workspace that the existence check answers "no"
+ * for must not be reported as absent.
+ *
+ * `fs.exists` answers false both for a file that is missing and for one the
+ * read scope refused, so outside the workspace the tool cannot tell which
+ * happened. Reporting the absence is the one answer that is sometimes a lie,
+ * and it is the expensive one: absence tells the model its premise was wrong,
+ * so it rewrites the plan around a file it was told is not there, while a
+ * refusal tells it to stop and ask.
+ *
+ * The in-workspace arm is the direction control and carries the proof. The
+ * workspace is readable under every profile, so there a "no" does mean absent
+ * and the plain wording must survive; a change that reworded every miss would
+ * pass the first assertion alone.
+ */
+pipeline test_an_unreadable_outside_path_is_not_reported_as_absent(harness: Harness, task: any) {
+  // An absolute path under no workspace. The point is not whether this file
+  // exists (it does not); it is that the tool CANNOT KNOW that from outside the
+  // workspace, because the existence check answers the same way for a refused
+  // path, so it must not state the absence as a fact.
+  // The result-shaped entry point is the one the tool registration uses, so the
+  // typed category is observable here exactly as a receipt reader sees it.
+  const outside_result = agent_look_with_options_result(
+    harness,
+    {file: "/burin-8443-outside-root/no-such-file.txt", intent: "read"},
+  )
+  const outside_text = to_string(outside_result.text)
+  assert(
+    !outside_text.contains("does not exist"),
+    "an outside path must not be called absent when the tool cannot know: ${outside_text}",
+  )
+  assert(
+    outside_text.contains("outside the workspace"),
+    "the reply must say why it could not be read: ${outside_text}",
+  )
+  // The wording and the machine-readable category must agree: a reader that
+  // routes on `error_category` and one that reads the prose get the same story.
+  const outside_category = to_string(outside_result.error_category ?? "")
+  assert(
+    outside_category == "permission_denied",
+    "the outside reply carries the refusal category, not a plain tool error: ${outside_category}",
+  )
+  // THE DIRECTION CONTROL. Inside the workspace a "no" does mean absent, so the
+  // plain wording is correct and must survive. A change that reworded every
+  // miss would pass the assertions above on its own.
+  const inside_result = try {
+    agent_look(harness, {file: "definitely-not-a-real-file-8443.txt", intent: "read"})
+  }
+  const inside_text = if is_ok(inside_result) {
+    to_string(unwrap(inside_result))
+  } else {
+    to_string(inside_result)
+  }
+  assert(
+    inside_text.contains("does not exist"),
+    "a genuinely missing in-workspace file still reports absence: ${inside_text}",
+  )
+}

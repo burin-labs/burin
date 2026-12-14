@@ -1,0 +1,92 @@
+import { with_temp_dir } from "std/testing"
+import { atomic_write_json, atomic_write_text, is_no_space_error } from "../lib/atomic-write"
+import { read_json_object_or } from "../lib/json-object"
+
+pipeline test_atomic_write_text_creates_parent_and_content(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "nested", "deeper", "state.txt")
+      atomic_write_text(harness, path, "hello world", "run-state")
+      assert(harness.fs.exists(path), "atomic_write_text creates the parent dirs and the file")
+      assert(harness.fs.read_text(path) == "hello world", "content is written verbatim")
+    },
+  )
+}
+
+pipeline test_atomic_write_text_leaves_no_temp_sibling(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "state.txt")
+      atomic_write_text(harness, path, "v1", "run-state")
+      let temps = []
+      for entry in harness.fs.list_dir(root) {
+        if to_string(entry).contains(".tmp-") {
+          temps = temps + [entry]
+        }
+      }
+      assert(len(temps) == 0, "no temp sibling is left behind: " + to_string(temps))
+    },
+  )
+}
+
+/**
+ * Overwriting replaces the whole file via temp+rename; the destination is only
+ * ever a complete document (the old one or the new one), never a torn one.
+ */
+pipeline test_atomic_write_json_overwrites_atomically(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "ledger.json")
+      atomic_write_json(harness, path, {n: 1, items: [1, 2, 3]}, "trials summary")
+      assert(read_json_object_or(harness.fs, path, {})?.n == 1, "first write lands")
+      atomic_write_json(harness, path, {n: 2, items: [9]}, "trials summary")
+      const after = read_json_object_or(harness.fs, path, {})
+      assert(after?.n == 2 && after?.items == [9], "second write fully replaces the first")
+    },
+  )
+}
+
+/**
+ * The staging file has to be a DISTINCT path from the destination. Both write
+ * helpers delete the staging file when the write fails, so if `temp_sibling`
+ * ever collapsed onto the destination (an in-place write plus a no-op rename),
+ * that cleanup would delete the very artifact this module exists to protect.
+ * A directory destination makes the staging write fail deterministically, so
+ * the cleanup path runs against a real, populated destination.
+ */
+pipeline test_a_failed_atomic_write_never_destroys_the_destination(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const dest = path_join(root, "run-state.json")
+      harness.fs.mkdir(dest)
+      const keep = path_join(dest, "keep.txt")
+      harness.fs.write_text(keep, "prior complete state")
+      const outcome = try {
+        atomic_write_text(harness, dest, "v2", "run-state")
+      }
+      assert(
+        !is_ok(outcome),
+        "an impossible atomic write must fail loudly, got " + to_string(outcome),
+      )
+      assert(
+        harness.fs.exists(keep) && harness.fs.read_text(keep) == "prior complete state",
+        "a failed atomic write must leave the destination intact: the staging file it cleans "
+          + "up has to be a distinct sibling, never the destination itself",
+      )
+    },
+  )
+}
+
+/** Disk-full detection matches the common ENOSPC / quota message variants. */
+pipeline test_is_no_space_error_matches_disk_full_variants() {
+  assert(is_no_space_error("No space left on device (os error 28)"), "ENOSPC text matched")
+  assert(is_no_space_error("write failed: ENOSPC"), "ENOSPC token matched")
+  assert(is_no_space_error("Disk full"), "disk full matched, case-insensitive")
+  assert(is_no_space_error("Disk quota exceeded"), "quota exceeded matched")
+  assert(!is_no_space_error("permission denied"), "an unrelated error is NOT a disk-full error")
+  assert(!is_no_space_error(""), "empty is not a disk-full error")
+}

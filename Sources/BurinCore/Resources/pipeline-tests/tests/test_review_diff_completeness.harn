@@ -1,0 +1,777 @@
+import { agent_capture_events } from "std/agent/events"
+import { agent_loop } from "std/agent/loop"
+import {
+  assert_throws,
+  with_capability_fixtures,
+  with_llm_script,
+  with_temp_dir,
+} from "std/testing"
+import {
+  burin_loop_mode_completion_policy,
+} from "../../pipelines/lib/runtime/agent-loop-completion-policy"
+import {
+  REVIEW_DIFF_CHUNK_BYTES,
+  REVIEW_DIFF_READ_SCHEMA,
+  review_diff_byte_count,
+  review_diff_chunk,
+  review_diff_coverage,
+  review_diff_delivery_complete,
+  review_diff_delivery_marker,
+  review_diff_delivery_marker_present,
+  review_diff_input,
+  review_diff_merge_coverage,
+} from "../../pipelines/lib/runtime/review-diff-completeness"
+import { review_diff_progress } from "../../pipelines/lib/runtime/review-diff-progress"
+import { review_loop_policy } from "../../pipelines/lib/runtime/review-policy"
+import {
+  REVIEW_RECEIPT_SCHEMA,
+  review_completion_gate,
+  review_mode_prompt_lines,
+} from "../../pipelines/lib/runtime/review-receipt"
+import { define_review_tool } from "../../pipelines/lib/tools/review-tool"
+
+fn measured(whole: string, served: string) -> dict {
+  return {
+    diff: served,
+    full_diff: whole,
+    diff_completeness: {
+      status: whole == served ? "complete" : "truncated",
+      whole_bytes: review_diff_byte_count(whole),
+      served_bytes: review_diff_byte_count(served),
+      reason: "measured fixture",
+    },
+  }
+}
+
+fn dispatched(
+  whole: string,
+  facts: dict,
+  outcome: string = "ok",
+  origin: string = "dispatch",
+) -> dict {
+  const source = try {
+    bytes_to_string(bytes_slice(bytes_from_string(whole), facts.start_byte, facts.end_byte))
+  }
+  return {
+    role: "tool_result",
+    content: json_stringify(facts) + "\n" + (is_ok(source) ? unwrap(source) : "invalid range"),
+    _harn: {
+      kind: "tool_result",
+      tool_name: "read_review_diff",
+      outcome: outcome,
+      origin: origin,
+      data: {review_diff_read: facts},
+    },
+  }
+}
+
+fn read_range(whole: string, start: int, end: int) -> dict {
+  return {
+    schema: REVIEW_DIFF_READ_SCHEMA,
+    source_sha256: sha256(whole),
+    start_byte: start,
+    end_byte: end,
+    whole_bytes: review_diff_byte_count(whole),
+  }
+}
+
+pipeline test_saved_delivery_is_bound_to_the_measured_patch() {
+  const original = review_diff_input(measured("prefix-tail", "prefix"))
+  const delivered = review_diff_coverage(
+    original,
+    [
+      dispatched("prefix-tail", read_range("prefix-tail", 6, 11)),
+      {role: "assistant", content: "reviewed"},
+    ],
+  )
+  assert(delivered.complete, "the saved measurement must come from a complete recorded read")
+  const changed = review_diff_input(measured("prefix-edit", "prefix"))
+  const current = review_diff_merge_coverage(changed, [delivered])
+  assert_eq(current.complete, false)
+  assert_eq(current.pendingBytes, 5)
+  assert_eq(current.missingRanges, [{startByte: 6, endByte: 11}])
+  assert_eq(
+    review_diff_merge_coverage(review_diff_input({diff: "prefix"}), [delivered]).complete,
+    false,
+    "saved delivery cannot certify an unmeasured patch",
+  )
+}
+
+pipeline test_measured_empty_is_complete_but_missing_is_unknown() {
+  const empty = review_diff_coverage(review_diff_input(measured("", "")), [])
+  assert(empty.complete)
+  assert_eq(empty.wholeBytes, 0)
+  assert_eq(empty.pendingBytes, 0)
+  const absent = review_diff_coverage(review_diff_input({diff: ""}), [])
+  assert(!absent.complete)
+  assert_eq(absent.wholeBytes, nil)
+  assert_eq(absent.pendingBytes, nil)
+  const whole = review_diff_coverage(review_diff_input(measured("+ok\n", "+ok\n")), [])
+  assert(whole.complete)
+  assert_eq(whole.deliveredBytes, 4)
+}
+
+pipeline test_completion_marker_requires_measured_complete_delivery() {
+  const complete = review_diff_coverage(review_diff_input(measured("patch", "patch")), [])
+  assert(review_diff_delivery_complete(complete))
+  const marker = review_diff_delivery_marker(complete)
+  assert(review_diff_delivery_marker_present(marker))
+  assert(!review_diff_delivery_marker_present("LGTM"))
+  assert(!review_diff_delivery_marker_present(marker + "\n" + marker))
+  for incomplete in [
+    {},
+    complete + {sourceSha256: nil},
+    complete + {deliveredBytes: 0},
+    complete + {pendingBytes: 1},
+    complete + {complete: false},
+    complete + {missingRanges: [{startByte: 1, endByte: 2}]},
+  ] {
+    assert(!review_diff_delivery_complete(incomplete))
+    assert_eq(review_diff_delivery_marker(incomplete), "")
+  }
+}
+
+pipeline test_unavailable_patch_refuses_prompt_assembly_before_a_provider_call(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {mode: "review", review: {diff: ""}},
+      },
+    ],
+    { _ ->
+      assert_throws(fn() { review_mode_prompt_lines(harness, "") }, "Review input is unavailable")
+    },
+  )
+}
+
+pipeline test_inconsistent_completeness_cannot_approve() {
+  for raw in [
+    measured("+ok\n", "-no\n"),
+    measured("+ok\n", "+ok\n")
+      + {diff_completeness: {status: "complete", whole_bytes: 999, served_bytes: 4}},
+    measured("+ok\n", "+")
+      + {diff_completeness: {status: "complete", whole_bytes: 4, served_bytes: 1}},
+  ] {
+    assert_eq(review_diff_input(raw).status, "unavailable")
+    assert(!review_diff_coverage(review_diff_input(raw), []).complete)
+  }
+}
+
+pipeline test_unicode_read_rounds_down_and_preserves_exact_source() {
+  const whole = "+é\n+tail\n"
+  assert_eq(review_diff_byte_count("+é\n"), 4, "the transport contract counts UTF-8 bytes")
+  const input = review_diff_input(measured(whole, "+é"))
+  const chunk = review_diff_chunk(input, 2)
+  assert_eq(chunk.text, "é\n+tail\n")
+  assert_eq(chunk.facts.start_byte, 1)
+  assert_eq(chunk.facts.end_byte, review_diff_byte_count(whole))
+  const remaining = review_diff_chunk(input, 4)
+  assert_eq(remaining.text, "+tail\n")
+  assert_eq(remaining.facts.start_byte, 4)
+  assert_throws(
+    fn() { review_diff_chunk(input, review_diff_byte_count(whole)) },
+    "existing patch byte",
+  )
+}
+
+pipeline test_long_unicode_line_can_be_read_completely_in_bounded_chunks() {
+  const whole = "☃".repeat(REVIEW_DIFF_CHUNK_BYTES / 3 + 4)
+  const input = review_diff_input(measured(whole, ""))
+  const first = review_diff_chunk(input, 0)
+  assert_eq(first.facts.end_byte, REVIEW_DIFF_CHUNK_BYTES / 3 * 3)
+  const second = review_diff_chunk(input, first.facts.end_byte)
+  assert_eq(first.text + second.text, whole)
+  assert_eq(second.facts.end_byte, review_diff_byte_count(whole))
+  const coverage = review_diff_coverage(
+    input,
+    [
+      dispatched(whole, first.facts),
+      dispatched(whole, second.facts),
+      {role: "assistant", content: "reviewed"},
+    ],
+  )
+  assert(coverage.complete)
+  assert_eq(coverage.pendingBytes, 0)
+}
+
+pipeline test_recorded_reads_join_overlap_without_hiding_a_middle_gap() {
+  const whole = "0123456789"
+  const input = review_diff_input(measured(whole, "01"))
+  const tail = dispatched(whole, read_range(whole, 7, 10))
+  assert_eq(
+    review_diff_coverage(input, [tail]).pendingBytes,
+    8,
+    "dispatch alone is not model delivery",
+  )
+  assert_eq(
+    review_diff_coverage(input, [{role: "assistant", content: "request"}, tail]).pendingBytes,
+    8,
+    "the assistant turn that requested a read cannot acknowledge its result",
+  )
+  const gap = review_diff_coverage(input, [tail, {role: "assistant", content: "reviewed"}])
+  assert(!gap.complete)
+  assert_eq(gap.deliveredBytes, 5)
+  assert_eq(gap.pendingBytes, 5)
+  assert_eq(gap.missingRanges, [{startByte: 2, endByte: 7}])
+  const complete = review_diff_coverage(
+    input,
+    [
+      tail,
+      dispatched(whole, read_range(whole, 2, 8)),
+      dispatched(whole, read_range(whole, 2, 5)),
+      dispatched(whole, read_range(whole, 1, 4)),
+      {role: "assistant", content: "reviewed"},
+    ],
+  )
+  assert(complete.complete)
+  assert_eq(complete.deliveredBytes, 10)
+  assert_eq(complete.pendingBytes, 0)
+  assert_eq(complete.missingRanges, [])
+}
+
+pipeline test_failed_foreign_or_out_of_bounds_reads_cannot_fill_coverage() {
+  const whole = "0123456789"
+  const input = review_diff_input(measured(whole, "01"))
+  for row in [
+    dispatched(whole, read_range(whole, 2, 10), "error"),
+    dispatched(whole, read_range(whole, 2, 10), "ok", "synthetic"),
+    dispatched("foreign", read_range("foreign", 2, 7)),
+    dispatched(whole, read_range(whole, -1, 10)),
+    dispatched(whole, read_range(whole, 2, 11)),
+    dispatched(whole, read_range(whole, 2, 10)) + {content: "234"},
+    {role: "assistant", content: "I read all of the patch"},
+  ] {
+    const result = review_diff_coverage(input, [row, {role: "assistant", content: "reviewed"}])
+    assert(!result.complete, json_stringify(row))
+    assert_eq(result.pendingBytes, 8)
+  }
+  const tiny = "a"
+  const facts = read_range(tiny, 0, 1)
+  const masked = dispatched(tiny, facts) + {content: json_stringify(facts) + "\n[truncated]"}
+  assert(
+    !review_diff_coverage(
+      review_diff_input(measured(tiny, "")),
+      [masked, {role: "assistant", content: "reviewed"}],
+    ).complete,
+    "a byte appearing in metadata cannot stand in for the actual source payload",
+  )
+}
+
+pipeline test_new_user_turn_clears_reads_but_native_directives_do_not() {
+  const whole = "0123456789"
+  const input = review_diff_input(measured(whole, "01"))
+  const read = dispatched(whole, read_range(whole, 2, 10))
+  assert(
+    !review_diff_coverage(
+      input,
+      [read, {role: "assistant", content: "reviewed"}, {role: "user", content: "new review"}],
+    ).complete,
+  )
+  assert(
+    review_diff_coverage(
+      input,
+      [
+        read,
+        {role: "user", content: "continue", _harn_directive_ids: ["native-context"]},
+        {role: "assistant", content: "reviewed"},
+      ],
+    ).complete,
+  )
+}
+
+pipeline test_existing_receipt_cannot_certify_an_unread_or_changed_patch(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      for fixture in [
+        measured("prefix-tail", "prefix"),
+        measured("new-patch", "new-patch"),
+        measured("prefix-tail", "prefix-tail"),
+      ] {
+        harness.fs.write_text(
+          path,
+          json_stringify(
+            {
+              schema: REVIEW_RECEIPT_SCHEMA,
+              repository: "",
+              pr: "",
+              head_sha: "",
+              partial: false,
+              diff_delivery: review_diff_coverage(
+                review_diff_input(measured("prefix-tail", "prefix-tail")),
+                [],
+              ),
+            },
+          ),
+        )
+        with_capability_fixtures(
+          harness.testing,
+          [
+            {
+              capability: "runtime",
+              method: "pipeline_input",
+              result: {review: fixture + {receipt_path: path}},
+            },
+          ],
+          { _ ->
+            assert(
+              review_completion_gate(harness) != nil,
+              "an earlier receipt cannot prove this turn's missing bytes or a different base patch",
+            )
+          },
+        )
+      }
+    },
+  )
+}
+
+fn check_patch_reads_cross_compaction(harness: Harness, multiple: bool) -> nil {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const prefix = "diff --git a/guard.harn b/guard.harn\n--- a/guard.harn\n+++ b/guard.harn\n"
+      const payload = if multiple {
+        "a".repeat(REVIEW_DIFF_CHUNK_BYTES - 1000)
+          + "b".repeat(REVIEW_DIFF_CHUNK_BYTES - 1000)
+          + "c".repeat(REVIEW_DIFF_CHUNK_BYTES - 1000)
+          + "d".repeat(REVIEW_DIFF_CHUNK_BYTES - 1000)
+      } else {
+        "x".repeat(59000)
+      }
+      const whole = prefix + "@@ -1,1 +1,1 @@\n-check_consent()\n+" + payload
+        + "\n+dangerous_write()\n"
+      const reads = range(0, multiple ? 4 : 1).map(
+        { index ->
+          {
+            id: "read-tail-${index}",
+            name: "read_review_diff",
+            arguments: {
+              start_byte: review_diff_byte_count(prefix) + index * REVIEW_DIFF_CHUNK_BYTES,
+            },
+          }
+        },
+      )
+        .to_list()
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {mode: "review", review: measured(whole, prefix) + {receipt_path: path}},
+          },
+        ],
+        { _ ->
+          with_llm_script(
+            harness.llm,
+            [
+              {
+                tool_calls: [
+                  {
+                    id: "early",
+                    name: "emit_review",
+                    arguments: {
+                      findings: [],
+                      resolutions: [],
+                      summary: "The prefix contains no complete hunk.",
+                    },
+                  },
+                ],
+              },
+              {tool_calls: reads},
+              {
+                tool_calls: [
+                  {
+                    id: "after-read",
+                    name: "emit_review",
+                    arguments: {
+                      findings: [
+                        {
+                          file: "guard.harn",
+                          rule: "write-bypasses-consent",
+                          quote: "dangerous_write()",
+                          claim: "The write can proceed without consent.",
+                          severity: "issue",
+                          blocking: true,
+                          attribution: {
+                            cause: "change_caused",
+                            reason: "The patch removes the consent check.",
+                            evidence: "The recorded patch read contains the removed guard.",
+                            change: {
+                              file: "guard.harn",
+                              removed_line: "check_consent()",
+                              added_line: "dangerous_write()",
+                            },
+                          },
+                        },
+                      ],
+                      resolutions: [],
+                      summary: "The changed guard permits a write without consent.",
+                    },
+                  },
+                ],
+              },
+            ],
+            { ->
+              const session = "review-diff-read-" + harness.random.uuid()
+              const policy = review_loop_policy(harness)
+              let compacted = 0
+              const result = agent_loop(
+                harness,
+                "Review the supplied patch.",
+                nil,
+                policy
+                  + burin_loop_mode_completion_policy(harness, session, "review")
+                  + {
+                    provider: "mock",
+                    tools: define_review_tool(tool_registry(), harness),
+                    tool_format: "native",
+                    session_id: session,
+                    max_iterations: 3,
+                    final_wrapup: false,
+                    post_turn_callback: { info ->
+                      const verdict = policy.post_turn_callback(info)
+                      if (info?.tool_names ?? []).contains("read_review_diff") {
+                        const capture = agent_capture_events(
+                          harness.agent,
+                          session,
+                          fn() { harness.agent.compact(
+                            session,
+                            {
+                              compact_strategy: "observation_mask",
+                              keep_last: 2,
+                              token_threshold: 1,
+                              tool_output_max_chars: 2400,
+                            },
+                          ) },
+                        )
+                        compacted = len(
+                          (capture?.events ?? []).filter(
+                            { event -> event?.type == "transcript_compacted" },
+                          )
+                            .to_list(),
+                        )
+                      }
+                      return verdict
+                    },
+                  },
+              )
+              const receipt = json_parse(harness.fs.read_text(path))
+              assert_eq(compacted, 1, "the read must cross the compaction path")
+              const provider_calls = json_stringify(harness.llm.mock_calls())
+              if multiple {
+                assert(
+                  !provider_calls.contains("a".repeat(10000)),
+                  "the first read must actually be compacted",
+                )
+                assert(
+                  result.status != "done",
+                  "a compacted unread range cannot complete the review",
+                )
+                assert(receipt.partial == true && receipt.diff_delivery.complete == false)
+                assert(receipt.diff_delivery.pendingBytes > 0)
+                return nil
+              }
+              assert_eq(result.status, "done")
+              assert_eq(receipt.partial, false, "the early partial emit must not end the review")
+              assert_eq(receipt.diff_delivery.complete, true)
+              assert_eq(receipt.diff_delivery.pendingBytes, 0)
+              assert_eq(
+                receipt.findings[0]?.attribution?.change_verified,
+                true,
+                "attribution must use the whole patch, including its omitted tail",
+              )
+              assert(
+                json_stringify(harness.agent.session_messages(session)).contains("read-tail"),
+                "the real registered read tool must fire",
+              )
+              assert(
+                provider_calls.contains(payload),
+                "the provider must receive the entire patch read, not just its receipt",
+              )
+              assert_eq(
+                receipt.counts.verified,
+                0,
+                "reading source establishes attribution, not empirical verification",
+              )
+            },
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_omitted_tail_is_read_through_the_real_tool_before_completion(harness: Harness) {
+  check_patch_reads_cross_compaction(harness, false)
+  check_patch_reads_cross_compaction(harness, true)
+}
+
+pipeline test_patch_reads_survive_removal_from_chat_history(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const prefix = "diff --git a/value.harn b/value.harn\n"
+      const whole = "${prefix}@@ -1 +1 @@\n-old()\n+${"x" * (REVIEW_DIFF_CHUNK_BYTES + 2000)}\n"
+      const next_byte = review_diff_byte_count(prefix) + REVIEW_DIFF_CHUNK_BYTES
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {mode: "review", review: measured(whole, prefix) + {receipt_path: path}},
+          },
+        ],
+        { _ ->
+          with_llm_script(
+            harness.llm,
+            [
+              {
+                tool_calls: [
+                  {
+                    id: "read-before-trim",
+                    name: "read_review_diff",
+                    arguments: {start_byte: review_diff_byte_count(prefix)},
+                  },
+                ],
+              },
+              {text: "The first range has been inspected."},
+              {
+                tool_calls: [
+                  {
+                    id: "read-final-tail",
+                    name: "read_review_diff",
+                    arguments: {start_byte: next_byte},
+                  },
+                ],
+              },
+              {text: "The second range has been inspected."},
+              {
+                tool_calls: [
+                  {
+                    id: "finish-after-trim",
+                    name: "emit_review",
+                    arguments: {
+                      findings: [],
+                      resolutions: [],
+                      summary: "The patch preserves behavior.",
+                    },
+                  },
+                ],
+              },
+            ],
+            { ->
+              const session = "review-trim-${harness.random.uuid()}"
+              const policy = review_loop_policy(harness)
+              let trimmed = 0
+              const result = agent_loop(
+                harness,
+                "Review the patch.",
+                join(review_mode_prompt_lines(harness, ""), "\n"),
+                policy + burin_loop_mode_completion_policy(harness, session, "review")
+                  + {
+                    provider: "mock",
+                    tools: define_review_tool(tool_registry(), harness),
+                    tool_format: "native",
+                    session_id: session,
+                    max_iterations: 5,
+                    iteration_budget: {mode: "adaptive", initial: 5, extend_by: 1, max: 5},
+                    max_nudges: 2,
+                    final_wrapup: false,
+                    post_turn_callback: { info ->
+                      const verdict = policy.post_turn_callback(info)
+                      if len(info?.tool_names ?? []) == 0 && trimmed < 2 {
+                        assert(
+                          json_stringify(harness.agent.session_messages(session)).contains(
+                            REVIEW_DIFF_READ_SCHEMA,
+                          ),
+                          "the registered patch read must fire before trimming",
+                        )
+                        const delivered = review_diff_progress(
+                          harness,
+                          review_diff_input(measured(whole, prefix)),
+                        )
+                        assert_eq(
+                          delivered.pendingBytes,
+                          trimmed == 0 ? review_diff_byte_count(whole) - next_byte : 0,
+                          "only ranges already delivered to a model turn survive history removal",
+                        )
+                        harness.agent.trim(session, 0)
+                        assert_eq(
+                          len(harness.agent.session_messages(session)),
+                          0,
+                          "the old read must be absent from visible chat history",
+                        )
+                        trimmed = trimmed + 1
+                      }
+                      return verdict
+                    },
+                  },
+              )
+              assert_eq(trimmed, 2, "both recorded reads must be removed from chat")
+              const receipt = json_parse(harness.fs.read_text(path))
+              assert_eq(result.status, "done")
+              assert_eq(receipt.partial, false, "delivered bytes must survive chat history removal")
+              assert_eq(receipt.diff_delivery.deliveredBytes, review_diff_byte_count(whole))
+              assert_eq(receipt.diff_delivery.pendingBytes, 0)
+              assert_eq(receipt.diff_delivery.sourceSha256, sha256(whole))
+              const calls = harness.llm.mock_calls()
+              assert_eq(len(calls), 5, "two reads, two consumption turns, and the receipt must run")
+              assert(json_stringify(calls[0]).contains("Initial patch delivery:"))
+              assert(
+                json_stringify(calls[1]).contains(
+                  "They count as delivered only after your next turn receives them.",
+                ),
+                "fresh dispatch feedback must not ask the model to read the same range again",
+              )
+              assert(
+                json_stringify(calls[1]).contains("x".repeat(10000)),
+                "the first range reaches the model",
+              )
+              assert(
+                json_stringify(calls[3]).contains("x".repeat(1000)),
+                "the second range reaches the model",
+              )
+              with_llm_script(
+                harness.llm,
+                [
+                  {
+                    tool_calls: [
+                      {
+                        id: "new-review-without-read",
+                        name: "emit_review",
+                        arguments: {
+                          findings: [],
+                          resolutions: [],
+                          summary: "This turn has not read the tail.",
+                        },
+                      },
+                    ],
+                  },
+                ],
+                { ->
+                  const _ = agent_loop(
+                    harness,
+                    "Review the patch again.",
+                    nil,
+                    review_loop_policy(harness)
+                      + burin_loop_mode_completion_policy(harness, session, "review")
+                      + {
+                        provider: "mock",
+                        tools: define_review_tool(tool_registry(), harness),
+                        tool_format: "native",
+                        session_id: session,
+                        max_iterations: 1,
+                        iteration_budget: {mode: "adaptive", initial: 1, extend_by: 1, max: 1},
+                        max_nudges: 0,
+                        final_wrapup: false,
+                      },
+                  )
+                  const next = json_parse(harness.fs.read_text(path))
+                  assert_eq(next.partial, true, "a new review must not inherit the old read")
+                  assert_eq(
+                    next.diff_delivery.pendingBytes,
+                    review_diff_byte_count(whole) - review_diff_byte_count(prefix),
+                  )
+                },
+              )
+            },
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_forced_partial_receipt_excludes_reads_the_model_never_saw(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "partial.json")
+      const prefix = "diff --git a/guard.harn b/guard.harn\n--- a/guard.harn\n+++ b/guard.harn\n"
+      const whole = prefix + "@@ -1,1 +1,1 @@\n-check_consent()\n+dangerous_write()\n"
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {mode: "review", review: measured(whole, prefix) + {receipt_path: path}},
+          },
+        ],
+        { _ ->
+          with_llm_script(
+            harness.llm,
+            [
+              {
+                tool_calls: [
+                  {
+                    id: "read-before-stop",
+                    name: "read_review_diff",
+                    arguments: {start_byte: review_diff_byte_count(prefix)},
+                  },
+                ],
+              },
+            ],
+            { ->
+              const session = "review-partial-read-" + harness.random.uuid()
+              const policy = review_loop_policy(harness)
+              let read_fired = false
+              const _ = agent_loop(
+                harness,
+                "Read this patch.",
+                nil,
+                policy
+                  + burin_loop_mode_completion_policy(harness, session, "review")
+                  + {
+                    provider: "mock",
+                    tools: define_review_tool(tool_registry(), harness),
+                    tool_format: "native",
+                    session_id: session,
+                    max_iterations: 1,
+                    iteration_budget: {mode: "adaptive", initial: 1, extend_by: 1, max: 1},
+                    max_nudges: 0,
+                    final_wrapup: false,
+                    post_turn_callback: { info ->
+                      const verdict = policy.post_turn_callback(info)
+                      read_fired = json_stringify(harness.agent.session_messages(session)).contains(
+                        "read-before-stop",
+                      )
+                      assert(read_fired, "the registered read must fire before the terminal")
+                      harness.agent.trim(session, 0)
+                      return verdict
+                    },
+                  },
+              )
+              assert(read_fired, "the registered tail-read tool must fire before the terminal")
+              const receipt = json_parse(harness.fs.read_text(path))
+              assert_eq(
+                receipt.partial,
+                true,
+                "reading the patch does not finish the review: " + json_stringify(receipt),
+              )
+              assert_eq(
+                receipt.diff_delivery.deliveredBytes,
+                review_diff_byte_count(prefix),
+                "a dispatch stopped before the next model turn is not delivered",
+              )
+              assert_eq(
+                receipt.diff_delivery.pendingBytes,
+                review_diff_byte_count(whole) - review_diff_byte_count(prefix),
+              )
+              assert_eq(receipt.diff_delivery.sourceSha256, sha256(whole))
+              assert_eq(receipt.diff_delivery.complete, false)
+            },
+          )
+        },
+      )
+    },
+  )
+}

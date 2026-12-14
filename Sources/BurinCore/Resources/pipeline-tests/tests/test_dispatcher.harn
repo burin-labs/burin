@@ -1,0 +1,235 @@
+import { with_temp_dir } from "std/testing"
+import { summarize_session } from "../../pipelines/lib/agent/summarize-session"
+import {
+  dispatcher_index_path,
+  session_index_read,
+  session_index_replace_from_host,
+  session_index_upsert,
+} from "../../pipelines/lib/host/session-index"
+import { dispatcher_route, dispatcher_title } from "../../pipelines/mode/dispatcher"
+
+pipeline test_dispatcher_routes_explicit_new_topic_to_new_session(task: any) {
+  const decision = dispatcher_route(
+    "New topic: update the website pricing copy",
+    [{id: "a", title: "Fix Swift build", summary: "Swift test failures in Harn bridge"}],
+    "a",
+  )
+  assert(decision?.decision == "new", "explicit new topic should start a new session")
+  assert((decision?.title ?? "").contains("Topic"), "new session should get a generated title")
+}
+
+pipeline test_dispatcher_continues_distinct_matching_session(task: any) {
+  const decision = dispatcher_route(
+    "The Swift bridge tests still fail in HarnSessionRegistry",
+    [
+      {
+        id: "swift",
+        title: "Fix Swift bridge",
+        summary: "HarnSessionRegistry Swift tests and bridge state",
+      },
+      {id: "site", title: "Website pricing", summary: "React pricing page copy"},
+    ],
+    "site",
+  )
+  assert(decision?.decision == "continue", "distinct overlap should continue an existing session")
+  assert(decision?.target_session_id == "swift", "router should choose the matching session")
+}
+
+pipeline test_dispatcher_asks_on_ambiguous_overlap(task: any) {
+  const decision = dispatcher_route(
+    "Continue the routing summary work",
+    [
+      {id: "a", title: "Routing UI", summary: "dispatcher routing summary drawer"},
+      {id: "b", title: "Routing pipeline", summary: "dispatcher routing summary harn"},
+    ],
+    "a",
+  )
+  assert(decision?.decision == "ask", "similar session evidence should ask the user")
+}
+
+pipeline test_dispatcher_marks_bounded_background_work_as_delegate(task: any) {
+  const decision = dispatcher_route(
+    "Quick investigation: find where session summaries are saved",
+    [{id: "a", title: "Dispatcher", summary: "persistent chat dispatcher"}],
+    "a",
+  )
+  assert(decision?.decision == "delegate", "bounded investigations should be delegatable")
+  assert(decision?.target_session_id == "a", "delegations should attach to the active session")
+}
+
+/**
+ * Tokenization is Unicode-correct across scripts: canonical (NFC) normalization
+ * so differently-encoded but equal text compares equal, combining marks kept,
+ * and routing signal separated from the display-token vocabulary. No
+ * per-language logic — only script-general morphology.
+ */
+pipeline test_dispatcher_canonicalizes_combining_marks(task: any) {
+  // Same text in decomposed (NFD) and composed form must produce the identical
+  // title. An allowlist that drops \p{M} would render the NFD form as "Cafe
+  // Resume"; canonical normalization keeps them equal with the marks intact.
+  const composed = "café résumé"
+  const decomposed = unicode_normalize(composed, "NFD")
+  assert_eq(
+    dispatcher_title(decomposed),
+    dispatcher_title(composed),
+    "decomposed and composed input must yield the identical title",
+  )
+  assert_eq(
+    dispatcher_title(decomposed),
+    "Café Résumé",
+    "combining marks must survive tokenization and title-casing",
+  )
+}
+
+pipeline test_dispatcher_title_is_grapheme_safe_and_gram_free(task: any) {
+  // Routing n-grams must not leak into the title, and grapheme clusters must not
+  // be split by title-casing. A scriptio-continua clause title is the whole
+  // clause verbatim (one token, no sub-token grams appended, nothing truncated).
+  assert_eq(
+    dispatcher_title("データベースのバグ修正を続けてください"),
+    "データベースのバグ修正を続けてください",
+    "title must be the whole clause with no leaked grams and no truncation",
+  )
+  assert_eq(
+    dispatcher_title("new topic: update the website pricing copy"),
+    "New Topic Update Website Pricing",
+    "Latin title-casing is unchanged (capped at five words, stopwords dropped)",
+  )
+}
+
+pipeline test_dispatcher_continues_matching_japanese_session(task: any) {
+  // Scriptio-continua: one whole-clause token overlaps the matching summary via
+  // grapheme bigrams, so a continuation continues instead of forcing a new chat.
+  const decision = dispatcher_route(
+    "データベースのバグ修正を続けてください",
+    [
+      {id: "db", title: "データベース", summary: "データベースのバグ修正の作業"},
+      {id: "ui", title: "料金ページ", summary: "料金ページのデザインを更新する"},
+    ],
+    "ui",
+  )
+  assert_eq(
+    decision?.decision,
+    "continue",
+    "Japanese continuation should continue the matching session",
+  )
+  assert_eq(decision?.target_session_id, "db", "router should choose the matching Japanese session")
+}
+
+pipeline test_dispatcher_routes_thai_by_grapheme_bigrams(task: any) {
+  // Thai has combining vowel/tone marks and no inter-word spaces. Grapheme-level
+  // bigrams keep each base+mark cluster whole; a scalar bigram would corrupt the
+  // overlap and misroute. Continuation continues, unrelated starts new.
+  const cont = dispatcher_route(
+    "แก้ไขข้อผิดพลาดของฐานข้อมูลต่อ",
+    [
+      {id: "db", title: "ฐานข้อมูล", summary: "แก้ไขข้อผิดพลาดของฐานข้อมูล"},
+      {id: "ui", title: "ราคา", summary: "ออกแบบหน้าราคาใหม่"},
+    ],
+    "ui",
+  )
+  assert_eq(cont?.decision, "continue", "Thai continuation should continue the matching session")
+  assert_eq(cont?.target_session_id, "db", "router should choose the matching Thai session")
+  const unrelated = dispatcher_route(
+    "พยากรณ์อากาศวันนี้เป็นอย่างไร",
+    [
+      {id: "db", title: "ฐานข้อมูล", summary: "แก้ไขข้อผิดพลาดของฐานข้อมูล"},
+      {id: "ui", title: "ราคา", summary: "ออกแบบหน้าราคาใหม่"},
+    ],
+    "ui",
+  )
+  assert_eq(unrelated?.decision, "new", "unrelated Thai input should start a new session")
+}
+
+pipeline test_dispatcher_continues_matching_arabic_session(task: any) {
+  // Space-separated script: tokenizes into words scored one point each, exactly
+  // like Latin. No clause bridge is involved.
+  const decision = dispatcher_route(
+    "تابع إصلاح خطأ قاعدة البيانات في الخادم",
+    [
+      {id: "db", title: "قاعدة البيانات", summary: "إصلاح خطأ قاعدة البيانات في الخادم"},
+      {id: "ui", title: "الواجهة", summary: "تصميم صفحة الأسعار"},
+    ],
+    "ui",
+  )
+  assert_eq(
+    decision?.decision,
+    "continue",
+    "Arabic continuation should continue the matching session",
+  )
+  assert_eq(decision?.target_session_id, "db", "router should choose the matching Arabic session")
+}
+
+pipeline test_dispatcher_asks_on_ambiguous_non_latin(task: any) {
+  // Two sessions with equally strong clause overlap must ask, not silently pick.
+  const decision = dispatcher_route(
+    "データベースのバグ修正を続けてください",
+    [
+      {id: "a", title: "A", summary: "データベースのバグ修正のドラフト"},
+      {id: "b", title: "B", summary: "データベースのバグ修正のharn"},
+    ],
+    "a",
+  )
+  assert_eq(decision?.decision, "ask", "equally strong non-Latin overlap should ask the user")
+}
+
+pipeline test_dispatcher_long_shared_word_does_not_false_continue(task: any) {
+  // A single shared long non-Latin word must count as ONE point, like Latin —
+  // never as its many grapheme bigrams. This multi-word Arabic message shares
+  // exactly one long word ("قاعدة") with an unrelated session; if grams inflated
+  // the routing score, it would false-continue. It must start a new session.
+  const decision = dispatcher_route(
+    "حدث قاعدة البيانات في الخادم اليوم",
+    [
+      {id: "x", title: "X", summary: "صفحة الأسعار تحتاج قاعدة تحديث"},
+      {id: "y", title: "Y", summary: "تصميم الشعار الجديد"},
+    ],
+    "y",
+  )
+  assert_eq(
+    decision?.decision,
+    "new",
+    "one shared long word must not inflate the routing score into a false continue",
+  )
+}
+
+pipeline test_session_index_round_trips_compact_summaries(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      session_index_replace_from_host(
+        harness,
+        root,
+        [
+          {id: "a", title: "First", summary: "old"},
+          {id: "a", title: "Duplicate", summary: "ignored"},
+        ],
+      )
+      session_index_upsert(harness, root, {id: "b", title: "Second", summary: "new"})
+      const index = session_index_read(harness, root)
+      assert(
+        harness.fs.exists(dispatcher_index_path(harness, root)),
+        "session index should be durable",
+      )
+      assert_eq(type_of(index), "struct", "session index read returns DispatcherSessionIndex")
+      assert(len(index.sessions) == 2, "session index should deduplicate by id")
+      assert(index.sessions[0]?.id == "b", "upserted sessions should be prepended")
+    },
+  )
+}
+
+pipeline test_summarize_session_compacts_visible_turns(task: any) {
+  const summary = summarize_session(
+    {
+      title: "Dispatcher",
+      previous_summary: "Prior routing work",
+      messages: [
+        {role: "user", text: "Add the drawer"},
+        {role: "assistant", text: "Implemented the drawer"},
+      ],
+    },
+  )
+  assert(summary.contains("Dispatcher"), "summary should include title context")
+  assert(summary.contains("Prior routing work"), "summary should preserve previous summary")
+  assert(summary.contains("Add the drawer"), "summary should include recent turns")
+}

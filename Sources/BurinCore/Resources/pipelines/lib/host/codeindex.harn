@@ -1,0 +1,1364 @@
+import { workspace_relative_path } from "../tools/path-utils"
+// lib/host/codeindex.harn
+//
+// Thin wrappers over Harn's `hostlib_code_index_*` builtins. Each function
+// catches backend errors (most commonly the "code index has not been
+// initialised" message before the first rebuild) and returns a safe default so
+// callers never explode mid-flight.
+//
+// Compound logic (trigram extraction from queries, enclosing-symbol
+// annotation, fallback chains, formatting) lives in the index-*.harn
+// siblings.
+//
+// ── Dependency-root indexing: deferred (harn-side change required) ──────
+// The dependency-roots grounding feature (lib/grounding/dependency-roots.harn)
+// makes external SDK / dependency symbols DISCOVERABLE via `look`/`search`. The
+// original design also wanted those roots folded into the code INDEX, but the
+// pinned harn hostlib (`hostlib_code_index_rebuild`, harn v0.8.109) builds the
+// index from a SINGLE root and flips the index slot WHOLESALE on every rebuild
+// (`*guard = Some(state)` over `build_from_root(root)`), and every other index
+// builtin rejects paths outside that one root ("path must stay within the
+// indexed workspace root"). Rebuilding over a dep root would therefore CLOBBER
+// the project index and break all project symbol lookups — there is no additive
+// / multi-root indexing to safely add a capped read-only subset.
+//
+// So dep-root DISCOVERY runs through the search path (host_search in workspace.
+// harn fans out across dep roots) and the look_not_found symbol-hint path
+// (dependency_root_symbol_hint), which do NOT mutate the index. Folding dep
+// roots into the index proper is owned by Harn and gated on an additive /
+// secondary-root index API in harn-hostlib; wire it here once that lands.
+pub import "../types/codeindex"
+
+fn codeindex_required_string(value: any) -> string? {
+  if type_of(value) != "string" {
+    return nil
+  }
+  const text = value.trim()
+  if text == "" {
+    return nil
+  }
+  return text
+}
+
+fn codeindex_required_int(value: any, minimum: int = 0) -> int? {
+  if type_of(value) != "int" || value < minimum {
+    return nil
+  }
+  return value
+}
+
+fn codeindex_optional_nonnegative_int(value: any) -> int? {
+  if value == nil {
+    return nil
+  }
+  return codeindex_required_int(value, 0)
+}
+
+fn codeindex_optional_string(value: any) -> string? {
+  if value == nil {
+    return nil
+  }
+  return codeindex_required_string(value)
+}
+
+fn codeindex_change_operation(value: any) -> CodeIndexChangeOperation? {
+  if value == "snapshot" {
+    return "snapshot"
+  }
+  if value == "write" {
+    return "write"
+  }
+  if value == "replace_range" {
+    return "replace_range"
+  }
+  if value == "insert_after" {
+    return "insert_after"
+  }
+  if value == "delete_range" {
+    return "delete_range"
+  }
+  if value == "patch" {
+    return "patch"
+  }
+  if value == "delete" {
+    return "delete"
+  }
+  return nil
+}
+
+/** A result tag `op` may return: the shared envelope tags plus `op`'s own refusals. */
+fn codeindex_rename_result_tag(value: unknown, op: string) -> CodeIndexRenameResultTag? {
+  match schema_parse(value, schema_of(CodeIndexRenameResultTag)) {
+    Ok(tag) -> {
+      if schema_is(tag, schema_of(CodeIndexRenameNoWriteRefusalTag)) {
+        return op == "rename_symbol" ? tag : nil
+      }
+      if schema_is(tag, schema_of(CodeIndexRefactorRefusalTag)) {
+        return (CODE_INDEX_REFACTOR_REFUSAL_TAGS[op] ?? []).contains(tag) ? tag : nil
+      }
+      return tag
+    }
+    Err(_) -> { return nil }
+  }
+}
+
+fn codeindex_normalize_int_list(value: any, minimum: int = 0) -> list<int> {
+  if type_of(value) != "list" {
+    return []
+  }
+  let out: list<int> = []
+  for raw in value {
+    const item = codeindex_required_int(raw, minimum)
+    guard item else {
+      return []
+    }
+    out = out + [item]
+  }
+  return out
+}
+
+fn codeindex_normalize_word_hits(value: any) -> list<CodeIndexWordHit> {
+  if type_of(value) != "list" {
+    return []
+  }
+  let out: list<CodeIndexWordHit> = []
+  for raw in value {
+    guard type_of(raw) == "dict" else {
+      return []
+    }
+    const file_id = codeindex_required_int(raw?.file_id, 1)
+    const line = codeindex_required_int(raw?.line, 1)
+    guard file_id != nil && line != nil else {
+      return []
+    }
+    out = out + [CodeIndexWordHit {file_id: file_id, line: line}]
+  }
+  return out
+}
+
+fn codeindex_normalize_outline_symbols(value: any) -> list<CodeIndexOutlineSymbol> {
+  if type_of(value) != "list" {
+    return []
+  }
+  let out: list<CodeIndexOutlineSymbol> = []
+  for raw in value {
+    guard type_of(raw) == "dict" else {
+      return []
+    }
+    const name = codeindex_required_string(raw?.name)
+    const kind = codeindex_required_string(raw?.kind)
+    const start_line = codeindex_required_int(raw?.start_line, 1)
+    const end_line = codeindex_required_int(raw?.end_line, 1)
+    const signature = codeindex_required_string(raw?.signature)
+    const access_raw = raw?.access_level
+    const access_level = codeindex_optional_string(access_raw)
+    guard name && kind && start_line != nil && end_line != nil && end_line >= start_line
+      && signature else {
+      return []
+    }
+    if access_raw != nil && access_level == nil {
+      return []
+    }
+    out = out
+      + [
+        CodeIndexOutlineSymbol {
+          name: name,
+          kind: kind,
+          access_level: access_level,
+          start_line: start_line,
+          end_line: end_line,
+          signature: signature,
+        },
+      ]
+  }
+  return out
+}
+
+fn codeindex_normalize_changes(value: any) -> list<CodeIndexChange> {
+  if type_of(value) != "list" {
+    return []
+  }
+  let out: list<CodeIndexChange> = []
+  for raw in value {
+    guard type_of(raw) == "dict" else {
+      return []
+    }
+    const path = codeindex_required_string(raw?.path)
+    const seq = codeindex_required_int(raw?.seq, 1)
+    const agent_id = codeindex_required_int(raw?.agent_id, 0)
+    const op = codeindex_change_operation(raw?.op)
+    const hash = codeindex_required_string(raw?.hash)
+    const size = codeindex_required_int(raw?.size, 0)
+    const timestamp_ms = if type_of(raw?.timestamp_ms) == "int" {
+      raw?.timestamp_ms
+    } else {
+      nil
+    }
+    guard path && seq != nil && agent_id != nil && op && hash else {
+      return []
+    }
+    guard size != nil && timestamp_ms != nil else {
+      return []
+    }
+    out = out
+      + [
+        CodeIndexChange {
+          path: path,
+          seq: seq,
+          agent_id: agent_id,
+          op: op,
+          hash: hash,
+          size: size,
+          timestamp_ms: timestamp_ms,
+        },
+      ]
+  }
+  return out
+}
+
+fn codeindex_normalize_read_range(value: any) -> CodeIndexReadRange? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const content = if type_of(value?.content) == "string" {
+    value?.content
+  } else {
+    nil
+  }
+  const start_raw = value?.start
+  const end_raw = value?.end
+  const start = codeindex_optional_nonnegative_int(start_raw)
+  const end = codeindex_optional_nonnegative_int(end_raw)
+  guard content != nil else {
+    return nil
+  }
+  if (start_raw != nil && start == nil) || (end_raw != nil && end == nil) {
+    return nil
+  }
+  if start != nil && end != nil && end < start {
+    return nil
+  }
+  return CodeIndexReadRange {content: content, start: start, end: end}
+}
+
+fn codeindex_normalize_lock_attempt(value: any) -> CodeIndexLockAttempt? {
+  guard type_of(value) == "dict" && type_of(value?.locked) == "bool" else {
+    return nil
+  }
+  const holder_raw = value?.holder
+  const holder = codeindex_optional_nonnegative_int(holder_raw)
+  if holder_raw != nil && (holder == nil || holder < 1) {
+    return nil
+  }
+  return CodeIndexLockAttempt {locked: value.locked, holder: holder}
+}
+
+fn codeindex_normalize_cypher_row(value: any) -> CodeIndexCypherRow? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  let row: CodeIndexCypherRow = {}
+  for key in keys(value) {
+    const raw = value[key]
+    const kind = type_of(raw)
+    if raw != nil && kind != "string" && kind != "int" && kind != "bool" {
+      return nil
+    }
+    row = row + {[key]: raw}
+  }
+  return row
+}
+
+fn codeindex_normalize_cypher_result(value: any) -> CodeIndexCypherResult? {
+  guard type_of(value) == "dict" && type_of(value?.rows) == "list" else {
+    return nil
+  }
+  const overlay_raw = value?.overlay
+  const overlay = codeindex_optional_string(overlay_raw)
+  if overlay_raw != nil && overlay == nil {
+    return nil
+  }
+  let rows: list<CodeIndexCypherRow> = []
+  for raw in value.rows {
+    const row = codeindex_normalize_cypher_row(raw)
+    guard row else {
+      return nil
+    }
+    rows = rows + [row]
+  }
+  return CodeIndexCypherResult {rows: rows, overlay: overlay}
+}
+
+fn codeindex_normalize_repo_map_entry(value: any) -> CodeIndexRepoMapEntry? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const path = codeindex_required_string(value?.path)
+  const line = codeindex_required_int(value?.line, 1)
+  const kind = codeindex_required_string(value?.kind)
+  const name = codeindex_required_string(value?.name)
+  const signature = codeindex_required_string(value?.signature)
+  const score = if type_of(value?.score) == "int" || type_of(value?.score) == "float" {
+    to_float(value?.score)
+  } else {
+    nil
+  }
+  guard type_of(value?.reasons) == "list" && path && line != nil && kind && name && signature
+    && score
+      != nil else {
+    return nil
+  }
+  let reasons: list<string> = []
+  for raw in value.reasons {
+    const reason = codeindex_required_string(raw)
+    guard reason else {
+      return nil
+    }
+    reasons = reasons + [reason]
+  }
+  return CodeIndexRepoMapEntry {
+    path: path,
+    line: line,
+    kind: kind,
+    name: name,
+    signature: signature,
+    score: score,
+    reasons: reasons,
+  }
+}
+
+fn codeindex_normalize_repo_map(value: any) -> CodeIndexRepoMap? {
+  guard type_of(value) == "dict" && type_of(value?.rendered) == "string"
+    && type_of(value?.entries)
+      == "list"
+    && type_of(value?.truncated) == "bool" else {
+    return nil
+  }
+  const overlay_raw = value?.overlay
+  const overlay = codeindex_optional_string(overlay_raw)
+  if overlay_raw != nil && overlay == nil {
+    return nil
+  }
+  let entries: list<CodeIndexRepoMapEntry> = []
+  for raw in value.entries {
+    const entry = codeindex_normalize_repo_map_entry(raw)
+    guard entry else {
+      return nil
+    }
+    entries = entries + [entry]
+  }
+  return CodeIndexRepoMap {
+    rendered: value.rendered,
+    entries: entries,
+    truncated: value.truncated,
+    overlay: overlay,
+  }
+}
+
+fn codeindex_normalize_source_location(value: any) -> CodeIndexSourceLocation? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const path = codeindex_required_string(value?.path)
+  const line = codeindex_required_int(value?.line, 1)
+  guard path && line != nil else {
+    return nil
+  }
+  return CodeIndexSourceLocation {path: path, line: line}
+}
+
+fn codeindex_normalize_symbol_definition(value: any) -> CodeIndexSymbolDefinition? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const path = codeindex_required_string(value?.path)
+  const line = codeindex_required_int(value?.line, 1)
+  const kind = codeindex_required_string(value?.kind)
+  guard path && line != nil && kind else {
+    return nil
+  }
+  return CodeIndexSymbolDefinition {
+    path: path,
+    line: line,
+    kind: kind,
+    qualified_name: codeindex_required_string(value?.qualified_name) ?? "",
+  }
+}
+
+/** Only a rename must echo `new_name`; the refactors' seed may omit it. */
+fn codeindex_normalize_rename_symbol(value: any, op: string) -> CodeIndexRenameSymbol? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const name = codeindex_required_string(value?.name)
+  const new_name_raw = value?.new_name
+  const new_name = codeindex_optional_string(new_name_raw)
+  const path_raw = value?.path
+  const line_raw = value?.line
+  const kind_raw = value?.kind
+  const path = codeindex_optional_string(path_raw)
+  const line = codeindex_optional_nonnegative_int(line_raw)
+  const kind = codeindex_optional_string(kind_raw)
+  guard name && (new_name || op != "rename_symbol") else {
+    return nil
+  }
+  if (new_name_raw != nil && new_name == nil)
+    || (path_raw != nil && path == nil)
+    || (line_raw != nil && line == nil)
+    || (kind_raw != nil && kind == nil) {
+    return nil
+  }
+  return CodeIndexRenameSymbol {
+    name: name,
+    new_name: new_name ?? "",
+    path: path,
+    line: line,
+    kind: kind,
+  }
+}
+
+fn codeindex_normalize_rename_edit(value: any) -> CodeIndexRenameEdit? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const start_byte = codeindex_required_int(value?.start_byte, 0)
+  const end_byte = codeindex_required_int(value?.end_byte, 0)
+  const before = if type_of(value?.before) == "string" {
+    value?.before
+  } else {
+    nil
+  }
+  const after = if type_of(value?.after) == "string" {
+    value?.after
+  } else {
+    nil
+  }
+  const start_row_raw = value?.start_row
+  const start_col_raw = value?.start_col
+  const end_row_raw = value?.end_row
+  const end_col_raw = value?.end_col
+  const start_row = codeindex_optional_nonnegative_int(start_row_raw)
+  const start_col = codeindex_optional_nonnegative_int(start_col_raw)
+  const end_row = codeindex_optional_nonnegative_int(end_row_raw)
+  const end_col = codeindex_optional_nonnegative_int(end_col_raw)
+  guard start_byte != nil && end_byte != nil && end_byte >= start_byte && before != nil
+    && after != nil else {
+    return nil
+  }
+  if (start_row_raw != nil && start_row == nil) || (start_col_raw != nil && start_col == nil)
+    || (end_row_raw
+      != nil
+      && end_row == nil)
+    || (end_col_raw != nil && end_col == nil) {
+    return nil
+  }
+  return CodeIndexRenameEdit {
+    start_byte: start_byte,
+    end_byte: end_byte,
+    start_row: start_row,
+    start_col: start_col,
+    end_row: end_row,
+    end_col: end_col,
+    before: before,
+    after: after,
+  }
+}
+
+fn codeindex_normalize_rename_touched_file(value: any) -> CodeIndexRenameTouchedFile? {
+  guard type_of(value) == "dict" && type_of(value?.edits) == "list" else {
+    return nil
+  }
+  const path = codeindex_required_string(value?.path)
+  const language_raw = value?.language
+  const before_sha256_raw = value?.before_sha256
+  const after_sha256_raw = value?.after_sha256
+  const language = codeindex_optional_string(language_raw)
+  const before_sha256 = codeindex_optional_string(before_sha256_raw)
+  const after_sha256 = codeindex_optional_string(after_sha256_raw)
+  guard path else {
+    return nil
+  }
+  if (language_raw != nil && language == nil)
+    || (before_sha256_raw != nil && before_sha256 == nil)
+    || (after_sha256_raw != nil
+      && after_sha256 == nil) {
+    return nil
+  }
+  let edits: list<CodeIndexRenameEdit> = []
+  for raw in value.edits {
+    const edit = codeindex_normalize_rename_edit(raw)
+    guard edit else {
+      return nil
+    }
+    edits = edits + [edit]
+  }
+  return CodeIndexRenameTouchedFile {
+    path: path,
+    language: language,
+    before_sha256: before_sha256,
+    after_sha256: after_sha256,
+    edits: edits,
+  }
+}
+
+fn codeindex_normalize_rename_conflict(value: any) -> CodeIndexRenameConflict? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const path = codeindex_required_string(value?.path)
+  const shadow = codeindex_required_string(value?.shadow)
+  const row_raw = value?.row
+  const col_raw = value?.col
+  const row = codeindex_optional_nonnegative_int(row_raw)
+  const col = codeindex_optional_nonnegative_int(col_raw)
+  guard path && shadow else {
+    return nil
+  }
+  if (row_raw != nil && row == nil) || (col_raw != nil && col == nil) {
+    return nil
+  }
+  return CodeIndexRenameConflict {path: path, row: row, col: col, shadow: shadow}
+}
+
+fn codeindex_normalize_rename_candidate(value: any) -> CodeIndexRenameCandidate? {
+  if type_of(value) != "dict" {
+    return nil
+  }
+  const path = codeindex_required_string(value?.path)
+  const line = codeindex_required_int(value?.line, 1)
+  const kind = codeindex_required_string(value?.kind)
+  guard path && line != nil && kind else {
+    return nil
+  }
+  return CodeIndexRenameCandidate {path: path, line: line, kind: kind}
+}
+
+fn codeindex_normalize_rename_write_failure(value: any) -> CodeIndexRenameWriteFailure? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const path = codeindex_required_string(value?.path)
+  const reason = codeindex_required_string(value?.reason)
+  guard path && reason else {
+    return nil
+  }
+  return CodeIndexRenameWriteFailure {path: path, reason: reason}
+}
+
+/** An `error` envelope for an edit that produced no usable response. */
+pub fn codeindex_edit_error_result(details: string, args: dict = {}) -> CodeIndexRenameResult {
+  const symbol_raw = args?.symbol_ref
+  const symbol = if type_of(symbol_raw) == "dict" {
+    CodeIndexRenameSymbol {
+      name: to_string(symbol_raw?.name ?? "").trim(),
+      new_name: to_string(args?.new_name ?? args?.replacement_text ?? "").trim(),
+      path: codeindex_optional_string(symbol_raw?.path),
+      line: codeindex_optional_nonnegative_int(symbol_raw?.line),
+      kind: codeindex_optional_string(symbol_raw?.kind),
+    }
+  } else {
+    CodeIndexRenameSymbol {name: "", new_name: "", path: nil, line: nil, kind: nil}
+  }
+  return CodeIndexRenameResult {
+    result: "error",
+    applied: false,
+    dry_run: false,
+    scope: to_string(args?.scope ?? "").trim(),
+    symbol: symbol,
+    touched_files: [],
+    conflicts: [],
+    warnings: [],
+    ambiguous_candidates: [],
+    failed_paths_with_reasons: [],
+    match_count: 0,
+    details: details,
+    fallback_suggestion: nil,
+    language_server_fallback: nil,
+    language_server_warming: false,
+  }
+}
+
+/**
+ * The single wire-boundary validator for a code-index edit envelope, shared by
+ * `rename_symbol` and the refactors. `op` decides which refusal tags are valid.
+ * Anything malformed is nil, which callers turn into an `error` result.
+ */
+@complexity(allow)
+pub fn codeindex_normalize_edit_result(op: string, value: unknown) -> CodeIndexRenameResult? {
+  guard type_of(value) == "dict" && type_of(value?.touched_files) == "list"
+    && type_of(value?.conflicts)
+      == "list"
+    && type_of(value?.warnings) == "list"
+    && type_of(value?.failed_paths_with_reasons) == "list"
+    && type_of(value?.applied) == "bool"
+    && type_of(value?.dry_run) == "bool" else {
+    return nil
+  }
+  const result = codeindex_rename_result_tag(value?.result, op)
+  const scope = codeindex_required_string(value?.scope)
+  const symbol = codeindex_normalize_rename_symbol(value?.symbol, op)
+  const match_count = codeindex_required_int(value?.match_count, 0)
+  const details = if type_of(value?.details) == "string" {
+    value?.details
+  } else {
+    nil
+  }
+  const fallback_raw = value?.fallback_suggestion
+  const fallback_suggestion = codeindex_optional_string(fallback_raw)
+  guard result && scope && symbol && match_count != nil && details != nil else {
+    return nil
+  }
+  if fallback_raw != nil && fallback_suggestion == nil {
+    return nil
+  }
+  let touched_files: list<CodeIndexRenameTouchedFile> = []
+  for raw in value.touched_files {
+    const entry = codeindex_normalize_rename_touched_file(raw)
+    guard entry else {
+      return nil
+    }
+    touched_files = touched_files + [entry]
+  }
+  let conflicts: list<CodeIndexRenameConflict> = []
+  for raw in value.conflicts {
+    const entry = codeindex_normalize_rename_conflict(raw)
+    guard entry else {
+      return nil
+    }
+    conflicts = conflicts + [entry]
+  }
+  let warnings: list<string> = []
+  let ambiguous_candidates: list<CodeIndexRenameCandidate> = []
+  if result == "ambiguous_symbol" {
+    for raw in value.warnings {
+      const candidate = codeindex_normalize_rename_candidate(raw)
+      guard candidate else {
+        return nil
+      }
+      ambiguous_candidates = ambiguous_candidates + [candidate]
+    }
+  } else {
+    for raw in value.warnings {
+      const warning = codeindex_required_string(raw)
+      guard warning else {
+        return nil
+      }
+      warnings = warnings + [warning]
+    }
+  }
+  let failed_paths_with_reasons: list<CodeIndexRenameWriteFailure> = []
+  for raw in value.failed_paths_with_reasons {
+    const entry = codeindex_normalize_rename_write_failure(raw)
+    guard entry else {
+      return nil
+    }
+    failed_paths_with_reasons = failed_paths_with_reasons + [entry]
+  }
+  return CodeIndexRenameResult {
+    result: result,
+    applied: value.applied,
+    dry_run: value.dry_run,
+    scope: scope,
+    symbol: symbol,
+    touched_files: touched_files,
+    conflicts: conflicts,
+    warnings: warnings,
+    ambiguous_candidates: ambiguous_candidates,
+    failed_paths_with_reasons: failed_paths_with_reasons,
+    match_count: match_count,
+    details: details,
+    fallback_suggestion: fallback_suggestion,
+    language_server_fallback: codeindex_optional_string(value?.backend?.fallback_reason),
+    language_server_warming: value?.backend?.name == "syntax_tree"
+      && codeindex_optional_string(value?.backend?.server) != nil
+      && codeindex_optional_string(value?.backend?.fallback_reason) != nil,
+    proof: precise_edit_proof_from_value(value?.proof),
+  }
+}
+
+let _codeindex_indexed_root: string = ""
+
+fn host_codeindex_project_root(env: HarnessEnv, root: string? = nil) -> string {
+  let project_root = to_string(root ?? "").trim()
+  if !project_root {
+    project_root = _codeindex_indexed_root
+  }
+  if !project_root {
+    project_root = to_string(env.get("HARN_PROJECT_ROOT") ?? ".")
+  }
+  _codeindex_indexed_root = project_root
+  return project_root
+}
+
+fn host_codeindex_refresh(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  root: string? = nil,
+) -> CodeIndexRebuildStats? {
+  const project_root = host_codeindex_project_root(harness.env, root)
+  const outcome = try {
+    harness.code_index.rebuild({root: project_root})
+  }
+  if is_ok(outcome) {
+    const raw = unwrap(outcome)
+    if type_of(raw) != "dict" {
+      return nil
+    }
+    const files_indexed = codeindex_required_int(raw?.files_indexed, 0)
+    const files_skipped = codeindex_required_int(raw?.files_skipped, 0)
+    const elapsed_ms = codeindex_required_int(raw?.elapsed_ms, 0)
+    if files_indexed != nil && files_skipped != nil && elapsed_ms != nil {
+      return CodeIndexRebuildStats {
+        files_indexed: files_indexed,
+        files_skipped: files_skipped,
+        elapsed_ms: elapsed_ms,
+      }
+    }
+  }
+  return nil
+}
+
+/**
+ * Ensure the workspace code index is built and refreshed for the active root.
+ * A warm `rebuild` refreshes mtimes only when files changed, so this is also the
+ * shared adapter-side freshness gate for index readers after edits.
+ */
+pub fn host_codeindex_ensure_initialised(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  root: string? = nil,
+) -> CodeIndexRebuildStats? {
+  return host_codeindex_refresh(harness, root)
+}
+
+fn host_codeindex_ensure_fresh(harness: {env: HarnessEnv, code_index: HarnessCodeIndex}) -> nil {
+  if _codeindex_indexed_root {
+    const _ = host_codeindex_refresh(harness, nil)
+  }
+  return nil
+}
+
+/**
+ * Whether ANY caller has built the code index for a root in this process yet.
+ *
+ * This is the discriminator that separates "the index was built and holds no
+ * rename-capable source" (a real, measured NO) from "nothing has built the index,
+ * so every index read is meaningless" (a measured NOTHING). `ensure_fresh` never
+ * triggers a cold build, so before the first `host_codeindex_ensure_initialised`
+ * every graph query returns zero rows — identical in shape to a genuinely
+ * source-less workspace. Any gate that reads the index to decide a capability MUST
+ * consult this first or it will render "unknown" as "unsupported".
+ */
+pub fn host_codeindex_root_initialised() -> bool {
+  return _codeindex_indexed_root != ""
+}
+
+/**
+ * Whether the code index is built for `project_root`, counting a build the host
+ * ran outside this pipeline (the TUI session warm, `harn serve acp`). It never sets the
+ * pipeline's indexed-root marker, so this adopts the root hostlib reports when it
+ * is `project_root` and holds files.
+ */
+pub fn host_codeindex_built(code_index: HarnessCodeIndex, project_root: string) -> bool {
+  const want = codeindex_root_key(project_root)
+  if want == "" {
+    return false
+  }
+  const status = try {
+    code_index.status({})
+  }
+  if !is_ok(status) {
+    return false
+  }
+  const root = to_string(unwrap(status)?.root ?? "")
+  // The host can switch its single index slot without updating this pipeline's
+  // marker. Its current root is authoritative even after a pipeline build.
+  if codeindex_root_key(root) != want {
+    return false
+  }
+  // A pipeline build can measure an empty workspace. Host-only adoption still
+  // requires files, distinguishing it from an uninitialised host index.
+  if codeindex_root_key(_codeindex_indexed_root) != want
+    && (codeindex_required_int(unwrap(status)?.file_count, 0) ?? 0) <= 0 {
+    return false
+  }
+  _codeindex_indexed_root = root
+  return true
+}
+
+/**
+ * Forget that the index was built, so the next capability read reports the cold
+ * state again. The indexed-root marker is process-global and survives across
+ * pipelines, so a test that asserts cold-index behavior must reset before running.
+ * `pub` for the mechanism tests; production never needs it.
+ */
+pub fn host_codeindex_reset_indexed_root() -> nil {
+  _codeindex_indexed_root = ""
+  return nil
+}
+
+/** Look up files containing a specific word in the word index. */
+pub fn host_codeindex_word_get(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  word: string,
+) -> list<CodeIndexWordHit> {
+  host_codeindex_ensure_fresh(harness)
+  const result = try {
+    harness.code_index.word_get({word: word})
+  }
+  if is_ok(result) {
+    return codeindex_normalize_word_hits(unwrap(result))
+  }
+  return []
+}
+
+/**
+ * Number of files currently held in the code index. `0` means the index is
+ * unbuilt (nothing has run `hostlib_code_index_rebuild` this session and no
+ * snapshot was restored) — the read path's `ensure_fresh` never triggers a
+ * cold build, so word/trigram lookups return empty until an initialiser runs.
+ * Readers use this to tell "index built, symbol truly absent" (>0) apart from
+ * "index unbuilt, lookup is meaningless" (0) instead of trusting an empty hit
+ * list, which look identical otherwise.
+ */
+pub fn host_codeindex_indexed_file_count(code_index: HarnessCodeIndex) -> int {
+  const result = try {
+    code_index.stats({})
+  }
+  if is_ok(result) {
+    const stats = unwrap(result)
+    return codeindex_required_int(stats?.indexed_files, 0) ?? 0
+  }
+  return 0
+}
+
+/** Get dependency edges for a file in a given direction. */
+pub fn host_codeindex_deps_get(
+  code_index: HarnessCodeIndex,
+  file_id: int,
+  direction: string,
+) -> list<int> {
+  const result = try {
+    code_index.deps_get({file_id: file_id, direction: direction})
+  }
+  if is_ok(result) {
+    return codeindex_normalize_int_list(unwrap(result), 1)
+  }
+  return []
+}
+
+/** Get the symbol outline for a file by its index ID. */
+pub fn host_codeindex_outline_get(
+  code_index: HarnessCodeIndex,
+  file_id: int,
+) -> list<CodeIndexOutlineSymbol> {
+  const result = try {
+    code_index.outline_get({file_id: file_id})
+  }
+  if is_ok(result) {
+    return codeindex_normalize_outline_symbols(unwrap(result))
+  }
+  return []
+}
+
+/** Convert a file path to its code index ID. */
+pub fn host_codeindex_path_to_id(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  path: string,
+) -> int? {
+  host_codeindex_ensure_fresh(harness)
+  const result = try {
+    harness.code_index.path_to_id({path: path})
+  }
+  if is_ok(result) {
+    return codeindex_required_int(unwrap(result), 1)
+  }
+  return nil
+}
+
+/** Convert a code index ID back to its file path. */
+pub fn host_codeindex_id_to_path(code_index: HarnessCodeIndex, file_id: int) -> string? {
+  const result = try {
+    code_index.id_to_path({file_id: file_id})
+  }
+  if is_ok(result) {
+    return codeindex_required_string(unwrap(result))
+  }
+  return nil
+}
+
+/** Get change events since a given sequence number. */
+pub fn host_codeindex_changes_since(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  seq: int,
+  limit: int = 0,
+) -> list<CodeIndexChange> {
+  host_codeindex_ensure_fresh(harness)
+  let args: dict = {seq: seq}
+  if limit {
+    args = args + {limit: limit}
+  }
+  const result = try {
+    harness.code_index.changes_since(args)
+  }
+  if is_ok(result) {
+    return codeindex_normalize_changes(unwrap(result))
+  }
+  return []
+}
+
+/** Get the current sequence number of the code index. */
+pub fn host_codeindex_current_seq(harness: {env: HarnessEnv, code_index: HarnessCodeIndex}) -> int {
+  host_codeindex_ensure_fresh(harness)
+  const result = try {
+    harness.code_index.current_seq({})
+  }
+  if is_ok(result) {
+    return codeindex_required_int(unwrap(result), 0) ?? 0
+  }
+  return 0
+}
+
+// Module-level cache for the current pipeline's agent id. Each Harn VM is
+// scoped to one pipeline run, so this is sufficient to remember the id
+// across host_codeindex_* calls without round-tripping to the embedder
+// per call. `ensure_agent_registered` populates it on demand and is
+// idempotent: a second call returns the cached id.
+let _current_agent_id: int = 0
+
+let _current_agent_name: string = ""
+
+/**
+ * Register an agent for this VM (or reuse the previously registered id).
+ *  Returns the agent id, or 0 if the registry is unavailable. Safe to call
+ *  more than once per pipeline run.
+ */
+pub fn host_codeindex_ensure_agent_registered(
+  code_index: HarnessCodeIndex,
+  name: string = "agent",
+) -> int {
+  if _current_agent_id > 0 {
+    return _current_agent_id
+  }
+  const id = host_codeindex_agent_register(code_index, name)
+  if id > 0 {
+    _current_agent_id = id
+    _current_agent_name = name
+  }
+  return _current_agent_id
+}
+
+/**
+ * Read this pipeline's current agent id. Auto-registers on first call so
+ *  callers never have to thread the id through their stack. Returns 0
+ *  when the registry is unavailable (e.g. lightweight test pipelines that
+ *  never built an index).
+ */
+pub fn host_codeindex_current_agent_id(code_index: HarnessCodeIndex) -> int {
+  if _current_agent_id > 0 {
+    return _current_agent_id
+  }
+  const current = try {
+    code_index.current_agent_id({})
+  }
+  if is_ok(current) {
+    const id = to_int(unwrap(current)) ?? 0
+    if id > 0 {
+      _current_agent_id = id
+      return _current_agent_id
+    }
+  }
+  return host_codeindex_ensure_agent_registered(code_index, "agent")
+}
+
+/**
+ * Drop the current agent id (releases its locks). Use at pipeline tear-
+ *  down so leftover locks don't outlive the run. Returns true on success.
+ */
+pub fn host_codeindex_release_current_agent(code_index: HarnessCodeIndex) -> bool {
+  if _current_agent_id <= 0 {
+    return true
+  }
+  const id = _current_agent_id
+  _current_agent_id = 0
+  _current_agent_name = ""
+  return host_codeindex_agent_unregister(code_index, id)
+}
+
+/**
+ * Compute a content hash for a file via the code index. Decimal-encoded
+ *  FNV-1a 64-bit hash so it round-trips through `version_record`.
+ */
+pub fn host_codeindex_file_hash(code_index: HarnessCodeIndex, path: string) -> string? {
+  const result = try {
+    code_index.file_hash({path: path})
+  }
+  if is_ok(result) {
+    return codeindex_required_string(unwrap(result))
+  }
+  return nil
+}
+
+/**
+ * Read a line range from a file via the code index. Returns the raw
+ *  hostlib payload (`{content, start?, end?}`) so callers can decide what
+ *  shape they need.
+ */
+pub fn host_codeindex_read_range(
+  code_index: HarnessCodeIndex,
+  path: string,
+  start: int? = nil,
+  end: int? = nil,
+) -> CodeIndexReadRange? {
+  let args: dict = {path: path}
+  if start != nil {
+    args = args + {start: start}
+  }
+  if end != nil {
+    args = args + {end: end}
+  }
+  const result = try {
+    code_index.read_range(args)
+  }
+  if is_ok(result) {
+    return codeindex_normalize_read_range(unwrap(result))
+  }
+  return nil
+}
+
+/**
+ * Register an agent in the workspace registry. Returns the assigned id (or
+ *  0 if the registry is unavailable). When `agent_id` is supplied, the
+ *  registry uses it (and bumps `next_id` past it); otherwise a fresh id is
+ *  auto-assigned.
+ */
+pub fn host_codeindex_agent_register(
+  code_index: HarnessCodeIndex,
+  name: string,
+  agent_id: int = 0,
+) -> int {
+  let args: dict = {name: name}
+  if agent_id > 0 {
+    args = args + {agent_id: agent_id}
+  }
+  const result = try {
+    code_index.agent_register(args)
+  }
+  if is_ok(result) {
+    return codeindex_required_int(unwrap(result), 1) ?? 0
+  }
+  return 0
+}
+
+/** Drop an agent record (releases its locks). */
+pub fn host_codeindex_agent_unregister(code_index: HarnessCodeIndex, agent_id: int) -> bool {
+  const result = try {
+    code_index.agent_unregister({agent_id: agent_id})
+  }
+  return is_ok(result)
+}
+
+/**
+ * Try to acquire a file lock for an agent. Returns the raw hostlib
+ *  response shape `{locked: bool, holder: int | nil}` so callers can act
+ *  on the holder id when contention is detected.
+ */
+pub fn host_codeindex_lock_try(
+  code_index: HarnessCodeIndex,
+  agent_id: int,
+  path: string,
+  ttl_ms: int = 0,
+) -> CodeIndexLockAttempt {
+  let args: dict = {agent_id: agent_id, path: path}
+  if ttl_ms {
+    args = args + {ttl_ms: ttl_ms}
+  }
+  const result = try {
+    code_index.lock_try(args)
+  }
+  if is_ok(result) {
+    const normalized = codeindex_normalize_lock_attempt(unwrap(result))
+    if normalized != nil {
+      return normalized
+    }
+  }
+  return CodeIndexLockAttempt {locked: false, holder: nil}
+}
+
+/** Release a file lock held by an agent. */
+pub fn host_codeindex_lock_release(
+  code_index: HarnessCodeIndex,
+  agent_id: int,
+  path: string,
+) -> bool {
+  const result = try {
+    code_index.lock_release({agent_id: agent_id, path: path})
+  }
+  return is_ok(result)
+}
+
+/** Record a version event (write, replace_range, delete, …) for a file. */
+pub fn host_codeindex_version_record(
+  code_index: HarnessCodeIndex,
+  agent_id: int,
+  path: string,
+  op: string,
+  hash: string,
+  size: int,
+) -> int {
+  const result = try {
+    code_index.version_record({agent_id: agent_id, path: path, op: op, hash: hash, size: size})
+  }
+  if is_ok(result) {
+    return codeindex_required_int(unwrap(result), 1) ?? 0
+  }
+  return 0
+}
+
+/** Trigger a reindex of a specific file. */
+pub fn host_codeindex_reindex_file(code_index: HarnessCodeIndex, path: string) -> bool {
+  const result = try {
+    code_index.reindex_file({path: path})
+  }
+  return is_ok(result)
+}
+
+/**
+ * Whether a rename of `path` would reach a language server, answered by
+ * hostlib's `code_index.language_server` from the lookup `rename_symbol` itself
+ * uses, without starting one. `language` is hostlib's language name, or "" when
+ * none is recognized. Any backend error reads as unresolvable, so a caller
+ * deciding on a claim fails closed.
+ */
+pub fn host_codeindex_language_server(
+  code_index: HarnessCodeIndex,
+  root: string,
+  path: string,
+) -> {resolvable: bool, language: string} {
+  const result = try {
+    code_index.language_server({path: path, root: root})
+  }
+  if !is_ok(result) {
+    return {resolvable: false, language: ""}
+  }
+  const answer = unwrap(result)
+  return {resolvable: answer?.resolvable == true, language: to_string(answer?.language ?? "")}
+}
+
+/**
+ * Cross-file safe rename over the typed symbol graph (#2508). Thin pass-through
+ * to `hostlib_code_index_rename_symbol`: resolves `args.symbol_ref` against the
+ * indexed graph, rewrites identifier-context occurrences of the symbol across
+ * `args.scope` (`file | module | workspace`), aborts on a `new_name` shadow, and
+ * reports persisted writes and any failed paths. Returns the raw tagged response dict
+ * (`{result, applied, touched_files, conflicts, match_count, details, ...}`; see
+ * harn schemas/code_index/rename_symbol.response.json) so the caller can format
+ * each variant. On a backend error (e.g. index not initialised) returns a
+ * synthetic `{result: "error", applied: false, details: ...}` dict so callers
+ * never explode mid-flight.
+ */
+pub fn host_codeindex_rename_symbol(
+  code_index: HarnessCodeIndex,
+  args: dict,
+) -> CodeIndexRenameResult {
+  const result = try {
+    code_index.rename_symbol(args)
+  }
+  if is_ok(result) {
+    const normalized = codeindex_normalize_edit_result("rename_symbol", unwrap(result))
+    if normalized != nil {
+      return normalized
+    }
+  }
+  return codeindex_edit_error_result(
+    "code index rename backend error (the workspace index may not be initialised)",
+    args,
+  )
+}
+
+/**
+ * Run one Cypher query over the typed symbol graph. Thin pass-through to
+ * `hostlib_code_index_cypher` (the same engine the graph traversals use):
+ * `query` is a `MATCH ... RETURN ...` string bounded by the engine's MAX_ROWS
+ * (10k) cap. The intentionally caller-defined projection aliases are bounded
+ * to scalar `CodeIndexCypherValue` entries. On a backend error
+ * (e.g. the index is not initialised) returns an empty typed result so callers never
+ * explode mid-flight. ALL graph semantics stay in harn-hostlib — this is a
+ * transport wrapper only.
+ */
+pub fn host_codeindex_cypher(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  query: string,
+) -> CodeIndexCypherResult {
+  host_codeindex_ensure_fresh(harness)
+  return codeindex_cypher_rows(harness, query)
+}
+
+/** Run a graph query against the index as it stands, without refreshing it. */
+fn codeindex_cypher_rows(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  query: string,
+) -> CodeIndexCypherResult {
+  const result = try {
+    harness.code_index.cypher({query: query})
+  }
+  if is_ok(result) {
+    const normalized = codeindex_normalize_cypher_result(unwrap(result))
+    if normalized != nil {
+      return normalized
+    }
+  }
+  return CodeIndexCypherResult {rows: [], overlay: nil}
+}
+
+/** Escape a string for safe embedding inside a single-quoted Cypher literal. */
+pub fn cypher_quote(value: string) -> string {
+  return to_string(value).replace("\\", "\\\\").replace("'", "\\'")
+}
+
+fn empty_repo_map() -> CodeIndexRepoMap {
+  return CodeIndexRepoMap {rendered: "", entries: [], truncated: false, overlay: nil}
+}
+
+/**
+ * Compute a task-personalized structural repo map over the typed symbol graph.
+ * Thin pass-through to `hostlib_code_index_repo_map`, which owns the personalized
+ * PageRank, task/context-file personalization, and token-budgeted rendering
+ * natively. `args` is forwarded verbatim; the builtin accepts `task`,
+ * `context_files`, `max_entries`, and `token_budget` and applies its own
+ * defaults, so callers never re-impose them here. On a backend error (e.g. the
+ * index is not initialised) returns an empty map so callers never explode
+ * mid-flight. ALL graph-ranking semantics stay in harn-hostlib.
+ */
+pub fn host_codeindex_repo_map(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  args: dict = {},
+) -> CodeIndexRepoMap {
+  host_codeindex_ensure_fresh(harness)
+  const result = try {
+    harness.code_index.repo_map(args ?? {})
+  }
+  if is_ok(result) {
+    const normalized = codeindex_normalize_repo_map(unwrap(result))
+    if normalized != nil {
+      return normalized
+    }
+  }
+  return empty_repo_map()
+}
+
+/**
+ * Find every reference to a named symbol across the indexed workspace using the
+ * typed symbol graph's CALLS and REFS edges (NOT a text grep). Three tiers, all
+ * deterministic and language-agnostic:
+ *
+ *   - `call_sites`: precise `path:line` call expressions resolving to a FUNCTION
+ *     of this name (CallSite -[:CALLS]-> Function), via the reverse traversal.
+ *   - `referencing_files`: the set of FILES that reference the name across the
+ *     repo (Module -[:REFS]-> symbol) — file-level for any symbol kind (types,
+ *     constants, modules), the cheap cross-file by-name reference edge.
+ *   - `definitions`: where a Function/Type/Module of this name is DEFINED, so the
+ *     caller can tell a real symbol from a typo / unknown name.
+ *
+ * Returns `{name, call_sites: [{path,line}], referencing_files: [path],
+ * definitions: [{path,line,kind}]}`. Pure read: never writes. The graph is built
+ * by `hostlib_code_index_rebuild`; call `host_codeindex_ensure_initialised`
+ * first.
+ */
+pub fn host_codeindex_find_references(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  name: string,
+) -> CodeIndexReferences {
+  // The three graph queries form one read; refresh once at its boundary.
+  host_codeindex_ensure_fresh(harness)
+  return codeindex_references(harness, name)
+}
+
+/**
+ * The same graph read for a caller on a hot path: nil unless the index was
+ * already built for exactly `project_root`. It reads the index as it stands and
+ * never refreshes it: a warm no-change refresh of a 12k-file checkout measured
+ * about 125 ms, too slow for a search turn. The caller owns staleness.
+ */
+pub fn host_codeindex_references_if_built(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  name: string,
+  project_root: string,
+) -> CodeIndexReferences? {
+  if !host_codeindex_built(harness.code_index, project_root)
+    || host_codeindex_indexed_file_count(harness.code_index) == 0 {
+    return nil
+  }
+  return codeindex_references(harness, name)
+}
+
+/** A root without a trailing slash, so equal roots compare equal. */
+fn codeindex_root_key(root: string) -> string {
+  let key = root.trim()
+  while len(key) > 1 && key.ends_with("/") {
+    key = key[0:len(key) - 1]
+  }
+  return key
+}
+
+fn codeindex_references(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  name: string,
+) -> CodeIndexReferences {
+  const safe = cypher_quote(name)
+  // Reverse-traverse CALLS to find the call sites of a function of this name.
+  const call_rows = codeindex_cypher_rows(
+    harness,
+    "MATCH (f:Function {name: '${safe}'})<-[:CALLS]-(c:CallSite) "
+      + "RETURN c.path AS path, c.line AS line",
+  ).rows
+  // REFS edges are Module(file) -> symbol; reverse to the referencing modules.
+  const ref_rows = codeindex_cypher_rows(
+    harness,
+    "MATCH (s {name: '${safe}'})<-[:REFS]-(m:Module) RETURN m.path AS path",
+  ).rows
+  // Where the symbol is DEFINED (any code-bearing kind).
+  const def_rows = codeindex_cypher_rows(
+    harness,
+    "MATCH (d {name: '${safe}'}) WHERE d.kind = 'Function' OR d.kind = 'Type' "
+      + "OR d.kind = 'Module' RETURN d.path AS path, d.line AS line, d.kind AS kind, "
+      + "d.qualified_name AS qualified_name",
+  ).rows
+  let call_sites: list<CodeIndexSourceLocation> = []
+  for row in call_rows {
+    const site = codeindex_normalize_source_location({path: row["path"], line: row["line"]})
+    if site != nil {
+      call_sites = call_sites + [site]
+    }
+  }
+  let referencing_files: list<string> = []
+  for row in ref_rows {
+    const path = codeindex_required_string(row["path"])
+    if path != nil {
+      referencing_files = referencing_files + [path]
+    }
+  }
+  let definitions: list<CodeIndexSymbolDefinition> = []
+  for row in def_rows {
+    const definition = codeindex_normalize_symbol_definition(
+      {
+        path: row["path"],
+        line: row["line"],
+        kind: row["kind"],
+        qualified_name: row["qualified_name"],
+      },
+    )
+    if definition != nil {
+      definitions = definitions + [definition]
+    }
+  }
+  return CodeIndexReferences {
+    name: name,
+    call_sites: call_sites,
+    referencing_files: referencing_files,
+    definitions: definitions,
+  }
+}
+
+/** Use the same workspace-relative path shape as the indexed symbol graph. */
+pub fn host_codeindex_indexed_path(path: string) -> string {
+  return workspace_relative_path(path, _codeindex_indexed_root)
+}

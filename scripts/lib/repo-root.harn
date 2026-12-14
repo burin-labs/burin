@@ -1,0 +1,17 @@
+/** Return the Burin repo root containing `scripts/harnw`. */
+pub fn eval_repo_root(fs: HarnessFs, start: string = fs.cwd()) -> string {
+  let dir = path_normalize(start)
+  let depth = 0
+  while depth < 12 {
+    if fs.exists(path_join(dir, "scripts", "harnw")) {
+      return dir
+    }
+    const parent = dirname(dir) ?? dir
+    if parent == dir {
+      break
+    }
+    dir = parent
+    depth = depth + 1
+  }
+  throw "Burin repo root not found from " + start
+}

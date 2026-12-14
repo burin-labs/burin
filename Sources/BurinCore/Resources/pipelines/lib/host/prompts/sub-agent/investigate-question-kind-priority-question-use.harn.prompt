@@ -1,0 +1,6 @@
+[investigate]
+Question kind: {{ question_kind }}
+Priority: {{ priority }}
+Question: {{ question_text }}{{ stop_line }}{{ evidence_section }}
+
+Use look and search to answer the question. Return a JSON object with keys: answer (string), evidence_paths (list of relative file paths), confidence ("high", "medium", or "low"), status ("answered" or "needs_user").

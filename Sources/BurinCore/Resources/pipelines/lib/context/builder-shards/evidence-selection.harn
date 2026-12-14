@@ -1,0 +1,732 @@
+import { host_metadata_get, host_metadata_inspect } from "../../host/metadata"
+import { host_list_entries } from "../../host/workspace"
+import { is_test_file_path } from "../../lang/runtime"
+import { path_blurb_purpose } from "../path-blurbs"
+import { evidence_candidate_dirs } from "../primitives/mod"
+import {
+  repo_hud_lookup_path_fact,
+  repo_hud_path_fact_kind,
+  repo_hud_path_fact_strings,
+} from "../repo-hud/path-facts"
+
+/**
+ * lib/context/builder/evidence-selection.harn
+ *
+ * Evidence selection, metadata directory resolution, exemplar rendering, and
+ * test-style path ranking helpers for the context builder.
+ * Find the first evidence candidate directory that has metadata in the given namespace.
+ */
+pub fn builder_first_metadata_dir(
+  harness: {clock: HarnessClock, project: HarnessProject},
+  evidence: list,
+  namespace: string,
+) -> string {
+  for dir in evidence_candidate_dirs(harness.clock, evidence) {
+    if host_metadata_get(harness.project, dir, namespace) {
+      return dir
+    }
+  }
+  return ""
+}
+
+fn builder_repo_hud_allows_stored_facts(level: string) -> bool {
+  return level == "stored_facts" || level == "path_scoped"
+}
+
+fn builder_repo_hud_allows_path_facts(level: string) -> bool {
+  return level == "path_scoped"
+}
+
+fn builder_repo_hud_squash(text: string) -> string {
+  return (text ?? "").replace("\n", " ").replace("\t", " ").trim()
+}
+
+fn builder_repo_hud_ellipsize(text: string, max_chars: int = 72) -> string {
+  const squashed = builder_repo_hud_squash(text)
+  if !squashed {
+    return ""
+  }
+  if len(squashed) <= max_chars {
+    return squashed
+  }
+  return squashed[0:max_chars].trim_end() + "..."
+}
+
+fn builder_repo_hud_preview(value: unknown, max_items: int = 2, max_chars: int = 72) -> string {
+  guard value else {
+    return ""
+  }
+  const kind = type_of(value)
+  if kind == "list" {
+    let rendered: list = []
+    let index = 0
+    for item in value ?? [] {
+      if index >= max_items {
+        break
+      }
+      const text = builder_repo_hud_ellipsize(to_string(item), max_chars)
+      if text {
+        rendered = rendered + [text]
+        index += 1
+      }
+    }
+    return builder_repo_hud_ellipsize(join(rendered, "; "), max_chars)
+  }
+  return builder_repo_hud_ellipsize(to_string(value), max_chars)
+}
+
+fn builder_repo_hud_named_dir_fact(lowered: string) -> string {
+  if lowered == "tests" || lowered == "test" || lowered == "__tests__" {
+    return "test area"
+  }
+  if lowered == "sources" || lowered == "src" {
+    return "source area"
+  }
+  if lowered == "scripts" {
+    return "automation scripts"
+  }
+  if lowered == "docs" || lowered == "documentation" {
+    return "project docs"
+  }
+  if lowered == "tui" {
+    return "terminal UI"
+  }
+  if lowered == "server" {
+    return "backend service"
+  }
+  if lowered == "site" {
+    return "web surface"
+  }
+  return ""
+}
+
+fn builder_repo_hud_named_file_fact(harness: Harness, path: string, lowered: string) -> string {
+  if lowered == "package.swift" {
+    return "Swift package manifest"
+  }
+  if lowered == "package.json" {
+    return "Node package manifest"
+  }
+  if lowered == "cargo.toml" {
+    return "Rust package manifest"
+  }
+  if lowered == "harn.toml" {
+    return "Harn project manifest"
+  }
+  if lowered == "readme.md" {
+    return "entry docs"
+  }
+  if lowered == "agents.md" {
+    return "agent instructions"
+  }
+  if lowered.ends_with(".harn") {
+    return "Harn pipeline/module"
+  }
+  if lowered.ends_with(".swift") {
+    return "Swift source"
+  }
+  if lowered.ends_with(".ts") || lowered.ends_with(".tsx") {
+    return "TypeScript source"
+  }
+  if lowered.ends_with(".rs") {
+    return "Rust source"
+  }
+  if lowered.ends_with(".py") {
+    return "Python source"
+  }
+  if builder_looks_like_test_style_path(harness, path) {
+    return "test-shaped file"
+  }
+  return ""
+}
+
+fn builder_repo_hud_named_fact(
+  harness: Harness,
+  path: string,
+  is_dir: bool,
+  name: string,
+) -> string {
+  const lowered = (name ?? "").lower()
+  if is_dir {
+    return builder_repo_hud_named_dir_fact(lowered)
+  }
+  return builder_repo_hud_named_file_fact(harness, path, lowered)
+}
+
+fn builder_repo_hud_metadata_detail(
+  obs: HarnessObs,
+  dir: string,
+  level: string = "stored_facts",
+  namespace: string = "",
+  key: string = "",
+  fact: string = "",
+) -> dict {
+  const inspect = if namespace {
+    host_metadata_inspect(obs, dir, namespace, key)
+  } else {
+    {}
+  }
+  return {
+    fact: fact,
+    source: if fact {
+      "stored_metadata"
+    } else {
+      "none"
+    },
+    namespace: namespace,
+    key: key,
+    freshness: if fact && (inspect?.stale_tier1 || inspect?.stale_tier2) {
+      "stale"
+    } else if fact {
+      "fresh"
+    } else if builder_repo_hud_allows_stored_facts(level) {
+      "missing"
+    } else {
+      "disabled"
+    },
+    origin_dir: inspect?.origin_dir ?? "",
+  }
+}
+
+fn builder_repo_hud_metadata_fact_detail(
+  harness: {obs: HarnessObs, project: HarnessProject},
+  dir: string,
+  level: string = "stored_facts",
+) -> dict {
+  if !builder_repo_hud_allows_stored_facts(level) {
+    return builder_repo_hud_metadata_detail(harness.obs, dir, level)
+  }
+  if !dir {
+    return builder_repo_hud_metadata_detail(harness.obs, dir, level)
+  }
+  const purpose = builder_repo_hud_preview(path_blurb_purpose(harness.project, dir), 1, 76)
+  if purpose {
+    return {
+      fact: purpose,
+      source: "stored_metadata",
+      namespace: "burin:path_blurb",
+      key: "blurb",
+      freshness: "fresh",
+      origin_dir: dir,
+    }
+  }
+  const facts = host_metadata_get(harness.project, dir, "facts") ?? {}
+  const source_conventions = builder_repo_hud_preview(facts?.source_conventions, 1, 76)
+  if source_conventions {
+    return builder_repo_hud_metadata_detail(
+      harness.obs,
+      dir,
+      level,
+      "facts",
+      "source_conventions",
+      source_conventions,
+    )
+  }
+  const test_conventions = builder_repo_hud_preview(facts?.test_conventions, 1, 76)
+  if test_conventions {
+    return builder_repo_hud_metadata_detail(
+      harness.obs,
+      dir,
+      level,
+      "facts",
+      "test_conventions",
+      test_conventions,
+    )
+  }
+  const codebase = host_metadata_get(harness.project, dir, "codebase") ?? {}
+  const patterns = builder_repo_hud_preview(codebase?.codePatterns, 2, 76)
+  if patterns {
+    return builder_repo_hud_metadata_detail(
+      harness.obs,
+      dir,
+      level,
+      "codebase",
+      "codePatterns",
+      patterns,
+    )
+  }
+  const helpers = builder_repo_hud_preview(codebase?.helpers, 2, 76)
+  if helpers {
+    return builder_repo_hud_metadata_detail(
+      harness.obs,
+      dir,
+      level,
+      "codebase",
+      "helpers",
+      "helpers: " + helpers,
+    )
+  }
+  const classification = host_metadata_get(harness.project, dir, "classification") ?? {}
+  if classification?.isPackageRoot {
+    return builder_repo_hud_metadata_detail(
+      harness.obs,
+      dir,
+      level,
+      "classification",
+      "isPackageRoot",
+      "package root",
+    )
+  }
+  if classification?.framework {
+    return builder_repo_hud_metadata_detail(
+      harness.obs,
+      dir,
+      level,
+      "classification",
+      "framework",
+      "framework: " + builder_repo_hud_preview(classification?.framework, 1, 64),
+    )
+  }
+  return builder_repo_hud_metadata_detail(harness.obs, dir, level)
+}
+
+fn builder_repo_hud_metadata_fact(
+  harness: {obs: HarnessObs, project: HarnessProject},
+  dir: string,
+  level: string = "stored_facts",
+) -> string {
+  return builder_repo_hud_metadata_fact_detail(harness, dir, level)?.fact ?? ""
+}
+
+fn builder_repo_hud_path_fact_detail(
+  harness: Harness,
+  path: string,
+  is_dir: bool,
+  level: string,
+) -> dict {
+  const kind = repo_hud_path_fact_kind(is_dir)
+  if !builder_repo_hud_allows_path_facts(level) {
+    return {fact: "", source: "none", freshness: "disabled", kind: kind}
+  }
+  const lookup = repo_hud_lookup_path_fact(harness, path, kind)
+  const record = lookup?.record
+  const fact = if record {
+    builder_repo_hud_ellipsize(join(repo_hud_path_fact_strings(record, 2), "; "), 76)
+  } else {
+    ""
+  }
+  return {
+    fact: fact,
+    source: if fact {
+      "path_scoped"
+    } else {
+      "none"
+    },
+    freshness: lookup?.freshness ?? "missing",
+    kind: kind,
+    updated_at: record?.updated_at ?? "",
+    model: record?.model ?? "",
+  }
+}
+
+fn builder_repo_hud_path_fact(
+  harness: Harness,
+  path: string,
+  is_dir: bool,
+  level: string,
+) -> string {
+  return builder_repo_hud_path_fact_detail(harness, path, is_dir, level)?.fact ?? ""
+}
+
+fn builder_repo_hud_deterministic_fact_detail(
+  harness: Harness,
+  path: string,
+  is_dir: bool,
+  name: string,
+) -> dict {
+  const fact = builder_repo_hud_named_fact(harness, path, is_dir, name)
+  return {
+    fact: fact,
+    source: if fact {
+      "deterministic"
+    } else {
+      "none"
+    },
+    freshness: if fact {
+      "fresh"
+    } else {
+      "missing"
+    },
+  }
+}
+
+fn builder_repo_hud_entry_fact_detail(
+  harness: Harness,
+  path: string,
+  is_dir: bool,
+  name: string,
+  level: string,
+) -> dict {
+  const path_detail = builder_repo_hud_path_fact_detail(harness, path, is_dir, level)
+  if path_detail?.fact {
+    return path_detail
+  }
+  if is_dir {
+    const metadata_detail = builder_repo_hud_metadata_fact_detail(
+      pick(harness, ["obs", "project"]),
+      path,
+      level,
+    )
+    if metadata_detail?.fact {
+      return metadata_detail + {fact: builder_repo_hud_ellipsize(metadata_detail?.fact ?? "", 76)}
+    }
+  }
+  return builder_repo_hud_deterministic_fact_detail(harness, path, is_dir, name)
+}
+
+fn builder_repo_hud_entry_fact(
+  harness: Harness,
+  path: string,
+  is_dir: bool,
+  name: string,
+  level: string,
+) -> string {
+  return builder_repo_hud_entry_fact_detail(harness, path, is_dir, name, level)?.fact ?? ""
+}
+
+fn builder_repo_hud_directory_fact_detail(harness: Harness, path: string, level: string) -> dict {
+  const path_detail = builder_repo_hud_path_fact_detail(harness, path, true, level)
+  if path_detail?.fact {
+    return path_detail
+  }
+  return builder_repo_hud_metadata_fact_detail(pick(harness, ["obs", "project"]), path, level)
+}
+
+/** Render one directory as a compact annotated HUD line. */
+pub fn builder_annotated_directory_inventory(
+  harness: Harness,
+  path: string,
+  limit: int = 8,
+  line_budget: int = 220,
+  level: string = "stored_facts",
+) -> string {
+  const entries = host_list_entries(harness, path)
+  if entries.count == 0 {
+    return ""
+  }
+  let rendered = ""
+  let shown = 0
+  let truncated = false
+  for entry in entries {
+    if shown >= limit {
+      truncated = true
+      break
+    }
+    const name = entry.name
+    if !name {
+      continue
+    }
+    const entry_path = entry.path
+    const is_dir = entry.is_dir
+    const label = if is_dir {
+      name + "/"
+    } else {
+      name
+    }
+    const fact = builder_repo_hud_entry_fact(harness, entry_path, is_dir, name, level)
+    const item = if fact {
+      "`" + label + "` (" + builder_repo_hud_ellipsize(fact, 64) + ")"
+    } else {
+      "`" + label + "`"
+    }
+    const separator = if rendered {
+      ", "
+    } else {
+      ""
+    }
+    if line_budget > 0 && len(rendered) + len(separator) + len(item) > line_budget {
+      truncated = true
+      break
+    }
+    rendered = rendered + separator + item
+    shown += 1
+  }
+  if truncated {
+    const suffix = if rendered {
+      ", ..."
+    } else {
+      "..."
+    }
+    if line_budget <= 0 || len(rendered) + len(suffix) <= line_budget {
+      rendered = rendered + suffix
+    }
+  }
+  return rendered
+}
+
+/** Render selected directories as the compact repo HUD block. */
+pub fn builder_render_repo_hud(
+  harness: Harness,
+  dirs: list,
+  entry_limit: int = 8,
+  line_budget: int = 220,
+  level: string = "stored_facts",
+) -> string {
+  let lines: list = []
+  let seen: list = []
+  for dir in dirs ?? [] {
+    const normalized = (dir ?? "").trim()
+    if !normalized || seen.contains(normalized) {
+      continue
+    }
+    seen = seen + [normalized]
+    const inventory = builder_annotated_directory_inventory(
+      harness,
+      normalized,
+      entry_limit,
+      line_budget,
+      level,
+    )
+    if inventory {
+      let dir_fact = builder_repo_hud_path_fact(harness, normalized, true, level)
+      if !dir_fact {
+        dir_fact = builder_repo_hud_metadata_fact(
+          pick(harness, ["obs", "project"]),
+          normalized,
+          level,
+        )
+      }
+      const label = if dir_fact {
+        "`${normalized}/` (" + builder_repo_hud_ellipsize(dir_fact, 76) + ")"
+      } else {
+        "`${normalized}/`"
+      }
+      lines = lines + [label + ": " + inventory]
+    }
+  }
+  return join(lines, "\n")
+}
+
+fn builder_repo_hud_increment_count(counts: dict, key: string) -> dict {
+  const normalized = if key {
+    key
+  } else {
+    "none"
+  }
+  const current = counts[normalized] ?? 0
+  return counts + {[normalized]: current + 1}
+}
+
+fn builder_repo_hud_dir_inventory_diagnostics(
+  harness: Harness,
+  path: string,
+  limit: int = 8,
+  line_budget: int = 220,
+  level: string = "stored_facts",
+) -> dict {
+  const entries = host_list_entries(harness, path)
+  let details: list = []
+  let rendered = ""
+  let shown = 0
+  let truncated = false
+  let source_counts: dict = {}
+  let freshness_counts: dict = {}
+  for entry in entries {
+    if shown >= limit {
+      truncated = true
+      break
+    }
+    const name = entry.name
+    if !name {
+      continue
+    }
+    const entry_path = entry.path
+    const is_dir = entry.is_dir
+    const label = if is_dir {
+      name + "/"
+    } else {
+      name
+    }
+    const detail = builder_repo_hud_entry_fact_detail(harness, entry_path, is_dir, name, level)
+    const path_probe = builder_repo_hud_path_fact_detail(harness, entry_path, is_dir, level)
+    const fact = detail?.fact ?? ""
+    const item = if fact {
+      "`" + label + "` (" + builder_repo_hud_ellipsize(fact, 64) + ")"
+    } else {
+      "`" + label + "`"
+    }
+    const separator = if rendered {
+      ", "
+    } else {
+      ""
+    }
+    if line_budget > 0 && len(rendered) + len(separator) + len(item) > line_budget {
+      truncated = true
+      break
+    }
+    rendered = rendered + separator + item
+    shown += 1
+    details = details
+      + [
+        detail
+          + {
+            path: entry_path,
+            label: label,
+            kind: if is_dir {
+              "dir"
+            } else {
+              "file"
+            },
+          },
+      ]
+    source_counts = builder_repo_hud_increment_count(source_counts, detail?.source ?? "none")
+    freshness_counts = builder_repo_hud_increment_count(
+      freshness_counts,
+      detail?.freshness ?? "missing",
+    )
+    if builder_repo_hud_allows_path_facts(level) && path_probe?.freshness
+      && !(path_probe?.fact ?? "") {
+      freshness_counts = builder_repo_hud_increment_count(freshness_counts, path_probe?.freshness)
+    }
+  }
+  return {
+    entries: details,
+    source_counts: source_counts,
+    freshness_counts: freshness_counts,
+    truncated: truncated,
+    rendered: rendered,
+  }
+}
+
+fn builder_repo_hud_merge_counts(left: dict, right: dict) -> dict {
+  let merged = left ?? {}
+  for key in keys(right ?? {}) {
+    const current = merged[key] ?? 0
+    const additional = right[key] ?? 0
+    merged = merged + {[key]: current + additional}
+  }
+  return merged
+}
+
+/** Return the rendered HUD block plus source and freshness diagnostics. */
+pub fn builder_repo_hud_preview_report(
+  harness: Harness,
+  dirs: list,
+  entry_limit: int = 8,
+  line_budget: int = 220,
+  level: string = "stored_facts",
+) -> dict {
+  if level == "off" {
+    return {
+      level: level,
+      enabled: false,
+      block: "",
+      directories: [],
+      source_counts: {},
+      freshness_counts: {disabled: 1},
+      truncated_dirs: 0,
+    }
+  }
+  const block = builder_render_repo_hud(harness, dirs, entry_limit, line_budget, level)
+  let dir_reports: list = []
+  let source_counts: dict = {}
+  let freshness_counts: dict = {}
+  let seen: list = []
+  let truncated_dirs = 0
+  for dir in dirs ?? [] {
+    const normalized = (dir ?? "").trim()
+    if !normalized || seen.contains(normalized) {
+      continue
+    }
+    seen = seen + [normalized]
+    const dir_detail = builder_repo_hud_directory_fact_detail(harness, normalized, level)
+    const dir_path_probe = builder_repo_hud_path_fact_detail(harness, normalized, true, level)
+    const inventory = builder_repo_hud_dir_inventory_diagnostics(
+      harness,
+      normalized,
+      entry_limit,
+      line_budget,
+      level,
+    )
+    if inventory?.rendered {
+      dir_reports = dir_reports
+        + [
+          {
+            path: normalized,
+            fact: dir_detail?.fact ?? "",
+            source: dir_detail?.source ?? "none",
+            freshness: dir_detail?.freshness ?? "missing",
+            entries: inventory?.entries ?? [],
+            truncated: inventory?.truncated ?? false,
+          },
+        ]
+      source_counts = builder_repo_hud_merge_counts(source_counts, inventory?.source_counts ?? {})
+      freshness_counts = builder_repo_hud_merge_counts(
+        freshness_counts,
+        inventory?.freshness_counts ?? {},
+      )
+      if dir_detail?.fact {
+        source_counts = builder_repo_hud_increment_count(
+          source_counts,
+          dir_detail?.source ?? "none",
+        )
+        freshness_counts = builder_repo_hud_increment_count(
+          freshness_counts,
+          dir_detail?.freshness ?? "missing",
+        )
+      }
+      if builder_repo_hud_allows_path_facts(level) && dir_path_probe?.freshness
+        && !(dir_path_probe?.fact
+          ?? "") {
+        freshness_counts = builder_repo_hud_increment_count(
+          freshness_counts,
+          dir_path_probe?.freshness,
+        )
+      }
+      if inventory?.truncated ?? false {
+        truncated_dirs += 1
+      }
+    }
+  }
+  return {
+    level: level,
+    enabled: level != "off",
+    block: block,
+    directories: dir_reports,
+    source_counts: source_counts,
+    freshness_counts: freshness_counts,
+    truncated_dirs: truncated_dirs,
+  }
+}
+
+/** Return true if the path looks like a test file by name or directory convention. */
+pub fn builder_looks_like_test_style_path(harness: Harness, path: string) -> bool {
+  const lowered = (path ?? "").lower()
+  // Harn's std/testing::with_temp_dir places production-shaped fixtures under
+  // a workspace-local `.harn-tmp` directory.  The fixture path may itself sit
+  // below Burin's `tests/` tree, but that ancestor is not a test-file signal.
+  // Keep filename-based `_test`/`.spec` detection through is_test_file_path;
+  // only suppress the broad directory convention for this sandbox boundary.
+  const workspace_fixture = lowered.contains("/.harn-tmp/")
+  const extension = extname(lowered)
+  const file = basename(lowered)
+  const parent = dirname(lowered)
+  if !extension {
+    return false
+  }
+  if parent.contains("/__pycache__/") {
+    return false
+  }
+  if parent == "__pycache__" || parent.ends_with("/__pycache__")
+    || extension == ".pyc"
+    || extension == ".pyo"
+    || extension == ".class" {
+    return false
+  }
+  if file == "__init__.py" || file == "conftest.py" || file == "setup.py" || file == "__init__.ts"
+    || file
+      == "index.ts"
+    || file == "mod.rs" {
+    return false
+  }
+  if is_test_file_path(harness, path) {
+    return true
+  }
+  return lowered.contains("_test.") || lowered.contains(".test.")
+    || (!workspace_fixture
+      && lowered.contains("/tests/"))
+    || (lowered.contains("/test/")
+      && !workspace_fixture)
+    || lowered.contains("_spec.")
+    || lowered.contains(".spec.")
+}

@@ -1,0 +1,65 @@
+/**
+ * bc#8098 — skill selection must not depend on the language the task is in.
+ *
+ * Selection used to be `contains()` against 18 hand-written English phrase
+ * tables. A review request in Spanish or Japanese matched nothing, so the agent
+ * was served no review guidance however clearly the task asked for one. The
+ * falsifier is structural rather than statistical: no phrase table survives in
+ * the selection path, and the classifier's decision is the only input.
+ *
+ * The classifications here are injected through the same typed override a host
+ * uses, so the test states what the selection layer does with a decision and
+ * spends no model call proving that a model can read Spanish. The end-to-end
+ * claim — that the classifier itself selects the review skill from a non-English
+ * request — is measured on the corpus, not asserted here.
+ */
+import { language_ids_from_skill_names } from "../../pipelines/lib/context/skill-task-intent"
+import { task_intent_skill_ids } from "../../pipelines/lib/runtime/task-intent"
+
+const REVIEW_REQUESTS: list<string> = [
+  "Review this PR and point out logic errors",
+  "Revisa este PR y señala errores de lógica",
+  "このプルリクエストをレビューして、ロジックの誤りを指摘してください",
+]
+
+pipeline test_selection_is_language_neutral(harness: Harness) {
+  for request in REVIEW_REQUESTS {
+    const selected = task_intent_skill_ids(
+      {confidence: 1.0, skill_ids: ["code-review"], task: request},
+    )
+    assert(
+      selected.contains("code-review"),
+      "the review skill must be selected for `${request}`, got ${to_string(selected)}",
+    )
+  }
+}
+
+pipeline test_low_confidence_selects_nothing(harness: Harness) {
+  const selected = task_intent_skill_ids({confidence: 0.1, skill_ids: ["code-review"]})
+  assert(
+    len(selected) == 0,
+    "an unsure classifier must select nothing rather than guess, got ${to_string(selected)}",
+  )
+}
+
+pipeline test_language_ids_come_from_the_selected_skills(harness: Harness) {
+  const ids = language_ids_from_skill_names(["swift-scripting", "code-review"])
+  assert(
+    ids.contains("swift"),
+    "a selected `-scripting` skill names its language, got ${to_string(ids)}",
+  )
+  assert(
+    !ids.contains("code-review"),
+    "a skill that is not a language skill must not become a language id",
+  )
+}
+
+pipeline test_no_phrase_table_survives_in_the_selection_path(harness: Harness) {
+  const source = harness.fs.read_text("../../pipelines/lib/context/skill-task-intent.harn")
+  for banned in ["TASK_INTENT_RULES", "intent_has_phrase", "normalize_task_intent_text"] {
+    assert(
+      !source.contains(banned),
+      "`${banned}` is phrase-table machinery and must not return to the selection path",
+    )
+  }
+}

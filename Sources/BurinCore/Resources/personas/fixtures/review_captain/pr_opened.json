@@ -1,0 +1,14 @@
+{
+  "provider": "github",
+  "kind": "pull_request_opened",
+  "metadata": {
+    "action": "opened",
+    "head_sha": "0123456789abcdef",
+    "base_sha": "fedcba9876543210",
+    "pr_number": "235",
+    "repo": "example-org/example-repo",
+    "review_decision": "REVIEW_REQUIRED"
+  },
+  "estimated_cost_usd": 0.0,
+  "estimated_tokens": 0
+}

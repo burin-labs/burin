@@ -1,0 +1,270 @@
+/**
+ * Intermediate code-index health: a cheap, deterministic, TRENDED recall
+ * signal for the symbol-graph foundations the coding agent relies on.
+ *
+ * The eval scorecard (scripts/lib/longitudinal-record.harn) tracks the agent's
+ * overall pass rate over time. This module is a lower-level companion to it: it
+ * scores how well the bundled code index finds known symbols/edges in a frozen
+ * set of fixture files, and appends the RATIO it found (not just a pass/fail) to
+ * its own NDJSON ledger, so we can see "recall is at 0.81 and slipping toward
+ * 0.80" rather than only a green/red pass/fail.
+ *
+ * This file is PURE: it never touches the index or the filesystem. The runner
+ * (scripts/index-health.harn) drives `hostlib_code_index_cypher` against the
+ * fixture, hands the (expected, found) pairs here, and persists the rows. Keeping
+ * the math pure is what makes it unit-testable without a live index.
+ *
+ * Recall is measured against the SEMANTICALLY correct answer (what the index
+ * SHOULD recover), not a snapshot of current behavior — so a recall < 1.0 is a
+ * real, visible drift signal and a future index improvement raises the number.
+ */
+import { read_jsonl } from "std/jsonl"
+
+/** Schema tag stamped on every ledger row. */
+pub fn ledger_schema() -> string {
+  return "burin-index-health-ledger/v1"
+}
+
+/** Path to the durable, checked-in NDJSON ledger of intermediate-health rows. */
+pub fn ledger_path(root: string) -> string {
+  return path_join(root, "scripts", "meter-records", "index-health-ledger.ndjson")
+}
+
+/** Path to the fixture directory (corpus + ground-truth queries). */
+pub fn fixture_root(root: string) -> string {
+  return path_join(root, "scripts", "meter-records", "index-recall-fixture")
+}
+
+fn float_of(value: any) -> float {
+  return to_float(value) ?? 0.0
+}
+
+fn string_of(value: any) -> string {
+  return to_string(value ?? "")
+}
+
+/**
+ * Recall over a single question: fraction of `expected` paths that appear in
+ * `found`. Returns {expected, found_hits} so the caller can aggregate by
+ * category before dividing (micro-average over expected items, matching harn's
+ * ground-truth recall gate — total_found / total_expected).
+ */
+pub fn question_hits(expected: list, found: list) -> dict {
+  let found_set = {}
+  for item in found {
+    found_set = found_set + {[string_of(item)]: true}
+  }
+  let hits = 0
+  for want in expected {
+    if found_set[string_of(want)] ?? false {
+      hits = hits + 1
+    }
+  }
+  return {expected: len(expected), found_hits: hits}
+}
+
+/**
+ * Aggregate a list of scored questions into per-category and overall recall.
+ *
+ * Each scored question is {category, id, expected, found_hits, missing}. Recall
+ * is micro-averaged (sum of hits / sum of expected) per category and overall,
+ * exactly like harn's `code_index_cypher_recall` gate, so the numbers are
+ * directly comparable. `symbol_def_recall` is the headline: function + type
+ * definition lookups, the load-bearing capability the agent leans on most.
+ */
+pub fn aggregate_recall(scored: list) -> dict {
+  let per_cat_expected = {}
+  let per_cat_hits = {}
+  let cat_order = []
+  let total_expected = 0
+  let total_hits = 0
+  let def_expected = 0
+  let def_hits = 0
+  for q in scored {
+    const cat = string_of(q?.category)
+    const exp = to_int(q?.expected) ?? 0
+    const hit = to_int(q?.found_hits) ?? 0
+    if per_cat_expected[cat] == nil {
+      cat_order = cat_order + [cat]
+    }
+    const prior_expected = per_cat_expected[cat] ?? 0
+    const prior_hits = per_cat_hits[cat] ?? 0
+    per_cat_expected = per_cat_expected + {[cat]: prior_expected + exp}
+    per_cat_hits = per_cat_hits + {[cat]: prior_hits + hit}
+    total_expected = total_expected + exp
+    total_hits = total_hits + hit
+    if cat == "function_def" || cat == "type_def" {
+      def_expected = def_expected + exp
+      def_hits = def_hits + hit
+    }
+  }
+  let per_category = {}
+  for cat in cat_order {
+    const exp = per_cat_expected[cat] ?? 0
+    const hit = per_cat_hits[cat] ?? 0
+    per_category = per_category
+      + {
+        [cat]: {
+          expected: exp,
+          found: hit,
+          recall: if exp > 0 {
+            float_of(hit) / float_of(exp)
+          } else {
+            0.0
+          },
+        },
+      }
+  }
+  return {
+    per_category: per_category,
+    category_order: cat_order,
+    overall_recall: if total_expected > 0 {
+      float_of(total_hits) / float_of(total_expected)
+    } else {
+      0.0
+    },
+    symbol_def_recall: if def_expected > 0 {
+      float_of(def_hits) / float_of(def_expected)
+    } else {
+      0.0
+    },
+    total_expected: total_expected,
+    total_found: total_hits,
+  }
+}
+
+/**
+ * Build the durable ledger row for one health measurement.
+ *
+ * `report` is the dict from `aggregate_recall`. `provenance` carries
+ * {commit, branch, ts, harn_version, host}. One row per (commit, harn_version):
+ * the row is the distilled trend point — overall recall, the headline
+ * symbol-def recall, and the per-category breakdown so a drift in one capability
+ * (e.g. call-site edges) is visible without averaging it away.
+ */
+pub fn build_ledger_row(report: dict, provenance: dict) -> dict {
+  return {
+    schema: ledger_schema(),
+    commit: string_of(provenance?.commit),
+    branch: string_of(provenance?.branch),
+    ts: string_of(provenance?.ts),
+    harn_version: string_of(provenance?.harn_version),
+    host: string_of(provenance?.host),
+    overall_recall: report?.overall_recall ?? 0.0,
+    symbol_def_recall: report?.symbol_def_recall ?? 0.0,
+    per_category: report?.per_category ?? {},
+    total_expected: report?.total_expected ?? 0,
+    total_found: report?.total_found ?? 0,
+  }
+}
+
+/**
+ * Composite uniqueness key for a row. Two rows describing the same
+ * (commit, harn_version) are the SAME measurement — re-running must replace the
+ * existing row, not pile up a duplicate that would skew the trend. Follows the
+ * same de-duplication approach as the scorecard ledger
+ * (longitudinal-record.harn::ledger_dedup_key).
+ */
+pub fn ledger_dedup_key(row: dict) -> string {
+  return join([string_of(row?.commit), string_of(row?.harn_version)], "|#|")
+}
+
+/** Collapse rows to one per composite key, keeping the LAST-written occurrence. */
+pub fn dedup_ledger_rows(rows: list) -> list {
+  let index = {}
+  let order = []
+  for row in rows {
+    const key = ledger_dedup_key(row)
+    if index[key] == nil {
+      order = order + [key]
+    }
+    index = index + {[key]: row}
+  }
+  let out = []
+  for key in order {
+    out = out + [index[key]]
+  }
+  return out
+}
+
+/** Read all ledger rows, skipping the header line. Empty when absent. */
+pub fn read_ledger(fs: HarnessFs, path: string) -> list {
+  if !fs.exists(path) {
+    return []
+  }
+  let rows = []
+  for row in read_jsonl(fs, path) {
+    if type_of(row) == "dict" && row?.overall_recall != nil {
+      rows = rows + [row]
+    }
+  }
+  return dedup_ledger_rows(rows)
+}
+
+/**
+ * Append rows, upserting on composite key (a re-measure of the same
+ * (commit, harn_version) replaces the prior row instead of stacking one).
+ */
+pub fn append_ledger_rows(fs: HarnessFs, path: string, rows: list) -> nil {
+  if len(rows) == 0 {
+    return nil
+  }
+  let incoming = {}
+  for row in rows {
+    incoming = incoming + {[ledger_dedup_key(row)]: true}
+  }
+  const retained = read_ledger(fs, path).filter(
+    { row -> !(incoming[ledger_dedup_key(row)] ?? false) },
+  )
+    .to_list()
+  let text = ""
+  for row in retained + rows {
+    text = text + json_stringify(row) + "\n"
+  }
+  fs.write_text(path, text)
+  return nil
+}
+
+/**
+ * Trend over the ledger: most-recent overall recall and its delta vs the prior
+ * distinct measurement, plus min/max so a slow drift toward a threshold is
+ * obvious. Rows are taken in file order (append order == chronological).
+ */
+pub fn recall_trend(rows: list) -> dict {
+  if len(rows) == 0 {
+    return {points: 0, latest: nil, previous: nil, delta: nil, min: nil, max: nil}
+  }
+  const latest = rows[len(rows) - 1]
+  const previous = if len(rows) >= 2 {
+    rows[len(rows) - 2]
+  } else {
+    nil
+  }
+  let min_recall = float_of(rows[0]?.overall_recall)
+  let max_recall = float_of(rows[0]?.overall_recall)
+  for row in rows {
+    const r = float_of(row?.overall_recall)
+    if r < min_recall {
+      min_recall = r
+    }
+    if r > max_recall {
+      max_recall = r
+    }
+  }
+  return {
+    points: len(rows),
+    latest: float_of(latest?.overall_recall),
+    previous: if previous != nil {
+      float_of(previous?.overall_recall)
+    } else {
+      nil
+    },
+    delta: if previous != nil {
+      float_of(latest?.overall_recall) - float_of(previous?.overall_recall)
+    } else {
+      nil
+    },
+    min: min_recall,
+    max: max_recall,
+  }
+}

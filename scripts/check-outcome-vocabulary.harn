@@ -1,0 +1,852 @@
+// scripts/check-outcome-vocabulary.harn
+//
+// Harn's outcome vocabularies have one producer each and many consumers, and
+// the wire carries them as bare strings. `check-stop-reason-vocabulary.harn`
+// does this job for the loop-policy stop reasons, where the owner is a Burin
+// `.harn` module. This check generalizes it to the vocabularies whose owner is
+// UPSTREAM: the agent terminal class/kind/owner, the tool side-effect level,
+// the worker status, the tool-permission policy outcome, the composition
+// binding disposition, and the LLM error kind/reason/category.
+//
+// bc#7727 is what the gap costs. `HarnPromptFailureNotice` and the TUI's
+// `typed_failure_notice` each branched on `tool_contract_unsupported` and
+// `provider_degraded`. Neither string is emitted by Harn at any revision. Both
+// arms shipped, and both were unreachable: the `kind` field's entire vocabulary
+// is `transient` and `terminal`. Nothing in either language could have caught
+// it, because nothing in either language knows what the vocabulary is. The
+// Swift arm is deleted in this PR; the TUI arm was deleted by bc#7739, which
+// moved the wire read to `prompt_error.rs`'s `failure_kind` and left the notice
+// matching a typed enum. That site is this gate's declared TUI consumer.
+//
+// THE PRODUCER SOURCE, and why it is not the Cargo checkout. The mandate for
+// this gate suggested reading the pinned Harn source under
+// `~/.cargo/git/checkouts`. That directory is not a source of truth: it holds
+// 140-odd unrelated Harn revisions side by side on a developer machine, is
+// absent from every CI job that does not build Rust, and is a build cache that
+// Cargo may prune at any time. A gate that reads it degrades to reading
+// NOTHING, silently, which is the failure mode this whole file exists to
+// prevent. So the producer is resolved two ways, both in-tree:
+//
+//   1. `generated_swift_type` / `harn_type_union` — the value set is parsed out
+//      of a file the repository already generates or owns:
+//      `Sources/BurinCore/ACP/HarnProtocol.generated.swift`, produced from Harn
+//      by `scripts/generate-protocol-bindings.ts`, and Burin's own `.harn`
+//      union types. These cannot go stale relative to Harn without the
+//      generator going stale, which its own check owns.
+//   2. `vendored` — for a vocabulary the generator does not carry, the value
+//      set is transcribed by hand into `spec/harn-outcome-vocabularies.json`
+//      together with the Harn tag and revision it was read at, and this check
+//      FAILS when that stamp drifts from the repository's `.harn-version`. A
+//      repin therefore forces a re-read instead of letting a stale value set
+//      quietly widen. The LLM error kind/reason/category vocabularies used
+//      this route until Harn exported them through the protocol artifacts
+//      (`HarnLlmErrorKind`/`Reason`/`Category`); since #7735 they resolve by
+//      route 1 and no vocabulary is vendored today. The route stays for the
+//      next `pub(crate)` vocabulary a consumer needs before the generator
+//      carries it.
+//
+// WHAT FAILS THE BUILD
+//   1. A declared consumer site branches on a literal with no emitter — the
+//      bc#7727 shape. This is the rule the gate exists for.
+//   2. A declared site yields fewer literals than its floor. A site whose shape
+//      changed so the extraction role no longer matches would otherwise report
+//      zero invented literals and read exactly like a clean site. A measured
+//      zero is not the same as measuring nothing.
+//   3. A hand-maintained Rust mirror of a vocabulary is not set-equal to it, in
+//      either direction.
+//   4. A vocabulary's owner resolves fewer than two members, or a `vendored`
+//      stamp does not match `.harn-version`.
+//   5. A baseline entry that has expired, or that no longer fires. A baseline
+//      that outlives its defect is a stale label that can never fire again.
+//
+// WHAT IS REPORTED, NOT FAILED (this PR)
+//   - A vocabulary member no declared consumer names.
+//   - A site whose fallback arm swallows an unknown value without logging it.
+//   - A file that reads one of a vocabulary's wire fields beside a literal and
+//      is not a declared consumer.
+import { find_files } from "std/fs"
+
+const REGISTRY_REL = "spec/harn-outcome-vocabularies.json"
+
+const HARN_VERSION_REL = ".harn-version"
+
+/** Trees a consumer may live in. Discovery below reads only these. */
+fn consumer_trees() -> list<string> {
+  return ["Sources", "crates/burin-tui"]
+}
+
+/** A vocabulary member is lower snake case; the literal shape gates every scan. */
+const MEMBER_SHAPE = "\"([a-z][a-z0-9_]*)\""
+
+// ── source text ───────────────────────────────────────────────────────────────
+/**
+ * Strip comment lines so prose naming a value is not a hit. Doc comments
+ * (`///`, `*`) go with them: `check-stop-reason-vocabulary.harn` learned that a
+ * header sentence naming the family reads identically to a branch on it.
+ */
+pub fn code_lines(source: string) -> list<string> {
+  let out = []
+  let in_block = false
+  for line in split(source, "\n") {
+    const trimmed = trim(line)
+    if in_block {
+      if regex_match(r"\*/", trimmed) != nil {
+        in_block = false
+      }
+      continue
+    }
+    if trimmed.starts_with("/*") {
+      if regex_match(r"\*/", trimmed) == nil {
+        in_block = true
+      }
+      continue
+    }
+    if trimmed.starts_with("//") || trimmed.starts_with("*") {
+      continue
+    }
+    out = out + [line]
+  }
+  return out
+}
+
+fn read_code_lines(fs: HarnessFs, path: string) -> list<string>? {
+  const source = try {
+    fs.read_text(path)
+  }
+  if is_err(source) {
+    return nil
+  }
+  return code_lines(unwrap(source))
+}
+
+/** Blank out string bodies so a brace inside a literal cannot move the depth. */
+fn without_string_bodies(line: string) -> string {
+  let out = ""
+  let in_string = false
+  let escaped = false
+  for ch in split(line, "") {
+    if escaped {
+      escaped = false
+      continue
+    }
+    if ch == "\\" && in_string {
+      escaped = true
+      continue
+    }
+    if ch == "\"" {
+      in_string = !in_string
+      continue
+    }
+    if !in_string {
+      out = out + ch
+    }
+  }
+  return out
+}
+
+/**
+ * The lines of the block introduced by `symbol`, by brace depth: from the line
+ * naming the symbol through the line where depth returns to zero. Anchoring on
+ * a symbol rather than a line number means moving a function does not silently
+ * repoint the site at its neighbor.
+ */
+pub fn region_for_symbol(lines: list<string>, symbol: string) -> list<string> {
+  let region = []
+  let depth = 0
+  let started = false
+  let opened = false
+  for line in lines {
+    if !started {
+      if !contains(line, symbol) {
+        continue
+      }
+      started = true
+    }
+    region = region + [line]
+    const bare = without_string_bodies(line)
+    for ch in split(bare, "") {
+      if ch == "{" {
+        depth = depth + 1
+        opened = true
+      }
+      if ch == "}" {
+        depth = depth - 1
+      }
+    }
+    // A multi-line signature has no brace on its first line. Terminating on
+    // `depth <= 0` before the body opens would return the declaration alone,
+    // and a one-line region extracts no literals — a clean-looking zero.
+    if opened && depth <= 0 {
+      return region
+    }
+  }
+  return region
+}
+
+// ── literal extraction, one role per declared site shape ──────────────────────
+/** Every lower-snake string literal in a line, the shape every scan gates on. */
+fn literals_in(text: string) -> list<string> {
+  let found = []
+  for capture in regex_captures(MEMBER_SHAPE, text) ?? [] {
+    found = found + [to_string(capture?.groups[0] ?? "")]
+  }
+  return found
+}
+
+fn add_unique(values: list<string>, extra: list<string>) -> list<string> {
+  let out = values
+  for value in extra {
+    if !contains(out, value) {
+      out = out + [value]
+    }
+  }
+  return out
+}
+
+fn camel_to_snake(name: string) -> string {
+  let out = ""
+  for ch in split(name, "") {
+    if ch == "" {
+      continue
+    }
+    const lower = lowercase(ch)
+    if lower != ch && out != "" {
+      out = out + "_"
+    }
+    out = out + lower
+  }
+  return out
+}
+
+/**
+ * The literals a site branches on, by role. The role is the site's declared
+ * SHAPE, and it is load-bearing twice: it keeps a region's unrelated literals
+ * (tool names beside side-effect levels, ACP update types beside worker
+ * statuses) out of the census, and — with the site's floor — it turns a shape
+ * change into a failure instead of into an empty, clean-looking result.
+ */
+pub fn site_literals(region: list<string>, role: string) -> list<string> {
+  let found: list<string> = []
+  if role == "rust_snake_enum" {
+    for line in region {
+      for capture in regex_captures(r"^\s{4}([A-Z][A-Za-z0-9]*),\s*$", line) ?? [] {
+        found = add_unique(found, [camel_to_snake(to_string(capture?.groups[0] ?? ""))])
+      }
+    }
+    return found
+  }
+  for line in region {
+    const trimmed = trim(line)
+    if role == "returns" {
+      for capture in regex_captures("return\\s+${MEMBER_SHAPE}", line) ?? [] {
+        found = add_unique(found, [to_string(capture?.groups[0] ?? "")])
+      }
+    } else if role == "cases" {
+      if trimmed.starts_with("case ") || trimmed.starts_with("case(") {
+        found = add_unique(found, literals_in(line))
+      }
+    } else if role == "comparisons" {
+      for capture in regex_captures("[=!]=\\s*${MEMBER_SHAPE}", line) ?? [] {
+        found = add_unique(found, [to_string(capture?.groups[0] ?? "")])
+      }
+    } else if role == "rust_patterns" {
+      const arrow = line.index_of("=>")
+      if arrow != nil && arrow >= 0 {
+        found = add_unique(found, literals_in(substring(line, 0, arrow)))
+      } else if trimmed.starts_with("|") || trimmed.starts_with("Some(")
+        || trimmed.starts_with("(Some(") {
+        found = add_unique(found, literals_in(line))
+      }
+    }
+  }
+  return found
+}
+
+/** True when the site has a catch-all arm; used only by the fallback report. */
+fn has_unlogged_fallback(region: list<string>) -> bool {
+  let has_default = false
+  let logs = false
+  for line in region {
+    const trimmed = trim(line)
+    if trimmed.starts_with("default:") || trimmed.starts_with("_ =>")
+      || trimmed.starts_with("_ if ") {
+      has_default = true
+    }
+    if contains(line, "logger") || contains(line, "os_log") || contains(line, "tracing::")
+      || contains(line, "eprintln!")
+      || contains(line, "warn!") {
+      logs = true
+    }
+  }
+  return has_default && !logs
+}
+
+// ── the registry ──────────────────────────────────────────────────────────────
+/** The registry, or a throw. An unreadable registry must never read as no rules. */
+pub fn load_registry(fs: HarnessFs, root: string) -> dict {
+  const path = path_join(root, REGISTRY_REL)
+  const raw = try {
+    fs.read_text(path)
+  }
+  if is_err(raw) {
+    throw "vocabulary registry missing or unreadable: ${path}"
+  }
+  const parsed = try {
+    json_parse(unwrap(raw))
+  }
+  if is_err(parsed) {
+    throw "vocabulary registry is not valid JSON: ${path}"
+  }
+  const registry = unwrap(parsed)
+  if len(as_list(registry?.vocabularies)) == 0 {
+    throw "vocabulary registry declares no vocabularies; the census cannot run"
+  }
+  return as_dict(registry)
+}
+
+fn as_list(value: unknown) -> list {
+  if type_of(value) == "list" {
+    return value
+  }
+  return []
+}
+
+fn as_dict(value: unknown) -> dict {
+  if type_of(value) == "dict" {
+    return value
+  }
+  return {}
+}
+
+fn string_list(value: unknown) -> list<string> {
+  let out: list<string> = []
+  for item in as_list(value) {
+    out = out + [to_string(item ?? "")]
+  }
+  return out
+}
+
+/**
+ * A vocabulary's members, from its ONE owner. Throws rather than returning an
+ * empty set: an owner that resolves to nothing must not read as a vocabulary
+ * with nothing to violate.
+ */
+pub fn vocabulary_members(
+  fs: HarnessFs,
+  root: string,
+  registry: dict,
+  vocab: dict,
+) -> list<string> {
+  const name = to_string(vocab?.name ?? "")
+  const owner_kind = to_string(vocab?.ownerKind ?? "")
+  const owner = to_string(vocab?.owner ?? "")
+  let members: list<string> = []
+  if owner_kind == "vendored" {
+    members = string_list(vocab?.members)
+  } else if owner_kind == "generated_swift_type" {
+    const path = path_join(root, to_string(registry?.generatedBinding ?? ""))
+    const lines = read_code_lines(fs, path)
+    if lines == nil {
+      throw "${name}: generated binding missing or unreadable: ${path}"
+    }
+    let region = region_for_symbol(lines ?? [], "public enum ${owner}: String")
+    if len(region) == 0 {
+      region = region_for_symbol(lines ?? [], "public struct ${owner}: RawRepresentable")
+    }
+    for line in region {
+      for capture in regex_captures("case\\s+[A-Za-z0-9_]+\\s*=\\s*${MEMBER_SHAPE}", line) ?? [] {
+        members = add_unique(members, [to_string(capture?.groups[0] ?? "")])
+      }
+      for capture in regex_captures(
+        "static\\s+let\\s+[A-Za-z0-9_]+\\s*=\\s*Self\\(rawValue:\\s*${MEMBER_SHAPE}\\)",
+        line,
+      )
+        ?? [] {
+        members = add_unique(members, [to_string(capture?.groups[0] ?? "")])
+      }
+    }
+  } else if owner_kind == "harn_type_union" {
+    const path = path_join(root, to_string(vocab?.ownerSource ?? ""))
+    const lines = read_code_lines(fs, path)
+    if lines == nil {
+      throw "${name}: owner source missing or unreadable: ${path}"
+    }
+    let collecting = false
+    for line in lines ?? [] {
+      const trimmed = trim(line)
+      if contains(line, "pub type ${owner}") {
+        collecting = true
+        members = add_unique(members, literals_in(line))
+        if !trimmed.ends_with("\\") {
+          collecting = false
+        }
+        continue
+      }
+      if collecting {
+        members = add_unique(members, literals_in(line))
+        if !trimmed.ends_with("\\") {
+          collecting = false
+        }
+      }
+    }
+  } else {
+    throw "${name}: unknown ownerKind ${json_stringify(owner_kind)}"
+  }
+  if len(members) < 2 {
+    throw "${name}: its owner (${owner_kind} ${owner}) resolved ${to_string(len(members))} "
+      + "member(s); a vocabulary that reads as empty has nothing to violate and would pass "
+      + "vacuously"
+  }
+  return members
+}
+
+/**
+ * PIN INTEGRITY for the hand-transcribed vocabularies: the registry's recorded
+ * Harn tag must equal the repository's `.harn-version`. On a repin, this fails
+ * until somebody re-reads the owning enums at the new tag. The alternative —
+ * carrying the old value set forward silently — is how a newly emitted reason
+ * becomes an "invented" literal, or worse, how a retired one stays legal.
+ */
+pub fn vendored_pin_violations(fs: HarnessFs, root: string, registry: dict) -> list<string> {
+  let vendored = 0
+  for vocab in as_list(registry?.vocabularies) {
+    if to_string(as_dict(vocab)?.ownerKind ?? "") == "vendored" {
+      vendored = vendored + 1
+    }
+  }
+  if vendored == 0 {
+    return []
+  }
+  const stamped = to_string(as_dict(registry?.vendoredFrom)?.harnVersion ?? "")
+  const pin_path = path_join(root, HARN_VERSION_REL)
+  const raw = try {
+    fs.read_text(pin_path)
+  }
+  if is_err(raw) {
+    return [
+      "${HARN_VERSION_REL} missing or unreadable at ${pin_path}; the vendored vocabulary "
+        + "stamp cannot be checked, so it must not be trusted",
+    ]
+  }
+  const pinned = trim(unwrap(raw))
+  if pinned != stamped {
+    return [
+      "${REGISTRY_REL}: vendoredFrom.harnVersion is ${json_stringify(stamped)} but "
+        + "${HARN_VERSION_REL} is ${json_stringify(pinned)}. Re-read the enums named in each "
+        + "vendored entry's ownerSource at the new tag, update `members`, and restamp "
+        + "harnVersion/harnRevision.",
+    ]
+  }
+  return []
+}
+
+// ── the census over declared consumer sites ───────────────────────────────────
+/**
+ * Every declared site, with the literals it branches on split into members and
+ * non-members. `sites` is what the floor and the reach reports read; nothing
+ * downstream re-walks the tree.
+ */
+pub fn consumer_census(fs: HarnessFs, root: string, registry: dict) -> dict {
+  let members_by_vocab = {}
+  for vocab in as_list(registry?.vocabularies) {
+    const entry = as_dict(vocab)
+    members_by_vocab[to_string(entry?.name ?? "")] = vocabulary_members(fs, root, registry, entry)
+  }
+  let sites = []
+  let unreadable = []
+  for vocab in as_list(registry?.vocabularies) {
+    const entry = as_dict(vocab)
+    const vocab_name = to_string(entry?.name ?? "")
+    for consumer in as_list(entry?.consumers) {
+      const site = as_dict(consumer)
+      const rel = to_string(site?.path ?? "")
+      const symbol = to_string(site?.symbol ?? "")
+      const role = to_string(site?.role ?? "")
+      const lines = read_code_lines(fs, path_join(root, rel))
+      if lines == nil {
+        unreadable = unreadable
+          + ["${rel}: declared consumer of ${vocab_name} is missing or unreadable"]
+        continue
+      }
+      const region = region_for_symbol(lines ?? [], symbol)
+      if len(region) == 0 {
+        unreadable = unreadable
+          + [
+            "${rel}: declared consumer symbol ${json_stringify(symbol)} not found; if it was "
+              + "renamed or retired, update ${REGISTRY_REL} deliberately",
+          ]
+        continue
+      }
+      // A site may read two vocabularies in one switch (kind and reason on the
+      // prompt-error envelope). Membership is the union; the site is a
+      // violation only when a literal belongs to NEITHER.
+      let accepted: list<string> = []
+      let vocab_labels: list<string> = []
+      let names = string_list(site?.vocabularies)
+      if len(names) == 0 {
+        names = [vocab_name]
+      }
+      for name in names {
+        accepted = add_unique(accepted, string_list(members_by_vocab[name]))
+        vocab_labels = add_unique(vocab_labels, [name])
+      }
+      const literals = site_literals(region, role)
+      let covered: list<string> = []
+      let invented: list<string> = []
+      for literal in literals {
+        if contains(accepted, literal) {
+          covered = add_unique(covered, [literal])
+        } else {
+          invented = add_unique(invented, [literal])
+        }
+      }
+      sites = sites
+        + [
+          {
+            path: rel,
+            symbol: symbol,
+            role: role,
+            vocabularies: vocab_labels,
+            floor: to_int(site?.minLiterals ?? 1),
+            literals: literals,
+            covered: covered,
+            invented: invented,
+            unlogged_fallback: has_unlogged_fallback(region),
+          },
+        ]
+    }
+  }
+  return {sites: sites, unreadable: unreadable, members_by_vocab: members_by_vocab}
+}
+
+/** Baseline entries that are live today, keyed `path::symbol::literal`. */
+fn baseline_keys(registry: dict) -> dict {
+  let keys_out = {}
+  for entry in as_list(registry?.baseline) {
+    const row = as_dict(entry)
+    for literal in string_list(row?.literals) {
+      keys_out["${to_string(row?.path ?? "")}::${to_string(row?.symbol ?? "")}::${literal}"] = row
+    }
+  }
+  return keys_out
+}
+
+/**
+ * RULE 1 — an invented literal at a declared site. This is bc#7727's shape and
+ * the reason the gate exists. A literal covered by an unexpired baseline entry
+ * is suppressed here and accounted for by `baseline_violations` instead, so a
+ * suppression is never invisible.
+ */
+pub fn invented_literal_violations(census: dict, registry: dict) -> list<string> {
+  const baselined = baseline_keys(registry)
+  let violations = []
+  for site in as_list(census?.sites) {
+    const row = as_dict(site)
+    const path = to_string(row?.path ?? "")
+    const symbol = to_string(row?.symbol ?? "")
+    for literal in string_list(row?.invented) {
+      if baselined["${path}::${symbol}::${literal}"] != nil {
+        continue
+      }
+      violations = violations
+        + [
+          "${path}: ${symbol} branches on ${json_stringify(literal)}, which no producer of "
+            + "${json_stringify(string_list(row?.vocabularies))} emits. Map it to the value "
+            + "actually on the wire, or delete the branch — an arm with no emitter is dead "
+            + "code that reads as handled behavior.",
+        ]
+    }
+  }
+  return violations
+}
+
+/**
+ * RULE 2 — the extraction floor. A site whose shape drifted away from its
+ * declared role yields no literals and would report no invented ones, which is
+ * indistinguishable from a clean site. The floor forces a known non-null read
+ * through the same path the verdict uses.
+ */
+pub fn site_floor_violations(census: dict) -> list<string> {
+  let violations = as_list(census?.unreadable)
+  for site in as_list(census?.sites) {
+    const row = as_dict(site)
+    const found = len(string_list(row?.literals))
+    const floor = to_int(row?.floor ?? 1)
+    if found < floor {
+      violations = violations
+        + [
+          "${to_string(row?.path ?? "")}: ${to_string(row?.symbol ?? "")} yielded "
+            + "${to_string(found)} literal(s) under role ${json_stringify(to_string(row?.role ?? ""))}, "
+            + "below its declared floor of ${to_string(floor)}. The site's shape changed, so this "
+            + "census is measuring nothing there — re-point the role or the floor in "
+            + "${REGISTRY_REL}.",
+        ]
+    }
+  }
+  return violations
+}
+
+/**
+ * RULE 3 — a hand-maintained Rust mirror must be set-equal to its vocabulary.
+ * Rust's generated binding ships the terminal classes as a `&[&str]` slice
+ * rather than an enum, so the TUI keeps its own enum and cannot be checked by
+ * the compiler. Both directions matter: a class the mirror lacks decodes as
+ * nothing, and a class the mirror invents is a branch that can never run.
+ */
+pub fn mirror_parity_violations(census: dict) -> list<string> {
+  const members_by_vocab = as_dict(census?.members_by_vocab)
+  let violations = []
+  for site in as_list(census?.sites) {
+    const row = as_dict(site)
+    if to_string(row?.role ?? "") != "rust_snake_enum" {
+      continue
+    }
+    const path = to_string(row?.path ?? "")
+    const symbol = to_string(row?.symbol ?? "")
+    const mirrored = string_list(row?.literals)
+    for name in string_list(row?.vocabularies) {
+      for member in string_list(members_by_vocab[name]) {
+        if !contains(mirrored, member) {
+          violations = violations
+            + [
+              "${path}: ${symbol} is missing ${json_stringify(member)}, which ${name} exports; "
+                + "the payload carrying it decodes as nothing",
+            ]
+        }
+      }
+    }
+  }
+  return violations
+}
+
+/**
+ * RULE 4 — baseline hygiene. An entry must still fire and must not have
+ * expired. A baseline that outlives the defect it names is a stale label: it
+ * can never fire again, and it silently widens what the gate accepts.
+ */
+pub fn baseline_violations(census: dict, registry: dict, today: string) -> list<string> {
+  let live = {}
+  for site in as_list(census?.sites) {
+    const row = as_dict(site)
+    for literal in string_list(row?.invented) {
+      live["${to_string(row?.path ?? "")}::${to_string(row?.symbol ?? "")}::${literal}"] = true
+    }
+  }
+  let violations = []
+  for entry in as_list(registry?.baseline) {
+    const row = as_dict(entry)
+    const id = to_string(row?.id ?? "")
+    const path = to_string(row?.path ?? "")
+    const symbol = to_string(row?.symbol ?? "")
+    const expires = to_string(row?.expiresOn ?? "")
+    if expires == "" || expires <= today {
+      violations = violations
+        + [
+          "${REGISTRY_REL}: baseline ${json_stringify(id)} expired on "
+            + "${json_stringify(expires)} (today is ${today}). Fix the site or re-date the entry "
+            + "with a fresh reason.",
+        ]
+      continue
+    }
+    for literal in string_list(row?.literals) {
+      if live["${path}::${symbol}::${literal}"] == nil {
+        violations = violations
+          + [
+            "${REGISTRY_REL}: baseline ${json_stringify(id)} still suppresses "
+              + "${json_stringify(literal)} at ${path}:${symbol}, but that literal no longer "
+              + "fires. Delete the line — a suppression nobody can trigger is a stale label.",
+          ]
+      }
+    }
+  }
+  return violations
+}
+
+// ── report-only ───────────────────────────────────────────────────────────────
+/** Members no declared consumer names. Report-only in this PR. */
+pub fn uncovered_members(census: dict) -> list<string> {
+  const members_by_vocab = as_dict(census?.members_by_vocab)
+  let covered_by_vocab = {}
+  for site in as_list(census?.sites) {
+    const row = as_dict(site)
+    for name in string_list(row?.vocabularies) {
+      covered_by_vocab[name] = add_unique(
+        string_list(covered_by_vocab[name]),
+        string_list(row?.covered),
+      )
+    }
+  }
+  let notes = []
+  for name in keys(members_by_vocab).sorted() {
+    const covered = string_list(covered_by_vocab[name])
+    let missing: list<string> = []
+    for member in string_list(members_by_vocab[name]) {
+      if !contains(covered, member) {
+        missing = missing + [member]
+      }
+    }
+    if len(missing) > 0 {
+      notes = notes
+        + [
+          "${name}: ${to_string(len(missing))} member(s) no declared consumer names: "
+            + "${json_stringify(missing)}",
+        ]
+    }
+  }
+  return notes
+}
+
+/** Sites whose catch-all arm swallows an unknown value silently. Report-only. */
+pub fn unlogged_fallbacks(census: dict) -> list<string> {
+  let notes = []
+  for site in as_list(census?.sites) {
+    const row = as_dict(site)
+    if row?.unlogged_fallback == true {
+      notes = notes
+        + [
+          "${to_string(row?.path ?? "")}: ${to_string(row?.symbol ?? "")} falls back on an "
+            + "unrecognized value without logging it; an unknown reads as a decided answer",
+        ]
+    }
+  }
+  return notes
+}
+
+/**
+ * Files that read one of a vocabulary's wire fields beside a member literal and
+ * are not declared consumers. Report-only: it is the list the registry should
+ * grow from, and it is deliberately field-name scoped so it does not degrade
+ * into a grep for common words.
+ */
+pub fn undeclared_consumer_candidates(fs: HarnessFs, root: string, registry: dict) -> list<string> {
+  let declared = {}
+  let fields = {}
+  for vocab in as_list(registry?.vocabularies) {
+    const entry = as_dict(vocab)
+    for consumer in as_list(entry?.consumers) {
+      declared[to_string(as_dict(consumer)?.path ?? "")] = true
+    }
+    for field in string_list(entry?.fields) {
+      fields[field] = to_string(entry?.name ?? "")
+    }
+  }
+  let notes = []
+  for tree in consumer_trees() {
+    for path in find_files(fs, path_join(root, tree), "**/*.swift")
+      + find_files(fs, path_join(root, tree), "**/*.rs") {
+      const rel = substring(path, len(root) + 1, len(path))
+      if declared[rel] != nil || contains(rel, ".generated.") || contains(rel, "/generated/")
+        || contains(rel, "/tests/")
+        || rel.ends_with("_test.rs")
+        || rel.ends_with("_tests.rs")
+        || rel.ends_with("/tests.rs") {
+        continue
+      }
+      const lines = read_code_lines(fs, path)
+      if lines == nil {
+        continue
+      }
+      let hits: list<string> = []
+      for line in lines ?? [] {
+        if len(literals_in(line)) == 0 {
+          continue
+        }
+        for field in keys(fields) {
+          if contains(line, field) {
+            hits = add_unique(hits, [to_string(fields[field])])
+          }
+        }
+      }
+      if len(hits) > 0 {
+        notes = notes + ["${rel} reads ${json_stringify(hits.sorted())} beside a literal"]
+      }
+    }
+  }
+  return notes.sorted()
+}
+
+// ── the verdict ───────────────────────────────────────────────────────────────
+/** Every failing rule, for one main() and one test to read. */
+pub fn outcome_vocabulary_violations(fs: HarnessFs, root: string, today: string) -> list<string> {
+  const registry = load_registry(fs, root)
+  const census = consumer_census(fs, root, registry)
+  return vendored_pin_violations(fs, root, registry)
+    + site_floor_violations(census)
+    + invented_literal_violations(census, registry)
+    + mirror_parity_violations(census)
+    + baseline_violations(census, registry, today)
+}
+
+fn iso_date(now_ms: int) -> string {
+  const days = now_ms / 86400000
+  let year = 1970
+  let remaining = days
+  while true {
+    const leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    const length = leap ? 366 : 365
+    if remaining < length {
+      break
+    }
+    remaining = remaining - length
+    year = year + 1
+  }
+  const leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+  const lengths = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+  let month = 1
+  for length in lengths {
+    if remaining < length {
+      break
+    }
+    remaining = remaining - length
+    month = month + 1
+  }
+  const day = remaining + 1
+  const mm = month < 10 ? "0${to_string(month)}" : to_string(month)
+  const dd = day < 10 ? "0${to_string(day)}" : to_string(day)
+  return "${to_string(year)}-${mm}-${dd}"
+}
+
+fn main(harness: Harness) {
+  const root = harness.fs.cwd()
+  const today = iso_date(harness.clock.now_ms())
+  const violations = outcome_vocabulary_violations(harness.fs, root, today)
+  const registry = load_registry(harness.fs, root)
+  const census = consumer_census(harness.fs, root, registry)
+  if len(violations) > 0 {
+    harness.stdio.eprintln("Harn outcome-vocabulary violations:")
+    for violation in violations {
+      harness.stdio.eprintln("  - ${violation}")
+    }
+    harness.stdio.eprintln("")
+    harness.stdio.eprintln(
+      "Each vocabulary has one producer, declared in ${REGISTRY_REL}. Add, retire, and baseline",
+    )
+    harness.stdio.eprintln(
+      "consumer sites there; see this file's header for what each rule proves.",
+    )
+    harness.runtime.exit(1)
+  }
+  let literal_count = 0
+  for site in as_list(census?.sites) {
+    literal_count = literal_count + len(string_list(as_dict(site)?.literals))
+  }
+  harness.stdio.println(
+    "harn outcome vocabularies: ${to_string(len(as_list(registry?.vocabularies)))} vocabular(ies), "
+      + "${to_string(len(as_list(census?.sites)))} declared consumer site(s), "
+      + "${to_string(literal_count)} branch literal(s), all with a producer.",
+  )
+  for note in uncovered_members(census) {
+    harness.stdio.println("  report: ${note}")
+  }
+  for note in unlogged_fallbacks(census) {
+    harness.stdio.println("  report: ${note}")
+  }
+  for note in undeclared_consumer_candidates(harness.fs, root, registry) {
+    harness.stdio.println("  report: ${note}")
+  }
+  harness.stdio.println(
+    "  scope: DECLARED consumer sites only. A file that branches on one of these vocabularies "
+      + "without a registry entry is reported above, never failed; growing the registry from that "
+      + "list is how the gate widens.",
+  )
+}

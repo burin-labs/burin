@@ -1,0 +1,114 @@
+import { output_swallow_marker } from "../../host/output"
+import { SEMANTIC_WRITE_TOOL_NAMES } from "../../host/precise-edit-tools"
+import {
+  tool_result_edit_outcome_from_record,
+  tool_result_is_textual_failure,
+} from "../../tools/result-classify"
+import { workflow_result_text } from "./task-rendering"
+
+type FailedWriteOutcome = {
+  text: string,
+  rejection_class: string,
+  policy_denied: bool,
+  tool_name: string,
+}
+
+/** Return the first failed write outcome emitted by one of the matching tools. */
+fn first_failed_write_outcome(
+  harness: Harness,
+  info: dict,
+  tool_names: list,
+) -> FailedWriteOutcome? {
+  for result in info?.tool_results ?? [] {
+    const tool_name = to_string(result?.tool_name ?? result?.name ?? "")
+    const failure = workflow_result_text(result).trim()
+    guard tool_names.contains(tool_name) else {
+      continue
+    }
+    if result?.error_category == "tool_rejected" {
+      return {text: failure, rejection_class: "none", policy_denied: true, tool_name: tool_name}
+    }
+    const kind = to_string(result?.kind ?? result?.audit?.kind ?? "")
+    const outcome = tool_result_edit_outcome_from_record(harness, tool_name, kind, result, failure)
+    const rejection_class = to_string(outcome.rejection_class ?? "none")
+    if rejection_class != "none"
+      || to_string(outcome.mutation_status ?? "") == "not_applied"
+      || tool_result_is_textual_failure(harness, failure) {
+      return {
+        text: failure,
+        rejection_class: rejection_class,
+        policy_denied: false,
+        tool_name: tool_name,
+      }
+    }
+  }
+  return nil
+}
+
+/** Build a concrete repair nudge from the actual write error we just saw. */
+pub fn repair_failure_hint(harness: Harness, info: dict, tool_names: list) -> string {
+  const failure_info = first_failed_write_outcome(harness, info, tool_names)
+  guard failure_info != nil else {
+    return ""
+  }
+  if failure_info.policy_denied {
+    return harness.fs.render_prompt(
+      "prompts/write-turn-policy/the-workspace-policy-refused.harn.prompt",
+      {tool: failure_info.tool_name},
+    )
+  }
+  const failure = failure_info.text
+  const rejection_class = failure_info.rejection_class
+  guard failure || rejection_class != "none" else {
+    return ""
+  }
+  if rejection_class == "missing_location" {
+    return harness.fs.render_prompt(
+      "prompts/write-turn-policy/your-previous-line-range-edit-was.harn.prompt",
+      {},
+    )
+  }
+  if rejection_class == "missing_range_end" {
+    return harness.fs.render_prompt(
+      "prompts/write-turn-policy/your-previous-replace-range-call-was.harn.prompt",
+      {},
+    )
+  }
+  if rejection_class == "missing_old_string" {
+    return harness.fs.render_prompt(
+      "prompts/write-turn-policy/your-previous-exact-patch-was-missing.harn.prompt",
+      {},
+    )
+  }
+  if rejection_class == "ambiguous_old_string" {
+    return harness.fs.render_prompt(
+      "prompts/write-turn-policy/your-previous-exact-patch-matched-repeated.harn.prompt",
+      {},
+    )
+  }
+  if rejection_class == "target_exists" {
+    return harness.fs.render_prompt(
+      "prompts/write-turn-policy/the-target-file-already-exists-if.harn.prompt",
+      {},
+    )
+  }
+  return ""
+}
+
+pub fn workspace_write_tools() -> list {
+  return ["edit", "delete", "scaffold", "run_codemod"] + SEMANTIC_WRITE_TOOL_NAMES
+}
+
+/** True when a failed run/verify result carries the canonical swallowed-output marker. */
+pub fn turn_failed_run_result_has_swallow_marker(info: dict) -> bool {
+  for result in info?.tool_results ?? [] {
+    const tool_name = result?.tool_name ?? ""
+    if tool_name != "run" && tool_name != "verify" {
+      continue
+    }
+    if workflow_result_text(result).contains(output_swallow_marker()) {
+      return true
+    }
+  }
+  return false
+}

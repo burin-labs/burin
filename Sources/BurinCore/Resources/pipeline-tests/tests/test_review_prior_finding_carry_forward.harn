@@ -1,0 +1,1178 @@
+/**
+ * bc#8696 — a finding that was fixed must stop blocking the change.
+ *
+ * Observed on a live review. The reviewer raised a correct blocking finding
+ * about a doubled `--` separator, the author fixed it and pushed, and the
+ * review of the fix head posted zero withholding findings inline and then
+ * withheld approval anyway, saying two earlier findings "remain open at this
+ * head until a review carries exact-head evidence for them". No evidence at
+ * that head existed for either. The finding's own recorded command exited 0
+ * there.
+ *
+ * The rule the body stated was right. Nothing made producing that evidence a
+ * condition of continuing to withhold, so the absence of a re-check read
+ * exactly like a confirmed reproduction. These cases pin the three answers
+ * apart: closed, still reproducing, and nobody looked.
+ *
+ * The falsifier is `test_a_finding_nobody_rechecked_withholds_as_unverified`
+ * paired with `test_an_undecided_prior_finding_sends_the_review_back`. Those
+ * are today's case: the shipped code answered an undecided fingerprint with
+ * `still_open` and let the receipt land, and both fail against it. The case
+ * that closes a re-verified finding passes either way, because the shipped
+ * code accepted a `fixed_at` the model never had to produce.
+ *
+ * The negative control is `test_a_finding_that_still_reproduces_keeps_withholding`,
+ * which fails if the fix merely stopped carrying findings forward.
+ */
+import {
+  PRIOR_FINDING_FIXED,
+  PRIOR_FINDING_GONE,
+  PRIOR_FINDING_OPEN,
+  PRIOR_FINDING_UNVERIFIED,
+  PriorFindingResolution,
+  PriorReviewFinding,
+  no_previous_round,
+  normalize_prior_finding_resolutions,
+  previous_round_prompt_block,
+  prior_finding_is_closed,
+  prior_finding_run_args,
+  prior_findings_needing_recheck,
+  prior_findings_prompt_block,
+  prior_resolution_defect,
+  prior_resolution_refusal_reason,
+  submitted_prior_resolution,
+  validate_prior_review_findings,
+} from "../../pipelines/lib/runtime/review-prior-findings"
+
+/** The fix head from #8689, where the separator finding no longer reproduced. */
+const HEAD: string = "b0e37e4c68f8587d4d90eff32768ae37016867bb"
+
+/** The head the separator finding was first raised against. */
+const EARLIER: string = "9bf14040836c649f1539e71959d710485393588f"
+
+/** The separator finding's fingerprint, as the review recorded it. */
+const SEPARATOR: string = "af648359df8ea848"
+
+/** The command that finding recorded, which exits 0 at the fix head. */
+const RECORDED: string =
+  "pnpm run review:calibrate -- --case injected-missing-registry-row-supported "
+  + "--output /tmp/review-calibration-repro.json"
+
+/** One open prior finding, shaped as the pre-review packet delivers it. */
+fn prior(evidence_command: string) -> list<PriorReviewFinding> {
+  return [
+    {
+      fingerprint: SEPARATOR,
+      thread_ids: ["PRRT_kwDO"],
+      file: "scripts/review-calibrate.ts",
+      body: "blocking: the documented invocation passes a doubled separator.",
+      evidence_command: evidence_command,
+      original_heads: [EARLIER],
+    },
+  ]
+}
+
+/** One model-supplied resolution row, before the receipt normalizes it. */
+fn resolution(verdict: string, head_sha: string, evidence: string) -> dict {
+  return {fingerprint: SEPARATOR, verdict: verdict, head_sha: head_sha, evidence: evidence}
+}
+
+/**
+ * The one verdict for the one prior finding, as a value rather than a maybe.
+ *
+ * Every case here supplies exactly one prior fingerprint, and the producer
+ * guarantees one row per fingerprint. Asserting that here rather than at each
+ * use keeps the cases about the verdict instead of about list indexing.
+ */
+fn only(rows: list<PriorFindingResolution>) -> PriorFindingResolution {
+  assert(len(rows) == 1, "every prior fingerprint gets exactly one verdict")
+  return rows[0]
+    ?? PriorFindingResolution {fingerprint: "", verdict: "", head_sha: "", evidence: ""}
+}
+
+pipeline test_a_removed_repro_seam_can_be_refuted_at_its_replacement() {
+  const claimed = {
+    fingerprint: SEPARATOR,
+    verdict: PRIOR_FINDING_FIXED,
+    head_sha: HEAD,
+    evidence:
+      "The old invocation was removed; the replacement path no longer doubles the separator.",
+    recheck_route: "replacement_seam",
+    recheck_command: "pnpm run lint",
+  }
+  const out = only(
+    normalize_prior_finding_resolutions([claimed], prior(RECORDED), HEAD, ["pnpm run lint"]),
+  )
+  assert(
+    out.verdict == PRIOR_FINDING_FIXED,
+    "new-seam evidence can close a finding whose command is obsolete",
+  )
+  assert(out.recheck_route == "replacement_seam", "the receipt records the proof route")
+  const unrun = only(normalize_prior_finding_resolutions([claimed], prior(RECORDED), HEAD, []))
+  assert(unrun.verdict == PRIOR_FINDING_UNVERIFIED, "an unrun alternative cannot close a finding")
+  const attempted = claimed
+    + {
+      verdict: PRIOR_FINDING_UNVERIFIED,
+      recheck_route: "seam_gone_unverified",
+      replacement_attempt: "Replacement path was inaccessible at this head.",
+      rederivation_attempt:
+        "Behavioral probe could not be assembled without the removed dependency.",
+    }
+  const blocked = only(normalize_prior_finding_resolutions([attempted], prior(RECORDED), HEAD, []))
+  assert(
+    blocked.verdict == PRIOR_FINDING_UNVERIFIED && blocked.recheck_route == "seam_gone_unverified",
+    "both failed attempts remain distinct from no review",
+  )
+  assert(
+    blocked.evidence.contains("Replacement-seam attempt:")
+      && blocked.evidence.contains("re-derivation attempt:"),
+    "the receipt names both attempts",
+  )
+  const incomplete = only(
+    normalize_prior_finding_resolutions(
+      [attempted + {rederivation_attempt: ""}],
+      prior(RECORDED),
+      HEAD,
+      [],
+    ),
+  )
+  assert(
+    prior_findings_needing_recheck([incomplete], [attempted + {rederivation_attempt: ""}])
+      == [SEPARATOR],
+    "one failed route alone cannot decide the row",
+  )
+  const rederived = claimed + {verdict: PRIOR_FINDING_OPEN, recheck_route: "rederived_behavior"}
+  const surviving = only(
+    normalize_prior_finding_resolutions([rederived], prior(RECORDED), HEAD, ["pnpm run lint"]),
+  )
+  assert(
+    surviving.verdict == PRIOR_FINDING_OPEN && surviving.recheck_route == "rederived_behavior",
+    "reproduced behavior stays open with its route",
+  )
+}
+
+pipeline test_a_complete_missing_seam_row_lands_even_when_it_quotes_the_refusal() {
+  // The emit refusal quotes the normalized evidence back to the model, so a
+  // corrected row that echoes it is the likely retry. Deciding "incomplete"
+  // from that prose sent the complete row back on every emit (bc#9774).
+  const half = {
+    fingerprint: SEPARATOR,
+    verdict: PRIOR_FINDING_UNVERIFIED,
+    head_sha: HEAD,
+    evidence: "Neither route could reach the claimed behavior.",
+    recheck_route: "seam_gone_unverified",
+    replacement_attempt: "",
+    rederivation_attempt: "Behavioral probe needed the removed dependency.",
+  }
+  const refused = normalize_prior_finding_resolutions([half], prior(RECORDED), HEAD, [])
+  assert_eq(prior_findings_needing_recheck(refused, [half]), [SEPARATOR])
+  const complete = half
+    + {
+      evidence: only(refused).evidence + " Both attempts are now named.",
+      replacement_attempt: "Replacement path was inaccessible at this head.",
+    }
+  const rows = normalize_prior_finding_resolutions([complete], prior(RECORDED), HEAD, [])
+  assert_eq(only(rows).recheck_route, "seam_gone_unverified")
+  assert_eq(prior_findings_needing_recheck(rows, [complete]), [])
+}
+
+pipeline test_a_recorded_command_that_now_passes_closes_the_finding() {
+  // Today's case, exactly: the review re-ran the command the finding recorded,
+  // it exited 0, and the review said so at this head.
+  const out = only(
+    normalize_prior_finding_resolutions(
+      [resolution(PRIOR_FINDING_FIXED, HEAD, "Re-ran the recorded command at this head; exit 0.")],
+      prior(RECORDED),
+      HEAD,
+      [RECORDED],
+    ),
+  )
+  assert(
+    out.verdict == PRIOR_FINDING_FIXED && out.head_sha == HEAD,
+    "a recorded command that no longer reproduces closes the finding at this head",
+  )
+  assert(prior_finding_is_closed(out.verdict), "a closed finding withholds nothing")
+  assert(out.evidence.contains("exit 0"), "the closure is stated with what closed it")
+}
+
+pipeline test_a_finding_that_still_reproduces_keeps_withholding() {
+  // The negative control. If the change had merely stopped carrying findings
+  // forward, this row would not survive as a withholding one.
+  const out = only(
+    normalize_prior_finding_resolutions(
+      [
+        resolution(
+          PRIOR_FINDING_OPEN,
+          HEAD,
+          "Re-ran the recorded command at this head; still exits 1.",
+        ),
+      ],
+      prior(RECORDED),
+      HEAD,
+      [RECORDED],
+    ),
+  )
+  assert(
+    out.verdict == PRIOR_FINDING_OPEN && !prior_finding_is_closed(out.verdict),
+    "a re-checked finding that still reproduces goes on withholding",
+  )
+  assert(
+    out.head_sha == HEAD && out.evidence.contains("still exits 1"),
+    "it withholds carrying evidence taken at this head, not the earlier review's",
+  )
+}
+
+/**
+ * bc#8934: the review re-ran the recorded command with one shell escape
+ * simplified, was refused as "not run", and the refusal quoted only the
+ * record, so the next round could not see that one character was the whole
+ * difference. The refusal now names where the near miss diverges and says
+ * to copy the record exactly; an unrelated command adds nothing.
+ */
+pipeline test_a_re_typed_command_is_refused_with_the_divergence_named() {
+  const retyped = RECORDED + " --verbose"
+  const out = only(
+    normalize_prior_finding_resolutions(
+      [resolution(PRIOR_FINDING_FIXED, HEAD, "Re-ran it; exit 0.")],
+      prior(RECORDED),
+      HEAD,
+      [retyped],
+    ),
+  )
+  assert(out.verdict == PRIOR_FINDING_UNVERIFIED, "a re-typed command is not the recorded one")
+  assert(
+    out.evidence.contains("diverges at character ${to_string(len(RECORDED))}"),
+    "the refusal names where the two diverge, got: ${out.evidence}",
+  )
+  assert(out.evidence.contains("run({prior_finding:"), "and says what to do instead of copying")
+  const unrelated = only(
+    normalize_prior_finding_resolutions(
+      [resolution(PRIOR_FINDING_FIXED, HEAD, "Re-ran it; exit 0.")],
+      prior(RECORDED),
+      HEAD,
+      ["ls -la"],
+    ),
+  )
+  assert(!unrelated.evidence.contains("diverges"), "an unrelated command is not called a near miss")
+}
+
+pipeline test_a_finding_nobody_rechecked_withholds_as_unverified() {
+  // The gap itself. A review that says nothing about a fingerprint must not
+  // produce the same row as one that confirmed the defect is still there.
+  const out = only(normalize_prior_finding_resolutions([], prior(RECORDED), HEAD, []))
+  assert(
+    out.verdict == PRIOR_FINDING_UNVERIFIED && !prior_finding_is_closed(out.verdict),
+    "an undecided fingerprint withholds, and is not reported as a reproduction",
+  )
+  assert(
+    out.head_sha == HEAD && out.evidence.contains("no resolution"),
+    "the row names the head it was decided at and why it could not be decided",
+  )
+}
+
+pipeline test_a_verdict_without_its_recorded_command_is_not_evidence() {
+  // The other half of the same rule, in the closing direction. A finding is
+  // decided by re-running what it recorded, so asserting the outcome without
+  // the dispatch is worth exactly as much as asserting it in the opposite
+  // direction: nothing.
+  const closed = only(
+    normalize_prior_finding_resolutions(
+      [resolution(PRIOR_FINDING_FIXED, HEAD, "I believe this was fixed.")],
+      prior(RECORDED),
+      HEAD,
+      ["pnpm run lint"],
+    ),
+  )
+  assert(
+    closed.verdict == PRIOR_FINDING_UNVERIFIED,
+    "a fixed_at claim without the finding's recorded command cannot close it",
+  )
+  assert(
+    closed.evidence.contains(RECORDED),
+    "the unverified row names the command that was not run",
+  )
+  const reopened = only(
+    normalize_prior_finding_resolutions(
+      [resolution(PRIOR_FINDING_OPEN, HEAD, "It looks like this is still there.")],
+      prior(RECORDED),
+      HEAD,
+      ["pnpm run lint"],
+    ),
+  )
+  assert(
+    reopened.verdict == PRIOR_FINDING_UNVERIFIED,
+    "a still_open claim without the recorded command is unverified, not a reproduction",
+  )
+}
+
+pipeline test_a_finding_with_no_recorded_command_is_decided_by_rereading() {
+  // Not every finding recorded a command. One that did not is re-decided by
+  // reading the lines it cited, and the dispatch rule cannot apply to it --
+  // requiring a command there would make such a finding permanently
+  // unclosable, which is the original defect wearing the fix's clothes.
+  const out = only(
+    normalize_prior_finding_resolutions(
+      [
+        resolution(
+          PRIOR_FINDING_GONE,
+          HEAD,
+          "The function the finding cited is deleted at this head.",
+        ),
+      ],
+      prior(""),
+      HEAD,
+      [],
+    ),
+  )
+  assert(
+    prior_finding_is_closed(out.verdict) && out.verdict == PRIOR_FINDING_GONE,
+    "a finding with no recorded command is closed by re-reading its citation",
+  )
+}
+
+/**
+ * The model copied a five-hundred-character recorded command wrong at the
+ * same character two rounds running, "correcting" escapes it was told to
+ * keep. `run({prior_finding})` is the way out: the packet supplies the
+ * command, so the dispatch record carries it byte for byte and the matcher
+ * above accepts it with no second rule.
+ */
+pipeline test_naming_a_prior_finding_runs_its_recorded_command_verbatim() {
+  const escaped = "python3 -c 'print(\"\\\\\\\"quotes\\\\\\\":\" in t)'"
+  const resolved = prior_finding_run_args(prior(escaped), {prior_finding: SEPARATOR, cwd: "."})
+  assert(is_ok(resolved), "a listed fingerprint resolves, got: ${to_string(resolved)}")
+  const args = unwrap(resolved)
+  assert(args.command == escaped, "the recorded command is dispatched unchanged")
+  assert(args.cwd == ".", "other arguments pass through")
+  assert(args.prior_finding == nil, "the fingerprint itself is consumed")
+  // With the recorded command in the dispatch record, the matcher closes the
+  // finding; that is the whole point of not retyping it.
+  const out = only(
+    normalize_prior_finding_resolutions(
+      [resolution(PRIOR_FINDING_FIXED, HEAD, "Re-ran it; exit 0.")],
+      prior(escaped),
+      HEAD,
+      [to_string(args.command)],
+    ),
+  )
+  assert(out.verdict == PRIOR_FINDING_FIXED, "the dispatched record is the recorded command")
+}
+
+/**
+ * The packet a `run({prior_finding})` resolves against is read where the tool
+ * surface is defined, never inside the handler: a handler cannot make the
+ * pipeline-input host call, so `review_context` there returns an empty packet
+ * and every valid fingerprint is refused as "not in this review's packet".
+ * That is exactly what the first live re-check through this path did.
+ */
+pipeline test_the_run_handler_reads_no_pipeline_input_of_its_own(harness: Harness) {
+  const source = harness.fs.read_text("../../pipelines/lib/tools/surface-run-result.harn")
+  const start = source.index_of("pub fn handler_run(")
+  assert(start >= 0, "handler_run is where the surface says it is")
+  const rest = source.substring(start + 1)
+  const stop = rest.index_of("\npub fn ")
+  const handler = stop >= 0 ? rest.substring(0, stop) : rest
+  for forbidden in ["review_context(", "host_pipeline_input(", "pipeline_input"] {
+    assert(
+      !handler.contains(forbidden),
+      "handler_run reads the packet it was given, not ${forbidden} from inside the VM",
+    )
+  }
+  assert(
+    source.contains("prior_findings: is_err(review_ctx)"),
+    "the packet is captured at definition",
+  )
+}
+
+pipeline test_a_prior_finding_run_refuses_what_it_cannot_resolve() {
+  const untouched = prior_finding_run_args(prior(RECORDED), {command: "ls"})
+  assert(is_ok(untouched) && unwrap(untouched).command == "ls", "no fingerprint, nothing changes")
+  const unknown = prior_finding_run_args(prior(RECORDED), {prior_finding: "0000000000000000"})
+  assert(is_err(unknown), "an unlisted fingerprint is refused")
+  assert(to_string(unwrap_err(unknown)).contains("0000000000000000"), "and named")
+  const none = prior_finding_run_args(prior(""), {prior_finding: SEPARATOR})
+  assert(is_err(none), "a finding that recorded no command is refused")
+  assert(to_string(unwrap_err(none)).contains("recorded no command"), "and told to re-read")
+  const both = prior_finding_run_args(prior(RECORDED), {prior_finding: SEPARATOR, command: "ls"})
+  assert(is_err(both), "a fingerprint beside a command of the model's own is refused")
+  assert(to_string(unwrap_err(both)).contains("`command`"), "naming the extra argument")
+}
+
+pipeline test_the_prompt_asks_for_the_recheck_it_enforces(harness: Harness) {
+  // The enforcement above refuses a verdict whose command did not run. If the
+  // prompt never showed the model that command, every prior finding would land
+  // `unverified` forever and the pull request would still never approve.
+  const prompt = harness.fs.read_text("../../pipelines/mode/review-system.harn.prompt")
+  assert(
+    prompt.contains("unverified"),
+    "the reviewer is told that an undecided prior finding is recorded as unverified",
+  )
+  assert(
+    prompt.contains("run the command that block records for it"),
+    "the reviewer is told to re-run the prior finding's recorded command at this head",
+  )
+  const block = prior_findings_prompt_block(prior(RECORDED), HEAD)
+  assert(
+    block.contains("run({prior_finding: \"${SEPARATOR}\"})"),
+    "the carried block tells the model to name the finding rather than copy its command",
+  )
+  assert(block.contains(RECORDED), "and still shows the command it will dispatch")
+}
+
+pipeline test_an_undecided_prior_finding_sends_the_review_back() {
+  // The loop condition. A review that never reached for the prior findings
+  // would otherwise write a receipt that withholds on rows nobody produced
+  // evidence for, and the change would stay blocked on a person -- which is
+  // the reported defect, moved one step later.
+  const silent = normalize_prior_finding_resolutions([], prior(RECORDED), HEAD, [])
+  assert(
+    prior_findings_needing_recheck(silent, []) == [SEPARATOR],
+    "a fingerprint the review said nothing about is sent back for a re-check",
+  )
+  const unbacked_request = [resolution(PRIOR_FINDING_FIXED, HEAD, "I believe this was fixed.")]
+  const unbacked = normalize_prior_finding_resolutions(
+    unbacked_request,
+    prior(RECORDED),
+    HEAD,
+    ["pnpm run lint"],
+  )
+  assert(
+    prior_findings_needing_recheck(unbacked, unbacked_request) == [SEPARATOR],
+    "an outcome claimed without running the recorded command is sent back too",
+  )
+}
+
+pipeline test_an_explicit_unverified_row_is_the_way_out_of_that_loop() {
+  // The escape hatch, and the reason the refusal above cannot spin forever. A
+  // finding the reviewer genuinely cannot re-check -- the command is outside
+  // its authority, the file is gone -- is landed by saying so, and it goes on
+  // withholding under its own heading.
+  const chosen = [resolution(PRIOR_FINDING_UNVERIFIED, HEAD, "The sandbox refused the command.")]
+  const rows = normalize_prior_finding_resolutions(chosen, prior(RECORDED), HEAD, [])
+  assert(
+    only(rows).verdict == PRIOR_FINDING_UNVERIFIED,
+    "a reviewer that says it could not re-check is recorded as having decided that",
+  )
+  assert(
+    len(prior_findings_needing_recheck(rows, chosen)) == 0,
+    "an explicit unverified row ends the correction loop rather than restarting it",
+  )
+}
+
+pipeline test_no_longer_applies_is_held_to_the_same_proof_as_fixed() {
+  // Both verdicts close the finding and release its thread, so exempting one
+  // from the dispatch rule would leave a sentence that costs nothing as the
+  // cheapest way to clear a finding.
+  const out = only(
+    normalize_prior_finding_resolutions(
+      [resolution(PRIOR_FINDING_GONE, HEAD, "I think that code is gone.")],
+      prior(RECORDED),
+      HEAD,
+      ["pnpm run lint"],
+    ),
+  )
+  assert(
+    out.verdict == PRIOR_FINDING_UNVERIFIED && !prior_finding_is_closed(out.verdict),
+    "no_longer_applies cannot close a command-bearing finding without running it",
+  )
+}
+
+/**
+ * The exact packet where the carried verdict inverted.
+ *
+ * The finding asserted that the ownership guard exits 0 while a typed
+ * duplicate declaration is present. Its recorded command is therefore a
+ * NEGATIVE CONTROL: plant the duplicate, run the guard, and a broken guard
+ * says nothing. Once fixed, that same command exits 1 and names the
+ * duplicate.
+ *
+ * The review re-ran it, recorded that exit-1 output verbatim, and returned
+ * `still_open` — filing a description of the guard working as proof that the
+ * guard is broken. Nothing deterministic can catch that: a non-zero exit is
+ * the reproduction for an ordinary finding and the fix for a negative
+ * control, and only the finding's own claim says which. The instruction block
+ * is where that is settled, so these two cases pin both directions and the
+ * prompt case below proves the instruction reaches the model.
+ */
+const GUARD_HEAD: string = "b9c39dac2be0caef58aacad49836eb1e98bfd7a2"
+
+const GUARD_FINGERPRINT: string = "0c338d566d9650f5"
+
+const GUARD_RECORDED: string =
+  "node --experimental-strip-types --no-warnings scripts/check-prior-findings-schema-owner.ts"
+
+/** What that command printed at the head the review called it unfixed. */
+const GUARD_OUTPUT: string =
+  "Cross-surface schema string check failed: burin.review_prior_findings is owned by "
+  + "Sources/BurinCore/Resources/pipelines/lib/runtime/review-prior-findings.harn and must "
+  + "be declared nowhere else. Offending: scripts/lib/burin-review.ts:664 (js). Exit 1."
+
+fn guard_prior() -> list<PriorReviewFinding> {
+  return [
+    {
+      fingerprint: GUARD_FINGERPRINT,
+      thread_ids: ["PRRT_kwDOQFFdTc6j79nn"],
+      file: "scripts/check-prior-findings-schema-owner.ts",
+      body: "blocking: add a typed TypeScript copy of the owned schema and this guard "
+        + "still exits 0, so a later one-sided bump can recreate the packet outage.",
+      evidence_command: GUARD_RECORDED,
+      original_heads: ["c1cc1cc7573dfb30d0cd5e6ba0b50b8a3e0c9f66"],
+    },
+  ]
+}
+
+pipeline test_a_negative_control_that_now_fails_closes_the_finding() {
+  // The answer the review should have given. The command ran, the head is
+  // named, and the evidence is the output that shows the guard catching what
+  // the finding said it missed.
+  const rows = normalize_prior_finding_resolutions(
+    [
+      {
+        fingerprint: GUARD_FINGERPRINT,
+        verdict: PRIOR_FINDING_FIXED,
+        head_sha: GUARD_HEAD,
+        evidence: GUARD_OUTPUT,
+      },
+    ],
+    guard_prior(),
+    GUARD_HEAD,
+    [GUARD_RECORDED],
+  )
+  assert(len(rows) == 1, "one prior fingerprint gets one verdict")
+  const out = rows[0]
+    ?? PriorFindingResolution {fingerprint: "", verdict: "", head_sha: "", evidence: ""}
+  assert(
+    prior_finding_is_closed(out.verdict),
+    "a negative control that now names the defect closes the finding it was about",
+  )
+  assert(
+    len(prior_findings_needing_recheck(rows, [{fingerprint: GUARD_FINGERPRINT}])) == 0,
+    "a closed finding does not send the review back",
+  )
+}
+
+pipeline test_the_same_evidence_under_still_open_goes_on_withholding() {
+  // The negative control for the case above, and what actually happened. The
+  // contract cannot tell that this verdict misreads its own evidence, so it
+  // must keep withholding rather than guess. This is the case the instruction
+  // paragraph exists to prevent, which is why the prompt assertion below is
+  // the liveness signal for that change and not decoration.
+  const rows = normalize_prior_finding_resolutions(
+    [
+      {
+        fingerprint: GUARD_FINGERPRINT,
+        verdict: PRIOR_FINDING_OPEN,
+        head_sha: GUARD_HEAD,
+        evidence: GUARD_OUTPUT,
+      },
+    ],
+    guard_prior(),
+    GUARD_HEAD,
+    [GUARD_RECORDED],
+  )
+  const out = rows[0]
+    ?? PriorFindingResolution {fingerprint: "", verdict: "", head_sha: "", evidence: ""}
+  assert(
+    out.verdict == PRIOR_FINDING_OPEN && !prior_finding_is_closed(out.verdict),
+    "a still_open verdict keeps withholding whatever its evidence says",
+  )
+}
+
+pipeline test_the_prompt_says_an_exit_status_is_not_the_verdict(harness: Harness) {
+  // A paragraph that does not reach the model changes nothing. Assert on the
+  // rendered instruction, not on the source that is supposed to produce it.
+  const prompt = harness.fs.read_text("../../pipelines/mode/review-system.harn.prompt")
+  assert(
+    prompt.contains("exit status is not the verdict"),
+    "the reviewer is told that a command's exit status is not the verdict",
+  )
+  assert(
+    prompt.contains("negative control"),
+    "the reviewer is told that a recorded command is often a negative control",
+  )
+}
+
+/**
+ * bc#8740 — a refusal must name what to fix, not repeat that something is wrong.
+ *
+ * Observed live. The review re-ran the recorded command,
+ * produced real evidence, and sent its decision in a field called `status`.
+ * The contract reads `verdict`, so the row counted as no decision at all. The
+ * refusal said the finding "was not decided at this head" and told the review
+ * to do again the thing it had just done. It was the review's last call: the
+ * governor ended the run on the next iteration, no review was posted, and the
+ * pull request went red with no verdict having spent 13 percent of its budget.
+ *
+ * The falsifier is `test_a_decision_sent_as_status_is_named_not_just_refused`.
+ * Against a refusal that only names the fingerprint it fails, because the
+ * message says nothing about `status`.
+ *
+ * The negative control is `test_a_row_that_never_arrived_is_not_blamed_on_a_field`:
+ * if the diagnosis simply guessed "wrong field" whenever a row is undecided,
+ * the genuinely absent row would be misdescribed too.
+ */
+pipeline test_a_decision_sent_as_status_is_named_not_just_refused() {
+  // The exact row from #8740, with `status` where `verdict` belongs.
+  const sent = [
+    {
+      fingerprint: SEPARATOR,
+      status: PRIOR_FINDING_FIXED,
+      head_sha: HEAD,
+      evidence: "Re-ran the recorded command at this head; the problem is gone.",
+    },
+  ]
+  const why = prior_resolution_defect(submitted_prior_resolution(sent, SEPARATOR), HEAD)
+  assert(
+    why.contains("status") && why.contains("verdict"),
+    "the refusal names the field that was sent and the field that was wanted, got: " + why,
+  )
+}
+
+pipeline test_a_row_that_never_arrived_is_not_blamed_on_a_field() {
+  // The negative control. Nothing was sent, so the diagnosis must not invent
+  // a field mistake; that would send the review looking for a typo it never
+  // made while the real omission stays unfixed.
+  const why = prior_resolution_defect(submitted_prior_resolution([], SEPARATOR), HEAD)
+  assert(
+    why.contains("no row") && !why.contains("verdict`"),
+    "an absent row is reported as absent, got: " + why,
+  )
+}
+
+pipeline test_a_verdict_for_the_wrong_head_says_which_head_it_named() {
+  const sent = [
+    {fingerprint: SEPARATOR, verdict: PRIOR_FINDING_FIXED, head_sha: EARLIER, evidence: "ran it"},
+  ]
+  const why = prior_resolution_defect(submitted_prior_resolution(sent, SEPARATOR), HEAD)
+  assert(
+    why.contains(EARLIER) && why.contains(HEAD),
+    "a stale head is reported with both heads so the correction is mechanical, got: " + why,
+  )
+}
+
+pipeline test_a_row_with_no_evidence_is_told_evidence_is_what_is_missing() {
+  const sent = [
+    {fingerprint: SEPARATOR, verdict: PRIOR_FINDING_FIXED, head_sha: HEAD, evidence: "   "},
+  ]
+  const why = prior_resolution_defect(submitted_prior_resolution(sent, SEPARATOR), HEAD)
+  assert(why.contains("evidence"), "a row without evidence is told so, got: " + why)
+}
+
+pipeline test_an_invented_verdict_is_shown_the_closed_vocabulary() {
+  const sent = [{fingerprint: SEPARATOR, verdict: "resolved", head_sha: HEAD, evidence: "ran it"}]
+  const why = prior_resolution_defect(submitted_prior_resolution(sent, SEPARATOR), HEAD)
+  assert(
+    why.contains("resolved") && why.contains("fixed_at"),
+    "an invented verdict is quoted back beside the vocabulary, got: " + why,
+  )
+}
+
+/**
+ * bc#8740 — the block that asks for a decision must name the field that reads it.
+ *
+ * The `emit_review` tool description named `verdict`; this block listed the
+ * four values and named no field at all. The review supplied the obvious
+ * synonym. The falsifier is removing the sentence that names `verdict` and
+ * rules out the synonyms: these assertions then fail against a block that
+ * still looks complete.
+ */
+pipeline test_the_carried_block_names_the_field_the_contract_reads() {
+  const carried: list<PriorReviewFinding> = [
+    {
+      fingerprint: SEPARATOR,
+      thread_ids: ["t1"],
+      file: "scripts/lib/run-eval/startup.harn",
+      body: "the separator is duplicated",
+      evidence_command: "pnpm run lint",
+      original_heads: [EARLIER],
+    },
+  ]
+  const block = prior_findings_prompt_block(carried, HEAD)
+  assert(block.contains("`verdict`"), "the block names the field the contract reads")
+  assert(
+    block.contains("`status`") && block.contains("`state`"),
+    "the block rules out the synonyms a review actually reaches for",
+  )
+  assert(
+    block.contains("\"verdict\": \"fixed_at\"") && block.contains(HEAD),
+    "the block shows a complete row with this head substituted in",
+  )
+  assert(
+    block.contains("BEFORE READING THE DIFF"),
+    "deciding carried findings is stated as the first phase, not a footnote",
+  )
+}
+
+/**
+ * The author's reply rides beside the finding, labelled as the author's, with
+ * the instruction that it is weighed and not believed. A block that dropped it
+ * would leave the re-review re-litigating a fix the author already named; a
+ * block that folded it into the body would let a reply that says "not a bug"
+ * read as the finding's own text.
+ */
+pipeline test_the_carried_block_shows_the_authors_reply_beside_the_finding() {
+  const answered: list<PriorReviewFinding> = [
+    {
+      fingerprint: SEPARATOR,
+      thread_ids: ["t1"],
+      file: "scripts/review-calibrate.ts",
+      body: "the separator is duplicated",
+      evidence_command: "pnpm run lint",
+      original_heads: [EARLIER],
+      author_response: "Fixed in b0e37e4c: the separator is passed once now.",
+    },
+  ]
+  const block = prior_findings_prompt_block(answered, HEAD)
+  assert(
+    block.contains("The author replied to this finding, oldest first:\nFixed in b0e37e4c"),
+    "the reply is rendered and attributed to the author, got: " + block,
+  )
+  assert(
+    block.contains("the re-run above decides it"),
+    "the block says the recorded command, not the reply, settles a claimed fix",
+  )
+  assert(
+    block.index_of("Re-run at this head") < block.index_of("The author replied"),
+    "the reply follows the command it is weighed against",
+  )
+}
+
+/**
+ * The negative control: a finding nobody answered, whether the gatherer
+ * omitted the field or sent it empty, renders no reply line. A block that
+ * printed "The author replied" with nothing after it would invent a reply.
+ */
+pipeline test_an_unanswered_finding_renders_no_reply_line() {
+  const silent: list<PriorReviewFinding> = [
+    {
+      fingerprint: SEPARATOR,
+      thread_ids: ["t1"],
+      file: "scripts/review-calibrate.ts",
+      body: "the separator is duplicated",
+      evidence_command: "pnpm run lint",
+      original_heads: [EARLIER],
+      author_response: "   ",
+    },
+  ]
+  for carried in [prior("pnpm run lint"), silent] {
+    const block = prior_findings_prompt_block(carried, HEAD)
+    assert(
+      !block.contains("The author replied"),
+      "no reply line for an unanswered finding, got: " + block,
+    )
+  }
+}
+
+/**
+ * The round block names files and a rule, never a verdict. A first review and
+ * a packet that predates the field render nothing; an unavailable round says
+ * why and sends the review to the full diff; a computed round sorts every
+ * file by how it moved, names the lines each edit touched, and scopes new
+ * non-blocking findings to them while every carried finding is re-decided.
+ */
+pipeline test_the_round_block_sorts_files_and_keeps_the_review_whole() {
+  assert(
+    previous_round_prompt_block(no_previous_round(), HEAD) == "",
+    "a first review has no round",
+  )
+  const gone = previous_round_prompt_block(
+    {
+      status: "unavailable",
+      head_sha: EARLIER,
+      base_sha: "",
+      summary: "One blocking finding on the separator.",
+      reason: "the earlier head is not fetchable after a force-push",
+      files: [],
+      reviewed_heads: [EARLIER],
+    },
+    HEAD,
+  )
+  assert(
+    gone.contains("could not be measured: the earlier head is not fetchable after a force-push")
+      && gone.contains("Review this head from its full diff")
+      && gone.contains("That review said: One blocking finding"),
+    "an unavailable round says why and keeps the earlier summary, got: " + gone,
+  )
+  const measured = previous_round_prompt_block(
+    {
+      status: "computed",
+      head_sha: EARLIER,
+      base_sha: "cccccccccccccccccccccccccccccccccccccccc",
+      summary: "",
+      reason: "",
+      files: [
+        {path: "a.ts", change: "unchanged", base_moved: true},
+        {path: "b.ts", change: "changed", base_moved: false, touched: [[16, 16], [30, 34]]},
+        {path: "c.ts", change: "added", base_moved: false},
+        {path: "d.ts", change: "dropped", base_moved: false},
+      ],
+      reviewed_heads: [EARLIER],
+    },
+    HEAD,
+  )
+  assert(
+    measured.contains("Unchanged since that review: a.ts")
+      && measured.contains("Edited in this round: b.ts (lines 16, 30-34)")
+      && measured.contains("New in this round: c.ts")
+      && measured.contains("Dropped since that review: d.ts")
+      && measured.contains("Base branch moved under: a.ts"),
+    "every file is sorted by its motion, got: " + measured,
+  )
+  assert(
+    measured.contains("git diff ${EARLIER} ${HEAD} -- <path>"),
+    "the round's edit is one named command away",
+  )
+  assert(
+    measured.contains("Re-decide every carried finding")
+      && measured.contains("Raise only new blocking findings")
+      && measured.contains("including on edited lines")
+      && measured.contains("context, never evidence")
+      && !measured.contains("That review said"),
+    "every re-review retains carried findings and only new blockers, and an empty summary is not quoted",
+  )
+}
+
+/**
+ * The negative control for the block. With nothing carried there is no phase
+ * to announce, and a block that rendered its instructions anyway would tell
+ * every clean review to go decide findings that do not exist.
+ */
+pipeline test_a_review_carrying_nothing_is_told_nothing() {
+  const block = prior_findings_prompt_block([], HEAD)
+  assert(block == "", "an empty carry renders no block at all, got: " + block)
+}
+
+/**
+ * A row carrying only its fingerprint. This is the path that reads every
+ * synonym key off a dict that has none of them, and it must answer "no
+ * `verdict`" rather than naming a field nobody sent.
+ */
+pipeline test_a_row_with_only_a_fingerprint_is_told_the_verdict_is_missing() {
+  const sent = [{fingerprint: SEPARATOR}]
+  const why = prior_resolution_defect(submitted_prior_resolution(sent, SEPARATOR), HEAD)
+  assert(
+    why.contains("no `verdict` field"),
+    "a row with no decision at all is told the verdict is what is missing, got: " + why,
+  )
+}
+
+/**
+ * bc#8776, found by the reviewer on this change — a valid row whose recorded
+ * command was never run.
+ *
+ * The shape diagnosis has nothing to say about it: the fingerprint, verdict,
+ * head and evidence are all correct. Normalization is what refuses it, and it
+ * already names the command in the row it writes. The first version of this
+ * refusal ignored that and fell through to "it did not satisfy the resolution
+ * contract", which recreates the loop this whole change exists to end.
+ *
+ * The falsifier is returning the generic sentence from the fallthrough: this
+ * case then fails because the message names no command.
+ */
+pipeline test_a_verdict_whose_command_was_never_run_is_told_which_command() {
+  const carried: list<PriorReviewFinding> = [
+    {
+      fingerprint: SEPARATOR,
+      thread_ids: ["t1"],
+      file: "scripts/lib/run-eval/startup.harn",
+      body: "the separator is duplicated",
+      evidence_command: "pnpm run lint:harn",
+      original_heads: [EARLIER],
+    },
+  ]
+  const sent = [
+    {
+      fingerprint: SEPARATOR,
+      verdict: PRIOR_FINDING_FIXED,
+      head_sha: HEAD,
+      evidence: "I believe this was fixed.",
+    },
+  ]
+  // No command was executed this turn, so normalization downgrades the row.
+  const normalized = normalize_prior_finding_resolutions(sent, carried, HEAD, [])
+  const undecided = prior_findings_needing_recheck(normalized, sent)
+  assert(len(undecided) == 1, "the unbacked verdict is still undecided")
+  const why = prior_resolution_refusal_reason(normalized, sent, SEPARATOR, HEAD)
+  assert(why.contains("pnpm run lint:harn"), "the refusal names the command to re-run, got: " + why)
+  assert(
+    !why.contains("did not satisfy the resolution contract"),
+    "and does not fall through to the generic sentence, got: " + why,
+  )
+}
+
+/**
+ * A recorded command the environment refused is not a command the review
+ * skipped. On self-hosted runners the sandbox refused setup-node's `node`, the
+ * refusal told the review to re-run it, and the calibration replay spent six
+ * turns on a re-run that could never succeed before landing a forced partial
+ * (run 36417266100). The refused row is `unverified` with the refusal named,
+ * and it is final, so the emit lands.
+ *
+ * The control is the same row with no refusal: it is still sent back.
+ */
+pipeline test_a_recorded_command_the_environment_refused_lands_unverified_and_final() {
+  const carried: list<PriorReviewFinding> = [
+    {
+      fingerprint: SEPARATOR,
+      thread_ids: ["t1"],
+      file: "scripts/lib/run-eval/startup.harn",
+      body: "the separator is duplicated",
+      evidence_command: "pnpm run lint:harn",
+      original_heads: [EARLIER],
+    },
+  ]
+  const sent = [resolution(PRIOR_FINDING_OPEN, HEAD, "Still duplicated at this head.")]
+  const refused = [{command: "pnpm run lint:harn", reason: "sandbox_denial: permission_denied"}]
+  const row = only(normalize_prior_finding_resolutions(sent, carried, HEAD, [], refused))
+  assert_eq(row.verdict, PRIOR_FINDING_UNVERIFIED)
+  assert_eq(row.environment_refusal, "sandbox_denial: permission_denied")
+  assert(row.evidence.contains("refused by the environment"), "the row names the refusal")
+  assert_eq(prior_findings_needing_recheck([row], sent), [])
+  // A forced partial sends no resolution at all; the refusal is still named.
+  const forced = only(normalize_prior_finding_resolutions([], carried, HEAD, [], refused))
+  assert_eq(forced.environment_refusal, "sandbox_denial: permission_denied")
+  const unrun = normalize_prior_finding_resolutions(sent, carried, HEAD, [], [])
+  assert_eq(only(unrun).environment_refusal, nil)
+  assert_eq(prior_findings_needing_recheck(unrun, sent), [SEPARATOR])
+  // #11938: the recorded command names a file the change replaced, so it is refused at
+  // every head. A re-check proven at the replacement seam still decides the finding.
+  const seam = {
+    fingerprint: SEPARATOR,
+    verdict: PRIOR_FINDING_FIXED,
+    head_sha: HEAD,
+    evidence: "The renamed test now covers the separator and passes.",
+    recheck_route: "replacement_seam",
+    recheck_command: "pnpm run lint",
+  }
+  const decided = only(
+    normalize_prior_finding_resolutions([seam], carried, HEAD, ["pnpm run lint"], refused),
+  )
+  assert_eq(decided.verdict, PRIOR_FINDING_FIXED)
+  assert_eq(decided.recheck_route, "replacement_seam")
+  assert_eq(
+    only(normalize_prior_finding_resolutions([seam], carried, HEAD, [], refused))
+      .environment_refusal,
+    "sandbox_denial: permission_denied",
+    "an alternative route that did not run leaves the refusal final",
+  )
+  // A refusal of some OTHER command leaves this finding's row sent back.
+  const other = [{command: "pnpm run lint", reason: "sandbox_denial: permission_denied"}]
+  assert_eq(
+    prior_findings_needing_recheck(
+      normalize_prior_finding_resolutions(sent, carried, HEAD, [], other),
+      sent,
+    ),
+    [SEPARATOR],
+  )
+}
+
+/**
+ * The shape diagnosis still wins where it has something to say. A decision
+ * sent in `status` fails the contract too, so normalization would describe it
+ * as missing a head or evidence, which sends the review to the wrong field.
+ */
+pipeline test_a_shape_defect_is_not_masked_by_the_normalized_reason() {
+  const carried: list<PriorReviewFinding> = [
+    {
+      fingerprint: SEPARATOR,
+      thread_ids: ["t1"],
+      file: "scripts/lib/run-eval/startup.harn",
+      body: "the separator is duplicated",
+      evidence_command: "pnpm run lint:harn",
+      original_heads: [EARLIER],
+    },
+  ]
+  const sent = [
+    {
+      fingerprint: SEPARATOR,
+      status: PRIOR_FINDING_FIXED,
+      head_sha: HEAD,
+      evidence: "Re-ran the recorded command at this head; the problem is gone.",
+    },
+  ]
+  const normalized = normalize_prior_finding_resolutions(
+    sent,
+    carried,
+    HEAD,
+    ["pnpm run lint:harn"],
+  )
+  const why = prior_resolution_refusal_reason(normalized, sent, SEPARATOR, HEAD)
+  assert(
+    why.contains("status") && why.contains("verdict"),
+    "the field mistake still wins over the normalized reason, got: " + why,
+  )
+}
+
+/**
+ * A packet the review cannot use is refused for the reason it is unusable.
+ *
+ * All four identity facts used to be folded into one issue reported on
+ * `head_sha`. A packet written by one tree's schema and read by another's was
+ * therefore reported as a head that did not match, which sent the
+ * investigation to the wrong half of the system entirely.
+ */
+pipeline test_an_unusable_packet_names_the_fact_that_made_it_unusable() {
+  const usable = {
+    schema: "burin.review_prior_findings.v2",
+    repository: "example-org/example-repo",
+    pr: 9041,
+    head_sha: "a".repeat(40),
+    findings: [],
+    round: nil,
+  }
+  // The positive control. Without it a refusal for every input would read
+  // exactly like a validator that tells the four cases apart.
+  const accepted = validate_prior_review_findings(
+    usable,
+    "example-org/example-repo",
+    9041,
+    "a".repeat(40),
+  )
+  assert(is_ok(accepted), "the usable packet must be admitted")
+  const cases = [
+    {field: "schema", packet: usable + {schema: "burin.review_prior_findings.v1"}},
+    {field: "repository", packet: usable + {repository: "burin-labs/harn"}},
+    {field: "pr", packet: usable + {pr: 9042}},
+    {field: "head_sha", packet: usable + {head_sha: "b".repeat(40)}},
+  ]
+  for case in cases {
+    const result = validate_prior_review_findings(
+      case.packet,
+      "example-org/example-repo",
+      9041,
+      "a".repeat(40),
+    )
+    assert(!is_ok(result), case.field + " must be refused when it does not match the review")
+    const issues = unwrap_err(result)?.issues ?? []
+    const detail = to_string(issues[0]?.rule) + " " + to_string(issues[0]?.path) + " "
+      + to_string(issues[0]?.message)
+    assert(detail.contains(case.field), "the refusal must name " + case.field + ", got: " + detail)
+  }
+  // The skew that started this: a schema difference must not be reported as a
+  // head that does not match.
+  const skewed = validate_prior_review_findings(
+    usable + {schema: "burin.review_prior_findings.v1"},
+    "example-org/example-repo",
+    9041,
+    "a".repeat(40),
+  )
+  const skew_issues = unwrap_err(skewed)?.issues ?? []
+  const why = to_string(skew_issues[0]?.rule) + " " + to_string(skew_issues[0]?.path)
+  assert(!why.contains("head"), "a schema skew must not be reported as a head mismatch: " + why)
+}
+
+/** The one prior finding again, with the author's reply on its thread. */
+fn answered_prior(reply: string) -> list<PriorReviewFinding> {
+  return prior("").map({ finding: PriorReviewFinding -> finding + {author_response: reply} })
+    .to_list()
+}
+
+/**
+ * The typed dispute (bc#9711 measurement: 9 of 9 re-raises after an author's
+ * reply restated the recorded probe and never answered the reply, though the
+ * prompt asked for exactly that). A `still_open` row for an answered finding
+ * must carry `dispute: {verdict: does_not_hold, reason}`; without one the emit
+ * is sent back through the existing undecided-finding refusal, with the reason.
+ */
+pipeline test_still_open_on_an_answered_finding_must_answer_the_reply() {
+  const reply =
+    "[author on scripts/review-calibrate.ts, 2026-09-28T01:00:00Z]\ngit init creates objects/pack at init."
+  const bare = [resolution(PRIOR_FINDING_OPEN, HEAD, "The grep still finds the guard pattern.")]
+  const refused = normalize_prior_finding_resolutions(bare, answered_prior(reply), HEAD, [])
+  assert_eq(only(refused).verdict, PRIOR_FINDING_UNVERIFIED)
+  assert_eq(prior_findings_needing_recheck(refused, bare), [SEPARATOR])
+  assert(
+    prior_resolution_refusal_reason(refused, bare, SEPARATOR, HEAD).contains("dispute"),
+    "the refusal names the missing dispute",
+  )
+  const holds = [
+    resolution(PRIOR_FINDING_OPEN, HEAD, "Still reproduces.")
+      + {dispute: {verdict: "holds", reason: "the reply is right"}},
+  ]
+  const contradictory = normalize_prior_finding_resolutions(holds, answered_prior(reply), HEAD, [])
+  assert_eq(prior_findings_needing_recheck(contradictory, holds), [SEPARATOR])
+  assert(
+    prior_resolution_refusal_reason(contradictory, holds, SEPARATOR, HEAD).contains(
+      "no_longer_applies",
+    ),
+    "still_open with a dispute that holds is sent back toward closing it",
+  )
+  const answered = [
+    resolution(PRIOR_FINDING_OPEN, HEAD, "Re-read at this head: the guard skips loose objects.")
+      + {
+        dispute: {
+          verdict: "does_not_hold",
+          reason: "objects/pack exists, but the guard reads objects/info first.",
+        },
+      },
+  ]
+  const kept = only(normalize_prior_finding_resolutions(answered, answered_prior(reply), HEAD, []))
+  assert_eq(kept.verdict, PRIOR_FINDING_OPEN)
+  assert_eq(kept.dispute?.verdict, "does_not_hold")
+  assert(
+    to_string(kept.dispute?.reason).contains("objects/info"),
+    "the reason is carried on the row",
+  )
+}
+
+/** The controls: nobody replied, or the verdict is not `still_open`, so nothing is required. */
+pipeline test_no_dispute_is_needed_when_nobody_replied_or_the_finding_closes() {
+  const bare = [resolution(PRIOR_FINDING_OPEN, HEAD, "Still reproduces at this head.")]
+  assert_eq(
+    only(normalize_prior_finding_resolutions(bare, prior(""), HEAD, [])).verdict,
+    PRIOR_FINDING_OPEN,
+  )
+  const closing = [resolution(PRIOR_FINDING_GONE, HEAD, "The reply is right; the path is gone.")]
+  const closed = only(
+    normalize_prior_finding_resolutions(closing, answered_prior("it's gone"), HEAD, []),
+  )
+  assert_eq(closed.verdict, PRIOR_FINDING_GONE)
+  assert_eq(closed.dispute, nil)
+}
+
+/**
+ * A conceded dispute survives on its `no_longer_applies` row. The posted
+ * reply it becomes is the signal that harvests a reviewer false positive into
+ * the calibration corpus, so dropping it would make every concession invisible.
+ */
+pipeline test_a_conceded_dispute_is_kept_on_the_closing_row() {
+  const holds = {
+    dispute: {verdict: "holds", reason: "Swift converts CGFloat and Double implicitly."},
+  }
+  const conceded = only(
+    normalize_prior_finding_resolutions(
+      [
+        resolution(PRIOR_FINDING_GONE, HEAD, "Re-read at this head: the expression type-checks.")
+          + holds,
+      ],
+      answered_prior("This compiles: SE-0307."),
+      HEAD,
+      [],
+    ),
+  )
+  assert_eq(conceded.verdict, PRIOR_FINDING_GONE)
+  assert_eq(conceded.dispute?.verdict, "holds")
+  // A fix is not a concession: `fixed_at` says the code changed, not that the finding was wrong.
+  const fixed = only(
+    normalize_prior_finding_resolutions(
+      [resolution(PRIOR_FINDING_FIXED, HEAD, "The re-run passes at this head.") + holds],
+      answered_prior("Fixed."),
+      HEAD,
+      [],
+    ),
+  )
+  assert_eq(fixed.verdict, PRIOR_FINDING_FIXED)
+  assert_eq(fixed.dispute, nil)
+  // A concession needs a reply to concede to. Without one the row still
+  // closes, but carries no dispute, so no concession marker is ever posted.
+  const unprompted = only(
+    normalize_prior_finding_resolutions(
+      [resolution(PRIOR_FINDING_GONE, HEAD, "The guarded path is gone at this head.") + holds],
+      prior(""),
+      HEAD,
+      [],
+    ),
+  )
+  assert_eq(unprompted.verdict, PRIOR_FINDING_GONE)
+  assert_eq(unprompted.dispute, nil)
+}

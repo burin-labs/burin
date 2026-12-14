@@ -1,0 +1,5 @@
+{
+  "reviewedFormat": 10,
+  "decoder": "Sources/BurinApp/Services/Workspace/TestbenchTape+RunTimeline.swift",
+  "notes": "reviewedFormat is the newest Harn run-tape format a human checked the decoder against, using the per-version notes on TAPE_FORMAT_VERSION in crates/harn-vm/src/testbench/tape.rs. Raise it only after that review."
+}

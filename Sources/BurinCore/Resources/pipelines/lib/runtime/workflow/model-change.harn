@@ -1,0 +1,83 @@
+import { omit } from "std/json"
+import { host_pipeline_input } from "../../host/runtime"
+import { resolve_smart_escalation_target, smart_escalation_enabled } from "../smart-escalation"
+
+/** An explicit model choice replaces the preset list. Keep settings already provided. */
+pub fn apply_model_override(policy: dict, model_override: dict) -> dict {
+  let merged = policy ?? {}
+  if model_override?.model || model_override?.provider {
+    merged = omit(merged, ["models", "ladder"])
+  }
+  for key in ["model", "provider", "tool_format"] {
+    if model_override[key] {
+      merged[key] = model_override[key]
+    }
+  }
+  if merged?.thinking == nil && model_override?.thinking {
+    merged = merged + {thinking: true}
+  }
+  for key in ["reasoning_effort", "reasoning_policy", "reasoning_scale", "reasoning_task"] {
+    if merged[key] == nil && model_override[key] != nil {
+      merged[key] = model_override[key]
+    }
+  }
+  return merged
+}
+
+/** Use the model catalog, then keep the requested provider and tool format. */
+pub fn workflow_smart_model_override(harness: Harness) -> dict {
+  const input = host_pipeline_input(harness.env) ?? {}
+  const {smart_model = "", smart_provider = "", smart_thinking = false, smart_reasoning_policy = "", smart_reasoning_scale = "", smart_reasoning_task = "", smart_tool_format = ""} =
+    input
+  const selected_provider = to_string(input?.selected_provider ?? "").trim()
+  const selected_model = to_string(input?.selected_model ?? "").trim()
+  let result: dict = {}
+  if smart_model {
+    const target = resolve_smart_escalation_target(
+      harness,
+      selected_provider,
+      selected_model,
+      {model: smart_model, provider: smart_provider, tool_format: smart_tool_format},
+    )
+    result = {model: target?.model ?? smart_model}
+    if target?.provider {
+      result = result + {provider: target.provider}
+    }
+    if target?.options?.tool_format {
+      result = result + {tool_format: target.options.tool_format}
+    }
+  } else {
+    if smart_escalation_enabled(harness) {
+      const target = resolve_smart_escalation_target(harness, selected_provider, selected_model)
+      if target != nil {
+        result = {model: target.model, provider: target.provider}
+        if target.options?.tool_format {
+          result = result + {tool_format: target.options.tool_format}
+        }
+      }
+    }
+    if smart_provider {
+      result = result + {provider: smart_provider}
+    }
+    if smart_tool_format {
+      result = result + {tool_format: smart_tool_format}
+    }
+  }
+  if smart_thinking {
+    result = result + {thinking: true}
+  }
+  if smart_reasoning_policy {
+    result = result + {reasoning_policy: smart_reasoning_policy}
+  }
+  if smart_reasoning_scale {
+    result = result + {reasoning_scale: smart_reasoning_scale}
+  }
+  if smart_reasoning_task {
+    result = result + {reasoning_task: smart_reasoning_task}
+  }
+  return result
+}
+
+pub fn workflow_smart_model_target_resolved(harness: Harness) -> bool {
+  return to_string(workflow_smart_model_override(harness)?.model ?? "").trim() != ""
+}

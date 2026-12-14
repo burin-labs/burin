@@ -1,0 +1,1 @@
+{{lead_prefix}}Write one concise user-facing summary of the completed work and its verification evidence. Do not call more tools. Then emit `{{marker}}` on its own final line.

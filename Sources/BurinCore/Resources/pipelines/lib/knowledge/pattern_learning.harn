@@ -1,0 +1,23 @@
+// Compatibility projection for Burin pipeline imports.
+//
+// Harn owns cross-session pattern memory, agentic crystallization records, and
+// candidate staging. Burin owns product commands and activation. Keep this file
+// as a mechanical re-export so the product cannot drift a second implementation.
+pub import {
+  pattern_learning_accept,
+  pattern_learning_accepted_skills,
+  pattern_learning_context,
+  pattern_learning_ensure_migrated,
+  pattern_learning_import_session_records,
+  pattern_learning_observations,
+  pattern_learning_observe,
+  pattern_learning_pending,
+  pattern_learning_record_curated_batch,
+  pattern_learning_refresh,
+  pattern_learning_reject,
+  pattern_learning_set_enabled,
+  pattern_learning_skill_matches,
+  pattern_learning_skill_root,
+  pattern_learning_state,
+  pattern_learning_status,
+} from "std/agent/pattern_knowledge"

@@ -1,0 +1,34 @@
+// lib/context/prompt_librarian.harn -- pre-warmed canonical-prefix
+// injection for the unified agent loop (#241).
+//
+// `build_prompt_librarian_block(session_id, message)` is called from
+// `lib/runtime/agent-loop.harn::run_turn` once per turn. Harn resolves the user
+// message against the per-repo canonical fragment projection using the same
+// scoring rule as `prompt_library_suggest` from `std/prompt_library`, so a
+// fresh conversation starts with the canonical prefix that previous similar
+// conversations re-typed every time.
+//
+// The block is wrapped in a `<prompt_librarian>` section that includes
+// a provenance chip — the IDE's transcript renderer surfaces this as
+// "📚 Injected from N related past conversations".
+import { host_project_root } from "../host/workspace"
+import { prompt_librarian_context } from "./prompt-librarian-store"
+
+/**
+ * Build the prompt-librarian block for the current turn. Returns an
+ * empty string when no library exists, no fragment scores high enough
+ * to inject, or the matched fragment is opted out — the loop falls
+ * back to the rest of the bootstrap context cleanly.
+ */
+pub fn build_prompt_librarian_block(
+  harness: Harness,
+  session_id: string,
+  message: string,
+) -> string {
+  const trimmed = (message ?? "").trim()
+  if !trimmed {
+    return ""
+  }
+  const result = prompt_librarian_context(harness, host_project_root(harness), session_id, trimmed)
+  return to_string(result?.body ?? "")
+}

@@ -1,0 +1,449 @@
+//
+//  DocumentModel.swift
+//  burin
+//
+//  Manages a single document with file I/O, change tracking, external file watching,
+//  and conflict resolution when the file changes on disk while the user has unsaved edits.
+//
+
+import Foundation
+import Combine
+import os
+
+private let documentModelLogger = Logger(subsystem: "com.burin.code", category: "DocumentModel")
+
+// MARK: - File Conflict
+
+enum FileConflictResolution {
+    case keepLocal       // Keep user's version, ignore disk changes
+    case reloadFromDisk  // Discard local changes, load disk version
+}
+
+// MARK: - Conflict Section Model
+
+/// Represents one conflict hunk parsed from git conflict markers.
+///
+/// Sides are stored as line arrays so an empty side (zero lines) stays
+/// distinguishable from a side containing a single blank line; joined
+/// strings collapse both to "" and can't be reassembled losslessly.
+struct ConflictHunk: Identifiable {
+    let id: UUID
+    let oursLines: [String]
+    let theirsLines: [String]
+    let oursBranch: String
+    let theirsBranch: String
+    var resolution: ConflictResolutionChoice?
+
+    var ours: String { oursLines.joined(separator: "\n") }
+    var theirs: String { theirsLines.joined(separator: "\n") }
+
+    init(id: UUID = UUID(), oursLines: [String], theirsLines: [String], oursBranch: String = "", theirsBranch: String = "", resolution: ConflictResolutionChoice? = nil) {
+        self.id = id
+        self.oursLines = oursLines
+        self.theirsLines = theirsLines
+        self.oursBranch = oursBranch
+        self.theirsBranch = theirsBranch
+        self.resolution = resolution
+    }
+}
+
+/// Strategy for resolving a single conflict hunk.
+enum ConflictResolutionChoice {
+    case ours
+    case theirs
+    case both
+}
+
+/// Utility to parse and resolve git-style conflict markers.
+enum GitConflictResolver {
+    /// Parse content containing git conflict markers into alternating
+    /// non-conflict text and conflict hunks.
+    /// Returns (sections, hunks) where sections[i] is the non-conflict lines
+    /// and hunks[i] is the conflict between sections[i] and sections[i+1].
+    /// Marker lines are consumed; `resolve` re-inserts the line breaks they
+    /// carried, so parse + resolve round-trips everything but the markers.
+    static func parse(_ content: String) -> (sections: [[String]], hunks: [ConflictHunk]) {
+        var sections: [[String]] = []
+        var hunks: [ConflictHunk] = []
+        var currentLines: [String] = []
+        var oursLines: [String] = []
+        var inOurs = false
+        var inTheirs = false
+        var currentOursBranch = ""
+
+        for line in content.components(separatedBy: "\n") {
+            if line.hasPrefix("<<<<<<<") {
+                // Start of conflict: save preceding non-conflict text
+                sections.append(currentLines)
+                currentLines = []
+                oursLines = []
+                inOurs = true
+                // Extract branch name after "<<<<<<< "
+                let marker = line.dropFirst(7)
+                currentOursBranch = marker.trimmingCharacters(in: .whitespaces)
+            } else if line.hasPrefix("=======") && inOurs {
+                inOurs = false
+                inTheirs = true
+            } else if line.hasPrefix(">>>>>>>") && inTheirs {
+                // Extract branch name after ">>>>>>> "
+                let marker = line.dropFirst(7)
+                let theirsBranch = marker.trimmingCharacters(in: .whitespaces)
+                // End of conflict: capture the hunk
+                hunks.append(ConflictHunk(
+                    oursLines: oursLines,
+                    theirsLines: currentLines,
+                    oursBranch: currentOursBranch,
+                    theirsBranch: theirsBranch
+                ))
+                currentLines = []
+                inTheirs = false
+                currentOursBranch = ""
+            } else if inOurs {
+                oursLines.append(line)
+            } else if inTheirs {
+                currentLines.append(line)
+            } else {
+                currentLines.append(line)
+            }
+        }
+        // Trailing non-conflict text
+        sections.append(currentLines)
+        return (sections, hunks)
+    }
+
+    /// Resolve parsed conflict using the given choices (one per hunk).
+    /// If choices is nil or short, defaults to keeping "ours" for the
+    /// uncovered hunks. Assembles line-wise so the line breaks consumed by
+    /// the conflict-marker lines are restored between pieces.
+    static func resolve(sections: [[String]], hunks: [ConflictHunk], choices: [ConflictResolutionChoice]? = nil) -> String {
+        var lines: [String] = []
+        for (i, section) in sections.enumerated() {
+            lines.append(contentsOf: section)
+            if i < hunks.count {
+                let choice = choices != nil && i < choices!.count ? choices![i] : .ours
+                switch choice {
+                case .ours:
+                    lines.append(contentsOf: hunks[i].oursLines)
+                case .theirs:
+                    lines.append(contentsOf: hunks[i].theirsLines)
+                case .both:
+                    lines.append(contentsOf: hunks[i].oursLines)
+                    lines.append(contentsOf: hunks[i].theirsLines)
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// Check whether content contains git conflict markers.
+    static func hasConflictMarkers(_ content: String) -> Bool {
+        ["<<<<<<<", "=======", ">>>>>>>"].allSatisfy { content.range(of: $0, options: .literal) != nil }
+    }
+}
+
+// MARK: - Merge conflict session
+
+@MainActor
+class MergeConflictSession: ObservableObject {
+    @Published var hunks: [ConflictHunk]
+    @Published var sections: [[String]]
+    let oursBranch: String
+    let theirsBranch: String
+    let filePath: String
+
+    var unresolvedCount: Int { hunks.filter { $0.resolution == nil }.count }
+    var totalCount: Int { hunks.count }
+    var isFullyResolved: Bool { unresolvedCount == 0 }
+
+    init(content: String, filePath: String) {
+        self.filePath = filePath
+        let parsed = GitConflictResolver.parse(content)
+        self.sections = parsed.sections
+        self.hunks = parsed.hunks
+        self.oursBranch = parsed.hunks.first?.oursBranch ?? "HEAD"
+        self.theirsBranch = parsed.hunks.first?.theirsBranch ?? "incoming"
+    }
+
+    func resolveHunk(id: UUID, choice: ConflictResolutionChoice) {
+        guard let index = hunks.firstIndex(where: { $0.id == id }) else { return }
+        hunks[index].resolution = choice
+    }
+
+    func acceptAllCurrent() {
+        for index in hunks.indices {
+            hunks[index].resolution = .ours
+        }
+    }
+
+    func acceptAllIncoming() {
+        for index in hunks.indices {
+            hunks[index].resolution = .theirs
+        }
+    }
+
+    func buildResolvedContent() -> String {
+        GitConflictResolver.resolve(
+            sections: sections,
+            hunks: hunks,
+            choices: hunks.map { $0.resolution ?? .ours }
+        )
+    }
+}
+
+struct FileConflict: Identifiable {
+    let id = UUID()
+    let filePath: String
+    let localContent: String
+    let diskContent: String
+    let timestamp: Date
+}
+
+@MainActor
+class DocumentModel: ObservableObject {
+    @Published var filePath: String
+    @Published var content: String = "" {
+        didSet { hasMergeConflictMarkers = GitConflictResolver.hasConflictMarkers(content) }
+    }
+    private(set) var hasMergeConflictMarkers = false
+    var hasUnsavedChanges: Bool { isUntitledDraft || content != savedContent }
+    @Published var isUntitledDraft: Bool = false
+    @Published var isSaving: Bool = false
+    @Published var lastError: String?
+
+    /// Active conflict when disk content diverges from local while user has unsaved changes
+    @Published var conflict: FileConflict?
+
+    /// Whether the file was deleted externally
+    @Published var isDeletedOnDisk: Bool = false
+
+    @Published private var savedContent: String = ""
+    private var fileWatcher: DispatchSourceFileSystemObject?
+    private var fileDescriptor: Int32 = -1
+    private var debounceWorkItem: DispatchWorkItem?
+    private var lastSaveTime: Date = .distantPast
+    private var diskReadFailed = false
+
+    init(filePath: String) {
+        self.filePath = filePath
+        // Load content synchronously to avoid blank flash
+        do {
+            let data = try readFile()
+            self.savedContent = data
+            self.content = data
+        } catch {
+            if !Self.isMissingFileError(error) {
+                self.lastError = error.localizedDescription
+                documentModelLogger.error("Failed to synchronously load document \(filePath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
+            } else { diskReadFailed = false }
+        }
+        hasMergeConflictMarkers = GitConflictResolver.hasConflictMarkers(content)
+        if !diskReadFailed { startWatching() }
+    }
+
+    nonisolated func cleanUp() {
+        // Called when document is no longer needed
+    }
+
+    func loadFile() async {
+        do {
+            let data = try readFile()
+            self.content = data
+            self.savedContent = data
+            self.isUntitledDraft = false
+            self.isDeletedOnDisk = false
+            self.conflict = nil
+        } catch {
+            self.lastError = "Failed to load file: \(error.localizedDescription)"
+        }
+    }
+
+    /// Synchronous reload from disk. Used by crash recovery discard to immediately
+    /// clear dirty state before auto-save can re-cache the stale content.
+    func reloadFromDiskSync() {
+        do {
+            let data = try readFile()
+            savedContent = data
+            content = data
+            conflict = nil
+        } catch {
+            documentModelLogger.error("Failed to reload document from disk \(self.filePath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
+        }
+    }
+
+    @discardableResult
+    func save() async -> Bool {
+        guard !diskReadFailed else {
+            lastError = "The file could not be read. Reopen it before saving; your editor changes are kept."
+            return false
+        }
+        isSaving = true
+        defer { isSaving = false }
+
+        do {
+            // Create parent directory if needed
+            let dir = (filePath as NSString).deletingLastPathComponent
+            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+
+            try content.write(toFile: filePath, atomically: true, encoding: .utf8)
+            savedContent = content
+            isUntitledDraft = false
+            lastSaveTime = Date()
+            conflict = nil
+            isDeletedOnDisk = false
+            if fileWatcher == nil {
+                startWatching()
+            }
+            return true
+        } catch {
+            self.lastError = "Failed to save file: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    var fileName: String {
+        URL(fileURLWithPath: filePath).lastPathComponent
+    }
+
+    func markAsUnsavedDraft() {
+        isUntitledDraft = true
+    }
+
+    func prepareForFirstSave(at newPath: String) {
+        guard filePath != newPath else { return }
+        stopWatching()
+        filePath = newPath
+        isDeletedOnDisk = false
+        lastError = nil
+        diskReadFailed = false
+    }
+
+    private func readFile() throws -> String {
+        diskReadFailed = true
+        let limit = 16 * 1024 * 1024
+        let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: filePath))
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: limit + 1) ?? Data()
+        guard data.count <= limit else {
+            throw CocoaError(.fileReadTooLarge, userInfo: [NSLocalizedDescriptionKey: "Burin can edit files up to 16 MB. This file was not opened."])
+        }
+        guard let content = String(data: data, encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }
+        diskReadFailed = false
+        return content
+    }
+
+    private static func isMissingFileError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == NSCocoaErrorDomain && [NSFileReadNoSuchFileError, NSFileNoSuchFileError].contains(nsError.code)
+    }
+
+    // MARK: - Conflict Resolution
+
+    func resolveConflict(_ resolution: FileConflictResolution) {
+        guard let conflict = conflict else { return }
+        savedContent = conflict.diskContent
+
+        switch resolution {
+        case .keepLocal:
+            NotificationManager.shared.addNotification(
+                .info("Kept local changes for \(fileName)")
+            )
+
+        case .reloadFromDisk:
+            content = conflict.diskContent
+            NotificationManager.shared.addNotification(
+                .info("Reloaded \(fileName) from disk")
+            )
+        }
+        self.conflict = nil
+    }
+
+    // MARK: - File Watching (for external changes)
+
+    private func startWatching() {
+        stopWatching()
+
+        fileDescriptor = open(filePath, O_EVTONLY)
+        guard fileDescriptor >= 0 else { return }
+
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fileDescriptor,
+            eventMask: [.write, .rename, .delete],
+            queue: .main
+        )
+
+        source.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            // Debounce rapid events (e.g. save-then-rename)
+            self.debounceWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                Task { @MainActor in
+                    await self.handleExternalChange()
+                }
+            }
+            self.debounceWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+        }
+
+        source.setCancelHandler { [fd = fileDescriptor] in
+            close(fd)
+        }
+
+        source.resume()
+        fileWatcher = source
+    }
+
+    func stopWatching() {
+        debounceWorkItem?.cancel()
+        debounceWorkItem = nil
+        fileWatcher?.cancel()
+        fileWatcher = nil
+        fileDescriptor = -1
+    }
+
+    private func handleExternalChange() async {
+        // Don't reload if we just saved (avoid bounce from file watcher)
+        guard !isSaving else { return }
+        guard Date().timeIntervalSince(lastSaveTime) > 1.0 else { return }
+
+        // Check if file was deleted
+        guard FileManager.default.fileExists(atPath: filePath) else {
+            isDeletedOnDisk = true
+            NotificationManager.shared.addNotification(
+                .warning("\(fileName) was deleted on disk")
+            )
+            return
+        }
+
+        // Read the new content from disk
+        let newData: String
+        do {
+            newData = try readFile()
+        } catch {
+            documentModelLogger.error("Failed to read external change for \(self.filePath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
+            return
+        }
+
+        // If disk content matches what we have saved, nothing to do
+        guard newData != savedContent else { return }
+
+        if hasUnsavedChanges {
+            // User has local edits AND file changed on disk — conflict!
+            conflict = FileConflict(
+                filePath: filePath,
+                localContent: content,
+                diskContent: newData,
+                timestamp: Date()
+            )
+            NotificationManager.shared.addNotification(
+                .warning("Conflict: \(fileName) changed on disk while you have unsaved edits")
+            )
+        } else {
+            // No local edits — reload cleanly
+            content = newData
+            savedContent = newData
+        }
+    }
+}

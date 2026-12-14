@@ -1,0 +1,20 @@
+---
+source: render/src/markdown/mod.rs
+expression: terminal.backend()
+---
+"Results:                                                    "
+"                                                            "
+"│ Lang │ Build  │            Notes │                        "
+"│──────┼────────┼──────────────────│                        "
+"│ rust │   ok   │             fast │                        "
+"│ go   │   ok   │      needs gofmt │                        "
+"│ ts   │ failed │ type error in ui │                        "
+"                                                            "
+"                                                            "
+"                                                            "
+"                                                            "
+"                                                            "
+"                                                            "
+"                                                            "
+"                                                            "
+"                                                            "

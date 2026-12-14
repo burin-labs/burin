@@ -1,0 +1,1 @@
+This project does not say how to run '{{ normalized }}' in {{ where }}: Burin found no command for it in AGENTS.md or CLAUDE.md, in a Makefile, justfile, package script or CI workflow, or from a single build manifest, and it does not guess one. Pass `command:` explicitly, or set `cwd:` to the folder that declares it.

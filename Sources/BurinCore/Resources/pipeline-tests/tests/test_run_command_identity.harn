@@ -1,0 +1,71 @@
+import {
+  run_dispatch_error,
+  run_dispatch_result,
+} from "../../pipelines/lib/tools/run-dispatch-result"
+import { handler_run_result } from "../../pipelines/lib/tools/surface-run-result"
+import { RunDispatchResult } from "../../pipelines/lib/types/run-dispatch"
+
+fn completed_result(command: string) -> RunDispatchResult {
+  return run_dispatch_result(
+    "Visible verification output",
+    {status: "completed", success: true, exit_code: 0},
+    command,
+    "test",
+  )
+}
+
+pipeline test_verification_result_names_its_resolved_command() {
+  const result = completed_result("node --test")
+  const envelope = handler_run_result(result)
+  assert(envelope.text.starts_with("Visible verification output\n"))
+  assert(envelope.text.ends_with("Command: \"node --test\"\n"))
+  assert_eq(envelope.data.run_outcome, result.run_outcome)
+  assert_eq(envelope.outcome, "ok")
+}
+
+pipeline test_script_identity_omits_script_body_and_distinguishes_commands() {
+  let command = ""
+  while len(command) < 1000 {
+    command = "${command}printf private-fixture-body\n"
+  }
+  const envelope = handler_run_result(completed_result(command))
+  assert(envelope.text.contains("sha256:${sha256(command.trim())}"))
+  assert(!envelope.text.contains("private-fixture-body"))
+  assert(len(envelope.text) < 160)
+  const different = handler_run_result(completed_result("${command}echo changed"))
+  assert(different.text != envelope.text)
+  assert_eq(envelope.data.run_outcome.command, command.trim())
+}
+
+pipeline test_short_multiline_script_is_not_echoed() {
+  const command = "printf private-first\nprintf private-second"
+  const envelope = handler_run_result(completed_result(command))
+  assert(envelope.text.contains("sha256:${sha256(command)}"))
+  assert(!envelope.text.contains("private-first"))
+  assert(!envelope.text.contains("private-second"))
+}
+
+pipeline test_command_display_uses_canonical_secret_redaction() {
+  const token = "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  const envelope = handler_run_result(completed_result("runner --token ${token}"))
+  assert(envelope.text.contains("runner --token"))
+  assert(!envelope.text.contains(token))
+  assert(envelope.text.contains("redacted"))
+}
+
+pipeline test_command_display_quotes_control_characters() {
+  const envelope = handler_run_result(completed_result("node\t--test"))
+  assert(envelope.text.contains("node\\t--test"))
+  assert(!envelope.text.contains("\t"))
+}
+
+pipeline test_refusal_keeps_its_disposition_and_absent_command_stays_absent() {
+  const refused = run_dispatch_error("Command was not started", "node --test")
+  const envelope = handler_run_result(refused)
+  assert_eq(envelope.outcome, "error")
+  assert_eq(envelope.data.run_outcome, refused.run_outcome)
+  assert(envelope.text.starts_with("Command was not started"))
+  assert(!envelope.text.contains("Executed"))
+  const unknown = handler_run_result(run_dispatch_error("Command was not started"))
+  assert_eq(unknown.text, "Command was not started")
+}

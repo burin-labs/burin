@@ -1,0 +1,145 @@
+fn root_dir(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), ".."))
+}
+
+pub fn env_registry_path(fs: HarnessFs, root: string = "") -> string {
+  const resolved_root = if root == "" {
+    root_dir(fs)
+  } else {
+    path_normalize(root)
+  }
+  return path_join(resolved_root, "Sources", "BurinCore", "Resources", "environment-registry.json")
+}
+
+pub fn load_env_registry(fs: HarnessFs, path: string = "") -> dict {
+  const resolved_path = if path == "" {
+    env_registry_path(fs)
+  } else {
+    path
+  }
+  const raw = fs.read_text(resolved_path)
+  if raw == nil {
+    throw "environment registry is missing: " + resolved_path
+  }
+  return json_parse(raw)
+}
+
+fn env_name_is_valid(name: string) -> bool {
+  if !(starts_with(name, "BURIN_") || starts_with(name, "HARN_")) {
+    return false
+  }
+  if name.contains(" ") || name.contains("-") || name.contains("*") {
+    return false
+  }
+  return name == name.upper()
+}
+
+fn list_is_sorted(values: list) -> bool {
+  return json_stringify(values) == json_stringify(values.sorted())
+}
+
+fn validate_surface_paths(
+  fs: HarnessFs,
+  name: string,
+  surface: string,
+  paths: any,
+  root: string,
+) -> list {
+  let errors = []
+  if type_of(paths) != "list" || len(paths) == 0 {
+    return ["registry entry " + name + " surface " + surface + " must list at least one file"]
+  }
+  if !list_is_sorted(paths) {
+    errors = errors + ["registry entry " + name + " surface " + surface + " paths must be sorted"]
+  }
+  for rel in paths {
+    const rel_path = to_string(rel ?? "")
+    if rel_path == "" {
+      errors = errors + ["registry entry " + name + " surface " + surface + " has an empty path"]
+      continue
+    }
+    const full_path = path_join(root, rel_path)
+    if !(fs.exists(full_path) ?? false) {
+      errors = errors + ["registry entry " + name + " points at missing file " + rel_path]
+      continue
+    }
+    const text = fs.read_text(full_path) ?? ""
+    if !text.contains(name) {
+      errors = errors + ["registry entry " + name + " is not mentioned by " + rel_path]
+    }
+  }
+  return errors
+}
+
+pub fn validate_env_registry(fs: HarnessFs, registry: dict, root: string = "") -> list {
+  const resolved_root = if root == "" {
+    root_dir(fs)
+  } else {
+    path_normalize(root)
+  }
+  let errors = []
+  if registry?.schemaVersion != 1 {
+    errors = errors + ["environment registry schemaVersion must be 1"]
+  }
+  const entries = registry?.entries ?? []
+  if type_of(entries) != "list" || len(entries) == 0 {
+    errors = errors + ["environment registry entries must be a non-empty list"]
+    return errors
+  }
+  const names = entries.map({ entry -> to_string(entry?.name ?? "") }).to_list()
+  if !list_is_sorted(names) {
+    errors = errors + ["environment registry entries must be sorted by name"]
+  }
+  let seen = {}
+  for entry in entries {
+    const name = to_string(entry?.name ?? "")
+    if !env_name_is_valid(name) {
+      errors = errors + ["invalid environment variable name: " + name]
+      continue
+    }
+    if seen[name] ?? false {
+      errors = errors + ["duplicate environment variable registry entry: " + name]
+    }
+    seen[name] = true
+    if to_string(entry?.description ?? "").trim() == "" {
+      errors = errors + ["registry entry " + name + " must include a description"]
+    }
+    const surfaces = entry?.surfaces ?? {}
+    const surface_names = keys(surfaces).sorted()
+    if len(surface_names) == 0 {
+      errors = errors + ["registry entry " + name + " must include at least one surface"]
+      continue
+    }
+    for surface in surface_names {
+      errors = errors
+        + validate_surface_paths(fs, name, surface, surfaces[surface], resolved_root)
+    }
+  }
+  return errors
+}
+
+pub fn check_env_registry(fs: HarnessFs, root: string = "") -> list {
+  const resolved_root = if root == "" {
+    root_dir(fs)
+  } else {
+    path_normalize(root)
+  }
+  return validate_env_registry(
+    fs,
+    load_env_registry(fs, env_registry_path(fs, resolved_root)),
+    resolved_root,
+  )
+}
+
+fn main(harness: Harness) {
+  const errors = check_env_registry(harness.fs)
+  if len(errors) == 0 {
+    harness.stdio.println("environment registry check passed")
+    return nil
+  }
+  harness.stdio.eprintln("Environment registry drift:")
+  for error in errors {
+    harness.stdio.eprintln("- " + error)
+  }
+  harness.runtime.exit(1)
+}

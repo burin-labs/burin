@@ -1,0 +1,172 @@
+import {
+  bundle_manifest,
+  bundle_source_files,
+  missing_bundle_artifacts,
+} from "../lib/bundle-projection"
+import { swift_package_resources } from "../lib/swift-package-resources"
+
+pipeline test_swift_package_resources_use_syntax_and_refuse_missing_inputs(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("bundle-swift-")
+  defer {
+    harness.fs.delete(root)
+  }
+  const path = path_join(root, "Package.swift")
+  harness.fs.write_text(
+    path,
+    """
+let example = ".target(name: \"BurinCore\", resources: [.copy(\"fake\")])"
+let package = Package(targets: [
+  .target(name: "Other", resources: [.copy("other")]),
+  .target(name: "BurinCore", resources: [
+    // .copy("line comment")
+    /* .copy("block comment") */
+    .copy(##"Resources/日本語"##),
+    .process("Resources/data", localization: .default),
+  ]),
+])
+""",
+  )
+  const host = pick(harness, ["ast", "fs"])
+  assert_eq(
+    swift_package_resources(host, path, "BurinCore"),
+    ["Resources/日本語", "Resources/data"],
+  )
+  for resources in [
+    "[]",
+    "[.copy(computed)]",
+    "[.unknown(\"data\")]",
+    "[.copy(\"data\")",
+    "computed",
+  ] {
+    harness.fs.write_text(
+      path,
+      "let p = Package(targets: [.target(name: \"BurinCore\", resources: ${resources})])",
+    )
+    assert(
+      is_err(
+        try {
+          swift_package_resources(host, path, "BurinCore")
+        },
+      ),
+      resources,
+    )
+  }
+  for source in [
+    "let p = Package(targets: [.target(name: \"Other\", resources: [.copy(\"data\")])])",
+    "let p = Package(targets: [.target(name: \"BurinCore\"), .target(name: \"BurinCore\", resources: [.copy(\"data\")])])",
+  ] {
+    harness.fs.write_text(path, source)
+    assert(
+      is_err(
+        try {
+          swift_package_resources(host, path, "BurinCore")
+        },
+      ),
+    )
+  }
+}
+
+pipeline test_bundle_census_and_both_built_layouts(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("bundle-census-")
+  const host = pick(harness, ["fs", "process"])
+  defer {
+    harness.fs.delete(root)
+  }
+  assert(harness.process.run({program: "git", args: ["init", "-q", root]}).success)
+  harness.fs.mkdir(path_join(root, "bundle"))
+  harness.fs.write_text(path_join(root, ".gitignore"), "bundle/ignored.harn\n")
+  const tracked = path_join(root, "bundle/tracked.harn")
+  harness.fs.write_text(tracked, "tracked")
+  assert(harness.process.run({program: "git", args: ["-C", root, "add", "."]}).success)
+  harness.fs.write_text(path_join(root, "bundle/new.harn"), "new")
+  harness.fs.write_text(path_join(root, "bundle/ignored.harn"), "ignored")
+  assert_eq(bundle_source_files(host, root, "bundle"), ["bundle/new.harn", "bundle/tracked.harn"])
+  harness.fs.delete(tracked)
+  assert(harness.process.run({program: "git", args: ["-C", root, "add", "-u"]}).success)
+  assert_eq(bundle_source_files(host, root, "bundle"), ["bundle/new.harn"])
+  assert(
+    is_err(
+      try {
+        bundle_source_files(host, path_join(root, "absent"), "bundle")
+      },
+    ),
+  )
+  const manifest = {
+    schema: "test",
+    artifacts: [
+      {path: "manifest.json", kind: "resource", minBytes: 1},
+      {path: "data", kind: "resource", minBytes: 1},
+    ],
+  }
+  for layout in ["flat", "nested/Contents/Resources"] {
+    const resources = path_join(root, layout)
+    harness.fs.mkdir(resources, true)
+    harness.fs.write_text(path_join(resources, "manifest.json"), "{}")
+    harness.fs.write_text(path_join(resources, "data"), "")
+    const bundle = path_join(
+      root,
+      if layout == "flat" {
+        "flat"
+      } else {
+        "nested"
+      },
+    )
+    assert_eq(
+      missing_bundle_artifacts(harness.fs, bundle, manifest),
+      [
+        if layout == "flat" {
+          "data"
+        } else {
+          "Contents/Resources/data"
+        },
+      ],
+    )
+    harness.fs.write_text(path_join(resources, "data"), "present")
+    assert_eq(missing_bundle_artifacts(harness.fs, bundle, manifest), [])
+  }
+  assert(
+    is_err(
+      try {
+        missing_bundle_artifacts(harness.fs, root, {schema: "test", artifacts: []})
+      },
+    ),
+  )
+}
+
+pipeline test_release_cli_accepts_complete_projection_and_rejects_empty_file(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("release-bundle-")
+  defer {
+    harness.fs.delete(root)
+  }
+  const repository = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const manifest = bundle_manifest(harness, repository)
+  assert(len(manifest.artifacts) > 20, "release fixture needs a measured repository projection")
+  for artifact in manifest.artifacts {
+    const path = path_join(root, artifact.path)
+    harness.fs.mkdir(dirname(path) ?? root, true)
+    harness.fs.write_text(path, "present")
+  }
+  const command = {
+    program: path_join(repository, "Sources/BurinCore/Resources/bin/harn"),
+    args: [
+      "run",
+      "--read-only-root",
+      root,
+      path_join(repository, "scripts/generate-bundle-projection.harn"),
+      "--",
+      "--assert-bundle",
+      root,
+    ],
+    cwd: repository,
+  }
+  const complete = harness.process.run(command)
+  assert(complete.success, complete.stderr)
+  assert(complete.stdout.contains("${len(manifest.artifacts)} artifacts"), complete.stdout)
+  harness.fs.write_text(path_join(root, "harn-runtime.toml"), "")
+  const incomplete = harness.process.run(command)
+  assert(!incomplete.success)
+  assert(incomplete.stderr.contains("harn-runtime.toml"), incomplete.stderr)
+  harness.fs.write_text(path_join(root, "harn-runtime.toml"), "present")
+  const recovered = harness.process.run(command)
+  assert(recovered.success, recovered.stderr)
+}

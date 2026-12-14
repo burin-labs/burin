@@ -1,0 +1,68 @@
+/**
+ * The project's learned checks: the commands promoted crystallized capabilities
+ * declared, after `workflow crystallize promote` gated their source and tests.
+ *
+ * This module owns reading them; the project-check resolver owns precedence.
+ * A learned check encodes the workflow earlier sessions had to discover
+ * (generate, then build, then the tests that run locally), so it ranks above
+ * what the repository declares and below what a person stated.
+ */
+import { parse_json_or_nil } from "../types/coerce"
+
+const CAPABILITIES_DIR = ".burin/capabilities"
+
+const PROMOTION_RECEIPT_SCHEMA = "burin.crystallization.promotion-receipt.v1"
+
+/**
+ * One learned check. `origin` is the promotion receipt that declared it, as a
+ * project-relative path. A receipt's full chain (`verifyCommand`) answers
+ * `verify`; its fast local check (`fastVerifyCommand`) answers `test`.
+ */
+pub type LearnedCheck = {intent: "verify" | "test", command: string, origin: string}
+
+const RECEIPT_INTENTS: list = [
+  {field: "verifyCommand", intent: "verify"},
+  {field: "fastVerifyCommand", intent: "test"},
+]
+
+/**
+ * Every promoted capability's declared check, ordered by capability name.
+ * Reads the receipts fresh rather than through the workspace read caches: a
+ * promotion can land between two sessions of one process.
+ */
+pub fn learned_project_checks(
+  harness: {fs: HarnessFs, workspace: HarnessWorkspace},
+  cwd: string = "",
+) -> list<LearnedCheck> {
+  const root = cwd.trim() ? cwd.trim() : to_string(harness.workspace.project_root({}) ?? "").trim()
+  guard root else {
+    return []
+  }
+  const dir = path_join(root, CAPABILITIES_DIR)
+  const names = try {
+    harness.fs.list_dir(dir) ?? []
+  } catch {
+    []
+  }
+  let checks: list<LearnedCheck> = []
+  for raw_name in names.sorted() {
+    const name = to_string(raw_name)
+    const origin = path_join(CAPABILITIES_DIR, name, "receipt.json")
+    const text = try {
+      harness.fs.read_text(path_join(root, origin))
+    } catch {
+      ""
+    }
+    const receipt = parse_json_or_nil(text)
+    guard type_of(receipt) == "dict" && receipt?.schema == PROMOTION_RECEIPT_SCHEMA else {
+      continue
+    }
+    for entry in RECEIPT_INTENTS {
+      const command = to_string(receipt[entry.field] ?? "").trim()
+      if command {
+        checks.push({intent: entry.intent, command: command, origin: origin})
+      }
+    }
+  }
+  return checks
+}

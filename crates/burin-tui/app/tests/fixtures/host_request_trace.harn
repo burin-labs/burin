@@ -1,0 +1,32 @@
+fn scan_candidates(project: HarnessProject) {
+  for candidate in [1, 2] {
+    project.metadata_set(
+      {
+        namespace: "trace-fixture",
+        value: "fixture",
+        path: "/private/trace-sentinel-path",
+        command: "trace-sentinel-command",
+        candidates: ["trace-sentinel-member", "other"],
+      },
+    )
+  }
+}
+
+fn scan_turn(project: HarnessProject) {
+  project.metadata_set(
+    {
+      namespace: "trace-fixture",
+      value: "fixture",
+      path: "/private/trace-sentinel-path",
+      command: "trace-sentinel-command",
+      candidates: [],
+    },
+  )
+}
+
+pipeline default(harness: Harness) {
+  scan_candidates(harness.project)
+  scan_turn(harness.project)
+  harness.runtime.emit_response({text: "Trace ready."})
+  return "Trace ready."
+}

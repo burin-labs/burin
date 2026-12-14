@@ -1,0 +1,20 @@
+import { section } from "std/context"
+import "../lib/runtime/one-shot"
+
+/** Extract reusable templates from code samples. */
+pipeline template_discovery(harness: Harness) {
+  const _ = prepare_one_shot(harness)
+  const ctx = pipeline_input(harness.env)
+  guard ctx else {
+    pipeline_result(harness, "")
+    return
+  }
+  const result: unknown = run_one_shot(
+    harness,
+    "template-discovery",
+    "Extract reusable templates",
+    harness.fs.render_prompt("template-extraction-system.harn.prompt", {}),
+    [section("language", "Language: ${ctx?.language}"), section("samples", ctx?.samples)],
+  )
+  pipeline_result(harness, one_shot_text(result))
+}

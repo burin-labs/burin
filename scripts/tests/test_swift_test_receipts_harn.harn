@@ -1,0 +1,225 @@
+import {
+  discovered_tests,
+  discovery_defects,
+  execution_defects,
+  parse_swift_report,
+  read_execution_policy,
+  reconcile_xctest_receipts,
+} from "../lib/swift-test-receipts"
+
+const PASS =
+  "<testsuites><testsuite tests='1'><testcase classname='BurinCoreTests.StoreTests' name='roundTrip()'/></testsuite></testsuites>"
+
+pipeline test_native_xctest_observation_restores_hidden_skips_and_refuses_missing_evidence() {
+  const cases = parse_swift_report(PASS)
+  const item = {classname: "BurinCoreTests.StoreTests", name: "roundTrip()", status: "skipped"}
+  const receipt = {schema: "burin.xctest-execution.v1", complete: true, cases: [item]}
+  const observed = reconcile_xctest_receipts(cases, [receipt])
+  assert_eq(observed[0]?.status, "skipped")
+  assert(len(execution_defects(observed, {filters: ["StoreTests"], skip_allowlist: []})) > 0)
+  assert_eq(
+    execution_defects(
+      observed,
+      {filters: ["StoreTests"], skip_allowlist: ["StoreTests/roundTrip()"]},
+    ),
+    [],
+  )
+  for receipts in [
+    [],
+    [receipt + {complete: false}],
+    [receipt + {cases: []}],
+    [receipt, receipt],
+    [receipt + {cases: [item + {name: "other"}]}],
+    [receipt + {cases: [item, item + {name: "extra"}]}],
+  ] {
+    assert(
+      is_err(
+        try {
+          reconcile_xctest_receipts(cases, receipts)
+        },
+      ),
+    )
+  }
+  const failed = parse_swift_report(PASS.replace("/>", "><failure message='broken'/></testcase>"))
+  assert_eq(reconcile_xctest_receipts(failed, [receipt])[0]?.status, "failed")
+}
+
+pipeline test_swift_discovery_requires_every_named_case_to_execute() {
+  const expected = discovered_tests(" BurinCoreTests.StoreTests/roundTrip()\r\n\n")
+  const cases = parse_swift_report(PASS)
+  assert_eq(discovery_defects(expected, cases), [])
+  assert(len(discovery_defects([], cases)) > 0)
+  assert(len(discovery_defects(expected + expected, cases)) > 0)
+  assert(len(discovery_defects(expected, parse_swift_report("<testsuites/>"))) > 0)
+  assert(
+    len(
+      discovery_defects(expected, parse_swift_report(PASS.replace("roundTrip()", "wrongCase()"))),
+    )
+      > 0,
+  )
+  const skipped = parse_swift_report(PASS.replace("/>", "><skipped/></testcase>"))
+  assert(discovery_defects(expected, skipped).any({ defect -> defect.contains("did not execute") }))
+}
+
+pipeline test_swift_reports_reject_failed_errored_truncated_and_inconsistent_evidence() {
+  const policy = {filters: ["StoreTests/roundTrip()"], skip_allowlist: []}
+  assert_eq(execution_defects(parse_swift_report(PASS), policy), [])
+  for outcome in ["failure", "error"] {
+    const source = PASS.replace("/>", "><${outcome} message='broken &amp; refused'/></testcase>")
+    const cases = parse_swift_report(source)
+    assert(len(execution_defects(cases, policy)) > 0, "${outcome} cannot pass")
+    assert(len(discovery_defects(["BurinCoreTests.StoreTests/roundTrip()"], cases)) > 0)
+  }
+  for source in [
+    PASS.replace("</testsuites>", ""),
+    PASS.replace("tests='1'", "tests='2'"),
+    "not XML",
+  ] {
+    assert(
+      is_err(
+        try {
+          parse_swift_report(source)
+        },
+      ),
+      "partial or invalid evidence must be refused",
+    )
+  }
+}
+
+pipeline test_swift_policy_requires_nonempty_coverage_and_explicit_skip_permission() {
+  const cases = parse_swift_report(PASS)
+  for filter in ["StoreTests", "BurinCoreTests", "StoreTests/roundTrip()", "roundTrip()"] {
+    assert_eq(execution_defects(cases, {filters: [filter], skip_allowlist: []}), [])
+  }
+  assert(len(execution_defects(cases, {filters: [], skip_allowlist: []})) > 0)
+  assert(len(execution_defects(cases, {filters: ["MissingTests"], skip_allowlist: []})) > 0)
+  assert(len(execution_defects([], {filters: ["StoreTests"], skip_allowlist: []})) > 0)
+  const skipped = parse_swift_report(
+    PASS.replace("/>", "><skipped message='keychain locked'/></testcase>"),
+  )
+  assert(len(execution_defects(skipped, {filters: ["StoreTests"], skip_allowlist: []})) > 0)
+  assert_eq(
+    execution_defects(
+      skipped,
+      {filters: ["StoreTests"], skip_allowlist: ["StoreTests/roundTrip()"]},
+    ),
+    [],
+  )
+}
+
+pipeline test_swift_policy_reads_real_toml_and_composes_backstop() {
+  const source = """
+[swift_subprocess_linux]
+test_filters = [
+  "LinuxTests", # retained on the Mac backstop
+]
+[swift_subprocess_macos]
+test_filters = ["MacTests"]
+skip_allowlist = ["MacTests/optional()"]
+[swift_subprocess_macos_backstop]
+skip_allowlist = ["LinuxTests/keychain()"]
+"""
+  assert_eq(
+    read_execution_policy(source, "swift_subprocess_macos_backstop"),
+    {
+      filters: ["LinuxTests", "MacTests"],
+      skip_allowlist: ["MacTests/optional()", "LinuxTests/keychain()"],
+      skip_evidence: {},
+    },
+  )
+  assert(
+    is_err(
+      try {
+        read_execution_policy("[swift_macos]\ntest_filters = 3", "swift_macos")
+      },
+    ),
+  )
+}
+
+pipeline test_real_write_delivery_must_execute_without_host_skips(harness: Harness) {
+  const root = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const policy = read_execution_policy(
+    harness.fs.read_text(path_join(root, "scripts/ci-policy.toml")),
+    "swift_macos",
+  )
+    + {filters: ["FSEventsFileSystemWatcherTests"]}
+  const name = "testARealWriteReachesOnChange"
+  const classname = "BurinCoreTests.FSEventsFileSystemWatcherTests"
+  const cases = parse_swift_report(
+    "<testsuites><testsuite tests='1'><testcase classname='${classname}' name='${name}'/></testsuite></testsuites>",
+  )
+  const item = {classname: classname, name: name, status: "passed"}
+  const receipt = {schema: "burin.xctest-execution.v1", complete: true, cases: [item]}
+  const observed = reconcile_xctest_receipts(cases, [receipt])
+  assert_eq(execution_defects(observed, policy), [])
+  for facts in [
+    {},
+    {schema: "burin.test-quarantine.v1", issue: "13555"},
+    {
+      schema: "burin.fsevents-delivery.v1",
+      inCI: "true",
+      watcherAttached: "true",
+      successfulWrites: "true",
+      rawBatches: "0",
+      reported: "false",
+      unavailableReason: "FSEvents delivered no events on this host",
+    },
+  ] {
+    const rejected = reconcile_xctest_receipts(
+      cases,
+      [receipt + {cases: [item + {status: "skipped", evidence: facts}]}],
+    )
+    assert(len(execution_defects(rejected, policy)) > 0, "real write delivery must execute")
+  }
+  const failed = observed.map({ record -> record + {status: "failed"} }).to_list()
+  assert(len(execution_defects(failed, policy)) > 0, "a failed assertion is never a host skip")
+}
+
+pipeline test_native_skip_deferral_comes_from_the_owning_subprocess_registry() {
+  const policy = read_execution_policy(
+    """
+[swift_macos]
+test_filters = ["StoreTests", "NativeTests"]
+skip_allowlist = ["NativeTests/live"]
+[swift_subprocess_linux]
+test_filters = ["StoreTests"]
+[swift_subprocess_macos]
+test_filters = ["NativeTests/child"]
+""",
+    "swift_macos",
+  )
+  const skipped = parse_swift_report(PASS.replace("/>", "><skipped/></testcase>"))
+  assert_eq(execution_defects(skipped, policy + {filters: ["StoreTests"]}), [])
+  const undeferred = policy + {filters: ["StoreTests"], skip_allowlist: ["UnrelatedTests"]}
+  assert(len(execution_defects(skipped, undeferred)) > 0)
+}
+
+pipeline test_committed_swift_policy_reaches_execution_and_detects_a_missing_case(
+  harness: Harness,
+) {
+  const root = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const policy = read_execution_policy(
+    harness.fs.read_text(path_join(root, "scripts/ci-policy.toml")),
+    "swift_macos",
+  )
+  assert(len(policy.filters) > 0)
+  const body = policy.filters.map(
+    { filter ->
+      const parts = filter.split("/")
+      return "<testcase classname='${parts[0] ?? ""}' name='${parts[1] ?? "testExecuted"}'/>"
+    },
+  )
+    .to_list()
+  const cases = parse_swift_report(
+    "<testsuites><testsuite>${join(body, "")}</testsuite></testsuites>",
+  )
+  assert_eq(execution_defects(cases, policy), [])
+  const missing = cases.filter({ test -> test.name != "testDaemonSocketWriteLineAppendsNewline" })
+    .to_list()
+  assert(len(missing) < len(cases), "the missing-case control must remove a real registered case")
+  assert(
+    execution_defects(missing, policy).any(
+      { defect -> defect.contains("testDaemonSocketWriteLineAppendsNewline executed zero tests") },
+    ),
+  )
+}

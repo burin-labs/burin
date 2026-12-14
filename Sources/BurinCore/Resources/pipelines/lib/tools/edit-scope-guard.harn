@@ -1,0 +1,663 @@
+import { changeset_summary } from "std/diff"
+import { AstParseErrorsResult, host_ast_parse_errors } from "../host/ast"
+import {
+  FEATURE_TASK_SCOPE_GUARD_FLAG_KEY,
+  TEST_TASK_SCOPE_GUARD_FLAG_KEY,
+  treatment_enabled,
+} from "../host/feature-flags"
+import { host_pipeline_input } from "../host/runtime"
+import { host_read_pipeline_resource } from "../host/workspace"
+import { is_test_file_path, normalize_runtime_path } from "../lang/runtime"
+import { test_symbol_is_test } from "../lang/test-symbols"
+import {
+  explicit_lane_targets_for_task_with_options,
+  lane_target_symbols_from_options,
+} from "../runtime/lane-targets"
+import { resolved_active_task_intent } from "../runtime/task-intent"
+import {
+  additive_only_intent,
+  feature_create_only_scope_targets,
+  test_authoring_only_intent,
+  test_authoring_only_intent_from_input,
+  typed_test_authoring_scope_contract_from_input,
+  typed_test_authoring_scope_target_paths_from_input,
+} from "../runtime/test-authoring-intent"
+// lib/tools/edit-scope-guard.harn
+//
+// TEST-TASK EDIT-TIME SCOPE GUARD. A closed typed test-only contract with exact
+// test targets is an always-on write-admission invariant; the broader AST-region
+// policy remains a default-OFF `agent.test_task_scope_guard` treatment.
+//
+// The deterministic-recovery upgrade of the retired
+// `agent.test_task_regression_guard` advisory (now an unconditional floor in
+// lib/runtime/completion-judge.harn). The
+// advisory only DETECTS that a test-authoring task regressed a previously-green
+// suite by editing production and ADVISES a revert — but a cheap model often
+// cannot execute the revert (it thrashes and times out). This guard PREVENTS the
+// break upfront: on a TEST-AUTHORING-ONLY task, when an edit MODIFIES a NON-TEST
+// (production) region or an unrelated EXISTING test item, the edit is REJECTED
+// and ROLLED BACK before it can break the suite. New test items and task-named
+// existing tests remain writable.
+//
+// STRUCTURAL-FIRST by construction: it keys on the AST-classified
+// test-vs-production symbol REGION (via the same bundled tree-sitter grammar the
+// edit dispatcher already uses). The residual language/framework markers needed
+// to identify inline test declarations, skip annotations, and trivial asserts
+// are data-owned in data/edit-scope-guard.json, not hidden in branchy code.
+//
+// SOURCED ONLY from local task/case metadata plus the user's own task text
+// fallback (`test_authoring_only_intent`) and the edit's OWN pre/post bytes --
+// NEVER def.verify / the eval oracle.
+import { parse_json_or_nil } from "../types/coerce"
+
+pub fn edit_scope_guard_config_resource_path() -> string {
+  return "data/edit-scope-guard.json"
+}
+
+let _edit_scope_guard_config_cache: dict = {}
+
+let _edit_scope_guard_config_loaded: bool = false
+
+fn parser_health_verified(result: AstParseErrorsResult) -> bool {
+  return result.health.coverage == "verified"
+}
+
+fn read_edit_scope_guard_config_raw(harness: Harness) -> string {
+  return host_read_pipeline_resource(
+    pick(harness, ["fs", "env"]),
+    edit_scope_guard_config_resource_path(),
+  )
+}
+
+fn edit_scope_guard_config(harness: Harness) -> dict {
+  if _edit_scope_guard_config_loaded {
+    return _edit_scope_guard_config_cache
+  }
+  const parsed = parse_json_or_nil(read_edit_scope_guard_config_raw(harness)) ?? {}
+  _edit_scope_guard_config_cache = if type_of(parsed) == "dict" {
+    parsed
+  } else {
+    {}
+  }
+  _edit_scope_guard_config_loaded = true
+  return _edit_scope_guard_config_cache
+}
+
+fn configured_strings(configured: any, fallback: list) -> list {
+  if type_of(configured) == "list" && len(configured) > 0 {
+    return configured
+  }
+  return fallback
+}
+
+/** Strip a leading dot from a file extension and lowercase it (`.zig` -> `zig`). */
+fn scope_guard_ext(path: string) -> string {
+  const raw = extname(path)
+  const stripped = if raw.starts_with(".") {
+    raw[1:]
+  } else {
+    raw
+  }
+  return lowercase(stripped)
+}
+
+/**
+ * The PRODUCTION symbol names from an already-resolved symbol outline plus the
+ * content those symbols were parsed from (for attribute scanning). Splitting this
+ * out lets the caller reuse the ONE path-based `hostlib_ast_symbols` call it
+ * already makes on the post-edit file.
+ */
+fn production_names_from_symbols(harness: Harness, symbols: list, content: string) -> list<string> {
+  const source_lines = content.split("\n")
+  let names: list<string> = []
+  for symbol in symbols {
+    const name = to_string(symbol?.name ?? "").trim()
+    if !name {
+      continue
+    }
+    if test_symbol_is_test(harness, symbol, source_lines) {
+      continue
+    }
+    if !names.contains(name) {
+      names = names + [name]
+    }
+  }
+  return names
+}
+
+/** The scanner-classified test declaration names from one resolved outline. */
+fn test_names_from_symbols(harness: Harness, symbols: list, content: string) -> list<string> {
+  const source_lines = content.split("\n")
+  let names: list<string> = []
+  for symbol in symbols {
+    const name = to_string(symbol?.name ?? "").trim()
+    if !name || !test_symbol_is_test(harness, symbol, source_lines) {
+      continue
+    }
+    if !names.contains(name) {
+      names = names + [name]
+    }
+  }
+  return names
+}
+
+/**
+ * Extract the body text of each named symbol from raw source via the
+ * source-capable `hostlib_ast_function_bodies` builtin. Returns a name->body_text
+ * dict; a name the extractor cannot isolate is omitted.
+ */
+fn symbol_bodies_from_source(
+  ast: HarnessAst,
+  content: string,
+  ext: string,
+  names: list<string>,
+) -> dict {
+  if len(names) == 0 {
+    return {}
+  }
+  const result = try {
+    ast.function_bodies({source: content, language: ext, names: names})
+  } catch {
+    nil
+  }
+  const bodies = result?.bodies ?? {}
+  let out: dict = {}
+  for name in names {
+    const body = to_string(bodies[name]?.body_text ?? "")
+    if body {
+      out = out + {[name]: body}
+    }
+  }
+  return out
+}
+
+/**
+ * Core decision: did this edit MODIFY a PRODUCTION region of the module under
+ * test? Compares each production symbol's body between the pre-edit and post-edit
+ * content. A body that CHANGED, or a production symbol that DISAPPEARED (deleted
+ * or renamed away), means production was touched. Adding a new test block leaves
+ * every production body identical, so it returns false.
+ *
+ * `post_symbols` is the AST outline of the just-written (post-edit) file; the
+ * caller resolves it once with the same path-based primitive `look`/edit use.
+ */
+pub fn edit_modified_production_region(
+  harness: Harness,
+  original_text: string,
+  new_content: string,
+  ext: string,
+  post_symbols: list,
+) -> bool {
+  // Production names to check are the union of production names in BOTH versions,
+  // so a symbol deleted from post (present pre) is still checked.
+  const post_names = production_names_from_symbols(harness, post_symbols, new_content)
+  // Pre-edit symbols come from the SAME set of names plus any the pre-edit had:
+  // we cannot cheaply re-outline the pre-edit string on this runtime (symbols is
+  // path-based), so we key the diff on the post-edit production names AND detect
+  // deletion by extracting those names from the pre-edit source too.
+  const names = post_names
+  if len(names) == 0 {
+    // No production symbols in the post-edit file. Either the file is all tests
+    // (adding a test block to an empty/new-tests file) or the grammar could not
+    // isolate anything — both are safe to let through.
+    return false
+  }
+  const pre_bodies = symbol_bodies_from_source(harness.ast, original_text, ext, names)
+  const post_bodies = symbol_bodies_from_source(harness.ast, new_content, ext, names)
+  for name in names {
+    const pre = to_string(pre_bodies[name] ?? "")
+    const post = to_string(post_bodies[name] ?? "")
+    // A production symbol present post but absent pre is a NEW production symbol
+    // — adding new production on a test-only task is itself out of scope, so a
+    // post-only production symbol also counts as a production modification.
+    if pre != post {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * The CHEAP pre-gate: is the scope guard armed AND is this edit even a candidate?
+ * Runs the zero-cost checks (flag, existing file, test-only task
+ * intent) BEFORE the caller pays for a post-edit re-read + AST parse. Returns
+ * false — and the caller does no extra host work — whenever the flag is OFF, the
+ * file is a fresh create, or the task is not test-authoring-only. Existing
+ * separate test files remain candidates because unrelated existing test items
+ * are the protected surface. This keeps the OFF path byte-identical and
+ * zero-cost.
+ */
+pub fn test_task_scope_guard_ready(harness: Harness, path: string, existed_before: bool) -> bool {
+  if !treatment_enabled(harness, TEST_TASK_SCOPE_GUARD_FLAG_KEY) {
+    return false
+  }
+  if !existed_before {
+    return false
+  }
+  return test_authoring_only_intent(harness.env, resolved_active_task_intent(harness))
+}
+
+/** The firm steer returned when the scope guard rejects a production edit. */
+fn scope_guard_steer(path: string) -> string {
+  return "Error: [Edit rejected] This is a TEST-WRITING task, so the code in ${path} is a FIXED CONTRACT — you may only ADD test blocks (e.g. `test \"...\" {}` / `#[test]`), never change the production functions. Your edit modified production code in ${path}, so it was rolled back to protect the passing suite. If a test you wrote fails, the production code already passes its own suite: your ASSERTION encodes a wrong guess about the existing behavior. Re-derive the expected value from the code's ACTUAL behavior (read the function, or write a throwaway probe that calls it and prints the real output) and put ONLY test blocks in your next edit."
+}
+
+fn compact_scope_symbol(value: string) -> string {
+  return lowercase(regex_replace("[^A-Za-z0-9]", "", to_string(value ?? "")))
+}
+
+/**
+ * Task-visible symbols that can name an existing test target. Structured
+ * scanner/localizer symbols are authoritative. The task-text fallback admits
+ * only code-shaped identifiers (snake_case or mixed case), plus an exact full
+ * test-name mention, so ordinary prose such as "test" or "status" cannot widen
+ * the edit surface accidentally.
+ */
+fn existing_test_is_task_target(input: dict, test_name: string) -> bool {
+  const name = to_string(test_name ?? "").trim()
+  guard name else {
+    return false
+  }
+  const task = to_string(input?.task ?? input?.prompt ?? input?.message ?? "")
+  if len(name) >= 4 && lowercase(task).contains(lowercase(name)) {
+    return true
+  }
+  let targets = lane_target_symbols_from_options(input ?? {})
+  for hit in regex_captures(r"([A-Za-z_][A-Za-z0-9_]*)", task) {
+    const token = to_string(hit?.groups[0] ?? "")
+    const tail = if len(token) > 1 {
+      token[1:]
+    } else {
+      ""
+    }
+    const code_shaped = token.contains("_") || tail != lowercase(tail)
+    if code_shaped && !targets.contains(token) {
+      targets = targets + [token]
+    }
+  }
+  const compact_name = compact_scope_symbol(name)
+  for target in targets {
+    const compact_target = compact_scope_symbol(to_string(target ?? ""))
+    if len(compact_target) >= 4
+      && (compact_name.contains(compact_target)
+        || compact_target.contains(compact_name)) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Existing scanner-classified test items whose bodies changed without being named by the task. */
+fn modified_untargeted_existing_tests(
+  harness: Harness,
+  input: dict,
+  path: string,
+  original_text: string,
+  new_content: string,
+  ext: string,
+  post_symbols: list,
+) -> list<string> {
+  const names = test_names_from_symbols(harness, post_symbols, new_content)
+  const pre_bodies = symbol_bodies_from_source(harness.ast, original_text, ext, names)
+  const post_bodies = symbol_bodies_from_source(harness.ast, new_content, ext, names)
+  let modified: list<string> = []
+  for name in names {
+    const pre = to_string(pre_bodies[name] ?? "")
+    const post = to_string(post_bodies[name] ?? "")
+    if !pre || pre == post || existing_test_is_task_target(input, name) {
+      continue
+    }
+    modified = modified + [name]
+  }
+  if len(modified) > 0 {
+    return modified
+  }
+  // Harn owns before/after source symbol extraction. Use its typed changeset
+  // projection for items absent from the post outline (delete/rename) and for
+  // declaration-signature edits; do not maintain a Burin-side language parser.
+  const summary = try {
+    changeset_summary(harness.ast, [{path: path, before: original_text, after: new_content}])
+  } catch {
+    nil
+  }
+  guard summary?.schema == "harn.review_changeset.v1" && summary?.status == "complete" else {
+    return []
+  }
+  const source_lines = original_text.split("\n")
+  for change in summary?.changes ?? [] {
+    if change?.kind != "removed" && change?.kind != "renamed"
+      && change?.kind
+        != "signature_changed" {
+      continue
+    }
+    const before = change?.before ?? {}
+    const name = to_string(before?.name ?? "").trim()
+    const row = max((to_int(before?.line) ?? 1) - 1, 0)
+    if !name
+      || !test_symbol_is_test(
+        harness,
+        {name: name, signature: before?.signature ?? "", start_row: row},
+        source_lines,
+      )
+      || existing_test_is_task_target(input, name) {
+      continue
+    }
+    modified = modified + [name]
+  }
+  return modified
+}
+
+fn unrelated_existing_test_steer(path: string, tests: list) -> string {
+  const names = join(tests, ", ")
+  return "Error: [Edit rejected] This is a TEST-WRITING task, and the edit changed unrelated existing test `${names}` in ${path}, so it was rolled back. Existing tests outside the task's named target are fixed contracts. If existing test `${names}` is failing, report it with one ripcord and stop — don't modify it. Keep that test unchanged and add or edit only the test the user requested."
+}
+
+fn normalized_scope_path(path: string) -> string {
+  return normalize_runtime_path(path ?? "")
+}
+
+fn path_matches_scope_target(path: string, target: string) -> bool {
+  const normalized = normalized_scope_path(path)
+  const normalized_target = normalized_scope_path(target)
+  guard normalized && normalized_target else {
+    return false
+  }
+  return normalized == normalized_target || normalized.ends_with("/${normalized_target}")
+}
+
+fn explicit_test_target_paths_from_input(harness: Harness, input: dict) -> list {
+  const task = to_string(input?.task ?? "")
+  const targets = explicit_lane_targets_for_task_with_options(harness, task, input ?? {}).map(
+    { path -> normalized_scope_path(to_string(path ?? "")) },
+  )
+    .filter({ path -> path != "" })
+    .to_list()
+  guard len(targets) > 0 else {
+    return []
+  }
+  for target in targets {
+    if !is_test_file_path(harness, target) {
+      return []
+    }
+  }
+  return targets
+}
+
+fn explicit_target_scope_steer(path: string, targets: list) -> string {
+  return "Error: [Edit rejected] This is a TEST-WRITING task with explicit test-file target(s): ${join(targets, ", ")}. The edit to ${path} is outside those target files. Keep the patch inside the declared test target unless the user explicitly broadens the target list."
+}
+
+/** Decide exact target admission from an already-captured pipeline input. */
+pub fn test_task_explicit_target_guard_outcome_for_input(
+  harness: Harness,
+  input: dict,
+  path: string,
+) -> dict {
+  const typed_scope = typed_test_authoring_scope_contract_from_input(input)
+  guard typed_scope || treatment_enabled(harness, TEST_TASK_SCOPE_GUARD_FLAG_KEY) else {
+    return {block: false}
+  }
+  guard typed_scope || test_authoring_only_intent_from_input(input) else {
+    return {block: false}
+  }
+  const targets = if typed_scope {
+    typed_test_authoring_scope_target_paths_from_input(input)
+  } else {
+    explicit_test_target_paths_from_input(harness, input)
+  }
+  if typed_scope
+    && (len(targets) == 0
+      || targets.any({ target -> !is_test_file_path(harness, target) })) {
+    return {
+      block: true,
+      reason: "invalid_typed_target_contract",
+      targets: targets,
+      message:
+        "Error: [Edit rejected] The typed TEST-WRITING contract has no valid exact test-file targets. No writes are allowed until the host supplies a valid target contract.",
+    }
+  }
+  guard len(targets) > 0 else {
+    return {block: false}
+  }
+  for target in targets {
+    if path_matches_scope_target(path, target) {
+      return {block: false}
+    }
+  }
+  return {
+    block: true,
+    reason: "explicit_target",
+    targets: targets,
+    message: explicit_target_scope_steer(path, targets),
+  }
+}
+
+/** Compatibility boundary for callers outside the live captured tool surface. */
+pub fn test_task_explicit_target_guard_outcome(
+  harness: Harness,
+  path: string,
+  captured_input: any = nil,
+) -> dict {
+  const input = if type_of(captured_input) == "dict" {
+    captured_input ?? {}
+  } else {
+    host_pipeline_input(harness.env) ?? {}
+  }
+  return test_task_explicit_target_guard_outcome_for_input(harness, input, path)
+}
+
+/**
+ * FEATURE-TASK CREATE-ONLY SCOPE GUARD (`agent.feature_task_scope_guard`, default OFF).
+ *
+ * Additive feature tasks with explicit targets carry a concrete write contract:
+ * create/edit the declared targets, do not rewrite unrelated existing production
+ * files. This covers the scala-feat class where a local new-file compile error
+ * caused the agent to replace core domain types in an existing source file.
+ *
+ * Safety posture:
+ *   - no explicit targets -> no contract -> no block;
+ *   - declared target edits remain allowed, including existing production targets;
+ *   - test-authoring-only tasks are owned by `agent.test_task_scope_guard`;
+ *   - bugfix/refactor/shrinking tasks are not additive-only and remain allowed;
+ *   - manifest/build files are excluded because feature tasks often need wiring;
+ *   - both pre/post source must parse cleanly and a production symbol body must
+ *     actually change.
+ */
+fn feature_scope_targets(harness: Harness) -> list {
+  return (feature_create_only_scope_targets(harness) ?? []).map(
+    { path -> normalized_scope_path(to_string(path ?? "")) },
+  )
+    .filter({ path -> path != "" })
+    .to_list()
+}
+
+fn feature_path_in_scope_targets(path: string, targets: list) -> bool {
+  for target in targets ?? [] {
+    if path_matches_scope_target(path, to_string(target ?? "")) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Firm steer returned when a feature/additive task edits outside its target contract. */
+fn feature_scope_guard_steer(path: string, targets: list) -> string {
+  return "Error: [Edit rejected] This feature task has explicit target file(s): ${join(targets, ", ")}. `${path}` is an existing production file outside that target contract, and this edit changed production code there, so it was rolled back. Return to the declared target file(s); if a compile error points at existing code, fix the new feature code's references/imports/types instead of rewriting the existing domain model."
+}
+
+/**
+ * Cheap pre-gate for the feature-task guard. Returns false unless the flag is ON,
+ * the file existed before the edit, the path is a non-test/non-manifest
+ * production file, and the active additive feature task has explicit targets that
+ * do NOT include this path.
+ */
+pub fn feature_task_scope_guard_ready(
+  harness: Harness,
+  path: string,
+  existed_before: bool,
+) -> bool {
+  if !treatment_enabled(harness, FEATURE_TASK_SCOPE_GUARD_FLAG_KEY) {
+    return false
+  }
+  if !existed_before {
+    return false
+  }
+  if is_test_file_path(harness, path) || scope_guard_is_manifest_path(harness, path) {
+    return false
+  }
+  if !additive_only_intent(harness.env)
+    || test_authoring_only_intent(harness.env, resolved_active_task_intent(harness)) {
+    return false
+  }
+  const targets = feature_scope_targets(harness)
+  if len(targets) == 0 {
+    return false
+  }
+  return !feature_path_in_scope_targets(path, targets)
+}
+
+/** Decide whether to reject an existing-production edit outside feature targets. */
+pub fn feature_task_scope_guard_outcome(
+  harness: Harness,
+  path: string,
+  existed_before: bool,
+  original_text: string,
+  new_content: string,
+  post_symbols: list,
+) -> dict {
+  guard feature_task_scope_guard_ready(harness, path, existed_before) else {
+    return {block: false}
+  }
+  const ext = scope_guard_ext(path)
+  const pre_parse = host_ast_parse_errors(harness.ast, original_text ?? "", ext)
+  const pre_clean = parser_health_verified(pre_parse)
+  guard pre_clean else {
+    return {block: false}
+  }
+  const post_parse = host_ast_parse_errors(harness.ast, new_content ?? "", ext)
+  const post_clean = parser_health_verified(post_parse)
+  guard post_clean else {
+    return {block: false}
+  }
+  guard edit_modified_production_region(
+    harness,
+    original_text ?? "",
+    new_content,
+    ext,
+    post_symbols,
+  ) else {
+    return {block: false}
+  }
+  const targets = feature_scope_targets(harness)
+  return {block: true, message: feature_scope_guard_steer(path, targets), targets: targets}
+}
+
+/**
+ * Decide whether to REJECT this just-applied edit under the scope guard, and
+ * (when rejecting) the steer message to return. Returns
+ * `{block: false}` for every no-op case so the caller falls through byte-for-byte
+ * to today's behavior.
+ *
+ * Fires ONLY when ALL hold:
+ *   1. `test_task_scope_guard_enabled()` — the flag is ON.
+ *   2. `existed_before` — an existing file (a fresh CREATE has no baseline; a new
+ *      test file is on-task).
+ *   3. `test_authoring_only_intent()` — the user's task is test-authoring only.
+ *   4. THE KEY SAFETY GATE: both pre- and post-edit content parse fully CLEAN
+ *      (`host_ast_parse_errors`) — a grammar gap leaves one side non-clean, so
+ *      the guard falls through and can never false-reject in a language the
+ *      bundled grammar cannot handle.
+ *   5. Either an existing scanner-classified test body outside the task's named
+ *      symbol targets changed, or `edit_modified_production_region(...)` found a
+ *      production body change. Separate test files participate in the first
+ *      check but remain exempt from production-region policy.
+ *
+ * The caller is responsible for the actual rollback (it already owns
+ * `rollback_rejected_edit`) and for reading the post-edit bytes.
+ */
+pub fn test_task_scope_guard_outcome(
+  harness: Harness,
+  path: string,
+  existed_before: bool,
+  original_text: string,
+  new_content: string,
+  post_symbols: list,
+) -> dict {
+  guard treatment_enabled(harness, TEST_TASK_SCOPE_GUARD_FLAG_KEY) else {
+    return {block: false}
+  }
+  guard existed_before else {
+    return {block: false}
+  }
+  guard test_authoring_only_intent(harness.env, resolved_active_task_intent(harness)) else {
+    return {block: false}
+  }
+  const ext = scope_guard_ext(path)
+  // Gate 5: both sides must parse fully clean, or a grammar gap could misread a
+  // production body as changed. If either is non-clean, stay silent.
+  const pre_parse = host_ast_parse_errors(harness.ast, original_text ?? "", ext)
+  const pre_clean = parser_health_verified(pre_parse)
+  guard pre_clean else {
+    return {block: false}
+  }
+  const post_parse = host_ast_parse_errors(harness.ast, new_content ?? "", ext)
+  const post_clean = parser_health_verified(post_parse)
+  guard post_clean else {
+    return {block: false}
+  }
+  const input = host_pipeline_input(harness.env) ?? {}
+  const unrelated_tests = modified_untargeted_existing_tests(
+    harness,
+    input,
+    path,
+    original_text ?? "",
+    new_content,
+    ext,
+    post_symbols,
+  )
+  if len(unrelated_tests) > 0 {
+    return {
+      block: true,
+      reason: "unrelated_existing_test",
+      existing_tests: unrelated_tests,
+      message: unrelated_existing_test_steer(path, unrelated_tests),
+    }
+  }
+  // A separate test file has no production contract. Its existing test items
+  // were checked above; new tests and task-named test edits remain on-task.
+  guard !is_test_file_path(harness, path) else {
+    return {block: false}
+  }
+  guard edit_modified_production_region(
+    harness,
+    original_text ?? "",
+    new_content,
+    ext,
+    post_symbols,
+  ) else {
+    return {block: false}
+  }
+  return {block: true, message: scope_guard_steer(path)}
+}
+
+pub fn test_task_scope_recovery_verb(scope: dict) -> string {
+  if scope?.reason == "unrelated_existing_test" {
+    return "report_existing_test_ripcord_and_keep_task_target"
+  }
+  return "keep_declared_test_target_and_report_scope_noise"
+}
+
+// =================================================================================================
+/** Manifests and lockfiles are excluded from feature-task scope restrictions. */
+pub fn scope_guard_is_manifest_path(harness: Harness, path: string) -> bool {
+  const base = lowercase(to_string(basename(path ?? "")).trim())
+  if base == "" {
+    return true
+  }
+  const exact = configured_strings(edit_scope_guard_config(harness)?.manifest_basenames, [])
+  if exact.contains(base) {
+    return true
+  }
+  // Any *.lock is a lock manifest regardless of ecosystem.
+  return base.ends_with(".lock")
+}

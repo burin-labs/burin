@@ -1,0 +1,13 @@
+import { host_read_text_state } from "../host/workspace"
+
+pub fn edit_digest(content: string) -> string {
+  return "sha256:" + sha256(content)
+}
+
+pub fn edit_file_digest(harness: Harness, path: string) -> string? {
+  const state = host_read_text_state(harness, path)
+  if !state.exists {
+    return nil
+  }
+  return edit_digest(state.content)
+}

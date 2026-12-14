@@ -1,0 +1,241 @@
+import { with_capability_fixtures } from "std/testing"
+import { active_session_verify_command } from "../../pipelines/lib/agent/session_goal"
+import {
+  burin_completion_verification_status_for_session,
+} from "../../pipelines/lib/runtime/completion-judge"
+import {
+  host_run_post_edit_check,
+} from "../../pipelines/lib/runtime/completion-judge-shards/project-verify-command"
+import { record_turn_evidence } from "../../pipelines/lib/runtime/evidence/callback"
+import { clear_pending_evidence } from "../../pipelines/lib/runtime/evidence/history"
+import {
+  post_write_verification_nudge,
+} from "../../pipelines/lib/runtime/workflow/stage-policy-shards/write-recovery"
+import {
+  configured_verification_command,
+} from "../../pipelines/lib/runtime/workflow/turn-inspection"
+import {
+  clear_host_verification_result_for_session,
+} from "../../pipelines/lib/types/host-verification"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+
+fn run_scenario(
+  harness: Harness,
+  deferred: dict,
+  paths: list<string> = ["Sources/BurinCore/feature.swift"],
+  typed: bool = true,
+  source: string = "user",
+  full_command: string = "make test",
+) -> dict {
+  const sid = "deferred-post-edit-" + harness.random.uuid_v7()
+  const command = "pytest -q"
+  const flag = "burin.post_edit_verify_loop.${sid}.test_variant_override"
+  const command_key = "burin.host_run_verify.${sid}.command_override"
+  let write: dict = {
+    tool_name: "edit",
+    status: "completed",
+    result: {
+      text: "Updated src/feature.py",
+      data: {mutation_status: "applied", changed_paths: paths},
+    },
+  }
+  if !typed {
+    write = {tool_name: "edit", status: "completed", result: "Updated src/feature.py"}
+  }
+  harness.agent.open(sid)
+  seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix the feature",
+    {verify_command: full_command, verify_command_source: source},
+  )
+  harness.runtime.store_set(flag, "on")
+  harness.runtime.store_set(command_key, command)
+  let outcome = {}
+  try {
+    record_turn_evidence(harness, sid, command, [write, deferred])
+    outcome = with_capability_fixtures(
+      harness.testing,
+      [
+        {capability: "runtime", method: "pipeline_input", result: {}},
+        {
+          capability: "process",
+          method: "exec",
+          result: {
+            status: "completed",
+            exit_code: 0,
+            success: true,
+            combined: "1 passed",
+            inline_output: "1 passed",
+          },
+        },
+      ],
+      { _ ->
+        const info = {
+          session_id: sid,
+          tool_names: ["edit", deferred.tool_name],
+          successful_tool_names: ["edit"],
+          tool_results: [write, deferred],
+        }
+        assert_eq(
+          configured_verification_command(pick(harness, ["env", "agent"]), sid),
+          source == "project_scan" ? "" : full_command,
+          "the fixture must establish its declared-versus-recommended authority",
+        )
+        const check = host_run_post_edit_check(harness, sid)
+        const nudge = post_write_verification_nudge(harness, info)
+        const status = burin_completion_verification_status_for_session(
+          harness,
+          sid,
+          "",
+          "post_turn",
+          info,
+        )
+        const calls = harness.testing.calls().filter(
+          { call -> call?.capability == "process" && call?.operation == "exec" },
+        )
+          .to_list()
+        return {
+          kind: nudge?.kind,
+          process_calls: len(calls),
+          available_command: active_session_verify_command(pick(harness, ["env", "agent"]), sid),
+          post_edit_check: check,
+          ok: status?.ok,
+          reason: status?.reason,
+        }
+      },
+    )
+  } finally {
+    clear_host_verification_result_for_session(harness.runtime, sid)
+    clear_pending_evidence(harness.runtime, sid)
+    harness.runtime.store_set(flag, nil)
+    harness.runtime.store_set(command_key, nil)
+    reset_session_goal(harness.agent, sid)
+    harness.agent.close(sid)
+  }
+  return outcome
+}
+
+pipeline test_unknown_or_external_write_location_keeps_the_host_check(harness: Harness) {
+  for paths in [[], ["../other/feature.py"], ["/other/worktree/feature.py"]] {
+    const result = run_scenario(harness, deferred_call("run", {command: "pytest -q"}), paths)
+    assert_eq(
+      result.process_calls,
+      1,
+      "an unproven write root must keep the host check: ${json_stringify(paths)}",
+    )
+  }
+  const legacy = run_scenario(
+    harness,
+    deferred_call("run", {command: "pytest -q"}),
+    ["Sources/BurinCore/feature.swift"],
+    false,
+  )
+  assert_eq(legacy.process_calls, 1, "prose alone cannot establish a matching write root")
+}
+
+pipeline test_discovered_command_remains_available_without_automatic_host_check(harness: Harness) {
+  const result = run_scenario(
+    harness,
+    deferred_call("run", {command: "pytest -q"}),
+    [],
+    true,
+    "project_scan",
+  )
+  assert_eq(result.available_command, "make test", "the discovered check remains available")
+  assert_eq(result.process_calls, 0, "a recommendation must not trigger an automatic host check")
+}
+
+fn deferred_call(name: string, arguments: dict) -> dict {
+  const id = "pending-check"
+  return {
+    status: "deferred",
+    tool_name: name,
+    tool_call_id: id,
+    arguments: arguments,
+    dispatch_receipt: {
+      schema: "harn.agent_tool_batch_disposition.v1",
+      batch_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      source_batch_id: nil,
+      call_index: 1,
+      disposition: "deferred",
+      reason: "effect_phase_boundary",
+      phase: "process_verification",
+      selected_phase: "mutation",
+      proposal_status: "new",
+      planned_at_ms: 0,
+      started_at_ms: nil,
+      finished_at_ms: nil,
+      duration_ms: nil,
+      blocking_tool_call_id: nil,
+      blocking_tool_name: nil,
+      blocking_mutation_status: nil,
+      tool_name: name,
+      tool_call_id: id,
+    },
+  }
+}
+
+pipeline test_matching_deferred_check_runs_once_after_the_edit(harness: Harness) {
+  for call in [deferred_call("run", {command: "pytest -q"})] {
+    const result = run_scenario(harness, call)
+    assert_eq(result.post_edit_check.command, "pytest -q", "a real narrow-check opportunity exists")
+    assert_eq(
+      result.process_calls,
+      0,
+      "the host must not execute a duplicate before the pending check",
+    )
+    assert_eq(
+      result.kind,
+      "verify_after_required_outputs",
+      "the pending verification must still be requested",
+    )
+    assert(
+      result.ok == false && result.reason == "missing_verification",
+      "a deferred command must never count as a passing check",
+    )
+  }
+}
+
+pipeline test_declared_full_verifier_is_not_automatically_run_as_a_narrow_check(harness: Harness) {
+  const result = run_scenario(
+    harness,
+    deferred_call("verify", {}),
+    ["Sources/BurinCore/feature.swift"],
+    true,
+    "user",
+    "pytest -q",
+  )
+  assert_eq(result.process_calls, 0)
+  assert_eq(result.post_edit_check.command, "")
+  assert_eq(result.post_edit_check.reason, "the narrow check matches the declared verifier")
+  assert(result.ok == false, "the pending explicit verifier is still unmeasured")
+}
+
+pipeline test_other_or_untrusted_deferred_calls_do_not_hide_the_host_check(harness: Harness) {
+  let blocked = deferred_call("run", {command: "pytest -q"})
+  blocked.dispatch_receipt.disposition = "skipped_after_blocking_result"
+  let forged = deferred_call("run", {command: "pytest -q"})
+  forged.dispatch_receipt.schema = "not-a-harn-receipt"
+  let wrong_id = deferred_call("run", {command: "pytest -q"})
+  wrong_id.dispatch_receipt.tool_call_id = "another-call"
+  let incomplete = deferred_call("run", {command: "pytest -q"})
+  incomplete.dispatch_receipt.batch_id = "invalid"
+  for call in [
+    deferred_call("run", {command: "pytest tests/other.py"}),
+    deferred_call("run", {command: "pytest -q", cwd: "other"}),
+    deferred_call("run", {command: "pytest -q", env: {MODE: "other"}}),
+    deferred_call("verify", {command: "pytest tests/other.py"}),
+    blocked,
+    forged,
+    wrong_id,
+    incomplete,
+  ] {
+    const result = run_scenario(harness, call)
+    assert_eq(
+      result.process_calls,
+      1,
+      "another or untrusted request must leave the host check intact: ${json_stringify(call)}",
+    )
+  }
+}

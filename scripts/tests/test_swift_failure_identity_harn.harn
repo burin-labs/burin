@@ -1,0 +1,247 @@
+import { with_temp_dir } from "std/testing"
+import { swift_failure_identity } from "../lib/swift-failure-identity"
+import {
+  SWIFT_FAILURE_IDENTITY_TITLE,
+  swift_failure_annotation,
+} from "../record-swift-failure-identity"
+
+const XML =
+  "<testsuites><testsuite tests='1' failures='1'><testcase classname='BurinAppTests.NativeNotebookAcceptanceTests' name='testGoal'><failure message='failure'/></testcase></testsuite></testsuites>"
+
+const FIRST =
+  "/work/one/Tests/BurinAppTests/NativeNotebookAcceptanceTests.swift:616: error: -[BurinAppTests.NativeNotebookAcceptanceTests testGoal] : XCTAssertEqual failed: 0 is not equal to 1"
+
+const SECOND =
+  "/work/one/Tests/BurinAppTests/NativeNotebookAcceptanceTests.swift:617: error: -[BurinAppTests.NativeNotebookAcceptanceTests testGoal] : XCTUnwrap failed: expected a value"
+
+const START = "Test Case '-[BurinAppTests.NativeNotebookAcceptanceTests testGoal]' started."
+
+const END =
+  "Test Case '-[BurinAppTests.NativeNotebookAcceptanceTests testGoal]' failed (1.2 seconds).\n Executed 1 test, with 2 failures (0 unexpected) in 1.2 seconds"
+
+const LOG = START + "\n" + FIRST + "\n" + SECOND + "\n" + END
+
+pipeline test_swift_failure_identity_binds_test_assertions_and_ignores_only_checkout_location() {
+  const original = swift_failure_identity(XML, LOG, "/work/one")
+  assert_eq(original.tests, 1)
+  assert_eq(original.assertions, 2)
+  assert_eq(
+    swift_failure_identity(
+      XML,
+      (START + "\n" + SECOND + "\n" + FIRST + "\n" + END).replace("/work/one/", "/work/two/"),
+      "/work/two",
+    ),
+    original,
+  )
+  assert(
+    swift_failure_identity(XML, LOG.replace("616:", "618:"), "/work/one").digest
+      != original.digest,
+  )
+  assert(
+    swift_failure_identity(XML, LOG.replace("0 is not equal", "2 is not equal"), "/work/one")
+      .digest
+      != original.digest,
+  )
+  assert(
+    swift_failure_identity(XML, LOG.replace(FIRST, FIRST + " "), "/work/one").digest
+      != original.digest,
+  )
+}
+
+pipeline test_swift_failure_identity_refuses_incomplete_or_unattributed_failures() {
+  const two_failures = XML.replace("tests='1' failures='1'", "tests='2' failures='2'").replace(
+    "</testsuite>",
+    "<testcase classname='BurinAppTests.NativeNotebookAcceptanceTests' name='testOther'><failure message='failure'/></testcase></testsuite>",
+  )
+  for evidence in [
+    {xml: XML, log: "", root: "/work/one"},
+    {xml: XML.replace("</testsuites>", ""), log: LOG, root: "/work/one"},
+    {xml: XML.replace("failures='1'", "failures='2'"), log: LOG, root: "/work/one"},
+    {xml: XML, log: LOG.replace(SECOND + "\n", ""), root: "/work/one"},
+    {xml: XML, log: LOG.replace(SECOND, FIRST), root: "/work/one"},
+    {xml: XML, log: LOG.replace(FIRST, FIRST.replace("testGoal", "testOther")), root: "/work/one"},
+    {xml: XML, log: LOG.replace("/work/one/", "/elsewhere/"), root: "/work/one"},
+    {
+      xml: XML,
+      log: LOG.replace("Tests/BurinAppTests/", "Tests/../BurinAppTests/"),
+      root: "/work/one",
+    },
+    {xml: XML, log: LOG + "\ncompiler: error: unmeasured failure", root: "/work/one"},
+    {xml: two_failures, log: LOG, root: "/work/one"},
+    {
+      xml: XML.replace("<failure message='failure'/>", "<error message='failure'/>"),
+      log: LOG,
+      root: "/work/one",
+    },
+  ] {
+    assert(
+      is_err(
+        try {
+          swift_failure_identity(evidence.xml, evidence.log, evidence.root)
+        },
+      ),
+      "unmeasured failure must not produce a comparable identity",
+    )
+  }
+}
+
+pipeline test_annotation_binds_failure_identity_to_one_run_attempt_and_source() {
+  const identity = swift_failure_identity(XML, LOG, "/work/one")
+  const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  const annotation = swift_failure_annotation(identity, 123, 2, sha)
+  const parts = annotation.split("::")
+  assert_eq(parts[1], "notice title=" + SWIFT_FAILURE_IDENTITY_TITLE)
+  const payload = json_parse(parts[2])
+  assert_eq(payload.digest, identity.digest)
+  assert_eq(payload.run_id, 123)
+  assert_eq(payload.attempt, 2)
+  assert_eq(payload.head_sha, sha)
+  assert(
+    is_err(
+      try {
+        swift_failure_annotation(identity, 123, 0, sha)
+      },
+    ),
+  )
+  assert(
+    is_err(
+      try {
+        swift_failure_annotation(identity, 123, 2, "foreign")
+      },
+    ),
+  )
+}
+
+pipeline test_actual_identity_entrypoint_publishes_only_a_measured_failure(harness: Harness) {
+  const repo = dirname(dirname(harness.fs.cwd())) ?? ""
+  const binary = path_join(repo, "Sources/BurinCore/Resources/bin/harn")
+  const script = path_join(repo, "scripts/record-swift-failure-identity.harn")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const xml = path_join(dir, "results.xml")
+      const log = path_join(dir, "output.log")
+      harness.fs.write_text(xml, XML)
+      harness.fs.write_text(log, LOG.replace("/work/one/", repo + "/"))
+      const env = {
+        GITHUB_WORKSPACE: repo,
+        GITHUB_RUN_ID: "123",
+        GITHUB_RUN_ATTEMPT: "2",
+        GITHUB_SHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      }
+      const run = { variables ->
+        harness.process.run(
+          {
+            program: binary,
+            args: ["run", script, "--", xml, log],
+            cwd: repo,
+            env_mode: "merge",
+            env: variables,
+            timeout_ms: 30000,
+          },
+        )
+      }
+      const positive = run(env)
+      assert_eq(positive.exit_code, 0)
+      assert(positive.stdout.contains("::notice title=" + SWIFT_FAILURE_IDENTITY_TITLE + "::"))
+      const foreign = run(env + {GITHUB_SHA: "foreign"})
+      assert_eq(foreign.exit_code, 0)
+      assert(!foreign.stdout.contains(SWIFT_FAILURE_IDENTITY_TITLE))
+      assert(foreign.stderr.contains("identity is unmeasured"))
+      const wrong_workspace = run(env + {GITHUB_WORKSPACE: dir})
+      assert_eq(wrong_workspace.exit_code, 0)
+      assert(!wrong_workspace.stdout.contains(SWIFT_FAILURE_IDENTITY_TITLE))
+      assert(wrong_workspace.stderr.contains("identity is unmeasured"))
+      harness.fs.write_text(log, FIRST.replace("testGoal", "testOther"))
+      const unmatched = run(env)
+      assert_eq(unmatched.exit_code, 0)
+      assert(!unmatched.stdout.contains(SWIFT_FAILURE_IDENTITY_TITLE))
+      assert(unmatched.stderr.contains("identity is unmeasured"))
+    },
+  )
+}
+
+pipeline test_actual_swift_workflow_captures_only_a_finished_failed_test_run(harness: Harness) {
+  const repo = dirname(dirname(harness.fs.cwd())) ?? ""
+  const workflow = yaml_parse(harness.fs.read_text(path_join(repo, ".github/workflows/ci.yml")))
+  const steps = workflow.jobs.swift.steps
+  const full = steps.find({ step -> step?.id == "full" })
+  const record = steps.find({ step -> step?.name == "Record the Swift test failure identity" })
+  assert(full != nil && record != nil, "both real Swift workflow steps must exist")
+  assert(steps.index_of(full) < steps.index_of(record), "identity follows the test execution")
+  assert(record["if"].contains("failure()"))
+  assert(record["if"].contains("steps.full.outputs.swift_test_failed == 'true'"))
+  assert(record.run.contains("scripts/record-swift-failure-identity.harn"))
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "scripts"), true)
+      harness.fs.mkdir(path_join(dir, "bin"), true)
+      harness.fs.write_text(
+        path_join(dir, "scripts/ci-resource-limits.sh"),
+        "ci_policy_string_array() { echo SomeTests; }\nci_policy_integer() { echo 10; }\n",
+      )
+      harness.fs.write_text(path_join(dir, "scripts/check-swift-xctest-receipts.sh"), "exit 0\n")
+      const watchdog = path_join(dir, "scripts/run-with-watchdog.sh")
+      harness.fs.write_text(watchdog, "#!/bin/sh\necho test-output\nexit \"$FAKE_STATUS\"\n")
+      const harn = path_join(dir, "scripts/harnw")
+      harness.fs.write_text(harn, "#!/bin/sh\necho \"$*\" >> \"$PROBE_CALLS\"\nexit 0\n")
+      const tee = path_join(dir, "bin/tee")
+      harness.fs.write_text(tee, "#!/bin/sh\ncat >/dev/null\nexit 2\n")
+      const executable = harness.process.run(
+        {program: "/bin/chmod", args: ["755", watchdog, harn, tee]},
+      )
+      assert_eq(executable.exit_code, 0)
+      const script = path_join(dir, "actual-step.sh")
+      harness.fs.write_text(script, full.run)
+      const output = path_join(dir, "github-output")
+      const calls = path_join(dir, "calls")
+      const run = { status, bad_tee ->
+        harness.fs.write_text(output, "")
+        harness.fs.write_text(calls, "")
+        const path = (bad_tee ? path_join(dir, "bin") + ":" : "")
+          + (harness.env.get("PATH") ?? "/usr/bin:/bin")
+        const result = harness.process.run(
+          {
+            program: "/bin/bash",
+            args: [script],
+            cwd: dir,
+            env_mode: "merge",
+            env: {
+              GITHUB_OUTPUT: output,
+              PROBE_CALLS: calls,
+              FAKE_STATUS: status,
+              PATH: path,
+              GITHUB_RUN_ID: status + "-" + to_string(bad_tee),
+              GITHUB_RUN_ATTEMPT: "1",
+            },
+            timeout_ms: 30000,
+          },
+        )
+        return {
+          code: result.exit_code,
+          output: harness.fs.read_text(output),
+          calls: harness.fs.read_text(calls),
+        }
+      }
+      const passed = run("0", false)
+      assert_eq(passed.code, 0)
+      assert_eq(passed.output, "")
+      assert(passed.calls.contains("check-swift-integration-xunit.harn"))
+      const failed = run("1", false)
+      assert_eq(failed.code, 1)
+      assert_eq(failed.output, "swift_test_failed=true\n")
+      assert(!failed.calls.contains("check-swift-integration-xunit.harn"))
+      const timeout = run("124", false)
+      assert_eq(timeout.code, 124)
+      assert_eq(timeout.output, "")
+      const capture_failure = run("1", true)
+      assert_eq(capture_failure.code, 1)
+      assert_eq(capture_failure.output, "")
+      const lost_success = run("0", true)
+      assert_eq(lost_success.code, 1)
+      assert_eq(lost_success.output, "")
+      assert(!lost_success.calls.contains("check-swift-integration-xunit.harn"))
+    },
+  )
+}

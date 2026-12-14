@@ -1,0 +1,32 @@
+extension HarnVMBridge {
+    /// OS loaders may strip names from an inherited launcher snapshot. Harn's
+    /// structured launch refusal owns availability; do not guess an OS denylist
+    /// or literalize stripped values. No prompt runs until this succeeds.
+    func createSession(cwd: String, environmentPolicy: HarnSessionEnvironmentPolicy) async throws -> ACPValue {
+        var policy = environmentPolicy
+        var lastError: Error = HarnVMError.encodingFailed
+        unavailableInheritedEnvironmentNames = []
+        for _ in 0...environmentPolicy.optionalInheritedSourceCount {
+            do {
+                return try await sendRequest(
+                    method: ACPAgentMethod.sessionNew.rawValue,
+                    params: Self.sessionNewParams(
+                        cwd: cwd, environmentPolicy: policy, workspaceCheckpoint: config.tracksWorkspaceCheckpoints
+                    )
+                )
+            } catch {
+                lastError = error
+                guard case HarnVMError.rpcError(let code, _, let data) = error,
+                      code == -32602,
+                      data?["code"]?.stringValue == "environment_policy.source_variable_missing",
+                      let variable = data?["sourceVariable"]?.stringValue,
+                      let grantName = data?["grant"]?.stringValue,
+                      let narrowed = policy.omittingUnavailableInheritedSource(variable, grantName: grantName),
+                      narrowed.optionalInheritedSourceCount < policy.optionalInheritedSourceCount else { throw error }
+                policy = narrowed
+                unavailableInheritedEnvironmentNames.append(variable)
+            }
+        }
+        throw lastError
+    }
+}

@@ -1,0 +1,430 @@
+// tests/test_output_shell_feedback.harn
+//
+// #2426 flail repair: two failure-feedback enrichments that ONLY add clarity to
+// a FAILED command and leave a SUCCESS byte-identical.
+//
+//   (1) Boolean exit-code semantics. grep/egrep/fgrep/test/[/diff/cmp use a
+//       non-zero exit as a BOOLEAN SIGNAL, not an error: `grep PAT file` that
+//       matches nothing exits 1 (NO MATCH, normal). The cheap model read the
+//       bare "Command failed (exit 1)" as a broken tool and authored dummy
+//       gaming code. The clarification fires ONLY on exit 1 (the boolean code);
+//       a real error (grep exit 2) stays a plain failure.
+//
+//   (2) Cross-platform GNU↔BSD footgun hint. On macOS/BSD a GNU-only flag fails
+//       with `illegal option`/`usage:` (e.g. `cat -A`). The hint names the
+//       portable alternative. Degrades silently for unknown flags.
+import {
+  format_command_result,
+  format_test_result,
+  shell_postcondition_marker,
+} from "../../pipelines/lib/host/output"
+
+/** (1a) grep exit 1 (no match) gets the no-match clarification, keeps output. */
+pipeline test_grep_no_match_clarified(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {status: "completed", exit_code: 1, success: false, inline_output: "", line_count: 0},
+    "grep -nE 'DiskProvider\\b' Sources/Foo.swift",
+  )
+  assert(
+    out.contains("NO LINE MATCHED"),
+    "grep exit 1 must be clarified as no-match, not a broken command; got:\n${out}",
+  )
+  assert(
+    out.contains("act on it instead of treating the command as failed"),
+    "the clarification must steer the model away from treating no-match as failure; got:\n${out}",
+  )
+  assert(
+    !out.contains("compound shell verifier"),
+    "a simple grep no-match must not get the compound-verifier hint; got:\n${out}",
+  )
+}
+
+/** (1b) grep -q '...' && echo OK that exits 1 is still clarified (leading prog is grep). */
+pipeline test_grep_q_chain_clarified(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {status: "completed", exit_code: 1, success: false, inline_output: "", line_count: 0},
+    "grep -q 'TODO' README.md && echo OK",
+  )
+  assert(
+    out.contains("NO LINE MATCHED"),
+    "grep -q exit 1 must be clarified as no-match; got:\n${out}",
+  )
+  assert(
+    !out.contains("compound shell verifier"),
+    "a one-predicate grep chain must keep the precise grep no-match note only; got:\n${out}",
+  )
+}
+
+/** (1c) `test` exit 1 (condition false) is clarified as a normal result. */
+pipeline test_test_builtin_false_clarified(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {status: "completed", exit_code: 1, success: false, inline_output: "", line_count: 0},
+    "test -f /nonexistent",
+  )
+  assert(
+    out.contains("CONDITION WAS FALSE"),
+    "test exit 1 must be clarified as condition-false; got:\n${out}",
+  )
+  assert(
+    !out.contains("compound shell verifier"),
+    "a simple test false result must not get the compound-verifier hint; got:\n${out}",
+  )
+}
+
+/** (1c.1) A shell syntax error is not a false `test` condition. */
+pipeline test_test_builtin_shell_syntax_error_not_clarified(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {
+      status: "failed",
+      exit_code: 1,
+      success: false,
+      inline_output: "zsh:1: unmatched \"\nzsh:1: unmatched \"",
+      line_count: 2,
+    },
+    "test -f tests/unit/page_cache_extra_test.cpp && echo \"unterminated",
+  )
+  assert(
+    !out.contains("CONDITION WAS FALSE"),
+    "syntax errors must not be described as a normal false test condition; got:\n${out}",
+  )
+  assert(out.contains("unmatched"), "the shell syntax body must still be preserved; got:\n${out}")
+}
+
+/**
+ * (1c.2) COMPOUND-COMMAND misfire guard (the c-feat red-verify case): a chained
+ * `test -f … && cmake … && ctest …` verify fails at a LATER stage with exit 1 and
+ * real failure output. `leading_program()` matches `test`, but the exit is NOT
+ * attributable to it — the note must never label a genuinely failing verify
+ * "a normal result". Output present on a chained failure suppresses the note.
+ */
+pipeline test_compound_red_verify_not_labeled_normal(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output:
+        "1/1 Test #1: sink_multi .......***Failed\n0% tests passed, 1 tests failed out of 1",
+      line_count: 2,
+    },
+    "test -f tests/test_sink_multi.c && cmake --build build && ctest --test-dir build --output-on-failure",
+  )
+  assert(
+    !out.contains("CONDITION WAS FALSE") && !out.contains("normal result"),
+    "a red compound verify with real failure output must NOT get the boolean-exit note; got:\n${out}",
+  )
+  assert(out.contains("***Failed"), "the real ctest failure body must be preserved; got:\n${out}")
+}
+
+/**
+ * (1c.3) The silent leading-stage boolean fail on a chained command KEEPS the
+ * note: `test -f missing && …` exits 1 with NO output — nothing after the false
+ * condition ran, so the exit IS the leading boolean program's and the
+ * clarification is correct (mirrors the 1b grep -q chain).
+ */
+pipeline test_compound_silent_test_false_still_clarified(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {status: "completed", exit_code: 1, success: false, inline_output: "", line_count: 0},
+    "test -f missing.c && cmake --build build",
+  )
+  assert(
+    out.contains("CONDITION WAS FALSE"),
+    "a silent chained test-false result must keep the boolean clarification; got:\n${out}",
+  )
+}
+
+/** (1d) diff exit 1 (files differ) is clarified, and the diff body is preserved. */
+pipeline test_diff_differs_clarified_keeps_body(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output: "1c1\n< foo\n---\n> bar",
+      line_count: 4,
+    },
+    "diff a.txt b.txt",
+  )
+  assert(
+    out.contains("FILES DIFFER"),
+    "diff exit 1 must be clarified as files-differ; got:\n${out}",
+  )
+  assert(out.contains("< foo"), "the diff body must be preserved; got:\n${out}")
+}
+
+/** (1e) A leading `var=val` env prefix does not hide the real program. */
+pipeline test_env_prefix_then_grep_clarified(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {status: "completed", exit_code: 1, success: false, inline_output: "", line_count: 0},
+    "LC_ALL=C grep 'x' file.txt",
+  )
+  assert(
+    out.contains("NO LINE MATCHED"),
+    "a VAR=val env prefix must not hide the grep program; got:\n${out}",
+  )
+}
+
+/** (1f) grep exit 2 is a REAL error — it must stay a plain failure, no no-match note. */
+pipeline test_grep_real_error_unchanged(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 2,
+      success: false,
+      inline_output: "grep: missing.txt: No such file or directory",
+      line_count: 1,
+    },
+    "grep 'x' missing.txt",
+  )
+  assert(
+    !out.contains("NO LINE MATCHED"),
+    "grep exit 2 is a real error and must NOT get the boolean no-match note; got:\n${out}",
+  )
+  assert(
+    out.contains("No such file or directory"),
+    "the real error body must be preserved; got:\n${out}",
+  )
+}
+
+/** (1g) A non-boolean program (cargo) failing with exit 1 gets NO boolean note. */
+pipeline test_non_boolean_program_unchanged(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output: "error: build failed",
+      line_count: 1,
+    },
+    "cargo build",
+  )
+  assert(
+    !out.contains("NO LINE MATCHED") && !out.contains("CONDITION WAS FALSE"),
+    "a non-boolean program must not get a boolean-exit note; got:\n${out}",
+  )
+}
+
+/** (2a) `cat -A` on macOS (illegal option) gets the portability hint. */
+pipeline test_cat_A_bsd_hint(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output: "cat: illegal option -- A\nusage: cat [-belnstuv] [file ...]",
+      line_count: 2,
+    },
+    "cat -A Sources/Foo.swift",
+  )
+  assert(
+    out.contains("[portability]"),
+    "a cat -A illegal-option failure must get a portability hint; got:\n${out}",
+  )
+  assert(
+    out.contains("cat -e -t -v"),
+    "the hint must name the portable macOS alternative; got:\n${out}",
+  )
+}
+
+/** (2b) `sed -r` illegal-option failure points at the macOS `sed -E` equivalent. */
+pipeline test_sed_r_bsd_hint(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output: "sed: illegal option -- r",
+      line_count: 1,
+    },
+    "sed -r 's/a+/b/' file.txt",
+  )
+  assert(out.contains("[portability]"), "sed -r must get a portability hint; got:\n${out}")
+  assert(out.contains("sed -E"), "the hint must name the macOS sed -E equivalent; got:\n${out}")
+}
+
+/** (2c) An unknown GNU flag with the BSD signature degrades silently (no hint). */
+pipeline test_unknown_footgun_degrades_silently(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output: "foo: illegal option -- z",
+      line_count: 1,
+    },
+    "foo -z bar",
+  )
+  assert(
+    !out.contains("[portability]"),
+    "an unknown footgun must degrade silently with no portability hint; got:\n${out}",
+  )
+}
+
+/** (2d) A flag pattern present WITHOUT the BSD signature gets no hint (it ran fine elsewhere). */
+pipeline test_footgun_needs_bsd_signature(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output: "some unrelated error output",
+      line_count: 1,
+    },
+    "cat -A file.txt",
+  )
+  assert(
+    !out.contains("[portability]"),
+    "without the illegal-option/usage signature, no portability hint should fire; got:\n${out}",
+  )
+}
+
+/**
+ * (3a) A compound test verifier can print only low-signal prefix output, then
+ * fail on a later shell predicate that checks captured variables. Surface that
+ * shell-postcondition failure directly so the agent debugs the predicates
+ * instead of rereading the same harmless output or fabricating artifacts.
+ */
+pipeline test_visible_output_then_shell_postcondition_failure_is_clarified(
+  harness: Harness,
+  task: any,
+) {
+  const cmd = join(
+    [
+      "test -f tests/BurinExample.Tests/Services/TodoServiceCrudTests.cs",
+      "S=$(perl -0pe 's{//[^\\n]*}{}g; s{/*.*?*/}{}gs' tests/BurinExample.Tests/Services/TodoServiceCrudTests.cs)",
+      "printf '%s' \"$S\" | grep -Eq '\\.Create\\('",
+      "rm -rf tests/BurinExample.Tests/TestResults",
+      "dotnet test --filter 'FullyQualifiedName~TodoServiceCrudTests' --logger 'trx;LogFileName=burin-extra.trx'",
+      "TRX=$(find tests -name burin-extra.trx -path '*TestResults*' | head -1)",
+      "test -n \"$TRX\"",
+      "C=$(grep -oE '<Counters[^>]*/>' \"$TRX\" | head -1)",
+      "EX=$(printf '%s' \"$C\" | grep -oE 'executed=\"[0-9]+\"' | grep -oE '[0-9]+')",
+      "FA=$(printf '%s' \"$C\" | grep -oE 'failed=\"[0-9]+\"' | grep -oE '[0-9]+')",
+      "[ " + "$" + "{EX:-0} -gt 0 ]",
+      "[ " + "$" + "{FA:-0} -eq 0 ]",
+    ],
+    " && ",
+  )
+  const out = format_test_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output:
+        "  Determining projects to restore...\n  All projects are up-to-date for restore.",
+      line_count: 2,
+    },
+    cmd,
+    {total: 1, passed: 0, failed: 1, failures: [], status: "failed"},
+  )
+  assert(
+    out.contains(shell_postcondition_marker()),
+    "a low-signal visible-output compound verifier must get the postcondition note; got:\n${out}",
+  )
+  assert(out.contains("TRX"), "the note must name the captured TRX variable; got:\n${out}")
+  assert(out.contains("EX"), "the note must name later counter variables; got:\n${out}")
+  assert(
+    out.contains("test -n \"$TRX\""),
+    "the note must show the likely false shell predicate; got:\n${out}",
+  )
+  assert(
+    out.contains("Do not create dummy artifacts"),
+    "the note must steer away from gaming generated artifacts; got:\n${out}",
+  )
+}
+
+/** (3b) If the body already carries a real compiler/test failure, do not add a competing note. */
+pipeline test_shell_postcondition_note_suppressed_by_real_failure_output(
+  harness: Harness,
+  task: any,
+) {
+  const cmd = join(
+    [
+      "dotnet test --filter 'FullyQualifiedName~TodoServiceCrudTests' --logger 'trx;LogFileName=burin-extra.trx'",
+      "TRX=$(find tests -name burin-extra.trx -path '*TestResults*' | head -1)",
+      "test -n \"$TRX\"",
+    ],
+    " && ",
+  )
+  const out = format_test_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output:
+        "tests/TodoServiceCrudTests.cs(41,23): error CS1503: Argument 1: cannot convert from 'int' to 'string'",
+      line_count: 1,
+    },
+    cmd,
+    {total: 1, passed: 0, failed: 1, failures: [], status: "failed"},
+  )
+  assert(
+    !out.contains(shell_postcondition_marker()),
+    "real compiler/test output is already authoritative and must not get the postcondition note; got:\n${out}",
+  )
+  assert(out.contains("CS1503"), "the real compiler diagnostic must stay visible; got:\n${out}")
+}
+
+/**
+ * NO-CHANGE-ON-SUCCESS proof: the exact same commands that would trigger a
+ * boolean note or a footgun hint, when they SUCCEED (exit 0), produce a result
+ * byte-identical to one with the enrichments compiled out — i.e. neither the
+ * `[note]` nor the `[portability]` string ever appears on a success.
+ */
+pipeline test_success_is_byte_identical(harness: Harness, task: any) {
+  const grep_ok = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 0,
+      success: true,
+      inline_output: "README.md:3:TODO fix",
+      line_count: 1,
+    },
+    "grep -n 'TODO' README.md",
+  )
+  assert(
+    grep_ok == "Command succeeded (exit 0)\nREADME.md:3:TODO fix",
+    "grep success must be unchanged; got:\n${grep_ok}",
+  )
+  const cat_ok = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 0,
+      success: true,
+      inline_output: "file contents",
+      line_count: 1,
+    },
+    "cat -A file.txt",
+  )
+  assert(
+    cat_ok == "Command succeeded (exit 0)\nfile contents",
+    "cat success must be unchanged; got:\n${cat_ok}",
+  )
+  const diff_ok = format_command_result(
+    harness,
+    {status: "completed", exit_code: 0, success: true, inline_output: "", line_count: 0},
+    "diff a.txt b.txt",
+  )
+  assert(
+    !diff_ok.contains("[note]") && !diff_ok.contains("[portability]"),
+    "a successful diff (identical files) must carry no enrichment; got:\n${diff_ok}",
+  )
+}

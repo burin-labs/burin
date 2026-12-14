@@ -1,0 +1,92 @@
+// tests/test_enrichment_read_anchoring.harn
+//
+// Regression for the enrichment read anchoring residual: enrichment sampled
+// source/test/helper/manifest files through the RAW, cwd-relative
+// `harness.fs.read_text`. On the headless eval surface the VM/OS cwd is the
+// burin-code repo while the project root is the example fixture, so a relative
+// sample path read the WRONG tree (or read empty) and silently grounded the
+// agent on phantom — or absent — content. The fix routes these reads through
+// the project-root-anchored `host_read_text`.
+//
+// The contract pinned here: a relative-path sample/manifest read must surface
+// the content of the project-root-anchored file, not a cwd-relative one.
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import {
+  build_dir_entries,
+  build_manifest_entries,
+} from "../../pipelines/lib/host/enrichment-strategy"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+
+/**
+ * Mock `workspace.project_root` to the fixture dir and leave `harness.fs.*`
+ * UNMOCKED so the enrichment reads take the native fallback path — the headless
+ * surface where cwd != project root and the unanchored read would miss the file.
+ */
+fn project_root_mocks(root: string) -> list<CapabilityFixture> {
+  return [{capability: "workspace", method: "project_root", result: root}]
+}
+
+/**
+ * build_dir_entries samples a RELATIVE source path. With project_root mocked to
+ * the fixture, the sampled content must come from the project-root-anchored file
+ * on disk — not an empty/wrong-tree read.
+ */
+pipeline test_build_dir_entries_samples_anchor_to_project_root(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_scenario(
+        harness,
+        {capabilities: project_root_mocks(root)},
+        { _ ->
+          const abs = path_join(root, "src/calc.py")
+          harness.fs.mkdir(path_join(root, "src"))
+          harness.fs.write_text(abs, "def add(a, b):\n    return a + b\n")
+          const entries = build_dir_entries(harness, {src: ["src/calc.py"]}, "source")
+          assert(len(entries) == 1, "one dir entry expected: ${json_stringify(entries)}")
+          const samples = entries[0]?.samples ?? []
+          assert(
+            len(samples) == 1,
+            "the relative sample must be read, not skipped as empty: ${json_stringify(samples)}",
+          )
+          assert(
+            (samples[0]?.content ?? "").contains("def add"),
+            "sample content must come from the project-root-anchored file: ${json_stringify(samples)}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * build_manifest_entries reads a RELATIVE manifest path. With project_root mocked
+ * to the fixture, the manifest body must be read from the project-root-anchored
+ * file rather than read empty (which would silently drop manifest grounding).
+ */
+pipeline test_build_manifest_entries_anchor_to_project_root(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_scenario(
+        harness,
+        {capabilities: project_root_mocks(root)},
+        { _ ->
+          const abs = path_join(root, "package.json")
+          harness.fs.write_text(abs, "{\n  \"name\": \"fixture-pkg\"\n}\n")
+          const entries = build_manifest_entries(harness, ["package.json"])
+          assert(
+            len(entries) == 1,
+            "the relative manifest must be read and parsed, not skipped as empty: ${json_stringify(entries)}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}

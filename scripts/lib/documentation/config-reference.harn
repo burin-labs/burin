@@ -1,0 +1,169 @@
+import { projection_errors, replace_region } from "./regions"
+
+pub const CONFIG_SCHEMA = "spec/config-schema.json"
+
+pub const CONFIG_HELP_PAGE = "site/src/content/help/en/settings-file.mdx"
+
+const MARKERS = {
+  begin: "{/* BEGIN GENERATED CONFIG REFERENCE */}",
+  end: "{/* END GENERATED CONFIG REFERENCE */}",
+}
+
+type SurfaceState = "read_write" | "read" | "none"
+
+type ConfigKey = {
+  path: string,
+  type: "boolean" | "string" | "integer" | "number" | "string[]" | "enum",
+  default: unknown,
+  default_note?: string,
+  values?: list<string>,
+  summary: string,
+  surfaces: {tui: SurfaceState, ide: SurfaceState, headless: SurfaceState},
+  set_by?: string,
+  env_override?: string,
+  agent_write?: bool,
+  minimum?: int | float,
+  maximum?: int | float,
+}
+
+pub type ConfigSchema = {
+  blocks: list<{key: string, title: string, summary: string, keys: list<ConfigKey>}>,
+}
+
+pub fn parse_config_schema(value: unknown) -> ConfigSchema {
+  const schema = schema_expect(value, schema_of(ConfigSchema))
+  require len(schema.blocks) > 0, "${CONFIG_SCHEMA}: no blocks"
+  let seen: list<string> = []
+  for block in schema.blocks {
+    require block.key != "" && block.title != "" && block.summary != "" && len(block.keys) > 0,
+      "${CONFIG_SCHEMA}: each block needs a key, title, summary, and keys"
+    for key in block.keys {
+      require key.path.starts_with("${block.key}."), "${key.path}: wrong block ${block.key}"
+      require !seen.contains(key.path), "${key.path}: duplicate setting"
+      seen.push(key.path)
+      require key.summary != "", "${key.path}: missing summary"
+      require key.default != nil || (key.default_note ?? "") != "",
+        "${key.path}: missing absence meaning"
+      require key.surfaces.tui != "none" || key.surfaces.ide != "none"
+        || key.surfaces.headless != "none",
+        "${key.path}: read by no surface"
+      if key.minimum != nil || key.maximum != nil {
+        require key.type == "integer" || key.type == "number",
+          "${key.path}: only a number takes a minimum or maximum"
+        require key.minimum == nil || key.default == nil || key.default >= key.minimum,
+          "${key.path}: default below its minimum"
+        require key.maximum == nil || key.default == nil || key.default <= key.maximum,
+          "${key.path}: default above its maximum"
+      }
+      if key.type == "enum" {
+        const values = key.values ?? []
+        require len(values) > 0 && (key.default == nil || values.contains(key.default)),
+          "${key.path}: enum needs values and a valid default"
+      }
+    }
+  }
+  return schema
+}
+
+fn set_default(document: dict, path: list<string>, value: unknown) -> dict {
+  const key = path[0] ?? ""
+  let output = document
+  output[key] = len(path) == 1 ? value : set_default(document[key] ?? {}, path[1:], value)
+  return output
+}
+
+pub fn defaults_document(schema: ConfigSchema) -> dict {
+  let output: dict = {}
+  for block in schema.blocks {
+    for key in block.keys {
+      if key.default != nil {
+        output = set_default(output, key.path.split("."), key.default)
+      }
+    }
+  }
+  return output
+}
+
+fn cell(text: string) -> string {
+  return text.replace("|", "\\|").replace("\r", "").replace("\n", " ")
+}
+
+pub fn render_config_reference(schema: ConfigSchema) -> string {
+  let lines: list<string> = []
+  for block in schema.blocks {
+    lines += [
+      "## ${block.title}",
+      "",
+      block.summary,
+      "",
+      "| Key | Type | Default | Apps | What it does |",
+      "| --- | --- | --- | --- | --- |",
+    ]
+    for key in block.keys {
+      const type_text = if key.type == "enum" {
+        join((key.values ?? []).map({ value -> "`${value}`" }).to_list(), ", ")
+      } else {
+        key.type == "string[]" ? "list of strings" : key.type
+      }
+      const default_text = key.default == nil ? key.default_note
+        ?? "" : "`${json_stringify(key.default)}`"
+      let apps: list<string> = []
+      for surface in [
+        {key: "tui", title: "Terminal"},
+        {key: "ide", title: "Desktop"},
+        {key: "headless", title: "Headless"},
+      ] {
+        const state = key.surfaces[surface.key]
+        if state != "none" {
+          apps.push(state == "read" ? "${surface.title} (reads only)" : surface.title)
+        }
+      }
+      let meaning = key.summary
+      if key.set_by != nil {
+        meaning = "${meaning} ${key.set_by == "Edit the file" ? "No control sets this; edit the file." : "Set by ${key.set_by}."}"
+      }
+      if key.env_override != nil {
+        meaning = "${meaning} ${key.env_override}"
+      }
+      lines.push(
+        "| `${key.path}` | ${cell(type_text)} | ${cell(default_text)} | ${cell(join(apps, ", "))} | ${cell(meaning)} |",
+      )
+    }
+    lines.push("")
+  }
+  lines += [
+    "## Every key at its default",
+    "",
+    "This is what an untouched install behaves like. Keys that are absent until something writes them (a pinned model, a spending limit, a conversation language) are left out; the tables above say what their absence means.",
+    "",
+    "```json",
+    json_stringify_pretty(defaults_document(schema)),
+    "```",
+  ]
+  return join(lines, "\n")
+}
+
+pub fn config_projection(fs: HarnessFs, root: string) -> {path: string, content: string} {
+  const schema = parse_config_schema(json_parse(fs.read_text(path_join(root, CONFIG_SCHEMA))))
+  return {
+    path: path_join(root, CONFIG_HELP_PAGE),
+    content: replace_region(
+      fs.read_text(path_join(root, CONFIG_HELP_PAGE)),
+      MARKERS,
+      render_config_reference(schema),
+    ),
+  }
+}
+
+pub fn config_errors(fs: HarnessFs, root: string) -> list<string> {
+  const schema = parse_config_schema(json_parse(fs.read_text(path_join(root, CONFIG_SCHEMA))))
+  return projection_errors(
+    fs,
+    {
+      root: root,
+      path: CONFIG_HELP_PAGE,
+      markers: MARKERS,
+      expected: render_config_reference(schema),
+    },
+  )
+}

@@ -1,0 +1,188 @@
+import {
+  AgentToolLifecycleErrorCategory,
+  agent_tool_handler_result,
+} from "std/agent/tool_lifecycle"
+import { PreciseEditProof, precise_edit_proof_from_value } from "./precise-edit-proof"
+
+/**
+ * Whether a first-party tool completed its requested operation or rejected it before completion.
+ */
+pub type ToolHandlerDispatchStatus = "completed" | "rejected"
+
+/**
+ * Whether a first-party tool applied a workspace mutation, as the PRODUCER
+ * states it rather than as a reader infers it from prose.
+ *
+ * The completion gate's authorship signal reads `mutation_status` /
+ * `changed_paths` off the tool result (`lib/runtime/tool-mutation-receipts`).
+ * A tool that mutates the workspace but declares nothing is invisible to that
+ * reader, so its work does not count as authorship (bc#8257).
+ */
+pub type ToolHandlerMutationStatus = "applied" | "not_applied"
+
+/** A terminal process result observed by a handle-scoped operation. */
+pub type ToolHandlerProcessTerminal = {
+  handle_id: string,
+  status: "completed" | "failed" | "cancelled" | "killed" | "timed_out",
+}
+
+/**
+ * A producer-declared workspace mutation. `changed_paths` is the authoritative
+ * path list for the mutation, including paths the tool DELETED — authorship is
+ * "this session changed the workspace here", not "this session created a file".
+ */
+pub type ToolHandlerMutation = {
+  mutation_status: ToolHandlerMutationStatus,
+  changed_paths: list<string>,
+  /**
+   * Paths the producer could not see, relative to the project root, a folder
+   * ending in `/`. `changed_paths` says nothing about them either way. Absent
+   * when the producer saw every path it could have changed.
+   */
+  unobserved?: list<string>,
+  /**
+   * How many more paths changed than `changed_paths` lists, when the producer
+   * listed only the first ones. Absent or 0 when the list is whole.
+   */
+  more?: int,
+}
+
+/** Machine payload validated by Harn independently of the model-facing text. */
+pub type ToolHandlerData = {
+  dispatch_status: ToolHandlerDispatchStatus,
+  mutation_status?: ToolHandlerMutationStatus,
+  changed_paths?: list<string>,
+  proof?: PreciseEditProof,
+}
+
+pub const TOOL_HANDLER_OUTPUT_SCHEMA = schema_to_json_schema(schema_of(ToolHandlerData))
+
+/** The cancellation tool can additionally report a terminal process result. */
+type KillCommandReceiptProjection = {process_terminal?: ToolHandlerProcessTerminal}
+
+const KILL_COMMAND_RECEIPT_SCHEMA = schema_to_json_schema(schema_of(KillCommandReceiptProjection))
+
+pub const KILL_COMMAND_OUTPUT_SCHEMA = TOOL_HANDLER_OUTPUT_SCHEMA
+  + {properties: TOOL_HANDLER_OUTPUT_SCHEMA.properties + KILL_COMMAND_RECEIPT_SCHEMA.properties}
+
+type ObjectToolDisposition = {ok: bool}
+
+/** Publish one producer disposition to both Harn and direct host readers. */
+pub fn tool_handler_payload<T>(text: string, data: T, completed: bool) {
+  return agent_tool_handler_result(text, data, completed ? "ok" : "error") + {ok: completed}
+}
+
+/** Retain an object producer's declared disposition and model-visible payload. */
+pub fn tool_handler_object_envelope(result: unknown) {
+  const disposition = schema_expect(result, schema_of(ObjectToolDisposition))
+  return tool_handler_payload(json_stringify(result), result, disposition.ok)
+}
+
+/**
+ * Burin's producer-owned result at the Harn tool-handler boundary.
+ *
+ * `text` is the model-facing observation. `status` is the independent machine
+ * fact consumed by lifecycle accounting; callers never infer it from prose.
+ */
+pub type ToolHandlerDispatchResult = {
+  text: string,
+  status: ToolHandlerDispatchStatus,
+  error_category: AgentToolLifecycleErrorCategory?,
+  mutation: ToolHandlerMutation?,
+  process_terminal?: ToolHandlerProcessTerminal,
+  proof?: PreciseEditProof,
+}
+
+/** Typed exception used inside handlers whose legacy implementation returns text. */
+pub type ToolHandlerRejection = {message: string, error_category: AgentToolLifecycleErrorCategory}
+
+/**
+ * Record a handler that completed, including legitimate negative observations such as no matches.
+ *
+ * `mutation` is nil for a handler that either changes nothing or CANNOT SAY.
+ * Those are different facts downstream and must stay distinct: an undeclared
+ * mutation leaves the completion gate on its prose fallback, while a declared
+ * `not_applied` is an authoritative "this tool changed nothing". Never pass a
+ * synthesized `not_applied` to mean "unknown".
+ */
+pub fn tool_handler_completed(
+  text: string,
+  mutation: ToolHandlerMutation? = nil,
+  proof: unknown = nil,
+) -> ToolHandlerDispatchResult {
+  const result: ToolHandlerDispatchResult = {
+    text: text,
+    status: "completed",
+    error_category: nil,
+    mutation: mutation,
+  }
+  const validated = precise_edit_proof_from_value(proof)
+  return validated == nil ? result : result + {proof: validated}
+}
+
+/** Record a handler that could not perform the requested operation. */
+pub fn tool_handler_rejected(
+  text: string,
+  error_category: AgentToolLifecycleErrorCategory = "tool_error",
+) -> ToolHandlerDispatchResult {
+  return {text: text, status: "rejected", error_category: error_category, mutation: nil}
+}
+
+/** Construct a typed rejection for a handler implementation to throw. */
+pub fn tool_handler_rejection(
+  message: string,
+  error_category: AgentToolLifecycleErrorCategory = "tool_error",
+) -> ToolHandlerRejection {
+  return {message: message, error_category: error_category}
+}
+
+/**
+ * Run a text-producing implementation and retain typed rejection facts without
+ * forcing every handler to repeat the try/catch projection.
+ */
+pub fn tool_handler_attempt(body: any) -> ToolHandlerDispatchResult {
+  const attempted = try {
+    body()
+  }
+  if is_ok(attempted) {
+    return tool_handler_completed(to_string(unwrap(attempted) ?? ""))
+  }
+  const rejection = unwrap_err(attempted)
+  if type_of(rejection) == "dict" {
+    return tool_handler_rejected(
+      to_string(rejection?.message ?? rejection),
+      rejection?.error_category ?? "tool_error",
+    )
+  }
+  return tool_handler_rejected(to_string(rejection))
+}
+
+/**
+ * Project the producer result onto Harn's lifecycle envelope.
+ *
+ * Keeping this adapter typed means a bare string cannot be registered through
+ * this seam: the Harn checker rejects it before the pipeline can ship.
+ */
+pub fn tool_handler_envelope(result: ToolHandlerDispatchResult) {
+  // A declared mutation is lifted into the envelope `data` under the SAME keys
+  // the edit lane uses, because that is what `declared_write` /
+  // `declared_changed_paths` read. Projecting it anywhere else would leave the
+  // completion gate reading zero authorship from a tool that really wrote
+  // (bc#8257). An undeclared mutation adds no keys at all, so a handler that
+  // cannot say is not mistaken for one that said "nothing changed".
+  const mutation_data = if result.mutation != nil {
+    pick(result.mutation, ["mutation_status", "changed_paths"])
+  } else {
+    {}
+  }
+  // Harn decides the call's disposition from `outcome` alone; `ok` and
+  // `error_category` ride on top for Burin's readers and the finer class.
+  const completed = result.status == "completed"
+  const proof_data = result.proof == nil ? {} : {proof: result.proof}
+  const data: ToolHandlerData = {dispatch_status: result.status} + mutation_data + proof_data
+  const envelope = tool_handler_payload(result.text, data, completed)
+  if completed {
+    return envelope
+  }
+  return envelope + {error_category: result.error_category ?? "tool_error"}
+}

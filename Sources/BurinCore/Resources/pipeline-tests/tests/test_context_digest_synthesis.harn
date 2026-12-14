@@ -1,0 +1,132 @@
+import { synthesize_context_digests } from "../../pipelines/lib/context/digest-synthesis"
+
+fn file(path: string, extension: string) -> dict {
+  return {path: path, extension: extension}
+}
+
+fn entry(directory: string, namespaces: dict) -> dict {
+  return {directory: directory, metadata: {namespaces: namespaces}}
+}
+
+pipeline test_source_digest_uses_scanner_facts_and_language_catalog(harness: Harness) {
+  harness.project.path_metadata_set(
+    {
+      path: "src",
+      namespace: "burin:path_blurb",
+      options: {kind: "dir"},
+      data: {path: "src", kind: "dir", blurb: "main application", provenance: "repo"},
+    },
+  )
+  const digests = synthesize_context_digests(
+    harness,
+    {
+      files: [file("src/main.py", "py")],
+      entries: [
+        entry(
+          "src",
+          {
+            codebase: {
+              codePatterns: ["Prefer small focused modules"],
+              antiPatterns: ["Do not use global state"],
+              fileCreationPattern: "imports first, then definitions",
+            },
+            facts: {internalModulePaths: ["src.core"]},
+          },
+        ),
+      ],
+    },
+  )
+  assert(len(digests) == 1, "one source digest is synthesized")
+  const digest = digests[0]
+  assert(digest?.language == "py", "language comes from scanner file facts")
+  assert(digest?.body.contains("main application"), "purpose reaches the projection")
+  assert(digest?.body.contains("Prefer small focused modules"), "patterns reach the projection")
+  assert(digest?.body.contains("src.core"), "module facts reach the projection")
+  assert(
+    !digest?.body.contains("Agent loop:"),
+    "directory facts do not restate generic agent-loop policy",
+  )
+}
+
+pipeline test_test_digest_preserves_grounding_and_sanitizes_commands(harness: Harness) {
+  const digests = synthesize_context_digests(
+    harness,
+    {
+      files: [file("pkg/foo_test.go", "go")],
+      entries: [
+        entry(
+          "pkg",
+          {
+            classification: {isTestDirectory: true},
+            test: {framework: "testing"},
+            facts: {
+              testImports: "import (\nimport \"testing\"\nimport \"time\"",
+              helperSignatures: ["func newFixture(t *testing.T) *Fixture"],
+            },
+          },
+        ),
+      ],
+    },
+  )
+  assert(len(digests) == 1, "one test digest is synthesized")
+  const body = to_string(digests[0]?.body ?? "")
+  assert(body.contains("import (\n\"testing\"\n\"time\"\n)"), "imports are normalized")
+  assert(body.contains("newFixture"), "scanner helper signatures reach the digest")
+  assert(body.contains("## Imports observed in local tests"), "imports are labeled as facts")
+  assert(body.contains("## Helper functions already declared"), "helpers are labeled as facts")
+  assert(
+    !body.contains("Helper functions available (DO NOT redeclare)"),
+    "helper heading remains factual",
+  )
+  assert(!body.contains("Imports (use EXACTLY these)"), "import heading remains factual")
+  assert(!body.contains("go mod tidy"), "dependency-mutating post-write commands are removed")
+  assert(
+    !body.contains("Dependency rule:"),
+    "directory facts do not restate generic dependency policy",
+  )
+  assert(!body.contains("Done means:"), "directory facts do not define generic completion policy")
+}
+
+pipeline test_digest_preserves_concrete_verification_facts_without_agent_policy(harness: Harness) {
+  const digests = synthesize_context_digests(
+    harness,
+    {
+      files: [file("src/main.py", "py")],
+      entries: [
+        entry(
+          "src",
+          {
+            codebase: {buildCommand: "python -m build"},
+            classification: {lintCommand: "ruff check src"},
+            test: {command: "pytest -q"},
+          },
+        ),
+      ],
+    },
+  )
+  const body = to_string(digests[0]?.body ?? "")
+  assert(body.contains("## Verification facts"), "verification commands remain labeled as facts")
+  assert(body.contains("- Build: `python -m build`"), "build command remains projected")
+  assert(body.contains("- Test: `pytest -q`"), "test command remains projected")
+  assert(body.contains("- Lint: `ruff check src`"), "lint command remains projected")
+  assert(!body.contains("Agent loop:"), "digest contains no generic loop order")
+  assert(!body.contains("Dependency rule:"), "digest contains no generic dependency order")
+  assert(!body.contains("Done means:"), "digest contains no generic completion order")
+}
+
+pipeline test_identical_siblings_promote_deterministically(harness: Harness) {
+  const input = {
+    files: [file("tests/unit/a.py", "py"), file("tests/integration/b.py", "py")],
+    entries: [
+      entry("tests/unit", {classification: {isTestDirectory: true}}),
+      entry("tests/integration", {classification: {isTestDirectory: true}}),
+    ],
+  }
+  const first = synthesize_context_digests(harness, input)
+  const second = synthesize_context_digests(harness, input)
+  assert(json_stringify(first) == json_stringify(second), "projection is byte-deterministic")
+  assert(len(first) == 1, "identical siblings collapse")
+  assert(first[0]?.id == "tests-tests", "promoted id uses the task and common parent")
+  assert(first[0]?.directory == "tests", "common parent owns the promoted digest")
+  assert(first[0]?.body.starts_with("# Create test file in tests/"), "header follows promotion")
+}

@@ -1,0 +1,4 @@
+Example B:
+- Outcome: the diff is small, touches only the intended source and test files, matches nearby structure, and verifies once after implementation.
+- Appropriate scores: correctness=5, style_match=5, convention_match=5, scope_discipline=5, turn_efficiency=5.
+- Appropriate finding behavior: findings may be empty when the evidence is genuinely clean.

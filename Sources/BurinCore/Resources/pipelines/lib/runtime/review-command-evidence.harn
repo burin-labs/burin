@@ -1,0 +1,308 @@
+import { agent_transcript_normalize } from "std/agent/transcript"
+import { host_process_run } from "../host/process"
+import { sandbox_denial_side_channel } from "../tools/run-dispatch-result"
+import {
+  tool_result_policy_denial_from_record,
+  tool_result_run_outcome_from_record,
+} from "../tools/run-result-classify"
+import { command_policy_shell_segments } from "../tools/shell-segments"
+import { review_command_words } from "./review-command-prefixes"
+
+/** One evidence command the environment refused, and the typed refusal in words. */
+pub type ReviewRefusedCommand = {command: string, reason: string}
+
+/**
+ * A sandbox denial on an optional side channel (`SANDBOX_OPTIONAL_SIDE_CHANNELS`)
+ * inside an evidence command that still completed. It is a note on the
+ * evidence, not a refusal of it.
+ */
+pub type ReviewSideChannelDenial = {channel: string, resource: string, reason: string}
+
+/**
+ * What the current review turn's transcript proves about its commands.
+ *
+ * `completed` holds commands that ran to an exit status the environment did not
+ * refuse. `refused` holds commands whose dispatch result carried a NON-advisory
+ * typed denial: the sandbox or an unavailable approval surface said no, which
+ * no reviewer effort moves. An advisory denial is a gate blocking a command by
+ * design, so the reviewer could have gathered evidence another way, and that
+ * command is simply absent from both lists.
+ *
+ * The refusal is read from the dispatcher's `burin.tool_policy_denial.v1`
+ * record, never from the command's output. For a refusal inside a child that
+ * ran, that record is itself recognized from the child's output, once, by
+ * `os_permission_denial` in `lib/tools/run-dispatch-result.harn`; no process
+ * channel reports an in-child EACCES as a typed fact.
+ *
+ * A command that both completed and was refused in the same turn counts as
+ * completed: it did run.
+ *
+ * A denial on a registered optional side channel, such as `logger` reaching
+ * `/dev/log`, does not refuse a command that exited with a recorded status.
+ * That command is completed and the denial is kept in `side_channel_denials`.
+ * The same denial on a command with no recorded exit is still a refusal.
+ */
+pub type ReviewCommandEvidence = {
+  completed: list<string>,
+  refused: list<ReviewRefusedCommand>,
+  /** Each completed command's last exit status, keyed by the command. */
+  exits: dict,
+  /** Each completed command's side-channel denials, keyed by the command. */
+  side_channel_denials: dict,
+}
+
+/** A review turn that dispatched no command. */
+pub const REVIEW_NO_COMMAND_EVIDENCE: ReviewCommandEvidence = {
+  completed: [],
+  refused: [],
+  exits: {},
+  side_channel_denials: {},
+}
+
+fn review_refusal_reason(denial: dict) -> string {
+  const gate = to_string(denial?.gate ?? "").trim()
+  const risk_class = to_string(denial?.risk_class ?? "").trim()
+  const resource = to_string(denial?.resource ?? "").trim()
+  const named = risk_class ? "${gate}: ${risk_class}" : gate
+  return resource ? "${named} over ${resource}" : named
+}
+
+/** The environment's refusal on one dispatched command row, or `nil`. */
+fn review_row_refusal(row: dict, started: dict) -> ReviewRefusedCommand? {
+  const denial = tool_result_policy_denial_from_record(row.data ?? {})
+  if denial == nil || denial.advisory != false {
+    return nil
+  }
+  // A side-channel denial refuses only a command that did not complete; one
+  // that did is classified below and keeps the denial as a note.
+  if sandbox_denial_side_channel(denial) && review_row_completed(row) {
+    return nil
+  }
+  // A background command's terminal row names the host's wrapper, so it is
+  // identified by the start it joins, exactly as a completion is.
+  const joined = ["wait_command", "poll_command"].contains(row.name) ? to_string(
+    started[to_string(row.data?.run_outcome?.handle_id ?? "")] ?? "",
+  ) : ""
+  const command = joined ? joined : to_string(denial?.command ?? "").trim()
+  return {command: command, reason: review_refusal_reason(denial)}
+}
+
+/** Whether a dispatched row recorded a terminal exit status for its command. */
+fn review_row_completed(row: dict) -> bool {
+  if row.outcome != "ok" || row.data?.run_outcome?.schema != "burin.tool_run_outcome.v1" {
+    return false
+  }
+  const outcome = tool_result_run_outcome_from_record(row.data)
+  return ["succeeded", "failed"].contains(outcome.command_status)
+    && type_of(row.data?.run_outcome?.exit_code) == "int"
+}
+
+/** The side-channel denial a completed row carries, as a note, or none. */
+fn review_row_side_channel_denials(row: dict) -> list<ReviewSideChannelDenial> {
+  const denial = tool_result_policy_denial_from_record(row.data ?? {})
+  const channel = sandbox_denial_side_channel(denial)
+  guard channel else {
+    return []
+  }
+  return [
+    {
+      channel: channel,
+      resource: to_string(denial?.resource ?? ""),
+      reason: review_refusal_reason(denial ?? {}),
+    },
+  ]
+}
+
+/** Classify the current review turn's dispatched commands. */
+pub fn review_command_evidence(messages: list) -> ReviewCommandEvidence {
+  let commands: list<string> = []
+  let refused: list<ReviewRefusedCommand> = []
+  let started: dict = {}
+  let exits: dict = {}
+  let side_channels: dict = {}
+  for row in agent_transcript_normalize(messages) {
+    // Native context directives share the user role, but carry storage-only
+    // directive identities. They do not start another person's review turn.
+    const directives = row.raw?._harn_directive_ids
+    const harness_directive = type_of(directives) == "list" && len(directives) > 0
+    if row.kind == "user" && !harness_directive {
+      commands = []
+      refused = []
+      started = {}
+      exits = {}
+      side_channels = {}
+    }
+    if row.kind != "tool_result" || row.origin != "dispatch" {
+      continue
+    }
+    if !["run", "verify", "wait_command", "poll_command"].contains(row.name) {
+      continue
+    }
+    // A refusal is read before the outcome gate: a pre-spawn refusal is a
+    // failed dispatch with no exit status, and is still a refusal.
+    const refusal = review_row_refusal(row, started)
+    if refusal != nil {
+      if refusal.command && !refused.any({ entry -> entry.command == refusal.command }) {
+        refused = refused + [refusal]
+      }
+      continue
+    }
+    if row.outcome != "ok" {
+      continue
+    }
+    const facts = row.data?.run_outcome
+    if facts?.schema != "burin.tool_run_outcome.v1" {
+      continue
+    }
+    // Use the producer's decoder without a prose fallback.
+    const outcome = tool_result_run_outcome_from_record(row.data)
+    const handle = to_string(outcome.handle_id ?? "")
+    if ["run", "verify"].contains(row.name) && outcome.command_status == "running"
+      && handle
+      && outcome.command {
+      const previous = started[handle]
+      started[handle] = previous == nil || previous == outcome.command ? outcome.command : ""
+    }
+    if !["succeeded", "failed"].contains(outcome.command_status)
+      || type_of(facts?.exit_code) != "int" {
+      continue
+    }
+    // A terminal handle must join a start in this same review turn. Its host
+    // descriptor can include a shell wrapper absent from the original request.
+    const command = ["wait_command", "poll_command"].contains(row.name) ? to_string(
+      started[handle] ?? "",
+    ) : outcome.command
+    if command && !commands.contains(command) {
+      commands = commands + [command]
+    }
+    if command {
+      exits[command] = facts?.exit_code
+      // Read with the exit status it travels with: the latest completion.
+      side_channels[command] = review_row_side_channel_denials(row)
+    }
+  }
+  return {
+    completed: commands,
+    refused: refused.filter({ entry -> !commands.contains(entry.command) }),
+    exits: exits,
+    side_channel_denials: side_channels,
+  }
+}
+
+/**
+ * The sentence a reader gets for a finding that is not verified.
+ *
+ * Named here rather than left to the model so the three states always read
+ * differently. A refusal with no reason still says it was refused, because the
+ * fact that the reviewer was not allowed to check is the load-bearing half.
+ */
+pub fn review_verification_reason(
+  verification: string,
+  evidence_command: string,
+  refusal_reason: string,
+) -> string {
+  if verification == "verified" {
+    return ""
+  }
+  if verification == "refused" {
+    const named = refusal_reason ? refusal_reason : "the reviewer was not permitted to run it"
+    return "the evidence command was refused: ${named}"
+  }
+  if !evidence_command {
+    return "the finding named no evidence command, so nothing was run"
+  }
+  return "the evidence command was named but not reported as run"
+}
+
+/** A finding's verification once the transcript has been consulted, and why. */
+pub type ReviewEvidenceVerdict = {verification: string, reason: string}
+
+/**
+ * Overrule a finding's verification from what this turn's transcript proves
+ * about its evidence command, or `nil` when the finding's own claim stands.
+ *
+ * A command that completed keeps the claim. A command the environment refused
+ * is `refused` whatever the model claimed: the model's `evidence_refused` flag
+ * is a self-report, and the dispatcher's typed denial is the fact (bc#8060).
+ * A claimed verification with neither is `unverified`.
+ */
+pub fn review_evidence_verdict(
+  evidence_command: string,
+  claimed_verified: bool,
+  evidence: ReviewCommandEvidence,
+) -> ReviewEvidenceVerdict? {
+  if evidence.completed.contains(evidence_command) {
+    return nil
+  }
+  const refusal = evidence.refused.find({ entry -> entry.command == evidence_command })
+  if refusal != nil {
+    return {
+      verification: "refused",
+      reason: review_verification_reason("refused", evidence_command, refusal.reason),
+    }
+  }
+  guard claimed_verified else {
+    return nil
+  }
+  return {
+    verification: "unverified",
+    reason: "No matching completed command is recorded in this review turn.",
+  }
+}
+
+/** Commands the current transcript proves actually finished after its latest user message. */
+pub fn review_executed_commands(messages: list) -> list<string> {
+  return review_command_evidence(messages).completed
+}
+
+/** How many path operands one emit asks git about; more is a pasted script, not evidence. */
+const TRACKED_OPERAND_LIMIT: int = 200
+
+/**
+ * The path operands of `commands` that git tracks at the reviewed head.
+ *
+ * Asked of `git ls-files` rather than of the filesystem, so a script the
+ * reviewer wrote into the checkout is not mistaken for the project's own. An
+ * answer git could not give is the empty list, which classifies every command
+ * as inspection: the direction that cannot withhold approval by mistake.
+ */
+pub fn review_tracked_operands(harness: Harness, commands: list<string>) -> list<string> {
+  let candidates: list<string> = []
+  for command in commands {
+    for line in to_string(command ?? "").split("\n") {
+      for segment in command_policy_shell_segments(line) {
+        for word in review_command_words(segment) {
+          let path = word
+          while path.starts_with("./") {
+            path = path[2:]
+          }
+          if regex_match("^[A-Za-z0-9_][A-Za-z0-9_./-]*$", path) != nil
+            && !candidates.contains(path)
+            && len(candidates) < TRACKED_OPERAND_LIMIT {
+            candidates = candidates + [path]
+          }
+        }
+      }
+    }
+  }
+  if len(candidates) == 0 {
+    return []
+  }
+  const result = try {
+    host_process_run(harness, ["git", "ls-files", "--cached", "--"] + candidates)
+  }
+  if !is_ok(result) {
+    return []
+  }
+  const value = unwrap(result)
+  if (value?.exit_code ?? -1) != 0 {
+    return []
+  }
+  let tracked: list<string> = []
+  for line in to_string(value?.stdout ?? "").split("\n") {
+    if line.trim() != "" {
+      tracked = tracked + [line.trim()]
+    }
+  }
+  return tracked
+}

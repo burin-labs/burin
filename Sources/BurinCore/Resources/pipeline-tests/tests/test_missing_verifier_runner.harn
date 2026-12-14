@@ -1,0 +1,439 @@
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+// tests/test_missing_verifier_runner.harn
+//
+// A check Burin chose whose runner is not installed is retired (bc#9348). On a
+// Mac with `python3` and no `python`, the project check was `python -m pytest`;
+// its red run vetoed every closing report, so no session finished (bc#9374
+// exact cohort: 0 of 30 trials completed). Reporting it as unavailable told the
+// model what happened; retiring it lets the session end.
+import {
+  active_session_goal_id,
+  session_goal_verify_command,
+} from "../../pipelines/lib/agent/session_goal"
+import { seed_session_goal_verify_command } from "../../pipelines/lib/runtime/agent-loop"
+import {
+  burin_completion_verification_gate,
+  headless_verify_seed_degraded_lane_no_veto,
+} from "../../pipelines/lib/runtime/completion-judge"
+import {
+  host_run_verify_command_once,
+} from "../../pipelines/lib/runtime/completion-judge-shards/project-verify-command"
+import {
+  missing_verifier_commands,
+  missing_verifier_commands_reset,
+  verifier_runner_known_missing,
+} from "../../pipelines/lib/runtime/test-runner-availability"
+import {
+  failed_verification_repair_nudge,
+} from "../../pipelines/lib/runtime/workflow/stage-policy-shards/write-recovery"
+import { handler_verify } from "../../pipelines/lib/tools/surface-run-result"
+import { in_goal_run, reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+import { with_empty_project } from "./workflow_runtime_test_helpers"
+
+/** Seed the verifier into the goal the way the turn activation does, inside its run. */
+fn seed_verify_command_in_run(harness: Harness, mode: string, session_id: string, task: string) {
+  return in_goal_run(
+    harness.agent,
+    session_id,
+    { -> seed_session_goal_verify_command(harness, mode, session_id, task) },
+  )
+}
+
+/** A runner no host installs, so the shell answers "command not found" for real. */
+const MISSING_RUNNER: string = "burin-missing-python-9348"
+
+const MISSING_RUNNER_COMMAND: string = "burin-missing-python-9348 -m pytest -q"
+
+fn override_key(session_id: string) -> string {
+  return "burin.host_run_verify.${session_id}.command_override"
+}
+
+/** Seed the goal the way a session does, from a scanner-chosen project check. */
+fn seed_project_check(harness: Harness, session_id: string, command: string) -> string {
+  reset_session_goal(harness.agent, session_id)
+  harness.runtime.store_set("burin.completion_gate.${session_id}.veto_count", nil)
+  harness.runtime.store_set(override_key(session_id), command)
+  const _ = with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [{capability: "runtime", method: "pipeline_input", result: {session_id: session_id}}],
+    { _ -> seed_verify_command_in_run(harness, "agent", session_id, "add subtract to calc.py") },
+  )
+  harness.runtime.store_set(override_key(session_id), nil)
+  return session_goal_verify_command(harness.agent, session_id)
+}
+
+fn run_verify_tool(harness: Harness, session_id: string) -> dict {
+  return with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [{capability: "runtime", method: "pipeline_input", result: {session_id: session_id}}],
+    { _ -> in_goal_run(harness.agent, session_id, { -> handler_verify(harness, {}) }) },
+  )
+}
+
+fn run_zero_tests_verify(harness: Harness, session_id: string) -> dict {
+  return with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {capability: "runtime", method: "pipeline_input", result: {session_id: session_id}},
+      {capability: "workspace", method: "project_root", result: "/workspace"},
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: 5,
+          success: false,
+          inline_output: "============================= test session starts ==============================\n"
+            + "collected 0 items\n\nno tests ran in 0.00s\n",
+        },
+      },
+    ],
+    { _ -> in_goal_run(harness.agent, session_id, { -> handler_verify(harness, {}) }) },
+  )
+}
+
+fn gate_after_red_verify(harness: Harness, session_id: string, command: string) {
+  const payload = {
+    transcript: json_stringify(
+      [
+        {role: "tool", name: "edit", content: "Updated calc.py"},
+        {
+          role: "tool",
+          name: "verify",
+          command: command,
+          content:
+            "Command failed (exit 127): ${command}\nzsh:1: command not found: ${MISSING_RUNNER}",
+        },
+        {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+      ],
+    ),
+    text: "<done>${done_sentinel()}</done>",
+    stop_reason: "sentinel",
+    session_id: session_id,
+  }
+  return with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        // A typed intent keeps the gate off the live task-intent classifier.
+        result: {
+          session_id: session_id,
+          task: "add a subtract function to calc.py",
+          task_intent: write_task_intent_fixture(),
+        },
+      },
+    ],
+    { _ -> burin_completion_verification_gate(harness, payload) },
+  )
+}
+
+/**
+ * An edit nothing checked gets one ask to check it another way, never a
+ * repair of the check that cannot start; the next stop over the same source
+ * is accepted.
+ */
+fn assert_one_ask_then_accepted(harness: Harness, session_id: string, command: string) {
+  const ask = gate_after_red_verify(harness, session_id, command)
+  assert_eq(type_of(ask), "string", json_stringify(ask))
+  assert(to_string(ask).contains("Do not run that check again"), to_string(ask))
+  assert_eq(gate_after_red_verify(harness, session_id, command), nil)
+  harness.runtime.store_set("burin.completion_gate.${session_id}.post_write_vetoes", nil)
+}
+
+/**
+ * The canonical path: the verify tool runs a scanner-chosen check whose runner
+ * is missing, the check is retired, and the completion gate asks once for
+ * another check of the edit, then accepts, instead of rejecting every closing
+ * report.
+ */
+pipeline test_a_missing_project_check_is_retired_and_completion_is_not_vetoed(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      missing_verifier_commands_reset(harness.runtime)
+      const sid = "missing-verifier-runner-retired"
+      harness.agent.open(sid)
+      // The state a project scan leaves: a check Burin chose, owned by the scan.
+      reset_session_goal(harness.agent, sid)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "add subtract to calc.py",
+        {
+          verify_command: MISSING_RUNNER_COMMAND,
+          verify_command_source: "project_scan",
+          source: "project_scan",
+        },
+      )
+      const text = to_string(run_verify_tool(harness, sid)?.text ?? "")
+      assert(text.starts_with("verifier unavailable: ${MISSING_RUNNER} not found"), text)
+      assert_eq(session_goal_verify_command(harness.agent, sid), "")
+      assert(
+        headless_verify_seed_degraded_lane_no_veto(
+          pick(harness, ["agent", "runtime"]),
+          sid,
+          "test",
+        ),
+        "a retired check must leave the typed no-verifier lane",
+      )
+      // Gate the retired state itself: a later seed may pick another check this
+      // host can run, and a check that never ran rightly vetoes.
+      assert_one_ask_then_accepted(harness, sid, MISSING_RUNNER_COMMAND)
+      // The next seed does not bring it back, whatever else it may choose.
+      assert(seed_project_check(harness, sid, MISSING_RUNNER_COMMAND) != MISSING_RUNNER_COMMAND)
+      reset_session_goal(harness.agent, sid)
+      missing_verifier_commands_reset(harness.runtime)
+    },
+  )
+}
+
+pipeline test_a_project_check_with_zero_tests_is_retired_without_a_completion_veto(
+  harness: Harness,
+) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "zero-tests-verifier-retired"
+      const command = "python3 -m pytest"
+      harness.agent.open(sid)
+      reset_session_goal(harness.agent, sid)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "add subtract to calc.py",
+        {verify_command: command, verify_command_source: "project_scan", source: "project_scan"},
+      )
+      const envelope = run_zero_tests_verify(harness, sid)
+      assert_eq(envelope.data.test_outcome.execution, "zero")
+      assert_eq(session_goal_verify_command(harness.agent, sid), "")
+      assert(
+        headless_verify_seed_degraded_lane_no_veto(
+          pick(harness, ["agent", "runtime"]),
+          sid,
+          "test",
+        ),
+        "an empty project suite cannot veto completion",
+      )
+      assert(
+        failed_verification_repair_nudge(
+          harness,
+          {session_id: sid, tool_results: [{tool_name: "verify", status: "ok", result: envelope}]},
+          true,
+        )
+          == nil,
+        "an empty inferred suite must not demand a repair edit",
+      )
+      assert(gate_after_red_verify(harness, sid, command) == nil)
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}
+
+pipeline test_a_declared_check_with_zero_tests_remains_an_unmet_requirement(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "zero-tests-verifier-declared"
+      const command = "python3 -m pytest"
+      harness.agent.open(sid)
+      reset_session_goal(harness.agent, sid)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "add subtract to calc.py",
+        {verify_command: command, source: "user"},
+      )
+      const envelope = run_zero_tests_verify(harness, sid)
+      assert_eq(envelope.data.test_outcome.execution, "zero")
+      assert_eq(
+        to_string(envelope.data.verifier_unavailable ?? ""),
+        "",
+        "a declared check is a real failure, not an unavailable project guess",
+      )
+      assert(
+        to_string(envelope.text ?? "").contains("collected 0 items"),
+        "the declared check retains the original zero-test diagnostics: ${envelope}",
+      )
+      assert_eq(session_goal_verify_command(harness.agent, sid), command)
+      assert(
+        !headless_verify_seed_degraded_lane_no_veto(
+          pick(harness, ["agent", "runtime"]),
+          sid,
+          "test",
+        ),
+        "a person's declared check must not be silently retired",
+      )
+      const decision = gate_after_red_verify(harness, sid, command)
+      assert(type_of(decision) != "string", "a failed check must not invent a stop refusal")
+      assert(decision?.confirm != false, "the stop must remain accepted")
+      harness.runtime.store_set("burin.completion_gate.${sid}.veto_count", nil)
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}
+
+pipeline test_host_zero_tests_retires_only_the_active_inferred_project_check(harness: Harness) {
+  const sid = "host-zero-tests-project-scan-retired"
+  const command = "python3 -m pytest"
+  const output = "collected 0 items\n\nno tests ran in 0.00s\n"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  harness.runtime.store_set("burin.completion_gate.${sid}.veto_count", nil)
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "add subtract to calc.py",
+    {verify_command: command, verify_command_source: "project_scan", source: "project_scan"},
+  )
+  const run = with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {capability: "runtime", method: "pipeline_input", result: {session_id: sid}},
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: 5,
+          success: false,
+          combined: output,
+          inline_output: output,
+        },
+      },
+    ],
+    { _ -> in_goal_run(harness.agent, sid, { -> host_run_verify_command_once(harness, command) }) },
+  )
+  assert_eq(run?.test_outcome?.execution, "zero", json_stringify(run))
+  assert_eq(run?.verifier_unavailable, "no_tests_collected", json_stringify(run))
+  assert_eq(session_goal_verify_command(harness.agent, sid), "")
+  assert(
+    headless_verify_seed_degraded_lane_no_veto(pick(harness, ["agent", "runtime"]), sid, "test"),
+    "host-oracle retirement must enter the existing inferred-check no-veto lane",
+  )
+  assert_eq(gate_after_red_verify(harness, sid, command), nil)
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_host_zero_tests_does_not_retire_a_project_check_matching_declared_input(
+  harness: Harness,
+) {
+  const sid = "host-zero-tests-declared-input-wins"
+  const command = "python3 -m pytest"
+  const output = "collected 0 items\n\nno tests ran in 0.00s\n"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  const _ = seed_session_goal(
+    harness.agent,
+    sid,
+    "add subtract to calc.py",
+    {verify_command: command, verify_command_source: "project_scan", source: "project_scan"},
+  )
+  const run = with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, verify_command: command},
+      },
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: 5,
+          success: false,
+          combined: output,
+          inline_output: output,
+        },
+      },
+    ],
+    { _ -> in_goal_run(harness.agent, sid, { -> host_run_verify_command_once(harness, command) }) },
+  )
+  assert_eq(run?.test_outcome?.execution, "zero", json_stringify(run))
+  assert_eq(run?.ok, false, json_stringify(run))
+  assert_eq(run?.verifier_unavailable, "", json_stringify(run))
+  assert(to_string(run?.body ?? "").contains("collected 0 items"), json_stringify(run))
+  assert_eq(session_goal_verify_command(harness.agent, sid), command)
+  reset_session_goal(harness.agent, sid)
+}
+
+/**
+ * A check a person declared is theirs: it is not retired. It still cannot
+ * start, so the gate never asks for its repair: the whole-turn falsifier
+ * (test_verifier_unavailable_turn) shows the model answers that with shims.
+ * It asks once for another check of the edit, then the run ends unverified.
+ */
+pipeline test_a_declared_check_with_a_missing_runner_is_not_retired(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      missing_verifier_commands_reset(harness.runtime)
+      const sid = "missing-verifier-runner-declared"
+      harness.agent.open(sid)
+      reset_session_goal(harness.agent, sid)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "add subtract",
+        {verify_command: MISSING_RUNNER_COMMAND, source: "user"},
+      )
+      const text = to_string(run_verify_tool(harness, sid)?.text ?? "")
+      assert(text.starts_with("verifier unavailable"), text)
+      assert_eq(session_goal_verify_command(harness.agent, sid), MISSING_RUNNER_COMMAND)
+      assert_one_ask_then_accepted(harness, sid, MISSING_RUNNER_COMMAND)
+      harness.runtime.store_set("burin.completion_gate.${sid}.veto_count", nil)
+      reset_session_goal(harness.agent, sid)
+      missing_verifier_commands_reset(harness.runtime)
+    },
+  )
+}
+
+/** Only the command's own runner retires it; a tool the tests call does not. */
+pipeline test_a_missing_tool_inside_the_tests_does_not_retire_the_check(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      missing_verifier_commands_reset(harness.runtime)
+      const run = host_run_verify_command_once(harness, "${MISSING_RUNNER}-auto -m pytest")
+      assert(!(run?.ok ?? true), json_stringify(run))
+      assert(
+        missing_verifier_commands(
+          harness.runtime,
+          active_session_goal_id(pick(harness, ["env", "agent"])),
+        )
+          .contains("${MISSING_RUNNER}-auto"),
+      )
+      assert(
+        verifier_runner_known_missing(
+          harness.runtime,
+          active_session_goal_id(pick(harness, ["env", "agent"])),
+          "${MISSING_RUNNER}-auto -m pytest",
+        ),
+      )
+      assert(
+        !verifier_runner_known_missing(
+          harness.runtime,
+          active_session_goal_id(pick(harness, ["env", "agent"])),
+          "python3 -m pytest",
+        ),
+      )
+      assert(
+        !verifier_runner_known_missing(
+          harness.runtime,
+          active_session_goal_id(pick(harness, ["env", "agent"])),
+          "make test && ${MISSING_RUNNER}-auto",
+        ),
+      )
+      missing_verifier_commands_reset(harness.runtime)
+    },
+  )
+}

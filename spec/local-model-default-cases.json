@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    { "name": "unmeasured", "served": null, "expected": "preferred" },
+    { "name": "variant wins", "served": ["preferred", "qc"], "expected": "preferred" },
+    { "name": "installed QC default", "served": ["qc"], "expected": "qc" },
+    { "name": "Ollama latest alias", "served": ["untagged:latest"], "expected": "untagged" },
+    { "name": "different tag", "served": ["preferred-other"], "expected": "preferred" },
+    { "name": "unsupported model", "served": ["unsupported:7b"], "expected": "preferred" },
+    { "name": "empty runtime", "served": [], "expected": "preferred" },
+    { "name": "another measured runtime", "provider": "other", "served": ["other-qc"], "expected": "other-qc" },
+    { "name": "latest alias is Ollama-only", "provider": "other", "served": ["other-qc:latest"], "expected": "preferred" }
+  ]
+}

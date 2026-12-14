@@ -1,0 +1,97 @@
+import { parse_json_or_nil } from "../../../pipelines/lib/types/coerce"
+
+fn source_extensions_schema(fs: HarnessFs) -> dict {
+  for path in [
+    "../../../contracts/source_extensions.json",
+    "Sources/BurinCore/Resources/contracts/source_extensions.json",
+  ] {
+    const raw = try {
+      fs.read_text(path)
+    } catch {
+      ""
+    }
+    if raw {
+      return parse_json_or_nil(raw) ?? {}
+    }
+  }
+  return {}
+}
+
+fn source_extension_enum(fs: HarnessFs) -> list {
+  const schema = source_extensions_schema(fs)
+  const properties = schema["properties"] ?? {}
+  const contract = properties["source_extensions"] ?? {}
+  const items = contract["items"] ?? {}
+  return items["enum"] ?? []
+}
+
+fn language_catalog_entries(fs: HarnessFs) -> list {
+  for path in [
+    "../../../pipelines/data/language-catalog.json",
+    "Sources/BurinCore/Resources/pipelines/data/language-catalog.json",
+  ] {
+    const raw = try {
+      fs.read_text(path)
+    } catch {
+      ""
+    }
+    if raw {
+      return parse_json_or_nil(raw) ?? []
+    }
+  }
+  return []
+}
+
+fn canon_pack_manifest(fs: HarnessFs) -> list {
+  for path in [
+    "../../../pipelines/data/canon-packs.json",
+    "Sources/BurinCore/Resources/pipelines/data/canon-packs.json",
+  ] {
+    const raw = try {
+      fs.read_text(path)
+    } catch {
+      ""
+    }
+    if raw {
+      const manifest = parse_json_or_nil(raw) ?? {}
+      return manifest?.packs ?? []
+    }
+  }
+  return []
+}
+
+fn canonical_source_extensions(fs: HarnessFs) -> list {
+  const catalog = language_catalog_entries(fs)
+  const catalog_ids = catalog.map({ entry -> to_string(entry?.id ?? "").lower() })
+  let exts = catalog.flat_map({ entry -> entry?.extensions ?? [] }).map(
+    { x -> (x ?? "").replace(".", "").lower() },
+  )
+    .filter({ s -> s != "" })
+  for pack in canon_pack_manifest(fs) {
+    const pack_id = to_string(pack?.id ?? "").lower()
+    if !catalog_ids.contains(pack_id) {
+      continue
+    }
+    for ext in pack?.extensions ?? [] {
+      const normalized = (ext ?? "").replace(".", "").lower()
+      if normalized && !exts.contains(normalized) {
+        exts = exts + [normalized]
+      }
+    }
+  }
+  return unique(exts)
+}
+
+pipeline test_source_extensions_match_schema_enum(harness: Harness, task: any) {
+  const expected = source_extension_enum(harness.fs)
+  const actual = canonical_source_extensions(harness.fs)
+  assert(len(expected) > 0, "source_extensions schema must declare enum constants")
+  assert(len(actual) == len(expected), "canonical source extension count must match schema enum")
+  for ext in actual {
+    assert(type_of(ext) == "string", "canonical source extensions must be strings")
+  }
+  for ext in expected {
+    assert(type_of(ext) == "string", "source_extensions schema enum must contain strings")
+    assert(actual.contains(ext), "canonical source extensions missing schema enum value '${ext}'")
+  }
+}

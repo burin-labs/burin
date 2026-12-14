@@ -1,0 +1,1474 @@
+import { SchemaContractFailure } from "std/schema"
+import { context_profile_root } from "../context/context-profile"
+import { bundled_skill_registry } from "../host/adapter"
+import { host_pipeline_input } from "../host/runtime"
+import { as_dict, as_list } from "../types/coerce"
+import { ReviewChangedFile } from "../types/review-changed-file"
+import { ReviewContextCensus } from "../types/review-context-census"
+import { ReviewOwnershipExecutionCensus } from "../types/review-ownership"
+import {
+  ToolHandlerDispatchResult,
+  tool_handler_completed,
+  tool_handler_rejected,
+} from "../types/tool-handler-result"
+import { deliverable_staging_path, stage_deliverable, staged_deliverable } from "./deliverable-loop"
+import { ReviewAnchorSource, ReviewChangeWitness } from "./review-anchor"
+import {
+  ReviewCandidateCorrection,
+  ReviewCandidatePreparationError,
+  ReviewCandidateResolution,
+  correct_review_candidates,
+  retain_review_candidates,
+  review_candidate_correction_feedback,
+  review_candidate_correction_history,
+  stage_review_candidates,
+} from "./review-candidates"
+/**
+ * The review-mode findings receipt: one schema, one owner, one writer.
+ *
+ * Review mode's whole product output is this file. Everything about its shape
+ * lives here — the schema string, the per-finding normalization, the severity
+ * vocabulary, and the single `harness.fs.write_text` that persists it. The
+ * host passes in the PR identity facts it already fetched (`--from-pr` shelled
+ * `gh pr view`) and the destination path; it does not build, validate, or
+ * reshape a finding.
+ *
+ * WHY THE RECEIPT ALWAYS RECORDS AN UNVERIFIED FINDING RATHER THAN DROPPING IT
+ *
+ * A finding is `verified: true` only when the runtime, not the model, judged
+ * its evidence able to withhold approval: a completed command whose argv
+ * kind (`review_evidence_kind_of`) is a reproduction, or a project check that
+ * failed. Reading, searching, or inline code is `inspection` and never sets
+ * it, whatever the command printed (bc#10059). The
+ * tempting alternative — keep the verified findings and discard the rest —
+ * makes a review whose evidence step silently failed indistinguishable from a
+ * review of a clean pull request. Both would write `findings: []`. So an
+ * unverified finding stays in the receipt with `verified: false` and is
+ * counted separately, and a reader can always tell "nothing was wrong" from
+ * "nothing could be checked".
+ */
+import {
+  ReviewCommandEvidence,
+  ReviewRefusedCommand,
+  review_command_evidence,
+  review_tracked_operands,
+} from "./review-command-evidence"
+pub import { review_verification_reason } from "./review-command-evidence"
+import { normalize_review_contract_citation } from "./review-contract-citation"
+import {
+  ReviewDiffCoverage,
+  ReviewDiffInput,
+  review_diff_coverage,
+  review_diff_delivery_complete,
+  review_diff_input,
+} from "./review-diff-completeness"
+import { review_diff_progress } from "./review-diff-progress"
+import { REVIEW_EVIDENCE_NONE } from "./review-evidence-kind"
+pub import {
+  REVIEW_VERIFICATIONS,
+  ReviewFinding,
+  ReviewFindingAttribution,
+  ReviewFindingInstance,
+  ReviewFindingRejection,
+  ReviewTradeoffOutcome,
+  review_finding_decided,
+  review_finding_with_evidence,
+  review_finding_with_evidence_gate,
+  review_finding_with_tradeoff,
+} from "./review-finding"
+pub import { AnchoredReviewFindings, anchor_review_findings } from "./review-finding-anchor"
+import {
+  ReviewFindingDistinction,
+  distinct_from_refusal,
+  normalize_review_rule,
+  open_rules_by_file,
+} from "./review-finding-distinction"
+import { review_anchor_sources_for_input, review_prompt_context } from "./review-input-context"
+import {
+  PreviousReviewRound,
+  PriorFindingResolution,
+  PriorReviewFinding,
+  REVIEW_PRIOR_FINDINGS_SCHEMA,
+  no_previous_round,
+  normalize_prior_finding_resolutions,
+  previous_round_prompt_block,
+  prior_finding_rule,
+  prior_findings_needing_recheck,
+  prior_findings_prompt_block,
+  prior_resolution_refusal_reason,
+  validate_prior_review_findings,
+} from "./review-prior-findings"
+import {
+  ReviewReaderFinding,
+  review_ownership_execution,
+  review_parallel_readers,
+  review_reader_candidates,
+} from "./review-readers"
+import { review_repo_rules } from "./review-repo-rules"
+import { normalize_review_regression, review_round_prompt_block } from "./review-round-budget"
+import { review_findings_in_round_scope } from "./review-round-scope"
+import { review_declared_tradeoffs } from "./review-stated-tradeoffs"
+
+/** The receipt schema identifier. Consumers pin this exact string. */
+pub const REVIEW_RECEIPT_SCHEMA: string = "burin.review_findings.v4"
+
+const REVIEW_RECEIPT_WRITE_KEY: string = "burin.review.receipt-write"
+
+pub fn reset_review_receipt_write(runtime: HarnessRuntime) -> nil {
+  runtime.store_set(REVIEW_RECEIPT_WRITE_KEY, nil)
+  return nil
+}
+
+pub const REVIEW_ATTRIBUTION_CAUSES: list<string> = ["change_caused", "inherited", "unknown"]
+
+/**
+ * The closed severity vocabulary. Anything else a model invents normalizes to
+ * `unknown` rather than being passed through, so a downstream count can never
+ * be split across a typo.
+ */
+pub const REVIEW_SEVERITIES: list<string> = [
+  "issue",
+  "suggestion",
+  "nitpick",
+  "question",
+  "todo",
+  "praise",
+]
+
+const UNKNOWN_SEVERITY: string = "unknown"
+
+/**
+ * Finding totals, split by verification state and by severity.
+ *
+ * The severity fields are spelled out rather than held in a map because the
+ * vocabulary is closed. A map would let a severity the code never intended to
+ * produce appear in a count, and would make a reader check at runtime what the
+ * type can state outright.
+ */
+pub struct ReviewFindingCounts {
+  total: int
+  verified: int
+  unverified: int
+  /** Findings whose evidence command the harness would not let the reviewer run. */
+  refused: int
+  blocking: int
+  issue: int
+  suggestion: int
+  nitpick: int
+  question: int
+  todo: int
+  praise: int
+  unknown: int
+}
+
+/** The PR identity facts and destination the host injects for a review run. */
+pub struct ReviewContext {
+  receipt_path: string
+  pr: string
+  repository: string
+  head_sha: string
+  model: string
+  provider: string
+  /** Complete evidence when the host supplies it; prompt text is a fallback. */
+  diff: string
+  diff_input: ReviewDiffInput
+  /** Complete changed-file snapshots captured by the host before review tools ran. */
+  anchor_sources: list<ReviewAnchorSource>
+  /**
+   * Every file the change touches, supplied rather than re-derived.
+   *
+   * Host-measured inventory is authoritative even when only a prompt-cut diff
+   * was supplied. Empty means the host did not supply it, which
+   * `review_changed_file_paths` reports rather than papers over.
+   */
+  changed_files: list<ReviewChangedFile>
+  prior_findings: list<PriorReviewFinding>
+  previous_round: PreviousReviewRound
+  /** The `Stated tradeoff:` ids the pull request's body declares (`review-stated-tradeoffs`). */
+  declared_tradeoffs: list<string>
+}
+
+/**
+ * The size of the change this receipt reviewed.
+ *
+ * Recorded because nothing else records it. The run envelope reports no diff
+ * measurement under any name, so every diff column on the review scorecard read
+ * `null` until this existed — and the loop policy had already measured the diff
+ * to size its own budget, so the number was computed and then thrown away.
+ */
+pub struct ReviewDiffFacts {
+  files: int
+  hunks: int
+  lines: int
+}
+
+/**
+ * Measure the change under review.
+ *
+ * File headers are counted from `diff --git` rather than `+++`, because `+++`
+ * is a file header only before the first hunk; inside one it is an ordinary
+ * added line whose text happens to start with two plus signs. The same trap
+ * cost `diff_line_index` a whole hunk's line numbering once, and a miscount
+ * here is cheaper but silent.
+ */
+pub fn review_diff_facts(diff: string) -> ReviewDiffFacts {
+  let files = 0
+  let hunks = 0
+  let lines = 0
+  let in_hunk = false
+  for raw_line in to_string(diff ?? "").split("\n") {
+    if raw_line.starts_with("diff --git ") {
+      files = files + 1
+      in_hunk = false
+      continue
+    }
+    if raw_line.starts_with("@@ ") {
+      hunks = hunks + 1
+      in_hunk = true
+      continue
+    }
+    if !in_hunk {
+      continue
+    }
+    if raw_line.starts_with("+") || raw_line.starts_with("-") {
+      lines = lines + 1
+    }
+  }
+  // A diff carrying hunks but no `diff --git` header is a fragment, not an
+  // empty change: a whole-pull-request diff always has the header, but a
+  // caller reviewing a working tree may hand over one file's hunks alone.
+  // Counting it as zero files would size a real review at the floor.
+  if files == 0 && hunks > 0 {
+    files = 1
+  }
+  return ReviewDiffFacts {files: files, hunks: hunks, lines: lines}
+}
+
+/**
+ * Which files the change touches, in the order the diff names them.
+ *
+ * The `b/` side, because that is the path a finding is anchored to and the path
+ * a reader opens. The `a/` side is the fallback so a rename or a delete is still
+ * named: a file the change removed is a file the coverage has to account for,
+ * and dropping it would quietly shrink the denominator a partial reports
+ * against.
+ */
+pub fn review_diff_files(diff: string) -> list<string> {
+  let files: list<string> = []
+  for raw_line in to_string(diff ?? "").split("\n") {
+    if !raw_line.starts_with("diff --git ") {
+      continue
+    }
+    const parts = raw_line.slice(len("diff --git ")).split(" ")
+    if len(parts) < 2 {
+      continue
+    }
+    const b_side = to_string(parts[len(parts) - 1] ?? "")
+    const a_side = to_string(parts[0] ?? "")
+    let chosen = b_side
+    if b_side.starts_with("b/") {
+      chosen = b_side.slice(2)
+    } else if a_side.starts_with("a/") {
+      chosen = a_side.slice(2)
+    }
+    if chosen && !files.contains(chosen) {
+      files = files + [chosen]
+    }
+  }
+  return files
+}
+
+/**
+ * How much of the change this receipt actually speaks to.
+ *
+ * bc#8366 requires a partial review to name what it covered and what it did
+ * not, and this is the strongest honest answer the harness can give: a file the
+ * receipt carries a finding for was demonstrably reached, and a file it does
+ * not is a file the reader must not treat as reviewed. It is deliberately NOT
+ * called "files read". The harness does not track reads, and a coverage number
+ * derived from something it cannot see would be the more comfortable claim and
+ * the less true one.
+ */
+pub struct ReviewCoverage {
+  /** Every file the diff touches. */
+  changed_files: list<string>
+  /** Files this receipt carries at least one finding for. */
+  files_with_findings: list<string>
+  /** Files this receipt says nothing about. Unreviewed unless the summary says otherwise. */
+  files_without_findings: list<string>
+}
+
+/**
+ * Decode the host's changed-file list, keeping only well-formed rows.
+ *
+ * A row with no path is dropped rather than carried as an empty name: a blank
+ * entry in a coverage list reads as a file nobody reviewed and there is no
+ * such file. An absent list decodes to empty, and the caller decides what
+ * empty means; it must never quietly become "this change touched nothing".
+ */
+fn read_changed_files(raw: unknown) -> list<ReviewChangedFile> {
+  let files: list<ReviewChangedFile> = []
+  if type_of(raw) != "list" {
+    return files
+  }
+  const rows: list<unknown> = raw
+  for entry in rows {
+    const row = as_dict(entry)
+    const path = to_string(row?.path ?? "").trim()
+    if path == "" {
+      continue
+    }
+    files = files
+      + [
+        ReviewChangedFile {
+          path: path,
+          diff_bytes: to_int(row?.diff_bytes ?? 0),
+          kind: to_string(row?.kind ?? "source").trim(),
+        },
+      ]
+  }
+  return files
+}
+
+/**
+ * The files a coverage report is written against.
+ *
+ * Prefers the host's measured list and falls back to parsing the prompt diff
+ * only when the host supplied none. The fallback is the old behaviour and it
+ * is WRONG on a truncated diff, which is why `review_changed_file_source`
+ * exists: the receipt says which of the two answered, so a short denominator
+ * can be recognised instead of believed.
+ */
+pub fn review_changed_file_paths(context: ReviewContext) -> list<string> {
+  if len(context.changed_files) == 0 {
+    return review_diff_files(context.diff)
+  }
+  let paths: list<string> = []
+  for file in context.changed_files {
+    if !paths.contains(file.path) {
+      paths = paths + [file.path]
+    }
+  }
+  return paths
+}
+
+/** Which of the two answers `review_changed_file_paths` used. */
+pub fn review_changed_file_source(context: ReviewContext) -> string {
+  if len(context.changed_files) == 0 {
+    return "parsed_from_prompt_diff"
+  }
+  return "host_measured_whole_diff"
+}
+
+/** Split the change's files by whether this receipt speaks to them. */
+pub fn review_coverage(changed: list<string>, findings: list<ReviewFinding>) -> ReviewCoverage {
+  let spoken: list<string> = []
+  for finding in findings {
+    const file = to_string(finding.file ?? "").trim()
+    if file && !spoken.contains(file) {
+      spoken = spoken + [file]
+    }
+    // A rule speaks to every file it has an instance in.
+    for instance in finding.instances {
+      if instance.file && !spoken.contains(instance.file) {
+        spoken = spoken + [instance.file]
+      }
+    }
+  }
+  let with_findings: list<string> = []
+  let without: list<string> = []
+  for file in changed {
+    if spoken.contains(file) {
+      with_findings = with_findings + [file]
+    } else {
+      without = without + [file]
+    }
+  }
+  return ReviewCoverage {
+    changed_files: changed,
+    files_with_findings: with_findings,
+    files_without_findings: without,
+  }
+}
+
+/**
+ * The persisted receipt envelope.
+ *
+ * `partial` and `terminal` are how a receipt the HARNESS wrote at the budget
+ * boundary is told apart from one the model wrote on purpose. They are added
+ * to the existing `v2` schema rather than minting a `v3` because they are the
+ * only fields whose absence has a correct legacy reading: before the forced
+ * terminal emit existed, a receipt on disk was always a receipt the model
+ * chose to write, so a reader that finds no `partial` key is right to treat
+ * the review as complete. Every other field a reader pins is unchanged, so
+ * `scripts/post-burin-review.ts` and the scorecard keep working untouched.
+ */
+pub struct ReviewReceipt {
+  schema: string
+  mode: string
+  generated_at: string
+  pr: string
+  repository: string
+  head_sha: string
+  model: string
+  provider: string
+  summary: string
+  /**
+   * The review's opening read of the change as a whole (bc#9687): what
+   * prompted it, whether this approach serves that goal, the main alternative
+   * and its tradeoff, and whether it builds what a library or an existing
+   * owner already provides. Empty on a partial receipt.
+   */
+  approach: string
+  /** True when this receipt cannot represent a complete review. */
+  partial: bool
+  diff_delivery: ReviewDiffCoverage
+  /** Why the review is incomplete; empty on a complete model-written receipt. */
+  terminal: string
+  /** How big the reviewed change was, as the loop policy measured it. */
+  diff: ReviewDiffFacts
+  /** Which of the change's files this receipt speaks to, and which it does not. */
+  coverage: ReviewCoverage
+  /**
+   * Every file the change touches, with its own diff size and whether it was
+   * a file a reviewer was asked to read.
+   *
+   * bc#9032: a run that spent its whole budget against one file used to say
+   * only that it covered none, leaving which file to be reconstructed from the
+   * repository afterwards. The sizes are here so the receipt answers that on
+   * its own.
+   */
+  changed_file_facts: list<ReviewChangedFile>
+  /**
+   * Where `coverage.changed_files` came from.
+   *
+   * `host_measured_whole_diff` is the answer taken from the complete diff.
+   * `parsed_from_prompt_diff` is the fallback, parsed from the text the model
+   * was shown, which is TRUNCATED: a denominator from that source can be
+   * short, and saying so is the difference between a reader noticing and a
+   * reader believing it.
+   */
+  changed_files_source: string
+  counts: ReviewFindingCounts
+  findings: list<ReviewFinding>
+  resolutions: list<PriorFindingResolution>
+  rejected: list<ReviewFindingRejection>
+  /** Candidates independently refuted by every checker, retained for audit. */
+  refuted: list<ReviewFindingRejection>
+  /** New non-blocking candidates omitted after the first review round. */
+  out_of_round: list<ReviewFindingRejection>
+  /** Explicit staged replacements retain the original and corrected claims. */
+  candidate_corrections: list<ReviewCandidateCorrection>
+  /**
+   * How this review's parallel readers were planned and how many returned;
+   * nil when it ran none. Read from this run's own session store when the
+   * receipt is built, so it can only describe the review that wrote it.
+   */
+  reader_routing: ReviewOwnershipExecutionCensus?
+}
+
+/** The outcome of persisting a receipt, so a failed write is named, not silent. */
+pub struct ReviewReceiptWrite {
+  ok: bool
+  path: string
+  error: string
+}
+
+/** Normalize a model-supplied severity into the closed vocabulary. */
+pub fn normalize_review_severity(raw: unknown) -> string {
+  const text = to_string(raw ?? "").trim().lower()
+  if REVIEW_SEVERITIES.contains(text) {
+    return text
+  }
+  return UNKNOWN_SEVERITY
+}
+
+/**
+ * Normalize one model-supplied finding into the typed row the receipt stores.
+ *
+ * Returns `nil` when the finding carries no claim, which is the only field
+ * without a defensible default: a row with an empty claim says nothing a
+ * reader could act on, and keeping it would inflate the finding count that
+ * precision is scored against.
+ */
+pub fn normalize_review_finding(raw: unknown) -> ReviewFinding? {
+  if type_of(raw) != "dict" {
+    return nil
+  }
+  const claim = to_string(raw?.claim ?? "").trim()
+  if !claim {
+    return nil
+  }
+  const evidence_command = to_string(raw?.evidence_command ?? "").trim()
+  // Nothing read here can verify a finding: not the model's `verified`, and
+  // not an `evidence_kind` on a staged row, which is a file in the workspace a
+  // review command could rewrite. Only `review_finding_with_evidence`, reading
+  // this turn's dispatch records, decides it (bc#10059).
+  const evidence_kind = REVIEW_EVIDENCE_NONE
+  const evidence_exit: int? = nil
+  const verified = false
+  // A refusal outranks the model's own `verified`. A command that was refused
+  // cannot have produced output showing the defect, so a run that reports both
+  // is reporting a contradiction, and the safe reading of a contradiction
+  // about evidence is that there is none.
+  // A staged row keeps a transcript-decided refusal; it can only lower a claim.
+  const refused = (raw?.evidence_refused ?? false) == true || raw?.verification == "refused"
+  const verification = if refused {
+    "refused"
+  } else if verified {
+    "verified"
+  } else {
+    "unverified"
+  }
+  const raw_attribution = as_dict(raw?.attribution)
+  const raw_cause = to_string(raw_attribution?.cause ?? "").trim()
+  const attribution_reason = to_string(raw_attribution?.reason ?? "").trim()
+  const attribution_evidence = to_string(raw_attribution?.evidence ?? "").trim()
+  const change = as_dict(raw_attribution?.change)
+  // A positive causality label can withhold approval, so it is not trusted
+  // without both the reasoning and the concrete observation behind it.
+  const supported_cause = raw_cause == "unknown" || (attribution_reason && attribution_evidence)
+  const cause =
+    REVIEW_ATTRIBUTION_CAUSES.contains(raw_cause) && supported_cause ? raw_cause : "unknown"
+  let distinctions: list<ReviewFindingDistinction> = []
+  for entry in to_list(raw?.distinct_from ?? []) {
+    const row = as_dict(entry)
+    distinctions = distinctions
+      + [
+        ReviewFindingDistinction {
+          rule: normalize_review_rule(row?.rule),
+          reason: to_string(row?.reason ?? "").trim(),
+        },
+      ]
+  }
+  return ReviewFinding {
+    file: to_string(raw?.file ?? "").trim(),
+    line: to_int(raw?.line ?? 0),
+    rule: normalize_review_rule(raw?.rule),
+    distinct_from: distinctions,
+    claim: claim,
+    severity: normalize_review_severity(raw?.severity),
+    evidence_command: evidence_command,
+    verified: verified && !refused,
+    verification: verification,
+    verification_reason: review_verification_reason(
+      verification,
+      evidence_command,
+      to_string(raw?.evidence_refusal_reason ?? "").trim(),
+    ),
+    quote: to_string(raw?.quote ?? "").trim(),
+    evidence_kind: evidence_kind,
+    evidence_exit: evidence_exit,
+    side_channel_denials: [],
+    ci_check: to_string(raw?.ci_check ?? "").trim(),
+    tradeoff: to_string(raw?.tradeoff ?? "").trim(),
+    contradicts_claim: (raw?.contradicts_claim ?? false) == true,
+    instances: normalize_review_finding_instances(
+      raw?.instances,
+      to_string(raw?.file ?? "").trim(),
+    ),
+    // Blocking is explicit; the runtime still decides whether it withholds.
+    blocking: (raw?.blocking ?? false) == true,
+    evidence_gate: "",
+    attribution: ReviewFindingAttribution {
+      cause: cause,
+      reason: attribution_reason,
+      evidence: attribution_evidence,
+      change: ReviewChangeWitness {
+        file: to_string(change?.file ?? "").trim(),
+        removed_line: to_string(change?.removed_line ?? "").trim(),
+        added_line: to_string(change?.added_line ?? "").trim(),
+      },
+      change_verified: false,
+    },
+    regression: normalize_review_regression(raw?.regression),
+    contract: normalize_review_contract_citation(raw),
+  }
+}
+
+/**
+ * Normalize the instances a finding lists under its rule.
+ *
+ * An instance that names no file is on the finding's own file: a rule that
+ * recurs within one file is the common case, and asking the model to repeat
+ * the path is one more field to get wrong. An instance with no quote, or one
+ * that is not even a record, is kept so the anchor step can refuse the
+ * finding by instance number; dropping it here would let a finding claim
+ * more locations than the receipt can stand behind.
+ */
+pub fn normalize_review_finding_instances(
+  raw: unknown,
+  file: string,
+) -> list<ReviewFindingInstance> {
+  if raw == nil {
+    return []
+  }
+  // Present but not a list is a claim in a shape the receipt cannot read,
+  // not an absence. It is kept as one instance with neither file nor quote,
+  // which the anchor step names as the malformed list and refuses on;
+  // reading it as "no instances" posted the primary and lost the claim.
+  if type_of(raw) != "list" {
+    return [ReviewFindingInstance {file: "", line: 0, quote: ""}]
+  }
+  let out: list<ReviewFindingInstance> = []
+  for entry in raw {
+    // A malformed entry is a claimed location too. It is kept as an
+    // instance with no quote, so the anchor step refuses the whole finding
+    // by instance number; dropped here, the rule would post with fewer
+    // locations than the model claimed, the one thing a rule must not do.
+    if type_of(entry) != "dict" {
+      out = out + [ReviewFindingInstance {file: file, line: 0, quote: ""}]
+      continue
+    }
+    const own_file = to_string(entry?.file ?? "").trim()
+    out = out
+      + [
+        ReviewFindingInstance {
+          file: own_file ? own_file : file,
+          line: to_int(entry?.line ?? 0),
+          quote: to_string(entry?.quote ?? "").trim(),
+        },
+      ]
+  }
+  return out
+}
+
+/** Normalize a model-supplied findings list, dropping only claimless rows. */
+pub fn normalize_review_findings(raw: unknown) -> list<ReviewFinding> {
+  if type_of(raw) != "list" {
+    return []
+  }
+  let out = []
+  for entry in raw {
+    const normalized = normalize_review_finding(entry)
+    if normalized != nil {
+      out = out + [normalized]
+    }
+  }
+  return out
+}
+
+/**
+ * The `rule` and `file` pairs this emit re-decided as still withholding.
+ *
+ * A finding restating one of these is not new information. The mechanism is
+ * already open, its thread is already withholding, and the resolution above
+ * already says so with evidence from this head. Raising it again opens a
+ * second thread for one defect, which no fix can then close in one round.
+ *
+ * On #8882 that is exactly what happened seven times to one rule. Each
+ * generation was a correct finding about a live defect, so nothing was ever
+ * withdrawn, and the pull request reached thirteen threads for two mechanisms.
+ * The reviewer could not see the repetition because identity was the sentence
+ * it rewrote each head; with a declared rule it can.
+ *
+ * Keyed on the rule alone, never on the file. One finding is one mechanism and
+ * its instances span whatever files that mechanism reaches, so the file is a
+ * location, not an identity. The packet also carries one file per fingerprint
+ * however many threads it holds, so a pair would miss the match whenever the
+ * restatement named a different instance.
+ *
+ * A slug two unrelated defects happened to share would fold the second, which
+ * is why the match also requires this same emit to have re-decided that exact
+ * fingerprint as open. The reviewer has to both carry the mechanism forward
+ * and restate it before anything is folded.
+ */
+fn carried_open_rules(
+  priors: list<PriorReviewFinding>,
+  resolutions: list<PriorFindingResolution>,
+) -> list<string> {
+  let open: list<string> = []
+  for resolution in resolutions {
+    if resolution.verdict != "still_open" && resolution.verdict != "unverified" {
+      continue
+    }
+    for prior in priors {
+      const rule = prior_finding_rule(prior.body)
+      if prior.fingerprint == resolution.fingerprint && rule != "" {
+        open = open + [rule]
+      }
+    }
+  }
+  return open
+}
+
+/** Every finding that may not open a second thread on its file, with the reason. */
+pub fn distinct_from_refusals(
+  findings: list<ReviewFinding>,
+  priors: list<PriorReviewFinding>,
+  resolutions: list<PriorFindingResolution>,
+) -> list<ReviewFindingRejection> {
+  const by_file = open_rules_by_file(priors, resolutions)
+  let rejected: list<ReviewFindingRejection> = []
+  for finding in findings {
+    const reason = distinct_from_refusal(finding, to_list(by_file[finding.file] ?? []))
+    if reason != "" {
+      rejected = rejected
+        + [
+          ReviewFindingRejection {
+            file: finding.file,
+            quote: finding.quote,
+            claim: finding.claim,
+            reason: reason,
+          },
+        ]
+    }
+  }
+  return rejected
+}
+
+/** Count findings by verification state and by severity. */
+pub fn review_finding_counts(findings: list<ReviewFinding>) -> ReviewFindingCounts {
+  let verified = 0
+  let refused = 0
+  let blocking = 0
+  let issue = 0
+  let suggestion = 0
+  let nitpick = 0
+  let question = 0
+  let todo = 0
+  let praise = 0
+  let unknown = 0
+  for finding in findings {
+    if finding.verified {
+      verified = verified + 1
+    }
+    if finding.verification == "refused" {
+      refused = refused + 1
+    }
+    if finding.blocking {
+      blocking = blocking + 1
+    }
+    match finding.severity {
+      "issue" -> { issue = issue + 1 }
+      "suggestion" -> { suggestion = suggestion + 1 }
+      "nitpick" -> { nitpick = nitpick + 1 }
+      "question" -> { question = question + 1 }
+      "todo" -> { todo = todo + 1 }
+      "praise" -> { praise = praise + 1 }
+      _ -> { unknown = unknown + 1 }
+    }
+  }
+  return ReviewFindingCounts {
+    total: len(findings),
+    verified: verified,
+    unverified: len(findings) - verified,
+    refused: refused,
+    blocking: blocking,
+    issue: issue,
+    suggestion: suggestion,
+    nitpick: nitpick,
+    question: question,
+    todo: todo,
+    praise: praise,
+    unknown: unknown,
+  }
+}
+
+/**
+ * Where a review writes when the caller named no destination.
+ *
+ * `emit_review` used to refuse whenever the host had projected no
+ * `receipt_path`, which made the receipt a caller precondition: an ordinary
+ * agent session that decided to review something could call the tool and get
+ * back "no review receipt path was configured for this run". The receipt is an
+ * OUTPUT contract, so the destination is resolved here rather than demanded of
+ * whoever started the turn.
+ *
+ * The name is fixed rather than stamped with a clock or a session id because
+ * two readers have to agree on it without talking: the tool handler writes the
+ * file and the review-mode completion gate stats it. A timestamp would give
+ * them different answers and the gate would veto a review that had in fact
+ * been written. A caller who wants a history names a path.
+ */
+pub const REVIEW_RECEIPT_DEFAULT_DIR: string = ".burin-reviews"
+
+/** The file name under `REVIEW_RECEIPT_DEFAULT_DIR`. */
+pub const REVIEW_RECEIPT_DEFAULT_NAME: string = "latest.json"
+
+/** The default receipt destination under a workspace root. */
+pub fn default_review_receipt_path(workspace_root: string) -> string {
+  const root = to_string(workspace_root ?? "").trim()
+  const base = root ? root : "."
+  return "${base}/${REVIEW_RECEIPT_DEFAULT_DIR}/${REVIEW_RECEIPT_DEFAULT_NAME}"
+}
+
+/**
+ * The review context implied by a host input and a workspace root.
+ *
+ * Split out from `review_context` so the defaulting rule can be exercised
+ * without a host: the shape decision is here, and the only thing the wrapper
+ * adds is where the two arguments come from.
+ */
+/** The tradeoffs the pull request's own body states, read from the gathered change intent. */
+fn review_pull_request_tradeoffs(raw: unknown) -> list<string> {
+  const intent = as_dict(as_dict(raw)?.change_intent)
+  let declared: list<string> = []
+  for entry in as_list(intent?.entries ?? []) {
+    const row = as_dict(entry) ?? {}
+    if to_string(row?.kind ?? "") != "issue" {
+      declared = declared + review_declared_tradeoffs(to_string(row?.body ?? ""))
+    }
+  }
+  return declared
+}
+
+pub fn review_context_for_input(
+  input: dict,
+  workspace_root: string,
+) -> Result<ReviewContext, SchemaContractFailure> {
+  // `host_pipeline_input` returns `dict<string, unknown>`, so the nested review
+  // block has to be narrowed rather than annotated. Annotating it as `dict`
+  // typechecks and then reads as empty at runtime, which presented as a
+  // correctly configured run whose receipt path was silently blank.
+  const review = as_dict(input?.review)
+  const named = to_string(review?.receipt_path ?? "").trim()
+  const repository = to_string(review?.repository ?? "").trim()
+  // The host leaves local-diff identity empty; its prior packet uses numeric zero.
+  const pr = review?.pr == "" ? 0 : to_int(review?.pr ?? 0)
+  const head_sha = to_string(review?.head_sha ?? "").trim()
+  const whole_diff = to_string(review?.full_diff ?? "")
+  const raw_prior = review?.prior_findings
+    ?? {
+      schema: REVIEW_PRIOR_FINDINGS_SCHEMA,
+      repository: repository,
+      pr: pr,
+      head_sha: head_sha,
+      findings: [],
+    }
+  const prior = validate_prior_review_findings(raw_prior, repository, pr, head_sha)
+  if is_err(prior) {
+    return Err(unwrap_err(prior))
+  }
+  return Ok(
+    ReviewContext {
+      receipt_path: named ? named : default_review_receipt_path(workspace_root),
+      pr: to_string(review?.pr ?? "").trim(),
+      repository: repository,
+      head_sha: head_sha,
+      model: to_string(input?.selected_model ?? ""),
+      provider: to_string(input?.selected_provider ?? ""),
+      diff: whole_diff != "" ? whole_diff : to_string(review?.diff ?? ""),
+      diff_input: review_diff_input(review ?? {}),
+      anchor_sources: review_anchor_sources_for_input(input),
+      changed_files: read_changed_files(review?.changed_files),
+      prior_findings: unwrap(prior).findings,
+      previous_round: unwrap(prior).previous_round ?? no_previous_round(),
+      declared_tradeoffs: review_pull_request_tradeoffs(review?.context),
+    },
+  )
+}
+
+/**
+ * The typed review context the host injects, read once here.
+ *
+ * `receipt_path` is the only required field. The PR identity facts are
+ * optional because a review can be pointed at a working tree with no pull
+ * request behind it; the receipt then records them as empty rather than
+ * refusing to exist.
+ *
+ * THIS MUST BE CALLED FROM A PIPELINE BODY, NOT FROM A TOOL HANDLER. A handler
+ * running inside the VM cannot make the `runtime.pipeline_input` host call, so
+ * `host_pipeline_input` there silently falls back to an environment variable
+ * the headless runner never sets and returns an empty dict. Reading it at
+ * tool-definition time and capturing the result is what makes the receipt path
+ * reach the handler at all; doing it inside the handler produced a review that
+ * called `emit_review` on every iteration and wrote nothing every time.
+ */
+pub fn review_context(harness: Harness) -> Result<ReviewContext, SchemaContractFailure> {
+  return review_context_for_input(host_pipeline_input(harness.env), context_profile_root(harness))
+}
+
+/**
+ * Build the receipt envelope.
+ *
+ * `mode` is stamped in deliberately. It is what lets the host prove the run it
+ * asked for is the run that happened: `normalize_mode` falls back to `agent`
+ * for any word it does not recognize, so a mistyped `--mode` would otherwise
+ * run an ordinary agent turn and report success. A receipt that names its own
+ * mode turns that silent fallback into a failed assertion.
+ *
+ * Wall time is deliberately absent. The host already measures the turn it
+ * started, and a second clock inside the pipeline would only invite the two to
+ * disagree about the same run.
+ */
+pub fn build_review_receipt(
+  clock: HarnessClock,
+  context: ReviewContext,
+  anchored: AnchoredReviewFindings,
+  summary: string,
+  partial: bool = false,
+  terminal: string = "",
+  diff: ReviewDiffFacts? = nil,
+  raw_resolutions: unknown = [],
+  executed_commands: list<string> = [],
+  approach: string = "",
+  refused_commands: list<ReviewRefusedCommand> = [],
+  out_of_round: list<ReviewFindingRejection> = [],
+  reader_routing: ReviewOwnershipExecutionCensus? = nil,
+  delivery: ReviewDiffCoverage? = nil,
+) -> ReviewReceipt {
+  const findings = anchored.findings.map({ finding -> review_finding_with_evidence_gate(finding) })
+    .to_list()
+  const measured = diff ?? review_diff_facts(context.diff)
+  const delivered = delivery ?? review_diff_coverage(context.diff_input, [])
+  const named_terminal = to_string(terminal ?? "").trim()
+  return ReviewReceipt {
+    schema: REVIEW_RECEIPT_SCHEMA,
+    mode: "review",
+    generated_at: clock.date_iso(),
+    pr: context.pr,
+    repository: context.repository,
+    head_sha: context.head_sha,
+    model: context.model,
+    provider: context.provider,
+    summary: summary.trim(),
+    approach: to_string(approach ?? "").trim(),
+    partial: partial || !delivered.complete,
+    diff_delivery: delivered,
+    terminal: named_terminal != "" || delivered.complete ? named_terminal : delivered.wholeBytes
+      == nil ? "review_input_unavailable" : "review_patch_incomplete",
+    diff: measured,
+    coverage: review_coverage(review_changed_file_paths(context), findings),
+    changed_file_facts: context.changed_files,
+    changed_files_source: review_changed_file_source(context),
+    counts: review_finding_counts(findings),
+    findings: findings,
+    resolutions: normalize_prior_finding_resolutions(
+      raw_resolutions,
+      context.prior_findings,
+      context.head_sha,
+      executed_commands,
+      refused_commands,
+    ),
+    rejected: anchored.rejected,
+    refuted: [],
+    out_of_round: out_of_round,
+    candidate_corrections: [],
+    reader_routing: reader_routing,
+  }
+}
+
+/** Persist a receipt with its correction audit, returning a named write failure. */
+pub fn write_review_receipt(
+  fs: HarnessFs,
+  path: string,
+  receipt: ReviewReceipt,
+) -> ReviewReceiptWrite {
+  if !path {
+    return ReviewReceiptWrite {
+      ok: false,
+      path: "",
+      error: "no review receipt path was configured for this run",
+    }
+  }
+  const written = try {
+    const staged = staged_deliverable(fs, path, "${receipt.pr}@${receipt.head_sha}")
+    const history = review_candidate_correction_history(staged)
+    let published: ReviewReceipt = receipt
+    published.candidate_corrections = history.rows
+    if history.invalid {
+      published.partial = true
+      published.terminal = "invalid_candidate_corrections"
+    }
+    fs.write_text(path, json_stringify(published) + "\n")
+  }
+  if !is_ok(written) {
+    // A concrete write failure lets the reviewer report its obstacle.
+    return ReviewReceiptWrite {
+      ok: false,
+      path: path,
+      error: "could not write the review receipt to ${path}: ${to_string(written)}",
+    }
+  }
+  // A durable receipt retires staging; cleanup cannot invalidate the receipt.
+  const _ = try {
+    fs.delete(deliverable_staging_path(path))
+  }
+  return ReviewReceiptWrite {ok: true, path: path, error: ""}
+}
+
+/** Bind staged candidates to this exact review in the generic deliverable store. */
+pub fn review_staging_identity(context: ReviewContext) -> string {
+  return "${context.pr}@${context.head_sha}"
+}
+
+/** Where a review stages findings for the destination it will write. */
+pub fn review_staging_path(receipt_path: string) -> string {
+  return deliverable_staging_path(receipt_path)
+}
+
+/** Persist the findings a turn confirmed, so a forced terminal emit is not empty-handed. */
+pub fn stage_review_findings(
+  fs: HarnessFs,
+  context: ReviewContext,
+  findings: list<ReviewFinding>,
+) -> bool {
+  return stage_review_candidates(
+    fs,
+    context.receipt_path,
+    review_staging_identity(context),
+    review_candidates_for_retry(fs, context, findings),
+  )
+}
+
+/**
+ * Reader and contract-join findings that quote a changed line, as pending blocking candidates.
+ *
+ * The lead used to decide alone which reader findings survived, so a confirmed
+ * defect a reader found could vanish before independent verification (the
+ * stale calibration corpus on #12418). Omission now retains these, and the
+ * verifier, not the lead, decides whether each opens a required thread. A
+ * candidate that does not anchor stays prose in the lead's context.
+ */
+pub fn reader_candidate_findings(
+  fs: HarnessFs,
+  diff: string,
+  sources: list<ReviewAnchorSource>,
+  candidates: list<ReviewReaderFinding>,
+) -> list<ReviewFinding> {
+  let seeded: list<ReviewFinding> = []
+  for candidate in candidates {
+    if candidate.severity != "issue" || candidate.file == "" || candidate.quote == "" {
+      continue
+    }
+    for side in ["added_line", "removed_line"] {
+      const change = side == "added_line" ? {file: candidate.file, added_line: candidate.quote} : {
+        file: candidate.file,
+        removed_line: candidate.quote,
+      }
+      const rows = normalize_review_findings(
+        [
+          {
+            file: candidate.file,
+            quote: candidate.quote,
+            claim: candidate.claim,
+            rule: candidate.rule,
+            severity: "issue",
+            blocking: true,
+            attribution: {
+              cause: "change_caused",
+              reason: "A reader of the diff reported this against the changed line.",
+              evidence: candidate.quote,
+              change: change,
+            },
+          },
+        ],
+      )
+      if len(rows) == 1 && len(anchor_review_findings(fs, diff, rows, sources).findings) == 1 {
+        seeded = seeded + rows
+        break
+      }
+    }
+  }
+  return seeded
+}
+
+/** Stage the readers' anchored findings so the lead's omission cannot lose them. */
+pub fn stage_reader_candidates(
+  harness: {fs: HarnessFs, runtime: HarnessRuntime},
+  context: ReviewContext,
+) -> int {
+  const seeded = reader_candidate_findings(
+    harness.fs,
+    context.diff,
+    context.anchor_sources,
+    review_reader_candidates(harness.runtime),
+  )
+  if len(seeded) > 0 {
+    stage_review_findings(harness.fs, context, seeded)
+  }
+  return len(seeded)
+}
+
+/** Re-normalize staged rows so file edits cannot promote evidence or verification. */
+pub fn staged_review_findings(fs: HarnessFs, context: ReviewContext) -> list<ReviewFinding> {
+  const payload = staged_deliverable(fs, context.receipt_path, review_staging_identity(context))
+  return normalize_review_findings(payload?.findings)
+}
+
+/** Retain omitted candidates; explicit correction identity permits rewording. */
+pub fn review_candidates_for_retry(
+  fs: HarnessFs,
+  context: ReviewContext,
+  current: list<ReviewFinding>,
+) -> list<ReviewFinding> {
+  return retain_review_candidates(staged_review_findings(fs, context), current)
+}
+
+/** Resolve explicit correction identity before either prose or receipt validation. */
+pub fn prepare_review_candidates(
+  fs: HarnessFs,
+  context: ReviewContext,
+  args: dict,
+) -> Result<list<ReviewFinding>, ReviewCandidatePreparationError> {
+  const identity = review_staging_identity(context)
+  const staged = staged_deliverable(fs, context.receipt_path, identity)
+  const history = review_candidate_correction_history(staged)
+  if history.invalid {
+    return Err(
+      {
+        kind: "invalid",
+        message:
+          "candidate correction staging is malformed; only a partial receipt can be recovered",
+      },
+    )
+  }
+  const resolution = correct_review_candidates(
+    identity,
+    staged_review_findings(fs, context),
+    normalize_review_findings(args?.findings),
+    history.rows,
+    args?.corrections ?? [],
+  )
+  if is_err(resolution) {
+    stage_review_findings(fs, context, normalize_review_findings(args?.findings))
+    return Err(
+      {
+        kind: "invalid",
+        message: unwrap_err(resolution)
+          + review_candidate_correction_feedback(identity, staged_review_findings(fs, context)),
+      },
+    )
+  }
+  const resolved: ReviewCandidateResolution = unwrap(resolution)
+  if !stage_deliverable(fs, context.receipt_path, identity, resolved) {
+    return Err(
+      {
+        kind: "write_failed",
+        message:
+          "could not write the review receipt to ${context.receipt_path}: its pending candidate staging is unwritable",
+      },
+    )
+  }
+  return Ok(resolved.findings)
+}
+
+/** Decide every finding's evidence and tradeoff against this review's context. */
+pub fn review_findings_decided(
+  context: ReviewContext,
+  findings: list<ReviewFinding>,
+  evidence: ReviewCommandEvidence,
+  tracked: list<string>,
+) -> list<ReviewTradeoffOutcome> {
+  const inputs = {
+    tracked: tracked,
+    changed: review_changed_file_paths(context),
+    changed_files: context.changed_files.map({ file -> file.path }),
+    declared_tradeoffs: context.declared_tradeoffs,
+    reviewed_heads: context.previous_round.reviewed_heads,
+    head_sha: context.head_sha,
+    carried_rules: context.prior_findings.map({ prior -> prior_finding_rule(prior.body) }),
+  }
+  return findings.map({ finding -> review_finding_decided(finding, evidence, inputs) }).to_list()
+}
+
+/**
+ * The `emit_review` tool handler: review mode's terminal step.
+ *
+ * `text` is what the model reads. Only a receipt that could not be written is a
+ * failed call (bc#9594); a refusal the model can correct completes, so the turn
+ * goes on. `review_failed_emit_verdict` relies on exactly that split.
+ */
+pub fn emit_review_handler(
+  harness: Harness,
+  context: ReviewContext,
+  args: dict,
+) -> ToolHandlerDispatchResult {
+  const agent = harness.agent
+  const session = agent != nil ? to_string(agent.current_id() ?? "") : ""
+  const messages = session ? agent.session_messages(session) : []
+  const evidence = review_command_evidence(messages)
+  const commands = evidence.completed
+  const scoped = review_findings_in_round_scope(
+    context.previous_round,
+    context.prior_findings.map({ prior -> prior_finding_rule(prior.body) }),
+    review_candidates_for_retry(harness.fs, context, normalize_review_findings(args?.findings)),
+  )
+  const raw_findings = scoped.kept
+  const tracked = review_tracked_operands(
+    harness,
+    raw_findings.map({ finding -> finding.evidence_command }),
+  )
+  const decided = review_findings_decided(context, raw_findings, evidence, tracked)
+  const findings = decided.map({ outcome -> outcome.finding })
+  const decision_refusals = decided.filter({ outcome -> outcome.refusal != "" }).map(
+    { outcome ->
+      ReviewFindingRejection {
+        file: outcome.finding.file,
+        quote: outcome.finding.quote,
+        claim: outcome.finding.claim,
+        reason: outcome.refusal,
+      }
+    },
+  )
+  if len(decision_refusals) > 0 {
+    stage_review_findings(harness.fs, context, raw_findings)
+    return tool_handler_completed(
+      "The review was not recorded. Correct these findings and call emit_review again: "
+        + json_stringify(decision_refusals)
+        + review_candidate_correction_feedback(review_staging_identity(context), raw_findings),
+    )
+  }
+  const anchored = anchor_review_findings(
+    harness.fs,
+    context.diff,
+    findings,
+    context.anchor_sources,
+  )
+  if len(anchored.rejected) > 0 {
+    // Refusal preserves findings for the forced partial receipt.
+    stage_review_findings(harness.fs, context, raw_findings)
+    return tool_handler_completed(
+      "The review was not recorded. Correct these findings and call emit_review again: "
+        + json_stringify(anchored.rejected)
+        + review_candidate_correction_feedback(review_staging_identity(context), raw_findings),
+    )
+  }
+  // Undecided priors refuse the emit; explicit unverified rows can still land.
+  const normalized = normalize_prior_finding_resolutions(
+    args?.resolutions,
+    context.prior_findings,
+    context.head_sha,
+    commands,
+    evidence.refused,
+  )
+  const undecided = prior_findings_needing_recheck(normalized, args?.resolutions)
+  if len(undecided) > 0 {
+    stage_review_findings(harness.fs, context, raw_findings)
+    // Say WHY each row failed, not just that it did. A refusal naming only the
+    // fingerprint is unactionable for a review that believes it decided it,
+    // and the correction is usually one field.
+    let reasons: list<string> = []
+    for fingerprint in undecided {
+      reasons = reasons
+        + [
+          "  ${fingerprint}: "
+            + prior_resolution_refusal_reason(
+              normalized,
+              args?.resolutions,
+              fingerprint,
+              context.head_sha,
+            ),
+        ]
+    }
+    return tool_handler_completed(
+      "The review was not recorded. These earlier findings were not decided at this head:\n"
+        + join(reasons, "\n")
+        + harness.fs.render_prompt(
+          "prompts/review-receipt/fix-only-what-each-line-names.harn.prompt",
+          {head_sha: context.head_sha},
+        ),
+    )
+  }
+  // A new rule on a file that already carries an open one is refused unless it
+  // says what it is not. Checked here rather than in the anchor pass because
+  // only this emit knows which priors it just left open, and refused the same
+  // way a bad anchor is: the receipt is not written, every submitted finding is
+  // staged for a truthful forced partial, and the model is told which file and
+  // which open rule to answer for.
+  const undistinguished = distinct_from_refusals(
+    anchored.findings,
+    context.prior_findings,
+    normalized,
+  )
+  if len(undistinguished) > 0 {
+    stage_review_findings(harness.fs, context, raw_findings)
+    return tool_handler_completed(
+      "The review was not recorded. Correct these findings and call emit_review again: "
+        + json_stringify(undistinguished)
+        + review_candidate_correction_feedback(review_staging_identity(context), raw_findings),
+    )
+  }
+  // A restatement of a rule this same emit just re-decided as open is folded
+  // into that decision rather than raised again. It is not dropped evidence:
+  // the resolution above carries this head's evidence for the same mechanism,
+  // and the existing thread is already withholding approval.
+  const carried_open = carried_open_rules(context.prior_findings, normalized)
+  const kept = anchored.findings.filter({ finding -> !carried_open.contains(finding.rule) })
+  const restated = len(anchored.findings) - len(kept)
+  const deduped = AnchoredReviewFindings {findings: kept, rejected: anchored.rejected}
+  const summary = to_string(args?.summary ?? "")
+  const approach = to_string(args?.approach ?? "")
+  // Staged BEFORE the write, not after. The point of staging is to survive the
+  // write not happening, so doing it on the success path would leave exactly
+  // the case it exists for — a receipt that could not be written — with
+  // nothing for the terminal to emit.
+  stage_review_findings(harness.fs, context, raw_findings)
+  const receipt = build_review_receipt(
+    harness.clock,
+    context,
+    deduped,
+    summary,
+    false,
+    "",
+    nil,
+    args?.resolutions,
+    commands,
+    approach,
+    evidence.refused,
+    scoped.left_out,
+    review_ownership_execution(harness.runtime),
+    review_diff_progress(harness, context.diff_input),
+  )
+  const written = write_review_receipt(harness.fs, context.receipt_path, receipt)
+  if !written.ok {
+    return tool_handler_rejected(
+      "The review receipt was NOT written: ${written.error}. "
+        + "The review cannot be recorded until that path is writable.",
+    )
+  }
+  const counts = receipt.counts
+  harness.runtime.store_set(
+    REVIEW_RECEIPT_WRITE_KEY,
+    {path: context.receipt_path, sha256: sha256(harness.fs.read_text(context.receipt_path))},
+  )
+  let refusals = ""
+  for rejection in receipt.rejected {
+    refusals = refusals
+      + " REFUSED a finding on ${rejection.file}: ${rejection.reason}."
+  }
+  return tool_handler_completed(
+    "Wrote ${to_string(counts.total)} finding(s) to the review receipt "
+      + "(${to_string(counts.verified)} verified by a command that ran, "
+      + "${to_string(counts.unverified)} unverified, of which "
+      + "${to_string(counts.refused)} had their evidence command refused)."
+      + refusals
+      + (restated > 0 ? " Folded ${to_string(restated)} finding(s) into the earlier finding(s) of the same rule"
+        + " that this review re-decided as open; they withhold on their existing thread(s)"
+        + " rather than opening new ones." : "")
+      + (len(scoped.left_out) > 0 ? " Left out ${to_string(len(scoped.left_out))} non-blocking finding(s)"
+        + " raised after the first review round." : "")
+      + (receipt.partial ? " The review is incomplete: "
+        + json_stringify(receipt.diff_delivery)
+        + ". Read the missing ranges with read_review_diff, then emit the findings again." : " The review turn is complete."),
+  )
+}
+
+/**
+ * Review mode's system-prompt lines.
+ *
+ * Review mode is a projection of the `code-review` skill, not a second copy of
+ * it. The skill owns how to review; this asset owns only the `emit_review`
+ * receipt contract, so the same procedure reaches the branch-review one-shot
+ * and an ordinary session that loads the skill by name.
+ *
+ * The skill body is injected eagerly rather than advertised for `load_skill`
+ * because cheap models call that tool close to zero times, a measurement this
+ * repository already paid for when adding eager language guidance. An
+ * entry point that asked for a review must not depend on the model choosing to
+ * fetch the instructions for it.
+ */
+pub fn review_mode_prompt_lines(harness: Harness, introspection_nudge: string) -> list<string> {
+  const procedure = to_string(
+    skill_find(bundled_skill_registry(harness), "code-review")?.prompt ?? "",
+  )
+    .trim()
+  const context = unwrap(review_context(harness))
+  require context.diff_input.status != "unavailable",
+    "Review input is unavailable: ${context.diff_input.reason}"
+  const contract = harness.fs.render_prompt(
+    "@prompts/mode/review-system.harn.prompt",
+    {
+      diff_delivery: json_stringify(review_diff_coverage(context.diff_input, [])),
+      declared_tradeoffs: if len(context.declared_tradeoffs) > 0 {
+        join(context.declared_tradeoffs, ", ")
+      } else {
+        "none"
+      },
+    },
+  )
+  return [
+    "<active_mode>review</active_mode>",
+    procedure ? procedure + "\n\n" + contract : contract,
+    introspection_nudge,
+  ]
+}
+
+/** Repository and earlier-review text are data, never cached system instructions. */
+pub fn review_mode_user_content(
+  harness: Harness,
+  task: string,
+  initial_content: list?,
+  live: bool = false,
+) -> {content: list, census: ReviewContextCensus} {
+  const context = unwrap(review_context(harness))
+  const prepared = review_prompt_context(harness.env)
+  const rules = review_repo_rules(harness)
+  const data = join(
+    (prepared.lines
+      + [
+        rules.text,
+        prior_findings_prompt_block(context.prior_findings, context.head_sha),
+        previous_round_prompt_block(context.previous_round, context.head_sha),
+        review_round_prompt_block(context.previous_round.reviewed_heads),
+      ])
+      .filter({ block -> block != "" }),
+    "\n\n",
+  )
+  const original = initial_content ?? [{type: "text", text: task}]
+  // Only a live turn spawns the parallel readers; a dry-run preview never does.
+  const readers = live ? review_parallel_readers(
+    harness,
+    context.changed_files,
+    context.repository,
+  ) : ""
+  if live {
+    stage_reader_candidates(pick(harness, ["fs", "runtime"]), context)
+  }
+  const content = (data == "" ? original : original + [{type: "text", text: data}])
+    + (readers == "" ? [] : [{type: "text", text: readers}])
+  return {
+    content: content,
+    census: prepared.census
+      + {
+        review_rules: rules.census,
+        delivery: {
+          role: "user",
+          blocks: data == "" ? 0 : 1,
+          bytes: bytes_len(bytes_from_string(data)),
+        },
+      },
+  }
+}
+
+/** Completion requires the written receipt; prose or a handler flag cannot substitute for it. */
+pub fn review_completion_gate(harness: Harness) -> string? {
+  const fs = harness.fs
+  const context = unwrap(review_context(harness))
+  if !context.receipt_path {
+    return nil
+  }
+  const existing = try {
+    fs.read_text(context.receipt_path)
+  }
+  if is_ok(existing) {
+    const text = unwrap(existing)
+    const receipt = try {
+      json_parse(text)
+    }
+    const written = harness.runtime.store_get(REVIEW_RECEIPT_WRITE_KEY)
+    if is_err(receipt) || written?.path != context.receipt_path || written?.sha256 != sha256(text) {
+      return "This review turn has not written its receipt. Call emit_review with the current findings."
+    }
+    const published = unwrap(receipt)
+    const delivered = review_diff_progress(harness, context.diff_input)
+    if published?.schema == REVIEW_RECEIPT_SCHEMA && published?.head_sha == context.head_sha
+      && published?.repository == context.repository
+      && published?.pr == context.pr
+      && published?.partial == false
+      && review_diff_delivery_complete(published?.diff_delivery)
+      && delivered.complete
+      && published?.diff_delivery?.sourceSha256 == delivered.sourceSha256 {
+      return nil
+    }
+    return harness.fs.render_prompt(
+      "prompts/review-receipt/the-review-receipt-is-incomplete-or.harn.prompt",
+      {delivered: json_stringify(delivered)},
+    )
+  }
+  return harness.fs.render_prompt(
+    "prompts/review-receipt/you-have-not-written-the-review.harn.prompt",
+    {},
+  )
+}

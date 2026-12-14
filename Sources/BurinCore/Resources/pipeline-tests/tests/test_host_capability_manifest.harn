@@ -1,0 +1,30 @@
+/** Native read builtins must stay outside the connected-host hot path. */
+pipeline test_c1_migrated_ops_absent_from_workspace_manifest(harness: Harness, task: any) {
+  const raw = harness.fs.read_text("../../harn-static-check-capabilities.json")
+  assert(raw != "", "the bundled declaration must be readable")
+  const manifest = json_parse(raw) ?? {}
+  const workspace_ops = manifest?.workspace ?? []
+  assert(len(workspace_ops) > 0, "a missing namespace cannot prove migrated operations are absent")
+  for op in ["read_text", "read_text_state", "file_exists", "list"] {
+    assert(!workspace_ops.contains(op), "workspace.${op} belongs to a native Harn builtin")
+  }
+}
+
+pipeline test_reporting_callbacks_are_optional_and_pipeline_input_is_required(harness: Harness) {
+  const raw = harness.fs.read_text("../../harn-static-check-capabilities.json")
+  assert(raw != "", "the bundled declaration must be readable")
+  const manifest = json_parse(raw) ?? {}
+  const operations = manifest.runtime.operations
+  assert(operations.pipeline_input != nil, "known required operation must be present")
+  assert(!(operations.pipeline_input.optional ?? false))
+  for op in [
+    "set_abandonment",
+    "set_completion_receipt",
+    "set_context_assembly",
+    "set_feature_audit",
+    "set_peer_coordination",
+    "set_resolved_flags",
+  ] {
+    assert(operations[op].optional == true, "runtime.${op} is optional on native hosts")
+  }
+}

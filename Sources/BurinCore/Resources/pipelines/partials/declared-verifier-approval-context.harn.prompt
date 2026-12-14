@@ -1,0 +1,3 @@
+Operator-selected verification for this action
+
+The host validated that this exact command and working directory match the active prepared run's verification binding. The operator selected this command as the run's verification step. Assess its risk with that explicit authorization.

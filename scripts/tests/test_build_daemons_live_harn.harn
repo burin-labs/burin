@@ -1,0 +1,220 @@
+// scripts/tests/test_build_daemons_live_harn.harn
+//
+// LIVE real-process smokes for the impure half of build-daemons.harn
+// (process_facts_measurement_with / census_leaked_build_daemons / reap_build_daemons_for_root).
+// These spawn a detached fake "build daemon" — a `sleep` whose argv is rewritten
+// to carry a fixture `.burin/headless-cache` path plus a JVM
+// token, exactly the signature a leaked sbt/gradle server presents — then assert
+// the census sees it and the reap kills it and re-census-verifies it is gone.
+//
+// They are OPT-IN: unset `BURIN_LIVE_PROCESS_SMOKE` skips them, so they never sit
+// in the timing-constrained "Eval script unit tests" parallel budget (each harn
+// test pays a fresh multi-hundred-ms workspace init; the fast logic gate is
+// test_build_daemons_harn.harn). Run locally / in a dedicated step with
+// `pnpm run test:script:build-daemons-live` (sets the env var).
+//
+// The temp project path is path_normalize'd before use, matching what
+// reap_build_daemons_for_root does internally: with_temp_dir can hand back a
+// path with a `//` that path_normalize collapses, and the spawned argv, the
+// census marker, and the reap's cache_root must be byte-identical or the
+// substring match in is_build_daemon_cmdline selects nothing.
+import { command_cancel, command_run, command_wait_for_output } from "std/command"
+import { with_temp_dir } from "std/testing"
+import {
+  census_leaked_build_daemons,
+  process_facts_measurement_with,
+  reap_build_daemons_for_root,
+  select_daemon_pids,
+} from "../lib/build-daemons"
+
+/** Truthy `BURIN_LIVE_PROCESS_SMOKE` opts into the real-process smokes. */
+fn live_smoke_enabled(env: HarnessEnv) -> bool {
+  const raw = trim(to_string(env.get("BURIN_LIVE_PROCESS_SMOKE") ?? "")).lower()
+  return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
+}
+
+/**
+ * Start a new-session daemon and keep its managed launcher alive until it exits.
+ * An exited launcher lets the command owner's cleanup race the census.
+ */
+fn spawn_fake_daemon(
+  tools: HarnessTools,
+  cache_root: string,
+  pid_file: string,
+  startup_delay_ms: int = 0,
+) -> CommandResult {
+  const fake_argv = "/usr/bin/java -Dsbt.global.base=" + path_join(cache_root, "sbt-global")
+    + " xsbt.boot.Boot"
+  const script =
+    "setTimeout(() => { const child = require('node:child_process').spawn('sleep', ['120'], {detached: true, argv0: process.env.TEST_DAEMON_ARGV, stdio: 'ignore'}); require('node:fs').writeFileSync(process.env.TEST_DAEMON_PID_FILE, String(child.pid)); console.log('fixture-daemon-ready'); child.on('exit', () => process.exit(0)); }, Number(process.argv[1]));"
+  return command_run(
+    tools,
+    {
+      argv: ["node", "-e", script, to_string(startup_delay_ms)],
+      env: {TEST_DAEMON_ARGV: fake_argv, TEST_DAEMON_PID_FILE: pid_file},
+      background: true,
+      capture: {max_inline_bytes: 4000},
+    },
+  )
+}
+
+fn await_fake_daemon(tools: HarnessTools, child: CommandResult) -> nil {
+  const ready = command_wait_for_output(tools, child, "fixture-daemon-ready", {timeout_ms: 10000})
+  assert(
+    ready.matched,
+    "the managed launcher must publish readiness before the census: ${to_string(ready)}",
+  )
+  return nil
+}
+
+/** True while `pid` is still resident (a bare `kill -0`). */
+fn pid_alive(tools: HarnessTools, pid: int) -> bool {
+  const child = command_run(
+    tools,
+    {argv: ["kill", "-0", to_string(pid)], capture: {max_inline_bytes: 1000}},
+  )
+  return child?.success ?? false
+}
+
+/** A detached fixture starts its own process group. */
+fn pid_is_process_group_leader(tools: HarnessTools, pid: int) -> bool {
+  const child = command_run(
+    tools,
+    {argv: ["ps", "-o", "pgid=", "-p", to_string(pid)], capture: {max_inline_bytes: 1000}},
+  )
+  return (child?.success ?? false) && to_int(trim(to_string(child?.stdout ?? ""))) == pid
+}
+
+/** Best-effort teardown so a failed assertion never leaks the fake daemon. */
+fn hard_kill(tools: HarnessTools, pid: int) -> nil {
+  if pid > 0 {
+    const _ = command_run(
+      tools,
+      {argv: ["kill", "-KILL", to_string(pid)], capture: {max_inline_bytes: 1000}},
+    )
+  }
+  return nil
+}
+
+/** On early failure, kill the fixture pid recorded by the still-owned launcher. */
+fn cleanup_recorded_fixture(
+  harness: {fs: HarnessFs, tools: HarnessTools},
+  pid_file: string,
+) -> nil {
+  if harness.fs.exists(pid_file) {
+    const pid = to_int(trim(harness.fs.read_text(pid_file))) ?? 0
+    hard_kill(harness.tools, pid)
+  }
+  return nil
+}
+
+@test(cases: [{name: "immediate", args: [0]}, {name: "delayed", args: [800]}])
+pipeline test_live_reap_kills_a_detached_fixture_daemon(harness: Harness, startup_delay_ms: int) {
+  if !live_smoke_enabled(harness.env) {
+    assert(true, "skipped: set BURIN_LIVE_PROCESS_SMOKE=1 to run the real-process reap smoke")
+    return nil
+  }
+  with_temp_dir(
+    harness.fs,
+    { raw_project ->
+      const project = path_normalize(raw_project)
+      const cache_root = path_join(project, ".burin", "headless-cache")
+      const _ = command_run(
+        harness.tools,
+        {
+          argv: ["mkdir", "-p", path_join(cache_root, "sbt-global")],
+          capture: {max_inline_bytes: 1000},
+        },
+      )
+      const pid_file = path_join(project, "fixture-daemon.pid")
+      const child = spawn_fake_daemon(harness.tools, cache_root, pid_file, startup_delay_ms)
+      let fixture_reaped = false
+      defer {
+        if !fixture_reaped {
+          cleanup_recorded_fixture(pick(harness, ["fs", "tools"]), pid_file)
+        }
+        command_cancel(harness.tools, child, {wait_result_ms: 10000})
+      }
+      assert(child?.handle_id != nil, "the fake daemon has a managed command handle")
+      await_fake_daemon(harness.tools, child)
+      const measurement = process_facts_measurement_with(
+        { argv, options -> command_run(harness.tools, argv, options) },
+      )
+      const selected = select_daemon_pids(measurement.facts, cache_root)
+      const census = census_leaked_build_daemons(harness.tools)
+      if !measurement.measured || !census.measured || len(selected) != 1 || census.count < 1 {
+        assert(
+          false,
+          "live census/select must see the spawned fixture daemon: selected=${to_string(selected)} census=${to_string(census)}",
+        )
+      }
+      // The managed handle may report its launcher pid, so identify the payload
+      // by its unique temporary cache root and the measured command line.
+      const pid = selected[0] ?? 0
+      assert(pid > 0, "the selected fixture has a valid pid")
+      assert(harness.fs.exists(pid_file), "the launcher recorded its child pid")
+      assert(to_int(trim(harness.fs.read_text(pid_file))) == pid, "the selected pid is the child")
+      assert(pid_alive(harness.tools, pid), "the selected fixture is alive before reaping")
+      assert(pid_is_process_group_leader(harness.tools, pid), "the fixture is detached")
+      const result = reap_build_daemons_for_root(pick(harness, ["env", "tools"]), project)
+      if pid_alive(harness.tools, pid) {
+        hard_kill(harness.tools, pid)
+        fixture_reaped = true
+        assert(false, "the fixture daemon must be dead after reap: ${to_string(result)}")
+      }
+      fixture_reaped = true
+      assert(!result.keep, "reap is the default (keep is false without BURIN_EVAL_KEEP_DAEMONS)")
+      assert(
+        result.measured && len(result.measurements) > 0,
+        "the real process census must prove cleanup: ${to_string(result)}",
+      )
+      assert(
+        contains(result.pids, pid),
+        "the reaped pid list names the target: ${to_string(result)}",
+      )
+      assert(len(result.survivors) == 0, "no survivors after escalation: ${to_string(result)}")
+      assert(
+        result.reaped >= 1,
+        "at least the one fixture daemon is counted reaped: ${to_string(result)}",
+      )
+    },
+  )
+  return nil
+}
+
+fn simulate_early_failure(harness: Harness, cache_root: string, pid_file: string) -> nil {
+  const child = spawn_fake_daemon(harness.tools, cache_root, pid_file)
+  defer {
+    cleanup_recorded_fixture(pick(harness, ["fs", "tools"]), pid_file)
+    command_cancel(harness.tools, child, {wait_result_ms: 10000})
+  }
+  await_fake_daemon(harness.tools, child)
+  assert(harness.fs.exists(pid_file), "the launcher recorded a fixture pid")
+  const pid = to_int(trim(harness.fs.read_text(pid_file))) ?? 0
+  assert(pid > 0 && pid_alive(harness.tools, pid), "the fixture is alive before the failure")
+  throw "simulated early fixture failure"
+}
+
+pipeline test_live_detached_fixture_is_cleaned_on_early_failure(harness: Harness) {
+  if !live_smoke_enabled(harness.env) {
+    return nil
+  }
+  with_temp_dir(
+    harness.fs,
+    { raw_project ->
+      const project = path_normalize(raw_project)
+      const cache_root = path_join(project, ".burin", "headless-cache")
+      const pid_file = path_join(project, "fixture-daemon.pid")
+      const attempted = try {
+        simulate_early_failure(harness, cache_root, pid_file)
+      }
+      assert(is_err(attempted), "the intended failure must be reached")
+      assert(to_string(unwrap_err(attempted)).contains("simulated early fixture failure"))
+      const pid = to_int(trim(harness.fs.read_text(pid_file))) ?? 0
+      assert(pid > 0, "the failed fixture recorded its child pid")
+      const _ = command_run(harness.tools, {argv: ["sleep", "0.3"]})
+      assert(!pid_alive(harness.tools, pid), "early-failure cleanup kills the detached fixture")
+    },
+  )
+  return nil
+}

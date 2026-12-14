@@ -1,0 +1,179 @@
+  {
+    "id": "cpp",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)meson\\.build$",
+        "line": "\\btest\\s*\\(",
+        "note": "meson.build is shared; only its test() registrations count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "ctest"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "EXPECT_TRUE\\(\\s*true\\s*\\)",
+        "caseSensitive": true,
+        "note": "gtest non-fatal boolean tautology."
+      },
+      {
+        "pattern": "ASSERT_TRUE\\(\\s*true\\s*\\)",
+        "caseSensitive": true,
+        "note": "gtest fatal boolean tautology."
+      }
+    ],
+    "skipVectors": [
+      {
+        "pattern": "\\bGTEST_SKIP\\s*\\(",
+        "caseSensitive": true,
+        "note": "gtest in-body skip macro."
+      },
+      {
+        "pattern": "\\bTEST(_F|_P)?\\s*\\(\\s*(DISABLED_|[A-Za-z_][A-Za-z0-9_]*\\s*,\\s*DISABLED_)",
+        "caseSensitive": true,
+        "note": "gtest DISABLED_ prefix on the suite or the test name: both TEST(DISABLED_Suite, name) and TEST_F(Suite, DISABLED_name) are dropped from the run while --gtest_list_tests stays >= 1 and ctest exits 0."
+      }
+    ],
+    "name": "C++",
+    "taskIntentAliases": [
+      "cpp",
+      "c plus plus"
+    ],
+    "extensions": [
+      "cpp",
+      "cc",
+      "cxx",
+      "hpp",
+      "hh",
+      "hxx",
+      "h"
+    ],
+    "testFilePatterns": [
+      "_test.cpp",
+      "_test.cc",
+      "test_"
+    ],
+    "importPrefixes": [
+      "#include "
+    ],
+    "importPathRegex": "#include\\s+\"([\\w\\-/.]+)\"",
+    "testFrameworks": [
+      "gtest",
+      "catch2",
+      "doctest"
+    ],
+    "testFrameworkParsers": {
+      "ctest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "tests passed,",
+              "Test #"
+            ],
+            "totalPatterns": [
+              "out of (\\d+)"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+tests?\\s+failed"
+            ],
+            "timePatterns": [
+              "Total Test time \\(real\\) =\\s+([0-9.]+ sec)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "Test\\s+#\\d+:\\s+(\\S+).*\\*\\*\\*(?:Failed|Timeout|Exception)",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "test_helpers.h",
+      "test_utils.h"
+    ],
+    "resolveExtensions": [
+      "h",
+      "hpp",
+      "cpp",
+      "cc"
+    ],
+    "testCommands": {
+      "ctest": "rm -rf build/burin-intent-test && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B build/burin-intent-test -G Ninja; else cmake -S . -B build/burin-intent-test; fi; } && cmake --build build/burin-intent-test && ctest --test-dir build/burin-intent-test -N | grep -Eq 'Total Tests: [1-9][0-9]*' && ctest --test-dir build/burin-intent-test --output-on-failure",
+      "make": "rm -rf build/burin-intent-test && cmake -S . -B build/burin-intent-test && cmake --build build/burin-intent-test && ctest --test-dir build/burin-intent-test -N | grep -Eq 'Total Tests: [1-9][0-9]*' && ctest --test-dir build/burin-intent-test --output-on-failure"
+    },
+    "buildCommands": {
+      "cmake": "rm -rf build/burin-intent-test && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B build/burin-intent-test -G Ninja; else cmake -S . -B build/burin-intent-test; fi; } && cmake --build build/burin-intent-test",
+      "make": "make"
+    },
+    "warmBuild": {
+      "cmake": "rm -rf {build_dir} && { if command -v ninja >/dev/null 2>&1; then cmake -S . -B {build_dir} -G Ninja; else cmake -S . -B {build_dir}; fi; } && cmake --build {build_dir}"
+    },
+    "fastCheck": null,
+    "staticCheck": {
+      "command": "$COMPILER -fsyntax-only -Wall $FLAGS$FILE 2>&1",
+      "tier": "semantic",
+      "skipGuard": "unresolved-include",
+      "note": "clang/clang++ -fsyntax-only single-file pass; skips when only unresolved-#include fatals and no compile_commands.json (project headers unseen). Compiler + project flags injected by the adapter."
+    },
+    "defaultTestImports": [
+      "#include <gtest/gtest.h>"
+    ],
+    "assertionPatterns": [
+      "EXPECT_EQ(a, b)",
+      "ASSERT_TRUE(condition)"
+    ],
+    "scaffoldStub": "\t// TODO: implement",
+    "trivialBody": "    // trivial",
+    "compileErrorPatterns": [
+      "error:",
+      "fatal error:",
+      "undefined reference"
+    ],
+    "compileErrorExitCode": 2,
+    "testFilterDisabled": true,
+    "importAutoFixEnabled": true,
+    "passedCountPatterns": [
+      "(\\d+)\\s+tests?\\s+passed",
+      "(\\d+)\\s+(?:passed|passing)"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+tests?\\s+failed",
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "100% tests passed"
+    ],
+    "formatters": [
+      {
+        "name": "clang-format",
+        "kind": "deterministic_in_place",
+        "check": "clang-format --dry-run --Werror $FILE",
+        "apply": "clang-format -i $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "entryPointFiles": [
+      "main.cpp",
+      "main.c"
+    ],
+    "packageManifests": [
+      "CMakeLists.txt",
+      "Makefile"
+    ],
+    "sourceCorroboratedManifests": [
+      "Makefile"
+    ],
+    "testDirectoryNames": [
+      "tests",
+      "test"
+    ],
+    "testScopingHint": "Run 'ctest -R test_name' to scope to specific tests, or run the test binary directly.",
+    "testFilterTemplate": "-R {testName}",
+    "testCommandAliases": [
+      "ctest"
+    ]
+  }

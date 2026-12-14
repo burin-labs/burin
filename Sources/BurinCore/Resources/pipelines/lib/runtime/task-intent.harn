@@ -1,0 +1,1076 @@
+import { CompletionObligations, agent_completion_obligations } from "std/agent/obligations"
+import { merged_skill_registry } from "../context/skill-activation"
+import { host_pipeline_input } from "../host/runtime"
+import { tool_annotations_registry } from "../tools/annotations"
+/**
+ * Shared task-intent classification for runtime policy.
+ *
+ * User task semantics are not recoverable from English keyword lists: typos,
+ * scoped constraints, and non-English requests all break substring gates. This
+ * module uses one structured classifier seam for policy that depends on user
+ * intent, while deterministic gates continue to use structural facts such as
+ * observed tool calls, required output paths, and verification results.
+ */
+import { agent_callable_tool_names } from "./agent-tool-vocabulary"
+import { TASK_INTENT_CALL_ROLE, with_call_role } from "./call-roles"
+import { verification_profile_gate_enabled } from "./completion-judge-flags"
+import { cached_structured_call } from "./llm-caller"
+import { apply_selected_helper_model } from "./model-selection"
+import { catalog_provider_classification } from "./smart-escalation"
+
+const TASK_INTENT_CACHE_NAMESPACE = "burin.llm.task_intent.v7"
+
+const TASK_INTENT_CONFIDENCE_FLOOR = 0.65
+
+pub type TaskDeliverable = "workspace_change" | "answer" | "mixed" | "ambiguous" | "not_classified"
+
+/** The five graded verification profiles (#4144). "" means unclassified/fallback. */
+const VERIFICATION_PROFILES: list<string> = [
+  "none",
+  "lint_only",
+  "schema_or_exemplar",
+  "targeted_tests",
+  "full_verify",
+]
+
+/**
+ * The classifier output schema. When `with_profile` is true (the
+ * `agent.verification_profile_gate` treatment, #4144) the schema additionally
+ * requires a `verification_profile` and accepts an optional `verification_scope`
+ * (paths/globs the task touches). With the flag OFF `with_profile` is false and
+ * the schema is byte-identical to today.
+ */
+fn task_intent_schema(with_profile: bool = false) -> dict {
+  const base_properties = {
+    deliverable: {type: "string", enum: ["workspace_change", "answer", "mixed", "ambiguous"]},
+    requires_workspace_write: {type: "boolean"},
+    authors_tests: {type: "boolean"},
+    requires_production_change: {type: "boolean"},
+    forbids_workspace_write: {type: "boolean"},
+    should_use_read_only_agent: {type: "boolean"},
+    requests_command_execution: {type: "boolean"},
+    needs_shell_or_network: {type: "boolean"},
+    confidence: {type: "number"},
+    language: {type: "string"},
+    skill_ids: {type: "array", items: {type: "string"}},
+    reasons: {type: "array", items: {type: "string"}},
+    required_tool_directives: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          tool: {type: "string"},
+          quote: {type: "string"},
+          // Unknown or omitted classifier values retain the named-tool duty.
+          // Rejecting the whole answer would erase every directive instead.
+          kind: {type: "string"},
+        },
+        required: ["tool", "quote"],
+      },
+    },
+    execution_requirements: {
+      type: "object",
+      properties: {
+        delegation: {type: "string", enum: ["unspecified", "required", "forbidden"]},
+        parallelism: {type: "string", enum: ["unspecified", "required", "sequential"]},
+      },
+      required: ["delegation", "parallelism"],
+    },
+  }
+  // `authors_tests` and `requires_production_change` are deliberately NOT
+  // required. A cheap model that omits one would otherwise fail schema
+  // validation, and this classifier's failure path collapses the ENTIRE verdict
+  // to `unclassified_task_intent` — losing deliverable, read-only routing, skill
+  // selection, and required tool directives over two advisory booleans. An
+  // omitted key is carried as ABSENT by `task_intent_shape_signals`, which is
+  // the "unclassified" reading the test-authoring guards fall back from.
+  // `requests_command_execution` is optional for the same reason; absent reads
+  // as false, which leaves the listed directives in charge.
+  // `needs_shell_or_network` is optional too; absent reads as false, which
+  // keeps the pre-existing read-only routing.
+  const base_required = [
+    "deliverable",
+    "requires_workspace_write",
+    "forbids_workspace_write",
+    "should_use_read_only_agent",
+    "confidence",
+    "language",
+    "reasons",
+    "execution_requirements",
+  ]
+  guard with_profile else {
+    return {type: "object", properties: base_properties, required: base_required}
+  }
+  return {
+    type: "object",
+    properties: base_properties
+      + {
+        verification_profile: {type: "string", enum: VERIFICATION_PROFILES},
+        verification_scope: {type: "array", items: {type: "string"}},
+      },
+    required: base_required + ["verification_profile"],
+  }
+}
+
+fn task_intent_profile_prompt_lines() -> list<string> {
+  return [
+    "- verification_profile declares HOW completing the task should be verified. Pick the lightest profile that actually proves the change:",
+    "  - none: an answer/explanation/review with no workspace change to verify.",
+    "  - lint_only: only documentation/prose files change (e.g. a README/markdown edit); the right check is a doc linter over the touched files, never the project test suite.",
+    "  - schema_or_exemplar: a config/catalog/data edit (e.g. adding an entry to a config array); the right check is a parse/schema check of the edited file plus a structural match against its sibling entries, never the test suite.",
+    "  - targeted_tests: a code change whose correctness is proven by tests scoped to the affected file(s)/symbol(s), not the whole suite.",
+    "  - full_verify: a change whose correctness needs the project's full build/test verification.",
+    "- verification_scope is the list of file paths or globs the task actually touches, used to scope verification. Omit or leave it empty when unknown; never guess unrelated paths.",
+  ]
+}
+
+/**
+ * The skill catalog the classifier chooses from: one id and one line each.
+ *
+ * The MERGED registry, so a user- or project-authored skill under `.claude/
+ * skills` is as selectable as a bundled one. Selection used to reach the two
+ * sets through two different text matchers, which is why a host skill could be
+ * promoted by token overlap while a bundled skill with no phrase entry could
+ * not be reached at all.
+ *
+ * Bodies stay out. The classifier only decides WHICH guidance the task needs;
+ * the selected skill's body is injected separately by whoever consumes the
+ * decision. Feeding whole SKILL.md bodies here would multiply the classifier's
+ * input tokens for no gain in the decision it actually makes.
+ */
+fn task_intent_skill_catalog_lines(harness: Harness) -> list<string> {
+  let out: list<string> = []
+  for entry in skill_list(merged_skill_registry(harness)) {
+    const id = to_string(entry?.name ?? "").trim()
+    if !id {
+      continue
+    }
+    if entry?.disable_model_invocation ?? false {
+      continue
+    }
+    const blurb = to_string(entry?.when_to_use ?? entry?.short ?? entry?.description ?? "").trim()
+    out = out + ["- ${id}: ${blurb}"]
+  }
+  return out
+}
+
+/**
+ * The tool vocabulary the classifier may name, one id and its kind per line.
+ *
+ * The classifier used to be asked for "tool identifiers" without ever being
+ * shown what the identifiers are, while the consuming boundary silently dropped
+ * every name outside the registry. Measured on the live path, that produced
+ * exactly the shape it looks like: a model that understood the instruction and
+ * answered `run_tests` for "run the tests after editing", `shell` for the same
+ * sentence on a smaller model, and `gh` for "open a pull request" — all correct
+ * readings, all discarded, leaving an empty list indistinguishable from a task
+ * that instructed nothing.
+ *
+ * Descriptions come from `tool_annotations_registry`, which already owns tool
+ * semantics, rather than from a second hand-maintained description table. The
+ * `kind` is what the model needs to choose between siblings; a prose blurb per
+ * tool would be a parallel source to keep in step with the registry for no gain.
+ *
+ * AVAILABILITY comes from `agent_callable_tool_names`, not from the registry.
+ * The registry describes every tool the product has ever defined, including
+ * several this loop never offers: `git` is annotated and contract-defined but
+ * reachable only from the legacy workflow-stage surface. Cataloguing it would
+ * trade one silent failure for a louder one, because the classifier would emit
+ * a `git` directive for "commit the fix and open a PR" and the completion gate
+ * would then hold the run open for a step the agent has no tool to attempt.
+ *
+ * This is static vocabulary, so it stays inside the honesty contract the
+ * required-tool derivation carries: task-visible text plus tool names, never a
+ * grading internal.
+ */
+pub fn task_intent_tool_catalog_lines(harness: Harness, input: dict = {}) -> list<string> {
+  let out: list<string> = []
+  const registry = tool_annotations_registry()
+  const callable = agent_callable_tool_names(harness, input)
+  for id in keys(registry).sorted().filter({ id -> callable.contains(id) }) {
+    const kind = to_string(registry[id]?.kind ?? "").trim()
+    out = out
+      + [
+        if kind {
+          "- ${id} (${kind})"
+        } else {
+          "- ${id}"
+        },
+      ]
+  }
+  return out
+}
+
+/**
+ * The classifier prompt.
+ *
+ * Public so the prompt CONTRACT is testable. The tool vocabulary is the whole
+ * fix for bc#8440's prose blind spot, and a regression that could only observe
+ * it through a mocked model reply would pass whether or not the vocabulary is
+ * present — the mock supplies the answer the prompt is supposed to elicit, so it
+ * proves nothing about the prompt.
+ */
+pub fn task_intent_prompt(
+  harness: Harness,
+  task: string,
+  signals: dict = {},
+  with_profile: bool = false,
+  skill_catalog: list<string> = [],
+  input: dict = {},
+) -> string {
+  const definition_lines = [
+    "- deliverable=workspace_change when the requested final state requires editing, creating, deleting, renaming, formatting, or otherwise mutating workspace files.",
+    harness.fs.render_prompt(
+      "prompts/task-intent/deliverable-answer-when-the-requested-final.harn.prompt",
+      {},
+    ),
+    "- deliverable=mixed when the user asks for both a workspace change and an answer.",
+    "- deliverable=ambiguous when there is not enough information.",
+    "- requires_workspace_write is true only when completing the task requires a workspace mutation.",
+    "- authors_tests is true when the task asks for new or changed TEST code (a test file, test case, or assertion).",
+    "- requires_production_change is true when reaching the requested final state requires writing or changing NON-TEST source: creating a new module, adding a function or type, fixing a defect, or changing behavior. Judge the requested end state, not the words used. A task that asks for a new helper AND tests for it is true on BOTH this and authors_tests. A task that only adds tests over code that already exists is false here.",
+    harness.fs.render_prompt("prompts/task-intent/forbids-workspace-write-is.harn.prompt", {}),
+    harness.fs.render_prompt("prompts/task-intent/should-use-read-only-agent-is.harn.prompt", {}),
+    harness.fs.render_prompt("prompts/task-intent/requests-command-execution-is.harn.prompt", {}),
+    harness.fs.render_prompt("prompts/task-intent/needs-shell-or-network-is.harn.prompt", {}),
+    harness.fs.render_prompt(
+      "prompts/task-intent/required-tool-directives-lists-tools-the.harn.prompt",
+      {},
+    ),
+    harness.fs.render_prompt("../../partials/task-intent-obligations.harn.prompt", {}).trim(),
+    "- execution_requirements.delegation is required only when the user explicitly requires delegated workers or subagents, forbidden only when the user explicitly requires one agent, and unspecified otherwise.",
+    "- execution_requirements.parallelism is required only when the user explicitly requires independent work to run concurrently, sequential only when the user explicitly requires ordered execution, and unspecified otherwise.",
+    harness.fs.render_prompt("prompts/task-intent/skill-ids-lists-the-ids-of.harn.prompt", {}),
+  ]
+    + if with_profile {
+      task_intent_profile_prompt_lines()
+    } else {
+      []
+    }
+  return join(
+    [
+      "Classify the user's coding-agent task semantics.",
+      "",
+      "Use semantic judgment over the task's actual language. Do not depend on English keywords.",
+      "Handle typos, shorthand, and non-English requests. Treat repo signals as evidence only.",
+      "",
+      "Definitions:",
+    ]
+      + definition_lines
+      + [""]
+      + [
+        "Tools available, one id and its kind each. `required_tool_directives` may name only these:",
+      ]
+      + task_intent_tool_catalog_lines(harness, input)
+      + [""]
+      + if len(skill_catalog) > 0 {
+        ["Skills available, one id and one line each:"] + skill_catalog + [""]
+      } else {
+        []
+      }
+      + [
+        "Keep reasons short stable snake_case strings.",
+        "",
+        "<objective_signals>",
+        json_stringify(signals ?? {}),
+        "</objective_signals>",
+        "",
+        "<task>",
+        task ?? "",
+        "</task>",
+      ],
+    "\n",
+  )
+}
+
+fn bounded_confidence(value: any) -> float {
+  const parsed = to_float(value) ?? 0.0
+  // Invalid measurements must not become certainty through min/max clamping.
+  return parsed >= 0.0 && parsed <= 1.0 ? parsed : 0.0
+}
+
+fn bool_value(value: any) -> bool {
+  if type_of(value) == "bool" {
+    return value ?? false
+  }
+  return false
+}
+
+fn normalize_deliverable(value: any) -> TaskDeliverable {
+  const raw = to_string(value ?? "").trim()
+  if raw == "workspace_change" || raw == "answer" || raw == "mixed" || raw == "ambiguous" {
+    return raw
+  }
+  if raw == "not_classified" {
+    return "not_classified"
+  }
+  return "not_classified"
+}
+
+/** Normalize a classifier `verification_profile` to one of the five, else "" (unclassified). */
+fn normalize_verification_profile(value: any) -> string {
+  const raw = to_string(value ?? "").trim()
+  if VERIFICATION_PROFILES.contains(raw) {
+    return raw
+  }
+  return ""
+}
+
+fn normalize_reasons(value: any) -> list {
+  if type_of(value) != "list" {
+    return []
+  }
+  let out: list = []
+  for reason in value ?? [] {
+    const normalized = to_string(reason ?? "").trim()
+    if normalized && !out.contains(normalized) {
+      out = out + [normalized]
+    }
+  }
+  return out
+}
+
+fn normalize_required_tool_directives(value: any) -> list {
+  if type_of(value) != "list" {
+    return []
+  }
+  let out: list = []
+  let seen: list = []
+  for entry in value ?? [] {
+    if type_of(entry) != "dict" {
+      continue
+    }
+    const capability_name = to_string(entry?.tool ?? entry?.tool_name ?? "").trim()
+    const quote = to_string(entry?.quote ?? entry?.instruction ?? "").trim()
+    const kind = if entry?.kind == "verification" && ["run", "verify"].contains(capability_name) {
+      "verification"
+    } else {
+      "tool_call"
+    }
+    const key = capability_name + ":" + kind
+    if capability_name && quote && !seen.contains(key) {
+      out = out + [{tool: capability_name, quote: quote, kind: kind}]
+      seen = seen + [key]
+    }
+  }
+  return out
+}
+
+fn normalize_execution_requirement(value: any, allowed: list) -> string {
+  const normalized = to_string(value ?? "").trim()
+  return allowed.contains(normalized) ? normalized : "unspecified"
+}
+
+fn normalize_execution_requirements(value: any) -> dict {
+  const data = type_of(value) == "dict" ? value ?? {} : {}
+  return {
+    delegation: normalize_execution_requirement(
+      data?.delegation,
+      ["unspecified", "required", "forbidden"],
+    ),
+    parallelism: normalize_execution_requirement(
+      data?.parallelism,
+      ["unspecified", "required", "sequential"],
+    ),
+  }
+}
+
+/**
+ * The two deliverable-shape booleans the test-authoring guards consult (#8370),
+ * carried ONLY when the answer actually says so.
+ *
+ * Neither key is required by the classifier schema, because this classifier's
+ * failure path collapses the whole verdict to `unclassified_task_intent` — one
+ * omitted advisory boolean would cost the run its deliverable, read-only
+ * routing, skill selection, and tool directives.
+ *
+ * Defaulting an absent key to `false` would be worse than leaving it out. The
+ * consuming guards read a literal `false` as an authoritative "no" and switch
+ * off (`structured_test_authoring_signal` in lib/runtime/test-authoring-intent),
+ * so a model that simply did not answer would silently disarm them. An absent
+ * key is unclassified, and unclassified must leave the prose fallback in charge.
+ */
+fn task_intent_shape_signals(data: dict) -> dict {
+  let out: dict = {}
+  const authors = data?.authors_tests ?? data?.authorsTests
+  if type_of(authors) == "bool" {
+    out = out + {authors_tests: bool_value(authors)}
+  }
+  const production = data?.requires_production_change ?? data?.requiresProductionChange
+  if type_of(production) == "bool" {
+    out = out + {requires_production_change: bool_value(production)}
+  }
+  return out
+}
+
+/**
+ * The classifier's directives, plus a `run` duty when it answered that the
+ * person asked for a command to be run but listed no run or verify directive.
+ *
+ * `required_tool_directives` is an optional list, and Haiku 5.5 left it empty
+ * for "Execute this shell command in the terminal now: `git log`" while its
+ * own reasons said the task needed shell execution. A single yes/no answer is
+ * harder to skip than an open list; projecting it into the directive list here
+ * keeps one command duty that routing and the completion gate both read.
+ */
+fn task_intent_directives(data: dict, task: string) -> list {
+  const directives = normalize_required_tool_directives(
+    data?.required_tool_directives ?? data?.requiredToolDirectives ?? [],
+  )
+  const requested = bool_value(data?.requests_command_execution ?? data?.requestsCommandExecution)
+  const quote = task.trim()
+  guard requested && quote && !directives.any({ entry -> ["run", "verify"].contains(entry.tool) }) else {
+    return directives
+  }
+  return directives + [{tool: "run", quote: quote, kind: "tool_call"}]
+}
+
+fn normalize_task_intent(value: any, source: string, task: string = "") -> dict {
+  const data = if type_of(value) == "dict" {
+    value ?? {}
+  } else {
+    {}
+  }
+  const confidence = bounded_confidence(
+    data?.confidence ?? if source == "input" {
+      1.0
+    } else {
+      0.0
+    },
+  )
+  const deliverable = if confidence < TASK_INTENT_CONFIDENCE_FLOOR {
+    "not_classified"
+  } else if source == "input" && data?.deliverable == nil
+    && data?.class == nil
+    && data?.kind == nil {
+    // Trusted host overrides may supply individual policy facts without a
+    // deliverable verdict. Preserve that existing partial-override contract.
+    "ambiguous"
+  } else {
+    normalize_deliverable(data?.deliverable ?? data?.class ?? data?.kind)
+  }
+  const requires_write = bool_value(data?.requires_workspace_write ?? data?.requiresWorkspaceWrite)
+  const forbids_write = bool_value(data?.forbids_workspace_write ?? data?.forbidsWorkspaceWrite)
+  const read_only = bool_value(data?.should_use_read_only_agent ?? data?.shouldUseReadOnlyAgent)
+  return {
+    deliverable: deliverable,
+    requires_workspace_write: requires_write,
+    forbids_workspace_write: forbids_write,
+    should_use_read_only_agent: read_only,
+    needs_shell_or_network: bool_value(data?.needs_shell_or_network ?? data?.needsShellOrNetwork),
+    confidence: confidence,
+    language: to_string(data?.language ?? "").trim(),
+    skill_ids: normalize_reasons(data?.skill_ids ?? data?.skillIds ?? []),
+    reasons: normalize_reasons(data?.reasons ?? []),
+    required_tool_directives: task_intent_directives(data, task),
+    execution_requirements: normalize_execution_requirements(
+      data?.execution_requirements ?? data?.executionRequirements ?? {},
+    ),
+    // #4144 verification profile. Absent (flag OFF, or an older cached row) →
+    // "" / [], which every profile reader treats as "unclassified, fall back to
+    // today's behavior". Present only shapes behavior when the gate flag is ON.
+    verification_profile: normalize_verification_profile(
+      data?.verification_profile ?? data?.verificationProfile,
+    ),
+    verification_scope: normalize_reasons(
+      data?.verification_scope ?? data?.verificationScope ?? [],
+    ),
+    source: source,
+    task_hash: if task {
+      sha256(task)
+    } else {
+      ""
+    },
+  }
+    + task_intent_shape_signals(data)
+}
+
+fn unclassified_task_intent(task: string, source: string, reason: string) -> dict {
+  return normalize_task_intent(
+    {
+      deliverable: "not_classified",
+      requires_workspace_write: false,
+      forbids_workspace_write: false,
+      should_use_read_only_agent: false,
+      confidence: 0.0,
+      language: "",
+      reasons: [reason],
+      required_tool_directives: [],
+    },
+    source,
+    task,
+  )
+}
+
+fn task_intent_override(input: dict) -> dict? {
+  for key in [
+    "task_intent",
+    "taskIntent",
+    "task_intent_classification",
+    "taskIntentClassification",
+    "task_intent_result",
+    "taskIntentResult",
+  ] {
+    const value = input[key]
+    if type_of(value) == "dict" {
+      return normalize_task_intent(value, "input", to_string(input?.task ?? input?.prompt ?? ""))
+    }
+  }
+  return nil
+}
+
+fn task_intent_classifier_config(input: dict) -> dict {
+  const direct = input?.task_intent_classifier ?? input?.taskIntentClassifier
+  if type_of(direct) == "dict" {
+    return direct ?? {}
+  }
+  return {}
+}
+
+fn task_intent_classifier_enabled(input: dict, config: dict) -> bool {
+  if type_of(input?.task_intent_classifier_enabled) == "bool" {
+    return input.task_intent_classifier_enabled
+  }
+  if type_of(input?.taskIntentClassifierEnabled) == "bool" {
+    return input.taskIntentClassifierEnabled
+  }
+  if type_of(config?.enabled) == "bool" {
+    return config.enabled
+  }
+  return true
+}
+
+fn task_intent_signals(input: dict, config: dict) -> dict {
+  const configured = config?.signals ?? input?.task_intent_signals ?? input?.taskIntentSignals
+  if type_of(configured) == "dict" {
+    return configured ?? {}
+  }
+  return {}
+}
+
+// A local model prefills the classifier prompt (about 3k tokens) from a cold
+// cache in more than 8 s: devstral-small-2:24b took 8.2 s plus a 5.6 s load,
+// and keyless first-run turns lost the classifier 9 of 9 times (#11574).
+const TASK_INTENT_TIMEOUT_MS: int = 8000
+
+const TASK_INTENT_LOCAL_TIMEOUT_MS: int = 60000
+
+fn task_intent_llm_options(harness: Harness, input: dict, config: dict) -> dict {
+  const llm_override = if type_of(config?.llm) == "dict" {
+    config.llm
+  } else {
+    {}
+  }
+  const opts = apply_selected_helper_model(
+    harness,
+    {
+      system: "You are a multilingual, typo-tolerant task-intent classifier for a coding agent.",
+      temperature: 0.0,
+      max_tokens: 300,
+      timeout_ms: TASK_INTENT_TIMEOUT_MS,
+      schema_retries: 1,
+      repair: {enabled: true},
+      cache: {namespace: TASK_INTENT_CACHE_NAMESPACE},
+    }
+      + llm_override,
+  )
+  return opts
+    + {
+      timeout_ms: task_intent_timeout_ms(
+        harness.llm.provider_catalog(),
+        task_intent_route_provider(
+          to_string(opts?.provider ?? ""),
+          if opts?.model == nil {
+            ""
+          } else {
+            to_string(harness.llm.model_info(opts.model)?.provider ?? "")
+          },
+        ),
+        llm_override,
+      ),
+    }
+}
+
+/**
+ * The provider the call will actually reach. A `local:<model>` selection
+ * carries `provider: "auto"`, which names no catalog row; the model's own
+ * route (`model_info`) is the provider then.
+ */
+pub fn task_intent_route_provider(provider: string, model_route_provider: string) -> string {
+  const named = provider.trim()
+  if named != "" && named != "auto" {
+    return named
+  }
+  return model_route_provider.trim()
+}
+
+/**
+ * The classifier's wait: an explicit caller timeout, else the local bound
+ * when the catalog classifies the provider `local`, else the hosted bound.
+ */
+pub fn task_intent_timeout_ms(catalog: any, provider: string, llm_override: dict) -> int {
+  if llm_override?.timeout_ms != nil {
+    return to_int(llm_override.timeout_ms)
+  }
+  const local = type_of(catalog) == "dict"
+    && catalog_provider_classification(catalog, provider) == "local"
+  return if local {
+    TASK_INTENT_LOCAL_TIMEOUT_MS
+  } else {
+    TASK_INTENT_TIMEOUT_MS
+  }
+}
+
+// Failed classifications seen by this process, keyed like the store memo. A
+// failure is reused for the rest of the run that saw it, so the many reads of
+// task intent in one turn do not each repeat a timed-out request, but it is
+// never written to `harness.runtime.store`: that store persists across runs,
+// and a persisted failure disabled classification for the same task on every
+// later run (#10729). Only real verdicts are stored.
+let _failed_task_intents: dict = {}
+
+/** A memoized failure fallback, from this process or from a store written before #10729. */
+fn is_failed_task_intent(intent: any) -> bool {
+  return type_of(intent) == "dict" && intent?.source == "classifier_failed"
+}
+
+// Process-lifetime memo of `task_intent_contract_fingerprint`, keyed by profile.
+let _task_intent_contract_fingerprints: dict = {}
+
+/**
+ * A digest of what the classifier is asked: the schema and the rendered
+ * definitions. The store memo outlives the run, so a verdict keyed only by the
+ * task text survived prompt and schema changes: retrying the same first prompt
+ * on a fixed build replayed the old narrow verdict. Keying on the contract
+ * invalidates every stored verdict the moment the question changes, with no
+ * namespace bump to remember.
+ */
+fn task_intent_contract_fingerprint(harness: Harness, with_profile: bool) -> string {
+  const slot = with_profile ? "profile" : "base"
+  const memo = _task_intent_contract_fingerprints[slot]
+  if type_of(memo) == "string" {
+    return memo
+  }
+  const contract = task_intent_prompt(harness, "", {}, with_profile, [], {})
+  const digest = sha256(
+    json_stringify({prompt: contract, schema: task_intent_schema(with_profile)}),
+  )
+  _task_intent_contract_fingerprints = _task_intent_contract_fingerprints + {[slot]: digest}
+  return digest
+}
+
+fn task_intent_store_key(task: string, opts: dict, signals: dict, contract: string) -> string {
+  return "burin.task_intent.${sha256(json_stringify({task: task, opts: opts, signals: signals, contract: contract}))}"
+}
+
+/**
+ * The resolved call shape for one classification: the options, the objective
+ * signals, and the memo key derived from them.
+ *
+ * Extracted so the classifier and the CACHE-ONLY reader below derive the key
+ * from one place. Two spellings of this derivation would silently miss the
+ * memo — a cache reader that computes a different key reports "not classified"
+ * on a run that classified, which is the exact shape of an inert lever.
+ *
+ * #4144: when the profile gate is ON, the classifier schema/prompt carry
+ * `verification_profile` and the cache namespace is salted so a profile-bearing
+ * row never collides with a pre-flag cached row. With the flag OFF
+ * `with_profile` is false and the prompt, schema, opts, and store key are
+ * byte-identical to before that flag existed.
+ */
+fn task_intent_call_shape(harness: Harness, task: string, input: dict, config: dict) -> dict {
+  const signals = task_intent_signals(input, config)
+  const base_opts = task_intent_llm_options(harness, input, config)
+  const with_profile = verification_profile_gate_enabled(harness)
+  const opts = if with_profile {
+    base_opts
+      + {cache: (base_opts?.cache ?? {}) + {namespace: "${TASK_INTENT_CACHE_NAMESPACE}.vp"}}
+  } else {
+    base_opts
+  }
+  return {
+    signals: signals,
+    opts: opts,
+    with_profile: with_profile,
+    use_process_cache: !(opts?.cache?.disable ?? false),
+    key: task_intent_store_key(
+      task,
+      opts,
+      signals,
+      task_intent_contract_fingerprint(harness, with_profile),
+    ),
+  }
+}
+
+/** The store key a classification of `task` is memoized under, for tests. */
+pub fn task_intent_memo_key(harness: Harness, task: string, input: dict = {}) -> string {
+  const config = task_intent_classifier_config(input)
+  return task_intent_call_shape(harness, to_string(task ?? "").trim(), input, config).key
+}
+
+/**
+ * A verdict only counts when the classifier actually decided.
+ *
+ * `unclassified_task_intent` is the shape returned for an empty task, a disabled
+ * classifier, a provider error, or an unparseable response, and it carries
+ * every boolean as false. Handing that to a consumer would read as a POSITIVE
+ * "this task authors no tests and changes no production", silently disarming a
+ * guard whenever the classifier failed. Returning nil instead keeps the
+ * caller's own fallback in charge, which is the pre-existing behavior.
+ */
+fn usable_task_intent(intent: dict) -> dict? {
+  guard type_of(intent) == "dict" else {
+    return nil
+  }
+  guard !["ambiguous", "not_classified"].contains(normalize_deliverable(intent?.deliverable)) else {
+    return nil
+  }
+  guard task_intent_confident(intent) else {
+    return nil
+  }
+  return intent
+}
+
+/**
+ * The ALREADY-RESOLVED verdict for the active task, or nil. Never calls a
+ * model.
+ *
+ * A host-supplied override counts as resolved. Otherwise this is a pure memo
+ * read: a hit means some earlier consumer in this run already paid for the
+ * classification, so reading it is free. A miss returns nil and the caller
+ * falls back to whatever it did before — it must NOT classify on this path.
+ *
+ * This exists so the test-authoring guards can consult the typed verdict
+ * without the model round-trip their zero-cost contract forbids
+ * (lib/runtime/test-authoring-intent.harn).
+ */
+pub fn resolved_active_task_intent(harness: Harness) -> dict? {
+  const input = host_pipeline_input(harness.env) ?? {}
+  const task = active_task_text(harness)
+  guard task else {
+    return nil
+  }
+  const overridden = task_intent_override(input)
+  if overridden != nil {
+    return usable_task_intent(overridden)
+  }
+  const config = task_intent_classifier_config(input)
+  guard task_intent_classifier_enabled(input, config) else {
+    return nil
+  }
+  const shape = task_intent_call_shape(harness, task, input, config)
+  guard shape.use_process_cache else {
+    return nil
+  }
+  const cached = harness.runtime.store_get(shape.key)
+  guard type_of(cached) == "dict" && !is_failed_task_intent(cached) else {
+    return nil
+  }
+  return usable_task_intent(cached)
+}
+
+fn llm_task_intent(
+  harness: Harness,
+  task: string,
+  input: dict,
+  config: dict,
+  allow_llm: bool,
+) -> dict {
+  const shape = task_intent_call_shape(harness, task, input, config)
+  const signals = shape.signals
+  const opts = shape.opts
+  const with_profile = shape.with_profile
+  const use_process_cache = shape.use_process_cache
+  const key = shape.key
+  if use_process_cache {
+    const cached = harness.runtime.store_get(key)
+    if type_of(cached) == "dict" && !is_failed_task_intent(cached) {
+      return cached
+    }
+    const failed = _failed_task_intents[key]
+    if type_of(failed) == "dict" {
+      return failed
+    }
+  }
+  if !allow_llm {
+    return unclassified_task_intent(task, "not_run", "classifier_not_run")
+  }
+  const envelope = cached_structured_call(
+    harness,
+    task_intent_prompt(
+      harness,
+      task,
+      signals,
+      with_profile,
+      task_intent_skill_catalog_lines(harness),
+      input,
+    ),
+    task_intent_schema(with_profile),
+    with_call_role(opts, TASK_INTENT_CALL_ROLE),
+  )
+  if !(envelope?.ok ?? false) {
+    harness.obs.log_info(
+      "TASK_INTENT_CLASSIFIER_FAIL: category=${envelope?.error_category ?? "unknown"} attempts=${envelope?.attempts ?? 0} ${envelope?.error ?? ""}",
+    )
+    // A classifier failure degrades to one stable, policy-safe answer for the
+    // rest of this run only; see `_failed_task_intents`.
+    const fallback = unclassified_task_intent(task, "classifier_failed", "classifier_failed")
+    if use_process_cache {
+      _failed_task_intents = _failed_task_intents + {[key]: fallback}
+    }
+    return fallback
+  }
+  const result = normalize_task_intent(envelope?.data ?? {}, "llm", task)
+  if use_process_cache {
+    harness.runtime.store_set(key, result)
+  }
+  return result
+}
+
+/** Classify task semantics with an optional structured override for tests/hosts. */
+pub fn classify_task_intent(
+  harness: Harness,
+  task: string,
+  input: dict = {},
+  allow_llm: bool = true,
+) -> dict {
+  const task_text = to_string(task ?? "").trim()
+  if !task_text {
+    return unclassified_task_intent(task_text, "empty", "empty_task")
+  }
+  const overridden = task_intent_override(input)
+  if overridden != nil {
+    return overridden
+  }
+  const config = task_intent_classifier_config(input)
+  if !task_intent_classifier_enabled(input, config) {
+    return unclassified_task_intent(task_text, "disabled", "classifier_disabled")
+  }
+  return llm_task_intent(harness, task_text, input, config, allow_llm)
+}
+
+/**
+ * The task as the person currently states it.
+ *
+ * A steer is a control event, so it changes the task every intent consumer
+ * judges: the opening request, then each instruction the person sent mid-run
+ * that the model saw, oldest first, under a framing that lets the later one
+ * win. A retarget replaces the opening request outright. With no steer this is
+ * the opening request byte for byte, so an unsteered run keeps its
+ * classification and its memo key.
+ */
+pub fn active_task_text(harness: Harness) -> string {
+  const input = host_pipeline_input(harness.env) ?? {}
+  const task = to_string(input?.task ?? input?.prompt ?? input?.message ?? "").trim()
+  guard task else {
+    return ""
+  }
+  const session_id = to_string(harness.agent.current_id() ?? "").trim()
+  guard session_id else {
+    return task
+  }
+  return task_text_under_obligations(
+    harness.fs,
+    task,
+    agent_completion_obligations(harness.agent, session_id, task),
+  )
+}
+
+/** `task` as the person's accepted steers leave it; see `active_task_text`. */
+pub fn task_text_under_obligations(
+  fs: HarnessFs,
+  task: string,
+  obligations: CompletionObligations,
+) -> string {
+  // Every delivered steer stays, in delivery order, even one that repeats the
+  // opening request or an earlier steer: re-sending a direction re-authorizes it
+  // over whatever came between. A recorded retarget speaks at its own steer's
+  // position, so steers sent after it still outrank it.
+  const retarget_id = to_string(obligations.retarget?.message_id ?? "")
+  const retarget_objective = trim(to_string(obligations.retarget?.objective ?? ""))
+  let steers: list<string> = []
+  let retarget_placed = false
+  for steer in obligations.steers {
+    const retargeted = retarget_id != "" && steer.message_id == retarget_id
+    const text = if retargeted && retarget_objective != "" {
+      retarget_objective
+    } else {
+      trim(steer.content)
+    }
+    retarget_placed = retarget_placed || retargeted
+    if text != "" {
+      steers.push(text)
+    }
+  }
+  if retarget_objective != "" && !retarget_placed {
+    steers.push(retarget_objective)
+  }
+  if len(steers) == 0 {
+    return task
+  }
+  return trim(
+    fs.render_prompt(
+      "prompts/task-intent/latest-direction.harn.prompt",
+      {task: task, steers: join(steers.map({ text -> "- " + text }).to_list(), "\n")},
+    ),
+  )
+}
+
+/** Classify the active pipeline task, including any steer the person sent. */
+pub fn active_task_intent(harness: Harness, allow_llm: bool = true) -> dict {
+  const input = host_pipeline_input(harness.env) ?? {}
+  return classify_task_intent(harness, active_task_text(harness), input, allow_llm)
+}
+
+pub fn task_intent_confident(intent: dict) -> bool {
+  return intent?.deliverable != "not_classified"
+    && bounded_confidence(intent?.confidence ?? 0.0) >= TASK_INTENT_CONFIDENCE_FLOOR
+}
+
+/** The person asked the agent to run a command, as a directive, not an option. */
+pub fn task_intent_requests_command(intent: dict) -> bool {
+  return len(task_intent_required_tool_directives(intent, ["run", "verify"])) > 0
+}
+
+/**
+ * The task needs more than reading the project's files: a named command, or
+ * information only a shell or the network reaches (the issue backlog, git
+ * history, a program's output). Ask serves file reads only, so a task this
+ * returns true for must never be routed there.
+ */
+pub fn task_intent_needs_shell_or_network(intent: dict) -> bool {
+  return task_intent_requests_command(intent)
+    || (task_intent_confident(intent) && bool_value(intent?.needs_shell_or_network))
+}
+
+/**
+ * A request that forbids file changes but still needs a shell or the network
+ * ("without changing anything, list the open issues"; "run `ls -la`, do not
+ * modify anything"). It keeps the read-only stance and gains `run` under the
+ * read-only command ceiling, instead of losing the request to a surface with
+ * no shell. Without an explicit prohibition the same need is an explicit
+ * action: the read-only stance also refuses network reads, so a backlog
+ * answer routed there could not fetch a public issue list.
+ */
+pub fn task_intent_requests_read_only_command(intent: dict) -> bool {
+  return task_intent_needs_shell_or_network(intent)
+    && (intent?.forbids_workspace_write ?? false)
+    && !(intent?.requires_workspace_write ?? false)
+}
+
+pub fn task_intent_requests_read_only_agent(intent: dict) -> bool {
+  return task_intent_requests_read_only_command(intent)
+    || task_intent_is_read_only_answer(intent)
+    || (task_intent_confident(intent)
+      && (intent?.should_use_read_only_agent ?? false)
+      && (intent?.forbids_workspace_write ?? false)
+      && !(intent?.requires_workspace_write ?? false))
+}
+
+/**
+ * A confident answer can use Ask even without an explicit no-edit instruction.
+ * A shell or network need outranks the classifier's read-only flag: Ask has
+ * no shell and no web, so an answer that reports a command's output or the
+ * issue backlog is not an Ask answer.
+ */
+pub fn task_intent_is_read_only_answer(intent: dict) -> bool {
+  return task_intent_confident(intent)
+    && intent?.deliverable == "answer"
+    && (intent?.should_use_read_only_agent ?? false)
+    && !(intent?.requires_workspace_write ?? false)
+    && !task_intent_needs_shell_or_network(intent)
+}
+
+pub fn active_task_requests_read_only_agent(harness: Harness, allow_llm: bool = true) -> bool {
+  return task_intent_requests_read_only_agent(active_task_intent(harness, allow_llm))
+}
+
+pub fn task_intent_requires_workspace_write(intent: dict) -> bool {
+  return task_intent_confident(intent)
+    && (intent?.requires_workspace_write ?? false)
+    && !(intent?.forbids_workspace_write ?? false)
+}
+
+pub fn active_task_requires_workspace_write(harness: Harness) -> bool {
+  return task_intent_requires_workspace_write(active_task_intent(harness))
+}
+
+/**
+ * Classifier-owned required-tool directives, bounded to the live tool
+ * vocabulary supplied by the consumer. Negation and paraphrase semantics are
+ * resolved once by the task-intent classifier; this boundary only validates
+ * tool identifiers.
+ */
+pub fn task_intent_required_tool_directives(intent: dict, known_tools: list) -> list {
+  if !task_intent_confident(intent) {
+    return []
+  }
+  let directives: list = []
+  for entry in normalize_required_tool_directives(intent?.required_tool_directives ?? []) {
+    const capability_name = entry.tool
+    if capability_name && known_tools.contains(capability_name) {
+      directives = directives
+        + [entry]
+    }
+  }
+  return directives
+}
+
+/**
+ * The skills the classifier judged this task needs, [] when it was not
+ * confident.
+ *
+ * Skill selection used to be an English phrase table: `skill-task-intent.harn`
+ * lowercased the task, stripped everything outside `[a-z0-9+#]`, and substring-
+ * matched 18 hand-written lists. A request in any other language selected
+ * nothing, and a skill nobody had written a phrase for was unreachable however
+ * clearly the task asked for it.
+ *
+ * The decision now rides the classifier that already runs once per task, so it
+ * costs no extra call, and it is gated by the same confidence floor as every
+ * other reader here: an unsure classifier selects nothing rather than guessing.
+ */
+pub fn task_intent_skill_ids(intent: dict) -> list {
+  guard task_intent_confident(intent) else {
+    return []
+  }
+  return normalize_reasons(intent?.skill_ids ?? [])
+}
+
+/** The classifier-declared verification profile ("" when unclassified). */
+pub fn task_intent_verification_profile(intent: dict) -> string {
+  return normalize_verification_profile(intent?.verification_profile)
+}
+
+/** The classifier-declared verification scope (paths/globs), [] when unset. */
+pub fn task_intent_verification_scope(intent: dict) -> list {
+  return normalize_reasons(intent?.verification_scope ?? [])
+}
+
+/**
+ * The active task's verification contract for the completion gate (#4144):
+ * `{profile, scope, confident}`. `profile` is "" and `confident` is false unless
+ * the classifier confidently declared one of the five profiles — so a
+ * low-confidence / ambiguous / unclassified task falls back to today's behavior.
+ *
+ * A store test override (`burin.verification_profile.test_override`, which
+ * production never sets) lets pipeline tests pin a profile without standing up the
+ * LLM classifier, mirroring the store-override seams the completion gate already
+ * uses.
+ */
+pub fn active_verification_profile(harness: Harness) -> dict {
+  const pinned = harness.runtime.store_get("burin.verification_profile.test_override")
+  if type_of(pinned) == "dict" {
+    return {
+      profile: normalize_verification_profile(pinned?.profile),
+      scope: normalize_reasons(pinned?.scope ?? []),
+      confident: bool_value(pinned?.confident ?? true),
+    }
+  }
+  const intent = active_task_intent(harness)
+  return {
+    profile: task_intent_verification_profile(intent),
+    scope: task_intent_verification_scope(intent),
+    confident: task_intent_confident(intent),
+  }
+}

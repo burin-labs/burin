@@ -1,0 +1,227 @@
+import { with_temp_dir } from "std/testing"
+import { burin_completion_verification_gate } from "../../pipelines/lib/runtime/completion-judge"
+import { completion_receipt_for_session } from "../../pipelines/lib/runtime/completion-receipt"
+import { VerificationRules } from "../../pipelines/lib/runtime/evidence/model"
+import { session_evidence } from "../../pipelines/lib/runtime/evidence/session"
+import { source_version_from_messages } from "../../pipelines/lib/runtime/evidence/source-version"
+import {
+  capture_workspace_stat_snapshot,
+  session_changed_paths,
+} from "../../pipelines/lib/runtime/evidence/writes"
+import { as_dict } from "../../pipelines/lib/types/coerce"
+import {
+  clear_host_verification_result_for_session,
+  host_verification_write_epoch,
+  record_host_verification_result_for_session_at_epoch,
+} from "../../pipelines/lib/types/host-verification"
+import { with_empty_project } from "./empty_project_fixture"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+
+fn edit_record() -> dict {
+  return {
+    role: "tool",
+    tool_name: "edit",
+    tool_call_id: "edit-1",
+    content: "Edited src/main.py",
+    data: {mutation_status: "applied", changed_paths: ["src/main.py"]},
+  }
+}
+
+fn run_record(mutation: dict?) -> dict {
+  let data = {
+    run_outcome: {
+      schema: "burin.tool_run_outcome.v1",
+      command: "python3 -m unittest discover",
+      command_status: "succeeded",
+      exit_code: 0,
+      exit_evidence: {scope: "all_commands", reason: "all_commands"},
+      duration_ms: 1,
+      cwd: "",
+      timed_out: false,
+      signal: "",
+      intent: "",
+      handle_id: "",
+    },
+  }
+  if mutation != nil {
+    data = data + {workspace_mutation: mutation}
+  }
+  return {
+    role: "tool",
+    tool_name: "run",
+    tool_call_id: "run-1",
+    content: "Command succeeded (exit 0): python3 -m unittest discover",
+    data: data,
+  }
+}
+
+fn evidence_after_host_check(harness: Harness, sid: string, mutation: dict?) -> dict {
+  const messages = [edit_record(), run_record(mutation)]
+  const _ = seed_session_goal(harness.agent, sid, "Repair source", {verify_command: "make test"})
+  harness.runtime.store_set("burin.workspace_baseline.${sid}", {available: true, fingerprints: {}})
+  harness.runtime.store_set("burin.tamper_guard.${sid}.net_changed_override", ["src/main.py"])
+  record_host_verification_result_for_session_at_epoch(
+    harness.runtime,
+    sid,
+    "make test",
+    {ok: true, exit_code: 0, exit_evidence: {scope: "all_commands", reason: "all_commands"}},
+    host_verification_write_epoch(1, 0, 2),
+  )
+  const evidence = session_evidence(
+    harness,
+    {transcript: json_stringify(messages)},
+    VerificationRules {
+      declared_command: "make test",
+      project_command: "",
+      host_run_verification: true,
+      max_change_credit: 0,
+    },
+    sid,
+  )
+  const _ = burin_completion_verification_gate(
+    harness,
+    {
+      session_id: sid,
+      transcript: json_stringify(messages),
+      text: "Finished.",
+      stop_reason: "sentinel",
+    },
+    sid,
+  )
+  const receipt = completion_receipt_for_session(harness.runtime, sid)
+  clear_host_verification_result_for_session(harness.runtime, sid)
+  reset_session_goal(harness.agent, sid)
+  harness.runtime.store_set("burin.workspace_baseline.${sid}", nil)
+  harness.runtime.store_set("burin.tamper_guard.${sid}.net_changed_override", nil)
+  return as_dict(evidence) + {terminal_receipt: receipt}
+}
+
+pipeline test_measured_observation_does_not_invent_a_second_source_write(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const evidence = evidence_after_host_check(
+        harness,
+        "measured-command-current-host-check",
+        {mutation_status: "not_applied", changed_paths: [], unobserved: [".harn/", ".burin/"]},
+      )
+      assert_eq(evidence.source_write_count, 1)
+      assert_eq(evidence.declared_verifier_passed, true)
+      assert_eq(evidence.verification_after_last_write, true)
+      assert_eq(evidence.terminal_receipt?.gate_passed, true)
+      assert_eq(evidence.terminal_receipt?.product_session?.declared_verifier_passed, true)
+    },
+  )
+}
+
+pipeline test_missing_or_unobserved_command_effect_cannot_reuse_old_green(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      for {index, value} in [
+        nil,
+        {mutation_status: "not_applied", changed_paths: [], unobserved: ["vendor/"]},
+        {mutation_status: "not_applied", changed_paths: ["src/main.py"]},
+        {mutation_status: "malformed", changed_paths: []},
+      ]
+        .enumerate() {
+        const evidence = evidence_after_host_check(harness, "unknown-command-${index}", value)
+        assert_eq(evidence.source_write_count, 2)
+        assert_eq(evidence.verification_after_last_write, false)
+      }
+    },
+  )
+}
+
+pipeline test_command_write_has_one_epoch_before_and_after_transcript_commit(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const mutation = {mutation_status: "applied", changed_paths: ["src/main.py"]}
+      const version = source_version_from_messages(harness, [edit_record(), run_record(mutation)])
+      assert_eq(version.source_write_count, 2)
+      assert_eq(version.last_source_write_index, 1)
+      const evidence = evidence_after_host_check(harness, "real-later-command-write", mutation)
+      assert_eq(evidence.source_write_count, 2)
+      assert_eq(evidence.verification_after_last_write, false)
+    },
+  )
+}
+
+pipeline test_applied_command_keeps_unobserved_source_and_truncation_uncertain(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      for {index, value} in [
+        {mutation_status: "applied", changed_paths: ["README.md"], unobserved: ["vendor/"]},
+        {mutation_status: "applied", changed_paths: [".harn/log"], unobserved: ["vendor/"]},
+        {mutation_status: "applied", changed_paths: [], unobserved: [".harn/"]},
+        {mutation_status: "applied", changed_paths: ["README.md"], more: 1},
+        {mutation_status: "applied", changed_paths: [".harn/log"], more: 1},
+        {mutation_status: "applied", changed_paths: ["README.md"], more: -1},
+      ]
+        .enumerate() {
+        const evidence = evidence_after_host_check(harness, "applied-unknown-${index}", value)
+        assert_eq(evidence.source_write_count, 2, "case ${index}")
+        assert_eq(evidence.verification_after_last_write, false, "case ${index}")
+        assert_eq(evidence.terminal_receipt?.gate_passed, false, "case ${index}")
+      }
+    },
+  )
+}
+
+pipeline test_applied_private_or_document_only_command_preserves_current_source_check(
+  harness: Harness,
+) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      for {index, value} in [
+        {mutation_status: "applied", changed_paths: ["README.md"], unobserved: [".harn/"]},
+        {mutation_status: "applied", changed_paths: [".harn/log"], unobserved: [".harn/"]},
+      ]
+        .enumerate() {
+        const evidence = evidence_after_host_check(harness, "applied-private-${index}", value)
+        assert_eq(evidence.source_write_count, 1, "case ${index}")
+        assert_eq(evidence.verification_after_last_write, true, "case ${index}")
+        assert_eq(evidence.terminal_receipt?.gate_passed, true, "case ${index}")
+      }
+    },
+  )
+}
+
+pipeline test_runtime_private_files_are_not_source_changes(harness: Harness) {
+  const sid = "runtime-private-not-source"
+  harness.runtime.store_set("burin.workspace_baseline.${sid}", {available: true, fingerprints: {}})
+  harness.runtime.store_set(
+    "burin.tamper_guard.${sid}.net_changed_override",
+    [".harn-toolchain-cache/dependency/source.py", ".harn/store.json", "src/main.py"],
+  )
+  const diff = session_changed_paths(harness, sid)
+  assert_eq(diff.paths, ["src/main.py"])
+  assert_eq(diff.uncertain, false)
+  harness.runtime.store_set("burin.workspace_baseline.${sid}", nil)
+  harness.runtime.store_set("burin.tamper_guard.${sid}.net_changed_override", nil)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".harn"))
+      harness.fs.write_text(path_join(root, ".harn/log"), "runtime state")
+      harness.fs.write_text(path_join(root, "source.py"), "answer = 1\n")
+      let baseline = capture_workspace_stat_snapshot(harness.fs, root)
+      assert(baseline != nil)
+      assert_eq(keys(baseline.fingerprints), ["source.py"])
+      baseline.fingerprints = baseline.fingerprints + {".harn/log": "earlier runtime state"}
+      harness.runtime.store_set("burin.workspace_baseline.${sid}", baseline)
+      const snapshot_diff = session_changed_paths(harness, sid)
+      assert_eq(snapshot_diff.paths, [])
+      assert_eq(snapshot_diff.uncertain, false)
+      harness.runtime.store_set("burin.workspace_baseline.${sid}", nil)
+    },
+  )
+}

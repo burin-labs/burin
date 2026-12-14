@@ -1,0 +1,86 @@
+import { agent_look_with_options_result } from "../host/look"
+import {
+  agent_glob_result,
+  agent_kill_command_result,
+  agent_poll_command_result,
+  agent_read_command_output_result,
+  agent_search_result,
+  agent_wait_command_result,
+} from "../host/tools"
+import { tool_handler_envelope } from "../types/tool-handler-result"
+import { find_references_handler_result } from "./find-references"
+import { agent_git_result } from "./git"
+import { run_codemod_handler_result, scan_workspace_handler_result } from "./rules"
+import { dispatch_handler_result, subagent_handler_result } from "./surface-delegation"
+import { handler_run_result } from "./surface-run-result"
+import { web_fetch_handler_result, web_search_handler_result } from "./web"
+
+/** Typed lifecycle adapters for first-party handlers audited by #6259. */
+pub fn typed_find_references_handler(harness: Harness, args: dict, tools: HarnessTools? = nil) {
+  return tool_handler_envelope(find_references_handler_result(harness, args, tools))
+}
+
+pub fn typed_scan_workspace_handler(harness: Harness, args: dict) {
+  return tool_handler_envelope(scan_workspace_handler_result(harness, args))
+}
+
+pub fn typed_run_codemod_handler(harness: Harness, args: dict) {
+  return tool_handler_envelope(run_codemod_handler_result(harness, args))
+}
+
+/** Search points at `rename_symbol` only when the surface being built admits it. */
+pub fn typed_search_handler(harness: Harness, args: dict, surface_options: dict = {}) {
+  const rename_symbol_offered = (surface_options?.admitted_tool_names ?? []).contains(
+    "rename_symbol",
+  )
+  return tool_handler_envelope(agent_search_result(harness, args, rename_symbol_offered))
+}
+
+pub fn typed_glob_handler(harness: Harness, args: dict) {
+  return tool_handler_envelope(agent_glob_result(harness, args))
+}
+
+pub fn typed_read_command_output_handler(tools: HarnessTools, args: dict) {
+  return tool_handler_envelope(agent_read_command_output_result(tools, args))
+}
+
+pub fn typed_poll_command_handler(harness: Harness, args: dict) {
+  return handler_run_result(agent_poll_command_result(harness, args))
+}
+
+pub fn typed_wait_command_handler(harness: Harness, args: dict) {
+  return handler_run_result(agent_wait_command_result(harness, args))
+}
+
+pub fn typed_kill_command_handler(harness: Harness, args: dict) {
+  const result = agent_kill_command_result(harness, args)
+  const envelope = tool_handler_envelope(result)
+  if result.process_terminal == nil {
+    return envelope
+  }
+  return envelope + {data: envelope.data + {process_terminal: result.process_terminal}}
+}
+
+pub fn typed_git_handler(harness: Harness, args: dict) {
+  return tool_handler_envelope(agent_git_result(harness, args))
+}
+
+pub fn typed_look_handler(harness: Harness, args: dict, options: dict) {
+  return tool_handler_envelope(agent_look_with_options_result(harness, args, options))
+}
+
+pub fn typed_web_search_handler(harness: Harness, args: dict) {
+  return tool_handler_envelope(web_search_handler_result(harness, args))
+}
+
+pub fn typed_web_fetch_handler(harness: Harness, args: dict) {
+  return tool_handler_envelope(web_fetch_handler_result(harness, args))
+}
+
+pub fn typed_subagent_handler(harness: Harness, args: dict) {
+  return tool_handler_envelope(subagent_handler_result(harness, args))
+}
+
+pub fn typed_dispatch_handler(harness: Harness, args: dict) {
+  return tool_handler_envelope(dispatch_handler_result(harness, args))
+}

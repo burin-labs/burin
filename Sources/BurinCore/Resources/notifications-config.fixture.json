@@ -1,0 +1,21 @@
+{
+  "notifications": {
+    "enabled": true,
+    "events": {
+      "turnComplete": false,
+      "needsInput": false,
+      "failed": false
+    },
+    "channels": {
+      "desktop": false,
+      "sound": false,
+      "bell": true
+    },
+    "onlyWhenUnfocused": false,
+    "minTurnSeconds": 42,
+    "summary": {
+      "enabled": true,
+      "model": "sonnet"
+    }
+  }
+}

@@ -1,0 +1,108 @@
+import {
+  path_basename,
+  path_extension,
+  path_normalize,
+  path_pattern_matches,
+  read_lines_from_text,
+  workspace_relative_path,
+} from "../../pipelines/lib/tools/path-utils"
+
+pipeline test_path_extension_strips_leading_dot_and_lowercases(task: any) {
+  // The three former copies (extract_extension/patch_extension/source_extension)
+  // all normalized to the lowercase, dot-stripped form; the validators compare
+  // the result against bare extensions like "go"/"swift".
+  assert(path_extension("Sources/App/Model.swift") == "swift", "extension is dot-stripped")
+  assert(path_extension("internal/manifest/parser.go") == "go", "extension is dot-stripped")
+}
+
+pipeline test_path_extension_lowercases_uppercase(task: any) {
+  assert(path_extension("PARSER.GO") == "go", "uppercase extension lowercases")
+  assert(path_extension("a/B/C.SWIFT") == "swift", "uppercase extension lowercases with dirs")
+}
+
+pipeline test_path_extension_no_extension_is_empty(task: any) {
+  assert(path_extension("Makefile") == "", "a file with no extension yields an empty string")
+  assert(path_extension("path/to/Dockerfile") == "", "no extension yields empty even with dirs")
+}
+
+pipeline test_path_extension_handles_empty_string(task: any) {
+  // The `path: string` signature rejects nil at the runtime call boundary (the
+  // three former copies shared this signature, so none accepted nil either; the
+  // internal `path ?? ""` is belt-and-suspenders the type checker makes
+  // unreachable). The reachable degenerate input is the empty string, which
+  // must round-trip to "" rather than hard-error.
+  assert(path_extension("") == "", "empty path yields empty extension")
+}
+
+pipeline test_path_extension_multi_dot_uses_last_segment(task: any) {
+  // Multi-dot names take only the final extension segment, lowercased.
+  assert(path_extension("archive.TAR.GZ") == "gz", "multi-dot uses the trailing extension")
+  assert(path_extension("app.Test.ts") == "ts", "multi-dot uses the trailing extension")
+}
+
+pipeline test_path_normalize_strips_relative_prefix_and_backslashes(task: any) {
+  assert(
+    path_normalize("./Sources\\App\\Model.swift") == "Sources/App/Model.swift",
+    "path normalizes",
+  )
+  assert(
+    path_basename("./Sources/App/Model.swift") == "Model.swift",
+    "path basename normalizes first",
+  )
+}
+
+pipeline test_workspace_relative_path_strips_file_url_and_project_root(task: any) {
+  assert(
+    workspace_relative_path("file:///workspace/project/src/foo.py", "/workspace/project/")
+      == "src/foo.py",
+    "file URLs under the project root become workspace-relative",
+  )
+  assert(
+    workspace_relative_path("/workspace/project", "/workspace/project/") == ".",
+    "the project root itself becomes dot",
+  )
+  assert(
+    workspace_relative_path("./src\\foo.py", "/workspace/project") == "src/foo.py",
+    "relative paths are normalized but not rooted",
+  )
+  assert(
+    workspace_relative_path("/other/project/src/foo.py", "/workspace/project")
+      == "/other/project/src/foo.py",
+    "paths outside the workspace root stay absolute",
+  )
+}
+
+pipeline test_read_lines_from_text_matches_tool_window_semantics(task: any) {
+  const text = "one\ntwo\nthree\nfour"
+  assert(read_lines_from_text(text) == text, "missing bounds return the full text")
+  assert(read_lines_from_text(text, 2, 3) == "two\nthree", "bounds are 1-based and inclusive")
+  assert(read_lines_from_text(text, 0, 2) == "one\ntwo", "non-positive starts clamp to line 1")
+  assert(
+    read_lines_from_text(text, 3, 2) == "three",
+    "end before start still serves the start line",
+  )
+  assert(read_lines_from_text(text, 9, 12) == "", "past-EOF starts return empty")
+}
+
+pipeline test_path_pattern_matches_is_gitignore_shaped(task: any) {
+  assert(path_pattern_matches("src/**", "src/parser.zig"), "recursive subtree glob matches child")
+  assert(
+    !path_pattern_matches("src/**", "docs/parser.zig"),
+    "recursive subtree glob rejects a sibling",
+  )
+  assert(path_pattern_matches("**/*.swift", "Sources/App/Model.swift"), "**/ spans directories")
+  assert(path_pattern_matches("Model.swift", "Sources/App/Model.swift"), "a slash-less name floats")
+  assert(path_pattern_matches("./src/a.ts", "src/a.ts"), "a leading ./ is the same path")
+  assert(
+    !path_pattern_matches("App/Model.swift", "Sources/App/Model.swift"),
+    "a pattern with a slash is anchored at the root, never matched by suffix",
+  )
+  assert(path_pattern_matches(".env*", ".env.local"), "single-star suffix patterns match")
+  assert(!path_pattern_matches(".env*", "config/env.local"), "the name must still match")
+  assert(path_pattern_matches("src/{a,b}.ts", "src/b.ts"), "brace alternates are honored")
+  assert(path_pattern_matches("src/ma?n.rs", "src/main.rs"), "? matches one character")
+  assert(
+    path_pattern_matches("app/[slug]/page.tsx", "app/[slug]/page.tsx"),
+    "a bracketed literal matches itself",
+  )
+}

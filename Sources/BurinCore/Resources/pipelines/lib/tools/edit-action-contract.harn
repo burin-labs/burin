@@ -1,0 +1,53 @@
+pub const STRUCTURAL_EDIT_ACTIONS: list<string> = [
+  "replace_body",
+  "replace_symbol",
+  "insert_function",
+  "insert_method",
+  "add_import",
+  "remove_symbol",
+]
+
+pub fn base_edit_actions() -> list {
+  return ["create", "append"]
+    + STRUCTURAL_EDIT_ACTIONS
+    + ["replace_range", "insert_after", "insert_before", "delete_range", "exact_patch"]
+}
+
+/** A profile can narrow the edit contract only to established single-edit actions. */
+pub fn profile_edit_actions(options: dict = {}) -> list {
+  const configured = options?.agent_context_profile?.edit_actions
+  if type_of(configured) != "list" || len(configured) == 0 {
+    return []
+  }
+  let actions = []
+  for action in configured {
+    const normalized = to_string(action).trim()
+    if base_edit_actions().contains(normalized) && !actions.contains(normalized) {
+      actions = actions + [normalized]
+    }
+  }
+  return actions
+}
+
+/**
+ * The compact task-lane schema: a profile that narrows the action set below
+ * the full one. Only it drops the structural-action fields.
+ */
+pub fn edit_schema_is_compact(options: dict = {}) -> bool {
+  const profile_actions = profile_edit_actions(options)
+  return len(profile_actions) > 0 && len(profile_actions) < len(base_edit_actions())
+}
+
+/**
+ * Whether the edit schema offers `replace_body` or `replace_symbol`, the
+ * actions the wrong-action guard restricts. The tool description states the
+ * guard exactly when this holds, whichever description variant it uses.
+ */
+pub fn edit_schema_offers_guarded_action(options: dict = {}) -> bool {
+  const offered = if edit_schema_is_compact(options) {
+    profile_edit_actions(options)
+  } else {
+    base_edit_actions()
+  }
+  return offered.contains("replace_body") || offered.contains("replace_symbol")
+}

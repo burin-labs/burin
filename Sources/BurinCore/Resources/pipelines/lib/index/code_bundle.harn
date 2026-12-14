@@ -1,0 +1,377 @@
+import { ProtocolSideEffectLevel } from "../capabilities/side_effect_levels_generated"
+/**
+ * lib/index/code_bundle.harn
+ *
+ * `code_bundle` tool — governed Code Mode wrapper over Harn's
+ * `composition_execute`. Hands the model a tiny read-only Harn snippet
+ * with loops, conditionals, and data reshaping over a manifest of
+ * `look`/`search`/`glob` (and other read-only) bindings, and dispatches
+ * every child binding call through the existing Burin handlers.
+ *
+ * Routing every child call back through the same handlers preserves the
+ * normal transcript, permission, and replay surfaces — the snippet is
+ * not a sandbox escape hatch, just a more expressive way for the model
+ * to spend one turn on multi-step exploration.
+ */
+import { agent_look } from "../host/look"
+import { agent_glob, agent_search } from "../host/tools"
+import { as_dict, as_list } from "../types/coerce"
+
+pub type CompositionSideEffectLevel = ProtocolSideEffectLevel
+
+pub type CompositionBindingDisposition = "allowed" | "gated" | "denied"
+
+pub type CodeBundleBindingPolicy = {disposition: CompositionBindingDisposition, reason: string?}
+
+pub type CodeBundleManifestEntry = {
+  name: string,
+  binding: string,
+  namespace: string?,
+  description: string?,
+  input_schema: unknown,
+  output_schema: unknown?,
+  annotations: dict<string, unknown>,
+  side_effect_level: CompositionSideEffectLevel,
+  capabilities: dict<string, list<string>>,
+  path_args: list<string>,
+  examples: list<unknown>,
+  source: string,
+  deferred: bool,
+  policy: CodeBundleBindingPolicy,
+  metadata: unknown,
+}
+
+pub type CodeBundleManifest = {
+  schema_version: int,
+  bindings: list<CodeBundleManifestEntry>,
+  state: unknown?,
+  side_effect_ceiling: CompositionSideEffectLevel,
+  metadata: unknown,
+}
+
+fn code_bundle_string_list(value: unknown) -> list<string> {
+  let result: list<string> = []
+  for raw in as_list(value) {
+    if type_of(raw) == "string" {
+      result = result + [raw]
+    }
+  }
+  return result
+}
+
+fn code_bundle_side_effect_level(value: unknown) -> CompositionSideEffectLevel? {
+  const parsed = schema_parse(to_string(value ?? ""), schema_of(CompositionSideEffectLevel))
+  return is_ok(parsed) ? unwrap(parsed) : nil
+}
+
+fn code_bundle_disposition(value: unknown) -> CompositionBindingDisposition? {
+  const disposition = to_string(value ?? "")
+  if ["allowed", "gated", "denied"].contains(disposition) {
+    return disposition
+  }
+  return nil
+}
+
+fn code_bundle_capabilities(value: unknown) -> dict<string, list<string>> {
+  const raw = as_dict(value)
+  let capabilities: dict<string, list<string>> = {}
+  for name in keys(raw) {
+    capabilities[to_string(name)] = code_bundle_string_list(raw[name])
+  }
+  return capabilities
+}
+
+fn code_bundle_manifest_entry(value: unknown) -> CodeBundleManifestEntry? {
+  const raw = as_dict(value)
+  const level = code_bundle_side_effect_level(raw.side_effect_level)
+  const disposition = code_bundle_disposition(raw.policy?.disposition)
+  if !level || !disposition || type_of(raw.name) != "string" || type_of(raw.binding) != "string" {
+    return nil
+  }
+  return {
+    name: raw.name,
+    binding: raw.binding,
+    namespace: type_of(raw.namespace) == "string" ? raw.namespace : nil,
+    description: type_of(raw.description) == "string" ? raw.description : nil,
+    input_schema: raw.input_schema,
+    output_schema: raw.output_schema,
+    annotations: as_dict(raw.annotations),
+    side_effect_level: level,
+    capabilities: code_bundle_capabilities(raw.capabilities),
+    path_args: code_bundle_string_list(raw.path_args),
+    examples: as_list(raw.examples),
+    source: to_string(raw.source ?? ""),
+    deferred: raw.deferred,
+    policy: {
+      disposition: disposition,
+      reason: type_of(raw.policy?.reason) == "string" ? raw.policy.reason : nil,
+    },
+    metadata: raw.metadata,
+  }
+}
+
+fn code_bundle_manifest_from_value(value: unknown) -> CodeBundleManifest? {
+  const raw = as_dict(value)
+  const ceiling = code_bundle_side_effect_level(raw.side_effect_ceiling)
+  if type_of(raw.schema_version) != "int" || !ceiling || type_of(raw.bindings) != "list" {
+    return nil
+  }
+  let bindings: list<CodeBundleManifestEntry> = []
+  for raw_binding in raw.bindings {
+    const binding = code_bundle_manifest_entry(raw_binding)
+    if binding == nil {
+      return nil
+    }
+    bindings = bindings + [binding]
+  }
+  return {
+    schema_version: raw.schema_version,
+    bindings: bindings,
+    state: raw.state,
+    side_effect_ceiling: ceiling,
+    metadata: raw.metadata,
+  }
+}
+
+/** Default child-call ceiling, output cap, and timeout. */
+fn code_bundle_default_max_operations() -> int {
+  return 20
+}
+
+fn code_bundle_default_max_output_bytes() -> int {
+  return 65536
+}
+
+fn code_bundle_default_timeout_ms() -> int {
+  return 30000
+}
+
+/**
+ * One Code Mode binding: the manifest row the model sees, plus the handler
+ * `code_bundle_dispatch` invokes.
+ *
+ * `handler` carries an explicit function type because dispatch calls it with
+ * exactly one argument (`handler(args)`). Leaving the slot untyped makes that
+ * contract unenforceable: a handler is stored as a *value*, so nothing
+ * compares its arity against the call, and a handler that gained a leading
+ * capability parameter would fail at dispatch with an arity error that no
+ * check reports. Declaring the type here makes the checker compare each
+ * handler's own `fn(...)` type at the registration site.
+ */
+type CodeBundleBinding = {
+  name: string,
+  handler: fn(dict) -> any,
+  description: string,
+  parameters: dict,
+  annotations: dict,
+}
+
+/**
+ * Single source of truth for Code Mode bindings.
+ *
+ * Each entry contributes one row to the binding manifest (the model sees
+ * the schema, annotations, and description) and one dispatch handler
+ * (the same `agent_*` function the standard agent loop already routes
+ * through). Adding a new read-only binding — including future LSP or
+ * MCP read tools — is one entry here, with no parallel switch to keep
+ * in sync.
+ */
+fn code_bundle_bindings(harness: Harness) -> list<CodeBundleBinding> {
+  return [
+    {
+      name: "look",
+      handler: { args -> agent_look(harness, args) },
+      description:
+        "Read a file range, view symbol bodies, or inspect line spans (alias of the agent-loop `look` tool).",
+      parameters: {path: {type: "string", required: true}},
+      annotations: {
+        kind: "read",
+        side_effect_level: "read_only",
+        arg_schema: {path_params: ["path"]},
+        capabilities: {workspace: ["read_text"]},
+        inline_result: true,
+      },
+    },
+    {
+      name: "search",
+      handler: { args -> agent_search(harness, args) },
+      description: "Project grep / inverted-index lookup (alias of the agent-loop `search` tool).",
+      parameters: {query: {type: "string", required: true}},
+      annotations: {
+        kind: "search",
+        side_effect_level: "read_only",
+        arg_schema: {required: ["query"]},
+        capabilities: {workspace: ["read_text"]},
+        inline_result: true,
+      },
+    },
+    {
+      name: "glob",
+      handler: { args -> agent_glob(harness, args) },
+      description:
+        "Find files by pattern under an optional folder (alias of the agent-loop `glob` tool).",
+      parameters: {pattern: {type: "string", required: true}},
+      annotations: {
+        kind: "search",
+        side_effect_level: "read_only",
+        arg_schema: {path_params: ["folder"], required: ["pattern"]},
+        capabilities: {workspace: ["list"]},
+        inline_result: true,
+      },
+    },
+  ]
+}
+
+/** Project the binding registry into a Harn composition manifest. */
+pub fn code_bundle_manifest(harness: Harness) -> CodeBundleManifest? {
+  let tools: list = []
+  for binding in code_bundle_bindings(harness) {
+    tools = tools
+      + [pick(binding, ["name", "description", "parameters", "annotations"])]
+  }
+  return code_bundle_manifest_from_value(composition_binding_manifest(tools))
+}
+
+/** Resolve a binding name to its read-only Burin handler. */
+pub fn code_bundle_dispatch(harness: Harness, binding_name: string, input: dict) -> any {
+  const args = input ?? {}
+  for binding in code_bundle_bindings(harness) {
+    if binding.name == binding_name {
+      const handler = binding.handler
+      return handler(args)
+    }
+  }
+  return {error: "code_bundle binding '${binding_name}' is not wired"}
+}
+
+/** Build the options dict the Harn executor consumes. */
+fn code_bundle_execute_options(harness: Harness, params: dict, session_id: string) -> dict {
+  let options: dict = {dispatcher: { name, input -> code_bundle_dispatch(harness, name, input) }}
+  if session_id != "" {
+    options = options + {session_id: session_id}
+  }
+  if params?.run_id {
+    options = options + {run_id: to_string(params?.run_id)}
+  }
+  options = options
+    + {
+      max_operations: to_int(params?.max_operations ?? code_bundle_default_max_operations()),
+      max_output_bytes: to_int(params?.max_output_bytes ?? code_bundle_default_max_output_bytes()),
+      timeout_ms: to_int(params?.timeout_ms ?? code_bundle_default_timeout_ms()),
+    }
+  return options
+}
+
+/**
+ * Syntax help for snippet parse/schema rejections. Keep this short enough to
+ * fit in ordinary tool feedback, but concrete enough that a model that wrote a
+ * JavaScript-shaped snippet can retry in Harn instead of abandoning the tool.
+ */
+fn code_bundle_syntax_hint() -> string {
+  return join(
+    [
+      "",
+      "Snippet syntax reminder: `code_bundle` snippets are Harn, not JavaScript or Python. Use `let`, explicit dict entries like `{diff: diff}`, and ordinary calls like `look({path: \"src/api/routes.py\"})`; do not use `const`, object shorthand like `{diff}`, or optional-call chains.",
+      "Example:",
+      "let diff = look({path: \"changes/feature.diff\"})",
+      "let hits = search({query: \"Authorization\"})",
+      "return {diff: diff, auth_hits: hits}",
+    ],
+    "\n",
+  )
+}
+
+fn code_bundle_failure_is_snippet_rejection(category: string, summary: string) -> bool {
+  const lowered = summary.lower()
+  return category == "schema_validation"
+    || lowered.contains("parse error")
+    || lowered.contains("expected")
+}
+
+/**
+ * Format a structured composition report for the agent transcript.
+ *
+ * The model sees three sections — run summary, child operation log
+ * (one bullet per binding call with input/output excerpt), and the
+ * snippet's return value. Errors collapse to a single ERROR row so the
+ * model doesn't get a wall of mock noise.
+ */
+pub fn format_code_bundle_report(report: dict) -> string {
+  if !report?.ok {
+    const category = to_string(report?.run?.failure_category ?? "execution_error")
+    const summary = to_string(report?.summary ?? report?.run?.error ?? "code_bundle failed")
+    const hint = if code_bundle_failure_is_snippet_rejection(category, summary) {
+      code_bundle_syntax_hint()
+    } else {
+      ""
+    }
+    return "code_bundle failed (${category}): ${summary}${hint}"
+  }
+  const child_count = (report?.child_calls ?? []).count
+  let lines: list = [
+    "code_bundle ok — ${to_string(child_count)} child operation(s) in ${to_string(report?.run?.duration_ms ?? 0)}ms",
+  ]
+  const results = report?.child_results ?? []
+  let index = 0
+  for call in report?.child_calls ?? [] {
+    const result = if index < len(results) {
+      results[index]
+    } else {
+      nil
+    }
+    const status = result?.status ?? "unknown"
+    const body = if status == "completed" {
+      format_code_bundle_value(result?.raw_output)
+    } else {
+      "ERROR: ${result?.error ?? "unknown"}"
+    }
+    lines = lines + ["── #${to_string(index + 1)} ${call?.tool_name ?? "?"} ──\n${body}"]
+    index = index + 1
+  }
+  if report?.run?.result != nil {
+    lines = lines + ["── return ──\n${format_code_bundle_value(report?.run?.result)}"]
+  }
+  return lines.join("\n\n")
+}
+
+/** Render a child-result payload compactly without dropping structure. */
+pub fn format_code_bundle_value(value: any) -> string {
+  if value == nil {
+    return "(nil)"
+  }
+  if type_of(value) == "string" {
+    return value
+  }
+  if type_of(value) == "dict" && value?.content {
+    return to_string(value?.content)
+  }
+  return json_stringify(value)
+}
+
+/**
+ * Execute a Code Mode snippet against the read-only binding manifest
+ * and dispatch every child call through the real Burin handlers.
+ *
+ * `params.snippet` is the Harn snippet body. The manifest is fixed for
+ * MVP; future revisions should accept a `bindings` allow-list once
+ * extra LSP/MCP read-only bindings are wired into `code_bundle_dispatch`.
+ */
+pub fn tool_code_bundle(harness: Harness, params: dict) -> dict {
+  const snippet = to_string(params?.snippet ?? "").trim()
+  if snippet == "" {
+    return {ok: false, summary: "code_bundle requires a non-empty `snippet`."}
+  }
+  const manifest = code_bundle_manifest(harness)
+  if manifest == nil {
+    return {ok: false, summary: "code_bundle binding manifest failed contract validation."}
+  }
+  const session_id = to_string(params?.session_id ?? "")
+  const options = code_bundle_execute_options(harness, params, session_id)
+  return harness.tools.composition_execute(snippet, manifest, options)
+}
+
+/** Tool handler invoked by the agent loop. */
+pub fn code_bundle_handler(harness: Harness, params: dict) -> string {
+  const report = tool_code_bundle(harness, params)
+  return format_code_bundle_report(report)
+}

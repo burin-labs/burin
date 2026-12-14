@@ -1,0 +1,112 @@
+import { agent_lane_for_task_with_options } from "../../pipelines/lib/runtime/execution-profile"
+// tests/test_followed_guidance_is_not_an_edit_target.harn
+//
+// A path in the task is an edit target only as the object of an edit verb in
+// its own clause; every other mention is a reference. Falsifiers: three
+// headless runs on 2026-09-28 were locked to a file they were only told to run
+// or follow. The Sol baseline's contained kickoff named its owning test inline
+// ("The owning test is `pnpm run test:harn:file -- <test>`"); the headless-PR
+// template said "following AGENTS.md". Both made a narrow patch lane whose only
+// target was that file. (The third shape, a declared verify command, is
+// covered by test_session_goal_verify_authority.)
+import { explicit_lane_targets_for_task } from "../../pipelines/lib/runtime/lane-targets"
+
+const HEADLESS_TASK: string =
+  "Fix https://github.com/example-org/example-repo/issues/8782 in this worktree, following AGENTS.md. Make the owning test fail first, fix it, run it, then commit (signed), push this branch, and open a pull request titled per the repository convention with \"Closes #8782\" and a line \"Burin-authored: yes (headless Burin, gpt-6-sol medium)\" in the body. Add the burin-authored label to the pull request."
+
+const INLINE_TEST_TASK: string =
+  "Queue: #8720 only. The owning test is `pnpm run test:harn:file -- scripts/tests/test_eval_label_polarity_harn.harn`.\n\nStart with #8720: read the issue, claim it on the board, make the owning test fail first, fix it, and commit."
+
+fn lane_for(harness: Harness, task: string) -> dict {
+  return agent_lane_for_task_with_options(harness, task, {allow_llm: false})
+}
+
+pipeline test_a_file_named_to_run_or_follow_is_not_an_edit_target(harness: Harness) {
+  for task in [HEADLESS_TASK, INLINE_TEST_TASK] {
+    assert_eq(explicit_lane_targets_for_task(harness, task), [])
+    assert_eq(lane_for(harness, task).lane, "general")
+  }
+  // Guidance after a comma is a reference even when an edit verb leads the sentence.
+  assert_eq(
+    explicit_lane_targets_for_task(
+      harness,
+      "Update the parser in src/parse.rs, following AGENTS.md.",
+    ),
+    ["src/parse.rs"],
+  )
+  // Any whitespace after the comma cuts like ", ".
+  for sep in [",\n", ",  ", ",\t"] {
+    assert_eq(
+      explicit_lane_targets_for_task(
+        harness,
+        "Update the parser in src/parse.rs" + sep + "following AGENTS.md.",
+      ),
+      ["src/parse.rs"],
+    )
+  }
+}
+
+/**
+ * A path read or cited first and edited later is a target: every mention counts, not only the first.
+ */
+pipeline test_a_later_edit_mention_claims_the_path(harness: Harness) {
+  for first in ["Read", "See"] {
+    assert_eq(
+      explicit_lane_targets_for_task(
+        harness,
+        first + " src/foo.py for context, then update src/foo.py.",
+      ),
+      ["src/foo.py"],
+    )
+  }
+  // A path after a read verb is the read's object, even inside an edit clause.
+  assert_eq(
+    explicit_lane_targets_for_task(harness, "Update docs.md after reading src/foo.py."),
+    ["docs.md"],
+  )
+  // Control: the cited file stays a reference when a different file is edited.
+  assert_eq(
+    explicit_lane_targets_for_task(harness, "See src/foo.py for context, then update src/bar.py."),
+    ["src/bar.py"],
+  )
+}
+
+/**
+ * "Fix" names where a problem shows, not the edit boundary: the real fix can
+ * live in another file, and a narrow lane has no approvable way out yet (#9773).
+ */
+pipeline test_fix_does_not_lock_the_lane_to_its_path(harness: Harness) {
+  for task in ["fix the failing test in tests/test_x.py", "Fix the crash in foo.py."] {
+    assert_eq(explicit_lane_targets_for_task(harness, task), [])
+    assert_eq(lane_for(harness, task).lane, "general")
+  }
+}
+
+/** Controls: a path an edit verb acts on is still the target, in a list too. */
+pipeline test_a_file_an_edit_verb_acts_on_is_still_the_target(harness: Harness) {
+  assert_eq(
+    explicit_lane_targets_for_task(harness, "Update AGENTS.md so it names the new build slot."),
+    ["AGENTS.md"],
+  )
+  assert_eq(
+    explicit_lane_targets_for_task(harness, "Update src/widget.rb and tests/widget_test.rb."),
+    ["src/widget.rb", "tests/widget_test.rb"],
+  )
+  assert_eq(lane_for(harness, "Update src/widget.rb and tests/widget_test.rb.").lane, "general")
+  // A comma-only list: every item is the verb's object.
+  assert_eq(
+    explicit_lane_targets_for_task(harness, "Update src/a.py, src/b.py, tests/c.py."),
+    ["src/a.py", "src/b.py", "tests/c.py"],
+  )
+}
+
+/** A verb outside the write set claims nothing, as before. */
+pipeline test_the_clause_rule_never_adds_a_target(harness: Harness) {
+  assert_eq(
+    explicit_lane_targets_for_task(
+      harness,
+      "Change main.py from VALUE = 1 to VALUE = 2, verify it, then finish.",
+    ),
+    [],
+  )
+}

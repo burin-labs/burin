@@ -1,0 +1,287 @@
+import { agent_emit_event } from "std/agent/state"
+import { active_session_goal_id, active_session_verify_command } from "../agent/session_goal"
+import { burin_command_policy } from "../tools/run-policy"
+import { PREPARED_RUN_SANDBOX_PROFILES } from "./sandbox_profiles_generated"
+import { host_project_root } from "./workspace"
+
+pub type RunCommandOrigin = "model" | "declared_verifier"
+
+/**
+ * Harn VM command-policy protocol fields, including callable consent/pre hooks.
+ * This is deliberately a typed heterogeneous map: the VM owns the extensible
+ * protocol and consumers pass it directly to `command_policy_push` without
+ * inspecting or re-defaulting any semantic field.
+ */
+pub type RunCommandPolicy = dict<string, unknown>
+
+pub type DeclaredVerifierAuthority = {
+  schema: string,
+  source: string,
+  intent_id: string,
+  lease_fingerprint: string,
+  plan_fingerprint: string,
+  sandbox_profile: string,
+  workspace_root: string,
+  command: string,
+}
+
+pub type DeclaredVerifierAuthorityDecision = {
+  authorized: bool,
+  binding_present: bool,
+  disposition: "accepted" | "rejected",
+  rule_id: string,
+  reason: string,
+  workspace_root_sha256: string,
+  command_sha256: string,
+  intent_id: string,
+  lease_fingerprint: string,
+  plan_fingerprint: string,
+  sandbox_profile: string,
+}
+
+pub type DeclaredVerifierDispatch = {
+  trusted: bool,
+  error: string,
+  authority: DeclaredVerifierAuthorityDecision,
+}
+
+const DECLARED_VERIFIER_AUTHORITY_SCHEMA = "burin.verifier_authority.v1"
+
+const DECLARED_VERIFIER_AUTHORITY_RULE = "prepared_headless_declared_verifier"
+
+/** Capture host-minted path facts through Harn's replay projection before tool dispatch. */
+pub fn capture_declared_verifier_authority(
+  runtime: HarnessRuntime,
+  input: dict,
+) -> DeclaredVerifierAuthority? {
+  if input?.verifier_authority == nil {
+    return nil
+  }
+  const projected: unknown = runtime.pipeline_input()
+  require type_of(projected) == "dict", "host pipeline input must be a map"
+  const raw = projected?.verifier_authority
+  if raw == nil {
+    return nil
+  }
+  return match decode_declared_verifier_authority(raw) {
+    Ok(authority) -> { authority }
+    Err(reason) -> {
+      throw reason
+    }
+  }
+}
+
+fn decode_declared_verifier_authority(raw: unknown) -> Result<DeclaredVerifierAuthority, string> {
+  if type_of(raw) != "dict" {
+    return Err("declared verifier authority is missing")
+  }
+  const schema = if keys(raw).contains("schema") {
+    raw["schema"]
+  } else {
+    DECLARED_VERIFIER_AUTHORITY_SCHEMA
+  }
+  return match schema_parse(raw + {schema: schema}, schema_of(DeclaredVerifierAuthority)) {
+    Ok(authority) -> { Ok(authority) }
+    Err(_) -> { Err("declared verifier authority shape is invalid") }
+  }
+}
+
+fn verifier_authority_rejected(
+  reason: string,
+  authority: DeclaredVerifierAuthority? = nil,
+  binding_present: bool = false,
+) -> DeclaredVerifierAuthorityDecision {
+  return {
+    authorized: false,
+    binding_present: binding_present,
+    disposition: "rejected",
+    rule_id: DECLARED_VERIFIER_AUTHORITY_RULE,
+    reason: reason,
+    workspace_root_sha256: if authority == nil {
+      ""
+    } else {
+      "sha256:${sha256(authority.workspace_root)}"
+    },
+    command_sha256: if authority == nil {
+      ""
+    } else {
+      "sha256:${sha256(authority.command)}"
+    },
+    intent_id: to_string(authority?.intent_id ?? ""),
+    lease_fingerprint: to_string(authority?.lease_fingerprint ?? ""),
+    plan_fingerprint: to_string(authority?.plan_fingerprint ?? ""),
+    sandbox_profile: to_string(authority?.sandbox_profile ?? ""),
+  }
+}
+
+/**
+ * Validate the exact verifier bytes against the host-bound prepared-run lease.
+ *
+ * The headless host injects this record after every persisted/environment
+ * overlay has been merged, so a caller cannot replay its own authority record.
+ * This boundary validates the immutable identity; it never infers trust from
+ * shell spelling or from a command merely looking like a test runner.
+ */
+pub fn declared_verifier_authority_decision(
+  harness: Harness,
+  origin: RunCommandOrigin,
+  command: string,
+  raw_authority: unknown = nil,
+) -> DeclaredVerifierAuthorityDecision {
+  if origin != "declared_verifier" {
+    return verifier_authority_rejected("command was model-authored")
+  }
+  const authority = match decode_declared_verifier_authority(raw_authority) {
+    Ok(value) -> { value }
+    Err(reason) -> { return verifier_authority_rejected(reason, nil, type_of(raw_authority) == "dict") }
+  }
+  if authority.schema != DECLARED_VERIFIER_AUTHORITY_SCHEMA
+    || authority.source
+      != "prepared_headless_run" {
+    return verifier_authority_rejected(
+      "declared verifier authority schema or source is invalid",
+      authority,
+      true,
+    )
+  }
+  // Generated from spec/sandbox-profile-mapping.toml. A name outside this set
+  // was not minted by a prepared run. `worktree` is a product choice, not a
+  // minted Harn name, so it is unminted here.
+  if !PREPARED_RUN_SANDBOX_PROFILES.contains(authority.sandbox_profile) {
+    return verifier_authority_rejected(
+      "declared verifier sandbox profile is invalid",
+      authority,
+      true,
+    )
+  }
+  for [field, value] in [
+    ["intent id", authority.intent_id],
+    ["lease fingerprint", authority.lease_fingerprint],
+    ["plan fingerprint", authority.plan_fingerprint],
+  ] {
+    if !to_string(value ?? "").trim() {
+      return verifier_authority_rejected("declared verifier ${field} is missing", authority, true)
+    }
+  }
+  const root = host_project_root(harness)
+  if authority.workspace_root != root {
+    return verifier_authority_rejected("declared verifier workspace mismatch", authority, true)
+  }
+  const normalized_command = command.trim()
+  if normalized_command == "" || authority.command != normalized_command {
+    return verifier_authority_rejected("declared verifier command mismatch", authority, true)
+  }
+  return {
+    authorized: true,
+    binding_present: true,
+    disposition: "accepted",
+    rule_id: DECLARED_VERIFIER_AUTHORITY_RULE,
+    reason: "exact command is bound to the active prepared-run lease",
+    workspace_root_sha256: "sha256:${sha256(root)}",
+    command_sha256: "sha256:${sha256(normalized_command)}",
+    intent_id: to_string(authority.intent_id),
+    lease_fingerprint: to_string(authority.lease_fingerprint),
+    plan_fingerprint: to_string(authority.plan_fingerprint),
+    sandbox_profile: to_string(authority.sandbox_profile),
+  }
+}
+
+/** Emit the typed audit fact for a host-declared verifier binding decision. */
+pub fn emit_declared_verifier_authority_receipt(
+  harness: {env: HarnessEnv, agent: HarnessAgent},
+  decision: DeclaredVerifierAuthorityDecision,
+) -> nil {
+  const session_id = active_session_goal_id(harness)
+  guard session_id else {
+    return nil
+  }
+  const _ = try {
+    agent_emit_event(
+      harness.agent,
+      session_id,
+      "typed_checkpoint",
+      {
+        schema: "burin.verifier_authority_receipt.v1",
+        kind: "declared_verifier_authority",
+        receipt_kind: "declared_verifier_authority",
+        status: decision.disposition,
+        disposition: decision.disposition,
+        binding_present: decision.binding_present,
+        rule_id: decision.rule_id,
+        reason: decision.reason,
+        command_sha256: decision.command_sha256,
+        intent_id: decision.intent_id,
+        lease_fingerprint: decision.lease_fingerprint,
+        plan_fingerprint: decision.plan_fingerprint,
+        sandbox_profile: decision.sandbox_profile,
+      },
+    )
+  }
+  return nil
+}
+
+/** Resolve, audit, and project verifier authority once for command dispatch. */
+pub fn declared_verifier_dispatch(
+  harness: Harness,
+  origin: RunCommandOrigin,
+  command: string,
+  raw_authority: unknown = nil,
+) -> DeclaredVerifierDispatch {
+  const decision = declared_verifier_authority_decision(harness, origin, command, raw_authority)
+  if origin == "declared_verifier" {
+    emit_declared_verifier_authority_receipt(pick(harness, ["env", "agent"]), decision)
+  }
+  const rejected = origin == "declared_verifier"
+    && !decision.authorized
+    && decision.binding_present
+  return {
+    trusted: decision.authorized,
+    error: if rejected {
+      "declared verifier authority rejected: ${decision.reason}"
+    } else {
+      ""
+    },
+    authority: decision,
+  }
+}
+
+/**
+ * True only when `run` repeats the active verifier without adding effects or
+ * changing its execution root. Comparison is byte-exact apart from outer
+ * whitespace because shell normalization can change quoted data.
+ */
+pub fn run_is_exact_active_verifier(
+  harness: Harness,
+  params: dict,
+  fallback_session_id: string = "",
+  captured_input: dict? = nil,
+) -> bool {
+  const command = to_string(params?.command ?? "").trim()
+  guard command else {
+    return false
+  }
+  const active = active_session_verify_command(
+    pick(harness, ["env", "agent"]),
+    fallback_session_id,
+    captured_input,
+  )
+    .trim()
+  if command != active {
+    return false
+  }
+  const cwd = to_string(params?.cwd ?? "").trim()
+  if cwd && cwd != "." {
+    return false
+  }
+  const allowed = ["command", "cwd", "reason", "tool_call_id", "_tool_call_id"]
+  for key in keys(params) {
+    if !allowed.contains(key) {
+      return false
+    }
+  }
+  return true
+}
+
+pub fn run_command_policy(harness: Harness) -> RunCommandPolicy {
+  return burin_command_policy(harness, ["run"])
+}

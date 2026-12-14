@@ -1,0 +1,188 @@
+import { repository_status } from "../../pipelines/companion/repository-status"
+
+const OPTIONS = {
+  api_base_url: "https://github-api.test",
+  installation_token: "test-token",
+  retry: {max_attempts: 1},
+}
+
+fn check_run(index: int, status: string, conclusion: string) -> dict {
+  return {
+    id: index,
+    name: "Check ${index}",
+    status: status,
+    conclusion: conclusion,
+    head_sha: "actual-head",
+  }
+}
+
+pipeline test_repository_evidence_includes_failed_and_pending_checks_past_first_page(
+  harness: Harness,
+) {
+  source(harness.testing, repository())
+  let first = []
+  for index in range(0, 100) {
+    first.push(check_run(index, "completed", "success"))
+  }
+  harness.testing.http_mock(
+    "GET",
+    "https://github-api.test/repos/example/app/commits/actual-head/check-runs?filter=latest&per_page=100&page=1",
+    {status: 200, body: json_stringify({total_count: 102, check_runs: first})},
+  )
+  harness.testing.http_mock(
+    "GET",
+    "https://github-api.test/repos/example/app/commits/actual-head/check-runs?filter=latest&per_page=100&page=2",
+    {
+      status: 200,
+      body: json_stringify(
+        {
+          total_count: 102,
+          check_runs: [check_run(100, "completed", "failure"), check_run(101, "in_progress", "")],
+        },
+      ),
+    },
+  )
+  harness.testing.http_mock(
+    "GET",
+    "https://github-api.test/repos/example/app/commits/actual-head/status?per_page=100&page=1",
+    {status: 200, body: json_stringify({sha: "actual-head", total_count: 0, statuses: []})},
+  )
+  const result = repository_status(harness, "example/app", "notebook", "actual-head", OPTIONS)
+  assert_eq(result.checks.observed, 102)
+  assert_eq(result.checks.pending, 1)
+  assert_eq(result.checks.failingNames, ["Check 100"])
+  assert_eq(result.checks.state, "FAILURE")
+  assert_eq(result.checks.incomplete, false)
+  assert_eq(len(harness.testing.http_mock_calls()), 4)
+  harness.testing.http_mock_clear()
+}
+
+fn source(testing: HarnessTesting, repository: dict) {
+  testing.http_mock_clear()
+  testing.http_mock(
+    "POST",
+    "https://github-api.test/graphql",
+    {status: 200, body: json_stringify({data: {repository: repository}})},
+  )
+}
+
+fn repository() -> dict {
+  return {
+    nameWithOwner: "example/app",
+    pullRequests: {
+      nodes: [
+        {
+          number: 1,
+          url: "https://github.com/example/app/pull/1",
+          title: "Notebook",
+          state: "OPEN",
+          headRefOid: "actual-head",
+          isDraft: false,
+        },
+        {
+          number: 2,
+          url: "https://github.com/example/app/pull/2",
+          title: "Different revision",
+          state: "MERGED",
+          headRefOid: "other-head",
+          isDraft: false,
+        },
+      ],
+      pageInfo: {hasNextPage: false},
+    },
+    object: {oid: "actual-head"},
+  }
+}
+
+fn checks(testing: HarnessTesting, runs: list<dict>, statuses: list<dict> = []) {
+  testing.http_mock(
+    "GET",
+    "https://github-api.test/repos/example/app/commits/actual-head/check-runs?filter=latest&per_page=100&page=1",
+    {status: 200, body: json_stringify({total_count: len(runs), check_runs: runs})},
+  )
+  testing.http_mock(
+    "GET",
+    "https://github-api.test/repos/example/app/commits/actual-head/status?per_page=100&page=1",
+    {
+      status: 200,
+      body: json_stringify({sha: "actual-head", total_count: len(statuses), statuses: statuses}),
+    },
+  )
+}
+
+pipeline test_repository_evidence_reads_exact_head_and_named_failed_pending_checks(
+  harness: Harness,
+) {
+  source(harness.testing, repository())
+  checks(
+    harness.testing,
+    [
+      check_run(0, "completed", "success"),
+      check_run(1, "completed", "failure"),
+      check_run(2, "in_progress", ""),
+    ],
+    [{id: 3, context: "Legacy gate", state: "error"}],
+  )
+  const result = repository_status(harness, "example/app", "notebook", "actual-head", OPTIONS)
+  assert_eq(
+    len(harness.testing.http_mock_calls()),
+    3,
+    "the owning connector actually read the source",
+  )
+  assert_eq(len(result.pullRequests), 1, "a different PR head never becomes this result")
+  assert_eq(result.pullRequests[0].headSHA, "actual-head")
+  assert_eq(result.checks.observed, 4)
+  assert_eq(result.checks.pending, 1)
+  assert_eq(result.checks.failingNames, ["Check 1", "Legacy gate"])
+  assert_eq(result.checks.state, "FAILURE")
+  harness.testing.http_mock_clear()
+}
+
+pipeline test_empty_missing_and_partial_checks_never_become_green(harness: Harness) {
+  source(harness.testing, repository())
+  checks(harness.testing, [check_run(0, "completed", "success")])
+  const known = repository_status(harness, "example/app", "notebook", "actual-head", OPTIONS)
+  assert_eq(known.checks.state, "SUCCESS")
+  assert_eq(known.checks.observed, 1)
+  assert_eq(known.checks.incomplete, false)
+  source(harness.testing, repository())
+  checks(harness.testing, [])
+  const empty = repository_status(harness, "example/app", "notebook", "actual-head", OPTIONS)
+  assert_eq(empty.checks.state, "UNREPORTED")
+  assert_eq(empty.checks.observed, 0)
+  assert_eq(empty.checks.incomplete, true)
+  source(harness.testing, repository() + {pullRequests: {nodes: [], pageInfo: {hasNextPage: true}}})
+  checks(harness.testing, [check_run(0, "completed", "success")])
+  const partial = repository_status(harness, "example/app", "notebook", "actual-head", OPTIONS)
+  assert_eq(partial.checks.state, "PARTIAL")
+  assert_eq(partial.checks.incomplete, true)
+  source(harness.testing, repository() + {object: {oid: "another-head"}})
+  const foreign = repository_status(harness, "example/app", "notebook", "actual-head", OPTIONS)
+  assert(foreign.error != nil)
+  assert_eq(len(foreign.pullRequests), 0)
+  harness.testing.http_mock_clear()
+}
+
+pipeline test_failed_check_page_is_unavailable_not_green(harness: Harness) {
+  source(harness.testing, repository())
+  let first = []
+  for index in range(0, 100) {
+    first.push(check_run(index, "completed", "success"))
+  }
+  harness.testing.http_mock(
+    "GET",
+    "https://github-api.test/repos/example/app/commits/actual-head/check-runs?filter=latest&per_page=100&page=1",
+    {status: 200, body: json_stringify({total_count: 101, check_runs: first})},
+  )
+  harness.testing.http_mock(
+    "GET",
+    "https://github-api.test/repos/example/app/commits/actual-head/check-runs?filter=latest&per_page=100&page=2",
+    {status: 500, body: "Unavailable"},
+  )
+  const result = repository_status(harness, "example/app", "notebook", "actual-head", OPTIONS)
+  assert(result.error != nil)
+  assert_eq(result.checks, nil)
+  assert_eq(len(result.pullRequests), 1, "the known PR survives an unavailable check read")
+  assert_eq(len(harness.testing.http_mock_calls()), 3, "the second page was actually requested")
+  harness.testing.http_mock_clear()
+}

@@ -1,0 +1,6 @@
+## Clarification guidance
+
+{{ include "@partials/clarification-policy.harn.prompt" with { clarification_channel: "user_turn" } }}
+
+{{ if preferred }}The execution contract prefers resolving a material question before writing.{{ end }}
+Spend at most {{ max_discovery_steps | default: "2" }} bounded read-only discovery steps before applying the policy above.

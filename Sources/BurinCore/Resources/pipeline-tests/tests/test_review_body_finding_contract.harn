@@ -1,0 +1,47 @@
+import {
+  REVIEW_PRIOR_FINDINGS_SCHEMA,
+  prior_findings_prompt_block,
+  validate_prior_review_findings,
+} from "../../pipelines/lib/runtime/review-prior-findings"
+
+/** A body finding has a real review source and no invented inline thread. */
+pipeline test_body_finding_source_reaches_the_owning_contract() {
+  const head = "a".repeat(40)
+  const finding = {
+    fingerprint: "0123456789abcdef",
+    thread_ids: [],
+    file: "src/a.ts",
+    body: "Not verified.\n<!-- burin-finding:0123456789abcdef -->\n"
+      + "<!-- burin-rule:body-only-defect -->\n<!-- burin-finding-review:PRR_actual -->",
+    evidence_command: "",
+    original_heads: [head],
+    author_response: "The actual engine exercised the builtin successfully.",
+  }
+  const packet = {
+    schema: REVIEW_PRIOR_FINDINGS_SCHEMA,
+    repository: "example-org/example-repo",
+    pr: 9700,
+    head_sha: head,
+    findings: [finding],
+    previous_round: nil,
+  }
+  const accepted = validate_prior_review_findings(packet, "example-org/example-repo", 9700, head)
+  assert(is_ok(accepted), "the actual published review is a source without a thread")
+  const prompt = prior_findings_prompt_block([finding], head)
+  assert(
+    prompt.contains("actual engine exercised"),
+    "the author's counterevidence reaches the recheck",
+  )
+  assert(prompt.contains("body-only-defect"), "the same mechanism identity reaches the recheck")
+  assert(prompt.contains("does_not_hold"), "an open redecision must answer the counterevidence")
+  const unsourced = packet + {findings: [finding + {body: "Not verified."}]}
+  assert(
+    !is_ok(validate_prior_review_findings(unsourced, "example-org/example-repo", 9700, head)),
+    "empty thread inventory alone is not a measured body finding",
+  )
+  const malformed = packet + {findings: [finding + {body: "<!-- burin-finding-review: -->"}]}
+  assert(
+    !is_ok(validate_prior_review_findings(malformed, "example-org/example-repo", 9700, head)),
+    "an empty review marker cannot manufacture a source",
+  )
+}

@@ -1,0 +1,150 @@
+import {
+  assemble_unreleased_body,
+  fragments_dir,
+  read_fragments,
+  root_dir,
+} from "./lib/tui-changelog-fragments"
+
+fn changelog_path(fs: HarnessFs) -> string {
+  return path_join(root_dir(fs), "crates", "burin-tui", "CHANGELOG.md")
+}
+
+fn version_path(fs: HarnessFs) -> string {
+  return path_join(root_dir(fs), "VERSION")
+}
+
+fn parse_args(harness: {stdio: HarnessStdio, runtime: HarnessRuntime}, args: list) -> dict {
+  let bump = nil
+  let dry_run = false
+  for arg in args {
+    const text = to_string(arg ?? "")
+    if text == "--dry-run" {
+      dry_run = true
+    } else if text == "patch" || text == "minor" || text == "major" {
+      if bump != nil {
+        harness.stdio.eprintln("usage: bump-tui.harn <patch|minor|major> [--dry-run]")
+        harness.runtime.exit(2)
+      }
+      bump = text
+    } else if text[0:2] == "--" {
+      harness.stdio.eprintln("usage: bump-tui.harn <patch|minor|major> [--dry-run]")
+      harness.runtime.exit(2)
+    }
+  }
+  if bump == nil {
+    harness.stdio.eprintln("usage: bump-tui.harn <patch|minor|major> [--dry-run]")
+    harness.runtime.exit(2)
+  }
+  return {bump: bump, dryRun: dry_run}
+}
+
+/** Compute the next semver for a patch/minor/major TUI bump. */
+pub fn bump_version(current: string, kind: string) -> string {
+  const matches = regex_captures("^(\\d+)\\.(\\d+)\\.(\\d+)$", current.trim()) ?? []
+  if len(matches) == 0 {
+    throw "VERSION is not semver: " + current
+  }
+  const major = to_int(matches[0].groups[0]) ?? 0
+  const minor = to_int(matches[0].groups[1]) ?? 0
+  const patch = to_int(matches[0].groups[2]) ?? 0
+  if kind == "major" {
+    return to_string(major + 1) + ".0.0"
+  }
+  if kind == "minor" {
+    return to_string(major) + "." + to_string(minor + 1) + ".0"
+  }
+  if kind == "patch" {
+    return to_string(major) + "." + to_string(minor) + "." + to_string(patch + 1)
+  }
+  throw "unknown TUI bump kind: " + kind
+}
+
+/** Locate `## Unreleased` and the next release-section insertion point. */
+pub fn unreleased_insert_idx(lines: list) -> dict {
+  let heading_idx = -1
+  for index in range(0, len(lines)) {
+    if regex_match("^##\\s+Unreleased\\s*$", to_string(lines[index] ?? "")) != nil {
+      heading_idx = index
+      break
+    }
+  }
+  if heading_idx == -1 {
+    throw "crates/burin-tui/CHANGELOG.md is missing a `## Unreleased` heading"
+  }
+  let insert_idx = len(lines)
+  for index in range(heading_idx + 1, len(lines)) {
+    if regex_match("^##\\s+", to_string(lines[index] ?? "")) != nil {
+      insert_idx = index
+      break
+    }
+  }
+  return {headingIdx: heading_idx, insertIdx: insert_idx}
+}
+
+fn iso_date_utc(clock: HarnessClock) -> string {
+  return date_format(clock.timestamp(), "%Y-%m-%d") ?? ""
+}
+
+/** Insert a dated release section below the preserved `## Unreleased` heading. */
+pub fn rewrite_changelog(
+  markdown: string,
+  next_version: string,
+  date: string,
+  body: string,
+) -> string {
+  const lines = markdown.split("\n")
+  const position = unreleased_insert_idx(lines)
+  const before = lines[0:position.insertIdx]
+  const after = lines[position.insertIdx:]
+  const release_block = ["## " + next_version + " — " + date, "", body, ""]
+  return regex_replace("\\n{3,}", "\n\n", join(before + release_block + after, "\n"))
+}
+
+fn main(harness: Harness) {
+  const parsed = parse_args(pick(harness, ["stdio", "runtime"]), argv)
+  const current = harness.fs.read_text(version_path(harness.fs)).trim()
+  const next_version = bump_version(current, parsed.bump)
+  const date = iso_date_utc(harness.clock)
+  const fragments = read_fragments(harness.fs)
+  const body = assemble_unreleased_body(fragments)
+  if body.trim() == "" {
+    harness.stdio.eprintln("error: no changelog.d/ fragments to release")
+    harness.stdio.eprintln(
+      "hint: add a fragment (e.g. `pnpm run tui:changelog \"what changed\"`) before bumping",
+    )
+    harness.runtime.exit(1)
+  }
+  const next_changelog = rewrite_changelog(
+    harness.fs.read_text(changelog_path(harness.fs)),
+    next_version,
+    date,
+    body,
+  )
+  if parsed.dryRun {
+    harness.stdio.println("Would bump Burin " + current + " -> " + next_version + " (" + date + ")")
+    harness.stdio.println(
+      "Would fold + delete " + to_string(len(fragments)) + " changelog.d/ fragment(s)\n",
+    )
+    harness.stdio.println("--- crates/burin-tui/CHANGELOG.md (after) ---")
+    const preview = if len(next_changelog) > 800 {
+      next_changelog[0:800] + "\n..."
+    } else {
+      next_changelog
+    }
+    harness.stdio.println(preview)
+    return nil
+  }
+  harness.fs.write_text(changelog_path(harness.fs), next_changelog)
+  for fragment in fragments {
+    harness.fs.delete(path_join(fragments_dir(harness.fs), to_string(fragment?.file ?? "")))
+  }
+  harness.fs.write_text(version_path(harness.fs), next_version + "\n")
+  harness.stdio.println("Bumped Burin " + current + " -> " + next_version + " (" + date + ").\n")
+  harness.stdio.println("Next steps:")
+  harness.stdio.println("  git add VERSION changelog.d crates/burin-tui/CHANGELOG.md")
+  harness.stdio.println("  git commit -m \"Cut Burin v" + next_version + "\"")
+  harness.stdio.println(
+    "  # merge it by pull request; once green contains it, refresh origin/green and:",
+  )
+  harness.stdio.println("  git tag -a v" + next_version + " origin/green")
+}

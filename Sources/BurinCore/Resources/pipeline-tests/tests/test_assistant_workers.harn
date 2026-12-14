@@ -1,0 +1,552 @@
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import { prompt_floor_segments } from "../../pipelines/lib/agent/prompt-floor"
+import {
+  WORKER_TOOL_NAMES,
+  WorkerRecord,
+  assistant_continuation_options,
+  assistant_goal_ledger,
+  assistant_ledger_veto,
+  decode_worker_record,
+  define_assistant_tools,
+  workspace_gated_tool_names,
+} from "../../pipelines/lib/runtime/assistant"
+
+const COORDINATOR_INPUT = {
+  workspace: {mode: "assistant", projectToolsEnabled: true, root: "/work/app"},
+}
+
+fn passing_check() -> dict {
+  return {command: "make test", exit_code: 0, passed: true}
+}
+
+/** A finished worker's branch reads as merged unless a case says otherwise. */
+fn worker_entry(
+  id: string,
+  goal: string,
+  state: string,
+  result: dict?,
+  merged: bool = true,
+) -> dict {
+  return {
+    id: id,
+    goal: goal,
+    state: state,
+    branch: "burin/worker-${id}",
+    merged: merged && state == "finished",
+    result: result,
+  }
+}
+
+fn done_result(checks: list, commits: int, pr_url: string? = nil) -> dict {
+  return {
+    status: "done",
+    checks: checks,
+    diff: {commits: commits, files_changed: commits},
+    pr_url: pr_url,
+    spend_usd: 0.1,
+  }
+}
+
+fn records(entries: list) -> list<WorkerRecord> {
+  let out: list<WorkerRecord> = []
+  for entry in entries {
+    const worker = decode_worker_record(entry)
+    if worker != nil {
+      out = out + [worker]
+    }
+  }
+  return out
+}
+
+fn coordinator_fixtures(workers: list) -> list<CapabilityFixture> {
+  return [
+    {capability: "runtime", method: "pipeline_input", result: COORDINATOR_INPUT, repeat: true},
+    {capability: "workers", method: "start", unregistered_ok: true, result: {}, repeat: true},
+    {
+      capability: "workers",
+      method: "list",
+      unregistered_ok: true,
+      result: {workers: workers},
+      repeat: true,
+    },
+  ]
+}
+
+/** The coordinator's post-turn callback, called the way Harn calls it at a toolless turn. */
+fn coordinator_toolless_verdict(
+  harness: Harness,
+  session_id: string,
+  workers: list,
+  inner: unknown,
+  input: dict = COORDINATOR_INPUT,
+) -> unknown {
+  return with_capability_fixtures(
+    harness.testing,
+    coordinator_fixtures(workers),
+    fn() {
+      const options = assistant_continuation_options(harness, input, inner)
+      return options.post_turn_callback(
+        {session_id: session_id, has_tool_calls: false, tool_names: [], text: "All done."},
+      )
+    },
+  )
+}
+
+/**
+ * A goal is met only by a `done` result whose reported checks all ran and
+ * passed and that delivered committed work or a pull request. An empty or
+ * partial result never counts, whatever its status word says.
+ */
+pipeline test_a_goal_is_met_only_by_passing_checks_and_delivered_work(harness: Harness) {
+  const ledger = assistant_goal_ledger(
+    harness.agent,
+    records(
+      [
+        worker_entry("w1", "met", "finished", done_result([passing_check()], 2)),
+        worker_entry("w2", "pr", "finished", done_result([passing_check()], 0, "https://pr/1")),
+        worker_entry("w3", "no-checks", "finished", done_result([], 2)),
+        worker_entry(
+          "w4",
+          "red",
+          "finished",
+          done_result([{command: "make test", exit_code: 1, passed: false}], 2),
+        ),
+        worker_entry("w5", "nothing-delivered", "finished", done_result([passing_check()], 0)),
+        worker_entry("w6", "empty", "finished", {status: "done"}),
+        worker_entry("w7", "running", "running", nil),
+      ],
+    ),
+  )
+  assert_eq(ledger.goals, 7)
+  assert_eq(ledger.met, ["met", "pr"])
+  assert_eq(ledger.unmet, ["no-checks", "red", "nothing-delivered", "empty", "running"])
+  assert_eq(ledger.stalled, ["no-checks", "red", "nothing-delivered", "empty"])
+  assert(
+    assistant_goal_ledger(harness.agent, []).goals == 0,
+    "no declared goals is an empty ledger",
+  )
+}
+
+/**
+ * Falsifier: a ledger with every goal met does not end the session. The
+ * wrapped completion callback's natural stop is withdrawn and no veto is
+ * raised, so the coordinator's daemon idles.
+ */
+pipeline test_a_met_ledger_idles_instead_of_ending(harness: Harness) {
+  const met = [
+    worker_entry("w1", "add parser", "finished", done_result([passing_check()], 1)),
+    worker_entry("w2", "fix docs", "finished", done_result([passing_check()], 1)),
+  ]
+  const verdict = coordinator_toolless_verdict(
+    harness,
+    "met-ledger",
+    met,
+    { _ -> {kind: "verified_final_response_stop", stop: true, stop_reason: "natural"} },
+  )
+  assert(verdict == nil, "a met ledger neither stops nor vetoes: " + json_stringify(verdict))
+  assert(
+    coordinator_toolless_verdict(harness, "met-ledger", met, { _ -> true }) == nil,
+    "a bare `true` stop is withdrawn too",
+  )
+}
+
+/**
+ * Falsifier: a premature finish with an unmet goal is vetoed, and the veto is
+ * bounded so it can never hold the coordinator in a loop: once per goal.
+ */
+pipeline test_a_premature_finish_with_an_unmet_goal_is_vetoed(harness: Harness) {
+  const workers = [
+    worker_entry("w1", "add parser", "finished", done_result([passing_check()], 1)),
+    worker_entry("w2", "fix docs", "finished", {status: "failed", reason: "tests_failed"}),
+  ]
+  const first = coordinator_toolless_verdict(harness, "unmet-ledger", workers, nil)
+  assert(type_of(first) == "string", "an unmet goal vetoes the finish: " + json_stringify(first))
+  assert(first.contains("not finished"))
+  assert(first.contains("fix docs"), "the veto names the goal no worker is delivering")
+  assert(!first.contains("add parser"), "a met goal is not re-raised")
+  const second = coordinator_toolless_verdict(harness, "unmet-ledger", workers, nil)
+  assert(second == nil, "a goal already vetoed once is not vetoed again")
+}
+
+/**
+ * The measured loop: a stalled set whose fingerprint kept changing re-armed
+ * the veto, and the coordinator spent fifteen toolless turns on it. A goal is
+ * vetoed once, however the rest of the ledger changes, and its retry stalling
+ * too leaves the coordinator free to stop and report.
+ */
+pipeline test_a_stalled_goal_is_vetoed_once_even_when_its_retry_stalls(harness: Harness) {
+  const sid = "retry-ledger"
+  const failed = {status: "failed", reason: "check_failed"}
+  const first = coordinator_toolless_verdict(
+    harness,
+    sid,
+    [worker_entry("w1", "fix docs", "finished", failed)],
+    nil,
+  )
+  assert(type_of(first) == "string" && first.contains("fix docs"), json_stringify(first))
+  // The coordinator retries; while the retry runs the goal is not stalled.
+  const running = [
+    worker_entry("w1", "fix docs", "finished", failed),
+    worker_entry("w2", "fix docs", "running", nil),
+  ]
+  assert(coordinator_toolless_verdict(harness, sid, running, nil) == nil)
+  // The retry stalls too, beside a new goal that changes the stalled set.
+  const again = [
+    worker_entry("w1", "fix docs", "finished", failed),
+    worker_entry("w2", "fix docs", "finished", failed),
+    worker_entry("w3", "add parser", "finished", failed),
+  ]
+  const second = coordinator_toolless_verdict(harness, sid, again, nil)
+  assert(type_of(second) == "string", json_stringify(second))
+  assert(second.contains("add parser"), "a newly stalled goal still gets its one veto")
+  assert(!second.contains("fix docs"), "a goal already vetoed is not vetoed again: " + second)
+  assert(coordinator_toolless_verdict(harness, sid, again, nil) == nil)
+}
+
+/**
+ * A worker that had no check to run hands back `unverified / no_check_evidence`.
+ * Its committed work is delivered and says it is unverified: no veto, and no
+ * restart that could not verify it either.
+ */
+pipeline test_delivered_unverified_work_meets_its_goal_and_says_so(harness: Harness) {
+  const unverified = {
+    status: "unverified",
+    reason: "no_check_evidence",
+    checks: [],
+    diff: {commits: 1, files_changed: 1},
+  }
+  const workers = [
+    worker_entry("w1", "fix docs", "finished", unverified),
+    worker_entry("w2", "no work", "finished", unverified + {diff: {commits: 0, files_changed: 0}}),
+  ]
+  const ledger = assistant_goal_ledger(harness.agent, records(workers))
+  assert_eq(ledger.met, ["fix docs"])
+  assert_eq(ledger.stalled, ["no work"], "unverified with nothing delivered is not delivered")
+  const veto = coordinator_toolless_verdict(harness, "unverified-ledger", workers, nil)
+  assert(type_of(veto) == "string" && !veto.contains("fix docs"), json_stringify(veto))
+  assert(veto.contains("\"delivery\":\"undelivered\""), veto)
+  // `worker_status` returns the host's record, so its description is where the
+  // coordinator reads what an unverified result means.
+  const registry = with_capability_fixtures(
+    harness.testing,
+    coordinator_fixtures([]),
+    fn() { return define_assistant_tools(tool_registry(), harness, COORDINATOR_INPUT) },
+  )
+  const status_tool = registry.tools.filter({ entry -> entry.name == "worker_status" }).to_list()[0]
+  assert(status_tool.description.contains("delivered unverified"), status_tool.description)
+}
+
+/**
+ * A goal whose start the pool refused is still a goal. With only met workers
+ * listed beside it, a ledger that dropped it would read as all done.
+ */
+pipeline test_a_refused_start_keeps_its_goal_unmet(harness: Harness) {
+  const refusal = "the worker pool's spend ceiling ($3.00) is fully reserved"
+  const workers = [
+    worker_entry("w1", "add parser", "finished", done_result([passing_check()], 1)),
+    {id: "refused-1", goal: "fix docs", state: "refused", reason: refusal, result: nil},
+  ]
+  const ledger = assistant_goal_ledger(harness.agent, records(workers))
+  assert_eq(ledger.unmet, ["fix docs"])
+  assert_eq(ledger.stalled, ["fix docs"], "a refused start has no worker delivering it")
+  const veto = coordinator_toolless_verdict(harness, "refused-ledger", workers, nil)
+  assert(type_of(veto) == "string", "a refused goal vetoes the finish: " + json_stringify(veto))
+  assert(veto.contains("fix docs"), "the veto names the unstarted goal")
+  assert(veto.contains("fully reserved"), "the veto carries the refusal reason")
+}
+
+/**
+ * Harn publishes a toolless reply only when the session finalizes, so a
+ * coordinator ended by a stop or its timeout carried no reply. Each reply is
+ * the run's result as soon as it is written, the latest one winning.
+ */
+pipeline test_each_coordinator_reply_is_the_runs_result(harness: Harness) {
+  const fixtures = coordinator_fixtures([])
+    + [
+      {
+        capability: "runtime",
+        method: "set_result",
+        unregistered_ok: true,
+        result: true,
+        repeat: true,
+      },
+    ]
+  const results = with_capability_fixtures(
+    harness.testing,
+    fixtures,
+    fn() {
+      const options = assistant_continuation_options(harness, COORDINATOR_INPUT, nil)
+      for text in ["Started two workers.", "Both branches are ready."] {
+        options.post_turn_callback(
+          {session_id: "reply-result", has_tool_calls: false, tool_names: [], visible_text: text},
+        )
+      }
+      return harness.testing.calls().filter(
+        { call -> call?.capability == "runtime" && call?.operation == "set_result" },
+      )
+        .to_list()
+    },
+  )
+  assert_eq(len(results), 2, json_stringify(results))
+  assert(
+    json_stringify(results[1]).contains("Both branches are ready."),
+    "the latest reply is the result: " + json_stringify(results),
+  )
+}
+
+/** Goals are compared whole: a long shared prefix never lets one pass meet both. */
+pipeline test_goals_sharing_a_long_prefix_are_met_separately(harness: Harness) {
+  const prefix = "Add the CSV export to the reports page, with a header row, quoted fields, "
+    + "a download button, and tests that cover the empty report and a report with "
+  const parser = prefix + "one row"
+  const docs = prefix + "many rows"
+  const workers = [
+    worker_entry("w1", parser, "finished", done_result([passing_check()], 1)),
+    worker_entry("w2", docs, "finished", {status: "failed", reason: "tests_failed"}),
+  ]
+  const ledger = assistant_goal_ledger(harness.agent, records(workers))
+  assert_eq(ledger.goals, 2)
+  assert_eq(ledger.unmet, [docs])
+  const veto = coordinator_toolless_verdict(harness, "long-prefix-ledger", workers, nil)
+  assert(type_of(veto) == "string", "the unmet goal vetoes the finish: " + json_stringify(veto))
+  assert(veto.contains("many rows"), "the veto names the unmet goal")
+}
+
+/**
+ * A headless run with no control socket can only be woken by a worker, so an
+ * idle coordinator ends it once nothing is running: done when every goal is
+ * met, and with the unmet goals named once the ledger's vetoes are spent. It
+ * never idles until the run's timeout.
+ */
+pipeline test_an_unattended_coordinator_ends_when_nothing_can_wake_it(harness: Harness) {
+  const unattended = COORDINATOR_INPUT + {controller_attached: false}
+  const idle = coordinator_toolless_verdict(harness, "unattended-none", [], nil, unattended)
+  assert(idle?.stop == true && idle?.kind == "coordinator_done", json_stringify(idle))
+  const running = [worker_entry("w1", "add parser", "running", nil)]
+  assert(
+    coordinator_toolless_verdict(harness, "unattended-running", running, nil, unattended) == nil,
+    "a running worker can still wake it",
+  )
+  const met = [worker_entry("w1", "add parser", "finished", done_result([passing_check()], 1))]
+  const done = coordinator_toolless_verdict(harness, "unattended-met", met, nil, unattended)
+  assert(done?.kind == "coordinator_done", json_stringify(done))
+  const failed = [
+    worker_entry("w1", "fix docs", "finished", {status: "failed", reason: "tests_failed"}),
+  ]
+  const veto = coordinator_toolless_verdict(harness, "unattended-unmet", failed, nil, unattended)
+  assert(type_of(veto) == "string", "the ledger vetoes first, once: " + json_stringify(veto))
+  const ended = coordinator_toolless_verdict(harness, "unattended-unmet", failed, nil, unattended)
+  assert(ended?.kind == "coordinator_goals_unmet", json_stringify(ended))
+  assert_eq(ended?.unmet_goals, ["fix docs"])
+  assert(
+    coordinator_toolless_verdict(harness, "attended-none", [], nil) == nil,
+    "an attended coordinator idles",
+  )
+}
+
+/** A worker holding an approval wakes the coordinator to answer it, not the person. */
+pipeline test_a_waiting_worker_is_vetoed_toward_an_answer(harness: Harness) {
+  const workers = [
+    worker_entry("w1", "add parser", "running", nil)
+      + {live: {pendingAsks: [{requestId: "req-1", tool: "run", input: {command: "npm i"}}]}},
+  ]
+  const ledger = assistant_goal_ledger(harness.agent, records(workers))
+  assert_eq(ledger.waiting, ["w1"])
+  assert_eq(ledger.stalled, [], "a running worker is not stalled")
+  const veto = assistant_ledger_veto(harness, "waiting-ledger", records(workers))
+  assert(veto != nil && veto.contains("`answer_worker`"))
+  assert(veto.contains("req-1"), "the veto carries the request the coordinator must answer")
+}
+
+/** A turn that called tools is never read by the ledger. */
+pipeline test_the_ledger_reads_only_toolless_turns(harness: Harness) {
+  const workers = [
+    worker_entry("w2", "fix docs", "finished", {status: "failed", reason: "tests_failed"}),
+  ]
+  const verdict = with_capability_fixtures(
+    harness.testing,
+    coordinator_fixtures(workers),
+    fn() {
+      const options = assistant_continuation_options(harness, COORDINATOR_INPUT, nil)
+      return options.post_turn_callback(
+        {session_id: "tool-turn", has_tool_calls: true, tool_names: ["start_worker"]},
+      )
+    },
+  )
+  assert(verdict == nil)
+}
+
+/** The coordinator runs as a daemon only where workers run. */
+pipeline test_continuation_is_a_daemon_only_for_a_coordinator(harness: Harness) {
+  const options = with_capability_fixtures(
+    harness.testing,
+    coordinator_fixtures([]),
+    fn() { return assistant_continuation_options(harness, COORDINATOR_INPUT, nil) },
+  )
+  assert(options.daemon)
+  assert(!options.loop_until_done, "idling, not a completion, ends a coordinator turn")
+  assert(options.done_sentinel == nil)
+  assert(options.wake_interval_ms > 0)
+  assert(
+    options.agent_await_resumption_enabled == false,
+    "a suspended coordinator would end its run and its workers",
+  )
+  assert_eq(
+    assistant_continuation_options(harness, COORDINATOR_INPUT, nil),
+    {},
+    "without a workers host the coordinator keeps its ordinary loop",
+  )
+  const project_only = with_capability_fixtures(
+    harness.testing,
+    coordinator_fixtures([]),
+    fn() { return assistant_continuation_options(harness, {workspace: {mode: "project"}}, nil) },
+  )
+  assert_eq(project_only, {}, "a project session is never a coordinator")
+}
+
+/** With a workers host, the worker tools replace `dispatch` and the persona teaches it. */
+pipeline test_the_coordinator_surface_uses_workers_not_dispatch(harness: Harness) {
+  const names = ["look", "edit", "run", "dispatch"]
+  assert_eq(
+    workspace_gated_tool_names(names, COORDINATOR_INPUT, false, [], true),
+    [
+      "look",
+      "edit",
+      "run",
+      "start_worker",
+      "worker_status",
+      "steer_worker",
+      "answer_worker",
+      "stop_workers",
+      "merge_workers",
+      "remember",
+    ],
+  )
+  assert_eq(
+    workspace_gated_tool_names(names, COORDINATOR_INPUT, true, [], true),
+    ["look", "edit", "run", "dispatch", "remember"],
+    "a read-only turn starts no workers",
+  )
+  assert_eq(
+    workspace_gated_tool_names(names, {workspace: {mode: "project"}}, false, [], true),
+    names,
+    "Agent mode keeps `dispatch` as its fanout",
+  )
+  const floor = with_capability_fixtures(
+    harness.testing,
+    coordinator_fixtures([]),
+    fn() { return prompt_floor_segments(
+      harness,
+      "general",
+      ["look", "edit", "run"],
+      {input: COORDINATOR_INPUT},
+    ) },
+  )
+  assert(floor.persona.contains("`start_worker`"))
+  assert(!floor.persona.contains("`dispatch`"))
+  assert(floor.persona.contains("go idle"))
+}
+
+/**
+ * The persona, the tool definitions and the coordinator's idling follow whether
+ * the gate offers the worker tools, not the mode name. A private workspace and
+ * a read-only turn on a workers host get no worker guidance and no daemon.
+ */
+pipeline test_worker_guidance_follows_the_offered_tools(harness: Harness) {
+  const private_input = {workspace: {mode: "assistant", projectToolsEnabled: false}}
+  const cases = [
+    {name: "private workspace", input: private_input, read_only: false},
+    {name: "read-only turn", input: COORDINATOR_INPUT, read_only: true},
+  ]
+  for case in cases {
+    const fixtures = [
+      {capability: "runtime", method: "pipeline_input", result: case.input, repeat: true},
+      {capability: "workers", method: "start", unregistered_ok: true, result: {}, repeat: true},
+    ]
+    const seen = with_capability_fixtures(
+      harness.testing,
+      fixtures,
+      fn() { return {
+        floor: prompt_floor_segments(
+          harness,
+          "general",
+          ["look"],
+          pick(case, ["input", "read_only"]),
+        ),
+        continuation: assistant_continuation_options(harness, case.input, nil, case.read_only),
+        gated: workspace_gated_tool_names(
+          ["look", "dispatch"],
+          case.input,
+          case.read_only,
+          [],
+          true,
+        ),
+      } },
+    )
+    assert(!seen.floor.persona.contains("`start_worker`"), case.name + ": " + seen.floor.persona)
+    assert_eq(seen.continuation, {}, case.name + " never idles as a coordinator")
+    assert(!seen.gated.contains("start_worker"), case.name + ": " + json_stringify(seen.gated))
+  }
+}
+
+/**
+ * Harn refuses a raw host call inside a tool handler, so a Harn-executed worker
+ * tool fails on every live call while a direct call in a test passes. Each
+ * worker tool is therefore a host tool on its own `workers.*` operation.
+ */
+pipeline test_every_worker_tool_is_a_host_tool(harness: Harness) {
+  const registry = with_capability_fixtures(
+    harness.testing,
+    coordinator_fixtures([]),
+    fn() { return define_assistant_tools(tool_registry(), harness, COORDINATOR_INPUT) },
+  )
+  const workers = registry.tools.filter({ entry -> WORKER_TOOL_NAMES.contains(entry.name) })
+    .to_list()
+  assert_eq(len(workers), len(WORKER_TOOL_NAMES))
+  for entry in workers {
+    assert_eq(entry.executor, "host_bridge", entry.name)
+    assert(entry.host_capability.starts_with("workers."), entry.name)
+    assert(entry.handler == nil, "${entry.name} must not run a Harn handler")
+  }
+}
+
+/**
+ * Pair 35: every worker finished with passing checks, the coordinator reported
+ * all items done, and nothing was merged; one branch could not have been. A
+ * delivered branch the project's tree does not hold leaves its goal unmet,
+ * and the coordinator is told to merge before it may idle.
+ */
+pipeline test_a_delivered_branch_meets_its_goal_only_once_merged(harness: Harness) {
+  const result = done_result([passing_check()], 1)
+  const unmerged = [
+    worker_entry("w1", "spark listagg", "finished", result),
+    worker_entry("w2", "databricks precision", "finished", result, false),
+  ]
+  const ledger = assistant_goal_ledger(harness.agent, records(unmerged))
+  assert_eq(ledger.met, ["spark listagg"])
+  assert_eq(ledger.unmet, ["databricks precision"])
+  assert_eq(ledger.unmerged, ["databricks precision"])
+  assert_eq(ledger.stalled, [], "a delivered, unmerged goal needs a merge, not a new worker")
+  const session = "merge-" + harness.random.uuid()
+  const veto = to_string(assistant_ledger_veto(harness, session, records(unmerged)) ?? "")
+  assert(veto.contains("merge_workers"), veto)
+  assert(veto.contains("databricks precision") && !veto.contains("spark listagg"), veto)
+  // Bounded: a merge the coordinator cannot make ends in its report.
+  assert(assistant_ledger_veto(harness, session, records(unmerged)) != nil)
+  assert_eq(assistant_ledger_veto(harness, session, records(unmerged)), nil)
+  // A pull request is delivery without a local merge.
+  const opened = [
+    worker_entry(
+      "w3",
+      "databricks precision",
+      "finished",
+      done_result([passing_check()], 1, "https://github.com/o/r/pull/1"),
+      false,
+    ),
+  ]
+  assert_eq(assistant_goal_ledger(harness.agent, records(opened)).met, ["databricks precision"])
+  // Merged, it is met and nothing is vetoed.
+  const merged = [worker_entry("w2", "databricks precision", "finished", result)]
+  assert_eq(assistant_goal_ledger(harness.agent, records(merged)).met, ["databricks precision"])
+  assert_eq(assistant_ledger_veto(harness, "merged-" + harness.random.uuid(), records(merged)), nil)
+}

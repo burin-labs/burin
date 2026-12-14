@@ -1,0 +1,1 @@
+No symbol outline for {{ file }} (the language has no tree-sitter outline support). Use look({ file: "{{ file }}", intent: "read" }) to read its contents.

@@ -1,0 +1,363 @@
+import { agent_capture_events } from "std/agent/events"
+import { cache_clear, cache_get, cache_put, mem_cache, sqlite_cache } from "std/cache"
+import { llm_text, with_capability_fixtures, with_llm_script, with_temp_dir } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { cached_structured_call } from "../../pipelines/lib/runtime/llm-caller"
+import { sanitize_model_route_options } from "../../pipelines/lib/runtime/model-selection"
+
+const SCHEMA = {type: "object", properties: {answer: {type: "string"}}, required: ["answer"]}
+
+fn fresh_store(harness: {random: HarnessRandom, llm: HarnessLlm}) -> dict {
+  const store = mem_cache({namespace: "test-llm-caller-" + harness.random.uuid()})
+  cache_clear(harness.llm, {store: store})
+  return store
+}
+
+fn fresh_sqlite_store(llm: HarnessLlm, dir: string) -> dict {
+  const store = sqlite_cache(path_join(dir, "llm.sqlite"), {namespace: "test-traj"})
+  cache_clear(llm, {store: store})
+  return store
+}
+
+fn structured_opts(store: any) -> dict {
+  return {
+    provider: "mock",
+    model: "mock-model",
+    system: "system",
+    temperature: 0.0,
+    max_tokens: 50,
+    schema_retries: 0,
+    repair: {enabled: false},
+    cache: {store: store},
+  }
+}
+
+pipeline test_cached_structured_call_serves_repeat_from_cache(harness: Harness, task: any) {
+  with_llm_script(
+    harness.llm,
+    [llm_text("{\"answer\": \"42\"}"), llm_text("{\"answer\": \"99\"}")],
+    { _ ->
+      const store = fresh_store(pick(harness, ["random", "llm"]))
+      const opts = structured_opts(store)
+      const first = cached_structured_call(harness, "question", SCHEMA, opts)
+      const second = cached_structured_call(harness, "question", SCHEMA, opts)
+      assert(first?.ok, "first call should succeed; got ${first?.error ?? "<no error>"}")
+      assert(
+        first?.data?.answer == "42",
+        "first call should return seeded answer; got ${first?.data?.answer}",
+      )
+      assert(second?.ok, "second call should succeed from cache")
+      assert(
+        second?.data?.answer == "42",
+        "second call should reuse cached envelope, not consume the second mock; got ${second?.data?.answer}",
+      )
+      const calls = harness.llm.mock_calls()
+      assert(
+        len(calls) == 1,
+        "exactly one provider call should be issued across two cached calls; got ${len(calls)}",
+      )
+    },
+  )
+}
+
+pipeline test_cached_structured_call_disable_bypasses_cache(harness: Harness, task: any) {
+  with_llm_script(
+    harness.llm,
+    [llm_text("{\"answer\": \"alpha\"}"), llm_text("{\"answer\": \"beta\"}")],
+    { _ ->
+      const store = fresh_store(pick(harness, ["random", "llm"]))
+      let opts = structured_opts(store)
+      opts = opts + {cache: {store: store, disable: true}}
+      const first = cached_structured_call(harness, "question", SCHEMA, opts)
+      const second = cached_structured_call(harness, "question", SCHEMA, opts)
+      assert(first?.data?.answer == "alpha", "first call should return alpha")
+      assert(
+        second?.data?.answer == "beta",
+        "disable=true should bypass cache and consume the second mock; got ${second?.data?.answer}",
+      )
+      assert(
+        len(harness.llm.mock_calls()) == 2,
+        "two provider calls expected when cache is disabled; got ${len(harness.llm.mock_calls())}",
+      )
+    },
+  )
+}
+
+/**
+ * The cached-call boundary owns route sanitization for all classifiers and
+ * judges. Anthropic models reject temperature, and Harn's mock provider now
+ * enforces that production capability contract too, so this fails before a
+ * fixture can be consumed if the common boundary forwards the stale knob.
+ */
+pipeline test_cached_structured_call_sanitizes_the_final_model_route(harness: Harness, task: any) {
+  with_llm_script(
+    harness.llm,
+    [llm_text("{\"answer\": \"sanitized\"}")],
+    { _ ->
+      const store = fresh_store(pick(harness, ["random", "llm"]))
+      const result = cached_structured_call(
+        harness,
+        "question",
+        SCHEMA,
+        {
+          provider: "anthropic",
+          model: "claude-opus-4-8",
+          temperature: 0.0,
+          schema_retries: 0,
+          repair: {enabled: false},
+          cache: {store: store, disable: true},
+        },
+      )
+      assert(result?.ok, "the final Anthropic route must drop unsupported temperature")
+      assert_eq(result?.data?.answer, "sanitized")
+      const calls = harness.llm.mock_calls()
+      assert_eq(len(calls), 1)
+      assert_eq(calls[0]?.opts?.temperature, nil)
+      assert_eq(calls[0]?.opts?.cache, nil, "cache controls never reach the provider")
+    },
+  )
+}
+
+pipeline test_route_sanitization_preserves_disable_without_opening_project_cache(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          with_llm_script(
+            harness.llm,
+            [llm_text("{\"answer\": \"alpha\"}"), llm_text("{\"answer\": \"beta\"}")],
+            { _ ->
+              const opts = sanitize_model_route_options(
+                harness.llm,
+                {
+                  provider: "openrouter",
+                  model: "qwen/qwen3.6-max-preview",
+                  cache: {disable: true},
+                  schema_retries: 0,
+                  repair: {enabled: false},
+                },
+              )
+              const first = cached_structured_call(harness, "question", SCHEMA, opts)
+              const second = cached_structured_call(harness, "question", SCHEMA, opts)
+              assert(first?.data?.answer == "alpha", "first disabled call should return alpha")
+              assert(second?.data?.answer == "beta", "disabled calls must both reach the provider")
+              assert(
+                len(harness.llm.mock_calls()) == 2,
+                "preserved disable must issue two provider calls; got ${len(harness.llm.mock_calls())}",
+              )
+              assert(
+                !harness.fs.exists(path_join(dir, ".burin/cache/llm.sqlite")),
+                "cache disable must prevent the project SQLite cache from opening",
+              )
+            },
+          )
+        },
+      )
+      host_project_root_reset_cache()
+    },
+  )
+}
+
+pipeline test_project_cache_open_is_observable_without_disable(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          with_llm_script(
+            harness.llm,
+            [llm_text("{\"answer\": \"cached\"}"), llm_text("{\"answer\": \"uncached\"}")],
+            { _ ->
+              const opts = sanitize_model_route_options(
+                harness.llm,
+                {
+                  provider: "openrouter",
+                  model: "qwen/qwen3.6-max-preview",
+                  schema_retries: 0,
+                  repair: {enabled: false},
+                },
+              )
+              const first = cached_structured_call(harness, "question", SCHEMA, opts)
+              const second = cached_structured_call(harness, "question", SCHEMA, opts)
+              assert(first?.data?.answer == "cached", "first enabled call should return cached")
+              assert(
+                second?.data?.answer == "cached",
+                "enabled repeat must come from project cache",
+              )
+              assert(
+                len(harness.llm.mock_calls()) == 1,
+                "without disable the repeated call must hit cache; got ${len(harness.llm.mock_calls())}",
+              )
+              assert(
+                harness.fs.exists(path_join(dir, ".burin/cache/llm.sqlite")),
+                "negative control must observe the project SQLite cache opening",
+              )
+            },
+          )
+        },
+      )
+      host_project_root_reset_cache()
+    },
+  )
+}
+
+pipeline test_cached_structured_call_skips_failed_envelopes(harness: Harness, task: any) {
+  with_llm_script(
+    harness.llm,
+    [llm_text("not json at all"), llm_text("{\"answer\": \"recovered\"}")],
+    { _ ->
+      const store = fresh_store(pick(harness, ["random", "llm"]))
+      const opts = structured_opts(store)
+      const first = cached_structured_call(harness, "question", SCHEMA, opts)
+      assert(!(first?.ok ?? true), "non-JSON response should produce a failure envelope")
+      const second = cached_structured_call(harness, "question", SCHEMA, opts)
+      assert(second?.ok, "second call should succeed and bypass any cached failure")
+      assert(
+        second?.data?.answer == "recovered",
+        "second call should reach the second mock; got ${second?.data?.answer}",
+      )
+      assert(
+        len(harness.llm.mock_calls()) == 2,
+        "failed envelope should not be cached, so both mocks must be consumed; got ${len(harness.llm.mock_calls())}",
+      )
+    },
+  )
+}
+
+pipeline test_cached_structured_call_keys_on_schema(harness: Harness, task: any) {
+  with_llm_script(
+    harness.llm,
+    [llm_text("{\"answer\": \"first\"}"), llm_text("{\"note\": \"second\"}")],
+    { _ ->
+      const store = fresh_store(pick(harness, ["random", "llm"]))
+      const opts = structured_opts(store)
+      const alt_schema = {type: "object", properties: {note: {type: "string"}}, required: ["note"]}
+      const first = cached_structured_call(harness, "question", SCHEMA, opts)
+      const second = cached_structured_call(harness, "question", alt_schema, opts)
+      assert(first?.data?.answer == "first", "first call uses original schema")
+      assert(second?.data?.note == "second", "different schema must miss the cache")
+      assert(
+        len(harness.llm.mock_calls()) == 2,
+        "schema digest should partition the cache; got ${len(harness.llm.mock_calls())} calls",
+      )
+    },
+  )
+}
+
+pipeline test_cached_structured_call_defaults_to_non_streaming(harness: Harness, task: any) {
+  with_llm_script(
+    harness.llm,
+    [llm_text("{\"answer\": \"quiet\"}"), llm_text("{\"answer\": \"should-not-be-reached\"}")],
+    { _ ->
+      const store = fresh_store(pick(harness, ["random", "llm"]))
+      const first = cached_structured_call(harness, "question", SCHEMA, structured_opts(store))
+      const second = cached_structured_call(
+        harness,
+        "question",
+        SCHEMA,
+        structured_opts(store) + {stream: false},
+      )
+      assert(first?.ok, "first structured call should succeed")
+      assert(
+        second?.data?.answer == "quiet",
+        "default structured calls must share the cache key with explicit stream=false; got ${second?.data?.answer}",
+      )
+      assert(
+        len(harness.llm.mock_calls()) == 1,
+        "explicit stream=false should hit the default non-streaming cache entry; got ${len(harness.llm.mock_calls())}",
+      )
+    },
+  )
+}
+
+pipeline test_unavailable_sqlite_cache_preserves_model_results(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "broken.sqlite")
+      harness.fs.write_text(path, "not a SQLite database")
+      const store = sqlite_cache(path, {namespace: "unavailable-cache"})
+      const probe = try {
+        cache_get(harness.llm, "known-read", {store: store})
+      }
+      assert(is_err(probe), "the control must reach a real failed SQLite read")
+      with_llm_script(
+        harness.llm,
+        [llm_text("{\"answer\": \"42\"}"), llm_text("not JSON")],
+        { _ ->
+          const session_id = "unavailable-cache-" + harness.random.uuid()
+          const opts = structured_opts(store) + {session_id: session_id}
+          const captured = agent_capture_events(
+            harness.agent,
+            session_id,
+            fn() {
+              const structured = cached_structured_call(harness, "question", SCHEMA, opts)
+              assert(structured.ok && structured.data.answer == "42")
+              const invalid = cached_structured_call(harness, "invalid", SCHEMA, opts)
+              assert(!invalid.ok, "cache recovery must preserve the provider's invalid result")
+            },
+          )
+          const misses = captured.events.filter({ event -> event?.type == "cache_miss" }).to_list()
+          assert_eq(len(misses), 0, "unavailable reads must not be reported as measured misses")
+          assert(len(harness.llm.mock_calls()) == 2, "both calls must reach the provider")
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Exercise the lib/runtime/llm-caller sqlite-backed cache (distinct from the
+ * run-eval --llm-mock trajectory cache): a repeated cached_structured_call is
+ * served from sqlite without a second provider call, and cache_get reports the
+ * {hit, backend: "sqlite"} envelope.
+ */
+pipeline test_cached_structured_call_sqlite_serves_repeat_and_reports_backend(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_llm_script(
+        harness.llm,
+        [
+          llm_text("{\"answer\": \"trajectory\"}"),
+          llm_text("{\"answer\": \"should-not-be-reached\"}"),
+        ],
+        { _ ->
+          const store = fresh_sqlite_store(harness.llm, dir)
+          const opts = structured_opts(store)
+          const first = cached_structured_call(harness, "trajectory question", SCHEMA, opts)
+          const second = cached_structured_call(harness, "trajectory question", SCHEMA, opts)
+          assert(first?.ok, "first sqlite-backed call should succeed")
+          assert(
+            second?.data?.answer == "trajectory",
+            "second call must replay the cached trajectory; got ${second?.data?.answer}",
+          )
+          assert(
+            len(harness.llm.mock_calls()) == 1,
+            "a trajectory cache hit must avoid a second provider call; got ${len(harness.llm.mock_calls())}",
+          )
+          cache_put(harness.llm, "probe-key", {answer: "probe"}, {store: store})
+          const probe = cache_get(harness.llm, "probe-key", {store: store})
+          assert(probe?.hit, "sqlite cache_get should hit for a stored key")
+          assert(
+            probe?.backend == "sqlite",
+            "sqlite store must report backend=sqlite; got ${probe?.backend}",
+          )
+        },
+      )
+    },
+  )
+}

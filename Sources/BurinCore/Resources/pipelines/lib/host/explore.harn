@@ -1,0 +1,149 @@
+// lib/host/explore.harn
+//
+// Burin-owned wrapper surface for oracle, sibling-pattern, and repair helpers.
+import "../types/sibling"
+import { host_list_entries, host_session_edited_paths } from "./workspace"
+
+/** Find sibling files in the same directory with the same extension. */
+pub fn host_find_siblings(harness: Harness, path: string) -> list<string> {
+  const dir = dirname(path)
+  const file_name = basename(path)
+  const extension = extname(path)
+  let siblings: list<string> = []
+  for entry in host_list_entries(harness, dir) {
+    const entry_name = entry.name
+    const entry_path = entry.path
+    const is_dir = entry.is_dir
+    if !is_dir && entry_name != file_name {
+      if !extension || extname(entry_name) == extension {
+        siblings = siblings + [entry_path]
+      }
+    }
+  }
+  return siblings
+}
+
+/** Extract setup patterns and helper signatures from sibling file content. */
+pub fn host_extract_sibling_patterns(content: string) -> SiblingPatterns {
+  let setup_pattern: string = ""
+  let helper_signatures: list<string> = []
+  let helper_bodies: list<SiblingHelperBody> = []
+  const lines = content.split("\n")
+  const line_count = len(lines)
+  let i: int = 0
+  while i < line_count {
+    const raw_line = lines[i]
+    const line = raw_line.trim()
+    if line {
+      if !setup_pattern && is_setup_pattern_line(line) {
+        setup_pattern = line
+      }
+      const signature = helper_signature_from_line(line)
+      if signature && !helper_signatures.contains(signature) {
+        helper_signatures = helper_signatures + [signature]
+        // Capture up to 6 lines of body after the signature so callers can see
+        // what the helper does internally (e.g. which functions it wraps).
+        let body_lines: list = [raw_line]
+        let j: int = i + 1
+        let body_count: int = 0
+        while j < line_count && body_count < 6 {
+          const body_line = lines[j]
+          body_lines = body_lines + [body_line]
+          // Stop early at closing brace at column 0 (function end)
+          const trimmed = body_line.trim()
+          if trimmed == "}" || trimmed == "end" {
+            body_count = 7
+          }
+          body_count = body_count + 1
+          j = j + 1
+        }
+        helper_bodies = helper_bodies
+          + [SiblingHelperBody {signature: signature, body: join(body_lines, "\n")}]
+      }
+    }
+    i = i + 1
+  }
+  return SiblingPatterns {
+    setup_pattern: setup_pattern,
+    helper_signatures: helper_signatures,
+    helper_bodies: helper_bodies,
+  }
+}
+
+fn append_unique_changed_path(paths: list<string>, raw: unknown) -> list<string> {
+  const path = to_string(raw ?? "").trim()
+  if !path || paths.contains(path) {
+    return paths
+  }
+  return paths + [path]
+}
+
+/** Get the list of file paths changed in the current session. */
+pub fn host_changed_paths() -> list<string> {
+  // Union the host capability with the surface-independent write/delete funnel.
+  // Swift IDE serves `session.changed_paths`; Rust TUI/headless eval often does
+  // not, but every user-visible VM write/delete records through
+  // `host_session_edited_paths`. Keep this union here so all changed-file
+  // consumers use the same cross-surface source instead of rediscovering it.
+  const host_paths = try {
+    host_call("session.changed_paths", {}) ?? []
+  } catch {
+    []
+  }
+  const local_paths = host_session_edited_paths()
+  let out: list<string> = []
+  // Local VM edits are the agent's own user-visible writes/deletes. Put them
+  // first so capped consumers never starve the current session's edits behind a
+  // noisy IDE-wide changed-path list.
+  for raw in local_paths + host_paths {
+    out = append_unique_changed_path(out, raw)
+  }
+  return out
+}
+
+/** Check if a line matches a setup pattern (package, namespace, module, etc.). */
+pub fn is_setup_pattern_line(line: string) -> bool {
+  return line.starts_with("package ")
+    || line.starts_with("namespace ")
+    || line.starts_with("module ")
+    || line.starts_with("@testable import ")
+    || line.starts_with("using ")
+}
+
+/** Extract a helper function signature from a line of code. */
+pub fn helper_signature_from_line(line: string) -> string? {
+  let caps = regex_captures(
+    r"^(?:public |private |internal |fileprivate |static |mutating |async |final |override |open )*(?:func|fn)\s+(\w+)\s*\(",
+    line,
+  )
+  if len(caps) > 0 {
+    const name = caps[0]?.groups[0] ?? ""
+    if !is_test_like_helper(name) {
+      return line
+    }
+  }
+  caps = regex_captures(r"^(?:async\s+)?def\s+(\w+)\s*\(", line)
+  if len(caps) > 0 {
+    const name = caps[0]?.groups[0] ?? ""
+    if !is_test_like_helper(name) {
+      return line
+    }
+  }
+  caps = regex_captures(r"^(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(", line)
+  if len(caps) > 0 {
+    const name = caps[0]?.groups[0] ?? ""
+    if !is_test_like_helper(name) {
+      return line
+    }
+  }
+  return nil
+}
+
+/** Check if a function name looks like a test or benchmark helper. */
+pub fn is_test_like_helper(name: string) -> bool {
+  const lower = name.lower()
+  return lower.starts_with("test")
+    || lower.starts_with("benchmark")
+    || lower.starts_with("it_")
+    || lower == "main"
+}

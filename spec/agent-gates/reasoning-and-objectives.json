@@ -1,0 +1,70 @@
+[
+  {
+    "default": "on",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'docs/eval/harness-techniques-ledger.md', 'line': 145, 'reader': '`agent.act_dont_narrate` is coupled'}]",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.act_dont_narrate",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/context/builder-shards/system-prompt.harn",
+        "reader": "act_dont_narrate_flag_key"
+      }
+    ],
+    "reason": "Ledger explicitly couples retirement to its concrete-guidance replacement. Do not add another narration mechanism or credit this wording as liveness evidence.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off through treatment/feature resolver unless explicit override; source-only",
+    "evidence": "STATIC ONLY. Direct production key read found in scoped resolver-call census. Enclosing caller reachability not individually established. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.experiment_prompt_variant",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/context/builder-shards/system-prompt.harn",
+        "reader": "experiment_prompt_variant_flag_key"
+      }
+    ],
+    "reason": "Active product flag read; keep until its owning policy is explicitly decided. Absence from the former central file does not mean absence from the product.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "absent/off -> preserve selected route reasoning policy",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.model.reasoning_effort",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/model-selection.harn",
+        "reader": "reasoning_effort_flag_key"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.tool_use_calibration",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/context/builder-shards/system-prompt.harn",
+        "reader": "tool_use_calibration_nudge_flag_key"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  }
+]

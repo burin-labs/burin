@@ -1,0 +1,709 @@
+import { completion_requirement_ledger_empty } from "std/agent/completion_requirements"
+import { agent_capture_events } from "std/agent/events"
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec, CompletionRequirementContract } from "std/agent/options"
+import { agent_tool_handler_result } from "std/agent/tool_lifecycle"
+import { command_run } from "std/command"
+import { with_llm_script, with_temp_dir } from "std/testing"
+import { ToolRegistry } from "std/tools"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { burin_completion_verification_gate } from "../../pipelines/lib/runtime/completion-judge"
+import {
+  completion_receipt_for_session,
+  completion_receipt_for_turn,
+  completion_receipt_marks,
+  completion_receipt_with_run_terminal,
+  record_completion_receipt,
+  record_completion_receipt_contract,
+} from "../../pipelines/lib/runtime/completion-receipt"
+import { task_completion_requirement_contract } from "../../pipelines/lib/runtime/task-requirements"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { fixture_repo, with_repository } from "./repository_commit_checks_test_helpers"
+
+const VERIFY =
+  "node -e \"require('node:assert/strict').equal(require('./answer.cjs')(),1);console.log('1 test passed')\""
+
+const BEHAVIOR =
+  "node -e \"const assert=require('node:assert/strict');const endpoint=require('./status-endpoint.cjs');assert.deepEqual(endpoint(),{status:200,body:'ok'});console.log('status behavior exercised')\""
+
+fn fixture_tools(
+  harness: {fs: HarnessFs, tools: HarnessTools},
+  root: string,
+  implemented: bool,
+) -> ToolRegistry {
+  let registry = tool_registry()
+  registry = tool_define(
+    registry,
+    "edit",
+    "Write the fixture implementation",
+    {
+      parameters: {},
+      handler: { _ ->
+        harness.fs.write_text(path_join(root, "answer.cjs"), "module.exports = () => 1;\n")
+        if implemented {
+          harness.fs.write_text(
+            path_join(root, "status-endpoint.cjs"),
+            "module.exports = () => ({status: 200, body: 'ok'});\n",
+          )
+        }
+        return agent_tool_handler_result(
+          "Updated answer.cjs",
+          {mutation_status: "applied", edit_status: "applied_clean"},
+        )
+      },
+      annotations: {kind: "edit", side_effect_level: "workspace_write"},
+    },
+  )
+  return tool_define(
+    registry,
+    "verify",
+    "Run the declared fixture verifier",
+    {
+      parameters: {},
+      handler: { _ ->
+        const command = VERIFY
+        const child = command_run(
+          harness.tools,
+          {argv: ["/bin/sh", "-c", command], cwd: root},
+          {timeout_ms: 5000},
+        )
+        if child.exit_code != 0 || !child.stdout.contains("1 test passed") {
+          throw "the actual verifier failed: ${json_stringify(child)}"
+        }
+        let output = child.stdout
+        if implemented {
+          const behavior = command_run(
+            harness.tools,
+            {argv: ["/bin/sh", "-c", BEHAVIOR], cwd: root},
+            {timeout_ms: 5000},
+          )
+          if behavior.exit_code != 0 || !behavior.stdout.contains("status behavior exercised") {
+            throw "the positive tool did not exercise the requested handler"
+          }
+          output = output + behavior.stdout
+        }
+        return agent_tool_handler_result(
+          "Command succeeded (exit code 0)\n" + output,
+          {
+            command: command,
+            exit_code: child.exit_code,
+            intent: "test",
+            run_outcome: {
+              schema: "burin.tool_run_outcome.v1",
+              command_status: "succeeded",
+              exit_code: child.exit_code,
+              command: command,
+              intent: "test",
+              duration_ms: 1,
+            },
+          },
+        )
+      },
+      annotations: {kind: "read", completion_evidence_role: "verification"},
+    },
+  )
+}
+
+pub fn observe_loop(
+  harness: Harness,
+  implemented: bool,
+  declared_verifier: bool = true,
+  cite_only_prose: bool = false,
+) -> dict {
+  return with_temp_dir(
+    harness.fs,
+    { root ->
+      const workspace = fixture_repo(harness, root, "")
+      const sid = "semantic-loop-" + harness.random.uuid()
+      defer {
+        reset_session_goal(harness.agent, sid)
+      }
+      const items = [
+        {id: "self-tests", text: "The authored tests pass.", source: "acceptance"},
+        {
+          id: "status-route",
+          text: "The requested status endpoint is implemented.",
+          source: "acceptance",
+        },
+      ]
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Implement the status handler and run the declared verifier.",
+        {
+          verify_command: if declared_verifier {
+            VERIFY
+          } else {
+            ""
+          },
+          acceptance_items: items,
+        },
+      )
+      const contract: CompletionRequirementContract = task_completion_requirement_contract(
+        items,
+        if declared_verifier {
+          VERIFY
+        } else {
+          ""
+        },
+      )
+        ?? {requirements: []}
+      record_completion_receipt_contract(harness.runtime, sid, contract)
+      const captured = with_repository(
+        harness.testing,
+        workspace,
+        {},
+        { ->
+          with_llm_script(
+            harness.llm,
+            [
+              {tool_calls: [{id: "edit-1", name: "edit", arguments: {}}]},
+              {tool_calls: [{id: "verify-1", name: "verify", arguments: {}}]},
+              {
+                text: "Implemented the requested status handler and verified it. "
+                  + done_sentinel(),
+              },
+              {
+                text: json_stringify(
+                  {
+                    verdict: if implemented {
+                      "done"
+                    } else {
+                      "continue"
+                    },
+                    detail: if implemented {
+                      "The actual status handler executed successfully."
+                    } else {
+                      "The requested status handler is absent; self-tests did not exercise it."
+                    },
+                    requirement_report: [
+                      {
+                        requirement_id: "self-tests",
+                        met: true,
+                        evidence_refs: if declared_verifier && !cite_only_prose {
+                          [-2]
+                        } else {
+                          [-1]
+                        },
+                      },
+                      {
+                        requirement_id: "status-route",
+                        met: implemented,
+                        evidence_refs: if implemented {
+                          if declared_verifier && !cite_only_prose {
+                            [-2]
+                          } else {
+                            [-1]
+                          }
+                        } else {
+                          []
+                        },
+                      },
+                    ],
+                  },
+                ),
+              },
+              {
+                text: "Implemented the requested status handler and verified it. "
+                  + done_sentinel(),
+              },
+            ],
+            { ->
+              const options: AgentSpec = {
+                provider: "mock",
+                session_id: sid,
+                tools: fixture_tools(pick(harness, ["fs", "tools"]), workspace, implemented),
+                tool_format: "native",
+                loop_until_done: true,
+                max_iterations: 4,
+                done_sentinel: done_sentinel(),
+                verify_completion_judge: {
+                  provider: "mock",
+                  max_invocations: 1,
+                  requirement_contract: contract,
+                },
+                turn_end_condition: false,
+                verify_completion: { payload ->
+                  burin_completion_verification_gate(harness, payload, sid)
+                },
+              }
+              const observed = agent_capture_events(
+                harness.agent,
+                sid,
+                { ->
+                  return agent_loop(
+                    harness,
+                    "Implement the status handler and run the declared verifier.",
+                    nil,
+                    options,
+                  )
+                },
+              )
+              return observed + {scripted_provider_calls: len(harness.llm.mock_calls())}
+            },
+          )
+        },
+      )
+      const behavior = command_run(
+        harness.tools,
+        {argv: ["/bin/sh", "-c", BEHAVIOR], cwd: workspace},
+        {timeout_ms: 5000},
+      )
+      if behavior.exit_code == 0 != implemented {
+        throw "the independent behavior check did not distinguish the sibling control"
+      }
+      return {
+        implemented: implemented,
+        result: captured.result,
+        events: captured.events,
+        product_receipt: completion_receipt_with_run_terminal(
+          completion_receipt_for_session(harness.runtime, sid),
+          captured.result.stop_reason,
+          captured.result.terminal,
+          "fixture",
+          nil,
+          captured.result,
+        ),
+        independent_behavior: {exit_code: behavior.exit_code, stdout: behavior.stdout},
+        scripted_provider_calls: captured.scripted_provider_calls,
+        qualification_scope:
+          "Actual Harn loop, OS tools and Burin verification gate; scripted semantic judge, no live model-quality claim",
+      }
+    },
+  )
+}
+
+pipeline test_loop_cannot_close_the_missing_named_behavior(harness: Harness) {
+  const observed = observe_loop(harness, false)
+  assert(observed.product_receipt != nil, "the actual product gate must write its receipt")
+  assert(
+    observed.product_receipt.rows[1].met != true,
+    "the canonical loop must not close the absent status handler from unrelated self-tests",
+  )
+  assert(
+    observed.product_receipt.gate_passed == false,
+    "the missing behavior cannot earn overall acceptance",
+  )
+  assert(
+    observed.product_receipt.requirement_report?.pending_count > 0,
+    "the owning report must expose pending requirements",
+  )
+  assert(
+    observed.product_receipt.requirement_report.rows.any(
+      { row -> row.requirement_id == "status-route" && !row.met },
+    ),
+    "the missing named requirement ID must survive",
+  )
+  assert(
+    observed.product_receipt.product_session.declared_verifier_passed,
+    "this negative must reach a real green declared verifier",
+  )
+}
+
+/**
+ * Under a declared verifier, a judge report that cites only the assistant's
+ * own claim closes nothing, even when the behavior really exists: evidence for
+ * an authored row must be runtime-derived, never what the model said it did.
+ */
+pipeline test_a_declared_verifier_refuses_rows_cited_only_by_assistant_prose(harness: Harness) {
+  const observed = observe_loop(harness, true, true, true)
+  assert(
+    observed.independent_behavior.exit_code == 0,
+    "this negative must have the real behavior, so only the citation can refuse it",
+  )
+  assert(
+    observed.product_receipt.product_session.declared_verifier_passed,
+    "this negative must reach a real green declared verifier",
+  )
+  assert(
+    observed.product_receipt.rows.all({ row -> row.met != true }),
+    "assistant prose cannot close a row under a declared verifier:"
+      + " ${json_stringify(observed.product_receipt.rows)}",
+  )
+  assert(
+    observed.product_receipt.gate_passed == false,
+    "prose-only citations cannot earn acceptance",
+  )
+}
+
+pipeline test_no_declared_verifier_uses_the_same_semantic_report_boundary(harness: Harness) {
+  const positive = observe_loop(harness, true, false)
+  assert(
+    positive.independent_behavior.exit_code == 0,
+    "the no-verifier sibling must execute its actual behavior",
+  )
+  assert(
+    positive.product_receipt.requirement_report?.complete == true
+      && positive.product_receipt.rows_closed == 2,
+    "no declared verifier must not discard a validated semantic assessment",
+  )
+  const negative = observe_loop(harness, false, false)
+  assert(
+    negative.independent_behavior.exit_code == 1 && negative.product_receipt.gate_passed == false,
+    "the no-verifier negative must fail for the absent handler",
+  )
+  assert(
+    negative.product_receipt.rows[1].met != true,
+    "an unsupported completion claim cannot close the no-verifier semantic row",
+  )
+}
+
+pipeline test_loop_positive_reaches_edit_verify_and_actual_behavior(harness: Harness) {
+  const observed = observe_loop(harness, true)
+  assert(observed.result.status == "done", "the real implemented sibling must finish")
+  assert(observed.scripted_provider_calls == 4, "the actor and semantic judge must actually run")
+  assert(
+    observed.product_receipt.requirement_report?.complete == true,
+    "the owning report must support each requested behavior with actual cited evidence",
+  )
+  assert(
+    observed.independent_behavior.exit_code == 0
+      && observed.independent_behavior.stdout.contains("status behavior exercised"),
+    "the requested behavior must execute successfully",
+  )
+  const completed = observed.events.filter(
+    { event -> event.type == "tool_call_update" && event.status == "completed" },
+  )
+    .to_list()
+  assert(len(completed) == 2, "both actual edit and verifier must complete")
+  assert(observed.product_receipt.rows_closed == 2, "the positive must retain the measured receipt")
+  const missing_reply = completion_receipt_with_run_terminal(
+    observed.product_receipt,
+    observed.result.stop_reason,
+    {kind: "natural", owner: "model"},
+    "fixture",
+    false,
+    observed.result,
+  )
+  assert(
+    missing_reply.rows_closed == 2 && missing_reply.requirement_report?.complete == true,
+    "a reply refusal must retain the measured semantic evidence",
+  )
+  assert(
+    !missing_reply.gate_passed && missing_reply.gate_reason == "missing_visible_reply",
+    "semantic success cannot replace the visible reply the turn owed",
+  )
+  const refused = completion_receipt_with_run_terminal(
+    observed.product_receipt,
+    observed.result.stop_reason,
+    {kind: "completion_unverified", owner: "policy", reason: "authority_refused"},
+    "fixture",
+    true,
+    observed.result,
+  )
+  assert(
+    !refused.gate_passed && refused.gate_reason == "authority_refused" && refused.rows_closed == 2,
+    "semantic success cannot overwrite the run's later authority refusal",
+  )
+}
+
+pipeline test_missing_stale_and_empty_reports_cannot_reuse_positive_evidence(harness: Harness) {
+  const positive = observe_loop(harness, true)
+  const receipt = positive.product_receipt
+  assert(receipt.gate_passed && receipt.rows_closed == 2, "first measure a nonempty real positive")
+  const absent_events = positive.result.transcript.events.filter(
+    { event -> event?.metadata?.schema != "harn.completion_directive_receipt.v1" },
+  )
+    .to_list()
+  const empty_events = positive.result.transcript.events.map(
+    { event ->
+      if event?.metadata?.schema == "harn.completion_directive_receipt.v1" {
+        return event
+          + {metadata: event.metadata + {requirements: completion_requirement_ledger_empty()}}
+      }
+      return event
+    },
+  )
+    .to_list()
+  const cases = [
+    {receipt: receipt, run: positive.result + {session_id: "another-session"}},
+    {receipt: receipt + {recorded_seq: receipt.recorded_seq + 1}, run: positive.result},
+    {
+      receipt: receipt,
+      run: positive.result + {transcript: positive.result.transcript + {events: absent_events}},
+    },
+    {
+      receipt: receipt,
+      run: positive.result + {transcript: positive.result.transcript + {events: empty_events}},
+    },
+  ]
+  for control in cases {
+    const projected = completion_receipt_with_run_terminal(
+      control.receipt,
+      control.run.stop_reason,
+      control.run.terminal,
+      "fixture",
+      nil,
+      control.run,
+    )
+    assert(!projected.gate_passed, "missing, stale or empty evidence must withhold acceptance")
+    assert(
+      projected.rows_closed == 0 && projected.rows_measured == 0,
+      "no semantic row may inherit the earlier positive",
+    )
+  }
+}
+
+pipeline test_report_projection_binds_the_recorded_owner_and_exact_gate(harness: Harness) {
+  const positive = observe_loop(harness, true)
+  const receipt = positive.product_receipt
+  assert(receipt.gate_passed && receipt.rows_closed == 2, "measure the real loop report first")
+  const loop_id = "delegated-gate-loop"
+  const split = receipt + {session_id: loop_id, owner_session_id: positive.result.session_id}
+  const events = positive.result.transcript.events.map(
+    { event ->
+      if event?.metadata?.schema == receipt.schema {
+        return event + {metadata: event.metadata + {session_id: loop_id}}
+      }
+      return event
+    },
+  )
+    .to_list()
+  const run = positive.result + {transcript: positive.result.transcript + {events: events}}
+  const cases = [
+    {receipt: receipt, run: positive.result, accepted: true},
+    {receipt: receipt + {owner_session_id: ""}, run: positive.result, accepted: true},
+    {receipt: split, run: run, accepted: true},
+    {receipt: split + {owner_session_id: "foreign-owner"}, run: run, accepted: false},
+    {receipt: split + {owner_session_id: ""}, run: run, accepted: false},
+    {receipt: split + {recorded_seq: receipt.recorded_seq + 1}, run: run, accepted: false},
+    {receipt: split, run: run + {transcript: run.transcript + {events: []}}, accepted: false},
+  ]
+  for control in cases {
+    const projected = completion_receipt_with_run_terminal(
+      control.receipt,
+      control.run.stop_reason,
+      control.run.terminal,
+      "fixture",
+      true,
+      control.run,
+    )
+    assert_eq(projected.gate_passed, control.accepted)
+    assert_eq(projected.rows_closed, control.accepted ? 2 : 0)
+    assert_eq(projected.rows_measured, control.accepted ? 2 : 0)
+  }
+  const malformed = try {
+    completion_receipt_with_run_terminal(
+      split + {owner_session_id: 17},
+      run.stop_reason,
+      run.terminal,
+      "fixture",
+      true,
+      run + {session_id: "17"},
+    )
+  }
+  assert(is_err(malformed), "the typed receipt boundary must refuse a non-string owner")
+}
+
+pipeline test_rotating_gate_loops_share_one_fresh_owner_receipt(harness: Harness) {
+  const positive = observe_loop(harness, true)
+  const owner = positive.result.session_id
+  let previous_seq = positive.product_receipt.recorded_seq
+  for loop_id in ["owner-loop-first", "owner-loop-second"] {
+    const marks = completion_receipt_marks(harness.runtime, [owner])
+    assert_eq(completion_receipt_for_turn(harness.runtime, [owner], marks), nil)
+    record_completion_receipt(
+      harness.runtime,
+      loop_id,
+      positive.product_receipt + {session_id: loop_id, owner_session_id: owner},
+    )
+    const published = completion_receipt_for_session(harness.runtime, loop_id)
+    const owned = completion_receipt_for_turn(harness.runtime, [owner], marks)
+    assert(published != nil && owned != nil, "both stored projections must be reached")
+    assert_eq(published.recorded_seq, owned.recorded_seq)
+    assert(owned.recorded_seq > previous_seq, "the stable owner's next turn must be fresh")
+    previous_seq = owned.recorded_seq
+    const events = positive.result.transcript.events.map(
+      { event ->
+        if event?.metadata?.schema == positive.product_receipt.schema {
+          return event + {metadata: published}
+        }
+        return event
+      },
+    )
+      .to_list()
+    const run = positive.result + {transcript: positive.result.transcript + {events: events}}
+    const projected = completion_receipt_with_run_terminal(
+      owned,
+      run.stop_reason,
+      run.terminal,
+      "fixture",
+      true,
+      run,
+    )
+    assert(projected.gate_passed && projected.rows_closed == 2)
+    const settled_marks = completion_receipt_marks(harness.runtime, [owner])
+    assert_eq(completion_receipt_for_turn(harness.runtime, [owner], settled_marks), nil)
+  }
+}
+
+fn refused_before_final_decision(positive: dict, directive_patch: dict) -> dict {
+  const receipt = positive.product_receipt
+  const refused = receipt
+    + {
+      gate_passed: false,
+      gate_reason: "missing_verification",
+      product_session: receipt.product_session
+        + {passed: false, gate_reason: "missing_verification"},
+    }
+  const events = positive.result.transcript.events.map(
+    { event ->
+      if event?.metadata?.schema == "burin.completion_receipt.v1" {
+        return event + {metadata: refused}
+      }
+      if event?.metadata?.schema == "harn.completion_directive_receipt.v1" {
+        return event + {metadata: event.metadata + directive_patch}
+      }
+      return event
+    },
+  )
+    .to_list()
+  return {
+    receipt: refused,
+    run: positive.result + {transcript: positive.result.transcript + {events: events}},
+  }
+}
+
+fn final_decision_patch(
+  observed_index: int,
+  refs: list<int>,
+  action: string,
+  prose_row: bool = false,
+) -> dict {
+  return {
+    action: action,
+    projection: {
+      selected_actions: [
+        {evidence_index: 2, evidence_role: "mutation", name: "edit"},
+        {evidence_index: observed_index, evidence_role: "observation", name: "run"},
+      ],
+    },
+    requirements: {
+      complete: true,
+      pending_count: 0,
+      rows: [{requirement_id: "r", met: true, status: "met", evidence_refs: refs}]
+        + if prose_row {
+          [{requirement_id: "p", met: true, status: "met", evidence_refs: [-1]}]
+        } else {
+          []
+        },
+    },
+  }
+}
+
+/** A succeeded `run` of a read-only command, shaped like the fixture's verifier result. */
+fn read_only_run_message(message: dict) -> dict {
+  const outcome = message._harn.data.run_outcome + {command: "ls", intent: ""}
+  return message
+    + {
+      name: "run",
+      _harn: message._harn
+        + {tool_name: "run", data: message._harn.data + {command: "ls", run_outcome: outcome}},
+      content: "Command succeeded (exit code 0)\nREADME.md\n",
+    }
+}
+
+fn settle_refused(case: dict) -> CompletionReceipt? {
+  return completion_receipt_with_run_terminal(
+    case.receipt,
+    case.run.stop_reason,
+    case.run.terminal,
+    "fixture",
+    true,
+    case.run,
+  )
+}
+
+/**
+ * The gate refuses for absent verification before Harn's judge rules. The
+ * accepted decision that follows, resting on a run observation after the last
+ * edit, settles the published receipt; nothing weaker does (#11616).
+ */
+pipeline test_final_accepted_decision_settles_an_earlier_missing_verification(harness: Harness) {
+  const positive = observe_loop(harness, true, false)
+  const settled = settle_refused(
+    refused_before_final_decision(positive, final_decision_patch(4, [4], "accept")),
+  )
+  assert(
+    settled.gate_passed && settled.gate_reason == "completion_decision_accepted",
+    "an accepted decision grounded in a fresh run must settle the earlier refusal",
+  )
+  const controls = [
+    final_decision_patch(1, [1], "accept"),
+    final_decision_patch(4, [-1], "accept"),
+    final_decision_patch(4, [4], "continue"),
+    final_decision_patch(4, [4], "accept", true),
+  ]
+  for patch in controls {
+    const kept = settle_refused(refused_before_final_decision(positive, patch))
+    assert(
+      !kept.gate_passed && kept.gate_reason == "missing_verification",
+      "stale, prose-only or non-accepting decisions cannot launder the refusal",
+    )
+  }
+  // A successful read-only command is not a check, and a check that precedes
+  // the last edit does not cover it.
+  const sequence = refused_before_final_decision(positive, final_decision_patch(6, [6], "accept"))
+  const messages = sequence.run.transcript.messages
+  const with_messages = { list ->
+    sequence + {run: sequence.run + {transcript: sequence.run.transcript + {messages: list}}}
+  }
+  const edited_then_observed = with_messages(
+    messages.slice(0, 5) + [messages[3], read_only_run_message(messages[4])],
+  )
+  for refs in [[6], [4, 6]] {
+    const patch = final_decision_patch(6, refs, "accept")
+      + {
+        projection: {
+          selected_actions: [
+            {evidence_index: 2, evidence_role: "mutation", name: "edit"},
+            {evidence_index: 4, evidence_role: "verification", name: "verify"},
+            {evidence_index: 5, evidence_role: "mutation", name: "edit"},
+            {evidence_index: 6, evidence_role: "observation", name: "run"},
+          ],
+        },
+      }
+    const case = refused_before_final_decision(positive + {result: edited_then_observed.run}, patch)
+    const kept = settle_refused(case)
+    assert(
+      !kept.gate_passed && kept.gate_reason == "missing_verification",
+      "an earlier check plus a later read-only run cannot cover the last edit",
+    )
+  }
+  // The model marks the row met and the judge accepts, but the run itself
+  // failed: only its typed outcome can say so.
+  for failure in [{status: "failed", exit_code: 1}, {status: "timed_out", exit_code: 124}] {
+    const case = refused_before_final_decision(positive, final_decision_patch(4, [4], "accept"))
+    let failed = []
+    let position = 0
+    for message in case.run.transcript.messages {
+      if position == 4 {
+        const outcome = message._harn.data.run_outcome
+          + {command_status: failure.status, exit_code: failure.exit_code}
+        failed = failed
+          + [
+            message
+              + {
+                _harn: message._harn
+                  + {
+                    data: message._harn.data
+                      + {exit_code: failure.exit_code, run_outcome: outcome},
+                  },
+                content:
+                  "[result of verify]\nCommand failed (exit code ${failure.exit_code})\n[end of verify result]\n",
+              },
+          ]
+      } else {
+        failed = failed + [message]
+      }
+      position = position + 1
+    }
+    const kept = settle_refused(
+      case + {run: case.run + {transcript: case.run.transcript + {messages: failed}}},
+    )
+    assert(
+      !kept.gate_passed && kept.gate_reason == "missing_verification",
+      "a failed run cannot settle the refusal even when the model marks the row met",
+    )
+  }
+}

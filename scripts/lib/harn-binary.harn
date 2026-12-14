@@ -1,0 +1,25 @@
+fn bundled_harn_path(root: string) -> string {
+  return path_join(root, "Sources", "BurinCore", "Resources", "bin", "harn")
+}
+
+fn repo_harn_wrapper(root: string) -> string {
+  return path_join(root, "scripts", "harnw")
+}
+
+/** Resolve the repo-scoped Harn binary for foreign-project headless runs. */
+pub fn resolve_repo_harn_binary(
+  harness: {fs: HarnessFs, env: HarnessEnv},
+  root: string,
+  env: dict = {},
+) -> string {
+  const override_path = env?.BURIN_HARN_BINARY ?? harness.env.get("BURIN_HARN_BINARY")
+  if override_path != nil && trim(to_string(override_path)) != ""
+    && harness.fs.exists(override_path) {
+    return path_normalize(override_path)
+  }
+  const bundled = bundled_harn_path(root)
+  if harness.fs.exists(bundled) {
+    return bundled
+  }
+  return repo_harn_wrapper(root)
+}

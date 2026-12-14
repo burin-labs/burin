@@ -1,0 +1,192 @@
+import {
+  diagnostic_catalog,
+  extract_missing_symbols_generic,
+  group_index,
+  match_diagnostic_rows,
+} from "../../pipelines/lib/grounding/diagnostic-catalog"
+import { symbol_grounding_missing_symbols } from "../../pipelines/lib/runtime/completion-judge"
+
+/**
+ * tests/test_diagnostic_catalog.harn — DATA-CATALOG coverage for the
+ * cross-language missing-member / missing-symbol diagnostic matcher
+ * (`lib/grounding/diagnostic-catalog.harn` + `data/diagnostic-catalog.json`).
+ *
+ * `test_member_set_grounding.harn::test_extraction_across_languages` already
+ * pins the GOLDEN behavior-preservation contract for every diagnostic string
+ * the pre-refactor if-ladder handled (zig/c/cpp/clang/swift x2/ts/php x5/rust
+ * x2/go), through the public `extract_missing_member` entry point. This file
+ * covers what that one doesn't:
+ *   (a) each NEWLY ADDED language's row actually fires, one assertion per
+ *       language, across BOTH shapes (member-set via `extract_missing_member`,
+ *       name-not-found via `symbol_grounding_missing_symbols`);
+ *   (b) the GENERIC matcher primitives (`match_diagnostic_rows`, `group_index`,
+ *       `extract_missing_symbols_generic`) behave correctly in isolation —
+ *       negative cases, 1-based-group conversion, cap/de-dup;
+ *   (c) an EMPTY catalog degrades to the static fallback, and the fallback
+ *       table itself is non-empty and extracts identically to the bundled
+ *       JSON (the "catalog-empty ⇒ same behavior" contract mirroring
+ *       `lib/lang/catalog.harn`'s `language_catalog_empty_diagnostic`).
+ */
+
+// -------------------------------------------------------------------------------------------------
+// (a) NEW-LANGUAGE COVERAGE — member-set shape.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_new_member_set_languages_fire(harness: Harness) {
+  const cases = [
+    {
+      d: "error CS1061: 'Widget' does not contain a definition for 'Frob'",
+      t: "Widget",
+      m: "Frob",
+      lang: "csharp",
+    },
+    {
+      d: "Main.scala:5: error: value frobnicate is not a member of Widget",
+      t: "Widget",
+      m: "frobnicate",
+      lang: "scala",
+    },
+    {
+      d: "app.cpp:3: error: 'frobnicate' is not a member of 'Widget'",
+      t: "Widget",
+      m: "frobnicate",
+      lang: "cpp-gcc",
+    },
+    {
+      d: "AttributeError: 'Widget' object has no attribute 'frobnicate'",
+      t: "Widget",
+      m: "frobnicate",
+      lang: "python",
+    },
+  ]
+  for c in cases {
+    const hit = match_diagnostic_rows(c.d, diagnostic_catalog(), "member-set")
+    assert(hit != nil, "[${c.lang}] must extract a missing-member hit from: ${c.d}")
+    assert(
+      to_string(hit?.type ?? "") == c.t,
+      "[${c.lang}] type mismatch for `${c.d}`: want ${c.t} got ${to_string(hit?.type ?? "")}",
+    )
+    assert(
+      to_string(hit?.member ?? "") == c.m,
+      "[${c.lang}] member mismatch for `${c.d}`: want ${c.m} got ${to_string(hit?.member ?? "")}",
+    )
+  }
+}
+
+// -------------------------------------------------------------------------------------------------
+// (a) NEW-LANGUAGE COVERAGE — name-not-found (bare-symbol) shape.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_new_name_not_found_languages_fire(harness: Harness) {
+  const cases = [
+    {d: "error: unresolved reference: computeThing", sym: "computeThing", lang: "kotlin"},
+    {
+      d: "error: cannot access class Foo\nsymbol:   method computeThing()\nlocation: class Bar",
+      sym: "computeThing",
+      lang: "java",
+    },
+    {
+      d: "error CS0103: The name 'computeThing' does not exist in the current context",
+      sym: "computeThing",
+      lang: "csharp (name)",
+    },
+    {
+      d: "error CS0246: The type or namespace name 'Widget' could not be found",
+      sym: "Widget",
+      lang: "csharp (type-or-namespace)",
+    },
+    {
+      d: "Main.scala:5: error: not found: value computeThing2",
+      sym: "computeThing2",
+      lang: "scala (tight)",
+    },
+    {
+      d: "** (UndefinedFunctionError) function MyMod.compute_thing/1 is undefined or private",
+      sym: "compute_thing",
+      lang: "elixir",
+    },
+    {
+      d: "undefined method 'compute_thing' for #<Widget>",
+      sym: "compute_thing",
+      lang: "ruby (method)",
+    },
+    {d: "uninitialized constant Widget::Helper", sym: "Widget::Helper", lang: "ruby (constant)"},
+    {
+      d: "src/x.ts(4,7): error TS2304: Cannot find name 'computeThing'.",
+      sym: "computeThing",
+      lang: "typescript (cannot-find-name)",
+    },
+    {
+      d: "Module '\"./widget\"' has no exported member 'computeThing'.",
+      sym: "computeThing",
+      lang: "typescript (no-exported-member)",
+    },
+  ]
+  for c in cases {
+    const found = symbol_grounding_missing_symbols(harness, c.d)
+    assert(
+      found == [c.sym],
+      "[${c.lang}] must extract [${c.sym}] from `${c.d}`, got ${to_string(found)}",
+    )
+  }
+}
+
+// -------------------------------------------------------------------------------------------------
+// (b) GENERIC MATCHER primitives.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_group_index_converts_one_based_to_zero_based() {
+  assert(group_index(1) == 0, "group 1 -> index 0")
+  assert(group_index(2) == 1, "group 2 -> index 1")
+  assert(group_index(nil) == -1, "nil group -> -1 (no such group)")
+  assert(group_index("") == -1, "blank group -> -1")
+  assert(group_index("2") == 1, "string-encoded group number still converts")
+}
+
+pipeline test_match_diagnostic_rows_negative_and_empty() {
+  assert(
+    match_diagnostic_rows(
+      "error: expected ';' after statement",
+      diagnostic_catalog(),
+      "member-set",
+    )
+      == nil,
+    "a non-member compile error must not extract as a missing-member hit",
+  )
+  assert(match_diagnostic_rows("", diagnostic_catalog(), "member-set") == nil, "empty text -> nil")
+  assert(
+    match_diagnostic_rows("struct 'document' has no member named 'parse'", [], "member-set") == nil,
+    "an empty row list must never match (the empty-catalog degrade path is the caller's job, not this fn's)",
+  )
+}
+
+pipeline test_extract_missing_symbols_generic_dedupes_and_caps() {
+  const rows = diagnostic_catalog()
+  const body =
+    "cannot find 'a' in scope\ncannot find 'a' in scope\nundefined: b\nnot found: value c\nundefined: d"
+  const found = extract_missing_symbols_generic(body, rows, 3)
+  assert(
+    found == ["a", "b", "c"],
+    "must de-dupe and cap at 3 distinct symbols, got ${to_string(found)}",
+  )
+}
+
+pipeline test_bundled_diagnostics_need_no_host_capability() {
+  const rows = diagnostic_catalog()
+  assert(len(rows) > 0, "the compiled diagnostic catalog must be present")
+  const hit = match_diagnostic_rows(
+    "error: root source file struct 'document' has no member named 'parse'",
+    rows,
+    "member-set",
+  )
+  assert(hit == {type: "document", member: "parse"})
+  assert(match_diagnostic_rows("compiled successfully", rows, "member-set") == nil)
+  assert(
+    extract_missing_symbols_generic(
+      "Sources/Battery.swift:42:18: error: cannot find 'kIOPSBatteryHealthGoodValue' in scope",
+      rows,
+      3,
+    )
+      == ["kIOPSBatteryHealthGoodValue"],
+  )
+}

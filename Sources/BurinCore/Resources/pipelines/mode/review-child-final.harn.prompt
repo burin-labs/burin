@@ -1,0 +1,3 @@
+Your repository inspection allowance is complete. This final turn has no tools. Return the JSON required by your result contract as your plain reply, using evidence already observed. No tool returns it, and a call to `json` or any tool ends your run as failed. Do not request more inspection or claim an unobserved result.
+
+For a candidate challenge, use unavailable if the required evidence cannot support a decision. For a factual verification, use uncertain if the evidence is insufficient. For a diff reader, report the concrete candidates you found; the lead and independent verifiers still decide them. Do not turn uncertainty into a clean or confirmed verdict.

@@ -1,0 +1,25 @@
+# burin-tui-testkit — a reusable pseudo-terminal (PTY) driver for end-to-end
+# TUI tests. The implementation is Harn-owned; this crate is a compatibility
+# re-export so Burin has no second PTY/VT engine.
+#
+# insta snapshots over `ratatui::TestBackend` cover the pure render/update
+# functions, but they cannot exercise the real terminal lifecycle: raw-mode
+# input, the input thread, alternate-screen setup, and the actual key → redraw
+# loop. Harn's leaf `harn-terminal` crate owns that cross-platform engine.
+#
+# DEPENDENCY STRATEGY: LIGHT — one Harn leaf crate, no Harn VM and no other
+# `burin-tui-*` crate — so it stays in the fast-lane default member set.
+[package]
+name = "burin-tui-testkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[lib]
+name = "burin_tui_testkit"
+path = "src/lib.rs"
+
+[dependencies]
+harn-terminal = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }

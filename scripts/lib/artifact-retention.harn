@@ -1,0 +1,83 @@
+type Step = {uses?: string, with?: dict}
+
+type Workflow = {jobs: dict<string, {steps?: list<Step>}>}
+
+pub type RetentionScan = {uploads: int, days: int, problems: list<string>}
+
+pub fn checkpoint_artifact_condition(nested: bool) -> string {
+  return nested ? "inputs.checkpoint_artifacts == true" : "github.event_name == 'workflow_dispatch' && inputs.checkpoint == true && inputs.run_all == true"
+}
+
+/** The checkpoint may shorten retention; the ordinary positive expiry remains its ceiling. */
+pub fn checkpoint_retention_days(days: int, nested: bool) -> string {
+  require days > 0, "artifact retention must have a positive ordinary expiry"
+  return "$" + "{{ ${checkpoint_artifact_condition(nested)} && 1 || ${days} }}"
+}
+
+fn retention_ceiling(value: unknown, max_days: int) -> int? {
+  if type_of(value) == "int" {
+    return value
+  }
+  if type_of(value) == "string" {
+    for days in range(1, max_days + 1) {
+      for nested in [false, true] {
+        if value == checkpoint_retention_days(days, nested) {
+          return days
+        }
+      }
+    }
+  }
+  return nil
+}
+
+pub fn scan_retention(source: string, file: string, max_days: int) -> RetentionScan {
+  require max_days > 0, "artifact retention ceiling must be positive"
+  const workflow = schema_expect(yaml_parse(source), schema_of(Workflow))
+  let result: RetentionScan = {uploads: 0, days: 0, problems: []}
+  for (job, definition) in iter(workflow.jobs) {
+    let index = 0
+    for step in definition.steps ?? [] {
+      index += 1
+      if !(step.uses ?? "").starts_with("actions/upload-artifact@") {
+        continue
+      }
+      result.uploads += 1
+      const inputs = step.with ?? {}
+      const name = to_string(inputs.name ?? "(unnamed)")
+      const site = "${file}: ${job} step ${index}, artifact '${name}'"
+      const days = inputs["retention-days"]
+      const ceiling = retention_ceiling(days, max_days)
+      if days == nil {
+        result.problems.push("${site} declares no retention-days")
+      } else if ceiling == nil {
+        result.problems.push(
+          "${site} retention-days is not a plain integer or a bounded checkpoint policy",
+        )
+      } else if ceiling < 1 || ceiling > max_days {
+        result.problems.push("${site} retention-days ${ceiling} is outside 1..${max_days}")
+      } else {
+        result.days += ceiling
+      }
+    }
+  }
+  return result
+}
+
+pub fn check_retention(fs: HarnessFs, directory: string, max_days: int) -> RetentionScan {
+  const files = fs.list_dir(directory).filter(
+    { name -> name.ends_with(".yml") || name.ends_with(".yaml") },
+  )
+    .sorted()
+    .to_list()
+  require len(files) > 0, "artifact retention measured zero workflow files"
+  let result: RetentionScan = {uploads: 0, days: 0, problems: []}
+  for file in files {
+    const scan = scan_retention(fs.read_text(path_join(directory, file)), file, max_days)
+    result.uploads += scan.uploads
+    result.days += scan.days
+    result.problems += scan.problems
+  }
+  require result.uploads > 0,
+    "artifact retention measured zero upload sites; refusing a vacuous pass"
+  return result
+}

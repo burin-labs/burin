@@ -1,0 +1,43 @@
+import { DAY_PLAN_CALL_ROLE, with_call_role } from "../lib/runtime/call-roles"
+import { apply_model_role_defaults, selected_model_override } from "../lib/runtime/model-selection"
+import "../lib/runtime/one-shot"
+
+/**
+ * Cross-repo day-plan composer one-shot.
+ *
+ * The Swift `DayPlanComposer` renders the planning prompt and schema, then
+ * passes them in as `prompt` and `schema`. This pipeline runs one structured
+ * LLM call on the IDE's selected model and returns the validated JSON data.
+ * Keeping the schema rendering on the Swift side avoids duplicating the plan
+ * contract across the language boundary.
+ */
+pipeline compose_day_plan(harness: Harness) {
+  const _ = prepare_one_shot(harness)
+  const ctx: dict = pipeline_input(harness.env) ?? {}
+  guard ctx else {
+    pipeline_result(harness, "")
+    return
+  }
+  const {prompt = "", schema = {}} = ctx ?? {}
+  guard prompt != "" && type_of(schema) == "dict" else {
+    pipeline_result(harness, "")
+    return
+  }
+  let options: any = selected_model_override(harness.env)
+  if !options?.provider {
+    options = options + {provider: "auto"}
+  }
+  options = apply_model_role_defaults(
+    options
+      + {
+        system: "You produce a dependency-aware, multi-repository day plan as JSON.",
+        temperature: 0.0,
+        schema_retries: 3,
+      },
+    "planner",
+    "small",
+  )
+  options = with_call_role(options, DAY_PLAN_CALL_ROLE)
+  const result = harness.llm.call_structured(prompt, schema, options)
+  pipeline_result(harness, json_stringify(result))
+}

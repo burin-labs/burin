@@ -1,0 +1,150 @@
+import { CapabilityFixture, with_scenario } from "std/testing"
+import { language_for_path } from "../../pipelines/lib/lang/runtime"
+import {
+  append_diagnostics_to_result,
+  diagnostics_coverage,
+} from "../../pipelines/lib/tools/post-edit-diagnostics"
+import { static_check_fallback } from "../../pipelines/lib/tools/static-check-fallback"
+
+fn exec_mock(inline: string, exit: int = 0) -> CapabilityFixture {
+  return {
+    capability: "process",
+    method: "exec",
+    result: {
+      exit_code: exit,
+      status: exit,
+      success: exit == 0,
+      inline_output: inline,
+      output_path: "",
+      line_count: 1,
+    },
+  }
+}
+
+fn exec_calls(testing: HarnessTesting) -> list {
+  return testing.calls().filter(
+    { call -> call?.capability == "process" && call?.operation == "exec" },
+  )
+    .to_list()
+}
+
+pipeline test_zsh_static_check_uses_zsh_n_for_zsh_files(harness: Harness) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("", 0)], llm: []},
+    { _ ->
+      const result = static_check_fallback(harness, "scripts/filter-existing.zsh", "")
+      const command = to_string((exec_calls(harness.testing)[0] ?? {})?.params?.command ?? "")
+      assert(result.available, "zsh -n should be available when the process runs")
+      assert(
+        command.starts_with("zsh -n "),
+        "zsh fallback must invoke zsh -n directly; got ${command}",
+      )
+      assert(
+        !command.contains("shellcheck"),
+        "zsh fallback must not inherit shellcheck from the shell profile",
+      )
+      assert(result.provenance == "zsh -n", "zsh files must use zsh -n; got ${result.provenance}")
+      assert(result.error_count == 0, "clean zsh syntax should report zero findings")
+    },
+  )
+}
+
+pipeline test_zsh_static_check_survives_hidden_parent_directories(harness: Harness) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("", 0)], llm: []},
+    { _ ->
+      const language = language_for_path(
+        harness,
+        "/tmp/.burin-live-evals/case/scripts/filter-existing.zsh",
+      )
+      assert(
+        language == "shell" || language == "zsh",
+        "hidden parent path should infer shell/zsh; got ${language}",
+      )
+      const result = static_check_fallback(
+        harness,
+        "/tmp/.burin-live-evals/case/scripts/filter-existing.zsh",
+        "",
+      )
+      assert(result.available, "hidden parent directories must not hide the .zsh extension")
+      assert(
+        result.provenance == "zsh -n",
+        "hidden parent zsh path should use zsh -n; got ${result.provenance}",
+      )
+      assert(result.error_count == 0, "clean zsh syntax should report zero findings")
+    },
+  )
+}
+
+pipeline test_zsh_static_check_parses_line_only_errors(harness: Harness) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("/work/broken.zsh:6: parse error near `fi'\n", 1)], llm: []},
+    { _ ->
+      const result = static_check_fallback(harness, "/work/broken.zsh", "")
+      assert(result.available, "zsh -n should surface syntax diagnostics")
+      assert(result.error_count == 1, "one zsh syntax finding expected; got ${result.error_count}")
+      const first = (result.diagnostics ?? [])[0] ?? {}
+      assert(first?.line == 6, "zsh line-only diagnostic should parse line 6; got ${first?.line}")
+      assert(first?.column == 0, "line-only zsh diagnostic should use column 0")
+      assert((first?.message ?? "").contains("parse error"), "message should preserve zsh text")
+    },
+  )
+}
+
+pipeline test_post_edit_zsh_feedback_prefers_zsh_n_over_tree_sitter(harness: Harness) {
+  with_scenario(
+    harness,
+    {capabilities: [exec_mock("", 0)], llm: []},
+    { _ ->
+      const rendered = append_diagnostics_to_result(
+        harness,
+        "Created scripts/filter-existing.zsh",
+        "scripts/filter-existing.zsh",
+      )
+      assert(
+        rendered.contains("## Coverage: syntactic_only"),
+        "zsh -n clean result should be labeled syntax-only, not semantic: ${rendered}",
+      )
+      assert(
+        !rendered.contains("tree-sitter-parse"),
+        "post-edit zsh feedback must not consult generic tree-sitter before zsh -n: ${rendered}",
+      )
+      assert(
+        diagnostics_coverage("zsh -n") == "syntactic_only",
+        "coverage classifier must know zsh -n is syntax-only",
+      )
+    },
+  )
+}
+
+pipeline test_post_edit_zsh_feedback_surfaces_zsh_syntax_errors(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [exec_mock("scripts/filter-existing.zsh:6: parse error near `done'\n", 1)],
+      llm: [],
+    },
+    { _ ->
+      const rendered = append_diagnostics_to_result(
+        harness,
+        "Updated scripts/filter-existing.zsh",
+        "scripts/filter-existing.zsh",
+      )
+      assert(
+        rendered.contains("via zsh -n"),
+        "post-edit zsh syntax errors should come from zsh -n, not generic parsing: ${rendered}",
+      )
+      assert(
+        rendered.contains("parse error near"),
+        "zsh diagnostic text should be preserved: ${rendered}",
+      )
+      assert(
+        !rendered.contains("tree-sitter-parse"),
+        "zsh syntax errors should not be replaced by generic tree-sitter feedback: ${rendered}",
+      )
+    },
+  )
+}

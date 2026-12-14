@@ -1,0 +1,10 @@
+"NSMicrophoneUsageDescription" = "Burin uses the microphone only to transcribe your voice into the chat composer on this Mac.";
+"NSSpeechRecognitionUsageDescription" = "Burin uses on-device speech recognition to turn your voice into composer text.";
+"Source Code" = "Source Code";
+"Swift Source" = "Swift Source";
+"Plain Text" = "Plain Text";
+"Markdown" = "Markdown";
+"TypeScript Source" = "TypeScript Source";
+"CSS" = "CSS";
+"HTML" = "HTML";
+"Folder" = "Folder";

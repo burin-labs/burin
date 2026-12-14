@@ -1,0 +1,868 @@
+import { parse_args } from "std/cli"
+import { find_files } from "std/fs"
+import { require_evidence } from "./lib/gate-evidence"
+
+const SKIP_SEGMENTS = [
+  "/.build/",
+  "/.burin/",
+  "/.claude/",
+  "/.git/",
+  "/.harn/",
+  "/.harn-runs/",
+  "/.venv/",
+  "/dist/",
+  "/node_modules/",
+  "/target/",
+]
+
+const PYTHON_ALLOWLIST = [
+  {
+    kind: "exact",
+    pattern: "scripts/fleet/macos-runner-job-probe.py",
+    category: "instrument-boundary",
+    reason: "The credential-free native worker must measure root process and open-log identity "
+      + "without installing or starting Harn there. POSIX path resolution, bounded ps/lsof "
+      + "and duplicate-key-aware JSON decode expose public facts only; the control-host Harn owner decides effects.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/fleet/macos-spotlight.py",
+    category: "bootstrap-parser",
+    reason: "Native worker provisioning and admission facts must work before a Harn runtime "
+      + "is available. This leaf invokes and decodes macOS mdutil with a read-back; "
+      + "the existing installer owns provisioning and the control-host Harn owner decides admission.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/fleet/macos-os-update-offer.py",
+    category: "instrument-boundary",
+    reason: "The credential-free native worker parses its own softwareupdate listing without Harn "
+      + "there, and plistlib decodes Software Update's first-offer dates that plutil cannot project "
+      + "to JSON. The control-host Harn owner decides whether an update is due.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_macos_runner_job_probe.py",
+    category: "instrument-boundary-test",
+    reason: "Native path, symlink and open-handle fixtures exercise the external worker census "
+      + "and strict private-message decoder without a Mac build, GitHub authority or job mutation.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_macos_spotlight.py",
+    category: "bootstrap-parser-test",
+    reason: "Fake native command results exercise the pre-Harn Spotlight reader and provisioning "
+      + "read-back, including failed processes and missing or enabled volumes without host changes.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_ci_clean_workspace.py",
+    category: "instrument-boundary-test",
+    reason: "A real open Unix descriptor and inode identity prove that the canonical workspace "
+      + "cleanup preserves a running worker log at its original path, without touching a real checkout.",
+  },
+  {
+    kind: "exact",
+    pattern: "crates/burin-tui/headless/studio/task_bank.py",
+    category: "instrument-boundary",
+    reason: "The external fixture verifier and its direct controls share one typed catalog decoder "
+      + "and content fingerprint. Harn owns task selection, recording, replay and comparisons.",
+  },
+  {
+    kind: "exact",
+    pattern: "crates/burin-tui/headless/studio/prepare.py",
+    category: "instrument-boundary",
+    reason: "The source fixture adapter materializes a pinned Git checkout and visible files "
+      + "for the Harn recording owner; it makes no model or experiment decisions.",
+  },
+  {
+    kind: "exact",
+    pattern: "crates/burin-tui/headless/studio/grade.py",
+    category: "instrument-boundary",
+    reason: "The external verifier copies a finished tree, installs checks outside the agent's "
+      + "workspace, and bounds native test process groups. Harn owns execution and comparisons.",
+  },
+  {
+    kind: "exact",
+    pattern: "crates/burin-tui/headless/studio/tests/test_task_bank.py",
+    category: "instrument-boundary-test",
+    reason: "Direct controls reject an unfixed fixture, accept its fix, prove hidden-file isolation, "
+      + "and exercise named recording and empty-tape refusal without a model or network.",
+  },
+  {
+    kind: "prefix",
+    pattern: "crates/burin-tui/headless/studio/tasks/",
+    category: "fixture",
+    reason:
+      "The public task bank intentionally contains Python target projects and grading checks.",
+  },
+  {
+    kind: "exact",
+    pattern: ".github/actions/fetch-harn/vendor/verify-projection.py",
+    category: "bootstrap-parser",
+    reason: "The released Harn runtime is not installed yet. Standard-library JSON, "
+      + "SHA-256, HTTPS and symlink checks verify the pinned bootstrap before it runs.",
+  },
+  {
+    kind: "exact",
+    pattern: ".github/actions/fetch-harn/vendor/sync-projection.py",
+    category: "bootstrap-parser",
+    reason: "The bootstrap projection must also be refreshable without an installed Harn. "
+      + "Git object bytes and standard-library JSON, SHA-256 and path checks preserve its pinned source.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_harn_bootstrap_projection.py",
+    category: "bootstrap-parser-test",
+    reason: "Disposable projection fixtures test source parity and reject missing, altered "
+      + "or symlinked bootstrap files before a Harn runtime is available.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/ci-python-test-inputs.py",
+    category: "instrument-boundary",
+    reason: "Python's standard AST parses Python test paths without executing test source; "
+      + "the TypeScript CI selector check owns the coverage decision.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/ci-cargo-prune.py",
+    category: "instrument-boundary",
+    reason: "Cargo target admission runs before the pinned Harn runtime is fetched. "
+      + "POSIX access times, allocated blocks and inode identities bound complete "
+      + "compiler units and their hardlink aliases under the existing shell-held lease.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_ci_cargo_prune.py",
+    category: "instrument-boundary-test",
+    reason: "Real Unix directories, allocated blocks, hardlinks and no-follow aliases "
+      + "exercise the pre-Harn cache boundary without a compiler or provider.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/capture-tui-smoke.py",
+    category: "instrument-boundary",
+    reason:
+      "Native PTY descriptors and terminal-cell images require POSIX and Python imaging APIs.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/build-slot-lock.py",
+    category: "instrument-boundary",
+    reason: "POSIX fcntl holds a kernel advisory lock across an argv-only exec before "
+      + "Harn or build outputs are available. This leaf owns only lock lifetime and "
+      + "descriptor inheritance; the existing shell owner alone decides FIFO admission and recovery.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/build-slot-process-probe.py",
+    category: "instrument-boundary",
+    reason: "POSIX signal-zero errno distinguishes an absent process from an inaccessible "
+      + "one before build admission. The shell owner alone decides whether to reclaim a slot.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/build-slot-ancestry.py",
+    category: "instrument-boundary",
+    reason: "Before Harn is available, kernel process birth and parent identities bind "
+      + "a nested build to its live slot holder. The shell owner retains slot and FIFO admission.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/process-start.py",
+    category: "instrument-boundary",
+    reason: "An agent sandbox refuses to execute setuid macOS ps. This leaf prints the "
+      + "same start time from process_identity's sysctl read; the shell owner alone decides reuse.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_build_slot_process_probe.py",
+    category: "instrument-boundary-test",
+    reason: "Portable errno controls exercise the signal-zero boundary on hosts without "
+      + "macOS sandbox-exec; the shell suite also exercises a real sandbox denial.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/sccache-release.py",
+    category: "bootstrap-parser",
+    reason: "Compiler cache provisioning runs before Harn or Node is installed. Python's "
+      + "standard JSON, HTTPS, tar and SHA-256 readers acquire one pinned binary without "
+      + "a runtime bootstrap cycle; service activation stays with the guarded shell owner.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_sccache_release.py",
+    category: "bootstrap-parser-test",
+    reason: "Disposable pinned archives prove binary repair, unsafe-member refusal and "
+      + "integrity failures before service activation without a network request.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/runner-resource-processes.py",
+    category: "instrument-boundary",
+    reason: "Linux cgroup membership and kernel process birth distinguish live, exited, "
+      + "reused and unreadable consumers outside Harn's sandbox. This read-only leaf "
+      + "reuses process_identity; the existing hardener alone owns budgets and application.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_runner_resource_processes.py",
+    category: "instrument-boundary-test",
+    reason: "Disposable procfs/cgroup fixtures exercise native census completeness, "
+      + "known exits, identity changes and direct-parent consumers without a compiler or provider.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_stop_control_smoke.py",
+    category: "instrument-boundary-test",
+    reason: "Disposable OS process trees exercise shell Stop, descendant ownership, "
+      + "signals, wait status and census refusal without a native build or provider call.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test-remote-build-cancellation.py",
+    category: "instrument-boundary-test",
+    reason: "Unix PTY hangup and detached process sessions exercise the published Harn "
+      + "runner's native containment. Birth-identity checks prove owned exits and "
+      + "neighbor survival without compiling or implementing production cleanup.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test-remote-build-release-priority.py",
+    category: "instrument-boundary-test",
+    reason: "Kernel process birth identities and detached Unix sessions prove that "
+      + "release arrival cancels the real offload owner, returns its build slot, "
+      + "and preserves an unrelated live process tree.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test-remote-build-terminal.py",
+    category: "instrument-boundary-test",
+    reason: "Linux controlling-terminal reads and PTY job control exercise the real Harn "
+      + "runner outside its process sandbox. The probe reuses the cancellation fixture's "
+      + "PTY launcher and owns no build scheduling or production process policy.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/harn-candidate-manifest.py",
+    category: "bootstrap-parser",
+    reason: "Runtime acquisition executes before Harn is installed. Python's standard "
+      + "ZIP, SHA-256 and JSON readers validate the manifest once for both the shell "
+      + "installer and hourly selector, without adding a runtime bootstrap cycle.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/cargo-target-liveness.py",
+    category: "instrument-boundary",
+    reason: "Linux procfs descriptor reads must distinguish exited processes and closed "
+      + "handles from permission failures outside Harn's sandbox. This read-only adapter "
+      + "measures liveness; the existing shell cleanup owns retention and deletion.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/runner-storage.py",
+    category: "instrument-boundary",
+    reason: "Unix account ids, no-follow directory metadata and installed systemd service "
+      + "paths measure storage ownership outside Harn's sandbox. This read-only adapter "
+      + "publishes a complete census; the existing shell owner alone decides retention and deletion.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_runner_storage.py",
+    category: "instrument-boundary-test",
+    reason: "Disposable real Unix directories exercise owner ids, permission failures, "
+      + "no-follow symlinks and the installed-storage reader's CLI without a native build.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/worktree-output.py",
+    category: "instrument-boundary",
+    reason:
+      "POSIX flock, no-follow inode capture and fd-relative removal bind deletion to one quarantined output outside Harn.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/native-fixtures.py",
+    category: "instrument-boundary",
+    reason:
+      "Pre-Harn bootstrap uses POSIX locks, deferred signals and exact filesystem rollback to install native fixture tools without admitting system databases.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_native_fixtures.py",
+    category: "instrument-boundary-test",
+    reason:
+      "Disposable executable archives and configuration files exercise package guards, extraction failures, interruptions and atomic toolchain replacement without host changes.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_worktree_output_cleanup.py",
+    category: "instrument-boundary-test",
+    reason:
+      "Real Git worktrees and Unix descriptors prove custody, path swaps, partial removal and measured disk-space failures.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/agent-local-heavy-guard.py",
+    category: "instrument-boundary",
+    reason: "A PreToolUse hook runs this before the Harn shell guard on every agent shell call. "
+      + "Standard-library JSON, argv and platform reads decide Mac-only host policy without "
+      + "starting a Harn VM per call; the Harn guard stays the fleet-projected owner of the rest.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/agent-pr-churn-guard.py",
+    category: "instrument-boundary",
+    reason: "A PreToolUse hook runs this beside the founder-Mac guard on every agent shell call. "
+      + "Standard-library JSON and argv reads, plus one git merge-tree and two gh reads, decide "
+      + "pull request CI churn without starting a Harn VM per call; it reuses that guard's "
+      + "launcher unwrapping so the two cannot disagree about what a command runs.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/fleet/kache-pressure-gc.py",
+    category: "instrument-boundary",
+    reason: "Unix no-follow file opens, nonblocking flock, device identity and disk measurements "
+      + "guard a bounded foreground Kache process on fleet hosts. The shell cleanup chooses "
+      + "the pressure target and Kache owns cache eviction and live-entry protection.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_kache_pressure_gc.py",
+    category: "instrument-boundary-test",
+    reason: "Disposable directories and real Unix locks verify the pressure adapter's "
+      + "refusals, bounded process invocation and independently measured verdicts.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/lib/cleanup-liveness-evidence.py",
+    category: "fixture",
+    reason: "Test-only POSIX subprocess delegates preserve native streams and shell statuses "
+      + "while flock bounds a fixture receipt outside Harn's sandbox. The shell test owns "
+      + "assertions; production cleanup and liveness policy remain unchanged.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_cleanup_liveness_evidence.py",
+    category: "instrument-boundary-test",
+    reason: "Disposable fake commands exercise the test-only delegate's stream/status forwarding, "
+      + "closed metadata, overflow and recording faults without reading a host process census.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_readable_process_census.py",
+    category: "instrument-boundary-test",
+    reason: "Linux procfs and real cwd and file-descriptor holders exercise the controlled "
+      + "process snapshot through the existing native liveness reader.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/gh-budget/gh_budget.py",
+    category: "instrument-boundary",
+    reason: "Wraps every gh process on a machine, including before Harn is installed and "
+      + "inside git's credential helper. It must stream the child's stderr live and take a "
+      + "cross-process file lock in tens of milliseconds; the Harn GitHub connector owns "
+      + "the same budget for Harn callers through the shared ledger contract.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/gh-budget/gh_app_watch.py",
+    category: "instrument-boundary",
+    reason: "App authentication must work before Harn is installed. Bounded gh children "
+      + "reuse the existing credential wrapper without exposing the App key to gh.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_gh_app_token.py",
+    category: "instrument-boundary-test",
+    reason: "Real wrapper subprocesses exercise cache expiry, renewal and failed reads "
+      + "with disposable App-token fixtures and no GitHub writes.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_gh_budget.py",
+    category: "instrument-boundary-test",
+    reason: "A fake gh speaking GH_DEBUG=api exercises the wrapper's floors, pacing, typed "
+      + "refusals and account guard without calling GitHub.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/process_identity.py",
+    category: "instrument-boundary",
+    reason: "Darwin sysctl and Linux procfs supply kernel process birth, boot and UID "
+      + "identity. This shared read-only leaf owns those native observations once; "
+      + "the existing smoke and Cargo adapters own their separate lifecycle policies.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/parallel-check-processes.py",
+    category: "instrument-boundary",
+    reason: "Darwin sysctl and Linux procfs birth identities must be rechecked at each "
+      + "signal and survivor observation outside Harn's sandbox. This adapter reuses "
+      + "process_identity; the Node check runner owns job admission and supplies the cleanup grace.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/ci-cargo-holder.py",
+    category: "instrument-boundary",
+    reason: "Linux OFD admission locks, shared descriptor FLOCK records and pidfd syscalls qualify and signal one "
+      + "measured Cargo lock holder outside Harn's sandbox. The adapter refuses "
+      + "unsupported capabilities; the shell owner alone selects and maintains cache slots.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_ci_cargo_holder.py",
+    category: "instrument-boundary-test",
+    reason: "Disposable real kernel locks and processes prove exact-holder release, "
+      + "non-owner survival, stale birth and unavailable-capability refusal without "
+      + "compiling Rust or invoking a provider.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_ci_swift_tree.py",
+    category: "instrument-boundary-test",
+    reason: "POSIX fcntl locks, inherited descriptors and real SIGKILL signals prove Swift output "
+      + "ownership across separate wrapper and compiler processes without invoking a compiler.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/ui-smoke-processes.py",
+    category: "instrument-boundary",
+    reason: "Darwin libproc supplies process ancestry and birth identities through native "
+      + "syscalls. This adapter measures and terminates only the smoke run's observed "
+      + "descendants; the smoke launcher owns execution and artifact retention.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_ui_smoke_processes.py",
+    category: "instrument-boundary-test",
+    reason: "Native process-census controls exercise reparenting, PID reuse, incomplete "
+      + "reads and survivors through the Darwin adapter without launching the IDE.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/terminal-crash-recovery.py",
+    category: "instrument-boundary",
+    reason: "The terminal crash instrument requires exact SIGKILL and wait status on its "
+      + "own PTY child. Harn's existing terminal end sends SIGHUP; this OS adapter observes "
+      + "production ACP receipts and never implements session persistence or recovery.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/terminal-stop-control.py",
+    category: "instrument-boundary",
+    reason: "The stop instrument reuses the terminal crash adapter's PTY and ACP receipts "
+      + "to press real keys and time what follows. It implements no stop behavior.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/terminal-permission-control.py",
+    category: "instrument-boundary",
+    reason: "The approval instrument reuses the terminal crash adapter's PTY and ACP receipts "
+      + "to answer real cards and read what ran. It implements no approval behavior.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/terminal-first-run-control.py",
+    category: "instrument-boundary",
+    reason: "The first-run instrument reuses the terminal crash adapter's PTY and ACP receipts "
+      + "to answer the privacy card and read what left. It implements no consent behavior.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/terminal-refactor-control.py",
+    category: "instrument-boundary",
+    reason: "The refactor instrument reuses the terminal crash adapter's PTY and ACP receipts "
+      + "to rename and undo in the real app, then reads the project's files and runs its tests. "
+      + "It implements no rename or undo behavior.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/terminal-provider-failure-control.py",
+    category: "instrument-boundary",
+    reason: "The provider failure instrument reuses the terminal crash adapter's PTY and ACP "
+      + "receipts, with a loopback server it owns, to read what a person sees when the provider "
+      + "fails. It implements no failure handling.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_terminal_crash_recovery.py",
+    category: "instrument-boundary-test",
+    reason: "Disposable PTY processes prove actual abrupt exit, identity, replay and terminal "
+      + "refusals through the public adapter without compiling or running a model.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/first-turn-prompts/interactive-turn.py",
+    category: "instrument-boundary",
+    reason: "The cohort needs native PTY input and decoded terminal cells. This leaf reuses "
+      + "the existing terminal and process-custody adapters; Harn owns fixtures and grading.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_first_turn_interactive.py",
+    category: "instrument-boundary-test",
+    reason: "Real PTY children prove owned cleanup preserves an unrelated sibling, while "
+      + "exact ACP request controls refuse another session or the steer response as completion.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/ci/cargo-app-dependency-closure.py",
+    category: "bootstrap-parser",
+    reason: "The CI path selector runs before Harn and Node packages are installed. Python's "
+      + "standard TOML parser reads Cargo's local dependency graph without a second parser "
+      + "or a runtime bootstrap cycle; the platform registry owns coverage policy.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/bounded-xctrace.py",
+    category: "instrument-boundary",
+    reason: "Native Instruments attaches to another macOS process and needs an external process-group "
+      + "deadline; a Harn sandbox would change the capture being measured. Python owns only this "
+      + "bounded recorder invocation and artifact cleanup.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_bounded_xctrace.py",
+    category: "instrument-boundary-test",
+    reason: "The hermetic fake recorder tests the Python wrapper's process-group kill, output ceiling, "
+      + "read-back, and exact temporary cleanup without launching Instruments.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/modal_eval_fanout.py",
+    category: "platform-sdk-adapter",
+    reason:
+      "Modal apps are Python SDK entrypoints; scripts/modal-eval-fanout.harn owns eval policy and this file stays the supported Modal runtime adapter.",
+  },
+  {
+    kind: "prefix",
+    pattern: "scripts/eval-fixtures/",
+    category: "fixture",
+    reason: "Eval tasks intentionally include Python projects.",
+  },
+  {
+    kind: "prefix",
+    pattern: "evals/repro/",
+    category: "repro-fixture",
+    reason: "Repro-evals intentionally include target-language fixture files.",
+  },
+  {
+    kind: "prefix",
+    pattern: "scripts/tests/fixtures/",
+    category: "fixture",
+    reason: "Script tests intentionally include Python fixture projects.",
+  },
+  {
+    kind: "exact",
+    pattern: "Tests/Fixtures/lsp-scope-server.py",
+    category: "fixture",
+    reason: "Shared protocol fixture for native and Core language-server routing tests.",
+  },
+  {
+    kind: "exact",
+    pattern: "Tests/Fixtures/privacy-model-server.py",
+    category: "fixture",
+    reason: "A loopback provider fixture counts actual native bridge model requests; "
+      + "Harn owns inference admission and the fixture implements no privacy policy.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_privacy_model_server.py",
+    category: "instrument-boundary-test",
+    reason: "Real loopback requests and Linux pidfd events prove that the shared native "
+      + "privacy fixture exits with its owning test process without weakening runner liveness checks.",
+  },
+  {
+    kind: "exact",
+    pattern: "Tests/Fixtures/harn-parent-fork.py",
+    category: "fixture",
+    reason: "A protocol fixture exercises native parent-load/fork ordering, replay, and refusals; "
+      + "canonical fork and persistence semantics remain owned by Harn.",
+  },
+  {
+    kind: "exact",
+    pattern: "Tests/Fixtures/harn-runtime-relay.py",
+    category: "fixture",
+    reason: "A test-only streaming relay records real ACP startup requests across warm turns; "
+      + "Harn owns runtime and transcript semantics, and Swift owns turn controls.",
+  },
+  {
+    kind: "exact",
+    pattern: "crates/burin-tui/app/tests/fixtures/studio_lifetime.py",
+    category: "fixture",
+    reason: "The native agent runs this fixture as its own command inside the Studio workspace; "
+      + "it reads /proc PID-namespace identity and signals through a pidfd to prove a run's "
+      + "outlived child is gone before grading. Harn owns the Studio run and its check.",
+  },
+  {
+    kind: "prefix",
+    pattern: "Sources/BurinCore/Resources/pipeline-tests/tests/fixtures/",
+    category: "fixture",
+    reason: "Pipeline tests intentionally include Python snippets.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/headless_truthfulness_replay.py",
+    category: "instrument-boundary-test",
+    reason: "Test-only direct replay invokes an already-qualified Burin headless binary "
+      + "and Harn's publication reader. Nesting the product under Harn's process sandbox "
+      + "changes the measured execution, as the maturity gate documents. The adapter "
+      + "consumes owner receipts and never builds, calls live providers, or implements "
+      + "publication or completion policy.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_headless_truthfulness_replay.py",
+    category: "instrument-boundary-test",
+    reason: "Hermetic controls import the test-only replay and use a fake reader plus "
+      + "a disposable SQLite journal to reject absent, partial and mistyped observations. "
+      + "They qualify the measurement instrument, not a product artifact.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/harn-maturity/run_gate.py",
+    category: "instrument-boundary",
+    reason: "The maturity gate runs a candidate harn binary the way a person runs it, "
+      + "and Harn's own process capability sandboxes any child it spawns. A Harn driver "
+      + "either confines the binary under test or disarms that confinement, and both change "
+      + "the measurement: the same defect exits 1 as an uncaught throw when run directly and "
+      + "returns status \"exception\" when run nested under sandbox_profile workspace_paths. "
+      + "Harn owns the harnesses under harn-maturity/harnesses; only the outer loop that runs "
+      + "another binary and diffs two of them stays outside.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_harn_maturity_verdict.py",
+    category: "instrument-boundary",
+    reason: "The control for the gate's own verdict imports run_gate directly, so it has "
+      + "to be in the same language as the runner it checks. It proves that a cell whose "
+      + "run died on a provider error reads as unmeasured rather than as a pass, and it "
+      + "calls no model and touches no network.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/precise-refactor-verify.py",
+    category: "instrument-boundary",
+    reason: "The external eval verifier runs Rust, TypeScript, and Python in a disposable fixture "
+      + "through their native compilers and runtimes. Harn owns the case catalog, template "
+      + "expansion, and E1/E2 grading; this subprocess checks source preservation and "
+      + "behavior outside the agent's writable workspace.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_precise_refactor_oracle.py",
+    category: "instrument-boundary-test",
+    reason: "Direct subprocess controls for the external verifier replay positive and invalid "
+      + "fixture solutions through the same language-native path as E1/E2. They call no model.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/precise-ladder-verify.py",
+    category: "instrument-boundary",
+    reason: "The stress-ladder oracle reuses the precise-refactor verifier's literal and comment "
+      + "readers to check protected text, then compiles hidden probes and compile-fail probes "
+      + "with cargo, tsc, and node in a disposable copy outside the agent's workspace.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_precise_ladder_oracle.py",
+    category: "instrument-boundary-test",
+    reason: "Untouched, reference, and naive text-edit controls for every ladder cell run "
+      + "through the same native compiler path as E1/E2. They call no model.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/oracle_execution_diagnostic.py",
+    category: "instrument-boundary",
+    reason: "Shared captured-output normalization stays in Python with the external verifier "
+      + "and its direct subprocess controls, including TimeoutExpired bytes. It owns no eval policy.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/precise-ladder-java/oracle.py",
+    category: "instrument-boundary",
+    reason: "The external Java verifier checks protected bytes and reads Gradle's JUnit XML "
+      + "after compiling withheld tests in a disposable copy outside the agent's workspace. "
+      + "Harn owns task selection, replay, recovery and reporting.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/tests/test_precise_java_ladder_oracle.py",
+    category: "instrument-boundary-test",
+    reason: "Direct controls for the Java verifier reject empty suites, changed build inputs "
+      + "and protected-byte damage, and check evidence reuse without a model or network call.",
+  },
+  {
+    kind: "exact",
+    pattern: "scripts/lib/precise-ceiling/oracle.py",
+    category: "instrument-boundary",
+    reason: "The Java holdout's external verifier checks structure and runs the fixture's own "
+      + "Gradle build in the checkout after the agent stops. Harn owns the case, the replay, "
+      + "and the planners; this subprocess only judges the final tree.",
+  },
+  {
+    kind: "prefix",
+    pattern: "scripts/harn-maturity/fixtures/",
+    category: "fixture",
+    reason: "The maturity gate's tasks intentionally give the agent a Python file to edit.",
+  },
+  {
+    kind: "prefix",
+    pattern: "Sources/BurinApp/Resources/DemoProject/python/",
+    category: "demo-fixture",
+    reason: "The app demo project intentionally includes Python source.",
+  },
+]
+
+fn repo_root(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), ".."))
+}
+
+fn rel_path(path: string, root: string) -> string {
+  const normalized = replace(path_normalize(path), "\\", "/")
+  const normalized_root = replace(path_normalize(root), "\\", "/")
+  const prefix = normalized_root + "/"
+  if normalized == normalized_root {
+    return "."
+  }
+  if normalized.starts_with(prefix) {
+    return normalized[len(prefix):]
+  }
+  return normalized
+}
+
+fn is_skipped(path: string) -> bool {
+  const wrapped = "/" + replace(path, "\\", "/")
+  for segment in SKIP_SEGMENTS {
+    if wrapped.contains(segment) {
+      return true
+    }
+  }
+  return false
+}
+
+pub fn python_boundary_rule_for(path: string) -> dict {
+  const normalized = replace(path_normalize(path), "\\", "/")
+  for rule in PYTHON_ALLOWLIST {
+    const pattern = to_string(rule.pattern)
+    if rule.kind == "exact" && normalized == pattern {
+      return rule + {allowed: true}
+    }
+    if rule.kind == "prefix" && normalized.starts_with(pattern) {
+      return rule + {allowed: true}
+    }
+  }
+  return {
+    allowed: false,
+    category: "forbidden",
+    reason:
+      "Repo orchestration and deterministic tooling must be Harn unless a platform SDK, ML backend, fixture, or demo source requires Python.",
+  }
+}
+
+pub fn python_files(fs: HarnessFs, root: string = "") -> list<string> {
+  const resolved_root = if root == "" {
+    repo_root(fs)
+  } else {
+    path_normalize(root)
+  }
+  let out: list<string> = []
+  for path in find_files(fs, resolved_root, "**/*.py") {
+    const rel = rel_path(path, resolved_root)
+    if is_skipped(rel) {
+      continue
+    }
+    out = out + [rel]
+  }
+  return out.sorted()
+}
+
+pub fn check_python_boundary(fs: HarnessFs, root: string = "") -> dict {
+  const resolved_root = if root == "" {
+    repo_root(fs)
+  } else {
+    path_normalize(root)
+  }
+  const files = python_files(fs, resolved_root)
+  require_evidence(
+    len(files),
+    "python boundary check",
+    "Python files under " + resolved_root + " after build/dependency exclusions",
+  )
+  let allowed = []
+  let violations = []
+  for path in files {
+    const rule = python_boundary_rule_for(path)
+    const row = {path: path, category: rule.category, reason: rule.reason}
+    if rule.allowed ?? false {
+      allowed = allowed + [row]
+    } else {
+      violations = violations + [row]
+    }
+  }
+  return {
+    root: resolved_root,
+    allowed: allowed,
+    violations: violations,
+    allowed_count: len(allowed),
+    violation_count: len(violations),
+  }
+}
+
+fn render_report(report: dict) -> string {
+  if report.violation_count == 0 {
+    return "python boundary check passed: "
+      + to_string(report.allowed_count)
+      + " classified Python file(s); no unclassified Python scripts remain."
+  }
+  let lines = [
+    "python boundary check failed: " + to_string(report.violation_count)
+      + " unclassified Python file(s)",
+    "",
+    "Port repo orchestration to Harn, delete dead Python, or add a narrow platform/backend/fixture allowlist entry.",
+  ]
+  for violation in report.violations {
+    lines = lines + ["- " + to_string(violation.path) + " (" + to_string(violation.reason) + ")"]
+  }
+  return join(lines, "\n")
+}
+
+fn arg_spec() -> list {
+  return [
+    {kind: "option", name: "root", flags: ["--root"], parse: "string", default: ""},
+    {kind: "flag", name: "json", flags: ["--json"], default: false},
+    {kind: "flag", name: "check", flags: ["--check"], default: false},
+  ]
+}
+
+fn main(harness: Harness) {
+  const parsed = parse_args(argv, arg_spec())
+  if parsed?._help ?? false {
+    harness.stdio.println(
+      "usage: harn run scripts/check-python-boundary.harn -- [--check] [--json] [--root PATH]",
+    )
+    return nil
+  }
+  if len(parsed?._errors ?? []) > 0 || len(parsed?._extras ?? []) > 0 {
+    const errors = (parsed?._errors ?? []) + (parsed?._extras ?? [])
+    harness.stdio.eprintln(join(errors, "\n"))
+    harness.runtime.exit(2)
+  }
+  const report = check_python_boundary(harness.fs, to_string(parsed?.root ?? ""))
+  if parsed?.json ?? false {
+    harness.stdio.println(json_stringify_pretty(report))
+  } else {
+    const out = render_report(report)
+    if report.violation_count == 0 {
+      harness.stdio.println(out)
+    } else {
+      harness.stdio.eprintln(out)
+    }
+  }
+  if report.violation_count > 0 {
+    harness.runtime.exit(1)
+  }
+  return nil
+}

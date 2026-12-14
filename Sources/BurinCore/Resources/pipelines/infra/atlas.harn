@@ -1,0 +1,111 @@
+// Build or reuse the project's codebase atlas at `.burin/architecture/atlas.json`.
+// Input: `{force?: bool}`. Result: `{status: "fresh" | "recaptioned" | "built" | "failed",
+// path, nodes, edges, error?}` as JSON text. A cold build indexes the whole
+// project, so the tree stamp short-circuits a request for an unchanged tree.
+import {
+  ATLAS_RELATIVE_PATH,
+  AtlasSummary,
+  atlas_build,
+  atlas_cached,
+  atlas_caption_summary,
+  atlas_git_ignored,
+  atlas_head,
+  atlas_tree_stamp,
+  atlas_with_summaries,
+  atlas_write,
+} from "../lib/atlas/atlas"
+import {
+  path_blurb_normalize,
+  path_blurb_record,
+  repo_path_blurb,
+} from "../lib/context/path-blurbs"
+import { host_set_result } from "../lib/host/runtime"
+import { host_project_root } from "../lib/host/workspace"
+import "../lib/runtime/one-shot"
+import { current_path_blurb_hash } from "path-blurbs"
+
+/** Repository captions first, then a model caption checked against the folder hash. */
+pub fn atlas_node_summary(harness: Harness, id: string) -> AtlasSummary {
+  const path = path_blurb_normalize(id)
+  const repo = repo_path_blurb(harness, path, "dir")
+  if repo?.blurb {
+    return atlas_caption_summary(repo.blurb, nil, "")
+  }
+  const record = path_blurb_record(harness.project, path, "dir")
+  if !record {
+    return atlas_caption_summary(nil, nil, "")
+  }
+  return atlas_caption_summary(nil, record, current_path_blurb_hash(harness, path, "dir"))
+}
+
+/** A typed `{error, message}` throw keeps its message; anything else is rendered. */
+fn atlas_failure_message(failure: unknown) -> string {
+  if type_of(failure) == "dict" && failure?.message {
+    return to_string(failure.message)
+  }
+  return to_string(failure)
+}
+
+/**
+ * Serve the atlas for `root`: reuse it when the tree is unchanged (refreshing
+ * captions, which live outside git), else rebuild. Returns the result record.
+ */
+pub fn atlas_serve(
+  harness: Harness,
+  root: string,
+  force: bool,
+  summary_for: fn(string) -> AtlasSummary,
+) -> dict {
+  const path = path_join(root, ATLAS_RELATIVE_PATH)
+  const head = atlas_head(harness, root)
+  const tree_stamp = atlas_tree_stamp(harness, root, head)
+  const cached = if force {
+    nil
+  } else {
+    atlas_cached(harness.fs, root, tree_stamp)
+  }
+  if cached != nil {
+    // The tree is unchanged, so the graph is reusable; captions may not be.
+    const recaptioned = atlas_with_summaries(cached, summary_for)
+    if json_stringify(recaptioned.nodes) == json_stringify(cached.nodes) {
+      return {status: "fresh", path: path}
+    }
+    atlas_write(
+      harness.fs,
+      root,
+      recaptioned + {generated_at: harness.clock.date_iso()},
+      tree_stamp,
+    )
+    return {status: "recaptioned", path: path}
+  }
+  harness.stdio.progress("atlas", "Indexing the project", 0, 2)
+  const built = try {
+    atlas_build(
+      harness.code_index,
+      root,
+      head,
+      harness.clock.date_iso(),
+      summary_for,
+      { ids -> atlas_git_ignored(harness, root, ids) },
+    )
+  }
+  if !is_ok(built) {
+    return {status: "failed", path: path, error: atlas_failure_message(unwrap_err(built))}
+  }
+  const atlas = unwrap(built)
+  harness.stdio.progress("atlas", "Writing the atlas", 1, 2)
+  atlas_write(harness.fs, root, atlas, tree_stamp)
+  harness.stdio.progress("atlas", "Atlas ready", 2, 2)
+  return {status: "built", path: path, nodes: len(atlas.nodes), edges: len(atlas.edges)}
+}
+
+pipeline default(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const result = atlas_serve(
+    harness,
+    host_project_root(harness),
+    input?.force ?? false,
+    { id -> atlas_node_summary(harness, id) },
+  )
+  host_set_result(harness, json_stringify(result))
+}

@@ -1,0 +1,397 @@
+import { pin_compaction_policy } from "std/agent/pins"
+import { agent_session_revoke_reminder } from "std/agent/state"
+import { session_goal_id_from } from "../agent/session_goal"
+import {
+  ContextFragment,
+  ContextFragmentRoleHint,
+  context_fragment_reminder,
+} from "../context/fragment"
+import { host_user_reminder_rules } from "../host/runtime"
+import { verification_prompt_contract_reminder } from "./verification-prompt"
+
+const STRUCTURAL_WORKING_SET_PROVIDER_ID: string = "burin_structural_working_set"
+
+const STRUCTURAL_WORKING_SET_TAG: string = "burin_structural_working_set"
+
+const STRUCTURAL_FILE_VIEW_LIMIT: int = 4
+
+const STRUCTURAL_REMINDER_BODY_LIMIT: int = 9000
+
+const STRUCTURAL_TOOL_OUTPUT_MAX_CHARS: int = 2400
+
+// Cap on how many guardrail bodies (project-rule reminders) we pin across a
+// compaction. Bounded so a noisy rule file cannot balloon the preserved set.
+const STRUCTURAL_GUARDRAIL_CAP: int = 8
+
+fn clean_text(value: any) -> string {
+  return to_string(value ?? "").trim()
+}
+
+fn clamp_body(text: string) -> string {
+  const clean = clean_text(text)
+  if len(clean) <= STRUCTURAL_REMINDER_BODY_LIMIT {
+    return clean
+  }
+  return clean[:STRUCTURAL_REMINDER_BODY_LIMIT] + "\n[structural working-set reminder truncated]"
+}
+
+fn strip_no_compact_marker(text: string) -> string {
+  return clean_text(text).replace("[no-compact]", "").replace("  \n", "\n")
+}
+
+fn file_views_key(session_id: string) -> string {
+  return "burin.structural_compaction.${session_id}.file_views"
+}
+
+type StructuralFileView = {path: string, body: string, inline_in_transcript: bool}
+
+type StructuralFileViews = list<StructuralFileView>
+
+fn file_views(runtime: HarnessRuntime, session_id: string) -> StructuralFileViews {
+  const raw = runtime.store_get(file_views_key(session_id))
+  return raw == nil ? [] : schema_expect(raw, schema_of(StructuralFileViews))
+}
+
+fn retire_structural_slot(agent: HarnessAgent, session_id: string, suffix: string) -> nil {
+  const slot = "burin/structural-working-set/${session_id}/${suffix}"
+  for event in transcript_events_by_kind(agent.snapshot(session_id), "system_reminder") {
+    if event?.reminder?.dedupe_key == slot {
+      agent_session_revoke_reminder(agent, session_id, event.reminder.id)
+    }
+  }
+  return nil
+}
+
+fn failure_key(session_id: string) -> string {
+  return "burin.structural_compaction.${session_id}.remaining_failures"
+}
+
+/**
+ * Sticky latch: has this session compacted at least once?
+ *
+ * A file view recorded with `inline_in_transcript: true` is a body the edit tool
+ * result ALREADY served verbatim in the live transcript. Re-serving it as a
+ * `## Live edited window` directive on the very next turn duplicates one fact
+ * across two adjacent, permanent messages (observed: 7 edits x 2 renderings in
+ * eval-go-feat-20260830-050943). The durable copy exists to survive compaction,
+ * so it earns its slot only once compaction has actually happened; until then
+ * the tool result is the single owner of the post-edit state.
+ *
+ * Whole-file writes are NOT inline: their snapshot exists nowhere else, so they
+ * are served from turn one exactly as before.
+ */
+fn compaction_seen_key(session_id: string) -> string {
+  return "burin.structural_compaction.${session_id}.compaction_seen"
+}
+
+fn guardrails_key(session_id: string) -> string {
+  return "burin.structural_compaction.${session_id}.guardrails"
+}
+
+fn active_structural_session_id(agent: HarnessAgent, session_id: string = "") -> string {
+  const explicit = clean_text(session_id)
+  if explicit {
+    return explicit
+  }
+  return session_goal_id_from(agent, {}, clean_text(agent.current_id() ?? ""))
+}
+
+pub fn structural_tool_output_max_chars() -> int {
+  return STRUCTURAL_TOOL_OUTPUT_MAX_CHARS
+}
+
+pub fn reset_structural_working_set(runtime: HarnessRuntime, session_id: string) -> nil {
+  const sid = clean_text(session_id)
+  if !sid {
+    return nil
+  }
+  runtime.store_set(file_views_key(sid), nil)
+  runtime.store_set(failure_key(sid), nil)
+  runtime.store_set(guardrails_key(sid), nil)
+  runtime.store_set(compaction_seen_key(sid), nil)
+  return nil
+}
+
+/**
+ * Snapshot the project guardrail reminders (AGENTS.md-class project rules) so
+ * they survive compaction. The bodies are sourced ONLY from the host's
+ * reminder-rule snapshot — the same project-rule facts the agent already sees —
+ * never from the transcript or any grader. Bounded by STRUCTURAL_GUARDRAIL_CAP.
+ */
+pub fn record_structural_guardrails_for(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  bodies: list = [],
+) -> nil {
+  const sid = active_structural_session_id(harness.agent, session_id)
+  if !sid {
+    return nil
+  }
+  let sourced: list = bodies
+  if len(sourced) == 0 {
+    let rule_bodies: list = []
+    for rule in host_user_reminder_rules(harness.runtime).rules {
+      if type_of(rule) == "dict" {
+        rule_bodies = rule_bodies + [to_string(rule.body ?? "")]
+      }
+    }
+    sourced = rule_bodies
+  }
+  let kept: list = []
+  for body in sourced {
+    const clean = clamp_body(strip_no_compact_marker(to_string(body ?? "")))
+    if clean && !kept.contains(clean) {
+      kept = kept + [clean]
+    }
+    if len(kept) >= STRUCTURAL_GUARDRAIL_CAP {
+      break
+    }
+  }
+  if len(kept) == 0 {
+    return nil
+  }
+  harness.runtime.store_set(guardrails_key(sid), kept)
+  return nil
+}
+
+pub fn record_structural_file_view_for(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  path: string,
+  body: string,
+  inline_in_transcript: bool = false,
+) -> nil {
+  const sid = active_structural_session_id(harness.agent, session_id)
+  const clean_path = clean_text(path)
+  const clean_body = strip_no_compact_marker(body)
+  if !sid || !clean_path || !clean_body {
+    return nil
+  }
+  const views = file_views(harness.runtime, sid).filter({ view -> view.path != clean_path })
+    + [{path: clean_path, body: clamp_body(clean_body), inline_in_transcript: inline_in_transcript}]
+  const evicted = max(0, len(views) - STRUCTURAL_FILE_VIEW_LIMIT)
+  for view in views.slice(0, evicted) {
+    retire_structural_slot(harness.agent, sid, "file/${view.path}")
+  }
+  if inline_in_transcript && harness.runtime.store_get(compaction_seen_key(sid)) != true {
+    retire_structural_slot(harness.agent, sid, "file/${clean_path}")
+  }
+  harness.runtime.store_set(file_views_key(sid), views.slice(evicted))
+  return nil
+}
+
+pub fn record_structural_file_view(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  path: string,
+  body: string,
+  inline_in_transcript: bool = false,
+) -> nil {
+  return record_structural_file_view_for(
+    pick(harness, ["agent", "runtime"]),
+    "",
+    path,
+    body,
+    inline_in_transcript,
+  )
+}
+
+pub fn record_structural_remaining_failures_for(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  body: string,
+) -> nil {
+  const sid = active_structural_session_id(harness.agent, session_id)
+  const clean_body = strip_no_compact_marker(body)
+  if !sid || !clean_body {
+    return nil
+  }
+  harness.runtime.store_set(failure_key(sid), clamp_body(clean_body))
+  return nil
+}
+
+pub fn clear_structural_remaining_failures_for(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+) -> nil {
+  const sid = active_structural_session_id(harness.agent, session_id)
+  if !sid {
+    return nil
+  }
+  harness.runtime.store_set(failure_key(sid), nil)
+  return nil
+}
+
+fn structural_reminder(
+  kind: string,
+  key_suffix: string,
+  body: string,
+  role_hint: ContextFragmentRoleHint = "developer",
+  authority: string = "contract",
+) -> dict {
+  return {
+    reminder: context_fragment_reminder(
+      ContextFragment {
+        emitter: "lib/runtime/structural-compaction.harn",
+        reason: "structural_working_set/${kind}",
+        family: STRUCTURAL_WORKING_SET_TAG,
+        kind: kind,
+        // `clamp_body` stays the owner of this family's bound: it also clamps
+        // the stored file-view and failure bodies, and it carries this family's
+        // truncation marker. Declaring `max_bytes` too keeps the bound readable
+        // off the record without applying it twice, since the body is already
+        // within it.
+        body: clamp_body(body),
+        dedupe_key: "burin/structural-working-set/${key_suffix}",
+        authority: authority,
+        role_hint: role_hint,
+        preserve_on_compact: true,
+        propagate: "session",
+        max_bytes: STRUCTURAL_REMINDER_BODY_LIMIT,
+      },
+    ),
+  }
+}
+
+pub fn structural_working_set_reminder_effects(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+) -> list {
+  const sid = active_structural_session_id(harness.agent, session_id)
+  if !sid {
+    return []
+  }
+  let effects: list = []
+  // Guardrails (project rules / AGENTS.md-class). Pinned at system role so the
+  // model treats them as binding, and preserved across compaction so they are
+  // never summarized away (closes the "drops CLAUDE.md" failure class).
+  const guardrails = harness.runtime.store_get(guardrails_key(sid))
+  if type_of(guardrails) == "list" && len(guardrails) > 0 {
+    let guardrail_lines: list = ["## Project guardrails (still in force)"]
+    for body in guardrails {
+      const clean = clean_text(body)
+      if clean {
+        guardrail_lines = guardrail_lines + [clean]
+      }
+    }
+    if len(guardrail_lines) > 1 {
+      effects = effects
+        + [
+          structural_reminder(
+            "guardrails",
+            "${sid}/guardrails",
+            join(guardrail_lines, "\n\n"),
+            "system",
+          ),
+        ]
+    }
+  }
+  // One owner for the post-edit state. A view flagged `inline_in_transcript` is
+  // byte-identical to the window the edit tool result already served, so before
+  // the first compaction it is served exactly once (by the tool result) and this
+  // directive is suppressed. After a compaction the tool result may be gone, so
+  // the durable copy takes over. Whole-file snapshots are never inline and are
+  // always served.
+  const compacted = harness.runtime.store_get(compaction_seen_key(sid)) == true
+  for view in file_views(harness.runtime, sid) {
+    const duplicated_in_transcript = view.inline_in_transcript && !compacted
+    if !duplicated_in_transcript {
+      effects = effects
+        + [
+          structural_reminder(
+            "file_view",
+            "${sid}/file/${view.path}",
+            "## Live edited window: ${view.path}\n${view.body}",
+          ),
+        ]
+    }
+  }
+  const failures = clean_text(harness.runtime.store_get(failure_key(sid)) ?? "")
+  if failures {
+    effects = effects
+      + [{reminder: verification_prompt_contract_reminder(sid, "outstanding", failures)}]
+  }
+  return effects
+}
+
+pub fn evaluate_structural_working_set_reminders(harness: Harness, ctx: dict) -> list {
+  const session_id = ctx?.session_id ?? ctx?.session?.id ?? ""
+  const sid = active_structural_session_id(harness.agent, session_id)
+  if to_string(ctx?.event ?? ctx?.payload?.event ?? "").trim() == "PostCompact" {
+    // Sticky: from here on the transcript can no longer be assumed to still hold
+    // the edit tool results, so the durable edited-window copies take over as the
+    // owner of the post-edit state.
+    harness.runtime.store_set(compaction_seen_key(sid), true)
+  }
+  return structural_working_set_reminder_effects(pick(harness, ["agent", "runtime"]), sid)
+}
+
+pub fn register_structural_working_set_provider(harness: Harness) -> nil {
+  harness.agent.register_reminder_provider(
+    {
+      id: STRUCTURAL_WORKING_SET_PROVIDER_ID,
+      subscribes_to: ["SessionStart", "PostToolUse", "PostCompact", "OnBudgetThreshold"],
+      evaluate: { ctx -> return evaluate_structural_working_set_reminders(harness, ctx ?? {}) },
+    },
+  )
+  return nil
+}
+
+fn structural_policy_directives() -> dict {
+  return {
+    mode: "structural_working_set",
+    author: "burin",
+    extend_default_instructions: true,
+    instructions:
+      "Keep the person's current instructions, project guardrails, live edited-window reminders, and current verification-failure observations. Compact stale unrelated observations aggressively into concise digests.",
+    preserve: [
+      "current user instructions",
+      "project guardrails",
+      "live edited-window reminders",
+      "current verification failures",
+      "verification commands",
+    ],
+    drop: [
+      "repetitive stale tool output",
+      "superseded file snapshots",
+      "unrelated exploratory output",
+    ],
+  }
+}
+
+fn merge_structural_policy(existing: any) -> dict {
+  const structural = structural_policy_directives()
+  return pin_compaction_policy(
+    [],
+    structural
+      + {
+        merge: existing,
+        preserve_labels: true,
+        extend_default_instructions: existing?.extend_default_instructions ?? true,
+      },
+  )
+}
+
+pub fn apply_structural_compaction_policy(policy: dict, pipeline_input: dict = {}) -> dict {
+  if policy?.enabled == false {
+    return policy
+  }
+  let out = policy + {policy: merge_structural_policy(policy?.policy)}
+  const explicit_auto = pipeline_input?.auto_compact
+  if type_of(explicit_auto) != "dict" || explicit_auto?.tool_output_max_chars == nil {
+    const current_cap = to_int(out?.tool_output_max_chars) ?? 0
+    if current_cap <= 0 || current_cap > STRUCTURAL_TOOL_OUTPUT_MAX_CHARS {
+      out = out + {tool_output_max_chars: STRUCTURAL_TOOL_OUTPUT_MAX_CHARS}
+    }
+  }
+  if type_of(explicit_auto) != "dict"
+    || (explicit_auto?.compact_threshold == nil
+      && explicit_auto?.token_threshold
+        == nil) {
+    const current_threshold = to_int(out?.compact_threshold ?? out?.token_threshold) ?? 0
+    if current_threshold > 1200 {
+      const lowered = max(1200, to_int(to_float(current_threshold) * 0.75))
+      out = out + {token_threshold: lowered, compact_threshold: lowered}
+    }
+  }
+  return out
+}

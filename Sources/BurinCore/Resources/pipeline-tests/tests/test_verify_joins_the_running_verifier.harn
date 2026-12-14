@@ -1,0 +1,218 @@
+// A real verifier records process starts; the wait boundary controls completion.
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { agent_verify_preparation } from "../../pipelines/lib/host/agent-run-tools"
+import { host_process_cancel, host_process_wait } from "../../pipelines/lib/host/process"
+import { host_pipeline_input } from "../../pipelines/lib/host/runtime"
+import { agent_verify, agent_verify_result } from "../../pipelines/lib/host/tools"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { bind_tool_pipeline_input } from "../../pipelines/lib/tools/pipeline-input"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { fixture_repo } from "./repository_commit_checks_test_helpers"
+
+// Both verifiers exit 0 and report a suite that ran no tests.
+const ZERO_TESTS_OUTPUT =
+  "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"
+
+const ZERO_TESTS = "echo '${ZERO_TESTS_OUTPUT}'"
+
+const SLOW_VERIFIER =
+  "echo run >> starts.log; if [ \"$(wc -l < starts.log)\" -eq 1 ]; then while [ ! -f release ]; do sleep 0.05; done; fi; ${ZERO_TESTS}"
+
+const FAST_VERIFIER = "echo run >> starts.log && ${ZERO_TESTS}"
+
+fn handle_in(output: string) -> string {
+  const found = regex_captures("Handle: ([A-Za-z0-9_.-]+)", output)
+  return len(found) > 0 ? to_string(found[0].groups[0]) : ""
+}
+
+fn starts(fs: HarnessFs, repo: string) -> int {
+  const path = path_join(repo, "starts.log")
+  if !fs.exists(path) {
+    return 0
+  }
+  return len(fs.read_text(path).split("\n").filter({ line -> line == "run" }))
+}
+
+/** Keep Verify's real preparation and handler; shorten only this fixture's foreground wait. */
+fn start_verifier(harness: Harness) -> string {
+  const prepared = agent_verify_preparation(harness, {})
+  assert_eq(prepared.origin, "declared_verifier")
+  const registry = tool_define(
+    tool_registry(),
+    "verify",
+    "Start the fixture verifier",
+    {
+      parameters: {},
+      prepare: { _ ->
+        prepared
+          + {arguments: prepared.arguments + {cwd: prepared.operation.cwd, background_after_ms: 1}}
+      },
+      handler: { args -> agent_verify(harness, args) },
+    },
+  )
+  const result = agent_dispatch_tool_call(
+    harness.tools,
+    {id: "start_verifier", name: "verify", arguments: {}},
+    bind_tool_pipeline_input(registry, host_pipeline_input(harness.env)),
+  )
+  assert(result.ok, json_stringify(result))
+  const receipt = to_string(result.result)
+  assert(receipt.contains("Handle: "), "Verify's real handler must produce the receipt: ${receipt}")
+  return receipt
+}
+
+fn with_verify_session(
+  harness: Harness,
+  verifier: string,
+  body: fn(string, string) -> dict,
+) -> dict {
+  return with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = fixture_repo(harness, root, "")
+      const sid = harness.agent.open(nil)
+      harness.agent.inject(sid, {role: "user", content: "fix the app"})
+      harness.agent.inject(sid, {role: "tool", name: "edit", content: "Updated src/app.py"})
+      reset_session_goal(harness.agent, sid)
+      const _ = seed_session_goal(harness.agent, sid, "Fix the app", {verify_command: verifier})
+      host_project_root_reset_cache()
+      const result = try {
+        with_capability_fixtures(
+          harness.testing,
+          [
+            {capability: "runtime", method: "pipeline_input", result: {session_id: sid}},
+            {capability: "workspace", method: "project_root", result: repo},
+            {capability: "project", method: "skills", unregistered_ok: true, result: []},
+            {
+              capability: "permission",
+              method: "request",
+              unregistered_ok: true,
+              result: {approved: true, reason: "user approved"},
+            },
+          ],
+          { _ -> body(sid, repo) },
+        )
+      }
+      host_project_root_reset_cache()
+      reset_session_goal(harness.agent, sid)
+      harness.agent.close(sid)
+      if is_err(result) {
+        throw unwrap_err(result)
+      }
+      return unwrap(result)
+    },
+  )
+}
+
+fn verify_twice(harness: Harness, write_between: bool) -> dict {
+  return with_verify_session(
+    harness,
+    SLOW_VERIFIER,
+    { sid, repo ->
+      const first = start_verifier(harness)
+      const first_handle = handle_in(first)
+      assert(first_handle != "", "the first verifier must run in the background: ${first}")
+      return try {
+        let polls = 0
+        while starts(harness.fs, repo) == 0 && polls < 500 {
+          assert_eq(
+            host_process_wait(harness.tools, {handle_id: first_handle, timeout_ms: 10}).status,
+            "running",
+          )
+          polls = polls + 1
+        }
+        assert_eq(starts(harness.fs, repo), 1, "the worker must reach its start marker")
+        assert_eq(
+          host_process_wait(harness.tools, {handle_id: first_handle, timeout_ms: 0}).status,
+          "running",
+          "the first verifier must reach its release barrier",
+        )
+        harness.agent.inject(sid, {role: "tool", name: "verify", content: first})
+        if write_between {
+          harness.agent.inject(sid, {role: "tool", name: "edit", content: "Updated src/app.py"})
+        }
+        const joined = if write_between {
+          agent_verify_result(harness, {})
+        } else {
+          agent_verify_result(
+            harness,
+            {},
+            nil,
+            { tools, request ->
+              assert_eq(request.handle_id, first_handle)
+              assert(request.timeout_ms > 0, "Verify must await the existing worker")
+              assert_eq(
+                host_process_wait(tools, {handle_id: first_handle, timeout_ms: 0}).status,
+                "running",
+              )
+              harness.fs.write_text(path_join(repo, "joined"), first_handle)
+              harness.fs.write_text(path_join(repo, "release"), "continue\n")
+              return host_process_wait(tools, request)
+            },
+          )
+        }
+        if !write_between {
+          assert_eq(harness.fs.read_text(path_join(repo, "joined")), first_handle)
+        }
+        const drained = host_process_wait(
+          harness.tools,
+          {handle_id: first_handle, timeout_ms: 2000},
+        )
+        if !write_between {
+          assert_eq(drained.exit_code, 0)
+          assert_eq(drained.stdout.trim(), ZERO_TESTS_OUTPUT)
+          assert_eq(joined.test_outcome?.execution, "zero")
+        }
+        const second_handle = handle_in(joined.text)
+        if second_handle != "" && second_handle != first_handle {
+          const _ = host_process_cancel(
+            harness.tools,
+            {handle_id: second_handle, wait_result_ms: 250},
+          )
+        }
+        return {
+          first_handle: first_handle,
+          first_status: drained.status,
+          second: joined,
+          starts: starts(harness.fs, repo),
+        }
+      } catch (error) {
+        const _ = host_process_cancel(harness.tools, {handle_id: first_handle, wait_result_ms: 250})
+        throw error
+      }
+    },
+  )
+}
+
+pipeline test_a_second_verify_joins_the_running_verifier(harness: Harness) {
+  const result = verify_twice(harness, false)
+  assert(result.first_handle != "", "the first verify must background: ${result}")
+  assert_eq(result.starts, 1)
+  assert_eq(result.second.run_outcome.exit_code, 0)
+}
+
+/**
+ * A joined run is judged like a fresh one: an exit-0 run that counted no tests
+ * carries the same parsed test outcome and the same availability verdict, so
+ * the exit code alone cannot credit it as green.
+ */
+pipeline test_a_joined_verifier_keeps_the_fresh_test_verdict(harness: Harness) {
+  const fresh = with_verify_session(
+    harness,
+    FAST_VERIFIER,
+    { _, _ -> {result: agent_verify_result(harness, {})} },
+  ).result
+  const joined = verify_twice(harness, false).second
+  assert_eq(fresh.test_outcome?.execution, "zero")
+  assert_eq(joined.test_outcome?.execution, fresh.test_outcome?.execution)
+  assert_eq(joined.verifier_unavailable, fresh.verifier_unavailable)
+}
+
+/** Control: after a newer write the stale run is cancelled and a fresh one starts. */
+pipeline test_a_write_replaces_the_running_verifier(harness: Harness) {
+  const result = verify_twice(harness, true)
+  assert(result.first_handle != "", "the first verify must background: ${result}")
+  assert_eq(result.starts, 2)
+  assert(result.first_status != "running", "the stale verifier must be cancelled: ${result}")
+}

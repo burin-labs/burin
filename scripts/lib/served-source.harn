@@ -1,0 +1,107 @@
+/**
+ * Which checkout, branch, and revision produced this report.
+ *
+ * The debugger MCP resolves its scripts from whatever repo root the launcher
+ * finds — in practice `~/projects/burin-code`, a shared checkout that other
+ * sessions park on their own branches. A tool answered from a branch that
+ * predates a merged fix returns the old behaviour and says nothing about it,
+ * so the reader attributes a stale answer to the current code.
+ *
+ * `scripts/fleet/ci-runner-cleanup.sh` already solved the same problem for the
+ * cron pass with `deployed_rev`/`deployed_age_days`. This is that idea for
+ * anything served out of a working tree: the report names its own source, so a
+ * surprising answer can be checked against the revision that produced it before
+ * anyone re-debugs the code.
+ */
+import { command_run } from "std/command"
+
+fn git_line(harness: Harness, _tools: HarnessTools, root: string, args: list<string>) -> string {
+  const child = command_run(
+    harness.tools,
+    {argv: ["git", "-C", root] + args, cwd: ".", capture: {max_inline_bytes: 8000}},
+    {timeout_ms: 10000},
+  )
+  if !(child?.success ?? false) {
+    return ""
+  }
+  return trim(to_string(child?.stdout ?? ""))
+}
+
+/** Walk up from `start` to the checkout holding `scripts/harnw`. */
+pub fn served_repo_root(fs: HarnessFs, start: string) -> string {
+  let dir = path_normalize(start)
+  let depth = 0
+  while depth < 12 {
+    if fs.exists(path_join(dir, "scripts", "harnw")) {
+      return dir
+    }
+    const parent = dirname(dir) ?? dir
+    if parent == dir {
+      break
+    }
+    dir = parent
+    depth = depth + 1
+  }
+  return ""
+}
+
+/**
+ * `{root, branch, revision, dirty, ok, error}` for the checkout that produced
+ * this report.
+ *
+ * `ok:false` means the source could not be identified at all — which is itself
+ * worth printing, because "served from somewhere I cannot name" and "served
+ * from main" must not render identically.
+ */
+pub fn served_source(
+  _harness: Harness,
+  harness: {fs: HarnessFs, tools: HarnessTools},
+  start: string = harness.fs.source_dir(),
+) -> dict {
+  const root = served_repo_root(harness.fs, start)
+  if root == "" {
+    return {
+      ok: false,
+      root: "",
+      branch: "",
+      revision: "",
+      dirty: false,
+      error: "no checkout with scripts/harnw above " + path_normalize(start),
+    }
+  }
+  const revision = git_line(_harness, harness.tools, root, ["rev-parse", "--short", "HEAD"])
+  if revision == "" {
+    return {
+      ok: false,
+      root: root,
+      branch: "",
+      revision: "",
+      dirty: false,
+      error: "git could not read HEAD in " + root,
+    }
+  }
+  return {
+    ok: true,
+    root: root,
+    branch: git_line(_harness, harness.tools, root, ["rev-parse", "--abbrev-ref", "HEAD"]),
+    revision: revision,
+    dirty: git_line(_harness, harness.tools, root, ["status", "--porcelain"]) != "",
+    error: "",
+  }
+}
+
+/** One line naming the source, for the top of a rendered summary. */
+pub fn render_served_source(source: dict) -> string {
+  if !(source?.ok ?? false) {
+    return "served from: unknown — " + to_string(source?.error ?? "")
+  }
+  const branch = to_string(source?.branch ?? "")
+  const suffix = if source?.dirty ?? false {
+    " (dirty)"
+  } else {
+    ""
+  }
+  return "served from: " + to_string(source.root) + " @ " + branch + " "
+    + to_string(source.revision)
+    + suffix
+}

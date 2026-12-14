@@ -1,0 +1,72 @@
+// lib/runtime/run-session.harn
+//
+// WHICH SESSION A RUN JOURNALS INTO.
+//
+// One question, one owner. A run has exactly one session, and everything that
+// later asks how the run ended asks that session: the transcript, the terminal,
+// the usage totals, and the run record projected from it.
+//
+// The question looks trivial and was not. A continuing turn names its session in
+// the transcript; a first turn does not, and the code read that silence as "no
+// session exists" and minted one. It did exist: the host opens a session before
+// it prompts. So a first turn produced TWO, and split one run across them.
+//
+// The half that got the minted id received the agent loop's own events,
+// including the typed terminal. The half the host knew about received the title,
+// the model, the usage and a transcript rebuilt at exit. Nothing linked them. A
+// run record projected from the id the host knows therefore carried no terminal
+// at all, and reported the run `completed` on the strength of that session being
+// closed. One measured eleven-minute run published a record whose own clock
+// spanned 84 milliseconds, because it described the moment the second session
+// was created and closed rather than anything the run did.
+import { host_pipeline_input } from "../host/runtime"
+
+/**
+ * Open options carrying the host's workspace anchor when it declared one.
+ *
+ * The anchor travels with the open rather than being applied afterwards: a
+ * session opened without it resolves roots against the process cwd, which is
+ * not the project a fleet lane is working in.
+ */
+pub fn workspace_anchor_open_opts(env: HarnessEnv) -> dict {
+  const input = host_pipeline_input(env) ?? {}
+  const anchor = input?.workspace_anchor
+  if anchor {
+    return {workspace_anchor: anchor}
+  }
+  return {}
+}
+
+/**
+ * The one session this run journals into.
+ *
+ * ORDER MATTERS, and the middle arm is the one that was missing. A transcript
+ * that names its session wins, so a resumed turn never moves. Otherwise the
+ * host's already-open session is the run's identity. Minting is the last
+ * resort, kept for a genuinely session-less caller, and a blank id is the same
+ * case as none rather than a session named by the empty string.
+ */
+pub fn ensure_session_id(
+  harness: {env: HarnessEnv, agent: HarnessAgent},
+  transcript: dict,
+) -> string {
+  const opts = workspace_anchor_open_opts(harness.env)
+  const known = known_session_id(harness.agent, transcript)
+  if known {
+    harness.agent.open(known, opts)
+    return known
+  }
+  return harness.agent.open(nil, opts)
+}
+
+/**
+ * The session `ensure_session_id` will journal into when one already exists,
+ * or "" when it will mint one. Opens nothing.
+ */
+pub fn known_session_id(agent: HarnessAgent, transcript: dict) -> string {
+  const existing = to_string(transcript?.session_id ?? "").trim()
+  if existing {
+    return existing
+  }
+  return to_string(agent.current_id() ?? "").trim()
+}

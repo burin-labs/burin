@@ -1,0 +1,268 @@
+/**
+ * Shared destination preflight for agent-facing network surfaces.
+ * Lowercase the host and strip IPv6 brackets.
+ */
+pub fn egress_normalized_host(host: string) -> string {
+  let out = (host ?? "").trim()
+  if starts_with(out, "[") && out[len(out) - 1:len(out)] == "]" {
+    out = out[1:len(out) - 1]
+  }
+  return out.lower()
+}
+
+pub fn egress_is_loopback_hostname(host: string) -> bool {
+  if ["localhost", "ip6-localhost", "::1"].contains(host) {
+    return true
+  }
+  if starts_with(host, "127.") {
+    const parts = host.split(".")
+    if len(parts) == 4 {
+      let all_numeric = true
+      for part in parts {
+        if to_int(part) == nil {
+          all_numeric = false
+        }
+      }
+      return all_numeric
+    }
+  }
+  return false
+}
+
+fn egress_ipv4_octets(host: string) -> list? {
+  const parts = host.split(".")
+  if len(parts) != 4 {
+    return nil
+  }
+  let octets = []
+  for part in parts {
+    const value = to_int(part)
+    if value == nil || value < 0 || value > 255 {
+      return nil
+    }
+    octets = octets + [value]
+  }
+  return octets
+}
+
+fn egress_ipv4_literal_deny_reason(host: string, surface: string) -> string? {
+  const octets = egress_ipv4_octets(host)
+  if octets == nil {
+    return nil
+  }
+  const a = octets[0]
+  const b = octets[1]
+  const c = octets[2]
+  if a == 10 {
+    return "${surface} refused: private IPv4 literal is blocked (10.0.0.0/8)"
+  }
+  if a == 172 && b >= 16 && b <= 31 {
+    return "${surface} refused: private IPv4 literal is blocked (172.16.0.0/12)"
+  }
+  if a == 192 && b == 168 {
+    return "${surface} refused: private IPv4 literal is blocked (192.168.0.0/16)"
+  }
+  if a == 169 && b == 254 {
+    return "${surface} refused: link-local/cloud-metadata IPv4 literal is blocked (169.254.0.0/16)"
+  }
+  if a == 100 && b >= 64 && b <= 127 {
+    return "${surface} refused: carrier-grade NAT IPv4 literal is blocked (100.64.0.0/10)"
+  }
+  if a >= 224 && a <= 239 {
+    return "${surface} refused: multicast IPv4 literal is blocked (224.0.0.0/4)"
+  }
+  if a >= 240 {
+    return "${surface} refused: reserved IPv4 literal is blocked (240.0.0.0/4 class E)"
+  }
+  if a == 192 && b == 0 && c == 0 {
+    return "${surface} refused: reserved IPv4 literal is blocked (192.0.0.0/24 IETF protocol assignments)"
+  }
+  if a == 192 && b == 88 && c == 99 {
+    return "${surface} refused: reserved IPv4 literal is blocked (192.88.99.0/24 6to4 relay anycast)"
+  }
+  return nil
+}
+
+fn egress_ipv6_literal_deny_reason(host: string, surface: string) -> string? {
+  if host == "::" {
+    return "${surface} refused: unspecified IPv6 literal is blocked (::/128)"
+  }
+  if starts_with(host, "::ffff:") {
+    return egress_ipv4_literal_deny_reason(host[7:len(host)], surface)
+      ?? "${surface} refused: IPv4-mapped IPv6 literal is blocked (::ffff:0:0/96)"
+  }
+  if regex_match(r"^fe[89ab][0-9a-f]:", host) != nil {
+    return "${surface} refused: link-local IPv6 literal is blocked (fe80::/10)"
+  }
+  if regex_match(r"^f[cd][0-9a-f]{2}:", host) != nil {
+    return "${surface} refused: unique-local IPv6 literal is blocked (fc00::/7)"
+  }
+  if regex_match(r"^ff[0-9a-f]{2}:", host) != nil {
+    return "${surface} refused: multicast IPv6 literal is blocked (ff00::/8)"
+  }
+  return nil
+}
+
+fn egress_host_from_raw_url(raw_url: string) -> string {
+  let rest = egress_strip_token(raw_url)
+  const scheme = rest.index_of("://")
+  if scheme != nil && scheme >= 0 {
+    rest = rest[scheme + 3:len(rest)]
+  }
+  const slash = rest.index_of("/")
+  if slash != nil && slash >= 0 {
+    rest = rest[0:slash]
+  }
+  const query = rest.index_of("?")
+  if query != nil && query >= 0 {
+    rest = rest[0:query]
+  }
+  const fragment = rest.index_of("#")
+  if fragment != nil && fragment >= 0 {
+    rest = rest[0:fragment]
+  }
+  const at_parts = rest.split("@")
+  if len(at_parts) > 1 {
+    rest = at_parts[len(at_parts) - 1] ?? ""
+  }
+  if starts_with(rest, "[") {
+    const close = rest.index_of("]")
+    if close != nil && close >= 0 {
+      return rest[0:close + 1]
+    }
+  }
+  const colon = rest.index_of(":")
+  if colon != nil && colon >= 0 {
+    rest = rest[0:colon]
+  }
+  return rest.trim()
+}
+
+pub fn egress_host_deny_reason(host: string, surface: string) -> string? {
+  const normalized_host = egress_normalized_host(host)
+  if !normalized_host {
+    return "${surface} refused: missing host"
+  }
+  if egress_is_loopback_hostname(normalized_host) {
+    return nil
+  }
+  if ["metadata.google.internal", "metadata.goog", "metadata", "instance-data"].contains(
+    normalized_host,
+  ) {
+    return "${surface} refused: cloud-metadata hostname is blocked"
+  }
+  if ends_with(normalized_host, ".internal") {
+    return "${surface} refused: '*.internal' hostnames are blocked"
+  }
+  return egress_ipv4_literal_deny_reason(normalized_host, surface)
+    ?? egress_ipv6_literal_deny_reason(normalized_host, surface)
+}
+
+pub fn egress_http_url_deny_reason(
+  raw_url: string,
+  surface: string,
+  require_https: bool = false,
+) -> string? {
+  const parsed = try {
+    url_parse(raw_url)
+  }
+  if !is_ok(parsed) {
+    return "Invalid URL: ${raw_url}"
+  }
+  const url = unwrap(parsed) ?? {}
+  const scheme = to_string(url?.scheme ?? "").lower()
+  if scheme != "http" && scheme != "https" {
+    return "${surface} refused: unsupported URL scheme '${scheme}'"
+  }
+  let host = to_string(url?.host ?? "").trim()
+  if !host {
+    host = egress_host_from_raw_url(raw_url)
+  }
+  if !host {
+    return "${surface} refused: missing host"
+  }
+  const normalized_host = egress_normalized_host(host)
+  const loopback = egress_is_loopback_hostname(normalized_host)
+  if require_https && !loopback && scheme != "https" {
+    return "${surface} refused: non-https URL (only https URLs and loopback http are allowed)"
+  }
+  return egress_host_deny_reason(normalized_host, surface)
+}
+
+fn egress_strip_token(token: string) -> string {
+  let out = (token ?? "").trim()
+  const wrappers = "'\"`<>()[]{}"
+  while len(out) > 0 && wrappers.contains(out[0:1]) {
+    out = out[1:len(out)]
+  }
+  while len(out) > 0 && (wrappers + ",").contains(out[len(out) - 1:len(out)]) {
+    out = out[0:len(out) - 1]
+  }
+  return out.trim()
+}
+
+fn egress_host_from_destination_token(token: string) -> string {
+  let out = egress_strip_token(token)
+  if !out {
+    return ""
+  }
+  const equals = out.index_of("=")
+  if equals != nil && equals >= 0 {
+    const value = egress_strip_token(out[equals + 1:len(out)])
+    if value.contains("://") {
+      out = value
+    }
+  }
+  if out.contains("://") {
+    const parsed = try {
+      url_parse(out)
+    }
+    if is_ok(parsed) {
+      const parsed_url: dict = unwrap(parsed) ?? {}
+      const parsed_host = to_string(parsed_url?.host ?? "")
+      if parsed_host {
+        return parsed_host
+      }
+    }
+    return egress_host_from_raw_url(out)
+  }
+  const at_parts = out.split("@")
+  if len(at_parts) > 1 {
+    out = at_parts[len(at_parts) - 1] ?? ""
+  }
+  if starts_with(out, "[") {
+    const close = out.index_of("]")
+    if close != nil && close >= 0 {
+      return out[0:close + 1]
+    }
+  }
+  if out.contains("::") {
+    const slash = out.index_of("/")
+    if slash != nil && slash >= 0 {
+      return out[0:slash]
+    }
+    return out
+  }
+  const slash = out.index_of("/")
+  if slash != nil && slash >= 0 {
+    out = out[0:slash]
+  }
+  const colon = out.index_of(":")
+  if colon != nil && colon >= 0 {
+    out = out[0:colon]
+  }
+  return out
+}
+
+/**
+ * Destination-token preflight for command-line egress tools. Unlike web_fetch,
+ * this does not reject public `http://` targets: it only rejects private,
+ * metadata, internal, multicast, and reserved destinations.
+ */
+pub fn egress_command_destination_deny_reason(token: string, surface: string) -> string? {
+  const host = egress_host_from_destination_token(token)
+  if !host {
+    return nil
+  }
+  return egress_host_deny_reason(host, surface)
+}

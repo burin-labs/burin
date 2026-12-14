@@ -1,0 +1,26 @@
+// Canonical hosts deliver a snapshot even when no flags are enabled. Report
+// absent delivery separately from a measured empty map.
+import { agent_emit_event } from "std/agent/state"
+import { flag_delivery_status } from "../host/feature-flags"
+
+/** Emit `flag_delivery_missing` when no flag reached this turn. */
+pub fn emit_flag_delivery_witness(
+  harness: {env: HarnessEnv, agent: HarnessAgent},
+  session_id: string,
+) -> nil {
+  const delivery = flag_delivery_status(harness.env)
+  if delivery.injected {
+    return nil
+  }
+  agent_emit_event(
+    harness.agent,
+    session_id,
+    "typed_checkpoint",
+    {
+      schema: "burin.flag_delivery_missing.v1",
+      kind: "flag_delivery_missing",
+      detail: "no feature_flag_variants injected; flags resolve to defaults",
+    },
+  )
+  return nil
+}

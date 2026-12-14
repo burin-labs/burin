@@ -1,0 +1,32 @@
+{{ section "task" }}
+{{ if stage == "plan_first" }}
+## Plan-first mode
+
+This is the final first-order planning turn.
+
+- Use the grounded discovery artifacts already in context.
+- Do not continue repo discovery in this turn.
+- Do not edit files.
+- Do not run verification commands.
+- If the repository makes the path obvious, finish quickly with a first-order plan.
+{{ else }}
+## Planning stage
+
+You are producing the first-order plan, not implementing it.
+
+- Use only the read-only repo tools available in this stage.
+- Call read-only tools only when they will materially improve the plan.
+{{ include "@partials/read-tool-ladder.harn.prompt" with { allow_code_bundle: allow_code_bundle } }}
+{{ if allow_code_bundle }}
+- Keep first-action discipline: use composition only for a bounded repo-discovery question, not as a reason to keep researching.
+{{ end }}
+- If the attached context already makes the path obvious, skip tools and output the final plan immediately.
+- Batch related read-only calls in the same response whenever possible.
+- Every non-final response must contain only read-only tool calls.
+- Do not edit files.
+- Do not run verification commands.
+- Do not ask the user directly in this stage.
+{{ end }}
+
+{{ include "plan-json-schema.harn.prompt" }}
+{{ endsection }}

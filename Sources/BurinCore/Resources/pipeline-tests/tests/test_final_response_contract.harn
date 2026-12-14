@@ -1,0 +1,86 @@
+import { agent_completion_signal } from "std/agent/completion_signal"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import {
+  final_response_instruction,
+  final_response_marker,
+} from "../../pipelines/lib/runtime/completion-final-response"
+
+/**
+ * Read the boundary marker back out of a rendered instruction the way a model
+ * would: take every backtick-quoted span the text offers and keep the ones the
+ * recognizer would accept as a final boundary. An instruction that quotes no
+ * such span teaches a shape the gate rejects, which is the drift this file
+ * exists to catch.
+ */
+fn taught_markers(instruction: string) -> list<string> {
+  const captures = regex_captures(r"`([^`]+)`", instruction) ?? []
+  let found: list<string> = []
+  for capture in captures {
+    const span = to_string((capture?.groups ?? [])[0] ?? "")
+    if agent_completion_signal(span, done_sentinel()).declared {
+      found = found + [span]
+    }
+  }
+  return found
+}
+
+/** The single boundary marker an instruction teaches, or "" if it teaches none. */
+fn taught_marker(instruction: string) -> string {
+  const found = taught_markers(instruction)
+  if len(found) != 1 {
+    return ""
+  }
+  return to_string(found[0] ?? "")
+}
+
+/**
+ * The instruction the product shows the model and the recognizer that accepts
+ * the model's answer are two halves of one contract, and they used to be spelled
+ * out separately in every surface that ends a turn. Rendering the taught text
+ * and feeding it straight back to the recognizer is what makes a wording edit on
+ * one side fail instead of silently teaching a shape the gate rejects.
+ */
+pipeline test_final_response_instruction_teaches_the_recognized_marker(harness: Harness) {
+  const instruction = final_response_instruction(harness.fs)
+  const marker = taught_marker(instruction)
+  assert(
+    marker == final_response_marker(),
+    "the instruction must teach the canonical marker, got `${marker}`",
+  )
+  assert(
+    marker.contains(done_sentinel()),
+    "the canonical marker must be built from done_sentinel(), got `${marker}`",
+  )
+  assert(
+    agent_completion_signal(marker, done_sentinel()).declared,
+    "the recognizer must accept a response that is exactly the taught marker",
+  )
+  assert(
+    agent_completion_signal("Added the tests and verified them.\n\n${marker}", done_sentinel())
+      .declared,
+    "the recognizer must accept a summary followed by the taught marker",
+  )
+  assert(
+    instruction.contains("one concise user-facing summary") && instruction.contains("final line"),
+    "the plain instruction must request both user-facing prose and the terminal marker: ${instruction}",
+  )
+  assert(
+    !instruction.contains("as the entire response"),
+    "the marker must not displace the user-facing final answer: ${instruction}",
+  )
+}
+
+/** A caller-supplied reason prefixes the instruction without altering the shape. */
+pipeline test_final_response_instruction_lead_does_not_change_the_marker(harness: Harness) {
+  const led = final_response_instruction(harness.fs, "Verification passed.")
+  assert(led.starts_with("Verification passed. "), "the lead must open the instruction: ${led}")
+  assert(taught_marker(led) == final_response_marker(), "a lead must not change the taught marker")
+}
+
+/** The bare sentinel stays accepted so older prompt surfaces keep converging. */
+pipeline test_recognizer_still_accepts_the_bare_sentinel() {
+  assert(
+    agent_completion_signal("Added the tests.\n${done_sentinel()}", done_sentinel()).declared,
+    "the recognizer must keep accepting a bare sentinel for compatibility",
+  )
+}

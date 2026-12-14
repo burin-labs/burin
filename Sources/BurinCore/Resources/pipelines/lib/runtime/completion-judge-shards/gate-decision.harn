@@ -1,0 +1,485 @@
+/** The completion gate decision itself. */
+import {
+  ProjectCheck,
+  project_check,
+  project_check_origin_text,
+  project_verify_set,
+  project_verify_set_is_declared,
+} from "../../project/checks"
+import "../baseline-suite-known-red"
+import {
+  completion_gate_command_satisfies_declared,
+  completion_gate_normalize_command,
+} from "../evidence/messages"
+import { SessionEvidence, UNREADABLE_RESULTS_MESSAGE } from "../evidence/model"
+import { SAVED_RESULTS_UNREADABLE } from "../stop-reasons"
+import { clear_structural_remaining_failures_for } from "../structural-compaction"
+import {
+  project_check_execution_command,
+  project_verify_set_execution_command,
+} from "../test-command"
+import {
+  missing_verifier_commands,
+  verifier_runner_known_missing,
+} from "../test-runner-availability"
+import {
+  VERIFY_FAILURE_ESCALATION_ATTEMPTS,
+  completion_gate_post_write_vetoes_used,
+  session_verifier_cannot_start,
+} from "./gate-budgets"
+import {
+  baseline_diff_completion_override,
+  verification_profile_completion_override,
+} from "./judge-policies-and-overrides"
+import {
+  CompletionProtocolRefusal,
+  completion_gate_status,
+  completion_gate_strip_fenced_blocks,
+  completion_gate_text_looks_like_tool_call,
+} from "./verify-feedback-and-diagnostic-set"
+
+/** How far the session's declared check set got since the last edit. */
+type CheckSetProgress = {
+  members: list<ProjectCheck>,
+  /** Each member as the session runs it, in its folder: what the evidence is matched against. */
+  commands: list<string>,
+  /** Members that have not passed since the last edit and could still run. */
+  missing: list<ProjectCheck>,
+  /** Members that have not passed since the last edit because they cannot start on this host. */
+  unstartable: list<ProjectCheck>,
+  any_passed: bool,
+}
+
+/**
+ * The declared check set's progress, or nil when the verifier is one command.
+ * The members are the resolver's typed set; the gate keeps no list of its own.
+ * The set applies only while it is still the verifier the session runs, so a
+ * person's verifier, or a set the repository has since changed, is judged as
+ * the one command it is. A member is matched by the command and folder it runs
+ * in, never by prose in the final answer.
+ */
+fn check_set_progress(
+  harness: Harness,
+  session_id: string,
+  declared_verify_command: string,
+  state: SessionEvidence,
+) -> CheckSetProgress? {
+  const set = project_verify_set(harness)
+  // A one-member set is one command, which the declared verifier already judges.
+  guard len(set.members) > 1
+    && project_verify_set_is_declared(set)
+    && project_verify_set_execution_command(harness, set) == declared_verify_command.trim() else {
+    return nil
+  }
+  const members = set.members
+  const key = { item ->
+    completion_gate_normalize_command(project_check_execution_command(harness, item))
+  }
+  const declared_passed = state.declared_verifier_passed && state.verification_after_last_write
+    && to_string(state.last_successful_verify_command ?? "").trim() != ""
+    && completion_gate_command_satisfies_declared(
+      harness,
+      state.last_successful_verify_command,
+      declared_verify_command,
+    )
+  const passed = { item -> declared_passed || state.passed_clauses_since_write.contains(key(item)) }
+  const unstartable = { item ->
+    !passed(item)
+      && (state.unstarted_clauses_since_write.contains(key(item))
+        || verifier_runner_known_missing(harness.runtime, session_id, item.command))
+  }
+  return {
+    members: members,
+    commands: members.map({ item -> project_check_execution_command(harness, item) }).to_list(),
+    missing: members.filter({ item -> !passed(item) && !unstartable(item) }).to_list(),
+    unstartable: members.filter(unstartable).to_list(),
+    any_passed: members.any(passed),
+  }
+}
+
+/** The check set as the receipt records it: commands only. */
+fn check_set_receipt(progress: CheckSetProgress) -> dict {
+  const commands = { checks -> checks.map({ item -> item.command }).to_list() }
+  return {
+    members: commands(progress.members),
+    unverified: commands(progress.missing + progress.unstartable),
+    unrunnable: commands(progress.unstartable),
+  }
+}
+
+/**
+ * What the run's checks prove about the last edit. `checked` asks that the
+ * declared verifier be the check that passed; `verified_after_write` records
+ * only that a check passed. A declared check set answers both with whether
+ * every member passed: a member that cannot start leaves the change unchecked.
+ */
+type CheckSetVerdict = {
+  progress: CheckSetProgress?,
+  checked: bool,
+  verified_after_write: bool,
+  /** The `check_set` receipt field, or nothing for a one-command verifier. */
+  fields: dict,
+}
+
+fn check_set_verdict(
+  harness: Harness,
+  session_id: string,
+  declared_verify_command: string,
+  state: SessionEvidence,
+  verification_after_last_write: bool,
+) -> CheckSetVerdict {
+  const progress = check_set_progress(harness, session_id, declared_verify_command, state)
+  guard progress != nil else {
+    return {
+      progress: nil,
+      checked: verification_after_last_write
+        && (!declared_verify_command || state.declared_verifier_passed),
+      verified_after_write: verification_after_last_write,
+      fields: {},
+    }
+  }
+  const set = progress ?? unreachable("checked above")
+  const complete = len(set.missing) == 0 && len(set.unstartable) == 0
+  return {
+    progress: set,
+    checked: complete,
+    verified_after_write: complete,
+    fields: {check_set: check_set_receipt(set)},
+  }
+}
+
+/**
+ * The one ask a stop gets when part of the declared check set passed after the
+ * last edit and the rest did not, or "". It names every member still missing.
+ * A stop before any member ran is the run's own call to end unverified, so it
+ * is not asked. One ask per source version, as the post-write vetoes count
+ * them: the next stop over the same source is accepted, unverified.
+ */
+fn check_set_ask(
+  harness: {fs: HarnessFs, runtime: HarnessRuntime},
+  session_id: string,
+  state: SessionEvidence,
+  progress: CheckSetProgress?,
+  failed: bool,
+) -> string {
+  guard progress != nil && state.saw_write && !failed else {
+    return ""
+  }
+  const set = progress ?? unreachable("checked above")
+  if len(set.missing) == 0 || !set.any_passed
+    || completion_gate_post_write_vetoes_used(
+      harness.runtime,
+      session_id,
+      {source_write_count: state.source_write_count},
+    )
+      > 0 {
+    return ""
+  }
+  return harness.fs.render_prompt(
+    "prompts/gate-decision/these-project-checks-have-not-passed.harn.prompt",
+    {
+      missing: join(
+        set.missing.map({ item -> "`${item.command}` (${project_check_origin_text(item)})" })
+          .to_list(),
+        ", ",
+      ),
+    },
+  )
+    .trim()
+}
+
+/**
+ * The one ask a stop gets when the project's check cannot start on this host
+ * and nothing checked the source written since the last edit, or "".
+ *
+ * The check that cannot start is reported, not repaired: the ask forbids
+ * running it again or making it start. It names the resolver's next check
+ * whose runner this host has not found missing, or asks for the project's own
+ * test runner when the resolver has none. One ask per source version: a stop
+ * over the same unchecked source after it is accepted as `verifier_unavailable`.
+ *
+ * `unstarted` is the check that could not start; `checked` says whether the
+ * last edit is checked anyway; the next check is never one of `settled`, the
+ * checks the session already runs.
+ */
+type UnstartableCheck = {unstarted: string, checked: bool, settled: list<string>}
+
+fn unstartable_verifier_check_another_way(
+  harness: Harness,
+  session_id: string,
+  check: UnstartableCheck,
+  state: SessionEvidence,
+) -> string {
+  if !state.saw_write || check.checked
+    || completion_gate_post_write_vetoes_used(
+      harness.runtime,
+      session_id,
+      {source_write_count: state.source_write_count},
+    )
+      > 0 {
+    return ""
+  }
+  const missing = missing_verifier_commands(harness.runtime, session_id)
+  let next_check = ""
+  let next_origin = ""
+  for candidate in project_check(harness, "", "verify").candidates {
+    const command = project_check_execution_command(harness, candidate)
+    if !next_check && !check.settled.contains(command)
+      && !verifier_runner_known_missing(harness.runtime, session_id, command) {
+      next_check = command
+      next_origin = project_check_origin_text(candidate)
+    }
+  }
+  return harness.fs.render_prompt(
+    "prompts/gate-decision/the-project-check-could-not-start.harn.prompt",
+    {
+      command: check.unstarted.trim(),
+      runners: join(missing.map({ name -> "`${name}`" }).to_list(), ", "),
+      next_check: next_check,
+      next_origin: next_origin,
+    },
+  )
+}
+
+/**
+ * The stop's status when the session's check cannot start on this host, or
+ * nil when it can. For a declared check set that means a member that has not
+ * passed cannot start. The change stays unchecked and the stop gets at most one
+ * ask per source version, shared with every other post-write ask: first for
+ * members that can still run, else for another way to check.
+ */
+fn verifier_unavailable_status(
+  harness: Harness,
+  session_id: string,
+  declared_verify_command: string,
+  state: SessionEvidence,
+  verdict: CheckSetVerdict,
+) -> dict? {
+  const set = verdict.progress
+  const unavailable = if set == nil {
+    session_verifier_cannot_start(harness.runtime, session_id, declared_verify_command)
+  } else {
+    len(set.unstartable) > 0
+  }
+  guard unavailable else {
+    return nil
+  }
+  clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), session_id)
+  const failed = state.saw_write && state.failed_after_last_write
+  const settled = set?.commands ?? [declared_verify_command.trim()]
+  const unstarted = set?.unstartable ?? []
+  const runnable_ask = check_set_ask(
+    pick(harness, ["fs", "runtime"]),
+    session_id,
+    state,
+    set,
+    failed,
+  )
+  const first_unstarted = unstarted.take(1).map(
+    { item -> project_check_execution_command(harness, item) },
+  )
+    .to_list()
+  const ask = if runnable_ask {
+    runnable_ask
+  } else {
+    unstartable_verifier_check_another_way(
+      harness,
+      session_id,
+      {
+        unstarted: len(first_unstarted) > 0 ? first_unstarted[0]
+          ?? declared_verify_command : declared_verify_command,
+        checked: set == nil && state.verification_after_last_write,
+        settled: settled,
+      },
+      state,
+    )
+  }
+  return completion_gate_status(
+    false,
+    "verifier_unavailable",
+    state.saw_write,
+    false,
+    state.failed_after_last_write,
+    0,
+    nil,
+    declared_verify_command,
+    state.verify_streak_source,
+  )
+    + verdict.fields
+    + if ask {
+      {protocol_refusal: CompletionProtocolRefusal {message: ask, retry_state: "allowed"}}
+    } else {
+      {}
+    }
+}
+
+/** The gate's decision proper, given the transcript state already derived. */
+pub fn completion_gate_status_from_state(
+  harness: Harness,
+  payload: dict,
+  session_id: string,
+  declared_verify_command: string,
+  state: SessionEvidence,
+) -> dict {
+  if state.pending_evidence_status == "rejected" {
+    return completion_gate_status(
+      false,
+      SAVED_RESULTS_UNREADABLE,
+      state.saw_write,
+      false,
+      false,
+      0,
+      UNREADABLE_RESULTS_MESSAGE,
+      declared_verify_command,
+      state.verify_streak_source,
+    )
+      + {
+        protocol_refusal: CompletionProtocolRefusal {
+          message: UNREADABLE_RESULTS_MESSAGE,
+          retry_state: "unavailable",
+        },
+      }
+  }
+  const saw_write = state.saw_write
+  const verification_after_last_write = state.verification_after_last_write
+  const failed_after_last_write = state.failed_after_last_write
+  const consecutive_failed_after_write = state.consecutive_failed_after_write
+  // Dropped tool markup is a protocol failure, not a judgment about the work:
+  // the model meant to call a tool and the call never ran. Fenced markup is
+  // quoted documentation. Raw text includes parsed calls, so read the display
+  // projection only.
+  const final_text = to_string(payload?.text ?? "")
+  if !verification_after_last_write
+    && completion_gate_text_looks_like_tool_call(completion_gate_strip_fenced_blocks(final_text)) {
+    const message = harness.fs.render_prompt(
+      "prompts/gate-decision/completion-rejected-your-last-message-contains.harn.prompt",
+      {},
+    )
+    return completion_gate_status(
+      false,
+      "unparsed_tool_call_in_final_text",
+      saw_write,
+      verification_after_last_write,
+      failed_after_last_write,
+      consecutive_failed_after_write,
+      message,
+      declared_verify_command,
+    )
+      + {protocol_refusal: CompletionProtocolRefusal {message: message, retry_state: "allowed"}}
+  }
+  const failed = saw_write && failed_after_last_write
+  // A check verifies the work only when it ran after the last edit, the
+  // declared verifier (if any) is the one that passed, and it could have been
+  // red: a declared verifier already green before the first edit and never red
+  // since says nothing about the change. A declared check set verifies it only
+  // when every member passed after the last edit, by whichever tool ran it.
+  const verdict = check_set_verdict(
+    harness,
+    session_id,
+    declared_verify_command,
+    state,
+    verification_after_last_write,
+  )
+  const checked = !saw_write
+    || (verdict.checked && !state.declared_verifier_green_before_first_write)
+  const unavailable = verifier_unavailable_status(
+    harness,
+    session_id,
+    declared_verify_command,
+    state,
+    verdict,
+  )
+  if unavailable != nil {
+    return unavailable ?? unreachable("checked above")
+  }
+  if checked && !failed {
+    clear_structural_remaining_failures_for(pick(harness, ["agent", "runtime"]), session_id)
+  }
+  if failed || !checked {
+    const baseline_diff_status = baseline_diff_completion_override(
+      harness,
+      saw_write,
+      verification_after_last_write,
+      failed_after_last_write,
+      consecutive_failed_after_write,
+      declared_verify_command,
+      session_id,
+      state.last_failed_run_body,
+    )
+    if baseline_diff_status != nil {
+      return baseline_diff_status + verdict.fields
+    }
+    const verification_profile_status = verification_profile_completion_override(
+      harness,
+      saw_write,
+      verification_after_last_write,
+      failed_after_last_write,
+      consecutive_failed_after_write,
+      declared_verify_command,
+      session_id,
+    )
+    if verification_profile_status != nil {
+      return verification_profile_status
+    }
+  }
+  const ask = check_set_ask(
+    pick(harness, ["fs", "runtime"]),
+    session_id,
+    state,
+    verdict.progress,
+    failed,
+  )
+  if ask {
+    return completion_gate_status(
+      false,
+      "missing_verification",
+      saw_write,
+      false,
+      failed_after_last_write,
+      consecutive_failed_after_write,
+      nil,
+      declared_verify_command,
+      state.verify_streak_source,
+    )
+      + verdict.fields
+      + {protocol_refusal: CompletionProtocolRefusal {message: ask, retry_state: "allowed"}}
+  }
+  // The model's own stop ends the turn. The status records what the evidence
+  // shows, for the receipt and for escalation, and never carries feedback: an
+  // inferred requirement is not grounds to reject a stop the latest direction
+  // did not ask to continue. `ok` means the evidence verified the work, so an
+  // unchecked edit is not ok and reads unverified, a failed check reads
+  // incomplete, and repeated reds still escalate the model.
+  const reason = if !saw_write {
+    "no_workspace_write"
+  } else if failed
+    && consecutive_failed_after_write >= VERIFY_FAILURE_ESCALATION_ATTEMPTS {
+    "repeated_verification_failures"
+  } else if failed {
+    "failed_verification"
+  } else if checked {
+    "verified_after_write"
+  } else if !declared_verify_command
+    && state.document_writes_without_verifier {
+    "document_write_without_project_verifier"
+  } else {
+    "missing_verification"
+  }
+  const status = completion_gate_status(
+    !failed && reason != "missing_verification",
+    reason,
+    saw_write,
+    verdict.verified_after_write,
+    failed_after_last_write,
+    consecutive_failed_after_write,
+    nil,
+    declared_verify_command,
+    state.verify_streak_source,
+  )
+    + verdict.fields
+  return if failed || !checked {
+    status
+  } else {
+    status + {last_successful_verify_command: state.last_successful_verify_command}
+  }
+}

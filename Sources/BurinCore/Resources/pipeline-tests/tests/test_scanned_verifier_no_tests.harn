@@ -1,0 +1,166 @@
+// tests/test_scanned_verifier_no_tests.harn
+//
+// A verifier that collected no tests is never asked for twice.
+//
+// Observed in a beta rehearsal on a calculator repo whose test file
+// is a plain script: the project scan's `python3 -m pytest` collected nothing,
+// `verify` retired it under the loop's session id while the goal lives under
+// the host's goal id, so nothing cleared and the completion gate had the agent
+// run the identical `verify` four times.
+import { agent_capture_events } from "std/agent/events"
+import { with_scenario, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import {
+  session_goal_verify_command,
+  session_goal_verify_command_source,
+} from "../../pipelines/lib/agent/session_goal"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import {
+  logical_command_resolver_install_test_doubles,
+} from "../../pipelines/lib/host/command-resolver"
+import {
+  TURN_CAP_FLAG_KEY,
+  feature_flags_reset_freeze,
+  treatment_override_key,
+} from "../../pipelines/lib/host/feature-flags"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+
+const TURN_CAP: int = 5
+
+const PLAIN_TASK: string = "Fix `add` in calc.py so the calculator's addition check passes."
+
+/** A `verify` then the report, `count` times. */
+fn verify_turns(count: int) -> list {
+  const verify = {tool_calls: [{id: "verify", name: "verify", arguments: {}}]}
+  let turns: list = []
+  for _ in range(0, count) {
+    turns = turns
+      + [verify, {text: "Fixed `add` in calc.py. Verification could not run.\n${done_sentinel()}"}]
+  }
+  return turns
+}
+
+fn scripted_model(steps: list) -> list {
+  const fix = {
+    action: "exact_patch",
+    path: "calc.py",
+    old_string: "return a - b",
+    new_string: "return a + b",
+  }
+  const verdict = {text: "{\"verdict\":\"done\",\"detail\":\"The requested fix landed.\"}"}
+  return [{tool_calls: [{id: "fix", name: "edit", arguments: fix}]}]
+    + steps
+    + [
+      {text: "Fixed `add` in calc.py. Verification could not run.\n${done_sentinel()}"},
+      verdict,
+      verdict,
+      verdict,
+      verdict,
+    ]
+}
+
+/** Every command a `verify` or `run` call executed, in order. */
+fn executed_commands(events: list) -> list<dict> {
+  return events.filter(
+    { event ->
+      event?.type == "tool_call_update" && ["verify", "run"].contains(event?.tool_name)
+        && type_of(event?.raw_output) == "dict"
+        && event.raw_output?.data?.run_outcome?.command != nil
+    },
+  )
+    .map(
+      { event ->
+        {
+          tool: to_string(event.tool_name),
+          command: to_string(event.raw_output.data.run_outcome.command),
+        }
+      },
+    )
+    .to_list()
+}
+
+/** One scripted turn over the calculator repo; returns what ran and what the goal holds. */
+fn calculator_turn(harness: Harness, task: string, steps: list) -> dict {
+  reset_bootstrap_cache("")
+  // A hard turn ceiling ends a vetoed stop's retries at once instead of letting
+  // the scripted model run dry.
+  harness.runtime.store_set(treatment_override_key(TURN_CAP_FLAG_KEY), "n${TURN_CAP}")
+  feature_flags_reset_freeze()
+  // The scan materializes the catalog's `python` for this host, as in the rehearsal.
+  logical_command_resolver_install_test_doubles(harness.runtime, {python: "python3"})
+  return try {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        harness.fs.mkdir(root + "/.git")
+        harness.fs.write_text(root + "/calc.py", "def add(a, b):\n    return a - b\n")
+        harness.fs.write_text(
+          root + "/test_calc.py",
+          "from calc import add\n\nassert add(2, 3) == 5\nprint(\"All addition checks passed\")\n",
+        )
+        harness.fs.write_text(
+          root + "/README.md",
+          "# Calculator\n\nRun `python3 test_calc.py` to check addition.\n",
+        )
+        // The host keeps the goal under its own id, apart from the loop's session id.
+        const goal_id = "plan-verification-goal-" + harness.random.uuid()
+        const routes = {
+          selected_provider: "mock",
+          selected_model: "mock-model",
+          completion_judge_provider: "mock",
+          completion_judge_model: "mock-judge",
+          session_goal_id: goal_id,
+        }
+        return with_scenario(
+          harness,
+          {capabilities: unified_loop_project_mocks(root, routes), llm: scripted_model(steps)},
+          { _ ->
+            const session_id = "plan-verification-turn-" + harness.random.uuid()
+            const captured = agent_capture_events(
+              harness.agent,
+              session_id,
+              fn() { return run_turn(harness, {session_id: session_id}, task, "agent") },
+            )
+            return {
+              commands: executed_commands(captured.events),
+              goal_command: session_goal_verify_command(harness.agent, goal_id),
+              goal_source: session_goal_verify_command_source(harness.agent, goal_id),
+              terminal: to_string(captured.result?.last_run?.terminal?.reason ?? ""),
+            }
+          },
+        )
+      },
+    )
+  } finally {
+    harness.runtime.store_set(treatment_override_key(TURN_CAP_FLAG_KEY), nil)
+    feature_flags_reset_freeze()
+    logical_command_resolver_install_test_doubles(harness.runtime, nil)
+    reset_bootstrap_cache("")
+  }
+}
+
+/** The most times any one `verify` command ran; a refused call ran nothing. */
+fn max_identical_verifies(commands: list<dict>) -> int {
+  let counts: dict = {}
+  for entry in commands {
+    if entry.tool == "verify" && entry.command != "" {
+      counts = counts + {[entry.command]: (counts[entry.command] ?? 0) + 1}
+    }
+  }
+  let most = 0
+  for command in keys(counts) {
+    most = max(most, counts[command])
+  }
+  return most
+}
+
+pipeline test_a_scanned_verifier_with_no_tests_is_not_asked_for_twice(harness: Harness) {
+  // No plan and no declared command: the scan picks `python3 -m pytest`, which
+  // collects nothing from a script-style test file. Once that is typed
+  // `no_tests_collected`, a second identical run cannot help.
+  const outcome = calculator_turn(harness, PLAIN_TASK, verify_turns(1))
+  const detail = json_stringify(outcome)
+  assert(max_identical_verifies(outcome.commands) <= 1, "an identical verify repeated: ${detail}")
+  assert_eq(outcome.goal_command, "", detail)
+}

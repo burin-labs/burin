@@ -1,0 +1,65 @@
+import { child_failure_reason, child_output } from "../lib/child-failure"
+
+/**
+ * The falsifier bc#8974 asks for: a child that produced no output at all must
+ * still report a reason that names a fact.
+ *
+ * Run against real children, not fabricated result dicts. A hand-built dict
+ * would assert what I believe the runtime returns; these assert what it does.
+ * The measured shapes are the reason this renderer does not key on `signal`:
+ * a signal-killed child reports `exit_code` -1 with `signal` null.
+ */
+pipeline test_a_silent_killed_child_still_names_a_fact(harness: Harness) {
+  const child = harness.process.run(
+    {
+      program: "/bin/sh",
+      args: ["-c", "kill -TERM $$"],
+      cwd: harness.fs.cwd(),
+      capture: {max_inline_bytes: 2000},
+      timeout_ms: 5000,
+    },
+  )
+  assert(!child.success, "the child must have failed for this to measure anything")
+  assert_eq(child_output(child), "", "this child is silent, or the test proves nothing")
+  const reason = child_failure_reason(child)
+  assert(reason != "", "a failed child must never report an empty reason")
+  assert(reason.contains("exit status"), "the reason names the exit status: " + reason)
+  assert(reason.contains("no output"), "the reason says the child was silent: " + reason)
+}
+
+/** A timeout is named as a timeout, not as a bare abnormal exit. */
+pipeline test_a_timed_out_child_says_it_timed_out(harness: Harness) {
+  const child = harness.process.run(
+    {
+      program: "/bin/sh",
+      args: ["-c", "sleep 5"],
+      cwd: harness.fs.cwd(),
+      capture: {max_inline_bytes: 2000},
+      timeout_ms: 300,
+    },
+  )
+  assert(!child.success, "the child must have failed for this to measure anything")
+  const reason = child_failure_reason(child)
+  assert(reason.contains("timed out"), "a timeout is named: " + reason)
+  assert(!reason.contains("status timed_out"), "the status is not restated: " + reason)
+}
+
+/**
+ * The positive control. A renderer that always printed facts would satisfy the
+ * two cases above while throwing away what the child said, which is the
+ * information an operator usually wants first.
+ */
+pipeline test_a_failing_child_keeps_its_own_words(harness: Harness) {
+  const child = harness.process.run(
+    {
+      program: "/bin/sh",
+      args: ["-c", "echo boom >&2; exit 3"],
+      cwd: harness.fs.cwd(),
+      capture: {max_inline_bytes: 2000},
+      timeout_ms: 5000,
+    },
+  )
+  const reason = child_failure_reason(child)
+  assert(reason.contains("boom"), "the child's own output survives: " + reason)
+  assert(reason.contains("exit status 3"), "and is preceded by the status: " + reason)
+}

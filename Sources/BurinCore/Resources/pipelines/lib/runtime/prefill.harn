@@ -1,0 +1,266 @@
+// lib/runtime/prefill.harn — capability-gated assistant prefill plumbing.
+//
+// Assistant-response prefill is a per-vendor wire feature: the request includes
+// a final `role: "assistant"` turn whose content the model continues from. It
+// is the canonical lever for two coding-agent needs:
+//
+//   1. Structured-output coercion. Anchoring the next turn at `{` (object
+//      schema) or `[` (array schema) keeps a model from rambling into prose
+//      before the JSON.
+//   2. Brevity / format anchors inside the agent loop. The post-turn
+//      callbacks in `workflow/stage-policies.harn` use prefills like
+//      `<tool_call>\nedit(`, `<tool_call>\n`, and `<user_response>\n` to
+//      physically pin the next response into the expected shape when the
+//      model has spent multiple turns drifting in prose.
+//
+// Different models support this at different fidelities. Anthropic's older
+// Claude family treats the prefill as load-bearing first-class text; Claude
+// 4.6+ deprecated the surface and Harn's anthropic adapter silently drops
+// the prefill there. OpenAI / Azure / Gemini either ignore it or — worse —
+// echo the prefill text back as new model output. The right gate is therefore
+// the per-model `supports_assistant_prefill` capability flag (harn#1665),
+// not a provider-string check.
+//
+// Everything in this module degrades to a clean no-op when the active model
+// is unknown or does not support prefill, so callers can wrap prefills
+// unconditionally without an `if anthropic` ladder.
+//
+// Callers spell an opener in the TEXT grammar (`<tool_call>\n`, plus an optional
+// tool name). That spelling is the INTENT, not the wire bytes: this module owns
+// the per-grammar projection, so a json-pinned route receives the fenced
+// ```tool opener and a native route receives nothing. Call sites must never
+// branch on tool format themselves — a prefill decides the model's next tokens,
+// so an opener from the wrong grammar teaches a shape the active parser cannot
+// read.
+import { host_pipeline_input } from "../host/runtime"
+import { resolve_tool_format } from "./tool-format"
+
+/**
+ * True when the currently selected provider+model declares
+ * `supports_assistant_prefill = true` in Harn's capability matrix.
+ *
+ * Returns `false` when no model is selected, when the lookup raises (unknown
+ * provider/model), or when the capability flag is absent. Pipelines treat
+ * this as the only legitimate gate for adding a `prefill:` field — checking
+ * provider strings is explicitly disallowed (see burin-code #406 / harn #1663).
+ */
+pub fn assistant_prefill_supported(harness: {env: HarnessEnv, llm: HarnessLlm}) -> bool {
+  const input = host_pipeline_input(harness.env) ?? {}
+  const provider = to_string(input?.selected_provider ?? "").trim()
+  const model = to_string(input?.selected_model ?? "").trim()
+  if !provider || !model {
+    return false
+  }
+  const caps = try {
+    harness.llm.provider_capabilities(provider, model)
+  } catch {
+    nil
+  }
+  return caps?.supports_assistant_prefill ?? false
+}
+
+/**
+ * Resolve the active tool-call wire format ("text" / "json" / "native"), or ""
+ * when nothing resolves. Delegates to the canonical resolver in
+ * `lib/runtime/tool-format.harn` so prefill suppression sees the SAME format
+ * the tool schema and edit-error examples do — including the catalog backstop:
+ * an empty runtime fact resolves to the selected model's REAL format (native /
+ * json), never "". Without that backstop a native model could slip past the
+ * suppression below and receive a `<tool_call>` text tag in its native channel.
+ *
+ * The pinned-format keys live on the pipeline input here (`selected_tool_format`
+ * / `tool_format`), so we hand the pipeline input in as the options dict; the
+ * shared resolver reads those exact keys, preserving the original precedence
+ * (pinned input → runtime introspection → selected-model catalog default).
+ */
+fn prefill_tool_format(harness: Harness) -> string {
+  return resolve_tool_format(harness, host_pipeline_input(harness.env) ?? {})
+}
+
+/**
+ * True when a prefill string carries text-format wire vocabulary — the
+ * `<tool_call>` / `<user_response>` tags that only the TEXT paradigm
+ * understands. A prefill physically decides the model's next tokens, so an
+ * opener from the wrong grammar teaches a shape the active parser cannot read.
+ * These strings therefore never reach a json or native channel verbatim; they
+ * are projected (json) or dropped (native) below. The `<done>` stop sentinel and
+ * the bare `{` / `[` structured openers are format-neutral and are intentionally
+ * NOT matched here.
+ */
+fn prefill_is_text_format_only(prefill_text: string) -> bool {
+  return prefill_text.contains("<tool_call>") || prefill_text.contains("<user_response>")
+}
+
+// The canonical assistant-turn opener for a tool call in each wire grammar.
+//
+// TEXT is the vocabulary the 27 pipeline call sites are written in, so it doubles
+// as the SPELLING OF THE INTENT "open a tool call": `call_opener_projection`
+// below translates it into whatever grammar the route actually runs. JSON is
+// pinned by Harn's own fenced-JSON contract (`agent/prompts/
+// tool_contract_json.harn.prompt`): "a line that is exactly ```tool". That label
+// is load-bearing — ```json / ```tool_code are drift spellings that a strict
+// reader does not accept as a call opener (harn#6752).
+const TEXT_CALL_OPENER: string = "<tool_call>\n"
+
+const JSON_CALL_OPENER: string = "```tool\n"
+
+/**
+ * The tool name a text-grammar opener pins, or "" when it only opens a generic
+ * call. `<tool_call>\nedit(` pins `edit`; `<tool_call>\n` pins nothing.
+ *
+ * Only a bare identifier counts. Anything else (an operator, a partial
+ * expression, whitespace) means the opener is not a simple "call THIS tool"
+ * intent, and the caller falls back to the generic block opener rather than
+ * projecting a guess into the model's mouth.
+ */
+fn call_opener_tool_name(call_text: string) -> string {
+  const head = call_text.split("(")[0] ?? ""
+  if !head || head != head.trim() {
+    return ""
+  }
+  const identifier_chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+  let index = 0
+  while index < len(head) {
+    if !identifier_chars.contains(head.substring(index, index + 1)) {
+      return ""
+    }
+    index = index + 1
+  }
+  return head
+}
+
+/**
+ * Project a text-grammar prefill into the opener the ACTIVE grammar's parser
+ * reads, or "" when that grammar has no equivalent.
+ *
+ * This is the one owner of per-grammar opener vocabulary. Call sites express the
+ * intent ("open a tool call", optionally "and call THIS tool") in text spelling;
+ * nothing outside this module decides what that intent looks like on the wire.
+ *
+ *   json   — the fenced block opener. A name-bearing opener keeps its tool
+ *            identity as the JSON `name` key and stops at `args`: the text
+ *            grammar's argument syntax (a bare expression, a `<<EOF` heredoc)
+ *            has no byte-compatible JSON analogue, so the model re-expresses the
+ *            arguments in the grammar it was actually taught. Stopping at the
+ *            colon also keeps the prefill free of trailing whitespace, which
+ *            some vendors reject on the final assistant turn.
+ *   native — "". The call channel is not in the assistant's content at all, so
+ *            there is no opener to anchor; any text we injected would arrive as
+ *            prose. This is the pre-existing suppression, unchanged.
+ *
+ * `<user_response>` has no json analogue either: Harn's fenced-JSON contract
+ * answers the user in plain text outside every block, so it projects to "".
+ */
+fn call_opener_projection(prefill_text: string, format: string) -> string {
+  if format != "json" || !prefill_text.starts_with(TEXT_CALL_OPENER) {
+    return ""
+  }
+  const tool_name = call_opener_tool_name(
+    prefill_text.substring(len(TEXT_CALL_OPENER), len(prefill_text)),
+  )
+  if !tool_name {
+    return JSON_CALL_OPENER
+  }
+  return JSON_CALL_OPENER + "{\"name\": \"" + tool_name + "\", \"args\":"
+}
+
+fn project_prefill_text(prefill_text: string, format: string) -> string {
+  if !prefill_is_text_format_only(prefill_text) {
+    return prefill_text
+  }
+  if !format || format == "text" {
+    return prefill_text
+  }
+  return call_opener_projection(prefill_text, format)
+}
+
+/**
+ * Return `prefill_text` projected into the active model's tool grammar, or the
+ * empty string when the model does not support assistant prefill at all.
+ * Callers that need the literal value (rather than a verdict/options dict) can
+ * use this directly:
+ *
+ *   let prefill = gated_prefill_text("<tool_call>\n")
+ *   if prefill {
+ *     ...
+ *   }
+ *
+ * Text-format wire tags never survive verbatim off the text path. On a json
+ * route they are translated to the fenced opener; on a native route (or when the
+ * tag has no analogue in the active grammar) they collapse to "". Format-neutral
+ * prefills — the `{` / `[` structured openers, the `<done>` sentinel — pass
+ * through on every grammar. The returned provider-facing value never ends in
+ * whitespace because Anthropic rejects that final assistant-message shape.
+ */
+pub fn gated_prefill_text(harness: Harness, prefill_text: string) -> string {
+  if !prefill_text || !assistant_prefill_supported(pick(harness, ["env", "llm"])) {
+    return ""
+  }
+  return project_prefill_text(prefill_text, prefill_tool_format(harness)).trim_end()
+}
+
+/**
+ * Add `prefill:` to a post-turn-callback verdict dict when the active model
+ * supports prefill. Returns `verdict` unchanged otherwise. The verdict's
+ * existing keys (`stop`, `message`, `next_options`, ...) are preserved.
+ *
+ * Use this at every site in `workflow/stage-policies.harn` that returns a
+ * brevity nudge — it keeps the prefill payload colocated with the message so
+ * the gating reads as a single shape.
+ */
+pub fn with_prefill(harness: Harness, verdict: dict, prefill_text: string) -> dict {
+  const gated = gated_prefill_text(harness, prefill_text)
+  if !gated {
+    return verdict
+  }
+  return verdict + {prefill: gated}
+}
+
+/**
+ * Add `prefill:` to an `llm_call` / `llm_call_structured` options dict when
+ * the active model supports prefill. Returns `options` unchanged otherwise.
+ * Mirrors `with_prefill` but for the options-dict carrier rather than the
+ * verdict-dict carrier.
+ */
+pub fn with_call_prefill(harness: Harness, options: dict, prefill_text: string) -> dict {
+  const gated = gated_prefill_text(harness, prefill_text)
+  if !gated {
+    return options
+  }
+  return options + {prefill: gated}
+}
+
+/**
+ * Return the natural opening character for a structured-output schema, so
+ * structured calls can anchor the assistant turn at the start of the expected
+ * JSON shape. Object schemas open with `{`, array schemas with `[`, anything
+ * else (string/number/bool/null/unknown) with the empty string.
+ *
+ * This is intentionally one character: pre-filling more (e.g. the first
+ * property name) would only work for one specific schema shape and is brittle
+ * across schema_retries; one character is enough to keep the model from
+ * prefacing the JSON with prose, which is the main failure mode this is for.
+ */
+pub fn json_schema_prefill_opener(schema: dict) -> string {
+  const kind = to_string(schema?.type ?? "").trim().lower()
+  if kind == "object" {
+    return "{"
+  }
+  if kind == "array" {
+    return "["
+  }
+  return ""
+}
+
+/**
+ * Convenience for structured-call sites: gate the schema opener on the active
+ * model and merge it into `options`. No-op when the schema is not object/array
+ * or when the active model does not support prefill.
+ */
+pub fn with_structured_prefill(harness: Harness, options: dict, schema: dict) -> dict {
+  const opener = json_schema_prefill_opener(schema)
+  if !opener {
+    return options
+  }
+  return with_call_prefill(harness, options, opener)
+}

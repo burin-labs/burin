@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "description": "Repository gates that read a cache only a network fetch can fill. The unconfined fixture warm runs each matching fetch with the fixture's toolchain env, so the cache lands where the sandboxed agent, which has no network, later reads it.",
+  "warms": [
+    {
+      "id": "cargo-deny-advisory-db",
+      "marker": "deny.toml",
+      "command": "cargo deny fetch db",
+      "note": "cargo-deny keeps advisory databases under $CARGO_HOME/advisory-dbs; `cargo deny check` opens an existing database when its own fetch fails offline."
+    }
+  ]
+}

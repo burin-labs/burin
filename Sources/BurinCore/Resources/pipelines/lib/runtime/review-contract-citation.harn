@@ -1,0 +1,69 @@
+/**
+ * The documented contract a finding says the change breaks, cited from the head.
+ *
+ * bc#10059. On #10357 the change raised a cap from 40 to 100 and rewrote the
+ * review documentation to say so, and the reviewer blocked it because "the
+ * contract requires fewer than 40": it held the change to the base copy of the
+ * contract the change itself had just updated. #10396 lost five rounds the same
+ * way. A pull request that edits the contract it implements is judged against
+ * its own updated text, so a cited contract line must exist at the head, and a
+ * line only the change's removed side carries is refused with that reason.
+ */
+import { as_dict } from "../types/coerce"
+import { DiffLine } from "./review-anchor"
+
+/** A contract line a finding cites: the file that states it and the line, copied exactly. */
+pub struct ReviewContractCitation {
+  file: string
+  quote: string
+}
+
+/** Read `contract` from a model emit or a staged row; absent reads as no citation. */
+pub fn normalize_review_contract_citation(raw: unknown) -> ReviewContractCitation {
+  const contract = as_dict(as_dict(raw)?.contract)
+  return ReviewContractCitation {
+    file: to_string(contract?.file ?? "").trim(),
+    quote: (to_string(contract?.quote ?? "").trim().split("\n")[0] ?? "").trim(),
+  }
+}
+
+fn same_file(entry: string, file: string) -> bool {
+  return entry == file || entry.ends_with("/${file}") || file.ends_with("/${entry}")
+}
+
+/** Why this citation cannot stand, or "" when the head states it. */
+pub fn review_contract_refusal(
+  fs: HarnessFs,
+  diff_lines: list<DiffLine>,
+  citation: ReviewContractCitation,
+) -> string {
+  if citation.file == "" && citation.quote == "" {
+    return ""
+  }
+  if citation.file == "" || citation.quote == "" {
+    return "`contract` needs both `file` and `quote`: the document that states the contract and "
+      + "the line, copied from the head"
+  }
+  let removed = false
+  for entry in diff_lines {
+    if !same_file(entry.file, citation.file) || !entry.text.contains(citation.quote) {
+      continue
+    }
+    if entry.is_new {
+      return ""
+    }
+    removed = true
+  }
+  if removed {
+    return fs.render_prompt(
+      "prompts/review-contract-citation/this-pull-request-rewrote-the-contract.harn.prompt",
+      {file: citation.file},
+    )
+  }
+  const read = fs.read_text_result(citation.file)
+  if is_ok(read) && to_string(unwrap(read) ?? "").contains(citation.quote) {
+    return ""
+  }
+  return "the contract line you cite does not appear in the head copy of ${citation.file}; copy it "
+    + "from the file as it stands at this head"
+}

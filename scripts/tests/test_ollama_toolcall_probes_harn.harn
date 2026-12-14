@@ -1,0 +1,59 @@
+import {
+  merge_native_chat_ndjson,
+  raw_generate_payload,
+  summarize_chat_response,
+  summarize_generate_response,
+  summarize_native_chat_response,
+} from "../lib/ollama-toolcall-probes"
+
+pipeline test_chat_summary_reports_empty_tool_drop() {
+  const resp = {choices: [{finish_reason: "stop", message: {content: "", tool_calls: []}}]}
+  assert(
+    summarize_chat_response(resp) == "finish=stop  |  content=<EMPTY>",
+    "empty OpenAI shim response is explicit",
+  )
+}
+
+pipeline test_chat_summary_keeps_tool_calls() {
+  const resp = {
+    choices: [
+      {
+        finish_reason: "tool_calls",
+        message: {content: "", tool_calls: [{function: {name: "edit", arguments: "{}"}}]},
+      },
+    ],
+  }
+  const summary = summarize_chat_response(resp)
+  assert(summary.contains("finish=tool_calls"), "finish reason rendered")
+  assert(summary.contains("tool_calls="), "tool calls rendered")
+}
+
+pipeline test_native_ndjson_merges_stream() {
+  const body = json_stringify({message: {content: "hel", tool_calls: []}, done: false}) + "\n"
+    + json_stringify(
+      {
+        message: {content: "lo", tool_calls: [{function: {name: "edit"}}]},
+        done: true,
+        done_reason: "stop",
+      },
+    )
+    + "\n"
+  const merged = merge_native_chat_ndjson(body)
+  assert(merged.content == "hello", "content chunks merge")
+  assert(len(merged.tool_calls) == 1, "tool calls merge")
+  assert(merged.done_reason == "stop", "done reason captured")
+  assert(
+    summarize_native_chat_response(merged).contains("content=\"hello\""),
+    "native summary renders merged content",
+  )
+}
+
+pipeline test_generate_payload_uses_raw_burin_prefill() {
+  const payload = raw_generate_payload("qwen-test")
+  assert(payload.model == "qwen-test", "model preserved")
+  assert(payload.prompt.contains("<tool_call>edit({"), "raw prompt carries Burin text tool call")
+  assert(
+    summarize_generate_response({response: "ok"}) == "response=\"ok\"",
+    "generate summary renders response",
+  )
+}

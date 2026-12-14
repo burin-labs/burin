@@ -1,0 +1,771 @@
+import { estimate_text_tokens } from "std/llm/budget"
+import {
+  default_skill_card_budget_tokens,
+  merged_skill_registry,
+  merged_skill_registry_from_host_entries,
+  skill_activation_report,
+} from "../../context/skill-activation"
+import { skill_dogfood_evidence_index, skill_dogfood_overall_status } from "./evidence-index"
+import { skill_dogfood_fixtures, write_skill_dogfood_fixture } from "./fixtures"
+import {
+  run_headless_skill_probe,
+  skill_dogfood_probe_mode,
+  skill_dogfood_probe_repeat_count,
+  summarize_headless_skill_probes,
+} from "./live-evidence"
+
+const CARD_BUDGET_TOKENS = default_skill_card_budget_tokens()
+
+fn contains_all(haystack: list, needles: list) -> list {
+  let missing: list = []
+  for needle in needles ?? [] {
+    const value = to_string(needle ?? "")
+    if value != "" && !(haystack ?? []).contains(value) {
+      missing = missing + [value]
+    }
+  }
+  return missing
+}
+
+fn rendered_skill_names(cards: string, candidates: list) -> list {
+  let out: list = []
+  for candidate in candidates ?? [] {
+    const name = to_string(candidate ?? "")
+    if name != "" && !out.contains(name) && (cards ?? "").contains("`${name}`") {
+      out = out + [name]
+    }
+  }
+  return out
+}
+
+fn concat_unique(a: list, b: list) -> list {
+  let out: list = []
+  for item in (a ?? []) + (b ?? []) {
+    const value = to_string(item ?? "")
+    if value != "" && !out.contains(value) {
+      out = out + [value]
+    }
+  }
+  return out
+}
+
+fn host_entry_names(entries: list) -> list {
+  let names: list = []
+  for entry in entries ?? [] {
+    const name = to_string(entry?.name ?? "").trim()
+    if name && !names.contains(name) {
+      names = names + [name]
+    }
+  }
+  return names
+}
+
+fn rejected_present(rendered: list, rejected: list) -> list {
+  let out: list = []
+  for name in rejected ?? [] {
+    const value = to_string(name ?? "")
+    if value != "" && (rendered ?? []).contains(value) {
+      out = out + [value]
+    }
+  }
+  return out
+}
+
+fn body_leaks(cards: string, forbidden_phrases: list) -> list {
+  let out: list = []
+  for phrase in forbidden_phrases ?? [] {
+    const value = to_string(phrase ?? "")
+    if value != "" && (cards ?? "").contains(value) {
+      out = out + [value]
+    }
+  }
+  return out
+}
+
+fn load_skill_hint_ok(cards: string, expected: list) -> bool {
+  const has_cards = (cards ?? "").trim() != ""
+  if len(expected ?? []) == 0 {
+    return !has_cards || !(cards ?? "").contains("load_skill({ name:")
+  }
+  return has_cards && (cards ?? "").contains("load_skill({ name: \"<skill-id>\" })")
+}
+
+fn fixture_status(row: dict) -> string {
+  if len(row?.missing_expected ?? []) > 0 {
+    return "fail"
+  }
+  if len(row?.unexpected_cards ?? []) > 0 {
+    return "fail"
+  }
+  if len(row?.body_leaks ?? []) > 0 {
+    return "fail"
+  }
+  if !(row?.load_skill_hint_ok ?? false) {
+    return "fail"
+  }
+  if !(row?.within_card_budget ?? false) {
+    return "fail"
+  }
+  return "pass"
+}
+
+fn score_fixture(harness: Harness, work_root: string, fixture: dict) -> dict {
+  const started = harness.clock.monotonic_ms()
+  const project = write_skill_dogfood_fixture(harness.fs, work_root, fixture)
+  const task_text = to_string(fixture?.task ?? "")
+  const host_entries = fixture?.host_entries ?? []
+  const host_names = host_entry_names(host_entries)
+  const registry = if len(host_entries) > 0 {
+    merged_skill_registry_from_host_entries(harness, host_entries)
+  } else {
+    merged_skill_registry(harness)
+  }
+  const activation = skill_activation_report(
+    harness,
+    registry,
+    project,
+    CARD_BUDGET_TOKENS,
+    host_names,
+    nil,
+    fixture?.expected_skill_ids ?? [],
+  )
+  const selected = concat_unique(activation?.detected_names ?? [], activation?.external_names ?? [])
+  const cards = to_string(activation?.cards ?? "")
+  const expected = fixture?.expect ?? []
+  const rejected = fixture?.reject ?? []
+  const candidate_names = concat_unique(
+    concat_unique(concat_unique(expected, rejected), selected),
+    activation?.suppressed_external_names ?? [],
+  )
+  const rendered = rendered_skill_names(cards, candidate_names)
+  const card_tokens = estimate_text_tokens(cards)
+  const row = {
+    id: fixture?.id,
+    task: task_text,
+    project_root: project,
+    expected: expected,
+    selected: selected,
+    activation_rendered: activation?.rendered_names ?? [],
+    activation_omitted: activation?.omitted_names ?? [],
+    activation_external: activation?.external_names ?? [],
+    activation_suppressed_external: activation?.suppressed_external_names ?? [],
+    activation_missing_registry: activation?.missing_registry_names ?? [],
+    activation_reasons: activation?.activation_reasons ?? {},
+    activation_suppressed_reasons: activation?.suppressed_card_reasons ?? {},
+    activation_total_candidates: activation?.total_candidates ?? 0,
+    rendered: rendered,
+    missing_expected: contains_all(rendered, expected),
+    missing_selected: contains_all(selected, expected),
+    unexpected_cards: rejected_present(rendered, rejected),
+    body_leaks: body_leaks(cards, fixture?.forbidden_phrases ?? []),
+    load_skill_hint_ok: load_skill_hint_ok(cards, expected),
+    card_tokens: card_tokens,
+    within_card_budget: card_tokens <= CARD_BUDGET_TOKENS,
+    card_bytes: len(cards),
+    elapsed_ms: harness.clock.monotonic_ms() - started,
+  }
+  return row + {status: fixture_status(row)}
+}
+
+fn summarize(rows: list) -> dict {
+  const total = len(rows ?? [])
+  let passed = 0
+  let token_total = 0
+  let max_tokens = 0
+  let elapsed_total = 0
+  let failures: list = []
+  for row in rows ?? [] {
+    if row?.status == "pass" {
+      passed = passed + 1
+    } else {
+      failures = failures + [row?.id ?? "unknown"]
+    }
+    const tokens = to_int(row?.card_tokens) ?? 0
+    token_total = token_total + tokens
+    if tokens > max_tokens {
+      max_tokens = tokens
+    }
+    elapsed_total = elapsed_total + (to_int(row?.elapsed_ms) ?? 0)
+  }
+  return {
+    total: total,
+    passed: passed,
+    failed: total - passed,
+    failures: failures,
+    pass_rate: if total == 0 {
+      0.0
+    } else {
+      to_float(passed) / to_float(total)
+    },
+    mean_card_tokens: if total == 0 {
+      0
+    } else {
+      token_total / total
+    },
+    max_card_tokens: max_tokens,
+    total_elapsed_ms: elapsed_total,
+    status: if total > 0 && passed == total {
+      "pass"
+    } else {
+      "fail"
+    },
+  }
+}
+
+pub type SkillDogfoodReportArtifactPaths = {
+  artifact_dir: string,
+  report_json_path: string,
+  report_markdown_path: string,
+}
+
+pub fn skill_dogfood_report_artifact_paths(
+  artifact_dir: string,
+) -> SkillDogfoodReportArtifactPaths {
+  const root = path_normalize(artifact_dir)
+  return {
+    artifact_dir: root,
+    report_json_path: path_join(root, "report.json"),
+    report_markdown_path: path_join(root, "report.md"),
+  }
+}
+
+fn option_string(options: dict, name: string, fallback: string = "") -> string {
+  const value = to_string(options[name] ?? fallback).trim()
+  return value ? value : fallback
+}
+
+fn option_positive_int(options: dict, name: string, fallback: int) -> int {
+  const value = to_int(options[name]) ?? fallback
+  return if value > 0 {
+    value
+  } else {
+    fallback
+  }
+}
+
+pub fn skill_dogfood_run_profile(options: dict = {}, fixture_count: int = 0) -> dict {
+  const mode = skill_dogfood_probe_mode(options)
+  const repeat = if mode == "off" {
+    0
+  } else {
+    skill_dogfood_probe_repeat_count(options, mode)
+  }
+  const model = option_string(options, "model", "")
+  const timeout_seconds = option_positive_int(options, "timeout_seconds", 180)
+  const headless_fixture = option_string(options, "fixture", "zsh-worktree-agent-rules")
+  const skill_name = option_string(options, "skill_name", "zsh-scripting")
+  const headless_binary = option_string(options, "headless_binary", "")
+  return {
+    schema_version: 1,
+    kind: "skill_dogfood_run_profile",
+    suites: {
+      deterministic_selection: {enabled: true, fixture_count: fixture_count},
+      mock_headless_lifecycle: {
+        enabled: mode == "mock_headless",
+        repeat: if mode == "mock_headless" {
+          repeat
+        } else {
+          0
+        },
+      },
+      live_headless_quality: {
+        enabled: mode == "live_headless",
+        repeat: if mode == "live_headless" {
+          repeat
+        } else {
+          0
+        },
+        model: model,
+      },
+      prompt_cache_repeat: {
+        enabled: mode == "live_headless" && repeat >= 2,
+        repeat: if mode == "live_headless" {
+          repeat
+        } else {
+          0
+        },
+      },
+    },
+    headless_probe: {
+      mode: mode,
+      fixture: headless_fixture,
+      skill_name: skill_name,
+      model: model,
+      repeat: repeat,
+      timeout_seconds: timeout_seconds,
+      headless_binary: headless_binary,
+    },
+    model_matrix: if model {
+      [{model: model, mode: mode}]
+    } else {
+      []
+    },
+    budget_limits: {timeout_seconds: timeout_seconds, repeat_cap: 5},
+    artifact_retention: {
+      strategy: "report_artifact_dir",
+      raw_headless_artifacts: mode != "off",
+      canonical_session_store: mode != "off",
+      raw_llm_jsonl: mode != "off",
+    },
+  }
+}
+
+fn attach_report_artifacts_to_profile(profile: dict, report_artifacts: dict) -> dict {
+  if profile == {} || report_artifacts == {} {
+    return profile
+  }
+  return profile
+    + {
+      artifact_retention: (profile?.artifact_retention ?? {})
+        + {
+          artifact_dir: report_artifacts?.artifact_dir ?? "",
+          report_json_path: report_artifacts?.report_json_path ?? "",
+          report_markdown_path: report_artifacts?.report_markdown_path ?? "",
+        },
+    }
+}
+
+pub fn finalize_skill_dogfood_report(report: dict, report_artifacts: dict = {}) -> dict {
+  const base = if report_artifacts != {} {
+    report + {report_artifacts: report_artifacts}
+  } else {
+    report
+  }
+  const with_profile = base
+    + {run_profile: attach_report_artifacts_to_profile(base?.run_profile ?? {}, report_artifacts)}
+  return with_profile
+    + {evidence_index: skill_dogfood_evidence_index(with_profile, CARD_BUDGET_TOKENS)}
+}
+
+pub fn write_skill_dogfood_report_artifacts(
+  fs: HarnessFs,
+  report: dict,
+  report_artifacts: dict,
+) -> nil {
+  fs.mkdir(report_artifacts.artifact_dir, true)
+  fs.write_text(report_artifacts.report_json_path, json_stringify_pretty(report) + "\n")
+  fs.write_text(report_artifacts.report_markdown_path, render_skill_dogfood_markdown(report))
+  return nil
+}
+
+/** Run the deterministic skill-selection dogfood suite against production activation code. */
+pub fn run_skill_dogfood_report(harness: Harness, options: dict = {}) -> dict {
+  const fixtures = skill_dogfood_fixtures()
+  const work_root = if to_string(options?.work_root ?? "").trim() != "" {
+    to_string(options.work_root)
+  } else {
+    path_join(harness.fs.cwd(), ".burin", "tmp", "skill-dogfood-" + harness.random.uuid())
+  }
+  harness.fs.mkdir(work_root, true)
+  let rows: list = []
+  for fixture in fixtures {
+    rows = rows + [score_fixture(harness, work_root, fixture)]
+  }
+  const live_model_trials = run_headless_skill_probe(harness, fixtures, options)
+  const live_summary = summarize_headless_skill_probes(live_model_trials)
+  const report = {
+    schema_version: 1,
+    kind: "skill_dogfood_report",
+    source: "production skill_activation_report",
+    work_root: work_root,
+    card_budget_tokens: CARD_BUDGET_TOKENS,
+    run_profile: skill_dogfood_run_profile(options, len(fixtures)),
+    live_model_trials: live_model_trials,
+    live_model_trials_summary: live_summary,
+    live_model_trials_note: if len(live_model_trials) == 0 {
+      "Default report is deterministic and out-of-loop. Pass --headless-probe for a no-provider mocked in-loop load_skill probe, or --live-headless only after acquiring the eval/headless lane."
+    } else {
+      "Headless probe rows audit the in-loop load_skill lifecycle, conversation artifacts, raw LLM JSONL, transcript quality, usage/cache counters, and pre-turn activation eligibility."
+    },
+    rows: rows,
+  }
+  return finalize_skill_dogfood_report(report + {summary: summarize(rows)})
+}
+
+fn inline_list(values: list) -> string {
+  if len(values ?? []) == 0 {
+    return "-"
+  }
+  return join((values ?? []).map({ value -> "`" + to_string(value) + "`" }), ", ")
+}
+
+fn inline_evidence(reasons: dict, names: list) -> string {
+  let out: list = []
+  for name in names ?? [] {
+    const skill_name = to_string(name ?? "")
+    const first_reason = to_string((reasons[skill_name] ?? [])[0] ?? "")
+    if skill_name != "" && first_reason != "" {
+      out = out + ["`" + skill_name + "`: " + first_reason]
+    }
+  }
+  if len(out) == 0 {
+    return "-"
+  }
+  return join(out, "<br>")
+}
+
+fn prompt_cache_bucket_summary(buckets: dict) -> string {
+  if buckets == {} {
+    return "-"
+  }
+  return "effective "
+    + to_string(buckets?.cache_effective_run_count ?? 0)
+    + ", supported-miss "
+    + to_string(buckets?.cache_supported_miss_run_count ?? 0)
+    + ", unsupported-zero "
+    + to_string(buckets?.cache_unsupported_zero_read_run_count ?? 0)
+    + ", unknown-zero "
+    + to_string(buckets?.cache_support_unknown_zero_read_run_count ?? 0)
+    + ", no-prompt "
+    + to_string(buckets?.cache_no_prompt_tokens_run_count ?? 0)
+}
+
+fn prompt_cache_warning_summary(warnings: list) -> string {
+  if len(warnings ?? []) == 0 {
+    return "-"
+  }
+  return join(
+    (warnings ?? []).map(
+      { item ->
+        "`" + to_string(item?.id ?? "unknown") + "`: " + to_string(item?.warning ?? item ?? "")
+      },
+    ),
+    "<br>",
+  )
+}
+
+fn prompt_cache_repeat_probe_summary_cell(probe: dict) -> string {
+  if probe == {} {
+    return "-"
+  }
+  return "`"
+    + to_string(probe?.status ?? "unknown")
+    + "` live "
+    + to_string(probe?.live_runs ?? 0)
+    + ", repeat "
+    + to_string(probe?.max_trial_total ?? 0)
+    + ", stable project `"
+    + to_string(probe?.stable_project_root ?? false)
+    + "`, effective-after-first "
+    + to_string(probe?.cache_effective_after_first ?? 0)
+    + ", warnings "
+    + inline_list(probe?.warnings ?? [])
+}
+
+fn run_profile_summary_cell(profile: dict) -> string {
+  if profile == {} {
+    return "-"
+  }
+  const headless = profile?.headless_probe ?? {}
+  return "headless `"
+    + to_string(headless?.mode ?? "off")
+    + "`, fixture `"
+    + to_string(headless?.fixture ?? "")
+    + "`, repeat "
+    + to_string(headless?.repeat ?? 0)
+    + ", timeout "
+    + to_string(headless?.timeout_seconds ?? 0)
+    + "s"
+}
+
+fn id_issue_summary(items: list) -> string {
+  if len(items ?? []) == 0 {
+    return "-"
+  }
+  return join(
+    (items ?? []).map(
+      { item ->
+        const id = to_string(item?.id ?? "unknown")
+        const warning = to_string(item?.warning ?? "")
+        if warning {
+          "`" + id + "`: " + warning
+        } else {
+          "`" + id + "`: "
+            + join((item?.failures ?? []).map({ value -> to_string(value ?? "") }), "+")
+        }
+      },
+    ),
+    "<br>",
+  )
+}
+
+fn transcript_quality_cell(row: dict) -> string {
+  const quality = row?.transcript_quality ?? {}
+  if quality == {} {
+    return "-"
+  }
+  const expected = len(quality?.expected_answer_markers ?? [])
+  const missing = len(quality?.missing_answer_markers ?? [])
+  const matched = expected - missing
+  return "`"
+    + to_string(quality?.status ?? "unknown")
+    + "` markers "
+    + to_string(matched)
+    + "/"
+    + to_string(expected)
+    + ", raw "
+    + to_string(quality?.llm_artifact?.records ?? 0)
+    + " rec, leaks "
+    + inline_list(quality?.visible_protocol_leaks ?? [])
+}
+
+fn append_headless_artifact_files(lines: list, files: list) -> list {
+  if len(files ?? []) == 0 {
+    return lines
+  }
+  let out = lines
+    + [
+      "",
+      "### Headless Artifact Files",
+      "",
+      "| Fixture | Mode | Artifact Dir | Session Store | LLM JSONL |",
+      "| --- | --- | --- | --- | --- |",
+    ]
+  for file in files ?? [] {
+    out = out
+      + [
+        "| `"
+          + to_string(file?.id ?? "unknown")
+          + "` | `"
+          + to_string(file?.mode ?? "")
+          + "` | `"
+          + to_string(file?.artifact_dir ?? "")
+          + "` | `"
+          + to_string(file?.session_store_path ?? "")
+          + "` | `"
+          + to_string(file?.llm_artifact_path ?? "")
+          + "` |",
+      ]
+  }
+  return out
+}
+
+fn append_raw_artifact_paths(lines: list, artifacts: list) -> list {
+  if len(artifacts ?? []) == 0 {
+    return lines
+  }
+  let out = lines
+    + [
+      "",
+      "### Raw Evidence Artifacts",
+      "",
+      "| ID | Mode | Kind | Path |",
+      "| --- | --- | --- | --- |",
+    ]
+  for artifact in artifacts ?? [] {
+    out = out
+      + [
+        "| `"
+          + to_string(artifact?.id ?? "unknown")
+          + "` | `"
+          + to_string(artifact?.mode ?? "")
+          + "` | `"
+          + to_string(artifact?.kind ?? "")
+          + "` | `"
+          + to_string(artifact?.path ?? "")
+          + "` |",
+      ]
+  }
+  return out
+}
+
+/** Human-readable Markdown for the report artifact. */
+pub fn render_skill_dogfood_markdown(report: dict) -> string {
+  let lines = [
+    "# Skill Dogfood Report",
+    "",
+    "- Overall status: `"
+      + to_string(report?.evidence_index?.overall_status ?? skill_dogfood_overall_status(report))
+      + "`",
+    "- Deterministic fixtures: `"
+      + to_string(report?.summary?.status ?? "unknown")
+      + "` ("
+      + to_string(report?.summary?.passed ?? 0)
+      + "/"
+      + to_string(report?.summary?.total ?? 0)
+      + " passing)",
+    "- Mean card tokens: " + to_string(report?.summary?.mean_card_tokens ?? 0),
+    "- Max card tokens: " + to_string(report?.summary?.max_card_tokens ?? 0),
+    "- Work root: `" + to_string(report?.work_root ?? "") + "`",
+    "- Run profile: "
+      + run_profile_summary_cell(report?.evidence_index?.run_profile ?? report?.run_profile ?? {}),
+    "- Headless probes: `"
+      + to_string(report?.live_model_trials_summary?.status ?? "skipped")
+      + "` ("
+      + to_string(report?.live_model_trials_summary?.passed ?? 0)
+      + "/"
+      + to_string(report?.live_model_trials_summary?.total ?? 0)
+      + " passing)",
+    "",
+    "## Evidence Index",
+    "",
+    "- Card budget: "
+      + to_string(
+        report?.evidence_index?.deterministic?.max_card_tokens ?? report?.summary?.max_card_tokens
+          ?? 0,
+      )
+      + "/"
+      + to_string(
+        report?.evidence_index?.deterministic?.card_budget_tokens ?? report?.card_budget_tokens
+          ?? CARD_BUDGET_TOKENS,
+      )
+      + " tokens, within budget: `"
+      + to_string(report?.evidence_index?.deterministic?.within_card_budget ?? false)
+      + "`",
+    "- Headless load_skill events: "
+      + to_string(report?.evidence_index?.headless?.load_skill_events_seen ?? 0)
+      + "/"
+      + to_string(report?.evidence_index?.headless?.total ?? 0)
+      + "; readable session stores: "
+      + to_string(report?.evidence_index?.headless?.session_stores_readable ?? 0)
+      + "/"
+      + to_string(report?.evidence_index?.headless?.total ?? 0)
+      + "; canonical events: "
+      + to_string(report?.evidence_index?.headless?.session_events ?? 0),
+    "- Usage/cache: "
+      + to_string(report?.evidence_index?.headless?.input_tokens ?? 0)
+      + " input, "
+      + to_string(report?.evidence_index?.headless?.output_tokens ?? 0)
+      + " output, cache "
+      + to_string(report?.evidence_index?.headless?.cache_read_tokens ?? 0)
+      + "/"
+      + to_string(report?.evidence_index?.headless?.cache_write_tokens ?? 0)
+      + "; evidence JSON tokens: "
+      + to_string(report?.evidence_index?.headless?.estimated_context_tokens ?? 0),
+    "- Prompt cache observations: "
+      + prompt_cache_bucket_summary(
+        report?.evidence_index?.headless?.prompt_cache_observations ?? {},
+      ),
+    "- Prompt cache repeat probe: "
+      + prompt_cache_repeat_probe_summary_cell(
+        report?.evidence_index?.headless?.prompt_cache_repeat_probe ?? {},
+      ),
+    "- Prompt cache warnings: "
+      + prompt_cache_warning_summary(report?.evidence_index?.headless?.prompt_cache_warnings ?? []),
+    "- Transcript quality: "
+      + to_string(report?.evidence_index?.headless?.transcript_quality_passed ?? 0)
+      + "/"
+      + to_string(report?.evidence_index?.headless?.total ?? 0)
+      + " passing; failures: "
+      + id_issue_summary(report?.evidence_index?.headless?.transcript_quality_failures ?? [])
+      + "; warnings: "
+      + id_issue_summary(report?.evidence_index?.headless?.transcript_quality_warnings ?? []),
+  ]
+  lines = append_headless_artifact_files(
+    lines,
+    report?.evidence_index?.headless?.artifact_files ?? [],
+  )
+  lines = append_raw_artifact_paths(lines, report?.evidence_index?.artifacts?.raw ?? [])
+  if to_string(report?.report_artifacts?.report_markdown_path ?? "").trim() != ""
+    || to_string(report?.report_artifacts?.report_json_path ?? "").trim()
+      != "" {
+    lines = lines
+      + [
+        "- Report artifacts: `"
+          + to_string(report?.report_artifacts?.report_markdown_path ?? "")
+          + "` and `"
+          + to_string(report?.report_artifacts?.report_json_path ?? "")
+          + "`",
+      ]
+  }
+  lines = lines
+    + [
+      "",
+      "| Fixture | Status | Expected Rendered | Evidence | Omitted | Skipped External | Missing | Registry Gaps | Unexpected | Body Leaks | Tokens |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---: |",
+    ]
+  for row in report?.rows ?? [] {
+    lines = lines
+      + [
+        "| `"
+          + to_string(row?.id ?? "")
+          + "` | `"
+          + to_string(row?.status ?? "")
+          + "` | "
+          + inline_list(row?.rendered ?? [])
+          + " | "
+          + inline_evidence(row?.activation_reasons ?? {}, row?.rendered ?? [])
+          + " | "
+          + inline_list(row?.activation_omitted ?? [])
+          + " | "
+          + inline_evidence(
+            row?.activation_suppressed_reasons ?? {},
+            row?.activation_suppressed_external ?? [],
+          )
+          + " | "
+          + inline_list(row?.missing_expected ?? [])
+          + " | "
+          + inline_list(row?.activation_missing_registry ?? [])
+          + " | "
+          + inline_list(row?.unexpected_cards ?? [])
+          + " | "
+          + inline_list(row?.body_leaks ?? [])
+          + " | "
+          + to_string(row?.card_tokens ?? 0)
+          + " |",
+      ]
+  }
+  if len(report?.live_model_trials ?? []) > 0 {
+    lines = lines
+      + [
+        "",
+        "## Headless Skill Probes",
+        "",
+        "| Fixture | Mode | Status | Skill | Activation | Load Body | Conversation | Usage | Prompt Cache | Transcript Quality | Failures |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      ]
+    for row in report?.live_model_trials ?? [] {
+      const load_body = if row?.load_skill_event_seen {
+        "yes"
+      } else {
+        "no"
+      }
+      lines = lines
+        + [
+          "| `"
+            + to_string(row?.id ?? "")
+            + " #"
+            + to_string(row?.trial_index ?? 1)
+            + "/"
+            + to_string(row?.trial_total ?? 1)
+            + "` | `"
+            + to_string(row?.mode ?? "")
+            + "` | `"
+            + to_string(row?.status ?? "")
+            + "` | `"
+            + to_string(row?.skill_name ?? "")
+            + "` | "
+            + inline_list(row?.activation_rendered ?? [])
+            + " | "
+            + load_body
+            + " | "
+            + to_string(row?.conversation?.message_count ?? 0)
+            + " msg / "
+            + to_string(row?.conversation?.event_records ?? 0)
+            + " events | "
+            + to_string(row?.usage?.input_tokens ?? 0)
+            + " in, "
+            + to_string(row?.usage?.output_tokens ?? 0)
+            + " out, cache "
+            + to_string(row?.usage?.cache_read_tokens ?? 0)
+            + "/"
+            + to_string(row?.usage?.cache_write_tokens ?? 0)
+            + " | "
+            + "`"
+            + to_string(row?.prompt_cache?.observation ?? "unknown")
+            + "` "
+            + to_string(row?.prompt_cache?.cache_hit_ratio ?? "-")
+            + " ("
+            + to_string(row?.prompt_cache?.provider ?? "")
+            + "/"
+            + to_string(row?.prompt_cache?.model_id ?? "")
+            + ") | "
+            + transcript_quality_cell(row)
+            + " | "
+            + inline_list(row?.failures ?? [])
+            + " |",
+        ]
+    }
+  }
+  return join(lines, "\n") + "\n"
+}

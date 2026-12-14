@@ -1,0 +1,43 @@
+import {
+  edit_artifact_advisory,
+  is_advisory_detail,
+  is_zig_multiline_line,
+  stray_backslash_message,
+  strip_stray_heredoc_wrapper,
+  validate_edit_content,
+  validate_new_file_content,
+  whole_body_leaked_heredoc_error,
+} from "../../pipelines/lib/tools/edit-validate"
+
+pipeline test_incremental_source_defers_to_the_installed_compiler(harness: Harness) {
+  const broken = "package main\nfunc main() {\n  value := 1\n  _ = value\n"
+  assert_eq(validate_new_file_content(harness, broken, "go"), "")
+  assert_eq(validate_edit_content(harness, "func f() {}", "} else {", "swift"), "")
+}
+
+pipeline test_tool_artifacts_keep_precise_feedback(harness: Harness) {
+  const heredoc = validate_new_file_content(harness, "<<EOF\nconst x = 1;\n", "js")
+  assert(is_advisory_detail(heredoc))
+  assert(heredoc.contains("heredoc"), heredoc)
+  const backslash = edit_artifact_advisory("\\\nconst x = 1;\n")
+  assert(is_advisory_detail(backslash))
+  assert(backslash.contains("backslash"), backslash)
+  assert_eq(edit_artifact_advisory("let x = a << 2;\nlet y = stream << value;\n"), "")
+  assert_eq(edit_artifact_advisory("#define FOO(a) \\\n  do(a)\n"), "")
+  assert(whole_body_leaked_heredoc_error("<<EOF\nEOF\n") != "")
+  const zig = "test \"x\" {\n        \\\\hello world\n}\n"
+  assert(is_zig_multiline_line("        \\\\hello world", "zig"))
+  assert_eq(stray_backslash_message(zig, 2, "zig"), "")
+  assert_eq(edit_artifact_advisory(zig, "zig"), "")
+  assert(!is_advisory_detail(validate_new_file_content(harness, "<<EOF\nEOF\n", "js")))
+}
+
+pipeline test_wrapper_tolerance_preserves_source_and_refuses_to_empty_it() {
+  const stripped = strip_stray_heredoc_wrapper("<<EOF\nconst x = 1;\nEOF\n")
+  assert_eq(stripped.content, "const x = 1;\n")
+  assert(stripped.note != "")
+  const shift = "let x = a << 2;\n"
+  assert_eq(strip_stray_heredoc_wrapper(shift).content, shift)
+  const empty = "<<EOF\nEOF\n"
+  assert_eq(strip_stray_heredoc_wrapper(empty).content, empty)
+}

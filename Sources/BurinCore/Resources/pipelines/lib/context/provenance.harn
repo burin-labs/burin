@@ -1,0 +1,86 @@
+/**
+ * Model-visible provenance for an ambient fact. The source catalog owns the
+ * cautious default; a producer may upgrade confidence only from its own
+ * measured receipt. An unknown observation time stays unknown, not current.
+ */
+pub type ContextFactSource = "scan" \
+  | "enrichment" \
+  | "skill card" \
+  | "gotcha" \
+  | "diagnostic" \
+  | "index" \
+  | "grounding lookup"
+
+pub type ContextFactConfidence = "verified" | "partial" | "unknown"
+
+/** The body and the evidence needed to qualify it at model-render time. */
+pub struct ContextFact {
+  source: ContextFactSource
+  body: string
+  observed_at?: string
+  confidence?: ContextFactConfidence
+}
+
+/** A conservative confidence default for each kind of ambient context. */
+pub fn context_fact_default_confidence(source: ContextFactSource) -> ContextFactConfidence {
+  match source {
+    "scan" -> { return "partial" }
+    "enrichment" -> { return "partial" }
+    "skill card" -> { return "partial" }
+    "gotcha" -> { return "partial" }
+    "diagnostic" -> { return "unknown" }
+    "index" -> { return "partial" }
+    "grounding lookup" -> { return "partial" }
+    _ -> { return "unknown" }
+  }
+}
+
+/** Render one non-empty fact and its caveat through the same interface. */
+pub fn render_context_fact(fact: ContextFact) -> string {
+  const content = (fact.body ?? "").trim()
+  if content == "" {
+    return ""
+  }
+  const observed = (fact.observed_at ?? "").trim()
+  const recency = if observed != "" {
+    "observed ${observed}"
+  } else {
+    "time unknown"
+  }
+  const confidence = fact.confidence ?? context_fact_default_confidence(fact.source)
+  return "[${fact.source}, ${recency}, ${confidence}]\n${content}"
+}
+
+/** Render an optional model-visible fact within its existing prompt section. */
+pub fn render_context_fact_lines(tag: string, fact: ContextFact) -> list<string> {
+  const body = render_context_fact(fact)
+  if body == "" {
+    return []
+  }
+  return ["<${tag}>", body, "</${tag}>"]
+}
+
+/** Grounding lookups share one conservative catalog default. */
+pub fn render_grounding_lookup_lines(tag: string, body: string) -> list<string> {
+  return render_context_fact_lines(tag, ContextFact {source: "grounding lookup", body: body})
+}
+
+/** Index-backed workspace structure is not a fresh filesystem read. */
+pub fn render_index_map_lines(body: string) -> list<string> {
+  return render_context_fact_lines("structural_repo_map", ContextFact {source: "index", body: body})
+}
+
+/** Environment diagnostics remain uncertain without a producer receipt. */
+pub fn render_diagnostic_lines(body: string) -> list<string> {
+  return render_context_fact_lines("env_diagnosis", ContextFact {source: "diagnostic", body: body})
+}
+
+/** Current scan receipts cannot prove every source read, so stay partial. */
+pub fn render_workspace_outline_block(lines: list<string>, observed_at: string = "") -> string {
+  if len(lines) == 0 {
+    return "  (workspace empty or not enumerable)"
+  }
+  return render_context_fact(
+    ContextFact {source: "scan", body: join(lines, "\n"), observed_at: observed_at},
+  )
+}

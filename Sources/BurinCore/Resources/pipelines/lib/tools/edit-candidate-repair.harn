@@ -1,0 +1,230 @@
+// lib/tools/edit-candidate-repair.harn
+//
+// Region-repair of an edit rejected by the authoritative syntax check: render
+// the offending line in the candidate's own coordinates, and retain the rejected
+// candidate keyed by (session, path) so the failing span can be fixed without a
+// whole-file re-emit.
+//
+// Retention is FAIL-CLOSED by contract:
+//   - the store must hold the COMPLETE post-image, never a prefix (an oversize
+//     candidate is not retained);
+//   - a candidate is kept only for a session with a stable agent identity (an
+//     unavailable id must not collapse independent sessions into one bucket);
+//   - the reverted base is pinned by hash, and a promote must apply only while
+//     the current file still equals that base — a candidate must never overwrite
+//     an intervening same-path edit.
+import { host_codeindex_current_agent_id } from "../host/codeindex"
+import { host_content_hash_label } from "../host/workspace"
+
+// A candidate larger than this is not retained: promotion writes the retained
+// bytes as the whole file, so a truncated prefix would be silent data loss.
+const MAX_RETAINED_CANDIDATE_CHARS: int = 200000
+
+// How many context lines to show above and below each failing line.
+const EXCERPT_CONTEXT_LINES: int = 2
+
+// Cap the number of distinct failing sites rendered so a parse-error storm
+// cannot blow the context budget.
+const EXCERPT_MAX_SITES: int = 2
+
+/** 0 means the host reported no stable per-session identity. */
+fn current_agent_id(code_index: HarnessCodeIndex) -> int {
+  return to_int(host_codeindex_current_agent_id(code_index)) ?? 0
+}
+
+fn candidate_store_key(path: string, agent_id: int) -> string {
+  return "burin.rejected_candidate.${to_string(agent_id)}.${path}"
+}
+
+fn retained_record(
+  harness: {code_index: HarnessCodeIndex, runtime: HarnessRuntime},
+  path: string,
+) -> dict? {
+  const agent_id = current_agent_id(harness.code_index)
+  guard agent_id != 0 else {
+    return nil
+  }
+  return harness.runtime.store_get(candidate_store_key(path, agent_id))
+}
+
+/**
+ * Retain the rejected candidate for `path` as the region-repair scratch buffer,
+ * pinned to the hash of `base_content` (the reverted pre-edit bytes). No-op when
+ * the session has no stable agent id or the candidate exceeds
+ * `MAX_RETAINED_CANDIDATE_CHARS`: retention only ever holds a whole post-image
+ * for an identified session.
+ */
+pub fn retain_rejected_candidate(
+  harness: {code_index: HarnessCodeIndex, runtime: HarnessRuntime},
+  path: string,
+  content: string,
+  base_content: string,
+) -> nil {
+  const agent_id = current_agent_id(harness.code_index)
+  guard agent_id != 0 else {
+    return nil
+  }
+  const raw = content ?? ""
+  const key = candidate_store_key(path, agent_id)
+  guard len(raw) <= MAX_RETAINED_CANDIDATE_CHARS else {
+    harness.runtime.store_delete(key)
+    return nil
+  }
+  harness.runtime.store_set(
+    key,
+    {content: raw, base_hash: host_content_hash_label(base_content ?? "")},
+  )
+  return nil
+}
+
+/** The retained candidate bytes for `path`, or "" when none is held. */
+pub fn rejected_candidate_content(
+  harness: {code_index: HarnessCodeIndex, runtime: HarnessRuntime},
+  path: string,
+) -> string {
+  return to_string(retained_record(harness, path)?.content ?? "")
+}
+
+/** Drop the retained candidate once the file reaches a good state. */
+pub fn clear_rejected_candidate(
+  harness: {code_index: HarnessCodeIndex, runtime: HarnessRuntime},
+  path: string,
+) -> nil {
+  const agent_id = current_agent_id(harness.code_index)
+  guard agent_id != 0 else {
+    return nil
+  }
+  harness.runtime.store_delete(candidate_store_key(path, agent_id))
+  return nil
+}
+
+fn spaces(n: int) -> string {
+  let out = ""
+  let i = 0
+  while i < n {
+    out = out + " "
+    i = i + 1
+  }
+  return out
+}
+
+/**
+ * Render the failing line(s) from the rejected candidate in the candidate's own
+ * 1-based line numbers, each marked with `>` and (when the checker reported a
+ * column) a caret pointing at the offending token. Returns "" when there is no
+ * candidate text or no diagnostic that lands inside it.
+ */
+pub fn render_candidate_error_excerpt(candidate_content: string, post_check: dict) -> string {
+  const diags = post_check?.diagnostics ?? []
+  const lines = (candidate_content ?? "").split("\n")
+  const total = len(lines)
+  guard total > 0 && len(diags) > 0 else {
+    return ""
+  }
+  let blocks: list = []
+  let shown = 0
+  for d in diags {
+    if shown >= EXCERPT_MAX_SITES {
+      break
+    }
+    const ln = to_int(d?.line) ?? 0
+    if ln < 1 || ln > total {
+      continue
+    }
+    const col = to_int(d?.column) ?? 0
+    const start = max(1, ln - EXCERPT_CONTEXT_LINES)
+    const end = min(total, ln + EXCERPT_CONTEXT_LINES)
+    let rendered: list = []
+    let i = start
+    while i <= end {
+      const gutter = "${if i == ln { ">" } else { " " }} ${to_string(i)} | "
+      rendered = rendered + ["${gutter}${lines[i - 1]}"]
+      if i == ln && col >= 1 {
+        rendered = rendered + ["${spaces(len(gutter) + col - 1)}^ ${to_string(d?.message ?? "")}"]
+      }
+      i = i + 1
+    }
+    blocks = blocks + [join(rendered, "\n")]
+    shown = shown + 1
+  }
+  guard len(blocks) > 0 else {
+    return ""
+  }
+  return "The rejected content at the failing line(s), in the CANDIDATE's own line numbers (your edit was reverted, so the current file does not contain these lines):\n```\n${join(blocks, "\n  ...\n")}\n```\nFix ONLY the failing span: re-issue exact_patch with old_string copied verbatim from the marked line above and new_string as the correction — it is matched against your retained candidate, so you do not need to re-send the whole file"
+}
+
+/**
+ * Region-repair against the retained candidate. When an exact_patch's old_string
+ * is not in the current (reverted) file but uniquely matches the retained
+ * candidate, apply the span fix to the candidate, re-validate it with the
+ * authoritative checker, and hand the clean repaired bytes back for the caller
+ * to promote.
+ *
+ * This helper NEVER writes: promotion goes through the caller's shared guarded
+ * write path (`run_patch_and_write`), so the incremental span delta is
+ * growth/content-checked too. `current_content` is the file the caller already
+ * read; the retained candidate is used only while `current_content` still hashes
+ * to the pinned reverted base, so a promote can never clobber an intervening
+ * same-path edit — on a base mismatch the candidate is dropped and the call
+ * falls through.
+ *
+ * `check_fn(content) -> {available, error_count, diagnostics}` validates a
+ * candidate string without touching `path`; injected so the boundary owns the
+ * authoritative check and tests stay deterministic. Returns
+ * `{handled, promote?, repaired?, success?, message?}`. `handled: false` means
+ * "not a candidate repair, fall through to the normal stale-anchor path";
+ * `handled: true, promote: true, repaired: <bytes>` means "clean — promote these
+ * bytes through the guarded write"; `handled: true, promote: false` carries the
+ * still-broken rejection message.
+ */
+pub fn repair_against_candidate(
+  harness: {code_index: HarnessCodeIndex, runtime: HarnessRuntime},
+  path: string,
+  old_string: string,
+  new_string: string,
+  check_fn: any,
+  current_content: string,
+) -> dict {
+  const record = retained_record(harness, path)
+  const candidate = to_string(record?.content ?? "")
+  const needle = old_string ?? ""
+  guard candidate != "" && needle != "" else {
+    return {handled: false}
+  }
+  // Stale-base guard: the retained candidate is valid only over the exact
+  // reverted base it was captured against. A differing current file means an
+  // intervening edit landed; drop the candidate and fall through rather than
+  // promote stale full-candidate bytes over it.
+  const base_hash = to_string(record?.base_hash ?? "")
+  guard base_hash != "" && host_content_hash_label(current_content ?? "") == base_hash else {
+    clear_rejected_candidate(harness, path)
+    return {handled: false}
+  }
+  const occurrences = len(candidate.split(needle)) - 1
+  guard occurrences == 1 else {
+    return {handled: false}
+  }
+  const repaired = candidate.replace(needle, new_string ?? "")
+  const check = try {
+    check_fn(repaired)
+  } catch {
+    nil
+  }
+  guard check && (check?.available ?? false) else {
+    // Cannot re-validate; do not promote unverified bytes. Keep the buffer.
+    return {handled: false}
+  }
+  if (to_int(check?.error_count) ?? 0) > 0 {
+    // Re-retain the partially-repaired candidate over the SAME reverted base.
+    retain_rejected_candidate(harness, path, repaired, current_content)
+    const excerpt = render_candidate_error_excerpt(repaired, check)
+    return {
+      handled: true,
+      promote: false,
+      success: false,
+      message:
+        "Error: [Edit rejected] the span repair still leaves a syntax error in the candidate.\n\n${excerpt}",
+    }
+  }
+  return {handled: true, promote: true, repaired: repaired}
+}

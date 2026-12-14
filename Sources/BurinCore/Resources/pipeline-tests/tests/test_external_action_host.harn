@@ -1,0 +1,925 @@
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { agent_tool_handler_result } from "std/agent/tool_lifecycle"
+import {
+  external_action_activity,
+  external_action_deny,
+  external_action_error,
+  external_action_fake_adapter,
+  external_action_intent,
+  external_action_retry_intent,
+} from "std/external_action"
+import { llm_text, with_capability_fixtures, with_llm_script } from "std/testing"
+import { burin_external_action_execute } from "../../pipelines/lib/external-actions/host"
+import { review_external_action } from "../../pipelines/lib/external-actions/reviewer"
+import {
+  external_action_model_review_schema,
+  external_action_review_call_options,
+  external_action_review_schema,
+} from "../../pipelines/lib/external-actions/reviewer-call"
+import {
+  ExternalActionReviewerRoute,
+} from "../../pipelines/lib/external-actions/reviewer-contracts"
+import { host_pipeline_input } from "../../pipelines/lib/host/runtime"
+import {
+  connected_service_action_attempt,
+} from "../../pipelines/lib/integrations/connected-services"
+import { bind_tool_pipeline_input } from "../../pipelines/lib/tools/pipeline-input"
+
+fn test_intent() {
+  return external_action_intent(
+    {
+      actor: {kind: "user", id: "fixture-user"},
+      provider: "duffel",
+      capability: "flights.book",
+      operation: "orders.create",
+      environment: "test",
+      payload: {offer_id: "off_fixture"},
+      external_spend: {currency: "USD", amount_minor: 50000},
+      display: {summary: "Book the selected test flight"},
+    },
+  )
+}
+
+pipeline test_external_action_manual_approval_executes_once_and_records(harness: Harness) {
+  const intent = test_intent()
+  const fake = external_action_fake_adapter(
+    harness.runtime,
+    "duffel-fixture",
+    {
+      outcome: "confirmed",
+      provider_action_id: "ord_fixture",
+      evidence_refs: ["duffel:ord_fixture"],
+    },
+  )
+  const result = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "external_action",
+        method: "authorize",
+        result: {
+          outcome: "approval_required",
+          reasonCode: "approval_required",
+          message: "Review and approve this exact action.",
+          policyEvaluations: [
+            {layer: "user_policy", outcome: "approval_required", reasonCode: "approval_required"},
+          ],
+        },
+        unregistered_ok: true,
+      },
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {interactive_user_present: true},
+        repeat: true,
+      },
+      {
+        capability: "permission",
+        method: "request",
+        result: {approved: true, reason: "fixture approval"},
+      },
+      {
+        capability: "external_action",
+        method: "record",
+        result: {recorded: true},
+        unregistered_ok: true,
+      },
+    ],
+    fn() { return burin_external_action_execute(harness, intent, fake.adapter) },
+  )
+  assert(result.decision == "authorized", "manual approval must authorize")
+  assert(result.ok, "a confirmed outside action must be a successful tool result")
+  assert(!result.product_error, "a confirmed outside action must not be a product error")
+  assert(result.receipt.status == "confirmed", "provider receipt must be confirmed")
+  assert(result.ledger_recorded, "Burin ledger must acknowledge the receipt")
+  assert(fake.dispatch_calls() == 1, "provider dispatch must run exactly once")
+}
+
+pipeline test_external_action_discloses_protected_values_once_after_authorization(
+  harness: Harness,
+) {
+  const sentinel = "BurinProtectedSentinel"
+  const intent = external_action_intent(
+    {
+      actor: {kind: "user", id: "fixture-user"},
+      provider: "duffel",
+      capability: "flights.book",
+      operation: "orders.create",
+      environment: "test",
+      payload: {offer_id: "off_protected_fixture"},
+      protected_disclosure: {
+        field_classes: ["legal_identity", "birth_date"],
+        recipient: "Duffel test mode",
+        purpose: "Create the exact approved test order.",
+        source: "fictional_test_fixture",
+        require_reauthentication: false,
+      },
+      external_spend: {currency: "USD", amount_minor: 50000},
+      display: {summary: "Create one Duffel test order"},
+    },
+  )
+  const protected_disclosure = intent.protected_disclosure
+  if protected_disclosure == nil {
+    throw "the protected-action fixture must declare its disclosure"
+  }
+  const dispatch_calls = harness.runtime.atomic(0)
+  const adapter = {
+    id: "duffel-protected-fixture",
+    dispatch: { _harness, request ->
+      harness.runtime.atomic_add(dispatch_calls, 1)
+      assert(
+        request.protected_disclosure?.protected_values?.legal_identity?.given_name == sentinel,
+        "the connector must receive the requested transient profile values",
+      )
+      return {outcome: "confirmed", provider_action_id: "ord_protected_fixture"}
+    },
+    reconcile: { _harness, _request -> return {outcome: "indeterminate"} },
+  }
+  const result = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "external_action",
+        method: "authorize",
+        result: {
+          outcome: "authorized",
+          reasonCode: "managed_test_mode",
+          message: "The exact test action is allowed.",
+          authorizationMethod: "managed_policy",
+          authenticationAssurance: "session",
+          grantTtlMs: 300000,
+          maxExternalSpend: {currency: "USD", amount_minor: 50000},
+          policyEvaluations: [
+            {
+              layer: "managed_policy",
+              outcome: "allowed",
+              reasonCode: "managed_test_mode",
+              policyId: "protected-profile-test-policy",
+            },
+          ],
+        },
+        unregistered_ok: true,
+      },
+      {
+        capability: "protected_profile",
+        method: "disclose",
+        unregistered_ok: true,
+        result: {
+          metadata: {
+            schema: "burin.protected_profile_disclosure.v1",
+            intent_fingerprint: intent.fingerprint,
+            provider: intent.provider,
+            operation: intent.operation,
+            recipient: protected_disclosure.recipient,
+            purpose: protected_disclosure.purpose,
+            field_classes: protected_disclosure.field_classes,
+            source: protected_disclosure.source,
+            authentication_assurance: "session",
+          },
+          protected_values: {
+            legal_identity: {given_name: sentinel, family_name: "Traveler"},
+            birth_date: "1990-01-01",
+          },
+        },
+      },
+      {
+        capability: "external_action",
+        method: "record",
+        result: {recorded: true},
+        unregistered_ok: true,
+      },
+    ],
+    fn() { return burin_external_action_execute(harness, intent, adapter) },
+  )
+  assert(result.ok, "the protected test action must confirm: " + json_stringify(result.receipt))
+  assert(harness.runtime.atomic_get(dispatch_calls) == 1, "provider dispatch must run once")
+  assert(
+    result.receipt.disclosure?.field_classes == ["legal_identity", "birth_date"],
+    "the receipt must retain value-free disclosure classes",
+  )
+  assert(
+    !json_stringify(result.receipt).contains(sentinel),
+    "the durable receipt must exclude protected values",
+  )
+}
+
+pipeline test_external_action_provider_rejection_remains_dispatched_and_audited(harness: Harness) {
+  const intent = test_intent()
+  const fake = external_action_fake_adapter(
+    harness.runtime,
+    "duffel-fixture",
+    {outcome: "rejected", error_code: "validation_required"},
+  )
+  const result = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "external_action",
+        method: "authorize",
+        result: {
+          outcome: "authorized",
+          reasonCode: "managed_test_mode",
+          message: "The exact test action is allowed.",
+          authorizationMethod: "managed_policy",
+          authenticationAssurance: "session",
+          grantTtlMs: 300000,
+          maxExternalSpend: {currency: "USD", amount_minor: 50000},
+          policyEvaluations: [
+            {
+              layer: "managed_policy",
+              outcome: "allowed",
+              reasonCode: "managed_test_mode",
+              policyId: "test-policy",
+            },
+          ],
+        },
+        unregistered_ok: true,
+      },
+      {
+        capability: "external_action",
+        method: "record",
+        result: {recorded: true},
+        unregistered_ok: true,
+      },
+    ],
+    fn() { return burin_external_action_execute(harness, intent, fake.adapter) },
+  )
+  assert(result.decision == "authorized", "policy must authorize the exact test action")
+  assert(!result.ok, "a provider refusal must not look like completed work")
+  assert(result.product_error, "a provider refusal must remain a typed product error")
+  assert(result.receipt.outcome == "rejected", "the receipt must retain the refusal")
+  assert(result.receipt.status == "rejected", "the refusal must be terminal")
+  assert(result.receipt.dispatch_attempted, "the receipt must prove provider dispatch")
+  assert(result.receipt.next_action == "none", "a definite refusal needs no reconciliation")
+  const receipt_error = result.receipt.error
+  assert(receipt_error != nil, "a rejected receipt must carry a typed error")
+  assert(!receipt_error.retryable, "a definite refusal must not invite a retry")
+  assert(result.ledger_recorded, "Burin must retain the rejected receipt for audit")
+  assert(fake.dispatch_calls() == 1, "provider dispatch must run exactly once")
+}
+
+pipeline test_external_action_activity_projection_excludes_provider_payload(harness: Harness) {
+  const intent = test_intent()
+  const activity = external_action_activity(
+    intent,
+    {
+      schema: "harn.external_action_receipt.v1",
+      id: "receipt_fixture",
+      action_id: intent.id,
+      intent_fingerprint: intent.fingerprint,
+      idempotency_key: intent.idempotency_key,
+      provider: intent.provider,
+      capability: intent.capability,
+      operation: intent.operation,
+      environment: intent.environment,
+      adapter_id: "duffel-fixture",
+      outcome: "confirmed",
+      status: "confirmed",
+      next_action: "none",
+      dispatch_attempted: true,
+      recorded_at_ms: 1,
+      provider_action_id: "ord_fixture",
+      evidence_refs: ["duffel:ord_fixture"],
+    },
+    {
+      requester: {actor: intent.actor, model_id: "fixture-model", session_id: "fixture-session"},
+      policy_evaluations: [
+        {layer: "user_policy", outcome: "allowed", reason_code: "manual_approval"},
+      ],
+      decision: {
+        outcome: "approved",
+        decider: "person",
+        decided_at_ms: 1,
+        reason_code: "manual_approval",
+        actor: intent.actor,
+      },
+    },
+    1,
+  )
+  const encoded = json_stringify(activity)
+  assert(!encoded.contains("offer_id"), "provider payload must not enter the ledger record")
+  assert(!encoded.contains("protected_values"), "personal values must not enter activity")
+  assert(activity.summary == "Book the selected test flight", "summary must remain")
+  assert(activity.requester.model_id == "fixture-model", "requester lineage must remain")
+}
+
+pipeline test_external_action_headless_generic_auto_cannot_bypass_policy(harness: Harness) {
+  const intent = test_intent()
+  const fake = external_action_fake_adapter(
+    harness.runtime,
+    "duffel-fixture",
+    {outcome: "confirmed"},
+  )
+  const result = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "external_action",
+        method: "authorize",
+        result: {
+          outcome: "approval_required",
+          reasonCode: "approval_required",
+          message: "Review and approve this exact action.",
+          policyEvaluations: [
+            {layer: "user_policy", outcome: "approval_required", reasonCode: "approval_required"},
+          ],
+        },
+        unregistered_ok: true,
+      },
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {interactive_user_present: false},
+        repeat: true,
+      },
+      {
+        capability: "external_action",
+        method: "record",
+        result: {recorded: true},
+        unregistered_ok: true,
+      },
+    ],
+    fn() { return burin_external_action_execute(harness, intent, fake.adapter) },
+  )
+  assert(result.decision == "denied", "headless must not synthesize interactive approval")
+  assert(!result.ok, "a denied outside action must not look like successful tool work")
+  assert(result.product_error, "a policy denial must be a typed product error")
+  assert(result.reason_code == "interactive_approval_required", "denial must be explicit")
+  assert(result.safety_review.reason_code == "not_requested", "review status must be inspectable")
+  assert(result.ledger_recorded, "a denied action must remain visible in activity")
+  assert(fake.dispatch_calls() == 0, "denied action must never reach the provider")
+}
+
+pipeline test_external_action_fresh_interactive_approval_can_continue_after_predispatch_denial(
+  harness: Harness,
+) {
+  const intent = test_intent()
+  const fake = external_action_fake_adapter(
+    harness.runtime,
+    "duffel-fixture",
+    {
+      outcome: "confirmed",
+      provider_action_id: "ord_after_interactive_approval",
+      evidence_refs: ["duffel:ord_after_interactive_approval"],
+    },
+  )
+  const denied = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "external_action",
+        method: "authorize",
+        result: {
+          outcome: "approval_required",
+          reasonCode: "approval_required",
+          message: "Review and approve this exact action.",
+          policyEvaluations: [
+            {layer: "user_policy", outcome: "approval_required", reasonCode: "approval_required"},
+          ],
+        },
+        unregistered_ok: true,
+      },
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {interactive_user_present: false},
+        repeat: true,
+      },
+      {
+        capability: "external_action",
+        method: "record",
+        result: {recorded: true},
+        unregistered_ok: true,
+      },
+    ],
+    fn() { return burin_external_action_execute(harness, intent, fake.adapter) },
+  )
+  assert(denied.reason_code == "interactive_approval_required")
+  assert(!denied.receipt.dispatch_attempted)
+  const approved = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "external_action",
+        method: "authorize",
+        result: {
+          outcome: "approval_required",
+          reasonCode: "approval_required",
+          message: "Review and approve this exact action.",
+          policyEvaluations: [
+            {layer: "user_policy", outcome: "approval_required", reasonCode: "approval_required"},
+          ],
+        },
+        unregistered_ok: true,
+      },
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {interactive_user_present: true},
+        repeat: true,
+      },
+      {
+        capability: "permission",
+        method: "request",
+        result: {approved: true, reason: "approved once by fixture user"},
+      },
+      {
+        capability: "external_action",
+        method: "record",
+        result: {recorded: true},
+        unregistered_ok: true,
+      },
+    ],
+    fn() { return burin_external_action_execute(harness, intent, fake.adapter, denied.receipt) },
+  )
+  assert(approved.decision == "authorized", "the fresh person decision must be preserved")
+  assert(
+    approved.receipt.status == "confirmed",
+    "a pre-dispatch unavailable-surface denial must not replace the fresh interactive result: "
+      + json_stringify(approved),
+  )
+  assert(fake.dispatch_calls() == 1, "the newly approved attempt must dispatch exactly once")
+}
+
+pipeline test_connected_service_links_retryable_predispatch_receipt_when_user_is_present(
+  harness: Harness,
+) {
+  const intent = test_intent()
+  const prior = external_action_deny(
+    harness,
+    intent,
+    "duffel-fixture",
+    external_action_error(
+      "invalid_policy",
+      "interactive_approval_required",
+      "This action requires an interactive approval.",
+      true,
+    ),
+  )
+  const attempted = with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "runtime", method: "pipeline_input", result: {interactive_user_present: true}},
+      {
+        capability: "external_action",
+        method: "list",
+        result: {entries: [{kind: "external_action", receipt: prior}]},
+      },
+    ],
+    fn() { return connected_service_action_attempt(harness, intent, "") },
+  )
+  assert(is_ok(attempted), "an exact retryable receipt must produce an attempt")
+  const resumed = unwrap(attempted)
+  assert(resumed.intent.retry?.previous_receipt_id == prior.id)
+  assert(resumed.intent.fingerprint != intent.fingerprint)
+  assert(resumed.intent.effect_fingerprint == intent.effect_fingerprint)
+  assert(resumed.previous_terminal_receipt?.id == prior.id)
+}
+
+pipeline test_connected_service_does_not_retry_a_persons_denial(harness: Harness) {
+  const intent = test_intent()
+  const prior = external_action_deny(
+    harness,
+    intent,
+    "duffel-fixture",
+    external_action_error("invalid_policy", "user_denied", "Denied by user."),
+  )
+  const attempted = with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "runtime", method: "pipeline_input", result: {interactive_user_present: true}},
+      {
+        capability: "external_action",
+        method: "list",
+        result: {entries: [{kind: "external_action", receipt: prior}]},
+      },
+    ],
+    fn() { return connected_service_action_attempt(harness, intent, "") },
+  )
+  assert(is_ok(attempted))
+  const unchanged = unwrap(attempted)
+  assert(unchanged.intent.retry == nil, "a person's denial must remain terminal")
+  assert(unchanged.previous_terminal_receipt == nil)
+}
+
+pipeline test_unavailable_retry_history_does_not_start_a_fresh_action(harness: Harness) {
+  for history in [nil, {}, {entries: false}, {entries: []}] {
+    const attempt = with_capability_fixtures(
+      harness.testing,
+      [
+        {capability: "runtime", method: "pipeline_input", result: {interactive_user_present: true}},
+        {capability: "external_action", method: "list", result: history},
+      ],
+      { -> connected_service_action_attempt(harness, test_intent(), "") },
+    )
+    if history == {entries: []} {
+      assert(is_ok(attempt))
+      assert(unwrap(attempt).intent.retry == nil)
+    } else {
+      assert(is_err(attempt))
+      assert_eq(unwrap_err(attempt).error.code, "retry_receipt_unavailable")
+    }
+  }
+}
+
+pipeline test_connected_action_handler_cannot_mistake_refused_history_for_no_history(
+  harness: Harness,
+) {
+  for fixture in [
+    {input: {}, expected: "fresh_attempt"},
+    {input: {interactive_user_present: true}, expected: "retry_receipt_unavailable"},
+  ] {
+    with_capability_fixtures(
+      harness.testing,
+      [
+        {capability: "runtime", method: "pipeline_input", result: fixture.input},
+        {capability: "external_action", method: "list", result: {entries: []}},
+      ],
+      { ->
+        const tools = bind_tool_pipeline_input(
+          tool_define(
+            tool_registry(),
+            "prepare_attempt",
+            "Prepare attempt",
+            {
+              executor: "harn",
+              parameters: {},
+              returns: {type: "object"},
+              handler: { _ ->
+                const attempt = connected_service_action_attempt(harness, test_intent(), "")
+                const state = if is_ok(attempt) {
+                  "fresh_attempt"
+                } else {
+                  unwrap_err(attempt).error.code
+                }
+                return agent_tool_handler_result(state, {attempt_state: state})
+              },
+            },
+          ),
+          host_pipeline_input(harness.env),
+        )
+        const result = agent_dispatch_tool_call(
+          harness.tools,
+          {id: "attempt", name: "prepare_attempt", arguments: {}},
+          tools,
+        )
+        assert(result?.ok == true, "the handler must reach its attempt decision")
+        assert_eq(result?.data?.attempt_state, fixture.expected)
+      },
+    )
+  }
+}
+
+pipeline test_external_action_denial_replays_until_an_explicit_linked_retry(harness: Harness) {
+  const intent = test_intent()
+  const fake = external_action_fake_adapter(
+    harness.runtime,
+    "duffel-fixture",
+    {outcome: "confirmed", provider_action_id: "ord_retry_fixture"},
+  )
+  const denied = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "external_action",
+        method: "authorize",
+        result: {
+          outcome: "approval_required",
+          reasonCode: "approval_required",
+          message: "Review and approve this exact action.",
+          policyEvaluations: [
+            {layer: "user_policy", outcome: "approval_required", reasonCode: "approval_required"},
+          ],
+        },
+        unregistered_ok: true,
+      },
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {interactive_user_present: false},
+        repeat: true,
+      },
+      {
+        capability: "external_action",
+        method: "record",
+        result: {recorded: true},
+        unregistered_ok: true,
+      },
+    ],
+    fn() { return burin_external_action_execute(harness, intent, fake.adapter) },
+  )
+  assert(denied.decision == "denied", "the initial policy decision must deny")
+  assert(denied.receipt.status == "denied", "the denial must carry a terminal receipt")
+  assert(denied.ledger_recorded, "the denial must enter the activity ledger")
+  assert(fake.dispatch_calls() == 0, "a denial must not call the provider")
+  const replayed = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "external_action",
+        method: "authorize",
+        result: {
+          outcome: "authorized",
+          reasonCode: "managed_test_mode",
+          message: "The exact test action is allowed.",
+          authorizationMethod: "managed_policy",
+          authenticationAssurance: "session",
+          grantTtlMs: 300000,
+          maxExternalSpend: {currency: "USD", amount_minor: 50000},
+          policyEvaluations: [
+            {
+              layer: "managed_policy",
+              outcome: "allowed",
+              reasonCode: "managed_test_mode",
+              policyId: "retry-test-policy",
+            },
+          ],
+        },
+        unregistered_ok: true,
+      },
+      {
+        capability: "external_action",
+        method: "record",
+        result: {recorded: true},
+        unregistered_ok: true,
+      },
+    ],
+    fn() { return burin_external_action_execute(harness, intent, fake.adapter) },
+  )
+  assert(
+    replayed.decision == "authorized",
+    "the later policy may authorize but not rewrite history",
+  )
+  assert(
+    replayed.receipt.id == denied.receipt.id,
+    "unchanged action must replay its terminal receipt",
+  )
+  assert(replayed.receipt.status == "denied", "later authority must not change the terminal denial")
+  assert(fake.dispatch_calls() == 0, "replaying a denial must not dispatch")
+  const linked_retry = external_action_retry_intent(intent, denied.receipt)
+  assert(
+    linked_retry.effect_fingerprint == intent.effect_fingerprint
+      && linked_retry.fingerprint
+        != intent.fingerprint,
+    "an explicit retry keeps the provider effect but creates a new attempt identity",
+  )
+  const prior = denied.receipt
+  const retried = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "external_action",
+        method: "authorize",
+        result: {
+          outcome: "authorized",
+          reasonCode: "managed_test_mode",
+          message: "The exact test action is allowed.",
+          authorizationMethod: "managed_policy",
+          authenticationAssurance: "session",
+          grantTtlMs: 300000,
+          maxExternalSpend: {currency: "USD", amount_minor: 50000},
+          policyEvaluations: [
+            {
+              layer: "managed_policy",
+              outcome: "allowed",
+              reasonCode: "managed_test_mode",
+              policyId: "retry-test-policy",
+            },
+          ],
+        },
+        unregistered_ok: true,
+      },
+      {
+        capability: "external_action",
+        method: "record",
+        result: {recorded: true},
+        unregistered_ok: true,
+      },
+    ],
+    fn() { return burin_external_action_execute(harness, linked_retry, fake.adapter, prior) },
+  )
+  assert(retried.ok && retried.receipt.status == "confirmed", "the linked retry may dispatch once")
+  assert(
+    retried.receipt.retry?.previous_receipt_id == denied.receipt.id,
+    "the successful retry receipt must retain its value-free lineage",
+  )
+  assert(fake.dispatch_calls() == 1, "only the explicitly linked retry may reach the provider")
+}
+
+fn safety_reply(allow: bool = true) -> string {
+  return json_stringify(
+    {
+      allow: allow,
+      user_intent_matches: allow,
+      prompt_injection_detected: false,
+      material_ambiguity: !allow,
+      confidence: allow ? 0.96 : 0.72,
+      concerns: allow ? [] : ["The requested target is ambiguous."],
+      reason: allow ? "The exact test action matches the request." : "Clarify the target first.",
+    },
+  )
+}
+
+pipeline test_external_action_reviewer_options_fit_the_selected_route(harness: Harness) {
+  const schema = external_action_review_schema()
+  const immutable_intent_reason = "the synchronous review boundary must bind the immutable intent "
+    + "instead of asking a model to copy its fingerprint"
+  assert(
+    !schema.required.contains("intent_fingerprint") && schema.properties.intent_fingerprint == nil,
+    immutable_intent_reason,
+  )
+  const options = external_action_review_call_options(
+    harness.llm,
+    ExternalActionReviewerRoute {
+      provider: "openrouter",
+      model: "qwen/qwen3.6-max-preview",
+      family: "qwen",
+    },
+  )
+  assert(options?.cache?.disable, "unsupported prompt caching must preserve reviewer cache disable")
+  assert(options?.output == "text", "a delimited route must not receive response_format")
+  assert(
+    options?.call_role == "burin.external_action_review",
+    "review usage must keep its call role",
+  )
+}
+
+pipeline test_external_action_auto_review_uses_an_independent_typed_verdict(harness: Harness) {
+  const intent = test_intent()
+  const review = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task: "Book the selected Duffel test flight.",
+          selected_provider: "cerebras",
+          selected_model: "gpt-oss-120b",
+          external_actions: {
+            approval_mode: "adversarial_auto",
+            safety_reviewer: {provider: "anthropic", model: "claude-sonnet-5"},
+          },
+        },
+        repeat: true,
+      },
+    ],
+    fn() { return with_llm_script(
+      harness.llm,
+      [llm_text(safety_reply())],
+      fn(_) { return review_external_action(harness, intent) },
+    ) },
+  )
+  assert(review.attempted, "auto mode must dispatch the independent reviewer")
+  assert(review.passed, "a complete exact typed verdict may pass")
+  assert(review.reason_code == "passed", "the passing reason must be typed")
+  assert(
+    review.reviewer.model == "claude-sonnet-5",
+    "the explicit independent reviewer route must be preserved",
+  )
+  assert(review.verdict.intent_fingerprint == intent.fingerprint, "the verdict binds the intent")
+}
+
+pipeline test_external_action_portable_reviewer_repairs_invalid_json_once(harness: Harness) {
+  const intent = test_intent()
+  const review = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task: "Book the selected Duffel test flight.",
+          selected_provider: "cerebras",
+          selected_model: "gpt-oss-120b",
+          external_actions: {
+            approval_mode: "adversarial_auto",
+            safety_reviewer: {provider: "anthropic", model: "claude-sonnet-5"},
+          },
+        },
+        repeat: true,
+      },
+    ],
+    fn() { return with_llm_script(
+      harness.llm,
+      [llm_text("not json"), llm_text(safety_reply())],
+      fn(_) { return review_external_action(harness, intent) },
+    ) },
+  )
+  assert(review.passed, "one bounded repair may recover portable structured output")
+  assert(review.reason_code == "passed", "the repaired verdict must use the typed success")
+}
+
+pipeline test_external_action_native_review_wire_schema_omits_display_bound(harness: Harness) {
+  const reviewer = ExternalActionReviewerRoute {provider: "openai", model: "gpt-5.4"}
+  const options = external_action_review_call_options(harness.llm, reviewer)
+  const model_schema = external_action_model_review_schema()
+  assert(
+    model_schema?.properties?.reason?.maxLength == nil,
+    "the model-facing schema must not reject a safety verdict for long display prose",
+  )
+  assert(
+    external_action_review_schema()?.properties?.reason?.maxLength == 500,
+    "the local review schema must retain its bounded storage/display contract",
+  )
+  assert(
+    options?.output?.schema == model_schema,
+    "native structured output must consume the model-facing decision schema",
+  )
+}
+
+pipeline test_external_action_portable_reviewer_bounds_a_valid_long_reason(harness: Harness) {
+  const intent = test_intent()
+  const long_reply = json_parse(safety_reply())
+    + {reason: "clear evidence ".repeat(50)}
+  const review = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task: "Book the selected Duffel test flight.",
+          selected_provider: "cerebras",
+          selected_model: "gpt-oss-120b",
+          external_actions: {
+            approval_mode: "adversarial_auto",
+            safety_reviewer: {provider: "anthropic", model: "claude-sonnet-5"},
+          },
+        },
+        repeat: true,
+      },
+    ],
+    fn() { return with_llm_script(
+      harness.llm,
+      [llm_text(json_stringify(long_reply))],
+      fn(_) { return review_external_action(harness, intent) },
+    ) },
+  )
+  assert(review.passed, "long diagnostic prose must not discard a valid safety decision")
+  assert(len(review.verdict.reason) == 500, "stored review prose must stay within its schema")
+}
+
+pipeline test_external_action_auto_review_fails_closed_on_same_family(harness: Harness) {
+  const intent = test_intent()
+  const review = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task: "Book the selected Duffel test flight.",
+          selected_provider: "cerebras",
+          selected_model: "gpt-oss-120b",
+          external_actions: {
+            approval_mode: "adversarial_auto",
+            safety_reviewer: {provider: "openrouter", model: "openai/gpt-oss-120b"},
+          },
+        },
+        repeat: true,
+      },
+    ],
+    fn() { return review_external_action(harness, intent) },
+  )
+  assert(!review.attempted, "same-family review must not spend a model call")
+  assert(!review.passed, "same-family review must fail closed")
+  assert(review.reason_code == "reviewer_unavailable", "the denial reason must be typed")
+}
+
+pipeline test_external_action_auto_review_reports_call_failure_without_raw_provider_error(
+  harness: Harness,
+) {
+  const intent = test_intent()
+  const review = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          task: "Book the selected Duffel test flight.",
+          selected_provider: "cerebras",
+          selected_model: "gpt-oss-120b",
+          external_actions: {
+            approval_mode: "adversarial_auto",
+            safety_reviewer: {provider: "anthropic", model: "claude-sonnet-5"},
+          },
+        },
+        repeat: true,
+      },
+    ],
+    fn() { return with_llm_script(
+      harness.llm,
+      [{error: {category: "generic", message: "secret-bearing provider diagnostic"}}],
+      fn(_) { return review_external_action(harness, intent) },
+    ) },
+  )
+  assert(review.attempted, "auto mode must record the failed review attempt")
+  assert(!review.passed, "review transport failure must fail closed")
+  assert(review.reason_code == "review_call_failed", "the failed stage must be typed")
+  assert(
+    !json_stringify(review).contains("secret-bearing"),
+    "raw provider errors must not cross the review interface",
+  )
+}

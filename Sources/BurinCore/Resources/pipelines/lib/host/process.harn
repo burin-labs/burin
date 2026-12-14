@@ -1,0 +1,753 @@
+// lib/host/process.harn
+//
+// Burin-owned process wrapper. Swift hosts and tests may still answer the
+// legacy `process.exec` callback directly. The Rust TUI host adapter returns
+// null for that callback, so ACP turns fall through to harn-hostlib builtins
+// installed in the engine VM.
+import { SchemaContract, schema_contract, schema_contract_check } from "std/schema"
+import { validation_issue, validation_rule } from "std/schema"
+import { as_dict, as_list } from "../types/coerce"
+import { ProcessSandboxRefusal, SandboxNetworkGrants } from "../types/process-sandbox"
+import { host_process_environment_policy } from "./process-policy"
+import { host_project_root } from "./workspace"
+
+/** Policy and availability statuses emitted before a command can complete. */
+pub type ProcessPolicyStatus = "blocked" \
+  | "consent_denied" \
+  | "dry_run" \
+  | "explain_only" \
+  | "spawn_failed"
+
+/** Terminal lifecycle statuses from hostlib and legacy command runners. */
+pub type ProcessTerminalStatus = "cancelled" | "completed" | "failed" | "killed" | "timed_out"
+
+/** The closed status vocabulary emitted by the command runner boundary. */
+pub type ProcessExecutionStatus = ProcessPolicyStatus | ProcessTerminalStatus | "running"
+
+/** The normalized invocation mode; raw host values never reach consumers. */
+pub type ProcessExecutionMode = "argv" | "shell"
+
+/** Host shell descriptor validated by Harn's command scanner before use. */
+pub type AnalyzableCommandShell = {
+  id: string,
+  path: string,
+  available: bool,
+  default_args?: list<string>,
+  login_args?: list<string>,
+  label?: string,
+  platform?: string,
+  source?: string,
+  supports_interactive?: bool,
+  supports_login?: bool,
+}
+
+/** The cancellation outcome, independent of whether a terminal result drained. */
+pub type ProcessCancelStatus = "cancelled" | "malformed" | "not_running" | "unavailable"
+
+/**
+ * The complete public process result shared by foreground exec, background
+ * start, and wait. Every raw host payload is decoded exactly once at this
+ * owner boundary, so consumers can use direct fields without re-defaulting
+ * success, status, output, or artifact metadata.
+ */
+pub type ProcessExecutionResult = {
+  status: ProcessExecutionStatus,
+  success: bool,
+  is_error: bool,
+  exit_code: int,
+  missing_program: string?,
+  timed_out: bool,
+  mode: ProcessExecutionMode,
+  cwd: string,
+  command: string,
+  command_or_op_descriptor: string,
+  argv: list<string>,
+  stdout: string,
+  stderr: string,
+  combined: string,
+  inline_output: string,
+  handle_id: string,
+  command_id: string,
+  output_path: string,
+  stdout_path: string,
+  stderr_path: string,
+  output_sha256: string,
+  line_count: int,
+  byte_count: int,
+  duration_ms: int,
+  started_at: string,
+  ended_at: string,
+  signal: string,
+  error: string,
+  /**
+   * Harn's per-command `sandbox.enforced`: whether the OS sandbox confined this
+   * child. `nil` when the runner did not say or said something other than a
+   * bool, so a missing report reads as neither a confined nor an unconfined run.
+   */
+  sandbox_enforced: bool?,
+  sandbox_network: SandboxNetworkGrants?,
+  sandbox_denial?: ProcessSandboxRefusal?,
+}
+
+/** The small, distinct cancel envelope; a drained result remains typed too. */
+pub type ProcessCancelResult = {
+  handle_id: string,
+  cancelled: bool,
+  status: ProcessCancelStatus,
+  result: ProcessExecutionResult?,
+  error: string,
+}
+
+fn process_status_from_value(value: unknown) -> ProcessExecutionStatus? {
+  if value == "blocked" {
+    return "blocked"
+  }
+  if value == "cancelled" {
+    return "cancelled"
+  }
+  if value == "completed" {
+    return "completed"
+  }
+  if value == "consent_denied" {
+    return "consent_denied"
+  }
+  if value == "dry_run" {
+    return "dry_run"
+  }
+  if value == "explain_only" {
+    return "explain_only"
+  }
+  if value == "failed" {
+    return "failed"
+  }
+  if value == "killed" {
+    return "killed"
+  }
+  if value == "running" {
+    return "running"
+  }
+  if value == "spawn_failed" {
+    return "spawn_failed"
+  }
+  if value == "timed_out" {
+    return "timed_out"
+  }
+  return nil
+}
+
+/**
+ * Decode the two process status encodings that predate the closed transport
+ * contract. Legacy hosts exposed the command's numeric exit status in `status`
+ * (and sometimes omitted it entirely while retaining `exit_code`); a numeric
+ * value means the command reached a terminal completion, not that it succeeded.
+ */
+fn process_status_from_legacy_value(
+  raw_status: unknown,
+  raw_exit_code: unknown,
+) -> ProcessExecutionStatus? {
+  const named = process_status_from_value(raw_status)
+  if named != nil {
+    return named
+  }
+  if type_of(raw_status) == "int" {
+    return "completed"
+  }
+  if raw_status == nil && type_of(raw_exit_code) == "int" {
+    return "completed"
+  }
+  return nil
+}
+
+fn process_mode_from_value(value: unknown) -> ProcessExecutionMode? {
+  if value == "argv" {
+    return "argv"
+  }
+  if value == "shell" {
+    return "shell"
+  }
+  return nil
+}
+
+fn process_string_field(raw: dict, key: string, fallback: string = "") -> string? {
+  const value = raw[key]
+  if value == nil {
+    return fallback
+  }
+  if type_of(value) != "string" {
+    return nil
+  }
+  return value
+}
+
+fn process_int_field(raw: dict, key: string, fallback: int = 0) -> int? {
+  const value = raw[key]
+  if value == nil {
+    return fallback
+  }
+  if type_of(value) != "int" {
+    return nil
+  }
+  return value
+}
+
+fn process_bool_field(raw: dict, key: string, fallback: bool = false) -> bool? {
+  const value = raw[key]
+  if value == nil {
+    return fallback
+  }
+  if type_of(value) != "bool" {
+    return nil
+  }
+  return value
+}
+
+/** The runner's `sandbox.enforced` when it reported a bool, else `nil`. */
+fn process_sandbox_enforced(raw: dict) -> bool? {
+  const sandbox = raw?.sandbox
+  if type_of(sandbox) != "dict" {
+    return nil
+  }
+  const enforced = as_dict(sandbox)?.enforced
+  if type_of(enforced) != "bool" {
+    return nil
+  }
+  return enforced
+}
+
+/** The runner's `sandbox.network` grants when it reported them for this spawn, else `nil`. */
+fn process_sandbox_network(raw: dict) -> SandboxNetworkGrants? {
+  const network = as_dict(raw?.sandbox)?.network
+  if type_of(network) != "dict" || as_dict(network)?.status != "policy" {
+    return nil
+  }
+  return {
+    direct_network: as_dict(network)?.direct_network == true,
+    managed_proxy: as_dict(network)?.managed_proxy == true,
+  }
+}
+
+fn process_argv_field(raw: dict, params: dict) -> list<string>? {
+  const value = raw?.argv ?? params?.argv ?? []
+  if type_of(value) != "list" {
+    return nil
+  }
+  let argv: list<string> = []
+  for entry in as_list(value) {
+    if type_of(entry) != "string" {
+      return nil
+    }
+    argv = argv + [entry]
+  }
+  return argv
+}
+
+fn process_execution_issues(result: ProcessExecutionResult) -> list<ValidationIssue> {
+  const expected_success = result.status == "completed" && result.exit_code == 0
+  if result.success != expected_success || result.is_error == result.success {
+    return [
+      validation_issue(
+        "process.execution.success_status_mismatch",
+        "success and is_error must agree with the terminal process status and exit code",
+        "success",
+      ),
+    ]
+  }
+  if result.timed_out != (result.status == "timed_out") {
+    return [
+      validation_issue(
+        "process.execution.timeout_status_mismatch",
+        "timed_out must agree with the process status",
+        "timed_out",
+      ),
+    ]
+  }
+  if result.missing_program != nil
+    && (result.missing_program == ""
+      || (!(result.status == "completed" && result.exit_code == 127)
+        && !(result.status == "spawn_failed" && result.exit_code == -1))) {
+    return [
+      validation_issue(
+        "process.execution.missing_program_status_mismatch",
+        "missing_program requires a nonempty name and a missing-program process result",
+        "missing_program",
+      ),
+    ]
+  }
+  if result.status == "running" && result.handle_id == "" {
+    return [
+      validation_issue(
+        "process.execution.running_without_handle",
+        "a running process result must name its background handle",
+        "handle_id",
+      ),
+    ]
+  }
+  return []
+}
+
+fn process_execution_contract_issues(result: ProcessExecutionResult) -> list<ValidationIssue> {
+  return process_execution_issues(result)
+}
+
+/** Validate the fixed-shape process envelope before it reaches any consumer. */
+pub fn process_execution_result_contract() -> SchemaContract<ProcessExecutionResult> {
+  const state_is_consistent = validation_rule(
+    "process_execution_result_state_is_consistent",
+    process_execution_contract_issues,
+  )
+  return schema_contract(schema_of(ProcessExecutionResult), [state_is_consistent])
+}
+
+fn process_failure(params: dict, message: string) -> ProcessExecutionResult {
+  const mode = process_mode_from_value(params?.mode) ?? "shell"
+  const command = host_process_command_display(params)
+  const argv = process_argv_field({}, params) ?? []
+  return {
+    status: "spawn_failed",
+    success: false,
+    is_error: true,
+    exit_code: -1,
+    missing_program: nil,
+    timed_out: false,
+    mode: mode,
+    cwd: params?.cwd ?? "",
+    command: command,
+    command_or_op_descriptor: command,
+    argv: argv,
+    stdout: "",
+    stderr: message,
+    combined: message,
+    inline_output: message,
+    handle_id: "",
+    command_id: "",
+    output_path: "",
+    stdout_path: "",
+    stderr_path: "",
+    output_sha256: "",
+    line_count: 0,
+    byte_count: 0,
+    duration_ms: 0,
+    started_at: "",
+    ended_at: "",
+    signal: "",
+    error: message,
+    sandbox_enforced: nil,
+    sandbox_network: nil,
+  }
+}
+
+type ProcessHostContext = Harness
+
+fn host_process_default_cwd(harness: ProcessHostContext) -> string {
+  return try {
+    host_project_root(harness)
+  } catch {
+    ""
+  }
+}
+
+fn host_process_mode(params: dict) -> string {
+  const mode = params?.mode ?? ""
+  if mode {
+    return mode
+  }
+  if params?.argv != nil {
+    return "argv"
+  }
+  return "shell"
+}
+
+fn host_process_command_display(params: dict) -> string {
+  const command = params?.command ?? ""
+  if command {
+    return command
+  }
+  return ""
+}
+
+fn host_process_resolve_cwd(harness: ProcessHostContext, cwd: string) -> string {
+  const trimmed = (cwd ?? "").trim()
+  if !trimmed || trimmed.starts_with("/") {
+    return trimmed
+  }
+  const root = host_process_default_cwd(harness)
+  if root {
+    return path_join(root, trimmed) ?? "${root}/${trimmed}"
+  }
+  return trimmed
+}
+
+/** Native hosts own a shell catalog; Harn-owned process execution uses Harn's default. */
+pub fn host_process_uses_host_shell_catalog(harness: ProcessHostContext) -> bool {
+  const supported = try {
+    harness.runtime.host_has("process", "list_shells")
+  }
+  return is_ok(supported) && unwrap(supported)
+}
+
+/** Select a shell that Harn can analyze when a native host owns shell discovery. */
+pub fn host_process_command_shell(harness: ProcessHostContext) -> AnalyzableCommandShell? {
+  if !host_process_uses_host_shell_catalog(harness) {
+    return nil
+  }
+  const catalog = as_dict(harness.process.list_shells())
+  const shells = as_list(catalog?.shells ?? [])
+  const default_id = to_string(catalog?.default_shell_id ?? "")
+  for value in shells {
+    const shell = as_dict(value)
+    if shell?.available && to_string(shell?.id ?? "") == default_id
+      && command_risk_scan({request: {mode: "shell", command: "printf shell-probe", shell: shell}})
+        ?.execution_semantics?.resolved
+        == true {
+      return shell
+    }
+  }
+  for value in shells {
+    const shell = as_dict(value)
+    if shell?.available
+      && command_risk_scan({request: {mode: "shell", command: "printf shell-probe", shell: shell}})
+        ?.execution_semantics?.resolved
+        == true {
+      return shell
+    }
+  }
+  return nil
+}
+
+fn host_process_request(harness: ProcessHostContext, params: dict) -> dict {
+  const raw_cwd = params?.cwd ?? ""
+  const cwd = if raw_cwd {
+    host_process_resolve_cwd(harness, raw_cwd)
+  } else {
+    host_process_default_cwd(harness)
+  }
+  // Resolve hostlib tools on PATH and report deterministic TERM/LANG.
+  // Default to inherit-and-patch (PATH/HOME/... are
+  // inherited from the parent) and overlay TERM=dumb + LANG unless the caller
+  // set its own values.
+  const environment_policy = host_process_environment_policy(params)
+  const mode = host_process_mode(params)
+  const shell = if mode == "shell" {
+    params?.shell ?? host_process_command_shell(harness)
+  } else {
+    nil
+  }
+  return params
+    + {
+      env_mode: environment_policy.env_mode,
+      env_remove: environment_policy.env_remove,
+      env: environment_policy.env,
+      mode: mode,
+      cwd: cwd,
+    }
+    + if mode == "shell" {
+      {shell: shell}
+    } else {
+      {}
+    }
+}
+
+fn host_process_combined_output(stdout: string, stderr: string) -> string {
+  if stdout && stderr {
+    if stdout.ends_with("\n") {
+      return stdout + stderr
+    }
+    return stdout + "\n" + stderr
+  }
+  return stdout + stderr
+}
+
+/**
+ * Decode one hostlib/legacy process payload. Any malformed field or crossed
+ * status/success pair becomes an explicit spawn failure: callers must never
+ * mistake an unvalidated map for successful execution.
+ */
+@complexity(allow)
+pub fn normalize_process_result(value: unknown, params: dict = {}) -> ProcessExecutionResult {
+  if type_of(value) != "dict" {
+    return process_failure(params, "command runner returned a non-object result")
+  }
+  const result = as_dict(value)
+  let sandbox_denial: ProcessSandboxRefusal? = nil
+  if result?.denial != nil {
+    const parsed_denial = schema_parse(result.denial, schema_of(ProcessSandboxRefusal))
+    if is_err(parsed_denial) {
+      return process_failure(params, "command runner returned a malformed sandbox refusal")
+    }
+    sandbox_denial = unwrap(parsed_denial)
+  }
+  const legacy_status_exit_code = if type_of(result?.status) == "int" {
+    result.status
+  } else {
+    -1
+  }
+  const exit_code = process_int_field(result, "exit_code", legacy_status_exit_code)
+  const status = process_status_from_legacy_value(result?.status, result?.exit_code)
+  const mode = process_mode_from_value(params?.mode ?? result?.mode ?? "shell")
+  const stdout = process_string_field(result, "stdout")
+  const stderr = process_string_field(result, "stderr")
+  const raw_combined = process_string_field(result, "combined")
+  const argv = process_argv_field(result, params)
+  const declared_command = process_string_field(
+    result,
+    "command",
+    host_process_command_display(params),
+  )
+  const descriptor = process_string_field(
+    result,
+    "command_or_op_descriptor",
+    declared_command ?? host_process_command_display(params),
+  )
+  // Completed hostlib handles retain the original command in their descriptor;
+  // the wait request itself contains only a handle, never the original argv.
+  const command = declared_command ? declared_command : descriptor
+  const cwd = process_string_field(result, "cwd", params?.cwd ?? "")
+  const handle_id = process_string_field(result, "handle_id")
+  const command_id = process_string_field(result, "command_id")
+  const output_path = process_string_field(result, "output_path")
+  const stdout_path = process_string_field(result, "stdout_path")
+  const stderr_path = process_string_field(result, "stderr_path")
+  const output_sha256 = process_string_field(result, "output_sha256")
+  const line_count = process_int_field(result, "line_count")
+  const byte_count = process_int_field(result, "byte_count")
+  const duration_ms = process_int_field(result, "duration_ms")
+  const started_at = process_string_field(result, "started_at")
+  const ended_at = process_string_field(result, "ended_at")
+  const raw_signal = result?.signal
+  const signal = if raw_signal == nil {
+    ""
+  } else if type_of(raw_signal) == "string" {
+    raw_signal
+  } else if type_of(raw_signal) == "int" {
+    to_string(raw_signal)
+  } else {
+    nil
+  }
+  const success = process_bool_field(result, "success", status == "completed" && exit_code == 0)
+  const timed_out = process_bool_field(result, "timed_out", status == "timed_out")
+  const is_error = process_bool_field(result, "is_error", !(success ?? false))
+  const combined = if result?.combined == nil {
+    host_process_combined_output(stdout ?? "", stderr ?? "")
+  } else {
+    raw_combined ?? ""
+  }
+  const inline_output = process_string_field(result, "inline_output", combined)
+  const error = process_string_field(result, "error", result?.message ?? stderr ?? "")
+  const missing_program = if result?.missing_program == nil {
+    nil
+  } else {
+    process_string_field(result, "missing_program")
+  }
+  if result?.missing_program != nil && missing_program == nil {
+    return process_failure(params, "command runner returned a malformed missing_program")
+  }
+  if exit_code == nil || status == nil || mode == nil || stdout == nil || stderr == nil
+    || raw_combined
+      == nil
+    || argv == nil
+    || command == nil
+    || descriptor == nil
+    || cwd == nil
+    || handle_id == nil
+    || command_id == nil
+    || output_path == nil
+    || stdout_path == nil
+    || stderr_path == nil
+    || output_sha256 == nil
+    || line_count == nil
+    || byte_count == nil
+    || duration_ms == nil
+    || started_at == nil
+    || ended_at == nil
+    || signal == nil
+    || success == nil
+    || timed_out == nil
+    || is_error == nil
+    || inline_output == nil
+    || error == nil {
+    return process_failure(params, "command runner returned a malformed process result")
+  }
+  const candidate: ProcessExecutionResult = {
+    status: status,
+    success: success,
+    is_error: is_error,
+    exit_code: exit_code,
+    missing_program: missing_program,
+    timed_out: timed_out,
+    mode: mode,
+    cwd: cwd,
+    command: command,
+    command_or_op_descriptor: descriptor,
+    argv: argv,
+    stdout: stdout,
+    stderr: stderr,
+    combined: combined,
+    inline_output: inline_output,
+    handle_id: handle_id,
+    command_id: command_id,
+    output_path: output_path,
+    stdout_path: stdout_path,
+    stderr_path: stderr_path,
+    output_sha256: output_sha256,
+    line_count: line_count,
+    byte_count: byte_count,
+    duration_ms: duration_ms,
+    started_at: started_at,
+    ended_at: ended_at,
+    signal: signal,
+    error: error,
+    sandbox_enforced: process_sandbox_enforced(result),
+    sandbox_network: process_sandbox_network(result),
+    sandbox_denial: sandbox_denial,
+  }
+  const checked = schema_contract_check(candidate, process_execution_result_contract())
+  if is_err(checked) {
+    return process_failure(params, "command runner returned a crossed process status/result")
+  }
+  return unwrap(checked)
+}
+
+/** Read missing-program evidence from a structured process error. */
+pub fn host_process_missing_program_from_error(error: unknown) -> string? {
+  if error?.error != "io_error" || error?.operation != "process_spawn"
+    || error?.kind != "not_found"
+    || type_of(error?.missing_program) != "string"
+    || error.missing_program == "" {
+    return nil
+  }
+  return error.missing_program
+}
+
+fn host_process_run_command(tools: HarnessTools, request: dict) -> unknown {
+  return try {
+    tools.run_command(request)
+  } catch (error) {
+    {
+      status: "spawn_failed",
+      exit_code: -1,
+      missing_program: host_process_missing_program_from_error(error),
+      stdout: "",
+      stderr: "Harn hostlib command runner failed: " + to_string(error),
+      command: host_process_command_display(request),
+      mode: request?.mode ?? "",
+      cwd: request?.cwd ?? "",
+    }
+  }
+}
+
+/**
+ * Execute a process command through harn-hostlib `run_command`. The
+ * never-approvable catastrophic-command floor is enforced universally at the
+ * hostlib `spawn_process` chokepoint, so foreground exec carries the same floor
+ * as the always-hostlib background path.
+ *
+ * The Swift IDE host no longer registers the legacy `process.exec` callback and
+ * the Rust TUI has always returned null for it, so hostlib is the sole
+ * foreground execution route. Hosts that still answer `process.exec` (older
+ * embedders / conformance mocks) are consulted transparently by hostlib's
+ * command-execution mock, so no separate legacy branch is needed here.
+ */
+pub fn host_process_exec(harness: Harness, params: dict) -> ProcessExecutionResult {
+  const request = host_process_request(harness, params ?? {})
+  if request?.mode == "shell" && request?.shell == nil
+    && host_process_uses_host_shell_catalog(harness) {
+    return process_failure(request, "no available shell has analyzable command syntax")
+  }
+  const hostlib_result = host_process_run_command(harness.tools, request)
+  return normalize_process_result(hostlib_result, request)
+}
+
+/**
+ * Start a background command directly through Harn hostlib. Background handles
+ * must live in the same registry that `host_process_wait` observes, so this path
+ * deliberately bypasses legacy `process.exec` adapters.
+ */
+pub fn host_process_background_exec(harness: Harness, params: dict) -> ProcessExecutionResult {
+  const request_params = params ?? {}
+  const request = host_process_request(harness, request_params + {background: true})
+  if request?.mode == "shell" && request?.shell == nil
+    && host_process_uses_host_shell_catalog(harness) {
+    return process_failure(request, "no available shell has analyzable command syntax")
+  }
+  const hostlib_result = host_process_run_command(harness.tools, request)
+  return normalize_process_result(hostlib_result, request)
+}
+
+/** Poll or wait for a background command handle owned by Harn hostlib. */
+pub fn host_process_wait(tools: HarnessTools, params: dict) -> ProcessExecutionResult {
+  const request = params ?? {}
+  const hostlib_result = tools.wait_command(request)
+  return normalize_process_result(hostlib_result, request)
+}
+
+/** Cancel a background command handle owned by Harn hostlib. */
+pub fn host_process_cancel(tools: HarnessTools, params: dict) -> ProcessCancelResult {
+  const request = params ?? {}
+  const raw = try {
+    tools.cancel_handle(request)
+  } catch {
+    nil
+  }
+  if type_of(raw) != "dict" {
+    return {
+      handle_id: request?.handle_id ?? "",
+      cancelled: false,
+      status: "unavailable",
+      result: nil,
+      error: "background command cancel unavailable",
+    }
+  }
+  const value = as_dict(raw)
+  const handle_id = process_string_field(value, "handle_id", request?.handle_id ?? "")
+  const cancelled = process_bool_field(value, "cancelled")
+  const error = process_string_field(value, "error", value?.message ?? "")
+  if handle_id == nil || cancelled == nil || error == nil {
+    return {
+      handle_id: request?.handle_id ?? "",
+      cancelled: false,
+      status: "malformed",
+      result: nil,
+      error: "background command cancel returned a malformed result",
+    }
+  }
+  const result = if value?.result == nil {
+    nil
+  } else {
+    normalize_process_result(value.result, request + {handle_id: handle_id})
+  }
+  return {
+    handle_id: handle_id,
+    cancelled: cancelled,
+    status: if cancelled {
+      "cancelled"
+    } else {
+      "not_running"
+    },
+    result: result,
+    error: error,
+  }
+}
+
+/**
+ * Run `argv[0] argv[1..]` with `mode: "argv"`. Returns the normalized process
+ * envelope plus the `argv` we asked it to run, so callers don't have to
+ * reconstruct the command for logging.
+ *
+ * `cwd` and `env_mode` mirror the command runner request shape; legacy
+ * `env_mode: "inherit"` is normalized to hostlib's `"patch"`. `timeout_ms`
+ * defaults to 5 minutes (300 000 ms).
+ */
+pub fn host_process_run(
+  harness: Harness,
+  argv: list,
+  cwd: string = "",
+  env_mode: string = "inherit",
+  timeout_ms: int = 300000,
+) -> ProcessExecutionResult {
+  guard len(argv) > 0 else {
+    return process_failure({mode: "argv", argv: argv, cwd: cwd}, "empty argv")
+  }
+  let params: dict = {mode: "argv", argv: argv}
+  params = params + {cwd: cwd, env_mode: env_mode, timeout_ms: timeout_ms}
+  return host_process_exec(harness, params)
+}

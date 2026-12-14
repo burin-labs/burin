@@ -1,0 +1,195 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { directory_entry_names } from "../../pipelines/lib/context/primitives/path-evidence-core"
+import {
+  ProjectFileIndexEntry,
+  ProjectSymbolMatch,
+  RankedProjectSymbol,
+  host_find_symbol,
+  host_project_file_index,
+  host_rank_symbols,
+} from "../../pipelines/lib/host/context"
+import {
+  WorkspaceDirectoryEntry,
+  host_fs_cache_invalidate_all,
+  host_list_entries,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+
+pipeline test_project_file_index_normalizes_to_typed_entries(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "project",
+        method: "file_index",
+        unregistered_ok: true,
+        result: [{path: "src/main.swift"}, {file_path: "src/lib.swift"}],
+      },
+    ],
+    { _ ->
+      const entries: list<ProjectFileIndexEntry> = host_project_file_index()
+      assert_eq(entries.count, 2, "both valid project-file rows must be normalized")
+      assert_eq(entries[0]?.path, "src/main.swift", "canonical path field must be exposed")
+      assert_eq(
+        entries[1]?.path,
+        "src/lib.swift",
+        "legacy host alias is normalized at the boundary",
+      )
+      return nil
+    },
+  )
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "project",
+        method: "file_index",
+        unregistered_ok: true,
+        result: [{path: "src/main.swift"}, {path: 9}],
+      },
+    ],
+    { _ ->
+      assert_eq(
+        host_project_file_index().count,
+        0,
+        "one malformed host row rejects the whole project-file fact",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_project_symbol_facts_normalize_once_at_host_boundary(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "project",
+        method: "symbol_index",
+        unregistered_ok: true,
+        result: [
+          {
+            name: "UnrelatedBrokenRow",
+            file_path: "Sources/Broken.swift",
+            line: "not-a-line",
+            kind: "struct",
+            signature: "",
+          },
+          {
+            name: "RenderPlan",
+            file_path: "Sources/RenderPlan.swift",
+            line: 14,
+            kind: "struct",
+            signature: "struct RenderPlan",
+          },
+          {
+            name: "EmptySignature",
+            file_path: "Sources/EmptySignature.swift",
+            line: 7,
+            kind: "function",
+            signature: "",
+          },
+        ],
+      },
+      {
+        capability: "project",
+        method: "symbol_rank",
+        unregistered_ok: true,
+        result: [{file_path: "Sources/RenderPlan.swift", score: 0.875}],
+      },
+    ],
+    { _ ->
+      const matches: list<ProjectSymbolMatch> = host_find_symbol("RenderPlan")
+      assert_eq(matches.count, 1, "exact symbol lookup must preserve a normalized match")
+      assert_eq(matches[0]?.file_path, "Sources/RenderPlan.swift", "symbol path is typed")
+      assert_eq(matches[0]?.line, 14, "symbol line is typed")
+      assert_eq(matches[0]?.kind, "struct", "symbol kind is typed")
+      assert_eq(matches[0]?.signature, "struct RenderPlan", "symbol signature is typed")
+      const empty_signature = host_find_symbol("EmptySignature")
+      assert_eq(empty_signature.count, 1, "native empty signatures remain representable")
+      assert_eq(empty_signature[0]?.signature, "", "empty signature is preserved exactly")
+      const ranked: list<RankedProjectSymbol> = host_rank_symbols("render plan")
+      assert_eq(ranked.count, 1, "ranked symbol must normalize")
+      assert_eq(ranked[0]?.file_path, "Sources/RenderPlan.swift", "ranked path is typed")
+      assert_eq(ranked[0]?.score, 0.875, "ranked score is typed")
+      return nil
+    },
+  )
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "project",
+        method: "symbol_index",
+        unregistered_ok: true,
+        result: [
+          {
+            name: "RenderPlan",
+            file_path: "Sources/RenderPlan.swift",
+            line: "fourteen",
+            kind: "struct",
+            signature: "struct RenderPlan",
+          },
+        ],
+      },
+      {
+        capability: "project",
+        method: "symbol_rank",
+        unregistered_ok: true,
+        result: [{file_path: "Sources/RenderPlan.swift", score: -0.1}],
+      },
+    ],
+    { _ ->
+      assert_eq(host_find_symbol("RenderPlan").count, 0, "bad symbol facts fail closed")
+      assert_eq(host_rank_symbols("render plan").count, 0, "bad rank facts fail closed")
+      return nil
+    },
+  )
+}
+
+pipeline test_workspace_entries_are_typed_facts_across_cache_reads(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const source_dir = path_join(root, "Sources")
+      const source_file = path_join(root, "README.md")
+      harness.fs.mkdir(source_dir)
+      harness.fs.write_text(source_file, "project facts\n")
+      host_fs_cache_invalidate_all()
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: root}],
+        { _ ->
+          const first: list<WorkspaceDirectoryEntry> = host_list_entries(harness, root)
+          let found_directory = false
+          let found_file = false
+          for entry in first {
+            if entry.name == "Sources" {
+              found_directory = true
+              assert(entry.is_dir, "directory entry keeps its owned is_dir fact")
+              assert_eq(entry.path, source_dir, "directory path is normalized once")
+            }
+            if entry.name == "README.md" {
+              found_file = true
+              assert(!entry.is_dir, "file entry keeps its owned is_dir fact")
+              assert_eq(entry.path, source_file, "file path is normalized once")
+            }
+          }
+          assert(found_directory, "workspace list must surface a typed directory entry")
+          assert(found_file, "workspace list must surface a typed file entry")
+          const names = directory_entry_names(harness, root)
+          assert(names.contains("Sources"), "context names keep normalized directory facts")
+          assert(names.contains("README.md"), "context names keep normalized file facts")
+          assert_eq(names.count, first.count, "context names trust the owning list contract")
+          const cached: list<WorkspaceDirectoryEntry> = host_list_entries(harness, root)
+          assert_eq(cached.count, first.count, "cache replays the same typed workspace facts")
+          return nil
+        },
+      )
+      host_fs_cache_invalidate_all()
+      host_project_root_reset_cache()
+      return nil
+    },
+  )
+}

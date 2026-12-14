@@ -1,0 +1,869 @@
+{
+  "$comment": "Responses captured from the Harn code_index builtins: change_signature from harn main (cc6323974e, #9453) and extract_function from the extract-function-builtin lane head f5a63111df (#9452). Keys are the result each response demonstrates; `dry_run` and `applied` are both `result: applied`. No fixture here produced `syntax_error`: both builtins applied edits to a Python file that does not parse, so the tests derive that tag from a captured refusal.",
+  "change_signature": {
+    "ambiguous_symbol": {
+      "applied": false,
+      "call_sites_updated": 0,
+      "conflicts": [],
+      "details": "several functions match; pass `symbol_ref.line` to pick one",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "match_count": 0,
+      "parameters_after": [],
+      "parameters_before": [],
+      "result": "ambiguous_symbol",
+      "scope": "workspace",
+      "sites": [],
+      "symbol": {
+        "kind": null,
+        "line": null,
+        "name": "f",
+        "path": "dup.rs"
+      },
+      "touched_files": [],
+      "warnings": [
+        {
+          "kind": "Function",
+          "line": 1,
+          "path": "dup.rs"
+        },
+        {
+          "kind": "Function",
+          "line": 2,
+          "path": "dup.rs"
+        }
+      ]
+    },
+    "applied": {
+      "applied": true,
+      "call_sites_updated": 2,
+      "conflicts": [],
+      "details": "signature changed; update the function body to use the new parameters, then build",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "match_count": 3,
+      "parameters_after": [
+        "a: i64",
+        "b: i64",
+        "c: i64"
+      ],
+      "parameters_before": [
+        {
+          "name": "a",
+          "text": "a: i64"
+        },
+        {
+          "name": "b",
+          "text": "b: i64"
+        }
+      ],
+      "result": "applied",
+      "scope": "workspace",
+      "sites": [
+        {
+          "kind": "call",
+          "line": 5,
+          "path": "add.rs",
+          "reason": "",
+          "text": "let x = add(1, 2);"
+        },
+        {
+          "kind": "call",
+          "line": 6,
+          "path": "add.rs",
+          "reason": "",
+          "text": "let y = add(3, 4);"
+        }
+      ],
+      "symbol": {
+        "kind": null,
+        "line": null,
+        "name": "add",
+        "path": "add.rs"
+      },
+      "touched_files": [
+        {
+          "after_sha256": "ed19f70dffc4f7e810b883a49dc50d5f7e34d7f47dd13a68d9ae451ede62de3c",
+          "before_sha256": "bd2cbdb2756167594973f31df852220df3963020567b12366c9acb808bea8301",
+          "edits": [
+            {
+              "after": "(1, 2, 0)",
+              "before": "(1, 2)",
+              "end_byte": 84,
+              "end_col": 21,
+              "end_row": 4,
+              "start_byte": 78,
+              "start_col": 15,
+              "start_row": 4
+            },
+            {
+              "after": "(3, 4, 0)",
+              "before": "(3, 4)",
+              "end_byte": 107,
+              "end_col": 21,
+              "end_row": 5,
+              "start_byte": 101,
+              "start_col": 15,
+              "start_row": 5
+            },
+            {
+              "after": "(a: i64, b: i64, c: i64)",
+              "before": "(a: i64, b: i64)",
+              "end_byte": 22,
+              "end_col": 22,
+              "end_row": 0,
+              "start_byte": 6,
+              "start_col": 6,
+              "start_row": 0
+            }
+          ],
+          "language": "rust",
+          "path": "add.rs"
+        }
+      ],
+      "warnings": []
+    },
+    "conflict": {
+      "applied": false,
+      "call_sites_updated": 0,
+      "conflicts": [
+        {
+          "col": 8,
+          "path": "use.rs",
+          "row": 1,
+          "shadow": "c"
+        }
+      ],
+      "details": "renaming `a` to `c` would capture the existing `c` at line 2",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "match_count": 0,
+      "parameters_after": [],
+      "parameters_before": [
+        {
+          "name": "a",
+          "text": "a: i64"
+        },
+        {
+          "name": "b",
+          "text": "b: i64"
+        }
+      ],
+      "result": "conflict",
+      "scope": "workspace",
+      "sites": [],
+      "symbol": {
+        "kind": null,
+        "line": null,
+        "name": "h",
+        "path": "use.rs"
+      },
+      "touched_files": [],
+      "warnings": []
+    },
+    "dry_run": {
+      "applied": false,
+      "call_sites_updated": 2,
+      "conflicts": [],
+      "details": "dry_run \u2014 no files were written",
+      "dry_run": true,
+      "failed_paths_with_reasons": [],
+      "match_count": 3,
+      "parameters_after": [
+        "a: i64",
+        "b: i64",
+        "c: i64"
+      ],
+      "parameters_before": [
+        {
+          "name": "a",
+          "text": "a: i64"
+        },
+        {
+          "name": "b",
+          "text": "b: i64"
+        }
+      ],
+      "result": "applied",
+      "scope": "workspace",
+      "sites": [
+        {
+          "kind": "call",
+          "line": 5,
+          "path": "add.rs",
+          "reason": "",
+          "text": "let x = add(1, 2);"
+        },
+        {
+          "kind": "call",
+          "line": 6,
+          "path": "add.rs",
+          "reason": "",
+          "text": "let y = add(3, 4);"
+        }
+      ],
+      "symbol": {
+        "kind": null,
+        "line": null,
+        "name": "add",
+        "path": "add.rs"
+      },
+      "touched_files": [
+        {
+          "after_sha256": "ed19f70dffc4f7e810b883a49dc50d5f7e34d7f47dd13a68d9ae451ede62de3c",
+          "before_sha256": "bd2cbdb2756167594973f31df852220df3963020567b12366c9acb808bea8301",
+          "edits": [
+            {
+              "after": "(1, 2, 0)",
+              "before": "(1, 2)",
+              "end_byte": 84,
+              "end_col": 21,
+              "end_row": 4,
+              "start_byte": 78,
+              "start_col": 15,
+              "start_row": 4
+            },
+            {
+              "after": "(3, 4, 0)",
+              "before": "(3, 4)",
+              "end_byte": 107,
+              "end_col": 21,
+              "end_row": 5,
+              "start_byte": 101,
+              "start_col": 15,
+              "start_row": 5
+            },
+            {
+              "after": "(a: i64, b: i64, c: i64)",
+              "before": "(a: i64, b: i64)",
+              "end_byte": 22,
+              "end_col": 22,
+              "end_row": 0,
+              "start_byte": 6,
+              "start_col": 6,
+              "start_row": 0
+            }
+          ],
+          "language": "rust",
+          "path": "add.rs"
+        }
+      ],
+      "warnings": []
+    },
+    "no_match": {
+      "applied": false,
+      "call_sites_updated": 0,
+      "conflicts": [],
+      "details": "no function named `nope` resolved in the code index; check `path` names the file that defines it, or pass `line`",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "match_count": 0,
+      "parameters_after": [],
+      "parameters_before": [],
+      "result": "no_match",
+      "scope": "workspace",
+      "sites": [],
+      "symbol": {
+        "kind": null,
+        "line": null,
+        "name": "nope",
+        "path": "add.rs"
+      },
+      "touched_files": [],
+      "warnings": []
+    },
+    "overrides_present": {
+      "applied": false,
+      "call_sites_updated": 0,
+      "conflicts": [],
+      "details": "`run` is a method and other declarations share its name; overrides and implementations would have to change together",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "match_count": 0,
+      "parameters_after": [],
+      "parameters_before": [
+        {
+          "name": "a",
+          "text": "a: number"
+        }
+      ],
+      "result": "overrides_present",
+      "scope": "workspace",
+      "sites": [
+        {
+          "kind": "Function",
+          "line": 7,
+          "path": "over.ts",
+          "reason": "declaration with the same name",
+          "text": ""
+        }
+      ],
+      "symbol": {
+        "kind": null,
+        "line": 2,
+        "name": "run",
+        "path": "over.ts"
+      },
+      "touched_files": [],
+      "warnings": []
+    },
+    "parameter_in_use": {
+      "applied": false,
+      "call_sites_updated": 0,
+      "conflicts": [],
+      "details": "the function body still uses a parameter the new list removes or cannot rename; change the body first",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "match_count": 0,
+      "parameters_after": [],
+      "parameters_before": [
+        {
+          "name": "a",
+          "text": "a: i64"
+        },
+        {
+          "name": "b",
+          "text": "b: i64"
+        }
+      ],
+      "result": "parameter_in_use",
+      "scope": "workspace",
+      "sites": [
+        {
+          "kind": "parameter_use",
+          "line": 3,
+          "path": "use.rs",
+          "reason": "uses removed parameter `b`",
+          "text": "a + b + c"
+        }
+      ],
+      "symbol": {
+        "kind": null,
+        "line": null,
+        "name": "h",
+        "path": "use.rs"
+      },
+      "touched_files": [],
+      "warnings": []
+    },
+    "unsupported_call_site": {
+      "applied": false,
+      "call_sites_updated": 0,
+      "conflicts": [],
+      "details": "some calls cannot be rewritten automatically",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "match_count": 0,
+      "parameters_after": [],
+      "parameters_before": [
+        {
+          "name": "a",
+          "text": "a: number"
+        },
+        {
+          "name": "b",
+          "text": "b: number"
+        }
+      ],
+      "result": "unsupported_call_site",
+      "scope": "workspace",
+      "sites": [
+        {
+          "kind": "unsupported_call_site",
+          "line": 5,
+          "path": "spread.ts",
+          "reason": "spread argument `...args`",
+          "text": "export const s = sum(...args)"
+        }
+      ],
+      "symbol": {
+        "kind": null,
+        "line": null,
+        "name": "sum",
+        "path": "spread.ts"
+      },
+      "touched_files": [],
+      "warnings": []
+    },
+    "unsupported_language": {
+      "applied": false,
+      "call_sites_updated": 0,
+      "conflicts": [],
+      "details": "change_signature has no signature grammar for `c` in `legacy.c`; it supports typescript, tsx, python, rust",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "fallback_suggestion": "fall back to a text-level edit (std/edit `edit_safe_text_patch`)",
+      "match_count": 0,
+      "parameters_after": [],
+      "parameters_before": [],
+      "result": "unsupported_language",
+      "scope": "workspace",
+      "sites": [],
+      "symbol": {
+        "kind": null,
+        "line": null,
+        "name": "add",
+        "path": "legacy.c"
+      },
+      "touched_files": [],
+      "warnings": []
+    },
+    "value_reference": {
+      "applied": false,
+      "call_sites_updated": 0,
+      "conflicts": [],
+      "details": "`mul` is passed or stored as a value; those uses would break and cannot be rewritten",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "match_count": 0,
+      "parameters_after": [],
+      "parameters_before": [
+        {
+          "name": "a",
+          "text": "a: number"
+        },
+        {
+          "name": "b",
+          "text": "b: number"
+        }
+      ],
+      "result": "value_reference",
+      "scope": "workspace",
+      "sites": [
+        {
+          "kind": "value_reference",
+          "line": 4,
+          "path": "mul.ts",
+          "reason": "the function is used as a value, not called",
+          "text": "export const op = mul"
+        }
+      ],
+      "symbol": {
+        "kind": null,
+        "line": null,
+        "name": "mul",
+        "path": "mul.ts"
+      },
+      "touched_files": [],
+      "warnings": []
+    }
+  },
+  "extract_function": {
+    "ambiguous_symbol": {
+      "applied": false,
+      "call": "",
+      "call_sites_updated": 0,
+      "comments_left_behind": [],
+      "conflicts": [],
+      "details": "`region` occurs more than once; pass start_line/end_line or set all_occurrences",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "helper": "",
+      "inputs": [],
+      "match_count": 0,
+      "occurrences_replaced": 0,
+      "outputs": [],
+      "region": null,
+      "result": "ambiguous_symbol",
+      "returns_value": false,
+      "scope": "file",
+      "sites": [],
+      "symbol": {
+        "kind": "Function",
+        "line": null,
+        "name": "show",
+        "path": "dup.py"
+      },
+      "touched_files": [],
+      "warnings": [
+        {
+          "kind": "region",
+          "line": 2,
+          "path": "dup.py",
+          "reason": "matching text",
+          "text": "print(a + 1)"
+        },
+        {
+          "kind": "region",
+          "line": 5,
+          "path": "dup.py",
+          "reason": "matching text",
+          "text": "print(a + 1)"
+        }
+      ]
+    },
+    "applied": {
+      "applied": true,
+      "call": "prepare(base, qty)",
+      "call_sites_updated": 1,
+      "comments_left_behind": [],
+      "conflicts": [],
+      "details": "replaced 1 occurrence(s) at line(s) 2",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "helper": "def prepare(base, qty):\n    scaled = base * qty\n    shifted = scaled + qty\n    cache_scaled(scaled, shifted)",
+      "inputs": [
+        "base",
+        "qty"
+      ],
+      "match_count": 1,
+      "occurrences_replaced": 1,
+      "outputs": [],
+      "region": {
+        "end_line": 4,
+        "kind": "statements",
+        "start_line": 2
+      },
+      "result": "applied",
+      "returns_value": false,
+      "scope": "file",
+      "sites": [],
+      "symbol": {
+        "kind": "Function",
+        "line": 2,
+        "name": "prepare",
+        "path": "render.py"
+      },
+      "touched_files": [
+        {
+          "after_sha256": "e343499bd7dd81ec4419d6b59143ff536523527e0f7b269a38fefee781d302f8",
+          "before_sha256": "293f4b6558882c48c1e582fbedcfc51e94473ed4b925c2e2382d1e897cfdc6ea",
+          "edits": [
+            {
+              "after": "prepare(base, qty)",
+              "before": "scaled = base * qty\n    shifted = scaled + qty\n    cache_scaled(scaled, shifted)",
+              "end_byte": 116,
+              "end_col": 33,
+              "end_row": 3,
+              "start_byte": 36,
+              "start_col": 4,
+              "start_row": 1
+            },
+            {
+              "after": "\n\n\ndef prepare(base, qty):\n    scaled = base * qty\n    shifted = scaled + qty\n    cache_scaled(scaled, shifted)",
+              "before": "",
+              "end_byte": 156,
+              "end_col": 16,
+              "end_row": 5,
+              "start_byte": 156,
+              "start_col": 16,
+              "start_row": 5
+            }
+          ],
+          "language": "python",
+          "path": "render.py"
+        }
+      ],
+      "warnings": []
+    },
+    "control_flow_escapes": {
+      "applied": false,
+      "call": "",
+      "call_sites_updated": 0,
+      "comments_left_behind": [],
+      "conflicts": [],
+      "details": "control flow leaves the region (see `sites`); a call cannot reproduce it. Narrow the region so it excludes the jump, or extract a closure body or expression instead",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "helper": "",
+      "inputs": [
+        "i"
+      ],
+      "match_count": 0,
+      "occurrences_replaced": 0,
+      "outputs": [],
+      "region": {
+        "end_line": 5,
+        "kind": "statements",
+        "start_line": 3
+      },
+      "result": "control_flow_escapes",
+      "returns_value": false,
+      "scope": "file",
+      "sites": [
+        {
+          "kind": "return",
+          "line": 4,
+          "path": "jump.py",
+          "reason": "returns from the enclosing function",
+          "text": "return i"
+        }
+      ],
+      "symbol": {
+        "kind": "Function",
+        "line": 3,
+        "name": "step",
+        "path": "jump.py"
+      },
+      "touched_files": [],
+      "warnings": []
+    },
+    "dry_run": {
+      "applied": false,
+      "call": "prepare(base, qty)",
+      "call_sites_updated": 1,
+      "comments_left_behind": [],
+      "conflicts": [],
+      "details": "dry run; would replace 1 occurrence(s) at line(s) 2",
+      "dry_run": true,
+      "failed_paths_with_reasons": [],
+      "helper": "def prepare(base, qty):\n    scaled = base * qty\n    shifted = scaled + qty\n    cache_scaled(scaled, shifted)",
+      "inputs": [
+        "base",
+        "qty"
+      ],
+      "match_count": 1,
+      "occurrences_replaced": 1,
+      "outputs": [],
+      "region": {
+        "end_line": 4,
+        "kind": "statements",
+        "start_line": 2
+      },
+      "result": "applied",
+      "returns_value": false,
+      "scope": "file",
+      "sites": [],
+      "symbol": {
+        "kind": "Function",
+        "line": 2,
+        "name": "prepare",
+        "path": "dry.py"
+      },
+      "touched_files": [
+        {
+          "after_sha256": "7301780955bc276868a3a9909b3deb08e145f171086d7a6551d9666270694420",
+          "before_sha256": "2cdadd371d63008ff62cfa3aeaf4937ef40e2793e8424f97ac07124b6a21a88b",
+          "edits": [
+            {
+              "after": "prepare(base, qty)",
+              "before": "scaled = base * qty\n    shifted = scaled + qty\n    cache_scaled(scaled, shifted)",
+              "end_byte": 107,
+              "end_col": 33,
+              "end_row": 3,
+              "start_byte": 27,
+              "start_col": 4,
+              "start_row": 1
+            },
+            {
+              "after": "\n\n\ndef prepare(base, qty):\n    scaled = base * qty\n    shifted = scaled + qty\n    cache_scaled(scaled, shifted)",
+              "before": "",
+              "end_byte": 123,
+              "end_col": 15,
+              "end_row": 4,
+              "start_byte": 123,
+              "start_col": 15,
+              "start_row": 4
+            }
+          ],
+          "language": "python",
+          "path": "dry.py"
+        }
+      ],
+      "warnings": []
+    },
+    "name_conflict": {
+      "applied": false,
+      "call": "",
+      "call_sites_updated": 0,
+      "comments_left_behind": [],
+      "conflicts": [
+        {
+          "line": 1,
+          "path": "taken.py",
+          "row": 0,
+          "shadow": "helper",
+          "text": "def helper():"
+        }
+      ],
+      "details": "`helper` already names something in this file",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "helper": "",
+      "inputs": [
+        "a"
+      ],
+      "match_count": 0,
+      "occurrences_replaced": 0,
+      "outputs": [],
+      "region": {
+        "end_line": 6,
+        "kind": "statements",
+        "start_line": 5
+      },
+      "result": "name_conflict",
+      "returns_value": false,
+      "scope": "file",
+      "sites": [],
+      "symbol": {
+        "kind": "Function",
+        "line": 5,
+        "name": "helper",
+        "path": "taken.py"
+      },
+      "touched_files": [],
+      "warnings": []
+    },
+    "no_match": {
+      "applied": false,
+      "call": "",
+      "call_sites_updated": 0,
+      "comments_left_behind": [],
+      "conflicts": [],
+      "details": "lines 40-41 are outside the file (4 lines)",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "helper": "",
+      "inputs": [],
+      "match_count": 0,
+      "occurrences_replaced": 0,
+      "outputs": [],
+      "region": null,
+      "result": "no_match",
+      "returns_value": false,
+      "scope": "file",
+      "sites": [],
+      "symbol": {
+        "kind": "Function",
+        "line": null,
+        "name": "dbl",
+        "path": "typed.rs"
+      },
+      "touched_files": [],
+      "warnings": []
+    },
+    "signature_mismatch": {
+      "applied": false,
+      "call": "",
+      "call_sites_updated": 0,
+      "comments_left_behind": [],
+      "conflicts": [],
+      "details": "parameters [zz] do not match the region's inputs [a]",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "helper": "",
+      "inputs": [
+        "a"
+      ],
+      "match_count": 0,
+      "occurrences_replaced": 0,
+      "outputs": [],
+      "region": {
+        "end_line": 6,
+        "kind": "statements",
+        "start_line": 5
+      },
+      "result": "signature_mismatch",
+      "returns_value": false,
+      "scope": "file",
+      "sites": [],
+      "symbol": {
+        "kind": "Function",
+        "line": 5,
+        "name": "step",
+        "path": "taken.py"
+      },
+      "touched_files": [],
+      "warnings": []
+    },
+    "types_required": {
+      "applied": false,
+      "call": "",
+      "call_sites_updated": 0,
+      "comments_left_behind": [],
+      "conflicts": [],
+      "details": "Rust needs parameter and return types; pass `signature` with parameters named [a]",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "helper": "",
+      "inputs": [
+        "a"
+      ],
+      "match_count": 0,
+      "occurrences_replaced": 0,
+      "outputs": [
+        "x"
+      ],
+      "region": {
+        "end_line": 2,
+        "kind": "statements",
+        "start_line": 2
+      },
+      "result": "types_required",
+      "returns_value": true,
+      "scope": "file",
+      "sites": [],
+      "symbol": {
+        "kind": "Function",
+        "line": 2,
+        "name": "dbl",
+        "path": "typed.rs"
+      },
+      "touched_files": [],
+      "warnings": []
+    },
+    "unsupported_language": {
+      "applied": false,
+      "call": "",
+      "call_sites_updated": 0,
+      "comments_left_behind": [],
+      "conflicts": [],
+      "details": "extract_function supports rust, typescript, tsx, javascript, jsx, and python; got `c`",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "fallback_suggestion": "fall back to a text-level edit (std/edit `edit_safe_text_patch`)",
+      "helper": "",
+      "inputs": [],
+      "match_count": 0,
+      "occurrences_replaced": 0,
+      "outputs": [],
+      "region": null,
+      "result": "unsupported_language",
+      "returns_value": false,
+      "scope": "file",
+      "sites": [],
+      "symbol": {
+        "kind": "Function",
+        "line": null,
+        "name": "calc",
+        "path": "legacy.c"
+      },
+      "touched_files": [],
+      "warnings": []
+    },
+    "unsupported_region": {
+      "applied": false,
+      "call": "",
+      "call_sites_updated": 0,
+      "comments_left_behind": [],
+      "conflicts": [],
+      "details": "the region reads the method receiver (`self`/`this`), which a free function cannot see",
+      "dry_run": false,
+      "failed_paths_with_reasons": [],
+      "helper": "",
+      "inputs": [
+        "a"
+      ],
+      "match_count": 0,
+      "occurrences_replaced": 0,
+      "outputs": [],
+      "region": {
+        "end_line": 5,
+        "kind": "statements",
+        "start_line": 4
+      },
+      "result": "unsupported_region",
+      "returns_value": false,
+      "scope": "file",
+      "sites": [],
+      "symbol": {
+        "kind": "Function",
+        "line": 4,
+        "name": "calc",
+        "path": "k.ts"
+      },
+      "touched_files": [],
+      "warnings": []
+    }
+  }
+}

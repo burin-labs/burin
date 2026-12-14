@@ -1,0 +1,21 @@
+{
+  "description": "VS Code 互換エディタから Burin/Harn コーディングセッションを開始または接続します。",
+  "burin.startOrAttach.title": "Burin: セッションを開始または接続",
+  "burin.newSession.title": "Burin: 新しいセッション",
+  "burin.attachSession.title": "Burin: セッションに接続",
+  "burin.sendSelectedContext.title": "Burin: 選択したコンテキストを送信",
+  "burin.approveRequest.title": "Burin: 保留中のリクエストを承認",
+  "burin.denyRequest.title": "Burin: 保留中のリクエストを拒否",
+  "burin.copySessionLink.title": "Burin: セッションリンクをコピー",
+  "burin.shareSession.title": "Burin: セッションロケーターを共有",
+  "burin.exportSession.title": "Burin: セッション JSON をエクスポート",
+  "burin.showWorkflowTriggerRuns.title": "Burin: ワークフロートリガー実行を表示",
+  "burin.openNative.title": "Burin: ネイティブアプリで開く",
+  "burin.refreshStatus.title": "Burin: ステータスを更新",
+  "burin.serverUrl.description": "ローカル Harn/Burin Agents API のベース URL。",
+  "burin.serverToken.description": "ローカル Agents API 用の Bearer トークン。認証なしの localhost サーバーでは空のままにしてください。",
+  "burin.command.description": "統合ターミナルへのフォールバック時に使用するコマンド。",
+  "burin.nativeUriScheme.description": "ネイティブ Burin Code アプリで使用される URI スキーム。",
+  "burin.statusPollIntervalSeconds.description": "ステータスバーの更新間隔（秒）。0 にするとポーリングを無効にします。",
+  "burin.includeOpenTabPaths.description": "コンテキスト送信時に、現在表示中のエディタタブのパスを含めます。選択されていない場合、ファイル内容は含まれません。"
+}

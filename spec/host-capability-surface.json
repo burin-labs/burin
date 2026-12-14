@@ -1,0 +1,795 @@
+{
+  "schemaVersion": "burin.host-capability-surface/v1",
+  "capabilities": [
+    {
+      "namespace": "agent",
+      "headless": {
+        "supported": false,
+        "reason": "IDE planner callbacks are optional; runtime wrappers probe before calling."
+      },
+      "methods": [
+        {
+          "name": "emit_plan"
+        },
+        {
+          "name": "request_planner_question"
+        }
+      ]
+    },
+    {
+      "namespace": "credentials",
+      "methods": [
+        {
+          "name": "delete",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "get",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "list",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "set",
+          "headless": {
+            "supported": true
+          }
+        }
+      ]
+    },
+    {
+      "namespace": "dashboard",
+      "headless": {
+        "supported": false,
+        "reason": "The headless product has no dashboard presentation surface."
+      },
+      "methods": [
+        {
+          "name": "attach_widget"
+        },
+        {
+          "name": "create_task"
+        },
+        {
+          "name": "get_state"
+        },
+        {
+          "name": "open_canvas"
+        },
+        {
+          "name": "patch_state"
+        },
+        {
+          "name": "schedule_job"
+        },
+        {
+          "name": "update_task"
+        },
+        {
+          "name": "write_bulletin"
+        }
+      ]
+    },
+    {
+      "namespace": "env",
+      "methods": [
+        {
+          "name": "host",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "install",
+          "headless": {
+            "supported": false,
+            "reason": "Headless never installs developer tools."
+          }
+        }
+      ]
+    },
+    {
+      "namespace": "external_action",
+      "methods": [
+        {
+          "name": "authorize",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "list",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "record",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "spend_summary",
+          "headless": {
+            "supported": true
+          }
+        }
+      ]
+    },
+    {
+      "namespace": "hypothesis",
+      "headless": {
+        "supported": false,
+        "reason": "Native hypothesis admission requires Burin's trusted Swift receipt adapter and fails closed in headless."
+      },
+      "methods": [
+        {
+          "name": "admit_plan",
+          "optional": true
+        },
+        {
+          "name": "attest_event",
+          "optional": true
+        },
+        {
+          "name": "operation",
+          "optional": true
+        }
+      ]
+    },
+    {
+      "namespace": "interaction",
+      "methods": [
+        {
+          "name": "ask",
+          "headless": {
+            "supported": true
+          }
+        }
+      ]
+    },
+    {
+      "namespace": "lsp",
+      "headless": {
+        "supported": false,
+        "reason": "The headless host has no editor-owned LSP session; wrappers degrade explicitly."
+      },
+      "methods": [
+        {
+          "name": "definition"
+        },
+        {
+          "name": "diagnostics"
+        },
+        {
+          "name": "hover"
+        },
+        {
+          "name": "references",
+          "headless": {
+            "supported": true
+          }
+        }
+      ]
+    },
+    {
+      "namespace": "merge_captain",
+      "headless": {
+        "supported": false,
+        "reason": "Merge-captain service control is not hosted by the coding headless responder."
+      },
+      "methods": [
+        {
+          "name": "disable"
+        },
+        {
+          "name": "pause"
+        },
+        {
+          "name": "resume"
+        },
+        {
+          "name": "status"
+        },
+        {
+          "name": "sweep"
+        }
+      ]
+    },
+    {
+      "namespace": "permission",
+      "methods": [
+        {
+          "name": "request",
+          "headless": {
+            "supported": true
+          }
+        }
+      ]
+    },
+    {
+      "namespace": "prmonitor",
+      "methods": [
+        {
+          "name": "append_supervision",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "commit_and_push",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "gh_snapshot",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "log_query",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "now_iso",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "persist_bundle",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "persist_report",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "prepare_worktree",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "resolve_repository",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "run_commands",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "schedule_iso",
+          "headless": {
+            "supported": true
+          }
+        }
+      ]
+    },
+    {
+      "namespace": "process",
+      "headless": {
+        "supported": false,
+        "reason": "Process and shell control is Harn-owned on the headless surface; the responder serves no process operations."
+      },
+      "methods": [
+        {
+          "name": "get_default_shell"
+        },
+        {
+          "name": "list_shells"
+        },
+        {
+          "name": "set_default_shell"
+        },
+        {
+          "name": "shell_invocation"
+        }
+      ]
+    },
+    {
+      "namespace": "project",
+      "methods": [
+        {
+          "name": "compute_content_hash",
+          "headless": {
+            "supported": false,
+            "reason": "Directory enrichment is IDE-owned; headless metadata uses its local store."
+          }
+        },
+        {
+          "name": "file_index",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "generate_skills",
+          "headless": {
+            "supported": false,
+            "reason": "Headless reads the deterministic skill catalog but does not generate IDE artifacts."
+          }
+        },
+        {
+          "name": "generate_templates",
+          "headless": {
+            "supported": false,
+            "reason": "The headless host has no Swift template discovery service."
+          }
+        },
+        {
+          "name": "intake_status",
+          "headless": {
+            "supported": false,
+            "reason": "The headless host has no Swift project-intake service."
+          }
+        },
+        {
+          "name": "mcp_config",
+          "optional": true,
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "metadata_get",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "metadata_inspect",
+          "headless": {
+            "supported": false,
+            "reason": "The headless metadata store supports get/set only."
+          }
+        },
+        {
+          "name": "metadata_refresh_hashes",
+          "headless": {
+            "supported": false,
+            "reason": "The headless metadata store supports get/set only."
+          }
+        },
+        {
+          "name": "metadata_save",
+          "headless": {
+            "supported": false,
+            "reason": "The headless metadata store supports get/set only."
+          }
+        },
+        {
+          "name": "metadata_set",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "metadata_stale",
+          "headless": {
+            "supported": false,
+            "reason": "The headless metadata store supports get/set only."
+          }
+        },
+        {
+          "name": "peer_message",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "peer_presence",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "skills",
+          "optional": true,
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "symbol_index",
+          "headless": {
+            "supported": false,
+            "reason": "Code indexing is Harn-owned; no Swift scanner snapshot exists in headless."
+          }
+        },
+        {
+          "name": "symbol_rank",
+          "headless": {
+            "supported": false,
+            "reason": "Code indexing is Harn-owned; no Swift relevance scorer exists in headless."
+          }
+        },
+        {
+          "name": "symbol_similarity",
+          "headless": {
+            "supported": false,
+            "reason": "Semantic symbol similarity is unavailable without the IDE scanner service."
+          }
+        }
+      ]
+    },
+    {
+      "namespace": "protected_profile",
+      "methods": [
+        {
+          "name": "disclose",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "status",
+          "headless": {
+            "supported": true
+          }
+        }
+      ]
+    },
+    {
+      "namespace": "runtime",
+      "methods": [
+        {
+          "name": "emit_response",
+          "headless": {
+            "supported": false,
+            "reason": "The headless driver consumes runtime.set_result instead."
+          }
+        },
+        {
+          "name": "execute_hook",
+          "headless": {
+            "supported": false,
+            "reason": "Optional product hooks are absent unless injected by an embedding host."
+          }
+        },
+        {
+          "name": "hook_stats",
+          "headless": {
+            "supported": false,
+            "reason": "Optional product hooks are absent unless injected by an embedding host."
+          }
+        },
+        {
+          "name": "pipeline_input",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "qc_default_model",
+          "headless": {
+            "supported": false,
+            "reason": "Model policy resolves in Harn on the headless surface."
+          }
+        },
+        {
+          "name": "read_resource",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "record_run",
+          "headless": {
+            "supported": false,
+            "reason": "Durable run records are Harn-owned on the headless surface."
+          }
+        },
+        {
+          "name": "reminder_rules",
+          "headless": {
+            "supported": false,
+            "reason": "Optional product reminder rules are absent unless injected by an embedding host."
+          }
+        },
+        {
+          "name": "run_pipeline",
+          "headless": {
+            "supported": false,
+            "reason": "Nested pipeline execution is Harn-owned on the headless surface."
+          }
+        },
+        {
+          "name": "set_abandonment",
+          "optional": true,
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "set_completion_receipt",
+          "optional": true,
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "set_context_assembly",
+          "optional": true,
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "set_feature_audit",
+          "optional": true,
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "set_peer_coordination",
+          "optional": true,
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "set_resolved_flags",
+          "optional": true,
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "set_result",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "set_tool_guard",
+          "headless": {
+            "supported": false,
+            "reason": "Tool guard policy is Harn-owned on the headless surface."
+          }
+        }
+      ]
+    },
+    {
+      "namespace": "secret",
+      "headless": {
+        "supported": false,
+        "reason": "Versioned IDE keychain secrets are Swift-host-owned; Rust headless exposes the separate cross-surface credentials store."
+      },
+      "methods": [
+        {
+          "name": "delete"
+        },
+        {
+          "name": "get"
+        },
+        {
+          "name": "list"
+        },
+        {
+          "name": "set"
+        }
+      ]
+    },
+    {
+      "namespace": "session_inputs",
+      "headless": { "supported": true },
+      "methods": [
+        { "name": "list" },
+        { "name": "remove" },
+        { "name": "request" }
+      ]
+    },
+    {
+      "namespace": "settings",
+      "headless": { "supported": true },
+      "methods": [
+        { "name": "list", "optional": true },
+        { "name": "set", "optional": true }
+      ]
+    },
+    {
+      "namespace": "folders",
+      "headless": { "supported": true },
+      "methods": [
+        { "name": "list", "optional": true },
+        { "name": "add", "optional": true },
+        { "name": "remove", "optional": true }
+      ]
+    },
+    {
+      "namespace": "session",
+      "headless": {
+        "supported": false,
+        "reason": "IDE session context callbacks are unavailable in headless and wrappers degrade explicitly."
+      },
+      "methods": [
+        {
+          "name": "active_roots"
+        },
+        {
+          "name": "changed_paths"
+        },
+        {
+          "name": "load_skill"
+        },
+        {
+          "name": "preread_get"
+        },
+        {
+          "name": "preread_put"
+        },
+        {
+          "name": "preread_read_many"
+        },
+        {
+          "name": "workspace_trusted"
+        }
+      ]
+    },
+    {
+      "namespace": "workers",
+      "methods": [
+        { "name": "answer", "optional": true, "headless": { "supported": true } },
+        { "name": "list", "optional": true, "headless": { "supported": true } },
+        { "name": "merge", "optional": true, "headless": { "supported": true } },
+        { "name": "start", "optional": true, "headless": { "supported": true } },
+        { "name": "status", "optional": true, "headless": { "supported": true } },
+        { "name": "steer", "optional": true, "headless": { "supported": true } },
+        { "name": "stop", "optional": true, "headless": { "supported": true } }
+      ]
+    },
+    {
+      "namespace": "workflow",
+      "headless": {
+        "supported": false,
+        "reason": "Workflow inspection callbacks are optional and wrappers return typed empty results."
+      },
+      "methods": [
+        {
+          "name": "inspect_bundle"
+        },
+        {
+          "name": "inspect_candidate"
+        },
+        {
+          "name": "inspect_proposal"
+        },
+        {
+          "name": "list"
+        },
+        {
+          "name": "patch"
+        },
+        {
+          "name": "run_bundle"
+        },
+        {
+          "name": "shadow"
+        }
+      ]
+    },
+    {
+      "namespace": "workspace",
+      "methods": [
+        {
+          "name": "append_jsonl",
+          "headless": {
+            "supported": false,
+            "reason": "Deterministic filesystem writes are served by harn-hostlib."
+          }
+        },
+        {
+          "name": "compare_swap_text",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "create_directory",
+          "headless": {
+            "supported": false,
+            "reason": "Deterministic filesystem writes are served by harn-hostlib."
+          }
+        },
+        {
+          "name": "delete",
+          "headless": {
+            "supported": false,
+            "reason": "Deterministic filesystem writes are served by harn-hostlib."
+          }
+        },
+        {
+          "name": "invalidate_caches",
+          "headless": {
+            "supported": false,
+            "reason": "The headless host has no IDE cache service."
+          }
+        },
+        {
+          "name": "metadata_summary",
+          "headless": {
+            "supported": false,
+            "reason": "Directory metadata is read through project.metadata_get."
+          }
+        },
+        {
+          "name": "move",
+          "headless": {
+            "supported": false,
+            "reason": "Deterministic filesystem writes are served by harn-hostlib."
+          }
+        },
+        {
+          "name": "project_root",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "project_root_aliases",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
+          "name": "search",
+          "headless": {
+            "supported": false,
+            "reason": "Workspace search is served by harn-hostlib on the headless surface."
+          }
+        },
+        {
+          "name": "service_status",
+          "headless": {
+            "supported": false,
+            "reason": "The headless host has no IDE workspace service daemon."
+          }
+        },
+        {
+          "name": "service_stop",
+          "headless": {
+            "supported": false,
+            "reason": "The headless host has no IDE workspace service daemon."
+          }
+        },
+        {
+          "name": "validate_structured",
+          "headless": {
+            "supported": false,
+            "reason": "Structured validation is Harn-owned on the headless surface."
+          }
+        },
+        {
+          "name": "write_text",
+          "headless": {
+            "supported": false,
+            "reason": "Deterministic filesystem writes are served by harn-hostlib."
+          }
+        }
+      ]
+    }
+  ]
+}

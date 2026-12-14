@@ -1,0 +1,510 @@
+import { agent_session_commit_directives } from "std/agent/state"
+import { install_learned_card_feedback } from "../../pipelines/lib/grounding/learned-card-feedback"
+import {
+  learned_card_candidate_dirs,
+  learned_card_error_line,
+  learned_card_promote_min,
+  learned_card_signature,
+  matching_learned_card,
+  persist_learned_cards,
+  structured_gotcha_card_armed,
+  structured_gotcha_card_matches,
+  structured_gotcha_card_schema_version,
+  structured_gotcha_cards_namespace,
+  structured_gotcha_env_action_patch,
+  structured_gotcha_version_matches,
+} from "../../pipelines/lib/grounding/learned-cards"
+import { tool_run_outcome_from_facts } from "../../pipelines/lib/tools/run-result-classify"
+import { runtime_feedback_directives } from "./runtime_feedback_test_helpers"
+
+/**
+ * tests/test_learned_gotcha_cards.harn — TIER-0 mechanism-fitness test for the
+ * CROSS-RUN LEARNED GROUNDING CARDS (the compounding link that closes the
+ * learning loop). Below the eval gauntlet, above unit tests: a deterministic,
+ * fully OFFLINE fixture that scripts the exact capture→promote→retrieve→inject
+ * sequence and asserts the effect FIRES and the negative cases HOLD.
+ *
+ * What it proves:
+ *   (a) CAPTURE: a recovered/failed run's error signature + distilled lesson is
+ *       persisted as a probationary (confidence 1) card scoped to the edit dir;
+ *   (b) ANTI-OVERFIT: a confidence-1 card does NOT fire (one run is an anecdote);
+ *   (c) PROMOTION: a SECOND run that re-hits the same normalized signature bumps
+ *       confidence to the promote floor and ARMS the card;
+ *   (d) RETRIEVE: the promoted card is returned on a later failing diagnostic of
+ *       the same class even at a SHIFTED file:line:col (signature normalization);
+ *   (e) END-TO-END: the live reactive subscriber injects
+ *       the learned card's directive once on the recurrence (de-duped);
+ *   (f) FLAG OFF (default): both capture and retrieval are no-ops;
+ *   (g) language gate: a card learned for one language does not fire for another;
+ *   (h) the WRITE shape IS the READ shape (closed-loop, no hardcoded handoff).
+ *
+ * The flags are pinned ON via the store test-override keys the blessed
+ * `treatment_enabled` gate reads, so no env or real ~/.burin mutation.
+ */
+/** Store test-override key for `agent.learned_gotcha_cards`. */
+fn learned_override_key() -> string {
+  return "burin.learned_gotcha_cards.test_variant_override"
+}
+
+fn pin_learned(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set(learned_override_key(), variant)
+  return nil
+}
+
+fn reset_learned_cards_dir(project: HarnessProject, dir: string) -> nil {
+  project.metadata_set({dir: dir, namespace: "learned_gotcha_cards", data: {cards: []}})
+  return nil
+}
+
+fn learned_cards_for_test(project: HarnessProject, dir: string) -> list {
+  return project.metadata_get({dir: dir, namespace: "learned_gotcha_cards"})?.cards ?? []
+}
+
+// A recovered-run error sample as the reflection loop stores it ("<tool>: <body>").
+const RUN1_ERROR_SAMPLE: string = "run: Command failed (exit 1): zig build test\n"
+  + "src/parser.zig:42:18: error: struct 'array_list.ArrayListAligned' has no member named 'init'"
+
+const RUN1_LESSON: string =
+  "- Prefer `std.ArrayList(T) = .empty` over `.init(allocator)` in Zig 0.16; thread the allocator through every call."
+
+// The SAME error class on a LATER run, at a SHIFTED line:col — must normalize to
+// the same signature so the promoted card still matches.
+const RECURRENCE_DIAG: string =
+  "src/parser.zig:108:9: error: struct 'array_list.ArrayListAligned' has no member named 'init'"
+
+// -------------------------------------------------------------------------------------------------
+// Pure helpers.
+// -------------------------------------------------------------------------------------------------
+
+/** Signature normalization collapses the shifting `path:line:col` to one key. */
+pipeline test_signature_normalizes_across_shifting_location(harness: Harness, task: any) {
+  const sig1 = learned_card_signature(learned_card_error_line(harness, RUN1_ERROR_SAMPLE))
+  const sig2 = learned_card_signature(RECURRENCE_DIAG)
+  assert(sig1 != "", "run-1 sample must yield a non-empty signature; got empty")
+  assert(
+    sig1 == sig2,
+    "the same error class at a shifted line:col must yield ONE signature; got '${sig1}' vs '${sig2}'",
+  )
+  assert(
+    !sig1.contains(":42:") && !sig1.contains(":108:"),
+    "the signature must strip the diagnostic line:col; got '${sig1}'",
+  )
+}
+
+/** Candidate dirs include the project root plus the diagnostic's source dir. */
+pipeline test_candidate_dirs_include_root_and_source_dir(task: any) {
+  const dirs = learned_card_candidate_dirs(RECURRENCE_DIAG)
+  assert(
+    dirs.contains("."),
+    "candidate dirs must always include the project root '.'; got ${json_stringify(dirs)}",
+  )
+  assert(
+    dirs.contains("src"),
+    "candidate dirs must include the diagnostic's source dir 'src'; got ${json_stringify(dirs)}",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// STRUCTURED GOTCHA CARDS: scoped matcher/action data model (#3406).
+// -------------------------------------------------------------------------------------------------
+
+fn structured_zig_cache_card(confidence: int = 2) -> dict {
+  return {
+    schema_version: structured_gotcha_card_schema_version(),
+    id: "seed:zig-local-cache",
+    matcher: {
+      toolchain: "zig",
+      versionRange: ">=0.16 <0.17",
+      dirGlob: "src/**",
+      errorSignature: "error: unable to create local cache directory",
+    },
+    action: {
+      env: {ZIG_LOCAL_CACHE_DIR: ".zig-cache/harn-local"},
+      flags: [],
+      commandHint: "Set ZIG_LOCAL_CACHE_DIR to a workspace-local cache before running zig.",
+    },
+    confidence: confidence,
+    first_seen: "1",
+    last_seen: "2",
+  }
+}
+
+fn zig_cache_context(version: string = "0.16.1", path: string = "src/parser.zig") -> dict {
+  return {
+    toolchain: "zig",
+    version: version,
+    path: path,
+    diagnostic: "src/parser.zig:9:2: error: unable to create local cache directory",
+  }
+}
+
+pipeline test_structured_schema_namespace_is_separate_and_mixed_stores_skip_prose(
+  harness: Harness,
+  task: any,
+) {
+  assert(
+    structured_gotcha_cards_namespace() != "learned_gotcha_cards",
+    "structured cards must not share the prose learned-card namespace",
+  )
+  const prose_card = {
+    signature: learned_card_signature(RECURRENCE_DIAG),
+    directive: "legacy prose learned card",
+    confidence: 5,
+  }
+  assert(
+    !structured_gotcha_card_matches(harness, prose_card, zig_cache_context()),
+    "mixed stores must skip prose cards",
+  )
+  assert(
+    structured_gotcha_card_matches(harness, structured_zig_cache_card(), zig_cache_context()),
+    "mixed stores must still match the structured card",
+  )
+}
+
+pipeline test_structured_gotcha_confidence_gate_keeps_single_observation_invisible(
+  harness: Harness,
+  task: any,
+) {
+  const probationary = structured_zig_cache_card(1)
+  assert(!structured_gotcha_card_armed(probationary), "N=1 structured cards must stay invisible")
+  assert(
+    !structured_gotcha_card_matches(harness, probationary, zig_cache_context()),
+    "a confidence-1 structured card must not match even when all scopes agree",
+  )
+}
+
+pipeline test_structured_gotcha_matcher_scopes_toolchain_version_dir_and_signature(
+  harness: Harness,
+  task: any,
+) {
+  const card = structured_zig_cache_card()
+  assert(
+    structured_gotcha_card_matches(harness, card, zig_cache_context()),
+    "matching zig 0.16 src diagnostic fires",
+  )
+  assert(
+    !structured_gotcha_card_matches(harness, card, zig_cache_context("0.15.9")),
+    "versionRange rejects old zig",
+  )
+  assert(
+    !structured_gotcha_card_matches(harness, card, zig_cache_context("0.17.0")),
+    "versionRange rejects new zig",
+  )
+  assert(
+    !structured_gotcha_card_matches(harness, card, zig_cache_context("0.16.1", "docs/parser.zig")),
+    "dirGlob rejects sibling directory",
+  )
+  assert(
+    !structured_gotcha_card_matches(
+      harness,
+      card,
+      {
+        toolchain: "go",
+        version: "1.23.0",
+        path: "src/parser.go",
+        diagnostic: "src/parser.go:1:2: error: unable to create local cache directory",
+      },
+    ),
+    "toolchain scope rejects another toolchain even with the same diagnostic words",
+  )
+  assert(
+    !structured_gotcha_card_matches(
+      harness,
+      card,
+      {
+        toolchain: "zig",
+        version: "0.16.1",
+        path: "src/parser.zig",
+        diagnostic: "src/parser.zig:9:2: error: unrelated failure",
+      },
+    ),
+    "normalized errorSignature rejects a different error class",
+  )
+}
+
+pipeline test_structured_gotcha_version_range_is_toolchain_agnostic(task: any) {
+  assert(structured_gotcha_version_matches(">=8.0 <9.0", "8.0.204"), "dotnet 8 SDK matches")
+  assert(
+    !structured_gotcha_version_matches(">=8.0 <9.0", "9.0.100"),
+    "dotnet 9 SDK is outside range",
+  )
+  assert(
+    structured_gotcha_version_matches(">=0.16 <0.17", "v0.16.1"),
+    "zig-style v-prefixed versions compare",
+  )
+  assert(
+    structured_gotcha_version_matches(">=beta.2 <beta.9", "beta.7"),
+    "synthetic string range matches",
+  )
+  assert(
+    !structured_gotcha_version_matches(">=beta.2 <beta.9", "beta.10"),
+    "synthetic upper bound rejects",
+  )
+  assert(
+    structured_gotcha_version_matches("*", "9.9.9"),
+    "wildcard range still matches any version",
+  )
+  assert(structured_gotcha_version_matches("", "9.9.9"), "empty range still matches any version")
+  assert(
+    !structured_gotcha_version_matches(",", "9.9.9"),
+    "a range that normalizes to zero constraints must not match every version",
+  )
+  assert(
+    !structured_gotcha_version_matches("  ,  ", "9.9.9"),
+    "whitespace-and-separator-only range must not match every version",
+  )
+}
+
+pipeline test_structured_gotcha_env_action_patch_sets_and_appends(harness: Harness, task: any) {
+  const go_card = {
+    schema_version: structured_gotcha_card_schema_version(),
+    id: "seed:go-vcs",
+    matcher: {toolchain: "go"},
+    action: {envAppend: {GOFLAGS: "-buildvcs=false"}},
+    confidence: 2,
+  }
+  const dotnet_card = {
+    schema_version: structured_gotcha_card_schema_version(),
+    id: "seed:dotnet-serverless",
+    matcher: {toolchain: "dotnet", versionRange: ">=8.0 <9.0"},
+    action: {env: {DOTNET_CLI_USE_MSBUILD_SERVER: "0", UseSharedCompilation: "false"}},
+    confidence: 2,
+  }
+  const go_patch = structured_gotcha_env_action_patch(
+    harness,
+    [go_card, dotnet_card],
+    {toolchain: "go", version: "1.24.0"},
+    {GOFLAGS: "-count=1"},
+  )
+  assert(
+    to_string(go_patch?.GOFLAGS ?? "") == "-count=1 -buildvcs=false",
+    "envAppend must preserve caller-provided flags before adding the structured action",
+  )
+  assert(
+    !keys(go_patch).contains("DOTNET_CLI_USE_MSBUILD_SERVER"),
+    "nonmatching structured cards must not contribute env",
+  )
+  const dotnet_patch = structured_gotcha_env_action_patch(
+    harness,
+    [go_card, dotnet_card],
+    {toolchain: "dotnet", version: "8.0.204"},
+  )
+  assert(
+    to_string(dotnet_patch?.DOTNET_CLI_USE_MSBUILD_SERVER ?? "") == "0",
+    "matching env action must set deterministic values",
+  )
+  assert(
+    to_string(dotnet_patch?.UseSharedCompilation ?? "") == "false",
+    "matching env action must preserve mixed-case keys",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// CAPTURE + ANTI-OVERFIT + PROMOTION + RETRIEVE (the compounding core).
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * The full compounding sequence, end to end, with the metadata store threaded by
+ * hand (capture the value each WRITE persists, feed it back as the next read) so
+ * the test exercises the REAL persist/promote/retrieve shapes — no hardcoded
+ * handoff. This is the closed-loop proof that what capture stores is what
+ * retrieval reads.
+ */
+pipeline test_capture_promote_retrieve_compounds(harness: Harness, task: any) {
+  pin_learned(harness.runtime, "on")
+  reset_learned_cards_dir(harness.project, "src")
+  // RUN 1 — CAPTURE: persist a probationary (confidence 1) card from a recovered
+  // run. The store starts empty.
+  const written = persist_learned_cards(
+    harness,
+    [RUN1_ERROR_SAMPLE],
+    [RUN1_LESSON],
+    ["src/parser.zig"],
+    "zig",
+  )
+  assert(written == 1, "run-1 capture must write exactly one directory; got ${written}")
+  const after_run1 = learned_cards_for_test(harness.project, "src")
+  assert((after_run1.count ?? 0) == 1, "exactly one card after run 1; got ${after_run1.count ?? 0}")
+  assert(
+    (to_int(after_run1[0]?.confidence) ?? 0) == 1,
+    "run-1 card must be PROBATIONARY at confidence 1; got ${after_run1[0]?.confidence ?? 0}",
+  )
+  // ANTI-OVERFIT: with only the probationary card stored, retrieval must NOT fire.
+  const probationary_hit = matching_learned_card(harness, "zig", RECURRENCE_DIAG)
+  assert(
+    probationary_hit == nil,
+    "a confidence-1 probationary card must NOT fire (N=1 is an anecdote); got ${json_stringify(probationary_hit)}",
+  )
+  // RUN 2 — PROMOTION: a second run re-hits the same class; capture bumps the
+  // SAME signature to confidence 2 (feeding run-1's persisted value back as the
+  // store the second capture reads).
+  persist_learned_cards(harness, [RECURRENCE_DIAG], [RUN1_LESSON], ["src/parser.zig"], "zig")
+  const after_run2 = learned_cards_for_test(harness.project, "src")
+  assert(
+    (after_run2.count ?? 0) == 1,
+    "the rediscovery must BUMP the existing card, not add a new one; got ${after_run2.count ?? 0} cards",
+  )
+  assert(
+    (to_int(after_run2[0]?.confidence) ?? 0) >= learned_card_promote_min(),
+    "run-2 rediscovery must promote confidence to >= ${learned_card_promote_min()}; got ${after_run2[0]?.confidence ?? 0}",
+  )
+  // RETRIEVE: the promoted card now fires on the recurrence (shifted line:col).
+  const promoted_hit = matching_learned_card(harness, "zig", RECURRENCE_DIAG)
+  assert(
+    promoted_hit != nil,
+    "the PROMOTED card must fire on the recurrence at a shifted location; got nil",
+  )
+  assert(
+    to_string(promoted_hit?.directive ?? "").contains(".empty"),
+    "the fired card must carry the learned directive; got '${promoted_hit?.directive ?? ""}'",
+  )
+  assert(
+    to_string(promoted_hit?.id ?? "").starts_with("learned:"),
+    "a learned card id must be namespaced `learned:` to never collide with a static card id; got '${promoted_hit?.id ?? ""}'",
+  )
+  pin_learned(harness.runtime, nil)
+  reset_learned_cards_dir(harness.project, "src")
+}
+
+/** FLAG OFF (default): capture writes nothing and retrieval returns nil. */
+pipeline test_flag_off_is_a_noop(harness: Harness, task: any) {
+  pin_learned(harness.runtime, nil)
+  reset_learned_cards_dir(harness.project, "src")
+  const written = persist_learned_cards(
+    harness,
+    [RUN1_ERROR_SAMPLE],
+    [RUN1_LESSON],
+    ["src/parser.zig"],
+    "zig",
+  )
+  assert(written == 0, "capture must be a no-op with the flag OFF; got ${written}")
+  assert(
+    (learned_cards_for_test(harness.project, "src").count ?? 0) == 0,
+    "no learned card should be stored with the flag OFF",
+  )
+  // A fully-promoted card in the store must STILL not fire with the flag OFF.
+  const promoted = {
+    cards: [
+      {
+        signature: learned_card_signature(RECURRENCE_DIAG),
+        directive: "x",
+        language: "zig",
+        confidence: 5,
+        first_seen: "1",
+        last_seen: "5",
+      },
+    ],
+  }
+  harness.project.metadata_set({dir: "src", namespace: "learned_gotcha_cards", data: promoted})
+  const off_hit = matching_learned_card(harness, "zig", RECURRENCE_DIAG)
+  assert(off_hit == nil, "retrieval must return nil with the flag OFF even for a promoted card")
+  reset_learned_cards_dir(harness.project, "src")
+}
+
+/** A promoted card learned for one language must NOT fire for a different one. */
+pipeline test_language_gate_holds(harness: Harness, task: any) {
+  pin_learned(harness.runtime, "on")
+  const promoted = {
+    cards: [
+      {
+        signature: learned_card_signature(RECURRENCE_DIAG),
+        directive: "x",
+        language: "zig",
+        confidence: 3,
+        first_seen: "1",
+        last_seen: "3",
+      },
+    ],
+  }
+  // Same diagnostic text, but the SESSION language is rust → must not fire.
+  harness.project.metadata_set({dir: "src", namespace: "learned_gotcha_cards", data: promoted})
+  const cross_lang = matching_learned_card(harness, "rust", RECURRENCE_DIAG)
+  assert(cross_lang == nil, "a zig-learned card must NOT fire for a rust session")
+  reset_learned_cards_dir(harness.project, "src")
+  pin_learned(harness.runtime, nil)
+}
+
+// -------------------------------------------------------------------------------------------------
+// END-TO-END: the live reactive sink injects the learned card on the recurrence.
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * The reactive learning subscriber must inject the
+ * PROMOTED learned card's directive once when the model re-hits the learned error
+ * class. Only the learned-card treatment is pinned ON; the metadata store
+ * returns the promoted card. Read back the actual durable feedback rather than
+ * an injector's bookkeeping.
+ */
+pipeline test_live_sink_injects_learned_card_on_recurrence(harness: Harness, task: any) {
+  pin_learned(harness.runtime, "on")
+  const session_id = "test-learned-card-live-sink-${harness.random.uuid()}"
+  const promoted = {
+    cards: [
+      {
+        signature: learned_card_signature(RECURRENCE_DIAG),
+        directive: "Learned from a prior session: use `.empty` for Zig 0.16 ArrayList.",
+        language: "zig",
+        confidence: 2,
+        first_seen: "1",
+        last_seen: "2",
+      },
+    ],
+  }
+  // The failing tool result the live sink classifies (a `run` failure body).
+  const recurrence_event = {
+    type: "tool_call_update",
+    tool_call_id: "learned-card-recurrence",
+    tool_name: "run",
+    mutation_status: "unknown",
+    data: {run_outcome: tool_run_outcome_from_facts("failed", 1)},
+    status: "completed",
+    raw_output: "Command failed (exit 1): zig build test\n${RECURRENCE_DIAG}",
+  }
+  harness.project.metadata_set({dir: "src", namespace: "learned_gotcha_cards", data: promoted})
+  harness.agent.open(session_id)
+  install_learned_card_feedback(harness, session_id)
+  for outcome in [
+    tool_run_outcome_from_facts("succeeded", 0),
+    tool_run_outcome_from_facts("unknown", nil),
+  ] {
+    harness.agent.emit_event(
+      session_id,
+      "tool_call_update",
+      recurrence_event + {data: {run_outcome: outcome}},
+    )
+    agent_session_commit_directives(harness.agent, session_id)
+    assert_eq(
+      runtime_feedback_directives(harness.agent, session_id).count,
+      0,
+      "diagnostic prose without a certified failed command must not deliver a lesson",
+    )
+  }
+  harness.agent.emit_event(session_id, "tool_call_update", recurrence_event)
+  agent_session_commit_directives(harness.agent, session_id)
+  const first = runtime_feedback_directives(harness.agent, session_id)
+  harness.agent.emit_event(session_id, "tool_call_update", recurrence_event)
+  agent_session_commit_directives(harness.agent, session_id)
+  const second = runtime_feedback_directives(harness.agent, session_id)
+  assert(
+    (first.count ?? 0) == 1,
+    "the live sink must inject the learned card once on the recurrence; got ${first.count ?? 0}",
+  )
+  assert(
+    json_stringify(first[0]).contains(".empty"),
+    "the injected message must be the learned card's directive; got '${first[0] ?? ""}'",
+  )
+  assert(
+    (second.count ?? 0) == 1,
+    "a repeated recurrence must NOT double-inject the same learned card (de-dup); got ${second.count ?? 0}",
+  )
+  pin_learned(harness.runtime, "off")
+  const disabled_session = session_id + "-disabled"
+  harness.agent.open(disabled_session)
+  install_learned_card_feedback(harness, disabled_session)
+  harness.agent.emit_event(disabled_session, "tool_call_update", recurrence_event)
+  agent_session_commit_directives(harness.agent, disabled_session)
+  assert_eq(runtime_feedback_directives(harness.agent, disabled_session).count, 0)
+  pin_learned(harness.runtime, nil)
+  reset_learned_cards_dir(harness.project, "src")
+}
+// A second identical recurrence must NOT double-inject (de-dup per card id).

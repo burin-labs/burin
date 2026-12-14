@@ -1,0 +1,2171 @@
+import { edit_nearest_anchor_blocks } from "std/edit"
+// Edit action dispatch and shared create/finalize flows; per-action logic lives beside this module.
+import { host_ast_function_bodies, host_ast_symbols } from "../host/ast"
+import { host_codeindex_current_agent_id } from "../host/codeindex"
+import { ORPHANED_REFERENCE_GUARD_FLAG_KEY, treatment_enabled } from "../host/feature-flags"
+import {
+  host_emit_mutation_receipt,
+  host_read_text,
+  host_read_text_state,
+  host_write_file,
+} from "../host/workspace"
+import { index_edit_range, leading_whitespace, visible_line_count } from "../index/edit"
+import {
+  scaffold_text_has_placeholder_body,
+  scaffold_text_placeholder_body_analysis,
+} from "../runtime/template"
+import "../types/edit-dispatch"
+import {
+  ast_add_import,
+  ast_insert_function,
+  ast_insert_method_for_request,
+  ast_remove_symbol,
+  ast_replace_function_body,
+  ast_replace_symbol,
+} from "./ast"
+import {
+  batch_op_effective_range,
+  batch_op_rejection_facts,
+  last_batch_line_edit,
+  line_edit_display_range,
+  rebase_batch_edited_ranges,
+  record_batch_op_shift,
+  reset_last_batch_line_edit,
+} from "./batch-edit-ranges"
+import { validate_config_file } from "./config-validate"
+import { optional_content_hash_label } from "./content-hash-anchors"
+import { create_overwrite_delta_note } from "./create-receipt-grounding"
+import { credential_edit_write_block } from "./edit-credential-guard"
+pub import {
+  applied_edit_changed_paths,
+  applied_edit_dispatch_result,
+  edit_dispatch_result,
+  edit_dispatch_result_from_value,
+  non_mutating_edit_dispatch_result,
+  rejected_edit_dispatch_result,
+} from "./edit-dispatch-result"
+import {
+  create_existing_file_message,
+  edit_advisory_suffix,
+  edit_rejected_envelope,
+  multiline_field_example,
+  placeholder_body_rollback_message,
+  placeholder_content_rejection_message,
+  replace_body_kind_mismatch_message,
+  unknown_edit_action_message,
+} from "./edit-error-messages"
+import { edit_rejected_envelope_forensic } from "./edit-forensics"
+import { attribute_split_relocation, extend_anchor_to_block_end } from "./edit-insertion-point"
+import { multiline_anchor_plan, render_anchor_candidate_lines } from "./edit-multiline-anchor"
+import { edit_patch_workflow } from "./edit-patch"
+import {
+  ambiguous_anchor_rejection,
+  anchor_range_end_before_anchor_message,
+  anchor_range_end_mismatch_message,
+  anchor_range_mismatch_message,
+  delete_missing_end_message,
+  delete_missing_start_message,
+  insert_missing_content_message,
+  insert_missing_start_message,
+  missing_anchor_rejection,
+  replace_missing_content_message,
+  replace_missing_start_message,
+  unsafe_block_message,
+} from "./edit-range-messages"
+import {
+  append_edit_failure_receipt,
+  edit_changed_symbol,
+  edit_failure_receipt,
+  explicit_test_target_scope_failure_receipt,
+  rolled_back_batch_edit_result,
+  typed_failure_edit_result,
+  with_edit_rejection_source_view,
+} from "./edit-rejection-feedback"
+import { finish_edit_dispatch_result, formatted_batch_edit_result } from "./edit-result-finish"
+import { rollback_rejected_edit } from "./edit-rollback"
+import {
+  feature_task_scope_guard_outcome,
+  feature_task_scope_guard_ready,
+  test_task_explicit_target_guard_outcome,
+  test_task_scope_guard_outcome,
+  test_task_scope_guard_ready,
+  test_task_scope_recovery_verb,
+} from "./edit-scope-guard"
+import {
+  is_advisory_detail,
+  strip_stray_heredoc_wrapper,
+  validate_new_file_content,
+} from "./edit-validate"
+import { find_sibling_package_mismatch, format_package_mismatch_rejection } from "./package-guard"
+import { path_extension } from "./path-utils"
+import { append_diagnostics_to_result_state } from "./post-edit-diagnostics"
+import { auto_format_edited_file, capture_post_edit_format_baseline } from "./post-edit-format"
+import { noop_edit_corrective_error, post_edit_parse_result_state } from "./post-edit-result-state"
+import {
+  actionable_outline_symbol_names,
+  append_snapshot_to_result,
+  duplicated_outline_symbol_names,
+  edited_symbol_range,
+  outline_contains_symbol,
+  outline_symbol_kinds,
+  outline_symbol_names,
+} from "./result-format"
+import { verifier_workaround_batch_edit_refusal } from "./verifier-workaround-edit-guard"
+
+// Non-zero while `ops:[...]` applies one operation. Intermediate mutations skip
+// post-write hooks; default-off legacy batches validate and report only their
+// final state. Content-hash mode rejects batches before operation zero because
+// rollback around several writes is not a transaction.
+let _edit_batch_op_depth: int = 0
+
+fn in_batch_op() -> bool {
+  return _edit_batch_op_depth > 0
+}
+
+fn capture_format_baseline(harness: Harness, path: string) {
+  if !in_batch_op() {
+    const _ = capture_post_edit_format_baseline(harness, path)
+  }
+}
+
+/**
+ * Verify a structural edit postcondition by checking the outline for the
+ * changed symbol. Returns the BARE rejection reason (no file snapshot) so the
+ * caller can roll the edit back FIRST and then attach a snapshot of the
+ * reverted (clean) file — never the corrupted state the failed edit produced.
+ * See `finalize_edit_result`, which owns that rollback→snapshot ordering.
+ */
+pub fn structured_edit_postcondition_error(
+  harness: Harness,
+  action: string,
+  path: string,
+  symbol_name: string,
+  pre_edit_dupes: list = [],
+  original_text: string = "",
+) -> string? {
+  // Batch apply-only: an intermediate op may transiently vanish/duplicate a symbol a
+  // later op resolves, so the per-op invocation defers. `batch_edit_result` re-runs
+  // this ONCE per structural op against the final batch state.
+  if in_batch_op() {
+    return nil
+  }
+  // Line-count-explosion guard. The duplicate-decl
+  // check below catches a whole-file blob that re-declares top-level names, and
+  // the pre-condition heuristic catches a blob carrying a leading module decl or
+  // >=2 top-level defs. A blob that slips BOTH — exactly one top-level def, no
+  // module decl, but a large file spliced into a single small symbol's span —
+  // leaves no duplicate-name fingerprint. Its one robust tell is size: replacing
+  // ONE symbol cannot multiply the whole file's line count. If the post-edit file
+  // grew to a large multiple of its pre-edit size on a replacing action, the
+  // replacement text was almost certainly the surrounding file, not the symbol.
+  // Gate conservatively (>=3x growth AND >=40 absolute new lines) so legitimate
+  // large refactors of a small file are never false-flagged, and only on the
+  // replacing actions (insert_function is expected to grow; remove_symbol shrinks).
+  if (action == "replace_symbol" || action == "replace_body") && (original_text ?? "") != "" {
+    const before_lines = max(1, len(original_text.trim_end().split("\n")))
+    const after_state = host_read_text_state(harness, path)
+    const after_text = after_state.content
+    if after_text != "" {
+      const after_lines = len(after_text.trim_end().split("\n"))
+      if after_lines >= before_lines * 3 && after_lines - before_lines >= 40 {
+        return "Error: structural ${action} reported success, but ${path} grew from ${to_string(before_lines)} to ${to_string(after_lines)} lines — replacing one symbol cannot triple the file, so the replacement text was almost certainly the whole surrounding file spliced into a single symbol's span. The edit was rolled back; the file is unchanged. Re-issue passing ONLY the new source for `${symbol_name}` as the replacement text. To overwrite the entire file use create(path, content, overwrite: true)."
+      }
+    }
+  }
+  // Content-based whole-file-blob guard. A structural edit that targets ONE
+  // symbol must not duplicate top-level declarations. When the model passes the
+  // entire file as the replacement/insertion text for a single symbol, the
+  // hostlib splices that blob into only the symbol's [start,end] span, so the
+  // now-current outline carries each duplicated package/import/type/function
+  // declaration twice. tree-sitter parses duplicate top-level decls as
+  // ERROR-free, so this is the only signal that catches the corruption — and it
+  // catches it regardless of the target's kind or whether the target name
+  // survives (the two coincidences the kind/name-vanish checks below relied on,
+  // which silently missed every function-target corruption). Fires for the
+  // replacing/inserting actions only; `remove_symbol` cannot grow the file.
+  //
+  // We only flag duplicates the edit INTRODUCED (subtracting `pre_edit_dupes`,
+  // the names already duplicated in the file before the edit, e.g. Go methods
+  // named the same on different receivers), so a legitimate single-symbol edit
+  // on an already-overloaded file is never a false positive.
+  if action == "replace_symbol" || action == "replace_body" || action == "insert_function" {
+    const pre_set = unique(pre_edit_dupes ?? [])
+    const new_dupes = duplicated_outline_symbol_names(harness, path).filter(
+      { n -> !pre_set.contains(n) },
+    )
+    if len(new_dupes) > 0 {
+      return "Error: structural ${action} reported success, but the file now declares ${join(unique(new_dupes), ", ")} more than once — the replacement text spliced a whole-file (or sibling-duplicating) blob into a single symbol's span and corrupted the file. The edit was rolled back; the file is unchanged. Re-issue passing ONLY the new source for `${symbol_name}` as the replacement text, not the surrounding file."
+    }
+  }
+  // Kind-agnostic vanish check. The target symbol (any kind: function, method,
+  // struct, class, enum, type, …) must still exist after the edit. The earlier
+  // function/method-only menu wrongly flagged every legitimate `replace_symbol`
+  // of a TYPE as corrupt (a struct/class is never in that menu), so we resolve
+  // the target against the FULL outline here.
+  const names = actionable_outline_symbol_names(harness, path)
+  if action == "replace_body" && symbol_name && !names.contains(symbol_name) {
+    return "Error: structural body replacement reported success, but editable symbol `${symbol_name}` is missing from the current outline. The enclosing declaration was corrupted. The edit was rolled back; the file is unchanged."
+  }
+  if action == "insert_function" && symbol_name && !names.contains(symbol_name) {
+    return "Error: structural insertion reported success, but editable symbol `${symbol_name}` is missing from the current outline. The edit was rolled back; the file is unchanged."
+  }
+  if action == "replace_symbol" && symbol_name
+    && !outline_contains_symbol(harness, path, symbol_name) {
+    return "Error: structural symbol replacement reported success, but editable symbol `${symbol_name}` is missing from the current outline. The replacement may have corrupted the syntax. The edit was rolled back; the file is unchanged."
+  }
+  if action == "remove_symbol" && symbol_name && names.contains(symbol_name) {
+    return "Error: structural symbol removal reported success, but editable symbol `${symbol_name}` is still present in the current outline. The edit was rolled back; the file is unchanged."
+  }
+  return nil
+}
+
+pub fn post_edit_parse_reject_or_advisory(
+  harness: Harness,
+  result: string,
+  path: string,
+  existed_before: bool,
+  original_text: string,
+  action: string = "edit",
+  checker_fn: any = nil,
+) -> string {
+  return post_edit_parse_result_state(
+    harness,
+    result,
+    path,
+    existed_before,
+    original_text,
+    action,
+    in_batch_op(),
+    rollback_rejected_edit,
+    checker_fn,
+  ).result
+}
+
+/** Validate persisted bytes once; callers that checked symbol-aware no-ops opt out. */
+fn finalize_post_edit_result(
+  harness: Harness,
+  result: string,
+  path: string,
+  existed_before: bool,
+  original_text: string,
+  action: string = "edit",
+  noop_already_checked: bool = false,
+  proof_note: string = "",
+) -> EditDispatchResult {
+  // `result` is deliberately NOT passed as the message: it carries the appended
+  // file snapshot, so a file whose own text contains "already exists" would
+  // silence the check.
+  const backstop = if noop_already_checked {
+    nil
+  } else {
+    noop_edit_corrective_error(harness, action, path, existed_before, original_text, "", "")
+  }
+  if backstop {
+    return rejected_edit_dispatch_result(backstop, "no_op")
+  }
+  const diagnostics = append_diagnostics_to_result_state(harness, result, path)
+  const parsed = post_edit_parse_result_state(
+    harness,
+    diagnostics.result,
+    path,
+    existed_before,
+    original_text,
+    action,
+    in_batch_op(),
+    rollback_rejected_edit,
+  )
+  const base_check = diagnostics.post_edit_check
+  const status: PostEditCheckStatus = base_check.status
+  const post_edit_check: PostEditCheck = {
+    schema: "burin.post_edit_check.v1",
+    status: status,
+    blocking_diagnostics: status == "blocking",
+    diff_sanity_advisory: false,
+    needs_next_turn_before_verify: status == "blocking",
+  }
+  const finalized = edit_dispatch_result(
+    parsed.result,
+    parsed.mutation_status,
+    parsed.rejection_class,
+    post_edit_check,
+    diagnostics.diagnostics_error_count,
+    if parsed.mutation_status == "applied" {
+      applied_edit_changed_paths(harness, path)
+    } else {
+      []
+    },
+  )
+  return finish_edit_dispatch_result(
+    harness,
+    finalized,
+    {path: path, existed_before: existed_before, before: original_text, proof_note: proof_note},
+  )
+}
+
+/**
+ * Reject a file whose only body is placeholder or trivial content, naming the first trigger line.
+ */
+pub fn placeholder_stub_error(harness: Harness, path: string) -> string? {
+  const content = host_read_text(harness, path)
+  guard content else {
+    return nil
+  }
+  const detail = scaffold_text_placeholder_body_analysis(harness, path, content)
+  guard detail?.placeholder ?? false else {
+    return nil
+  }
+  const line = to_int(detail?.line) ?? 0
+  const text = to_string(detail?.line_text ?? "")
+  let trigger = "Trigger: ${to_string(detail?.reason ?? "placeholder")}"
+  if line > 0 {
+    trigger = "${trigger} at line ${line}"
+  }
+  if text {
+    trigger = "${trigger}: ${text}"
+  }
+  return placeholder_content_rejection_message(harness.fs, path, trigger)
+}
+
+/** Return the single symbol target for a structural edit operation, if any. */
+fn placeholder_edit_single_target(request: EditDispatchRequest) -> string {
+  return edit_dispatch_single_target(request)
+}
+
+/** Return the set of symbol targets touched by this edit request. */
+fn placeholder_edit_targets(params: unknown) -> list {
+  const request = edit_dispatch_request_from_value(params)
+  let targets: list = []
+  const ops = edit_dispatch_operations(request)
+  if len(ops) > 0 {
+    for op in ops {
+      const target = placeholder_edit_single_target(op)
+      if target && !targets.contains(target) {
+        targets = targets + [target]
+      }
+    }
+    return targets
+  }
+  const target = placeholder_edit_single_target(request)
+  if target {
+    targets = targets + [target]
+  }
+  return targets
+}
+
+/** Accept progress when at least one targeted symbol now has a non-placeholder body. */
+fn placeholder_edit_accepts_progress(harness: Harness, path: string, params: unknown) -> bool {
+  const targets = placeholder_edit_targets(params)
+  if len(targets) == 0 {
+    return true
+  }
+  let matched_targets: int = 0
+  for entry in host_ast_function_bodies(harness, path) {
+    const name = entry.name
+    if !targets.contains(name) {
+      continue
+    }
+    matched_targets = matched_targets + 1
+    const body_text = entry.body_text
+    if !body_text || !scaffold_text_has_placeholder_body(harness, path, body_text) {
+      return true
+    }
+  }
+  if matched_targets == 0 {
+    return true
+  }
+  return false
+}
+
+/**
+ * Count the column-0 (no leading whitespace) top-level definition lines in
+ * `text` and report whether a leading module/package/import declaration is
+ * present. These are the signatures of a WHOLE-FILE blob: a real single-symbol
+ * body (`replace_symbol`/`replace_body`/`insert_function` payload) is exactly ONE
+ * top-level declaration whose nested code is indented, so it never has a leading
+ * `package`/top-level `import` line and never has >=2 column-0 definitions.
+ */
+struct WholeFileSignature {
+  has_leading_module_decl: bool
+  top_level_def_count: int
+}
+
+/**
+ * Per-line string/comment region state carried across lines. A column-0 `def`
+ * or `package` line that lands INSIDE an open triple-quote, backtick raw
+ * string, or block-comment region is text the symbol body RETURNS — not a true
+ * top-level signature — so it must not count. The carried `kind` is one of:
+ * empty (code, no open region), a triple-double-quote or triple-single-quote
+ * (inside a Python triple-quoted string), a single backtick (inside a Go/TS
+ * backtick raw string or template literal), or a block-comment-open marker
+ * (inside a C-family slash-star comment).
+ */
+struct LineRegionScan {
+  kind_after: string
+  started_in_region: bool
+}
+
+// The region state at the END of the line (carried to the next line).
+// True when the line BEGAN inside an open region (so its column-0 content is
+// string/comment text, not a real top-level signature).
+/**
+ * Result of advancing one character group: the next index, the new region
+ *  `kind`, and whether the rest of the line is comment text we should stop at.
+ */
+struct RegionStep {
+  next: int
+  kind: string
+  stop: bool
+}
+
+/**
+ * Advance ONE step while INSIDE an open multiline region (`kind` non-empty:
+ * triple-quote, backtick, or slash-star block comment). Closes the region when
+ * the matching terminator is seen; otherwise steps one character. The region
+ * end is the only thing that matters here, so nothing inside it can open a
+ * nested region.
+ */
+fn region_step_inside(chars: list, i: int, n: int, kind: string) -> RegionStep {
+  const ch = chars[i]
+  if kind == "\"\"\"" || kind == "'''" {
+    const q = substring(kind, 0, 1)
+    if ch == q && i + 2 < n && chars[i + 1] == q && chars[i + 2] == q {
+      return RegionStep {next: i + 3, kind: "", stop: false}
+    }
+    return RegionStep {next: i + 1, kind: kind, stop: false}
+  }
+  if kind == "`" {
+    const next_kind = if ch == "`" {
+      ""
+    } else {
+      "`"
+    }
+    return RegionStep {next: i + 1, kind: next_kind, stop: false}
+  }
+  // kind == "/*" — C-family block comment.
+  if ch == "*" && i + 1 < n && chars[i + 1] == "/" {
+    return RegionStep {next: i + 2, kind: "", stop: false}
+  }
+  return RegionStep {next: i + 1, kind: kind, stop: false}
+}
+
+/**
+ * Skip a single-line quoted string starting at `i` (the opening quote),
+ * honoring `\` escapes so an inner quote does not desync us. Returns the index
+ * just past the closing quote, or `stop: true` when the string never closes on
+ * this line (nothing meaningful can follow it).
+ */
+fn region_skip_single_line_string(chars: list, i: int, n: int) -> RegionStep {
+  const q = chars[i]
+  let j = i + 1
+  while j < n {
+    const c2 = chars[j]
+    if c2 == "\\" {
+      j = j + 2
+      continue
+    }
+    if c2 == q {
+      return RegionStep {next: j + 1, kind: "", stop: false}
+    }
+    j = j + 1
+  }
+  return RegionStep {next: n, kind: "", stop: true}
+}
+
+/**
+ * Advance ONE step while IN CODE (`kind` empty). Detects the start of a
+ * multiline region (triple-quote, backtick, slash-star comment), a line comment
+ * (which ends meaningful scanning), or a single-line quoted string (stepped
+ * over). Anything else is a plain code character.
+ */
+fn region_step_code(chars: list, i: int, n: int) -> RegionStep {
+  const ch = chars[i]
+  // Line comments: nothing past here can open a multiline region.
+  if (ch == "/" && i + 1 < n && chars[i + 1] == "/") || ch == "#" {
+    return RegionStep {next: n, kind: "", stop: true}
+  }
+  if ch == "/" && i + 1 < n && chars[i + 1] == "*" {
+    return RegionStep {next: i + 2, kind: "/*", stop: false}
+  }
+  if (ch == "\"" || ch == "'") && i + 2 < n && chars[i + 1] == ch && chars[i + 2] == ch {
+    const triple = if ch == "\"" {
+      "\"\"\""
+    } else {
+      "'''"
+    }
+    return RegionStep {next: i + 3, kind: triple, stop: false}
+  }
+  if ch == "`" {
+    return RegionStep {next: i + 1, kind: "`", stop: false}
+  }
+  if ch == "\"" || ch == "'" {
+    return region_skip_single_line_string(chars, i, n)
+  }
+  return RegionStep {next: i + 1, kind: "", stop: false}
+}
+
+/**
+ * Advance the string/comment region state across one line. Walks the line
+ * character by character so a triple-quote, backtick, or slash-star block
+ * comment that opens and closes on the same line leaves us back in code, while
+ * one that opens and stays open carries into the next line. Single-line quoted
+ * strings and double-slash line comments are stepped over WITHIN the line —
+ * they cannot leak a column-0 def onto a later line, so they do not change
+ * `kind_after`.
+ */
+fn scan_line_region(line: string, incoming: string) -> LineRegionScan {
+  let kind = incoming ?? ""
+  const started_in_region = kind != ""
+  const chars = line.chars()
+  const n = len(chars)
+  let i: int = 0
+  while i < n {
+    const step = if kind != "" {
+      region_step_inside(chars, i, n, kind)
+    } else {
+      region_step_code(chars, i, n)
+    }
+    kind = step.kind
+    if step.stop {
+      break
+    }
+    i = step.next
+  }
+  return LineRegionScan {kind_after: kind, started_in_region: started_in_region}
+}
+
+fn whole_file_signature(text: string) -> WholeFileSignature {
+  const body = text ?? ""
+  let top_level_defs: int = 0
+  let has_leading_module_decl: bool = false
+  let seen_first_code_line: bool = false
+  let region: string = ""
+  for raw_line in body.split("\n") {
+    // String/comment awareness: if a multiline string (Python `"""`/`'''`, Go/TS
+    // backtick) or block comment is OPEN from a previous line, this line is
+    // string/comment text the symbol body RETURNS — a codegen template emitting
+    // column-0 `def`/`func`/`package` lines must NOT be mistaken for a real
+    // whole-file blob. Advance the region state and skip lines that begin inside
+    // an open region BEFORE any column-0 def / module-decl detection.
+    const scan = scan_line_region(raw_line, region)
+    const line_started_in_region = scan.started_in_region
+    region = scan.kind_after
+    if line_started_in_region {
+      continue
+    }
+    // Column-0 only: a leading space or tab means the line is NESTED inside a
+    // single symbol's body (closures, methods, fields) and never counts.
+    if raw_line.starts_with(" ") || raw_line.starts_with("\t") {
+      continue
+    }
+    const line = raw_line.trim()
+    if !line || line.starts_with("//") || line.starts_with("#") || line.starts_with("*")
+      || line.starts_with("/*") {
+      continue
+    }
+    // A leading top-level module/package/import declaration is the strongest
+    // whole-file tell — a single symbol's body never opens with one. Only the
+    // FIRST meaningful code line is treated as the module header so a Go method
+    // body that legitimately references `package`-like tokens deeper in does not
+    // trip it.
+    if !seen_first_code_line {
+      seen_first_code_line = true
+      const module_decl = regex_match("^(package|module|namespace)\\b", line)
+        ?? regex_match("^(import|from|#include|using|require)\\b", line)
+      if module_decl {
+        has_leading_module_decl = true
+      }
+    }
+    // Column-0 definition keywords across the languages the structural editor
+    // serves (Go/Swift/TS/JS/Python/Rust/Java/C-family).
+    const is_def = regex_match(
+      "^(export\\s+)?(default\\s+)?(public\\s+|private\\s+|internal\\s+|pub\\s+|static\\s+|final\\s+|abstract\\s+|async\\s+|open\\s+)*(func|function|def|class|struct|interface|enum|trait|impl|type|protocol|extension|fn)\\b",
+      line,
+    )
+    if is_def {
+      top_level_defs = top_level_defs + 1
+    }
+  }
+  return WholeFileSignature {
+    has_leading_module_decl: has_leading_module_decl,
+    top_level_def_count: top_level_defs,
+  }
+}
+
+/**
+ * PRE-CONDITION reject (class-eliminating): is `new_text`/`new_body`/`body` for a
+ * structural edit a WHOLE-FILE blob rather than a single symbol's source? A
+ * whole-file blob = a leading top-level package/module/import declaration OR >=2
+ * column-0 (top-level) definitions. A legitimate large single symbol — even a
+ * big function full of nested closures or a struct with many fields — has at
+ * most one top-level definition and no leading module declaration, so it passes.
+ * This runs BEFORE the hostlib splice, so the corruption never reaches disk.
+ */
+fn structural_edit_whole_file_precondition_error(
+  action: string,
+  request: EditDispatchRequest,
+) -> string? {
+  const replacement = if action == "replace_symbol" {
+    request.new_text
+  } else if action == "replace_body" {
+    request.new_body
+  } else if action == "insert_function" {
+    request.body
+  } else {
+    ""
+  }
+  guard replacement else {
+    return nil
+  }
+  const signature = whole_file_signature(replacement)
+  if !signature.has_leading_module_decl && signature.top_level_def_count < 2 {
+    return nil
+  }
+  const target = if action == "replace_symbol" {
+    request.symbol_name
+  } else if action == "replace_body" {
+    request.function_name
+  } else {
+    request.name
+  }
+  const target_label = if target {
+    " for `${target}`"
+  } else {
+    ""
+  }
+  return "Error: new_text${target_label} for ${action} must be a SINGLE symbol's body (the function/struct/class source), not the whole file — it carries a top-level package/import declaration or multiple top-level definitions, which would splice a whole-file blob into one symbol's span and corrupt the file. To overwrite the entire file, use create(path, content, overwrite: true)."
+}
+
+fn replace_body_non_callable_precondition_error(
+  harness: Harness,
+  path: string,
+  request: EditDispatchRequest,
+) -> string? {
+  const target = request.function_name ?? ""
+  guard target else {
+    return nil
+  }
+  const kinds = outline_symbol_kinds(harness, path, target)
+  if len(kinds) == 0 || kinds.contains("function") || kinds.contains("method") {
+    return nil
+  }
+  return replace_body_kind_mismatch_message(harness.fs, target, path, kinds)
+}
+
+fn placeholder_edit_is_whole_file_rewrite(params: unknown, original_text: string) -> bool {
+  if len(placeholder_edit_targets(params)) > 0 {
+    return false
+  }
+  const request = edit_dispatch_request_from_value(params)
+  const action = edit_dispatch_action(request)
+  guard action == "replace_range" else {
+    return false
+  }
+  const normalized = edit_dispatch_request_from_value(request)
+  const start = normalized.range_start ?? 0
+  const end = normalized.range_end ?? 0
+  const original_line_count = max(1, len((original_text ?? "").trim_end().split("\n")))
+  return start <= 1 && end >= original_line_count
+}
+
+fn edit_success_verb(action: string) -> string {
+  if action == "insert_function" {
+    return "Inserted function in "
+  }
+  if action == "replace_body" {
+    return "Replaced symbol body in "
+  }
+  if action == "add_import" {
+    return "Updated imports in "
+  }
+  if action == "remove_symbol" {
+    return "Removed symbol in "
+  }
+  if action == "replace_symbol" {
+    return "Replaced symbol in "
+  }
+  if action == "exact_patch" {
+    return "Patched "
+  }
+  return "Edited "
+}
+
+// This function sequences independent post-write safety guards and their rollback receipts.
+@complexity(allow)
+fn finalize_edit_result(
+  harness: Harness,
+  action: string,
+  path: string,
+  params: unknown,
+  result: dict,
+  existed_before: bool,
+  original_text: string,
+  pre_edit_dupes: list = [],
+) -> EditDispatchResult {
+  if !(result?.success ?? false) {
+    const msg = to_string(result?.message ?? "edit failed")
+    // Some message sources (the canonical exact_patch ambiguity / not-found
+    // strings) are already `Error:`-prefixed; don't double-prefix into the
+    // confusing `Error: Error: …` the model has to parse past.
+    const prefixed = if msg.starts_with("Error:") {
+      msg
+    } else {
+      "Error: ${msg}"
+    }
+    // A producer that classified its own failure hands up a typed `failure`
+    // envelope; project it once into the shared receipt/enrichment channel
+    // instead of re-deriving the category from prose downstream.
+    if type_of(result?.failure) == "dict" {
+      return rejected_edit_dispatch_result(
+        typed_failure_edit_result(
+          harness,
+          action,
+          path,
+          params,
+          prefixed,
+          result?.failure ?? {},
+          in_batch_op(),
+        ),
+      )
+    }
+    return rejected_edit_dispatch_result(prefixed)
+  }
+  // A batch op is an APPLY-ONLY sub-step. Do not run post-write mutation hooks
+  // (auto-fix, formatter) or advisory rendering on
+  // intermediate bytes; `batch_edit_result` validates and reports the final state.
+  if in_batch_op() {
+    return applied_edit_dispatch_result(
+      to_string(result?.message ?? "${edit_success_verb(action)}${path}"),
+    )
+  }
+  const changed_symbol = edit_changed_symbol(action, params)
+  const noop_error = noop_edit_corrective_error(
+    harness,
+    action,
+    path,
+    existed_before,
+    original_text,
+    changed_symbol,
+    result?.message ?? "",
+  )
+  if noop_error {
+    return rejected_edit_dispatch_result(noop_error, "no_op")
+  }
+  const postcondition_error = structured_edit_postcondition_error(
+    harness,
+    action,
+    path,
+    changed_symbol,
+    pre_edit_dupes,
+    original_text,
+  )
+  if postcondition_error {
+    const rollback = rollback_rejected_edit(harness, path, existed_before, original_text)
+    return rejected_edit_dispatch_result(
+      append_edit_failure_receipt(
+        harness,
+        postcondition_error,
+        edit_failure_receipt(
+          harness,
+          path,
+          action,
+          "postcondition",
+          "structural_postcondition_failed",
+          "structured_edit_postcondition",
+          rollback,
+          "read_current_file_then_retry_exact_patch",
+        ),
+      ),
+      "rolled_back",
+    )
+  }
+  if !placeholder_edit_accepts_progress(harness, path, params) {
+    const rollback = rollback_rejected_edit(harness, path, existed_before, original_text)
+    return rejected_edit_dispatch_result(
+      append_edit_failure_receipt(
+        harness,
+        placeholder_body_rollback_message(harness.fs),
+        edit_failure_receipt(
+          harness,
+          path,
+          action,
+          "placeholder_guard",
+          "placeholder_symbol_bodies",
+          "placeholder_edit_accepts_progress",
+          rollback,
+          "read_current_file_then_replace_real_body",
+          {targets: placeholder_edit_targets(params)},
+        ),
+      ),
+      "rolled_back",
+    )
+  }
+  if action == "exact_patch"
+    || placeholder_edit_is_whole_file_rewrite(
+      edit_dispatch_request_from_value(params).raw + {action: action},
+      original_text,
+    ) {
+    const placeholder_error = placeholder_stub_error(harness, path)
+    if placeholder_error {
+      const rollback = rollback_rejected_edit(harness, path, existed_before, original_text)
+      return rejected_edit_dispatch_result(
+        append_edit_failure_receipt(
+          harness,
+          "${placeholder_error} The edit was rolled back.",
+          edit_failure_receipt(
+            harness,
+            path,
+            action,
+            "placeholder_guard",
+            "placeholder_file_body",
+            "scaffold_text_has_placeholder_body",
+            rollback,
+            "read_current_file_then_full_file_replace_from_current_digest",
+          ),
+        ),
+        "rolled_back",
+      )
+    }
+  }
+  const explicit_target_scope = test_task_explicit_target_guard_outcome(harness, path)
+  if explicit_target_scope?.block ?? false {
+    const rollback = rollback_rejected_edit(harness, path, existed_before, original_text)
+    return rejected_edit_dispatch_result(
+      explicit_test_target_scope_failure_receipt(
+        harness,
+        path,
+        action,
+        explicit_target_scope,
+        rollback,
+      ),
+      "rolled_back",
+    )
+  }
+  // TEST-TASK EDIT-TIME SCOPE GUARD (`agent.test_task_scope_guard`, default OFF).
+  // On a TEST-AUTHORING-ONLY task, if this edit modified a PRODUCTION (non-test)
+  // AST region or an unrelated EXISTING test item, roll it back BEFORE it can
+  // break the passing suite. New tests and task-named existing tests fall through.
+  // The cheap flag/intent/path gates run FIRST (via `test_task_scope_guard_ready`)
+  // so the extra post-edit read + AST parse are paid ONLY on an armed test-task
+  // candidate edit; with the flag OFF this is a pure no-op and the success path
+  // below is byte-identical to today. See lib/tools/edit-scope-guard.
+  if test_task_scope_guard_ready(harness, path, existed_before) {
+    const scope_new_content = try {
+      host_read_text(harness, path)
+    } catch {
+      nil
+    }
+    if scope_new_content != nil {
+      const scope_symbols = host_ast_symbols(harness, path).symbols
+      const scope = test_task_scope_guard_outcome(
+        harness,
+        path,
+        existed_before,
+        original_text,
+        scope_new_content,
+        scope_symbols,
+      )
+      if scope?.block ?? false {
+        const rollback = rollback_rejected_edit(harness, path, existed_before, original_text)
+        return rejected_edit_dispatch_result(
+          append_edit_failure_receipt(
+            harness,
+            to_string(scope?.message ?? ""),
+            edit_failure_receipt(
+              harness,
+              path,
+              action,
+              "scope_guard",
+              "test_task_scope_violation",
+              "test_task_scope_guard",
+              rollback,
+              test_task_scope_recovery_verb(scope),
+              {scope: scope},
+            ),
+          ),
+          "rolled_back",
+        )
+      }
+    }
+  }
+  // FEATURE-TASK CREATE-ONLY SCOPE GUARD (`agent.feature_task_scope_guard`, default OFF).
+  // On an additive feature task with explicit targets, reject existing-production
+  // rewrites outside those targets before a local compile error can metastasize
+  // into a broad domain-model rewrite. Vague tasks, declared target edits, test
+  // tasks, bugfix/refactor tasks, and manifests fall through byte-identically.
+  if feature_task_scope_guard_ready(harness, path, existed_before) {
+    const feature_scope_new_content = try {
+      host_read_text(harness, path)
+    } catch {
+      nil
+    }
+    if feature_scope_new_content != nil {
+      const feature_scope_symbols = host_ast_symbols(harness, path).symbols
+      const feature_scope = feature_task_scope_guard_outcome(
+        harness,
+        path,
+        existed_before,
+        original_text,
+        feature_scope_new_content,
+        feature_scope_symbols,
+      )
+      if feature_scope?.block ?? false {
+        const rollback = rollback_rejected_edit(harness, path, existed_before, original_text)
+        return rejected_edit_dispatch_result(
+          append_edit_failure_receipt(
+            harness,
+            to_string(feature_scope?.message ?? ""),
+            edit_failure_receipt(
+              harness,
+              path,
+              action,
+              "scope_guard",
+              "feature_task_scope_violation",
+              "feature_task_scope_guard",
+              rollback,
+              "return_to_declared_feature_targets",
+              {scope: feature_scope},
+            ),
+          ),
+          "rolled_back",
+        )
+      }
+    }
+  }
+  const verb = edit_success_verb(action)
+  host_emit_mutation_receipt(pick(harness, ["stdio", "env"]), "${verb}${path}")
+  // Format BEFORE rendering the snapshot so the model sees the formatted bytes.
+  const fmt = auto_format_edited_file(harness, path)
+  // Re-ground on the symbol we just touched: show its now-current span so the
+  // model can confirm the edit landed instead of relying on a `look()` pointer.
+  // `remove_symbol` deletes the symbol, so there is no window to render.
+  const edited_range = if action == "remove_symbol" {
+    nil
+  } else {
+    edited_symbol_range(harness, path, changed_symbol)
+  }
+  return finalize_post_edit_result(
+    harness,
+    append_snapshot_to_result(
+      harness,
+      "${result?.message ?? "${verb}${path}"}${fmt.note}",
+      path,
+      edited_range,
+    ),
+    path,
+    existed_before,
+    original_text,
+    action,
+    true,
+    "${fmt.note}",
+  )
+}
+
+fn create_edit_result(
+  harness: Harness,
+  path: string,
+  params: unknown,
+  existed_before: bool,
+  original_text: string,
+) {
+  const request = edit_dispatch_request_from_value(params)
+  const raw_content = request.content.replace("\\\"\"\"", "\"\"\"")
+  // Strip only an unambiguous leaked tool wrapper and retain the correction note.
+  const stray = strip_stray_heredoc_wrapper(raw_content)
+  const content = to_string(stray?.content ?? raw_content)
+  const stray_note = to_string(stray?.note ?? "")
+  const overwrite = request.overwrite
+  // Idempotent create: if the file already exists with byte-identical content,
+  // the create is already satisfied — report success, not an error. Without
+  // this a model whose verification failed for an unrelated reason reads
+  // "Error: File already exists" as "my create failed" and loops re-creating
+  // the same file.
+  // `overwrite` does NOT change that. Gating this on `!overwrite` let rust-test
+  // t5 send the same 5261 bytes three times and collect three "Created ..."
+  // receipts, none of them saying the workspace had not moved.
+  if existed_before && original_text == content {
+    return non_mutating_edit_dispatch_result(
+      append_snapshot_to_result(
+        harness,
+        "${path} already exists with identical content; no change needed. Proceed to the next step.",
+        path,
+      ),
+    )
+  }
+  const config_check = validate_config_file(path, content)
+  if config_check.available && !config_check.valid {
+    return "Error: [Edit rejected] Invalid ${path}: ${config_check.error}. The edit was NOT applied."
+  }
+  const validator_detail = validate_new_file_content(harness, content, path_extension(path))
+  // Advisory details (whole-file tree-sitter cascade / grammar limit) must NOT
+  // hard-block a correct file — apply the write and carry the warning forward
+  // so the build stays the arbiter. Only a localized, high-confidence syntax
+  // error rejects.
+  const advisory_suffix = if validator_detail && is_advisory_detail(validator_detail) {
+    edit_advisory_suffix(validator_detail)
+  } else {
+    ""
+  }
+  if validator_detail && !advisory_suffix {
+    return edit_rejected_envelope_forensic(harness, validator_detail, path, content)
+  }
+  const package_detail = format_package_mismatch_rejection(
+    find_sibling_package_mismatch(harness, path, content),
+  )
+  if package_detail {
+    return edit_rejected_envelope(package_detail, path)
+  }
+  const result = host_write_file(harness, path, content, overwrite) ?? {}
+  if !(result.success ?? false) {
+    const msg = result.message ?? "write failed"
+    if msg.contains("already exists") {
+      // Present-state framing, not "Error:/Refusing" — the file is already
+      // there with DIFFERENT content; this is a choice point, not a failure,
+      // so the model picks overwrite vs in-place patch instead of re-creating.
+      return create_existing_file_message(harness.fs, path)
+    }
+    return "Error: ${msg}"
+  }
+  // A create inside `ops:[...]` is also just an apply step. The final batch path
+  // owns validation, snapshots, diagnostics, and user-facing reporting.
+  if in_batch_op() {
+    return applied_edit_dispatch_result("Created ${path}")
+  }
+  const placeholder_error = placeholder_stub_error(harness, path)
+  if placeholder_error {
+    const rollback = rollback_rejected_edit(harness, path, existed_before, original_text)
+    return rejected_edit_dispatch_result(
+      append_edit_failure_receipt(
+        harness,
+        "${placeholder_error} The edit was rolled back.",
+        edit_failure_receipt(
+          harness,
+          path,
+          "create",
+          "placeholder_guard",
+          "placeholder_file_body",
+          "scaffold_text_has_placeholder_body",
+          rollback,
+          "read_current_file_then_full_file_replace_from_current_digest",
+        ),
+      ),
+      "rolled_back",
+    )
+  }
+  // Format a new file when its project declares the formatter.
+  const fmt = auto_format_edited_file(harness, path)
+  const overwrite_note = create_overwrite_delta_note(existed_before, original_text, content)
+  return finalize_post_edit_result(
+    harness,
+    append_snapshot_to_result(
+      harness,
+      "Created ${path}${overwrite_note}${stray_note}${advisory_suffix}${fmt.note}",
+      path,
+    ),
+    path,
+    existed_before,
+    original_text,
+    "create",
+    false,
+    "${overwrite_note}${stray_note}${advisory_suffix}${fmt.note}",
+  )
+}
+
+fn exact_patch_edit_result(
+  harness: Harness,
+  path: string,
+  params: unknown,
+  existed_before: bool,
+  original_text: string,
+) {
+  const request = edit_dispatch_request_from_value(params)
+  const old_string = request.old_string
+  const new_string = request.new_string
+  // Never report an on-disk file "missing": if the dispatcher's existence probe
+  // said the file was absent, re-read from the authoritative (project-root-
+  // anchored) source before erroring. A file `look` can read must never be
+  // "missing" to exact_patch.
+  const fresh = if existed_before {
+    {exists: true, content: original_text}
+  } else {
+    host_read_text_state(harness, path)
+  }
+  guard fresh.exists else {
+    return "Error: exact_patch requires an existing file. `${path}` is missing."
+  }
+  guard old_string else {
+    return "Error: exact_patch requires old_string copied from the current file snapshot."
+  }
+  const result = edit_patch_workflow(
+    harness,
+    path,
+    old_string,
+    new_string,
+    optional_content_hash_label(request.content_hash),
+  )
+  if result?.pending_approval ?? false {
+    return non_mutating_edit_dispatch_result(
+      to_string(result?.message ?? "Edit queued for approval; no bytes have been written yet."),
+    )
+  }
+  return finalize_edit_result(harness, "exact_patch", path, params, result, true, fresh.content)
+}
+
+/** Compatibility action for the common weak-model intent "append this text". */
+fn append_edit_result(
+  harness: Harness,
+  path: string,
+  request: EditDispatchRequest,
+  existed_before: bool,
+  original_text: string,
+) {
+  if !request.content_present {
+    return "Error: missing content for append. Minimal shape: edit({ action: \"append\", path: \"${path}\", ${multiline_field_example(harness, "content")} })."
+  }
+  const content = request.content
+  if !existed_before || original_text == "" {
+    return create_edit_result(
+      harness,
+      path,
+      {action: "create", path: path, content: content, overwrite: existed_before},
+      existed_before,
+      original_text,
+    )
+  }
+  const eof_line = visible_line_count(original_text)
+  return agent_edit_range_result(
+    harness,
+    "insert_after",
+    path,
+    {
+      action: "insert_after",
+      path: path,
+      content: content,
+      content_present: true,
+      range_start: eof_line,
+      range_end: eof_line,
+      content_hash: request.content_hash,
+    },
+  )
+}
+
+fn line_or_append_edit_result(
+  harness: Harness,
+  action: string,
+  path: string,
+  request: EditDispatchRequest,
+  existed_before: bool,
+  original_text: string,
+) {
+  if action == "append" {
+    return append_edit_result(harness, path, request, existed_before, original_text)
+  }
+  return agent_edit_range_result(harness, action, path, request)
+}
+
+fn batch_edit_result(harness: Harness, request: EditDispatchRequest, ops: list) {
+  const batch_path = request.path
+  guard batch_path else {
+    return "Error: path is required for batch ops"
+  }
+  const backup_state = host_read_text_state(harness, batch_path)
+  const backup_exists = backup_state.exists
+  const backup = backup_state.content
+  // Snapshot pre-existing duplicate symbols so final validation flags only new ones.
+  const pre_edit_dupes = duplicated_outline_symbol_names(harness, batch_path)
+  // Structural postconditions follow the last operation per symbol (its net effect).
+  let structural_op_checks: list = []
+  let edited_ranges: list = []
+  // Per-op line shifts compensate later ops' stale ranges.
+  let applied_shifts: list = []
+  let compensation_valid: bool = true
+  let op_index: int = 0
+  for op_entry in ops {
+    const op_action = edit_dispatch_action(op_entry)
+    guard op_action else {
+      const rollback = rollback_rejected_edit(harness, batch_path, backup_exists, backup)
+      return append_edit_failure_receipt(
+        harness,
+        "Error: op[${op_index}] missing 'op' field",
+        edit_failure_receipt(
+          harness,
+          batch_path,
+          "ops",
+          "batch_dispatch",
+          "missing_batch_op_action",
+          "edit_dispatch_action",
+          rollback,
+          "read_current_file_then_reissue_batch_with_explicit_ops",
+          {op_index: op_index},
+        ),
+      )
+    }
+    const op_range = batch_op_effective_range(op_entry, applied_shifts, compensation_valid)
+    const op_source = host_read_text(harness, batch_path)
+    const single_params = {
+      action: op_action,
+      path: batch_path,
+      content: op_entry.content,
+      content_present: op_entry.content_present,
+      function_name: op_entry.function_name,
+      new_body: op_entry.new_body,
+      symbol_name: op_entry.symbol_name,
+      new_text: op_entry.new_text,
+      name: op_entry.name,
+      signature: op_entry.signature,
+      body: op_entry.body,
+      position: op_entry.position,
+      anchor: op_entry.anchor,
+      import_statement: op_entry.import_statement,
+      old_string: op_entry.old_string,
+      new_string: op_entry.new_string,
+      range_start: op_range.range_start,
+      range_end: op_range.range_end,
+      overwrite: op_entry.overwrite,
+      content_hash: if op_index == 0 {
+        request.content_hash
+      } else {
+        ""
+      },
+    }
+    if op_action == "replace_body" || op_action == "replace_symbol"
+      || op_action == "insert_function"
+      || op_action == "remove_symbol" {
+      structural_op_checks = structural_op_checks
+        + [{action: op_action, symbol: to_string(edit_changed_symbol(op_action, single_params))}]
+    }
+    reset_last_batch_line_edit()
+    _edit_batch_op_depth = _edit_batch_op_depth + 1
+    const op_result = agent_edit_result(harness, single_params)
+    _edit_batch_op_depth = max(0, _edit_batch_op_depth - 1)
+    if op_result.edit_outcome.mutation_status != "applied" {
+      const rollback = rollback_rejected_edit(harness, batch_path, backup_exists, backup)
+      return rolled_back_batch_edit_result(
+        harness,
+        batch_path,
+        op_action,
+        op_result,
+        rollback,
+        batch_op_rejection_facts(op_index, op_range, op_source),
+      )
+    }
+    const applied_line_edit = last_batch_line_edit()
+    // Untracked transforms invalidate earlier receipt coordinates rather than risk stale source.
+    edited_ranges = if applied_line_edit != nil {
+      rebase_batch_edited_ranges(edited_ranges, applied_line_edit ?? {})
+    } else {
+      []
+    }
+    const shift_next = record_batch_op_shift(
+      applied_shifts,
+      compensation_valid,
+      op_action,
+      op_range.orig_start,
+      op_range.orig_end,
+      applied_line_edit,
+    )
+    applied_shifts = shift_next.shifts
+    compensation_valid = shift_next.valid
+    op_index += 1
+  }
+  // FINAL-STATE ROLLBACK GATES. Every op above ran apply-only —
+  // parse-reject and structural-postcondition self-suppress
+  // while `_edit_batch_op_depth > 0`, so the batch may pass through a transiently
+  // invalid state a later op repairs. Re-run those checks ONCE here against the FINAL
+  // state (baselined on the pre-batch backup): a genuine failure rolls the WHOLE
+  // batch back and returns the standard single-op rejection envelope. Gate order
+  // mirrors `finalize_edit_result`: postcondition, parse-reject.
+  let checked_symbols: list = []
+  for check in structural_op_checks {
+    const symbol = to_string(check.symbol)
+    if checked_symbols.contains(symbol) {
+      continue
+    }
+    checked_symbols = checked_symbols + [symbol]
+    // Validate this symbol under the LAST op that touched it (net effect), not the
+    // first — so an insert then remove of the same symbol is checked as a removal.
+    let last_action = to_string(check.action)
+    for later in structural_op_checks {
+      if to_string(later.symbol) == symbol {
+        last_action = to_string(later.action)
+      }
+    }
+    const postcondition_error = structured_edit_postcondition_error(
+      harness,
+      last_action,
+      batch_path,
+      symbol,
+      pre_edit_dupes,
+      backup,
+    )
+    if postcondition_error {
+      const rollback = rollback_rejected_edit(harness, batch_path, backup_exists, backup)
+      return append_edit_failure_receipt(
+        harness,
+        postcondition_error,
+        edit_failure_receipt(
+          harness,
+          batch_path,
+          last_action,
+          "batch_postcondition",
+          "structural_postcondition_failed",
+          "structured_edit_postcondition",
+          rollback,
+          "read_current_file_then_retry_exact_patch",
+          {symbol: symbol},
+        ),
+      )
+    }
+  }
+  // Compute snapshot + tree-sitter diagnostics once against the FINAL batch state
+  // (mirrors the single-op paths' `append_snapshot_to_result` +
+  // `append_diagnostics_to_result` pair), then run the authoritative parse-reject
+  // last — it self-rolls-back to the backup on a reject. Computing the diagnostics
+  // once here also kills the false-positive stale-diagnostic leak where op[0]'s
+  // re-lint surfaced an error op[1] already fixed and the model ghost-chased it.
+  // Batch exempt from the no-op backstop: op A may delete what op B restores.
+  const formatted = formatted_batch_edit_result(harness, batch_path, op_index, edited_ranges)
+  return finalize_post_edit_result(
+    harness,
+    formatted.text,
+    batch_path,
+    backup_exists,
+    backup,
+    "ops",
+    true,
+    formatted.proof_note,
+  )
+}
+
+fn structural_edit_result(
+  harness: Harness,
+  action: string,
+  path: string,
+  params: unknown,
+  request: EditDispatchRequest,
+  existed_before: bool,
+  original_text: string,
+) {
+  // Snapshot the symbol names ALREADY duplicated in the file (read here while it
+  // is still pre-edit) so the post-edit whole-file-blob guard flags only the
+  // duplicates THIS structural edit introduced, never pre-existing overloads.
+  const pre_edit_dupes = duplicated_outline_symbol_names(harness, path)
+  // PRE-CONDITION reject (class-eliminating): a whole-file blob passed as a
+  // single symbol's replacement/insertion text is rejected at the tool boundary
+  // BEFORE the hostlib splice runs, so the corruption never reaches disk. The
+  // post-condition guard (structured_edit_postcondition_error) is the safety net
+  // for blobs that slip the heuristic; this is the prevention.
+  const whole_file_block = structural_edit_whole_file_precondition_error(action, request)
+  if whole_file_block {
+    return whole_file_block
+  }
+  if action == "replace_body" {
+    const body_target_block = replace_body_non_callable_precondition_error(harness, path, request)
+    if body_target_block {
+      return body_target_block
+    }
+  }
+  if action == "insert_function" {
+    const result = ast_insert_function(
+      harness,
+      {
+        path: path,
+        name: request.name,
+        signature: request.signature,
+        body: request.body,
+        position: request.position,
+      },
+    )
+      ?? {}
+    return finalize_edit_result(
+      harness,
+      action,
+      path,
+      params,
+      result,
+      existed_before,
+      original_text,
+      pre_edit_dupes,
+    )
+  }
+  if action == "insert_method" {
+    const result = ast_insert_method_for_request(harness, path, request) ?? {}
+    return finalize_edit_result(
+      harness,
+      action,
+      path,
+      params,
+      result,
+      existed_before,
+      original_text,
+      pre_edit_dupes,
+    )
+  }
+  if action == "replace_body" {
+    const result = ast_replace_function_body(
+      harness,
+      {path: path, function_name: request.function_name, new_body: request.new_body},
+    )
+      ?? {}
+    return finalize_edit_result(
+      harness,
+      action,
+      path,
+      params,
+      result,
+      existed_before,
+      original_text,
+      pre_edit_dupes,
+    )
+  }
+  if action == "add_import" {
+    const result = ast_add_import(harness, {path: path, import_statement: request.import_statement})
+      ?? {}
+    return finalize_edit_result(
+      harness,
+      action,
+      path,
+      params,
+      result,
+      existed_before,
+      original_text,
+      pre_edit_dupes,
+    )
+  }
+  if action == "remove_symbol" {
+    const result = ast_remove_symbol(harness, {path: path, function_name: request.function_name})
+      ?? {}
+    return finalize_edit_result(
+      harness,
+      action,
+      path,
+      params,
+      result,
+      existed_before,
+      original_text,
+      pre_edit_dupes,
+    )
+  }
+  if action == "replace_symbol" {
+    const result = ast_replace_symbol(
+      harness,
+      {path: path, symbol_name: request.symbol_name, new_text: request.new_text},
+    )
+      ?? {}
+    return finalize_edit_result(
+      harness,
+      action,
+      path,
+      params,
+      result,
+      existed_before,
+      original_text,
+      pre_edit_dupes,
+    )
+  }
+  return unknown_edit_action_message(harness.fs, action)
+}
+
+/** Handle edit tool invocations while retaining producer-owned outcome facts. */
+pub fn agent_edit_result(
+  harness: Harness,
+  params: unknown,
+  admission: any = nil,
+) -> EditDispatchResult {
+  const request = edit_dispatch_request_from_value(params)
+  const ops = edit_dispatch_operations(request)
+  const action = edit_dispatch_action(request)
+  const path = request.path
+  guard path else {
+    return rejected_edit_dispatch_result("Error: path is required", "missing_location")
+  }
+  guard action || (ops && len(ops) > 0) else {
+    return rejected_edit_dispatch_result(missing_edit_action_message(request))
+  }
+  // Enforce path-only scope before approval, host dispatch, or any write.
+  const explicit_target_scope = test_task_explicit_target_guard_outcome(harness, path, admission)
+  if explicit_target_scope?.block ?? false {
+    return rejected_edit_dispatch_result(
+      explicit_test_target_scope_failure_receipt(
+        harness,
+        path,
+        action ?? "ops",
+        explicit_target_scope,
+        {mutated: "no", rollback: "not_needed"},
+      ),
+    )
+  }
+  const workaround = verifier_workaround_batch_edit_refusal(harness, path, request, ops)
+  if workaround {
+    return rejected_edit_dispatch_result(workaround, "permission_denied")
+  }
+  capture_format_baseline(harness, path)
+  if ops && len(ops) > 0 {
+    return edit_dispatch_result_from_value(batch_edit_result(harness, request, ops))
+  }
+  const credential_block = credential_edit_write_block(request)
+  if credential_block {
+    return rejected_edit_dispatch_result(credential_block, "permission_denied")
+  }
+  const original_state = host_read_text_state(harness, path)
+  const existed_before = original_state.exists
+  const original_text = original_state.content
+  if action == "create" {
+    return edit_dispatch_result_from_value(
+      create_edit_result(harness, path, params, existed_before, original_text),
+    )
+  }
+  if action == "append" || action == "replace_range" || action == "insert_after"
+    || action
+      == "insert_before"
+    || action == "delete_range" {
+    return edit_dispatch_result_from_value(
+      line_or_append_edit_result(harness, action, path, request, existed_before, original_text),
+    )
+  }
+  if action == "exact_patch" {
+    return edit_dispatch_result_from_value(
+      exact_patch_edit_result(harness, path, params, existed_before, original_text),
+    )
+  }
+  return edit_dispatch_result_from_value(
+    structural_edit_result(harness, action, path, params, request, existed_before, original_text),
+  )
+}
+
+/** Compatibility text projection for direct callers outside the live tool surface. */
+pub fn agent_edit(harness: Harness, params: unknown) -> string {
+  return agent_edit_result(harness, params).text
+}
+
+fn line_opens_block(text: string, line_number: any) -> bool {
+  const n = to_int(line_number) ?? 0
+  if n < 1 {
+    return false
+  }
+  const lines = text.split("\n")
+  if n > len(lines) {
+    return false
+  }
+  const trimmed = (lines[n - 1] ?? "").trim()
+  return trimmed.ends_with(":") || trimmed.ends_with("{")
+}
+
+/**
+ * Resolve a human-readable anchor string to a 1-based line number in
+ * `text`. Returns `{line: int, indent: string}` on a unique match. On
+ * failure returns `{line: -1}` (not found) or
+ * `{line: -2, candidates: [int, ...]}` (ambiguous, with matching line
+ * numbers so the caller can surface them in an error message).
+ * The indent is the leading whitespace of the matched line; callers can
+ * use it to align inserted content automatically.
+ */
+fn resolve_line_anchor(text: string, anchor: string) -> dict {
+  const needle = anchor.trim()
+  if !needle {
+    return {line: -1, indent: "", candidates: []}
+  }
+  const lines = text.split("\n")
+  let exact_hits: list = []
+  let substring_hits: list = []
+  let idx: int = 0
+  for raw_line in lines {
+    idx = idx + 1
+    if raw_line.trim() == needle {
+      exact_hits = exact_hits + [{line: idx, indent: leading_whitespace(raw_line)}]
+    } else if raw_line.contains(needle) {
+      substring_hits = substring_hits + [{line: idx, indent: leading_whitespace(raw_line)}]
+    }
+  }
+  // Prefer trimmed-exact matches over substring hits, but penalize
+  // ambiguity either way — a duplicate anchor means the agent needs to
+  // pick a more distinctive hint or fall back to a numeric line.
+  if len(exact_hits) == 1 {
+    return exact_hits[0]
+  }
+  if len(exact_hits) > 1 {
+    let candidate_lines: list = []
+    for hit in exact_hits {
+      candidate_lines = candidate_lines + [hit?.line]
+    }
+    return {line: -2, indent: "", candidates: candidate_lines}
+  }
+  if len(substring_hits) == 1 {
+    return substring_hits[0]
+  }
+  if len(substring_hits) > 1 {
+    let candidate_lines: list = []
+    for hit in substring_hits {
+      candidate_lines = candidate_lines + [hit?.line]
+    }
+    return {line: -2, indent: "", candidates: candidate_lines}
+  }
+  return {line: -1, indent: "", candidates: []}
+}
+
+/**
+ * Resolve a textual `range_end` anchor into a concrete end line. This is a
+ * compatibility path for weak-model calls like
+ * `edit({ action: "replace_range", anchor: "def parseObject", range_end:
+ * "def parseArray", ... })`: the intent is clear, but the schema wants a
+ * numeric end line. For text anchors, only auto-apply the safe "next
+ * declaration starts here" sentinel shape, which maps to the line BEFORE the
+ * matched declaration. Other textual end anchors fail closed and ask for an
+ * explicit numeric `range_end` so we never silently omit or include the wrong
+ * boundary line.
+ */
+fn textual_range_end_is_declaration_sentinel(line: string) -> bool {
+  const trimmed = line.trim()
+  return trimmed.starts_with("def ")
+    || trimmed.starts_with("private def ")
+    || trimmed.starts_with("protected def ")
+    || trimmed.starts_with("override def ")
+    || trimmed.starts_with("class ")
+    || trimmed.starts_with("case class ")
+    || trimmed.starts_with("object ")
+    || trimmed.starts_with("trait ")
+    || trimmed.starts_with("enum ")
+    || trimmed.starts_with("fn ")
+    || trimmed.starts_with("pub fn ")
+    || trimmed.starts_with("func ")
+    || trimmed.starts_with("function ")
+    || trimmed.starts_with("public ")
+    || trimmed.starts_with("private ")
+    || trimmed.starts_with("protected ")
+}
+
+fn resolve_textual_range_end(
+  text: string,
+  path: string,
+  range_end_anchor: string,
+  start_line: int,
+) -> dict {
+  const needle = range_end_anchor.trim()
+  guard needle else {
+    return {}
+  }
+  const resolved = resolve_line_anchor(text, needle)
+  const line = resolved?.line ?? -1
+  if line > 0 {
+    const lines = text.split("\n")
+    const matched_line = if line <= len(lines) {
+      to_string(lines[line - 1] ?? "")
+    } else {
+      ""
+    }
+    if start_line > 0 && line > start_line
+      && textual_range_end_is_declaration_sentinel(matched_line) {
+      return {line: line - 1}
+    }
+    return {
+      error:
+        "Error: range_end '${needle}' resolved to line ${to_string(line)} in ${path}, but textual range_end anchors are treated as exclusive next-declaration sentinels only. Re-read the current file and pass an explicit numeric range_end: ${to_string(line)} to include that line, or range_end: ${to_string(max(1, line - 1))} to stop before it.",
+    }
+  }
+  if line == -2 {
+    const rendered = render_anchor_candidate_lines(text, resolved?.candidates ?? [])
+    const suffix = if rendered != "" {
+      "\n${rendered}"
+    } else {
+      ""
+    }
+    return {
+      error:
+        "Error: range_end '${needle}' matched more than one line in ${path}. `range_end` must be a 1-based line number, or a text end-anchor that matches exactly one current line.${suffix}\nRe-read the current file and pass an explicit numeric range_end.",
+    }
+  }
+  const nearest = edit_nearest_anchor_blocks(text, needle)
+  if nearest != "" {
+    return {
+      error:
+        "Error: range_end '${needle}' did not match any line in ${path}. `range_end` must be a 1-based line number, or a text end-anchor copied from the CURRENT file. Closest matching lines in the CURRENT file:\n\n${nearest}",
+    }
+  }
+  return {
+    error:
+      "Error: range_end '${needle}' did not match any line in ${path}. `range_end` must be a 1-based line number, or a text end-anchor copied from the CURRENT file; re-read it with look({ file: \"${path}\", intent: \"read\" }) and pass an explicit numeric range_end.",
+  }
+}
+
+/**
+ * Auto-indent `content` to match `indent` when the model provided code
+ * without any leading whitespace of its own. This covers the common
+ * weaker-model failure mode: the anchor resolved correctly, but the
+ * inserted content landed at column 0 instead of inside the anchoring
+ * block, producing an IndentationError on the next verification run.
+ * If the content already begins with whitespace we assume the caller
+ * knew what they were doing and leave it alone.
+ */
+fn align_content_to_indent(content: string, indent: string) -> string {
+  if indent == "" || content == "" {
+    return content
+  }
+  const first_char = substring(content, 0, 1)
+  if first_char.trim() == "" {
+    return content
+  }
+  let rebuilt: list = []
+  for line in content.split("\n") {
+    if line == "" {
+      rebuilt = rebuilt + [""]
+    } else {
+      rebuilt = rebuilt + ["${indent}${line}"]
+    }
+  }
+  return join(rebuilt, "\n")
+}
+
+/**
+ * The 1-based line number of the FIRST whole-identifier reference to `name` in
+ * `post_text`, or 0 when none remains. Whole-word via `\b<name>\b` so a removed
+ * `write` does not match `writeAll`. The name is regex-escaped (identifiers are
+ * `[A-Za-z0-9_]`, so only defensive — no metacharacters expected).
+ */
+pub fn first_reference_line(post_text: string, name: string) -> int {
+  guard name != "" else {
+    return 0
+  }
+  const pattern = "\\b${name}\\b"
+  let idx: int = 0
+  for line in post_text.split("\n") {
+    idx = idx + 1
+    if regex_match(pattern, line) {
+      return idx
+    }
+  }
+  return 0
+}
+
+/**
+ * ORPHANED-REFERENCE advisory (default-OFF `agent.orphaned_reference_guard`): when
+ * an edit REMOVED a top-level symbol DEFINITION (`pre_names` minus the post-edit
+ * outline) whose name is STILL REFERENCED in the post-edit file, return a note
+ * naming the orphan + the first call site so the model restores it or updates the
+ * callers IMMEDIATELY instead of waiting for verification to rediscover a deleted
+ * helper. Returns "" when the flag is OFF, nothing was removed, or no removed
+ * definition is still referenced.
+ * Purely advisory: the caller appends this to an already-applied edit.
+ */
+fn orphaned_reference_note(
+  harness: Harness,
+  path: string,
+  pre_names: list,
+  post_text: string,
+) -> string {
+  guard treatment_enabled(harness, ORPHANED_REFERENCE_GUARD_FLAG_KEY) else {
+    return ""
+  }
+  guard len(pre_names ?? []) > 0 else {
+    return ""
+  }
+  const post_names = outline_symbol_names(harness, path)
+  let orphans: list = []
+  for name in pre_names ?? [] {
+    const n = to_string(name ?? "")
+    if n == "" || post_names.contains(n) {
+      continue
+    }
+    // The definition is gone from the outline. Is the name still referenced?
+    const ref_line = first_reference_line(post_text, n)
+    if ref_line > 0 {
+      orphans = orphans + ["`${n}` (still referenced at line ${to_string(ref_line)})"]
+    }
+  }
+  guard len(orphans) > 0 else {
+    return ""
+  }
+  return "\n\nWarning: this edit removed the definition of ${join(orphans, ", ")} from ${path}, but the name is still used in the file — restore the removed definition or update the call sites, or the build will fail with `undeclared identifier`."
+}
+
+@complexity(allow)
+/** Dispatch versioned line-range edit actions through the code index lock/unlock flow. */
+fn agent_edit_range_impl(harness: Harness, action: string, path: string, params: unknown) {
+  reset_last_batch_line_edit()
+  const normalized = edit_dispatch_request_from_value(params)
+  const original_state = host_read_text_state(harness, path)
+  const existed_before = original_state.exists
+  const original_text = original_state.content
+  capture_format_baseline(harness, path)
+  // Accept an `anchor` string (or the `position` alias small models emit) as an
+  // alternative to `range_start`, resolved server-side so the agent needs no
+  // separate line-lookup turn. `position` defaults to the literal `"end"`
+  // insert_function sentinel, which must NOT act as a line-range anchor: a
+  // range op with no anchor and a 0/absent range_start would otherwise resolve
+  // the phantom `"end"` and dead-end on "anchor 'end' did not match any line"
+  // instead of the per-action "missing range_start (or anchor)" guidance below.
+  // A source line literally `end` (Ruby/Lua) is anchored via the explicit
+  // `anchor` field; `position` stays the small-model alias for any OTHER text.
+  const position_anchor = if normalized.position == "end" {
+    ""
+  } else {
+    normalized.position
+  }
+  const anchor = if normalized.anchor {
+    normalized.anchor
+  } else {
+    position_anchor
+  }
+    .trim()
+  let range_start: any = normalized.range_start
+  let range_end: any = normalized.range_end
+  let content = normalized.content
+  let target_relocation_note = ""
+  const stray = strip_stray_heredoc_wrapper(content)
+  content = to_string(stray?.content ?? content)
+  const stray_note = to_string(stray?.note ?? "")
+  // Multi-line anchor: the model pasted the exact current text of a 2+-line
+  // span (commonest is the closing lines of the last test, to add a suite after
+  // them). Resolve that block to a concrete line instead of dead-ending on
+  // "anchor identifies one current line" — that reject forced a full re-emit.
+  if anchor.contains("\n") {
+    const plan = multiline_anchor_plan(action, original_text, anchor)
+    if plan?.error {
+      return rejected_edit_dispatch_result(to_string(plan.error), "anchor_error")
+    }
+    if range_start == nil {
+      range_start = plan.insert_line
+    }
+    if action == "insert_after" {
+      content = align_content_to_indent(content, to_string(plan?.indent ?? ""))
+    }
+  }
+  // The line the model's anchor actually RESOLVED to when insert_after was
+  // silently extended past a block (0 = no extension happened). Carried into
+  // the re-ground window so the model sees the header it NAMED alongside the
+  // real insertion site — without it the window is anchored many lines below
+  // the named header and the model misreads where its insert landed.
+  let anchor_origin_line: int = 0
+  if anchor != "" && !anchor.contains("\n") && original_text != "" {
+    const resolved = resolve_line_anchor(original_text, anchor)
+    const line = resolved?.line ?? -1
+    if line > 0 {
+      const supplied_start_present = range_start != nil
+      const supplied_start = to_int(range_start) ?? 0
+      const effective_start = if supplied_start_present {
+        supplied_start
+      } else {
+        line
+      }
+      if supplied_start_present {
+        if supplied_start != line {
+          return rejected_edit_dispatch_result(
+            with_edit_rejection_source_view(
+              harness,
+              anchor_range_mismatch_message(path, anchor, line, supplied_start),
+              path,
+              supplied_start,
+            ),
+            "anchor_error",
+          )
+        }
+      }
+      const supplied_end = to_int(range_end) ?? 0
+      if action == "replace_range" || action == "delete_range" {
+        const total_lines = visible_line_count(original_text)
+        if supplied_end > 0 && supplied_end < line {
+          return rejected_edit_dispatch_result(
+            with_edit_rejection_source_view(
+              harness,
+              anchor_range_end_before_anchor_message(path, anchor, line, supplied_end),
+              path,
+              effective_start,
+            ),
+            "anchor_error",
+          )
+        }
+        if supplied_end > total_lines {
+          return rejected_edit_dispatch_result(
+            with_edit_rejection_source_view(
+              harness,
+              anchor_range_end_mismatch_message(path, anchor, line, supplied_end, total_lines),
+              path,
+              effective_start,
+            ),
+            "anchor_error",
+          )
+        }
+      }
+      if !supplied_start_present {
+        range_start = line
+        // For insert_after, silently extend an anchor that points at a
+        // block-opening line (Python `def:`/`class:`, C/JS `{`) to the
+        // last line of that block. A weaker model writing
+        // `anchor: "def test_foo():"` almost always means "after the whole
+        // function" — inserting literally after the declaration line
+        // splits the body.
+        if action == "insert_after" {
+          const text_lines = original_text.split("\n")
+          const anchor_indent = resolved?.indent ?? ""
+          const extended = extend_anchor_to_block_end(text_lines, line, anchor_indent)
+          if extended != line {
+            anchor_origin_line = line
+          }
+          range_start = extended
+          content = align_content_to_indent(content, anchor_indent)
+        }
+        if action != "insert_after" && !range_end && normalized.range_end_anchor == "" {
+          range_end = line
+        }
+      }
+    } else {
+      const candidates: list = resolved?.candidates ?? []
+      return if line == -2 {
+        ambiguous_anchor_rejection(path, anchor, original_text, candidates)
+      } else {
+        missing_anchor_rejection(path, anchor, original_text)
+      }
+    }
+  }
+  if (action == "replace_range" || action == "delete_range") && !range_end
+    && normalized.range_end_anchor
+      != "" {
+    const resolved_start = to_int(range_start) ?? 0
+    const resolved_end = resolve_textual_range_end(
+      original_text,
+      path,
+      normalized.range_end_anchor,
+      resolved_start,
+    )
+    if resolved_end?.error {
+      return to_string(resolved_end.error)
+    }
+    if resolved_end?.line {
+      range_end = resolved_end.line
+    }
+  }
+  if action == "insert_after" || action == "insert_before" {
+    guard range_start else {
+      return insert_missing_start_message(harness, action, path)
+    }
+    guard content else {
+      const message = insert_missing_content_message(harness, action, path)
+      return with_edit_rejection_source_view(harness, message, path, to_int(range_start) ?? 0)
+    }
+  }
+  if action == "insert_after" || action == "insert_before" {
+    // An insertion between an attribute or doc block and its declaration moves
+    // them onto the new code (bc#9008). Land it above the block instead and
+    // say so on the success surface.
+    const split = attribute_split_relocation(
+      action,
+      original_text,
+      to_int(range_start) ?? 0,
+      content,
+    )
+    if split?.refused ?? false {
+      return with_edit_rejection_source_view(harness, to_string(split.message), path, 1)
+    }
+    if split?.relocated ?? false {
+      range_start = split.range_start
+      target_relocation_note = "${target_relocation_note}${to_string(split?.note ?? "")}"
+    }
+  }
+  if action == "replace_range" {
+    guard range_start else {
+      return replace_missing_start_message(harness, path)
+    }
+    if !range_end {
+      range_end = edit_dispatch_range_end(normalized, to_int(range_start) ?? 0)
+    }
+    if !normalized.content_present {
+      const message = replace_missing_content_message(harness, path, range_start, range_end)
+      return with_edit_rejection_source_view(harness, message, path, to_int(range_start) ?? 0)
+    }
+    if anchor != "" && !normalized.range_end && normalized.range_end_anchor == ""
+      && content.contains("\n")
+      && line_opens_block(original_text, range_start) {
+      // The block-opening line is already resolved; the matching block-CLOSING
+      // line is a deterministic brace/indent walk (the SAME helper insert_after
+      // uses). Compute it and SUGGEST the concrete range_start/range_end so the
+      // model re-issues ONE applicable edit instead of round-tripping a re-read.
+      // Still fail-closed: the multiline splice is never applied silently.
+      const message = unsafe_block_message(harness.fs, path, anchor, original_text, range_start)
+      return with_edit_rejection_source_view(harness, message, path, to_int(range_start) ?? 0)
+    }
+  }
+  if action == "delete_range" {
+    guard range_start else {
+      return delete_missing_start_message(harness.fs, path)
+    }
+    guard range_end else {
+      const message = delete_missing_end_message(harness.fs, path, range_start)
+      return with_edit_rejection_source_view(harness, message, path, to_int(range_start) ?? 0)
+    }
+  }
+  // Snapshot names only for the intra-file orphan guard; cross-file contracts
+  // capture their own typed surface below.
+  const pre_outline_names = if treatment_enabled(harness, ORPHANED_REFERENCE_GUARD_FLAG_KEY) {
+    outline_symbol_names(harness, path)
+  } else {
+    []
+  }
+  const agent_id = host_codeindex_current_agent_id(harness.code_index)
+  const result = index_edit_range(
+    harness,
+    agent_id,
+    action,
+    path,
+    range_start,
+    range_end,
+    content,
+    optional_content_hash_label(normalized.content_hash),
+  )
+  if result?.pending_approval ?? false {
+    return non_mutating_edit_dispatch_result(
+      to_string(result?.message ?? "Edit queued for approval; no bytes have been written yet."),
+    )
+  }
+  if result?.rejected {
+    // The line-range validator already wrote nothing and produced a fully
+    // formatted `[Edit rejected]` envelope; return it verbatim.
+    const message = to_string(result?.rejected ?? "")
+    return with_edit_rejection_source_view(harness, message, path, to_int(range_start) ?? 0)
+  }
+  if result?.error {
+    const line_no = to_int(range_start) ?? 0
+    if result?.holder {
+      const message = "Error: ${result?.error ?? ""} (held by agent ${result?.holder ?? ""})"
+      return with_edit_rejection_source_view(harness, message, path, line_no)
+    }
+    const message = "Error: ${result?.error ?? "line-range edit failed"}"
+    return with_edit_rejection_source_view(harness, message, path, line_no)
+  }
+  // The no-op correction applies uniformly to the line-range path too: a replace_range whose
+  // content equals the existing lines writes identical bytes and must report
+  // the corrective no-op, not a "Replaced lines" success. (insert_after /
+  // delete_range change the line count, so the comparison is free there.)
+  const range_noop_error = noop_edit_corrective_error(
+    harness,
+    action,
+    path,
+    existed_before,
+    original_text,
+    "",
+    "",
+  )
+  if range_noop_error {
+    return rejected_edit_dispatch_result(range_noop_error, "no_op")
+  }
+  const explicit_target_scope = test_task_explicit_target_guard_outcome(harness, path)
+  if explicit_target_scope?.block ?? false {
+    const rollback = rollback_rejected_edit(harness, path, existed_before, original_text)
+    return explicit_test_target_scope_failure_receipt(
+      harness,
+      path,
+      action,
+      explicit_target_scope,
+      rollback,
+    )
+  }
+  const verb = if action == "replace_range" {
+    "Replaced lines in "
+  } else if action == "insert_after" || action == "insert_before" {
+    "Inserted lines in "
+  } else {
+    "Deleted lines in "
+  }
+  const edited_range = line_edit_display_range(
+    action,
+    range_start,
+    range_end,
+    content,
+    anchor_origin_line,
+    in_batch_op(),
+  )
+  // Batch ops defer post-write hooks until the whole final state is validated below.
+  if in_batch_op() {
+    return applied_edit_dispatch_result("${verb}${path}")
+  }
+  host_emit_mutation_receipt(pick(harness, ["stdio", "env"]), "${verb}${path}")
+  const placeholder_params = {
+    action: action,
+    path: path,
+    content: normalized.content,
+    position: normalized.position,
+    anchor: normalized.anchor,
+    range_start: normalized.range_start,
+    range_end: normalized.range_end,
+  }
+  if placeholder_edit_is_whole_file_rewrite(placeholder_params, original_text) {
+    const placeholder_error = placeholder_stub_error(harness, path)
+    if placeholder_error {
+      const rollback = rollback_rejected_edit(harness, path, existed_before, original_text)
+      return append_edit_failure_receipt(
+        harness,
+        "${placeholder_error} The edit was rolled back.",
+        edit_failure_receipt(
+          harness,
+          path,
+          action,
+          "placeholder_guard",
+          "placeholder_file_body",
+          "scaffold_text_has_placeholder_body",
+          rollback,
+          "read_current_file_then_full_file_replace_from_current_digest",
+        ),
+      )
+    }
+  }
+  const fmt = auto_format_edited_file(harness, path)
+  // Re-ground on the line range we just wrote so the model sees the now-current
+  // text. Span the lines the edit actually produced — not the pre-edit range —
+  // so a multi-line body is shown in full:
+  //   insert_after at S writes the body at S+1..S+N, so end = S + N.
+  //   insert_before at S writes the body at S..S+N-1, so end = S + N - 1.
+  //   replace_range at S writes the body at S..S+N-1, so end = S + N - 1.
+  //   delete_range removes lines, so collapse to the start (context shows what
+  //   remains).
+  // delete_range (or a replace_range whose content is empty/whitespace-only)
+  // REMOVES the region instead of rewriting it. Flag it so the re-ground
+  // window renders a deletion (context around the collapse point) rather than
+  // mislabeling the unrelated line that slid up into `window_start` as the
+  // "edited region".
+  // Run the same post-edit tree-sitter parse rung the create/symbol paths use
+  // (see `finalize_edit_result` / `create_edit_result`). Without this a
+  // line-range edit that orphans a fragment (replace_range/insert_after/
+  // insert_before/delete_range corrupting the syntax) returned ZERO syntax feedback, so the
+  // model only learned via the slow verification build — usually after its turn
+  // budget was spent.
+  // Carry a non-blocking syntax advisory (whole-file tree-sitter cascade /
+  // grammar limit) through to the success surface — the write already applied.
+  const advisory_suffix = to_string(result?.advisory ?? "")
+  // ORPHANED-REFERENCE advisory: if the splice removed a top-level symbol
+  // definition whose name is still referenced, name the orphan + first call site
+  // on the success surface so the model fixes it now (not after a verify build).
+  // "" when the flag is OFF or nothing was orphaned, so the surface is unchanged.
+  const orphan_note = if treatment_enabled(harness, ORPHANED_REFERENCE_GUARD_FLAG_KEY) {
+    const post_orphan_state = host_read_text_state(harness, path)
+    orphaned_reference_note(harness, path, pre_outline_names, post_orphan_state.content)
+  } else {
+    ""
+  }
+  return finalize_post_edit_result(
+    harness,
+    append_snapshot_to_result(
+      harness,
+      "${verb}${path}${target_relocation_note}${stray_note}${advisory_suffix}${fmt.note}${orphan_note}",
+      path,
+      edited_range,
+    ),
+    path,
+    existed_before,
+    original_text,
+    action,
+    true,
+    "${target_relocation_note}${stray_note}${advisory_suffix}${fmt.note}${orphan_note}",
+  )
+}
+
+/** Return a typed edit outcome for live tool dispatch. */
+pub fn agent_edit_range_result(
+  harness: Harness,
+  action: string,
+  path: string,
+  params: unknown,
+) -> EditDispatchResult {
+  return edit_dispatch_result_from_value(agent_edit_range_impl(harness, action, path, params))
+}
+
+/** Compatibility wrapper for callers that only consume rendered edit text. */
+pub fn agent_edit_range(harness: Harness, action: string, path: string, params: unknown) -> string {
+  return agent_edit_range_result(harness, action, path, params).text
+}

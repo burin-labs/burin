@@ -1,0 +1,208 @@
+// test_dispatch_fanout_scoping.harn — unit coverage for the dispatch
+// (parallel write-capable fanout) scoping + observability hardening in
+// `lib/tools/surface.harn`.
+//
+// Anchored on the dispatch-surface audit:
+//   - duplicate unit names collide in receipts/progress (must disambiguate),
+//   - a failed child rendered as "pending" — indistinguishable from a unit that
+//     never started (must be flagged distinctly; `agent_progress` cannot carry a
+//     "failed" status, so the marker rides the content label),
+//   - omitted/overlapping targets silently break the "siblings never collide"
+//     invariant (must warn before fan-out; error on a guaranteed collision).
+//
+// These functions are PURE, so they drive without spawning a real fanout.
+import {
+  dispatch_dedupe_names,
+  dispatch_normalize_task,
+  dispatch_progress_entry,
+  dispatch_scope_diagnostics,
+  dispatch_target_is_glob,
+} from "../../pipelines/lib/tools/surface-delegation"
+
+fn names_of(items: list) -> list {
+  let out: list = []
+  for item in items ?? [] {
+    out = out + [to_string(item?.name ?? "")]
+  }
+  return out
+}
+
+fn unit(name: string, targets: list) -> dict {
+  return {name: name, targets: targets, task: "do ${name}", expected_output: ""}
+}
+
+/**
+ * ─── normalize ───────────────────────────────────────────────────────────────
+ */
+pipeline test_dispatch_normalize_fills_and_dedups() {
+  const n = dispatch_normalize_task(
+    {task: "  port file  ", targets: ["a.ts", "a.ts", "", "b.ts"]},
+    2,
+  )
+  assert(n?.task == "port file", "task must be trimmed")
+  assert(n?.name == "unit-3", "missing name falls back to unit-<1-based-index>")
+  assert(
+    n?.targets == ["a.ts", "b.ts"],
+    "targets must drop empties and dedupe within a unit: ${to_string(n?.targets)}",
+  )
+}
+
+/**
+ * ─── duplicate-name disambiguation (audit #5) ────────────────────────────────
+ */
+pipeline test_dispatch_dedupe_names_distinct() {
+  const deduped = dispatch_dedupe_names([unit("port", []), unit("port", []), unit("port", [])])
+  const labels = names_of(deduped)
+  assert(
+    labels == ["port", "port-2", "port-3"],
+    "repeat names must get -2/-3 suffixes: ${to_string(labels)}",
+  )
+}
+
+pipeline test_dispatch_dedupe_names_avoids_manufactured_collision() {
+  // A pre-existing "a-2" must not be re-created by the suffixer for the second "a".
+  const deduped = dispatch_dedupe_names([unit("a", []), unit("a", []), unit("a-2", [])])
+  const labels = names_of(deduped)
+  assert(len(labels) == 3, "every unit retained")
+  assert(
+    labels[0] != labels[1] && labels[1] != labels[2] && labels[0] != labels[2],
+    "all deduped names must be distinct even when a manufactured suffix pre-exists: ${to_string(labels)}",
+  )
+}
+
+/**
+ * ─── failed-vs-not-started progress (audit #2) ───────────────────────────────
+ */
+pipeline test_dispatch_progress_running_snapshot(harness: Harness) {
+  const entry = dispatch_progress_entry(harness, unit("alpha", []), nil, 0)
+  assert(entry?.status == "in_progress", "pre-fanout (result == nil) snapshot is in_progress")
+  assert(entry?.content == "alpha", "running entry shows the bare unit label")
+}
+
+pipeline test_dispatch_progress_failed_is_distinct_from_not_started(harness: Harness) {
+  const ok_entry = dispatch_progress_entry(harness, unit("alpha", []), {ok: true, status: "ok"}, 0)
+  const failed_entry = dispatch_progress_entry(
+    harness,
+    unit("beta", []),
+    {ok: false, status: "error", error: {message: "denied write"}},
+    1,
+  )
+  assert(ok_entry?.status == "completed", "a succeeded unit is completed")
+  assert(!to_string(ok_entry?.content).contains("failed"), "a succeeded unit is not labeled failed")
+  // The core regression: a failed child must NOT render as "pending" (which reads
+  // as never-started). It is a finished run flagged failed in the content label.
+  assert(
+    failed_entry?.status != "pending",
+    "a failed child must not render as pending/not-started: ${to_string(failed_entry)}",
+  )
+  assert(
+    to_string(failed_entry?.content).contains("failed"),
+    "a failed child must be flagged 'failed' in its content label: ${to_string(failed_entry)}",
+  )
+}
+
+/**
+ * ─── glob detection ──────────────────────────────────────────────────────────
+ */
+pipeline test_dispatch_target_is_glob() {
+  assert(!dispatch_target_is_glob("src/app/handler.ts"), "a concrete path is not a glob")
+  assert(dispatch_target_is_glob("src/**/*.ts"), "a star pattern is a glob")
+  assert(dispatch_target_is_glob("src/a?.ts"), "a ? pattern is a glob")
+  assert(dispatch_target_is_glob("src/{a,b}.ts"), "a {..} brace set is a glob")
+  assert(
+    !dispatch_target_is_glob("app/[slug]/page.tsx"),
+    "a bracketed route directory is one concrete path, not a pattern",
+  )
+}
+
+/** Two spellings of one path are one claim: the collision check must see them. */
+pipeline test_dispatch_scope_dot_slash_spelling_collides() {
+  const items = [
+    dispatch_normalize_task({name: "a", task: "edit a", targets: ["./src/a.ts"]}, 0),
+    dispatch_normalize_task({name: "b", task: "edit a too", targets: ["src//a.ts"]}, 1),
+  ]
+  assert_eq(items[0].targets, ["src/a.ts"])
+  assert_eq(items[1].targets, ["src/a.ts"])
+  const diag = dispatch_scope_diagnostics(items)
+  assert(
+    len(diag?.errors ?? []) == 1,
+    "`./src/a.ts` and `src//a.ts` name the same file and must collide: ${to_string(diag)}",
+  )
+}
+
+/** A literal target that a sibling's glob also covers is a guaranteed shared write grant. */
+pipeline test_dispatch_scope_literal_under_sibling_glob_errors() {
+  const diag = dispatch_scope_diagnostics([unit("one", ["src/a.ts"]), unit("all", ["src/*.ts"])])
+  assert(
+    len(diag?.errors ?? []) == 1,
+    "a sibling glob covering a literal target must be a hard error: ${to_string(diag)}",
+  )
+  assert(to_string(diag.errors[0]).contains("src/*.ts"), "the error names the covering glob")
+  const disjoint = dispatch_scope_diagnostics(
+    [unit("one", ["lib/a.ts"]), unit("all", ["src/*.ts"])],
+  )
+  assert(len(disjoint?.errors ?? []) == 0, "a glob that does not cover the literal is fine")
+}
+
+/** The same bracketed route path claimed twice is an exact collision, not a soft overlap. */
+pipeline test_dispatch_scope_bracket_path_collision_errors() {
+  const diag = dispatch_scope_diagnostics(
+    [unit("a", ["app/[slug]/page.tsx"]), unit("b", ["app/[slug]/page.tsx"])],
+  )
+  assert(
+    len(diag?.errors ?? []) == 1,
+    "two units claiming one bracketed path must be a hard error: ${to_string(diag)}",
+  )
+}
+
+/**
+ * ─── cross-unit scope diagnostics (audit #4) ─────────────────────────────────
+ */
+pipeline test_dispatch_scope_clean_disjoint_is_silent() {
+  const diag = dispatch_scope_diagnostics([unit("a", ["src/a.ts"]), unit("b", ["src/b.ts"])])
+  assert(len(diag?.errors ?? []) == 0, "disjoint scoped units must produce no errors")
+  assert(len(diag?.warnings ?? []) == 0, "disjoint scoped units must produce no warnings")
+}
+
+pipeline test_dispatch_scope_exact_path_overlap_errors() {
+  const diag = dispatch_scope_diagnostics(
+    [unit("a", ["src/shared.ts"]), unit("b", ["src/shared.ts"])],
+  )
+  assert(
+    len(diag?.errors ?? []) == 1,
+    "two units claiming the same literal path must be a hard error: ${to_string(diag)}",
+  )
+  assert(len(diag?.warnings ?? []) == 0, "an exact collision is an error, not merely a warning")
+}
+
+pipeline test_dispatch_scope_glob_overlap_warns() {
+  const diag = dispatch_scope_diagnostics([unit("a", ["src/*.ts"]), unit("b", ["src/*.ts"])])
+  assert(len(diag?.errors ?? []) == 0, "a shared glob is a warning, not a hard error")
+  assert(
+    len(diag?.warnings ?? []) == 1,
+    "two units sharing the same glob must warn (matched paths may overlap): ${to_string(diag)}",
+  )
+}
+
+pipeline test_dispatch_scope_empty_targets_among_scoped_warns() {
+  const diag = dispatch_scope_diagnostics([unit("a", ["src/a.ts"]), unit("wild", [])])
+  assert(len(diag?.errors ?? []) == 0, "an unscoped sibling is a warning, not a hard error")
+  assert(
+    len(diag?.warnings ?? []) == 1,
+    "an unscoped (repo-wide-write) unit beside scoped siblings must warn: ${to_string(diag)}",
+  )
+  assert(
+    to_string((diag?.warnings ?? [""])[0]).contains("wild"),
+    "the warning must name the offending unscoped unit",
+  )
+}
+
+pipeline test_dispatch_scope_all_unscoped_is_silent() {
+  // No scoped siblings to collide with → the empty-targets warning must not fire.
+  const diag = dispatch_scope_diagnostics([unit("a", []), unit("b", [])])
+  assert(len(diag?.errors ?? []) == 0, "all-unscoped units produce no errors")
+  assert(
+    len(diag?.warnings ?? []) == 0,
+    "all-unscoped units (no scoped sibling to stomp) produce no warnings: ${to_string(diag)}",
+  )
+}

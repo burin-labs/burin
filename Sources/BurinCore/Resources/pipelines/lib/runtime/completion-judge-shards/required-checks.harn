@@ -1,0 +1,207 @@
+/**
+ * Host-declared required checks (`agent --required-check`): commands the run is
+ * told about and must pass. The completion gate runs each one at every stop
+ * through the sandboxed project-verifier path and records what it observed.
+ */
+import { host_pipeline_input } from "../../host/runtime"
+import {
+  RequiredCheckEvidence,
+  RequiredCheckObservation,
+  required_checks_block_reason,
+} from "../../types/verifier-evidence"
+import {
+  has_passing_required_check_run,
+  project_content_identity,
+  reusable_required_check_run,
+} from "../required-check-runs"
+import { declared_required_checks } from "../verify-command"
+import {
+  command_matches_hidden_oracle,
+  host_run_verify_command_once,
+} from "./project-verify-command"
+
+/** A check that has not finished by then comes back unmeasured instead of holding the stop. */
+pub const REQUIRED_CHECK_TIMEOUT_MS: int = 600000
+
+/** The receipt and the veto feedback carry this much of a check's output, from its end. */
+pub const REQUIRED_CHECK_OUTPUT_TAIL_CHARS: int = 4000
+
+/**
+ * Refused stops in a row, with no workspace write between them, after which a
+ * failing required check stops vetoing and the stop ends the run unverified.
+ */
+pub const REQUIRED_CHECK_MAX_STALLED_REFUSALS: int = 3
+
+fn required_check_streak_key(session_id: string) -> string {
+  return "burin.completion_gate.${session_id}.required_check_streak"
+}
+
+/**
+ * Record one stop's required-check reading and return how many stops in a row
+ * the checks refused at the same workspace write count. Any write counts, a
+ * README edit or a formatter run as much as a source edit: a pass clears the
+ * streak and a new write starts it over. Zero without a session to key it on.
+ */
+pub fn record_required_check_streak(
+  runtime: HarnessRuntime,
+  session_id: string,
+  workspace_write_count: int,
+  blocked: bool,
+) -> int {
+  const sid = session_id.trim()
+  guard sid else {
+    return 0
+  }
+  const key = required_check_streak_key(sid)
+  if !blocked {
+    runtime.store_set(key, nil)
+    return 0
+  }
+  const stored = runtime.store_get(key)
+  const same_write = type_of(stored) == "dict"
+    && to_int(stored?.workspace_write_count) == workspace_write_count
+  const count = (same_write ? to_int(stored?.count) ?? 0 : 0) + 1
+  runtime.store_set(key, {workspace_write_count: workspace_write_count, count: count})
+  return count
+}
+
+/** Process statuses that ran the command to an exit code of its own. */
+const REQUIRED_CHECK_TERMINAL_STATUSES = ["completed", "failed"]
+
+fn output_tail(text: string) -> string {
+  const trimmed = text.trim()
+  if len(trimmed) <= REQUIRED_CHECK_OUTPUT_TAIL_CHARS {
+    return trimmed
+  }
+  return trimmed[len(trimmed) - REQUIRED_CHECK_OUTPUT_TAIL_CHARS:]
+}
+
+/**
+ * What one host run of a check observed. Only a run that reached its own exit
+ * can pass or fail. A spawn failure, a timeout, a missing runner, a policy
+ * refusal, a shadowed runner, or zero tests collected is unmeasured, never a pass.
+ */
+fn required_check_observation(run: dict) -> {observed: RequiredCheckObservation, reason: string} {
+  if run?.ok ?? false {
+    return {observed: "passed", reason: ""}
+  }
+  const unavailable = to_string(run?.verifier_unavailable ?? "")
+  if unavailable {
+    return {observed: "unmeasured", reason: unavailable}
+  }
+  if run?.verifier_shadowed ?? false {
+    return {observed: "unmeasured", reason: "runner_shadowed"}
+  }
+  if run?.test_outcome?.execution == "zero" {
+    return {observed: "unmeasured", reason: "no_tests_collected"}
+  }
+  const status = to_string(run?.process_status ?? "")
+  if !REQUIRED_CHECK_TERMINAL_STATUSES.contains(status) {
+    return {observed: "unmeasured", reason: status ? status : "no_process_status"}
+  }
+  return {observed: "failed", reason: ""}
+}
+
+fn run_required_check(
+  harness: Harness,
+  command: string,
+  session_id: string,
+) -> RequiredCheckEvidence {
+  // The contamination guard holds here too: a check that repeats a hidden
+  // pipeline-input oracle is never run and shown to the model. It has nothing of
+  // its own to check, so it neither blocks nor reads as a pass. A check that
+  // equals a verifier the task or the project named still runs.
+  if command_matches_hidden_oracle(pick(harness, ["env", "agent"]), command, session_id) {
+    return {
+      name: command,
+      observed: "not_applicable",
+      reason: "matches_declared_verifier",
+      runner: "host_project_verifier",
+      candidate_tree: "",
+      exit_code: nil,
+      duration_ms: 0,
+      timeout_ms: REQUIRED_CHECK_TIMEOUT_MS,
+      output: "",
+      changed_by_check: [],
+    }
+  }
+  // The agent's own passing run counts only on this exact source content; the
+  // receipt names the content it counted on. Anything else runs the check here.
+  // The content is read only when there is a passing run to match it against,
+  // so a stop with none costs nothing extra.
+  const tree = has_passing_required_check_run(harness.runtime, command) ? project_content_identity(
+    harness,
+  ) : ""
+  if reusable_required_check_run(harness.runtime, command, tree) != nil {
+    return {
+      name: command,
+      observed: "passed",
+      reason: "reused_passing_run",
+      runner: "agent_run",
+      candidate_tree: tree,
+      exit_code: 0,
+      duration_ms: 0,
+      timeout_ms: REQUIRED_CHECK_TIMEOUT_MS,
+      output: "",
+      changed_by_check: [],
+    }
+  }
+  const run = host_run_verify_command_once(harness, command, session_id, REQUIRED_CHECK_TIMEOUT_MS)
+  const observation = required_check_observation(run)
+  const exit_code = to_int(run?.exit_code)
+  return {
+    name: command,
+    observed: observation.observed,
+    reason: observation.reason,
+    runner: "host_project_verifier",
+    candidate_tree: tree,
+    exit_code: if exit_code == nil || exit_code < 0 {
+      nil
+    } else {
+      exit_code
+    },
+    duration_ms: to_int(run?.duration_ms) ?? 0,
+    timeout_ms: REQUIRED_CHECK_TIMEOUT_MS,
+    output: output_tail(to_string(run?.output ?? "")),
+    changed_by_check: [],
+  }
+}
+
+/**
+ * The declared checks the model may be told about: a check that repeats a
+ * hidden oracle is dropped, so the prompt never names it.
+ */
+pub fn shown_required_checks(harness: Harness, input: dict = {}) -> list<string> {
+  return declared_required_checks(input).filter(
+    { command -> !command_matches_hidden_oracle(pick(harness, ["env", "agent"]), command) },
+  )
+    .to_list()
+}
+
+/** Run every check this run declared, in order. Empty when it declared none. */
+pub fn run_declared_required_checks(
+  harness: Harness,
+  session_id: string,
+) -> list<RequiredCheckEvidence> {
+  let checks: list<RequiredCheckEvidence> = []
+  for command in declared_required_checks(host_pipeline_input(harness.env) ?? {}) {
+    checks = checks + [run_required_check(harness, command, session_id)]
+  }
+  return checks
+}
+
+/** The veto feedback naming each check that blocked the stop, with its output. */
+pub fn required_checks_stop_feedback(
+  fs: HarnessFs,
+  checks: list<RequiredCheckEvidence>,
+) -> string? {
+  if required_checks_block_reason(checks) == nil {
+    return nil
+  }
+  const blocking = checks.filter(
+    { check -> check.observed == "failed" || check.observed == "unmeasured" },
+  )
+    .to_list()
+  return fs.render_prompt("prompts/required-checks/stop-refused.harn.prompt", {checks: blocking})
+    .trim()
+}

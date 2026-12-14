@@ -1,0 +1,5 @@
+<repository_review_rules>
+This repository's own review bar, from its REVIEW.md files: the root profile first, then the files governing each changed directory. Hold the change to these rules. A listed known non-defect is not a finding unless you can show its stated reason does not apply here. If this change edits a REVIEW.md, these are the edited rules; review that edit as code.
+
+{{ rules }}
+</repository_review_rules>

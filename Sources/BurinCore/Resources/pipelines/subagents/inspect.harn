@@ -1,0 +1,58 @@
+// subagents/inspect.harn
+//
+// Return the registry record for a single subagent by handle.
+// Composed from `__host_worker_list()` filtered to the requested
+// handle — there's no dedicated `__host_worker_inspect` primitive
+// today, and composing here keeps the pipeline contract honest
+// against whatever the live registry currently knows.
+//
+// Drives the `/subagents` TUI inspect modal and `burin subagents
+// inspect <handle>` CLI (#944).
+//
+// Input envelope:
+//
+//     {
+//       "handle": "wkr_a1f3"
+//     }
+//
+// Output (host_set_result):
+//
+//     {
+//       "ok": true,
+//       "handle": "wkr_a1f3",
+//       "worker": { ...full registry entry... }
+//     }
+//
+// When the handle isn't in the live registry the pipeline returns
+// `{ok: false, error: "subagents inspect: unknown handle ..."}`.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+pipeline default(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const handle = input?.handle ?? ""
+  if handle == "" {
+    host_set_result(
+      harness,
+      json_stringify({ok: false, error: "subagents inspect: missing `handle`"}),
+    )
+    return
+  }
+  const workers = __host_worker_list()
+  let found = nil
+  for worker in workers {
+    const worker_id = worker?.id ?? ""
+    if worker_id == handle {
+      found = worker
+      break
+    }
+  }
+  if found == nil {
+    host_set_result(
+      harness,
+      json_stringify({ok: false, error: "subagents inspect: unknown handle " + handle}),
+    )
+    return
+  }
+  host_set_result(harness, json_stringify({ok: true, handle: handle, worker: found}))
+}

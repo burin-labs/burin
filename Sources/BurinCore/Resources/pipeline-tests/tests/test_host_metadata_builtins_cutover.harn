@@ -1,0 +1,169 @@
+import { with_capability_fixtures, with_scenario } from "std/testing"
+import {
+  host_metadata_cache_reset,
+  host_metadata_get,
+  host_metadata_save,
+  host_metadata_set,
+  host_metadata_snapshot_stats,
+} from "../../pipelines/lib/host/metadata"
+import {
+  host_metadata_directory_snapshot,
+  host_metadata_snapshot_get,
+} from "../../pipelines/lib/host/metadata-snapshot"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+pipeline test_agent_turn_batches_metadata_by_directory(harness: Harness, task: any) {
+  host_metadata_cache_reset()
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_tool_format: "native"})
+        + [
+          {
+            capability: "project",
+            method: "metadata_get",
+            repeat: true,
+            result: {facts: {owner: "harn"}},
+          },
+        ],
+      llm: [{text: "<done>##DONE##</done>"}, {text: "<done>##DONE##</done>"}],
+    },
+    { _fixture ->
+      const first = run_turn(harness, {}, "Fix the implementation in src/lib.rs", "agent")
+      const reads = harness.testing.calls().filter(
+        { call -> call?.capability == "project" && call?.operation == "metadata_get" },
+      )
+        .to_list()
+      let directories: list<string> = []
+      for call in reads {
+        assert(
+          call?.params?.namespace == nil,
+          "the product context path must fetch complete directory snapshots",
+        )
+        const dir = to_string(call?.params?.dir ?? "")
+        if !directories.contains(dir) {
+          directories = directories + [dir]
+        }
+      }
+      assert(len(reads) > 0, "the product path must exercise project metadata")
+      assert_eq(
+        len(reads),
+        len(directories),
+        "one agent turn must issue at most one metadata host read per directory",
+      )
+      assert(
+        len(reads) <= 16,
+        "the product path must reduce the historical 164 metadata reads by at least 10x",
+      )
+      assert(len(harness.llm.mock_calls()) > 0, "the product path must reach the provider boundary")
+      const _ = run_turn(harness, first, "Continue from fresh project facts", "agent")
+      const reads_after_second_turn = harness.testing.calls().filter(
+        { call -> call?.capability == "project" && call?.operation == "metadata_get" },
+      )
+        .to_list()
+      assert(
+        len(reads_after_second_turn) > len(reads),
+        "a reused session must fetch fresh metadata when the next product turn begins",
+      )
+    },
+  )
+  host_metadata_cache_reset()
+}
+
+pipeline test_host_metadata_reads_one_directory_snapshot(harness: Harness, task: any) {
+  host_metadata_cache_reset()
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "project",
+        method: "metadata_get",
+        result: {facts: {owner: "harn"}, codebase: {buildCommand: "make check"}},
+      },
+    ],
+    { _fixture ->
+      assert_eq(host_metadata_get(harness.project, "src", "facts")?.owner, "harn")
+      assert_eq(host_metadata_get(harness.project, "src", "codebase")?.buildCommand, "make check")
+      assert_eq(host_metadata_get(harness.project, "src", "missing"), {})
+      assert_eq(host_metadata_get(harness.project, "src", "")?.facts?.owner, "harn")
+      assert_eq(host_metadata_directory_snapshot(harness.project, "src")?.facts?.owner, "harn")
+      assert_eq(host_metadata_snapshot_get(harness.project, "src", "facts")?.owner, "harn")
+      const calls = harness.testing.calls().filter(
+        { call -> call?.capability == "project" && call?.operation == "metadata_get" },
+      )
+        .to_list()
+      assert_eq(len(calls), 1, "all namespace reads for one directory must share one host snapshot")
+      const stats = host_metadata_snapshot_stats()
+      assert_eq(stats.host_reads, 1, "the aggregate census must count host reads")
+      assert_eq(stats.directories, 1, "the aggregate census must count directories")
+      assert_eq(stats.namespaces, 2, "the aggregate census must count resolved namespaces")
+      assert(
+        calls[0]?.params?.namespace == nil,
+        "the owning host request must fetch the complete namespace snapshot",
+      )
+    },
+  )
+  host_metadata_cache_reset()
+}
+
+pipeline test_host_metadata_write_invalidates_directory_snapshots(harness: Harness, task: any) {
+  host_metadata_cache_reset()
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "project", method: "metadata_get", result: {facts: {owner: "harn"}}},
+      {capability: "project", method: "metadata_set", result: nil},
+    ],
+    { _fixture ->
+      assert_eq(host_metadata_get(harness.project, "src", "facts")?.owner, "harn")
+      assert_eq(host_metadata_get(harness.project, "src", "facts")?.owner, "harn")
+      host_metadata_set(harness.project, "src", "facts", {owner: "burin"})
+      assert_eq(host_metadata_get(harness.project, "src", "facts")?.owner, "harn")
+      const reads = harness.testing.calls().filter(
+        { call -> call?.capability == "project" && call?.operation == "metadata_get" },
+      )
+        .to_list()
+      assert_eq(len(reads), 2, "the first read after a write must refresh the host snapshot")
+    },
+  )
+  host_metadata_cache_reset()
+}
+
+pipeline test_host_metadata_wrappers_use_harn_store(harness: Harness, task: any) {
+  const dir = "metadata-cutover"
+  host_metadata_set(harness.project, dir, "facts", {owner: "harn", count: 1})
+  const facts = host_metadata_get(harness.project, dir, "facts")
+  assert(facts?.owner == "harn", "namespace read must use Harn metadata_get")
+  assert(facts?.count == 1, "namespace read must preserve fields")
+  const all = host_metadata_get(harness.project, dir, "")
+  assert(
+    all?.facts?.owner == "harn",
+    "empty namespace must preserve the host get-all namespace shape",
+  )
+  host_metadata_save(harness.project)
+  host_metadata_set(harness.project, dir, "facts", {owner: "", count: 0})
+}
+
+pipeline test_host_metadata_wrappers_alias_project_root(harness: Harness, task: any) {
+  harness.project.metadata_set(
+    {dir: ".", namespace: "topology", data: {projects: [{path: ".", marker_language: "swift"}]}},
+  )
+  const from_empty = host_metadata_get(harness.project, "", "topology")
+  assert(
+    from_empty?.projects?.[0]?.marker_language == "swift",
+    "empty-dir root reads must fall back to the '.' root metadata key",
+  )
+  host_metadata_set(
+    harness.project,
+    "",
+    "topology",
+    {projects: [{path: ".", marker_language: "rust"}]},
+  )
+  const synced_dot = harness.project.metadata_get({dir: ".", namespace: "topology"})
+  assert(
+    synced_dot?.projects[0]?.marker_language == "rust",
+    "root writes through host_metadata_set must keep '.' and '' aliases in sync",
+  )
+  host_metadata_set(harness.project, "", "topology", {projects: []})
+}

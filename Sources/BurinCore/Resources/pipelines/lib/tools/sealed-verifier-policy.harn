@@ -1,0 +1,52 @@
+/** The host-bound identity fields Harn requires for one sealed dispatch. */
+pub type TrustedVerifierAuthority = {
+  intent_id: string,
+  lease_fingerprint: string,
+  plan_fingerprint: string,
+  workspace_root_sha256: string,
+  command_sha256: string,
+}
+
+const SCHEMA = "harn.command_policy.sealed_dispatch.v1"
+
+const SOURCE = "host"
+
+const ALLOWED_RISK_LABELS = ["execution_semantics_unresolved", "outside_workspace", "write_intent"]
+
+/** Keep every consent label except the fixture-write scope granted by the seal. */
+pub fn sealed_verifier_consent_labels(ambient_labels: list<string>) -> list<string> {
+  return ambient_labels.filter({ label -> label != "write_intent" && label != "outside_workspace" })
+    .to_list()
+}
+
+/** Add one exact verifier seal without changing any ambient policy rule. */
+pub fn sealed_verifier_command_policy(
+  ambient_policy: dict,
+  authority: TrustedVerifierAuthority,
+) -> dict {
+  const binding = [
+    SCHEMA,
+    SOURCE,
+    authority.intent_id,
+    authority.lease_fingerprint,
+    authority.plan_fingerprint,
+    authority.workspace_root_sha256,
+    authority.command_sha256,
+    ALLOWED_RISK_LABELS.join(","),
+  ]
+    .join("\n")
+  return ambient_policy
+    + {
+      sealed_dispatch: {
+        schema: SCHEMA,
+        source: SOURCE,
+        intent_id: authority.intent_id,
+        lease_fingerprint: authority.lease_fingerprint,
+        plan_fingerprint: authority.plan_fingerprint,
+        workspace_root_sha256: authority.workspace_root_sha256,
+        command_sha256: authority.command_sha256,
+        binding_sha256: "sha256:" + sha256(binding),
+        allow_risk_labels: ALLOWED_RISK_LABELS,
+      },
+    }
+}

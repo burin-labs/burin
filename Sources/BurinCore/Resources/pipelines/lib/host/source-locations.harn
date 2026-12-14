@@ -1,0 +1,82 @@
+// lib/host/source-locations.harn
+//
+// Language-neutral source-pointer parsing shared by output presentation and
+// policies that need the compiler's actual failure locus.
+import { strip_ansi } from "./text"
+
+const SOURCE_LOCATION_VENDOR_PATH_MARKERS: list = [
+  "/.venv/",
+  ".venv/",
+  "/venv/",
+  "venv/",
+  "site-packages/",
+  "dist-packages/",
+  "/.cargo/",
+  ".cargo/",
+  "node_modules/",
+  "/vendor/",
+  "vendor/",
+  "third_party/",
+  "third-party/",
+  "/dist/",
+  "dist/",
+  "/build/",
+  "build/",
+  "/.tox/",
+  ".tox/",
+  "/.nox/",
+  ".nox/",
+  "/.pyenv/",
+  "/go/pkg/mod/",
+]
+
+pub type SourceLocation = {path: string, line: int}
+
+/** Whether a source-pointer path belongs to an ecosystem install/build frame. */
+pub fn source_location_is_vendor_frame(line: string) -> bool {
+  const lowered = (line ?? "").trim().lower()
+  guard lowered else {
+    return false
+  }
+  for marker in SOURCE_LOCATION_VENDOR_PATH_MARKERS {
+    if lowered.contains(marker) {
+      return true
+    }
+  }
+  return false
+}
+
+/** Extract one editable `path:line` or `path(line,col)` compiler pointer. */
+pub fn source_location_from_line(line: string) -> SourceLocation? {
+  const trimmed = strip_ansi(line ?? "").trim()
+  guard trimmed else {
+    return nil
+  }
+  for pattern in [
+    r"(?i)(?:^|[^A-Za-z0-9_./~@+-])([A-Za-z0-9_./~@+-]+\.(?:go|rs|py|tsx?|jsx?|swift|java|kts?|rb|php|c|cc|cpp|cxx|h|hpp|hh|cs|scala|sc|zig|exs?)):(\d+)(?::\d+)?",
+    r"(?i)(?:^|[^A-Za-z0-9_./~@+-])([A-Za-z0-9_./~@+-]+\.(?:go|rs|py|tsx?|jsx?|swift|java|kts?|rb|php|c|cc|cpp|cxx|h|hpp|hh|cs|scala|sc|zig|exs?))\((\d+)(?:,\d+)?\)",
+  ] {
+    const caps = regex_captures(pattern, trimmed)
+    if len(caps) == 0 {
+      continue
+    }
+    const path = to_string(caps[0]?.groups[0] ?? "").trim()
+    const line_no = to_int(caps[0]?.groups[1]) ?? 0
+    if path && line_no > 0 && !source_location_is_vendor_frame(trimmed) {
+      return {path: path, line: line_no}
+    }
+  }
+  return nil
+}
+
+/** Ordered editable source pointers printed by a command body. */
+pub fn source_locations_from_body(body: string) -> list<SourceLocation> {
+  let locations: list<SourceLocation> = []
+  for raw_line in to_string(body ?? "").split("\n") {
+    const location = source_location_from_line(raw_line)
+    if location != nil {
+      locations = locations + [location]
+    }
+  }
+  return locations
+}

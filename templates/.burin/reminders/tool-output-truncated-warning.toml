@@ -1,0 +1,14 @@
+[reminder]
+id = "tool-output-truncated-warning"
+event = "PostToolUse"
+body = "{{ event.tool_name }} produced large output. Inspect saved output before relying on the visible tail."
+role_hint = "developer"
+ttl = 1
+dedupe = "tool-output/large"
+propagate = "none"
+preserve = false
+tags = ["tool-output", "truncation"]
+
+[reminder.match]
+tool_glob = "run"
+output_size_min = 10000

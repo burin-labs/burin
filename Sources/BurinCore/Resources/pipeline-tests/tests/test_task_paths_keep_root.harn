@@ -1,0 +1,25 @@
+import { task_paths } from "../../pipelines/lib/runtime/pipeline"
+
+/**
+ * An absolute or parent-relative path the person names must reach the model
+ * with its root. Stripping it re-rooted `/tmp/.../note.txt` into the
+ * workspace, where the file tools wrote it with no prompt (dogfood 2026-09-27).
+ */
+pipeline test_task_paths_keeps_an_absolute_path_absolute(harness: Harness) {
+  const paths = task_paths(
+    "Create the file /private/tmp/scratch/outside/note.txt containing the word hello.",
+  )
+  assert_eq(paths, ["/private/tmp/scratch/outside/note.txt"], "absolute path keeps its root")
+}
+
+pipeline test_task_paths_keeps_a_parent_relative_path(harness: Harness) {
+  assert_eq(task_paths("Copy ../shared/calc.py here."), ["../shared/calc.py"], "parent root kept")
+}
+
+pipeline test_task_paths_leaves_workspace_paths_unchanged(harness: Harness) {
+  assert_eq(
+    task_paths("Add tests/test_calc.py for src/calc.py, then edit ./README.md"),
+    ["tests/test_calc.py", "src/calc.py", "README.md"],
+    "workspace-relative paths are unchanged and a leading ./ is dropped",
+  )
+}

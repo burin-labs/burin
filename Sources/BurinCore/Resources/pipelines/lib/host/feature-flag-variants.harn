@@ -1,0 +1,63 @@
+import { as_dict } from "../types/coerce"
+import { FlagRequestStatus, FlagVariantMap } from "../types/feature-flags"
+import { host_pipeline_input } from "./runtime"
+
+/** Normalized host-injected feature-flag variants for one pipeline run. */
+pub type HostFeatureFlagVariants = {
+  present: bool,
+  variants: FlagVariantMap,
+  requested: FlagVariantMap,
+  request_status: FlagRequestStatus,
+}
+
+type HostFlagRequests = {variants: FlagVariantMap, valid: bool}
+
+fn requested_variants(raw: unknown) -> {variants: FlagVariantMap, status: FlagRequestStatus} {
+  if raw == nil {
+    return {variants: {}, status: "missing"}
+  }
+  match schema_parse(raw, schema_of(HostFlagRequests)) {
+    Ok(requests) -> {
+      let variants: FlagVariantMap = {}
+      for key in keys(requests.variants) {
+        variants[key] = (requests.variants[key] ?? "").trim()
+      }
+      return {variants: variants, status: requests.valid ? "ready" : "malformed"}
+    }
+    Err(_) -> { return {variants: {}, status: "malformed"} }
+  }
+}
+
+/** Normalize the injected flag vector once at the pipeline/host boundary. */
+pub fn host_feature_flag_variants(env: HarnessEnv) -> HostFeatureFlagVariants {
+  const input = host_pipeline_input(env)
+  const raw = input["feature_flag_variants"]
+  const requested = requested_variants(input["feature_flag_requests"])
+  if type_of(raw) != "dict" {
+    return {
+      present: false,
+      variants: {},
+      requested: requested.variants,
+      request_status: requested.status,
+    }
+  }
+  const raw_variants = as_dict(raw)
+  let variants: dict<string, string> = {}
+  for key in keys(raw_variants) {
+    const value = raw_variants[key]
+    if type_of(value) == "string" {
+      const normalized = value.trim()
+      if normalized != "" {
+        variants = variants + {[to_string(key)]: normalized}
+      }
+    } else if type_of(value) == "bool" {
+      variants = variants + {[to_string(key)]: value ? "on" : "off"}
+    }
+  }
+  return {
+    present: true,
+    variants: variants,
+    requested: requested.variants,
+    request_status: requested.status,
+  }
+}

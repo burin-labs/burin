@@ -1,0 +1,464 @@
+/**
+ * Smart-escalation target for the cheap->frontier verification-escalation
+ * ladder.
+ *
+ * Harn owns the ranking: `std/llm/catalog::escalation_target` picks the
+ * stronger keyed model from its model catalog. This module owns what is
+ * Burin's: when the ladder is armed, the explicit operator override (CLI flag /
+ * env / user config, passed as `smart_model` / `smart_provider` /
+ * `smart_tool_format`) that always wins, and the preflight diagnosis of that
+ * override against the bundled provider catalog.
+ *
+ * Every function narrowing catalog JSON treats it as untrusted (`unknown` /
+ * defensive `to_string` reads) so a malformed catalog degrades to "no
+ * escalation target" instead of crashing the agent loop.
+ */
+import { escalation_target } from "std/llm/catalog"
+import { ModelLadderStep } from "std/llm/options"
+import { stop_policy_resolved_variant } from "../host/feature-flags"
+import { parse_json_or_nil } from "../types/coerce"
+
+/**
+ * A resolved smart-escalation target: the stronger model the loop switches to
+ * after repeated verification failures.
+ *
+ * This is harn's canonical `ModelLadderStep` ({provider?, model?, when?,
+ * options?, label?}). The escalation-specific `tool_format` rides the
+ * `options` bag (`options.tool_format`); it is absent for ranked picks unless
+ * Harn reports an unreliable native channel (#2962), so downstream resolution
+ * falls back to the catalog's preferred format for the target.
+ */
+type SmartEscalationTarget = ModelLadderStep
+
+// -------------------------------------------------------------------------------------------------
+// Catalog loading (single owner; stage-policies imports these back)
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Locate the bundled provider catalog. Runtime launchers set
+ * `BURIN_PROVIDER_CATALOG` (or `BURIN_PROVIDER_CATALOG_PATH`); the source-tree
+ * fallback keeps `harn test` and direct pipeline runs deterministic. Mirrors
+ * `lib/health/diagnose.harn`. Moved here from stage-policies.harn so target
+ * derivation and escalation economics share one owner.
+ */
+pub fn escalation_catalog_path_candidates(
+  harness: {fs: HarnessFs, env: HarnessEnv},
+) -> list<string> {
+  let candidates: list<string> = []
+  for name in ["BURIN_PROVIDER_CATALOG", "BURIN_PROVIDER_CATALOG_PATH"] {
+    const value = trim(to_string(harness.env.get(name) ?? ""))
+    if value {
+      candidates = candidates + [value]
+    }
+  }
+  candidates = candidates
+    + [
+      path_join(
+        harness.fs.source_dir(),
+        "..",
+        "..",
+        "..",
+        "provider-catalog",
+        "provider-catalog.json",
+      ),
+    ]
+  return candidates
+}
+
+/**
+ * Read + parse the first readable catalog among `paths`. Explicit-path seam so
+ * pipeline tests can point at a temp fixture without mutating process env
+ * (`harness.env` is not writable from the VM). Degrades to `{models: []}`.
+ */
+pub fn escalation_read_catalog_from(fs: HarnessFs, paths: list<string>) -> dict {
+  for path in paths {
+    const raw = try {
+      fs.read_text(path)
+    } catch {
+      nil
+    }
+    if !raw {
+      continue
+    }
+    const text = if type_of(raw) == "string" {
+      raw
+    } else {
+      raw?.content ?? ""
+    }
+    const parsed = parse_json_or_nil(text)
+    if type_of(parsed) == "dict" {
+      return parsed
+    }
+  }
+  return {models: []}
+}
+
+/** Read the bundled provider catalog from the standard path candidates. */
+pub fn escalation_read_catalog(harness: {fs: HarnessFs, env: HarnessEnv}) -> dict {
+  return escalation_read_catalog_from(harness.fs, escalation_catalog_path_candidates(harness))
+}
+
+// -------------------------------------------------------------------------------------------------
+// Arming
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Truthy check for the `BURIN_SMART_ESCALATION` env switch: `1`/`true`/`yes`/
+ * `on`, case- and whitespace-insensitive. Matches the contract the deleted
+ * Swift `SmartModelSelector.escalationEnabled` and Rust `env_truthy` shared.
+ */
+pub fn smart_escalation_env_truthy(raw: string?) -> bool {
+  const normalized = regex_replace("\\s+", "", to_string(raw ?? "")).lower()
+  return ["1", "true", "yes", "on"].contains(normalized)
+}
+
+/**
+ * Whether the cheap->frontier verification-escalation ladder is armed for this
+ * run. Two equivalent unlock paths, matching the deleted host producers:
+ *   - `BURIN_SMART_ESCALATION` truthy (the explicit env switch), or
+ *   - the `agent.stop_policy` flag resolving to `escalate_single` via the SHARED
+ *     `stop_policy_resolved_variant` resolution (explicit variant wins; an
+ *     ABSENT flag defaults to `escalate_single` only when a smart target is
+ *     configured) — the same read `stop_policy_variant()` uses, so the arming
+ *     that fires the escalation callback and the arming that derives its target
+ *     agree.
+ *
+ * Off for solo runs: with no env switch, no configured smart target, and no
+ * explicit stop-policy flag, no target is derived, the in-loop
+ * `workflow_smart_model_override()` consumer stays `{}` and the agent never
+ * switches models — preserving the cheap solo route (including its bounded
+ * forced-stop verification recovery).
+ */
+pub fn smart_escalation_enabled(harness: Harness) -> bool {
+  if smart_escalation_env_truthy(harness.env.get("BURIN_SMART_ESCALATION")) {
+    return true
+  }
+  return stop_policy_resolved_variant(harness) == "escalate_single"
+}
+
+fn model_string_list(model: dict, key: string) -> list {
+  const value = model[key]
+  if type_of(value) != "list" {
+    return []
+  }
+  let out: list = []
+  for item in value {
+    const text = to_string(item ?? "").trim()
+    if text {
+      out = out + [text]
+    }
+  }
+  return out
+}
+
+fn model_preferred_tool_format(model: dict?) -> string {
+  return to_string(model?.tool_support?.preferred_format ?? "").trim()
+}
+
+fn catalog_models(catalog: dict) -> list {
+  const models = catalog?.models
+  if type_of(models) != "list" {
+    return []
+  }
+  return models
+}
+
+fn catalog_provider(catalog: dict, provider_id: string) -> dict? {
+  const wanted = provider_id.trim()
+  if !wanted {
+    return nil
+  }
+  const providers = catalog?.providers
+  if type_of(providers) != "list" {
+    return nil
+  }
+  for entry in providers {
+    if type_of(entry) == "dict" && to_string(entry?.id ?? "") == wanted {
+      return entry
+    }
+  }
+  return nil
+}
+
+/** Generated-catalog classification for one provider, or empty when absent. */
+pub fn catalog_provider_classification(catalog: dict, provider_id: string) -> string {
+  return to_string(catalog_provider(catalog, provider_id)?.classification ?? "").trim().lower()
+}
+
+/** Look up a catalog model: provider-qualified first, then bare id. */
+fn find_primary_entry(catalog: dict, primary_provider: string, primary_model: string) -> dict? {
+  let bare_match: dict? = nil
+  for model in catalog_models(catalog) {
+    if type_of(model) != "dict" {
+      continue
+    }
+    if to_string(model?.id ?? "") == primary_model {
+      if to_string(model?.provider ?? "") == primary_provider {
+        return model
+      }
+      if bare_match == nil {
+        bare_match = model
+      }
+    }
+  }
+  return bare_match
+}
+
+// -------------------------------------------------------------------------------------------------
+// Resolution
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Resolve an explicit selector through the catalog: top-level aliases by name
+ * first, then model ids (and per-model alias lists). Returns
+ * `{model, provider, tool_format}` or nil for an unknown selector. Providers
+ * come from catalog entries only, so an unknown selector can never resolve to
+ * a local passthrough.
+ */
+fn resolve_catalog_selector(catalog: dict, selector: string) -> dict? {
+  const requested = selector.trim()
+  if !requested {
+    return nil
+  }
+  const aliases = catalog?.aliases
+  if type_of(aliases) == "list" {
+    for alias in aliases {
+      if type_of(alias) != "dict" {
+        continue
+      }
+      if to_string(alias?.name ?? "") == requested {
+        return {
+          model: to_string(alias?.model_id ?? "").trim(),
+          provider: to_string(alias?.provider ?? "").trim(),
+          tool_format: to_string(alias?.tool_format ?? "").trim(),
+        }
+      }
+    }
+  }
+  for model in catalog_models(catalog) {
+    if type_of(model) != "dict" {
+      continue
+    }
+    if to_string(model?.id ?? "") == requested
+      || model_string_list(model, "aliases").contains(requested) {
+      return {
+        model: to_string(model?.id ?? ""),
+        provider: to_string(model?.provider ?? "").trim(),
+        tool_format: model_preferred_tool_format(model),
+      }
+    }
+  }
+  return nil
+}
+
+/**
+ * Diagnose how an EXPLICIT override selector resolves against the catalog,
+ * emitting the fact that a resolution DEGRADED so callers can fail loud instead
+ * of silently mis-routing. `resolve_smart_escalation_override_in` and the eval preflight both
+ * consume this single seam so the resolution the preflight validates is
+ * byte-identical to the one the pipeline dispatches (no forked truth source).
+ *
+ * Provider precedence (same as before): explicit override provider, else the
+ * resolved catalog provider (only when the catalog actually declares it), else
+ * the primary's provider. Tool format: explicit, else resolved, else the
+ * catalog preferred format for the concrete id.
+ *
+ * The extra self-speaking fields:
+ *   - `catalog_known`: the selector resolved to a catalog alias / model id.
+ *   - `explicit_provider`: the caller pinned a provider (so no borrow happens).
+ *   - `borrowed_primary_provider`: TRUE only when the selector is UNKNOWN to the
+ *     catalog AND no provider was pinned — the case where the escalation target
+ *     silently inherits the CHEAP PRIMARY's provider and dispatches to a
+ *     provider that does not host the model (a guaranteed 404 / dead frontier
+ *     arm). This is the `BURIN_EVAL_SMART_MODEL=<non-catalog-alias>` foot-gun.
+ */
+fn override_route_diagnostic(catalog: dict, primary_provider: string, over: dict) -> dict {
+  const requested = to_string(over?.model ?? "").trim()
+  const resolved = resolve_catalog_selector(catalog, requested)
+  const catalog_known = resolved != nil
+  const resolved_provider = to_string(resolved?.provider ?? "").trim()
+  const explicit_provider = to_string(over?.provider ?? "").trim()
+  const has_explicit_provider = explicit_provider != ""
+  const has_catalog_provider = resolved_provider != ""
+    && catalog_provider(catalog, resolved_provider)
+      != nil
+  const provider = if has_explicit_provider {
+    explicit_provider
+  } else if has_catalog_provider {
+    resolved_provider
+  } else {
+    primary_provider
+  }
+  const borrowed_primary_provider = !has_explicit_provider && !has_catalog_provider
+  const resolved_model = to_string(resolved?.model ?? "").trim()
+  const model = if resolved_model {
+    resolved_model
+  } else {
+    requested
+  }
+  let tool_format = to_string(over?.tool_format ?? "").trim()
+  if !tool_format {
+    tool_format = to_string(resolved?.tool_format ?? "").trim()
+  }
+  if !tool_format {
+    const entry = find_primary_entry(catalog, provider, model)
+    tool_format = model_preferred_tool_format(entry)
+  }
+  return {
+    model: model,
+    provider: provider,
+    tool_format: tool_format,
+    selector: requested,
+    catalog_known: catalog_known,
+    explicit_provider: has_explicit_provider,
+    borrowed_primary_provider: borrowed_primary_provider,
+  }
+}
+
+/**
+ * Resolve an EXPLICIT override (model selector present — always wins, never
+ * nil). Thin wrapper over `override_route_diagnostic` so the dispatch route and
+ * the preflight-validated route share one resolver.
+ */
+pub fn resolve_smart_escalation_override_in(
+  catalog: dict,
+  primary_provider: string,
+  over: dict,
+) -> SmartEscalationTarget {
+  const diag = override_route_diagnostic(catalog, primary_provider, over)
+  const tool_format = to_string(diag?.tool_format ?? "").trim()
+  return {
+    model: diag?.model,
+    provider: diag?.provider,
+    options: if tool_format {
+      {tool_format: tool_format}
+    } else {
+      {}
+    },
+  }
+}
+
+/**
+ * PUBLIC preflight seam: diagnose the route the escalation ladder WILL dispatch
+ * for an explicit `BURIN_EVAL_SMART_MODEL` / `BURIN_EVAL_SMART_PROVIDER` pin
+ * against an explicit catalog. Returns the `override_route_diagnostic` shape
+ * (`{model, provider, tool_format, selector, catalog_known, explicit_provider,
+ * borrowed_primary_provider}`). Pipeline tests and the eval preflight drive this
+ * directly; the meter preflight fails loud when `borrowed_primary_provider` is
+ * true so a non-catalog escalation target can never silently poison an armed
+ * gate. `primary_provider` only colours the reported `provider` in the borrow
+ * case; the `borrowed_primary_provider` verdict does not depend on it.
+ */
+pub fn smart_escalation_route_diagnostic_in(
+  catalog: dict,
+  primary_provider: string,
+  over: dict,
+) -> dict {
+  return override_route_diagnostic(catalog, primary_provider.trim(), over ?? {})
+}
+
+/**
+ * Live-catalog convenience over `smart_escalation_route_diagnostic_in`: reads
+ * the bundled provider catalog and diagnoses the configured escalation target.
+ */
+pub fn smart_escalation_route_diagnostic(
+  harness: {fs: HarnessFs, env: HarnessEnv},
+  primary_provider: string,
+  over: dict,
+) -> dict {
+  return smart_escalation_route_diagnostic_in(
+    escalation_read_catalog(harness),
+    primary_provider,
+    over ?? {},
+  )
+}
+
+// Per-run memo: `workflow_smart_model_override()` is consulted on every
+// post-turn verdict, so the (catalog read + ranking) derivation is computed
+// once per distinct (primary, override) and frozen for the run — a fresh Harn
+// VM per run scopes this naturally. Wrapped in `{v: ...}` so a memoized nil
+// (no eligible target) is distinguishable from an unset slot.
+let _target_memo: dict = {}
+
+// Per-run memo of the AVAILABLE provider set from the dispatch authority
+// (`llm_provider_status()`); wrapped in `{v: ...}` so a memoized empty list is
+// distinguishable from an unset slot. A fresh VM per run scopes this naturally.
+let _available_memo: dict? = nil
+
+/** Reset the per-run memos. Only tests need this. */
+pub fn smart_escalation_reset_memo() -> nil {
+  _target_memo = {}
+  _available_memo = nil
+  return nil
+}
+
+/**
+ * The provider NAMES whose credentials resolve right now, sourced from the
+ * dispatch layer's own authority `llm_provider_status()` — the same
+ * `resolve_api_key` path dispatch uses, so it accounts for env keys,
+ * `harn-secret://` refs, `platform_managed` chains (Bedrock/Vertex), and
+ * `auth_style="none"` locals that a naive "is the env var set?" check misses.
+ * Memoized per run.
+ */
+pub fn smart_escalation_available_providers(llm: HarnessLlm) -> list {
+  if _available_memo != nil {
+    return _available_memo?.v ?? []
+  }
+  let out = []
+  for entry in llm.providers() ?? [] {
+    if entry?.available ?? false {
+      out = out + [to_string(entry?.name ?? "")]
+    }
+  }
+  _available_memo = {v: out}
+  return out
+}
+
+/** Harn's ranked pick for `primary_model`, as a ladder step; nil when none fits. */
+fn ranked_escalation_target(llm: HarnessLlm, primary_model: string) -> SmartEscalationTarget? {
+  const pick = escalation_target(llm, {primary: {model: primary_model}})
+  const model = pick.model
+  const provider = pick.provider
+  const tool_format = pick.tool_format
+  if model == nil || provider == nil {
+    return nil
+  }
+  return {
+    model: model,
+    provider: provider,
+    options: if tool_format != nil {
+      {tool_format: tool_format}
+    } else {
+      {}
+    },
+  }
+}
+
+/**
+ * Resolve the smart-escalation target for `primary`. An explicit override
+ * (`over.model` non-empty) always wins and resolves through the bundled
+ * catalog; otherwise Harn picks the stronger keyed model, or nil when the
+ * primary is already capable or nothing stronger is routable (the ladder
+ * then stays a no-op). Memoized per run.
+ */
+pub fn resolve_smart_escalation_target(
+  harness: Harness,
+  primary_provider: string,
+  primary_model: string,
+  over: dict? = nil,
+) -> SmartEscalationTarget? {
+  const memo_key = json_stringify([primary_provider, primary_model, over ?? {}])
+  const hit = _target_memo[memo_key]
+  if hit != nil {
+    return hit?.v
+  }
+  let target: SmartEscalationTarget? = nil
+  if to_string(over?.model ?? "").trim() {
+    const catalog = escalation_read_catalog(pick(harness, ["fs", "env"]))
+    target = resolve_smart_escalation_override_in(catalog, primary_provider.trim(), over ?? {})
+  } else if primary_model.trim() {
+    target = ranked_escalation_target(harness.llm, primary_model.trim())
+  }
+  _target_memo = _target_memo + {[memo_key]: {v: target}}
+  return target
+}

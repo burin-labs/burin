@@ -1,0 +1,1 @@
+Investigate the repo as deeply as needed, then either (a) explain the architecture/design grounded in what you found, or (b) emit a structured plan via `emit_plan` for the user to approve and switch to code mode to execute. Never claim you have implemented or run anything.

@@ -1,0 +1,310 @@
+import { with_temp_dir } from "std/testing"
+import { resolve_logical_executable } from "../../pipelines/lib/host/command-resolver"
+import { host_fs_cache_invalidate_all } from "../../pipelines/lib/host/workspace"
+import { shell_quote_arg } from "../../pipelines/lib/lang/shell"
+import { intent_resolve_command } from "../../pipelines/lib/tools/intent"
+import { with_workspace_project } from "./intent-test-fixtures"
+
+fn write_src_test(fs: HarnessFs, root: string, name: string) -> nil {
+  const src = path_join(root, "src")
+  fs.mkdir(src)
+  fs.write_text(path_join(src, name), "def test_adds():\n    assert 1 + 1 == 2\n")
+  return nil
+}
+
+pipeline test_framework_configured_python_layout_uses_its_catalog_command(harness: Harness) {
+  with_workspace_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { root ->
+      harness.fs.write_text(path_join(root, "pytest.ini"), "[pytest]\npython_files = checks_*.py\n")
+      harness.fs.write_text(
+        path_join(root, "checks_math.py"),
+        "from pathlib import Path\ndef test_adds():\n    assert 1 + 1 == 2\n    Path('test-executed').write_text('adds')\n",
+      )
+      const resolved = intent_resolve_command(harness, "test", root, {})
+      assert(
+        resolved?.ok,
+        "framework configuration must discover a command: ${json_stringify(resolved)}",
+      )
+      assert(
+        resolved?.source == "repo_declared" && (resolved?.origin ?? "").ends_with("pytest.ini"),
+        "configuration evidence must own this decision: ${json_stringify(resolved)}",
+      )
+      assert(
+        resolved?.command == "${resolve_logical_executable(harness, "python")} -m pytest",
+        "the framework selects the actual catalog command without needing pytest installed",
+      )
+    },
+  )
+}
+
+pipeline test_a_configured_pytest_keeps_the_requested_filter(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "pytest.ini"), "[pytest]\n")
+      const resolved = intent_resolve_command(harness, "test", root, {filter: "test_adds"})
+      assert(resolved.ok, json_stringify(resolved))
+      assert_eq(
+        resolved.command,
+        "${resolve_logical_executable(harness, "python")} -m pytest -k ${shell_quote_arg(harness.system, "test_adds")}",
+      )
+    },
+  )
+}
+
+/**
+ * A `src/` tree of test-shaped files names a language, not a runner: with no
+ * stated check, a test file, a plain source file and a polyglot tree all
+ * refuse. test_framework_configured_python_layout_uses_its_catalog_command is
+ * the positive control on the same resolver.
+ */
+pipeline test_a_src_test_layout_alone_never_chooses_a_command(harness: Harness) {
+  for names in [["test_math.py"], ["math.py"], ["test_math.py", "widget_test.go"]] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        for name in names {
+          write_src_test(harness.fs, root, name)
+        }
+        const result = intent_resolve_command(harness, "test", root, {})
+        assert(
+          !result.ok && result.command == "" && result.source == "unknown",
+          "src/${join(names, ", src/")} states no test command: ${json_stringify(result)}",
+        )
+      },
+    )
+  }
+}
+
+pipeline test_nested_framework_hints_reach_their_catalog_command(harness: Harness) {
+  for hint in ["tests/Pest.php", "spec/spec_helper.rb"] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        const parent = hint.split("/")[0]
+        harness.fs.mkdir(path_join(root, parent))
+        harness.fs.write_text(path_join(root, hint), "")
+        const resolved = intent_resolve_command(harness, "test", root, {})
+        assert(resolved.ok, "nested hint must resolve: ${hint}: ${json_stringify(resolved)}")
+        assert_eq(resolved.source, "repo_declared")
+      },
+    )
+  }
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "pytest.ini"))
+      assert(
+        !intent_resolve_command(harness, "test", root, {}).ok,
+        "a directory named after a configuration file is not framework evidence",
+      )
+    },
+  )
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "tests"))
+      harness.fs.write_text(path_join(root, "tests/Pest.php"), "")
+      harness.fs.write_text(path_join(root, "pytest.ini"), "[pytest]\n")
+      assert(
+        !intent_resolve_command(harness, "test", root, {}).ok,
+        "nested and root framework evidence must retain ambiguity",
+      )
+    },
+  )
+}
+
+pipeline test_framework_name_filters_follow_runner_options(harness: Harness) {
+  for framework in [
+    {hint: "spec/spec_helper.rb", command: "bundle exec rspec --example"},
+    {hint: "tests/Pest.php", command: "./vendor/bin/pest --filter"},
+    {hint: "phpunit.xml", command: "./vendor/bin/phpunit --filter"},
+    {hint: "vitest.config.ts", command: "npx vitest run -t"},
+    {hint: "jest.config.js", command: "npx jest -t"},
+    {hint: ".mocharc.yml", command: "npx mocha --grep"},
+  ] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        if framework.hint.contains("/") {
+          harness.fs.mkdir(path_join(root, framework.hint.split("/")[0]))
+        }
+        harness.fs.write_text(path_join(root, framework.hint), "")
+        for filter in ["adds numbers", framework.hint] {
+          const resolved = intent_resolve_command(harness, "test", root, {filter: filter})
+          assert(resolved.ok, json_stringify(resolved))
+          assert_eq(resolved.source, "repo_declared")
+          assert_eq(
+            resolved.command,
+            framework.command + " " + shell_quote_arg(harness.system, filter),
+          )
+        }
+      },
+    )
+  }
+}
+
+pipeline test_minitest_name_filter_requires_a_runnable_command(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "test"))
+      harness.fs.write_text(path_join(root, "test/test_helper.rb"), "")
+      const unfiltered = intent_resolve_command(harness, "test", root, {})
+      assert(!unfiltered.ok, "a bare Ruby interpreter runs no Minitest script")
+      assert_eq(unfiltered.command, "")
+      const resolved = intent_resolve_command(harness, "test", root, {filter: "test_adds"})
+      assert(!resolved.ok, "a test name must not become the Ruby script filename")
+      assert_eq(resolved.command, "")
+      const missing = intent_resolve_command(
+        harness,
+        "test",
+        root,
+        {filter: "test/missing_test.rb"},
+      )
+      assert(!missing.ok, "a filename suffix does not prove that a runnable script exists")
+      assert_eq(missing.command, "")
+      const directory = intent_resolve_command(harness, "test", root, {filter: "test"})
+      assert(!directory.ok, "Ruby cannot execute a test directory as its script")
+      harness.fs.write_text(path_join(root, "test/math_test.rb"), "")
+      const file = intent_resolve_command(harness, "test", root, {filter: "test/math_test.rb"})
+      assert(file.ok, json_stringify(file))
+      assert_eq(
+        file.command,
+        "bundle exec ruby -Itest " + shell_quote_arg(harness.system, "test/math_test.rb"),
+      )
+      const explicit = intent_resolve_command(
+        harness,
+        "test",
+        root,
+        {verify_command: "ruby -Itest test/math_test.rb --name test_adds", filter: "test_adds"},
+      )
+      assert_eq(explicit.command, "ruby -Itest test/math_test.rb --name test_adds")
+    },
+  )
+}
+
+pipeline test_framework_configuration_precedes_generic_package_manifests(harness: Harness) {
+  for framework in [
+    {manifest: "package.json", hint: "jest.config.js", command: "npx jest -t"},
+    {manifest: "package.json", hint: "vitest.config.ts", command: "npx vitest run -t"},
+    {manifest: "package.json", hint: ".mocharc.yml", command: "npx mocha --grep"},
+    {manifest: "Gemfile", hint: "spec/spec_helper.rb", command: "bundle exec rspec --example"},
+    {manifest: "composer.json", hint: "tests/Pest.php", command: "./vendor/bin/pest --filter"},
+    {manifest: "composer.json", hint: "phpunit.xml", command: "./vendor/bin/phpunit --filter"},
+  ] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        harness.fs.write_text(path_join(root, framework.manifest), "{}\n")
+        if framework.hint.contains("/") {
+          harness.fs.mkdir(path_join(root, framework.hint.split("/")[0]))
+        }
+        harness.fs.write_text(path_join(root, framework.hint), "")
+        const resolved = intent_resolve_command(harness, "test", root, {filter: "adds numbers"})
+        assert(resolved.ok, json_stringify(resolved))
+        assert_eq(resolved.source, "repo_declared")
+        assert_eq(
+          resolved.command,
+          framework.command + " " + shell_quote_arg(harness.system, "adds numbers"),
+        )
+        const explicit = intent_resolve_command(
+          harness,
+          "test",
+          root,
+          {verify_command: "project-check"},
+        )
+        assert_eq(explicit.command, "project-check")
+      },
+    )
+  }
+}
+
+pipeline test_package_manifest_is_not_ruby_framework_evidence(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "Gemfile"), "source 'https://rubygems.org'\n")
+      const bare = intent_resolve_command(harness, "test", root, {})
+      assert(!bare.ok && bare.command == "", "a Gemfile names no runner: ${json_stringify(bare)}")
+      harness.fs.mkdir(path_join(root, "spec"))
+      harness.fs.write_text(path_join(root, "spec/spec_helper.rb"), "")
+      host_fs_cache_invalidate_all()
+      const rspec = intent_resolve_command(harness, "test", root, {})
+      assert(
+        rspec.ok && rspec.command.contains("rspec"),
+        "spec_helper.rb configures RSpec: ${json_stringify(rspec)}",
+      )
+      harness.fs.mkdir(path_join(root, "test"))
+      harness.fs.write_text(path_join(root, "test/test_helper.rb"), "")
+      host_fs_cache_invalidate_all()
+      const ambiguous = intent_resolve_command(harness, "test", root, {})
+      assert(!ambiguous.ok, "distinct framework configuration stays ambiguous with a manifest")
+      assert_eq(ambiguous.command, "")
+    },
+  )
+}
+
+pipeline test_project_test_scripts_keep_authority_with_framework_configuration(harness: Harness) {
+  for project in [
+    {lock: "", command: "npm test"},
+    {lock: "pnpm-lock.yaml", command: "pnpm test"},
+    {lock: "yarn.lock", command: "yarn run test"},
+  ] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        harness.fs.write_text(
+          path_join(root, "package.json"),
+          "{\"scripts\":{\"test\":\"project-owned-check\"}}\n",
+        )
+        harness.fs.write_text(path_join(root, "jest.config.js"), "")
+        if project.lock != "" {
+          harness.fs.write_text(path_join(root, project.lock), "")
+        }
+        const resolved = intent_resolve_command(harness, "test", root, {})
+        assert(resolved.ok, json_stringify(resolved))
+        assert_eq(resolved.command, project.command)
+      },
+    )
+  }
+}
+
+pipeline test_framework_configuration_does_not_guess_or_override_explicit_commands(
+  harness: Harness,
+) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "not-pytest.ini"), "[pytest]\n")
+      assert(
+        !intent_resolve_command(harness, "test", root, {})?.ok,
+        "a filename suffix is not a catalog configuration",
+      )
+      harness.fs.write_text(path_join(root, "pytest.ini"), "[pytest]\n")
+      harness.fs.write_text(path_join(root, "jest.config.js"), "module.exports = {}\n")
+      assert(
+        !intent_resolve_command(harness, "test", root, {})?.ok,
+        "conflicting frameworks require an explicit command",
+      )
+      const explicit = intent_resolve_command(
+        harness,
+        "test",
+        root,
+        {verify_command: "project-owned-check"},
+      )
+      assert(
+        explicit?.ok && explicit?.command == "project-owned-check",
+        "the public task command retains precedence",
+      )
+      for intent in ["build", "lint"] {
+        assert(
+          !intent_resolve_command(harness, intent, root, {})?.ok,
+          "test configuration cannot choose ${intent}",
+        )
+      }
+    },
+  )
+}

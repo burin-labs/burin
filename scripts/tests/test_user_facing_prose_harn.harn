@@ -1,0 +1,143 @@
+// scripts/tests/test_user_facing_prose_harn.harn
+//
+// The user-facing prose check. The live corpus must be clean, and — because a
+// gate that cannot fire reads exactly like a clean repository — every failure
+// class has a fixture proving the check reports it, plus a false-positive pin
+// proving the tool-name rule does not swallow ordinary English.
+import { with_temp_dir } from "std/testing"
+import { user_facing_prose_violations } from "../check-user-facing-prose"
+import { eval_repo_root } from "../lib/repo-root"
+import {
+  control_plane_violations,
+  control_plane_vocabulary,
+  display_span_texts,
+  stop_reason_tokens,
+  tool_name_tokens,
+  vendored_phrases,
+} from "../lib/user-facing-prose"
+
+/** The live corpus is clean. */
+pipeline test_live_corpus_is_clean(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  const violations = user_facing_prose_violations(harness.fs, root)
+  assert(
+    len(violations) == 0,
+    "the checked-in prose corpus must be clean; got ${json_stringify(violations)}",
+  )
+}
+
+/** Each vocabulary owner contributes, so a silent empty half cannot pass. */
+pipeline test_every_vocabulary_owner_contributes(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  assert(len(vendored_phrases(harness.fs, root)) > 0, "the vendored half must contribute")
+  assert(len(tool_name_tokens()) > 0, "the tool registry must contribute")
+  assert(len(stop_reason_tokens(harness.fs, root)) > 0, "the stop-reason owner must contribute")
+  const vocabulary = control_plane_vocabulary(harness.fs, root)
+  let sources = {}
+  for entry in vocabulary {
+    sources[entry.source] = true
+  }
+  assert(
+    len(keys(sources)) >= 3,
+    "the vocabulary must span all three owners; got ${json_stringify(keys(sources))}",
+  )
+}
+
+/** The three real defect shapes each fire. */
+pipeline test_control_plane_shapes_fire(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  const vocabulary = control_plane_vocabulary(harness.fs, root)
+  assert(
+    len(control_plane_violations("No `run_codemod` call is warranted here.", vocabulary)) > 0,
+    "a backticked internal tool name must fire",
+  )
+  assert(
+    len(
+      control_plane_violations(
+        "The run stopped because the done-judge cap was reached.",
+        vocabulary,
+      ),
+    )
+      > 0,
+    "a named judge cap must fire",
+  )
+  assert(
+    len(control_plane_violations("The run ended with saved_results_unreadable.", vocabulary)) > 0,
+    "a relayed raw stop reason must fire",
+  )
+}
+
+/**
+ * FALSE-POSITIVE PIN. `run`, `edit`, `look`, `search`, and `delete` are verbs a
+ * good closing message uses constantly. Flagging them is how a gate gets turned
+ * off, so the rule matches them only in backticks.
+ */
+pipeline test_ordinary_english_does_not_fire(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  const vocabulary = control_plane_vocabulary(harness.fs, root)
+  const prose = "I did not edit anything. I ran the focused test, looked at the two callers, "
+    + "and searched for the remaining uses. I can delete the shim once it lands."
+  const violations = control_plane_violations(prose, vocabulary)
+  assert(
+    len(violations) == 0,
+    "ordinary English verbs must not fire; got ${json_stringify(violations)}",
+  )
+}
+
+/** A stale Harn pin fails loudly rather than checking a shrunken vocabulary. */
+pipeline test_stale_harn_pin_throws(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "spec"))
+      harness.fs.write_text(
+        path_join(root, "spec", "user-facing-prose-vocabulary.json"),
+        "{\"vendoredFrom\":{\"harnVersion\":\"v0.0.1\"},\"phrases\":[{\"phrase\":\"judge cap\"}]}",
+      )
+      harness.fs.write_text(path_join(root, ".harn-version"), "v0.10.127\n")
+      const result = try {
+        vendored_phrases(harness.fs, root)
+      }
+      assert(is_err(result), "a stale pin must throw rather than return a partial vocabulary")
+    },
+  )
+}
+
+/**
+ * The display projection is the one a person sees.
+ *
+ * The store keeps two public assistant spans per turn and the raw echo carries
+ * `raw_message`. Measuring the echo and calling it user-facing is a mistake this
+ * lane made once; this pins the discriminator.
+ */
+pipeline test_display_spans_exclude_the_raw_echo(harness: Harness) {
+  const read = {
+    events: [
+      {
+        raw_message: {},
+        payload: {
+          transcript_event: {role: "assistant", visibility: "public", text: "Display span."},
+        },
+      },
+      {
+        raw_message: {content: "Raw echo.\n\n##DONE##", role: "assistant"},
+        payload: {
+          transcript_event: {
+            role: "assistant",
+            visibility: "public",
+            text: "Raw echo.\n\n##DONE##",
+          },
+        },
+      },
+      {
+        raw_message: {},
+        payload: {transcript_event: {role: "assistant", visibility: "internal", text: "Internal."}},
+      },
+    ],
+  }
+  const spans = display_span_texts(pick(harness, ["fs", "sqlite"]), read)
+  assert(
+    len(spans) == 1 && spans[0] == "Display span.",
+    "only the display projection is user-facing; got ${json_stringify(spans)}",
+  )
+}

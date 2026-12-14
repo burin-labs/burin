@@ -1,0 +1,18 @@
+---
+source: render/src/approval/tests.rs
+expression: terminal.backend()
+---
+"         ╭Workspace trust─────────────────────────╮         "
+"         │                                        │         "
+"         │  Trust the authors of this folder      │         "
+"         │    │ /tmp/example                      │         "
+"         │                                        │         "
+"         │                                        │         "
+"         │  ↓ 10 more lines below                 │         "
+"         │                                        │         "
+"         │    [Ctrl+Y] Trust this folder          │         "
+"         │  > [Ctrl+N] Stay read-only             │         "
+"         │                                        │         "
+"         │  Ctrl+Y/Ctrl+N answer                  │         "
+"         │                                        │         "
+"         ╰────────────────────────────────────────╯         "

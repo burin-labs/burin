@@ -1,0 +1,562 @@
+/**
+ * Census of directive string literals in shipped Burin pipelines.
+ *
+ * Prompt text authored as a `.harn.prompt` asset reaches the model through
+ * `render_prompt`, which names the asset it rendered; Harn's provenance cutover
+ * extends that to the line of every rendered span. Text authored as an inline
+ * string literal has no source to name, so the request timeline cannot attribute
+ * it. This census finds the second kind.
+ *
+ * A directive literal is one string-literal chain in a shipped pipeline module
+ * (every `.harn` file under `Sources/BurinCore/Resources/pipelines`) that:
+ * - is a single `"..."` or `"""..."""` literal, or several joined by `+`
+ *   (with at most one plain expression between two literals), so splitting a
+ *   sentence across operands does not hide it; a chain with more operands
+ *   between literals counts as separate literals;
+ * - or is every string item of one list literal taken together (an item is a
+ *   chain that is a direct element, `[` or `,` before it and `,` or `]` after,
+ *   whose text ends like a sentence or opens like a bullet (`PROSE_ITEM`); a
+ *   list of names or matcher phrases is a table),
+ *   so a directive split across `join([...], " ")` or `parts + [...]` items
+ *   counts once;
+ * - carries at least `PROMPT_LITERAL_MIN_CHARS` static characters and
+ *   `PROMPT_LITERAL_MIN_WORDS` words once `${...}` interpolations are removed;
+ * - addresses the model: second person, `must`/`should`, or an imperative verb
+ *   opening a sentence, clause, or bullet (`DIRECTIVE_PATTERN`).
+ *
+ * Exempt by structure, not by wording:
+ * - `throw` operands are host errors, not prompt text;
+ * - tool-schema text, attributed through the tool registry entry rather than a
+ *   prompt fragment: a direct `tool_define(...)` argument, or a `description:`
+ *   entry inside a `tool_define(...)` call, inside a `parameters:` entry, or in
+ *   a schema dict (one that also has a `parameters:`, `type:`, `properties:`,
+ *   or `input_schema:` entry). A `description:` anywhere else (a sub-agent or
+ *   task spec) still counts;
+ * - raw strings (`r"..."`) are patterns, never matched here;
+ * - `lib/eval/` holds eval fixtures and reports that never reach an actor.
+ *
+ * Interpolated text still counts: move it into an asset and pass the
+ * interpolated values as template bindings.
+ */
+import { ast_search } from "std/ast"
+import { collect_source_files } from "./source-scan"
+
+/** Static characters below which a literal is a label or short diagnostic. */
+pub const PROMPT_LITERAL_MIN_CHARS = 120
+
+/** Words below which a long literal is a path, command, or table, not prose. */
+pub const PROMPT_LITERAL_MIN_WORDS = 12
+
+/** The shipped pipeline tree, relative to the repository root. */
+pub const PROMPT_LITERAL_SCAN_ROOT = "Sources/BurinCore/Resources/pipelines"
+
+const EXEMPT_DIRS = ["lib/eval/"]
+
+const DIRECTIVE_VERBS =
+  "do not|don't|never|always|call|use|run|read|re-read|make|stop|continue|prefer|avoid|respond|return|reply|answer|emit|write|include|keep|fix|check|finish|start|re-run|rerun|retry|try|edit|apply|inspect|verify|report|produce|output|give|state|list|name|choose|pick|treat|ask|open|move|search|look|explain|summarize|describe|focus|pass|send|set|omit|add|remove|change|create|delete|surface|re-anchor|pivot|widen|narrow|confirm|ensure|cite|quote|copy|replace|follow|leave|wait|resume|end|declare"
+
+/** Second person, obligation, or an imperative verb opening a sentence, clause, or bullet. */
+pub const DIRECTIVE_PATTERN =
+  "(?i)\\b(you|your|yours|yourself|must|should)\\b|(?:^|[.!?:;,]\\s+|\\n\\s*(?:[-*]|\\d+\\.)?\\s*|^\\s*(?:[-*]|\\d+\\.)\\s+)(?:"
+  + DIRECTIVE_VERBS
+  + ")\\b"
+
+const LITERAL_QUERY = "[(string_literal) (multiline_string_literal)] @s"
+
+const ENCLOSURE_QUERY = "[(throw_statement) (dict_entry) (call_expression) (dict_literal)] @e"
+
+const LIST_QUERY = "(list_literal) @l"
+
+const CALL_QUERY = "(call_expression) @c"
+
+/**
+ * A list item that reads as prose: two or more words, ending as a sentence or opening as a bullet.
+ */
+const PROSE_ITEM = "^(?s)(?:(?:[-*]|\\d+\\.)\\s+\\S.*\\s\\S.*|\\S.*\\s.*[.:!?)])$"
+
+/** Two literals are one chain when only `+` and at most one plain operand sit between them. */
+const CHAIN_GAP = "^\\s*\\+\\s*(?:[\\w.?()\\[\\]]+\\s*\\+\\s*)?$"
+
+pub type PromptLiteral = {path: string, line: int, chars: int, text: string}
+
+/** Tree-sitter positions: byte offsets, rows, and byte columns within a row. */
+type Span = {
+  start: int,
+  end: int,
+  start_row: int,
+  start_col: int,
+  end_row: int,
+  end_col: int,
+  line: int,
+  text: string,
+}
+
+type Enclosure = {start: int, end: int, kind: string}
+
+fn literal_body(text: string) -> string {
+  if text.starts_with("\"\"\"") && len(text) >= 6 {
+    return substring(text, 3, len(text) - 3)
+  }
+  if len(text) >= 2 {
+    return substring(text, 1, len(text) - 1)
+  }
+  return ""
+}
+
+const ESCAPES = {n: "\n", r: "\r", t: "\t", "0": "", "\\": "\\", "\"": "\"", "$": "$"}
+
+/**
+ * Static text of a literal body: escapes decoded (so `\n- Run ...` reads as a
+ * bullet) and every `${...}` interpolation removed.
+ */
+pub fn static_text(body: string) -> string {
+  const cs = chars(body)
+  let out: list<string> = []
+  let i = 0
+  let depth = 0
+  const n = len(cs)
+  while i < n {
+    const ch = cs[i] ?? ""
+    if depth == 0 {
+      if ch == "\\" {
+        const next = cs[i + 1] ?? ""
+        out.push(ESCAPES[next] ?? ch + next)
+        i = i + 2
+        continue
+      }
+      if ch == "$" && (cs[i + 1] ?? "") == "{" {
+        depth = 1
+        i = i + 2
+        continue
+      }
+      out.push(ch)
+    } else if ch == "{" {
+      depth = depth + 1
+    } else if ch == "}" {
+      depth = depth - 1
+    }
+    i = i + 1
+  }
+  return join(out, "")
+}
+
+fn word_count(text: string) -> int {
+  let count = 0
+  for token in regex_split(text, "\\s+") {
+    if regex_match("[A-Za-z]{2,}", token) != nil {
+      count = count + 1
+    }
+  }
+  return count
+}
+
+/** Whether static text is long, prose-shaped, and addressed to the model. */
+pub fn is_directive_text(text: string) -> bool {
+  return len(text) >= PROMPT_LITERAL_MIN_CHARS && word_count(text) >= PROMPT_LITERAL_MIN_WORDS
+    && regex_match(DIRECTIVE_PATTERN, text)
+      != nil
+}
+
+fn search(ast: HarnessAst, path: string, source: string, query: string) -> list {
+  const found = ast_search(ast, {source: source, language: "harn", query: query})
+  if found.result != "ok" || type_of(found.matches) != "list" {
+    throw "prompt-literal census: structural scan failed for " + path
+  }
+  if found.had_errors {
+    throw "prompt-literal census: Harn parse failed for " + path
+  }
+  return found.matches
+}
+
+fn spans_of(matches: list) -> list<Span> {
+  let spans: list<Span> = []
+  for found in matches {
+    spans = spans
+      + [
+        {
+          start: to_int(found?.range?.start_byte) ?? 0,
+          end: to_int(found?.range?.end_byte) ?? 0,
+          start_row: to_int(found?.range?.start_row) ?? 0,
+          start_col: to_int(found?.range?.start_col) ?? 0,
+          end_row: to_int(found?.range?.end_row) ?? 0,
+          end_col: to_int(found?.range?.end_col) ?? 0,
+          line: (to_int(found?.range?.start_row) ?? 0) + 1,
+          text: to_string(found?.text ?? ""),
+        },
+      ]
+  }
+  // Tree-sitter reports captures in document order, which chain grouping needs.
+  return spans
+}
+
+fn enclosures_of(matches: list) -> list<Enclosure> {
+  let out: list<Enclosure> = []
+  for found in matches {
+    const text = to_string(found?.text ?? "")
+    const kind = if text.starts_with("throw") {
+      "throw"
+    } else if text.starts_with("tool_define(") {
+      "tool_call"
+    } else if text.starts_with("{") {
+      "dict"
+    } else if regex_match("^description\\s*:", text) != nil {
+      "description"
+    } else if regex_match("^parameters\\s*:", text) != nil {
+      "parameters"
+    } else if regex_match(
+      "^(type|properties|input_schema)\\s*:",
+      text,
+    )
+      != nil {
+      "schema_key"
+    } else {
+      "entry"
+    }
+    out = out
+      + [
+        {
+          start: to_int(found?.range?.start_byte) ?? 0,
+          end: to_int(found?.range?.end_byte) ?? 0,
+          kind: kind,
+        },
+      ]
+  }
+  return out
+}
+
+fn contains(outer: Enclosure, start: int, end: int) -> bool {
+  return outer.start <= start && outer.end >= end
+}
+
+fn innermost_of(enclosures: list<Enclosure>, start: int, end: int, dicts: bool) -> Enclosure? {
+  let innermost: Enclosure? = nil
+  for enclosure in enclosures {
+    if enclosure.kind == "dict" != dicts || !contains(enclosure, start, end) {
+      continue
+    }
+    if innermost == nil || enclosure.end - enclosure.start < innermost.end - innermost.start {
+      innermost = enclosure
+    }
+  }
+  return innermost
+}
+
+/**
+ * Whether `dict` is a tool or parameter schema: it has a `parameters:`,
+ * `type:`, `properties:`, or `input_schema:` entry of its own.
+ */
+fn dict_is_schema(dict: Enclosure, enclosures: list<Enclosure>) -> bool {
+  for enclosure in enclosures {
+    if (enclosure.kind != "parameters" && enclosure.kind != "schema_key")
+      || !contains(dict, enclosure.start, enclosure.end) {
+      continue
+    }
+    const owner = innermost_of(enclosures, enclosure.start, enclosure.end, true)
+    if owner != nil && owner.start == dict.start && owner.end == dict.end {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * A chain is exempt inside any `throw`; as a direct `tool_define(...)`
+ * argument; or as a `description:` value that belongs to a tool schema (inside
+ * a `tool_define(...)` call or a `parameters:` entry, or in a schema dict).
+ */
+fn exempt(start: int, end: int, enclosures: list<Enclosure>) -> bool {
+  if enclosures.any({ e -> e.kind == "throw" && contains(e, start, end) }) {
+    return true
+  }
+  const innermost = innermost_of(enclosures, start, end, false)
+  if innermost == nil {
+    return false
+  }
+  if innermost.kind == "tool_call" {
+    return true
+  }
+  if innermost.kind != "description" {
+    return false
+  }
+  if enclosures.any(
+    { e -> (e.kind == "tool_call" || e.kind == "parameters") && contains(e, start, end) },
+  ) {
+    return true
+  }
+  const owner = innermost_of(enclosures, innermost.start, innermost.end, true)
+  return owner != nil && dict_is_schema(owner, enclosures)
+}
+
+/** Longest source gap that can still be `+` plus one plain operand. */
+const MAX_CHAIN_GAP_BYTES = 96
+
+/** Characters of `line` before byte column `col`; tree-sitter columns count bytes. */
+fn char_column(line: string, col: int) -> int {
+  if len(bytes_from_string(line)) == len(line) {
+    return col
+  }
+  let bytes = 0
+  let index = 0
+  for ch in chars(line) {
+    if bytes >= col {
+      return index
+    }
+    bytes = bytes + len(bytes_from_string(ch))
+    index = index + 1
+  }
+  return index
+}
+
+/** Source text between the end of `previous` and the start of `next`. */
+fn gap_text(lines: list<string>, previous: Span, next: Span) -> string {
+  const first = lines[previous.end_row] ?? ""
+  if previous.end_row == next.start_row {
+    return substring(
+      first,
+      char_column(first, previous.end_col),
+      char_column(first, next.start_col),
+    )
+  }
+  let parts = [substring(first, char_column(first, previous.end_col))]
+  let row = previous.end_row + 1
+  while row < next.start_row {
+    parts.push(lines[row] ?? "")
+    row = row + 1
+  }
+  const last = lines[next.start_row] ?? ""
+  parts.push(substring(last, 0, char_column(last, next.start_col)))
+  return join(parts, "\n")
+}
+
+/** The last non-blank character before byte column `col` of `row`, scanning back across rows. */
+fn char_before(lines: list<string>, row: int, col: int) -> string {
+  let r = row
+  let text = substring(lines[row] ?? "", 0, char_column(lines[row] ?? "", col)).trim_end()
+  while text == "" && r > 0 {
+    r = r - 1
+    text = (lines[r] ?? "").trim_end()
+  }
+  return if text == "" {
+    ""
+  } else {
+    substring(text, len(text) - 1)
+  }
+}
+
+/** The first non-blank character from byte column `col` of `row`, scanning forward across rows. */
+fn char_after(lines: list<string>, row: int, col: int) -> string {
+  let r = row
+  const line = lines[row] ?? ""
+  let text = substring(line, char_column(line, col)).trim_start()
+  while text == "" && r < len(lines) - 1 {
+    r = r + 1
+    text = (lines[r] ?? "").trim_start()
+  }
+  return if text == "" {
+    ""
+  } else {
+    substring(text, 0, 1)
+  }
+}
+
+/** Whether a chain is a whole element of a list literal rather than part of a larger item. */
+fn is_list_item(lines: list<string>, chain: list<Span>) -> bool {
+  const first = chain[0]
+  const last = chain[len(chain) - 1]
+  if first == nil || last == nil {
+    return false
+  }
+  // Tool names and matcher phrases ("command failed") are table entries; a
+  // prose item ends like a sentence or opens like a bullet.
+  let text = ""
+  for span in chain {
+    text = text + static_text(literal_body(span.text))
+  }
+  if regex_match(PROSE_ITEM, text.trim()) == nil {
+    return false
+  }
+  const before = char_before(lines, first.start_row, first.start_col)
+  const after = char_after(lines, last.end_row, last.end_col)
+  return (before == "[" || before == ",") && (after == "," || after == "]")
+}
+
+/**
+ * Group chains into census units: the string items of one list literal form
+ * one unit, every other chain is its own. Units keep document order.
+ */
+fn list_item_groups(
+  ast: HarnessAst,
+  path: string,
+  source: string,
+  lines: list<string>,
+  chains: list<list<Span>>,
+) -> list<list<list<Span>>> {
+  let groups: list<list<list<Span>>> = []
+  if !source.contains("[") || len(chains) < 2 {
+    for chain in chains {
+      groups.push([chain])
+    }
+    return groups
+  }
+  const lists = spans_of(search(ast, path, source, LIST_QUERY))
+  let slot_of_list = {}
+  let calls: list<Span>? = nil
+  for chain in chains {
+    const first = chain[0]
+    const last = chain[len(chain) - 1]
+    let owner: Span? = nil
+    if first != nil && last != nil && is_list_item(lines, chain) {
+      for candidate in lists {
+        if candidate.start <= first.start && candidate.end >= last.end
+          && (owner == nil || candidate.end - candidate.start < owner.end - owner.start) {
+          owner = candidate
+        }
+      }
+    }
+    if owner != nil {
+      if calls == nil {
+        calls = spans_of(search(ast, path, source, CALL_QUERY))
+      }
+      const list_span = owner
+      // `[f(a, "x", b)]`: the chain is a call argument, not an item of the list.
+      if (calls ?? []).any(
+        { call ->
+          call.start > list_span.start && call.end < list_span.end
+            && call.start <= first.start
+            && call.end >= last.end
+        },
+      ) {
+        owner = nil
+      }
+    }
+    if owner == nil {
+      groups.push([chain])
+      continue
+    }
+    const key = to_string(owner.start)
+    const slot = slot_of_list[key]
+    if slot == nil {
+      slot_of_list[key] = len(groups)
+      groups.push([chain])
+      continue
+    }
+    let members = groups[slot] ?? []
+    members.push(chain)
+    groups[slot] = members
+  }
+  return groups
+}
+
+/** Every directive literal chain in one Harn source file. */
+pub fn directive_literals(ast: HarnessAst, path: string, source: string) -> list<PromptLiteral> {
+  if !source.contains("\"") {
+    return []
+  }
+  const spans = spans_of(search(ast, path, source, LITERAL_QUERY))
+  const lines = source.split("\n")
+  let chains: list<list<Span>> = []
+  let current: list<Span> = []
+  let outer_end = -1
+  for span in spans {
+    // A literal nested inside another literal's `${...}` belongs to that literal.
+    if span.end <= outer_end {
+      continue
+    }
+    outer_end = span.end
+    const previous = current[len(current) - 1]
+    if previous != nil {
+      if span.start - previous.end <= MAX_CHAIN_GAP_BYTES
+        && regex_match(CHAIN_GAP, gap_text(lines, previous, span)) != nil {
+        current.push(span)
+        continue
+      }
+      chains.push(current)
+    }
+    current = [span]
+  }
+  if len(current) > 0 {
+    chains.push(current)
+  }
+  let enclosures: list<Enclosure>? = nil
+  let found: list<PromptLiteral> = []
+  for group in list_item_groups(ast, path, source, lines, chains) {
+    // Escapes and interpolations only shrink a literal, so a group whose raw
+    // source is under the threshold cannot qualify.
+    let raw = 0
+    for member in group {
+      for span in member {
+        raw = raw + len(span.text)
+      }
+    }
+    if raw < PROMPT_LITERAL_MIN_CHARS {
+      continue
+    }
+    const first = group[0]?.[0]
+    const last_member = group[len(group) - 1] ?? []
+    const last = last_member[len(last_member) - 1]
+    let items: list<string> = []
+    for member in group {
+      let text = ""
+      for span in member {
+        text = text + static_text(literal_body(span.text))
+      }
+      items.push(text)
+    }
+    // Items are lines or clauses; a newline keeps each one a sentence or bullet start.
+    const text = join(items, "\n")
+    if !is_directive_text(text) {
+      continue
+    }
+    if enclosures == nil {
+      enclosures = enclosures_of(search(ast, path, source, ENCLOSURE_QUERY))
+    }
+    if first == nil || last == nil || exempt(first.start, last.end, enclosures ?? []) {
+      continue
+    }
+    found = found + [{path: path, line: first.line, chars: len(text), text: text}]
+  }
+  return found
+}
+
+fn exempt_path(relative: string) -> bool {
+  return EXEMPT_DIRS.any({ dir -> relative.starts_with(dir) })
+}
+
+/**
+ * Directive literals under `scan_root`, keyed by repo-relative path. A file
+ * with none is absent. Throws when no module was read, so an empty result
+ * always means a complete census found none.
+ */
+pub fn directive_literal_census(
+  harness: {fs: HarnessFs, ast: HarnessAst},
+  root: string,
+  scan_root: string,
+) -> list<PromptLiteral> {
+  const base = path_join(root, scan_root)
+  let found: list<PromptLiteral> = []
+  let scanned = 0
+  for file_path in collect_source_files(harness.fs, base, [".harn"], []).sorted() {
+    const normalized = path_normalize(file_path)
+    const within = substring(normalized, len(base) + 1)
+    if exempt_path(within) {
+      continue
+    }
+    scanned = scanned + 1
+    const relative = scan_root + "/" + within
+    found = found
+      + directive_literals(harness.ast, relative, harness.fs.read_text(file_path) ?? "")
+  }
+  if scanned == 0 {
+    throw "prompt literal census measured nothing: no .harn module under " + base
+  }
+  return found
+}
+
+/** Per-file counts for the ratchet. */
+pub fn directive_literal_counts(literals: list<PromptLiteral>) -> dict {
+  let counts = {}
+  for literal in literals {
+    counts[literal.path] = (to_int(counts[literal.path]) ?? 0) + 1
+  }
+  return counts
+}

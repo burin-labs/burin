@@ -1,0 +1,52 @@
+// tests/test_auto_background_foreground_window.harn
+//
+// The foreground budget is only real if nothing ends the foreground wait
+// sooner. harn-hostlib returns at the FIRST inbox entry for the handle, and a
+// progress tick is one, so a cadence shorter than the budget silently caps the
+// window at the cadence. These cases pin the computed window rather than the
+// two constants that used to produce it by accident.
+import { auto_background_progress_interval_ms } from "../../pipelines/lib/host/command-window"
+
+@test
+pipeline test_an_auto_converted_command_ticks_no_sooner_than_its_budget(
+  harness: Harness,
+  task: unknown,
+) {
+  // The defect, stated as a number. The shipped budget is 10s; before the fix
+  // the first tick landed at 2s and every command in the 2-to-10s band paid an
+  // extra round-trip the budget was chosen to avoid.
+  assert_eq(auto_background_progress_interval_ms(10000), 10000)
+  assert_eq(auto_background_progress_interval_ms(3000), 3000)
+}
+
+@test
+pipeline test_a_budget_below_the_streaming_cadence_keeps_the_cadence(
+  harness: Harness,
+  task: unknown,
+) {
+  // THE DIRECTION CONTROL. Seeding the cadence from the budget must not let a
+  // deliberately tight budget starve progress reporting: a command that
+  // converts at 500ms still streams on the ordinary cadence rather than
+  // reporting every 500ms. Without this case, `return background_after_ms`
+  // unconditionally would pass every other assertion here.
+  assert_eq(auto_background_progress_interval_ms(500), 2000)
+  assert_eq(auto_background_progress_interval_ms(0), 2000)
+}
+
+@test
+pipeline test_the_window_is_never_shorter_than_the_budget_it_reports(
+  harness: Harness,
+  task: unknown,
+) {
+  // The invariant behind both cases above, asserted across the range so a
+  // future edit to either constant cannot reintroduce min(budget, interval).
+  // The escape clause matters: an `interval >= budget || interval == 2000`
+  // form is satisfied by returning the cadence unconditionally, which is the
+  // defect. Each budget therefore names the one answer it may have.
+  for budget in [0, 500, 1999, 2000] {
+    assert_eq(auto_background_progress_interval_ms(budget), 2000)
+  }
+  for budget in [2001, 8000, 10000, 60000] {
+    assert_eq(auto_background_progress_interval_ms(budget), budget)
+  }
+}

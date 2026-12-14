@@ -1,0 +1,11 @@
+Edit one workspace file. Every call requires `path` and an explicit `action`, except `ops` batches. Use an existing current snapshot, source read, search, or outline to ground the target; do not reread unchanged code just to satisfy this rule. Preserve surrounding style.
+
+Choose the narrowest action that fits:
+- `replace_body` uses `function_name` and `new_body` to change one confirmed function/method body while keeping signature and braces. Example: `edit({path: "src/Counter.java", action: "replace_body", function_name: "count", new_body: "return items.size();"})`.
+- `replace_symbol` uses `symbol_name` and `new_text` to replace exactly one complete declaration. Neither replacement action adds siblings or takes a whole file. `insert_function` needs `name`, `signature`, `body`; `insert_method` also needs `class`. Imports use `add_import` with `import_statement`; removal uses `remove_symbol` with `function_name`.
+- `replace_range`, `insert_before`, `insert_after`, `delete_range` use a unique current `anchor` or `range_start`. Replacement/deletion spans use inclusive `range_end`; delete_range requires it. Use `content` for new text. These actions fit macro/test blocks and localized type rewrites.
+- `exact_patch` uses `old_string` and `new_string` to replace one unique current span. Copy old_string exactly, including whitespace and enough context to make it unique. Prefer a named structural target when it already describes the change.
+- `create` writes `content` to a new file. `overwrite: true` replaces an existing file with its full intended content, including recovery from an earlier broken edit. `append` adds `content` at EOF; use a grounded insertion for syntax-sensitive code. Use `delete({path: "..."})` to remove a file.
+- `ops: [{op, ...action fields}]` coordinates several changes on the same path, with top-level action omitted.
+
+{{ multiline_guidance }}

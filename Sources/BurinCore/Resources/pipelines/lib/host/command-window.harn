@@ -1,0 +1,37 @@
+// lib/host/command-window.harn
+//
+// One owner for how long a command stays in the foreground.
+//
+// hostlib ends the foreground wait at the FIRST inbox entry for the handle,
+// not when the budget expires, and a progress tick is such an entry. So a
+// cadence shorter than the budget silently caps the window at the cadence, and
+// the effective wait is min(budget, interval). Keeping the budget and the
+// cadence as two independent constants made that relationship invisible: the
+// declared 10s budget was really 2s, and no one chose that.
+/** Foreground budget (ms) before a command auto-converts to a background handle. */
+pub const AUTO_BACKGROUND_AFTER_MS: int = 10000
+
+/** Progress cadence (ms) for a command the model chose to background. */
+pub const BACKGROUND_PROGRESS_INTERVAL_MS: int = 2000
+
+/** Inline byte ceiling carried on a background progress snapshot. */
+pub const BACKGROUND_PROGRESS_INLINE_BYTES: int = 16000
+
+/**
+ * First progress tick for an auto-converted command, so its budget is real.
+ *
+ * Taking the tick from the budget means the tick cannot land before the budget
+ * it is meant to outlast. A budget tighter than the streaming cadence keeps the
+ * cadence, so a deliberately short budget cannot starve progress reporting.
+ *
+ * @effects: []
+ * @errors: []
+ * @api_stability: internal
+ * @example: auto_background_progress_interval_ms(10000)
+ */
+pub fn auto_background_progress_interval_ms(background_after_ms: int) -> int {
+  if background_after_ms > BACKGROUND_PROGRESS_INTERVAL_MS {
+    return background_after_ms
+  }
+  return BACKGROUND_PROGRESS_INTERVAL_MS
+}

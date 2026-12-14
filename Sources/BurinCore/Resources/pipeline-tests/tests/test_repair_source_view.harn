@@ -1,0 +1,280 @@
+// tests/test_repair_source_view.harn
+//
+// Mechanism-fitness suite for the repair-with-the-file-in-view lever
+// `agent.repair_source_view` (default OFF). When a verify/run/build/test result
+// FAILS and its body carries one or more `path:line[:col]` compiler/test source
+// pointers, the renderer appends a "Source at error site(s)" block that reads the
+// CURRENT content of each unique referenced file around the error line and shows
+// it with line numbers + a `>` marker on the error line.
+//
+// This closes the blind-repair gap that drove the observed whack-a-mole: a cheap
+// model received only the raw compiler caret (which LINE failed) but never the
+// current CONTENT of that line and its enclosing construct, so it repaired from
+// memory, fixed one error, broke a sibling, and oscillated between two wrong
+// forms across dozens of iterations. With the live source in view it can repair
+// the whole construct consistently.
+//
+// Deterministic, no cloud: a mock verify-failure result over a real temp source
+// file. Asserts the enriched feedback contains the live file view + located site
+// ON, and that every negative case holds OFF / on success / for non-source bodies.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  error_site_source_block,
+  first_source_location,
+  format_command_result,
+  format_test_result,
+} from "../../pipelines/lib/host/output"
+
+/**
+ * `first_source_location` returns the FIRST authoritative `path:line` pointer the
+ * verifier printed (used by the no-progress nudge to name the exact error site).
+ */
+pipeline test_first_source_location_extracts_authoritative_pointer() {
+  assert(
+    first_source_location(
+      "Command failed: zig build test\nsrc/schema.zig:189:6: error: expected statement, found ';'\nFAIL",
+    )
+      == "src/schema.zig:189",
+    "must extract the first zig `path:line` pointer (col stripped)",
+  )
+  assert(
+    first_source_location("ok\nsrc/parser.go:42:3: undefined: foo\nmore") == "src/parser.go:42",
+    "must extract a go `path:line` pointer",
+  )
+  // No editable source pointer -> "".
+  assert(
+    first_source_location("--- FAIL: TestParse (0.00s)\nassert failed") == "",
+    "a body with no source pointer returns empty",
+  )
+  assert(first_source_location("") == "", "empty body returns empty")
+}
+
+const OVERRIDE_KEY: string = "burin.repair_source_view.test_variant_override"
+
+fn set_flag(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set(OVERRIDE_KEY, variant)
+  return nil
+}
+
+// A small Zig-flavored source whose `.int` switch prong is the line the model
+// kept re-breaking, with sibling prongs that the single-caret feedback hid.
+const PROBE_SOURCE: string = join(
+  [
+    "pub const ValueType = enum { string, int, bool, float };",
+    "",
+    "pub fn validate(expected: ValueType, val: []const u8) bool {",
+    "    var ok = true;",
+    "    switch (expected) {",
+    "        .int => std.fmt.parseInt(i64, val, 10) catch false,",
+    "        .string => ok = true,",
+    "        .bool => ok = true,",
+    "        .float => ok = true,",
+    "    }",
+    "    return ok;",
+    "}",
+    "",
+  ],
+  "\n",
+)
+
+// The verify failure the model actually received: just the caret. Line 6 is the
+// `.int` prong inside the source above.
+const FAIL_BODY: string = join(
+  [
+    "src/schema.zig:6:64: error: incompatible types: 'i64' and 'bool'",
+    "        .int => std.fmt.parseInt(i64, val, 10) catch false,",
+    "                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~",
+    "referenced by:",
+    "    test.schema validation: src/schema.zig:9:36",
+  ],
+  "\n",
+)
+
+fn with_probe_project(harness: {fs: HarnessFs, testing: HarnessTesting}, body: any) {
+  return with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "src"))
+      harness.fs.write_text(path_join(dir, "src/schema.zig"), PROBE_SOURCE)
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: dir}],
+        { _ -> body(dir) },
+      )
+    },
+  )
+}
+
+fn failing_result() -> dict {
+  return {
+    status: "completed",
+    exit_code: 1,
+    success: false,
+    inline_output: FAIL_BODY,
+    line_count: 5,
+  }
+}
+
+/** ON: the renderer attaches the live source around the error line. */
+pipeline test_repair_source_view_attaches_live_source_on(harness: Harness) {
+  with_probe_project(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      set_flag(harness.runtime, "on")
+      const out = to_string(
+        format_command_result(harness, failing_result(), "zig test src/schema.zig"),
+      )
+      set_flag(harness.runtime, nil)
+      assert(
+        out.contains("--- Source at error site(s)"),
+        "ON must append the error-site source block; got:\n${out}",
+      )
+      assert(
+        out.contains("current source around line 6"),
+        "ON must read the source around the FAILING line (6); got:\n${out}",
+      )
+      assert(
+        out.contains("switch (expected)") && out.contains(".string =>")
+          && out.contains(".float =>"),
+        "ON must carry the enclosing construct, not just the one caret line; got:\n${out}",
+      )
+      assert(out.contains("> 6\t"), "ON must mark the failing line with a `>` cursor; got:\n${out}")
+      assert(
+        out.contains("src/schema.zig:6:64"),
+        "the raw compiler pointer must survive; got:\n${out}",
+      )
+    },
+  )
+}
+
+/** OFF: byte-for-byte no block; the raw render is unchanged. */
+pipeline test_repair_source_view_off_is_noop(harness: Harness) {
+  with_probe_project(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      set_flag(harness.runtime, nil)
+      const out = to_string(
+        format_command_result(harness, failing_result(), "zig test src/schema.zig"),
+      )
+      assert(
+        !out.contains("--- Source at error site(s)"),
+        "OFF must not append any source block; got:\n${out}",
+      )
+      assert(
+        !out.contains("current source around line"),
+        "OFF must be a no-op on the live render; got:\n${out}",
+      )
+      assert(out.contains("src/schema.zig:6:64"), "OFF still shows the raw failure; got:\n${out}")
+    },
+  )
+}
+
+/** A SUCCEEDING command never gets a repair block, even ON. */
+pipeline test_repair_source_view_skips_success(harness: Harness) {
+  with_probe_project(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      set_flag(harness.runtime, "on")
+      const ok = {
+        status: "completed",
+        exit_code: 0,
+        success: true,
+        inline_output: "All 1 tests passed. src/schema.zig:6 ran.",
+        line_count: 1,
+      }
+      const out = to_string(format_command_result(harness, ok, "zig test src/schema.zig"))
+      set_flag(harness.runtime, nil)
+      assert(
+        !out.contains("--- Source at error site(s)"),
+        "a green run must not get a repair block; got:\n${out}",
+      )
+    },
+  )
+}
+
+/** The test renderer (`format_test_result`) is wired too. */
+pipeline test_repair_source_view_wired_in_test_renderer(harness: Harness) {
+  with_probe_project(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      set_flag(harness.runtime, "on")
+      const out = to_string(
+        format_test_result(
+          harness,
+          failing_result(),
+          "zig test src/schema.zig",
+          {passed: 0, failed: 1, total: 1},
+        ),
+      )
+      set_flag(harness.runtime, nil)
+      assert(
+        out.contains("current source around line 6"),
+        "format_test_result must also attach the live source; got:\n${out}",
+      )
+    },
+  )
+}
+
+/** Distinct error sites are deduped by (path,line) and capped. */
+pipeline test_repair_source_view_dedupes_sites(harness: Harness) {
+  with_probe_project(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      set_flag(harness.runtime, "on")
+      const body = join(
+        [
+          "src/schema.zig:6:64: error: incompatible types: 'i64' and 'bool'",
+          "src/schema.zig:6:70: note: type 'bool' here",
+          "referenced by: src/schema.zig:9:36",
+        ],
+        "\n",
+      )
+      const block = error_site_source_block(harness, body)
+      set_flag(harness.runtime, nil)
+      let headers: int = 0
+      for part in block {
+        if to_string(part).contains("current source around line 6") {
+          headers = headers + 1
+        }
+      }
+      assert(
+        headers == 1,
+        "line 6 must be rendered exactly once despite two pointers; got ${to_string(headers)}",
+      )
+    },
+  )
+}
+
+/** A failure with no source pointer (env/build failure) gets no block. */
+pipeline test_repair_source_view_no_source_pointer(harness: Harness) {
+  with_probe_project(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      set_flag(harness.runtime, "on")
+      const body = "error: unable to spawn zig: No such file or directory"
+      const block = error_site_source_block(harness, body)
+      set_flag(harness.runtime, nil)
+      assert(
+        len(block) == 0,
+        "a pointer-less failure must yield no block; got:\n${to_string(block)}",
+      )
+    },
+  )
+}
+
+/** A pointer to a file that does not exist yields no block (read fails cleanly). */
+pipeline test_repair_source_view_unreadable_file(harness: Harness) {
+  with_probe_project(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      set_flag(harness.runtime, "on")
+      const body = "src/does_not_exist.zig:3:1: error: something broke"
+      const block = error_site_source_block(harness, body)
+      set_flag(harness.runtime, nil)
+      assert(
+        len(block) == 0,
+        "an unreadable site must degrade to no block, not a header-only stub; got:\n${to_string(block)}",
+      )
+    },
+  )
+}

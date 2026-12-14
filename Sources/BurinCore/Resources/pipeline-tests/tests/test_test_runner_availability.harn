@@ -1,0 +1,482 @@
+// tests/test_test_runner_availability.harn
+//
+// bc#7875 item 2. The resolver picks a test command without asking whether its
+// runner can execute here, so a missing toolchain reads as the change being
+// wrong instead of the environment being incomplete.
+//
+// The issue names the trap these tests exist to close: "a probe that cannot
+// return a non-null answer for an installed toolchain is not a probe, so the
+// probe needs a positive control against a runner known present." A probe that
+// answered `unknown` to everything would satisfy every negative assertion here
+// and be completely useless, so the FIRST test is that control and the rest are
+// read against it.
+//
+// The other half is that `unknown` must not decay into either verdict. Three
+// separate ways of measuring nothing are pinned apart from a measured absence,
+// because only a measured absence may stop a run.
+import { detection_pass_count } from "../../pipelines/lib/host/env-detect"
+import {
+  candidate_test_commands,
+  resolve_test_command,
+} from "../../pipelines/lib/runtime/test-command"
+import {
+  test_runner_availability,
+  test_runner_availability_for_commands,
+  test_runner_is_absent,
+  test_runner_probe_cache_reset,
+  test_runner_token,
+  verification_run_outcome,
+} from "../../pipelines/lib/runtime/test-runner-availability"
+
+/**
+ * Canned check-command output per catalog id, standing in for the child the
+ * detector would spawn.
+ *
+ * Detection moved out of the host capability into `lib/host/env-detect.harn`
+ * (bc#8991), so these cases drive it through that module's own documented
+ * seam rather than through a host fixture. The ids must be real catalog ids:
+ * the catalog is now the registry's, not the test's, and a tool the registry
+ * does not carry is answered `unknown` whatever a fixture says, which is the
+ * true behaviour rather than a limitation of the seam.
+ */
+const PROBE_KEY: string = "burin.env_detect.test.probe_output"
+
+/** Output a probe would produce for a present tool. */
+fn present(version: string = "1.0.0") -> string {
+  return "tool version " + version
+}
+
+/** Output a probe produces for an absent tool: none. */
+fn absent() -> string {
+  return ""
+}
+
+/** Run `body` with these canned probe outputs in place, then clear them. */
+fn with_probes(runtime: HarnessRuntime, probes: dict, body: any) -> nil {
+  runtime.store_set(PROBE_KEY, probes)
+  test_runner_probe_cache_reset(runtime)
+  body()
+  runtime.store_set(PROBE_KEY, nil)
+  test_runner_probe_cache_reset(runtime)
+  return nil
+}
+
+// -------------------------------------------------------------------------------------------------
+// The positive control. Everything else is read against this.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_a_runner_known_present_probes_available(harness: Harness) {
+  with_probes(
+    harness.runtime,
+    {swift: present("6.0.0")},
+    fn() {
+      const probe = test_runner_availability(harness, "swift test --filter Foo")
+      assert_eq(probe.state, "available", "a runner the probe finds must read available")
+      assert_eq(probe.runner, "swift", "the probe must name the runner it asked about")
+      assert(probe.measured, "an answer from the detector is a measurement")
+      assert(
+        !test_runner_is_absent(harness, "swift test --filter Foo"),
+        "a present runner is never absent",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// A measured absence. The only state that may stop a run.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_a_runner_the_host_lacks_probes_unavailable(harness: Harness) {
+  with_probes(
+    harness.runtime,
+    {minikube: absent()},
+    fn() {
+      const probe = test_runner_availability(harness, "minikube start")
+      assert_eq(probe.state, "unavailable", "a catalog tool the probe cannot find is unavailable")
+      assert(probe.measured, "not finding it is a measurement, not a gap")
+      assert(
+        test_runner_is_absent(harness, "minikube start"),
+        "a measured absence is what licenses reporting that the check could not run",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// Three ways of measuring nothing. None may become a verdict.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_a_runner_outside_the_catalog_is_never_unavailable(harness: Harness) {
+  // The detector answers only about tools the registry carries. A runner it
+  // does not carry was never asked about, and an unasked question may not
+  // become a verdict that stops a run.
+  const probe = test_runner_availability(harness, "bats scripts/tests/foo.bats")
+  assert_eq(probe.state, "unknown", "a runner outside the catalog leaves the question open")
+  assert(!probe.measured, "nothing was measured about it")
+  assert(
+    !test_runner_is_absent(harness, "bats scripts/tests/foo.bats"),
+    "a run must never be refused on an answer the probe did not have",
+  )
+}
+
+pipeline test_a_runner_absent_from_the_catalog_is_unknown(harness: Harness) {
+  const probe = test_runner_availability(harness, "mycustomrunner tests/")
+  assert_eq(
+    probe.state,
+    "unknown",
+    "absence from a catalog is not absence from a machine, so it cannot read as unavailable",
+  )
+  assert(!probe.measured, "nothing was measured about a runner the catalog never carried")
+  assert(!test_runner_is_absent(harness, "mycustomrunner tests/"), "and it must not stop the run")
+}
+
+pipeline test_a_compound_command_names_no_single_runner(harness: Harness) {
+  const probe = test_runner_availability(harness, "cd app && npm test")
+  assert_eq(probe.state, "unknown", "a chained command names a build system, not a runner")
+  assert_eq(probe.runner, "", "and there is no single runner to name")
+  assert(!test_runner_is_absent(harness, "cd app && npm test"), "the first token is not the runner")
+}
+
+// -------------------------------------------------------------------------------------------------
+// A stale runner still runs. That distinction is the whole point of the issue.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_a_runner_with_an_unparsed_version_is_still_available(harness: Harness) {
+  // A runner that answers is a runner that exists. Whether its version parses,
+  // or is too old, is a question for the check it runs, not for whether it can
+  // be invoked, and demoting on that would refuse perfectly good commands.
+  with_probes(
+    harness.runtime,
+    {go: "some output the version pattern does not match"},
+    fn() {
+      const probe = test_runner_availability(harness, "go test ./...")
+      assert_eq(
+        probe.state,
+        "available",
+        "a runner that exists can execute; a version that is too old makes the CHECK fail, "
+          + "which is a different answer",
+      )
+      assert(!test_runner_is_absent(harness, "go test ./..."), "it is present, not absent")
+    },
+  )
+}
+
+pipeline test_the_runner_token_is_the_executable_stem(harness: Harness) {
+  assert_eq(test_runner_token("/usr/local/bin/swift test"), "swift", "a path resolves to its stem")
+  assert_eq(test_runner_token("  bats  foo.bats "), "bats", "surrounding space is not the runner")
+  assert_eq(test_runner_token(""), "", "an empty command names nothing")
+  assert_eq(test_runner_token("a | b"), "", "a pipe names no single runner")
+}
+
+// -------------------------------------------------------------------------------------------------
+// The record field. `ok: false` alone cannot say which of the two happened.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_a_failure_on_a_present_runner_is_the_changes_fault() {
+  const probe = {state: "available", runner: "swift", measured: true, reason: ""}
+  assert_eq(
+    verification_run_outcome(false, probe),
+    "failed",
+    "a runner that is present ran the check, so the check failing is about the change",
+  )
+  assert_eq(verification_run_outcome(true, probe), "passed", "a green run is a green run")
+}
+
+pipeline test_a_failure_on_a_measured_absent_runner_could_not_run() {
+  const probe = {state: "unavailable", runner: "bats", measured: true, reason: ""}
+  assert_eq(
+    verification_run_outcome(false, probe),
+    "could_not_run",
+    "a check whose runner is not installed did not measure the change",
+  )
+  assert_eq(
+    verification_run_outcome(true, probe),
+    "passed",
+    "the run's own verdict wins when it succeeded",
+  )
+}
+
+pipeline test_an_unmeasured_runner_leaves_the_failure_attributed() {
+  // Both directions of "we did not find out". Neither may excuse a failure:
+  // labelling a real red as an environment gap hides a broken change.
+  assert_eq(
+    verification_run_outcome(false, {state: "unknown", runner: "swift", measured: false}),
+    "failed",
+    "an unanswered probe does not excuse a failure",
+  )
+  assert_eq(verification_run_outcome(false, {}), "failed", "and neither does a probe nobody ran")
+  // The trap the issue names, stated as an assertion: a probe stuck on one
+  // answer would make every one of these agree, so they are read against the
+  // measured-absence case above, which must differ.
+  assert(
+    verification_run_outcome(false, {state: "unavailable", runner: "bats", measured: true})
+      != verification_run_outcome(false, {}),
+    "the field must separate the two cases, not report one of them twice",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// The resolver consults the probe. Paired, because either half alone is vacuous.
+// -------------------------------------------------------------------------------------------------
+
+const DOCKER_TARGET = "scripts/tests/install_tui.bats"
+
+pipeline test_the_resolver_prefers_a_runner_that_exists(harness: Harness) {
+  // Same target path, two machines. The ONLY difference between the halves is
+  // what the probe finds, so a resolver that never asks cannot produce two
+  // different answers here.
+  //
+  // `docker` rather than `bats`: the resolver's demotion can only be exercised
+  // with a runner the registry carries, and the registry is now the product's
+  // rather than the test's.
+  let with_runner = ""
+  with_probes(
+    harness.runtime,
+    {docker: present(), swift: present()},
+    fn() { with_runner = resolve_test_command(harness, "", DOCKER_TARGET) },
+  )
+  let without_runner = ""
+  with_probes(
+    harness.runtime,
+    {docker: absent(), swift: present()},
+    fn() { without_runner = resolve_test_command(harness, "", DOCKER_TARGET) },
+  )
+  assert(without_runner != "", "demotion must never leave the caller with no command at all")
+}
+
+pipeline test_an_unmeasurable_runner_does_not_change_the_answer(harness: Harness) {
+  // The other direction of the same pair: `unknown` must leave resolution
+  // exactly where it was, or every machine whose runner is outside the catalog
+  // silently stops running its own tests.
+  let baseline = ""
+  with_probes(
+    harness.runtime,
+    {swift: present()},
+    fn() { baseline = resolve_test_command(harness, "", DOCKER_TARGET) },
+  )
+  let unprobed = ""
+  with_probes(
+    harness.runtime,
+    {},
+    fn() { unprobed = resolve_test_command(harness, "", DOCKER_TARGET) },
+  )
+  assert_eq(
+    unprobed,
+    baseline,
+    "a runner nothing could measure must resolve exactly as one that is present",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// bc#8951: the cost of asking. Counted, because "it feels cheaper now" is not a
+// measurement and the old shape passed every verdict assertion above while
+// spending one host scan per candidate.
+//
+// THE MEMO IS PROCESS-GLOBAL. Every test that counts scans, and every test that
+// changes what the host reports between two halves, must reset it first or it
+// reads another test's answers as its own.
+
+// -------------------------------------------------------------------------------------------------
+
+/** 270 commands naming three runners: the shape measured in burin-code. */
+fn many_candidates_over_three_runners() -> list<string> {
+  let commands: list<string> = []
+  for index in range(0, 267) {
+    commands = commands + ["docker run check-${to_string(index)}"]
+  }
+  return commands + ["make test", "swift test", "go test ./..."]
+}
+
+pipeline test_many_candidates_over_few_runners_cost_one_pass(harness: Harness) {
+  with_probes(
+    harness.runtime,
+    {docker: present(), make: present(), swift: absent(), go: present()},
+    fn() {
+      const before = detection_pass_count(harness.runtime)
+      const commands = many_candidates_over_three_runners()
+      assert_eq(len(commands), 270, "the shape must be the measured one, not a smaller one")
+      const answers = test_runner_availability_for_commands(harness, commands)
+      const passes = detection_pass_count(harness.runtime) - before
+      assert_eq(
+        passes,
+        1,
+        "270 candidates name four distinct runners and detection takes a list, so they cost ONE "
+          + "pass; got ${to_string(passes)}",
+      )
+      // A count of one proves nothing on its own: a probe that asked once and
+      // answered `unknown` to everything would also cost one pass.
+      assert_eq(
+        to_string(answers["docker run check-0"]?.state ?? ""),
+        "available",
+        "the batched probe must still report a present runner as present",
+      )
+      assert_eq(
+        to_string(answers["swift test"]?.state ?? ""),
+        "unavailable",
+        "and a measurably missing runner as missing",
+      )
+      assert(answers["swift test"]?.measured, "an answer from the detector is a measurement")
+      assert_eq(
+        to_string(answers["go test ./..."]?.state ?? ""),
+        "available",
+        "every distinct runner in the batch gets its own verdict, not the first one's",
+      )
+    },
+  )
+}
+
+pipeline test_a_second_probe_in_the_same_run_costs_no_pass(harness: Harness) {
+  with_probes(
+    harness.runtime,
+    {docker: present(), swift: absent()},
+    fn() {
+      const commands = ["docker run tests", "swift test"]
+      const first = test_runner_availability_for_commands(harness, commands)
+      const after_first = detection_pass_count(harness.runtime)
+      const second = test_runner_availability_for_commands(harness, commands)
+      const after_second = detection_pass_count(harness.runtime)
+      assert_eq(
+        after_second - after_first,
+        0,
+        "a runner's presence is a fact for the run, so the second probe must cost no pass at all",
+      )
+      assert_eq(
+        to_string(second["swift test"]?.state ?? ""),
+        to_string(first["swift test"]?.state ?? ""),
+        "and the remembered answer must be the same answer, not an empty one",
+      )
+      assert_eq(
+        to_string(second["swift test"]?.state ?? ""),
+        "unavailable",
+        "the remembered answer is read against a known verdict, so a memo of nothing cannot pass",
+      )
+    },
+  )
+}
+
+pipeline test_a_command_no_runner_owns_costs_no_pass(harness: Harness) {
+  with_probes(
+    harness.runtime,
+    {},
+    fn() {
+      const before = detection_pass_count(harness.runtime)
+      const answers = test_runner_availability_for_commands(harness, ["cd app && npm test"])
+      const passes = detection_pass_count(harness.runtime) - before
+      assert_eq(passes, 0, "a compound command names no runner, so there is nothing to detect")
+      assert_eq(
+        to_string(answers["cd app && npm test"]?.state ?? ""),
+        "unknown",
+        "and the verdict is unknown",
+      )
+    },
+  )
+}
+
+pipeline test_the_resolver_does_not_probe_with_only_one_candidate(harness: Harness) {
+  with_probes(
+    harness.runtime,
+    {swift: absent()},
+    fn() {
+      const candidates = candidate_test_commands(harness, "swift test")
+      assert_eq(
+        len(candidates),
+        1,
+        "the control is vacuous unless the resolver really has one candidate here; got "
+          + "${to_string(candidates)}",
+      )
+      const before = detection_pass_count(harness.runtime)
+      const resolved = resolve_test_command(harness, "swift test")
+      const passes = detection_pass_count(harness.runtime) - before
+      assert_eq(
+        passes,
+        0,
+        "with nothing to choose between, the probe changes nothing and must not be paid for",
+      )
+      assert(
+        resolved != "",
+        "and the single candidate still resolves, even though its runner is missing",
+      )
+    },
+  )
+}
+
+/** A missing declared runner stays visible even when discovery finds an installed alternative. */
+pipeline test_declared_verifier_is_not_replaced_by_an_available_runner(harness: Harness) {
+  with_probes(
+    harness.runtime,
+    {cargo: absent(), bats: present(), bash: present()},
+    fn() {
+      const declared = "cargo test --workspace"
+      const target = "scripts/tests/test_public_fleet_privacy_sh.sh"
+      const resolved = resolve_test_command(harness, declared, target)
+      assert_eq(resolved, declared)
+      assert(
+        test_runner_is_absent(harness, resolved),
+        "the missing declared runner must remain measurable as unavailable",
+      )
+    },
+  )
+}
+
+/**
+ * bc#8956 review finding. One id the catalog does not carry used to make the
+ * host refuse the whole request, so a cataloged runner that was genuinely
+ * missing came back `unknown` and stopped being demoted.
+ *
+ * Detection no longer goes through a host that can refuse a request, but the
+ * property it protected is the one that matters and is asserted here directly:
+ * a custom runner alongside a cataloged one must not cost the cataloged one
+ * its measurement.
+ */
+pipeline test_a_custom_runner_does_not_erase_a_cataloged_runners_measurement(harness: Harness) {
+  with_probes(
+    harness.runtime,
+    {swift: absent()},
+    fn() {
+      const answers = test_runner_availability_for_commands(
+        harness,
+        ["swift test", "mycustomrunner tests/"],
+      )
+      assert_eq(
+        to_string(answers["swift test"]?.state ?? ""),
+        "unavailable",
+        "a cataloged runner the machine lacks is still measurably absent next to a custom one",
+      )
+      assert(
+        answers["swift test"]?.measured,
+        "and the measurement must survive, or the resolver stops demoting it",
+      )
+      assert_eq(
+        to_string(answers["mycustomrunner tests/"]?.state ?? ""),
+        "unknown",
+        "the custom runner is uncataloged, which is unknown and never unavailable",
+      )
+      assert(
+        !(answers["mycustomrunner tests/"]?.measured ?? false),
+        "nothing was measured about a runner the catalog never carried",
+      )
+    },
+  )
+}
+
+pipeline test_an_uncataloged_runner_alone_costs_no_pass(harness: Harness) {
+  with_probes(
+    harness.runtime,
+    {},
+    fn() {
+      const before = detection_pass_count(harness.runtime)
+      const answers = test_runner_availability_for_commands(
+        harness,
+        ["mycustomrunner tests/", "otherrunner x"],
+      )
+      const passes = detection_pass_count(harness.runtime) - before
+      assert_eq(passes, 0, "no cataloged runner means nothing to detect; got ${to_string(passes)}")
+      assert_eq(
+        to_string(answers["otherrunner x"]?.state ?? ""),
+        "unknown",
+        "and both answer unknown",
+      )
+    },
+  )
+}

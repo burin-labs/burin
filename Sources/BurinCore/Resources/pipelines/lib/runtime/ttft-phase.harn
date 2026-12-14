@@ -1,0 +1,18 @@
+import { agent_emit_event } from "std/agent/state"
+
+pub type TtftPhase = "bootstrap_built" | "system_prompt_built"
+
+/** Record a completed pre-provider phase in the durable session event stream. */
+pub fn emit_ttft_phase(agent: HarnessAgent, session_id: string, phase: TtftPhase) -> nil {
+  const sid = (session_id ?? "").trim()
+  guard sid else {
+    return nil
+  }
+  const _ = agent_emit_event(
+    agent,
+    sid,
+    "typed_checkpoint",
+    {schema: "burin.ttft_phase.v1", kind: "ttft_phase", phase: phase},
+  )
+  return nil
+}

@@ -1,0 +1,133 @@
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import {
+  convert_verify_fail_to_escalation,
+} from "../../pipelines/lib/runtime/workflow/stage-policies"
+
+fn escalation_for_run_result(harness: Harness, session_id: string, result: dict) -> dict? {
+  harness.agent.open(session_id)
+  harness.runtime.store_set(
+    "burin.escalate_on_verify_fail.${session_id}.test_variant_override",
+    "first_write_fail",
+  )
+  harness.runtime.store_set("burin.host_run_verify.${session_id}.command_override", "pytest")
+  harness.agent.inject(session_id, {role: "tool", name: "edit", content: "Updated src/calc.py"})
+  harness.agent.inject(
+    session_id,
+    {role: "tool", name: "run", content: "Command failed (exit 1): pytest -q\nE   assert 1 == 2"},
+  )
+  const fixtures: list<CapabilityFixture> = [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        verify_command: "pytest -q",
+        selected_provider: "fireworks",
+        selected_model: "accounts/fireworks/models/gpt-oss-120b",
+        smart_provider: "anthropic",
+        smart_model: "claude-opus-4-7",
+      },
+    },
+  ]
+  const info = {
+    session_id: session_id,
+    successful_tool_names: [],
+    session_successful_tools: ["edit"],
+    session_has_edit: true,
+    last_assistant_text: "Tests still failing.",
+    tool_results: [result],
+  }
+  return with_capability_fixtures(
+    harness.testing,
+    fixtures,
+    { _ -> convert_verify_fail_to_escalation(harness, info) },
+  )
+}
+
+pipeline test_typed_failed_assertion_cannot_be_laundered_by_environment_prose(harness: Harness) {
+  const body = "Command failed (exit 127): pytest -q\nE   assert output == 'command not found'"
+  const failed = {
+    tool_name: "run",
+    status: "failed",
+    result: body,
+    run_outcome: {
+      schema: "burin.tool_run_outcome.v1",
+      command_status: "failed",
+      exit_code: 127,
+      command: "pytest -q",
+      intent: "test",
+      duration_ms: 8,
+    },
+    test_outcome: {
+      total: 1,
+      passed: 0,
+      failed: 1,
+      skipped: 0,
+      errors: 0,
+      time: "0.01s",
+      failures: [{name: "test_assertion", classname: "test_calc", message: "assertion failed"}],
+      status: "failed",
+      execution: "executed",
+      scope: "test",
+    },
+  }
+  const escalated = escalation_for_run_result(harness, "typed-env-quoted-assertion", failed)
+  assert(
+    escalated?.receipt?.reason == "escalate_on_verify_fail",
+    "a typed failed test must escalate even when output quotes an environment marker or exits 127",
+  )
+  const nested = escalation_for_run_result(
+    harness,
+    "typed-env-nested-event",
+    failed
+      + {
+        run_outcome: nil,
+        test_outcome: nil,
+        raw_output: {data: pick(failed, ["run_outcome", "test_outcome"])},
+      },
+  )
+  assert(
+    nested?.receipt?.reason == "escalate_on_verify_fail",
+    "the live tool-call event's nested typed outcome must govern the same decision",
+  )
+  const missing_binary = escalation_for_run_result(
+    harness,
+    "typed-env-missing-binary",
+    failed
+      + {result: "Command failed (exit 127): pytest -q\nno further output", test_outcome: nil},
+  )
+  assert(missing_binary == nil, "typed exit 127 without test evidence is still a missing binary")
+  const dependency_error = escalation_for_run_result(
+    harness,
+    "typed-env-dependency",
+    failed
+      + {
+        result: "Command failed (exit 1): pip install\nconnection refused",
+        run_outcome: failed.run_outcome + {exit_code: 1},
+        test_outcome: nil,
+      },
+  )
+  assert(
+    dependency_error == nil,
+    "typed command failure alone cannot reclassify a dependency outage",
+  )
+  const succeeded = escalation_for_run_result(
+    harness,
+    "typed-env-quoted-failure",
+    failed
+      + {run_outcome: failed.run_outcome + {command_status: "succeeded", exit_code: 0}},
+  )
+  assert(succeeded == nil, "quoted failure prose cannot override a typed successful run")
+  const legacy = escalation_for_run_result(
+    harness,
+    "typed-env-legacy",
+    {tool_name: "run", status: "failed", result: body},
+  )
+  assert(legacy == nil, "historical text-only receipts retain the legacy environment read")
+  const spawn_failed = escalation_for_run_result(
+    harness,
+    "typed-env-spawn",
+    failed
+      + {run_outcome: failed.run_outcome + {command_status: "spawn_failed", exit_code: nil}},
+  )
+  assert(spawn_failed == nil, "a typed spawn failure is an environment fact, not a test failure")
+}

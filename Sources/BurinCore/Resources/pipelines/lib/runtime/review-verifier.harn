@@ -1,0 +1,452 @@
+// lib/runtime/review-verifier.harn
+//
+// The independent check a substantive finding passes before it can stand
+// (bc#10946, narrowed by the evidence gate).
+//
+// Each `issue` finding goes to two sub-agents on a model family other than the
+// reviewer's, chosen by the independence owner (`independent-reviewer`). They
+// see the claim, the quoted line, and the repository. Unanimous refutation
+// removes the candidate and retains its reason in the receipt's audit.
+// A unanimous confirmation of a gated blocker opens an advisory thread; it
+// never makes the finding blocking. Two readers who agree are not evidence, since both read the
+// same code with the same blind spot (the false blockers on #11807 and #12361
+// were each "confirmed independently"). Only a runtime-derived kind withholds:
+// an executed reproduction, a failed project check, or a failed CI check
+// (`review-evidence-kind`).
+//
+// It runs from the pipeline body once the review loop has ended, over the
+// receipt the loop wrote. A tool handler cannot start sub-agents: the nested
+// execution budget a handler runs under is already spent, so a verifier inside
+// `emit_review` was refused before its first call and silently changed nothing.
+import "../capabilities/roles"
+import { host_pipeline_input } from "../host/runtime"
+import "../tools/surface"
+import { as_dict, as_list } from "../types/coerce"
+import {
+  IndependentReviewerRequest,
+  IndependentReviewerRoute,
+  independent_reviewer_selection,
+} from "./independent-reviewer"
+import { ReviewFinding, ReviewFindingRejection } from "./review-finding"
+import { prior_finding_rule } from "./review-prior-findings"
+import {
+  review_parallel_subagents,
+  review_subagent_json,
+  review_whole_diff,
+} from "./review-readers"
+import { review_context, review_coverage, review_finding_counts } from "./review-receipt"
+import { review_repo_profile_text } from "./review-repo-rules"
+import { ReviewRoundFacts, review_round_allows_finding } from "./review-round-budget"
+import { review_tradeoff_decision } from "./review-stated-tradeoffs"
+import "model-selection"
+
+/** Read-only: the verifier judges from the code, and runs nothing. */
+const VERIFIER_TOOL_NAMES: list<string> = ["look", "search", "glob"]
+
+/** Enough turns to read the file, its callers, and one rule; the claim is narrow. */
+const VERIFIER_MAX_ITERATIONS: int = 8
+
+/**
+ * Independent checks per finding. A verdict changes a finding only when every
+ * check agrees: one confirming reader promoted comment-only and already-guarded
+ * claims to blockers on the 2026-10-13 calibration run.
+ */
+pub const REVIEW_VERIFIER_VOTES: int = 2
+
+/** One concurrent wave covers the checks of nearly every review (p90 is 3 findings). */
+const VERIFIER_MAX_PARALLEL: int = 6
+
+/** The diff section shown per finding; the verifier reads the file itself. */
+const VERIFIER_DIFF_CHARS: int = 6000
+
+pub struct ReviewVerification {
+  verdict: string
+  change_caused: bool
+  breaks: bool
+  reason: string
+  evidence_quote: string
+}
+
+/** The fields of a receipt finding the verifier reads and decides on. */
+pub struct ReviewVerificationSubject {
+  file: string
+  quote: string
+  claim: string
+  severity: string
+  verified: bool
+  evidence_gate: string
+  cause: string
+  change_verified: bool
+  change_file: string
+  removed_line: string
+  added_line: string
+  /** The stated-tradeoff and round-budget owners permit withholding. */
+  withhold_allowed: bool
+}
+
+fn verifier_schema() -> dict {
+  return {
+    type: "object",
+    required: ["verdict", "change_caused", "breaks", "reason", "evidence_quote"],
+    properties: {
+      verdict: {type: "string", enum: ["confirmed", "refuted", "uncertain"]},
+      change_caused: {type: "boolean"},
+      breaks: {type: "boolean"},
+      reason: {type: "string"},
+      evidence_quote: {type: "string"},
+    },
+  }
+}
+
+/** Read the verifier's view of one receipt finding under the existing policy. */
+pub fn review_verification_subject(
+  row: dict,
+  declared_tradeoffs: list<string> = [],
+  changed_files: list<string> = [],
+  round: ReviewRoundFacts = {reviewed_heads: [], carried_rules: []},
+) -> ReviewVerificationSubject {
+  const attribution = as_dict(row?.attribution)
+  const change = as_dict(attribution?.change)
+  const tradeoff = review_tradeoff_decision(
+    to_string(row?.tradeoff ?? ""),
+    row?.contradicts_claim == true,
+    to_string(row?.file ?? ""),
+    true,
+    declared_tradeoffs,
+    changed_files,
+  )
+  return ReviewVerificationSubject {
+    file: to_string(row?.file ?? ""),
+    quote: to_string(row?.quote ?? ""),
+    claim: to_string(row?.claim ?? ""),
+    severity: to_string(row?.severity ?? ""),
+    verified: row?.verified == true,
+    evidence_gate: to_string(row?.evidence_gate ?? ""),
+    cause: to_string(attribution?.cause ?? ""),
+    change_verified: attribution?.change_verified == true,
+    change_file: to_string(change?.file ?? ""),
+    removed_line: to_string(change?.removed_line ?? ""),
+    added_line: to_string(change?.added_line ?? ""),
+    withhold_allowed: !tradeoff.demote && tradeoff.refusal == ""
+      && review_round_allows_finding(
+        round,
+        to_string(row?.rule ?? ""),
+        to_string(as_dict(row?.regression)?.head ?? ""),
+        [to_string(row?.file ?? ""), to_string(change?.file ?? "")]
+          + as_list(row?.instances ?? []).map(
+            { instance -> to_string(as_dict(instance)?.file ?? "") },
+          ),
+      ),
+  }
+}
+
+/** Every substantive candidate is challenged, including already verified or inherited claims. */
+pub fn review_finding_needs_verification(subject: ReviewVerificationSubject) -> bool {
+  return subject.severity == "issue" || subject.severity == "unknown" || subject.severity == ""
+}
+
+/**
+ * What unanimous independent verification does: `drop`, `thread`, or `keep`.
+ *
+ * A confirmed gated finding needs an answer, but two model readings of the
+ * same code cannot make it a runtime-proven blocker.
+ */
+pub fn review_verification_outcome(
+  subject: ReviewVerificationSubject,
+  check: ReviewVerification,
+) -> string {
+  if check.verdict == "refuted" && !check.breaks {
+    return "drop"
+  }
+  if subject.evidence_gate == "gated" && !subject.verified && subject.withhold_allowed
+    && subject.cause == "change_caused"
+    && subject.change_verified
+    && check.verdict == "confirmed"
+    && check.change_caused
+    && check.breaks {
+    return "thread"
+  }
+  return "keep"
+}
+
+/** The unified-diff section for one file, clipped; empty when the file is not in the diff. */
+pub fn review_diff_section(diff: string, file: string) -> string {
+  let section: list<string> = []
+  let inside = false
+  for line in diff.split("\n") {
+    if line.starts_with("diff --git ") {
+      inside = line.ends_with(" b/" + file)
+    }
+    if inside {
+      section = section + [line]
+    }
+  }
+  const text = join(section, "\n")
+  return len(text) > VERIFIER_DIFF_CHARS ? text.substring(0, VERIFIER_DIFF_CHARS)
+    + "\n[diff clipped]" : text
+}
+
+fn verifier_task(subject: ReviewVerificationSubject, diff: string) -> string {
+  const witness = if subject.change_file != "" {
+    "\nThe reviewer says this edit caused it, in `${subject.change_file}`:\n- removed: ${subject.removed_line}\n+ added: ${subject.added_line}\n"
+  } else {
+    ""
+  }
+  return "<finding>\nFile: ${subject.file}\nQuoted line: ${subject.quote}\nClaim: ${subject.claim}\n"
+    + witness
+    + "</finding>\n\n<change_to_this_file>\n${review_diff_section(diff, subject.file)}\n</change_to_this_file>\n\n"
+    + "Decide whether this finding holds at this head."
+}
+
+/** Decode one sub-agent envelope; anything unreadable is `uncertain`, which changes nothing. */
+pub fn review_verification_from(result: unknown) -> ReviewVerification {
+  const data = review_subagent_json(result)
+  const verdict = to_string(data?.verdict ?? "").trim()
+  return ReviewVerification {
+    verdict: ["confirmed", "refuted", "uncertain"].contains(verdict) ? verdict : "uncertain",
+    change_caused: data?.change_caused == true,
+    breaks: data?.breaks == true,
+    reason: to_string(data?.reason ?? "").trim(),
+    evidence_quote: to_string(data?.evidence_quote ?? "").trim(),
+  }
+}
+
+/**
+ * Combine independent checks of one finding. Unanimous confirmation of a
+ * change-caused break confirms, unanimous refutation refutes, and anything
+ * else is `uncertain`, which leaves the finding as the reviewer wrote it.
+ */
+pub fn review_verification_consensus(votes: list<ReviewVerification>) -> ReviewVerification {
+  const first = votes.first() ?? review_verification_from(nil)
+  const confirmed = len(votes) == REVIEW_VERIFIER_VOTES
+    && votes.all({ vote -> vote.verdict == "confirmed" && vote.breaks && vote.change_caused })
+  const refuted = len(votes) == REVIEW_VERIFIER_VOTES
+    && votes.all({ vote -> vote.verdict == "refuted" && !vote.breaks })
+  if confirmed || refuted {
+    return first
+  }
+  return ReviewVerification {
+    verdict: "uncertain",
+    change_caused: false,
+    breaks: false,
+    reason: "the independent checks disagreed: "
+      + join(votes.map({ vote -> vote.verdict }).to_list(), ", "),
+    evidence_quote: "",
+  }
+}
+
+/**
+ * The verifier's route: a model family other than the reviewer's, chosen by
+ * the one independence owner, or nil.
+ *
+ * Votes from the reviewer's own model share its blind spots: on the
+ * 2026-10-13 human-adjudicated set they confirmed known-wrong language claims
+ * (Rust's prelude `size_of`, Swift `CGFloat`/`Double` interop) as unanimously
+ * as real defects. The host's typed `review_verifier_model` and provider configure the
+ * route; the owner refuses a same-family one. With no independent route the
+ * review promotes nothing.
+ */
+pub fn review_verifier_route(harness: Harness) -> IndependentReviewerRoute? {
+  const input = host_pipeline_input(harness.env) ?? {}
+  const configured = to_string(input?.review_verifier_model ?? "").trim()
+  if configured == "" {
+    harness.obs.log_info("review verifier: no configured independent route; nothing is promoted")
+    return nil
+  }
+  const selection = independent_reviewer_selection(
+    harness.llm,
+    IndependentReviewerRequest {
+      author_model: to_string(input?.selected_model ?? "").trim(),
+      author_provider: to_string(input?.selected_provider ?? "").trim(),
+      configured_model: configured,
+      configured_provider: to_string(input?.review_verifier_provider ?? "").trim(),
+    },
+  )
+  if selection.route == nil {
+    harness.obs.log_warn(
+      "review verifier: no independent route (${selection.reason_code}); nothing is promoted",
+    )
+  }
+  return selection.route
+}
+
+/** Run every verifier vote for every subject, in parallel; a failed vote reads as `uncertain`. */
+pub fn verify_subjects(
+  harness: Harness,
+  diff: string,
+  subjects: list<ReviewVerificationSubject>,
+  route: IndependentReviewerRoute,
+) -> list<ReviewVerification> {
+  const options = apply_selected_model(
+    harness,
+    {
+      tools: select_tools(harness, VERIFIER_TOOL_NAMES),
+      allowed_tools: VERIFIER_TOOL_NAMES,
+      policy: capability_policy_for_role(
+        harness.obs,
+        "subagent_investigator",
+        [],
+        VERIFIER_TOOL_NAMES,
+      ),
+      temperature: 0.0,
+      effort: to_string(host_pipeline_input(harness.env)?.review_verifier_effort ?? "high"),
+      iteration_budget: {
+        mode: "fixed",
+        initial: VERIFIER_MAX_ITERATIONS,
+        max: VERIFIER_MAX_ITERATIONS,
+        extend_by: 0,
+      },
+      loop_until_done: false,
+      turn_policy: {require_action_or_yield: false, allow_done_sentinel: true},
+      cache: true,
+      returns: {schema: verifier_schema()},
+      call_role: "review.verifier",
+      system: harness.fs.render_prompt("@prompts/mode/review-verifier.harn.prompt", {}),
+    },
+  )
+    + pick(route, ["provider", "model"])
+  let tasks: list<string> = []
+  const rules = review_repo_profile_text(harness)
+  for subject in subjects {
+    for vote in range(0, REVIEW_VERIFIER_VOTES) {
+      tasks = tasks
+        + [
+          rules + "\n\n" + verifier_task(subject, diff)
+            + "\n\n(Independent check ${vote + 1} of ${REVIEW_VERIFIER_VOTES}.)",
+        ]
+    }
+  }
+  const results = review_parallel_subagents(harness, tasks, options, VERIFIER_MAX_PARALLEL)
+  let checks: list<ReviewVerification> = []
+  let cursor = 0
+  for subject in subjects {
+    let votes: list<ReviewVerification> = []
+    for vote in range(0, REVIEW_VERIFIER_VOTES) {
+      const outcome = results[cursor] ?? {}
+      cursor = cursor + 1
+      if review_subagent_json(outcome?.result) == nil {
+        harness.obs.log_warn(
+          "review verifier could not check ${subject.file}: "
+            + to_string(outcome?.error ?? outcome?.status ?? "no outcome"),
+        )
+      }
+      votes = votes + [review_verification_from(outcome?.result)]
+    }
+    checks = checks + [review_verification_consensus(votes)]
+  }
+  return checks
+}
+
+/**
+ * Check the written receipt's substantive findings and rewrite it with the
+ * verdicts applied. Returns how many findings were checked.
+ */
+pub fn verify_review_receipt(harness: Harness) -> int {
+  const loaded = review_context(harness)
+  if !is_ok(loaded) {
+    return 0
+  }
+  const path = unwrap(loaded).receipt_path
+  if !path {
+    return 0
+  }
+  const text = harness.fs.read_text_result(path)
+  if !is_ok(text) {
+    return 0
+  }
+  const receipt = as_dict(json_parse(unwrap(text)))
+  if receipt?.partial == true {
+    // A stopped or exhausted review remains incomplete. Do not start new
+    // model work after its terminal boundary.
+    return 0
+  }
+  const context = unwrap(loaded)
+  const rows = receipt.findings
+  const changed = context.changed_files.map({ file -> file.path })
+  const round: ReviewRoundFacts = {
+    reviewed_heads: context.previous_round.reviewed_heads,
+    carried_rules: context.prior_findings.map({ prior -> prior_finding_rule(prior.body) }),
+  }
+  const pending = rows.filter(
+    { row ->
+      const subject = review_verification_subject(
+        as_dict(row),
+        context.declared_tradeoffs,
+        changed,
+        round,
+      )
+      return review_finding_needs_verification(subject)
+    },
+  )
+  if len(pending) == 0 {
+    return 0
+  }
+  const route = review_verifier_route(harness)
+  if route == nil {
+    return 0
+  }
+  const subjects = pending.map(
+    { row ->
+      review_verification_subject(as_dict(row), context.declared_tradeoffs, changed, round)
+    },
+  )
+    .to_list()
+  const checks = verify_subjects(harness, review_whole_diff(harness.env), subjects, route)
+  let findings: list<ReviewFinding> = []
+  let refuted: list<ReviewFindingRejection> = receipt?.refuted ?? []
+  let cursor = 0
+  for row in rows {
+    const subject = review_verification_subject(
+      as_dict(row),
+      context.declared_tradeoffs,
+      changed,
+      round,
+    )
+    if !review_finding_needs_verification(subject) {
+      findings = findings + [row]
+      continue
+    }
+    const check = checks[cursor] ?? review_verification_from(nil)
+    cursor = cursor + 1
+    const outcome = review_verification_outcome(subject, check)
+    harness.obs.log_info(
+      "review verifier: ${subject.file} ${to_string(row?.rule ?? "")} -> ${check.verdict} "
+        + "(change_caused=${to_string(check.change_caused)}, breaks=${to_string(check.breaks)}) "
+        + "=> ${outcome}: ${check.reason}",
+    )
+    if outcome == "drop" {
+      refuted = refuted
+        + [
+          ReviewFindingRejection {
+            file: row.file,
+            quote: row.quote,
+            claim: row.claim,
+            reason: check.reason,
+          },
+        ]
+    } else if outcome == "thread" {
+      findings = findings + [row + {evidence_gate: "confirmed_thread"}]
+    } else {
+      findings = findings + [row]
+    }
+  }
+  const written = try {
+    harness.fs.write_text(
+      path,
+      json_stringify(
+        receipt
+          + {
+            findings: findings,
+            refuted: refuted,
+            counts: review_finding_counts(findings),
+            coverage: review_coverage(changed, findings),
+          },
+      )
+        + "\n",
+    )
+  }
+  if !is_ok(written) {
+    harness.obs.log_warn("review verifier could not rewrite the receipt: ${to_string(written)}")
+  }
+  return len(pending)
+}

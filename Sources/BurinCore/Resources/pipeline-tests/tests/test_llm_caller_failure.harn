@@ -1,0 +1,164 @@
+// Regression for bc#5330: terminal provider 4xx must not be mislabeled
+// `exception` via a caller-side `retryable ?? true` default for a field
+// `llm_call` never supplies. Classify from Harn's producer contract
+// (`kind` / `reason` / `category`) so `invalid_request` books as
+// `provider_error` with zero retries, while stream interrupts still retry.
+import { agent_capture_events } from "std/agent/events"
+import { agent_loop } from "std/agent/loop"
+import { LlmCallOptions } from "std/llm/options"
+import { with_llm_script } from "std/testing"
+import {
+  default_llm_caller,
+  provider_attempts_receipt_for_response,
+} from "../../pipelines/lib/runtime/llm-caller"
+
+const PROVIDER_ATTEMPTS_SCHEMA = "burin.llm_provider_attempts.v1"
+
+pipeline test_billed_empty_response_uses_shared_retry_and_recovers(harness: Harness) {
+  with_llm_script(
+    harness.llm,
+    [{text: "", output_tokens: 8}, {text: "usable answer", output_tokens: 3}],
+    { _ ->
+      const caller = default_llm_caller(harness)
+      const result = caller({prompt: "ping", opts: mock_call_opts()})
+      assert(result.ok && result.value.text == "usable answer")
+      assert_eq(len(harness.llm.mock_calls()), 2, "Harn must retry the billed empty response")
+    },
+  )
+}
+
+fn terminal_invalid_request_error() -> dict {
+  return {
+    error: {
+      status: 400,
+      kind: "terminal",
+      reason: "invalid_request",
+      message: "incompatible with thinking enabled",
+    },
+  }
+}
+
+fn stream_interrupt_error() -> dict {
+  return {
+    error: {
+      kind: "transient",
+      reason: "stream_interrupt",
+      category: "timeout",
+      message: "stream interrupt",
+    },
+  }
+}
+
+fn mock_call_opts() -> LlmCallOptions {
+  return {provider: "mock", model: "mock-model"}
+}
+
+pipeline test_terminal_invalid_request_is_provider_error_without_retry(
+  harness: Harness,
+  task: any,
+) {
+  with_llm_script(
+    harness.llm,
+    [terminal_invalid_request_error()],
+    { _ ->
+      const caller = default_llm_caller(harness)
+      const envelope = caller({prompt: "ping", system: nil, opts: mock_call_opts()})
+      assert(!(envelope?.ok ?? true), "terminal 400 must fail the caller envelope")
+      assert(
+        envelope?.status == "provider_error",
+        "terminal invalid_request with no retryable field must book provider_error, not exception; got ${envelope?.status}",
+      )
+      assert(
+        envelope?.error?.retryable == nil,
+        "classifier must not invent a retryable field the producer never supplied",
+      )
+      assert(
+        len(harness.llm.mock_calls()) == 1,
+        "terminal provider 4xx must not re-dispatch; got ${len(harness.llm.mock_calls())} calls",
+      )
+    },
+  )
+}
+
+pipeline test_stream_interrupt_still_retries_three_times(harness: Harness, task: any) {
+  with_llm_script(
+    harness.llm,
+    [stream_interrupt_error(), stream_interrupt_error(), stream_interrupt_error()],
+    { _ ->
+      const caller = default_llm_caller(harness)
+      const envelope = caller({prompt: "ping", system: nil, opts: mock_call_opts()})
+      assert(!(envelope?.ok ?? true), "exhausted stream interrupt must fail")
+      assert(
+        envelope?.status == "transient" && envelope?.error?.reason == "stream_interrupt",
+        "Harn must preserve the stream reason under its typed transient status",
+      )
+      assert(
+        len(harness.llm.mock_calls()) == 3,
+        "transient stream interrupt must retry up to max_attempts=3; got ${len(harness.llm.mock_calls())} calls",
+      )
+    },
+  )
+}
+
+pipeline test_provider_attempts_usage_projects_to_typed_receipt(harness: Harness, task: any) {
+  const receipt = provider_attempts_receipt_for_response(
+    {
+      opts: {session_id: "provider-attempts-session"},
+      turn: {session_id: "provider-attempts-session", iteration: 3},
+    },
+    {
+      ok: true,
+      value: {
+        usage: {provider_attempts: {total: 4, rate_limited: 2, empty_completion: 1, other: 0}},
+      },
+    },
+  )
+  assert(receipt?.schema == PROVIDER_ATTEMPTS_SCHEMA, json_stringify(receipt))
+  assert(receipt?.session_id == "provider-attempts-session", json_stringify(receipt))
+  assert(receipt?.iteration == 3, json_stringify(receipt))
+  assert(receipt?.provider_attempts?.total == 4, json_stringify(receipt))
+  assert(receipt?.provider_attempts?.rate_limited == 2, json_stringify(receipt))
+  assert(receipt?.provider_attempts?.empty_completion == 1, json_stringify(receipt))
+  assert(receipt?.provider_attempts?.other == 0, json_stringify(receipt))
+  const clean = provider_attempts_receipt_for_response(
+    {opts: {session_id: "provider-attempts-session"}},
+    {ok: true, value: {usage: {provider_attempts: {total: 1}}}},
+  )
+  assert(clean == nil, "clean provider calls must preserve the sparse contract")
+}
+
+pipeline test_mocked_400_turn_books_provider_error_status(harness: Harness, task: any) {
+  with_llm_script(
+    harness.llm,
+    [terminal_invalid_request_error()],
+    { _ ->
+      const session = "caller-fail-400-" + harness.random.uuid()
+      const captured = agent_capture_events(
+        harness.agent,
+        session,
+        fn() { return agent_loop(
+          harness,
+          "Do something.",
+          nil,
+          {
+            provider: "mock",
+            model: "mock-model",
+            llm_caller: default_llm_caller(harness),
+            loop_until_done: true,
+            max_iterations: 2,
+            session_id: session,
+          },
+        ) },
+      )
+      const status = to_string(captured?.result?.status ?? "<nil>")
+      assert(
+        status == "provider_error",
+        "mocked terminal 400 turn must finalize as provider_error (not exception/generic_throw); got ${status}",
+      )
+      assert(
+        len(harness.llm.mock_calls()) == 1,
+        "agent_loop must not retry a terminal 400 through default_llm_caller; got ${len(harness.llm.mock_calls())} calls",
+      )
+    },
+  )
+}

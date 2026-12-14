@@ -1,0 +1,5 @@
+{
+  "Burin couldn't confirm whether files were restored: the connection to the agent ended before it answered. Some files may have changed, so check them before you continue.": "O Burin não conseguiu confirmar se os arquivos foram restaurados: a conexão com o agente terminou antes da resposta. Alguns arquivos podem ter mudado, então confira-os antes de continuar.",
+  "Could not restore the reviewed files. Open /doctor for details.": "Não foi possível restaurar os arquivos revisados. Abra /doctor para ver os detalhes.",
+  "Files were not changed: Burin has no file checkpoint for this message.": "Os arquivos não foram alterados: o Burin não tem um ponto de restauração para esta mensagem."
+}

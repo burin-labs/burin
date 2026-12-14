@@ -1,0 +1,52 @@
+# Contribute to Burin
+
+This page covers how to build the project, what a pull request has to look
+like, and how contributions are licensed.
+
+## Where the rules live
+
+1. [AGENTS.md](AGENTS.md) is the engineering contract. It says who owns each
+   behavior, which artifacts are authoritative, and what evidence a claim
+   needs. `CLAUDE.md` is a symlink to it.
+2. [docs/engineering-principles.md](docs/engineering-principles.md) explains the
+   reasoning behind those rules.
+3. Scoped guidance files sit next to the code they govern, such as
+   [Sources/AGENTS.md](Sources/AGENTS.md) and
+   [crates/burin-tui/AGENTS.md](crates/burin-tui/AGENTS.md). Read the one that
+   covers the directory you are about to change.
+
+## Build and test
+
+Run `make setup` once. It installs the pinned Harn runtime and the Node
+workspace. Then:
+
+| Task | Command |
+| --- | --- |
+| Build the TUI and headless binaries | `make build` |
+| Type-check the Rust workspace | `make check` |
+| Run the Rust tests | `make test` |
+| Lint and format the Rust workspace | `make lint`, `make fmt` |
+| Build and test the Swift package (macOS) | `make swift-build`, `make swift-test` |
+| Run the Harn pipeline regressions | `pnpm run test:harn` |
+
+Pass focused arguments with `ARGS`, for example `make test ARGS='-p burin-tui-util'`.
+Prerequisites are the Rust toolchain pinned in
+`crates/burin-tui/rust-toolchain.toml`, the Node version in `.node-version`,
+and, for the macOS IDE, Xcode with Swift 6.
+
+## Open a pull request
+
+- Title it `[Area] Sentence case description`, with one area in square brackets:
+  `TUI`, `IDE`, `Core`, `Harn`, `Build`, `CI`, `Docs`,
+  `Extension`, or `LSP`. Example: `[TUI] Fix flaky release runner probe`.
+- Say what changed, why, the one risk, and how you verified the claim.
+- A user-visible TUI change adds one `changelog.d/<id>.<category>.md` fragment.
+  See [changelog.d/README.md](changelog.d/README.md).
+- Keep a change scoped to one concern. Run the checks for the surface you
+  touched before you push.
+
+## Licensing
+
+Burin is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE),
+at your option. Unless you state otherwise, any contribution you submit for
+inclusion is dual-licensed the same way, without additional terms.

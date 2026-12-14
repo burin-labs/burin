@@ -1,0 +1,67 @@
+{
+  "test_symbol": {
+    "signature_prefixes": [
+      "test \"",
+      "test {"
+    ],
+    "signature_exact": [
+      "test"
+    ],
+    "lower_name_prefixes": [
+      "test_"
+    ],
+    "name_prefixes": [
+      "Test",
+      "Benchmark",
+      "Example",
+      "Fuzz"
+    ],
+    "attribute_contains": [
+      "#[test]",
+      "#[tokio::test]",
+      "#[test_case"
+    ],
+    "attribute_prefixes": [
+      "@test",
+      "@pytest.fixture(",
+      "@parameterizedtest("
+    ],
+    "attribute_exact": [
+      "@test",
+      "@pytest.fixture",
+      "@parameterizedtest"
+    ],
+    "attribute_run_prefixes": [
+      "#[",
+      "@"
+    ]
+  },
+  "manifest_basenames": [
+    "go.mod",
+    "go.sum",
+    "cargo.toml",
+    "cargo.lock",
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "package.swift",
+    "package.resolved",
+    "cmakelists.txt",
+    "composer.json",
+    "composer.lock",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "pom.xml",
+    "requirements.txt",
+    "pyproject.toml",
+    "poetry.lock",
+    "gemfile",
+    "gemfile.lock",
+    "build.zig",
+    "build.zig.zon",
+    "makefile",
+    "dune-project"
+  ]
+}

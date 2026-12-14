@@ -1,0 +1,1 @@
+This is the outline only — the file's source is NOT in your context yet. Get it with look({ file: "{{ file }}", intent: "read" }) (full text) or use {{ symbol_source_lookup_hint }}.

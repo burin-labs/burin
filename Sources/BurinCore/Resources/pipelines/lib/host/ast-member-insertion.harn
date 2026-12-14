@@ -1,0 +1,32 @@
+type MemberInsertionCheck = {
+  status: "clear" | "duplicate" | "unresolved" | "unsupported",
+  reason: string,
+  compared_members: int,
+  conflicts: list<{name: string, line: int}>,
+}
+
+type MemberInsertionRequest = {
+  content: string,
+  language: string,
+  name: string,
+  container_line: int,
+  start_line: int,
+  end_line: int,
+}
+
+/** Ask the AST owner whether a proposed method conflicts with a direct sibling. */
+pub fn host_ast_check_member_insertion(
+  ast: HarnessAst,
+  request: MemberInsertionRequest,
+) -> MemberInsertionCheck {
+  return try {
+    schema_expect(ast.check_member_insertion(request), schema_of(MemberInsertionCheck))
+  } catch {
+    {
+      status: "unresolved",
+      reason: "The AST method identity check is unavailable.",
+      compared_members: 0,
+      conflicts: [],
+    }
+  }
+}

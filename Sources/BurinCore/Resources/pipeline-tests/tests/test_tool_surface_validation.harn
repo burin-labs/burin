@@ -1,0 +1,585 @@
+// tests/test_tool_surface_validation.harn
+//
+// Burin-side guardrail that runs Harn's `tool_surface_validate(...)`
+// (harn#825 / docs/tool-surface-validation.md) over every canonical
+// Burin role + tool surface and over fixtures for each diagnostic
+// the validator can emit.
+//
+// The validator is owned by Harn — Burin just pins:
+//   - that the LIVE active surface (tool_contracts() + each
+//     capability_policy_for_role(...) + the rendered partials a role
+//     would actually see) yields zero error-severity diagnostics
+//     before the agent ever spends a token, and
+//   - that the validator still emits the expected stable diagnostic
+//     code on each canonical foot-gun. If a code is renamed or a
+//     check is dropped upstream, the corresponding fixture pipeline
+//     fails loudly instead of silently rotting.
+//
+// Fixtures intentionally exercise every shape from issue #446:
+//   1. valid execute-stage `run`
+//   2. invalid read-only stage with `run` exposed
+//   3. execute tool with no active output reader
+//   4. stale prompt reference to a removed tool name
+//   5. capability-policy arg constraint that points at a key the
+//      tool's schema and annotations don't carry
+//
+// CI integration: this file runs under `pnpm run test:harn` which
+// `harn test`s every `.harn` test in this directory. The harn-lint
+// CI lane already invokes `pnpm run test:harn`, so adding new
+// fixtures here automatically extends the CI guardrail without
+// touching workflow YAML.
+import {
+  capability_policy_for_role,
+  capability_role_catalog,
+} from "../../pipelines/lib/capabilities/roles"
+import { normalize_mode, tool_names_for_mode } from "../../pipelines/lib/runtime/agent-loop"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+import { select_tools, tool_contracts } from "../../pipelines/lib/tools/surface"
+
+/**
+ * Filter a diagnostics list down to error-severity entries — the
+ * subset that flips `report.valid` to false.
+ */
+fn surface_errors(diagnostics: list) -> list {
+  let errors: list = []
+  for diag in diagnostics ?? [] {
+    if (diag?.severity ?? "") == "error" {
+      errors = errors + [diag]
+    }
+  }
+  return errors
+}
+
+/** Diagnostic codes observed at any severity for the given report. */
+fn surface_codes(diagnostics: list) -> list {
+  let codes: list = []
+  for diag in diagnostics ?? [] {
+    const code = diag?.code ?? ""
+    if code && !codes.contains(code) {
+      codes = codes + [code]
+    }
+  }
+  return codes
+}
+
+/**
+ * Render a compact, line-oriented dump of a diagnostics list for
+ * assertion failure messages. Keeps the assert output greppable
+ * without spilling a huge JSON blob.
+ */
+fn diagnostics_summary(diagnostics: list) -> string {
+  let lines: list = []
+  for diag in diagnostics ?? [] {
+    const {severity = "?", code = "?"} = diag ?? {}
+    const tool_name = diag?.tool ?? ""
+    const {field = "", message = ""} = diag ?? {}
+    const label = if tool_name && field {
+      "${code} [${severity}] ${tool_name}.${field}"
+    } else if tool_name {
+      "${code} [${severity}] ${tool_name}"
+    } else if field {
+      "${code} [${severity}] ${field}"
+    } else {
+      "${code} [${severity}]"
+    }
+    lines = lines + ["  - ${label}: ${message}"]
+  }
+  if len(lines) == 0 {
+    return "  (no diagnostics)"
+  }
+  return join(lines, "\n")
+}
+
+/**
+ * Concatenate the partials a typical Burin agent loop sees so the
+ * validator's prompt scanner has real prompt copy to inspect for
+ * stale tool names and deprecated arg aliases. Drawn from the
+ * partials/ directory because that is the literal text the agent
+ * will be given — duplicating it here would defeat the point of
+ * the guardrail.
+ */
+fn full_agent_prompt(fs: HarnessFs) -> string {
+  let sections: list = []
+  const partials = [
+    "@partials/agent-web-tools.harn.prompt",
+    "@partials/edit-action-catalog.harn.prompt",
+    "@partials/edit-examples-generic.harn.prompt",
+    "@partials/fix-system.harn.prompt",
+    "@partials/grounding.harn.prompt",
+    "@partials/planner.harn.prompt",
+    "@partials/tool-call-syntax.harn.prompt",
+    "@partials/tool-examples.harn.prompt",
+  ]
+  for asset in partials {
+    const body = fs.render_prompt(asset, {})
+    if body {
+      sections = sections + [body]
+    }
+  }
+  return join(sections, "\n\n")
+}
+
+/**
+ * Build a {tools, policy, system, approval_policy?} surface input
+ * suitable for tool_surface_validate(...). Centralizing the shape
+ * keeps the per-role tests one-liners.
+ *
+ * The registry is pre-narrowed to the role's allowlist via
+ * `select_tools(...)` so the validator's active-name resolution
+ * mirrors the runtime exactly. Important for empty-allowlist roles
+ * (planner_synthesis): the validator treats an empty `policy.tools`
+ * as "no policy filter", so passing the unfiltered `tool_contracts()`
+ * registry would erroneously activate every tool against the role's
+ * read_only ceiling.
+ */
+fn surface_for(
+  harness: Harness,
+  role: string,
+  prompt: string = "",
+  approval_policy: any = nil,
+) -> dict {
+  const policy = capability_policy_for_role(harness.obs, role)
+  const tool_names = policy?.tools ?? []
+  const tools = if len(tool_names) > 0 {
+    select_tools(harness, tool_names)
+  } else {
+    tool_registry()
+  }
+  let input = {tools: tools, policy: policy, system: prompt}
+  if approval_policy != nil {
+    input = input + {approval_policy: approval_policy}
+  }
+  return input
+}
+
+/** Read a tool description from a registry by canonical tool name. */
+fn tool_description(tools: dict, name: string) -> string {
+  for entry in tools?.tools ?? [] {
+    if entry?.name == name {
+      return entry?.description ?? ""
+    }
+  }
+  return ""
+}
+
+// ─── Active-surface validation ─────────────────────────────────────
+/**
+ * One assertion per canonical role from `capability_role_catalog()`.
+ * Each assertion runs the validator against the LIVE Burin surface
+ * and fails on any error-severity diagnostic. Warnings are still
+ * printed to the test log so contributors can clean drift up over
+ * time, but they don't fail CI — the issue's bar is "errors fail".
+ */
+pipeline test_active_surface_is_coherent_for_every_role(harness: Harness, task: any) {
+  const catalog = capability_role_catalog()
+  let role_names: list = []
+  for key in catalog.keys() {
+    role_names = role_names + [key]
+  }
+  assert(len(role_names) > 0, "capability_role_catalog must enumerate at least one role")
+  for role in role_names {
+    const report = tool_surface_validate(surface_for(harness, role))
+    const errors = surface_errors(report?.diagnostics ?? [])
+    assert(
+      len(errors) == 0,
+      "role '${role}': tool_surface_validate emitted error-severity diagnostics:\n${diagnostics_summary(errors)}",
+    )
+    assert(
+      report?.valid,
+      "role '${role}': tool_surface_validate returned valid=false despite no error diagnostics — validator contract drift",
+    )
+  }
+}
+
+/**
+ * Diagnostic codes that Burin treats as CI-blocking even when the
+ * upstream Harn validator classifies them as warnings.
+ *
+ * `TOOL_SURFACE_UNKNOWN_PROMPT_TOOL` is the high-signal one: it
+ * means a `.harn.prompt` partial calls a tool name that's not in
+ * the active surface, which is the single most likely cause of the
+ * model emitting a tool call against a renamed or removed name.
+ *
+ * `TOOL_SURFACE_DEPRECATED_ARG_ALIAS` is intentionally NOT in this
+ * list. The validator's prompt scanner is text-only — it can't tell
+ * which tool a `path:` token belongs to in a prompt body, so a
+ * canonical use for one tool collides with the alias table of
+ * another (e.g. `edit({ path: ... })` vs. `look`'s `arg_aliases.path
+ * → file`). Tightening this would create false positives that force
+ * partials into awkward phrasing. Audit alias drift manually when
+ * adding new tools.
+ */
+fn burin_hard_fail_codes() -> list {
+  return ["TOOL_SURFACE_UNKNOWN_PROMPT_TOOL"]
+}
+
+/**
+ * Diagnostics matching the Burin hard-fail set — emitted regardless
+ * of upstream severity classification.
+ */
+fn surface_hard_fails(diagnostics: list) -> list {
+  const hard_codes = burin_hard_fail_codes()
+  let hits: list = []
+  for diag in diagnostics ?? [] {
+    const code = diag?.code ?? ""
+    if hard_codes.contains(code) {
+      hits = hits + [diag]
+    }
+  }
+  return hits
+}
+
+/**
+ * Pin the implementer_verify role against the FULL prompt copy
+ * (every partial that an end-to-end agent loop assembles). This is
+ * the most demanding combination: the full tool surface, the
+ * highest side-effect ceiling, and the prompt body that mentions
+ * `look`, `search`, `edit`, `scaffold`, `run`, `read_command_output`,
+ * `bundle`, `ask_user`, `web_search`, `web_fetch`.
+ *
+ * Hard-fails on:
+ *   - any error-severity diagnostic (the upstream Harn contract).
+ *   - any TOOL_SURFACE_UNKNOWN_PROMPT_TOOL warning. Upstream this is
+ *     a warning because Harn can't tell historical/example text from
+ *     binding copy, but every line under partials/ is binding — drift
+ *     here is the single most likely cause of the model emitting a
+ *     tool call against a renamed or removed name. Mark intentional
+ *     examples with `harn-tool-surface: ignore-line` if you genuinely
+ *     need to mention an old name.
+ */
+pipeline test_full_agent_prompt_validates_against_implementer_verify(harness: Harness, task: any) {
+  const report = tool_surface_validate(
+    surface_for(harness, "implementer_verify", full_agent_prompt(harness.fs)),
+  )
+  const diagnostics = report?.diagnostics ?? []
+  const errors = surface_errors(diagnostics)
+  assert(
+    len(errors) == 0,
+    "implementer_verify with full agent prompt has error diagnostics:\n${diagnostics_summary(errors)}",
+  )
+  const hard_fails = surface_hard_fails(diagnostics)
+  assert(
+    len(hard_fails) == 0,
+    "implementer_verify partials reference unknown/deprecated tool names:\n${diagnostics_summary(hard_fails)}\nFix the prompt copy or mark the line with `harn-tool-surface: ignore-line`.",
+  )
+}
+
+pipeline test_edit_surface_preserves_local_style_guidance(harness: Harness, task: any) {
+  // The edit tool now carries ONE terse description (the verbose/compact pack
+  // split was collapsed). It must still tell the model to preserve local style,
+  // naming indentation and quote/string style explicitly, plus the
+  // wrong-action guard and the always-pass-`path` rule.
+  const description = tool_description(tool_contracts(harness), "edit")
+  assert(
+    description.contains("Preserve surrounding style"),
+    "edit schema must tell models to preserve surrounding style in replacement text",
+  )
+  assert(
+    description.contains("indentation width/tabs"),
+    "edit schema must name indentation style explicitly",
+  )
+  assert(
+    description.contains("quote/string style"),
+    "edit schema must name quote/string style explicitly",
+  )
+  assert(
+    description.contains("Wrong-action guard"),
+    "edit schema must retain the wrong-action guard",
+  )
+  assert(
+    description.contains("Every action requires `path`"),
+    "edit schema must retain the always-pass-path rule",
+  )
+}
+
+// ─── Fixtures: every diagnostic code stays load-bearing ────────────
+/**
+ * (1) Valid execute-stage `run` — the implementer_verify role is the
+ * canonical execute stage. `tool_surface_validate(...)` must accept
+ * it without errors and the report must be `valid: true`. This
+ * matches the first fixture from issue #446 verbatim.
+ */
+pipeline test_fixture_valid_execute_stage_run(harness: Harness, task: any) {
+  const report = tool_surface_validate(
+    surface_for(
+      harness,
+      "implementer_verify",
+      "Use run({command: \"swift test\"}) and inspect read_command_output({path}) when needed.",
+    ),
+  )
+  const errors = surface_errors(report?.diagnostics ?? [])
+  assert(
+    report?.valid,
+    "valid execute-stage surface should pass validation; got diagnostics:\n${diagnostics_summary(report?.diagnostics ?? [])}",
+  )
+  assert(
+    len(errors) == 0,
+    "valid execute-stage surface should not emit error diagnostics; got:\n${diagnostics_summary(errors)}",
+  )
+}
+
+/**
+ * (2) Invalid read-only `run` — a stage that lists `run` but pins
+ * its ceiling at `read_only` is internally incoherent. The validator
+ * must flag it with TOOL_SURFACE_SIDE_EFFECT_CEILING_EXCEEDED.
+ *
+ * We construct the policy by hand rather than mutating one of the
+ * canonical roles, both to make the foot-gun shape explicit and to
+ * keep the test independent of role catalog refactors.
+ */
+pipeline test_fixture_invalid_read_only_run(harness: Harness, task: any) {
+  const policy = {
+    tools: ["look", "search", "run", "read_command_output"],
+    side_effect_level: "read_only",
+    tool_annotations: tool_annotations_registry(),
+  }
+  const report = tool_surface_validate({tools: tool_contracts(harness), policy: policy})
+  const codes = surface_codes(report?.diagnostics ?? [])
+  assert(
+    codes.contains("TOOL_SURFACE_SIDE_EFFECT_CEILING_EXCEEDED"),
+    "expected TOOL_SURFACE_SIDE_EFFECT_CEILING_EXCEEDED for read_only stage exposing run; got codes ${codes}",
+  )
+  assert(!(report?.valid ?? true), "side-effect ceiling violation must flip valid=false")
+}
+
+/**
+ * (3) Missing output reader — exposing `run` without an active reader
+ * for its artifact must be reported as
+ * TOOL_SURFACE_MISSING_RESULT_READER. Pinning this catches a future
+ * refactor that drops `read_command_output` from a stage's tool list
+ * without also marking the run annotation `inline_result: true`.
+ */
+pipeline test_fixture_missing_output_reader(harness: Harness, task: any) {
+  const policy = {
+    tools: ["run"],
+    side_effect_level: "process_exec",
+    tool_annotations: tool_annotations_registry(),
+  }
+  const report = tool_surface_validate({tools: tool_contracts(harness), policy: policy})
+  const codes = surface_codes(report?.diagnostics ?? [])
+  assert(
+    codes.contains("TOOL_SURFACE_MISSING_RESULT_READER"),
+    "expected TOOL_SURFACE_MISSING_RESULT_READER for run-only surface; got codes ${codes}",
+  )
+  assert(!(report?.valid ?? true), "missing result reader must flip valid=false")
+}
+
+/**
+ * (4) Stale prompt reference — the prompt body mentions
+ * `run_command(...)`, which is Harn's canonical command-runner name
+ * but NOT a Burin tool (Burin's wrapper is `run`). Confusing the two
+ * is the most plausible drift after harn command runner v2 lands
+ * (#443). The validator must surface this as
+ * TOOL_SURFACE_UNKNOWN_PROMPT_TOOL so the prompt copy can be fixed
+ * before the model wastes a turn calling a non-existent tool.
+ *
+ * `looks_like_tool_name` in the Harn validator only recognizes
+ * snake_case identifiers, names starting with "tool", or names
+ * starting with "run" — so `run_command` is detected, while a bare
+ * `lookup(` would slip through.
+ */
+pipeline test_fixture_stale_prompt_reference(harness: Harness, task: any) {
+  const stale_prompt =
+    "When verifying, call run_command({ argv: [\"swift\", \"test\"] }) and read its artifact."
+  const report = tool_surface_validate(surface_for(harness, "implementer_verify", stale_prompt))
+  const codes = surface_codes(report?.diagnostics ?? [])
+  assert(
+    codes.contains("TOOL_SURFACE_UNKNOWN_PROMPT_TOOL"),
+    "expected TOOL_SURFACE_UNKNOWN_PROMPT_TOOL for stale run_command() reference; got codes ${codes}",
+  )
+}
+
+/**
+ * (5) Annotation/schema mismatch — a capability policy's
+ * `tool_arg_constraints` entry pointing at an `arg_key` that is
+ * neither in the tool's parameter schema nor in its annotation arg
+ * aliases must be reported as TOOL_SURFACE_UNKNOWN_ARG_CONSTRAINT_KEY.
+ * Common foot-gun when scoping write tools to a sandbox path under
+ * a key that's been renamed.
+ */
+pipeline test_fixture_arg_constraint_schema_mismatch(harness: Harness, task: any) {
+  const policy = {
+    tools: ["look", "search", "edit"],
+    side_effect_level: "workspace_write",
+    tool_annotations: tool_annotations_registry(),
+    tool_arg_constraints: [{tool: "edit", arg_key: "destination", arg_patterns: ["src/**"]}],
+  }
+  const report = tool_surface_validate({tools: tool_contracts(harness), policy: policy})
+  const codes = surface_codes(report?.diagnostics ?? [])
+  assert(
+    codes.contains("TOOL_SURFACE_UNKNOWN_ARG_CONSTRAINT_KEY"),
+    "expected TOOL_SURFACE_UNKNOWN_ARG_CONSTRAINT_KEY for renamed `destination` constraint; got codes ${codes}",
+  )
+}
+
+// ─── Per-chat-mode tool allowlist (issue #812) ─────────────────────
+/**
+ * `normalize_mode(...)` must collapse caller-selected mode aliases to
+ * exactly the four canonical unified-loop modes. Anything unknown
+ * (empty string, `null`, an unrelated word) falls back to `agent` so
+ * the user isn't silently locked into a read-only surface by a typo.
+ */
+pipeline test_chat_mode_normalization_covers_canonical_modes(task: any) {
+  assert(normalize_mode("agent") == "agent", "agent normalizes to agent")
+  assert(normalize_mode("plan") == "plan", "plan normalizes to plan")
+  assert(normalize_mode("ask") == "ask", "ask normalizes to ask")
+  assert(normalize_mode("architect") == "architect", "architect normalizes to architect")
+  assert(
+    normalize_mode("  Architect ") == "architect",
+    "architect normalization is case- and whitespace-insensitive",
+  )
+  assert(normalize_mode("") == "agent", "empty mode defaults to agent")
+  assert(normalize_mode("bogus") == "agent", "unknown modes default to agent")
+}
+
+/**
+ * The agent (full-tools) surface must expose every executable tool the
+ * mode advertises in its prompt overlay. This is the broadest scope —
+ * read + edit + execute + delegation.
+ */
+pipeline test_chat_mode_agent_exposes_full_tool_surface(task: any) {
+  const names = tool_names_for_mode("agent")
+  for required in [
+    "look",
+    "search",
+    "scan_workspace",
+    "edit",
+    "run_codemod",
+    "run",
+    "read_command_output",
+    "scaffold",
+    "ask_user",
+  ] {
+    assert(names.contains(required), "agent mode must expose '${required}'")
+  }
+  assert(names.contains("subagent"), "agent mode must keep delegation available")
+}
+
+/**
+ * Ask mode is the strictest read-only chat surface. No edit, no run,
+ * no scaffold, no ask_user, no subagent, no plan-mode tools, no web.
+ * Tightening this list is intentional — ask should NEVER produce
+ * side effects.
+ */
+pipeline test_chat_mode_ask_is_read_only(task: any) {
+  const names = tool_names_for_mode("ask")
+  for read_tool in ["look", "search", "scan_workspace", "glob", "bundle", "code_bundle"] {
+    assert(names.contains(read_tool), "ask mode must expose '${read_tool}'")
+  }
+  for forbidden in [
+    "edit",
+    "run_codemod",
+    "run",
+    "read_command_output",
+    "scaffold",
+    "ask_user",
+    "subagent",
+    "emit_plan",
+    "save_user_pref",
+    "web_search",
+    "web_fetch",
+  ] {
+    assert(!names.contains(forbidden), "ask mode must NOT expose '${forbidden}'")
+  }
+}
+
+/**
+ * Architect mode is ask plus plan-mode capture tools: `emit_plan` so
+ * the model can hand the user a structured plan, and `save_user_pref`
+ * so durable preferences land in the review queue. It must still
+ * refuse anything that mutates the workspace or runs shell commands.
+ */
+pipeline test_chat_mode_architect_is_read_plus_plan(task: any) {
+  const names = tool_names_for_mode("architect")
+  for read_tool in ["look", "search", "scan_workspace", "glob", "bundle", "code_bundle"] {
+    assert(names.contains(read_tool), "architect mode must expose '${read_tool}'")
+  }
+  assert(names.contains("emit_plan"), "architect mode must expose 'emit_plan'")
+  assert(names.contains("save_user_pref"), "architect mode must expose 'save_user_pref'")
+  for forbidden in [
+    "edit",
+    "run_codemod",
+    "run",
+    "read_command_output",
+    "scaffold",
+    "ask_user",
+    "subagent",
+    "web_search",
+    "web_fetch",
+  ] {
+    assert(!names.contains(forbidden), "architect mode must NOT expose '${forbidden}'")
+  }
+}
+
+/**
+ * Plan mode is read + `emit_plan` + `save_user_pref`. Same as
+ * architect in tool surface today, but kept distinct in the catalog
+ * so future plan-mode-specific tools (e.g. plan refinement) can land
+ * without dragging architect along.
+ */
+pipeline test_chat_mode_plan_matches_planner_surface(task: any) {
+  const names = tool_names_for_mode("plan")
+  for read_tool in ["look", "search", "scan_workspace", "glob", "bundle", "code_bundle"] {
+    assert(names.contains(read_tool), "plan mode must expose '${read_tool}'")
+  }
+  assert(names.contains("emit_plan"), "plan mode must expose 'emit_plan'")
+  assert(names.contains("save_user_pref"), "plan mode must expose 'save_user_pref'")
+  for forbidden in ["edit", "run_codemod", "run", "scaffold", "ask_user", "subagent"] {
+    assert(!names.contains(forbidden), "plan mode must NOT expose '${forbidden}'")
+  }
+}
+
+/**
+ * Every chat mode's tool list, paired with the implementer_verify
+ * ceiling-relaxed policy, must produce a coherent surface against
+ * the validator. We use `implementer_verify` as the role lookup so
+ * the registry-derived `tool_annotations` come through unchanged; the
+ * test focuses on whether the LIST itself is a closed, coherent
+ * subset of `tool_contracts()`.
+ *
+ * This is the runtime-enforcement guardrail: if a future PR adds a
+ * tool name to a mode's list without also defining it via
+ * `tool_define(...)`, the validator catches it before a model call
+ * fails at runtime with "Unknown tool 'X'".
+ */
+pipeline test_chat_mode_surfaces_resolve_against_tool_contracts(harness: Harness, task: any) {
+  for mode in ["agent", "plan", "ask", "architect"] {
+    const names = tool_names_for_mode(mode)
+    assert(len(names) > 0, "chat mode '${mode}' must declare at least one tool")
+    const tools = select_tools(harness, names)
+    const policy = {
+      tools: names,
+      side_effect_level: "network",
+      tool_annotations: tool_annotations_registry(),
+    }
+    const report = tool_surface_validate({tools: tools, policy: policy})
+    const errors = surface_errors(report?.diagnostics ?? [])
+    assert(
+      len(errors) == 0,
+      "chat mode '${mode}' produced error diagnostics:\n${diagnostics_summary(errors)}",
+    )
+  }
+}
+
+/**
+ * Bonus fixture: approval policy referencing a nonexistent tool
+ * name. The validator must report TOOL_SURFACE_APPROVAL_PATTERN_NO_MATCH
+ * so stale auto_approve / auto_deny entries get cleaned up before
+ * they silently mis-classify a tool call.
+ */
+pipeline test_fixture_approval_pattern_no_match(harness: Harness, task: any) {
+  const policy = {
+    tools: ["look", "search", "edit"],
+    side_effect_level: "workspace_write",
+    tool_annotations: tool_annotations_registry(),
+  }
+  const approval_policy = {auto_deny: ["delete_file"]}
+  const report = tool_surface_validate(
+    {tools: tool_contracts(harness), policy: policy, approval_policy: approval_policy},
+  )
+  const codes = surface_codes(report?.diagnostics ?? [])
+  assert(
+    codes.contains("TOOL_SURFACE_APPROVAL_PATTERN_NO_MATCH"),
+    "expected TOOL_SURFACE_APPROVAL_PATTERN_NO_MATCH for stale `delete_file` rule; got codes ${codes}",
+  )
+}

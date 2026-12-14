@@ -1,0 +1,260 @@
+/**
+ * Shared provider-transcript line builders for the play-by-play analyzer tests.
+ *
+ * These emit the exact `llm_transcript.jsonl` row shapes the analyzer reads:
+ * a normal response, an empty completion, an edit-tool response, a
+ * `provider_call_error`, and an `empty_completion_retry`. They carry no
+ * filesystem or path dependencies so any play-by-play test file can build a
+ * fixture transcript from them.
+ */
+pub fn response_line(
+  model: string,
+  out_tokens: int,
+  response_ms: int,
+  ts: float,
+  tool_name: string,
+  stop: string,
+) -> string {
+  const calls = if tool_name != "" {
+    [{name: tool_name, arguments: {}}]
+  } else {
+    []
+  }
+  return json_stringify(
+    {
+      type: "provider_call_response",
+      model: model,
+      provider: "fireworks",
+      iteration: 0,
+      output_tokens: out_tokens,
+      input_tokens: 1000,
+      cost_usd: 0.01,
+      response_ms: response_ms,
+      timestamp: ts,
+      stop_reason: stop,
+      text: if tool_name != "" {
+        ""
+      } else {
+        "Completed task."
+      },
+      parsed_tool_calls: calls,
+    },
+  )
+}
+
+/** A served response with neither visible text nor a parsed tool call. */
+pub fn empty_response_line(model: string, ts: float, reasoning: string = "") -> string {
+  return json_stringify(
+    {
+      type: "provider_call_response",
+      model: model,
+      provider: "fireworks",
+      iteration: 0,
+      output_tokens: 32,
+      input_tokens: 1000,
+      cost_usd: 0.001,
+      response_ms: 500,
+      timestamp: ts,
+      stop_reason: "stop",
+      text: "",
+      reasoning: reasoning,
+      parsed_tool_calls: [],
+    },
+  )
+}
+
+/** One `provider_call_response` row emitting an `edit` call targeting `path`. */
+pub fn edit_response_line(
+  model: string,
+  out_tokens: int,
+  response_ms: int,
+  ts: float,
+  path: string,
+) -> string {
+  return json_stringify(
+    {
+      type: "provider_call_response",
+      model: model,
+      provider: "fireworks",
+      iteration: 0,
+      output_tokens: out_tokens,
+      input_tokens: 1000,
+      cost_usd: 0.01,
+      response_ms: response_ms,
+      timestamp: ts,
+      stop_reason: "tool_calls",
+      parsed_tool_calls: [
+        {name: "edit", arguments: {action: "replace_range", path: path, content: "..."}},
+      ],
+    },
+  )
+}
+
+/** One `provider_call_error` row — the sonnet empty-completion failure. */
+pub fn error_line(model: string) -> string {
+  return json_stringify(
+    {
+      type: "provider_call_error",
+      model: model,
+      provider: "anthropic",
+      category: "generic",
+      reason: "unknown",
+      message: "Thrown: openai-compatible model " + model
+        + " reported completion_tokens=8 but delivered no content, reasoning, or tool calls",
+    },
+  )
+}
+
+/** One `empty_completion_retry` row for the escalated model. */
+pub fn empty_retry_line(model: string, attempt: int) -> string {
+  return json_stringify(
+    {type: "empty_completion_retry", model: model, provider: "anthropic", attempt: attempt},
+  )
+}
+
+/**
+ * A failed escalation dispatch can log a retry storm without a receipt. The
+ * analyzer must classify that as infrastructure failure even when verification
+ * also failed, rather than treating the trial as a capability outcome.
+ */
+pub fn write_retry_storm_no_receipt_trial(fs: HarnessFs, evals: string) -> string {
+  const stem = "eval-zig-test-20260704-024210-189bbe17-2a0-t2"
+  const bundle = path_join(evals, stem)
+  const trial_json = path_join(evals, stem + ".json")
+  fs.mkdir(evals)
+  fs.mkdir(bundle)
+  fs.write_text(
+    trial_json,
+    json_stringify_pretty(
+      {
+        eval: "zig-test",
+        model: "fw-gpt-oss-120b",
+        result: "INCOMPLETE",
+        verification: "FAIL",
+        verificationPassed: false,
+        files_written: 9,
+        wall_time_seconds: 210,
+        cost_usd: 3.1,
+        final_stop_reason: "agent_timeout",
+        task: "Add INI-writer round-trip tests in a Zig repo.",
+        run_bundle_path: bundle,
+        by_tool: {edit: {calls: 6}, look: {calls: 5}, verify: {calls: 2}},
+        escalation_receipt_count: 0,
+        escalation_receipts: [],
+        provider_failure: {
+          category: "provider_error",
+          count: 11,
+          terminalCount: 11,
+          hadSuccessfulResponse: true,
+          message:
+            "Thrown: anthropic-native model anthropic:claude-sonnet-4-6 reported completion_tokens=8 but delivered no content, reasoning, or tool calls",
+          model: "claude-sonnet-4-6",
+          provider: "anthropic",
+        },
+        completion_contract: {
+          completion_judge_final_verdict: nil,
+          completion_warnings: [],
+          done_sentinel_debug: {present: false, contains_done_sentinel: false},
+          final_assistant_text_excerpt: "",
+        },
+      },
+    ),
+  )
+  const llm_dir = path_join(bundle, "llm")
+  fs.mkdir(llm_dir)
+  let lines = []
+  lines = lines
+    + [
+      response_line(
+        "accounts/fireworks/models/gpt-oss-120b",
+        300,
+        3000,
+        1000.0,
+        "look",
+        "tool_calls",
+      ),
+    ]
+  lines = lines
+    + [
+      response_line(
+        "accounts/fireworks/models/gpt-oss-120b",
+        900,
+        9000,
+        1010.0,
+        "edit",
+        "tool_calls",
+      ),
+    ]
+  lines = lines
+    + [
+      response_line(
+        "accounts/fireworks/models/gpt-oss-120b",
+        200,
+        2000,
+        1020.0,
+        "verify",
+        "tool_calls",
+      ),
+    ]
+  let e = 0
+  while e < 11 {
+    lines = lines + [error_line("claude-sonnet-4-6")]
+    e = e + 1
+  }
+  fs.write_text(path_join(llm_dir, "llm_transcript.jsonl"), join(lines, "\n") + "\n")
+  return trial_json
+}
+
+/** A clean trial, optionally with recovered empty provider responses. */
+pub fn write_clean_trial(fs: HarnessFs, evals: string, recovered_empty_count: int = 0) -> string {
+  const stem = "eval-clean-test-20260703-000000-aaaa-000-t1"
+  const bundle = path_join(evals, stem)
+  const trial_json = path_join(evals, stem + ".json")
+  fs.mkdir(evals)
+  fs.mkdir(bundle)
+  fs.write_text(
+    trial_json,
+    json_stringify_pretty(
+      {
+        eval: "clean-test",
+        model: "fw-gpt-oss-120b",
+        result: "COMPLETE",
+        verification: "PASS",
+        verificationPassed: true,
+        files_written: 2,
+        wall_time_seconds: 90,
+        cost_usd: 0.5,
+        final_stop_reason: "verification_passed",
+        task: "Add a rate limiter.",
+        run_bundle_path: bundle,
+        by_tool: {edit: {calls: 2}, look: {calls: 3}},
+        escalation_receipt_count: 0,
+        escalation_receipts: [],
+        completion_contract: {
+          completion_judge_final_verdict: "done",
+          done_sentinel_debug: {present: true},
+        },
+      },
+    ),
+  )
+  const llm_dir = path_join(bundle, "llm")
+  fs.mkdir(llm_dir)
+  const model = "accounts/fireworks/models/gpt-oss-120b"
+  let lines = [response_line(model, 300, 3000, 1000.0, "look", "tool_calls")]
+  if recovered_empty_count > 0 {
+    let i = 0
+    while i < recovered_empty_count {
+      lines = lines + [empty_response_line(model, 1010.0 + (to_float(i) ?? 0.0))]
+      i = i + 1
+    }
+  } else {
+    lines = lines
+      + [
+        response_line(model, 900, 9000, 1010.0, "edit", "tool_calls"),
+        response_line(model, 200, 2000, 1020.0, "verify", "tool_calls"),
+      ]
+  }
+  lines = lines + [response_line(model, 240, 2000, 1030.0, "", "stop")]
+  fs.write_text(path_join(llm_dir, "llm_transcript.jsonl"), join(lines, "\n") + "\n")
+  return trial_json
+}

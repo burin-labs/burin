@@ -1,0 +1,1155 @@
+// Mechanism-fitness contract for the within-run verify-triggered MODEL
+// escalation. This is the Tier-0 gate BEFORE any meter spend: a deterministic
+// test that proves the mechanism (a) FIRES on its trigger, (b) does NOT fire on
+// the negative case, and (c) cannot MASQUERADE a cheap-model completion as an
+// escalated success.
+//
+// The mechanism is gated by the EXISTING tracked treatment flag
+// `agent.stop_policy=escalate_single`; solo defaults to `reverify_on_forced_stop`.
+// The trigger is keyed on the SESSION TRANSCRIPT's write/verify accounting
+// (`burin_completion_verification_status_for_session`), not a closure counter,
+// so a nested isolated env cannot smear state across cases.
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import {
+  burin_completion_verification_gate,
+  burin_verification_escalation_attribution,
+  completion_gate_assertion_bearing_line,
+  completion_gate_first_failing_display_line,
+} from "../../pipelines/lib/runtime/completion-judge"
+import { burin_post_turn_callback } from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  burin_terminal_post_turn_callback,
+  convert_compile_error_to_escalation,
+  convert_verify_fail_to_escalation,
+} from "../../pipelines/lib/runtime/workflow/stage-policies"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+import { workflow_command_result_fixture } from "./workflow_runtime_test_helpers"
+
+// The cheap primary and the frontier escalation target used throughout. The
+// host overlay below feeds these to `workflow_smart_model_override()` exactly
+// like the headless eval overlay (#2845) and the GUI do.
+const CHEAP_PROVIDER: string = "fireworks"
+
+const CHEAP_MODEL: string = "accounts/fireworks/models/gpt-oss-120b"
+
+const FRONTIER_PROVIDER: string = "anthropic"
+
+const FRONTIER_MODEL: string = "claude-opus-4-7"
+
+fn pin_stop_policy_variant(runtime: HarnessRuntime, variant: string) -> nil {
+  runtime.store_set("burin.stop_policy.test_variant_override", variant)
+  return nil
+}
+
+fn clear_stop_policy_variant(runtime: HarnessRuntime) -> nil {
+  runtime.store_set("burin.stop_policy.test_variant_override", nil)
+  return nil
+}
+
+/**
+ * Reset every per-session escalation store key so each case starts cold (the
+ * fire is single-shot per session; stale state would mask a real regression).
+ */
+fn reset_escalation_state(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+) -> nil {
+  harness.agent.open(session_id)
+  harness.runtime.store_set("burin.verification_escalation.${session_id}.applied", nil)
+  harness.runtime.store_set("burin.verification_escalation.${session_id}.receipt", nil)
+  harness.runtime.store_set("burin.verification_escalation.${session_id}.target", nil)
+  harness.runtime.store_set("burin.completion_gate.${session_id}.veto_count", nil)
+  // Pin the project verifier to the command these synthetic transcripts run, so
+  // the stop gate's host-run verification reads them as the project check
+  // instead of resolving one from the test process's own checkout.
+  harness.runtime.store_set("burin.host_run_verify.${session_id}.command_override", "pytest -q")
+  return nil
+}
+
+fn spend_post_write_veto_window(runtime: HarnessRuntime, sid: string, writes: int) {
+  const window = {source_write_count: writes, count: 3}
+  runtime.store_set("burin.completion_gate.${sid}.veto_count", 3)
+  runtime.store_set("burin.completion_gate.${sid}.post_write_vetoes", window)
+}
+
+/**
+ * Seed N write -> failed-verify cycles into a LIVE agent session, the exact
+ * transcript shape the in-loop verify gate walks. Three cycles is the
+ * `VERIFY_FAILURE_ESCALATION_ATTEMPTS` threshold that arms escalation.
+ */
+fn inject_failed_verify_cycles(harness: Harness, session_id: string, cycles: int) -> nil {
+  let i = 0
+  while i < cycles {
+    harness.agent.inject(
+      session_id,
+      {role: "tool", name: "edit", content: "[result of edit]\nUpdated src/calc.py"},
+    )
+    harness.agent.inject(
+      session_id,
+      workflow_command_result_fixture(
+        harness,
+        "pytest -q",
+        "[result of run]\nCommand failed: pytest -q\nE   assert add(2, 2) == 4\nexit=1",
+        1,
+        "",
+      ),
+    )
+    i = i + 1
+  }
+  return nil
+}
+
+/**
+ * The host overlay that publishes the resolved smart-escalation target into
+ * `host_pipeline_input()` — the same field set the headless overlay injects so
+ * the in-process loop's `workflow_smart_model_override()` resolves the target.
+ */
+fn smart_overlay_mock() -> list<CapabilityFixture> {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        task: "Implement the requested parser fix and update its tests.",
+        task_intent: write_task_intent_fixture(),
+        selected_provider: CHEAP_PROVIDER,
+        selected_model: CHEAP_MODEL,
+        smart_provider: FRONTIER_PROVIDER,
+        smart_model: FRONTIER_MODEL,
+      },
+    },
+  ]
+}
+
+fn post_turn_info(session_id: string) -> dict {
+  return {
+    session_id: session_id,
+    iteration: 7,
+    tool_names: ["run"],
+    tool_results: [{tool_name: "run", status: "failed", result: "Command failed: pytest -q"}],
+  }
+}
+
+fn voluntary_done_info(session_id: string, iteration: int = 7, max_iterations: int = 20) -> dict {
+  return {
+    session_id: session_id,
+    iteration: iteration,
+    max_iterations: max_iterations,
+    tool_names: [],
+    tool_results: [],
+    session_has_edit: true,
+    last_assistant_text: "<done>##DONE##</done>",
+    stop_reason: "end_turn",
+    completion: {proposed: true},
+  }
+}
+
+/**
+ * (a) EFFECT — the trigger fires the switch. Three failed post-write verifies
+ * under `escalate_single` + a resolved smart target make the live post-turn
+ * seam (the function `agent_loop` calls every turn) return a model switch to
+ * the FRONTIER target, store the escalation receipt, and ARM the masquerade
+ * guard's target. This is the wire that was inert under evals before #2845.
+ */
+pipeline test_escalation_fires_model_switch_to_frontier(harness: Harness, task: any) {
+  pin_stop_policy_variant(harness.runtime, "escalate_single")
+  const sid = "within-run-escalation-fire-a"
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  inject_failed_verify_cycles(harness, sid, 3)
+  const result = with_capability_fixtures(
+    harness.testing,
+    smart_overlay_mock(),
+    { _ -> burin_post_turn_callback(harness, post_turn_info(sid)) },
+  )
+  assert(
+    type_of(result) == "dict" && result?.next_options != nil,
+    "3 failed post-write verifies under escalate_single must return a model-switch envelope; got ${json_stringify(result)}",
+  )
+  assert(
+    result?.next_options?.provider == FRONTIER_PROVIDER
+      && result?.next_options?.model
+        == FRONTIER_MODEL,
+    "the switch must target the resolved frontier model, not the cheap primary; got ${json_stringify(result?.next_options)}",
+  )
+  assert(
+    result?.receipt?.receipt_kind == "verification_escalation",
+    "a fired switch records a verification_escalation receipt for the meter",
+  )
+  assert(
+    result?.receipt?.to_model?.model == FRONTIER_MODEL,
+    "the receipt must name the escalation target as the to_model",
+  )
+  // The masquerade guard's target must now be armed with the frontier route.
+  const attribution_target = burin_verification_escalation_attribution(
+    harness.runtime,
+    sid,
+    {provider: FRONTIER_PROVIDER, model: FRONTIER_MODEL},
+  )
+  assert(attribution_target?.escalated, "the target store must be armed once the switch fires")
+  assert(
+    attribution_target?.attributed_ok,
+    "a turn served by the frontier target attributes cleanly",
+  )
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  clear_stop_policy_variant(harness.runtime)
+}
+
+/**
+ * (b) NEGATIVE — below threshold the switch does NOT fire. One failed verify
+ * (and, separately, the `off` floor) must keep the cheap lane: no switch, no
+ * receipt, no armed target. This is the broken-spoiler guard: the mechanism
+ * must not attach when its trigger is absent.
+ */
+pipeline test_escalation_does_not_fire_below_threshold(harness: Harness, task: any) {
+  pin_stop_policy_variant(harness.runtime, "escalate_single")
+  const sid = "within-run-escalation-fire-b"
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  inject_failed_verify_cycles(harness, sid, 1)
+  const result = with_capability_fixtures(
+    harness.testing,
+    smart_overlay_mock(),
+    { _ -> burin_post_turn_callback(harness, post_turn_info(sid)) },
+  )
+  assert(
+    !(type_of(result) == "dict" && result?.next_options != nil),
+    "a single failed verify is below threshold and must NOT switch models; got ${json_stringify(result)}",
+  )
+  const attribution = burin_verification_escalation_attribution(
+    harness.runtime,
+    sid,
+    {provider: CHEAP_PROVIDER, model: CHEAP_MODEL},
+  )
+  assert(!(attribution?.escalated ?? true), "no escalation fired -> no armed target")
+  assert(!(attribution?.masquerade ?? true), "a never-escalated session is never a masquerade")
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  clear_stop_policy_variant(harness.runtime)
+}
+
+/** A red check remains evidence; a final answer does not trigger another model. */
+pipeline test_red_done_stops_without_forcing_escalation(harness: Harness, task: any) {
+  pin_stop_policy_variant(harness.runtime, "escalate_single")
+  const sid = "within-run-escalation-red-done"
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  inject_failed_verify_cycles(harness, sid, 1)
+  spend_post_write_veto_window(harness.runtime, sid, 1)
+  const result = with_capability_fixtures(
+    harness.testing,
+    smart_overlay_mock(),
+    { _ -> burin_post_turn_callback(harness, voluntary_done_info(sid, 7, 20)) },
+  )
+  assert(
+    result?.kind == "natural_stop" && result?.stop == true && result?.next_options == nil,
+    "a red final answer must stop without a forced model switch; got ${json_stringify(result)}",
+  )
+  const attribution = burin_verification_escalation_attribution(
+    harness.runtime,
+    sid,
+    {provider: FRONTIER_PROVIDER, model: FRONTIER_MODEL},
+  )
+  assert(!(attribution?.escalated ?? true), "a natural stop must not arm an escalation target")
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  clear_stop_policy_variant(harness.runtime)
+}
+
+/** An unchecked edit does not turn a final answer into another model run. */
+pipeline test_final_unverified_edit_stops_without_forcing_escalation(harness: Harness, task: any) {
+  pin_stop_policy_variant(harness.runtime, "escalate_single")
+  const sid = "within-run-escalation-final-edit"
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  inject_failed_verify_cycles(harness, sid, 1)
+  harness.agent.inject(
+    sid,
+    {role: "tool", name: "edit", content: "[result of edit]\nUpdated src/calc.py"},
+  )
+  spend_post_write_veto_window(harness.runtime, sid, 2)
+  const result = with_capability_fixtures(
+    harness.testing,
+    smart_overlay_mock(),
+    { _ -> burin_post_turn_callback(harness, voluntary_done_info(sid, 7, 20)) },
+  )
+  assert(
+    result?.kind == "natural_stop" && result?.stop == true && result?.next_options == nil,
+    "a final answer after an unchecked edit must stop without a forced model switch; got ${json_stringify(result)}",
+  )
+  const attribution = burin_verification_escalation_attribution(
+    harness.runtime,
+    sid,
+    {provider: FRONTIER_PROVIDER, model: FRONTIER_MODEL},
+  )
+  assert(
+    !(attribution?.escalated ?? true),
+    "a natural stop after an unchecked edit must not arm an escalation target",
+  )
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  clear_stop_policy_variant(harness.runtime)
+}
+
+/**
+ * (b3) NEGATIVE — if the runtime budget is already exhausted, the red voluntary
+ * done stays an attributable stop rather than manufacturing a no-room escalation.
+ */
+pipeline test_veto_budget_exhausted_red_done_does_not_escalate_without_budget(
+  harness: Harness,
+  task: any,
+) {
+  pin_stop_policy_variant(harness.runtime, "escalate_single")
+  const sid = "within-run-escalation-red-done-out-of-budget"
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  inject_failed_verify_cycles(harness, sid, 1)
+  harness.runtime.store_set("burin.completion_gate.${sid}.veto_count", 3)
+  const result = with_capability_fixtures(
+    harness.testing,
+    smart_overlay_mock(),
+    { _ -> burin_post_turn_callback(harness, voluntary_done_info(sid, 2, 3)) },
+  )
+  assert(
+    !(type_of(result) == "dict" && result?.next_options != nil),
+    "no runtime budget remains, so the red-stop branch must not launch an escalation; got ${json_stringify(result)}",
+  )
+  const attribution = burin_verification_escalation_attribution(
+    harness.runtime,
+    sid,
+    {provider: FRONTIER_PROVIDER, model: FRONTIER_MODEL},
+  )
+  assert(!(attribution?.escalated ?? true), "without a fired switch there must be no armed target")
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  clear_stop_policy_variant(harness.runtime)
+}
+
+/**
+ * (b') NEGATIVE floor — an explicit `off` stop policy never escalates even when
+ * the transcript would otherwise recommend it.
+ */
+pipeline test_escalation_off_floor_never_switches(harness: Harness, task: any) {
+  pin_stop_policy_variant(harness.runtime, "off")
+  const sid = "within-run-escalation-fire-off"
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  inject_failed_verify_cycles(harness, sid, 3)
+  const result = with_capability_fixtures(
+    harness.testing,
+    smart_overlay_mock(),
+    { _ -> burin_post_turn_callback(harness, post_turn_info(sid)) },
+  )
+  assert(
+    !(type_of(result) == "dict" && result?.next_options != nil),
+    "the off floor must never emit an escalation switch even at threshold; got ${json_stringify(result)}",
+  )
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  clear_stop_policy_variant(harness.runtime)
+}
+
+/**
+ * (c) REDFLAG — the C13 masquerade must be vetoed. After the switch fired
+ * (target armed to the frontier), a completion whose serving turn is STILL the
+ * cheap primary (the escalated llm_call failed pre-dispatch and the loop fell
+ * back) MUST be rejected by the completion gate — never recorded as an
+ * escalated success on the cheap model's text.
+ */
+pipeline test_masquerade_cheap_completion_after_escalation_is_vetoed(harness: Harness, task: any) {
+  const sid = "within-run-escalation-fire-masq"
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  // Arm the escalation target exactly as a fired switch does.
+  inject_failed_verify_cycles(harness, sid, 3)
+  pin_stop_policy_variant(harness.runtime, "escalate_single")
+  const _ = with_capability_fixtures(
+    harness.testing,
+    smart_overlay_mock(),
+    { _ -> burin_post_turn_callback(harness, post_turn_info(sid)) },
+  )
+  clear_stop_policy_variant(harness.runtime)
+  const armed = burin_verification_escalation_attribution(
+    harness.runtime,
+    sid,
+    {provider: FRONTIER_PROVIDER, model: FRONTIER_MODEL},
+  )
+  assert(armed?.escalated, "precondition: the escalation target is armed")
+  // The completing turn was served by the CHEAP primary -> masquerade.
+  const cheap_payload = {
+    session_id: sid,
+    transcript: json_stringify(
+      [
+        {role: "tool", name: "edit", content: "Updated src/calc.py"},
+        {role: "tool", name: "run", content: "Command succeeded: pytest -q\n3 passed"},
+      ],
+    ),
+    text: "All tests pass. Done.",
+    stop_reason: "end_turn",
+    served_model: {provider: CHEAP_PROVIDER, model: CHEAP_MODEL},
+  }
+  const veto = burin_completion_verification_gate(harness, cheap_payload)
+  assert(
+    veto != nil,
+    "an escalated slice completing on the CHEAP model must be vetoed, not recorded as success",
+  )
+  assert(
+    to_string(veto).contains("escalated") && to_string(veto).contains("cheaper"),
+    "the masquerade veto must name the failed escalation; got ${to_string(veto)}",
+  )
+  // The legitimate case: the completing turn WAS served by the frontier target
+  // -> no masquerade veto (a real escalated success is allowed through).
+  const frontier_payload = cheap_payload
+    + {served_model: {provider: FRONTIER_PROVIDER, model: FRONTIER_MODEL}}
+  const ok = burin_completion_verification_gate(harness, frontier_payload)
+  assert(
+    ok == nil,
+    "a completion genuinely served by the escalation target is not a masquerade; got ${to_string(ok)}",
+  )
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/**
+ * (c') REDFLAG no-op — with NO escalation fired, the masquerade guard never
+ * invents a veto on an ordinary cheap-only run (false-veto guard). The gate
+ * must behave byte-identically to today for the non-escalated path.
+ */
+pipeline test_no_escalation_never_invents_masquerade_veto(harness: Harness, task: any) {
+  const sid = "within-run-escalation-fire-noesc"
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  const payload = {
+    session_id: sid,
+    transcript: json_stringify(
+      [
+        {role: "tool", name: "edit", content: "Updated src/calc.py"},
+        {role: "tool", name: "run", content: "Command succeeded: pytest -q\n3 passed"},
+      ],
+    ),
+    text: "All tests pass. Done.",
+    stop_reason: "end_turn",
+    served_model: {provider: CHEAP_PROVIDER, model: CHEAP_MODEL},
+  }
+  const result = burin_completion_verification_gate(harness, payload)
+  assert(
+    result == nil,
+    "a cheap-only run with a verified-green transcript and no escalation must complete cleanly; got ${to_string(result)}",
+  )
+  // And with no served route reported at all, the guard stays a strict no-op.
+  const no_route = burin_completion_verification_gate(
+    harness,
+    payload + {served_model: nil, provider: nil, model: nil},
+  )
+  assert(no_route == nil, "no served route + no escalation must never produce a masquerade veto")
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/**
+ * PRECISION: the assertion-bearing-line classifier (which picks the failure
+ * IDENTITY line whose signature gates escalation / no-progress) must not treat a
+ * PASSING test line as the failure just because its name mentions "expected".
+ * Regression: a bare `.contains("expected")` matched `ok - returns the expected
+ * shape`, smearing the failure signature off the real assertion.
+ */
+pipeline test_assertion_bearing_line_does_not_match_passing_expected_names() {
+  // Genuine failure idioms still match.
+  for fail_line in [
+    "--- FAIL: TestParse (0.00s)",
+    "expected 5, got 3",
+    "Expected foo but was bar",
+    "expected: 200 actual: 500",
+    "expected result to equal []",
+    "E   AssertionError: nope",
+    "thread 'main' panicked at src/x.rs:1",
+  ] {
+    assert(
+      completion_gate_assertion_bearing_line(fail_line),
+      "genuine assertion/failure line must match; missed: ${fail_line}",
+    )
+  }
+  // Passing/benign lines whose NAME merely mentions the vocab must NOT match.
+  for ok_line in [
+    "ok - returns the expected shape",
+    "PASS  test_returns_expected_value (0.01s)",
+    "    ✓ matches the expected output",
+    "running 3 tests; all expected paths covered",
+  ] {
+    assert(
+      !completion_gate_assertion_bearing_line(ok_line),
+      "a passing line mentioning `expected` must not be read as the failure identity: ${ok_line}",
+    )
+  }
+  assert(
+    !completion_gate_assertion_bearing_line("error: 1 compilation errors"),
+    "a compiler summary must not masquerade as a runtime assertion",
+  )
+}
+
+pipeline test_first_failing_display_line_prefers_pytest_marked_assertion(harness: Harness) {
+  const body = join(
+    [
+      "Command failed: pytest tests/unit/test_experiment_service.py -q",
+      "    assert len(first_page) == limit",
+      "    assert next_cursor is not None",
+      ">   assert len(second_page) == total - limit",
+      "E   assert 5 == (7 - 5)",
+      "exit=1",
+    ],
+    "\n",
+  )
+  assert(
+    completion_gate_first_failing_display_line(harness, body)
+      == "assert len(second_page) == total - limit",
+    "pytest's marked failing assertion must outrank earlier source-context assert lines",
+  )
+}
+
+/**
+ * ─── No-write STUCK-terminal escalation ─────
+ * A run can hit `final_status=stuck` / `stop_reason=thrash_hard_stop` with ZERO
+ * workspace writes while the smart target is armed. That no-write stuck terminal
+ * must hand off to the frontier target.
+ */
+fn stuck_terminal_info(session_id: string) -> dict {
+  return {
+    session_id: session_id,
+    final_status: "stuck",
+    stop_reason: "thrash_hard_stop",
+    iteration: 6,
+    tool_names: [],
+    tool_results: [],
+  }
+}
+
+/** (d) EFFECT: a zero-write stuck terminal escalates to the frontier. */
+pipeline test_no_write_stuck_terminal_escalates_when_armed(harness: Harness, task: any) {
+  pin_stop_policy_variant(harness.runtime, "escalate_single")
+  const sid = "no-write-stuck-terminal-on"
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  const result = with_capability_fixtures(
+    harness.testing,
+    smart_overlay_mock(),
+    { _ -> burin_terminal_post_turn_callback(harness, stuck_terminal_info(sid)) },
+  )
+  assert(
+    type_of(result) == "dict" && result?.next_options != nil,
+    "a zero-write stuck terminal must hand off to the frontier; got ${json_stringify(result)}",
+  )
+  assert(
+    result?.next_options?.provider == FRONTIER_PROVIDER
+      && result?.next_options?.model
+        == FRONTIER_MODEL,
+    "the no-write terminal switch must target the resolved frontier model; got ${json_stringify(result?.next_options)}",
+  )
+  assert(
+    to_string(result?.receipt?.reason ?? "").contains("without_write"),
+    "the receipt must attribute the switch to the no-write terminal, got ${json_stringify(result?.receipt)}",
+  )
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  clear_stop_policy_variant(harness.runtime)
+}
+
+/**
+ * (d'') WRITE-PATH REGRESSION — the pre-existing red-write terminal escalation
+ * still fires: a stuck terminal over a failed post-write verification escalates
+ * on `escalate_single` alone.
+ */
+pipeline test_red_write_stuck_terminal_still_escalates_without_arm(harness: Harness, task: any) {
+  pin_stop_policy_variant(harness.runtime, "escalate_single")
+  const sid = "red-write-stuck-terminal"
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  inject_failed_verify_cycles(harness, sid, 1)
+  const result = with_capability_fixtures(
+    harness.testing,
+    smart_overlay_mock(),
+    { _ -> burin_terminal_post_turn_callback(harness, stuck_terminal_info(sid)) },
+  )
+  assert(
+    type_of(result) == "dict" && result?.next_options != nil,
+    "a stuck terminal over a failed post-write verification must still escalate; got ${json_stringify(result)}",
+  )
+  assert(
+    to_string(result?.receipt?.reason ?? "").contains("over_failed_verification"),
+    "the write-path receipt reason must be unchanged; got ${json_stringify(result?.receipt)}",
+  )
+  reset_escalation_state(pick(harness, ["agent", "runtime"]), sid)
+  clear_stop_policy_variant(harness.runtime)
+}
+
+/**
+ * ─── ESCALATE-ON-VERIFY-FAIL (agent.escalate_on_verify_fail) ───────────────
+ * Mechanism-fitness contract for the SIBLING trigger to
+ * `convert_compile_error_to_escalation`: a verify/run that fails with a TEST/
+ * ASSERTION body (no compiler diagnostic), once the cheap model has already
+ * spent `VERIFY_FAILURE_ESCALATION_ATTEMPTS` (3) repair turns on it, escalates
+ * to the resolved smart target. Root gap (php-test canary, `edit_applied_
+ * but_wrong`, 22 turns, E2=fail, escalation served=0): the no-progress streak
+ * machinery sees apparent progress (edits land, code compiles) so no stop is
+ * ever requested, and `no_progress_turn_compile_error_count` returns nil for a
+ * test-assertion failure — so the compile-error trigger never fires either.
+ * Driven through `convert_verify_fail_to_escalation` DIRECTLY (not the full
+ * post-turn seam): at the repair-turn floor the PRE-EXISTING streak-based
+ * verify-escalation path is ALSO independently satisfied, so going through the
+ * full seam would prove that pre-existing mechanism rather than this one.
+ */
+fn pin_escalate_on_verify_fail(
+  runtime: HarnessRuntime,
+  session_id: string,
+  variant: string?,
+) -> nil {
+  runtime.store_set("burin.escalate_on_verify_fail.${session_id}.test_variant_override", variant)
+  return nil
+}
+
+// A test-assertion failure body carrying NO compiler diagnostic — the exact
+// shape `no_progress_turn_compile_error_count` returns nil for.
+const VERIFY_FAIL_TEST_ASSERTION_BODY: string =
+  "Command failed (exit 1): pytest -q\nE   assert add(2, 2) == 4"
+
+// A compiler-diagnostic failure body — the shape the compile-error trigger
+// owns and this trigger must NEVER fire on (mutual exclusivity).
+const VERIFY_FAIL_COMPILE_DIAGNOSTIC_BODY: string =
+  "Command failed (exit 1): zig build test\nsrc/writer.zig:196:2: error: expected ';' after statement"
+
+fn verify_fail_overlay_mock() -> list<CapabilityFixture> {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        verify_command: "pytest -q",
+        selected_provider: CHEAP_PROVIDER,
+        selected_model: CHEAP_MODEL,
+        smart_provider: FRONTIER_PROVIDER,
+        smart_model: FRONTIER_MODEL,
+      },
+    },
+  ]
+}
+
+fn verify_fail_turn_info(session_id: string, body: string) -> dict {
+  return {
+    session_id: session_id,
+    successful_tool_names: [],
+    session_successful_tools: ["edit"],
+    session_has_edit: true,
+    last_assistant_text: "Tests still failing, but the change looks right.",
+    tool_results: [{tool_name: "run", status: "failed", result: body}],
+  }
+}
+
+/**
+ * Seed exactly `cycles` write+failed-verify (test-assertion, no compiler
+ * diagnostic) rounds into the LIVE session transcript, the same shape
+ * `inject_failed_verify_cycles` uses but keyed on an assertion body so
+ * `consecutive_failed_verifications` reaches the floor without ever tripping
+ * the compile-error trigger's diagnostic count.
+ */
+fn inject_failed_assertion_verify_cycles(
+  agent: HarnessAgent,
+  session_id: string,
+  cycles: int,
+) -> nil {
+  let i = 0
+  while i < cycles {
+    agent.inject(session_id, {role: "tool", name: "edit", content: "Updated src/calc.py"})
+    agent.inject(session_id, {role: "tool", name: "run", content: VERIFY_FAIL_TEST_ASSERTION_BODY})
+    i = i + 1
+  }
+  return nil
+}
+
+fn reset_verify_fail_state(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+) -> nil {
+  harness.agent.open(session_id)
+  harness.runtime.store_set("burin.verification_escalation.${session_id}.applied", nil)
+  harness.runtime.store_set("burin.verification_escalation.${session_id}.receipt", nil)
+  harness.runtime.store_set("burin.verification_escalation.${session_id}.target", nil)
+  // pytest is the project check; the declared `pytest -q` is the oracle, which
+  // the host-run project command must never echo.
+  harness.runtime.store_set("burin.host_run_verify.${session_id}.command_override", "pytest")
+  return nil
+}
+
+fn pin_store_flag_for_session_local(
+  runtime: HarnessRuntime,
+  short: string,
+  variant: string?,
+  session_id: string,
+) -> nil {
+  runtime.store_set("burin.${short}.${session_id}.test_variant_override", variant)
+  return nil
+}
+
+/**
+ * (a) EFFECT — flag ON, smart target armed, escalation not yet applied, a
+ * test-assertion verify failure (no compiler diagnostic) THIS turn, and the
+ * repair-turn floor already met (3 prior write+fail cycles): the trigger
+ * returns a non-nil escalation to the resolved frontier model with
+ * reason "escalate_on_verify_fail".
+ */
+pipeline test_escalate_on_verify_fail_fires_at_repair_floor(harness: Harness, task: any) {
+  const sid = "verify-fail-escalation-fires"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+  pin_escalate_on_verify_fail(harness.runtime, sid, "on")
+  inject_failed_assertion_verify_cycles(harness.agent, sid, 3)
+  const info = verify_fail_turn_info(sid, VERIFY_FAIL_TEST_ASSERTION_BODY)
+  const result = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_verify_fail_to_escalation(harness, info) },
+  )
+  assert(
+    type_of(result) == "dict" && result?.next_options != nil,
+    "ON + armed + at the repair floor + a test-assertion verify failure must escalate; got ${json_stringify(result)}",
+  )
+  assert(
+    result?.next_options?.provider == FRONTIER_PROVIDER
+      && result?.next_options?.model
+        == FRONTIER_MODEL,
+    "the switch must target the resolved frontier model; got ${json_stringify(result?.next_options)}",
+  )
+  assert(
+    result?.receipt?.reason == "escalate_on_verify_fail",
+    "the receipt must record the escalate_on_verify_fail reason; got ${json_stringify(result?.receipt)}",
+  )
+  pin_escalate_on_verify_fail(harness.runtime, sid, nil)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/**
+ * (b) NEGATIVE — flag OFF: the identical repair-floor + test-assertion
+ * failure shape must NOT escalate (byte-identical to today).
+ */
+pipeline test_escalate_on_verify_fail_off_never_fires(harness: Harness, task: any) {
+  const sid = "verify-fail-escalation-off"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+  pin_escalate_on_verify_fail(harness.runtime, sid, "off")
+  inject_failed_assertion_verify_cycles(harness.agent, sid, 3)
+  const info = verify_fail_turn_info(sid, VERIFY_FAIL_TEST_ASSERTION_BODY)
+  const result = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_verify_fail_to_escalation(harness, info) },
+  )
+  assert(
+    result == nil,
+    "flag OFF must never escalate on a verify failure; got ${json_stringify(result)}",
+  )
+  pin_escalate_on_verify_fail(harness.runtime, sid, nil)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/**
+ * (c) NEGATIVE — a COMPILE-DIAGNOSTIC turn must NOT trip this trigger even
+ * with the flag ON and the repair floor met: `convert_compile_error_to_
+ * escalation` owns that turn shape. Proves the two triggers are MUTUALLY
+ * EXCLUSIVE — this one only fires when `no_progress_turn_compile_error_count`
+ * returns nil, the compile trigger only when it is positive.
+ */
+pipeline test_escalate_on_verify_fail_does_not_fire_on_compile_diagnostic(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "verify-fail-escalation-compile-diagnostic"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+  pin_escalate_on_verify_fail(harness.runtime, sid, "on")
+  inject_failed_assertion_verify_cycles(harness.agent, sid, 3)
+  const info = verify_fail_turn_info(sid, VERIFY_FAIL_COMPILE_DIAGNOSTIC_BODY)
+  const result = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_verify_fail_to_escalation(harness, info) },
+  )
+  assert(
+    result == nil,
+    "a compile-diagnostic turn must never trip escalate_on_verify_fail (the compile-error trigger owns it); got ${json_stringify(result)}",
+  )
+  pin_escalate_on_verify_fail(harness.runtime, sid, nil)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/**
+ * (c') MUTUAL EXCLUSIVITY, the other direction — on that SAME compile-
+ * diagnostic turn, `convert_compile_error_to_escalation` (flag ON) DOES fire.
+ * Together with (c) this proves the two triggers partition the failure space:
+ * exactly one of them can ever escalate a given turn, never both, never
+ * neither (for a failed verify/run turn).
+ */
+pipeline test_compile_error_trigger_owns_the_compile_diagnostic_turn(harness: Harness, task: any) {
+  const sid = "verify-fail-escalation-mutual-exclusivity"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+  pin_store_flag_for_session_local(harness.runtime, "escalate_on_compile_error", "on", sid)
+  inject_failed_assertion_verify_cycles(harness.agent, sid, 3)
+  const info = verify_fail_turn_info(sid, VERIFY_FAIL_COMPILE_DIAGNOSTIC_BODY)
+  const result = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_compile_error_to_escalation(harness, info) },
+  )
+  assert(
+    type_of(result) == "dict" && result?.next_options != nil,
+    "the compile-error trigger must fire on a compile-diagnostic turn; got ${json_stringify(result)}",
+  )
+  assert(
+    result?.receipt?.reason == "escalate_on_compile_error",
+    "the receipt must record the escalate_on_compile_error reason; got ${json_stringify(result?.receipt)}",
+  )
+  pin_store_flag_for_session_local(harness.runtime, "escalate_on_compile_error", nil, sid)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/** (d) NEGATIVE — escalation ALREADY applied (one-shot): must not re-fire. */
+pipeline test_escalate_on_verify_fail_does_not_refire_once_applied(harness: Harness, task: any) {
+  const sid = "verify-fail-escalation-already-applied"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+  pin_escalate_on_verify_fail(harness.runtime, sid, "on")
+  inject_failed_assertion_verify_cycles(harness.agent, sid, 3)
+  harness.runtime.store_set(
+    "burin.verification_escalation.${sid}.applied",
+    {schema: "burin.escalation_receipt.v1", receipt_kind: "verification_escalation"},
+  )
+  const info = verify_fail_turn_info(sid, VERIFY_FAIL_TEST_ASSERTION_BODY)
+  const result = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_verify_fail_to_escalation(harness, info) },
+  )
+  assert(
+    result == nil,
+    "escalation already applied (one-shot) must not re-fire; got ${json_stringify(result)}",
+  )
+  pin_escalate_on_verify_fail(harness.runtime, sid, nil)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/**
+ * (e) NEGATIVE — BELOW the repair-turn floor (only 1 prior failed cycle, not
+ * the 3 `VERIFY_FAILURE_ESCALATION_ATTEMPTS` requires): must not fire
+ * prematurely on the very first red test.
+ */
+pipeline test_escalate_on_verify_fail_does_not_fire_below_repair_floor(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "verify-fail-escalation-below-floor"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+  pin_escalate_on_verify_fail(harness.runtime, sid, "on")
+  inject_failed_assertion_verify_cycles(harness.agent, sid, 1)
+  const info = verify_fail_turn_info(sid, VERIFY_FAIL_TEST_ASSERTION_BODY)
+  const result = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_verify_fail_to_escalation(harness, info) },
+  )
+  assert(
+    result == nil,
+    "below the repair-turn floor (1 of 3) must not escalate prematurely; got ${json_stringify(result)}",
+  )
+  pin_escalate_on_verify_fail(harness.runtime, sid, nil)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/**
+ * (e') THE FIX — `first_write_fail` variant, CHURN-INDEPENDENT floor. The
+ * SAME below-streak-floor state as (e) (only ONE prior write+fail cycle, so
+ * `consecutive_failed_verifications` is 1, well under the shipped floor of 3)
+ * that (e) proves the `on` variant does NOT escalate — but the
+ * `first_write_fail` variant DOES, because it keys on `failed_after_last_write`
+ * (a genuine post-write red verify) rather than the churn-credited streak.
+ * This is the exact production gap: on swift-feat `edit_applied_but_wrong` the
+ * co-shipped `verify_fail_escalation_progress_credit` gate withholds the streak
+ * on churning verifies so the `on` floor of 3 is never reached
+ * (escalation_count=0); `first_write_fail` hands off on the first post-write red
+ * verify regardless.
+ */
+pipeline test_escalate_on_verify_fail_first_write_fail_fires_below_streak_floor(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "verify-fail-escalation-first-write-fail"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+  pin_escalate_on_verify_fail(harness.runtime, sid, "first_write_fail")
+  inject_failed_assertion_verify_cycles(harness.agent, sid, 1)
+  const info = verify_fail_turn_info(sid, VERIFY_FAIL_TEST_ASSERTION_BODY)
+  const result = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_verify_fail_to_escalation(harness, info) },
+  )
+  assert(
+    type_of(result) == "dict" && result?.next_options != nil,
+    "first_write_fail must escalate on the first post-write red verify even below the streak floor; got ${json_stringify(result)}",
+  )
+  assert(
+    result?.next_options?.provider == FRONTIER_PROVIDER
+      && result?.next_options?.model
+        == FRONTIER_MODEL,
+    "the switch must target the resolved frontier model; got ${json_stringify(result?.next_options)}",
+  )
+  assert(
+    result?.receipt?.reason == "escalate_on_verify_fail",
+    "the receipt must record the escalate_on_verify_fail reason; got ${json_stringify(result?.receipt)}",
+  )
+  pin_escalate_on_verify_fail(harness.runtime, sid, nil)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/**
+ * (e'') NEGATIVE for the FIX — `first_write_fail` must still NOT fire on a
+ * GREEN verify this turn (no `failed_after_last_write`): the variant lowers the
+ * floor, it does not remove the requirement that a post-write verify actually
+ * failed. Guards against the variant escalating a converged run.
+ */
+pipeline test_escalate_on_verify_fail_first_write_fail_does_not_fire_on_green(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "verify-fail-escalation-first-write-fail-green"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+  pin_escalate_on_verify_fail(harness.runtime, sid, "first_write_fail")
+  inject_failed_assertion_verify_cycles(harness.agent, sid, 1)
+  harness.agent.inject(sid, {role: "tool", name: "edit", content: "Updated src/calc.py"})
+  harness.agent.inject(
+    sid,
+    {role: "tool", name: "run", content: "Command succeeded (exit 0): pytest -q\n3 passed"},
+  )
+  const info = {
+    session_id: sid,
+    successful_tool_names: ["run"],
+    session_successful_tools: ["edit", "run"],
+    session_has_edit: true,
+    last_assistant_text: "All tests pass now.",
+    tool_results: [
+      {tool_name: "run", status: "ok", result: "Command succeeded (exit 0): pytest -q\n3 passed"},
+    ],
+  }
+  const result = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_verify_fail_to_escalation(harness, info) },
+  )
+  assert(
+    result == nil,
+    "first_write_fail must not escalate when the latest post-write verify is GREEN; got ${json_stringify(result)}",
+  )
+  pin_escalate_on_verify_fail(harness.runtime, sid, nil)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/**
+ * Seed `cycles` write+failed-verify rounds whose test-assertion diagnostic
+ * sets each CHURN (a DISTINCT failing assertion every round) — the real
+ * production shape on swift-feat `edit_applied_but_wrong`. With
+ * `agent.verify_fail_escalation_progress_credit` ON (its default), a churning
+ * (distinct/shrinking) diagnostic set is credited as convergence and does NOT
+ * advance the completion gate's `consecutive_failed_after_write` streak, so the
+ * streak stays below `VERIFY_FAILURE_ESCALATION_ATTEMPTS` (3) no matter how many
+ * red rounds pass. Contrast with `inject_failed_assertion_verify_cycles`, which
+ * repeats an IDENTICAL body and DOES advance the streak — the shape the shipped
+ * fitness test used, which is exactly why it never caught this bug.
+ */
+fn inject_churning_assertion_verify_cycles(
+  agent: HarnessAgent,
+  session_id: string,
+  cycles: int,
+) -> nil {
+  let i = 0
+  while i < cycles {
+    agent.inject(session_id, {role: "tool", name: "edit", content: "Updated src/calc.py"})
+    agent.inject(
+      session_id,
+      {
+        role: "tool",
+        name: "run",
+        content:
+          "Command failed (exit 1): pytest -q\nE   assert stage_${to_string(i)}(${to_string(i)}) == ${to_string(i + 1)}",
+      },
+    )
+    i = i + 1
+  }
+  return nil
+}
+
+/**
+ * (e''') ANTI-OVERFIT / REGRESSION GUARD — the churn interaction the shipped
+ * fitness test never exercised. Three write+fail rounds whose diagnostics CHURN
+ * (distinct each round) with `verify_fail_escalation_progress_credit` ON: the
+ * streak is withheld below 3, so the shipped `on` variant's floor is NEVER met
+ * and it stays INERT (reproduces the swift-feat escalation_count=0 bug on the
+ * live production failure shape) — while `first_write_fail`, keyed on the
+ * churn-independent `failed_after_last_write`, DOES escalate. The `on`-inert
+ * assertion FAILING against a floor that (wrongly) counted churning rounds is
+ * the proof the bug was real; the `first_write_fail`-fires assertion is the
+ * proof it is now closed. This is the coverage the identical-body fitness test
+ * (test_escalate_on_verify_fail_fires_at_repair_floor) is missing.
+ */
+pipeline test_escalate_on_verify_fail_churn_streak_inert_but_first_write_fail_fires(
+  harness: Harness,
+  task: any,
+) {
+  // Leg 1: shipped `on` variant, churning diagnostics -> streak suppressed below
+  // the floor of 3 -> INERT (the production bug).
+  const sid_on = "verify-fail-escalation-churn-on"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid_on)
+  pin_escalate_on_verify_fail(harness.runtime, sid_on, "on")
+  inject_churning_assertion_verify_cycles(harness.agent, sid_on, 3)
+  const info_on = verify_fail_turn_info(
+    sid_on,
+    "Command failed (exit 1): pytest -q\nE   assert stage_final(9) == 10",
+  )
+  const result_on = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_verify_fail_to_escalation(harness, info_on) },
+  )
+  assert(
+    result_on == nil,
+    "REGRESSION GUARD: with churning diagnostics + progress-credit ON, the streak floor is withheld so the shipped `on` variant must stay INERT (this is the swift-feat bug); got ${json_stringify(result_on)}",
+  )
+  pin_escalate_on_verify_fail(harness.runtime, sid_on, nil)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid_on)
+  // Leg 2: `first_write_fail` on the IDENTICAL churning transcript -> fires,
+  // because it keys on `failed_after_last_write`, not the credited streak.
+  const sid_fix = "verify-fail-escalation-churn-fix"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid_fix)
+  pin_escalate_on_verify_fail(harness.runtime, sid_fix, "first_write_fail")
+  inject_churning_assertion_verify_cycles(harness.agent, sid_fix, 3)
+  const info_fix = verify_fail_turn_info(
+    sid_fix,
+    "Command failed (exit 1): pytest -q\nE   assert stage_final(9) == 10",
+  )
+  const result_fix = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_verify_fail_to_escalation(harness, info_fix) },
+  )
+  assert(
+    type_of(result_fix) == "dict" && result_fix?.next_options != nil,
+    "first_write_fail must escalate on the SAME churning transcript the `on` variant is inert on; got ${json_stringify(result_fix)}",
+  )
+  assert(
+    result_fix?.receipt?.reason == "escalate_on_verify_fail",
+    "the receipt must record the escalate_on_verify_fail reason; got ${json_stringify(result_fix?.receipt)}",
+  )
+  pin_escalate_on_verify_fail(harness.runtime, sid_fix, nil)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid_fix)
+}
+
+/**
+ * (f) NEGATIVE — verify GREEN this turn (no failed run/verify at all): must
+ * not fire, even with the flag ON and the repair floor met from PRIOR cycles.
+ */
+pipeline test_escalate_on_verify_fail_does_not_fire_on_green_verify(harness: Harness, task: any) {
+  const sid = "verify-fail-escalation-green"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+  pin_escalate_on_verify_fail(harness.runtime, sid, "on")
+  inject_failed_assertion_verify_cycles(harness.agent, sid, 3)
+  const info = {
+    session_id: sid,
+    successful_tool_names: ["run"],
+    session_successful_tools: ["edit", "run"],
+    session_has_edit: true,
+    last_assistant_text: "All tests pass now.",
+    tool_results: [
+      {tool_name: "run", status: "ok", result: "Command succeeded (exit 0): pytest -q\n3 passed"},
+    ],
+  }
+  const result = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_verify_fail_to_escalation(harness, info) },
+  )
+  assert(
+    result == nil,
+    "a green verify this turn must never escalate; got ${json_stringify(result)}",
+  )
+  pin_escalate_on_verify_fail(harness.runtime, sid, nil)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/**
+ * (g) NEGATIVE — a DEPENDENCY-INSTALL / ENVIRONMENT-SETUP failure (composer
+ * lock-file mismatch — the confirmed dominant edit_applied_but_wrong shape:
+ * the model's test is fine, the sandbox environment cannot install deps)
+ * must NOT escalate even with the flag ON and the repair floor met: a bigger
+ * model cannot repair a broken package environment, so escalating here would
+ * burn cost for a failure no model can fix.
+ */
+pipeline test_escalate_on_verify_fail_does_not_fire_on_dependency_install_failure(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "verify-fail-escalation-dependency-install"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+  pin_escalate_on_verify_fail(harness.runtime, sid, "on")
+  inject_failed_assertion_verify_cycles(harness.agent, sid, 3)
+  const body =
+    "Command failed (exit 2): composer install\nYour lock file does not contain a compatible set of packages. Please run composer update."
+  const info = verify_fail_turn_info(sid, body)
+  const result = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_verify_fail_to_escalation(harness, info) },
+  )
+  assert(
+    result == nil,
+    "a composer dependency-install failure must never escalate (no model can fix a broken package env); got ${json_stringify(result)}",
+  )
+  pin_escalate_on_verify_fail(harness.runtime, sid, nil)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/**
+ * (g') NEGATIVE — SwiftPM package-resolution failure, the same class on a
+ * different toolchain: dependency fetch/resolve never got to running a test.
+ */
+pipeline test_escalate_on_verify_fail_does_not_fire_on_swiftpm_resolution_failure(
+  harness: Harness,
+  task: any,
+) {
+  const sid = "verify-fail-escalation-swiftpm-resolution"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+  pin_escalate_on_verify_fail(harness.runtime, sid, "on")
+  inject_failed_assertion_verify_cycles(harness.agent, sid, 3)
+  const body =
+    "Command failed (exit 1): swift test\nComputing dependency graph\nerror: the package dependency graph could not be resolved"
+  const info = verify_fail_turn_info(sid, body)
+  const result = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_verify_fail_to_escalation(harness, info) },
+  )
+  assert(
+    result == nil,
+    "a SwiftPM dependency-resolution failure must never escalate; got ${json_stringify(result)}",
+  )
+  pin_escalate_on_verify_fail(harness.runtime, sid, nil)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+}
+
+/**
+ * (g'') NEGATIVE — missing binary (exit 127 / "command not found"): the
+ * verify tool itself is absent, not a failing test.
+ */
+pipeline test_escalate_on_verify_fail_does_not_fire_on_missing_binary(harness: Harness, task: any) {
+  const sid = "verify-fail-escalation-missing-binary"
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+  pin_escalate_on_verify_fail(harness.runtime, sid, "on")
+  inject_failed_assertion_verify_cycles(harness.agent, sid, 3)
+  const info = {
+    session_id: sid,
+    successful_tool_names: [],
+    session_successful_tools: ["edit"],
+    session_has_edit: true,
+    last_assistant_text: "Tests still failing, but the change looks right.",
+    tool_results: [
+      {
+        tool_name: "run",
+        status: "failed",
+        exit_code: 127,
+        result: "Command failed (exit 127): pytest -q\nbash: pytest: command not found",
+      },
+    ],
+  }
+  const result = with_capability_fixtures(
+    harness.testing,
+    verify_fail_overlay_mock(),
+    { _ -> convert_verify_fail_to_escalation(harness, info) },
+  )
+  assert(
+    result == nil,
+    "a missing-binary (exit 127) verify failure must never escalate; got ${json_stringify(result)}",
+  )
+  pin_escalate_on_verify_fail(harness.runtime, sid, nil)
+  reset_verify_fail_state(pick(harness, ["agent", "runtime"]), sid)
+}

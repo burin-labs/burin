@@ -1,0 +1,31 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { agent_look, agent_look_with_options } from "../../pipelines/lib/host/look"
+
+pipeline test_look_read_delivery_is_scoped_to_the_receiver(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "session", method: "changed_paths", unregistered_ok: true, result: []}],
+        { _ ->
+          const path = path_join(dir, "shared.go")
+          harness.fs.write_text(path, "package shared\nfunc Run() {}\n")
+          const params = {file: path, intent: "read", offset: 1, limit: 10}
+          const first = agent_look_with_options(harness, params, {conversation_id: "reader-one"})
+          const other = agent_look_with_options(harness, params, {conversation_id: "reader-two"})
+          assert(first.contains("func Run()"), "first receiver must get the source")
+          assert(other.contains("func Run()"), "a sibling must receive its own copy of the source")
+          const repeat = agent_look_with_options(harness, params, {conversation_id: "reader-one"})
+          assert(repeat.contains("already in the conversation above"), "own repeat may point back")
+          const anonymous = agent_look(harness, params)
+          const anonymous_repeat = agent_look(harness, params)
+          assert(
+            anonymous.contains("func Run()") && anonymous_repeat.contains("func Run()"),
+            "an unknown receiver must never be told that another conversation received the source",
+          )
+        },
+      )
+    },
+  )
+}

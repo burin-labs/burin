@@ -1,0 +1,586 @@
+{
+  "categories": [
+    {
+      "displayName": "Package managers",
+      "id": "packageManager"
+    },
+    {
+      "displayName": "Languages & runtimes",
+      "id": "runtime"
+    },
+    {
+      "displayName": "Build tools",
+      "id": "buildTool"
+    },
+    {
+      "displayName": "Version managers",
+      "id": "versionManager"
+    },
+    {
+      "displayName": "Containers & orchestration",
+      "id": "container"
+    },
+    {
+      "displayName": "Infrastructure & DevOps",
+      "id": "infrastructure"
+    },
+    {
+      "displayName": "Version control",
+      "id": "vcs"
+    },
+    {
+      "displayName": "Language servers",
+      "id": "languageServer"
+    },
+    {
+      "displayName": "Linters & formatters",
+      "id": "linter"
+    }
+  ],
+  "schemaVersion": 1,
+  "tools": [
+    {
+      "binaryName": "brew",
+      "category": "packageManager",
+      "checkCommand": "brew --version",
+      "displayName": "Homebrew",
+      "docsURL": "https://docs.brew.sh",
+      "id": "homebrew",
+      "installCommands": {
+        "linuxApt": "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"",
+        "macOS": "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
+      },
+      "installHint": "Install from https://brew.sh",
+      "versionRegex": "Homebrew\\s+([\\d.]+)"
+    },
+    {
+      "binaryName": "port",
+      "category": "packageManager",
+      "checkCommand": "port version",
+      "displayName": "MacPorts",
+      "docsURL": "https://guide.macports.org",
+      "id": "macports",
+      "installCommands": {},
+      "installHint": "Install from https://www.macports.org/install.php",
+      "versionRegex": "Version:\\s*([\\d.]+)"
+    },
+    {
+      "category": "runtime",
+      "checkCommand": "node --version",
+      "displayName": "Node.js",
+      "docsURL": "https://nodejs.org/en/docs",
+      "id": "node",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y nodejs",
+        "linuxPacman": "sudo pacman -S --noconfirm nodejs",
+        "macOS": "brew install node"
+      },
+      "installHint": "Install from https://nodejs.org or via your package manager",
+      "versionRegex": "v?([\\d.]+)"
+    },
+    {
+      "category": "runtime",
+      "checkCommand": "python3 --version",
+      "displayName": "Python 3",
+      "docsURL": "https://docs.python.org/3",
+      "id": "python3",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y python3 python3-pip python3-venv",
+        "linuxPacman": "sudo pacman -S --noconfirm python",
+        "macOS": "brew install python3"
+      },
+      "installHint": "Install Python 3 via your package manager",
+      "versionRegex": "Python\\s+([\\d.]+)"
+    },
+    {
+      "category": "runtime",
+      "checkCommand": "ruby --version",
+      "displayName": "Ruby",
+      "docsURL": "https://www.ruby-lang.org/en/documentation",
+      "id": "ruby",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y ruby-full",
+        "linuxPacman": "sudo pacman -S --noconfirm ruby",
+        "macOS": "brew install ruby"
+      },
+      "installHint": "Install Ruby via your package manager",
+      "versionRegex": "ruby\\s+([\\d.]+)"
+    },
+    {
+      "category": "runtime",
+      "checkCommand": "go version",
+      "displayName": "Go",
+      "docsURL": "https://go.dev/doc",
+      "id": "go",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y golang-go",
+        "linuxPacman": "sudo pacman -S --noconfirm go",
+        "macOS": "brew install go"
+      },
+      "installHint": "Install Go from https://go.dev/dl",
+      "versionRegex": "go([\\d.]+)"
+    },
+    {
+      "category": "runtime",
+      "checkCommand": "cargo --version",
+      "displayName": "Rust (Cargo)",
+      "docsURL": "https://doc.rust-lang.org",
+      "id": "cargo",
+      "installCommands": {
+        "generic": "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"
+      },
+      "installHint": "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh",
+      "versionRegex": "cargo\\s+([\\d.]+)"
+    },
+    {
+      "category": "runtime",
+      "checkCommand": "java --version",
+      "displayName": "Java",
+      "docsURL": "https://docs.oracle.com/en/java",
+      "id": "java",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y default-jdk",
+        "linuxPacman": "sudo pacman -S --noconfirm jdk-openjdk",
+        "macOS": "brew install openjdk"
+      },
+      "installHint": "Install a JDK via your package manager",
+      "versionRegex": "([\\d.]+)"
+    },
+    {
+      "category": "runtime",
+      "checkCommand": "swift --version",
+      "displayName": "Swift",
+      "docsURL": "https://www.swift.org/documentation",
+      "id": "swift",
+      "installCommands": {
+        "generic": "curl -fsSL https://download.swift.org/install.sh | bash",
+        "macOS": "xcode-select --install"
+      },
+      "installHint": "Install the Swift toolchain from https://swift.org/install",
+      "versionRegex": "Swift version ([\\d.]+)"
+    },
+    {
+      "category": "runtime",
+      "checkCommand": "dart --version",
+      "displayName": "Dart",
+      "docsURL": "https://dart.dev/guides",
+      "id": "dart",
+      "installCommands": {
+        "macOS": "brew install dart"
+      },
+      "installHint": "Install Dart from https://dart.dev/get-dart",
+      "versionRegex": "Dart SDK version:\\s*([\\d.]+)"
+    },
+    {
+      "category": "runtime",
+      "checkCommand": "php --version",
+      "displayName": "PHP",
+      "docsURL": "https://www.php.net/docs.php",
+      "id": "php",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y php-cli",
+        "linuxPacman": "sudo pacman -S --noconfirm php",
+        "macOS": "brew install php"
+      },
+      "installHint": "Install PHP via your package manager",
+      "versionRegex": "PHP\\s+([\\d.]+)"
+    },
+    {
+      "category": "runtime",
+      "checkCommand": "dotnet --version",
+      "displayName": ".NET",
+      "docsURL": "https://learn.microsoft.com/en-us/dotnet",
+      "id": "dotnet",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y dotnet-sdk-8.0",
+        "macOS": "brew install dotnet"
+      },
+      "installHint": "Install .NET from https://dotnet.microsoft.com",
+      "versionRegex": "([\\d.]+)"
+    },
+    {
+      "category": "versionManager",
+      "checkCommand": "bash -l -c 'nvm --version'",
+      "displayName": "nvm",
+      "docsURL": "https://github.com/nvm-sh/nvm",
+      "id": "nvm",
+      "installCommands": {
+        "generic": "curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash",
+        "macOS": "brew install nvm"
+      },
+      "installHint": "brew install nvm / curl install script on Linux",
+      "versionRegex": "([\\d.]+)"
+    },
+    {
+      "category": "versionManager",
+      "checkCommand": "pyenv --version",
+      "displayName": "pyenv",
+      "docsURL": "https://github.com/pyenv/pyenv",
+      "id": "pyenv",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y pyenv",
+        "linuxPacman": "sudo pacman -S --noconfirm pyenv",
+        "macOS": "brew install pyenv"
+      },
+      "installHint": "Install pyenv via your package manager",
+      "versionRegex": "pyenv\\s+([\\d.]+)"
+    },
+    {
+      "category": "versionManager",
+      "checkCommand": "rbenv --version",
+      "displayName": "rbenv",
+      "docsURL": "https://github.com/rbenv/rbenv",
+      "id": "rbenv",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y rbenv",
+        "linuxPacman": "sudo pacman -S --noconfirm rbenv",
+        "macOS": "brew install rbenv"
+      },
+      "installHint": "Install rbenv via your package manager",
+      "versionRegex": "rbenv\\s+([\\d.]+)"
+    },
+    {
+      "category": "versionManager",
+      "checkCommand": "rustup --version",
+      "displayName": "rustup",
+      "docsURL": "https://rustup.rs",
+      "id": "rustup",
+      "installCommands": {
+        "generic": "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y"
+      },
+      "installHint": "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh",
+      "versionRegex": "rustup\\s+([\\d.]+)"
+    },
+    {
+      "category": "versionManager",
+      "checkCommand": "bash -l -c 'sdk version'",
+      "displayName": "SDKMAN!",
+      "docsURL": "https://sdkman.io/usage",
+      "id": "sdkman",
+      "installCommands": {
+        "generic": "curl -s https://get.sdkman.io | bash"
+      },
+      "installHint": "curl -s https://get.sdkman.io | bash",
+      "versionRegex": "([\\d.]+)"
+    },
+    {
+      "category": "versionManager",
+      "checkCommand": "pipx --version",
+      "displayName": "pipx",
+      "docsURL": "https://pipx.pypa.io",
+      "id": "pipx",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y pipx",
+        "linuxPacman": "sudo pacman -S --noconfirm python-pipx",
+        "macOS": "brew install pipx"
+      },
+      "installHint": "Install pipx for per-tool Python installs",
+      "versionRegex": "([\\d.]+)"
+    },
+    {
+      "binaryName": "xcode-select",
+      "category": "buildTool",
+      "checkCommand": "xcode-select -p",
+      "displayName": "Xcode CLI Tools",
+      "docsURL": "https://developer.apple.com/xcode",
+      "id": "xcode-cli",
+      "installCommands": {
+        "macOS": "xcode-select --install"
+      },
+      "installHint": "xcode-select --install",
+      "versionRegex": "(.+)"
+    },
+    {
+      "category": "buildTool",
+      "checkCommand": "cmake --version",
+      "displayName": "CMake",
+      "docsURL": "https://cmake.org/documentation",
+      "id": "cmake",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y cmake",
+        "linuxPacman": "sudo pacman -S --noconfirm cmake",
+        "macOS": "brew install cmake"
+      },
+      "installHint": "Install CMake via your package manager",
+      "versionRegex": "cmake version ([\\d.]+)"
+    },
+    {
+      "category": "buildTool",
+      "checkCommand": "make --version",
+      "displayName": "Make",
+      "id": "make",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y build-essential",
+        "linuxPacman": "sudo pacman -S --noconfirm make"
+      },
+      "installHint": "Install GNU Make (usually via build-essential / Xcode CLI Tools)",
+      "versionRegex": "GNU Make ([\\d.]+)"
+    },
+    {
+      "category": "container",
+      "checkCommand": "docker --version",
+      "displayName": "Docker",
+      "docsURL": "https://docs.docker.com",
+      "id": "docker",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y docker.io",
+        "linuxPacman": "sudo pacman -S --noconfirm docker"
+      },
+      "installHint": "Install Docker from https://docker.com",
+      "versionRegex": "Docker version ([\\d.]+)"
+    },
+    {
+      "category": "container",
+      "checkCommand": "podman --version",
+      "displayName": "Podman",
+      "docsURL": "https://podman.io/docs",
+      "id": "podman",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y podman",
+        "linuxPacman": "sudo pacman -S --noconfirm podman",
+        "macOS": "brew install podman"
+      },
+      "installHint": "Install Podman via your package manager",
+      "versionRegex": "podman version ([\\d.]+)"
+    },
+    {
+      "category": "container",
+      "checkCommand": "kubectl version --client --short",
+      "displayName": "kubectl",
+      "docsURL": "https://kubernetes.io/docs/reference/kubectl",
+      "id": "kubectl",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y kubectl",
+        "linuxPacman": "sudo pacman -S --noconfirm kubectl",
+        "macOS": "brew install kubectl"
+      },
+      "installHint": "Install kubectl via your package manager",
+      "versionRegex": "v([\\d.]+)"
+    },
+    {
+      "category": "container",
+      "checkCommand": "helm version --short",
+      "displayName": "Helm",
+      "docsURL": "https://helm.sh/docs",
+      "id": "helm",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y helm",
+        "linuxPacman": "sudo pacman -S --noconfirm helm",
+        "macOS": "brew install helm"
+      },
+      "installHint": "Install Helm via your package manager",
+      "versionRegex": "v([\\d.]+)"
+    },
+    {
+      "category": "container",
+      "checkCommand": "minikube version --short",
+      "displayName": "Minikube",
+      "docsURL": "https://minikube.sigs.k8s.io/docs",
+      "id": "minikube",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y minikube",
+        "linuxPacman": "sudo pacman -S --noconfirm minikube",
+        "macOS": "brew install minikube"
+      },
+      "installHint": "Install Minikube via your package manager",
+      "versionRegex": "v([\\d.]+)"
+    },
+    {
+      "category": "infrastructure",
+      "checkCommand": "terraform --version",
+      "displayName": "Terraform",
+      "docsURL": "https://developer.hashicorp.com/terraform/docs",
+      "id": "terraform",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y terraform",
+        "linuxPacman": "sudo pacman -S --noconfirm terraform",
+        "macOS": "brew install terraform"
+      },
+      "installHint": "Install Terraform via your package manager",
+      "versionRegex": "Terraform v([\\d.]+)"
+    },
+    {
+      "category": "infrastructure",
+      "checkCommand": "aws --version",
+      "displayName": "AWS CLI",
+      "docsURL": "https://docs.aws.amazon.com/cli",
+      "id": "aws",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y awscli",
+        "linuxPacman": "sudo pacman -S --noconfirm aws-cli",
+        "macOS": "brew install awscli"
+      },
+      "installHint": "Install the AWS CLI via your package manager",
+      "versionRegex": "aws-cli/([\\d.]+)"
+    },
+    {
+      "category": "infrastructure",
+      "checkCommand": "gcloud --version 2>&1 | head -1",
+      "displayName": "Google Cloud CLI",
+      "docsURL": "https://cloud.google.com/sdk/docs",
+      "id": "gcloud",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y google-cloud-cli",
+        "macOS": "brew install --cask google-cloud-sdk"
+      },
+      "installHint": "Install the Google Cloud CLI from https://cloud.google.com/sdk/docs/install",
+      "versionRegex": "([\\d.]+)"
+    },
+    {
+      "category": "vcs",
+      "checkCommand": "git --version",
+      "displayName": "Git",
+      "docsURL": "https://git-scm.com/doc",
+      "id": "git",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y git",
+        "linuxPacman": "sudo pacman -S --noconfirm git",
+        "macOS": "brew install git"
+      },
+      "installHint": "Install Git via your package manager",
+      "versionRegex": "git version ([\\d.]+)"
+    },
+    {
+      "category": "languageServer",
+      "checkCommand": "pylsp --version",
+      "displayName": "Python LSP Server (pylsp)",
+      "docsURL": "https://github.com/python-lsp/python-lsp-server",
+      "id": "pylsp",
+      "installCommands": {
+        "generic": "pip install --user python-lsp-server",
+        "linuxApt": "pipx install \"python-lsp-server[all]\"",
+        "macOS": "brew install python-lsp-server"
+      },
+      "installHint": "pipx install python-lsp-server[all]",
+      "versionRegex": "([\\d.]+)"
+    },
+    {
+      "category": "languageServer",
+      "checkCommand": "typescript-language-server --version",
+      "displayName": "TypeScript Language Server",
+      "docsURL": "https://github.com/typescript-language-server/typescript-language-server",
+      "id": "typescript-language-server",
+      "installCommands": {
+        "generic": "npm install -g typescript-language-server typescript"
+      },
+      "installHint": "npm i -g typescript-language-server typescript",
+      "versionRegex": "([\\d.]+)"
+    },
+    {
+      "category": "languageServer",
+      "checkCommand": "gopls version",
+      "displayName": "gopls",
+      "docsURL": "https://pkg.go.dev/golang.org/x/tools/gopls",
+      "id": "gopls",
+      "installCommands": {
+        "generic": "go install golang.org/x/tools/gopls@latest",
+        "macOS": "brew install gopls"
+      },
+      "installHint": "go install golang.org/x/tools/gopls@latest",
+      "versionRegex": "v([\\d.]+)"
+    },
+    {
+      "category": "languageServer",
+      "checkCommand": "rust-analyzer --version",
+      "displayName": "rust-analyzer",
+      "docsURL": "https://rust-analyzer.github.io",
+      "id": "rust-analyzer",
+      "installCommands": {
+        "generic": "rustup component add rust-analyzer",
+        "macOS": "brew install rust-analyzer"
+      },
+      "installHint": "rustup component add rust-analyzer",
+      "versionRegex": "([\\d.]+)"
+    },
+    {
+      "category": "languageServer",
+      "checkCommand": "sourcekit-lsp --help",
+      "displayName": "SourceKit-LSP",
+      "docsURL": "https://github.com/apple/sourcekit-lsp",
+      "id": "sourcekit-lsp",
+      "installCommands": {
+        "macOS": "xcode-select --install"
+      },
+      "installHint": "Bundled with Xcode on macOS / swift.org toolchain on Linux",
+      "versionRegex": "(OVERVIEW)"
+    },
+    {
+      "category": "languageServer",
+      "checkCommand": "clangd --version",
+      "displayName": "clangd",
+      "docsURL": "https://clangd.llvm.org",
+      "id": "clangd",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y clangd",
+        "linuxPacman": "sudo pacman -S --noconfirm clang",
+        "macOS": "brew install llvm"
+      },
+      "installHint": "Install clangd via your package manager",
+      "versionRegex": "clangd version ([\\d.]+)"
+    },
+    {
+      "category": "languageServer",
+      "checkCommand": "zls --version",
+      "displayName": "Zig Language Server (zls)",
+      "docsURL": "https://github.com/zigtools/zls",
+      "id": "zls",
+      "installCommands": {
+        "macOS": "brew install zls"
+      },
+      "installHint": "Install zls via your package manager or build from source",
+      "versionRegex": "([\\d.]+)"
+    },
+    {
+      "category": "languageServer",
+      "checkCommand": "bash-language-server --version",
+      "displayName": "bash-language-server",
+      "docsURL": "https://github.com/bash-lsp/bash-language-server",
+      "id": "bash-language-server",
+      "installCommands": {
+        "generic": "npm install -g bash-language-server"
+      },
+      "installHint": "npm i -g bash-language-server",
+      "versionRegex": "([\\d.]+)"
+    },
+    {
+      "category": "languageServer",
+      "checkCommand": "harn-lsp --version",
+      "displayName": "Harn Language Server",
+      "docsURL": "https://github.com/burin-labs/harn",
+      "id": "harn-lsp",
+      "installCommands": {
+        "generic": "cargo install --path $HOME/projects/harn/harn-lsp"
+      },
+      "installHint": "Bundled with Burin; can also be built from the harn repo via cargo install",
+      "versionRegex": "([\\d.]+)"
+    },
+    {
+      "category": "linter",
+      "checkCommand": "ruff --version",
+      "displayName": "Ruff",
+      "docsURL": "https://docs.astral.sh/ruff",
+      "id": "ruff",
+      "installCommands": {
+        "generic": "pip install --user ruff",
+        "linuxApt": "pipx install ruff",
+        "macOS": "brew install ruff"
+      },
+      "installHint": "pipx install ruff",
+      "versionRegex": "ruff\\s+([\\d.]+)"
+    },
+    {
+      "category": "linter",
+      "checkCommand": "shellcheck --version",
+      "displayName": "ShellCheck",
+      "docsURL": "https://www.shellcheck.net",
+      "id": "shellcheck",
+      "installCommands": {
+        "linuxApt": "sudo apt install -y shellcheck",
+        "linuxPacman": "sudo pacman -S --noconfirm shellcheck",
+        "macOS": "brew install shellcheck"
+      },
+      "installHint": "Install ShellCheck via your package manager",
+      "versionRegex": "version:\\s*([\\d.]+)"
+    }
+  ]
+}

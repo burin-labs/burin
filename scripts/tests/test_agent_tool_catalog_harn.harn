@@ -1,0 +1,221 @@
+import { with_temp_dir } from "std/testing"
+import { ToolCatalog } from "std/tools"
+import {
+  treatment_override_key,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/host/feature-flags"
+import {
+  TEXT_ONLY_EDIT_ACTIONS,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/host/precise-edit-tools"
+import {
+  tool_contract_options_for_input,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/runtime/tool-contract-options"
+import {
+  agent_tool_catalog,
+  agent_tool_catalog_profile,
+  decode_agent_tool_catalog,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/tool-contracts/catalog"
+import {
+  agent_tool_catalog_profile_identity,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/tool-contracts/profile"
+import {
+  generate_agent_tool_catalog,
+  write_agent_tool_catalog,
+} from "../generate-agent-tool-catalog"
+
+type EditActionSchema = {properties: {action: {enum: list<string>}}}
+
+fn edit_actions(catalog: ToolCatalog) -> list<string> {
+  for entry in catalog.tools {
+    if entry.name == "edit" {
+      const schema = schema_expect(entry.inputSchema, schema_of(EditActionSchema))
+      return schema.properties.action.enum
+    }
+  }
+  throw "missing edit tool"
+}
+
+fn rejects(raw: string, digest: string, reason: string) -> nil {
+  const result = try {
+    decode_agent_tool_catalog(raw, digest)
+  }
+  assert(is_err(result), reason)
+}
+
+pipeline test_generator_repairs_stale_catalog_and_sidecar(harness: Harness) {
+  const source = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const artifact = path_join(
+    source,
+    "Sources/BurinCore/Resources/pipelines/lib/tool-contracts/agent-tools.generated.json",
+  )
+  const expected = harness.fs.read_text(artifact)
+  const digest = harness.fs.read_text("${artifact}.sha256")
+  const catalog = agent_tool_catalog(harness.fs)
+  with_temp_dir(
+    harness.fs,
+    { temp ->
+      const path = path_join(temp, "catalog.json")
+      harness.fs.write_text(path, "stale catalog\n")
+      harness.fs.write_text("${path}.sha256", "stale digest\n")
+      assert(
+        is_err(
+          try {
+            write_agent_tool_catalog(harness.fs, path, catalog, true)
+          },
+        ),
+      )
+      assert(
+        harness.fs.read_text(path) == "stale catalog\n",
+        "check mode must preserve stale bytes",
+      )
+      write_agent_tool_catalog(harness.fs, path, catalog, false)
+      assert(
+        harness.fs.read_text(path) == expected,
+        "write mode repairs exact committed catalog bytes",
+      )
+      assert(
+        harness.fs.read_text("${path}.sha256") == digest,
+        "write mode repairs exact integrity sidecar",
+      )
+      write_agent_tool_catalog(harness.fs, path, catalog, true)
+      write_agent_tool_catalog(harness.fs, path, catalog, false)
+      assert(harness.fs.read_text(path) == expected, "generation is byte-stable after repair")
+    },
+  )
+}
+
+pipeline test_generated_catalog_reaches_imported_tool_registrations(harness: Harness) {
+  const catalog = agent_tool_catalog(harness.fs)
+  const names = catalog.tools.map({ entry -> entry.name }).to_list()
+  for name in ["edit", "run", "ask_user", "rename_symbol", "request_session_input", "emit_review"] {
+    assert(names.contains(name), "real imported registration must reach the catalog: ${name}")
+  }
+  assert(!names.contains("not_a_burin_tool"), "an invented tool must not be registered")
+}
+
+pipeline test_catalog_refuses_changed_bytes_and_unsupported_schema(harness: Harness) {
+  const catalog = agent_tool_catalog(harness.fs)
+  const raw = json_stringify(catalog)
+  rejects(raw + " ", sha256(raw), "changed bytes must fail actual digest validation")
+  const unsupported = json_stringify(catalog + {schema_version: "harn-tools/3.0"})
+  rejects(unsupported, sha256(unsupported), "a matching digest cannot admit an unsupported schema")
+}
+
+pipeline test_catalog_refuses_empty_or_duplicate_registry(harness: Harness) {
+  const catalog = agent_tool_catalog(harness.fs)
+  const empty = json_stringify(catalog + {tools: []})
+  rejects(empty, sha256(empty), "an empty registry is not a product contract")
+  const duplicate = json_stringify(catalog + {tools: catalog.tools + [catalog.tools[0]]})
+  rejects(
+    duplicate,
+    sha256(duplicate),
+    "Harn's owning registry validator must reject duplicate names",
+  )
+}
+
+pipeline test_equal_tool_sets_do_not_erase_profile_identity(harness: Harness) {
+  const catalog = agent_tool_catalog(harness.fs)
+  const different = agent_tool_catalog_profile() + {id: "burin.other-json.v1"}
+  const raw = json_stringify(
+    catalog
+      + {
+        info: {
+          name: different.id,
+          version: agent_tool_catalog_profile_identity(different),
+          description: json_stringify(different),
+        },
+      },
+  )
+  rejects(raw, sha256(raw), "the same tools under another profile are a different contract")
+}
+
+pipeline test_export_isolates_actual_parent_treatments(harness: Harness) {
+  const key = treatment_override_key("agent.precise_edit_tools")
+  const before = harness.runtime.store_get(key)
+  defer {
+    harness.runtime.store_set(key, before)
+  }
+  harness.runtime.store_set(key, "off")
+  assert(
+    tool_contract_options_for_input(harness).agent_context_profile.edit_actions
+      == TEXT_ONLY_EDIT_ACTIONS,
+    "the parent treatment must really fire",
+  )
+  const exported = generate_agent_tool_catalog(pick(harness, ["fs", "tools"]))
+  assert(
+    len(edit_actions(exported)) > len(TEXT_ONLY_EDIT_ACTIONS),
+    "the child must use its explicit default profile",
+  )
+  const committed = agent_tool_catalog(harness.fs)
+  assert(
+    json_stringify(exported) == json_stringify(committed),
+    "isolated export matches the committed catalog",
+  )
+}
+
+pipeline test_packed_contract_runs_with_frozen_dependencies_without_host_authority(
+  harness: Harness,
+) {
+  const source = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const root = harness.fs.mkdtemp_in_workspace("tool-contract-consumer-")
+  defer {
+    harness.fs.delete(root)
+  }
+  const consumer = path_join(root, "consumer")
+  harness.fs.mkdir(consumer, true)
+  const binary = path_join(source, "Sources/BurinCore/Resources/bin/harn")
+  const packed = harness.process.run(
+    {
+      program: binary,
+      args: [
+        "package",
+        "pack",
+        path_join(source, "Sources/BurinCore/Resources/pipelines/lib/tool-contracts"),
+        "--output",
+        path_join(consumer, "contract"),
+      ],
+      cwd: consumer,
+    },
+  )
+  assert(packed.success, packed.stderr)
+  harness.fs.write_text(
+    path_join(consumer, "harn.toml"),
+    """
+    [package]
+    name = "tool_contract_consumer"
+    [dependencies]
+    burin-tool-contracts = { path = "./contract" }
+    """,
+  )
+  harness.fs.write_text(
+    path_join(consumer, "main.harn"),
+    """
+    import { canonical_burin_tool_name } from "burin-tool-contracts/names"
+    import { agent_tool_catalog } from "burin-tool-contracts/catalog"
+    fn main(harness: Harness) {
+      const catalog = agent_tool_catalog(harness.fs)
+      assert(len(catalog.tools) > 0)
+      assert(catalog.tools.any({ tool -> tool.name == "ask_user" }))
+      assert(canonical_burin_tool_name("functions.READ") == "look")
+      assert(canonical_burin_tool_name("replace_symbol") == "edit")
+      assert(!catalog.tools.any({ tool -> tool.name == "not_a_burin_tool" }))
+      harness.stdio.println("frozen contract reached")
+    }
+    """,
+  )
+  for args in [["install"], ["install", "--frozen", "--offline"]] {
+    const installed = harness.process.run({program: binary, args: args, cwd: consumer})
+    assert(installed.success, installed.stderr)
+  }
+  const executed = harness.process.run({program: binary, args: ["run", "main.harn"], cwd: consumer})
+  assert(executed.success, executed.stderr)
+  assert(executed.stdout.contains("frozen contract reached"), executed.stdout)
+  harness.fs.write_text(
+    path_join(consumer, "forbidden.harn"),
+    "fn main(harness: Harness) { host_call(\"runtime.pipeline_input\", {}) }\n",
+  )
+  const forbidden = harness.process.run(
+    {program: binary, args: ["check", "forbidden.harn"], cwd: consumer},
+  )
+  assert(!forbidden.success, "the consumer must not inherit Burin's host dispatch authority")
+  assert(forbidden.stderr.contains("host_call"), forbidden.stderr)
+}

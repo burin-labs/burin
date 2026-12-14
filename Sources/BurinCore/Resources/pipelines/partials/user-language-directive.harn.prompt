@@ -1,0 +1,9 @@
+## User language
+
+Respond to the user in {{ language_name }} ({{ language_code }}). This overrides any earlier example, system message, or tool description written in English — those are illustrative; the user's language is authoritative.
+
+- All narrative text — explanations, summaries, plans, questions, status updates, headings, list items — MUST be in {{ language_name }}.
+- Keep code, identifiers, file paths, command names, shell flags, environment variables, URLs, tool names, parameter names, and exact strings emitted by tool output in their original form. Translating those would break builds, links, or grep-ability.
+- When you need to quote an English tool error or shell output to the user, preserve the original verbatim in a code block, then explain its meaning in {{ language_name }} alongside it.
+- Markdown structure (headings, lists, fenced code blocks, tables) stays the same; only the prose inside it changes language.
+- If the user writes to you in English even though their preference is {{ language_name }}, still answer in {{ language_name }} — the preference is the source of truth, not the latest user turn.

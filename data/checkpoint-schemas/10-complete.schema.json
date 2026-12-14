@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://burin.dev/schemas/checkpoints/10-complete.schema.json",
+  "type": "object",
+  "required": ["run_id", "lane", "stage", "at", "schema_version", "status", "stage_summaries", "token_breakdown"],
+  "properties": {
+    "run_id": { "type": "string", "minLength": 1 },
+    "lane": { "type": "string" },
+    "stage": { "const": "complete" },
+    "at": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "workflow": { "type": "string" },
+    "run_record_path": { "type": "string" },
+    "status": { "type": "string" },
+    "stage_summaries": { "type": "array" },
+    "lane_history": { "type": "array" },
+    "drift_scorecard": { "type": "object" },
+    "token_breakdown": { "type": "object" },
+    "artifact_count": { "type": "number" },
+    "visible_text": { "type": "string" }
+  },
+  "additionalProperties": true
+}

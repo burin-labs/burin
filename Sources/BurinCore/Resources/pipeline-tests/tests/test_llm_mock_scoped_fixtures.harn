@@ -1,0 +1,321 @@
+import { agent_loop } from "std/agent/loop"
+import { with_llm_mocks } from "std/testing"
+import { install_llm_mock_fixture_text } from "../../pipelines/lib/runtime/llm-mock-fixtures"
+
+fn run_tui_reply_fixture(harness: Harness, fixture: string) -> dict {
+  return with_llm_mocks(
+    harness.llm,
+    [],
+    { _ ->
+      install_llm_mock_fixture_text(pick(harness, ["obs", "llm"]), fixture)
+      return agent_loop(
+        harness,
+        "Reply with TUI_SMOKE_REPLY.",
+        nil,
+        {
+          provider: "mock",
+          model: "tui-smoke",
+          loop_until_done: true,
+          max_iterations: 2,
+          max_nudges: 0,
+          done_sentinel: "##DONE##",
+          final_wrapup: false,
+          verify_completion_judge: {provider: "mock", model: "tui-smoke", max_invocations: 1},
+        },
+      )
+    },
+  )
+}
+
+pipeline test_tui_smoke_fixture_publishes_only_after_completion_approval(harness: Harness) {
+  // The checked-in fixture is read as-is: it is the file the native smoke drives.
+  const fixture = harness.fs.read_text("fixtures/tui-smoke-reply.jsonl")
+  const result = run_tui_reply_fixture(harness, fixture)
+  assert(
+    result.visible_text.contains("TUI_SMOKE_REPLY"),
+    "the native smoke fixture must admit its reply; stop_reason=${result.stop_reason}",
+  )
+  assert(result.completion_judge.invocations == 1, "completion approval must actually run")
+  assert(result.completion_judge.vetoes == 0, "the authored completion verdict must approve")
+}
+
+pipeline test_tui_smoke_fixture_withholds_reply_without_completion_verdict(harness: Harness) {
+  const fixture = harness.fs.read_text("fixtures/tui-smoke-reply.jsonl").split("\n").filter(
+    { line -> !line.contains("\"scope\":\"completion.judge\"") },
+  )
+    .join("\n")
+  const result = run_tui_reply_fixture(harness, fixture)
+  assert(result.completion_judge.invocations == 1, "the invalid judge response must be reached")
+  assert(result.stop_reason == "completion_judge_error", "a missing verdict must fail closed")
+  assert(result.visible_text == "", "an unapproved actor reply must stay withheld")
+}
+
+/**
+ * A versioned fixture whose only substantive entry is authored for the main
+ * agent turn, matching on the task phrase the way a real host test does. The
+ * `default` bucket holds nothing, so any auxiliary call that reaches the main
+ * entry has stolen it.
+ */
+fn main_turn_fixture() -> string {
+  const header = "{\"schemaVersion\":1,\"strictScopes\":true}"
+  const main_entry =
+    "{\"id\":\"main\",\"scope\":\"agent.main\",\"consume\":\"once\",\"match\":\"*rename the widget helper*\",\"text\":\"main turn reply\"}"
+  return "${header}\n${main_entry}\n"
+}
+
+/**
+ * bc#4969 regression. Burin's fixture loader used to enqueue each JSONL line
+ * through the legacy v0 `llm_mock(dict)` builtin, which drops the versioned
+ * contract: the `{"schemaVersion":...}` header was queued as if it were a
+ * response entry, and every `scope` was flattened into the shared `default`
+ * bucket. An auxiliary pipeline call (task-intent classifier and siblings)
+ * then matched first and consumed the fixture the author wrote for the main
+ * turn, so the main turn ran with no fixture and its tool call never fired.
+ *
+ * Falsifier: if the loader still flattened scopes, the auxiliary call below
+ * would return "main turn reply" and the main-turn call would find nothing.
+ */
+pipeline test_auxiliary_call_cannot_consume_main_turn_fixture(harness: Harness, task: any) {
+  with_llm_mocks(
+    harness.llm,
+    [],
+    { _ ->
+      install_llm_mock_fixture_text(pick(harness, ["obs", "llm"]), main_turn_fixture())
+      // An auxiliary classifier call. It carries a Burin auxiliary scope and
+      // must not be able to reach the `agent.main` bucket.
+      const stolen = try {
+        harness.llm.call(
+          "Classify this task: rename the widget helper",
+          nil,
+          {provider: "mock", mock_scope: "burin.classify.task_intent"},
+        )
+      } catch {
+        nil
+      }
+      assert(
+        stolen == nil,
+        "auxiliary call must not consume the agent.main fixture; got ${to_string(stolen?.text ?? "")}",
+      )
+      // The main turn still finds its fixture intact.
+      const main_reply = harness.llm.call(
+        "Please rename the widget helper in src/widget.py",
+        nil,
+        {provider: "mock", mock_scope: "agent.main"},
+      )
+      assert(
+        main_reply.text == "main turn reply",
+        "main turn must still consume its own fixture; got ${main_reply.text}",
+      )
+    },
+  )
+}
+
+/**
+ * The version header carries contract metadata, not a response. The legacy
+ * per-line loader enqueued it as a matchable entry, so the first model call of
+ * every run consumed an empty response before any authored entry was reached.
+ */
+pipeline test_version_header_is_not_a_response_entry(harness: Harness, task: any) {
+  with_llm_mocks(
+    harness.llm,
+    [],
+    { _ ->
+      const installed = install_llm_mock_fixture_text(
+        pick(harness, ["obs", "llm"]),
+        main_turn_fixture(),
+      )
+      assert(
+        installed == 1,
+        "the header is metadata, not a response; expected 1 entry, got ${installed}",
+      )
+    },
+  )
+}
+
+/**
+ * Under `strictScopes` an unmatched call is a hard error rather than a silent
+ * fall-through to a generated placeholder response. Silent fall-through is
+ * what made bc#4969 read as a product failure instead of a fixture failure.
+ */
+pipeline test_unmatched_scope_fails_loudly(harness: Harness, task: any) {
+  with_llm_mocks(
+    harness.llm,
+    [],
+    { _ ->
+      install_llm_mock_fixture_text(pick(harness, ["obs", "llm"]), main_turn_fixture())
+      let failed = false
+      const _ = try {
+        harness.llm.call(
+          "Summarize this notification",
+          nil,
+          {provider: "mock", mock_scope: "burin.notification_summary"},
+        )
+      } catch {
+        failed = true
+        nil
+      }
+      assert(failed, "an unmatched strict-scope call must raise, not return a placeholder")
+    },
+  )
+}
+
+/**
+ * The shared `default` bucket stays reachable from an auxiliary scope, so a
+ * fixture author can still write one broad absorber instead of one entry per
+ * auxiliary purpose. `strictScopes` is off here, which is the v0-compatible
+ * default.
+ */
+pipeline test_auxiliary_scope_falls_through_to_default_bucket(harness: Harness, task: any) {
+  with_llm_mocks(
+    harness.llm,
+    [],
+    { _ ->
+      const fixture =
+        "{\"schemaVersion\":1,\"strictScopes\":false}\n{\"id\":\"absorber\",\"scope\":\"default\",\"consume\":\"sticky\",\"match\":\"*\",\"text\":\"generic\"}\n{\"id\":\"main\",\"scope\":\"agent.main\",\"consume\":\"once\",\"match\":\"*\",\"text\":\"main turn reply\"}\n"
+      install_llm_mock_fixture_text(pick(harness, ["obs", "llm"]), fixture)
+      // Two different auxiliary purposes both absorb from `default`, and the
+      // sticky entry survives both, so neither can drain the main entry.
+      const first = harness.llm.call(
+        "classify",
+        nil,
+        {provider: "mock", mock_scope: "burin.classify.task_intent"},
+      )
+      const second = harness.llm.call(
+        "enrich",
+        nil,
+        {provider: "mock", mock_scope: "burin.context.enrichment"},
+      )
+      assert(
+        first.text == "generic" && second.text == "generic",
+        "auxiliary scopes must fall through to the shared default bucket",
+      )
+      const main_reply = harness.llm.call(
+        "do the task",
+        nil,
+        {provider: "mock", mock_scope: "agent.main"},
+      )
+      assert(
+        main_reply.text == "main turn reply",
+        "the main-turn entry must survive any number of auxiliary calls; got ${main_reply.text}",
+      )
+    },
+  )
+}
+
+/**
+ * A blank scope must be rejected, not silently treated as absent. An empty
+ * string is the shape a fixture generator produces when it means "no scope",
+ * and quietly reading it as the `default` bucket would put a main-turn
+ * response back in the shared bucket with no diagnostic — the exact silent
+ * degradation this contract exists to remove.
+ */
+pipeline test_blank_scope_is_rejected_not_treated_as_absent(harness: Harness, task: any) {
+  with_llm_mocks(
+    harness.llm,
+    [],
+    { _ ->
+      let fixture_failed = false
+      const _ = try {
+        install_llm_mock_fixture_text(
+          pick(harness, ["obs", "llm"]),
+          "{\"schemaVersion\":1,\"strictScopes\":false}\n{\"id\":\"a\",\"scope\":\"\",\"consume\":\"sticky\",\"match\":\"*\",\"text\":\"x\"}\n",
+        )
+      } catch {
+        fixture_failed = true
+        nil
+      }
+      assert(
+        fixture_failed,
+        "a blank fixture `scope` must raise, not fall back to the default bucket",
+      )
+      install_llm_mock_fixture_text(
+        pick(harness, ["obs", "llm"]),
+        "{\"schemaVersion\":1,\"strictScopes\":false}\n{\"id\":\"b\",\"scope\":\"default\",\"consume\":\"sticky\",\"match\":\"*\",\"text\":\"OK\"}\n",
+      )
+      let call_failed = false
+      const _ = try {
+        harness.llm.call("probe", nil, {provider: "mock", mock_scope: ""})
+      } catch {
+        call_failed = true
+        nil
+      }
+      assert(
+        call_failed,
+        "a blank `mock_scope` on a call must raise, not resolve to the default scope",
+      )
+    },
+  )
+}
+
+/**
+ * Every v1 entry must declare `consume`. Leaving it implicit is how an entry
+ * meant to answer one call silently becomes reusable, or vice versa.
+ */
+pipeline test_v1_entry_requires_consume(harness: Harness, task: any) {
+  with_llm_mocks(
+    harness.llm,
+    [],
+    { _ ->
+      let failed = false
+      const _ = try {
+        install_llm_mock_fixture_text(
+          pick(harness, ["obs", "llm"]),
+          "{\"schemaVersion\":1,\"strictScopes\":false}\n{\"id\":\"a\",\"scope\":\"default\",\"match\":\"*\",\"text\":\"x\"}\n",
+        )
+      } catch {
+        failed = true
+        nil
+      }
+      assert(failed, "a v1 entry without `consume` must raise at load")
+    },
+  )
+}
+
+/**
+ * v0 fixtures — no header, no scopes — must keep replaying exactly as before,
+ * so every existing mock test stays valid without an edit.
+ */
+pipeline test_unversioned_fixture_keeps_fifo_behavior(harness: Harness, task: any) {
+  with_llm_mocks(
+    harness.llm,
+    [],
+    { _ ->
+      const installed = install_llm_mock_fixture_text(
+        pick(harness, ["obs", "llm"]),
+        "{\"text\":\"first reply\"}\n{\"text\":\"second reply\"}\n",
+      )
+      assert(installed == 2, "unversioned fixtures enqueue every line; got ${installed}")
+      const first = harness.llm.call("first", nil, {provider: "mock"})
+      const second = harness.llm.call("second", nil, {provider: "mock"})
+      assert(
+        first.text == "first reply" && second.text == "second reply",
+        "v0 FIFO replay must be unchanged",
+      )
+    },
+  )
+}
+
+/**
+ * A malformed fixture must fail at load instead of silently replaying a
+ * partial queue. A skipped line shifts every later FIFO response by one, which
+ * is the same silent-desync failure mode as a stolen scope.
+ */
+pipeline test_malformed_fixture_line_fails_loudly(harness: Harness, task: any) {
+  with_llm_mocks(
+    harness.llm,
+    [],
+    { _ ->
+      let failed = false
+      const _ = try {
+        install_llm_mock_fixture_text(
+          pick(harness, ["obs", "llm"]),
+          "{\"text\":\"first reply\"}\nnot-json\n",
+        )
+      } catch {
+        failed = true
+        nil
+      }
+      assert(failed, "an invalid JSONL line must raise at load, not be skipped")
+    },
+  )
+}

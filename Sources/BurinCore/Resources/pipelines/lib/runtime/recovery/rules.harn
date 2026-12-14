@@ -1,0 +1,41 @@
+import { stop_policy_resolved_variant } from "../../host/feature-flags"
+
+pub type StopVariant = "off" \
+  | "reverify" \
+  | "reverify_on_forced_stop" \
+  | "verify_repair" \
+  | "escalate_single"
+
+/** These rules stay distinct even when they allow the same next action. */
+pub struct StopRules {
+  variant: StopVariant
+  reverify_enabled: bool
+  verify_repair_enabled: bool
+  escalation_enabled: bool
+}
+
+pub fn stop_policy_flag_key() -> string {
+  return "agent.stop_policy"
+}
+
+pub fn stop_policy_variant(harness: Harness) -> StopVariant {
+  return known_variant(stop_policy_resolved_variant(harness))
+}
+
+fn known_variant(value: string) -> StopVariant {
+  const normalized = value.trim()
+  if is_ok(schema_parse(normalized, schema_of(StopVariant))) {
+    return schema_expect(normalized, schema_of(StopVariant))
+  }
+  return "off"
+}
+
+pub fn stop_policy_routing(variant: string) -> StopRules {
+  const resolved = known_variant(variant)
+  return StopRules {
+    variant: resolved,
+    reverify_enabled: resolved == "reverify",
+    verify_repair_enabled: resolved == "verify_repair",
+    escalation_enabled: resolved == "escalate_single",
+  }
+}

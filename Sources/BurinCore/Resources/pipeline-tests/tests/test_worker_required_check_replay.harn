@@ -1,0 +1,115 @@
+// Replays the tool-call shape of the measured run in which every pool worker
+// ended `unverified / no_check_evidence`: the worker ran its tests only as
+// variants (another discover root, a module list piped to tail, a background
+// run read back with wait_command), none equal to the declared check, then
+// stopped. Its receipt carried `required_checks: []`, so nothing the pool
+// could read proved or refuted the work. With the check declared as a
+// required check, the receipt carries the gate's own reading of it.
+//
+// The measured run declared `python -m unittest discover -s tests`; this
+// replay uses `python3`, which every test host has.
+import { with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { completion_receipt_for_session } from "../../pipelines/lib/runtime/completion-receipt"
+import { burin_completion_verification_gate } from "../../pipelines/lib/runtime/workflow/mod"
+import { fixture_repo, with_repository } from "./repository_commit_checks_test_helpers"
+
+const DECLARED_CHECK = "python3 -m unittest discover -s tests"
+
+fn ran(command: string, content: string) -> dict {
+  return {role: "tool", name: "run", command: command, content: content}
+}
+
+/** The worker's transcript: one write, then its tests run only as variants. */
+fn variant_transcript() -> list {
+  const green = "Ran 3 tests in 0.004s\n\nOK"
+  return [
+    {role: "tool", name: "edit", content: "Updated sqlglot/dialects/duckdb.py"},
+    ran(
+      "python3 -m unittest discover -s tests -t .",
+      "Command succeeded: python3 -m unittest discover -s tests -t .\n${green}",
+    ),
+    ran(
+      "python3 -m unittest tests.dialects.test_duckdb tests.dialects.test_snowflake 2>&1 | tail -15",
+      "Command succeeded: python3 -m unittest tests.dialects.test_duckdb tests.dialects.test_snowflake 2>&1 | tail -15\n${green}",
+    ),
+    ran(
+      "python3 -m unittest discover -s tests",
+      "Command moved to the background as handle bg-1. Call wait_command to read it.",
+    ),
+    {role: "tool", name: "wait_command", content: "Command succeeded (handle bg-1)\n${green}"},
+    {role: "assistant", content: "Fixed the dialects. <done>${done_sentinel()}</done>"},
+  ]
+}
+
+fn replay(harness: Harness, test_body: string, input: dict, sid: string) -> any {
+  return with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = fixture_repo(harness, root, "")
+      harness.fs.mkdir(path_join(repo, "tests"), true)
+      harness.fs.write_text(
+        path_join(repo, "tests/test_dialects.py"),
+        "import unittest\n\n\nclass Dialects(unittest.TestCase):\n    def test_round_trip(self):\n        ${test_body}\n",
+      )
+      return with_repository(
+        harness.testing,
+        repo,
+        input,
+        { ->
+          burin_completion_verification_gate(
+            harness,
+            {
+              transcript: json_stringify(variant_transcript()),
+              text: "<done>${done_sentinel()}</done>",
+              stop_reason: "sentinel",
+              session_id: sid,
+            },
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_the_measured_variant_shape_left_the_receipt_without_check_evidence(harness: Harness) {
+  const sid = "replay-without-required-check"
+  replay(harness, "self.assertEqual(1, 1)", {}, sid)
+  const receipt = completion_receipt_for_session(harness.runtime, sid)
+  assert_eq(receipt?.required_checks, [])
+  assert_eq(receipt?.required_checks_verified, nil)
+}
+
+pipeline test_a_declared_check_that_passes_lands_passed_on_the_receipt(harness: Harness) {
+  const sid = "replay-required-check-passes"
+  const decision = replay(
+    harness,
+    "self.assertEqual(1, 1)",
+    {required_checks: [DECLARED_CHECK]},
+    sid,
+  )
+  assert(type_of(decision) != "string" && decision?.confirm != false, to_string(decision))
+  const receipt = completion_receipt_for_session(harness.runtime, sid)
+  assert_eq(len(receipt.required_checks), 1)
+  assert_eq(receipt.required_checks[0].name, DECLARED_CHECK)
+  assert_eq(receipt.required_checks[0].observed, "passed", to_string(receipt.required_checks[0]))
+  assert(receipt.required_checks[0].output.contains("OK"), receipt.required_checks[0].output)
+  assert_eq(receipt.required_checks_verified, true)
+}
+
+pipeline test_a_declared_check_that_fails_lands_failed_with_its_output(harness: Harness) {
+  const sid = "replay-required-check-fails"
+  const decision = replay(
+    harness,
+    "self.assertEqual(2, 3)",
+    {required_checks: [DECLARED_CHECK]},
+    sid,
+  )
+  assert_eq(type_of(decision), "string", to_string(decision))
+  assert(decision.contains("2 != 3"), decision)
+  const receipt = completion_receipt_for_session(harness.runtime, sid)
+  assert_eq(receipt.required_checks[0].observed, "failed", to_string(receipt.required_checks[0]))
+  assert(receipt.required_checks[0].output.contains("2 != 3"), receipt.required_checks[0].output)
+  assert_eq(receipt.required_checks_verified, false)
+  assert_eq(receipt.gate_reason, "required_checks_failed")
+}

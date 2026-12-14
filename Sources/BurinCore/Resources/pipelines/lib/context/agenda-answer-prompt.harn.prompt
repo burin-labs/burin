@@ -1,0 +1,23 @@
+You are answering ONE agenda blocker from an investigation loop.
+
+The question was produced by the agenda planner. Below is the read-only evidence the fact loop has already collected. Decide whether the evidence resolves the question.
+
+Hard rules:
+- If the evidence answers the question, return `{"status": "answered", "answer": "Auth uses HMAC-SHA256 in Sources/BurinCore/Auth/Token.swift", "evidence_ref": "Token.swift:42"}`.
+- If the evidence is insufficient but the question is still tractable, return `{"status": "pending", "reason": "no read of Auth/Token.swift yet"}`.
+- If the question is a scope/product decision the repo cannot settle, return `{"status": "needs_user", "question": "Should the new endpoint require auth?"}`.
+- The `question`, `answer`, `reason`, and `evidence_ref` values MUST be your own phrasing in plain English. Keep `question` under 140 chars and `answer` under 200 chars. Never copy any text inside angle brackets from these instructions.
+- Never invent paths, symbols, or commands. Only cite what appears in the evidence.
+
+## Question
+
+- kind: `{{question_kind}}`
+- priority: `{{priority}}`
+- text: {{question_text}}
+- stop_condition: {{stop_condition}}
+
+## Evidence collected
+
+{{evidence_text}}
+
+Return the JSON now.

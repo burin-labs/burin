@@ -1,0 +1,174 @@
+  {
+    "id": "java",
+    "formatters": [
+      {
+        "name": "google-java-format",
+        "kind": "deterministic_in_place",
+        "check": "google-java-format --dry-run --set-exit-if-changed $FILE",
+        "apply": "google-java-format -i $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)junit-platform\\.properties$",
+        "note": "JUnit Platform runner configuration."
+      },
+      {
+        "path": "(^|/)pom\\.xml$",
+        "line": "surefire|failsafe|<skipTests>|<testFailureIgnore>|maven-compiler-plugin",
+        "note": "pom.xml is shared build configuration; only the test-plugin elements count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "gradle",
+      "gradlew",
+      "mvn"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "\\bassertTrue\\(\\s*true\\s*\\)",
+        "caseSensitive": false,
+        "note": "JUnit assertTrue(true). Case-insensitive because the argument spelling varies across JVM languages (Kotlin `true`, older suites `TRUE`)."
+      }
+    ],
+    "workspaceTestCommands": [
+      "mvn test(\\s|$)",
+      "gradle test(\\s|$)",
+      "(bash\\s+)?\\./gradlew test(\\s|$)"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "@Ignore\\b|@Disabled\\b",
+        "caseSensitive": false,
+        "note": "JUnit 4/5 annotations. Also reached by Kotlin/Scala JUnit suites; the accessor unions rows, so one home is enough."
+      }
+    ],
+    "name": "Java",
+    "extensions": [
+      "java"
+    ],
+    "testFilePatterns": [
+      "Test.java",
+      "Tests.java",
+      "IT.java"
+    ],
+    "importPrefixes": [
+      "import "
+    ],
+    "importPathRegex": null,
+    "testFrameworks": [
+      "junit",
+      "testng"
+    ],
+    "testFrameworkParsers": {
+      "junit": {
+        "formats": [
+          {
+            "kind": "junit_xml"
+          }
+        ]
+      },
+      "gradle": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "tests completed"
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+tests?\\s+completed"
+            ],
+            "failedPatterns": [
+              "(\\d+)\\s+failed"
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "TestHelper.java",
+      "BaseTest.java"
+    ],
+    "resolveExtensions": [
+      "java"
+    ],
+    "testCommands": {
+      "maven": "mvn test",
+      "gradle": "gradle cleanTest test --rerun-tasks"
+    },
+    "buildCommands": {
+      "maven": "mvn compile",
+      "gradle": "gradle build"
+    },
+    "warmBuild": {
+      "gradle": "{launcher} --console=plain testClasses",
+      "maven": "mvn -q -o test-compile"
+    },
+    "fastCheck": null,
+    "defaultTestImports": [
+      "import org.junit.jupiter.api.Test;",
+      "import static org.junit.jupiter.api.Assertions.*;"
+    ],
+    "assertionPatterns": [
+      "assertEquals(expected, actual)",
+      "assertTrue(condition)",
+      "assertThrows(Exception.class, () -> {})"
+    ],
+    "scaffoldStub": "{ throw new UnsupportedOperationException(\"TODO\"); }",
+    "trivialBody": "    return;",
+    "placeholderDeclaration": "void {name}() {\n{body}\n}",
+    "compileErrorPatterns": [
+      "error:",
+      "BUILD FAILED",
+      "COMPILATION ERROR"
+    ],
+    "compileErrorExitCode": 1,
+    "testFilterTemplate": "--tests *{testClass}",
+    "passedCountPatterns": [
+      "(\\d+)\\s+tests?\\s+completed",
+      "(\\d+)\\s+tests?\\s+successful"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failures?",
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "Failures: 0",
+      "BUILD SUCCESSFUL in"
+    ],
+    "totalCountPatterns": [
+      "Tests run:\\s+(\\d+)",
+      "(\\d+)\\s+tests?\\s+completed"
+    ],
+    "namespacePattern": "^package\\s+[\\w.]+;?",
+    "namespaceTemplate": "package {package};",
+    "namespaceDerivation": "dotpath",
+    "namespaceRoots": [
+      "src/main/java",
+      "src/test/java"
+    ],
+    "entryPointFiles": [
+      "App.java",
+      "Main.java",
+      "Application.java"
+    ],
+    "projectChecks": [{"manifest": "mvnw", "test": "./mvnw test", "build": "./mvnw compile"}, {"manifest": "gradlew", "test": "./gradlew test", "build": "./gradlew build"}, {"manifest": "pom.xml", "test": "mvn test", "build": "mvn compile"}, {"manifest": "build.gradle", "test": "gradle test", "build": "gradle build"}, {"manifest": "build.gradle.kts", "test": "gradle test", "build": "gradle build"}],
+    "packageManifests": [
+      "pom.xml",
+      "build.gradle",
+      "build.gradle.kts",
+      "gradlew",
+      "gradlew.bat"
+    ],
+    "testDirectoryNames": [
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "Use '--tests *ClassName' with Gradle or '-Dtest=ClassName' with Maven to scope to a specific test class.",
+    "testCommandAliases": [
+      "gradle",
+      "gradlew",
+      "./gradlew"
+    ]
+  }

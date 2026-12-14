@@ -1,0 +1,37 @@
+import { burin_agent_post_turn_callback } from "../../pipelines/lib/runtime/workflow/mod"
+import { with_empty_project } from "./workflow_runtime_test_helpers"
+
+pipeline test_slow_unfinished_turn_keeps_running(harness: Harness) {
+  const session_id = "slow-unfinished-turn"
+  harness.runtime.store_set("burin.smart_timeout.test_variant_override", "on")
+  harness.runtime.store_set("burin.pace.${session_id}.armed_budget_ms", 1)
+  harness.runtime.store_set("burin.pace.${session_id}.run_start_ms", 1)
+  try {
+    with_empty_project(
+      pick(harness, ["fs", "testing"]),
+      [],
+      { _ ->
+        const verdict = burin_agent_post_turn_callback(
+          harness,
+          {
+            session_id: session_id,
+            iteration: 4,
+            successful_tool_names: ["look"],
+            session_successful_tools: ["look"],
+            session_has_edit: false,
+            last_assistant_text: "Still investigating.",
+          },
+        )
+        assert(verdict != nil, "the shared turn callback must return its next action")
+        assert(
+          type_of(verdict) != "dict" || !(verdict?.stop ?? false),
+          "elapsed time without a write must not stop an unfinished turn: ${to_string(verdict)}",
+        )
+      },
+    )
+  } finally {
+    harness.runtime.store_set("burin.smart_timeout.test_variant_override", nil)
+    harness.runtime.store_set("burin.pace.${session_id}.armed_budget_ms", nil)
+    harness.runtime.store_set("burin.pace.${session_id}.run_start_ms", nil)
+  }
+}

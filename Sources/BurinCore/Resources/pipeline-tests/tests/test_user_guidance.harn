@@ -1,0 +1,309 @@
+import { agent_capture_events } from "std/agent/events"
+import { with_scenario, with_temp_dir } from "std/testing"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import {
+  context_assembly_decision_schema,
+} from "../../pipelines/lib/grounding/context-assembly-liveness"
+import {
+  admitted_agent_instruction_blocks,
+  hierarchical_agent_instructions,
+  hierarchical_agent_instructions_result,
+} from "../../pipelines/lib/host/agent-instructions"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import {
+  unified_loop_project_mocks,
+  unified_loop_project_turn_preview,
+  write_unified_loop_rust_project,
+} from "./unified_loop_test_helpers"
+
+/**
+ * With `agent.userRules.includeOtherAgents` on, another agent's personal rules
+ * reach the first turn beside the project's, once and labelled with their path.
+ */
+pipeline test_personal_guidance_reaches_first_turn_with_project_rules(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { outer ->
+      const root = path_join(outer, "project")
+      const home = path_join(outer, "home")
+      harness.fs.mkdir(root)
+      write_unified_loop_rust_project(harness.fs, root)
+      harness.fs.mkdir(path_join(home, ".codex"))
+      harness.fs.mkdir(path_join(home, ".claude"))
+      harness.fs.mkdir(path_join(home, ".burin"))
+      harness.fs.write_text(path_join(home, ".burin", "AGENTS.md"), "BURIN_OWN_RULES_SENTINEL")
+      const user_path = path_join(home, ".codex", "AGENTS.md")
+      harness.fs.write_text(user_path, "PERSONAL_GUIDANCE_SENTINEL")
+      harness.fs.write_text(path_join(home, ".claude", "CLAUDE.md"), "PERSONAL_GUIDANCE_SENTINEL")
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "PROJECT_AGENTS_SENTINEL")
+      harness.fs.write_text(path_join(root, "CLAUDE.md"), "PROJECT_CLAUDE_SENTINEL")
+      harness.fs.write_text(path_join(outer, "AGENTS.md"), "UNRELATED_ANCESTOR_SENTINEL")
+      const session_id = "personal-guidance-first-turn"
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      reset_bootstrap_cache(session_id)
+      const captured = with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(
+            root,
+            {user_rules_include_other_agents: true},
+            home,
+          ),
+          llm: [],
+        },
+        { _ ->
+          agent_capture_events(
+            harness.agent,
+            session_id,
+            fn() { return unified_loop_project_turn_preview(
+              harness,
+              "Explain the project",
+              "agent",
+              {session_id: session_id},
+            ) },
+          )
+        },
+      )
+      const system = to_string(captured?.result?.system ?? "")
+      for sentinel in [
+        "BURIN_OWN_RULES_SENTINEL",
+        "PERSONAL_GUIDANCE_SENTINEL",
+        "PROJECT_AGENTS_SENTINEL",
+        "PROJECT_CLAUDE_SENTINEL",
+      ] {
+        assert(system.contains(sentinel), "first-turn model context must contain ${sentinel}")
+      }
+      assert(system.contains(user_path), "personal guidance must retain its source path")
+      assert(
+        len(split(system, "PERSONAL_GUIDANCE_SENTINEL")) == 2,
+        "identical personal instructions must appear once",
+      )
+      assert(
+        !system.contains("UNRELATED_ANCESTOR_SENTINEL"),
+        "ancestor discovery must remain disabled",
+      )
+      let receipts = 0
+      for event in captured?.events ?? [] {
+        const receipt = event?.checkpoint ?? {}
+        if receipt?.schema == context_assembly_decision_schema()
+          && receipt?.mechanism == "project_rules"
+          && receipt?.phase == "handled" {
+          assert(
+            receipt?.delivered == true && receipt?.rendered_chars > 0,
+            "assembly must report nonempty delivery",
+          )
+          assert(receipt?.source_available == true, "assembly must report discovered sources")
+          receipts = receipts + 1
+        }
+      }
+      assert(
+        receipts == 1,
+        "first-turn assembly must emit exactly one handled project-rules receipt",
+      )
+      reset_bootstrap_cache(session_id)
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+    },
+  )
+}
+
+/**
+ * Without the opt-in, another agent's personal rules stay out of the prompt
+ * while the project's own rules still load: the default is Burin's rules only.
+ */
+pipeline test_other_agents_rules_stay_out_of_the_first_turn_by_default(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { outer ->
+      const root = path_join(outer, "project")
+      const home = path_join(outer, "home")
+      harness.fs.mkdir(root)
+      write_unified_loop_rust_project(harness.fs, root)
+      harness.fs.mkdir(path_join(home, ".codex"))
+      harness.fs.write_text(path_join(home, ".codex", "AGENTS.md"), "PERSONAL_GUIDANCE_SENTINEL")
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "PROJECT_AGENTS_SENTINEL")
+      const session_id = "other-agent-rules-default-off"
+      harness.fs.mkdir(path_join(home, ".burin"))
+      const burin_path = path_join(home, ".burin", "AGENTS.md")
+      harness.fs.write_text(burin_path, "BURIN_OWN_RULES_SENTINEL")
+      // An excluded personal copy must not suppress the workspace's own file.
+      harness.fs.mkdir(path_join(home, ".claude"))
+      harness.fs.write_text(path_join(home, ".claude", "CLAUDE.md"), "PROJECT_AGENTS_SENTINEL")
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      reset_bootstrap_cache(session_id)
+      const preview = with_scenario(
+        harness,
+        {capabilities: unified_loop_project_mocks(root, {}, home), llm: []},
+        { _ ->
+          unified_loop_project_turn_preview(
+            harness,
+            "Explain the project",
+            "agent",
+            {session_id: session_id},
+          )
+        },
+      )
+      const system = to_string(preview?.system ?? "")
+      assert(system.contains("BURIN_OWN_RULES_SENTINEL"), "Burin's user rules must load by default")
+      assert(system.contains(burin_path), "Burin's user rules must retain their source path")
+      assert(system.contains("PROJECT_AGENTS_SENTINEL"), "the project's rules must still load")
+      assert(
+        !system.contains("PERSONAL_GUIDANCE_SENTINEL"),
+        "another agent's personal rules must not load without the opt-in",
+      )
+      reset_bootstrap_cache(session_id)
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+    },
+  )
+}
+
+/**
+ * The legacy planner's Project Rules and the IDE panel read the gathered blocks
+ * outside the unified bootstrap. Both must apply the same default opt-out, or
+ * planning sees another agent's rules that execution never does.
+ */
+pipeline test_every_guidance_reader_applies_the_other_agent_opt_out(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { outer ->
+      const root = path_join(outer, "project")
+      const home = path_join(outer, "home")
+      harness.fs.mkdir(path_join(home, ".burin"))
+      const burin_path = path_join(home, ".burin", "AGENTS.md")
+      harness.fs.write_text(burin_path, "BURIN_OWN_RULES_SENTINEL")
+      harness.fs.mkdir(root)
+      write_unified_loop_rust_project(harness.fs, root)
+      harness.fs.mkdir(path_join(home, ".codex"))
+      harness.fs.write_text(path_join(home, ".codex", "AGENTS.md"), "PERSONAL_GUIDANCE_SENTINEL")
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "PROJECT_AGENTS_SENTINEL")
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      const observed = with_scenario(
+        harness,
+        {capabilities: unified_loop_project_mocks(root, {}, home), llm: []},
+        { _ ->
+          {
+            legacy: hierarchical_agent_instructions(harness, 0),
+            panel: admitted_agent_instruction_blocks(harness).map({ block -> block.path }),
+          }
+        },
+      )
+      const legacy = to_string(observed?.legacy ?? "")
+      assert(legacy.contains("BURIN_OWN_RULES_SENTINEL"), "the planner lost Burin's user rules")
+      assert(
+        legacy.contains("PROJECT_AGENTS_SENTINEL"),
+        "the legacy planner lost the project's rules",
+      )
+      assert(
+        !legacy.contains("PERSONAL_GUIDANCE_SENTINEL"),
+        "the legacy planner loaded another agent's rules without the opt-in",
+      )
+      const panel = observed?.panel ?? []
+      assert(panel.contains(burin_path), "the panel lost Burin's user rules")
+      assert(panel.contains("AGENTS.md"), "the panel lost the project's rules: ${panel}")
+      assert_eq(
+        panel.sorted(),
+        [burin_path, "AGENTS.md"].sorted(),
+        "the panel must list exactly the admitted files, even inside a .codex worktree",
+      )
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+    },
+  )
+}
+
+/** Personal copies must not suppress the workspace's rules during a review. */
+pipeline test_review_does_not_resolve_personal_rules_even_with_opt_in(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { outer ->
+      const root = path_join(outer, "project")
+      const home = path_join(outer, "home")
+      harness.fs.mkdir(root)
+      harness.fs.mkdir(path_join(home, ".burin"))
+      harness.fs.mkdir(path_join(home, ".codex"))
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "PROJECT_REVIEW_RULES")
+      harness.fs.write_text(path_join(home, ".burin", "AGENTS.md"), "PROJECT_REVIEW_RULES")
+      harness.fs.write_text(path_join(home, ".codex", "AGENTS.md"), "PEER_REVIEW_RULES")
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      const result = with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(
+            root,
+            {selected_mode: "review", user_rules_include_other_agents: true},
+            home,
+          ),
+          llm: [],
+        },
+        { _ -> hierarchical_agent_instructions_result(harness, 0) },
+      )
+      assert(result.rendered.contains("PROJECT_REVIEW_RULES"), "review lost the workspace's rules")
+      assert(!result.rendered.contains("PEER_REVIEW_RULES"), "review loaded personal rules")
+      assert_eq(result.source_count, 1, "review must resolve only the workspace file")
+      assert_eq(result.sources[0].path, "AGENTS.md")
+      assert_eq(result.sources[0].delivered, true)
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+    },
+  )
+}
+
+/** Changing the opt-in refreshes cached rules within the same session. */
+pipeline test_other_agent_opt_in_changes_refresh_the_same_sessions_rules(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { outer ->
+      const root = path_join(outer, "project")
+      const home = path_join(outer, "home")
+      harness.fs.mkdir(root)
+      write_unified_loop_rust_project(harness.fs, root)
+      harness.fs.mkdir(path_join(home, ".burin"))
+      harness.fs.mkdir(path_join(home, ".codex"))
+      harness.fs.write_text(path_join(home, ".burin", "AGENTS.md"), "BURIN_OWN_RULES_SENTINEL")
+      harness.fs.write_text(path_join(home, ".codex", "AGENTS.md"), "PEER_CACHE_SENTINEL")
+      const session_id = "user-rules-setting-change"
+      reset_bootstrap_cache(session_id)
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      for include_other_agents in [false, true, false] {
+        const preview = with_scenario(
+          harness,
+          {
+            capabilities: unified_loop_project_mocks(
+              root,
+              {user_rules_include_other_agents: include_other_agents},
+              home,
+            ),
+            llm: [],
+          },
+          { _ ->
+            unified_loop_project_turn_preview(
+              harness,
+              "Explain the project",
+              "agent",
+              {session_id: session_id},
+            )
+          },
+        )
+        const system = to_string(preview?.system ?? "")
+        assert(system.contains("BURIN_OWN_RULES_SENTINEL"), "Burin rules must remain available")
+        assert_eq(
+          system.contains("PEER_CACHE_SENTINEL"),
+          include_other_agents,
+          "the same session must follow the current setting without a cache reset",
+        )
+      }
+      reset_bootstrap_cache(session_id)
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+    },
+  )
+}

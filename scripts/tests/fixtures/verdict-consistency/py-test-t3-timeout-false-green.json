@@ -1,0 +1,21 @@
+{
+  "schema": "burin.eval.verdict.v1",
+  "eval": "py-test",
+  "result": "COMPLETE",
+  "verification": "PASS",
+  "verification_passed": true,
+  "timed_out": true,
+  "agent_timed_out": true,
+  "verify_timed_out": true,
+  "outcome_kind": "verify_timeout",
+  "cross_check": {
+    "passed": true,
+    "barred": false,
+    "rubric_primary_required": true,
+    "rubric_primary_passed": true,
+    "e1_verdict": "fail",
+    "e2_verdict": "abstain",
+    "e2_abstain_kind": "e2_timeout",
+    "e1_e2_alignment_state": "abstained"
+  }
+}

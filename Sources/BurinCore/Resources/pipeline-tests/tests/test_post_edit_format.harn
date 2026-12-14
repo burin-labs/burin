@@ -1,0 +1,792 @@
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import { language_formatter_contracts } from "../../pipelines/lib/lang/formatter-contract"
+import { template_scaffold_result } from "../../pipelines/lib/runtime/template"
+import { agent_edit_result } from "../../pipelines/lib/tools/edit-dispatch"
+import {
+  auto_format_edited_file,
+  capture_post_edit_format_baseline,
+} from "../../pipelines/lib/tools/post-edit-format"
+import { parse_json_or_nil } from "../../pipelines/lib/types/coerce"
+import {
+  code_index_agent_id_mock,
+  with_checked_host_mocks,
+  with_pipeline_test_temp_dir,
+} from "./test_fixtures"
+
+/** All `process`/`exec` calls captured during a `with_host_mocks` block. */
+fn exec_calls(testing: HarnessTesting) -> list {
+  return testing.calls().filter(
+    { call -> call?.capability == "process" && call?.operation == "exec" },
+  )
+    .to_list()
+}
+
+/** Captured exec calls whose command names `needle`. */
+fn exec_calls_naming(testing: HarnessTesting, needle: string) -> list {
+  return exec_calls(testing).filter({ call -> (call?.params?.command ?? "").contains(needle) })
+    .to_list()
+}
+
+/** The first two words of a captured exec call's command, e.g. "goimports -w". */
+fn command_head(call: dict) -> string {
+  const words = to_string(call?.params?.command ?? "").split(" ")
+  return len(words) > 1 ? "${words[0]} ${words[1]}" : to_string(words[0] ?? "")
+}
+
+/** A `process`/`exec` host mock returning the given inline output + exit code. */
+fn exec_mock(stdout: string, exit: int = 0, stderr: string = "") -> CapabilityFixture {
+  return {
+    capability: "process",
+    method: "exec",
+    result: {
+      exit_code: exit,
+      status: exit,
+      success: exit == 0,
+      stdout: stdout,
+      stderr: stderr,
+      inline_output: stdout + stderr,
+      output_path: "",
+      line_count: 1,
+    },
+  }
+}
+
+/** The structured envelope `harn fmt --check --json` emits for a clean file. */
+fn fmt_check_clean_json() -> string {
+  return "{\"schemaVersion\":1,\"ok\":true,\"data\":{\"summary\":{\"formatted\":0,\"already_formatted\":1,\"skipped\":0,\"errors\":0}}}"
+}
+
+/** The structured envelope `harn fmt --check --json` emits for a dirty file. */
+fn fmt_check_dirty_json() -> string {
+  return "{\"schemaVersion\":1,\"ok\":false,\"data\":{\"files\":[{\"path\":\"x.harn\",\"status\":\"error\",\"diff_lines_changed\":4,\"diagnostics\":[{\"code\":\"HARN-FMT-002\",\"message\":\"would be reformatted\"}]}],\"summary\":{\"errors\":1}}}"
+}
+
+/** Host stubs the canonical edit path needs besides `process.exec`. */
+fn edit_path_mocks() -> list<CapabilityFixture> {
+  return [
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    code_index_agent_id_mock(),
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {
+      capability: "workspace",
+      method: "invalidate_caches",
+      unregistered_ok: true,
+      result: {success: true},
+    },
+  ]
+}
+
+/** The repository root, where the pipeline tests' project root resolves. */
+fn repo_root(fs: HarnessFs) -> string {
+  return path_join(fs.cwd(), "../../../../../")
+}
+
+/** A TypeScript file prettier would restyle: no semicolons, double spaces. */
+fn unformatted_ts() -> string {
+  return "export const  answer = 41\nexport function  twice(n: number) { return n*2 }\n"
+}
+
+/** Biome scripts own formatting even with a secondary Prettier config. */
+@heavy(threads: 1)
+pipeline test_biome_owner_with_prettier_config_preserves_new_file(harness: Harness) {
+  with_checked_host_mocks(
+    harness.testing,
+    edit_path_mocks() + [exec_mock("widget.ts", 1), exec_mock("formatted", 0)],
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-biome-owner",
+        { dir ->
+          const root = repo_root(harness.fs)
+          harness.fs.write_text(
+            path_join(root, dir, "package.json"),
+            "{\"scripts\":{\"check\":\"biome check .\",\"format\":\"biome format --write .\"}}\n",
+          )
+          harness.fs.write_text(
+            path_join(root, dir, "biome.json"),
+            "{\"javascript\":{\"formatter\":{\"quoteStyle\":\"double\",\"semicolons\":\"asNeeded\"}}}\n",
+          )
+          harness.fs.write_text(
+            path_join(root, dir, ".prettierrc"),
+            "{\"semi\":true,\"singleQuote\":true}\n",
+          )
+          const path = path_join(dir, "auth-guard.test.ts")
+          const written = "export const message = \"authenticated\"\n"
+          const result = agent_edit_result(
+            harness,
+            {action: "create", path: path, content: written},
+          )
+          assert_eq(result.edit_outcome.mutation_status, "applied")
+          assert_eq(harness.fs.read_text(path_join(root, path)), written)
+          assert_eq(len(exec_calls_naming(harness.testing, "prettier")), 0)
+          assert(result.text.contains("skipped Prettier"), "formatter authority must be visible")
+          const edited = agent_edit_result(
+            harness,
+            {
+              action: "exact_patch",
+              path: path,
+              old_string: "authenticated",
+              new_string: "authorized",
+            },
+          )
+          assert_eq(edited.edit_outcome.mutation_status, "applied")
+          assert_eq(
+            harness.fs.read_text(path_join(root, path)),
+            written.replace("authenticated", "authorized"),
+          )
+          assert_eq(
+            len(exec_calls(harness.testing)),
+            0,
+            "neither a check nor a rewrite may invoke the secondary formatter",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** Both configs need an owner; scripts and hooks outrank config presence. */
+pipeline test_formatter_authority_signals(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("", 0)],
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-authority",
+        { dir ->
+          const root = repo_root(harness.fs)
+          harness.fs.write_text(path_join(root, dir, ".prettierrc"), "{}\n")
+          harness.fs.write_text(path_join(root, dir, "biome.jsonc"), "{}\n")
+          for extension in ["ts", "js"] {
+            const path = path_join(dir, "widget.${extension}")
+            assert_eq(capture_post_edit_format_baseline(harness, path).reason, "not_owner")
+            harness.fs.write_text(
+              path_join(root, dir, "package.json"),
+              "{\"scripts\":{\"format\":\"prettier --write .\"}}",
+            )
+            assert_eq(capture_post_edit_format_baseline(harness, path).reason, "new_file")
+            harness.fs.write_text(
+              path_join(root, dir, "lefthook.yml"),
+              "pre-commit:\n  commands:\n    check:\n      run: pnpm exec biome check --staged\n",
+            )
+            assert_eq(capture_post_edit_format_baseline(harness, path).reason, "not_owner")
+            harness.fs.delete(path_join(root, dir, "package.json"))
+            harness.fs.delete(path_join(root, dir, "lefthook.yml"))
+          }
+          assert_eq(len(exec_calls(harness.testing)), 0)
+        },
+      )
+    },
+  )
+}
+
+/**
+ * bc#9206 negative control on the canonical edit path. The project declares
+ * no prettier (no config file, no `prettier` key in any package.json up to the
+ * root), so a one-line TypeScript edit must run no formatter and persist
+ * exactly the edit. Before the fix, the untyped post-write hook ran
+ * `npx prettier --write` on every TypeScript edit.
+ */
+@heavy(threads: 1)
+pipeline test_undeclared_prettier_edit_persists_only_the_edit(harness: Harness) {
+  with_checked_host_mocks(
+    harness.testing,
+    edit_path_mocks() + [exec_mock("", 0)],
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-undeclared-ts",
+        { dir ->
+          const path = path_join(dir, "widget.ts")
+          const absolute_path = path_join(repo_root(harness.fs), path)
+          harness.fs.write_text(absolute_path, unformatted_ts())
+          const result = agent_edit_result(
+            harness,
+            {
+              action: "exact_patch",
+              path: path,
+              old_string: "answer = 41",
+              new_string: "answer = 42",
+            },
+          )
+          assert(
+            result.edit_outcome.mutation_status == "applied",
+            "the edit must apply: ${to_string(result.edit_outcome)}",
+          )
+          assert_eq(
+            harness.fs.read_text(absolute_path),
+            unformatted_ts().replace("answer = 41", "answer = 42"),
+            "the persisted file must be the edit and nothing else",
+          )
+          const ranged = agent_edit_result(
+            harness,
+            {
+              action: "replace_range",
+              path: path,
+              range_start: 1,
+              range_end: 1,
+              content: "export const  answer = 43",
+            },
+          )
+          assert(
+            ranged.edit_outcome.mutation_status == "applied",
+            "the line-range edit must apply: ${to_string(ranged.edit_outcome)}",
+          )
+          assert_eq(
+            harness.fs.read_text(absolute_path),
+            unformatted_ts().replace("answer = 41", "answer = 43"),
+            "the line-range path must also persist only the edit",
+          )
+          assert_eq(
+            len(exec_calls_naming(harness.testing, "prettier")),
+            0,
+            "an undeclared formatter must never run: ${to_string(exec_calls(harness.testing))}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * The project declares prettier, but the file was already off prettier's
+ * layout before the edit. The pre-edit check says so, and the post-edit pass
+ * must not restyle the whole file.
+ */
+pipeline test_declared_formatter_skips_a_file_that_was_unclean_before_the_edit(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("widget.ts", 1)],
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-unclean-ts",
+        { dir ->
+          const root = repo_root(harness.fs)
+          harness.fs.write_text(
+            path_join(root, dir, "package.json"),
+            "{\"devDependencies\":{\"prettier\":\"^3.0.0\"}}\n",
+          )
+          const path = path_join(dir, "widget.ts")
+          harness.fs.write_text(path_join(root, path), unformatted_ts())
+          const baseline = capture_post_edit_format_baseline(harness, path)
+          assert_eq(baseline.reason, "pre_edit_unclean", "the pre-edit check must see the drift")
+          const result = auto_format_edited_file(harness, path)
+          assert(!result.formatted, "a pre-existing unclean file must not be restyled")
+          assert_eq(
+            len(exec_calls(harness.testing)),
+            1,
+            "only the pre-edit check may run; got ${to_string(exec_calls(harness.testing))}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * The project declares prettier and the file was clean before the edit: the
+ * post-edit check sees drift and the project's own prettier rewrites the file.
+ * The command is exactly the catalog command, run in the declaring directory,
+ * with no PATH-export preamble in front of it.
+ */
+pipeline test_declared_formatter_formats_a_clean_file_after_the_edit(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("", 0), exec_mock("widget.ts", 1), exec_mock("widget.ts 12ms", 0)],
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-clean-ts",
+        { dir ->
+          const root = repo_root(harness.fs)
+          harness.fs.write_text(path_join(root, dir, ".prettierrc"), "{}\n")
+          const path = path_join(dir, "widget.ts")
+          harness.fs.write_text(path_join(root, path), "export const answer = 41;\n")
+          const baseline = capture_post_edit_format_baseline(harness, path)
+          assert_eq(baseline.reason, "clean", "a clean file is eligible")
+          const result = auto_format_edited_file(harness, path)
+          assert(result.formatted, "drift introduced by the edit must be formatted: ${result}")
+          const calls = exec_calls(harness.testing)
+          assert_eq(len(calls), 3, "pre-check, post-check, apply")
+          const apply_command = calls[2]?.params?.command ?? ""
+          assert(
+            apply_command.starts_with("node_modules/.bin/prettier --write "),
+            "the approval card must show the real command: '${apply_command}'",
+          )
+          assert(
+            (calls[2]?.params?.cwd ?? "").ends_with(dir),
+            "the formatter runs in the declaring directory: ${calls[2]?.params?.cwd}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * CLEAN path: a new `.harn` file in a project that declares Harn (`harn.toml`
+ * at the repository root) is already formatted, so one `--check` runs and the
+ * file is not rewritten.
+ */
+pipeline test_auto_format_already_clean_no_change(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock(fmt_check_clean_json(), 0)],
+    { _ ->
+      const _ = capture_post_edit_format_baseline(harness, "lib/foo.harn")
+      const result = auto_format_edited_file(harness, "lib/foo.harn")
+      assert(!result.formatted, "an already-clean file must not be reformatted; got ${result}")
+      assert_eq(result.note, "", "a clean file must add no note")
+      const calls = exec_calls(harness.testing)
+      assert_eq(len(calls), 1, "clean path runs ONLY the cheap --check (no apply)")
+      assert(
+        (calls[0]?.params?.command ?? "").starts_with("harn fmt --check --json "),
+        "the check must invoke `harn fmt --check --json`; got '${calls[0]?.params?.command ?? ""}'",
+      )
+    },
+  )
+}
+
+/**
+ * DIRTY path: `harn fmt --check` reports `ok: false`, so the hook applies
+ * `harn fmt`, returns `formatted: true`, and surfaces a note. The mocks are
+ * consumed FIFO: first the --check, then the apply.
+ */
+pipeline test_auto_format_dirty_reformats_and_notes(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock(fmt_check_dirty_json(), 0), exec_mock("formatted lib/bar.harn", 0)],
+    { _ ->
+      const _ = capture_post_edit_format_baseline(harness, "lib/bar.harn")
+      const result = auto_format_edited_file(harness, "lib/bar.harn")
+      assert(result.formatted, "a dirty file must be auto-formatted; got ${result}")
+      assert(
+        result.note.contains("auto-formatted") && result.note.contains("lib/bar.harn"),
+        "the note must announce the auto-format + name the file; got '${result.note}'",
+      )
+      const calls = exec_calls(harness.testing)
+      assert_eq(len(calls), 2, "dirty path runs --check then apply")
+      assert(
+        (calls[1]?.params?.command ?? "").starts_with("harn fmt ")
+          && !(calls[1]?.params?.command ?? "").contains("--check"),
+        "second exec must be the in-place `harn fmt` rewrite; got '${calls[1]?.params?.command ?? ""}'",
+      )
+    },
+  )
+}
+
+/**
+ * A formatter that is not installed (exit 127) is never silent: its check
+ * fails to run, no apply runs, and the edit result says the formatter was
+ * unavailable.
+ */
+pipeline test_missing_formatter_reports_unavailable(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("sh: 1: harn: not found", 127)],
+    { _ ->
+      const baseline = capture_post_edit_format_baseline(harness, "lib/baz.harn")
+      assert_eq(baseline.reason, "new_file", "a new file needs no pre-edit check")
+      const result = auto_format_edited_file(harness, "lib/baz.harn")
+      assert(!result.formatted, "a missing formatter rewrites nothing; got ${result}")
+      assert_eq(result.reason, "formatter_unavailable", "the result carries the state")
+      assert(
+        result.note.contains(
+          "Formatter unavailable: harn fmt is not installed or not runnable here",
+        ),
+        "the person sees that the formatter did not run: '${result.note}'",
+      )
+      assert_eq(len(exec_calls(harness.testing)), 1, "a missing formatter never reaches apply")
+    },
+  )
+}
+
+/** Missing optional catalog fallbacks remain in diagnostics without distracting the agent. */
+pipeline test_missing_undeclared_formatters_do_not_distract_from_edit(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      exec_mock("/usr/bin/python: No module named black", 1),
+      exec_mock("/usr/bin/python: No module named isort", 1),
+    ],
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-optional-python",
+        { dir ->
+          const path = path_join(dir, "widget.py")
+          harness.fs.write_text(path_join(repo_root(harness.fs), path), "answer = 42\n")
+          const baseline = capture_post_edit_format_baseline(harness, path)
+          const result = auto_format_edited_file(harness, path)
+          assert_eq(baseline.reason, "formatter_unavailable")
+          assert_eq(result.reason, "formatter_unavailable")
+          assert_eq(result.note, "", "optional formatter probes should not become task advice")
+          assert_eq(len(exec_calls(harness.testing)), 2)
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Windows reports a missing command as "is not recognized" with exit 1, not
+ * 127. That still records both fallback formatters as unavailable without
+ * reporting them as project requirements, and the file is left as written.
+ */
+pipeline test_windows_unrecognized_formatter_reports_unavailable(harness: Harness) {
+  const not_recognized =
+    "'goimports' is not recognized as an internal or external command,\r\noperable program or batch file."
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock(not_recognized, 1), exec_mock(not_recognized, 1)],
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-windows-go",
+        { dir ->
+          const path = path_join(dir, "widget.go")
+          harness.fs.write_text(path_join(repo_root(harness.fs), path), "package widget\n")
+          const _ = capture_post_edit_format_baseline(harness, path)
+          const result = auto_format_edited_file(harness, path)
+          assert_eq(result.reason, "formatter_unavailable", "the state survives a sibling no-op")
+          assert_eq(result.note, "", "unconfigured fallbacks are diagnostic only")
+          assert_eq(result.formatters[0]?.reason, "formatter_unavailable")
+          assert_eq(result.formatters[1]?.reason, "formatter_unavailable")
+          assert_eq(
+            result.formatters.map({ outcome -> outcome.name }).to_list(),
+            ["goimports", "gofmt"],
+            "only file-scoped formatters belong to per-file editing",
+          )
+          assert_eq(len(exec_calls(harness.testing)), 2, "only the two pre-edit checks ran")
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A Go file in a module still gets goimports after an edit. Every Go
+ * file formatter's pre-edit check is clean; after the edit goimports lists the
+ * file, so `goimports -w` runs and gofmt then finds nothing. A go.mod declaration
+ * does not turn module maintenance into a per-file formatter.
+ */
+pipeline test_go_edit_runs_goimports_on_a_clean_file(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      exec_mock("", 0),
+      exec_mock("", 0, "formatter startup warning\n"),
+      exec_mock("widget.go", 0, "formatter startup warning\n"),
+      exec_mock("", 0),
+      exec_mock("", 0),
+    ],
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-goimports",
+        { dir ->
+          const root = repo_root(harness.fs)
+          harness.fs.write_text(path_join(root, dir, "go.mod"), "module example.com/w\n")
+          const path = path_join(dir, "widget.go")
+          harness.fs.write_text(path_join(root, path), "package widget\n")
+          const baseline = capture_post_edit_format_baseline(harness, path)
+          assert_eq(
+            baseline.formatters.map({ entry -> entry.reason }).to_list(),
+            ["clean", "clean"],
+            "file formatters found their targets clean before the edit",
+          )
+          const result = auto_format_edited_file(harness, path)
+          assert(result.formatted, "goimports must format the edit's drift: ${result}")
+          assert(
+            result.note.contains("auto-formatted ${path} with goimports"),
+            "the note names goimports: '${result.note}'",
+          )
+          const commands = exec_calls(harness.testing).map({ call -> command_head(call) }).to_list()
+          assert_eq(
+            commands,
+            ["goimports -l", "gofmt -l", "goimports -l", "goimports -w", "gofmt -l"],
+            "pre-edit checks, then goimports check and apply, then the other checks",
+          )
+          assert_eq(len(exec_calls_naming(harness.testing, "go mod")), 0)
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A language with no formatter, and a post-edit call with no captured
+ * baseline, are pure no-ops that never shell out.
+ */
+pipeline test_auto_format_without_contract_or_baseline_no_exec(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("anything", 0)],
+    { _ ->
+      const _ = capture_post_edit_format_baseline(harness, "notes/todo.txt")
+      assert_eq(
+        auto_format_edited_file(harness, "notes/todo.txt").reason,
+        "no_formatter",
+        "no contract",
+      )
+      assert_eq(
+        auto_format_edited_file(harness, "lib/qux.harn").reason,
+        "no_baseline",
+        "no baseline",
+      )
+      assert_eq(len(exec_calls(harness.testing)), 0, "neither case may shell out")
+    },
+  )
+}
+
+/**
+ * Every `formatters` entry in the bundled catalog decodes into typed
+ * contracts. A malformed entry would decode to nil and silently disable that
+ * language's formatters. The retired untyped `postWriteCommands` and the
+ * single-contract `format` field must not return, and the formatters the
+ * untyped hook used to run are all still known.
+ */
+pipeline test_catalog_formatters_decode(harness: Harness) {
+  const raw = harness.fs.read_text(
+    path_join(
+      repo_root(harness.fs),
+      "Sources/BurinCore/Resources/pipelines/data/language-catalog.json",
+    ),
+  )
+  let names: dict = {}
+  for profile in parse_json_or_nil(raw) ?? [] {
+    const id = to_string(profile?.id ?? "")
+    assert(profile?.postWriteCommands == nil, "${id} must not carry untyped postWriteCommands")
+    assert(profile?.format == nil, "${id} must use the formatters list")
+    const contracts = language_formatter_contracts(profile)
+    assert(contracts != nil, "${id}'s formatters must decode: ${profile?.formatters}")
+    names = names + {[id]: contracts.map({ contract -> contract.name }).to_list()}
+  }
+  const expected = {
+    go: ["goimports", "gofmt", "go mod tidy"],
+    python: ["black", "isort"],
+    java: ["google-java-format"],
+    kotlin: ["ktlint"],
+    elixir: ["mix format"],
+    r: ["styler"],
+    typescript: ["prettier"],
+    javascript: ["prettier"],
+    rust: ["rustfmt"],
+    ruby: ["rubocop"],
+    csharp: ["dotnet format"],
+  }
+  for id in expected.keys() {
+    assert_eq(names[id], expected[id], "${id} keeps its known formatters")
+  }
+}
+
+/**
+ * Canonical edit path with the real gofmt toolchain, no `go.mod`, so the rule
+ * alone decides. A new Go file and a formatter-clean one are persisted
+ * gofmt-clean after the edit. A file that was already off gofmt's layout
+ * keeps exactly the agent's edit: the whole-file restyle from bc#9206 is gone.
+ */
+@heavy(threads: 1)
+pipeline test_agent_edit_formats_clean_go_and_leaves_dirty_go_alone(harness: Harness) {
+  with_checked_host_mocks(
+    harness.testing,
+    edit_path_mocks(),
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-gofmt",
+        { dir ->
+          const root = repo_root(harness.fs)
+          const new_path = path_join(dir, "created.go")
+          const created = agent_edit_result(
+            harness,
+            {
+              action: "create",
+              path: new_path,
+              content: "package widget\n\nfunc Value( )int { return 42 }\n",
+            },
+          )
+          assert(
+            created.edit_outcome.mutation_status == "applied",
+            "the create must apply: ${to_string(created.edit_outcome)}",
+          )
+          assert_eq(
+            harness.fs.read_text(path_join(root, new_path)),
+            "package widget\n\nfunc Value() int { return 42 }\n",
+            "a new Go file is persisted gofmt-clean",
+          )
+          const clean_path = path_join(dir, "clean.go")
+          harness.fs.write_text(
+            path_join(root, clean_path),
+            "package widget\n\nfunc Clean() int { return 1 }\n",
+          )
+          const cleaned = agent_edit_result(
+            harness,
+            {
+              action: "exact_patch",
+              path: clean_path,
+              old_string: "func Clean() int { return 1 }",
+              new_string: "func Clean( )int { return 2 }",
+            },
+          )
+          assert(
+            cleaned.edit_outcome.mutation_status == "applied",
+            "the clean-file edit must apply: ${to_string(cleaned.edit_outcome)}",
+          )
+          assert_eq(
+            harness.fs.read_text(path_join(root, clean_path)),
+            "package widget\n\nfunc Clean() int { return 2 }\n",
+            "a formatter-clean file is formatted after the edit",
+          )
+          const dirty_path = path_join(dir, "dirty.go")
+          const dirty =
+            "package widget\n\nfunc Dirty( )int { return 1 }\n\nfunc  Other()int { return 3 }\n"
+          harness.fs.write_text(path_join(root, dirty_path), dirty)
+          const edited = agent_edit_result(
+            harness,
+            {
+              action: "exact_patch",
+              path: dirty_path,
+              old_string: "return 1",
+              new_string: "return 2",
+            },
+          )
+          assert(
+            edited.edit_outcome.mutation_status == "applied",
+            "the dirty-file edit must apply: ${to_string(edited.edit_outcome)}",
+          )
+          assert_eq(
+            harness.fs.read_text(path_join(root, dirty_path)),
+            dirty.replace("return 1", "return 2"),
+            "a file that was off gofmt's layout keeps exactly the edit",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Review finding f68995d0adc68f6e: the scaffold writer routes through the same
+ * baseline and format seam as the edit tool. A new TypeScript file in a
+ * directory that declares prettier gets the post-write check and apply.
+ */
+pipeline test_scaffold_write_runs_the_declared_formatter(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("widget.ts", 1), exec_mock("widget.ts 9ms", 0)],
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-scaffold",
+        { dir ->
+          harness.fs.write_text(path_join(repo_root(harness.fs), dir, ".prettierrc"), "{}\n")
+          const scaffolded = template_scaffold_result(
+            harness,
+            {intent: "create", path: path_join(dir, "widget.ts"), language: "typescript"},
+          )
+          assert(
+            scaffolded.edit_outcome.mutation_status == "applied",
+            "the scaffold must apply: ${to_string(scaffolded.edit_outcome)}",
+          )
+          const applies = exec_calls_naming(harness.testing, "node_modules/.bin/prettier --write ")
+          assert_eq(
+            len(applies),
+            1,
+            "the scaffold's new file is formatted once: ${exec_calls(harness.testing)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * Review finding f68995d0adc68f6e: a batch `ops` edit captures one baseline
+ * before its first operation and formats the final state, so a clean Go file
+ * is persisted gofmt-clean.
+ */
+@heavy(threads: 1)
+pipeline test_batch_ops_format_the_final_state(harness: Harness) {
+  with_checked_host_mocks(
+    harness.testing,
+    edit_path_mocks(),
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-batch",
+        { dir ->
+          const root = repo_root(harness.fs)
+          const batch_path = path_join(dir, "value.go")
+          harness.fs.write_text(
+            path_join(root, batch_path),
+            "package widget\n\nfunc Value() int { return 1 }\n",
+          )
+          const batched = agent_edit_result(
+            harness,
+            {
+              path: batch_path,
+              ops: [
+                {
+                  op: "replace_range",
+                  range_start: 3,
+                  range_end: 3,
+                  content: "func Value( )int { return 2 }",
+                },
+              ],
+            },
+          )
+          assert(
+            batched.edit_outcome.mutation_status == "applied",
+            "the batch must apply: ${to_string(batched.edit_outcome)}",
+          )
+          assert_eq(
+            harness.fs.read_text(path_join(root, batch_path)),
+            "package widget\n\nfunc Value() int { return 2 }\n",
+            "the batch result must be gofmt-clean; edit result: ${to_string(batched)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * The pre-edit clean cache is keyed on the file's bytes and the formatter's
+ * configuration: an unchanged file under unchanged configuration skips the
+ * check, and an edited `.prettierrc` forces a fresh one.
+ */
+pipeline test_clean_cache_rechecks_after_a_config_change(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("", 0), exec_mock("widget.ts", 1)],
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-cache",
+        { dir ->
+          const root = repo_root(harness.fs)
+          const path = path_join(dir, "widget.ts")
+          harness.fs.write_text(path_join(root, path), "const x = 1;\n")
+          harness.fs.write_text(path_join(root, dir, ".prettierrc"), "{\"semi\":true}\n")
+          assert_eq(capture_post_edit_format_baseline(harness, path).reason, "clean", "first check")
+          assert_eq(capture_post_edit_format_baseline(harness, path).reason, "clean", "cached")
+          assert_eq(
+            len(exec_calls(harness.testing)),
+            1,
+            "an unchanged file and config is not rechecked",
+          )
+          harness.fs.write_text(path_join(root, dir, ".prettierrc"), "{\"semi\":false}\n")
+          assert_eq(
+            capture_post_edit_format_baseline(harness, path).reason,
+            "pre_edit_unclean",
+            "a config change forces a fresh check, which now reports drift",
+          )
+          assert_eq(len(exec_calls(harness.testing)), 2, "the config change reran the check")
+        },
+      )
+    },
+  )
+}

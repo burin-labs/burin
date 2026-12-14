@@ -1,0 +1,274 @@
+import { with_capability_fixtures, with_scenario, with_temp_dir } from "std/testing"
+import { agent_look } from "../../pipelines/lib/host/look"
+import { agent_glob, agent_search } from "../../pipelines/lib/host/tools"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+
+fn reset_affordance_test_state() -> nil {
+  host_fs_cache_invalidate_all()
+  host_project_root_reset_cache()
+  return nil
+}
+
+fn with_affordance_project(harness: Harness, body: any) {
+  reset_affordance_test_state()
+  const result = try {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        with_scenario(
+          harness,
+          {capabilities: [{capability: "workspace", method: "project_root", result: root}]},
+          { _ -> body(root) },
+        )
+      },
+    )
+  } catch (e) {
+    reset_affordance_test_state()
+    throw e
+  }
+  reset_affordance_test_state()
+  return result
+}
+
+fn glob_result_paths(result: string) -> list {
+  let paths: list = []
+  for line in split(result ?? "", "\n") {
+    if line.starts_with("- ") {
+      paths = paths + [line[2:]]
+    }
+  }
+  return paths
+}
+
+fn assert_glob_paths_are_workspace_relative(result: string, root: string) -> list {
+  const paths = glob_result_paths(result)
+  if len(paths) == 0 {
+    throw "glob output must render path rows; got: ${result}"
+  }
+  for path in paths {
+    if path.starts_with("/") {
+      throw "glob path must be workspace-relative, got `${path}` in:\n${result}"
+    }
+    if path.starts_with("file://") {
+      throw "glob path must not render file URLs, got `${path}`"
+    }
+    if path.starts_with(root) {
+      throw "glob path must strip the project root, got `${path}`"
+    }
+  }
+  return paths
+}
+
+pipeline test_search_no_match_names_query_and_gives_scoped_next_steps(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "search", unregistered_ok: true, result: ""}],
+    { _ ->
+      const result = agent_search(
+        harness,
+        {query: "NeedleWidgetFactory", path: "Sources/App", file_glob: "*.swift"},
+      )
+      assert(
+        result.starts_with("No matches found for 'NeedleWidgetFactory'"),
+        "no-match search must name the exact query; got: ${result}",
+      )
+      assert(
+        result.contains("shorter exact substring") && result.contains("dropping punctuation"),
+        "no-match search must suggest broadening the query; got: ${result}",
+      )
+      assert(
+        result.contains("broaden path: \"Sources/App\"")
+          && result.contains("broaden file_glob: \"*.swift\""),
+        "scoped no-match search must suggest broadening active scopes; got: ${result}",
+      )
+      assert(
+        result.contains("look({ query: \"NeedleWidgetFactory\" })")
+          && result.contains("intent: \"identifier\""),
+        "no-match search must point symbol lookups at look/search identifier; got: ${result}",
+      )
+    },
+  )
+}
+
+pipeline test_search_truncation_discloses_served_limit_and_narrowing_hint(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "search",
+        unregistered_ok: true,
+        result: "src/a.swift:1:needle\nsrc/b.swift:1:needle\n... truncated",
+      },
+    ],
+    { _ ->
+      const result = agent_search(harness, {query: "needle", max_matches: 2})
+      assert(
+        result.contains("... truncated"),
+        "precondition: host truncation marker should pass through",
+      )
+      assert(
+        result.contains("truncated after serving up to 2 match(es)"),
+        "search truncation must disclose the exact served limit; got: ${result}",
+      )
+      assert(
+        result.contains("Narrow with path or file_glob")
+          && result.contains("raise max_matches"),
+        "search truncation must give actionable narrowing/limit advice; got: ${result}",
+      )
+    },
+  )
+}
+
+pipeline test_glob_limit_stop_discloses_limit_and_next_step(harness: Harness) {
+  with_affordance_project(
+    harness,
+    { root ->
+      const src = path_join(root, "src")
+      harness.fs.mkdir(src)
+      harness.fs.write_text(path_join(src, "a.txt"), "a\n")
+      harness.fs.write_text(path_join(src, "b.txt"), "b\n")
+      harness.fs.write_text(path_join(src, "c.txt"), "c\n")
+      const result = agent_glob(harness, {pattern: "**/*.txt", limit: 2})
+      assert(
+        result.contains("Found 2 file(s) matching **/*.txt"),
+        "glob should serve exactly the requested limit before truncating; got: ${result}",
+      )
+      const paths = assert_glob_paths_are_workspace_relative(result, root)
+      assert(
+        len(paths) == 2,
+        "glob must render exactly the served limit of path rows; got: ${paths}",
+      )
+      assert(
+        result.contains("Stopped after reaching limit 2")
+          && result.contains("There may be more matching paths"),
+        "glob limit stop must disclose the served limit without claiming a hidden total; got: ${result}",
+      )
+      assert(
+        result.contains("Narrow with folder, max_depth, or a more specific pattern")
+          && result.contains("raise limit"),
+        "glob limit stop must give actionable narrowing/limit advice; got: ${result}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_glob_exact_limit_boundary_does_not_claim_truncation(harness: Harness) {
+  with_affordance_project(
+    harness,
+    { root ->
+      const src = path_join(root, "src")
+      harness.fs.mkdir(src)
+      harness.fs.write_text(path_join(src, "a.txt"), "a\n")
+      harness.fs.write_text(path_join(src, "b.txt"), "b\n")
+      const result = agent_glob(harness, {pattern: "**/*.txt", limit: 2})
+      assert(
+        result.contains("Found 2 file(s) matching **/*.txt"),
+        "glob should serve exactly the requested limit at the boundary; got: ${result}",
+      )
+      const paths = assert_glob_paths_are_workspace_relative(result, root)
+      assert(
+        paths.contains("src/a.txt"),
+        "glob must render workspace-relative a.txt; got: ${paths}",
+      )
+      assert(
+        paths.contains("src/b.txt"),
+        "glob must render workspace-relative b.txt; got: ${paths}",
+      )
+      assert(
+        result.contains("Stopped after reaching limit 2"),
+        "glob exact-limit boundary must disclose the stopping condition; got: ${result}",
+      )
+      assert(
+        !result.contains("Results truncated"),
+        "glob exact-limit boundary must not claim hidden omitted paths; got: ${result}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_look_read_without_limit_bounds_large_file_and_emits_continuation(harness: Harness) {
+  with_affordance_project(
+    harness,
+    { root ->
+      const path = path_join(root, "large.txt")
+      let body: string = ""
+      let i: int = 1
+      while i <= 205 {
+        body = body + "line ${to_string(i)}\n"
+        i = i + 1
+      }
+      harness.fs.write_text(path, body)
+      const result = agent_look(harness, {file: path, intent: "read"})
+      assert(result.contains("1\tline 1"), "large read must start at line 1; got: ${result}")
+      assert(result.contains("200\tline 200"), "large no-limit read must serve the default window")
+      assert(!result.contains("201\tline 201"), "large no-limit read must not dump the whole file")
+      assert(
+        result.contains("look({ file: \"large.txt\", intent: \"read\", offset: 201, limit: 200 })"),
+        "large no-limit read must include a copy-pasteable continuation; got: ${result}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_look_read_without_limit_small_file_has_no_false_continuation(harness: Harness) {
+  with_affordance_project(
+    harness,
+    { root ->
+      const path = path_join(root, "small.txt")
+      harness.fs.write_text(path, "alpha\nbravo\ncharlie\n")
+      const result = agent_look(harness, {file: path, intent: "read"})
+      assert(
+        result.contains("1\talpha") && result.contains("3\tcharlie"),
+        "small no-limit read must return full content; got: ${result}",
+      )
+      assert(
+        !result.contains("the file may continue") && !result.contains("offset: 4"),
+        "small no-limit read must not emit a false continuation; got: ${result}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_look_read_non_positive_limit_uses_default_window(harness: Harness) {
+  with_affordance_project(
+    harness,
+    { root ->
+      const path = path_join(root, "nonpositive.txt")
+      harness.fs.write_text(path, "alpha\nbravo\ncharlie\n")
+      const result = agent_look(harness, {file: path, intent: "read", limit: 0})
+      assert(result.trim() != "", "limit:0 read must not return silent empty")
+      assert(
+        result.contains("1\talpha") && result.contains("3\tcharlie"),
+        "limit:0 should use the default bounded read window; got: ${result}",
+      )
+      assert(
+        !result.contains("the file may continue"),
+        "limit:0 on a small file must not claim truncation; got: ${result}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_look_read_inverted_line_range_returns_actionable_error(harness: Harness) {
+  const result = agent_look(
+    harness,
+    {file: "src/main.swift", intent: "read", line_start: 20, line_end: 10},
+  )
+  assert(
+    result.starts_with("Error: invalid look read range"),
+    "inverted range must error; got: ${result}",
+  )
+  assert(
+    result.contains("line_start <= line_end") && result.contains("omit line_end"),
+    "inverted range error must include repair guidance; got: ${result}",
+  )
+}

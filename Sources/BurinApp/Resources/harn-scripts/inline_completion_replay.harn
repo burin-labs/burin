@@ -1,0 +1,128 @@
+import { parse } from "std/cli/argparse"
+
+/**
+ * Replay an inline-completion tape file. Invoked as
+ *   harn run inline_completion_replay.harn -- <path/to/<seq>.jsonl>
+ * Reads the JSONL tape produced by `InlineCompletionReplayRecorder`,
+ * locates the `shown` event, re-runs `llm_completion(...)` with the
+ * recorded prefix/suffix/model/provider, and prints a comparison
+ * receipt. Tapes saved with `replay_mode = "metadata_only"` skip the
+ * re-run because the prompt slice was deliberately not persisted.
+ */
+fn read_tape_records(fs: HarnessFs, path: any) {
+  const raw = fs.read_text(path)
+  const lines = raw.split("\n")
+  let records = []
+  for line in lines {
+    const trimmed = line.trim()
+    if len(trimmed) > 0 {
+      const parsed = try {
+        json_parse(trimmed)
+      } catch {
+        nil
+      }
+      if parsed != nil {
+        records = records + [parsed]
+      }
+    }
+  }
+  return records
+}
+
+fn find_event(records: any, event_name: any) {
+  for record in records {
+    if record?.event == event_name {
+      return record
+    }
+  }
+  return nil
+}
+
+pipeline default(harness: Harness) {
+  const parsed = parse(
+    {name: "inline_completion_replay", args: [{name: "path", kind: "positional"}]},
+    argv,
+  )
+  if is_err(parsed) {
+    harness.stdio.println(json_stringify({error: "usage: inline_completion_replay <tape.jsonl>"}))
+    return
+  }
+  const path = unwrap(parsed).options.path
+  const records = read_tape_records(harness.fs, path)
+  const shown = find_event(records, "shown")
+  if shown == nil {
+    harness.stdio.println(json_stringify({error: "no shown event in tape", path: path}))
+    return
+  }
+  const decision = find_event(records, "decision")
+  const prompt = shown?.prompt
+  if shown?.completion_kind == "next_edit" {
+    harness.stdio.println(
+      json_stringify(
+        {
+          tape: path,
+          schema: shown?.schema,
+          record_id: shown?.record_id,
+          completion_kind: shown?.completion_kind,
+          chain_id: shown?.chain_id,
+          candidate_index: shown?.candidate_index,
+          language: shown?.language,
+          original_text: shown?.original_text,
+          replacement_text: shown?.suggestion,
+          decision: decision?.decision,
+          skipped_reason: "deterministic_next_edit",
+        },
+      ),
+    )
+    return
+  }
+  if prompt == nil {
+    harness.stdio.println(
+      json_stringify(
+        {
+          tape: path,
+          schema: shown?.schema,
+          record_id: shown?.record_id,
+          model_id: shown?.model_id,
+          provider: shown?.provider,
+          language: shown?.language,
+          local: shown?.local,
+          original_suggestion: shown?.suggestion,
+          decision: decision?.decision,
+          skipped_reason: "metadata_only_replay_mode",
+        },
+      ),
+    )
+    return
+  }
+  const provider = shown?.provider ?? ""
+  const model = shown?.model_id ?? ""
+  const opts = {
+    max_tokens: 200,
+    temperature: 0.2,
+    stop: ["\n\n\n", "```"],
+    provider: provider,
+    model: model,
+  }
+  const result = harness.llm.completion(prompt?.prefix, prompt?.suffix, "", opts)
+  const replay_text = result.text
+  const original_text = shown?.suggestion ?? ""
+  harness.stdio.println(
+    json_stringify(
+      {
+        tape: path,
+        schema: shown?.schema,
+        record_id: shown?.record_id,
+        model_id: model,
+        provider: provider,
+        language: shown?.language,
+        local: shown?.local,
+        context_hash: shown?.context_hash,
+        original_suggestion: original_text,
+        replay_suggestion: replay_text,
+        decision: decision?.decision,
+        matches_original: replay_text == original_text,
+      },
+    ),
+  )
+}

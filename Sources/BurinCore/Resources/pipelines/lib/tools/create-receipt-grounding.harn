@@ -1,0 +1,33 @@
+/**
+ * Receipt clause naming what a `create` did to a file that ALREADY existed.
+ *
+ * "Created <path>" reads identically for a fresh create, an overwrite that
+ * extends the file, and an overwrite that discards work already applied. In
+ * rust-test t5 the third reading is what happened: a whole-file create took the
+ * file from 5366 bytes back to 5261, throwing away four `exact_patch`
+ * refinements the model had landed earlier, and the receipt said only
+ * "Created ...". The model had no way to see it had just reverted itself.
+ *
+ * A create over existing bytes is a REPLACEMENT, so say so and say which way
+ * the file moved. Unconditional by design: a receipt that describes the write
+ * it just performed is not a treatment, and gating it would leave the silent
+ * revert silent on the default path.
+ */
+pub fn create_overwrite_delta_note(
+  existed_before: bool,
+  original_text: string,
+  content: string,
+) -> string {
+  guard existed_before else {
+    return ""
+  }
+  const before = len(original_text ?? "")
+  const after = len(content ?? "")
+  if after == before {
+    return " — replaced the existing file (${before} bytes before and after)."
+  }
+  if after > before {
+    return " — replaced the existing file (${before} -> ${after} bytes, +${after - before})."
+  }
+  return " — replaced the existing file (${before} -> ${after} bytes, -${before - after}). This DISCARDED ${before - after} bytes that were already on disk; if earlier edits to this file were intentional, re-read it before continuing."
+}

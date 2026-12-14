@@ -1,0 +1,96 @@
+pub type Surface = {
+  id: string,
+  flag: string,
+  notifications: list<string>,
+  commands: list<string>,
+  headlessCommands: list<string>,
+  internalOnly: bool,
+  window?: string,
+}
+
+pub type SurfaceVisibility = {schemaVersion: int, surfaces: list<Surface>}
+
+type InputSurface = {
+  id: string,
+  flag: string,
+  notifications: list<string>,
+  commands: list<string>,
+  headlessCommands?: list<string>,
+  internalOnly?: bool,
+  window?: string,
+}
+
+type InputPolicy = {schemaVersion: int, surfaces: list<InputSurface>}
+
+fn require_keys(value: unknown, allowed: list<string>) {
+  if type_of(value) != "dict" || keys(value).any({ key -> !allowed.contains(key) }) {
+    throw "Unknown visibility field"
+  }
+}
+
+fn text(value: string, pattern: string) -> string {
+  if regex_match(pattern, value) == nil {
+    throw "Invalid visibility identifier: " + value
+  }
+  return value
+}
+
+/** Validate and normalize the sole visibility policy before generating readers. */
+pub fn parse_surface_visibility(value: unknown) -> SurfaceVisibility {
+  const input = schema_expect(value, schema_of(InputPolicy))
+  require_keys(input, ["schemaVersion", "surfaces"])
+  if input.schemaVersion != 1 || len(input.surfaces) == 0 {
+    throw "Empty or unsupported visibility policy"
+  }
+  for row in input.surfaces {
+    require_keys(
+      row,
+      ["id", "flag", "notifications", "commands", "headlessCommands", "window", "internalOnly"],
+    )
+  }
+  let surfaces: list<Surface> = []
+  for row in input.surfaces {
+    let surface: Surface = {
+      id: text(row.id, r"^[a-z][A-Za-z0-9]+$"),
+      flag: text(row.flag, r"^launch\.[a-z][A-Za-z0-9]+$"),
+      notifications: row.notifications.map({ name -> text(name, r"^burin\.[A-Za-z0-9]+$") })
+        .to_list(),
+      commands: row.commands.map({ name -> text(name, r"^/[a-z][a-z-]*$") }).to_list(),
+      headlessCommands: (row.headlessCommands ?? []).map({ name -> text(name, r"^[a-z][a-z-]*$") })
+        .to_list(),
+      internalOnly: row.internalOnly ?? false,
+    }
+    if row.window != nil {
+      surface = surface + {window: text(row.window, r"^burin\.[A-Za-z0-9]+$")}
+    }
+    surfaces = surfaces + [surface]
+  }
+  let owned: list<string> = []
+  for surface in surfaces {
+    const bindings = ["id:" + surface.id, "flag:" + surface.flag]
+      + surface.commands.map({ name -> "command:" + name }).to_list()
+      + surface.headlessCommands.map({ name -> "headless:" + name }).to_list()
+      + surface.notifications.map({ name -> "notification:" + name }).to_list()
+    for binding in bindings {
+      if owned.contains(binding) {
+        throw "Multiple visibility owners for " + binding
+      }
+      owned = owned + [binding]
+    }
+  }
+  return {schemaVersion: 1, surfaces: surfaces}
+}
+
+/** Whether the command's owning surface is enabled. Unowned commands remain visible. */
+pub fn visible_command(
+  policy: SurfaceVisibility,
+  command: string,
+  enabled: fn(string) -> bool,
+) -> bool {
+  for surface in policy.surfaces {
+    if surface.commands.contains(command) {
+      return enabled(surface.flag)
+    }
+  }
+  return true
+}

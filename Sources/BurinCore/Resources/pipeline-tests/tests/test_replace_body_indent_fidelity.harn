@@ -1,0 +1,104 @@
+// tests/test_replace_body_indent_fidelity.harn
+//
+// FALSIFIER for `edit(action: "replace_body")` indentation fidelity.
+//
+// THE OBSERVED DEFECT (2026-09-02 precision-edit smoke, shipped v0.2.1). A
+// model rewriting call sites in a 2-space TypeScript file sent this, correctly
+// indented to match the file it had just read:
+//
+//   edit({ action: "replace_body", path: "src/services/caller1.ts",
+//          function_name: "runCaller1",
+//          new_body: "  logState({ tag: \"start-1\", state: s });\n  ..." })
+//
+// The tool wrote every line at SIX spaces. `indented_body_lines` prepended the
+// target indent without stripping the body's own, and the brace splice used a
+// hardcoded four spaces regardless of the file's actual width: 4 + 2 = 6.
+//
+// Nothing caught it. Indentation does not change syntactic validity in a brace
+// language, so the in-memory syntax + extraction oracle that gates the write
+// accepts a mis-indented body silently. In the same session every file the
+// structural codemod path touched stayed byte-correct — only the typed edit
+// path corrupted whitespace, which is the founding thesis's original complaint
+// pointed at Burin's own edit tool.
+//
+//   (a) a body supplied at the file's own indentation is written back at that
+//       indentation, not doubled — the exact regression above;
+//   (b) a body supplied flush-left is indented to the file's width, so the
+//       dedent never strips indentation the caller did not add;
+//   (c) the file's width wins over the old hardcoded four spaces.
+import { with_temp_dir } from "std/testing"
+import { ast_replace_function_body } from "../../pipelines/lib/tools/ast"
+
+/** The 2-space fixture the defect was observed on, reduced to one function. */
+fn write_two_space_fixture(fs: HarnessFs, dir: string) -> string {
+  const path = path_join(dir, "caller1.ts")
+  fs.write_text(
+    path,
+    "export function runCaller1(s: string): void {\n  console.log(\"a\", s);\n  console.log(\"b\", s);\n}\n",
+  )
+  return path
+}
+
+/** Leading spaces on the first line that mentions `needle`. */
+fn indent_of_line_containing(text: string, needle: string) -> int {
+  for line in (text ?? "").split("\n") {
+    if line.contains(needle) {
+      let n = 0
+      while n < len(line) && line[n:n + 1] == " " {
+        n += 1
+      }
+      return n
+    }
+  }
+  return -1
+}
+
+@serial(group: "ast")
+pipeline test_supplied_body_indentation_is_not_doubled(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = write_two_space_fixture(harness.fs, dir)
+      // Indented to match the file, exactly as a model that just read it writes.
+      const result = ast_replace_function_body(
+        harness,
+        {
+          path: path,
+          function_name: "runCaller1",
+          new_body: "  console.log(\"c\", s);\n  console.log(\"d\", s);\n",
+        },
+      )
+      assert(result?.success, "replace_body must apply: ${to_string(result?.message ?? "")}")
+      const after = harness.fs.read_text(path)
+      const indent = indent_of_line_containing(after, "\"c\"")
+      assert_eq(
+        indent,
+        2,
+        "a 2-space body supplied for a 2-space file must land at 2 spaces, not ${to_string(indent)} — prepending the target indent onto the body's own is what wrote 6; file was:\n${after}",
+      )
+    },
+  )
+}
+
+@serial(group: "ast")
+pipeline test_flush_left_body_is_indented_to_the_file(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = write_two_space_fixture(harness.fs, dir)
+      // No leading whitespace: the dedent must not leave this flush-left.
+      const result = ast_replace_function_body(
+        harness,
+        {path: path, function_name: "runCaller1", new_body: "console.log(\"c\", s);\n"},
+      )
+      assert(result?.success, "replace_body must apply: ${to_string(result?.message ?? "")}")
+      const after = harness.fs.read_text(path)
+      const indent = indent_of_line_containing(after, "\"c\"")
+      assert_eq(
+        indent,
+        2,
+        "a flush-left body must be indented to the file's own width; got ${to_string(indent)} in:\n${after}",
+      )
+    },
+  )
+}

@@ -1,0 +1,180 @@
+import { with_capability_fixtures } from "std/testing"
+import { harn_check_envelope } from "../../pipelines/lib/tools/harn-check-diagnostics"
+import { append_diagnostics_to_result_state } from "../../pipelines/lib/tools/post-edit-diagnostics"
+import {
+  parse_php_lint_errors,
+  parse_scala3_errors,
+  static_check_fallback,
+} from "../../pipelines/lib/tools/static-check-fallback"
+import { exec_mock } from "./static_check_fallback_test_helpers"
+
+pipeline test_import_census_failure_is_not_an_edit_error(harness: Harness, task: any) {
+  const dump = "x".repeat(24000)
+  const output =
+    "{\"ok\":false,\"data\":{\"files\":[{\"path\":\"/work/edited.harn\",\"status\":\"error\",\"diagnostics\":[{\"source\":\"predicate\",\"severity\":\"error\",\"message\":\"cannot parse predicate census source /work/unedited.harn: ${dump}\"}]}]}}"
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock(output, 1)],
+    { _ ->
+      const check = static_check_fallback(harness, "/work/edited.harn", "harn")
+      assert(check.infrastructure && !check.available, "an imported census failure is unmeasured")
+      const state = append_diagnostics_to_result_state(
+        harness,
+        "[edit applied]",
+        "/work/edited.harn",
+      )
+      assert(state.post_edit_check.status == "unchecked", "checker failure must not block the edit")
+      assert(!state.result.contains("applied_still_failing"), "do not blame the edited file")
+      assert(
+        !state.result.contains("Fix these errors"),
+        "do not ask the agent to repair checker failure",
+      )
+      assert(len(state.result) < 2000, "do not emit the parser dump")
+    },
+  )
+}
+
+pipeline test_real_edited_error_is_kept_and_bounded(harness: Harness, task: any) {
+  const dump = "x".repeat(2000)
+  const row =
+    "{\"source\":\"type\",\"severity\":\"error\",\"code\":\"HARN-NAM-002\",\"message\":\"missing symbol ${dump}\",\"span\":{\"start\":0,\"end\":1}}"
+  const rows = join([row, row, row, row, row, row, row, row], ",")
+  const output =
+    "{\"ok\":false,\"data\":{\"files\":[{\"path\":\"/work/edited.harn\",\"status\":\"error\",\"diagnostics\":[${rows}]}]}}"
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock(output, 1)],
+    { _ ->
+      const state = append_diagnostics_to_result_state(
+        harness,
+        "[edit applied]",
+        "/work/edited.harn",
+      )
+      assert(state.post_edit_check.status == "blocking", "a real edited-file error stays blocking")
+      assert(state.diagnostics_error_count == 8, "all eight real findings are retained")
+      assert(state.result.contains("missing symbol"), "the actionable error remains visible")
+      assert(len(state.result) < 6000, "diagnostic output is bounded")
+    },
+  )
+}
+
+pipeline test_unedited_file_and_import_failure_do_not_hide_real_errors(task: any) {
+  const imported = {
+    source: "module",
+    severity: "error",
+    code: "HARN-MOD-007",
+    message: "imported module failed to compile",
+    span: {start: 0},
+  }
+  const real = {
+    source: "type",
+    severity: "error",
+    code: "HARN-NAM-002",
+    message: "missing symbol",
+    span: {start: 0},
+  }
+  const other = {path: "/work/other.harn", diagnostics: [real]}
+  const target = {path: "/work/edited.harn", diagnostics: [imported]}
+  const only_external = harn_check_envelope(
+    {data: {files: [other, target]}},
+    "source",
+    "/work/edited.harn",
+  )
+  assert(
+    only_external.infrastructure && !only_external.available,
+    "unedited failures leave the check unmeasured",
+  )
+  const mixed = harn_check_envelope(
+    {data: {files: [other, {path: "/work/edited.harn", diagnostics: [imported, real]}]}},
+    "source",
+    "/work/edited.harn",
+  )
+  assert(mixed.available && mixed.error_count == 1, "keep the edited file's real error")
+  assert(
+    (mixed.diagnostics[0]?.message ?? "").contains("missing symbol"),
+    "the real finding survives",
+  )
+  const missing = harn_check_envelope({data: {files: [other]}}, "source", "/work/edited.harn")
+  assert(!missing.available, "a missing edited-file report cannot be a clean check")
+  const incomplete = harn_check_envelope(
+    {data: {files: [{path: "/work/edited.harn", status: "error", diagnostics: []}]}},
+    "source",
+    "/work/edited.harn",
+  )
+  assert(!incomplete.available, "a failed report without findings cannot be clean")
+}
+
+pipeline test_go_package_findings_only_blame_the_edited_file(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("./other.go:4:2: undefined: Other\n", 1)],
+    { _ ->
+      const result = static_check_fallback(harness, "/work/pkg/edited.go", "go")
+      assert(result.infrastructure && !result.available, "a failure in another file is unmeasured")
+    },
+  )
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("./other.go:4:2: undefined: Other\n./edited.go:5:2: undefined: Local\n", 1)],
+    { _ ->
+      const result = static_check_fallback(harness, "/work/pkg/edited.go", "go")
+      assert(
+        result.available && result.error_count == 1,
+        "a real edited-file failure remains blocking",
+      )
+      assert((result.diagnostics[0]?.message ?? "").contains("Local"), "retain the local error")
+    },
+  )
+}
+
+pipeline test_clang_header_failure_does_not_blame_edited_file(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock("/work/include/other.h:4:2: error: invalid token\n", 1)],
+    { _ ->
+      const result = static_check_fallback(harness, "/work/edited.c", "c")
+      assert(result.infrastructure && !result.available, "an unedited header is not an edit error")
+    },
+  )
+  with_capability_fixtures(
+    harness.testing,
+    [
+      exec_mock(
+        "/work/include/other.h:4:2: error: invalid token\n/work/edited.c:5:2: error: expected expression\n",
+        1,
+      ),
+    ],
+    { _ ->
+      const result = static_check_fallback(harness, "/work/edited.c", "c")
+      assert(result.available && result.error_count == 1, "preserve the edited-file error")
+      assert(
+        (result.diagnostics[0]?.message ?? "").contains("expected expression"),
+        "keep the local error",
+      )
+    },
+  )
+}
+
+pipeline test_scala_and_php_located_errors_are_scoped(task: any) {
+  const scala =
+    "-- [E018] Syntax Error: /work/other.scala:2:3 ---\n  | bad\n-- [E018] Syntax Error: /work/edited.scala:4:5 ---\n  | expected expression\n"
+  const scala_findings = parse_scala3_errors(scala, "scalac", "/work/edited.scala", "/work")
+  assert(
+    len(scala_findings) == 1 && scala_findings[0]?.line == 4,
+    "only the edited Scala file is reported",
+  )
+  const php =
+    "PHP Parse error: bad in /work/other.php on line 2\nPHP Parse error: expected expression in /work/edited.php on line 4\n"
+  const php_findings = parse_php_lint_errors(php, "php", "/work/edited.php", "/work")
+  assert(
+    len(php_findings) == 1 && php_findings[0]?.line == 4,
+    "only the edited PHP file is reported",
+  )
+  const spaced = parse_php_lint_errors(
+    "PHP Parse error: unexpected token in expression in /work/a in b/edited.php on line 9\n",
+    "php",
+    "/work/a in b/edited.php",
+    "/work",
+  )
+  assert(len(spaced) == 1 && spaced[0]?.line == 9, "keep edited-file errors in paths containing in")
+}

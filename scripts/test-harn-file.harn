@@ -1,0 +1,408 @@
+import { command_run } from "std/command"
+import { workspace_canonicalize_existing } from "std/path"
+
+pub type FocusedHarnTestFailureKind = "argument_count" \
+  | "outside_repository" \
+  | "not_harn" \
+  | "outside_test_roots" \
+  | "missing" \
+  | "not_file" \
+  | "inspection_failed" \
+  | "no_tests"
+
+pub type FocusedHarnTestFailure = {kind: FocusedHarnTestFailureKind, detail: string}
+
+pub type FocusedHarnTestTarget = {absolute_path: string, relative_path: string, test_count: int}
+
+pub struct FocusedHarnTestRun {
+  exit_code: int
+  stdout: string
+  stderr: string
+}
+
+const HARN_TEST_TIMEOUT_MS = 30000
+
+const HARN_STATIC_CHECK_TIMEOUT_MS = HARN_TEST_TIMEOUT_MS
+
+const FOCUSED_TEST_STARTUP_TIMEOUT_MS = 60000
+
+const FOCUSED_TEST_PER_CASE_BUDGET_MS = HARN_TEST_TIMEOUT_MS + 5000
+
+pub type FocusedHarnTestRoot = {
+  path: string,
+  recursive: bool,
+  pattern: string,
+  exclude: list<string>,
+}
+
+const TEST_ROOTS: list<FocusedHarnTestRoot> = [
+  {path: "scripts/tests", recursive: false, pattern: "test_*.harn", exclude: []},
+  {
+    path: "Sources/BurinCore/Resources/pipeline-tests/tests",
+    recursive: false,
+    pattern: "test_*.harn",
+    exclude: ["test_fixtures.harn"],
+  },
+]
+
+/**
+ * Package inventory projects the focused runner's test roots, excluding helper modules and nested fixture programs.
+ */
+pub fn focused_harn_package_test_roots() -> list<FocusedHarnTestRoot> {
+  return TEST_ROOTS
+}
+
+/**
+ * The one command shape the focused Harn runner is reached through.
+ *
+ * `package.json` renders these two parts into its `test:harn:file` script and
+ * callers that spawn the runner as a child process build their argv from them,
+ * so the package script and every caller share one owner instead of two
+ * spellings that can drift.
+ *
+ * Both parts name files this repository ships. That is the load-bearing
+ * property, not a style choice: a caller inside the run sandbox may only
+ * execute programs beneath the workspace, and the package manager resolves to
+ * its content-addressed store outside it. Spawning the runner as
+ * `pnpm run test:harn:file` therefore died with `Operation not permitted`
+ * before any assertion body on a Mac whose package manager sits outside the
+ * paths the sandbox presets happen to grant, while the same command was green
+ * on Linux and on a Mac that installed it elsewhere (bc#7599). Naming the
+ * repository's own wrapper needs no sandbox grant at all, on either platform.
+ */
+const FOCUSED_HARN_ENTRYPOINT_PROGRAM = "./scripts/harnw"
+
+const FOCUSED_HARN_ENTRYPOINT_SCRIPT = "scripts/test-harn-file.harn"
+
+fn normalized_path(path: string) -> string {
+  return replace(path_normalize(path), "\\", "/")
+}
+
+/**
+ * Render the `package.json` projection of the focused-runner command shape.
+ *
+ * `test_focused_harn_entrypoint_keeps_its_run_sandbox` compares the packaged
+ * script against this string, so the script is a checked projection of the
+ * owner above rather than a hand-maintained copy of it.
+ *
+ * @effects: []
+ * @errors: []
+ */
+pub fn focused_harn_package_script() -> string {
+  return FOCUSED_HARN_ENTRYPOINT_PROGRAM + " run " + FOCUSED_HARN_ENTRYPOINT_SCRIPT
+}
+
+/**
+ * Project the argv that spawns the focused runner against one test target.
+ *
+ * `argv[0]` is resolved against `root` so a caller does not depend on the
+ * child's working directory to find the wrapper; everything after it is the
+ * same shape `focused_harn_package_script` renders.
+ *
+ * @effects: []
+ * @errors: []
+ */
+pub fn focused_harn_entrypoint_argv(root: string, relative_target: string) -> list<string> {
+  return [
+    normalized_path(path_join(normalized_path(root), FOCUSED_HARN_ENTRYPOINT_PROGRAM)),
+    "run",
+    FOCUSED_HARN_ENTRYPOINT_SCRIPT,
+    "--",
+    relative_target,
+  ]
+}
+
+/**
+ * Name why a target that failed canonical containment was rejected.
+ *
+ * Containment itself is decided only by `workspace_canonicalize_existing`; this
+ * runs after that decision and chooses between two messages so a typo does not
+ * read as an attempted escape. It is diagnostic, never a second path policy.
+ *
+ * @effects: [fs.read]
+ * @errors: []
+ */
+fn uncontained_failure_kind(
+  fs: HarnessFs,
+  root: string,
+  raw: string,
+) -> FocusedHarnTestFailureKind {
+  const spelled = normalized_path(
+    if path_is_absolute(raw) {
+      raw
+    } else {
+      path_join(root, raw)
+    },
+  )
+  if !spelled.starts_with(root + "/") {
+    return "outside_repository"
+  }
+  // Spelled like a child, so the target either does not exist or resolves out
+  // of the repository. A sandboxed host answers the second case by raising.
+  const resolves = try {
+    fs.exists(spelled)
+  } catch {
+    true
+  }
+  return resolves ? "outside_repository" : "missing"
+}
+
+fn failure(
+  kind: FocusedHarnTestFailureKind,
+  detail: string,
+) -> Result<FocusedHarnTestTarget, FocusedHarnTestFailure> {
+  return try {
+    throw {kind: kind, detail: detail}
+  }
+}
+
+pub fn focused_harn_test_timeout_ms(test_count: int) -> int {
+  const bounded_count = test_count > 0 ? test_count : 1
+  return FOCUSED_TEST_STARTUP_TIMEOUT_MS + bounded_count * FOCUSED_TEST_PER_CASE_BUDGET_MS
+}
+
+fn discover_test_pipeline_count(
+  ast: HarnessAst,
+  path: string,
+) -> Result<int, FocusedHarnTestFailure> {
+  const inspected = try {
+    ast.symbols({path: path, language: "harn"})
+  }
+  if !is_ok(inspected) {
+    return try {
+      throw {
+        kind: "inspection_failed",
+        detail: "could not inspect Harn test declarations: " + to_string(unwrap_err(inspected)),
+      }
+    }
+  }
+  let count = 0
+  for symbol in unwrap(inspected).symbols ?? [] {
+    if symbol.kind == "function"
+      && to_string(symbol.signature).starts_with("pipeline ")
+      && to_string(symbol.name).starts_with("test_") {
+      count = count + 1
+    }
+  }
+  return try {
+    count
+  }
+}
+
+/**
+ * Validate one focused Harn test path at the repository boundary.
+ *
+ * The runner inspects this target and hands it to a child `harn test`, so
+ * containment has to survive the filesystem, not just the spelling. A lexical
+ * prefix check is defeated by symlinks, `..`, and case-insensitive aliases:
+ * each can spell a legal-looking child of an approved test root while resolving
+ * somewhere else. `workspace_canonicalize_existing` resolves both the root and
+ * the target through the filesystem and returns a workspace-relative child only
+ * when the resolved target is still beneath the resolved root, so it is the
+ * sole containment proof here. Every later check, and the path handed to the
+ * child command, reads that canonical child rather than the caller's spelling.
+ *
+ * @effects: [fs.read]
+ * @errors: []
+ */
+pub fn validate_focused_harn_test_target(
+  harness: {fs: HarnessFs, ast: HarnessAst},
+  root: string,
+  args: list<string>,
+) -> Result<FocusedHarnTestTarget, FocusedHarnTestFailure> {
+  if len(args) != 1 || to_string(args[0] ?? "").trim() == "" {
+    return failure("argument_count", "expected exactly one non-empty Harn test path")
+  }
+  const normalized_root = normalized_path(root)
+  const raw = to_string(args[0]).trim()
+  // A sandboxed host refuses to resolve a target outside its own roots and
+  // raises instead of answering. That refusal is itself proof the target is not
+  // contained, so it fails closed through the same typed rejection rather than
+  // escaping as a raw host error. Unsandboxed, the primitive answers `nil` for
+  // the same inputs, so the runner rejects identically under either posture.
+  const canonical = try {
+    workspace_canonicalize_existing(harness.fs, raw, normalized_root)
+  } catch {
+    nil
+  }
+  if canonical == nil {
+    const kind = uncontained_failure_kind(harness.fs, normalized_root, raw)
+    return failure(
+      kind,
+      if kind == "missing" {
+        "test file does not exist: " + raw
+      } else {
+        "test path must stay inside the repository: " + raw
+      },
+    )
+  }
+  const relative = to_string(canonical)
+  // An empty or root-equal request canonicalizes to the workspace root itself.
+  if relative == "." {
+    return failure("not_file", "test path must name a file, not the repository root: " + raw)
+  }
+  const absolute = normalized_path(path_join(normalized_root, relative))
+  if !relative.ends_with(".harn") {
+    return failure("not_harn", "test path must end in .harn: " + relative)
+  }
+  let in_test_root = false
+  for allowed_root in TEST_ROOTS {
+    if relative.starts_with(allowed_root.path + "/") {
+      in_test_root = true
+      break
+    }
+  }
+  if !in_test_root {
+    return failure(
+      "outside_test_roots",
+      "test path must be under scripts/tests/ or Sources/BurinCore/Resources/pipeline-tests/tests/: "
+        + relative,
+    )
+  }
+  if !(harness.fs.stat(absolute)?.is_file ?? false) {
+    return failure("not_file", "test path must name a file: " + relative)
+  }
+  const discovered = discover_test_pipeline_count(harness.ast, absolute)
+  if !is_ok(discovered) {
+    return try {
+      throw unwrap_err(discovered)
+    }
+  }
+  const test_count = unwrap(discovered)
+  if test_count <= 0 {
+    return failure("no_tests", "test file must declare at least one test_ pipeline: " + relative)
+  }
+  return try {
+    {absolute_path: absolute, relative_path: relative, test_count: test_count}
+  }
+}
+
+/**
+ * Run one validated Harn test file through the repository-pinned runtime.
+ *
+ * The strict static check runs first so the focused loop catches a contract
+ * mismatch before a dynamically executable test can hide it from the caller.
+ *
+ * @effects: [process]
+ * @errors: []
+ */
+pub fn run_focused_harn_test(
+  harness: {fs: HarnessFs, tools: HarnessTools},
+  root: string,
+  target: FocusedHarnTestTarget,
+) -> FocusedHarnTestRun {
+  const session_store_root = harness.fs.mkdtemp_in_workspace("burin-focused-harn-session-store")
+  try {
+    const result = run_focused_harn_test_in(harness.tools, root, target, session_store_root)
+    harness.fs.delete(session_store_root)
+    return result
+  } catch (error) {
+    harness.fs.delete(session_store_root)
+    throw error
+  }
+}
+
+fn run_focused_harn_test_in(
+  tools: HarnessTools,
+  root: string,
+  target: FocusedHarnTestTarget,
+  session_store_root: string,
+) -> FocusedHarnTestRun {
+  // FOCUSED_HARN_TEST_RUN is a POSITIVE marker that a focused pass is what is
+  // executing the target. The adjacent sentinels under
+  // `scripts/tests/fixtures/focused-harn/` key their assertions on it so a
+  // directory sweep, which sets nothing, does not execute them as real tests.
+  // It must be a marker the runner SETS, never the absence of one: a sentinel
+  // that skipped on "no session-store root" would read a runner that forgot the
+  // root as a pass. `test_focused_harn_entrypoint_preserves_child_failure` is
+  // the control that this marker is actually set: it runs the fail sentinel
+  // through this entrypoint and requires exit 1, which only happens when the
+  // sentinel sees the marker.
+  const child_env = {HARN_SESSION_STORE_ROOT: session_store_root, FOCUSED_HARN_TEST_RUN: "1"}
+  const static_check = command_run(
+    tools,
+    {
+      argv: [path_join(root, "scripts", "harnw"), "check", target.relative_path],
+      cwd: root,
+      env: child_env,
+      env_mode: "patch",
+      capture: {max_inline_bytes: 20000000},
+    },
+    {timeout_ms: HARN_STATIC_CHECK_TIMEOUT_MS},
+  )
+  if static_check?.timed_out ?? false {
+    return FocusedHarnTestRun(
+      {
+        exit_code: 124,
+        stdout: to_string(static_check.stdout),
+        stderr: to_string(static_check.stderr)
+          + "\nfocused Harn static check timed out after "
+          + to_string(HARN_STATIC_CHECK_TIMEOUT_MS)
+          + "ms for "
+          + target.relative_path
+          + "\n",
+      },
+    )
+  }
+  if !(static_check?.success ?? false) {
+    return FocusedHarnTestRun(
+      {
+        exit_code: to_int(static_check?.exit_code) ?? 1,
+        stdout: to_string(static_check.stdout),
+        stderr: to_string(static_check.stderr),
+      },
+    )
+  }
+  const child = command_run(
+    tools,
+    {
+      argv: [
+        path_join(root, "scripts", "harnw"),
+        "test",
+        target.relative_path,
+        // A focused run names every case it ran; Harn lists passing cases only
+        // when asked.
+        "--verbose",
+        "--timeout",
+        to_string(HARN_TEST_TIMEOUT_MS),
+      ],
+      cwd: root,
+      env: child_env,
+      env_mode: "patch",
+      capture: {max_inline_bytes: 20000000},
+    },
+    {timeout_ms: focused_harn_test_timeout_ms(target.test_count)},
+  )
+  const timed_out = child?.timed_out ?? false
+  const timeout_message = if timed_out {
+    "\nfocused Harn test wrapper timed out after "
+      + to_string(focused_harn_test_timeout_ms(target.test_count))
+      + "ms while running "
+      + to_string(target.test_count)
+      + " discovered tests in "
+      + target.relative_path
+      + "\n"
+  } else {
+    ""
+  }
+  return FocusedHarnTestRun(
+    {
+      exit_code: timed_out ? 124 : to_int(child?.exit_code) ?? 1,
+      stdout: to_string(child.stdout),
+      stderr: to_string(child.stderr) + timeout_message,
+    },
+  )
+}
+
+fn main(harness: Harness) {
+  const root = normalized_path(path_join(harness.fs.source_dir(), ".."))
+  const target = validate_focused_harn_test_target(pick(harness, ["fs", "ast"]), root, argv)
+  if !is_ok(target) {
+    harness.stdio.eprintln("focused Harn test rejected: " + unwrap_err(target).detail)
+    harness.runtime.exit(2)
+  }
+  const run = run_focused_harn_test(pick(harness, ["fs", "tools"]), root, unwrap(target))
+  harness.stdio.print(run.stdout)
+  harness.stdio.eprint(run.stderr)
+  harness.runtime.exit(run.exit_code)
+}

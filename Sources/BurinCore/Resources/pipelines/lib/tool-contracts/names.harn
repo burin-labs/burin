@@ -1,0 +1,159 @@
+/** Burin's residual aliases after Harn's provider-level tool-call normalization. */
+const EDIT_ACTION_TOOL_NAME_ALIASES: list<string> = [
+  "create",
+  "replace_body",
+  "replace_symbol",
+  "insert_function",
+  "insert_method",
+  "add_import",
+  "remove_symbol",
+  "replace_range",
+  "insert_after",
+  "delete_range",
+  "exact_patch",
+]
+
+const TOOL_NAMESPACE_PREFIXES: list<string> = ["tool.", "tools.", "function.", "functions."]
+
+pub fn burin_tool_namespace_prefixes() -> list<string> {
+  return TOOL_NAMESPACE_PREFIXES
+}
+
+const RUN_TOOL_ALIASES: list<string> = ["exec", "shell", "bash", "container.exec", "container_exec"]
+
+const SUBAGENT_TOOL_ALIASES: list<string> = ["sub_agent", "sub-agent"]
+
+const LOOK_TOOL_ALIASES: list<string> = [
+  "ls",
+  "list_dir",
+  "list_directory",
+  "list_files",
+  "read",
+  "read_file",
+  "open_file",
+  "view_file",
+  "cat_file",
+  "print_tree",
+  "list_tree",
+  "tree",
+]
+
+const LOOK_FILE_READ_ALIASES: list<string> = ["read_file", "open_file", "view_file", "cat_file"]
+
+const LOOK_FOLDER_TREE_ALIASES: list<string> = [
+  "ls",
+  "list_dir",
+  "list_directory",
+  "list_files",
+  "print_tree",
+  "list_tree",
+  "tree",
+]
+
+/** Return edit verbs that Burin accepts as aliases for the edit tool. */
+pub fn edit_action_tool_name_aliases() -> list<string> {
+  return EDIT_ACTION_TOOL_NAME_ALIASES
+}
+
+/** Historical display spellings do not add accepted runtime invocations. */
+pub fn burin_tool_presentation_aliases() -> dict<string, string> {
+  return burin_tool_name_aliases()
+    + burin_host_tool_aliases()
+    + {
+      sh: "run",
+      run_command: "run",
+      run_build_command: "run",
+      run_test: "run",
+      manage_packages: "run",
+      git_commit: "git",
+      git_push: "git",
+      open_pr: "git",
+      create_pr: "git",
+      edit_file: "edit",
+      patch_file: "edit",
+      search_replace: "edit",
+      write_file: "edit",
+      delete_file: "delete",
+      apply_structured_edit: "edit",
+      find_files: "glob",
+      get_file_outline: "look",
+      inspect_test_results: "look",
+    }
+}
+
+/** Exact aliases accepted by Burin's native host adapters. */
+pub fn burin_host_tool_aliases() -> dict<string, string> {
+  return {ask: "ask_user", ask_user_question: "ask_user"}
+}
+
+/** Accepted invocation aliases, also exposed to generated host projections. */
+pub fn burin_tool_name_aliases() -> dict<string, string> {
+  let aliases: dict<string, string> = {}
+  for name in EDIT_ACTION_TOOL_NAME_ALIASES {
+    aliases[name] = "edit"
+  }
+  for name in RUN_TOOL_ALIASES {
+    aliases[name] = "run"
+  }
+  for name in SUBAGENT_TOOL_ALIASES {
+    aliases[name] = "subagent"
+  }
+  for name in LOOK_TOOL_ALIASES {
+    aliases[name] = "look"
+  }
+  return aliases
+}
+
+/** Normalize case and remove bounded tool or function namespace prefixes. */
+pub fn strip_burin_tool_namespace(name: string) -> string {
+  let trimmed = to_string(name ?? "").trim().lower()
+  let passes = 0
+  while passes < 4 {
+    let stripped = false
+    for prefix in TOOL_NAMESPACE_PREFIXES {
+      if trimmed.starts_with(prefix) && len(trimmed) > len(prefix) {
+        trimmed = trimmed.substring(len(prefix), len(trimmed)).trim()
+        stripped = true
+      }
+    }
+    if !stripped {
+      return trimmed
+    }
+    passes = passes + 1
+  }
+  return trimmed
+}
+
+/** Return the edit action, or an empty string when the name isn't an edit verb. */
+pub fn canonical_burin_edit_action_name(name: string) -> string {
+  const stripped = strip_burin_tool_namespace(name)
+  return EDIT_ACTION_TOOL_NAME_ALIASES.contains(stripped) ? stripped : ""
+}
+
+/** Resolve Burin aliases; preserve unknown names so the registry can reject them. */
+pub fn canonical_burin_tool_name(name: string) -> string {
+  const stripped = strip_burin_tool_namespace(name)
+  if EDIT_ACTION_TOOL_NAME_ALIASES.contains(stripped) {
+    return "edit"
+  }
+  if RUN_TOOL_ALIASES.contains(stripped) {
+    return "run"
+  }
+  if SUBAGENT_TOOL_ALIASES.contains(stripped) {
+    return "subagent"
+  }
+  if LOOK_TOOL_ALIASES.contains(stripped) {
+    return "look"
+  }
+  return stripped
+}
+
+/** Whether this alias selects the folder-tree mode of look. */
+pub fn burin_tool_name_is_folder_tree_alias(name: string) -> bool {
+  return LOOK_FOLDER_TREE_ALIASES.contains(strip_burin_tool_namespace(name))
+}
+
+/** Whether this alias selects the file-reading mode of look. */
+pub fn burin_tool_name_is_file_read_alias(name: string) -> bool {
+  return LOOK_FILE_READ_ALIASES.contains(strip_burin_tool_namespace(name))
+}

@@ -1,0 +1,76 @@
+// lib/host/run-policy-status.harn
+//
+// One owner for "the runner reported a policy status instead of an execution".
+//
+// A command runner can come back without having run anything: a policy blocked
+// it, an approval gate refused it or could not be reached, or the dispatch was
+// a dry run. Those are not command outcomes and must not be reported as one.
+// This module is the single place that maps such an envelope onto the typed run
+// result, so a new policy status is a change here rather than a missed arm in
+// the middle of the run tool.
+import {
+  burin_tool_policy_denial,
+  run_dispatch_error,
+  run_dispatch_status_result,
+} from "../tools/run-dispatch-result"
+import "../types/run-dispatch"
+import "./process"
+
+/**
+ * The typed result for a runner envelope that reports a policy status instead
+ * of an execution, or `nil` when the envelope carries no such status.
+ *
+ * `blocked` renders a `Command was blocked:` header and reports `blocked`;
+ * `consent_denied` renders `Command was denied:` and reports the refusal as a
+ * typed denial; `dry_run` / `explain_only` render no header, so they abstain —
+ * matching what the header parser returns for those bodies.
+ *
+ * `consent_denied` was missing from this guard while `lib/host/process.harn`
+ * already typed it, so an approval gate's refusal reached the renderer as an
+ * ordinary envelope and came back as `command_status: "failed"` with
+ * `denial: null` and `dispatch_error: false`. Only the prose said the command
+ * had been refused, and prose is exactly what a counter of denials cannot read.
+ */
+pub fn run_policy_status_result(
+  result: ProcessExecutionResult,
+  command: string,
+) -> RunDispatchResult? {
+  const status = result.status
+  guard status == "blocked"
+    || status == "consent_denied"
+    || status == "dry_run"
+    || status == "explain_only" else {
+    return nil
+  }
+  const message = if result.stderr {
+    result.stderr
+  } else if result.combined {
+    result.combined
+  } else if result.error {
+    result.error
+  } else {
+    "blocked by policy"
+  }
+  if status == "blocked" {
+    return run_dispatch_status_result(
+      "Error: command blocked: ${message}\nCommand was blocked: ${command}",
+      "blocked",
+      command,
+    )
+  }
+  if status == "consent_denied" {
+    // NOT advisory, for the same reason the pre-spawn trusted-verifier consent
+    // block is not: an approval gate that refuses a command, or that cannot be
+    // reached to answer, is the environment failing rather than a model fumble
+    // the gate blocks by design. The risk class stays generic because the
+    // runner envelope does not carry the label the gate matched on; the gate
+    // knows it and Harn drops it on the way back.
+    return run_dispatch_status_result(
+      "Error: command blocked: ${message}\nCommand was denied: ${command}",
+      "consent_denied",
+      command,
+      burin_tool_policy_denial("approval_policy", "command_consent", false, command),
+    )
+  }
+  return run_dispatch_error("Error: command ${status}: ${message}", command)
+}

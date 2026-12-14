@@ -1,0 +1,1239 @@
+import { command_run } from "std/command"
+import { with_temp_dir } from "std/testing"
+import {
+  test_output_execution_state,
+  test_output_has_zero_tests,
+} from "../../pipelines/lib/host/test-authority"
+import { parse_test_output } from "../../pipelines/lib/host/test-output"
+import { catalog_parse_descriptor, framework_catalog } from "../../pipelines/lib/lang/catalog"
+import { lookup_test_framework_for_command } from "../../pipelines/lib/lang/test-command-catalog"
+
+fn block(lines: list) -> string {
+  return join(lines ?? [], "\n")
+}
+
+fn assert_counts(
+  parsed: dict,
+  total: int,
+  passed: int,
+  failed: int,
+  skipped: int = 0,
+  errors: int = 0,
+) -> nil {
+  require parsed?.total == total,
+    "expected total ${to_string(total)}, got ${to_string(parsed?.total ?? -1)}"
+  require parsed?.passed == passed,
+    "expected passed ${to_string(passed)}, got ${to_string(parsed?.passed ?? -1)}"
+  require parsed?.failed == failed,
+    "expected failed ${to_string(failed)}, got ${to_string(parsed?.failed ?? -1)}"
+  require parsed?.skipped == skipped,
+    "expected skipped ${to_string(skipped)}, got ${to_string(parsed?.skipped ?? -1)}"
+  require parsed?.errors == errors,
+    "expected errors ${to_string(errors)}, got ${to_string(parsed?.errors ?? -1)}"
+}
+
+fn assert_failure_names(parsed: dict, expected: list) -> nil {
+  const failures = parsed?.failures ?? []
+  require len(failures) == len(expected),
+    "expected ${to_string(len(expected))} failures, got ${to_string(len(failures))}"
+  let idx: int = 0
+  for name in expected ?? [] {
+    require failures[idx]?.name == name,
+      "expected failure ${name}, got ${failures[idx]?.name ?? "missing"}"
+    idx = idx + 1
+  }
+}
+
+pipeline test_parse_pytest_json_report(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    "{\"summary\":{\"total\":2,\"passed\":1,\"failed\":1},\"tests\":[{\"nodeid\":\"tests/test_calc.py::test_add\",\"outcome\":\"passed\"},{\"nodeid\":\"tests/test_calc.py::test_subtract\",\"outcome\":\"failed\",\"call\":{\"crash\":{\"message\":\"assert 1 == 2\"}}}]}",
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 1, 1)
+  assert_failure_names(parsed, ["tests/test_calc.py::test_subtract"])
+}
+
+pipeline test_pytest_exit_five_distinguishes_no_tests_from_collection_errors(harness: Harness) {
+  const no_tests = parse_test_output(
+    harness,
+    "============================= test session starts ==============================\n"
+      + "collected 0 items\n\n============================ no tests ran in 0.00s ============================",
+    5,
+    "python3 -m pytest",
+  )
+    ?? {}
+  assert_eq(no_tests.execution, "zero", "an empty pytest suite ran no tests")
+  assert_eq(no_tests.status, "failed", "zero tests cannot count as verification")
+  const collection_error = parse_test_output(
+    harness,
+    "============================= test session starts ==============================\n"
+      + "collected 0 items / 1 error\n"
+      + "ERROR collecting tests/test_calc.py\n"
+      + "E   ModuleNotFoundError: No module named 'calc'\n"
+      + "Interrupted: 1 error during collection\n"
+      + "=============================== 1 error in 0.12s ===============================",
+    5,
+    "python3 -m pytest",
+  )
+    ?? {}
+  assert_eq(collection_error.status, "failed", "an import failure remains actionable")
+  assert_eq(collection_error.errors, 1, "the parser preserves the collection failure")
+  assert(collection_error.execution != "zero", "collection errors are not an empty test suite")
+}
+
+pipeline test_parse_shell_glob_no_match_is_not_a_test_result(harness: Harness, task: any) {
+  const parsed = parse_test_output(harness, "zsh:1: no matches found: *TaskServiceExtraTest*", 1)
+  assert(
+    parsed == nil,
+    "shell glob no-match must not synthesize a failed test verdict; got ${json_stringify(parsed)}",
+  )
+}
+
+pipeline test_parse_command_not_found_is_not_a_test_result(harness: Harness, task: any) {
+  const parsed = parse_test_output(harness, "bash: pytest: command not found", 127)
+  assert(
+    parsed == nil,
+    "command-not-found must not synthesize a failed test verdict; got ${json_stringify(parsed)}",
+  )
+}
+
+pipeline test_parse_no_such_file_is_not_a_test_result(harness: Harness, task: any) {
+  const parsed = parse_test_output(harness, "sh: ./gradlew: No such file or directory", 127)
+  assert(
+    parsed == nil,
+    "no-such-file shell errors must not synthesize a failed test verdict; got ${json_stringify(parsed)}",
+  )
+}
+
+pipeline test_parse_compile_failure_does_not_invent_a_test_count(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    "src/main.zig:3:1: error: expected ';' after statement",
+    1,
+  )
+  assert_eq(parsed, nil, "compile output does not measure a test count")
+}
+
+pipeline test_parse_pytest_text_output(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "============================= test session starts =============================",
+        "platform darwin -- Python 3.12.0, pytest-8.4.0",
+        "collected 3 items",
+        "",
+        "tests/test_calc.py ..F",
+        "",
+        "=================================== FAILURES ===================================",
+        "FAILED tests/test_calc.py::test_add - AssertionError: expected 2",
+        "========================= 2 passed, 1 failed in 0.12s =========================",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 3, 2, 1)
+  assert_failure_names(parsed, ["tests/test_calc.py::test_add"])
+}
+
+pipeline test_parse_vitest_json_report(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    "{\"numTotalTests\":2,\"numPassedTests\":1,\"numFailedTests\":1,\"numPendingTests\":0,\"testResults\":[{\"name\":\"tests/math.test.ts\",\"assertionResults\":[{\"fullName\":\"math adds numbers\",\"status\":\"passed\",\"failureMessages\":[]},{\"fullName\":\"math subtracts numbers\",\"status\":\"failed\",\"failureMessages\":[\"expected 1 to be 2\"]}]}]}",
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 1, 1)
+  assert_failure_names(parsed, ["math subtracts numbers"])
+}
+
+pipeline test_parse_jest_json_report(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    "{\"numTotalTests\":3,\"numPassedTests\":1,\"numFailedTests\":1,\"numPendingTests\":1,\"testResults\":[{\"name\":\"src/math.test.ts\",\"assertionResults\":[{\"fullName\":\"math multiplies\",\"status\":\"passed\",\"failureMessages\":[]},{\"fullName\":\"math divides\",\"status\":\"failed\",\"failureMessages\":[\"division by zero\"]},{\"fullName\":\"math skips\",\"status\":\"pending\",\"failureMessages\":[]}]}]}",
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 3, 1, 1, 1)
+  assert_failure_names(parsed, ["math divides"])
+}
+
+pipeline test_parse_cargo_json_report(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "{\"type\":\"suite\",\"event\":\"started\",\"test_count\":2}",
+        "{\"type\":\"test\",\"event\":\"ok\",\"name\":\"math::tests::adds\"}",
+        "{\"type\":\"test\",\"event\":\"failed\",\"name\":\"math::tests::subtracts\",\"stdout\":\"thread 'math::tests::subtracts' panicked at src/lib.rs:10:5\"}",
+        "{\"type\":\"suite\",\"event\":\"failed\",\"passed\":1,\"failed\":1,\"ignored\":0}",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 1, 1)
+  assert_failure_names(parsed, ["math::tests::subtracts"])
+}
+
+pipeline test_parse_cargo_text_output(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "running 2 tests",
+        "test math::tests::adds ... ok",
+        "test math::tests::subtracts ... FAILED",
+        "",
+        "failures:",
+        "    math::tests::subtracts",
+        "",
+        "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 1, 1)
+  assert_failure_names(parsed, ["math::tests::subtracts"])
+}
+
+pipeline test_parse_cargo_multiple_suites_counts_tests_after_empty_library(harness: Harness) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "running 0 tests",
+        "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "running 2 tests",
+        "test filters_errors_and_formats ... ok",
+        "test parses_and_stores_records ... ok",
+        "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+        "running 0 tests",
+        "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      ],
+    ),
+    0,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 2, 0)
+  assert(parsed?.execution == "executed", "integration tests after an empty library are proof")
+}
+
+pipeline test_parse_cargo_multiple_suites_preserves_failures(harness: Harness) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+        "test test_records ... FAILED",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 1, 1)
+  assert(parsed?.status == "failed", "a failed suite cannot be hidden by an earlier green suite")
+}
+
+pipeline test_parse_cargo_only_empty_suites_remains_non_authoritative(harness: Harness) {
+  const parsed = parse_test_output(
+    harness,
+    "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n"
+      + "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+    0,
+  )
+    ?? {}
+  assert_counts(parsed, 0, 0, 0, 0, 1)
+  assert(parsed?.execution == "zero", "two empty suites are still zero executed tests")
+}
+
+pipeline test_parse_ctest_zero_tests_is_failed(harness: Harness, task: any) {
+  const parsed = parse_test_output(harness, "Test project /tmp/build\nNo tests were found!!!\n", 0)
+    ?? {}
+  assert_counts(parsed, 0, 0, 0, 0, 1)
+  assert(
+    parsed?.status == "failed",
+    "CTest zero-test output must be failed, got ${to_string(parsed)}",
+  )
+  const summary = parse_test_output(
+    harness,
+    "100% tests passed, 0 tests failed out of 0\nTotal Tests: 0\n",
+    0,
+  )
+    ?? {}
+  assert_counts(summary, 0, 0, 0, 0, 1)
+  assert(
+    summary?.status == "failed",
+    "CTest zero-total summary must be failed, got ${to_string(summary)}",
+  )
+}
+
+pipeline test_parse_ctest_nonzero_pass_stays_passed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    "100% tests passed, 0 tests failed out of 1\nTotal Tests: 1\n",
+    0,
+  )
+    ?? {}
+  assert_counts(parsed, 1, 1, 0)
+}
+
+pipeline test_parse_scalatest_zero_execution_is_failed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "[info] RuleSerializerSpec:",
+        "[info] No tests to run for Test / testOnly",
+        "[info] Tests: succeeded 0, failed 0, canceled 0, ignored 0, pending 0",
+        "[info] No tests were executed.",
+      ],
+    ),
+    0,
+  )
+    ?? {}
+  assert_counts(parsed, 0, 0, 0, 0, 1)
+  assert(parsed?.status == "failed", "zero executed ScalaTest tests must not parse green")
+  assert(
+    parsed?.failures?.[0]?.name == "zero-tests-executed",
+    "zero execution must use the runner-neutral canonical failure: ${json_stringify(parsed)}",
+  )
+}
+
+pipeline test_parse_scalatest_nonzero_execution_stays_passed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    "[info] Tests: succeeded 4, failed 0, canceled 0, ignored 0, pending 0\n[success] Total time: 1 s",
+    0,
+  )
+    ?? {}
+  assert_counts(parsed, 4, 4, 0)
+  assert(parsed?.status == "passed", "nonzero green ScalaTest output must remain passed")
+}
+
+pipeline test_command_scoped_execution_proof_covers_false_green_runners(
+  harness: Harness,
+  task: any,
+) {
+  const cases = [
+    {
+      command: "ctest --test-dir build -R MissingSuite",
+      zero: "100% tests passed, 0 tests failed out of 0\nTotal Tests: 0",
+      positive: "100% tests passed, 0 tests failed out of 2\nTotal Tests: 2",
+    },
+    {
+      command: "./gradlew test --tests MissingSuite",
+      zero: "0 tests completed, 0 failed\nBUILD SUCCESSFUL",
+      positive: "2 tests completed, 0 failed\nBUILD SUCCESSFUL",
+    },
+    {
+      command: "sbt \"testOnly MissingSuite\"",
+      zero: "[info] Tests: succeeded 0, failed 0, canceled 0, ignored 0, pending 0",
+      positive: "[info] Tests: succeeded 2, failed 0, canceled 0, ignored 0, pending 0",
+    },
+    {
+      command: "env ZIG_GLOBAL_CACHE_DIR=/tmp/cache zig build test --summary all",
+      zero: "Build Summary: 2/2 steps succeeded; 0/0 tests passed",
+      positive: "Build Summary: 2/2 steps succeeded; 2/2 tests passed",
+    },
+    {
+      command: "pnpm vitest run --testNamePattern 'Missing Suite'",
+      zero: " Test Files  0 passed (0)\n      Tests  0 passed (0)",
+      positive: " Test Files  1 passed (1)\n      Tests  2 passed (2)",
+    },
+    {
+      command: "go test ./... -count=1",
+      zero: "ok  \texample.test/probe\t0.012s [no tests to run]",
+      positive: "ok  \texample.test/probe\t0.012s",
+    },
+  ]
+  for case in cases {
+    const framework = lookup_test_framework_for_command(harness, case.command) ?? {}
+    assert(framework?.name != nil, "test command must resolve through catalog: ${case.command}")
+    const zero = parse_test_output(harness, case.zero, 0, case.command) ?? {}
+    assert(
+      zero?.failures?.[0]?.name == "zero-tests-executed",
+      "explicit zero count must be non-green for ${case.command}: ${json_stringify(zero)}",
+    )
+    const positive = parse_test_output(harness, case.positive, 0, case.command) ?? {}
+    assert(
+      positive?.status == "passed" && (positive?.total ?? 0) > 0,
+      "positive execution must remain green for ${case.command}: ${json_stringify(positive)}",
+    )
+    const unproven = parse_test_output(harness, "BUILD SUCCESSFUL", 0, case.command) ?? {}
+    assert(
+      unproven?.failures?.[0]?.name == "test-execution-unproven",
+      "recognized exit-zero output without execution evidence must be unproven, not fabricated zero: ${json_stringify(unproven)}",
+    )
+  }
+}
+
+pipeline test_command_scope_does_not_reclassify_builds_or_cross_parse_other_runners(
+  harness: Harness,
+  task: any,
+) {
+  assert(
+    lookup_test_framework_for_command(harness, "cargo build --release") == nil,
+    "a general framework alias must not turn cargo build into a test command",
+  )
+  assert(
+    lookup_test_framework_for_command(harness, "./gradlew build") == nil,
+    "a build task must not match the Gradle test-command contract",
+  )
+  const scoped = parse_test_output(
+    harness,
+    "[info] Tests: succeeded 4, failed 0, canceled 0, ignored 0, pending 0",
+    0,
+    "go test -run Missing",
+  )
+    ?? {}
+  assert(
+    scoped?.failures?.[0]?.name == "test-execution-unproven",
+    "a Go command must not consume a CTest parser result: ${json_stringify(scoped)}",
+  )
+  const pytest = parse_test_output(harness, "quiet plugin output", 0, "python -m pytest -q") ?? {}
+  assert(
+    pytest?.failures?.[0]?.name == "test-execution-unproven",
+    "pytest exit 0 without parsed execution counts must not be authoritative: ${json_stringify(pytest)}",
+  )
+  const collect_only = parse_test_output(
+    harness,
+    "collected 2 items\n\n<Dir project>\n  <Module test_math.py>\n    <Function test_add>",
+    0,
+    "pytest --collect-only",
+  )
+    ?? {}
+  assert(
+    collect_only?.failures?.[0]?.name == "test-execution-unproven",
+    "pytest --collect-only must not become execution evidence: ${json_stringify(collect_only)}",
+  )
+  const executed_pytest = parse_test_output(
+    harness,
+    "================ 2 passed in 0.03s ================",
+    0,
+    "pytest -q",
+  )
+    ?? {}
+  assert(
+    executed_pytest?.status == "passed" && executed_pytest?.total == 2,
+    "normal parsed pytest execution must remain green: ${json_stringify(executed_pytest)}",
+  )
+  const pytest_with_warnings = parse_test_output(
+    harness,
+    "================ 1 passed, 2 warnings in 0.03s ================",
+    0,
+    "pytest -q",
+  )
+    ?? {}
+  assert_counts(pytest_with_warnings, 1, 1, 0)
+  const pytest_with_deselected = parse_test_output(
+    harness,
+    "================ 2 passed, 3 deselected in 0.03s ================",
+    0,
+    "python -m pytest -q",
+  )
+    ?? {}
+  assert_counts(pytest_with_deselected, 2, 2, 0)
+  const pytest_xfail_summary = parse_test_output(
+    harness,
+    "================ 1 xfailed, 1 xpassed in 0.03s ================",
+    0,
+    "pytest -q",
+  )
+    ?? {}
+  assert_counts(pytest_xfail_summary, 2, 1, 0, 1)
+  assert(
+    test_output_execution_state(
+      harness,
+      "[test execution unproven] canonical verdict\n1 passed in 0.01s",
+    )
+      == "unproven",
+    "a canonical unproven verdict must outrank an unrelated all-framework parser match",
+  )
+}
+
+pipeline test_test_command_catalog_rows_have_typed_execution_contracts(
+  harness: Harness,
+  task: any,
+) {
+  let covered: int = 0
+  for framework in framework_catalog(harness) {
+    const aliases = framework?.test_command_aliases ?? []
+    if len(aliases) == 0 {
+      continue
+    }
+    covered = covered + 1
+    assert(
+      framework?.execution_proof == "exit-code" || framework?.execution_proof == "parsed-count",
+      "test-command framework must declare a supported executionProof: ${json_stringify(framework)}",
+    )
+    assert(
+      framework?.result_artifact_freshness_aliases == nil
+        && framework?.resultArtifactFreshnessAliases
+          == nil,
+      "the retired command-substring artifact authority must be absent: ${json_stringify(framework)}",
+    )
+    assert(
+      len(keys(catalog_parse_descriptor(harness, framework?.name ?? ""))) > 0,
+      "test-command framework must resolve a parser descriptor: ${json_stringify(framework)}",
+    )
+  }
+  assert(
+    covered >= 18,
+    "expected broad cross-ecosystem test-command coverage, got ${to_string(covered)}",
+  )
+}
+
+pipeline test_parse_mixed_zero_marker_and_nonzero_execution_stays_passed(
+  harness: Harness,
+  task: any,
+) {
+  const output = block(
+    [
+      "[info] module-a: No tests to run",
+      "[info] module-b: Tests: succeeded 4, failed 0, canceled 0, ignored 0, pending 0",
+    ],
+  )
+  const parsed = parse_test_output(harness, output, 0) ?? {}
+  assert_counts(parsed, 4, 4, 0)
+  assert(
+    parsed?.status == "passed",
+    "positive aggregate execution must outrank a local zero marker",
+  )
+  assert(
+    test_output_execution_state(harness, output) == "executed"
+      && !test_output_has_zero_tests(harness, output),
+    "shared execution authority must preserve mixed-suite positive evidence",
+  )
+  const cross_format =
+    "<testsuite name=\"empty\" tests=\"0\" />\n[info] Tests: succeeded 4, failed 0, canceled 0, ignored 0, pending 0"
+  const cross_parsed = parse_test_output(harness, cross_format, 0) ?? {}
+  assert_counts(cross_parsed, 4, 4, 0)
+  assert(
+    cross_parsed?.status == "passed"
+      && test_output_execution_state(harness, cross_format)
+        == "executed"
+      && !test_output_has_zero_tests(harness, cross_format),
+    "positive execution must outrank a zero fragment across structured output formats",
+  )
+  const catalog_cross_format = block(
+    [
+      "100% tests passed, 0 tests failed out of 0",
+      "Total Tests: 0",
+      "[info] Tests: succeeded 4, failed 0, canceled 0, ignored 0, pending 0",
+    ],
+  )
+  const catalog_cross_parsed = parse_test_output(harness, catalog_cross_format, 0) ?? {}
+  assert_counts(catalog_cross_parsed, 4, 4, 0)
+  assert(
+    catalog_cross_parsed?.status == "passed"
+      && test_output_execution_state(harness, catalog_cross_format)
+        == "executed"
+      && !test_output_has_zero_tests(harness, catalog_cross_format),
+    "catalog parsing and execution authority must agree when a positive framework follows a zero framework",
+  )
+}
+
+pipeline test_parse_go_json_report(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "{\"Action\":\"run\",\"Package\":\"example/math\",\"Test\":\"TestAdd\"}",
+        "{\"Action\":\"pass\",\"Package\":\"example/math\",\"Test\":\"TestAdd\"}",
+        "{\"Action\":\"run\",\"Package\":\"example/math\",\"Test\":\"TestSubtract\"}",
+        "{\"Action\":\"output\",\"Package\":\"example/math\",\"Test\":\"TestSubtract\",\"Output\":\"expected 1\\n\"}",
+        "{\"Action\":\"fail\",\"Package\":\"example/math\",\"Test\":\"TestSubtract\"}",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 1, 1)
+  assert_failure_names(parsed, ["TestSubtract"])
+}
+
+pipeline test_parse_go_text_output(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "=== RUN   TestAdd",
+        "--- PASS: TestAdd (0.00s)",
+        "=== RUN   TestSubtract",
+        "--- FAIL: TestSubtract (0.00s)",
+        "FAIL",
+        "exit status 1",
+        "FAIL example/math 0.123s",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 1, 1)
+  assert_failure_names(parsed, ["TestSubtract"])
+}
+
+pipeline test_parse_rspec_output(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "Calculator",
+        "  adds numbers",
+        "  subtracts numbers",
+        "",
+        "Failures:",
+        "",
+        "  1) Calculator subtracts numbers",
+        "",
+        "Finished in 0.12 seconds (files took 0.45 seconds to load)",
+        "2 examples, 1 failure",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 1, 1)
+  assert_failure_names(parsed, ["Calculator subtracts numbers"])
+}
+
+pipeline test_parse_swift_testing_output(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "◇ Test run started.",
+        "✘ Test mathSubtraction() failed after 0.001 seconds.",
+        "✘ Test run with 1 test failed after 0.001 seconds.",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 1, 0, 1)
+  assert_failure_names(parsed, ["mathSubtraction()"])
+}
+
+pipeline test_parse_xctest_output(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "Test Suite 'Selected tests' started at 2026-04-06 22:05:12.456.",
+        "Test Case '-[MathTests testAdd]' passed (0.001 seconds).",
+        "Test Case '-[MathTests testSubtract]' failed (0.001 seconds).",
+        "Test Suite 'Selected tests' failed at 2026-04-06 22:05:12.467.",
+        "    Executed 2 tests, with 1 failure (0 unexpected) in 0.010 (0.011) seconds",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 1, 1)
+  assert_failure_names(parsed, ["MathTests.testSubtract"])
+}
+
+pipeline test_parse_junit_xml_output(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "<testsuites>",
+        "  <testsuite name=\"suite\" tests=\"2\" failures=\"1\" errors=\"0\" skipped=\"0\" time=\"0.01\">",
+        "    <testcase classname=\"MathTests\" name=\"testAdd\" time=\"0.001\" />",
+        "    <testcase classname=\"MathTests\" name=\"testSubtract\" time=\"0.001\">",
+        "      <failure message=\"assertion failed\">expected 1 to equal 2</failure>",
+        "    </testcase>",
+        "  </testsuite>",
+        "</testsuites>",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 1, 1)
+  assert_failure_names(parsed, ["MathTests > testSubtract"])
+}
+
+pipeline test_parse_junit_xml_zero_execution_is_failed(harness: Harness, task: any) {
+  const output =
+    "<testsuite name=\"empty\" tests=\"0\" failures=\"0\" errors=\"0\" skipped=\"0\" />"
+  const parsed = parse_test_output(harness, output, 0) ?? {}
+  assert_counts(parsed, 0, 0, 0, 0, 1)
+  assert(parsed?.status == "failed", "empty JUnit suites must not parse green")
+  assert(
+    test_output_execution_state(harness, output) == "zero"
+      && test_output_has_zero_tests(harness, output),
+    "shared execution authority must classify explicit zero-test JUnit",
+  )
+}
+
+pipeline test_parse_junit_wrapper_counts_without_child_suites(harness: Harness, task: any) {
+  const empty = "<testsuites name=\"all\" tests=\"0\" failures=\"0\"></testsuites>"
+  const zero = parse_test_output(harness, empty, 0) ?? {}
+  assert_counts(zero, 0, 0, 0, 0, 1)
+  assert(
+    test_output_execution_state(harness, empty) == "zero"
+      && test_output_has_zero_tests(harness, empty),
+    "wrapper-level zero JUnit must be rejected by the shared authority",
+  )
+  const nonempty = "<testsuites name=\"all\" tests=\"4\" failures=\"0\"></testsuites>"
+  const passed = parse_test_output(harness, nonempty, 0) ?? {}
+  assert_counts(passed, 4, 4, 0)
+  assert(
+    passed?.status == "passed" && test_output_execution_state(harness, nonempty) == "executed"
+      && !test_output_has_zero_tests(harness, nonempty),
+    "wrapper-level positive JUnit must remain authoritative execution evidence",
+  )
+  const failed_output =
+    "<testsuites tests=\"4\" failures=\"1\" errors=\"0\" skipped=\"1\" time=\"0.5\"></testsuites>"
+  const failed = parse_test_output(harness, failed_output, 1) ?? {}
+  assert_counts(failed, 4, 2, 1, 1)
+  assert(failed?.status == "failed" && failed?.time == "0.5", "wrapper failures must stay failed")
+  const error_output =
+    "<testsuites tests=\"2\" failures=\"0\" errors=\"1\" skipped=\"0\"></testsuites>"
+  const errored = parse_test_output(harness, error_output, 1) ?? {}
+  assert_counts(errored, 2, 1, 0, 0, 1)
+  assert(errored?.status == "failed", "wrapper errors must stay failed")
+}
+
+pipeline test_parse_junit_xml_error_counts_as_error(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "<testsuite name=\"suite\" tests=\"1\">",
+        "  <testcase classname=\"MathTests\" name=\"testExplodes\">",
+        "    <error message=\"boom\">stack trace</error>",
+        "  </testcase>",
+        "</testsuite>",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 1, 0, 0, 0, 1)
+  assert_failure_names(parsed, ["MathTests > testExplodes"])
+}
+
+pipeline test_parse_vitest_human_pass(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block([" Test Files  1 passed (1)", "      Tests  2 passed (2)", "   Duration  428ms"]),
+    0,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 2, 0)
+}
+
+pipeline test_parse_node_builtin_human_pass_from_package_script(harness: Harness, task: any) {
+  const output = block(
+    [
+      "✔ health endpoint is registered (1.2ms)",
+      "ℹ tests 1",
+      "ℹ suites 0",
+      "ℹ pass 1",
+      "ℹ fail 0",
+      "ℹ cancelled 0",
+      "ℹ skipped 0",
+      "ℹ todo 0",
+      "ℹ duration_ms 42.0",
+    ],
+  )
+  assert(
+    lookup_test_framework_for_command(harness, "npm test") == nil,
+    "generic package scripts must defer framework choice to observed output",
+  )
+  const parsed = parse_test_output(harness, output, 0, "npm test") ?? {}
+  assert_counts(parsed, 1, 1, 0)
+  const explicit = lookup_test_framework_for_command(harness, "node --test") ?? {}
+  assert(explicit?.name == "node-test", "node --test should resolve to the node:test parser")
+}
+
+pipeline test_parse_node_builtin_captured_tap_controls(harness: Harness) {
+  for control in [
+    {total: 1, passed: 1, failed: 0, skipped: 0, errors: 0, code: 0},
+    {total: 1, passed: 0, failed: 1, skipped: 0, errors: 0, code: 1},
+    {total: 0, passed: 0, failed: 0, skipped: 0, errors: 0, code: 0},
+    {total: 1, passed: 0, failed: 0, skipped: 1, errors: 0, code: 0},
+    {total: 1, passed: 0, failed: 0, skipped: 0, errors: 1, code: 1},
+  ] {
+    const output =
+      "TAP version 13\n# tests ${control.total}\n# pass ${control.passed}\n# fail ${control.failed}\n# cancelled ${control.errors}\n# skipped ${control.skipped}\n# todo 0\n"
+    const parsed = parse_test_output(
+      harness,
+      output,
+      control.code,
+      "node --test test_isolated_edit.cjs",
+    )
+      ?? {}
+    assert_counts(
+      parsed,
+      control.total,
+      control.passed,
+      control.failed,
+      control.skipped,
+      if control.total == 0 {
+        1
+      } else {
+        control.errors
+      },
+    )
+    if control.total == 0 {
+      assert(test_output_has_zero_tests(harness, output), "empty TAP is not nonempty test evidence")
+    }
+  }
+}
+
+@heavy(threads: 2)
+pipeline test_parse_node_builtin_actual_tap_runner(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const script = path_join(dir, "fixture.cjs")
+      for control in [
+        {
+          source: "require('node:test')('actual pass', () => {});",
+          code: 0,
+          total: 1,
+          passed: 1,
+          failed: 0,
+        },
+        {
+          source:
+            "require('node:test')('actual fail', () => { throw Error('negative control'); });",
+          code: 1,
+          total: 1,
+          passed: 0,
+          failed: 1,
+        },
+      ] {
+        harness.fs.write_text(script, control.source)
+        const child = command_run(
+          harness.tools,
+          ["node", "--test", "--test-reporter=tap", script],
+          {cwd: dir, capture: {max_inline_bytes: 20000}},
+        )
+        assert(child.exit_code == control.code, "actual Node runner exit reached")
+        const exit_code = child.exit_code
+        if exit_code == nil {
+          throw "the completed Node test process must report an exit code"
+        }
+        const parsed = parse_test_output(
+          harness,
+          child.stdout,
+          exit_code,
+          "node --test fixture.cjs",
+        )
+          ?? {}
+        assert_counts(parsed, control.total, control.passed, control.failed)
+        assert(parsed.execution == "executed", "actual Node registered test execution reached")
+      }
+    },
+  )
+}
+
+pipeline test_parse_vitest_human_mixed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        " FAIL  mixed.test.js > fails",
+        "⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯",
+        " Test Files  1 failed (1)",
+        "      Tests  1 failed | 1 passed | 1 skipped (3)",
+        "   Duration  325ms",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 3, 1, 1, 1)
+  assert_failure_names(parsed, ["mixed.test.js > fails"])
+}
+
+pipeline test_parse_jest_human_pass(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "PASS ./pass.test.js",
+        "Test Suites: 1 passed, 1 total",
+        "Tests:       2 passed, 2 total",
+        "Time:        0.34 s",
+      ],
+    ),
+    0,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 2, 0)
+}
+
+pipeline test_parse_jest_human_mixed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "FAIL ./mixed.test.js",
+        "  ✓ adds",
+        "  ✕ fails (3 ms)",
+        "Test Suites: 1 failed, 1 total",
+        "Tests:       1 failed, 1 skipped, 1 passed, 3 total",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 3, 1, 1, 1)
+  assert_failure_names(parsed, ["fails"])
+}
+
+pipeline test_parse_pest_pass(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "   PASS  Tests\\PassTest",
+        "  ✓ addition works",
+        "  Tests:    3 passed (3 assertions)",
+        "  Duration: 0.06s",
+      ],
+    ),
+    0,
+  )
+    ?? {}
+  assert_counts(parsed, 3, 3, 0)
+}
+
+pipeline test_parse_pest_mixed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "   FAILED  Tests\\FailTest > another fail",
+        "  Failed asserting that two strings are identical.",
+        "  Tests:    2 failed, 1 skipped, 1 passed (3 assertions)",
+        "  Duration: 0.05s",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 4, 1, 2, 1)
+  assert_failure_names(parsed, ["Tests\\FailTest > another fail"])
+}
+
+pipeline test_parse_phpunit_all_pass(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "PHPUnit 11.5.50 by Sebastian Bergmann and contributors.",
+        "",
+        "..                                                                  2 / 2 (100%)",
+        "",
+        "Time: 00:00.003, Memory: 8.00 MB",
+        "",
+        "OK (2 tests, 2 assertions)",
+      ],
+    ),
+    0,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 2, 0)
+}
+
+pipeline test_parse_phpunit_mixed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "..FS                                                                4 / 4 (100%)",
+        "",
+        "Time: 00:00.016, Memory: 8.00 MB",
+        "",
+        "There was 1 failure:",
+        "",
+        "1) CalcTest::testFail",
+        "Failed asserting that 4 is identical to 5.",
+        "",
+        "FAILURES!",
+        "Tests: 4, Assertions: 3, Failures: 1, Skipped: 1.",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 4, 2, 1, 1)
+}
+
+pipeline test_parse_phpunit_errors(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(["ERRORS!", "Tests: 2, Assertions: 1, Errors: 1."]),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 2, 1, 0, 0, 1)
+}
+
+pipeline test_catalog_contains_follow_up_descriptors(harness: Harness, task: any) {
+  const frameworks = [
+    "pytest",
+    "vitest",
+    "jest",
+    "cargo",
+    "node-test",
+    "go-test",
+    "rspec",
+    "mocha",
+    "nunit",
+    "junit",
+    "gradle",
+    "rake",
+    "swift-testing",
+    "xctest",
+    "zig",
+    "pest",
+    "phpunit",
+    "exunit",
+    "kotest",
+    "scalatest",
+    "specs2",
+    "munit",
+    "unity",
+    "cmocka",
+    "criterion",
+  ]
+  for framework in frameworks {
+    assert(
+      len(keys(catalog_parse_descriptor(harness, framework ?? ""))) > 0,
+      "missing parser descriptor for ${framework}",
+    )
+  }
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// Newly added structured parsers for evaluated languages that previously fell back
+// to the generic regex path: Elixir (ExUnit), Kotlin (kotest), Scala (scalatest /
+// specs2 / munit), and C (unity / cmocka / criterion). Each pins counts parsed
+// from representative real runner output.
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_parse_exunit_current_summary_proves_execution(harness: Harness) {
+  const parsed = parse_test_output(
+    harness,
+    "Finished in 0.1 seconds\nResult: 4 passed\n",
+    0,
+    "mix test",
+  )
+    ?? {}
+  assert_eq(parsed.execution, "executed")
+  assert_counts(parsed, 4, 4, 0)
+}
+
+pipeline test_parse_exunit_current_failure_skip_and_exclusion(harness: Harness) {
+  const parsed = parse_test_output(
+    harness,
+    "Finished in 0.1 seconds\nResult: 1/2 passed, 1 skipped, 1 excluded\nFailed: 1 test\n",
+    2,
+    "mix test",
+  )
+  assert_eq(parsed.execution, "executed")
+  assert_eq(parsed.total, 4)
+  assert_eq(parsed.passed, 1)
+  assert_eq(parsed.failed, 1)
+  assert_eq(parsed.skipped, 2)
+  assert_eq(parsed.status, "failed")
+}
+
+pipeline test_parse_exunit_current_partial_and_empty_stay_unverified(harness: Harness) {
+  for body in [
+    "Result: 4 passed",
+    "Finished in 0.1 seconds\nResult: 3/4 passed\n",
+    "Finished in 0.1 seconds\nResult: 4 passed\nResult: 3/4 passed\n",
+    "Finished in 0.1 seconds\nResult: 4 passed\nResult: 3/4 passed\nFailed: 0 tests\n",
+    "Finished in 0.1 seconds\nResult: 3/4 passed\nFailed: 0 tests\n",
+    "Finished in 0.1 seconds\nResult: 4 passed\nFailed: 0 tests\n",
+  ] {
+    const parsed = parse_test_output(harness, body, 0, "mix test")
+    assert(parsed.status != "passed", "a partial result must not become a passing suite")
+  }
+  const zero = parse_test_output(
+    harness,
+    "Finished in 0.1 seconds\nResult: 0 passed\n",
+    0,
+    "mix test",
+  )
+  assert(zero.execution != "executed")
+  assert(zero.status != "passed")
+}
+
+pipeline test_parse_exunit_mixed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "..F.",
+        "",
+        "  1) test computes schedule (TaskVault.SchedulerTest)",
+        "     test/task_vault/scheduler_test.exs:12",
+        "     Assertion with == failed",
+        "",
+        "Finished in 0.1 seconds",
+        "4 tests, 1 failure",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert_counts(parsed, 4, 3, 1)
+  assert_failure_names(parsed, ["test computes schedule"])
+}
+
+pipeline test_parse_kotest_mixed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "TaskServiceTest > should add a task PASSED",
+        "TaskServiceTest > should remove a task FAILED",
+        "",
+        "Tests: 2, Passed: 1, Failed: 1",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert(parsed?.total == 2, "kotest total=2; got ${to_string(parsed?.total ?? -1)}")
+  assert(parsed?.failed == 1, "kotest failed=1; got ${to_string(parsed?.failed ?? -1)}")
+  assert_failure_names(parsed, ["TaskServiceTest > should remove a task"])
+}
+
+pipeline test_parse_scalatest_mixed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "FactPathSpec:",
+        "- should resolve a path",
+        "- should reject a bad path *** FAILED ***",
+        "  expected RuleError (FactPathSpec.scala:21)",
+        "Tests: succeeded 4, failed 1, canceled 0, ignored 0, pending 0",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert(parsed?.passed == 4, "scalatest passed=4; got ${to_string(parsed?.passed ?? -1)}")
+  assert(parsed?.failed == 1, "scalatest failed=1; got ${to_string(parsed?.failed ?? -1)}")
+  assert_failure_names(parsed, ["should reject a bad path"])
+}
+
+pipeline test_parse_specs2_mixed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "RuleSerializerSpec",
+        "  + serializes a rule",
+        "  x round-trips a rule",
+        "",
+        "Total for specification RuleSerializerSpec",
+        "Finished in 12 ms",
+        "5 examples, 1 failure, 0 error",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert(parsed?.total == 5, "specs2 total=5; got ${to_string(parsed?.total ?? -1)}")
+  assert(parsed?.failed == 1, "specs2 failed=1; got ${to_string(parsed?.failed ?? -1)}")
+}
+
+pipeline test_parse_munit_mixed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "rulekit.FactPathSuite:",
+        "  + resolves a path 0.01s",
+        "==> X rulekit.FactPathSuite.rejects a bad path 0.01s",
+        "==> 4 tests, 3 passed, 1 failed",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert(parsed?.total == 4, "munit total=4; got ${to_string(parsed?.total ?? -1)}")
+  assert(parsed?.passed == 3, "munit passed=3; got ${to_string(parsed?.passed ?? -1)}")
+  assert(parsed?.failed == 1, "munit failed=1; got ${to_string(parsed?.failed ?? -1)}")
+}
+
+pipeline test_parse_unity_mixed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "test/test_parser.c:18:test_parses_basic:PASS",
+        "test/test_parser.c:25:test_rejects_bad:FAIL: Expected 1 was 0",
+        "",
+        "-----------------------",
+        "2 Tests 1 Failures 0 Ignored",
+        "FAIL",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert(parsed?.total == 2, "unity total=2; got ${to_string(parsed?.total ?? -1)}")
+  assert(parsed?.failed == 1, "unity failed=1; got ${to_string(parsed?.failed ?? -1)}")
+}
+
+pipeline test_parse_cmocka_mixed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "[==========] Running 3 test(s).",
+        "[ RUN      ] test_init",
+        "[       OK ] test_init",
+        "[ RUN      ] test_bad",
+        "[  FAILED  ] test_bad",
+        "[==========] 3 test(s) run.",
+        "[  PASSED  ] 2 test(s).",
+        "[  FAILED  ] 1 test(s), listed below:",
+        "[  FAILED  ] test_bad",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert(parsed?.total == 3, "cmocka total=3; got ${to_string(parsed?.total ?? -1)}")
+  assert(parsed?.failed == 1, "cmocka failed=1; got ${to_string(parsed?.failed ?? -1)}")
+}
+
+pipeline test_parse_criterion_mixed(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    block(
+      [
+        "[----] suite::test_ok: Passed",
+        "[FAIL] suite::test_bad: (file.c:9) Assertion failed",
+        "[====] Synthesis: Tested: 2 | Passing: 1 | Failing: 1 | Crashing: 0",
+      ],
+    ),
+    1,
+  )
+    ?? {}
+  assert(parsed?.total == 2, "criterion total=2; got ${to_string(parsed?.total ?? -1)}")
+  assert(parsed?.failed == 1, "criterion failed=1; got ${to_string(parsed?.failed ?? -1)}")
+}

@@ -1,0 +1,14 @@
+import {
+  maybe_install_llm_mock_fixture,
+} from "../../../../../Sources/BurinCore/Resources/pipelines/lib/runtime/llm-mock-fixtures"
+
+pipeline default(harness: Harness) {
+  const _ = maybe_install_llm_mock_fixture(harness)
+  const options = {max_tokens: 64, temperature: 0.0}
+  const prefix = harness.llm.call("Replay the prefix.", "Answer briefly.", options)
+  assert_eq(prefix.text, "Recorded prefix reached.")
+  const response = harness.llm.call("Finish after the recorded prefix.", "Answer briefly.", options)
+  const text: string = response.text ?? ""
+  harness.runtime.emit_response({text: text})
+  return text
+}

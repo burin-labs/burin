@@ -1,0 +1,248 @@
+import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
+import { session_index_replace_from_host } from "../lib/host/session-index"
+import { host_project_root } from "../lib/host/workspace"
+import { UNNAMED_SESSION } from "../lib/runtime/session-naming"
+
+const STOPWORDS = ["the", "and", "for", "with", "this", "that", "please", "can", "you"]
+
+/**
+ * Single canonicalization owner. NFC folds base+combining sequences to their
+ * composed form so equivalent Unicode encodings of the same text compare equal;
+ * case is folded too. Tokenization and routing both build on this instead of
+ * re-deriving script rules with ad-hoc character classes.
+ */
+fn normalize_text(text: string) -> string {
+  return unicode_normalize(to_string(text ?? ""), "NFC").lower()
+}
+
+/**
+ * Base-token owner: split canonicalized text into words, keeping letters,
+ * combining marks (\p{M}, so diacritics on scripts with no precomposed form are
+ * not dropped), and numbers; `_./-` stay word-internal so code-shaped tokens
+ * (file.harn, path/to, foo-bar) survive. This returns display-grade words only:
+ * no routing n-grams leak in, so title generation and the primary overlap
+ * signal share one clean vocabulary.
+ */
+fn base_tokens(text: string) -> list {
+  const cleaned = regex_replace(r"[^\p{L}\p{M}\p{N}_./-]+", " ", normalize_text(text))
+  let words: list = []
+  for raw in cleaned.split(" ") {
+    const word = (raw ?? "").trim()
+    if len(word) >= 3 && !STOPWORDS.contains(word) {
+      words = words + [word]
+    }
+  }
+  return words
+}
+
+fn session_text(session: dict) -> string {
+  return join(
+    [
+      to_string(session?.title ?? ""),
+      to_string(session?.summary ?? ""),
+      to_string(session?.last_user_message ?? ""),
+    ],
+    "\n",
+  )
+}
+
+/**
+ * Overlapping bigrams over GRAPHEME CLUSTERS, not scalars, so a combining mark,
+ * ZWJ sequence, or surrogate pair is never cut across a bigram boundary.
+ */
+fn grapheme_bigrams(text: string) -> list {
+  const clusters = unicode_graphemes(to_string(text ?? ""))
+  const n = len(clusters)
+  if n < 2 {
+    return []
+  }
+  let grams: list = []
+  for i in range(0, n - 1) {
+    grams = grams + [clusters[i] + clusters[i + 1]]
+  }
+  return grams
+}
+
+/**
+ * Deduplicated within-word grapheme bigrams — the vocabulary the bounded
+ * clause bridge scores against. Built per base token so bigrams never span a
+ * word boundary.
+ */
+fn text_grams(text: string) -> list {
+  let grams: list = []
+  for tok in base_tokens(text) {
+    grams = grams + grapheme_bigrams(tok)
+  }
+  return unique(grams)
+}
+
+/**
+ * The clause bridge exists so scriptio-continua scripts (Chinese, Japanese,
+ * Thai, ...) — which have no inter-word spaces and so arrive as one whole-clause
+ * token — can overlap a session by shared substrings rather than only by an
+ * identical clause. It fires ONLY when the whole message is a single dense,
+ * non-ASCII run the whitespace tokenizer could not segment. Space-delimited
+ * scripts (including Arabic and Cyrillic) tokenize into multiple words that the
+ * base-word overlap already scores one point each, exactly like Latin; keeping
+ * them out of the bridge is what prevents a single shared long word from
+ * inflating the score past the routing threshold.
+ */
+fn message_is_unsegmented_clause(text: string) -> bool {
+  const tokens = base_tokens(text)
+  if len(tokens) != 1 {
+    return false
+  }
+  const only = tokens[0] ?? ""
+  const has_ascii_letter = regex_replace(r"[^a-z]", "", only) != ""
+  return !has_ascii_letter && len(unicode_graphemes(only)) >= 6
+}
+
+/**
+ * Bounded bridge contribution: the fraction of the message's grapheme bigrams
+ * the session covers, quantized to a single step. It can add at most the weight
+ * of two matching words, never a per-gram sum, so a long token's gram count
+ * cannot dominate routing.
+ */
+fn clause_bridge_score(message: string, session: dict) -> int {
+  if !message_is_unsegmented_clause(message) {
+    return 0
+  }
+  const message_grams = text_grams(message)
+  if len(message_grams) == 0 {
+    return 0
+  }
+  const session_grams = text_grams(session_text(session))
+  const shared = len(message_grams.filter({ g -> session_grams.contains(g) }))
+  const coverage = to_float(shared) / to_float(len(message_grams))
+  return coverage >= 0.5 ? 2 : 0
+}
+
+fn overlap_score(message: string, message_words: list, session: dict) -> int {
+  const target_words = base_tokens(session_text(session))
+  const word_overlap = len(unique(message_words).filter({ w -> target_words.contains(w) }))
+  return word_overlap + clause_bridge_score(message, session)
+}
+
+/**
+ * Explicit-command affordances: literal English lead-ins a user can type to
+ * FORCE a new session or a bounded delegation. These are opt-in overrides, not
+ * the default classifier — a message in any language that omits them flows
+ * through the summary-overlap path below, so non-Latin input is never forced
+ * onto "new" by failing to match an English phrase.
+ */
+fn explicit_new_topic(message: string) -> bool {
+  const lower = (message ?? "").trim().lower()
+  return lower.starts_with("new topic")
+    || lower.starts_with("different topic")
+    || lower.starts_with("start a new")
+    || lower.starts_with("separate question")
+    || lower.starts_with("unrelated")
+}
+
+fn bounded_delegate(message: string) -> bool {
+  const lower = (message ?? "").trim().lower()
+  return lower.starts_with("quick background check")
+    || lower.starts_with("quick investigation")
+    || lower.starts_with("side quest")
+}
+
+/**
+ * Uppercase the first grapheme cluster only, so a leading combining sequence or
+ * surrogate pair is never split by scalar slicing.
+ */
+fn capitalize_first(word: string) -> string {
+  const clusters = unicode_graphemes(to_string(word ?? ""))
+  const n = len(clusters)
+  if n == 0 {
+    return ""
+  }
+  let rest = ""
+  for i in range(1, n) {
+    rest = rest + (clusters[i] ?? "")
+  }
+  return (clusters[0] ?? "").upper() + rest
+}
+
+/** Generate a short title for a newly routed dispatcher session. */
+pub fn dispatcher_title(message: string) -> string {
+  const words = base_tokens(message)
+  const title_words = words.slice(0, min(len(words), 5))
+  const title = join(title_words.map({ word -> capitalize_first(word) }), " ")
+  return title ? title : UNNAMED_SESSION
+}
+
+/** Route a user message to continue, start, ask, or delegate using compact summaries. */
+pub fn dispatcher_route(message: string, sessions: list, active_session_id: string = "") -> dict {
+  const trimmed = (message ?? "").trim()
+  const alternatives = sessions.map({ session -> session?.title ?? session?.id ?? "" })
+  if bounded_delegate(trimmed) {
+    return {
+      decision: "delegate",
+      target_session_id: active_session_id,
+      title: dispatcher_title(trimmed),
+      reason: "The message is phrased as a bounded background investigation.",
+      alternatives_considered: alternatives,
+    }
+  }
+  if explicit_new_topic(trimmed) || len(sessions ?? []) == 0 {
+    return {
+      decision: "new",
+      target_session_id: "",
+      title: dispatcher_title(trimmed),
+      reason:
+        explicit_new_topic(trimmed) ? "The message explicitly starts a new topic." : "No existing sessions are available.",
+      alternatives_considered: alternatives,
+    }
+  }
+  const words = base_tokens(trimmed)
+  let best: dict = {}
+  let best_score = 0
+  let second_score = 0
+  for session in sessions ?? [] {
+    const score = overlap_score(trimmed, words, session ?? {})
+    if score > best_score {
+      second_score = best_score
+      best_score = score
+      best = session ?? {}
+    } else if score > second_score {
+      second_score = score
+    }
+  }
+  if best_score >= 2 && best_score >= second_score + 2 {
+    return {
+      decision: "continue",
+      target_session_id: best?.id ?? "",
+      title: best?.title ?? "",
+      reason: "The message overlaps the session summary and is distinct from alternatives.",
+      alternatives_considered: alternatives,
+    }
+  }
+  if best_score >= 2 && second_score >= best_score - 1 {
+    return {
+      decision: "ask",
+      target_session_id: best?.id ?? "",
+      title: best?.title ?? "",
+      reason: "Multiple existing sessions have similar routing evidence.",
+      alternatives_considered: alternatives,
+    }
+  }
+  return {
+    decision: "new",
+    target_session_id: "",
+    title: dispatcher_title(trimmed),
+    reason: "No existing session summary matched strongly enough.",
+    alternatives_considered: alternatives,
+  }
+}
+
+pipeline dispatcher(harness: Harness) {
+  const input: dict = host_pipeline_input(harness.env) ?? {}
+  const sessions = input?.sessions ?? []
+  const project_root = host_project_root(harness)
+  if project_root {
+    session_index_replace_from_host(harness, project_root, sessions)
+  }
+  const decision = dispatcher_route(input?.message ?? "", sessions, input?.active_session_id ?? "")
+  host_set_result(harness, json_stringify(decision))
+  return decision
+}

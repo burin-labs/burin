@@ -1,0 +1,386 @@
+import { workspace_runtime_path } from "../../context/workspace-ignore"
+import { WorkspaceWalkLimits, walk_inventory } from "../../context/workspace-inventory"
+import { SEMANTIC_WRITE_TOOL_NAMES } from "../../host/precise-edit-tools"
+import { host_process_exec } from "../../host/process"
+import { host_file_exists, host_project_root } from "../../host/workspace"
+import {
+  catalog_enrichment_manifest_names,
+  catalog_source_extensions_with_dots,
+} from "../../lang/catalog"
+import { tool_result_is_successful_write } from "../../tools/result-classify"
+import { declared_changed_paths, declared_write } from "../tool-mutation-receipts"
+import { completion_gate_message_text, completion_gate_tool_name } from "./messages"
+
+fn write_receipts(message: dict) -> list {
+  return [message?._harn, message, message?.result, message?.raw_output].filter(
+    { source -> type_of(source) == "dict" },
+  )
+    .to_list()
+}
+
+pub fn write_was_applied(harness: Harness, message: dict) -> bool {
+  for source in write_receipts(message) {
+    const declared = declared_write(source)
+    if declared != nil {
+      return declared
+    }
+  }
+  // Saved messages have no edit kind. Use the tool name and result instead.
+  return tool_result_is_successful_write(
+    harness,
+    completion_gate_tool_name(message),
+    "",
+    completion_gate_message_text(message),
+  )
+}
+
+pub fn write_changes_source(harness: Harness, message: dict) -> bool {
+  // Symbol tools change source code even when an older saved result has no
+  // typed list of changed paths.
+  if SEMANTIC_WRITE_TOOL_NAMES.contains(completion_gate_tool_name(message))
+    && write_was_applied(harness, message) {
+    return true
+  }
+  const path_tokens = changed_paths(message)
+  // With no path, assume the write could change source code.
+  return len(path_tokens) == 0 || paths_change_source(harness, path_tokens)
+}
+
+/** Prose files a person reads; a test command cannot exercise them. */
+const DOCUMENT_EXTENSIONS: list<string> = [".md", ".markdown", ".txt", ".rst", ".adoc", ".org"]
+
+/** Every path is a prose document. */
+pub fn paths_are_documents(paths: list<string>) -> bool {
+  return len(paths) > 0
+    && paths.all({ path -> DOCUMENT_EXTENSIONS.contains(extname(to_string(path)).lower()) })
+}
+
+/** Any path is source code or a build manifest. */
+pub fn paths_change_source(harness: Harness, paths: list<string>) -> bool {
+  const source_exts = catalog_source_extensions_with_dots(harness)
+  const manifest_names = catalog_enrichment_manifest_names(harness)
+  for token in paths {
+    if manifest_names.contains(basename(token)) {
+      return true
+    }
+    const ext = extname(token).lower()
+    for source_ext in source_exts {
+      if ext == (source_ext ?? "").lower() {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+pub fn changed_paths(message: dict) -> list<string> {
+  let out: list<string> = []
+  let typed_mutation = false
+  for source in write_receipts(message) {
+    if declared_write(source) != nil {
+      typed_mutation = true
+    }
+    for path in declared_changed_paths(source) {
+      if !out.contains(path) {
+        out = out + [path]
+      }
+    }
+  }
+  if typed_mutation || len(out) > 0 {
+    return out
+  }
+  return declared_changed_paths({}, completion_gate_message_text(message))
+}
+
+/** Session-store test seam for the net changed-file set (production never sets it). */
+fn workspace_net_changed_override_key(session_id: string) -> string {
+  return "burin.tamper_guard.${session_id}.net_changed_override"
+}
+
+/**
+ * Parse `git status --porcelain` output into the set of currently-changed paths.
+ * Renames (`R  old -> new`) resolve to the NEW path; git-quoted paths are
+ * unwrapped. Pure string work.
+ */
+fn parse_git_status_paths(text: string) -> list<string> {
+  let out: list<string> = []
+  for raw_line in to_string(text ?? "").split("\n") {
+    const line = to_string(raw_line ?? "")
+    if len(line) < 4 {
+      continue
+    }
+    // Porcelain v1: two status columns, a space, then the path (or `orig -> new`).
+    let path = line[3:].trim()
+    const arrow = path.index_of(" -> ")
+    if arrow != nil && arrow >= 0 {
+      path = path[arrow + 4:].trim()
+    }
+    if path.starts_with("\"") && path.ends_with("\"") && len(path) >= 2 {
+      path = path[1:len(path) - 1]
+    }
+    if path && !workspace_runtime_path(path) && !out.contains(path) {
+      out = out + [path]
+    }
+  }
+  return out
+}
+
+/** The repository root and its dirty paths (root-relative), or nil when git cannot say. */
+fn git_dirty_listing(harness: Harness) -> dict? {
+  const command = "git rev-parse --show-toplevel && git status --porcelain --untracked-files=all"
+  const result = try {
+    host_process_exec(harness, {mode: "shell", command: command, env_mode: "inherit"})
+  } catch {
+    nil
+  }
+  guard result else {
+    return nil
+  }
+  const ok = (result?.success ?? false)
+    || (result?.status == "completed" && (result?.exit_code ?? -1) == 0)
+  if !ok {
+    return nil
+  }
+  const text = to_string(result?.combined ?? result?.inline_output ?? "")
+  const newline = text.index_of("\n")
+  if newline == nil || newline < 0 {
+    return {top: text.trim(), paths: []}
+  }
+  return {top: text[:newline].trim(), paths: parse_git_status_paths(text[newline + 1:])}
+}
+
+/**
+ * Files dirty at session start are fingerprinted up to this many. Past it a
+ * still-dirty file cannot be called unchanged, so the diff is uncertain.
+ */
+const SESSION_BASELINE_FINGERPRINT_CAP = 400
+
+const RUNTIME_DATABASE_SUFFIXES = [".sqlite", ".sqlite3", ".db", "-wal", "-shm", "-journal"]
+
+/**
+ * A live database or its sidecar. Opening one in the host process can drop
+ * SQLite's POSIX locks, so it is fingerprinted by stat alone.
+ */
+fn runtime_database_path(path: string) -> bool {
+  const lower = path.lower()
+  return RUNTIME_DATABASE_SUFFIXES.any({ suffix -> lower.ends_with(suffix) })
+}
+
+fn session_workspace_baseline_key(session_id: string) -> string {
+  return "burin.workspace_baseline.${session_id}"
+}
+
+/**
+ * Larger files are fingerprinted by size and modified time, so a big untracked tree stays cheap.
+ */
+const FINGERPRINT_CONTENT_MAX_BYTES = 262144
+
+/** A file's size and modified-time fingerprint; nil when it does not exist. */
+fn stat_fingerprint(fs: HarnessFs, full: string) -> dict? {
+  const meta = try {
+    fs.stat(full)
+  }
+  if !is_ok(meta) || unwrap(meta) == nil {
+    return nil
+  }
+  const size = to_int(unwrap(meta)?.size) ?? -1
+  return {size: size, fingerprint: "stat:${size}:${to_string(unwrap(meta)?.modified ?? "")}"}
+}
+
+pub fn path_fingerprint(fs: HarnessFs, top: string, path: string) -> string {
+  const full = if top {
+    "${top}/${path}"
+  } else {
+    path
+  }
+  const meta = stat_fingerprint(fs, full)
+  guard meta else {
+    return "absent"
+  }
+  const size = meta.size
+  const by_stat = meta.fingerprint
+  if size < 0 || size > FINGERPRINT_CONTENT_MAX_BYTES || runtime_database_path(path) {
+    return by_stat
+  }
+  const text = try {
+    fs.read_text(full)
+  }
+  return if is_ok(text) {
+    sha256(to_string(unwrap(text)))
+  } else {
+    by_stat
+  }
+}
+
+/**
+ * A filesystem probe for `.git` at the project root or above; it runs no process.
+ *
+ * The walk stops at the first ancestor the runtime refuses to probe. A replay
+ * branch's workspace sits inside a storage pool, and the directory above it is
+ * the recorded seed's storage, which the branch may not read. A repository this
+ * session cannot read cannot supply its diff, so the stat snapshot answers.
+ */
+fn inside_git_repository(harness: Harness) -> bool {
+  const parts = to_string(host_project_root(harness) ?? "").trim().split("/")
+  for depth in range(0, len(parts)) {
+    const dir = parts[0:len(parts) - depth].join("/")
+    if dir {
+      const probe = try {
+        host_file_exists(harness, "${dir}/.git")
+      }
+      if !is_ok(probe) {
+        return false
+      }
+      if unwrap(probe) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/** A non-git snapshot walks at most this much; past it the diff is uncertain. */
+const SNAPSHOT_WALK_LIMITS: WorkspaceWalkLimits = {
+  max_files: 2000,
+  max_directories: 500,
+  max_entries: 8000,
+}
+
+/**
+ * Every file under `root` by size and modified time, for a workspace git cannot
+ * diff (a new project folder, or no git). Ignored names (`vendor`, `build`,
+ * `node_modules`) are walked too: a change there is still a change. Nil when the
+ * walk is incomplete, which the diff reads as uncertain.
+ */
+pub fn capture_workspace_stat_snapshot(fs: HarnessFs, root: string) -> dict? {
+  if !root {
+    return nil
+  }
+  const walk = try {
+    walk_inventory(fs, root, SNAPSHOT_WALK_LIMITS, false)
+  }
+  if !is_ok(walk) || !unwrap(walk).complete {
+    return nil
+  }
+  let fingerprints = {}
+  for path in unwrap(walk).paths {
+    if !workspace_runtime_path(path) {
+      fingerprints[path] = stat_fingerprint(fs, path_join(root, path))?.fingerprint ?? "absent"
+    }
+  }
+  return {available: true, snapshot_root: root, fingerprints: fingerprints}
+}
+
+/** Paths whose snapshot fingerprint differs, including new and removed files. */
+fn snapshot_changed_paths(fs: HarnessFs, baseline: dict) -> dict {
+  const now = capture_workspace_stat_snapshot(fs, to_string(baseline.snapshot_root))
+  guard now else {
+    return {paths: [], uncertain: true}
+  }
+  const before = baseline.fingerprints ?? {}
+  let changed: list<string> = []
+  for path in keys(now.fingerprints) {
+    if to_string(before[path] ?? "") != now.fingerprints[path] {
+      changed = changed + [to_string(path)]
+    }
+  }
+  for path in keys(before) {
+    if !workspace_runtime_path(path) && now.fingerprints[path] == nil {
+      changed = changed + [to_string(path)]
+    }
+  }
+  return {paths: changed, uncertain: false}
+}
+
+/**
+ * What was already dirty before the run's first command, so a later workspace
+ * diff can say what THIS run changed. Without git, a stat snapshot of the
+ * whole (bounded) tree stands in.
+ */
+pub fn capture_workspace_baseline(harness: Harness) -> dict {
+  const listing = if inside_git_repository(harness) {
+    git_dirty_listing(harness)
+  } else {
+    nil
+  }
+  guard listing else {
+    const root = to_string(host_project_root(harness) ?? "").trim()
+    return capture_workspace_stat_snapshot(harness.fs, root) ?? {available: false}
+  }
+  let fingerprints = {}
+  for index in range(0, len(listing.paths)) {
+    const path = listing.paths[index]
+    fingerprints[path] = if index < SESSION_BASELINE_FINGERPRINT_CAP {
+      path_fingerprint(harness.fs, listing.top, path)
+    } else {
+      "uncapped"
+    }
+  }
+  return {available: true, fingerprints: fingerprints}
+}
+
+/** File a captured baseline under the gate's session id; the first one filed wins. */
+pub fn adopt_session_workspace_baseline(
+  runtime: HarnessRuntime,
+  session_id: string,
+  baseline: dict,
+) -> nil {
+  const sid = to_string(session_id ?? "").trim()
+  if sid && runtime.store_get(session_workspace_baseline_key(sid)) == nil {
+    runtime.store_set(session_workspace_baseline_key(sid), baseline)
+  }
+  return nil
+}
+
+/**
+ * Paths this session changed: dirty now and not at session start, dirty at start
+ * with different content now, or dirty at start and clean now. `uncertain` is
+ * true when the diff cannot say a file is unchanged: no baseline, a failed git
+ * listing, or a still-dirty file past the fingerprint cap. Missing evidence is
+ * never read as "nothing changed".
+ */
+pub fn session_changed_paths(harness: Harness, session_id: string) -> dict {
+  const baseline = harness.runtime.store_get(session_workspace_baseline_key(session_id))
+  if !(baseline?.available ?? false) {
+    return {paths: [], uncertain: true}
+  }
+  if baseline?.snapshot_root {
+    return snapshot_changed_paths(harness.fs, baseline)
+  }
+  const pinned = harness.runtime.store_get(workspace_net_changed_override_key(session_id))
+  const listing = if type_of(pinned) == "list" {
+    {top: "", paths: pinned}
+  } else if pinned == "git_failed" {
+    nil
+  } else {
+    git_dirty_listing(harness)
+  }
+  guard listing else {
+    return {paths: [], uncertain: true}
+  }
+  const before = baseline.fingerprints ?? {}
+  const known = keys(before)
+  let changed: list<string> = []
+  let uncertain = false
+  for path in listing.paths {
+    if workspace_runtime_path(path) {
+      continue
+    }
+    const fingerprint = if known.contains(path) {
+      to_string(before[path])
+    } else {
+      ""
+    }
+    if fingerprint == "uncapped" {
+      uncertain = true
+    } else if !fingerprint || path_fingerprint(harness.fs, listing.top, path) != fingerprint {
+      changed = changed + [path]
+    }
+  }
+  for path in known {
+    if !workspace_runtime_path(path) && !listing.paths.contains(path) {
+      changed = changed + [to_string(path)]
+    }
+  }
+  return {paths: changed, uncertain: uncertain}
+}

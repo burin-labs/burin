@@ -1,0 +1,185 @@
+// lib/runtime/workflow/verification-recovery-feedback.harn
+// Model-visible recovery evidence for the exact verifier that just failed.
+import {
+  HostVerifyFailedClause,
+  NativeVerificationObservation,
+  host_verify_failed_clause,
+  host_verify_failed_clauses_from_body,
+} from "../../types/host-verification"
+import { compiler_diagnostic_lines } from "../compile-diagnostics"
+import { with_prefill } from "../prefill"
+import {
+  failed_verification_run_result,
+  failed_verification_run_result_text,
+} from "./turn-inspection"
+
+struct FailedVerificationFeedback {
+  status: string
+  excerpt: string
+  failed_clauses: list<HostVerifyFailedClause>
+  native_verification: NativeVerificationObservation?
+}
+
+fn observed_native_verification(result: dict?) -> NativeVerificationObservation? {
+  for source in [result?._harn, result, result?.result, result?.raw_output] {
+    for value in [source?.native_verification, source?.data?.native_verification] {
+      if schema_is(value, schema_of(NativeVerificationObservation)) {
+        return schema_expect(value, schema_of(NativeVerificationObservation))
+      }
+    }
+  }
+  return nil
+}
+
+fn observed_failed_clauses(result: dict?, body: string) -> list<HostVerifyFailedClause> {
+  for source in [result?._harn, result, result?.result, result?.raw_output] {
+    for value in [source?.failed_clauses, source?.data?.failed_clauses] {
+      if type_of(value) != "list" {
+        continue
+      }
+      let failures = []
+      for item in value {
+        if type_of(item?.clause) != "string" || type_of(item?.index) != "int"
+          || type_of(item?.total) != "int" {
+          continue
+        }
+        const parsed = host_verify_failed_clause(item.clause, item.index, item.total)
+        if parsed != nil {
+          failures = failures
+            + [
+              if item?.source == "native_predicate" {
+                parsed + {source: "native_predicate"}
+              } else {
+                parsed
+              },
+            ]
+        }
+      }
+      return failures
+    }
+  }
+  return host_verify_failed_clauses_from_body(body)
+}
+
+fn failed_verification_feedback(
+  harness: Harness,
+  info: dict,
+  command: string,
+) -> FailedVerificationFeedback {
+  const body = failed_verification_run_result_text(harness, info, command)
+  const result = failed_verification_run_result(harness, info, command)
+  const failed_clauses = observed_failed_clauses(result, body)
+  const native = observed_native_verification(result)
+  guard body else {
+    return FailedVerificationFeedback {
+      status: "missing",
+      excerpt: "(the verifier returned no readable diagnostic body)",
+      failed_clauses: failed_clauses,
+      native_verification: native,
+    }
+  }
+  const diagnostics = compiler_diagnostic_lines(harness, body)
+  if len(diagnostics) > 0 {
+    return FailedVerificationFeedback {
+      status: "observed",
+      excerpt: join(diagnostics.slice(0, 12), "\n"),
+      failed_clauses: failed_clauses,
+      native_verification: native,
+    }
+  }
+  if len(body) <= 3000 {
+    return FailedVerificationFeedback {
+      status: "observed",
+      excerpt: body,
+      failed_clauses: failed_clauses,
+      native_verification: native,
+    }
+  }
+  return FailedVerificationFeedback {
+    status: "observed_truncated",
+    excerpt: body[0:1000]
+      + "\n...[verifier output truncated]...\n"
+      + body[len(body) - 1800:len(body)],
+    failed_clauses: failed_clauses,
+    native_verification: native,
+  }
+}
+
+/**
+ * Build the one recovery response for a matching failed verifier result.
+ *
+ * The response keeps machine-readable command, observation state, and excerpt
+ * beside the model-facing message. A swallowed command is represented as a
+ * typed absence rather than a false claim that diagnostic output was observed.
+ */
+pub fn failed_verification_repair_response(
+  harness: Harness,
+  info: dict,
+  command: string,
+  swallowed: bool,
+) -> dict {
+  if swallowed {
+    return with_prefill(
+      harness,
+      {
+        kind: "repair_after_failed_verification",
+        verification: {
+          command: command,
+          diagnostic_status: "swallowed",
+          diagnostic_excerpt: "",
+          failed_clauses: [],
+        },
+        message: harness.fs.render_prompt(
+          "prompts/verification-recovery-feedback/the-exact-verification-command-failed-with.harn.prompt",
+          {command: command},
+        ),
+      },
+      "<tool_call>\n",
+    )
+  }
+  const feedback = failed_verification_feedback(harness, info, command)
+  let clause_lines = []
+  for failure in feedback.failed_clauses {
+    const source = failure.source == "native_predicate" ? "native file check" : "shell verifier"
+    clause_lines = clause_lines
+      + ["[${failure.index}/${failure.total}] ${failure.clause} (${source})"]
+  }
+  const native = feedback.native_verification
+  const coverage = if native != nil {
+    "\nNative file checks: ${native.checked} measured, ${len(native.unmeasured)} unmeasured."
+      + (len(native.unmeasured) > 0 ? "\nUnmeasured: " + join(native.unmeasured, "; ") : "")
+  } else {
+    ""
+  }
+  const clause_feedback = if len(clause_lines) > 0 {
+    "\nObserved failed checks:\n" + join(clause_lines, "\n")
+      + "\nAddress the related failures together before rerunning verification.\n"
+  } else {
+    ""
+  }
+  let diagnostic_lines = []
+  for line in feedback.excerpt.split("\n") {
+    if len(clause_lines) == 0 || len(host_verify_failed_clauses_from_body(line)) == 0 {
+      diagnostic_lines = diagnostic_lines + [line]
+    }
+  }
+  const diagnostic = join(diagnostic_lines, "\n").trim()
+  return with_prefill(
+    harness,
+    {
+      kind: "repair_after_failed_verification",
+      verification: {
+        command: command,
+        diagnostic_status: feedback.status,
+        diagnostic_excerpt: feedback.excerpt,
+        failed_clauses: feedback.failed_clauses,
+        native_verification: native,
+      },
+      message: harness.fs.render_prompt(
+        "prompts/verification-recovery-feedback/the-exact-verification-command-failed-after.harn.prompt",
+        {diagnostic: diagnostic, clause_feedback: clause_feedback, coverage: coverage},
+      ),
+    },
+    "<tool_call>\n",
+  )
+}

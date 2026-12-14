@@ -1,0 +1,23 @@
+/**
+ * The completion judge, split by the stage of the decision each module owns.
+ *
+ * This file stays the import path every consumer already uses; the modules
+ * below are the split, not a new surface.
+ */
+pub import {
+  clear_host_verification_result_for_session,
+  host_verification_result_for_session,
+} from "../types/host-verification"
+pub import "./baseline-suite-known-red"
+pub import "./completion-judge-shards/arbitration"
+pub import "./completion-judge-shards/feedback-frame-and-symbol-grounding"
+pub import "./completion-judge-shards/gate-budgets"
+pub import "./completion-judge-shards/gate-decision"
+pub import "./completion-judge-shards/judge-policies-and-overrides"
+pub import "./completion-judge-shards/project-verify-command"
+pub import "./completion-judge-shards/repair-hint-cues"
+pub import "./completion-judge-shards/run-classification"
+pub import "./completion-judge-shards/verify-feedback-and-diagnostic-set"
+pub import "./evidence/diagnostics"
+pub import { completion_gate_transcript_messages } from "./evidence/messages"
+pub import "./evidence/session"

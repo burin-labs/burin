@@ -1,0 +1,196 @@
+import { shell_command_from_argv } from "std/command"
+import {
+  GitCommandRequest,
+  git_command_plan,
+  git_env_remove,
+  git_noninteractive_env,
+  git_worktree_parse,
+} from "std/git"
+import { format_command_result } from "../host/output"
+import { ProcessExecutionResult, host_process_exec } from "../host/process"
+import {
+  ToolHandlerDispatchResult,
+  tool_handler_completed,
+  tool_handler_rejected,
+} from "../types/tool-handler-result"
+import {
+  burin_command_policy,
+  burin_command_pre_hook,
+  burin_credential_exfil_match,
+  burin_destructive_command_reason,
+  burin_emit_credential_guard_block,
+} from "./run-policy"
+import {
+  burin_command_steering_refusal,
+  burin_command_steering_suggestion,
+  burin_emit_command_steering_suggestion,
+} from "./run-policy-steering"
+
+type GitHostOptions = {cwd?: string, timeout_ms?: int, reason?: string}
+
+type GitToolRequest = GitCommandRequest & GitHostOptions
+
+const GIT_ARGUMENT_SCHEMA = schema_to_json_schema(schema_of(GitCommandRequest))
+
+const GIT_HOST_SCHEMA = schema_to_json_schema(schema_of(GitHostOptions))
+
+pub const GIT_TOOL_INPUT_SCHEMA = GIT_ARGUMENT_SCHEMA
+  + {
+    properties: GIT_ARGUMENT_SCHEMA.properties + GIT_HOST_SCHEMA.properties,
+    required: GIT_ARGUMENT_SCHEMA.required + GIT_HOST_SCHEMA.required,
+  }
+
+/** The product's structured Git tool only addresses this workspace. */
+fn git_path_escape_reason(raw: string) -> string? {
+  const normalized = raw.trim().replace("\\", "/")
+  if normalized.starts_with("/") || normalized.starts_with("~") {
+    return "must be workspace-relative, not absolute or home-relative."
+  }
+  if len(normalized) >= 2 && normalized[1:2] == ":" {
+    return "must be workspace-relative, not a drive-qualified path."
+  }
+  if normalized.split("/").contains("..") {
+    return "must stay within the workspace; `..` segments are not allowed."
+  }
+  return nil
+}
+
+fn git_command_policy(harness: Harness, mutating: bool, operation: string) -> dict {
+  const policy = burin_command_policy(harness, ["git", "run"])
+  if !mutating {
+    return policy
+  }
+  return policy
+    + {
+      pre: { ctx ->
+        const credential = burin_command_pre_hook(harness.env, ctx)
+        if credential {
+          credential
+        } else {
+          {
+            action: "require_approval",
+            reason: "git ${operation} mutates the repository or remote; approve to proceed.",
+          }
+        }
+      },
+    }
+}
+
+fn git_format_worktree_list(
+  harness: Harness,
+  result: ProcessExecutionResult,
+  command: string,
+) -> string {
+  if !result.success {
+    return format_command_result(harness, result, command)
+  }
+  const entries = git_worktree_parse(result.stdout)
+  if len(entries) == 0 {
+    return format_command_result(harness, result, command)
+  }
+  let lines = ["Worktrees (${len(entries)}):"]
+  for entry in entries {
+    const head = if len(entry.head) >= 12 {
+      entry.head[0:12]
+    } else {
+      entry.head
+    }
+    const label = if entry.bare {
+      "(bare)"
+    } else if entry.detached {
+      "(detached)"
+    } else {
+      entry.branch
+    }
+    lines = lines + ["  - ${json_stringify(entry.path)}  [${label}]  ${head}"]
+  }
+  return lines.join("\n")
+}
+
+pub fn git_command_safety_reason(harness: Harness, command: string) -> string? {
+  const refusal = burin_command_steering_refusal(harness.env, command)
+  if refusal {
+    return refusal.model_cue
+  }
+  const suggestion = burin_command_steering_suggestion(harness.env, command)
+  if suggestion {
+    burin_emit_command_steering_suggestion("git", suggestion.machine_reason, suggestion.model_cue)
+  }
+  const destructive = burin_destructive_command_reason(harness, command)
+  if destructive {
+    return destructive
+  }
+  const credential = burin_credential_exfil_match(command)
+  if credential {
+    burin_emit_credential_guard_block("git", credential.class)
+    return credential.reason
+  }
+  return nil
+}
+
+/** Harn plans arguments; Burin owns confinement, approval, and process effects. */
+pub fn agent_git_result(harness: Harness, params: dict) -> ToolHandlerDispatchResult {
+  const input = try {
+    schema_expect(params, schema_of(GitToolRequest))
+  } catch (error) {
+    return tool_handler_rejected("Error: ${to_string(error)}", "schema_validation")
+  }
+  const cwd = (input.cwd ?? "").trim()
+  const cwd_error = git_path_escape_reason(cwd)
+  if cwd_error != nil {
+    return tool_handler_rejected("Error: `cwd` ${cwd_error}", "schema_validation")
+  }
+  if input.operation == "worktree_add" || input.operation == "worktree_remove" {
+    const path_error = git_path_escape_reason(input.path ?? "")
+    if path_error != nil {
+      return tool_handler_rejected("Error: worktree `path` ${path_error}", "schema_validation")
+    }
+  }
+  const plan = try {
+    git_command_plan(input)
+  } catch (error) {
+    return tool_handler_rejected("Error: ${to_string(error)}", "schema_validation")
+  }
+  // This rendering is for policy and display only. Execution always uses argv.
+  const command = shell_command_from_argv(plan.argv)
+  const safety = git_command_safety_reason(harness, command)
+  if safety != nil {
+    return tool_handler_rejected("Error: command blocked: ${safety}", "permission_denied")
+  }
+  const request = {
+    mode: "argv",
+    argv: plan.argv,
+    env_remove: git_env_remove(),
+    env: git_noninteractive_env(),
+    cwd: cwd,
+    timeout_ms: input.timeout_ms ?? 60000,
+    capture: {stdout: true, stderr: true, merge_stderr: true, max_inline_bytes: 50000},
+    policy_context: {
+      tool: "git",
+      reason: input.reason ?? "agent git ${plan.operation}",
+      operation: plan.operation,
+      mutating: plan.mutating,
+    },
+  }
+  harness.runtime.command_policy_push(git_command_policy(harness, plan.mutating, plan.operation))
+  const result = try {
+    host_process_exec(harness, request)
+  } catch (error) {
+    harness.runtime.command_policy_pop()
+    return tool_handler_rejected("Error: git command runner failed: ${to_string(error)}")
+  }
+  harness.runtime.command_policy_pop()
+  if ["blocked", "consent_denied", "dry_run", "explain_only"].contains(result.status) {
+    return tool_handler_rejected(
+      "Error: git ${result.status}: ${result.inline_output}",
+      "permission_denied",
+    )
+  }
+  if result.status == "spawn_failed" {
+    return tool_handler_rejected("Error: git command runner failed: ${result.inline_output}")
+  }
+  if plan.operation == "worktree_list" {
+    return tool_handler_completed(git_format_worktree_list(harness, result, command))
+  }
+  return tool_handler_completed(format_command_result(harness, result, command))
+}

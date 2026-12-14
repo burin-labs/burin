@@ -1,0 +1,1 @@
+You described a tool call but did not emit it — no tool call was parsed from your last turn. Emit it now in the native tool format: one raw `<tool_call>name({...})</tool_call>` call, not prose, a channel header, or a description of the call.

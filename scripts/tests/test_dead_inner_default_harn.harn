@@ -1,0 +1,91 @@
+import { with_temp_dir } from "std/testing"
+import { dead_defaults, default_sources, scan_defaults } from "../check-dead-inner-default"
+
+pipeline test_numeric_conversion_defaults_use_structural_matches(harness: Harness) {
+  const flagged = [
+    "to_int(entry?.line ?? 0) ?? 0",
+    "to_float(entry?.score ?? 0.0) ?? 0.0",
+    "to_int(range_end ?? resolved_start) ?? resolved_start",
+    "to_int(range_end ?? s) ?? s",
+    "to_int(value ?? \"0\") ?? 0",
+    "to_float(env ?? \"1.0\") ?? 1.0",
+    "to_float(node?.incoming ?? 0) ?? 0.0",
+    "to_int(v?.symbol_count ?? len(names)) ?? len(names)",
+    "to_int(a?.old_end ?? (cut_start - 1)) ?? (cut_start - 1)",
+    "foo(to_int(bar ?? 0) ?? 0, to_int(baz ?? 5) ?? 5)",
+    "to_int(round((to_float(s ?? 0.0) ?? 0.0) * 1000.0)) ?? 0",
+    "to_int(\n value ?? 0\n) ?? 0",
+    "(to_int(x ?? bar()) ?? bar()) + 1",
+  ]
+  for source in flagged {
+    assert(len(dead_defaults(harness.rules, "fn main() { " + source + " }")) > 0, source)
+  }
+}
+
+pipeline test_distinct_defaults_comments_and_strings_are_not_matches(harness: Harness) {
+  const clean = [
+    "to_int(entry?.line) ?? 0",
+    "to_int(parts[0] ?? \"\") ?? 0",
+    "to_int(a?.snake ?? a?.camel) ?? 0",
+    "to_int(parts[1] ?? parts[0] ?? \"\") ?? start",
+    "to_int(env?.judge_attempts ?? attempt_cap()) ?? 1",
+    "to_int(a ?? 0) ?? 1",
+    "to_int(x ?? bar()) ?? bar() * 2",
+    "to_int(x ?? bar()) ?? bar() + 1",
+    "to_string(to_int(to_float(t ?? 0.0)) ?? 0)",
+    "to_int(round((to_float(s) ?? 0.0) * 1000.0)) ?? 0",
+    "to_string(x ?? 0) ?? 0",
+    "log(\"to_int(x ?? 0) ?? 0\")",
+    "/* to_int(x ?? 0) ?? 0 */",
+  ]
+  for source in clean {
+    assert(len(dead_defaults(harness.rules, "fn main() { " + source + " }")) == 0, source)
+  }
+}
+
+pipeline test_discovery_keeps_hidden_source_and_rejects_empty_corpus(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "scripts/config"))
+      harness.fs.mkdir(path_join(root, "Sources/.hidden"))
+      harness.fs.mkdir(path_join(root, "Sources/.harn-tmp"))
+      harness.fs.mkdir(path_join(root, "Sources/node_modules"))
+      harness.fs.mkdir(
+        path_join(root, "Sources/package/.harn/package-generations/dependency"),
+        true,
+      )
+      harness.fs.write_text(
+        path_join(root, "scripts/config/gate-read-scope.json"),
+        json_stringify(
+          {
+            gates: {
+              "check-dead-inner-default": {reads: [{root: "Sources", extensions: [".harn"]}]},
+            },
+          },
+        ),
+      )
+      const empty_failed = try {
+        default_sources(harness.fs, root)
+        false
+      } catch {
+        true
+      }
+      assert(empty_failed, "an empty corpus must fail")
+      harness.fs.write_text(path_join(root, "Sources/node_modules/ignored.harn"), "fn f() {}")
+      harness.fs.write_text(path_join(root, "Sources/.harn-tmp/ephemeral.harn"), "fn f() {}")
+      harness.fs.write_text(
+        path_join(root, "Sources/package/.harn/package-generations/dependency/source.harn"),
+        "fn f() { to_int(nil ?? 0) ?? 0 }",
+      )
+      const source = path_join(root, "Sources/.hidden/example.harn")
+      harness.fs.write_text(source, "fn f() { to_int(nil ?? 0) ?? 0 }")
+      assert(
+        default_sources(harness.fs, root) == [source],
+        "hidden source included; dependency and Harn scratch output excluded",
+      )
+      const result = scan_defaults(pick(harness, ["fs", "rules"]), root)
+      assert(len(result) == 1 && result[0].path == source, "real file must reach the native rule")
+    },
+  )
+}

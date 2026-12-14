@@ -1,0 +1,49 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_ast_replace_symbol, host_ast_symbols } from "../../pipelines/lib/host/ast"
+
+pipeline test_ast_symbols_does_not_retry_a_failed_native_read(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "ast", method: "symbols", error: "native unavailable", repeat: true}],
+    { ->
+      const result = host_ast_symbols(harness, "missing.rs")
+      assert_eq(result.symbols, [])
+      const calls = harness.testing.calls().filter(
+        { call -> call?.capability == "ast" && call?.operation == "symbols" },
+      )
+      assert_eq(len(calls), 1, "one native failure must not repeat the same read")
+    },
+  )
+}
+
+pipeline test_ast_mutation_failure_does_not_enter_a_second_host_backend(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "source.rs")
+      const source = "fn keep() {}\n"
+      harness.fs.write_text(path, source)
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "ast", method: "symbol_replace", error: "native unavailable", repeat: true},
+          {
+            capability: "ast",
+            method: "replace_symbol",
+            result: {},
+            unregistered_ok: true,
+            repeat: true,
+          },
+        ],
+        { ->
+          const result = host_ast_replace_symbol(harness, path, "keep", "fn keep() { todo!() }")
+          assert(!result.success, "native failure cannot claim a structural write")
+          assert_eq(result.health.coverage, "unavailable")
+          assert_eq(harness.fs.read_text(path), source)
+          const calls = harness.testing.calls().filter({ call -> call?.capability == "ast" })
+          assert_eq(calls.map({ call -> call.operation }).to_list(), ["symbol_replace"])
+        },
+      )
+    },
+  )
+}

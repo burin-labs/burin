@@ -1,0 +1,16 @@
+---
+source: render/src/transcript/tests.rs
+expression: rows
+---
+[
+    "── You ─────────────────────────────────────────────────────",
+    "fix the auth bug",
+    "Burin",
+    "Looking at the auth module.",
+    "✓ Read auth.rs, ok, 0.0s",
+    "✓ Read session.rs, ok, 0.0s",
+    "✓ Read token.rs, ok, 0.0s",
+    "- [warn] HARN-CAP-008: connected host does not serve declared operation editor.open",
+    "✓ Edited auth.rs, 1 file changed, 0.0s",
+    "✕ Read failed no such file, 0.0s",
+]

@@ -1,0 +1,176 @@
+import { with_scenario } from "std/testing"
+import { tool_names_for_mode } from "../../pipelines/lib/runtime/agent-loop"
+import { resolve_turn_authority } from "../../pipelines/lib/runtime/turn-authority"
+import { unified_loop_host_mocks, unified_loop_turn_preview } from "./unified_loop_test_helpers"
+
+pipeline test_explicit_composer_limits_keep_their_requested_ceiling(harness: Harness) {
+  const readonly = resolve_turn_authority("agent", {turn_authority: "read_only"})
+  const plan = resolve_turn_authority("agent", {turn_authority: "plan"})
+  const write = resolve_turn_authority("agent", {turn_authority: "write"})
+  const automatic = resolve_turn_authority("agent", {turn_authority: "automatic"})
+  assert(readonly.mode == "ask" && readonly.authority == "read_only")
+  assert(plan.mode == "plan" && plan.authority == "plan")
+  assert(write.mode == "plan" && write.authority == "plan")
+  assert(automatic.mode == "agent" && automatic.authority == "write")
+  for mode in [plan.mode, write.mode] {
+    const names = tool_names_for_mode(mode)
+    assert(names.contains("emit_plan"), "${mode} must retain plan approval")
+    assert(!names.contains("edit"), "${mode} must not enter Agent before approval")
+    assert(!names.contains("run"), "${mode} must not enter Agent before approval")
+  }
+}
+
+pipeline test_explicit_write_requires_the_typed_host_plan_approval(harness: Harness) {
+  const write_request = resolve_turn_authority("agent", {turn_authority: "write"})
+  const approved = resolve_turn_authority("agent", {turn_authority: "write", approved_plan: true})
+  const string_approval = resolve_turn_authority(
+    "agent",
+    {turn_authority: "write", approved_plan: "true"},
+  )
+  const automatic_approval = resolve_turn_authority(
+    "agent",
+    {turn_authority: "automatic", approved_plan: true},
+  )
+  const plan_approval = resolve_turn_authority(
+    "agent",
+    {turn_authority: "plan", approved_plan: true},
+  )
+  const ask_approval = resolve_turn_authority("ask", {turn_authority: "write", approved_plan: true})
+  const readonly_approval = resolve_turn_authority(
+    "agent",
+    {turn_authority: "read_only", approved_plan: true},
+  )
+  const legacy_approval = resolve_turn_authority("agent", {approved_plan: true})
+  assert(write_request.mode == "plan")
+  assert(approved.mode == "agent" && approved.authority == "write")
+  assert(approved.source == "approval")
+  assert(string_approval.mode == "plan", "approval must be the typed host boolean")
+  assert(automatic_approval.mode == "agent" && automatic_approval.source == "automatic")
+  assert(plan_approval.mode == "plan", "approval cannot widen Plan into Agent")
+  assert(ask_approval.mode == "ask", "approval cannot widen an Ask ceiling")
+  assert(readonly_approval.mode == "ask", "read-only choice cannot be widened by a stale approval")
+  assert(legacy_approval.mode == "agent", "missing choice preserves legacy Agent compatibility")
+  assert(
+    legacy_approval.source == "existing_mode",
+    "legacy approval data must not be treated as explicit Write approval",
+  )
+}
+
+pipeline test_automatic_preserves_the_selected_mode(harness: Harness) {
+  const automatic_agent = resolve_turn_authority("agent", {turn_authority: "automatic"})
+  const automatic_plan = resolve_turn_authority("plan", {turn_authority: "automatic"})
+  const automatic_ask = resolve_turn_authority("ask", {turn_authority: "automatic"})
+  assert(automatic_agent.mode == "agent")
+  assert(automatic_plan.mode == "plan")
+  assert(automatic_ask.mode == "ask")
+  assert(automatic_agent.source == "automatic")
+}
+
+pipeline test_legacy_agent_without_authority_preserves_agent_mode(harness: Harness) {
+  const resolution = resolve_turn_authority("agent")
+  assert(resolution.mode == "agent", "missing composer input preserves legacy Agent semantics")
+  assert(resolution.authority == "write")
+  assert(resolution.source == "existing_mode")
+}
+
+pipeline test_legacy_agent_preview_preserves_write_surface_without_composer_input(
+  harness: Harness,
+) {
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks({task_intent_classifier_enabled: false}), llm: []},
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, "Implement a change.", "agent")
+      const names = preview?.tool_names ?? []
+      assert(preview?.mode == "agent", "legacy host preview must preserve Agent mode")
+      assert(len(names) > 0, "preview must prove it reached the mode tool surface")
+      assert(names.contains("edit"), "legacy Agent preview must retain the edit capability")
+      assert(names.contains("run"), "legacy Agent preview must retain the run capability")
+      assert(!names.contains("emit_plan"), "legacy Agent must not be silently downgraded to Plan")
+      assert(len(harness.llm.mock_calls()) == 0, "legacy routing must not invoke a paid classifier")
+      return nil
+    },
+  )
+}
+
+pipeline test_explicit_approval_preview_opens_agent_surface(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {turn_authority: "write", approved_plan: true, task_intent_classifier_enabled: false},
+      ),
+      llm: [],
+    },
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, "Execute the approved plan.", "agent")
+      const names = preview?.tool_names ?? []
+      assert(preview?.mode == "agent", "typed plan approval must enter Agent")
+      assert(names.contains("edit"))
+      assert(names.contains("run"))
+      return nil
+    },
+  )
+}
+
+pipeline test_explicit_authority_overrides_are_visible_in_real_previews(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {turn_authority: "read_only", task_intent_classifier_enabled: false},
+      ),
+      llm: [],
+    },
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, "Build a migration.", "agent")
+      assert(preview?.mode == "ask", "explicit Read only must lower a build request to Ask")
+      const names = preview?.tool_names ?? []
+      assert(len(names) > 0)
+      assert(!names.contains("edit") && !names.contains("run"))
+      return nil
+    },
+  )
+}
+
+pipeline test_explicit_plan_choice_keeps_explanation_at_plan(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {turn_authority: "plan", task_intent_classifier_enabled: false},
+      ),
+      llm: [],
+    },
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, "What does the router do?", "agent")
+      assert(preview?.mode == "plan", "explicit Plan must not be promoted to Ask")
+      const names = preview?.tool_names ?? []
+      assert(len(names) > 0 && names.contains("emit_plan"))
+      assert(!names.contains("edit") && !names.contains("run"))
+      return nil
+    },
+  )
+}
+
+pipeline test_existing_ask_architect_and_plan_ceilings_remain(harness: Harness) {
+  const ask = resolve_turn_authority("ask", {turn_authority: "write"})
+  const architect = resolve_turn_authority("architect")
+  const plan = resolve_turn_authority("plan")
+  assert(ask.mode == "ask", "a composer choice cannot widen Ask")
+  assert(architect.mode == "architect")
+  assert(plan.mode == "plan")
+  for mode in [ask.mode, architect.mode, plan.mode] {
+    const names = tool_names_for_mode(mode)
+    assert(!names.contains("edit"), "${mode} must not expose edit")
+    assert(!names.contains("run"), "${mode} must not expose run")
+  }
+  assert(tool_names_for_mode(plan.mode).contains("emit_plan"))
+}
+
+pipeline test_unknown_authority_fails_closed(harness: Harness) {
+  const resolution = resolve_turn_authority("agent", {turn_authority: "unrecognized"})
+  assert(resolution.mode == "ask")
+  assert(resolution.authority == "read_only")
+  assert(resolution.source == "explicit")
+}

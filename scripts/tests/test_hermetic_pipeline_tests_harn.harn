@@ -1,0 +1,117 @@
+import { judge_hermetic_pipeline_tests } from "../lib/hermetic-pipeline-tests"
+
+const NETWORK = """pipeline test_probe(harness: Harness) {
+  const result = harness.net.request("GET", "https://example.com")
+}"""
+
+const HOME = """pipeline test_probe(harness: Harness) {
+  const result = harness.fs.read_text("/Users/example/config")
+}"""
+
+const HERMETIC = """pipeline test_fixture(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("fixture-")
+  harness.fs.write_text(path_join(root, "source.harn"), r#"harness.net.request("GET", "https://example.com")"#)
+}"""
+
+pipeline test_native_syntax_distinguishes_live_calls_from_comments_and_fixture_strings(
+  harness: Harness,
+) {
+  const bad = judge_hermetic_pipeline_tests(
+    harness.ast,
+    [{file: "network.harn", source: NETWORK}, {file: "home.harn", source: HOME}],
+    [],
+  )
+  assert_eq(bad.scanned, 2)
+  assert_eq(bad.findings.map({ row -> row.reach }).to_list(), ["network", "absolute-path"])
+  assert(bad.findings.all({ row -> row.line == 2 }))
+  const clean = judge_hermetic_pipeline_tests(
+    harness.ast,
+    [
+      {
+        file: "fixture.harn",
+        source:
+          "// harness.net.request()\n/* harness.fs.read_text(\"/tmp/config\") */\n${HERMETIC}",
+      },
+    ],
+    [],
+  )
+  assert_eq(clean.errors, [])
+  const dollar = "$"
+  const interpolation = """pipeline test_probe(harness: Harness) {
+    const text = "prefix ${dollar}{harness.net.request("GET", "https://example.com")} suffix"
+  }"""
+  const nested = judge_hermetic_pipeline_tests(
+    harness.ast,
+    [{file: "nested.harn", source: interpolation}],
+    [],
+  )
+  assert_eq(len(nested.findings), 1)
+}
+
+pipeline test_live_registrations_and_markers_must_remain_current(harness: Harness) {
+  const marked = "// @live\n${NETWORK}"
+  const files = [{file: "live.harn", source: marked}]
+  assert_eq(judge_hermetic_pipeline_tests(harness.ast, files, ["live.harn"]).errors, [])
+  assert_eq(len(judge_hermetic_pipeline_tests(harness.ast, files, []).errors), 1)
+  assert_eq(
+    len(
+      judge_hermetic_pipeline_tests(
+        harness.ast,
+        [{file: "live.harn", source: "// @live\n${HERMETIC}"}],
+        ["live.harn"],
+      ).errors,
+    ),
+    1,
+  )
+  assert_eq(
+    len(
+      judge_hermetic_pipeline_tests(
+        harness.ast,
+        [{file: "live.harn", source: HERMETIC}],
+        ["live.harn"],
+      ).errors,
+    ),
+    1,
+  )
+  assert_eq(len(judge_hermetic_pipeline_tests(harness.ast, [], []).errors), 1)
+  assert(
+    is_err(
+      try {
+        judge_hermetic_pipeline_tests(
+          harness.ast,
+          [{file: "broken.harn", source: "pipeline test_broken( {"}],
+          [],
+        )
+      },
+    ),
+  )
+}
+
+pipeline test_hermetic_cli_rejects_live_state_and_recovers_after_a_fixture_repair(
+  harness: Harness,
+) {
+  const source = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const root = harness.fs.mkdtemp_in_workspace("hermetic-census-")
+  defer {
+    harness.fs.delete(root)
+  }
+  const suite = path_join(root, "Sources/BurinCore/Resources/pipeline-tests")
+  harness.fs.mkdir(suite, true)
+  harness.fs.mkdir(path_join(root, "scripts/config"), true)
+  harness.fs.write_text(
+    path_join(root, "scripts/config/live-pipeline-tests.json"),
+    json_stringify({live: []}),
+  )
+  const file = path_join(suite, "probe.harn")
+  harness.fs.write_text(file, NETWORK)
+  const args = ["run", path_join(source, "scripts/check-hermetic-pipeline-tests.harn"), "--", root]
+  const refused = harness.process.run(
+    {program: path_join(source, "scripts/harnw"), args: args, cwd: source},
+  )
+  assert(!refused.success && refused.stderr.contains("probe.harn:2"), refused.stderr)
+  harness.fs.write_text(file, HERMETIC)
+  const recovered = harness.process.run(
+    {program: path_join(source, "scripts/harnw"), args: args, cwd: source},
+  )
+  assert(recovered.success && recovered.stdout.contains("1 regression files"), recovered.stderr)
+}

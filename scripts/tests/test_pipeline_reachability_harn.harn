@@ -1,0 +1,92 @@
+import { has_pipeline_entry, pipeline_reachability } from "../lib/pipeline-reachability"
+
+pipeline test_coding_entries_exclude_assistant_execution_packages(harness: Harness) {
+  const root = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const harnw = path_join(root, "scripts/harnw")
+  for entry in ["auto", "research", "assistant"] {
+    const graph = harness.process.run(
+      {
+        program: harnw,
+        args: [
+          "graph",
+          path_join(root, "Sources/BurinCore/Resources/pipelines/mode/${entry}.harn"),
+          "--json",
+        ],
+      },
+    )
+    assert(graph.success, "${entry}: canonical resolved graph must succeed")
+    const envelope = json_parse(graph.stdout)
+    assert(envelope.ok && len(envelope.data.modules) > 0, "${entry}: graph must be measured")
+    const paths = envelope.data.modules.map({ module -> module.path })
+    for package in ["harn-duffel-connector", "harn-google-workspace-connector"] {
+      const loaded = paths.any({ path -> path.contains("/packages/${package}/") })
+      assert_eq(
+        loaded,
+        entry == "assistant",
+        "${entry}: ${package} must follow workspace entry selection",
+      )
+    }
+    assert(paths.contains("${entry}.harn"), "${entry}: graph must include its requested root")
+  }
+}
+
+pipeline test_only_executable_declarations_establish_roots(harness: Harness) {
+  assert(has_pipeline_entry(harness.ast, "pipeline turn() {}"))
+  assert(has_pipeline_entry(harness.ast, "fn main(harness: Harness) {}"))
+  assert(!has_pipeline_entry(harness.ast, "// pipeline fake() {}\nconst text = \"fn main() {}\""))
+}
+
+pipeline test_import_graph_rejects_test_only_modules_and_follows_script_entries(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("pipeline-reachability-")
+  const harnw = path_normalize(path_join(harness.fs.source_dir(), "../harnw"))
+  const checker = path_normalize(
+    path_join(harness.fs.source_dir(), "../check-pipeline-reachability.harn"),
+  )
+  const production = path_join(root, "Sources/BurinCore/Resources/pipelines")
+  const scripts = path_join(root, "scripts")
+  harness.fs.mkdir(path_join(production, "mode"))
+  harness.fs.mkdir(path_join(production, "lib"))
+  harness.fs.mkdir(path_join(scripts, "tests"))
+  harness.fs.write_text(
+    path_join(production, "mode/auto.harn"),
+    "import \"../lib/live\"\npipeline turn() {}",
+  )
+  harness.fs.write_text(
+    path_join(production, "lib/live.harn"),
+    "import \"cycle\"\npub const live = true",
+  )
+  harness.fs.write_text(
+    path_join(production, "lib/cycle.harn"),
+    "import \"live\"\npub const cycle = true",
+  )
+  harness.fs.write_text(path_join(production, "lib/generated.harn"), "pub const generated = true")
+  harness.fs.write_text(path_join(production, "lib/orphan.harn"), "pub const orphan = true")
+  harness.fs.write_text(
+    path_join(scripts, "generate.harn"),
+    "import \"../Sources/BurinCore/Resources/pipelines/lib/generated\"\nfn main() {}",
+  )
+  harness.fs.write_text(
+    path_join(scripts, "tests/test_only.harn"),
+    "import \"../../Sources/BurinCore/Resources/pipelines/lib/live\"\nimport \"../../Sources/BurinCore/Resources/pipelines/lib/orphan\"\npipeline test_only() {}",
+  )
+  const verdict = pipeline_reachability(harness, root, harnw)
+  assert_eq(verdict.modules, 5)
+  assert_eq(verdict.entries, 2)
+  assert_eq(verdict.reachable, 4)
+  assert_eq(verdict.unreachable, ["Sources/BurinCore/Resources/pipelines/lib/orphan.harn"])
+  const failed = harness.process.run({program: harnw, args: ["run", checker, "--", root]})
+  assert(!failed.success)
+  assert(failed.stdout.contains("pending=1"))
+  assert(failed.stderr.contains("lib/orphan.harn"))
+  harness.fs.write_text(
+    path_join(root, "lib.harn"),
+    "pub import \"Sources/BurinCore/Resources/pipelines/lib/orphan\"",
+  )
+  assert_eq(pipeline_reachability(harness, root, harnw).unreachable, [])
+  harness.fs.delete(path_join(root, "lib.harn"))
+  harness.fs.delete(path_join(production, "lib/orphan.harn"))
+  harness.fs.delete(path_join(scripts, "tests/test_only.harn"))
+  const clean = pipeline_reachability(harness, root, harnw)
+  assert_eq(clean.unreachable, [])
+  assert_eq(clean.reachable, 4)
+}

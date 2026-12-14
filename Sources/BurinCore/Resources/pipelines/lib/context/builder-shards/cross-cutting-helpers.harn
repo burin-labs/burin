@@ -1,0 +1,129 @@
+import {
+  MetadataInspectResult,
+  empty_metadata_inspect_result,
+  host_metadata_get,
+  host_metadata_inspect,
+} from "../../host/metadata"
+import {
+  append_unique,
+  directory_entry_names,
+  evidence_project_dir,
+  evidence_source_dir,
+  evidence_test_dir,
+  looks_like_directory_path,
+  workspace_file_exists,
+} from "../primitives/mod"
+
+/**
+ * lib/context/builder/cross-cutting-helpers.harn
+ *
+ * Shared helper routines used by multiple builder shards.
+ * Require gathered evidence from a base context snapshot.
+ */
+pub fn builder_required_context_evidence(obs: HarnessObs, ctx: dict, caller: string) -> list {
+  const evidence: list = ctx?.evidence ?? []
+  guard len(evidence) > 0 else {
+    const message = "${caller} requires gathered evidence."
+    obs.log_info("CONTEXT_EVIDENCE: caller=${caller} missing evidence")
+    throw message
+  }
+  return evidence
+}
+
+/** Summarize a grounding action into a human-readable description. */
+pub fn builder_grounding_action_summary(action: string) -> string {
+  const trimmed = (action ?? "").trim()
+  const read_caps = regex_captures("^read\\(\\{ path: \\\"([^\\\"]+)\\\" \\}\\)$", trimmed)
+  if (read_caps.count ?? 0) > 0 {
+    return "read `${read_caps[0]?.groups[0] ?? ""}`"
+  }
+  const search_caps = regex_captures("^search\\(\\{ pattern: \\\"([^\\\"]+)\\\".*\\}\\)$", trimmed)
+  if (search_caps.count ?? 0) > 0 {
+    return "search for `${search_caps[0]?.groups[0] ?? ""}`"
+  }
+  return trimmed
+}
+
+/** Inspect the most relevant conventions metadata origin for the current evidence set. */
+pub struct BuilderConventionReceipt {
+  inspect: MetadataInspectResult
+  namespace: string
+}
+
+pub fn builder_conventions_metadata_receipt(
+  harness: Harness,
+  evidence: list,
+) -> BuilderConventionReceipt {
+  const test_dir = evidence_test_dir(harness.clock, evidence) ?? ""
+  let current_test_dir = test_dir
+  let candidates: list = []
+  while current_test_dir {
+    candidates = append_unique(candidates, current_test_dir)
+    const parent = dirname(current_test_dir) ?? ""
+    if !parent || parent == current_test_dir {
+      break
+    }
+    current_test_dir = if parent == "." {
+      ""
+    } else {
+      parent
+    }
+  }
+  for dir in candidates {
+    if host_metadata_get(harness.project, dir, "test") {
+      return BuilderConventionReceipt {
+        inspect: host_metadata_inspect(harness.obs, dir, "test", "framework"),
+        namespace: "test",
+      }
+    }
+  }
+  const source_dir = evidence_source_dir(harness.clock, evidence)
+    ?? evidence_project_dir(harness.clock, evidence)
+    ?? ""
+  if source_dir {
+    const facts = host_metadata_get(harness.project, source_dir, "facts") ?? {}
+    if facts?.source_conventions {
+      return BuilderConventionReceipt {
+        inspect: host_metadata_inspect(harness.obs, source_dir, "facts", "source_conventions"),
+        namespace: "facts",
+      }
+    }
+    const codebase = host_metadata_get(harness.project, source_dir, "codebase") ?? {}
+    if codebase?.codePatterns {
+      return BuilderConventionReceipt {
+        inspect: host_metadata_inspect(harness.obs, source_dir, "codebase", "codePatterns"),
+        namespace: "codebase",
+      }
+    }
+  }
+  return BuilderConventionReceipt {inspect: empty_metadata_inspect_result(), namespace: ""}
+}
+
+/** Return the first concrete file found directly under a directory target. */
+pub fn builder_first_file_child_for_directory(harness: Harness, path: string) -> string {
+  const target_dir = if path && !path.ends_with("/") {
+    path + "/"
+  } else {
+    path ?? ""
+  }
+  guard target_dir else {
+    return ""
+  }
+  for entry in directory_entry_names(harness, target_dir) {
+    const candidate = "${target_dir}${entry}"
+    if !candidate || looks_like_directory_path(candidate)
+      || !workspace_file_exists(harness, candidate) {
+      continue
+    }
+    return candidate
+  }
+  return ""
+}
+
+/** Return true if the framework name identifies an end-to-end test framework. */
+pub fn builder_is_e2e_framework(framework: string) -> bool {
+  const lower = (framework ?? "").lower()
+  return lower == "playwright" || lower == "cypress" || lower == "selenium"
+    || lower == "puppeteer"
+    || lower == "webdriver"
+}

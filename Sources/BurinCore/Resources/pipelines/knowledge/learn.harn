@@ -1,0 +1,356 @@
+// knowledge/learn.harn
+//
+// Shared `/learn` and `burin headless learn {list|accept|reject|on|off|status}`
+// backend. Durable pattern learning state lives in Harn memory, not Swift.
+//
+// The Swift dispatcher (`runLearnPipeline` in PipelineSubcommands.swift)
+// hands the parsed argv plus the output format into `pipeline_input`; the
+// pipeline owns dispatch, validation, rendering, and the structured JSON
+// envelope for `--json` callers.
+import { crystallization_curate } from "std/agent/crystallization_curator"
+import { to_int_or } from "std/coerce"
+import { curator_review_failure } from "../lib/context/pattern_learning"
+import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
+import { host_project_root } from "../lib/host/workspace"
+import {
+  pattern_learning_accept,
+  pattern_learning_pending,
+  pattern_learning_reject,
+  pattern_learning_set_enabled,
+  pattern_learning_skill_root,
+  pattern_learning_status,
+} from "../lib/knowledge/pattern_learning"
+import { project_check_candidates } from "../lib/project/checks"
+import { learned_project_checks } from "../lib/project/learned-checks"
+import "../lib/runtime/one-shot"
+
+const OBSERVATION_CAP: int = 500
+
+fn learning_options(harness: Harness) -> dict {
+  return {project_root: host_project_root(harness)}
+}
+
+fn first_token(tokens: list) -> string {
+  if len(tokens) == 0 {
+    return ""
+  }
+  return to_string(tokens[0] ?? "")
+}
+
+fn render_status_text(stats: dict, skill_root: string) -> string {
+  const enabled: bool = stats?.enabled ?? false
+  const state = if enabled {
+    "on"
+  } else {
+    "off"
+  }
+  const obs = to_int_or(stats?.observation_count, 0)
+  const pending = to_int_or(stats?.pending_count, 0)
+  return join(
+    [
+      "burin headless learn",
+      "  Status:       ${state}",
+      "  Observations: ${obs}/${OBSERVATION_CAP}",
+      "  Pending:      ${pending}",
+      "  Skill root:   ${skill_root}",
+    ],
+    "\n",
+  )
+}
+
+fn render_proposal_list(pending: dict) -> string {
+  const proposals = pending?.proposals ?? []
+  if len(proposals) == 0 {
+    return "No pending learning proposals."
+  }
+  const generated_at = to_string(pending?.generated_at ?? "")
+  let lines: list = ["Pending learning proposals (${len(proposals)}) generated ${generated_at}:"]
+  for proposal in proposals {
+    const id = to_string(proposal?.id ?? "")
+    const name = to_string(proposal?.name ?? "")
+    const source = to_string(proposal?.source ?? "")
+    const support = to_int_or(proposal?.support, 0)
+    const title = to_string(proposal?.title ?? "")
+    lines = lines
+      + ["  ${id}", "    name=${name} source=${source} support=${support}", "    ${title}"]
+    const samples = proposal?.sample_prompts ?? []
+    if len(samples) > 0 {
+      lines = lines + ["    sample: ${to_string(samples[0] ?? "")}"]
+    }
+    const tool_sequence = proposal?.tool_sequence ?? []
+    if len(tool_sequence) > 0 {
+      lines = lines + ["    tools: ${join(tool_sequence, " -> ")}"]
+    }
+  }
+  lines = lines + ["Accept: /learn accept <id>  Reject: /learn reject <id>  Pause: /learn off"]
+  return join(lines, "\n")
+}
+
+fn list_action(harness: Harness) -> dict {
+  const proposals = pattern_learning_pending(harness, learning_options(harness))
+  const pending = {
+    generated_at: proposals[0]?.last_seen_at ?? "",
+    enabled: pattern_learning_status(harness, learning_options(harness))?.enabled
+      ?? true,
+    proposals: proposals,
+  }
+  return {
+    ok: true,
+    text: render_proposal_list(pending),
+    payload: {
+      action: "list",
+      generated_at: to_string(pending.generated_at ?? ""),
+      pending_count: len(pending.proposals ?? []),
+      enabled: pending.enabled ?? false,
+      proposals: pending.proposals ?? [],
+    },
+  }
+}
+
+/**
+ * What the curator must build on and must not repeat. Declared checks are the
+ * ones a person or the repository stated; learned checks are left out so the
+ * curator never reads its own output back as a declaration, and are passed as
+ * installed instead.
+ */
+fn curator_project_context(harness: Harness, root: string) -> dict {
+  const declared = project_check_candidates(harness, root, root).filter(
+    { item -> ["user_stated", "repo_declared"].contains(item.source) },
+  )
+    .map({ item -> pick(item, ["intent", "command", "cwd", "origin"]) })
+    .to_list()
+  const installed = learned_project_checks(pick(harness, ["fs", "workspace"]), root).filter(
+    { item -> (item.command ?? "") != "" },
+  )
+    .map({ item -> {name: basename(dirname(item.origin)), verify_command: item.command} })
+    .to_list()
+  return {declared_checks: declared, installed: installed, require_new_evidence: true}
+}
+
+fn curate_action(harness: Harness, input: dict) -> dict {
+  // A deterministic replay is run authority, not an optional hint. Install it
+  // before routing can select any paid provider; otherwise delegated `/learn
+  // curate` silently ignores BURIN_LLM_MOCK_PATH and spends live credentials.
+  const mock_count = prepare_one_shot(harness)
+  const base = learning_options(harness)
+    + curator_project_context(harness, host_project_root(harness))
+  let configured = input?.curator ?? {}
+  if mock_count > 0 {
+    configured = configured
+      + {agent: (configured?.agent ?? {}) + {provider: "mock", model: "mock"}}
+  }
+  const outcome = crystallization_curate(harness, base + configured)
+  if outcome?.agent_result?.error?.reason == "missing_credentials" {
+    return {
+      ok: false,
+      text: harness.fs.render_prompt(
+        "prompts/learn/curate-needs-provider-credentials.harn.prompt",
+        {},
+      )
+        .trim(),
+      payload: {
+        action: "curate",
+        status: "no_provider_credentials",
+        proposal_count: 0,
+        proposals: [],
+        error: "no provider credentials",
+      },
+    }
+  }
+  const count = to_int_or(outcome?.proposal_count, 0)
+  const status = to_string(outcome?.status ?? outcome?.decision ?? "complete")
+  const session_import = outcome?.session_import ?? {}
+  const imported_session_count = to_int_or(session_import?.imported_count, 0)
+  const import_summary = if imported_session_count > 0 {
+    " Recovered ${imported_session_count} completed session(s) from durable history."
+  } else {
+    ""
+  }
+  const diagnostic = if count == 0 {
+    " "
+      + json_stringify(
+        {
+          terminal: outcome?.agent_result?.terminal ?? {},
+          tools: outcome?.agent_result?.tools ?? {},
+          error: outcome?.agent_result?.error,
+        },
+      )
+  } else {
+    ""
+  }
+  const failure = curator_review_failure(outcome)
+  return {
+    ok: failure == nil,
+    text: if failure != nil {
+      "Crystallization review failed (${status}): ${failure}${import_summary}${diagnostic}"
+    } else {
+      "Crystallization review ${status}: ${count} proposal(s) staged for review.${import_summary}${diagnostic}"
+    },
+    payload: {
+      action: "curate",
+      status: status,
+      proposal_count: count,
+      curator_session_id: to_string(outcome?.curator_session_id ?? ""),
+      proposals: outcome?.proposals ?? [],
+      evidence_count: to_int_or(outcome?.evidence_count, 0),
+      session_import: session_import,
+      // Absent when the curator measured nothing; never an empty record that reads as free.
+      usage: outcome?.usage,
+      terminal: outcome?.agent_result?.terminal ?? {},
+      tools: outcome?.agent_result?.tools ?? {},
+      error: outcome?.agent_result?.error,
+    },
+  }
+}
+
+fn status_action(harness: Harness) -> dict {
+  const stats = pattern_learning_status(harness, learning_options(harness))
+  const skill_root = pattern_learning_skill_root(harness.fs, learning_options(harness))
+  return {
+    ok: true,
+    text: render_status_text(stats, skill_root),
+    payload: {
+      action: "status",
+      enabled: stats?.enabled ?? false,
+      observation_count: to_int_or(stats?.observation_count, 0),
+      observation_cap: OBSERVATION_CAP,
+      pending_count: to_int_or(stats?.pending_count, 0),
+      skill_root: skill_root,
+    },
+  }
+}
+
+fn accept_action(harness: Harness, id: string) -> dict {
+  guard id != "" else {
+    return {
+      ok: false,
+      text: "Usage: /learn accept <id>",
+      payload: {action: "accept", error: "missing_id"},
+    }
+  }
+  const outcome = pattern_learning_accept(harness, id, learning_options(harness))
+  if outcome?.is_error || !outcome?.accepted {
+    const message = to_string(outcome?.error ?? "accept failed")
+    return {
+      ok: false,
+      text: "learn accept failed: ${message}",
+      payload: {action: "accept", id: id, accepted: false, error: message},
+    }
+  }
+  const proposal = outcome?.proposal ?? {}
+  const skill_path = to_string(outcome?.skill_path ?? "")
+  const candidate_dir = to_string(outcome?.candidate_dir ?? "")
+  const destination = candidate_dir != "" ? candidate_dir : skill_path
+  const activation = if candidate_dir != "" {
+    " Validate and activate it with `workflow crystallize promote ${candidate_dir}`."
+  } else {
+    ""
+  }
+  return {
+    ok: true,
+    text: "Accepted ${proposal?.id ?? id} - staged ${destination}.${activation}",
+    payload: {
+      action: "accept",
+      id: id,
+      accepted: true,
+      staged: outcome?.staged ?? false,
+      candidate_dir: candidate_dir,
+      skill_path: skill_path,
+      proposal: proposal,
+    },
+  }
+}
+
+fn reject_action(harness: Harness, id: string) -> dict {
+  guard id != "" else {
+    return {
+      ok: false,
+      text: "Usage: /learn reject <id>",
+      payload: {action: "reject", error: "missing_id"},
+    }
+  }
+  const outcome = pattern_learning_reject(harness, id, learning_options(harness))
+  if outcome?.is_error || !outcome?.rejected {
+    const message = to_string(outcome?.error ?? "reject failed")
+    return {
+      ok: false,
+      text: "learn reject failed: ${message}",
+      payload: {action: "reject", id: id, rejected: false, error: message},
+    }
+  }
+  return {ok: true, text: "Rejected ${id}.", payload: {action: "reject", id: id, rejected: true}}
+}
+
+fn toggle_action(harness: Harness, enabled: bool) -> dict {
+  const label = if enabled {
+    "on"
+  } else {
+    "off"
+  }
+  const outcome = pattern_learning_set_enabled(harness, enabled, learning_options(harness))
+  if outcome?.is_error {
+    const message = to_string(outcome?.error ?? "toggle failed")
+    return {
+      ok: false,
+      text: "learn ${label} failed: ${message}",
+      payload: {action: label, error: message},
+    }
+  }
+  if enabled {
+    return {ok: true, text: "Learning is on.", payload: {action: "on", enabled: true}}
+  }
+  return {
+    ok: true,
+    text: "Learning is off. Accepted skills and memories still load; new observations are paused.",
+    payload: {action: "off", enabled: false},
+  }
+}
+
+fn dispatch(harness: Harness, action: string, tokens: list, input: dict) -> dict {
+  if action == "" || action == "status" {
+    return status_action(harness)
+  }
+  if action == "list" || action == "ls" {
+    return list_action(harness)
+  }
+  if action == "curate" || action == "crystallize" {
+    return curate_action(harness, input)
+  }
+  if action == "accept" {
+    return accept_action(harness, first_token(tokens))
+  }
+  if action == "reject" {
+    return reject_action(harness, first_token(tokens))
+  }
+  if action == "on" || action == "enable" {
+    return toggle_action(harness, true)
+  }
+  if action == "off" || action == "disable" {
+    return toggle_action(harness, false)
+  }
+  return {
+    ok: false,
+    text: "Usage: /learn curate | list | accept <id> | reject <id> | on | off | status",
+    payload: {action: action, error: "unknown_action"},
+  }
+}
+
+pub fn learn_command_result(harness: Harness, input: dict = {}) -> dict {
+  const raw_action = to_string(input?.action ?? "status")
+  const action = raw_action.lower()
+  const tokens = input?.args ?? []
+  return dispatch(harness, action, tokens, input)
+}
+
+/** Pipeline entry point. Reads `{action, args, output_format}`. */
+pipeline knowledge_learn(harness: Harness, task: any) {
+  const input: dict = host_pipeline_input(harness.env) ?? pipeline_input(harness.env) ?? {}
+  const result = learn_command_result(harness, input)
+  const output_format = to_string(input?.output_format ?? "text").lower()
+  const payload: dict = (result?.payload ?? {}) + {ok: result?.ok ?? false}
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(harness, json_stringify(payload))
+    return
+  }
+  host_set_result(harness, to_string(result?.text ?? ""))
+}

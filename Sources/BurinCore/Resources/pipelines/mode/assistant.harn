@@ -1,0 +1,11 @@
+import { define_connected_service_tools } from "../lib/integrations/assistant-tools"
+import { run_auto_mode } from "./auto"
+
+/**
+ * The assistant's entry (`burin --assistant`): the same turn as `mode/auto`
+ * plus the connected-service tools. Service adapters load only from this
+ * entry, so a project session never compiles them.
+ */
+pub pipeline default(harness: Harness) {
+  return run_auto_mode(harness, define_connected_service_tools)
+}

@@ -1,0 +1,80 @@
+import { assert_throws, with_capability_fixtures } from "std/testing"
+import {
+  host_credentials_delete,
+  host_credentials_get,
+  host_credentials_list,
+  host_credentials_set,
+} from "../../pipelines/lib/host/credentials"
+
+pipeline test_credential_reads_distinguish_stored_and_absent_values(harness: Harness) {
+  for fixture in [
+    {
+      method: "list",
+      result: ["anthropic", "openai", "openrouter"],
+      expected: ["anthropic", "openai", "openrouter"],
+    },
+    {method: "get", result: {value: "fixture-token"}, expected: "fixture-token"},
+    {method: "get", result: {value: nil}, expected: ""},
+  ] {
+    with_capability_fixtures(
+      harness.testing,
+      [
+        {
+          capability: "credentials",
+          method: fixture.method,
+          unregistered_ok: true,
+          result: fixture.result,
+        },
+      ],
+      { ->
+        const actual = if fixture.method == "list" {
+          host_credentials_list(harness.credentials)
+        } else {
+          host_credentials_get(harness.credentials, "fixture")
+        }
+        assert_eq(actual, fixture.expected)
+      },
+    )
+  }
+}
+
+pipeline test_failed_credential_reads_are_not_missing_credentials(harness: Harness) {
+  for method in ["get", "list"] {
+    with_capability_fixtures(
+      harness.testing,
+      [{capability: "credentials", method: method, error: "credential store unavailable"}],
+      { ->
+        assert_throws(
+          { ->
+            if method == "get" {
+              host_credentials_get(harness.credentials, "fixture")
+            } else {
+              host_credentials_list(harness.credentials)
+            }
+          },
+        )
+      },
+    )
+  }
+}
+
+pipeline test_credential_mutations_report_the_host_result(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "credentials", method: "set", unregistered_ok: true, result: {stored: true}},
+      {capability: "credentials", method: "delete", unregistered_ok: true, result: {deleted: true}},
+    ],
+    { ->
+      assert(host_credentials_set("fixture", "fixture-token"))
+      assert(host_credentials_delete("fixture"))
+    },
+  )
+}
+
+/** Empty account guards short-circuit without invoking the host. */
+pipeline test_credentials_helpers_reject_empty_account(harness: Harness) {
+  assert(host_credentials_get(harness.credentials, "") == "", "get must reject empty account")
+  assert(!host_credentials_set("", "value"), "set must reject empty account")
+  assert(!host_credentials_delete(""), "delete must reject empty account")
+}

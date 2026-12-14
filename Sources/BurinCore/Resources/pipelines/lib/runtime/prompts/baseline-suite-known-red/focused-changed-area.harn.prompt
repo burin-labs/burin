@@ -1,0 +1,1 @@
+When appropriate and permitted, run a focused test or a small executable assertion that exercises the changed behavior; if no such test exists, add an in-scope test or run a direct assertion. Report the exact check and its result; if you cannot run one, say what remains unverified and why.

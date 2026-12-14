@@ -1,0 +1,182 @@
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import {
+  build_bootstrap_context,
+  render_bootstrap_section,
+  reset_bootstrap_cache,
+} from "../../pipelines/lib/context/bootstrap"
+import {
+  STRUCTURAL_REPO_MAP_CONTEXT_FLAG_KEY,
+  feature_flags_reset_freeze,
+  treatment_override_key,
+} from "../../pipelines/lib/host/feature-flags"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+
+fn repo_map_override_key() -> string {
+  return treatment_override_key(STRUCTURAL_REPO_MAP_CONTEXT_FLAG_KEY)
+}
+
+fn set_repo_map_flag(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set(repo_map_override_key(), variant)
+  feature_flags_reset_freeze()
+  reset_bootstrap_cache("")
+  return nil
+}
+
+fn project_mocks(root: string, input: dict = {}) -> list<CapabilityFixture> {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_tool_format: "native",
+        selected_provider: "mock",
+        selected_model: "mock-model",
+      }
+        + input,
+    },
+    {capability: "project", method: "skills", unregistered_ok: true, result: []},
+    {capability: "workspace", method: "project_root", result: root},
+    {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+  ]
+}
+
+fn write_repo_map_project(fs: HarnessFs, root: string) -> nil {
+  fs.mkdir(path_join(root, "src"))
+  fs.write_text(
+    path_join(root, "src/alpha.rs"),
+    "pub struct AlphaStore {}\n\npub fn alpha_lookup() -> i32 { 1 }\n",
+  )
+  fs.write_text(
+    path_join(root, "src/beta.rs"),
+    "pub struct BetaStore {}\n\npub fn beta_driver() -> i32 { alpha::alpha_lookup() }\n",
+  )
+  return nil
+}
+
+fn with_project(harness: Harness, root: string, input: dict, body: any) {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  reset_bootstrap_cache("")
+  const _ = harness.code_index.rebuild({root: root})
+  const result = with_scenario(harness, {capabilities: project_mocks(root, input), llm: []}, body)
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return result
+}
+
+@serial(group: "codeindex")
+pipeline test_structural_repo_map_context_is_default_off(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_repo_map_project(harness.fs, root)
+      set_repo_map_flag(harness.runtime, nil)
+      const rendered = with_project(
+        harness,
+        root,
+        {
+          task: "Update alpha lookup and beta driver",
+          target_paths: ["src/alpha.rs", "src/beta.rs"],
+        },
+        { _ ->
+          render_bootstrap_section(
+            harness,
+            build_bootstrap_context(harness, "repo-map-default-off"),
+          )
+        },
+      )
+      assert(
+        !rendered.contains("<structural_repo_map>"),
+        "repo map must not spend prompt tokens while the flag is OFF",
+      )
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_structural_repo_map_context_requires_multi_target_signal(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_repo_map_project(harness.fs, root)
+      set_repo_map_flag(harness.runtime, "on")
+      const rendered = with_project(
+        harness,
+        root,
+        {task: "Update alpha lookup", target_paths: ["src/alpha.rs"]},
+        { _ ->
+          render_bootstrap_section(
+            harness,
+            build_bootstrap_context(harness, "repo-map-single-target"),
+          )
+        },
+      )
+      assert(
+        !rendered.contains("<structural_repo_map>"),
+        "single-file lanes should not pay structural repo-map tokens",
+      )
+      set_repo_map_flag(harness.runtime, nil)
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_structural_repo_map_context_injects_for_multi_target_lane(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_repo_map_project(harness.fs, root)
+      set_repo_map_flag(harness.runtime, "on")
+      const ctx = with_project(
+        harness,
+        root,
+        {
+          task: "Update alpha lookup and beta driver",
+          agent_lane_targets: ["src/alpha.rs", "src/beta.rs"],
+          agent_lane_target_count: 2,
+        },
+        { _ -> build_bootstrap_context(harness, "repo-map-multi-target") },
+      )
+      const rendered = render_bootstrap_section(harness, ctx)
+      assert(
+        rendered.contains("<structural_repo_map>"),
+        "multi-target lane should render the repo-map block",
+      )
+      assert(rendered.contains("src/alpha.rs:"), "repo map should group ranked symbols by file")
+      assert(rendered.contains("alpha_lookup"), "repo map should include task-relevant symbols")
+      assert(
+        len(ctx?.structural_repo_map?.entries ?? []) > 0,
+        "raw ranked entries should be retained",
+      )
+      set_repo_map_flag(harness.runtime, nil)
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_structural_repo_map_context_honors_count_only_high_target_signal(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_repo_map_project(harness.fs, root)
+      set_repo_map_flag(harness.runtime, "on")
+      const rendered = with_project(
+        harness,
+        root,
+        {task: "Fix alpha lookup", agent_lane_target_count: 3},
+        { _ ->
+          render_bootstrap_section(harness, build_bootstrap_context(harness, "repo-map-count-only"))
+        },
+      )
+      assert(
+        rendered.contains("<structural_repo_map>") && rendered.contains("alpha_lookup"),
+        "a high target-count lane should receive a task-personalized map even without context-file boosts",
+      )
+      set_repo_map_flag(harness.runtime, nil)
+    },
+  )
+}

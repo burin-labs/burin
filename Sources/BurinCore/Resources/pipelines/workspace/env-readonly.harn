@@ -1,0 +1,111 @@
+// Source-compilable adapter for the Swift environment bridge.
+//
+// The full workspace/env pipeline also serves the host-backed install action.
+// Swift needs the read-only profile, doctor, and diagnosis projections, so
+// this adapter imports their shared semantic owners without pulling ambient
+// host callbacks into a standalone `harn run` bundle.
+//
+// `scan` joined them in bc#8991. Tool detection used to be a host capability,
+// which is why it was not here: each host answered it from whatever it had
+// implemented, and the IDE answered from a second probe loop written in Swift.
+// Detection is now deterministic work over the projected registry plus a child
+// process, with no host callback at all, so the IDE reaches the same detector
+// the TUI does through this adapter rather than keeping its own.
+import { host_env_scan } from "../lib/host/env"
+import { env_diagnose, env_diagnose_fact_path } from "../lib/host/env-diagnose"
+import {
+  EnvironmentDoctorInspection,
+  env_doctor_inspect,
+  env_doctor_inspect_profile,
+} from "../lib/host/env-doctor"
+import { env_profile_build, env_profile_file_path } from "../lib/host/env-profile"
+
+fn env_readonly_input(env: HarnessEnv) -> dict {
+  const raw = env.get("BURIN_PIPELINE_INPUT_JSON") ?? ""
+  if !raw {
+    return {}
+  }
+  const parsed = try {
+    json_parse(raw)
+  }
+  if !is_ok(parsed) {
+    return {}
+  }
+  const value = unwrap(parsed)
+  return if type_of(value) == "dict" {
+    value
+  } else {
+    {}
+  }
+}
+
+/**
+ * The tool ids a scan was asked for, empty meaning the whole catalog.
+ *
+ * An id the catalog does not carry is dropped by the detector rather than
+ * refusing the request, so a caller naming one stale id still gets the rest.
+ */
+fn scan_ids(input: dict) -> list<string> {
+  const raw = input?.tool_ids
+  if type_of(raw) != "list" {
+    return []
+  }
+  let ids: list<string> = []
+  for value in raw {
+    const id = to_string(value).trim()
+    if id != "" {
+      ids = ids + [id]
+    }
+  }
+  return ids
+}
+
+fn env_readonly_doctor(fs: HarnessFs, root: string, input: dict) -> EnvironmentDoctorInspection {
+  const inline = input?.profile
+  if type_of(inline) != "dict" {
+    return env_doctor_inspect(fs, root)
+  }
+  const source = to_string(input?.source ?? ".burin/environment-profile.json")
+  const profile_exists = input?.profile_exists ?? false
+  return env_doctor_inspect_profile(
+    fs,
+    root,
+    inline,
+    env_profile_file_path(root),
+    source,
+    profile_exists,
+  )
+}
+
+pipeline workspace_env_readonly(harness: Harness) {
+  const input = env_readonly_input(harness.env)
+  const action = to_string(input?.action ?? input?.subcommand ?? "profile").lower()
+  const root = to_string(input?.project_root ?? input?.project_path ?? ".")
+  let payload = nil
+  if action == "profile" {
+    payload = env_profile_build(harness.fs, root)
+  } else if action == "scan" {
+    payload = host_env_scan(harness, scan_ids(input))
+  } else if action == "doctor" {
+    payload = env_readonly_doctor(harness.fs, root, input)
+  } else if action == "diagnose" {
+    const requested_path = to_string(input?.fact_path ?? "").trim()
+    const fact_path = if requested_path {
+      requested_path
+    } else {
+      env_diagnose_fact_path(root)
+    }
+    const serves_lsp = if input?.serves_lsp_diagnostics != nil {
+      input?.serves_lsp_diagnostics ? true : false
+    } else {
+      nil
+    }
+    payload = {
+      path: fact_path,
+      diagnosis: env_diagnose(harness, root, to_string(input?.verify_command ?? ""), serves_lsp),
+    }
+  } else {
+    throw "Unsupported read-only environment action: ${action}"
+  }
+  harness.stdio.println(json_stringify(payload))
+}

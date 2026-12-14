@@ -1,0 +1,221 @@
+import { agent_session_messages } from "std/agent/state"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { clear_session_evidence } from "../../pipelines/lib/runtime/evidence/history"
+import {
+  burin_completion_verification_status_for_session,
+} from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  session_has_workspace_write,
+} from "../../pipelines/lib/runtime/workflow/session-write-state"
+import {
+  with_empty_project,
+  workflow_command_result_fixture,
+} from "./workflow_runtime_test_helpers"
+
+fn fresh_session(harness: Harness, label: string) -> string {
+  const session_id = harness.agent.open(label + "-" + harness.random.uuid())
+  harness.agent.reset(session_id)
+  clear_session_evidence(harness.runtime, session_id)
+  return session_id
+}
+
+fn close_session(
+  capabilities: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+) -> nil {
+  capabilities.agent.reset(session_id)
+  clear_session_evidence(capabilities.runtime, session_id)
+  return nil
+}
+
+/**
+ * Force real Harn compaction to archive a landed-write receipt, then retain the
+ * later verifier. Completion must recover the write from durable session state.
+ */
+pipeline test_completion_gate_remembers_landed_write_after_compaction(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const session_id = fresh_session(harness, "completion-write-compaction")
+      const write = {
+        role: "tool",
+        name: "edit",
+        tool_call_id: "write-before-compaction",
+        content: "[result of edit]\nUpdated src/calc.py\n[end of edit result]",
+      }
+      assert(
+        session_has_workspace_write(
+          harness,
+          {
+            session_id: session_id,
+            tool_results: [{tool_name: "edit", mutation_status: "applied", content: write.content}],
+          },
+        ),
+        "the production session-write seam must latch the landed edit",
+      )
+      harness.agent.inject(session_id, write)
+      let index = 0
+      while index < 12 {
+        harness.agent.inject(
+          session_id,
+          {role: "assistant", content: "pre-compaction ${to_string(index)} " + "x" * 1000},
+        )
+        index = index + 1
+      }
+      const before = len(agent_session_messages(harness.agent, session_id))
+      harness.agent.compact(
+        session_id,
+        {compact_strategy: "truncate", keep_last: 0, token_threshold: 1},
+      )
+      const compacted = agent_session_messages(harness.agent, session_id)
+      assert(len(compacted) < before, "the falsifier must actually compact the transcript")
+      const write_receipts = compacted.filter(
+        { message ->
+          const role = to_string(message?.role ?? "").trim().lower()
+          (role == "tool" || role == "tool_result" || role == "user")
+            && to_string(message?.name ?? message?.tool_name ?? "")
+              == "edit"
+        },
+      )
+      assert(len(write_receipts) == 0, "compaction must remove the authoritative edit receipt")
+      harness.agent.inject(
+        session_id,
+        workflow_command_result_fixture(
+          harness,
+          "pytest -q",
+          "[result of run]\nCommand succeeded: pytest -q\n1 passed in 0.01s\n[end of run result]",
+          0,
+          "",
+        )
+          + {tool_call_id: "verify-after-compaction"},
+      )
+      const status = burin_completion_verification_status_for_session(
+        harness,
+        session_id,
+        "<done>${done_sentinel()}</done>",
+        "sentinel",
+      )
+      assert(status.saw_write, "durable session state must survive transcript compaction")
+      assert(status.verification_after_last_write, "the surviving verifier remains post-write")
+      assert(
+        status.ok && status.reason == "verified_after_write",
+        "completion must accept compacted write->verify history, got ${json_stringify(status)}",
+      )
+      close_session(pick(harness, ["agent", "runtime"]), session_id)
+    },
+  )
+}
+
+/** A verifier-only session must not inherit another session's durable write bit. */
+pipeline test_completion_gate_compaction_write_memory_is_session_scoped(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const written_session = fresh_session(harness, "completion-written-control")
+      assert(
+        session_has_workspace_write(
+          harness,
+          {
+            session_id: written_session,
+            tool_results: [{tool_name: "edit", mutation_status: "applied"}],
+          },
+        ),
+        "the control session must hold a durable write bit",
+      )
+      const session_id = fresh_session(harness, "completion-no-write-control")
+      harness.agent.inject(
+        session_id,
+        {
+          role: "tool",
+          name: "run",
+          content: "[result of run]\nCommand succeeded: pytest -q\n1 passed\n[end of run result]",
+        },
+      )
+      const status = burin_completion_verification_status_for_session(harness, session_id)
+      assert(!status.saw_write, "a verifier-only session remains genuinely write-free")
+      assert(
+        status.reason != "verified_after_write",
+        "verification must not manufacture write credit",
+      )
+      close_session(pick(harness, ["agent", "runtime"]), written_session)
+      close_session(pick(harness, ["agent", "runtime"]), session_id)
+    },
+  )
+}
+
+pipeline test_semantic_rename_latches_write_but_dry_run_does_not(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const session_id = fresh_session(harness, "semantic-rename-write")
+      const preview = {
+        session_id: session_id,
+        successful_tool_names: ["rename_symbol"],
+        tool_results: [
+          {
+            tool_name: "rename_symbol",
+            mutation_status: "not_applied",
+            content: "{applied: false, status: dry_run, touched_files: [src/record.rs]}",
+          },
+        ],
+      }
+      assert(
+        !session_has_workspace_write(harness, preview),
+        "a completed preview must not latch a write",
+      )
+      const applied = {
+        session_id: session_id,
+        tool_results: [
+          {
+            tool_name: "rename_symbol",
+            mutation_status: "applied",
+            content: "{applied: true, status: applied, touched_files: [src/record.rs]}",
+          },
+        ],
+      }
+      assert(session_has_workspace_write(harness, applied), "the applied rename latches a write")
+      assert(
+        session_has_workspace_write(harness, {session_id: session_id}),
+        "the rename remains a write on later tool-free turns",
+      )
+      close_session(pick(harness, ["agent", "runtime"]), session_id)
+    },
+  )
+}
+
+pipeline test_codemod_preview_does_not_latch_a_session_write(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const session_id = fresh_session(harness, "codemod-preview-write")
+      const preview = {
+        session_id: session_id,
+        session_successful_tools: ["run_codemod"],
+        tool_results: [
+          {
+            tool_name: "run_codemod",
+            status: "completed",
+            result: {status: "dry_run", dry_run: true, summary: {applied: 0}},
+          },
+        ],
+      }
+      assert(!session_has_workspace_write(harness, preview), "a successful preview is not a write")
+      const applied = {
+        session_id: session_id,
+        tool_results: [
+          {
+            tool_name: "run_codemod",
+            status: "completed",
+            result: {status: "applied", dry_run: false, summary: {applied: 1}},
+          },
+        ],
+      }
+      assert(session_has_workspace_write(harness, applied), "an applied codemod latches a write")
+      close_session(pick(harness, ["agent", "runtime"]), session_id)
+    },
+  )
+}

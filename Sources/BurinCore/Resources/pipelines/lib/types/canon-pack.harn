@@ -1,0 +1,9 @@
+/** One validated route from the bundled harn-canon pack manifest. */
+pub struct CanonPackManifestEntry {
+  id: string
+  title: string
+  invariants: string
+  fixtures: string
+  extensions: list<string>
+  file_names: list<string>
+}

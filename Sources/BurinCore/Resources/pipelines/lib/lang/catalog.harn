@@ -1,0 +1,1557 @@
+import { bundled_language_catalog } from "../../data/bundled_catalogs_generated.harn"
+import { bundled_framework_records } from "../../data/framework-catalog"
+import { host_metadata_snapshot_get } from "../host/metadata-snapshot"
+/**
+ * lib/language-catalog.harn
+ *
+ * Language metadata used by Harn runtime modules.
+ *
+ * Static metadata comes from the bundled catalog. A project may also persist a
+ * repo-local stack profile in metadata namespace `stack_profile`, field
+ * `languageProfiles`, using the same entry shape as `language-catalog.json`.
+ * Project profiles precede bundled entries, including proprietary stacks.
+ */
+import { parse_json_or_nil } from "../types/coerce"
+pub import "./canon-pack"
+import { build_parse_descriptor_fallback_catalog } from "./framework-catalog-fallback"
+import { FrameworkFailure, failure_entry_at } from "./framework-failure-lines"
+import { count_matches_for_patterns, extract_count_from_patterns } from "./framework-output-counts"
+import { framework_format_matches } from "./framework-output-detection"
+import { frameworks_matching_paths } from "./framework-paths"
+pub import { alias_language_field, normalized_language_entry } from "./profile-normalization"
+
+/** Metadata namespace for repo-local stack profile entries. */
+pub fn stack_profile_metadata_namespace() -> string {
+  return "stack_profile"
+}
+
+fn stack_profile_metadata(project: HarnessProject) -> dict {
+  return host_metadata_snapshot_get(project, "", stack_profile_metadata_namespace()) ?? {}
+}
+
+/**
+ * Repo-local language profiles derived from the project stack profile.
+ *
+ * The project profile is optional and advisory: missing/unreadable/malformed
+ * metadata yields an empty list, preserving the static catalog and generic
+ * fallback behavior. Consumers should use `language_profile_entries()` when they
+ * want the full resolution order and `language_catalog()` when they specifically
+ * need bundled static data.
+ */
+pub fn project_language_profile_entries(project: HarnessProject) -> list {
+  const raw_profiles = stack_profile_metadata(project)?.languageProfiles ?? []
+  if type_of(raw_profiles) != "list" {
+    return []
+  }
+  let entries: list = []
+  for raw in raw_profiles {
+    if type_of(raw) == "dict" {
+      entries = entries + [normalized_language_entry(raw)]
+    }
+  }
+  return entries
+}
+
+/**
+ * Memoized catalog — the bundled language metadata is immutable within
+ * a single pipeline run, so we parse + normalize exactly once per VM
+ * lifetime. Before this memoization, every language_profile_for_path /
+ * language_profile_for_id / language_catalog_profile call walked the
+ * whole catalog after a fresh JSON read + parse + normalize pass,
+ * which in a tight loop (context-builder, ast-tools, test runtime,
+ * template runtime) produced thousands of duplicate `runtime.read_resource`
+ * roundtrips plus the attendant parse cost.
+ */
+let _language_catalog_cache: list = []
+
+let _language_catalog_loaded: bool = false
+
+let _framework_catalog_cache: list = []
+
+let _framework_catalog_loaded: bool = false
+
+/** Load and memoize the bundled language catalog entries. */
+pub fn language_catalog(_harness: Harness) -> list {
+  if _language_catalog_loaded {
+    return _language_catalog_cache
+  }
+  const parsed = bundled_language_catalog()
+  let normalized_entries: list = []
+  for entry in parsed {
+    normalized_entries = normalized_entries + [normalized_language_entry(entry)]
+  }
+  _language_catalog_cache = normalized_entries
+  _language_catalog_loaded = true
+  return normalized_entries
+}
+
+/** Resolved language profile entries in precedence order. */
+pub fn language_profile_entries(harness: Harness) -> list {
+  return project_language_profile_entries(harness.project) + language_catalog(harness)
+}
+
+/**
+ * Static fallback used when the bundled `language-catalog.json`
+ * resource fails to resolve through the host or supplied pipelines root.
+ * Kept in lockstep with `data/language-catalog.json`
+ * — the `LanguageCatalogConsistencyTests` Swift test guards both
+ * directions against drift.
+ */
+fn source_extensions_fallback() -> list {
+  return [
+    "bash",
+    "bats",
+    "c",
+    "cc",
+    "cjs",
+    "cpp",
+    "cs",
+    "css",
+    "cts",
+    "cxx",
+    "dart",
+    "elm",
+    "erl",
+    "ex",
+    "exs",
+    "fish",
+    "fs",
+    "fsx",
+    "go",
+    "h",
+    "harn",
+    "hh",
+    "hpp",
+    "hrl",
+    "hs",
+    "hxx",
+    "html",
+    "java",
+    "jl",
+    "js",
+    "json",
+    "jsx",
+    "ksh",
+    "kt",
+    "kts",
+    "lhs",
+    "lua",
+    "md",
+    "mdx",
+    "mjs",
+    "mm",
+    "mts",
+    "php",
+    "pl",
+    "pm",
+    "py",
+    "pyi",
+    "pyw",
+    "qmd",
+    "r",
+    "rb",
+    "rmd",
+    "rs",
+    "rst",
+    "sc",
+    "scala",
+    "scss",
+    "sh",
+    "sql",
+    "swift",
+    "toml",
+    "ts",
+    "tsx",
+    "xml",
+    "yaml",
+    "yml",
+    "zig",
+    "zon",
+    "zsh",
+  ]
+}
+
+/**
+ * Flat set of source-file extensions for the grounding lint's "does this
+ * token look like a workspace path the agent should have inspected?" check.
+ * Returns extensions without the leading dot, lowercased, deduplicated.
+ *
+ * This is the UNION of resolved language-profile code extensions and
+ * `source_extensions_fallback()`. The union is deliberate, not a degraded
+ * fallback: grounding must lint documentation, markup, and config citations
+ * (`.md`, `.rst`, `.yaml`, `.json`, ...) — none of which live in the code-only
+ * `language-catalog.json` — and its coverage must NOT depend on whether the
+ * catalog file happened to resolve at runtime. Before this was a union, a
+ * loaded catalog silently dropped 25 extensions (including `md`) that the
+ * static set carries, so grounding fired for a cited `docs/api.md` only in
+ * contexts where the catalog read FAILED. Anchoring the catalog read to the
+ * project root (so it resolves in more contexts, including `harnw test`)
+ * surfaced that inconsistency.
+ *
+ * Distinct from `catalog_source_extensions_with_dots()`, which is the
+ * code-only set enrichment uses and which intentionally excludes docs/configs.
+ */
+pub fn source_extensions(harness: Harness) -> list {
+  const all_exts = language_profile_entries(harness).flat_map({ e -> e?.extensions ?? [] })
+  const catalog_exts = all_exts.map({ x -> to_string(x ?? "").replace(".", "").lower() }).filter(
+    { s -> s != "" },
+  )
+  return unique(
+    catalog_exts + canon_language_profile_extensions(harness) + source_extensions_fallback(),
+  )
+}
+
+fn language_profile_entry_for_id(harness: Harness, normalized: string) -> dict {
+  guard normalized else {
+    return {}
+  }
+  for entry in language_profile_entries(harness) {
+    const {id: entry_id = "", language: entry_language = ""} = entry ?? {}
+    if entry_id.lower() == normalized || entry_language.lower() == normalized {
+      return entry
+    }
+    for alias in entry?.task_intent_aliases ?? entry?.taskIntentAliases ?? [] {
+      if to_string(alias ?? "").trim().lower() == normalized {
+        return entry
+      }
+    }
+  }
+  return {}
+}
+
+/**
+ * Extensions declared by harn-canon packs whose ids have language profiles.
+ * This lets canon-owned routes such as `.pyw`, `.qmd`, and `.ksh` participate
+ * in source/enrichment routing without duplicating them in language-catalog.json.
+ */
+pub fn canon_language_profile_extensions(harness: Harness) -> list {
+  let extensions: list = []
+  for pack in canon_pack_manifest(harness) {
+    const pack_id = pack.id.lower()
+    if !language_profile_entry_for_id(harness, pack_id) {
+      continue
+    }
+    for ext in pack.extensions {
+      const normalized = canon_extension_selector(ext)
+      if normalized && !extensions.contains(normalized) {
+        extensions = extensions + [normalized]
+      }
+    }
+  }
+  return extensions
+}
+
+/** Returns the resolved profile for a normalized language identifier. */
+fn language_catalog_profile_for_id(harness: Harness, normalized: string) -> dict {
+  return language_profile_entry_for_id(harness, normalized)
+}
+
+/** Returns the resolved profile for a normalized extension. */
+fn language_catalog_profile_for_extension(harness: Harness, normalized: string) -> dict {
+  guard normalized else {
+    return {}
+  }
+  const pack = canon_pack_for_extension(harness, normalized)
+  const routed_id = to_string(pack?.id ?? "").lower()
+  if routed_id {
+    const routed = language_catalog_profile_for_id(harness, routed_id)
+    if routed {
+      return routed
+    }
+  }
+  for entry in language_profile_entries(harness) {
+    for extension in entry?.extensions ?? [] {
+      if (extension ?? "").replace(".", "").lower() == normalized {
+        return entry
+      }
+    }
+  }
+  return {}
+}
+
+pub fn language_catalog_profile(harness: Harness, language: string) -> dict {
+  const normalized = (language ?? "").replace(".", "").lower()
+  if !normalized {
+    return {}
+  }
+  const direct = language_catalog_profile_for_id(harness, normalized)
+  if direct {
+    return direct
+  }
+  return language_catalog_profile_for_extension(harness, normalized)
+}
+
+/** Data-only diagnostic category rules consumed by the Harn recurring-diagnostic fold. */
+pub fn profile_diagnostic_categories(profile: dict) -> dict {
+  const categories = profile?.diagnosticCategories ?? profile?.diagnostic_categories ?? {}
+  return type_of(categories) == "dict" ? categories : {}
+}
+
+/**
+ * Canonical catalog language id for any language token OR file extension —
+ * the single catalog-owned answer to "are `py`, `python`, and `.py` the same
+ * language?". Consumers canonicalize once here instead of inlining
+ * `x == "py" || x == "python"` alias ladders (the recurring per-language
+ * extension-normalization smell). Resolves ids, `language` names, extensions,
+ * and declared `aliases` (e.g. `golang` → `go`). Returns "" when the token
+ * matches no resolved profile; the caller owns the miss fallback.
+ */
+pub fn canonical_language_id(harness: Harness, language: string) -> string {
+  const profile = language_catalog_profile(harness, language)
+  return to_string(profile?.id ?? profile?.language ?? "").trim().lower()
+}
+
+/**
+ * Ordered source-directory → test-directory rewrite conventions, evaluated
+ * top-to-bottom to grow the candidate test-directory list for a source dir.
+ * The single catalog owner of the build-layout conventions that were formerly
+ * a per-language branch cluster in `inferred_test_directories`. Each rule:
+ *   - `scope`: "contains" (substring replace) or "prefix" (leading replace).
+ *   - `marker` / `replacement`: the substring/prefix and its replacement.
+ *   - `languages` (optional): canonical ids the rule is gated on; absent means
+ *     the convention applies regardless of language (the Maven
+ *     `src/main/<lang>` layout and the Rails `app/` → `spec/` convention).
+ *   - `projectSuffix` (optional, prefix scope): rename the first path segment
+ *     after the prefix by swapping its trailing `.segment` for the suffix (or
+ *     appending it), the .NET `src/Proj` → `tests/Proj.Tests` convention.
+ * A new ecosystem earns test-path inference by adding a data row here — no
+ * pipeline edit.
+ */
+pub fn source_to_test_directory_conventions() -> list {
+  return [
+    {scope: "contains", marker: "/src/main/java/", replacement: "/src/test/java/"},
+    {scope: "contains", marker: "/src/main/kotlin/", replacement: "/src/test/kotlin/"},
+    {scope: "contains", marker: "/src/main/scala/", replacement: "/src/test/scala/"},
+    {scope: "prefix", marker: "app/", replacement: "spec/"},
+    {scope: "prefix", marker: "lib/", replacement: "test/", languages: ["elixir"]},
+    {scope: "contains", marker: "/src/", replacement: "/tests/", languages: ["python"]},
+    {scope: "prefix", marker: "src/", replacement: "tests/", languages: ["python"]},
+    {scope: "contains", marker: "/src/", replacement: "/tests/", languages: ["rust"]},
+    {scope: "prefix", marker: "src/", replacement: "tests/", languages: ["rust"]},
+    {
+      scope: "prefix",
+      marker: "src/",
+      replacement: "tests/",
+      languages: ["csharp"],
+      projectSuffix: ".Tests",
+    },
+  ]
+}
+
+/**
+ * The test-declaration symbol convention for a language: the `prefix` a test
+ * function name carries (`test_`, `Test`, `test`, or "") and the `case`
+ * (`snake` / `pascal` / "") of the subject portion. The single catalog owner of
+ * the per-language test-naming facts that scaffold templates formerly hardcoded
+ * (`derive_test_name` / `derive_template_test_name`). `{prefix:"", case:""}` for
+ * a language that declares no convention — callers fall back to PascalCase.
+ */
+pub fn catalog_test_symbol(harness: Harness, language: string) -> dict {
+  const profile = language_catalog_profile(harness, language)
+  return {
+    prefix: to_string(profile?.test_symbol_prefix ?? profile?.testSymbolPrefix ?? ""),
+    case: to_string(profile?.test_symbol_case ?? profile?.testSymbolCase ?? "").lower(),
+  }
+}
+
+/** Config/markup formats that are not full language profiles but use `#` line comments. */
+fn hash_comment_config_formats() -> list {
+  return ["yaml", "yml", "toml", "ini"]
+}
+
+/**
+ * The single-line comment token for a language id or file extension — the
+ * catalog owner of the fact that scaffold rendering formerly hardcoded
+ * (`scaffold_comment_prefix`). Resolves the profile's `lineComment` (via
+ * `canonical_language_id`, so `shell`/`bash`/`zsh`/`sh` all share the shell
+ * profile's `#`), then the non-profile config formats, then the `//` default.
+ */
+pub fn line_comment_prefix(harness: Harness, language: string) -> string {
+  const normalized = (language ?? "").trim().lower()
+  const profile = language_catalog_profile(harness, normalized)
+  const declared = to_string(profile?.line_comment ?? profile?.lineComment ?? "").trim()
+  if declared {
+    return declared
+  }
+  if hash_comment_config_formats().contains(normalized) {
+    return "#"
+  }
+  return "//"
+}
+
+/** Catalog-declared forbidden import rows for a language profile. */
+pub fn profile_forbidden_import_rules(profile: dict) -> list {
+  const rows = profile?.forbidden_import_rules ?? profile?.forbiddenImportRules ?? []
+  if type_of(rows) != "list" {
+    return []
+  }
+  let rules: list = []
+  for row in rows {
+    if type_of(row) == "dict" {
+      const marker = to_string(row?.marker ?? "").trim()
+      const advice = to_string(row?.advice ?? "").trim()
+      if marker && advice {
+        rules = rules + [row]
+      }
+    }
+  }
+  return rules
+}
+
+/** Catalog-declared forbidden import rows for a language id, extension, or profile alias. */
+pub fn catalog_forbidden_import_rules(harness: Harness, language: string) -> list {
+  return profile_forbidden_import_rules(language_catalog_profile(harness, language))
+}
+
+/** Catalog-declared missing-dependency recovery clause for a language profile. */
+pub fn profile_missing_dependency_recovery_clause(profile: dict) -> string {
+  return to_string(
+    profile?.missing_dependency_recovery_clause ?? profile?.missingDependencyRecoveryClause ?? "",
+  )
+    .trim()
+}
+
+/** Catalog-declared missing-dependency recovery clause for a language id or extension. */
+pub fn catalog_missing_dependency_recovery_clause(harness: Harness, language: string) -> string {
+  return profile_missing_dependency_recovery_clause(language_catalog_profile(harness, language))
+}
+
+/** Catalog-declared strategy-switch advisory after repeated manifest dependency failures. */
+pub fn profile_manifest_build_thrash_advisory(profile: dict) -> string {
+  return to_string(
+    profile?.manifest_build_thrash_advisory ?? profile?.manifestBuildThrashAdvisory ?? "",
+  )
+    .trim()
+}
+
+/** Catalog-declared strategy-switch advisory after repeated manifest dependency failures. */
+pub fn catalog_manifest_build_thrash_advisory(harness: Harness, language: string) -> string {
+  return profile_manifest_build_thrash_advisory(language_catalog_profile(harness, language))
+}
+
+/**
+ * PURE profile-level reader for the standalone-file import-context POLICY — the
+ * DATA declaration (`standaloneFileImportPolicy`, snake/camel) that this language
+ * compiles a directly-named single file in a NARROWER context than the whole-
+ * project build, where package/build-graph imports may not resolve. The same
+ * data declaration the authoring-time cross-reference grounding reads; this
+ * reader lets the verify-time narrow check (`agent.created_file_narrow_verify`)
+ * gate on it, so both ends of the one class share a single catalog owner.
+ */
+pub fn profile_has_standalone_file_import_policy(profile: dict) -> bool {
+  const policy = profile?.standalone_file_import_policy ?? profile?.standaloneFileImportPolicy ?? {}
+  return type_of(policy) == "dict" && len(keys(policy)) > 0
+}
+
+/**
+ * Whether `language` declares a `standaloneFileImportPolicy` — the DATA gate for
+ * the narrow-context compile hazard. REGISTRY CONFIG, not a code branch: a new
+ * ecosystem earns the verify-time narrow check by adding the catalog policy,
+ * with no pipeline edit. DORMANT for a language that does not declare it.
+ */
+pub fn catalog_has_standalone_file_import_policy(harness: Harness, language: string) -> bool {
+  return profile_has_standalone_file_import_policy(language_catalog_profile(harness, language))
+}
+
+/**
+ * Resolve a language id from a dependency-MANIFEST basename (`build.sbt`,
+ * `Cargo.toml`, `go.mod`, `package.json`, `Gemfile`, …) using the catalog's
+ * `dependencyResolve.manifests` lists as a reverse map.
+ *
+ * Manifest filenames are NOT language extensions — `build.sbt`'s `.sbt`,
+ * `Cargo.toml`'s `.toml`, `go.mod`'s `.mod`, and `Gemfile`'s (none) do not map
+ * to scala/rust/go/ruby via `language_for_extension`. So on the LIVE post-edit
+ * path (`static_check_fallback(path, "")`) the language signature reaching the
+ * dependency-resolution rung was empty/extension-only and the rung NEVER fired
+ * (no resolver command resolves for a bare `sbt`/`toml`/`mod` id). This helper
+ * lets a manifest edit resolve its OWNING language so the resolver can run.
+ *
+ * Returns "" when the basename is not a known dependency manifest — callers
+ * stay best-effort and fall through to `unavailable` (advise, never block).
+ * When more than one profile declares the same manifest (e.g. `package.json`
+ * is shared by javascript + typescript with an identical resolver command), the
+ * first resolved-profile match wins; project stack-profile entries come first.
+ */
+pub fn language_for_manifest_filename(harness: Harness, filename: string) -> string {
+  const name = basename((filename ?? "").trim())
+  guard name else {
+    return ""
+  }
+  for entry in language_profile_entries(harness) {
+    const resolve = entry?.dependency_resolve ?? entry?.dependencyResolve ?? {}
+    for manifest in resolve?.manifests ?? [] {
+      if to_string(manifest ?? "") == name {
+        return entry?.id ?? entry?.language ?? ""
+      }
+    }
+  }
+  return ""
+}
+
+pub fn append_unique_catalog_string(items: list, value: string) -> list {
+  guard value else {
+    return items
+  }
+  if items.contains(value) {
+    return items
+  }
+  return items + [value]
+}
+
+pub fn catalog_strings_from(raw: any) -> list {
+  if raw == nil {
+    return []
+  }
+  if type_of(raw) == "list" {
+    return (raw ?? []).map({ value -> to_string(value ?? "").trim() }).filter(
+      { value -> value != "" },
+    )
+      .to_list()
+  }
+  const value = to_string(raw ?? "").trim()
+  return value ? [value] : []
+}
+
+pub fn catalog_dicts_from(raw: any) -> list {
+  if raw == nil {
+    return []
+  }
+  if type_of(raw) == "dict" {
+    return [raw]
+  }
+  if type_of(raw) == "list" {
+    return (raw ?? []).filter({ value -> type_of(value) == "dict" }).to_list()
+  }
+  return []
+}
+
+/** Return regex matchers that identify assertion statements across resolved language profiles. */
+pub fn catalog_assertion_matchers(harness: Harness) -> list {
+  let matchers: list = []
+  for entry in language_profile_entries(harness) {
+    for matcher in entry?.assertion_matchers ?? entry?.assertionMatchers ?? [] {
+      matchers = append_unique_catalog_string(matchers, to_string(matcher ?? ""))
+    }
+  }
+  return matchers
+}
+
+pub type FrameworkCounts = {
+  total: int,
+  passed: int,
+  failed: int,
+  skipped: int,
+  errors: int,
+  time: string?,
+  failures: list<FrameworkFailure>,
+}
+
+pub type FrameworkParseStatus = "passed" | "failed" | "unknown"
+
+pub type FrameworkParseResult = {
+  total: int,
+  passed: int,
+  failed: int,
+  skipped: int,
+  errors: int,
+  time: string?,
+  failures: list<FrameworkFailure>,
+  status: FrameworkParseStatus,
+  scope: "test",
+}
+
+fn framework_result(
+  total: int,
+  passed: int,
+  failed: int,
+  skipped: int,
+  errors: int,
+  time: string,
+  failures: list<FrameworkFailure>,
+) -> FrameworkCounts {
+  return {
+    total: total,
+    passed: passed,
+    failed: failed,
+    skipped: skipped,
+    errors: errors,
+    time: if time {
+      time
+    } else {
+      nil
+    },
+    failures: failures,
+  }
+}
+
+fn alias_framework_field(entry: dict, snake_key: string, camel_key: string) -> dict {
+  let aliased = entry ?? {}
+  if !aliased[snake_key] && aliased[camel_key] {
+    aliased[snake_key] = aliased[camel_key]
+  }
+  if !aliased[camel_key] && aliased[snake_key] {
+    aliased[camel_key] = aliased[snake_key]
+  }
+  return aliased
+}
+
+fn normalized_framework_record(entry: dict) -> dict {
+  let normalized = entry ?? {}
+  for pair in [
+    {snake: "project_types", camel: "projectTypes"},
+    {snake: "error_regexes", camel: "errorRegexes"},
+    {snake: "hint_paths", camel: "hintPaths"},
+    {snake: "parser_key", camel: "parserKey"},
+    {snake: "test_command_aliases", camel: "testCommandAliases"},
+    {snake: "result_artifact_globs", camel: "resultArtifactGlobs"},
+    {snake: "execution_proof", camel: "executionProof"},
+    {snake: "failure_name_patterns", camel: "failureNamePatterns"},
+    {snake: "assertion_apis", camel: "assertionApis"},
+    {snake: "assertion_api_matchers", camel: "assertionApiMatchers"},
+    {snake: "style_rules", camel: "styleRules"},
+  ] {
+    normalized = alias_framework_field(normalized, pair.snake ?? "", pair.camel ?? "")
+  }
+  if !normalized?.failure_name_patterns && normalized?.failingNamePatterns {
+    normalized.failure_name_patterns = normalized.failingNamePatterns
+  }
+  if !normalized?.failureNamePatterns && normalized?.failure_name_patterns {
+    normalized.failureNamePatterns = normalized.failure_name_patterns
+  }
+  if !normalized?.failure_name_patterns && normalized?.failingNameRegex {
+    normalized.failure_name_patterns = [
+      {pattern: normalized.failingNameRegex, template: normalized.failingNameTemplate ?? "{0}"},
+    ]
+    normalized.failureNamePatterns = normalized.failure_name_patterns
+  }
+  if !normalized?.failure_name_patterns && type_of(normalized?.failingNameRegexes) == "list" {
+    let patterns: list = []
+    for pattern in normalized.failingNameRegexes ?? [] {
+      if type_of(pattern) == "dict" {
+        patterns = patterns + [pattern]
+      } else if pattern ?? "" {
+        patterns = patterns + [{pattern: pattern, template: "{0}"}]
+      }
+    }
+    normalized.failure_name_patterns = patterns
+    normalized.failureNamePatterns = patterns
+  }
+  return normalized
+}
+
+fn framework_name_key(value: string) -> string {
+  const lower = (value ?? "").trim().lower()
+  if !lower {
+    return ""
+  }
+  return lower.replace("_", "-").replace(" ", "-")
+}
+
+/** Normalize user-facing framework names into a stable catalog key. */
+pub fn normalize_framework_name(harness: Harness, value: string) -> string {
+  const compact = framework_name_key(value)
+  if !compact {
+    return ""
+  }
+  for record in framework_catalog(harness) {
+    const canonical = framework_name_key(record?.name ?? "")
+    if canonical == compact {
+      return canonical
+    }
+    for alias in record?.aliases ?? [] {
+      if framework_name_key(alias ?? "") == compact {
+        return canonical
+      }
+    }
+  }
+  return compact
+}
+
+/** Authoritative framework catalog for runtime detection and parsing. */
+pub fn framework_catalog(harness: Harness) -> list {
+  if _framework_catalog_loaded {
+    return _framework_catalog_cache
+  }
+  const rows = bundled_framework_records().map({ entry -> normalized_framework_record(entry) })
+  require len(rows) > 0, "bundled framework catalog must not be empty"
+  _framework_catalog_cache = rows
+  _framework_catalog_loaded = true
+  return rows
+}
+
+fn framework_lookup_by_name(harness: Harness, name: string) -> dict? {
+  const normalized = normalize_framework_name(harness, name)
+  guard normalized else {
+    return nil
+  }
+  for record in framework_catalog(harness) {
+    if normalize_framework_name(harness, record?.name ?? "") == normalized {
+      return record
+    }
+    for project_type in record?.project_types ?? [] {
+      if normalize_framework_name(harness, project_type ?? "") == normalized {
+        return record
+      }
+    }
+    for alias in record?.aliases ?? [] {
+      if normalize_framework_name(harness, alias ?? "") == normalized {
+        return record
+      }
+    }
+  }
+  return nil
+}
+
+/** Resolve a framework by explicit name or a language/project type. */
+pub fn lookup_framework(harness: Harness, project_type: string) -> dict? {
+  const direct = framework_lookup_by_name(harness, project_type)
+  if direct {
+    return direct
+  }
+  const profile = language_catalog_profile(harness, project_type)
+  guard len(keys(profile ?? {})) > 0 else {
+    return nil
+  }
+  for framework in profile?.test_frameworks ?? [] {
+    const resolved = framework_lookup_by_name(harness, framework ?? "")
+    if resolved {
+      return resolved
+    }
+  }
+  for command_name in keys(profile?.test_commands ?? {}) {
+    const resolved = framework_lookup_by_name(harness, command_name)
+    if resolved {
+      return resolved
+    }
+  }
+  for path in profile?.package_manifests ?? [] {
+    const resolved = lookup_framework_for_paths(harness, [path])
+    if resolved {
+      return resolved
+    }
+  }
+  return nil
+}
+
+pub fn command_mentions_alias(command: string, alias: string) -> bool {
+  const normalized_command = regex_replace(r"\s+", " ", (command ?? "").lower().trim())
+  const normalized_alias = (alias ?? "").trim().lower()
+  guard normalized_command && normalized_alias else {
+    return false
+  }
+  const padded_command = " ${normalized_command} "
+  return padded_command.contains(" ${normalized_alias} ")
+}
+
+/** Resolve a framework from an observed command line. */
+pub fn lookup_framework_for_command(harness: Harness, command: string) -> dict? {
+  const normalized_command = (command ?? "").trim()
+  guard normalized_command else {
+    return nil
+  }
+  for record in framework_catalog(harness) {
+    const name = (record?.name ?? "").trim().lower()
+    if command_mentions_alias(normalized_command, name) {
+      return record
+    }
+    for alias in record?.aliases ?? [] {
+      const needle = (alias ?? "").trim().lower()
+      guard needle else {
+        continue
+      }
+      if command_mentions_alias(normalized_command, needle) {
+        return record
+      }
+    }
+  }
+  return nil
+}
+
+/** Resolve a framework from file or manifest hint paths. */
+pub fn lookup_framework_for_paths(harness: Harness, paths: list) -> dict? {
+  return frameworks_matching_paths(framework_catalog(harness), paths, true)[0]
+}
+
+/** Return the canonical framework name for a command, or "" when unknown. */
+pub fn framework_name_for_command(harness: Harness, command: string) -> string {
+  const record = lookup_framework_for_command(harness, command)
+  return record?.name ?? ""
+}
+
+/** Infer a framework from distinctive assertion APIs found in test files. */
+pub fn framework_name_for_assertion_api(harness: Harness, assertion_api: list) -> string {
+  const apis = assertion_api ?? []
+  for api in apis {
+    const value = to_string(api ?? "")
+    if value == "assert" || value == "expect" {
+      continue
+    }
+    for record in framework_catalog(harness) {
+      if catalog_strings_from(record?.assertion_apis ?? record?.assertionApis).contains(value) {
+        return record?.name ?? ""
+      }
+    }
+  }
+  for record in framework_catalog(harness) {
+    for api in catalog_strings_from(record?.assertion_apis ?? record?.assertionApis) {
+      if apis.contains(api) {
+        return record?.name ?? ""
+      }
+    }
+  }
+  return ""
+}
+
+fn assertion_matcher_applies(line: string, matcher: dict) -> bool {
+  const trimmed = trim(line ?? "")
+  guard trimmed else {
+    return false
+  }
+  for prefix in catalog_strings_from(matcher?.startsWith ?? matcher?.starts_with) {
+    if trimmed.starts_with(prefix) {
+      return true
+    }
+  }
+  for needle in catalog_strings_from(matcher?.contains) {
+    if trimmed.contains(needle) {
+      return true
+    }
+  }
+  for pattern in catalog_strings_from(matcher?.regex ?? matcher?.patterns) {
+    const caps = try {
+      regex_captures(pattern, trimmed)
+    } catch {
+      []
+    }
+    if len(caps) > 0 {
+      return true
+    }
+  }
+  return false
+}
+
+/** Return assertion API identifiers detected from a single source line. */
+pub fn assertion_apis_for_line(harness: Harness, line: string) -> list {
+  let apis: list = []
+  for record in framework_catalog(harness) {
+    for matcher in catalog_dicts_from(
+      record?.assertion_api_matchers ?? record?.assertionApiMatchers,
+    ) {
+      if assertion_matcher_applies(line, matcher) {
+        apis = append_unique_catalog_string(apis, to_string(matcher?.api ?? ""))
+      }
+    }
+  }
+  return apis
+}
+
+/** Return the ordered text-output parser catalog with shared parsers deduplicated. */
+fn normalize_parse_descriptor(raw: unknown) -> dict {
+  if type_of(raw) != "dict" {
+    return {}
+  }
+  let normalized = raw ?? {}
+  if type_of(normalized?.formats) != "list" {
+    if normalized?.kind ?? "" {
+      normalized.formats = [normalized]
+    } else {
+      normalized.formats = []
+    }
+  }
+  return normalized
+}
+
+fn merge_parse_descriptors(existing: dict, incoming: unknown) -> dict {
+  const normalized = normalize_parse_descriptor(incoming)
+  if len(keys(normalized)) == 0 {
+    return existing ?? {}
+  }
+  if len(keys(existing ?? {})) == 0 {
+    return normalized
+  }
+  let merged = existing ?? {}
+  merged.formats = (existing?.formats ?? []) + (normalized?.formats ?? [])
+  return merged
+}
+
+fn catalog_parse_descriptor_names(harness: Harness) -> list {
+  const catalog_names = language_profile_entries(harness).flat_map(
+    { e -> keys(e?.test_framework_parsers ?? {}) },
+  )
+  const fallback_names = keys(build_parse_descriptor_fallback_catalog())
+  return unique(
+    (catalog_names + fallback_names).map({ n -> normalize_framework_name(harness, n ?? "") })
+      .filter({ n -> n != "" }),
+  )
+}
+
+// Framework name -> finished parse descriptor, grouped once (bc#5574).
+//
+// `catalog_parse_descriptor` used to answer every call by walking all language profiles,
+// normalizing all 30 catalogued parser names to find the ones matching the requested
+// framework, then merging the static fallback table on top. All of that is derived from
+// static catalogs, so it produced the same answer every time — yet
+// `preferred_framework_output` pays it once per catalogued framework, 29 times for a body
+// no parser recognizes, which is the arbitrary `verify`-command case the completion gate
+// hits on the per-turn critical path.
+//
+// Measured on this seam: the per-call scan was ~7-10ms, of which ~4ms was re-normalizing
+// the 30 parser names (each a linear walk of 20 framework records and 61 aliases). The
+// regex matching the classifier exists to do was ~2ms for the WHOLE 29-framework sweep,
+// so the lookup, not the parsing, was the cost.
+//
+// Grouping once preserves behavior exactly. The index merges profile entries in the same
+// iteration order the scan used and applies the fallback table last, exactly as the
+// per-call merge did, so `formats` concatenation order is unchanged — and that order is
+// load-bearing, since `framework_parse_output` returns on the first format that parses.
+//
+// Replay-safe: the index is derived from catalog content only — never from a body, a
+// turn, a clock, or a model response — so it is the same table on every run of the same
+// project and classification stays deterministic under replay.
+//
+// The invalidation rule is first-touch-wins, which is the rule this seam already had.
+// `language_profile_entries()` is the bundled catalog (memoized since the #2238 fix) plus
+// the optional repo-local `stack_profile` metadata, and that metadata is read live. So a
+// stack profile written AFTER the first classification in a process is not picked up
+// until the next process. That is not new: `framework_parser_catalog` (bc#5580) and
+// `_language_catalog_cache` already freeze the same source, so refreshing this index
+// alone would produce a table that disagrees with the framework list built from it.
+// Keeping one rule for the whole seam is what keeps them consistent.
+let _parse_descriptor_index: dict = {}
+
+let _parse_descriptor_index_loaded: bool = false
+
+fn ensure_parse_descriptor_index(harness: Harness) -> nil {
+  if _parse_descriptor_index_loaded {
+    return nil
+  }
+  let index: dict = {}
+  for entry in language_profile_entries(harness) {
+    const parsers = entry?.test_framework_parsers ?? {}
+    for name in keys(parsers ?? {}) {
+      const key = normalize_framework_name(harness, name ?? "")
+      index[key] = merge_parse_descriptors(index[key] ?? {}, parsers[name])
+    }
+  }
+  const fallback = build_parse_descriptor_fallback_catalog()
+  for name in keys(fallback) {
+    index[name] = merge_parse_descriptors(index[name] ?? {}, fallback[name])
+  }
+  _parse_descriptor_index = index
+  _parse_descriptor_index_loaded = true
+  return nil
+}
+
+/** Return the merged parse descriptor for a framework name. */
+pub fn catalog_parse_descriptor(harness: Harness, framework: string) -> dict {
+  const normalized_name = normalize_framework_name(harness, framework)
+  guard normalized_name else {
+    return {}
+  }
+  ensure_parse_descriptor_index(harness)
+  return _parse_descriptor_index[normalized_name] ?? {}
+}
+
+// Cache for `framework_parser_catalog`, which is derived entirely from static catalogs.
+//
+// Rebuilding the list costs ~78ms (measured) and it was rebuilt on EVERY call, including
+// once per `preferred_framework_output` — which the completion gate reaches for every
+// `run`/`verify` body it classifies. That single rebuild was ~42% of the whole
+// test-output classification cost.
+//
+// The expensive part is not DERIVING the descriptors, it is materializing them: the loop
+// below calls `catalog_parse_descriptor(key)` once per record purely to ask whether the
+// descriptor is non-empty, and each such call returns a full descriptor dict at ~3-4ms.
+// Memoizing that derivation was implemented and measured, and it did NOT move the
+// top-level number, precisely because the per-return cost remains. Caching the finished
+// LIST is what actually removes the work.
+//
+// Sound because `framework_catalog`, `language_profile_entries` and
+// `parse_descriptor_fallback_catalog` are static for the process, so the derived list
+// cannot change and there is nothing to invalidate.
+let _framework_parser_catalog_cache: list = []
+
+let _framework_parser_catalog_loaded: bool = false
+
+/** Return frameworks that have parse descriptors available. */
+pub fn framework_parser_catalog(harness: Harness) -> list {
+  if _framework_parser_catalog_loaded {
+    return _framework_parser_catalog_cache
+  }
+  let parser_entries: list = []
+  let seen: dict = {}
+  for record in framework_catalog(harness) {
+    const key = normalize_framework_name(harness, record?.name ?? "")
+    if !key || seen[key] || len(keys(catalog_parse_descriptor(harness, key))) == 0 {
+      continue
+    }
+    seen[key] = true
+    parser_entries = parser_entries + [record]
+  }
+  for name in catalog_parse_descriptor_names(harness) {
+    if seen[name] {
+      continue
+    }
+    seen[name] = true
+    parser_entries = parser_entries + [{name: name}]
+  }
+  _framework_parser_catalog_cache = parser_entries
+  _framework_parser_catalog_loaded = true
+  return parser_entries
+}
+
+/** Return all language package manifests plus framework hint paths used by enrichment. */
+pub fn catalog_enrichment_manifest_names(harness: Harness) -> list<string> {
+  const profiles = language_profile_entries(harness)
+  let manifests: list<string> = []
+  for entry in profiles {
+    for path in entry?.package_manifests ?? [] {
+      manifests = append_unique_catalog_string(manifests, path ?? "")
+    }
+    const resolve = entry?.dependency_resolve ?? entry?.dependencyResolve ?? {}
+    for path in resolve?.manifests ?? [] {
+      manifests = append_unique_catalog_string(manifests, path ?? "")
+    }
+  }
+  for framework in framework_catalog(harness) {
+    for path in framework?.hint_paths ?? [] {
+      manifests = append_unique_catalog_string(manifests, path ?? "")
+    }
+  }
+  return manifests
+}
+
+/**
+ * Aggregated entry-point filenames declared by every catalog language
+ * (e.g. `main.py`, `index.ts`, `Application.java`, `Program.cs`).
+ * Enrichment uses this to surface the directory's likely entrypoint
+ * without baking in a per-language list.
+ */
+pub fn catalog_entry_point_names(harness: Harness) -> list {
+  const catalog = language_catalog(harness)
+  let names: list = []
+  for entry in catalog {
+    for name in entry?.entry_point_files ?? [] {
+      names = append_unique_catalog_string(names, name ?? "")
+    }
+  }
+  return names
+}
+
+/**
+ * Resolved code extensions returned in `.ext` form (lowercased, leading dot).
+ * Derived directly from language profiles so it's strictly the set of
+ * extensions Burin recognizes as a programming language, including repo-local
+ * stack-profile entries. `.md`, `.yaml`, etc. are never present, even though
+ * they appear in the broader `source_extensions()` fallback used by grounding
+ * lint. Enrichment uses this to pick which files deserve a preferred
+ * source-sample slot.
+ */
+pub fn catalog_source_extensions_with_dots(harness: Harness) -> list {
+  const profiles = language_profile_entries(harness)
+  let dotted: list = []
+  for ext in canon_language_profile_extensions(harness) {
+    const normalized = (ext ?? "").replace(".", "").lower()
+    if normalized {
+      dotted = append_unique_catalog_string(dotted, ".${normalized}")
+    }
+  }
+  for entry in profiles {
+    for ext in entry?.extensions ?? [] {
+      const normalized = (ext ?? "").replace(".", "").lower()
+      if normalized {
+        dotted = append_unique_catalog_string(dotted, ".${normalized}")
+      }
+    }
+  }
+  return dotted
+}
+
+/** Check whether a line matches a known failure regex for a framework. */
+pub fn framework_error_matches(harness: Harness, project_type: string, line: string) -> bool {
+  const record = lookup_framework(harness, project_type)
+  guard record else {
+    return false
+  }
+  const text = line ?? ""
+  for pattern in record?.error_regexes ?? [] {
+    if regex_match(pattern ?? "", text) {
+      return true
+    }
+  }
+  return false
+}
+
+fn int_from_unknown(value: unknown, default_value: int = -1) -> int {
+  if value == nil {
+    return default_value
+  }
+  const parsed = to_int(to_string(value))
+  if parsed == nil {
+    return default_value
+  }
+  return parsed ?? default_value
+}
+
+fn string_from_unknown(value: unknown) -> string {
+  if value == nil {
+    return ""
+  }
+  if type_of(value) == "list" {
+    let parts: list = []
+    for item in value ?? [] {
+      const rendered = to_string(item).trim()
+      if rendered {
+        parts = parts + [rendered]
+      }
+    }
+    return join(parts, "\n")
+  }
+  return to_string(value).trim()
+}
+
+fn value_at_path(value: unknown, path: string) -> unknown {
+  if !path {
+    return value
+  }
+  let current = value
+  for part in path.split(".") {
+    if type_of(current) != "dict" {
+      return nil
+    }
+    current = current[part ?? ""]
+  }
+  return current
+}
+
+fn extract_time_from_patterns(content: string, patterns: list) -> string {
+  for pattern in patterns ?? [] {
+    const caps = regex_captures(pattern ?? "", content)
+    if len(caps) > 0 {
+      return caps[0]?.groups[0] ?? ""
+    }
+  }
+  return ""
+}
+
+fn normalize_terminal_status(raw_status: string, format: dict) -> string {
+  const lowered = (raw_status ?? "").trim().lower()
+  const mapped = (format?.statusMap ?? {})[lowered] ?? (format?.eventMap ?? {})[lowered] ?? lowered
+  const normalized = (mapped ?? "").trim().lower()
+  if normalized == "passed" {
+    return "pass"
+  }
+  if normalized == "failed" {
+    return "fail"
+  }
+  if normalized == "ignored" || normalized == "pending" {
+    return "skip"
+  }
+  return normalized
+}
+
+fn ensure_terminal_count(value: int) -> int {
+  if value < 0 {
+    return 0
+  }
+  return value
+}
+
+fn build_catalog_result(
+  total: int,
+  passed: int,
+  failed: int,
+  skipped: int,
+  errors: int,
+  time: string,
+  failures: list<FrameworkFailure>,
+) -> FrameworkParseResult {
+  const resolved_total = if total >= 0 {
+    total
+  } else {
+    ensure_terminal_count(passed) + ensure_terminal_count(failed) + ensure_terminal_count(skipped)
+      + ensure_terminal_count(errors)
+  }
+  const resolved_failed = ensure_terminal_count(failed)
+  const resolved_errors = ensure_terminal_count(errors)
+  const resolved_skipped = ensure_terminal_count(skipped)
+  const resolved_passed = if passed >= 0 {
+    passed
+  } else {
+    max(0, resolved_total - resolved_failed - resolved_errors - resolved_skipped)
+  }
+  const failed_or_errored = resolved_failed + resolved_errors
+  const status = if failed_or_errored > 0 {
+    "failed"
+  } else if resolved_total > 0 || resolved_passed > 0 {
+    "passed"
+  } else {
+    "unknown"
+  }
+  const result = framework_result(
+    resolved_total,
+    resolved_passed,
+    resolved_failed,
+    resolved_skipped,
+    resolved_errors,
+    time,
+    failures,
+  )
+  return result + {status: status, scope: "test"}
+}
+
+fn parse_structured_records(
+  harness: Harness,
+  format: dict,
+  records: list,
+  summary_root: unknown,
+) -> FrameworkParseResult? {
+  let failures: list<FrameworkFailure> = []
+  let passed: int = 0
+  let failed: int = 0
+  let skipped: int = 0
+  let errors: int = 0
+  for record in records ?? [] {
+    if type_of(record) != "dict" {
+      continue
+    }
+    const raw_type = normalize_framework_name(
+      harness,
+      string_from_unknown(record[format?.recordTypeField ?? "type"]),
+    )
+    const required_types = format?.recordTypeValues ?? []
+    if len(required_types) > 0 && !required_types.contains(raw_type) {
+      continue
+    }
+    const status = normalize_terminal_status(
+      string_from_unknown(value_at_path(record, format?.statusField ?? "status")),
+      format,
+    )
+    const name = string_from_unknown(value_at_path(record, format?.nameField ?? "name"))
+    const classname = string_from_unknown(
+      value_at_path(record, format?.classnameField ?? "classname"),
+    )
+    const message = string_from_unknown(value_at_path(record, format?.messageField ?? "message"))
+    if status == "pass" {
+      passed = passed + 1
+    }
+    if status == "fail" {
+      failed = failed + 1
+      failures = failures
+        + [
+          {
+            name: name,
+            classname: classname,
+            message: if message {
+              message
+            } else {
+              "Test failed"
+            },
+          },
+        ]
+    }
+    if status == "skip" {
+      skipped = skipped + 1
+    }
+    if status == "error" {
+      errors = errors + 1
+      failures = failures
+        + [
+          {
+            name: name,
+            classname: classname,
+            message: if message {
+              message
+            } else {
+              "Test errored"
+            },
+          },
+        ]
+    }
+  }
+  const total = int_from_unknown(
+    value_at_path(summary_root, format?.totalPath ?? ""),
+    passed + failed + skipped + errors,
+  )
+  const summary_passed = int_from_unknown(
+    value_at_path(summary_root, format?.passedPath ?? ""),
+    passed,
+  )
+  const summary_failed = int_from_unknown(
+    value_at_path(summary_root, format?.failedPath ?? ""),
+    failed,
+  )
+  const summary_skipped = int_from_unknown(
+    value_at_path(summary_root, format?.skippedPath ?? ""),
+    skipped,
+  )
+  const summary_errors = int_from_unknown(
+    value_at_path(summary_root, format?.errorsPath ?? ""),
+    errors,
+  )
+  const time = string_from_unknown(value_at_path(summary_root, format?.timePath ?? ""))
+  guard total > 0 || passed > 0 || failed > 0 || skipped > 0 || errors > 0 else {
+    return nil
+  }
+  return build_catalog_result(
+    total,
+    summary_passed,
+    summary_failed,
+    summary_skipped,
+    summary_errors,
+    time,
+    failures,
+  )
+}
+
+fn parse_event_stream_records(
+  harness: Harness,
+  format: dict,
+  records: list,
+) -> FrameworkParseResult? {
+  let outputs: dict = {}
+  let failures: list<FrameworkFailure> = []
+  let passed: int = 0
+  let failed: int = 0
+  let skipped: int = 0
+  let errors: int = 0
+  let saw_terminal: bool = false
+  for record in records ?? [] {
+    if type_of(record) != "dict" {
+      continue
+    }
+    const raw_type = normalize_framework_name(
+      harness,
+      string_from_unknown(record[format?.recordTypeField ?? "type"]),
+    )
+    const required_types = format?.recordTypeValues ?? []
+    if len(required_types) > 0 && !required_types.contains(raw_type) {
+      continue
+    }
+    const event = normalize_terminal_status(
+      string_from_unknown(record[format?.eventField ?? "event"]),
+      format,
+    )
+    const name = string_from_unknown(record[format?.testField ?? "name"])
+    const classname = string_from_unknown(record[format?.classnameField ?? "classname"])
+    guard name else {
+      continue
+    }
+    const key = "${classname}::${name}"
+    const output_text = string_from_unknown(record[format?.outputField ?? "output"])
+    if event == "output" {
+      const existing = outputs[key] ?? []
+      outputs = outputs + {[key]: existing + [output_text]}
+      continue
+    }
+    if output_text {
+      const existing = outputs[key] ?? []
+      outputs = outputs + {[key]: existing + [output_text]}
+    }
+    if event == "run" {
+      continue
+    }
+    if event == "pass" {
+      passed = passed + 1
+      saw_terminal = true
+      continue
+    }
+    if event == "skip" {
+      skipped = skipped + 1
+      saw_terminal = true
+      continue
+    }
+    if event == "fail" || event == "error" {
+      const message = join(outputs[key] ?? [], "\n").trim()
+      if event == "fail" {
+        failed = failed + 1
+      } else {
+        errors = errors + 1
+      }
+      failures = failures
+        + [
+          {
+            name: name,
+            classname: classname,
+            message: if message {
+              message
+            } else {
+              "Test failed"
+            },
+          },
+        ]
+      saw_terminal = true
+    }
+  }
+  guard saw_terminal else {
+    return nil
+  }
+  return build_catalog_result(
+    passed + failed + skipped + errors,
+    passed,
+    failed,
+    skipped,
+    errors,
+    "",
+    failures,
+  )
+}
+
+fn structured_records_for_format(format: dict, parsed: unknown) -> list {
+  const root = if format?.recordsPath ?? "" {
+    value_at_path(parsed, format?.recordsPath ?? "")
+  } else {
+    parsed
+  }
+  if type_of(root) != "list" {
+    return []
+  }
+  const nested_path = format?.nestedRecordsPath ?? ""
+  if !nested_path {
+    return root ?? []
+  }
+  let flattened: list = []
+  for item in root ?? [] {
+    if type_of(item) != "dict" {
+      continue
+    }
+    const nested = value_at_path(item, nested_path)
+    if type_of(nested) != "list" {
+      continue
+    }
+    for record in nested ?? [] {
+      if type_of(record) != "dict" {
+        continue
+      }
+      let enriched = record ?? {}
+      if format?.suiteNameField ?? "" {
+        const suite_name = string_from_unknown(value_at_path(item, format?.suiteNameField ?? ""))
+        enriched.suiteName = suite_name
+        if !enriched[format?.classnameField ?? "classname"] && suite_name {
+          enriched[format?.classnameField ?? "classname"] = suite_name
+        }
+      }
+      flattened = flattened + [enriched]
+    }
+  }
+  return flattened
+}
+
+fn parse_structured_format(
+  harness: Harness,
+  format: dict,
+  content: string,
+) -> FrameworkParseResult? {
+  guard framework_format_matches(format, content) else {
+    return nil
+  }
+  if (format?.jsonMode ?? "") == "ndjson" {
+    let records: list = []
+    for line in content.split("\n") {
+      const trimmed = line.trim()
+      if !trimmed || !trimmed.starts_with("{") {
+        continue
+      }
+      const parsed_line = parse_json_or_nil(trimmed)
+      if type_of(parsed_line) != "dict" {
+        continue
+      }
+      records = records + [parsed_line]
+    }
+    guard len(records) > 0 else {
+      return nil
+    }
+    return parse_event_stream_records(harness, format, records)
+  }
+  const parsed = parse_json_or_nil(content)
+  guard parsed else {
+    return nil
+  }
+  const structured_records = structured_records_for_format(format, parsed)
+  guard len(structured_records) > 0 else {
+    return nil
+  }
+  const summary_root = if format?.summaryPath ?? "" {
+    value_at_path(parsed, format?.summaryPath ?? "")
+  } else {
+    parsed
+  }
+  return parse_structured_records(harness, format, structured_records, summary_root)
+}
+
+fn parse_unstructured_format(format: dict, content: string) -> FrameworkParseResult? {
+  guard framework_format_matches(format, content) else {
+    return nil
+  }
+  let failures: list<FrameworkFailure> = []
+  const lines = content.split("\n")
+  for index in range(len(lines)) {
+    for pattern_entry in format?.failurePatterns ?? [] {
+      const failure = failure_entry_at(lines, index, pattern_entry ?? {})
+      if !failure {
+        continue
+      }
+      const failure_name = failure.name
+      const duplicate = failures.any({ existing -> existing.name == failure_name })
+      if !duplicate {
+        failures = failures + [failure]
+      }
+    }
+  }
+  const aggregate = format?.countAggregation == "sum"
+  const total = extract_count_from_patterns(content, format?.totalPatterns ?? [], aggregate)
+  let passed = extract_count_from_patterns(content, format?.passedPatterns ?? [], aggregate)
+  let failed = extract_count_from_patterns(content, format?.failedPatterns ?? [], aggregate)
+  let skipped = extract_count_from_patterns(content, format?.skippedPatterns ?? [], aggregate)
+  let errors = extract_count_from_patterns(content, format?.errorPatterns ?? [], aggregate)
+  if passed < 0 {
+    passed = count_matches_for_patterns(content, format?.passedLinePatterns ?? [])
+  }
+  if failed < 0 {
+    failed = count_matches_for_patterns(content, format?.failedLinePatterns ?? [])
+  }
+  if skipped < 0 {
+    skipped = count_matches_for_patterns(content, format?.skippedLinePatterns ?? [])
+  }
+  if errors < 0 {
+    errors = count_matches_for_patterns(content, format?.errorLinePatterns ?? [])
+  }
+  if failed < 0 && len(failures) > 0 {
+    failed = len(failures)
+  }
+  const time = extract_time_from_patterns(content, format?.timePatterns ?? [])
+  const has_results = total >= 0 || passed >= 0 || failed >= 0 || skipped >= 0 || errors >= 0
+  guard has_results || len(failures) > 0 else {
+    return nil
+  }
+  return build_catalog_result(total, passed, failed, skipped, errors, time, failures)
+}
+
+/** Parse test runner output using a framework descriptor. */
+pub fn framework_parse_output(
+  harness: Harness,
+  project_type: string,
+  content: string,
+  _exit_code: int = 0,
+) -> FrameworkParseResult? {
+  const descriptor = catalog_parse_descriptor(harness, project_type)
+  guard len(keys(descriptor)) > 0 else {
+    return nil
+  }
+  for format in descriptor?.formats ?? [] {
+    const kind = format?.kind ?? ""
+    if kind == "structured_json" {
+      const parsed = parse_structured_format(harness, format ?? {}, content)
+      if parsed {
+        return parsed
+      }
+    }
+    if kind == "unstructured" {
+      const parsed = parse_unstructured_format(format ?? {}, content)
+      if parsed {
+        return parsed
+      }
+    }
+  }
+  return nil
+}

@@ -1,0 +1,270 @@
+/**
+ * What a host currently holds RESIDENT in local model memory, and whether
+ * starting a model would evict somebody else's (bc#8992).
+ *
+ * The coordination `hardware_claim` protocol serializes USE correctly: each
+ * lane claims, uses and releases. What collides is RESIDENCY. A lane can
+ * release the host honestly while its server still holds the weights, because
+ * a server with no idle unload never lets go, and nothing in a claim row makes
+ * that visible. On 2026-09-21 two servers were resident on one 48 GiB machine,
+ * free memory fell to 0.6 GB, and seven of seven dogfood sessions ended on a
+ * bare "provider error" while an eval arm died on the other server.
+ *
+ * So this reads the fact rather than the declaration: ask each local runtime
+ * what it is holding, and answer whether the model a caller wants is already
+ * there, would displace another, or cannot be told.
+ *
+ * # Absence must not read as clear
+ *
+ * A residency endpoint that cannot be reached is the case this whole module
+ * exists to survive. A host whose runtime did not answer is NOT a host with
+ * nothing resident, and collapsing the two is the same defect in a new place.
+ * `HostResidency.attempted` and `unreadable` keep the shape visible, and the
+ * verdict has a third state rather than folding the unknown into a boolean.
+ */
+import { command_run } from "std/command"
+
+/** One model a runtime reports it is currently holding. */
+pub type ResidentModel = {runtime: string, model: string, sizeBytes: int?, source: string}
+
+/**
+ * The host's resident set.
+ *
+ * `attempted: false` means nothing was asked at all, so `models` says nothing.
+ * `unreadable` names runtimes that WERE asked and did not answer; an empty
+ * `models` beside a non-empty `unreadable` is an unknown host, not a free one.
+ */
+pub type HostResidency = {attempted: bool, unreadable: list<string>, models: list<ResidentModel>}
+
+/**
+ * Three states, never two.
+ *
+ * `clear` nothing is resident but the model the caller wants.
+ * `would_evict` another model is resident and `evicts` names it.
+ * `unknown` residency could not be established, and `reason` says why.
+ */
+pub type ResidencyVerdict = {state: string, evicts: list<string>, reason: string}
+
+/** The models an Ollama-shaped `/api/ps` body reports as resident. */
+pub fn ollama_resident_models(runtime: string, source: string, body: any) -> list<ResidentModel>? {
+  const parsed = try {
+    json_parse(to_string(body ?? ""))
+  }
+  if is_err(parsed) || type_of(unwrap(parsed)) != "dict" {
+    return nil
+  }
+  // A body with no `models` list is a server that did not answer the question,
+  // not a server holding nothing. Defaulting it to an empty list made every
+  // unexpected JSON object read as a free host, which is the one reading this
+  // module exists to prevent.
+  const entries = unwrap(parsed)?.models
+  if type_of(entries) != "list" {
+    return nil
+  }
+  let out = []
+  for entry in entries {
+    const name = trim(to_string(entry?.model ?? entry?.name ?? ""))
+    if name == "" {
+      continue
+    }
+    out = out + [{runtime: runtime, model: name, sizeBytes: to_int(entry?.size), source: source}]
+  }
+  return out
+}
+
+/**
+ * A single-model server reports residency as the model it serves.
+ *
+ * llama.cpp and the other one-model runtimes have no "what else is loaded"
+ * endpoint, because the answer is always the one model they were started with.
+ * A reachable server is therefore holding it, and that is the fact a caller
+ * about to start a different model needs.
+ */
+pub fn single_model_resident(runtime: string, source: string, model: any) -> list<ResidentModel> {
+  const name = trim(to_string(model ?? ""))
+  if name == "" {
+    return []
+  }
+  return [{runtime: runtime, model: name, sizeBytes: nil, source: source}]
+}
+
+/**
+ * Whether two model names denote the same weights.
+ *
+ * An untagged name matches its own tagged form, because a caller asking for
+ * `qwen3.6` means whatever tag the host resolved it to. Two DIFFERENT tags of
+ * one family do not match: `llama3.2:1b` and `llama3.2:3b` are different
+ * weights of different sizes, and treating them as one would admit exactly the
+ * eviction this guard exists to name.
+ */
+fn same_model(left: string, right: string) -> bool {
+  const l = trim(left)
+  const r = trim(right)
+  if l == r || l == "" || r == "" {
+    return l == r
+  }
+  if !contains(l, ":") {
+    return starts_with(r, l + ":")
+  }
+  if !contains(r, ":") {
+    return starts_with(l, r + ":")
+  }
+  return false
+}
+
+/**
+ * Decide whether starting `wanted` displaces anything, from a measured set.
+ *
+ * Pure, so a test can state a host's residency without one running.
+ */
+pub fn residency_admission_verdict(residency: HostResidency, wanted: string) -> ResidencyVerdict {
+  if !residency.attempted {
+    return {
+      state: "unknown",
+      evicts: [],
+      reason:
+        "no local runtime was asked what it is holding, so the host's residency is unmeasured",
+    }
+  }
+  const unreadable = residency.unreadable
+  if len(unreadable) > 0 {
+    return {
+      state: "unknown",
+      evicts: [],
+      reason: "these local runtimes did not answer what they are holding: "
+        + join(unreadable, ", "),
+    }
+  }
+  let evicts = []
+  for model in residency.models {
+    if !same_model(model.model, wanted) {
+      evicts = evicts + [model.runtime + " is holding " + model.model]
+    }
+  }
+  if len(evicts) == 0 {
+    return {state: "clear", evicts: [], reason: ""}
+  }
+  return {
+    state: "would_evict",
+    evicts: evicts,
+    reason: "starting " + wanted + " on this host would displace another consumer's model: "
+      + join(evicts, "; "),
+  }
+}
+
+fn fetch_body(tools: HarnessTools, program: string, target: string, env: dict) -> string? {
+  const attempted = try {
+    command_run(
+      tools,
+      {
+        argv: [program, "-fsS", "--max-time", "2", "--max-filesize", "1000000", target],
+        env: env,
+        env_mode: "patch",
+        capture: {max_inline_bytes: 200000},
+      },
+      {timeout_ms: 5000},
+    )
+  }
+  if is_err(attempted) {
+    return nil
+  }
+  const child = unwrap(attempted)
+  if !(child?.success ?? false) {
+    return nil
+  }
+  return to_string(child?.stdout ?? "")
+}
+
+/**
+ * Ask each REACHABLE runtime what it is holding.
+ *
+ * Only reachable endpoints are asked, so a host that runs one runtime does not
+ * report the other three as unreadable and turn every verdict unknown. A
+ * runtime that was reachable a moment ago and does not answer this read DOES
+ * land in `unreadable`, because that is a server whose residency we genuinely
+ * cannot state.
+ */
+pub fn read_host_residency(
+  tools: HarnessTools,
+  program: string,
+  reachable: list,
+  env: dict = {},
+) -> HostResidency {
+  if len(reachable) == 0 {
+    return {attempted: false, unreadable: [], models: []}
+  }
+  let models = []
+  let unreadable = []
+  for entry in reachable {
+    const runtime = to_string(entry?.runtime ?? entry?.kind ?? "?")
+    const path = trim(to_string(entry?.residencyPath ?? ""))
+    if path == "" {
+      // A runtime that declares no residency endpoint is a single-model server:
+      // reachable means it is holding the model it reported serving. A server
+      // that answered without naming its model has not said what it holds.
+      // That is unreadable, never an empty host (bc#9038).
+      const held = single_model_resident(runtime, to_string(entry?.baseUrl ?? ""), entry?.modelId)
+      if len(held) == 0 {
+        unreadable = unreadable + [runtime]
+      }
+      models = models + held
+      continue
+    }
+    const target = to_string(entry?.baseUrl ?? "") + path
+    const read = ollama_resident_models(runtime, target, fetch_body(tools, program, target, env))
+    if read == nil {
+      unreadable = unreadable + [runtime]
+      continue
+    }
+    models = models + read
+  }
+  return {attempted: true, unreadable: unreadable, models: models}
+}
+
+/**
+ * The host's residency, read from an already-resolved local-runtime receipt.
+ *
+ * The receipt names which endpoints answered; this asks those, and only those,
+ * what they are holding. A runtime that was never reachable is not asked and
+ * does not land in `unreadable`, because a server that is down is not a server
+ * whose residency we failed to read.
+ *
+ * An empty receipt yields `attempted: false`, which the admission treats as
+ * unknown. That is deliberate: no probe ran, so nothing is known, and it must
+ * not read as an empty host.
+ */
+pub fn residency_from_probe_receipt(
+  tools: HarnessTools,
+  program: string,
+  receipt: any,
+  env: dict = {},
+) -> HostResidency {
+  let statuses = []
+  for status in receipt?.statuses ?? [] {
+    if status?.reachable ?? false {
+      statuses = statuses + [status]
+    }
+  }
+  // The census refuses two candidates that resolve to one server
+  // (`endpoint_shared`, bc#9038), so every reachable status here is its own
+  // server and is asked once.
+  let reachable = []
+  for status in statuses {
+    reachable = reachable
+      + [
+        {
+          runtime: to_string(status?.candidate?.kind ?? "?"),
+          baseUrl: to_string(status?.baseUrl ?? ""),
+          residencyPath: status?.candidate?.residencyPath,
+          // The endpoint that answered owns the identity; a promoted remote is
+          // the server, and the dead primary was never asked.
+          modelId: if status?.usingRemote ?? false {
+            status?.remote?.servingIdentity?.modelId
+          } else {
+            status?.primary?.servingIdentity?.modelId
+          },
+        },
+      ]
+  }
+  return read_host_residency(tools, program, reachable, env)
+}

@@ -1,0 +1,29 @@
+// lib/tools/delete-tool.harn
+//
+// The `delete` tool: remove one workspace file.
+import { host_delete_file } from "../host/workspace"
+import { verifier_workaround_delete_refusal } from "./verifier-workaround-edit-guard"
+
+/**
+ * Delete the file `args.path` names, unless the verifier-workaround guard
+ * refuses it (deleting test configuration while the verifier cannot start).
+ *
+ * @effects: [fs.write]
+ * @errors: []
+ * @api_stability: experimental
+ */
+pub fn delete_handler(harness: Harness, args: dict) -> string {
+  const path = trim(to_string(args?.path ?? args?.file ?? ""))
+  guard path else {
+    return "Error: delete(path=\"...\") is required."
+  }
+  const refusal = verifier_workaround_delete_refusal(harness, path)
+  if refusal {
+    return refusal
+  }
+  const result = host_delete_file(harness, path)
+  guard result.success ?? false else {
+    return "Error: failed to delete ${path}: ${to_string(result)}"
+  }
+  return "Deleted ${path}."
+}

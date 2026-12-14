@@ -1,0 +1,161 @@
+pub import { RunCommandStatus, ToolRunOutcome } from "../types/run-dispatch"
+import { ToolHandlerMutation } from "../types/tool-handler-result"
+
+/** Assemble the typed run outcome the producer puts on the envelope. */
+pub fn tool_run_outcome_from_facts(
+  command_status: RunCommandStatus,
+  exit_code: int?,
+  command: string = "",
+  intent: string = "",
+  duration_ms: int? = nil,
+  handle_id: string = "",
+  signal: string? = nil,
+  timed_out: bool? = nil,
+  cwd: string? = nil,
+) -> ToolRunOutcome {
+  let outcome: ToolRunOutcome = {
+    schema: "burin.tool_run_outcome.v1",
+    command_status: command_status,
+    exit_code: if run_command_status_has_exit(command_status) {
+      exit_code
+    } else {
+      nil
+    },
+    command: to_string(command ?? "").trim(),
+    intent: to_string(intent ?? "").trim(),
+    duration_ms: duration_ms,
+  }
+  if signal != nil {
+    outcome = outcome + {signal: signal}
+  }
+  if timed_out != nil {
+    outcome = outcome + {timed_out: timed_out}
+  }
+  if cwd != nil {
+    outcome = outcome + {cwd: cwd}
+  }
+  return handle_id ? outcome + {handle_id: handle_id} : outcome
+}
+
+/** Only an exited command has an exit code. */
+pub fn run_command_status_has_exit(status: string) -> bool {
+  return contains(["succeeded", "failed", "timed_out", "killed"], status)
+}
+
+pub fn run_command_status_is_valid(status: string) -> bool {
+  return contains(
+    [
+      "unknown",
+      "succeeded",
+      "failed",
+      "timed_out",
+      "spawn_failed",
+      "blocked",
+      "consent_denied",
+      "killed",
+      "running",
+    ],
+    status,
+  )
+}
+
+/** Read the same producer field from live and durable result envelopes. */
+pub fn tool_result_embedded_field(record: dict, field: string) -> unknown {
+  for source in [record?._harn, record, record?.result, record?.raw_output, record?.audit] {
+    if !["dict", "struct"].contains(type_of(source)) {
+      continue
+    }
+    if type_of(source?.[field]) == "dict" {
+      return source[field]
+    }
+    if type_of(source?.data) == "dict" && type_of(source.data?.[field]) == "dict" {
+      return source.data[field]
+    }
+  }
+  return nil
+}
+
+/**
+ * What a command declared it changed, from its git census
+ * (`lib/host/workspace-census`), or nil when it declared nothing. Nil is "cannot
+ * say": no census could be taken, or the command has not settled.
+ */
+pub fn tool_result_workspace_mutation(record: dict) -> ToolHandlerMutation? {
+  const embedded = tool_result_embedded_field(record, "workspace_mutation")
+  guard embedded != nil else {
+    return nil
+  }
+  return try {
+    schema_expect(embedded, schema_of(ToolHandlerMutation))
+  } catch {
+    nil
+  }
+}
+
+/** True when a command's census found project files it changed. */
+pub fn tool_result_changed_workspace(record: dict) -> bool {
+  return tool_result_workspace_mutation(record)?.mutation_status == "applied"
+}
+
+/** A malformed asserted run is weaker evidence than a record asserting none. */
+pub struct ToolRunOutcomeRead {
+  status: "established" | "absent" | "rejected"
+  outcome: ToolRunOutcome?
+}
+
+/** Validate typed producer facts without consulting command prose or host effects. */
+pub fn tool_result_run_outcome_typed_read(record: dict) -> ToolRunOutcomeRead {
+  const value = tool_result_embedded_field(record, "run_outcome")
+  const status = to_string(value?.command_status ?? "").trim()
+  if value == nil || status == "unknown" {
+    return ToolRunOutcomeRead {status: "absent", outcome: nil}
+  }
+  const exit_type = type_of(value?.exit_code)
+  if !run_command_status_is_valid(status)
+    || to_string(value?.schema ?? "") != "burin.tool_run_outcome.v1"
+    || (exit_type != "int" && exit_type != "nil")
+    || (["succeeded", "failed"].contains(status) && exit_type != "int")
+    || (status == "succeeded" && value.exit_code != 0)
+    || (value?.signal != nil && type_of(value.signal) != "string")
+    || (value?.timed_out != nil && type_of(value.timed_out) != "bool")
+    || (value?.cwd != nil && type_of(value.cwd) != "string")
+    || (["failed", "timed_out", "spawn_failed", "killed"].contains(status) && value?.exit_code == 0) {
+    return ToolRunOutcomeRead {status: "rejected", outcome: nil}
+  }
+  return ToolRunOutcomeRead {
+    status: "established",
+    outcome: tool_run_outcome_from_facts(
+      status,
+      to_int(value?.exit_code),
+      to_string(value?.command ?? ""),
+      to_string(value?.intent ?? ""),
+      tool_result_run_duration_ms_from_record(record),
+      to_string(value?.handle_id ?? ""),
+      value?.signal,
+      value?.timed_out,
+      value?.cwd,
+    ),
+  }
+}
+
+/** Runner-measured wall time, independent of rendered prose. */
+pub fn tool_result_run_duration_ms_from_record(record: dict) -> int? {
+  const embedded = tool_result_embedded_field(record, "run_outcome")
+  return to_int(embedded?.duration_ms)
+}
+
+/** A producer's typed refusal; prose never establishes a denial. */
+pub fn tool_result_policy_denial_from_record(record: dict) -> dict? {
+  const embedded = tool_result_embedded_field(record, "denial")
+  guard type_of(embedded) == "dict" else {
+    return nil
+  }
+  const denial = embedded ?? {}
+  guard to_string(denial?.gate ?? "").trim() else {
+    return nil
+  }
+  guard type_of(denial?.advisory) == "bool" else {
+    return nil
+  }
+  return denial
+}

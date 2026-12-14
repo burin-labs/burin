@@ -1,0 +1,234 @@
+[
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.computer_use",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "COMPUTER_USE_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off through treatment/feature resolver unless explicit override; source-only",
+    "evidence": "STATIC ONLY. Direct production key read found in scoped resolver-call census. Enclosing caller reachability not individually established. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.dispatch.parallel_tool_calls",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/agent/prompt-floor.harn",
+        "reader": "treatment_variant"
+      }
+    ],
+    "reason": "Active product flag read; keep until its owning policy is explicitly decided. Absence from the former central file does not mean absence from the product.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. No confirmed call site in the module import closure; dynamic selection and reexports need owner review. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.feature_audit_trail",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/feature-audit.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "FEATURE_AUDIT_TRAIL_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.feature_task_scope_guard",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/tools/edit-scope-guard.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "FEATURE_TASK_SCOPE_GUARD_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. No confirmed call site in the module import closure; dynamic selection and reexports need owner review. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.peer_coordination",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/peer-coordination.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/peer-messaging.harn",
+        "reader": "treatment_enabled"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "on (tracked baseline)",
+    "evidence": "The precise-edit ablation test proves that this flag changes the offered tools and edit action schema. Live trial outcomes remain unmeasured.",
+    "expiry": "2026-10-26",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.precise_edit_tools",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/precise-edit-tools.harn",
+        "reader": "treatment_variant"
+      }
+    ],
+    "reason": "Keep the paired text-only arm until the precise-refactor campaign can compare it with the normal editing surface.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "Typed proof boundary checks counts, line anchors, and closed check statuses. Paired model trials will measure follow-up turns, input tokens, and cost.",
+    "expiry": "2026-11-06",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.precise_edit_proof",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/tools/precise-edit-proof.harn",
+        "reader": "treatment_enabled"
+      }
+    ],
+    "reason": "Keep the proof-off arm until paired trials establish whether edit evidence reduces repeat reads and checks without weakening correctness.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "A mock-provider probe drives the real agent turn and checks the served edit contract. Compression changes only descriptions; trial outcomes remain unmeasured.",
+    "expiry": "2026-10-30",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.precise_edit_schema_compact",
+    "reachability": "yes",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/precise-edit-tools.harn",
+        "reader": "treatment_enabled"
+      }
+    ],
+    "reason": "Measure shorter edit guidance while preserving the established callable contract.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.search_hybrid_rerank",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/agent-search-tools.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "SEARCH_HYBRID_RERANK_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.static_pattern_version_gate",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/tools/static-check-fallback.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "STATIC_PATTERN_VERSION_GATE_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.test_task_scope_guard",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/tools/edit-scope-guard.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "TEST_TASK_SCOPE_GUARD_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off through treatment/feature resolver unless explicit override; source-only",
+    "evidence": "STATIC ONLY. Direct production key read found in scoped resolver-call census. Enclosing caller reachability not individually established. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "tui.purpose_labels",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "treatment_enabled"
+      }
+    ],
+    "reason": "Active product flag read; keep until its owning policy is explicitly decided. Absence from the former central file does not mean absence from the product.",
+    "verdict": "KEEP-with-expiry"
+  }
+]

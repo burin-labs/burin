@@ -1,0 +1,128 @@
+// librarian-refresh.harn — Deferred fuzzy maintenance pipeline.
+import { oks } from "std/settled"
+import {
+  enrich_manifest_directory,
+  enrich_source_dir,
+  enrich_test_dir,
+  group_manifest_targets,
+} from "../lib/context/enrich/mod"
+import {
+  entry_dirs,
+  has_librarian_work,
+  maintenance_batch,
+  manifest_dirs,
+  needs_source_followup,
+  needs_test_followup,
+  pending_librarian_dirs,
+} from "../lib/context/maintenance"
+import "../lib/host/adapter"
+import { host_generate_skills, host_generate_templates } from "../lib/host/enrichment"
+import { host_metadata_get, host_metadata_save, host_metadata_set } from "../lib/host/metadata"
+import "../lib/runtime/one-shot"
+import { as_int } from "../lib/types/coerce"
+
+pipeline librarian_refresh(harness: Harness, task: any) {
+  const input = pipeline_input(harness.env) ?? {}
+  const changed_paths: list = input?.changed_paths ?? []
+  const batch = maintenance_batch(harness, changed_paths)
+  const has_work = has_librarian_work(batch)
+  let enriched_test_dirs: list = []
+  let enriched_source_dirs: list = []
+  let enriched_manifest_dirs: list = []
+  if has_work {
+    // Same fan-out knob as enrich.harn (BURIN_HARN_ENRICH_CONCURRENCY env,
+    // default 4). Route env access through the VM-level harness binding
+    // so capability use stays explicit under current Harn lint rules.
+    const concurrency_raw = harness.env.get_or("BURIN_HARN_ENRICH_CONCURRENCY", "4")
+    const concurrency: int = to_int(concurrency_raw) ?? 4
+    const manifest_results = parallel settle group_manifest_targets(batch?.manifests ?? []) with {
+      max_concurrent: concurrency,
+    } { manifests ->
+      const dir = manifests[0]?.dir ?? "."
+      const ok = enrich_manifest_directory(harness, manifests)
+      {dir: dir, enriched: ok}
+    }
+    for payload in oks(manifest_results?.results ?? []) {
+      if payload?.enriched && payload?.dir && !enriched_manifest_dirs.contains(payload?.dir) {
+        enriched_manifest_dirs = enriched_manifest_dirs + [payload?.dir]
+      }
+    }
+    const test_results = parallel settle batch?.test_dirs ?? [] with {
+      max_concurrent: concurrency,
+    } { dir_info ->
+      const dir = dir_info?.dir ?? "."
+      const ok = needs_test_followup(harness.project, dir) && enrich_test_dir(harness, dir_info)
+      {dir: dir, enriched: ok}
+    }
+    for payload in oks(test_results?.results ?? []) {
+      if payload?.enriched {
+        enriched_test_dirs = enriched_test_dirs + [payload?.dir]
+      }
+    }
+    const source_results = parallel settle batch?.source_dirs ?? [] with {
+      max_concurrent: concurrency,
+    } { dir_info ->
+      const dir = dir_info?.dir ?? "."
+      const ok = needs_source_followup(harness.project, dir) && enrich_source_dir(harness, dir_info)
+      {dir: dir, enriched: ok}
+    }
+    for payload in oks(source_results?.results ?? []) {
+      if payload?.enriched {
+        enriched_source_dirs = enriched_source_dirs + [payload?.dir]
+      }
+    }
+  }
+  const remaining_pending = pending_librarian_dirs(
+    harness.project,
+    batch?.test_dirs ?? [],
+    batch?.source_dirs ?? [],
+  )
+  const librarian_queued: bool = (remaining_pending.count ?? 0) > 0
+  const skill_count: int = if has_work {
+    host_generate_skills()
+  } else {
+    0
+  }
+  const template_count: int = if has_work {
+    host_generate_templates()
+  } else {
+    0
+  }
+  host_metadata_set(
+    harness.project,
+    "",
+    "maintenance",
+    {
+      changedPaths: changed_paths,
+      changedDirs: batch?.changed_dirs ?? [],
+      pendingTestDirs: entry_dirs(batch?.test_dirs ?? []),
+      pendingSourceDirs: entry_dirs(batch?.source_dirs ?? []),
+      pendingManifestDirs: manifest_dirs(batch?.manifests ?? []),
+      pendingEnrichmentDirs: remaining_pending,
+      librarianQueued: librarian_queued,
+      lastLibrarianTriggered: has_work,
+    },
+  )
+  if has_work {
+    const root_classification = host_metadata_get(harness.project, "", "classification") ?? {}
+    const failure_count = as_int(root_classification?.enrichmentFailureCount)
+    host_metadata_set(
+      harness.project,
+      "",
+      "classification",
+      {
+        enrichmentContractVersion: 3,
+        readyState: if failure_count > 0 || root_classification?.readyState == "ready_with_gaps" {
+          "ready_with_gaps"
+        } else {
+          "skilled"
+        },
+      },
+    )
+  }
+  host_metadata_save(harness.project)
+  pipeline_result(
+    harness,
+    "skills=${skill_count} templates=${template_count} manifests=${enriched_manifest_dirs.count ?? 0} enriched_tests=${enriched_test_dirs.count ?? 0} enriched_sources=${enriched_source_dirs.count ?? 0} pending=${remaining_pending.count ?? 0}",
+  )
+}

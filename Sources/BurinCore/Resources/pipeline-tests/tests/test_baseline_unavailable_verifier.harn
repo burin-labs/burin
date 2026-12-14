@@ -1,0 +1,84 @@
+import { with_capability_fixtures } from "std/testing"
+import {
+  baseline_verify_result_for_session,
+} from "../../pipelines/lib/runtime/baseline-suite-known-red"
+import { baseline_verify_capture_for_session } from "../../pipelines/lib/runtime/completion-judge"
+import { clear_session_evidence } from "../../pipelines/lib/runtime/evidence/history"
+
+fn observe(harness: Harness, process_result: dict) -> dict {
+  const sid = "baseline-unavailable-" + harness.random.uuid_v7()
+  const flag = "burin.baseline_verify.${sid}.test_variant_override"
+  const command = "burin.host_run_verify.${sid}.command_override"
+  harness.agent.open(sid)
+  harness.runtime.store_set(flag, "on")
+  harness.runtime.store_set(command, "pytest -q")
+  let observed = {}
+  try {
+    observed = with_capability_fixtures(
+      harness.testing,
+      [
+        {capability: "runtime", method: "pipeline_input", result: {}},
+        {capability: "process", method: "exec", result: process_result},
+      ],
+      { _ ->
+        const capture = baseline_verify_capture_for_session(harness, sid)
+        const again = baseline_verify_capture_for_session(harness, sid)
+        const calls = harness.testing.calls().filter(
+          { call -> call?.capability == "process" && call?.operation == "exec" },
+        )
+          .to_list()
+        return {
+          capture: capture,
+          again: again,
+          calls: len(calls),
+          baseline: baseline_verify_result_for_session(harness.runtime, sid),
+        }
+      },
+    )
+  } finally {
+    harness.runtime.store_set("burin.baseline_verify.${sid}.result", nil)
+    harness.runtime.store_set(flag, nil)
+    harness.runtime.store_set(command, nil)
+    clear_session_evidence(harness.runtime, sid)
+    harness.agent.close(sid)
+  }
+  return observed
+}
+
+pipeline test_an_unavailable_verifier_is_not_a_red_baseline(harness: Harness) {
+  for process in [
+    {status: "spawn_failed", exit_code: -1, success: false, combined: "", inline_output: ""},
+    {status: "timed_out", exit_code: 124, success: false, combined: "", inline_output: ""},
+    {
+      status: "completed",
+      exit_code: 5,
+      success: false,
+      combined: "no tests ran in 0.01s",
+      inline_output: "",
+    },
+  ] {
+    const result = observe(harness, process)
+    assert_eq(result.calls, 1, "the verifier attempt must actually be reached")
+    assert(
+      result.capture?.captured == false,
+      "an unavailable check cannot establish a red baseline",
+    )
+    assert(result.again?.captured == false, "an unavailable baseline must not be retried later")
+    assert_eq(len(keys(result.baseline)), 0)
+  }
+}
+
+pipeline test_a_completed_failing_verifier_remains_a_red_baseline(harness: Harness) {
+  const result = observe(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      combined: "FAILED tests/old.py::test_old",
+      inline_output: "",
+    },
+  )
+  assert_eq(result.calls, 1)
+  assert(result.capture?.captured == true && result.baseline?.ok == false)
+}

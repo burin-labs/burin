@@ -1,0 +1,41 @@
+import {
+  language_catalog_entries,
+  language_profile_for_id,
+  normalize_language_extension,
+} from "./runtime"
+import { shell_quote_arg } from "./shell"
+
+/** The catalog's runner template, separate from source-language extensions. */
+pub fn test_file_command_template(profile: dict, extension: string) -> string {
+  const normalized = normalize_language_extension(extension)
+  const templates = profile?.test_file_command ?? {}
+  return to_string(templates[normalized] ?? "")
+}
+
+/** Find a declared test runner without reclassifying the source language. */
+pub fn profile_declaring_test_file_runner(harness: Harness, extension: string) -> dict {
+  for entry in language_catalog_entries(harness) {
+    if test_file_command_template(entry, extension) {
+      // A bundled convention can recognize a test extension while the project
+      // profile owns its runner, including an explicitly absent per-file runner.
+      return language_profile_for_id(harness, entry?.id ?? entry?.language ?? "")
+    }
+  }
+  return {}
+}
+
+/** Construct the owning runner with the file path as one shell argument. */
+pub fn test_file_command_for_path(
+  system: HarnessSystem,
+  profile: dict,
+  target_path: string,
+) -> string {
+  guard target_path else {
+    return ""
+  }
+  const template = test_file_command_template(profile, extname(target_path))
+  guard template else {
+    return ""
+  }
+  return template.replace("{file}", shell_quote_arg(system, target_path))
+}

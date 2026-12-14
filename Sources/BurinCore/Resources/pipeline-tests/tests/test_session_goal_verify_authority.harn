@@ -1,0 +1,429 @@
+import { agent_capture_events } from "std/agent/events"
+import { goal_under_obligations } from "std/agent/goal"
+import { agent_emit_event } from "std/agent/state"
+import { with_scenario } from "std/testing"
+/**
+ * A verifier the product guessed must not narrow what the agent may edit, and
+ * must not reach the model wearing a declaration's clothes.
+ *
+ * The run behind this (#8067) was launched with no verifier of any kind. A
+ * project scan found one test file, and the goal pin then told the model to
+ * verify with a command naming that file while the lane presented the same file
+ * as the authorized patch scope. The agent edited only that file and reported
+ * itself blocked by a scope nobody had imposed. Both halves came from one
+ * omission: the goal record already recorded that the command was a scan, and
+ * neither consumer read it.
+ *
+ * Each case here pairs the inferred reading with the declared one. Neither kind
+ * of verifier narrows the edit scope any more (see the declared case below);
+ * declared checks remain requirements; inferred checks remain recommendations.
+ */
+import {
+  merge_session_goal_into_pipeline_input,
+  render_goal_pin_for,
+  session_goal_spec,
+  session_goal_verify_command_is_declared,
+} from "../../pipelines/lib/agent/session_goal"
+import { lane_options_from_pipeline_input } from "../../pipelines/lib/runtime/agent-loop"
+import { agent_lane_for_task_with_options } from "../../pipelines/lib/runtime/execution-profile"
+import { verification_artifact_paths } from "../../pipelines/lib/runtime/pipeline"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { unified_loop_host_mocks, unified_loop_turn_preview } from "./unified_loop_test_helpers"
+
+const SCANNED_COMMAND = "./scripts/harnw test scripts/tests/test_run_eval_early_abort_harn.harn"
+
+pipeline test_dry_run_uses_the_transcripts_saved_goal_without_starting_a_session(harness: Harness) {
+  const session_id = "draw-preview-owned-goal"
+  const objective = "Preserve the original notebook ink through reopening."
+  const criterion = "The reopened drawing retains its exact original bytes."
+  const _ = seed_session_goal(
+    harness.agent,
+    session_id,
+    objective,
+    {
+      acceptance_items: [{id: "original-bytes", text: criterion, source: "user"}],
+      verify_command: SCANNED_COMMAND,
+      verify_command_source: "user",
+    },
+  )
+  const calibration = agent_capture_events(
+    harness.agent,
+    session_id,
+    { ->
+      agent_emit_event(
+        harness.agent,
+        session_id,
+        "typed_checkpoint",
+        {schema: "draw.preview_capture_control.v1"},
+      )
+    },
+  )
+  assert_eq(
+    calibration.events[0]?.checkpoint?.schema,
+    "draw.preview_capture_control.v1",
+    "the event read must observe a known checkpoint before trusting an empty preview",
+  )
+  const before = harness.agent.current_id()
+  try {
+    with_scenario(
+      harness,
+      {
+        capabilities: unified_loop_host_mocks(
+          {
+            selected_provider: "anthropic",
+            selected_model: "claude-sonnet-5",
+            completion_reviewer_provider: "openai",
+            completion_reviewer_model: "gpt-5.6-luna",
+          },
+        ),
+        llm: [],
+      },
+      { _ ->
+        const captured = agent_capture_events(
+          harness.agent,
+          session_id,
+          { ->
+            unified_loop_turn_preview(
+              harness,
+              "Continue the notebook task.",
+              "agent",
+              {session_id: session_id},
+            )
+          },
+        )
+        const preview = captured.result
+        assert_eq(len(captured.events), 0, "a preview must not publish live checkpoints")
+        const system = to_string(preview?.served_system_prompt ?? "")
+        assert(len(system) > 0, "the actual provider-bound preview must be reached")
+        const content = to_string(preview?.session_goal_context ?? "")
+        assert(content.contains(objective), "the preview must include the saved objective")
+        assert(
+          !json_stringify(preview?.initial_content).contains(objective),
+          "the saved goal must not be written into the person's message",
+        )
+        assert(content.contains(criterion), "the preview must include its acceptance criterion")
+        assert(content.contains(SCANNED_COMMAND), "the preview must include the declared verifier")
+        assert(
+          !system.contains(objective),
+          "the preview must not pin the goal in the system prompt",
+        )
+        assert_eq(
+          harness.agent.current_id(),
+          before,
+          "previewing never starts a live agent session",
+        )
+      },
+    )
+  } finally {
+    reset_session_goal(harness.agent, session_id)
+  }
+}
+
+pipeline test_retarget_retires_inferred_verification_provenance(harness: Harness) {
+  const session_id = "test-goal-authority-retarget"
+  for already_in_criteria in [false, true] {
+    const goal = seed_session_goal(
+      harness.agent,
+      session_id,
+      "Keep the diagram readable",
+      {
+        source: "user",
+        acceptance_items: if already_in_criteria {
+          [
+            {
+              id: "layout",
+              text: "Preserve the layout and check with ${SCANNED_COMMAND}",
+              source: "user",
+            },
+          ]
+        } else {
+          []
+        },
+        verify_command: SCANNED_COMMAND,
+        verify_command_source: "project_scan",
+      },
+    )
+    const spec = session_goal_spec(goal)
+    if spec == nil {
+      throw "the original goal must carry its verifier"
+    }
+    assert_eq(
+      (spec.success_criteria ?? []).any({ item -> item.description.contains(SCANNED_COMMAND) }),
+      already_in_criteria,
+      "a recommendation adds no obligation; a person's existing criterion is preserved",
+    )
+    assert(
+      render_goal_pin_for(harness.fs, goal).contains(
+        "It does not bound which files may be edited.",
+      ),
+    )
+    const current = goal_under_obligations(spec, {retarget: {objective: "Replacement objective"}})
+    assert_eq(current.objective, "Replacement objective")
+    assert_eq(current.success_criteria, [])
+    assert_eq(
+      (current.retired_criteria ?? []).any({ item -> item.description.contains(SCANNED_COMMAND) }),
+      already_in_criteria,
+    )
+    assert_eq(
+      current.constraints ?? [],
+      [],
+      "an old verifier's provenance must retire with its criterion",
+    )
+  }
+  reset_session_goal(harness.agent, session_id)
+}
+
+fn seed_goal(agent: HarnessAgent, session_id: string, source: string) -> dict {
+  reset_session_goal(agent, session_id)
+  return seed_session_goal(
+    agent,
+    session_id,
+    "Close the reported defect.",
+    {verify_command: SCANNED_COMMAND, verify_command_source: source},
+  )
+}
+
+fn merged_for(harness: {agent: HarnessAgent, runtime: HarnessRuntime}, session_id: string) -> dict {
+  return merge_session_goal_into_pipeline_input(harness.agent, {session_goal_id: session_id}, "")
+}
+
+pipeline test_scanned_verifier_is_not_read_as_a_declaration(harness: Harness, task: any) {
+  const session_id = "test-goal-authority-predicate"
+  const scanned = seed_goal(harness.agent, session_id, "project_scan")
+  assert(
+    !session_goal_verify_command_is_declared(trim(to_string(scanned?.verify_command_source ?? ""))),
+    "a project_scan verifier is the product's guess",
+  )
+  const declared = seed_goal(harness.agent, session_id, "pipeline_input")
+  assert(
+    session_goal_verify_command_is_declared(trim(to_string(declared?.verify_command_source ?? ""))),
+    "a verifier that arrived as pipeline input was declared",
+  )
+  // A goal carrying no verifier has no guess to demote. The predicate reads an
+  // unrecorded source as declared by design, so the protection for this case is
+  // the scope rule itself, which requires a command before it can narrow
+  // anything. `test_scanned_verifier_does_not_become_an_edit_scope` covers the
+  // command-bearing side; this pins the empty side.
+  const goalless = seed_session_goal(harness.agent, session_id, "Close the reported defect.", {})
+  const goalless_merged = merged_for(pick(harness, ["agent", "runtime"]), session_id)
+  assert(
+    trim(to_string(goalless?.verify_command ?? "")) == "",
+    "the control goal really carries no verifier",
+  )
+  assert(
+    len(lane_options_from_pipeline_input(goalless_merged)?.target_paths ?? []) == 0,
+    "a goal with no verifier scopes nothing",
+  )
+  reset_session_goal(harness.agent, session_id)
+}
+
+pipeline test_scanned_verifier_does_not_become_an_edit_scope(harness: Harness, task: any) {
+  const session_id = "test-goal-authority-scope"
+  const _ = seed_goal(harness.agent, session_id, "project_scan")
+  const merged = merged_for(pick(harness, ["agent", "runtime"]), session_id)
+  // The recommendation still reaches the loop with its provenance, so every
+  // consumer can distinguish it from a required exact command.
+  assert(
+    merged?.verify_command == SCANNED_COMMAND,
+    "the scanned verifier must still reach the loop",
+  )
+  assert(
+    merged?.verify_command_source == "project_scan",
+    "provenance must travel with the command, not be dropped at the seam",
+  )
+  const scanned_options = lane_options_from_pipeline_input(merged)
+  assert(
+    len(scanned_options?.target_paths ?? []) == 0,
+    "a scanned verifier must not install the file it happened to name as the patch scope",
+  )
+  reset_session_goal(harness.agent, session_id)
+}
+
+/**
+ * The refinement judge's verifier is the REFINEMENT MODEL's proposal, parsed out
+ * of `goal_refinement_schema`'s `verify_command` field. It used to be stored with
+ * no source at all, and an unrecorded source counts as declared, so a command the
+ * model invented got the bare `Verify:` line at contract authority and was allowed
+ * to narrow the patch scope — the same defect bc#8067 reported for the project
+ * scan, through a writer that had not been taught the convention.
+ */
+pipeline test_refined_verifier_is_not_read_as_a_declaration(harness: Harness, task: any) {
+  assert(
+    !session_goal_verify_command_is_declared("goal_refinement"),
+    "a verifier the refinement model proposed is a guess, not a declaration",
+  )
+  const session_id = "test-goal-authority-refined"
+  const refined = seed_goal(harness.agent, session_id, "goal_refinement")
+  assert(
+    trim(to_string(refined?.verify_command_source ?? "")) == "goal_refinement",
+    "the refinement writer must record which deriver it was",
+  )
+  const merged = merged_for(pick(harness, ["agent", "runtime"]), session_id)
+  assert(
+    merged?.verify_command == SCANNED_COMMAND,
+    "the refined verifier must still reach the loop",
+  )
+  const refined_options = lane_options_from_pipeline_input(merged)
+  assert(
+    len(refined_options?.target_paths ?? []) == 0,
+    "a verifier the model proposed must not install the file it named as the patch scope",
+  )
+  reset_session_goal(harness.agent, session_id)
+}
+
+/**
+ * A declared verifier says how the work is checked, not where it is. The Sol
+ * baseline (2026-09-28) declared the owning test as the verifier for a fix
+ * whose change lives in the classifier; the test path became the only patch
+ * target, and the agent wrote the regression and stopped "blocked by explicit
+ * patch scope". Control: a target the input names still narrows the lane.
+ */
+pipeline test_a_declared_verifier_checks_the_work_but_does_not_scope_it(
+  harness: Harness,
+  task: any,
+) {
+  const session_id = "test-goal-authority-declared"
+  const _ = seed_goal(harness.agent, session_id, "pipeline_input")
+  const merged = merged_for(pick(harness, ["agent", "runtime"]), session_id)
+  assert(
+    merged?.verify_command_source == "pipeline_input",
+    "a declared verifier carries its provenance too",
+  )
+  assert_eq(len(lane_options_from_pipeline_input(merged)?.target_paths ?? []), 0)
+  assert_eq(merged?.verification_artifact_paths ?? [], verification_artifact_paths(SCANNED_COMMAND))
+  const typed = merge_session_goal_into_pipeline_input(
+    harness.agent,
+    {session_goal_id: session_id, target_paths: ["scripts/lib/eval-outcome.harn"]},
+    "",
+  )
+  assert_eq(
+    lane_options_from_pipeline_input(typed)?.target_paths ?? [],
+    ["scripts/lib/eval-outcome.harn"],
+  )
+  reset_session_goal(harness.agent, session_id)
+}
+
+pipeline test_goal_pin_says_when_the_verifier_was_guessed(harness: Harness, task: any) {
+  const session_id = "test-goal-authority-pin"
+  const scanned = seed_goal(harness.agent, session_id, "project_scan")
+  const scanned_pin = render_goal_pin_for(harness.fs, scanned)
+  assert(
+    scanned_pin.contains(SCANNED_COMMAND),
+    "the guessed verifier is still grounding and must still be shown",
+  )
+  assert(
+    scanned_pin.contains("Inferred check (nobody declared this)"),
+    "a contract-authority pin must not present a scan as an operator's instruction",
+  )
+  const declared = seed_goal(harness.agent, session_id, "pipeline_input")
+  const declared_pin = render_goal_pin_for(harness.fs, declared)
+  assert(
+    declared_pin.contains("Verify: `" + SCANNED_COMMAND + "`"),
+    "a declared verifier keeps the unqualified contract line",
+  )
+  assert(
+    !declared_pin.contains("Inferred check (nobody declared this)"),
+    "a declared verifier must not be hedged",
+  )
+  reset_session_goal(harness.agent, session_id)
+}
+
+pipeline test_carrying_a_verifier_forward_keeps_its_provenance(harness: Harness, task: any) {
+  const session_id = "test-goal-authority-carry"
+  // A person wrote the objective, so the goal's own `source` is theirs. The
+  // scan supplied only the command. Refreshing another goal field must not
+  // change who supplied the verifier.
+  reset_session_goal(harness.agent, session_id)
+  const _ = seed_session_goal(
+    harness.agent,
+    session_id,
+    "Close the reported defect.",
+    {source: "user", verify_command: SCANNED_COMMAND, verify_command_source: "project_scan"},
+  )
+  const refreshed = seed_session_goal(
+    harness.agent,
+    session_id,
+    "Close the reported defect.",
+    {source: "user", verify_command: SCANNED_COMMAND, acceptance: "still open"},
+  )
+  assert(
+    refreshed?.verify_command_source == "project_scan",
+    "a refresh that restates nothing must not relabel the scan as the person's instruction",
+  )
+  assert(
+    !session_goal_verify_command_is_declared(
+      trim(to_string(refreshed?.verify_command_source ?? "")),
+    ),
+    "the guess stays a guess across a goal refresh",
+  )
+  const merged = merged_for(pick(harness, ["agent", "runtime"]), session_id)
+  assert(
+    len(lane_options_from_pipeline_input(merged)?.target_paths ?? []) == 0,
+    "a laundered scan must not reacquire the edit scope it never had",
+  )
+  assert(
+    render_goal_pin_for(harness.fs, refreshed).contains("Inferred check (nobody declared this)"),
+    "and it must not reacquire the unqualified contract line",
+  )
+  // Negative control: a refresh that introduces a DIFFERENT command has no
+  // stored provenance to inherit, so the goal's own source still answers.
+  const replaced = seed_session_goal(
+    harness.agent,
+    session_id,
+    "Close the reported defect.",
+    {source: "user", verify_command: "swift test --filter GoalTests"},
+  )
+  assert(
+    replaced?.verify_command_source == "user",
+    "a newly introduced verifier still falls back to the goal's own source",
+  )
+  reset_session_goal(harness.agent, session_id)
+}
+
+/**
+ * The lane itself, in the baseline's shape: a fix task that names no file, with
+ * the owning test declared as the verifier, keeps the general lane. Control: a
+ * task that names the file to change still gets the narrow lane on that file,
+ * and the verifier's test is not added to it.
+ */
+pipeline test_a_declared_test_verifier_leaves_the_fix_lane_general(harness: Harness, task: any) {
+  const session_id = "test-goal-authority-lane"
+  const _ = seed_goal(harness.agent, session_id, "pipeline_input")
+  const merged = merged_for(pick(harness, ["agent", "runtime"]), session_id)
+  const options = lane_options_from_pipeline_input(merged)
+  const fix = agent_lane_for_task_with_options(
+    harness,
+    "Do #8720 end to end: make the owning test fail first, fix, run the owning test.",
+    options + {allow_llm: false},
+  )
+  assert_eq(fix.lane, "general")
+  const named = agent_lane_for_task_with_options(
+    harness,
+    "Update src/widget.rb so a cut-off edit call gets its own stage.",
+    options + {allow_llm: false},
+  )
+  assert_eq(named.lane, "general")
+  assert_eq(named.target_paths, ["src/widget.rb"])
+  reset_session_goal(harness.agent, session_id)
+}
+
+/**
+ * One extractor for verifier paths: the session goal records what task intake's
+ * `verification_artifact_paths` records. A relative path outside the root is a
+ * path, and a dotted call such as `pytest.raises` is not.
+ */
+pipeline test_verifier_paths_use_the_canonical_extractor(harness: Harness, task: any) {
+  const session_id = "test-goal-authority-canonical-paths"
+  reset_session_goal(harness.agent, session_id)
+  for command in ["test -f ../shared/calc.py", "pytest -k 'pytest.raises' tests/test_calc.py"] {
+    const _ = seed_session_goal(
+      harness.agent,
+      session_id,
+      "Close the reported defect.",
+      {verify_command: command, verify_command_source: "pipeline_input"},
+    )
+    const merged = merged_for(pick(harness, ["agent", "runtime"]), session_id)
+    assert_eq(merged?.verification_artifact_paths ?? [], verification_artifact_paths(command))
+  }
+  reset_session_goal(harness.agent, session_id)
+}

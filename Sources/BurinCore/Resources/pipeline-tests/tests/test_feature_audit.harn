@@ -1,0 +1,219 @@
+// tests/test_feature_audit.harn
+//
+// Unit coverage for the RUN FEATURE AUDIT TRAIL (RFAT) pure logic
+// (`lib/runtime/feature-audit.harn`, flag `agent.feature_audit_trail`, default OFF).
+// The LIVE-path reachability of the flag-eval record is covered separately by
+// `test_tracked_flag_reachability.harn::check_feature_audit_trail`; this file unit-
+// tests the deterministic pieces of each layer with NO host mocks:
+//
+//   Layer 2 (CONTRACT) — `normalize_expected_manifest` maps armed/on/true/bool-true
+//     to "expected active", everything else to not-expected, and an empty manifest
+//     asserts nothing.
+//   Layer 3 (LIVENESS) — `evidence_registry` carries a feature-agnostic set of
+//     {feature, flags, resolved_when, fired_signal, trigger_signal} bindings, and
+//     `evaluate_feature_evidence` reads a flat run-signals map. Includes at least one
+//     NON-escalation feature (no_progress_terminate) to prove generality.
+//   Layer 4 (AUDIT) — `compute_feature_audit` raises the two warning kinds and only
+//     those: EXPECTED-but-resolved-OFF (the exact ladder-bug reproduction) and
+//     RESOLVED-ON-but-never-FIRED-when-its-trigger-fired (the #cfg(test)-only inert
+//     class). A resolved-on feature whose trigger never fired is NEVER warned (a
+//     quiet healthy run is not a bug), and a run that declared no expectation can
+//     never produce a false warning.
+import {
+  ExpectedFeatureManifest,
+  compute_feature_audit,
+  evaluate_feature_evidence,
+  evidence_registry,
+  expected_active_manifest_from_input,
+  feature_escalation_ladder,
+  normalize_expected_manifest,
+} from "../../pipelines/lib/runtime/feature-audit"
+
+/**
+ * A layer-1 SOURCE fixture: the records the run entry would emit, plus the caller's
+ * expected-active manifest. `escalation_target_configured` + `agent.stop_policy`
+ * encode whether the ladder resolved active (the reader recomputes `resolved:` from
+ * these; here we pass `resolved:` in the signals directly to unit-test the audit).
+ */
+fn source_with(expected: dict, records: list) -> dict {
+  return {schema: "burin.feature_audit.v1", records: records, expected: expected}
+}
+
+fn ladder_record(stop_variant: string, armed: string) -> list {
+  return [
+    {
+      flag: "agent.stop_policy",
+      resolved_value: stop_variant,
+      source: "conditional_default",
+      reached_agent_path: true,
+      first_eval_turn: 0,
+    },
+    {
+      flag: "escalation_target_configured",
+      resolved_value: armed,
+      source: "conditional_default",
+      reached_agent_path: true,
+      first_eval_turn: 0,
+    },
+  ]
+}
+
+// -------------------------------------------------------------------------------------------------
+// Layer 2 — expected-active manifest
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_expected_manifest_normalizes_truthy_sentinels() {
+  const m: ExpectedFeatureManifest = normalize_expected_manifest(
+    {escalation_ladder: "armed", a: "on", b: true, c: "enabled", d: "off", e: false, f: "whatever"},
+  )
+  assert(m["escalation_ladder"], "`armed` must mean expected-active")
+  assert(m["a"] && m["b"] && m["c"], "on/true/enabled must be expected-active")
+  assert(!m["d"] && !m["e"] && !m["f"], "off/false/other must be not-expected")
+}
+
+pipeline test_expected_manifest_host_projection_is_a_keyed_map(harness: Harness) {
+  const manifest: ExpectedFeatureManifest = expected_active_manifest_from_input(harness.env)
+  assert(type_of(manifest) == "dict", "host input projects the keyed expected-feature manifest")
+}
+
+pipeline test_expected_manifest_empty_asserts_nothing() {
+  assert(len(normalize_expected_manifest({})) == 0, "an empty manifest declares no expectation")
+}
+
+// -------------------------------------------------------------------------------------------------
+// Layer 3 — evidence binding registry
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_evidence_registry_is_feature_agnostic() {
+  const reg = evidence_registry()
+  assert(len(reg) >= 2, "the registry seeds at least the two shipped bindings")
+  let features = {}
+  for entry in reg {
+    features = features + {[to_string(entry?.feature ?? "")]: true}
+    // Each binding is fully declarative: a feature, its flags, and the three
+    // signal keys the audit reads. A new feature registers by APPENDING one row.
+    assert(to_string(entry?.feature ?? "") != "", "every binding names a feature")
+    assert(to_string(entry?.fired_signal ?? "") != "", "every binding names a fired signal")
+    assert(to_string(entry?.trigger_signal ?? "") != "", "every binding names a trigger signal")
+  }
+  assert(features[feature_escalation_ladder()], "escalation_ladder is registered")
+}
+
+pipeline test_evaluate_feature_evidence_reads_flat_signals(harness: Harness) {
+  const entry = {
+    feature: "escalation_ladder",
+    resolved_when: "x",
+    fired_signal: "escalation_fired",
+    trigger_signal: "run_got_stuck",
+  }
+  const ev = evaluate_feature_evidence(
+    harness,
+    entry,
+    {"resolved:escalation_ladder": true, escalation_fired: true, run_got_stuck: true},
+    false,
+  )
+  assert(ev.resolved && ev.fired && ev.trigger_fired, "all three signals read true")
+  // An int firing count is truthy when > 0 (the stuck-handoff-count shape).
+  const ev2 = evaluate_feature_evidence(
+    harness,
+    entry,
+    {escalation_fired: 0, run_got_stuck: 3},
+    false,
+  )
+  assert(!ev2.fired && ev2.trigger_fired, "int 0 is not fired; int 3 is triggered")
+}
+
+// -------------------------------------------------------------------------------------------------
+// Layer 4 — audit assertion
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * THE LADDER-BUG REPRODUCTION. The run EXPECTED the escalation ladder armed, but the
+ * escalation target was never configured, so `agent.stop_policy` resolved OFF. Today
+ * that read as a normal model FAIL; RFAT raises a LOUD expected_active_but_resolved_off.
+ */
+pipeline test_audit_expected_but_resolved_off_is_the_ladder_bug(harness: Harness) {
+  const source = source_with({escalation_ladder: "armed"}, ladder_record("off", "off"))
+  // The reader would compute resolved=false from these records; pass it explicitly.
+  const audit = compute_feature_audit(harness, source, {"resolved:escalation_ladder": false}, false)
+  assert(!audit.ok, "an expected-but-off feature must NOT be a silent pass")
+  assert(len(audit.warnings) >= 1, "exactly the expected-off warning is raised")
+  let saw = false
+  for w in audit.warnings {
+    if to_string(w?.kind ?? "") == "expected_active_but_resolved_off"
+      && to_string(w?.feature ?? "")
+        == "escalation_ladder" {
+      saw = true
+    }
+  }
+  assert(saw, "the ladder bug surfaces as expected_active_but_resolved_off")
+}
+
+/**
+ * The complement of the ladder bug: the run EXPECTED the ladder armed AND it resolved
+ * active AND it fired. No warning.
+ */
+pipeline test_audit_expected_resolved_and_fired_is_clean(harness: Harness) {
+  const source = source_with({escalation_ladder: "armed"}, ladder_record("escalate_single", "on"))
+  const audit = compute_feature_audit(
+    harness,
+    source,
+    {"resolved:escalation_ladder": true, escalation_fired: true, run_got_stuck: true},
+    false,
+  )
+  assert(audit.ok, "expected + resolved + fired is a clean pass")
+  assert(len(audit.warnings) == 0, "no warnings when the feature did its job")
+}
+
+/**
+ * RESOLVED-ON but never FIRED when its TRIGGER fired — the structural dead-wire class
+ * (the #cfg(test)-only provenance moat). The ladder resolved active, the run got
+ * stuck (trigger), yet no escalation ever fired.
+ */
+pipeline test_audit_resolved_on_but_never_fired_when_triggered(harness: Harness) {
+  const source = source_with({escalation_ladder: "armed"}, ladder_record("escalate_single", "on"))
+  const audit = compute_feature_audit(
+    harness,
+    source,
+    {"resolved:escalation_ladder": true, escalation_fired: false, run_got_stuck: true},
+    false,
+  )
+  assert(!audit.ok, "resolved-on-but-inert-when-triggered must warn, not silently pass")
+  let saw = false
+  for w in audit.warnings {
+    if to_string(w?.kind ?? "") == "resolved_on_but_never_fired" {
+      saw = true
+    }
+  }
+  assert(saw, "an inert-when-triggered feature surfaces as resolved_on_but_never_fired")
+}
+
+/**
+ * RESOLVED-ON but its trigger NEVER fired — a quiet healthy run that never got stuck.
+ * This must NEVER warn: not firing when there was nothing to fire on is correct.
+ */
+pipeline test_audit_resolved_on_but_trigger_not_met_is_clean(harness: Harness) {
+  const source = source_with({escalation_ladder: "armed"}, ladder_record("escalate_single", "on"))
+  const audit = compute_feature_audit(
+    harness,
+    source,
+    {"resolved:escalation_ladder": true, escalation_fired: false, run_got_stuck: false},
+    false,
+  )
+  assert(
+    audit.ok,
+    "a resolved-on feature whose trigger never fired is a healthy quiet run, not a gap",
+  )
+  assert(len(audit.warnings) == 0, "no warning when there was nothing to fire on")
+}
+
+/**
+ * A run that declared NO expectation can never produce a false warning, even if a
+ * feature resolved off.
+ */
+pipeline test_audit_no_expectation_never_false_warns(harness: Harness) {
+  const source = source_with({}, ladder_record("off", "off"))
+  const audit = compute_feature_audit(harness, source, {"resolved:escalation_ladder": false}, false)
+  assert(audit.ok, "with no declared expectation, a resolved-off feature is not a warning")
+  assert(len(audit.warnings) == 0, "an empty manifest asserts nothing")
+}

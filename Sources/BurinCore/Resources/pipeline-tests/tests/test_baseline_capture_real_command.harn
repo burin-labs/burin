@@ -1,0 +1,128 @@
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+import { __tool_surface_attempted_names } from "std/agent/tool_surface"
+import { with_capability_fixtures, with_llm_script } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import {
+  baseline_verify_result_for_session,
+} from "../../pipelines/lib/runtime/baseline-suite-known-red"
+import { clear_session_evidence } from "../../pipelines/lib/runtime/evidence/history"
+import { default_llm_caller } from "../../pipelines/lib/runtime/llm-caller"
+import {
+  baseline_verify_capture_before_edit,
+} from "../../pipelines/lib/runtime/workflow/stage-policy-shards/stage-basics"
+import {
+  tool_result_run_outcome_typed_read,
+  tool_result_workspace_mutation,
+} from "../../pipelines/lib/tools/run-result-fields"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { with_project } from "./intent-test-fixtures"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+import { runtime_input_mocks } from "./test_fixtures"
+
+pipeline test_post_turn_tool_names_do_not_count_repeated_calls(harness: Harness) {
+  const names = __tool_surface_attempted_names(
+    {tool_calls: [{name: "run"}, {name: "run"}]},
+    [{tool_name: "run"}],
+  )
+  assert_eq(names, ["run"], "one result and two calls share the same name inventory")
+}
+
+pipeline test_an_uncensused_real_command_cannot_become_a_before_edit_baseline(harness: Harness) {
+  const task = "Change the greeting in src/a.py."
+  const call = json_stringify({name: "run", args: {command: "printf changed > src/a.py"}})
+  let outcome = {}
+  host_project_root_reset_cache()
+  with_project(
+    harness.fs,
+    [{name: "src/a.py", body: "original"}],
+    { root ->
+      const sid = harness.agent.open(nil)
+      const flag = "burin.baseline_verify.${sid}.test_variant_override"
+      const command = "burin.host_run_verify.${sid}.command_override"
+      const census_key = "burin.test.baseline_uncensused.${sid}"
+      const execution_key = "burin.test.baseline_execution.${sid}"
+      const tool_names_key = "burin.test.baseline_tool_names.${sid}"
+      harness.runtime.store_set(flag, "on")
+      harness.runtime.store_set(command, "false")
+      try {
+        with_capability_fixtures(
+          harness.testing,
+          runtime_input_mocks(
+            {
+              task: task,
+              task_intent: write_task_intent_fixture(),
+              selected_provider: "anthropic",
+              selected_model: "claude-sonnet-4-20250514",
+              selected_tool_format: "text",
+            },
+          )
+            + [
+              {capability: "workspace", method: "project_root", result: root},
+              {
+                capability: "permission",
+                method: "request",
+                unregistered_ok: true,
+                result: {approved: true},
+                repeat: true,
+              },
+            ],
+          { _ ->
+            with_llm_script(
+              harness.llm,
+              [{text: "<tool_call>\n${call}\n</tool_call>"}],
+              { _ ->
+                const options: AgentSpec = {
+                  provider: "mock",
+                  model: "mock-model",
+                  session_id: sid,
+                  max_iterations: 1,
+                  loop_until_done: true,
+                  done_sentinel: "##DONE##",
+                  tools: select_tools(harness, ["run"]),
+                  tool_format: "text",
+                  llm_caller: default_llm_caller(harness),
+                  post_turn_callback: { info ->
+                    const first = (info?.tool_results ?? [])[0] ?? {}
+                    harness.runtime.store_set(census_key, tool_result_workspace_mutation(first))
+                    harness.runtime.store_set(
+                      execution_key,
+                      tool_result_run_outcome_typed_read(first),
+                    )
+                    harness.runtime.store_set(tool_names_key, info?.tool_names)
+                    baseline_verify_capture_before_edit(harness, info)
+                    return nil
+                  },
+                }
+                const _ = agent_loop(harness, task, "Use the tools.", options)
+              },
+            )
+          },
+        )
+        outcome = {
+          on_disk: harness.fs.read_text(path_join(root, "src/a.py")),
+          census: harness.runtime.store_get(census_key),
+          execution: harness.runtime.store_get(execution_key),
+          tool_names: harness.runtime.store_get(tool_names_key),
+          baseline: baseline_verify_result_for_session(harness.runtime, sid),
+        }
+      } finally {
+        harness.runtime.store_set(flag, nil)
+        harness.runtime.store_set(command, nil)
+        harness.runtime.store_set(census_key, nil)
+        harness.runtime.store_set(execution_key, nil)
+        harness.runtime.store_set(tool_names_key, nil)
+        clear_session_evidence(harness.runtime, sid)
+        harness.agent.close(sid)
+      }
+      return nil
+    },
+  )
+  host_project_root_reset_cache()
+  assert_eq(outcome.on_disk, "changed", "the real command must have changed the file")
+  assert_eq(outcome.execution?.status, "established", "the real run result must reach the callback")
+  assert_eq(outcome.execution?.outcome?.command_status, "succeeded")
+  assert_eq(outcome.tool_names, ["run"], "the callback must report its tool-call inventory")
+  assert_eq(outcome.census, nil, "a non-Git workspace has no mutation census")
+  assert_eq(len(keys(outcome.baseline)), 0, "an unmeasured write must not be called pre-edit")
+}

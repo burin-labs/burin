@@ -1,0 +1,39 @@
+/** Normalize an optional snapshot hash before the owning mutation boundary checks it. */
+pub fn normalize_content_hash(value: unknown) -> string {
+  const raw = to_string(value ?? "").trim()
+  if raw == "" {
+    return ""
+  }
+  const hash_captures = regex_captures(r"\b([0-9a-fA-F]{64})\b", raw) ?? []
+  const hash_groups = hash_captures[0]?.groups ?? []
+  const hash = to_string(hash_groups[0] ?? "").trim()
+  if hash != "" {
+    return hash.lower()
+  }
+  const content_hash_eq = "content_hash="
+  const idx = raw.index_of(content_hash_eq)
+  if idx != nil && idx >= 0 {
+    const rest = raw[idx + len(content_hash_eq):].trim()
+    const first = rest.split(" ")[0] ?? rest
+    return first.trim().replace("\"", "").replace("`", "").lower()
+  }
+  return raw.replace("\"", "").replace("`", "").lower()
+}
+
+pub fn normalize_content_hash_label(value: unknown) -> string {
+  const hash = normalize_content_hash(value)
+  if len(hash) != 64 {
+    return ""
+  }
+  return "sha256:${hash}"
+}
+
+/** Nil when no valid anchor was supplied, otherwise its canonical label. */
+pub fn optional_content_hash_label(value: unknown) -> string? {
+  const label = normalize_content_hash_label(value)
+  return if label == "" {
+    nil
+  } else {
+    label
+  }
+}

@@ -1,0 +1,176 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { language_for_path } from "../../pipelines/lib/lang/runtime"
+import { shell_quote_arg } from "../../pipelines/lib/lang/shell"
+import { test_file_command_for_path } from "../../pipelines/lib/lang/test-file-command"
+// tests/test_verify_target_scoping.harn
+//
+// `verify` must resolve to a command that exercises the changed files.
+//
+// #7831: a task that changed one shell script under `scripts/tests/` resolved
+// to the repository's Swift suite, which then failed on a missing SwiftPM
+// cache. The agent called `verify` four times and got nothing usable from any
+// of them, and its closing summary blamed the Swift cache.
+//
+// The measured cause was not a mis-ranking of shell against Swift. Driving the
+// resolver directly, a shell script, a Rust file and a TypeScript file all
+// resolved to the same Swift command: the per-path language comes from a
+// project topology supplied by host metadata, that metadata is absent in a
+// plain workspace, and every path then collapsed to the one project-root
+// command. So a test asserting only "a Swift change resolves to the Swift
+// suite" passes against a resolver that never reads the path at all.
+//
+// These tests therefore pin DIRECTION with a sibling control: the shell change
+// and the Swift change must resolve DIFFERENTLY, and the shell one must name
+// the file it changed.
+import {
+  command_is_scoped_to_target,
+  resolve_test_command,
+} from "../../pipelines/lib/runtime/test-command"
+import { profile_for_test_path } from "../../pipelines/lib/runtime/test-command"
+
+const SHELL_TEST = "scripts/tests/test_public_fleet_privacy_sh.sh"
+
+const BATS_TEST = "scripts/tests/install_tui.bats"
+
+const SWIFT_SOURCE = "Sources/BurinCore/Providers/HarnProviderCatalog.generated.swift"
+
+/** The reported case: the resolved command must name the changed shell file. */
+pipeline test_shell_change_resolves_to_the_changed_file(harness: Harness) {
+  const command = resolve_test_command(harness, "", SHELL_TEST)
+  assert(
+    command.contains(SHELL_TEST),
+    "verify must resolve to a command naming the changed shell file; got: " + command,
+  )
+  assert(
+    !command.contains("swift test"),
+    "a shell-only change must not resolve to the Swift suite; got: " + command,
+  )
+}
+
+/**
+ * Sibling control that pins direction.
+ *
+ * Asserting the Swift answer alone would pass against a resolver that always
+ * answers Swift — which is exactly what this repository did before the fix.
+ * Requiring the two to DIFFER is what makes the pair discriminating.
+ */
+pipeline test_swift_change_still_resolves_to_the_project_check(harness: Harness) {
+  let swift_command = ""
+  let shell_command = ""
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "Package.swift"), "// swift-tools-version:6.0\n")
+      harness.fs.write_text(
+        path_join(root, "AGENTS.md"),
+        "# Commands\n\n- Test: `swift test --parallel`\n",
+      )
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", repeat: true, result: root}],
+        { _ ->
+          swift_command = resolve_test_command(harness, "", SWIFT_SOURCE)
+          shell_command = resolve_test_command(harness, "", SHELL_TEST)
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+  // The resolver appends Swift's intrinsic sandbox and cache flags.
+  assert(
+    swift_command.starts_with("swift test --parallel"),
+    "a Swift source change must resolve to the check the project states; got: " + swift_command,
+  )
+  assert(
+    swift_command != shell_command,
+    "the resolver must answer differently for a Swift file and a shell file; both gave: "
+      + swift_command,
+  )
+}
+
+/** An explicit operator command is an instruction, and still wins. */
+pipeline test_explicit_command_is_not_overridden(harness: Harness) {
+  const command = resolve_test_command(harness, "cargo test --workspace", SHELL_TEST)
+  assert(
+    command.contains("cargo test"),
+    "an explicitly supplied command must survive resolution; got: " + command,
+  )
+}
+
+/** The per-file command is a registry fact, keyed by the file's own extension. */
+pipeline test_file_command_comes_from_the_language_catalog(harness: Harness) {
+  const shell_profile = profile_for_test_path(harness, SHELL_TEST)
+  assert(
+    test_file_command_for_path(harness.system, shell_profile, SHELL_TEST)
+      == "bash ${shell_quote_arg(harness.system, SHELL_TEST)}",
+    "the shell profile must supply the per-file runner for a .sh path",
+  )
+  // A language with no per-file entry must yield nothing rather than a guess.
+  const swift_profile = profile_for_test_path(harness, SWIFT_SOURCE)
+  assert(
+    test_file_command_for_path(harness.system, swift_profile, SWIFT_SOURCE) == "",
+    "a language declaring no per-file runner must resolve to no per-file command",
+  )
+}
+
+/**
+ * #7875 item 1: a `.bats` change must resolve to a runner naming that file.
+ *
+ * `bats` is not one of the shell profile's source extensions, so the plain
+ * extension lookup finds no owning language. The runner still has to come from
+ * the catalog. Same discipline as the shell case: the answer must DIFFER from
+ * the Swift answer, so this cannot pass against a resolver that ignores the
+ * path.
+ */
+pipeline test_bats_change_resolves_to_the_bats_runner(harness: Harness) {
+  const command = resolve_test_command(harness, "", BATS_TEST)
+  assert(
+    command.contains(BATS_TEST),
+    "verify must resolve to a command naming the changed .bats file; got: " + command,
+  )
+  assert(
+    command.starts_with("bats "),
+    "a .bats file runs under bats, not bash and not the project suite; got: " + command,
+  )
+  const swift_command = resolve_test_command(harness, "", SWIFT_SOURCE)
+  assert(
+    command != swift_command,
+    "the resolver must answer differently for a .bats file and a Swift file; both gave: "
+      + command,
+  )
+}
+
+/**
+ * Negative control for the shape of the fix: the runner entry must NOT have made
+ * `.bats` a shell source file. Language detection is consulted far beyond
+ * verification, and widening it was the fix the issue explicitly ruled out.
+ */
+pipeline test_bats_runner_does_not_reclassify_the_language(harness: Harness) {
+  assert(
+    language_for_path(harness, BATS_TEST) != "shell",
+    "a per-file runner entry must not enrol .bats in the shell profile's extensions",
+  )
+  assert(
+    language_for_path(harness, SHELL_TEST) == "shell",
+    "control: a .sh file is still detected as shell",
+  )
+}
+
+/** The predicate that decides whether a result is evidence about the change. */
+pipeline test_scoped_to_target_reads_both_ways() {
+  assert(
+    command_is_scoped_to_target("bash " + SHELL_TEST, SHELL_TEST),
+    "a command naming the file is scoped to it",
+  )
+  assert(
+    !command_is_scoped_to_target("swift test --disable-sandbox", SHELL_TEST),
+    "the project suite is not scoped to a file it never names",
+  )
+  assert(!command_is_scoped_to_target("", SHELL_TEST), "an empty command is not scoped to anything")
+  assert(
+    !command_is_scoped_to_target("bash " + SHELL_TEST, ""),
+    "no target path means nothing to be scoped to",
+  )
+}

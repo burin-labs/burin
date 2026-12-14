@@ -1,0 +1,144 @@
+import { with_temp_dir } from "std/testing"
+import {
+  aggregate_recall,
+  append_ledger_rows,
+  build_ledger_row,
+  dedup_ledger_rows,
+  ledger_dedup_key,
+  ledger_schema,
+  question_hits,
+  read_ledger,
+  recall_trend,
+} from "../lib/index-health"
+
+fn near(a: float, b: float) -> bool {
+  const diff = a - b
+  return diff < 0.0001 && diff > -0.0001
+}
+
+pipeline test_question_hits_counts_matching_paths() {
+  // Full hit: every expected path is found.
+  const full = question_hits(["src/util.ts"], ["src/util.ts"])
+  assert(full.expected == 1 && full.found_hits == 1, "single exact match is a full hit")
+  // Miss: expected path absent from found.
+  const miss = question_hits(["src/app.ts"], [])
+  assert(miss.expected == 1 && miss.found_hits == 0, "empty found yields zero hits")
+  // Partial: one of two expected paths recovered; extra found paths do not inflate.
+  const partial = question_hits(["a.ts", "b.ts"], ["a.ts", "c.ts"])
+  assert(partial.expected == 2 && partial.found_hits == 1, "hits are intersection size, not union")
+}
+
+pipeline test_aggregate_recall_micro_averages_per_category() {
+  const scored = [
+    {category: "function_def", id: "F01", expected: 2, found_hits: 2},
+    {category: "function_def", id: "F02", expected: 1, found_hits: 0},
+    {category: "type_def", id: "T01", expected: 2, found_hits: 1},
+    {category: "call_site", id: "C01", expected: 4, found_hits: 1},
+  ]
+  const report = aggregate_recall(scored)
+  // function_def accumulates ACROSS its two rows: (2+0) found / (2+1) expected.
+  // Uneven hits per row catch any precedence bug that drops the second add.
+  assert(report.per_category["function_def"].expected == 3, "function_def expected sums both rows")
+  assert(report.per_category["function_def"].found == 2, "function_def found sums both rows")
+  assert(
+    near(report.per_category["function_def"].recall, 0.6666666),
+    "function_def recall is 2/3 (micro-averaged across rows)",
+  )
+  // type_def: 1/2 = 0.5
+  assert(
+    near(report.per_category["type_def"].recall, 0.5),
+    "type_def recall is 1/2 (micro-averaged)",
+  )
+  // call_site: 1/4 = 0.25
+  assert(near(report.per_category["call_site"].recall, 0.25), "call_site recall is 1/4")
+  // symbol_def = (function + type) found / expected = (2+1)/(3+2) = 0.6
+  assert(near(report.symbol_def_recall, 0.6), "symbol_def_recall folds function+type")
+  // overall = (2+0+1+1) / (2+1+2+4) = 4/9
+  assert(near(report.overall_recall, 0.4444444), "overall recall is total_found/total_expected")
+  assert(
+    report.total_expected == 9 && report.total_found == 4,
+    "totals are summed across questions",
+  )
+  assert(len(report.category_order) == 3, "category order tracks first-seen categories")
+}
+
+pipeline test_aggregate_recall_empty_is_zero() {
+  const report = aggregate_recall([])
+  assert(near(report.overall_recall, 0.0), "no questions yields 0.0 not a divide-by-zero")
+  assert(near(report.symbol_def_recall, 0.0), "no def questions yields 0.0")
+  assert(report.total_expected == 0, "empty totals are zero")
+}
+
+pipeline test_build_ledger_row_carries_metrics_and_provenance() {
+  const report = aggregate_recall(
+    [
+      {category: "function_def", id: "F01", expected: 2, found_hits: 2},
+      {category: "call_site", id: "C01", expected: 2, found_hits: 1},
+    ],
+  )
+  const row = build_ledger_row(
+    report,
+    {commit: "deadbeefcafe", branch: "main", ts: "123.4", harn_version: "v0.8.86", host: "ci"},
+  )
+  assert(row.schema == ledger_schema(), "schema is stamped")
+  assert(row.commit == "deadbeefcafe" && row.harn_version == "v0.8.86", "provenance is carried")
+  assert(near(row.overall_recall, 0.75), "overall recall 3/4 lands on the row")
+  assert(near(row.symbol_def_recall, 1.0), "symbol_def recall 2/2 lands on the row")
+  assert(row.per_category["call_site"].recall == 0.5, "per-category breakdown is preserved")
+}
+
+pipeline test_ledger_dedup_upserts_on_commit_and_version() {
+  const a = {commit: "c1", harn_version: "v1", overall_recall: 0.5}
+  const a2 = {commit: "c1", harn_version: "v1", overall_recall: 0.9}
+  const b = {commit: "c2", harn_version: "v1", overall_recall: 0.7}
+  assert(ledger_dedup_key(a) == ledger_dedup_key(a2), "same (commit,version) shares a key")
+  assert(ledger_dedup_key(a) != ledger_dedup_key(b), "different commit yields a different key")
+  const deduped = dedup_ledger_rows([a, b, a2])
+  assert(len(deduped) == 2, "dedup collapses the repeated key")
+  const first = deduped.filter({ r -> r.commit == "c1" }).to_list()[0]
+  assert(near(first.overall_recall, 0.9), "dedup keeps the LAST-written occurrence")
+}
+
+pipeline test_ledger_roundtrip_and_upsert(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const ledger = path_join(dir, "index-health-ledger.ndjson")
+      const row1 = {schema: ledger_schema(), commit: "c1", harn_version: "v1", overall_recall: 0.6}
+      append_ledger_rows(harness.fs, ledger, [row1])
+      append_ledger_rows(harness.fs, ledger, [row1])
+      const read_back = read_ledger(harness.fs, ledger)
+      assert(len(read_back) == 1, "re-recording the same (commit,version) keeps one row")
+      const raw = harness.fs.read_text(ledger).trim().split("\n").to_list()
+      assert(len(raw) == 1, "upsert drops the prior matching row before append")
+      append_ledger_rows(
+        harness.fs,
+        ledger,
+        [{schema: ledger_schema(), commit: "c2", harn_version: "v1", overall_recall: 0.9}],
+      )
+      assert(len(read_ledger(harness.fs, ledger)) == 2, "a new commit appends a second trend point")
+    },
+  )
+}
+
+pipeline test_recall_trend_reports_latest_delta_and_extent() {
+  const rows = [
+    {commit: "c1", overall_recall: 0.8},
+    {commit: "c2", overall_recall: 0.78},
+    {commit: "c3", overall_recall: 0.82},
+  ]
+  const trend = recall_trend(rows)
+  assert(trend.points == 3, "trend counts all rows")
+  assert(near(trend.latest, 0.82), "latest is the last row")
+  assert(near(trend.previous, 0.78), "previous is the second-to-last row")
+  assert(near(trend.delta, 0.04), "delta is latest minus previous")
+  assert(near(trend.min, 0.78) && near(trend.max, 0.82), "min/max span the trend")
+}
+
+pipeline test_recall_trend_empty_and_single() {
+  const empty = recall_trend([])
+  assert(empty.points == 0 && empty.latest == nil, "empty ledger has no trend point")
+  const single = recall_trend([{commit: "c1", overall_recall: 0.5}])
+  assert(single.points == 1 && near(single.latest, 0.5), "single point reports latest")
+  assert(single.previous == nil && single.delta == nil, "single point has no delta")
+}

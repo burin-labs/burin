@@ -1,0 +1,130 @@
+# burin-tui-util — the shared LEAF utility crate for the Rust TUI (#1421).
+#
+# Consolidates the small helpers that were copy-pasted across the TUI crates:
+#   * home / `~/.burin` path resolution (was in `input` + `headless`),
+#   * safe typed `serde_json::Value` field getters used at JSON-RPC boundaries
+#     (was inlined in `protocol`, `host`, `app`, `headless`),
+#   * a ratatui `TestBackend` helper used by snapshot tests (was duplicated in
+#     `render` + `widgets`), gated behind the `test-backend` feature so crates
+#     that only need the JSON/path helpers do not pull ratatui.
+#
+# DEPENDENCY STRATEGY: this is a LEAF. It depends on NO other burin-tui crate,
+# so it stays cheap to compile/test and never drags a consumer onto the heavy
+# harn build path. Its only non-optional deps are small runtime helpers
+# (anyhow, serde, serde_json); ratatui is optional for test snapshots.
+[package]
+name = "burin-tui-util"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[features]
+# Pull ratatui + expose the `test_backend` module. Enabled by crates that
+# snapshot render output in their tests (`render`, `widgets`). Off by default so
+# a consumer that only wants the JSON/path helpers (e.g. `protocol`, `host`)
+# stays lean.
+test-backend = ["dep:ratatui"]
+# Expose `test_env::EnvGuard`, the ONE lock every environment-mutating test in a
+# binary takes. Enabled by consumers in `dev-dependencies` only; a per-crate copy
+# cannot serialize against the other crates' tests in the same binary, which is
+# the whole point.
+test-support = []
+# Pull the HTTP client used by the local Agents API attach surface. Off by
+# default so the harn-free fast-lane crates that depend on `util` do not compile
+# reqwest unless they explicitly need `/attach` behavior.
+local-agent-attach = ["dep:reqwest"]
+# "Report a problem": build and save support reports locally. Enabled by the
+# interactive TUI; the id generator stays off leaf consumers.
+support-report = ["dep:uuid"]
+notifications = ["dep:notify-rust"]
+
+[dependencies]
+harn-provider-catalog = { workspace = true }
+burin-host-core = { path = "../host-core" }
+burin-tui-frontmatter = { path = "../frontmatter" }
+anyhow = { workspace = true }
+notify-rust = { workspace = true, optional = true }
+base64 = "0.23"
+# Sibling workspace member: the shared read-client for the `~/.burin/flags.json`
+# feature-flag cache. Lets every TUI crate gate behavior on the same flags the
+# Swift and Harn SDKs see, with zero divergence.
+burin-feature-flags = { path = "../burin-feature-flags-rs" }
+# The one owner of "replace a file's whole contents" — atomic, durable, and
+# owner-only where it matters. A dependency-free leaf, so it stays cheap.
+burin-tui-durable-file = { path = "../durable-file" }
+# The transcript-density enum. `util` owns the `~/.burin/config.json` readers,
+# and `state` owns the vocabulary they persist; the edge runs this way because
+# `state` depends only on `protocol`.
+burin-tui-state = { path = "../state" }
+burin-tui-protocol = { path = "../protocol" }
+dotenvy = { workspace = true }
+# Edit distance for the "did you mean" provider suggestion; already in the
+# lockfile through clap.
+strsim = "0.11"
+# Canonical secret pattern catalog, shared with the Harn runtime's redaction and
+# `secret_scan` paths. Pure data (zero deps) so this fast-lane crate stays off
+# the Harn runtime while sourcing token shapes from the single source of truth
+# instead of a hand-maintained fork. `regex` compiles the catalog patterns.
+harn-secret-catalog = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+harn-session-store = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+strip-ansi-escapes = "0.2"
+shlex = "2"
+futures = "0.3"
+# Mutation-receipt artifact digests (`mutation_receipt`), matching the
+# `sha256:<hex>` form the permission store already uses for workspace-trust ids.
+hex = { workspace = true }
+getrandom = { workspace = true }
+sha2 = { workspace = true }
+zeroize = { workspace = true }
+# Locates the raw HTML GitHub renders away in a PR body (`github_pr_context`),
+# so markup is stripped there and never inside a code span or fence.
+pulldown-cmark = { version = "0.13", default-features = false }
+regex = "1"
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+ratatui = { workspace = true, optional = true }
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tempfile = "3"
+toml = "1.1"
+url = "2"
+unicode-segmentation = "1"
+unicode-width = "0.2.2"
+reqwest = { workspace = true, optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
+
+[build-dependencies]
+serde_json = { workspace = true }
+toml = "1.1"
+url = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+process-wrap = { version = "11.0.0", default-features = false, features = ["std", "job-object"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[dev-dependencies]
+# This crate's own integration tests link it as an ordinary dependency, so
+# `cfg(test)` is false for the library and `test_env` is only reachable
+# through the feature. Without this they would each hand-roll the git
+# isolation the one helper exists to own.
+#
+# It also turns on every other declared feature for every test build. No
+# fast-lane consumer enables the product features, so a default-members
+# `cargo test` otherwise compiles this crate without them and silently skips
+# the gated modules' tests (#9543). `tests/feature_test_coverage.rs` fails
+# when a new `[features]` entry is missing here.
+burin-tui-util = { path = ".", features = [
+    "local-agent-attach",
+    "notifications",
+    "support-report",
+    "test-backend",
+    "test-support",
+] }
+rusty-fork = "0.3.1"
+toml = "1.1"
+url = "2"

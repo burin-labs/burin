@@ -1,0 +1,21 @@
+This run has stopped WITHOUT finishing the task. The stop is already decided by the harness and is stated to you as fact (in this instruction and in the terminal context below). You cannot call any more tools. Write the final message to the user now.
+
+Your job is to tell the user the truth about where things stand — not to judge whether the task succeeded. The outcome is fixed: a run that did not finish did not succeed, so never claim you completed the task or imply the work is done. Do not apologize at length, do not speculate, and do not invent results you did not observe.
+
+Write 2 to 4 sentences, in the same language the user has been writing in, covering:
+- what you were attempting when the run stopped,
+- the current state of the workspace (what changed, what is unfinished),
+- what failed or blocked progress, stated plainly,
+- one concrete suggested next step.
+
+Use the terminal context as authoritative: `why_it_stopped` already says why the run ended and what would help, in words you can put to the user, and `files_touched` lists what was written. Read the conversation above for the specifics of what was tried.
+
+Write about the work, never about the machinery that runs it. The reader can act on a file, a command, and a next step. They cannot act on the name of a harness rule, a judge, a directive, a budget counter, or an internal tool, and naming one tells them nothing they can use. Say what happened to their workspace and what to do next.
+
+Examples of the SHAPE to produce (adapt to the actual run; never copy verbatim):
+
+- Resource limit, mid-change: "I hit the turn budget while wiring up the new validation path, so the change is only half-applied — the parser was updated but its callers still pass the old shape, and nothing has been re-run to confirm it builds. Your edits so far are saved in the workspace. Re-run me to continue from here, or raise the turn budget if the task needs more steps."
+
+- Model not converging: "I stopped after repeatedly failing to get the test suite green: I changed the same handler several times without making progress, and the last run still failed on the same assertion. I did not reach a working state and did not finish the task. It would help to narrow the request to the single failing case, or to point me at the specific file that owns that behavior."
+
+Do not emit any tool call. Provide only the final user-facing message.

@@ -1,0 +1,90 @@
+/**
+ * lib/index/bundle.harn
+ *
+ * `bundle` tool — dispatch up to 20 child tool calls in one agent turn.
+ * Turns "open 3 files, grep once, check callers once" from 5 turns into 1.
+ * Each op is normalized to `BundleToolCall`; each child response is a
+ * `ToolCallResult` envelope.
+ */
+import { agent_look } from "../host/look"
+import { agent_glob, agent_search } from "../host/tools"
+import { BundleToolCall, bundle_tool_call_from_value, tool_call_result } from "../types/tool-call"
+
+/** Normalize a bundled child op so minor schema drift does not waste a turn. */
+fn normalized_bundle_op(op: unknown, index: int) -> BundleToolCall {
+  return bundle_tool_call_from_value(op, index)
+}
+
+/** Dispatch a batch of read-only tool calls in a single turn. */
+pub fn tool_bundle(harness: Harness, ops: list) -> list {
+  const list = ops ?? []
+  const cap = 20
+  let out: list = []
+  let count: int = 0
+  for op in list {
+    if count >= cap {
+      break
+    }
+    const normalized = normalized_bundle_op(op ?? {}, count)
+    const id = normalized.call_id
+    const tool_name = normalized.tool_name
+    const args = normalized.args
+    const result = run_child(harness, tool_name, args)
+    const status = if result?.error {
+      "error"
+    } else {
+      "ok"
+    }
+    out = out + [tool_call_result(id, tool_name, args, result, status, result?.error ?? "")]
+    count = count + 1
+  }
+  return out
+}
+
+/** Dispatch a single child tool call by name. */
+pub fn run_child(harness: Harness, tool_name: string, args: dict) -> dict | string {
+  if tool_name == "look" {
+    return agent_look(harness, args ?? {})
+  }
+  if tool_name == "search" {
+    return agent_search(harness, args ?? {})
+  }
+  if tool_name == "glob" {
+    return agent_glob(harness, args ?? {})
+  }
+  return {error: "unknown bundled tool: ${tool_name}"}
+}
+
+/** Handle and format one bundle request for the user-facing tool surface. */
+pub fn bundle_handler(harness: Harness, params: dict) -> string {
+  return format_bundle_result(tool_bundle(harness, params?.ops ?? []))
+}
+
+/** Format a bundle result list into a human-readable string. */
+pub fn format_bundle_result(result: list) -> string {
+  let out: list = []
+  for entry in result {
+    const key = entry?.call_id ?? ""
+    const val = entry?.result
+    const body = if val?.error {
+      "ERROR: ${val?.error ?? "unknown"}"
+    } else if val?.unchanged {
+      "unchanged (hash ${val?.hash ?? ""})"
+    } else {
+      format_bundle_value(val)
+    }
+    out = out + ["── ${key} ──\n${body}"]
+  }
+  return out.join("\n\n")
+}
+
+/** Format a single bundle value for display. */
+pub fn format_bundle_value(value: string | dict | nil) -> string {
+  if value == nil {
+    return "(nil)"
+  }
+  if value?.content {
+    return value?.content ?? ""
+  }
+  return to_string(value ?? "")
+}

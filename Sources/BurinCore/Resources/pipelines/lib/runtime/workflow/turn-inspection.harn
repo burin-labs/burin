@@ -1,0 +1,410 @@
+import { agent_tool_batch_disposition_receipt_schema } from "std/agent/events"
+import { required_session_verify_command_from_input } from "../../agent/session_goal"
+import { SEMANTIC_WRITE_TOOL_NAMES } from "../../host/precise-edit-tools"
+import { host_pipeline_input } from "../../host/runtime"
+import {
+  tool_command_normalize,
+  tool_command_satisfies_declared,
+  tool_result_command_header,
+  tool_result_is_codemod_apply,
+  tool_result_is_successful_write,
+  tool_result_post_edit_check_from_record,
+} from "../../tools/result-classify"
+import {
+  tool_result_command_status_from_record,
+  tool_result_run_outcome_from_record,
+} from "../../tools/run-result-classify"
+import { workflow_result_text } from "./task-rendering"
+
+/**
+ * lib/runtime/workflow/turn-inspection.harn
+ *
+ * Pure per-turn inspection helpers shared across workflow stage policies.
+ * Every function here is a side-effect-free reader over the post-turn `info`
+ * dict (tool results/calls, successful-tool names, assistant text) plus the
+ * host pipeline input; none touch the session store or emit feedback. They
+ * answer "what happened this turn" questions — did a write land, did a tool
+ * fail in-band, did the configured verification command pass — so the stateful
+ * stage-policy callbacks can stay focused on advancement decisions.
+ */
+/** Return the trimmed verification command configured for this run, if any. */
+pub fn configured_verification_command(
+  harness: {env: HarnessEnv, agent: HarnessAgent},
+  session_id: string = "",
+) -> string {
+  return required_session_verify_command_from_input(
+    harness.agent,
+    host_pipeline_input(harness.env) ?? {},
+    to_string(session_id ?? "").trim(),
+  )
+}
+
+pub fn command_from_value(value: any) -> string {
+  if type_of(value) == "dict" {
+    return to_string(value?.command ?? "").trim()
+  }
+  if type_of(value) == "string" {
+    const parsed = try {
+      json_parse(to_string(value ?? "").trim())
+    } catch {
+      nil
+    }
+    if type_of(parsed) == "dict" {
+      return to_string(parsed?.command ?? "").trim()
+    }
+  }
+  return ""
+}
+
+pub fn run_command_from_text(value: any) -> string {
+  const parsed = tool_result_command_header(to_string(value ?? ""))
+  return to_string(parsed?.command ?? "").trim()
+}
+
+pub fn run_command_from_record(record: dict) -> string {
+  const outcome = tool_result_run_outcome_from_record(record)
+  if outcome.command {
+    return outcome.command.trim()
+  }
+  const direct = to_string(record?.command ?? "").trim()
+  if direct != "" {
+    return direct
+  }
+  for value in [
+    record?.args,
+    record?.arguments,
+    record?.tool_args,
+    record?.input,
+    record?.raw_input,
+    record?.function?.arguments,
+  ] {
+    const command = command_from_value(value)
+    if command != "" {
+      return command
+    }
+  }
+  return run_command_from_text(workflow_result_text(record))
+}
+
+pub fn turn_attempted_run_command(harness: Harness, info: dict, command: string) -> bool {
+  const expected = tool_command_normalize(command)
+  if expected == "" {
+    return false
+  }
+  for result in info?.tool_results ?? [] {
+    if (result?.tool_name ?? "") == "run"
+      && tool_command_satisfies_declared(harness, run_command_from_record(result), expected) {
+      return true
+    }
+  }
+  for call in info?.tool_calls ?? [] {
+    const name = call?.tool_name ?? call?.name ?? call?.function?.name ?? ""
+    if name == "run"
+      && tool_command_satisfies_declared(harness, run_command_from_record(call), expected) {
+      return true
+    }
+  }
+  for call in info?.parsed_tool_calls ?? [] {
+    const name = call?.tool_name ?? call?.name ?? call?.function?.name ?? ""
+    if name == "run"
+      && tool_command_satisfies_declared(harness, run_command_from_record(call), expected) {
+      return true
+    }
+  }
+  // Structured tool_results / tool_calls / parsed_tool_calls are authoritative.
+  // Do not scrape last_assistant_text for `run(` — that misses `run (` and the
+  // JSON `<tool_call>` form, and can false-match prose that merely mentions the
+  // command (bc#5261).
+  return false
+}
+
+/** Commands explicitly deferred behind a successful mutation, without execution overrides. */
+pub fn turn_deferred_verification_commands(info: dict, active_command: string) -> list<string> {
+  let commands: list<string> = []
+  for result in info?.tool_results ?? [] {
+    const receipt = result?.dispatch_receipt
+    const name = to_string(result?.tool_name ?? "")
+    const id = to_string(result?.tool_call_id ?? "")
+    const args = result?.arguments
+    if result?.status != "deferred"
+      || !schema_is(receipt, agent_tool_batch_disposition_receipt_schema())
+      || receipt?.disposition != "deferred"
+      || receipt?.reason != "effect_phase_boundary"
+      || receipt?.phase != "process_verification"
+      || receipt?.selected_phase != "mutation"
+      || !id
+      || receipt?.tool_call_id != id
+      || receipt?.tool_name != name
+      || type_of(args) != "dict" {
+      continue
+    }
+    if name == "run" && type_of(args?.command) == "string"
+      && keys(args).all({ key -> ["command", "reason"].contains(key) }) {
+      const command = args.command.trim()
+      if command {
+        commands = commands + [command]
+      }
+    } else if name == "verify" && len(keys(args)) == 0 && active_command.trim() {
+      commands = commands + [active_command.trim()]
+    }
+  }
+  return commands
+}
+
+fn verification_run_result_with_status(
+  harness: Harness,
+  info: dict,
+  verify_command: string,
+  status: string,
+) -> dict? {
+  const expected = to_string(status ?? "").trim().lower()
+  const declared = tool_command_normalize(verify_command)
+  if expected == "" || declared == "" {
+    return nil
+  }
+  for result in info?.tool_results ?? [] {
+    const tool_name = to_string(result?.tool_name ?? "")
+    if tool_name != "run" && tool_name != "verify" {
+      continue
+    }
+    const body = workflow_result_text(result).trim()
+    if tool_result_command_status_from_record(result, body) != expected {
+      continue
+    }
+    if tool_name == "verify" {
+      return result
+    }
+    const result_command = run_command_from_record(result)
+    if result_command != "" {
+      if tool_command_satisfies_declared(harness, result_command, declared) {
+        return result
+      }
+      // The result names a concrete command that is not the declared verifier;
+      // it must not cross-pair its status onto the verifier.
+      continue
+    }
+    // Provider-style tool calls carry the command as JSON arguments on the
+    // tool_call, not the result record. Fall back to the turn-wide command
+    // source only when the result itself is command-less.
+    if turn_attempted_run_command(harness, info, verify_command) {
+      return result
+    }
+  }
+  return nil
+}
+
+pub fn turn_has_verification_run_result_status(
+  harness: Harness,
+  info: dict,
+  verify_command: string,
+  status: string,
+) -> bool {
+  return verification_run_result_with_status(harness, info, verify_command, status) != nil
+}
+
+/**
+ * Return the model-visible body from this turn's matching failed verifier.
+ * Matching and status classification share the same owner as the boolean gate,
+ * so recovery feedback cannot cross-pair output from an unrelated command.
+ */
+pub fn failed_verification_run_result_text(
+  harness: Harness,
+  info: dict,
+  verify_command: string,
+) -> string {
+  const result = verification_run_result_with_status(harness, info, verify_command, "failed")
+  return if result == nil {
+    ""
+  } else {
+    workflow_result_text(result ?? {}).trim()
+  }
+}
+
+/** The matching failed result, including any structured verifier evidence. */
+pub fn failed_verification_run_result(harness: Harness, info: dict, command: string) -> dict? {
+  return verification_run_result_with_status(harness, info, command, "failed")
+}
+
+pub fn turn_has_successful_configured_verification_result(harness: Harness, info: dict) -> bool {
+  const verify_command = configured_verification_command(
+    pick(harness, ["env", "agent"]),
+    to_string(info?.session_id ?? info?.turn?.session_id ?? ""),
+  )
+  if !verify_command {
+    return false
+  }
+  return turn_has_verification_run_result_status(harness, info, verify_command, "succeeded")
+}
+
+pub fn tool_result_indicates_codemod_apply(harness: Harness, result: dict) -> bool {
+  if (result?.tool_name ?? "") != "run_codemod" {
+    return false
+  }
+  if (result?.status ?? "") == "error" || (result?.rejected ?? false) {
+    return false
+  }
+  const payload = result?.result ?? result?.raw_output ?? {}
+  if type_of(payload) == "dict" {
+    if payload?.dry_run ?? false {
+      return false
+    }
+    const applied_count = to_int(payload?.summary?.applied) ?? 0
+    return payload?.status == "applied" || applied_count > 0
+  }
+  return tool_result_is_codemod_apply(harness, workflow_result_text(result))
+}
+
+/**
+ * Return true when the current turn includes a command-verification tool result
+ * whose command outcome matches `status`.
+ *
+ * Typed-first. A post-turn tool-result record carries the `run`/`verify` producer's
+ * own `run_outcome`, so this reads the status the command runner actually reported
+ * rather than prefix-matching the `Command <word> (exit N)` header the same pipeline
+ * rendered from it. The rendered text stays the fallback for replayed turns and
+ * pre-envelope fixtures.
+ *
+ * This is a high-authority boundary: the generic-success
+ * gate and the verifier-state cut rule both decide from it.
+ */
+pub fn turn_has_run_result_status(info: dict, status: string) -> bool {
+  const expected = to_string(status ?? "").trim().lower()
+  guard expected else {
+    return false
+  }
+  for result in info?.tool_results ?? [] {
+    const tool_name = result?.tool_name ?? ""
+    if tool_name != "run" && tool_name != "verify" {
+      continue
+    }
+    const text = workflow_result_text(result).trim()
+    if tool_result_command_status_from_record(result, text) == expected {
+      return true
+    }
+  }
+  return false
+}
+
+/** Return true when the current turn made a substantive workspace write. */
+pub fn turn_has_successful_write(harness: Harness, info: dict) -> bool {
+  let saw_direct_write_result_body = false
+  for result in info?.tool_results ?? [] {
+    const tool_name = result?.tool_name ?? ""
+    const kind = result?.kind ?? ""
+    const text = workflow_result_text(result).trim()
+    if (["edit", "scaffold"] + SEMANTIC_WRITE_TOOL_NAMES).contains(tool_name) && text != "" {
+      saw_direct_write_result_body = true
+    }
+    const mutation_status = to_string(result?.mutation_status ?? "")
+    if (["edit", "delete", "scaffold"] + SEMANTIC_WRITE_TOOL_NAMES).contains(tool_name) {
+      if mutation_status == "applied" {
+        return true
+      }
+      if mutation_status == "not_applied" {
+        saw_direct_write_result_body = true
+        continue
+      }
+    }
+    if tool_result_is_successful_write(harness, tool_name, kind, text) {
+      return true
+    }
+    if tool_result_indicates_codemod_apply(harness, result) {
+      return true
+    }
+  }
+  if !saw_direct_write_result_body {
+    for tool_name in info?.successful_tool_names ?? [] {
+      if ["edit", "delete", "scaffold"].contains(tool_name ?? "") {
+        return true
+      }
+    }
+    if len(info?.successful_tool_names ?? []) == 0 && len(info?.tool_results ?? []) == 0 {
+      for tool_name in info?.tool_names ?? [] {
+        if ["edit", "delete", "scaffold"].contains(tool_name ?? "") {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * Return true when a write this turn came back with a post-edit check that
+ * requires a repair turn before verification is meaningful — blocking
+ * diagnostics, or a diff-sanity advisory.
+ *
+ * The edit result already tells the model "fix this diagnostic next" in that
+ * case, so post-turn steering must not answer with "run verify next, and do
+ * not read or edit until you have its output": the two directives are mutually
+ * exclusive and a model that tries to obey both stops emitting tool calls
+ * altogether. `needs_next_turn_before_verify` is the flag the edit path already
+ * computes for exactly this decision; this reader is what lets the post-turn
+ * stage see it, since the existing consumer is scoped to the same turn.
+ */
+pub fn turn_has_pending_post_edit_repair(harness: Harness, info: dict) -> bool {
+  for result in info?.tool_results ?? [] {
+    const tool_name = to_string(result?.tool_name ?? "")
+    if !["edit", "scaffold"].contains(tool_name) {
+      continue
+    }
+    const check = tool_result_post_edit_check_from_record(
+      harness,
+      result,
+      workflow_result_text(result),
+    )
+    if check.needs_next_turn_before_verify ?? false {
+      return true
+    }
+  }
+  return false
+}
+
+fn turn_push_tool_name(names: list, value: unknown) -> list {
+  const name = to_string(value ?? "").trim()
+  if name == "" || names.contains(name) {
+    return names
+  }
+  return names + [name]
+}
+
+/**
+ * Return the tool names observed for this turn in call/result order.
+ *
+ * Harn's live post-turn payload may omit `tool_names` while still carrying
+ * `successful_tool_names`, `rejected_tool_names`, or `tool_results`. Policies
+ * should use this helper when they mean "a tool was attempted" rather than
+ * binding themselves to one transient envelope shape.
+ */
+pub fn turn_observed_tool_names(info: dict) -> list {
+  let names = []
+  for source in [
+    info?.tool_names ?? [],
+    info?.successful_tool_names ?? [],
+    info?.rejected_tool_names ?? [],
+  ] {
+    for name in source {
+      names = turn_push_tool_name(names, name)
+    }
+  }
+  for result in info?.tool_results ?? [] {
+    names = turn_push_tool_name(names, result?.tool_name ?? result?.name ?? "")
+  }
+  for call in info?.tool_calls ?? [] {
+    names = turn_push_tool_name(names, call?.tool_name ?? call?.name ?? call?.function?.name ?? "")
+  }
+  for call in info?.parsed_tool_calls ?? [] {
+    names = turn_push_tool_name(names, call?.tool_name ?? call?.name ?? call?.function?.name ?? "")
+  }
+  return names
+}
+
+/** Return true when the turn attempted any matching tool, regardless of success. */
+pub fn turn_attempted_tool(info: dict, tool_names: list) -> bool {
+  for tool_name in turn_observed_tool_names(info) {
+    if tool_names.contains(tool_name ?? "") {
+      return true
+    }
+  }
+  return false
+}

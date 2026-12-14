@@ -1,0 +1,24 @@
+import {
+  ReviewDiffInput,
+  review_diff_byte_count,
+  review_diff_input,
+} from "../../pipelines/lib/runtime/review-diff-completeness"
+
+/** The fixture owns a known complete source, unlike an absent host projection. */
+pub fn measured_review_diff_fields(whole: string, served: string? = nil) -> dict {
+  const prefix = served ?? whole
+  return {
+    diff: prefix,
+    full_diff: whole,
+    diff_completeness: {
+      status: whole == prefix ? "complete" : "truncated",
+      whole_bytes: review_diff_byte_count(whole),
+      served_bytes: review_diff_byte_count(prefix),
+      reason: "measured fixture source",
+    },
+  }
+}
+
+pub fn complete_review_diff(diff: string) -> ReviewDiffInput {
+  return review_diff_input(measured_review_diff_fields(diff))
+}

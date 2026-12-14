@@ -1,0 +1,716 @@
+// lib/tools/rename-symbol.harn
+//
+// The `rename_symbol` agent tool: a thin Burin host adapter over harn-hostlib's
+// `hostlib_code_index_rename_symbol` builtin (#2508). Harn owns the whole rename:
+// its language-server backend, the completion it runs after the server's edit,
+// the syntax-tree fallback, shadow detection, and all-or-nothing writes. This
+// file only:
+//
+//   1. validates + normalizes the flat tool args into the builtin's wire shape,
+//   2. ensures the workspace index is built, dispatches the builtin, and
+//   3. formats the tagged response into one model-facing dict whose `message`
+//      tells the model what happened and (on any non-applied result) what to do
+//      next. It NEVER silently no-ops: every result tag yields a clear message.
+//
+// Capability-gated on the broad coding surface in
+// lib/runtime/tool-surface-gates.harn::with_structural_rename_tool (the retired
+// `agent.structural_rename_tool` flag is no longer a gate).
+import { ToolRegistry } from "std/tools"
+import {
+  CodeIndexRenameCandidate,
+  CodeIndexRenameConflict,
+  CodeIndexRenameEdit,
+  CodeIndexRenameNoWriteRefusalTag,
+  CodeIndexRenameResult,
+  CodeIndexRenameTouchedFile,
+  host_codeindex_ensure_initialised,
+  host_codeindex_rename_symbol,
+} from "../host/codeindex"
+import { withheld_precise_edit_refusal } from "../host/precise-edit-tools"
+import {
+  host_fs_cache_invalidate_all,
+  host_record_session_edit,
+  host_resolve_workspace_path,
+} from "../host/workspace"
+import { as_dict } from "../types/coerce"
+import {
+  TOOL_HANDLER_OUTPUT_SCHEMA,
+  ToolHandlerDispatchResult,
+  ToolHandlerMutation,
+  tool_handler_completed,
+  tool_handler_envelope,
+} from "../types/tool-handler-result"
+import { applied_edit_changed_paths } from "./edit-dispatch-result"
+import {
+  precise_edit_proof_request,
+  precise_edit_proof_result,
+  precise_edit_result_text,
+} from "./precise-edit-proof"
+
+const VALID_SCOPES: list = ["file", "module", "workspace"]
+
+/** A structured error result (never throws) so the model always gets guidance. */
+fn rename_error(message: string) -> dict {
+  return {ok: false, status: "error", applied: false, message: message}
+}
+
+/** First non-empty trimmed string among the candidate keys, else "". */
+fn first_arg(params: dict, keys: list) -> string {
+  for key in keys {
+    const value = to_string(params[key] ?? "").trim()
+    if value != "" {
+      return value
+    }
+  }
+  return ""
+}
+
+/** First positive integer among candidate keys, accepting numeric strings. */
+fn positive_int_arg(params: dict, keys: list) -> int {
+  for key in keys {
+    const value = params[key]
+    if type_of(value) == "int" && value >= 1 {
+      return value
+    }
+    const parsed = to_int(to_string(value ?? "").trim()) ?? 0
+    if parsed >= 1 {
+      return parsed
+    }
+  }
+  return 0
+}
+
+/**
+ * Build the builtin's `symbol_ref` dict from flat params. `name` + `path` are
+ * required by the builtin; `line` (1-based) and `kind` (Function|Type|Module)
+ * are optional disambiguators passed straight through when present.
+ */
+fn build_symbol_ref(symbol: string, path: string, params: dict) -> dict {
+  let ref: dict = {name: symbol, path: path}
+  const line = positive_int_arg(params, ["line", "symbol_line"])
+  if line >= 1 {
+    ref = ref + {line: line}
+  }
+  const kind = to_string(params?.kind ?? "").trim()
+  if kind != "" {
+    ref = ref + {kind: kind}
+  }
+  return ref
+}
+
+/** Render the touched-file paths as a compact, comma-joined list. */
+fn touched_paths(files: list<CodeIndexRenameTouchedFile>) -> string {
+  const paths = files.map({ entry -> entry.path }).filter({ path -> path != "" }).to_list()
+  return join(paths, ", ")
+}
+
+/** Render shadow-conflict sites as `path:row:col` hints. */
+fn conflict_sites(conflicts: list<CodeIndexRenameConflict>) -> string {
+  const sites = conflicts.map(
+    { c -> "${c.path}:${to_string((c.row ?? 0) + 1)}:${to_string((c.col ?? 0) + 1)}" },
+  )
+    .to_list()
+  return join(sites, ", ")
+}
+
+/** Render ambiguous-symbol candidates as `path:line (kind)` hints. */
+fn candidate_sites(candidates: list<CodeIndexRenameCandidate>) -> string {
+  const sites = candidates.map(
+    { candidate -> "${candidate.path}:${to_string(candidate.line)} (${candidate.kind})" },
+  )
+    .to_list()
+  return join(sites, ", ")
+}
+
+/** Table rows beyond this cap collapse to `+N more in path` lines. */
+const SITE_TABLE_ROW_CAP = 40
+
+/** Each side of a table row is trimmed and clipped to this many characters. */
+const SITE_LINE_CAP = 90
+
+/** Same-name mentions the engine left alone are listed up to this many. */
+const LEFT_UNCHANGED_CAP = 8
+
+/** One rewritten line: where it is and what it read before and after. */
+pub type RenameSiteRow = {path: string, line: int, before: string, after: string}
+
+fn clip_site_text(text: string) -> string {
+  const trimmed = text.trim()
+  if len(trimmed) <= SITE_LINE_CAP {
+    return trimmed
+  }
+  return trimmed.substring(0, SITE_LINE_CAP) + "…"
+}
+
+/**
+ * The other version of one source line. `current` is the line as read from
+ * disk; `edits` are that row's edits in ascending column order, with columns in
+ * the pre-write line. `current_is_after` is true once the rename has written.
+ * Returns nil unless every edit span matches the text it claims, so a
+ * non-ASCII line or a stale read degrades to a one-sided row, never a wrong one.
+ */
+fn counterpart_line(
+  current: string,
+  edits: list<CodeIndexRenameEdit>,
+  current_is_after: bool,
+) -> string? {
+  let out = ""
+  let pos = 0
+  let shift = 0
+  for edit in edits {
+    const col = edit.start_col
+    if col == nil || edit.start_row != edit.end_row {
+      return nil
+    }
+    const present = current_is_after ? edit.after : edit.before
+    const swapped = current_is_after ? edit.before : edit.after
+    const at = col + shift
+    if at < pos || at + len(present) > len(current)
+      || current.substring(at, at + len(present)) != present {
+      return nil
+    }
+    out = out + current.substring(pos, at) + swapped
+    pos = at + len(present)
+    if current_is_after {
+      shift = shift + len(edit.after) - len(edit.before)
+    }
+  }
+  return out + current.substring(pos, len(current))
+}
+
+/** `items` with `value` inserted before the first item whose key exceeds the value's. */
+fn insert_ordered(items: list, value: any, key: any) -> list {
+  let out: list = []
+  let placed = false
+  for item in items {
+    if !placed && key(value) < key(item) {
+      out = out + [value]
+      placed = true
+    }
+    out = out + [item]
+  }
+  return placed ? out : out + [value]
+}
+
+/** One rewritten line's edits, grouped by row in ascending row, then column, order. */
+fn edits_by_row(edits: list<CodeIndexRenameEdit>) -> list<list<CodeIndexRenameEdit>> {
+  let by_row: dict = {}
+  let rows: list<int> = []
+  for edit in edits {
+    const row = edit.start_row ?? 0
+    if by_row[to_string(row)] == nil {
+      rows = insert_ordered(rows, row, { value -> value })
+    }
+    by_row = by_row
+      + {
+        [to_string(row)]: insert_ordered(
+          by_row[to_string(row)] ?? [],
+          edit,
+          { entry -> entry.start_col ?? 0 },
+        ),
+      }
+  }
+  return rows.map({ row -> by_row[to_string(row)] }).to_list()
+}
+
+/**
+ * One row per rewritten line, in file then line order, plus how many further
+ * rows each file would add past `row_cap`. `sources` maps a touched path to its
+ * text as it is on disk now (after an apply, before a preview). A path without
+ * source text yields identifier-only rows.
+ */
+pub fn rename_site_rows(
+  files: list<CodeIndexRenameTouchedFile>,
+  sources: dict,
+  applied: bool,
+  row_cap: int = SITE_TABLE_ROW_CAP,
+) -> {rows: list<RenameSiteRow>, overflow: list<{path: string, count: int}>} {
+  let rows: list<RenameSiteRow> = []
+  let overflow: list<{path: string, count: int}> = []
+  for file in files {
+    const grouped = edits_by_row(file.edits)
+    const room = row_cap - len(rows)
+    if len(grouped) > room {
+      overflow = overflow + [{path: file.path, count: len(grouped) - max(room, 0)}]
+    }
+    const text = sources[file.path]
+    const lines = type_of(text) == "string" ? text.split("\n") : []
+    for edits in grouped.take(max(room, 0)) {
+      const first = edits[0]
+      const row = first.start_row ?? 0
+      const current = row < len(lines) ? lines[row] : nil
+      const other = if current == nil {
+        nil
+      } else {
+        counterpart_line(current, edits, applied)
+      }
+      let before = first.before
+      let after = first.after
+      if current != nil && other != nil {
+        before = applied ? other : current
+        after = applied ? current : other
+      } else if current != nil {
+        before = applied ? "" : current
+        after = applied ? current : ""
+      }
+      rows = rows
+        + [
+          {
+            path: file.path,
+            line: row + 1,
+            before: clip_site_text(before),
+            after: clip_site_text(after),
+          },
+        ]
+    }
+  }
+  return {rows: rows, overflow: overflow}
+}
+
+/** A compact `path:line  before  ->  after` table with a per-file overflow line. */
+fn render_site_table(
+  table: {rows: list<RenameSiteRow>, overflow: list<{path: string, count: int}>},
+  heading: string,
+) -> string {
+  if len(table.rows) == 0 {
+    return ""
+  }
+  let out = [heading]
+  for row in table.rows {
+    const body = if row.before == "" {
+      row.after
+    } else if row.after == "" {
+      row.before
+    } else {
+      "${row.before}  ->  ${row.after}"
+    }
+    out = out + ["${row.path}:${to_string(row.line)}  ${body}"]
+  }
+  for entry in table.overflow {
+    out = out + ["+${to_string(entry.count)} more in ${entry.path}"]
+  }
+  return join(out, "\n")
+}
+
+/**
+ * Same-name mentions the engine reports it deliberately left alone: the proof's
+ * preserved sites and the backend's warnings. Absent evidence renders nothing,
+ * and the count line appears only when the engine measured it.
+ */
+fn render_left_unchanged(raw: CodeIndexRenameResult, symbol: string) -> string {
+  let entries: list<string> = []
+  let remaining: int? = nil
+  const preserved = raw.proof?.preserved
+  if preserved != nil && preserved.status == "checked" {
+    remaining = preserved.site_count
+    for site in preserved.sites {
+      entries = entries + ["${site.path}:${to_string(site.line)} (${site.reason})"]
+    }
+  }
+  for warning in raw.warnings {
+    entries = entries + [warning]
+  }
+  let out: list<string> = []
+  if len(entries) > 0 {
+    const shown = entries.take(LEFT_UNCHANGED_CAP)
+    const more = len(entries) - len(shown)
+    const tail = more > 0 ? "; +${to_string(more)} more" : ""
+    out = out + ["Left unchanged: ${join(shown, "; ")}${tail}"]
+  }
+  if remaining != nil {
+    out = out
+      + [
+        "Remaining mentions of `${symbol}` the engine knows about: ${to_string(remaining)}${remaining > 0 ? ", all left unchanged" : ""}.",
+      ]
+  }
+  return join(out, "\n")
+}
+
+/** The model-facing table, left-unchanged list, and remaining-count line. */
+fn render_rename_detail(
+  raw: CodeIndexRenameResult,
+  symbol: string,
+  sources: dict,
+  heading: string,
+) -> string {
+  const table = rename_site_rows(raw.touched_files, sources, !raw.dry_run)
+  const parts = [render_site_table(table, heading), render_left_unchanged(raw, symbol)].filter(
+    { part -> part != "" },
+  )
+    .to_list()
+  return join(parts, "\n")
+}
+
+/** Read the touched files that feed the first table rows; unreadable files are skipped. */
+fn rename_site_sources(harness: Harness, files: list<CodeIndexRenameTouchedFile>) -> dict {
+  let sources: dict = {}
+  let budget = SITE_TABLE_ROW_CAP
+  for file in files {
+    if budget <= 0 {
+      break
+    }
+    budget = budget - len(file.edits)
+    const text: string? = try {
+      harness.fs.read_text(host_resolve_workspace_path(harness, file.path))
+    } catch {
+      nil
+    }
+    if text != nil {
+      sources = sources + {[file.path]: text}
+    }
+  }
+  return sources
+}
+
+/**
+ * Map the builtin's tagged response into a single model-facing dict. The `ok`
+ * flag and `message` are the load-bearing fields; the structured `touched_files`
+ * / `conflicts` / `match_count` ride along for any caller that wants them.
+ */
+pub fn format_rename_symbol_result(
+  raw: CodeIndexRenameResult,
+  symbol: string,
+  new_name: string,
+  scope: string,
+  sources: dict = {},
+) -> dict {
+  const tag = raw.result
+  const base = {
+    symbol: symbol,
+    new_name: new_name,
+    scope: scope,
+    touched_files: raw.touched_files,
+    conflicts: raw.conflicts,
+    match_count: raw.match_count,
+    details: raw.details,
+    language_server_fallback: raw.language_server_fallback,
+  }
+  if tag == "applied" {
+    const applied = raw.applied
+    const file_count = len(raw.touched_files)
+    const occ = to_string(raw.match_count)
+    const paths = touched_paths(raw.touched_files)
+    if raw.dry_run {
+      return base
+        + {
+          ok: true,
+          status: "dry_run",
+          applied: false,
+          message: join(
+            [
+              "dry_run: renaming `${symbol}` → `${new_name}` (scope ${scope}) would rewrite ${occ} occurrence(s) across ${to_string(file_count)} file(s): ${paths}. Re-run without dry_run to apply.",
+              render_rename_detail(
+                raw,
+                symbol,
+                sources,
+                "Preview, nothing written (file:line  now  ->  after rename):",
+              ),
+            ]
+              .filter({ part -> part != "" })
+              .to_list(),
+            "\n",
+          ),
+        }
+    }
+    if !applied {
+      // Pre-flight passed but at least one write failed to persist.
+      return base
+        + {
+          ok: false,
+          status: "partial",
+          applied: false,
+          message:
+            "rename of `${symbol}` → `${new_name}` partially applied; some files failed to persist. See failed_paths_with_reasons and retry or fall back to `edit`.",
+          failed_paths: raw.failed_paths_with_reasons,
+        }
+    }
+    return base
+      + {
+        ok: true,
+        status: "applied",
+        applied: true,
+        message: join(
+          [
+            "Renamed `${symbol}` → `${new_name}` (scope ${scope}) across ${to_string(file_count)} file(s): ${paths}. ${occ} reference(s) changed. Verify with the build/test command.",
+            render_rename_detail(
+              raw,
+              symbol,
+              sources,
+              "Changed lines (file:line  before  ->  after):",
+            ),
+          ]
+            .filter({ part -> part != "" })
+            .to_list(),
+          "\n",
+        ),
+      }
+  }
+  if tag == "conflict" {
+    return base
+      + {
+        ok: false,
+        status: "shadow_conflict",
+        applied: false,
+        message:
+          "Rename aborted (no files changed): `${new_name}` already exists as an identifier and the rename would shadow it at ${conflict_sites(raw.conflicts)}. Choose a different `new_name`.",
+      }
+  }
+  if tag == "no_match" {
+    return base
+      + {
+        ok: false,
+        status: "not_found",
+        applied: false,
+        message:
+          "No symbol named `${symbol}` resolved against the indexed graph for path `${scope}`. Confirm the symbol name and the `path` of the file where it is DEFINED (use `search`/`look` to ground it), or pass `line`/`kind` to pin it. ${raw.details}",
+      }
+  }
+  if tag == "ambiguous_symbol" {
+    return base
+      + {
+        ok: false,
+        status: "ambiguous",
+        applied: false,
+        message: "Rename aborted (no files changed): `${symbol}` could not be resolved safely. Candidate locations: ${candidate_sites(raw.ambiguous_candidates)}. ${raw.details}"
+          + if raw.language_server_fallback == nil {
+            ""
+          } else {
+            " The language server, which tells same-named declarations apart, did not answer: ${raw.language_server_fallback}."
+          },
+      }
+  }
+  if tag == "invalid_identifier" {
+    return base
+      + {
+        ok: false,
+        status: "invalid_identifier",
+        applied: false,
+        message:
+          "`${new_name}` is not a valid identifier for the target language(s). Pick a name that starts with a letter or underscore and contains only identifier characters.",
+      }
+  }
+  if tag == "unsupported_language" {
+    return base
+      + {
+        ok: false,
+        status: "unsupported_language",
+        applied: false,
+        message:
+          "A file in scope uses a language without a rename identifier table. ${raw.details} Fall back to `edit` for this rename.",
+      }
+  }
+  if tag == "syntax_error" {
+    return base
+      + {
+        ok: false,
+        status: "syntax_error",
+        applied: false,
+        message:
+          "Rename aborted (no files changed): a rewritten file would not re-parse. ${raw.details} Fall back to `edit`.",
+      }
+  }
+  if schema_is(tag, schema_of(CodeIndexRenameNoWriteRefusalTag)) {
+    const message = if tag == "cancelled" {
+      "Rename stopped (no files changed): ${raw.details}"
+    } else {
+      "Rename refused (no files changed): ${raw.details}"
+    }
+    return base
+      + {ok: false, status: tag, applied: false, warnings: raw.warnings, message: message}
+  }
+  return base
+    + {
+      ok: false,
+      status: "error",
+      applied: false,
+      message: "rename_symbol could not run: ${raw.details}",
+    }
+}
+
+/**
+ * The `rename_symbol` tool handler. Validates the flat args, ensures the
+ * workspace code index is built, dispatches the harn-hostlib rename builtin, and
+ * returns one model-facing result dict.
+ */
+pub fn rename_symbol_handler(harness: Harness, raw_params: unknown) -> dict {
+  const withheld = withheld_precise_edit_refusal(harness, "rename_symbol")
+  if withheld != nil {
+    return rename_error(withheld)
+  }
+  const params = as_dict(raw_params)
+  const symbol = first_arg(params, ["symbol", "name", "old_name"])
+  const new_name = first_arg(params, ["new_name", "to", "rename_to"])
+  // Replace mode (#edit-precision): when `replacement_text` is supplied the
+  // builtin overwrites every true-identifier occurrence of `symbol` with that
+  // arbitrary text instead of a rename in a syntax-validated call for a
+  // cross-file API migration like `oldFn` -> `client.newFn(`. `new_name` is then
+  // optional and ignored; the identifier-validity and shadow gates are skipped.
+  const replacement_text = first_arg(params, ["replacement_text", "replace_with"])
+  const path = first_arg(params, ["path", "file"])
+  let scope = to_string(params?.scope ?? "workspace").trim()
+  if scope == "" {
+    scope = "workspace"
+  }
+  scope = lowercase(scope)
+  if symbol == "" {
+    return rename_error("rename_symbol requires `symbol` — the identifier to rename or replace.")
+  }
+  if new_name == "" && replacement_text == "" {
+    return rename_error(
+      "rename_symbol requires `new_name` (rename mode — a replacement identifier) or `replacement_text` (replace mode — arbitrary text that overwrites every occurrence of `${symbol}`).",
+    )
+  }
+  if path == "" {
+    return rename_error(
+      "rename_symbol requires `path` — the workspace-relative file where `${symbol}` is DEFINED. Use `search`/`look` to find it first.",
+    )
+  }
+  if replacement_text == "" && new_name == symbol {
+    return rename_error("`new_name` must differ from `${symbol}`.")
+  }
+  if !VALID_SCOPES.contains(scope) {
+    return rename_error("`scope` must be one of file | module | workspace (got `${scope}`).")
+  }
+  host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]))
+  let args: dict = {
+    symbol_ref: build_symbol_ref(symbol, path, params),
+    scope: scope,
+    validate: true,
+  }
+  // In replace mode the after-text reported back is the literal replacement; in
+  // rename mode it is the new identifier.
+  const after_text = if replacement_text != "" {
+    replacement_text
+  } else {
+    new_name
+  }
+  if replacement_text != "" {
+    args = args + {replacement_text: replacement_text}
+  } else {
+    args = args + {new_name: new_name}
+  }
+  if params?.dry_run == true {
+    args = args + {dry_run: true}
+  }
+  const first = host_codeindex_rename_symbol(
+    harness.code_index,
+    precise_edit_proof_request(harness, args),
+  )
+  // Only the syntax-tree engine refuses a name declared twice. When the server
+  // started but was still loading, one more call reaches it warm; on a loaded
+  // host its cold start can outlast a single call's budget.
+  const result = if first.result == "ambiguous_symbol" && first.language_server_warming {
+    host_codeindex_rename_symbol(harness.code_index, precise_edit_proof_request(harness, args))
+  } else {
+    first
+  }
+  return precise_edit_proof_result(
+    harness,
+    format_rename_symbol_result(
+      result,
+      symbol,
+      after_text,
+      scope,
+      result.result == "applied" ? rename_site_sources(harness, result.touched_files) : {},
+    ),
+    result.proof,
+    result.dry_run ? "Rename preview" : "Renamed `${symbol}` to `${after_text}`",
+    result.applied && !result.dry_run,
+    result.touched_files.map({ file -> file.path }).to_list(),
+  )
+}
+
+/** Carry the rename producer's mutation fact through Harn's typed tool boundary. */
+pub fn rename_symbol_handler_result(harness: Harness, params: dict) -> ToolHandlerDispatchResult {
+  const result = rename_symbol_handler(harness, params)
+  const status = to_string(result?.status ?? "")
+  let mutation: ToolHandlerMutation? = nil
+  let paths: list<string> = []
+  for file in result?.touched_files ?? [] {
+    paths = paths + applied_edit_changed_paths(harness, to_string(file?.path ?? "").trim())
+  }
+  if status == "applied" || status == "partial" {
+    // Reads may use relative or absolute keys. A partial indexed rename also
+    // needs fresh reads without declaring its uncertain write set as complete.
+    host_fs_cache_invalidate_all()
+  }
+  if status == "applied" && result?.applied == true {
+    if len(paths) > 0 {
+      // The index writes outside the ordinary edit funnel; record authorship.
+      for path in paths {
+        host_record_session_edit(harness.agent, path)
+      }
+      mutation = {mutation_status: "applied", changed_paths: paths}
+    }
+  } else if status != "partial" {
+    mutation = {mutation_status: "not_applied", changed_paths: []}
+  }
+  return tool_handler_completed(precise_edit_result_text(result), mutation, result?.proof)
+}
+
+/**
+ * Add the `rename_symbol` contract to an agent tool registry: semantic,
+ * cross-file safe rename through one shadow-checked code-graph call. Exposed on
+ * the broad coding lane when the workspace supports rename.
+ */
+pub fn define_rename_symbol_tool(tools: ToolRegistry, harness: Harness) -> ToolRegistry {
+  return tool_define(
+    tools,
+    "rename_symbol",
+    "Rename a code symbol (function, type/class, or module-level name) across its uses in ONE call. Strongly prefer this over repeated `edit`s for a cross-file rename. When a language server is available it resolves the binding, and the rename also completes references the server misses, such as Rust doc links and macro bodies. Without one, the indexed fallback rewrites tree-sitter identifier tokens, not strings or comments; it refuses known same-name declaration and shadowing conflicts but cannot resolve every local binding. A language-server refusal stops the rename without writes. Pass `symbol`, `new_name`, `scope` (`file`, `module`, or `workspace`), and the defining `path`; add `line` and `kind` to identify an ambiguous seed. After it applies, inspect the changed files and run the project's build/test command.",
+    {
+      compact: true,
+      namespace: "write",
+      executor: "harn",
+      handler: { args -> tool_handler_envelope(rename_symbol_handler_result(harness, args)) },
+      parameters: {
+        symbol: {
+          type: "string",
+          description: "The identifier to rename (its current name).",
+          required: true,
+        },
+        new_name: {
+          type: "string",
+          description:
+            "The replacement identifier. Must differ from `symbol` and be a valid identifier.",
+          required: true,
+        },
+        scope: {
+          type: "string",
+          description:
+            "How far to rewrite: `file` (just the defining file's symbols), `module`, or `workspace` (follow references across the repo). Use `workspace` for a public symbol used elsewhere.",
+          required: true,
+        },
+        path: {
+          type: "string",
+          description:
+            "Workspace-relative path to the file where `symbol` is DEFINED (e.g. `src/record.rs`). Find it with `search`/`look` first if unsure.",
+          required: true,
+        },
+        line: {
+          type: "integer",
+          description:
+            "Optional 1-based line of the symbol's declaration; disambiguates a name declared more than once.",
+          required: false,
+        },
+        kind: {
+          type: "string",
+          description: "Optional symbol kind to disambiguate: Function | Type | Module.",
+          required: false,
+        },
+        dry_run: {
+          type: "boolean",
+          description:
+            "When true, validate and report the planned edits without writing. Defaults to false.",
+          required: false,
+        },
+      },
+      policy: {
+        path_params: ["path"],
+        side_effect_level: "workspace_write",
+        mutation_classification: "workspace_write",
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+}

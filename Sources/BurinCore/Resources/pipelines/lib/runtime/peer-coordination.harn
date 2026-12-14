@@ -1,0 +1,360 @@
+// lib/runtime/peer-coordination.harn
+//
+// Phase-1 concurrent-agent coordination START-GATE. When two agents run in ONE
+// working copy, the second to start must not silently clobber the first. At
+// agent start we ask the host's `project.peer_presence` capability who else is
+// live in this checkout and what files they intend to mutate, then apply a
+// safety-biased policy:
+//
+//   no live peer                       => proceed (the host writes my lease)
+//   live peer, no hot-path overlap     => proceed (+lease)
+//   live peer WITH hot-path overlap    => auto-pivot to a sibling worktree
+//   pivot failed / peer unreadable     => escalate to the user (request_permission)
+//
+// Default posture: isolate > interrupt > clobber.
+//
+// Gated by the default-OFF tracked flag `agent.peer_coordination`: with the flag
+// OFF this is one extra (cheap) capability call that the host answers null on
+// legacy embedders, so a single-agent run sees ~zero overhead and is
+// byte-identical to today.
+//
+// Intent handshake (AgentCoordProtocol increment 1,
+// docs/design/agent-coordination-protocol.md): on overlap, before the host's
+// eager pivot, we ASK the overlapping peer whether it still needs the contended
+// paths via an `intent_query` / `intent_verdict` round-trip over the
+// `project.peer_message` mailbox (lib/runtime/peer-messaging.harn). A peer that
+// answers `release` lets us proceed in place; `keep`/timeout falls through to
+// the conservative pivot.
+import { treatment_enabled } from "../host/feature-flags"
+import {
+  host_emit_response,
+  host_pipeline_input,
+  host_set_peer_coordination,
+} from "../host/runtime"
+import { explicit_lane_targets_for_task_with_options } from "./lane-targets"
+import { paths_overlap, peer_query_intent } from "./peer-messaging"
+
+/** The tracked feature flag that arms the start-gate. Default OFF. */
+pub fn peer_coordination_enabled(harness: Harness) -> bool {
+  return treatment_enabled(harness, "agent.peer_coordination")
+}
+
+/**
+ * The run's ONE lease identity, taken from the host.
+ *
+ * This must NOT be derived from `harness.agent.current_id()`. That answers with
+ * the run's session id at the start-gate but with a freshly minted per-turn uuid
+ * inside the post-turn callback, so a lease claimed at the gate could never be
+ * found again from a turn boundary — the host answered every heartbeat with
+ * `{refreshed: false}` because it was looking up an id that had never existed.
+ * A uuid fallback made that failure silent by manufacturing a plausible id
+ * instead of surfacing the missing one.
+ *
+ * The host publishes `agent_session_id` into `runtime.pipeline_input` right
+ * after `session/new`, so the claim, the heartbeat, and the peer mailbox all key
+ * on the same value by construction. An empty string means the host did not
+ * publish one; callers must treat that as "no coordination identity" rather than
+ * invent one, because an invented id can only ever address a lease nobody else
+ * can see.
+ */
+fn coordination_session_id(env: HarnessEnv) -> string {
+  return to_string(host_pipeline_input(env)?.agent_session_id ?? "").trim()
+}
+
+/**
+ * Seed the hot-path globs from the explicit file targets the user named in the
+ * task. A task that names no files yields an empty list, which the host treats
+ * conservatively (I might touch anything) — exactly the safety bias we want.
+ */
+fn seed_hot_paths(harness: Harness, task: string, input: dict) -> list {
+  const targets = try {
+    explicit_lane_targets_for_task_with_options(harness, task, input ?? {})
+  } catch {
+    []
+  }
+  let globs: list<string> = []
+  for target in targets ?? [] {
+    const path = to_string(target ?? "").trim()
+    if path {
+      globs = globs + [path]
+    }
+  }
+  return globs
+}
+
+/**
+ * Surface (`ide` | `tui` | `headless`) for forensics on the lease. Best-effort:
+ * the value never gates a decision, so an unknown surface is fine.
+ */
+fn coordination_surface(env: HarnessEnv) -> string {
+  const raw = to_string(env.get("BURIN_AGENT_SURFACE") ?? "").trim().lower()
+  if raw == "ide" || raw == "tui" || raw == "headless" {
+    return raw
+  }
+  return "headless"
+}
+
+/**
+ * Call the host coordination capability. Returns the host verdict dict, or an
+ * empty dict when the host does not implement the capability (legacy embedder)
+ * so the gate degrades to a safe proceed.
+ */
+fn call_peer_presence(env: HarnessEnv, op: string, session_id: string, hot_paths: list) -> dict {
+  return call_peer_presence_opts(env, op, session_id, hot_paths, false)
+}
+
+/**
+ * As `call_peer_presence`, but with an explicit `force` flag for the `claim` op.
+ * `force=true` makes the host write my lease and PROCEED even on overlap — used
+ * only after an overlapping peer has answered `release` via the intent
+ * handshake, so the host does not re-derive a spurious pivot.
+ */
+fn call_peer_presence_opts(
+  env: HarnessEnv,
+  op: string,
+  session_id: string,
+  hot_paths: list,
+  force: bool,
+) -> dict {
+  const result = try {
+    host_call(
+      "project.peer_presence",
+      {
+        op: op,
+        session_id: session_id,
+        surface: coordination_surface(env),
+        hot_paths: hot_paths,
+        force: force,
+      },
+    )
+  } catch {
+    {}
+  }
+  if type_of(result) == "dict" {
+    return result
+  }
+  return {}
+}
+
+/**
+ * THE start-gate. Run once at agent start, before the first model turn. Returns
+ * a decision dict the caller can act on / log:
+ *
+ *   {
+ *     active: bool,           // whether the flag armed the gate
+ *     verdict: string,        // "proceed" | "take_worktree" | "request_permission" | "disabled"
+ *     worktree_path: string,  // set when verdict == "take_worktree"
+ *     peer_count: int,
+ *     session_id: string,     // the lease identity this decision was made under
+ *     elapsed_ms: int,        // how long the gate held the run before the first turn
+ *   }
+ *
+ * Best-effort and non-fatal: any error degrades to a safe `proceed`. The gate
+ * never blocks a single-agent run.
+ */
+/**
+ * Does this decision end the turn so the runner can relocate?
+ *
+ * The verdict vocabulary is owned by the host (`presence_lease::Verdict`), which
+ * serializes these spellings into the receipt. This module is where the Harn
+ * side reads them, and it is the ONLY place on this side that spells
+ * `take_worktree` — callers ask this predicate instead of comparing a literal of
+ * their own, so the string exists once per language rather than once per caller
+ * (bc#6497).
+ */
+pub fn coordination_requires_relocation(decision: dict) -> bool {
+  return to_string(decision?.verdict ?? "") == "take_worktree"
+}
+
+pub fn run_peer_coordination_gate(harness: Harness, task: string, input: dict) -> dict {
+  const started_ms = to_int(harness.clock.now_ms())
+  const decision = decide_peer_coordination(harness, task, input)
+  // ONE publish point for every verdict, including `disabled`. The gate's own
+  // decision is otherwise unobservable: a reader can only infer it from lease
+  // files and worktree side effects, which is exactly how a pivot that moved the
+  // lease without moving the agent read as a success for five trials.
+  //
+  // `elapsed_ms` is part of the receipt because the gate runs BEFORE the first
+  // model turn: any time it spends is time the run looks idle to a watchdog, so
+  // a stall inside the gate and a stall in the model are otherwise the same
+  // observation.
+  const receipt = decision + {elapsed_ms: to_int(harness.clock.now_ms()) - started_ms}
+  const _ = host_set_peer_coordination(harness.runtime, receipt)
+  return receipt
+}
+
+/**
+ * The gate's decision policy, with no reporting side effects. Reports the
+ * `session_id` it claimed under, so the receipt names the identity every later
+ * heartbeat will look the lease up by.
+ */
+fn decide_peer_coordination(harness: Harness, task: string, input: dict) -> dict {
+  if !peer_coordination_enabled(harness) {
+    return {active: false, verdict: "disabled", worktree_path: "", peer_count: 0, session_id: ""}
+  }
+  const session_id = coordination_session_id(harness.env)
+  if session_id == "" {
+    // No host-published identity, so any lease we wrote would be keyed on an id
+    // nothing else can address: no peer could attribute it to us and no heartbeat
+    // of ours could refresh it. Proceeding without claiming is the honest state,
+    // and it is reported rather than silently papered over with a minted id.
+    harness.obs.log_info(
+      "PEER_COORD: host published no agent_session_id; coordination is unavailable this run",
+    )
+    return {
+      active: true,
+      verdict: "unavailable_no_session_id",
+      worktree_path: "",
+      peer_count: 0,
+      session_id: "",
+    }
+  }
+  const hot_paths = seed_hot_paths(harness, task, input ?? {})
+  // INTENT HANDSHAKE (AgentCoordProtocol, docs/design/agent-coordination-protocol.md).
+  // Before the host's eager claim-pivot, do a read-only peer scan and — when a
+  // live peer overlaps our intended paths — ASK it whether it still needs them.
+  // A peer that has moved on answers "release" and we proceed in place, avoiding
+  // an unnecessary worktree. "keep"/timeout falls through to the safe pivot
+  // below, so the handshake can only improve on the blind pivot, never regress.
+  const released = intent_handshake_clears_overlap(harness, session_id, hot_paths)
+  if released {
+    // The overlapping peer answered `release`, so we proceed in place — but the
+    // host still needs to write/refresh MY lease so the NEXT agent sees me. We
+    // claim with `force: true` so the host writes the lease and proceeds WITHOUT
+    // re-deriving a (now spurious) pivot from the still-present peer lease.
+    const proceed_outcome = call_peer_presence_opts(
+      harness.env,
+      "claim",
+      session_id,
+      hot_paths,
+      true,
+    )
+    harness.obs.log_info(
+      "PEER_COORD: overlapping peer RELEASED the contended paths via intent handshake; proceeding in this checkout",
+    )
+    const pcount = peer_list_count(proceed_outcome?.peers ?? [])
+    return {
+      active: true,
+      verdict: "proceed",
+      worktree_path: "",
+      peer_count: pcount,
+      session_id: session_id,
+    }
+  }
+  const outcome = call_peer_presence(harness.env, "claim", session_id, hot_paths)
+  return finalize_claim_outcome(harness, outcome, session_id)
+}
+
+/** Count the peers in a host `peers` list, tolerating a non-list value. */
+fn peer_list_count(peers: any) -> int {
+  if type_of(peers) == "list" {
+    return len(peers)
+  }
+  return 0
+}
+
+/**
+ * Turn a host `claim` outcome into the gate's decision dict, applying the
+ * isolate>interrupt>clobber policy. Shared by both the post-handshake and the
+ * direct claim paths so the verdict handling lives in exactly one place.
+ */
+fn finalize_claim_outcome(harness: Harness, outcome: dict, session_id: string) -> dict {
+  const verdict = to_string(outcome?.verdict ?? "proceed").trim()
+  const peer_count = peer_list_count(outcome?.peers ?? [])
+  if verdict == "take_worktree" {
+    const worktree_path = to_string(outcome?.worktree_path ?? "").trim()
+    harness.obs.log_info(
+      "PEER_COORD: overlapping live peer detected; pivoted to isolated worktree ${worktree_path} (peers=${peer_count})",
+    )
+    return {
+      active: true,
+      verdict: "take_worktree",
+      worktree_path: worktree_path,
+      peer_count: peer_count,
+      session_id: session_id,
+    }
+  }
+  if verdict == "request_permission" {
+    // Could not isolate automatically (e.g. not a git checkout, or the worktree
+    // add failed). Surface a visible advisory rather than risk a clobber. The
+    // canonical ACP `session/request_permission` lives on the host/tool seam;
+    // Phase-1 emits a user-facing advisory through the response channel.
+    const detail = to_string(outcome?.error ?? "").trim()
+    const detail_suffix = if detail {
+      " (${detail})"
+    } else {
+      ""
+    }
+    host_emit_response(
+      pick(harness, ["stdio", "runtime"]),
+      harness.fs.render_prompt(
+        "prompts/peer-coordination/another-agent-is-already-working-in.harn.prompt",
+        {detail_suffix: detail_suffix},
+      ),
+    )
+    harness.obs.log_info(
+      "PEER_COORD: overlap detected but auto-pivot unavailable; escalated to user (peers=${peer_count})",
+    )
+    return {
+      active: true,
+      verdict: "request_permission",
+      worktree_path: "",
+      peer_count: peer_count,
+      session_id: session_id,
+    }
+  }
+  // proceed (no peer, or no overlap). The host wrote/refreshed my lease.
+  if peer_count > 0 {
+    harness.obs.log_info(
+      "PEER_COORD: ${peer_count} live peer(s) present but no hot-path overlap; proceeding in this checkout",
+    )
+  }
+  return {
+    active: true,
+    verdict: "proceed",
+    worktree_path: "",
+    peer_count: peer_count,
+    session_id: session_id,
+  }
+}
+
+/**
+ * Read-only intent handshake. Scans live peers; for each that overlaps our
+ * intended hot paths, sends an `intent_query` and waits (bounded) for the
+ * verdict. Returns true ONLY when at least one overlapping peer was asked and
+ * EVERY asked peer answered "release" — i.e. the overlap is provably cleared and
+ * we may proceed in place. Any "keep", timeout, or unreachable peer returns
+ * false so the caller falls back to the safe pivot.
+ */
+fn intent_handshake_clears_overlap(harness: Harness, session_id: string, hot_paths: list) -> bool {
+  const scan = call_peer_presence(harness.env, "peers", session_id, hot_paths)
+  const peers = scan?.peers ?? []
+  if type_of(peers) != "list" || len(peers) == 0 {
+    return false
+  }
+  let asked_any = false
+  for peer in peers {
+    const peer_id = to_string(peer?.sessionId ?? "").trim()
+    if peer_id == "" {
+      continue
+    }
+    const peer_paths = peer?.hotPaths ?? []
+    if !paths_overlap(hot_paths, peer_paths) {
+      continue
+    }
+    asked_any = true
+    const verdict = peer_query_intent(harness, session_id, peer_id, hot_paths, 2000)
+    if verdict != "release" {
+      // A peer that still needs the paths (or did not answer) ends the handshake
+      // pessimistically — we isolate rather than risk a clobber.
+      harness.obs.log_info(
+        "PEER_COORD: intent handshake with peer ${peer_id} returned '${verdict}'; will isolate",
+      )
+      return false
+    }
+    harness.obs.log_info(
+      "PEER_COORD: peer ${peer_id} released the contended paths via intent handshake",
+    )
+  }
+  return asked_any
+}

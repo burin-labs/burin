@@ -1,0 +1,244 @@
+import { host_set_result } from "../lib/host/runtime"
+// workflow/supervise.harn
+//
+// Ports the `burin headless workflow {list|inspect|run|shadow|patch}`
+// subcommands from Swift to a Harn pipeline. Burin still vendors the
+// Crystallization / Workflow Proposal Swift types because the IDE
+// surfaces consume them directly (issue #822 keeps those in
+// `Sources/BurinCore/Harn/`); this pipeline only owns the dispatcher
+// + rendering and hands every action off to the `workflow.*` host
+// capability which shells `harn workflow|crystallize` under the hood.
+//
+// `pipeline_input` shape:
+//   {
+//     action: "list" | "inspect" | "run" | "shadow" | "patch",
+//     path: string,
+//     project_root: string,
+//     output_format: "text" | "json" | "jsonl",
+//     // optional
+//     extra_bundle_roots: list<string>,
+//     receipt_out: string,
+//     trigger_id: string,
+//     event_id: string,
+//     artifact_root: string,
+//     timeout_seconds: int,
+//     patch_action: string,    // "validate" | "preview" | "apply" | "reject"
+//     patch_out: string,
+//     patch_reason: string,
+//     is_directory: bool,
+//     is_proposal: bool,
+//   }
+import {
+  WorkflowInspectResult,
+  WorkflowPackageEntry,
+  WorkflowPatchResult,
+  WorkflowRunResult,
+  WorkflowShadowResult,
+  host_workflow_inspect_bundle,
+  host_workflow_inspect_candidate,
+  host_workflow_inspect_proposal,
+  host_workflow_list,
+  host_workflow_patch,
+  host_workflow_run_bundle,
+  host_workflow_shadow,
+} from "../lib/host/workflow"
+import "../lib/runtime/one-shot"
+
+fn render_list_text(entries: list<WorkflowPackageEntry>, project_root: string) -> string {
+  if len(entries) == 0 {
+    return "No workflow bundles or crystallization candidate packages found under ${project_root}/.burin/."
+  }
+  let lines: list = ["Workflow packages"]
+  for entry in entries {
+    const kind = entry.kind
+    const display_name = entry.display_name
+    lines = lines + ["  [${kind}] ${display_name}"]
+    const summary = entry.summary
+    const path = entry.path
+    const summary_suffix = if summary {
+      ", ${summary}"
+    } else {
+      ""
+    }
+    lines = lines + ["    ${path}${summary_suffix}"]
+  }
+  return join(lines, "\n")
+}
+
+fn render_inspect_payload(payload: WorkflowInspectResult) -> string {
+  const text = payload.text
+  if text {
+    return text
+  }
+  return json_stringify(payload)
+}
+
+fn render_run_payload(payload: WorkflowRunResult) -> string {
+  const text = payload.text
+  const saved_to = payload.saved_to
+  let lines: list = []
+  if text {
+    lines = lines + [text]
+  }
+  if saved_to {
+    lines = lines + ["", "Receipt saved to: ${saved_to}"]
+  }
+  return join(lines, "\n")
+}
+
+fn render_shadow_payload(payload: WorkflowShadowResult) -> string {
+  const bundle_dir = payload.bundle_directory
+  const compared = payload.compared_traces
+  const passed = payload.passed
+  const artifact_dir = payload.artifact_directory
+  const stderr_body = payload.stderr
+  let lines: list = ["Shadow replay: bundle=${bundle_dir} compared=${compared} pass=${passed}"]
+  if artifact_dir {
+    lines = lines + ["Artifacts: ${artifact_dir}"]
+  }
+  if stderr_body {
+    lines = lines + ["", stderr_body]
+  }
+  return join(lines, "\n")
+}
+
+fn render_patch_payload(payload: WorkflowPatchResult) -> string {
+  const text = payload.text
+  if text {
+    return text
+  }
+  return json_stringify(payload)
+}
+
+pipeline workflow_supervise(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const action = (input?.action ?? "list").lower()
+  const format = (input?.output_format ?? "text").lower()
+  const project_root = input?.project_root ?? ""
+  const want_json = format == "json" || format == "jsonl"
+  if action == "list" {
+    const entries = host_workflow_list(project_root, input?.extra_bundle_roots ?? [])
+    if want_json {
+      host_set_result(harness, json_stringify({entries: entries}))
+    } else {
+      host_set_result(harness, render_list_text(entries, project_root))
+    }
+    return
+  }
+  if action == "inspect" {
+    const path = input?.path ?? ""
+    if !path {
+      host_set_result(
+        harness,
+        "Error: workflow inspect requires a bundle.json path or candidate directory.",
+      )
+      return
+    }
+    const payload = if input?.is_proposal ?? false {
+      host_workflow_inspect_proposal(path, project_root)
+    } else if input?.is_directory ?? false {
+      host_workflow_inspect_candidate(path)
+    } else {
+      host_workflow_inspect_bundle(path, project_root)
+    }
+    if payload.error {
+      host_set_result(harness, "Error: ${payload.error}")
+      return
+    }
+    if want_json {
+      host_set_result(harness, json_stringify(payload))
+    } else {
+      host_set_result(harness, render_inspect_payload(payload))
+    }
+    return
+  }
+  if action == "run" {
+    const path = input?.path ?? ""
+    if !path {
+      host_set_result(harness, "Error: workflow run requires a bundle.json path.")
+      return
+    }
+    const payload = host_workflow_run_bundle(
+      path,
+      project_root,
+      input?.receipt_out ?? "",
+      input?.trigger_id ?? "",
+      input?.event_id ?? "",
+      input?.timeout_seconds ?? 60,
+    )
+    if payload.error {
+      host_set_result(harness, "Error: ${payload.error}")
+      return
+    }
+    if want_json {
+      const rendered = if payload.receipt_json {
+        payload.receipt_json
+      } else {
+        json_stringify(payload)
+      }
+      host_set_result(harness, rendered)
+    } else {
+      host_set_result(harness, render_run_payload(payload))
+    }
+    return
+  }
+  if action == "shadow" {
+    const path = input?.path ?? ""
+    if !path {
+      host_set_result(harness, "Error: workflow shadow requires a candidate directory path.")
+      return
+    }
+    const payload = host_workflow_shadow(
+      path,
+      project_root,
+      input?.artifact_root ?? "",
+      input?.timeout_seconds ?? 60,
+    )
+    if payload.error {
+      host_set_result(harness, "Error: ${payload.error}")
+      return
+    }
+    if want_json {
+      host_set_result(harness, json_stringify(payload))
+    } else {
+      host_set_result(harness, render_shadow_payload(payload))
+    }
+    return
+  }
+  if action == "patch" {
+    const patch_action = (input?.patch_action ?? "").lower()
+    if !patch_action {
+      host_set_result(
+        harness,
+        "Error: workflow patch requires an action (validate|preview|apply|reject).",
+      )
+      return
+    }
+    const path = input?.path ?? ""
+    if !path {
+      host_set_result(
+        harness,
+        "Error: workflow patch ${patch_action} requires a proposal directory.",
+      )
+      return
+    }
+    const payload = host_workflow_patch(
+      patch_action,
+      path,
+      project_root,
+      input?.patch_out ?? "",
+      input?.patch_reason ?? "",
+    )
+    if payload.error {
+      host_set_result(harness, "Error: ${payload.error}")
+      return
+    }
+    if want_json {
+      host_set_result(harness, json_stringify(payload))
+    } else {
+      host_set_result(harness, render_patch_payload(payload))
+    }
+    return
+  }
+  host_set_result(harness, "Error: unknown workflow action '${action}'.")
+}

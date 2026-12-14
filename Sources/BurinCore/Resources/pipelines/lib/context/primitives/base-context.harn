@@ -1,0 +1,161 @@
+import { host_parallel_read } from "../../host/context"
+import { host_find_siblings } from "../../host/explore"
+import { host_pipeline_input } from "../../host/runtime"
+import { is_test_file_path } from "../../lang/runtime"
+import { task_intake } from "../../runtime/pipeline"
+import {
+  append_unique,
+  directory_entry_names,
+  evidence_provenance,
+  evidence_target_path,
+  evidence_test_dir,
+  preload_context_files,
+  register_runtime_tool_guard,
+  resolve_task_evidence,
+  typed_evidence_item,
+} from "path-evidence"
+
+/**
+ * lib/context/primitives/base-context.harn
+ *
+ * Base-context gather entry points used by the execution pipelines.
+ */
+fn is_test_file(harness: Harness, path: string) -> bool {
+  return is_test_file_path(harness, path)
+}
+
+/** Gather cheap base context with configurable preread and guard options. */
+pub fn gather_base_context_with_options(
+  harness: Harness,
+  task: string,
+  project: string,
+  options: dict,
+) -> dict {
+  const gather_span = harness.obs.trace_start("gather_base_context")
+  const pipeline_input = host_pipeline_input(harness.env) ?? {}
+  const verify_command = options?.verify_command ?? pipeline_input?.verify_command ?? ""
+  const intake_span = harness.obs.trace_start("gather:task_intake")
+  const intake = task_intake(harness, task, "", verify_command)
+  harness.obs.trace_end(intake_span)
+  const task_type = intake.classification
+  const task_kind = intake.task_type
+  const paths = intake.effective_paths
+  const parallel_read_span = harness.obs.trace_start("gather:parallel_read")
+  const files = host_parallel_read(paths)
+  harness.obs.trace_end(parallel_read_span)
+  const evidence_span = harness.obs.trace_start("gather:resolve_task_evidence")
+  let evidence: list = resolve_task_evidence(harness, paths, project, task_kind, task)
+  if verify_command {
+    let rebuilt: list = []
+    let replaced = false
+    for item in evidence {
+      if item?.kind == "verification_command" {
+        rebuilt = rebuilt
+          + [
+            typed_evidence_item(
+              harness.clock,
+              "verification_command",
+              verify_command,
+              "tier0_deterministic",
+              evidence_provenance(harness.clock, "pipeline_input"),
+              "fresh",
+              nil,
+              "",
+            ),
+          ]
+        replaced = true
+      } else {
+        rebuilt = rebuilt + [item]
+      }
+    }
+    if !replaced {
+      rebuilt = rebuilt
+        + [
+          typed_evidence_item(
+            harness.clock,
+            "verification_command",
+            verify_command,
+            "tier0_deterministic",
+            evidence_provenance(harness.clock, "pipeline_input"),
+            "fresh",
+            nil,
+            "",
+          ),
+        ]
+    }
+    evidence = rebuilt
+  }
+  harness.obs.trace_end(evidence_span)
+  const siblings_span = harness.obs.trace_start("gather:siblings")
+  let siblings = []
+  const target_path = evidence_target_path(harness.clock, evidence)
+  const test_dir = evidence_test_dir(harness.clock, evidence)
+  if target_path && test_dir {
+    siblings = host_find_siblings(harness, target_path)
+  }
+  if siblings.empty && test_dir && target_path {
+    const probe_path = "${test_dir}/.burin_probe${extname(target_path)}"
+    siblings = host_find_siblings(harness, probe_path)
+  }
+  if siblings.empty && test_dir {
+    for entry in directory_entry_names(harness, test_dir) {
+      const sibling_path = "${test_dir}/${entry}"
+      if sibling_path != target_path && is_test_file(harness, sibling_path) {
+        siblings = append_unique(siblings, sibling_path)
+      }
+    }
+  }
+  harness.obs.trace_end(siblings_span)
+  let sibling_style_paths: list = []
+  for sibling in siblings ?? [] {
+    if is_test_file(harness, sibling) {
+      sibling_style_paths = append_unique(sibling_style_paths, sibling)
+    }
+    if (sibling_style_paths.count ?? 0) >= 1 {
+      break
+    }
+  }
+  if (sibling_style_paths.count ?? 0) == 0 && (siblings.count ?? 0) > 0 {
+    sibling_style_paths = siblings[0:1]
+  }
+  for sibling_path in sibling_style_paths {
+    evidence = evidence
+      + [
+        typed_evidence_item(
+          harness.clock,
+          "sibling_pattern",
+          sibling_path,
+          "tier1_scan",
+          evidence_provenance(harness.clock, "host_find_siblings", [target_path]),
+          "fresh",
+          nil,
+          "",
+        ),
+      ]
+  }
+  const {skip_preread = false, skip_tool_guard = false} = options ?? {}
+  if !skip_preread {
+    const preload_span = harness.obs.trace_start("gather:preload_context_files")
+    preload_context_files(harness, paths, evidence, siblings)
+    harness.obs.trace_end(preload_span)
+  }
+  if !skip_tool_guard {
+    const guard_span = harness.obs.trace_start("gather:register_runtime_tool_guard")
+    register_runtime_tool_guard(harness.runtime, paths, evidence)
+    harness.obs.trace_end(guard_span)
+  }
+  harness.obs.trace_end(gather_span)
+  return {
+    task_type: task_type,
+    intake: intake,
+    paths: paths,
+    files: files,
+    siblings: siblings,
+    evidence: evidence,
+  }
+}
+
+/** Gather the cheap base context needed to route and execute a task. */
+pub fn gather_base_context(harness: Harness, task: string, project: string) -> dict {
+  return gather_base_context_with_options(harness, task, project, {})
+}

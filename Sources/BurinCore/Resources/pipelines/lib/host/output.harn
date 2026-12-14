@@ -1,0 +1,2030 @@
+import "../types/run-dispatch"
+// lib/host/output.harn
+//
+// Command output formatting and presentation for the agent pipeline.
+// Owns ALL formatting logic for normalized command-runner results shown to the
+// agent. The runner envelope carries status, exit_code, stdout/stderr, output
+// paths, byte counts, and timing; this module turns that into readable
+// agent-facing text with head+tail summaries for large outputs.
+import { host_codeindex_read_range } from "./codeindex"
+import { OutputReader, output_reader, read_output_head, read_output_tail } from "./command-artifact"
+import {
+  FAILURE_SCAN_HEADING,
+  PARSED_FAILURES_HEADING,
+  is_compile_or_test_failure_marker_line,
+  is_located_compiler_error_line,
+  is_structured_failure_marker_line,
+  output_body_has_failure_marker,
+  output_body_has_structured_failure_marker,
+} from "./failure-markers"
+import { REPAIR_SOURCE_VIEW_FLAG_KEY, treatment_enabled } from "./feature-flags"
+import {
+  bounded_output_text,
+  byte_capped_scan_body,
+  format_byte_window,
+  output_exceeds_byte_limit,
+  running_output_preview,
+} from "./output-byte-window"
+import {
+  command_chain_member_texts,
+  command_ends_with_masking_filter,
+  command_has_and_chain,
+  command_has_shell_chaining,
+  leading_program,
+} from "./shell-command-shape"
+import { source_location_from_line, source_location_is_vendor_frame } from "./source-locations"
+import { test_execution_authority_warning } from "./test-execution-feedback"
+import { test_result_summary } from "./test-result-summary"
+import { clean_command_output, strip_ansi } from "./text"
+import { host_project_root } from "./workspace"
+
+// ─── Constants ─────────────────────────────────────────────────────
+// Outputs above this line count get head+tail summary instead of full inline.
+const OUTPUT_SUMMARY_THRESHOLD: int = 120
+
+const OUTPUT_HEAD_LINES: int = 60
+
+const OUTPUT_TAIL_LINES: int = 40
+
+// Cap on how many high-signal failure lines the failure-first scan surfaces
+// ahead of the head/tail window, so a flood of errors can't drown the summary.
+const OUTPUT_FAILURE_SCAN_CAP: int = 40
+
+// Cap on same-file failure clusters surfaced after the failure-first scan.
+const OUTPUT_FAILURE_CLUSTER_CAP: int = 3
+
+// Cap on line numbers shown per same-file failure cluster.
+const OUTPUT_FAILURE_CLUSTER_LINE_CAP: int = 5
+
+// Cap on how many distinct error sites get a live-source block under the
+// `agent.repair_source_view` treatment, so a flood of pointers can't bloat the
+// failure result.
+const REPAIR_SOURCE_VIEW_SITE_CAP: int = 3
+
+// Lines of context shown on EACH side of the error line in the live-source
+// block — wide enough to carry the enclosing construct (switch/function/struct)
+// so the model can repair every sibling site consistently, not one at a time.
+const REPAIR_SOURCE_VIEW_CONTEXT: int = 10
+
+// Per-failure cap on the assertion DETAIL lines (the actual expected-vs-actual
+// values) pulled in after a panic/assertion header. Bounded so a giant struct
+// diff can't bury the summary while still surfacing the values the model needs
+// to fix the specific assertion instead of blindly re-guessing.
+const OUTPUT_ASSERTION_CONTEXT_CAP: int = 6
+
+pub import { register_temp_file } from "./command-artifact"
+
+/** Extract common fields from a process.exec result dict. */
+fn unpack_result(result: dict) -> dict {
+  const {exit_code = -1, status: raw_status = "", success = run_command_status_from_result(result) == "succeeded", output_path = "", stdout_path = "", stderr_path = "", line_count = 0, byte_count = 0} =
+    result
+    ?? {}
+  const inline_output = inline_process_output(result)
+  register_temp_file(output_path)
+  register_temp_file(stdout_path)
+  register_temp_file(stderr_path)
+  // The status WORD is a projection of the typed run status, not a second
+  // encoding of it: `lib/types/run-dispatch.harn` owns both the classification
+  // and its rendering, so the header can never disagree with the typed field the
+  // same dispatch puts on the envelope. Background commands keep their distinct
+  // "running in background" word rather than folding into "failed" (issue #445).
+  return {
+    exit_code: exit_code,
+    success: success,
+    output_path: output_path,
+    line_count: line_count,
+    byte_count: byte_count,
+    inline_output: inline_output,
+    status: run_command_status_word(run_command_status_from_result(result ?? {})),
+    raw_status: raw_status,
+    handle_id: result?.handle_id ?? "",
+  }
+}
+
+// ─── Output-swallowing failure note (#2253) ────────────────────────
+// Cap on the echoed inner command inside the swallow note, so a giant
+// self-authored pipeline can't bloat the tool result.
+const OUTPUT_SWALLOW_INNER_COMMAND_CAP: int = 240
+
+/**
+ * The grep-able marker that leads the output-swallowing failure note. Exported
+ * so the verify-failure feedback seams (completion judge, post_turn repair
+ * nudge) can recognize "this failure printed nothing because the command's own
+ * shell structure discarded it" WITHOUT re-deriving the detection — the marker
+ * is emitted exactly once, here, at the result-formatting seam.
+ */
+pub fn output_swallow_marker() -> string {
+  return "[no output captured]"
+}
+
+/**
+ * Extract the inner command of the FIRST `var=$(...)` command-substitution
+ * capture in a shell command, via a balanced-paren scan (quoting is ignored —
+ * this feeds a diagnostic echo, not an executor). Returns "" when the command
+ * has no assignment-capture shape.
+ */
+pub fn swallowed_capture_inner_command(command: string) -> string {
+  const text = to_string(command ?? "")
+  guard regex_match(r"(^|[;&|(\s])[A-Za-z_]\w*=\$\(", text) else {
+    return ""
+  }
+  const total = len(text)
+  let start: int = -1
+  let i: int = 0
+  while i + 3 <= total {
+    if text[i:i + 3] == "=$(" {
+      start = i + 3
+      break
+    }
+    i = i + 1
+  }
+  guard start >= 0 else {
+    return ""
+  }
+  let depth: int = 1
+  let j: int = start
+  while j < total {
+    const ch = text[j:j + 1]
+    if ch == "(" {
+      depth = depth + 1
+    } else if ch == ")" {
+      depth = depth - 1
+      if depth == 0 {
+        return text[start:j].trim()
+      }
+    }
+    j = j + 1
+  }
+  return ""
+}
+
+/** The extracted `var=$(...)` inner command, capped for safe echoing. */
+pub fn bounded_swallowed_inner_command(command: string) -> string {
+  const inner = swallowed_capture_inner_command(command)
+  guard inner else {
+    return ""
+  }
+  if len(inner) > OUTPUT_SWALLOW_INNER_COMMAND_CAP {
+    return inner[:OUTPUT_SWALLOW_INNER_COMMAND_CAP] + "…"
+  }
+  return inner
+}
+
+/**
+ * Model-facing note for a COMPLETED, FAILED command that printed NOTHING
+ * because its own shell structure discarded the diagnostics (#2253). Ground
+ * truth: for `out=$(CMD 2>&1) && echo "$out" | grep …` the diagnostics are
+ * consumed by the command substitution into a shell variable that dies with
+ * the failing subshell — they NEVER reach the runner's stdout/stderr pipes, so
+ * the combined.txt artifact is 0 bytes and there is no hidden log to surface.
+ * The only honest recovery is running the inner command directly, so the note
+ * names that exact command (bounded) instead of leaving the model to loop
+ * blind on "use that output as the authority" with no output. Returns ""
+ * when the command does not match an output-swallowing shape.
+ */
+pub fn output_swallow_note(command: string) -> string {
+  const text = to_string(command ?? "")
+  guard text else {
+    return ""
+  }
+  const inner = bounded_swallowed_inner_command(text)
+  if inner {
+    return join(
+      [
+        "${output_swallow_marker()} — the command failed but printed nothing: its own `var=$(...)` capture consumed the diagnostics into a shell variable, and the failing command chain discarded them before anything was echoed. The harness captured nothing either; there is no hidden output to read.",
+        "Recover the diagnostics by running the inner command directly:",
+        "  ${inner}",
+        "Then fix the failure it reports. (Diagnostics-preserving verify shape: `out=$(CMD 2>&1); st=$?; printf '%s\\n' \"$out\"; test $st -eq 0 && …`.)",
+      ],
+      "\n",
+    )
+  }
+  if regex_match(r"(^|\s)\d?&?>\s*/dev/null", text) {
+    return "${output_swallow_marker()} — the command failed but printed nothing: its `/dev/null` redirection discarded the diagnostics, and the harness captured nothing either. Re-run the command without the `/dev/null` redirection to see the real failure."
+  }
+  return ""
+}
+
+/**
+ * Check-looking predicates inside a shell verifier. This only recognizes the
+ * broad shape so empty compound failures can explain likely short-circuiting;
+ * precise exit-1 semantics stay in `boolean_exit_note`.
+ */
+fn shell_segment_contains_predicate_check(segment: string) -> bool {
+  const text = to_string(segment ?? "").trim()
+  guard text else {
+    return false
+  }
+  if regex_match(r"^!?\s*test(\s|$)", text) {
+    return true
+  }
+  if regex_match(r"^!?\s*\[(\s|$)", text) {
+    return true
+  }
+  if regex_match(r"(^|\|\s*|;\s*)!?\s*(grep|egrep|fgrep|diff|cmp)(\s|$)", text) {
+    return true
+  }
+  return false
+}
+
+fn compound_predicate_check_count(command: string) -> int {
+  const text = to_string(command ?? "")
+  guard text else {
+    return 0
+  }
+  let count: int = 0
+  for segment in command_chain_member_texts(text) {
+    if shell_segment_contains_predicate_check(segment) {
+      count = count + 1
+    }
+  }
+  return count
+}
+
+/**
+ * A completed exit-1 command with no output can be a compound shell verifier
+ * that short-circuited on a false predicate before a diagnostic command ran.
+ * Keep this conservative so simple `test` / `grep` / `diff` commands retain
+ * their narrower boolean-exit notes.
+ */
+fn compound_empty_predicate_note(r: dict, command: string) -> string {
+  if r.success || r.raw_status != "completed" || r.exit_code != 1 {
+    return ""
+  }
+  const text = to_string(command ?? "").trim()
+  guard text && command_has_and_chain(text) else {
+    return ""
+  }
+  if compound_predicate_check_count(text) < 2 {
+    return ""
+  }
+  return "[note] This empty exit-1 result looks like a compound shell verifier (`&&` / pipelines / check predicates). One predicate may have been false before any diagnostic command produced output; there may be no hidden output to read. Inspect the chain and rerun the individual predicates/checks directly to find the false condition."
+}
+
+pub fn shell_postcondition_marker() -> string {
+  return "[shell postcondition failed]"
+}
+
+fn shell_capture_variables_in_segment(segment: string) -> list {
+  const text = to_string(segment ?? "").trim()
+  const caps = regex_captures(r"^([A-Za-z_]\w*)=\$\(", text) ?? []
+  guard len(caps) > 0 else {
+    return []
+  }
+  const name = to_string(caps[0]?.groups[0] ?? "").trim()
+  guard name else {
+    return []
+  }
+  return [name]
+}
+
+fn shell_capture_variable_names(command: string) -> list {
+  const text = to_string(command ?? "")
+  guard text else {
+    return []
+  }
+  let out: list = []
+  for segment in command_chain_member_texts(text) {
+    for name in shell_capture_variables_in_segment(segment) {
+      if name && !out.contains(name) {
+        out = out + [name]
+      }
+    }
+  }
+  return out
+}
+
+fn shell_segment_references_variable(segment: string, name: string) -> bool {
+  const text = to_string(segment ?? "")
+  const var_name = to_string(name ?? "").trim()
+  guard text && var_name else {
+    return false
+  }
+  const dollar = "$"
+  return text.contains(dollar + "{" + var_name) || text.contains(dollar + var_name)
+}
+
+fn shell_chain_has_late_variable_predicate(command: string, variable_names: list) -> bool {
+  const text = to_string(command ?? "")
+  guard text else {
+    return false
+  }
+  let saw_capture = false
+  for segment in command_chain_member_texts(text) {
+    const captures = shell_capture_variables_in_segment(segment)
+    if len(captures) > 0 {
+      saw_capture = true
+    }
+    if !saw_capture || !shell_segment_contains_predicate_check(segment) {
+      continue
+    }
+    for name in variable_names {
+      if shell_segment_references_variable(segment, name) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+fn bounded_shell_predicate_snippet(segment: string) -> string {
+  const text = to_string(segment ?? "").trim()
+  if len(text) > 180 {
+    return text[:180] + "..."
+  }
+  return text
+}
+
+fn shell_late_variable_predicate_snippets(command: string, variable_names: list) -> list {
+  const text = to_string(command ?? "")
+  guard text else {
+    return []
+  }
+  let saw_capture = false
+  let out: list = []
+  for segment in command_chain_member_texts(text) {
+    const captures = shell_capture_variables_in_segment(segment)
+    if len(captures) > 0 {
+      saw_capture = true
+    }
+    if !saw_capture || !shell_segment_contains_predicate_check(segment) {
+      continue
+    }
+    for name in variable_names {
+      if shell_segment_references_variable(segment, name) {
+        const snippet = bounded_shell_predicate_snippet(segment)
+        if snippet && !out.contains(snippet) {
+          out = out + [snippet]
+        }
+      }
+    }
+    if len(out) >= 3 {
+      return out
+    }
+  }
+  return out
+}
+
+fn failure_clarification_body(harness: OutputReader, r: dict) -> string {
+  if r.inline_output {
+    return to_string(r.inline_output)
+  }
+  if r.output_path && r.line_count > 0 {
+    return read_output_head(harness, r.output_path, r.line_count)
+  }
+  return ""
+}
+
+fn low_signal_shell_postcondition_body(harness: Harness, body: string) -> bool {
+  const text = to_string(body ?? "").trim()
+  guard text else {
+    return false
+  }
+  if output_body_has_failure_marker(harness, text) {
+    return false
+  }
+  if first_source_location(text) {
+    return false
+  }
+  if regex_match(r"(?i)\b(error|exception|failed|failure|panic|traceback)\b", text) {
+    return false
+  }
+  if output_has_shell_syntax_error(text) {
+    return false
+  }
+  return true
+}
+
+/**
+ * A compound verifier can print harmless output from an earlier command, then
+ * fail silently on a later shell predicate such as `test -n "$TRX"` or
+ * `[ "${EX:-0}" -gt 0 ]`. Without this note the agent rereads the artifact or
+ * fabricates the missing file, because the visible output looks like the whole
+ * failure even though it is only the last printed prefix of an `&&` chain.
+ */
+fn shell_postcondition_note(harness: Harness, r: dict, command: string) -> string {
+  if r.success || r.raw_status != "completed" {
+    return ""
+  }
+  const text = to_string(command ?? "").trim()
+  guard text && command_has_and_chain(text) else {
+    return ""
+  }
+  const variables = shell_capture_variable_names(text)
+  guard len(variables) > 0 && shell_chain_has_late_variable_predicate(text, variables) else {
+    return ""
+  }
+  const body = failure_clarification_body(output_reader(harness.tools, harness.code_index), r)
+  guard low_signal_shell_postcondition_body(harness, body) else {
+    return ""
+  }
+  const variable_list = join(variables, ", ")
+  const marker_line = shell_postcondition_marker()
+    + " This compound shell verifier printed output from an earlier clause, then a later `&&` postcondition failed without printing its own diagnostic."
+  const variables_line = "Captured shell variables checked later: " + variable_list + "."
+  let parts: list = [marker_line, variables_line]
+  const snippets = shell_late_variable_predicate_snippets(text, variables)
+  if len(snippets) > 0 {
+    const snippet_list = join(snippets, " ; ")
+    parts = parts + ["Likely false predicate(s): " + snippet_list + "."]
+  }
+  parts = parts
+    + [harness.fs.render_prompt("prompts/output/do-not-create-dummy-artifacts-to.harn.prompt", {})]
+  return join(parts, "\n")
+}
+
+/**
+ * Build the header for a command that FAILED while producing no output body.
+ * A bare `Command failed (exit -1)` with an empty body is a language-agnostic
+ * blind spot — the failure-first scan only fires when output exists, so a
+ * genuinely-empty failure leaves the model with nothing to act on (C5).
+ *
+ * Always echo the command that ran so the model can see WHAT failed. When the
+ * runner's machine-readable raw_status shows the run did NOT complete (killed,
+ * spawn_failed, blocked, timed_out — gated on raw_status, NOT on exit sign so a
+ * real SIGSEGV/SIGABRT with output is never mislabeled), add a generic line
+ * making clear this is not a test-assertion failure. Cause guidance is owned by
+ * diagnose_environment, so this line stays deliberately generic.
+ *
+ * A COMPLETED failure with an empty body whose command matches an
+ * output-swallowing shape (`var=$(...)` capture, `/dev/null` redirect) gets the
+ * swallow note (#2253): the diagnostics were discarded by the command's own
+ * shell structure, so name the inner command to run instead of leaving the
+ * model blind.
+ */
+fn empty_failure_header(r: dict, command: string) -> string {
+  let parts: list = [format_command_header(r.status, r.exit_code, command)]
+  const did_not_complete = r.raw_status == "killed"
+    || r.raw_status == "spawn_failed"
+    || r.raw_status == "blocked"
+    || r.raw_status == "timed_out"
+    || (!r.success && r.raw_status != "completed")
+  if did_not_complete {
+    const label = if r.raw_status {
+      r.raw_status
+    } else {
+      "unknown"
+    }
+    parts = parts
+      + [
+        "[run did not complete: ${label}] — no output was produced; this is not a test-assertion failure",
+      ]
+  } else if !r.success {
+    const compound_predicate = compound_empty_predicate_note(r, command)
+    if compound_predicate {
+      parts = parts + [compound_predicate]
+    }
+    const swallow = output_swallow_note(command)
+    if swallow {
+      parts = parts + [swallow]
+    }
+  }
+  return join(parts, "\n")
+}
+
+/** Build the first-line command header consumed by the completion gate. */
+fn format_command_header(status: string, exit_code: int, command: string = "") -> string {
+  const command_suffix = if (command ?? "").trim() {
+    ": ${(command ?? "").trim()}"
+  } else {
+    ""
+  }
+  return "Command ${status} (exit ${exit_code})${command_suffix}"
+}
+
+/**
+ * Compose inline command output from v2 stdout/stderr, with legacy fallback for
+ * tests. The composed body is de-noised via `clean_command_output` at this one
+ * chokepoint: it is what the model sees inline AND what the failure scanners
+ * read, so stripping terminal-control escapes + collapsing `\r` redraws here
+ * keeps both surfaces consistent. The raw stdout/stderr on disk is untouched.
+ */
+pub fn inline_process_output(result: dict) -> string {
+  const {stdout = "", stderr = ""} = result ?? {}
+  const raw = if stdout && stderr {
+    "${stdout}\n${stderr}"
+  } else if stdout {
+    stdout
+  } else if stderr {
+    stderr
+  } else {
+    result?.inline_output ?? result?.combined ?? ""
+  }
+  return clean_command_output(raw)
+}
+
+/**
+ * The FIRST authoritative `path:line` source pointer in a failed command body —
+ * the location the compiler/test runner itself printed (`path.ext:line[:col]` or
+ * `path.ext(line,col)`), language-agnostic via `source_location_from_line`.
+ * Returns `"path:line"` (e.g. `src/schema.zig:189`) or `""` when the body names
+ * no editable source site. Used by the no-progress nudge to point the model at
+ * the exact authoritative location instead of only a paraphrased assertion.
+ */
+pub fn first_source_location(body: string) -> string {
+  guard body else {
+    return ""
+  }
+  for raw_line in to_string(body).split("\n") {
+    const loc = source_location_from_line(raw_line)
+    if loc {
+      const path = loc.path.trim()
+      const line_no = loc.line
+      if path && line_no > 0 {
+        return "${path}:${to_string(line_no)}"
+      }
+    }
+  }
+  return ""
+}
+
+/**
+ * The NON-FAILURE DIAGNOSTIC severity a toolchain explicitly declared on this
+ * line, or `nil` when the line declares none. Returns the severity name
+ * (`"warning"`, `"note"`) so callers branch on the class rather than re-deriving
+ * the vocabulary.
+ *
+ * Severity is a DECLARED fact, not a shape to infer: sbt/Maven/gradle put it in
+ * a line-leading `[warn]` tag, and the C family/MSVC put it after the source
+ * location (`path:12:5: warning: …`, `path(12,5): warning C4996: …`). Scala 3 in
+ * particular reuses the `[Ennn]` diagnostic-code namespace for WARNINGS as well
+ * as errors and carries the real severity only in the sbt tag, so a
+ * diagnostic-code shape can never stand in for severity.
+ *
+ * LOG LEVELS ARE NOT SEVERITIES and are deliberately excluded. `[info]`,
+ * `[debug]`, and `[trace]` say where a line was printed, not what it means: sbt
+ * and scalatest print the whole test session under `[info]`, so the failing
+ * assertion and its values (`[info]   3 did not equal 4 (RuleSpec.scala:42)`)
+ * carry an `[info]` tag. Treating that as "declared not a failure" deleted the
+ * most informative line of a failing run on the very toolchain this classifier
+ * exists for. Only true diagnostic severities belong here.
+ *
+ * The located form REQUIRES a real `source_location_from_line` match, mirroring
+ * `is_located_compiler_error_line`, so prose that merely contains the word
+ * "warning:" is not classified. Errors and failure verdicts are absent by
+ * construction: this answers "did the toolchain say this is NOT a failure", and a
+ * line with no severity token answers `nil`, never "not a failure".
+ */
+fn line_declared_non_failure_severity(trimmed: string) -> string? {
+  const tag = regex_captures(r"(?i)^\[\s*(warn|warning|note)\s*\]", trimmed)
+  if len(tag) > 0 {
+    const name = lowercase(to_string(tag[0]?.groups[0] ?? ""))
+    return if name == "warn" {
+      "warning"
+    } else {
+      name
+    }
+  }
+  const located = regex_captures(r"(?i):\s+(warning|note|remark)(\s+[A-Za-z]?\d+)?:\s", trimmed)
+  if len(located) > 0 && source_location_from_line(trimmed) != nil {
+    const name = lowercase(to_string(located[0]?.groups[0] ?? ""))
+    return if name == "remark" {
+      "note"
+    } else {
+      name
+    }
+  }
+  return nil
+}
+
+/**
+ * The FAILURE-MESSAGE vocabulary: line shapes that carry the WHAT of a failure —
+ * a test-runner verdict, a panic/fatal/compiler-error header, a pytest `E   `
+ * traceback cause, a bare exception class name, or assertion language.
+ *
+ * ONE OWNER for the table that `is_failure_signal_line` and
+ * `failure_line_priority` each used to re-list in full. They ask different
+ * questions of the same vocabulary — "is this worth surfacing at all" versus
+ * "does this lead the surfaced block" — and the two answers must not be able to
+ * drift apart, because a line one table surfaces and the other ranks as context
+ * lands BEHIND the frames it exists to explain. Each caller keeps only its own
+ * question's branches: source-echo demotion and located-compiler-error promotion
+ * belong to ranking, the pytest banners and source-pointer fallback to surfacing.
+ *
+ * Takes an ALREADY ANSI-stripped and trimmed line; each entry point does that
+ * normalization once behind its own empty-line guard.
+ */
+fn is_failure_message_line(trimmed: string) -> bool {
+  if is_compile_or_test_failure_marker_line(trimmed) {
+    return true
+  }
+  if trimmed.starts_with("✘") || trimmed.starts_with("✕") {
+    return true
+  }
+  // Runtime panics / fatal errors (Go panic:, Rust panicked, generic Error:).
+  // `error(\[|:)` matches BOTH `error:` and rustc's `error[E0599]:` form — the
+  // bracket form was previously dropped, so compile-error messages never
+  // surfaced (only the bare `-->` source pointers did).
+  if regex_match(r"(?i)^(panic:|fatal:|fatal error:|error(\[|:)|thread '.*' panicked)", trimmed) {
+    return true
+  }
+  // pytest prefixes the failing traceback line with `E   `, so this is the
+  // CAUSE line of a collection or assertion failure (ImportError/etc.). The
+  // surrounding `ERRORS`/`ERROR collecting` banners are a surfacing-only
+  // concern and stay with `is_failure_signal_line`.
+  if regex_match(r"^E\s+\S", trimmed) {
+    return true
+  }
+  // Bare exception/error CLASS-NAME lines (Ruby/Python/Java raise headers):
+  // `Bundler::GemRequireError: …`, `RuntimeError: …`, `java.lang.NPE: …`. These
+  // start with neither `error`/`panic`/`E ` nor a `file:line:` pointer, so
+  // without this branch the only signal for a Ruby/Python/Java runtime failure
+  // was the surrounding vendor frames and the model edited blind (evidence:
+  // eval-ruby-flag-remove surfaced ONLY resolv.rb/bundler frames, never the
+  // `Bundler::GemRequireError` line). Path-INDEPENDENT like the panic/assertion
+  // branches, and message-priority ahead of those frames (OBS-1 hoist).
+  // CONSERVATIVE: anchored at line start and requires the trailing colon so it
+  // does not fire on prose mentioning "Error"/"Exception" mid-sentence.
+  if regex_match(r"^[A-Za-z_][\w.]*(::\w+)*(Error|Exception):\s", trimmed) {
+    return true
+  }
+  // Assertion language emitted by most frameworks.
+  if regex_match(
+    r"(?i)(assertion|assert failed|panicked at|expected .* (got|but got)|want .* got|unexpected error)",
+    trimmed,
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Decide whether a single output line carries failure signal worth
+ * surfacing ahead of the blind head/tail window. Two kinds of signal: the
+ * `file.ext:line:` source-pointer SHAPE (structural, genuinely
+ * language-agnostic via `source_location_from_line`) AND an ENGLISH-PHRASING
+ * heuristic over the high-signal vocabulary that mainstream (English-default)
+ * test runners, compilers, and panics emit — `FAIL`, `error`, `assertion`,
+ * `panicked`, exception class names, and so on. The vocabulary match is NOT
+ * language-agnostic despite the breadth: a toolchain that localizes its
+ * diagnostics (non-English `error:` / `FAIL` equivalents) is not recognized
+ * and degrades gracefully to the blind head/tail window. Covers the
+ * Go/Rust/Python/TS/Swift default output so arbitrary shell verify commands
+ * benefit, not just the runners the catalog parsers cover.
+ */
+fn is_failure_signal_line(line: string) -> bool {
+  // Strip ANSI first: sbt/scalac/cargo/vitest color even non-TTY output, so a
+  // marker line can start with an escape after a whitespace-only trim and miss
+  // every `^`-anchored pattern below.
+  const trimmed = strip_ansi(line ?? "").trim()
+  guard trimmed else {
+    return false
+  }
+  if is_failure_message_line(trimmed) {
+    return true
+  }
+  // pytest COLLECTION errors (exit 5, "no tests ran"). Alongside the `E   `
+  // traceback cause the shared table already owns, pytest prints an `ERRORS`
+  // section header plus an `ERROR collecting ...` / `!!! Interrupted: N
+  // error(s) during collection` banner. Neither starts with `error`/`panic`, so
+  // without an explicit branch the only surfaced signal was "0 passed" — the
+  // model edited blind. These are BANNERS, not the cause, so they are surfaced
+  // here and left at context priority rather than added to the shared table.
+  if regex_match(r"(?i)^(=+\s*ERRORS\s*=+|ERROR collecting\b|_+\s*ERROR collecting\b)", trimmed) {
+    return true
+  }
+  if regex_match(r"(?i)^!+\s*Interrupted:.*error.*collection", trimmed) {
+    return true
+  }
+  // Source pointers like `parser_extra_test.go:181:` or `src/lib.rs:10:5:`.
+  // Gated behind the vendor-path exclusion: a `file.ext:line:` frame that lives
+  // inside an install/build dir (.venv/site-packages/.cargo/node_modules/...)
+  // is a LIBRARY frame, not the user's failing code. A deep library traceback
+  // (e.g. a sqlite error raised through SQLAlchemy) would otherwise flood the
+  // scan with internal frames and bury the real exception + user-code frames.
+  // The shared `is_failure_message_line` table stays path-INDEPENDENT, so the
+  // actual `E ...`/`error:`/panic MESSAGE is always eligible no matter where it
+  // is raised — only the bare positional pointers are demoted by path.
+  //
+  // SEVERITY guards THIS branch and only this branch. Every branch above matches
+  // on CONTENT (a verdict, a panic, an assertion, an exception header), and
+  // content outranks a severity tag: a `[warn]`-tagged line that also says
+  // `--- FAIL` is still a failure. This branch matches on SHAPE alone, so a line
+  // whose only claim to being failure signal is that it contains a `file:line`
+  // must lose to its own declared severity. That is the #5561 receipt: sbt's
+  // `[warn] -- [E029] … Warning: path/File.scala:33:4` was picked on the pointer
+  // alone and populated `--- Failing lines ---` over `exit 0` /
+  // `150 passed, 0 failed`, while its severity token sat on the same line.
+  if source_location_from_line(trimmed) {
+    return line_declared_non_failure_severity(trimmed) == nil
+  }
+  return false
+}
+
+/**
+ * Priority bucket for a surfaced failure line, used to stable-partition the
+ * scan output so the ROOT CAUSE leads. Lower number = higher priority:
+ *   0 — exception/assertion/panic MESSAGE lines (`E ...`, `error:`,
+ *       `panicked at`, `assertion ... failed`, `--- FAIL` verdicts): the WHAT.
+ *   1 — everything else the scan surfaced (user-code source pointers, banners,
+ *       detail/value lines): the WHERE + context.
+ * The partition is STABLE (preserves source order within a bucket), so this
+ * only hoists the message ahead of frames it already co-occurs with — it never
+ * invents or drops lines, keeping presence assertions intact.
+ */
+fn failure_line_priority(line: string) -> int {
+  const trimmed = strip_ansi(line ?? "").trim()
+  guard trimmed else {
+    return 1
+  }
+  // Compiler source-context echo (`  1453 | <code>`) and caret/underline
+  // pointer rows (`   | ^~~~`) are context, never the primary diagnostic.
+  // Demote them BEFORE the message checks below so an incidental substring on
+  // an echoed source line cannot outrank the real error: e.g. a gtest
+  // `::testing::AssertionResult(expression)` macro-expansion echo matches the
+  // `assertion` branch and was hoisted ABOVE the actual `error:` line.
+  if is_source_echo_or_caret_line(trimmed) {
+    return 1
+  }
+  if is_failure_message_line(trimmed) {
+    return 0
+  }
+  // GNU/Clang/Zig/MSVC diagnostics place the severity token AFTER a
+  // `path:line:col:` (or `path(line,col):`) prefix, so the `^`-anchored `error:`
+  // patterns in the shared table miss them and a real compile error was ranked 1
+  // — tied with `warning:` lines that share the same source-pointer fallback, and
+  // ordered purely by log position, so warnings from earlier-compiled units
+  // buried the fatal line. rustc's bracket form is already caught by the shared
+  // table; this covers the located `error:` / `fatal error:` convention the rest
+  // of the C family emits. A located compile error is the primary diagnostic.
+  if is_located_compiler_error_line(trimmed) {
+    return 0
+  }
+  return 1
+}
+
+/**
+ * A compiler source-context echo line (`  1453 | <code>`) or a caret/underline
+ * pointer row (`   | ^~~~~`, `   ^`). These are context the compiler prints
+ * UNDER a diagnostic, never the diagnostic itself, so they must never be hoisted
+ * to primary. Kept narrow: a leading line-number gutter `<n> |`, or a row of
+ * only pipes/whitespace/carets/tildes.
+ */
+fn is_source_echo_or_caret_line(trimmed: string) -> bool {
+  if regex_match(r"^\d+\s*\|", trimmed) {
+    return true
+  }
+  return regex_match(r"^[|\s]*[\^~]+[\^~\s]*$", trimmed) != nil
+}
+
+/**
+ * A panic/assertion HEADER line whose FOLLOWING lines carry the actual
+ * expected-vs-actual values (Rust `thread '...' panicked at ...` /
+ * `assertion left == right failed`, Go `got X want Y`, pytest `assert ...`).
+ * Those value lines do not themselves match `is_failure_signal_line`, so
+ * without pulling them in the model sees only WHERE a test failed, never WHAT
+ * value was wrong — forcing it to blindly re-guess the expectation.
+ */
+fn is_actionable_failure_header_line(line: string) -> bool {
+  const trimmed = strip_ansi(line ?? "").trim()
+  guard trimmed else {
+    return false
+  }
+  // Assertion / panic headers (Rust/Go/pytest) — the values follow.
+  if regex_match(
+    r"(?i)(panicked at|assertion.*fail|assert.*fail|expected .* (got|but got)|want .* got)",
+    trimmed,
+  ) {
+    return true
+  }
+  // Compiler-error headers (rustc `error[E..]`/`error:`, `cannot find`,
+  // `no method named`, `no field`, `mismatched types`, unresolved/type
+  // errors) — the following `help:`/`note:`/code-context lines carry the fix.
+  if regex_match(
+    r"(?i)^(error(\[|:)|cannot find|no method named|no field|mismatched types|unresolved|type .* is not)",
+    trimmed,
+  ) {
+    return true
+  }
+  return false
+}
+
+fn is_shell_invocation_error_line(line: string) -> bool {
+  const trimmed = strip_ansi(line ?? "").trim()
+  guard trimmed else {
+    return false
+  }
+  // zsh reports unmatched globs before the target command starts:
+  // `zsh:1: no matches found: *TaskServiceExtraTest*`.
+  if regex_match(r"(?i)^zsh:\d+:\s*no matches found:", trimmed) {
+    return true
+  }
+  // Common shell "could not exec" shapes. Keep this line-level helper broad
+  // enough for bash/sh/zsh/fish/dash, but the public body predicate below
+  // requires every non-empty line to be this kind of shell diagnostic so real
+  // test output is never collapsed into a command-startup error.
+  if regex_match(
+    r"(?i)^(zsh|bash|sh|dash|fish|/bin/sh|/usr/bin/env)(:\s*\d+)?[: ]+.*\b(command not found|no such file or directory|not found)\b",
+    trimmed,
+  ) {
+    return true
+  }
+  if regex_match(r"(?i)^[A-Za-z0-9_./-]+:\s+command not found$", trimmed) {
+    return true
+  }
+  if regex_match(r"(?i)^exec:\s+.*\b(no such file or directory|not found)\b", trimmed) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Whether a body is an unambiguous shell/process invocation failure rather than
+ * build/test output. This is deliberately body-level and conservative: every
+ * non-empty line must be a shell startup diagnostic, and compile/test failure
+ * markers veto the classification. It prevents verify-intent formatting from
+ * manufacturing `0 passed, 1 failed` when no test process actually started.
+ */
+pub fn output_body_has_shell_invocation_error(body: string) -> bool {
+  const text = strip_ansi(to_string(body ?? ""))
+  guard text.trim() else {
+    return false
+  }
+  let saw_shell_error: bool = false
+  let nonempty: int = 0
+  for raw in text.split("\n") {
+    const line = (raw ?? "").trim()
+    if !line {
+      continue
+    }
+    nonempty = nonempty + 1
+    if nonempty > 4 {
+      return false
+    }
+    if is_compile_or_test_failure_marker_line(line) {
+      return false
+    }
+    if !is_shell_invocation_error_line(line) {
+      return false
+    }
+    saw_shell_error = true
+  }
+  return saw_shell_error
+}
+
+/**
+ * Remove the model-facing `Lnnn: ` prefix that `scan_failure_lines` and
+ * `failure_marker_lines` add. Downstream progress comparators may receive a
+ * formatted failure-first block instead of raw command output, and the marker
+ * predicate must still see the underlying `[error]` / `error[E...]` line.
+ */
+fn failure_marker_identity_body_line(line: string) -> string {
+  const trimmed = strip_ansi(line ?? "").trim()
+  guard trimmed else {
+    return ""
+  }
+  return regex_replace(r"^L\d+:\s*", "", trimmed).trim()
+}
+
+/**
+ * Normalized compile/test failure-marker identities from a full body. Unlike
+ * `failure_marker_lines`, this is not capped or presentation-formatted: it is
+ * the shared machine input for progress/escalation comparators that need to know
+ * whether the same authoritative build/test marker recurred, shrank, or churned.
+ */
+pub fn failure_marker_identity_lines(body: string) -> list<string> {
+  guard body else {
+    return []
+  }
+  let seen: list<string> = []
+  for raw_line in to_string(body).split("\n") {
+    const line = failure_marker_identity_body_line(raw_line)
+    if !is_compile_or_test_failure_marker_line(line) {
+      continue
+    }
+    const normalized = regex_replace(r"\s+", " ", line).trim()
+    if normalized && !seen.contains(normalized) {
+      seen = seen + [normalized]
+    }
+  }
+  return seen
+}
+
+/**
+ * The failure-marker lines from a body, formatted as `Lnnn: <line>` (1-based)
+ * and capped, so the authoritative-verify re-ground feedback can hoist the
+ * actual `[error]`/`error[E..]`/`FAILED` lines the model must fix. Deduped and
+ * bounded by `OUTPUT_FAILURE_SCAN_CAP` like `scan_failure_lines`.
+ */
+pub fn failure_marker_lines(body: string) -> list<string> {
+  guard body else {
+    return []
+  }
+  const lines = to_string(body).split("\n")
+  let picked: list<string> = []
+  let seen: dict = {}
+  let i: int = 0
+  while i < len(lines) {
+    if len(picked) >= OUTPUT_FAILURE_SCAN_CAP {
+      break
+    }
+    const line = lines[i] ?? ""
+    if is_compile_or_test_failure_marker_line(line) {
+      const key = (line ?? "").trim()
+      if !(seen[key] ?? false) {
+        seen = seen + {[key]: true}
+        picked = picked + ["L${to_string(i + 1)}: ${line}"]
+      }
+    }
+    i = i + 1
+  }
+  return picked
+}
+
+/**
+ * The value/context lines that immediately follow an assertion header —
+ * `left:`/`right:`, `expected:`/`actual:`, `got`/`want`, `note:`/`help:`,
+ * unified-diff markers — which carry the concrete values but do not match
+ * `is_failure_signal_line`. A blank or unrelated line ends the detail block.
+ */
+fn is_actionable_detail_line(line: string) -> bool {
+  const trimmed = strip_ansi(line ?? "").trim()
+  guard trimmed else {
+    return false
+  }
+  // Assertion value lines (`left:`/`right:`/`expected:`/`actual:`/`got`/`want`).
+  if regex_match(
+    r"(?i)^(left|right|expected|actual|got|want|note|help|caused by|diff)\b",
+    trimmed,
+  ) {
+    return true
+  }
+  // Assertion / compiler cues that can appear mid-line: `left == right`,
+  // rustc `help:`/`note:`/`did you mean`, `expected ... found`.
+  if regex_match(
+    r"(?i)(left ==|left !=|assertion|help:|note:|did you mean|expected .* found)",
+    trimmed,
+  ) {
+    return true
+  }
+  // rustc code-context: the `--> file:line` pointer, numbered source line
+  // `25 | ...`, the `|`/`^^^` carets, and `= note:` continuations — these carry
+  // the failing expression + suggestion and chain the header to its `help:`.
+  if regex_match(r"^(-->|\d+\s*\||\||=|\^)", trimmed) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Scan output for high-signal failure lines as `Lnnn: <line>` with 1-based
+ * numbers. Deduplicate and cap results so floods cannot bury the summary or
+ * obscure the location; return an empty list when nothing matches.
+ *
+ * After surfacing an assertion/panic HEADER, also pull its following detail
+ * lines (the actual expected-vs-actual values) so the feedback is ACTIONABLE:
+ * the model corrects the specific value rather than re-guessing the
+ * expectation (the layer-3 content-correctness convergence lever).
+ */
+pub fn scan_failure_lines(text: string) -> list<string> {
+  guard text else {
+    return []
+  }
+  const lines = text.split("\n")
+  const total = len(lines)
+  let picked: list<string> = []
+  let seen: dict = {}
+  let i: int = 0
+  while i < total {
+    if len(picked) >= OUTPUT_FAILURE_SCAN_CAP {
+      break
+    }
+    const line = lines[i] ?? ""
+    if !is_failure_signal_line(line) {
+      i = i + 1
+      continue
+    }
+    const key = (line ?? "").trim()
+    if !(seen[key] ?? false) {
+      seen = seen + {[key]: true}
+      picked = picked + ["L${to_string(i + 1)}: ${line}"]
+    }
+    if is_actionable_failure_header_line(line) {
+      let j: int = i + 1
+      let ctx: int = 0
+      const context_cap = OUTPUT_ASSERTION_CONTEXT_CAP
+      while j < total && ctx < context_cap && len(picked) < OUTPUT_FAILURE_SCAN_CAP {
+        const detail = lines[j] ?? ""
+        if !is_actionable_detail_line(detail) {
+          break
+        }
+        const dkey = (detail ?? "").trim()
+        if !(seen[dkey] ?? false) {
+          seen = seen + {[dkey]: true}
+          picked = picked + ["L${to_string(j + 1)}: ${detail}"]
+        }
+        j = j + 1
+        ctx = ctx + 1
+      }
+      i = j
+      continue
+    }
+    i = i + 1
+  }
+  return hoist_failure_messages(picked)
+}
+
+/**
+ * Stable-partition the surfaced failure lines so the root-cause MESSAGE lines
+ * (priority 0: `E ...`, `error:`, `panicked at`, `--- FAIL`, assertion text)
+ * sort ahead of the WHERE/context lines (priority 1: user-code source pointers,
+ * banners, detail values). Each `L<n>: <body>` entry keeps its line-number
+ * prefix; priority is judged on the body after that prefix. The partition is
+ * STABLE within each bucket, so it only reorders lines the scan already
+ * surfaced — nothing is added or dropped, and presence assertions still hold.
+ */
+fn hoist_failure_messages(picked: list) -> list {
+  guard len(picked) > 0 else {
+    return []
+  }
+  let primary: list = []
+  let rest: list = []
+  for entry in picked {
+    if failure_line_priority(strip_line_number_prefix(entry)) == 0 {
+      primary = primary + [entry]
+    } else {
+      rest = rest + [entry]
+    }
+  }
+  return primary + rest
+}
+
+/** Drop the `Lnnn: ` line-number prefix the scan adds, for content checks. */
+fn strip_line_number_prefix(entry: string) -> string {
+  const s = entry ?? ""
+  const caps = regex_captures(r"^L\d+:\s?(.*)$", s)
+  if len(caps) > 0 {
+    return caps[0]?.groups[0] ?? s
+  }
+  return s
+}
+
+fn format_failure_cluster_lines(lines: list) -> string {
+  guard len(lines) > 0 else {
+    return "line unknown"
+  }
+  let shown: list = []
+  let i: int = 0
+  while i < len(lines) && i < OUTPUT_FAILURE_CLUSTER_LINE_CAP {
+    shown = shown + [to_string(lines[i])]
+    i = i + 1
+  }
+  const prefix = if len(lines) == 1 {
+    "line "
+  } else {
+    "lines "
+  }
+  const extra = if len(lines) > OUTPUT_FAILURE_CLUSTER_LINE_CAP {
+    " (+${to_string(len(lines) - OUTPUT_FAILURE_CLUSTER_LINE_CAP)} more)"
+  } else {
+    ""
+  }
+  return prefix + join(shown, ", ") + extra
+}
+
+fn format_failure_cluster_hint(cluster: dict) -> string {
+  const path = to_string(cluster?.path ?? "").trim()
+  const references = to_int(cluster?.references) ?? 0
+  const noun = if references == 1 {
+    "reference"
+  } else {
+    "references"
+  }
+  const lines = format_failure_cluster_lines(cluster?.lines ?? [])
+  return "[cluster] ${to_string(references)} failure ${noun} in `${path}` (${lines}). If they point to one coordinated fix, use path + ops in one same-file batch: `edit({ path: \"${path}\", ops: [...] })` with one op per change instead of separate piecemeal edits."
+}
+
+fn editable_failure_cluster_path(harness: Harness, raw_path: string) -> string {
+  let path = to_string(raw_path ?? "").trim().replace("\\", "/")
+  guard path else {
+    return ""
+  }
+  if path.starts_with("./") {
+    path = path[2:]
+  }
+  if source_location_is_vendor_frame(path) {
+    return ""
+  }
+  const root_raw = try {
+    host_project_root(harness)
+  } catch {
+    ""
+  }
+  let root = to_string(root_raw ?? "").trim().replace("\\", "/")
+  if root.ends_with("/") && root != "/" {
+    root = root[0:len(root) - 1]
+  }
+  if path.starts_with("/") {
+    if root && path.starts_with(root + "/") {
+      const relative = path[len(root) + 1:]
+      if relative && !source_location_is_vendor_frame(relative) {
+        return relative
+      }
+    }
+    return ""
+  }
+  if path.starts_with("~/") {
+    return ""
+  }
+  return path
+}
+
+/**
+ * Summarize repeated same-file/source-location failures and nudge toward the
+ * existing atomic same-file `edit({ path, ops: [...] })` shape. Returns [] unless
+ * a file has multiple failure references or multiple distinct failure lines.
+ */
+pub fn clustered_failure_edit_hints(harness: Harness, body: string) -> list<string> {
+  guard body else {
+    return []
+  }
+  let clusters: dict = {}
+  let order: list = []
+  for raw_line in to_string(body).split("\n") {
+    const loc = is_failure_signal_line(raw_line) ? source_location_from_line(raw_line) : nil
+    guard loc else {
+      continue
+    }
+    const path = editable_failure_cluster_path(harness, loc.path.trim())
+    const line_no = loc.line
+    guard path && line_no > 0 else {
+      continue
+    }
+    if !clusters[path] {
+      clusters = clusters
+        + {[path]: {path: path, lines: [], seen_lines: {}, references: 0}}
+      order = order + [path]
+    }
+    const cluster = clusters[path] ?? {}
+    const seen_lines = cluster?.seen_lines ?? {}
+    const line_key = to_string(line_no)
+    let lines = cluster?.lines ?? []
+    if !(seen_lines[line_key] ?? false) {
+      lines = lines + [line_no]
+    }
+    const references = (to_int(cluster?.references) ?? 0) + 1
+    clusters = clusters
+      + {
+        [path]: cluster
+          + {lines: lines, seen_lines: seen_lines + {[line_key]: true}, references: references},
+      }
+  }
+  let hints: list<string> = []
+  for path in order {
+    if len(hints) >= OUTPUT_FAILURE_CLUSTER_CAP {
+      break
+    }
+    const cluster = clusters[path] ?? {}
+    const references = to_int(cluster?.references) ?? 0
+    const line_count = len(cluster?.lines ?? [])
+    if references < 2 && line_count < 2 {
+      continue
+    }
+    hints = hints + [format_failure_cluster_hint(cluster)]
+  }
+  return hints
+}
+
+/**
+ * Resolve a (project-relative) source path to one the code index can read. A
+ * relative pointer (`src/schema.zig`) is anchored to the project root rather than
+ * relying on the process cwd, so the read succeeds regardless of where the loop
+ * runs. An absolute path is returned unchanged.
+ */
+fn resolve_source_read_path(harness: Harness, path: string) -> string {
+  if path.starts_with("/") {
+    return path
+  }
+  const root_raw = try {
+    host_project_root(harness)
+  } catch {
+    ""
+  }
+  let root = to_string(root_raw ?? "").trim().replace("\\", "/")
+  if root.ends_with("/") && root != "/" {
+    root = root[0:len(root) - 1]
+  }
+  if root {
+    return "${root}/${path}"
+  }
+  return path
+}
+
+/**
+ * Render the CURRENT content of `path` around `line_no` (±context) with line
+ * numbers and a `>` marker on the error line. Returns "" when the file cannot be
+ * read. Reads live from disk via the code index so the model sees the file AS IT
+ * IS NOW — not as an earlier `look` left it — closing the blind-repair gap.
+ */
+pub fn render_current_source_site(harness: Harness, path: string, line_no: int) -> string {
+  guard path && line_no > 0 else {
+    return ""
+  }
+  const start = if line_no > REPAIR_SOURCE_VIEW_CONTEXT {
+    line_no - REPAIR_SOURCE_VIEW_CONTEXT
+  } else {
+    1
+  }
+  const end = line_no + REPAIR_SOURCE_VIEW_CONTEXT
+  const payload = host_codeindex_read_range(
+    harness.code_index,
+    resolve_source_read_path(harness, path),
+    start,
+    end,
+  )
+  guard payload else {
+    return ""
+  }
+  const content = payload.content
+  guard content else {
+    return ""
+  }
+  const read_start = payload.start ?? start
+  let src_lines = content.split("\n")
+  // A trailing newline yields a spurious empty final element — drop it so the
+  // last line number is not one past the real end of the window.
+  if len(src_lines) > 0 && src_lines[len(src_lines) - 1] == "" {
+    src_lines = src_lines[0:len(src_lines) - 1]
+  }
+  guard len(src_lines) > 0 else {
+    return ""
+  }
+  let out: list = ["${path} (current source around line ${to_string(line_no)}):"]
+  let n: int = read_start
+  for src_line in src_lines {
+    const marker = if n == line_no {
+      ">"
+    } else {
+      " "
+    }
+    out = out + ["${marker} ${to_string(n)}\t${src_line}"]
+    n = n + 1
+  }
+  return join(out, "\n")
+}
+
+/**
+ * Repair-with-the-file-in-view block (`agent.repair_source_view`, default OFF).
+ * Scan a FAILED command body for `path:line[:col]` source pointers and, for each
+ * unique editable (file, line) site (capped), append the CURRENT content of that
+ * file around the error line with line numbers. Returns [] when the flag is OFF,
+ * the body references no editable source site, or none of the files can be read.
+ *
+ * Language-agnostic: keyed only on the existing format-level
+ * `source_location_from_line` pointer scan (which already covers go/rs/py/ts/
+ * swift/java/zig/scala/...), never on a compiler's wording. Purely additive — it
+ * gives the model the live source it must repair instead of forcing it to work
+ * from memory of an earlier read, which is what drives whack-a-mole oscillation.
+ */
+pub fn error_site_source_block_for_body(harness: Harness, body: string) -> list<string> {
+  guard body else {
+    return []
+  }
+  let seen: dict = {}
+  let sites: list = []
+  for raw_line in to_string(body).split("\n") {
+    if len(sites) >= REPAIR_SOURCE_VIEW_SITE_CAP {
+      break
+    }
+    const loc = source_location_from_line(raw_line)
+    guard loc else {
+      continue
+    }
+    const path = editable_failure_cluster_path(harness, loc.path.trim())
+    const line_no = loc.line
+    guard path && line_no > 0 else {
+      continue
+    }
+    const key = "${path}:${to_string(line_no)}"
+    if seen[key] ?? false {
+      continue
+    }
+    seen = seen + {[key]: true}
+    sites = sites + [{path: path, line: line_no}]
+  }
+  guard len(sites) > 0 else {
+    return []
+  }
+  let parts: list<string> = [
+    "\n--- Source at error site(s) (current file content; repair with the whole construct in view) ---",
+  ]
+  for site in sites {
+    const rendered = render_current_source_site(
+      harness,
+      to_string(site?.path ?? ""),
+      to_int(site?.line) ?? 0,
+    )
+    if rendered {
+      parts = parts + [rendered]
+    }
+  }
+  // Only the header survived — every read failed; emit nothing.
+  guard len(parts) > 1 else {
+    return []
+  }
+  return parts
+}
+
+pub fn error_site_source_block(harness: Harness, body: string) -> list<string> {
+  guard treatment_enabled(harness, REPAIR_SOURCE_VIEW_FLAG_KEY) else {
+    return []
+  }
+  return error_site_source_block_for_body(harness, body)
+}
+
+/**
+ * Failure-result suffix carrying the live source at each error site. Empty for a
+ * succeeding command, when the treatment is OFF, or when no editable source site
+ * is referenced. Appended like `deceptive_exit_warning` so every formatter that
+ * renders a failed verify/run/build/test result shows the file in view.
+ */
+fn error_site_source_suffix(harness: Harness, r: dict) -> string {
+  guard !r.success else {
+    return ""
+  }
+  const block = error_site_source_block(
+    harness,
+    result_scan_body(output_reader(harness.tools, harness.code_index), r),
+  )
+  guard len(block) > 0 else {
+    return ""
+  }
+  return "\n" + join(block, "\n")
+}
+
+/** The body text a formatter scans for failure signal: inline, else head read. */
+fn result_scan_body(harness: OutputReader, r: dict) -> string {
+  if r.inline_output {
+    return r.inline_output
+  }
+  if r.output_path && r.line_count > 0 {
+    return read_output_head(harness, r.output_path, r.line_count)
+  }
+  return ""
+}
+
+/**
+ * Build a "--- Failing lines ---" block from a body string. Empty unless
+ * the scan found signal lines; intended to be prepended BEFORE the blind
+ * head/tail window so a buried `--- FAIL` / assertion can never be the
+ * casualty of positional truncation.
+ */
+fn format_failure_scan_block(harness: Harness, body: string) -> list {
+  const hits = scan_failure_lines(body)
+  const cluster_hints = clustered_failure_edit_hints(harness, body)
+  guard len(hits) > 0 || len(cluster_hints) > 0 else {
+    return []
+  }
+  let parts: list = []
+  if len(hits) > 0 {
+    parts = parts + ["\n" + FAILURE_SCAN_HEADING] + hits
+  }
+  if len(cluster_hints) > 0 {
+    parts = parts + ["\n--- Related failure clusters ---"] + cluster_hints
+  }
+  return parts
+}
+
+fn format_byte_capped_body(harness: Harness, r: dict) -> list {
+  let scan: list = []
+  const reader = output_reader(harness.tools, harness.code_index)
+  const body = byte_capped_scan_body(reader, r)
+  const failure_text = join(format_failure_scan_block(harness, body), "\n")
+  if failure_text {
+    scan = [bounded_output_text(failure_text, 8000)]
+  }
+  return scan + format_byte_window(harness.tools, r.output_path, r.inline_output, r.byte_count)
+}
+
+/**
+ * Build the EXACT, copy-pasteable `read_command_output` call that fetches an
+ * elided region of a captured-output artifact. Every truncation that drops bytes
+ * must carry this so the model is never left with a window and no way to page the
+ * rest — it names the literal tool + path + offset/limit, not a vague "read the
+ * artifact". `path` is required (returns "" with no path — never emit a call that
+ * cannot run). When `omitted` is known and positive it is passed as the `limit`
+ * so the model pages exactly the missing region; otherwise the limit is left to
+ * the tool's default.
+ */
+fn read_command_output_fetch_hint(output_path: string, offset: int, omitted: int) -> string {
+  guard output_path else {
+    return ""
+  }
+  const start = if offset > 0 {
+    offset
+  } else {
+    1
+  }
+  if omitted > 0 {
+    return "To read the omitted lines: read_command_output({ path: \"${output_path}\", offset: ${start}, limit: ${omitted} })"
+  }
+  return "To read the rest: read_command_output({ path: \"${output_path}\", offset: ${start}, limit: 200 })"
+}
+
+/** Build a head+tail summary for large output files, failure-first. */
+fn format_head_tail(harness: Harness, output_path: string, line_count: int, label: string) -> list {
+  // Read the full body once so the failure scan can see lines the blind
+  // head/tail window would truncate away, then prepend the high-signal
+  // lines before the positional summary (head+tail kept as trailing
+  // context so nothing the model relies on disappears).
+  const reader = output_reader(harness.tools, harness.code_index)
+  const body = read_output_head(reader, output_path, line_count)
+  const head = read_output_head(reader, output_path, OUTPUT_HEAD_LINES)
+  const tail = read_output_tail(reader, output_path, line_count, OUTPUT_TAIL_LINES)
+  const omitted = line_count - OUTPUT_HEAD_LINES - OUTPUT_TAIL_LINES
+  let parts: list = format_failure_scan_block(harness, body)
+  parts = parts + ["\n--- First ${OUTPUT_HEAD_LINES} lines${label} ---"]
+  parts = parts + [head]
+  if omitted > 0 {
+    // Name the EXACT call to page the elided middle — never elide bytes without a
+    // copy-pasteable fetch-the-rest instruction. The omitted region starts right
+    // after the head window (1-based line OUTPUT_HEAD_LINES + 1).
+    const omitted_note = "\n... (${omitted} lines omitted) ..."
+    const fetch = read_command_output_fetch_hint(output_path, OUTPUT_HEAD_LINES + 1, omitted)
+    parts = parts
+      + [
+        if fetch {
+          "${omitted_note}\n${fetch}"
+        } else {
+          omitted_note
+        },
+      ]
+  }
+  parts = parts + ["\n--- Last ${OUTPUT_TAIL_LINES} lines${label} ---"]
+  parts = parts + [tail]
+  return parts
+}
+
+// ─── Core formatters ───────────────────────────────────────────────
+/**
+ * Format any command result for the agent. Always includes exit code header,
+ * output body, and file path reference. Small outputs inline, large outputs
+ * get head+tail summary.
+ */
+const DECEPTIVE_EXIT_WARNING: string =
+  "\n\n[warning] This command exited 0, but its output contains a build/test FAILURE marker (a `[error]` line, an `error[E…]` / `[E…]` diagnostic code, or `compilation failed` / `tests failed`). Piping a build or test command to `tail`/`head`/`grep` (or `&& grep …`) reports the PIPE's exit code, masking the real one — so a 0 here does NOT mean success. The build or tests did NOT pass: read the failure markers above, fix them, and re-run the command WITHOUT a pipe that hides the exit code."
+
+/**
+ * A model-facing warning to append when a `run` reports SUCCESS (exit 0) yet its
+ * captured body carries an UNAMBIGUOUS compile/test FAILURE marker. The cheap
+ * model frequently runs `sbt … testOnly … 2>&1 | tail -80`, whose pipe makes the
+ * shell exit 0 and the harness faithfully report "Command succeeded (exit 0)"
+ * over a body that says "Compilation failed" — the model then cannot tell pass
+ * from fail and thrashes (observed 5x/trial across scala-feat wall-bound trials).
+ * Gated on the STRUCTURED-marker subset (`output_body_has_structured_failure_marker`)
+ * rather than the full `output_body_has_failure_marker`: a bare leading `error:`
+ * on an exit-0 run is AMBIGUOUS (a CLI correctly rejecting bad input prints
+ * `error: ...` while the verify still exits 0 — zig-feat), so it must NOT trigger
+ * this false "you failed" warning; it routes to `success_program_output_note`
+ * instead. The unambiguous structured markers (`[error]`, `error[E…]`,
+ * `compilation failed`, FAIL verdicts) — the real masked-failure shape from a
+ * piped `sbt … | tail` — still fire it. PRESENTATION-ONLY narrowing: the grading
+ * guard keeps the full `output_body_has_failure_marker` (verifier-preserving). It
+ * never fires on a benign `[warn]` or the word "error" in prose, and only ever on
+ * a SUCCESS result. Returns "" when there is nothing to warn about.
+ */
+fn deceptive_exit_warning(harness: OutputReader, r: dict) -> string {
+  if !r.success {
+    return ""
+  }
+  const body = failure_clarification_body(harness, r)
+  if body && output_body_has_structured_failure_marker(body) {
+    return DECEPTIVE_EXIT_WARNING
+  }
+  return ""
+}
+
+// ─── Exit-0 PASS legibility (post-green latency sink) ───────────────
+// The model-facing note appended to a SUCCESS (exit 0) result whose own body
+// carries `error:` / `warning:`-prefixed lines that are the PROGRAM'S OWN
+// expected output, not a test/verify failure.
+//
+// Ground truth (zig-feat, or-sonnet46, GENUINE 47-turn / $7.38 pass): the verify
+// command runs the just-built CLI on a deliberately-BAD ini; the program
+// CORRECTLY prints `error: missing required key 'port' in section 'server'` to
+// stderr AND the overall verify exits 0 (it asserts the bad input is rejected).
+// The model saw exit-0 + `error:`-prefixed lines and spent ~12 turns / ~$2
+// convinced "the grader treats any `error:` line as a failure" — re-running,
+// committing, even REFORMATTING the correct output to drop the `error:` prefix —
+// chasing a failure that did not exist. This note removes that ambiguity.
+//
+// VERIFIER-PRESERVING by construction: fires ONLY on a SUCCESS result (a real
+// non-zero exit already reads as failure and is untouched) AND only when the body
+// carries NO unambiguous compile/test FAILURE marker (so it is mutually exclusive
+// with `deceptive_exit_warning` — a body with a real `[error]`/`error[E…]`/
+// `tests failed` marker still gets the "don't trust exit 0" warning, never this
+// "it passed" note). Polyglot: keyed on exit code + the `error:`/`warning:` line
+// shape, not on any language.
+const SUCCESS_PROGRAM_OUTPUT_NOTE: string =
+  "\n\n[note] This command PASSED (exit 0). The output above is the program's OWN output: a line that starts with `error:` is a message the program itself printed (e.g. a CLI correctly REJECTING bad input, or a normal diagnostic) — it is NOT a test/verify failure, because the command exited 0. Do not edit code or reformat that output to remove the `error:` text. Treat this run as a pass and move on."
+
+/**
+ * The masked-exit counterpart to `SUCCESS_PROGRAM_OUTPUT_NOTE`: the exit-0
+ * premise does NOT hold when the last pipeline stage is a filter
+ * (`tail`/`head`/`grep`) that reports ITS OWN exit code, so a leading
+ * `error:` line cannot be waved off as the program's own diagnostic — the
+ * piped-into command may have actually failed.
+ */
+const MASKED_EXIT_PROGRAM_OUTPUT_WARNING: string =
+  "\n\n[warning] This command exited 0, but that exit code came from the LAST pipeline stage (`tail`/`head`/`grep`), not from the command whose output is shown above — piping to `tail`/`head`/`grep` reports the PIPE's exit code, masking the real one. The leading `error:` line above may be a REAL failure that the pipe hid, not just the program's own diagnostic output. Re-run the command WITHOUT a masking pipe (or check `$PIPESTATUS`/use `pipefail`) before treating this as a pass."
+
+/**
+ * Whether a SUCCESS body carries at least one line that is the PROGRAM'S OWN
+ * `error:`-prefixed output. Conservative: ANSI-strip + trim, then require the
+ * line to LEAD with `error:` / `error :` (case-insensitive).
+ *
+ * Scoped to `error:` (NOT `warning:`): a successful build commonly prints
+ * compiler `warning:` lines and the model does not thrash on those, so including
+ * them would attach this note to ordinary green builds. A LEADING `error:` line
+ * on an exit-0 run is the exact thrash shape (a program correctly rejecting bad
+ * input and printing `error: ...`, while the verify still exits 0). Lines that
+ * match an UNAMBIGUOUS STRUCTURED failure marker (`[error]`, `error[E…]`,
+ * `compilation failed`, FAIL verdicts) are excluded — those belong to
+ * `deceptive_exit_warning`, not this pass-legibility note — so the two notes
+ * never both fire.
+ */
+fn body_has_program_diagnostic_output(body: string) -> bool {
+  guard body else {
+    return false
+  }
+  for line in to_string(body).split("\n") {
+    if is_structured_failure_marker_line(line) {
+      continue
+    }
+    const trimmed = strip_ansi(line ?? "").trim()
+    if trimmed && regex_match(r"(?i)^(error|fatal error)\s*:", trimmed) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * The exit-0 PASS-legibility note: on a SUCCESS result whose body carries the
+ * program's own `error:`/`warning:`-prefixed output but NO real failure marker,
+ * declare the run passed and label that output as not-a-failure. Returns "" on a
+ * non-zero exit (verifier-preserving) or when the body has a real failure marker
+ * (the deceptive-exit warning owns that case) or no `error:`/`warning:` lines.
+ */
+fn success_program_output_note(harness: OutputReader, r: dict, command: string = "") -> string {
+  if !r.success {
+    return ""
+  }
+  const body = failure_clarification_body(harness, r)
+  guard body else {
+    return ""
+  }
+  // The deceptive-exit warning owns the STRUCTURED-failure-marker case; never
+  // double-fire. A bare leading `error:` line is NOT excluded here — it is exactly
+  // the ambiguous program-output shape this note disambiguates.
+  if output_body_has_structured_failure_marker(body) {
+    return ""
+  }
+  if !body_has_program_diagnostic_output(body) {
+    return ""
+  }
+  // The exit-0 premise only holds when the exit code belongs to THIS command,
+  // not to a trailing filter stage (`| tail`/`| head`/`| grep`) that reports
+  // its own exit code — that shape gets the masked-exit warning, not a PASS
+  // claim (bc#9360).
+  if command_ends_with_masking_filter(command) {
+    return MASKED_EXIT_PROGRAM_OUTPUT_WARNING
+  }
+  return SUCCESS_PROGRAM_OUTPUT_NOTE
+}
+
+// ─── Boolean exit-code semantics (#2426 flail repair) ──────────────
+// Some programs use a non-zero exit code as a BOOLEAN SIGNAL, not an error:
+//   grep/egrep/fgrep exit 1  = no line matched (normal, not broken)
+//   test / `[`      exit 1   = condition false
+//   diff            exit 1   = files differ
+//   cmp             exit 1   = files differ
+// The cheap model reads the bare "Command failed (exit 1)" header on a routine
+// `grep PATTERN file` that found nothing and concludes its tool is broken, then
+// flails (evidence: swift-test-t1 grep no-match → authored dummy gaming code).
+// Each such program reserves exit >= 2 for a REAL error (grep 2 = file/regex
+// error), so the clarification fires ONLY on the exact boolean exit code (1)
+// and never suppresses a real error. Keyed on the program's BOOLEAN-exit
+// meaning, not this-week's case names.
+const BOOLEAN_EXIT1_MEANINGS: dict = {
+  grep:
+    "exit 1 means NO LINE MATCHED — this is a normal result, not a broken command (grep reserves exit 2 for a real file/regex error)",
+  egrep:
+    "exit 1 means NO LINE MATCHED — this is a normal result, not a broken command (grep reserves exit 2 for a real file/regex error)",
+  fgrep:
+    "exit 1 means NO LINE MATCHED — this is a normal result, not a broken command (grep reserves exit 2 for a real file/regex error)",
+  test: "exit 1 means the CONDITION WAS FALSE — this is a normal result, not a broken command",
+  "[": "exit 1 means the CONDITION WAS FALSE — this is a normal result, not a broken command",
+  diff:
+    "exit 1 means the FILES DIFFER — this is a normal result, not a broken command (diff reserves exit 2 for a real error)",
+  cmp:
+    "exit 1 means the FILES DIFFER — this is a normal result, not a broken command (cmp reserves exit 2 for a real error)",
+}
+
+fn output_has_shell_syntax_error(body: any) -> bool {
+  const text = to_string(body ?? "").lower()
+  if text == "" {
+    return false
+  }
+  if text.contains("unmatched \"") || text.contains("unmatched '") {
+    return true
+  }
+  return text.contains("unterminated quoted string") || text.contains("unexpected eof")
+    || text.contains("syntax error")
+    || text.contains("parse error")
+}
+
+/**
+ * Model-facing clarification for a FAILED command whose leading program treats
+ * its exit code as a BOOLEAN SIGNAL rather than an error. Fires ONLY when the
+ * run did not succeed AND the exit code is exactly 1 (the boolean code) AND the
+ * leading program is one of the known boolean-exit tools. A real error (grep
+ * exit 2, etc.) is never suppressed. Returns "" otherwise.
+ *
+ * COMPOUND-COMMAND misfire guard: for a chained command (`&&`/`;`/`|`…) exit 1
+ * can come from ANY stage, not just the leading boolean program — a red
+ * `test -f … && cmake … && ctest …` verify was labeled "a normal result"
+ * because `leading_program()` matched `test` while the failing stage was ctest.
+ * A later stage that ran leaves output behind, so on a chained command the note
+ * fires only when the failure produced NO output at all (a silent boolean fail
+ * of the leading stage — `grep -q`/`test` — is the only shape that stays
+ * silent). Any output on a chained failure is the authority; the note must
+ * never compete with it.
+ */
+fn boolean_exit_note(r: dict, command: string) -> string {
+  if r.success {
+    return ""
+  }
+  if r.exit_code != 1 {
+    return ""
+  }
+  if output_has_shell_syntax_error(r.inline_output) {
+    return ""
+  }
+  if command_has_shell_chaining(command)
+    && ((to_int(r?.line_count) ?? 0) > 0
+      || to_string(r?.inline_output ?? "").trim()
+        != "") {
+    return ""
+  }
+  const prog = leading_program(command)
+  guard prog else {
+    return ""
+  }
+  const meaning = BOOLEAN_EXIT1_MEANINGS[prog] ?? ""
+  guard meaning else {
+    return ""
+  }
+  return "[note] For `${prog}`, ${meaning}. The output above is the real result; act on it instead of treating the command as failed."
+}
+
+// ─── Cross-platform GNU↔BSD footgun hints (#2426 flail repair) ─────
+// On macOS/BSD, GNU-only flags fail with an "illegal option" / "usage:"
+// signature and the cheap model has no idea why a command it "knows" broke
+// (evidence: swift-test-t1 `cat -A` -> `cat: illegal option -- A`). A small,
+// data-driven map of common GNU-only flags -> portable alternatives turns the
+// dead end into an actionable next step. Degrades silently for unknown flags.
+const GNU_BSD_FOOTGUNS: list = [
+  {
+    flag: "cat -A",
+    program: "cat",
+    hint: "`cat -A` is GNU-only; on macOS/BSD use `cat -e -t -v` (or `od -c` to inspect raw bytes)",
+  },
+  {flag: "cat -T", program: "cat", hint: "`cat -T` is GNU-only; on macOS/BSD use `cat -t`"},
+  {flag: "cat -E", program: "cat", hint: "`cat -E` is GNU-only; on macOS/BSD use `cat -e`"},
+  {flag: "sed -r", program: "sed", hint: "`sed -r` (GNU extended regex) is `sed -E` on macOS/BSD"},
+  {
+    flag: "sed -i",
+    program: "sed",
+    hint:
+      "`sed -i` needs a backup-suffix arg on macOS/BSD: use `sed -i ''` (empty suffix) or `sed -i.bak`",
+  },
+  {
+    flag: "grep -P",
+    program: "grep",
+    hint:
+      "`grep -P` (PCRE) is not available in BSD grep on macOS; use `grep -E` for extended regex, or `perl -ne` for true PCRE",
+  },
+  {
+    flag: "date -d",
+    program: "date",
+    hint:
+      "`date -d` is GNU-only; on macOS/BSD use `date -v` (relative) or `date -j -f <fmt>` (parse)",
+  },
+  {
+    flag: "date --date",
+    program: "date",
+    hint: "`date --date` is GNU-only; on macOS/BSD use `date -v` or `date -j -f <fmt>`",
+  },
+  {
+    flag: "readlink -f",
+    program: "readlink",
+    hint:
+      "`readlink -f` is GNU-only; on macOS use `readlink` without -f, or `realpath`, or `python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))'`",
+  },
+  {
+    flag: "stat -c",
+    program: "stat",
+    hint: "`stat -c` is GNU-only; on macOS/BSD use `stat -f` with BSD format specifiers",
+  },
+  {
+    flag: "head -c",
+    program: "head",
+    hint: "`head -c` is supported on macOS, but `head --bytes` is not; use `head -c N`",
+  },
+  {
+    flag: "ls --color",
+    program: "ls",
+    hint: "`ls --color` is GNU-only; on macOS/BSD use `ls -G` (or set CLICOLOR=1)",
+  },
+  {flag: "tac", program: "tac", hint: "`tac` is GNU-only; on macOS/BSD use `tail -r`"},
+]
+
+/** Whether an output body carries the BSD/macOS "illegal option"/"usage:" signature. */
+fn looks_like_bsd_flag_error(body: string) -> bool {
+  const text = to_string(body ?? "")
+  guard text else {
+    return false
+  }
+  // BSD utilities reject an unknown flag with `<prog>: illegal option -- X`;
+  // many then print a `usage:` line. Either signature qualifies.
+  if regex_match(r"(?i)illegal option", text) {
+    return true
+  }
+  if regex_match(r"(?i)^\s*usage:", text) {
+    return true
+  }
+  return false
+}
+
+/**
+ * A short, actionable GNU↔BSD portability hint for a FAILED command, fired only
+ * when the output body shows the BSD "illegal option"/"usage:" signature AND the
+ * command contains a known GNU-only flag pattern. Returns the FIRST matching
+ * hint (commands rarely stack two footguns) or "" when nothing in the map
+ * matches — degrade silently rather than guess.
+ */
+fn cross_platform_footgun_hint(r: dict, command: string) -> string {
+  if r.success {
+    return ""
+  }
+  const body = to_string(r.inline_output ?? "")
+  guard looks_like_bsd_flag_error(body) else {
+    return ""
+  }
+  const cmd = to_string(command ?? "")
+  guard cmd else {
+    return ""
+  }
+  for entry in GNU_BSD_FOOTGUNS {
+    const flag = to_string(entry?.flag ?? "")
+    if flag && cmd.contains(flag) {
+      return "[portability] ${entry?.hint ?? ""}."
+    }
+  }
+  return ""
+}
+
+/**
+ * The combined failure-clarification suffix appended to a FAILED `run` result:
+ * the boolean-exit-code note (grep/test/diff no-match is not an error) and the
+ * cross-platform GNU↔BSD footgun hint. Both ADD clarity to a failure ONLY; a
+ * successful result returns "" so its bytes are unchanged.
+ */
+fn failure_clarification_suffix(harness: Harness, r: dict, command: string) -> string {
+  if r.success {
+    return ""
+  }
+  let notes: list = []
+  const boolean = boolean_exit_note(r, command)
+  if boolean {
+    notes = notes + [boolean]
+  }
+  const footgun = cross_platform_footgun_hint(r, command)
+  if footgun {
+    notes = notes + [footgun]
+  }
+  const postcondition = shell_postcondition_note(harness, r, command)
+  if postcondition {
+    notes = notes + [postcondition]
+  }
+  guard len(notes) > 0 else {
+    return ""
+  }
+  return "\n" + join(notes, "\n")
+}
+
+fn shell_invocation_error_note(harness: OutputReader, r: dict) -> string {
+  if r.success {
+    return ""
+  }
+  const body = failure_clarification_body(harness, r)
+  guard output_body_has_shell_invocation_error(body) else {
+    return ""
+  }
+  return "\n[shell error] The shell failed before the test command started, so no test result was produced. Fix the command invocation first: quote or remove an unmatched glob, check the executable name, and verify the path/cwd before rerunning tests."
+}
+
+pub fn format_command_result(
+  harness: Harness,
+  result: dict,
+  command: string,
+  options: dict? = nil,
+) -> string {
+  const r = unpack_result(result)
+  const reader = output_reader(harness.tools, harness.code_index)
+  const command_for_visible_header = if options?.include_command_header ?? false {
+    command
+  } else {
+    ""
+  }
+  // Background command — short report with the handle the agent can pass to
+  // `poll_command`, `wait_command`, or `kill_command` later.
+  if r.raw_status == "running" {
+    let parts: list = ["Command ${r.status}."]
+    if r.handle_id {
+      parts = parts
+        + [
+          "Handle: ${r.handle_id} (poll with poll_command, wait with wait_command, cancel with kill_command).",
+        ]
+      parts = parts
+        + ["Read live output with read_command_output({ handle_id: \"${r.handle_id}\" })."]
+    }
+    if r.output_path {
+      parts = parts + ["Output artifact: ${r.output_path}"]
+    }
+    const preview = if output_exceeds_byte_limit(r.byte_count, r.inline_output) {
+      join(format_byte_window(harness.tools, r.output_path, r.inline_output, r.byte_count), "\n")
+    } else {
+      running_output_preview(reader, r)
+    }
+    if preview {
+      parts = parts + ["Live output so far:\n${preview}"]
+    }
+    return join(parts, " ")
+  }
+  if output_exceeds_byte_limit(r.byte_count, r.inline_output) {
+    const parts = [format_command_header(r.status, r.exit_code, command_for_visible_header)]
+      + format_byte_capped_body(harness, r)
+    return join(parts, "\n") + deceptive_exit_warning(reader, r)
+      + success_program_output_note(reader, r, command)
+      + failure_clarification_suffix(harness, r, command)
+      + bounded_output_text(error_site_source_suffix(harness, r), 8000)
+  }
+  // Small output — inline the whole thing.
+  if r.line_count < OUTPUT_SUMMARY_THRESHOLD && r.inline_output {
+    let parts: list = [format_command_header(r.status, r.exit_code, command_for_visible_header)]
+    parts = parts + [r.inline_output]
+    if r.output_path {
+      parts = parts + ["\nFull output: ${r.output_path}"]
+    }
+    return join(parts, "\n") + deceptive_exit_warning(reader, r)
+      + success_program_output_note(reader, r, command)
+      + failure_clarification_suffix(harness, r, command)
+      + error_site_source_suffix(harness, r)
+  }
+  // Large output — head+tail summary.
+  if r.output_path && r.line_count >= OUTPUT_SUMMARY_THRESHOLD {
+    let parts: list = [format_command_header(r.status, r.exit_code, command_for_visible_header)]
+    parts = parts + ["Output: ${r.line_count} lines (${r.output_path})"]
+    const window = format_head_tail(harness, r.output_path, r.line_count, "")
+    parts = parts + window
+    return join(parts, "\n") + deceptive_exit_warning(reader, r)
+      + success_program_output_note(reader, r, command)
+      + failure_clarification_suffix(harness, r, command)
+      + error_site_source_suffix(harness, r)
+  }
+  // Fallback — no inline and no file, or small file without inline.
+  if r.output_path && r.line_count > 0 {
+    const content = read_output_head(reader, r.output_path, r.line_count)
+    let parts: list = [format_command_header(r.status, r.exit_code, command_for_visible_header)]
+    parts = parts + [content]
+    parts = parts + ["\nFull output: ${r.output_path}"]
+    return join(parts, "\n") + deceptive_exit_warning(reader, r)
+      + success_program_output_note(reader, r, command)
+      + failure_clarification_suffix(harness, r, command)
+      + error_site_source_suffix(harness, r)
+  }
+  // Empty body: never emit a bare exit-code-only header. Echo the command and,
+  // when raw_status shows the run did not complete, say so explicitly (C5).
+  return empty_failure_header(r, command) + failure_clarification_suffix(harness, r, command)
+}
+
+/**
+ * Format test command output. If parsed test results are provided, includes
+ * a pass/fail summary and lists failures.
+ */
+pub fn format_test_result(
+  harness: Harness,
+  result: dict,
+  command: string,
+  parsed: dict? = nil,
+) -> string {
+  const r = unpack_result(result)
+  const byte_capped = output_exceeds_byte_limit(r.byte_count, r.inline_output)
+  const raw_failures = format_test_failures(parsed)
+  const failures = if byte_capped && len(raw_failures) > 0 {
+    [bounded_output_text(join(raw_failures, "\n"), 8000)]
+  } else {
+    raw_failures
+  }
+  const body = if byte_capped {
+    format_byte_capped_body(harness, r)
+  } else {
+    format_output_body(harness, r.output_path, r.line_count, r.inline_output)
+  }
+  // Empty body on a failed test run with no parsed failures: echo the command
+  // + raw_status line instead of a bare exit-code-only header (C5). Guard on
+  // raw_status, not exit sign, so a real SIGSEGV with output is unaffected.
+  if !r.success && len(failures) == 0 && len(body) == 0 && !r.output_path {
+    return empty_failure_header(r, command) + failure_clarification_suffix(harness, r, command)
+  }
+  // The typed tool receipt owns command identity. Keep result bodies focused
+  // on status and evidence instead of echoing the complete verifier script.
+  const header = format_test_header(r.status, r.exit_code, parsed)
+  let parts: list = [header]
+  const authority_warning = test_execution_authority_warning(parsed)
+  if authority_warning {
+    parts = parts + [authority_warning]
+  }
+  parts = parts + failures
+  parts = parts + body
+  if r.output_path {
+    parts = parts + ["\nFull output: ${r.output_path}"]
+  }
+  const reader = output_reader(harness.tools, harness.code_index)
+  const source_suffix = error_site_source_suffix(harness, r)
+  return join(parts, "\n") + shell_invocation_error_note(reader, r)
+    + failure_clarification_suffix(harness, r, command)
+    + if byte_capped {
+      bounded_output_text(source_suffix, 8000)
+    } else {
+      source_suffix
+    }
+}
+
+/** Build the test result header from the parsed outcome counts. */
+fn format_test_header(status: string, exit_code: int, parsed: dict?) -> string {
+  const header = format_command_header(status, exit_code)
+  const summary = test_result_summary(parsed)
+  if summary != nil {
+    return "${header}\nTest result: ${summary}"
+  }
+  return header
+}
+
+/** Render one parsed failure entry as a readable `name — message` line. */
+fn render_failure_entry(failure: any) -> string {
+  if type_of(failure) == "string" {
+    return failure
+  }
+  const name = (failure?.name ?? "").trim()
+  const message = (failure?.message ?? "").trim()
+  if name && message && message != "See output above" {
+    return "${name} — ${message}"
+  }
+  if name {
+    return name
+  }
+  if message {
+    return message
+  }
+  return to_string(failure)
+}
+
+/** Collect failure detail lines from parsed test results. */
+fn format_test_failures(parsed: dict?) -> list {
+  guard parsed else {
+    return []
+  }
+  const failures = parsed?.failures ?? []
+  if len(failures) == 0 {
+    return []
+  }
+  let parts: list = ["\n" + PARSED_FAILURES_HEADING]
+  for failure in failures {
+    parts = parts + [render_failure_entry(failure)]
+  }
+  return parts
+}
+
+/** Format the output body section (inline, head+tail, or full read). */
+fn format_output_body(
+  harness: Harness,
+  output_path: string,
+  line_count: int,
+  inline_output: string,
+) -> list {
+  if line_count < OUTPUT_SUMMARY_THRESHOLD && inline_output {
+    return ["\n${inline_output}"]
+  }
+  if output_path && line_count >= OUTPUT_SUMMARY_THRESHOLD {
+    return format_head_tail(harness, output_path, line_count, "")
+  }
+  if output_path && line_count > 0 {
+    const reader = output_reader(harness.tools, harness.code_index)
+    const content = read_output_head(reader, output_path, line_count)
+    return ["\n${content}"]
+  }
+  return []
+}

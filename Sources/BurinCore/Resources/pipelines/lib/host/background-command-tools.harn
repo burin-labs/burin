@@ -1,0 +1,225 @@
+import {
+  process_egress_posture,
+  run_dispatch_error,
+  run_dispatch_result,
+} from "../tools/run-dispatch-result"
+import { as_dict } from "../types/coerce"
+import { RunDispatchResult } from "../types/run-dispatch"
+import {
+  ToolHandlerDispatchResult,
+  ToolHandlerProcessTerminal,
+  tool_handler_completed,
+  tool_handler_rejected,
+} from "../types/tool-handler-result"
+import { command_artifact_read_lines, command_output_read_byte_page } from "./command-artifact"
+import { format_command_result } from "./output"
+import {
+  bounded_output_text,
+  command_output_byte_page_limit,
+  output_exceeds_byte_limit,
+} from "./output-byte-window"
+import { ProcessExecutionResult, host_process_cancel, host_process_wait } from "./process"
+import { explain_sandbox_refusal } from "./sandbox-explanation"
+
+fn command_handle_id(params: dict, tool_name: string) -> string {
+  const handle_id = to_string(params?.handle_id ?? params?.handle ?? "").trim()
+  if handle_id {
+    return handle_id
+  }
+  throw "${tool_name} requires `handle_id` from `run({ background: true })`."
+}
+
+fn format_background_command_result(
+  harness: Harness,
+  result: ProcessExecutionResult,
+  handle_id: string,
+) -> string {
+  const command = result.command ? result.command : "background command ${handle_id}"
+  return format_command_result(harness, as_dict(result), command)
+}
+
+fn background_command_result(
+  harness: Harness,
+  params: dict,
+  tool_name: string,
+  timeout_ms: int,
+) -> RunDispatchResult {
+  const handle_id = try {
+    command_handle_id(params, tool_name)
+  } catch (error) {
+    return run_dispatch_error("Error: ${to_string(error)}", "", "schema_validation")
+  }
+  const command = "background command ${handle_id}"
+  const result = try {
+    host_process_wait(harness.tools, {handle_id: handle_id, timeout_ms: timeout_ms})
+  } catch (error) {
+    return run_dispatch_error("Error: ${to_string(error)}", command)
+  }
+  const egress = process_egress_posture(
+    result.sandbox_enforced,
+    harness.runtime.current_policy(),
+    result.sandbox_network,
+  )
+  const outcome = explain_sandbox_refusal(
+    harness.fs,
+    run_dispatch_result(
+      format_background_command_result(harness, result, handle_id),
+      as_dict(result),
+      result.command,
+      "",
+      nil,
+      false,
+      egress,
+    ),
+    result.sandbox_denial,
+    egress,
+  )
+  if result.status == "blocked" || result.status == "consent_denied" {
+    return outcome + {dispatch_error: true, dispatch_error_category: "permission_denied"}
+  }
+  if result.status == "dry_run" || result.status == "explain_only"
+    || result.status == "spawn_failed" {
+    return outcome + {dispatch_error: true, dispatch_error_category: "tool_error"}
+  }
+  return outcome
+}
+
+/** Non-blocking status check that preserves the runner's command facts. */
+pub fn agent_poll_command_result(harness: Harness, params: dict) -> RunDispatchResult {
+  return background_command_result(harness, params, "poll_command", 0)
+}
+
+/** Wait for a background command handle and render its captured output. */
+pub fn agent_wait_command_result(harness: Harness, params: dict) -> RunDispatchResult {
+  return background_command_result(harness, params, "wait_command", params?.timeout_ms ?? 60000)
+}
+
+pub fn agent_wait_command(harness: Harness, params: dict) -> string {
+  return agent_wait_command_result(harness, params).text
+}
+
+/** Cancel a background command handle. */
+pub fn agent_kill_command_result(harness: Harness, params: dict) -> ToolHandlerDispatchResult {
+  const handle_id = try {
+    command_handle_id(params, "kill_command")
+  } catch (error) {
+    return tool_handler_rejected("Error: ${to_string(error)}", "schema_validation")
+  }
+  const result = host_process_cancel(
+    harness.tools,
+    {handle_id: handle_id, wait_result_ms: params?.wait_result_ms ?? 1000},
+  )
+  if result.result != nil {
+    const output = tool_handler_completed(
+      format_background_command_result(harness, result.result, handle_id),
+    )
+    const terminal = schema_parse(
+      {handle_id: handle_id, status: result.result.status},
+      schema_of(ToolHandlerProcessTerminal),
+    )
+    return is_ok(terminal) ? output + {process_terminal: unwrap(terminal)} : output
+  }
+  const status = result.cancelled ? "cancelled" : "not running or already completed"
+  const text = "Command kill requested for ${handle_id}: ${status}."
+  return result.cancelled ? tool_handler_completed(text) : tool_handler_rejected(text)
+}
+
+pub fn agent_kill_command(harness: Harness, params: dict) -> string {
+  return agent_kill_command_result(harness, params).text
+}
+
+fn command_output_locator(params: dict) -> dict {
+  const direct = to_string(params?.path ?? params?.output_path ?? "").trim()
+  if direct {
+    return {path: direct}
+  }
+  let locator: dict = {}
+  if params?.handle_id != nil || params?.handle != nil {
+    locator = locator + {handle_id: to_string(params?.handle_id ?? params?.handle)}
+  }
+  if params?.command_id != nil {
+    locator = locator + {command_id: to_string(params.command_id)}
+  }
+  return locator
+}
+
+fn is_placeholder_command_locator(value: string) -> bool {
+  const normalized = to_string(value ?? "").trim().lower()
+  return ["", "0", "null", "undefined", "nil", "none"].contains(normalized)
+}
+
+fn supplied_command_locator(params: dict) -> string {
+  return to_string(
+    params?.path ?? params?.output_path ?? params?.handle_id ?? params?.handle
+      ?? params?.command_id
+      ?? "",
+  )
+    .trim()
+}
+
+/** Read a range from a command-output artifact returned by `run`. */
+pub fn agent_read_command_output_result(
+  tools: HarnessTools,
+  params: dict,
+) -> ToolHandlerDispatchResult {
+  const supplied = supplied_command_locator(params)
+  if supplied != "" && is_placeholder_command_locator(supplied) {
+    return tool_handler_rejected(
+      "Error: `${supplied}` is not a valid command handle. A handle is the `handle_id` returned by run({ background: true }); a foreground run already prints its output inline, so read_command_output is not needed for it.",
+      "schema_validation",
+    )
+  }
+  const locator = command_output_locator(params)
+  if params?.byte_offset != nil || params?.byte_limit != nil {
+    const offset = max(0, to_int(params?.byte_offset) ?? 0)
+    const page_limit = command_output_byte_page_limit()
+    const length = max(1, min(to_int(params?.byte_limit) ?? page_limit, page_limit))
+    const chunk = if len(locator.keys()) > 0 {
+      command_output_read_byte_page(tools, locator, offset, length)
+    } else {
+      nil
+    }
+    guard chunk != nil else {
+      return tool_handler_rejected("Error: no command output found for `${supplied}`.")
+    }
+    return tool_handler_completed(chunk.content)
+  }
+  const offset = max(1, params?.offset ?? params?.start ?? 1)
+  const limit = max(1, min(params?.limit ?? 120, 500))
+  const end = offset + limit - 1
+  // Hostlib is the only reader that admits the artifact, which lives outside the
+  // workspace, and it refuses a path outside its own artifact namespace.
+  const artifact = if len(locator.keys()) > 0 {
+    command_artifact_read_lines(tools, locator, offset, end)
+  } else {
+    nil
+  }
+  guard artifact != nil else {
+    if supplied == "" {
+      return tool_handler_rejected(
+        "Error: read_command_output needs a `handle_id` (or `path`) from a prior run({ background: true }) result. A foreground run already prints its output inline — read_command_output is only for background/streamed commands.",
+        "schema_validation",
+      )
+    }
+    return tool_handler_rejected(
+      "Error: no command output found for `${supplied}`. Pass the `handle_id` returned by run({ background: true }); a foreground run's output is already inline.",
+    )
+  }
+  if output_exceeds_byte_limit(0, artifact.content) {
+    const preview = bounded_output_text(artifact.content, command_output_byte_page_limit())
+    return tool_handler_completed(
+      preview
+        + "\n... line range truncated; read bytes from the start of the artifact with read_command_output({ path: \"${artifact.path}\", byte_offset: 0, byte_limit: ${command_output_byte_page_limit()} }).",
+    )
+  }
+  const text = if artifact.content {
+    artifact.content
+  } else {
+    "No command output available at ${artifact.path} for lines ${offset}-${end}."
+  }
+  return tool_handler_completed(text)
+}
+
+pub fn agent_read_command_output(tools: HarnessTools, params: dict) -> string {
+  return agent_read_command_output_result(tools, params).text
+}

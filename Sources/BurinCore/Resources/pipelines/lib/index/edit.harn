@@ -1,0 +1,425 @@
+/**
+ * lib/index/edit.harn
+ *
+ * Atomic line-range edit flow. Takes a lock from the agent registry, reads
+ * the target file, applies a `replace_range` / `insert_after` / `insert_before` / `delete_range`
+ * operation purely in Harn, writes the new content via workspace.write_text,
+ * records the edit in the version log, forces a reindex, and releases the
+ * lock. Returns the new seq + hash + size for the caller to stash.
+ */
+import {
+  host_codeindex_file_hash,
+  host_codeindex_lock_release,
+  host_codeindex_lock_try,
+  host_codeindex_reindex_file,
+  host_codeindex_version_record,
+} from "../host/codeindex"
+import {
+  host_compare_swap_file,
+  host_content_hash_label,
+  host_read_text_state,
+} from "../host/workspace"
+import { edit_advisory_suffix } from "../tools/edit-error-messages"
+import { edit_rejected_envelope_forensic } from "../tools/edit-forensics"
+import { is_advisory_detail, validate_edit_content } from "../tools/edit-validate"
+
+/** Normalize a path's extension to the lowercase, dot-stripped form the edit validator expects. */
+fn range_edit_extension(path: string) -> string {
+  const ext = extname(path ?? "")
+  if ext.starts_with(".") {
+    return ext[1:].lower()
+  }
+  return ext.lower()
+}
+
+fn fallback_edit_range(
+  harness: Harness,
+  op: string,
+  path: string,
+  range_start: int?,
+  range_end: int?,
+  content: string,
+  expected_hash: string? = nil,
+) -> dict {
+  const state = host_read_text_state(harness, path)
+  if !state.exists {
+    return {error: "file not found: ${path}"}
+  }
+  const original = state.content
+  const observed_hash = host_content_hash_label(original)
+  if expected_hash != nil && expected_hash != observed_hash {
+    return {
+      error:
+        "The file changed after the anchored read. Re-read it before retrying; no bytes were written.",
+      result: "stale_base",
+      stale_base: true,
+    }
+  }
+  const lines = original.split("\n")
+  const total_lines = visible_line_count(original)
+  const s = range_start ?? 1
+  const raw_e = range_end ?? s
+  const replacement = content ?? ""
+  const e = if is_replace_range_eof_insert(op, s, raw_e, replacement, total_lines) {
+    raw_e
+  } else {
+    clamp_range_end(op, raw_e, total_lines)
+  }
+  const new_content = apply_range_op(lines, op, s, e, replacement, total_lines)
+  if new_content == nil {
+    return {error: format_range_error(op, s, raw_e, total_lines), total_lines: total_lines}
+  }
+  const validator_detail = validate_edit_content(
+    harness,
+    original,
+    new_content,
+    range_edit_extension(path),
+  )
+  const advisory = if validator_detail && is_advisory_detail(validator_detail) {
+    edit_advisory_suffix(validator_detail)
+  } else {
+    ""
+  }
+  if validator_detail && !advisory {
+    return {rejected: edit_rejected_envelope_forensic(harness, validator_detail, path, new_content)}
+  }
+  const write_result = host_compare_swap_file(harness, path, new_content, observed_hash)
+  if write_result.result == "pending_approval" {
+    return {
+      pending_approval: true,
+      result: "pending_approval",
+      message: if write_result.message {
+        write_result.message
+      } else {
+        "Edit queued for approval; no bytes have been written yet."
+      },
+    }
+  }
+  if !write_result.success {
+    return {
+      error: if write_result.message {
+        write_result.message
+      } else {
+        "failed to write ${path}"
+      },
+      result: write_result.result,
+      stale_base: write_result.stale_base,
+    }
+  }
+  return {
+    seq: nil,
+    hash: nil,
+    size: new_content.count ?? 0,
+    op: op,
+    path: path,
+    unindexed: true,
+    advisory: advisory,
+  }
+}
+
+/** Perform an atomic line-range edit with locking and version tracking. */
+pub fn index_edit_range(
+  harness: Harness,
+  agent_id: int,
+  op: string,
+  path: string,
+  range_start: int?,
+  range_end: int?,
+  content: string,
+  expected_hash: string? = nil,
+) -> dict {
+  guard agent_id > 0 else {
+    return fallback_edit_range(harness, op, path, range_start, range_end, content, expected_hash)
+  }
+  const lock = host_codeindex_lock_try(harness.code_index, agent_id, path, 0)
+  if !lock.locked {
+    return {error: "file is locked by another agent", holder: lock.holder, path: path}
+  }
+  const state = host_read_text_state(harness, path)
+  if !state.exists {
+    host_codeindex_lock_release(harness.code_index, agent_id, path)
+    return {error: "file not found: ${path}"}
+  }
+  const original = state.content
+  const observed_hash = host_content_hash_label(original)
+  if expected_hash != nil && expected_hash != observed_hash {
+    host_codeindex_lock_release(harness.code_index, agent_id, path)
+    return {
+      error:
+        "The file changed after the anchored read. Re-read it before retrying; no bytes were written.",
+      result: "stale_base",
+      stale_base: true,
+    }
+  }
+  const lines = original.split("\n")
+  const total_lines = visible_line_count(original)
+  const s = range_start ?? 1
+  const raw_e = range_end ?? s
+  const replacement = content ?? ""
+  const e = if is_replace_range_eof_insert(op, s, raw_e, replacement, total_lines) {
+    raw_e
+  } else {
+    clamp_range_end(op, raw_e, total_lines)
+  }
+  const new_content = apply_range_op(lines, op, s, e, replacement, total_lines)
+  if new_content == nil {
+    host_codeindex_lock_release(harness.code_index, agent_id, path)
+    return {error: format_range_error(op, s, raw_e, total_lines), total_lines: total_lines}
+  }
+  const validator_detail = validate_edit_content(
+    harness,
+    original,
+    new_content,
+    range_edit_extension(path),
+  )
+  const advisory = if validator_detail && is_advisory_detail(validator_detail) {
+    edit_advisory_suffix(validator_detail)
+  } else {
+    ""
+  }
+  if validator_detail && !advisory {
+    host_codeindex_lock_release(harness.code_index, agent_id, path)
+    return {rejected: edit_rejected_envelope_forensic(harness, validator_detail, path, new_content)}
+  }
+  const write_result = host_compare_swap_file(harness, path, new_content, observed_hash)
+  if write_result.result == "pending_approval" {
+    host_codeindex_lock_release(harness.code_index, agent_id, path)
+    return {
+      pending_approval: true,
+      result: "pending_approval",
+      message: if write_result.message {
+        write_result.message
+      } else {
+        "Edit queued for approval; no bytes have been written yet."
+      },
+    }
+  }
+  if !write_result.success {
+    host_codeindex_lock_release(harness.code_index, agent_id, path)
+    return {
+      error: if write_result.message {
+        write_result.message
+      } else {
+        "failed to write ${path}"
+      },
+      result: write_result.result,
+      stale_base: write_result.stale_base,
+    }
+  }
+  const hash = if write_result.after_sha256 {
+    write_result.after_sha256
+  } else {
+    host_codeindex_file_hash(harness.code_index, path)
+  }
+    ?? "0"
+  const size = new_content.count ?? 0
+  const seq = host_codeindex_version_record(harness.code_index, agent_id, path, op, hash, size)
+  host_codeindex_reindex_file(harness.code_index, path)
+  host_codeindex_lock_release(harness.code_index, agent_id, path)
+  return {seq: seq, hash: hash, size: size, op: op, path: path, advisory: advisory}
+}
+
+/**
+ * Clamp `end` so agents can use "past end of file" sentinels like
+ * `range_end: 10000` to mean "replace to end of file" without tripping
+ * the rejection path. `s` itself is left alone — if the start is out of
+ * range the bounds check in `apply_range_op` will still reject with a
+ * useful error naming the actual file length.
+ */
+pub fn clamp_range_end(op: string, e: int, total: int) -> int {
+  if op == "insert_after" || op == "insert_before" {
+    return e
+  }
+  if total <= 0 {
+    return e
+  }
+  if e > total {
+    return total
+  }
+  return e
+}
+
+fn is_replace_range_eof_insert(op: string, s: int, e: int, content: string, total: int) -> bool {
+  return op == "replace_range" && content != "" && s == total + 1 && e == total + 1
+}
+
+/**
+ * Format a line-range error so the model sees the actual file length and
+ * the range it attempted. Without this the rejection message was just
+ * "invalid range for replace_range: 1..10000" — the model could not tell
+ * whether its end index was too large, too small, or the file had shrunk
+ * under it.
+ */
+pub fn format_range_error(op: string, s: int, e: int, total: int) -> string {
+  return "invalid range for ${op}: ${s}..${e} (file has ${total} line${total == 1 ? "" : "s"}); valid start is 1..${total}, valid end is start..${total}"
+}
+
+/** Extract the leading whitespace (spaces/tabs) from a line. */
+pub fn leading_whitespace(line: string) -> string {
+  const trimmed = line.trim_start()
+  const prefix_len = len(line) - len(trimmed)
+  if prefix_len <= 0 {
+    return ""
+  }
+  return line[0:prefix_len]
+}
+
+/**
+ * When the model sends `replace_range` content whose first line has no
+ * leading whitespace but the line being replaced is indented, prepend
+ * that indent to every non-empty line of the new content. This closes
+ * a failure mode where a single-line replacement like
+ * `replace_range(range_start: 85, range_end: 85, content: "assert foo")`
+ * would clobber the 4-space indent of the original line, leaving the
+ * file with `assert foo` at column 0 and breaking Python indentation.
+ * Only fires when:
+ *   - op is `replace_range`
+ *   - the first line of the range has leading whitespace
+ *   - the first line of new content has NO leading whitespace
+ * If the model intentionally unindented (e.g. moving a definition to
+ * top level), they would emit multi-line content whose first line
+ * already starts at column 0 AND still replace more than one line —
+ * callers that really need to dedent can split the edit across two
+ * operations (delete_range + insert_after) or use exact_patch.
+ */
+pub fn preserve_replace_range_indent(lines: list, s: int, content_lines: list) -> list {
+  guard (content_lines.count ?? 0) > 0 else {
+    return content_lines
+  }
+  const first_new = content_lines[0] ?? ""
+  guard first_new != "" && first_new == first_new.trim_start() else {
+    // First new line already has leading whitespace (or is empty) —
+    // respect the model's explicit indent.
+    return content_lines
+  }
+  const original_first = lines[s - 1] ?? ""
+  const indent = leading_whitespace(original_first)
+  guard indent != "" else {
+    return content_lines
+  }
+  let out: list = []
+  for line in content_lines {
+    if line == "" {
+      out = out + [line]
+    } else {
+      out = out + ["${indent}${line}"]
+    }
+  }
+  return out
+}
+
+/**
+ * Number of physical lines `content` splices into a file, mirroring the
+ * trailing-newline discipline in `apply_range_op`: a trailing newline is a line
+ * terminator, not a request for a blank line. Used both to splice the edit and
+ * to compute the re-ground window so the snapshot spans the full inserted body.
+ */
+pub fn inserted_line_count(content: string) -> int {
+  const parts = content.split("\n")
+  if content.ends_with("\n") && len(parts) > 1 {
+    return len(parts) - 1
+  }
+  return len(parts)
+}
+
+/**
+ * Number of VISIBLE lines in a file's content, applying the same
+ * trailing-newline discipline as `apply_range_op` / `inserted_line_count`: a
+ * trailing newline is a line terminator, not a phantom blank final line.
+ *
+ * `"a\nb\n".split("\n")` yields `["a", "b", ""]` (3 elements) but the file has
+ * only 2 visible lines. Counting that phantom 3rd element as `total_lines` let
+ * range ops target line N+1 — silently stripping the file's trailing newline
+ * (POSIX text-file violation, noisy git diff) and reporting line counts off by
+ * one. This collapses the terminator so the phantom line is neither counted nor
+ * targetable, while a deliberate trailing blank line (two terminators) survives.
+ */
+pub fn visible_line_count(content: string) -> int {
+  const parts = content.split("\n")
+  if content.ends_with("\n") && len(parts) > 1 {
+    return len(parts) - 1
+  }
+  return len(parts)
+}
+
+/** Apply a line-range operation to a list of lines. */
+pub fn apply_range_op(
+  lines: list,
+  op: string,
+  s: int,
+  e: int,
+  content: string,
+  total: int,
+) -> string? {
+  if s < 1 {
+    return nil
+  }
+  let new_lines_src = content.split("\n")
+  // A trailing newline is a line terminator, not a request for a blank line.
+  // Without this, replace_range/insert_* content ending in "\n" splices a
+  // spurious empty line — an off-by-one inflation that corrupts the file and
+  // sends the model thrashing on repair edits against shifted line numbers.
+  if content.ends_with("\n") && len(new_lines_src) > 1 {
+    new_lines_src = new_lines_src[0:len(new_lines_src) - 1]
+  }
+  if op == "replace_range" {
+    if is_replace_range_eof_insert(op, s, e, content, total) {
+      return splice(lines, total, 0, new_lines_src)
+    }
+    if e < s || e > total {
+      return nil
+    }
+    if content == "" {
+      return splice(lines, s - 1, e - s + 1, [])
+    }
+    const adjusted = preserve_replace_range_indent(lines, s, new_lines_src)
+    return splice(lines, s - 1, e - s + 1, adjusted)
+  }
+  if op == "delete_range" {
+    if e < s || e > total {
+      return nil
+    }
+    return splice(lines, s - 1, e - s + 1, [])
+  }
+  if op == "insert_after" {
+    const insert_after = if s > total {
+      total
+    } else {
+      s
+    }
+    return splice(lines, insert_after, 0, new_lines_src)
+  }
+  if op == "insert_before" {
+    const insert_before = if s > total {
+      total
+    } else {
+      s - 1
+    }
+    return splice(lines, insert_before, 0, new_lines_src)
+  }
+  return nil
+}
+
+/** Splice insertions into a line list, dropping `drop` lines at `index`. */
+pub fn splice(lines: list, index: int, drop: int, insertions: list) -> string {
+  let out: list = []
+  let i: int = 0
+  for line in lines {
+    if i == index {
+      for ins in insertions {
+        out = out + [ins]
+      }
+    }
+    if i < index || i >= index + drop {
+      out = out + [line]
+    }
+    i = i + 1
+  }
+  // Appending at the very end
+  if index >= (lines.count ?? 0) {
+    for ins in insertions {
+      out = out + [ins]
+    }
+  }
+  return out.join("\n")
+}

@@ -1,0 +1,201 @@
+import { with_temp_dir } from "std/testing"
+import { apply_range_op } from "../../pipelines/lib/index/edit"
+import { agent_edit_range } from "../../pipelines/lib/tools/edit-dispatch"
+import { attribute_split_relocation } from "../../pipelines/lib/tools/edit-insertion-point"
+import { code_index_agent_id_mock, with_checked_host_mocks } from "./test_fixtures"
+
+// bc#9008: an insertion between an attribute or doc block and its declaration
+// moves them onto the new code. The dogfood case is a Rust test file.
+const RUST_TESTS =
+  "#[cfg(test)]\nmod tests {\n    /// Existing behaviour stays covered.\n    #[test]\n    fn existing() {\n        assert!(true);\n    }\n}\n"
+
+const NEW_TEST = "    #[test]\n    fn added() {\n        assert!(true);\n    }\n"
+
+fn edit_mocks() -> list {
+  return [
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    code_index_agent_id_mock(),
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {capability: "process", method: "exec", result: {exit_code: 0, stdout: "", stderr: ""}},
+  ]
+}
+
+/** The line index (1-based) of the first line equal to `text` once trimmed. */
+fn line_of(text: string, wanted: string) -> int {
+  let index = 1
+  for line in text.split("\n") {
+    if line.trim() == wanted {
+      return index
+    }
+    index = index + 1
+  }
+  return 0
+}
+
+/** True when `existing` still carries its doc comment and `#[test]` directly above it. */
+fn existing_keeps_its_block(text: string) -> bool {
+  const lines = text.split("\n")
+  const at = line_of(text, "fn existing() {")
+  return at > 2 && (lines[at - 2] ?? "").trim() == "#[test]"
+    && (lines[at - 3] ?? "").trim() == "/// Existing behaviour stays covered."
+}
+
+pipeline test_raw_insertion_between_attribute_and_declaration_steals_it(task: any) {
+  // The negative control: the byte splice itself has no notion of the block,
+  // so this is the corruption the dispatch must prevent.
+  const lines = RUST_TESTS.split("\n")
+  const spliced = apply_range_op(lines, "insert_before", 5, 5, NEW_TEST, len(lines))
+  assert(spliced != nil, "the raw splice applies")
+  assert(!existing_keeps_its_block(spliced), "the raw splice separates `existing` from #[test]")
+}
+
+pipeline test_insert_before_declaration_moves_above_the_block(task: any) {
+  // insert_before the `fn` line: between `#[test]` and `fn existing`.
+  const split = attribute_split_relocation("insert_before", RUST_TESTS, 5, NEW_TEST)
+  assert(split?.relocated, "an insertion inside the block is relocated")
+  assert(split.range_start == 3, "it lands before the doc comment; got ${split.range_start}")
+  assert(
+    split.note.contains("line 5 (`fn existing() {`)"),
+    "the note names the declaration: ${split.note}",
+  )
+}
+
+pipeline test_insert_after_doc_comment_moves_above_the_block(task: any) {
+  // insert_after the doc comment: between `///` and `#[test]`.
+  const split = attribute_split_relocation("insert_after", RUST_TESTS, 3, NEW_TEST)
+  assert(split?.relocated, "an insertion after the doc comment is relocated")
+  assert(split.range_start == 2, "insert_after keeps its action and lands after line 2")
+}
+
+pipeline test_insertion_outside_any_block_is_untouched(task: any) {
+  // Above the doc comment, and below the declaration's closing brace.
+  assert(!(attribute_split_relocation("insert_before", RUST_TESTS, 3, NEW_TEST)?.relocated ?? true))
+  assert(!(attribute_split_relocation("insert_after", RUST_TESTS, 7, NEW_TEST)?.relocated ?? true))
+}
+
+pipeline test_adding_only_an_attribute_is_left_where_it_was_asked(task: any) {
+  // Adding `#[ignore]` above `fn existing` decorates it; that is the intent.
+  const split = attribute_split_relocation("insert_before", RUST_TESTS, 5, "    #[ignore]\n")
+  assert(!(split?.relocated ?? true), "attribute-only content is not moved")
+}
+
+pipeline test_python_decorator_and_javadoc_blocks(task: any) {
+  const python = "import pytest\n\n@pytest.fixture\ndef existing():\n    return 1\n"
+  const moved = attribute_split_relocation(
+    "insert_before",
+    python,
+    4,
+    "def added():\n    return 2\n",
+  )
+  assert(moved?.relocated, "a decorator is kept with its def")
+  assert(moved.range_start == 3)
+  const java = "class A {\n  /**\n   * Existing.\n   */\n  @Test\n  void existing() {}\n}\n"
+  const doc = attribute_split_relocation("insert_before", java, 5, "  void added() {}\n")
+  assert(doc?.relocated, "a Javadoc block is kept with its method")
+  assert(doc.range_start == 2, "it lands above the Javadoc opener; got ${doc.range_start}")
+}
+
+pipeline test_adding_only_a_block_doc_comment_is_left_where_it_was_asked(task: any) {
+  // From review: the `*` lines of a block doc comment the model is adding are
+  // doc, not a declaration, so the new docs stay where they were placed.
+  const java = "class A {\n  /**\n   * Existing.\n   */\n  @Test\n  void existing() {}\n}\n"
+  const docs = "  /**\n   * More.\n   */\n"
+  const split = attribute_split_relocation("insert_before", java, 5, docs)
+  assert(!(split?.relocated ?? true), "doc-only content is not moved")
+  assert(split?.refused != true, "and not refused")
+}
+
+pipeline test_top_of_file_block_refuses_an_insert_after_it_cannot_relocate(task: any) {
+  // From review: a block starting on line 1 has no line to insert after, so
+  // the split is refused before the splice rather than applied.
+  const rust = "#[cfg(test)]\nmod tests {\n    fn existing() {}\n}\n"
+  const after = attribute_split_relocation("insert_after", rust, 1, "mod added {}\n")
+  assert(after?.refused, "the split is refused")
+  assert(after.message.contains("Use insert_before with range_start: 1"), after.message)
+  const before = attribute_split_relocation("insert_before", rust, 2, "mod added {}\n")
+  assert(before?.relocated, "insert_before can land above a top-of-file block")
+  assert(before.range_start == 1)
+}
+
+pipeline test_markdown_bullets_are_not_doc_comments(task: any) {
+  const markdown = "# Notes\n\n* first\n* second\nParagraph.\n"
+  const split = attribute_split_relocation("insert_after", markdown, 3, "More text.\n")
+  assert(!(split?.relocated ?? true), "a bullet list is not a doc comment")
+}
+
+pipeline test_unbounded_block_is_left_alone(task: any) {
+  // A multi-line attribute whose first line is not a block line: moving into it
+  // would be worse than the split, so nothing moves.
+  const rust = "fn a() {}\n#[cfg(any(\n    test,\n))]\n#[test]\nfn existing() {}\n"
+  const split = attribute_split_relocation("insert_before", rust, 6, "fn added() {}\n")
+  assert(!(split?.relocated ?? true), "a block without a clean start is not moved")
+}
+
+pipeline test_refused_split_writes_nothing(harness: Harness, task: any) {
+  with_checked_host_mocks(
+    harness.testing,
+    // Refused before the splice, so the code index is never asked for an agent.
+    edit_mocks().filter({ mock -> mock?.capability != "code_index" }).to_list(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "lib.rs")
+          const original = "#[cfg(test)]\nmod tests {\n    fn existing() {}\n}\n"
+          harness.fs.write_text(path, original)
+          const result = agent_edit_range(
+            harness,
+            "insert_after",
+            path,
+            {range_start: 1, content: "mod added {}\n"},
+          )
+          assert(
+            result.contains("Use insert_before with range_start: 1"),
+            "the refusal names the fix: ${result}",
+          )
+          const after = harness.fs.read_text(path)
+          assert(
+            to_string(after?.content ?? after ?? "") == original,
+            "a refused split writes nothing",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_edit_keeps_the_existing_test_attributed(harness: Harness, task: any) {
+  // End to end through the dispatch the model calls.
+  with_checked_host_mocks(
+    harness.testing,
+    edit_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "lib.rs")
+          harness.fs.write_text(path, RUST_TESTS)
+          const result = agent_edit_range(
+            harness,
+            "insert_before",
+            path,
+            {range_start: 5, content: NEW_TEST},
+          )
+          assert(result.contains("Inserted lines in"), "the insertion applies: ${result}")
+          assert(
+            result.contains("Inserted above that block instead"),
+            "the move is reported: ${result}",
+          )
+          const after = harness.fs.read_text(path)
+          const text = to_string(after?.content ?? after ?? "")
+          assert(existing_keeps_its_block(text), "`existing` keeps its doc and #[test]:\n${text}")
+          assert(line_of(text, "fn added() {") > 0, "the new test was written:\n${text}")
+          assert(
+            line_of(text, "fn added() {") < line_of(text, "/// Existing behaviour stays covered."),
+            "the new test sits above the existing block:\n${text}",
+          )
+        },
+      )
+    },
+  )
+}

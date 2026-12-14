@@ -1,0 +1,8 @@
+/**
+ * Harn's stall and thrash stops stay off: only ceilings end a run that is not
+ * finishing. Reserved terminal verify still rides this object at the pin, so a
+ * run that writes and then hits a ceiling gets its verifier run first.
+ */
+pub fn stall_diagnostics_config() -> dict {
+  return {enabled: false, reserved_terminal_verify: true, reserved_terminal_verify_iterations: 2}
+}

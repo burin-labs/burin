@@ -1,0 +1,170 @@
+import { tool_stand_ins } from "../capabilities/tool-classes"
+import { host_pipeline_input } from "../host/runtime"
+import { tool_annotations_registry } from "../tools/annotations"
+import { run_command_status_has_exit } from "../tools/run-result-classify"
+import { agent_callable_tool_names } from "./agent-tool-vocabulary"
+import {
+  completion_gate_command_status,
+  completion_gate_run_satisfies_declared_verifier,
+  completion_gate_tool_name,
+} from "./evidence/messages"
+import { active_task_intent, task_intent_required_tool_directives } from "./task-intent"
+
+// lib/runtime/completion-instructed-steps.harn
+//
+// The gate's SECOND question: were the steps the task named actually attempted?
+//
+// The completion gate asks whether a declared verification passed after a write,
+// and answers it correctly. It is not the only question a task asks. A run told
+// to commit the change and open a pull request produced a correct diff, passed
+// its verifier, stopped on its own sentinel with an unqualified completion, and
+// never called a shell tool at all — every instruction after the code change went
+// unexecuted, and nothing in the receipt said so, which put the shortfall out of
+// reach of exactly the automation that would have caught it.
+//
+// HONESTY CONTRACT, load-bearing
+// here for the same reason: the required-tool derivation reads ONLY the
+// task-visible text the model itself received, plus the static tool-name
+// vocabulary. It never reads `def.verify`, `exploration.requiredTools`, or any
+// other grading internal. A gate that failed a run using knowledge the model was
+// never given would be measuring the grader, not the agent.
+//
+// ATTEMPTED, not succeeded, is the bar. A commit that was tried and refused is a
+// visible failure the run's other machinery already reports; a commit that was
+// never tried is the invisible one. Requiring success here would also make the
+// gate re-judge outcomes it does not own.
+/**
+ * The typed instructions this task gave about tools, as `{tool, quote}`.
+ *
+ * Bounded to the tools this run can actually CALL, not to every tool the
+ * annotations registry describes. The distinction is load-bearing here in a way
+ * it is not in the prompt: this gate holds a run open until each instructed step
+ * is attempted, so a directive naming a tool the agent is never offered would be
+ * unsatisfiable by construction. `git` is the live example — annotated and
+ * contract-defined, reachable only from the legacy workflow-stage surface.
+ *
+ * Empty whenever the classifier was not confident. A task that named no tool
+ * returns an empty list, which is a measured "nothing was instructed" and not a
+ * failure to measure.
+ */
+pub fn instructed_tool_directives(harness: Harness) -> list {
+  return task_intent_required_tool_directives(
+    active_task_intent(harness),
+    agent_callable_tool_names(harness, host_pipeline_input(harness.env) ?? {}),
+  )
+}
+
+/** Every tool this run actually called, lower-cased, from the gate's transcript. */
+pub fn attempted_tool_names(messages: list) -> list {
+  let seen: list = []
+  for message in messages ?? [] {
+    const name = completion_gate_tool_name(message ?? {})
+    if name && !seen.contains(name) {
+      seen = seen + [name]
+    }
+  }
+  return seen
+}
+
+/**
+ * Every tool this run called whose result shows the command exited, lower-cased.
+ * A `wait_command` that gave up while the command was still running returned a
+ * status line, not the command's output.
+ */
+fn finished_command_tool_names(messages: list) -> list {
+  let seen: list = []
+  for message in messages ?? [] {
+    const name = completion_gate_tool_name(message ?? {})
+    const exited = run_command_status_has_exit(completion_gate_command_status(message ?? {}))
+    if name && exited && !seen.contains(name) {
+      seen = seen + [name]
+    }
+  }
+  return seen
+}
+
+/**
+ * The instructed tools this run never called, in the order the task named them.
+ *
+ * A named tool call counts as attempted. A finished command stand-in also
+ * counts, and a generic edit instruction accepts any registry-classified edit
+ * tool. The quote lets rejection and receipt show the original instruction.
+ */
+pub fn unattempted_instructed_steps(
+  harness: Harness,
+  messages: list,
+  declared_verify_command: string = "",
+) -> list {
+  const attempted = attempted_tool_names(messages)
+  const finished = finished_command_tool_names(messages)
+  const annotations = tool_annotations_registry()
+  // The classifier maps a request to change code to the generic `edit` tool.
+  // A semantic rename or codemod fulfills that edit instruction just as well.
+  // Use the tool registry's kind rather than a second list of write tools here.
+  let attempted_edit = false
+  for attempted_name in attempted {
+    if annotations[attempted_name]?.kind == "edit" {
+      attempted_edit = true
+    }
+  }
+  let missing: list = []
+  const verification_attempted = declared_verify_command.trim() != ""
+    && messages.any(
+      { message ->
+        const name = completion_gate_tool_name(message ?? {})
+        ["run", "verify"].contains(name)
+          && run_command_status_has_exit(completion_gate_command_status(message ?? {}))
+          && completion_gate_run_satisfies_declared_verifier(
+            harness,
+            message ?? {},
+            declared_verify_command,
+          )
+      },
+    )
+  for directive in instructed_tool_directives(harness) {
+    const name = to_string(directive?.tool ?? "").trim()
+    const served = attempted.contains(name.lower())
+      || tool_stand_ins(name).any({ stand_in -> finished.contains(stand_in) })
+      || (name == "edit" && attempted_edit)
+      || (directive.kind == "verification" && verification_attempted)
+    if name && !served {
+      missing = missing + [{tool: name, quote: to_string(directive?.quote ?? "")}]
+    }
+  }
+  return missing
+}
+
+/**
+ * The instructed-step half of a completion receipt.
+ *
+ * `measured` is the discriminator that keeps "the task instructed nothing" apart
+ * from "nobody checked". Both project an empty `required` list, and only the
+ * second is a receipt that proves nothing.
+ */
+pub type InstructedStepsReceiptFields = {
+  instructed_steps_measured: bool,
+  instructed_steps_required: list<string>,
+  instructed_steps_unattempted: list<string>,
+}
+
+/**
+ * What the run was told to do and did not, for the completion receipt.
+ *
+ * Written on EVERY completion, passing ones included, because "the task
+ * instructed nothing" and "nobody checked" are different facts and a receipt
+ * that cannot tell them apart is the thing that made bc#8440 invisible.
+ * `measured` is that discriminator.
+ */
+pub fn instructed_steps_receipt_fields(
+  harness: Harness,
+  messages: list,
+  declared_verify_command: string = "",
+) -> InstructedStepsReceiptFields {
+  const directives = instructed_tool_directives(harness)
+  const unattempted = unattempted_instructed_steps(harness, messages, declared_verify_command)
+  return {
+    instructed_steps_measured: true,
+    instructed_steps_required: directives.map({ entry -> to_string(entry?.tool ?? "") }),
+    instructed_steps_unattempted: unattempted.map({ entry -> to_string(entry?.tool ?? "") }),
+  }
+}

@@ -1,0 +1,314 @@
+// enrich.harn — Metadata enrichment pipeline
+//
+// Orchestrates LLM-driven metadata extraction for project directories.
+// Writes all enrichment data via host metadata capabilities — no pipeline-side Swift coupling
+// to add new fields. Just edit this pipeline.
+//
+// Phases:
+//   1. Test directories — extract test framework, templates, imports
+//   1b. Test conventions — extract assertion/fixture/mocking/setup/naming facets
+//   2. Manifests — extract frameworks, scripts, purpose
+//   3. Source directories — extract code patterns, purpose, endpoints
+//   3b. Source conventions — extract error/import-by-layer/logging/async facets
+//   4–5. Entry points + readiness state
+//   6. Cross-file conventions — repo-root layering / dep direction / public api
+//   7. Skill + template generation
+import { env_int } from "std/config"
+import { oks } from "std/settled"
+import {
+  build_repo_root_info,
+  enrich_cross_file_conventions,
+  enrich_manifest_directory,
+  enrich_source_batch,
+  enrich_source_conventions_batch,
+  enrich_test_batch,
+  enrich_test_conventions_batch,
+  group_manifest_targets,
+  partition_dirs,
+} from "../lib/context/enrich/mod"
+import "../lib/host/adapter"
+import { host_enrichment_targets } from "../lib/host/context"
+import { host_generate_skills, host_generate_templates } from "../lib/host/enrichment"
+import { detect_entry_points } from "../lib/host/enrichment-strategy"
+import { host_metadata_save, host_metadata_set } from "../lib/host/metadata"
+import "../lib/runtime/one-shot"
+
+/**
+ * Fold one settled phase into the cross-phase failure_dirs accumulator.
+ * Each batch returns `{dir -> ok?}`; a dir with `ok == false` fails, and
+ * every dir of a batch that threw fails too, so a crash never reads as a
+ * clean run.
+ */
+pub fn collect_per_dir_failures(
+  obs: HarnessObs,
+  phase: string,
+  batches: list,
+  settled: list,
+  current: list,
+) -> list {
+  let dirs = current
+  for {index, value: outcome} in settled.enumerate() {
+    let failed: list = []
+    if is_err(outcome) {
+      failed = (batches[index] ?? []).map({ target -> target?.dir ?? "." })
+      obs.log_info(
+        "ENRICH: ${phase} batch failed dirs=${json_stringify(failed)} error=${to_string(unwrap_err(outcome))}",
+      )
+    } else {
+      const per_dir_map = unwrap(outcome) ?? {}
+      failed = keys(per_dir_map).filter({ dir -> !(per_dir_map[dir] ?? false) })
+    }
+    for dir in failed {
+      if dir && !dirs.contains(dir) {
+        dirs = dirs + [dir]
+      }
+    }
+  }
+  return dirs
+}
+
+/** 4. Save — flush to disk */
+pipeline enrich(harness: Harness) {
+  const targets = host_enrichment_targets(harness)
+  const test_count: int = targets.test_dirs.count
+  const source_count: int = targets.source_dirs.count
+  const manifest_count: int = targets.manifests.count
+  let failure_dirs: list = []
+  // ── Phase 1: Test directories ───────────────────────────────
+  harness.obs.log_info(
+    "ENRICH: ${test_count} test dirs, ${source_count} source dirs, ${manifest_count} manifests",
+  )
+  // 7 phase milestones drive the TUI's enrichment progress bar via
+  // `progress("enrichment", ..., current, total)`. `phase` is the routing
+  // key the TUI parses out of `_meta.harn.phase`; the message + counts
+  // drive the rendered bar text.
+  harness.stdio.progress("enrichment", "Preparing enrichment", 0, 7)
+  const baseline_skill_count: int = host_generate_skills()
+  harness.obs.log_info("ENRICH: baseline skills generated=${baseline_skill_count}")
+  // ── Parallelism config ─────────────────────────────────────
+  // Per-phase fan-out cap. Each enrich_* call triggers one LLM
+  // request, so the cap maps directly to concurrent provider requests.
+  // Conservative default of 4:
+  //   * Cloud APIs: well under typical rate limits.
+  //   * Local Ollama/vLLM: fits ~22–26 GB models + 4 KV slots inside
+  //     48 GB unified memory with headroom for macOS + IDE.
+  // Override with BURIN_HARN_ENRICH_CONCURRENCY=N; ensure matching
+  // OLLAMA_NUM_PARALLEL=N on the provider side.
+  const concurrency: int = env_int(harness.env, "BURIN_HARN_ENRICH_CONCURRENCY", 4)
+  const batch_size: int = env_int(harness.env, "HARN_ENRICH_BATCH_SIZE", 4)
+  // ── Phase 1: Test directories (batched + parallel) ─────────
+  harness.stdio.progress("enrichment", "Enriching test directories", 1, 7)
+  if targets.test_dirs {
+    const test_batches = partition_dirs(targets.test_dirs, batch_size)
+    const batch_count: int = test_batches.count ?? 0
+    harness.obs.log_info(
+      "ENRICH: test dirs batched ${batch_count}x${batch_size} parallel=${concurrency}",
+    )
+    const test_results = parallel settle test_batches with {
+      max_concurrent: concurrency,
+    } { batch ->
+      let batch_dirs: list = []
+      for d in batch {
+        batch_dirs = batch_dirs + [d?.dir ?? "."]
+      }
+      harness.obs.log_info("ENRICH: test batch start dirs=${json_stringify(batch_dirs)}")
+      const batch_result = enrich_test_batch(harness, batch)
+      harness.obs.log_info("ENRICH: test batch done dirs=${json_stringify(batch_dirs)}")
+      batch_result
+    }
+    failure_dirs = collect_per_dir_failures(
+      harness.obs,
+      "test",
+      test_batches,
+      test_results?.results ?? [],
+      failure_dirs,
+    )
+  }
+  host_metadata_save(harness.project)
+  harness.obs.log_info(
+    "ENRICH: Phase 1 complete (test dirs, batch=${batch_size} fanout=${concurrency})",
+  )
+  // ── Phase 1b: Test conventions (per-facet, batched + parallel) ─
+  // Independent LLM pass that surfaces project-idiosyncratic test
+  // conventions (assertion_style / fixture_style / mocking_policy /
+  // setup_requirements / naming) under `facts.test_conventions` per
+  // dir.
+  harness.stdio.progress("enrichment", "Extracting test conventions", 2, 7)
+  if targets.test_dirs {
+    const test_conv_batches = partition_dirs(targets.test_dirs, batch_size)
+    harness.obs.log_info(
+      "ENRICH: test_conventions batched ${test_conv_batches.count ?? 0}x${batch_size} parallel=${concurrency}",
+    )
+    const test_conv_results = parallel settle test_conv_batches with {
+      max_concurrent: concurrency,
+    } { batch ->
+      const batch_result = enrich_test_conventions_batch(harness, batch)
+      batch_result
+    }
+    failure_dirs = collect_per_dir_failures(
+      harness.obs,
+      "test_conventions",
+      test_conv_batches,
+      test_conv_results?.results ?? [],
+      failure_dirs,
+    )
+  }
+  host_metadata_save(harness.project)
+  harness.obs.log_info("ENRICH: Phase 1b complete (test_conventions)")
+  // ── Phase 2: Manifest extraction (parallel across directories) ──────
+  // Keep a directory's manifests in one task so their language servers can
+  // be combined before another directory runs in parallel.
+  harness.stdio.progress("enrichment", "Parsing manifests", 3, 7)
+  if targets.manifests {
+    const manifest_results = parallel settle group_manifest_targets(targets.manifests) with {
+      max_concurrent: concurrency,
+    } { manifests ->
+      const dir: string = manifests[0]?.dir ?? ""
+      harness.obs.log_info("ENRICH: manifest start dir=${dir} files=${len(manifests)}")
+      const parsed_ok = enrich_manifest_directory(harness, manifests)
+      const parsed: string = if parsed_ok {
+        "yes"
+      } else {
+        "no"
+      }
+      harness.obs.log_info("ENRICH: manifest done dir=${dir} parsed=${parsed}")
+      {dir: dir, parsed: parsed_ok}
+    }
+    for payload in oks(manifest_results?.results ?? []) {
+      const dir: string = payload?.dir ?? ""
+      if !payload?.parsed && dir && !failure_dirs.contains(dir) {
+        failure_dirs = failure_dirs + [dir]
+      }
+    }
+  }
+  host_metadata_save(harness.project)
+  harness.obs.log_info("ENRICH: Phase 2 complete (manifests)")
+  // ── Phase 3: Source directories (batched + parallel) ────────
+  harness.stdio.progress("enrichment", "Enriching source directories", 4, 7)
+  if targets.source_dirs {
+    const source_batches = partition_dirs(targets.source_dirs, batch_size)
+    const source_batch_count: int = source_batches.count ?? 0
+    harness.obs.log_info(
+      "ENRICH: source dirs batched ${source_batch_count}x${batch_size} parallel=${concurrency}",
+    )
+    const source_results = parallel settle source_batches with {
+      max_concurrent: concurrency,
+    } { batch ->
+      let batch_dirs: list = []
+      for d in batch {
+        batch_dirs = batch_dirs + [d?.dir ?? "."]
+      }
+      harness.obs.log_info("ENRICH: source batch start dirs=${json_stringify(batch_dirs)}")
+      const batch_result = enrich_source_batch(harness, batch)
+      harness.obs.log_info("ENRICH: source batch done dirs=${json_stringify(batch_dirs)}")
+      batch_result
+    }
+    failure_dirs = collect_per_dir_failures(
+      harness.obs,
+      "source",
+      source_batches,
+      source_results?.results ?? [],
+      failure_dirs,
+    )
+  }
+  host_metadata_save(harness.project)
+  harness.obs.log_info("ENRICH: Phase 3 complete (source dirs)")
+  // ── Phase 3b: Source conventions (per-facet, batched + parallel) ─
+  // Independent LLM pass for `facts.source_conventions` covering
+  // error_style / import_style_by_layer / logging_pattern /
+  // async_pattern. The eval-journal Run 4
+  // "service vs HTTP API" failure mode is the headline target —
+  // import_style_by_layer surfaces that convention as a typed fact.
+  harness.stdio.progress("enrichment", "Extracting source conventions", 5, 7)
+  if targets.source_dirs {
+    const src_conv_batches = partition_dirs(targets.source_dirs, batch_size)
+    harness.obs.log_info(
+      "ENRICH: source_conventions batched ${src_conv_batches.count ?? 0}x${batch_size} parallel=${concurrency}",
+    )
+    const src_conv_results = parallel settle src_conv_batches with {
+      max_concurrent: concurrency,
+    } { batch ->
+      const batch_result = enrich_source_conventions_batch(harness, batch)
+      batch_result
+    }
+    failure_dirs = collect_per_dir_failures(
+      harness.obs,
+      "source_conventions",
+      src_conv_batches,
+      src_conv_results?.results ?? [],
+      failure_dirs,
+    )
+  }
+  host_metadata_save(harness.project)
+  harness.obs.log_info("ENRICH: Phase 3b complete (source_conventions)")
+  // ── Phase 3c: Cross-file conventions (repo-root, single LLM call) ─
+  // One pass at repo root distilling layering rules, dependency
+  // direction, and public-API surface from a small sample across the
+  // top-level source directories.
+  harness.stdio.progress("enrichment", "Distilling cross-file conventions", 6, 7)
+  const repo_info = build_repo_root_info(targets)
+  if (repo_info?.dirs?.count ?? 0) > 0 {
+    const cross_ok = enrich_cross_file_conventions(harness, repo_info)
+    if !cross_ok {
+      harness.obs.log_info(
+        "ENRICH: cross_file_conventions returned no facts (insufficient signal or LLM failure)",
+      )
+    }
+  }
+  host_metadata_save(harness.project)
+  harness.obs.log_info("ENRICH: Phase 3c complete (cross_file_conventions)")
+  // ── Phase 4: Detect entry points ────────────────────────────
+  detect_entry_points(harness, ".")
+  // ── Phase 5: Save + advance state ──────────────────────────
+  const failure_count: int = len(failure_dirs)
+  host_metadata_set(
+    harness.project,
+    "",
+    "classification",
+    {
+      enrichmentContractVersion: 3,
+      enrichmentFailureCount: failure_count,
+      enrichmentFailureDirs: failure_dirs,
+      readyState: if failure_count > 0 {
+        "ready_with_gaps"
+      } else {
+        "enriched"
+      },
+    },
+  )
+  host_metadata_save(harness.project)
+  // ── Phase 6: Generate skills ───────────────────────────────
+  harness.stdio.progress("enrichment", "Generating skills and templates", 7, 7)
+  const skill_count: int = host_generate_skills()
+  const template_count: int = host_generate_templates()
+  host_metadata_set(
+    harness.project,
+    "",
+    "classification",
+    {
+      enrichmentContractVersion: 3,
+      enrichmentFailureCount: failure_count,
+      enrichmentFailureDirs: failure_dirs,
+      readyState: if failure_count > 0 {
+        "ready_with_gaps"
+      } else {
+        "skilled"
+      },
+    },
+  )
+  host_metadata_save(harness.project)
+  harness.obs.log_info(
+    "ENRICH: complete, ${skill_count} skills generated, templates=${template_count}, failures=${failure_count}",
+  )
+  // Terminal marker so the TUI progress bar dismisses cleanly. The
+  // dispatcher clears `enrichmentProgress` when current >= total.
+  harness.stdio.progress("enrichment", "Enrichment complete", 7, 7)
+  pipeline_result(
+    harness,
+    "skills=${skill_count} templates=${template_count} failures=${failure_count} ready_state=${if failure_count > 0 {
+      "ready_with_gaps"
+    } else {
+      "skilled"
+    }}",
+  )
+}

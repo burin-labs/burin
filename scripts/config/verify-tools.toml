@@ -1,0 +1,192 @@
+[tools.uv]
+id = "uv"
+displayName = "uv (Python runner)"
+checkBinary = "uv"
+installHint = "curl -LsSf https://astral.sh/uv/install.sh | sh"
+brewPackage = "uv"
+
+[tools.cargo]
+id = "cargo"
+displayName = "cargo"
+checkBinary = "cargo"
+installHint = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
+aptPackage = "cargo"
+
+[tools.npm]
+id = "npm"
+displayName = "npm"
+checkBinary = "npm"
+installHint = "https://nodejs.org/  # or: apt-get install npm"
+aptPackage = "npm"
+brewPackage = "node"
+
+[tools.npx]
+id = "npx"
+displayName = "npx"
+checkBinary = "npx"
+installHint = "ships with npm"
+aptPackage = "npm"
+brewPackage = "node"
+
+[tools.composer]
+id = "composer"
+displayName = "composer"
+checkBinary = "composer"
+installHint = "https://getcomposer.org/download/  # or: brew install composer"
+aptPackage = "composer"
+brewPackage = "composer"
+
+[tools.pytest]
+id = "pytest"
+displayName = "pytest"
+checkBinary = "pytest"
+installHint = "pip install --user pytest"
+aptPackage = "python3-pytest"
+brewPackage = "pytest"
+
+[tools.python]
+id = "python"
+displayName = "python"
+checkBinary = "python"
+installHint = "Install Python from https://www.python.org/downloads/"
+aptPackage = "python3"
+brewPackage = "python"
+
+[tools.python3]
+id = "python3"
+displayName = "python3"
+checkBinary = "python3"
+installHint = "Install Python from https://www.python.org/downloads/"
+aptPackage = "python3"
+brewPackage = "python"
+
+[tools.dotnet]
+id = "dotnet"
+displayName = ".NET"
+checkBinary = "dotnet"
+installHint = "https://dotnet.microsoft.com/download"
+aptPackage = "dotnet-sdk-8.0"
+brewPackage = "dotnet"
+
+[tools.gradle]
+id = "gradle"
+displayName = "gradle"
+checkBinary = "gradle"
+installHint = "brew install gradle  # or: apt-get install gradle"
+aptPackage = "gradle"
+brewPackage = "gradle"
+
+[tools.go]
+id = "go"
+displayName = "go"
+checkBinary = "go"
+installHint = "https://go.dev/dl/"
+aptPackage = "golang"
+brewPackage = "go"
+
+[tools.mvn]
+id = "mvn"
+displayName = "maven"
+checkBinary = "mvn"
+installHint = "brew install maven  # or: apt-get install maven"
+aptPackage = "maven"
+brewPackage = "maven"
+
+[tools.sbt]
+id = "sbt"
+displayName = "sbt"
+checkBinary = "sbt"
+installHint = "https://www.scala-sbt.org/download/  # or: brew install sbt"
+brewPackage = "sbt"
+
+[tools.cabal]
+id = "cabal"
+displayName = "cabal"
+checkBinary = "cabal"
+installHint = "ghcup install cabal"
+brewPackage = "cabal-install"
+
+[tools.ghc]
+id = "ghc"
+displayName = "ghc"
+checkBinary = "ghc"
+installHint = "ghcup install ghc"
+brewPackage = "ghc"
+
+[tools.busted]
+id = "busted"
+displayName = "busted"
+checkBinary = "busted"
+installHint = "luarocks install busted"
+brewPackage = "lua"
+
+[tools.swift]
+id = "swift"
+displayName = "swift"
+checkBinary = "swift"
+installHint = "https://swift.org/install/"
+
+[tools.node]
+id = "node"
+displayName = "node"
+checkBinary = "node"
+installHint = "https://nodejs.org/"
+aptPackage = "nodejs"
+brewPackage = "node"
+
+[tools.ctest]
+id = "ctest"
+displayName = "ctest (CMake)"
+checkBinary = "ctest"
+installHint = "apt-get install cmake  # or: brew install cmake"
+aptPackage = "cmake"
+brewPackage = "cmake"
+
+[tools.cmake]
+id = "cmake"
+displayName = "cmake"
+checkBinary = "cmake"
+installHint = "apt-get install cmake  # or: brew install cmake"
+aptPackage = "cmake"
+brewPackage = "cmake"
+
+[tools.make]
+id = "make"
+displayName = "make"
+checkBinary = "make"
+installHint = "apt-get install build-essential  # or: xcode-select --install"
+aptPackage = "build-essential"
+
+[tools.ruby]
+id = "ruby"
+displayName = "ruby"
+checkBinary = "ruby"
+installHint = "apt-get install ruby  # or: brew install ruby"
+aptPackage = "ruby"
+brewPackage = "ruby"
+
+[tools.bundle]
+id = "bundle"
+displayName = "bundle (Bundler)"
+checkBinary = "bundle"
+installHint = "gem install bundler"
+aptPackage = "ruby-bundler"
+
+[tools.rspec]
+id = "rspec"
+displayName = "rspec"
+checkBinary = "rspec"
+installHint = "bundle install"
+
+[tools.rake]
+id = "rake"
+displayName = "rake"
+checkBinary = "rake"
+installHint = "gem install rake"
+
+[tools.dart]
+id = "dart"
+displayName = "dart"
+checkBinary = "dart"
+installHint = "https://dart.dev/get-dart"
+brewPackage = "dart"

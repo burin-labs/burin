@@ -1,0 +1,25 @@
+import { workflow_should_nudge_read_only_batch } from "../workflow/loop-control-policy"
+import { natural_post_turn_stop } from "../workflow/terminal-response"
+import { TurnInput } from "./input"
+
+/**
+ * A reply with no tool call is the model's stop. On the default path nothing
+ * here converts it into more work: the user's latest words are the spec, and a
+ * stop the latest direction did not ask to continue is final. The stop still
+ * passes through the shared stop owner, which applies the protocol checks.
+ */
+pub fn no_tool_guidance(info: TurnInput) -> dict | string {
+  // A turn that said nothing and called nothing is not an answer. Leave it to
+  // the loop instead of ending the turn with no reply for the person.
+  if !(info.visible_text ?? info.last_assistant_text ?? "").trim() {
+    return ""
+  }
+  return natural_post_turn_stop("natural_stop")
+}
+
+pub fn late_turn_guidance(fs: HarnessFs, consecutive: int) -> dict | string {
+  if workflow_should_nudge_read_only_batch(consecutive) {
+    return fs.render_prompt("prompts/guidance/batch-multiple-read-only-calls-look.harn.prompt", {})
+  }
+  return ""
+}

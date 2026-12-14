@@ -1,0 +1,123 @@
+/**
+ * The agent's own runs of a host-declared required check, keyed by the source
+ * content each ran on.
+ *
+ * The completion gate counts a passing run instead of running the check again
+ * only by identity: the same command, from the project root, started and
+ * finished on exactly the source content the stop is on. An edit after the
+ * run, an edit while it ran, a later failing run of the same command, or a
+ * project whose content cannot be named all mean the gate runs the check
+ * itself. The identity is `census_content_identity`, read from the census the
+ * `run` tool already takes around every command.
+ */
+import { host_pipeline_input } from "../host/runtime"
+import {
+  WorkspaceCensus,
+  census_content_identity,
+  workspace_census,
+} from "../host/workspace-census"
+import { declared_required_checks } from "./verify-command"
+
+/** The latest run of one required check: on which content, and whether it passed there. */
+pub type RequiredCheckRun = {command: string, tree: string, passed: bool}
+
+/** check -> RequiredCheckRun: the latest finished run of each check. */
+const RUNS_KEY: string = "burin.required_check_runs"
+
+fn stored_runs(runtime: HarnessRuntime) -> dict {
+  const value = runtime.store_get(RUNS_KEY)
+  return type_of(value) == "dict" ? value : {}
+}
+
+/** Forget every recorded run. Tests that share one VM call it between cases. */
+pub fn reset_required_check_runs(runtime: HarnessRuntime) {
+  runtime.store_set(RUNS_KEY, nil)
+}
+
+/** The project's source content identity now, or "" when it cannot be named. */
+pub fn project_content_identity(harness: Harness) -> string {
+  return census_content_identity(harness, workspace_census(harness))
+}
+
+/** The declared required check a `run` call runs, or "" when it runs none. */
+pub fn required_check_for_run(env: HarnessEnv, args: dict) -> string {
+  const wanted = to_string(args?.command ?? "").trim()
+  // A check is declared for the project root; a run elsewhere checks something else.
+  guard wanted && to_string(args?.cwd ?? "").trim() == "" else {
+    return ""
+  }
+  for check in declared_required_checks(host_pipeline_input(env) ?? {}) {
+    if check.trim() == wanted {
+      return check
+    }
+  }
+  return ""
+}
+
+/**
+ * Record how a run of `check` ended. It counts as passing only when it passed
+ * and the content it finished on is the content it started on. Either way it
+ * replaces any earlier run of the same check, so the latest result counts.
+ */
+pub fn record_required_check_run(
+  runtime: HarnessRuntime,
+  check: string,
+  tree_before: string,
+  tree_after: string,
+  passed: bool,
+) {
+  guard check else {
+    return
+  }
+  const run: RequiredCheckRun = {
+    command: check,
+    tree: tree_after,
+    passed: passed && tree_before != "" && tree_after == tree_before,
+  }
+  runtime.store_set(RUNS_KEY, stored_runs(runtime) + {[check]: run})
+}
+
+/**
+ * From the `run` handler, around a foreground command: record a run of a
+ * declared required check from the census taken after it. `after` is nil when
+ * the command may still be running, which records nothing.
+ */
+pub fn record_required_check_censuses(
+  harness: Harness,
+  check: string,
+  tree_before: string,
+  after: WorkspaceCensus?,
+  status: string,
+) {
+  guard check && after != nil else {
+    return
+  }
+  record_required_check_run(
+    harness.runtime,
+    check,
+    tree_before,
+    census_content_identity(harness, after),
+    status == "succeeded",
+  )
+}
+
+/** Whether the latest recorded run of `check` passed, on whatever content. */
+pub fn has_passing_required_check_run(runtime: HarnessRuntime, check: string) -> bool {
+  return stored_runs(runtime)[check]?.passed ?? false
+}
+
+/** The passing run of `check` on exactly `tree`, or nil. */
+pub fn reusable_required_check_run(
+  runtime: HarnessRuntime,
+  check: string,
+  tree: string,
+) -> RequiredCheckRun? {
+  guard tree else {
+    return nil
+  }
+  const run = stored_runs(runtime)[check]
+  if run == nil || !(run?.passed ?? false) || to_string(run?.tree ?? "") != tree {
+    return nil
+  }
+  return {command: check, tree: tree, passed: true}
+}

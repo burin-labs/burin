@@ -1,0 +1,616 @@
+// lib/runtime/task-clauses.harn — one owner for "split a task into requirement
+// clauses".
+//
+// THE DEFECT THIS EXISTS TO KILL. Two copies of this splitter (structural
+// compaction's task contract and the completion gate's requirement echo) split
+// on EVERY comma and on " and ", then re-bulleted the fragments. A served
+// contract therefore read:
+//
+//   ## Task contract — every clause must still be satisfied
+//   - entry has required fields (title
+//
+// — two of three required fields dropped, the paren left open, and sibling
+// fragments ("slug", "content_type_id)") presented as separate requirements.
+// Already-bulleted source lines came back as "- - ".
+//
+// THE RULE. A comma separates clauses only at the TOP level of a line. Inside
+// brackets it is punctuation within one clause: "(title, slug, content_type_id)"
+// is a single field list, not three requirements. And a line the author already
+// bulleted is exactly one clause — the author drew that boundary, so nothing
+// inside it is a boundary. Hence: newline first, then authored list markers,
+// then sentence ends, then only bracket-depth-0 commas.
+//
+// A conjunction left stranded by a top-level split (", and the slug is unique")
+// is trimmed off the front rather than split on, which is what turned clauses
+// into sentence fragments.
+const TASK_CLAUSE_DEFAULT_CAP: int = 12
+
+// Leading `- `, `* `, `+ `, `• `, `1. `, `1) `, repeated (so a source line that
+// is already double-bulleted normalizes to bare text rather than to "- - ").
+const TASK_CLAUSE_LIST_MARKER_PATTERN: string = r"^\s*(?:[-*+•]\s+|\d+[.)]\s+)+"
+
+const TASK_CLAUSE_LEAD_INS: list = ["test:", "tests:", "requirements:", "must:", "should:"]
+
+const TASK_CLAUSE_OPENERS: list = ["(", "[", "{"]
+
+const TASK_CLAUSE_CLOSERS: list = [")", "]", "}"]
+
+const TASK_CLAUSE_LEADING_CONJUNCTIONS: list = ["and ", "or ", "And ", "Or "]
+
+// Imperatives distinguish a new action from a noun list such as "title and slug".
+const TASK_CLAUSE_IMPERATIVES: list<string> = [
+  "add",
+  "build",
+  "comment",
+  "commit",
+  "create",
+  "delete",
+  "deploy",
+  "document",
+  "expose",
+  "extract",
+  "fix",
+  "implement",
+  "make",
+  "move",
+  "open",
+  "publish",
+  "push",
+  "refactor",
+  "register",
+  "remove",
+  "rename",
+  "run",
+  "support",
+  "test",
+  "update",
+  "verify",
+  "wire",
+]
+
+fn task_clause_starts_imperative(text: string) -> bool {
+  const head = regex_replace(r"[.!]$", "", text.trim().lower().split(" ")[0] ?? "")
+  return TASK_CLAUSE_IMPERATIVES.contains(head)
+}
+
+// Function words that cannot open a clause of their own, so a line starting
+// with one continues the line above. A closed word class, unlike verbs.
+const TASK_CLAUSE_CONTINUATION_HEADS: list<string> = [
+  "a",
+  "after",
+  "an",
+  "any",
+  "anything",
+  "at",
+  "before",
+  "by",
+  "for",
+  "from",
+  "in",
+  "into",
+  "it",
+  "its",
+  "nor",
+  "of",
+  "on",
+  "onto",
+  "or",
+  "that",
+  "the",
+  "their",
+  "them",
+  "these",
+  "this",
+  "those",
+  "to",
+  "unless",
+  "until",
+  "while",
+  "with",
+  "without",
+  "your",
+  "yourself",
+]
+
+// Modals, copulas, auxiliaries and the semi-modal "need": the one closed list
+// both boundary rules read. After a noun phrase they give it its own predicate
+// ("the tests must pass", "the endpoint has status"); at the end of a line they
+// leave the clause waiting for its complement ("The endpoint must").
+const TASK_CLAUSE_MODALS: list<string> = [
+  "are",
+  "be",
+  "been",
+  "can",
+  "could",
+  "did",
+  "do",
+  "does",
+  "had",
+  "has",
+  "have",
+  "is",
+  "may",
+  "might",
+  "must",
+  "need",
+  "needs",
+  "shall",
+  "should",
+  "was",
+  "were",
+  "will",
+  "would",
+]
+
+// Other closed-class words a clause cannot end on: conjunctions, articles,
+// prepositions, subordinators and negation.
+const TASK_CLAUSE_DANGLING_WORDS: list<string> = [
+  "a",
+  "about",
+  "across",
+  "after",
+  "against",
+  "an",
+  "and",
+  "at",
+  "because",
+  "before",
+  "between",
+  "but",
+  "by",
+  "during",
+  "for",
+  "from",
+  "if",
+  "in",
+  "into",
+  "nor",
+  "not",
+  "of",
+  "on",
+  "onto",
+  "or",
+  "per",
+  "than",
+  "that",
+  "the",
+  "through",
+  "to",
+  "unless",
+  "until",
+  "via",
+  "when",
+  "whether",
+  "which",
+  "while",
+  "with",
+  "within",
+  "without",
+]
+
+// Relative pronouns and subordinators end the noun phrase, so a predicate
+// after one belongs to a nested clause: "the lockfile until CI is green".
+const TASK_CLAUSE_PHRASE_STOPS: list<string> = [
+  "after",
+  "because",
+  "before",
+  "if",
+  "unless",
+  "until",
+  "when",
+  "which",
+  "while",
+  "who",
+  "that",
+]
+
+/**
+ * True when `text` continues the clause above instead of opening its own: it
+ * starts with a function word, and the noun phrase that word opens does not
+ * take its own modal or copular predicate ("the tests must pass") before a
+ * relative pronoun or subordinator ("any file that must stay generated" and
+ * "the lockfile until CI is green" still continue). The phrase also ends at
+ * its sentence, so "the merge yourself. Git could not ..." still continues.
+ */
+fn task_clause_starts_continuation(text: string) -> bool {
+  const raw = text.trim().lower().split(" ")
+  const words = raw.map({ word -> regex_replace(r"[,.!?;:]$", "", word) })
+  if !TASK_CLAUSE_CONTINUATION_HEADS.contains(words[0] ?? "") {
+    return false
+  }
+  // The whole phrase, however long: a word cap would read a long subject's
+  // predicate as missing and absorb the requirement.
+  for index in range(0, len(words)) {
+    const word = words[index]
+    if index > 0 && TASK_CLAUSE_PHRASE_STOPS.contains(word) {
+      return true
+    }
+    if index > 0 && TASK_CLAUSE_MODALS.contains(word) {
+      return false
+    }
+    if regex_match(r"[.!?;:]$", raw[index]) != nil {
+      return true
+    }
+  }
+  return true
+}
+
+fn task_clause_is_prohibition(text: string) -> bool {
+  return regex_match(
+    r"(?:^|:\s*)(?:please\s+)?(?:do\s+not|don't|don’t|must\s+not|should\s+not|never|avoid)\b",
+    text.trim().lower(),
+  )
+    != nil
+}
+
+/** Strip any leading list marker(s) from one line. */
+pub fn task_clause_strip_list_marker(line: string) -> string {
+  return regex_replace(TASK_CLAUSE_LIST_MARKER_PATTERN, "", to_string(line ?? "")).trim()
+}
+
+/** True when the line opens with an authored list marker. */
+fn task_clause_is_list_item(line: string) -> bool {
+  const text = to_string(line ?? "").trim()
+  return text != "" && task_clause_strip_list_marker(text) != text
+}
+
+/**
+ * Split on commas that sit OUTSIDE every bracket pair. This is the whole fix:
+ * a comma inside `(...)`, `[...]`, or `{...}` belongs to the clause, so a field
+ * list, a tuple, or a call signature survives intact.
+ */
+type TaskClausePart = {text: string, reset_negation: bool}
+
+fn task_clause_split_top_level_commas(text: string) -> list<TaskClausePart> {
+  let parts: list<TaskClausePart> = []
+  let depth = 0
+  let start = 0
+  let index = 0
+  let quote = ""
+  let escaped = false
+  let reset_negation = true
+  const size = len(text)
+  while index < size {
+    const char = text[index:index + 1]
+    if quote != "" {
+      if char == quote && !escaped {
+        quote = ""
+      }
+      escaped = char == "\\" && !escaped
+      index = index + 1
+      continue
+    }
+    const previous = if index > 0 {
+      text[index - 1:index]
+    } else {
+      ""
+    }
+    if char == "`" || char == "\""
+      || (char == "'" && ["", " ", "(", "[", ":"].contains(previous)) {
+      quote = char
+    } else if TASK_CLAUSE_OPENERS.contains(char) {
+      depth = depth + 1
+    } else if TASK_CLAUSE_CLOSERS.contains(char) {
+      if depth > 0 {
+        depth = depth - 1
+      }
+    } else if char == "," && depth == 0 {
+      parts = parts + [{text: text[start:index], reset_negation: reset_negation}]
+      start = index + 1
+      reset_negation = false
+    } else if depth == 0 {
+      if (char == "." || char == ";") && text[index + 1:index + 2] == " " {
+        parts = parts + [{text: text[start:index], reset_negation: reset_negation}]
+        start = index + 1
+        reset_negation = true
+      }
+      for conjunction in [" and ", " or ", " but "] {
+        if text[index:].lower().starts_with(conjunction) {
+          const next = text[index + len(conjunction):]
+          if task_clause_starts_imperative(next) || task_clause_is_prohibition(next) {
+            parts = parts + [{text: text[start:index], reset_negation: reset_negation}]
+            start = index + 1
+            reset_negation = conjunction == " but "
+            index = index + len(conjunction) - 1
+            break
+          }
+        }
+      }
+    }
+    index = index + 1
+  }
+  return parts + [{text: text[start:size], reset_negation: reset_negation}]
+}
+
+/** Negation governs a coordinated list until an explicit contrast starts new work. */
+fn task_clause_deliverable_parts(sentence: string) -> list<string> {
+  let prohibited = false
+  let parts: list<string> = []
+  for part in task_clause_split_top_level_commas(sentence) {
+    if part.reset_negation {
+      prohibited = false
+    }
+    let clause = part.text.trim()
+    if clause.lower().starts_with("but ") {
+      prohibited = false
+      clause = clause[4:].trim()
+    }
+    clause = task_clause_strip_leading_conjunction(clause)
+    if task_clause_is_prohibition(clause) {
+      prohibited = true
+    }
+    if !prohibited {
+      parts = parts + [clause]
+    }
+  }
+  return parts
+}
+
+/** Drop a conjunction left stranded at the front by a top-level comma split. */
+fn task_clause_strip_leading_conjunction(text: string) -> string {
+  let clause = to_string(text ?? "").trim()
+  for word in TASK_CLAUSE_LEADING_CONJUNCTIONS {
+    if clause.starts_with(word) {
+      clause = clause[len(word):].trim()
+    }
+  }
+  return clause
+}
+
+/**
+ * Isolate the requirement-list segment after an explicit lead-in, if any. The
+ * first lead-in in the list that appears wins, matching the behavior both call
+ * sites had before they shared this owner.
+ */
+fn task_clause_requirement_segment(task: string) -> string {
+  const lower = task.lower()
+  for lead in TASK_CLAUSE_LEAD_INS {
+    const idx = lower.index_of(lead)
+    if idx >= 0 {
+      return task[idx + len(lead):]
+    }
+  }
+  return task
+}
+
+/** True when the line is a bare section heading introducing the block below it. */
+fn task_clause_is_section_heading(line: string) -> bool {
+  const text = to_string(line ?? "").trim()
+  return text != "" && text.ends_with(":") && !task_clause_is_list_item(text)
+}
+
+/**
+ * Index the sections that carry authored list items, keyed by section ordinal
+ * (0 is the text above the first heading). A section the author bulleted has
+ * its requirements in those bullets; its other lines are framing prose.
+ */
+fn task_clause_sections_with_list_items(lines: list<string>) -> dict {
+  let listed: dict = {}
+  let section = 0
+  for line in lines {
+    const trimmed = to_string(line ?? "").trim()
+    if task_clause_is_section_heading(trimmed) {
+      section = section + 1
+      continue
+    }
+    if task_clause_is_list_item(trimmed) {
+      listed = listed + {[to_string(section)]: true}
+    }
+  }
+  return listed
+}
+
+/**
+ * Rejoin a line break that would otherwise invert or cut a clause.
+ *
+ * Splitting each physical line on its own lost the scope of a negation that
+ * wrapped: "Do not start, abort, or commit\nthe merge yourself" became the
+ * required clause "the merge yourself", the opposite of the instruction.
+ *
+ * A physical boundary is kept unless the line above cannot have ended there
+ * (`task_clause_line_continues`): it stops on a connector; it leaves a bare
+ * prohibition verb list waiting for its object and the lowercase next line
+ * starts with a function word that cannot open a clause ("the merge
+ * yourself"); or the next line extends a prohibition with "or"/"nor". Any
+ * other lowercase line is an authored requirement and stays separate,
+ * whatever its verb.
+ *
+ * One shape is undecidable from closed word classes: a prohibition whose
+ * object has no determiner ("Do not push branches") followed by a
+ * determiner-led line with a plain verb ("the endpoint passes tests"). That
+ * line reads the same as the #10096 wrap ("the merge yourself"). The tie
+ * breaks toward keeping the prohibition's scope, because the other error
+ * turns a forbidden action into a required one. `test_line_boundary_class`
+ * pins this as the contract. Blank lines,
+ * headings, and authored list items never join.
+ */
+fn task_clause_unwrap_lines(lines: list<string>) -> list<string> {
+  let out: list<string> = []
+  let last = ""
+  let open = ""
+  for line in lines {
+    const trimmed = to_string(line ?? "").trim()
+    // A prohibition ending on a colon introduces what it forbids, so it is not
+    // a section heading: "Do not start, abort, or commit:\nthe merge yourself."
+    const colon_prohibition = trimmed.ends_with(":")
+      && task_clause_is_prohibition(regex_replace(r"^.*[.!?]\s+", "", trimmed))
+    const structural = trimmed == ""
+      || (task_clause_is_section_heading(trimmed) && !colon_prohibition)
+      || task_clause_is_list_item(trimmed)
+    const continues = !structural && regex_match(r"^[a-z]", trimmed) != nil
+      && (open == "dangling" || (open == "prohibition" && task_clause_starts_continuation(trimmed))
+        || (open == "prohibition_with_object" && regex_match(r"^(?:or|nor)\b", trimmed) != nil))
+    if continues {
+      last = last + " " + trimmed
+      out = out[:len(out) - 1] + [last]
+    } else {
+      last = trimmed
+      out = out + [last]
+    }
+    const fresh = if structural {
+      ""
+    } else {
+      task_clause_line_continues(trimmed, last)
+    }
+    // A sentence already joined across a dangling break is soft-wrapped prose:
+    // it stays open until it ends, so "Update the parser if\nthe formatter
+    // tests\nfail." is one clause. Any reason the newest line gives wins.
+    open = if fresh == "" && continues && open == "dangling"
+      && regex_match(r"[.!?:;]$", last) == nil {
+      "dangling"
+    } else {
+      fresh
+    }
+  }
+  return out
+}
+
+/**
+ * Why a physical `line` cannot have ended its clause: "dangling" when it stops
+ * on a connector, "prohibition" when the last sentence of its `logical` line
+ * (joined so far) is a prohibition still waiting for its object,
+ * "prohibition_with_object" when it already names one (only "or ..." or
+ * "nor ..." extends it), and "" otherwise.
+ */
+fn task_clause_line_continues(line: string, logical: string) -> string {
+  if line.trim().ends_with(":") {
+    // A colon after a prohibition hands its object to the next line.
+    return if task_clause_is_prohibition(regex_replace(r"^.*[.!?]\s+", "", logical)) {
+      "prohibition"
+    } else {
+      ""
+    }
+  }
+  if regex_match(r"[.!?;]$", line) != nil {
+    return ""
+  }
+  // A line ending on a comma or a closed-class word that needs a complement
+  // cannot have ended its clause. "Update the parser if" waits for its
+  // condition, and "The endpoint must" waits for its verb.
+  const last = line.trim().lower().split(" ").last() ?? ""
+  if line.trim().ends_with(",") || TASK_CLAUSE_DANGLING_WORDS.contains(last)
+    || TASK_CLAUSE_MODALS.contains(last) {
+    return "dangling"
+  }
+  const sentence = regex_replace(r"^.*[.!?]\s+", "", logical)
+  if !task_clause_is_prohibition(sentence) {
+    return ""
+  }
+  return if task_clause_prohibition_has_object(sentence) {
+    "prohibition_with_object"
+  } else {
+    "prohibition"
+  }
+}
+
+// Words that open a noun phrase. A prohibition holding one already names what
+// it forbids ("Do not push the branch"), so the line below is a new clause.
+const TASK_CLAUSE_OBJECT_HEADS: list<string> = [
+  "a",
+  "all",
+  "an",
+  "any",
+  "each",
+  "every",
+  "it",
+  "its",
+  "my",
+  "our",
+  "some",
+  "that",
+  "the",
+  "their",
+  "them",
+  "these",
+  "this",
+  "those",
+  "your",
+]
+
+/**
+ * True when the prohibition `sentence` already has an object after its
+ * negation, so only a bare verb list ("Do not start, abort, or commit") is
+ * still waiting for the line below.
+ */
+fn task_clause_prohibition_has_object(sentence: string) -> bool {
+  const tail = regex_replace(
+    r"^.*?(?:do\s+not|don't|don’t|must\s+not|should\s+not|never|avoid)\b",
+    "",
+    sentence.trim().lower(),
+  )
+  for word in tail.split(" ") {
+    if TASK_CLAUSE_OBJECT_HEADS.contains(regex_replace(r"[,;:]$", "", word)) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Parse explicitly-stated requirement clauses from task text only. Never reads
+ * grader/verifier/oracle fields.
+ *
+ * Clauses come back marker-free and deduped, each at least three words, capped
+ * at `cap`. Callers render the bullet; this returns the text.
+ */
+pub fn task_clauses_from_text(
+  task_text: string,
+  cap: int = TASK_CLAUSE_DEFAULT_CAP,
+) -> list<string> {
+  const task = to_string(task_text ?? "")
+  guard task.trim() else {
+    return []
+  }
+  const lines = task_clause_unwrap_lines(task_clause_requirement_segment(task).split("\n"))
+  const listed = task_clause_sections_with_list_items(lines)
+  let pieces: list<string> = []
+  let section = 0
+  for line in lines {
+    const trimmed = to_string(line ?? "").trim()
+    // A section heading introduces the authored list below it; it is not an
+    // acceptance item itself. This keeps arbitrary "... checklist:" labels
+    // out of the frozen ledger without maintaining a vocabulary of headings.
+    if task_clause_is_section_heading(trimmed) {
+      section = section + 1
+      continue
+    }
+    if trimmed == "" {
+      continue
+    }
+    if task_clause_is_list_item(trimmed) {
+      // An authored list item IS one clause. Nothing inside it is a boundary.
+      const item = task_clause_strip_list_marker(trimmed)
+      if !task_clause_is_prohibition(item) {
+        pieces = pieces + [item]
+      }
+      continue
+    }
+    // Framing prose inside a section the author bulleted. "Treat each item
+    // below as a required completion criterion." sits between the heading and
+    // the list; splitting it produced an acceptance item that asserts nothing
+    // and can never be satisfied by evidence. The author's bullets are that
+    // section's requirements, so nothing else in it is one.
+    if listed[to_string(section)] ?? false {
+      continue
+    }
+    pieces = pieces + task_clause_deliverable_parts(trimmed)
+  }
+  let seen: dict = {}
+  let clauses: list<string> = []
+  for raw in pieces {
+    const clause = to_string(raw ?? "").trim()
+    // Actionable-requirement shape: at least three words.
+    if clause == "" || (len(clause.split(" ")) < 3 && !task_clause_starts_imperative(clause)) {
+      continue
+    }
+    if seen[clause] ?? false {
+      continue
+    }
+    seen = seen + {[clause]: true}
+    clauses = clauses + [clause]
+    if len(clauses) >= cap {
+      break
+    }
+  }
+  return clauses
+}

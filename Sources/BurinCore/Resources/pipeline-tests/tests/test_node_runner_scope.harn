@@ -1,0 +1,187 @@
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { with_capability_fixtures, with_llm_script } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { clear_session_evidence } from "../../pipelines/lib/runtime/evidence/history"
+import { default_llm_caller } from "../../pipelines/lib/runtime/llm-caller"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import { tool_result_run_outcome_typed_read } from "../../pipelines/lib/tools/run-result-fields"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { with_project } from "./intent-test-fixtures"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+import { runtime_input_mocks } from "./test_fixtures"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+@test(cases: [{name: "name_pattern", args: ["--test-name-pattern=passing", false]}, {name: "skip_pattern", args: ["--test-skip-pattern=failing", false]}, {name: "only", args: ["--test-only", false]}, {name: "shard", args: ["--test-shard=1/2", false]}, {name: "unfiltered", args: ["", true]}])
+@heavy(threads: 2)
+pipeline test_node_selected_tests_do_not_verify_the_whole_changed_file(
+  harness: Harness,
+  filter: string,
+  expected_verified: bool,
+) {
+  host_project_root_reset_cache()
+  let observed = {}
+  const file = "tests/calc.test.cjs"
+  const expected = expected_verified ? 1 : 0
+  with_project(
+    harness.fs,
+    [
+      {name: "tests/aaa.test.cjs", body: "require('node:test')('passing', () => {});\n"},
+      {
+        name: file,
+        body:
+          "const { test } = require('node:test');\nconst assert = require('node:assert/strict');\ntest.only('passing', () => assert.equal(1, 1));\ntest('failing', () => assert.equal(${expected}, 0));\n",
+      },
+    ],
+    { root ->
+      const sid = harness.agent.open(nil)
+      const result_key = "burin.test.node-scope.result.${sid}"
+      const status_key = "burin.test.node-scope.status.${sid}"
+      const output_key = "burin.test.node-scope.output.${sid}"
+      harness.runtime.store_set("burin.host_run_verify.${sid}.test_variant_override", "on")
+      harness.runtime.store_set(
+        "burin.host_run_verify.${sid}.command_override",
+        {force_no_command: true},
+      )
+      try {
+        with_capability_fixtures(
+          harness.testing,
+          runtime_input_mocks(
+            {
+              task: "Update ${file}",
+              task_intent: write_task_intent_fixture(),
+              selected_provider: "anthropic",
+              selected_model: "claude-sonnet-4-20250514",
+              selected_tool_format: "text",
+            },
+          )
+            + [
+              {capability: "workspace", method: "project_root", result: root, repeat: true},
+              {
+                capability: "permission",
+                method: "request",
+                unregistered_ok: true,
+                result: {approved: true},
+                repeat: true,
+              },
+            ],
+          { _ ->
+            const edit = agent_dispatch_tool_call(
+              harness.tools,
+              {
+                id: "edit-1",
+                name: "edit",
+                arguments: {
+                  action: "exact_patch",
+                  path: file,
+                  old_string: "assert.equal(${expected}, 0)",
+                  new_string: "assert.equal(${expected}, 1)",
+                },
+              },
+              select_tools(harness, ["edit"]),
+            )
+            assert_eq(
+              to_string(edit?.mutation_status ?? edit?.data?.mutation_status ?? ""),
+              "applied",
+            )
+            const full = harness.process.run(
+              {program: "node", args: ["--test", "--test-reporter=tap", file], cwd: root},
+            )
+            assert_eq(
+              full.success,
+              expected_verified,
+              "the real unfiltered suite must expose the failure or pass",
+            )
+            if !expected_verified {
+              assert(
+                to_string(full.stdout ?? "").contains("not ok 2 - failing"),
+                "the unfiltered runner must execute the failing test",
+              )
+            }
+            const files = filter.starts_with("--test-shard") ? "tests/aaa.test.cjs ${file}" : file
+            const command = "node --test --test-reporter=tap ${filter} ${files}"
+            const call = json_stringify({name: "run", args: {command: command}})
+            with_llm_script(
+              harness.llm,
+              [{text: "<tool_call>\n${call}\n</tool_call>"}],
+              { _ ->
+                const options: AgentSpec = {
+                  provider: "mock",
+                  model: "mock-model",
+                  session_id: sid,
+                  max_iterations: 1,
+                  loop_until_done: true,
+                  done_sentinel: "##DONE##",
+                  tools: select_tools(harness, ["run"]),
+                  tool_format: "text",
+                  llm_caller: default_llm_caller(harness),
+                  post_turn_callback: { info ->
+                    const result = (info?.tool_results ?? [])[0] ?? {}
+                    harness.runtime.store_set(
+                      result_key,
+                      tool_result_run_outcome_typed_read(result),
+                    )
+                    harness.runtime.store_set(output_key, json_stringify(result))
+                    const edit_record = {
+                      role: "tool",
+                      tool_name: "edit",
+                      tool_call_id: "edit-1",
+                      result: edit,
+                    }
+                    const payload = workflow_completion_gate_payload(
+                      [edit_record, result + {role: "tool"}],
+                    )
+                      + {session_id: sid}
+                    harness.runtime.store_set(
+                      status_key,
+                      burin_completion_verification_status(harness, payload),
+                    )
+                    return nil
+                  },
+                }
+                const _ = agent_loop(harness, "Update ${file}", "Use the tools.", options)
+              },
+            )
+          },
+        )
+        observed = {
+          execution: harness.runtime.store_get(result_key),
+          status: harness.runtime.store_get(status_key),
+          output: harness.runtime.store_get(output_key),
+        }
+      } finally {
+        harness.runtime.store_set("burin.host_run_verify.${sid}.test_variant_override", nil)
+        harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+        harness.runtime.store_set(result_key, nil)
+        harness.runtime.store_set(status_key, nil)
+        harness.runtime.store_set(output_key, nil)
+        clear_session_evidence(harness.runtime, sid)
+        harness.agent.close(sid)
+      }
+      return nil
+    },
+  )
+  host_project_root_reset_cache()
+  assert_eq(observed.execution?.status, "established")
+  assert_eq(observed.execution?.outcome?.command_status, "succeeded")
+  assert(to_string(observed.output ?? "").contains("ok 1 - passing"), "the passing test must run")
+  if !expected_verified {
+    const output = to_string(observed.output ?? "")
+    if filter.starts_with("--test-shard") {
+      assert(!output.contains("failing"), "the selected shard must omit the failing file")
+    } else {
+      assert(!output.contains("# Subtest: failing"), "the selected run must omit the failing test")
+    }
+  }
+  assert(observed.status?.saw_write, "the completion gate must observe the edit")
+  assert_eq(
+    observed.status?.ok,
+    expected_verified,
+    "the gate must match the selected test scope: ${json_stringify(observed.status)}",
+  )
+  assert_eq(
+    observed.status?.reason,
+    expected_verified ? "verified_after_write" : "missing_verification",
+  )
+}

@@ -1,0 +1,71 @@
+import { AstParseErrorsResult } from "std/ast"
+import {
+  STATIC_CHECK_DIAGNOSTIC_LIMIT,
+  StaticCheckDiagnostic,
+  StaticCheckEnvelope,
+  diagnostic,
+  envelope,
+  unavailable_result,
+} from "./static-check-contract"
+
+/** Clean syntax can complete a repair check; post-edit checks continue to type checking. */
+pub fn parse_errors_to_diagnostics(
+  parse_result: AstParseErrorsResult,
+  clean_available: bool = false,
+) -> StaticCheckEnvelope {
+  guard parse_result.supported && parse_result.health.coverage != "unavailable" else {
+    return unavailable_result("tree-sitter-parse")
+  }
+  if parse_result.health.coverage == "verified" {
+    if clean_available {
+      return envelope([], "tree-sitter-parse", 0)
+    }
+    return unavailable_result("tree-sitter-parse")
+  }
+  const errors = parse_result.errors
+  if len(errors) == 0 {
+    return unavailable_result("tree-sitter-parse")
+  }
+  // These grammars need compiler confirmation for modern language features.
+  const needs_compiler = ["kotlin", "scala", "swift", "zig"].contains(
+    parse_result.health.grammar.language,
+  )
+  const verified_syntax = parse_result.health.corpus.fitness == "verified" && !needs_compiler
+  if clean_available && !verified_syntax {
+    return unavailable_result("tree-sitter-parse")
+  }
+  let diagnostics: list<StaticCheckDiagnostic> = []
+  for entry in errors {
+    if len(diagnostics) >= STATIC_CHECK_DIAGNOSTIC_LIMIT {
+      break
+    }
+    const detail = if entry.snippet != "" {
+      "${entry.message} near `${entry.snippet}`"
+    } else {
+      entry.message
+    }
+    diagnostics = diagnostics
+      + [
+        diagnostic(
+          entry.start_row + 1,
+          entry.start_col + 1,
+          "syntax: ${detail}",
+          if verified_syntax {
+            "ERROR"
+          } else {
+            "ADVISORY"
+          },
+          "tree-sitter-parse",
+        ),
+      ]
+  }
+  return envelope(
+    diagnostics,
+    "tree-sitter-parse",
+    if verified_syntax {
+      len(errors)
+    } else {
+      0
+    },
+  )
+}

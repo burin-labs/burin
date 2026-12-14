@@ -1,0 +1,52 @@
+import { agent_capture_events } from "std/agent/events"
+import { with_scenario } from "std/testing"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { write_task_intent_fixture } from "../tests/task_intent_test_helpers"
+import { unified_loop_host_mocks } from "../tests/unified_loop_test_helpers"
+
+pipeline test_server_model_reaches_prompt_and_dispatch(harness: Harness) {
+  const route = harness.llm.resolved_options({})
+  assert(route?.provider == "anthropic", "the test must resolve the Anthropic server")
+  assert(to_string(route?.model ?? "") != "", "the server model must be resolved")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {
+          selected_provider: "",
+          selected_model: "",
+          selected_tool_format: "",
+          task_intent: write_task_intent_fixture(),
+        },
+      ),
+      llm: [{text: "<done>##DONE##</done>"}],
+    },
+    { _ ->
+      const session = harness.agent.open(nil)
+      const captured = agent_capture_events(
+        harness.agent,
+        session,
+        { -> run_turn(harness, {session_id: session}, "Update the file.", "ask") },
+      )
+      const calls = harness.llm.mock_calls()
+      assert(len(calls) > 0, "the production agent turn must reach the model")
+      const call = calls[0]
+      const system = to_string(call?.system ?? "")
+      assert(system.contains("## Native tool protocol"), "the model sees native instructions")
+      assert(
+        !system.contains("## Tool Calling Contract (fenced-JSON)"),
+        "no competing JSON protocol",
+      )
+      assert(len(call?.tools ?? []) > 0, "native tool definitions reach the model")
+      const starts = (captured?.events ?? []).filter(
+        { event ->
+          event?.type == "typed_checkpoint" && event?.checkpoint?.kind == "llm_call_start"
+        },
+      )
+      assert(len(starts) > 0, "the agent must publish a call-start receipt")
+      assert(starts[0]?.checkpoint?.tool_format == "native", "dispatch uses the same native format")
+      assert(starts[0]?.checkpoint?.provider == "anthropic", "dispatch uses the server provider")
+      assert(starts[0]?.checkpoint?.model == route.model, "dispatch uses the server model")
+    },
+  )
+}

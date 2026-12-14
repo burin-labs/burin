@@ -1,0 +1,4 @@
+[find_callers]
+Symbol: {{ symbol_trimmed }}{{ context_section }}
+
+Search the codebase for all call sites of '{{ symbol_trimmed }}'. For each call site return the file path, line number (1-based), and a one-line code snippet. Return JSON: {"callers": [{"file": "…", "line": N, "snippet": "…"}]}.

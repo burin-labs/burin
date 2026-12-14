@@ -1,0 +1,265 @@
+// tests/test_trusted_folder_calls_reach_the_reviewer.harn
+//
+// A turn's approval policy is fixed when the turn starts. When the person
+// trusts the folder mid-turn, the calls the turn makes afterwards still arrive
+// held by the untrusted-folder rule. No resolver may lift that hold while the
+// folder is untrusted. Once the host reports the folder trusted, the hold is
+// settled and the Auto review model must judge the call exactly as it judges
+// any ordinary ask: trusting the folder is never a way past the reviewer.
+// The answer is about one folder: once the workspace moves off it, the hold
+// stands again.
+import { ScenarioConfig, with_scenario } from "std/testing"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { permission_rule_fired, unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+const REVIEWER_DECIDER = "auto_reviewer"
+
+const UNAVAILABLE_DECIDER = "host_unavailable"
+
+const RUN_CALL = {tool_calls: [{name: "run", arguments: {command: "echo reviewed"}}]}
+
+/** The untrusted-folder rule as the IDE projects it to a person, in Harn's wire shape. */
+fn untrusted_folder_asks(root: string) -> dict {
+  return {
+    version: 1,
+    rules: [
+      {
+        id: "workspace-untrusted-read-only",
+        action: "ask",
+        match: {tool: "run"},
+        reason:
+          "Workspace is untrusted; trust this folder before writes, commands, network access, or desktop control.",
+        source: "policy",
+        approval: {metadata: {authority: "workspace_trust", root: root}},
+      },
+    ],
+  }
+}
+
+fn verdict(risk: string, authorization: string) -> string {
+  return json_stringify({risk: risk, authorization: authorization, rationale: "fixture verdict"})
+}
+
+/** The host's answer to "is the held folder trusted and still open?", once per model turn. */
+fn trust_answers(answers: list) -> list {
+  return answers.map(
+    { answer ->
+      {capability: "session", method: "workspace_trusted", result: answer, unregistered_ok: true}
+    },
+  )
+    .to_list()
+}
+
+fn turn_scenario(root: string, folder_trusted: bool, reviewer_verdict: string) -> ScenarioConfig {
+  return {
+    capabilities: unified_loop_host_mocks(
+      {
+        selected_tool_format: "native",
+        approval_policy: untrusted_folder_asks(root),
+        approval_resolver: "auto_review",
+      },
+      root,
+    )
+      + [
+        {
+          capability: "session",
+          method: "workspace_trusted",
+          repeat: true,
+          result: folder_trusted,
+          unregistered_ok: true,
+        },
+      ],
+    llm: [
+      // Held on trust; the person is asked (unavailable here) and it is refused.
+      RUN_CALL,
+      // The same call again, after the person answered the folder question.
+      RUN_CALL,
+      {text: reviewer_verdict},
+      {text: "<done>##DONE##</done>"},
+    ],
+  }
+}
+
+/** Every permission activity on the session: who decided, and whether the call ran. */
+fn permission_activity(agent: HarnessAgent, session_id: string) -> list {
+  let found = []
+  for event in agent.snapshot(session_id)?.events ?? [] {
+    const activity = event?.metadata?.activity
+    if type_of(activity?.decider) == "string" {
+      found = found + [activity]
+    }
+  }
+  return found
+}
+
+/** Runs one turn and hands its permission activity to `check` inside the scenario. */
+fn run_once(
+  harness: Harness,
+  folder_trusted: bool,
+  reviewer_verdict: string,
+  check: fn(list) -> nil,
+) {
+  with_scenario(
+    harness,
+    turn_scenario(harness.fs.cwd(), folder_trusted, reviewer_verdict),
+    { _ ->
+      const session = "trusted-folder-review-" + harness.random.uuid()
+      const _ = run_turn(harness, {session_id: session}, "Run `echo reviewed`.", "agent")
+      const activity = permission_activity(harness.agent, session)
+      assert(
+        len(activity) == 2
+          && activity.all({ row -> permission_rule_fired(row, "workspace-untrusted-read-only") }),
+        "both calls must reach the workspace-trust rule: ${json_stringify(activity)}",
+      )
+      assert_eq(
+        len(
+          harness.llm.mock_calls().filter({ call -> call.mock_scope == "agent.approval_review" })
+            .to_list(),
+        ),
+        if folder_trusted {
+          1
+        } else {
+          0
+        },
+        "only the retry after actual trust may reach the reviewer",
+      )
+      check(activity)
+    },
+  )
+}
+
+fn deciders(activity: list) -> list {
+  return activity.map({ a -> a.decider }).to_list()
+}
+
+fn reviewer_granted(activity: list) -> bool {
+  return activity.any(
+    { a -> a.decider == REVIEWER_DECIDER && to_string(a?.outcome ?? "") == "approved" },
+  )
+}
+
+/**
+ * FALSIFIER: drop the live-trust branch from `without_resolver_authority_over_floors`
+ * and the reviewer is never consulted on a held call, so this records
+ * `host_unavailable` instead of the reviewer's grant.
+ */
+pipeline test_a_trusted_folders_held_call_is_judged_by_the_reviewer(harness: Harness) {
+  run_once(
+    harness,
+    true,
+    verdict("low", "high"),
+    { activity ->
+      assert(
+        reviewer_granted(activity),
+        "once the folder is trusted the reviewer judges a call the turn's fixed policy still holds; recorded "
+          + json_stringify(activity),
+      )
+    },
+  )
+}
+
+/**
+ * NEGATIVE CONTROL: a call the reviewer refuses stays refused after Trust.
+ * Trusting the folder settles only the folder question; it grants nothing.
+ *
+ * Paired with the arm above, which differs only in the reviewer's verdict: a
+ * reviewer that declines hands the call back to the person, so Harn records the
+ * person's absence as the decider, and the pairing is what shows the verdict
+ * is what refused it.
+ */
+pipeline test_trust_does_not_lift_a_reviewer_refusal(harness: Harness) {
+  run_once(
+    harness,
+    true,
+    verdict("high", "low"),
+    { activity ->
+      assert(
+        len(activity) == 2 && activity.all({ a -> to_string(a?.outcome ?? "") == "denied" }),
+        "both the held call and its retry after Trust must be refused; recorded "
+          + json_stringify(activity),
+      )
+      assert(
+        !reviewer_granted(activity),
+        "a call the reviewer refuses must not run because the folder was trusted; recorded "
+          + json_stringify(activity),
+      )
+    },
+  )
+}
+
+/** While the folder is untrusted, no reviewer may answer the folder question. */
+pipeline test_an_untrusted_folders_hold_stays_with_the_person(harness: Harness) {
+  run_once(
+    harness,
+    false,
+    verdict("low", "high"),
+    { activity ->
+      assert(
+        !contains(deciders(activity), REVIEWER_DECIDER)
+          && contains(deciders(activity), UNAVAILABLE_DECIDER),
+        "an untrusted folder's hold belongs to the person; recorded " + json_stringify(activity),
+      )
+    },
+  )
+}
+
+/**
+ * CONTROL: the workspace moves to another folder after the reviewer judged one
+ * call. The host no longer reports the held folder as the open, trusted one, so
+ * the next call is held for the person again instead of reaching the reviewer.
+ *
+ * FALSIFIER: cache the first trusted answer for the rest of the turn and the
+ * third call is approved by the reviewer.
+ */
+pipeline test_a_workspace_that_moves_off_the_trusted_folder_is_held_again(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {
+          selected_tool_format: "native",
+          approval_policy: untrusted_folder_asks(harness.fs.cwd()),
+          approval_resolver: "auto_review",
+        },
+        harness.fs.cwd(),
+      )
+        + trust_answers([true, false, false]),
+      llm: [
+        RUN_CALL,
+        RUN_CALL,
+        {text: verdict("low", "high")},
+        RUN_CALL,
+        {text: "<done>##DONE##</done>"},
+      ],
+    },
+    { _ ->
+      const session = "trusted-folder-moved-" + harness.random.uuid()
+      const _ = run_turn(harness, {session_id: session}, "Run `echo reviewed`.", "agent")
+      const activity = permission_activity(harness.agent, session)
+      assert(
+        len(activity) == 3
+          && activity.all({ row -> permission_rule_fired(row, "workspace-untrusted-read-only") }),
+        "all three calls must reach the intended trust rule: ${json_stringify(activity)}",
+      )
+      assert_eq(
+        len(
+          harness.llm.mock_calls().filter({ call -> call.mock_scope == "agent.approval_review" })
+            .to_list(),
+        ),
+        1,
+        "only the trusted retry may reach the reviewer",
+      )
+      assert(
+        len(activity) == 3 && reviewer_granted([activity[1]]),
+        "the control must first reach the reviewer in the trusted folder; recorded "
+          + json_stringify(activity),
+      )
+      assert(
+        activity[2].decider == UNAVAILABLE_DECIDER
+          && to_string(activity[2]?.outcome ?? "") == "denied",
+        "a call after the workspace left the trusted folder belongs to the person again; recorded "
+          + json_stringify(activity),
+      )
+    },
+  )
+}

@@ -1,0 +1,22 @@
+[package]
+name = "burin-tui-commands"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+burin-tui-util = { path = "../util" }
+burin-feature-flags = { path = "../burin-feature-flags-rs" }
+burin-host-core = { path = "../host-core" }
+burin-tui-frontmatter = { path = "../frontmatter" }
+# Only the harn-free ACP method-name constants — no engine/harn dependency. The
+# app implements the `CommandContext` trait seam so handlers stay testable and
+# engine-free.
+burin-tui-protocol = { path = "../protocol" }
+jsonc-parser = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

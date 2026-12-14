@@ -1,0 +1,106 @@
+import { text_names_known_tool } from "../tools/tool-names"
+import {
+  completion_gate_strip_fenced_blocks,
+  completion_gate_text_looks_like_tool_call,
+} from "./completion-judge"
+import { with_prefill } from "./prefill"
+import { finalized_first_order_plan, parsed_first_order_plan } from "./workflow/mod"
+import { natural_post_turn_stop } from "./workflow/terminal-response"
+
+/**
+ * Structural, language-agnostic replacement for the old English-phrase-list
+ * heuristic (dropped needles "let me "/"i should "/"i need to "/"i will ").
+ * Matching the model's own narration against a fixed English verb list went
+ * silent for any non-English response describing the identical intent — see
+ * `looks_like_unfinished_tool_intent` in `unfinished-tool-intent.harn`,
+ * which shares this exact replacement rationale and the same tool-name
+ * vocabulary (`text_names_known_tool` in `tools/tool-names.harn`) so the two
+ * post-turn heuristics (planner mode here, agent mode there) agree on one
+ * definition of "looks like a dropped tool call" instead of drifting
+ * independently.
+ */
+fn looks_like_unparsed_tool_attempt(harness: Harness, text: string) -> bool {
+  if text.contains("<tool_call>") || text.contains("<function=") {
+    return true
+  }
+  if completion_gate_text_looks_like_tool_call(completion_gate_strip_fenced_blocks(text)) {
+    return true
+  }
+  return text_names_known_tool(harness, text)
+}
+
+/** Return user feedback for planner text that should have been a tool call. */
+pub fn planner_text_turn_feedback(harness: Harness, info: dict) -> string? {
+  const has_tools = (info?.has_tool_calls ?? false) || (info?.tool_count ?? 0) > 0
+  if has_tools {
+    return nil
+  }
+  const text = to_string(info?.visible_text ?? info?.text ?? "").trim()
+  if !text || finalized_first_order_plan(parsed_first_order_plan(text)) {
+    return nil
+  }
+  if !looks_like_unparsed_tool_attempt(harness, text) {
+    return nil
+  }
+  return harness.fs.render_prompt(
+    "prompts/planner-feedback/use-the-active-harn-text-tool.harn.prompt",
+    {},
+  )
+}
+
+/** Keep ask mode from turning simple questions into long read loops. */
+pub fn ask_text_turn_feedback(harness: Harness, info: dict) -> dict | string {
+  const tool_count = info?.tool_count ?? len(info?.tool_names ?? [])
+  if tool_count == 0 {
+    return natural_post_turn_stop("ask_text_turn_stop")
+  }
+  const iteration = info?.iteration ?? 0
+  if iteration >= 1 {
+    return with_prefill(
+      harness,
+      {
+        message: harness.fs.render_prompt(
+          "prompts/planner-feedback/ask-mode-read-budget-is-exhausted.harn.prompt",
+          {},
+        ),
+      },
+      "<user_response>\n",
+    )
+  }
+  return ""
+}
+
+/**
+ * Keep review mode from narrating its way past its own deliverable.
+ *
+ * A reviewer that has finished thinking and starts explaining has produced
+ * nothing: the receipt is the output, and a turn that ends in prose ends with
+ * no findings on disk. This is the same failure plan mode solves with
+ * `planner_text_turn_feedback`, and it is fixed the same way — structurally, in
+ * the loop, rather than by adding another sentence to the prompt asking the
+ * model to remember.
+ *
+ * A text-only turn is the signal. The model has stopped gathering evidence, so
+ * the only correct next act is `emit_review`, even when the honest answer is an
+ * empty findings list.
+ */
+pub fn review_text_turn_feedback(info: dict) -> dict | string {
+  const names = info?.tool_names ?? []
+  if names.contains("emit_review") {
+    return ""
+  }
+  // Only a turn that called NO tool is finishing. Keying on prose instead was
+  // measured to be wrong: the model narrates while it works, so every turn
+  // looked like an ending and the nudge budget was spent by iteration five,
+  // leaving the real ending unprotected.
+  const tool_count = info?.tool_count ?? len(names)
+  if tool_count > 0 {
+    return ""
+  }
+  return {
+    message: "That text is not a review — nothing has been written yet. "
+      + "Call `emit_review` now with the findings you have. "
+      + "Set `verified` true only for a finding whose `evidence_command` you actually ran this turn. "
+      + "If the change is clean, call `emit_review` with an empty `findings` array and say so in `summary`.",
+  }
+}

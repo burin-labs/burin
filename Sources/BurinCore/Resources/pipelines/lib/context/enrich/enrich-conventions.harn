@@ -1,0 +1,483 @@
+import { filter_nil } from "std/collections"
+import { host_compute_content_hash } from "../../host/enrichment"
+import { EnrichmentFileExcerpt, EnrichmentTargets } from "../../host/enrichment-strategy"
+import { host_metadata_set } from "../../host/metadata"
+import { enrichment_call } from "shared"
+
+/**
+ * lib/context/enrich/enrich-conventions.harn
+ *
+ * LLM-enriched hierarchical convention facts (issue #121, B3).
+ *
+ * Three independent facets persist under the `facts` namespace:
+ *   - facts.test_conventions         (per test directory)
+ *   - facts.source_conventions       (per source directory)
+ *   - facts.cross_file_conventions   (repo root only)
+ *
+ * Each facet stores a flat dict of named convention fields plus a
+ * `_provenance` sub-dict carrying:
+ *   - sample_paths        — files used to derive the facets
+ *   - derived_at_hash     — directory content hash at derivation time
+ *   - confidence          — model-supplied 0..1 confidence
+ *   - dir                 — origin directory (the repo root for cross-file)
+ *
+ * Freshness flows through the existing tier1/tier2 staleness machinery
+ * because the derived-at hash is compared against the live dir hash by
+ * the project metadata layer.
+ *
+ * The prompts live as new branches of `lib/context/enrichment.harn.prompt`
+ * (`kind == "test_conventions"`, `"source_conventions"`,
+ * `"cross_file_conventions"`); each is small and independent so the
+ * passes can run as `parallel settle` batches alongside the existing
+ * test/source enrichment phases.
+ */
+fn test_conventions_facet_schema() -> dict {
+  return {
+    type: "object",
+    properties: {
+      assertion_style: {type: "string"},
+      fixture_style: {type: "string"},
+      mocking_policy: {type: "string"},
+      setup_requirements: {type: "string"},
+      naming: {type: "string"},
+      confidence: {type: "number"},
+    },
+  }
+}
+
+fn source_conventions_facet_schema() -> dict {
+  return {
+    type: "object",
+    properties: {
+      error_style: {type: "string"},
+      import_style_by_layer: {type: "string"},
+      logging_pattern: {type: "string"},
+      async_pattern: {type: "string"},
+      confidence: {type: "number"},
+    },
+  }
+}
+
+fn cross_file_conventions_schema() -> dict {
+  return {
+    type: "object",
+    properties: {
+      layering_rules: {type: "string"},
+      dependency_direction: {type: "string"},
+      public_api_surface: {type: "string"},
+      confidence: {type: "number"},
+    },
+  }
+}
+
+fn batched_test_conventions_schema(_dir_paths: list) -> dict {
+  return {type: "object", additionalProperties: test_conventions_facet_schema()}
+}
+
+fn batched_source_conventions_schema(_dir_paths: list) -> dict {
+  return {type: "object", additionalProperties: source_conventions_facet_schema()}
+}
+
+fn signal_lines(content: string, max_lines: int) -> list {
+  let kept: list = []
+  for line in (content ?? "").split("\n") {
+    const trimmed = trim(line)
+    guard trimmed else {
+      continue
+    }
+    kept = kept + [trimmed]
+    if (kept.count ?? 0) >= max_lines {
+      break
+    }
+  }
+  return kept
+}
+
+fn convention_sample_card(sample: EnrichmentFileExcerpt, max_lines: int) -> string {
+  const path = sample.path ? sample.path : "<unknown>"
+  const lines = signal_lines(sample.content, max_lines)
+  const signal_block = if (lines.count ?? 0) > 0 {
+    join(lines, "\n")
+  } else {
+    "<empty>"
+  }
+  return "### ${path}\n${signal_block}\n"
+}
+
+/**
+ * Build the test_conventions LLM prompt for a batch of test directories.
+ * The prompt asks for the five facets defined in the issue
+ * (assertion_style, fixture_style, mocking_policy, setup_requirements,
+ * naming) plus a per-dir confidence score.
+ */
+pub fn build_test_conventions_prompt(fs: HarnessFs, batch: list) -> string {
+  let dirs_block: string = ""
+  for dir_info in batch ?? [] {
+    const dir = dir_info?.dir ?? "."
+    dirs_block = dirs_block + "=== dir: ${dir} ===\n"
+    const helpers = dir_info?.helpers ?? []
+    if (helpers.count ?? 0) > 0 {
+      dirs_block = dirs_block + "Helpers / setup:\n"
+      for helper in helpers {
+        dirs_block = dirs_block + convention_sample_card(helper, 12)
+      }
+    }
+    const samples = dir_info?.samples ?? []
+    if (samples.count ?? 0) > 0 {
+      dirs_block = dirs_block + "Test samples:\n"
+      for sample in samples {
+        dirs_block = dirs_block + convention_sample_card(sample, 16)
+      }
+    }
+    dirs_block = dirs_block + "\n"
+  }
+  return fs.render_prompt(
+    "../enrichment.harn.prompt",
+    {kind: "test_conventions", batch: batch, batch_count: batch.count ?? 0, dirs_block: dirs_block},
+  )
+}
+
+/**
+ * Build the source_conventions LLM prompt for a batch of source directories.
+ * The prompt asks for the four facets defined in the issue
+ * (error_style, import_style_by_layer, logging_pattern, async_pattern)
+ * plus a per-dir confidence score.
+ */
+pub fn build_source_conventions_prompt(fs: HarnessFs, batch: list) -> string {
+  let dirs_block: string = ""
+  for dir_info in batch ?? [] {
+    const dir = dir_info?.dir ?? "."
+    dirs_block = dirs_block + "=== dir: ${dir} ===\n"
+    const samples = dir_info?.samples ?? []
+    if (samples.count ?? 0) > 0 {
+      for sample in samples {
+        dirs_block = dirs_block + convention_sample_card(sample, 18)
+      }
+    } else {
+      dirs_block = dirs_block + "<no samples>\n"
+    }
+    dirs_block = dirs_block + "\n"
+  }
+  return fs.render_prompt(
+    "../enrichment.harn.prompt",
+    {
+      kind: "source_conventions",
+      batch: batch,
+      batch_count: batch.count ?? 0,
+      dirs_block: dirs_block,
+    },
+  )
+}
+
+/**
+ * Build the cross_file_conventions LLM prompt at repo root. Samples are
+ * one representative dir at a time so the model can reason about layering
+ * without seeing the entire repo.
+ */
+pub fn build_cross_file_conventions_prompt(fs: HarnessFs, repo_info: dict) -> string {
+  let dirs_block: string = ""
+  for dir_info in repo_info?.dirs ?? [] {
+    const dir = dir_info?.dir ?? "."
+    dirs_block = dirs_block + "=== dir: ${dir} ===\n"
+    const samples = dir_info?.samples ?? []
+    for sample in samples {
+      dirs_block = dirs_block + convention_sample_card(sample, 14)
+    }
+    dirs_block = dirs_block + "\n"
+  }
+  return fs.render_prompt(
+    "../enrichment.harn.prompt",
+    {kind: "cross_file_conventions", repo_info: repo_info, dirs_block: dirs_block},
+  )
+}
+
+fn convention_provenance(dir: string, samples: list, confidence: any) -> dict {
+  let sample_paths: list = []
+  for sample in samples ?? [] {
+    const path = sample?.path ?? ""
+    if path && !sample_paths.contains(path) {
+      sample_paths = sample_paths + [path]
+    }
+  }
+  const resolved_confidence = if confidence == nil {
+    nil
+  } else {
+    confidence
+  }
+  return filter_nil(
+    {
+      sample_paths: sample_paths,
+      derived_at_hash: host_compute_content_hash(dir),
+      confidence: resolved_confidence,
+      dir: dir,
+    },
+  )
+}
+
+fn convention_facet_payload(facet_result: dict, allowed_keys: list) -> dict {
+  let payload: dict = {}
+  for key in allowed_keys {
+    const value = facet_result[key] ?? ""
+    const trimmed = if type_of(value) == "string" {
+      trim(value ?? "")
+    } else {
+      ""
+    }
+    if trimmed {
+      payload = payload + {[key]: trimmed}
+    }
+  }
+  return payload
+}
+
+fn payload_has_field(payload: dict) -> bool {
+  for key in keys(payload ?? {}) {
+    const value = payload[key] ?? ""
+    if type_of(value) == "string" && trim(value ?? "") {
+      return true
+    }
+  }
+  return false
+}
+
+fn persist_test_conventions(
+  project: HarnessProject,
+  dir: string,
+  samples: list,
+  helpers: list,
+  facet_result: dict,
+) -> bool {
+  const payload = convention_facet_payload(
+    facet_result,
+    ["assertion_style", "fixture_style", "mocking_policy", "setup_requirements", "naming"],
+  )
+  if !payload_has_field(payload) {
+    return false
+  }
+  const confidence = facet_result?.confidence
+  const provenance_samples = (samples ?? []) + (helpers ?? [])
+  const provenance = convention_provenance(dir, provenance_samples, confidence)
+  const combined = payload + {_provenance: provenance}
+  host_metadata_set(project, dir, "facts", {test_conventions: combined})
+  return true
+}
+
+fn persist_source_conventions(
+  project: HarnessProject,
+  dir: string,
+  samples: list,
+  facet_result: dict,
+) -> bool {
+  const payload = convention_facet_payload(
+    facet_result,
+    ["error_style", "import_style_by_layer", "logging_pattern", "async_pattern"],
+  )
+  if !payload_has_field(payload) {
+    return false
+  }
+  const confidence = facet_result?.confidence
+  const provenance = convention_provenance(dir, samples ?? [], confidence)
+  const combined = payload + {_provenance: provenance}
+  host_metadata_set(project, dir, "facts", {source_conventions: combined})
+  return true
+}
+
+fn persist_cross_file_conventions(
+  project: HarnessProject,
+  repo_info: dict,
+  facet_result: dict,
+) -> bool {
+  const payload = convention_facet_payload(
+    facet_result,
+    ["layering_rules", "dependency_direction", "public_api_surface"],
+  )
+  if !payload_has_field(payload) {
+    return false
+  }
+  const confidence = facet_result?.confidence
+  let sample_paths: list = []
+  for dir_info in repo_info?.dirs ?? [] {
+    for sample in dir_info?.samples ?? [] {
+      const path = sample?.path ?? ""
+      if path && !sample_paths.contains(path) {
+        sample_paths = sample_paths + [path]
+      }
+    }
+  }
+  const provenance = filter_nil(
+    {
+      sample_paths: sample_paths,
+      derived_at_hash: host_compute_content_hash(""),
+      confidence: confidence,
+      dir: "",
+    },
+  )
+  const combined = payload + {_provenance: provenance}
+  host_metadata_set(project, "", "facts", {cross_file_conventions: combined})
+  return true
+}
+
+@complexity(allow)
+/**
+ * Enrich a batch of test directories with the test_conventions facet.
+ * Returns a dict mapping dir path -> bool (success/failure). Skips dirs
+ * without samples; falls back to per-dir-empty entries on LLM failure.
+ */
+pub fn enrich_test_conventions_batch(harness: Harness, batch: list) -> dict {
+  let results: dict = {}
+  let with_samples: list = []
+  for dir_info in batch ?? [] {
+    const samples_count = dir_info?.samples?.count ?? 0
+    const helpers_count = dir_info?.helpers?.count ?? 0
+    if samples_count > 0 || helpers_count > 0 {
+      with_samples = with_samples + [dir_info]
+    } else {
+      results = results + {[dir_info?.dir ?? "."]: false}
+    }
+  }
+  if (with_samples.count ?? 0) <= 0 {
+    return results
+  }
+  let dir_paths: list = []
+  for d in with_samples {
+    dir_paths = dir_paths + [d?.dir ?? "."]
+  }
+  const prompt = build_test_conventions_prompt(harness.fs, with_samples)
+  const token_budget = 320 * (with_samples.count ?? 1)
+  const timeout = 45 + 10 * ((with_samples.count ?? 1) - 1)
+  const response = enrichment_call(
+    harness,
+    prompt,
+    "Extract project-idiosyncratic test conventions for each directory.",
+    batched_test_conventions_schema(dir_paths),
+    token_budget,
+    timeout,
+  )
+  if !(response?.ok ?? false) {
+    harness.obs.log_info(
+      "ENRICH: test_conventions batch failed for ${with_samples.count ?? 0} dirs (error=${response?.error_category ?? "unknown"})",
+    )
+    for dir_info in with_samples {
+      results = results + {[dir_info?.dir ?? "."]: false}
+    }
+    return results
+  }
+  const batched_data = response?.data ?? {}
+  for dir_info in with_samples {
+    const dir = dir_info?.dir ?? "."
+    const dir_result = batched_data[dir] ?? {}
+    const ok = persist_test_conventions(
+      harness.project,
+      dir,
+      dir_info?.samples ?? [],
+      dir_info?.helpers ?? [],
+      dir_result,
+    )
+    results = results + {[dir]: ok}
+  }
+  return results
+}
+
+@complexity(allow)
+/**
+ * Enrich a batch of source directories with the source_conventions facet.
+ * Returns a dict mapping dir path -> bool (success/failure).
+ */
+pub fn enrich_source_conventions_batch(harness: Harness, batch: list) -> dict {
+  let results: dict = {}
+  let with_samples: list = []
+  for dir_info in batch ?? [] {
+    if (dir_info?.samples?.count ?? 0) > 0 {
+      with_samples = with_samples + [dir_info]
+    } else {
+      results = results + {[dir_info?.dir ?? "."]: false}
+    }
+  }
+  if (with_samples.count ?? 0) <= 0 {
+    return results
+  }
+  let dir_paths: list = []
+  for d in with_samples {
+    dir_paths = dir_paths + [d?.dir ?? "."]
+  }
+  const prompt = build_source_conventions_prompt(harness.fs, with_samples)
+  const token_budget = 280 * (with_samples.count ?? 1)
+  const timeout = 45 + 10 * ((with_samples.count ?? 1) - 1)
+  const response = enrichment_call(
+    harness,
+    prompt,
+    "Extract project-idiosyncratic source conventions for each directory.",
+    batched_source_conventions_schema(dir_paths),
+    token_budget,
+    timeout,
+  )
+  if !(response?.ok ?? false) {
+    harness.obs.log_info(
+      "ENRICH: source_conventions batch failed for ${with_samples.count ?? 0} dirs (error=${response?.error_category ?? "unknown"})",
+    )
+    for dir_info in with_samples {
+      results = results + {[dir_info?.dir ?? "."]: false}
+    }
+    return results
+  }
+  const batched_data = response?.data ?? {}
+  for dir_info in with_samples {
+    const dir = dir_info?.dir ?? "."
+    const dir_result = batched_data[dir] ?? {}
+    const ok = persist_source_conventions(harness.project, dir, dir_info?.samples ?? [], dir_result)
+    results = results + {[dir]: ok}
+  }
+  return results
+}
+
+/**
+ * Enrich the repo-root cross_file_conventions facet from a small set of
+ * representative source samples (one or two per top-level dir).
+ */
+pub fn enrich_cross_file_conventions(harness: Harness, repo_info: dict) -> bool {
+  const dir_count = repo_info?.dirs?.count ?? 0
+  if dir_count <= 0 {
+    return false
+  }
+  const prompt = build_cross_file_conventions_prompt(harness.fs, repo_info)
+  const response = enrichment_call(
+    harness,
+    prompt,
+    "Describe repo-root cross-file conventions.",
+    cross_file_conventions_schema(),
+    320,
+    60,
+  )
+  if !(response?.ok ?? false) {
+    harness.obs.log_info(
+      "ENRICH: cross_file_conventions failed (error=${response?.error_category ?? "unknown"})",
+    )
+    return false
+  }
+  return persist_cross_file_conventions(harness.project, repo_info, response?.data ?? {})
+}
+
+fn samples_for_repo_root(targets: EnrichmentTargets) -> list {
+  let dirs: list = []
+  const source_dirs = targets.source_dirs
+  const dir_limit = min(len(source_dirs), 6)
+  const trimmed_dirs = source_dirs[0:dir_limit]
+  for dir_info in trimmed_dirs {
+    const samples = dir_info.samples
+    const sample_limit = min(len(samples), 2)
+    const truncated = samples[0:sample_limit]
+    if (truncated.count ?? 0) > 0 {
+      dirs = dirs + [{dir: dir_info.dir, samples: truncated}]
+    }
+  }
+  return dirs
+}
+
+/**
+ * Build a repo_info payload from the host enrichment targets, sampling
+ * a couple of files per top-level source dir. Used by the repo-root
+ * pass after per-dir source enrichment completes.
+ */
+pub fn build_repo_root_info(targets: EnrichmentTargets) -> dict {
+  return {dirs: samples_for_repo_root(targets)}
+}

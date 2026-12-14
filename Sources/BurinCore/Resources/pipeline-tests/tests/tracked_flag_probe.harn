@@ -1,0 +1,4 @@
+/** Typed callbacks shared by ordered reachability-probe registries. */
+pub type TrackedFlagProbe = {flag: string, kind: "pure", run: fn() -> nil} \
+  | {flag: string, kind: "harness", run: fn(Harness) -> nil} \
+  | {flag: string, kind: "workspace", run: fn(Harness, string) -> nil}

@@ -1,0 +1,140 @@
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import {
+  catalog_has_authoritative_check,
+} from "../../pipelines/lib/lang/catalog-authoritative-check"
+import { shell_quote_argv } from "../../pipelines/lib/lang/shell"
+import { agent_edit_result } from "../../pipelines/lib/tools/edit-dispatch"
+import { checker_call_starts_with, exec_mock } from "./static_check_fallback_test_helpers"
+
+fn edit_mocks(root: string) -> list<CapabilityFixture> {
+  return [
+    {capability: "workspace", method: "project_root", repeat: true, result: root},
+    {capability: "runtime", method: "pipeline_input", result: {feature_flag_variants: {}}},
+    {capability: "code_index", method: "current_agent_id", result: 0},
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {
+      capability: "workspace",
+      method: "invalidate_caches",
+      unregistered_ok: true,
+      result: {success: true},
+    },
+    {
+      capability: "lsp",
+      method: "diagnostics",
+      unregistered_ok: true,
+      result: {available: true, error_count: 1, diagnostics: [{message: "LSP_POISON"}]},
+    },
+  ]
+}
+
+fn lsp_call_count(testing: HarnessTesting) -> int {
+  return len(
+    testing.calls().filter(
+      { call -> call?.capability == "lsp" && call?.operation == "diagnostics" },
+    ),
+  )
+}
+
+/** No override: the edit owner must reject a compiler-proven regression and restore bytes. */
+pipeline test_default_edit_rejects_authoritative_regression(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "default.php")
+      const before = "<?php\nfunction answer() { return 42; }\n"
+      harness.fs.write_text(path, before)
+      with_capability_fixtures(
+        harness.testing,
+        edit_mocks(root)
+          + [
+            exec_mock("", 0) + {repeat: true},
+            {
+              capability: "process",
+              method: "exec",
+              when: {command: shell_quote_argv(harness.system, ["php", "-l", path])},
+              repeat: true,
+              result: {
+                exit_code: 255,
+                status: 255,
+                success: false,
+                inline_output: "PHP Parse error: unexpected token \"}\" in ${path} on line 3\n",
+              },
+            },
+          ],
+        { _ ->
+          assert(catalog_has_authoritative_check(harness, "php"), "PHP checker must be declared")
+          const result = agent_edit_result(harness, {action: "append", path: path, content: "}\n"})
+          assert_eq(result.edit_outcome.mutation_status, "not_applied", result.text)
+          assert_eq(result.edit_outcome.rejection_class, "rolled_back", result.text)
+          assert_eq(harness.fs.read_text(path), before)
+          const checks = harness.testing.calls().filter(
+            { call ->
+              call?.capability == "process" && call?.operation == "exec"
+                && checker_call_starts_with(harness.system, call, ["php", "-l"])
+            },
+          )
+          assert(len(checks) >= 2, "the real pre/post checker path must be reached")
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/** An available language server cannot silently replace the default diagnostic path. */
+pipeline test_default_edit_does_not_query_language_server(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "default.ts")
+      const before = "export const value = 1\n"
+      const after = "export const value = 2\n"
+      harness.fs.write_text(path, before)
+      with_capability_fixtures(
+        harness.testing,
+        edit_mocks(root) + [exec_mock("command not found", 127)],
+        { _ ->
+          const result = agent_edit_result(
+            harness,
+            {action: "exact_patch", path: path, old_string: before, new_string: after},
+          )
+          assert_eq(result.edit_outcome.mutation_status, "applied", result.text)
+          assert_eq(harness.fs.read_text(path), after)
+          assert_eq(lsp_call_count(harness.testing), 0)
+          assert(!result.text.contains("LSP_POISON"), result.text)
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/** Unsupported authoritative checking stays non-blocking without optional delta advice. */
+pipeline test_default_edit_keeps_tree_sitter_findings_without_delta_suffix(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "default.go")
+      const before = "package calc\nfunc Answer() int { return 42 }\n"
+      const after = before + "}\n"
+      harness.fs.write_text(path, before)
+      with_capability_fixtures(
+        harness.testing,
+        edit_mocks(root) + [exec_mock("command not found", 127)],
+        { _ ->
+          const result = agent_edit_result(harness, {action: "append", path: path, content: "}\n"})
+          assert_eq(result.edit_outcome.mutation_status, "applied", result.text)
+          assert_eq(harness.fs.read_text(path), after)
+          assert(!result.text.contains("[syntax advisory]"), result.text)
+          assert_eq(lsp_call_count(harness.testing), 0)
+          assert(result.diagnostics_error_count > 0, "the real parse error must remain visible")
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}

@@ -1,0 +1,127 @@
+import "std/llm/catalog"
+
+/** A model route whose catalog family differs from the acting model. */
+pub struct IndependentReviewerRoute {
+  provider: string
+  model: string
+  family: string
+}
+
+/** No route is a refusal, never permission to let the actor review itself. */
+pub struct IndependentReviewerSelection {
+  route?: IndependentReviewerRoute
+  reason_code: string
+  fallback_code?: string
+}
+
+pub struct IndependentReviewerRequest {
+  author_model: string
+  author_provider: string
+  configured_model?: string
+  configured_provider?: string
+  intent?: string
+  price_policy?: IndependentReviewerPricePolicy
+}
+
+/** A bounded list-price policy for automatically selected independent reviewers. */
+pub struct IndependentReviewerPricePolicy {
+  max_price_multiplier: float
+  min_price_cap_per_mtok: float
+  max_price_cap_per_mtok: float
+}
+
+const DEFAULT_INDEPENDENT_REVIEWER_PRICE_POLICY = IndependentReviewerPricePolicy {
+  max_price_multiplier: 3.0,
+  min_price_cap_per_mtok: 6.0,
+  max_price_cap_per_mtok: 15.0,
+}
+
+fn clean(value: any) -> string {
+  return trim(to_string(value ?? ""))
+}
+
+fn model_route(llm: HarnessLlm, model: string, provider: string) -> IndependentReviewerRoute? {
+  if clean(model) == "" {
+    return nil
+  }
+  const info = try {
+    llm.model_info(model)
+  } catch {
+    nil
+  }
+  const family = clean(info?.family ?? info?.catalog?.family)
+  const resolved_provider = if clean(provider) != "" {
+    clean(provider)
+  } else {
+    clean(info?.provider ?? info?.catalog?.provider)
+  }
+  if family == "" || family == "unknown" || resolved_provider == "" {
+    return nil
+  }
+  return IndependentReviewerRoute {provider: resolved_provider, model: clean(model), family: family}
+}
+
+/**
+ * The one catalog-family independence decision used by product reviewers.
+ * A configured route is an instruction, so an invalid or same-family route is
+ * refused rather than silently replaced by another model. Without one, Harn's
+ * complementary selector chooses a priced different-family peer; its self-
+ * review fallback is explicitly refused.
+ */
+pub fn independent_reviewer_selection(
+  llm: HarnessLlm,
+  request: IndependentReviewerRequest,
+) -> IndependentReviewerSelection {
+  const author = model_route(llm, request.author_model, request.author_provider)
+  if author == nil {
+    return IndependentReviewerSelection {reason_code: "author_unresolved"}
+  }
+  if clean(request.configured_model) != "" {
+    const configured = model_route(
+      llm,
+      request.configured_model ?? "",
+      request.configured_provider ?? "",
+    )
+    if configured == nil {
+      return IndependentReviewerSelection {reason_code: "reviewer_unresolved"}
+    }
+    if configured.family == author.family {
+      return IndependentReviewerSelection {reason_code: "reviewer_not_independent"}
+    }
+    return IndependentReviewerSelection {route: configured, reason_code: "selected"}
+  }
+  const price_policy = request.price_policy ?? DEFAULT_INDEPENDENT_REVIEWER_PRICE_POLICY
+  const selected = try {
+    complementary_reviewer(
+      llm,
+      {
+        author_model: author.model,
+        author_provider: author.provider,
+        intent: request.intent ?? "critique",
+        max_price_multiplier: price_policy.max_price_multiplier,
+        min_price_cap_per_mtok: price_policy.min_price_cap_per_mtok,
+        max_price_cap_per_mtok: price_policy.max_price_cap_per_mtok,
+      },
+    )
+  } catch {
+    nil
+  }
+  if selected == nil || selected?.fallback == true {
+    return IndependentReviewerSelection {
+      reason_code: "reviewer_unavailable",
+      fallback_code: clean(selected?.fallback_code),
+    }
+  }
+  const reviewer = model_route(
+    llm,
+    clean(selected?.reviewer?.id),
+    clean(selected?.reviewer?.provider),
+  )
+  if reviewer == nil {
+    return IndependentReviewerSelection {reason_code: "reviewer_unresolved"}
+  }
+  if reviewer.family == author.family {
+    return IndependentReviewerSelection {reason_code: "reviewer_not_independent"}
+  }
+  return IndependentReviewerSelection {route: reviewer, reason_code: "selected"}
+}

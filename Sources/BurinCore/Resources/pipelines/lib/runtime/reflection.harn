@@ -1,0 +1,997 @@
+import { LlmCallOptions } from "std/llm/options"
+import { end_timing, start_timing, timing_event } from "std/timing"
+import { persist_learned_cards } from "../grounding/learned-cards"
+import { REFLECTION_WRITE_FLAG_KEY, treatment_enabled } from "../host/feature-flags"
+import { host_metadata_get, host_metadata_save, host_metadata_set } from "../host/metadata"
+import { host_pipeline_input, host_set_tool_guard, host_state_root } from "../host/runtime"
+import { host_read_text_best_effort, host_write_file } from "../host/workspace"
+import { language_for_extension } from "../lang/runtime"
+import {
+  tool_result_command_status,
+  tool_result_command_status_is_failure,
+  tool_result_is_dispatch_rejection,
+  tool_result_is_textual_failure,
+} from "../tools/result-classify"
+import {
+  reflection_profile_from_value,
+  tool_usage_summary,
+  verification_run,
+} from "../types/reflection"
+import { LESSON_EXTRACTION_CALL_ROLE, REFLECTION_CALL_ROLE, with_call_role } from "./call-roles"
+import { default_llm_caller } from "./llm-caller"
+import { materialize_persisted_run, visible_run_text } from "./workflow/task-rendering"
+import { apply_selected_helper_model, apply_selected_model } from "model-selection"
+
+/** Build tool counts and sequence from the structured tools_used list produced by agent_loop. */
+pub fn build_tool_summary_from_tools_used(tools_used: list) -> ToolUsageSummary {
+  let tool_counts = {}
+  let tool_sequence = []
+  for t in tools_used ?? [] {
+    const name = to_string(t ?? "")
+    guard name else {
+      continue
+    }
+    tool_sequence = tool_sequence + [name]
+    const prev = tool_counts[name] ?? 0
+    tool_counts[name] = prev + 1
+  }
+  return tool_usage_summary(tool_counts, tool_sequence)
+}
+
+/** Recover tool counts and write paths from persisted trace spans when transcripts are absent. */
+pub fn build_tool_summary_from_trace_spans(trace_spans: list) -> ToolUsageSummary {
+  let tool_counts = {}
+  let tool_sequence = []
+  let write_paths = []
+  for span in trace_spans ?? [] {
+    if span?.kind != "tool_call" {
+      continue
+    }
+    const tool_name = to_string(span?.metadata?.tool_name ?? span?.name ?? "")
+    guard tool_name else {
+      continue
+    }
+    tool_sequence = tool_sequence + [tool_name]
+    const prev = tool_counts[tool_name] ?? 0
+    tool_counts[tool_name] = prev + 1
+    const declared_path_count = span?.metadata?.declared_paths?.count ?? 0
+    if (tool_name == "edit" || tool_name == "scaffold" || tool_name == "run_codemod")
+      && declared_path_count
+        > 0 {
+      for declared_path in span?.metadata?.declared_paths ?? [] {
+        const path_text = to_string(declared_path ?? "")
+        if path_text && !write_paths.contains(path_text) {
+          write_paths = write_paths + [path_text]
+        }
+      }
+    }
+  }
+  return tool_usage_summary(tool_counts, tool_sequence, [], write_paths)
+}
+
+/**
+ * Verification-success verdict. Contract: the typed command-result status from
+ * `tool_result_command_status` is the sole authority. Bodies without a typed
+ * header ABSTAIN as not-succeeded — prose markers like `PASS` / `success=true`
+ * previously false-passed partially-failed runs ("All checks PASS") and still
+ * missed real green output that never emits those tokens (`go test` "ok pkg").
+ * Fail closed; do not re-derive pass from transcript substrings (bc#5261).
+ */
+fn verification_text_succeeded(text: string) -> bool {
+  return tool_result_command_status(text) == "succeeded"
+}
+
+/**
+ * Recover verification runs from persisted artifacts when the agent does not call `run` directly.
+ */
+pub fn scan_verification_artifacts(run: dict) -> list<VerificationRun> {
+  let verification_runs: list<VerificationRun> = []
+  for item in run?.artifacts ?? [] {
+    if item?.kind != "verification_result" {
+      continue
+    }
+    const text = to_string(item?.text ?? "")
+    const snippet = if len(text) > 600 {
+      "${text[0:600]}\n... (truncated from ${len(text)} chars)"
+    } else {
+      text
+    }
+    verification_runs = verification_runs
+      + [verification_run(verification_text_succeeded(text), snippet.trim())]
+  }
+  return verification_runs
+}
+
+@complexity(allow)
+/** Scan tool result blocks from transcript messages in both old and new formats. */
+pub fn scan_tool_results_from_messages(harness: Harness, messages: list) -> ToolUsageSummary {
+  let tool_counts = {}
+  let tool_sequence = []
+  let verification_runs = []
+  let write_paths = []
+  let error_samples = []
+  const new_prefix = "[result of "
+  const new_close_prefix = "[end of "
+  const new_close_suffix = " result]"
+  const old_prefix = "<tool_result name=\""
+  const old_close = "</tool_result>"
+  for msg in messages ?? [] {
+    const role = msg?.role ?? ""
+    if role != "user" && role != "tool" {
+      continue
+    }
+    const content = to_string(msg?.content ?? "")
+    let cursor = 0
+    while cursor < len(content) {
+      const tail = content[cursor:len(content)]
+      // Try new format first: [result of toolname]
+      const new_pos = tail.index_of(new_prefix)
+      // Try old format: <tool_result name="toolname">
+      const old_pos = tail.index_of(old_prefix)
+      // Pick whichever comes first
+      let tool_name = ""
+      let body_start = 0
+      let close_marker = ""
+      let found = false
+      if new_pos >= 0 && (old_pos < 0 || new_pos <= old_pos) {
+        // New format
+        const name_start = cursor + new_pos + len(new_prefix)
+        const name_tail = content[name_start:len(content)]
+        const name_end_rel = name_tail.index_of("]")
+        if name_end_rel >= 0 {
+          tool_name = content[name_start:name_start + name_end_rel]
+          body_start = name_start + name_end_rel + 2
+          close_marker = new_close_prefix + tool_name + new_close_suffix
+          found = true
+        }
+      }
+      if !found && old_pos >= 0 {
+        // Old format
+        const name_start = cursor + old_pos + len(old_prefix)
+        const name_tail = content[name_start:len(content)]
+        const name_end_rel = name_tail.index_of("\"")
+        if name_end_rel >= 0 {
+          tool_name = content[name_start:name_start + name_end_rel]
+          body_start = name_start + name_end_rel + 2
+          close_marker = old_close
+          found = true
+        }
+      }
+      if !found {
+        cursor = len(content)
+        continue
+      }
+      tool_sequence = tool_sequence + [tool_name]
+      const prev = tool_counts[tool_name] ?? 0
+      tool_counts[tool_name] = prev + 1
+      const body_tail = content[body_start:len(content)]
+      const close_rel = body_tail.index_of(close_marker)
+      let body = ""
+      if close_rel >= 0 {
+        body = content[body_start:body_start + close_rel]
+      } else {
+        body = content[body_start:len(content)]
+      }
+      // Classify run results as verification
+      if tool_name == "run" {
+        let snippet = body
+        if len(snippet) > 600 {
+          snippet = "${snippet[0:600]}\n... (truncated from ${len(body)} chars)"
+        }
+        verification_runs = verification_runs
+          + [verification_run(verification_text_succeeded(body), snippet.trim())]
+      }
+      // Detect written file paths from edit/scaffold results
+      if tool_name == "edit" || tool_name == "scaffold" {
+        const has_write_marker = body.contains("Created ") || body.contains("Patched ")
+          || body.contains("Replaced symbol body")
+          || body.contains("Inserted function")
+          || body.contains("Scaffolded ")
+          || body.contains("Wrote ")
+        if has_write_marker {
+          const lines = body.split("\n")
+          const scan_to = min(3, lines.count ?? 0)
+          let i = 0
+          while i < scan_to {
+            const line = lines[i]
+            if line.contains(".") && (line.contains("/") || line.contains("\\")) {
+              const trimmed_line = line.trim()
+              if !write_paths.contains(trimmed_line) {
+                write_paths = write_paths + [trimmed_line]
+              }
+              i = scan_to
+            } else {
+              i = i + 1
+            }
+          }
+        }
+      }
+      // Collect error samples. Key on the shared typed failure notions — an
+      // in-band textual failure, a dispatch rejection, or a non-success command
+      // status — so benign bodies that merely quote "Error:"/"FAIL" in prose are
+      // not harvested as errors (which would inflate error_samples and flip the
+      // run's repair_heavy/recovered classification).
+      const has_error = tool_result_is_textual_failure(harness, body)
+        || tool_result_is_dispatch_rejection(harness, body)
+        || tool_result_command_status_is_failure(tool_result_command_status(body))
+      if has_error && (error_samples.count ?? 0) < 5 {
+        let err_snippet = body
+        if len(err_snippet) > 1200 {
+          err_snippet = "${err_snippet[0:1200]}\n... (truncated from ${len(body)} chars)"
+        }
+        error_samples = error_samples + ["${tool_name}: ${err_snippet.trim()}"]
+      }
+      if close_rel >= 0 {
+        cursor = body_start + close_rel + len(close_marker)
+      } else {
+        cursor = len(content)
+      }
+    }
+  }
+  return tool_usage_summary(
+    tool_counts,
+    tool_sequence,
+    verification_runs,
+    write_paths,
+    error_samples,
+  )
+}
+
+/** Collect all transcript messages from a run. */
+pub fn collect_all_messages(harness: Harness, run: dict) -> list {
+  let messages = run?.transcript?.messages ?? []
+  if (messages.count ?? 0) == 0 {
+    messages = run?.visible_messages ?? []
+  }
+  if (messages.count ?? 0) == 0 {
+    messages = run?.messages ?? []
+  }
+  for stage in run?.stages ?? [] {
+    const stage_msgs = stage?.transcript?.messages ?? []
+    for msg in stage_msgs {
+      messages = messages + [msg]
+    }
+  }
+  // Also check execution records which may contain per-attempt transcripts
+  for stage in run?.execution?.stages ?? [] {
+    for attempt in stage?.attempts ?? [] {
+      const attempt_msgs = attempt?.transcript?.messages ?? []
+      for msg in attempt_msgs {
+        messages = messages + [msg]
+      }
+    }
+  }
+  // Fallback: read persisted run record JSON if in-memory traversal found nothing.
+  // This handles cases where workflow_execute stores stage transcripts in a
+  // format that doesn't survive the VmValue round-trip.
+  if (messages.count ?? 0) == 0 && run?.path {
+    harness.obs.log_info("COLLECT_MESSAGES: attempting JSON fallback from path=${run?.path ?? ""}")
+    const persisted = try {
+      host_read_text_best_effort(harness, run?.path)
+    } catch {
+      nil
+    }
+    guard persisted else {
+      harness.obs.log_info(
+        "COLLECT_MESSAGES: JSON fallback failed — host_read_text_best_effort returned nil",
+      )
+    }
+    if persisted {
+      const parsed = try {
+        json_parse(persisted)
+      } catch {
+        nil
+      }
+      if !parsed {
+        harness.obs.log_info("COLLECT_MESSAGES: JSON fallback failed — json_parse returned nil")
+      }
+      for stage in parsed?.stages ?? [] {
+        const stage_msgs = stage?.transcript?.messages ?? []
+        for msg in stage_msgs {
+          messages = messages + [msg]
+        }
+      }
+    }
+  }
+  if (messages.count ?? 0) == 0 {
+    harness.obs.log_info(
+      "COLLECT_MESSAGES: no messages found from any source. run?.path=${to_string(run?.path ?? "nil")}",
+    )
+  }
+  return messages
+}
+
+/** Build a typed factual summary from a completed workflow run. */
+pub fn build_run_factual_summary(harness: Harness, run: dict) -> ToolUsageSummary {
+  const hydrated_run = materialize_persisted_run(harness, run)
+  // Primary source for tool names: structured `tools.calls` list from
+  // agent_loop (namespaced in Harn v0.7.35+ under the `tools` sub-dict).
+  const tool_summary = (hydrated_run?.tools?.calls ?? []) |> build_tool_summary_from_tools_used(_)
+  const trace_summary = (hydrated_run?.trace_spans ?? []) |> build_tool_summary_from_trace_spans(_)
+  // Single-pass scan of all transcript messages for tool results, verification, errors
+  const scanned = hydrated_run |> collect_all_messages(harness, _)
+    |> scan_tool_results_from_messages(harness, _)
+  // Use tools_used for counts/sequence if available, else fall back to scan
+  const summary_counts = tool_summary.tool_counts
+  const summary_sequence = tool_summary.tool_sequence
+  const trace_counts = trace_summary.tool_counts
+  const trace_sequence = trace_summary.tool_sequence
+  const scanned_counts = scanned.tool_counts
+  const scanned_sequence = scanned.tool_sequence
+  const verification_runs = if (scanned.verification_runs.count ?? 0) > 0 {
+    scanned.verification_runs
+  } else {
+    scan_verification_artifacts(hydrated_run)
+  }
+  const write_paths = if (scanned.write_paths.count ?? 0) > 0 {
+    scanned.write_paths
+  } else {
+    trace_summary.write_paths
+  }
+  const error_samples = scanned.error_samples
+  const final_counts = if (summary_sequence.count ?? 0) > 0 {
+    summary_counts
+  } else if (trace_sequence.count ?? 0) > 0 {
+    trace_counts
+  } else {
+    scanned_counts
+  }
+  const final_sequence = if (summary_sequence.count ?? 0) > 0 {
+    summary_sequence
+  } else if (trace_sequence.count ?? 0) > 0 {
+    trace_sequence
+  } else {
+    scanned_sequence
+  }
+  return tool_usage_summary(
+    final_counts,
+    final_sequence,
+    verification_runs,
+    write_paths,
+    error_samples,
+  )
+}
+
+/** Render a factual summary as human-readable text. */
+pub fn render_run_factual_summary(summary: ToolUsageSummary) -> string {
+  let lines = []
+  const counts = summary.tool_counts
+  const count_keys = keys(counts)
+  if (count_keys.count ?? 0) > 0 {
+    let tc_parts = []
+    for k in count_keys {
+      tc_parts = tc_parts + ["${k}=${to_string(counts[k] ?? 0)}"]
+    }
+    lines = lines + ["Tool counts: ${join(tc_parts, ", ")}"]
+  }
+  const runs = summary.verification_runs
+  if (runs.count ?? 0) > 0 {
+    const passed = runs.filter({ r -> r?.ok })
+    lines = lines
+      + [
+        "Verification runs: ${to_string(runs.count ?? 0)} total, ${to_string(passed.count ?? 0)} passed",
+      ]
+    const last_run = runs[(runs.count ?? 0) - 1]
+    lines = lines
+      + ["Last verification: ${last_run?.ok ? "PASS" : "FAIL"} — ${last_run?.snippet ?? ""}"]
+  } else {
+    lines = lines + ["Verification runs: 0 (agent did not call `run`)"]
+  }
+  const writes = summary.write_paths
+  if (writes.count ?? 0) > 0 {
+    lines = lines + ["Distinct write paths observed: ${to_string(writes.count ?? 0)}"]
+    for w in writes[0:min(5, writes.count ?? 0)] {
+      lines = lines + ["  - ${w}"]
+    }
+  } else {
+    lines = lines + ["Distinct write paths observed: 0"]
+  }
+  const errors = summary.error_samples
+  if (errors.count ?? 0) > 0 {
+    lines = lines + ["Error samples (up to 5):"]
+    for e in errors {
+      lines = lines + ["  - ${e}"]
+    }
+  } else {
+    lines = lines + ["Error samples: none"]
+  }
+  return join(lines, "\n")
+}
+
+/** Decide whether a run deserves slow LLM reflection or lessons. */
+pub fn reflection_profile_for_run(
+  run: dict,
+  factual_summary: ToolUsageSummary,
+) -> ReflectionProfile {
+  const verification_runs = factual_summary.verification_runs
+  const error_samples = factual_summary.error_samples
+  const tool_counts = factual_summary.tool_counts
+  const last_verification = if (verification_runs.count ?? 0) > 0 {
+    verification_runs[(verification_runs.count ?? 0) - 1]
+  } else {
+    nil
+  }
+  const failed = if last_verification != nil {
+    !(last_verification?.ok ?? false)
+  } else {
+    run?.status != "completed"
+  }
+  const verification_count = verification_runs.count ?? 0
+  const {edit: edit_count = 0, scaffold: scaffold_count = 0, run_codemod: codemod_count = 0} =
+    tool_counts
+    ?? {}
+  const write_count = edit_count + scaffold_count + codemod_count
+  const repair_heavy = verification_count > 2 || (error_samples.count ?? 0) > 0 || write_count > 3
+  // A run that hit real errors (captured samples) across >=2 verification
+  // attempts but ended GREEN is a "recovered" run — it overcame a build/dep
+  // gotcha mid-flight. The old gate learned ONLY from FAILED runs, so a
+  // recover-and-finish run (flail for minutes -> fix -> pass) persisted
+  // nothing and the next run re-hit the same wall. Capture those gotchas too,
+  // routed through the same autonomous lessons loop (read back next run as
+  // "Known gotchas from prior sessions").
+  const recovered = !failed
+    && (error_samples.count ?? 0) > 0
+    && verification_count >= 2
+  const failure_llm = failed && verification_count > 2
+    && ((error_samples.count ?? 0) > 0
+      || write_count > 4)
+  const llm_reflection = failure_llm || recovered
+  const mode = if failure_llm {
+    "failure_llm"
+  } else if recovered {
+    "recovered_llm"
+  } else {
+    "factual_only"
+  }
+  return reflection_profile_from_value(
+    {
+      failed: failed,
+      repair_heavy: repair_heavy,
+      llm_reflection: llm_reflection,
+      persist_lessons: llm_reflection && (error_samples.count ?? 0) > 0,
+      mode: mode,
+    },
+  )
+}
+
+/**
+ * True if a whitespace token looks like a repo-path reference rather than a
+ * bare filename or API token. We reject only path-shaped tokens: an absolute
+ * path (`/Users/...`, `/home/...`, `/tmp/...`, `/private/...`), a leading-`./`
+ * relative path, or a `dir/file.ext`-style token that has BOTH a slash and a
+ * dot. A bare manifest name (`build.sbt`, `Cargo.toml`, `go.mod`) or an API
+ * token (`std.fs`, `std.Io`) has a dot but no slash, so it survives.
+ */
+fn looks_like_repo_path(token: string) -> bool {
+  if token.starts_with("/") || token.starts_with("./") {
+    return true
+  }
+  // A `dir/file.ext`-shaped token: a slash AND a dot. The slash makes it a path
+  // with >=2 segments; the dot makes the last segment a file.
+  return token.contains("/") && token.contains(".")
+}
+
+/** Keep only lessons that look generic enough to reuse on future runs. */
+pub fn lesson_is_generalizable(lesson: string) -> bool {
+  const trimmed = lesson.trim()
+  guard trimmed.starts_with("- ") && len(trimmed) >= 24 && len(trimmed) <= 220 else {
+    return false
+  }
+  const lower = trimmed.lower()
+  if lower.contains("this task") || lower.contains("this repo") {
+    return false
+  }
+  // Reject repo-path-specific lessons (an absolute or `dir/file.ext` path that
+  // pins a specific file location), but KEEP bare filenames / manifest names
+  // (`build.sbt`, `go.mod`) and API tokens (`std.fs`) that merely name a thing.
+  for token in trimmed.split(" ") {
+    if looks_like_repo_path(token) {
+      return false
+    }
+  }
+  return lower.contains("prefer ") || lower.contains("avoid ") || lower.contains("when ")
+    || lower.contains("if ")
+    || lower.contains("use ")
+    || lower.contains("keep ")
+    || lower.contains("treat ")
+    || lower.contains("enforce ")
+}
+
+/** Filter a lesson list down to generalizable bullets. */
+pub fn filter_generalizable_lessons(lessons: list) -> list {
+  let filtered: list = []
+  for lesson in lessons ?? [] {
+    const text = to_string(lesson ?? "")
+    if lesson_is_generalizable(text) && !filtered.contains(text) {
+      filtered = filtered + [text]
+    }
+  }
+  return filtered
+}
+
+/** Persist a structured reflection record for a completed workflow run. */
+pub fn write_run_reflection(
+  harness: Harness,
+  original_task: string,
+  refined_task: string,
+  run: dict,
+  elapsed_seconds: float,
+  iterations: int,
+  options: dict? = nil,
+) -> dict? {
+  const reflection_segment = start_timing(
+    harness.clock,
+    "burin.reflection.write_run_reflection",
+    {workflow: options?.workflow_name ?? "", route: options?.route ?? ""},
+  )
+  const hydrated_run = materialize_persisted_run(harness, run)
+  const visible = visible_run_text(hydrated_run)
+  const trimmed_visible = visible.trim()
+  const visible_excerpt = if len(trimmed_visible) > 1500 {
+    trimmed_visible[len(trimmed_visible) - 1500:len(trimmed_visible)]
+  } else {
+    trimmed_visible
+  }
+  const factual_summary = hydrated_run |> build_run_factual_summary(harness, _)
+  const factual_summary_text = factual_summary |> render_run_factual_summary(_)
+  const reflection_profile = reflection_profile_for_run(hydrated_run, factual_summary)
+  const tool_sequence = factual_summary.tool_sequence
+  const sequence_preview = if (tool_sequence.count ?? 0) > 0 {
+    const tool_count = tool_sequence.count ?? 0
+    const preview_count = min(tool_count, 30)
+    const preview_text = join(tool_sequence[0:preview_count], " → ")
+    if tool_count > preview_count {
+      preview_text + " → ..."
+    } else {
+      preview_text
+    }
+  } else {
+    "(no tool calls recorded)"
+  }
+  const {workflow_name = "", route = "", task_type = ""} = options ?? {}
+  const route_label = if route {
+    route
+  } else {
+    "(unknown)"
+  }
+  const workflow_label = if workflow_name {
+    workflow_name
+  } else {
+    "(none)"
+  }
+  const task_type_label = if task_type {
+    task_type
+  } else {
+    "(unknown)"
+  }
+  let reflection_text = ""
+  if reflection_profile.llm_reflection {
+    const reflect_prompt = harness.fs.render_prompt(
+      "reflection-analysis.harn.prompt",
+      {
+        original_task: original_task,
+        refined_task: refined_task != original_task ? refined_task : "(unchanged)",
+        route_label: route_label,
+        workflow_label: workflow_label,
+        task_type_label: task_type_label,
+        iterations: to_string(iterations),
+        elapsed_seconds: to_string(elapsed_seconds),
+        factual_summary_text: factual_summary_text,
+        sequence_preview: sequence_preview,
+        visible_excerpt: visible_excerpt,
+      },
+    )
+    const reflect_system = harness.fs.render_prompt("reflection-system.harn.prompt", {})
+    const reflection_opts = with_call_role(
+      apply_selected_model(
+        harness,
+        {temperature: 0.1, max_tokens: 900, cache: true, timeout_ms: 15000},
+      ),
+      REFLECTION_CALL_ROLE,
+    )
+    const caller = default_llm_caller(harness)
+    timing_event(
+      harness.clock,
+      reflection_segment,
+      "llm.reflection.start",
+      {mode: reflection_profile.mode},
+    )
+    const envelope = caller(
+      {
+        prompt: reflect_prompt,
+        system: reflect_system,
+        opts: unwrap(schema_parse(reflection_opts, schema_of(LlmCallOptions))),
+      },
+    )
+    const reflection = if envelope?.ok ?? false {
+      envelope?.value
+    } else {
+      nil
+    }
+    timing_event(
+      harness.clock,
+      reflection_segment,
+      "llm.reflection.end",
+      {ok: envelope?.ok ?? false},
+    )
+    reflection_text = reflection?.text ?? "" ?? ""
+  }
+  const ts = to_string(harness.clock.timestamp())
+  const reflections_dir = path_join(host_state_root(harness.fs), "reflections")
+  const reflection_path = path_join(reflections_dir, "reflection-${ts}.md")
+  const model_reflection_text = if reflection_text {
+    reflection_text.trim()
+  } else if reflection_profile.llm_reflection {
+    "(LLM reflection skipped because the call failed.)"
+  } else {
+    "Skipped: clean run with no failure or repeated repair signals."
+  }
+  const body = join(
+    [
+      "# Post-run reflection ${ts}",
+      "",
+      "**Route**: ${route_label}",
+      "**Workflow**: ${workflow_label}",
+      "**Task type**: ${task_type_label}",
+      "**Iterations**: ${to_string(iterations)}",
+      "**Wall time**: ${to_string(elapsed_seconds)}s",
+      "",
+      "## Original task",
+      original_task,
+      "",
+      "## Refined task",
+      refined_task,
+      "",
+      "## Factual run summary",
+      factual_summary_text,
+      "",
+      "### Tool call sequence",
+      sequence_preview,
+      "",
+      "## Reflection mode",
+      reflection_profile.mode,
+      "",
+      "## Model reflection",
+      model_reflection_text,
+    ],
+    "\n",
+  )
+  host_set_tool_guard(harness.runtime, {mode: "off"})
+  try {
+    host_call("workspace.create_directory", {path: reflections_dir})
+  } catch {
+    nil
+  }
+  const write_result = try {
+    host_write_file(harness, reflection_path, body, true, false)
+  } catch (e) {
+    {success: false, message: "exception: ${to_string(e)}"}
+  }
+  if !write_result?.success {
+    const err_msg = write_result?.message ?? "(no message)"
+    harness.obs.log_info(
+      "POST_RUN_REFLECTION: failed to write to ${reflection_path} — reason: ${err_msg}",
+    )
+    if reflection_text {
+      harness.obs.log_info("POST_RUN_REFLECTION: reflection follows:\n${reflection_text}")
+    }
+  }
+  let lessons_added = 0
+  if reflection_profile.persist_lessons && reflection_text {
+    timing_event(harness.clock, reflection_segment, "lessons.extract.start", {})
+    const new_lessons = extract_lessons_from_reflection(
+      harness,
+      reflection_text,
+      factual_summary_text,
+    )
+      |> filter_generalizable_lessons(_)
+    if (new_lessons.count ?? 0) > 0 {
+      lessons_added = persist_curated_lessons(harness, new_lessons)
+      // Also persist hierarchically (per-edit-directory) so the gotcha
+      // resurfaces scoped to the subtree it was learned in, not just globally.
+      persist_build_gotchas(harness.project, new_lessons, factual_summary.write_paths)
+      // CLOSE THE LOOP (default-OFF agent.learned_gotcha_cards): pair the
+      // captured error signatures with the distilled lesson into per-directory
+      // LEARNED CARDS, so the reactive grounding sink can deliver this exact fix
+      // AT the moment the model re-hits the same error next run — not just dump
+      // it passively into the system prompt. Anti-overfit: a card stays
+      // probationary until a second run independently rediscovers it. Best-effort
+      // and a pure no-op when the treatment is OFF.
+      try {
+        persist_learned_cards(
+          harness,
+          factual_summary.error_samples,
+          new_lessons,
+          factual_summary.write_paths,
+          learned_card_language_from_paths(harness, factual_summary.write_paths),
+        )
+      } catch (e) {
+        harness.obs.log_info("POST_RUN_REFLECTION: persist_learned_cards threw — ${to_string(e)}")
+      }
+    }
+    timing_event(harness.clock, reflection_segment, "lessons.extract.end", {added: lessons_added})
+  }
+  const timing = end_timing(
+    harness.clock,
+    reflection_segment,
+    {
+      status: "ok",
+      mode: reflection_profile.mode,
+      llm_reflection: reflection_profile.llm_reflection,
+      lessons_added: lessons_added,
+    },
+  )
+  const duration_ms = timing.duration_ms
+  harness.obs.log_info(
+    "POST_RUN_REFLECTION: mode=${reflection_profile.mode} llm_reflection=${reflection_profile.llm_reflection ? "yes" : "no"} lessons=${lessons_added} duration_ms=${duration_ms} path=${reflection_path}",
+  )
+  return {
+    path: reflection_path,
+    text: reflection_text.trim(),
+    summary: factual_summary_text,
+    mode: reflection_profile.mode,
+  }
+}
+
+/** Extract generalizable lessons from a reflection for future agent sessions. */
+pub fn extract_lessons_from_reflection(
+  harness: Harness,
+  reflection_text: string,
+  factual_summary: string,
+) -> list {
+  guard reflection_text else {
+    return []
+  }
+  const prompt = harness.fs.render_prompt(
+    "lesson-extraction.harn.prompt",
+    {reflection_text: reflection_text, factual_summary: factual_summary},
+  )
+  const extraction_opts = with_call_role(
+    apply_selected_helper_model(
+      harness,
+      {temperature: 0.1, max_tokens: 200, cache: true, timeout_ms: 8000},
+    ),
+    LESSON_EXTRACTION_CALL_ROLE,
+  )
+  const caller = default_llm_caller(harness)
+  const extraction_envelope = caller(
+    {
+      prompt: prompt,
+      system: "Extract only genuinely useful, generalizable lessons for future agent sessions.",
+      opts: unwrap(schema_parse(extraction_opts, schema_of(LlmCallOptions))),
+    },
+  )
+  const result = if extraction_envelope?.ok ?? false {
+    extraction_envelope?.value
+  } else {
+    nil
+  }
+  if !result?.text {
+    return fallback_lessons_from_reflection(reflection_text)
+  }
+  let lessons: list = []
+  for line in result?.text.split("\n") {
+    const trimmed = line.trim()
+    if trimmed.starts_with("- ") && len(trimmed) > 10 {
+      lessons = lessons + [trimmed]
+    }
+  }
+  if (lessons.count ?? 0) > 0 {
+    return filter_generalizable_lessons(lessons)
+  }
+  return fallback_lessons_from_reflection(reflection_text)
+}
+
+/** Recover a few useful lesson bullets directly from the reflection text when extraction fails. */
+pub fn fallback_lessons_from_reflection(reflection_text: string) -> list {
+  let lessons: list = []
+  for line in reflection_text.split("\n") {
+    const trimmed = line.trim()
+    if !trimmed.starts_with("- ") || len(trimmed) <= 10 {
+      continue
+    }
+    if !lessons.contains(trimmed) {
+      lessons = lessons + [trimmed]
+    }
+    if (lessons.count ?? 0) >= 2 {
+      return filter_generalizable_lessons(lessons)
+    }
+  }
+  return filter_generalizable_lessons(lessons)
+}
+
+/**
+ * Best-effort primary language id for a run, derived from the FIRST edited path's
+ * extension. Used only to label/scope the learned cards (a card carrying a
+ * language only fires for a session of that language; an empty label matches any).
+ * Returns "" when no path resolves to a known language.
+ */
+pub fn learned_card_language_from_paths(harness: Harness, write_paths: list) -> string {
+  for p in write_paths ?? [] {
+    const path = to_string(p ?? "")
+    const ext = extname(path)
+    if !ext {
+      continue
+    }
+    const lang = to_string(language_for_extension(harness, ext) ?? "").trim().lower()
+    if lang {
+      return lang
+    }
+  }
+  return ""
+}
+
+/**
+ * Persist gotchas HIERARCHICALLY into the per-directory `build_gotchas`
+ * metadata namespace, in addition to the flat lessons.md. Scoped to the
+ * directories where edits happened (dirname of each write path; project root
+ * when none), so DirectoryMetadata's hierarchical resolve resurfaces a gotcha
+ * learned in `scala/` when the agent next works under `scala/` — structured,
+ * per-subtree build memory rather than one global flat list. Deduped and
+ * capped (mirrors lessons.md's 20-bullet ceiling). Returns the number of
+ * directories written. Best-effort: never throws into the reflection path.
+ */
+pub fn persist_build_gotchas(project: HarnessProject, new_lessons: list, write_paths: list) -> int {
+  guard (new_lessons.count ?? 0) > 0 else {
+    return 0
+  }
+  let dirs: list = []
+  for p in write_paths ?? [] {
+    const parent = dirname(to_string(p ?? "")) ?? ""
+    const dir = if parent {
+      parent
+    } else {
+      "."
+    }
+    if !dirs.contains(dir) {
+      dirs = dirs + [dir]
+    }
+  }
+  if (dirs.count ?? 0) == 0 {
+    dirs = ["."]
+  }
+  let written = 0
+  for dir in dirs {
+    const existing = try {
+      host_metadata_get(project, dir, "build_gotchas")
+    } catch {
+      {}
+    }
+    let merged = existing?.gotchas ?? []
+    for lesson in new_lessons {
+      if !merged.contains(lesson) {
+        merged = merged + [lesson]
+      }
+    }
+    const total = merged.count ?? 0
+    const capped = if total > 20 {
+      merged[total - 20:total]
+    } else {
+      merged
+    }
+    try {
+      host_metadata_set(project, dir, "build_gotchas", {gotchas: capped})
+      written = written + 1
+    } catch {
+      nil
+    }
+  }
+  if written > 0 {
+    try {
+      host_metadata_save(project)
+    } catch {
+      nil
+    }
+  }
+  return written
+}
+
+/** Persist curated lessons to the project lessons file. */
+pub fn persist_curated_lessons(harness: Harness, new_lessons: list) -> int {
+  const existing = try {
+    host_read_text_best_effort(harness, path_join(host_state_root(harness.fs), "lessons.md"))
+  } catch {
+    nil
+  }
+  const existing_content = existing ?? "# Lessons learned\n\n"
+  const existing_bullets = existing_content.split("\n").filter({ l -> l.starts_with("- ") })
+  let to_add: list = []
+  for lesson in new_lessons ?? [] {
+    if !existing_bullets.contains(lesson) {
+      to_add = to_add + [lesson]
+    }
+  }
+  if (to_add.count ?? 0) == 0 {
+    return 0
+  }
+  const current_count = existing_bullets.count ?? 0
+  const max_new = max(0, 20 - current_count)
+  if max_new <= 0 {
+    return 0
+  }
+  const additions = to_add[0:min(to_add.count ?? 0, max_new)]
+  const updated = "${existing_content.trim()}\n${join(additions, "\n")}\n"
+  try {
+    host_write_file(
+      harness,
+      path_join(host_state_root(harness.fs), "lessons.md"),
+      updated,
+      true,
+      false,
+    )
+  } catch {
+    return 0
+  }
+  return additions.count ?? 0
+}
+
+/**
+ * Whether the post-run reflection WRITE should fire for this completed turn.
+ *
+ * Two independent opt-ins, both default-OFF so the run-completion path is
+ * byte-identical to today unless explicitly enabled:
+ *   - the Swift app's product opt-in, surfaced as
+ *     `host_pipeline_input().enable_reflection` (the IDE's "learn from this run"
+ *     setting), and
+ *   - the `agent.reflection_write` tracked meter flag, which is how the eval
+ *     harness reaches the same write path under measurement.
+ *
+ * Either being truthy fires the write. `input` is passed in so callers that
+ * already hold the per-turn pipeline input avoid a redundant host round-trip.
+ */
+pub fn reflection_write_for_turn_enabled(harness: Harness, input: dict? = nil) -> bool {
+  const resolved_input = input ?? host_pipeline_input(harness.env) ?? {}
+  const host_opt_in = resolved_input?.enable_reflection ?? false
+  return host_opt_in || treatment_enabled(harness, REFLECTION_WRITE_FLAG_KEY)
+}
+
+/**
+ * Best-effort iteration count for a completed run: the number of tool calls the
+ * agent emitted (the run's tool sequence length). Used only as a human-readable
+ * field in the reflection record, so an approximate count is fine.
+ */
+fn run_iteration_estimate(harness: Harness, run: dict) -> int {
+  const factual = run |> build_run_factual_summary(harness, _)
+  return factual.tool_sequence.count ?? 0
+}
+
+/**
+ * THE run-completion seam: invoked once per completed agent turn from
+ * mode/auto.harn::run_auto_mode. Gated by `reflection_write_for_turn_enabled`
+ * (default-OFF host opt-in + `agent.reflection_write` meter flag), so with no
+ * opt-in this is a pure no-op and the loop is byte-identical to today.
+ *
+ * When enabled it routes the just-finished run through the already
+ * language-agnostic `write_run_reflection`, which persists the structured
+ * reflection, the curated lessons.md bullets, and the hierarchical
+ * build_gotchas namespace — the WRITE half of the learning loop the read-back
+ * sites (`adapter.harn` lessons, the build_gotchas context shard) consume on
+ * the NEXT run. Best-effort: never throws into the turn result.
+ *
+ * `turn_result` is the dict `run_turn` returns (carries `last_run`); `task` is
+ * the original user task. `elapsed_seconds` is the measured wall time for the
+ * turn (0.0 when the caller did not time it).
+ */
+pub fn maybe_write_run_reflection_for_turn(
+  harness: Harness,
+  task: string,
+  turn_result: dict,
+  elapsed_seconds: float = 0.0,
+  input: dict? = nil,
+) -> dict? {
+  guard reflection_write_for_turn_enabled(harness, input) else {
+    return nil
+  }
+  const run = turn_result?.last_run ?? {}
+  guard type_of(run) == "dict" && (keys(run).count ?? 0) > 0 else {
+    return nil
+  }
+  const iterations = run_iteration_estimate(harness, run)
+  const options = {workflow_name: "", route: to_string(turn_result?.mode ?? ""), task_type: ""}
+  return try {
+    write_run_reflection(harness, task, task, run, elapsed_seconds, iterations, options)
+  } catch (e) {
+    harness.obs.log_info("RUN_COMPLETION_REFLECTION: write_run_reflection threw — ${to_string(e)}")
+    nil
+  }
+}

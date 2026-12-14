@@ -1,0 +1,113 @@
+@testable import BurinCore
+import XCTest
+
+final class HarnWorkspacePrimitiveTests: XCTestCase {
+    private var tempDir: String!
+
+    override func setUp() {
+        super.setUp()
+        tempDir = NSTemporaryDirectory() + "harn-workspace-primitives-\(UUID().uuidString)"
+        try? FileManager.default.createDirectory(atPath: tempDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(atPath: tempDir)
+        super.tearDown()
+    }
+
+    private func makeServer() -> HarnHostServer {
+        let environment = MinimalAgentEnvironment(projectRoot: tempDir)
+        let delegate = MinimalAgentDelegate()
+        let config = AgentPipelineConfig(selectedModelId: "stub-model", selectedProvider: "stub")
+        let context = AgentContext(projectRoot: tempDir, task: "primitive-test", config: config)
+        let bridge = HarnPipelineBridge(agentDelegate: delegate, startTime: Date())
+        return HarnHostServer(context: context, environment: environment, delegate: delegate, pipelineBridge: bridge)
+    }
+
+    private func makeOutsideFixture(_ name: String, _ content: String) throws -> String {
+        let outsideRoot = tempDir + "-outside"
+        try FileManager.default.createDirectory(atPath: outsideRoot, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: outsideRoot) }
+        let path = (outsideRoot as NSString).appendingPathComponent(name)
+        try content.write(toFile: path, atomically: true, encoding: .utf8)
+        return path
+    }
+
+    private func hostCall(
+        _ server: HarnHostServer,
+        _ name: String,
+        _ args: [String: ACPValue]
+    ) async throws -> ACPValue {
+        let request = ACPRequest(id: 1, method: "builtin_call", params: .object([
+            "name": .string("host_call"),
+            "args": .array([.string(name), .object(args)])
+        ]))
+        return try await server.handleRequest(request)
+    }
+
+    func testPrereadReadManyRejectsOutsideWorkspacePath() async throws {
+        let outsidePath = try makeOutsideFixture("secrets.txt", "outside-secret\n")
+
+        let result = try await hostCall(makeServer(), "session.preread_read_many", [
+            "paths": .array([.string(outsidePath)])
+        ])
+
+        let results = result.objectValue ?? [:]
+        XCTAssertNil(results[outsidePath]?.stringValue, "should not preread an absolute path outside the workspace")
+    }
+
+    func testPrereadReadManyRejectsSymlinkEscape() async throws {
+        let outsidePath = try makeOutsideFixture("secrets.txt", "outside-secret\n")
+        let linkPath = (tempDir as NSString).appendingPathComponent("secrets.txt")
+        try FileManager.default.createSymbolicLink(atPath: linkPath, withDestinationPath: outsidePath)
+
+        let result = try await hostCall(makeServer(), "session.preread_read_many", [
+            "paths": .array([.string("secrets.txt")])
+        ])
+
+        let results = result.objectValue ?? [:]
+        XCTAssertNil(results["secrets.txt"]?.stringValue, "should not preread through a symlink escape")
+    }
+
+    func testAppendJSONLAppendsRecord() async throws {
+        let tmp = NSTemporaryDirectory() + "burin-append-jsonl-\(UUID().uuidString).log"
+        let result = try await hostCall(makeServer(), "workspace.append_jsonl", [
+            "path": .string(tmp),
+            "record": .object(["event": .string("test"), "n": .int(1),
+                               "nulls": .array([.null, .object(["value": .null])])])
+        ])
+        XCTAssertEqual(result["success"]?.boolValue, true)
+        let text = try String(contentsOfFile: tmp, encoding: .utf8)
+        XCTAssertTrue(text.contains("\"event\":\"test\""))
+        let record = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+        let nulls = try XCTUnwrap(record?["nulls"] as? [Any])
+        XCTAssertTrue(nulls[0] is NSNull)
+        XCTAssertTrue((nulls[1] as? [String: Any])?["value"] is NSNull)
+        try? FileManager.default.removeItem(atPath: tmp)
+    }
+
+    func testValidateStructuredAcceptsJSON() async throws {
+        let result = try await hostCall(makeServer(), "workspace.validate_structured", [
+            "content": .string("{\"a\": 1, \"b\": [1,2,3]}"),
+            "kind": .string("json")
+        ])
+        XCTAssertEqual(result["valid"]?.boolValue, true)
+    }
+
+    func testValidateStructuredRejectsBadJSON() async throws {
+        let result = try await hostCall(makeServer(), "workspace.validate_structured", [
+            "content": .string("{not valid"),
+            "kind": .string("json")
+        ])
+        XCTAssertEqual(result["valid"]?.boolValue, false)
+        XCTAssertNotNil(result["message"]?.stringValue)
+    }
+
+    func testValidateStructuredRejectsYAMLTabs() async throws {
+        let result = try await hostCall(makeServer(), "workspace.validate_structured", [
+            "content": .string("key:\n\tvalue: 1\n"),
+            "kind": .string("yaml")
+        ])
+        XCTAssertEqual(result["valid"]?.boolValue, false)
+    }
+}

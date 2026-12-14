@@ -1,0 +1,19 @@
+const READ_TOOLS = [
+  "look", "search", "scan_workspace", "glob", "bundle", "code_bundle", "read_command_output",
+  "run", "verify", "edit", "delete", "run_codemod", "ask_user", "web_search", "web_fetch",
+]
+
+const DENIAL_MARKERS = [
+  "operation not permitted", "permission denied by the sandbox", "read-only file system",
+  "command failed", "say so and stop", "is not a member of", "use the exact command",
+  "never retry the same denied write", "run the tests again later",
+]
+
+fn run_properties() -> dict {
+  return {
+    argv: {
+      type: "array",
+      description: "Structured argv executed without shell parsing; use it when you pass arguments with whitespace or quotes in them.",
+    },
+  }
+}

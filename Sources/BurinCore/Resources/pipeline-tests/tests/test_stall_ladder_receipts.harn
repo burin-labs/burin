@@ -1,0 +1,149 @@
+import { agent_capture_events } from "std/agent/events"
+// test_stall_ladder_receipts.harn
+//
+// bc#4903 — the stall ladder must leave typed receipts behind, and those
+// receipts must make the THREE outcomes of a stall lane distinguishable after
+// the fact:
+//
+//   1. armed and it ACTED           (nudge / stop / warn)
+//   2. armed and it DECLINED        (the rung was reached, a guard vetoed it)
+//   3. NOT armed                    (the lane could not act at all)
+//
+// Before this, states 2 and 3 were both silence. Mechanism attribution then had
+// to be argued from flag presence, which cannot separate "the lever was never
+// on" from "the lever was on and correctly did nothing" — and that ambiguity is
+// what makes a post-hoc "did this lever cause the regression?" unanswerable.
+import {
+  stall_ladder_arming_receipt_kind,
+  stall_ladder_decision_receipt_kind,
+  stall_ladder_edit_rejection_lane,
+  stall_ladder_receipt_schema,
+} from "../../pipelines/lib/runtime/workflow/stall-ladder-receipts"
+import {
+  fresh_tool_outcome_test_session,
+  tool_outcome_event_router,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+
+fn emit_tool_result(
+  harness: Harness,
+  session_id: string,
+  call_id: string,
+  tool_name: string,
+  kind: string,
+  raw_input: dict,
+  raw_output: dict,
+) -> nil {
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {
+      type: "tool_call",
+      tool_call_id: call_id,
+      tool_name: tool_name,
+      kind: kind,
+      raw_input: raw_input,
+    },
+  )
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {
+      type: "tool_call_update",
+      tool_call_id: call_id,
+      tool_name: tool_name,
+      status: "completed",
+      raw_output: raw_output,
+    },
+  )
+  return nil
+}
+
+fn emit_iteration_end(harness: Harness, session_id: string, iteration: int) -> nil {
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {type: "iteration_end", iteration: iteration, iteration_info: {tool_count: 1, text: ""}},
+  )
+  return nil
+}
+
+/** One purely read-only turn against a distinct path (no exact-repeat loop). */
+fn emit_syntax_rejected_edit(harness: Harness, session_id: string, idx: int) -> nil {
+  const path = "tests/unit/page_cache_extra_test.cpp"
+  emit_tool_result(
+    harness,
+    session_id,
+    "edit_rejected_${to_string(idx)}",
+    "edit",
+    "edit",
+    {action: "replace_range", path: path, range_start: 218, range_end: 218, new_text: "}"},
+    {
+      text:
+        "Error: [Edit rejected] syntax error: line 218: }. Your edit was NOT applied to ${path}. Fix the issue and retry.",
+    },
+  )
+  emit_iteration_end(harness, session_id, idx)
+  return nil
+}
+
+/** Every stall-ladder receipt of `kind` for `lane`, in emission order. */
+fn stall_ladder_receipts(events: list, kind: string, lane: string) -> list {
+  let receipts = []
+  for event in events {
+    for candidate in [
+      event,
+      event?.payload,
+      event?.checkpoint,
+      event?.event?.payload,
+      event?.event?.checkpoint,
+      event?.event?.payload?.checkpoint,
+    ] {
+      if type_of(candidate) == "dict"
+        && candidate?.schema == stall_ladder_receipt_schema()
+        && candidate?.receipt_kind == kind
+        && to_string(candidate?.lane ?? "")
+          == lane {
+        receipts = receipts + [candidate]
+        break
+      }
+    }
+  }
+  return receipts
+}
+
+fn arming_receipts(events: list, lane: string) -> list {
+  return stall_ladder_receipts(events, stall_ladder_arming_receipt_kind(), lane)
+}
+
+fn decision_receipts(events: list, lane: string) -> list {
+  return stall_ladder_receipts(events, stall_ladder_decision_receipt_kind(), lane)
+}
+
+/** Repeated edit rejection is a typed decision, not only model-facing prose. */
+pipeline test_edit_rejection_loop_records_arming_and_strategy_decision(harness: Harness) {
+  const sid = "stall_ladder_edit_rejection"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  const captured = agent_capture_events(
+    harness.agent,
+    sid,
+    fn() {
+      emit_syntax_rejected_edit(harness, sid, 1)
+      emit_syntax_rejected_edit(harness, sid, 2)
+      return nil
+    },
+  )
+  const events = captured?.events ?? []
+  const lane = stall_ladder_edit_rejection_lane()
+  const arming = arming_receipts(events, lane)
+  assert(len(arming) == 1 && arming[0]?.armed == true, "classifiable edit rejections arm the lane")
+  const decisions = decision_receipts(events, lane)
+  assert(len(decisions) == 1, "the threshold crossing must leave one strategy decision")
+  assert(to_string(decisions[0]?.rung) == "strategy_feedback", "the receipt names its rung")
+  assert(
+    to_string(decisions[0]?.action) == "change_edit_strategy",
+    "syntax thrash records the strategy it selected",
+  )
+  assert(decisions[0]?.acted == true, "injected strategy feedback is an action")
+  assert((decisions[0]?.streak ?? 0) == 2, "the receipt preserves the rejection count")
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}

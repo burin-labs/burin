@@ -1,0 +1,367 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "LLM pipeline input contract",
+  "description": "Swift/Harn contract for model-routing fields passed through host.runtime.pipeline_input.",
+  "type": "object",
+  "required": [
+    "selected_model",
+    "selected_provider",
+    "selected_mode",
+    "timeout_seconds",
+    "dry_run",
+    "enable_reflection",
+    "plan_only",
+    "execution"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "task": {
+      "type": "string",
+      "description": "Current user task text, supplied through runtime.pipeline_input instead of a separate runtime.task host capability."
+    },
+    "user_state_root": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Host-resolved Burin-owned root for user-scoped product state. Current hosts place it under BURIN_HOME so the embedded runtime never shares a database with standalone Harn."
+    },
+    "selected_model": {
+      "type": "string"
+    },
+    "selected_provider": {
+      "type": "string"
+    },
+    "selected_mode": {
+      "type": "string",
+      "enum": ["agent", "research", "plan", "ask"]
+    },
+    "selected_tool_format": {
+      "type": "string"
+    },
+    "selected_reasoning_policy": {
+      "type": "string",
+      "enum": ["auto", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    },
+    "selected_reasoning_scale": {
+      "type": "string",
+      "enum": ["small", "medium", "large"]
+    },
+    "selected_reasoning_task": {
+      "type": "string",
+      "enum": ["chat", "agent", "code", "verify", "summarize"]
+    },
+    "selected_thinking": {
+      "type": "boolean"
+    },
+    "selected_model_context_window": {
+      "type": "integer"
+    },
+    "selected_reasoning_effort": {
+      "type": "string",
+      "enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+    },
+    "selected_temperature": {
+      "type": "number"
+    },
+    "selected_top_p": {
+      "type": "number"
+    },
+    "selected_max_tokens": {
+      "type": "integer"
+    },
+    "selected_timeout_ms": {
+      "description": "Total deadline for one model request, in milliseconds. An explicit caller deadline takes precedence.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "selected_idle_timeout_ms": {
+      "description": "Maximum gap between provider stream lines, in milliseconds. An explicit caller idle deadline takes precedence.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "selected_equivalent_failover": {
+      "description": "Optional Harn LLM equivalent-provider failover option. Bool enables defaults; object forwards Harn option fields such as max_routes.",
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "additionalProperties": true
+        }
+      ]
+    },
+    "executor_model": {
+      "type": "string"
+    },
+    "executor_provider": {
+      "type": "string"
+    },
+    "smart_model": {
+      "type": "string"
+    },
+    "smart_provider": {
+      "type": "string"
+    },
+    "smart_tool_format": {
+      "type": "string"
+    },
+    "smart_reasoning_policy": {
+      "type": "string",
+      "enum": ["auto", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    },
+    "smart_thinking": {
+      "type": "boolean"
+    },
+    "timeout_seconds": {
+      "type": "number"
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "hermetic_context": {
+      "type": "boolean",
+      "description": "Whether this run must serve context that depends only on repository content. Set by the eval/headless host and left unset by interactive IDE/TUI hosts. Context layers discovered from the operator's machine — external skill catalogs under .claude/skills and .burin/skills — are suppressed when true, so the served system prompt is reproducible across workstations and eval comparisons stay sound."
+    },
+    "enable_reflection": {
+      "type": "boolean"
+    },
+    "plan_only": {
+      "type": "boolean"
+    },
+    "progress_narration_enabled": {
+      "type": "boolean",
+      "description": "Whether UI-facing progress narration should be emitted for this turn. Safety stall warnings are independent."
+    },
+    "web_tools_enabled": {
+      "type": "boolean",
+      "description": "Whether agent-mode web_search/web_fetch tools and their prompt guidance should be available for this turn."
+    },
+    "project_config_seq": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Host-owned monotonic invalidation token for project instruction files. A changed value makes Harn rebuild session-stable project rules on the next turn."
+    },
+    "feature_flag_variants": {
+      "type": "object",
+      "description": "Host-resolved variants from the shared flag snapshot. Sandboxed pipelines consume this map without reading machine-global files.",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "feature_flag_requests": {
+      "type": "object",
+      "description": "Local overlay requests and their validity, captured with the effective variants. Missing or refused input cannot prove successful flag arming.",
+      "additionalProperties": false,
+      "required": ["variants", "valid"],
+      "properties": {
+        "variants": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "valid": {
+          "type": "boolean"
+        }
+      }
+    },
+    "terminal_wrapup_enabled": {
+      "type": "boolean",
+      "description": "Whether a non-natural terminal (budget/turn exhaustion, stuck, verify cap, forced no-progress, pace cutoff) may narrate its own truthful closing message via one tool-free inference call. The user-facing agent.terminalWrapup.enabled product setting, resolved host-side from ~/.burin/config.json (the harn runtime cannot read ~/.burin). Absent means ON: only an explicit false (the user's opt-out) disables it."
+    },
+    "user_rules_include_other_agents": {
+      "type": "boolean",
+      "description": "Whether Project Rules also load other coding agents' personal rules files (~/.codex/AGENTS.md, ~/.claude/CLAUDE.md, ~/.agents/AGENTS.md). The user-facing agent.userRules.includeOtherAgents product setting, resolved host-side from ~/.burin/config.json. Absent reads as off."
+    },
+    "workspace_repository_metadata": {
+      "type": "object",
+      "description": "Host-observed Git metadata in the workspace or its physical ancestors. Unknown or absent data cannot prove that no repository exists.",
+      "additionalProperties": false,
+      "required": ["root", "presence"],
+      "properties": {
+        "root": {"type": "string"},
+        "presence": {"enum": ["present", "absent", "unknown"]},
+        "starts_above": {"type": "boolean", "description": "The nearest .git is in a parent of root: the workspace is a subfolder of its repository."},
+        "system_git_stub_unavailable": {"type": "boolean"}
+      }
+    },
+    "signals": {
+      "type": "object",
+      "description": "The user-facing signals.* settings, resolved host-side from ~/.burin/config.json. The pipeline maps them onto this session's signal registration and delivery policy. Absent means the host did not deliver them, and the session does not register for signals.",
+      "additionalProperties": false,
+      "required": ["enabled", "show_in_transcript", "minimum_severity", "muted_monitors", "quiet_hours", "fallback"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "show_in_transcript": {"type": "boolean"},
+        "minimum_severity": {"enum": ["info", "warning", "urgent"]},
+        "muted_monitors": {"type": "array", "items": {"type": "string"}},
+        "quiet_hours": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["start", "end"],
+          "properties": {
+            "start": {"type": ["string", "null"]},
+            "end": {"type": ["string", "null"]}
+          }
+        },
+        "fallback": {"enum": ["mostRecentSession", "none"]}
+      }
+    },
+    "request_model_compaction": {
+      "type": "boolean",
+      "description": "One-shot request for Harn to compact transcript state on the next agent loop boundary."
+    },
+    "compaction_policy": {
+      "type": "object",
+      "description": "Typed Harn compaction policy carrying operator-provided instructions and source metadata."
+    },
+    "approval_policy": {
+      "type": "object",
+      "description": "Merged Harn approval_policy document for this turn."
+    },
+    "approval_resolver": {
+      "type": "string",
+      "enum": ["host", "auto_review", "allow_all"],
+      "description": "Who answers a call approval_policy sends to ask: a person (host), a reviewer model that hands what it declines to the person (auto_review), or a blanket yes (allow_all)."
+    },
+    "verify_command": {
+      "type": "string"
+    },
+    "user_language": {
+      "type": "object",
+      "description": "Host-resolved reply language from the person's settings. Absent for English or no preference, so the default prompt stays unchanged.",
+      "required": ["code", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string", "minLength": 1, "description": "BCP-47 code, for example es or zh-Hant." },
+        "name": { "type": "string", "minLength": 1, "description": "English name of the language used in the reply directive." }
+      }
+    },
+    "connected_services": {
+      "type": "object",
+      "description": "Host-resolved connected services for this turn. Enabled ids may yield tools; installed but unusable services carry only safe recovery facts. Credential values and raw diagnostics never cross this seam.",
+      "required": ["enabled"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "array",
+          "description": "Connector ids admitted for this turn: everything Harn reports usable plus the user's explicit opt-ins, minus their explicit opt-outs.",
+          "items": {
+            "type": "string"
+          }
+        },
+        "services": {
+          "type": "object",
+          "description": "Healthy connector operation facts projected by the TUI host.",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["provider", "name", "description", "operations"],
+            "additionalProperties": false,
+            "properties": {
+              "provider": { "type": "string" },
+              "name": { "type": "string" },
+              "description": { "type": "string" },
+              "operations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "capability", "purpose", "effect", "environments", "parameters"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": { "type": "string" },
+                    "capability": { "type": "string" },
+                    "purpose": { "type": "string" },
+                    "effect": { "enum": ["read", "consequential"] },
+                    "environments": { "type": "array", "items": { "type": "string" } },
+                    "parameters": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["name", "description", "type", "required", "allowed_values"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "name": { "type": "string" },
+                          "description": { "type": "string" },
+                          "type": { "type": "string" },
+                          "required": { "type": "boolean" },
+                          "allowed_values": { "type": "array", "items": { "type": "string" } }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "unavailable": {
+          "type": "array",
+          "description": "Installed but unusable connectors the user has not disabled; no credential values or callable operations.",
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "status", "recovery"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "status": {
+                "enum": ["missing_auth", "expired_credentials", "revoked_credentials", "missing_scopes", "inaccessible_resource", "transient_provider_outage"]
+              },
+              "recovery": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "external_actions": {
+      "type": "object",
+      "description": "Host-resolved external-action policy for this turn: the approval mode and the model that reviews an action's safety.",
+      "required": ["approval_mode", "safety_reviewer"],
+      "additionalProperties": false,
+      "properties": {
+        "approval_mode": {
+          "type": "string"
+        },
+        "safety_reviewer": {
+          "type": "object",
+          "required": ["provider", "model"],
+          "additionalProperties": false,
+          "properties": {
+            "provider": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "execution": {
+      "type": "object",
+      "required": ["cwd"],
+      "additionalProperties": false,
+      "properties": {
+        "cwd": {
+          "type": "string"
+        },
+        "worktree": {
+          "type": "object",
+          "required": ["repo", "branch"],
+          "additionalProperties": false,
+          "properties": {
+            "repo": {
+              "type": "string"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "base_ref": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

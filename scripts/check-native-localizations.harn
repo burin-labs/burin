@@ -1,0 +1,113 @@
+import {
+  native_accessibility_literals,
+  native_catalog_copy_keys,
+  native_catalog_errors,
+  native_catalog_read_path,
+  native_catalog_read_scope,
+  native_copy_literal_fields,
+  native_guard_catalog_copy_keys,
+  native_localized_lookup_census,
+  native_settings_category_copy_keys,
+  parse_native_catalog,
+  shared_native_copy_keys,
+} from "./lib/native-localizations.harn"
+
+fn main(harness: Harness) {
+  const scope = native_catalog_read_scope(
+    harness.fs.read_text("scripts/config/gate-read-scope.json"),
+  )
+  const root = scope.root
+  const english = parse_native_catalog(harness.fs.read_text("${root}/en.lproj/Localizable.strings"))
+  let failures: list<string> = []
+  let shared_keys = shared_native_copy_keys(
+    harness.fs.read_text(native_catalog_read_path(scope, "disclosureSource")),
+    harness.fs.read_text(native_catalog_read_path(scope, "guardAvailability")),
+  )
+  shared_keys = shared_keys
+    + native_catalog_copy_keys(
+      harness.fs.read_text(native_catalog_read_path(scope, "providerCatalog")),
+    )
+  shared_keys = shared_keys
+    + native_settings_category_copy_keys(
+      harness.fs.read_text(native_catalog_read_path(scope, "settingsRegistry")),
+    )
+  shared_keys = shared_keys
+    + native_copy_literal_fields(
+      harness.fs.read_text(native_catalog_read_path(scope, "settingsRegistry")),
+      ["title", "section", "help"],
+    )
+  shared_keys = shared_keys
+    + native_copy_literal_fields(
+      harness.fs.read_text(native_catalog_read_path(scope, "guardManager")),
+      ["detail"],
+    )
+  const guard_catalog = harness.process.run(
+    {
+      program: "./" + native_catalog_read_path(scope, "runtimeLauncher"),
+      args: ["guard", "list", "--catalog"],
+    },
+  )
+  if !guard_catalog.success {
+    throw "Canonical Harn guard catalog could not be read"
+  }
+  shared_keys = shared_keys + native_guard_catalog_copy_keys(guard_catalog.stdout)
+  for key in shared_keys {
+    if english[key] == nil {
+      failures.push("Canonical shared copy has no native catalog entry: ${key}")
+    }
+  }
+  harness.stdio.println("shared owner templates=${len(shared_keys)}")
+  let spoken = 0
+  let localized = 0
+  let interpolated = 0
+  for base in scope.sources {
+    const paths = harness.fs.glob("**/*.swift", {base: base, ignore_policy: "project"})
+    if len(paths) == 0 {
+      throw "Native accessibility census measured zero Swift sources under ${base}"
+    }
+    for path in paths {
+      const source = harness.fs.read_text(path) ?? ""
+      for key in native_accessibility_literals(source) {
+        spoken = spoken + 1
+        if english[key] == nil {
+          failures.push("VoiceOver text has no native catalog entry (${path}): ${key}")
+        }
+      }
+      const lookup = native_localized_lookup_census(source)
+      localized = localized + len(lookup.literals)
+      interpolated = interpolated + lookup.interpolated
+      for key in lookup.literals {
+        if english[key] == nil {
+          failures.push("Localized text has no native catalog entry (${path}): ${key}")
+        }
+      }
+    }
+  }
+  if spoken == 0 {
+    throw "Native accessibility census measured zero literal hints or labels"
+  }
+  harness.stdio.println("accessibility literals=${spoken}")
+  require localized > 0, "Native localization census measured zero explicit lookup literals"
+  harness.stdio.println(
+    "explicit localized literals=${localized} interpolated lookups=${interpolated}",
+  )
+  for locale in ["es", "fr", "de", "pt-BR", "it", "ja", "ko", "zh-Hans", "ru"] {
+    const translated = parse_native_catalog(
+      harness.fs.read_text("${root}/${locale}.lproj/Localizable.strings"),
+    )
+    const errors = native_catalog_errors(english, translated)
+    harness.stdio.println("${locale}: messages=${len(translated)} pending=${len(errors)}")
+    for error in errors {
+      failures.push("${locale}: ${error}")
+    }
+    if translated["Cancel"] == "Cancel" {
+      failures.push("${locale}: known translation control still reads English")
+    }
+  }
+  for failure in failures {
+    harness.stdio.eprintln(failure)
+  }
+  if len(failures) > 0 {
+    harness.runtime.exit(1)
+  }
+}

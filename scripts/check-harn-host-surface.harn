@@ -1,0 +1,580 @@
+import { ast_search } from "std/ast"
+import { require_evidence } from "./lib/gate-evidence"
+import { collect_source_files } from "./lib/source-scan"
+
+fn root_dir(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), ".."))
+}
+
+fn pipelines_dir(fs: HarnessFs) -> string {
+  return path_join(root_dir(fs), "Sources", "BurinCore", "Resources", "pipelines")
+}
+
+fn pipeline_tests_dir(fs: HarnessFs) -> string {
+  return path_join(root_dir(fs), "Sources", "BurinCore", "Resources", "pipeline-tests", "tests")
+}
+
+fn sources_dir(fs: HarnessFs) -> string {
+  return path_join(root_dir(fs), "Sources")
+}
+
+fn harn_sources_dir(fs: HarnessFs) -> string {
+  return path_join(root_dir(fs), "Sources", "BurinCore", "Harn")
+}
+
+fn host_capabilities_path(fs: HarnessFs) -> string {
+  return path_join(
+    root_dir(fs),
+    "Sources",
+    "BurinCore",
+    "Resources",
+    "harn-static-check-capabilities.json",
+  )
+}
+
+fn headless_host_surface_path(fs: HarnessFs) -> string {
+  return path_join(root_dir(fs), "crates", "burin-tui", "host", "headless-host-surface.json")
+}
+
+fn optional_host_ops(fs: HarnessFs) -> dict {
+  const manifest = json_parse(fs.read_text(host_capabilities_path(fs)))
+  let optional = {}
+  for capability in keys(manifest) {
+    const entry = manifest[capability]
+    if type_of(entry) == "dict" {
+      for operation in keys(entry.operations ?? {}) {
+        if entry.operations[operation].optional ?? false {
+          optional[capability + "." + operation] = true
+        }
+      }
+    }
+  }
+  return optional
+}
+
+fn collect_files(fs: HarnessFs, root: string, ext: string) -> list<string> {
+  return collect_source_files(fs, root, [ext], [])
+}
+
+fn rel_path(fs: HarnessFs, target_path: string) -> string {
+  const root = root_dir(fs)
+  const normalized = path_normalize(target_path)
+  const prefix = root + "/"
+  if normalized == root {
+    return "."
+  }
+  if starts_with(normalized, prefix) {
+    return normalized[len(prefix):]
+  }
+  return normalized
+}
+
+const HOST_MOCK_QUERY = "(dict_literal) @entry"
+
+/** Find misspelled or unnecessarily escaped code-index identity mocks. */
+pub fn code_index_mock_violations(ast: HarnessAst, path: string, source: string) -> list<string> {
+  const found = ast_search(ast, {source: source, language: "harn", query: HOST_MOCK_QUERY})
+  if found.result != "ok" || type_of(found.had_errors) != "bool"
+    || type_of(found.matches)
+      != "list" {
+    throw "host-surface check: structural mock scan failed for " + path
+  }
+  if found.had_errors {
+    throw "host-surface check: Harn parse failed for " + path
+  }
+  let violations = []
+  for found_match in found.matches {
+    const entry = found_match.text ?? ""
+    const line = to_int(found_match?.range?.start_row) ?? 0
+    const location = path + ":" + to_string(line + 1)
+    if regex_match("capability\\s*:\\s*\"codeindex\"", entry) != nil {
+      violations = violations + [location + " uses unregistered capability codeindex"]
+      continue
+    }
+    const has_agent_capability = regex_match("capability\\s*:\\s*\"code_index\"", entry) != nil
+    // Capability migration renamed mock dict keys from `operation` to `method`.
+    const has_agent_operation = regex_match(
+      "(operation|method)\\s*:\\s*\"current_agent_id\"",
+      entry,
+    )
+      != nil
+    const is_agent_id = has_agent_capability && has_agent_operation
+    if is_agent_id && regex_match("unregistered_ok\\s*:\\s*true", entry) != nil {
+      violations = violations + [location + " escapes registered code_index.current_agent_id"]
+    }
+  }
+  return violations
+}
+
+fn invalid_pipeline_test_mocks(harness: {fs: HarnessFs, ast: HarnessAst}) -> list<string> {
+  let violations = []
+  for file_path in collect_files(harness.fs, pipeline_tests_dir(harness.fs), ".harn") {
+    const source = harness.fs.read_text(file_path) ?? ""
+    const has_typo_candidate = regex_match("capability\\s*:\\s*\"codeindex\"", source) != nil
+    const has_escape_candidate = regex_match(
+      "capability\\s*:\\s*\"code_index\"[\\s\\S]*(operation|method)\\s*:\\s*\"current_agent_id\"[\\s\\S]*unregistered_ok\\s*:\\s*true",
+      source,
+    )
+      != nil
+    if !has_typo_candidate && !has_escape_candidate {
+      continue
+    }
+    violations = violations
+      + code_index_mock_violations(harness.ast, rel_path(harness.fs, file_path), source)
+  }
+  return violations.sorted().unique()
+}
+
+fn index_of_from(source: string, needle: string, start: int) -> int {
+  const offset = source[start:].index_of(needle)
+  if offset < 0 {
+    return -1
+  }
+  return start + offset
+}
+
+fn extract_swift_function_body(source: string, fn_name: string) {
+  const signature = "func " + fn_name + "("
+  const start = source.index_of(signature)
+  if start < 0 {
+    return nil
+  }
+  const body_start = index_of_from(source, "{", start)
+  if body_start < 0 {
+    return nil
+  }
+  const next_func = index_of_from(source, "\n    private func ", body_start + 1)
+  const body_end = if next_func >= 0 {
+    next_func
+  } else {
+    len(source)
+  }
+  return source[body_start + 1:body_end]
+}
+
+fn collect_string_literals(source: string) -> dict {
+  let out = {}
+  for capture in regex_captures("\"([^\"]+)\"", source) ?? [] {
+    const value = capture.groups[0] ?? ""
+    if value != "" {
+      out[value] = true
+    }
+  }
+  return out
+}
+
+/** Collect host_call("capability.operation") references from Burin Harn pipelines. */
+pub fn collect_harn_host_calls(
+  harness: {fs: HarnessFs, ast: HarnessAst},
+  root: string = "",
+) -> dict {
+  let result = {}
+  const resolved_root = if root == "" {
+    pipelines_dir(harness.fs)
+  } else {
+    path_normalize(root)
+  }
+  const files = collect_files(harness.fs, resolved_root, ".harn")
+  require_evidence(len(files), "host-surface check", ".harn pipeline files under " + resolved_root)
+  for file_path in files {
+    const source = harness.fs.read_text(file_path)
+    if !source.contains("host_call") {
+      continue
+    }
+    const found = ast_search(
+      harness.ast,
+      {
+        source: source,
+        language: "harn",
+        query:
+          "(call_expression function: (identifier) @function (argument_list . [(string_literal) (raw_string_literal)] @operation)) @call",
+      },
+    )
+    require found.result == "ok" && found.had_errors == false && type_of(found.matches) == "list",
+      "host-surface check: structural call scan failed for "
+      + file_path
+    for call in found.matches {
+      if call.captures?.function?.text != "host_call" {
+        continue
+      }
+      const literal = call.captures?.operation?.text ?? ""
+      const matched = regex_captures("^r?\"([a-z0-9_]+(?:\\.[a-z0-9_]+)+)\"$", literal) ?? []
+      if len(matched) != 1 {
+        continue
+      }
+      const name = matched[0].groups[0]
+      if result[name] == nil {
+        result[name] = []
+      }
+      result[name] = (result[name] ?? []) + [rel_path(harness.fs, file_path)]
+    }
+  }
+  require_evidence(
+    len(keys(result)),
+    "host-surface check",
+    "host_call operations in " + to_string(len(files)) + " .harn pipeline files",
+  )
+  return result
+}
+
+fn collect_builtin_host_swift_sources(fs: HarnessFs) -> string {
+  let chunks = []
+  for file_path in collect_files(fs, harn_sources_dir(fs), ".swift") {
+    if starts_with(basename(file_path), "HarnHostServer") {
+      chunks = chunks + [fs.read_text(file_path)]
+    }
+  }
+  return join(chunks, "\n\n")
+}
+
+/** Collect the host operations implemented by typed Swift host handlers. */
+pub fn collect_typed_host_surface(fs: HarnessFs) -> dict {
+  const source = collect_builtin_host_swift_sources(fs)
+  let typed_ops = {}
+  const wildcard_caps = {}
+  const builtin_body = extract_swift_function_body(source, "builtinHostHandlers")
+  if builtin_body == nil {
+    return {typedOps: typed_ops, wildcardCaps: wildcard_caps}
+  }
+  let capability_to_function = {}
+  for capture in regex_captures("\"([a-z0-9_]+)\"\\s*:\\s*([A-Za-z0-9_]+)\\(\\)", builtin_body)
+    ?? [] {
+    const capability = capture.groups[0] ?? ""
+    const function_name = capture.groups[1] ?? ""
+    if capability != "" && function_name != "" {
+      capability_to_function[capability] = function_name
+    }
+  }
+  for capability in keys(capability_to_function) {
+    const fn_name = to_string(capability_to_function[capability] ?? "")
+    if fn_name == "" {
+      continue
+    }
+    const fn_body = extract_swift_function_body(source, fn_name)
+    if fn_body == nil {
+      continue
+    }
+    const ops_blocks = regex_captures("let\\s+ops\\s*=\\s*\\[([\\s\\S]*?)\\]", fn_body) ?? []
+    if len(ops_blocks) > 0 {
+      const ops = collect_string_literals(ops_blocks[0].groups[0] ?? "")
+      for op in keys(ops) {
+        typed_ops[capability + "." + op] = true
+      }
+      continue
+    }
+    // Only a key bound to a handler closure is an operation. Without the
+    // `{` the pattern also matches keys of dictionaries a handler *returns*
+    // (`agent.request_planner_question` answers with `answer`/`answered_at`),
+    // which inflates the surface with names no dispatcher serves.
+    for capture in regex_captures("(?m)^\\s*\"([a-z0-9_.]+)\"\\s*:\\s*\\{", fn_body) ?? [] {
+      const op = capture.groups[0] ?? ""
+      if op != "" {
+        typed_ops[capability + "." + op] = true
+      }
+    }
+  }
+  return {typedOps: typed_ops, wildcardCaps: wildcard_caps}
+}
+
+fn collect_callback_backed_ops(fs: HarnessFs) -> dict {
+  let callback_ops = {}
+  for file_path in collect_files(fs, sources_dir(fs), ".swift") {
+    const source = fs.read_text(file_path)
+    for capture in regex_captures("register\\(\"host\\.([a-z0-9_]+(?:\\.[a-z0-9_]+)+)\"", source)
+      ?? [] {
+      const op = capture.groups[0] ?? ""
+      if op != "" {
+        callback_ops[op] = true
+      }
+    }
+  }
+  return callback_ops
+}
+
+fn load_declared_host_surface(fs: HarnessFs) -> dict {
+  const manifest = json_parse(fs.read_text(host_capabilities_path(fs)))
+  let declared = {}
+  for capability in keys(manifest) {
+    const entry = manifest[capability]
+    const operations = if type_of(entry) == "dict" {
+      keys(entry.operations ?? {})
+    } else {
+      entry
+    }
+    for op in operations ?? [] {
+      declared[capability + "." + to_string(op)] = true
+    }
+  }
+  return declared
+}
+
+fn load_headless_host_surface(fs: HarnessFs) -> dict {
+  return json_parse(fs.read_text(headless_host_surface_path(fs)))
+}
+
+fn flatten_headless_supported(surface: dict) -> dict {
+  let out = {}
+  for capability in keys(surface?.supported ?? {}) {
+    for op in surface?.supported?.[capability] ?? [] {
+      out[capability + "." + to_string(op)] = true
+    }
+  }
+  return out
+}
+
+/**
+ * Return declared host operations with no explicit Rust-headless disposition.
+ *
+ * Keyed on the CANONICAL declared surface, not on the operations pipelines
+ * happen to call today. Keyed on usage, a declared operation no pipeline
+ * invoked could sit in the manifest with no headless answer at all and still
+ * report complete — which is how the whole `process` namespace went undeclared.
+ */
+pub fn undisposed_headless_operations(declared: dict, surface: dict) -> list<string> {
+  const supported = flatten_headless_supported(surface)
+  const unsupported_capabilities = surface?.unsupportedCapabilities ?? {}
+  const unsupported_operations = surface?.unsupportedOperations ?? {}
+  let out = []
+  for op in keys(declared) {
+    const dot = op.index_of(".")
+    const capability = if dot > 0 {
+      op[0:dot]
+    } else {
+      ""
+    }
+    if !(supported[op] ?? false) && unsupported_capabilities[capability] == nil
+      && unsupported_operations[op]
+        == nil {
+      out = out + [op]
+    }
+  }
+  return out.sorted()
+}
+
+fn invalid_headless_surface_rows(surface: dict, declared: dict) -> list<string> {
+  let errors = []
+  if surface?.schemaVersion != "burin.headless-host-surface/v1" {
+    errors = errors + ["unsupported schemaVersion"]
+  }
+  const supported = flatten_headless_supported(surface)
+  for op in keys(supported) {
+    const dot = op.index_of(".")
+    const capability = if dot > 0 {
+      op[0:dot]
+    } else {
+      ""
+    }
+    if !(declared[op] ?? false) {
+      errors = errors + ["supported op is not canonical: " + op]
+    }
+    if surface?.unsupportedCapabilities?.[capability] != nil {
+      errors = errors + ["supported op overlaps unsupported capability: " + op]
+    }
+    if surface?.unsupportedOperations?.[op] != nil {
+      errors = errors + ["supported op overlaps unsupported operation: " + op]
+    }
+  }
+  for capability in keys(surface?.unsupportedCapabilities ?? {}) {
+    if trim(to_string(surface.unsupportedCapabilities[capability] ?? "")) == "" {
+      errors = errors + ["unsupported capability lacks a reason: " + capability]
+    }
+  }
+  for op in keys(surface?.unsupportedOperations ?? {}) {
+    if trim(to_string(surface.unsupportedOperations[op] ?? "")) == "" {
+      errors = errors + ["unsupported operation lacks a reason: " + op]
+    }
+    // Staleness is measured against the canonical declared surface, not
+    // against today's pipeline callers. Every declared operation now needs a
+    // disposition, so a row for an uncalled operation is required rather than
+    // stale; a row for an operation nobody declares is the real leftover.
+    if !(declared[op] ?? false) {
+      errors = errors + ["unsupported operation is not canonical: " + op]
+    }
+  }
+  return errors.sorted()
+}
+
+fn is_supported(
+  op: string,
+  typed_ops: dict,
+  wildcard_caps: dict,
+  callback_ops: dict,
+  optional: dict,
+) -> bool {
+  if optional[op] ?? false {
+    return true
+  }
+  if typed_ops[op] ?? false {
+    return true
+  }
+  if callback_ops[op] ?? false {
+    return true
+  }
+  const first_dot = op.index_of(".")
+  if first_dot <= 0 {
+    return false
+  }
+  return wildcard_caps[op[0:first_dot]] ?? false
+}
+
+fn sorted_set_lines(values: list<string>) -> list<string> {
+  let lines = []
+  for value in values.sorted() {
+    lines = lines + ["  - " + value]
+  }
+  return lines
+}
+
+/**
+ * Swift host operations the declared surface does not list.
+ *
+ * The declared manifest is what `harn check` validates pipelines against, but
+ * it is not what the host serves. `HarnHostServer.runtimeHostCapabilityManifestSet`
+ * unions the builtin handler table with every registered `host.*` callback, so
+ * an operation implemented in Swift is advertised over `host/capabilities` and
+ * reachable through `dispatchHostCall` whether or not anyone declared it. The
+ * declared-implies-implemented direction cannot see that; this one can.
+ */
+pub fn undeclared_swift_operations(
+  typed_ops: dict,
+  callback_ops: dict,
+  declared: dict,
+) -> list<string> {
+  let out = []
+  for op in keys(typed_ops) + keys(callback_ops) {
+    if declared[op] ?? false {
+      continue
+    }
+    out = out + [op]
+  }
+  return out.sorted().unique()
+}
+
+fn missing_from(left: dict, right: dict) -> list<string> {
+  let out = []
+  for key in keys(left) {
+    if !(right[key] ?? false) {
+      out = out + [key]
+    }
+  }
+  return out.sorted()
+}
+
+fn unsupported_ops(
+  values: dict,
+  typed_ops: dict,
+  wildcard_caps: dict,
+  callback_ops: dict,
+  optional: dict,
+) -> list<string> {
+  let out = []
+  for op in keys(values) {
+    if !is_supported(op, typed_ops, wildcard_caps, callback_ops, optional) {
+      out = out + [op]
+    }
+  }
+  return out.sorted()
+}
+
+fn main(harness: Harness) {
+  const used_by_harn = collect_harn_host_calls(pick(harness, ["fs", "ast"]))
+  const input_readers = (used_by_harn["runtime.pipeline_input"] ?? []).unique()
+  require input_readers == ["Sources/BurinCore/Resources/pipelines/lib/host/runtime.harn"],
+    "pipeline input must have exactly one transport owner; observed readers: ${json_stringify(input_readers)}"
+  const declared_ops = load_declared_host_surface(harness.fs)
+  const optional = optional_host_ops(harness.fs)
+  const typed_surface = collect_typed_host_surface(harness.fs)
+  const typed_ops = typed_surface.typedOps
+  const wildcard_caps = typed_surface.wildcardCaps
+  const callback_ops = collect_callback_backed_ops(harness.fs)
+  const headless_surface = load_headless_host_surface(harness.fs)
+  const undeclared_harn_ops = missing_from(used_by_harn, declared_ops)
+  const unsupported_declared_ops = unsupported_ops(
+    declared_ops,
+    typed_ops,
+    wildcard_caps,
+    callback_ops,
+    optional,
+  )
+  const unsupported_used_ops = unsupported_ops(
+    used_by_harn,
+    typed_ops,
+    wildcard_caps,
+    callback_ops,
+    optional,
+  )
+  const undisposed_headless_ops = undisposed_headless_operations(declared_ops, headless_surface)
+  const invalid_headless_rows = invalid_headless_surface_rows(headless_surface, declared_ops)
+  const invalid_test_mocks = invalid_pipeline_test_mocks(pick(harness, ["fs", "ast"]))
+  const undeclared_swift_ops = undeclared_swift_operations(typed_ops, callback_ops, declared_ops)
+  if len(undeclared_harn_ops) == 0 && len(unsupported_declared_ops) == 0
+    && len(unsupported_used_ops)
+      == 0
+    && len(undisposed_headless_ops) == 0
+    && len(invalid_headless_rows) == 0
+    && len(invalid_test_mocks)
+      == 0
+    && len(undeclared_swift_ops) == 0 {
+    harness.stdio.println(
+      "host-surface ok: "
+        + to_string(len(keys(used_by_harn)))
+        + " .harn host calls, "
+        + to_string(len(keys(declared_ops)))
+        + " declared ops, "
+        + to_string(len(keys(typed_ops)) + len(keys(callback_ops)))
+        + " direct Swift ops, "
+        + to_string(len(keys(wildcard_caps)))
+        + " wildcard capabilities; Rust headless dispositions complete",
+    )
+    return nil
+  }
+  if len(undeclared_harn_ops) > 0 {
+    harness.stdio.eprintln("Undeclared .harn host calls:")
+    for op in undeclared_harn_ops {
+      harness.stdio.eprintln("  - " + op)
+      for file_path in (used_by_harn[op] ?? []).sorted() {
+        harness.stdio.eprintln("    from " + file_path)
+      }
+    }
+  }
+  if len(unsupported_used_ops) > 0 {
+    harness.stdio.eprintln("Host calls used by .harn but not implemented in Swift:")
+    for line in sorted_set_lines(unsupported_used_ops) {
+      harness.stdio.eprintln(line)
+    }
+  }
+  if len(unsupported_declared_ops) > 0 {
+    harness.stdio.eprintln("Declared host capabilities without Swift backing:")
+    for line in sorted_set_lines(unsupported_declared_ops) {
+      harness.stdio.eprintln(line)
+    }
+  }
+  if len(undisposed_headless_ops) > 0 {
+    harness.stdio.eprintln("Declared host operations without a Rust-headless disposition:")
+    for line in sorted_set_lines(undisposed_headless_ops) {
+      harness.stdio.eprintln(line)
+    }
+  }
+  if len(invalid_headless_rows) > 0 {
+    harness.stdio.eprintln("Invalid Rust-headless host-surface contract rows:")
+    for line in sorted_set_lines(invalid_headless_rows) {
+      harness.stdio.eprintln(line)
+    }
+  }
+  if len(invalid_test_mocks) > 0 {
+    harness.stdio.eprintln("Invalid pipeline-test host mocks:")
+    for line in sorted_set_lines(invalid_test_mocks) {
+      harness.stdio.eprintln(line)
+    }
+  }
+  if len(undeclared_swift_ops) > 0 {
+    harness.stdio.eprintln("Swift host operations missing from the declared surface:")
+    for line in sorted_set_lines(undeclared_swift_ops) {
+      harness.stdio.eprintln(line)
+    }
+    harness.stdio.eprintln(
+      "  Declare each in spec/host-capability-surface.json and regenerate, or retire it.",
+    )
+  }
+  harness.runtime.exit(1)
+}

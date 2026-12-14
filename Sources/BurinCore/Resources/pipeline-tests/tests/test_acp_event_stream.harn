@@ -1,0 +1,311 @@
+import { agent_loop } from "std/agent/loop"
+// Exercise the `agent_subscribe` / `agent_inject_feedback` host
+// builtins to verify the ACP event stream's handler wiring holds.
+// Most tests synthesize the event sequence that harn's turn loop
+// emits and assert the subscriber-side bookkeeping reacts as it does
+// end-to-end. One test drives `agent_loop` under the mock provider
+// to prove the full round-trip: a subscriber's `agent_inject_feedback`
+// call surfaces as a corrective context directive in the NEXT turn's
+// pre-flight buffer. This guards the WS-1 contract: pipeline-side
+// subscribers receive structured events and can inject feedback
+// that the loop drains on the next turn boundary.
+import { with_llm_mocks } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import {
+  fresh_grounding_test_session,
+  grounding_event_router,
+  grounding_injections_for,
+} from "../../pipelines/lib/grounding/mod"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+
+/**
+ * End-to-end round-trip for `agent_inject_feedback(session_id,
+ * "post_turn", …)`. Drives a real `agent_loop` against the mock LLM
+ * provider with a subscriber that fires on `iteration_end` and injects a
+ * marker string. The VM's preflight drains the pending-feedback queue
+ * at the head of the NEXT iteration and projects each entry through Harn's
+ * typed context-directive envelope. We assert that the corrective directive
+ * lands in the second LLM call's recorded messages.
+ *
+ * This guards the injection path every `burin_*_post_turn_callback`
+ * depends on: if this test regresses, no `post_turn_callback` wired
+ * through `agent_loop` can steer subsequent turns.
+ */
+pipeline test_post_turn_feedback_round_trips_into_next_turn(harness: Harness, task: any) {
+  const marker = "acp-round-trip-marker-0xBEEF"
+  // Two tool-call mock responses keep the loop alive across two turns:
+  // text-only turns break a non-persistent, non-daemon loop before the
+  // next preflight, so the subscriber's drain never fires. Tool calls
+  // also ensure `AgentEvent::IterationEnd` is emitted (the text-only branch
+  // in `post_turn.rs` skips IterationEnd emission).
+  with_llm_mocks(
+    harness.llm,
+    [{tool_calls: [{name: "noop", arguments: {}}]}, {tool_calls: [{name: "noop", arguments: {}}]}],
+    { _ ->
+      let tools = tool_registry()
+      tools = tool_define(
+        tools,
+        "noop",
+        "Returns immediately without side effects.",
+        {
+          handler: { _args -> "ok" },
+          parameters: {},
+          annotations: tool_annotations_registry()?.noop ?? {},
+        },
+      )
+      const sid = harness.agent.open(nil)
+      harness.agent.subscribe(
+        sid,
+        { event ->
+          if (event?.type ?? "") == "iteration_end" {
+            harness.agent.inject_feedback(sid, "post_turn", marker)
+          }
+          return nil
+        },
+      )
+      const _ = agent_loop(
+        harness,
+        "drive two iterations",
+        "bare system prompt without the done sentinel",
+        {provider: "mock", session_id: sid, max_iterations: 2, tools: tools, tool_format: "native"},
+      )
+      const calls = harness.llm.mock_calls()
+      assert(
+        len(calls) >= 2,
+        "mock provider should have been called at least twice; got ${to_string(len(calls))}",
+      )
+      const second_call = calls[1]
+      const messages = second_call?.messages ?? []
+      let saw_runtime_feedback_block = false
+      for message in messages {
+        const content = to_string(message?.content ?? "")
+        if content.contains("<context-directives speaker=\"harness\"")
+          && content.contains("<directive authority=\"corrective\"")
+          && content.contains(marker) {
+          saw_runtime_feedback_block = true
+        }
+      }
+      assert(
+        saw_runtime_feedback_block,
+        "post_turn feedback injected from an iteration_end subscriber must appear as a corrective context directive in the next turn's user-message buffer; second call messages were ${json_stringify(messages)}",
+      )
+      harness.agent.close(sid)
+    },
+  )
+}
+
+/**
+ * Sibling to the post_turn round-trip above for the `prefill_assistant`
+ * feedback kind. The VM diverts that specific kind out of the user-message
+ * buffer and into `opts.prefill`, so it is precisely the message kind that
+ * MUST NOT show up wrapped as `<runtime_feedback kind="prefill_assistant">`
+ * on the next turn — if it did, the model would see a prose nudge instead
+ * of a final `role: "assistant"` continuation, defeating the whole
+ * brevity lever from issue #41. Provider-side payload assembly (Anthropic
+ * pre-4.6, OpenAI-compat / vLLM) is unit-tested in harn-vm; this test
+ * covers the pipeline-side dispatch end-to-end through agent_loop with
+ * the mock provider.
+ */
+pipeline test_prefill_assistant_does_not_surface_as_runtime_feedback(harness: Harness, task: any) {
+  const prefill_marker = "<done>${done_sentinel()}</done>"
+  with_llm_mocks(
+    harness.llm,
+    [{tool_calls: [{name: "noop", arguments: {}}]}, {tool_calls: [{name: "noop", arguments: {}}]}],
+    { _ ->
+      let tools = tool_registry()
+      tools = tool_define(
+        tools,
+        "noop",
+        "Returns immediately without side effects.",
+        {
+          handler: { _args -> "ok" },
+          parameters: {},
+          annotations: tool_annotations_registry()?.noop ?? {},
+        },
+      )
+      const sid = harness.agent.open(nil)
+      harness.agent.subscribe(
+        sid,
+        { event ->
+          if (event?.type ?? "") == "iteration_end" {
+            harness.agent.inject_feedback(sid, "prefill_assistant", prefill_marker)
+          }
+          return nil
+        },
+      )
+      const _ = agent_loop(
+        harness,
+        "drive two iterations to exercise prefill routing",
+        "bare system prompt without the done sentinel",
+        {provider: "mock", session_id: sid, max_iterations: 2, tools: tools, tool_format: "native"},
+      )
+      const calls = harness.llm.mock_calls()
+      assert(
+        len(calls) >= 2,
+        "mock provider should have been called at least twice; got ${to_string(len(calls))}",
+      )
+      const second_call = calls[1]
+      const messages = second_call?.messages ?? []
+      for message in messages {
+        const content = to_string(message?.content ?? "")
+        assert(
+          !content.contains("<runtime_feedback kind=\"prefill_assistant\">"),
+          "prefill_assistant kind must NOT round-trip as a <runtime_feedback> user message — the VM must divert it into opts.prefill instead; saw it in second call messages: ${json_stringify(messages)}",
+        )
+      }
+      harness.agent.close(sid)
+    },
+  )
+}
+
+/**
+ * The canonical ACP SessionUpdate variant sequence for one typical
+ * tool-calling turn: IterationStart → ToolCall(look, Pending) →
+ * ToolCallUpdate(look, InProgress) → ToolCallUpdate(look, Completed)
+ * → AgentMessageChunk → IterationEnd. The grounding router only mutates
+ * state for the subset it cares about (tool_call with kind ∈
+ * {read, search}, tool_call_update, agent_message_chunk, iteration_start)
+ * — variants it doesn't handle must pass through without mutation
+ * and without throwing.
+ */
+pipeline test_full_acp_event_sequence_dispatches_cleanly(harness: Harness, task: any) {
+  const sid = "acp_event_stream_full"
+  fresh_grounding_test_session(pick(harness, ["agent", "runtime"]), sid)
+  grounding_event_router(harness, sid, {type: "iteration_start", iteration: 0})
+  grounding_event_router(
+    harness,
+    sid,
+    {
+      type: "tool_call",
+      tool_call_id: "t1",
+      tool_name: "look",
+      kind: "read",
+      status: "pending",
+      raw_input: {path: "src/net/socket.py"},
+    },
+  )
+  grounding_event_router(
+    harness,
+    sid,
+    {type: "tool_call_update", tool_call_id: "t1", tool_name: "look", status: "in_progress"},
+  )
+  grounding_event_router(
+    harness,
+    sid,
+    {
+      type: "tool_call_update",
+      tool_call_id: "t1",
+      tool_name: "look",
+      status: "completed",
+      raw_output: {text: "1\tclass Socket:\n2\t    def connect(self): ...\n"},
+    },
+  )
+  grounding_event_router(
+    harness,
+    sid,
+    {type: "agent_message_chunk", content: "socket.connect in src/net/socket.py looks wrong"},
+  )
+  grounding_event_router(
+    harness,
+    sid,
+    {type: "iteration_end", iteration: 0, iteration_info: {tool_names: ["look"], tool_count: 1}},
+  )
+  const fired = grounding_injections_for(harness.runtime, sid)
+  assert(
+    len(fired) == 0,
+    "path grounded through a completed read should not trigger injection; got ${len(fired)}",
+  )
+}
+
+/**
+ * Variants the grounding router doesn't handle (plan,
+ * agent_thought_chunk, feedback_injected) must not crash the router
+ * and must not affect the injection count. These cover the ACP
+ * SessionUpdate values that map onto variants the subscriber has no
+ * opinion on.
+ */
+pipeline test_noop_variants_are_ignored(harness: Harness, task: any) {
+  const sid = "acp_event_stream_noop"
+  fresh_grounding_test_session(pick(harness, ["agent", "runtime"]), sid)
+  grounding_event_router(harness, sid, {type: "iteration_start", iteration: 0})
+  grounding_event_router(
+    harness,
+    sid,
+    {type: "agent_thought_chunk", content: "internal reasoning, no paths"},
+  )
+  grounding_event_router(
+    harness,
+    sid,
+    {type: "plan", plan: [{priority: "high", text: "do the thing"}]},
+  )
+  grounding_event_router(
+    harness,
+    sid,
+    {type: "feedback_injected", kind: "post_turn", content: "reminder"},
+  )
+  grounding_event_router(harness, sid, {type: "unknown_variant_harn_might_add_later", data: {}})
+  const fired = grounding_injections_for(harness.runtime, sid)
+  assert(len(fired) == 0, "no-op variants must not inject; got ${len(fired)}")
+}
+
+/**
+ * Tool-call-update with status != completed must not populate the
+ * raw_output suppression pool. Only terminal successful completions
+ * count as "the agent has seen this content".
+ */
+pipeline test_in_progress_status_does_not_ground(harness: Harness, task: any) {
+  const sid = "acp_event_stream_progress"
+  fresh_grounding_test_session(pick(harness, ["agent", "runtime"]), sid)
+  grounding_event_router(
+    harness,
+    sid,
+    {
+      type: "tool_call_update",
+      tool_call_id: "t2",
+      tool_name: "search",
+      status: "in_progress",
+      raw_output: {text: "lib/util.rs matches pattern"},
+    },
+  )
+  grounding_event_router(
+    harness,
+    sid,
+    {type: "agent_message_chunk", content: "I see lib/util.rs in the results"},
+  )
+  const fired = grounding_injections_for(harness.runtime, sid)
+  assert(
+    len(fired) == 1,
+    "in_progress status must not ground raw_output; unbacked citation must fire; got ${len(fired)}",
+  )
+}
+
+/**
+ * Failed tool calls must not ground the path — if the tool errored,
+ * the agent shouldn't claim grounding from the failed result.
+ */
+pipeline test_failed_status_does_not_ground(harness: Harness, task: any) {
+  const sid = "acp_event_stream_failed"
+  fresh_grounding_test_session(pick(harness, ["agent", "runtime"]), sid)
+  grounding_event_router(
+    harness,
+    sid,
+    {
+      type: "tool_call_update",
+      tool_call_id: "t3",
+      tool_name: "look",
+      status: "failed",
+      raw_output: {text: "Error: no such file"},
+      error: "ENOENT",
+    },
+  )
+  grounding_event_router(
+    harness,
+    sid,
+    {type: "agent_message_chunk", content: "Per what I found in docs/api.md the call returns nil"},
+  )
+  const fired = grounding_injections_for(harness.runtime, sid)
+  assert(
+    len(fired) == 1,
+    "failed status must not ground; unbacked citation must fire; got ${len(fired)}",
+  )
+}

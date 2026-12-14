@@ -1,0 +1,10 @@
+# Provenance hashes cover these bytes, so no platform may rewrite line endings.
+scripts/release/third-party-notices/** -text
+Sources/BurinApp/Resources/*.js -text
+.github/actions/fetch-harn/vendor/** -text
+# Patch fixtures contain meaningful context whitespace and CRLF source bytes.
+scripts/lib/precise-ladder-java/tasks/**/*.patch -text -whitespace
+scripts/eval-fixtures/backlog/sqlglot/oracles/**/*.patch -text -whitespace
+# Task identities cover upstream fixture and license bytes, including their whitespace.
+crates/burin-tui/headless/studio/tasks/** -text -whitespace
+crates/burin-tui/headless/studio/*.py -text

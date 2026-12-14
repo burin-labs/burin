@@ -1,0 +1,40 @@
+/**
+ * Stable projection of one verifier-state-cut-rule give-up decision (bc#4667).
+ * The cut rule is an L1 pace lever: when the same verifier failure survives the
+ * bounded number of edit-to-verify cycles (with a write during the streak), it
+ * forces a `pace_cutoff` stop. Today it only `log_info`s — an inert lever (armed,
+ * streaks accrue, but it never cuts) is invisible. This receipt fires at each
+ * give-up DECISION POINT (a real recurring-failure streak), recording whether the
+ * decision forced a cut, so the eval manifest can tell FIRED (forced_cut) from
+ * DEGRADED (armed but the streak never converted to a cut) from DORMANT (no streak
+ * ever reached a decision). NOT index-dependent — no index_state.
+ */
+pub struct VerifierCutRuleDecision {
+  schema: string
+  receipt_kind: string
+  session_id: string
+  forced_cut: bool
+  cycles: int
+  reason: string
+}
+
+pub fn verifier_cut_rule_decision_schema() -> string {
+  return "burin.verifier_cut_rule_decision.v1"
+}
+
+/** Normalize the event shape once at the producer-owned schema boundary. */
+pub fn normalize_verifier_cut_rule_decision(value: dict) -> VerifierCutRuleDecision? {
+  guard to_string(value?.schema ?? "") == verifier_cut_rule_decision_schema()
+    && to_string(value?.receipt_kind ?? "")
+      == "verifier_cut_rule_decision" else {
+    return nil
+  }
+  return VerifierCutRuleDecision {
+    schema: verifier_cut_rule_decision_schema(),
+    receipt_kind: "verifier_cut_rule_decision",
+    session_id: to_string(value?.session_id ?? ""),
+    forced_cut: value?.forced_cut == true,
+    cycles: to_int(value?.cycles) ?? 0,
+    reason: to_string(value?.reason ?? ""),
+  }
+}

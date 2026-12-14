@@ -1,0 +1,1444 @@
+// Falsifiers for the token-budget-sized `<workspace_outline>`.
+//
+// The defect these replace: `MAX_OUTLINE_FILES = 60` truncated the outline by
+// file count in depth-first, alphabetical order. On an 87-file Go repository
+// `internal/` exhausted the cap and `pkg/client` — the package the task edited
+// — never appeared, so the model spent five extra rounds rediscovering it. The
+// outline is now sized by the context budget ladder's Workspace Outline token
+// ceiling, and when the budget binds, admission is round-robin across
+// top-level directories so every one of them is represented.
+import { estimate_text_tokens } from "std/llm/budget"
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import {
+  outline_lead_words_for_path,
+  reset_outline_lead_word_registry,
+} from "../../pipelines/lib/context/outline-summary-words"
+import {
+  git_inventory,
+  workspace_inventory_degraded,
+} from "../../pipelines/lib/context/workspace-inventory"
+import {
+  admit_outline_within_ceiling,
+  build_workspace_outline_result,
+  outline_file_summary,
+  outline_truncation_note,
+  rank_recent_activity_events,
+  render_outline_lines,
+} from "../../pipelines/lib/context/workspace-outline"
+import { workspace_outline_decision } from "../../pipelines/lib/grounding/outline-liveness"
+import {
+  host_fs_cache_invalidate_all,
+  host_fs_cache_stats,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+
+fn project_root_mocks(root: string) -> list<CapabilityFixture> {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_tool_format: "native",
+        selected_provider: "mock",
+        selected_model: "mock-model",
+      },
+    },
+    {capability: "project", method: "skills", unregistered_ok: true, result: []},
+    {capability: "workspace", method: "project_root", result: root},
+    {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+  ]
+}
+
+fn with_project(harness: Harness, root: string, body: any) {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  reset_bootstrap_cache("")
+  const result = with_scenario(harness, {capabilities: project_root_mocks(root), llm: []}, body)
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return result
+}
+
+fn outline_paths(entries: list) -> list {
+  return (entries ?? []).map({ entry -> to_string(entry?.path ?? "") }).to_list()
+}
+
+/** Render the served block through the renderer `bootstrap.harn` serves. */
+fn rendered_block(result: dict) -> string {
+  return join(render_outline_lines(result?.entries ?? [], result?.truncation ?? {}), "\n")
+}
+
+pipeline test_non_git_outline_discovers_deep_application_files(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = "src/app/db/repositories/run_repo.py"
+      harness.fs.mkdir(path_join(root, "src/app/db/repositories"))
+      harness.fs.write_text(path_join(root, path), "def load_run():\n    return 1\n")
+      const result = with_project(
+        harness,
+        root,
+        { _ -> build_workspace_outline_result(harness, [], 2500) },
+      )
+      assert(
+        outline_paths(result.entries).contains(path),
+        "the inventory must reach the application",
+      )
+      assert(rendered_block(result).contains(path), "the served outline must include the deep path")
+      assert(result.truncation.inventory_source == "walk_no_git")
+      assert(result.truncation.inventory_complete == true)
+    },
+  )
+}
+
+fn top_level_dirs(paths: list) -> list {
+  let seen: dict = {}
+  let out: list = []
+  for path in paths ?? [] {
+    const idx = to_string(path).index_of("/")
+    if idx == nil || idx <= 0 {
+      continue
+    }
+    const dir = to_string(path)[0:idx]
+    if !seen[dir] {
+      seen = seen + {[dir]: true}
+      out = out + [dir]
+    }
+  }
+  return out
+}
+
+/**
+ * Replica of the `go-feat` eval fixture's shape: 87 files whose first
+ * top-level directory (`internal/`) holds enough files to exhaust the old
+ * 60-file cap on its own, with `pkg/client` sorting last.
+ */
+fn write_go_feat_shaped_project(fs: HarnessFs, root: string) -> nil {
+  fs.mkdir(path_join(root, "cli"))
+  fs.mkdir(path_join(root, "cli/output"))
+  fs.mkdir(path_join(root, "cmd/oxctl"))
+  fs.mkdir(path_join(root, "internal/daemon/handlers"))
+  fs.mkdir(path_join(root, "internal/engine"))
+  fs.mkdir(path_join(root, "internal/manifest"))
+  fs.mkdir(path_join(root, "internal/runtime"))
+  fs.mkdir(path_join(root, "internal/store"))
+  fs.mkdir(path_join(root, "manifests"))
+  fs.mkdir(path_join(root, "pkg/client"))
+  fs.write_text(path_join(root, "README.md"), "# ox\n")
+  fs.write_text(path_join(root, "go.mod"), "module ox\n")
+  let i = 0
+  while i < 14 {
+    fs.write_text(path_join(root, "cli/cmd_${to_string(i)}.go"), "func Cmd${to_string(i)}() {}\n")
+    i = i + 1
+  }
+  let j = 0
+  while j < 3 {
+    fs.write_text(
+      path_join(root, "cli/output/out_${to_string(j)}.go"),
+      "func Out${to_string(j)}() {}\n",
+    )
+    j = j + 1
+  }
+  fs.write_text(path_join(root, "cmd/oxctl/main.go"), "func main() {}\n")
+  for folder in ["daemon/handlers", "engine", "manifest", "runtime", "store"] {
+    let k = 0
+    while k < 11 {
+      fs.write_text(
+        path_join(root, "internal/${folder}/f_${to_string(k)}.go"),
+        "func F${to_string(k)}() {}\n",
+      )
+      k = k + 1
+    }
+  }
+  let m = 0
+  while m < 3 {
+    fs.write_text(path_join(root, "manifests/m_${to_string(m)}.yml"), "name: m${to_string(m)}\n")
+    m = m + 1
+  }
+  for name in ["client.go", "client_test.go", "containers.go", "services.go", "types.go"] {
+    fs.write_text(path_join(root, "pkg/client/${name}"), "package client\n")
+  }
+  return nil
+}
+
+/**
+ * Falsifier (a): the package the task edits must be named in the served
+ * outline. Disarming the budget back to a 60-file count makes `pkg/client`
+ * disappear behind `internal/`, which is the bug this replaces.
+ */
+pipeline test_outline_budget_reaches_late_sorting_package(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_go_feat_shaped_project(harness.fs, root)
+      const result = with_project(
+        harness,
+        root,
+        { _ -> build_workspace_outline_result(harness, [], 2500) },
+      )
+      const paths = outline_paths(result?.entries ?? [])
+      assert(
+        len(paths) > 60,
+        "an 87-file repository must not be cut to the old 60-file cap: ${to_string(len(paths))}",
+      )
+      assert(
+        paths.contains("pkg/client/client.go"),
+        "outline must name the late-sorting package the task edits: ${to_string(paths)}",
+      )
+      assert(
+        rendered_block(result).contains("pkg/client/client.go"),
+        "the RENDERED block, not just the entry list, must carry the package",
+      )
+      assert(
+        (result?.truncation?.truncated ?? true) == false,
+        "an 87-file repository fits the 2500-token ceiling; truncation must read false",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * Falsifier (b): a repository that cannot fit stays inside the ceiling, says
+ * so, and still names every top-level directory.
+ */
+pipeline test_outline_budget_truncates_visibly_and_keeps_breadth(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const dirs = ["alpha", "beta", "gamma", "delta", "epsilon"]
+      for dir in dirs {
+        harness.fs.mkdir(path_join(root, dir))
+        let i = 0
+        while i < 100 {
+          harness.fs.write_text(
+            path_join(root, "${dir}/file_${to_string(i)}.rs"),
+            "pub fn ${dir}_${to_string(i)}() {}\n",
+          )
+          i = i + 1
+        }
+      }
+      const result = with_project(
+        harness,
+        root,
+        { _ -> build_workspace_outline_result(harness, [], 2500) },
+      )
+      const truncation = result?.truncation ?? {}
+      const paths = outline_paths(result?.entries ?? [])
+      assert(truncation?.truncated == true, "a 500-file repository must report truncated:true")
+      assert(
+        (to_int(truncation?.omitted) ?? 0) > 0,
+        "truncation must count the files it dropped: ${to_string(truncation)}",
+      )
+      assert(
+        (to_int(truncation?.estimated_tokens) ?? 0) <= (to_int(truncation?.token_ceiling) ?? 0),
+        "served outline must stay inside the token ceiling: ${to_string(truncation)}",
+      )
+      assert(
+        (to_int(truncation?.estimated_tokens) ?? 0) > 0,
+        "a truncated outline that measured zero tokens measured nothing",
+      )
+      const present = top_level_dirs(paths)
+      for dir in dirs {
+        assert(
+          present.contains(dir),
+          "every top-level dir must survive truncation; ${dir} missing from ${to_string(present)}",
+        )
+      }
+      assert(
+        rendered_block(result).contains("showing ${len(paths)} of 500 files"),
+        "truncation must name both numbers in the rendered block: ${rendered_block(result)[-120:]}",
+      )
+      assert(
+        estimate_text_tokens(rendered_block(result)) <= (to_int(truncation?.token_ceiling) ?? 0),
+        "the RENDERED block must measure under the ceiling by the ladder's own estimator: rendered=${to_string(estimate_text_tokens(rendered_block(result)))} ceiling=${to_string(truncation?.token_ceiling)}",
+      )
+      assert(
+        to_string(truncation?.inventory_source ?? "") == "walk_no_git",
+        "a non-git fixture must report the ordinary walk, not a degrade",
+      )
+      const receipt = workspace_outline_decision("session-b", result)
+      assert(receipt.truncated == true, "receipt must record the truncation")
+      assert(
+        receipt.entry_count == len(paths) && receipt.omitted_count > 0,
+        "receipt must carry the served entry count and the omitted count",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * Falsifier (c): a repository well under the ceiling is served exactly as
+ * before — same entries, same order, no truncation note. The `py-smoke` eval
+ * fixture is nine files; this is its tree name-for-name.
+ */
+pipeline test_small_repository_outline_is_unchanged(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "src/calc"))
+      harness.fs.mkdir(path_join(root, "tests"))
+      harness.fs.write_text(path_join(root, "pyproject.toml"), "[project]\nname = \"calc\"\n")
+      harness.fs.write_text(path_join(root, "conftest.py"), "import sys\n")
+      harness.fs.write_text(path_join(root, "uv.lock"), "version = 1\n")
+      harness.fs.write_text(path_join(root, "mock-http-api-mcp.mjs"), "export const x = 1\n")
+      harness.fs.write_text(path_join(root, "src/calc/__init__.py"), "from .calc import add\n")
+      harness.fs.write_text(
+        path_join(root, "src/calc/calc.py"),
+        "def add(a, b):\n    return a + b\n",
+      )
+      harness.fs.write_text(path_join(root, "tests/test_calc.py"), "def test_add():\n    pass\n")
+      const result = with_project(
+        harness,
+        root,
+        { _ -> build_workspace_outline_result(harness, [], 2500) },
+      )
+      const paths = outline_paths(result?.entries ?? [])
+      assert(
+        paths
+          == [
+            "conftest.py",
+            "mock-http-api-mcp.mjs",
+            "pyproject.toml",
+            "src/calc/__init__.py",
+            "src/calc/calc.py",
+            "tests/test_calc.py",
+            "uv.lock",
+          ],
+        "a small repository must keep the pre-budget walk order exactly: ${to_string(paths)}",
+      )
+      assert(
+        (result?.truncation?.truncated ?? true) == false,
+        "a nine-file repository must not report truncation",
+      )
+      assert(
+        outline_truncation_note(result?.truncation ?? {}) == "",
+        "an untruncated outline must add no trailing note",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * The ceiling is the ladder's, not a constant of this module: a smaller
+ * ceiling must serve strictly fewer files. Disarming the ceiling plumbing
+ * (ignoring the argument) makes both reads identical and fails here.
+ */
+pipeline test_outline_ceiling_comes_from_the_ladder(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_go_feat_shaped_project(harness.fs, root)
+      const wide = with_project(
+        harness,
+        root,
+        { _ -> build_workspace_outline_result(harness, [], 2500) },
+      )
+      const slim = with_project(
+        harness,
+        root,
+        { _ -> build_workspace_outline_result(harness, [], 1200) },
+      )
+      assert(
+        len(slim?.entries ?? []) < len(wide?.entries ?? []),
+        "the slim profile ceiling must serve fewer files: slim=${to_string(len(slim?.entries ?? []))} wide=${to_string(len(wide?.entries ?? []))}",
+      )
+      assert(
+        (slim?.truncation?.token_ceiling ?? 0) < (wide?.truncation?.token_ceiling ?? 0),
+        "the receipt must report the ceiling it was given",
+      )
+      return nil
+    },
+  )
+}
+
+fn summary_for(entries: list, path: string) -> string {
+  for entry in entries ?? [] {
+    if to_string(entry?.path ?? "") == path {
+      return to_string(entry?.summary ?? "")
+    }
+  }
+  return ""
+}
+
+/**
+ * `package` sat in the declaration lead words, so every Go file's summary
+ * short-circuited to `package foo` and the symbol heuristic was dead for the
+ * whole language. Disarming (moving `package` back to `declaration` in the
+ * registry) makes both assertions fail.
+ */
+pipeline test_go_summary_names_a_declaration_not_the_package_clause(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      reset_outline_lead_word_registry()
+      harness.fs.mkdir(path_join(root, "svc"))
+      harness.fs.write_text(
+        path_join(root, "svc/status.go"),
+        "package svc\n\nimport \"fmt\"\n\nfunc ListServices() []string { return nil }\n",
+      )
+      harness.fs.write_text(
+        path_join(root, "svc/types.go"),
+        "package svc\n\ntype ServiceState struct {\n\tName string\n}\n",
+      )
+      const result = with_project(
+        harness,
+        root,
+        { _ -> build_workspace_outline_result(harness, [], 2500) },
+      )
+      const entries = result?.entries ?? []
+      const func_summary = summary_for(entries, "svc/status.go")
+      const type_summary = summary_for(entries, "svc/types.go")
+      assert(
+        func_summary == "func ListServices() []string { return nil }",
+        "a Go file's summary must name its declaration, not its package clause: ${func_summary}",
+      )
+      assert(
+        type_summary == "type ServiceState struct {",
+        "the go registry entry must promote `type` to a declaration: ${type_summary}",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * The lead words are DATA, not a predicate. A per-extension entry must change
+ * the resolved sets; if the registry were ignored, Go and Python would resolve
+ * identically and this fails.
+ */
+pipeline test_lead_word_registry_is_per_extension_data(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      reset_outline_lead_word_registry()
+      const go_words = with_project(
+        harness,
+        root,
+        { _ -> outline_lead_words_for_path(harness, "svc/status.go") },
+      )
+      const py_words = with_project(
+        harness,
+        root,
+        { _ -> outline_lead_words_for_path(harness, "svc/status.py") },
+      )
+      assert(
+        (go_words?.declaration ?? []).contains("type"),
+        "the go entry must add `type` to the declaration words",
+      )
+      assert(
+        !(py_words?.declaration ?? []).contains("type"),
+        "a python path must not inherit the go entry's addition",
+      )
+      for words in [go_words, py_words] {
+        assert(
+          (words?.low_signal ?? []).contains("package")
+            && (words?.low_signal ?? []).contains("module"),
+          "package/module must be low-signal for every language",
+        )
+        assert(
+          !(words?.declaration ?? []).contains("package"),
+          "package must not remain a declaration word",
+        )
+      }
+      return nil
+    },
+  )
+}
+
+/**
+ * The walk fallback must skip a populated toolchain cache. `.harn-toolchain-cache`
+ * was absent from the skip list; a populated one would spend the outline budget
+ * before the walk reached any source.
+ */
+pipeline test_walk_fallback_skips_toolchain_cache(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".harn-toolchain-cache/go/bin"))
+      harness.fs.mkdir(path_join(root, "src"))
+      let i = 0
+      while i < 40 {
+        harness.fs.write_text(
+          path_join(root, ".harn-toolchain-cache/go/bin/blob_${to_string(i)}.go"),
+          "package cache\n",
+        )
+        i = i + 1
+      }
+      harness.fs.write_text(path_join(root, "src/main.go"), "func main() {}\n")
+      const result = with_project(
+        harness,
+        root,
+        { _ -> build_workspace_outline_result(harness, [], 2500) },
+      )
+      const paths = outline_paths(result?.entries ?? [])
+      for path in paths {
+        assert(
+          !to_string(path).starts_with(".harn-toolchain-cache"),
+          "a populated toolchain cache must not consume the outline budget: ${to_string(paths)}",
+        )
+      }
+      assert(paths.contains("src/main.go"), "real source must survive: ${to_string(paths)}")
+      return nil
+    },
+  )
+}
+
+fn exec_stdout_mock(inline: string) -> CapabilityFixture {
+  const records = inline.replace("\n", "\0")
+  return {
+    capability: "process",
+    method: "exec",
+    // Every `git ls-files` call gets this answer. Answered once, the untracked
+    // listing falls through to a real git on the fake `.git` and fails.
+    repeat: true,
+    result: {
+      exit_code: 0,
+      status: 0,
+      success: true,
+      stdout: records,
+      inline_output: records,
+      output_path: "",
+      line_count: 1,
+    },
+  }
+}
+
+fn exec_stdout_mock_for_argv(argv: list<string>, inline: string) -> CapabilityFixture {
+  const records = inline.replace("\n", "\0")
+  return {
+    capability: "process",
+    method: "exec",
+    when: {mode: "argv", argv: argv},
+    result: {
+      exit_code: 0,
+      status: 0,
+      success: true,
+      stdout: records,
+      inline_output: records,
+      output_path: "",
+      line_count: 1,
+    },
+  }
+}
+
+fn with_git_project(harness: Harness, root: string, stdout: string, body: any) {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return with_scenario(
+    harness,
+    {capabilities: project_root_mocks(root) + [exec_stdout_mock(stdout)], llm: []},
+    body,
+  )
+}
+
+fn repeated_paths(count: int) -> string {
+  let out = ""
+  let i = 0
+  while i < count {
+    out = "${out}src/generated/module_${to_string(i)}_padding_padding_padding.rs\n"
+    i = i + 1
+  }
+  return out
+}
+
+/**
+ * The host caps a captured stdout at 50,000 characters and returns the prefix
+ * with no error. Trusting that prefix turned this repository's 7,493-path
+ * inventory into 831 alphabetically-first paths that read as a complete answer
+ * for a small repository — the same truncation-by-sort-order defect the budget
+ * exists to remove. A capture at the cap whose full output cannot be read back
+ * (this mock publishes no `stdout_path`) must therefore never be reported as a
+ * complete inventory, and must say where the unread paths start.
+ *
+ * Falsifier: drop the `complete` check and the capped case reads complete.
+ */
+pipeline test_capped_git_capture_is_not_reported_as_the_inventory(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      const short = with_git_project(
+        harness,
+        root,
+        "src/a.rs\nsrc/b.rs\n",
+        { _ -> git_inventory(harness, root) },
+      )
+      assert(
+        to_string(short?.source ?? "") == "git",
+        "a capture under the cap is the whole inventory: ${to_string(short?.source)}",
+      )
+      const capped_stdout = repeated_paths(1200)
+      assert(
+        len(capped_stdout) >= 50000,
+        "the fixture must actually reach the cap: ${to_string(len(capped_stdout))}",
+      )
+      const capped = with_git_project(
+        harness,
+        root,
+        capped_stdout,
+        { _ -> git_inventory(harness, root) },
+      )
+      assert(
+        short.complete && len(short.dropped) == 0,
+        "a capture under the cap drops nothing: ${to_string(short.dropped)}",
+      )
+      assert(
+        !capped.complete && len(capped.dropped) > 0,
+        "a capture AT the host cap with no readable artifact is not complete",
+      )
+      for drop in capped.dropped {
+        assert(
+          drop.reason == "capture_unreadable"
+            && drop.after == "src/generated/module_1199_padding_padding_padding.rs",
+          "an unread capture must name the last path read: ${to_string(drop)}",
+        )
+      }
+      return nil
+    },
+  )
+}
+
+/**
+ * The host cuts a captured stdout at a byte count, not at a newline, so the
+ * last line of a capture at the cap is HALF A PATH. Admitting it puts a
+ * fragment in the candidate list, and the outline renders it exactly like a
+ * real file: on this repository `git ls-files | head -c 50000 | tail -1` is
+ * literally `Sources/Bu`, and the served outline carried `Sources/Bu (0L)` —
+ * a path cut mid-component, presented to the model as a real zero-line file
+ * with nothing marking it as a fragment.
+ *
+ * The re-ask that an incomplete capture already triggers returns the whole
+ * path, so dropping the fragment loses nothing.
+ *
+ * Falsifier: keep the last line of a truncated capture and the first assertion
+ * fails. The complete-capture case is the control that stops the fix from
+ * becoming "always drop the last path".
+ */
+pipeline test_truncated_capture_drops_its_partial_last_path(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      // A capture at the cap whose final line is a fragment, exactly the shape
+      // the host produces when it stops mid-path.
+      const truncated = "${repeated_paths(1200)}src/generated/module_frag"
+      assert(
+        len(truncated) >= 50000,
+        "the fixture must actually reach the cap: ${to_string(len(truncated))}",
+      )
+      const capped = with_git_project(
+        harness,
+        root,
+        truncated,
+        { _ -> git_inventory(harness, root) },
+      )
+      assert(
+        !(capped?.paths ?? []).contains("src/generated/module_frag"),
+        "a truncated capture's partial last path must not enter the inventory",
+      )
+      // The measured non-null read: the same capture still yields its whole
+      // paths, so the assertion above is not passing on an empty list.
+      assert(
+        len(capped?.paths ?? []) > 0,
+        "the truncated capture must still contribute its complete paths",
+      )
+      // The control. Without it the fix is satisfied by dropping the last path
+      // of every capture, which would silently lose one real file per re-ask.
+      const whole = with_git_project(
+        harness,
+        root,
+        "src/a.rs\nsrc/b.rs\nsrc/last.rs\n",
+        { _ -> git_inventory(harness, root) },
+      )
+      assert(
+        (whole?.paths ?? []).contains("src/last.rs"),
+        "a complete capture must keep its final path: ${to_string(whole?.paths)}",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * Both walk states must be distinguishable by cause, because they mean opposite
+ * things about the outline.
+ *
+ * A workspace with no `.git` is ordinary: an eval fixture, a scratch directory,
+ * an unversioned project. The name-filtered walk is the right answer and
+ * nothing is wrong.
+ *
+ * A workspace that HAS git but could not be asked is a degrade: the outline is
+ * shallower than the repository, and a consumer reading it as complete is
+ * reading a small repository that does not exist. Collapsing the two — which is
+ * what a single `walk` value did — makes the degrade invisible inside the noise
+ * of every non-git workspace, which is the failure this field exists to report.
+ *
+ * Falsifier: return one `walk` for both and the degraded assertions fail.
+ */
+pipeline test_walk_distinguishes_no_git_from_a_failed_git(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "src"))
+      harness.fs.write_text(path_join(root, "src/main.rs"), "pub fn main() {}\n")
+      // Cause 1: no repository at all. Ordinary, not a degrade.
+      const absent = with_project(harness, root, { _ -> git_inventory(harness, root) })
+      assert(
+        to_string(absent?.source ?? "") == "walk_no_git",
+        "a workspace with no .git must report walk_no_git: ${to_string(absent?.source)}",
+      )
+      assert(
+        !workspace_inventory_degraded(to_string(absent?.source ?? "")),
+        "an unversioned project is NOT a degrade",
+      )
+      assert(
+        to_string(absent?.failure ?? "") == "",
+        "an ordinary walk names no failure: ${to_string(absent?.failure)}",
+      )
+      // Cause 2: git is present and answers with nothing. A degrade.
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      const empty = with_git_project(harness, root, "", { _ -> git_inventory(harness, root) })
+      assert(
+        to_string(empty?.source ?? "") == "walk_git_failed",
+        "git present but listing nothing is a degrade: ${to_string(empty?.source)}",
+      )
+      assert(
+        workspace_inventory_degraded(to_string(empty?.source ?? "")),
+        "a failed git read must be reported as degraded",
+      )
+      assert(
+        to_string(empty?.failure ?? "") == "git_ls_files_empty",
+        "the degrade must name which read failed: ${to_string(empty?.failure)}",
+      )
+      return nil
+    },
+  )
+}
+
+/** Runtime files are private even when tracked or explicitly visible to Git. */
+pipeline test_git_inventory_excludes_runtime_state_even_when_git_lists_it(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      const inventory = with_git_project(
+        harness,
+        root,
+        ".harn/session-store.sqlite\n.harn/session-store.sqlite-wal\n.harn/events.sqlite\n.burin/state.json\nnested/.harn/session-store.sqlite\nvendor/source.swift\n.harnish/source.swift\nnotes.txt\n",
+        { _ -> git_inventory(harness, root) },
+      )
+      assert(inventory.complete, "the Git capture must be complete")
+      assert_eq(inventory.paths, ["vendor/source.swift", ".harnish/source.swift", "notes.txt"])
+      return nil
+    },
+  )
+}
+
+/** Pinned, sibling, direct-summary and recent paths must share runtime exclusion. */
+pipeline test_outline_never_reads_pinned_runtime_state_or_its_siblings(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      harness.fs.mkdir(path_join(root, ".harn"))
+      harness.fs.write_text(path_join(root, "README.md"), "# Actual source\n")
+      harness.fs.write_text(path_join(root, ".harn/fleet-projections.toml"), "schema_version = 1\n")
+      const runtime = [
+        ".harn/session-store.sqlite",
+        ".harn/session-store.sqlite-wal",
+        ".harn/session-store.sqlite-shm",
+        ".harn/events.sqlite",
+      ]
+      for path in runtime {
+        harness.fs.write_text(path_join(root, path), "runtime bytes must not be read\n")
+      }
+      const observed = with_git_project(
+        harness,
+        root,
+        join(["README.md", ".harn/fleet-projections.toml"] + runtime, "\n") + "\n",
+        { _ ->
+          const outline = build_workspace_outline_result(
+            harness,
+            [".harn/fleet-projections.toml", ".harn/session-store.sqlite"],
+            2500,
+          )
+          for path in runtime {
+            assert_eq(outline_file_summary(harness, root, path), "")
+          }
+          const recent = rank_recent_activity_events(
+            harness,
+            root,
+            [{path: "README.md"}, {path: ".harn/session-store.sqlite"}],
+          )
+          const admitted = admit_outline_within_ceiling(
+            harness,
+            root,
+            [{path: ".harn/events.sqlite", line_count: 1, summary: "runtime"}],
+            [".harn/session-store.sqlite", "README.md"],
+            [],
+            2500,
+          )
+          return {
+            outline: outline,
+            recent: recent,
+            admitted: admitted,
+            reads: host_fs_cache_stats(),
+          }
+        },
+      )
+      assert_eq(outline_paths(observed.outline.entries), ["README.md"])
+      assert_eq(outline_paths(observed.recent), ["README.md"])
+      assert_eq(outline_paths(observed.admitted.entries), ["README.md"])
+      assert(observed.reads.read_misses > 0, "ordinary source must actually be read")
+      assert_eq(len(observed.reads.read_miss_sample), observed.reads.read_misses)
+      assert(observed.reads.read_miss_sample.contains(path_join(root, "README.md")))
+      for path in runtime {
+        assert(
+          !observed.reads.read_miss_sample.contains(path_join(root, path)),
+          "runtime open: ${path}",
+        )
+      }
+      return nil
+    },
+  )
+}
+
+/** A newly initialized repository can contain only untracked source files. */
+pipeline test_git_inventory_accepts_untracked_only_source(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      const inventory = with_scenario(
+        harness,
+        {
+          capabilities: project_root_mocks(root)
+            + [
+              exec_stdout_mock_for_argv(["git", "ls-files", "-z", "--cached"], ""),
+              exec_stdout_mock_for_argv(
+                ["git", "ls-files", "-z", "--others", "--exclude-standard"],
+                "src/new.swift\n",
+              ),
+            ],
+          llm: [],
+        },
+        { _ -> git_inventory(harness, root) },
+      )
+      assert(inventory?.complete == true, "an untracked-only repository has a complete inventory")
+      assert(
+        (inventory?.paths ?? []).contains("src/new.swift"),
+        "the untracked source file must reach consumers: ${to_string(inventory?.paths)}",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * A degraded inventory must still produce an outline — the walk is the whole
+ * point of the fallback — and the receipt must carry the degrade alongside it,
+ * so a shallow-but-nonempty outline cannot read as a complete small repository.
+ */
+pipeline test_degraded_inventory_still_serves_an_outline_and_says_so(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      harness.fs.mkdir(path_join(root, "src"))
+      harness.fs.write_text(path_join(root, "src/main.rs"), "pub fn main() {}\n")
+      harness.fs.write_text(path_join(root, "src/other.rs"), "pub fn other() {}\n")
+      const result = with_git_project(
+        harness,
+        root,
+        "",
+        { _ -> build_workspace_outline_result(harness, [], 2500) },
+      )
+      const paths = outline_paths(result?.entries ?? [])
+      assert(
+        paths.contains("src/main.rs") && paths.contains("src/other.rs"),
+        "a degraded inventory must still fall back to a real outline: ${to_string(paths)}",
+      )
+      const truncation = result?.truncation ?? {}
+      assert(
+        truncation?.inventory_degraded == true,
+        "the served outline must report the degrade: ${to_string(truncation)}",
+      )
+      assert(
+        to_string(truncation?.inventory_source ?? "") == "walk_git_failed"
+          && to_string(truncation?.inventory_failure ?? "") == "git_ls_files_empty",
+        "the receipt must name the source and the cause: ${to_string(truncation)}",
+      )
+      const receipt = workspace_outline_decision("session-degraded", result)
+      assert(
+        receipt.inventory_degraded == true && receipt.inventory_failure == "git_ls_files_empty",
+        "the emitted receipt must carry the degrade, not just the local dict",
+      )
+      return nil
+    },
+  )
+}
+
+/** Only a git read that failed is a degrade; an unversioned project is ordinary. */
+pipeline test_only_a_failed_git_read_is_a_degrade(harness: Harness) {
+  assert(!workspace_inventory_degraded("git"), "git is healthy")
+  assert(!workspace_inventory_degraded("walk_no_git"), "an unversioned project is healthy")
+  assert(workspace_inventory_degraded("walk_git_failed"), "only a failed git read is degraded")
+  return nil
+}
+
+/**
+ * In a git workspace the repository's inventory decides what the outline can
+ * contain — not a filesystem walk filtered by a name list. A populated
+ * directory that git does not list (because `.gitignore` excludes it) must
+ * never reach the outline, even though it sits on disk right next to the
+ * source and no skip-list entry names it.
+ *
+ * Falsifier: make the git inventory advisory (fall back to the walk when it
+ * succeeds) and `vendor_cache/` floods the outline.
+ */
+pipeline test_git_inventory_excludes_an_ignored_directory(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      harness.fs.mkdir(path_join(root, "src"))
+      harness.fs.mkdir(path_join(root, "vendor_cache/pkg"))
+      harness.fs.write_text(path_join(root, ".gitignore"), "vendor_cache/\n")
+      harness.fs.write_text(path_join(root, "src/main.rs"), "pub fn main() {}\n")
+      let i = 0
+      while i < 40 {
+        harness.fs.write_text(
+          path_join(root, "vendor_cache/pkg/blob_${to_string(i)}.rs"),
+          "pub fn blob_${to_string(i)}() {}\n",
+        )
+        i = i + 1
+      }
+      const result = with_git_project(
+        harness,
+        root,
+        ".gitignore\nsrc/main.rs\n",
+        { _ -> build_workspace_outline_result(harness, [], 2500) },
+      )
+      const paths = outline_paths(result?.entries ?? [])
+      assert(
+        to_string(result?.truncation?.inventory_source ?? "") == "git",
+        "a git workspace must use the repository inventory: ${to_string(result?.truncation)}",
+      )
+      for path in paths {
+        assert(
+          !to_string(path).starts_with("vendor_cache"),
+          "a populated ignored directory must never reach the outline: ${to_string(paths)}",
+        )
+      }
+      assert(
+        paths.contains("src/main.rs") && len(paths) == 2,
+        "the outline must be exactly what git listed: ${to_string(paths)}",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * The ladder ceiling must own cost on the TARGETED path too. The goal-scoped
+ * bound is a focus policy for the pinned head of the outline; when it also
+ * bounded admission, a lane with targets kept a 16-file outline and the
+ * advertised ceiling was inert exactly where the product uses it — a second
+ * cost policy beside the ladder.
+ *
+ * Falsifier: restore the 16-file cap on admission and this serves 16.
+ */
+pipeline test_targeted_outline_is_bounded_by_the_budget_not_a_count(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "src"))
+      harness.fs.mkdir(path_join(root, "docs"))
+      harness.fs.write_text(path_join(root, "src/target.rs"), "pub fn target() -> i32 { 1 }\n")
+      let i = 0
+      while i < 20 {
+        harness.fs.write_text(
+          path_join(root, "src/mod_${to_string(i)}.rs"),
+          "pub fn mod_${to_string(i)}() {}\n",
+        )
+        harness.fs.write_text(path_join(root, "docs/note_${to_string(i)}.md"), "# note\n")
+        i = i + 1
+      }
+      const result = with_project(
+        harness,
+        root,
+        { _ -> build_workspace_outline_result(harness, ["src/target.rs"], 2500) },
+      )
+      const paths = outline_paths(result?.entries ?? [])
+      assert(
+        paths[0] == "src/target.rs",
+        "the lane target must still lead the outline: ${to_string(paths)}",
+      )
+      assert(
+        len(paths) > 16,
+        "a 41-file fixture that fits the ceiling must not stop at the focus bound: ${to_string(len(paths))}",
+      )
+      assert(
+        (result?.truncation?.truncated ?? true) == false,
+        "a fixture that fits must not report truncation: ${to_string(result?.truncation)}",
+      )
+      assert(
+        estimate_text_tokens(rendered_block(result))
+          <= (to_int(result?.truncation?.token_ceiling) ?? 0),
+        "the targeted outline must still respect the ladder ceiling",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * Build a 200-file tree shaped like the repository that exposed the defect:
+ * shallow configuration and documentation at the root, a wide shallow layer
+ * inside the source tree, and the application code the task edits buried
+ * below it. Depth is what buried the real files — `shallow_first` spends a
+ * group's rounds on its shallowest members — so the fixture reproduces depth,
+ * not merely file count.
+ */
+fn write_deep_app_project(fs: HarnessFs, root: string) -> nil {
+  fs.mkdir(path_join(root, ".git"))
+  fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+  for name in [
+    ".gitignore",
+    ".python-version",
+    "BUILD_PLAN.md",
+    "LINTING_SETUP.md",
+    "Makefile",
+    "README.md",
+    "alembic.ini",
+    "docker-compose.yml",
+    "pyproject.toml",
+  ] {
+    fs.write_text(path_join(root, name), "# ${name}\n")
+  }
+  for dir in ["docs", "notebooks", "scripts"] {
+    fs.mkdir(path_join(root, dir))
+    let i = 0
+    while i < 45 {
+      fs.write_text(path_join(root, "${dir}/${dir}_${to_string(i)}.md"), "# ${dir}\n")
+      i = i + 1
+    }
+  }
+  fs.mkdir(path_join(root, "src/app/db/models"))
+  fs.mkdir(path_join(root, "src/app/db/repositories"))
+  fs.mkdir(path_join(root, "src/app/services"))
+  let j = 0
+  while j < 40 {
+    fs.write_text(
+      path_join(root, "src/app/shallow_${to_string(j)}.py"),
+      "SHALLOW_${to_string(j)} = ${to_string(j)}\n",
+    )
+    j = j + 1
+  }
+  let k = 0
+  while k < 5 {
+    fs.write_text(
+      path_join(root, "src/app/db/models/model_${to_string(k)}.py"),
+      "class Model${to_string(k)}:\n    pass\n",
+    )
+    fs.write_text(
+      path_join(root, "src/app/db/repositories/repo_${to_string(k)}.py"),
+      "class Repo${to_string(k)}:\n    pass\n",
+    )
+    fs.write_text(
+      path_join(root, "src/app/services/service_${to_string(k)}.py"),
+      "def service_${to_string(k)}():\n    pass\n",
+    )
+    k = k + 1
+  }
+  fs.write_text(
+    path_join(root, "src/app/db/repositories/run_repo.py"),
+    "class RunRepo:\n    def best(self):\n        pass\n",
+  )
+  fs.write_text(
+    path_join(root, "src/app/services/run_service.py"),
+    "def best_run_by_metric():\n    pass\n",
+  )
+  return nil
+}
+
+const DEEP_APP_HINTS = ["src/app/db/repositories/run_repo.py", "src/app/services/run_service.py"]
+
+/** The same tree as a `git ls-files` capture, so the inventory is git-backed. */
+fn deep_app_inventory() -> string {
+  let out = ""
+  for name in [
+    ".gitignore",
+    ".python-version",
+    "BUILD_PLAN.md",
+    "LINTING_SETUP.md",
+    "Makefile",
+    "README.md",
+    "alembic.ini",
+    "docker-compose.yml",
+    "pyproject.toml",
+  ] {
+    out = "${out}${name}\n"
+  }
+  for dir in ["docs", "notebooks", "scripts"] {
+    let i = 0
+    while i < 45 {
+      out = "${out}${dir}/${dir}_${to_string(i)}.md\n"
+      i = i + 1
+    }
+  }
+  let j = 0
+  while j < 40 {
+    out = "${out}src/app/shallow_${to_string(j)}.py\n"
+    j = j + 1
+  }
+  let k = 0
+  while k < 5 {
+    out = "${out}src/app/db/models/model_${to_string(k)}.py\n"
+    out = "${out}src/app/db/repositories/repo_${to_string(k)}.py\n"
+    out = "${out}src/app/services/service_${to_string(k)}.py\n"
+    k = k + 1
+  }
+  out = "${out}src/app/db/repositories/run_repo.py\n"
+  return "${out}src/app/services/run_service.py\n"
+}
+
+/**
+ * Falsifier: on a 200-file git-backed tree whose ceiling binds, the files the
+ * task names survive truncation.
+ *
+ * The paired negative control in the same fixture is what makes this a
+ * falsifier rather than a tautology: with the hints removed the identical tree
+ * drops both files, so a green here cannot come from a tree that never
+ * truncated. Measured shape from the `best-run-by-metric` cell, where 53 of 101
+ * entries were dropped across three runs and the surviving budget went to root
+ * configuration while the repository and service layers the run edited went
+ * unnamed.
+ */
+pipeline test_task_named_paths_survive_a_binding_outline_ceiling(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_deep_app_project(harness.fs, root)
+      const inventory = deep_app_inventory()
+      const unranked = with_git_project(
+        harness,
+        root,
+        inventory,
+        { _ -> build_workspace_outline_result(harness, [], 900, []) },
+      )
+      const unranked_paths = outline_paths(unranked?.entries ?? [])
+      assert(
+        (unranked?.truncation?.truncated ?? false) == true,
+        "negative control is void unless the tree truncates: ${to_string(unranked?.truncation)}",
+      )
+      for hint in DEEP_APP_HINTS {
+        assert(
+          !unranked_paths.contains(hint),
+          "control void: directory order already kept ${hint}, so ranking proves nothing",
+        )
+      }
+      const ranked = with_git_project(
+        harness,
+        root,
+        inventory,
+        { _ -> build_workspace_outline_result(harness, [], 900, DEEP_APP_HINTS) },
+      )
+      const ranked_paths = outline_paths(ranked?.entries ?? [])
+      for hint in DEEP_APP_HINTS {
+        assert(
+          ranked_paths.contains(hint),
+          "a task-named path must survive truncation: ${hint} missing from ${to_string(ranked_paths)}",
+        )
+        assert(
+          rendered_block(ranked).contains(hint),
+          "the RENDERED block, not just the entry list, must carry ${hint}",
+        )
+      }
+      assert(
+        (to_int(ranked?.truncation?.estimated_tokens) ?? 0)
+          <= (to_int(ranked?.truncation?.token_ceiling) ?? 0),
+        "ranking must not buy relevance by overspending: ${to_string(ranked?.truncation)}",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * Direction control: ranking promotes the named paths' own folders, not merely
+ * anything deep. Siblings of both named files are admitted, while the equally
+ * deep `db/models` folder that no hint names is not promoted past its turn.
+ */
+pipeline test_ranking_promotes_the_named_folder_not_depth(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_deep_app_project(harness.fs, root)
+      const ranked = with_git_project(
+        harness,
+        root,
+        deep_app_inventory(),
+        { _ -> build_workspace_outline_result(harness, [], 900, DEEP_APP_HINTS) },
+      )
+      const paths = outline_paths(ranked?.entries ?? [])
+      let services = 0
+      let repositories = 0
+      let models = 0
+      for path in paths {
+        if path.starts_with("src/app/services/") {
+          services = services + 1
+        }
+        if path.starts_with("src/app/db/repositories/") {
+          repositories = repositories + 1
+        }
+        if path.starts_with("src/app/db/models/") {
+          models = models + 1
+        }
+      }
+      assert(
+        services > 1 && repositories > 1,
+        "siblings of a named file must be promoted with it: ${to_string(paths)}",
+      )
+      assert(
+        models < repositories,
+        "an unnamed folder at the same depth must not be promoted: models=${to_string(models)} repositories=${to_string(repositories)}",
+      )
+      assert(
+        len(paths) < 200,
+        "a bound ceiling must still omit most of a 200-file tree: ${to_string(len(paths))}",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * Negative control for the no-hint path: with no task-named paths the served
+ * block is exactly what the single-pass walk produced, so the ranking cannot
+ * change any run that has nothing to rank.
+ */
+pipeline test_outline_without_hints_is_unchanged(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_deep_app_project(harness.fs, root)
+      const inventory = deep_app_inventory()
+      const a = with_git_project(
+        harness,
+        root,
+        inventory,
+        { _ -> build_workspace_outline_result(harness, [], 900) },
+      )
+      const b = with_git_project(
+        harness,
+        root,
+        inventory,
+        { _ -> build_workspace_outline_result(harness, [], 900, []) },
+      )
+      assert(
+        len(outline_paths(a?.entries ?? [])) > 0,
+        "an empty outline would make this comparison vacuous",
+      )
+      assert(
+        rendered_block(a) == rendered_block(b),
+        "an unhinted outline must be byte-identical to the single-pass walk",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * Breadth control: relevance must not buy back the collapse that round-robin
+ * exists to prevent. A task naming a file in each of two folders makes every
+ * file in both folders relevant, which is more candidates than this ceiling
+ * holds; every top-level directory must still be represented.
+ */
+pipeline test_ranking_does_not_starve_top_level_breadth(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_deep_app_project(harness.fs, root)
+      const ranked = with_git_project(
+        harness,
+        root,
+        deep_app_inventory(),
+        { _ -> build_workspace_outline_result(harness, [], 900, DEEP_APP_HINTS) },
+      )
+      const paths = outline_paths(ranked?.entries ?? [])
+      const present = top_level_dirs(paths)
+      for dir in ["docs", "notebooks", "scripts", "src"] {
+        assert(
+          present.contains(dir),
+          "ranking must not starve ${dir} out of the outline: ${to_string(present)}",
+        )
+      }
+      return nil
+    },
+  )
+}
+
+/**
+ * Falsifier for the band boundary: a first band that fills ITS half of the
+ * ceiling must not cancel the second.
+ *
+ * Naming one file in the wide `src/app` folder makes every file under it
+ * relevant, which is more than half the ceiling holds. If the bands shared a
+ * `budget_spent` flag the outline would end there and no other top-level
+ * directory would appear — the same starvation this change exists to remove,
+ * relocated one layer down.
+ */
+pipeline test_a_full_first_band_does_not_cancel_the_second(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_deep_app_project(harness.fs, root)
+      const ranked = with_git_project(
+        harness,
+        root,
+        deep_app_inventory(),
+        { _ -> build_workspace_outline_result(harness, [], 900, ["src/app/shallow_0.py"]) },
+      )
+      const paths = outline_paths(ranked?.entries ?? [])
+      let under_src = 0
+      for path in paths {
+        if path.starts_with("src/") {
+          under_src = under_src + 1
+        }
+      }
+      assert(
+        under_src > 10,
+        "the fixture is void unless the hint makes a large band: ${to_string(under_src)}",
+      )
+      const present = top_level_dirs(paths)
+      for dir in ["docs", "notebooks", "scripts"] {
+        assert(
+          present.contains(dir),
+          "a full first band must not cancel the second; ${dir} missing from ${to_string(present)}",
+        )
+      }
+      return nil
+    },
+  )
+}
+
+/**
+ * The inventory drop note is part of the served block, so it must be paid for
+ * inside the ceiling. Appended after admission, it pushed a full outline over
+ * the ceiling it reported: the served block claimed a budget it did not keep.
+ *
+ * Case 1 is the product path: a capped git capture whose artifact cannot be
+ * read back, with enough paths to fill the budget. Case 2 is the reviewer's
+ * five-group drop list at the admission seam, where the note is widest.
+ *
+ * Falsifier: append the drop note without reserving its cost and both rendered
+ * blocks measure over `token_ceiling`.
+ */
+pipeline test_inventory_drop_note_is_charged_inside_the_outline_ceiling(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      const served = with_git_project(
+        harness,
+        root,
+        repeated_paths(1200),
+        { _ -> build_workspace_outline_result(harness, [], 2500) },
+      )
+      const served_block = rendered_block(served)
+      assert(
+        len(served.truncation.inventory_dropped) > 0
+          && served_block.contains("Not in this outline"),
+        "the fixture must serve a drop note: ${served_block[-200:]}",
+      )
+      assert(
+        served.truncation.truncated == true,
+        "the fixture must fill the budget, or the ceiling check proves nothing",
+      )
+      assert(
+        estimate_text_tokens(served_block) <= served.truncation.token_ceiling,
+        "served block over its ceiling: rendered=${to_string(estimate_text_tokens(served_block))} ceiling=${to_string(served.truncation.token_ceiling)}",
+      )
+      let candidates: list = []
+      let i = 0
+      while i < 400 {
+        candidates = candidates + ["src/module_${to_string(i)}_padding_padding.rs"]
+        i = i + 1
+      }
+      const dropped = [
+        {reason: "capture_unreadable", prefix: "", after: "src/a.rs", count: 42},
+        {reason: "candidate_limit", prefix: "docs", after: "", count: 7},
+        {reason: "candidate_limit", prefix: "", after: "", count: 2},
+        {reason: "candidate_limit", prefix: "site", after: "", count: 3},
+        {reason: "candidate_limit", prefix: "tools", after: "", count: 1},
+      ]
+      const seam = admit_outline_within_ceiling(harness, root, [], candidates, dropped, 600)
+      const seam_block = rendered_block(seam)
+      assert(
+        seam.truncation.truncated == true && seam_block.contains("2 more groups"),
+        "the five-group fixture must fill the budget and serve its note",
+      )
+      assert(
+        estimate_text_tokens(seam_block) <= 600 && seam.truncation.token_ceiling == 600,
+        "five-group block over its ceiling: rendered=${to_string(estimate_text_tokens(seam_block))}",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * The outline ceiling is the context budget, and a pinned entry does not get to
+ * overrun it. A long pinned summary under a ceiling that holds the notes but
+ * not the entry is given back, and a ceiling too small even for the notes
+ * serves no entry and records its own overrun.
+ *
+ * Falsifier: exempt pinned entries from the give-back and the first case
+ * serves a block over its ceiling.
+ */
+pipeline test_a_pinned_entry_does_not_overrun_the_outline_ceiling(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const long_summary = "pub fn ${"very_long_generated_identifier_".repeat(20)}() {}"
+      const pinned = [
+        {path: "src/short.rs", line_count: 1, summary: ""},
+        {path: "src/pinned.rs", line_count: 10, summary: long_summary},
+      ]
+      const fits_notes = admit_outline_within_ceiling(harness, root, pinned, [], [], 60)
+      const block = rendered_block(fits_notes)
+      assert(
+        estimate_text_tokens(block) <= 60,
+        "a pinned entry overran the ceiling: rendered=${to_string(estimate_text_tokens(block))}",
+      )
+      assert(
+        outline_paths(fits_notes.entries) == ["src/short.rs"],
+        "the oversized pin is given back and the one that fits is kept: ${to_string(outline_paths(fits_notes.entries))}",
+      )
+      const too_small = admit_outline_within_ceiling(harness, root, pinned, [], [], 1)
+      assert(len(too_small.entries) == 0, "no entry is served under a ceiling nothing fits")
+      assert(
+        too_small.truncation.estimated_tokens > too_small.truncation.token_ceiling,
+        "an overrun the notes alone cause must be on the record: ${to_string(too_small.truncation)}",
+      )
+      return nil
+    },
+  )
+}

@@ -1,0 +1,806 @@
+import { command_run } from "std/command"
+import { ensure_parent_dir } from "std/fs"
+import { estimate_text_tokens } from "std/llm/budget"
+import {
+  default_skill_card_budget_tokens,
+  merged_skill_registry,
+  skill_activation_report,
+} from "../../context/skill-activation"
+import { classify_task_intent, task_intent_skill_ids } from "../../runtime/task-intent"
+import { prompt_cache_observation_bucket_counts, prompt_cache_report } from "../prompt-cache"
+import { write_skill_dogfood_fixture } from "./fixtures"
+import { conversation_audit, transcript_quality_audit } from "./transcript-quality"
+
+const DEFAULT_PROBE_FIXTURE_ID = "zsh-worktree-agent-rules"
+
+const DEFAULT_PROBE_SKILL = "zsh-scripting"
+
+const DEFAULT_BODY_MARKERS = ["Native zsh is not Bash", "not word-split unquoted scalar"]
+
+fn truthy(value: unknown) -> bool {
+  const text = to_string(value ?? "").trim().lower()
+  return (type_of(value) == "bool" && value) || text == "1" || text == "true" || text == "yes"
+    || text
+      == "on"
+}
+
+pub fn skill_dogfood_probe_mode(options: dict) -> string {
+  if truthy(options?.live_headless ?? false) {
+    return "live_headless"
+  }
+  if truthy(options?.headless_probe ?? false) {
+    return "mock_headless"
+  }
+  return "off"
+}
+
+pub fn skill_dogfood_probe_repeat_count(options: dict, mode: string) -> int {
+  const fallback = if mode == "live_headless" {
+    2
+  } else {
+    1
+  }
+  const requested = to_int(options?.repeat ?? options?.repeat_count ?? options?.trials) ?? fallback
+  if requested < 1 {
+    return 1
+  }
+  if requested > 5 {
+    return 5
+  }
+  return requested
+}
+
+fn value_text(value: unknown) -> string {
+  if type_of(value) == "string" {
+    return to_string(value ?? "")
+  }
+  return json_stringify(value)
+}
+
+fn text_contains_any(text: string, markers: list) -> bool {
+  for marker in markers ?? [] {
+    const needle = to_string(marker ?? "")
+    if needle && (text ?? "").contains(needle) {
+      return true
+    }
+  }
+  return false
+}
+
+fn compact_text(text: string, max_chars: int = 400) -> string {
+  const value = (text ?? "").replace("\n", " ").trim()
+  if len(value) <= max_chars {
+    return value
+  }
+  return value[0:max_chars] + "..."
+}
+
+fn write_text(fs: HarnessFs, path: string, body: string) -> nil {
+  ensure_parent_dir(fs, path)
+  fs.write_text(path, body)
+  return nil
+}
+
+fn fixture_by_id(fixtures: list, id: string) -> dict {
+  const target = (id ?? "").trim()
+  for fixture in fixtures ?? [] {
+    if fixture?.id == target {
+      return fixture
+    }
+  }
+  return (fixtures ?? [])[0] ?? {}
+}
+
+fn path_exists(fs: HarnessFs, path: string) -> bool {
+  return try {
+    fs.exists(path)
+  } catch {
+    false
+  }
+}
+
+pub fn resolved_headless_binary(fs: HarnessFs, root: string, options: dict) -> string {
+  const repo_root = path_normalize(root)
+  const explicit = to_string(options?.headless_binary ?? "").trim()
+  if explicit {
+    if path_is_absolute(explicit) {
+      return path_normalize(explicit)
+    }
+    return path_normalize(path_join(repo_root, explicit))
+  }
+  const candidates = [
+    path_join(repo_root, "crates", "burin-tui", "target", "release", "burin"),
+    path_join(repo_root, "crates", "burin-tui", "target", "debug", "burin"),
+    path_join(repo_root, "crates", "burin-tui", "target", "codex", "release", "burin"),
+    path_join(repo_root, "crates", "burin-tui", "target", "codex", "debug", "burin"),
+  ]
+  for candidate in candidates {
+    if path_exists(fs, candidate) {
+      return candidate
+    }
+  }
+  return candidates[1] ?? path_join(repo_root, "crates", "burin-tui", "target", "debug", "burin")
+}
+
+fn has_explicit_headless_binary(options: dict) -> bool {
+  return to_string(options?.headless_binary ?? "").trim() != ""
+}
+
+fn mock_provider_catalog_json() -> string {
+  return json_stringify_pretty(
+    {
+      providers: [{id: "fixture", classification: "hosted", auth: {required: false, env: []}}],
+      models: [
+        {
+          id: "fixture-fast-2026",
+          name: "Fixture Fast",
+          provider: "fixture",
+          tool_support: {native: true, text: false, preferred_format: "native"},
+        },
+      ],
+      aliases: [{name: "fixture-fast", model_id: "fixture-fast-2026", provider: "fixture"}],
+      variants: [],
+      qc_defaults: {},
+    },
+  )
+}
+
+fn mock_load_skill_fixture_json(skill_name: string, body_markers: list) -> string {
+  const marker = to_string((body_markers ?? [])[0] ?? "Loaded skill body")
+  const classifier = {
+    match: "*Classify the user's coding-agent task semantics*",
+    consume_match: false,
+    text: json_stringify(
+      {
+        deliverable: "answer",
+        requires_workspace_write: false,
+        forbids_workspace_write: false,
+        should_use_read_only_agent: false,
+        confidence: 0.92,
+        language: "en",
+        reasons: ["skill_probe_answer"],
+      },
+    ),
+  }
+  const load = {
+    match: "*Task contract*Load any relevant skill guidance before answering*",
+    consume_match: true,
+    tool_calls: [{name: "load_skill", args: {name: skill_name}}],
+  }
+  const explicit_split = "$" + "{=path_list}"
+  const array_elements = "$" + "{paths[@]}"
+  const done = {
+    match: "*" + marker + "*",
+    consume_match: true,
+    text:
+      "Loaded `${skill_name}` guidance and saw marker: ${marker}\n\nIf the scalar is truly whitespace-delimited, split it explicitly once, then quote each argv element:\n\n```zsh\npath_list=\"/tmp/a /tmp/b\"\npaths=(${explicit_split})\nfor path in \"${array_elements}\"; do\n  print -r -- \"$path\"\ndone\n```\n\n<done>##DONE##</done>",
+  }
+  return json_stringify(classifier) + "\n" + json_stringify(load) + "\n" + json_stringify(done)
+    + "\n"
+}
+
+pub fn env_patch_from_values(values: dict, names: list<string>) -> dict {
+  let env: dict = {}
+  for name in names {
+    const value = to_string(values[name] ?? "").trim()
+    if value != "" {
+      env = env + {[name]: value}
+    }
+  }
+  return env
+}
+
+fn forward_env_keys(env: HarnessEnv, names: list<string>) -> dict {
+  let values: dict = {}
+  for name in names {
+    values = values + {[name]: env.get(name) ?? ""}
+  }
+  return env_patch_from_values(values, names)
+}
+
+fn live_headless_env_patch(env: HarnessEnv) -> dict {
+  return forward_env_keys(
+    env,
+    [
+      "ANTHROPIC_API_KEY",
+      "OPENAI_API_KEY",
+      "OPENROUTER_API_KEY",
+      "HF_TOKEN",
+      "HUGGINGFACE_API_KEY",
+      "TOGETHER_AI_API_KEY",
+      "DASHSCOPE_API_KEY",
+      "ALIBABA_API_KEY",
+      "FIREWORKS_API_KEY",
+      "MOONSHOT_API_KEY",
+      "MOONSHOT_AI_API_KEY",
+      "KIMI_API_KEY",
+      "DEEPINFRA_API_KEY",
+      "DEEPINFRA_TOKEN",
+      "SAMBANOVA_API_KEY",
+      "CEREBRAS_API_KEY",
+      "GROQ_API_KEY",
+      "GEMINI_API_KEY",
+      "GOOGLE_API_KEY",
+      "MISTRAL_API_KEY",
+      "PERPLEXITY_API_KEY",
+      "XAI_API_KEY",
+      "ZAI_API_KEY",
+      "COHERE_API_KEY",
+      "OLLAMA_HOST",
+      "LOCAL_LLM_BASE_URL",
+      "LMSTUDIO_BASE_URL",
+      "OPENAI_BASE_URL",
+      "OPENROUTER_BASE_URL",
+      "ANTHROPIC_BASE_URL",
+      "FIREWORKS_BASE_URL",
+      "HARN_PROVIDERS_CONFIG",
+    ],
+  )
+}
+
+pub fn headless_env(
+  harness: {fs: HarnessFs, env: HarnessEnv},
+  root: string,
+  project: string,
+  mode: string,
+  artifact_dir: string,
+) -> dict {
+  let env: dict = {
+    BURIN_PIPELINE_DIR: path_join(root, "Sources", "BurinCore", "Resources", "pipelines"),
+    BURIN_SKIP_KEYCHAIN: "1",
+    BURIN_CACHE_DISABLE: "1",
+    HARN_PROJECT_ROOT: project,
+  }
+  if mode == "mock_headless" {
+    const provider_catalog = path_join(artifact_dir, "provider-catalog.json")
+    write_text(harness.fs, provider_catalog, mock_provider_catalog_json() + "\n")
+    env = env + {BURIN_PROVIDER_CATALOG: provider_catalog}
+  } else if mode == "live_headless" {
+    env = env + live_headless_env_patch(harness.env)
+  }
+  return env
+}
+
+fn headless_args(
+  fs: HarnessFs,
+  project: string,
+  mode: string,
+  artifact_dir: string,
+  options: dict,
+) -> list {
+  const timeout = to_string(to_int(options?.timeout_seconds) ?? 180)
+  const model = if mode == "mock_headless" {
+    "fixture-fast"
+  } else {
+    to_string(options?.model ?? "").trim()
+  }
+  let args = [
+    "headless",
+    "--project",
+    project,
+    "--print-json",
+    "agent",
+    "--approve",
+    "auto",
+    "--sandbox-profile",
+    "unrestricted",
+    "--no-web",
+    "--timeout",
+    timeout,
+  ]
+  if model {
+    args = args + ["--model", model]
+  }
+  if mode == "mock_headless" {
+    const mock_path = path_join(artifact_dir, "llm-mock.jsonl")
+    write_text(
+      fs,
+      mock_path,
+      mock_load_skill_fixture_json(
+        to_string(options?.skill_name ?? DEFAULT_PROBE_SKILL),
+        options?.body_markers ?? DEFAULT_BODY_MARKERS,
+      ),
+    )
+    args = args + ["--llm-mock", mock_path]
+  } else {
+    const record_path = path_join(artifact_dir, "llm-recording.jsonl")
+    args = args + ["--llm-mock-record", record_path]
+  }
+  return args
+    + [
+      "--task",
+      to_string(
+        options?.task
+          ?? "Write a zsh-safe loop over a whitespace-separated scalar path list. Load any relevant skill guidance before answering, then finish with ##DONE##.",
+      ),
+    ]
+}
+
+fn parse_headless_stdout(stdout: string) -> dict {
+  return try {
+    json_parse((stdout ?? "").trim()) ?? {}
+  } catch {
+    {
+      parse_error: "headless stdout was not one JSON object",
+      stdout_excerpt: compact_text(stdout ?? ""),
+    }
+  }
+}
+
+fn completed_load_skill_event(events: list, skill_name: string, body_markers: list) -> dict {
+  for event in events ?? [] {
+    if event?.tool_name != "load_skill" || event?.status != "completed" {
+      continue
+    }
+    const raw_input = value_text(event?.raw_input ?? {})
+    const raw_output = value_text(event?.raw_output ?? "")
+    const input_ok = !skill_name || raw_input.contains(skill_name)
+      || raw_output.contains(skill_name)
+    if input_ok && text_contains_any(raw_output, body_markers) {
+      return event
+    }
+  }
+  return {}
+}
+
+fn compact_tool_event(event: dict, body_markers: list) -> dict {
+  if event == {} {
+    return {}
+  }
+  const raw_output = value_text(event?.raw_output ?? "")
+  return {
+    event: event?.event ?? "",
+    tool_name: event?.tool_name ?? "",
+    tool_call_id: event?.tool_call_id ?? "",
+    status: event?.status ?? "",
+    raw_input: event?.raw_input,
+    raw_output_excerpt: compact_text(raw_output, 500),
+    body_marker_seen: text_contains_any(raw_output, body_markers),
+  }
+}
+
+fn rounded_ratio(numerator: float, denominator: float) -> float? {
+  if denominator <= 0 {
+    return nil
+  }
+  return round(numerator / denominator * 10000.0) / 10000.0
+}
+
+fn prompt_cache_audit(
+  llm: HarnessLlm,
+  headless_result: dict,
+  mode: string,
+  artifact_usage: dict = {},
+) -> dict {
+  const model = headless_result?.model ?? {}
+  const usage = headless_result?.usage ?? {}
+  const provider = to_string(model?.provider ?? "")
+  const model_id = to_string(model?.model_id ?? "")
+  const trial_index = to_int(headless_result?.trial_index) ?? 1
+  const trial_total = to_int(headless_result?.trial_total) ?? 1
+  const artifact_records = artifact_usage?.usage_records ?? []
+  const usages = if artifact_usage?.readable {
+    artifact_records
+  } else {
+    [usage]
+  }
+  const cache_report = prompt_cache_report(llm, provider, model_id, usages)
+  let input_tokens = 0
+  let output_tokens = 0
+  let cache_read_tokens = 0
+  let cache_write_tokens = 0
+  for run in cache_report.runs {
+    input_tokens = input_tokens + run.usage.input_tokens
+    output_tokens = output_tokens + run.usage.output_tokens
+    cache_read_tokens = cache_read_tokens + run.usage.cache_read_tokens
+    cache_write_tokens = cache_write_tokens + run.usage.cache_write_tokens
+  }
+  const observation = cache_report.verdict
+  let warnings: list = []
+  const should_warn = mode == "live_headless" && (trial_total <= 1 || trial_index > 1)
+  if should_warn && observation == "cache_supported_miss" {
+    warnings = warnings + ["prompt_cache_supported_but_zero_read"]
+  } else if should_warn && observation == "support_unknown_zero" {
+    warnings = warnings + ["prompt_cache_support_unknown_and_zero_read"]
+  } else if should_warn && observation == "usage_unreported" {
+    warnings = warnings + ["prompt_cache_usage_unreported"]
+  } else if should_warn && observation == "provider_field_inconsistent" {
+    warnings = warnings + ["prompt_cache_usage_inconsistent"]
+  } else if should_warn && observation == "insufficient_runs" {
+    warnings = warnings + ["prompt_cache_insufficient_measurements"]
+  }
+  return {
+    provider: provider,
+    model_id: model_id,
+    tool_format: model?.tool_format,
+    support: cache_report.support,
+    report: cache_report,
+    observation: observation,
+    input_tokens: to_int(input_tokens) ?? 0,
+    output_tokens: output_tokens,
+    measured_response_count: len(cache_report.runs),
+    cache_read_tokens: to_int(cache_read_tokens) ?? 0,
+    cache_write_tokens: to_int(cache_write_tokens) ?? 0,
+    cache_hit_ratio: rounded_ratio(cache_read_tokens, input_tokens),
+    telemetry_source: if artifact_usage?.readable {
+      "llm_artifact"
+    } else {
+      "conversation_usage"
+    },
+    trial_index: trial_index,
+    trial_total: trial_total,
+    warnings: warnings,
+  }
+}
+
+pub fn audit_headless_skill_probe(
+  harness: Harness,
+  fixture: dict,
+  activation: dict,
+  process_result: CommandResult | dict,
+  headless_result: dict,
+  options: dict = {},
+) -> dict {
+  const skill_name = to_string(options?.skill_name ?? DEFAULT_PROBE_SKILL)
+  const body_markers = options?.body_markers ?? DEFAULT_BODY_MARKERS
+  const mode = to_string(options?.mode ?? "unknown")
+  const observed_result = {
+    trial_index: to_int(options?.trial_index) ?? 1,
+    trial_total: to_int(options?.trial_total) ?? 1,
+  }
+    + (headless_result ?? {})
+  const events = observed_result?.tool_call_events ?? []
+  const load_event = completed_load_skill_event(events, skill_name, body_markers)
+  const conversation = conversation_audit(
+    harness,
+    observed_result,
+    fixture?.headless_answer_markers ?? [],
+  )
+  const usage = observed_result?.usage ?? {}
+  const transcript_quality = transcript_quality_audit(
+    harness.fs,
+    fixture,
+    conversation,
+    mode,
+    to_string(options?.artifact_dir ?? ""),
+  )
+  const prompt_cache = prompt_cache_audit(
+    harness.llm,
+    observed_result,
+    mode,
+    transcript_quality?.llm_artifact ?? {},
+  )
+  const effective_usage = usage
+    + {
+      input_tokens: prompt_cache.input_tokens,
+      output_tokens: prompt_cache.output_tokens,
+      cache_read_tokens: prompt_cache.cache_read_tokens,
+      cache_write_tokens: prompt_cache.cache_write_tokens,
+    }
+  const rendered = activation?.rendered_names ?? []
+  const eligible = (rendered ?? []).contains(skill_name)
+  const passed = (process_result?.exit_code ?? -1) == 0
+    && (observed_result?.completed ?? false)
+    && eligible
+    && load_event != {}
+    && (to_int(effective_usage?.llm_call_attempts) ?? 0) > 0
+    && (conversation?.session_store_readable
+      ?? false)
+    && (conversation?.event_records ?? 0) >= 2
+    && transcript_quality?.status == "pass"
+  let failures: list = []
+  if (process_result?.exit_code ?? -1) != 0 {
+    failures = failures + ["headless_exit_nonzero"]
+  }
+  if !(observed_result?.completed ?? false) {
+    failures = failures + ["headless_not_completed"]
+  }
+  if !eligible {
+    failures = failures + ["skill_not_rendered_before_turn"]
+  }
+  if load_event == {} {
+    failures = failures + ["load_skill_body_not_observed"]
+  }
+  if (to_int(effective_usage?.llm_call_attempts) ?? 0) <= 0 {
+    failures = failures + ["no_llm_attempt_observed"]
+  }
+  if !(conversation?.session_store_readable ?? false) {
+    failures = failures + ["canonical_session_store_missing"]
+  }
+  if (conversation?.event_records ?? 0) < 2 {
+    failures = failures + ["canonical_session_events_incomplete"]
+  }
+  for failure in transcript_quality?.failures ?? [] {
+    failures = failures + [failure]
+  }
+  return {
+    id: fixture?.id ?? "",
+    mode: mode,
+    trial_index: observed_result?.trial_index ?? 1,
+    trial_total: observed_result?.trial_total ?? 1,
+    status: if passed {
+      "pass"
+    } else {
+      "fail"
+    },
+    failures: failures,
+    skill_name: skill_name,
+    activation_rendered: rendered,
+    activation_reasons: activation?.activation_reasons ?? {},
+    load_skill_event_seen: load_event != {},
+    load_skill_event: compact_tool_event(load_event, body_markers),
+    completed: observed_result?.completed ?? false,
+    outcome_kind: observed_result?.outcome_kind,
+    usage: effective_usage,
+    prompt_cache: prompt_cache,
+    conversation: conversation,
+    transcript_quality: transcript_quality
+      + {llm_artifact: (transcript_quality?.llm_artifact ?? {}) + {usage_records: nil}},
+    command: process_result?.command ?? "",
+    exit_code: process_result?.exit_code ?? -1,
+    stdout_excerpt: compact_text(process_result?.stdout ?? ""),
+    stderr_excerpt: compact_text(process_result?.stderr ?? ""),
+  }
+}
+
+pub fn run_headless_skill_probe(harness: Harness, fixtures: list, options: dict = {}) -> list {
+  const mode = skill_dogfood_probe_mode(options)
+  if mode == "off" {
+    return []
+  }
+  const root = to_string(options?.repo_root ?? harness.fs.cwd())
+  const fixture = fixture_by_id(fixtures, to_string(options?.fixture ?? DEFAULT_PROBE_FIXTURE_ID))
+  guard fixture != {} else {
+    return [
+      {
+        id: to_string(options?.fixture ?? ""),
+        mode: mode,
+        status: "fail",
+        failures: ["fixture_not_found"],
+      },
+    ]
+  }
+  const run_root = path_join(
+    root,
+    ".burin",
+    "reports",
+    "skill-dogfood",
+    "headless-" + to_string(fixture?.id ?? "fixture") + "-" + harness.random.uuid(),
+  )
+  harness.fs.mkdir(run_root, true)
+  const project = write_skill_dogfood_fixture(harness.fs, path_join(run_root, "project"), fixture)
+  const activation = skill_activation_report(
+    harness,
+    merged_skill_registry(harness),
+    project,
+    default_skill_card_budget_tokens(),
+    [],
+    nil,
+    task_intent_skill_ids(classify_task_intent(harness, to_string(fixture?.task ?? ""))),
+  )
+  const binary = resolved_headless_binary(harness.fs, root, options)
+  const explicit_binary = has_explicit_headless_binary(options)
+  if !explicit_binary && !try {
+    harness.fs.exists(binary)
+  } catch {
+    false
+  } {
+    return [
+      {
+        id: fixture?.id ?? "",
+        mode: mode,
+        status: "fail",
+        failures: ["headless_binary_missing"],
+        headless_binary: binary,
+        hint:
+          "Build with `cd crates/burin-tui && cargo build -p burin-tui-app --bin burin`, or pass --headless-binary.",
+      },
+    ]
+  }
+  const timeout_ms = (to_int(options?.timeout_seconds) ?? 180) * 1000 + 30000
+  const repeat = skill_dogfood_probe_repeat_count(options, mode)
+  let rows: list = []
+  let trial = 1
+  while trial <= repeat {
+    const artifact_dir = if repeat == 1 {
+      run_root
+    } else {
+      path_join(run_root, "trial-" + to_string(trial))
+    }
+    harness.fs.mkdir(artifact_dir, true)
+    const trial_options = options + {mode: mode, trial_index: trial, trial_total: repeat}
+    const args = headless_args(harness.fs, project, mode, artifact_dir, trial_options)
+    const env = headless_env(pick(harness, ["fs", "env"]), root, project, mode, artifact_dir)
+    const process_result = command_run(
+      harness.tools,
+      {
+        argv: [binary] + args,
+        cwd: project,
+        env: env,
+        env_mode: "patch",
+        capture: {max_inline_bytes: 8000000},
+      },
+      {timeout_ms: timeout_ms},
+    )
+    const headless_result = parse_headless_stdout(process_result?.stdout ?? "")
+    const audit = audit_headless_skill_probe(
+      harness,
+      fixture,
+      activation,
+      process_result,
+      headless_result,
+      trial_options + {artifact_dir: artifact_dir},
+    )
+    rows = rows
+      + [
+        audit
+          + {
+            artifact_dir: artifact_dir,
+            run_root: run_root,
+            project_root: project,
+            stable_project_root: true,
+            headless_binary: binary,
+          },
+      ]
+    trial = trial + 1
+  }
+  return rows
+}
+
+fn prompt_cache_repeat_status(facts: dict) -> string {
+  if facts.live_runs == 0 {
+    return "skipped"
+  }
+  if facts.unmeasured_runs > 0 || facts.missing_project_roots > 0 {
+    return "warn"
+  }
+  if facts.cache_effective_after_first > 0 && facts.stable_project_root {
+    return "pass"
+  }
+  return if facts.cache_supported_runs == 0 {
+    "not_applicable"
+  } else {
+    "warn"
+  }
+}
+
+fn prompt_cache_repeat_probe_summary(rows: list) -> dict {
+  let live_runs = 0
+  let cache_supported_runs = 0
+  let cache_effective_after_first = 0
+  let supported_miss_after_first = 0
+  let max_trial_total = 0
+  let unmeasured_runs = 0
+  let missing_project_roots = 0
+  let project_roots: list = []
+  let warnings: list = []
+  for row in rows ?? [] {
+    if row?.mode != "live_headless" {
+      continue
+    }
+    live_runs = live_runs + 1
+    const trial_index = to_int(row?.trial_index) ?? 1
+    const trial_total = to_int(row?.trial_total) ?? 1
+    max_trial_total = max(max_trial_total, trial_total)
+    const project_root = to_string(row?.project_root ?? "").trim()
+    if !project_root {
+      missing_project_roots = missing_project_roots + 1
+    }
+    if project_root && !project_roots.contains(project_root) {
+      project_roots = project_roots + [project_root]
+    }
+    const support_status = to_string(row?.prompt_cache?.support?.status ?? "")
+    const observation = to_string(row?.prompt_cache?.observation ?? "")
+    if observation == "" || observation == "usage_unreported"
+      || observation == "provider_field_inconsistent"
+      || observation == "insufficient_runs" {
+      unmeasured_runs = unmeasured_runs + 1
+    }
+    if trial_index > 1
+      && (observation == "cache_effective" || observation == "cache_read_observed") {
+      cache_effective_after_first = cache_effective_after_first + 1
+    }
+    if support_status == "cache_supported" {
+      cache_supported_runs = cache_supported_runs + 1
+      if trial_index > 1 && observation == "cache_supported_miss" {
+        supported_miss_after_first = supported_miss_after_first + 1
+      }
+    }
+  }
+  const stable_project_root = len(project_roots) == 1 && missing_project_roots == 0
+  if live_runs > 1 && !stable_project_root {
+    warnings = warnings + ["live_cache_probe_project_root_changed"]
+  }
+  if cache_supported_runs > 0 && max_trial_total < 2 {
+    warnings = warnings + ["live_cache_probe_needs_repeat"]
+  }
+  if cache_supported_runs > 0 && max_trial_total >= 2 && cache_effective_after_first == 0 {
+    warnings = warnings + ["live_cache_supported_repeat_zero_read"]
+  }
+  if unmeasured_runs > 0 {
+    warnings = warnings + ["live_cache_probe_measurements_incomplete"]
+  }
+  const facts = {
+    live_runs: live_runs,
+    cache_supported_runs: cache_supported_runs,
+    cache_effective_after_first: cache_effective_after_first,
+    supported_miss_after_first: supported_miss_after_first,
+    unmeasured_runs: unmeasured_runs,
+    missing_project_roots: missing_project_roots,
+    max_trial_total: max_trial_total,
+    stable_project_root: stable_project_root,
+    project_roots: project_roots,
+    warnings: warnings,
+  }
+  return facts + {status: prompt_cache_repeat_status(facts)}
+}
+
+pub fn summarize_headless_skill_probes(rows: list) -> dict {
+  const total = len(rows ?? [])
+  let passed = 0
+  let failures: list = []
+  let input_tokens = 0
+  let output_tokens = 0
+  let cache_read_tokens = 0
+  let cache_write_tokens = 0
+  let prompt_cache_observations: list<string> = []
+  let prompt_cache_warnings: list = []
+  let transcript_quality_passed = 0
+  let transcript_quality_failures: list = []
+  let transcript_quality_warnings: list = []
+  for row in rows ?? [] {
+    if row?.status == "pass" {
+      passed = passed + 1
+    } else {
+      failures = failures + [{id: row?.id ?? "unknown", failures: row?.failures ?? []}]
+    }
+    if row?.transcript_quality?.status == "pass" {
+      transcript_quality_passed = transcript_quality_passed + 1
+    }
+    if len(row?.transcript_quality?.failures ?? []) > 0 {
+      transcript_quality_failures = transcript_quality_failures
+        + [{id: row?.id ?? "unknown", failures: row?.transcript_quality?.failures ?? []}]
+    }
+    for warning in row?.transcript_quality?.warnings ?? [] {
+      transcript_quality_warnings = transcript_quality_warnings
+        + [{id: row?.id ?? "unknown", warning: warning}]
+    }
+    input_tokens = input_tokens + (to_int(row?.usage?.input_tokens) ?? 0)
+    output_tokens = output_tokens + (to_int(row?.usage?.output_tokens) ?? 0)
+    cache_read_tokens = cache_read_tokens
+      + (to_int(row?.prompt_cache?.cache_read_tokens ?? row?.usage?.cache_read_tokens)
+        ?? 0)
+    cache_write_tokens = cache_write_tokens
+      + (to_int(row?.prompt_cache?.cache_write_tokens ?? row?.usage?.cache_write_tokens)
+        ?? 0)
+    const observation = to_string(row?.prompt_cache?.observation ?? "usage_unreported")
+    prompt_cache_observations = prompt_cache_observations + [observation]
+    for warning in row?.prompt_cache?.warnings ?? [] {
+      prompt_cache_warnings = prompt_cache_warnings + [{id: row?.id ?? "unknown", warning: warning}]
+    }
+  }
+  return {
+    total: total,
+    passed: passed,
+    failed: total - passed,
+    failures: failures,
+    input_tokens: input_tokens,
+    output_tokens: output_tokens,
+    cache_read_tokens: cache_read_tokens,
+    cache_write_tokens: cache_write_tokens,
+    prompt_cache_observations: prompt_cache_observation_bucket_counts(prompt_cache_observations),
+    prompt_cache_warnings: prompt_cache_warnings,
+    prompt_cache_repeat_probe: prompt_cache_repeat_probe_summary(rows),
+    transcript_quality_passed: transcript_quality_passed,
+    transcript_quality_failures: transcript_quality_failures,
+    transcript_quality_warnings: transcript_quality_warnings,
+    estimated_context_tokens: estimate_text_tokens(json_stringify(rows ?? [])),
+    status: if total == 0 {
+      "skipped"
+    } else if passed == total {
+      "pass"
+    } else {
+      "fail"
+    },
+  }
+}

@@ -1,0 +1,174 @@
+// Task artifacts and completion-contract assembly.
+import "std/context"
+import "../../host/adapter"
+import { execution_contract } from "../../runtime/pipeline"
+import "../../tools/surface"
+import { BurinArtifact, burin_artifact } from "../../types/artifact"
+import "../primitives/mod"
+import "../prompt-format"
+import {
+  builder_grounding_action_summary,
+  builder_required_context_evidence,
+} from "cross-cutting-helpers"
+import { builder_mandatory_first_action } from "first-action"
+import {
+  builder_preferred_verification_command,
+  builder_verification_command_covers_paths,
+  builder_verification_scope_reason,
+} from "input-normalization"
+
+/** Create a summary artifact for the given task. */
+pub fn builder_task_summary_artifact(task_type: string, task: string) -> BurinArtifact {
+  return burin_artifact(
+    {
+      kind: "summary",
+      title: "User task",
+      text: task,
+      source: "interaction",
+      relevance: 1.0,
+      metadata: {task_type: task_type},
+    },
+  )
+}
+
+/** Render the completion and verification contract for a task. */
+pub fn builder_completion_contract(
+  harness: Harness,
+  task_type: string,
+  task: string,
+  paths: list,
+  evidence: list,
+) -> string {
+  const contract = execution_contract(
+    harness,
+    task,
+    task_type,
+    builder_preferred_verification_command(harness, paths, evidence),
+  )
+  let lines: list = []
+  lines = lines + ["# Completion Contract"]
+  lines = lines + ["- Task type: ${task_type}"]
+  lines = lines + ["- Goal: ${task}"]
+  lines = lines + ["- First phase: ${contract.first_phase}"]
+  lines = lines + ["- First action class: ${contract.first_action_class}"]
+  if (paths.count ?? 0) > 0 {
+    lines = lines + ["- Target paths: ${join(paths, ", ")}"]
+  } else if (discovery_dirs(harness.clock, evidence).count ?? 0) > 0 {
+    lines = lines + ["- Discovery roots: ${join(discovery_dirs(harness.clock, evidence), ", ")}"]
+  }
+  let read_order: list = []
+  const output_role = contract.output_role
+  const first_action = builder_mandatory_first_action(harness, task, paths, contract, evidence)
+  if first_action {
+    read_order = read_order + [builder_grounding_action_summary(first_action)]
+  }
+  const completion_primary_source = evidence_source_primary_path(harness.clock, evidence)
+  const completion_test_dir = evidence_test_dir(harness.clock, evidence)
+  if output_role == "test" || contract.has_test_targets {
+    if completion_primary_source || completion_test_dir {
+      read_order = append_unique(
+        read_order,
+        "use the injected primary source, local test inventory, and sibling test patterns already included in prompt context",
+      )
+    }
+  } else {
+    for mapping in evidence_exemplar_mappings(harness.clock, evidence) {
+      const target_path = mapping?.target_path ?? ""
+      if completion_primary_source && target_path == completion_primary_source {
+        continue
+      }
+      for exemplar in mapping?.exemplars ?? [] {
+        if exemplar {
+          read_order = append_unique(read_order, "read `${exemplar}` for `${target_path}`")
+          break
+        }
+      }
+    }
+  }
+  if (read_order.count ?? 0) > 0 {
+    lines = lines + ["- Required grounding actions: ${join(read_order, " ; ")}"]
+  }
+  const verify_command = builder_preferred_verification_command(harness, paths, evidence)
+  if verify_command {
+    // Say when the command does not exercise the changed files. A broad suite
+    // passing is not evidence about the change, and one failing for its own
+    // reasons reads as the change being wrong (#7831).
+    const scoped_to_targets = builder_verification_command_covers_paths(verify_command, paths)
+    if scoped_to_targets {
+      lines = lines + ["- Verification command: ${verify_command}"]
+    } else {
+      // Name the reason when there is one, so a reader is not left to guess
+      // why the command is broad (#7865).
+      const reason = builder_verification_scope_reason(harness, verify_command, paths)
+      const because = if reason {
+        "; ${reason}"
+      } else {
+        ""
+      }
+      lines = lines
+        + [
+          "- Verification command: ${verify_command} (project-wide; not scoped to the target paths, so its result is not evidence about this change on its own${because})",
+        ]
+    }
+  } else {
+    lines = lines
+      + ["- Verification command: <none detected, use nearest project build/test command>"]
+  }
+  lines = lines
+    + [
+      "- Done criteria: all requested outputs exist, requested behavior implemented, verification command succeeds, no unrelated edits.",
+    ]
+  return join(lines, "\n")
+}
+
+/** Resolve the minimal deterministic file set to attach for execution. */
+pub fn builder_focused_artifact_paths(
+  harness: {clock: HarnessClock, obs: HarnessObs},
+  base_ctx: dict,
+  limit: int = 3,
+) -> list<string> {
+  const evidence = builder_required_context_evidence(
+    harness.obs,
+    base_ctx,
+    "builder_focused_artifact_paths",
+  )
+  const paths = base_ctx?.paths ?? []
+  let focused_paths: list<string> = []
+  for path in paths ?? [] {
+    if path && !focused_paths.contains(path) {
+      focused_paths = focused_paths + [path]
+    }
+    if (focused_paths.count ?? 0) >= limit {
+      return focused_paths
+    }
+  }
+  const exemplar_candidates = evidence_exemplar_candidates(harness.clock, evidence)
+  for candidate in [evidence_source_primary_path(harness.clock, evidence)] + exemplar_candidates {
+    if !candidate || focused_paths.contains(candidate) {
+      continue
+    }
+    focused_paths = focused_paths + [candidate]
+    if (focused_paths.count ?? 0) >= limit {
+      break
+    }
+  }
+  return focused_paths
+}
+
+/**
+ * Build grounded execution artifacts from the resolved base context.
+ * Keep the attached set small and deterministic: target paths first, then the
+ * primary source, then at most one local exemplar.
+ */
+pub fn builder_build_task_artifacts_from_base_ctx(
+  harness: Harness,
+  task_type: string,
+  task: string,
+  base_ctx: dict,
+) -> list<BurinArtifact> {
+  return [builder_task_summary_artifact(task_type, task)]
+    + host_context_artifacts(
+      harness,
+      builder_focused_artifact_paths(pick(harness, ["clock", "obs"]), base_ctx, 3),
+    )
+}

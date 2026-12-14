@@ -1,0 +1,73 @@
+/** Decide from product state and typed session events whether a control is still timely. */
+pub fn first_turn_startup_captures(session: dict) -> list {
+  const first = session?.pretrust_capture
+  const ready = session?.initial_capture
+  if type_of(first) != "dict" || type_of(ready) != "dict" {
+    throw "interactive startup did not capture both initial and ready screens"
+  }
+  return if first?.revision == ready?.revision {
+    [first]
+  } else {
+    [first, ready]
+  }
+}
+
+pub fn first_turn_control_decision(state: string, tool_calls: int, terminal_seen: bool) -> string {
+  if terminal_seen || state == "idle" || state == "finished" {
+    return "finished"
+  }
+  if state == "running" && tool_calls > 0 {
+    return "send"
+  }
+  return "wait"
+}
+
+/** Stop can exercise a generating model turn before there is any tool call. */
+pub fn first_turn_stop_decision(
+  state: string,
+  generating: int,
+  tool_calls: int,
+  terminal_seen: bool,
+) -> string {
+  if tool_calls > 0 && !terminal_seen && state == "running" {
+    return "wait"
+  }
+  return first_turn_control_decision(state, generating, terminal_seen)
+}
+
+/** A recorded steer proves acceptance; the grader must still verify its effect. */
+pub fn first_turn_steer_confirmed(events: dict, requested: string) -> bool {
+  return events?.steers == 1 && to_string(events?.steer_message_id ?? "") != ""
+    && events?.steer_text == requested
+    && events?.terminals == 1
+    && events?.terminal_kind == "natural"
+    && events?.terminal_owner == "agent"
+}
+
+/** A sent key and an idle screen do not prove that a control was accepted. */
+pub fn first_turn_stop_receipt_confirmed(events: dict) -> bool {
+  return events?.stops == 1 && to_string(events?.stop_control_id ?? "") != ""
+    && events?.stale_work == 0
+    && first_turn_control_confirmed(
+      "stop",
+      to_int(events?.terminals) ?? 0,
+      to_string(events?.terminal_kind ?? ""),
+      to_string(events?.terminal_owner ?? ""),
+    )
+}
+
+pub fn first_turn_control_confirmed(
+  control: string,
+  terminals: int,
+  kind: string,
+  owner: string,
+) -> bool {
+  if control == "none" {
+    return true
+  }
+  if control == "stop" {
+    return terminals == 1 && kind == "user_cancelled" && owner == "user"
+  }
+  // A redirect needs its own typed acceptance receipt, not merely a normal ending.
+  return false
+}

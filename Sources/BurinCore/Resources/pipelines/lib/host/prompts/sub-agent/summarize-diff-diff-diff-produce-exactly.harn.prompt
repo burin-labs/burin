@@ -1,0 +1,8 @@
+[summarize_diff]{{ pr_context }}
+
+Diff:
+```diff
+{{ diff_head }}
+```
+
+Produce exactly 3 short bullet points summarizing what changed and why it matters. Also write a one-sentence overall summary. Return JSON: {"bullets": ["…", "…", "…"], "summary": "…"}.

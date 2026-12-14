@@ -1,0 +1,108 @@
+// Product completion-refusal reasons. Harn owns the terminal kind and preserves
+// these embedder reasons losslessly. Keep this module import-free so emitters
+// and result readers share the same vocabulary.
+/** Natural loop settlement produced no visible reply; the product refuses completion. */
+pub const MISSING_VISIBLE_REPLY: string = "missing_visible_reply"
+
+/** Saved results could not be read, so completion cannot be proved. */
+pub const SAVED_RESULTS_UNREADABLE: string = "saved_results_unreadable"
+
+/** An unattended coordinator ended with goals its workers never delivered. */
+pub const COORDINATOR_GOALS_UNMET: string = "coordinator_goals_unmet"
+
+/**
+ * Every stop reason a burin post-turn policy emits to END the loop because a
+ * completion check refuses the work or cannot reach a verdict on it.
+ */
+pub fn completion_refusal_stop_reasons() -> list<string> {
+  return completion_check_red_stop_reasons()
+    + completion_check_unmeasured_stop_reasons()
+    + [MISSING_VISIBLE_REPLY]
+}
+
+/** Refusals where the checks ran and the work stayed red: the work needs fixing. */
+pub fn completion_check_red_stop_reasons() -> list<string> {
+  return [COORDINATOR_GOALS_UNMET]
+}
+
+/** Refusals where the checks could not reach a verdict: nothing was proved either way. */
+pub fn completion_check_unmeasured_stop_reasons() -> list<string> {
+  return [SAVED_RESULTS_UNREADABLE]
+}
+
+/**
+ * Every stop reason harn emits when a COMPLETION AUTHORITY could not decide.
+ *
+ * These all carry `verdict: "unavailable"`. The judge is an authority gate, so
+ * when its reply cannot be read, its deadline passes, or its admission is
+ * refused, the run stops with the claim unverified rather than continuing on a
+ * veto no turn can answer. harn#7866 made that a terminal instead of a silent
+ * `continue`, so Burin now sees these as a run's final stop reason.
+ *
+ * Listed as a family, not one member, because they differ only in WHICH way the
+ * authority was unavailable. A consumer that recognizes one and not the others
+ * would report the same product situation as recognized or unrecognized
+ * depending on which way the judge happened to fail.
+ */
+pub fn completion_authority_unavailable_stop_reasons() -> list<string> {
+  return [
+    "completion_judge_error",
+    "completion_judge_deadline_timeout",
+    "completion_judge_deadline_admission_refused",
+    "completion_verifier_invalid_result",
+  ]
+}
+
+/**
+ * Every stop reason that names the loop stopping a run for NOT MAKING PROGRESS,
+ * including the hard thrash floor.
+ *
+ * WHY A FAMILY (bc#6641). These are eight spellings of two events — a stall and
+ * a thrash — and `crates/burin-tui/session-core/src/stop_class.rs` already
+ * treats them as exactly two match arms when it writes the reader-facing
+ * sentence. The eval funnel recognized ONE of the eight, the bare
+ * `no_progress`. The other seven read as a voluntary finish, so a run the
+ * harness stopped for thrashing, with zero files written and one read-only tool
+ * call in its whole session, was labelled `edit_applied_but_wrong` — a label
+ * asserting that an edit reached the executor and was wrong.
+ *
+ * A census by name misses a shape. The set is defined here, once, so the funnel
+ * and the sentence writer cannot recognize different halves of one family, and
+ * `scripts/check-stop-reason-vocabulary.harn` fails if they drift.
+ */
+pub fn no_progress_hard_stop_reasons() -> list<string> {
+  return [
+    "no_progress",
+    "no_progress_hard_floor",
+    "no_progress_loop",
+    "no_progress_signature_stall",
+    "policy_no_progress",
+    "signature_recurred_hard",
+    "thrash",
+    "thrash_hard_stop",
+  ]
+}
+
+/**
+ * True when `stop_reason` names a no-progress or thrash stop.
+ *
+ * The `agent_terminal_` prefix is stripped first. Harn emits the terminal kind
+ * both bare and prefixed depending on the surface that recorded it, and the
+ * Rust sentence writer strips it for the same reason; a predicate that did not
+ * would recognize `thrash_hard_stop` and miss `agent_terminal_thrash_hard_stop`,
+ * which is the same run written down by a different writer.
+ */
+pub fn is_no_progress_hard_stop_reason(stop_reason: any) -> bool {
+  const normalized = normalized_stop_reason(stop_reason)
+  const bare = if normalized.starts_with("agent_terminal_") {
+    substring(normalized, len("agent_terminal_"), len(normalized))
+  } else {
+    normalized
+  }
+  return no_progress_hard_stop_reasons().contains(bare)
+}
+
+/** Normalize a raw wire `stop_reason` for membership tests (trimmed, lowercased). */
+pub fn normalized_stop_reason(stop_reason: any) -> string {
+  return to_string(stop_reason ?? "").trim().lower()
+}

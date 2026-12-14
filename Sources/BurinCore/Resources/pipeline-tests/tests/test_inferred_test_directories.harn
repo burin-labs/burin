@@ -1,0 +1,114 @@
+// Characterization coverage for `inferred_test_directories` (control/lang-catalog-fold).
+//
+// The function was refactored from a hardcoded per-language branch cluster into
+// a generic engine over the catalog's `source_to_test_directory_conventions()`
+// data. These cases pin the EXACT candidate lists (membership AND order) the
+// prior branch cluster produced, so the catalog-driven engine is proven to be a
+// behavior-preserving refactor. The build-layout markers (Maven `src/main/*`,
+// Rails `app/`) stay unconditional; the ecosystem rewrites (elixir/python/rust/
+// csharp) stay gated on the canonical language id.
+import { inferred_test_directories } from "../../pipelines/lib/runtime/pipeline"
+
+fn assert_dirs(actual: list, expected: list, label: string) -> nil {
+  assert(
+    json_stringify(actual) == json_stringify(expected),
+    "${label}: got ${json_stringify(actual)} want ${json_stringify(expected)}",
+  )
+  return nil
+}
+
+pipeline test_inferred_test_directories_maven_layouts_are_unconditional(harness: Harness) {
+  assert_dirs(
+    inferred_test_directories(harness, "proj/src/main/java/com/foo", "java"),
+    ["proj/src/main/java/com/foo", "proj/src/test/java/com/foo"],
+    "java maven",
+  )
+  assert_dirs(
+    inferred_test_directories(harness, "proj/src/main/kotlin/com/foo", "kotlin"),
+    ["proj/src/main/kotlin/com/foo", "proj/src/test/kotlin/com/foo"],
+    "kotlin maven",
+  )
+  assert_dirs(
+    inferred_test_directories(harness, "proj/src/main/scala/com/foo", "scala"),
+    ["proj/src/main/scala/com/foo", "proj/src/test/scala/com/foo"],
+    "scala maven",
+  )
+  // Unconditional: the Maven marker rewrites even for an unrelated language
+  // (swift declares no source→test convention of its own).
+  assert_dirs(
+    inferred_test_directories(harness, "x/src/main/java/y", "swift"),
+    ["x/src/main/java/y", "x/src/test/java/y"],
+    "maven marker ignores language",
+  )
+}
+
+pipeline test_inferred_test_directories_ecosystem_conventions(harness: Harness) {
+  assert_dirs(
+    inferred_test_directories(harness, "app/models", "ruby"),
+    ["app/models", "spec/models"],
+    "rails app",
+  )
+  assert_dirs(
+    inferred_test_directories(harness, "lib/myapp", "elixir"),
+    ["lib/myapp", "test/myapp"],
+    "elixir lib",
+  )
+  assert_dirs(
+    inferred_test_directories(harness, "pkg/src/foo", "python"),
+    ["pkg/src/foo", "pkg/tests/foo"],
+    "python nested src",
+  )
+  assert_dirs(
+    inferred_test_directories(harness, "src/foo", "python"),
+    ["src/foo", "tests/foo"],
+    "python prefix src",
+  )
+  assert_dirs(
+    inferred_test_directories(harness, "pkg/src/foo", "rust"),
+    ["pkg/src/foo", "pkg/tests/foo"],
+    "rust nested src",
+  )
+  assert_dirs(
+    inferred_test_directories(harness, "src/foo", "rust"),
+    ["src/foo", "tests/foo"],
+    "rust prefix src",
+  )
+}
+
+pipeline test_inferred_test_directories_csharp_project_rename(harness: Harness) {
+  assert_dirs(
+    inferred_test_directories(harness, "src/MyProj/sub", "csharp"),
+    ["src/MyProj/sub", "tests/MyProj.Tests/sub"],
+    "csharp project no dot",
+  )
+  assert_dirs(
+    inferred_test_directories(harness, "src/My.Proj/sub", "csharp"),
+    ["src/My.Proj/sub", "tests/My.Tests/sub"],
+    "csharp dotted project",
+  )
+  assert_dirs(
+    inferred_test_directories(harness, "src/MyProj", "csharp"),
+    ["src/MyProj", "tests/MyProj.Tests"],
+    "csharp single segment",
+  )
+}
+
+pipeline test_inferred_test_directories_edges(harness: Harness) {
+  assert_dirs(
+    inferred_test_directories(harness, "", "python"),
+    [],
+    "empty dir yields no candidates",
+  )
+  // No convention matches a bare src/ dir without a language gate satisfied.
+  assert_dirs(
+    inferred_test_directories(harness, "src/foo", ""),
+    ["src/foo"],
+    "unknown language leaves dir alone",
+  )
+  // Extension tokens canonicalize through the catalog (py -> python).
+  assert_dirs(
+    inferred_test_directories(harness, "src/foo", "py"),
+    ["src/foo", "tests/foo"],
+    "extension token canonicalizes",
+  )
+}

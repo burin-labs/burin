@@ -1,0 +1,195 @@
+import { build_bootstrap_context, render_bootstrap_section } from "../lib/context/bootstrap"
+import "../lib/host/adapter"
+import {
+  ProjectIntakeStatus,
+  empty_project_intake_status,
+  host_project_intake_status,
+} from "../lib/host/project-intake"
+import { host_emit_response } from "../lib/host/runtime"
+import { host_runtime_dry_run, host_task } from "../lib/host/runtime"
+import { host_project_root } from "../lib/host/workspace"
+import {
+  agent_lane_for_task_with_options,
+  lane_options_from_pipeline_input,
+  normalize_mode,
+  tool_names_for_mode_and_task,
+} from "../lib/runtime/agent-loop"
+import "../lib/runtime/one-shot"
+
+fn selected_preflight_mode(input: dict) -> string {
+  if input?.plan_only ?? false {
+    return "plan"
+  }
+  const selected = (input?.selected_mode ?? input?.chat_mode ?? "").trim().lower()
+  if selected == "plan" {
+    return "plan"
+  }
+  if selected == "ask" || selected == "research" {
+    return "ask"
+  }
+  return "agent"
+}
+
+fn intake_has_signal(intake: ProjectIntakeStatus) -> bool {
+  return intake.execution_readiness != "" || intake.metadata_ready_state != ""
+    || intake.has_scan_result
+}
+
+fn intake_with_fallback(intake: ProjectIntakeStatus, bootstrap: dict) -> ProjectIntakeStatus {
+  if intake_has_signal(intake) {
+    return intake
+  }
+  const outline_count = len(bootstrap?.workspace_outline ?? [])
+  let fallback = empty_project_intake_status()
+  fallback.has_scan_result = outline_count > 0
+  fallback.file_count = outline_count
+  fallback.metadata_ready_state = "unavailable"
+  fallback.execution_readiness = if outline_count > 0 {
+    "degraded_filesystem_outline"
+  } else {
+    "degraded_empty"
+  }
+  fallback.context_readiness_summary = if outline_count > 0 {
+    "Workspace service unavailable; preflight assembled filesystem outline."
+  } else {
+    "Workspace service unavailable and no filesystem outline was assembled."
+  }
+  return fallback
+}
+
+fn workspace_service_available(workspace_service: dict) -> bool {
+  const {ready = false, reachable = false} = workspace_service ?? {}
+  return ready || reachable
+}
+
+fn workspace_service_status_text(workspace_service: dict) -> string {
+  if workspace_service_available(workspace_service) {
+    return "ready"
+  }
+  return "degraded"
+}
+
+/** Compact identity for the host surface; full schemas remain in runtime diagnostics. */
+pub fn host_capabilities_summary(capabilities: dict) -> dict {
+  let operation_count = 0
+  for entry in capabilities.entries() {
+    operation_count = operation_count + len(entry.value?.ops ?? [])
+  }
+  return {
+    group_count: len(capabilities),
+    operation_count: operation_count,
+    schema_sha256: sha256(json_stringify(capabilities)),
+  }
+}
+
+/** Preflight diagnostic pipeline for the unified auto loop. */
+pipeline health_preflight(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const task: string = input?.task ?? host_task(harness.env)
+  const project: string = host_project_root(harness)
+  const dry_run: bool = host_runtime_dry_run(harness.env)
+  guard task else {
+    pipeline_result(harness, "Preflight failed: missing task input.")
+    return
+  }
+  const unified_mode = normalize_mode(selected_preflight_mode(input))
+  const lane_options = lane_options_from_pipeline_input(input) + {allow_llm: false}
+  const agent_lane = if unified_mode == "agent" {
+    agent_lane_for_task_with_options(harness, task, lane_options)
+  } else {
+    {lane: unified_mode, reason: "mode_${unified_mode}", target_paths: []}
+  }
+  const tool_names = tool_names_for_mode_and_task(harness, unified_mode, task, lane_options)
+  host_emit_response(pick(harness, ["stdio", "runtime"]), "PREFLIGHT: build unified bootstrap")
+  const bootstrap_result = try {
+    build_bootstrap_context(harness, "")
+  }
+  const bootstrap_ok = is_ok(bootstrap_result)
+  const bootstrap = if bootstrap_ok {
+    unwrap(bootstrap_result)
+  } else {
+    {}
+  }
+  const bootstrap_section = if bootstrap_ok {
+    render_bootstrap_section(harness, bootstrap)
+  } else {
+    ""
+  }
+  const workspace_service: dict = input?.workspace_service ?? {}
+  const intake = intake_with_fallback(host_project_intake_status(), bootstrap)
+  host_emit_response(pick(harness, ["stdio", "runtime"]), "PREFLIGHT: emit result")
+  let lines: list = []
+  lines = lines + ["Preflight: PASS"]
+  lines = lines + ["Unified loop: enabled"]
+  lines = lines + ["Project root: ${project}"]
+  lines = lines + [
+    "Dry run enabled: ${if dry_run {
+    "yes"
+  } else {
+    "no"
+  }}",
+  ]
+  lines = lines + ["Runtime selected model: ${input?.selected_model ?? "<none>"}"]
+  lines = lines + ["Runtime selected provider: ${input?.selected_provider ?? "<none>"}"]
+  lines = lines + ["Runtime timeout seconds: ${input?.timeout_seconds ?? 0}"]
+  lines = lines + ["Runtime execution cwd: ${input?.execution?.cwd ?? "<none>"}"]
+  lines = lines
+    + [
+      "Workspace service: ${workspace_service_status_text(workspace_service)} reason=${workspace_service?.reason ?? "<none>"}",
+    ]
+  const degraded_capabilities = workspace_service?.degraded_capabilities ?? []
+  if !workspace_service_available(workspace_service) && len(degraded_capabilities) > 0 {
+    lines = lines
+      + ["Workspace degraded capabilities: ${join(degraded_capabilities, ", ")}"]
+  }
+  const intake_ready = if intake.ready {
+    "yes"
+  } else {
+    "no"
+  }
+  const scan_ready = if intake.has_scan_result {
+    "yes"
+  } else {
+    "no"
+  }
+  const intake_line = "Project intake: ready=${intake_ready}"
+    + " readiness=${intake.execution_readiness}"
+    + " scan=${scan_ready} metadata=${intake.metadata_ready_state}"
+    + " gaps=${intake.enrichment_failure_count} skills=${intake.skill_count}"
+    + " templates=${intake.template_count}"
+  lines = lines + [intake_line]
+  if input?.execution?.worktree {
+    lines = lines + ["Runtime worktree repo: ${input?.execution?.worktree?.repo ?? "<none>"}"]
+    lines = lines + ["Runtime worktree branch: ${input?.execution?.worktree?.branch ?? "<none>"}"]
+    lines = lines
+      + ["Runtime worktree base_ref: ${input?.execution?.worktree?.base_ref ?? "<none>"}"]
+  }
+  lines = lines + ["Mode: ${unified_mode}"]
+  lines = lines + ["Selected lane: ${agent_lane.lane}"]
+  lines = lines + ["Lane reason: ${agent_lane.reason}"]
+  lines = lines + ["Lane selector escalation: no"]
+  lines = lines + ["Lane targets: ${join(agent_lane?.target_paths ?? [], ", ")}"]
+  lines = lines + ["Selected tools: ${join(tool_names, ", ")}"]
+  lines = lines + ["Tool count: ${len(tool_names)}"]
+  lines = lines
+    + [
+      "Edit tool shape: one shared schema with `create`, `replace_body`, `replace_symbol`, `insert_function`, `add_import`, `remove_symbol`, `replace_range`, `insert_after`, `delete_range`, and `exact_patch`.",
+    ]
+  lines = lines + ["Bootstrap: ${if bootstrap_ok { "ready" } else { "failed" }}"]
+  lines = lines + ["Bootstrap seq: ${bootstrap?.seq ?? 0}"]
+  lines = lines + ["Workspace outline files: ${len(bootstrap?.workspace_outline ?? [])}"]
+  lines = lines + ["Recent activity files: ${len(bootstrap?.recent_activity ?? [])}"]
+  lines = lines + ["Bootstrap prompt bytes: ${len(bootstrap_section)}"]
+  if !bootstrap_ok {
+    const err = unwrap_err(bootstrap_result)
+    lines = lines + ["Bootstrap error: ${err?.message ?? to_string(err)}"]
+  }
+  const capabilities = host_capabilities_summary(harness.runtime.host_capabilities())
+  lines = lines
+    + [
+      "Host capabilities: groups=${capabilities.group_count} operations=${capabilities.operation_count} schema_sha256=${capabilities.schema_sha256}",
+    ]
+  const result = join(lines, "\n")
+  pipeline_result(harness, result)
+  return result
+}

@@ -1,0 +1,216 @@
+// Populate Harn path metadata from human-written repository material only.
+// The model gap-filling lane uses the same namespace and full record shape.
+import {
+  PATH_BLURB_NAMESPACE,
+  REPO_BLURB_VERSION,
+  path_blurb_normalize,
+  path_blurb_record,
+  refresh_repo_path_blurb,
+} from "../lib/context/path-blurbs"
+import { repo_hud_current_path_hash } from "../lib/context/repo-hud/path-facts"
+import { host_process_run } from "../lib/host/process"
+import { host_set_result } from "../lib/host/runtime"
+import {
+  host_file_exists,
+  host_project_root,
+  host_resolve_workspace_path,
+} from "../lib/host/workspace"
+import "../lib/runtime/one-shot"
+
+const MAX_PATHS_PER_PASS = 128
+
+pub fn allowed_path(path: string) -> bool {
+  const normalized = path_blurb_normalize(path)
+  if !normalized || normalized == "." || normalized.starts_with("/")
+    || normalized == ".."
+    || normalized.starts_with("../")
+    || normalized.contains("/../") {
+    return false
+  }
+  for component in normalized.split("/") {
+    if component == ".git" || component == ".harn" || component == ".burin"
+      || component == ".harn-runs"
+      || component == ".build"
+      || component == "target"
+      || component == "node_modules"
+      || component == "dist"
+      || component == "vendor"
+      || component == "generated" {
+      return false
+    }
+  }
+  return true
+}
+
+pub fn directory_blurb_evidence(harness: Harness, path: string) -> string {
+  const absolute = host_resolve_workspace_path(harness, path)
+  const names = try {
+    harness.fs.list_dir(absolute) ?? []
+  } catch {
+    []
+  }
+  let lines: list = []
+  for raw_name in names.sorted()[:24] {
+    const name = to_string(raw_name)
+    const child = "${path}/${name}"
+    if !allowed_path(child) {
+      continue
+    }
+    const stat = try {
+      harness.fs.stat("${absolute}/${name}")
+    } catch {
+      nil
+    }
+    const kind = if stat?.is_dir ?? false {
+      "dir"
+    } else {
+      "file"
+    }
+    const child_record = path_blurb_record(harness.project, child, kind)
+    // Parent-informed rewrites do not change the child's base caption, avoiding
+    // a circular dependency between a folder and the child it summarizes.
+    const child_blurb = child_record?.base_blurb ?? child_record?.blurb ?? ""
+    lines = lines + ["${name}${if kind == "dir" {"/"} else {""}}: ${child_blurb}"]
+  }
+  return join(lines, "\n")
+}
+
+/** The one freshness identity used by model captions and repo-pass restoration. */
+pub fn current_path_blurb_hash(harness: Harness, path: string, kind: string) -> string {
+  const path_hash = to_string(repo_hud_current_path_hash(harness, path, kind) ?? "")
+  if !path_hash {
+    return ""
+  }
+  return if kind == "dir" {
+    sha256("${path_hash}\n${directory_blurb_evidence(harness, path)}")
+  } else {
+    path_hash
+  }
+}
+
+/**
+ * Query only requested rows. A whole-repo inventory can exceed the host output
+ * cap even after a top-level re-ask, so absence from it cannot prove ignore.
+ */
+pub fn ignored_paths(harness: Harness, root: string, paths: list) -> dict {
+  if len(paths) == 0 {
+    return {ok: true, source: "no_paths", ignored: {}}
+  }
+  if !host_file_exists(harness, "${root}/.git") {
+    return {ok: true, source: "no_git", ignored: {}}
+  }
+  const result = host_process_run(
+    harness,
+    ["git", "check-ignore", "--"] + paths,
+    root,
+    "inherit",
+    10000,
+  )
+  if result.exit_code != 0 && result.exit_code != 1 {
+    return {ok: false, source: "git_failed", ignored: {}}
+  }
+  let ignored: dict = {}
+  for line in result.stdout.split("\n") {
+    const path = path_blurb_normalize(line)
+    if path {
+      ignored[path] = true
+    }
+  }
+  return {ok: true, source: "git_check_ignore", ignored: ignored}
+}
+
+fn clear_stale_repo_blurb(project: HarnessProject, path: string, kind: string, previous: dict?) {
+  if previous?.provenance != "repo" {
+    return
+  }
+  project.path_metadata_set(
+    {
+      path: path,
+      namespace: PATH_BLURB_NAMESPACE,
+      options: {kind: kind},
+      data: {
+        path: path,
+        kind: kind,
+        blurb: "",
+        provenance: "repo",
+        source: "",
+        content_hash: "",
+        prompt_version: REPO_BLURB_VERSION,
+        generated_at: "",
+      },
+    },
+  )
+}
+
+pub fn refresh_repo_path_blurbs(harness: Harness, paths: list) -> dict {
+  const root = host_project_root(harness)
+  const requested = (paths ?? []).slice(0, MAX_PATHS_PER_PASS)
+  let candidates: list = []
+  for request in requested {
+    const path = path_blurb_normalize(to_string(request?.path ?? ""))
+    if allowed_path(path) {
+      candidates = candidates + [path]
+    }
+  }
+  const ignore = ignored_paths(harness, root, candidates)
+  const ready = ignore?.ok ?? false
+  const source = ignore?.source ?? ""
+  let records: list = []
+  let examined = 0
+  let wrote = 0
+  let skipped = 0
+  let pending = 0
+  let seen: dict = {}
+  for request in requested {
+    const path = path_blurb_normalize(to_string(request?.path ?? ""))
+    const kind = to_string(request?.kind ?? "")
+    const key = "${kind}:${path}"
+    if seen[key] {
+      continue
+    }
+    seen[key] = true
+    if !allowed_path(path) || (kind != "file" && kind != "dir") {
+      skipped = skipped + 1
+      continue
+    }
+    if !ready || ignore?.ignored?.[path] {
+      pending = pending + 1
+      continue
+    }
+    examined = examined + 1
+    const previous = path_blurb_record(harness.project, path, kind)
+    const repo = refresh_repo_path_blurb(harness, path, kind)
+    if !repo {
+      clear_stale_repo_blurb(harness.project, path, kind, previous)
+      if previous?.provenance == "model"
+        && previous?.content_hash == current_path_blurb_hash(harness, path, kind) {
+        records = records + [previous]
+      }
+      continue
+    }
+    if previous?.provenance == "repo" && previous?.content_hash == repo?.content_hash
+      && previous?.blurb == repo?.blurb
+      && previous?.source == repo?.source {
+      records = records + [previous]
+      continue
+    }
+    wrote = wrote + 1
+    records = records + [repo]
+  }
+  return {
+    ok: ready,
+    ignore_source: source,
+    requested: len(paths ?? []),
+    examined: examined,
+    wrote: wrote,
+    skipped: skipped,
+    pending: pending,
+    records: records,
+  }
+}
+
+pipeline default(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const report = refresh_repo_path_blurbs(harness, input?.paths ?? [])
+  host_set_result(harness, json_stringify(report))
+}

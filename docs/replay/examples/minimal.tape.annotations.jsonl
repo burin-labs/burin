@@ -1,0 +1,5 @@
+# Minimal one-annotation fixture: header omits tape_content_hash to show
+# the simplest authoring shape. The IDE always writes the hash; offline
+# fixtures may omit it to stay portable across tape regenerations.
+{"type":"header","schema_version":1,"tape_path":"run.tape","harn_version":"0.8.7"}
+{"type":"annotation","id":"ann_001","event_id":0,"kind":"note","evidence":"first event — sanity-check the load path"}

@@ -1,0 +1,1265 @@
+import { host_file_exists } from "../host/workspace"
+import { canonical_language_id, source_to_test_directory_conventions } from "../lang/catalog"
+// lib/runtime/pipeline.harn — Pure pipeline functions for scaffold, fill, and test pipelines
+//
+// Code block extraction, import derivation, file classification, prompt building.
+// Replaces the old Swift pipeline-dispatch shim with pure Harn functions.
+//
+// Import with: import "pipeline" (from runtime/) or "lib/runtime/pipeline" (from pipelines/)
+import {
+  is_task_path_extension,
+  is_test_file_path,
+  language_for_path,
+  language_profile_for_path,
+  normalize_runtime_path,
+} from "../lang/runtime"
+import { parse_json_or_nil } from "../types/coerce"
+import {
+  ExecutionFrame,
+  LaneContract,
+  TaskIntake,
+  TaskOperation,
+  TaskRoute,
+  execution_frame_from_value,
+  lane_contract_from_value,
+  task_intake_from_value,
+  task_route_from_value,
+} from "../types/execution"
+import { scoped_verification_command } from "./workflow/task-rendering"
+
+/** Read the first typed verification_command item from an evidence list. */
+fn frame_evidence_verification_command(items: list) -> string {
+  for item in items ?? [] {
+    if item?.kind == "verification_command" {
+      const value = to_string(item?.value ?? "")
+      if value {
+        return value
+      }
+    }
+  }
+  return ""
+}
+
+fn append_unique(items: list, value: string) -> list {
+  guard value else {
+    return items
+  }
+  if items.contains(value) {
+    return items
+  }
+  return items + [value]
+}
+
+/**
+ * Extracts file-like paths mentioned in a task description.
+ *
+ * A path keeps the root the person wrote. `/tmp/out/note.txt` stays absolute
+ * and `../calc.py` stays parent-relative: matching only the part after the
+ * root turned them into workspace-relative paths, the grounding prompt named
+ * those to the model as the targets, and the file tools then wrote inside the
+ * workspace with no prompt instead of meeting the external-path guard. A
+ * leading `./` names the workspace itself, so it is dropped.
+ */
+pub fn task_paths(task: string) -> list {
+  let cleaned = []
+  const regex_matches = regex_captures(
+    r"(?:/|(?:\.\.?/)+)?(?:[A-Za-z0-9_@-]+/)*[A-Za-z0-9_@-]+\.[A-Za-z0-9_.-]+",
+    task ?? "",
+  )
+    ?? []
+  for capture in regex_matches {
+    const path = capture?.match ?? capture?.full_match ?? capture?.groups[0] ?? ""
+    let normalized = (path ?? "").trim()
+    while normalized.starts_with("./") {
+      normalized = normalized[2:]
+    }
+    while normalized.ends_with(".") || normalized.ends_with(",") || normalized.ends_with(":")
+      || normalized.ends_with(";") {
+      normalized = normalized[0:len(normalized) - 1]
+    }
+    guard normalized else {
+      continue
+    }
+    if normalized == extname(normalized) {
+      continue
+    }
+    const file_name = basename(normalized)
+    if file_name.starts_with(".") || !file_name.contains(".") {
+      continue
+    }
+    const ext = extname(normalized)
+    if ext == "" {
+      continue
+    }
+    if !is_task_path_extension(ext) {
+      continue
+    }
+    if !cleaned.contains(normalized) {
+      cleaned = cleaned + [normalized]
+    }
+  }
+  return cleaned
+}
+
+@complexity(allow)
+/** Extract file-like targets from a "First-order plan" artifact section. */
+pub fn plan_artifact_targets(task: string) -> list<string> {
+  const source = task ?? ""
+  let candidates: list<string> = []
+  const body_matches = regex_captures(
+    "(?s)<artifact>.*?<title>First-order plan</title>.*?<body>(.*?)</body>.*?</artifact>",
+    source,
+  )
+  if (body_matches.count ?? 0) > 0 {
+    for entry in body_matches {
+      const body = (entry?.groups[0] ?? entry?.match ?? "").trim()
+      for target in regex_captures(r"`([^`]+\.[A-Za-z0-9_.-]+)`", body) {
+        const raw = (target?.groups[0] ?? target?.match ?? "").trim()
+        if raw {
+          candidates = candidates + [raw]
+        }
+      }
+      const parsed = parse_json_or_nil(body) ?? {}
+      if (parsed?.targets?.count ?? 0) > 0 {
+        for target in parsed?.targets {
+          const raw = (target ?? "").trim()
+          if raw {
+            candidates = candidates + [raw]
+          }
+        }
+      }
+    }
+  }
+  const raw_plan_target_match = regex_captures("\"targets\"\\s*:\\s*\\[(.*?)\\]", source)
+  for entry in raw_plan_target_match {
+    const body = (entry?.groups[0] ?? entry?.match ?? "").trim()
+    for target in regex_captures("\"([^\"]+)\"", body) {
+      const raw = (target?.groups[0] ?? target?.match ?? "").trim()
+      if raw {
+        candidates = candidates + [raw]
+      }
+    }
+  }
+  if (candidates.count ?? 0) == 0 {
+    // Body terminator is non-capturing instead of a lookahead — Rust's
+    // `regex` crate doesn't support look-around. The trade-off: when the
+    // boundary is "\n## " we consume those three chars too, so a second
+    // `## TARGETS` block immediately after would be missed. In practice
+    // artifacts have one TARGETS section, and the body capture is
+    // unaffected by the consumed terminator.
+    const target_sections = regex_captures(
+      "(?s)##\\s*(?:Targets|Target files|TARGET FILES)\\b(.*?)(?:\\n##\\s|</artifact>|$)",
+      source,
+    )
+    for section in target_sections {
+      const body = (section?.groups[0] ?? section?.match ?? "").trim()
+      if !body {
+        continue
+      }
+      for target in regex_captures(r"`([^`]+)`", body) {
+        const raw = (target?.groups[0] ?? target?.match ?? "").trim().replace("`", "")
+        if raw {
+          candidates = candidates + [raw]
+        }
+      }
+    }
+  }
+  return unique(
+    candidates.map(
+      { p ->
+        if p {
+          normalize_runtime_path(p)
+        } else {
+          ""
+        }
+      },
+    )
+      .filter(
+        { normalized ->
+          if !normalized {
+            return false
+          }
+          const extension = extname(normalized)
+          const looks_like_path = !normalized.contains(" ")
+            && (normalized.contains("/")
+              || extension != ""
+              || normalized.ends_with("/"))
+          if !looks_like_path || normalized.starts_with("http://")
+            || normalized.starts_with("https://") {
+            return false
+          }
+          return is_task_path_extension(extension) || normalized.ends_with("/")
+        },
+      ),
+  )
+}
+
+// ─── File analysis ───
+/** Return simplified version of content: function/class signatures only. */
+pub fn outline_stubs(content: string) -> string {
+  const lines = content.split("\n")
+  let stubs: list = []
+  for line in lines {
+    if line.contains("def ") || line.contains("class ") || line.contains("func ")
+      || line.contains("function ")
+      || line.contains("fn ")
+      || line.contains("pub ")
+      || line.contains("export ")
+      || line.contains("interface ") {
+      stubs = stubs + [line]
+    }
+  }
+  return join(stubs, "\n")
+}
+
+/** Classify a file path as test/config/doc/source. */
+pub fn file_role(harness: Harness, path: string) -> string {
+  if is_test_file(harness, path) {
+    return "test"
+  }
+  if path.contains("config") || path.contains("Config") {
+    return "config"
+  }
+  const ext = extname(path)
+  if ext == ".md" || ext == ".txt" || ext == ".rst" {
+    return "doc"
+  }
+  return "source"
+}
+
+/** Check if a file path matches common test file patterns. */
+pub fn is_test_file(harness: Harness, path: string) -> bool {
+  return is_test_file_path(harness, path)
+}
+
+/** Extract file paths from the task and build typed operations locally in Harn. */
+pub fn explicit_task_operations(harness: Harness, task: string) -> list<TaskOperation> {
+  const lines = (task ?? "").split("\n")
+  let operations: list<TaskOperation> = []
+  for line in lines {
+    const trimmed = (line ?? "").trim()
+    let op_kind = ""
+    let raw_path = ""
+    if trimmed.starts_with("- EDIT:") {
+      op_kind = "EDIT"
+      raw_path = trimmed[len("- EDIT:"):]
+    } else if trimmed.starts_with("- CREATE:") {
+      op_kind = "CREATE"
+      raw_path = trimmed[len("- CREATE:"):]
+    }
+    const cleaned = raw_path.trim()
+    const path = if cleaned.starts_with("`") && cleaned.ends_with("`") && len(cleaned) >= 2 {
+      cleaned[1:len(cleaned) - 1].trim()
+    } else {
+      cleaned
+    }
+    guard op_kind && path else {
+      continue
+    }
+    const op_type = if op_kind == "CREATE" {
+      "create"
+    } else {
+      "edit"
+    }
+    operations = operations
+      + [
+        TaskOperation {
+          operation_kind: op_type,
+          file: path,
+          language: language_for_path(harness, path),
+          spec: task,
+        },
+      ]
+  }
+  return operations
+}
+
+/**
+ * Check whether the task explicitly marks a referenced path as read-only.
+ * Sentences of a task, lowercased.
+ *
+ * A prohibition scopes to the sentence that carries its verb, which is also what
+ * makes a list of paths inherit one "leave these alone". Newlines and semicolons
+ * end a clause as firmly as a period does, so all three become boundaries.
+ *
+ * The boundary is a period FOLLOWED BY WHITESPACE, never a bare period: a bare
+ * one splits `parser.go` into `parser` and `go` and loses every path this
+ * predicate exists to read.
+ */
+fn task_sentences(task: string) -> list<string> {
+  let normalized = (task ?? "").lower()
+  for separator in ["\n", "; ", "! ", "? "] {
+    normalized = normalized.replace(separator, ". ")
+  }
+  return normalized.split(". ").map({ part -> to_string(part).trim() }).filter(
+    { part -> part != "" },
+  )
+    .to_list()
+}
+
+/**
+ * Phrases that forbid editing whatever a sentence names.
+ *
+ * A registry rather than an inline chain so the vocabulary has one owner and its
+ * rows can be asserted by name. Each entry is a list of fragments that must ALL
+ * appear in the sentence, which is how the split forms ("leave X unchanged") are
+ * expressed without matching either half on its own.
+ */
+fn path_prohibition_phrases() -> list<list<string>> {
+  return [
+    ["do not modify"],
+    ["don't modify"],
+    ["do not edit"],
+    ["don't edit"],
+    ["do not touch"],
+    ["don't touch"],
+    ["do not change"],
+    ["don't change"],
+    ["never modify"],
+    ["never edit"],
+    ["never touch"],
+    ["never change"],
+    ["must not be modified"],
+    ["must not be edited"],
+    ["must not be changed"],
+    ["without modifying"],
+    ["without editing"],
+    ["without changing"],
+    ["stay untouched"],
+    ["stays untouched"],
+    ["stay unchanged"],
+    ["stays unchanged"],
+    ["remain untouched"],
+    ["remains untouched"],
+    ["remain unchanged"],
+    ["remains unchanged"],
+    ["leave ", " unchanged"],
+    ["leave ", " untouched"],
+    ["leave ", " alone"],
+    ["leave ", " as is"],
+  ]
+}
+
+fn sentence_forbids_editing(sentence: string) -> bool {
+  for phrase in path_prohibition_phrases() {
+    if phrase.all({ fragment -> sentence.contains(fragment) }) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Whether the task names `path` in order to FORBID editing it.
+ *
+ * Prohibition phrasing is ordinary prompt hygiene ("only touch X, leave Y and Z
+ * alone"), and a path read out of one is not a target. Reading it as one costs
+ * twice: the lane widens past its four-target threshold into the general tool
+ * surface, and the test edit-scope guard builds its ALLOWLIST from the same
+ * extractor — so a prohibition either empties that list, making the guard inert,
+ * or adds the excluded file to the set the guard permits.
+ *
+ * Scoped to the sentence rather than a fixed character window. A window can only
+ * be wrong in both directions at once: too small to reach the verb of a sentence
+ * that lists several paths, and wide enough to reach across a full stop and drop
+ * a genuine target because the NEXT sentence forbade something else.
+ *
+ * Every occurrence is examined, not only the first. A path named once as context
+ * and once under a prohibition is forbidden; the constraint is the half the user
+ * will notice being violated.
+ */
+pub fn task_forbids_path(task: string, path: string) -> bool {
+  const lower_path = (path ?? "").lower()
+  guard (task ?? "") && lower_path else {
+    return false
+  }
+  for sentence in task_sentences(task) {
+    if sentence.contains(lower_path) && sentence_forbids_editing(sentence) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Paths the task names that it does NOT also forbid editing.
+ *
+ * The pairing of `task_paths` with the prohibition filter is the shape every
+ * consumer wants, and writing it out at each call site is how one of them came
+ * to omit it: the difficulty classifier counted forbidden files as targets and
+ * routed a one-file job to `needs_decomposition` on `many_target_paths`.
+ */
+pub fn task_editable_paths(task: string) -> list {
+  return task_paths(task).filter({ path -> !task_forbids_path(task, to_string(path ?? "")) })
+    .to_list()
+}
+
+/** Extract file paths from the task and build typed operations locally in Harn. */
+pub fn plan(harness: Harness, task: string) -> dict {
+  const explicit_operations = explicit_task_operations(harness, task)
+  if len(explicit_operations) > 0 {
+    return {raw: task, operations: explicit_operations}
+  }
+  let operations: list = []
+  for path in task_paths(task) {
+    const safe_path = path ?? ""
+    if task_forbids_path(task, safe_path) {
+      continue
+    }
+    const op_type = if host_file_exists(harness, safe_path) {
+      "edit"
+    } else if is_test_file(harness, safe_path) || has_creation_intent(task) {
+      "create"
+    } else {
+      "edit"
+    }
+    const language = language_for_path(harness, safe_path)
+    operations = operations + [{type: op_type, file: safe_path, language: language, spec: task}]
+  }
+  return {raw: task, operations: operations}
+}
+
+/**
+ * Remove duplicate strings from a list while preserving order.
+ * Filters falsy values (nil, empty string) and deduplicates.
+ */
+pub fn unique_strings(items: list) -> list<string> {
+  return (items ?? []).compact().unique()
+}
+
+/** Extract file-like artifact paths embedded in a verification command. */
+pub fn verification_artifact_paths(verify_command: string) -> list<string> {
+  return unique_strings(task_paths(verify_command ?? ""))
+}
+
+/** Apply a language test-file pattern to a source file stem. */
+pub fn test_file_name_for_pattern(stem: string, extension: string, pattern: string) -> string {
+  const safe_stem = stem ?? ""
+  const safe_ext = extname(extension ?? "") ?? ""
+  const safe_pattern = pattern ?? ""
+  guard safe_stem && safe_pattern else {
+    return ""
+  }
+  if safe_pattern.starts_with(".") || safe_pattern.starts_with("_") {
+    return "${safe_stem}${safe_pattern}"
+  }
+  if safe_pattern.starts_with("test_") {
+    return "${safe_pattern}${safe_stem}${safe_ext}"
+  }
+  if safe_pattern.starts_with("spec_") {
+    return "${safe_pattern}${safe_stem}${safe_ext}"
+  }
+  if safe_pattern.ends_with(safe_ext) {
+    return "${safe_stem}${safe_pattern}"
+  }
+  return "${safe_stem}${safe_pattern}${safe_ext}"
+}
+
+/** Apply one catalog source→test directory rewrite rule, or "" when it does not match. */
+fn apply_test_directory_rule(dir: string, rule: dict) -> string {
+  const scope = to_string(rule?.scope ?? "")
+  const marker = to_string(rule?.marker ?? "")
+  const replacement = to_string(rule?.replacement ?? "")
+  guard marker else {
+    return ""
+  }
+  if scope == "contains" {
+    if !dir.contains(marker) {
+      return ""
+    }
+    return dir.replace(marker, replacement)
+  }
+  if scope == "prefix" {
+    if !dir.starts_with(marker) {
+      return ""
+    }
+    const tail = dir[len(marker):]
+    const project_suffix = to_string(rule?.projectSuffix ?? rule?.project_suffix ?? "")
+    if project_suffix {
+      return renamed_project_test_directory(tail, replacement, project_suffix)
+    }
+    return "${replacement}${tail}"
+  }
+  return ""
+}
+
+/**
+ * Rename the first path segment after a stripped prefix by swapping its
+ * trailing `.segment` for `suffix` (or appending it), then re-root under
+ * `target_dir` — the .NET `src/Proj` → `tests/Proj.Tests` convention,
+ * parameterized so the specifics live in catalog data rather than code.
+ */
+fn renamed_project_test_directory(tail: string, target_dir: string, suffix: string) -> string {
+  const segments = tail.split("/")
+  const project_segment = segments[0] ?? ""
+  const renamed_project = if project_segment.contains(".") {
+    regex_replace(r"\.[A-Za-z0-9_]+$", suffix, project_segment) ?? project_segment
+  } else if project_segment {
+    "${project_segment}${suffix}"
+  } else {
+    ""
+  }
+  guard renamed_project else {
+    return ""
+  }
+  const remaining = if len(segments) > 1 {
+    join(segments[1:], "/")
+  } else {
+    ""
+  }
+  return if remaining {
+    "${target_dir}${renamed_project}/${remaining}"
+  } else {
+    "${target_dir}${renamed_project}"
+  }
+}
+
+/**
+ * Return directory candidates for a sibling test file inferred from a source
+ * path. The build-layout conventions are catalog data
+ * (`source_to_test_directory_conventions`); this function is a generic engine
+ * over them, so a new ecosystem's layout is a catalog row, not a code branch.
+ */
+pub fn inferred_test_directories(harness: Harness, source_dir: string, language: string) -> list {
+  const dir = source_dir ?? ""
+  guard dir else {
+    return []
+  }
+  const lang = canonical_language_id(harness, language)
+  let candidates: list = [dir]
+  for rule in source_to_test_directory_conventions() {
+    const languages = rule?.languages ?? []
+    if len(languages) > 0 && !languages.contains(lang) {
+      continue
+    }
+    const rewritten = apply_test_directory_rule(dir, rule)
+    if rewritten {
+      candidates = append_unique(candidates, rewritten)
+    }
+  }
+  return unique_strings(candidates)
+}
+
+/** Infer a likely test output path from a referenced source path. */
+pub fn infer_test_output_path_from_source(harness: Harness, source_path: string) -> string {
+  const path = source_path ?? ""
+  guard path else {
+    return ""
+  }
+  const language = language_for_path(harness, path)
+  const profile = language_profile_for_path(harness, path)
+  const dir = dirname(path) ?? "."
+  const file_name = basename(path)
+  const stem = file_name.replace(extname(file_name), "")
+  const extension = extname(file_name)
+  const patterns = unique_strings(profile?.test_file_patterns ?? profile?.testFilePatterns ?? [])
+  let file_name_candidates: list = []
+  for pattern in patterns {
+    const candidate = test_file_name_for_pattern(stem, extension, pattern)
+    if candidate && candidate != file_name {
+      file_name_candidates = append_unique(file_name_candidates, candidate)
+    }
+  }
+  const fallback_names = [
+    "${stem}_test${extension}",
+    "${stem}_extra_test${extension}",
+    "test_${stem}${extension}",
+  ]
+  for candidate in fallback_names {
+    if candidate != file_name {
+      file_name_candidates = append_unique(file_name_candidates, candidate)
+    }
+  }
+  const directory_candidates = inferred_test_directories(harness, dir, language)
+  for test_dir in directory_candidates {
+    for candidate_name in file_name_candidates {
+      const candidate_path = if test_dir == "." || test_dir == "" {
+        candidate_name
+      } else {
+        "${test_dir}/${candidate_name}"
+      }
+      if is_test_file(harness, candidate_path) {
+        return candidate_path
+      }
+    }
+  }
+  return ""
+}
+
+/** Infer missing test output paths from source references named by the task. */
+pub fn inferred_test_output_paths(harness: Harness, task: string, operations: list) -> list {
+  let inferred: list = []
+  for operation in operations ?? [] {
+    const source_path = operation?.file ?? ""
+    if source_path && !is_test_file(harness, source_path) {
+      const candidate = infer_test_output_path_from_source(harness, source_path)
+      if candidate {
+        inferred = append_unique(inferred, candidate)
+      }
+    }
+  }
+  return unique_strings(inferred)
+}
+
+/** Check if a task description contains creation-intent keywords. */
+pub fn has_creation_intent(task: string) -> bool {
+  const lower = task.lower()
+  return lower.contains("add a new") || lower.contains("add new") || lower.contains("create ")
+    || lower.contains("create a ")
+    || lower.contains("implement ")
+    || lower.contains("build ")
+    || lower.contains("new ")
+}
+
+/** Derive the scoped verification command for a single operation. */
+pub fn verification_scope_for_operation(harness: Harness, operation: TaskOperation) -> string {
+  const path = operation.file
+  if !path {
+    return ""
+  }
+  const profile = language_profile_for_path(harness, path)
+  const test_commands = profile?.test_commands ?? profile?.testCommands ?? {}
+  const command_names = keys(test_commands).sorted()
+  if len(command_names) == 0 {
+    return ""
+  }
+  const base_command = test_commands[command_names[0]] ?? command_names[0] ?? ""
+  if !base_command {
+    return ""
+  }
+  const template = profile?.test_filter_template ?? profile?.testFilterTemplate ?? ""
+  if !template || profile?.test_filter_disabled || profile?.testFilterDisabled {
+    return base_command
+  }
+  const file_name = basename(path)
+  const test_class = file_name.replace(extname(file_name), "")
+  const dir = dirname(path) ?? "."
+  let test_name = test_class
+  for pattern in profile?.test_file_patterns ?? profile?.testFilePatterns ?? [] {
+    if file_name.ends_with(pattern) {
+      test_name = file_name[0:len(file_name) - len(pattern)]
+      break
+    }
+    if file_name.starts_with(pattern) {
+      test_name = file_name[len(pattern):].replace(extname(file_name), "")
+      break
+    }
+  }
+  const scoped = template.replace("{file}", path).replace("{fileName}", file_name).replace(
+    "{testName}",
+    test_name,
+  )
+    .replace("{testClass}", test_class)
+    .replace("{dir}", dir)
+  guard scoped else {
+    return base_command
+  }
+  return "${base_command} ${scoped}"
+}
+
+@complexity(allow)
+/** Derives execution-phase constraints and verification scope for a task. */
+pub fn task_intake(
+  harness: Harness,
+  task: string,
+  raw_class: any = "",
+  verify_command: string = "",
+) -> TaskIntake {
+  const explicit_operations = explicit_task_operations(harness, task)
+  const verification_paths = verification_artifact_paths(verify_command)
+  const plan_targets = plan_artifact_targets(task)
+  const deterministic_paths = unique_strings(task_editable_paths(task) + plan_targets)
+  const deterministic_routing = len(explicit_operations) > 0
+    || len(deterministic_paths) > 0
+  const classification = if raw_class {
+    detect_task_type(harness, raw_class, task)
+  } else {
+    fallback_task_route(harness, task, deterministic_paths)
+  }
+  const task_type = classification.task_type
+  const explicit_test_request = classification.explicit_test_request
+  const operations = plan(harness, task)?.operations ?? []
+  const referenced_paths = unique_strings(
+    if (explicit_operations.count ?? 0) > 0 {
+      explicit_operations.map({ operation -> operation.file })
+    } else {
+      deterministic_paths
+    },
+  )
+  const effective_paths = unique_strings(referenced_paths)
+  let path_items: list = []
+  for path in effective_paths {
+    path_items = path_items
+      + [
+        {
+          path: path,
+          exists: host_file_exists(harness, path),
+          role: file_role(harness, path),
+          language: language_for_path(harness, path),
+          is_test: is_test_file(harness, path),
+        },
+      ]
+  }
+  const test_paths = unique_strings(
+    (path_items ?? []).filter({ item -> item?.role == "test" }).map({ item -> item?.path ?? "" }),
+  )
+  const source_paths = unique_strings(
+    (path_items ?? []).filter({ item -> item?.role == "source" }).map({ item -> item?.path ?? "" }),
+  )
+  const target_role = if len(test_paths) > 0 && len(source_paths) == 0 {
+    "test"
+  } else if len(source_paths) > 0 && len(test_paths) == 0 {
+    "source"
+  } else if len(source_paths) > 0 && len(test_paths) > 0 {
+    "mixed"
+  } else {
+    "unknown"
+  }
+  return task_intake_from_value(
+    {
+      classification: classification,
+      classification_mode: if raw_class {
+        "provided"
+      } else if deterministic_routing {
+        "deterministic"
+      } else {
+        "heuristic"
+      },
+      task_type: task_type,
+      tier: classification.tier,
+      explicit_operations: explicit_operations,
+      operations: operations,
+      referenced_paths: deterministic_paths,
+      verification_artifact_paths: verification_paths,
+      effective_paths: effective_paths,
+      path_items: path_items,
+      test_paths: test_paths,
+      source_paths: source_paths,
+      has_test_targets: len(test_paths) > 0,
+      has_source_targets: len(source_paths) > 0,
+      target_role: target_role,
+      test_output_requested: explicit_test_request
+        || (len(test_paths) > 0 && len(source_paths) == 0),
+    },
+  )
+}
+
+fn validated_execution_frame(frame: dict, caller: string = "execution_frame") -> ExecutionFrame {
+  const contract = frame?.contract
+  guard contract else {
+    throw "${caller} requires frame.contract."
+  }
+  const lane = (frame?.lane ?? contract?.lane ?? "").trim()
+  guard lane else {
+    throw "${caller} requires frame.lane."
+  }
+  const output_role = (frame?.output_role ?? contract?.output_role ?? contract?.target_role ?? "")
+    .trim()
+  guard output_role else {
+    throw "${caller} requires frame.output_role."
+  }
+  guard frame?.read_only != nil else {
+    throw "${caller} requires frame.read_only."
+  }
+  const execution_mode = (frame?.execution_mode ?? contract?.execution_mode ?? "").trim()
+  guard execution_mode else {
+    throw "${caller} requires frame.execution_mode."
+  }
+  const read_only = frame?.read_only ?? contract?.read_only ?? false
+  return execution_frame_from_value(
+    frame
+      + {
+        contract: lane_contract_from_value(contract),
+        lane: lane,
+        output_role: output_role,
+        read_only: read_only,
+        execution_mode: execution_mode,
+      },
+  )
+}
+
+/** Resolve the shared execution frame for a task from gathered context and runtime input. */
+pub fn materialize_execution_frame(
+  harness: Harness,
+  task: string,
+  pipeline_input: dict = {},
+) -> ExecutionFrame {
+  const {base_ctx = {}, raw_class = ""} = pipeline_input ?? {}
+  const provided_classification = if raw_class {
+    raw_class
+  } else {
+    base_ctx?.task_type
+  }
+  const initial_intake = task_intake(
+    harness,
+    task,
+    provided_classification,
+    pipeline_input?.verify_command ?? "",
+  )
+  const classification = initial_intake.classification
+  const task_type = initial_intake.task_type
+  const complexity = initial_intake.tier
+  const read_only = is_read_only_task(task_type)
+  const verify_command = if read_only {
+    ""
+  } else if pipeline_input?.verify_command {
+    pipeline_input?.verify_command
+  } else {
+    const evidence_command = frame_evidence_verification_command(base_ctx?.evidence ?? [])
+    if evidence_command {
+      evidence_command
+    } else {
+      scoped_verification_command(
+        harness,
+        {paths: base_ctx?.paths ?? [], evidence: base_ctx?.evidence ?? []},
+      )
+    }
+  }
+  const intake = if verify_command {
+    task_intake(harness, task, classification, verify_command)
+  } else {
+    initial_intake
+  }
+  const contract = execution_contract_from_intake(harness, intake, task, verify_command)
+  const execution_mode = contract.execution_mode
+  const base_paths = base_ctx?.paths ?? []
+  const contract_paths = contract.known_paths
+  const paths = unique_strings(base_paths + contract_paths)
+  const output_role = contract.output_role
+  const contract_verify_owner = contract.verify_owner
+  const workflow_owns_verification = verify_command && contract_verify_owner == "workflow"
+  const frame = {
+    input: pipeline_input ?? {},
+    classification: classification,
+    classification_mode: intake.classification_mode,
+    task_type: task_type,
+    complexity: complexity,
+    evidence: base_ctx?.evidence ?? [],
+    verify_command: verify_command,
+    intake: intake,
+    contract: contract,
+    paths: paths,
+    lane: contract.lane,
+    output_role: output_role,
+    read_only: contract.read_only,
+    execution_mode: execution_mode,
+    workflow_owns_verification: workflow_owns_verification,
+  }
+  return validated_execution_frame(frame, "materialize_execution_frame")
+}
+
+/** Resolve the shared execution frame for a task from gathered context and runtime input. */
+pub fn execution_frame(
+  harness: Harness,
+  task: string,
+  base_ctx: dict,
+  input: dict = {},
+  raw_class: any = "",
+) -> ExecutionFrame {
+  const base_input = input ?? {}
+  const frame_input = base_input + {base_ctx: base_ctx, raw_class: raw_class}
+  return materialize_execution_frame(harness, task, frame_input)
+}
+
+// Lane drives drift checks, context policy, and repair gating. It must
+// never be nil — if both the contract and the execution_mode resolve to
+// nothing (e.g. an auto_unknown flow where classification fell through),
+// fall back to `bounded_discovery` so downstream consumers always have a
+// concrete lane to reason about.
+@complexity(allow)
+/** Derives execution-phase constraints and verification scope for a task. */
+pub fn execution_contract_from_intake(
+  harness: Harness,
+  intake: TaskIntake,
+  task: string,
+  verify_command: string = "",
+) -> LaneContract {
+  const task_type = intake.task_type
+  const tier = intake.tier
+  const operations = intake.operations
+  let known_paths: list = intake.effective_paths
+  const test_paths = intake.test_paths
+  const source_paths = intake.source_paths
+  const intake_target_role = intake.target_role
+  const test_output_requested = intake.test_output_requested
+  let create_paths: list = []
+  let edit_paths: list = []
+  for operation in operations {
+    const path = operation.file
+    if path {
+      if operation.operation_kind == "create" {
+        create_paths = create_paths + [path]
+      } else if operation.operation_kind == "edit" {
+        edit_paths = edit_paths + [path]
+      }
+    }
+  }
+  known_paths = unique_strings(known_paths)
+  create_paths = unique_strings(create_paths)
+  edit_paths = unique_strings(edit_paths)
+  const has_paths = len(known_paths) > 0
+  const create_count = len(create_paths)
+  const edit_count = len(edit_paths)
+  const mixed_create_and_edit = create_count > 0 && edit_count > 0
+  const create_test_paths = unique_strings(
+    create_paths.filter({ path -> is_test_file(harness, path) }),
+  )
+  const explicit_operations = intake.explicit_operations
+  const has_explicit_edit_targets = len(
+    (explicit_operations ?? []).filter({ operation -> operation.operation_kind == "edit" }),
+  )
+    > 0
+  const inferred_test_creates = if test_output_requested
+    && len(create_test_paths) == 0
+    && !has_explicit_edit_targets
+    && edit_count == 0 {
+    inferred_test_output_paths(harness, task, operations).filter(
+      { path -> path && !known_paths.contains(path) && !host_file_exists(harness, path) },
+    )
+  } else {
+    []
+  }
+  const effective_create_paths = if test_output_requested
+    && len(create_test_paths) == 0
+    && !has_explicit_edit_targets
+    && edit_count == 0 {
+    unique_strings(create_paths + inferred_test_creates)
+  } else {
+    create_paths
+  }
+  const effective_test_create_paths = unique_strings(
+    effective_create_paths.filter({ path -> is_test_file(harness, path) }),
+  )
+  const effective_source_create_paths = unique_strings(
+    effective_create_paths.filter({ path -> !is_test_file(harness, path) }),
+  )
+  const effective_known_paths = unique_strings(known_paths + effective_create_paths)
+  const effective_test_paths = unique_strings(test_paths + effective_test_create_paths)
+  const effective_source_paths = unique_strings(source_paths + effective_source_create_paths)
+  const target_role = if len(effective_test_paths) > 0 && len(effective_source_paths) == 0 {
+    "test"
+  } else if len(effective_source_paths) > 0 && len(effective_test_paths) == 0 {
+    "source"
+  } else if len(effective_source_paths) > 0
+    && len(effective_test_paths)
+      > 0 {
+    "mixed"
+  } else {
+    intake_target_role
+  }
+  const effective_create_count = len(effective_create_paths)
+  const read_only = is_read_only_task(task_type)
+  const explicit_test_creation = test_output_requested && len(effective_test_create_paths) > 0
+  const explicit_source_creation = !test_output_requested && create_count > 0
+  const source_creation_intent = !test_output_requested
+    && has_paths
+    && target_role != "test"
+    && !has_explicit_edit_targets
+    && has_creation_intent(task)
+  const required_output_paths = if source_creation_intent && create_count == 0 {
+    known_paths
+  } else if explicit_test_creation {
+    effective_test_create_paths
+  } else {
+    effective_create_paths
+  }
+  let execution_mode = "discover_then_write"
+  let verify_owner = "agent"
+  let first_phase = "ground"
+  let first_action_class = "read_or_search"
+  let discovery_required = true
+  const clarification_allowed = !has_paths && !read_only
+  const clarification_preferred = clarification_allowed
+  let max_discovery_steps_before_write = 3
+  let post_write_phase = "verify"
+  if explicit_test_creation {
+    execution_mode = "write_from_context"
+    verify_owner = "workflow"
+    first_phase = "create_missing_outputs"
+    first_action_class = "scaffold_or_create"
+    discovery_required = false
+    max_discovery_steps_before_write = 0
+    post_write_phase = if edit_count > 0 {
+      "edit_existing"
+    } else {
+      "verify"
+    }
+  } else if explicit_source_creation && has_paths {
+    first_phase = "ground"
+    first_action_class = "bounded_read_then_create"
+    discovery_required = true
+    max_discovery_steps_before_write = 2
+    post_write_phase = "verify"
+  } else if source_creation_intent {
+    first_phase = "ground"
+    first_action_class = "bounded_read_then_create"
+    discovery_required = true
+    max_discovery_steps_before_write = 2
+    post_write_phase = "verify"
+  } else if mixed_create_and_edit {
+    first_phase = "edit_existing"
+    first_action_class = "read_then_edit"
+    discovery_required = true
+    max_discovery_steps_before_write = 2
+    post_write_phase = "verify"
+  } else if edit_count > 0 && effective_create_count == 0 && has_paths {
+    execution_mode = "write_from_context"
+    first_phase = "edit_existing"
+    first_action_class = "edit_existing"
+    discovery_required = false
+    max_discovery_steps_before_write = 0
+    post_write_phase = "verify"
+  } else if has_paths {
+    first_phase = "ground"
+    first_action_class = "read_then_edit"
+    discovery_required = true
+    max_discovery_steps_before_write = 2
+    post_write_phase = "verify"
+  }
+  if clarification_preferred {
+    if !has_paths {
+      first_action_class = "clarify_or_discover"
+      max_discovery_steps_before_write = 1
+    }
+  }
+  if read_only {
+    execution_mode = "read_only"
+    verify_owner = "none"
+    first_phase = "ground"
+    first_action_class = "read_or_search"
+    discovery_required = true
+    max_discovery_steps_before_write = 4
+    post_write_phase = "done"
+  }
+  if !discovery_required && execution_mode != "read_only" {
+    execution_mode = "write_from_context"
+  }
+  if post_write_phase == "verify" && verify_owner == "agent" {
+    verify_owner = "workflow"
+  }
+  const lane = if execution_mode == "read_only" {
+    "read_only"
+  } else if execution_mode == "write_from_context" && len(required_output_paths) > 0 {
+    "grounded_create"
+  } else if execution_mode == "write_from_context" {
+    "grounded_patch"
+  } else {
+    "bounded_discovery"
+  }
+  const verification_target_path = if len(effective_test_create_paths) > 0 {
+    effective_test_create_paths[0] ?? ""
+  } else {
+    ""
+  }
+  const first_operation = if len(operations) > 0 {
+    operations[0]
+  } else {
+    nil
+  }
+  const verification_scope = if verify_command {
+    verify_command
+  } else if verification_target_path {
+    verification_scope_for_operation(
+      harness,
+      TaskOperation {
+        operation_kind: "create",
+        file: verification_target_path,
+        language: language_for_path(harness, verification_target_path),
+        spec: task,
+      },
+    )
+  } else if first_operation {
+    verification_scope_for_operation(harness, first_operation)
+  } else {
+    ""
+  }
+  return lane_contract_from_value(
+    {
+      tier: tier,
+      task_type: task_type,
+      read_only: execution_mode == "read_only",
+      known_paths: effective_known_paths,
+      create_paths: effective_create_paths,
+      edit_paths: edit_paths,
+      target_role: target_role,
+      output_role: if test_output_requested {
+        "test"
+      } else {
+        target_role
+      },
+      has_test_targets: len(effective_test_paths) > 0,
+      has_source_targets: len(effective_source_paths) > 0,
+      test_paths: effective_test_paths,
+      source_paths: effective_source_paths,
+      required_output_paths: required_output_paths,
+      lane: lane,
+      execution_mode: execution_mode,
+      verify_owner: verify_owner,
+      first_phase: first_phase,
+      first_action_class: first_action_class,
+      discovery_required: discovery_required,
+      clarification_allowed: clarification_allowed,
+      clarification_preferred: clarification_preferred,
+      max_discovery_steps_before_write: max_discovery_steps_before_write,
+      post_write_phase: post_write_phase,
+      verification_scope: verification_scope,
+      has_test_creates: len(effective_test_create_paths) > 0,
+      tool_paradigm: "text",
+    },
+  )
+}
+
+// Tool paradigm: "text" is the only supported paradigm.
+// Persisted so eval harnesses and transcript analyzers can verify consistency.
+/** Derives execution-phase constraints and verification scope for a task. */
+pub fn execution_contract(
+  harness: Harness,
+  task: string,
+  raw_class: any = "",
+  verify_command: string = "",
+) -> LaneContract {
+  const intake = task_intake(harness, task, raw_class, verify_command)
+  return execution_contract_from_intake(harness, intake, task, verify_command)
+}
+
+// ─── Task classification ───
+/**
+ * Normalize a routing payload from either legacy text or structured JSON.
+ * Returns {tier: string, type: string}.
+ */
+pub fn detect_task_type(harness: Harness, raw_class: any, task: string) -> TaskRoute {
+  const routing_task = if task {
+    task
+  } else {
+    to_string(raw_class ?? "")
+  }
+  const task_paths_list = task_paths(routing_task)
+  const fallback = fallback_task_route(harness, routing_task, task_paths_list)
+  if raw_class?.taskType || raw_class?.task_type || raw_class?.type {
+    return normalize_task_route(harness, raw_class, task, task_paths_list, fallback)
+  }
+  const task_type = normalize_task_type_name(to_string(raw_class ?? ""))
+  if !task_type {
+    return fallback
+  }
+  return normalize_task_route(harness, {task_type: task_type}, task, task_paths_list, fallback)
+}
+
+fn normalize_task_type_name(task_type: string) -> string {
+  const lower = (task_type ?? "").trim().lower()
+  if !lower {
+    return ""
+  }
+  if lower == "pytest" || lower == "test" || lower == "unit_test" || lower == "writetests"
+    || lower
+      == "tests" {
+    return "tests"
+  }
+  if lower == "bugfix" || lower == "bug_fix" || lower == "bug fix" || lower == "bugfixes"
+    || lower
+      == "bugfixing"
+    || lower == "bugfixtask" {
+    return "bugfix"
+  }
+  if lower == "newfeature" || lower == "new_feature" {
+    return "feature"
+  }
+  if lower == "question" || lower == "summary" || lower == "explain" || lower == "review"
+    || lower
+      == "plan"
+    || lower == "feature"
+    || lower == "refactor"
+    || lower == "setup"
+    || lower == "unknown"
+    || lower == "tests" {
+    return lower
+  }
+  return ""
+}
+
+fn normalize_task_tier(
+  tier: string,
+  task_type: string,
+  fallback_tier: string = "standard",
+) -> string {
+  const normalized = (tier ?? "").trim().lower()
+  let resolved = if normalized == "instant" || normalized == "simple" || normalized == "standard"
+    || normalized
+      == "complex" {
+    normalized
+  } else {
+    fallback_tier
+  }
+  if task_type == "tests" && resolved == "instant" {
+    resolved = "standard"
+  }
+  return resolved
+}
+
+fn fallback_task_route(harness: Harness, task: string, task_paths_list: list = []) -> TaskRoute {
+  const has_test_path = len(task_paths_list.filter({ path -> is_test_file(harness, path) })) > 0
+  const has_source_path = len(task_paths_list.filter({ path -> !is_test_file(harness, path) })) > 0
+  const task_type = if has_test_path && !has_source_path {
+    "tests"
+  } else {
+    "unknown"
+  }
+  return TaskRoute {
+    tier: normalize_task_tier("", task_type),
+    task_type: task_type,
+    explicit_test_request: false,
+    rationale: "",
+  }
+}
+
+/**
+ * Return true when the task type never mutates user files (chat, question answering, discovery).
+ */
+pub fn is_read_only_task(task_type: string) -> bool {
+  return task_type == "question" || task_type == "summary" || task_type == "explain"
+    || task_type
+      == "debug"
+}
+
+fn normalize_task_route(
+  harness: Harness,
+  route: unknown,
+  task: string,
+  task_paths_list: list,
+  fallback: TaskRoute? = nil,
+) -> TaskRoute {
+  const source = if type_of(route) == "dict" || type_of(route) == "struct" {
+    route
+  } else {
+    {}
+  }
+  const fallback_route = if fallback != nil {
+    fallback
+  } else {
+    fallback_task_route(harness, task, task_paths_list)
+  }
+  const has_test_path = len(task_paths_list.filter({ path -> is_test_file(harness, path) })) > 0
+  const has_source_path = len(task_paths_list.filter({ path -> !is_test_file(harness, path) })) > 0
+  const route_explicit_test_request = source?.explicitTestRequest ?? source?.explicit_test_request
+    ?? false
+  const explicit_test_request = route_explicit_test_request
+    || fallback_route.explicit_test_request
+  let task_type = normalize_task_type_name(
+    source?.taskType ?? source?.task_type ?? source?.type ?? "",
+  )
+  if !task_type {
+    task_type = fallback_route.task_type
+  }
+  if task_type == "tests" && has_test_path && has_source_path && !explicit_test_request {
+    task_type = fallback_route.task_type
+  }
+  const tier = normalize_task_tier(source?.tier ?? "", task_type, fallback_route.tier)
+  return task_route_from_value(
+    {
+      tier: tier,
+      type: task_type,
+      explicit_test_request: explicit_test_request,
+      rationale: source?.rationale ?? "",
+    },
+  )
+}

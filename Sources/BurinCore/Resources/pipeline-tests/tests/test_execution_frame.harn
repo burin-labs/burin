@@ -1,0 +1,154 @@
+import { with_capability_fixtures } from "std/testing"
+import { materialize_execution_frame } from "../../pipelines/lib/runtime/pipeline"
+import { with_verify_tool } from "../../pipelines/lib/runtime/tool-surface-gates"
+import { agent_tool_names } from "../../pipelines/lib/tools/surface"
+import { text_names_known_tool } from "../../pipelines/lib/tools/tool-names"
+import { ExecutionFrame } from "../../pipelines/lib/types/execution"
+
+pipeline test_materialize_execution_frame_sets_required_write_fields(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "workspace", method: "file_exists", unregistered_ok: true, result: false},
+      {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+    ],
+    { _ ->
+      const frame: ExecutionFrame = materialize_execution_frame(
+        harness,
+        "Add tests/test_calc.py for src/calc.py",
+        {
+          raw_class: "tests",
+          base_ctx: {task_type: "tests", paths: ["tests/test_calc.py", "src/calc.py"]},
+        },
+      )
+      assert_eq(type_of(frame), "struct", "materialized producer returns ExecutionFrame")
+      // ExecutionFrame.input deliberately preserves mode-owned keys while the
+      // frame's policy-bearing fields are closed typed projections.
+      assert_eq(frame.input.raw_class, "tests", "ExecutionFrame input retains surface payload")
+      assert(frame.lane != "", "materialized frame must always carry a non-empty lane")
+      assert(frame.output_role != "", "write task should materialize a non-empty output_role")
+      assert(!frame.read_only, "write task must not materialize as read_only")
+      assert(
+        frame.contract.lane == frame.lane,
+        "contract lane must stay aligned with top-level lane",
+      )
+      assert(
+        frame.contract.output_role == frame.output_role,
+        "contract output_role must stay aligned with top-level output_role",
+      )
+    },
+  )
+}
+
+pipeline test_materialize_execution_frame_sets_required_read_only_fields(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "file_exists", unregistered_ok: true, result: false}],
+    { _ ->
+      const frame = materialize_execution_frame(
+        harness,
+        "Explain src/calc.py",
+        {raw_class: "question", base_ctx: {task_type: "question", paths: ["src/calc.py"]}},
+      )
+      assert(frame.lane == "read_only", "question task should materialize into the read_only lane")
+      assert(frame.output_role == "source", "repo question should materialize source output_role")
+      assert(frame.read_only, "question task must materialize as read_only")
+    },
+  )
+}
+
+/**
+ * ── `verify` is advertised only when a verifier resolves (bc#6297) ─────────
+ *
+ * Two owners used to answer "should this session get `verify`?" and they
+ * disagreed. `with_verify_tool` gated it on a resolvable verifier, while a stage
+ * surface hard-coded it into the role list, so a session was handed a tool that
+ * was structurally guaranteed to refuse.
+ *
+ * The gate now has one implementation, `with_verify_tool`.
+ * `agent_tool_names` stays unconditional on purpose: it doubles as the tool-name
+ * registry that prose-intent detection reads, which wants "is `verify` a real
+ * tool in this product", not "does this session have a verifier".
+ */
+fn stage_frame_fixture(verify_command: string) -> list {
+  const input = verify_command == "" ? {} : {verify_command: verify_command}
+  return [{capability: "runtime", method: "pipeline_input", result: input, repeat: true}]
+}
+
+fn test_stage_frame(harness: Harness) -> list {
+  return with_verify_tool(harness, ["edit", "run"])
+}
+
+pipeline test_stage_surface_omits_verify_without_a_resolvable_verifier(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    stage_frame_fixture(""),
+    { _ ->
+      const names = test_stage_frame(harness)
+      assert_eq(
+        names.contains("verify"),
+        false,
+        "a stage with no resolvable verifier must not advertise verify",
+      )
+      assert_eq(names.contains("run"), true, "the rest of the write surface is unaffected")
+    },
+  )
+}
+
+/**
+ * The positive direction. Without it, a surface that dropped `verify`
+ * unconditionally would pass the test above while being just as wrong as the
+ * version that added it unconditionally.
+ */
+pipeline test_stage_surface_advertises_verify_when_one_resolves(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    stage_frame_fixture("pytest -q"),
+    { _ ->
+      assert_eq(
+        test_stage_frame(harness).contains("verify"),
+        true,
+        "a stage whose verifier resolves must advertise verify",
+      )
+    },
+  )
+}
+
+/**
+ * The scope guard that proves the registry/surface split actually happened.
+ *
+ * `agent_tool_names` is not only a surface builder: it doubles as the tool-name
+ * registry that prose-intent detection reads. `text_structurally_names_common_tool`
+ * walks the common-English-word tokens — `verify` is one — and only treats a
+ * quoted or call-shaped occurrence as intent when the registry still claims the
+ * name. Push the verifier gate down into `agent_tool_names` and a model writing
+ * "call `verify` next" silently stops being recognized as naming a tool.
+ *
+ * Note this invariant does NOT live in `unfinished_tool_intent_name_tokens`, as
+ * bc#6297 assumed: that helper subtracts the common-word tokens, so `verify` is
+ * absent from it in every state and it could never have caught this regression.
+ */
+pipeline test_tool_name_registry_keeps_verify_without_a_verifier(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    stage_frame_fixture(""),
+    { _ ->
+      assert_eq(
+        agent_tool_names(harness).contains("verify"),
+        true,
+        "verify must stay in the unconditional tool-name registry",
+      )
+      assert_eq(
+        text_names_known_tool(harness, "I will call `verify` next."),
+        true,
+        "prose naming verify must still read as tool intent with no verifier",
+      )
+    },
+  )
+}

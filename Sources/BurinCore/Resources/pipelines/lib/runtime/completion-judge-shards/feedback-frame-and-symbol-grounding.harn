@@ -1,0 +1,444 @@
+/** Feedback for missing outputs and symbol-grounding candidates. */
+import { dependency_roots_search } from "../../grounding/dependency-roots"
+import {
+  diagnostic_catalog,
+  extract_missing_symbols_generic,
+} from "../../grounding/diagnostic-catalog"
+import { host_list_entries, host_project_root } from "../../host/workspace"
+import { host_search } from "../../host/workspace-search-host"
+import { catalog_source_extensions_with_dots } from "../../lang/catalog"
+import { is_test_file_path } from "../../lang/runtime"
+import { resolved_active_task_intent } from "../task-intent"
+import { test_authoring_only_intent } from "../test-authoring-intent"
+import { mutation_strip_path_token } from "../tool-mutation-receipts"
+import { emit_verification_mechanism_receipt_once } from "../verification-mechanism-receipts"
+import {
+  verify_create_steer_receipt_kind,
+  verify_observable_opportunity_status,
+} from "../verify-observable-registry"
+
+/**
+ * The missing deliverable PATH a failed verify body names via a POSITIVE
+ * existence-guard miss (`file not found: <PATH>`, emitted by
+ * verify-command.harn::existence_guard_hint for a `test -f`/`[ -f ]` clause).
+ * Returns "" when no such marker is present, including the negated
+ * `file still exists:` (flag-removal) shape — that asserts ABSENCE and must never
+ * earn a create directive. `pub` for direct unit testing.
+ */
+pub fn verify_create_steer_missing_path(body: string) -> string {
+  const prefix = "file not found: "
+  for raw_line in to_string(body ?? "").split("\n") {
+    const line = (raw_line ?? "").trim()
+    if line.starts_with(prefix) {
+      const path = line[len(prefix):].trim()
+      if path {
+        return path
+      }
+    }
+  }
+  return ""
+}
+
+/**
+ * Append the verify→create steer directive to a verify-failure cue when the
+ * failing body names a missing deliverable. With no `file not found:` marker,
+ * returns the cue unchanged.
+ */
+pub fn verify_failure_cue_with_create_steer(
+  harness: Harness,
+  cue: string,
+  failed_run_body: string,
+  session_id: string = "",
+) -> string {
+  const path = verify_create_steer_missing_path(failed_run_body)
+  guard path else {
+    return cue
+  }
+  // Fired: the failing body named a missing deliverable, so the create directive
+  // was appended. Opportunity is co-located: a verify-failure cue with no missing
+  // deliverable is the steer correctly declining (DORMANT), not a false INERT.
+  emit_verification_mechanism_receipt_once(
+    pick(harness, ["agent", "runtime"]),
+    session_id,
+    verify_create_steer_receipt_kind(),
+    verify_observable_opportunity_status(),
+    {path: path},
+  )
+  emit_verification_mechanism_receipt_once(
+    pick(harness, ["agent", "runtime"]),
+    session_id,
+    verify_create_steer_receipt_kind(),
+    "steered",
+    {path: path},
+  )
+  const directive = harness.fs.render_prompt(
+    "prompts/feedback-frame-and-symbol-grounding/the-verifier-requires-the-file-to.harn.prompt",
+    {path: path},
+  )
+  return "${cue}\n\nIf this failure needs fixing for the task: ${directive}"
+}
+
+// ─── Test-task production-regression guard (agent.test_task_regression_guard) ───
+// The deterministic test-authoring intent predicate (`test_authoring_only_intent`
+// plus structured metadata and phrase-fallback handling) lives in the leaf module
+// `lib/runtime/test-authoring-intent.harn` so the default-OFF edit-time scope
+// guard (`agent.test_task_scope_guard`, lib/tools/edit-scope-guard.harn) can
+// share the exact same "is this a test-writing-only task?" fact without an import
+// cycle. Imported at the top of this file.
+/**
+ * Extract the edited file path from a successful write tool result, trying the
+ * structured argument keys the runtime records (`path`/`file`/`target`) across
+ * the several arg-carrier shapes a tool record may use. Returns "" when no path
+ * can be read.
+ */
+pub fn write_path_from_result(result: dict) -> string {
+  for carrier in [
+    result?.params,
+    result?.args,
+    result?.arguments,
+    result?.tool_args,
+    result?.input,
+    result?.raw_input,
+    result?.function?.arguments,
+  ] {
+    if type_of(carrier) == "dict" {
+      const path = to_string(
+        carrier?.path
+          ?? carrier?.file
+          ?? carrier?.file_path
+          ?? carrier?.filePath
+          ?? carrier?.target
+          ?? carrier?.target_path
+          ?? carrier?.targetPath
+          ?? carrier?.folder
+          ?? "",
+      )
+        .trim()
+      if path {
+        return path
+      }
+    }
+  }
+  const body = to_string(
+    result?.observation ?? result?.result ?? result?.rendered_result ?? result?.raw_output ?? "",
+  )
+  const first_line = to_string(body.split("\n")[0] ?? "")
+  for raw_token in first_line.split(" ") {
+    const token = mutation_strip_path_token(raw_token)
+    if !token {
+      continue
+    }
+    const ext = extname(token).lower()
+    const looks_like_path = token.contains("/") || (ext != "" && ext != ".")
+    if looks_like_path {
+      return token
+    }
+  }
+  return ""
+}
+
+/**
+ * True when this turn's successful workspace write touched at least one NON-TEST
+ * (production) source file. Classification is the cross-language test-file
+ * predicate (`is_test_file_path`), so a write whose only paths are test files
+ * (the on-task case for a test-authoring task) returns false.
+ */
+pub fn turn_wrote_production_source(harness: Harness, info: dict) -> bool {
+  const write_tools = ["edit", "scaffold", "run_codemod"]
+  for result in info?.tool_results ?? [] {
+    const tool_name = to_string(result?.tool_name ?? "")
+    if !write_tools.contains(tool_name) {
+      continue
+    }
+    if to_string(result?.status ?? "") == "error" || (result?.rejected ?? false) {
+      continue
+    }
+    const path = write_path_from_result(result)
+    if path && !is_test_file_path(harness, path) {
+      return true
+    }
+  }
+  return false
+}
+
+fn test_task_grounding_primed_key(session_id: string) -> string {
+  return "burin.test_task_regression_guard.${session_id}.grounding_primed"
+}
+
+/**
+ * Test-authoring PROACTIVE grounding (layer 1). On a TEST-AUTHORING-only task,
+ * BEFORE the model has authored any test, prime it to ESTABLISH the target's
+ * ACTUAL behavior first and derive every assertion from OBSERVED output — never
+ * from a guess. Unconditional floor (the retired `agent.test_task_regression_guard`
+ * flag is no longer a gate).
+ *
+ * Fires at most ONCE per session, and only while no successful write has happened
+ * yet (so it lands before the first assertion is committed, not after). Returns ""
+ * when not a test-only task, already primed, or the model has already written this
+ * session. Pure guidance — no host process calls.
+ */
+pub fn test_task_grounding_priming(harness: Harness, session_id: string, info: dict) -> string {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return ""
+  }
+  if !test_authoring_only_intent(harness.env, resolved_active_task_intent(harness)) {
+    return ""
+  }
+  // Only prime before the first write — once the model is already editing tests
+  // the reactive layers take over; re-priming mid-stream would be noise.
+  const session_has_write = (info?.session_has_edit ?? false)
+    || turn_wrote_production_source(harness, info)
+    || (len(info?.successful_tool_names ?? []) > 0
+      && (info?.successful_tool_names
+        ?? [])
+        .contains("edit"))
+  if session_has_write {
+    return ""
+  }
+  if to_string(harness.runtime.store_get(test_task_grounding_primed_key(sid)) ?? "") {
+    return ""
+  }
+  harness.runtime.store_set(test_task_grounding_primed_key(sid), "1")
+  return harness.fs.render_prompt(
+    "prompts/feedback-frame-and-symbol-grounding/this-is-a-test-writing-task.harn.prompt",
+    {},
+  )
+}
+
+/** Cap on how many distinct hallucinated symbols the grounding note addresses. */
+const SYMBOL_GROUNDING_MAX_SYMBOLS: int = 3
+
+/** Cap on the real candidate symbols listed per hallucinated symbol. */
+const SYMBOL_GROUNDING_MAX_CANDIDATES: int = 8
+
+/**
+ * Extract up to `SYMBOL_GROUNDING_MAX_SYMBOLS` distinct hallucinated symbol
+ * names from a failed-verify body, scanning each line against every
+ * "name-not-found" catalog row. De-duplicates while preserving first-seen
+ * order. Returns [] when the body carries no missing-symbol error (the common
+ * case), so callers treat the empty list as "nothing to ground". `pub` for
+ * direct unit testing.
+ *
+ * Thin call into the GENERIC scanner (`extract_missing_symbols_generic`) over
+ * the shared diagnostic catalog — see that module's header for the row schema
+ * and the load-or-fallback contract.
+ */
+pub fn symbol_grounding_missing_symbols(harness: Harness, failed_run_body: string) -> list<string> {
+  return extract_missing_symbols_generic(
+    failed_run_body,
+    diagnostic_catalog(),
+    SYMBOL_GROUNDING_MAX_SYMBOLS,
+  )
+}
+
+/**
+ * Harvest distinct identifier-shaped tokens from `raw` search text that share
+ * `prefix` (and are not the hallucinated `name`), appending into `acc` while
+ * preserving first-seen order. Stops at `SYMBOL_GROUNDING_MAX_CANDIDATES`.
+ */
+fn harvest_prefix_tokens(
+  raw: string,
+  prefix: string,
+  name: string,
+  acc: list<string>,
+) -> list<string> {
+  let candidates = acc
+  for hit in regex_captures(r"([A-Za-z_][A-Za-z0-9_]*)", to_string(raw ?? "")) {
+    const tok = to_string(hit?.groups[0] ?? "")
+    if tok == name {
+      continue
+    }
+    if !tok.starts_with(prefix) {
+      continue
+    }
+    if !candidates.contains(tok) {
+      candidates = candidates + [tok]
+      if len(candidates) >= SYMBOL_GROUNDING_MAX_CANDIDATES {
+        return candidates
+      }
+    }
+  }
+  return candidates
+}
+
+/**
+ * Best-effort lookup of REAL candidate symbols whose name resembles a
+ * hallucinated `symbol`. We search for the symbol's distinctive PREFIX (the
+ * first ~6 chars, e.g. `kIOPST` for an invented IOKit key `kIOPSTimeToFullKey`)
+ * so existing same-family symbols surface, then harvest identifier-shaped tokens
+ * that share that prefix. Returns up to `SYMBOL_GROUNDING_MAX_CANDIDATES`
+ * distinct names, EXCLUDING the hallucinated symbol itself, ordered by first
+ * appearance.
+ *
+ * REACH (post-#2403): we consult BOTH the agent's own project tree (raw
+ * `host_search`) AND the toolchain-derived dependency / SDK roots
+ * (`dependency_roots_search`, which `#2403` made reachable read-only). The
+ * SDK-framework case — `kIOPSTimeToFullKey` invented when IOPSKeys.h actually
+ * defines `kIOPSTimeToFullChargeKey` — now surfaces the real same-prefix symbol
+ * from the SDK header instead of degrading to the bare "remove if nonexistent"
+ * floor. Project hits rank first (the more likely intended target), then SDK
+ * hits. Any search error degrades to [] / fewer candidates, never a crash.
+ * `pub` for direct unit testing with a mocked `host_search`.
+ */
+pub fn symbol_grounding_candidates(harness: Harness, symbol: string) -> list<string> {
+  const name = to_string(symbol ?? "").trim()
+  guard len(name) >= 3 else {
+    return []
+  }
+  const prefix_len = if len(name) < 6 {
+    len(name)
+  } else {
+    6
+  }
+  const prefix = name.substring(0, prefix_len)
+  // 1) Project tree (raw, project-scoped primitive).
+  const project_raw = to_string(host_search(harness, {pattern: prefix}) ?? "")
+  let candidates = harvest_prefix_tokens(project_raw, prefix, name, [])
+  if len(candidates) >= SYMBOL_GROUNDING_MAX_CANDIDATES {
+    return candidates
+  }
+  // 2) Dependency / SDK roots (read-only, toolchain-derived per #2403). This is
+  //    the seam that closes the system-framework symbol case. Degrade to no
+  //    extra candidates on any failure.
+  const dep_raw = try {
+    dependency_roots_search(harness, {pattern: prefix})
+  } catch {
+    ""
+  }
+  return harvest_prefix_tokens(to_string(dep_raw ?? ""), prefix, name, candidates)
+}
+
+/** Cap on how many project directories the sibling-file-stem probe walks. */
+const SYMBOL_GROUNDING_SIBLING_MAX_DIRS: int = 2000
+
+/** Store key for a hermetic sibling-file-stem double (unit tests only). */
+const SYMBOL_GROUNDING_SIBLING_DOUBLE_KEY: string = "burin.symbol_grounding.sibling_stem_double"
+
+/**
+ * Install / clear a hermetic double for `symbol_grounding_sibling_file_stem`.
+ * `entries` maps an unresolved identifier to the sibling source-file path it
+ * resolves to (e.g. `{document: "src/document.zig"}`). Pass `nil` to clear and
+ * fall back to the live project-tree walk. Production never sets this key. This
+ * mirrors `dependency_roots_install_search_double` so the discriminator stays
+ * unit-testable without a real workspace on disk.
+ */
+pub fn symbol_grounding_install_sibling_double(runtime: HarnessRuntime, entries: dict?) -> nil {
+  runtime.store_set(SYMBOL_GROUNDING_SIBLING_DOUBLE_KEY, entries)
+  return nil
+}
+
+/**
+ * Discriminator for the missing-symbol verdict: does the unresolved identifier
+ * match an existing project SOURCE-file STEM (`<symbol><source-ext>`)? A bare
+ * identifier that the compiler reports as "not found" but which IS the stem of a
+ * real sibling source file is almost always an IMPORT-CONSISTENCY break (a
+ * renamed/removed module binding with call-sites still referencing it), NOT a
+ * hallucinated symbol — so the "REMOVE the reference" floor would be actively
+ * wrong and steer the model toward deleting valid code.
+ *
+ * Language-agnostic: keys ONLY on project file-stem existence via the catalog's
+ * source extensions (`document.zig`, `helpers.rs`, `client.go`, `utils.ts`,
+ * `Battery.swift`, …) — no language is hardcoded. Returns the matching sibling
+ * path when found, else "". Any traversal error degrades to "" (treated as "no
+ * sibling", which preserves the existing verdict — a strict correctness floor).
+ * `pub` for direct unit testing via `symbol_grounding_install_sibling_double`.
+ */
+pub fn symbol_grounding_sibling_file_stem(harness: Harness, symbol: string) -> string {
+  const name = to_string(symbol ?? "").trim()
+  guard name else {
+    return ""
+  }
+  // Hermetic test double: short-circuit the live filesystem walk.
+  const double = harness.runtime.store_get(SYMBOL_GROUNDING_SIBLING_DOUBLE_KEY)
+  if double != nil && type_of(double) == "dict" {
+    return to_string(double[name] ?? "")
+  }
+  const source_exts = catalog_source_extensions_with_dots(harness)
+  guard len(source_exts) > 0 else {
+    return ""
+  }
+  const lower_name = name.lower()
+  const root = host_project_root(harness)
+  const start = if root {
+    root
+  } else {
+    "."
+  }
+  let pending: list = [start]
+  let scanned: int = 0
+  while len(pending) > 0 && scanned < SYMBOL_GROUNDING_SIBLING_MAX_DIRS {
+    const folder = pending[0]
+    pending = pending[1:]
+    scanned = scanned + 1
+    const entries = try {
+      host_list_entries(harness, folder)
+    } catch {
+      []
+    }
+    for entry in entries {
+      const entry_name = to_string(entry?.name ?? "").trim()
+      guard entry_name else {
+        continue
+      }
+      if entry?.is_dir ?? false {
+        // Skip the usual heavy / vendored trees so a large repo stays bounded.
+        if entry_name == ".git" || entry_name == "node_modules" || entry_name == "target"
+          || entry_name
+            == ".build"
+          || entry_name == "dist"
+          || entry_name == "vendor"
+          || entry_name == "zig-cache"
+          || entry_name == "zig-out"
+          || entry_name == ".zig-cache" {
+          continue
+        }
+        pending = pending + [entry?.path ?? entry_name]
+        continue
+      }
+      const ext = extname(entry_name).lower()
+      guard ext && source_exts.contains(ext) else {
+        continue
+      }
+      const stem = entry_name.substring(0, len(entry_name) - len(ext))
+      if stem.lower() == lower_name {
+        return to_string(entry?.path ?? entry_name)
+      }
+    }
+  }
+  return ""
+}
+
+/**
+ * Build one grounding line for a single hallucinated `symbol`. When real
+ * candidates are found — in the project tree OR a read-only dependency / SDK
+ * root (post-#2403) — it lists them; when none are reachable it falls back to
+ * the "remove if it does not exist" directive — still steering the model OFF
+ * reinventing a third wrong name.
+ *
+ * CORRECTNESS REFINEMENT (#13): before emitting the "REMOVE the reference"
+ * floor, check whether the unresolved identifier is the STEM of a real project
+ * source file (a module/import name). If it is, the compiler's "not found" is an
+ * IMPORT-CONSISTENCY break — the import binding was renamed/removed while
+ * call-sites still reference it — NOT a missing symbol. We then steer the model
+ * to RESTORE the binding (or rename the call-sites) instead of deleting valid
+ * references. This NEVER suppresses a genuine missing-symbol case: the
+ * sibling-stem branch only fires when a matching source file actually exists.
+ */
+pub fn symbol_grounding_line(harness: Harness, symbol: string) -> string {
+  const candidates = symbol_grounding_candidates(harness, symbol)
+  if candidates {
+    return harness.fs.render_prompt(
+      "prompts/feedback-frame-and-symbol-grounding/symbol-was-not-found-closest-real.harn.prompt",
+      {symbol: symbol, candidates: join(candidates, ", ")},
+    )
+  }
+  const sibling = symbol_grounding_sibling_file_stem(harness, symbol)
+  if sibling {
+    return "Symbol '${symbol}' resolves to the sibling project module '${sibling}' — '${symbol}' is the stem of a real source file. This is an IMPORT-CONSISTENCY break: the import/module binding for '${symbol}' appears renamed or removed while call-sites still reference '${symbol}.*'. RESTORE the import binding for '${symbol}' (or rename the call-sites to match the new binding) — do NOT remove the references."
+  }
+  return harness.fs.render_prompt(
+    "prompts/feedback-frame-and-symbol-grounding/symbol-was-not-found-and-no.harn.prompt",
+    {symbol: symbol},
+  )
+}

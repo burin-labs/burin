@@ -1,0 +1,21 @@
+{
+  "config": {
+    "enabled": false,
+    "dispatchIntervalSeconds": 90,
+    "showInTranscript": true,
+    "minimumSeverity": "warning",
+    "mutedMonitors": ["github.open_pull_requests"],
+    "quietHours": {"start": "22:00", "end": "07:30"},
+    "fallback": "none"
+  },
+  "pipelineInput": {
+    "signals": {
+      "enabled": false,
+      "show_in_transcript": true,
+      "minimum_severity": "warning",
+      "muted_monitors": ["github.open_pull_requests"],
+      "quiet_hours": {"start": "22:00", "end": "07:30"},
+      "fallback": "none"
+    }
+  }
+}

@@ -1,0 +1,410 @@
+/**
+ * Locate a reviewer's quote in the change it reviewed.
+ *
+ * The receipt records the line a finding actually sits on, never the line the
+ * model guessed, and this module is the one resolver every located thing goes
+ * through: the finding's own quote, each instance it lists under the same
+ * rule, and the removed or added line a causal attribution names as its
+ * witness. One resolver means one definition of "this code is here", so the
+ * receipt cannot accept an instance on evidence it would refuse for a finding.
+ */
+/** Why this change did or did not cause a finding, separate from placement. */
+pub struct ReviewChangeWitness {
+  file: string
+  removed_line: string
+  added_line: string
+}
+
+/** Where a quote was found in a file, or why it was not. */
+pub struct QuoteAnchor {
+  found: bool
+  line: int
+  reason: string
+}
+
+/** Immutable post-change source carried by the host before review tools run. */
+pub struct ReviewAnchorSource {
+  path: string
+  content: string
+}
+
+/**
+ * One line of a unified diff, carrying the post-change line number to report.
+ *
+ * A removed line gets the number of the line that takes its place, because
+ * that is the line a reviewer comments on. `is_new` keeps the two apart so a
+ * match on surviving code always outranks a match on code the change deleted.
+ */
+pub struct DiffLine {
+  file: string
+  line: int
+  text: string
+  is_new: bool
+  is_added: bool
+  hunk: int
+}
+
+/**
+ * Index a unified diff by post-change line number.
+ *
+ * This is the number the model cannot compute. A unified diff states the new
+ * starting line once per hunk and then leaves the reader to count context and
+ * added lines; three independent models measured on the same corpus all got it
+ * wrong in the same direction, which is what a quantity that is present but
+ * not readable looks like. Counting it here makes it exact and free.
+ *
+ * Removed lines are indexed too, at the number of the line replacing them.
+ * Models routinely quote the code a change deleted when describing what the
+ * change broke, and the useful answer to "where" is the replacement, not a
+ * refusal.
+ */
+pub fn diff_line_index(diff: string) -> list<DiffLine> {
+  let out: list<DiffLine> = []
+  let file = ""
+  let old_file = ""
+  let number = 0
+  // Header prefixes are only headers before the first hunk. Inside a hunk the
+  // marker column shifts every line right by one, so an added source line
+  // reading `++ counter;` arrives as the literal text `+++ counter;` and would
+  // otherwise be taken for a file header — resetting the filename to garbage
+  // and the counter to zero for the rest of that hunk.
+  let in_hunk = false
+  let hunk = 0
+  for raw_line in diff.split("\n") {
+    if raw_line.starts_with("diff --git ") {
+      in_hunk = false
+      file = ""
+      old_file = ""
+      continue
+    }
+    if !in_hunk && raw_line.starts_with("+++ ") {
+      const path = raw_line.substring(4).trim()
+      if path.starts_with("b/") {
+        file = path.substring(2)
+      } else if path == "/dev/null" {
+        file = old_file
+      } else {
+        file = path
+      }
+      number = 0
+      continue
+    }
+    if !in_hunk && raw_line.starts_with("--- ") {
+      const path = raw_line.substring(4).trim()
+      old_file = path.starts_with("a/") ? path.substring(2) : path
+      continue
+    }
+    if raw_line.starts_with("@@ ") {
+      hunk = hunk + 1
+      // `@@ -old,count +new,count @@`. The post-change start is the token
+      // after the `+`, and the first line of the hunk IS that number, so the
+      // counter is seeded one below and incremented before use.
+      const marked = raw_line.split("+")
+      if len(marked) < 2 {
+        continue
+      }
+      const start = to_string(marked[1] ?? "").split(",")
+      number = to_int(to_string(start[0] ?? "").split(" ")[0] ?? "0") - 1
+      in_hunk = true
+      continue
+    }
+    if !file {
+      continue
+    }
+    if raw_line.starts_with("\\") {
+      continue
+    }
+    if raw_line.starts_with("-") {
+      // The counter does not advance: the replacement line is the next one.
+      out = out
+        + [
+          DiffLine {
+            file: file,
+            line: max(1, number + 1),
+            text: raw_line.substring(1).trim(),
+            is_new: false,
+            is_added: false,
+            hunk: hunk,
+          },
+        ]
+      continue
+    }
+    if raw_line.starts_with("+") || raw_line.starts_with(" ") || raw_line == "" {
+      number = number + 1
+      out = out
+        + [
+          DiffLine {
+            file: file,
+            line: number,
+            text: raw_line.substring(1).trim(),
+            is_new: true,
+            is_added: raw_line.starts_with("+"),
+            hunk: hunk,
+          },
+        ]
+    }
+  }
+  return out
+}
+
+/**
+ * Why a causal claim does not name a real edit, or `""` when it does.
+ *
+ * Checked separately from the finding's location. This checks provenance, not
+ * the truth of the model's causal explanation. Context lines and current-file
+ * matches cannot stand in for changed code. The cited lines are compared
+ * without surrounding whitespace, the same way the index stores them, so an
+ * indented line quoted without its indent still names the edit it is.
+ */
+pub fn change_witness_refusal(lines: list<DiffLine>, change: ReviewChangeWitness) -> string {
+  const removed_line = change.removed_line.trim()
+  const added_line = change.added_line.trim()
+  if !change.file || (!removed_line && !added_line) {
+    return "attribution.change needs a file and an exact removed_line and/or added_line"
+  }
+  if removed_line.contains("\n") || added_line.contains("\n") {
+    return "attribution.change cites one line per side; it carries several"
+  }
+  if !lines.any({ line -> line.file == change.file }) {
+    return "attribution.change names `${change.file}`, which the reviewed diff does not change"
+  }
+  let hunk = -1
+  let removed = removed_line == ""
+  let added = added_line == ""
+  for line in lines {
+    if line.file != change.file {
+      continue
+    }
+    if line.hunk != hunk {
+      hunk = line.hunk
+      removed = removed_line == ""
+      added = added_line == ""
+    }
+    removed = removed || (!line.is_new && line.text == removed_line)
+    added = added || (line.is_added && line.text == added_line)
+    if removed && added {
+      return ""
+    }
+  }
+  return "attribution.change cites a line that is not a removed or added line in one hunk of "
+    + "`${change.file}`; context lines and head-only text do not establish a change"
+}
+
+/** Exact and containment matches for a quote, in the order they are preferred. */
+struct QuoteMatches {
+  exact: list<int>
+  loose: list<int>
+}
+
+/** Does a diff entry belong to the file a finding names? */
+fn __same_file(entry_file: string, file: string) -> bool {
+  return entry_file == file || entry_file.ends_with("/${file}") || file.ends_with("/${entry_file}")
+}
+
+/**
+ * Search the indexed diff for a quote.
+ *
+ * A match on surviving code always outranks a match on code the change
+ * deleted, because a model quoting the pre-change line is describing what
+ * broke, not where to look.
+ */
+fn __match_in_diff(diff_lines: list<DiffLine>, file: string, needle: string) -> QuoteMatches {
+  let exact: list<int> = []
+  let loose: list<int> = []
+  let removed_exact: list<int> = []
+  let removed_loose: list<int> = []
+  for entry in diff_lines {
+    if !__same_file(entry.file, file) {
+      continue
+    }
+    const hit_exact = entry.text == needle
+    const hit_loose = !hit_exact && entry.text != "" && entry.text.contains(needle)
+    if !hit_exact && !hit_loose {
+      continue
+    }
+    if entry.is_new {
+      if hit_exact {
+        exact = exact + [entry.line]
+      } else {
+        loose = loose + [entry.line]
+      }
+    } else if hit_exact {
+      removed_exact = removed_exact + [entry.line]
+    } else {
+      removed_loose = removed_loose + [entry.line]
+    }
+  }
+  if len(exact) == 0 {
+    exact = removed_exact
+  }
+  if len(loose) == 0 {
+    loose = removed_loose
+  }
+  return QuoteMatches {exact: exact, loose: loose}
+}
+
+/** Match a quote against line-oriented source text. */
+fn __match_in_text(content: string, needle: string) -> QuoteMatches {
+  let exact: list<int> = []
+  let loose: list<int> = []
+  let number = 0
+  for raw_line in content.split("\n") {
+    number = number + 1
+    const trimmed = raw_line.trim()
+    if trimmed == needle {
+      exact = exact + [number]
+    } else if trimmed != "" && trimmed.contains(needle) {
+      loose = loose + [number]
+    }
+  }
+  return QuoteMatches {exact: exact, loose: loose}
+}
+
+/** Search the workspace copy of a file the diff does not touch. */
+fn __match_in_file(fs: HarnessFs, file: string, needle: string) -> QuoteMatches {
+  const read = fs.read_text_result(file)
+  if !is_ok(read) {
+    return QuoteMatches {exact: [], loose: []}
+  }
+  return __match_in_text(to_string(unwrap(read) ?? ""), needle)
+}
+
+/** Search one immutable host-carried post-change snapshot. */
+fn __match_in_source(source: ReviewAnchorSource, needle: string) -> QuoteMatches {
+  return __match_in_text(source.content, needle)
+}
+
+/** Match carried source entries under the same path-alias rule as the diff lookup. */
+fn __match_in_sources(
+  sources: list<ReviewAnchorSource>,
+  file: string,
+  needle: string,
+) -> QuoteMatches {
+  let exact: list<int> = []
+  let loose: list<int> = []
+  for source in sources {
+    if !__same_file(source.path, file) {
+      continue
+    }
+    const matched = __match_in_source(source, needle)
+    exact = exact + matched.exact
+    loose = loose + matched.loose
+  }
+  return QuoteMatches {exact: exact, loose: loose}
+}
+
+/** Does the diff touch this file at all? */
+fn __diff_touches(diff_lines: list<DiffLine>, file: string) -> bool {
+  for entry in diff_lines {
+    if __same_file(entry.file, file) {
+      return true
+    }
+  }
+  return false
+}
+
+/** The first non-empty line of a possibly multi-line quote, trimmed. */
+fn __first_line(quote: string) -> string {
+  for raw_line in quote.split("\n") {
+    const trimmed = raw_line.trim()
+    if trimmed != "" {
+      return trimmed
+    }
+  }
+  return ""
+}
+
+/** Absolute distance between two line numbers. */
+fn __line_distance(a: int, b: int) -> int {
+  if a > b {
+    return a - b
+  }
+  return b - a
+}
+
+/**
+ * Resolve the line a quote sits on by matching it against the file.
+ *
+ * The model's own `line` is used only to break a tie between several
+ * identical lines. It is never the answer. Three independent models measured
+ * on the same seeded-defect corpus reported the same wrong line numbers (438
+ * for a defect at 445, 522 for a defect at 526), which is what an unresolvable
+ * quantity looks like: the number is not derivable from a unified diff without
+ * counting hunk headers, so every model guesses and they guess alike.
+ *
+ * An exact match on the trimmed line wins over a containment match, so a quote
+ * of a whole line anchors to that line even when a longer line elsewhere in
+ * the file contains it as a fragment.
+ */
+pub fn anchor_quote(
+  fs: HarnessFs,
+  diff_lines: list<DiffLine>,
+  file: string,
+  quote: string,
+  hint: int,
+  sources: list<ReviewAnchorSource> = [],
+) -> QuoteAnchor {
+  if !file {
+    return QuoteAnchor {found: false, line: 0, reason: "the finding named no file"}
+  }
+  if !quote {
+    return QuoteAnchor {
+      found: false,
+      line: 0,
+      reason: "the finding carried no `quote`, so its line cannot be resolved",
+    }
+  }
+  // A quote is matched one line at a time, so a multi-line quote collapses to
+  // its first real line. Models quote a whole block when the defect is a
+  // removed guard, which is exactly when the finding matters most; matching
+  // the block verbatim would refuse every one of them.
+  const needle = __first_line(quote)
+  // The diff is the authority. It is what the model was shown, and its line
+  // numbers are the ones a reader of the pull request will see; the workspace
+  // may not even be checked out at the reviewed head.
+  let matched = __match_in_diff(diff_lines, file, needle)
+  if len(matched.exact) == 0 && len(matched.loose) == 0 {
+    if __diff_touches(diff_lines, file) {
+      // The host snapshot is captured before model tools run and is produced
+      // from the reviewed post-change source. It can locate unchanged code in
+      // a touched file without trusting the mutable workspace copy. A missing
+      // or partial snapshot still fails closed.
+      matched = __match_in_sources(sources, file, needle)
+      if len(matched.exact) == 0 && len(matched.loose) == 0 {
+        return QuoteAnchor {
+          found: false,
+          line: 0,
+          reason: "the quoted code appears nowhere in the diff or carried source for ${file}",
+        }
+      }
+    } else {
+      // The diff does not touch this file. Preserve the existing cross-file
+      // lookup behavior; this is outside the changed-file snapshot contract.
+      matched = __match_in_file(fs, file, needle)
+    }
+  }
+  const exact = matched.exact
+  const loose = matched.loose
+  let candidates = exact
+  if len(candidates) == 0 {
+    candidates = loose
+  }
+  if len(candidates) == 0 {
+    return QuoteAnchor {found: false, line: 0, reason: "the quoted code does not appear in ${file}"}
+  }
+  // Indexing yields `int?`, so the tie-breaker starts from the hint and the
+  // loop below always replaces it: every candidate is a real match.
+  let best = hint
+  let chosen = false
+  for candidate in candidates {
+    if !chosen {
+      best = candidate
+      chosen = true
+      continue
+    }
+    if __line_distance(candidate, hint) < __line_distance(best, hint) {
+      best = candidate
+    }
+  }
+  return QuoteAnchor {found: true, line: best, reason: ""}
+}

@@ -1,0 +1,32 @@
+// Minimal `llm_call` + `emit_response` pipeline for the burin-tui-app headless
+// integration test (#1368). Deliberately NOT `mode/auto.harn` — that pipeline
+// short-circuits to empty text for trivial prompts (#1391). This drives one LLM
+// call against whatever provider/model `HARN_LLM_PROVIDER`/`HARN_LLM_MODEL`
+// select (the test wires local Ollama) and streams the response back to the UI:
+//
+//   - `prompt` is the VM global harn-serve sets from `session/prompt` (see
+//     crates/harn-serve/src/adapters/acp/execute.rs: `vm.set_global("prompt", ...)`).
+//   - `llm_call` streams `call_progress` updates (visible_delta) as tokens
+//     arrive, which the app maps onto the streaming assistant bubble.
+//   - `emit_response` (ACP builtin) emits the final text as an `agent_message_chunk`.
+//
+// Must be a `pipeline` (not a `pub fn`): harn's `compile_source` picks the
+// default-named *pipeline* as the entry point for a plain prompt, exactly like
+// `mode/auto.harn`'s `pipeline default()`. A `pub fn` is never invoked as the
+// turn entry, so the body would silently not run.
+import {
+  maybe_install_llm_mock_fixture,
+} from "../../../../../Sources/BurinCore/Resources/pipelines/lib/runtime/llm-mock-fixtures"
+
+pipeline default(harness: Harness) {
+  const _ = maybe_install_llm_mock_fixture(harness)
+  const user_prompt: string = prompt ?? ""
+  const response = harness.llm.call(
+    user_prompt,
+    "You are a terse assistant. Answer in one short sentence.",
+    {max_tokens: 64},
+  )
+  const text: string = response.text ?? ""
+  harness.runtime.emit_response({text: text})
+  return text
+}

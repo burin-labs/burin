@@ -1,0 +1,437 @@
+import { agent_tool_handler_result } from "std/agent/tool_lifecycle"
+import { redact } from "std/oauth/redaction"
+import { host_pipeline_input } from "../host/runtime"
+import {
+  PreparedRun,
+  agent_run_preparation,
+  agent_run_result,
+  agent_verify_preparation,
+  agent_verify_result,
+  refused_run_preparation,
+} from "../host/tools"
+import {
+  WorkspaceCensus,
+  census_content_identity,
+  command_census_mutation,
+  workspace_census,
+} from "../host/workspace-census"
+import {
+  record_required_check_censuses,
+  required_check_for_run,
+} from "../runtime/required-check-runs"
+import { PriorReviewFinding, prior_finding_run_args } from "../runtime/review-prior-findings"
+import { review_context } from "../runtime/review-receipt"
+import { HostVerifyFailedClause, NativeVerificationObservation } from "../types/host-verification"
+import {
+  ArtifactProbeObservation,
+  RunCommandStatus,
+  RunDispatchResult,
+  TestOutputResult,
+  ToolPolicyDenial,
+  ToolRunOutcome,
+} from "../types/run-dispatch"
+import { ToolHandlerMutation } from "../types/tool-handler-result"
+import {
+  burin_tool_policy_denial,
+  run_dispatch_error,
+  run_dispatch_status_result,
+} from "./run-dispatch-result"
+import {
+  burin_read_only_command_error,
+  burin_read_only_run_args,
+  burin_read_only_run_args_refusal,
+} from "./run-policy-read-only"
+
+/** Machine payload validated by Harn independently of the model-facing text. */
+pub type RunToolData = {
+  command_status: RunCommandStatus,
+  run_outcome: ToolRunOutcome,
+  test_outcome: TestOutputResult?,
+  artifact_observation: ArtifactProbeObservation?,
+  dispatch_error: bool,
+  denial: ToolPolicyDenial?,
+  verifier_unavailable: string?,
+  failed_clauses?: list<HostVerifyFailedClause>,
+  native_verification?: NativeVerificationObservation?,
+  /**
+   * The project files the command changed, from a git census taken before and
+   * after it ran (`lib/host/workspace-census`). Absent when no census could be
+   * taken. Kept off the flat `mutation_status` on purpose: the completion
+   * gate reads that field as an agent edit, and a command's side effects are
+   * not one. It names what changed while the command ran, less what Burin's
+   * own edit tools wrote meanwhile; a change the user made in that window is
+   * counted as the command's. A command the read-only ceiling admitted
+   * declares `not_applied` without a census. Read it through
+   * `tool_result_workspace_mutation`, the session's one reader of this field.
+   */
+  workspace_mutation?: ToolHandlerMutation?,
+}
+
+pub const RUN_TOOL_OUTPUT_SCHEMA = schema_to_json_schema(schema_of(RunToolData))
+
+const COMMAND_IDENTITY_MAX_CHARS: int = 240
+
+fn command_identity_text(command: string) -> string {
+  guard command.trim() else {
+    return ""
+  }
+  if len(command) > COMMAND_IDENTITY_MAX_CHARS || command.contains("\n") || command.contains("\r") {
+    return "Command: sha256:${sha256(command)} (script text omitted)\n"
+  }
+  const display = json_stringify(redact(command))
+  if len(display) > COMMAND_IDENTITY_MAX_CHARS {
+    return "Command: sha256:${sha256(command)} (command text omitted)\n"
+  }
+  return "Command: ${display}\n"
+}
+
+/**
+ * Preserve run facts while projecting only producer text to the model.
+ *
+ * `command_status` is lifted alongside the nested outcome for the same reason the
+ * edit lane lifts `mutation_status`: the overwhelmingly common question a verdict
+ * boundary asks is "did this command succeed", and it should not have to walk into
+ * a sub-dict to ask it.
+ */
+pub fn handler_run_result(
+  result: RunDispatchResult,
+  workspace_mutation: ToolHandlerMutation? = nil,
+) {
+  // Failed dispatches and failed spawns produced no command execution. The
+  // envelope carries that failure; a command that ran and exited nonzero still
+  // reports a real execution result.
+  const dispatch_error = (result.dispatch_error ?? false)
+    || result.run_outcome.command_status == "spawn_failed"
+  const outcome = if dispatch_error {
+    "error"
+  } else {
+    "ok"
+  }
+  let data: RunToolData = {
+    command_status: result.run_outcome.command_status,
+    run_outcome: result.run_outcome,
+    test_outcome: result.test_outcome,
+    artifact_observation: result.artifact_observation,
+    dispatch_error: dispatch_error,
+    // A refusal states itself in the envelope. Without this the ONLY record of
+    // a pre-spawn denial was the `Error: command blocked: ...` prose in `text`,
+    // and every counter that reads typed fields scored a denied trial as zero
+    // denials — 18 to 30 approval blocks reading as `tool_denied_count: 0`.
+    denial: result.denial,
+    verifier_unavailable: result.verifier_unavailable,
+    failed_clauses: result.failed_clauses ?? [],
+    native_verification: result.native_verification,
+  }
+  if workspace_mutation != nil {
+    data = data + {workspace_mutation: workspace_mutation}
+  }
+  // Models receive text, while the full command remains in the typed receipt.
+  const identity = command_identity_text(result.run_outcome.command)
+  const text = if identity {
+    "${result.text}\n${identity}"
+  } else {
+    result.text
+  }
+  const envelope = agent_tool_handler_result(text, data, outcome)
+  if !dispatch_error {
+    return envelope
+  }
+  return envelope + {ok: false, error_category: result.dispatch_error_category ?? "tool_error"}
+}
+
+/** One independent command in a `run` batch. */
+type RunCommandEntry = {
+  command?: string,
+  argv?: list<string>,
+  label?: string,
+  cwd?: string,
+  timeout_ms?: float,
+  reason?: string,
+}
+
+/** The `run` parameters that name the command to execute and where. */
+fn run_command_parameters() -> dict {
+  return {
+    command: {
+      type: "string",
+      description: "Exact shell command; mutually exclusive with `intent`.",
+      required: false,
+    },
+    argv: {
+      type: "array",
+      items: {type: "string"},
+      description:
+        "Structured argv executed without shell parsing; prefer for args with whitespace/quotes. Mutually exclusive with command/commands/intent.",
+      required: false,
+    },
+    commands: {
+      type: "array",
+      items: schema_to_json_schema(schema_of(RunCommandEntry)),
+      description:
+        "Independent command fanout: [{command|argv, label?, cwd?, timeout_ms?}], max 6. Mutually exclusive with command/argv/intent/background.",
+      required: false,
+    },
+    intent: {
+      type: "string",
+      description:
+        "Workflow name, such as `test`, `build`, `lint`, or a learned `codegen`; resolves the project's command in `cwd`.",
+      required: false,
+    },
+    filter: {
+      type: "string",
+      description:
+        "Test name/path pattern for `intent: \"test\"`, mapped to the runner's flag (`-k`, `-run`, `--filter`, `-t`, …).",
+      required: false,
+    },
+    target: {type: "string", description: "Build target for `intent: \"build\"`.", required: false},
+    release: {
+      type: "boolean",
+      description: "Release build for `intent: \"build\"`.",
+      required: false,
+    },
+    cwd: {
+      type: "string",
+      description:
+        "Workspace-relative working directory; also used for `intent` ecosystem detection. Defaults to the workspace root.",
+      required: false,
+    },
+    timeout_ms: {
+      type: "number",
+      description: "Optional timeout in milliseconds. Defaults to 60000.",
+      required: false,
+    },
+    reason: {
+      type: "string",
+      description: "Optional short reason for command-policy audit context.",
+      required: false,
+    },
+  }
+}
+
+/**
+ * The `run` parameters that steer a dispatch rather than name a command:
+ * `background` for a handle, and `prior_finding` for a review re-check
+ * that names the finding instead of retyping its recorded command.
+ */
+fn run_control_parameters() -> dict {
+  return {
+    input_env: {
+      type: "object",
+      additionalProperties: {type: "string"},
+      required: false,
+      description:
+        "Map command environment names to available session input names, such as {SERVICE_KEY: SERVICE_KEY}. Values resolve privately. Use one foreground command; website-restricted secrets cannot be used by commands.",
+    },
+    background: {
+      type: "boolean",
+      description:
+        "Start in background and return a handle; observe with poll_command/wait_command, cancel with kill_command.",
+      required: false,
+    },
+    prior_finding: {
+      type: "string",
+      description:
+        "Review mode only: the fingerprint of a prior finding listed in the prompt. Dispatches that finding's recorded command byte for byte, so nothing has to be copied. Mutually exclusive with command/argv/commands/intent.",
+      required: false,
+    },
+  }
+}
+
+/**
+ * The `run` tool's control parameters and the prior findings a
+ * `run({prior_finding})` may name, read ONCE where the tool surface is
+ * defined and captured into the handler. `review_context`
+ * reads pipeline input, which a tool handler cannot: inside the VM the host
+ * call falls back to an empty dict, so a handler that read it there refused
+ * every valid fingerprint as "not in this review's packet". That was the
+ * first live re-check through this path. Empty outside review mode.
+ */
+pub struct RunDispatchSetup {
+  parameters: dict
+  prior_findings: list<PriorReviewFinding>
+  input: dict
+}
+
+pub fn run_dispatch_setup(harness: Harness) -> RunDispatchSetup {
+  const review_ctx = review_context(harness)
+  return RunDispatchSetup {
+    parameters: run_command_parameters() + run_control_parameters(),
+    prior_findings: is_err(review_ctx) ? [] : unwrap(review_ctx).prior_findings,
+    input: host_pipeline_input(harness.env),
+  }
+}
+
+/**
+ * The `run` tool handler: typed dispatch, text-only projection to the model.
+ * `dispatch` carries the captured packet a named `prior_finding` resolves
+ * against; a fingerprint named with no packet (or no dispatch setup, as the
+ * direct callers in tests pass none) is refused with that fact.
+ * `contract_options.read_only_commands` holds `run` to the read-only command
+ * ceiling on a turn that must not change files.
+ */
+pub fn handler_run(
+  harness: Harness,
+  args: dict,
+  contract_options: dict? = nil,
+  dispatch: RunDispatchSetup? = nil,
+) {
+  const prior_findings = dispatch?.prior_findings ?? []
+  if to_string(args?.prior_finding ?? "").trim() != "" && len(prior_findings) == 0 {
+    return handler_run_result(
+      run_dispatch_error(
+        "`prior_finding` is a review-mode argument; this turn carries no review packet.",
+        "",
+        "schema_validation",
+      ),
+    )
+  }
+  const resolved = prior_finding_run_args(prior_findings, args)
+  if is_err(resolved) {
+    return handler_run_result(run_dispatch_error(unwrap_err(resolved), "", "schema_validation"))
+  }
+  const refused = prepared_refusal()
+  if refused != nil {
+    return refused
+  }
+  const binding = tool_invocation_binding()
+  let arguments = if binding != nil {
+    binding.arguments
+  } else {
+    unwrap(resolved)
+  }
+  if binding == nil && (contract_options?.read_only_commands ?? false) {
+    const read_only_refusal = burin_read_only_run_args_refusal(arguments)
+    if read_only_refusal != nil {
+      const command = to_string(arguments?.command ?? "").trim()
+      const resource = command ? command : "run"
+      return handler_run_result(
+        run_dispatch_status_result(
+          "Error: ${burin_read_only_command_error(harness.fs, read_only_refusal)}",
+          "blocked",
+          command,
+          burin_tool_policy_denial("read_only_turn", "read_only_command", true, resource),
+        ),
+      )
+    }
+    arguments = burin_read_only_run_args(arguments)
+  }
+  if arguments?.background ?? false {
+    // The command outlives this call, so no census could say what it changed.
+    return handler_run_result(
+      agent_run_result(harness, arguments, contract_options?.verifier_authority),
+    )
+  }
+  if contract_options?.read_only_commands ?? false {
+    // The read-only ceiling admitted only inspection commands, with every
+    // helper that could write switched off, so the command changed nothing
+    // and needs no census.
+    return handler_run_result(
+      agent_run_result(harness, arguments, contract_options?.verifier_authority),
+      {mutation_status: "not_applied", changed_paths: []},
+    )
+  }
+  const before = workspace_census(harness)
+  // A run of a declared required check is keyed by the content it ran on, so
+  // the completion gate can count it on that exact content instead of again.
+  const check = required_check_for_run(harness.env, arguments)
+  const tree_before = check ? census_content_identity(harness, before) : ""
+  const result = agent_run_result(harness, arguments, contract_options?.verifier_authority)
+  const after = settled_after(harness, before, result)
+  record_required_check_censuses(
+    harness,
+    check,
+    tree_before,
+    after,
+    result.run_outcome.command_status,
+  )
+  return handler_run_result(result, command_census_mutation(before, after))
+}
+
+/**
+ * The census once a command can change nothing more, or nil. A command that
+ * ran past its time budget comes back as a running handle and may still write,
+ * so it gets no census rather than an early one.
+ */
+fn settled_after(
+  harness: Harness,
+  before: WorkspaceCensus?,
+  result: RunDispatchResult,
+) -> WorkspaceCensus? {
+  if before == nil || ["running", "unknown"].contains(result.run_outcome.command_status) {
+    return nil
+  }
+  return workspace_census(harness, before)
+}
+
+/** What a command changed, once it can change nothing more (see `settled_after`). */
+fn settled_census(
+  harness: Harness,
+  before: WorkspaceCensus?,
+  result: RunDispatchResult,
+) -> ToolHandlerMutation? {
+  return command_census_mutation(before, settled_after(harness, before, result))
+}
+
+/**
+ * A preparation the turn's ceiling refuses becomes a typed refusal, so Harn's
+ * tool policy still decides and names its own gate.
+ */
+fn refusing_failed_preparation(args: dict, prepare: fn() -> PreparedRun) -> PreparedRun {
+  const prepared = try {
+    prepare()
+  }
+  if is_err(prepared) {
+    return refused_run_preparation(args, to_string(unwrap_err(prepared)))
+  }
+  return unwrap(prepared)
+}
+
+/** The same captured prior-finding packet and command resolver used by dispatch. */
+pub fn prepare_run(
+  harness: Harness,
+  args: dict,
+  dispatch: RunDispatchSetup,
+  options: dict? = nil,
+) -> PreparedRun {
+  const resolved = prior_finding_run_args(dispatch.prior_findings, args)
+  guard !is_err(resolved) else {
+    return refused_run_preparation(args, to_string(unwrap_err(resolved)))
+  }
+  let arguments = unwrap(resolved)
+  if options?.read_only_commands ?? false {
+    const refusal = burin_read_only_run_args_refusal(arguments)
+    if refusal != nil {
+      return refused_run_preparation(args, burin_read_only_command_error(harness.fs, refusal))
+    }
+    arguments = burin_read_only_run_args(arguments)
+  }
+  return refusing_failed_preparation(
+    args,
+    { -> agent_run_preparation(harness, arguments, dispatch.input) },
+  )
+}
+
+/** The `verify` tool handler over the harness-owned declared verification command. */
+pub fn handler_verify(harness: Harness, args: dict, verifier_authority: unknown = nil) {
+  const refused = prepared_refusal()
+  if refused != nil {
+    return refused
+  }
+  const before = workspace_census(harness)
+  const result = agent_verify_result(harness, args, verifier_authority)
+  return handler_run_result(result, settled_census(harness, before, result))
+}
+
+/** The card said this call will be refused, so the handler never runs it. */
+fn prepared_refusal() {
+  const binding = tool_invocation_binding()
+  const refusal = binding != nil ? to_string(binding.operation?.refusal ?? "") : ""
+  return refusal ? handler_run_result(run_dispatch_error("Error: ${refusal}")) : nil
+}
+
+pub fn prepare_verify(harness: Harness, args: dict, dispatch: RunDispatchSetup) -> PreparedRun {
+  return refusing_failed_preparation(
+    args,
+    { -> agent_verify_preparation(harness, args, dispatch.input) },
+  )
+}

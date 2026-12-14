@@ -1,0 +1,44 @@
+[
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.orphaned_reference_guard",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/tools/edit-dispatch.harn",
+        "reader": "treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "ORPHANED_REFERENCE_GUARD_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "on",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
+    "expiry": "2026-09-20",
+    "kind": "feature flag",
+    "layer": "stop decision",
+    "name": "agent.symbol_grounding",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "treatment_variant"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "SYMBOL_GROUNDING_FLAG_KEY"
+      }
+    ],
+    "reason": "Existing behavior has a production source reader. Decide its fate at the owning policy during cutover; static default-OFF is not proof of redundancy.",
+    "verdict": "KEEP-with-expiry"
+  }
+]

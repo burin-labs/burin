@@ -1,0 +1,210 @@
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import { deterministic_edit_mocks, with_edit_workspace } from "./edit_test_fixtures"
+
+type MethodCase = {
+  before: string,
+  signature: string,
+  succeeds: bool,
+  suffix: string,
+  expected_message?: string,
+  header?: string,
+  body?: string,
+}
+
+fn run_method_case(harness: Harness, test: MethodCase) -> nil {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "Store.java")
+      const source = join(
+        [test.header ?? "class Store {", "  ${test.before}", "}", test.suffix, ""],
+        "\n",
+      )
+      harness.fs.write_text(path, source)
+      const result = agent_edit(
+        harness,
+        {
+          action: "insert_method",
+          path: path,
+          class: "Store",
+          name: "retrieve",
+          signature: test.signature,
+          body: test.body ?? "return 2;",
+        },
+      )
+      const after = harness.fs.read_text(path)
+      if test.succeeds {
+        assert(
+          after.contains(test.signature),
+          "dispatcher must insert the overload: ${to_string(result)}",
+        )
+        assert(after.contains(test.before), "insertion must preserve the existing member")
+        assert(after != source, "insertion must change the file")
+        assert(
+          len(after.split(test.signature)) == len(source.split(test.signature)) + 1,
+          "insertion must add exactly one declaration, even when a nested namesake exists",
+        )
+      } else {
+        assert(after == source, "a refused method must leave bytes unchanged: ${to_string(result)}")
+        assert(
+          to_string(result).contains(test.expected_message ?? "same erased parameter types"),
+          "dispatcher must reach the AST identity check: ${to_string(result)}",
+        )
+      }
+    },
+  )
+}
+
+pipeline test_insert_method_dispatch_accepts_java_overloads(harness: Harness) {
+  const cases: list<MethodCase> = [
+    {
+      before: "int retrieve(ContentHash hash) { return 1; }",
+      signature: "int retrieve(ContentHash hash, boolean failIfMissing)",
+      succeeds: true,
+      suffix: "class ContentHash {}",
+    },
+    {
+      before: "int retrieve(ContentHash hash) { return 1; }",
+      signature: "int retrieve(String key)",
+      succeeds: true,
+      suffix: "class ContentHash {}",
+    },
+    {
+      before: "int retrieve(int key) { return 1; }",
+      signature: "int retrieve(String key)",
+      succeeds: true,
+      suffix: "",
+    },
+    {
+      before: "int count() { return 1; }",
+      signature: "int retrieve(int key)",
+      succeeds: true,
+      suffix: "class Other { int retrieve(int key) { return 3; } }",
+    },
+    {
+      before: "class Other { int retrieve(int key) { return 3; } }",
+      signature: "int retrieve(int key)",
+      succeeds: true,
+      suffix: "",
+    },
+  ]
+  for test in cases {
+    run_method_case(harness, test)
+  }
+}
+
+pipeline test_insert_method_dispatch_refuses_java_duplicates_without_writing(harness: Harness) {
+  const cases: list<MethodCase> = [
+    {
+      before: "int retrieve(int key) { return 1; }",
+      signature: "long retrieve(int renamed)",
+      succeeds: false,
+      suffix: "",
+    },
+    {
+      before: "int retrieve(java.util.List<String> keys) { return 1; }",
+      signature: "int retrieve(java.util.List<Integer> renamed)",
+      succeeds: false,
+      suffix: "",
+    },
+    {
+      before: "int retrieve(String[] keys) { return 1; }",
+      signature: "int retrieve(String... renamed)",
+      succeeds: false,
+      suffix: "",
+    },
+    {
+      before: "<T> int retrieve(T key) { return 1; }",
+      signature: "int retrieve(Object renamed)",
+      succeeds: false,
+      suffix: "",
+      expected_message: "cannot be distinguished safely",
+    },
+    {
+      before: "int retrieve(String key) { return 1; }",
+      signature: "int retrieve(java.lang.String renamed)",
+      succeeds: false,
+      suffix: "",
+      expected_message: "cannot be distinguished safely",
+    },
+  ]
+  for test in cases {
+    run_method_case(harness, test)
+  }
+}
+
+pipeline test_insert_method_dispatch_accepts_java_enum_and_annotation_members(harness: Harness) {
+  const cases: list<MethodCase> = [
+    {
+      header: "enum Store {",
+      before: "READY; int retrieve(int key) { return 1; }",
+      signature: "int retrieve(String key)",
+      succeeds: true,
+      suffix: "",
+    },
+    {
+      header: "enum Store {",
+      before: "READY { int retrieve(int key) { return 1; } };",
+      signature: "int retrieve(int key)",
+      succeeds: true,
+      suffix: "",
+    },
+    {
+      header: "enum Store {",
+      before: "READY; static class Other { int retrieve(int key) { return 1; } }",
+      signature: "int retrieve(int key)",
+      succeeds: true,
+      suffix: "",
+    },
+    {
+      header: "enum Store {",
+      before: "retrieve;",
+      signature: "int retrieve(int key)",
+      succeeds: true,
+      suffix: "",
+    },
+    {
+      header: "@interface Store {",
+      before: "int count();",
+      signature: "int retrieve();",
+      body: "",
+      succeeds: true,
+      suffix: "",
+    },
+  ]
+  for test in cases {
+    run_method_case(harness, test)
+  }
+}
+
+pipeline test_insert_method_dispatch_refuses_java_enum_and_annotation_duplicates(harness: Harness) {
+  const cases: list<MethodCase> = [
+    {
+      header: "enum Store {",
+      before: "READY; int retrieve(int key) { return 1; }",
+      signature: "long retrieve(int renamed)",
+      succeeds: false,
+      suffix: "",
+    },
+    {
+      header: "@interface Store {",
+      before: "int retrieve();",
+      signature: "long retrieve() default 2;",
+      body: "",
+      succeeds: false,
+      suffix: "",
+    },
+    {
+      header: "enum Store {",
+      before: "READY,",
+      signature: "EXTRA; int retrieve(int key)",
+      succeeds: false,
+      suffix: "",
+      expected_message: "exactly one member",
+    },
+  ]
+  for test in cases {
+    run_method_case(harness, test)
+  }
+}

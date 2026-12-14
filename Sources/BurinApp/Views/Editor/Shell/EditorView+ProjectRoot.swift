@@ -1,0 +1,148 @@
+//
+//  EditorView+ProjectRoot.swift
+//  burin
+//
+//  Project root change handling for EditorView.
+//
+
+import SwiftUI
+import BurinCore
+
+extension EditorView {
+    // MARK: - Workspace Change
+
+    func handleWorkspaceChange(_ newWorkspace: Workspace?) async {
+        isOpeningProject = newWorkspace != nil
+        defer { isOpeningProject = false }
+        await configureConversation()
+        guard fileSystem.workspace?.primary.path == newWorkspace?.primary.path else { return }
+        configuredConversationRoot = newWorkspace?.primary.path
+        guard let workspace = newWorkspace else { return }
+        let root = workspace.primary.path
+        let trustLevel = WorkspaceTrustStore.effectiveTrustLevel(projectRoot: root)
+        gitService.refresh(projectRoot: root)
+        projectState.configure(workspace: workspace)
+        if trustLevel.allowsProjectCapabilities {
+            WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
+        }
+        MCPConfigStore.shared.loadFromConfigFile(projectRoot: root, workspaceTrust: trustLevel)
+        await ChatHistoryService.shared.configure(projectRoot: root)
+        guard fileSystem.workspace?.primary.path == root,
+              ChatHistoryService.shared.projectRoot == root else { return }
+        if ChatHistoryService.shared.conversations.isEmpty {
+            ChatHistoryService.shared.createConversation()
+        }
+        RepoScanner.shared.configure(projectRoot: root)
+        RepoScanner.shared.scan()
+
+        CoverageService.shared.configure(projectRoot: root)
+        recentProjects.recordProject(
+            path: root,
+            name: workspace.primary.displayName
+        )
+        if secrets.hasGitHubToken {
+            gitHubService.configure(token: secrets.githubToken)
+            Task { await gitHubService.detectRepo(projectRoot: root) }
+        }
+
+        // Detect worktree context and propagate to agent
+        Task {
+            let ctx = await gitService.detectWorktreeContext(at: root)
+            if ctx.isWorktree, let mainPath = ctx.mainRepoPath {
+                conversation.worktreeInfo = WorktreeContext(
+                    isWorktree: true,
+                    mainRepoPath: mainPath,
+                    baseBranch: ctx.baseBranch,
+                    worktreeBranch: ctx.worktreeBranch ?? gitService.currentBranch
+                )
+            } else {
+                conversation.worktreeInfo = nil
+            }
+        }
+        finishProjectBinding(workspace)
+        drainPendingSystemIntegrationAction()
+    }
+
+    // MARK: - PR Panel
+
+    @ViewBuilder
+    var prPanelContent: some View {
+        if let pr = selectedPR {
+            VStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Button(action: { selectedPR = nil }, label: {
+                        Image(systemName: "chevron.left")
+                            .font(.burin(BurinFontSize.label))
+                            .foregroundColor(.secondary)
+                    })
+                    .buttonStyle(.plain)
+
+                    Text("PR #\(pr.number)")
+                        .font(.burin(BurinFontSize.body, weight: .medium))
+                        .foregroundColor(.primary)
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                Divider()
+
+                GitHubPRDetailView(pr: pr, gitHubService: gitHubService)
+            }
+        } else {
+            GitHubPRListView(
+                gitHubService: gitHubService,
+                selectedPR: $selectedPR
+            )
+        }
+    }
+
+    // MARK: - Review Progress
+
+    var reviewProgressPill: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+            Text(codeReviewService.reviewProgress)
+                .font(.burin(BurinFontSize.bodyLarge))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Cancel") {
+                codeReviewService.cancelReview()
+            }
+            .buttonStyle(.plain)
+            .font(.burin(BurinFontSize.body))
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial)
+        .continuousCornerRadius(BurinCornerRadius.xl)
+        .shadow(color: .black.opacity(0.1), radius: 6, y: -2)
+        .frame(maxWidth: 320)
+        .padding(.bottom, 12)
+    }
+
+    var pairReviewProgressPill: some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .controlSize(.small)
+            Text(pairReviewService.reviewProgress)
+                .font(.burin(BurinFontSize.bodyLarge))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button("Cancel") {
+                pairReviewService.cancelReview()
+            }
+            .buttonStyle(.plain)
+            .font(.burin(BurinFontSize.body))
+            .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial)
+        .continuousCornerRadius(BurinCornerRadius.xl)
+        .shadow(color: .black.opacity(0.1), radius: 6, y: -2)
+        .frame(maxWidth: 320)
+        .padding(.bottom, 12)
+    }
+}

@@ -1,0 +1,63 @@
+type RecordingScreen = {
+  branch_blocked: bool,
+  redaction_events: int,
+  tapes_screened: int,
+  redacted_tapes: int,
+}
+
+type Baseline = {model: string, passed: int, trials: int, recording?: RecordingScreen}
+
+pub type Task = {
+  id: string,
+  language: string,
+  license: string,
+  verify: string,
+  fingerprint: string,
+  baseline?: Baseline,
+}
+
+type Bank = {schema: string, tasks: list<Task>}
+
+type RecordingTask = {schema: string, task: string, fingerprint: string}
+
+pub fn read_bank(process: HarnessProcess, root: string) -> list<Task> {
+  const child = process.run(
+    {program: "python3", args: [path_join(root, "task_bank.py")], timeout_ms: 30000},
+  )
+  require child.success, "task manifest failed validation: ${child.stderr}"
+  const bank = json_decode(child.stdout, schema_of(Bank))?
+  return bank.tasks
+}
+
+pub fn select_task(tasks: list<Task>, name: string) -> Task {
+  const matches = tasks.filter({ task -> task.id == name }).to_list()
+  require len(matches) == 1, "unknown task ${name}; use tasks.harn --list"
+  const task = matches[0]
+  if task == nil {
+    throw "task selection was empty"
+  }
+  return task
+}
+
+pub fn require_current_task(process: HarnessProcess, root: string, task: Task) {
+  const current = select_task(read_bank(process, root), task.id)
+  require current.fingerprint == task.fingerprint,
+    "task definition changed during the experiment; record this task again"
+}
+
+fn quote(value: string) -> string {
+  return "'${value.replace("'", "'\"'\"'")}'"
+}
+
+pub fn grading_command(root: string, task: Task) -> string {
+  return "python3 ${quote(path_join(root, "grade.py"))} ${quote(task.id)} --workspace ."
+}
+
+pub fn require_recorded_task(fs: HarnessFs, run: string, task: Task) {
+  const path = path_join(run, "studio-task.json")
+  require fs.exists(path), "--task needs a recording made by tasks.harn"
+  const recorded = json_decode(fs.read_text(path), schema_of(RecordingTask))?
+  require recorded.schema == "burin.studio_recorded_task.v1" && recorded.task == task.id
+    && recorded.fingerprint == task.fingerprint,
+    "the recording's task definition differs; record this task again"
+}

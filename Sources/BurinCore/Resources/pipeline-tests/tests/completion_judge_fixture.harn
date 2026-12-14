@@ -1,0 +1,12 @@
+import { __judge_completion_verdict_schema } from "std/agent/judge"
+
+/** A ledger-free scripted judge response, shaped by the runtime's contract. */
+pub fn completion_judge_reply(verdict: dict) -> dict {
+  const schema = __judge_completion_verdict_schema()
+  const body = if contains(schema.required, "goal_assessment") {
+    verdict + {goal_assessment: {kind: "unknown", evidence_refs: []}}
+  } else {
+    verdict
+  }
+  return {text: json_stringify(body)}
+}

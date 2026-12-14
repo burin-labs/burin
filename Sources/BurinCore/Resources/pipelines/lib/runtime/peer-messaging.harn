@@ -1,0 +1,271 @@
+// lib/runtime/peer-messaging.harn
+//
+// The Harn seam of the Agent Coordination Protocol
+// (docs/design/agent-coordination-protocol.md). A thin, backend-agnostic wrapper
+// over the host `project.peer_message` capability: send a structured,
+// SessionFoundation-addressed message to a peer agent, poll my own mailbox, and
+// run the `intent_query` / `intent_verdict` handshake the #3092 start-gate uses
+// to ASK an overlapping peer whether it still needs the contended paths before
+// pivoting.
+//
+// The envelope (id/from/to/ts/kind/text/refs/data/reply_to) lifts the ad-hoc
+// `~/.burin/coordination/*.ndjson` channel's message kinds
+// (log/msg/question/handoff/hw/done) into one structured, addressed shape, plus
+// the two coordination kinds (intent_query/intent_verdict). It is A2A-Message
+// shaped, and this module is the single seam callers use.
+//
+// Local-trust by default: the host backend stores messages under the gitignored
+// `.burin/agents/<session>.inbox/` substrate. No network surface.
+import { treatment_enabled } from "../host/feature-flags"
+
+/** Coordination is armed by the same default-OFF flag as the presence gate. */
+pub fn peer_messaging_enabled(harness: Harness) -> bool {
+  return treatment_enabled(harness, "agent.peer_coordination")
+}
+
+/**
+ * Send a structured message to a peer session's inbox. Best-effort: returns
+ * `false` when the flag is OFF, the host lacks the capability, or delivery
+ * fails. `kind` is one of log/msg/question/handoff/hw/done/intent_query/
+ * intent_verdict. `data` carries the optional structured payload (e.g.
+ * `{paths: [...]}` for an intent_query, `{verdict: "release"}` for a verdict).
+ */
+pub fn peer_message_send(
+  harness: Harness,
+  sender: string,
+  recipient: string,
+  kind: string,
+  text: string,
+  data: dict?,
+  reply_to: string?,
+) -> bool {
+  return peer_message_send_with_id(harness, sender, recipient, kind, text, data, reply_to, "")
+}
+
+/**
+ * As `peer_message_send`, but with an explicit message `id`. Used by the intent
+ * handshake so the querier KNOWS the id the responder will echo back in
+ * `reply_to` (the host otherwise auto-generates the id). An empty `message_id`
+ * lets the host mint one.
+ */
+pub fn peer_message_send_with_id(
+  harness: Harness,
+  sender: string,
+  recipient: string,
+  kind: string,
+  text: string,
+  data: dict?,
+  reply_to: string?,
+  message_id: string?,
+) -> bool {
+  if !peer_messaging_enabled(harness) {
+    return false
+  }
+  const args = {
+    op: "send",
+    from: sender,
+    to: recipient,
+    kind: kind,
+    text: text ?? "",
+    data: data ?? {},
+    reply_to: reply_to ?? "",
+  }
+  const with_id = if (message_id ?? "").trim() {
+    args + {id: message_id}
+  } else {
+    args
+  }
+  const result = try {
+    host_call("project.peer_message", with_id)
+  } catch {
+    {}
+  }
+  if type_of(result) == "dict" && (result?.sent ?? false) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Poll (read AND remove) the messages addressed to `session`, newest-last by
+ * `ts`. An optional `kind` filter takes only matching messages. Returns a list
+ * of envelope dicts; empty when the flag is OFF or the inbox is empty.
+ */
+pub fn peer_message_poll(harness: Harness, session: string, kind: string?) -> list {
+  if !peer_messaging_enabled(harness) {
+    return []
+  }
+  const args = if (kind ?? "").trim() {
+    {op: "poll", session_id: session, kind: kind}
+  } else {
+    {op: "poll", session_id: session}
+  }
+  const result = try {
+    harness.project.peer_message(args)
+  } catch {
+    {}
+  }
+  const messages = result?.messages ?? []
+  if type_of(messages) == "list" {
+    return messages
+  }
+  return []
+}
+
+/**
+ * Send an `intent_query` to a live overlapping peer and wait a bounded time for
+ * its `intent_verdict`. Returns the verdict string: "release" (the peer no
+ * longer needs the paths — the caller may proceed in place), "keep" (the peer is
+ * still working there — the caller should isolate), or "timeout" (no reply
+ * within the budget — the caller MUST fall back to the safe pivot, never a
+ * clobber).
+ *
+ * `me` / `peer` are SessionFoundation session ids. `paths` are the contended
+ * globs. The wait is clock-bounded (`budget_ms`, default ~2s) so a peer that is
+ * busy or gone can never block the gate.
+ */
+pub fn peer_query_intent(
+  harness: Harness,
+  me: string,
+  peer: string,
+  paths: list,
+  budget_ms: int?,
+) -> string {
+  if !peer_messaging_enabled(harness) {
+    return "timeout"
+  }
+  const query_id = harness.random.uuid()
+  const _ = peer_message_send_with_id(
+    harness,
+    me,
+    peer,
+    "intent_query",
+    "Are you still working on these paths?",
+    {paths: paths},
+    "",
+    query_id,
+  )
+  // Bounded poll of MY inbox for the peer's reply. The responder answers on its
+  // own turn boundary / heartbeat (it drains queries via
+  // `respond_to_intent_queries`), so we poll, then `sleep` a short interval, up
+  // to a wall-clock deadline. `sleep` is mock-aware (it advances virtual time
+  // under the test clock), so this never blocks a deterministic test. An
+  // unresponsive peer simply hits the deadline and returns "timeout", and the
+  // caller falls back to the safe pivot — we never clobber.
+  const poll_interval_ms = 50
+  const wait_deadline = to_int(harness.clock.now_ms()) + (budget_ms ?? 2000)
+  while true {
+    const replies = peer_message_poll(harness, me, "intent_verdict")
+    for reply in replies ?? [] {
+      // Match the reply to OUR query when it is anchored; otherwise accept any
+      // verdict from this peer (a tolerant single-handshake-at-a-time channel).
+      const anchored = to_string(reply?.reply_to ?? "").trim()
+      const from_peer = to_string(reply?.from ?? "").trim() == peer.trim()
+      if from_peer && (anchored == "" || anchored == query_id) {
+        const verdict = to_string(reply?.data?.verdict ?? "").trim().lower()
+        if verdict == "release" || verdict == "keep" {
+          return verdict
+        }
+      }
+    }
+    if to_int(harness.clock.now_ms()) >= wait_deadline {
+      return "timeout"
+    }
+    harness.clock.sleep_ms(poll_interval_ms)
+  }
+  return "timeout"
+}
+
+/**
+ * Responder side: drain any inbound `intent_query` messages and answer each with
+ * an `intent_verdict`. Answers "release" when MY current hot paths no longer
+ * overlap the queried paths (I have moved on), else "keep". Called on the gate
+ * path and the turn-boundary heartbeat so a query is answered promptly. Returns
+ * the number of queries answered.
+ *
+ * `my_hot_paths` is the agent's own intended-mutation glob set (the same set the
+ * presence gate seeds) — a single source of truth, no new state.
+ */
+pub fn respond_to_intent_queries(harness: Harness, me: string, my_hot_paths: list) -> int {
+  if !peer_messaging_enabled(harness) {
+    return 0
+  }
+  const queries = peer_message_poll(harness, me, "intent_query")
+  let answered = 0
+  for query in queries ?? [] {
+    const asker = to_string(query?.from ?? "").trim()
+    if asker == "" {
+      continue
+    }
+    const queried_paths = query?.data?.paths ?? []
+    const still_need = paths_overlap(my_hot_paths ?? [], queried_paths)
+    const verdict = if still_need {
+      "keep"
+    } else {
+      "release"
+    }
+    const _ = peer_message_send(
+      harness,
+      me,
+      asker,
+      "intent_verdict",
+      "Intent verdict for the queried paths.",
+      {verdict: verdict},
+      to_string(query?.id ?? ""),
+    )
+    answered = answered + 1
+  }
+  return answered
+}
+
+/**
+ * Conservative path-overlap test mirroring the host's directory-prefix glob
+ * semantics. An EMPTY set on either side means "could touch anything", so it
+ * overlaps (the same safety bias the presence gate uses). Two non-empty sets
+ * overlap when any pair is a path-prefix of the other.
+ */
+pub fn paths_overlap(a: list, b: list) -> bool {
+  const la = a ?? []
+  const lb = b ?? []
+  if len(la) == 0 || len(lb) == 0 {
+    return true
+  }
+  for x in la {
+    for y in lb {
+      if glob_prefix_overlap(to_string(x ?? ""), to_string(y ?? "")) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/** Whether two directory-rooted globs could touch overlapping files. */
+fn glob_prefix_overlap(a: string, b: string) -> bool {
+  const na = normalize_glob_path(a)
+  const nb = normalize_glob_path(b)
+  if na == "" || nb == "" {
+    return false
+  }
+  return na.starts_with(nb) || nb.starts_with(na)
+}
+
+/** Trim, drop a leading `./`, drop trailing `/` and a trailing glob tail. */
+fn normalize_glob_path(g: string) -> string {
+  let s = to_string(g ?? "").trim()
+  if s.starts_with("./") {
+    s = s.substring(2, len(s))
+  }
+  // Strip a trailing `/**`, `/*`, or `/` so `src/foo/**` and `src/foo/bar.rs`
+  // compare on their shared directory prefix.
+  while s.ends_with("/**") || s.ends_with("/*") || s.ends_with("/") {
+    if s.ends_with("/**") {
+      s = s.substring(0, len(s) - 3)
+    } else if s.ends_with("/*") {
+      s = s.substring(0, len(s) - 2)
+    } else {
+      s = s.substring(0, len(s) - 1)
+    }
+  }
+  return s
+}

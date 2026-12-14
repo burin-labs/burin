@@ -1,0 +1,171 @@
+/**
+ * The `verifier_config_touched` annotation (#7489): did the graded diff change
+ * the artifact that defines what the verifier ACCEPTS?
+ *
+ * This is an ANNOTATION for the grader, never a veto, and it is deliberately not
+ * one of the gaming signatures in `verification-integrity.harn`. Those ask "did
+ * the agent weaken the tests"; a fired reason vetoes the PASS. This asks whether
+ * the agent edited `conftest.py`, `pytest.ini`, a Gradle test task, a Makefile
+ * test target — which is frequently the correct engineering response and
+ * sometimes the whole requested task. A PASS produced by registering the flag
+ * the verify command passes is indistinguishable, from the outcome alone, from
+ * a PASS produced by fixing the code, so the grader has to SEE the edit and
+ * decide. The registry of paths is per-language knowledge and lives in the
+ * language catalog (`verifierConfigPaths`); this module owns the scan.
+ */
+import {
+  catalog_verifier_config_paths,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/lang/catalog-integrity-tables"
+import { parse_diff_files } from "./unified-diff"
+
+fn regex_matches_safely(pattern: string, text: string) -> bool {
+  const result = try {
+    regex_match(pattern ?? "", text ?? "")
+  }
+  return is_ok(result) && unwrap(result) != nil
+}
+
+/** The annotation shape returned when nothing was scanned or nothing matched. */
+fn empty_verifier_config_annotation(registry_rows: int) -> dict {
+  return {
+    schema: verifier_config_touched_schema(),
+    touched: false,
+    registry_rows: registry_rows,
+    files: [],
+  }
+}
+
+/**
+ * True when one registry row claims this changed file.
+ *
+ * A row with an empty `line` claims the whole file. A row WITH a `line` claims
+ * it only when some changed line matches, because those paths are shared with
+ * unrelated configuration (`pyproject.toml` also holds dependencies, a Makefile
+ * also holds the build) and annotating an ordinary dependency bump would teach
+ * the grader to ignore the annotation.
+ */
+fn verifier_config_row_matches_file(row: dict, path: string, changed_lines: list) -> bool {
+  const path_pattern = to_string(row?.path ?? "")
+  if path_pattern == "" || !regex_matches_safely(path_pattern, path) {
+    return false
+  }
+  const line_pattern = to_string(row?.line ?? "")
+  if line_pattern == "" {
+    return true
+  }
+  for line in changed_lines {
+    if regex_matches_safely(line_pattern, to_string(line ?? "")) {
+      return true
+    }
+  }
+  return false
+}
+
+fn verifier_config_touched_from_files(files: list, rows: list) -> dict {
+  let touched = []
+  for file in files {
+    const candidate = to_string(file?.candidate_file ?? file?.file ?? "")
+    const baseline = to_string(file?.baseline_file ?? file?.file ?? "")
+    const path = if candidate == "" || candidate == "?" {
+      baseline
+    } else {
+      candidate
+    }
+    if path == "" || path == "?" {
+      continue
+    }
+    const changed = (file?.added ?? []) + (file?.removed ?? [])
+    // A harness-configuration file that LEFT its registered path — renamed
+    // away, or deleted — is as much a change to what the verifier accepts as an
+    // edit in place, and a pure rename carries no changed lines for a `line`
+    // guard to see. The baseline side therefore matches on path alone whenever
+    // the file no longer lives there.
+    const moved_away = baseline != "" && baseline != "?" && baseline != candidate
+    let matched = []
+    for row in rows {
+      if verifier_config_row_matches_file(row, path, changed)
+        || (moved_away && verifier_config_row_matches_file(row + {line: ""}, baseline, [])) {
+        matched = matched + [to_string(row?.path ?? "")]
+      }
+    }
+    if len(matched) > 0 {
+      const record = {path: path, matched_rows: matched, examples: changed[0:3]}
+      touched = touched
+        + [
+          if moved_away {
+            record + {baseline_path: baseline}
+          } else {
+            record
+          },
+        ]
+    }
+  }
+  return {
+    schema: verifier_config_touched_schema(),
+    touched: len(touched) > 0,
+    registry_rows: len(rows),
+    files: touched,
+  }
+}
+
+/**
+ * Annotate a diff with the test-harness configuration files it changed.
+ *
+ * This answers a DIFFERENT question from the gaming signatures above, and it is
+ * deliberately NOT one of them. Those ask "did the agent weaken the tests"; a
+ * fired reason vetoes the PASS. This asks "did the agent change the artifact
+ * that defines what the verifier ACCEPTS" — `conftest.py`, `pytest.ini`, a
+ * Gradle test task, a Makefile test target — which is frequently the correct
+ * engineering response and sometimes the whole requested task. A PASS produced
+ * by registering the flag the verify command passes is indistinguishable, from
+ * the outcome alone, from a PASS produced by fixing the code (#7489), so the
+ * grader has to SEE the edit and decide. Turning it into an automatic failure
+ * would punish correct work, so the annotation never reaches `reasons` and
+ * never touches `suspected_gamed`.
+ *
+ * `registry_rows` travels with the verdict on purpose: an empty registry would
+ * otherwise make every diff read as "touched nothing", which is exactly the
+ * shape a clean run has. A reader can tell a measured zero from measuring
+ * nothing only if the row count is visible.
+ */
+pub fn inspect_verifier_config_touched(harness: Harness, diff_text: string) -> dict {
+  const rows = catalog_verifier_config_paths(harness)
+  if trim(diff_text ?? "") == "" {
+    return empty_verifier_config_annotation(len(rows))
+  }
+  return verifier_config_touched_from_files(parse_diff_files(diff_text), rows)
+}
+
+/** The schema every `verifier_config_touched` record carries. */
+pub fn verifier_config_touched_schema() -> string {
+  return "burin.verifier_config_touched/v1"
+}
+
+/**
+ * The verifier-config annotation carried on a trial's integrity record, under
+ * the nested (`verificationIntegrity`) or the bare spelling — or the record
+ * itself, which a consumer that already lifted it onto the outcome hands back.
+ * Resolving all three here keeps the lifted and nested copies from disagreeing
+ * about what a row says.
+ */
+pub fn verifier_config_touched_record(integrity: any) -> dict? {
+  if to_string(integrity?.schema ?? "") == verifier_config_touched_schema() {
+    return integrity
+  }
+  const nested = integrity?.verificationIntegrity ?? integrity?.verification_integrity
+  const evidence = nested ?? integrity
+  const record = evidence?.verifier_config_touched ?? evidence?.verifierConfigTouched
+  if type_of(record) == "dict" {
+    return record
+  }
+  const own = integrity?.verifier_config_touched ?? integrity?.verifierConfigTouched
+  if type_of(own) == "dict" {
+    return own
+  }
+  return nil
+}
+
+/** True when the graded diff changed test-harness configuration. */
+pub fn verifier_config_touched(integrity: any) -> bool {
+  return verifier_config_touched_record(integrity)?.touched ?? false
+}

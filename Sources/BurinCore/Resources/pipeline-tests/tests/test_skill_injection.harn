@@ -1,0 +1,1147 @@
+import { agent_loop } from "std/agent/loop"
+import { llm_text, llm_tool_call, with_scenario, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import {
+  begin_active_skill_detection_turn,
+  detect_active_skill_report,
+  end_active_skill_detection_turn,
+  merged_skill_registry,
+  merged_skill_registry_from_host_entries,
+  render_active_skill_cards_for_project,
+  select_active_skills_for_project,
+  skill_activation_report,
+  skill_activation_report_for_project,
+  skill_activation_state_checkpoint,
+  skill_name_for_tag,
+} from "../../pipelines/lib/context/skill-activation"
+import {
+  render_skill_activation_report,
+  skill_activation_summary,
+} from "../../pipelines/workspace/skills"
+import { prose_contains } from "./prose_assert_test_helpers"
+
+pipeline test_skill_detection_cache_is_scoped_to_one_turn(harness: Harness) {
+  with_skill_test_root(
+    harness.fs,
+    "skill-detection-cache",
+    { root ->
+      const task_text: list = []
+      const fingerprint = {package_managers: [], has_ci: false}
+      begin_active_skill_detection_turn()
+      const before = detect_active_skill_report(harness, root, fingerprint, task_text)
+      harness.fs.write_text(path_join(root, "Dockerfile"), "FROM scratch\n")
+      const cached = detect_active_skill_report(harness, root, fingerprint, task_text)
+      end_active_skill_detection_turn()
+      begin_active_skill_detection_turn()
+      const after = detect_active_skill_report(harness, root, fingerprint, task_text)
+      end_active_skill_detection_turn()
+      assert(
+        !(before?.names ?? []).contains("docker-workflows"),
+        "the initial workspace has no Docker evidence",
+      )
+      assert(
+        json_stringify(cached) == json_stringify(before),
+        "the two consumers of one frozen fingerprint must share one detection report",
+      )
+      assert(
+        (after?.names ?? []).contains("docker-workflows"),
+        "the next turn must refresh filesystem-derived skill evidence",
+      )
+    },
+  )
+}
+
+fn with_skill_test_root(fs: HarnessFs, name: string, body: any) {
+  return with_temp_dir(
+    fs,
+    { dir ->
+      const root = path_join(dir, name)
+      fs.mkdir(root)
+      body(root)
+    },
+  )
+}
+
+fn write_rust_project(fs: HarnessFs, root: string) {
+  fs.mkdir(path_join(root, ".git"))
+  fs.mkdir(path_join(root, "src"))
+  fs.write_text(
+    path_join(root, "Cargo.toml"),
+    "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+  )
+  fs.write_text(path_join(root, "src/lib.rs"), "pub fn answer() -> i32 { 42 }\n")
+}
+
+fn write_polyglot_project(fs: HarnessFs, root: string) {
+  write_rust_project(fs, root)
+  fs.write_text(path_join(root, "package.json"), "{\"scripts\":{\"test\":\"vitest run\"}}\n")
+  fs.write_text(path_join(root, "src/app.ts"), "export const app = 1\n")
+}
+
+fn string_index_found(index: unknown) -> bool {
+  const value = to_int(index) ?? -1
+  return value >= 0
+}
+
+/** Read the full SKILL.md (frontmatter + body) the way the bundled registry does. */
+fn skill_markdown(fs: HarnessFs, id: string) -> string {
+  return to_string(fs.render_prompt("@prompts/lib/skills/${id}/SKILL.md", {}))
+}
+
+/**
+ * scala/kotlin SKILL.md wiring: the bundled registry now carries both new cards,
+ * `skill_name_for_tag` resolves each tag to its id, and the registry's catalog
+ * entry exposes the short card (name + description) for the "## Skill cards"
+ * block. This proves the Burin-side activation wiring (TAG_SKILL_MAP row +
+ * BUNDLED_SKILL_IDS + SKILL.md) is complete — a scala/kotlin project renders its
+ * card the moment the scanner fingerprints the language. (The card render path is
+ * fingerprint-driven; the bundled scanner does not yet fingerprint scala/kotlin
+ * source — that detection gap is Harn-scanner-owned, so this asserts at the
+ * registry/catalog layer the renderer consumes.)
+ */
+pipeline test_scala_kotlin_cards_present_in_registry_catalog(harness: Harness, task: any) {
+  const registry = merged_skill_registry(harness)
+  const catalog = skills_catalog_entries(registry) ?? []
+  for tag in ["scala", "kotlin"] {
+    const name = skill_name_for_tag(tag)
+    assert(name == "${tag}-scripting", "${tag} -> ${tag}-scripting")
+    assert(skill_find(registry, name) != nil, "${name} must be in the merged registry")
+    let card_description = ""
+    for entry in catalog {
+      if (entry?.name ?? "") == name {
+        card_description = to_string(entry?.description ?? "")
+      }
+    }
+    assert(card_description != "", "${name} must surface a short card description in the catalog")
+  }
+}
+
+/**
+ * The on-demand `load_skill` body for scala/kotlin carries the test-framework +
+ * idiom API facts (the only lever that ships POSITIVE knowledge). Asserts the
+ * facts the failing feat/test cells needed are present in the full SKILL body.
+ */
+pipeline test_scala_kotlin_skill_bodies_carry_api_facts(harness: Harness, task: any) {
+  const scala = skill_markdown(harness.fs, "scala-scripting")
+  assert(scala.contains("AnyFunSuite"), "scala body should name the ScalaTest AnyFunSuite shape")
+  assert(scala.contains("sealed trait"), "scala body should cover sealed-trait ADT exhaustiveness")
+  assert(
+    scala.contains("decode(encode(x)) == x"),
+    "scala body should note JSON round-trip self-consistency",
+  )
+  const kotlin = skill_markdown(harness.fs, "kotlin-scripting")
+  assert(kotlin.contains("JUnit5"), "kotlin body should name JUnit5")
+  assert(kotlin.contains(".copy("), "kotlin body should cover immutable copy-vs-mutate discipline")
+}
+
+/**
+ * The enriched swift SKILL body now carries the positive API facts the failing
+ * swift feat/test cells needed: IOKit.ps power-source calls + the XCTest
+ * `import XCTest` / `@testable` test-file shape.
+ */
+pipeline test_swift_skill_body_carries_api_facts(harness: Harness, task: any) {
+  const swift = skill_markdown(harness.fs, "swift-scripting")
+  assert(swift.contains("IOKit.ps"), "swift body should point power-source APIs at IOKit.ps")
+  assert(
+    swift.contains("IOPSCopyPowerSourcesInfo"),
+    "swift body should name the IOPSCopyPowerSourcesInfo entry point",
+  )
+  assert(
+    swift.contains("IOPSGetPowerSourceDescription"),
+    "swift body should name the per-source IOPSGetPowerSourceDescription accessor",
+  )
+  assert(
+    swift.contains("kIOPSTimeToFullChargeKey"),
+    "swift body should name the real time-to-full key spelling",
+  )
+  assert(
+    prose_contains(swift, "XCTest-environment path is not enough"),
+    "swift body should reject unavailable-path-only test seams",
+  )
+  // Anti-hallucination guard: IOPSCopyPowerSourceDescription does NOT exist in
+  // the public IOKit.ps API (only the Get spelling does). The grounding card
+  // must not echo the exact symbol it is meant to prevent the model inventing.
+  assert(
+    !swift.contains("IOPSCopyPowerSourceDescription"),
+    "swift body must not name the non-existent IOPSCopyPowerSourceDescription symbol",
+  )
+  assert(swift.contains("@testable import"), "swift body should show the @testable test-file shape")
+  assert(swift.contains("import XCTest"), "swift body should show the XCTest import")
+}
+
+pipeline test_zsh_worktree_project_injects_environment_cards(harness: Harness, task: any) {
+  with_skill_test_root(
+    harness.fs,
+    "zsh-worktree",
+    { root ->
+      harness.fs.write_text(
+        path_join(root, ".git"),
+        "gitdir: /tmp/main/.git/worktrees/zsh-worktree\n",
+      )
+      harness.fs.write_text(path_join(root, "deploy.zsh"), "#!/usr/bin/env zsh\nprint -r -- hi\n")
+      const cards = render_active_skill_cards_for_project(harness, root)
+      assert(cards.contains("## Skill cards"), "skill card section should render")
+      assert(
+        cards.contains("`shell-scripting`"),
+        "zsh project should inject general shell guidance",
+      )
+      assert(cards.contains("`zsh-scripting`"), "zsh project should inject zsh-specific guidance")
+      assert(cards.contains("`git-worktrees`"), "linked worktree should inject worktree guidance")
+      assert(cards.contains("`git`"), "linked worktree should still inject git guidance")
+      assert(
+        !cards.contains("Native zsh is not Bash"),
+        "short cards should not eagerly include the full zsh skill body",
+      )
+      const report = skill_activation_report(harness, merged_skill_registry(harness), root)
+      const reasons = report?.activation_reasons ?? {}
+      const zsh_reasons = reasons["zsh-scripting"] ?? []
+      const worktree_reasons = reasons["git-worktrees"] ?? []
+      assert(len(zsh_reasons) > 0, "activation report should explain why zsh-scripting matched")
+      assert(
+        to_string(zsh_reasons[0] ?? "").contains("zsh"),
+        "zsh reason should name the zsh signal without leaking full prompt bodies",
+      )
+      assert(
+        len(worktree_reasons) > 0,
+        "activation report should explain why git-worktrees matched",
+      )
+    },
+  )
+}
+
+pipeline test_package_manager_and_ci_cards_follow_fingerprint(harness: Harness, task: any) {
+  with_skill_test_root(
+    harness.fs,
+    "ci-node",
+    { root ->
+      harness.fs.mkdir(path_join(root, ".github"))
+      harness.fs.mkdir(path_join(root, ".github", "workflows"))
+      harness.fs.write_text(
+        path_join(root, "package.json"),
+        "{\"scripts\":{\"test\":\"vitest run\"}}\n",
+      )
+      harness.fs.write_text(path_join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n")
+      harness.fs.write_text(path_join(root, "pnpm-workspace.yaml"), "packages:\n  - packages/*\n")
+      harness.fs.write_text(path_join(root, "turbo.json"), "{\"tasks\":{\"test\":{}}}\n")
+      harness.fs.write_text(path_join(root, "Dockerfile"), "FROM node:22-alpine\n")
+      harness.fs.write_text(path_join(root, ".env.example"), "OPENROUTER_API_KEY=\n")
+      harness.fs.write_text(path_join(root, "src.ts"), "export const x = 1\n")
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "# Repo rules\n")
+      harness.fs.write_text(path_join(root, "CONTRIBUTING.md"), "# Contributing\n")
+      harness.fs.write_text(
+        path_join(root, ".github", "pull_request_template.md"),
+        "## Description\n",
+      )
+      harness.fs.write_text(path_join(root, ".github", "workflows", "ci.yml"), "name: CI\n")
+      const cards = render_active_skill_cards_for_project(harness, root)
+      assert(
+        cards.contains("`typescript-scripting`"),
+        "TypeScript package should still inject TypeScript guidance",
+      )
+      assert(
+        cards.contains("`package-manager-workflows`"),
+        "lockfile package should inject package-manager guidance",
+      )
+      assert(cards.contains("`ci-workflows`"), "workflow config should inject CI guidance")
+      assert(
+        cards.contains("`codebase-etiquette`"),
+        "repo instructions should inject codebase etiquette guidance",
+      )
+      assert(
+        cards.contains("`github-pr-lifecycle`"),
+        "GitHub metadata should inject PR lifecycle guidance",
+      )
+      assert(cards.contains("`pr-green`"), "CI-capable PR project should inject PR green guidance")
+      assert(
+        cards.contains("`review-feedback`"),
+        "PR template/contribution docs should inject review-feedback guidance",
+      )
+      assert(
+        cards.contains("`monorepo-workflows`"),
+        "workspace manifests should inject monorepo guidance",
+      )
+      assert(cards.contains("`docker-workflows`"), "Dockerfile should inject docker guidance")
+      assert(
+        cards.contains("`environment-secrets`"),
+        ".env example should inject env/secrets guidance",
+      )
+      assert(
+        cards.contains("`dependency-maintenance`"),
+        "lockfile should inject dependency maintenance guidance",
+      )
+      assert(
+        cards.contains("`long-running-commands`"),
+        "build/test capable project should inject long-running command guidance",
+      )
+    },
+  )
+}
+
+/**
+ * lane-context-III's falsifier, 2026-09-03
+ * (reports/lang-authoring-hosted-falsifier-2026-09-03.md, ORDER 2). A real
+ * served prompt for "author Examples/uptime.swift" carried seven language
+ * cards for one useful one, because `active_skills` served a card for every
+ * fingerprint language a polyglot repository has ever touched, never asking
+ * whether the task is about that language. Same defect class bc#7931 fixed
+ * for the eager `lang_authoring` body, same signal (`task_named_language_ids`),
+ * now also read at the card detector that feeds `active_skills`.
+ */
+pipeline test_active_skills_language_cards_are_scoped_to_the_task(harness: Harness) {
+  with_skill_test_root(
+    harness.fs,
+    "polyglot-swift-task",
+    { root ->
+      const fingerprint = {
+        languages: ["swift", "bash", "rust", "typescript", "python", "scala", "zig"],
+        primary_language: "swift",
+        package_managers: [],
+        has_ci: false,
+      }
+      const unrelated_cards = [
+        "bash-scripting",
+        "rust-scripting",
+        "typescript-scripting",
+        "python-scripting",
+        "scala-scripting",
+        "zig-scripting",
+      ]
+      // A task that names Swift keeps the Swift card and drops the six other
+      // fingerprint-only language cards this repository also happens to touch.
+      // The classifier's decision, stated. That it reaches this decision from a
+      // sentence naming Swift is the classifier's contract, measured on the
+      // corpus; what this test owns is what activation does with the decision.
+      const swift_task: list = ["swift-scripting"]
+      const swift_report = detect_active_skill_report(harness, root, fingerprint, swift_task)
+      assert(
+        (swift_report?.names ?? []).contains("swift-scripting"),
+        "a task naming Swift must still keep the Swift card",
+      )
+      for unrelated in unrelated_cards {
+        assert(
+          !(swift_report?.names ?? []).contains(unrelated),
+          "a Swift-scoped task must drop the unrelated language card `${unrelated}`",
+        )
+      }
+      // Negative control, direction one: a task that names no language keeps
+      // today's fingerprint-only behavior. An ambiguous task never loses
+      // guidance it might need; the narrowing only fires on positive signal.
+      const vague_task: list = []
+      const vague_report = detect_active_skill_report(harness, root, fingerprint, vague_task)
+      for lang in ["swift-scripting"] + unrelated_cards {
+        assert(
+          (vague_report?.names ?? []).contains(lang),
+          "a task naming no language must keep the fingerprint-only card `${lang}`",
+        )
+      }
+      // Negative control, direction two: a Harn-pipeline task-intent card was
+      // already gated on task text, not on the fingerprint, so this change
+      // must not touch it.
+      const harn_task: list = ["harn-prompt-evolution"]
+      const harn_report = detect_active_skill_report(harness, root, fingerprint, harn_task)
+      assert(
+        (harn_report?.names ?? []).contains("harn-prompt-evolution"),
+        "a Harn-pipeline task must still get its own task-intent skill",
+      )
+    },
+  )
+}
+
+pipeline test_remote_environment_signals_inject_remote_ops_card(harness: Harness, task: any) {
+  with_skill_test_root(
+    harness.fs,
+    "remote-env",
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.mkdir(path_join(root, ".devcontainer"))
+      harness.fs.mkdir(path_join(root, ".github"))
+      harness.fs.mkdir(path_join(root, ".github", "workflows"))
+      harness.fs.write_text(
+        path_join(root, ".devcontainer", "devcontainer.json"),
+        "{\"image\":\"rust:latest\"}\n",
+      )
+      harness.fs.write_text(
+        path_join(root, "ansible.cfg"),
+        "[defaults]\ninventory = inventories/prod\n",
+      )
+      harness.fs.write_text(path_join(root, "main.tf"), "resource \"null_resource\" \"demo\" {}\n")
+      harness.fs.write_text(path_join(root, ".github", "workflows", "deploy.yml"), "name: deploy\n")
+      harness.fs.write_text(
+        path_join(root, "Cargo.toml"),
+        "[package]\nname=\"demo\"\nversion=\"0.1.0\"\n",
+      )
+      const cards = render_active_skill_cards_for_project(harness, root)
+      assert(
+        cards.contains("`remote-environment-ops`"),
+        "remote/deploy/devcontainer signals should inject remote environment guidance",
+      )
+      assert(
+        !cards.contains("Treat any remote host"),
+        "short cards should not eagerly include the full remote-environment-ops skill body",
+      )
+      const report = skill_activation_report(harness, merged_skill_registry(harness), root)
+      const reasons = report?.activation_reasons ?? {}
+      const remote_reasons = reasons["remote-environment-ops"] ?? []
+      assert(
+        len(remote_reasons) > 0,
+        "activation report should explain why remote-environment-ops matched",
+      )
+      assert(
+        to_string(remote_reasons[0] ?? "").contains("remote"),
+        "remote reason should name the remote/shared-environment signal",
+      )
+    },
+  )
+}
+
+pipeline test_task_intent_can_activate_operational_cards_without_repo_markers(
+  harness: Harness,
+  task: any,
+) {
+  with_skill_test_root(
+    harness.fs,
+    "sparse-task-intent",
+    { root ->
+      const report = skill_activation_report(
+        harness,
+        merged_skill_registry(harness),
+        root,
+        900,
+        [],
+        nil,
+        [
+          "github-pr-lifecycle",
+          "pr-green",
+          "review-feedback",
+          "git-worktrees",
+          "zsh-scripting",
+          "shell-scripting",
+        ],
+      )
+      const names = report?.detected_names ?? []
+      assert(
+        names.contains("github-pr-lifecycle"),
+        "explicit PR task intent should activate GitHub PR lifecycle guidance",
+      )
+      assert(
+        names.contains("pr-green"),
+        "explicit CI/checks task intent should activate PR-green guidance",
+      )
+      assert(
+        names.contains("review-feedback"),
+        "explicit review-comments task intent should activate review-feedback guidance",
+      )
+      assert(
+        names.contains("git-worktrees"),
+        "explicit worktree task intent should activate worktree guidance",
+      )
+      assert(
+        names.contains("zsh-scripting"),
+        "explicit zsh task intent should activate zsh guidance",
+      )
+      assert(
+        names.contains("shell-scripting"),
+        "zsh intent should also activate general shell guidance",
+      )
+      const reasons = report?.activation_reasons ?? {}
+      assert(
+        to_string((reasons["github-pr-lifecycle"] ?? [])[0] ?? "").contains("task"),
+        "task-intent PR activation should explain that it came from the current task",
+      )
+      assert(
+        to_string((reasons["pr-green"] ?? [])[0] ?? "").contains("task"),
+        "task-intent PR-green activation should explain that it came from the current task",
+      )
+      const selected = select_active_skills_for_project(
+        harness,
+        root,
+        nil,
+        ["github-pr-lifecycle", "pr-green"],
+      )
+      assert(
+        skill_find(selected, "github-pr-lifecycle"),
+        "runtime skill selection should expose task-intent PR guidance to load_skill",
+      )
+      assert(
+        skill_find(selected, "pr-green"),
+        "runtime skill selection should expose task-intent PR-green guidance to load_skill",
+      )
+      const summary = skill_activation_summary(
+        report,
+        {
+          project_root: root,
+          task_text: "Open a PR from this worktree and get GitHub Actions green.",
+          skills_enabled: true,
+        },
+        [],
+      )
+      assert(
+        summary?.task_intent_included == true,
+        "workspace skill explain should preserve task intent provenance",
+      )
+      const rendered = render_skill_activation_report(
+        report,
+        {
+          project_root: root,
+          task_text: "Open a PR from this worktree and get GitHub Actions green.",
+          skills_enabled: true,
+        },
+        [],
+      )
+      assert(
+        rendered.contains("Task intent: included"),
+        "text explain should disclose task-intent inclusion",
+      )
+    },
+  )
+}
+
+pipeline test_task_intent_can_activate_environment_and_ops_cards_without_repo_markers(
+  harness: Harness,
+  task: any,
+) {
+  with_skill_test_root(
+    harness.fs,
+    "sparse-ops-task-intent",
+    { root ->
+      // The eight skills a classifier reading that operational request would
+      // choose, stated as the typed decision activation actually consumes.
+      const task_text: list = [
+        "codebase-etiquette",
+        "docker-workflows",
+        "long-running-commands",
+        "remote-environment-ops",
+        "package-manager-workflows",
+        "dependency-maintenance",
+        "monorepo-workflows",
+        "environment-secrets",
+      ]
+      const report = skill_activation_report(
+        harness,
+        merged_skill_registry(harness),
+        root,
+        900,
+        [],
+        nil,
+        task_text,
+      )
+      const names = report?.detected_names ?? []
+      for name in [
+        "codebase-etiquette",
+        "docker-workflows",
+        "long-running-commands",
+        "remote-environment-ops",
+        "package-manager-workflows",
+        "dependency-maintenance",
+        "monorepo-workflows",
+        "environment-secrets",
+      ] {
+        assert(
+          names.contains(name),
+          "explicit operational task intent should activate ${name}; detected=${json_stringify(names)}",
+        )
+      }
+      const selected = select_active_skills_for_project(harness, root, nil, task_text)
+      assert(
+        skill_find(selected, "docker-workflows"),
+        "runtime skill selection should expose task-intent Docker guidance to load_skill",
+      )
+      assert(
+        skill_find(selected, "remote-environment-ops"),
+        "runtime skill selection should expose task-intent remote guidance to load_skill",
+      )
+      const reasons = report?.activation_reasons ?? {}
+      assert(
+        to_string((reasons["dependency-maintenance"] ?? [])[0] ?? "").contains("task"),
+        "dependency-maintenance activation should explain that it came from current task intent",
+      )
+    },
+  )
+}
+
+pipeline test_skill_activation_report_explains_budget_omissions(harness: Harness, task: any) {
+  with_skill_test_root(
+    harness.fs,
+    "ci-node-budget-report",
+    { root ->
+      harness.fs.mkdir(path_join(root, ".github"))
+      harness.fs.mkdir(path_join(root, ".github", "workflows"))
+      harness.fs.write_text(path_join(root, ".github", "workflows", "ci.yml"), "name: CI\n")
+      harness.fs.write_text(
+        path_join(root, ".github", "pull_request_template.md"),
+        "## Description\n",
+      )
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "# Repo rules\n")
+      harness.fs.write_text(path_join(root, "CONTRIBUTING.md"), "# Contributing\n")
+      harness.fs.write_text(
+        path_join(root, "package.json"),
+        "{\"scripts\":{\"test\":\"vitest run\"}}\n",
+      )
+      harness.fs.write_text(path_join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n")
+      harness.fs.write_text(path_join(root, "pnpm-workspace.yaml"), "packages:\n  - packages/*\n")
+      harness.fs.write_text(path_join(root, "turbo.json"), "{\"tasks\":{\"test\":{}}}\n")
+      harness.fs.write_text(path_join(root, "Dockerfile"), "FROM node:22-alpine\n")
+      harness.fs.write_text(path_join(root, ".env.example"), "OPENROUTER_API_KEY=\n")
+      harness.fs.write_text(path_join(root, "src.ts"), "export const x = 1\n")
+      const report = skill_activation_report(harness, merged_skill_registry(harness), root, 140)
+      const cards = to_string(report?.cards ?? "")
+      assert(
+        len(report?.rendered_names ?? []) > 0,
+        "tight budget should still render at least one card",
+      )
+      assert(len(report?.omitted_names ?? []) > 0, "tight budget should report omitted card names")
+      assert(
+        prose_contains(cards, "omitted to stay within budget"),
+        "cards should explain budget omission",
+      )
+      assert(
+        cards.contains("`" + to_string(report?.omitted_names[0] ?? "") + "`"),
+        "omission line should name omitted skills so audits can distinguish budget pressure",
+      )
+      assert(report?.card_tokens > 0, "report should include rendered card token estimate")
+    },
+  )
+}
+
+pipeline test_skill_activation_state_checkpoint_surfaces_report_rows(harness: Harness, task: any) {
+  with_skill_test_root(
+    harness.fs,
+    "ci-node-skill-state",
+    { root ->
+      harness.fs.mkdir(path_join(root, ".github"))
+      harness.fs.mkdir(path_join(root, ".github", "workflows"))
+      harness.fs.write_text(path_join(root, ".github", "workflows", "ci.yml"), "name: CI\n")
+      harness.fs.write_text(
+        path_join(root, ".github", "pull_request_template.md"),
+        "## Description\n",
+      )
+      harness.fs.write_text(path_join(root, "AGENTS.md"), "# Repo rules\n")
+      harness.fs.write_text(path_join(root, "CONTRIBUTING.md"), "# Contributing\n")
+      harness.fs.write_text(
+        path_join(root, "package.json"),
+        "{\"scripts\":{\"test\":\"vitest run\"}}\n",
+      )
+      harness.fs.write_text(path_join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n")
+      harness.fs.write_text(path_join(root, "src.ts"), "export const x = 1\n")
+      const report = skill_activation_report(harness, merged_skill_registry(harness), root, 140)
+      const checkpoint = skill_activation_state_checkpoint(report)
+      assert(checkpoint.schema == "burin.skill_state.v1", "checkpoint should carry stable schema")
+      assert(checkpoint.kind == "skill_state", "checkpoint kind should be skill_state")
+      assert(
+        len(checkpoint.states ?? []) >= len(report?.detected_names ?? []),
+        "checkpoint should cover detected names",
+      )
+      const shown_name = to_string((report?.rendered_names ?? [])[0] ?? "").trim()
+      const omitted_name = to_string((report?.omitted_names ?? [])[0] ?? "").trim()
+      assert(shown_name, "fixture should render a skill")
+      assert(omitted_name, "fixture should omit a skill")
+      let shown_row = {}
+      let omitted_row = {}
+      for row in checkpoint.states ?? [] {
+        if (row.name ?? "") == shown_name {
+          shown_row = row
+        }
+        if (row.name ?? "") == omitted_name {
+          omitted_row = row
+        }
+      }
+      assert(shown_row?.state == "shown", "rendered card should become shown state")
+      assert(shown_row?.shown == true, "shown row should set shown=true")
+      assert(omitted_row?.state == "omitted", "budgeted card should become omitted state")
+      assert(
+        omitted_row?.omission_reason == "over card budget",
+        "omitted row should carry a user-visible reason",
+      )
+    },
+  )
+}
+
+pipeline test_tight_budget_prioritizes_specific_shell_card(harness: Harness, task: any) {
+  with_skill_test_root(
+    harness.fs,
+    "zsh-budget",
+    { root ->
+      harness.fs.write_text(
+        path_join(root, "package.json"),
+        "{\"scripts\":{\"ship\":\"zsh ./ship.zsh\"}}\n",
+      )
+      harness.fs.write_text(path_join(root, "ship.zsh"), "#!/usr/bin/env zsh\nprint -r -- hi\n")
+      const report = skill_activation_report(harness, merged_skill_registry(harness), root, 160)
+      const rendered = report?.rendered_names ?? []
+      const omitted = report?.omitted_names ?? []
+      assert(
+        rendered.contains("zsh-scripting"),
+        "specific zsh card should survive a tight budget before generic shell; rendered=${json_stringify(rendered)} omitted=${json_stringify(omitted)}",
+      )
+      assert(
+        omitted.contains("shell-scripting"),
+        "generic shell card should be budget-omittable once zsh-specific guidance is present",
+      )
+      assert(
+        !to_string(report?.cards ?? "").contains("Native zsh is not Bash"),
+        "tight cards should still keep full zsh body lazy",
+      )
+    },
+  )
+}
+
+pipeline test_skill_activation_report_for_project_accepts_supplied_host_entries(
+  harness: Harness,
+  task: any,
+) {
+  with_skill_test_root(
+    harness.fs,
+    "host-entry-report",
+    { root ->
+      harness.fs.write_text(path_join(root, "deploy.toml"), "[release]\n")
+      const entries = [
+        {
+          name: "deploy",
+          description: "Ship the service through the release checklist.",
+          body: "Full release body must stay lazy.",
+          paths: ["deploy.toml"],
+        },
+        {
+          name: "generic",
+          description: "General project maintenance checklist.",
+          body: "Generic body must stay lazy.",
+        },
+        {
+          name: "docs-only",
+          description: "Documentation-only update checklist.",
+          body: "Docs body must stay lazy.",
+          paths: ["docs/**/*.md"],
+        },
+        {
+          name: "manual-release",
+          description: "Manual release command that should never auto-surface.",
+          body: "Manual-only body must stay lazy.",
+          disable_model_invocation: true,
+        },
+      ]
+      const report = skill_activation_report_for_project(harness, root, nil, entries)
+      assert(
+        (report?.rendered_names ?? []).contains("deploy"),
+        "supplied host skill should render as lazy card",
+      )
+      assert(
+        (report?.external_names ?? []).contains("deploy"),
+        "supplied host skill should be tracked as external",
+      )
+      assert(
+        !(report?.external_names ?? []).contains("manual-release"),
+        "disable_model_invocation host skill must not be tracked as an external auto card",
+      )
+      assert(
+        (report?.suppressed_external_names ?? []).contains("docs-only"),
+        "nonmatching path-scoped host skill should be tracked as metadata-skipped",
+      )
+      assert(
+        !to_string(report?.cards ?? "").contains("Full release body"),
+        "activation explain cards must not leak supplied host skill bodies",
+      )
+      assert(
+        !to_string(report?.cards ?? "").contains("manual-release"),
+        "disable_model_invocation host skill must not render as a lazy card",
+      )
+      assert(
+        !to_string(report?.cards ?? "").contains("docs-only"),
+        "nonmatching path-scoped host skill must not spend prompt card budget",
+      )
+      const cards = to_string(report?.cards ?? "")
+      const deploy_index = cards.index_of("`deploy`")
+      const generic_index = cards.index_of("`generic`")
+      const docs_index = cards.index_of("`docs-only`")
+      assert(
+        string_index_found(deploy_index) && string_index_found(generic_index)
+          && !string_index_found(docs_index),
+        "matching and pathless external cards should render; nonmatching path-scoped cards should skip; cards=${cards}",
+      )
+      assert(
+        deploy_index < generic_index,
+        "matching `paths` metadata should boost imported skill cards; cards=${cards}",
+      )
+      const card_reasons = report?.card_reasons ?? {}
+      assert(
+        to_string((card_reasons["deploy"] ?? [])[0] ?? "").contains("matched this workspace"),
+        "matching external skill should explain its path boost",
+      )
+      assert(
+        to_string((card_reasons["generic"] ?? [])[0] ?? "").contains("no paths metadata"),
+        "pathless external skill should explain why it stayed generic",
+      )
+      const suppressed_reasons = report?.suppressed_card_reasons ?? {}
+      assert(
+        to_string((suppressed_reasons["docs-only"] ?? [])[0] ?? "").contains(
+          "did not match this workspace",
+        ),
+        "nonmatching external skill should explain why it was skipped",
+      )
+    },
+  )
+}
+
+pipeline test_external_host_skill_task_metadata_beats_path_only_priority(
+  harness: Harness,
+  task: any,
+) {
+  with_skill_test_root(
+    harness.fs,
+    "task-metadata-report",
+    { root ->
+      harness.fs.write_text(
+        path_join(root, "package.json"),
+        "{\"scripts\":{\"test\":\"vitest run\"}}\n",
+      )
+      const entries = [
+        {
+          name: "release-runbook",
+          description: "Production release runbook.",
+          when_to_use: "Use when the task asks to ship, release, deploy, or publish a service.",
+          body: "Full release body must stay lazy.",
+          paths: ["infra/release.yml"],
+        },
+        {
+          name: "docs-helper",
+          description: "Project documentation helper.",
+          body: "Docs body must stay lazy.",
+          paths: ["package.json"],
+        },
+      ]
+      const registry = merged_skill_registry_from_host_entries(harness, entries)
+      const report = skill_activation_report(
+        harness,
+        registry,
+        root,
+        900,
+        ["release-runbook", "docs-helper"],
+        nil,
+        ["release-runbook"],
+      )
+      const cards = to_string(report?.cards ?? "")
+      const release_index = cards.index_of("`release-runbook`")
+      const docs_index = cards.index_of("`docs-helper`")
+      const bash_index = cards.index_of("`bash-scripting`")
+      const fish_index = cards.index_of("`fish-scripting`")
+      const zsh_index = cards.index_of("`zsh-scripting`")
+      assert(
+        string_index_found(release_index) && string_index_found(docs_index),
+        "both external host cards should render in the default budget; cards=${cards}",
+      )
+      assert(
+        release_index < docs_index,
+        "task-matched external skill should outrank a path-only card; cards=${cards}",
+      )
+      for shell_index in [bash_index, fish_index, zsh_index] {
+        if !string_index_found(shell_index) {
+          continue
+        }
+        assert(
+          release_index < shell_index,
+          "explicit task-matched skill should outrank ambient shell cards; cards=${cards}",
+        )
+      }
+      const card_reasons = report?.card_reasons ?? {}
+      assert(
+        to_string((card_reasons["release-runbook"] ?? [])[0] ?? "").contains(
+          "the task-intent classifier selected this skill",
+        ),
+        "a classifier-selected external skill should say why it was boosted",
+      )
+    },
+  )
+}
+
+pipeline test_external_host_skill_task_matching_ignores_body_text(harness: Harness, task: any) {
+  with_skill_test_root(
+    harness.fs,
+    "task-metadata-body-ignore",
+    { root ->
+      const entries = [
+        {
+          name: "internal-checklist",
+          description: "Internal maintenance checklist.",
+          body:
+            "Ship, deploy, release, and publish are body-only words that must not trigger activation.",
+          paths: ["infra/**"],
+        },
+      ]
+      const report = skill_activation_report(
+        harness,
+        merged_skill_registry_from_host_entries(harness, entries),
+        root,
+        900,
+        ["internal-checklist"],
+        nil,
+        ["release-runbook"],
+      )
+      const suppressed_reasons = report?.suppressed_card_reasons ?? {}
+      const reason = to_string((suppressed_reasons["internal-checklist"] ?? [])[0] ?? "")
+      assert(
+        (report?.suppressed_external_names ?? []).contains("internal-checklist"),
+        "nonmatching body-only external skill should be skipped, not rendered",
+      )
+      assert(
+        !to_string(report?.cards ?? "").contains("internal-checklist"),
+        "body-only task words must not cause a nonmatching skill card to render",
+      )
+      assert(
+        reason.contains("did not match this workspace"),
+        "body-only task words should not count as task metadata; reason=${reason}",
+      )
+      assert(
+        !reason.contains("task text matched"),
+        "external skill task matching must not inspect the full body; reason=${reason}",
+      )
+    },
+  )
+}
+
+pipeline test_workspace_skill_explain_preserves_card_reasons(task: any) {
+  const report = {
+    project_root: "/tmp/demo",
+    rendered_names: ["deploy"],
+    omitted_names: [],
+    external_names: ["deploy"],
+    suppressed_external_names: ["docs-only"],
+    missing_registry_names: [],
+    activation_reasons: {deploy: ["project/user SKILL.md catalog entry"]},
+    card_reasons: {deploy: ["paths metadata matched this workspace (`deploy.toml`)"]},
+    suppressed_card_reasons: {
+      "docs-only": ["paths metadata did not match this workspace (`docs/**/*.md`)"],
+    },
+    card_tokens: 80,
+    budget_tokens: 900,
+  }
+  const input = {skills_enabled: true, local_skill_catalog_total: 1}
+  const host_entries = [{name: "deploy"}]
+  const summary = skill_activation_summary(report, input, host_entries)
+  const summary_card_reasons = summary?.card_reasons ?? {}
+  assert(
+    to_string((summary_card_reasons["deploy"] ?? [])[0] ?? "").contains("matched this workspace"),
+    "workspace explain JSON summary should preserve card_reasons",
+  )
+  const text = render_skill_activation_report(report, input, host_entries)
+  assert(
+    text.contains("- `deploy` - paths metadata matched this workspace"),
+    "workspace explain text should prefer card_reasons over generic activation reasons; got:\n${text}",
+  )
+  assert(
+    text.contains("External catalog skipped by metadata"),
+    "workspace explain text should surface path-scoped skills skipped before prompt injection",
+  )
+  assert(
+    text.contains("- `docs-only` - paths metadata did not match this workspace"),
+    "workspace explain text should show skipped external card reasons; got:\n${text}",
+  )
+}
+
+pipeline test_rust_repo_injects_rust_and_git_short_cards(harness: Harness, task: any) {
+  with_skill_test_root(
+    harness.fs,
+    "rust",
+    { root ->
+      write_rust_project(harness.fs, root)
+      const cards = render_active_skill_cards_for_project(harness, root)
+      assert(cards.contains("## Skill cards"), "skill card section should render")
+      assert(cards.contains("`rust-scripting`"), "rust repo should inject rust-scripting")
+      assert(cards.contains("`git`"), "git checkout should inject git")
+      assert(
+        !cards.contains("`typescript-scripting`"),
+        "rust-only repo should not inject TypeScript",
+      )
+      assert(
+        !cards.contains("Rust Scripting"),
+        "short cards should not eagerly include full skill body",
+      )
+    },
+  )
+}
+
+pipeline test_polyglot_repo_injects_multiple_short_cards(harness: Harness, task: any) {
+  with_skill_test_root(
+    harness.fs,
+    "polyglot",
+    { root ->
+      write_polyglot_project(harness.fs, root)
+      const cards = render_active_skill_cards_for_project(harness, root)
+      assert(cards.contains("`rust-scripting`"), "polyglot repo should include Rust card")
+      assert(
+        cards.contains("`typescript-scripting`"),
+        "polyglot repo should include TypeScript card",
+      )
+      assert(cards.contains("`git`"), "polyglot git repo should include Git card")
+    },
+  )
+}
+
+/**
+ * Behavior-preservation guard for the #1948-era refactor of
+ * `skill_name_for_tag` from a hardcoded language ladder to the
+ * declarative `TAG_SKILL_MAP` data table. Every tag that previously had
+ * its own imperative branch must still resolve to the identical skill id,
+ * the `javascript` alias must still collapse to `typescript-scripting`,
+ * case/whitespace normalization must be preserved, and unknown/empty tags
+ * must still fall through to "". If this fails the table drifted from the
+ * old ladder.
+ */
+pipeline test_skill_name_for_tag_matches_legacy_ladder(task: any) {
+  // Every previously-branched tag -> exact same skill id.
+  assert(skill_name_for_tag("rust") == "rust-scripting", "rust -> rust-scripting")
+  assert(
+    skill_name_for_tag("typescript") == "typescript-scripting",
+    "typescript -> typescript-scripting",
+  )
+  assert(
+    skill_name_for_tag("javascript") == "typescript-scripting",
+    "javascript alias -> typescript-scripting",
+  )
+  assert(skill_name_for_tag("python") == "python-scripting", "python -> python-scripting")
+  assert(skill_name_for_tag("c") == "c-scripting", "c -> c-scripting")
+  assert(skill_name_for_tag("cpp") == "c-scripting", "cpp -> c-scripting")
+  assert(skill_name_for_tag("c++") == "c-scripting", "c++ -> c-scripting")
+  assert(skill_name_for_tag("go") == "go-scripting", "go -> go-scripting")
+  assert(skill_name_for_tag("php") == "php-scripting", "php -> php-scripting")
+  assert(skill_name_for_tag("swift") == "swift-scripting", "swift -> swift-scripting")
+  assert(skill_name_for_tag("scala") == "scala-scripting", "scala -> scala-scripting")
+  assert(skill_name_for_tag("kotlin") == "kotlin-scripting", "kotlin -> kotlin-scripting")
+  assert(skill_name_for_tag("git") == "git", "git -> git")
+  assert(
+    skill_name_for_tag("github-pr") == "github-pr-lifecycle",
+    "github-pr -> github-pr-lifecycle",
+  )
+  assert(skill_name_for_tag("pr-green") == "pr-green", "pr-green -> pr-green")
+  assert(
+    skill_name_for_tag("remote-environment") == "remote-environment-ops",
+    "remote-environment -> remote-environment-ops",
+  )
+  assert(
+    skill_name_for_tag("remote") == "remote-environment-ops",
+    "remote -> remote-environment-ops",
+  )
+  assert(
+    skill_name_for_tag("codebase-etiquette") == "codebase-etiquette",
+    "codebase-etiquette -> codebase-etiquette",
+  )
+  assert(
+    skill_name_for_tag("review-feedback") == "review-feedback",
+    "review-feedback -> review-feedback",
+  )
+  // Normalization the ladder applied before matching is still applied.
+  assert(
+    skill_name_for_tag("  Rust ") == "rust-scripting",
+    "trim + lowercase still normalizes to rust-scripting",
+  )
+  assert(skill_name_for_tag("PYTHON") == "python-scripting", "uppercase tag still maps via lower()")
+  // Default case: unknown and empty tags both drop to "".
+  assert(skill_name_for_tag("java") == "", "an unbundled language falls through to empty string")
+  assert(
+    skill_name_for_tag("haskell") == "",
+    "another unbundled language falls through to empty string",
+  )
+  assert(skill_name_for_tag("") == "", "empty tag falls through to empty string")
+}
+
+/**
+ * Prompt-evolution card wiring: the tag resolves to the bundled id, and a task
+ * about editing the agent's own system prompt / behavioral attributes activates
+ * the card with no repo marker (task-intent path, like the PR/ops cards). Pins
+ * the four-touchpoint wiring (TAG_SKILL_MAP + BUNDLED_SKILL_IDS + SKILL.md +
+ * TASK_INTENT_RULES) end to end.
+ */
+pipeline test_prompt_evolution_card_activates_on_task_intent(harness: Harness, task: any) {
+  assert(
+    skill_name_for_tag("prompt-evolution") == "harn-prompt-evolution",
+    "prompt-evolution -> harn-prompt-evolution",
+  )
+  with_skill_test_root(
+    harness.fs,
+    "prompt-evolution-intent",
+    { root ->
+      const report = skill_activation_report(
+        harness,
+        merged_skill_registry(harness),
+        root,
+        900,
+        [],
+        nil,
+        ["harn-prompt-evolution"],
+      )
+      const names = report?.detected_names ?? []
+      assert(
+        names.contains("harn-prompt-evolution"),
+        "prompt/behavioral-attribute task intent should activate the prompt-evolution card; detected=${json_stringify(names)}",
+      )
+      const selected = select_active_skills_for_project(
+        harness,
+        root,
+        nil,
+        ["harn-prompt-evolution"],
+      )
+      assert(
+        skill_find(selected, "harn-prompt-evolution"),
+        "runtime skill selection should expose prompt-evolution guidance to load_skill",
+      )
+      const body = skill_markdown(harness.fs, "harn-prompt-evolution")
+      assert(
+        body.contains("Liquid"),
+        "prompt-evolution body should carry the Liquid-no-function-calls gotcha",
+      )
+      assert(
+        body.contains("base_flag_variants"),
+        "prompt-evolution body should point flag-default changes at base_flag_variants",
+      )
+    },
+  )
+}
+
+pipeline test_load_skill_round_trip_promotes_body(harness: Harness, task: any) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [{capability: "project", method: "skills", unregistered_ok: true, result: []}],
+      llm: [
+        llm_tool_call("load_skill", {name: "python-scripting"}, "load-python")
+          + {text: "Load the Python guidance."},
+        llm_text("<done>${done_sentinel()}</done>"),
+      ],
+    },
+    { _ ->
+      const cards = render_active_skill_cards_for_project(harness, ".")
+      const result = agent_loop(
+        harness,
+        "Need Python guidance",
+        cards,
+        {
+          provider: "mock",
+          model: "gpt-5.4",
+          loop_until_done: true,
+          max_iterations: 3,
+          session_id: "burin-skill-injection-test",
+          policy: {tools: ["load_skill"]},
+          skills: merged_skill_registry(harness),
+        },
+      )
+      assert(result?.status == "done", "agent loop should complete after load_skill round trip")
+      const project_skill_calls = harness.testing.calls().filter(
+        { call -> call?.capability == "project" && call?.operation == "skills" },
+      )
+        .to_list()
+      assert(
+        len(project_skill_calls) > 0,
+        "the skill round trip must exercise the intended project.skills capability fixture",
+      )
+      const calls = harness.llm.mock_calls()
+      assert(len(calls) == 2, "load_skill should require a follow-up turn")
+      const second_messages = json_stringify(calls[1].messages)
+      assert(
+        second_messages.contains("Python Scripting"),
+        "full Python body should appear next turn",
+      )
+      assert(
+        second_messages.contains("burin-skill-injection-test"),
+        "session id should be substituted",
+      )
+    },
+  )
+}

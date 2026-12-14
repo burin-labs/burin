@@ -1,0 +1,11 @@
+[package]
+name = "burin_tool_contracts"
+version = "0.1.0"
+description = "Burin tool names and an offline training catalog."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/burin-labs/burin"
+harn = ">=0.10.177,<0.11"
+
+[exports]
+names = "names.harn"
+catalog = "catalog.harn"

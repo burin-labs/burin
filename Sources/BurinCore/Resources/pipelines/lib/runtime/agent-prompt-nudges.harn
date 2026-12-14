@@ -1,0 +1,160 @@
+/**
+ * lib/runtime/agent-prompt-nudges.harn
+ *
+ * The optional nudge lines the agent overlay can add to a system prompt, and
+ * the flag checks that arm them.
+ *
+ * Each renderer answers one question -- "does this surface say this, and in
+ * what words?" A renderer that still owns a flag returns [] when that flag is
+ * off, so an overlay with every remaining nudge disarmed is byte-identical to
+ * one that never consulted them. The rest are UNCONDITIONAL floors whose flags
+ * #6452 retired; they take `_harness` and their presence is decided entirely by
+ * the lane spec in lib/agent/prompt-floor.harn. An underscore-prefixed receiver
+ * is the signal that no flag remains -- do not read one back into a doc comment
+ * without also restoring the gate and its `tracked_flags()` entry.
+ */
+import {
+  act_dont_narrate_directive,
+  act_dont_narrate_enabled,
+  anchor_disambiguation_nudge_directive,
+  missing_input_honesty_directive,
+  readonly_tool_use_calibration_directive,
+  scope_discipline_directive,
+  tool_use_calibration_nudge_directive,
+  tool_use_calibration_nudge_enabled,
+} from "../context/builder-shards/system-prompt"
+
+/**
+ * The flag-gated ACT-DON'T-NARRATE directive as zero-or-one overlay lines, read
+ * through the per-run frozen flag client. Returned as a list so a lane builder
+ * can append it with `+` regardless of whether the flag is ON. Shared by every
+ * editing-agent lane (broad general lane AND narrow explicit_patch lane) because
+ * an intent-only zero-call turn wastes a round-trip on either surface.
+ */
+pub fn act_dont_narrate_nudge_lines(harness: Harness) -> list {
+  if act_dont_narrate_enabled(harness) {
+    return [act_dont_narrate_directive()]
+  }
+  return []
+}
+
+/**
+ * ANCHOR-DISAMBIGUATION nudge — an UNCONDITIONAL floor on the editing lanes:
+ * steer the model to make an `edit` anchor uniquely identifying on the FIRST
+ * attempt (audit #24). Applies to BOTH editing lanes (general + explicit_patch)
+ * since both expose `edit`; absent on read-only surfaces.
+ *
+ * NOT flag-gated. #6452 retired `agent.anchor_disambiguation_nudge`, dropping it
+ * from `tracked_flags()`, so there is no `=off` ablation arm: the eval overlay
+ * CLI now REJECTS that key outright ("Unknown --flag key").
+ */
+pub fn anchor_disambiguation_nudge_lines(_harness: Harness) -> list {
+  return [anchor_disambiguation_nudge_directive()]
+}
+
+/**
+ * TOOL-USE CALIBRATION nudge (`agent.tool_use_calibration`, OFF by default):
+ * compute+verify precise/hard-to-verify results with tools, but answer trivial
+ * conversational queries directly without escalating. Applies to EVERY answering
+ * surface (general agent, read-only agent, explicit_patch) because a precise or a
+ * trivial query can arrive on any of them — wired HERE (the live in-process loop)
+ * rather than only in `builder_build_system_prompt`, which the unified loop never
+ * calls. With the flag OFF this returns [] and the overlay is byte-identical.
+ *
+ * `can_run` selects the wording, not whether the directive lands (#6868): the
+ * default text prescribes the run/script tools, which a read-only lane cannot
+ * call. Defaulted true so every caller that has not resolved a surface keeps its
+ * exact current bytes.
+ */
+pub fn tool_use_calibration_nudge_lines(harness: Harness, can_run: bool = true) -> list {
+  if tool_use_calibration_nudge_enabled(harness) {
+    if can_run {
+      return [tool_use_calibration_nudge_directive()]
+    }
+    return [readonly_tool_use_calibration_directive()]
+  }
+  return []
+}
+
+/**
+ * Missing-input honesty directive — an UNCONDITIONAL product floor: an
+ * unresolvable referent (a named file, path, or resource that cannot be found)
+ * is REPORTED as missing — stop and ask the user, or headless, report and stop
+ * that line of work — never reconstructed or invented (bc#5111 row 4: the agent
+ * fabricated a missing charter file and tried to write it to disk). Applies to
+ * EVERY answering surface (general, read-only, explicit_patch) because a
+ * dangling referent can arrive on any of them.
+ *
+ * NOT flag-gated. #6452 retired `agent.missing_input_honesty`, dropping it from
+ * `tracked_flags()`, so there is no `=off` ablation arm: the eval overlay CLI
+ * now REJECTS that key outright ("Unknown --flag key").
+ */
+pub fn missing_input_honesty_nudge_lines(
+  fs: HarnessFs,
+  clarification_channel: string = "user_turn",
+) -> list {
+  return [missing_input_honesty_directive(fs, clarification_channel)]
+}
+
+/**
+ * Scope discipline directive — an UNCONDITIONAL product floor: the requested
+ * outcome bounds the work, while a shared cause is fixed once at its semantic
+ * owner rather than patched repeatedly downstream. Unrelated cleanup and
+ * materially different product decisions remain outside scope. Applies to every
+ * answering surface because both stray widening and brittle under-fixing can
+ * occur on any lane.
+ *
+ * NOT flag-gated. #6452 retired `agent.scope_discipline`, dropping it from
+ * `tracked_flags()`, so there is no `=off` ablation arm: the eval overlay CLI
+ * now REJECTS that key outright ("Unknown --flag key").
+ *
+ * `scope_posture` selects one of the typed workspace-write, target-scoped, or
+ * read-only projections, never whether the directive lands (#6868). Every lane
+ * carries Scope discipline; the selected posture must match the lane's actual
+ * authority rather than merely whether some write tool is present.
+ */
+pub fn scope_discipline_nudge_lines(
+  fs: HarnessFs,
+  scope_posture: string = "workspace_write",
+) -> list {
+  return [scope_discipline_directive(fs, scope_posture)]
+}
+
+/**
+ * Repository checks directive -- an UNCONDITIONAL floor on the editing lanes
+ * (bc#9547). A run whose verifier is one command it picked stops at that
+ * command's green, and twice that green was refused at commit by gates the
+ * repository declares (a type check a stubbed test could not see, an ownership
+ * row, a file-length cap). This tells the agent where a repository declares its
+ * required checks and to run them before ending the turn. Withheld on a lane
+ * that cannot run commands, where the instruction would be unactionable.
+ */
+pub fn repository_gates_nudge_lines(
+  fs: HarnessFs,
+  can_run: bool,
+  required_checks: list<string> = [],
+) -> list {
+  if !can_run {
+    return []
+  }
+  const gates = [fs.render_prompt("../../partials/repository-gates.harn.prompt", {}).trim()]
+  // The host-declared checks the completion gate runs at every stop. A run that
+  // declared none keeps the floor's exact bytes.
+  if len(required_checks) == 0 {
+    return gates
+  }
+  return gates
+    + [
+      fs.render_prompt(
+        "../../partials/required-checks.harn.prompt",
+        {required_checks: required_checks},
+      )
+        .trim(),
+    ]
+}
+
+pub fn background_command_nudge_lines(_harness: Harness) -> list {
+  return [
+    "A `run` result may say the command went to the background instead of blocking the loop. Continue useful reads or edits, then call `poll_command({ handle_id })` for a non-blocking check or `wait_command({ handle_id, timeout_ms })` when you need the result. Pass `background: true` to `run` for a known long command, and `kill_command({ handle_id })` only once a command is no longer useful.",
+  ]
+}

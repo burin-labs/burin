@@ -1,0 +1,43 @@
+import { workflow_result_persist } from "std/agents"
+import "../../host/adapter"
+import { host_pipeline_input, host_run_root } from "../../host/runtime"
+import { write_workflow_checkpoints } from "./checkpoints"
+
+/** Persist a one-shot inline result as a resumable workflow record. */
+pub fn persist_inline_result(
+  harness: Harness,
+  workflow_name: string,
+  task: string,
+  result: dict | string,
+  artifacts: list,
+  status: string,
+  metadata: dict,
+) -> dict {
+  const pipeline_input = host_pipeline_input(harness.env) ?? {}
+  const resume_path = pipeline_input?.resume_path ?? ""
+  // Temporary v0.10.116 adapter for harn#7288: the stdlib persistence boundary
+  // narrowed to dict. Preserve the string surface through its existing `text`
+  // field until the upstream type is widened in v0.10.117.
+  const persisted_result = if type_of(result) == "dict" {
+    result
+  } else {
+    {text: result}
+  }
+  const persist_path = if resume_path {
+    resume_path
+  } else {
+    path_join(host_run_root(harness.fs), "${workflow_name}-${harness.clock.elapsed()}.json")
+  }
+  const persisted = workflow_result_persist(
+    harness.fs,
+    harness.obs,
+    task,
+    workflow_name,
+    persisted_result,
+    artifacts,
+    {path: persist_path, status: status, metadata: metadata},
+  )
+  write_workflow_checkpoints(harness, persisted, workflow_name, task, {checkpoint_state: metadata})
+  record_run_metadata(persisted, workflow_name)
+  return persisted
+}

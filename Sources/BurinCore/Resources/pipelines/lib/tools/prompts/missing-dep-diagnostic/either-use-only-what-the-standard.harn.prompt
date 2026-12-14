@@ -1,0 +1,1 @@
+Either use only what the standard library and the already-declared dependencies provide (hand-roll the functionality if needed), or add the missing dependency to the project manifest. Do not invent a coordinate or change a version blindly.

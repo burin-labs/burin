@@ -1,0 +1,30 @@
+Apply the code-review skill above, then map its findings into Burin's code-review JSON contract. Deterministic secret-scan findings are injected separately; do not restate one unless there is an additional concrete risk.
+
+Return your review as JSON with this exact structure:
+{
+  "summary": "One paragraph overview of the branch changes and overall quality",
+  "suggestions": [
+    {
+      "filePath": "relative/path/to/file.swift",
+      "lineRange": [10, 15],
+      "severity": "critical",
+      "title": "Short title",
+      "description": "Detailed explanation of the issue and why it matters",
+      "suggestedChange": "optional code snippet showing the fix"
+    }
+  ]
+}
+
+Severity levels:
+- "critical": the change is likely wrong, unsafe, or unreviewable as it stands. This is the skill's blocking case.
+- "suggestion": a concrete maintainability, compatibility, performance, or test gap with user or developer impact.
+- "nitpick": a minor issue, and only when it is likely to cause real confusion.
+
+Rules:
+- Be specific. Reference exact file paths and line numbers from the diff.
+- Ground every suggestion in the visible diff. Do not invent surrounding behavior.
+- Group suggestions by file when possible.
+- Limit to the 15 most important suggestions.
+- lineRange is [startLine, endLine] from the new file, or null for file-level comments.
+- suggestedChange is optional — only include if you can show a concrete fix.
+- Return ONLY the JSON object, no markdown fences or other text.

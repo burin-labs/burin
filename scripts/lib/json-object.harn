@@ -1,0 +1,70 @@
+import { read_json_result, read_json_typed_result } from "std/fs"
+import { schema_any, schema_dict } from "std/schema"
+
+fn json_object_schema(label: string? = nil) -> Schema<dict> {
+  // Schema builders expose their runtime dict representation. Adopt the
+  // nominal type once so generic readers return `dict` rather than unresolved T.
+  const schema: any = if label == nil {
+    schema_dict(schema_any())
+  } else {
+    schema_dict(schema_any(), {description: label})
+  }
+  return schema
+}
+
+/**
+ * Absent/malformed-tolerant JSON read with an explicit fallback — the
+ * v0.10.15-safe replacement for the retired two-argument `read_json(path,
+ * fallback)` form (whose second argument the runtime silently ignored,
+ * turning every absent file into a throw).
+ */
+pub fn read_json_or(fs: HarnessFs, path: string, fallback: unknown = nil) -> unknown {
+  const outcome = read_json_result(fs, path)
+  if !is_ok(outcome) {
+    return fallback
+  }
+  return unwrap(outcome)
+}
+
+pub fn read_json_object(fs: HarnessFs, path: string, label: string = "JSON document") -> dict {
+  const outcome = read_json_typed_result<dict>(fs, path, json_object_schema())
+  if is_ok(outcome) {
+    return unwrap(outcome)
+  }
+  const failure = unwrap_err(outcome)
+  throw failure + {detail: label + ": " + failure.detail}
+}
+
+/** Return an empty object only when the producer declares no artifact path. */
+pub fn read_json_object_if_present(
+  fs: HarnessFs,
+  path: string?,
+  label: string = "JSON document",
+) -> dict {
+  if path == nil {
+    return {}
+  }
+  return read_json_object(fs, path, label)
+}
+
+pub fn read_json_object_or(
+  fs: HarnessFs,
+  path: string,
+  fallback: dict,
+  label: string = "JSON document",
+) -> dict {
+  const value = read_json_or(fs, path, fallback)
+  return schema_expect(value, json_object_schema(label))
+}
+
+pub fn read_json_optional_object(
+  fs: HarnessFs,
+  path: string,
+  label: string = "JSON document",
+) -> dict? {
+  const value = read_json_or(fs, path, nil)
+  if value == nil {
+    return nil
+  }
+  return schema_expect(value, json_object_schema(label))
+}

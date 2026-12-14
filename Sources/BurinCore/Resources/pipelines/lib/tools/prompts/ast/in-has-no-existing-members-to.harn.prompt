@@ -1,0 +1,1 @@
+'{{ class_name }}' in {{ path }} has no existing members to anchor indentation to, and this language is indentation-sensitive. Use edit({ action: "replace_range", ... }) to add the method with explicit indentation.

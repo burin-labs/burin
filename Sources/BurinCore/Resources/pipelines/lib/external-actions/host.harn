@@ -1,0 +1,581 @@
+import {
+  ExternalActionActivityContext,
+  ExternalActionAdapter,
+  ExternalActionAuthenticationAssurance,
+  ExternalActionAuthorizationMethod,
+  ExternalActionAuthorizationRecord,
+  ExternalActionDecision,
+  ExternalActionDisclosure,
+  ExternalActionDisclosureRequest,
+  ExternalActionDisclosureResolver,
+  ExternalActionGrant,
+  ExternalActionIntent,
+  ExternalActionMoney,
+  ExternalActionPolicyEvaluation,
+  ExternalActionReceipt,
+  ExternalActionRequester,
+  external_action_activity,
+  external_action_deny,
+  external_action_error,
+  external_action_execute,
+  external_action_grant,
+  external_action_retry_intent,
+} from "std/external_action"
+import { host_pipeline_input } from "../host/runtime"
+import { burin_record_external_action } from "./ledger"
+import { review_external_action } from "./reviewer"
+import { ExternalActionSafetyReview } from "./reviewer-contracts"
+
+pub type BurinExternalActionPolicyOutcome = "authorized" | "approval_required" | "denied"
+
+pub struct BurinExternalActionPolicyDecision {
+  outcome: BurinExternalActionPolicyOutcome
+  reason_code: string
+  message: string
+  authorization_method: ExternalActionAuthorizationMethod
+  authentication_assurance: ExternalActionAuthenticationAssurance
+  grant_ttl_ms: int
+  max_external_spend?: ExternalActionMoney
+  managed_policy_id?: string
+  policy_evaluations: list<ExternalActionPolicyEvaluation>
+}
+
+pub struct BurinExternalActionApproval {
+  approved: bool
+  reason: string
+}
+
+pub type BurinExternalActionAuthorization = {
+  decision: "authorized",
+  grant: ExternalActionGrant,
+  reason_code: string,
+  policy_decision: BurinExternalActionPolicyDecision,
+} \
+  | {
+  decision: "denied",
+  reason_code: string,
+  message: string,
+  policy_decision?: BurinExternalActionPolicyDecision,
+}
+
+pub type BurinExternalActionExecution = {
+  ok: bool,
+  product_error: bool,
+  decision: "authorized",
+  receipt: ExternalActionReceipt,
+  ledger_recorded: bool,
+} \
+  | {
+  ok: bool,
+  product_error: bool,
+  decision: "denied",
+  reason_code: string,
+  message: string,
+  safety_review: ExternalActionSafetyReview,
+  receipt: ExternalActionReceipt,
+  ledger_recorded: bool,
+}
+
+fn burin_protected_profile_assurance(assurance: ExternalActionAuthenticationAssurance) -> string {
+  return assurance == "biometric" ? "os_reauthenticated" : assurance
+}
+
+fn harn_protected_profile_assurance(assurance: string) -> string {
+  return assurance == "os_reauthenticated" ? "biometric" : assurance
+}
+
+/**
+ * Resolve protected values through Burin's untraced local-data builtin after
+ * Harn has accepted the exact grant and managed policy. Keep this as a named
+ * callable: trusted host dispatch must survive the stdlib resolver boundary.
+ */
+fn burin_protected_profile_disclose(
+  _harness: Harness,
+  request: ExternalActionDisclosureRequest,
+) -> ExternalActionDisclosure {
+  const raw = host_call(
+    "protected_profile.disclose",
+    {
+      request: pick(
+        request,
+        [
+          "intent_fingerprint",
+          "provider",
+          "operation",
+          "environment",
+          "recipient",
+          "purpose",
+          "field_classes",
+          "source",
+          "require_reauthentication",
+        ],
+      ),
+      authorization: {
+        method: request.authorization_method,
+        assurance: burin_protected_profile_assurance(request.grant_authentication_assurance),
+      },
+    },
+  )
+  return {
+    schema: "harn.external_action_disclosure.v1",
+    intent_fingerprint: raw?.metadata?.intent_fingerprint,
+    provider: raw?.metadata?.provider,
+    operation: raw?.metadata?.operation,
+    recipient: raw?.metadata?.recipient,
+    purpose: raw?.metadata?.purpose,
+    field_classes: raw?.metadata?.field_classes,
+    source: raw?.metadata?.source,
+    authentication_assurance: harn_protected_profile_assurance(
+      to_string(raw?.metadata?.authentication_assurance ?? "none"),
+    ),
+    protected_values: raw?.protected_values,
+  }
+}
+
+fn burin_protected_profile_resolver() -> ExternalActionDisclosureResolver {
+  return {id: "burin-protected-profile", disclose: burin_protected_profile_disclose}
+}
+
+fn host_external_action_decision(
+  intent: ExternalActionIntent,
+  adversarial_review_passed: bool,
+) -> Result<BurinExternalActionPolicyDecision, string> {
+  const response = try {
+    host_call(
+      "external_action.authorize",
+      {
+        intentFingerprint: intent.fingerprint,
+        provider: intent.provider,
+        capability: intent.capability,
+        operation: intent.operation,
+        environment: intent.environment,
+        externalSpend: intent.external_spend,
+        adversarialReviewPassed: adversarial_review_passed,
+        authenticationAssurance: "session",
+      },
+    )
+  }
+  if !is_ok(response) {
+    return Err("policy_unavailable")
+  }
+  const raw = unwrap(response) ?? {}
+  const outcome = to_string(raw?.outcome ?? "")
+  if outcome != "authorized" && outcome != "approval_required" && outcome != "denied" {
+    return Err("invalid_policy_outcome")
+  }
+  const authorization_method = to_string(raw?.authorizationMethod ?? "manual")
+  if !["manual", "policy", "adversarial_auto", "managed_policy", "test_fixture"].contains(
+    authorization_method,
+  ) {
+    return Err("invalid_authorization_method")
+  }
+  const authentication_assurance = to_string(raw?.authenticationAssurance ?? "none")
+  if !["none", "session", "biometric", "managed"].contains(authentication_assurance) {
+    return Err("invalid_authentication_assurance")
+  }
+  let decision = BurinExternalActionPolicyDecision {
+    outcome: outcome,
+    reason_code: to_string(raw?.reasonCode ?? "policy_denied"),
+    message: to_string(raw?.message ?? "External action denied by policy."),
+    authorization_method: authorization_method,
+    authentication_assurance: authentication_assurance,
+    grant_ttl_ms: to_int(raw?.grantTtlMs) ?? 0,
+    policy_evaluations: [],
+  }
+  const raw_evaluations = raw?.policyEvaluations ?? []
+  if type_of(raw_evaluations) != "list" || raw_evaluations.count > 16 {
+    return Err("invalid_policy_evaluations")
+  }
+  for raw_evaluation in raw_evaluations {
+    const layer = to_string(raw_evaluation?.layer ?? "")
+    const evaluation_outcome = to_string(raw_evaluation?.outcome ?? "")
+    const reason_code = trim(to_string(raw_evaluation?.reasonCode ?? ""))
+    if !["user_policy", "managed_policy"].contains(layer)
+      || !["allowed", "denied", "approval_required"].contains(evaluation_outcome)
+      || reason_code
+        == "" {
+      return Err("invalid_policy_evaluations")
+    }
+    let evaluation: ExternalActionPolicyEvaluation = {
+      layer: layer,
+      outcome: evaluation_outcome,
+      reason_code: reason_code,
+    }
+    const policy_id = trim(to_string(raw_evaluation?.policyId ?? ""))
+    if policy_id != "" {
+      evaluation.policy_id = policy_id
+    }
+    decision.policy_evaluations = decision.policy_evaluations + [evaluation]
+  }
+  if decision.policy_evaluations.count == 0 {
+    return Err("invalid_policy_evaluations")
+  }
+  if type_of(raw?.maxExternalSpend) == "dict" {
+    const currency = uppercase(trim(to_string(raw.maxExternalSpend?.currency ?? "")))
+    const amount_minor = raw.maxExternalSpend?.amount_minor
+    if regex_match("^[A-Z]{3}$", currency) != nil && type_of(amount_minor) == "int"
+      && amount_minor
+        >= 0 {
+      decision.max_external_spend = {currency: currency, amount_minor: amount_minor}
+    }
+  }
+  const managed_policy_id = trim(to_string(raw?.managedPolicyId ?? ""))
+  if managed_policy_id != "" {
+    decision.managed_policy_id = managed_policy_id
+  }
+  return Ok(decision)
+}
+
+fn authorized_grant(
+  clock: HarnessClock,
+  intent: ExternalActionIntent,
+  decision: BurinExternalActionPolicyDecision,
+) -> BurinExternalActionAuthorization {
+  const now_ms = clock.now_ms()
+  const ttl_ms = decision.grant_ttl_ms > 0 ? decision.grant_ttl_ms : 300000
+  return {
+    decision: "authorized",
+    reason_code: decision.reason_code,
+    policy_decision: decision,
+    grant: external_action_grant(
+      intent,
+      {
+        authorized_by: {
+          kind: decision.authorization_method == "managed_policy" ? "managed_policy" : "user",
+          id: decision.managed_policy_id ?? intent.actor.id,
+        },
+        authorization_method: decision.authorization_method,
+        authentication_assurance: decision.authentication_assurance,
+        issued_at_ms: now_ms,
+        expires_at_ms: now_ms + ttl_ms,
+        max_external_spend: decision.max_external_spend,
+      },
+    ),
+  }
+}
+
+/**
+ * Convert Burin's user/admin policy and native approval result into one exact,
+ * short-lived Harn grant. Headless generic auto-approve never substitutes for
+ * the independent adversarial policy decision.
+ */
+pub fn burin_external_action_authorize(
+  clock: HarnessClock,
+  intent: ExternalActionIntent,
+  interactive_user_present: bool,
+  adversarial_review_passed: bool = false,
+) -> BurinExternalActionAuthorization {
+  const checked = host_external_action_decision(intent, adversarial_review_passed)
+  if !is_ok(checked) {
+    return {
+      decision: "denied",
+      reason_code: "policy_unavailable",
+      message: "External-action policy is unavailable.",
+    }
+  }
+  const decision = unwrap(checked)
+  if decision.outcome == "authorized" {
+    return authorized_grant(clock, intent, decision)
+  }
+  if decision.outcome != "approval_required" {
+    return {
+      decision: "denied",
+      reason_code: decision.reason_code,
+      message: decision.message,
+      policy_decision: decision,
+    }
+  }
+  if !interactive_user_present {
+    return {
+      decision: "denied",
+      reason_code: "interactive_approval_required",
+      message: "This action requires an interactive approval.",
+      policy_decision: decision,
+    }
+  }
+  if decision.reason_code == "biometric_required" {
+    return {
+      decision: "denied",
+      reason_code: "biometric_approval_unavailable",
+      message: "Biometric approval is required but unavailable on this surface.",
+      policy_decision: decision,
+    }
+  }
+  const approval = try {
+    host_call(
+      "permission.request",
+      {
+        tool: "external_action",
+        command: intent.display.summary,
+        reason: decision.message,
+        intent_fingerprint: intent.fingerprint,
+        action: {
+          provider: intent.provider,
+          capability: intent.capability,
+          operation: intent.operation,
+          environment: intent.environment,
+          display: intent.display,
+          external_spend: intent.external_spend,
+          protected_disclosure: if intent.protected_disclosure == nil {
+            nil
+          } else {
+            {
+              field_classes: intent.protected_disclosure.field_classes,
+              recipient: intent.protected_disclosure.recipient,
+              purpose: intent.protected_disclosure.purpose,
+              require_reauthentication: intent.protected_disclosure.require_reauthentication,
+            }
+          },
+        },
+      },
+    )
+  }
+  if !is_ok(approval) {
+    return {
+      decision: "denied",
+      reason_code: "approval_unavailable",
+      message: "The approval surface is unavailable.",
+      policy_decision: decision,
+    }
+  }
+  const approval_raw = unwrap(approval) ?? {}
+  const approval_response = BurinExternalActionApproval {
+    approved: approval_raw?.approved == true,
+    reason: to_string(approval_raw?.reason ?? "The action was not approved."),
+  }
+  if !approval_response.approved {
+    return {
+      decision: "denied",
+      reason_code: "user_denied",
+      message: approval_response.reason,
+      policy_decision: decision,
+    }
+  }
+  let manual_decision = BurinExternalActionPolicyDecision {
+    outcome: "authorized",
+    reason_code: "manual_approval",
+    message: "The exact action was approved.",
+    authorization_method: "manual",
+    authentication_assurance: "session",
+    grant_ttl_ms: 300000,
+    policy_evaluations: [
+      {layer: "user_policy", outcome: "allowed", reason_code: "manual_approval"},
+    ],
+  }
+  if intent.external_spend != nil {
+    manual_decision.max_external_spend = intent.external_spend
+  }
+  return authorized_grant(clock, intent, manual_decision)
+}
+
+fn activity_policy_evaluations(
+  authorization: BurinExternalActionAuthorization,
+  safety_review: ExternalActionSafetyReview,
+) -> list<ExternalActionPolicyEvaluation> {
+  let evaluations: list<ExternalActionPolicyEvaluation> = []
+  const policy = authorization.policy_decision
+  if policy == nil {
+    evaluations = [
+      {layer: "user_policy", outcome: "unavailable", reason_code: authorization.reason_code},
+    ]
+  } else {
+    evaluations = policy.policy_evaluations
+  }
+  if safety_review.reason_code != "not_requested" {
+    const reviewer_outcome: "allowed" | "denied" | "approval_required" | "unavailable" =
+      safety_review
+      .passed ? "allowed" : if safety_review.reason_code == "unsafe" {
+      "denied"
+    } else {
+      "unavailable"
+    }
+    evaluations = evaluations
+      + [
+        {
+          layer: "adversarial_reviewer",
+          outcome: reviewer_outcome,
+          reason_code: safety_review.reason_code,
+        },
+      ]
+  }
+  return evaluations
+}
+
+fn activity_decider(
+  authorization: BurinExternalActionAuthorization,
+) -> "person" \
+  | "remembered_rule" \
+  | "user_policy" \
+  | "managed_policy" \
+  | "adversarial_reviewer" \
+  | "test_fixture" {
+  if authorization.reason_code == "user_denied"
+    || authorization.reason_code
+      == "manual_approval" {
+    return "person"
+  }
+  const method = authorization.policy_decision?.authorization_method ?? "manual"
+  if method == "managed_policy" {
+    return "managed_policy"
+  }
+  if method == "adversarial_auto" {
+    return "adversarial_reviewer"
+  }
+  if method == "test_fixture" {
+    return "test_fixture"
+  }
+  return "user_policy"
+}
+
+fn activity_requester(env: HarnessEnv, intent: ExternalActionIntent) -> ExternalActionRequester {
+  const input = host_pipeline_input(env) ?? {}
+  let requester: ExternalActionRequester = {actor: intent.actor}
+  const agent_id = trim(to_string(input?.agent_id ?? ""))
+  const model_provider = trim(to_string(input?.selected_provider ?? ""))
+  const model_id = trim(to_string(input?.selected_model ?? ""))
+  const session_id = trim(to_string(input?.session_id ?? ""))
+  const run_id = trim(to_string(input?.run_id ?? ""))
+  if agent_id != "" {
+    requester.agent_id = agent_id
+  }
+  if model_provider != "" {
+    requester.model_provider = model_provider
+  }
+  if model_id != "" {
+    requester.model_id = model_id
+  }
+  if session_id != "" {
+    requester.session_id = session_id
+  }
+  if run_id != "" {
+    requester.run_id = run_id
+  }
+  return requester
+}
+
+fn activity_context(
+  env: HarnessEnv,
+  intent: ExternalActionIntent,
+  authorization: BurinExternalActionAuthorization,
+  safety_review: ExternalActionSafetyReview,
+  decided_at_ms: int,
+) -> ExternalActionActivityContext {
+  const outcome: "approved" | "denied" | "timed_out" | "cancelled" = authorization.decision
+    == "authorized" ? "approved" : "denied"
+  let decision: ExternalActionDecision = {
+    outcome: outcome,
+    decider: activity_decider(authorization),
+    decided_at_ms: decided_at_ms,
+    reason_code: authorization.reason_code,
+  }
+  if activity_decider(authorization) == "person" {
+    decision.actor = intent.actor
+  }
+  let context: ExternalActionActivityContext = {
+    requester: activity_requester(env, intent),
+    policy_evaluations: activity_policy_evaluations(authorization, safety_review),
+    decision: decision,
+  }
+  if authorization.decision == "authorized" {
+    const grant = authorization.grant
+    const record: ExternalActionAuthorizationRecord = {
+      method: grant.authorization_method,
+      authentication_assurance: grant.authentication_assurance,
+      issued_at_ms: grant.issued_at_ms,
+      expires_at_ms: grant.expires_at_ms,
+    }
+    context.authorization = record
+  }
+  return context
+}
+
+/** Execute through Harn once, then project its bounded receipt into Burin's ledger. */
+pub fn burin_external_action_execute(
+  harness: Harness,
+  intent: ExternalActionIntent,
+  adapter: ExternalActionAdapter,
+  previous_terminal_receipt: ExternalActionReceipt? = nil,
+) -> BurinExternalActionExecution {
+  let effective_intent = intent
+  if previous_terminal_receipt != nil
+    && intent.retry
+      == nil
+    && !previous_terminal_receipt.dispatch_attempted
+    && previous_terminal_receipt.error?.retryable
+      == true {
+    effective_intent = external_action_retry_intent(intent, previous_terminal_receipt)
+  }
+  const safety_review = review_external_action(harness, effective_intent)
+  const input = host_pipeline_input(harness.env)
+  const authorization = burin_external_action_authorize(
+    harness.clock,
+    effective_intent,
+    input?.interactive_user_present == true,
+    safety_review.passed,
+  )
+  const decided_at_ms = harness.clock.now_ms()
+  const context = activity_context(
+    harness.env,
+    effective_intent,
+    authorization,
+    safety_review,
+    decided_at_ms,
+  )
+  if authorization.decision == "denied" {
+    // A local policy or reviewer denial is terminal for this exact action,
+    // just like a provider result. Checkpoint it before returning so an
+    // unchanged later grant cannot turn the same attempt into a dispatch.
+    const receipt = external_action_deny(
+      harness,
+      effective_intent,
+      adapter.id,
+      external_action_error(
+        "invalid_policy",
+        authorization.reason_code,
+        authorization.message,
+        authorization.reason_code == "interactive_approval_required"
+          || authorization.reason_code
+            == "approval_unavailable",
+      ),
+    )
+    const activity = external_action_activity(
+      effective_intent,
+      receipt,
+      context,
+      receipt.recorded_at_ms,
+    )
+    return {
+      ok: false,
+      product_error: true,
+      decision: "denied",
+      reason_code: authorization.reason_code,
+      message: authorization.message,
+      safety_review: safety_review,
+      receipt: receipt,
+      ledger_recorded: burin_record_external_action(activity),
+    }
+  }
+  const receipt = external_action_execute(
+    harness,
+    effective_intent,
+    authorization.grant,
+    adapter,
+    nil,
+    burin_protected_profile_resolver(),
+    previous_terminal_receipt,
+  )
+  const activity = external_action_activity(
+    effective_intent,
+    receipt,
+    context,
+    receipt.recorded_at_ms,
+  )
+  const confirmed = receipt.outcome == "confirmed"
+  return {
+    ok: confirmed,
+    product_error: !confirmed,
+    decision: "authorized",
+    receipt: receipt,
+    ledger_recorded: burin_record_external_action(activity),
+  }
+}

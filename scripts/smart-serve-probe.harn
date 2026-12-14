@@ -1,0 +1,184 @@
+import { safe_call } from "std/llm/safe"
+
+// scripts/smart-serve-probe.harn
+//
+// MECHANISM-FITNESS PRE-GATE PROBE for the smart/escalation lane.
+//
+// Dispatches the EXACT configured smart/escalation (or rubric-judge) model
+// through the SAME harn binary + transport the armed gate will use, and asserts
+// it returns a NON-EMPTY, usable completion. This is the onramp-before-gauntlet
+// guard so a DEAD escalation/judge lane can never silently poison an armed gate
+// into a false low pass@1. It dispatches through the harn runtime's own
+// `llm_call`, so the transport it exercises is byte-identical to the gate's —
+// closing the "verified the wrong runtime" gap where a premortem probes a NATIVE
+// /v1/messages side-channel while the gate dispatches over some other path.
+//
+// The lane is judged DEAD only when it returns empty/errored on EVERY retry
+// (see the loop below): an empty completion (`completion_tokens>0` with no
+// content) is a KNOWN TRANSIENT upstream event that Harn's agent loop retries
+// and recovers (the 2026-07-03 zig canary hit 9 empties interleaved with 26
+// successes on the native anthropic path), so a single empty is not a dead lane.
+// This probe would also catch a genuinely misrouted lane (e.g. a thinking model
+// on a compat transport that per docs.anthropic.com/en/api/openai-sdk drops the
+// thought process) — but its verdict is "did the lane serve", not a claim about
+// which transport was used.
+//
+// Contract: pass the model (and optional provider) to probe via the env vars
+// `BURIN_SMART_SERVE_PROBE_MODEL` / `_PROVIDER`, plus an optional
+// `BURIN_SMART_SERVE_PROBE_THINKING` (default OFF — the transport fault surfaces
+// on a plain call; set =1 to ALSO exercise the reasoning path). Prints one
+// machine-readable verdict line and exits non-zero on failure so a shell
+// preflight can gate on it.
+//
+// @effects: [llm, io]
+// @errors: []
+// @api_stability: experimental
+/** Print the machine-readable verdict line and return the process exit code. */
+fn probe_verdict(stdio: HarnessStdio, ok: bool, detail: string) -> int {
+  const status = if ok {
+    "SERVE_OK"
+  } else {
+    "SERVE_EMPTY"
+  }
+  stdio.print("[smart-serve-probe] " + status + " " + detail)
+  return if ok {
+    0
+  } else {
+    1
+  }
+}
+
+/** Normalize provider usage shapes without weakening the billed-but-empty guard. */
+pub fn serve_response_output_tokens(value: any) -> int {
+  return to_int(
+    value?.output_tokens ?? value?.outputTokens ?? value?.completion_tokens
+      ?? value?.completionTokens
+      ?? value?.usage?.output_tokens
+      ?? value?.usage?.outputTokens
+      ?? value?.usage?.completion_tokens
+      ?? value?.usage?.completionTokens,
+  )
+    ?? 0
+}
+
+/** Committed text proves serving even when a provider omits usage metadata. */
+pub fn serve_response_is_usable(value: any) -> bool {
+  return to_string(value?.text ?? "").trim() != ""
+}
+
+/** One generation attempt, bounded at the transport rather than by the trial wall. */
+pub fn serve_probe_attempt(harness: {llm: HarnessLlm, clock: HarnessClock}, opts: dict) -> dict {
+  const started = harness.clock.monotonic_ms()
+  const envelope = safe_call(
+    harness.llm,
+    "Reply with exactly the single word PONG and nothing else. Do not call any tool.",
+    "You are a terse assistant used for a liveness probe.",
+    // Reasoning models think before the first token: on 2026-10-06 Fireworks
+    // DeepSeek V4.1 Flash took 10.5 s and z.ai GLM 5.3 Flash timed out at 10 s
+    // for this one-word probe while both lanes were healthy. A probe budget below
+    // a reasoning model's think time reports a live lane as DEAD.
+    opts + {timeout_ms: 60000},
+  )
+  const usable = envelope.ok && serve_response_is_usable(envelope?.value)
+  return envelope
+    + {
+      ok: usable,
+      outcome: if usable {
+        "completion"
+      } else if envelope.ok {
+        "empty_completion"
+      } else {
+        envelope.status
+      },
+      wall_ms: max(0, harness.clock.monotonic_ms() - started),
+    }
+}
+
+pub fn main(harness: Harness) -> int {
+  const model = to_string(harness.env.get("BURIN_SMART_SERVE_PROBE_MODEL") ?? "").trim()
+  const provider = to_string(harness.env.get("BURIN_SMART_SERVE_PROBE_PROVIDER") ?? "").trim()
+  // Thinking is OPT-IN (default OFF). The empty-completion transport fault is a
+  // property of the TRANSPORT, not of an explicit thinking flag — the 2026-07-03
+  // zig run had `reasoning_effort=off` yet still served empty over compat, so a
+  // plain call on a misrouted lane already surfaces it. Probing without an
+  // explicit thinking budget also avoids the native `max_tokens >
+  // thinking.budget_tokens` constraint (which would false-fail a HEALTHY native
+  // lane if the probe under-budgeted the reasoning channel). Set
+  // BURIN_SMART_SERVE_PROBE_THINKING=1 to additionally exercise the reasoning
+  // path (uses a large budget so the channel cannot legitimately truncate).
+  const thinking_env = to_string(harness.env.get("BURIN_SMART_SERVE_PROBE_THINKING") ?? "").trim()
+    .lower()
+  const thinking = thinking_env == "1" || thinking_env == "true" || thinking_env == "yes"
+    || thinking_env
+      == "on"
+  if model == "" {
+    harness.stdio.print("[smart-serve-probe] SKIP no probe_model configured")
+    return 0
+  }
+  // Build the call options EXACTLY as an escalation dispatch would: explicit
+  // provider (when pinned) + model + a real (non-tiny) budget so a reasoning
+  // channel cannot legitimately truncate content, plus a small tool surface so
+  // the reasoning-then-answer shape matches the agent loop.
+  // A GENEROUS budget when thinking is enabled: it must exceed the provider's
+  // default thinking budget so the reasoning channel cannot legitimately truncate
+  // content (Anthropic native rejects `max_tokens <= thinking.budget_tokens`).
+  // 16384 clears harn's default anthropic thinking budget. Without thinking, a
+  // smaller budget is fine — content is never budget-starved by a reasoning
+  // channel.
+  const budget = if thinking {
+    16384
+  } else {
+    1024
+  }
+  let opts = {
+    model: model,
+    max_tokens: budget,
+    tools: [
+      {name: "noop", description: "A no-op tool. Do not call it; answer directly.", parameters: {}},
+    ],
+  }
+  if provider != "" {
+    opts = opts + {provider: provider}
+  }
+  if thinking {
+    opts = opts + {thinking: true}
+  }
+  // Empty completions are a KNOWN TRANSIENT upstream event (Harn's own agent loop
+  // retries them via `empty_completion_retry`; the 2026-07-03 zig canary hit 9
+  // interleaved with 26 successes), so a single-shot probe would false-fail a
+  // HEALTHY lane on a flaky window. Retry up to `max_attempts` and pass if ANY
+  // attempt serves real content — SERVE_EMPTY is reported only when EVERY attempt
+  // came back empty/errored, i.e. the lane is actually dead. This mirrors the
+  // "all-empty unrecovered death" discriminator the meter-side classifier uses.
+  const max_attempts = 3
+  let attempt = 0
+  let last_detail = ""
+  while attempt < max_attempts {
+    attempt = attempt + 1
+    const result = serve_probe_attempt(pick(harness, ["llm", "clock"]), opts)
+    if !result.ok {
+      last_detail = "model=" + model + " provider=" + provider + " attempt=" + to_string(attempt)
+        + " error="
+        + to_string(result.outcome)
+        + " wall_ms="
+        + to_string(result.wall_ms)
+    } else {
+      const value = result.value
+      const text = to_string(value?.text ?? "").trim()
+      const output_tokens = serve_response_output_tokens(value)
+      const served_provider = to_string(value?.provider ?? "?")
+      const detail = "model=" + model + " served_provider=" + served_provider + " attempt="
+        + to_string(attempt)
+        + " output_tokens="
+        + to_string(output_tokens)
+        + " text_len="
+        + to_string(len(text))
+      return probe_verdict(harness.stdio, true, detail)
+    }
+  }
+  return probe_verdict(
+    harness.stdio,
+    false,
+    "all " + to_string(max_attempts) + " attempts empty/errored | " + last_detail,
+  )
+}

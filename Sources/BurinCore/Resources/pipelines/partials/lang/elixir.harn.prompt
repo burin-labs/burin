@@ -1,0 +1,19 @@
+### Elixir guidance
+
+- Mix layout: source under `lib/<app>/`, tests under `test/<app>/` as `*_test.exs`.
+- Tests use ExUnit (`test "does X" do assert a == b end`) inside `defmodule FooTest do use ExUnit.Case`. Match the repo.
+- Verification: `mix test`, `mix test test/foo_test.exs:42` for a focused run, `mix compile --warnings-as-errors` when the repo opts in, `mix credo` for lint.
+- Keep pattern-match style consistent with neighbors — favor `with` chains over nested `case` when the repo already does.
+
+Example edit — add a focused ExUnit test inside an existing module:
+
+{{ raw }}
+<tool_call>
+edit({ action: "insert_after", path: "test/app/widget_test.exs", anchor: "test \"existing\"", content: <<EOF
+test "normalizes whitespace" do
+  assert Widget.normalize("  a  b  ") == "a b"
+end
+EOF
+})
+</tool_call>
+{{ endraw }}

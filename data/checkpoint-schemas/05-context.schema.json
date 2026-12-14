@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://burin.dev/schemas/checkpoints/05-context.schema.json",
+  "description": "JSON front matter carried by 05-context.md.",
+  "type": "object",
+  "required": ["run_id", "lane", "stage", "at", "schema_version", "content_type"],
+  "properties": {
+    "run_id": { "type": "string", "minLength": 1 },
+    "lane": { "type": "string" },
+    "stage": { "const": "context" },
+    "at": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "workflow": { "type": "string" },
+    "run_record_path": { "type": "string" },
+    "content_type": { "const": "text/markdown" }
+  },
+  "additionalProperties": true
+}

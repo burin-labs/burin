@@ -1,0 +1,255 @@
+import {
+  CapabilityFixture,
+  with_capability_fixtures,
+  with_scenario,
+  with_temp_dir,
+} from "std/testing"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { review_loop_policy } from "../../pipelines/lib/runtime/review-policy"
+import { review_ownership_execution } from "../../pipelines/lib/runtime/review-readers"
+import { ReviewOwnershipExecutionCensus } from "../../pipelines/lib/types/review-ownership"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+const ROUTING_KEY = "burin.review.ownership_execution.v1"
+
+type TestReceipt = {schema: string, partial: bool, reader_routing: ReviewOwnershipExecutionCensus?}
+
+fn previous_routing() -> dict {
+  return {
+    status: "complete",
+    repository: "example-org/example-repo",
+    granularity: "owner",
+    basis: "owner_risk",
+    depth: "thorough",
+    plannedPaths: ["old.swift"],
+    unownedPaths: [],
+    owners: ["core"],
+    readersPlanned: 99,
+    readersReturned: 99,
+    readersFailed: 0,
+    returnedPaths: ["old.swift"],
+    unreadPaths: [],
+    joinsPlanned: 0,
+    joinsReturned: 0,
+    joinsFailed: 0,
+    contractIds: [],
+    failedJoinIds: [],
+  }
+}
+
+/** A registry that owns the reviewed repository but maps none of the changed paths. */
+fn unmapped_registry() -> dict {
+  return {
+    schema: "burin.review-ownership/v1",
+    repository: "example-org/example-repo",
+    defaultDepth: "standard",
+    nodes: [{id: "core", label: "Core", depth: "standard", prefixes: ["Sources/"], exactPaths: []}],
+    contracts: [],
+  }
+}
+
+fn check_live_review_receipt_routing(harness: Harness, assistant: bool) -> nil {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const diff =
+        "diff --git a/example.txt b/example.txt\n--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-old\n+new\n"
+      with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_host_mocks(
+            {
+              mode: "review",
+              workspace: {
+                mode: assistant ? "assistant" : "project",
+                projectToolsEnabled: !assistant,
+              },
+              review: {
+                receipt_path: path,
+                repository: "example-org/example-repo",
+                head_sha: "a".repeat(40),
+                diff: diff,
+                full_diff: diff,
+                diff_completeness: {
+                  status: "complete",
+                  whole_bytes: len(diff),
+                  served_bytes: len(diff),
+                },
+              },
+            },
+          )
+            + [
+              {
+                capability: "runtime",
+                method: "read_resource",
+                repeat: true,
+                result: {content: json_stringify(unmapped_registry())},
+                unregistered_ok: true,
+              },
+            ],
+          llm: [
+            {
+              tool_calls: [
+                {
+                  id: "review",
+                  name: "emit_review",
+                  arguments: {findings: [], resolutions: [], summary: "No issues."},
+                },
+              ],
+            },
+          ],
+        },
+        { _ ->
+          harness.runtime.store_set(ROUTING_KEY, previous_routing())
+          assert(review_ownership_execution(harness.runtime)?.readersPlanned == 99)
+          const _ = run_turn(harness, {}, "Review this change.", "review")
+          const receipt = schema_expect(
+            json_parse(harness.fs.read_text(path)),
+            schema_of(TestReceipt),
+          )
+          const routing = receipt.reader_routing
+          if assistant {
+            assert(routing == nil, "a turn without readers must not retain the earlier census")
+          } else {
+            assert(routing != nil, "the live review must retain its reader-routing census")
+            assert(routing.readersPlanned == 1, "the current turn's reader must be counted")
+            assert(
+              routing.readersReturned == 0 && routing.readersFailed == 1,
+              "the failed reader remains visible",
+            )
+          }
+          return nil
+        },
+      )
+    },
+  )
+}
+
+pipeline test_live_review_receipt_retains_reader_routing(harness: Harness) {
+  check_live_review_receipt_routing(harness, false)
+  check_live_review_receipt_routing(harness, true)
+}
+
+pipeline test_review_terminal_attaches_settled_reader_routing(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {
+              mode: "review",
+              review: {
+                receipt_path: path,
+                repository: "example-org/example-repo",
+                diff: "diff --git a/Sources/BurinCore/a.swift b/Sources/BurinCore/a.swift\n",
+              },
+            },
+          },
+        ],
+        { _ ->
+          const policy = review_loop_policy(harness)
+          harness.runtime.store_set(
+            ROUTING_KEY,
+            {
+              status: "partial",
+              repository: "example-org/example-repo",
+              granularity: "owner",
+              basis: "owner_risk",
+              depth: "thorough",
+              plannedPaths: ["Sources/BurinCore/a.swift", "unknown/edge.swift"],
+              unownedPaths: ["unknown/edge.swift"],
+              owners: ["core"],
+              readersPlanned: 2,
+              readersReturned: 1,
+              readersFailed: 1,
+              returnedPaths: ["Sources/BurinCore/a.swift"],
+              unreadPaths: ["unknown/edge.swift"],
+              joinsPlanned: 1,
+              joinsReturned: 0,
+              joinsFailed: 1,
+              contractIds: ["core-tool-executor"],
+              failedJoinIds: ["core-tool-executor"],
+            },
+          )
+          const terminal = policy?.terminal_callback
+          const _ = terminal({stop_reason: "policy_no_progress"})
+          const receipt = schema_expect(
+            json_parse(harness.fs.read_text(path)),
+            schema_of(TestReceipt),
+          )
+          const routing = receipt.reader_routing
+          assert(routing != nil)
+          assert(receipt.schema == "burin.review_findings.v4")
+          assert(receipt.partial == true)
+          assert(routing.status == "partial")
+          assert(routing.readersPlanned == 2 && routing.readersReturned == 1)
+          assert(routing.readersFailed == 1, "a failed reader remains visible")
+          assert_eq(routing.unownedPaths, ["unknown/edge.swift"])
+          assert(routing.joinsPlanned == 1 && routing.joinsFailed == 1)
+          assert_eq(routing.failedJoinIds, ["core-tool-executor"])
+          assert(routing.status != "complete", "failed work remains distinguishable in the receipt")
+        },
+      )
+    },
+  )
+}
+
+fn review_input(path: string) -> list<CapabilityFixture> {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        mode: "review",
+        review: {
+          receipt_path: path,
+          repository: "example-org/example-repo",
+          head_sha: "a".repeat(40),
+          diff: "diff --git a/Sources/BurinCore/a.swift b/Sources/BurinCore/a.swift\n",
+        },
+      },
+    },
+  ]
+}
+
+/** A review that writes no receipt leaves the one already on disk untouched. */
+pipeline test_routing_never_rewrites_a_receipt_this_review_did_not_write(harness: Harness) {
+  // An older stamp, and one at or after this review's start (an equal or
+  // skewed clock): neither receipt was generated by this review.
+  for stamp in ["2000-01-01T00:00:00.000Z", "2999-01-01T00:00:00.000Z"] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        const path = path_join(root, "review.json")
+        const earlier: dict = {
+          schema: "burin.review_findings.v4",
+          mode: "review",
+          head_sha: "a".repeat(40),
+          generated_at: stamp,
+          findings: [],
+        }
+        harness.fs.write_text(path, json_stringify(earlier) + "\n")
+        with_capability_fixtures(
+          harness.testing,
+          review_input(path),
+          { _ ->
+            const policy = review_loop_policy(harness)
+            harness.runtime.store_set(ROUTING_KEY, {status: "complete", readersPlanned: 2})
+            // The verifier's rewrite of a same-head receipt the forced path
+            // left in place changes the file but not which review generated it.
+            const rewritten = json_stringify(earlier + {refuted: []}) + "\n"
+            harness.fs.write_text(path, rewritten)
+            const _ = policy.terminal_callback({stop_reason: "policy_no_progress"})
+            assert_eq(harness.fs.read_text(path), rewritten, "stamp ${stamp}")
+          },
+        )
+      },
+    )
+  }
+}

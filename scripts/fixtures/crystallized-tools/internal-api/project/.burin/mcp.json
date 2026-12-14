@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "mcpServers": {
+    "repo-workflows": {
+      "command": "harn",
+      "args": [
+        "serve",
+        "mcp",
+        ".burin/tools/internal-api/server.harn"
+      ],
+      "protocolVersion": "2025-03-26",
+      "eagerSchemas": true
+    }
+  }
+}

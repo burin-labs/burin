@@ -1,0 +1,302 @@
+// tests/test_verifier_unavailable_spawn.harn
+//
+// A verifier whose program the OS cannot find must read as unavailable however
+// the failure reaches Burin (bc#9348).
+//
+// Both verifier paths, the agent's `verify` tool and the completion gate's own
+// host run, spawn the command through a shell (hostlib `run_command`, shell
+// mode) on the IDE and the TUI alike, so hostlib's structured spawn error
+// (`kind: not_found`) is never what they see. They see exit 127 and one line of
+// text. A bare name is reported by the shell as "command not found". A path
+// runner (`./.venv/bin/python`) and a runner started by `env` are reported as
+// the exec's own ENOENT, "No such file or directory". These tests run real
+// processes, so they pin the wording the host shell actually prints.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { active_session_goal_id } from "../../pipelines/lib/agent/session_goal"
+import { host_run_first_failing_clause } from "../../pipelines/lib/runtime/completion-judge"
+import {
+  host_run_verify_command_once,
+} from "../../pipelines/lib/runtime/completion-judge-shards/project-verify-command"
+import {
+  missing_command_from_shell_output,
+  missing_verifier_commands,
+  missing_verifier_commands_reset,
+} from "../../pipelines/lib/runtime/test-runner-availability"
+import { agent_edit_result } from "../../pipelines/lib/tools/edit-dispatch"
+import { handler_verify } from "../../pipelines/lib/tools/surface-run-result"
+
+/** Run the declared `command` for real through the `verify` tool at `root`. */
+fn verify_for_real(harness: Harness, root: string, command: string) {
+  return with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "runtime", method: "pipeline_input", result: {verify_command: command}},
+      {capability: "workspace", method: "project_root", repeat: true, result: root},
+    ],
+    { _ -> handler_verify(harness, {}) },
+  )
+}
+
+pipeline test_a_missing_path_runner_is_unavailable_through_verify(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const envelope = verify_for_real(harness, root, "./.venv/bin/python -m pytest -q")
+      assert_eq(envelope.data.run_outcome.exit_code, 127, envelope.text)
+      assert_eq(envelope.outcome, "ok", "the shell ran and reported a real command failure")
+      assert_eq(envelope.data.test_outcome, nil, "a missing runner has no measured test count")
+      assert_eq(envelope.data.verifier_unavailable, "python", envelope.text)
+      assert_eq(envelope.data.command_status, "failed")
+    },
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+pipeline test_a_runner_env_cannot_exec_is_unavailable_through_verify(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const envelope = verify_for_real(
+        harness,
+        root,
+        "env PYTHONPATH=src burin-9348-absent-runner -q",
+      )
+      assert_eq(envelope.data.run_outcome.exit_code, 127, envelope.text)
+      assert_eq(envelope.data.verifier_unavailable, "burin-9348-absent-runner", envelope.text)
+    },
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+pipeline test_a_missing_path_runner_is_unavailable_to_the_completion_gate(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const failure = with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", repeat: true, result: root}],
+        { _ -> host_run_first_failing_clause(harness, "./.venv/bin/python -m pytest -q") },
+      )
+      assert(failure != nil, "a verifier that could not start never reads as a pass")
+      assert_eq(to_string(failure?.verifier_unavailable ?? ""), "python", json_stringify(failure))
+    },
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+/**
+ * A verifier the host cannot launch at all reads as unavailable too. The run
+ * reports the typed `spawn_failed` status with exit -1 and no shell line; a
+ * missing working directory is one real way to get it.
+ */
+pipeline test_a_verifier_the_host_cannot_launch_is_unavailable_through_verify(harness: Harness) {
+  missing_verifier_commands_reset(harness.runtime)
+  const envelope = verify_for_real(harness, "/burin-9348-no-such-project", "python -m pytest -q")
+  assert_eq(envelope.outcome, "error", "a command that never started is a failed tool call")
+  assert_eq(envelope.data.run_outcome.command_status, "spawn_failed", envelope.text)
+  assert_eq(envelope.data.verifier_unavailable, "python", envelope.text)
+  assert_eq(envelope.data.test_outcome, nil, "a test that never started has no test count")
+  assert(
+    envelope.text.starts_with("verifier unavailable: python could not be started"),
+    envelope.text,
+  )
+  assert_eq(
+    missing_verifier_commands(
+      harness.runtime,
+      active_session_goal_id(pick(harness, ["env", "agent"])),
+    ),
+    ["python"],
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+pipeline test_a_verifier_the_host_cannot_launch_is_unavailable_to_the_completion_gate(
+  harness: Harness,
+) {
+  missing_verifier_commands_reset(harness.runtime)
+  const failure = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "project_root",
+        repeat: true,
+        result: "/burin-9348-no-such-project",
+      },
+    ],
+    { _ -> host_run_first_failing_clause(harness, "python -m pytest -q") },
+  )
+  assert(failure != nil, "a verifier that could not start never reads as a pass")
+  assert_eq(to_string(failure?.verifier_unavailable ?? ""), "python", json_stringify(failure))
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+pipeline test_completion_verifier_does_not_invent_a_failed_test_on_spawn_failure(harness: Harness) {
+  const run = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "project_root",
+        repeat: true,
+        result: "/burin-9348-no-such-project",
+      },
+    ],
+    { _ -> host_run_verify_command_once(harness, "python -m pytest -q") },
+  )
+  assert(!run.ok, "the unavailable command must remain a failed verification")
+  assert_eq(run.verifier_unavailable, "python")
+  assert_eq(run.test_outcome, nil, "a test that never started has no test count")
+}
+
+pipeline test_unparsed_command_failure_has_no_count_but_stays_failed(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const envelope = verify_for_real(harness, root, "printf 'compile error\\n'; exit 1")
+      assert_eq(envelope.data.run_outcome.command_status, "failed")
+      assert_eq(envelope.data.run_outcome.exit_code, 1)
+      assert_eq(envelope.data.test_outcome, nil, "unparsed output has no measured test count")
+    },
+  )
+}
+
+pipeline test_observed_test_counts_survive_a_later_command_failure(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(
+        path_join(root, "fixture.cjs"),
+        "require('node:test')('actual pass', () => {});",
+      )
+      const envelope = verify_for_real(
+        harness,
+        root,
+        "node --test --test-reporter=tap fixture.cjs && exit 1",
+      )
+      assert_eq(envelope.data.run_outcome.command_status, "failed")
+      assert_eq(envelope.data.test_outcome.passed, 1, "the real test result must remain visible")
+      assert_eq(envelope.data.test_outcome.total, 1)
+    },
+  )
+}
+
+/**
+ * The "missing" record follows the latest verify attempt. Installing the
+ * program lifts the edit refusals at the next verify, in the same process.
+ */
+pipeline test_installing_the_missing_program_lifts_the_refusals_at_the_next_verify(
+  harness: Harness,
+) {
+  missing_verifier_commands_reset(harness.runtime)
+  const runner = "burin-9348-late-runner"
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const command = "PATH=${root}/bin:/usr/bin:/bin ${runner} -q"
+      const conftest = root + "/conftest.py"
+      const missing = verify_for_real(harness, root, command)
+      assert_eq(missing.data.verifier_unavailable, runner, missing.text)
+      assert_eq(
+        missing_verifier_commands(
+          harness.runtime,
+          active_session_goal_id(pick(harness, ["env", "agent"])),
+        ),
+        [runner],
+      )
+      const refused = agent_edit_result(
+        harness,
+        {action: "create", path: conftest, content: "import pytest\n"},
+      )
+      assert(refused.text.starts_with("Error: edit blocked"), refused.text)
+      assert(!harness.fs.exists(conftest), "a refused write must not land")
+      // Install the program on the check's PATH.
+      harness.fs.mkdir(root + "/bin")
+      harness.fs.write_text(root + "/bin/" + runner, "#!/bin/sh\nexit 0\n")
+      const chmod = harness.tools.run_command(
+        {mode: "argv", argv: ["chmod", "+x", root + "/bin/" + runner], cwd: root},
+      )
+      assert_eq(chmod?.exit_code, 0, json_stringify(chmod))
+      const started = verify_for_real(harness, root, command)
+      assert_eq(started.data.run_outcome.exit_code, 0, started.text)
+      assert(started.data.verifier_unavailable == nil, started.text)
+      assert_eq(
+        missing_verifier_commands(
+          harness.runtime,
+          active_session_goal_id(pick(harness, ["env", "agent"])),
+        ),
+        [],
+      )
+      const allowed = agent_edit_result(
+        harness,
+        {action: "create", path: conftest, content: "import pytest\n"},
+      )
+      assert(!allowed.text.starts_with("Error: edit blocked"), allowed.text)
+      assert(harness.fs.exists(conftest), "the conftest edit lands once the program is installed")
+    },
+  )
+  missing_verifier_commands_reset(harness.runtime)
+}
+
+/** The ENOENT wording of each launcher, for the shells a CI host may not have. */
+pipeline test_each_launcher_names_a_runner_it_could_not_exec() {
+  const venv = "./.venv/bin/python -m pytest -q"
+  assert_eq(
+    missing_command_from_shell_output(
+      venv,
+      127,
+      "zsh:1: no such file or directory: ./.venv/bin/python",
+    ),
+    "python",
+  )
+  assert_eq(
+    missing_command_from_shell_output(
+      venv,
+      127,
+      "bash: line 1: ./.venv/bin/python: No such file or directory",
+    ),
+    "python",
+  )
+  assert_eq(
+    missing_command_from_shell_output(venv, 127, "sh: 1: ./.venv/bin/python: not found"),
+    "python",
+  )
+  const wrapped = "env PYTHONPATH=src python3 -m pytest"
+  // BSD env, then GNU env in the C locale and in a UTF-8 locale.
+  assert_eq(
+    missing_command_from_shell_output(wrapped, 127, "env: python3: No such file or directory"),
+    "python3",
+  )
+  assert_eq(
+    missing_command_from_shell_output(wrapped, 127, "env: 'python3': No such file or directory"),
+    "python3",
+  )
+  assert_eq(
+    missing_command_from_shell_output(wrapped, 127, "env: ‘python3’: No such file or directory"),
+    "python3",
+  )
+}
+
+/** A file the tests could not open is the tests failing, never a missing runner. */
+pipeline test_a_missing_file_inside_the_suite_is_not_a_missing_runner() {
+  const py = "python -m pytest"
+  assert_eq(
+    missing_command_from_shell_output(
+      py,
+      1,
+      "FileNotFoundError: [Errno 2] No such file or directory: 'data.csv'",
+    ),
+    "",
+  )
+  assert_eq(
+    missing_command_from_shell_output(py, 127, "cat: data.csv: No such file or directory"),
+    "",
+  )
+  assert_eq(
+    missing_command_from_shell_output(py, 127, "env: helper: No such file or directory"),
+    "",
+  )
+}

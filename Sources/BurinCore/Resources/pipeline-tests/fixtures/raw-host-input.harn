@@ -1,0 +1,3 @@
+pub fn raw_host_input() -> unknown {
+  return host_call("runtime.pipeline_input", {})
+}

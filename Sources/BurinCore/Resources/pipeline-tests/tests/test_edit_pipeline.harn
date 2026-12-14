@@ -1,0 +1,700 @@
+import {
+  edit_is_whitespace_only_change,
+  edit_nearest_anchor_blocks,
+  edit_patch_growth_risk,
+  edit_strip_line_number_prefixes,
+  edit_whitespace_delta_inside_quotes,
+} from "std/edit"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { whitespace_only_change_message } from "../../pipelines/lib/tools/edit-error-messages"
+import { whitespace_only_change_is_rejectable } from "../../pipelines/lib/tools/edit-guardrails"
+import { edit_patch_workflow } from "../../pipelines/lib/tools/edit-patch"
+import { check_lazy_edit, check_lazy_edit_new_file } from "../../pipelines/lib/tools/edit-validate"
+
+pipeline test_literal_safety_patch_keeps_unmatched_line_bytes(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "same-line.js")
+      const source = "distinctive_value = 1; preserve_side_effect()\nkeep_other_line()"
+      harness.fs.write_text(path, source)
+      const refused = edit_patch_workflow(
+        harness,
+        path,
+        "distinctive_value = 1  ",
+        "next_value = 2",
+      )
+      assert_eq(refused.success, false)
+      assert_eq(harness.fs.read_text(path), source)
+      const exact = edit_patch_workflow(harness, path, "distinctive_value = 1", "next_value = 2")
+      assert(exact.success, exact.message)
+      assert_eq(
+        harness.fs.read_text(path),
+        "next_value = 2; preserve_side_effect()\nkeep_other_line()",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_strip_line_number_prefixes_removes_read_shape(task: any) {
+  const input = "   1 | import foo\n   2 | def bar():\n   3 |     return 1"
+  const result = edit_strip_line_number_prefixes(input)
+  assert(
+    result == "import foo\ndef bar():\n    return 1",
+    "full-match read shape is stripped; got '${result}'",
+  )
+}
+
+pipeline test_strip_line_number_prefixes_removes_tab_read_shape(task: any) {
+  // The `cat -n` tab shape that render_numbered_lines / look full_text emit:
+  // `${line_no}\t${line}`. A cheap model pastes this straight back.
+  const input = "1\timport foo\n2\tdef bar():\n3\t    return 1"
+  const result = edit_strip_line_number_prefixes(input)
+  assert(
+    result == "import foo\ndef bar():\n    return 1",
+    "tab-numbered read shape is stripped; got '${result}'",
+  )
+}
+
+pipeline test_strip_line_number_prefixes_removes_grounding_colon_shape(task: any) {
+  // The `  N: code` colon shape that nearest_anchor_blocks emits
+  // (`  ${j+1}: ${line}`) and that edit-patch.harn tells the model to copy
+  // old_string from. Same failure class as the tab shape: a model that
+  // obediently pastes the re-ground hint back hits the no-op-strip loop
+  // unless this shape is matched. The line-number+colon prefix is stripped
+  // while the code's own indentation (the two spaces before `more`) survives.
+  const input = "  5: code\n  6:   more\n  7: code"
+  const result = edit_strip_line_number_prefixes(input)
+  assert(
+    result == "code\n  more\ncode",
+    "grounding colon shape is stripped, code indentation preserved; got '${result}'",
+  )
+}
+
+pipeline test_strip_line_number_prefixes_leaves_prose_alone(task: any) {
+  const input = "regular code\n5 | not really a prefix\nmore code"
+  const result = edit_strip_line_number_prefixes(input)
+  assert(result == input, "< 60% match threshold leaves text unchanged")
+}
+
+pipeline test_is_whitespace_only_change_detects_no_op(task: any) {
+  assert(
+    edit_is_whitespace_only_change("foo(a, b)", "foo( a, b )"),
+    "reordered whitespace is flagged as whitespace-only",
+  )
+  assert(
+    !edit_is_whitespace_only_change("foo(a, b)", "foo(a, b, c)"),
+    "added parameter is a real change",
+  )
+}
+
+pipeline test_is_whitespace_only_change_preserves_escape_prefix_spacing(
+  harness: Harness,
+  task: any,
+) {
+  assert(
+    !edit_is_whitespace_only_change("    \\\\    field: []const u8,", "    \\\\field: []const u8,"),
+    "spacing after a Zig multiline-string prefix changes string content and must not be treated as whitespace-only",
+  )
+  assert(
+    !whitespace_only_change_is_rejectable(
+      harness,
+      "src/schema.zig",
+      "    \\\\    field: []const u8,",
+      "    \\\\field: []const u8,",
+    ),
+    "a Zig multiline-string escape repair must not be rejected by the whitespace-only guard",
+  )
+}
+
+pipeline test_whitespace_only_edit_accepted_for_indentation_sensitive_language(
+  harness: Harness,
+  task: any,
+) {
+  // Scala 3 (and Python) are indentation-sensitive: re-indenting a block is a
+  // legitimate — often the ONLY — repair. The exact_patch pre-condition must
+  // NOT reject these, or the agent is forced into a fake "meaningful" edit
+  // (the duplicated-case-line corruption seen in scala-feat t2).
+  assert(
+    !whitespace_only_change_is_rejectable(
+      harness,
+      "src/main/scala/rulekit/RuleSerializer.scala",
+      "    case Some('\"') =>",
+      "      case Some('\"') =>",
+    ),
+    "a Scala 3 indentation-only repair must be accepted",
+  )
+  assert(
+    !whitespace_only_change_is_rejectable(
+      harness,
+      "tests/test_parse.py",
+      "def parse():",
+      "  def parse():",
+    ),
+    "a Python indentation-only repair must be accepted",
+  )
+}
+
+pipeline test_whitespace_only_edit_rejected_for_brace_language(harness: Harness, task: any) {
+  // In a brace/bracket language, leading whitespace is not syntax, so a
+  // whitespace-only reformat is still a non-meaningful no-op edit.
+  assert(
+    whitespace_only_change_is_rejectable(harness, "src/main.go", "foo(a, b)", "foo( a, b )"),
+    "a Go whitespace-only reformat is still rejected",
+  )
+}
+
+pipeline test_whitespace_only_edit_inside_string_literal_is_accepted(harness: Harness, task: any) {
+  // Zig (and other brace languages) still have meaningful whitespace inside
+  // string literals. The guard must not make that repair inexpressible (#6894).
+  const old_s =
+    "try std.testing.expect(std.mem.indexOf(u8, output, \"mode = fast # keep this inline comment\") != null);"
+  const new_s =
+    "try std.testing.expect(std.mem.indexOf(u8, output, \"mode = fast #  keep this inline comment\") != null);"
+  assert(edit_is_whitespace_only_change(old_s, new_s), "the fixture delta is whitespace-only")
+  assert(
+    edit_whitespace_delta_inside_quotes(old_s, new_s),
+    "the extra space sits inside the Zig string literal",
+  )
+  assert(
+    !whitespace_only_change_is_rejectable(harness, "src/main.zig", old_s, new_s),
+    "a Zig string-literal whitespace repair must be accepted",
+  )
+  const message = whitespace_only_change_message(old_s, new_s)
+  assert(
+    !message.contains("heredoc"),
+    "a genuine quoted-span delta must not be misdiagnosed as escaping loss",
+  )
+}
+
+pipeline test_whitespace_only_edit_true_noop_always_rejected(harness: Harness, task: any) {
+  // A byte-identical old/new is a genuine no-op in ANY language, including
+  // indentation-sensitive ones.
+  assert(
+    whitespace_only_change_is_rejectable(
+      harness,
+      "src/main/scala/rulekit/RuleSerializer.scala",
+      "      case Some('\"') =>",
+      "      case Some('\"') =>",
+    ),
+    "an identical old/new is rejected even in Scala",
+  )
+}
+
+pipeline test_exact_patch_restores_tabs_and_line_endings(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "Example.java")
+      const line = "private static final String VALUE = \"ready\";\n"
+      const fixed = "\tprivate static final String VALUE = \"ready\";\r\n"
+      const before = "class Example {\r\n${line}\r\n\r\n}\r\n"
+      harness.fs.write_text(path, before)
+      const result = edit_patch_workflow(harness, path, line, fixed)
+      assert(result.success, "a byte-exact patch must be able to restore layout: ${result.message}")
+      assert_eq(harness.fs.read_text(path), before.replace(line, fixed))
+      const noop = edit_patch_workflow(harness, path, fixed, fixed)
+      assert(!noop.success, "identical bytes must still be refused")
+      const fuzzy = edit_patch_workflow(harness, path, "  ${line}", fixed)
+      assert(!fuzzy.success, "a whitespace-only repair must not guess its source span")
+      assert_eq(harness.fs.read_text(path), before.replace(line, fixed))
+      const duplicate = "class Example {\r\n${line}${line}}\r\n"
+      harness.fs.write_text(path, duplicate)
+      const ambiguous = edit_patch_workflow(harness, path, line, fixed)
+      assert(!ambiguous.success, "an exact formatting repair must still require one source match")
+      assert_eq(harness.fs.read_text(path), duplicate)
+    },
+  )
+}
+
+pipeline test_edit_patch_structural_ambiguity_nudges_not_file_changed(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "widgets.py")
+      const original = join(
+        [
+          "class Outer:",
+          "    def reconcileWidgets(self):",
+          "        value = computeWidgetValue(self)",
+          "        return finalizeWidget(value)",
+          "",
+          "    class Inner:",
+          "        def reconcileWidgets(self):",
+          "            value = computeWidgetValue(self)",
+          "            return finalizeWidget(value)",
+        ],
+        "\n",
+      )
+      harness.fs.write_text(path, original)
+      const old_string =
+        "def reconcileWidgets(self):\nvalue = computeWidgetValue(self)\nreturn finalizeWidget(value)"
+      const result = edit_patch_workflow(
+        harness,
+        path,
+        old_string,
+        "def reconcileWidgets(self):\n    return None",
+      )
+      assert(
+        !(result?.success ?? false),
+        "structurally-ambiguous patch must be refused, not applied",
+      )
+      const message = result?.message ?? ""
+      assert(
+        message.contains("matches more than one location"),
+        "must surface the honest whitespace-tolerant ambiguity nudge: ${message}",
+      )
+      assert(
+        message.contains("Occurrence at line "),
+        "must enumerate the ambiguous candidate windows: ${message}",
+      )
+      assert(
+        !message.contains("file changed"),
+        "must NOT claim the file changed (it did not): ${message}",
+      )
+      assert(
+        !message.contains("Closest matching lines"),
+        "must NOT fall through to the stale-anchor re-ground hint: ${message}",
+      )
+      const after = harness.fs.read_text(path) ?? ""
+      assert(after == original, "ambiguous refusal must not write the file: ${after}")
+    },
+  )
+}
+
+pipeline test_patch_growth_guardrail_rejects_small_old_huge_new(task: any) {
+  // 100-line original file.
+  let old_lines: list = []
+  let i: int = 0
+  while i < 100 {
+    old_lines = old_lines + ["// line ${i}"]
+    i = i + 1
+  }
+  const old_file = join(old_lines, "\n")
+  const old_string = "// line 1\n// line 2"
+  // Synthesize a new_file that replaces two lines with 150 lines of content.
+  let new_content_lines: list = []
+  let j: int = 0
+  while j < 150 {
+    new_content_lines = new_content_lines + ["// inserted ${j}"]
+    j = j + 1
+  }
+  const new_string = join(new_content_lines, "\n")
+  const new_file = old_file.replace(old_string, new_string)
+  const result = edit_patch_growth_risk(
+    {before: old_file, after: new_file, old_text: old_string, new_text: new_string},
+  )
+  assert(result, "small old_string + huge new_string must be rejected; got '${result}'")
+}
+
+pipeline test_patch_growth_guardrail_allows_modest_growth(task: any) {
+  let old_lines: list = []
+  let i: int = 0
+  while i < 100 {
+    old_lines = old_lines + ["// line ${i}"]
+    i = i + 1
+  }
+  const old_file = join(old_lines, "\n")
+  // Replace 30 lines with 40 lines — legitimate stub implementation.
+  let old_slice_lines: list = []
+  let s: int = 10
+  while s < 40 {
+    old_slice_lines = old_slice_lines + ["// line ${s}"]
+    s = s + 1
+  }
+  const old_string = join(old_slice_lines, "\n")
+  let new_slice_lines: list = []
+  let n: int = 0
+  while n < 40 {
+    new_slice_lines = new_slice_lines + ["// new ${n}"]
+    n = n + 1
+  }
+  const new_string = join(new_slice_lines, "\n")
+  const new_file = old_file.replace(old_string, new_string)
+  const result = edit_patch_growth_risk(
+    {before: old_file, after: new_file, old_text: old_string, new_text: new_string},
+  )
+  assert(!result, "modest growth must pass; got '${result}'")
+}
+
+pipeline test_edit_patch_reports_empty_existing_file_as_unmatched(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "empty.txt")
+      harness.fs.write_text(path, "")
+      const result = edit_patch_workflow(harness, path, "not present", "replacement")
+      assert(!(result?.success ?? false), "empty file patch should fail without writing")
+      const message = result?.message ?? ""
+      assert(
+        !message.contains("File not found"),
+        "empty existing file must not look missing: ${message}",
+      )
+      assert(
+        message.contains("old_string not found"),
+        "empty existing file should report unmatched patch: ${message}",
+      )
+    },
+  )
+}
+
+pipeline test_edit_patch_applies_growth_guardrail_to_exact_matches(harness: Harness, task: any) {
+  let old_lines: list = []
+  let i: int = 0
+  while i < 100 {
+    old_lines = old_lines + ["// line ${i}"]
+    i = i + 1
+  }
+  const old_file = join(old_lines, "\n")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "huge-exact-patch.txt")
+      harness.fs.write_text(path, old_file)
+      let new_lines: list = []
+      let j: int = 0
+      while j < 150 {
+        new_lines = new_lines + ["// inserted ${j}"]
+        j = j + 1
+      }
+      const result = edit_patch_workflow(
+        harness,
+        path,
+        "// line 1\n// line 2",
+        join(new_lines, "\n"),
+      )
+      assert(!(result?.success ?? false), "huge exact patch must be rejected")
+      const message = result?.message ?? ""
+      assert(
+        message.contains("Patch rejected"),
+        "growth guardrail should explain rejection: ${message}",
+      )
+    },
+  )
+}
+
+pipeline test_patch_growth_guardrail_allows_content_preserving_append(task: any) {
+  // The dominant test-authoring shape (tc_19): anchor the last existing lines
+  // and add a large block AFTER them. new_string starts with old_string, so the
+  // whole file provably survives and only new content is inserted — the guard
+  // must NOT flag it regardless of how much is added.
+  let old_lines: list = []
+  let i: int = 0
+  while i < 100 {
+    old_lines = old_lines + ["// line ${i}"]
+    i = i + 1
+  }
+  const old_file = join(old_lines, "\n")
+  const old_string = "// line 98\n// line 99"
+  let added: list = []
+  let j: int = 0
+  while j < 900 {
+    added = added + ["// added ${j}"]
+    j = j + 1
+  }
+  const new_string = "${old_string}\n${join(added, "\n")}"
+  const new_file = old_file.replace(old_string, new_string)
+  const result = edit_patch_growth_risk(
+    {before: old_file, after: new_file, old_text: old_string, new_text: new_string},
+  )
+  assert(!result, "content-preserving 900-line append must pass; got '${result}'")
+}
+
+pipeline test_patch_growth_guardrail_allows_content_preserving_prepend(task: any) {
+  // Symmetric prepend: additions BEFORE the anchor. new_string ends with
+  // old_string, so the file still provably survives.
+  let old_lines: list = []
+  let i: int = 0
+  while i < 100 {
+    old_lines = old_lines + ["// line ${i}"]
+    i = i + 1
+  }
+  const old_file = join(old_lines, "\n")
+  const old_string = "// line 0\n// line 1"
+  let added: list = []
+  let j: int = 0
+  while j < 900 {
+    added = added + ["// added ${j}"]
+    j = j + 1
+  }
+  const new_string = "${join(added, "\n")}\n${old_string}"
+  const new_file = old_file.replace(old_string, new_string)
+  const result = edit_patch_growth_risk(
+    {before: old_file, after: new_file, old_text: old_string, new_text: new_string},
+  )
+  assert(!result, "content-preserving 900-line prepend must pass; got '${result}'")
+}
+
+pipeline test_patch_growth_guardrail_still_flags_non_preserving_blob(task: any) {
+  // A 900-line replacement that does NOT keep old_string at either boundary is
+  // the whole-file-blob-over-a-small-span corruption the guard exists for, and
+  // must still be flagged. (900 replacing 400 lines of a 400-line file.)
+  let old_lines: list = []
+  let i: int = 0
+  while i < 400 {
+    old_lines = old_lines + ["// line ${i}"]
+    i = i + 1
+  }
+  const old_file = join(old_lines, "\n")
+  const old_string = "// line 10\n// line 11"
+  let blob: list = []
+  let j: int = 0
+  while j < 900 {
+    blob = blob + ["// blob ${j}"]
+    j = j + 1
+  }
+  const new_string = join(blob, "\n")
+  const new_file = old_file.replace(old_string, new_string)
+  const result = edit_patch_growth_risk(
+    {before: old_file, after: new_file, old_text: old_string, new_text: new_string},
+  )
+  assert(result, "non-preserving 900-over-400 blob must still be flagged; got '${result}'")
+}
+
+pipeline test_edit_patch_preserves_meaningful_template_literal_spaces(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "message.js")
+      const before = "const message = `a b`;\n"
+      const after = "const message = `a  b`;\n"
+      harness.fs.write_text(path, before)
+      const result = edit_patch_workflow(harness, path, before, after)
+      assert(result.success, "quoted whitespace is content: ${result.message}")
+      assert_eq(harness.fs.read_text(path), after)
+      return nil
+    },
+  )
+}
+
+pipeline test_edit_patch_applies_content_preserving_append_end_to_end(harness: Harness, task: any) {
+  // End-to-end tc_19 shape: exact_patch whose new_string is the anchor plus a
+  // large new block applies instead of being growth-rejected.
+  let old_lines: list = []
+  let i: int = 0
+  while i < 100 {
+    old_lines = old_lines + ["// line ${i}"]
+    i = i + 1
+  }
+  const old_file = join(old_lines, "\n")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "append-preserving.txt")
+      harness.fs.write_text(path, old_file)
+      const old_string = "// line 98\n// line 99"
+      let added: list = []
+      let j: int = 0
+      while j < 900 {
+        added = added + ["// added ${j}"]
+        j = j + 1
+      }
+      const new_string = "${old_string}\n${join(added, "\n")}"
+      const result = edit_patch_workflow(harness, path, old_string, new_string)
+      assert(
+        result?.success,
+        "content-preserving append must apply; got '${result?.message ?? ""}'",
+      )
+      const after = harness.fs.read_text(path) ?? ""
+      assert(after.contains("// added 899"), "appended content must be written")
+      assert(after.contains("// line 0"), "original content must survive")
+    },
+  )
+}
+
+pipeline test_edit_patch_keeps_verbatim_tab_aligned_data_over_strip(harness: Harness, task: any) {
+  // Regression lock for the broadened LINE_NUMBER_PREFIX_RE. Genuine
+  // tab-aligned data whose rows start `digit\t...` (e.g. `1\tAlice\t30`)
+  // looks exactly like the cat -n numbered shape, so strip_line_number_prefixes
+  // WOULD eat the leading column in isolation. The only thing that keeps the
+  // broadened regex from corrupting a real edit is the call-site gate
+  // (edit-patch.harn:178-182), which adopts the stripped form ONLY when the
+  // original old_string is NOT found verbatim AND the stripped form IS. Here
+  // the data exists verbatim, so the exact-match path must win and apply the
+  // edit to the REAL rows — the de-numbered `Alice\t30` form must never be
+  // spliced. Without this test the broadened regex has no over-strip lock.
+  // Stub optional native host callbacks; Harn's analysis primitives stay real.
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "ast",
+        method: "parse_errors",
+        unregistered_ok: true,
+        result: {supported: false, errors: [], top_level_decl_count: 0},
+      },
+      {
+        capability: "workspace",
+        method: "invalidate_caches",
+        unregistered_ok: true,
+        result: {success: true},
+      },
+    ],
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "table.tsv")
+          const original = join(
+            ["header\tname\tage", "1\tAlice\t30", "2\tBob\t25", "3\tCarol\t41", "footer"],
+            "\n",
+          )
+          harness.fs.write_text(path, original)
+          const old_string = "1\tAlice\t30\n2\tBob\t25\n3\tCarol\t41"
+          assert(
+            edit_strip_line_number_prefixes(old_string) != old_string,
+            "precondition: the broadened strip eats the leading data column in isolation",
+          )
+          const new_string = "1\tAlice\t31\n2\tBob\t26\n3\tCarol\t42"
+          const result = edit_patch_workflow(harness, path, old_string, new_string)
+          assert(result?.success, "verbatim tab-aligned old_string must apply, not be de-numbered")
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after.contains("1\tAlice\t31"),
+            "edit applied to the genuine leading-column data: ${after}",
+          )
+          assert(after.contains("3\tCarol\t42"), "all aligned rows updated in place: ${after}")
+          assert(
+            !after.contains("1\tAlice\t30"),
+            "old aligned row was replaced, not left intact: ${after}",
+          )
+          assert(
+            !after.contains("\nAlice\t31"),
+            "stripped leading-columnless form must not be spliced: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_check_lazy_edit_flags_truncated_placeholder(task: any) {
+  let lines: list = []
+  let i: int = 0
+  while i < 30 {
+    lines = lines + ["// real line ${i}"]
+    i = i + 1
+  }
+  const old_content = join(lines, "\n")
+  const new_content = "// real line 0\n// real line 1\n// ...rest of code"
+  const detail = check_lazy_edit(old_content, new_content)
+  assert(detail != "", "truncation + placeholder must flag lazy edit; got '${detail}'")
+  assert(detail.contains("placeholder comments"), "message mentions placeholder")
+}
+
+pipeline test_check_lazy_edit_allows_real_shrink(task: any) {
+  let lines: list = []
+  let i: int = 0
+  while i < 30 {
+    lines = lines + ["// real line ${i}"]
+    i = i + 1
+  }
+  const old_content = join(lines, "\n")
+  const new_content = "// a\n// b\n// c"
+  const detail = check_lazy_edit(old_content, new_content)
+  assert(detail == "", "shrink without placeholder must pass; got '${detail}'")
+}
+
+pipeline test_check_lazy_edit_new_file_flags_stub_file(task: any) {
+  const body = "// TODO: implement\n// ... rest of code\n// TODO: fill"
+  const detail = check_lazy_edit_new_file(body)
+  assert(detail != "", "mostly-placeholder new file must be flagged; got '${detail}'")
+}
+
+pipeline test_nearest_anchor_blocks_surfaces_closest_lines(task: any) {
+  const content = join(
+    [
+      "package engine",
+      "",
+      "func TestReconcileStartsContainers(t *testing.T) {",
+      "  eng := newEngine()",
+      "  eng.reconcileContainers(ctx)",
+      "}",
+    ],
+    "\n",
+  )
+  // Stale anchor: right identifiers, drifted whitespace/args — no exact,
+  // whitespace, or structural match, so it falls to the nearest-anchor hint.
+  const blocks = edit_nearest_anchor_blocks(content, "eng.reconcileContainers(context, opts)")
+  assert(blocks != "", "shared distinctive tokens must produce a hint; got empty")
+  assert(blocks.contains("reconcileContainers"), "hint should include the matched line: ${blocks}")
+  assert(blocks.contains("5:"), "hint should carry 1-based line numbers: ${blocks}")
+}
+
+pipeline test_nearest_anchor_blocks_silent_without_distinctive_tokens(task: any) {
+  const content = "a = 1\nb = 2\nc = 3"
+  // Only short tokens (< 4 chars): no distinctive key, so no misleading hint.
+  const blocks = edit_nearest_anchor_blocks(content, "x = 9")
+  assert(blocks == "", "short-token needle must not produce a hint; got '${blocks}'")
+}
+
+pipeline test_nearest_anchor_blocks_silent_when_nothing_close(task: any) {
+  const content = "func alpha() {}\nfunc beta() {}"
+  // One coincidental token at most (floor is 2 shared) → stay silent.
+  const blocks = edit_nearest_anchor_blocks(content, "completelyUnrelated identifierHere")
+  assert(blocks == "", "below-floor overlap must produce no hint; got '${blocks}'")
+}
+
+pipeline test_edit_patch_not_found_reground_includes_current_lines(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "engine_test.go")
+      const original = join(
+        [
+          "package engine",
+          "",
+          "func TestReconcile(t *testing.T) {",
+          "  engine := buildReconcileEngine()",
+          "  engine.reconcileContainers(ctx)",
+          "}",
+        ],
+        "\n",
+      )
+      harness.fs.write_text(path, original)
+      const result = edit_patch_workflow(
+        harness,
+        path,
+        "engine.reconcileContainers(ctx, extraArg)",
+        "engine.reconcileContainers(ctx)",
+      )
+      assert(!(result?.success ?? false), "stale old_string must not apply")
+      const message = result?.message ?? ""
+      assert(
+        message.contains("old_string not found"),
+        "keeps the canonical not-found line: ${message}",
+      )
+      assert(
+        message.contains("Closest matching lines"),
+        "re-grounds with current-file candidates: ${message}",
+      )
+      assert(
+        message.contains("reconcileContainers"),
+        "candidate window names the real line: ${message}",
+      )
+    },
+  )
+}
+
+/** Stale old_string: correct identifiers, wrong surrounding text. */
+pipeline test_whitespace_reject_message_escaping_hint(task: any) {
+  // Plain whitespace-only rejection keeps the canonical message verbatim
+  // (transcript classifiers substring-match it).
+  const plain = whitespace_only_change_message("  foo()", "    foo()")
+  assert(plain.contains("only changes whitespace/indentation"), "base message must stay verbatim")
+  assert(!plain.contains("heredoc"), "no escaping hint without quotes/backslashes")
+  // Byte-identical quote-bearing strings = the escaping trap: the model could
+  // not EXPRESS its intended quote change through quoted string fields. The
+  // rejection must name the collapse and point at the lossless routes.
+  const trapped = whitespace_only_change_message(
+    "key = \"value with \\\"quotes\\\"\"",
+    "key = \"value with \\\"quotes\\\"\"",
+  )
+  assert(
+    trapped.contains("byte-identical after escaping"),
+    "identical quote-bearing strings must name the escaping collapse",
+  )
+  assert(trapped.contains("heredoc body"), "must point at the heredoc route")
+  assert(trapped.contains("replace_range"), "must point at the line-number route")
+}

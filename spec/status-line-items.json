@@ -1,0 +1,103 @@
+{
+  "$comment": "The status-line chips and the priority each one keeps when the line is narrowed or simplified. The TUI (crates/burin-tui/render) and the IDE (Sources/BurinCore/StatusLine) both read generated projections of this file, so a chip is kept or dropped at the same priority on both. A chip a surface does not render has that surface's flag false. scripts/generate-status-line-items.harn owns the projections; edit this file, then run pnpm run codegen:status-line-items.",
+  "schemaVersion": 1,
+  "simplifiedPriorityFloor": 110,
+  "items": [
+    {
+      "id": "badge",
+      "priority": 250,
+      "summary": "The product identity badge.",
+      "surfaces": { "tui": true, "ide": false }
+    },
+    {
+      "id": "spend",
+      "priority": 220,
+      "summary": "Live spend and token rollup.",
+      "surfaces": { "tui": true, "ide": true }
+    },
+    {
+      "id": "context",
+      "priority": 210,
+      "summary": "Latest measured request usage against the selected model's window.",
+      "surfaces": { "tui": true, "ide": false }
+    },
+    {
+      "id": "model",
+      "priority": 200,
+      "summary": "The selected model.",
+      "surfaces": { "tui": true, "ide": false }
+    },
+    {
+      "id": "hintSend",
+      "priority": 200,
+      "summary": "`enter: send`.",
+      "surfaces": { "tui": true, "ide": false }
+    },
+    {
+      "id": "hintQuit",
+      "priority": 190,
+      "summary": "`ctrl+c: quit`.",
+      "surfaces": { "tui": true, "ide": false }
+    },
+    {
+      "id": "state",
+      "priority": 180,
+      "summary": "Idle / working / awaiting input.",
+      "surfaces": { "tui": true, "ide": false }
+    },
+    {
+      "id": "hintCancel",
+      "priority": 180,
+      "summary": "`esc: cancel`.",
+      "surfaces": { "tui": true, "ide": false }
+    },
+    {
+      "id": "heartbeat",
+      "priority": 170,
+      "summary": "The quiet-age hint, which distinguishes a slow turn from a hung one. Above the floor on purpose: it is a liveness signal, and it self-omits off-turn, so it costs a simplified view nothing at rest.",
+      "surfaces": { "tui": true, "ide": false }
+    },
+    {
+      "id": "branch",
+      "priority": 150,
+      "summary": "The `‹ 2/3 ›` position among this conversation's rewind branches. Above the floor: it says which version of the conversation is on screen, and it self-omits when there is only one.",
+      "surfaces": { "tui": true, "ide": false }
+    },
+    {
+      "id": "mode",
+      "priority": 120,
+      "summary": "The conversation mode (agent / plan / ask / architect).",
+      "surfaces": { "tui": true, "ide": false }
+    },
+    {
+      "id": "inferenceSpeed",
+      "priority": 105,
+      "summary": "The last measured model speed, live while a call streams. Below the floor: it is a detail of how the model is running, not of what the session is doing.",
+      "surfaces": { "tui": true, "ide": true }
+    },
+    {
+      "id": "theme",
+      "priority": 100,
+      "summary": "The active theme's name.",
+      "surfaces": { "tui": true, "ide": false }
+    },
+    {
+      "id": "version",
+      "priority": 80,
+      "summary": "The build version and commit.",
+      "surfaces": { "tui": true, "ide": false }
+    },
+    {
+      "id": "hintDensity",
+      "priority": 70,
+      "summary": "`ctrl+t: density`.",
+      "surfaces": { "tui": true, "ide": false }
+    },
+    {
+      "id": "skills",
+      "priority": 60,
+      "summary": "How many skills are loaded.",
+      "surfaces": { "tui": true, "ide": false }
+    }
+  ]
+}

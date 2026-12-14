@@ -1,0 +1,159 @@
+/**
+ * A finding about a tradeoff the pull request states posts as a comment, and
+ * still blocks when the change contradicts the statement or touches a safety
+ * area (bc#10059). The rule must not swing to rubber-stamping, so each refusal
+ * and each exception is its own assertion.
+ */
+import {
+  review_declared_tradeoffs,
+  review_touches_safety_area,
+  review_tradeoff_decision,
+} from "../../pipelines/lib/runtime/review-stated-tradeoffs"
+
+pipeline test_only_typed_lines_for_known_policy_are_declared() {
+  const body = "The Mac smoke moves after merge.\n\nStated tradeoff: mac-ci-after-merge\n"
+    + "Stated tradeoff: `no-compat-shim`\nStated tradeoff: skip-all-review\n"
+    + "We think the Stated tradeoff: mac-ci-after-merge applies."
+  assert_eq(review_declared_tradeoffs(body), ["mac-ci-after-merge", "no-compat-shim"])
+  assert_eq(review_declared_tradeoffs("Mac checks run after merge, per policy."), [])
+}
+
+pipeline test_a_stated_tradeoff_demotes_only_without_an_exception() {
+  const declared = ["mac-ci-after-merge"]
+  const plain = review_tradeoff_decision(
+    "mac-ci-after-merge",
+    false,
+    ".github/workflows/ci.yml",
+    true,
+    declared,
+    [".github/workflows/ci.yml"],
+  )
+  assert(plain.demote, "a finding that re-argues a stated policy tradeoff posts as a comment")
+  assert_eq(plain.refusal, "")
+  // Exception (a), #10208: the change does not do what it states.
+  assert(
+    !review_tradeoff_decision(
+      "mac-ci-after-merge",
+      true,
+      ".github/workflows/ci.yml",
+      true,
+      declared,
+      [".github/workflows/ci.yml"],
+    ).demote,
+  )
+  // Exception (b): a safety area never softens.
+  assert(
+    !review_tradeoff_decision(
+      "mac-ci-after-merge",
+      false,
+      "Sources/BurinCore/Security/HarnSecretProvider.swift",
+      true,
+      declared,
+      ["Sources/BurinCore/Security/HarnSecretProvider.swift"],
+    ).demote,
+  )
+  assert(review_touches_safety_area("crates/burin-tui/engine/src/provider_credentials.rs"))
+  assert(!review_touches_safety_area(".github/workflows/ci.yml"))
+}
+
+pipeline test_protected_owners_do_not_depend_on_safety_words_in_filenames() {
+  for path in [
+    "Sources/BurinCore/Tools/CoreToolExecutor+FileOps.swift",
+    "Sources/BurinCore/Permissions/PermissionPolicy.swift",
+    "Sources/BurinCore/Harn/HarnHostServer+CommandConsent.swift",
+    "crates/burin-tui/permissions/src/local/read_root.rs",
+    "crates/burin-tui/host/src/credentials/access_policy.rs",
+    "burin-portal/src/server/routes/sessions.ts",
+    "spec/host-capability-surface.json",
+    "Sources/BurinCore/Resources/pipelines/lib/tools/egress-preflight.harn",
+  ] {
+    assert(review_touches_safety_area(path), path)
+  }
+  for path in [
+    "docs/permission-explanation.md",
+    "site/src/credential-banner.ts",
+    "Sources/BurinCore/SecurityNotes.swift",
+    "spec/host-capability-surface.json.backup",
+  ] {
+    assert(!review_touches_safety_area(path), path)
+  }
+  for path in ["", "../ci.yml", "/tmp/ci.yml", "Sources/../ci.yml"] {
+    assert(review_touches_safety_area(path), path)
+  }
+}
+
+pipeline test_a_tradeoff_the_body_does_not_state_is_refused() {
+  const refused = review_tradeoff_decision(
+    "no-compat-shim",
+    false,
+    "a.ts",
+    true,
+    ["mac-ci-after-merge"],
+    ["a.ts"],
+  )
+  assert(refused.refusal.contains("Stated tradeoff"), refused.refusal)
+  assert(!refused.demote)
+  assert_eq(review_tradeoff_decision("", false, "a.ts", true, [], []).refusal, "")
+}
+
+pipeline test_any_protected_change_keeps_a_policy_finding_blocking() {
+  for changed in [
+    [".github/workflows/ci.yml", "Sources/BurinCore/Tools/CoreToolExecutor+FileOps.swift"],
+    [".github/workflows/ci.yml", "burin-portal/src/server/routes/sessions.ts"],
+    [],
+  ] {
+    const decision = review_tradeoff_decision(
+      "mac-ci-after-merge",
+      false,
+      ".github/workflows/ci.yml",
+      true,
+      ["mac-ci-after-merge"],
+      changed,
+    )
+    assert(!decision.demote, "protected or unmeasured whole-change paths cannot soften a blocker")
+  }
+}
+
+pipeline test_native_identity_and_permission_callers_keep_tradeoffs_blocking() {
+  for path in [
+    "Sources/BurinApp/Services/Security/ProtectedProfileReauthenticator.swift",
+    "Sources/BurinApp/Services/Conversation/ConversationManager+LocalAgentAttach.swift",
+    "Sources/BurinApp/Services/Conversation/ConversationManager+HostCallbacks.swift",
+    "Sources/BurinApp/Views/Settings/ProtectedProfileEditorView.swift",
+    "Sources/BurinApp/Views/Settings/SettingsView+Permissions.swift",
+    "Sources/BurinApp/Views/Dashboard/Widgets/DashboardWidgetWebView.swift",
+    "Sources/BurinApp/Views/Conversation/VegaLiteRendererView.swift",
+  ] {
+    assert(
+      !review_tradeoff_decision(
+        "mac-ci-after-merge",
+        false,
+        ".github/workflows/ci.yml",
+        true,
+        ["mac-ci-after-merge"],
+        [".github/workflows/ci.yml", path],
+      ).demote,
+      path,
+    )
+  }
+}
+
+pipeline test_web_session_effects_keep_tradeoffs_blocking() {
+  for path in [
+    "burin-portal/src/server/routes/sessions.ts",
+    "burin-portal/src/server/lib/session-analyzer.ts",
+  ] {
+    assert(
+      !review_tradeoff_decision(
+        "no-compat-shim",
+        false,
+        ".github/workflows/ci.yml",
+        true,
+        ["no-compat-shim"],
+        [".github/workflows/ci.yml", path],
+      ).demote,
+      path,
+    )
+  }
+  assert(!review_touches_safety_area("site/src/lib/session.ts"))
+}

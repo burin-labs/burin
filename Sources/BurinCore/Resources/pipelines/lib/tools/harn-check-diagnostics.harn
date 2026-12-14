@@ -1,0 +1,80 @@
+import {
+  STATIC_CHECK_DIAGNOSTIC_LIMIT,
+  StaticCheckDiagnostic,
+  StaticCheckEnvelope,
+  checker_infrastructure_result,
+  diagnostic,
+  envelope,
+} from "./static-check-contract"
+
+fn line_for_offset(content: string, offset: int) -> int {
+  const safe_offset = if offset > 0 {
+    offset
+  } else {
+    0
+  }
+  const limit = if safe_offset < len(content) {
+    safe_offset
+  } else {
+    len(content)
+  }
+  return len(content[0:limit].split("\n"))
+}
+
+/** Decode edited-file findings; failures in imported sources leave coverage unmeasured. */
+pub fn harn_check_envelope(
+  parsed: dict,
+  content: string,
+  expected_path: string,
+) -> StaticCheckEnvelope {
+  let findings: list<StaticCheckDiagnostic> = []
+  let target_seen = false
+  let external_failure = false
+  let target_failed = false
+  for file_entry in parsed?.data?.files ?? [] {
+    const target = expected_path == "" || to_string(file_entry?.path ?? "") == expected_path
+    if target {
+      target_seen = true
+    }
+    if to_string(file_entry?.status ?? "") == "error" {
+      if target {
+        target_failed = true
+      } else {
+        external_failure = true
+      }
+    }
+    for diag in file_entry?.diagnostics ?? [] {
+      if to_string(diag?.severity ?? "") != "error" {
+        continue
+      }
+      const code = to_string(diag?.code ?? "")
+      if !target || to_string(diag?.source ?? "") == "predicate" || code == "HARN-MOD-007" {
+        external_failure = true
+        continue
+      }
+      if len(findings) >= STATIC_CHECK_DIAGNOSTIC_LIMIT {
+        continue
+      }
+      const message = to_string(diag?.message ?? "")
+      const rendered = if code {
+        "${code}: ${message}"
+      } else {
+        message
+      }
+      findings = findings
+        + [
+          diagnostic(
+            line_for_offset(content, diag?.span?.start ?? 0),
+            0,
+            rendered,
+            "ERROR",
+            "harn check",
+          ),
+        ]
+    }
+  }
+  if len(findings) == 0 && (external_failure || target_failed || !target_seen) {
+    return checker_infrastructure_result("harn check")
+  }
+  return envelope(findings, "harn check")
+}

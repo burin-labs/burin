@@ -1,0 +1,63 @@
+// tests/test_build_gotchas.harn
+//
+// Reflection still persists per-directory build gotchas. These tests assert
+// storage only. The superseded context assembler was their only prompt reader;
+// live learned-context coverage belongs to test_learned_gotcha_cards.harn.
+import { persist_build_gotchas } from "../../pipelines/lib/runtime/reflection"
+
+fn reset_build_gotchas(project: HarnessProject, dir: string) -> nil {
+  project.metadata_set({dir: dir, namespace: "build_gotchas", data: {gotchas: []}})
+  return nil
+}
+
+fn build_gotchas_for_test(project: HarnessProject, dir: string) -> list {
+  return project.metadata_get({dir: dir, namespace: "build_gotchas"})?.gotchas ?? []
+}
+
+/**
+ * The write side must persist a recovered-run gotcha to the `build_gotchas`
+ * namespace on the dirname of the edited path ("scala" for "scala/build.sbt"),
+ * carrying the gotcha text through under `value.gotchas`.
+ */
+pipeline test_persist_build_gotchas_writes_scoped_namespace(harness: Harness, task: any) {
+  reset_build_gotchas(harness.project, "scala")
+  const written = persist_build_gotchas(
+    harness.project,
+    ["sbt needs -mem 2048"],
+    ["scala/build.sbt"],
+  )
+  assert(written == 1, "exactly one directory should be written; got ${written}")
+  const gotchas = build_gotchas_for_test(harness.project, "scala")
+  assert(
+    gotchas.contains("sbt needs -mem 2048"),
+    "stored gotchas must carry the lesson; got ${json_stringify(gotchas)}",
+  )
+  reset_build_gotchas(harness.project, "scala")
+}
+
+/** No edited paths / no lessons must not write anything. */
+pipeline test_persist_build_gotchas_empty_is_noop(harness: Harness, task: any) {
+  reset_build_gotchas(harness.project, "scala")
+  assert(
+    persist_build_gotchas(harness.project, [], ["scala/build.sbt"]) == 0,
+    "no lessons -> no write",
+  )
+  assert(
+    (build_gotchas_for_test(harness.project, "scala").count ?? 0) == 0,
+    "no gotchas expected for empty lessons",
+  )
+}
+
+/**
+ * A path with no parent directory falls back to the project root (".") so the
+ * gotcha is never silently dropped.
+ */
+pipeline test_persist_build_gotchas_root_fallback(harness: Harness, task: any) {
+  reset_build_gotchas(harness.project, ".")
+  persist_build_gotchas(harness.project, ["root gotcha"], ["build.sbt"])
+  assert(
+    build_gotchas_for_test(harness.project, ".").contains("root gotcha"),
+    "parent-less path must fall back to '.'",
+  )
+  reset_build_gotchas(harness.project, ".")
+}

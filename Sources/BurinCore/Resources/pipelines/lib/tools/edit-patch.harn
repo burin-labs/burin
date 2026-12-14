@@ -1,0 +1,286 @@
+import {
+  edit_apply_old_new_patch,
+  edit_explain_whitespace_difference,
+  edit_nearest_anchor_blocks,
+  edit_patch_growth_risk,
+  edit_strip_line_number_prefixes,
+} from "std/edit"
+import {
+  host_compare_swap_file,
+  host_content_hash_label,
+  host_file_exists,
+  host_read_text,
+  host_workspace_append_jsonl,
+  host_workspace_invalidate_caches,
+} from "../host/workspace"
+import { clear_rejected_candidate, repair_against_candidate } from "./edit-candidate-repair"
+import {
+  ambiguous_patch_message,
+  edit_advisory_suffix,
+  fuzzy_match_suffix,
+  old_string_not_found_message,
+  patch_growth_rejection,
+  patch_success_message,
+  whitespace_only_change_message,
+} from "./edit-error-messages"
+import { edit_rejected_envelope_forensic } from "./edit-forensics"
+import { whitespace_only_change_is_rejectable } from "./edit-guardrails"
+import { is_advisory_detail, validate_edit_content } from "./edit-validate"
+import { path_extension } from "./path-utils"
+import { authoritative_check_candidate } from "./post-edit-parse-reject"
+
+pub fn edit_reject_union_message(messages: list) -> string {
+  const parts = messages.map({ message -> to_string(message ?? "") }).filter({ text -> text != "" })
+  if len(parts) <= 1 {
+    return join(parts, "")
+  }
+  return "Error: the edit failed ${len(parts)} guard checks at once; fix all of them before retrying.\n\n${join(parts, "\n\n")}"
+}
+
+pub type EditCandidate = {
+  path: string,
+  before: string,
+  after: string,
+  old_text: string,
+  new_text: string,
+  suffix_kind?: string,
+}
+
+/** The native validation, approval and undo transaction for a planned edit. */
+pub fn commit_edit_candidate(harness: Harness, candidate: EditCandidate) -> dict {
+  const {path, before: content, after: new_content, old_text: old_string, new_text: new_string, suffix_kind = ""} =
+    candidate
+  const growth_rejected = edit_patch_growth_risk(
+    {before: content, after: new_content, old_text: old_string, new_text: new_string},
+  )
+  const growth_message = if growth_rejected {
+    patch_growth_rejection(
+      harness,
+      path,
+      len(content.split("\n")),
+      len(new_content.split("\n")),
+      len(old_string.split("\n")),
+      len(new_string.split("\n")),
+    )
+  } else {
+    ""
+  }
+  const detail = validate_edit_content(harness, content, new_content, path_extension(path))
+  const advisory = if detail && is_advisory_detail(detail) {
+    edit_advisory_suffix(detail)
+  } else {
+    ""
+  }
+  const syntax_rejected = detail && !advisory
+  const syntax_message = if syntax_rejected {
+    edit_rejected_envelope_forensic(harness, detail, path, new_content)
+  } else {
+    ""
+  }
+  if growth_rejected || syntax_rejected {
+    return {success: false, message: edit_reject_union_message([growth_message, syntax_message])}
+  }
+  const written = host_compare_swap_file(
+    harness,
+    path,
+    new_content,
+    host_content_hash_label(content),
+  )
+  if written.result == "pending_approval" {
+    return {
+      success: false,
+      pending_approval: true,
+      result: "pending_approval",
+      message: written.message ?? "Edit queued for approval; no bytes have been written yet.",
+    }
+  }
+  if !written.success {
+    return {
+      success: false,
+      message: "Failed to write ${path}: ${written.message ?? "write failed"}",
+    }
+  }
+  host_workspace_invalidate_caches(path)
+  return {
+    success: true,
+    advisory: advisory,
+    message:
+      "${patch_success_message(path, len(old_string.split("\n")), len(new_string.split("\n")), fuzzy_match_suffix(suffix_kind))}${advisory}",
+  }
+}
+
+pub fn promote_repaired_candidate(
+  harness: Harness,
+  path: string,
+  current: string,
+  repaired: string,
+  old_string: string,
+  new_string: string,
+) -> dict {
+  const result = commit_edit_candidate(
+    harness,
+    {
+      path: path,
+      before: current,
+      after: repaired,
+      old_text: old_string,
+      new_text: new_string,
+      suffix_kind: "candidate_repair",
+    },
+  )
+  if result.success {
+    clear_rejected_candidate(pick(harness, ["code_index", "runtime"]), path)
+    return {
+      success: true,
+      message:
+        "Applied the span repair to ${path} from your retained candidate; it passed the authoritative check and the edit guard battery.",
+    }
+  }
+  return result
+}
+
+fn log_patch_diff_learning(path: string, needle: string, matched: string, kind: string) -> nil {
+  try {
+    host_workspace_append_jsonl(
+      "~/.burin/learnings/patch-diffs.jsonl",
+      {
+        path: path,
+        matchKind: kind,
+        explanation: edit_explain_whitespace_difference(needle, matched),
+        needleLines: len(needle.split("\n")),
+        matchedLines: len(matched.split("\n")),
+        needleHead: needle[0:200],
+        matchedHead: matched[0:200],
+      },
+    )
+  } catch {
+    nil
+  }
+}
+
+/** Harn constructs candidate bytes; Burin owns validation, approval, undo and commit. */
+pub fn edit_patch_workflow(
+  harness: Harness,
+  path: string,
+  old_string_raw: string,
+  new_string: string,
+  expected_hash: string? = nil,
+) -> dict {
+  const content = host_read_text(harness, path)
+  if !content && !host_file_exists(harness, path) {
+    return {success: false, message: "Error: File not found: ${path}"}
+  }
+  if expected_hash != nil && expected_hash != host_content_hash_label(content) {
+    return {
+      success: false,
+      result: "stale_base",
+      stale_base: true,
+      message:
+        "Error: the file changed after the anchored read. Re-read it before retrying; no bytes were written.",
+    }
+  }
+  const stripped = edit_strip_line_number_prefixes(old_string_raw)
+  // Numbered reads and real tabular data share a shape. A verbatim anchor wins.
+  const old_string = if !content.contains(old_string_raw) && content.contains(stripped) {
+    stripped
+  } else {
+    old_string_raw
+  }
+  if whitespace_only_change_is_rejectable(
+    harness,
+    path,
+    old_string,
+    new_string,
+    content.contains(old_string),
+  ) {
+    return {success: false, message: whitespace_only_change_message(old_string, new_string)}
+  }
+  const patch = edit_apply_old_new_patch(
+    content,
+    old_string,
+    new_string,
+    {
+      match: "conservative",
+      structural_min_nonblank_lines: 2,
+      allow_whitespace_only: true,
+      allow_lazy_placeholders: true,
+      max_growth_bytes: len(new_string) + 1,
+      max_growth_ratio: len(new_string) + 1,
+    },
+  )
+  if patch.ok {
+    const kind = if patch.match_kind == "line" {
+      "whitespace"
+    } else if patch.match_kind == "exact" {
+      ""
+    } else {
+      patch.match_kind
+    }
+    if kind == "structural" || kind == "context" {
+      const matched = join(content.split("\n")[patch.start_line:patch.end_line_exclusive], "\n")
+      log_patch_diff_learning(path, old_string, matched, kind)
+    }
+    return commit_edit_candidate(
+      harness,
+      {
+        path: path,
+        before: content,
+        after: patch.patched,
+        old_text: old_string,
+        new_text: new_string,
+        suffix_kind: kind,
+      },
+    )
+  }
+  if patch.error_code == "ambiguous_match" {
+    const occurrences = if patch.match_kind == "line" || patch.match_kind == "structural"
+      || patch.match_kind == "context" {
+      0
+    } else {
+      patch.candidate_count ?? 0
+    }
+    const contexts = (patch.candidate_contexts ?? []).map(
+      { candidate -> "Occurrence at line ${candidate.start_line + 1}:\n${candidate.snippet}" },
+    )
+    return {
+      success: false,
+      message: ambiguous_patch_message(path, occurrences, join(contexts, "\n\n")),
+    }
+  }
+  if patch.error_code != "no_match" {
+    return {success: false, message: "Error: ${patch.message}"}
+  }
+  const repair = repair_against_candidate(
+    pick(harness, ["code_index", "runtime"]),
+    path,
+    old_string,
+    new_string,
+    { candidate -> authoritative_check_candidate(harness, path, candidate) },
+    content,
+  )
+  if repair.handled {
+    if repair.promote {
+      return promote_repaired_candidate(
+        harness,
+        path,
+        content,
+        repair.repaired,
+        old_string,
+        new_string,
+      )
+    }
+    return {success: repair.success ?? false, message: repair.message ?? ""}
+  }
+  const nearest = edit_nearest_anchor_blocks(content, old_string)
+  return {
+    success: false,
+    message: if nearest != "" {
+      harness.fs.render_prompt(
+        "prompts/edit-patch/the-file-changed-since-you-last.harn.prompt",
+        {old_string_not_found_message: old_string_not_found_message(path), nearest: nearest},
+      )
+    } else {
+      old_string_not_found_message(path)
+    },
+  }
+}

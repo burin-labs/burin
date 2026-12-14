@@ -1,0 +1,52 @@
+/**
+ * Mapping helpers over the skills the task-intent classifier selected.
+ *
+ * This module used to be an English phrase table. It lowercased the task,
+ * stripped every character outside `[a-z0-9+#]`, and substring-matched 18
+ * hand-written lists (`"pull request"`, `"gh pr"`, `"auto merge"`, …) plus one
+ * generated list per catalog language. Three things were wrong with that, and
+ * only the third is visible in the code:
+ *
+ *   - It assumed English. "Revisa este PR y señala errores de lógica" matched
+ *     nothing, so a review request in Spanish selected no skills at all.
+ *   - It assumed a task announces itself in vocabulary someone thought of in
+ *     advance. A skill nobody had written a phrase for was unreachable however
+ *     clearly the task asked for it, which is how the bundled review skill sat
+ *     in the registry with no tag and no way to be selected.
+ *   - It was a second, weaker copy of a decision the runtime already makes.
+ *
+ * `lib/runtime/task-intent.harn` owns that decision: one structured classifier
+ * per task, cached, with a confidence floor, carrying the note that user task
+ * semantics are not recoverable from English keyword lists. Selection now rides
+ * that classification, so this module holds no text handling at all — it maps
+ * ids the classifier chose onto the shapes the activation layer wants. Nothing
+ * here can look at a task's words, which is the property worth keeping.
+ */
+/** The suffix every bundled per-language skill id carries (`swift-scripting`). */
+const LANGUAGE_SKILL_SUFFIX: string = "-scripting"
+
+/**
+ * Language ids implied by the selected skills.
+ *
+ * The task-scoped twin of the project fingerprint: the fingerprint answers what
+ * languages the repository contains, this answers what language the task is
+ * about, which is what an eager per-language grounding block needs.
+ *
+ * Derived from the selected skills by the catalog's own naming rule rather than
+ * a second table, so a language cannot be namable for grounding and unnamable
+ * for activation.
+ */
+pub fn language_ids_from_skill_names(skill_names: list) -> list {
+  let ids: list = []
+  for name in skill_names ?? [] {
+    const id = to_string(name ?? "").trim()
+    if !id.ends_with(LANGUAGE_SKILL_SUFFIX) {
+      continue
+    }
+    const language = id[0:len(id) - len(LANGUAGE_SKILL_SUFFIX)]
+    if language && !ids.contains(language) {
+      ids = ids + [language]
+    }
+  }
+  return ids
+}

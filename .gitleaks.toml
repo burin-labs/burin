@@ -1,0 +1,71 @@
+# .gitleaks.toml — burin-code
+# Audited 2026-08-16 against origin/main @ 465378fcc. Every entry below is
+# scoped to BOTH a path and the specific rule that fired there, so a new rule
+# or a new secret shape in the same file still blocks.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Redaction unit tests: dirty/clean token fixtures asserted absent after redaction"
+targetRules = ["aws-access-token", "gitlab-pat", "github-pat", "github-oauth", "stripe-access-token", "jwt", "private-key"]
+paths = ['''^Tests/BurinCoreTests/(AgentHandoffRedactorTests|CredentialSecretValueRedactorTests|HarnVMBridgeRedactionTests|TranscriptACPRouterTests)\.swift$''']
+
+[[allowlists]]
+description = "Conversation log redaction test fixture"
+targetRules = ["gitlab-pat"]
+paths = ['''^Tests/BurinAppTests/Services/Conversation/ConversationLogServiceTests\.swift$''']
+
+[[allowlists]]
+description = "Testbench replay-tape redaction fixture"
+targetRules = ["aws-access-token"]
+paths = ['''^Tests/BurinAppTests/Services/Workspace/TestbenchTapeTests\.swift$''']
+
+[[allowlists]]
+description = "Handoff/trigger timeline redaction fixtures"
+targetRules = ["github-oauth"]
+paths = ['''^Tests/BurinAppTests/Sidebar/(HandoffInboxTests|TriggerTimelineModelsTests)\.swift$''']
+
+[[allowlists]]
+description = "Run-policy egress test: fixture exfiltration command strings"
+targetRules = ["gitlab-pat"]
+paths = ['''^Sources/BurinCore/Resources/pipeline-tests/tests/test_run_policy\.harn$''']
+
+[[allowlists]]
+description = "Tool-middleware redactor test inputs"
+targetRules = ["generic-api-key", "jwt"]
+paths = ['''^Sources/BurinCore/Resources/pipeline-tests/tests/test_tool_middleware\.harn$''']
+
+[[allowlists]]
+description = "TUI secret-redaction unit tests"
+targetRules = ["curl-auth-header", "jwt"]
+paths = ['''^crates/burin-tui/util/src/secret_redaction\.rs$''']
+
+[[allowlists]]
+description = "TUI tool-output redaction fixtures"
+targetRules = ["generic-api-key"]
+paths = ['''^crates/burin-tui/(app/src/core/tests/tool_result|headless/src/runner)\.rs$''']
+
+[[allowlists]]
+description = "Portal secret-redaction unit test"
+targetRules = ["curl-auth-header"]
+paths = ['''^burin-portal/src/server/lib/secret-redaction\.test\.ts$''']
+
+[[allowlists]]
+description = "argv secret-surface canary fixture (value is self-labelled NOT_*)"
+targetRules = ["curl-auth-header"]
+paths = ['''^scripts/config/secret-argv-surface-canary\.txt$''']
+
+[[allowlists]]
+description = "False positive: UserDefaults key-name constant, not a credential"
+targetRules = ["generic-api-key"]
+paths = ['''^Sources/BurinApp/Services/Editor/InlineCompletionPolicy\.swift$''']
+
+[[allowlists]]
+description = "False positive: Curve25519 Swift type annotation, not a literal"
+targetRules = ["generic-api-key"]
+paths = ['''^Sources/CollaborationEngine/Flow/FlowAtom\.swift$''']
+
+[[allowlists]]
+description = "False positive: generated openapi_sha256 content digest"
+targetRules = ["generic-api-key"]
+paths = ['''^editor-extension/src/generated/harn-agents-api/harn-sdk-generation\.txt$''']

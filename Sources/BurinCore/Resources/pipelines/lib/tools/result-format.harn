@@ -1,0 +1,729 @@
+import { no_compact_tag } from "../host/feature-flags"
+import { host_get_file_outline } from "../host/metadata"
+import { host_read_text } from "../host/workspace"
+import { record_structural_file_view } from "../runtime/structural-compaction"
+import { outline_has_macro_style_targets } from "./macro-style-targets"
+
+/**
+ * Infer a plausible kind group for matching: "type", "callable", or "value".
+ * The one canonical kind→category classifier shared across the tools/host
+ * layers (consumed by `look`'s symbol scorer and the outline filter below).
+ * Lives in this lower tools layer so `look` — which already imports
+ * `render_numbered_lines` from this file — can adopt it without an import cycle.
+ */
+pub fn kind_group(kind: string) -> string {
+  if kind == "class" || kind == "struct" || kind == "enum" || kind == "protocol"
+    || kind
+      == "interface"
+    || kind == "type"
+    || kind == "typealias" {
+    return "type"
+  }
+  if kind == "function" || kind == "method" {
+    return "callable"
+  }
+  return "value"
+}
+
+/**
+ * Return outline symbols filtered to the given lowercase `kinds`. With no
+ * `kinds` (the default) it keeps function/method bodies — the original
+ * `actionable_outline_symbols` behavior for body-edit validation. Passing a
+ * `kinds` list is the single outline-filter loop the broader-kind callers
+ * (e.g. `grounding_outline_symbols`) fold into, so there is ONE place that
+ * iterates the live outline and filters by kind.
+ */
+pub fn actionable_outline_symbols(harness: Harness, path: string, kinds: list? = nil) -> list {
+  const wanted = kinds ?? ["function", "method"]
+  let kept: list = []
+  for sym in host_get_file_outline(harness, path) {
+    if contains(wanted, sym.kind.lower()) {
+      kept = kept + [sym]
+    }
+  }
+  return kept
+}
+
+/** Return deduplicated function/method names from a file outline. */
+pub fn actionable_outline_symbol_names(harness: Harness, path: string) -> list {
+  return unique(
+    actionable_outline_symbols(harness, path).map({ s -> s?.name ?? "" }).filter({ n -> n != "" }),
+  )
+}
+
+/**
+ * Return ALL deduplicated top-level symbol names from a file outline, any kind
+ * (function, method, type, const, var, ...). Distinct from
+ * `actionable_outline_symbol_names`, which keeps only function/method kinds — the
+ * orphaned-reference guard must see every removed DEFINITION, not just callables.
+ */
+pub fn outline_symbol_names(harness: Harness, path: string) -> list {
+  return unique(host_get_file_outline(harness, path).map({ s -> s.name }).filter({ n -> n != "" }))
+}
+
+/** Return true when `path`'s outline contains `symbol_name` at any kind. */
+pub fn outline_contains_symbol(harness: Harness, path: string, symbol_name: string) -> bool {
+  guard symbol_name != "" else {
+    return false
+  }
+  for sym in host_get_file_outline(harness, path) {
+    if sym.name == symbol_name {
+      return true
+    }
+  }
+  return false
+}
+
+/** Return lowercase outline kinds for a named symbol. */
+pub fn outline_symbol_kinds(harness: Harness, path: string, symbol_name: string) -> list {
+  guard symbol_name != "" else {
+    return []
+  }
+  let kinds: list = []
+  for sym in host_get_file_outline(harness, path) {
+    if sym.name == symbol_name {
+      const kind = sym.kind.lower()
+      if kind != "" {
+        kinds = kinds + [kind]
+      }
+    }
+  }
+  return unique(kinds)
+}
+
+/**
+ * Names that appear MORE THAN ONCE among a file's top-level outline symbols.
+ *
+ * This is the unambiguous signature of a whole-file blob spliced into a single
+ * symbol's span: `replace_symbol(symbol_name=X, new_text=<entire file>)` makes
+ * the hostlib overwrite ONLY X's [start,end] line range with the whole file,
+ * duplicating every package/import/type/function declaration. tree-sitter still
+ * parses duplicate top-level Go/Java/Python declarations as ERROR-free, so the
+ * host write succeeds — but the now-current outline carries each duplicated
+ * declaration twice. Detecting that duplication is a content-based corruption
+ * check that does not depend on the target's kind or whether its name happens
+ * to survive (the two coincidences the old name-vanish guard relied on).
+ */
+pub fn duplicated_outline_symbol_names(harness: Harness, path: string) -> list {
+  let counts: dict = {}
+  for sym in host_get_file_outline(harness, path) {
+    const name = sym.name
+    if name != "" {
+      // Bind the prior count to a typed local first for a clear int default.
+      // (`??` binds tighter than `+`, so `counts[name] ?? 0 + 1` parses as
+      // `(counts[name] ?? 0) + 1`; the named local just keeps the intent obvious.)
+      const prior: int = counts[name] ?? 0
+      counts[name] = prior + 1
+    }
+  }
+  let dupes: list = []
+  for name in keys(counts) {
+    const count: int = counts[name] ?? 0
+    if count > 1 {
+      dupes = dupes + [name]
+    }
+  }
+  return dupes
+}
+
+/** Render a block of source lines with 1-based line numbers. */
+pub fn render_numbered_lines(lines: list, start_line: int = 1) -> string {
+  let numbered: list = []
+  let idx: int = 0
+  for line in lines ?? [] {
+    // Clamp to 1-based: a caller that passes a non-positive start (e.g. a tail
+    // window computed off a short file) must never print a 0 or negative line
+    // number, which would mislead edit targeting.
+    numbered = numbered + ["${to_string(max(1, start_line + idx))}\t${line ?? ""}"]
+    idx = idx + 1
+  }
+  return join(numbered, "\n")
+}
+
+/**
+ * Symbols worth grounding after an edit: callable bodies AND the type/container
+ * declarations a refactor commonly targets (enums, structs, classes, traits,
+ * interfaces, type aliases). Broader than `actionable_outline_symbols` (which is
+ * function/method only, for body-edit validation) so a follow-up edit to a
+ * *type* — e.g. deleting a now-duplicate enum — can see the type's current
+ * location instead of flying blind after line numbers shift.
+ */
+pub fn grounding_outline_symbols(harness: Harness, path: string) -> list {
+  return actionable_outline_symbols(
+    harness,
+    path,
+    ["function", "method", "enum", "struct", "class", "trait", "interface", "type", "union"],
+  )
+}
+
+pub fn outline_edit_guidance(symbols: list) -> string {
+  if outline_has_macro_style_targets(symbols) {
+    return "Measure twice, cut once: this outline includes macro-style blocks that are not reliable function bodies. Use `replace_body` only for ordinary function/method bodies after the outline confirms the target is callable. For macro blocks or localized whole type/class rewrites, use `replace_range` over the current numbered span or `exact_patch` copied from current text. For newly-created or broadly syntax-broken files, rewrite the full file with `create` and `overwrite: true`."
+  }
+  return "Measure twice, cut once: use `replace_body` only for ordinary function/method bodies after the outline confirms the target is callable. For localized whole type/class rewrites or any structural edit rejection, re-read the current file and use `replace_range` over the current numbered span or `exact_patch` copied from current text. For newly-created or broadly syntax-broken files, rewrite the full file with `create` and `overwrite: true`."
+}
+
+/**
+ * Render ONE outline symbol as a line, in a caller-selected `format`. This is
+ * the single per-symbol renderer extracted from `render_outline_snapshot` (its
+ * first caller) and shared with `look`'s render sites, which each need a
+ * different layout — so the format MUST be explicit or a caller's output would
+ * silently change. Each branch reproduces the legacy site byte-for-byte:
+ *   - "outline_bullet": `- kind `name` (line N) — sig`  (render_outline_snapshot)
+ *   - "compact_kind":   `  kind sig`, or `  kind name` when sig is empty
+ *                       (look's directory-outline fallback)
+ */
+pub fn render_symbol_line(sym: dict, format: string) -> string {
+  const kind = sym?.kind ?? ""
+  const name = sym?.name ?? ""
+  const sig = sym?.signature ?? ""
+  if format == "compact_kind" {
+    if sig {
+      return "  ${kind} ${sig}"
+    }
+    return "  ${kind} ${name}"
+  }
+  // "outline_bullet" (default): always emits every part.
+  return "- ${kind} `${name}` (line ${sym?.line ?? 0}) — ${sig}"
+}
+
+/**
+ * Render a compact, line-numbered symbol outline to re-orient the model after an
+ * edit (give it a fresh, accurate picture of the file so it doesn't act on
+ * out-of-date line numbers). Includes type declarations (not just functions) and
+ * nudges toward edits that target a symbol by name, so a follow-up edit to a type
+ * that moved doesn't churn on stale line numbers. See `grounding_outline_symbols`.
+ */
+pub fn render_outline_snapshot(harness: Harness, path: string) -> string {
+  const symbols = grounding_outline_symbols(harness, path)
+  guard len(symbols) > 0 else {
+    return ""
+  }
+  const outline_heading =
+    "## Current file outline: ${path} (line numbers are CURRENT — they shift after every edit, so re-read these before any line-range edit)"
+  let lines = [outline_heading]
+  const shown = if len(symbols) > 14 {
+    symbols[0:14]
+  } else {
+    symbols
+  }
+  for sym in shown {
+    lines = lines + [render_symbol_line(sym, "outline_bullet")]
+  }
+  if len(symbols) > 14 {
+    lines = lines + ["- … and ${len(symbols) - 14} more symbols"]
+  }
+  lines = lines + [outline_edit_guidance(symbols)]
+  return join(lines, "\n")
+}
+
+/**
+ * Render the symbol-source lookup hint without a fake placeholder identifier.
+ * When the current outline has a usable symbol, show a concrete file-derived
+ * call. Otherwise keep the query slot intentionally non-copy-pasteable so the
+ * model must fill it with a real name from an outline/search result.
+ */
+pub fn symbol_source_lookup_hint(harness: Harness, path: string) -> string {
+  const symbols = grounding_outline_symbols(harness, path)
+  if len(symbols) > 0 {
+    const name = symbols[0]?.name ?? ""
+    if name != "" {
+      return "`look({ file: \"${path}\", query: \"${name}\", intent: \"full_text\" })` for `${name}`'s exact source, or replace `query` with another real name from the current outline"
+    }
+  }
+  return "`look({ file: \"${path}\", query: <actual symbol name from the current outline>, intent: \"full_text\" })` for one symbol's exact source"
+}
+
+/**
+ * Render a grounded file context block with exact text, numbered excerpts,
+ * and outline metadata when available.
+ */
+pub fn render_grounded_file_context(
+  harness: Harness,
+  path: string,
+  content: string,
+  title: string = "Current file",
+) -> string {
+  guard content else {
+    return ""
+  }
+  const file_lines = content.split("\n")
+  const line_count = len(file_lines)
+  const byte_count = len(content)
+  const nc = no_compact_tag(harness.env)
+  let lines = ["## ${title}: ${path} (${line_count} lines, ${byte_count} bytes)"]
+  if line_count <= 200 && byte_count <= 12000 {
+    lines = lines
+      + ["## Exact current file text ${nc}".trim(), "```", content, "```"]
+    if line_count <= 120 {
+      lines = lines
+        + [
+          "## Current file with 1-based line numbers ${nc}".trim(),
+          "```",
+          render_numbered_lines(file_lines, 1),
+          "```",
+        ]
+    } else {
+      lines = lines
+        + ["Numbered excerpts: use ${symbol_source_lookup_hint(harness, path)}."]
+    }
+  } else if line_count <= 100 {
+    // Short but wide (e.g. minified JS / a JSON fixture / generated data): too
+    // many bytes to inline raw, but few enough lines to number the whole file.
+    // Avoid the head+tail split entirely so we never compute a negative tail
+    // start or a duplicated/negative "omitted" block.
+    lines = lines
+      + [
+        "## Current file with 1-based line numbers ${nc}".trim(),
+        "```",
+        render_numbered_lines(file_lines, 1),
+        "```",
+      ]
+  } else {
+    // Too large to inline. Show head+tail so the model has real code context,
+    // and tell it how to read the full file for precise edits. `line_count > 100`
+    // here, so the tail window and omitted count are always positive.
+    const head_lines = file_lines[0:60]
+    const tail_start = max(1, line_count - 40 + 1)
+    const tail_lines = file_lines[line_count - 40:line_count]
+    const omitted = max(0, line_count - 60 - 40)
+    lines = lines
+      + [
+        "## Current file preview (first 60 + last 40 of ${line_count} lines)",
+        "```",
+        render_numbered_lines(head_lines, 1),
+        "\n... (${omitted} lines omitted) ...\n",
+        render_numbered_lines(tail_lines, tail_start),
+        "```",
+        "Full file: use `look({ file: \"${path}\" })` for an outline, or use ${symbol_source_lookup_hint(harness, path)}.",
+      ]
+  }
+  const outline = render_outline_snapshot(harness, path)
+  if outline {
+    lines = lines + [outline]
+  }
+  return join(lines, "\n")
+}
+
+fn render_structural_file_view_snapshot(
+  env: HarnessEnv,
+  path: string,
+  file_lines: list,
+  line_count: int,
+  byte_count: int,
+) -> string {
+  const nc = no_compact_tag(env)
+  let lines = [
+    "## Current file after latest whole-file write: ${path} (${line_count} lines, ${byte_count} bytes) ${nc}"
+      .trim(),
+  ]
+  if line_count <= 120 && byte_count <= 12000 {
+    lines = lines + ["```", render_numbered_lines(file_lines, 1), "```"]
+  } else {
+    const head_lines = file_lines[0:min(line_count, 60)]
+    const tail_start = if line_count > 100 {
+      max(1, line_count - 40 + 1)
+    } else {
+      1
+    }
+    const tail_lines = if line_count > 100 {
+      file_lines[line_count - 40:line_count]
+    } else {
+      []
+    }
+    lines = lines
+      + [
+        "## Current file preview (first 60 + last 40 of ${to_string(line_count)} lines)",
+        "```",
+        render_numbered_lines(head_lines, 1),
+      ]
+    if len(tail_lines) > 0 {
+      const omitted = max(0, line_count - 60 - 40)
+      lines = lines
+        + [
+          "\n... (${to_string(omitted)} lines omitted) ...\n",
+          render_numbered_lines(tail_lines, tail_start),
+        ]
+    }
+    lines = lines + ["```", "Full file: use `look({ file: \"${path}\", intent: \"full_text\" })`."]
+  }
+  return join(lines, "\n")
+}
+
+/**
+ * Resolve a symbol's CURRENT 1-based `{line, end_line}` span from the live
+ * outline, for re-grounding a structural edit. Returns nil when the symbol
+ * isn't found (e.g. a successful removal), so the caller falls back to the
+ * outline-only snapshot.
+ */
+pub fn edited_symbol_range(harness: Harness, path: string, symbol_name: string) -> dict? {
+  guard symbol_name != "" else {
+    return nil
+  }
+  for sym in grounding_outline_symbols(harness, path) {
+    if (sym?.name ?? "") == symbol_name {
+      return {line: sym?.line ?? 0, end_line: sym?.end_line ?? sym?.line ?? 0}
+    }
+  }
+  return nil
+}
+
+/**
+ * Render the NOW-CURRENT text of the just-edited region so the model can see
+ * its edit landed instead of flying blind off a pointer. `edited_range` is a
+ * 1-based `{line, end_line}` window (the edited symbol's span or the edited
+ * line range); `ctx_lines` of surrounding context are included on each side.
+ * Two optional keys refine the rendering:
+ *   - `anchor_line`: the pre-extension line an insert_after anchor resolved to
+ *     when the dispatcher silently extended it past a block (def:/class:/`{`).
+ *     The window is widened (or, for huge blocks, spliced with an elision
+ *     marker) so the model sees BOTH the header it named and where the insert
+ *     actually landed.
+ *   - `deleted`: the edit removed the region (delete_range, or a replace that
+ *     wrote only whitespace); render a deletion-labeled window around the
+ *     collapse point instead of claiming the residual line is the edit.
+ *
+ * This reads the file that was already written and adds no turn or LLM call.
+ * When structural compaction is enabled, it also refreshes the bounded
+ * working-set view for this path. It reuses the SAME size discipline as
+ * `render_grounded_file_context` — the window itself is always bounded by the
+ * range + context (plus a single elided header segment), so a large file never
+ * gets re-inlined wholesale.
+ */
+@complexity(allow)
+pub fn render_edited_window(
+  harness: Harness,
+  path: string,
+  edited_range: dict,
+  ctx_lines: int = 6,
+) -> string {
+  const content = host_read_text(harness, path) ?? ""
+  guard content else {
+    return ""
+  }
+  const file_lines = content.split("\n")
+  const line_count = len(file_lines)
+  guard line_count > 0 else {
+    return ""
+  }
+  // Clamp the requested span to the current file, then pad by ctx_lines.
+  // `line`/`end_line` are 1-based and inclusive.
+  const raw_start = to_int(edited_range?.line) ?? 0
+  const raw_end = to_int(edited_range?.end_line) ?? raw_start
+  guard raw_start > 0 else {
+    return ""
+  }
+  const region_deleted = edited_range?.deleted ?? false
+  if region_deleted {
+    // The edit REMOVED the region: the line now at `raw_start` is whatever
+    // slid up from below. Labeling that residual line "Edited region now
+    // reads" misleads the model into "fixing" untouched code.
+    const deleted_window = render_deleted_region_window(
+      harness.env,
+      file_lines,
+      raw_start,
+      ctx_lines,
+    )
+    record_structural_file_view(pick(harness, ["agent", "runtime"]), path, deleted_window, true)
+    return deleted_window
+  }
+  const span_end = if raw_end >= raw_start {
+    raw_end
+  } else {
+    raw_start
+  }
+  let win_start_1based = max(1, raw_start - ctx_lines)
+  // When an insert_after anchor named a block-opening line, the dispatcher
+  // silently extended the insert past that block (`extend_anchor_to_block_end`)
+  // — so the header the model NAMED can sit far ABOVE this window. Pull the
+  // window back to the header for modest blocks, or splice in the header plus
+  // an elision marker for huge ones, so the model sees both its anchor and the
+  // insertion site.
+  const anchor_line = to_int(edited_range?.anchor_line) ?? 0
+  let anchor_note = ""
+  let header_segment = ""
+  if anchor_line >= 1 && anchor_line < win_start_1based {
+    anchor_note = "; insert landed after the block opened at your anchor (line ${to_string(anchor_line)})"
+    if raw_start - anchor_line <= 40 {
+      // Bump the context so one contiguous window spans header → inserted body.
+      win_start_1based = max(1, anchor_line - 1)
+    } else {
+      const elided_from = anchor_line + 1
+      const elided_to = win_start_1based - 1
+      header_segment = join(
+        [
+          render_numbered_lines(file_lines[anchor_line - 1:anchor_line], anchor_line),
+          "... (lines ${to_string(elided_from)}-${to_string(elided_to)} of the anchored block unchanged) ...",
+        ],
+        "\n",
+      )
+    }
+  }
+  const win_end_1based = min(line_count, span_end + ctx_lines)
+  guard win_end_1based >= win_start_1based else {
+    return ""
+  }
+  const window = file_lines[win_start_1based - 1:win_end_1based]
+  const label = if span_end > raw_start {
+    "lines ${to_string(raw_start)}-${to_string(span_end)}"
+  } else {
+    "line ${to_string(raw_start)}"
+  }
+  let body = render_numbered_lines(window, win_start_1based)
+  if header_segment != "" {
+    body = "${header_segment}\n${body}"
+  }
+  const rendered = join(
+    [
+      "## Edited region now reads (${label}, ±${to_string(ctx_lines)} context${anchor_note}) ${no_compact_tag(harness.env)}"
+        .trim(),
+      "```",
+      body,
+      "```",
+    ],
+    "\n",
+  )
+  // `rendered` is returned to `render_file_snapshot_for_ranges`, which splices it
+  // straight into the edit tool result. Flag it inline so the durable working-set
+  // provider does not re-serve the same window as a directive on the next turn.
+  record_structural_file_view(pick(harness, ["agent", "runtime"]), path, rendered, true)
+  return rendered
+}
+
+/**
+ * Deletion-shaped re-ground window: after delete_range (or a replace that
+ * collapsed the region to whitespace) the edited "region" no longer exists, so
+ * show the collapse point with context above AND below, labeled as a deletion.
+ * `collapse_line` may exceed the post-edit file (deleting the tail) — clamp it
+ * into range so the window still renders.
+ */
+fn render_deleted_region_window(
+  env: HarnessEnv,
+  file_lines: list,
+  collapse_line: int,
+  ctx_lines: int,
+) -> string {
+  const line_count = len(file_lines)
+  const focus = min(max(1, collapse_line), line_count)
+  const win_start = max(1, focus - ctx_lines)
+  const win_end = min(line_count, focus + ctx_lines)
+  guard win_end >= win_start else {
+    return ""
+  }
+  const window = file_lines[win_start - 1:win_end]
+  return join(
+    [
+      "## Region deleted; surrounding context now reads (around line ${to_string(focus)}, ±${to_string(ctx_lines)} context) ${no_compact_tag(env)}"
+        .trim(),
+      "```",
+      render_numbered_lines(window, win_start),
+      "```",
+    ],
+    "\n",
+  )
+}
+
+/**
+ * Render a compact post-edit summary that avoids re-inlining the entire file.
+ * When `edited_range` is supplied, the current text of the edited window is
+ * shown inline (via `render_edited_window`) so the model sees the result of its
+ * own edit; the outline pointer is always kept for further symbol-targeted
+ * edits.
+ */
+fn render_file_snapshot_for_ranges(harness: Harness, path: string, edited_ranges: list) -> string {
+  const content = host_read_text(harness, path) ?? ""
+  guard content else {
+    return ""
+  }
+  const file_lines = content.split("\n")
+  const line_count = len(file_lines)
+  const byte_count = len(content)
+  let lines = ["## Post-edit state: ${path} (${line_count} lines, ${byte_count} bytes)"]
+  let rendered_windows = 0
+  let durable_windows = []
+  for edited_range in edited_ranges {
+    if rendered_windows >= 4 {
+      break
+    }
+    const window = render_edited_window(harness, path, edited_range ?? {})
+    if window {
+      lines = lines + [window]
+      durable_windows = durable_windows + [window]
+      rendered_windows += 1
+    }
+  }
+  if len(durable_windows) > 0 {
+    record_structural_file_view(
+      pick(harness, ["agent", "runtime"]),
+      path,
+      join(durable_windows, "\n"),
+      true,
+    )
+  }
+  if len(edited_ranges) > rendered_windows {
+    lines = lines
+      + [
+        "${to_string(len(edited_ranges) - rendered_windows)} additional edited region(s) omitted; use ${symbol_source_lookup_hint(harness, path)} for more source.",
+      ]
+  }
+  if len(edited_ranges) == 0 {
+    // Whole-file writes and create(overwrite:true) do not have a localized range.
+    // Refresh the durable structural file-view anyway so an older range-edit
+    // window cannot survive compaction and contradict the current file state.
+    record_structural_file_view(
+      pick(harness, ["agent", "runtime"]),
+      path,
+      render_structural_file_view_snapshot(harness.env, path, file_lines, line_count, byte_count),
+    )
+  }
+  lines = lines
+    + [
+      "Use ${symbol_source_lookup_hint(harness, path)} if you need symbol-level source for another edit.",
+    ]
+  const outline = render_outline_snapshot(harness, path)
+  if outline {
+    lines = lines + [outline]
+  }
+  return join(lines, "\n")
+}
+
+pub fn render_file_snapshot(harness: Harness, path: string, edited_range: dict? = nil) -> string {
+  const edited_ranges = if edited_range == nil {
+    []
+  } else {
+    [edited_range]
+  }
+  return render_file_snapshot_for_ranges(harness, path, edited_ranges)
+}
+
+/**
+ * Append a file snapshot to a result string. `edited_range` (a 1-based
+ * `{line, end_line}` window) is optional: when the caller knows which region it
+ * touched, the now-current text of that region is spliced in so the model can
+ * verify its edit landed. Existing callers that pass only `(result_text, path)`
+ * keep the outline-only behaviour unchanged.
+ */
+pub fn append_snapshot_to_result(
+  harness: Harness,
+  result_text: string,
+  path: string,
+  edited_range: dict? = nil,
+) -> string {
+  const snapshot = render_file_snapshot(harness, path, edited_range)
+  guard snapshot else {
+    return result_text
+  }
+  guard result_text else {
+    return snapshot
+  }
+  return "${result_text}\n\n${snapshot}"
+}
+
+/**
+ * Append one final-state snapshot carrying several localized edit windows.
+ * Batch callers use this instead of joining per-op snapshots, which would
+ * expose transient intermediate file states. Output is capped by the shared
+ * snapshot renderer while diagnostics and the outline remain singletons.
+ */
+pub fn append_batch_snapshot_to_result(
+  harness: Harness,
+  result_text: string,
+  path: string,
+  edited_ranges: list,
+) -> string {
+  const snapshot = render_file_snapshot_for_ranges(harness, path, edited_ranges)
+  guard snapshot else {
+    return result_text
+  }
+  guard result_text else {
+    return snapshot
+  }
+  return "${result_text}\n\n${snapshot}"
+}
+
+fn edited_window_range_from_result(result_text: string) -> dict {
+  for raw in (result_text ?? "").split("\n") {
+    const line = to_string(raw ?? "").trim()
+    const one_prefix = "## Edited region now reads (line "
+    if line.starts_with(one_prefix) {
+      const n = to_int((line.substring(len(one_prefix), len(line)).split(",")[0] ?? "").trim()) ?? 0
+      return if n > 0 {
+        {line: n, end_line: n}
+      } else {
+        {}
+      }
+    }
+    const many_prefix = "## Edited region now reads (lines "
+    if line.starts_with(many_prefix) {
+      const span = (line.substring(len(many_prefix), len(line)).split(",")[0] ?? "").trim()
+      const parts = span.split("-")
+      const start = to_int(parts[0] ?? "") ?? 0
+      const end = to_int(parts[1] ?? parts[0] ?? "") ?? start
+      return if start > 0 {
+        {line: start, end_line: max(start, end)}
+      } else {
+        {}
+      }
+    }
+  }
+  return {}
+}
+
+fn first_error_diagnostic(diags: dict?) -> dict {
+  for d in diags?.diagnostics ?? [] {
+    if (d?.severity_label ?? "ERROR") == "ERROR" {
+      return d ?? {}
+    }
+  }
+  return {}
+}
+
+fn diagnostic_edit_relation(diag: dict, edited_range: dict) -> string {
+  const line = to_int(diag?.line) ?? 0
+  const start = to_int(edited_range?.line) ?? 0
+  const end = to_int(edited_range?.end_line) ?? start
+  guard line > 0 && start > 0 else {
+    return "edited region unknown"
+  }
+  if line >= start && line <= end {
+    return "inside edited region"
+  }
+  return "outside edited region"
+}
+
+pub fn bounded_diagnostic_message(message: string) -> string {
+  if len(message) <= 512 {
+    return message
+  }
+  return "${message[0:512]}… [truncated]"
+}
+
+fn edit_outcome_header(result_text: string, path: string, diags: dict?) -> string {
+  const diag = first_error_diagnostic(diags)
+  const line = to_int(diag?.line) ?? 0
+  if line > 0 {
+    const relation = diagnostic_edit_relation(diag, edited_window_range_from_result(result_text))
+    return "[edit outcome: applied_still_failing] Edit was applied, but ${path}:L${to_string(line)} still fails ${relation}: ${bounded_diagnostic_message(to_string(diag?.message ?? ""))}. Do not re-apply the same edit; fix this diagnostic next."
+  }
+  return ""
+}
+
+pub fn prepend_edit_outcome_header(
+  result_text: string,
+  path: string,
+  diags: dict?,
+  _coverage: string,
+) -> string {
+  const body = to_string(result_text ?? "")
+  if body.trim().starts_with("[edit outcome:") {
+    return body
+  }
+  const header = edit_outcome_header(body, path, diags)
+  guard header else {
+    return body
+  }
+  guard body else {
+    return header
+  }
+  return "${header}\n${body}"
+}

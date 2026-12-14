@@ -1,0 +1,485 @@
+import { tool_annotations_registry } from "../../tools/annotations"
+import { repeated_edit_rejection_feedback } from "../../tools/edit-rejection-feedback"
+import {
+  agent_event_raw_output_text,
+  tool_result_edit_outcome_from_record,
+  tool_result_is_successful_write,
+} from "../../tools/result-classify"
+import {
+  tool_result_embedded_field,
+  tool_result_run_outcome_typed_read,
+} from "../../tools/run-result-fields"
+import { ToolHandlerProcessTerminal } from "../../types/tool-handler-result"
+// Turns tool events into per-session facts and steers. Nothing here can end a
+// run: a repeated edit rejection asks for a new strategy, and verification
+// results feed the completion gate. Ceilings alone
+// end a run that is not finishing.
+import { dict_without_key } from "../dict-utils"
+import {
+  emit_edit_rejection_decision_receipt,
+  emit_edit_rejection_metric_contract_receipt,
+  record_edit_rejection_metric,
+  stall_ladder_edit_rejection_lane,
+} from "./stall-ladder-receipts"
+import {
+  loop_key,
+  read_bool,
+  read_dict,
+  read_int,
+  read_list,
+  record_feedback,
+  record_stall_ladder_arming,
+  stall_ladder_arming_state_key,
+  write_bool,
+  write_dict,
+  write_int,
+  write_list,
+} from "./tool-outcome-state"
+import {
+  observe_successful_write_verify_cadence,
+  reset_verify_cadence,
+  verify_cadence_note_verify_start,
+  verify_cadence_snapshot,
+  verify_cadence_snapshot_from_value,
+} from "./verify-cadence"
+import { observe_verification } from "./verify-observation"
+
+const PENDING_SIZE = 32
+
+// Two same-file, same-class edit rejections require a strategy change.
+const EDIT_REJECTION_LOOP_THRESHOLD = 2
+
+fn terminal_tool_status(status: string) -> bool {
+  const normalized = (status ?? "").trim().lower()
+  return normalized == "completed"
+    || normalized == "failed"
+    || normalized == "error"
+    || normalized == "rejected"
+    || normalized == "cancelled"
+    || normalized == "ok"
+}
+
+fn pending_tool_call(runtime: HarnessRuntime, session_id: string, tool_call_id: string) -> dict {
+  const pending = read_dict(runtime, session_id, "pending")
+  const evicted = read_dict(runtime, session_id, "pending_evicted")
+  return pending[tool_call_id] ?? evicted[tool_call_id] ?? {}
+}
+
+/** Preserve the small handle needed to settle a background control result. */
+fn evicted_tool_call(value: dict) -> dict {
+  const name = to_string(value?.tool_name ?? "")
+  const retained = {tool_name: name, kind: value?.kind ?? "other"}
+  if ["wait_command", "poll_command", "kill_command"].contains(name) {
+    const handle = to_string(value?.raw_input?.handle_id ?? value?.raw_input?.handle ?? "").trim()
+    if handle {
+      return retained + {raw_input: {handle_id: handle}}
+    }
+  }
+  return retained
+}
+
+fn write_pending_tool_call(
+  runtime: HarnessRuntime,
+  session_id: string,
+  tool_call_id: string,
+  value: dict,
+) -> nil {
+  let pending = read_dict(runtime, session_id, "pending")
+  let order = read_list(runtime, session_id, "pending_order")
+  let evicted = read_dict(runtime, session_id, "pending_evicted")
+  if pending[tool_call_id] == nil {
+    order = order + [tool_call_id]
+  }
+  pending[tool_call_id] = value
+  while len(order) > PENDING_SIZE {
+    const oldest = order[0] ?? ""
+    order = order.slice(1)
+    if oldest {
+      // Retain the call identity and any background handle, rather than full
+      // inputs, until the matching terminal event arrives.
+      evicted[oldest] = evicted_tool_call(pending[oldest] ?? {})
+      pending = dict_without_key(pending, oldest)
+    }
+  }
+  write_dict(runtime, session_id, "pending", pending)
+  write_dict(runtime, session_id, "pending_evicted", evicted)
+  write_list(runtime, session_id, "pending_order", order)
+  return nil
+}
+
+fn delete_pending_tool_call(
+  runtime: HarnessRuntime,
+  session_id: string,
+  tool_call_id: string,
+) -> nil {
+  const filtered = dict_without_key(read_dict(runtime, session_id, "pending"), tool_call_id)
+  let order = []
+  for candidate in read_list(runtime, session_id, "pending_order") {
+    if candidate != tool_call_id {
+      order = order + [candidate]
+    }
+  }
+  write_dict(runtime, session_id, "pending", filtered)
+  write_dict(
+    runtime,
+    session_id,
+    "pending_evicted",
+    dict_without_key(read_dict(runtime, session_id, "pending_evicted"), tool_call_id),
+  )
+  write_list(runtime, session_id, "pending_order", order)
+  return nil
+}
+
+/** Only Harn's typed disposition can exclude an unexecuted call from the facts. */
+fn tool_result_was_not_executed(event: dict) -> bool {
+  for receipt in [event?.dispatch_receipt, event?.raw_output?.dispatch_receipt] {
+    if to_string(receipt?.schema ?? "") != "harn.agent_tool_batch_disposition.v1" {
+      continue
+    }
+    const disposition = to_string(receipt?.disposition ?? "")
+    return ["deferred", "skipped_after_blocking_result", "resolved"].contains(disposition)
+  }
+  return false
+}
+
+fn event_result_text(status: string, event: dict) -> string {
+  const raw_text = agent_event_raw_output_text(event)
+  if raw_text {
+    return raw_text
+  }
+  return to_string({status: status, raw_output: event?.raw_output, error: event?.error ?? ""})
+}
+
+/** Keep unresolved background commands from making a later check look isolated. */
+fn track_background_command(
+  runtime: HarnessRuntime,
+  session_id: string,
+  tool_name: string,
+  raw_input: dict,
+  event: dict,
+) -> nil {
+  if !["run", "verify", "wait_command", "poll_command", "kill_command"].contains(tool_name) {
+    return nil
+  }
+  if tool_name == "kill_command" {
+    const parsed = schema_parse(
+      tool_result_embedded_field(event, "process_terminal"),
+      schema_of(ToolHandlerProcessTerminal),
+    )
+    if is_ok(parsed) {
+      const terminal = unwrap(parsed)
+      const handle = to_string(raw_input?.handle_id ?? raw_input?.handle ?? "").trim()
+      if handle && terminal.handle_id == handle {
+        const pending = read_dict(runtime, session_id, "background_commands")
+        write_dict(
+          runtime,
+          session_id,
+          "background_commands",
+          dict_without_key(pending, "handle:${handle}"),
+        )
+      }
+    }
+    return nil
+  }
+  const claim = tool_result_run_outcome_typed_read(event)
+  if claim.status != "established" {
+    return nil
+  }
+  let pending = read_dict(runtime, session_id, "background_commands")
+  if claim.outcome?.command_status == "running" {
+    let handle = to_string(claim.outcome?.handle_id ?? "").trim()
+    if !handle && ["wait_command", "poll_command"].contains(tool_name) {
+      handle = to_string(raw_input?.handle_id ?? raw_input?.handle ?? "").trim()
+    }
+    pending[handle ? "handle:${handle}" : "unknown"] = true
+  } else if ["wait_command", "poll_command"].contains(tool_name)
+    && ["succeeded", "failed", "killed", "timed_out"].contains(claim.outcome?.command_status ?? "") {
+    const handle = to_string(raw_input?.handle_id ?? raw_input?.handle ?? "").trim()
+    if handle {
+      pending = dict_without_key(pending, "handle:${handle}")
+    }
+  }
+  write_dict(runtime, session_id, "background_commands", pending)
+  return nil
+}
+
+fn record_edit_rejection_loop_feedback(
+  harness: Harness,
+  session_id: string,
+  tool_call_id: string,
+  tool_name: string,
+  raw_input: dict,
+  result_text: string,
+  error_class: string,
+) -> nil {
+  const lane = stall_ladder_edit_rejection_lane()
+  const path = record_edit_rejection_metric(
+    harness.agent,
+    session_id,
+    tool_call_id,
+    tool_name,
+    raw_input,
+    result_text,
+    error_class,
+  )
+  if !path {
+    record_stall_ladder_arming(
+      pick(harness, ["agent", "runtime"]),
+      session_id,
+      lane,
+      false,
+      "path_unavailable",
+    )
+    return nil
+  }
+  if error_class == "none" {
+    record_stall_ladder_arming(
+      pick(harness, ["agent", "runtime"]),
+      session_id,
+      lane,
+      false,
+      "not_edit_rejection",
+    )
+    return nil
+  }
+  record_stall_ladder_arming(pick(harness, ["agent", "runtime"]), session_id, lane, true, "armed")
+  const signature = "${path}|${error_class}"
+  const counts = read_dict(harness.runtime, session_id, "edit_rejection_counts")
+  const next_count = (to_int(counts[signature]) ?? 0) + 1
+  write_dict(
+    harness.runtime,
+    session_id,
+    "edit_rejection_counts",
+    counts + {[signature]: next_count},
+  )
+  if next_count != EDIT_REJECTION_LOOP_THRESHOLD {
+    return nil
+  }
+  const emitted = read_dict(harness.runtime, session_id, "edit_rejection_feedback_emitted")
+  if emitted[signature] ?? false {
+    return nil
+  }
+  write_dict(
+    harness.runtime,
+    session_id,
+    "edit_rejection_feedback_emitted",
+    emitted + {[signature]: true},
+  )
+  const feedback = repeated_edit_rejection_feedback(path, error_class, next_count)
+  emit_edit_rejection_decision_receipt(
+    harness.agent,
+    session_id,
+    to_string(feedback?.action ?? "change_edit_strategy"),
+    "same_file_rejection_class",
+    next_count,
+    path,
+    error_class,
+  )
+  record_feedback(
+    pick(harness, ["agent", "runtime"]),
+    session_id,
+    to_string(feedback?.kind ?? "edit_rejection_loop"),
+    to_string(feedback?.message ?? ""),
+    feedback?.fields ?? {},
+  )
+  return nil
+}
+
+/**
+ * Resolve a tool event's ACP kind, falling back to Burin's canonical
+ * annotations registry when the event itself carries no kind. Some agent
+ * surfaces (the Rust headless/eval host among them) emit `tool_call` events
+ * with an empty `kind`, which would make every read-only tool look like a
+ * non-observation call and reset the exploration streak. An event-supplied kind
+ * wins only when it says something; "other" is the registry's own fail-safe and
+ * never overrides a real annotation.
+ */
+fn event_tool_kind(tool_name: string, event_kind: string) -> string {
+  const from_event = (event_kind ?? "").trim().lower()
+  if from_event != "" && from_event != "other" {
+    return from_event
+  }
+  const annotated = to_string(tool_annotations_registry()[(tool_name ?? "").trim()]?.kind ?? "")
+    .trim()
+    .lower()
+  if annotated != "" {
+    return annotated
+  }
+  return "other"
+}
+
+fn handle_tool_call(runtime: HarnessRuntime, session_id: string, event: dict) -> nil {
+  const tool_call_id = event?.tool_call_id ?? ""
+  guard tool_call_id else {
+    return nil
+  }
+  const serial_at_start = len(keys(read_dict(runtime, session_id, "pending"))) == 0
+    && len(keys(read_dict(runtime, session_id, "pending_evicted"))) == 0
+  const activity_epoch = read_int(runtime, session_id, "tool_activity_epoch") + 1
+  write_int(runtime, session_id, "tool_activity_epoch", activity_epoch)
+  if event?.tool_name == "verify" {
+    verify_cadence_note_verify_start(runtime, session_id)
+  }
+  const verify_start = if event?.tool_name == "verify"
+    && serial_at_start
+    && len(keys(read_dict(runtime, session_id, "background_commands"))) == 0 {
+    verify_cadence_snapshot(runtime, session_id)
+  } else {
+    nil
+  }
+  write_pending_tool_call(
+    runtime,
+    session_id,
+    tool_call_id,
+    {
+      tool_name: event?.tool_name ?? "",
+      kind: event_tool_kind(event?.tool_name ?? "", event?.kind ?? ""),
+      raw_input: event?.raw_input ?? {},
+      serial_at_start: serial_at_start,
+      activity_epoch: activity_epoch,
+      verify_start: verify_start,
+    },
+  )
+  return nil
+}
+
+fn handle_tool_call_update(harness: Harness, session_id: string, event: dict) -> nil {
+  const status = event?.status ?? ""
+  if !terminal_tool_status(status) {
+    return nil
+  }
+  const tool_call_id = event?.tool_call_id ?? ""
+  const pending = if tool_call_id {
+    pending_tool_call(harness.runtime, session_id, tool_call_id)
+  } else {
+    {}
+  }
+  const activity_epoch = read_int(harness.runtime, session_id, "tool_activity_epoch")
+  const ran_without_overlapping_calls = pending?.serial_at_start == true
+    && pending?.activity_epoch == activity_epoch
+  write_int(harness.runtime, session_id, "tool_activity_epoch", activity_epoch + 1)
+  const tool_name = event?.tool_name ?? pending?.tool_name ?? ""
+  guard tool_name else {
+    return nil
+  }
+  if tool_call_id {
+    delete_pending_tool_call(harness.runtime, session_id, tool_call_id)
+  }
+  if tool_result_was_not_executed(event) {
+    return nil
+  }
+  const kind = pending?.kind ?? event?.kind ?? "other"
+  const raw_input = pending?.raw_input ?? event?.raw_input ?? {}
+  track_background_command(harness.runtime, session_id, tool_name, raw_input, event)
+  const has_background_commands = len(
+    keys(read_dict(harness.runtime, session_id, "background_commands")),
+  )
+    > 0
+  const result_text = event_result_text(status, event)
+  if tool_result_is_successful_write(harness, tool_name, kind, result_text) {
+    observe_successful_write_verify_cadence(harness, session_id)
+    harness.runtime.store_delete(loop_key(session_id, "edit_rejection_counts"))
+    harness.runtime.store_delete(loop_key(session_id, "edit_rejection_feedback_emitted"))
+  }
+  const edit_outcome = tool_result_edit_outcome_from_record(
+    harness,
+    tool_name,
+    kind,
+    event,
+    result_text,
+  )
+  if edit_outcome.rejection_class != "none" {
+    record_edit_rejection_loop_feedback(
+      harness,
+      session_id,
+      to_string(tool_call_id),
+      tool_name,
+      raw_input,
+      result_text,
+      edit_outcome.rejection_class,
+    )
+  }
+  const no_other_pending = len(keys(read_dict(harness.runtime, session_id, "pending"))) == 0
+    && len(keys(read_dict(harness.runtime, session_id, "pending_evicted"))) == 0
+  const verify_start = if no_other_pending {
+    verify_cadence_snapshot_from_value(pending?.verify_start)
+  } else {
+    nil
+  }
+  observe_verification(
+    harness,
+    session_id,
+    tool_name,
+    status,
+    raw_input,
+    event,
+    ran_without_overlapping_calls && !has_background_commands,
+    verify_start,
+    no_other_pending && !has_background_commands,
+  )
+  return nil
+}
+
+/** Public event router so pipeline tests can drive the sink directly. */
+pub fn tool_outcome_event_router(harness: Harness, session_id: string, event: dict) -> nil {
+  const event_type = event?.type ?? ""
+  if event_type == "tool_call" {
+    return handle_tool_call(harness.runtime, session_id, event)
+  }
+  if event_type == "tool_call_update" {
+    return handle_tool_call_update(harness, session_id, event)
+  }
+  return nil
+}
+
+/** Install the session-scoped sink once per workflow session. */
+pub fn install_tool_outcome_sink(harness: Harness, session_id: string) -> nil {
+  if read_bool(harness.runtime, session_id, "sink_installed") {
+    return nil
+  }
+  write_bool(harness.runtime, session_id, "sink_installed", true)
+  emit_edit_rejection_metric_contract_receipt(harness.agent, session_id)
+  const handler = { event -> tool_outcome_event_router(harness, session_id, event) }
+  harness.agent.subscribe(session_id, handler)
+  return nil
+}
+
+/** Return the feedback messages the sink injected for a session. */
+pub fn tool_outcome_feedbacks_for(runtime: HarnessRuntime, session_id: string) -> list {
+  return read_list(runtime, session_id, "feedbacks")
+}
+
+/**
+ * Reset all sink state for one session. Tests that drive
+ * `tool_outcome_event_router` directly should use
+ * `fresh_tool_outcome_test_session` so feedback injection has a registered
+ * session before assertions run.
+ */
+pub fn reset_tool_outcome_state(runtime: HarnessRuntime, session_id: string) -> nil {
+  reset_verify_cadence(runtime, session_id)
+  for key in [
+    "pending",
+    "pending_order",
+    "pending_evicted",
+    "tool_activity_epoch",
+    "background_commands",
+    "feedbacks",
+    "sink_installed",
+    "edit_rejection_counts",
+    "edit_rejection_feedback_emitted",
+    stall_ladder_arming_state_key(stall_ladder_edit_rejection_lane()),
+  ] {
+    runtime.store_delete(loop_key(session_id, key))
+  }
+  return nil
+}
+
+/** Open a registered agent session and reset sink state for tests. */
+pub fn fresh_tool_outcome_test_session(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+) -> nil {
+  harness.agent.open(session_id)
+  reset_tool_outcome_state(harness.runtime, session_id)
+  return nil
+}

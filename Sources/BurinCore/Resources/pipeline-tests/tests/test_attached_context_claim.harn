@@ -1,0 +1,327 @@
+import { agent_capture_events } from "std/agent/events"
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import {
+  attached_context_covers_targets,
+  attached_context_fact,
+  attached_context_fact_from_context,
+  attached_context_uncovered_targets,
+} from "../../pipelines/lib/context/attached-context"
+import {
+  build_bootstrap_context,
+  reset_bootstrap_cache,
+} from "../../pipelines/lib/context/bootstrap"
+import {
+  context_assembly_decision_schema,
+  context_assembly_mechanisms,
+} from "../../pipelines/lib/grounding/context-assembly-liveness"
+import { workspace_outline_decision_schema } from "../../pipelines/lib/grounding/outline-liveness"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+
+/** Drive real context assembly and check its recorded coverage and receipts. */
+fn project_root_mocks(root: string, input: dict = {}) -> list<CapabilityFixture> {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_tool_format: "native",
+        selected_provider: "mock",
+        selected_model: "mock-model",
+      }
+        + input,
+    },
+    {capability: "project", method: "skills", unregistered_ok: true, result: []},
+    {capability: "workspace", method: "project_root", result: root},
+    {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+  ]
+}
+
+/**
+ * A project large enough that the outline's token budget cannot reach
+ * `pkg/client/types.go`.
+ *
+ * This fixture used to rely on the outline's fixed 60-file cap and an
+ * alphabetical walk, which put `pkg/` after `internal/` and cut it. The outline
+ * is now sized by the context budget ladder's token ceiling and, when that
+ * budget binds, admits files round-robin across top-level directories so no
+ * directory is dropped for sorting after a cut. `pkg/` is therefore reached
+ * immediately, and a target is omitted only when the budget genuinely runs out
+ * before its turn within its own directory.
+ *
+ * So the fixture now buries the target the way a real repository does: symbol-
+ * rich files in both top-level directories spend the outline token budget,
+ * with the target sorting behind its siblings inside `pkg/client/`. The claim
+ * under test is unchanged — an outline that does not cover the declared target
+ * must not be described as pre-loaded — only the way the omission is produced.
+ * Long declaration summaries keep this a token-budget test without creating
+ * hundreds of tiny files whose filesystem variance can dominate the assertion.
+ */
+fn write_wide_project(fs: HarnessFs, root: string) -> nil {
+  fs.mkdir(path_join(root, "internal"))
+  fs.mkdir(path_join(root, "pkg"))
+  fs.mkdir(path_join(root, "pkg/client"))
+  const symbol_tail = "alpha_beta_gamma_delta_epsilon_zeta_eta_theta_iota_kappa_lambda"
+  let i = 0
+  while i < 40 {
+    fs.write_text(
+      path_join(root, "internal/mod_${to_string(i)}.go"),
+      "package internal\n\nfunc InternalOutlineEntry_${to_string(i)}_${symbol_tail}() {}\n",
+    )
+    i = i + 1
+  }
+  // Siblings that sort before `types.go`, so the budget is exhausted inside
+  // `pkg/client/` before the target's turn comes up.
+  let j = 0
+  while j < 40 {
+    fs.write_text(
+      path_join(root, "pkg/client/aaa_${to_string(j)}.go"),
+      "package client\n\nfunc ClientOutlineEntry_${to_string(j)}_${symbol_tail}() {}\n",
+    )
+    j = j + 1
+  }
+  fs.write_text(path_join(root, "pkg/client/types.go"), "package client\n\ntype Status struct{}\n")
+  return nil
+}
+
+fn with_project(harness: Harness, root: string, input: dict, body: any) {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  reset_bootstrap_cache("")
+  const result = with_scenario(
+    harness,
+    {capabilities: project_root_mocks(root, input), llm: []},
+    body,
+  )
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return result
+}
+
+pipeline test_attached_context_records_omitted_targets(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_wide_project(harness.fs, root)
+      const session_id = "attached-context-omits-target"
+      // A target the outline cap cannot reach, declared WITHOUT goal scoping, so
+      // the walk behaves exactly as it did in the audited run.
+      const _ = with_project(
+        harness,
+        root,
+        {session_id: session_id},
+        { _ -> build_bootstrap_context(harness, session_id) },
+      )
+      const fact = attached_context_fact(harness.runtime, session_id)
+      assert(fact != nil, "build_bootstrap_context must record the attached-context fact")
+      assert(
+        fact.outline_entry_count > 0,
+        "the fixture must actually produce an outline; an empty one would make this vacuous",
+      )
+      assert(
+        !fact.outline_paths.contains("pkg/client/types.go"),
+        "fixture precondition: the outline cap must omit the target path; got ${to_string(fact.outline_paths)}",
+      )
+      // Record the same assembly with an uncovered target declared.
+      const declared = with_project(
+        harness,
+        root,
+        {session_id: session_id, target_paths: ["pkg/client/types.go", "internal/mod_0.go"]},
+        { _ -> build_bootstrap_context(harness, session_id) },
+      )
+      assert(declared != nil, "second assembly must run")
+      const declared_fact = attached_context_fact(harness.runtime, session_id)
+      if declared_fact == nil {
+        throw "the declared-target assembly must record its context fact"
+      }
+      assert(
+        declared_fact.target_paths.contains("pkg/client/types.go"),
+        "the lane's declared targets must reach the fact",
+      )
+      assert(!attached_context_covers_targets(declared_fact), "an omitted target is not covered")
+      assert(
+        attached_context_uncovered_targets(declared_fact).contains("pkg/client/types.go"),
+        "the actual assembly records the missing path",
+      )
+    },
+  )
+}
+
+pipeline test_attached_context_records_covered_targets(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_wide_project(harness.fs, root)
+      const session_id = "attached-context-covers-target"
+      const _ = with_project(
+        harness,
+        root,
+        {session_id: session_id, target_paths: ["internal/mod_0.go"]},
+        { _ -> build_bootstrap_context(harness, session_id) },
+      )
+      const fact = attached_context_fact(harness.runtime, session_id)
+      assert(fact != nil, "build_bootstrap_context must record the attached-context fact")
+      assert(
+        fact.outline_paths.contains("internal/mod_0.go"),
+        "fixture precondition: the target must be in the served outline; got ${to_string(fact.outline_paths)}",
+      )
+      assert(
+        attached_context_covers_targets(fact),
+        "the actual assembly covers its declared target",
+      )
+    },
+  )
+}
+
+pipeline test_unrecorded_assembly_has_no_context_fact(harness: Harness) {
+  assert_eq(attached_context_fact(harness.runtime, "attached-context-never-built"), nil)
+}
+
+/**
+ * REACHABILITY for the context-assembly liveness receipts. The census's own gap
+ * was that a context mechanism's absence from a trial file read as nothing at
+ * all. A receipt that exists but is never emitted from the real assembly would
+ * reproduce that gap exactly, so this drives `build_bootstrap_context` and reads
+ * the emitted events.
+ */
+pipeline test_context_assembly_receipts_are_emitted_by_the_real_assembly(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_wide_project(harness.fs, root)
+      const session_id = "context-assembly-reach"
+      const captured = with_project(
+        harness,
+        root,
+        {session_id: session_id},
+        { _ ->
+          agent_capture_events(
+            harness.agent,
+            session_id,
+            fn() { return build_bootstrap_context(harness, session_id) },
+          )
+        },
+      )
+      let seen: list = []
+      let outline_receipts = 0
+      for event in captured?.events ?? [] {
+        const checkpoint = event?.checkpoint ?? {}
+        const schema = to_string(checkpoint?.schema ?? "")
+        if schema == context_assembly_decision_schema()
+          && to_string(checkpoint?.phase ?? "")
+            == "handled" {
+          seen = seen + [to_string(checkpoint?.mechanism ?? "")]
+        }
+        if schema == workspace_outline_decision_schema() {
+          outline_receipts = outline_receipts + 1
+        }
+      }
+      // ONE OWNER. The outline is not in the generic set any more, and the real
+      // assembly must emit its own decision receipt instead. Asserting only the
+      // absence would pass if the outline stopped being measured altogether.
+      assert(
+        !seen.contains("workspace_outline"),
+        "the outline must not carry a second generic receipt; saw ${to_string(seen)}",
+      )
+      assert(
+        outline_receipts == 1,
+        "the real assembly must emit exactly one workspace_outline decision receipt; got ${to_string(outline_receipts)}",
+      )
+      assert(
+        seen.contains("project_rules") || seen.contains("active_skills"),
+        "the generic receipt must still cover the mechanisms it owns; saw ${to_string(seen)}",
+      )
+      assert(
+        len(context_assembly_mechanisms()) == 3,
+        "the emitter's mechanism set is the census's single source of truth",
+      )
+    },
+  )
+}
+
+/**
+ * REACHABILITY on the bootstrap CACHE HIT.
+ *
+ * Folding the outline onto its own receipt moved it from an emitter that ran on
+ * both assembly paths to one that ran only on the cache-miss rebuild. Left
+ * there, a turn that reused a cached context would emit no outline receipt at
+ * all and the census would read DORMANT — a measured nothing that looks exactly
+ * like an outline that never assembled, which is the whole failure this receipt
+ * exists to prevent.
+ *
+ * There is no in-band signal that distinguishes a cache HIT from a second
+ * rebuild here — the structural repo map, whose receipt fires only on the
+ * rebuild, is not eligible in this fixture (measured: zero receipts). So the
+ * guarantee that this test is not vacuous is the REVERT: delete the
+ * `emit_workspace_outline_decision` call on the cache-hit branch of
+ * `build_bootstrap_context` and this test must go red at one receipt. It was
+ * run that way, and it did.
+ */
+pipeline test_workspace_outline_receipt_survives_a_bootstrap_cache_hit(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_wide_project(harness.fs, root)
+      const session_id = "outline-cache-hit"
+      const captured = with_project(
+        harness,
+        root,
+        {session_id: session_id},
+        { _ ->
+          agent_capture_events(
+            harness.agent,
+            session_id,
+            fn() {
+              const first = build_bootstrap_context(harness, session_id)
+              const second = build_bootstrap_context(harness, session_id)
+              return [first, second]
+            },
+          )
+        },
+      )
+      let outline_receipts = 0
+      for event in captured?.events ?? [] {
+        if to_string(event?.checkpoint?.schema ?? "") == workspace_outline_decision_schema() {
+          outline_receipts = outline_receipts + 1
+        }
+      }
+      assert(
+        outline_receipts == 2,
+        "every assembly emits an outline receipt, cache hits included; got ${to_string(outline_receipts)}",
+      )
+    },
+  )
+}
+
+/**
+ * Unit-level control on the pure projection the clause is derived from: a
+ * declared target that the served outline omits is UNCOVERED, and an empty
+ * target list is never coverage (nobody could check the claim).
+ */
+pipeline test_coverage_projection_treats_absence_honestly() {
+  const context = {
+    workspace_outline: [{path: "internal/mod_0.go", line_count: 1, summary: "package internal"}],
+    structural_repo_map: {rendered: "", entries: []},
+    project_rules: "# rules",
+  }
+  const uncovered = attached_context_fact_from_context(
+    "s",
+    context,
+    ["internal/mod_0.go", "pkg/client/types.go"],
+  )
+  assert(
+    attached_context_uncovered_targets(uncovered) == ["pkg/client/types.go"],
+    "a declared target absent from outline and repo map must read as uncovered",
+  )
+  assert(!attached_context_covers_targets(uncovered), "one uncovered target defeats coverage")
+  const covered = attached_context_fact_from_context("s", context, ["internal/mod_0.go"])
+  assert(attached_context_covers_targets(covered), "all targets present is coverage")
+  const undeclared = attached_context_fact_from_context("s", context, [])
+  assert(
+    !attached_context_covers_targets(undeclared),
+    "an empty target list is not coverage: an unverifiable claim must not be made",
+  )
+}

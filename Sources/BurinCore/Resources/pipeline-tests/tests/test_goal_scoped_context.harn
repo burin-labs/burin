@@ -1,0 +1,421 @@
+import { agent_capture_events } from "std/agent/events"
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import {
+  build_bootstrap_context,
+  render_bootstrap_section,
+  reset_bootstrap_cache,
+} from "../../pipelines/lib/context/bootstrap"
+import {
+  build_workspace_outline_for_targets,
+  rank_recent_activity_events,
+} from "../../pipelines/lib/context/workspace-outline"
+import {
+  context_assembly_decision_schema,
+} from "../../pipelines/lib/grounding/context-assembly-liveness"
+import { feature_flags_reset_freeze } from "../../pipelines/lib/host/feature-flags"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+
+fn goal_context_override_key() -> string {
+  return "burin.goal_scoped_context.test_variant_override"
+}
+
+fn set_goal_context_flag(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set(goal_context_override_key(), variant)
+  feature_flags_reset_freeze()
+  return nil
+}
+
+fn project_root_mocks(root: string, input: dict = {}) -> list<CapabilityFixture> {
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_tool_format: "native",
+        selected_provider: "mock",
+        selected_model: "mock-model",
+      }
+        + input,
+    },
+    {capability: "project", method: "skills", unregistered_ok: true, result: []},
+    {capability: "workspace", method: "project_root", result: root},
+    {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+  ]
+}
+
+fn write_goal_context_project(fs: HarnessFs, root: string) -> nil {
+  fs.mkdir(path_join(root, "docs"))
+  fs.mkdir(path_join(root, "src"))
+  fs.write_text(path_join(root, "src/target.rs"), "pub fn target() -> i32 { 1 }\n")
+  fs.write_text(path_join(root, "src/other.rs"), "pub fn other() -> i32 { 2 }\n")
+  let i = 0
+  while i < 30 {
+    fs.write_text(path_join(root, "docs/file_${to_string(i)}.md"), "# file ${to_string(i)}\n")
+    i = i + 1
+  }
+  return nil
+}
+
+fn outline_paths(outline: list) -> list {
+  return (outline ?? []).map({ entry -> to_string(entry?.path ?? "") }).to_list()
+}
+
+fn with_project(harness: Harness, root: string, input: dict, body: any, extra_mocks: list = []) {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  reset_bootstrap_cache("")
+  const result = with_scenario(
+    harness,
+    {capabilities: project_root_mocks(root, input) + extra_mocks, llm: []},
+    body,
+  )
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return result
+}
+
+pipeline test_goal_scoped_workspace_outline_prioritizes_targets_and_caps_unrelated(
+  harness: Harness,
+) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_goal_context_project(harness.fs, root)
+      const outline = with_project(
+        harness,
+        root,
+        {},
+        { _ -> build_workspace_outline_for_targets(harness, ["src/target.rs"]) },
+      )
+      const paths = outline_paths(outline)
+      assert(
+        paths[0] == "src/target.rs",
+        "target path should be first in scoped outline: ${to_string(paths)}",
+      )
+      // The goal-scoped bound is a FOCUS policy for the pinned head — the
+      // target and its siblings — not a cost policy. Cost is the context budget
+      // ladder's, so a 32-file project that fits the ceiling is served whole
+      // rather than cut to 16; cutting it here made the advertised ceiling
+      // inert on the one path the product actually takes.
+      assert(
+        paths.contains("src/other.rs"),
+        "scoped outline should still front-load nearby context",
+      )
+      assert(
+        len(paths) > 16,
+        "a project that fits the ladder ceiling must not be cut to the focus bound: ${to_string(len(paths))}",
+      )
+      assert(
+        paths.contains("docs/file_29.md"),
+        "unrelated files that fit the budget are still served: ${to_string(len(paths))}",
+      )
+      const missing_outline = with_project(
+        harness,
+        root,
+        {},
+        { _ -> build_workspace_outline_for_targets(harness, ["src/missing.rs"]) },
+      )
+      const missing_paths = outline_paths(missing_outline)
+      assert(
+        !missing_paths.contains("src/missing.rs"),
+        "missing required outputs should stay out of the existing-file outline",
+      )
+      assert(
+        missing_paths.contains("src/other.rs"),
+        "missing required outputs should still bias toward nearby existing context",
+      )
+    },
+  )
+}
+
+pipeline test_goal_scoped_context_flag_controls_live_bootstrap(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_goal_context_project(harness.fs, root)
+      const session_id = "goal-scoped-bootstrap"
+      reset_session_goal(harness.agent, session_id)
+      const _ = seed_session_goal(
+        harness.agent,
+        session_id,
+        "Create the target artifact",
+        {verify_command: "test -f src/target.rs && cargo test"},
+      )
+      set_goal_context_flag(harness.runtime, nil)
+      const off_ctx = with_project(
+        harness,
+        root,
+        {session_goal_id: session_id},
+        { _ -> build_bootstrap_context(harness, session_id) },
+      )
+      const off_paths = outline_paths(off_ctx?.workspace_outline ?? [])
+      assert(len(off_paths) > 16, "flag OFF should preserve the wider default outline cap")
+      set_goal_context_flag(harness.runtime, "on")
+      const on_ctx = with_project(
+        harness,
+        root,
+        {session_goal_id: session_id},
+        { _ -> build_bootstrap_context(harness, session_id) },
+      )
+      const on_paths = outline_paths(on_ctx?.workspace_outline ?? [])
+      assert(on_paths[0] == "src/target.rs", "flag ON should rank goal verifier target first")
+      // What the flag changes is ORDER, not size: the target is front-loaded.
+      // Size is the ladder's, on both settings.
+      assert(off_paths[0] != "src/target.rs", "flag OFF should not front-load the goal target")
+      assert(
+        len(on_paths) > 16,
+        "flag ON must not cut a project that fits the ladder ceiling: ${to_string(len(on_paths))}",
+      )
+      assert(
+        (on_ctx?.goal_scoped_context_targets ?? []).contains("src/target.rs"),
+        "ctx should expose scoped targets",
+      )
+      reset_session_goal(harness.agent, session_id)
+      set_goal_context_flag(harness.runtime, nil)
+    },
+  )
+}
+
+pipeline test_goal_scoped_bootstrap_cache_invalidates_on_goal_target_change(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_goal_context_project(harness.fs, root)
+      harness.fs.write_text(path_join(root, "src/second.rs"), "pub fn second() -> i32 { 3 }\n")
+      const session_id = "goal-scoped-cache"
+      reset_session_goal(harness.agent, session_id)
+      set_goal_context_flag(harness.runtime, "on")
+      const _ = seed_session_goal(
+        harness.agent,
+        session_id,
+        "First target",
+        {verify_command: "test -f src/target.rs"},
+      )
+      const first = with_project(
+        harness,
+        root,
+        {session_goal_id: session_id},
+        { _ -> build_bootstrap_context(harness, session_id) },
+      )
+      assert(
+        outline_paths(first?.workspace_outline ?? [])[0] == "src/target.rs",
+        "first goal should select first target",
+      )
+      const _ = seed_session_goal(
+        harness.agent,
+        session_id,
+        "Second target",
+        {verify_command: "test -f src/second.rs"},
+      )
+      const second = with_project(
+        harness,
+        root,
+        {session_goal_id: session_id},
+        { _ -> build_bootstrap_context(harness, session_id) },
+      )
+      assert(
+        outline_paths(second?.workspace_outline ?? [])[0] == "src/second.rs",
+        "goal target change should invalidate cached static bootstrap",
+      )
+      reset_session_goal(harness.agent, session_id)
+      set_goal_context_flag(harness.runtime, nil)
+    },
+  )
+}
+
+pipeline test_goal_scoped_recent_activity_prioritizes_target_events(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_goal_context_project(harness.fs, root)
+      const recent = with_project(
+        harness,
+        root,
+        {},
+        { _ ->
+          rank_recent_activity_events(
+            harness,
+            root,
+            [
+              {path: "src/other.rs"},
+              {path: "src/target.rs"},
+              {path: "docs/file_1.md"},
+              {path: "docs/file_2.md"},
+              {path: "docs/file_3.md"},
+              {path: "docs/file_4.md"},
+              {path: "docs/file_5.md"},
+            ],
+            ["src/target.rs"],
+          )
+        },
+      )
+      const paths = outline_paths(recent)
+      assert(
+        paths[0] == "src/target.rs",
+        "target recent event should be ranked first: ${to_string(paths)}",
+      )
+      assert(len(paths) == 4, "goal-scoped recent activity should use the lower cap")
+    },
+  )
+}
+
+/**
+ * The goal-scoped receipt is measured from the rendered block, not the target list.
+ *
+ * bc#7617. The receipt used to be emitted from `build_bootstrap_context`, which
+ * can only see the target list, and it passed that same count as both the
+ * entry count and the rendered size. `delivered` was therefore true whenever a
+ * target existed, so a run that found targets and rendered no block reported
+ * handled and the census called the mechanism live. The emission moved to
+ * `render_bootstrap_section`, where the bytes exist.
+ *
+ * The falsifier is `rendered_chars`. Under the old emitter it equals the number
+ * of targets; under the new one it equals the size of the block that went into
+ * the prompt. This case asserts the second and names the first, so it is red on
+ * the pre-move tree rather than merely unexercised by it.
+ *
+ * The suppression arm is the second case below.
+ */
+pipeline test_goal_scoped_receipt_measures_the_rendered_block(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_goal_context_project(harness.fs, root)
+      const session_id = "goal-scoped-receipt"
+      reset_session_goal(harness.agent, session_id)
+      const _ = seed_session_goal(
+        harness.agent,
+        session_id,
+        "Create the target artifact",
+        {verify_command: "test -f src/target.rs && cargo test"},
+      )
+      set_goal_context_flag(harness.runtime, "on")
+      const captured = with_project(
+        harness,
+        root,
+        {session_goal_id: session_id},
+        { _ ->
+          agent_capture_events(
+            harness.agent,
+            session_id,
+            fn() {
+              const ctx = build_bootstrap_context(harness, session_id)
+              return {rendered: render_bootstrap_section(harness, ctx), ctx: ctx}
+            },
+          )
+        },
+      )
+      const targets = captured?.result?.ctx?.goal_scoped_context_targets ?? []
+      const rendered = to_string(captured?.result?.rendered ?? "")
+      // Non-null control: without a rendered block there is nothing to measure
+      // and every assertion below would pass on zeros.
+      assert(len(targets) > 0, "fixture produced no goal-scoped targets")
+      assert(rendered.contains("<goal_scoped_context>"), "fixture rendered no goal-scoped block")
+      const expected_block = join(
+        [
+          "<goal_scoped_context>",
+          "  Target-first context: ${join(targets, ", ")}",
+          "</goal_scoped_context>",
+        ],
+        "\n",
+      )
+      let opportunities = 0
+      let handled = 0
+      let sizes: list = []
+      for event in captured?.events ?? [] {
+        const checkpoint = event?.checkpoint ?? {}
+        if to_string(checkpoint?.schema ?? "") != context_assembly_decision_schema() {
+          continue
+        }
+        if to_string(checkpoint?.mechanism ?? "") != "goal_scoped_context" {
+          continue
+        }
+        if to_string(checkpoint?.phase ?? "") == "opportunity" {
+          opportunities = opportunities + 1
+          sizes = sizes + [to_int(checkpoint?.rendered_chars) ?? -1]
+        }
+        if to_string(checkpoint?.phase ?? "") == "handled" {
+          handled = handled + 1
+        }
+      }
+      assert(
+        opportunities == 1,
+        "expected one opportunity receipt, got ${to_string(opportunities)}",
+      )
+      assert(handled == 1, "a rendered block must report handled, got ${to_string(handled)}")
+      assert(
+        sizes[0] == len(expected_block),
+        "rendered_chars must be the block size ${to_string(len(expected_block))}, not ${to_string(sizes[0])}; "
+          + "the target count is ${to_string(len(targets))}",
+      )
+      reset_session_goal(harness.agent, session_id)
+      set_goal_context_flag(harness.runtime, nil)
+    },
+  )
+}
+
+/**
+ * The row's negative arm: no block rendered, no handled receipt.
+ *
+ * With the flag off the assembly produces no scoped targets, so the render
+ * emits nothing into the prompt. The receipt must still fire as an opportunity
+ * carrying zero, because a mechanism that is silent is indistinguishable from
+ * one that was never measured, and must NOT fire as handled.
+ */
+pipeline test_goal_scoped_receipt_reports_no_handled_when_nothing_renders(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_goal_context_project(harness.fs, root)
+      const session_id = "goal-scoped-receipt-off"
+      reset_session_goal(harness.agent, session_id)
+      set_goal_context_flag(harness.runtime, nil)
+      const captured = with_project(
+        harness,
+        root,
+        {},
+        { _ ->
+          agent_capture_events(
+            harness.agent,
+            session_id,
+            fn() {
+              const ctx = build_bootstrap_context(harness, session_id)
+              return {rendered: render_bootstrap_section(harness, ctx), ctx: ctx}
+            },
+          )
+        },
+      )
+      assert(
+        !to_string(captured?.result?.rendered ?? "").contains("<goal_scoped_context>"),
+        "the off arm must not render the block",
+      )
+      let opportunities = 0
+      let handled = 0
+      for event in captured?.events ?? [] {
+        const checkpoint = event?.checkpoint ?? {}
+        if to_string(checkpoint?.schema ?? "") != context_assembly_decision_schema()
+          || to_string(checkpoint?.mechanism ?? "")
+            != "goal_scoped_context" {
+          continue
+        }
+        if to_string(checkpoint?.phase ?? "") == "opportunity" {
+          opportunities = opportunities + 1
+        }
+        if to_string(checkpoint?.phase ?? "") == "handled" {
+          handled = handled + 1
+        }
+      }
+      assert(
+        opportunities == 1,
+        "a silent mechanism must still be measured, got ${to_string(opportunities)}",
+      )
+      assert(handled == 0, "nothing rendered, so nothing was handled; got ${to_string(handled)}")
+      set_goal_context_flag(harness.runtime, nil)
+    },
+  )
+}

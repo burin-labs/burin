@@ -1,0 +1,95 @@
+import { with_temp_dir } from "std/testing"
+import { agent_edit_range } from "../../pipelines/lib/tools/edit-dispatch"
+import { code_index_agent_id_mock, with_checked_host_mocks } from "./test_fixtures"
+
+fn edit_mocks() -> list {
+  return [
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    code_index_agent_id_mock(),
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {capability: "process", method: "exec", result: {exit_code: 0, stdout: "", stderr: ""}},
+  ]
+}
+
+pipeline test_insert_after_preserves_an_explicit_top_level_sibling(harness: Harness) {
+  with_checked_host_mocks(
+    harness.testing,
+    edit_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "inventory.py")
+          const original =
+            "def total_count(items):\n    return sum(item[\"count\"] for item in items)\n"
+          harness.fs.write_text(path, original)
+          const before = harness.fs.read_text(path)
+          assert_eq(to_string(before?.content ?? before ?? ""), original)
+          const result = agent_edit_range(
+            harness,
+            "insert_after",
+            path,
+            {
+              anchor: "    return sum(item[\"count\"] for item in items)",
+              content:
+                "\n\ndef low_stock(items, threshold):\n    return sorted({item[\"name\"] for item in items if item[\"count\"] <= threshold})\n",
+            },
+          )
+          assert(result.contains("Inserted lines in"), "the edit must reach its write: ${result}")
+          const after = harness.fs.read_text(path)
+          const text = to_string(after?.content ?? after ?? "")
+          assert(
+            text.contains("\ndef low_stock(items, threshold):\n"),
+            "the supplied sibling must remain at column zero:\n${text}",
+          )
+          assert(
+            text.contains("    return sum(item[\"count\"] for item in items)"),
+            "the existing function must remain intact",
+          )
+        },
+      )
+    },
+  )
+}
+
+fn assert_body_insertion(harness: Harness, content: string, expected: string) {
+  with_checked_host_mocks(
+    harness.testing,
+    edit_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "body.py")
+          const original =
+            "def total_count(items):\n    total = sum(item[\"count\"] for item in items)\n    return total\n"
+          harness.fs.write_text(path, original)
+          const result = agent_edit_range(
+            harness,
+            "insert_after",
+            path,
+            {anchor: "    total = sum(item[\"count\"] for item in items)", content: content},
+          )
+          assert(result.contains("Inserted lines in"), "the body insertion must apply: ${result}")
+          const after = harness.fs.read_text(path)
+          const text = to_string(after?.content ?? after ?? "")
+          assert(text.contains(expected), "the inserted body must keep its scope:\n${text}")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_insert_after_still_aligns_an_unindented_body_statement(harness: Harness) {
+  assert_body_insertion(harness, "print(total)", "\n    print(total)\n    return total\n")
+}
+
+pipeline test_insert_after_preserves_explicit_body_indentation(harness: Harness) {
+  assert_body_insertion(harness, "    total += 1", "\n    total += 1\n    return total\n")
+}
+
+pipeline test_insert_after_preserves_a_blank_line_before_explicit_body_indentation(
+  harness: Harness,
+) {
+  assert_body_insertion(harness, "\n    print(total)", "\n\n    print(total)\n    return total\n")
+}

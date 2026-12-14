@@ -1,0 +1,115 @@
+// tests/test_workflow_runtime_post_turn_escalation.harn
+//
+// Escalation handoff and harness-side verification-probe tests are kept in a
+// focused runnable suite. Shared stop-policy fixtures remain in the companion
+// callback test module.
+import { with_capability_fixtures } from "std/testing"
+import { burin_terminal_post_turn_callback } from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  fresh_tool_outcome_test_session,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+import {
+  clear_stop_policy_variant,
+  pin_stop_policy_variant,
+  terminal_budget_exit_turn_info,
+} from "./test_workflow_runtime_post_turn_callbacks"
+import { inject_red_post_write_verify_transcript } from "./workflow_runtime_test_helpers"
+
+// agent.stop_policy=escalate_single VARIANT: forced-stop MODEL-ESCALATION handoff
+
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Harn terminal callback seam: `escalate_single` + max-iteration terminal + red
+ * post-write verify + a resolved smart target → hand off to the stronger model.
+ * This covers the non-forced-stop stall class where the loop simply reaches its
+ * adaptive cap while the judge is still saying "continue".
+ */
+pipeline test_escalate_single_terminal_budget_exit_hands_off_to_stronger_model(
+  harness: Harness,
+  task: any,
+) {
+  pin_stop_policy_variant(harness.runtime, "escalate_single")
+  const sid = "terminal_budget_escalate_handoff"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  harness.runtime.store_set("burin.verification_escalation.${sid}.applied", nil)
+  // The project check is the command the red transcript ran.
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", "swift build")
+  inject_red_post_write_verify_transcript(harness, sid)
+  const result = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          selected_provider: "fireworks",
+          selected_model: "accounts/fireworks/models/gpt-oss-120b",
+          smart_provider: "anthropic",
+          smart_model: "claude-opus-4-7",
+        },
+      },
+    ],
+    { _ -> burin_terminal_post_turn_callback(harness, terminal_budget_exit_turn_info(sid)) },
+  )
+  assert(
+    type_of(result) == "dict" && result?.next_options != nil,
+    "terminal max-iteration over a red write must hand off to a model switch; got ${json_stringify(result)}",
+  )
+  assert(
+    result?.next_options?.provider == "anthropic"
+      && result?.next_options?.model == "claude-opus-4-7",
+    "the terminal handoff must target the resolved frontier model; got ${json_stringify(result?.next_options)}",
+  )
+  assert(
+    result?.receipt?.receipt_kind == "verification_escalation",
+    "the terminal handoff records a verification_escalation receipt for the meter",
+  )
+  assert(
+    result?.receipt?.trigger_reason == "terminal_max_iterations_over_failed_verification",
+    "receipt must attribute the terminal max-iteration trigger; got ${json_stringify(result?.receipt)}",
+  )
+  harness.runtime.store_set("burin.verification_escalation.${sid}.applied", nil)
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  clear_stop_policy_variant(harness.runtime)
+}
+
+/**
+ * Safety floor: wall/cost budget exhaustion is a real resource terminal, not a
+ * recoverable iteration-cap stall. Even with `escalate_single` and a smart target,
+ * the terminal callback must not spend more turns past a hard budget.
+ */
+pipeline test_escalate_single_terminal_wall_budget_exit_does_not_escalate(
+  harness: Harness,
+  task: any,
+) {
+  pin_stop_policy_variant(harness.runtime, "escalate_single")
+  const sid = "terminal_budget_escalate_wall_clock"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  harness.runtime.store_set("burin.verification_escalation.${sid}.applied", nil)
+  inject_red_post_write_verify_transcript(harness, sid)
+  const result = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          selected_provider: "fireworks",
+          selected_model: "accounts/fireworks/models/gpt-oss-120b",
+          smart_provider: "anthropic",
+          smart_model: "claude-opus-4-7",
+        },
+      },
+    ],
+    { _ ->
+      burin_terminal_post_turn_callback(harness, terminal_budget_exit_turn_info(sid, "wall_clock"))
+    },
+  )
+  assert(
+    result == "",
+    "wall-clock budget exhaustion must remain terminal; got ${json_stringify(result)}",
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  clear_stop_policy_variant(harness.runtime)
+}

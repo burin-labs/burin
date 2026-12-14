@@ -1,0 +1,404 @@
+// lib/host/env-doctor.harn — repo environment-profile doctor, one implementation.
+//
+// Single implementation of the profile-doctor validation that used to exist
+// twice natively: Swift `RepoEnvironmentProfileDoctor` (typed-model validation
+// via Codable) and Rust `burin_tui_util::env_profile_commands::{
+// profile_doctor_report, validate_profile_contract}` (raw-JSON structural
+// validation). Host-seam consolidation folds both onto this module; the
+// validation contract is the Rust superset (the richer of the two — it flags
+// raw-JSON shape errors that Swift's decoder rejected before validation ran).
+//
+// The `doctor` action in `workspace/env.harn` returns a closed inspection:
+//   - `report`  — the `EnvironmentDoctorReport` shape (camelCase) both hosts
+//                 deserialize (`profilePath`, `profileExists`, `source`,
+//                 `valid`, `schemaVersion`, `{setup,test,service}Commands`
+//                 summaries, `artifactPolicies`, `concurrencyGuards`, `issues`).
+//   - `profile` — the resolved typed profile (saved when valid, else derived).
+//   - `usingDetectedFallback` — true whenever an on-disk document cannot
+//                 become a closed profile fact (IDE presentation fact).
+import {
+  EnvironmentProfile,
+  env_profile_build,
+  env_profile_file_path,
+  env_profile_from_value,
+} from "./env-profile"
+
+const ENV_DOCTOR_SCHEMA_VERSION = 1
+
+const ENV_DOCTOR_SAVED_SOURCE = ".burin/environment-profile.json"
+
+const ENV_DOCTOR_DETECTED_SOURCE = "detected project markers"
+
+const ENV_DOCTOR_ARTIFACT_STRATEGIES = [
+  "exclude",
+  "isolatePerWorktree",
+  "linkOrInstallFromLockfile",
+  "syncFromMain",
+]
+
+/** Runnable-count summary for one profile command section. */
+pub struct EnvironmentDoctorCommandSummary {
+  total: int
+  runnable: int
+}
+
+/** The complete validation report for a profile document. */
+pub struct EnvironmentDoctorReport {
+  profilePath: string
+  profileExists: bool
+  source: string
+  valid: bool
+  schemaVersion: int?
+  setupCommands: EnvironmentDoctorCommandSummary
+  testCommands: EnvironmentDoctorCommandSummary
+  serviceCommands: EnvironmentDoctorCommandSummary
+  artifactPolicies: int
+  concurrencyGuards: int
+  issues: list<string>
+}
+
+/** A doctor inspection never exposes an unvalidated saved JSON object. */
+pub struct EnvironmentDoctorInspection {
+  report: EnvironmentDoctorReport
+  profile: EnvironmentProfile
+  usingDetectedFallback: bool
+}
+
+fn env_doctor_is_nonempty_string(value: any) -> bool {
+  if type_of(value) != "string" {
+    return false
+  }
+  return value.trim() != ""
+}
+
+/** Project a trusted typed profile or an untrusted JSON object onto one validator input. */
+fn env_doctor_profile_object(profile: any) -> any? {
+  if type_of(profile) == "dict" {
+    return profile
+  }
+  if profile == nil {
+    return nil
+  }
+  const parsed = try {
+    json_parse(json_stringify(profile))
+  }
+  if !is_ok(parsed) {
+    return nil
+  }
+  const value = unwrap(parsed)
+  return type_of(value) == "dict" ? value : nil
+}
+
+/** Mirror of Rust `require_non_empty_string`: a non-blank string or an issue. */
+fn env_doctor_require_non_empty(value: any, path: string) -> list<string> {
+  if env_doctor_is_nonempty_string(value) {
+    return []
+  }
+  return ["${path} must be a non-empty string."]
+}
+
+fn env_doctor_require_string_array(value: any, key: string) -> list<string> {
+  if type_of(value) != "list" {
+    return ["${key} must be an array."]
+  }
+  let issues: list<string> = []
+  let index: int = 0
+  for item in value {
+    if type_of(item) != "string" {
+      issues = issues + ["${key}[${index}] must be a string."]
+    }
+    index = index + 1
+  }
+  return issues
+}
+
+fn env_doctor_validate_environment(value: any, path: string) -> list<string> {
+  if type_of(value) != "dict" {
+    return ["${path} must be an object."]
+  }
+  let issues: list<string> = []
+  for entry_key in keys(value) {
+    if type_of(value?.[entry_key]) != "string" {
+      issues = issues + ["${path}.${entry_key} must be a string."]
+    }
+  }
+  return issues
+}
+
+fn env_doctor_validate_command(command: any, path: string) -> list<string> {
+  if type_of(command) != "dict" {
+    return ["${path} must be an object."]
+  }
+  let issues: list<string> = []
+  for field in ["id", "label", "command", "workingDirectory", "reason"] {
+    issues = issues + env_doctor_require_non_empty(command?.[field], "${path}.${field}")
+  }
+  issues = issues + env_doctor_validate_environment(command?.environment, "${path}.environment")
+  return issues
+}
+
+fn env_doctor_validate_command_array(value: any, key: string) -> list<string> {
+  if type_of(value) != "list" {
+    return ["${key} must be an array."]
+  }
+  let issues: list<string> = []
+  let index: int = 0
+  for command in value {
+    issues = issues + env_doctor_validate_command(command, "${key}[${index}]")
+    index = index + 1
+  }
+  return issues
+}
+
+fn env_doctor_validate_artifact_policy(policy: any, path: string) -> list<string> {
+  if type_of(policy) != "dict" {
+    return ["${path} must be an object."]
+  }
+  let issues: list<string> = []
+  issues = issues + env_doctor_require_non_empty(policy?.path, "${path}.path")
+  issues = issues + env_doctor_require_non_empty(policy?.reason, "${path}.reason")
+  const strategy = policy?.strategy
+  if type_of(strategy) != "string" {
+    issues = issues + ["${path}.strategy must be a string."]
+  } else if !contains(ENV_DOCTOR_ARTIFACT_STRATEGIES, strategy) {
+    issues = issues + ["${path}.strategy has unknown value ${strategy}."]
+  }
+  const cache_path = policy?.cachePath
+  if cache_path != nil && type_of(cache_path) != "string" {
+    issues = issues + ["${path}.cachePath must be a string when present."]
+  }
+  return issues
+}
+
+fn env_doctor_validate_artifact_policy_array(value: any, key: string) -> list<string> {
+  if type_of(value) != "list" {
+    return ["${key} must be an array."]
+  }
+  let issues: list<string> = []
+  let index: int = 0
+  for policy in value {
+    issues = issues + env_doctor_validate_artifact_policy(policy, "${key}[${index}]")
+    index = index + 1
+  }
+  return issues
+}
+
+fn env_doctor_validate_concurrency_guard_array(value: any, key: string) -> list<string> {
+  if type_of(value) != "list" {
+    return ["${key} must be an array."]
+  }
+  let issues: list<string> = []
+  let index: int = 0
+  for guard_policy in value {
+    const path = "${key}[${index}]"
+    if type_of(guard_policy) != "dict" {
+      issues = issues + ["${path} must be an object."]
+    } else {
+      for field in ["system", "scope", "policy"] {
+        issues = issues + env_doctor_require_non_empty(guard_policy?.[field], "${path}.${field}")
+      }
+      issues = issues
+        + env_doctor_validate_environment(guard_policy?.environment, "${path}.environment")
+    }
+    index = index + 1
+  }
+  return issues
+}
+
+/**
+ * Full profile-contract validation. Superset of both native twins; returns the
+ * list of human-readable issue strings (empty when the profile is valid).
+ */
+pub fn env_doctor_validate(profile: any) -> list<string> {
+  const document = env_doctor_profile_object(profile)
+  if document == nil {
+    return ["profile must be a JSON object."]
+  }
+  let issues: list<string> = []
+  const schema_version = document?.schemaVersion
+  if type_of(schema_version) == "int" {
+    if schema_version != ENV_DOCTOR_SCHEMA_VERSION {
+      issues = issues + ["schemaVersion must be 1, got ${schema_version}."]
+    }
+  } else {
+    issues = issues + ["schemaVersion must be an integer."]
+  }
+  for key in [
+    "packageManagers",
+    "runtimes",
+    "conventionFiles",
+    "lockFiles",
+    "containerRequirements",
+  ] {
+    issues = issues + env_doctor_require_string_array(document?.[key], key)
+  }
+  issues = issues + env_doctor_validate_command_array(document?.setupCommands, "setupCommands")
+  issues = issues + env_doctor_validate_command_array(document?.testCommands, "testCommands")
+  issues = issues + env_doctor_validate_command_array(document?.serviceCommands, "serviceCommands")
+  issues = issues + env_doctor_validate_command_array(document?.checkCommands, "checkCommands")
+  issues = issues
+    + env_doctor_validate_artifact_policy_array(document?.artifactPolicies, "artifactPolicies")
+  issues = issues
+    + env_doctor_validate_concurrency_guard_array(document?.concurrencyGuards, "concurrencyGuards")
+  const mcp_policy = document?.mcpConfigPolicy
+  if mcp_policy != nil {
+    issues = issues + env_doctor_validate_artifact_policy(mcp_policy, "mcpConfigPolicy")
+  }
+  return issues
+}
+
+fn env_doctor_command_summary(value: any) -> EnvironmentDoctorCommandSummary {
+  if type_of(value) != "list" {
+    return EnvironmentDoctorCommandSummary {total: 0, runnable: 0}
+  }
+  let runnable: int = 0
+  for entry in value {
+    const command = if type_of(entry) == "dict" {
+      entry?.command
+    } else {
+      nil
+    }
+    if env_doctor_is_nonempty_string(command) {
+      runnable = runnable + 1
+    }
+  }
+  return EnvironmentDoctorCommandSummary {total: len(value), runnable: runnable}
+}
+
+fn env_doctor_count_array(value: any) -> int {
+  if type_of(value) != "list" {
+    return 0
+  }
+  return len(value)
+}
+
+/**
+ * Assemble the doctor report for a (possibly nil) profile. `extra_issues` are
+ * prepended (e.g. a parse failure); when `profile` is nil only those apply and
+ * the command/policy summaries stay zero (matches the native twins' behavior
+ * on an unparseable saved profile).
+ */
+pub fn env_doctor_report_for(
+  profile: any,
+  profile_path: string,
+  source: string,
+  profile_exists: bool,
+  extra_issues: list<string>,
+) -> EnvironmentDoctorReport {
+  const document = env_doctor_profile_object(profile)
+  const validation = if document != nil {
+    env_doctor_validate(document)
+  } else {
+    []
+  }
+  const issues = extra_issues + validation
+  const schema_version = if type_of(document?.schemaVersion) == "int" {
+    document?.schemaVersion
+  } else {
+    nil
+  }
+  return EnvironmentDoctorReport {
+    profilePath: profile_path,
+    profileExists: profile_exists,
+    source: source,
+    valid: len(issues) == 0,
+    schemaVersion: schema_version,
+    setupCommands: env_doctor_command_summary(document?.setupCommands),
+    testCommands: env_doctor_command_summary(document?.testCommands),
+    serviceCommands: env_doctor_command_summary(document?.serviceCommands),
+    artifactPolicies: env_doctor_count_array(document?.artifactPolicies),
+    concurrencyGuards: env_doctor_count_array(document?.concurrencyGuards),
+    issues: issues,
+  }
+}
+
+fn env_doctor_read_saved_profile(fs: HarnessFs, path: string) -> unknown? {
+  const raw = try {
+    fs.read_text(path)
+  } catch {
+    ""
+  }
+  if !raw {
+    return nil
+  }
+  const parsed = try {
+    json_parse(raw)
+  }
+  if !is_ok(parsed) {
+    return nil
+  }
+  const value = unwrap(parsed)
+  if type_of(value) != "dict" {
+    return nil
+  }
+  return value
+}
+
+/**
+ * Validate one untrusted profile document and return only a closed profile to
+ * consumers. Invalid documents retain their exact issues in the report while
+ * the derived profile becomes the usable product fact.
+ */
+pub fn env_doctor_inspect_profile(
+  fs: HarnessFs,
+  root: string,
+  profile_document: any,
+  profile_path: string,
+  source: string,
+  profile_exists: bool,
+) -> EnvironmentDoctorInspection {
+  const report = env_doctor_report_for(profile_document, profile_path, source, profile_exists, [])
+  const profile = env_profile_from_value(profile_document)
+  if report.valid && profile != nil {
+    return EnvironmentDoctorInspection {
+      report: report,
+      profile: profile,
+      usingDetectedFallback: false,
+    }
+  }
+  return EnvironmentDoctorInspection {
+    report: report,
+    profile: env_profile_build(fs, root),
+    usingDetectedFallback: true,
+  }
+}
+
+/**
+ * Disk-mode inspection. Reads `.burin/environment-profile.json` when present
+ * (validating the saved profile); on a parse failure it substitutes the
+ * derived profile and flags `usingDetectedFallback`. With no saved profile it
+ * validates the derived profile under the "detected project markers" source.
+ */
+pub fn env_doctor_inspect(fs: HarnessFs, root: string) -> EnvironmentDoctorInspection {
+  const path = env_profile_file_path(root)
+  const exists = try {
+    fs.exists(path)
+  } catch {
+    false
+  }
+  if exists {
+    const saved = env_doctor_read_saved_profile(fs, path)
+    if saved != nil {
+      return env_doctor_inspect_profile(fs, root, saved, path, ENV_DOCTOR_SAVED_SOURCE, true)
+    }
+    const derived = env_profile_build(fs, root)
+    const report = env_doctor_report_for(
+      nil,
+      path,
+      ENV_DOCTOR_SAVED_SOURCE,
+      true,
+      ["failed to load ${path}: not a valid environment profile document."],
+    )
+    return EnvironmentDoctorInspection {
+      report: report,
+      profile: derived,
+      usingDetectedFallback: true,
+    }
+  }
+  const derived = env_profile_build(fs, root)
+  return EnvironmentDoctorInspection {
+    report: env_doctor_report_for(derived, path, ENV_DOCTOR_DETECTED_SOURCE, false, []),
+    profile: derived,
+    usingDetectedFallback: false,
+  }
+}

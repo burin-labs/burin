@@ -1,0 +1,66 @@
+import {
+  ReviewDiffCoverage,
+  ReviewDiffInput,
+  review_diff_coverage,
+  review_diff_delivery_complete,
+  review_diff_merge_coverage,
+} from "./review-diff-completeness"
+
+const PROGRESS_KEY = "burin.review.diff-progress"
+
+type ReviewDiffProgress = {session: string, delivery: ReviewDiffCoverage}
+
+pub fn reset_review_diff_progress(runtime: HarnessRuntime) -> nil {
+  runtime.store_set(PROGRESS_KEY, nil)
+}
+
+fn delivery_for_session(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  input: ReviewDiffInput,
+  session: string,
+) -> ReviewDiffCoverage {
+  const current = review_diff_coverage(
+    input,
+    session ? harness.agent.session_messages(session) : [],
+  )
+  const saved = schema_parse(harness.runtime.store_get(PROGRESS_KEY), schema_of(ReviewDiffProgress))
+  if !session || is_err(saved) || unwrap(saved).session != session {
+    return current
+  }
+  return review_diff_merge_coverage(input, [current, unwrap(saved).delivery])
+}
+
+/** Chat history may shrink; successful delivery remains a fact of this review. */
+pub fn record_review_diff_progress(harness: Harness, input: ReviewDiffInput, info: dict) -> nil {
+  const session = to_string(info?.session_id ?? "")
+  if !session {
+    return
+  }
+  const progress: ReviewDiffProgress = {
+    session: session,
+    delivery: delivery_for_session(pick(harness, ["agent", "runtime"]), input, session),
+  }
+  harness.runtime.store_set(PROGRESS_KEY, progress)
+}
+
+pub fn review_diff_progress(harness: Harness, input: ReviewDiffInput) -> ReviewDiffCoverage {
+  const session = harness.agent != nil ? to_string(harness.agent.current_id() ?? "") : ""
+  return delivery_for_session(pick(harness, ["agent", "runtime"]), input, session)
+}
+
+/** Keep current read counts visible when older chat rows are removed. */
+pub fn review_diff_progress_feedback(
+  delivery: ReviewDiffCoverage,
+  reads_dispatched: bool = false,
+) -> string {
+  const next = if reads_dispatched {
+    "Inspect the returned patch ranges. They count as delivered only after your next turn receives them."
+  } else if review_diff_delivery_complete(delivery) {
+    "All patch bytes have been read. Re-read only a specific range needed to check a finding, not the whole patch. Finish the remaining checks and call emit_review."
+  } else if delivery.pendingBytes == nil {
+    "Whole patch availability is unknown. Do not treat missing measurements as a complete read."
+  } else {
+    "Use read_review_diff for the missingRanges shown here. Already delivered ranges do not need another delivery pass."
+  }
+  return "Current patch read progress: ${json_stringify(delivery)}\n${next}"
+}

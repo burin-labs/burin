@@ -1,0 +1,104 @@
+pub import {
+  burin_tool_name_is_file_read_alias,
+  burin_tool_name_is_folder_tree_alias,
+  canonical_burin_edit_action_name,
+  canonical_burin_tool_name,
+  edit_action_tool_name_aliases,
+  strip_burin_tool_namespace,
+} from "../tool-contracts/names"
+import { agent_tool_names } from "./surface-names"
+
+/**
+ * Common single-word tool names that are ALSO ordinary English verbs/nouns
+ * used constantly in prose that has nothing to do with tool-calling
+ * ("you can **run** these yourself", "the **git** history shows...",
+ * "let me **create** a plan first"). Excluded from
+ * `unfinished_tool_intent_name_tokens` because they carry no discriminating
+ * power as a BARE word — unlike `exact_patch`/`replace_body`/`scaffold`/
+ * `dashboard_get_state`, which are distinctive jargon identifiers vanishingly
+ * unlikely to appear in prose unrelated to an actual tool call. This is a
+ * property of the TOKEN itself (generic word vs. distinctive identifier),
+ * not a per-phrasing needle list, so it does not reopen the whack-a-mole
+ * problem this helper replaces (see `unfinished_tool_intent_name_tokens`'s
+ * callers: `looks_like_unfinished_tool_intent` in
+ * `runtime/unfinished-tool-intent.harn` and
+ * `looks_like_unparsed_tool_attempt` in `runtime/planner-feedback.harn`).
+ */
+pub fn unfinished_tool_intent_common_word_tokens() -> list {
+  return ["run", "verify", "git", "look", "create"]
+}
+
+/**
+ * Canonical tool + edit-action identifiers a turn can name while describing
+ * (rather than emitting) a call. Built from the same registries the tool
+ * contract and edit dispatcher already treat as authoritative
+ * (`agent_tool_names()`, `edit_action_tool_name_aliases()`), minus the
+ * common-English-word tokens above, so a new tool or edit action is covered
+ * automatically with no edit at either call site.
+ */
+pub fn unfinished_tool_intent_name_tokens(harness: Harness) -> list {
+  const common_words = unfinished_tool_intent_common_word_tokens()
+  return unique((agent_tool_names(harness) ?? []) + edit_action_tool_name_aliases()).filter(
+    { name -> !common_words.contains(name ?? "") },
+  )
+    .to_list()
+}
+
+/**
+ * Common-word identifiers are intent evidence only when the model renders
+ * them as code or call syntax. Bound the vocabulary to the live tool/edit
+ * registries so quoted ordinary prose cannot invent a capability.
+ */
+fn text_structurally_names_common_tool(harness: Harness, text: string) -> bool {
+  const known = unique((agent_tool_names(harness) ?? []) + edit_action_tool_name_aliases())
+  for token in unfinished_tool_intent_common_word_tokens() {
+    if !known.contains(token) {
+      continue
+    }
+    if text.contains("`${token}`")
+      || text.contains("\"${token}\"")
+      || text.contains("'${token}'") {
+      return true
+    }
+    if regex_match("(?m)(^|[^A-Za-z0-9_])${token}\\s*\\(", text) != nil {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Word-boundary match for a literal tool/action identifier (case-sensitive:
+ * these are code tokens, not prose). Tool/action names are always plain
+ * `[a-z_]+` identifiers (see `agent_tool_names()`/`edit_action_tool_name_aliases()`),
+ * so no regex-metacharacter escaping is needed for this fixed vocabulary.
+ */
+pub fn text_names_tool_token(text: string, token: string) -> bool {
+  guard token else {
+    return false
+  }
+  // `r"..."` raw strings do not interpolate, so the word-boundary pattern is
+  // built from an interpolated (non-raw) string literal instead.
+  return regex_match("\\b${token}\\b", text) != nil
+}
+
+/**
+ * True when `text` names an actual tool or edit-action IDENTIFIER from the
+ * live tool contract (`edit`, `exact_patch`, `scaffold`, ...). Distinctive
+ * identifiers match as bare code tokens. Ordinary words such as `run` and
+ * `look` require quoting, backticks, or a call opener, preserving precision
+ * without an English phrase list. `pub` so both unfinished-intent consumers
+ * share one registry-backed vocabulary and one matching rule.
+ */
+pub fn text_names_known_tool(harness: Harness, text: string) -> bool {
+  const trimmed = to_string(text ?? "")
+  guard trimmed else {
+    return false
+  }
+  for token in unfinished_tool_intent_name_tokens(harness) {
+    if text_names_tool_token(trimmed, token) {
+      return true
+    }
+  }
+  return text_structurally_names_common_tool(harness, trimmed)
+}

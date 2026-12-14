@@ -1,0 +1,82 @@
+import {
+  ATLAS_FOCUS_MEDIA_TYPE,
+  PROTOTYPE_REQUEST_MEDIA_TYPE,
+  SKETCH_MEDIA_TYPE,
+  expand_typed_attachments,
+} from "../../pipelines/lib/runtime/prompt-attachments"
+
+/**
+ * A host sends a sketch as data (an embedded resource that harn-serve
+ * normalizes to a text block keeping `media_type`); the reading brief comes
+ * from the pipeline's prompt asset, placed before the sketch, exactly once.
+ */
+pipeline test_sketch_attachment_gets_the_reading_brief(harness: Harness) {
+  const summary = {type: "text", text: "Sketch from iPad · 1 page · 3 strokes"}
+  const page = {type: "image", mimeType: "image/png", data: "AAAA"}
+  const sketch = {
+    type: "text",
+    text:
+      "Embedded resource: burin-sketch://s1\nMIME type: application/vnd.burin.sketch+json\n\n{}",
+    uri: "burin-sketch://s1",
+    media_type: SKETCH_MEDIA_TYPE,
+  }
+  const result = expand_typed_attachments(harness.fs, [summary, page, sketch, sketch])
+  assert_eq(len(result), 5, "one brief is added, nothing is dropped")
+  assert_eq(result[2].type, "text")
+  assert_eq(
+    result[2]._meta.burinAttachmentBrief,
+    true,
+    "generated policy is not authored turn content",
+  )
+  assert_eq(
+    result[2].text,
+    harness.fs.render_prompt("@prompts/companion/sketch-brief.harn.prompt", {}),
+  )
+  assert_eq(result[3].media_type, SKETCH_MEDIA_TYPE)
+  assert_eq(result[1].type, "image", "page images keep their place")
+}
+
+/**
+ * Each attachment kind gets its own brief, once, before its first block; a
+ * second kind in the same prompt is not read with the first kind's brief.
+ */
+pipeline test_each_attachment_kind_gets_its_own_brief(harness: Harness) {
+  const sketch = {type: "text", text: "{}", media_type: SKETCH_MEDIA_TYPE}
+  const focus = {type: "text", text: "{}", media_type: ATLAS_FOCUS_MEDIA_TYPE}
+  const result = expand_typed_attachments(harness.fs, [sketch, focus, focus])
+  assert_eq(len(result), 5, "two briefs, nothing dropped")
+  assert_eq(
+    result[0].text,
+    harness.fs.render_prompt("@prompts/companion/sketch-brief.harn.prompt", {}),
+  )
+  assert_eq(result[1].media_type, SKETCH_MEDIA_TYPE)
+  assert(result[2].text.contains("atlas selection"), "atlas brief before the first focus")
+  assert_eq(result[3].media_type, ATLAS_FOCUS_MEDIA_TYPE)
+  assert_eq(result[4].media_type, ATLAS_FOCUS_MEDIA_TYPE)
+}
+
+/**
+ * A prototype request is a drawing too, but it is read as a UI to build, not
+ * as an architecture to plan: it gets the prototype brief, never the sketch
+ * brief that forbids edits until a plan is approved.
+ */
+pipeline test_prototype_request_gets_the_build_brief(harness: Harness) {
+  const request = {type: "text", text: "{}", media_type: PROTOTYPE_REQUEST_MEDIA_TYPE}
+  const result = expand_typed_attachments(harness.fs, [request])
+  assert_eq(len(result), 2, "one brief, nothing dropped")
+  assert(result[0].text.contains("self-contained HTML"), "the build brief precedes the request")
+  assert_eq(
+    result[0].text,
+    harness.fs.render_prompt("@prompts/companion/prototype-brief.harn.prompt", {}),
+  )
+  assert_eq(result[1].media_type, PROTOTYPE_REQUEST_MEDIA_TYPE)
+}
+
+pipeline test_plain_prompt_content_passes_through(harness: Harness) {
+  const content = [
+    {type: "text", text: "describe the attached image"},
+    {type: "image", mimeType: "image/png", data: "AAAA"},
+  ]
+  assert_eq(expand_typed_attachments(harness.fs, content), content)
+  assert_eq(expand_typed_attachments(harness.fs, nil), nil)
+}

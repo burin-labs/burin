@@ -1,0 +1,162 @@
+import { preferred_framework_output } from "../../pipelines/lib/host/test-framework-output"
+// tests/test_framework_parser_catalog_cache.harn
+//
+// Pins the `framework_parser_catalog` cache (bc#5574).
+//
+// That list is derived entirely from static catalogs, but it was rebuilt on EVERY call
+// at ~78ms, including once per `preferred_framework_output` — the classifier the
+// completion gate reaches for every `run`/`verify` body. It was ~42% of the cost of
+// classifying test output, on the per-turn critical path.
+//
+// Correctness and the cache are pinned separately: equality alone cannot detect a lost
+// cache (an uncached implementation returns an equal list), so the timing guard below is
+// what actually fails if the cache is removed.
+import {
+  catalog_parse_descriptor,
+  framework_parser_catalog,
+} from "../../pipelines/lib/lang/catalog"
+
+/** A body no framework parser recognizes, which is the worst case: all parsers run. */
+fn unrecognized_body(tag: string) -> string {
+  return "Command succeeded (exit 0): make check ${tag}\nsome unrecognized build chatter\nnothing a runner would emit"
+}
+
+/**
+ * The cache must actually be in effect.
+ *
+ * Repeated calls are ~0ms cached and ~78ms uncached, so 50 calls is roughly 3.9s of work
+ * without the cache. The 1500ms ceiling sits far below that and far above any plausible
+ * cost for 50 cached returns, so this separates the two implementations without being
+ * sensitive to machine speed or CI load.
+ */
+pipeline test_parser_catalog_rebuild_is_not_paid_per_call(harness: Harness) {
+  const _ = framework_parser_catalog(harness)
+  const started = harness.clock.now_ms()
+  let calls = 0
+  for _i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] {
+    for _j in [1, 2, 3, 4, 5] {
+      const entries = framework_parser_catalog(harness)
+      assert(len(entries) > 0, "every cached read must return the catalog")
+      calls = calls + 1
+    }
+  }
+  const elapsed = harness.clock.now_ms() - started
+  assert_eq(calls, 50, "the guard must make 50 catalog reads")
+  assert(
+    elapsed < 1500,
+    "50 cached catalog reads took ${to_string(elapsed)}ms; an uncached rebuild is ~78ms each, so the cache is not in effect",
+  )
+}
+
+/**
+ * The end-to-end classifier stays correct on output no parser recognizes — the path that
+ * pays for every framework — and each distinct body is still classified independently.
+ */
+pipeline test_unrecognized_output_still_classifies_per_body(harness: Harness) {
+  assert_eq(preferred_framework_output(harness, unrecognized_body("a"), 0), nil)
+  assert_eq(preferred_framework_output(harness, unrecognized_body("b"), 0), nil)
+  const executed = preferred_framework_output(harness, "===== 3 passed in 0.12s =====", 0)
+  assert(executed != nil, "a recognizable body must still parse after the catalog is cached")
+  assert_eq(executed.total, 3, "counts must survive the cached catalog")
+  assert_eq(executed.passed, 3)
+}
+
+/** Return the ordered `kind` values of a framework's parse formats. */
+fn descriptor_format_kinds(harness: Harness, framework: string) -> list {
+  return (catalog_parse_descriptor(harness, framework)?.formats ?? []).map(
+    { f -> to_string(f?.kind ?? "") },
+  )
+}
+
+/**
+ * `catalog_parse_descriptor` must answer from the prebuilt index, not a per-call scan.
+ *
+ * It used to walk every language profile and re-normalize all 30 catalogued parser names
+ * on EVERY call at ~7-10ms, and `preferred_framework_output` calls it once per catalogued
+ * framework — 29 times for a body no parser recognizes. That was the whole cost of
+ * classifying a `verify` body on the completion gate's per-turn path; the regex matching
+ * it exists to do was ~2ms for the entire 29-framework sweep.
+ *
+ * 400 lookups are ~44ms indexed (measured) and ~2.8-4.0s scanned, so the 1200ms ceiling
+ * sits far above any plausible indexed cost and far below the scanning floor. Equality
+ * alone cannot catch a lost index — a rescanning implementation returns an equal
+ * descriptor — so this timing guard is what fails if the index is removed.
+ */
+pipeline test_parse_descriptor_lookup_is_not_a_per_call_scan(harness: Harness) {
+  const _ = catalog_parse_descriptor(harness, "pytest")
+  const started = harness.clock.now_ms()
+  let calls = 0
+  for _i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] {
+    for _j in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] {
+      for name in ["pytest", "jest", "definitely-not-a-framework", "go-test"] {
+        const _ = catalog_parse_descriptor(harness, name)
+        calls = calls + 1
+      }
+    }
+  }
+  const elapsed = harness.clock.now_ms() - started
+  assert_eq(calls, 400, "the guard must make 400 descriptor lookups")
+  assert(
+    elapsed < 1200,
+    "400 descriptor lookups took ${to_string(elapsed)}ms; a per-call catalog scan is ~7-10ms each, so the index is not in effect",
+  )
+}
+
+/**
+ * Grouping the descriptors once must not reorder them.
+ *
+ * `framework_parse_output` returns on the FIRST format that parses, so `formats` order
+ * decides which parser wins and therefore what verdict the completion gate sees. The
+ * index merges profile entries in the same order the per-call scan used and applies the
+ * static fallback table last; these sequences pin that, including the duplicate entries
+ * the merge legitimately produces when several profiles contribute the same parser.
+ */
+pipeline test_parse_descriptor_format_order_is_preserved(harness: Harness) {
+  assert_eq(
+    descriptor_format_kinds(harness, "go-test"),
+    ["structured_json", "unstructured", "structured_json", "unstructured", "unstructured"],
+    "go-test format order decides which parser claims a body first",
+  )
+  assert_eq(
+    descriptor_format_kinds(harness, "cargo"),
+    ["structured_json", "unstructured", "structured_json", "unstructured"],
+    "cargo format order must survive the grouping",
+  )
+  assert_eq(
+    descriptor_format_kinds(harness, "go-test"),
+    descriptor_format_kinds(harness, "go test"),
+    "an alias must resolve to the same descriptor as its canonical name",
+  )
+}
+
+/**
+ * The verdicts the gate consumes, pinned end to end.
+ *
+ * These are the outputs the completion gate branches on, so they are the behavior a perf
+ * change must not move: a passing body, a failing body, a genuine zero, and a body no
+ * parser recognizes each have to keep their exact classification.
+ */
+pipeline test_parse_descriptor_index_preserves_verdicts(harness: Harness) {
+  const passed = preferred_framework_output(
+    harness,
+    "test result: ok. 12 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out",
+    0,
+  )
+  assert_eq(to_string(passed?.status ?? ""), "passed")
+  assert_eq(to_int(passed?.total), 13)
+  assert_eq(to_int(passed?.passed), 12)
+  assert_eq(to_int(passed?.skipped), 1)
+  const failed = preferred_framework_output(harness, "Tests:       1 failed, 4 passed, 5 total", 0)
+  assert_eq(to_string(failed?.status ?? ""), "failed")
+  assert_eq(to_int(failed?.total), 5)
+  assert_eq(to_int(failed?.failed), 1)
+  const zero = preferred_framework_output(harness, "0 passed, 0 failed", 0)
+  assert(zero != nil, "a genuine zero-count body must still parse")
+  assert_eq(zero.status, "unknown")
+  assert_eq(zero.total, 0)
+  assert_eq(
+    preferred_framework_output(harness, "BUILD FAILED\nerror: could not compile", 0),
+    nil,
+    "a build failure no test parser recognizes must stay unclassified",
+  )
+}

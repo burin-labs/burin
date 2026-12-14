@@ -1,0 +1,352 @@
+import { session_store_append } from "std/session-store"
+// tests/test_prompt_librarian.harn — Burin-side prompt librarian
+// integration tests (#241).
+//
+// The k-means clustering, prefix extraction, scoring, and proposal
+// shape are exercised by Harn's own conformance suite for
+// `std/prompt_library`. The Burin-side logic that needs coverage is:
+//
+//   1. `build_prompt_librarian_block(session_id, message)` reads accepted
+//      fragments from Harn session-store JSONL, ranks them with
+//      `std/prompt_library`, and writes compatible session binding /
+//      injection telemetry state.
+//   2. Prompt-librarian review/utility operations mutate the same
+//      session-store logs in Swift-compatible camelCase while exposing the
+//      existing snake_case CLI envelopes.
+import { with_scenario, with_temp_dir } from "std/testing"
+import {
+  prompt_librarian_accept,
+  prompt_librarian_evict_below_floor,
+  prompt_librarian_export_jsonl,
+  prompt_librarian_harvested_conversations,
+  prompt_librarian_library,
+  prompt_librarian_library_path,
+  prompt_librarian_list_pending,
+  prompt_librarian_record_override,
+  prompt_librarian_reject,
+  prompt_librarian_replace_pending,
+  prompt_librarian_set_opted_out,
+  prompt_librarian_state,
+  prompt_librarian_stats,
+  prompt_librarian_tenant_id,
+  prompt_librarian_wipe,
+} from "../../pipelines/lib/context/prompt-librarian-store"
+import { build_prompt_librarian_block } from "../../pipelines/lib/context/prompt_librarian"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+
+fn write_prompt_librarian_event(
+  agent: HarnessAgent,
+  root: string,
+  kind: string,
+  payload: dict,
+) -> nil {
+  session_store_append(
+    agent,
+    "burin.agent_context.prompt_librarian.${kind}",
+    payload,
+    {root: root, kind_type: "LibrarianEntry", tags: ["agent_context", "prompt_librarian", kind]},
+  )
+  return nil
+}
+
+pipeline test_prompt_librarian_block_skips_empty_message(harness: Harness) {
+  const block = build_prompt_librarian_block(harness, "session-empty", "")
+  assert(
+    block == "",
+    "empty user message must short-circuit before reading the session store so cold conversations don't drag in stale prefixes",
+  )
+}
+
+pipeline test_prompt_librarian_block_reads_session_store_and_caches_per_session(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_prompt_librarian_event(
+        harness.agent,
+        root,
+        "library",
+        {
+          operation: "replace",
+          records: [
+            {
+              id: "rust-tests",
+              title: "Rust tests",
+              body: "rust nextest sccache monorepo",
+              tags: ["rust", "testing"],
+              provenance: "manual",
+              status: "accepted",
+              support: 3,
+            },
+            {
+              id: "swift-app",
+              title: "Swift app conventions",
+              body: "swift swiftpm xcode build",
+              tags: ["swift"],
+              provenance: "manual",
+              status: "accepted",
+            },
+          ],
+        },
+      )
+      with_scenario(
+        harness,
+        {capabilities: [{capability: "workspace", method: "project_root", result: root}]},
+        { _ ->
+          const first = build_prompt_librarian_block(
+            harness,
+            "session-1",
+            "Help me speed up nextest in the rust monorepo",
+          )
+          const second = build_prompt_librarian_block(
+            harness,
+            "session-1",
+            "Now tweak the swift xcode build",
+          )
+          assert(
+            first.contains("<prompt_librarian fragment_id=\"rust-tests\" provenance=\"manual\">"),
+            "block must carry the <prompt_librarian> envelope so transcript renderers can locate it: ${first}",
+          )
+          assert(
+            first.contains("📚 Injected from 3 related past conversations"),
+            "provenance chip must be rendered from support/members metadata: ${first}",
+          )
+          assert(
+            first.contains("rust nextest sccache monorepo"),
+            "canonical body must arrive unchanged for provider-side cache reuse: ${first}",
+          )
+          assert(
+            second.contains("rust nextest sccache monorepo"),
+            "same session must keep the first matched fragment even after a topic pivot: ${second}",
+          )
+          const state = prompt_librarian_state(harness, root)
+          const session_fragments = state?.sessionFragments ?? {}
+          const utility = state?.utility ?? {}
+          assert(
+            session_fragments["session-1"] == "rust-tests",
+            "session binding must be persisted in Harn session-store state: ${to_string(state)}",
+          )
+          assert(
+            to_int(utility["rust-tests"]?.injectionCount ?? 0) == 2,
+            "injection telemetry must increment in compatible state: ${to_string(state)}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_prompt_librarian_store_empty_defaults(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      assert(prompt_librarian_tenant_id(harness, "") == "", "blank roots must not mint tenant ids")
+      assert(
+        prompt_librarian_tenant_id(harness, root).starts_with("burin-"),
+        "tenant id must use the Burin prefix",
+      )
+      assert(
+        prompt_librarian_library_path(harness, root) == "",
+        "missing library log must surface as an empty path",
+      )
+      assert(
+        len(prompt_librarian_harvested_conversations(harness, root)) == 0,
+        "fresh repos have no harvested input",
+      )
+      const pending = prompt_librarian_list_pending(harness, root, "2026-05-17T00:00:00Z")
+      assert(len(pending?.proposals ?? []) == 0, "fresh repos have no pending proposals")
+      assert(
+        pending?.generated_at == "2026-05-17T00:00:00Z",
+        "fresh pending state carries the caller timestamp",
+      )
+      const evict = prompt_librarian_evict_below_floor(harness, root)
+      assert(to_int(evict?.evicted_count ?? -1) == 0, "empty catalogs evict nothing")
+      return nil
+    },
+  )
+}
+
+pipeline test_prompt_librarian_store_review_queue_round_trips(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const replaced = prompt_librarian_replace_pending(
+        harness,
+        [
+          {
+            id: "frag-1",
+            title: "Test fragment",
+            body: "Repeated prefix.",
+            support: 4,
+            tokens_saved: 120,
+            monthly_savings_usd: 0.0432,
+            status: "pending_review",
+          },
+          {id: "", body: "ignored"},
+        ],
+        root,
+        "2026-05-17T00:00:00Z",
+      )
+      assert(
+        to_int(replaced?.replaced ?? 0) == 1,
+        "replace_pending must ignore malformed proposals",
+      )
+      const pending = prompt_librarian_list_pending(harness, root)
+      assert(pending?.generated_at == "2026-05-17T00:00:00Z", "generated_at must round-trip")
+      assert(len(pending?.proposals ?? []) == 1, "one proposal should be pending")
+      assert(
+        pending?.proposals[0]?.token_budget > 0,
+        "token_budget must be materialized for Swift parity",
+      )
+      assert(
+        pending?.proposals[0]?.tokens_saved == 120,
+        "tokens_saved must stay in the public envelope",
+      )
+      const accepted = prompt_librarian_accept(harness, "frag-1", root)
+      assert(accepted?.accepted, "accept must succeed")
+      assert(accepted?.fragment?.status == "accepted", "accept must promote status")
+      assert(
+        len(prompt_librarian_list_pending(harness, root)?.proposals ?? []) == 0,
+        "accepted proposals leave pending",
+      )
+      assert(
+        prompt_librarian_library(harness, root)[0]?.id == "frag-1",
+        "accepted fragment enters the library",
+      )
+      const missing = prompt_librarian_accept(harness, "frag-1", root)
+      assert(missing?.is_error, "accepting a non-pending proposal must fail")
+      assert(
+        to_string(missing?.error ?? "").contains("Pending proposal 'frag-1' not found"),
+        "missing proposal error must stay user-readable: ${to_string(missing)}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_prompt_librarian_store_reject_opt_out_and_harvested_projection(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_prompt_librarian_event(
+        harness.agent,
+        root,
+        "harvested",
+        {
+          operation: "replace",
+          records: [
+            {
+              id: "late",
+              tenantID: prompt_librarian_tenant_id(harness, root),
+              text: "late",
+              capturedAt: "2026-05-17T01:00:00Z",
+            },
+            {
+              id: "early",
+              tenantID: prompt_librarian_tenant_id(harness, root),
+              text: "early",
+              capturedAt: "2026-05-17T00:00:00Z",
+            },
+          ],
+        },
+      )
+      const harvested = prompt_librarian_harvested_conversations(harness, root)
+      assert(harvested[0]?.id == "early", "harvested records must sort by captured_at")
+      assert(
+        harvested[0]?.tenant_id
+          == prompt_librarian_tenant_id(harness, root),
+        "tenantID must become tenant_id",
+      )
+      prompt_librarian_replace_pending(
+        harness,
+        [{id: "reject-me", title: "No", body: "discard", status: "pending_review"}],
+        root,
+      )
+      const rejected = prompt_librarian_reject(harness, "reject-me", root)
+      assert(rejected?.rejected, "reject must succeed")
+      assert(
+        len(prompt_librarian_list_pending(harness, root)?.proposals ?? []) == 0,
+        "reject removes the proposal",
+      )
+      prompt_librarian_set_opted_out(harness, "frag-1", true, root)
+      assert(
+        prompt_librarian_state(harness, root)?.optedOut[0] == "frag-1",
+        "opt-out must persist in state",
+      )
+      prompt_librarian_set_opted_out(harness, "frag-1", false, root)
+      assert(
+        len(prompt_librarian_state(harness, root)?.optedOut ?? []) == 0,
+        "opt-in must remove the opt-out",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_prompt_librarian_store_utility_export_and_wipe(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      prompt_librarian_replace_pending(
+        harness,
+        [{id: "decayable", title: "Decay", body: "context", status: "pending_review"}],
+        root,
+      )
+      prompt_librarian_accept(harness, "decayable", root)
+      let i = 0
+      while i < 4 {
+        prompt_librarian_record_override(harness, "decayable", root)
+        i = i + 1
+      }
+      const evicted = prompt_librarian_evict_below_floor(harness, root)
+      assert(
+        to_int(evicted?.evicted_count ?? 0) == 1,
+        "four overrides should drop below the eviction floor",
+      )
+      assert(evicted?.evicted[0] == "decayable", "eviction must report the dropped id")
+      assert(
+        len(prompt_librarian_library(harness, root)) == 0,
+        "evicted fragments leave the library",
+      )
+      prompt_librarian_replace_pending(
+        harness,
+        [{id: "exportable", title: "Export", body: "body"}],
+        root,
+      )
+      prompt_librarian_accept(harness, "exportable", root)
+      const stats = prompt_librarian_stats(harness, root)
+      assert(
+        stats?.fragment_count == nil,
+        "stats must expose the existing aggregate envelope, not CLI payload fields",
+      )
+      assert(len(stats?.library ?? []) == 1, "stats must include accepted fragments")
+      assert(stats?.transcript_cap == 200, "stats must expose the transcript cap")
+      assert(
+        stats?.utility?.decayable?.override_count == 4,
+        "stats utility entries must use snake_case",
+      )
+      const exported = prompt_librarian_export_jsonl(harness, root)
+      assert(
+        exported?.text.contains("\"id\":\"exportable\""),
+        "export must include one JSON object per fragment",
+      )
+      assert(
+        prompt_librarian_library_path(harness, root) != "",
+        "accepted library writes must create the library log",
+      )
+      const wiped = prompt_librarian_wipe(harness, root)
+      assert(wiped?.wiped, "wipe must succeed")
+      assert(
+        len(prompt_librarian_library(harness, root)) == 0,
+        "wipe clears the library projection",
+      )
+      assert(
+        prompt_librarian_library_path(harness, root) == "",
+        "wipe removes the library log file",
+      )
+      return nil
+    },
+  )
+}

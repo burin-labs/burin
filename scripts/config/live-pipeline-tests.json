@@ -1,0 +1,4 @@
+{
+  "$comment": "Harn product regressions under Sources/BurinCore/Resources/pipeline-tests that are allowed to read outside the repository. Each entry needs a reason, and the file must carry an @live marker; scripts/check-hermetic-pipeline-tests.harn refuses a marker without a registration and a registration without a marker. The list is empty on purpose: every regression today builds its paths from a scenario root. The first entry added here must also be excluded from the hermetic test:harn lane and run by test:harn:live instead, which is not wired while the list is empty.",
+  "live": []
+}

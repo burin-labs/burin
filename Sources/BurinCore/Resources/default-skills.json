@@ -1,0 +1,90 @@
+[
+  {
+    "id": "go-unit-test",
+    "name": "Go unit test",
+    "language": "go",
+    "taskType": "unit-test",
+    "conventions": ["_test.go suffix", "package xxx_test", "func TestXxx(t *testing.T)"],
+    "testCommand": "go test ./..."
+  },
+  {
+    "id": "typescript-unit-test",
+    "name": "TypeScript unit test",
+    "language": "ts",
+    "taskType": "unit-test",
+    "conventions": ["*.test.ts or *.spec.ts", "describe/it blocks", "import from vitest or jest"],
+    "testCommand": "npx vitest run"
+  },
+  {
+    "id": "python-unit-test",
+    "name": "Python unit test",
+    "language": "py",
+    "taskType": "unit-test",
+    "conventions": ["test_*.py prefix", "class TestXxx(unittest.TestCase)", "def test_xxx(self)"],
+    "testCommand": "python -m pytest"
+  },
+  {
+    "id": "rust-unit-test",
+    "name": "Rust unit test",
+    "language": "rs",
+    "taskType": "unit-test",
+    "conventions": ["#[cfg(test)] mod tests", "#[test] fn test_xxx()"],
+    "testCommand": "cargo test"
+  },
+  {
+    "id": "swift-unit-test",
+    "name": "Swift unit test",
+    "language": "swift",
+    "taskType": "unit-test",
+    "conventions": ["XCTestCase subclass", "func testXxx() throws"],
+    "testCommand": "swift test"
+  },
+  {
+    "id": "ruby-unit-test",
+    "name": "Ruby unit test",
+    "language": "rb",
+    "taskType": "unit-test",
+    "conventions": ["_spec.rb or _test.rb suffix", "RSpec describe/it or Minitest"],
+    "testCommand": "bundle exec rspec"
+  },
+  {
+    "id": "java-unit-test",
+    "name": "Java unit test",
+    "language": "java",
+    "taskType": "unit-test",
+    "conventions": ["*Test.java suffix", "@Test annotation", "JUnit 5"],
+    "testCommand": "mvn test"
+  },
+  {
+    "id": "kotlin-unit-test",
+    "name": "Kotlin unit test",
+    "language": "kt",
+    "taskType": "unit-test",
+    "conventions": ["*Test.kt suffix", "@Test annotation", "JUnit 5"],
+    "testCommand": "gradle test"
+  },
+  {
+    "id": "cpp-unit-test",
+    "name": "C++ unit test",
+    "language": "cpp",
+    "taskType": "unit-test",
+    "conventions": ["*_test.cpp suffix", "TEST/TEST_F macros", "Google Test"],
+    "testCommand": "cmake --build build && ctest --test-dir build"
+  },
+  {
+    "id": "csharp-unit-test",
+    "name": "C# unit test",
+    "language": "cs",
+    "taskType": "unit-test",
+    "conventions": ["*Tests.cs suffix", "[Fact] or [Test] attributes", "xUnit or NUnit"],
+    "testCommand": "dotnet test"
+  },
+  {
+    "id": "php-unit-test",
+    "name": "PHP unit test",
+    "language": "php",
+    "taskType": "unit-test",
+    "conventions": ["*Test.php suffix", "PHPUnit TestCase", "public function testXxx()"],
+    "testCommand": "vendor/bin/phpunit"
+  }
+]

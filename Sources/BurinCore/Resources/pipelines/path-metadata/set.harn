@@ -1,0 +1,59 @@
+// path-metadata/set.harn
+//
+// Write a path-scoped metadata record for an exact path. Wraps Harn
+// v0.8.31's `path_metadata_set(path, namespace, data, opts?)` so the
+// IDE / TUI can persist enrichment facts addressed at the per-file
+// level (not just per-directory).
+//
+// Input envelope:
+//
+//     {
+//       "path": "src/lib/foo.rs",            // required
+//       "namespace": "burin:enrichment",     // required
+//       "data": { "facts": [...] },          // required, object payload
+//       "opts": { "kind": "dir" }            // optional, forwards verbatim
+//     }
+//
+// Output (host_set_result):
+//
+//     {
+//       "ok": true,
+//       "path": "src/lib/foo.rs",
+//       "namespace": "burin:enrichment"
+//     }
+//
+// Missing required arg or builtin error returns
+// `{ok: false, error: "..."}`.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+pipeline default(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const path = input?.path ?? ""
+  if path == "" {
+    host_set_result(
+      harness,
+      json_stringify({ok: false, error: "path-metadata set: missing `path`"}),
+    )
+    return
+  }
+  const namespace = input?.namespace ?? ""
+  if namespace == "" {
+    host_set_result(
+      harness,
+      json_stringify({ok: false, error: "path-metadata set: missing `namespace`"}),
+    )
+    return
+  }
+  const data = input?.data
+  if data == nil {
+    host_set_result(
+      harness,
+      json_stringify({ok: false, error: "path-metadata set: missing `data`"}),
+    )
+    return
+  }
+  const opts = input?.opts ?? {}
+  harness.project.path_metadata_set({path: path, namespace: namespace, data: data, options: opts})
+  host_set_result(harness, json_stringify({ok: true, path: path, namespace: namespace}))
+}

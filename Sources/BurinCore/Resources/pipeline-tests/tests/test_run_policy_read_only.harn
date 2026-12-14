@@ -1,0 +1,419 @@
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_process_exec, host_process_run } from "../../pipelines/lib/host/process"
+import { burin_read_only_command_refusal } from "../../pipelines/lib/tools/run-policy-read-only"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import {
+  handler_run,
+  prepare_run,
+  run_dispatch_setup,
+} from "../../pipelines/lib/tools/surface-run-result"
+import { empty_runtime_input_mocks } from "./test_fixtures"
+
+/**
+ * The no-writes ceiling is an allowlist because Harn's risk scan leaves
+ * `rm -rf build`, `touch`, `cp` and `mv` unlabeled; each must still be refused,
+ * as must an allowlisted program's write or exec flag (`sort -o`, `fd -x`).
+ */
+pipeline test_read_only_command_ceiling_admits_inspection_and_refuses_writes(harness: Harness) {
+  const allowed = [
+    "ls -la",
+    "LC_ALL=C ls -la | head -20",
+    "cat README.md | wc -l",
+    "git status --short && git log --oneline -5",
+    "git -C sub diff --stat",
+    "git branch -a",
+    "find . -name '*.md' 2>/dev/null",
+    "rg TODO src > /dev/null",
+    "sort -u data.txt | uniq -c",
+    "git log --oneline -5",
+    "rg -o TODO src",
+    "tree -L 2",
+  ]
+  for command in allowed {
+    const refusal = burin_read_only_command_refusal(command)
+    assert(refusal == nil, "inspection must run: ${command}: ${to_string(refusal)}")
+  }
+  const refused = [
+    "rm -rf build",
+    "touch x",
+    "cp a b",
+    "mv a b",
+    "mkdir out",
+    "ls && rm README.md",
+    "echo hi > notes.txt",
+    "sed -i s/a/b/ README.md",
+    "git commit -m wip",
+    "git branch -D main",
+    "git checkout .",
+    "find . -name '*.tmp' -delete",
+    "sort -o out.txt data.txt",
+    "sort -uo out.txt data.txt",
+    "sort --output=out.txt data.txt",
+    "sort --compress-program=./helper data.txt",
+    "sort -T workspace data.txt",
+    "tree -o tree.txt",
+    "tree -R -H . -L 1",
+    "tree -aR -H . -L 1",
+    "fd -x rm",
+    "fd --exec-batch rm",
+    "rg --pre ./script.sh TODO",
+    "rg --pre=./script.sh TODO",
+    "rg --hostname-bin=./helper TODO",
+    "git diff --output=patch.diff",
+    "git log --output patch.txt",
+    "git show --output=x HEAD",
+    "git grep -O vim TODO",
+    "git -c diff.external=./write-helper diff",
+    "git -cdiff.external=./write-helper diff",
+    "git --config-env=diff.external=HELPER diff",
+    "GIT_EXTERNAL_DIFF=./write-helper git diff",
+    "GIT_CONFIG_COUNT=1 git diff",
+    "PATH=. git status",
+    "./git status",
+    "git diff --textconv",
+    "git diff --textc",
+    "git diff --ext-d",
+    "git show --textconv HEAD",
+    "git log --show-signature",
+    "uniq in.txt out.txt",
+    "echo replacement | uniq -f 1 -- - -victim.txt",
+    "file -C -m magic",
+    "ls $(rm -rf x)",
+    "npm install",
+    "python3 -c 'open(\"f\", \"w\")'",
+  ]
+  for command in refused {
+    assert(burin_read_only_command_refusal(command) != nil, "must be refused: ${command}")
+  }
+}
+
+type OutputOperandCase = {command: string, argv: list<string>, output: string}
+
+@test(cases: [{name: "uniq_stdin", args: [{command: "echo replacement | uniq - victim.txt", argv: ["uniq", "-", "victim.txt"], output: "victim.txt"}]}, {name: "xxd_stdin", args: [{command: "echo '00000000: 41' | xxd -r - victim.txt", argv: ["xxd", "-r", "-", "victim.txt"], output: "victim.txt"}]}, {name: "uniq_end_options", args: [{command: "echo replacement | uniq -- - -victim.txt", argv: ["uniq", "--", "-", "-victim.txt"], output: "-victim.txt"}]}, {name: "xxd_dash_output", args: [{command: "xxd input.txt -victim.txt", argv: ["xxd", "input.txt", "-victim.txt"], output: "-victim.txt"}]}, {name: "uniq_dash_paths", args: [{command: "uniq -- -input.txt -victim.txt", argv: ["uniq", "--", "-input.txt", "-victim.txt"], output: "-victim.txt"}]}])
+pipeline test_read_only_run_output_operands_never_write(
+  harness: Harness,
+  sample: OutputOperandCase,
+) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: root}],
+        { _ ->
+          harness.fs.write_text(path_join(root, "input.txt"), "same\nsame\n")
+          harness.fs.write_text(path_join(root, "-input.txt"), "same\nsame\n")
+          const sentinel = path_join(root, sample.output)
+          const original = "unchanged\n"
+          harness.fs.write_text(sentinel, original)
+          const control = host_process_exec(
+            harness,
+            {mode: "shell", command: sample.command, cwd: root},
+          )
+          assert(control.success, "the writing utility must execute: ${sample.command}: ${control}")
+          assert(harness.fs.read_text(sentinel) != original, "positive control must alter the file")
+          harness.fs.write_text(sentinel, original)
+          const options = {read_only_commands: true}
+          const variants = [
+            {command: sample.command},
+            {argv: sample.argv},
+            {commands: [{command: "cat input.txt"}, {argv: sample.argv}]},
+          ]
+          for {index, value} in variants.enumerate() {
+            const args = value + {cwd: root}
+            const result = handler_run(harness, args, options)
+            assert(
+              harness.fs.read_text(sentinel) == original,
+              "unbound execution changed the file: ${args}",
+            )
+            assert(
+              result.data.command_status == "blocked",
+              "output file must be refused: ${args}: ${result}",
+            )
+            const prepared = prepare_run(harness, args, run_dispatch_setup(harness), options)
+            assert(prepared.operation.refusal != nil, "preparation must retain the refusal")
+            const dispatched = agent_dispatch_tool_call(
+              harness.tools,
+              {id: "read_only_output_${index}", name: "run", arguments: args},
+              select_tools(harness, ["run"], options),
+            )
+            assert(!dispatched.ok, "prepared dispatch must refuse the write: ${dispatched}")
+            assert(
+              harness.fs.read_text(sentinel) == original,
+              "prepared execution changed the file",
+            )
+          }
+          return nil
+        },
+      )
+    },
+  )
+}
+
+pipeline test_read_only_output_programs_keep_stdout_inspection(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: root}],
+        { _ ->
+          harness.fs.write_text(path_join(root, "input.txt"), "same\nsame\n")
+          for command in [
+            "uniq input.txt -",
+            "echo same | uniq - -",
+            "xxd input.txt -",
+            "echo '00000000: 41' | xxd -r - -",
+          ] {
+            const result = handler_run(
+              harness,
+              {command: command, cwd: root},
+              {read_only_commands: true},
+            )
+            assert(
+              result.data.command_status == "succeeded",
+              "stdout inspection must execute: ${command}: ${result}",
+            )
+            assert(harness.fs.read_text(path_join(root, "input.txt")) == "same\nsame\n")
+          }
+          return nil
+        },
+      )
+    },
+  )
+}
+
+pipeline test_read_only_run_refuses_other_program_helpers(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: root}],
+        { _ ->
+          const data = path_join(root, "data.txt")
+          let content = "needle xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n"
+          for _round in [1, 2, 3, 4, 5, 6, 7, 8] {
+            content = content + content
+          }
+          harness.fs.write_text(data, content)
+          for program in ["sort", "rg"] {
+            const helper = path_join(root, program + "-helper")
+            const sentinel = helper + ".sentinel"
+            const output = program == "sort" ? "cat" : "printf fixture-host"
+            harness.fs.write_text(helper, "#!/bin/sh\nprintf fired > \"$0.sentinel\"\n${output}\n")
+            assert(host_process_run(harness, ["chmod", "+x", helper], root).success)
+            const argv = program == "sort" ? [
+              "sort",
+              "--buffer-size=1K",
+              "--compress-program=${helper}",
+              data,
+            ] : [
+              "rg",
+              "--hostname-bin=${helper}",
+              "--hyperlink-format=file://{host}{path}",
+              "needle",
+              data,
+            ]
+            const help = host_process_run(harness, [program, "--help"], root)
+            const flag = program == "sort" ? "--compress-program" : "--hostname-bin"
+            const supported = (help.stdout + help.stderr).contains(flag)
+            if harness.system.platform().os == "linux" {
+              assert(supported, "Linux sentinel proof requires ${program} ${flag}")
+            }
+            const unguarded_is_hermetic = program != "sort"
+              || harness.system.platform().os == "linux"
+            if supported && unguarded_is_hermetic {
+              const control = host_process_run(harness, argv, root)
+              assert(
+                control.success && harness.fs.exists(sentinel),
+                "${program} helper must actually fire",
+              )
+              assert(harness.fs.read_text(sentinel) == "fired")
+              harness.fs.delete(sentinel)
+            }
+            const guarded = handler_run(
+              harness,
+              {argv: argv, cwd: root},
+              {read_only_commands: true},
+            )
+            assert(
+              guarded.data.command_status == "blocked",
+              "indirect program helper must be refused: ${program}",
+            )
+            assert(!harness.fs.exists(sentinel), "a refused ${program} helper still ran")
+          }
+          return nil
+        },
+      )
+    },
+  )
+}
+
+fn git_fixture(harness: Harness, root: string, argv: list<string>) -> nil {
+  const result = host_process_run(harness, ["git"] + argv, root)
+  assert(result.success, "fixture git command must execute: ${argv}: ${result.stderr}")
+}
+
+pipeline test_read_only_run_never_executes_configured_git_helpers(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_capability_fixtures(
+        harness.testing,
+        empty_runtime_input_mocks()
+          + [{capability: "workspace", method: "project_root", result: root}],
+        { _ ->
+          const helper = path_join(root, "write-helper.sh")
+          const sentinel = helper + ".sentinel"
+          harness.fs.write_text(
+            helper,
+            "#!/bin/sh\nprintf fired > \"$0.sentinel\"\nprintf helper-output\n",
+          )
+          harness.fs.write_text(path_join(root, "README.md"), "before\n")
+          harness.fs.write_text(path_join(root, ".gitattributes"), "*.md diff=sentinel\n")
+          git_fixture(harness, root, ["init", "-q"])
+          git_fixture(harness, root, ["add", "README.md", ".gitattributes"])
+          git_fixture(
+            harness,
+            root,
+            [
+              "-c",
+              "user.name=Fixture",
+              "-c",
+              "user.email=fixture@example.invalid",
+              "-c",
+              "commit.gpgsign=false",
+              "-c",
+              "core.hooksPath=/dev/null",
+              "commit",
+              "-qm",
+              "fixture",
+            ],
+          )
+          harness.fs.write_text(path_join(root, "README.md"), "after\n")
+          git_fixture(harness, root, ["config", "diff.sentinel.textconv", "sh ${helper}"])
+          git_fixture(harness, root, ["diff", "--no-ext-diff", "--textconv"])
+          assert(harness.fs.exists(sentinel), "textconv positive control must reach the helper")
+          harness.fs.delete(sentinel)
+          git_fixture(harness, root, ["config", "diff.external", "sh ${helper}"])
+          git_fixture(harness, root, ["diff"])
+          assert(
+            harness.fs.exists(sentinel),
+            "external diff positive control must reach the helper",
+          )
+          harness.fs.delete(sentinel)
+          git_fixture(harness, root, ["config", "core.fsmonitor", "sh ${helper}"])
+          git_fixture(harness, root, ["status", "--short"])
+          assert(
+            harness.fs.exists(sentinel),
+            "filesystem monitor positive control must reach the helper",
+          )
+          harness.fs.delete(sentinel)
+          const options = {read_only_commands: true}
+          for args in [
+            {command: "git diff"},
+            {argv: ["git", "diff"]},
+            {argv: ["git", "log", "-p", "-1"]},
+            {argv: ["git", "show", "HEAD", "--", "README.md"]},
+            {argv: ["git", "blame", "README.md"]},
+            {command: "git status --short && git diff | head -20"},
+            {commands: [{command: "git diff"}, {argv: ["git", "status", "--short"]}]},
+          ] {
+            const result = handler_run(harness, args + {cwd: root}, options)
+            assert(
+              result.data.command_status == "succeeded",
+              "inspection must actually succeed: ${result}",
+            )
+            assert(
+              !harness.fs.exists(sentinel),
+              "a permitted Git inspection executed a helper: ${args}",
+            )
+          }
+          for args in [
+            {command: "git -c diff.external='sh ${helper}' diff"},
+            {command: "GIT_EXTERNAL_DIFF='sh ${helper}' git diff"},
+            {command: "git diff --textconv"},
+            {argv: ["git", "-c", "diff.external=sh ${helper}", "diff"]},
+            {commands: [{command: "git status"}, {command: "git diff --textconv"}]},
+            {argv: ["git", "diff"], input_env: {GIT_EXTERNAL_DIFF: "HELPER"}},
+          ] {
+            const result = handler_run(harness, args + {cwd: root}, options)
+            assert(
+              result.data.command_status == "blocked",
+              "helper override must be refused: ${args}: ${result}",
+            )
+            assert(!harness.fs.exists(sentinel), "a refused Git helper still ran")
+          }
+          const prepared = prepare_run(
+            harness,
+            {argv: ["git", "diff"], cwd: root},
+            run_dispatch_setup(harness),
+            options,
+          )
+          assert(
+            prepared.operation.command.contains("--no-textconv"),
+            "approval must capture the safe command",
+          )
+          assert(prepared.operation.command.contains("core.fsmonitor=false"))
+          const dispatched = agent_dispatch_tool_call(
+            harness.tools,
+            {id: "read_only_git", name: "run", arguments: {command: "git diff", cwd: root}},
+            select_tools(harness, ["run"], options),
+          )
+          assert(dispatched?.ok, "the prepared product tool must execute: ${dispatched}")
+          assert(
+            json_stringify(dispatched).contains("succeeded"),
+            "prepared execution must report success",
+          )
+          assert(!harness.fs.exists(sentinel), "prepared Git execution must disable helpers too")
+          return nil
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A no-writes turn that needs the issue backlog reads it through `gh`. Only
+ * fetch-and-print pairs pass: every write verb, a download, `--web`, and the
+ * raw API (`gh api` takes any method) stay refused.
+ */
+pipeline test_read_only_ceiling_admits_github_reads_only(harness: Harness) {
+  for command in [
+    "gh issue list --state open --limit 20",
+    "gh issue view 31 --comments",
+    "gh pr list -R burin-labs/harn-sdk-python --json number,title",
+    "gh pr diff 12",
+    "gh search issues --repo burin-labs/harn-sdk-python good-first-issue",
+    "gh issue list --label 'good first issue' | head -5",
+  ] {
+    const refusal = burin_read_only_command_refusal(command)
+    assert(refusal == nil, "a GitHub read must run: ${command}: ${to_string(refusal)}")
+  }
+  for command in [
+    "gh issue create --title x --body y",
+    "gh issue close 31",
+    "gh issue comment 31 --body hi",
+    "gh pr merge 12",
+    "gh pr checkout 12",
+    "gh run download 99",
+    "gh api repos/o/r/issues -X POST -f title=x",
+    "gh repo clone o/r",
+    "gh issue view 31 --web",
+    "gh issue list -w",
+    "gh issue view 31 --web=true",
+    "gh repo view --web=true",
+    "gh issue list -w=true",
+    "gh pr view 12 -cw",
+    "gh auth status",
+    "gh",
+    "GH_HOST=evil.example gh issue list",
+  ] {
+    assert(burin_read_only_command_refusal(command) != nil, "must be refused: ${command}")
+  }
+}

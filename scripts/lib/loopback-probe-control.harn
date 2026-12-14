@@ -1,0 +1,189 @@
+/**
+ * Prove this run can reach loopback at all, before any `unreachable` is believed.
+ *
+ * # Why a control is the only honest answer
+ *
+ * When the run confines child processes without a loopback grant, the sandbox
+ * refuses the connection at the socket and `curl` reports an ordinary
+ * connection failure. Measured on macOS with a LIVE server on one port and
+ * nothing listening on another, the two records are identical: exit 7, the same
+ * message, the same `0 ms`. There is nothing in the child's result to tell a
+ * denial from a server that is down, so no amount of reading the failure text
+ * can classify it. `probe_was_sandbox_denied` matches seven prose signals and
+ * this denial emits none of them.
+ *
+ * The probe cannot grant itself the missing permission either: `allow_tcp_loopback`
+ * sits on the process-sandbox axis, which is host-owned, and a nested policy
+ * cannot invent a socket grant.
+ *
+ * What is left is a positive control through the same path. Stand up a loopback
+ * listener as a child of this very run and connect to it. Reaching a listener we
+ * started ourselves proves loopback works here, so a later `unreachable` is a
+ * fact about that server. Failing to reach it proves nothing about any server,
+ * and every loopback reading in the run is unattributable instead.
+ *
+ * # A control that did not run is not a control that passed
+ *
+ * `usable` is nilable on purpose. `false` means the control ran and could not
+ * reach its own listener. `nil` means the control could not be performed at all,
+ * which answers the question no better than not asking. Neither may be read as
+ * "loopback works", and folding either into a boolean would put this module in
+ * the same class of defect it exists to close.
+ */
+import { command_run } from "std/command"
+
+pub type LoopbackControl = {attempted: bool, usable: bool?, reason: string}
+
+/**
+ * Bind a loopback listener and connect to it, in one child.
+ *
+ * One process rather than two, so there is nothing to leak if it is killed: the
+ * socket dies with it. An ephemeral port, so the control never collides with a
+ * server somebody else is running.
+ */
+fn control_source() -> string {
+  return "import socket, sys\n"
+    + "try:\n"
+    + "    server = socket.socket()\n"
+    + "    server.bind((\"127.0.0.1\", 0))\n"
+    + "    server.listen(1)\n"
+    + "    client = socket.create_connection(server.getsockname(), timeout=2)\n"
+    + "    accepted, _ = server.accept()\n"
+    + "    client.close()\n"
+    + "    accepted.close()\n"
+    + "    server.close()\n"
+    + "except OSError as error:\n"
+    + "    sys.stderr.write(str(error))\n"
+    + "    sys.exit(1)\n"
+}
+
+/**
+ * Classify one control attempt.
+ *
+ * Pure, so a test can state each outcome without a sandbox to reproduce it in.
+ *
+ * `spawned: false` is the case worth naming: the control program could not be
+ * run, so nothing was measured. That is `nil`, never `false`, because "we could
+ * not ask" and "we asked and loopback is blocked" lead to the same verdict here
+ * but are different facts, and a receipt that conflates them sends the next
+ * reader to the wrong place.
+ */
+pub fn classify_loopback_control(spawned: bool, success: bool, detail: string) -> LoopbackControl {
+  if !spawned {
+    return {
+      attempted: true,
+      usable: nil,
+      reason: "the loopback control could not be run, so this run's loopback is unmeasured: "
+        + trim(detail),
+    }
+  }
+  if success {
+    return {attempted: true, usable: true, reason: ""}
+  }
+  return {
+    attempted: true,
+    usable: false,
+    reason: "this run cannot reach a loopback listener it started itself, so no loopback"
+      + " endpoint can be called unreachable here: "
+      + trim(detail),
+  }
+}
+
+/** The control's verdict when nobody asked for it. Never `usable: true`. */
+pub fn unread_loopback_control() -> LoopbackControl {
+  return {attempted: false, usable: nil, reason: "the loopback control was not run"}
+}
+
+/**
+ * Whether a probe failure against `base_url` may be reported as unreachable.
+ *
+ * Only loopback readings are governed by this control. A remote endpoint sits on
+ * a different axis, and a loopback grant says nothing about egress to a host on
+ * the network, so a remote failure keeps whatever classification it earned.
+ */
+pub fn loopback_reading_is_attributable(control: LoopbackControl, is_loopback: bool) -> bool {
+  if !is_loopback {
+    return true
+  }
+  return control.usable ?? false
+}
+
+/** Run the control once, through the same child-process path the probes use. */
+pub fn read_loopback_control(
+  tools: HarnessTools,
+  program: string,
+  env: dict = {},
+) -> LoopbackControl {
+  const attempted = try {
+    command_run(
+      tools,
+      {
+        argv: [program, "-c", control_source()],
+        env: env,
+        env_mode: "patch",
+        capture: {max_inline_bytes: 20000},
+      },
+      {timeout_ms: 5000},
+    )
+  }
+  if is_err(attempted) {
+    return classify_loopback_control(false, false, to_string(unwrap_err(attempted))[0:500])
+  }
+  const child = unwrap(attempted)
+  const success = child?.success ?? false
+  const detail = trim(to_string(child?.stderr ?? ""))[0:500]
+  // A non-zero exit from a program that RAN is an answer: the bind or the
+  // connect was refused. A program that could not start at all is not.
+  if !success && to_int(child?.exit_code) == nil {
+    return classify_loopback_control(false, false, detail)
+  }
+  return classify_loopback_control(true, success, detail)
+}
+
+/**
+ * What the child's OWN sandbox record says, rather than what its output reads like.
+ *
+ * Harn attaches a `sandbox` block and, when it can, a
+ * `harn.process.sandbox_refusal.v1` `denial` record to every child result. These
+ * are the structured facts; the failure text is not.
+ *
+ * Measured on macOS at the current pin, `sandbox.denial_reporting` is
+ * `inferred_only`: the backend does not report refusals to the parent, so Harn
+ * INFERS one from the child's stderr. A child that prints the operating system's
+ * own phrase gets a record; one that translates it gets none. `touch` prints
+ * `Operation not permitted` and produces a record. `curl` turns the identical
+ * refusal into `Couldn't connect to server` and produces `denial: null`. That is
+ * why a socket denial is invisible here while a file denial is not, and why the
+ * loopback control below is written with a child that preserves the phrase.
+ */
+pub fn child_sandbox_denial_reason(child: any) -> string? {
+  const denial = child?.denial
+  if type_of(denial) != "dict" {
+    return nil
+  }
+  const reason = trim(to_string(denial?.reason ?? ""))
+  if reason == "" {
+    return "the child's sandbox refused an operation"
+  }
+  return reason
+}
+
+/**
+ * Whether the run confines child processes, from the child's own record.
+ *
+ * `nil` when the record does not say. This is read BEFORE the control is
+ * consulted: a run that confines nothing needs no control, and without this an
+ * unconfined host whose control could not run would report every failure as a
+ * denial.
+ */
+pub fn child_sandbox_enforced(child: any) -> bool? {
+  const sandbox = child?.sandbox
+  if type_of(sandbox) != "dict" {
+    return nil
+  }
+  const enforced = sandbox?.enforced
+  if type_of(enforced) != "bool" {
+    return nil
+  }
+  return enforced
+}

@@ -1,0 +1,595 @@
+import { agent_emit_event } from "std/agent/state"
+import {
+  declared_session_goal_acceptance,
+  declared_session_goal_objective,
+  get_session_goal,
+  session_goal_id_from,
+  session_goal_verify_command,
+  session_goal_verify_command_is_declared,
+  session_goal_verify_command_source,
+  set_session_goal,
+  update_session_goal_verification,
+} from "../agent/session_goal"
+import { host_changed_paths } from "../host/explore"
+import { host_pipeline_input } from "../host/runtime"
+import {
+  ProjectCheck,
+  ProjectCheckResolution,
+  project_check,
+  project_verify_set,
+  project_verify_set_is_declared,
+} from "../project/checks"
+import {
+  completion_gate_command_matches_oracle,
+  completion_gate_safe_project_verify_command,
+  host_run_verify_command_pinned,
+  record_headless_verify_seed_decision,
+} from "./completion-judge"
+import {
+  explicit_lane_targets_for_task_with_options,
+  lane_options_from_pipeline_input,
+} from "./lane-targets"
+import { changed_path_is_source_file } from "./single-file-verify"
+import { single_task_verifier, task_declared_verify_command } from "./task-declared-verifier"
+import {
+  project_check_execution_command,
+  project_verify_set_execution_command,
+  test_command_matches_target_language,
+} from "./test-command"
+import { verifier_runner_known_missing } from "./test-runner-availability"
+import { declared_verify_command_input_value } from "./verify-command"
+
+type DeclaredVerifier = {command: string, source: "pipeline_input" | "approved_plan" | "task"}
+
+fn declared_verifier(harness: Harness, input: dict, task: string) -> DeclaredVerifier? {
+  const explicit = declared_verify_command_input_value(input)
+  if explicit {
+    return {command: explicit, source: "pipeline_input"}
+  }
+  // A plan's verification entries can also be prose. Admit only one command
+  // that is a recognized test runner or known to be read-only.
+  const plan = input?.approved_plan_document
+  const verification = type_of(plan) == "dict" ? plan?.verification : nil
+  if type_of(verification) == "list" && len(verification) == 1
+    && type_of(verification[0]) == "string" {
+    const approved = single_task_verifier(harness, verification[0].trim(), true)
+    if approved {
+      return {command: approved, source: "approved_plan"}
+    }
+  }
+  // The model-facing task is a JSON rendering of this plan, not a new
+  // operator command. Never recover a rejected plan entry from that prose.
+  if type_of(plan) == "dict" {
+    return nil
+  }
+  const command = task_declared_verify_command(harness, task)
+  return command ? {command: command, source: "task"} : nil
+}
+
+/** Durable receipt kind for both explicit and inferred verifier seeding. */
+pub fn headless_verify_command_seed_receipt_kind() -> string {
+  return "headless_verify_command_seed"
+}
+
+fn emit_headless_verify_command_seed_receipt(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  status: string,
+  reason: string,
+  command: string = "",
+  target_count: int = 0,
+) -> nil {
+  // Read the goal back out of the store rather than echoing what we intended to
+  // write: the receipt is the forensic record of what the run will actually
+  // pursue, so it must reflect persisted state.
+  const goal = get_session_goal(harness.agent, session_id)
+  const _ = try {
+    agent_emit_event(
+      harness.agent,
+      session_id,
+      "typed_checkpoint",
+      {
+        schema: "harn.agent_loop_recovery_receipt.v1",
+        kind: headless_verify_command_seed_receipt_kind(),
+        receipt_kind: headless_verify_command_seed_receipt_kind(),
+        status: status,
+        reason: reason,
+        session_id: session_id,
+        target_count: target_count,
+        goal: {
+          objective: to_string(goal?.objective ?? ""),
+          acceptance: to_string(goal?.acceptance ?? ""),
+          source: to_string(goal?.source ?? ""),
+        },
+        // WHO supplied the command, beside the command itself. The reason
+        // string alone could not say: a receipt reading
+        // `explicit_verify_command_seeded` names the branch that fired, not
+        // whether a person declared the command, and a reader chasing a scope
+        // the agent invented has no other field to ask (bc#8067).
+        verification: {
+          declared_verify_command: command,
+          verify_command_source: session_goal_verify_command_source(harness.agent, session_id),
+          declared_by_operator: session_goal_verify_command_is_declared(
+            session_goal_verify_command_source(harness.agent, session_id),
+          ),
+        },
+      },
+    )
+  }
+  return nil
+}
+
+/**
+ * Persist an objective the host stated outright.
+ *
+ * Returns true when the run has a host-declared objective, whether this call
+ * wrote it or an earlier frame already did. Rewriting an unchanged goal is
+ * skipped so a re-entered dispatch frame does not churn the generation counter
+ * that goal-drift detection reads.
+ */
+fn seed_declared_session_goal(agent: HarnessAgent, session_id: string, input: dict) -> bool {
+  const objective = declared_session_goal_objective(input)
+  if !objective {
+    return false
+  }
+  const existing = get_session_goal(agent, session_id)
+  const acceptance = declared_session_goal_acceptance(input)
+  const stored_objective = to_string(existing?.objective ?? "").trim()
+  const stored_acceptance = to_string(existing?.acceptance ?? "").trim()
+  const stored_source = to_string(existing?.source ?? "")
+  const already_declared = stored_source == "pipeline_input"
+    && stored_objective == objective
+    && stored_acceptance == acceptance
+  if already_declared {
+    return true
+  }
+  const _ = set_session_goal(
+    agent,
+    session_id,
+    objective,
+    {
+      acceptance: acceptance,
+      verify_command: to_string(existing?.verify_command ?? "").trim(),
+      verify_command_source: to_string(existing?.verify_command_source ?? "").trim(),
+      source: "pipeline_input",
+    },
+  )
+  return true
+}
+
+/**
+ * Receipt the host-declared goal on the paths that seed no verifier.
+ *
+ * Without this, a run whose operator stated a goal but no verifier would leave
+ * the goal invisible to transcript and eval forensics, which read this receipt
+ * kind rather than the goal store.
+ */
+fn emit_declared_session_goal_receipt(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  declared_goal: bool,
+) -> nil {
+  if !declared_goal {
+    return nil
+  }
+  return emit_headless_verify_command_seed_receipt(
+    harness,
+    session_id,
+    "fired",
+    "explicit_session_goal_seeded",
+    session_goal_verify_command(harness.agent, session_id),
+    0,
+  )
+}
+
+fn refresh_turn_verifier(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  sid: string,
+  current_command: string,
+  declaration: DeclaredVerifier?,
+) -> bool {
+  const declared_command = declaration?.command ?? ""
+  if !current_command || declaration == nil || declared_command == current_command {
+    return false
+  }
+  const updated = update_session_goal_verification(
+    harness.agent,
+    sid,
+    declared_command,
+    declaration.source,
+  )
+  if updated == nil || updated.verify_command != declared_command {
+    throw "the session goal did not retain the current turn's verifier"
+  }
+  emit_headless_verify_command_seed_receipt(
+    harness,
+    sid,
+    "fired",
+    "explicit_verify_command_seeded",
+    declared_command,
+    0,
+  )
+  return true
+}
+
+type InferredVerifierContext = {
+  resolution: ProjectCheckResolution?,
+  edited_paths: list<string>,
+  mismatches_edit: bool,
+  user_replaces: bool,
+}
+
+fn inferred_verifier_context(
+  harness: Harness,
+  current_command: string,
+  inferred_owned: bool,
+  declared_command: string,
+) -> InferredVerifierContext {
+  const resolution = inferred_owned && !declared_command ? project_check(
+    harness,
+    "",
+    "verify",
+  ) : nil
+  const user_check = resolution?.check
+  const user_replaces = user_check != nil && user_check.source == "user_stated"
+    && project_check_execution_command(harness, user_check) != current_command
+  const edited_paths = if inferred_owned {
+    host_changed_paths().filter(
+      { raw ->
+        const path = to_string(raw ?? "").trim()
+        return path && changed_path_is_source_file(harness, path)
+      },
+    )
+      .to_list()
+  } else {
+    []
+  }
+  let mismatches_edit = false
+  for path in edited_paths {
+    if !test_command_matches_target_language(harness, current_command, path) {
+      mismatches_edit = true
+    }
+  }
+  return {
+    resolution: resolution,
+    edited_paths: edited_paths,
+    mismatches_edit: mismatches_edit,
+    user_replaces: user_replaces,
+  }
+}
+
+fn learned_check_matches_safe_command(
+  harness: Harness,
+  chosen: ProjectCheck?,
+  safe_command: string,
+) -> bool {
+  return chosen != nil && chosen.source == "learned"
+    && project_check_execution_command(harness, chosen) == safe_command
+}
+
+/**
+ * Seed the check set the repository declares, when it declares one, as the
+ * session's verifier: one command running every member, which `verify` runs
+ * and the goal names. The gate reads the members back from the resolver. A
+ * declared set is never narrowed to the edited files, because a lint the
+ * repository runs over the whole tree is still what a change must pass.
+ * Returns whether the set settled the verifier.
+ */
+fn seed_declared_verify_set(harness: Harness, sid: string, task: string) -> bool {
+  if host_run_verify_command_pinned(harness.runtime, sid) {
+    return false
+  }
+  const set = project_verify_set(harness)
+  guard project_verify_set_is_declared(set) else {
+    return false
+  }
+  const command = project_verify_set_execution_command(harness, set)
+  // The eval's hidden oracle is never handed back to the model as its check.
+  if completion_gate_command_matches_oracle(harness, command, "", sid) {
+    return false
+  }
+  if verifier_runner_known_missing(harness.runtime, sid, command) {
+    record_project_verifier_runner_missing(harness, sid, command, 0)
+    return true
+  }
+  const existing = get_session_goal(harness.agent, sid)
+  const objective = to_string(existing?.objective ?? task ?? "").trim()
+  guard objective else {
+    return true
+  }
+  const _ = set_session_goal(
+    harness.agent,
+    sid,
+    objective,
+    {
+      acceptance: to_string(existing?.acceptance ?? "").trim(),
+      verify_command: command,
+      verify_command_source: "project_config",
+      source: existing != nil ? to_string(existing?.source ?? "user") : "project_scan",
+    },
+  )
+  record_headless_verify_seed_decision(harness.runtime, sid, "fired", "declared_check_set_seeded")
+  emit_headless_verify_command_seed_receipt(
+    pick(harness, ["agent", "runtime"]),
+    sid,
+    "fired",
+    "declared_check_set_seeded",
+    command,
+    0,
+  )
+  return true
+}
+
+/** Explicit verifiers retain authority; inferred checks pass the shared safety guards. */
+pub fn seed_session_goal_verify_command(
+  harness: Harness,
+  mode: string,
+  session_id: string,
+  task: string,
+) -> nil {
+  if mode != "agent" {
+    return nil
+  }
+  const input = host_pipeline_input(harness.env) ?? {}
+  const sid = session_goal_id_from(harness.agent, input, session_id)
+  if !sid {
+    return nil
+  }
+  // The declared objective lands first so every later branch — including the
+  // early return below — stores and receipts the operator's words rather than
+  // the task text the loop happened to start from.
+  const declared_goal = seed_declared_session_goal(harness.agent, sid, input)
+  const current_command = session_goal_verify_command(harness.agent, sid)
+  const inferred_owned = current_command
+    && ["project_scan", "learned_capability"].contains(
+      session_goal_verify_command_source(harness.agent, sid),
+    )
+  const declaration = declared_verifier(harness, input, task)
+  const declared_command = declaration?.command ?? ""
+  const inferred = inferred_verifier_context(
+    harness,
+    current_command,
+    inferred_owned,
+    declared_command,
+  )
+  const project_resolution = inferred.resolution
+  const user_replaces_inference = inferred.user_replaces
+  // The current turn's declared check replaces the saved check, regardless of
+  // who supplied the earlier one. The rest of the goal keeps its own state.
+  if refresh_turn_verifier(pick(harness, ["agent", "runtime"]), sid, current_command, declaration) {
+    return nil
+  }
+  const approved_plan_replaces_guess = declaration?.source == "approved_plan"
+    && current_command
+    && !session_goal_verify_command_is_declared(
+      session_goal_verify_command_source(harness.agent, sid),
+    )
+  const edited_paths = inferred.edited_paths
+  const inferred_mismatches_edit = inferred.mismatches_edit
+  if current_command && !inferred_mismatches_edit && !user_replaces_inference
+    && !(inferred_owned && declared_command)
+    && !approved_plan_replaces_guess {
+    return emit_declared_session_goal_receipt(
+      pick(harness, ["agent", "runtime"]),
+      sid,
+      declared_goal,
+    )
+  }
+  if declared_command {
+    const existing = get_session_goal(harness.agent, sid)
+    const objective = to_string(existing?.objective ?? task ?? "").trim()
+    if !objective {
+      return nil
+    }
+    const _ = set_session_goal(
+      harness.agent,
+      sid,
+      objective,
+      {
+        acceptance: to_string(existing?.acceptance ?? "").trim(),
+        verify_command: declared_command,
+        verify_command_source: declaration.source,
+        source: existing != nil ? to_string(existing?.source ?? "user") : "task",
+      },
+    )
+    emit_headless_verify_command_seed_receipt(
+      pick(harness, ["agent", "runtime"]),
+      sid,
+      "fired",
+      "explicit_verify_command_seeded",
+      declared_command,
+      0,
+    )
+    return nil
+  }
+  if seed_declared_verify_set(harness, sid, task) {
+    return nil
+  }
+  const target_paths = explicit_lane_targets_for_task_with_options(
+    harness,
+    task,
+    lane_options_from_pipeline_input(input),
+  )
+    + edited_paths
+  const safe_command = completion_gate_safe_project_verify_command(harness, "", sid, target_paths)
+  if !safe_command {
+    if inferred_mismatches_edit || user_replaces_inference {
+      const existing = get_session_goal(harness.agent, sid)
+      const _ = set_session_goal(
+        harness.agent,
+        sid,
+        to_string(existing?.objective ?? task).trim(),
+        {
+          acceptance: to_string(existing?.acceptance ?? "").trim(),
+          verify_command: "",
+          verify_command_source: "project_scan",
+          source: to_string(existing?.source ?? "project_scan"),
+        },
+      )
+    }
+    record_headless_verify_seed_decision(
+      harness.runtime,
+      sid,
+      "unavailable",
+      "safe_project_verify_command_unavailable",
+    )
+    emit_headless_verify_command_seed_receipt(
+      pick(harness, ["agent", "runtime"]),
+      sid,
+      "unavailable",
+      "safe_project_verify_command_unavailable",
+      "",
+      len(target_paths),
+    )
+    return nil
+  }
+  // The scan still names a check whose runner this host is missing: seeding it
+  // again would bring back the check that was retired.
+  if verifier_runner_known_missing(harness.runtime, sid, safe_command) {
+    record_project_verifier_runner_missing(harness, sid, safe_command, len(target_paths))
+    return nil
+  }
+  // Project precedence belongs to the resolver. Its typed source annotates
+  // only the command that survived the safety/scoping guards; it never replaces it.
+  const chosen = (project_resolution ?? project_check(harness, "", "verify")).check
+  const learned_source = learned_check_matches_safe_command(harness, chosen, safe_command)
+  const verify_source = learned_source ? "learned_capability" : "project_scan"
+  const reason = learned_source ? "learned_verifier_seeded" : "safe_project_verify_command_seeded"
+  const existing = get_session_goal(harness.agent, sid)
+  const objective = to_string(existing?.objective ?? task ?? "").trim()
+  if !objective {
+    return nil
+  }
+  const _ = set_session_goal(
+    harness.agent,
+    sid,
+    objective,
+    {
+      acceptance: to_string(existing?.acceptance ?? "").trim(),
+      verify_command: safe_command,
+      verify_command_source: verify_source,
+      source: existing != nil ? to_string(existing?.source ?? "user") : verify_source,
+    },
+  )
+  record_headless_verify_seed_decision(harness.runtime, sid, "fired", reason)
+  emit_headless_verify_command_seed_receipt(
+    pick(harness, ["agent", "runtime"]),
+    sid,
+    "fired",
+    reason,
+    safe_command,
+    len(target_paths),
+  )
+  return nil
+}
+
+/**
+ * Retire a Burin-chosen verifier that cannot provide test evidence.
+ *
+ * The session keeps no project check instead of one that cannot verify: the
+ * goal's command is cleared and verifier discovery records `unavailable`, the
+ * typed state the completion gate already reads as "no verifier, do not veto".
+ * A verifier a person or the task declared is never retired; its failure stays
+ * theirs to see. Returns whether this call retired `command`.
+ */
+pub type ProjectVerifierUnavailableReason = "project_verifier_runner_missing" \
+  | "project_verifier_zero_tests"
+
+pub fn retire_unavailable_project_verifier(
+  harness: Harness,
+  session_id: string,
+  command: string,
+  reason: ProjectVerifierUnavailableReason,
+) -> bool {
+  const sid = session_id.trim()
+  const retired = command.trim()
+  guard sid && retired else {
+    return false
+  }
+  guard session_goal_verify_command_source(harness.agent, sid) == "project_scan"
+    && session_goal_verify_command(harness.agent, sid) == retired else {
+    return false
+  }
+  const existing = get_session_goal(harness.agent, sid)
+  const _ = set_session_goal(
+    harness.agent,
+    sid,
+    to_string(existing?.objective ?? "").trim(),
+    {
+      acceptance: to_string(existing?.acceptance ?? "").trim(),
+      verify_command: "",
+      verify_command_source: "project_scan",
+      source: to_string(existing?.source ?? "project_scan"),
+    },
+  )
+  record_project_verifier_unavailable(harness, sid, retired, 0, reason)
+  return true
+}
+
+/**
+ * Resolve zero-test evidence through the session goal's existing verifier
+ * authority. A project-scan goal is retired; an exact command declared by the
+ * session goal or pipeline input remains a real failure. An inferred verifier
+ * command is unavailable when no declared command matches.
+ */
+pub fn project_verifier_zero_test_unavailable(
+  harness: Harness,
+  session_id: string,
+  command: string,
+) -> bool {
+  const input = host_pipeline_input(harness.env) ?? {}
+  const sid = session_goal_id_from(harness.agent, input, session_id)
+  const tested_command = command.trim()
+  if declared_verify_command_input_value(input) == tested_command {
+    return false
+  }
+  if retire_unavailable_project_verifier(
+    harness,
+    sid,
+    tested_command,
+    "project_verifier_zero_tests",
+  ) {
+    return true
+  }
+  const goal_command = session_goal_verify_command(harness.agent, sid)
+  const goal_source = session_goal_verify_command_source(harness.agent, sid)
+  const is_declared_command = goal_command == tested_command
+    && goal_source != ""
+    && goal_source != "project_scan"
+  return !is_declared_command
+}
+
+/** Verifier discovery's typed "no check: its runner is missing" decision and receipt. */
+fn record_project_verifier_runner_missing(
+  harness: Harness,
+  session_id: string,
+  command: string,
+  target_count: int,
+) -> nil {
+  return record_project_verifier_unavailable(
+    harness,
+    session_id,
+    command,
+    target_count,
+    "project_verifier_runner_missing",
+  )
+}
+
+fn record_project_verifier_unavailable(
+  harness: Harness,
+  session_id: string,
+  command: string,
+  target_count: int,
+  reason: ProjectVerifierUnavailableReason,
+) -> nil {
+  record_headless_verify_seed_decision(harness.runtime, session_id, "unavailable", reason)
+  emit_headless_verify_command_seed_receipt(
+    pick(harness, ["agent", "runtime"]),
+    session_id,
+    "unavailable",
+    reason,
+    command,
+    target_count,
+  )
+  return nil
+}

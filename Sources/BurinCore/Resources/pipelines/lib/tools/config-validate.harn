@@ -1,0 +1,163 @@
+// lib/tools/config-validate.harn
+//
+// Data-driven validation for structured config files (JSON, JSONC,
+// plist, XML, YAML). Replaces the Swift `validateConfigFile` /
+// `stripJSONCComments` logic with a Harn composition over the
+// `workspace.validate_structured` host primitive.
+//
+// JSONC is validated by first stripping `//` and `/* */` comments
+// (string-literal aware) and then running the result through the
+// JSON branch of the primitive.
+import {
+  WorkspaceStructuredValidationResult,
+  host_workspace_validate_structured,
+} from "../host/workspace"
+
+/**
+ * Static extension → validator kind table. Keep this small enough
+ * that adding a new format is a one-line edit and the dispatcher
+ * stays trivial.
+ */
+fn structured_ext_kinds() -> dict {
+  return {
+    json: "json",
+    jsonc: "jsonc",
+    plist: "plist",
+    xml: "xml",
+    csproj: "xml",
+    fsproj: "xml",
+    yml: "yaml",
+    yaml: "yaml",
+  }
+}
+
+/**
+ * Infer the structured-validator kind from a file path's extension
+ * and basename. Returns "" when the path does not look like a
+ * structured config file — callers should skip validation.
+ */
+pub fn structured_kind_for_path(path: string) -> string {
+  const lower_name = basename(path ?? "").lower()
+  const raw_ext = extname(path ?? "").lower()
+  const ext = if raw_ext.starts_with(".") {
+    raw_ext[1:]
+  } else {
+    raw_ext
+  }
+  // tsconfig.json / jsconfig.json are JSONC in practice (comments allowed).
+  if ext == "json" && (lower_name.contains("tsconfig") || lower_name.contains("jsconfig")) {
+    return "jsonc"
+  }
+  if lower_name == "pom.xml" {
+    return "xml"
+  }
+  return structured_ext_kinds()[ext] ?? ""
+}
+
+/**
+ * Detect a comment opening at `src[i]`. Returns "line" for `//`,
+ * "block" for `/* */`, or "" when the position does not start a
+ * comment (including inside a string literal).
+ */
+fn jsonc_comment_open(src: string, i: int, in_string: bool) -> string {
+  if in_string || src[i:i + 1] != "/" || i + 1 >= len(src) {
+    return ""
+  }
+  const next = src[i + 1:i + 2]
+  if next == "/" {
+    return "line"
+  }
+  if next == "*" {
+    return "block"
+  }
+  return ""
+}
+
+/**
+ * Step a single character of a `/* */` block comment scan. Returns
+ * the next `(in_block, prev)` pair so the caller can stay in or exit
+ * block-comment mode without inlining the predicate.
+ */
+fn jsonc_block_step(c: string, prev: string) -> dict {
+  if c == "/" && prev == "*" {
+    return {in_block: false, prev: ""}
+  }
+  return {in_block: true, prev: c}
+}
+
+/**
+ * Strip `//` line comments and `/* */` block comments from JSONC
+ * content, preserving string literals (so `//` inside a string isn't
+ * treated as a comment start). Mirrors the Swift stripJSONCComments
+ * state machine.
+ */
+pub fn strip_jsonc_comments(input: string) -> string {
+  const src = input ?? ""
+  const n = len(src)
+  let result = ""
+  let in_string = false
+  let in_line_comment = false
+  let in_block_comment = false
+  let prev = ""
+  let i = 0
+  while i < n {
+    const c = src[i:i + 1]
+    if in_line_comment {
+      if c == "\n" {
+        in_line_comment = false
+        result = result + c
+      }
+      i += 1
+      continue
+    }
+    if in_block_comment {
+      const step = jsonc_block_step(c, prev)
+      in_block_comment = step.in_block
+      prev = step.prev
+      i += 1
+      continue
+    }
+    if c == "\"" && prev != "\\" {
+      in_string = !in_string
+      result = result + c
+      prev = c
+      i += 1
+      continue
+    }
+    const comment_open = jsonc_comment_open(src, i, in_string)
+    if comment_open == "line" {
+      in_line_comment = true
+      i += 2
+      continue
+    }
+    if comment_open == "block" {
+      in_block_comment = true
+      i += 2
+      prev = ""
+      continue
+    }
+    result = result + c
+    prev = c
+    i += 1
+  }
+  return result
+}
+
+/**
+ * Validate a structured config file's contents. Returns
+ * `{valid: true}` for files the path does not identify as a config
+ * format (so callers can use it unconditionally). Otherwise
+ * dispatches to the `workspace.validate_structured` primitive,
+ * stripping JSONC comments before validation when needed.
+ */
+pub fn validate_config_file(path: string, content: string) -> WorkspaceStructuredValidationResult {
+  const kind = structured_kind_for_path(path)
+  if !kind {
+    return WorkspaceStructuredValidationResult {available: false, valid: true, error: ""}
+  }
+  if kind == "jsonc" {
+    const stripped = strip_jsonc_comments(content ?? "")
+    return host_workspace_validate_structured(stripped, "json")
+  }
+  return host_workspace_validate_structured(content ?? "", kind)
+}

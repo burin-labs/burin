@@ -1,0 +1,1 @@
+Symbol '{{ symbol }}' was not found. Closest real symbols (project or SDK/dependency roots): [{{ candidates }}]. Use one of these or remove the reference — do NOT invent a new name.

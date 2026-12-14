@@ -1,0 +1,61 @@
+import {
+  burin_failed_run_identity,
+  completion_gate_first_failure_diagnostic,
+} from "../../pipelines/lib/runtime/completion-judge"
+
+pipeline test_failed_run_identity_preserves_assertions_and_unknown_failures(harness: Harness) {
+  const real = burin_failed_run_identity(
+    harness,
+    {name: "run", content: "Command failed (exit 1)\nfailed_run: assertion failed in user test"},
+  )
+  assert(real?.kind == "assertion", "source text must not choose the identity kind")
+  assert(real?.text == "failed_run: assertion failed in user test", "assertion text must survive")
+  const fallback = burin_failed_run_identity(
+    harness,
+    {name: "run", content: "Command failed (exit 1)\nFAIL"},
+  )
+  assert(fallback?.kind == "fallback", "a failure with no assertion must remain a fallback")
+  assert(
+    (fallback?.text ?? "").contains("FAIL"),
+    "the fallback retains evidence for progress tracking",
+  )
+  const success = burin_failed_run_identity(
+    harness,
+    {name: "run", content: "Command succeeded (exit 0)\nall tests passed"},
+  )
+  assert(success == nil, "a successful run must not acquire a failure identity")
+  assert(
+    burin_failed_run_identity(harness, {}) == nil,
+    "missing run data must not fabricate a failure",
+  )
+}
+
+pipeline test_first_failure_diagnostic_distinguishes_compile_from_assertion(harness: Harness) {
+  const compile_body = join(
+    [
+      "Command failed (exit 1): zig build test",
+      "src/writer.zig:95:48: error: root source file struct 'mem' has no member named 'trimLeft'",
+      "132/132 tests passed",
+      "error: 1 compilation errors",
+    ],
+    "\n",
+  )
+  const compile = completion_gate_first_failure_diagnostic(harness, compile_body)
+  assert(compile.kind == "compile", "compiler diagnostics must retain compile authority")
+  assert(
+    compile.line.contains("has no member named 'trimLeft'"),
+    "the typed receipt must retain the concrete compiler diagnostic",
+  )
+  const assertion_body = join(
+    [
+      "Command failed (exit 1): test",
+      "--- FAIL: round trip retains comments",
+      "expected inline comment, got none",
+    ],
+    "\n",
+  )
+  const assertion = completion_gate_first_failure_diagnostic(harness, assertion_body)
+  assert(assertion.kind == "assertion", "real test failures must retain assertion authority")
+  const unknown = completion_gate_first_failure_diagnostic(harness, "Command failed (exit 1)\nFAIL")
+  assert(unknown.kind == "unknown" && unknown.line == "", "bare failure banners stay unknown")
+}

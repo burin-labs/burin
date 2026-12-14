@@ -1,0 +1,223 @@
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { with_scenario } from "std/testing"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { session_input_context } from "../../pipelines/lib/context/session-inputs"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { unified_loop_host_mocks, unified_loop_turn_preview } from "./unified_loop_test_helpers"
+
+pipeline test_named_inputs_reach_the_agent_context_and_tool_surface(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks()
+        + [
+          {
+            capability: "secrets",
+            method: "inputs",
+            repeat: true,
+            result: [
+              {
+                name: "SERVICE_KEY",
+                kind: "secret",
+                lifetime: {kind: "session"},
+                usage: {kind: "websites", origins: ["https://api.example.com"]},
+              },
+              {
+                name: "REGION",
+                kind: "variable",
+                lifetime: {kind: "session"},
+                usage: {kind: "session_tools"},
+                value: "west",
+              },
+            ],
+          },
+        ],
+      llm: [],
+    },
+    { _ ->
+      const preview = unified_loop_turn_preview(
+        harness,
+        "Inspect the service configuration.",
+        "agent",
+      )
+      const system = to_string(preview?.system ?? "")
+      assert(system.contains("SERVICE_KEY"), "the agent must discover the secret by name")
+      assert(system.contains("https://api.example.com"), "the agent must see the website limit")
+      assert(
+        system.contains("REGION") && system.contains("west"),
+        "ordinary variable values must be usable",
+      )
+      assert(
+        system.contains("Never ask for a secret value in chat"),
+        "private entry guidance must reach the agent",
+      )
+      const patch = unified_loop_turn_preview(
+        harness,
+        "Fix service authentication.\n\n## TARGET FILES\n- EDIT: src/client.rs",
+        "agent",
+      )
+      assert_eq(patch?.lane?.lane, "general")
+      for surface in [preview, patch] {
+        for name in [
+          "list_session_inputs",
+          "request_session_input",
+          "remove_session_input",
+          "authenticated_request",
+        ] {
+          assert(
+            (surface?.tool_names ?? []).contains(name),
+            "the ${surface?.lane?.lane} agent surface must include ${name}",
+          )
+        }
+      }
+      assert_eq(harness.llm.mock_calls().len(), 0)
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_empty_sessions_do_not_add_secret_context(harness: Harness) {
+  with_scenario(
+    harness,
+    {capabilities: [{capability: "secrets", method: "inputs", result: []}]},
+    { _ -> assert_eq(session_input_context(harness.secrets, harness.fs), "") },
+  )
+}
+
+pipeline test_remove_input_tool_revokes_the_host_grant(harness: Harness) {
+  const tool = "remove_session_input"
+  const operation = "remove"
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks()
+        + [
+          {
+            capability: "runtime",
+            method: "execute_hook",
+            repeat: true,
+            unregistered_ok: true,
+            result: {blocked: false, reminders: [], warnings: []},
+          },
+          {
+            capability: "session_inputs",
+            method: operation,
+            unregistered_ok: true,
+            result: {removed: true},
+          },
+        ],
+      llm: [],
+    },
+    { _ ->
+      const result = agent_dispatch_tool_call(
+        harness.tools,
+        {id: "input_lifecycle", name: tool, arguments: {name: "SERVICE_KEY"}},
+        select_tools(harness, [tool]),
+      )
+      assert(result?.ok == true, "${tool} must complete: ${json_stringify(result)}")
+      const calls = harness.testing.calls().filter(
+        { call -> call?.capability == "session_inputs" && call?.operation == operation },
+      )
+        .to_list()
+      assert_eq(calls.len(), 1, "${tool} must reach the owning host exactly once")
+      assert_eq(calls[0]?.params?.name, "SERVICE_KEY")
+    },
+  )
+}
+
+pipeline test_authenticated_request_binding_survives_the_tool_stack(harness: Harness) {
+  // The exact arguments of a repair run whose calls all failed with
+  // "secret_headers: expected type 'dict', got 'string'": the default tool
+  // stack's redactor had masked the secret-named binding dict before dispatch.
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_tool_format: "native"}),
+      llm: [
+        {
+          tool_calls: [
+            {
+              name: "authenticated_request",
+              arguments: {
+                headers: {Accept: "application/vnd.github+json"},
+                method: "GET",
+                reason: "Retrieve the failing CI check-run metadata for the PR head.",
+                secret_headers: {},
+                url: "https://127.0.0.1:9/check-runs",
+              },
+            },
+          ],
+        },
+        {text: "<done>##DONE##</done>"},
+      ],
+    },
+    { _ ->
+      const session = "authenticated-request-" + harness.random.uuid()
+      const _ = run_turn(harness, {session_id: session}, "Call authenticated_request.", "agent")
+      const events = json_stringify(harness.agent.snapshot(session)?.events ?? [])
+      assert(events.contains("authenticated_request"), "the call must reach the tool stack")
+      assert(
+        !events.contains("expected type 'dict'"),
+        "the binding dict must reach the handler intact: ${events}",
+      )
+    },
+  )
+}
+
+pipeline test_authenticated_request_identifies_the_client_without_overriding_the_caller(
+  harness: Harness,
+) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "net",
+          method: "request",
+          repeat: true,
+          result: {ok: true, status: 200, body: "ok"},
+        },
+      ],
+    },
+    { _ ->
+      for case in [
+        {headers: {Accept: "application/json"}, secret_headers: {}},
+        {headers: {"user-agent": "Custom/2"}, secret_headers: {}},
+        {headers: {}, secret_headers: {"User-Agent": {name: "CLIENT_IDENTITY"}}},
+      ] {
+        const result = agent_dispatch_tool_call(
+          harness.tools,
+          {
+            id: "http-identity",
+            name: "authenticated_request",
+            arguments: {
+              method: "GET",
+              url: "https://api.example.com/test",
+              secret_headers: case.secret_headers,
+              headers: case.headers,
+            },
+          },
+          select_tools(harness, ["authenticated_request"]),
+        )
+        assert(result?.ok == true, json_stringify(result))
+      }
+      const calls = harness.testing.calls().filter(
+        { call -> call?.capability == "net" && call?.operation == "request" },
+      )
+        .to_list()
+      assert_eq(calls.len(), 3, json_stringify(calls))
+      assert_eq(
+        calls[0]?.args?.[2]?.headers?.["User-Agent"],
+        "BurinCode/1.0",
+        json_stringify(calls),
+      )
+      assert_eq(calls[0]?.args?.[2]?.headers?.Accept, "application/json")
+      assert_eq(calls[1]?.args?.[2]?.headers?.["user-agent"], "Custom/2", json_stringify(calls))
+      assert_eq(calls[1]?.args?.[2]?.headers?.["User-Agent"], nil, json_stringify(calls))
+      assert_eq(calls[2]?.args?.[2]?.headers?.["User-Agent"], nil, json_stringify(calls))
+      assert_eq(calls[2]?.args?.[2]?.secret_headers?.["User-Agent"]?.name, "CLIENT_IDENTITY")
+    },
+  )
+}

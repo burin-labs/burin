@@ -1,0 +1,376 @@
+// scripts/tests/test_stop_reason_vocabulary_harn.harn
+//
+// The stop-reason vocabulary-ownership check (bc#6699's class kill): the live
+// tree must be clean, and — because a gate that cannot fire reads exactly like
+// a clean repository — every violation class has a fixture proving the check
+// reports it, plus a negative pin proving each deliberate exemption does not
+// swallow its neighbors.
+import { with_temp_dir } from "std/testing"
+import {
+  completion_refusal_stop_reasons,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/runtime/stop-reasons"
+import {
+  emitter_census,
+  inlined_consumer_literals,
+  no_progress_family_parity,
+  owner_module_parity,
+  stop_reason_vocabulary_violations,
+  uncovered_vocabulary,
+} from "../check-stop-reason-vocabulary"
+import { eval_repo_root } from "../lib/repo-root"
+
+const PIPELINES = "Sources/BurinCore/Resources/pipelines"
+
+fn write_file(fs: HarnessFs, root: string, rel: string, body: string) {
+  const path = path_join(root, rel)
+  fs.mkdir(dirname(path) ?? "")
+  fs.write_text(path, body)
+}
+
+/** A minimal two-reason owner file for fixture roots. */
+fn write_fixture_owner(fs: HarnessFs, root: string) {
+  write_file(
+    fs,
+    root,
+    path_join(PIPELINES, "lib/runtime/stop-reasons.harn"),
+    "pub const MISSING_VISIBLE_REPLY: string = \"missing_visible_reply\"\n"
+      + "pub const SAVED_RESULTS_UNREADABLE: string = \"saved_results_unreadable\"\n",
+  )
+}
+
+fn write_fixture_stop_site(fs: HarnessFs, root: string, stop_reason_line: string) {
+  write_file(
+    fs,
+    root,
+    path_join(PIPELINES, "lib/runtime/workflow/fixture-policy.harn"),
+    "fn verdict() {\n  return {\n    kind: \"pace_cutoff\",\n    stop: true,\n"
+      + "    ${stop_reason_line}\n  }\n}\n",
+  )
+}
+
+// ── the live tree ─────────────────────────────────────────────────────────────
+/** The owning vocabulary must describe the live product stop sites. */
+pipeline test_repository_stop_reason_vocabulary_is_owned(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  const census = emitter_census(harness.fs, root)
+  const owned = completion_refusal_stop_reasons()
+  assert(len(owned) > 0, "the product must declare its completion-refusal reasons")
+  // A scan that finds no sites must not report a clean repository.
+  assert(
+    census.identifier_sites >= len(owned),
+    "the census must reach the owned completion-refusal sites; got ${census.identifier_sites} for ${json_stringify(owned)}",
+  )
+  // Every owned completion refusal has a live stop site.
+  assert(
+    len(census.emitted_values) == len(owned),
+    "every owned reason must be live; got ${json_stringify(census.emitted_values)}",
+  )
+  const violations = stop_reason_vocabulary_violations(harness.fs, root)
+  assert(len(violations) == 0, "vocabulary ownership violations: ${json_stringify(violations)}")
+}
+
+/** The owner's text and its exported membership functions must agree. */
+pipeline test_owner_text_and_module_agree(harness: Harness) {
+  const violations = owner_module_parity(harness.fs, eval_repo_root(harness.fs))
+  assert(len(violations) == 0, "owner text/module drift: ${json_stringify(violations)}")
+}
+
+// ── falsifiers: each violation class fires ────────────────────────────────────
+/**
+ * Drift 1 (the bc#6699 shape): a stop site minting its own literal fails.
+ * An owner constant outside both families is a routing decision nobody made:
+ * it would get neither the cutoff narration nor the refusal handling.
+ */
+pipeline test_an_owner_constant_in_no_family_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_file(
+        harness.fs,
+        root,
+        path_join(PIPELINES, "lib/runtime/stop-reasons.harn"),
+        "pub const MISSING_VISIBLE_REPLY: string = \"missing_visible_reply\"\n"
+          + "pub const ORPHAN_STOP: string = \"orphan_stop\"\n",
+      )
+      const violations = owner_module_parity(harness.fs, root)
+      assert(
+        violations.any({ v -> v.contains("ORPHAN_STOP") && v.contains("completion_refusal") }),
+        "a constant in neither family must be reported: ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+pipeline test_a_minted_literal_cutoff_at_a_stop_site_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture_owner(harness.fs, root)
+      write_fixture_stop_site(harness.fs, root, "stop_reason: \"brand_new_cutoff\",")
+      const census = emitter_census(harness.fs, root)
+      assert(
+        len(census.violations) == 1
+          && contains(to_string(census.violations[0] ?? ""), "brand_new_cutoff"),
+        "an inlined cutoff literal must be reported; got ${json_stringify(census.violations)}",
+      )
+    },
+  )
+}
+
+/** A stop site naming a constant the owner does not export fails. */
+pipeline test_an_unknown_identifier_at_a_stop_site_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture_owner(harness.fs, root)
+      write_fixture_stop_site(harness.fs, root, "stop_reason: BRAND_NEW_CUTOFF,")
+      const census = emitter_census(harness.fs, root)
+      assert(
+        len(census.violations) == 1
+          && contains(to_string(census.violations[0] ?? ""), "BRAND_NEW_CUTOFF"),
+        "an unexported constant must be reported; got ${json_stringify(census.violations)}",
+      )
+    },
+  )
+}
+
+/** Drift 2: a vocabulary entry no stop site emits fails. */
+pipeline test_a_vocabulary_entry_with_no_emitter_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture_owner(harness.fs, root)
+      write_fixture_stop_site(harness.fs, root, "stop_reason: MISSING_VISIBLE_REPLY,")
+      const uncovered = uncovered_vocabulary(harness.fs, root)
+      assert(
+        len(uncovered) == 1 && contains(to_string(uncovered[0] ?? ""), "SAVED_RESULTS_UNREADABLE"),
+        "the emitterless reason must be reported; got ${json_stringify(uncovered)}",
+      )
+    },
+  )
+}
+
+/**
+ * The census whitelist is closed: a literal that is neither a cutoff nor a
+ * listed non-cutoff reason fails instead of vanishing.
+ */
+pipeline test_an_unclassified_non_cutoff_literal_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture_owner(harness.fs, root)
+      write_fixture_stop_site(harness.fs, root, "stop_reason: \"mystery_stop\",")
+      const census = emitter_census(harness.fs, root)
+      assert(
+        len(census.violations) == 1
+          && contains(to_string(census.violations[0] ?? ""), "does not classify"),
+        "an unclassified literal must be reported; got ${json_stringify(census.violations)}",
+      )
+    },
+  )
+}
+
+/** Negative pin for that whitelist: the classified `"natural"` stays legal. */
+pipeline test_the_natural_literal_is_classified(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture_owner(harness.fs, root)
+      write_fixture_stop_site(harness.fs, root, "stop_reason: \"natural\",")
+      const census = emitter_census(harness.fs, root)
+      assert(
+        len(census.violations) == 0,
+        "a classified non-cutoff literal must not fire; got ${json_stringify(census.violations)}",
+      )
+    },
+  )
+}
+
+/** A consumer holding a private copy of a family string fails. */
+pipeline test_an_inlined_consumer_literal_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_file(
+        harness.fs,
+        root,
+        "scripts/lib/fixture-consumer.harn",
+        "fn is_cut(reason: string) -> bool {\n  return reason == \"missing_visible_reply\"\n}\n",
+      )
+      const violations = inlined_consumer_literals(harness.fs, root)
+      assert(
+        len(violations) == 1 && contains(to_string(violations[0] ?? ""), "missing_visible_reply"),
+        "an inlined consumer literal must be reported; got ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+/**
+ * Negative pins for the containment exemptions: the legacy verdict-action
+ * `kind: "pace_cutoff"` field and a test tree's byte pins are each deliberate
+ * and must not fire — without becoming "ignore the whole line" or "ignore every
+ * directory".
+ */
+pipeline test_containment_exemptions_do_not_overreach(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_file(
+        harness.fs,
+        root,
+        path_join(PIPELINES, "lib/runtime/workflow/fixture-kind.harn"),
+        "fn verdict() {\n  return {kind: \"pace_cutoff\", stop: true}\n}\n",
+      )
+      write_file(
+        harness.fs,
+        root,
+        "scripts/tests/fixture-byte-pin.harn",
+        "fn pin() {\n  return \"missing_visible_reply\"\n}\n",
+      )
+      assert(
+        len(inlined_consumer_literals(harness.fs, root)) == 0,
+        "the kind field and test byte pins are deliberate exemptions",
+      )
+      // The kind exemption is line-scoped: a stop_reason literal beside a kind
+      // literal on ANOTHER line still fires.
+      write_file(
+        harness.fs,
+        root,
+        path_join(PIPELINES, "lib/runtime/workflow/fixture-kind.harn"),
+        "fn verdict() {\n  return {kind: \"pace_cutoff\", stop: true,\n"
+          + "    marker: \"missing_visible_reply\"}\n}\n",
+      )
+      const violations = inlined_consumer_literals(harness.fs, root)
+      assert(
+        len(violations) == 1 && contains(to_string(violations[0] ?? ""), "missing_visible_reply"),
+        "a family literal outside the kind field must still fire; got ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+// ── drift 4: the no-progress family (bc#6641) ─────────────────────────────────
+/**
+ * A fixture `stop_class.rs` carrying the two no-progress arms, with whatever
+ * names the case wants in each. The two sentence fragments are the arms'
+ * identity, so they are what the fixture reproduces verbatim.
+ */
+fn write_fixture_stop_class(fs: HarnessFs, root: string, stall: string, thrash: string) {
+  write_file(
+    fs,
+    root,
+    "crates/burin-tui/session-core/src/stop_class.rs",
+    "fn sentence(reason: &str) -> String {\n"
+      + "    let terminal_kind = reason.strip_prefix(\"agent_terminal_\");\n"
+      + "    match terminal_kind.unwrap_or(reason) {\n"
+      + "        "
+      + stall
+      + " => {\n"
+      + "            \"The agent stopped because it was not making progress.\".to_string()\n"
+      + "        }\n"
+      + "        "
+      + thrash
+      + " => {\n"
+      + "            \"The agent stopped after repeating itself (a thrash loop).\".to_string()\n"
+      + "        }\n"
+      + "        _ => \"other\".to_string(),\n"
+      + "    }\n"
+      + "}\n",
+  )
+}
+
+/** The whole live family, as the arms spell it. */
+fn live_stall_arm() -> string {
+  return "\"policy_no_progress\"\n        | \"no_progress\"\n        | \"no_progress_loop\"\n"
+    + "        | \"no_progress_signature_stall\""
+}
+
+fn live_thrash_arm() -> string {
+  return "\"thrash_hard_stop\" | \"thrash\" | \"signature_recurred_hard\" "
+    + "| \"no_progress_hard_floor\""
+}
+
+/** Negative pin: the arms as they really are produce no violation. */
+pipeline test_the_live_no_progress_arms_agree_with_the_owner(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture_stop_class(harness.fs, root, live_stall_arm(), live_thrash_arm())
+      const violations = no_progress_family_parity(harness.fs, root)
+      assert(len(violations) == 0, "the live arms must not fire; got ${json_stringify(violations)}")
+    },
+  )
+}
+
+/** A name the sentence writer routes and the owner omits fails. */
+pipeline test_a_no_progress_arm_name_the_owner_omits_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture_stop_class(
+        harness.fs,
+        root,
+        live_stall_arm(),
+        live_thrash_arm() + " | \"spin_forever\"",
+      )
+      const violations = no_progress_family_parity(harness.fs, root)
+      assert(
+        len(violations) == 1 && contains(to_string(violations[0] ?? ""), "spin_forever"),
+        "the unowned arm name must be reported; got ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+/** A name the owner lists and no arm routes fails in the other direction. */
+pipeline test_an_owned_name_no_arm_routes_fails(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture_stop_class(
+        harness.fs,
+        root,
+        live_stall_arm(),
+        "\"thrash_hard_stop\" | \"thrash\" | \"no_progress_hard_floor\"",
+      )
+      const violations = no_progress_family_parity(harness.fs, root)
+      assert(
+        len(violations) == 1
+          && contains(to_string(violations[0] ?? ""), "signature_recurred_hard"),
+        "the unrouted owned name must be reported; got ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+/**
+ * THE RULE'S OWN BLIND SPOT. The arms are found by the sentence they write, so a
+ * renamed sentence would leave this rule scanning nothing and reporting green.
+ * It must say so instead.
+ */
+pipeline test_a_renamed_sentence_fails_rather_than_checking_nothing(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_file(
+        harness.fs,
+        root,
+        "crates/burin-tui/session-core/src/stop_class.rs",
+        "fn sentence(reason: &str) -> String {\n"
+          + "    match reason {\n"
+          + "        \"thrash_hard_stop\" => {\n"
+          + "            \"The agent gave up.\".to_string()\n"
+          + "        }\n"
+          + "        _ => \"other\".to_string(),\n"
+          + "    }\n"
+          + "}\n",
+      )
+      const violations = no_progress_family_parity(harness.fs, root)
+      assert(
+        len(violations) == 1 && contains(to_string(violations[0] ?? ""), "checking nothing"),
+        "an anchor that stopped matching must be reported; got ${json_stringify(violations)}",
+      )
+    },
+  )
+}

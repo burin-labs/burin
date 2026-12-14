@@ -1,0 +1,786 @@
+import { with_temp_dir } from "std/testing"
+import { ReviewAnchorSource } from "../../pipelines/lib/runtime/review-anchor"
+import {
+  distinct_from_refusal,
+  open_rules_by_file,
+} from "../../pipelines/lib/runtime/review-finding-distinction"
+import {
+  PriorFindingResolution,
+  PriorReviewFinding,
+  prior_finding_rule,
+} from "../../pipelines/lib/runtime/review-prior-findings"
+import {
+  ReviewFinding,
+  anchor_review_findings,
+  normalize_review_findings,
+  normalize_review_severity,
+  review_finding_counts,
+} from "../../pipelines/lib/runtime/review-receipt"
+
+// Three sources of the same defect line, so the resolver has to choose. The
+// duplicate on line 7 is what makes the tie-breaker observable: a resolver that
+// returned the first match would answer 3, not 7.
+const SAMPLE: string = "alpha\n"
+  + "beta\n"
+  + "  if limit <= total {\n"
+  + "gamma\n"
+  + "delta\n"
+  + "epsilon\n"
+  + "  if limit <= total {\n"
+  + "zeta\n"
+
+// The diff the model was shown. `beta` is line 2 on the post-change side and
+// the seeded defect is line 3, so a resolver that trusted the model's own
+// number would answer 7 for the first case, not 3.
+const DIFF: string = "diff --git a/sample.txt b/sample.txt\n"
+  + "--- a/sample.txt\n"
+  + "+++ b/sample.txt\n"
+  + "@@ -1,4 +1,5 @@\n"
+  + " alpha\n"
+  + " beta\n"
+  + "+  if limit <= total {\n"
+  + " gamma\n"
+  + " delta\n"
+
+fn anchor_one(fs: HarnessFs, root: string, diff: string, finding: dict) -> dict {
+  const path = "${root}/sample.txt"
+  fs.write_text(path, SAMPLE)
+  // These cases measure the anchor, so they need a usable identity to reach
+  // it. A case that states its own rule wins; the refusal itself is covered by
+  // its own case below.
+  const raw = {rule: "seeded-defect"} + finding + {file: path}
+  const anchored = anchor_review_findings(fs, diff, normalize_review_findings([raw]))
+  let lines = []
+  for entry in anchored.findings {
+    lines = lines + [entry.line]
+  }
+  return {lines: lines, rejected: anchored.rejected}
+}
+
+pipeline test_a_quote_resolves_to_the_line_it_actually_sits_on(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      // The model's own line is wrong by four, the shape measured on every
+      // model in the seeded-defect corpus. The receipt must not carry it.
+      const result = anchor_one(
+        harness.fs,
+        root,
+        DIFF,
+        {claim: "the bound is inverted", quote: "  if limit <= total {", line: 3},
+      )
+      assert(result.rejected == [], "an exact quote must not be refused")
+      assert(result.lines == [3], "expected the resolved line 3, got ${to_string(result.lines)}")
+    },
+  )
+}
+
+pipeline test_a_duplicate_quote_in_the_file_breaks_the_tie_toward_the_models_line(
+  harness: Harness,
+) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const result = anchor_one(
+        harness.fs,
+        root,
+        "",
+        {claim: "the bound is inverted", quote: "if limit <= total {", line: 8},
+      )
+      assert(result.lines == [7], "expected line 7, got ${to_string(result.lines)}")
+    },
+  )
+}
+
+pipeline test_a_quote_that_matches_nothing_is_refused(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const result = anchor_one(
+        harness.fs,
+        root,
+        DIFF,
+        {claim: "invented defect", quote: "if limit >= ceiling {", line: 3},
+      )
+      assert(result.lines == [], "a quote matching nothing must produce no finding")
+      assert(len(result.rejected) == 1, "the refusal must be reported, not dropped")
+    },
+  )
+}
+
+pipeline test_a_finding_with_no_quote_is_refused(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const result = anchor_one(harness.fs, root, DIFF, {claim: "unlocated", line: 3})
+      assert(result.lines == [], "a finding with no quote carries a line nothing verified")
+      assert(len(result.rejected) == 1, "the refusal must be reported")
+    },
+  )
+}
+
+pipeline test_the_diff_outranks_the_workspace_copy(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      // The same quote sits at 3 and 7 on disk but only at 3 in the diff. A
+      // resolver reading the file would be free to answer 7; one reading the
+      // diff cannot. This is the case that decides which source is authority.
+      const path = "${root}/sample.txt"
+      harness.fs.write_text(path, SAMPLE)
+      const anchored = anchor_review_findings(
+        harness.fs,
+        DIFF.replace("a/sample.txt", path).replace("b/sample.txt", path),
+        normalize_review_findings(
+          [
+            {
+              file: path,
+              rule: "seeded-defect",
+              claim: "the bound is inverted",
+              quote: "if limit <= total {",
+              line: 7,
+            },
+          ],
+        ),
+      )
+      assert(len(anchored.findings) == 1, "the finding must survive")
+      assert(
+        anchored.findings[0]?.line == 3,
+        "the diff must decide the line, got ${to_string(anchored.findings[0]?.line)}",
+      )
+    },
+  )
+}
+
+pipeline test_touched_file_uses_exact_carried_source_after_diff(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = "${root}/sample.txt"
+      harness.fs.write_text(path, "stale workspace copy\n")
+      const diff = DIFF.replace("a/sample.txt", path).replace("b/sample.txt", path)
+      const anchored = anchor_review_findings(
+        harness.fs,
+        diff,
+        normalize_review_findings(
+          [
+            {
+              file: path,
+              rule: "seeded-defect",
+              claim: "the changed code has a bad bound",
+              quote: "zeta",
+            },
+          ],
+        ),
+        [ReviewAnchorSource {path: path, content: SAMPLE}],
+      )
+      assert(len(anchored.rejected) == 0, "complete host-carried source can locate unchanged code")
+      assert(anchored.findings[0]?.line == 8, "the source line is derived from the immutable body")
+    },
+  )
+}
+
+pipeline test_carried_source_matches_a_prefixed_finding_path(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path: string = "${root}/sample.txt"
+      harness.fs.write_text(path, "stale workspace copy\n")
+      const anchored = anchor_review_findings(
+        harness.fs,
+        DIFF,
+        normalize_review_findings(
+          [
+            {
+              file: path,
+              rule: "seeded-defect",
+              claim: "the changed code has a bad bound",
+              quote: "zeta",
+            },
+          ],
+        ),
+        [ReviewAnchorSource {path: "sample.txt", content: SAMPLE}],
+      )
+      assert(
+        len(anchored.rejected) == 0,
+        "a prefixed finding path reaches the repo-relative source",
+      )
+      assert(anchored.findings[0]?.line == 8, "the line comes from the carried source")
+    },
+  )
+}
+
+pipeline test_touched_file_never_uses_wrong_path_or_mutable_workspace_source(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = "${root}/sample.txt"
+      harness.fs.write_text(path, SAMPLE)
+      const diff = DIFF.replace("a/sample.txt", path).replace("b/sample.txt", path)
+      const anchored = anchor_review_findings(
+        harness.fs,
+        diff,
+        normalize_review_findings(
+          [
+            {
+              file: path,
+              rule: "seeded-defect",
+              claim: "the changed code has a bad bound",
+              quote: "zeta",
+            },
+          ],
+        ),
+        [ReviewAnchorSource {path: "${path}.renamed", content: SAMPLE}],
+      )
+      assert(len(anchored.findings) == 0, "a path mismatch must not authorize source lookup")
+      assert(len(anchored.rejected) == 1, "workspace and another file cannot rescue a changed file")
+    },
+  )
+}
+
+/**
+ * Found by pointing review mode at this change's own pull request. An added
+ * source line beginning `++ ` arrives in the diff as the literal text `+++ `,
+ * which the header check read as a new file: the filename became `counter;`
+ * and the counter reset, so every later line in the hunk was indexed wrong.
+ */
+pipeline test_an_added_line_that_looks_like_a_file_header_is_content(harness: Harness) {
+  const diff = "diff --git a/foo.rs b/foo.rs\n"
+    + "--- a/foo.rs\n"
+    + "+++ b/foo.rs\n"
+    + "@@ -1,1 +1,3 @@\n"
+    + " fn main() {\n"
+    + "+++ counter;\n"
+    + "+  let bug = wrong_value;\n"
+  const anchored = anchor_review_findings(
+    harness.fs,
+    diff,
+    normalize_review_findings(
+      [
+        {
+          file: "foo.rs",
+          rule: "seeded-defect",
+          claim: "wrong value",
+          quote: "let bug = wrong_value;",
+          line: 1,
+        },
+      ],
+    ),
+  )
+  assert(len(anchored.rejected) == 0, "the quote is in the diff and must not be refused")
+  assert(
+    anchored.findings[0]?.line == 3,
+    "expected line 3, got ${to_string(anchored.findings[0]?.line)}",
+  )
+}
+
+/**
+ * Measured, not hypothetical. On the seeded-defect corpus two of ten cells
+ * quoted the line the change DELETED rather than the one it added, because
+ * that is how a model says what broke. Before this, the diff had no match and
+ * the unchanged workspace copy anchored the finding seven lines above the
+ * defect, verified and wrong.
+ */
+pipeline test_a_quote_of_deleted_code_anchors_to_its_replacement(harness: Harness) {
+  const diff = "diff --git a/judge.harn b/judge.harn\n"
+    + "--- a/judge.harn\n"
+    + "+++ b/judge.harn\n"
+    + "@@ -442,5 +442,5 @@\n"
+    + " fn saw_write() {\n"
+    + " const status = probe()\n"
+    + " // the veto\n"
+    + "-  return if status?.saw_write ?? false {\n"
+    + "+  return if status?.saw_write ?? true {\n"
+    + " }\n"
+  const anchored = anchor_review_findings(
+    harness.fs,
+    diff,
+    normalize_review_findings(
+      [
+        {
+          file: "judge.harn",
+          rule: "seeded-defect",
+          claim: "the default is inverted",
+          quote: "return if status?.saw_write ?? false {",
+          line: 438,
+        },
+      ],
+    ),
+  )
+  assert(len(anchored.rejected) == 0, "a quote of the deleted line must still locate")
+  assert(
+    anchored.findings[0]?.line == 445,
+    "expected the replacement line 445, got ${to_string(anchored.findings[0]?.line)}",
+  )
+}
+
+/**
+ * The negative control for the same rule. When the diff touches the file and
+ * the quote matches neither side, the workspace must NOT be consulted: that
+ * path is exactly how a wrong line came to read as verified.
+ */
+pipeline test_a_touched_file_never_falls_back_to_the_workspace(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = "${root}/sample.txt"
+      harness.fs.write_text(path, SAMPLE)
+      const diff = "diff --git a/x b/x\n"
+        + "--- a/${path}\n"
+        + "+++ b/${path}\n"
+        + "@@ -1,1 +1,2 @@\n"
+        + " alpha\n"
+        + "+omega\n"
+      const anchored = anchor_review_findings(
+        harness.fs,
+        diff,
+        normalize_review_findings(
+          [
+            {
+              file: path,
+              rule: "seeded-defect",
+              claim: "invented",
+              quote: "if limit <= total {",
+              line: 3,
+            },
+          ],
+        ),
+      )
+      assert(len(anchored.findings) == 0, "the finding must be refused, not resolved from disk")
+      assert(len(anchored.rejected) == 1, "the refusal must be reported")
+    },
+  )
+}
+
+/**
+ * Also measured: when the seeded defect is a REMOVED guard, models quote the
+ * whole deleted block rather than one line. Matching the block verbatim
+ * refused the finding, which lost the corpus cell whose defect class matters
+ * most — a guard that is simply gone.
+ */
+pipeline test_a_multiline_quote_matches_on_its_first_line(harness: Harness) {
+  const diff = "diff --git a/judge.harn b/judge.harn\n"
+    + "--- a/judge.harn\n"
+    + "+++ b/judge.harn\n"
+    + "@@ -302,6 +302,3 @@\n"
+    + " fn resolve(sid: string) {\n"
+    + "-  if !sid {\n"
+    + "-    return nil\n"
+    + "-  }\n"
+    + " return lookup(sid)\n"
+  const anchored = anchor_review_findings(
+    harness.fs,
+    diff,
+    normalize_review_findings(
+      [
+        {
+          file: "judge.harn",
+          rule: "seeded-defect",
+          claim: "the empty-session guard is gone",
+          quote: "if !sid {\n    return nil\n  }",
+          line: 302,
+        },
+      ],
+    ),
+  )
+  assert(len(anchored.rejected) == 0, "a block quote must not be refused")
+  assert(
+    anchored.findings[0]?.line == 303,
+    "expected the line that now occupies the gap, 303, got ${to_string(anchored.findings[0]?.line)}",
+  )
+}
+
+/**
+ * The severity vocabulary is the conventional-comments label set, and
+ * `blocking` is a separate axis. Keeping them separate is the point: a label
+ * says what KIND of remark this is, and blocking says whether it stops the
+ * change. Collapsing them into one ordered scale is what produces a review
+ * where every remark is "major" and none of them mean anything.
+ */
+pipeline test_severity_is_the_conventional_comments_vocabulary() {
+  for label in ["issue", "suggestion", "nitpick", "question", "todo", "praise"] {
+    assert(normalize_review_severity(label) == label, "${label} must survive normalization")
+  }
+  // The pre-conventional words are not silently accepted as themselves.
+  for retired in ["blocker", "major", "minor", "nit"] {
+    assert(
+      normalize_review_severity(retired) == "unknown",
+      "${retired} is not in the vocabulary and must normalize to unknown",
+    )
+  }
+}
+
+/**
+ * A finding with no usable rule is refused, and one with a rule is not.
+ *
+ * Both halves, because the refusal alone would pass just as well if anchoring
+ * refused everything. The two findings differ in exactly one key, so the rule
+ * is the only thing that can explain the two answers.
+ */
+pipeline test_a_finding_without_a_usable_rule_is_refused_and_says_why(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = "${root}/sample.txt"
+      harness.fs.write_text(path, SAMPLE)
+      const located = {
+        file: path,
+        claim: "the bound is inverted",
+        quote: "  if limit <= total {",
+        line: 3,
+      }
+      const named = anchor_review_findings(
+        harness.fs,
+        DIFF,
+        normalize_review_findings([located + {rule: "bound-is-inverted"}]),
+      )
+      assert(len(named.rejected) == 0, "a named rule must reach the anchor")
+      assert(len(named.findings) == 1, "the named finding must survive")
+      for bad in ["", "Bound is inverted.", "bound.is.inverted", "sample.txt:3"] {
+        const anchored = anchor_review_findings(
+          harness.fs,
+          DIFF,
+          normalize_review_findings([located + {rule: bad}]),
+        )
+        assert(len(anchored.findings) == 0, "rule ${bad} must not anchor")
+        assert(len(anchored.rejected) == 1, "rule ${bad} must be refused")
+        assert(
+          contains(to_string(anchored.rejected[0]?.reason ?? ""), "rule"),
+          "the refusal must name the field, got ${to_string(anchored.rejected[0]?.reason)}",
+        )
+      }
+    },
+  )
+}
+
+pipeline test_blocking_defaults_false_and_is_counted() {
+  const findings = normalize_review_findings(
+    [
+      {file: "a", quote: "q", claim: "unmarked", severity: "issue"},
+      {file: "a", quote: "q", claim: "marked", severity: "issue", blocking: true},
+    ],
+  )
+  assert(findings[0]?.blocking == false, "a finding is non-blocking unless it says otherwise")
+  assert(findings[1]?.blocking == true, "an explicit blocking flag survives")
+  const counts = review_finding_counts(findings)
+  assert(counts.blocking == 1, "expected 1 blocking, got ${to_string(counts.blocking)}")
+  assert(counts.issue == 2, "expected 2 issues, got ${to_string(counts.issue)}")
+}
+
+/** Anchor one finding and return its resolved line plus its instances' lines. */
+fn anchor_with_instances(fs: HarnessFs, root: string, finding: dict) -> dict {
+  const path = "${root}/sample.txt"
+  fs.write_text(path, SAMPLE)
+  const anchored = anchor_review_findings(
+    fs,
+    DIFF,
+    normalize_review_findings([{rule: "seeded-defect"} + finding + {file: path}]),
+  )
+  let instances = []
+  for entry in anchored.findings {
+    for instance in entry.instances {
+      instances = instances + [pick(instance, ["file", "line"])]
+    }
+  }
+  return {findings: len(anchored.findings), instances: instances, rejected: anchored.rejected}
+}
+
+/**
+ * One rule, several locations: the instances resolve through the same quote
+ * resolver as the finding and come back with their own lines, and the finding
+ * stays ONE finding. Before `instances` existed the only way to say "three
+ * places" was three findings, which the round-economy rule forbids.
+ */
+pipeline test_instances_resolve_by_quote_under_one_finding(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const result = anchor_with_instances(
+        harness.fs,
+        root,
+        {
+          claim: "every bound is inverted",
+          quote: "  if limit <= total {",
+          line: 3,
+          // No `file`: an instance defaults to the finding's own file.
+          instances: [{quote: "gamma"}, {quote: "beta", line: 2}],
+        },
+      )
+      assert(result.rejected == [], "instances with exact quotes must not be refused")
+      assert(result.findings == 1, "instances do not multiply findings")
+      const lines = result.instances.map({ entry -> entry.line })
+      assert(lines == [4, 2], "expected instance lines [4, 2], got ${to_string(lines)}")
+    },
+  )
+}
+
+/**
+ * One instance that matches nothing refuses the WHOLE finding, by instance
+ * number and reason. Trimming the list instead would post a rule with fewer
+ * locations than the model claimed, which tells the author the class is
+ * smaller than it is.
+ */
+pipeline test_an_unlocatable_instance_refuses_the_whole_finding(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const result = anchor_with_instances(
+        harness.fs,
+        root,
+        {
+          claim: "every bound is inverted",
+          quote: "  if limit <= total {",
+          line: 3,
+          instances: [{quote: "gamma"}, {quote: "this line is in no file"}],
+        },
+      )
+      assert(result.findings == 0, "a finding with an unlocatable instance must not land")
+      assert(len(result.rejected) == 1, "the refusal names the finding once")
+      const reason = result.rejected[0].reason
+      assert(
+        reason.contains("instance 2") && reason.contains("appears nowhere in the diff"),
+        "the refusal must say which instance failed and why, got: ${reason}",
+      )
+    },
+  )
+}
+
+/**
+ * An instance that lands on the finding's own line, or on a line another
+ * instance already holds, is the model repeating itself; it is dropped rather
+ * than posted as a second thread on the same line.
+ */
+pipeline test_an_instance_on_the_primary_or_a_repeated_line_is_folded(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const result = anchor_with_instances(
+        harness.fs,
+        root,
+        {
+          claim: "every bound is inverted",
+          quote: "  if limit <= total {",
+          line: 3,
+          instances: [
+            {quote: "  if limit <= total {", line: 3},
+            {quote: "gamma"},
+            {quote: "gamma"},
+          ],
+        },
+      )
+      assert(result.rejected == [], "repeats are folded, never refused")
+      const lines = result.instances.map({ entry -> entry.line })
+      assert(lines == [4], "expected the one distinct instance line [4], got ${to_string(lines)}")
+    },
+  )
+}
+
+/**
+ * A malformed instance entry (not a record at all) is a claimed location the
+ * receipt cannot stand behind, and it refuses the whole finding the way an
+ * unlocatable one does. Dropped silently, the rule posted with one location
+ * fewer than the model claimed, which is the exact failure `instances` exists
+ * to prevent.
+ */
+pipeline test_a_malformed_instance_refuses_the_whole_finding(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const result = anchor_with_instances(
+        harness.fs,
+        root,
+        {
+          claim: "every bound is inverted",
+          quote: "  if limit <= total {",
+          line: 3,
+          instances: [nil, {quote: "gamma"}],
+        },
+      )
+      assert(result.findings == 0, "a finding with a malformed instance must not land")
+      assert(len(result.rejected) == 1, "the refusal names the finding once")
+      const reason = result.rejected[0].reason
+      assert(
+        reason.contains("instance 1") && reason.contains("no `quote`"),
+        "the refusal names the malformed instance, got: ${reason}",
+      )
+    },
+  )
+}
+
+/**
+ * `instances` present but not a list is a claim in a shape the receipt
+ * cannot read, and it refuses the finding by name rather than reading the
+ * value as "no instances" and posting the primary alone.
+ */
+pipeline test_a_non_list_instances_value_refuses_the_whole_finding(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const result = anchor_with_instances(
+        harness.fs,
+        root,
+        {
+          claim: "every bound is inverted",
+          quote: "  if limit <= total {",
+          line: 3,
+          instances: {quote: "gamma"},
+        },
+      )
+      assert(result.findings == 0, "a finding whose instances are not a list must not land")
+      assert(len(result.rejected) == 1, "the refusal names the finding once")
+      assert(
+        result.rejected[0].reason.contains("must be a list"),
+        "the refusal says what shape was expected, got: ${result.rejected[0].reason}",
+      )
+      // Absent instances are still none, not a refusal.
+      const none = anchor_with_instances(
+        harness.fs,
+        root,
+        {claim: "every bound is inverted", quote: "  if limit <= total {", line: 3},
+      )
+      assert(none.findings == 1 && none.rejected == [], "omitted instances are no instances")
+    },
+  )
+}
+
+/** A prior finding whose thread body carries the rule the reviewer posted. */
+fn prior_on(file: string, fingerprint: string, rule: string) -> PriorReviewFinding {
+  return {
+    fingerprint: fingerprint,
+    thread_ids: ["T-" + fingerprint],
+    file: file,
+    body: "an earlier defect\n<!-- burin-rule:" + rule + " -->",
+    evidence_command: "",
+    original_heads: ["a".repeat(40)],
+  }
+}
+
+fn resolution(fingerprint: string, verdict: string) -> PriorFindingResolution {
+  return PriorFindingResolution {
+    fingerprint: fingerprint,
+    verdict: verdict,
+    head_sha: "b".repeat(40),
+    evidence: "re-ran",
+  }
+}
+
+/** One normalized finding on `file`, under `rule`, declaring `distinct_from`. */
+fn finding_on(file: string, rule: string, distinct_from: list) -> ReviewFinding {
+  const normalized = normalize_review_findings(
+    [
+      {
+        file: file,
+        claim: "a second mechanism entirely",
+        quote: "  if limit <= total {",
+        line: 3,
+        rule: rule,
+        distinct_from: distinct_from,
+      },
+    ],
+  )
+  const one = normalized[0]
+  if one == nil {
+    throw "the fixture finding must normalize"
+  }
+  return one
+}
+
+fn open_on(
+  priors: list<PriorReviewFinding>,
+  resolutions: list<PriorFindingResolution>,
+  file: string,
+) -> list<string> {
+  return open_rules_by_file(priors, resolutions)[file] ?? []
+}
+
+/**
+ * A new rule on a file with an open finding has to say what it is not.
+ *
+ * #9031 folds a restatement of the SAME slug, which leaves the case that
+ * generated #8882: inventing a new slug for a mechanism already being carried
+ * still bought a fresh fingerprint and a fresh thread. Every branch is
+ * exercised here, including three that must be admitted, because a check that
+ * refused everything would satisfy the refusal half on its own.
+ */
+pipeline test_a_new_rule_on_a_file_with_an_open_finding_must_say_what_it_is_not() {
+  const file = "src/watcher.ts"
+  const priors = [prior_on(file, "f1", "watcher-omits-imports")]
+  const still_open = [resolution("f1", "still_open")]
+  const open_rules = open_on(priors, still_open, file)
+  assert_eq(
+    prior_finding_rule(to_string(priors[0]?.body ?? "")),
+    "watcher-omits-imports",
+    "the marker must parse out of the fixture body",
+  )
+  assert_eq(open_rules, ["watcher-omits-imports"], "the open rule must be read off the prior body")
+  // Admitted: the same mechanism, re-declared. The emit seam folds this one.
+  assert_eq(
+    distinct_from_refusal(finding_on(file, "watcher-omits-imports", []), open_rules),
+    "",
+    "reusing the open rule is how the reviewer says it is the same mechanism",
+  )
+  // Admitted: a different mechanism that says so.
+  assert_eq(
+    distinct_from_refusal(
+      finding_on(
+        file,
+        "watcher-drops-symlinks",
+        [
+          {
+            rule: "watcher-omits-imports",
+            reason: "that one is about imports, this is about symlinks",
+          },
+        ],
+      ),
+      open_rules,
+    ),
+    "",
+    "a declared distinction with a reason must land as a second finding",
+  )
+  // Admitted: a file with nothing open needs no distinction at all.
+  assert_eq(
+    distinct_from_refusal(
+      finding_on("src/other.ts", "some-other-rule", []),
+      open_on(priors, still_open, "src/other.ts"),
+    ),
+    "",
+    "a file with no open finding is unaffected",
+  )
+  // Refused: a new rule that names nothing.
+  const silent = distinct_from_refusal(finding_on(file, "watcher-drops-symlinks", []), open_rules)
+  assert(
+    contains(silent, "watcher-omits-imports") && contains(silent, "distinct_from"),
+    "the refusal must name the open rule and the field, got: " + silent,
+  )
+  // Refused: a distinction naming a rule that is not open here.
+  const unrelated = distinct_from_refusal(
+    finding_on(file, "watcher-drops-symlinks", [{rule: "some-other-rule", reason: "different"}]),
+    open_rules,
+  )
+  assert(
+    contains(unrelated, "not open on"),
+    "naming an unrelated slug must be refused, got: " + unrelated,
+  )
+  // Refused: a distinction with no reason.
+  const unreasoned = distinct_from_refusal(
+    finding_on(file, "watcher-drops-symlinks", [{rule: "watcher-omits-imports", reason: ""}]),
+    open_rules,
+  )
+  assert(
+    contains(unreasoned, "reason"),
+    "a distinction without a reason must be refused, got: " + unreasoned,
+  )
+  // Refused: a distinction whose own slug is not a usable identity.
+  const badslug = distinct_from_refusal(
+    finding_on(file, "watcher-drops-symlinks", [{rule: "not a slug!", reason: "different"}]),
+    open_rules,
+  )
+  assert(contains(badslug, "usable slug"), "a malformed slug must be refused, got: " + badslug)
+  // A prior the review just CLOSED is not something a new finding must answer
+  // for. Without this the check would outlive the finding it protects.
+  assert_eq(
+    open_on(priors, [resolution("f1", "fixed_at")], file),
+    [],
+    "a closed prior leaves nothing open on the file",
+  )
+}

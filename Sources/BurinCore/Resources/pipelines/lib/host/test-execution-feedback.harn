@@ -1,0 +1,41 @@
+import "../types/run-dispatch"
+
+/**
+ * Render the authority warning associated with a normalized test result.
+ *
+ * Keyed on the parsed result's typed `execution` state. The sentinel
+ * `failures[0].name` values (`zero-tests-executed`, `test-execution-unproven`)
+ * are still carried by the parser as the human-readable failure detail, but they
+ * are no longer the fact this decision reads: a magic string that was rendered to
+ * prose and then regex-matched back out was the whole reason "did not execute"
+ * had no home in the type. `parsed` stays a `dict?` because replayed fixtures and
+ * historical transcripts hand it in untyped; a body with neither the field nor a
+ * recognized sentinel warns about nothing, exactly as before.
+ */
+pub fn test_execution_authority_warning(parsed: dict?) -> string {
+  const execution = to_string(parsed?.execution ?? "").trim()
+  const state = if execution == "zero" || execution == "unproven" {
+    execution
+  } else {
+    legacy_execution_state(parsed)
+  }
+  if state == "zero" {
+    return "[test execution failed] 0 tests executed. This command is not verification evidence even though it exited 0; remove or correct the test filter, or run the full test suite."
+  }
+  if state == "unproven" {
+    return "[test execution unproven] The runner exited 0 without authoritative evidence that any test executed. This command is NOT verification evidence; use the catalog-seeded structured/count-reporting command or run the full test suite."
+  }
+  return ""
+}
+
+/** Recover the execution state from a pre-typed parsed result's sentinel failure. */
+fn legacy_execution_state(parsed: dict?) -> TestExecutionState {
+  const failure = to_string(parsed?.failures?.[0]?.name ?? "")
+  if failure == "zero-tests-executed" {
+    return "zero"
+  }
+  if failure == "test-execution-unproven" {
+    return "unproven"
+  }
+  return "unknown"
+}

@@ -1,0 +1,447 @@
+/**
+ * Running the verifier for feedback, the transcript corpora it reads, and the diagnostic set it reports.
+ */
+import { no_compact_tag } from "../../host/feature-flags"
+import { host_pipeline_input } from "../../host/runtime"
+import "../baseline-suite-known-red"
+import { baseline_verify_enabled } from "../completion-judge-flags"
+import { remember_baseline_verifier_unavailable } from "../evidence/history"
+import { record_structural_remaining_failures_for } from "../structural-compaction"
+import { resolved_active_task_intent } from "../task-intent"
+import { test_authoring_only_intent } from "../test-authoring-intent"
+import { test_command_matches_target_language } from "../test-command"
+import { emit_verification_mechanism_receipt_once } from "../verification-mechanism-receipts"
+import { runtime_verify_command_input_value } from "../verify-command"
+import {
+  baseline_verify_receipt_kind,
+  verify_observable_opportunity_status,
+} from "../verify-observable-registry"
+import { turn_wrote_production_source } from "./feedback-frame-and-symbol-grounding"
+import {
+  VERIFY_FAILURE_ESCALATION_ATTEMPTS,
+  completion_gate_resolve_scoped_project_verify_command,
+} from "./gate-budgets"
+import {
+  completion_gate_command_matches_oracle,
+  host_run_first_failing_clause,
+  host_run_verify_command,
+  host_run_verify_command_once,
+  host_verify_existence_hint_from_body,
+  host_verify_failed_clause_from_body,
+} from "./project-verify-command"
+import { verify_failure_cue_with_symbol_grounding } from "./repair-hint-cues"
+import { burin_failed_run_identity } from "./run-classification"
+
+/**
+ * Public SAFE project verify command for the completion gate / session goal.
+ *
+ * Reuses the EXACT same contamination-guarded resolver
+ * (`host_run_verify_command`): sourced ONLY from scanner-discovered test config
+ * or a test override, and refused if it matches the eval's secret oracle. This is the
+ * ONLY command safe to feed back to the model's completion gate — never the
+ * grader oracle. Headless seeds the session goal's verify_command from THIS so the
+ * gate's verify-after-write requirement engages instead of short-circuiting to
+ * done after a single edit. Passing `declared_verify_command` widens the oracle
+ * comparison; callers without one pass "".
+ */
+pub fn completion_gate_safe_project_verify_command(
+  harness: Harness,
+  declared_verify_command: string = "",
+  session_id: string = "",
+  target_paths: list = [],
+) -> string {
+  const scoped = completion_gate_resolve_scoped_project_verify_command(harness, target_paths)
+  if scoped && project_verify_command_matches_targets(harness, scoped, target_paths) {
+    if !completion_gate_command_matches_oracle(
+      harness,
+      scoped,
+      declared_verify_command,
+      session_id,
+    ) {
+      return scoped
+    }
+  }
+  const project_command = host_run_verify_command(harness, declared_verify_command, session_id)
+  return if project_verify_command_matches_targets(harness, project_command, target_paths) {
+    project_command
+  } else {
+    ""
+  }
+}
+
+fn project_verify_command_matches_targets(
+  harness: Harness,
+  command: string,
+  target_paths: list,
+) -> bool {
+  for raw_path in target_paths ?? [] {
+    const path = to_string(raw_path ?? "").trim()
+    if path && !test_command_matches_target_language(harness, command, path) {
+      return false
+    }
+  }
+  return true
+}
+
+fn baseline_verify_run_command(harness: Harness, command: string) -> dict {
+  const run = host_run_verify_command_once(harness, command)
+  if run?.process_status != "completed" || run?.verifier_shadowed == true
+    || to_string(run?.verifier_unavailable ?? "").trim() {
+    return {captured: false, reason: "verifier_unavailable"}
+  }
+  if run?.ok ?? false {
+    return {
+      ok: true,
+      command: command,
+      clause: "",
+      body: "",
+      detail: "",
+      compound: run?.compound ?? false,
+    }
+  }
+  const body = to_string(run?.body ?? "")
+  const clause_info = host_verify_failed_clause_from_body(body)
+  const clause = if clause_info != nil {
+    clause_info.clause
+  } else {
+    command.trim()
+  }
+  const failure = burin_failed_run_identity(harness, {role: "tool", name: "run", content: body})
+  const existence_hint = host_verify_existence_hint_from_body(body)
+  return {
+    ok: false,
+    command: command,
+    clause: clause,
+    body: body,
+    detail: if existence_hint {
+      existence_hint
+    } else if failure != nil && failure.kind == "assertion" {
+      failure.text
+    } else {
+      ""
+    },
+    compound: (run?.compound ?? false) || clause_info != nil,
+  }
+}
+
+/**
+ * Capture the no-oracle baseline verify result once per session. This should be
+ * called only before a successful workspace write is observed; callers that miss
+ * that window get no baseline rather than a misleading post-edit "baseline".
+ */
+pub fn baseline_verify_capture_for_session(
+  harness: Harness,
+  session_id: string,
+  declared_verify_command: string = "",
+) -> dict {
+  const sid = to_string(session_id ?? "").trim()
+  if !baseline_verify_enabled(harness, sid) || !sid {
+    return {captured: false, reason: "disabled_or_missing_session"}
+  }
+  const existing = baseline_verify_result_for_session(harness.runtime, sid)
+  if len(keys(existing)) > 0 {
+    return existing + {captured: false, reason: "already_captured"}
+  }
+  if remember_baseline_verifier_unavailable(harness.runtime, sid, false) {
+    return {captured: false, reason: "verifier_unavailable"}
+  }
+  const command = host_run_verify_command(harness, declared_verify_command, sid)
+  if !command {
+    return {captured: false, reason: "no_project_verify_command"}
+  }
+  // Liveness: the armed baseline mechanism reached its one capture window with a
+  // resolved project verify command.
+  emit_verification_mechanism_receipt_once(
+    pick(harness, ["agent", "runtime"]),
+    sid,
+    baseline_verify_receipt_kind(),
+    verify_observable_opportunity_status(),
+    {command: command},
+  )
+  const observed = baseline_verify_run_command(harness, command)
+  if observed?.captured == false {
+    remember_baseline_verifier_unavailable(harness.runtime, sid, true)
+    return observed
+  }
+  const result = observed + {captured: true}
+  baseline_verify_store_result(harness.runtime, sid, result)
+  // Fired: a pre-edit baseline was actually captured for this session.
+  emit_verification_mechanism_receipt_once(
+    pick(harness, ["agent", "runtime"]),
+    sid,
+    baseline_verify_receipt_kind(),
+    "captured",
+    {command: command},
+  )
+  return result
+}
+
+/**
+ * Guard-owned baseline capture, independent of the `agent.baseline_verify` flag.
+ * Captures the project's own pre-edit verify pass/fail ONCE per session (before
+ * any successful write) so the guard can later tell a CONFIRMED regression
+ * (green-before -> red-now) from a first failure. Reuses the same
+ * contamination-guarded command resolver and the shared baseline store key, so
+ * it composes with `agent.baseline_verify` rather than duplicating its result.
+ * No-op when the guard is OFF, a declared eval/user verifier exists, or a
+ * baseline is already stored.
+ */
+pub fn test_task_regression_guard_capture_baseline(harness: Harness, session_id: string) -> dict {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return {captured: false, reason: "missing_session"}
+  }
+  // Only test-AUTHORING tasks can produce the regression this baseline gates, so
+  // restrict the host run to that case: a non-test task never pays a process call
+  // (and the OFF/ON behavior of `agent.baseline_verify` stays unentangled).
+  if !test_authoring_only_intent(harness.env, resolved_active_task_intent(harness)) {
+    return {captured: false, reason: "not_test_authoring_task"}
+  }
+  // A declared verifier is authoritative; never replace it with a host baseline.
+  const input = host_pipeline_input(harness.env) ?? {}
+  const declared = runtime_verify_command_input_value(input)
+  if declared {
+    return {captured: false, reason: "declared_verifier"}
+  }
+  const existing = baseline_verify_result_for_session(harness.runtime, sid)
+  if len(keys(existing)) > 0 {
+    return existing + {captured: false, reason: "already_captured"}
+  }
+  if remember_baseline_verifier_unavailable(harness.runtime, sid, false) {
+    return {captured: false, reason: "verifier_unavailable"}
+  }
+  const command = host_run_verify_command(harness, "", sid)
+  if !command {
+    return {captured: false, reason: "no_project_verify_command"}
+  }
+  const observed = baseline_verify_run_command(harness, command)
+  if observed?.captured == false {
+    remember_baseline_verifier_unavailable(harness.runtime, sid, true)
+    return observed
+  }
+  const result = observed + {captured: true}
+  baseline_verify_store_result(harness.runtime, sid, result)
+  return result
+}
+
+/**
+ * Find a later failure after an earlier green project check. This comparison
+ * alone does not establish the cause because the earlier check can write files.
+ * Returns nil without a green baseline, command, or later failing clause.
+ */
+fn test_task_confirmed_regression(harness: Harness, session_id: string) -> dict? {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return nil
+  }
+  const baseline = baseline_verify_result_for_session(harness.runtime, sid)
+  if len(keys(baseline)) == 0 || !(baseline?.ok ?? false) {
+    return nil
+  }
+  const command = host_run_verify_command(harness, "", sid)
+  guard command else {
+    return nil
+  }
+  return host_run_first_failing_clause(harness, command, session_id)
+}
+
+/**
+ * Test-authoring reactive advisory (unconditional floor; retired
+ * `agent.test_task_regression_guard` is no longer a gate) — assertion-doubt
+ * nudge plus regression-revert.
+ *
+ * The forensic root cause of zig-test / c-test is NOT merely "edited production":
+ * the model writes a test ASSERTION encoding a wrong GUESS about existing
+ * behavior, the test fails, and instead of doubting its own assertion it edits
+ * production to MATCH the guess (zig: asserted alphabetical, added a sort to the
+ * writer though the code preserves order; c: asserted the opposite of the
+ * rotation comment, then ripped out production rotation). A pure revert-block is
+ * insufficient — it leaves a still-wrong, still-failing test.
+ *
+ * So whenever a TEST-AUTHORING-only task edits a NON-TEST (production) source
+ * file this turn, surface the assertion-doubt nudge: a failing test more likely
+ * means the ASSERTION is wrong than the production code (which already passed its
+ * own suite). This fires on the production edit itself — it does NOT wait for a
+ * confirmed regression. When a green check is followed by red, name the clause
+ * and ask the agent to investigate. Returns "" when not a
+ * test-only task, or no production edit this turn.
+ */
+pub fn test_task_regression_guard_feedback(
+  harness: Harness,
+  session_id: string,
+  info: dict,
+) -> string {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return ""
+  }
+  if !test_authoring_only_intent(harness.env, resolved_active_task_intent(harness)) {
+    return ""
+  }
+  if !turn_wrote_production_source(harness, info) {
+    return ""
+  }
+  const regression = test_task_confirmed_regression(harness, sid)
+  if regression != nil {
+    // A previously-green check is now red. Name it without assuming the cause.
+    const clause = to_string(regression?.clause ?? "").trim()
+    const detail = to_string(regression?.detail ?? "").trim()
+    const regressed = if clause {
+      "a previously-passing test now fails at `${clause}`${detail}"
+    } else {
+      "a previously-passing test now fails${detail}"
+    }
+    return verify_failure_cue_with_symbol_grounding(
+      harness,
+      harness.fs.render_prompt(
+        "prompts/verify-feedback-and-diagnostic-set/your-edit-to-a-production-source.harn.prompt",
+        {regressed: regressed},
+      ),
+      to_string(regression?.body ?? ""),
+      sid,
+    )
+  }
+  // Reactive nudge (layer 2): production edit on a test-writing task, no
+  // confirmed regression yet. Steer back to fixing the assertion, not the code.
+  return harness.fs.render_prompt(
+    "prompts/verify-feedback-and-diagnostic-set/on-a-test-writing-task-you.harn.prompt",
+    {},
+  )
+}
+
+/**
+ * True when assistant text contains tool-call markup that should have been a
+ * real tool call: chat-template XML (`<tool_call>`, `<function=`,
+ * `<invoke name=`) or a fenced/bare canonical call opener at a line start
+ * (`edit({`, `run({`, ...). Prose ABOUT tools ("use edit(...) next time")
+ * stays clear of these shapes. `pub` for direct unit testing.
+ */
+pub fn completion_gate_text_looks_like_tool_call(text: any) -> bool {
+  const body = to_string(text ?? "")
+  guard body else {
+    return false
+  }
+  if body.contains("<tool_call>") || body.contains("<function=") || body.contains("<invoke name=") {
+    return true
+  }
+  for line in split(body, "\n") {
+    const trimmed = line.trim()
+    for opener in ["edit({", "scaffold({", "run({", "run_codemod({", "edit ({", "run ({"] {
+      if trimmed.starts_with(opener) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * Strip ``` fenced regions from assistant text before the unparsed-tool-call
+ * markup scan. Markup INSIDE a fence is the model documenting/quoting a call
+ * (a summary showing the edit it made), not a dropped call — only markup in
+ * the unfenced body indicates a tool call that was never executed. An odd
+ * (unclosed) fence swallows the remainder of the text, which stays on the
+ * forgiving side: a half-fenced quote should not veto a finished run.
+ *
+ * `pub` so other post-turn heuristics that need the same "quoted in a fence
+ * vs. a dropped call" distinction can share this exact pass instead of
+ * re-implementing it — see `looks_like_unfinished_tool_intent` in
+ * `unfinished-tool-intent.harn` and `looks_like_unparsed_tool_attempt` in
+ * `planner-feedback.harn`, both of which delegate their structural detection
+ * to `completion_gate_text_looks_like_tool_call` over this stripped text
+ * rather than matching English phrases like "let me call"/"I will use".
+ */
+pub fn completion_gate_strip_fenced_blocks(text: string) -> string {
+  let out: list = []
+  let in_fence = false
+  for line in split(text ?? "", "\n") {
+    if line.trim().starts_with("```") {
+      in_fence = !in_fence
+      continue
+    }
+    if !in_fence {
+      out = out + [line]
+    }
+  }
+  return join(out, "\n")
+}
+
+/** A protocol failure's message and retry state, separate from verification advice. */
+pub struct CompletionProtocolRefusal {
+  message: string
+  retry_state: "allowed" | "unavailable" | "exhausted"
+}
+
+pub fn completion_gate_status(
+  ok: bool,
+  reason: string,
+  saw_write: bool,
+  verification_after_last_write: bool,
+  failed_after_last_write: bool,
+  consecutive_failed_verifications: int,
+  feedback: any = nil,
+  declared_verify_command: string = "",
+  verify_streak_source: string = "model_verify",
+) -> dict {
+  const escalation_recommended = !ok
+    && failed_after_last_write
+    && consecutive_failed_verifications >= VERIFY_FAILURE_ESCALATION_ATTEMPTS
+  return {
+    protocol_refusal: nil,
+    ok: ok,
+    reason: reason,
+    saw_write: saw_write,
+    verification_after_last_write: verification_after_last_write,
+    failed_after_last_write: failed_after_last_write,
+    consecutive_failed_verifications: consecutive_failed_verifications,
+    declared_verify_command: declared_verify_command,
+    escalation_threshold: VERIFY_FAILURE_ESCALATION_ATTEMPTS,
+    escalation_recommended: escalation_recommended,
+    escalation_reason: if escalation_recommended {
+      "verify_failed_after_write_threshold"
+    } else {
+      nil
+    },
+    // Provenance of the escalation streak so a fired escalation self-describes
+    // whether the failing verifies were model-initiated or harness-run
+    // (bc#3161 Gap 1). Carried through to the escalation receipt.
+    verify_streak_source: verify_streak_source,
+    feedback: feedback,
+  }
+}
+
+/**
+ * Pin the current "what still fails" summary with the `[no-compact]` marker so
+ * it survives transcript compaction on long sessions. Harn honors the marker
+ * (preserving the most-recent pinned segments); this is the live remaining-
+ * failures view the agent must keep seeing — when it gets compacted away the
+ * agent drifts and loses track of the outstanding verification work.
+ *
+ * Refreshed every verify cycle: only ONE such "not done yet" message is kept at a
+ * time (the latest), so this uses a single, self-replacing pinned segment rather
+ * than a growing list of every past failure. Together with the stable
+ * objective pin, that stays well within harn's budget for pinned segments while
+ * leaving room for the important live-file-view / edited-window pins.
+ */
+pub fn record_remaining_failures_feedback(
+  harness: Harness,
+  body: string,
+  session_id: string = "",
+) -> string {
+  const heading = "## Remaining verification failures ${no_compact_tag(harness.env)}".trim()
+  const feedback = "${heading}\n${body.trim()}"
+  record_structural_remaining_failures_for(
+    pick(harness, ["agent", "runtime"]),
+    session_id,
+    feedback,
+  )
+  return feedback
+}
+
+pub fn remaining_failures_feedback(
+  harness: Harness,
+  body: string,
+  session_id: string = "",
+) -> string {
+  return record_remaining_failures_feedback(harness, body, session_id)
+}

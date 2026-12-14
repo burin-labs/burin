@@ -1,0 +1,1263 @@
+import { apply_auto_sections, escape_markdown_cell } from "./lib/markdown-auto-sections"
+
+fn root_dir(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), ".."))
+}
+
+fn spec_path(fs: HarnessFs) -> string {
+  return path_join(root_dir(fs), "spec", "cross-surface-feature-matrix.json")
+}
+
+fn doc_path(fs: HarnessFs) -> string {
+  return path_join(root_dir(fs), "docs", "cross-surface-feature-matrix.md")
+}
+
+fn command_catalog_path(fs: HarnessFs) -> string {
+  return path_join(root_dir(fs), "spec", "slash-command-catalog.json")
+}
+
+fn tui_headless_index_path(fs: HarnessFs) -> string {
+  return path_join(root_dir(fs), "crates", "burin-tui", "headless", "src", "cli.rs")
+}
+
+fn tui_command_catalog_path(fs: HarnessFs) -> string {
+  return path_join(root_dir(fs), "crates", "burin-tui", "commands", "src", "catalog.generated.rs")
+}
+
+const STATUSES = {supported: "✅", partial: "🟡", non_goal: "📝", planned: "⏳"}
+
+const SURFACE_IDS = ["ide", "tui"]
+
+const OPENCODE_AUDIT_SURFACE_IDS = ["ide", "tui", "headless", "web", "extension", "cloud"]
+
+const ISSUE_REF_PATTERN = "^([a-z0-9-]+)\\/([a-z0-9-]+)#(\\d+)$"
+
+const DELETED_NODE_TUI_REFERENCE_PATTERN =
+  "\\b(tui\\/(src|dist|node_modules)\\/|tui\\s+--headless\\b)"
+
+// Bare .ts/.tsx filenames (no path prefix) in TUI/headless cells are rotted
+// references to deleted Node TUI modules (e.g. `screen-reader-app.tsx`,
+// `merge-captain.ts`). Path-qualified TypeScript references such as
+// `editor-extension/src/client.ts` are preceded by `/` and do not match.
+const BARE_NODE_TUI_FILENAME_PATTERN = "(^|[\\s(\"'`])[A-Za-z0-9._-]+\\.tsx?\\b"
+
+const TUI_HEADLESS_SEAM_PATTERN = "\\bburin\\s+headless\\s+([a-z][a-z0-9_-]*)"
+
+/** Load and validate the cross-surface matrix schema version. */
+pub fn load_spec(fs: HarnessFs, path: string = "") -> dict {
+  const resolved = if path == "" {
+    spec_path(fs)
+  } else {
+    path
+  }
+  const parsed = json_parse(fs.read_text(resolved))
+  if parsed?.schema_version != 2 {
+    throw "spec schema_version must be 2; saw " + to_string(parsed?.schema_version)
+  }
+  return parsed
+}
+
+/** Bracket-aware block extractor for the small registry files this checker audits. */
+@complexity(allow)
+fn extract_block(source: string, opener: string, closer: string) {
+  const open_idx = source.index_of(opener)
+  if open_idx < 0 {
+    return nil
+  }
+  const open = opener[len(opener) - 1]
+  if open != "{" && open != "[" && open != "(" {
+    throw "extract_block: opener must end in a bracket (got " + opener + ")"
+  }
+  let depth = 1
+  let i = open_idx + len(opener)
+  let in_string = false
+  let string_quote = ""
+  let in_line_comment = false
+  let in_block_comment = false
+  let escaped = false
+  while i < len(source) {
+    const ch = source[i] ?? ""
+    const next = if i + 1 < len(source) {
+      source[i + 1] ?? ""
+    } else {
+      ""
+    }
+    if in_line_comment {
+      if ch == "\n" {
+        in_line_comment = false
+      }
+      i = i + 1
+      continue
+    }
+    if in_block_comment {
+      if ch == "*" && next == "/" {
+        in_block_comment = false
+        i = i + 2
+        continue
+      }
+      i = i + 1
+      continue
+    }
+    if in_string {
+      if escaped {
+        escaped = false
+      } else if ch == "\\" {
+        escaped = true
+      } else if ch == string_quote {
+        in_string = false
+        string_quote = ""
+      }
+      i = i + 1
+      continue
+    }
+    if ch == "/" && next == "/" {
+      in_line_comment = true
+      i = i + 2
+      continue
+    }
+    if ch == "/" && next == "*" {
+      in_block_comment = true
+      i = i + 2
+      continue
+    }
+    if ch == "\"" || ch == "'" || ch == "`" {
+      in_string = true
+      string_quote = ch
+      i = i + 1
+      continue
+    }
+    if ch == open {
+      depth = depth + 1
+    } else if ch == closer {
+      depth = depth - 1
+      if depth == 0 {
+        return source[open_idx + len(opener):i]
+      }
+    }
+    i = i + 1
+  }
+  return nil
+}
+
+/**
+ * Return slash commands the cross-surface catalog declares for a surface.
+ * Both the Swift registry and the Rust TUI table are generated from this
+ * catalog (drift is gated by `pnpm run codegen:commands:check`), so reading it
+ * is reading the registries.
+ */
+fn parse_catalog_surface(fs: HarnessFs, surface: string) -> dict {
+  const catalog = json_parse(fs.read_text(command_catalog_path(fs)))
+  let names = {}
+  for command in catalog?.commands ?? [] {
+    const surfaces = command?.surfaces ?? {}
+    const status = to_string(surfaces[surface]?.status ?? "")
+    const emitted = if surface == "ide" {
+      status == "supported"
+    } else {
+      status == "supported" || status == "partial"
+    }
+    if emitted {
+      names[to_string(command?.name ?? "")] = true
+    }
+  }
+  return names
+}
+
+const CATALOG_STATUS_BY_RUST_VARIANT = {
+  Supported: "supported",
+  Partial: "partial",
+  Planned: "planned",
+  NonGoal: "non_goal",
+}
+
+/**
+ * Parse the generated Rust command table the TUI actually ships.
+ *
+ * `catalog.generated.rs` is emitted from `spec/slash-command-catalog.json` by
+ * `scripts/generate-command-catalog.harn` and carries the fully resolved usage
+ * strings — including Harn-subcommand expansion, which the JSON only
+ * describes indirectly. It is therefore the authority on what the TUI offers.
+ */
+pub fn parse_tui_command_catalog(fs: HarnessFs, source_override: string = "") -> dict {
+  const source = if source_override == "" {
+    fs.read_text(tui_command_catalog_path(fs))
+  } else {
+    source_override
+  }
+  let commands = {}
+  let name = ""
+  let aliases = []
+  let usage = ""
+  let status = ""
+  for raw_line in split(source, "\n") {
+    const line = trim(raw_line)
+    const name_capture = regex_captures("^name: \"([^\"]+)\",$", line)
+    if len(name_capture) > 0 {
+      if name != "" {
+        commands[name] = {name: name, aliases: aliases, usage: usage, status: status}
+      }
+      name = name_capture[0]?.groups[0] ?? ""
+      aliases = []
+      usage = ""
+      status = ""
+      continue
+    }
+    if name == "" {
+      continue
+    }
+    const alias_capture = regex_captures("^aliases: &\\[(.*)\\],$", line)
+    if len(alias_capture) > 0 {
+      for alias in regex_captures("\"([^\"]*)\"", alias_capture[0]?.groups[0] ?? "") {
+        aliases = aliases + [alias?.groups[0] ?? ""]
+      }
+      continue
+    }
+    const usage_capture = regex_captures("^usage: \"(.*)\",$", line)
+    if len(usage_capture) > 0 {
+      usage = usage_capture[0]?.groups[0] ?? ""
+      continue
+    }
+    const status_capture = regex_captures("^status: CommandStatus::([A-Za-z]+),$", line)
+    if len(status_capture) > 0 {
+      status = CATALOG_STATUS_BY_RUST_VARIANT[status_capture[0]?.groups[0] ?? ""] ?? ""
+    }
+  }
+  if name != "" {
+    commands[name] = {name: name, aliases: aliases, usage: usage, status: status}
+  }
+  if len(keys(commands)) == 0 {
+    throw "could not parse any command from crates/burin-tui/commands/src/catalog.generated.rs"
+  }
+  return commands
+}
+
+fn as_sorted_set(items: list) -> list {
+  let seen = {}
+  for item in items {
+    seen[to_string(item)] = true
+  }
+  return keys(seen).sorted()
+}
+
+/**
+ * Verb alternatives a usage string offers: `/mode <a|b|c>` yields a, b, c.
+ *
+ * Two shapes appear in the catalog — a bracketed group (`[a|b]`, `<a|b>`) and
+ * a bare alternation after the command name (`/persona list|inspect`). A usage
+ * string whose alternatives each repeat the command name spells out whole
+ * invocation forms rather than a verb list, so it yields nothing.
+ */
+fn usage_alternatives(usage: string, name: string) -> list {
+  let bracketed = []
+  for capture in regex_captures("[\\[<]([^\\]>]*)[\\]>]", usage) {
+    const group = capture.groups[0] ?? ""
+    if group.index_of("|") < 0 {
+      continue
+    }
+    for token in split(group, "|") {
+      bracketed = bracketed + [trim(token)]
+    }
+  }
+  if len(bracketed) > 0 {
+    return bracketed
+  }
+  if usage.index_of("|") < 0 {
+    return []
+  }
+  const head = split(usage, " ")[0] ?? ""
+  let bare = []
+  for token in split(usage[len(head):], "|") {
+    const alternative = trim(token)
+    if alternative == "" || starts_with(alternative, name) {
+      return []
+    }
+    bare = bare + [alternative]
+  }
+  return bare
+}
+
+// A parenthetical of bare slash-joined words — `(list/inspect/status)` — is a
+// verb list too. The anchored shape keeps prose such as
+// `(/show-paste [<chip-id>]; defaults to latest)` from being read as one.
+const DESCRIPTION_SLASH_VERB_LIST_PATTERN = "^[a-z0-9-]+(\\/[a-z0-9-]+)+$"
+
+/** Verb alternatives a matrix description claims: `Do a thing (a|b)`. */
+fn description_alternatives(description: string) -> list {
+  let out = []
+  for capture in regex_captures("\\(([^)]*)\\)", description) {
+    const group = trim(capture.groups[0] ?? "")
+    const separator = if group.index_of("|") >= 0 {
+      "|"
+    } else if regex_match(DESCRIPTION_SLASH_VERB_LIST_PATTERN, group) != nil {
+      "/"
+    } else {
+      ""
+    }
+    if separator == "" {
+      continue
+    }
+    for token in split(group, separator) {
+      out = out + [trim(token)]
+    }
+  }
+  return out
+}
+
+/**
+ * Parity between each slash-command row and the shipped TUI command table.
+ *
+ * IDE status is deliberately not compared. The catalog's `ide` column answers
+ * "is there an IDE slash command", while the matrix's IDE column answers "is
+ * the capability reachable in the IDE at all" — different questions with
+ * legitimately different answers, so the catalog does not govern those cells.
+ *
+ * A row's description only has to name verbs when it chooses to; but once it
+ * claims a verb list, that list must be the one the TUI accepts. Commands
+ * whose usage takes a free-form argument (`/language <code-or-name>`) offer no
+ * alternation to compare against and are left alone.
+ *
+ * Rows the catalog does not govern at all — IDE-only entries such as `/undo` —
+ * are left to `validate_against_sources`.
+ */
+pub fn validate_command_catalog_parity(
+  fs: HarnessFs,
+  spec: dict,
+  catalog_override: dict = {},
+) -> list {
+  const catalog = if len(keys(catalog_override)) > 0 {
+    catalog_override
+  } else {
+    parse_tui_command_catalog(fs)
+  }
+  let errors = []
+  // The matrix documents a few aliases as rows of their own (`/exit`,
+  // `/chats`), so a row resolves through either the command name or an alias.
+  let command_by_row_name = {}
+  for name in keys(catalog).sorted() {
+    command_by_row_name[name] = catalog[name]
+    for alias in catalog[name]?.aliases ?? [] {
+      command_by_row_name[to_string(alias)] = catalog[name]
+    }
+  }
+  for row in spec?.slash_commands ?? [] {
+    const name = to_string(row?.name ?? "")
+    const command = command_by_row_name[name]
+    if command == nil {
+      continue
+    }
+    const context = "slash_commands[\"" + name + "\"]"
+    const shipped_status = to_string(command?.status ?? "")
+    const claimed_status = to_string(row?.tui?.status ?? "")
+    if shipped_status != "" && claimed_status != shipped_status {
+      errors = errors
+        + [
+          context
+            + ".tui.status is \""
+            + claimed_status
+            + "\" but catalog.generated.rs ships \""
+            + shipped_status
+            + "\"",
+        ]
+    }
+    if row?.aliases != nil {
+      const claimed_aliases = join(as_sorted_set(row.aliases), ", ")
+      const shipped_aliases = join(as_sorted_set(command?.aliases ?? []), ", ")
+      if claimed_aliases != shipped_aliases {
+        errors = errors
+          + [
+            context
+              + ".aliases is ["
+              + claimed_aliases
+              + "] but catalog.generated.rs declares ["
+              + shipped_aliases
+              + "]",
+          ]
+      }
+    }
+    const claimed_verbs = as_sorted_set(description_alternatives(to_string(row?.description ?? "")))
+    const shipped_verbs = as_sorted_set(
+      usage_alternatives(to_string(command?.usage ?? ""), to_string(command?.name ?? name)),
+    )
+    if len(claimed_verbs) == 0 || len(shipped_verbs) == 0 {
+      continue
+    }
+    if join(claimed_verbs, "|") != join(shipped_verbs, "|") {
+      errors = errors
+        + [
+          context
+            + ".description claims verbs ("
+            + join(claimed_verbs, "|")
+            + ") but catalog.generated.rs ships usage \""
+            + to_string(command?.usage ?? "")
+            + "\"",
+        ]
+    }
+  }
+  return errors
+}
+
+/**
+ * Validate every command's explicit headless projection against the canonical
+ * clap command tree. Interactive-only controls must say why they are a
+ * non-goal; supported controls must name a real `burin headless` subcommand.
+ */
+pub fn validate_command_catalog_headless_projection(
+  fs: HarnessFs,
+  headless_subcommands: dict = {},
+  catalog_override: dict = {},
+) -> list {
+  const declared = if len(keys(headless_subcommands)) > 0 {
+    headless_subcommands
+  } else {
+    parse_tui_headless_subcommands(fs)
+  }
+  const catalog = if len(keys(catalog_override)) > 0 {
+    catalog_override
+  } else {
+    json_parse(fs.read_text(command_catalog_path(fs)))
+  }
+  let errors = []
+  for command in catalog?.commands ?? [] {
+    const name = to_string(command?.name ?? "")
+    const projection = command?.surfaces?.headless
+    const context = "slash-command-catalog[\"" + name + "\"].surfaces.headless"
+    if projection == nil {
+      errors = errors + [context + ": missing explicit projection decision"]
+      continue
+    }
+    const status = to_string(projection?.status ?? "")
+    if status == "supported" {
+      const target = to_string(projection?.command ?? "")
+      if target == "" {
+        errors = errors + [context + ": supported projection must name a command"]
+      } else if declared[target] == nil {
+        errors = errors
+          + [
+            context
+              + ": references unknown `burin headless "
+              + target
+              + "`; canonical subcommands are: "
+              + join(keys(declared).sorted(), ", "),
+          ]
+      }
+    } else if status == "non_goal" {
+      const default_reason = catalog?.surface_non_goal_reasons?.headless
+      if to_string(projection?.reason ?? default_reason ?? "") == "" {
+        errors = errors + [context + ": non_goal projection must explain why"]
+      }
+    } else {
+      errors = errors + [context + ": status must be supported or non_goal"]
+    }
+  }
+  return errors
+}
+
+/** Return slash commands declared for the IDE (Swift registry) surface. */
+pub fn parse_swift_registry_defaults(fs: HarnessFs) -> dict {
+  return parse_catalog_surface(fs, "ide")
+}
+
+/** Return slash commands declared for the Rust TUI surface. */
+pub fn parse_tui_builtin_commands(fs: HarnessFs) -> dict {
+  return parse_catalog_surface(fs, "tui")
+}
+
+fn pascal_to_kebab(name: string) -> string {
+  const first_pass = regex_replace("([a-z0-9])([A-Z])", "$1-$2", name)
+  return regex_replace("([A-Z]+)([A-Z][a-z])", "$1-$2", first_pass).lower()
+}
+
+/** Return headless CLI subcommands declared by the Rust TUI headless surface. */
+pub fn parse_tui_headless_subcommands(fs: HarnessFs, index_path: string = "") -> dict {
+  const resolved = if index_path == "" {
+    tui_headless_index_path(fs)
+  } else {
+    index_path
+  }
+  const source = fs.read_text(resolved)
+  const block = extract_block(source, "pub enum Command {", "}")
+  if block == nil {
+    throw "could not parse `pub enum Command` in crates/burin-tui/headless/src/cli.rs"
+  }
+  let names = {}
+  for raw_line in split(block, "\n") {
+    const line = trim(raw_line)
+    const captures = regex_captures("^([A-Z][A-Za-z0-9]*)\\s*[(,]", line)
+    if len(captures) > 0 {
+      names[pascal_to_kebab(captures[0]?.groups[0] ?? "")] = true
+    }
+  }
+  return names
+}
+
+fn validate_tui_headless_cell(cell: any, context: string) -> list {
+  const verdict = cell?.headless_supported
+  if verdict == nil {
+    return [context + ": missing \"headless_supported\" verdict"]
+  }
+  if type_of(verdict) != "bool" && verdict != "non_goal" {
+    return [context + ": headless_supported must be true, false, or \"non_goal\""]
+  }
+  return []
+}
+
+fn validate_tracking_issue(cell: any, context: string, status: string) -> list {
+  const issue = to_string(cell?.tracking_issue ?? "")
+  if issue == "" {
+    return [context + ": status=" + status + " requires a \"tracking_issue\" (e.g. owner/repo#NN)"]
+  }
+  if regex_match(ISSUE_REF_PATTERN, issue, "i") == nil {
+    return [context + ": tracking_issue \"" + issue + "\" must match owner/repo#NN"]
+  }
+  return []
+}
+
+fn validate_cell(cell: any, context: string) -> list {
+  let errors = []
+  if cell == nil || type_of(cell) != "dict" {
+    return [context + ": missing surface cell"]
+  }
+  errors = errors + validate_no_deleted_node_tui_references(cell, context)
+  const status = to_string(cell?.status ?? "")
+  if STATUSES[status] == nil {
+    return [context + ": invalid status \"" + status + "\""]
+  }
+  if status == "supported" {
+    if to_string(cell?.seam ?? "") == "" {
+      errors = errors + [context + ": status=supported requires a \"seam\" reference"]
+    }
+  } else if status == "partial" {
+    errors = errors + validate_tracking_issue(cell, context, "partial")
+    if to_string(cell?.note ?? "") == "" {
+      errors = errors + [context + ": status=partial requires a \"note\" describing the gap"]
+    }
+  } else if status == "non_goal" {
+    if to_string(cell?.reason ?? "") == "" {
+      errors = errors + [context + ": status=non_goal requires a \"reason\""]
+    }
+  } else if status == "planned" {
+    errors = errors + validate_tracking_issue(cell, context, "planned")
+    if to_string(cell?.note ?? "") == "" {
+      errors = errors + [context + ": status=planned requires a \"note\""]
+    }
+  }
+  return errors
+}
+
+fn validate_no_deleted_node_tui_references(cell: any, context: string) -> list {
+  if !ends_with(context, ".tui") && !ends_with(context, ".headless") {
+    return []
+  }
+  let errors = []
+  for field in ["seam", "reason", "note", "headless_reason"] {
+    const value = to_string(cell[field] ?? "")
+    if value != ""
+      && (regex_match(DELETED_NODE_TUI_REFERENCE_PATTERN, value) != nil
+        || regex_match(BARE_NODE_TUI_FILENAME_PATTERN, value)
+          != nil) {
+      errors = errors
+        + [
+          context
+            + "."
+            + field
+            + ": references the deleted Node TUI surface; use crates/burin-tui/... or burin headless instead",
+        ]
+    }
+  }
+  return errors
+}
+
+// Repo-root prefixes that mark a seam token as a checkable repo path. Tokens
+// without one of these prefixes (pipeline-relative paths, symbol names, prose)
+// are skipped — this is a warning-level existence probe, not a parser.
+const SEAM_PATH_ROOT_PREFIXES = [
+  "crates/",
+  "Sources/",
+  "scripts/",
+  "editor-extension/",
+  "site/",
+  "burin-portal/",
+  "spec/",
+  "docs/",
+  ".claude/",
+  ".github/",
+]
+
+// Source-file extensions a seam may cite by bare basename, and the root each
+// is indexed from. Bare identifiers are deliberately not resolvable: words
+// like `Settings`, `Costs`, and `Mode` are all declared Swift types, so
+// resolving them would certify prose such as "Settings → Costs" as a checked
+// seam.
+const SEAM_SYMBOL_FILE_ROOTS = {".swift": "Sources", ".rs": "crates"}
+
+/** Split a compound seam string into candidate reference tokens. */
+fn seam_tokens(text: string) -> list {
+  // Seam strings join multiple references with " + ", arrows, parens, and
+  // semicolons. Swift filenames legitimately contain "+" (no surrounding
+  // spaces), so only the spaced separator is split.
+  let cleaned = replace(replace(text, " + ", " "), "\\u{2192}", " ")
+  for sep in ["(", ")", ";", ",", "|"] {
+    cleaned = replace(cleaned, sep, " ")
+  }
+  let out = []
+  for token in split(cleaned, " ") {
+    let t = split(token, "::")[0] ?? ""
+    while len(t) > 0 && (ends_with(t, ".") || ends_with(t, ":") || ends_with(t, "\\u{2026}")) {
+      t = t[:len(t) - 1]
+    }
+    // `path/to/file.swift:77` line citations probe the file itself.
+    const line_suffix = regex_match(":\\d+$", t) ?? []
+    if len(line_suffix) > 0 {
+      t = t[:len(t) - len(to_string(line_suffix[0]))]
+    }
+    if t != "" {
+      out = out + [t]
+    }
+  }
+  return out
+}
+
+/** Extract repo-root-relative path tokens from a compound seam string. */
+fn extract_seam_paths(text: string) -> list {
+  let out = []
+  for token in seam_tokens(text) {
+    for prefix in SEAM_PATH_ROOT_PREFIXES {
+      if starts_with(token, prefix) {
+        out = out + [token]
+        break
+      }
+    }
+  }
+  return out
+}
+
+/** Extract source-file basenames a seam cites without a full path. */
+fn extract_seam_symbols(text: string) -> list {
+  let out = []
+  for token in seam_tokens(text) {
+    if token.index_of("/") >= 0 {
+      continue
+    }
+    for extension in keys(SEAM_SYMBOL_FILE_ROOTS).sorted() {
+      if ends_with(token, extension) {
+        out = out + [token]
+        break
+      }
+    }
+  }
+  return out
+}
+
+/** Index of source-file basenames a seam is allowed to cite by name alone. */
+pub fn seam_symbol_index(fs: HarnessFs) -> dict {
+  let index = {}
+  for extension in keys(SEAM_SYMBOL_FILE_ROOTS).sorted() {
+    const base = path_join(root_dir(fs), SEAM_SYMBOL_FILE_ROOTS[extension])
+    for path in fs.glob("**/*" + extension, {base: base, ignore_policy: "project"}) {
+      const segments = split(replace(to_string(path), "\\", "/"), "/")
+      index[segments[len(segments) - 1] ?? ""] = true
+    }
+  }
+  return index
+}
+
+fn collect_seam_report_for_cell(fs: HarnessFs, symbols: dict, cell: any, context: string) -> dict {
+  if cell == nil || type_of(cell) != "dict" {
+    return {errors: [], unverifiable: []}
+  }
+  const seam = to_string(cell?.seam ?? "")
+  const marked = cell?.seam_unverifiable == true
+  if seam == "" {
+    if marked {
+      return {
+        errors: [context + ".seam_unverifiable is set on a cell that declares no seam"],
+        unverifiable: [],
+      }
+    }
+    return {errors: [], unverifiable: []}
+  }
+  let errors = []
+  const paths = extract_seam_paths(seam)
+  const cited_symbols = extract_seam_symbols(seam)
+  for token in paths {
+    if !fs.exists(path_join(root_dir(fs), token)) {
+      errors = errors + [context + ".seam cites a missing path: " + token]
+    }
+  }
+  for token in cited_symbols {
+    if symbols[token] == nil {
+      errors = errors + [context + ".seam cites a missing source file: " + token]
+    }
+  }
+  if len(paths) + len(cited_symbols) > 0 {
+    if marked {
+      errors = errors
+        + [context + ".seam_unverifiable is stale; the seam already cites a checkable reference"]
+    }
+    return {errors: errors, unverifiable: []}
+  }
+  if !marked {
+    errors = errors
+      + [
+        context
+          + ".seam names no checkable reference; cite a repo path or a source file, "
+          + "or mark the cell \"seam_unverifiable\": true",
+      ]
+    return {errors: errors, unverifiable: []}
+  }
+  return {errors: errors, unverifiable: [context + ": " + seam]}
+}
+
+/**
+ * Hold every seam to a checkable reference.
+ *
+ * A seam either names something the checker can resolve — a repo path or a
+ * Swift/Rust source file — or the cell admits in the spec that it does not,
+ * via `seam_unverifiable`. Marked cells are inventoried in the check output so
+ * the unchecked surface stays visible instead of passing silently.
+ */
+pub fn collect_seam_report(fs: HarnessFs, spec: dict, symbol_override: dict = {}) -> dict {
+  const symbols = if len(keys(symbol_override)) > 0 {
+    symbol_override
+  } else {
+    seam_symbol_index(fs)
+  }
+  let errors = []
+  let unverifiable = []
+  let cells = []
+  for row in spec?.slash_commands ?? [] {
+    for surface in SURFACE_IDS {
+      cells = cells
+        + [
+          {
+            cell: row[surface],
+            context: "slash_commands." + to_string(row?.name ?? "?") + "." + surface,
+          },
+        ]
+    }
+  }
+  for row in spec?.capabilities ?? [] {
+    for surface in SURFACE_IDS {
+      cells = cells
+        + [
+          {
+            cell: row[surface],
+            context: "capabilities." + to_string(row?.id ?? "?") + "." + surface,
+          },
+        ]
+    }
+  }
+  const audit_rows = if type_of(spec?.opencode_audit_capabilities) == "list" {
+    spec.opencode_audit_capabilities
+  } else {
+    []
+  }
+  for row in audit_rows {
+    for surface in OPENCODE_AUDIT_SURFACE_IDS {
+      cells = cells
+        + [
+          {
+            cell: row[surface],
+            context: "opencode_audit_capabilities."
+              + to_string(row?.id ?? "?")
+              + "."
+              + surface,
+          },
+        ]
+    }
+  }
+  for entry in cells {
+    const report = collect_seam_report_for_cell(fs, symbols, entry.cell, entry.context)
+    errors = errors + report.errors
+    unverifiable = unverifiable + report.unverifiable
+  }
+  return {errors: errors, unverifiable: unverifiable}
+}
+
+fn add_tracking_issue(issue_set: dict, cell: any) -> dict {
+  let next = issue_set
+  const issue = to_string(cell?.tracking_issue ?? "")
+  if issue != "" {
+    next[issue] = true
+  }
+  return next
+}
+
+@complexity(allow)
+/** Validate the JSON matrix independent of source-code introspection. */
+pub fn validate_spec(spec: dict) -> list {
+  let errors = []
+  const audit_surfaces = if type_of(spec?.opencode_audit_surfaces) == "list" {
+    spec.opencode_audit_surfaces
+  } else {
+    []
+  }
+  if len(audit_surfaces) == 0 {
+    errors = errors + ["opencode_audit_surfaces must declare the OpenCode audit columns"]
+  }
+  let declared_audit_surfaces = []
+  for surface in audit_surfaces {
+    declared_audit_surfaces = declared_audit_surfaces + [to_string(surface?.id ?? "")]
+  }
+  if len(audit_surfaces) > 0
+    && join(declared_audit_surfaces, ",")
+      != join(OPENCODE_AUDIT_SURFACE_IDS, ",") {
+    errors = errors
+      + [
+        "opencode_audit_surfaces must be "
+          + join(OPENCODE_AUDIT_SURFACE_IDS, ", ")
+          + " in order",
+      ]
+  }
+  const audit_rows = if type_of(spec?.opencode_audit_capabilities) == "list" {
+    spec.opencode_audit_capabilities
+  } else {
+    []
+  }
+  if len(audit_rows) == 0 {
+    errors = errors + ["opencode_audit_capabilities must include at least one audit row"]
+  }
+  let seen_command_names = {}
+  for row in spec?.slash_commands ?? [] {
+    const name = to_string(row?.name ?? "")
+    if !starts_with(name, "/") {
+      errors = errors + ["slash_commands: row \"" + name + "\" must start with \"/\""]
+    }
+    if seen_command_names[name] ?? false {
+      errors = errors + ["slash_commands: duplicate row \"" + name + "\""]
+    }
+    seen_command_names[name] = true
+    if to_string(row?.description ?? "") == "" {
+      errors = errors + ["slash_commands[\"" + name + "\"]: missing description"]
+    }
+    for surface in SURFACE_IDS {
+      const cell = row[surface]
+      const context = "slash_commands[\"" + name + "\"]." + surface
+      errors = errors + validate_cell(cell, context)
+      if surface == "tui" {
+        errors = errors + validate_tui_headless_cell(cell, context)
+      }
+    }
+  }
+  let seen_capability_ids = {}
+  for row in spec?.capabilities ?? [] {
+    const id = to_string(row?.id ?? "")
+    if seen_capability_ids[id] ?? false {
+      errors = errors + ["capabilities: duplicate id \"" + id + "\""]
+    }
+    seen_capability_ids[id] = true
+    if to_string(row?.title ?? "") == "" {
+      errors = errors + ["capabilities[\"" + id + "\"]: missing title"]
+    }
+    for surface in SURFACE_IDS {
+      const cell = row[surface]
+      const context = "capabilities[\"" + id + "\"]." + surface
+      errors = errors + validate_cell(cell, context)
+      if surface == "tui" {
+        errors = errors + validate_tui_headless_cell(cell, context)
+      }
+    }
+  }
+  let seen_audit_ids = {}
+  for row in audit_rows {
+    const id = to_string(row?.id ?? "")
+    if seen_audit_ids[id] ?? false {
+      errors = errors + ["opencode_audit_capabilities: duplicate id \"" + id + "\""]
+    }
+    seen_audit_ids[id] = true
+    if to_string(row?.title ?? "") == "" {
+      errors = errors + ["opencode_audit_capabilities[\"" + id + "\"]: missing title"]
+    }
+    if to_string(row?.category ?? "") == "" {
+      errors = errors + ["opencode_audit_capabilities[\"" + id + "\"]: missing category"]
+    }
+    if type_of(row?.evidence) != "list" || len(row.evidence) == 0 {
+      errors = errors + ["opencode_audit_capabilities[\"" + id + "\"]: missing evidence links"]
+    } else {
+      for evidence_value in row.evidence {
+        const evidence = to_string(evidence_value ?? "")
+        if !starts_with(evidence, "https://") && !starts_with(evidence, "docs/")
+          && !starts_with(evidence, "spec/") {
+          errors = errors
+            + [
+              "opencode_audit_capabilities[\""
+                + id
+                + "\"]: evidence must be an https://, docs/, or spec/ link",
+            ]
+        }
+      }
+    }
+    for surface in OPENCODE_AUDIT_SURFACE_IDS {
+      const context = "opencode_audit_capabilities[\"" + id + "\"]." + surface
+      errors = errors + validate_cell(row[surface], context)
+    }
+  }
+  let referenced_issues = {}
+  for row in spec?.slash_commands ?? [] {
+    for surface in SURFACE_IDS {
+      referenced_issues = add_tracking_issue(referenced_issues, row[surface])
+    }
+  }
+  for row in spec?.capabilities ?? [] {
+    for surface in SURFACE_IDS {
+      referenced_issues = add_tracking_issue(referenced_issues, row[surface])
+    }
+  }
+  for row in audit_rows {
+    for surface in OPENCODE_AUDIT_SURFACE_IDS {
+      referenced_issues = add_tracking_issue(referenced_issues, row[surface])
+    }
+  }
+  const owner_issues = if type_of(spec?.tracked_owner_issues) == "list" {
+    spec.tracked_owner_issues
+  } else {
+    []
+  }
+  if len(owner_issues) == 0 && len(keys(referenced_issues)) > 0 {
+    errors = errors + ["tracked_owner_issues must declare every partial/planned owner issue"]
+  }
+  let declared_issues = {}
+  for entry in owner_issues {
+    declared_issues[to_string(entry?.ref ?? "")] = to_string(entry?.description ?? "")
+  }
+  for issue in keys(referenced_issues) {
+    if declared_issues[issue] == nil {
+      errors = errors
+        + ["tracked_owner_issues missing \"" + issue + "\" referenced in a matrix cell"]
+    }
+  }
+  for ref in keys(declared_issues) {
+    if declared_issues[ref] == "" {
+      errors = errors + ["tracked_owner_issues entry \"" + ref + "\" missing description"]
+    }
+    if referenced_issues[ref] == nil {
+      errors = errors + ["tracked_owner_issues has unused entry \"" + ref + "\""]
+    }
+  }
+  return errors
+}
+
+/** Validate the matrix against the current Swift and Rust source registries. */
+pub fn validate_against_sources(fs: HarnessFs, spec: dict, overrides: dict = {}) -> list {
+  let errors = []
+  let matrix_command_names = {}
+  for row in spec?.slash_commands ?? [] {
+    matrix_command_names[to_string(row?.name ?? "")] = true
+  }
+  const swift_registry = overrides?.swiftRegistry ?? parse_swift_registry_defaults(fs)
+  for name in keys(swift_registry).sorted() {
+    if matrix_command_names[name] == nil {
+      errors = errors
+        + [
+          "SlashCommandRegistry.swift declares \""
+            + name
+            + "\" but it has no row in cross-surface-feature-matrix.json",
+        ]
+    }
+  }
+  const tui_builtins = overrides?.tuiBuiltins ?? parse_tui_builtin_commands(fs)
+  for name in keys(tui_builtins).sorted() {
+    if matrix_command_names[name] == nil {
+      errors = errors
+        + [
+          "crates/burin-tui/commands/src/registry.rs declares \""
+            + name
+            + "\" but it has no row in cross-surface-feature-matrix.json",
+        ]
+    }
+  }
+  let all_declared = {}
+  for name in keys(swift_registry) {
+    all_declared[name] = true
+  }
+  for name in keys(tui_builtins) {
+    all_declared[name] = true
+  }
+  for row in spec?.slash_commands ?? [] {
+    const name = to_string(row?.name ?? "")
+    if all_declared[name] == nil {
+      const has_ide_seam = row?.ide?.status == "supported" && to_string(row?.ide?.seam ?? "") != ""
+      if !has_ide_seam {
+        errors = errors
+          + [
+            "slash_commands[\""
+              + name
+              + "\"] is not declared in SlashCommandRegistry or TUI BUILTIN_COMMANDS, and has no IDE seam to justify its presence",
+          ]
+      }
+    }
+  }
+  const tui_headless_subcommands = overrides?.tuiHeadlessSubcommands
+    ?? parse_tui_headless_subcommands(fs)
+  errors = errors + validate_command_catalog_headless_projection(fs, tui_headless_subcommands)
+  const rows = (spec?.slash_commands ?? []) + (spec?.capabilities ?? [])
+  for row in rows {
+    const cell = row?.tui ?? {}
+    const seam = to_string(cell?.seam ?? cell?.note ?? "")
+    if seam == "" {
+      continue
+    }
+    for capture in regex_captures(TUI_HEADLESS_SEAM_PATTERN, seam) {
+      const subcommand = capture.groups[0] ?? ""
+      if tui_headless_subcommands[subcommand] == nil {
+        const id = if row?.name != nil {
+          to_string(row.name)
+        } else {
+          to_string(row?.id ?? "")
+        }
+        errors = errors
+          + [
+            "tui seam \""
+              + capture.match
+              + "\" in row \""
+              + id
+              + "\" references unknown headless subcommand; crates/burin-tui/headless/src/cli.rs declares: "
+              + join(keys(tui_headless_subcommands).sorted(), ", "),
+          ]
+      }
+    }
+  }
+  return errors
+}
+
+fn render_status_legend() -> list {
+  return [
+    "| Symbol | Meaning |",
+    "| --- | --- |",
+    "| ✅ | **supported** — the surface has a first-class affordance for this capability. |",
+    "| 🟡 | **partial** — work in progress; the cell links to an owner issue. |",
+    "| 📝 | **non_goal** — explicitly out of scope for this surface, with a written reason. |",
+    "| ⏳ | **planned** — accepted future work; the cell links to an owner issue. |",
+    "| Headless: ✅ | TUI headless mode has a supported envelope-backed path for this row. |",
+    "| Headless: ⏳ | TUI headless mode must declare the row but does not support it yet. |",
+    "| Headless: 📝 | The row is explicitly not a TUI headless goal. |",
+  ]
+}
+
+fn render_issue_link(cell: any) -> string {
+  const issue = to_string(cell?.tracking_issue ?? "")
+  const parts = split(issue, "#")
+  const issue_number = parts[1] ?? "?"
+  return "[#" + issue_number + "][issue-" + issue_number + "]"
+}
+
+fn render_cell_markdown(cell: any) -> string {
+  const status = to_string(cell?.status ?? "")
+  const symbol = to_string(STATUSES[status] ?? "")
+  if status == "supported" {
+    return symbol + " " + escape_markdown_cell(to_string(cell?.seam ?? ""))
+  }
+  if status == "partial" {
+    return symbol + " " + render_issue_link(cell) + " — "
+      + escape_markdown_cell(to_string(cell?.note ?? ""))
+  }
+  if status == "non_goal" {
+    return symbol + " " + escape_markdown_cell(to_string(cell?.reason ?? ""))
+  }
+  if status == "planned" {
+    return symbol + " " + render_issue_link(cell) + " — "
+      + escape_markdown_cell(to_string(cell?.note ?? ""))
+  }
+  return escape_markdown_cell(json_stringify(cell ?? {}))
+}
+
+fn render_tui_cell_markdown(cell: any) -> string {
+  const verdict = cell?.headless_supported
+  let headless = ""
+  if type_of(verdict) == "bool" && verdict {
+    headless = "Headless: ✅ supported"
+  } else if type_of(verdict) == "bool" && !verdict {
+    headless = "Headless: ⏳ not yet supported"
+  } else {
+    headless = "Headless: 📝 non-goal"
+    if to_string(cell?.headless_reason ?? "") != "" {
+      headless = headless + " — " + escape_markdown_cell(to_string(cell.headless_reason))
+    }
+  }
+  return render_cell_markdown(cell) + "; " + headless
+}
+
+fn slash_command_sort_key(row: any) -> string {
+  return to_string(row?.name ?? "")
+}
+
+fn render_slash_command_table(spec: dict) -> list {
+  const sorted = (spec?.slash_commands ?? []).sorted_by({ row -> slash_command_sort_key(row) })
+  let rows = ["| Command | Description | IDE | TUI |", "| --- | --- | --- | --- |"]
+  for row in sorted {
+    rows = rows
+      + [
+        "| `"
+          + to_string(row?.name ?? "")
+          + "` | "
+          + escape_markdown_cell(to_string(row?.description ?? ""))
+          + " | "
+          + render_cell_markdown(row?.ide)
+          + " | "
+          + render_tui_cell_markdown(row?.tui)
+          + " |",
+      ]
+  }
+  return rows
+}
+
+fn render_capability_table(spec: dict) -> list {
+  let rows = ["| Capability | IDE | TUI |", "| --- | --- | --- |"]
+  for row in spec?.capabilities ?? [] {
+    rows = rows
+      + [
+        "| "
+          + escape_markdown_cell(to_string(row?.title ?? ""))
+          + " | "
+          + render_cell_markdown(row?.ide)
+          + " | "
+          + render_tui_cell_markdown(row?.tui)
+          + " |",
+      ]
+  }
+  return rows
+}
+
+fn render_opencode_audit_table(spec: dict) -> list {
+  let surface_labels = {}
+  for surface in spec?.opencode_audit_surfaces ?? [] {
+    surface_labels[to_string(surface?.id ?? "")] = to_string(surface?.label ?? "")
+  }
+  let headers = ["Capability", "Category"]
+  for surface in OPENCODE_AUDIT_SURFACE_IDS {
+    headers = headers + [to_string(surface_labels[surface] ?? surface)]
+  }
+  let rows = [
+    "| " + join(headers, " | ") + " |",
+    "| " + join(headers.map({ _ -> "---" }), " | ") + " |",
+  ]
+  for row in spec?.opencode_audit_capabilities ?? [] {
+    let cells = [
+      escape_markdown_cell(to_string(row?.title ?? "")),
+      escape_markdown_cell(to_string(row?.category ?? "")),
+    ]
+    for surface in OPENCODE_AUDIT_SURFACE_IDS {
+      cells = cells + [render_cell_markdown(row[surface])]
+    }
+    rows = rows + ["| " + join(cells, " | ") + " |"]
+  }
+  return rows
+}
+
+fn owner_issue_sort_key(entry: any) -> string {
+  const ref = to_string(entry?.ref ?? "")
+  const number = to_int(split(ref, "#")[1]) ?? 0
+  let out = to_string(number)
+  while len(out) < 12 {
+    out = "0" + out
+  }
+  return out
+}
+
+fn render_owner_issue_list(spec: dict) -> list {
+  const issues = spec?.tracked_owner_issues ?? []
+  if len(issues) == 0 {
+    return ["_No tracked partial or planned cells. Every row is supported or non_goal._"]
+  }
+  let rows = []
+  for entry in issues.sorted_by({ item -> owner_issue_sort_key(item) }) {
+    const ref = to_string(entry?.ref ?? "")
+    const issue_number = split(ref, "#")[1] ?? "?"
+    rows = rows
+      + [
+        "- [#" + issue_number + "][issue-" + issue_number + "] — "
+          + to_string(entry?.description ?? ""),
+      ]
+  }
+  return rows
+}
+
+/** Render reference-style GitHub issue links used by generated markdown tables. */
+pub fn render_issue_links(spec: dict) -> list {
+  // The spec's own owner issue names the tracker repository every link points at.
+  const repository = split(to_string(spec?.owner_issue ?? ""), "#")[0] ?? ""
+  let numbers = {"505": true, "685": true}
+  for entry in spec?.tracked_owner_issues ?? [] {
+    const number = to_int(split(to_string(entry?.ref ?? ""), "#")[1]) ?? 0
+    if number > 0 {
+      numbers[to_string(number)] = true
+    }
+  }
+  let rows = []
+  for number in keys(numbers).sorted_by(
+    { value -> owner_issue_sort_key({ref: "x#" + to_string(value)}) },
+  ) {
+    rows = rows
+      + [
+        "[issue-" + to_string(number) + "]: https://github.com/" + repository + "/issues/"
+          + to_string(number),
+      ]
+  }
+  return rows
+}
+
+/** Build every generated markdown section consumed by the cross-surface doc. */
+pub fn build_sections(spec: dict) -> list {
+  return [
+    {marker: "status-legend", lines: render_status_legend()},
+    {marker: "slash-commands", lines: render_slash_command_table(spec)},
+    {marker: "capabilities", lines: render_capability_table(spec)},
+    {marker: "opencode-audit", lines: render_opencode_audit_table(spec)},
+    {marker: "owner-issues", lines: render_owner_issue_list(spec)},
+    {marker: "issue-links", lines: render_issue_links(spec)},
+  ]
+}
+
+fn has_arg(value: string) -> bool {
+  for arg in argv {
+    if arg == value {
+      return true
+    }
+  }
+  return false
+}
+
+fn main(harness: Harness) {
+  const spec = load_spec(harness.fs)
+  const seams = collect_seam_report(harness.fs, spec)
+  const errors = validate_spec(spec)
+    + validate_against_sources(harness.fs, spec)
+    + validate_command_catalog_parity(harness.fs, spec)
+    + seams.errors
+  if len(errors) > 0 {
+    harness.stdio.eprintln("cross-surface-feature-matrix.json validation failed:")
+    for error in errors {
+      harness.stdio.eprintln("  - " + error)
+    }
+    harness.runtime.exit(1)
+  }
+  if len(seams.unverifiable) > 0 {
+    harness.stdio.println(
+      to_string(len(seams.unverifiable)) + " seam cells declare no machine-checkable reference:",
+    )
+    for entry in seams.unverifiable.sorted() {
+      harness.stdio.println("  - " + entry)
+    }
+  }
+  const original = harness.fs.read_text(doc_path(harness.fs))
+  const rendered = apply_auto_sections(original, build_sections(spec))
+  if has_arg("--write") {
+    if rendered == original {
+      harness.stdio.println("cross-surface-feature-matrix.md is already up to date.")
+      return nil
+    }
+    harness.fs.write_text(doc_path(harness.fs), rendered)
+    harness.stdio.println("Wrote docs/cross-surface-feature-matrix.md.")
+    return nil
+  }
+  if rendered != original {
+    harness.stdio.eprintln(
+      "docs/cross-surface-feature-matrix.md is stale relative to spec/cross-surface-feature-matrix.json.",
+    )
+    harness.stdio.eprintln("Run `pnpm run docs:cross-surface-matrix` to regenerate.")
+    harness.runtime.exit(1)
+  }
+  harness.stdio.println(
+    "cross-surface-feature-matrix.md is in sync with the spec and source surfaces.",
+  )
+}

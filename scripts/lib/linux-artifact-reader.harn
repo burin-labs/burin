@@ -1,0 +1,237 @@
+import {
+  ArtifactRequest,
+  ProducerObligation,
+  ProducerRun,
+  QualifiedArtifact,
+  qualify_artifact,
+} from "./linux-artifact-proof"
+import { ArtifactPolicy } from "./linux-artifact-retention"
+
+/** Transport returns complete JSON responses; binary downloads stay bounded and digest checked. */
+pub type ArtifactSource = {json: fn(string) -> unknown}
+
+type Repository = {id: int}
+
+type Commit = {sha: string, tree: {sha: string}}
+
+type File = {type: string, sha: string}
+
+type JobsPage = {total_count: int, jobs: list}
+
+type ArtifactsPage = {total_count: int, artifacts: list}
+
+type PublishedArtifactPage = {
+  total_count: int,
+  artifacts: list<{
+    id: int,
+    name: string,
+    expired: bool,
+    workflow_run: {id: int, head_sha: string, head_branch: string},
+  }>,
+}
+
+pub type ArtifactCandidate = {run_id: int, head_sha: string, head_branch: string}
+
+pub type ArtifactCandidateIndex = {
+  schema: string,
+  candidates: list<ArtifactCandidate>,
+  pages: int,
+  observed: int,
+  bounded: bool,
+}
+
+/** Main and queue uploads keep independent horizons; neither spends the other's search budget. */
+pub fn artifact_candidates(
+  source: ArtifactSource,
+  repo: string,
+  policy: ArtifactPolicy,
+) -> ArtifactCandidateIndex {
+  const prefix =
+    "/repos/${repository(repo)}/actions/artifacts?name=${policy.artifact}&per_page=100&page="
+  let result: ArtifactCandidateIndex = {
+    schema: "burin.linux_artifact_candidates.v1",
+    candidates: [],
+    pages: 0,
+    observed: 0,
+    bounded: false,
+  }
+  let main = 0
+  let queue = 0
+  let seen: list<int> = []
+  for page in range(1, 11) {
+    const value = schema_expect(source.json("${prefix}${page}"), schema_of(PublishedArtifactPage))
+    require value.total_count >= len(value.artifacts) && len(value.artifacts) <= 100
+      && (value.total_count == 0 || len(value.artifacts) > 0),
+      "incomplete published artifact index"
+    result = result + {pages: page, observed: result.observed + len(value.artifacts)}
+    for artifact in value.artifacts {
+      require artifact.id > 0 && artifact.workflow_run.id > 0, "invalid published artifact identity"
+      const run = artifact.workflow_run
+      const sha = commit(run.head_sha)
+      const is_main = run.head_branch == policy.branch
+      const is_queue = policy.merge_group
+        && run.head_branch.starts_with("gh-readonly-queue/${policy.branch}/")
+      if artifact.name != policy.artifact || artifact.expired || seen.contains(run.id)
+        || !((is_main && main < policy.limit) || (is_queue && queue < policy.limit)) {
+        continue
+      }
+      seen = seen + [run.id]
+      result = result
+        + {
+          candidates: result.candidates
+            + [{run_id: run.id, head_sha: sha, head_branch: run.head_branch}],
+        }
+      main = main + (is_main ? 1 : 0)
+      queue = queue + (is_queue ? 1 : 0)
+      if main >= policy.limit && (!policy.merge_group || queue >= policy.limit) {
+        return result + {bounded: true}
+      }
+    }
+    if result.observed >= value.total_count {
+      return result
+    }
+  }
+  return result + {bounded: true}
+}
+
+fn repository(value: string) -> string {
+  require regex_match("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", value) != nil,
+    "invalid artifact repository"
+  return value
+}
+
+fn commit(value: string) -> string {
+  require regex_match("^[0-9a-f]{40}$", value) != nil, "invalid artifact Git object"
+  return value
+}
+
+fn workflow(
+  source: ArtifactSource,
+  prefix: string,
+  revision: string,
+  path: string,
+  expected: string,
+) {
+  const file = schema_expect(
+    source.json("${prefix}/contents/${path}?ref=${commit(revision)}"),
+    schema_of(File),
+  )
+  require file.type == "file" && file.sha == commit(expected),
+    "artifact producer workflow differs from the actual source recipe"
+}
+
+fn job_pages(source: ArtifactSource, prefix: string, run: ProducerRun) -> list {
+  let pages = []
+  let count = 0
+  let declared = -1
+  // Rerun-attempt inventories require smaller pages; the total ceiling stays 1000 jobs.
+  for page in range(1, 21) {
+    const value = schema_expect(
+      source.json(
+        prefix + "/actions/runs/" + to_string(run.id) + "/attempts/"
+          + to_string(run.run_attempt)
+          + "/jobs?per_page=50&page="
+          + to_string(page),
+      ),
+      schema_of(JobsPage),
+    )
+    require value.total_count > 0 && value.total_count <= 1000
+      && (declared == -1 || declared == value.total_count)
+      && len(value.jobs) > 0
+      && len(value.jobs) <= 50,
+      "incomplete or changing artifact job census"
+    declared = value.total_count
+    count = count + len(value.jobs)
+    require count <= declared, "excess artifact job census"
+    pages = pages + [value]
+    if count == declared {
+      return pages
+    }
+  }
+  throw "artifact job census exceeded its bound"
+}
+
+fn artifact_pages(source: ArtifactSource, prefix: string, run: ProducerRun) -> list {
+  let pages = []
+  let count = 0
+  let declared = -1
+  for page in range(1, 11) {
+    const value = schema_expect(
+      source.json(
+        prefix + "/actions/runs/" + to_string(run.id)
+          + "/artifacts?per_page=100&page="
+          + to_string(page),
+      ),
+      schema_of(ArtifactsPage),
+    )
+    require value.total_count > 0 && value.total_count <= 1000
+      && (declared == -1 || declared == value.total_count)
+      && len(value.artifacts) > 0
+      && len(value.artifacts) <= 100,
+      "incomplete or changing artifact inventory"
+    declared = value.total_count
+    count = count + len(value.artifacts)
+    require count <= declared, "excess artifact inventory"
+    pages = pages + [value]
+    if count == declared {
+      return pages
+    }
+  }
+  throw "artifact inventory exceeded its bound"
+}
+
+/** Bind a candidate to API Git objects and a complete explicit producer attempt. */
+pub fn read_candidate(
+  source: ArtifactSource,
+  repo: string,
+  run_id: int,
+  producer_commit: string,
+  workflow_blob: string,
+  expected_workflow_blob: string,
+  request: ArtifactRequest,
+  obligation: ProducerObligation,
+  accept_unfinished: bool = true,
+) -> QualifiedArtifact {
+  require run_id > 0, "invalid artifact producer run"
+  const prefix = "/repos/" + repository(repo)
+  const actual_repo = schema_expect(source.json(prefix), schema_of(Repository))
+  require actual_repo.id == request.repository_id, "artifact repository identity differs"
+  const actual_source = schema_expect(
+    source.json(prefix + "/git/commits/" + commit(request.source_commit)),
+    schema_of(Commit),
+  )
+  require actual_source.sha == request.source_commit
+    && actual_source.tree.sha == request.source_tree,
+    "artifact consumer Git object differs from the actual source"
+  const run = schema_expect(
+    source.json(prefix + "/actions/runs/" + to_string(run_id)),
+    schema_of(ProducerRun),
+  )
+  require run.id == run_id && run.head_sha == commit(producer_commit),
+    "artifact run belongs to another producer source"
+  require accept_unfinished || run.status == "completed",
+    "artifact policy requires a completed producer"
+  require run.path == obligation.workflow_path,
+    "artifact producer workflow differs from its projection"
+  workflow(source, prefix, request.source_commit, run.path, expected_workflow_blob)
+  workflow(source, prefix, run.head_sha, run.path, workflow_blob)
+  return qualify_artifact(
+    request,
+    run,
+    obligation,
+    job_pages(source, prefix, run),
+    artifact_pages(source, prefix, run),
+  )
+}
+
+/** A rerun during the download cannot silently inherit an earlier upload's proof. */
+pub fn require_same_attempt(source: ArtifactSource, repo: string, proof: QualifiedArtifact) {
+  const run = schema_expect(
+    source.json("/repos/" + repository(repo) + "/actions/runs/" + to_string(proof.run_id)),
+    schema_of(ProducerRun),
+  )
+  require run.id == proof.run_id && run.run_attempt == proof.run_attempt
+    && run.head_sha == proof.binary_commit
+    && run.path == proof.workflow_path,
+    "artifact producer attempt changed during download"
+}

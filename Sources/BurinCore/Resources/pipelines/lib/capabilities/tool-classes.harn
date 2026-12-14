@@ -1,0 +1,44 @@
+// lib/capabilities/tool-classes.harn
+//
+// Catalog-owned tool-class table: named, composable sets of tool ids that more
+// than one surface gates on. Single source of truth so the capability role
+// catalog, workflow stage policies, and feedback/intent detection cannot drift
+// on what counts as a read-only or discovery tool.
+/**
+ * The read-only DISCOVERY tool class: repo navigation + workspace search with no
+ * writes, no process exec, and no network. Richer read-only surfaces compose
+ * this base with their extra reads.
+ */
+pub fn read_only_discovery_tools() -> list {
+  return ["look", "search", "scan_workspace", "glob"]
+}
+
+/**
+ * The tools that can stand in for an instruction that names `tool_name`, the
+ * named tool excluded: a call that does the same job, so a gate that holds a
+ * run open until the named step is attempted does not demand a redundant call.
+ *
+ * A stand-in does the job only when it FINISHED: the caller credits it only if
+ * its result shows the command exited. `wait_command` returns the command's
+ * final output when the command exits, so it stands in for reading that
+ * output. The reverse does not hold: a read never waits for the command to
+ * finish. `poll_command` stands in for nothing, because a poll of a running
+ * command returns its status and no output.
+ */
+pub fn tool_stand_ins(tool_name: string) -> list {
+  if tool_name.lower() == "read_command_output" {
+    return ["wait_command"]
+  }
+  return []
+}
+
+/**
+ * The read-OR-discovery tool class: discovery plus the other tools that only
+ * read (batched reads, skill loading, reading prior command output) or ask the
+ * user. A stage whose entire tool surface is drawn from this set makes no
+ * durable change, so it stays eligible for read-only stage policies.
+ */
+pub fn read_or_discovery_tools() -> list {
+  return read_only_discovery_tools()
+    + ["bundle", "code_bundle", "load_skill", "read_command_output", "ask_user"]
+}

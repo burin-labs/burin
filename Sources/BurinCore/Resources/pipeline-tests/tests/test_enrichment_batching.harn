@@ -1,0 +1,146 @@
+import {
+  build_batched_source_enrichment_prompt,
+  build_batched_test_enrichment_prompt,
+  build_source_conventions_prompt,
+  build_test_conventions_prompt,
+  partition_dirs,
+  setup_grounding_from_helpers,
+} from "../../pipelines/lib/context/enrich/mod"
+import {
+  EnrichmentDirectoryTarget,
+  EnrichmentFileExcerpt,
+} from "../../pipelines/lib/host/enrichment-strategy"
+
+pipeline test_partition_dirs_splits_evenly(task: any) {
+  const dirs = [{dir: "a"}, {dir: "b"}, {dir: "c"}, {dir: "d"}]
+  const batches = partition_dirs(dirs, 2)
+  assert_eq(batches.count ?? 0, 2, "4 items / batch_size 2 = 2 batches")
+  assert_eq(batches[0]?.count ?? 0, 2, "first batch has 2 items")
+  assert_eq(batches[1]?.count ?? 0, 2, "second batch has 2 items")
+  assert_eq(batches[0][0]?.dir, "a")
+  assert_eq(batches[0][1]?.dir, "b")
+  assert_eq(batches[1][0]?.dir, "c")
+  assert_eq(batches[1][1]?.dir, "d")
+}
+
+pipeline test_partition_dirs_remainder(task: any) {
+  const dirs = [{dir: "a"}, {dir: "b"}, {dir: "c"}]
+  const batches = partition_dirs(dirs, 2)
+  assert_eq(batches.count ?? 0, 2, "3 items / batch_size 2 = 2 batches")
+  assert_eq(batches[0]?.count ?? 0, 2, "first batch has 2 items")
+  assert_eq(batches[1]?.count ?? 0, 1, "remainder batch has 1 item")
+  assert_eq(batches[1][0]?.dir, "c")
+}
+
+pipeline test_partition_dirs_single_item_batch(task: any) {
+  const dirs = [{dir: "a"}, {dir: "b"}, {dir: "c"}]
+  const batches = partition_dirs(dirs, 1)
+  assert_eq(batches.count ?? 0, 3, "batch_size 1 produces one batch per item")
+  assert_eq(batches[0]?.count ?? 0, 1)
+  assert_eq(batches[1]?.count ?? 0, 1)
+  assert_eq(batches[2]?.count ?? 0, 1)
+}
+
+pipeline test_partition_dirs_empty(task: any) {
+  const batches = partition_dirs([], 4)
+  assert_eq(batches.count ?? 0, 0, "empty list produces no batches")
+}
+
+pipeline test_partition_dirs_batch_larger_than_input(task: any) {
+  const dirs = [{dir: "a"}, {dir: "b"}]
+  const batches = partition_dirs(dirs, 10)
+  assert_eq(batches.count ?? 0, 1, "2 items with batch_size 10 = 1 batch")
+  assert_eq(batches[0]?.count ?? 0, 2)
+}
+
+pipeline test_partition_dirs_zero_batch_size(task: any) {
+  const dirs = [{dir: "a"}, {dir: "b"}]
+  const batches = partition_dirs(dirs, 0)
+  assert_eq(batches.count ?? 0, 2, "batch_size 0 treated as 1")
+}
+
+pipeline test_batched_test_prompt_contains_all_dirs(harness: Harness, task: any) {
+  const batch = [
+    {
+      dir: "Tests/Foo",
+      samples: [
+        {
+          path: "Tests/Foo/test_foo.py",
+          content: "import pytest\ndef test_add():\n    assert 1 + 1 == 2\n",
+        },
+      ],
+      helpers: [],
+    },
+    {
+      dir: "Tests/Bar",
+      samples: [
+        {
+          path: "Tests/Bar/test_bar.py",
+          content:
+            "import unittest\nclass TestBar(unittest.TestCase):\n    def test_sub(self):\n        self.assertEqual(2 - 1, 1)\n",
+        },
+      ],
+      helpers: [],
+    },
+  ]
+  const prompt = build_batched_test_enrichment_prompt(harness.fs, batch)
+  assert(prompt.contains("Tests/Foo"), "prompt should contain first dir path")
+  assert(prompt.contains("Tests/Bar"), "prompt should contain second dir path")
+  assert(prompt.contains("test_foo.py"), "prompt should contain first sample path")
+  assert(prompt.contains("test_bar.py"), "prompt should contain second sample path")
+  assert(prompt.contains("2 test directories"), "prompt should state the batch count")
+}
+
+pipeline test_batched_source_prompt_contains_all_dirs(harness: Harness, task: any) {
+  const batch = [
+    {
+      dir: "src/calc",
+      samples: [{path: "src/calc/calc.py", content: "def add(a, b):\n    return a + b\n"}],
+    },
+    {
+      dir: "src/util",
+      samples: [
+        {
+          path: "src/util/helpers.py",
+          content: "def clamp(x, lo, hi):\n    return max(lo, min(hi, x))\n",
+        },
+      ],
+    },
+  ]
+  const prompt = build_batched_source_enrichment_prompt(pick(harness, ["fs", "project"]), batch)
+  assert(prompt.contains("src/calc"), "prompt should contain first dir path")
+  assert(prompt.contains("src/util"), "prompt should contain second dir path")
+  assert(prompt.contains("2 source directories"), "prompt should state the batch count")
+}
+
+/**
+ * Analyze hands every prompt builder the typed targets `enrichment_targets`
+ * returns. A `{...}` destructure of those structs fails at run time, which
+ * dict-shaped fixtures never reach.
+ */
+pipeline test_prompt_builders_accept_the_typed_enrichment_targets(harness: Harness, task: any) {
+  const sample = EnrichmentFileExcerpt {
+    path: "tests/test_core.py",
+    content: "def test_core():\n    assert core(2) == 2\n",
+  }
+  const helper = EnrichmentFileExcerpt {
+    path: "tests/conftest.py",
+    content: "@pytest.fixture\ndef client():\n    return make_client()\n",
+  }
+  const target = EnrichmentDirectoryTarget {
+    dir: "tests",
+    files: ["tests/test_core.py"],
+    samples: [sample],
+    helpers: [helper],
+  }
+  const batch = [target]
+  assert(build_batched_test_enrichment_prompt(harness.fs, batch).contains("test_core.py"))
+  assert(
+    build_batched_source_enrichment_prompt(pick(harness, ["fs", "project"]), batch).contains(
+      "=== dir: tests ===",
+    ),
+  )
+  assert(build_test_conventions_prompt(harness.fs, batch).contains("### tests/test_core.py"))
+  assert(build_source_conventions_prompt(harness.fs, batch).contains("### tests/test_core.py"))
+  assert(setup_grounding_from_helpers([helper]).contains("tests/conftest.py"))
+}

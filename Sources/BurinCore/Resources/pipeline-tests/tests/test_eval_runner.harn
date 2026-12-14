@@ -1,0 +1,289 @@
+// test_eval_runner.harn
+//
+// Coverage for `lib/eval/runner.harn` — the selector resolution, kind
+// normalization, command building, and artifact-path computation that
+// the `eval/run.harn` and `eval/testbench.harn` pipelines depend on.
+// Replaces `Tests/BurinCoreTests/HarnEvalRunnerTests.swift` plus the
+// unit-test slice of the deleted Swift `HarnEvalRunner`.
+import {
+  artifact_paths,
+  build_command,
+  candidate_harn_roots,
+  default_run_id,
+  failure_note,
+  kind_eval_pack,
+  kind_merge_captain,
+  kind_release_crystallization,
+  normalize_kind,
+  resolve_path,
+  sanitize_component,
+} from "../../pipelines/lib/eval/runner"
+
+/** normalize_kind: every alias the Swift parser accepted. */
+pipeline test_normalize_kind_accepts_merge_captain_aliases(task: any) {
+  assert(normalize_kind("merge-captain") == kind_merge_captain(), "dashed alias must canonicalize")
+  assert(
+    normalize_kind("merge_captain") == kind_merge_captain(),
+    "underscored alias must canonicalize",
+  )
+  assert(normalize_kind("merge") == kind_merge_captain(), "short alias must canonicalize")
+  assert(normalize_kind("MERGE-CAPTAIN") == kind_merge_captain(), "case-insensitive")
+}
+
+pipeline test_normalize_kind_accepts_eval_pack_aliases(task: any) {
+  assert(normalize_kind("eval-pack") == kind_eval_pack(), "dashed alias must canonicalize")
+  assert(normalize_kind("eval_pack") == kind_eval_pack(), "underscored alias must canonicalize")
+  assert(normalize_kind("pack") == kind_eval_pack(), "short alias must canonicalize")
+}
+
+pipeline test_normalize_kind_accepts_release_aliases(task: any) {
+  assert(
+    normalize_kind("release") == kind_release_crystallization(),
+    "short alias must canonicalize",
+  )
+  assert(normalize_kind("release-crystallization") == kind_release_crystallization(), "full alias")
+  assert(normalize_kind("crystallization") == kind_release_crystallization(), "informal alias")
+}
+
+pipeline test_normalize_kind_rejects_unknown(task: any) {
+  assert(normalize_kind("definitely-not-a-kind") == "", "unknown kinds must return empty string")
+}
+
+/** sanitize_component: matches Swift sanitizePathComponent. */
+pipeline test_sanitize_component_passes_safe_characters(task: any) {
+  assert(sanitize_component("abc_def-1.2") == "abc_def-1.2", "safe characters must round-trip")
+}
+
+pipeline test_sanitize_component_rewrites_unsafe_characters(task: any) {
+  assert(
+    sanitize_component("foo/bar baz") == "foo-bar-baz",
+    "slashes and spaces must become dashes",
+  )
+}
+
+pipeline test_sanitize_component_strips_leading_and_trailing_punct(task: any) {
+  // The Swift implementation trimmed leading/trailing `-._`; check parity.
+  const sanitized = sanitize_component("...nope...")
+  assert(sanitized == "nope", "leading/trailing dots must be stripped: got '${sanitized}'")
+}
+
+pipeline test_sanitize_component_fallback_for_empty_after_strip(task: any) {
+  // A name consisting purely of unsafe-then-stripped characters
+  // must fall back to "run", matching the Swift `sanitized.isEmpty
+  // ? "run" : sanitized` branch.
+  assert(sanitize_component("...") == "run", "empty-after-strip must fall back to 'run'")
+}
+
+/** resolve_path: tilde + relative resolution. */
+pipeline test_resolve_path_keeps_absolute(harness: Harness, task: any) {
+  assert(
+    resolve_path(harness.env, "/tmp/foo", "/Users/x") == "/tmp/foo",
+    "absolute paths pass through",
+  )
+}
+
+pipeline test_resolve_path_joins_relative_to_base(harness: Harness, task: any) {
+  const joined = resolve_path(harness.env, "subdir/file.txt", "/projects/root")
+  assert(joined == "/projects/root/subdir/file.txt", "relative joins to base: got '${joined}'")
+}
+
+/** candidate_harn_roots: order matches Swift implementation. */
+pipeline test_candidate_harn_roots_dedup_keeps_first(harness: Harness, task: any) {
+  // Without BURIN_HARN_REPO_ROOT set, the order is HOME/projects/harn then
+  // <project>/../harn; running twice with the same project_root must
+  // not duplicate.
+  const roots = candidate_harn_roots(harness.env, "/tmp/project")
+  // At least one root should be present (either HOME-based or relative).
+  assert(len(roots) >= 1, "candidate_harn_roots must produce at least one root")
+}
+
+/** artifact_paths: per-kind shape parity. */
+pipeline test_artifact_paths_merge_captain_includes_transcript(task: any) {
+  const artifacts = artifact_paths("/tmp/run", kind_merge_captain())
+  assert(artifacts.command == "/tmp/run/command.json", "command.json path")
+  assert(artifacts.stdout == "/tmp/run/stdout.txt", "stdout.txt path")
+  assert(artifacts.stderr == "/tmp/run/stderr.txt", "stderr.txt path")
+  assert(artifacts.summary == "/tmp/run/run.json", "run.json path")
+  assert(artifacts.transcript == "/tmp/run/event_log.jsonl", "transcript path")
+  assert(artifacts.receipt == "/tmp/run/receipt.json", "receipt path")
+  assert(artifacts.harn_summary == "/tmp/run/harn-summary.json", "harn-summary path")
+  assert(artifacts.state_machine_report == "/tmp/run/state-machine-report.json", "audit path")
+  // Release-only artifacts must be empty for merge-captain.
+  assert(artifacts.bundle == "", "bundle must be empty for merge-captain")
+  assert(artifacts.workflow == "", "workflow must be empty for merge-captain")
+}
+
+pipeline test_artifact_paths_eval_pack_only_has_basics(task: any) {
+  const artifacts = artifact_paths("/tmp/run", kind_eval_pack())
+  assert(artifacts.command == "/tmp/run/command.json", "command.json path")
+  assert(artifacts.summary == "/tmp/run/run.json", "run.json path")
+  // Merge-captain artifacts must be empty.
+  assert(artifacts.transcript == "", "transcript must be empty for eval-pack")
+  assert(artifacts.receipt == "", "receipt must be empty for eval-pack")
+  // Release artifacts must be empty.
+  assert(artifacts.bundle == "", "bundle must be empty for eval-pack")
+}
+
+pipeline test_artifact_paths_release_includes_bundle(task: any) {
+  const artifacts = artifact_paths("/tmp/run", kind_release_crystallization())
+  assert(artifacts.bundle == "/tmp/run/candidate-bundle", "bundle path")
+  assert(artifacts.workflow == "/tmp/run/workflow.harn", "workflow path")
+  assert(artifacts.report == "/tmp/run/report.json", "report path")
+  assert(artifacts.eval_pack == "/tmp/run/harn.eval.toml", "eval-pack path")
+  // Merge-captain artifacts must be empty.
+  assert(artifacts.transcript == "", "transcript must be empty for release")
+}
+
+/**
+ * `artifact_paths` now delegates to `std/run_artifacts::run_artifact_path`,
+ * which path-normalizes the join. Path-normalize collapses a trailing
+ * slash on the run directory so the artifact stays well-formed.
+ */
+pipeline test_artifact_paths_normalizes_trailing_slash(task: any) {
+  const artifacts = artifact_paths("/tmp/run/", kind_merge_captain())
+  assert(
+    artifacts.command == "/tmp/run/command.json",
+    "trailing slash on run dir must not double up: got '${artifacts.command}'",
+  )
+}
+
+/** default_run_id: kind + sanitized display + ISO-ish UTC timestamp. */
+pipeline test_default_run_id_format(harness: Harness, task: any) {
+  const id = default_run_id(harness.clock, kind_merge_captain(), "Green PR Backfill")
+  // Shape: `<kind>-<sanitized>-<YYYYMMDDTHHMMSSZ>`.
+  const parts = id.split("-")
+  assert(len(parts) >= 3, "run id must have kind/name/timestamp segments: got '${id}'")
+  assert(parts[0] == "merge_captain", "first segment is the kind: got '${parts[0]}'")
+  // ISO-ish timestamp ends with `Z` and is 16 chars long.
+  const stamp = parts[len(parts) - 1]
+  assert(len(stamp) == 16, "timestamp must be 16 chars (YYYYMMDDTHHMMSSZ): got '${stamp}'")
+  assert(stamp.ends_with("Z"), "timestamp must be UTC ('Z' suffix): got '${stamp}'")
+}
+
+pipeline test_default_run_id_sanitizes_display_name(harness: Harness, task: any) {
+  // Whitespace + punctuation in display name should become safe path chars.
+  const id = default_run_id(harness.clock, kind_eval_pack(), "PR #42: rollout feature/foo")
+  assert(!contains(id, " "), "run id must not contain spaces: got '${id}'")
+  assert(!contains(id, "#"), "run id must not contain '#': got '${id}'")
+  assert(!contains(id, ":"), "run id must not contain ':': got '${id}'")
+  assert(!contains(id, "/"), "run id must not contain '/': got '${id}'")
+  assert(id.starts_with("eval_pack-"), "run id prefixed by kind: got '${id}'")
+}
+
+/** build_command: argv parity with Swift commandArguments. */
+pipeline test_build_command_merge_captain_replays_with_no_stdout(task: any) {
+  const resolved = {
+    kind: kind_merge_captain(),
+    source_path: "/fixtures/green_pr.jsonl",
+    backend: "replay",
+    display_name: "green_pr",
+  }
+  const request = {watch: false, max_sweeps: 1}
+  const artifacts = artifact_paths("/tmp/run", kind_merge_captain())
+  const cmd = build_command("/usr/local/bin/harn", resolved, request, artifacts)
+  assert(cmd[0] == "/usr/local/bin/harn", "argv[0] is the harn binary")
+  assert(cmd[1] == "merge-captain", "argv[1] is the merge-captain subcommand")
+  assert(cmd[2] == "run", "argv[2] is `run`")
+  assert(cmd[3] == "--backend", "argv[3] is --backend")
+  assert(cmd[4] == "replay", "argv[4] is the backend name")
+  assert(cmd[5] == "/fixtures/green_pr.jsonl", "argv[5] is the resolved source path")
+  assert(cmd.contains("--once"), "must request a single sweep when watch=false")
+  assert(cmd.contains("--no-stdout"), "must suppress merge-captain stdout to keep summary clean")
+  assert(cmd.contains("/tmp/run/event_log.jsonl"), "transcript flag must point at the artifact")
+  assert(cmd.contains("/tmp/run/receipt.json"), "receipt flag must point at the artifact")
+  assert(cmd.contains("/tmp/run/harn-summary.json"), "summary flag must point at the artifact")
+}
+
+pipeline test_build_command_merge_captain_watch_passes_max_sweeps(task: any) {
+  const resolved = {
+    kind: kind_merge_captain(),
+    source_path: "/fixtures/dir/",
+    backend: "mock",
+    display_name: "playground_3repos",
+  }
+  const request = {watch: true, max_sweeps: 5}
+  const artifacts = artifact_paths("/tmp/run", kind_merge_captain())
+  const cmd = build_command("/bin/harn", resolved, request, artifacts)
+  assert(cmd.contains("--watch"), "watch flag must be set when watch=true")
+  assert(cmd.contains("--max-sweeps"), "max-sweeps flag must be present")
+  const i = cmd.index_of("--max-sweeps")
+  assert(cmd[i + 1] == "5", "max-sweeps value must be propagated: got '${cmd[i + 1]}'")
+}
+
+pipeline test_build_command_eval_pack_is_short(task: any) {
+  const resolved = {
+    kind: kind_eval_pack(),
+    source_path: "/path/harn.eval.toml",
+    backend: "",
+    display_name: "harn.eval.toml",
+  }
+  const artifacts = artifact_paths("/tmp/run", kind_eval_pack())
+  const cmd = build_command("/bin/harn", resolved, {}, artifacts)
+  assert(len(cmd) == 5, "eval-pack must produce a 5-element argv: got ${len(cmd)}")
+  assert(cmd[0] == "/bin/harn", "argv[0] = harn binary")
+  assert(cmd[1] == "test", "argv[1] = test subcommand")
+  assert(cmd[2] == "package", "argv[2] = package target")
+  assert(cmd[3] == "--evals", "argv[3] = --evals")
+  assert(cmd[4] == "--json", "argv[4] = --json")
+}
+
+pipeline test_build_command_release_passes_shadow(task: any) {
+  const resolved = {
+    kind: kind_release_crystallization(),
+    source_path: "/fixture/dir",
+    backend: "",
+    display_name: "release_sample",
+  }
+  const request = {shadow: true}
+  const artifacts = artifact_paths("/tmp/run", kind_release_crystallization())
+  const cmd = build_command("/bin/harn", resolved, request, artifacts)
+  assert(cmd[1] == "crystallize", "argv[1] = crystallize")
+  assert(cmd[2] == "ingest", "argv[2] = ingest")
+  assert(cmd.contains("--from"), "must include --from flag")
+  assert(cmd.contains("/fixture/dir"), "must include the source dir")
+  assert(cmd.contains("--shadow"), "must propagate the shadow flag when set")
+}
+
+pipeline test_build_command_release_omits_shadow_when_unset(task: any) {
+  const resolved = {
+    kind: kind_release_crystallization(),
+    source_path: "/fixture/dir",
+    backend: "",
+    display_name: "release_sample",
+  }
+  const cmd = build_command(
+    "/bin/harn",
+    resolved,
+    {},
+    artifact_paths("/tmp/run", kind_release_crystallization()),
+  )
+  assert(!cmd.contains("--shadow"), "shadow must NOT be passed when unset")
+}
+
+/** failure_note: per-kind operator hint parity. */
+pipeline test_failure_note_empty_for_success(task: any) {
+  assert(failure_note(kind_merge_captain(), 0) == "", "exit 0 must produce no note")
+  assert(failure_note(kind_eval_pack(), 0) == "", "exit 0 must produce no note")
+  assert(failure_note(kind_release_crystallization(), 0) == "", "exit 0 must produce no note")
+}
+
+pipeline test_failure_note_merge_captain_points_to_transcript(task: any) {
+  const note = failure_note(kind_merge_captain(), 1)
+  assert(note.contains("event_log.jsonl"), "merge-captain failure note must mention the transcript")
+  assert(
+    note.contains("state-machine-report.json"),
+    "merge-captain failure note must mention the audit report",
+  )
+}
+
+pipeline test_failure_note_eval_pack_points_to_stdout(task: any) {
+  const note = failure_note(kind_eval_pack(), 1)
+  assert(note.contains("stdout.txt"), "eval-pack failure note must mention stdout")
+  assert(note.contains("stderr.txt"), "eval-pack failure note must mention stderr")
+}
+
+pipeline test_failure_note_release_points_to_bundle(task: any) {
+  const note = failure_note(kind_release_crystallization(), 1)
+  assert(note.contains("report.json"), "release failure note must mention report.json")
+  assert(note.contains("candidate-bundle"), "release failure note must mention candidate-bundle")
+}

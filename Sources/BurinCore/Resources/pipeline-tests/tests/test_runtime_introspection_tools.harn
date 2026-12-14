@@ -1,0 +1,175 @@
+import { with_scenario } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import {
+  run_turn,
+  runtime_introspection_prompt_nudge,
+  tool_names_for_mode,
+} from "../../pipelines/lib/runtime/agent-loop"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { runtime_introspection_tool_names } from "../../pipelines/lib/tools/surface-runtime-tools"
+import { qmode_test_last_tool_result, qmode_test_tool_event_count } from "./qmode_test_helpers"
+import {
+  collect_mock_prompt_text,
+  mock_call_tool_names,
+  unified_loop_host_mocks,
+} from "./unified_loop_test_helpers"
+
+pipeline test_runtime_introspection_tools_are_in_interactive_surfaces() {
+  for mode in ["agent", "ask", "plan", "architect"] {
+    const names = tool_names_for_mode(mode)
+    for name in runtime_introspection_tool_names() {
+      assert(
+        names.contains(name),
+        "expected runtime introspection tool '${name}' in ${mode} surface",
+      )
+    }
+  }
+  const explicit_patch_names = ["look", "search", "edit", "run", "read_command_output"]
+  for name in runtime_introspection_tool_names() {
+    assert(
+      !explicit_patch_names.contains(name),
+      "explicit patch lane should remain scoped to patch tools, not '${name}'",
+    )
+  }
+}
+
+pipeline test_runtime_introspection_tool_contracts_are_read_only(harness: Harness) {
+  const tools = select_tools(harness, runtime_introspection_tool_names())
+  const annotations = tool_annotations_registry()
+  let seen: list = []
+  for entry in tools.tools ?? [] {
+    const name = to_string(entry?.name ?? "")
+    if !runtime_introspection_tool_names().contains(name) {
+      continue
+    }
+    seen = seen + [name]
+    assert(entry?.executor == "harn", "runtime introspection tool '${name}' must dispatch in Harn")
+    const annotation = annotations[name] ?? {}
+    assert(annotation?.kind == "read", "runtime introspection tool '${name}' must render as read")
+    assert(
+      annotation?.side_effect_level == "read_only",
+      "runtime introspection tool '${name}' must stay read-only",
+    )
+  }
+  assert(
+    len(seen) == len(runtime_introspection_tool_names()),
+    "all runtime introspection tools must be defined",
+  )
+}
+
+pipeline test_ask_mode_answers_identity_from_runtime_introspection_tool_results(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {
+          selected_tool_format: "native",
+          selected_provider: "anthropic",
+          selected_model: "claude-opus-4-7",
+          selected_model_context_window: 200000,
+        },
+      ),
+      llm: [
+        {
+          tool_calls: [
+            {id: "model_1", name: "current_model", arguments: {}},
+            {id: "provider_1", name: "current_provider", arguments: {}},
+            {id: "window_1", name: "current_context_window", arguments: {}},
+          ],
+        },
+        {
+          text:
+            "I am using claude-opus-4-7 through anthropic. The context window is reported by current_context_window.\n${done_sentinel()}",
+        },
+      ],
+    },
+    { _ ->
+      const result = run_turn(harness, {}, "What model and provider are you running on?", "ask")
+      const run = result?.last_run ?? {}
+      const model_result = qmode_test_last_tool_result(run, "current_model")
+      const provider_result = qmode_test_last_tool_result(run, "current_provider")
+      const window_result = qmode_test_last_tool_result(run, "current_context_window")
+      assert(
+        qmode_test_tool_event_count(run, "current_model") == 1,
+        "model answer must call current_model",
+      )
+      assert(
+        qmode_test_tool_event_count(run, "current_provider") == 1,
+        "provider answer must call current_provider",
+      )
+      assert(
+        model_result.contains("claude-opus-4-7"),
+        "current_model result must carry resolved model",
+      )
+      assert(
+        provider_result.contains("anthropic"),
+        "current_provider result must carry resolved provider",
+      )
+      assert(
+        window_result.contains("context_window"),
+        "current_context_window result must carry the context-window field",
+      )
+      assert(result?.text?.contains("claude-opus-4-7"), "final answer must use the tool model")
+      assert(result?.text?.contains("anthropic"), "final answer must use the tool provider")
+      assert(
+        result?.text?.contains("context window"),
+        "final answer must mention the tool context window",
+      )
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_ask_mode_prompt_steers_identity_questions_to_tools(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_tool_format: "native"}),
+      llm: [{text: "Runtime facts are not available from the harness.\n${done_sentinel()}"}],
+    },
+    { _ ->
+      const _ = run_turn(harness, {}, "What model are you?", "ask")
+      const calls = harness.llm.mock_calls()
+      const prompt = collect_mock_prompt_text(calls)
+      assert(len(calls) > 0, "ask must reach the provider before checking its policy")
+      const first_request = collect_mock_prompt_text([calls[0]])
+      assert(
+        len(first_request.split("Never invent APIs, imports, files, paths, resources or results."))
+          == 2,
+        "the actual read-only ask request must retain the universal no-invention rule",
+      )
+      const advertised = mock_call_tool_names(calls[0] ?? {})
+      for name in runtime_introspection_tool_names() {
+        assert(
+          advertised.contains(name),
+          "expected runtime introspection tool '${name}' in ask prompt",
+        )
+      }
+      // Pin the live nudge accessor — substring drift (tools vs tool) is how
+      // this gate went red while the steer was still present.
+      assert(
+        prompt.contains(runtime_introspection_prompt_nudge(harness.fs)),
+        "prompt must include the runtime-introspection steer nudge",
+      )
+      assert(
+        prompt.contains("not available from the harness"),
+        "prompt must require honest missing-fact answers",
+      )
+      assert(
+        !advertised.contains("available_runtime_capabilities"),
+        "Burin should not expose broad capabilities here",
+      )
+      assert(
+        !advertised.contains("current_compaction_policy"),
+        "Burin should not expose compaction policy here",
+      )
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}

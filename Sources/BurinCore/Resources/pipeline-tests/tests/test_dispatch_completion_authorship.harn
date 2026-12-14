@@ -1,0 +1,194 @@
+// test_dispatch_completion_authorship.harn — the completion gate must count a
+// dispatch child's edits as this session's authorship (bc#8257).
+//
+// The gate's authorship signal is the producer-declared `mutation_status` /
+// `changed_paths` on a tool result. `dispatch` declared neither, so a turn that
+// delegated every edit read as ZERO workspace writes: the no-write veto fired on
+// a finished job and the parent was pushed to write a decoy file by hand.
+//
+// These tests drive the PRODUCTION projection — `tool_handler_envelope` over
+// `dispatch_receipt_mutation` — and feed its `data` to the real gate, so a fix
+// that declares the mutation somewhere the gate does not read still fails here.
+import { with_capability_fixtures } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  dispatch_build_receipt,
+  dispatch_receipt_mutation,
+} from "../../pipelines/lib/tools/surface-delegation"
+import {
+  tool_handler_completed,
+  tool_handler_envelope,
+} from "../../pipelines/lib/types/tool-handler-result"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+fn unit(name: string, targets: list) -> dict {
+  return {name: name, targets: targets, task: "do ${name}", expected_output: ""}
+}
+
+/** A fanout child envelope. `files_written == nil` omits the field (old runtime). */
+fn fanout_result(ok: bool, files_written: any, summary: string) -> dict {
+  let envelope: dict = {summary: summary, usage: {total_tokens: 42}}
+  if files_written != nil {
+    envelope = envelope + {files_written: files_written}
+  }
+  return {
+    ok: ok,
+    status: if ok {
+      "completed"
+    } else {
+      "failed"
+    },
+    result: envelope,
+    error: nil,
+  }
+}
+
+/**
+ * The `dispatch` transcript message the model's next turn sees, built through the
+ * production envelope rather than hand-written typed facts.
+ */
+fn dispatch_message(harness: Harness, items: list, results: list) -> dict {
+  const receipt = dispatch_build_receipt(harness, items, results)
+  const envelope = tool_handler_envelope(
+    tool_handler_completed("## dispatch: report", dispatch_receipt_mutation(receipt)),
+  )
+  return {role: "tool", name: "dispatch", content: envelope?.text, data: envelope?.data}
+}
+
+fn completion_status(harness: Harness, task_text: string, messages: list) -> dict {
+  return with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {task: task_text, task_intent: write_task_intent_fixture()},
+      },
+    ],
+    { _ ->
+      burin_completion_verification_status(
+        harness,
+        workflow_completion_gate_payload(
+          messages + [{role: "assistant", content: "<done>${done_sentinel()}</done>"}],
+        ),
+      )
+    },
+  )
+}
+
+// The write-intent fixture is load-bearing: `active_task_requires_workspace_write`
+// is an LLM classifier, and with no model reachable under `harn test` it fails
+// safe to "no write required" — which stands the no-write veto down entirely and
+// would make every assertion below pass vacuously.
+const CODING_TASK =
+  "Rename every unit test in test/ to an integration test. Delegate each file; do not redo any file yourself."
+
+fn green_verify() -> dict {
+  return {role: "tool", name: "run", content: "Command succeeded: npm test\nexit=0"}
+}
+
+/**
+ * THE FALSIFIER (bc#8257). Every edit was delegated and the suite is green, so
+ * the turn is done. Before the fix `dispatch` declared no mutation, the gate read
+ * `saw_write == false`, and it vetoed with "you have not made the code change
+ * yet" — the veto that made the 2026-06-28 parent invent MIGRATION_SUMMARY.md.
+ */
+pipeline test_delegated_child_edits_count_as_session_authorship(harness: Harness) {
+  const status = completion_status(
+    harness,
+    CODING_TASK,
+    [
+      dispatch_message(
+        harness,
+        [unit("users", ["test/users.*"]), unit("orders", ["test/orders.*"])],
+        [
+          fanout_result(true, ["test/users.integration.test.ts"], "renamed users"),
+          fanout_result(true, ["test/orders.integration.test.ts"], "renamed orders"),
+        ],
+      ),
+      green_verify(),
+    ],
+  )
+  assert(
+    status.saw_write,
+    "a child's edits are this session's edits: the gate must see a write, got ${to_string(status)}",
+  )
+  assert(
+    status.ok,
+    "a fully delegated coding task with a green suite must complete, got reason=${status.reason}",
+  )
+  assert_eq(status.reason, "verified_after_write")
+}
+
+/**
+ * NEGATIVE CONTROL for the assertion above: the same task with the parent editing
+ * directly already completed before the fix, so a green from this test alone
+ * proves nothing about delegation.
+ */
+pipeline test_direct_parent_edit_still_counts_as_authorship(harness: Harness) {
+  const status = completion_status(
+    harness,
+    CODING_TASK,
+    [
+      {role: "tool", name: "edit", content: "Updated test/users.integration.test.ts"},
+      green_verify(),
+    ],
+  )
+  assert(
+    status.saw_write && status.ok,
+    "the direct-edit control must still pass: ${to_string(status)}",
+  )
+}
+
+/** A deleted path is a workspace change, so the delete half of a rename is authorship. */
+pipeline test_delegated_delete_counts_as_authorship(harness: Harness) {
+  const status = completion_status(
+    harness,
+    CODING_TASK,
+    [
+      dispatch_message(
+        harness,
+        [unit("users", ["test/users.*"])],
+        [fanout_result(true, ["test/users.test.ts"], "removed the stale copy")],
+      ),
+      green_verify(),
+    ],
+  )
+  assert(status.saw_write, "a delegated delete is a workspace change: ${to_string(status)}")
+  assert(status.ok, "a delegated delete plus a green suite completes: reason=${status.reason}")
+}
+
+/**
+ * A runtime that does not report `files_written` must declare NOTHING rather than
+ * an authoritative "changed nothing". Collapsing unknown into `not_applied` would
+ * make an old runtime deny work that really happened.
+ */
+pipeline test_unknown_child_writes_declare_no_mutation(harness: Harness) {
+  const receipt = dispatch_build_receipt(
+    harness,
+    [unit("users", ["test/users.*"])],
+    [fanout_result(true, nil, "renamed users")],
+  )
+  assert_eq(dispatch_receipt_mutation(receipt), nil)
+  const envelope = tool_handler_envelope(tool_handler_completed("report", nil))
+  assert_eq(envelope?.data?.mutation_status, nil)
+  assert_eq(envelope?.data?.changed_paths, nil)
+}
+
+/** The aggregate is the union of every known child's changed paths, deduplicated. */
+pipeline test_receipt_mutation_unions_known_children(harness: Harness) {
+  const receipt = dispatch_build_receipt(
+    harness,
+    [unit("a", ["src/a.ts"]), unit("b", ["src/b.ts"]), unit("c", [])],
+    [
+      fanout_result(true, ["src/a.ts", "src/shared.ts"], "a"),
+      fanout_result(true, ["src/b.ts", "src/shared.ts"], "b"),
+      fanout_result(true, nil, "c on an old runtime"),
+    ],
+  )
+  const mutation = dispatch_receipt_mutation(receipt)
+  assert_eq(mutation?.mutation_status, "applied")
+  assert_eq(mutation?.changed_paths, ["src/a.ts", "src/shared.ts", "src/b.ts"])
+}

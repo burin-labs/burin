@@ -1,0 +1,140 @@
+// test_search_identifier_index_fallback.harn
+//
+// Pins burin-code #4416: `search({ intent: "identifier" })` must not report a
+// present symbol as absent just because the code index was never built.
+//
+// The identifier read path (`index_word` -> `host_codeindex_word_get`) only
+// `ensure_fresh`es the index, which no-ops until some other tool first runs a
+// build. On a fresh worktree/session (no snapshot, daemon absent) the index is
+// EMPTY, so every identifier lookup falsely returns "No matches" — which is
+// what dead-ended the founder dogfood agent. `agent_search` now distinguishes
+// "index built, symbol truly absent" from "index unbuilt" via
+// `host_codeindex_indexed_file_count()` and, when unbuilt, serves the query via
+// text search (needs no index) tagged with a typed, self-speaking degradation
+// fact so the fallback is visible instead of masquerading as a healthy result.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  host_codeindex_ensure_initialised,
+  host_codeindex_indexed_file_count,
+} from "../../pipelines/lib/host/codeindex"
+import { agent_search, search_result_metadata } from "../../pipelines/lib/host/tools"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+
+/** Run `agent_search` with the project root mocked to `root` (the proven seam). */
+fn search_in(harness: Harness, root: string, params: dict) -> string {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  const out = to_string(
+    with_capability_fixtures(
+      harness.testing,
+      [{capability: "workspace", method: "project_root", result: root}],
+      { _ -> agent_search(harness, params) },
+    ),
+  )
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return out
+}
+
+/**
+ * Force the process-global code index into the unbuilt (0-file) state by
+ * building it over an empty directory, and leave THAT empty dir as the indexed
+ * root so the read path's `ensure_fresh` refresh keeps finding it empty (a
+ * refresh over the search root itself would re-index the seeded file).
+ */
+fn pin_index_unbuilt(
+  harness: {env: HarnessEnv, code_index: HarnessCodeIndex},
+  empty_root: string,
+) -> nil {
+  const _ = host_codeindex_ensure_initialised(harness, empty_root)
+  return nil
+}
+
+// Unbuilt index + a symbol that IS present on disk: identifier search must fall
+// back to text (find the file) and attach the typed degradation fact.
+@serial(group: "codeindex")
+pipeline test_identifier_search_falls_back_to_text_when_index_unbuilt(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { idx_root ->
+      pin_index_unbuilt(pick(harness, ["env", "code_index"]), idx_root)
+      with_temp_dir(
+        harness.fs,
+        { search_root ->
+          harness.fs.write_text(
+            path_join(search_root, "notif.swift"),
+            "let notification = makeToast()\n",
+          )
+          assert(
+            host_codeindex_indexed_file_count(harness.code_index) == 0,
+            "precondition: the index must be unbuilt (0 files) for this path",
+          )
+          const result = search_in(
+            harness,
+            search_root,
+            {intent: "identifier", query: "notification"},
+          )
+          assert(
+            result.contains("notif.swift"),
+            "unbuilt-index identifier search must fall back to text and find the file; got: ${result[0:200]}",
+          )
+          const metadata = search_result_metadata(result) ?? {}
+          assert(
+            metadata?.search_mode == "text_fallback",
+            "the fallback must tag search_mode=text_fallback; got: ${to_string(metadata)}",
+          )
+          assert(
+            metadata?.index_state == "unavailable_unbuilt",
+            "the fallback must tag index_state=unavailable_unbuilt; got: ${to_string(metadata)}",
+          )
+          assert(
+            metadata?.fallback_reason == "code_index_unbuilt",
+            "the fallback must tag fallback_reason=code_index_unbuilt; got: ${to_string(metadata)}",
+          )
+          assert(
+            metadata?.requested_mode == "identifier" && metadata?.effective_mode == "text",
+            "the fact must record identifier->text degradation; got: ${to_string(metadata)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// A BUILT index must not be masked: an identifier genuinely absent from a
+// populated index returns the real "No matches" WITHOUT the unbuilt-fallback
+// fact, so a healthy empty result is never mistaken for a degraded one.
+@serial(group: "codeindex")
+pipeline test_built_index_absent_symbol_does_not_false_fallback(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(
+        path_join(dir, "alpha.go"),
+        join(["package alpha", "func GreetAlpha() string { return \"hi\" }", ""], "\n"),
+      )
+      const _ = host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      assert(
+        host_codeindex_indexed_file_count(harness.code_index) > 0,
+        "precondition: the index must be built (>0 files) for this path",
+      )
+      const result = search_in(
+        harness,
+        dir,
+        {intent: "identifier", query: "definitely_absent_symbol_xyz"},
+      )
+      assert(
+        result.starts_with("No matches for"),
+        "a built index with an absent symbol returns the real no-match; got: ${result[0:200]}",
+      )
+      const metadata = search_result_metadata(result) ?? {}
+      assert(
+        (metadata?.fallback_reason ?? "") != "code_index_unbuilt",
+        "a healthy index must NOT emit the unbuilt-fallback fact; got: ${to_string(metadata)}",
+      )
+    },
+  )
+}

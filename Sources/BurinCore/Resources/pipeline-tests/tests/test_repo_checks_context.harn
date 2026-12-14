@@ -1,0 +1,76 @@
+// tests/test_repo_checks_context.harn — the repository's declared checks reach
+// the LIVE first-turn system prompt once setup has recorded them, and a
+// project nobody set up starts cold.
+import { with_scenario, with_temp_dir } from "std/testing"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { env_profile_materialize } from "../../pipelines/lib/host/env-profile"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import {
+  unified_loop_project_mocks,
+  unified_loop_project_turn_preview,
+  write_unified_loop_rust_project,
+} from "./unified_loop_test_helpers"
+
+const MAKEFILE: string =
+  ".PHONY: lint test\n\nlint:\n\tcargo fmt --check\n\tcargo clippy -- -D warnings\n\ntest:\n\tcargo test\n"
+
+fn first_turn_system_prompt(harness: Harness, root: string, set_up: bool) -> string {
+  write_unified_loop_rust_project(harness.fs, root)
+  harness.fs.write_text(path_join(root, "Makefile"), MAKEFILE)
+  harness.fs.write_text(path_join(root, "rustfmt.toml"), "edition = \"2021\"\n")
+  if set_up {
+    const written = env_profile_materialize(harness.fs, root, true)
+    assert(written.wrote, "setup must record the profile: ${written.write_error}")
+  }
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  reset_bootstrap_cache("")
+  const system_prompt = to_string(
+    with_scenario(
+      harness,
+      {capabilities: unified_loop_project_mocks(root), llm: []},
+      { _ -> unified_loop_project_turn_preview(harness, "hello", "agent")?.system ?? "" },
+    ),
+  )
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return system_prompt
+}
+
+pipeline test_recorded_checks_reach_the_first_turn(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const system_prompt = first_turn_system_prompt(harness, root, true)
+      assert(system_prompt.contains("<repo_checks>"), "learned: the prompt carries <repo_checks>")
+      assert(
+        system_prompt.contains(
+          "- `make lint` (Makefile target `lint` runs: cargo fmt --check; cargo clippy -- -D warnings)",
+        ),
+        "learned: each check names its command and what it runs; got: ${system_prompt}",
+      )
+      assert(system_prompt.contains("- `make test`"), "learned: every declared check is listed")
+      assert(system_prompt.contains("rustfmt.toml"), "learned: convention files are named")
+      return nil
+    },
+  )
+}
+
+pipeline test_unset_project_starts_cold(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const system_prompt = first_turn_system_prompt(harness, root, false)
+      assert(system_prompt.contains("<bootstrap>"), "the cold prompt still renders its bootstrap")
+      assert(
+        !system_prompt.contains("<repo_checks>"),
+        "cold: no recorded profile means no <repo_checks> section",
+      )
+      return nil
+    },
+  )
+}

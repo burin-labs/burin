@@ -1,0 +1,151 @@
+import {
+  stall_ladder_lanes,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/runtime/workflow/stall-ladder-receipts"
+
+/** Every runtime stall lane with typed arming and decision receipts. */
+pub fn stall_ladder_liveness_lanes() -> list<string> {
+  return stall_ladder_lanes()
+}
+
+fn lane_count(counts: any, lane: string) -> int {
+  if type_of(counts) != "dict" {
+    return 0
+  }
+  let count = 0
+  for key in keys(counts) {
+    if to_string(key).starts_with("${lane}.") {
+      count = count + (to_int(counts[key]) ?? 0)
+    }
+  }
+  return count
+}
+
+fn lane_declined_count(summary: dict, lane: string) -> int {
+  const typed = summary?.by_lane_outcome?.["${lane}.declined"]
+  if typed != nil {
+    return to_int(typed) ?? 0
+  }
+  return max(
+    lane_count(summary?.by_decline_reason, lane),
+    to_int(summary?.by_lane_action?.["${lane}.none"]) ?? 0,
+  )
+}
+
+fn lane_acted_count(summary: dict, lane: string) -> int {
+  const typed = summary?.by_lane_outcome?.["${lane}.acted"]
+  if typed != nil {
+    return to_int(typed) ?? 0
+  }
+  const decisions = lane_count(summary?.by_lane_action, lane)
+  const declined = lane_declined_count(summary, lane)
+  return max(0, decisions - declined)
+}
+
+/** Classify a trial from typed receipt projections, never from a flag guess. */
+pub fn stall_ladder_liveness_finding(facts: dict, lane: string) -> dict {
+  const summary = facts?.runtime?.stall_ladder ?? facts?.stall_ladder ?? {}
+  const lanes = summary?.lanes ?? {}
+  const state = lanes[lane]
+  const declined = lane_declined_count(summary, lane)
+  const acted = lane_acted_count(summary, lane)
+  const reached = declined + acted > 0
+  const armed = state?.armed == true
+  const detail =
+    "resolved arming=${to_string(state?.arm_reason ?? "not reached")}, acted=${acted}, declined=${declined}, read errors=${len(summary?.read_errors ?? [])}"
+  const base = {
+    mechanism: "stall_ladder.${lane}",
+    flag_key: nil,
+    flag_variant: nil,
+    family: "governor",
+    severity: "high",
+    requested_armed: armed,
+    resolved_armed: armed,
+    resolved_witnessed_armed: armed,
+    resolved_present: state != nil,
+    precondition_met: reached,
+    detail: detail,
+    inert: false,
+  }
+  // A parsed arming and decision receipt are complete evidence for this lane;
+  // an unreadable unrelated event log cannot erase them.
+  if state != nil && acted > 0 {
+    return base + {status: "FIRED"}
+  }
+  if state != nil && declined > 0 {
+    return base + {status: "DECLINED"}
+  }
+  if len(summary?.read_errors ?? []) > 0 {
+    return base + {status: "RECEIPT_UNOBSERVABLE"}
+  }
+  if state == nil {
+    return base + {status: "NOT_REACHED"}
+  }
+  if !armed {
+    return base + {status: "SKIPPED"}
+  }
+  return base + {status: "DORMANT"}
+}
+
+/** Registry rows delegate to the typed receipt classifier above. */
+pub fn stall_ladder_liveness_rows() -> list {
+  let rows = []
+  for lane in stall_ladder_liveness_lanes() {
+    rows = rows
+      + [
+        {
+          label: "stall_ladder.${lane}",
+          classify: { facts -> stall_ladder_liveness_finding(facts, lane) },
+        },
+      ]
+  }
+  return rows
+}
+
+/**
+ * Classify a durable cell without trial artifacts. Decision counts are receipt
+ * counts, not trial counts; this read never pretends they identify individual
+ * trials. An unreadable trial keeps a no-receipt lane unobservable, not absent.
+ */
+pub fn stall_ladder_liveness_from_rollup(rollup: dict, total_trials: int) -> dict {
+  let by_lane = {}
+  const unreadable = to_int(rollup?.unreadable_trial_count) ?? 0
+  for lane in stall_ladder_liveness_lanes() {
+    const armed_trials = to_int(rollup?.armed_trials?.[lane]) ?? 0
+    const disarmed_trials = lane_count(rollup?.disarmed_trials, lane)
+    const declined = lane_declined_count(rollup, lane)
+    const acted = lane_acted_count(rollup, lane)
+    const observed = armed_trials + disarmed_trials
+    const not_reached = max(0, total_trials - observed - unreadable)
+    const status = if acted > 0 {
+      "FIRED"
+    } else if declined > 0 {
+      "DECLINED"
+    } else if armed_trials > 0 {
+      "DORMANT"
+    } else if disarmed_trials > 0 {
+      "SKIPPED"
+    } else if unreadable > 0 {
+      "RECEIPT_UNOBSERVABLE"
+    } else {
+      "NOT_REACHED"
+    }
+    by_lane = by_lane
+      + {
+        [lane]: {
+          status: status,
+          armed_trials: armed_trials,
+          disarmed_trials: disarmed_trials,
+          acted_decisions: acted,
+          declined_decisions: declined,
+          not_reached_trials: not_reached,
+          unreadable_trial_count: unreadable,
+        },
+      }
+  }
+  return {schema: "burin.stall_ladder_liveness.v1", by_lane: by_lane}
+}
+
+/** Read an archived ledger row without reopening expired trial JSON. */
+pub fn stall_ladder_liveness_from_ledger_row(row: dict) -> dict {
+  return stall_ladder_liveness_from_rollup(row?.stall_ladder ?? {}, to_int(row?.trials) ?? 0)
+}

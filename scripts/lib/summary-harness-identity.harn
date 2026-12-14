@@ -1,0 +1,28 @@
+/**
+ * Where a trials summary carries its harness identity, answered in one place.
+ *
+ * One summary can carry the fingerprint in three places, and which one it uses
+ * depends on who wrote it: a provenance block, a legacy top-level field, or the
+ * stamp the fingerprinting writer adds. Ingest takes the first non-empty of the
+ * three as the row's ledger identity.
+ *
+ * Its own module rather than a helper inside either consumer, because the
+ * ledger writer and the admission validator both need it and the validator
+ * already imports the writer; putting it in the validator would make the pair a
+ * cycle the checker accepts and the runtime refuses.
+ *
+ * A validator that read only one of the three accepted whatever the other two
+ * carried, and the unchecked value then became the row's identity (bc#8997).
+ */
+/** The fingerprint this summary travels under, or "" when it carries none. */
+pub fn effective_harness_fingerprint(summary: any) -> string {
+  const found = summary?.provenance?.harness_fingerprint
+    ?? summary?.harness_fingerprint
+    ?? summary?.harness_config_fingerprint
+  return trim(to_string(found ?? ""))
+}
+
+/** The config that fingerprint has to describe, from the same two places. */
+pub fn effective_harness_config(summary: any) -> any {
+  return summary?.provenance?.harness_config ?? summary?.harness_config
+}

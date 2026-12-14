@@ -1,0 +1,23 @@
+import { is_absolute } from "std/path"
+import { host_is_dir, host_project_root } from "./workspace"
+
+pub type PackageScripts = {
+  state: "absent" | "resolved" | "refused",
+  manager: string?,
+  commands: dict<string, string>,
+  error: string?,
+}
+
+/** Read Harn's normalized package decision for the requested command directory. */
+pub fn project_package_scripts(harness: Harness, cwd: string) -> PackageScripts {
+  const root = if is_absolute(cwd) {
+    cwd
+  } else {
+    path_join(host_project_root(harness), cwd ? cwd : ".")
+  }
+  if !host_is_dir(harness, root) {
+    return {state: "absent", manager: nil, commands: {}, error: nil}
+  }
+  const scan = harness.project.scan(root, {tiers: ["config"], depth: 1})
+  return schema_expect(scan.package_scripts, schema_of(PackageScripts))
+}

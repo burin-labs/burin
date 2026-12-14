@@ -1,0 +1,94 @@
+import {
+  CONFIG_HELP_PAGE,
+  CONFIG_SCHEMA,
+  config_errors,
+  config_projection,
+  defaults_document,
+  parse_config_schema,
+  render_config_reference,
+} from "../lib/documentation/config-reference"
+import { region, replace_region } from "../lib/documentation/regions"
+import { sync_artifacts } from "../lib/repository-scripts"
+import { copy_files } from "./lib/documentation-fixture"
+
+pipeline test_config_reference_detects_a_real_catalog_change_and_recovers(harness: Harness) {
+  const source = path_normalize(path_join(harness.fs.source_dir(), "../.."))
+  const root = harness.fs.mkdtemp_in_workspace("config-reference-")
+  defer {
+    harness.fs.delete(root)
+  }
+  copy_files(harness.fs, source, root, [CONFIG_SCHEMA, CONFIG_HELP_PAGE])
+  assert_eq(config_errors(harness.fs, root), [])
+  let schema = json_parse(harness.fs.read_text(path_join(root, CONFIG_SCHEMA)))
+  const index = schema.blocks.find_index({ block -> block.key == "tui" })
+  assert(index != nil)
+  schema.blocks[index].keys.push(
+    {
+      path: "tui.receiptControl",
+      type: "boolean",
+      default: false,
+      summary: "A measured test setting.",
+      surfaces: {tui: "read_write", ide: "none", headless: "none"},
+    },
+  )
+  harness.fs.write_text(path_join(root, CONFIG_SCHEMA), json_stringify(schema))
+  assert_eq(len(config_errors(harness.fs, root)), 1)
+  assert(
+    sync_artifacts(pick(harness, ["fs", "stdio"]), [config_projection(harness.fs, root)], false),
+  )
+  assert_eq(config_errors(harness.fs, root), [])
+  const page = harness.fs.read_text(path_join(root, CONFIG_HELP_PAGE))
+  assert(page.contains("| `tui.receiptControl` | boolean | `false` | Terminal |"))
+  harness.fs.delete(path_join(root, CONFIG_HELP_PAGE))
+  assert_eq(len(config_errors(harness.fs, root)), 1)
+}
+
+pipeline test_config_schema_refuses_missing_duplicate_and_unread_settings() {
+  const key = {
+    path: "demo.mode",
+    type: "enum",
+    values: ["a", "b"],
+    default: "a",
+    summary: "Pick one.",
+    surfaces: {tui: "read_write", ide: "read", headless: "none"},
+  }
+  const block = {key: "demo", title: "Demo", summary: "Settings.", keys: [key]}
+  for schema in [
+    {blocks: []},
+    {blocks: [block + {keys: [key, key]}]},
+    {blocks: [block + {keys: [key + {path: "wrong.mode"}]}]},
+    {blocks: [block + {keys: [key + {default: "c"}]}]},
+    {blocks: [block + {keys: [key + {default: nil}]}]},
+    {blocks: [block + {keys: [key + {surfaces: {tui: "none", ide: "none", headless: "none"}}]}]},
+  ] {
+    assert(
+      is_err(
+        try {
+          parse_config_schema(schema)
+        },
+      ),
+      "invalid settings must be refused",
+    )
+  }
+  const schema = parse_config_schema({blocks: [block]})
+  assert_eq(defaults_document(schema), {demo: {mode: "a"}})
+  assert(render_config_reference(schema).contains("Terminal, Desktop (reads only)"))
+}
+
+pipeline test_generated_regions_preserve_surrounding_prose_and_refuse_ambiguous_markers() {
+  const markers = {begin: "BEGIN", end: "END"}
+  assert_eq(region("before BEGIN\nold\nEND after", markers).trim(), "old")
+  assert_eq(
+    replace_region("before BEGIN\nold\nEND after", markers, "new"),
+    "before BEGIN\nnew\n\nEND after",
+  )
+  for page in ["missing", "END BEGIN", "BEGIN old END BEGIN", "BEGIN END END"] {
+    assert(
+      is_err(
+        try {
+          replace_region(page, markers, "new")
+        },
+      ),
+    )
+  }
+}

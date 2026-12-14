@@ -1,0 +1,82 @@
+import { shell_command_from_argv } from "std/command"
+
+/**
+ * Command-policy consent is the one adapter from Harn's deterministic
+ * `require_approval` disposition to Burin's native approval surface.
+ * Catastrophic commands never reach this module: Harn's command-policy floor
+ * rejects them before consent routing.
+ */
+/** Reconstruct the command string carried by a command-policy context. */
+pub fn command_policy_command_text(ctx: dict) -> string {
+  const request = ctx?.request ?? {}
+  const argv = request?.argv
+  if type_of(argv) == "list" && len(argv) > 0 {
+    return shell_command_from_argv(argv)
+  }
+  return to_string(request?.command ?? "")
+}
+
+type CommandConsentDecision = {decision: "approved"} \
+  | {decision: "denied", reason: string, risk_class: string}
+
+/** Stable class string for the labels that sent a command to consent. */
+fn consent_risk_class(risk_labels: any) -> string {
+  const parts = (risk_labels ?? []).map({ label -> to_string(label).trim() }).filter(
+    { text -> text != "" },
+  )
+    .to_list()
+  if len(parts) == 0 {
+    return "command_approval"
+  }
+  return join(parts, ",")
+}
+
+/** Render the cause caught from a failed consent host call. */
+fn consent_host_failure_text(error: any) -> string {
+  if type_of(error) == "dict" {
+    const message = to_string(error?.message ?? "").trim()
+    if message != "" {
+      return message
+    }
+  }
+  return to_string(error ?? "").trim()
+}
+
+/**
+ * Route an approvable command through Burin's host approval surface.
+ *
+ * FAIL CLOSED: if the host does not serve `permission.request`, or the call
+ * fails for any other reason, preserve the downstream-compatible "approval
+ * unavailable" prefix and append the caught cause so a reachable-but-refused
+ * host is distinguishable from an absent approval surface.
+ */
+pub fn burin_command_consent(ctx: dict) -> CommandConsentDecision {
+  const command = command_policy_command_text(ctx)
+  const risk_labels = ctx?.consent?.risk_labels ?? []
+  const reason = to_string(ctx?.consent?.reason ?? "command requires approval")
+  const risk_class = consent_risk_class(risk_labels)
+  const verdict = try {
+    host_call(
+      "permission.request",
+      {tool: "run", command: command, risk_labels: risk_labels, reason: reason},
+    )
+  }
+  if !is_ok(verdict) {
+    const failure = consent_host_failure_text(unwrap_err(verdict))
+    const detail = if failure != "" {
+      " (the host consent call failed: ${failure})"
+    } else {
+      ""
+    }
+    return {
+      decision: "denied",
+      reason: "approval unavailable: ${reason}${detail}",
+      risk_class: risk_class,
+    }
+  }
+  const response = unwrap(verdict) ?? {}
+  if response?.approved == true {
+    return {decision: "approved"}
+  }
+  return {decision: "denied", reason: to_string(response?.reason ?? reason), risk_class: risk_class}
+}

@@ -1,0 +1,54 @@
+import { ExternalActionEnvironment } from "std/external_action"
+
+/** Providers with Burin-owned credentials and exact-action adapters. */
+pub type ConnectedServiceProvider = "duffel" | "google_workspace"
+
+pub struct ConnectedServiceDescriptor {
+  credential_account: string
+  credential_environment_names: list<string>
+  environment: ExternalActionEnvironment
+  reads: list<string>
+  actions: dict<string, string>
+}
+
+/** Descriptor facts shared with coding context, without loading connector execution. */
+pub fn connected_service_capabilities() -> dict<string, ConnectedServiceDescriptor> {
+  return {
+    duffel: ConnectedServiceDescriptor {
+      credential_account: "duffel/test-access-token",
+      credential_environment_names: ["DUFFEL_TEST_KEY"],
+      environment: "test",
+      reads: [
+        "places.list",
+        "offer_requests.create",
+        "offer_requests.get",
+        "offers.list",
+        "offers.get",
+        "orders.list",
+        "orders.get",
+      ],
+      actions: {"orders.create": "flights.book"},
+    },
+    google_workspace: ConnectedServiceDescriptor {
+      credential_account: "google_workspace/access-token",
+      credential_environment_names: ["GOOGLE_WORKSPACE_ACCESS_TOKEN"],
+      environment: "live",
+      reads: [
+        "calendar.freebusy.query",
+        "calendar.events.list",
+        "calendar.events.get",
+        "gmail.drafts.list",
+        "gmail.drafts.get",
+      ],
+      actions: {
+        "calendar.events.create": "calendar.events.write",
+        "calendar.events.update": "calendar.events.write",
+        "calendar.events.delete": "calendar.events.write",
+        "gmail.drafts.create": "gmail.drafts.write",
+        "gmail.drafts.update": "gmail.drafts.write",
+        "gmail.drafts.send": "gmail.send",
+        "gmail.messages.send": "gmail.send",
+      },
+    },
+  }
+}

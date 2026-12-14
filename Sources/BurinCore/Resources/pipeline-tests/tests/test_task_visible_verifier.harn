@@ -1,0 +1,185 @@
+import { agent_completion_obligations } from "std/agent/obligations"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import "../../pipelines/lib/runtime/completion-judge"
+import {
+  burin_agent_post_turn_callback,
+  burin_post_turn_callback,
+} from "./workflow_runtime_test_helpers"
+
+const TASK: string = "Verification command: `go test ./... -count=1` must pass."
+
+fn fixtures(root: string, task: string) -> list {
+  return [
+    {capability: "workspace", method: "project_root", result: root},
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_provider: "anthropic",
+        selected_model: "claude-sonnet-4-20250514",
+        selected_tool_format: "text",
+        verify_command: "go test ./... -count=1",
+        required_output_paths: ["cmd/oxctl/status.go"],
+        task: task,
+      },
+    },
+  ]
+}
+
+fn written_turn(session_id: string, names: list) -> dict {
+  return {
+    session_id: session_id,
+    iteration: 2,
+    tool_names: ["edit"],
+    successful_tool_names: ["edit"],
+    session_successful_tools: ["edit"],
+    session_has_edit: true,
+    tool_results: [{tool_name: "edit", status: "ok", result: "Created cmd/oxctl/status.go"}],
+    consecutive_single_tool_turns: 0,
+    active_tool_names: names,
+    last_assistant_text: "",
+  }
+}
+
+pipeline test_post_turn_uses_the_task_visible_verifier_directly(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        fixtures(dir, TASK),
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "cmd/oxctl"), true)
+          harness.fs.write_text(path_join(dir, "cmd/oxctl/status.go"), "package main\n")
+          const sid = harness.agent.open("visible-verifier-${harness.random.uuid()}")
+          try {
+            harness.agent.inject(
+              sid,
+              {
+                role: "user",
+                content: [
+                  {type: "text", text: "Earlier session goal context."},
+                  {type: "text", text: TASK},
+                ],
+              },
+            )
+            const result = burin_post_turn_callback(
+              harness,
+              written_turn(sid, ["edit", "run", "verify"]),
+            )
+            const reminders = json_stringify(
+              transcript_events_by_kind(harness.agent.snapshot(sid), "system_reminder"),
+            )
+            assert(
+              reminders.contains("verification command stated in the task"),
+              "the delivered reminder must name the task command: ${reminders}",
+            )
+            assert(
+              to_string(result?.prefill ?? "").contains("run("),
+              "the next action must use run: ${json_stringify(result)}",
+            )
+            assert(
+              !reminders.contains("go test ./... -count=1")
+                && !to_string(result?.prefill ?? "").contains("go test ./... -count=1"),
+              "the reminder and prefill must not repeat command bytes",
+            )
+          } finally {
+            harness.agent.close(sid)
+          }
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_agent_turn_uses_the_task_visible_verifier_directly(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        fixtures(dir, TASK),
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "cmd/oxctl"), true)
+          harness.fs.write_text(path_join(dir, "cmd/oxctl/status.go"), "package main\n")
+          const sid = harness.agent.open("visible-agent-verifier-${harness.random.uuid()}")
+          try {
+            harness.agent.inject(sid, {role: "user", content: TASK})
+            const result = burin_agent_post_turn_callback(
+              harness,
+              written_turn(sid, ["edit", "run", "verify"]),
+            )
+            assert(
+              to_string(result?.prefill ?? "").contains("run("),
+              "the agent's next action must use run: ${json_stringify(result)}",
+            )
+          } finally {
+            harness.agent.close(sid)
+          }
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_post_turn_keeps_opaque_verification_when_run_is_not_authorized(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "cmd/oxctl"), true)
+      harness.fs.write_text(path_join(dir, "cmd/oxctl/status.go"), "package main\n")
+      for scenario in [
+        {task: "Fix the project.", tools: ["run", "verify"], steer: ""},
+        {
+          task: "Verification command: `go test ./other` must pass.",
+          tools: ["run", "verify"],
+          steer: "",
+        },
+        {task: TASK, tools: ["verify"], steer: ""},
+        {task: TASK, tools: ["run", "verify"], steer: "Do not run that check; explain the change."},
+        {task: TASK, delivered: "Fix the project.", tools: ["run", "verify"], steer: ""},
+      ] {
+        with_capability_fixtures(
+          harness.testing,
+          fixtures(dir, scenario.task),
+          { _ ->
+            const sid = harness.agent.open("opaque-verifier-${harness.random.uuid()}")
+            try {
+              harness.agent.inject(
+                sid,
+                {role: "user", content: scenario?.delivered ?? scenario.task},
+              )
+              if scenario.steer != "" {
+                harness.agent.inject(
+                  sid,
+                  {
+                    role: "user",
+                    content: scenario.steer,
+                    injectedMode: "finish_step",
+                    messageId: "msg_inj_1",
+                  },
+                )
+                const observed = agent_completion_obligations(harness.agent, sid, scenario.task)
+                assert_eq(len(observed.steers), 1, "the fallback must see the delivered steer")
+              }
+              const result = burin_post_turn_callback(harness, written_turn(sid, scenario.tools))
+              assert(
+                to_string(result?.prefill ?? "").contains("verify({})"),
+                "the opaque verifier must remain the fallback: ${json_stringify(scenario)} ${json_stringify(result)}",
+              )
+            } finally {
+              harness.agent.close(sid)
+            }
+          },
+        )
+      }
+    },
+  )
+  host_project_root_reset_cache()
+}

@@ -1,0 +1,1 @@
+run_codemod requires an explicit `path` (or `paths`) to scope the rewrite. Without a scope it would mutate every matching file in the workspace. Pass the file or directory to target, e.g. `path: "src/app.js"` or `paths: ["src", "lib"]`.

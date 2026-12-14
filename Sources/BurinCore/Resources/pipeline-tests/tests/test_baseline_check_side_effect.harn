@@ -1,0 +1,81 @@
+import { with_capability_fixtures } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import {
+  baseline_red_report_dont_fix_cue,
+  baseline_verify_failure_context,
+  baseline_verify_result_for_session,
+} from "../../pipelines/lib/runtime/baseline-suite-known-red"
+import { clear_session_evidence } from "../../pipelines/lib/runtime/evidence/history"
+import {
+  baseline_verify_capture_before_edit,
+} from "../../pipelines/lib/runtime/workflow/stage-policy-shards/stage-basics"
+import { with_project } from "./intent-test-fixtures"
+
+pipeline test_baseline_check_side_effect_has_uncertain_attribution(harness: Harness) {
+  let outcome = {}
+  host_project_root_reset_cache()
+  with_project(
+    harness.fs,
+    [{name: "src/a.py", body: "original"}],
+    { root ->
+      const sid = "baseline-side-effect-" + harness.random.uuid_v7()
+      const flag = "burin.baseline_verify.${sid}.test_variant_override"
+      const command = "burin.host_run_verify.${sid}.command_override"
+      harness.agent.open(sid)
+      harness.runtime.store_set(flag, "on")
+      harness.runtime.store_set(command, "printf changed > src/a.py && false")
+      try {
+        with_capability_fixtures(
+          harness.testing,
+          [
+            {capability: "runtime", method: "pipeline_input", result: {}},
+            {capability: "workspace", method: "project_root", result: root},
+            {
+              capability: "permission",
+              method: "request",
+              unregistered_ok: true,
+              result: {approved: true},
+              repeat: true,
+            },
+          ],
+          { _ ->
+            baseline_verify_capture_before_edit(
+              harness,
+              {
+                session_id: sid,
+                has_tool_calls: true,
+                tool_names: ["look"],
+                tool_results: [{tool_name: "look", status: "completed", result: "original"}],
+              },
+            )
+            const baseline = baseline_verify_result_for_session(harness.runtime, sid)
+            outcome = {
+              on_disk: harness.fs.read_text(path_join(root, "src/a.py")),
+              baseline: baseline,
+              context: baseline_verify_failure_context(harness, sid, ""),
+              matched: baseline_red_report_dont_fix_cue(pick(harness, ["env", "fs"]), baseline, ""),
+            }
+          },
+        )
+      } finally {
+        harness.runtime.store_set("burin.baseline_verify.${sid}.result", nil)
+        harness.runtime.store_set(flag, nil)
+        harness.runtime.store_set(command, nil)
+        clear_session_evidence(harness.runtime, sid)
+        harness.agent.close(sid)
+      }
+      return nil
+    },
+  )
+  host_project_root_reset_cache()
+  assert_eq(outcome.on_disk, "changed", "the baseline check must really change the file")
+  assert_eq(outcome.baseline.ok, false, "the check's failed result must stay visible")
+  assert(
+    outcome.context.contains("does not prove when the failure began"),
+    "do not assert a pre-existing failure",
+  )
+  assert(
+    outcome.matched.contains("does not prove when the failure began"),
+    "matching output does not prove attribution",
+  )
+}

@@ -1,0 +1,457 @@
+import { approval_allow_all_reviewer, approval_reviewer_for } from "std/agent/approval_review"
+import { agent_emit_event } from "std/agent/state"
+import {
+  capture_declared_verifier_authority,
+  declared_verifier_authority_decision,
+} from "../host/run-trust"
+import { session_verify_root } from "../host/verify-root"
+import { host_project_root } from "../host/workspace"
+import { selected_model_override_from_input } from "./model-selection"
+import { with_approval_policy } from "./unpoliced-loop"
+
+/**
+ * Install the answerer for a call the permission rules sent to `ask`.
+ *
+ * `approval_policy` decides which calls reach `ask`. This decides who answers
+ * one when it gets there, and the two are separate questions all the way down:
+ * the host projects `approval_resolver` as its own key beside the policy
+ * document, the loop folds them in beside each other, and Harn keeps them as
+ * two typed fields rather than one ranked mode.
+ *
+ * The default is `host`, meaning a person. On a headless surface that means
+ * nobody, and an `ask` there ends the run at `approval_unavailable` — which is
+ * the honest outcome, not a bug, and is exactly what the other two resolvers
+ * exist to change.
+ *
+ * Harn owns what a resolver DOES: the reviewer's verdict contract, the two-axis
+ * risk x authorization thresholds, the fail-closed reading of a non-answer, and
+ * the catastrophic floor that no resolver can lift. This module owns only which
+ * one a Burin run asked for, and the product wording the reviewer is given.
+ */
+/** The resolver spellings the host projects. Unknown values are refused. */
+pub const APPROVAL_RESOLVER_HOST = "host"
+
+pub const APPROVAL_RESOLVER_AUTO_REVIEW = "auto_review"
+
+pub const APPROVAL_RESOLVER_ALLOW_ALL = "allow_all"
+
+/**
+ * Receipt for a turn whose resolver could not be honored.
+ *
+ * Fail-LOUD, mirroring the unpoliced-loop receipt next door. A run that asked
+ * for `auto_review` and silently got `host` back looks identical, from the
+ * outside, to a run where the reviewer was never needed — and that is the shape
+ * that let a dropped option go unnoticed on the Harn side for a whole PR.
+ */
+pub type ApprovalResolverReceipt = {
+  schema: "burin.approval_resolver.v1",
+  kind: "approval_resolver",
+  session_id: string,
+  requested: string,
+  installed: string,
+  reason: string,
+}
+
+/**
+ * The product's own reviewer wording, or "" when the asset cannot be read.
+ *
+ * Blank is a real answer: Harn appends nothing for it, and the reviewer runs on
+ * its own host-agnostic prompt. That degrades the judgment; it does not open
+ * anything, because every threshold and the floor live in the policy data.
+ */
+pub fn burin_approval_review_guidance(fs: HarnessFs) -> string {
+  const rendered = try {
+    fs.render_prompt("../../partials/approval-review-guidance.harn.prompt", {})
+  }
+  return to_string(rendered ?? "")
+}
+
+/** The resolver this turn asked for. Missing defaults; unknown refuses. */
+pub fn requested_approval_resolver(input: dict) -> string {
+  const raw = to_string(input?.approval_resolver ?? "").trim().lower()
+  if raw == "" {
+    return APPROVAL_RESOLVER_HOST
+  }
+  if [APPROVAL_RESOLVER_HOST, APPROVAL_RESOLVER_AUTO_REVIEW, APPROVAL_RESOLVER_ALLOW_ALL]
+    .contains(raw) {
+    return raw
+  }
+  throw "approval_resolver_invalid: unrecognized resolver '" + raw
+    + "'; expected host, auto_review, or allow_all"
+}
+
+/**
+ * The model route the reviewer calls: this run's own selected route, or "".
+ *
+ * Harn's bundled policy names no reviewer model, and a reviewer with none
+ * falls back to Harn's global default provider. A run holds a credential only
+ * for the route it was started on, so on any other route every review failed
+ * authentication, each `ask` fell through to a host that cannot answer, and
+ * `--approve auto-review` refused every tool call (#9214). The reviewer's call
+ * carries only a model selector, so the provider rides in it as
+ * `provider:model`.
+ */
+pub fn burin_approval_reviewer_route(input: dict) -> string {
+  const selection = selected_model_override_from_input(input)
+  const model = to_string(selection?.model ?? "").trim()
+  if model == "" {
+    return ""
+  }
+  const provider = to_string(selection?.provider ?? "").trim()
+  if provider == "" || provider == "auto" || model.starts_with(provider + ":") {
+    return model
+  }
+  return provider + ":" + model
+}
+
+/**
+ * The reviewer policy for this run: Harn's data, this product's wording, and
+ * the run's own model route.
+ *
+ * `host_guidance` is appended to the reviewer's system prompt under an operator
+ * label. The route decides only where the review is sent, never its outcome:
+ * everything that decides an outcome — thresholds, denylist, floor — stays in
+ * Harn's policy data where it is reviewable.
+ */
+pub fn burin_approval_review_policy(fs: HarnessFs, input: dict) -> dict {
+  let policy = {}
+  const guidance = burin_approval_review_guidance(fs)
+  if guidance != "" {
+    policy = policy + {host_guidance: guidance}
+  }
+  const route = burin_approval_reviewer_route(input)
+  if route != "" {
+    policy = policy + {reviewer: {model: route}}
+  }
+  return policy
+}
+
+/** Only the retained Run/Verify operation can carry the prepared verifier's authority. */
+fn declared_verifier_review_matches(
+  harness: Harness,
+  verifier_authority: unknown,
+  request: dict,
+) -> bool {
+  if !["run", "verify"].contains(request?.tool) {
+    return false
+  }
+  const command = trim(to_string(request?.arguments?.command ?? ""))
+  const cwd = to_string(request?.arguments?.cwd ?? "")
+  if command == "" || cwd == "" {
+    return false
+  }
+  const authority = declared_verifier_authority_decision(
+    harness,
+    "declared_verifier",
+    command,
+    verifier_authority,
+  )
+  if !authority.authorized {
+    return false
+  }
+  const worktree = session_verify_root(harness, to_string(request?.session_id ?? ""))
+  const expected_root = worktree == "" ? host_project_root(harness) : worktree
+  return cwd == expected_root
+}
+
+/** Give the reviewer the operator's exact authorization without changing its decision policy. */
+pub fn burin_approval_reviewer_for(
+  harness: Harness,
+  policy: dict,
+  input: dict,
+  goal: string,
+) -> any {
+  const ordinary = approval_reviewer_for(harness, policy, goal)
+  if type_of(input?.verifier_authority) != "dict" {
+    return ordinary
+  }
+  const verifier_authority = capture_declared_verifier_authority(harness.runtime, input)
+  const guidance = try {
+    harness.fs.render_prompt("../../partials/declared-verifier-approval-context.harn.prompt", {})
+  }
+  if is_err(guidance) || trim(to_string(unwrap(guidance))) == "" {
+    return ordinary
+  }
+  const declared = approval_reviewer_for(
+    harness,
+    policy + {host_guidance: "${to_string(policy?.host_guidance ?? "")}\n\n${unwrap(guidance)}"},
+    goal,
+  )
+  return { request ->
+    if declared_verifier_review_matches(harness, verifier_authority, request) {
+      return declared(request)
+    }
+    return ordinary(request)
+  }
+}
+
+/**
+ * The marker both hosts' wire projections put on the untrusted-folder rule's
+ * `approval.metadata.authority`. Persisted rules carry no `approval`, so a
+ * person's rule cannot claim it; a rule id can be reused and is not evidence.
+ */
+const WORKSPACE_TRUST_AUTHORITY = "workspace_trust"
+
+/**
+ * Why no resolver may answer this refusal, or "" when one may.
+ *
+ * Harn offers a reviewer every refusal, rule denies included. A reviewer is a
+ * swap for the person answering an `ask`, never a grant past a deny, and the
+ * untrusted-folder rule stays the person's even where a host raised it to
+ * `ask` (#12386).
+ */
+fn approval_resolver_ineligible_reason(request: dict) -> string {
+  const decision = request?.policy_decision
+  const rule = decision?.matched_rule
+  if to_string(decision?.required_approval?.metadata?.authority ?? "")
+    == WORKSPACE_TRUST_AUTHORITY {
+    return "workspace_authority"
+  }
+  if to_string(rule?.action ?? "") == "deny" {
+    return "deny_rule"
+  }
+  return ""
+}
+
+/**
+ * The person's answer to the folder question, as one turn learns it.
+ *
+ * A turn's policy is fixed when it starts, so calls made after the person
+ * trusts the folder mid-turn still arrive held on trust. The reviewer runs
+ * inside the held call's capability ceiling and cannot ask the host, so the
+ * loop calls `settle` between model turns, outside any call, and the reviewer
+ * reads `trusted`, which needs no capability.
+ *
+ * Every hold names its folder, and the latch answers only for that folder.
+ * `settle` asks again each time, so a workspace that moves to another folder,
+ * or a folder whose trust is withdrawn, reads untrusted from the next model
+ * turn on. A host that cannot say leaves the hold standing.
+ */
+type FolderTrustLatch = {trusted: fn(string) -> bool, settle: fn() -> nil}
+
+/** The folder a held call's trust question is about, or "" when it names none. */
+fn held_folder(request: dict) -> string {
+  return to_string(request?.policy_decision?.required_approval?.metadata?.root ?? "")
+}
+
+/** A latch for one turn whose policy holds calls on `root` until it is trusted. */
+fn folder_trust_latch(root: string) -> FolderTrustLatch {
+  let trusted_root = ""
+  return {
+    trusted: { held -> held != "" && held == trusted_root },
+    settle: { ->
+      const answer = try {
+        host_call("session.workspace_trusted", {root: root}) ?? false
+      } catch {
+        false
+      }
+      trusted_root = if answer == true {
+        root
+      } else {
+        ""
+      }
+      return nil
+    },
+  }
+}
+
+/** A latch for a turn with no trust hold to settle: it never reads as trusted. */
+fn settled_untrusted() -> FolderTrustLatch {
+  return {trusted: { _ -> false }, settle: { -> nil }}
+}
+
+/** The folder the delivered policy holds calls on until it is trusted, or "". */
+fn folder_held_on_trust(input: dict) -> string {
+  for rule in input?.approval_policy?.rules ?? [] {
+    const metadata = rule?.approval?.metadata
+    if to_string(metadata?.authority ?? "") == WORKSPACE_TRUST_AUTHORITY {
+      return to_string(metadata?.root ?? "")
+    }
+  }
+  return ""
+}
+
+/** Settle the folder question after every model turn, before the mode's own callback. */
+fn with_folder_trust_settled(model_policy: dict, folder_trust: FolderTrustLatch) -> dict {
+  const mode_callback = model_policy?.post_turn_callback
+  return model_policy
+    + {
+      post_turn_callback: { info ->
+        folder_trust.settle()
+        return if mode_callback == nil {
+          nil
+        } else {
+          mode_callback(info)
+        }
+      },
+    }
+}
+
+/** The call as the reviewer should see it once the trust hold is settled. */
+fn without_settled_trust_hold(request: dict) -> dict {
+  const decision = request?.policy_decision ?? {}
+  return request
+    + {policy_decision: decision + {required_approval: nil, matched_rule: nil, reason: ""}}
+}
+
+/**
+ * Decline what no resolver may answer without consulting one, so the refusal stands.
+ *
+ * The one exception is a trust hold the person already settled this turn: the
+ * call is then an ordinary ask in a trusted folder, and the reviewer judges it
+ * like any other. Trusting the folder never answers the call itself.
+ */
+fn without_resolver_authority_over_floors(reviewer: any, folder_trust: FolderTrustLatch) -> any {
+  return { request ->
+    const reason = approval_resolver_ineligible_reason(request)
+    if reason == "" {
+      return reviewer(request)
+    }
+    if reason == "workspace_authority" && folder_trust.trusted(held_folder(request)) {
+      return reviewer(without_settled_trust_hold(request))
+    }
+    return {
+      schema: "harn.approval_review_decision.v1",
+      approved: false,
+      outcome: "denied",
+      risk: nil,
+      authorization: nil,
+      rationale: "a rule refused this and only the person can lift it",
+      reviewer_answered: false,
+      unavailable_reason: reason,
+      detail: to_string(request?.policy_decision?.matched_rule?.id ?? ""),
+      cost_usd: 0.0,
+      accounting_status: "reported",
+      unpriced_calls: 0,
+    }
+  }
+}
+
+/**
+ * Fold the resolver this turn asked for into the loop's model policy.
+ *
+ * Returns the policy unchanged for `host`, which is the default and installs
+ * nothing: the absence of a reviewer IS the host resolver, and adding a nil key
+ * to say so would be a second way to spell the same thing.
+ */
+pub fn with_approval_resolver(
+  harness: Harness,
+  model_policy: dict,
+  input: dict,
+  session_id: string,
+  goal: string,
+  folder_trust: FolderTrustLatch,
+) -> dict {
+  const requested = requested_approval_resolver(input)
+  if requested == APPROVAL_RESOLVER_HOST {
+    return model_policy
+  }
+  const policy = burin_approval_review_policy(harness.fs, input)
+  if requested == APPROVAL_RESOLVER_ALLOW_ALL {
+    return model_policy
+      + {
+        approval_reviewer: without_resolver_authority_over_floors(
+          approval_allow_all_reviewer(policy),
+          folder_trust,
+        ),
+      }
+  }
+  // `goal` is required by `approval_reviewer_for` and is the whole instrument:
+  // the reviewer's question is "does THIS goal authorize THIS action", so a
+  // reviewer handed no goal can only reason from the command. Emit the receipt
+  // rather than installing the weaker instrument silently.
+  const resolved_goal = to_string(goal ?? "").trim()
+  if resolved_goal == "" {
+    emit_approval_resolver_receipt(
+      harness.agent,
+      {
+        session_id: session_id,
+        requested: requested,
+        installed: APPROVAL_RESOLVER_HOST,
+        reason:
+          "no task text reached the loop, and a reviewer without the goal can only reason from the command",
+      },
+    )
+    return model_policy
+  }
+  return model_policy
+    + {
+      approval_reviewer: without_resolver_authority_over_floors(
+        burin_approval_reviewer_for(harness, policy, input, resolved_goal),
+        folder_trust,
+      ),
+    }
+}
+
+/**
+ * Install one run's complete approval contract at a single owning seam.
+ *
+ * The rule set decides which calls reach `ask`; the resolver decides who
+ * answers them. They remain separate typed fields in Harn, but Burin must
+ * project them together or a caller can silently get half of the requested
+ * posture. Keeping this composition here also prevents the agent loop from
+ * growing a second approval assembly path.
+ *
+ * Apply it after the mode installs its post-turn callback: a turn held on
+ * folder trust settles that question between model turns, ahead of the mode's
+ * own callback.
+ */
+pub fn with_burin_approval_contract(
+  harness: Harness,
+  model_policy: dict,
+  input: dict,
+  session_id: string,
+  mode: string,
+  goal: string,
+) -> dict {
+  const held_root = folder_held_on_trust(input)
+  const holds = held_root != ""
+  const folder_trust = if holds {
+    folder_trust_latch(held_root)
+  } else {
+    settled_untrusted()
+  }
+  const with_policy = with_approval_policy(harness.agent, model_policy, input, session_id, mode)
+  const resolved = with_approval_resolver(
+    harness,
+    with_policy,
+    input,
+    session_id,
+    goal,
+    folder_trust,
+  )
+  return if holds {
+    with_folder_trust_settled(resolved, folder_trust)
+  } else {
+    resolved
+  }
+}
+
+/** What a resolver substitution was, so the four strings cannot be transposed. */
+pub type ApprovalResolverSubstitution = {
+  session_id: string,
+  requested: string,
+  installed: string,
+  reason: string,
+}
+
+/** Record a resolver that was asked for and not installed. */
+pub fn emit_approval_resolver_receipt(
+  agent: HarnessAgent,
+  substitution: ApprovalResolverSubstitution,
+) -> nil {
+  const session_id = to_string(substitution.session_id ?? "").trim()
+  if session_id == "" {
+    return nil
+  }
+  const receipt: ApprovalResolverReceipt = {
+    schema: "burin.approval_resolver.v1",
+    kind: "approval_resolver",
+    session_id: session_id,
+    requested: substitution.requested,
+    installed: substitution.installed,
+    reason: substitution.reason,
+  }
+  const _ = agent_emit_event(agent, session_id, "typed_checkpoint", receipt)
+  return nil
+}

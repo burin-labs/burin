@@ -1,0 +1,20 @@
+---
+source: render/src/transcript/tests.rs
+expression: terminal.backend()
+---
+"╭──────────────────────────────────────────────╮"
+"│ Burin                                        │"
+"│ checking                                     │"
+"│                                              │"
+"│ ✓ Read src/lib.rs                       0.0s │"
+"│                                              │"
+"│ - Model selected: local.                     │"
+"│                                              │"
+"│ Burin                                        │"
+"│ done                                         │"
+"│                                              │"
+"│                                              │"
+"│                                              │"
+"│                                              │"
+"│                                              │"
+"╰──────────────────────────────────────────────╯"

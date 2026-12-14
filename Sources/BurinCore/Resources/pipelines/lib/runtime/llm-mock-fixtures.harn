@@ -1,0 +1,64 @@
+/**
+ * Replay helpers for Burin's eval harness. Harn owns the mock provider and the
+ * fixture document contract; this module reads the file and hands the whole
+ * document to Harn's parser.
+ *
+ * The document is versioned. A leading `{"schemaVersion":1,"strictScopes":...}`
+ * header opts a fixture into scoped replay: each entry declares the `scope` it
+ * serves and whether it is consumed `once` or is `sticky`, and a call may draw
+ * only from its own scope or the shared `default` bucket. Headerless documents
+ * are v0 — one default bucket, FIFO/glob first-match-wins — and replay exactly
+ * as they always have.
+ *
+ * bc#4969: this loader used to enqueue each line through the legacy v0
+ * `llm_mock(dict)` builtin, which silently discarded that contract. A version
+ * header became a matchable empty response, every authored `scope` collapsed
+ * into the shared bucket, and an auxiliary pipeline call could consume the
+ * fixture written for the main agent turn.
+ */
+/**
+ * Install a complete JSONL fixture document and return the number of response
+ * entries queued. The version header is contract metadata and is not counted.
+ *
+ * Loading is atomic: a malformed document raises and leaves any active fixture
+ * untouched. Skipping a bad line would shift every later FIFO response by one,
+ * so the run would fail as a wrong product answer rather than as a fixture
+ * error.
+ */
+pub fn install_llm_mock_fixture_text(
+  harness: {obs: HarnessObs, llm: HarnessLlm},
+  text: string,
+) -> int {
+  const obs = harness.obs
+  const receipt = harness.llm.mock_load_jsonl(text ?? "")
+  for warning in receipt?.warnings ?? [] {
+    obs.log_warn("LLM_MOCK_FIXTURE: ${warning}")
+  }
+  return to_int(receipt?.count ?? 0)
+}
+
+/**
+ * Load the JSONL fixture referenced by `BURIN_LLM_MOCK_PATH` and queue it with
+ * Harn's mock provider before the first model call.
+ *
+ * An unreadable fixture raises. A host that sets this variable has declared the
+ * run deterministic; continuing without the fixture would fall back to
+ * generated placeholder responses and report the resulting product behavior as
+ * if it had been replayed.
+ */
+pub fn maybe_install_llm_mock_fixture(harness: Harness) -> int {
+  const fixture_path = (harness.env.get("BURIN_LLM_MOCK_PATH") ?? "").trim()
+  guard fixture_path else {
+    return 0
+  }
+  const content = try {
+    harness.fs.read_text(fixture_path)
+  } catch {
+    nil
+  }
+  const text = content?.content ?? content ?? ""
+  if !text {
+    throw "LLM_MOCK_FIXTURE: unable to read ${fixture_path}"
+  }
+  return install_llm_mock_fixture_text(pick(harness, ["obs", "llm"]), text)
+}

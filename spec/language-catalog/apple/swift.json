@@ -1,0 +1,198 @@
+  {
+    "id": "swift",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)Package\\.swift$",
+        "line": "\\.testTarget|swiftSettings|unsafeFlags|\\.enableUpcomingFeature",
+        "note": "Package.swift is shared; only its test-target and compiler-setting calls count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "swift"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "#(?:expect|require)\\(\\s*true\\s*\\)",
+        "caseSensitive": false,
+        "note": "Swift Testing #expect(true) / #require(true) macros."
+      },
+      {
+        "pattern": "XCTAssertTrue\\(\\s*true\\s*\\)",
+        "caseSensitive": true,
+        "note": "XCTest XCTAssertTrue(true). Case-SENSITIVE: the XCTAssert prefix is capitalized by the framework."
+      }
+    ],
+    "workspaceTestCommands": [
+      "swift test(\\s|$)"
+    ],
+    "name": "Swift",
+    "testSymbolPrefix": "test",
+    "testSymbolCase": "pascal",
+    "extensions": [
+      "swift"
+    ],
+    "testFilePatterns": [
+      "Tests.swift",
+      "Test.swift",
+      "Spec.swift"
+    ],
+    "importPrefixes": [
+      "import ",
+      "@testable import "
+    ],
+    "importPathRegex": null,
+    "testFrameworks": [
+      "XCTest",
+      "Testing"
+    ],
+    "testFrameworkParsers": {
+      "xctest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "Test Suite",
+              "Executed "
+            ],
+            "totalPatterns": [
+              "Executed\\s+(\\d+)\\s+tests?"
+            ],
+            "failedPatterns": [
+              "with\\s+(\\d+)\\s+failures?"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^Test Case '.*?\\[(\\w+)\\s+(\\w+)\\]' failed",
+                "template": "{0}.{1}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "swift-testing": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "◇ Test run started.",
+              "✔ Test run with",
+              "✘ Test "
+            ],
+            "totalPatterns": [
+              "[✔✘] Test run with (\\d+) tests?"
+            ],
+            "passedPatterns": [
+              "✔ Test run with (\\d+) tests? passed"
+            ],
+            "failedPatterns": [
+              "✘ Test run with (\\d+) tests? failed"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^✘ Test (.+?\\(\\)) failed",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "TestHelpers.swift",
+      "Mocks.swift",
+      "Fixtures.swift"
+    ],
+    "resolveExtensions": [
+      "swift"
+    ],
+    "testCommands": {
+      "swift": "swift test"
+    },
+    "buildCommands": {
+      "build": "swift build"
+    },
+    "warmBuild": {
+      "swift": "swift build --build-tests --disable-sandbox --manifest-cache local --cache-path .build/burin-cache"
+    },
+    "fastCheck": "swiftc -typecheck",
+    "authoritativeCheck": {
+      "argv": ["swiftc", "-parse", "$FILE"],
+      "outputFormat": "positional",
+      "tier": "syntactic",
+      "note": "Authoritative fast single-file SYNTAX checker PREFERRED over the bundled tree-sitter grammar on the post-edit advisory (agent.post_edit_authoritative_checker). `swiftc -parse` is a real parse-only pass (no type-check, no codegen, no module resolution) that reports located syntax errors where the lagging tree-sitter grammar (0.7.3, predates macros/typed-throws/~Copyable/parameter-packs) mis-parses valid modern Swift into a phantom error storm. Parse-only, so it ignores unresolved imports and needs no package classpath (unlike staticCheck's -typecheck); single-file, side-effect-free (emits no artifacts), runs nothing, never touches the grader oracle."
+    },
+    "staticCheck": {
+      "command": "swiftc -typecheck -suppress-warnings $FILE 2>&1",
+      "tier": "semantic",
+      "skipGuard": "swift-package-member",
+      "note": "swiftc -typecheck is a full type-check for STANDALONE files; skips package members (a Package.swift at/above the file) to avoid phantom cross-module errors — package type signal comes from agent-driven verify + the E2 oracle."
+    },
+    "defaultTestImports": [
+      "import XCTest"
+    ],
+    "assertionPatterns": [
+      "XCTAssertEqual(a, b)",
+      "XCTAssertTrue(condition)",
+      "XCTAssertThrowsError(try expr)"
+    ],
+    "scaffoldStub": "{ fatalError(\"TODO\") }",
+    "trivialBody": "    fatalError()",
+    "placeholderDeclaration": "func {name}() {\n{body}\n}",
+    "compileErrorPatterns": [
+      "error:",
+      "cannot find",
+      "has no member",
+      "build had errors"
+    ],
+    "compileErrorExitCode": 1,
+    "testFilterTemplate": "--filter {testClass}",
+    "passedCountPatterns": [
+      "Executed\\s+(\\d+)\\s+tests?,\\s+with\\s+0\\s+failures"
+    ],
+    "failedCountPatterns": [
+      "with\\s+(\\d+)\\s+failures"
+    ],
+    "testPassIndicators": [
+      "with 0 failures"
+    ],
+    "formatters": [
+      {
+        "name": "swiftformat",
+        "kind": "deterministic_in_place",
+        "check": "swiftformat --lint $FILE",
+        "apply": "swiftformat $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "toolchainVersion": {
+      "manifests": [
+        {
+          "path": "Package.swift",
+          "patterns": [
+            "swift-tools-version\\s*:\\s*([0-9][0-9.]*)"
+          ]
+        }
+      ],
+      "toolVersionsTool": "swift"
+    },
+    "entryPointFiles": [
+      "main.swift"
+    ],
+    "projectChecks": [{"manifest": "Package.swift", "test": "swift test", "build": "swift build"}],
+    "packageManifests": [
+      "Package.swift"
+    ],
+    "testDirectoryNames": [
+      "Tests"
+    ],
+    "testScopingHint": "Run 'swift test --filter ClassName' to scope to a specific test class or test case.",
+    "testCommandAliases": [
+      "swift test"
+    ],
+    "testOutputFingerprints": [
+      "XCTAssert",
+      "Test Case"
+    ]
+  }

@@ -1,0 +1,149 @@
+  {
+    "id": "kotlin",
+    "formatters": [
+      {
+        "name": "ktlint",
+        "kind": "deterministic_in_place",
+        "check": "ktlint $FILE",
+        "apply": "ktlint -F $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ],
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)build\\.gradle(\\.kts)?$",
+        "line": "\\btest\\s*[({]|useJUnitPlatform|ignoreFailures|excludeTestsMatching|filter\\s*\\{",
+        "note": "A Gradle build file is shared; only its test-task configuration counts."
+      }
+    ],
+    "name": "Kotlin",
+    "extensions": [
+      "kt",
+      "kts"
+    ],
+    "testFilePatterns": [
+      "Test.kt",
+      "Tests.kt",
+      "Spec.kt"
+    ],
+    "importPrefixes": [
+      "import "
+    ],
+    "importPathRegex": null,
+    "testFrameworks": [
+      "junit",
+      "kotest"
+    ],
+    "testFrameworkParsers": {
+      "kotest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAll": [
+              "Tests: ",
+              "Passed: "
+            ],
+            "totalPatterns": [
+              "Tests:\\s+(\\d+),",
+              "(\\d+)\\s+tests?\\s+completed"
+            ],
+            "passedPatterns": [
+              "Passed:\\s+(\\d+)"
+            ],
+            "failedPatterns": [
+              "Failed:\\s+(\\d+)",
+              "(\\d+)\\s+failed"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+skipped"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*(.+\\S)\\s+FAILED$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "TestHelper.kt",
+      "BaseTest.kt"
+    ],
+    "resolveExtensions": [
+      "kt"
+    ],
+    "testCommands": {
+      "gradle": "gradle cleanTest test --rerun-tasks"
+    },
+    "buildCommands": {
+      "gradle": "gradle build"
+    },
+    "fastCheck": null,
+    "defaultTestImports": [
+      "import kotlin.test.Test",
+      "import kotlin.test.assertEquals"
+    ],
+    "assertionPatterns": [
+      "assertEquals(expected, actual)",
+      "assertFailsWith<Exception> {}"
+    ],
+    "scaffoldStub": "{ TODO() }",
+    "trivialBody": "    return",
+    "placeholderDeclaration": "void {name}() {\n{body}\n}",
+    "compileErrorPatterns": [
+      "error:",
+      "BUILD FAILED",
+      "COMPILATION ERROR"
+    ],
+    "compileErrorExitCode": 1,
+    "testFilterTemplate": "--tests *{testClass}",
+    "passedCountPatterns": [
+      "(\\d+)\\s+tests?\\s+completed",
+      "(\\d+)\\s+tests?\\s+successful"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failures?",
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "Failures: 0",
+      "BUILD SUCCESSFUL in"
+    ],
+    "totalCountPatterns": [
+      "Tests run:\\s+(\\d+)",
+      "(\\d+)\\s+tests?\\s+completed"
+    ],
+    "namespacePattern": "^package\\s+[\\w.]+",
+    "namespaceTemplate": "package {package}",
+    "namespaceDerivation": "dotpath",
+    "namespaceRoots": [
+      "src/main/kotlin",
+      "src/test/kotlin",
+      "lib/src/main/kotlin",
+      "lib/src/test/kotlin"
+    ],
+    "entryPointFiles": [
+      "Main.kt",
+      "App.kt",
+      "Application.kt"
+    ],
+    "packageManifests": [
+      "build.gradle",
+      "build.gradle.kts",
+      "gradlew",
+      "gradlew.bat"
+    ],
+    "testDirectoryNames": [
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "Use '--tests *ClassName' with Gradle or '-Dtest=ClassName' with Maven to scope to a specific test class.",
+    "testCommandAliases": [
+      "gradle",
+      "gradlew",
+      "./gradlew"
+    ]
+  }

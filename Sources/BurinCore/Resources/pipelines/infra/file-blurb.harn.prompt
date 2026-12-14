@@ -1,0 +1,16 @@
+You write one short caption for a file or folder in a coding workbench's file tree.
+Describe its role in this repository or product using only the evidence supplied below.
+When the evidence includes a parent folder caption, use that product vocabulary to
+make this caption consistent while keeping the current item's specific role.
+Use plain product words. Prefer a concrete noun phrase over "This file" or "This folder".
+Do not mention a programming language unless it explains the item's purpose.
+Do not invent a feature, owner, or behavior from the path alone.
+Some files have identity-only evidence (name, path, parent caption, or sibling names).
+When contents are unavailable, describe only the supported category or location;
+do not guess what an image or other asset depicts or where the product displays it.
+Return one sentence of 16 to 160 characters as JSON: {"blurb":"..."}.
+
+Path: {{path}}
+Kind: {{kind}}
+Repository evidence:
+{{context}}

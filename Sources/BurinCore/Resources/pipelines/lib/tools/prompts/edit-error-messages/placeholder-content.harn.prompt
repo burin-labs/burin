@@ -1,0 +1,1 @@
+Error: [Edit rejected] {{ path }} still contains only placeholder or trivial content. {{ trigger }}. Replace it with a real assertion or implementation.

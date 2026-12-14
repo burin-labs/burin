@@ -1,0 +1,14 @@
+/**
+ * The producer's typed facts on a dispatched call's handler result, or `{}`.
+ *
+ * Harn's `agent_tool_handler_result` writes `harn.agent_tool_handler_result.v2`.
+ * The run and edit lanes read their facts here, so a schema move is one edit.
+ */
+pub fn handler_result_data(result: dict) -> dict {
+  const handler_result = result?.result ?? {}
+  if handler_result?.schema == "harn.agent_tool_handler_result.v2"
+    && type_of(handler_result?.data) == "dict" {
+    return handler_result.data
+  }
+  return {}
+}

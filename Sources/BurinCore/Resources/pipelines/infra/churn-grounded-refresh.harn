@@ -1,0 +1,97 @@
+// churn-grounded-refresh.harn — Default-off high-churn grounded fact refresh.
+import { env_int } from "std/config"
+import {
+  churn_grounded_high_churn_targets,
+  churn_grounded_namespace,
+  churn_grounded_refresh_target,
+} from "../lib/context/churn-grounded-facts"
+import { maintenance_batch } from "../lib/context/maintenance"
+import "../lib/host/adapter"
+import { host_enrichment_targets } from "../lib/host/context"
+import { load_scan_result_for_enrichment } from "../lib/host/enrichment-strategy"
+import { host_metadata_save, host_metadata_set } from "../lib/host/metadata"
+import "../lib/runtime/one-shot"
+
+fn changed_entries(harness: Harness, changed_paths: list) -> list {
+  if len(changed_paths) > 0 {
+    const batch = maintenance_batch(harness, changed_paths)
+    return (batch?.source_dirs ?? []) + (batch?.test_dirs ?? [])
+  }
+  const targets = host_enrichment_targets(harness)
+  return targets.source_dirs + targets.test_dirs
+}
+
+fn min_churn_score(env: HarnessEnv) -> float {
+  return to_float(env.get("BURIN_CHURN_GROUNDED_MIN_SCORE")) ?? 1.0
+}
+
+pipeline churn_grounded_refresh(harness: Harness, task: any) {
+  const input = pipeline_input(harness.env) ?? {}
+  const changed_paths: list = input?.changed_paths ?? []
+  const scan = load_scan_result_for_enrichment(harness)
+  const max_dirs: int = env_int(harness.env, "BURIN_CHURN_GROUNDED_MAX_DIRS", 5)
+  const max_anchor_files: int = env_int(harness.env, "BURIN_CHURN_GROUNDED_MAX_ANCHOR_FILES", 3)
+  const max_output_tokens: int = env_int(harness.env, "BURIN_CHURN_GROUNDED_MAX_OUTPUT_TOKENS", 360)
+  const timeout_seconds: int = env_int(harness.env, "BURIN_CHURN_GROUNDED_TIMEOUT_SECONDS", 60)
+  const concurrency: int = env_int(harness.env, "BURIN_HARN_ENRICH_CONCURRENCY", 4)
+  const entries = changed_entries(harness, changed_paths)
+  const targets = churn_grounded_high_churn_targets(
+    scan,
+    entries,
+    max_dirs,
+    min_churn_score(harness.env),
+  )
+  const generated_at = harness.clock.date_iso()
+  let written_dirs: list = []
+  let skipped: list = []
+  const settled = parallel settle targets with { max_concurrent: concurrency } { target ->
+    churn_grounded_refresh_target(
+      harness,
+      target,
+      {
+        scan: scan,
+        max_anchor_files: max_anchor_files,
+        max_output_tokens: max_output_tokens,
+        timeout_seconds: timeout_seconds,
+      },
+      generated_at,
+    )
+  }
+  for item in settled?.results ?? [] {
+    const result = if is_ok(item) {
+      unwrap(item)
+    } else {
+      {ok: false, dir: ".", reason: to_string(unwrap_err(item))}
+    }
+    if result?.ok ?? false {
+      host_metadata_set(
+        harness.project,
+        result?.dir ?? ".",
+        churn_grounded_namespace(),
+        result?.record ?? {},
+      )
+      written_dirs = written_dirs + [result?.dir ?? "."]
+    } else {
+      skipped = skipped + [{dir: result?.dir ?? ".", reason: result?.reason ?? "unknown"}]
+    }
+  }
+  host_metadata_set(
+    harness.project,
+    "",
+    "maintenance",
+    {
+      changedPaths: changed_paths,
+      churnGroundedTargets: targets.map({ target -> target?.dir ?? "." }),
+      churnGroundedWrittenDirs: written_dirs,
+      churnGroundedSkipped: skipped,
+      churnGroundedNamespace: churn_grounded_namespace(),
+      lastChurnGroundedTriggered: len(targets) > 0,
+    },
+  )
+  host_metadata_save(harness.project)
+  pipeline_result(
+    harness,
+    "churn_grounded_targets=${len(targets)} written=${len(written_dirs)} "
+      + "skipped=${len(skipped)} namespace=${churn_grounded_namespace()}",
+  )
+}

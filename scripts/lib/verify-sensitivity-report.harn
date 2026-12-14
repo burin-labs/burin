@@ -1,0 +1,68 @@
+pub fn verify_sensitivity_row(case_def: dict, status: string, fields: dict = {}) -> dict {
+  const mutation = if type_of(case_def?.mutate) == "dict" {
+    case_def.mutate
+  } else {
+    {}
+  }
+  return {
+    schema_version: 1,
+    kind: "verify_sensitivity_advisory",
+    advisory: true,
+    eval: to_string(case_def?.eval ?? ""),
+    lang: to_string(case_def?.lang ?? ""),
+    dir: to_string(case_def?.dir ?? ""),
+    test_command: to_string(case_def?.test_command ?? ""),
+    file: to_string(mutation?.file ?? ""),
+    status: status,
+  }
+    + fields
+}
+
+pub fn verify_sensitivity_rows_with_status(rows: list, status: string) -> list<dict> {
+  let out: list<dict> = []
+  for row in rows {
+    if row?.status == status {
+      out = out + [row]
+    }
+  }
+  return out
+}
+
+pub fn verify_sensitivity_skipped_rows(rows: list) -> list<dict> {
+  let out: list<dict> = []
+  for row in rows {
+    const status = row?.status ?? ""
+    if status != "sensitive" && status != "insensitive" {
+      out = out + [row]
+    }
+  }
+  return out
+}
+
+pub fn verify_sensitivity_summary(rows: list) -> dict {
+  const sensitive = verify_sensitivity_rows_with_status(rows, "sensitive")
+  const insensitive = verify_sensitivity_rows_with_status(rows, "insensitive")
+  const baseline_red = verify_sensitivity_rows_with_status(rows, "skipped-baseline-red")
+  const mutation_not_applied = verify_sensitivity_rows_with_status(rows, "mutation-not-applied")
+  const errored = verify_sensitivity_rows_with_status(rows, "errored")
+  return {
+    schema_version: 1,
+    kind: "verify_sensitivity_summary",
+    total: len(rows),
+    statuses: {
+      sensitive: len(sensitive),
+      insensitive: len(insensitive),
+      skipped_baseline_red: len(baseline_red),
+      mutation_not_applied: len(mutation_not_applied),
+      errored: len(errored),
+    },
+    advisory_failures: len(insensitive),
+  }
+}
+
+pub fn verify_sensitivity_rows_jsonl(rows: list) -> string {
+  if len(rows) == 0 {
+    return ""
+  }
+  return join(rows.map({ row -> json_stringify(row) }).to_list(), "\n") + "\n"
+}

@@ -1,0 +1,597 @@
+/**
+ * bc#8366 — a review that would overrun its wall still leaves a receipt, and
+ * that receipt names what it did and did not cover.
+ *
+ * The defect: a 2264-line diff ran the host's whole `--timeout 1500` wall and
+ * wrote nothing. 42 iterations, 41 model calls, 411 tool calls, no assistant
+ * text, `terminal=null`. Neither the iteration budget nor the forced terminal
+ * emit ended it, because neither was reached — the host's wall killed the
+ * process from outside first.
+ *
+ * The reason it could: the projected `deadline_ms` is a lever-shaped non-lever
+ * for loop termination. Harn v0.10.132 resolves it into `opts._deadline_at_ms`
+ * and then reads that in exactly one place, the completion judge's admission
+ * check (`stdlib/agent/judge_internals.harn`). No iteration compares the clock
+ * to it, so no terminal is landed and `terminal_callback` never runs.
+ *
+ * THE FALSIFIER is `test_a_review_past_its_wall_still_writes_a_receipt`: it
+ * drives the wall verdict past the emit threshold with staged findings and
+ * fails if the loop is not stopped, the receipt is absent, is not partial, does
+ * not name the wall-clock terminal, or does not name the files it left
+ * uncovered. Every clause fails on the old code, where nothing consulted the
+ * clock at all.
+ *
+ * THE DIRECTION CONTROL is `test_a_review_inside_its_wall_is_left_alone`
+ * together with `test_an_unarmed_deadline_never_forces_anything`: a fix that
+ * always emits a partial is not a fix, and a run with no projected wall must be
+ * untouched.
+ */
+import { with_temp_dir } from "std/testing"
+import { agent_deadline_duration_ms } from "../../pipelines/lib/runtime/agent-deadline"
+import { ReviewChangeWitness } from "../../pipelines/lib/runtime/review-anchor"
+import {
+  normalize_review_contract_citation,
+} from "../../pipelines/lib/runtime/review-contract-citation"
+import {
+  REVIEW_DEADLINE_TERMINAL,
+  REVIEW_EMIT_RESERVE_MS,
+  REVIEW_WARN_LEAD_MS,
+  review_deadline,
+  review_deadline_action,
+  review_deadline_verdict,
+  review_frozen_turn_start,
+  review_wall_anchor,
+  review_wall_freeze,
+} from "../../pipelines/lib/runtime/review-policy"
+import { no_previous_round } from "../../pipelines/lib/runtime/review-prior-findings"
+import {
+  ReviewContext,
+  ReviewFinding,
+  ReviewFindingAttribution,
+  normalize_review_findings,
+  review_changed_file_paths,
+  review_changed_file_source,
+  review_coverage,
+  review_diff_files,
+  stage_review_findings,
+} from "../../pipelines/lib/runtime/review-receipt"
+import { ReviewChangedFile } from "../../pipelines/lib/types/review-changed-file"
+import { complete_review_diff } from "./review_diff_test_helpers"
+
+/** The host's real projection for `--timeout 1500`, as `pipeline_input.rs` builds it. */
+const OUTER_WALL_MS: int = 1500000
+
+const PROJECTED_DEADLINE_MS: int = 1495000
+
+/** A three-file diff, so coverage has something to be partial about. */
+fn three_file_diff() -> string {
+  let out = ""
+  let file = 0
+  while file < 3 {
+    file = file + 1
+    const name = "src/file${to_string(file)}.rs"
+    out = out + "diff --git a/${name} b/${name}\n"
+    out = out + "--- a/${name}\n"
+    out = out + "+++ b/${name}\n"
+    out = out + "@@ -10,2 +10,2 @@\n"
+    out = out + "-let old = ${to_string(file)};\n"
+    out = out + "+let new = ${to_string(file)};\n"
+  }
+  return out
+}
+
+fn context_at(path: string) -> ReviewContext {
+  return ReviewContext {
+    receipt_path: path,
+    pr: "8366",
+    repository: "example-org/example-repo",
+    head_sha: "f12c5c5b383da685849c95f4ddaffa541f7141f4",
+    model: "test-model",
+    provider: "test-provider",
+    diff: three_file_diff(),
+    diff_input: complete_review_diff(three_file_diff()),
+    anchor_sources: [],
+    // Empty on purpose here: these cases cover the fallback path, where the
+    // host supplied no list and the receipt parses the prompt diff.
+    changed_files: [],
+    prior_findings: [],
+    previous_round: no_previous_round(),
+    declared_tradeoffs: [],
+  }
+}
+
+/** One finding in the FIRST file only, so two files are demonstrably uncovered. */
+fn finding_in_file_one() -> ReviewFinding {
+  return ReviewFinding {
+    file: "src/file1.rs",
+    line: 10,
+    rule: "rename-drops-caller-error-case",
+    claim: "this rename drops the caller's error case",
+    severity: "issue",
+    evidence_command: "cargo test file1",
+    verified: true,
+    verification: "verified",
+    verification_reason: "",
+    evidence_kind: "reproduction",
+    evidence_exit: 1,
+    side_channel_denials: [],
+    ci_check: "",
+    tradeoff: "",
+    contradicts_claim: false,
+    quote: "let new = 1;",
+    instances: [],
+    blocking: true,
+    evidence_gate: "",
+    attribution: ReviewFindingAttribution {
+      cause: "change_caused",
+      reason: "fixture diff adds the line",
+      evidence: "synthetic diff",
+      change: ReviewChangeWitness {
+        file: "src/file1.rs",
+        removed_line: "",
+        added_line: "let new = 1;",
+      },
+      change_verified: true,
+    },
+    regression: {head: "", command: ""},
+    contract: normalize_review_contract_citation({}),
+  }
+}
+
+/**
+ * The host projection and the review's reading of it are the same number.
+ *
+ * Two similar constants agreeing by coincidence is the shape this replaces: the
+ * review reads the wall the host already recorded rather than re-deriving one.
+ */
+pipeline test_the_wall_is_read_from_the_hosts_own_projection(harness: Harness) {
+  const projected = agent_deadline_duration_ms(
+    {
+      agent_deadline: {
+        schema_version: 1,
+        kind: "burin.agent_deadline.v1",
+        source: "headless_explicit_timeout",
+        outer_timeout_ms: OUTER_WALL_MS,
+        cleanup_reserve_ms: 5000,
+        deadline_ms: PROJECTED_DEADLINE_MS,
+      },
+    },
+  )
+  assert(
+    projected == PROJECTED_DEADLINE_MS,
+    "the review must read the host's own wall, got ${to_string(projected)}",
+  )
+  assert(
+    agent_deadline_duration_ms({}) == 0,
+    "a run with no projected wall reads as zero, never as a guessed default",
+  )
+}
+
+/** Both thresholds land strictly inside the wall, and in order. */
+pipeline test_both_thresholds_sit_inside_the_wall(harness: Harness) {
+  const wall = review_deadline(0, PROJECTED_DEADLINE_MS)
+  assert(wall.armed, "a projected wall arms the review wall")
+  assert(
+    wall.warn_at_ms < wall.emit_at_ms,
+    "the warning must precede the forced emit; got ${to_string(wall.warn_at_ms)} then "
+      + "${to_string(wall.emit_at_ms)}",
+  )
+  assert(
+    wall.emit_at_ms < PROJECTED_DEADLINE_MS,
+    "the forced emit must finish before the wall it is protecting; got "
+      + "${to_string(wall.emit_at_ms)} against ${to_string(PROJECTED_DEADLINE_MS)}",
+  )
+  assert(
+    PROJECTED_DEADLINE_MS - wall.emit_at_ms >= REVIEW_EMIT_RESERVE_MS,
+    "the reserve is what makes the threshold survivable, so it must actually be reserved",
+  )
+  assert(
+    PROJECTED_DEADLINE_MS - wall.warn_at_ms >= REVIEW_WARN_LEAD_MS,
+    "and the model must get the stated lead time to write its own receipt first",
+  )
+  // A short wall must still leave turns before it forces anything. Emitting at
+  // offset zero would make every `--timeout 30` run a partial on turn one.
+  const short = review_deadline(0, 30000)
+  assert(
+    short.armed && short.warn_at_ms > 0 && short.emit_at_ms > short.warn_at_ms
+      && short.emit_at_ms < 30000,
+    "a short wall keeps both thresholds ordered and strictly inside the run; got "
+      + "${to_string(short.warn_at_ms)}/${to_string(short.emit_at_ms)}",
+  )
+}
+
+/**
+ * THE FALSIFIER. Past the emit threshold with findings staged and no receipt on
+ * disk, the harness stops the loop and writes the receipt itself.
+ */
+pipeline test_a_review_past_its_wall_still_writes_a_receipt(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const context = context_at(path)
+      const wall = review_deadline(0, PROJECTED_DEADLINE_MS)
+      assert(
+        stage_review_findings(harness.fs, context, [finding_in_file_one()]),
+        "staging is what carries a finding past the turn that confirmed it",
+      )
+      const verdict = review_deadline_verdict(
+        harness.clock,
+        harness.fs,
+        context,
+        wall,
+        wall.emit_at_ms + 1,
+        {tool_names: ["look"], tool_count: 1},
+      )
+      assert(verdict != nil, "past its wall, the review owes the harness an answer")
+      assert(
+        verdict.stop == true,
+        "the loop must be stopped rather than left to be killed from outside",
+      )
+      const raw = harness.fs.read_text_result(path)
+      assert(is_ok(raw), "the receipt must exist on disk at ${path}")
+      const receipt = json_parse(to_string(unwrap(raw) ?? ""))
+      assert(receipt?.partial == true, "a wall-forced receipt must be marked partial")
+      assert(
+        to_string(receipt?.terminal ?? "") == REVIEW_DEADLINE_TERMINAL,
+        "the receipt must name the wall as the terminal, got "
+          + "${to_string(receipt?.terminal ?? "")}",
+      )
+      assert(
+        len(normalize_review_findings(receipt?.findings)) == 1,
+        "the forced emit carries what the run confirmed, got "
+          + "${to_string(len(normalize_review_findings(receipt?.findings)))}",
+      )
+      // The issue's second requirement: a partial that does not name its own
+      // coverage is a partial a reader cannot act on.
+      assert(
+        len(receipt?.coverage?.changed_files ?? []) == 3,
+        "the receipt must name every file in the change, got "
+          + "${to_string(receipt?.coverage?.changed_files)}",
+      )
+      assert(
+        len(receipt?.coverage?.files_with_findings ?? []) == 1,
+        "one file was covered, got ${to_string(receipt?.coverage?.files_with_findings)}",
+      )
+      assert(
+        (receipt?.coverage?.files_without_findings ?? []).contains("src/file2.rs")
+          && (receipt?.coverage?.files_without_findings ?? []).contains("src/file3.rs"),
+        "and the two files nothing was said about must be named, got "
+          + "${to_string(receipt?.coverage?.files_without_findings)}",
+      )
+      const summary = to_string(receipt?.summary ?? "")
+      assert(
+        summary.contains("2 of 3 changed file(s) carry none") && !summary.contains("src/file2.rs"),
+        "the prose summary counts the coverage and leaves the names to `coverage`; got: ${summary}",
+      )
+    },
+  )
+}
+
+/** DIRECTION CONTROL: inside its wall, a review is not interrupted at all. */
+pipeline test_a_review_inside_its_wall_is_left_alone(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const context = context_at(path)
+      const wall = review_deadline(0, PROJECTED_DEADLINE_MS)
+      const verdict = review_deadline_verdict(
+        harness.clock,
+        harness.fs,
+        context,
+        wall,
+        wall.warn_at_ms - 1,
+        {tool_names: ["look"], tool_count: 1},
+      )
+      assert(
+        verdict == nil,
+        "a review with budget left must fall through to its ordinary feedback, got "
+          + "${to_string(verdict)}",
+      )
+      assert(
+        !is_ok(harness.fs.read_text_result(path)),
+        "and nothing may be written on its behalf while it can still write its own",
+      )
+      // Between the two thresholds the model is warned, not overwritten.
+      const warned = review_deadline_verdict(
+        harness.clock,
+        harness.fs,
+        context,
+        wall,
+        wall.warn_at_ms + 1,
+        {tool_names: ["look"], tool_count: 1},
+      )
+      assert(
+        warned != nil && to_string(warned.message).contains("emit_review"),
+        "the warning must tell the model which call ends the review, got ${to_string(warned)}",
+      )
+      assert(
+        warned.stop == false,
+        "a warning does not end the turn; the model still gets to write a better receipt",
+      )
+      assert(!is_ok(harness.fs.read_text_result(path)), "and the warning writes nothing either")
+    },
+  )
+}
+
+/** DIRECTION CONTROL: no projected wall, no interference, ever. */
+pipeline test_an_unarmed_deadline_never_forces_anything(harness: Harness) {
+  const unarmed = review_deadline(0, 0)
+  assert(!unarmed.armed, "a zero wall must not arm")
+  assert(
+    review_deadline_action(unarmed, 999999999, false) == "none",
+    "an unarmed wall owes nothing however late the clock reads",
+  )
+}
+
+/** A run whose receipt exists owes the wall nothing; it must not be raced. */
+pipeline test_an_existing_receipt_is_not_overridden(harness: Harness) {
+  const wall = review_deadline(0, PROJECTED_DEADLINE_MS)
+  assert(
+    review_deadline_action(wall, wall.emit_at_ms + 1, true) == "none",
+    "the model's own receipt is the better one; the wall must not race it",
+  )
+  assert(
+    review_deadline_action(wall, wall.emit_at_ms + 1, false) == "emit",
+    "but a run with no receipt past the threshold must be forced",
+  )
+}
+
+/**
+ * THE FALSIFIER FOR bc#8770. A refused emit must not disarm the net.
+ *
+ * This rule used to read the turn's `tool_names` and return `none` the moment
+ * it saw `emit_review`, on the reasoning that the loop stops on that tool by
+ * itself. It does not when the emit is REFUSED. #8770's review called
+ * `emit_review` twenty-one times across iterations 7 to 29, was refused every
+ * time, wrote no receipt and posted nothing, and this net — whose entire job
+ * is "an unfinished review still posts what it found" — had switched itself
+ * off on the first of those calls.
+ *
+ * The question the net asks is now the outcome, not the attempt. Before the
+ * fix this case returned `none`, because the only input that could express it
+ * was the tool list.
+ */
+pipeline test_a_refused_emit_does_not_disarm_the_forced_receipt(harness: Harness) {
+  const wall = review_deadline(0, PROJECTED_DEADLINE_MS)
+  // The exact shape of #8770: the tool was called, repeatedly, and no receipt
+  // exists because every call was refused.
+  assert(
+    review_deadline_action(wall, wall.emit_at_ms + 1, false) == "emit",
+    "a run past the threshold with no receipt must be forced no matter how many "
+      + "times the model reached for the terminal tool",
+  )
+  // And the net stays quiet before the threshold, so the fix does not turn it
+  // into something that fires on every refused emit at any time.
+  assert(
+    review_deadline_action(wall, wall.warn_at_ms - 1, false) == "none",
+    "a run with no receipt that is still inside its wall owes nothing yet",
+  )
+}
+
+/** Coverage is measured over the change's file list, not off the findings. */
+pipeline test_coverage_names_the_changes_files(harness: Harness) {
+  const files = review_diff_files(three_file_diff())
+  assert(
+    len(files) == 3 && files.contains("src/file1.rs") && files.contains("src/file3.rs"),
+    "every `diff --git` header names one file, got ${to_string(files)}",
+  )
+  const coverage = review_coverage(files, [finding_in_file_one()])
+  assert(
+    len(coverage.files_with_findings) == 1 && len(coverage.files_without_findings) == 2,
+    "a finding in one of three files leaves two uncovered, got "
+      + "${to_string(coverage.files_with_findings)} / "
+      + "${to_string(coverage.files_without_findings)}",
+  )
+  const clean = review_coverage(files, [])
+  assert(
+    len(clean.files_without_findings) == 3,
+    "a receipt with no findings covers no file BY FINDINGS, which is what this field means; "
+      + "got ${to_string(clean.files_without_findings)}",
+  )
+}
+
+/**
+ * bc#8408. The wall is measured from the turn's clock zero, not from the moment
+ * the policy is built.
+ *
+ * The defect: the anchor was `harness.clock.monotonic_ms()` at policy
+ * construction while the duration was the host's full projected wall. VM boot,
+ * module load and context assembly all sit between those two, so that setup was
+ * charged to the 120-second emit reserve rather than to the budget. A setup
+ * slower than the reserve scheduled the forced emit past the wall it exists to
+ * beat, where it can never fire, and the run dies exactly as bc#8366 described
+ * with the fix present and inert.
+ */
+pipeline test_the_wall_is_anchored_on_the_turn_not_on_the_policy(harness: Harness) {
+  // A setup gap larger than the emit reserve: the case that used to schedule
+  // the forced emit beyond the wall.
+  const setup_ms = REVIEW_EMIT_RESERVE_MS + 60000
+  const anchored = review_deadline(review_wall_anchor(harness.clock, 1), PROJECTED_DEADLINE_MS)
+  const unanchored = review_deadline(1 + setup_ms, PROJECTED_DEADLINE_MS)
+  assert(
+    anchored.emit_at_ms == unanchored.emit_at_ms - setup_ms,
+    "anchoring on the turn start must move the forced emit earlier by exactly the setup gap; "
+      + "got ${to_string(anchored.emit_at_ms)} against ${to_string(unanchored.emit_at_ms)}",
+  )
+  // THE FALSIFIER. Measured from the turn start, the forced emit stays inside
+  // the wall however slow the setup was. Measured from policy construction it
+  // does not, which is the whole defect.
+  assert(
+    anchored.emit_at_ms < 1 + PROJECTED_DEADLINE_MS,
+    "the forced emit must sit inside the wall; got ${to_string(anchored.emit_at_ms)} against "
+      + "${to_string(1 + PROJECTED_DEADLINE_MS)}",
+  )
+  assert(
+    unanchored.emit_at_ms > 1 + PROJECTED_DEADLINE_MS - REVIEW_EMIT_RESERVE_MS,
+    "and the unanchored placement is the one that eats its own reserve, which is what this "
+      + "change stops; got ${to_string(unanchored.emit_at_ms)}",
+  )
+}
+
+/** DIRECTION CONTROL: no anchor available falls back to now, never to zero. */
+pipeline test_a_missing_anchor_reads_as_now_not_as_the_epoch(harness: Harness) {
+  const now = harness.clock.monotonic_ms()
+  const fallback = review_wall_anchor(harness.clock, 0)
+  assert(
+    fallback >= now,
+    "an absent anchor must read as this moment, got ${to_string(fallback)} against "
+      + "${to_string(now)}",
+  )
+  // Taken literally, an anchor of 0 would put both thresholds in the past and
+  // force a partial receipt on the first turn of every review.
+  const wall = review_deadline(fallback, PROJECTED_DEADLINE_MS)
+  assert(
+    review_deadline_action(wall, harness.clock.monotonic_ms(), false) == "none",
+    "a review that just started owes the wall nothing",
+  )
+  assert(
+    review_wall_anchor(harness.clock, 1) == 1,
+    "a real anchor is used exactly as given, not clamped to now",
+  )
+}
+
+/**
+ * The freeze is the seam that carries the turn's start to the policy.
+ *
+ * `run_turn` freezes it in its first statement and `review_loop_policy` reads
+ * it several frames below through builders shared with every other mode. If the
+ * freeze stopped recording, the anchor would silently fall back to the policy's
+ * own clock reading and bc#8408 would be back with every test above still
+ * green, so the seam itself is asserted here.
+ */
+pipeline test_the_turn_start_survives_the_freeze(harness: Harness) {
+  const frozen = review_wall_freeze(harness.clock)
+  assert(
+    review_frozen_turn_start() == frozen,
+    "the freeze must record exactly the reading it returned; got "
+      + "${to_string(review_frozen_turn_start())} against ${to_string(frozen)}",
+  )
+  assert(
+    review_wall_anchor(harness.clock, review_frozen_turn_start()) == frozen,
+    "and the anchor must be that frozen instant, not a fresh reading",
+  )
+  // A second turn in the same process anchors on its own start. Inheriting the
+  // first turn's would place the second review's wall in the past.
+  const second = review_wall_freeze(harness.clock)
+  assert(
+    review_frozen_turn_start() == second && second >= frozen,
+    "a later turn must overwrite the freeze, got ${to_string(review_frozen_turn_start())}",
+  )
+}
+
+/**
+ * THE WIRING. Every test above exercises `review_wall_anchor` and
+ * `review_wall_freeze` directly, so reverting `review_loop_policy` to read its
+ * own clock, or `run_turn` to read a bare `monotonic_ms()`, would leave all of
+ * them green with bc#8408 fully back. The only place the two halves meet is
+ * source, so the source is what is asserted, following
+ * `test_review_receipt_is_an_output_contract`.
+ */
+pipeline test_the_loop_and_the_policy_are_wired_through_the_freeze(harness: Harness) {
+  const policy_source = harness.fs.read_text("../../pipelines/lib/runtime/review-policy.harn")
+  const loop_source = harness.fs.read_text("../../pipelines/lib/runtime/agent-loop.harn")
+  const policy_body = policy_source.split("pub fn review_loop_policy(")[1] ?? ""
+  assert(
+    policy_body.contains("review_wall_anchor(harness.clock, review_frozen_turn_start())"),
+    "review_loop_policy must anchor the wall on the frozen turn start",
+  )
+  assert(
+    !(policy_body.split("return deliverable_loop_policy(")[0] ?? "").contains(
+      "review_deadline(\n    harness.clock.monotonic_ms()",
+    ),
+    "review_loop_policy must not anchor the wall on its own clock reading",
+  )
+  const turn_body = loop_source.split("pub fn run_turn(")[1] ?? ""
+  assert(
+    turn_body.contains("const turn_started_ms = review_wall_freeze(harness.clock)"),
+    "run_turn must freeze its clock zero through review_wall_freeze, or the policy anchors on nothing",
+  )
+}
+
+/**
+ * bc#9032. A coverage denominator must never be a count of what survived
+ * truncation.
+ *
+ * The diff handed to the model is cut to fit the prompt. The receipt used to
+ * parse its file list out of that cut text, so on a change whose first file is
+ * large every file past the cut was absent from the denominator rather than
+ * unread, and a review that had reached none of the code reported as one that
+ * had covered a smaller change.
+ *
+ * The host now measures the whole diff and supplies the list. This fixture is
+ * the defect's own shape: the prompt diff names ONE file, the change has
+ * THREE, and the receipt must report three.
+ */
+@test
+pipeline test_coverage_never_counts_only_the_files_that_survived_truncation(harness: Harness) {
+  const cut = "diff --git a/src/file1.rs b/src/file1.rs\n--- a/src/file1.rs\n+++ b/src/file1.rs\n"
+  // What the host measured, walking the diff whole.
+  const measured: list<ReviewChangedFile> = [
+    ReviewChangedFile {path: "src/file1.rs", diff_bytes: 2000000, kind: "source"},
+    ReviewChangedFile {path: "data/ledger.ndjson", diff_bytes: 40, kind: "artifact"},
+    ReviewChangedFile {path: "src/file3.rs", diff_bytes: 120, kind: "source"},
+  ]
+  const supplied = ReviewContext {
+    receipt_path: "/tmp/receipt.json",
+    pr: "9032",
+    repository: "example-org/example-repo",
+    head_sha: "082a8c2867000000000000000000000000000000",
+    model: "test-model",
+    provider: "test-provider",
+    diff: cut,
+    diff_input: complete_review_diff(cut),
+    anchor_sources: [],
+    changed_files: measured,
+    prior_findings: [],
+    previous_round: no_previous_round(),
+    declared_tradeoffs: [],
+  }
+  // THE FIXTURE HAS TO REPRODUCE THE CUT, or this proves nothing.
+  assert(
+    len(review_diff_files(cut)) == 1,
+    "the prompt diff must name exactly one file for this case to mean anything",
+  )
+  const paths = review_changed_file_paths(supplied)
+  assert(
+    len(paths) == 3 && paths.contains("src/file3.rs"),
+    "the denominator must be the whole change, got ${to_string(paths)}",
+  )
+  assert_eq(
+    review_changed_file_source(supplied),
+    "host_measured_whole_diff",
+    "the receipt must say the answer came from the whole diff",
+  )
+  const coverage = review_coverage(paths, [])
+  assert(
+    len(coverage.changed_files) == 3 && len(coverage.files_without_findings) == 3,
+    "a receipt with no findings speaks to none of the three, got "
+      + "${to_string(coverage.files_without_findings)}",
+  )
+  // THE OTHER SIDE. With no host list the receipt still answers, from the
+  // prompt diff, and SAYS SO. A short denominator from that source is
+  // recognisable instead of believed, which is the difference between a
+  // reader noticing and a reader trusting it.
+  const unsupplied = ReviewContext {
+    receipt_path: supplied.receipt_path,
+    pr: supplied.pr,
+    repository: supplied.repository,
+    head_sha: supplied.head_sha,
+    model: supplied.model,
+    provider: supplied.provider,
+    diff: cut,
+    diff_input: complete_review_diff(cut),
+    anchor_sources: [],
+    changed_files: [],
+    prior_findings: [],
+    previous_round: no_previous_round(),
+    declared_tradeoffs: [],
+  }
+  assert_eq(len(review_changed_file_paths(unsupplied)), 1)
+  assert_eq(
+    review_changed_file_source(unsupplied),
+    "parsed_from_prompt_diff",
+    "a denominator parsed from the truncated text must be labelled as such",
+  )
+}

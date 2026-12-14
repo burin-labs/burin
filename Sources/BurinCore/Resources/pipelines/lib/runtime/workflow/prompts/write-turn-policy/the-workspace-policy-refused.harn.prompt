@@ -1,0 +1,1 @@
+Your `{{ tool }}` call was refused by this workspace's permission policy. Do not retry the same call. Continue with permitted tools, or explain which requested change needs additional permission.

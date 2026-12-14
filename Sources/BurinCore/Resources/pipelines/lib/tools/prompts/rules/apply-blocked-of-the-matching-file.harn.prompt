@@ -1,0 +1,1 @@
+Apply blocked: {{ unsafe_count }} of the {{ change_count }} matching file(s) classify as {{ safety_bucket_names }}, above the apply ceiling of `behavior-preserving`. Re-run with an explicit `safety` (`behavior-preserving`, or `format-only` for whitespace-only changes) if that fits the rewrite; otherwise make this change with `edit`.

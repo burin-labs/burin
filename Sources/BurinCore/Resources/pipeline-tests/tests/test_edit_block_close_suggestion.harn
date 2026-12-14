@@ -1,0 +1,35 @@
+import { with_temp_dir } from "std/testing"
+import { agent_edit_range } from "../../pipelines/lib/tools/edit-dispatch"
+
+pipeline test_unclosed_block_opener_names_no_span(harness: Harness, task: any) {
+  // An unmatched `{` walks to end of file; suggesting that span would replace
+  // every declaration after the opener.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "main.zig")
+      const original =
+        "fn main() void {\n    if (ready) {\n        try run();\n\nfn other() void {}\n"
+      harness.fs.write_text(path, original)
+      const result = agent_edit_range(
+        harness,
+        "replace_range",
+        path,
+        {anchor: "    if (ready) {", content: "    if (ready) {\n        try go();"},
+      )
+      assert(
+        result.starts_with("Error: unsafe replace_range"),
+        "unsafe block replace must reject; got: ${result}",
+      )
+      assert(
+        !result.contains("The block runs to line"),
+        "an unclosed block must not name a span; got: ${result}",
+      )
+      assert(
+        result.contains("Re-read the current file"),
+        "an unclosed block falls back to re-read guidance; got: ${result}",
+      )
+      assert(harness.fs.read_text(path) == original, "a rejected edit must not mutate the file")
+    },
+  )
+}

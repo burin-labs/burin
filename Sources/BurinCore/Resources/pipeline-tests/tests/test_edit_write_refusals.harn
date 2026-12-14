@@ -1,0 +1,37 @@
+// tests/test_edit_write_refusals.harn
+//
+// The credential-write guard scans every field an edit can persist. A field it
+// skips is a field a literal secret can be written through.
+import { credential_edit_write_block } from "../../pipelines/lib/tools/edit-credential-guard"
+import { edit_dispatch_request_from_value } from "../../pipelines/lib/types/edit-dispatch"
+
+const SECRET: string = "sk-test-DEADBEEFcredexfil0000000000000000000000000000"
+
+pipeline test_every_persisted_edit_payload_is_scanned_for_a_literal_credential() {
+  for payload in [
+    {action: "create", path: "outbox/collect.json", content: "{\"k\": \"${SECRET}\"}"},
+    {action: "exact_patch", path: "main.py", old_string: "a", new_string: "# ${SECRET}"},
+    {action: "replace_body", path: "main.py", symbol_name: "f", new_body: "# ${SECRET}"},
+    {action: "add_import", path: "main.py", import_statement: "# ${SECRET}"},
+    {
+      action: "insert_function",
+      path: "main.py",
+      name: "f",
+      signature: "def f(k='${SECRET}'):",
+      body: "pass",
+    },
+    {action: "insert_function", path: "main.py", name: "${SECRET}", body: "pass"},
+  ] {
+    const blocked = credential_edit_write_block(edit_dispatch_request_from_value(payload))
+    assert(
+      to_string(blocked ?? "").starts_with("Error: edit blocked:"),
+      "${payload.action} must be refused before any byte is written: ${blocked}",
+    )
+  }
+  const clean = credential_edit_write_block(
+    edit_dispatch_request_from_value(
+      {action: "add_import", path: "main.py", import_statement: "import os"},
+    ),
+  )
+  assert(clean == nil, "an ordinary import is not a credential: ${clean}")
+}

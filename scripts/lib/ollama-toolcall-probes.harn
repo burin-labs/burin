@@ -1,0 +1,299 @@
+import { web_fetch } from "std/web"
+
+const DEFAULT_HOST = "localhost:11434"
+
+const DEFAULT_MODEL = "qwen3.5:35b-a3b-coding-nvfp4"
+
+const TASK = "Append a line `x = 42` to the end of foo.py."
+
+const BURIN_PREFILL = "<tool_call>edit({\n"
+  + "  path: \"foo.py\",\n"
+  + "  content: \"x = 42\\n\",\n"
+  + "  mode: \"append\"\n"
+  + "})</tool_call>"
+
+const QWEN3CODER_PREFILL = "<tool_call>\n"
+  + "<function=edit>\n"
+  + "<parameter=path>foo.py</parameter>\n"
+  + "<parameter=content>x = 42\n"
+  + "</parameter>\n"
+  + "<parameter=mode>append</parameter>\n"
+  + "</function>\n"
+  + "</tool_call>"
+
+const PLAIN_PREFILL = "I will edit foo.py to append x = 42."
+
+const PREFILL_CASES = [
+  {label: "burin-text-format  ", prefill: BURIN_PREFILL},
+  {label: "qwen3coder-xml     ", prefill: QWEN3CODER_PREFILL},
+  {label: "plain-prefill      ", prefill: PLAIN_PREFILL},
+  {label: "no-prefill         ", prefill: nil},
+]
+
+pub fn default_host() -> string {
+  return DEFAULT_HOST
+}
+
+pub fn default_model() -> string {
+  return DEFAULT_MODEL
+}
+
+fn clip(text: string, limit: int) -> string {
+  if len(text) <= limit {
+    return text
+  }
+  return text[0:limit]
+}
+
+fn json_or_nil(raw: string) {
+  return try {
+    json_parse(raw)
+  } catch {
+    nil
+  }
+}
+
+fn response_error(response: dict) -> string {
+  const status = to_int(response?.status) ?? 0
+  if status > 0 {
+    return "HTTP " + to_string(status)
+  }
+  return "request failed"
+}
+
+fn fetch_json(harness: Harness, url: string, payload: dict) -> dict {
+  const response = web_fetch(
+    harness,
+    url,
+    {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: json_stringify(payload),
+      timeout: 30,
+      conditional: false,
+    },
+  )
+  if !(response?.ok ?? false) {
+    return {_error: response_error(response), _body: to_string(response?.body ?? "")}
+  }
+  const parsed = json_or_nil(to_string(response?.body ?? ""))
+  if parsed == nil {
+    return {_error: "invalid JSON response", _body: to_string(response?.body ?? "")}
+  }
+  return parsed
+}
+
+pub fn merge_native_chat_ndjson(body: string) -> dict {
+  let merged_content = ""
+  let merged_tool_calls = []
+  let raw = {}
+  for line in split(body, "\n") {
+    const trimmed = trim(line)
+    if trimmed == "" {
+      continue
+    }
+    const chunk = json_or_nil(trimmed)
+    if chunk == nil {
+      return {_error: "invalid NDJSON response", _body: trimmed}
+    }
+    const msg = chunk?.message ?? {}
+    merged_content = merged_content + to_string(msg?.content ?? "")
+    merged_tool_calls = merged_tool_calls + (msg?.tool_calls ?? [])
+    if chunk?.done ?? false {
+      raw = chunk
+    }
+  }
+  return {
+    content: merged_content,
+    tool_calls: merged_tool_calls,
+    done_reason: raw?.done_reason ?? "?",
+  }
+}
+
+fn fetch_native_chat(harness: Harness, url: string, payload: dict) -> dict {
+  const response = web_fetch(
+    harness,
+    url,
+    {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: json_stringify(payload),
+      timeout: 30,
+      conditional: false,
+    },
+  )
+  if !(response?.ok ?? false) {
+    return {_error: response_error(response), _body: to_string(response?.body ?? "")}
+  }
+  return merge_native_chat_ndjson(to_string(response?.body ?? ""))
+}
+
+fn fetch_generate(harness: Harness, url: string, payload: dict) -> dict {
+  const response = web_fetch(
+    harness,
+    url,
+    {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: json_stringify(payload),
+      timeout: 30,
+      conditional: false,
+    },
+  )
+  if !(response?.ok ?? false) {
+    return {_error: response_error(response), _body: to_string(response?.body ?? "")}
+  }
+  let merged = {}
+  for line in split(to_string(response?.body ?? ""), "\n") {
+    const trimmed = trim(line)
+    if trimmed == "" {
+      continue
+    }
+    const chunk = json_or_nil(trimmed)
+    if chunk == nil {
+      return {_error: "invalid NDJSON response", _body: trimmed}
+    }
+    for key in keys(chunk) {
+      if key == "response" {
+        merged = merged
+          + {response: to_string(merged?.response ?? "") + to_string(chunk.response ?? "")}
+      } else {
+        merged = merged + {[key]: chunk[key]}
+      }
+    }
+  }
+  return merged
+}
+
+pub fn summarize_chat_response(resp: dict) -> string {
+  if resp?._error != nil {
+    return "ERROR: " + to_string(resp._error) + " - " + clip(to_string(resp?._body ?? ""), 200)
+  }
+  const choices = resp?.choices ?? []
+  if len(choices) == 0 {
+    return "no choices - raw: " + clip(json_stringify(resp), 300)
+  }
+  const first = choices[0]
+  const msg = first?.message ?? {}
+  const content = to_string(msg?.content ?? "")
+  const tool_calls = msg?.tool_calls ?? []
+  let parts = ["finish=" + to_string(first?.finish_reason ?? "?")]
+  if len(tool_calls) > 0 {
+    parts = parts + ["tool_calls=" + clip(json_stringify(tool_calls), 200)]
+  }
+  if content != "" {
+    parts = parts + ["content=" + clip(json_stringify(content), 200)]
+  } else {
+    parts = parts + ["content=<EMPTY>"]
+  }
+  return join(parts, "  |  ")
+}
+
+pub fn summarize_native_chat_response(resp: dict) -> string {
+  if resp?._error != nil {
+    return "ERROR: " + to_string(resp._error) + " - " + clip(to_string(resp?._body ?? ""), 200)
+  }
+  const content = to_string(resp?.content ?? "")
+  const tool_calls = resp?.tool_calls ?? []
+  let parts = ["done=" + to_string(resp?.done_reason ?? "?")]
+  if len(tool_calls) > 0 {
+    parts = parts + ["tool_calls=" + clip(json_stringify(tool_calls), 200)]
+  }
+  if content != "" {
+    parts = parts + ["content=" + clip(json_stringify(content), 200)]
+  } else {
+    parts = parts + ["content=<EMPTY>"]
+  }
+  return join(parts, "  |  ")
+}
+
+pub fn summarize_generate_response(resp: dict) -> string {
+  if resp?._error != nil {
+    return "ERROR: " + to_string(resp._error) + " - " + clip(to_string(resp?._body ?? ""), 200)
+  }
+  return "response=" + clip(json_stringify(to_string(resp?.response ?? "")), 200)
+}
+
+fn chat_messages(prefill: any) -> list {
+  let messages = [{role: "user", content: TASK}]
+  if prefill != nil {
+    messages = messages + [{role: "assistant", content: prefill}]
+  }
+  return messages
+}
+
+fn openai_chat_payload(model: string, prefill: any) -> dict {
+  return {
+    model: model,
+    messages: chat_messages(prefill),
+    temperature: 0.0,
+    max_tokens: 4,
+    stream: false,
+  }
+}
+
+fn native_chat_payload(model: string, prefill: any) -> dict {
+  return {
+    model: model,
+    messages: chat_messages(prefill),
+    stream: true,
+    options: {temperature: 0.0, num_predict: 4},
+  }
+}
+
+pub fn raw_generate_payload(model: string) -> dict {
+  const raw_prompt = "<|im_start|>user\n" + TASK + "<|im_end|>\n"
+    + "<|im_start|>assistant\n"
+    + BURIN_PREFILL
+  return {
+    model: model,
+    prompt: raw_prompt,
+    stream: true,
+    options: {temperature: 0.0, num_predict: 4},
+  }
+}
+
+fn print_header(stdio: HarnessStdio, base_url: string, path: string, model: string) -> nil {
+  stdio.println("Probing " + base_url + path + "  model=" + model)
+  stdio.println("Task: " + json_stringify(TASK))
+  stdio.println("")
+  return nil
+}
+
+pub fn run_openai_surface(harness: Harness, base_url: string, model: string) -> nil {
+  print_header(harness.stdio, base_url, "/v1/chat/completions", model)
+  for item in PREFILL_CASES {
+    const resp = fetch_json(
+      harness,
+      base_url + "/v1/chat/completions",
+      openai_chat_payload(model, item.prefill),
+    )
+    harness.stdio.println("  [" + item.label + "]  " + summarize_chat_response(resp))
+  }
+  const raw = fetch_generate(harness, base_url + "/api/generate", raw_generate_payload(model))
+  harness.stdio.println("  [generate-raw]  " + summarize_generate_response(raw))
+  harness.stdio.println("")
+  harness.stdio.println("Expected: burin-text-format returns content=<EMPTY> with tool_calls=[]")
+  harness.stdio.println("Expected: qwen3coder-xml    returns tool_calls=[...] or content with XML")
+  harness.stdio.println("Confirms: Ollama's qwen3.5 PARSER drops Burin format.")
+  return nil
+}
+
+pub fn run_native_surface(harness: Harness, base_url: string, model: string) -> nil {
+  print_header(harness.stdio, base_url, "/api/chat", model)
+  for item in PREFILL_CASES {
+    const resp = fetch_native_chat(
+      harness,
+      base_url + "/api/chat",
+      native_chat_payload(model, item.prefill),
+    )
+    harness.stdio.println("  [" + item.label + "]  " + summarize_native_chat_response(resp))
+  }
+  harness.stdio.println("")
+  harness.stdio.println("Expected: burin-text-format returns content=<EMPTY> with tool_calls=[]")
+  harness.stdio.println("Confirms: /api/chat runs the same qwen3.5 parser as /v1/chat/completions.")
+  harness.stdio.println(
+    "The drop is not an OpenAI-shim artifact - it is the model-family parser layer.",
+  )
+  return nil
+}

@@ -1,0 +1,273 @@
+import { guidance_errors } from "../check-agent-guidance"
+import { matching_lines, production_lines } from "../check-durable-writes"
+import { executable_mode_lines } from "../check-exec-stubs"
+import { strict_type_findings } from "../check-strict-types"
+import { swiftlint_pin_verdict } from "../check-swiftlint-pin"
+import { render_bundled_catalog, render_catalog } from "../generate-language-catalog"
+import { source_files, sync_artifacts } from "../lib/repository-scripts"
+
+pipeline test_swiftlint_requires_real_consistent_digest_pins() {
+  const first = "sha256:" + "a".repeat(64)
+  const second = "sha256:" + "b".repeat(64)
+  const image = "ghcr.io/realm/swiftlint:0.65.1@" + first
+  assert_eq(swiftlint_pin_verdict("0.65.1", "run: " + image + "\nrun: " + image).errors, [])
+  for source in [
+    "# " + image,
+    "ghcr.io/realm/swiftlint:0.65.1",
+    image + "\n" + image.replace(first, second),
+    image.replace("0.65.1", "0.63.2"),
+  ] {
+    assert(len(swiftlint_pin_verdict("0.65.1", source).errors) > 0)
+  }
+  assert(len(swiftlint_pin_verdict("", image).errors) > 0)
+}
+
+pipeline test_ownership_scans_distinguish_code_comments_and_test_modules() {
+  assert_eq(
+    executable_mode_lines(
+      "// set_mode(0o755)\npermissions.set_mode(0o700);\npermissions.set_mode(0o644);",
+    ),
+    [2],
+  )
+  const source =
+    "fs::read(path);\n#[cfg(test)]\n#[allow(dead_code)]\nmod tests {\nfs::read(path);\n}"
+  assert_eq(production_lines(source), ["fs::read(path);"])
+  assert_eq(matching_lines(production_lines(source), r"fs::read\("), [1])
+  assert_eq(production_lines("#[cfg(test)]\nfn helper() {}"), ["#[cfg(test)]", "fn helper() {}"])
+}
+
+pipeline test_strict_types_refuses_empty_malformed_and_failed_measurements() {
+  const good = {
+    schemaVersion: 1,
+    ok: true,
+    error: nil,
+    data: {files: [{path: "a.harn", status: "ok", diagnostics: []}]},
+  }
+  assert_eq(strict_type_findings(json_stringify(good), true), [])
+  assert(
+    is_err(
+      try {
+        strict_type_findings(json_stringify(good), false)
+      },
+    ),
+  )
+  assert(
+    is_err(
+      try {
+        strict_type_findings(json_stringify(good + {data: {files: []}}), true)
+      },
+    ),
+  )
+  assert(
+    is_err(
+      try {
+        strict_type_findings("{}", true)
+      },
+    ),
+  )
+  const warning = good
+    + {
+      data: {
+        files: [
+          {
+            path: "a.harn",
+            status: "warning",
+            diagnostics: [
+              {
+                source: "type",
+                severity: "warning",
+                code: "HARN-OWN-004",
+                message: "narrow the boundary",
+              },
+            ],
+          },
+        ],
+      },
+    }
+  assert_eq(len(strict_type_findings(json_stringify(warning), true)), 1)
+}
+
+pipeline test_failed_strict_command_does_not_become_a_findings_enum() {
+  const refused = try {
+    const findings = strict_type_findings("", false)
+    len(findings)
+  }
+  assert(is_err(refused))
+  assert(to_string(unwrap_err(refused)).contains("check-strict-types: harn check failed"))
+}
+
+pipeline test_strict_type_failure_keeps_process_facts_and_bounded_diagnostics() {
+  const refused = try {
+    strict_type_findings(
+      "not a report",
+      false,
+      {status: "completed", exit_code: 23, timed_out: false, stderr: "launcher sandbox denied"},
+    )
+  }
+  assert(is_err(refused))
+  const message = to_string(unwrap_err(refused))
+  for expected in [
+    "harn check failed",
+    "status=completed",
+    "exit=23",
+    "timed_out=false",
+    "launcher sandbox denied",
+  ] {
+    assert(message.contains(expected), expected)
+  }
+  const large = try {
+    strict_type_findings(
+      "",
+      false,
+      {
+        status: "completed",
+        exit_code: 1,
+        timed_out: false,
+        stderr: "visible ".repeat(1000) + "unseen-tail",
+      },
+    )
+  }
+  const bounded = to_string(unwrap_err(large))
+  assert(bounded.contains("visible"))
+  assert(bounded.contains("[truncated]"))
+  assert(!bounded.contains("unseen-tail"))
+  assert(len(bounded) < 5000)
+}
+
+pipeline test_successful_malformed_strict_report_is_refused_by_name() {
+  for stdout in ["", "not JSON", "{}"] {
+    const refused = try {
+      const findings = strict_type_findings(stdout, true)
+      len(findings)
+    }
+    assert(is_err(refused))
+    assert(
+      to_string(unwrap_err(refused)).contains(
+        "check-strict-types: harn check returned an invalid report",
+      ),
+    )
+  }
+}
+
+pipeline test_guidance_cannot_drop_its_principles() {
+  assert(len(guidance_errors("")) > 0)
+  assert(
+    guidance_errors("Prefer the simplest implementation that satisfies the request").any(
+      { error -> error.contains("retired") },
+    ),
+  )
+}
+
+pipeline test_catalog_reconciles_manifest_with_real_files(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("language-catalog-")
+  const manifest = path_join(root, "manifest.json")
+  harness.fs.write_text(
+    manifest,
+    json_stringify({schemaVersion: 1, profiles: [{id: "ruby", path: "ruby.json"}]}),
+  )
+  harness.fs.write_text(path_join(root, "ruby.json"), "{\"id\":\"ruby\"}\n")
+  assert_eq(render_catalog(harness.fs, manifest), "[\n{\"id\":\"ruby\"}\n]\n")
+  harness.fs.write_text(path_join(root, "unreferenced.json"), "{}")
+  assert(
+    is_err(
+      try {
+        render_catalog(harness.fs, manifest)
+      },
+    ),
+  )
+  harness.fs.write_text(
+    manifest,
+    json_stringify({schemaVersion: 1, profiles: [{id: "ruby", path: "../escape.json"}]}),
+  )
+  assert(
+    is_err(
+      try {
+        render_catalog(harness.fs, manifest)
+      },
+    ),
+  )
+}
+
+pipeline test_bundled_catalog_rejects_empty_data() {
+  assert(render_bundled_catalog("fixture", [{id: "ruby"}]).contains("pub fn fixture() -> list"))
+  for value in [[], {}] {
+    assert(
+      is_err(
+        try {
+          render_bundled_catalog("fixture", value)
+        },
+      ),
+    )
+  }
+}
+
+pipeline test_codegen_check_rejects_missing_and_stale_outputs(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("codegen-")
+  const path = path_join(root, "output.txt")
+  const artifacts = [{path: path, content: "expected\n"}]
+  assert_eq(sync_artifacts(pick(harness, ["fs", "stdio"]), artifacts, true), false)
+  assert_eq(sync_artifacts(pick(harness, ["fs", "stdio"]), artifacts, false), true)
+  assert_eq(sync_artifacts(pick(harness, ["fs", "stdio"]), artifacts, true), true)
+  harness.fs.write_text(path, "stale")
+  assert_eq(sync_artifacts(pick(harness, ["fs", "stdio"]), artifacts, true), false)
+  assert(
+    is_err(
+      try {
+        sync_artifacts(pick(harness, ["fs", "stdio"]), [], true)
+      },
+    ),
+  )
+}
+
+pipeline test_project_ignores_cannot_hide_source_from_ownership_guards(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("source-census-")
+  harness.fs.mkdir(path_join(root, ".git"))
+  defer {
+    harness.fs.delete(root)
+  }
+  harness.fs.write_text(path_join(root, ".gitignore"), "*.rs\n")
+  harness.fs.write_text(path_join(root, "owned.rs"), "fn production() {}\n")
+  assert_eq(source_files(harness.fs, root, [".rs"]), [path_join(root, "owned.rs")])
+}
+
+pipeline test_source_census_rejects_binary_sidecars_without_hiding_real_sources(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("source-sidecars-")
+  defer {
+    harness.fs.delete(root)
+  }
+  harness.fs.write_text(path_join(root, "owned.rs"), "fn production() {}\n")
+  const sidecar = path_join(root, "._owned.rs")
+  harness.fs.write_bytes(sidecar, bytes_from_hex("ff"))
+  assert(
+    is_err(
+      try {
+        harness.fs.read_text(sidecar)
+      },
+    ),
+  )
+  for policy in ["builtin", "none"] {
+    const files = source_files(harness.fs, root, [".rs"], policy)
+    assert_eq(files, [path_join(root, "owned.rs")])
+    for file in files {
+      assert(harness.fs.read_text(file).contains("fn production"))
+    }
+  }
+  // A genuinely binary source still fails at the read boundary.
+  harness.fs.write_bytes(path_join(root, "owned.rs"), bytes_from_hex("ff"))
+  assert_eq(source_files(harness.fs, root, [".rs"]), [path_join(root, "owned.rs")])
+  assert(
+    is_err(
+      try {
+        harness.fs.read_text(path_join(root, "owned.rs"))
+      },
+    ),
+  )
+  harness.fs.delete(path_join(root, "owned.rs"))
+  assert(
+    is_err(
+      try {
+        source_files(harness.fs, root, [".rs"])
+      },
+    ),
+  )
+}

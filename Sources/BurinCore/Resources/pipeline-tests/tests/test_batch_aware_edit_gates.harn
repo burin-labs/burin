@@ -1,0 +1,384 @@
+// tests/test_batch_aware_edit_gates.harn
+//
+// BATCH-AWARE EDIT VALIDATION (#3977 items 1+3). A single-call `ops:[...]` batch is
+// ONE transaction: the file is backed up, every op is applied APPLY-ONLY (the
+// authoritative parse-reject and structural postcondition self-suppress while
+// `_edit_batch_op_depth > 0`), and both
+// rollback gates are re-run EXACTLY ONCE against the FINAL batch state. So a batch
+// may pass through a transiently-invalid intermediate state a later op repairs, yet
+// a genuine FINAL-state failure still rolls the WHOLE batch back to the backup with
+// the standard rejection envelope.
+//
+// These drive the FULL `agent_edit` batch path end-to-end. The parse-reject cases
+// use REAL `swiftc -parse` (the authoritative checker shells out through
+// process.exec, so it is NOT mocked and the tests skip when swiftc is unavailable);
+// the postcondition cases use REAL tree-sitter (Go grammar, skipped when unavailable).
+//
+// Coverage map:
+//   (a) parse-reject TRANSIENT: op A alone breaks swiftc parse, op A+B parses -> batch SUCCEEDS.
+//   (a') deterministic repair is deferred too: no auto-balanced brace on op A.
+//   (b) parse-reject FINAL FAIL: batch whose final state breaks swiftc -> WHOLE batch rolled back.
+//   (e) postcondition FINAL VANISH: a later op renames a symbol away -> whole batch rolled back.
+//   (dedup) postcondition NET-EFFECT: insert then remove the SAME symbol -> batch SUCCEEDS.
+//   (d) SINGLE-EDIT UNCHANGED: a lone (non-batch) edit still rejects on the same input.
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_ast_parse_errors } from "../../pipelines/lib/host/ast"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import { authoritative_check_fallback } from "../../pipelines/lib/tools/static-check-fallback"
+
+/** Host stubs so the FULL `agent_edit` batch path runs under the bare `harn test` host. */
+fn base_mocks_for_agent(agent_id: int) -> list<CapabilityFixture> {
+  return [
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    {capability: "code_index", method: "current_agent_id", result: agent_id},
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {
+      capability: "workspace",
+      method: "invalidate_caches",
+      unregistered_ok: true,
+      result: {success: true},
+    },
+  ]
+}
+
+fn base_mocks() -> list {
+  return base_mocks_for_agent(0)
+}
+
+fn call_count(calls: list, capability: string, operation: string) -> int {
+  let count = 0
+  for call in calls ?? [] {
+    if call?.capability == capability && call?.operation == operation {
+      count = count + 1
+    }
+  }
+  return count
+}
+
+fn is_error(result: any) -> bool {
+  return to_string(result).starts_with("Error:")
+}
+
+fn is_rejected(result: any) -> bool {
+  const s = to_string(result)
+  return s.contains("[Edit rejected]") || is_error(s)
+}
+
+fn swift_clean(harness: Harness, path: string) -> bool {
+  const r = try {
+    authoritative_check_fallback(harness, path, "swift")
+  } catch {
+    nil
+  }
+  return r && (r?.available ?? false) && (r?.error_count ?? 1) == 0
+}
+
+fn swift_rejects(harness: Harness, dir: string, content: string) -> bool {
+  const path = path_join(dir, "Invalid.swift")
+  harness.fs.write_text(path, content)
+  const r = try {
+    authoritative_check_fallback(harness, path, "swift")
+  } catch {
+    nil
+  }
+  return r && (r?.available ?? false) && (r?.error_count ?? 0) > 0
+}
+
+fn go_supported(ast: HarnessAst) -> bool {
+  return host_ast_parse_errors(ast, "package p\nfunc f() int {\n\treturn 1\n}\n", "go").supported
+    ?? false
+}
+
+/**
+ * (a) PARSE-REJECT TRANSIENT: op A alone leaves an unbalanced enum that swiftc rejects,
+ * op B closes it. With the per-op parse-reject deferred, the batch must SUCCEED.
+ */
+pipeline test_batch_defers_parse_reject_through_transient_break(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    base_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "F.swift")
+          harness.fs.write_text(path, "import Foundation\n\nlet a = 1\nlet b = 2\n")
+          if !swift_clean(harness, path) {
+            return
+          }
+          const res = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {
+                  op: "exact_patch",
+                  old_string: "let a = 1",
+                  new_string: "enum E {\n    static let a = 1",
+                },
+                {op: "exact_patch", old_string: "let b = 2", new_string: "    static let b = 2\n}"},
+              ],
+            },
+          )
+          assert(
+            !is_rejected(res),
+            "a batch that only transiently breaks parse (op A) but parses at the final state (op A+B) must SUCCEED: ${to_string(res)}",
+          )
+          const after = harness.fs.read_text(path)
+          assert(
+            after.contains("enum E") && after.contains("static let a")
+              && after.contains("static let b"),
+            "both ops must land in the final file: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * (b) PARSE-REJECT FINAL FAIL: the FINAL batch state carries a stray top-level brace swiftc
+ * rejects. The WHOLE batch (including op A) must roll back byte-identical to the backup.
+ */
+pipeline test_batch_rolls_back_whole_batch_on_final_parse_error(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    base_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const backup = "import Foundation\n\nfunc f() -> Int {\n    return 1\n}\n"
+          const path = path_join(dir, "F.swift")
+          harness.fs.write_text(path, backup)
+          if !swift_clean(harness, path) {
+            return
+          }
+          const invalid = "import Foundation\n// note\n\nfunc f() -> Int {\n    return 1\n}\n}\n"
+          if !swift_rejects(harness, dir, invalid) {
+            return
+          }
+          const res = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {
+                  op: "exact_patch",
+                  old_string: "import Foundation",
+                  new_string: "import Foundation\n// note",
+                },
+                {
+                  op: "exact_patch",
+                  old_string: "    return 1\n}",
+                  new_string: "    return 1\n}\n}",
+                },
+              ],
+            },
+          )
+          assert(
+            to_string(res).contains("[Edit rejected]") && to_string(res).contains("NOT applied"),
+            "a batch whose final state breaks parse must return the standard rejection envelope: ${to_string(res)}",
+          )
+          assert(
+            harness.fs.read_text(path) == backup,
+            "the whole batch (op A included) must roll back byte-identical to the backup: ${harness.fs.read_text(path)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * (e) POSTCONDITION FINAL VANISH: op A harmlessly rewrites `foo`'s body; op B renames `bar`
+ * away. The deferred symbol-vanish postcondition catches `bar` missing at the FINAL state
+ * and rolls the WHOLE batch back — proving op A's change reverts too.
+ */
+pipeline test_batch_rolls_back_on_final_symbol_vanish(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    base_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          if !go_supported(harness.ast) {
+            return
+          }
+          const backup =
+            "package p\n\nfunc foo() int {\n\treturn 1\n}\n\nfunc bar() int {\n\treturn 2\n}\n"
+          const path = path_join(dir, "p.go")
+          harness.fs.write_text(path, backup)
+          const res = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {op: "replace_body", function_name: "foo", new_body: "\treturn 5"},
+                {
+                  op: "replace_symbol",
+                  symbol_name: "bar",
+                  new_text: "func baz() int {\n\treturn 2\n}",
+                },
+              ],
+            },
+          )
+          assert(
+            is_rejected(res) && to_string(res).contains("missing from the current outline"),
+            "renaming a replace_symbol target away must trip the deferred postcondition at the final state: ${to_string(res)}",
+          )
+          assert(
+            harness.fs.read_text(path) == backup,
+            "the whole batch (op A's body rewrite included) must roll back byte-identical: ${harness.fs.read_text(path)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * (dedup) POSTCONDITION NET-EFFECT: insert `helper`, then remove `helper`, in one batch. The
+ * final-state check validates each symbol under its LAST op (a removal here), so the
+ * inserted-then-removed symbol nets to absent and the batch SUCCEEDS instead of tripping
+ * the insert's "must be present" rule.
+ */
+pipeline test_batch_postcondition_uses_net_effect_of_last_op(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    base_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          if !go_supported(harness.ast) {
+            return
+          }
+          const backup =
+            "package p\n\nfunc foo() int {\n\treturn 1\n}\n\nfunc bar() int {\n\treturn 2\n}\n"
+          const path = path_join(dir, "p.go")
+          harness.fs.write_text(path, backup)
+          const res = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {
+                  op: "insert_function",
+                  name: "helper",
+                  signature: "func helper() int",
+                  body: "\treturn 9",
+                },
+                {op: "remove_symbol", function_name: "helper"},
+              ],
+            },
+          )
+          assert(
+            !is_rejected(res),
+            "an insert then remove of the SAME symbol nets to absent and must SUCCEED: ${to_string(res)}",
+          )
+          assert(
+            !harness.fs.read_text(path).contains("helper"),
+            "the inserted-then-removed symbol must be gone from the final file: ${harness.fs.read_text(path)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * (anchor) EVOLVING-STATE CONTENT ANCHOR: op 1's replacement inserts lines that shift op 2's
+ * target down. Because each op re-reads the file, op 2's exact_patch `old_string` resolves
+ * against the CURRENT (post-op-1) state and still lands — batched same-file content anchors do
+ * not invalidate each other. (Numeric line-range anchors within a batch are a separate concern:
+ * a model's `range_start` is numbered against the file it saw, so an earlier op that shifts line
+ * counts moves the target out from under it. That needs a batch-ordering contract and is tracked
+ * as a follow-up, not covered here.)
+ */
+pipeline test_batch_content_anchor_reresolves_after_shift(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    base_mocks_for_agent(731),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "f.txt")
+          harness.fs.write_text(path, "alpha\nbeta\ngamma\n")
+          const res = agent_edit(
+            harness,
+            {
+              path: path,
+              ops: [
+                {op: "exact_patch", old_string: "alpha", new_string: "HEADER1\nHEADER2\nalpha"},
+                {op: "exact_patch", old_string: "gamma", new_string: "GAMMA"},
+              ],
+            },
+          )
+          assert(
+            !is_rejected(res),
+            "op 1 shifting op 2's target down must NOT invalidate op 2's content anchor: ${to_string(res)}",
+          )
+          const after = harness.fs.read_text(path)
+          assert(
+            after.contains("HEADER1") && after.contains("HEADER2") && after.contains("GAMMA")
+              && !after.contains("gamma"),
+            "both ops must land against the evolving state: ${after}",
+          )
+          const calls = harness.testing.calls()
+          assert(
+            call_count(calls, "codeindex", "current_agent_id") == 0,
+            "batch dispatch must not call legacy codeindex current_agent_id; calls=${to_string(calls)}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/**
+ * (d) SINGLE-EDIT UNCHANGED: the depth guard must NOT leak into the single-op path. A lone
+ * (non-batch) edit that breaks swiftc parse must still reject and roll back exactly as before.
+ */
+pipeline test_single_edit_parse_reject_unchanged(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    base_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const backup = "import Foundation\n\nfunc f() -> Int {\n    return 1\n}\n"
+          const path = path_join(dir, "F.swift")
+          harness.fs.write_text(path, backup)
+          if !swift_clean(harness, path) {
+            return
+          }
+          const invalid = "import Foundation\n\nfunc f() -> Int {\n    return 1\n}\n}\n"
+          if !swift_rejects(harness, dir, invalid) {
+            return
+          }
+          const res = agent_edit(
+            harness,
+            {
+              action: "exact_patch",
+              path: path,
+              old_string: "    return 1\n}",
+              new_string: "    return 1\n}\n}",
+            },
+          )
+          assert(
+            to_string(res).contains("[Edit rejected]"),
+            "a single (non-batch) edit that breaks parse must still reject: ${to_string(res)}",
+          )
+          assert(
+            harness.fs.read_text(path) == backup,
+            "the single-edit reject must still roll back byte-identical: ${harness.fs.read_text(path)}",
+          )
+        },
+      )
+    },
+  )
+}

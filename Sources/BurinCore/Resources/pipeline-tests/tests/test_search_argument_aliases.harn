@@ -1,0 +1,92 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  dependency_roots_install_search_double,
+} from "../../pipelines/lib/grounding/dependency-roots"
+import { agent_search, agent_search_result } from "../../pipelines/lib/host/tools"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+
+pipeline test_identifier_search_skips_empty_alias_fields(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "code_index", method: "stats", result: {indexed_files: 1}},
+      {capability: "code_index", method: "word_get", result: [], when: {word: "MissingSymbol"}},
+    ],
+    { _ ->
+      const control = agent_search(harness, {word: "MissingSymbol", intent: "identifier"})
+      assert(control.contains("No matches"), "word-only control must reach the index")
+      for aliases in [
+        {pattern: "", query: "", word: "MissingSymbol"},
+        {pattern: "", query: "MissingSymbol", word: ""},
+        {pattern: "MissingSymbol", query: "", word: ""},
+      ] {
+        const result = agent_search(harness, aliases + {intent: "identifier"})
+        assert(result == control, "empty aliases must not mask a supplied identifier: ${result}")
+      }
+    },
+  )
+}
+
+fn assert_text_pattern(harness: Harness, aliases: dict, expected: string) {
+  dependency_roots_install_search_double(harness.runtime, {})
+  defer {
+    dependency_roots_install_search_double(harness.runtime, nil)
+  }
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "workspace", method: "search", unregistered_ok: true, result: "src/a:1:hit"}],
+    { _ ->
+      const result = agent_search(harness, aliases + {intent: "text"})
+      assert(result.contains("src/a:1:hit"), "the production text handler must dispatch: ${result}")
+      const calls = harness.testing.calls().filter(
+        { call -> call?.capability == "workspace" && call?.operation == "search" },
+      )
+      assert(len(calls) > 0, "the backend must receive the search")
+      assert(calls[len(calls) - 1]?.params?.pattern == expected, "backend pattern must match")
+    },
+  )
+}
+
+pipeline test_text_search_skips_empty_alias_fields(harness: Harness) {
+  assert_text_pattern(harness, {pattern: "", query: "Needle", word: ""}, "Needle")
+  assert_text_pattern(harness, {pattern: "", query: "", word: "Needle"}, "Needle")
+}
+
+pipeline test_search_alias_precedence_preserves_real_patterns(harness: Harness) {
+  assert_text_pattern(harness, {pattern: "First", query: "Second", word: "Third"}, "First")
+  assert_text_pattern(harness, {pattern: "", query: "Second", word: "Third"}, "Second")
+  assert_text_pattern(harness, {pattern: " ", query: "Second", word: "Third"}, " ")
+}
+
+pipeline test_negated_file_glob_excludes_instead_of_selecting_nothing(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "keep.rs"), "struct Needle;\n")
+      harness.fs.write_text(path_join(dir, "huge.rs"), "fn needle_user(_: Needle) {}\n")
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      const result = with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          to_string(agent_search(harness, {query: "Needle", file_glob: "!huge.rs", intent: "text"}))
+        },
+      )
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      assert(result.contains("keep.rs"), "the other files are still searched: ${result}")
+      assert(!result.contains("huge.rs"), "the negated file is excluded: ${result}")
+    },
+  )
+}
+
+pipeline test_search_rejects_all_empty_aliases(harness: Harness) {
+  for intent in ["text", "identifier"] {
+    const result = agent_search_result(harness, {pattern: "", query: "", word: "", intent: intent})
+    assert(result.status == "rejected", "an empty search must remain rejected")
+  }
+}

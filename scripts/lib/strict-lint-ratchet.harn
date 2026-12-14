@@ -1,0 +1,109 @@
+/**
+ * Per-file ratchet on `harn lint --strict` findings.
+ *
+ * The pre-commit hook used to run `harn lint --strict` outright, which fails a
+ * commit whenever a staged file carries ANY warning. On this repository that is
+ * an absolute gate on files that already carry intrinsic warnings on `main`, so
+ * it cannot be satisfied by the change in front of you: it can only be bypassed.
+ * A gate whose only compliant answer is `--no-verify` teaches the bypass habit
+ * and stops measuring anything.
+ *
+ * This replaces it with a ratchet. A staged file may not raise its strict
+ * WARNING count above the count its committed copy already carries at the
+ * merge-base with the base branch. A file with no committed copy is new and its
+ * budget is zero. A genuine `error[` finding is never ratcheted; it fails on
+ * sight, whatever the baseline holds, because an error means the file does not
+ * lint at all rather than that it lints untidily.
+ *
+ * Blind spot, stated so it is not mistaken for coverage: the ratchet counts
+ * findings, so swapping one warning for a different one at the same count
+ * passes. It bounds the total, not the identity of each finding.
+ */
+import { decode_lint_json } from "std/cli/envelope"
+
+pub type LintCounts = {errors: int, warnings: int}
+
+/** Decode the canonical report and require exactly one measurement per requested path. */
+pub fn lint_counts(
+  output: string,
+  exit_status: int,
+  paths: list<string>,
+) -> dict<string, LintCounts> {
+  if len(paths) == 0 {
+    throw "strict-lint ratchet refuses an empty measurement request"
+  }
+  if exit_status != 0 && exit_status != 1 {
+    throw "strict-lint ratchet could not run harn lint (exit " + to_string(exit_status) + ")"
+  }
+  const decoded = decode_lint_json(output, {exit_status: exit_status})
+  if is_err(decoded) {
+    throw "strict-lint ratchet received an invalid lint report: " + to_string(unwrap_err(decoded))
+  }
+  const report = unwrap(decoded).data
+  if report == nil {
+    throw "strict-lint ratchet received no lint measurements"
+  }
+  let expected: dict<string, bool> = {}
+  for path in paths {
+    const normalized = path_normalize(path)
+    if expected[normalized] ?? false {
+      throw "strict-lint ratchet requested a duplicate path: " + normalized
+    }
+    expected[normalized] = true
+  }
+  let counts: dict<string, LintCounts> = {}
+  for file in report.files {
+    const path = path_normalize(file.path)
+    if !(expected[path] ?? false) || counts[path] != nil {
+      throw "strict-lint ratchet received an unexpected or duplicate measurement: " + path
+    }
+    let errors = 0
+    let warnings = 0
+    for diagnostic in file.diagnostics {
+      if diagnostic.severity == "error" {
+        errors += 1
+      }
+      if diagnostic.severity == "warning" {
+        warnings += 1
+      }
+    }
+    counts[path] = {errors: errors, warnings: warnings}
+  }
+  for path in paths {
+    if counts[path_normalize(path)] == nil {
+      throw "strict-lint ratchet is missing a measurement: " + path
+    }
+  }
+  return counts
+}
+
+/**
+ * Decide one file, given its staged counts and the baseline warning count its
+ * committed copy carries. `baseline_warnings` is zero for a file `main` does
+ * not have, which is what makes a new file start at zero.
+ *
+ * Returns an empty string when the file passes, and the operator-facing reason
+ * when it does not.
+ */
+pub fn ratchet_refusal(
+  path: string,
+  staged_errors: int,
+  staged_warnings: int,
+  baseline_warnings: int,
+) -> string {
+  if staged_errors > 0 {
+    return path
+      + ": "
+      + to_string(staged_errors)
+      + " lint error(s). Errors are never ratcheted; fix them."
+  }
+  if staged_warnings > baseline_warnings {
+    return path
+      + ": "
+      + to_string(staged_warnings)
+      + " strict warning(s), up from "
+      + to_string(baseline_warnings)
+      + " on the base branch. A staged file may not raise its own count."
+  }
+  return ""
+}

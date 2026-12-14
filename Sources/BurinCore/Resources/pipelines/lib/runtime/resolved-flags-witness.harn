@@ -1,0 +1,51 @@
+import { agent_emit_event } from "std/agent/state"
+import {
+  FlagVariantMap,
+  ResolvedFlagsWitness,
+  flag_arming_receipt,
+  requested_overlay_flag_map,
+  requested_overlay_flag_status,
+  resolved_overlay_flag_map,
+} from "../host/feature-flags"
+import { host_set_resolved_flags } from "../host/runtime"
+
+pub type ResolvedFlagsWitnessInput = {session_id: string, profile: dict}
+
+/**
+ * Project the profile resolver's reached decision into the eval witness.
+ *
+ * The profile name and capability class are one atomic observation. A caller
+ * that supplies a profile name without the class that selected it gets no
+ * profile metadata, so a partial read can never masquerade as a reached policy
+ * decision. Existing resolved feature variants survive unchanged.
+ */
+pub fn resolved_flags_with_agent_context_profile(
+  flags: FlagVariantMap,
+  profile: dict = {},
+) -> ResolvedFlagsWitness {
+  const capability_class = to_string(profile?.capability_class ?? "").trim()
+  const resolved_profile = to_string(profile?.id ?? "").trim()
+  if !capability_class || !resolved_profile {
+    return flags
+  }
+  return flags
+    + {capability_class: capability_class, resolved_profile: resolved_profile}
+}
+
+/** Emit one resolved map through both receipt and headless evidence channels. */
+pub fn emit_resolved_flags_witness(
+  harness: Harness,
+  input: ResolvedFlagsWitnessInput,
+) -> ResolvedFlagsWitness {
+  const requested = requested_overlay_flag_map(harness.env)
+  const resolved = resolved_overlay_flag_map(harness)
+  const witness = resolved_flags_with_agent_context_profile(resolved, input.profile)
+  const _ = agent_emit_event(
+    harness.agent,
+    input.session_id,
+    "typed_checkpoint",
+    flag_arming_receipt(requested, witness, requested_overlay_flag_status(harness.env)),
+  )
+  const _ = host_set_resolved_flags(harness.runtime, witness)
+  return witness
+}

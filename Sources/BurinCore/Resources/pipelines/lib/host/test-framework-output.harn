@@ -1,0 +1,68 @@
+import {
+  FrameworkParseResult,
+  framework_parse_output,
+  framework_parser_catalog,
+} from "../lang/catalog"
+import { lookup_test_framework_for_command } from "../lang/test-command-catalog"
+
+/** True when a normalized framework result reports at least one terminal test outcome. */
+pub fn framework_result_has_execution(result: FrameworkParseResult) -> bool {
+  return result.total > 0 || result.passed > 0 || result.failed > 0 || result.skipped > 0
+    || result.errors
+      > 0
+}
+
+/** Parse all catalogued frameworks, retaining zero only when no parser reports execution. */
+pub fn preferred_framework_output(
+  harness: Harness,
+  content: string,
+  exit_code: int = 0,
+) -> FrameworkParseResult? {
+  let zero_result: FrameworkParseResult? = nil
+  for framework in framework_parser_catalog(harness) {
+    const parsed = framework_parse_output(harness, framework?.name ?? "", content, exit_code)
+    guard parsed else {
+      continue
+    }
+    if framework_result_has_execution(parsed) {
+      return parsed
+    }
+    zero_result = zero_result ?? parsed
+  }
+  return zero_result
+}
+
+/** Parse output with the one framework selected by command provenance. */
+pub fn scoped_framework_output(
+  harness: Harness,
+  framework: dict,
+  content: string,
+  exit_code: int = 0,
+) -> FrameworkParseResult? {
+  const name = framework?.name ?? ""
+  const parser = framework?.parser_key ?? ""
+  guard name || parser else {
+    return nil
+  }
+  const named = framework_parse_output(harness, name, content, exit_code)
+  if named || !parser || parser == name {
+    return named
+  }
+  return framework_parse_output(harness, parser, content, exit_code)
+}
+
+/**
+ * Parse with command-selected framework semantics, aggregating only when no command row resolves.
+ */
+pub fn framework_output_for_command(
+  harness: Harness,
+  command: string,
+  content: string,
+  exit_code: int = 0,
+) -> FrameworkParseResult? {
+  const framework = lookup_test_framework_for_command(harness, command)
+  if framework {
+    return scoped_framework_output(harness, framework, content, exit_code)
+  }
+  return preferred_framework_output(harness, content, exit_code)
+}

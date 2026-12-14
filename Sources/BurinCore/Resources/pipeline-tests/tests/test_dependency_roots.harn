@@ -1,0 +1,304 @@
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+// tests/test_dependency_roots.harn
+//
+// L1 unit coverage for the dependency-roots grounding resolver
+// (lib/grounding/dependency-roots.harn) and its look_not_found wiring.
+//
+// The resolver is the root-cause fix for "model hallucinates a library API":
+// look/search/the code index are project-root scoped, so an SDK symbol that
+// lives OUTSIDE the workspace is invisible and gets guessed. These tests pin:
+//   1. dependency_roots parses real toolchain output into existence-checked,
+//      deduped, capped absolute roots (toolchain shell-outs are stubbed).
+//   2. dependency_roots returns [] when the toolchain is absent (never throws).
+//   3. look_not_found surfaces a real dep-root symbol as a "did you mean"
+//      pointer INSTEAD of the "do not fabricate" guardrail.
+import {
+  dependency_root_deriver_catalog,
+  dependency_root_derivers_resource_path,
+  dependency_root_symbol_hint,
+  dependency_roots,
+  dependency_roots_install_symbol_hint_double,
+  dependency_roots_install_test_doubles,
+  dependency_roots_reset_cache,
+} from "../../pipelines/lib/grounding/dependency-roots"
+import { look_not_found } from "../../pipelines/lib/host/look"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+
+pipeline test_deriver_catalog_loads_core_ecosystems(harness: Harness) {
+  const rows = dependency_root_deriver_catalog(harness)
+  assert(
+    len(rows) >= 10,
+    "dependency root catalog ${dependency_root_derivers_resource_path()} must load; got ${len(rows)} rows",
+  )
+  const ids = rows.map({ row -> row?.id ?? "" }).to_list()
+  for id in [
+    "swift",
+    "cargo",
+    "go",
+    "uv",
+    "poetry",
+    "pip",
+    "pnpm",
+    "yarn",
+    "npm",
+    "gradle",
+    "maven",
+  ] {
+    assert(ids.contains(id), "dependency root catalog must contain ${id}; ids=${ids}")
+  }
+}
+
+/** Clear all installed test doubles + the per-project memo for `root`. */
+fn reset_doubles(runtime: HarnessRuntime, root: string) -> nil {
+  dependency_roots_install_test_doubles(runtime, nil, nil)
+  dependency_roots_install_symbol_hint_double(runtime, nil)
+  dependency_roots_reset_cache(runtime, root)
+  return nil
+}
+
+/**
+ * Host-capability mocks so the resolver's existence checks
+ * (host_file_exists / host_is_dir → host_resolve_workspace_path →
+ * host_project_root) resolve against the temp dir instead of throwing in the
+ * bare test VM.
+ */
+fn project_mocks(root: string) -> list<CapabilityFixture> {
+  return [{capability: "workspace", method: "project_root", result: root}]
+}
+
+/**
+ * A Swift project resolves the active SDK (from `xcrun --show-sdk-path`) plus
+ * `.build/checkouts`. Only EXISTING absolute dirs survive — here the SDK dir and
+ * the checkouts dir are created, a bogus SDKROOT is dropped by existence-check.
+ */
+pipeline test_swift_roots_parsed_and_existence_checked(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: project_mocks(dir)},
+        { _ ->
+          const sdk = path_join(dir, "MacOSX.sdk")
+          harness.fs.mkdir(sdk)
+          harness.fs.mkdir(path_join(dir, ".build/checkouts"))
+          harness.fs.write_text(path_join(dir, "Package.swift"), "// swift-tools-version: 6.0\n")
+          reset_doubles(harness.runtime, dir)
+          dependency_roots_install_test_doubles(
+            harness.runtime,
+            {"xcrun --show-sdk-path": sdk},
+            {SDKROOT: path_join(dir, "does-not-exist.sdk")},
+          )
+          const roots = dependency_roots(harness, dir)
+          assert(roots.contains(sdk), "xcrun SDK path must be surfaced; got ${roots}")
+          assert(
+            roots.contains(path_join(dir, ".build/checkouts")),
+            "SwiftPM checkouts must be surfaced; got ${roots}",
+          )
+          assert(
+            !roots.contains(path_join(dir, "does-not-exist.sdk")),
+            "a non-existent SDKROOT must be dropped; got ${roots}",
+          )
+          reset_doubles(harness.runtime, dir)
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+// Manifest so intent_detect_ecosystem returns "swift".
+// Bogus SDKROOT is dropped (does not exist); xcrun SDK is kept.
+/**
+ * When the toolchain is absent (the command-output double has no entry for the
+ * tool), the deriver contributes nothing and dependency_roots returns [] — it
+ * never throws.
+ */
+pipeline test_absent_toolchain_returns_empty(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: project_mocks(dir)},
+        { _ ->
+          harness.fs.write_text(path_join(dir, "go.mod"), "module example.com/x\n")
+          reset_doubles(harness.runtime, dir)
+          dependency_roots_install_test_doubles(harness.runtime, {}, {})
+          const roots = dependency_roots(harness, dir)
+          assert(len(roots) == 0, "absent go toolchain must yield no roots; got ${roots}")
+          reset_doubles(harness.runtime, dir)
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+// Empty command map → every `go env ...` resolves to "" (missing tool).
+/** Go roots come from command rules, including suffixing GOROOT -> GOROOT/src. */
+pipeline test_go_command_roots_and_suffix(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: project_mocks(dir)},
+        { _ ->
+          harness.fs.write_text(path_join(dir, "go.mod"), "module example.com/x\n")
+          const modcache = path_join(dir, "gomodcache")
+          const goroot = path_join(dir, "goroot")
+          const goroot_src = path_join(goroot, "src")
+          harness.fs.mkdir(modcache)
+          harness.fs.mkdir(goroot)
+          harness.fs.mkdir(goroot_src)
+          reset_doubles(harness.runtime, dir)
+          dependency_roots_install_test_doubles(
+            harness.runtime,
+            {"go env GOMODCACHE": modcache, "go env GOROOT": goroot},
+            {},
+          )
+          const roots = dependency_roots(harness, dir)
+          assert(roots.contains(modcache), "GOMODCACHE root must be surfaced; got ${roots}")
+          assert(roots.contains(goroot_src), "GOROOT/src root must be surfaced; got ${roots}")
+          reset_doubles(harness.runtime, dir)
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * Node rows use firstNonempty: command output wins, but blank output falls back to node_modules.
+ */
+pipeline test_node_first_nonempty_project_path_fallback(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: project_mocks(dir)},
+        { _ ->
+          harness.fs.write_text(path_join(dir, "yarn.lock"), "# yarn lock\n")
+          const modules = path_join(dir, "node_modules")
+          harness.fs.mkdir(modules)
+          reset_doubles(harness.runtime, dir)
+          dependency_roots_install_test_doubles(harness.runtime, {}, {})
+          const roots = dependency_roots(harness, dir)
+          assert(
+            roots == [modules],
+            "blank npm root command must fall back to project node_modules only; got ${roots}",
+          )
+          reset_doubles(harness.runtime, dir)
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/** A project with no recognized manifest has an unknown ecosystem → no roots. */
+pipeline test_unknown_ecosystem_returns_empty(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: project_mocks(dir)},
+        { _ ->
+          reset_doubles(harness.runtime, dir)
+          dependency_roots_install_test_doubles(harness.runtime, {}, {})
+          const roots = dependency_roots(harness, dir)
+          assert(len(roots) == 0, "unknown ecosystem must yield no roots; got ${roots}")
+          reset_doubles(harness.runtime, dir)
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * look_not_found: when a symbol is missing from the workspace index but EXISTS
+ * in a dependency / SDK root, surface it as a concrete pointer and SUPPRESS the
+ * "do not fabricate" guardrail. This is the IOKit case: the model searches
+ * `kIOPSTimeToFullChargeKey`, it isn't in the project, but it lives in
+ * IOPSKeys.h — the agent must be told the real symbol, not warned off creating
+ * it.
+ */
+pipeline test_look_not_found_surfaces_dependency_symbol(harness: Harness) {
+  dependency_roots_install_symbol_hint_double(
+    harness.runtime,
+    {
+      kIOPSTimeToFullChargeKey:
+        "/SDK/usr/include/IOKit/ps/IOPSKeys.h:142: #define kIOPSTimeToFullChargeKey \"Time to Full Charge\"",
+    },
+  )
+  const out = look_not_found(
+    harness,
+    "kIOPSTimeToFullChargeKey",
+    "kiopstimetofullchargekey",
+    [],
+    "",
+    "",
+  )
+  dependency_roots_install_symbol_hint_double(harness.runtime, nil)
+  assert(
+    out.contains("IOPSKeys.h"),
+    "the real dependency symbol location must be surfaced; got: ${out}",
+  )
+  assert(
+    out.contains("read-only dependency"),
+    "the dep-root hint framing must be used; got: ${out}",
+  )
+  assert(
+    !out.contains("does not exist in the local codebase"),
+    "the fabricate guardrail must be SUPPRESSED when the symbol exists in a dep root; got: ${out}",
+  )
+}
+
+/**
+ * look_not_found: with NO dep-root match the original "do not fabricate"
+ * guardrail still fires (no regression for the genuine-miss case).
+ */
+pipeline test_look_not_found_keeps_guardrail_without_dep_hit(harness: Harness) {
+  // Build the query by concatenation so the literal identifier never appears in
+  // this source file (otherwise look_not_found's workspace text-search would
+  // find it and take the has-text-evidence branch, masking the assertion).
+  const query = "Zq" + "WxNonexistent" + "SymbolMarker"
+  dependency_roots_install_symbol_hint_double(harness.runtime, {})
+  const out = look_not_found(harness, query, query.lower(), [], "", "")
+  dependency_roots_install_symbol_hint_double(harness.runtime, nil)
+  assert(
+    !out.contains("read-only dependency"),
+    "with no dep hit the dep-root pointer must NOT appear; got: ${out}",
+  )
+  assert(
+    out.contains("does not exist in the local codebase"),
+    "a genuine miss with no dep hit must keep the fabricate guardrail; got: ${out}",
+  )
+}
+
+/**
+ * dependency_root_symbol_hint returns the canned reference under the test
+ * double, exercising the seam look_not_found relies on.
+ */
+pipeline test_symbol_hint_double(harness: Harness) {
+  dependency_roots_install_symbol_hint_double(harness.runtime, {Foo: "/dep/foo.h:1: struct Foo"})
+  const hit = dependency_root_symbol_hint(harness, "Foo")
+  const miss = dependency_root_symbol_hint(harness, "Bar")
+  dependency_roots_install_symbol_hint_double(harness.runtime, nil)
+  assert(hit == "/dep/foo.h:1: struct Foo", "hint double must return the canned ref; got: ${hit}")
+  assert(miss == "", "an unmatched symbol must return empty; got: ${miss}")
+}

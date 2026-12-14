@@ -1,0 +1,274 @@
+import { parse_args } from "std/cli"
+import { write_json } from "std/fs"
+import { read_json_or } from "./json-object"
+import { api_call } from "harn-github-connector/default"
+
+const DEFAULT_REQUIRED_CHECK = "CI status"
+
+const HUMAN_BYPASS_ACTOR_TYPES = ["OrganizationAdmin", "RepositoryRole", "Team", "User"]
+
+const arg_spec = [
+  {kind: "option", name: "repo", flags: ["--repo"], default: nil},
+  {
+    kind: "option",
+    name: "requiredCheck",
+    flags: ["--required-check"],
+    default: DEFAULT_REQUIRED_CHECK,
+  },
+  {kind: "option", name: "fixture", flags: ["--fixture"], default: nil},
+  {kind: "option", name: "jsonOut", flags: ["--json-out"], default: nil},
+  {kind: "flag", name: "allowUnavailable", flags: ["--allow-unavailable"]},
+  {kind: "flag", name: "help", flags: ["--help", "-h"]},
+]
+
+pub fn usage() -> string {
+  return join(
+    [
+      "Usage: run-github-ruleset-audit.harn [options]",
+      "",
+      "Fail closed when default-branch aggregate CI protection or bypass policy drifts.",
+      "",
+      "Options:",
+      "  --repo <owner/repo>          Repository to inspect (default: $GITHUB_REPOSITORY)",
+      "  --required-check <name>      Required aggregate check (default: CI status)",
+      "  --fixture <path>             Audit a JSON fixture instead of the live GitHub API",
+      "  --json-out <path>            Write the typed audit result as JSON",
+      "  --allow-unavailable          Emit an inconclusive artifact when live GitHub authority is unavailable",
+      "  -h, --help                   Show this help",
+    ],
+    "\n",
+  )
+    + "\n"
+}
+
+/**
+ * `default_repo` is the ambient repository (GITHUB_REPOSITORY); `--repo`
+ * overrides it. Only a live audit reads a repository; a fixture names none.
+ */
+pub fn parse_options(args: list, default_repo: string = "") -> dict {
+  const parsed = parse_args(args, arg_spec)
+  const repo = to_string(parsed?.repo ?? default_repo).trim()
+  require repo != "" || parsed?.fixture != nil || (parsed?.help ?? false),
+    "--repo <owner/repo> or GITHUB_REPOSITORY is required for a live audit"
+  return {
+    repo: repo,
+    requiredCheck: to_string(parsed?.requiredCheck ?? DEFAULT_REQUIRED_CHECK).trim(),
+    fixture: parsed?.fixture,
+    jsonOut: parsed?.jsonOut,
+    allowUnavailable: parsed?.allowUnavailable ?? false,
+    help: parsed?.help ?? false,
+  }
+}
+
+fn string_list(value: any) -> list {
+  if type_of(value) != "list" {
+    return []
+  }
+  let out = []
+  for item in value {
+    if type_of(item) == "string" {
+      out = out + [item]
+    }
+  }
+  return out
+}
+
+fn targets_default_branch(ruleset: dict, default_branch: string) -> bool {
+  const ref_name = ruleset?.conditions?.ref_name
+  if type_of(ref_name) != "dict" {
+    return true
+  }
+  const includes = string_list(ref_name?.include)
+  const excludes = string_list(ref_name?.exclude)
+  const full_ref = "refs/heads/" + default_branch
+  if excludes.contains("~DEFAULT_BRANCH") || excludes.contains(default_branch)
+    || excludes.contains(full_ref) {
+    return false
+  }
+  if len(includes) == 0 {
+    return true
+  }
+  return includes.contains("~ALL")
+    || includes.contains("~DEFAULT_BRANCH")
+    || includes.contains(default_branch)
+    || includes.contains(full_ref)
+}
+
+fn required_checks(ruleset: dict) -> list {
+  let out = []
+  const rules = if type_of(ruleset?.rules) == "list" {
+    ruleset.rules
+  } else {
+    []
+  }
+  for rule in rules {
+    if rule?.type != "required_status_checks" {
+      continue
+    }
+    const rows = if type_of(rule?.parameters?.required_status_checks) == "list" {
+      rule.parameters.required_status_checks
+    } else {
+      []
+    }
+    for row in rows {
+      const context = to_string(row?.context ?? "").trim()
+      if context != "" {
+        out = out + [context]
+      }
+    }
+  }
+  return out
+}
+
+/** Audit already-decoded GitHub ruleset details. */
+pub fn audit_rulesets(rulesets: list, default_branch: string, required_check: string) -> dict {
+  let violations = []
+  let protecting_rulesets = []
+  let active_branch_rulesets = 0
+  for ruleset in rulesets {
+    if ruleset?.enforcement != "active" || ruleset?.target != "branch" {
+      continue
+    }
+    active_branch_rulesets = active_branch_rulesets + 1
+    const label = to_string(ruleset?.name ?? ruleset?.id ?? "unnamed ruleset")
+    const bypass_actors = if type_of(ruleset?.bypass_actors) == "list" {
+      ruleset.bypass_actors
+    } else {
+      []
+    }
+    for actor in bypass_actors {
+      const actor_type = to_string(actor?.actor_type ?? "")
+      const bypass_mode = to_string(actor?.bypass_mode ?? "")
+      if bypass_mode == "always" && HUMAN_BYPASS_ACTOR_TYPES.contains(actor_type) {
+        violations = violations
+          + [
+            {
+              code: "unconditional_human_bypass",
+              ruleset: label,
+              actorType: actor_type,
+              actorId: actor?.actor_id,
+            },
+          ]
+      }
+    }
+    if targets_default_branch(ruleset, default_branch)
+      && required_checks(ruleset).contains(required_check) {
+      protecting_rulesets = protecting_rulesets + [label]
+    }
+  }
+  if active_branch_rulesets == 0 {
+    violations = violations + [{code: "no_active_branch_rulesets"}]
+  }
+  if len(protecting_rulesets) == 0 {
+    violations = violations
+      + [{code: "missing_required_aggregate", branch: default_branch, context: required_check}]
+  }
+  return {
+    schemaVersion: "burin-github-ruleset-audit/v1",
+    ok: len(violations) == 0,
+    defaultBranch: default_branch,
+    requiredCheck: required_check,
+    activeBranchRulesetCount: active_branch_rulesets,
+    protectingRulesets: protecting_rulesets,
+    violations: violations,
+  }
+}
+
+/** Build a typed artifact for infrastructure/configuration gaps that prevent a live audit. */
+pub fn audit_unavailable(repo: string, required_check: string, reason: any) -> dict {
+  return {
+    schemaVersion: "burin-github-ruleset-audit/v1",
+    ok: false,
+    inconclusive: true,
+    repo: repo,
+    requiredCheck: required_check,
+    violations: [{code: "ruleset_authority_unavailable", reason: to_string(reason)}],
+  }
+}
+
+/**
+ * Read one GitHub REST path through harn-github-connector's typed api_call.
+ *
+ * Prefer the package facade over std/connectors/github here: the active
+ * webhook provider module does not export outbound `call`, so
+ * harness.net.connector_call("github", "api_call", ...) fails with
+ * MethodNotFound. The package surface is the same typed owner bump-driver uses.
+ *
+ * Token is passed in request options (not ambient child env). The live path
+ * still requires GH_TOKEN on the Harn process so callers mint authority once.
+ */
+fn gh_json(harness: Harness, path: string, token: string) {
+  const body = api_call(
+    harness,
+    {path: path, method: "GET", options: {token: token, timeout_ms: 30000}},
+  )
+  if is_err(body) {
+    throw "GitHub ruleset audit requires authenticated ruleset-read authority: "
+      + json_stringify(unwrap_err(body))
+  }
+  return unwrap(body)
+}
+
+fn live_input(harness: Harness, repo: string) -> dict {
+  // Named separately from the API failure above: an absent token is a wiring
+  // fault in the caller, not an authority the API declined to grant.
+  const token = to_string(harness.env.get("GH_TOKEN") ?? "").trim()
+  if token == "" {
+    throw "GitHub ruleset audit requires GH_TOKEN in the environment of the "
+      + "harn process; none was set"
+  }
+  const repository = gh_json(harness, "/repos/" + repo, token)
+  const default_branch = to_string(repository?.default_branch ?? "").trim()
+  if default_branch == "" {
+    throw "GitHub repository response omitted default_branch for " + repo
+  }
+  const summaries = gh_json(harness, "/repos/" + repo + "/rulesets?includes_parents=true", token)
+  if type_of(summaries) != "list" {
+    throw "GitHub ruleset list response was not a list for " + repo
+  }
+  let details = []
+  for summary in summaries {
+    if summary?.enforcement == "active" && summary?.target == "branch" {
+      const id = to_string(summary?.id ?? "").trim()
+      if id == "" {
+        throw "GitHub ruleset list returned an active branch ruleset without an id"
+      }
+      details = details
+        + [gh_json(harness, "/repos/" + repo + "/rulesets/" + id, token)]
+    }
+  }
+  return {defaultBranch: default_branch, rulesets: details}
+}
+
+pub fn run_audit(harness: Harness, options: dict) -> dict {
+  const input = if options?.fixture != nil {
+    read_json_or(harness.fs, to_string(options.fixture), nil)
+  } else {
+    const live = try {
+      live_input(harness, options.repo)
+    }
+    if is_ok(live) {
+      unwrap(live)
+    } else if options?.allowUnavailable ?? false {
+      const result = audit_unavailable(options.repo, options.requiredCheck, unwrap_err(live))
+      if options?.jsonOut != nil {
+        write_json(harness.fs, to_string(options.jsonOut), result)
+      }
+      return result
+    } else {
+      throw unwrap_err(live)
+    }
+  }
+  if type_of(input) != "dict" || type_of(input?.rulesets) != "list" {
+    throw "ruleset audit input must contain {defaultBranch, rulesets[]}"
+  }
+  const default_branch = to_string(input?.defaultBranch ?? "").trim()
+  if default_branch == "" {
+    throw "ruleset audit input omitted defaultBranch"
+  }
+  const result = audit_rulesets(input.rulesets, default_branch, options.requiredCheck)
+  if options?.jsonOut != nil {
+    write_json(harness.fs, to_string(options.jsonOut), result)
+  }
+  return result
+}

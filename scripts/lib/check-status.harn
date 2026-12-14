@@ -1,0 +1,33 @@
+/**
+ * Whether a check could judge at all, kept separate from its verdict.
+ *
+ * A check with no basis to judge — the root it inspects does not exist, the
+ * window it summarizes held no rows, the caller named no targets — is neither a
+ * pass nor a failure. Reporting it as a failure makes it indistinguishable from
+ * a real one, and an alarm that can never clear is one operators learn to
+ * ignore. Reporting it as a pass is worse: it reads as "I looked and found
+ * nothing wrong" when the truth is "I looked at nothing".
+ *
+ * `ok` answers "is there something to act on?", so a not-applicable check is
+ * `ok`; `checkStatus` carries the distinction so nothing mistakes it for a
+ * verified pass. It is spelled apart from any `status` a check already reports
+ * about its own subject.
+ */
+pub type CheckStatus = "ok" | "attention" | "not_applicable"
+
+/** The verdict of a check that had a basis to judge, or `not_applicable`. */
+pub fn check_status(ok: bool, applicable: bool = true) -> CheckStatus {
+  if !applicable {
+    return "not_applicable"
+  }
+  return if ok {
+    "ok"
+  } else {
+    "attention"
+  }
+}
+
+/** A check that could not judge, carrying why and any detail it did gather. */
+pub fn check_not_applicable(reason: string, detail: dict = {}) -> dict {
+  return {ok: true, reason: reason} + detail + {checkStatus: "not_applicable"}
+}

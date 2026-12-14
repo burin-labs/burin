@@ -1,0 +1,79 @@
+import { NOTEBOOK_DRAWING_CALL_ROLE, with_call_role } from "../lib/runtime/call-roles"
+import {
+  sanitize_model_route_options,
+  selected_model_override,
+} from "../lib/runtime/model-selection"
+import { pipeline_input, pipeline_result, prepare_one_shot } from "../lib/runtime/one-shot"
+
+type Point = {x: float, y: float}
+
+type Rect = {x: float, y: float, width: float, height: float}
+
+type Shape = {id: string, kind: string, bounds: Rect, strokeIDs: list<string>}
+
+type Connector = {
+  id: string,
+  fromShapeID: string?,
+  toShapeID: string?,
+  points: list<Point>,
+  arrowheadAtStart: bool,
+  arrowheadAtEnd: bool,
+  strokeIDs: list<string>,
+}
+
+type Label = {
+  text: string,
+  bounds: Rect,
+  shapeID: string?,
+  connectorID: string?,
+  strokeIDs: list<string>,
+}
+
+type Drawing = {
+  summary: string,
+  diagram: {
+    shapes: list<Shape>,
+    connectors: list<Connector>,
+    labels: list<Label>,
+    unrecognizedStrokeIDs: list<string>,
+  },
+}
+
+/** Read-only visual interpretation; no agent tools or mutation capability. */
+pub fn notebook_draw(harness: Harness, input: dict) -> dict {
+  const system = harness.fs.render_prompt("@prompts/companion/notebook.harn.prompt", {})
+  const text = json_stringify({request: input?.request ?? {}, facts: input?.facts})
+  const content = [{type: "text", text: text}] + (input?.images ?? [])
+  const options: any = sanitize_model_route_options(
+    harness.llm,
+    with_call_role(
+      selected_model_override(harness.env) + (input?.route ?? {})
+        + {
+          messages: [{role: "user", content: content}],
+          output: {
+            schema: schema_to_json_schema(schema_of(Drawing)),
+            strict: true,
+            validation: "error",
+          },
+          max_tokens: 2400,
+          stream: false,
+          tools: nil,
+          timeout_ms: 30000,
+          budget: {max_cost_usd: 0.25},
+        },
+      NOTEBOOK_DRAWING_CALL_ROLE,
+    ),
+  )
+  const result = harness.llm.call("", system, options)
+  return {drawing: result.data, model: result.model, costUSD: result.usage.cost_usd}
+}
+
+pipeline default(harness: Harness) {
+  const _ = prepare_one_shot(harness)
+  const input: dict = pipeline_input(harness.env) ?? {}
+  guard input?.request != nil else {
+    pipeline_result(harness, "")
+    return
+  }
+  pipeline_result(harness, json_stringify(notebook_draw(harness, input)))
+}

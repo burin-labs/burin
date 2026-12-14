@@ -1,0 +1,267 @@
+import { EvidenceItem, evidence_item_from_persisted_value } from "./evidence"
+import { as_dict, as_list } from "coerce"
+
+/** Closed route selected by task classification. */
+pub struct TaskRoute {
+  tier: string
+  task_type: string
+  explicit_test_request: bool
+  rationale: string
+}
+
+/** One concrete file mutation inferred from the task or plan. */
+pub struct TaskOperation {
+  operation_kind: string
+  file: string
+  language: string
+  spec: string
+}
+
+/** One path projected with existence and role facts during intake. */
+pub struct TaskPathItem {
+  path: string
+  exists: bool
+  role: string
+  language: string
+  is_test: bool
+}
+
+/** Fully normalized task-intake facts consumed by execution policy. */
+pub struct TaskIntake {
+  classification: TaskRoute
+  classification_mode: string
+  task_type: string
+  tier: string
+  explicit_operations: list<TaskOperation>
+  operations: list<TaskOperation>
+  referenced_paths: list<string>
+  verification_artifact_paths: list<string>
+  effective_paths: list<string>
+  path_items: list<TaskPathItem>
+  test_paths: list<string>
+  source_paths: list<string>
+  has_test_targets: bool
+  has_source_targets: bool
+  target_role: string
+  test_output_requested: bool
+  ambiguity_flags: list<string>
+}
+
+/** Lane and execution policy derived from task intake. */
+pub struct LaneContract {
+  tier: string
+  task_type: string
+  read_only: bool
+  known_paths: list<string>
+  create_paths: list<string>
+  edit_paths: list<string>
+  target_role: string
+  output_role: string
+  has_test_targets: bool
+  has_source_targets: bool
+  test_paths: list<string>
+  source_paths: list<string>
+  required_output_paths: list<string>
+  lane: string
+  execution_mode: string
+  verify_owner: string
+  first_phase: string
+  first_action_class: string
+  discovery_required: bool
+  clarification_allowed: bool
+  clarification_preferred: bool
+  max_discovery_steps_before_write: int
+  post_write_phase: string
+  verification_scope: string
+  has_test_creates: bool
+  tool_paradigm: string
+  reason: string
+  allowed_escalations: list<string>
+  allowed_de_escalations: list<string>
+  expected_lane: string
+  expected_stages: list<string>
+  allows_repair: bool
+  ask_user_pending: bool
+  no_run: bool
+  multi_file: bool
+  min_edit_paths: int
+}
+
+/** Fully materialized execution frame shared by prompt, tool, and workflow layers. */
+pub struct ExecutionFrame {
+  input: dict<string, unknown>
+  classification: TaskRoute
+  classification_mode: string
+  task_type: string
+  complexity: string
+  evidence: list<EvidenceItem>
+  verify_command: string
+  intake: TaskIntake
+  contract: LaneContract
+  paths: list<string>
+  lane: string
+  output_role: string
+  read_only: bool
+  execution_mode: string
+  workflow_owns_verification: bool
+}
+
+fn execution_string_list(value: unknown) -> list<string> {
+  let normalized: list<string> = []
+  for item in as_list(value) {
+    if type_of(item) == "string" {
+      normalized = normalized + [item]
+    }
+  }
+  return normalized
+}
+
+fn execution_shape(value: unknown) -> any {
+  const kind = type_of(value)
+  if kind == "dict" || kind == "struct" {
+    return value
+  }
+  return {}
+}
+
+/** Normalize legacy and current task-route payloads at the execution owner. */
+pub fn task_route_from_value(value: unknown) -> TaskRoute {
+  const raw = execution_shape(value)
+  return TaskRoute {
+    tier: to_string(raw?.tier ?? "standard"),
+    task_type: to_string(raw?.type ?? raw?.task_type ?? raw?.taskType ?? "unknown"),
+    explicit_test_request: raw?.explicit_test_request ?? raw?.explicitTestRequest ?? false,
+    rationale: to_string(raw?.rationale ?? ""),
+  }
+}
+
+/** Normalize one task operation. */
+pub fn task_operation_from_value(value: unknown) -> TaskOperation {
+  const raw = execution_shape(value)
+  return TaskOperation {
+    operation_kind: to_string(raw?.type ?? raw?.operation_kind ?? ""),
+    file: to_string(raw?.file ?? ""),
+    language: to_string(raw?.language ?? ""),
+    spec: to_string(raw?.spec ?? ""),
+  }
+}
+
+fn task_operations_from_value(value: unknown) -> list<TaskOperation> {
+  let normalized: list<TaskOperation> = []
+  for item in as_list(value) {
+    normalized = normalized + [task_operation_from_value(item)]
+  }
+  return normalized
+}
+
+fn task_path_items_from_value(value: unknown) -> list<TaskPathItem> {
+  let normalized: list<TaskPathItem> = []
+  for item in as_list(value) {
+    const raw = execution_shape(item)
+    normalized = normalized
+      + [
+        TaskPathItem {
+          path: to_string(raw?.path ?? ""),
+          exists: raw?.exists ?? false,
+          role: to_string(raw?.role ?? "unknown"),
+          language: to_string(raw?.language ?? ""),
+          is_test: raw?.is_test ?? false,
+        },
+      ]
+  }
+  return normalized
+}
+
+/** Normalize task intake exactly once before execution policy consumes it. */
+pub fn task_intake_from_value(value: unknown) -> TaskIntake {
+  const raw = execution_shape(value)
+  const classification = task_route_from_value(raw?.classification)
+  return TaskIntake {
+    classification: classification,
+    classification_mode: to_string(raw?.classification_mode ?? "unknown"),
+    task_type: to_string(raw?.task_type ?? classification.task_type),
+    tier: to_string(raw?.tier ?? classification.tier),
+    explicit_operations: task_operations_from_value(raw?.explicit_operations),
+    operations: task_operations_from_value(raw?.operations),
+    referenced_paths: execution_string_list(raw?.referenced_paths),
+    verification_artifact_paths: execution_string_list(raw?.verification_artifact_paths),
+    effective_paths: execution_string_list(raw?.effective_paths),
+    path_items: task_path_items_from_value(raw?.path_items),
+    test_paths: execution_string_list(raw?.test_paths),
+    source_paths: execution_string_list(raw?.source_paths),
+    has_test_targets: raw?.has_test_targets ?? false,
+    has_source_targets: raw?.has_source_targets ?? false,
+    target_role: to_string(raw?.target_role ?? "unknown"),
+    test_output_requested: raw?.test_output_requested ?? false,
+    ambiguity_flags: execution_string_list(raw?.ambiguity_flags),
+  }
+}
+
+/** Coerce a host/dict lane payload into the typed lane contract. */
+pub fn lane_contract_from_value(raw: dict) -> LaneContract {
+  const execution_mode = to_string(raw?.execution_mode ?? "discover_then_write")
+  return LaneContract {
+    tier: to_string(raw?.tier ?? "standard"),
+    task_type: to_string(raw?.task_type ?? "unknown"),
+    read_only: raw?.read_only ?? (execution_mode == "read_only"),
+    known_paths: execution_string_list(raw?.known_paths),
+    create_paths: execution_string_list(raw?.create_paths),
+    edit_paths: execution_string_list(raw?.edit_paths),
+    target_role: to_string(raw?.target_role ?? "unknown"),
+    output_role: to_string(raw?.output_role ?? raw?.target_role ?? "unknown"),
+    has_test_targets: raw?.has_test_targets ?? false,
+    has_source_targets: raw?.has_source_targets ?? false,
+    test_paths: execution_string_list(raw?.test_paths),
+    source_paths: execution_string_list(raw?.source_paths),
+    required_output_paths: execution_string_list(raw?.required_output_paths),
+    lane: to_string(raw?.lane ?? "bounded_discovery"),
+    execution_mode: execution_mode,
+    verify_owner: to_string(raw?.verify_owner ?? "agent"),
+    first_phase: to_string(raw?.first_phase ?? "ground"),
+    first_action_class: to_string(raw?.first_action_class ?? "read_or_search"),
+    discovery_required: raw?.discovery_required ?? true,
+    clarification_allowed: raw?.clarification_allowed ?? false,
+    clarification_preferred: raw?.clarification_preferred ?? false,
+    max_discovery_steps_before_write: to_int(raw?.max_discovery_steps_before_write) ?? 0,
+    post_write_phase: to_string(raw?.post_write_phase ?? "verify"),
+    verification_scope: to_string(raw?.verification_scope ?? ""),
+    has_test_creates: raw?.has_test_creates ?? false,
+    tool_paradigm: to_string(raw?.tool_paradigm ?? "text"),
+    reason: to_string(raw?.reason ?? ""),
+    allowed_escalations: execution_string_list(raw?.allowed_escalations),
+    allowed_de_escalations: execution_string_list(raw?.allowed_de_escalations),
+    expected_lane: to_string(raw?.expected_lane ?? ""),
+    expected_stages: execution_string_list(raw?.expected_stages),
+    allows_repair: raw?.allows_repair ?? true,
+    ask_user_pending: raw?.ask_user_pending ?? false,
+    no_run: raw?.no_run ?? false,
+    multi_file: raw?.multi_file ?? false,
+    min_edit_paths: to_int(raw?.min_edit_paths) ?? 0,
+  }
+}
+
+/** Coerce a host/dict frame payload into the typed execution frame. */
+pub fn execution_frame_from_value(raw: dict) -> ExecutionFrame {
+  const contract = lane_contract_from_value(raw?.contract ?? {})
+  let evidence: list<EvidenceItem> = []
+  for item in as_list(raw?.evidence) {
+    evidence = evidence + [evidence_item_from_persisted_value(item)]
+  }
+  return ExecutionFrame {
+    input: as_dict(raw?.input),
+    classification: task_route_from_value(raw?.classification),
+    classification_mode: to_string(raw?.classification_mode ?? "unknown"),
+    task_type: to_string(raw?.task_type ?? contract.task_type),
+    complexity: to_string(raw?.complexity ?? contract.tier),
+    evidence: evidence,
+    verify_command: to_string(raw?.verify_command ?? ""),
+    intake: task_intake_from_value(raw?.intake),
+    contract: contract,
+    paths: execution_string_list(raw?.paths ?? contract.known_paths),
+    lane: to_string(raw?.lane ?? contract.lane),
+    output_role: to_string(raw?.output_role ?? contract.output_role),
+    read_only: raw?.read_only ?? contract.read_only,
+    execution_mode: to_string(raw?.execution_mode ?? contract.execution_mode),
+    workflow_owns_verification: raw?.workflow_owns_verification ?? false,
+  }
+}

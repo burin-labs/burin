@@ -1,0 +1,28 @@
+// FIXTURE (not live wiring; `.fixture` extension keeps it out of every scan and
+// out of `harn` compilation). Models the goal-judge fail-open smoking gun that
+// #5247 removed: a completion gate that, on a judge error, fabricates a passing
+// verdict. The gate MUST report both a D1 fail-open affordance and a D2
+// positive-verdict-carrying-its-own-failure against this file.
+
+fn fixture_goal_judge_run(goal: dict, session_id: string) -> dict {
+  const envelope = cached_structured_call(fixture_prompt(goal), fixture_schema(), {
+    fail_open_on_error: true,
+    session_id: session_id,
+  })
+  if envelope?.ok ?? false {
+    return {met: envelope?.value?.verdict == "met"}
+  }
+  // The bug: a judge error means the goal COULD NOT be verified, yet this
+  // returns a positive disposition that also declares its own unavailability.
+  return {met: true, fail_open: true, error: "goal_judge_unavailable"}
+}
+
+// A second, D1-only shape: a return marker with no positive disposition beside
+// it (still a fail-open affordance the ratchet must count).
+fn fixture_refine(session_id: string) -> dict {
+  const envelope = cached_structured_call(fixture_prompt2(), fixture_schema2(), {})
+  if envelope?.ok ?? false {
+    return {verdict: "clear"}
+  }
+  return {verdict: "unverifiable-but-clear", fail_open: true}
+}

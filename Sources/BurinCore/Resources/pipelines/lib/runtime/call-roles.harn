@@ -1,0 +1,183 @@
+// lib/runtime/call-roles.harn
+//
+// The purpose of every Burin LLM call that is NOT a main agent turn.
+//
+// Harn carries call purpose as a first-class field: `call_role` on llm_call
+// options, resolved together with `mock_scope` (Harn rejects the two when they
+// disagree — they name the same thing), stamped onto every
+// `provider_call_request` transcript line, and used as the fixture-queue bucket
+// under `--llm-mock`. Harn's own agent loop declares the main turn `agent.main`.
+//
+// Burin declared no role anywhere, so every auxiliary call it makes arrived as
+// the `unattributed` / `default` bucket. That one omission produced two
+// apparently unrelated defects: eval telemetry could not tell a classifier
+// response from agent narration (bc#5565), and an auxiliary call could consume
+// a fixture authored for the main turn (bc#4969). Both are downstream of the
+// missing declaration, not of the counter or the queue.
+//
+// The names live here rather than at the call sites so the stamped role and the
+// fixture scope that serves it read from one list and cannot drift.
+//
+// Namespace
+//   Harn publishes the purposes HARN assigns (`llm_mock_known_scopes()`:
+//   `agent.main`, `agent.input_guardrail`, `agent.scope_classifier`,
+//   `compaction`, `completion.judge`, `step.judge`). Scope strings are open by
+//   contract — Harn's fixture parser only ADVISES on names outside that list —
+//   so Burin's product-specific purposes stay in a `burin.` namespace instead of
+//   being pushed upstream. Enumerating Burin's classifiers inside Harn would
+//   invert ownership: Harn owns reusable orchestration vocabulary, Burin owns
+//   its own product facts.
+/**
+ * The main agent turn, stamped by Harn's agent loop.
+ *
+ * Burin never declares this itself; it is named here so a consumer can test
+ * against the same constant the loop uses instead of a bare string, and so a
+ * reviewer can see which role Burin must never claim for an auxiliary call.
+ */
+pub const AGENT_MAIN_CALL_ROLE: string = "agent.main"
+
+/**
+ * The transcript-summarization call Harn's compaction engine makes when a
+ * compaction runs the `llm` strategy. Harn stamps it; Burin names it here so
+ * eval telemetry can reconcile served summarization calls against the
+ * compaction receipts (bc#7615) instead of matching a bare string. A pipeline
+ * test pins it to the scope Harn actually stamps on a mocked compaction call.
+ */
+pub const COMPACTION_CALL_ROLE: string = "compaction"
+
+/**
+ * Fallback for a structured call whose site declared no purpose.
+ *
+ * Its job is to be WRONG-BUT-SAFE: it keeps an unstamped call out of both
+ * `agent.main` and the shared `default` bucket, so a call site added later and
+ * forgotten degrades to a coarse bucket instead of impersonating agent
+ * narration. A call site that matters should name itself.
+ */
+pub const STRUCTURED_CALL_ROLE: string = "burin.structured"
+
+/** Read-only interpretation and visual replies beside authored notebook ink. */
+pub const NOTEBOOK_DRAWING_CALL_ROLE: string = "burin.notebook.drawing"
+
+/** Classifies what the user's task is asking for (deliverable, workspace writes). */
+pub const TASK_INTENT_CALL_ROLE: string = "burin.classify.task_intent"
+
+/** Scores task difficulty to pick the model lane. */
+pub const TASK_DIFFICULTY_CALL_ROLE: string = "burin.classify.task_difficulty"
+
+/** Plans the context agenda. */
+pub const AGENDA_PLANNER_CALL_ROLE: string = "burin.agenda.planner"
+
+/** Answers an agenda question from assembled context. */
+pub const AGENDA_ANSWER_CALL_ROLE: string = "burin.agenda.answer"
+
+/** Turns repository churn into grounded context facts. */
+pub const CHURN_FACTS_CALL_ROLE: string = "burin.context.churn_facts"
+
+/** Shared context enrichment. */
+pub const ENRICHMENT_CALL_ROLE: string = "burin.context.enrichment"
+
+/** Triages which paths are worth reading as evidence. */
+pub const PATH_EVIDENCE_CALL_ROLE: string = "burin.context.path_evidence"
+
+/** Estimates path metadata for the repo HUD. */
+pub const REPO_HUD_PATH_FACTS_CALL_ROLE: string = "burin.repo_hud.path_facts"
+
+/** Fills file-tree caption gaps after repository material has been checked. */
+pub const FILE_BLURB_CALL_ROLE: string = "burin.file_blurb"
+
+/** Vets a proposed change before it is accepted. */
+pub const CRITIC_VET_CALL_ROLE: string = "burin.critic_vet"
+
+/** Chooses the planner's next action. */
+pub const PLANNER_ACTION_CALL_ROLE: string = "burin.planner.action"
+
+/** Independently checks one exact external action before automatic approval. */
+pub const EXTERNAL_ACTION_REVIEW_CALL_ROLE: string = "burin.external_action_review"
+
+/** Writes the terminal wrap-up. */
+pub const TERMINAL_WRAPUP_CALL_ROLE: string = "burin.terminal_wrapup"
+
+/** Summarizes fetched web content for the `web` tool. */
+pub const WEB_SUMMARIZER_CALL_ROLE: string = "burin.tools.web_summarizer"
+
+/** Scores a trial in evaluator mode. */
+pub const EVALUATOR_CALL_ROLE: string = "burin.evaluator"
+
+/** Summarizes notifications. */
+pub const NOTIFICATION_SUMMARY_CALL_ROLE: string = "burin.notification_summary"
+
+/** Names a session so a person can tell it apart from its siblings. */
+pub const SESSION_TITLE_CALL_ROLE: string = "burin.session_title"
+
+/** Distills pending project memories from a completed transcript. */
+pub const AUTO_MEMORY_HARVEST_CALL_ROLE: string = "burin.memory.auto_harvest"
+
+/** Inline fill-in-the-middle code completion (ghost text). */
+pub const GHOST_TEXT_CALL_ROLE: string = "burin.ghost_text"
+
+/** Composes the one-shot day plan. */
+pub const DAY_PLAN_CALL_ROLE: string = "burin.oneshot.day_plan"
+
+/** Composes the one-shot markdown plan. */
+pub const MARKDOWN_PLAN_CALL_ROLE: string = "burin.oneshot.markdown_plan"
+
+/** Writes the post-run model reflection. */
+pub const REFLECTION_CALL_ROLE: string = "burin.reflection"
+
+/** Extracts generalizable lessons from a reflection. */
+pub const LESSON_EXTRACTION_CALL_ROLE: string = "burin.lesson_extraction"
+
+/** Explains how a finished session ended, from a computed forensics record. */
+pub const FORENSICS_CAUSAL_CHAIN_CALL_ROLE: string = "burin.forensics.causal_chain"
+
+/**
+ * Every role Burin declares, so a test can enumerate them and a fixture author
+ * can discover them, rather than hardcoding a list that goes stale the moment a
+ * role is added. `AGENT_MAIN_CALL_ROLE` is deliberately absent: Harn owns it.
+ */
+pub fn burin_call_roles() -> list<string> {
+  return [
+    STRUCTURED_CALL_ROLE,
+    NOTEBOOK_DRAWING_CALL_ROLE,
+    TASK_INTENT_CALL_ROLE,
+    TASK_DIFFICULTY_CALL_ROLE,
+    AGENDA_PLANNER_CALL_ROLE,
+    AGENDA_ANSWER_CALL_ROLE,
+    CHURN_FACTS_CALL_ROLE,
+    ENRICHMENT_CALL_ROLE,
+    PATH_EVIDENCE_CALL_ROLE,
+    REPO_HUD_PATH_FACTS_CALL_ROLE,
+    FILE_BLURB_CALL_ROLE,
+    CRITIC_VET_CALL_ROLE,
+    PLANNER_ACTION_CALL_ROLE,
+    EXTERNAL_ACTION_REVIEW_CALL_ROLE,
+    TERMINAL_WRAPUP_CALL_ROLE,
+    WEB_SUMMARIZER_CALL_ROLE,
+    EVALUATOR_CALL_ROLE,
+    NOTIFICATION_SUMMARY_CALL_ROLE,
+    SESSION_TITLE_CALL_ROLE,
+    AUTO_MEMORY_HARVEST_CALL_ROLE,
+    DAY_PLAN_CALL_ROLE,
+    MARKDOWN_PLAN_CALL_ROLE,
+    REFLECTION_CALL_ROLE,
+    LESSON_EXTRACTION_CALL_ROLE,
+    GHOST_TEXT_CALL_ROLE,
+    FORENSICS_CAUSAL_CHAIN_CALL_ROLE,
+  ]
+}
+
+/**
+ * Attach `role` to LLM call options unless the caller already declared a
+ * purpose.
+ *
+ * Reads BOTH keys before defaulting. Harn throws when `call_role` and
+ * `mock_scope` disagree, so a caller that set only `mock_scope` must be left
+ * alone rather than handed a conflicting `call_role`.
+ */
+pub fn with_call_role(opts: dict, role: string) -> dict {
+  const declared = trim(to_string(opts?.call_role ?? opts?.mock_scope ?? ""))
+  if declared != "" {
+    return opts
+  }
+  return (opts ?? {}) + {call_role: role}
+}

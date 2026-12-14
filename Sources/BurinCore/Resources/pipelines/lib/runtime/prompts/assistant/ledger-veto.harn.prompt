@@ -1,0 +1,8 @@
+The work is not finished yet.
+{{ if has_stalled }}These goals have no worker delivering them: every worker on them ended without passing checks and committed work, or its start was refused for the reason in `refused`. For each, start a new worker with `start_worker` under the same goal with what it needs to succeed, or tell the person plainly that the goal was not done and why.
+{{ stalled }}
+{{ end }}{{ if has_unmerged }}These goals' workers finished, but their branches are not merged into the project yet, so the work is not delivered. Merge them with `merge_workers`. For a branch that conflicts, resolve the conflict yourself, or start a new worker on the same goal, which starts from the merged work. Do not report a goal as done until its branch is merged.
+{{ unmerged }}
+{{ end }}{{ if has_waiting }}These workers are waiting for your answer to an approval. Answer each with `answer_worker`: allow or deny when the project guidance or a remembered preference covers it; otherwise ask the person with `ask_user` first.
+{{ waiting }}
+{{ end }}

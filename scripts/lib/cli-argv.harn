@@ -1,0 +1,14 @@
+/**
+ * CLI transport helpers shared by package-script entrypoints.
+ *
+ * `harn run ... --` consumes one separator for Harn itself. Package managers can
+ * preserve another leading separator when callers use their conventional
+ * `run <script> -- <args>` form. Strip only that transport sentinel before the
+ * script's own argument parser runs; an embedded `--` keeps normal CLI meaning.
+ */
+pub fn strip_leading_transport_separator(args: list) -> list {
+  if len(args) > 0 && args[0] == "--" {
+    return args[1:len(args)]
+  }
+  return args
+}

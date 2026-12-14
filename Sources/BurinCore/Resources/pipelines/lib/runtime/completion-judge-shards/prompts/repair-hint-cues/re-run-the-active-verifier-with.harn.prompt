@@ -1,0 +1,1 @@
+Re-run the active verifier with one raw `verify({})` call — it runs the exact command with no retyping or shell-escaping; do not author the command into `run` yourself.

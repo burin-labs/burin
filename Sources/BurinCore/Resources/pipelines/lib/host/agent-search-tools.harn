@@ -1,0 +1,464 @@
+// Project search dispatch, mode resolution, and result formatting.
+import { dependency_roots_search } from "../grounding/dependency-roots"
+import {
+  SEARCH_METADATA_PREFIX,
+  SearchResolveMode,
+  SearchResultMetadata,
+  search_append_fallback_metadata,
+  search_append_zero_match_fallback_metadata,
+  search_base_metadata,
+  search_metadata_line,
+  search_resolve_mode_from_params,
+  search_result_metadata_from_value,
+} from "../types/search"
+import {
+  ToolHandlerDispatchResult,
+  tool_handler_completed,
+  tool_handler_rejected,
+} from "../types/tool-handler-result"
+import { SEARCH_HYBRID_RERANK_FLAG_KEY, treatment_enabled } from "./feature-flags"
+import { identifier_fallback_text, identifier_lookup } from "./search-identifier"
+import { SearchZeroMatchRetry, search_zero_match_literal_retry } from "./search-literal-retry"
+import { search_rename_note } from "./search-rename-note"
+import { agent_glob } from "./workspace-glob"
+import { host_search_ranked_result, host_search_result } from "./workspace-search-host"
+
+/** Search workspace files for a pattern with optional file glob filtering. */
+fn search_query_looks_like_filename(pattern: string) -> bool {
+  const query = (pattern ?? "").trim()
+  guard query else {
+    return false
+  }
+  if query.contains(" ") || query.contains("\n") || query.contains("\t") {
+    return false
+  }
+  for marker in ["*", "(", ")", "[", "]", "{", "}", "|", "^", "$", "+", "?", "\\"] {
+    if query.contains(marker) {
+      return false
+    }
+  }
+  return query.contains("/") || query.contains(".")
+}
+
+fn search_filename_path_prelude(harness: Harness, pattern: string, scope_path: string) -> string {
+  if !search_query_looks_like_filename(pattern) {
+    return ""
+  }
+  let params: dict = {pattern: pattern, limit: 20}
+  if scope_path {
+    params = params + {folder: scope_path}
+  }
+  const files = agent_glob(harness, params)
+  if !files || files.starts_with("No files matched") || files.starts_with("Error:") {
+    return ""
+  }
+  return "Matching file paths for \"${pattern}\" (filename-like search query):\n${files}"
+}
+
+fn search_text_has_matches(text: string) -> bool {
+  const trimmed = (text ?? "").trim()
+  return trimmed && !trimmed.starts_with("No matches found")
+}
+
+fn search_text_is_error(text: string) -> bool {
+  return (text ?? "").trim().starts_with("Error:")
+}
+
+pub fn search_result_metadata(text: string) -> SearchResultMetadata? {
+  for line in to_string(text ?? "").split("\n") {
+    const trimmed = line.trim()
+    if trimmed.starts_with(SEARCH_METADATA_PREFIX) {
+      const raw = trimmed[len(SEARCH_METADATA_PREFIX):].trim()
+      const parsed = try {
+        json_parse(raw)
+      } catch {
+        nil
+      }
+      if parsed != nil && type_of(parsed) == "dict" {
+        return search_result_metadata_from_value(parsed)
+      }
+    }
+  }
+  return nil
+}
+
+pub fn search_resolve_mode(_harness: Harness, params: dict) -> SearchResolveMode {
+  return search_resolve_mode_from_params(params)
+}
+
+fn search_regex_validation_error(pattern: string) -> string {
+  return try {
+    const _ = regex_match(pattern, "")
+    ""
+  } catch (err) {
+    to_string(err?.message ?? err)
+  }
+}
+
+fn search_format_mode_conflict(pattern: string, mode: SearchResolveMode) -> string {
+  const metadata = search_base_metadata(pattern, mode)
+    + {
+      status: "invalid_arguments",
+      error: "conflicting_search_modes",
+      regex_status: "not_evaluated",
+      literal_status: "not_evaluated",
+    }
+  return "Error: search received conflicting modes for '${pattern}'; pass either literal:true/fixed_strings:true or regex:true, not both.\n${search_metadata_line(metadata)}"
+}
+
+fn search_format_invalid_regex(pattern: string, mode: SearchResolveMode, error: string) -> string {
+  const metadata = search_base_metadata(pattern, mode)
+    + {
+      status: "invalid_regex",
+      regex_status: "invalid",
+      literal_status: "not_evaluated",
+      regex_error: error,
+    }
+  return "Error: invalid regex for search query '${pattern}'.\n${search_metadata_line(metadata)}"
+}
+
+fn search_no_match_guidance(
+  pattern: string,
+  scope_path: string = "",
+  file_glob: string = "",
+  treated_as_literal: bool = false,
+) -> string {
+  // When an implicit auto-mode query did not compile as a regex it is searched
+  // as LITERAL text. Say so plainly: without it the model reads the internal
+  // regex-probe failure (see `search_format_no_matches`) as a malformed-query
+  // error and reissues the identical search instead of broadening it (bc#4854,
+  // zig-feat e91 t2 reissued `search(".init(")` 17 times). The exact-string
+  // search already ran and genuinely found nothing.
+  let advice: list = if treated_as_literal {
+    [
+      "Searched as literal text (the query is not a valid regex), and that exact string does not occur",
+      "try a shorter exact substring of the code/text you expect",
+    ]
+  } else {
+    [
+      "Next steps: try a shorter exact substring of the code/text you expect",
+      "broaden the query by dropping punctuation or extra words",
+    ]
+  }
+  if scope_path {
+    advice = advice + ["drop or broaden path: \"${scope_path}\""]
+  }
+  if file_glob {
+    advice = advice + ["drop or broaden file_glob: \"${file_glob}\""]
+  }
+  advice = advice
+    + [
+      "for symbol names, use look({ query: \"${pattern}\" }) or search({ query: \"${pattern}\", intent: \"identifier\" })",
+    ]
+  return join(advice, "; ") + "."
+}
+
+pub fn search_format_no_matches(
+  pattern: string,
+  mode: SearchResolveMode,
+  regex_error: string = "",
+  scope_path: string = "",
+  file_glob: string = "",
+) -> string {
+  const fallback = regex_error != ""
+  const metadata = search_base_metadata(pattern, mode)
+    + {
+      status: "no_matches",
+      effective_mode: if fallback {
+        "literal"
+      } else {
+        mode.effective_mode
+      },
+      regex_status: if fallback {
+        "invalid"
+      } else if mode.effective_mode == "regex" {
+        "valid"
+      } else {
+        "not_evaluated"
+      },
+      literal_fallback: fallback,
+      literal_status: if mode.effective_mode == "literal" || fallback {
+        "no_matches"
+      } else {
+        "not_evaluated"
+      },
+    }
+  // Record the FACT that the query resolved to literal (typed, for the liveness
+  // miner and forensics) but do NOT surface the verbose regex parse-error STRING
+  // into the model-facing result: it names an internal probe failure the model
+  // cannot act on and reads as a malformed query, driving identical re-searches
+  // (bc#4854). `regex_status: invalid` + `fallback_reason: invalid_regex` keep
+  // the fact without the alarming text.
+  const with_error = if fallback {
+    metadata + {fallback_reason: "invalid_regex"}
+  } else {
+    metadata
+  }
+  return "No matches found for '${pattern}'\n${search_no_match_guidance(pattern, scope_path, file_glob, fallback)}\n${search_metadata_line(with_error)}"
+}
+
+fn search_truncation_hint(params: dict) -> string {
+  const raw_limit = params?.max_matches ?? params?.max_results ?? 80
+  const limit = to_int(raw_limit) ?? 80
+  let hints: list = [
+    "Search results were truncated after serving up to ${to_string(limit)} match(es).",
+  ]
+  const path = to_string(params?.path ?? "").trim()
+  const file_glob = to_string(params?.file_glob ?? "").trim()
+  if path || file_glob {
+    hints = hints + ["Narrow further with a more specific query or smaller path/file_glob scope."]
+  } else {
+    hints = hints
+      + [
+        "Narrow with path or file_glob, use a more specific query, or raise max_matches if you need a broader scan.",
+      ]
+  }
+  return join(hints, " ")
+}
+
+fn search_add_truncation_affordance(text: string, params: dict) -> string {
+  const trimmed = to_string(text ?? "").trim()
+  guard trimmed else {
+    return text
+  }
+  if !trimmed.contains("... truncated") {
+    return text
+  }
+  if trimmed.contains("Search results were truncated") {
+    return text
+  }
+  return trimmed + "\n" + search_truncation_hint(params)
+}
+
+/** The searched pattern; provider schemas can populate unused aliases with empty strings. */
+fn search_pattern(params: dict) -> string {
+  if (params?.pattern ?? "") != "" {
+    return params.pattern
+  }
+  if (params?.query ?? "") != "" {
+    return params.query
+  }
+  return params?.word ?? ""
+}
+
+@complexity(allow)
+fn search_dispatch(harness: Harness, params: dict) -> ToolHandlerDispatchResult {
+  const pattern = search_pattern(params)
+  const intent = (params?.intent ?? "").trim()
+  // --- Intent: identifier (O(1) inverted-index exact identifier lookup) ---
+  //
+  // What the mode can establish, and when an empty answer is trustworthy, is
+  // owned by `lib/host/search-identifier.harn`. Here it is dispatch only: the
+  // mode answers, or it names why it could not and the query is served as a
+  // text search carrying that reason.
+  if intent == "identifier" {
+    guard pattern else {
+      return tool_handler_rejected(
+        "Error: search({ intent: \"identifier\" }) requires `query` (or alias `pattern` / `word`).",
+        "schema_validation",
+      )
+    }
+    const lookup = identifier_lookup(
+      pick(harness, ["env", "code_index"]),
+      pattern,
+      params?.max_results,
+    )
+    if lookup.answered {
+      return tool_handler_completed(lookup.text)
+    }
+    const text_result = search_dispatch(harness, params + {intent: "text"})
+    if text_result.status == "rejected" {
+      return text_result
+    }
+    return tool_handler_completed(
+      identifier_fallback_text(text_result.text, pattern, lookup.fallback_reason),
+    )
+  }
+  if intent && intent != "text" {
+    return tool_handler_rejected(
+      "Error: unknown intent '${intent}'. Valid intents: text (default), identifier.",
+      "schema_validation",
+    )
+  }
+  guard pattern else {
+    return tool_handler_rejected("Error: search requires a non-empty pattern", "schema_validation")
+  }
+  const file_glob = params?.file_glob ?? ""
+  let invoke_params: dict = {pattern: pattern}
+  const rank_query = to_string(params?.rank_query ?? params?.reason ?? "").trim()
+  if rank_query {
+    invoke_params = invoke_params + {rank_query: rank_query}
+  }
+  if file_glob {
+    invoke_params = invoke_params + {file_glob: file_glob}
+  }
+  if params?.include_hidden != nil {
+    invoke_params = invoke_params + {include_hidden: params.include_hidden}
+  }
+  // Forward an explicit match cap so a caller-supplied `max_matches`/
+  // `max_results` actually reaches `host_search`/`host_search_ranked` instead
+  // of silently falling back to `host_search_request`'s default of 80.
+  const max_matches = params?.max_matches ?? params?.max_results
+  if max_matches != nil {
+    invoke_params = invoke_params + {max_matches: max_matches}
+  }
+  // Honor a caller-supplied directory scope: a `path`/`folder` scope must be
+  // forwarded or the search silently runs repo-wide. Map both spellings onto
+  // the canonical `path`; what that path then scopes is the contract's.
+  const scope_path = (params?.path ?? params?.folder ?? "").trim()
+  if scope_path {
+    invoke_params = invoke_params + {path: scope_path}
+  }
+  // Literal vs regex resolution. `search` runs the query as a REGEX by default,
+  // so a literal line of code either crashes (unbalanced metachars) or silently
+  // misses (balanced `(`/`)`/`.`). Explicit caller intent wins. Only the
+  // implicit auto-regex lane uses the invalid
+  // regex -> literal retry safety net; explicit `regex: true` is strict.
+  const search_mode = search_resolve_mode(harness, params)
+  if !search_mode.ok {
+    return tool_handler_rejected(
+      search_format_mode_conflict(pattern, search_mode),
+      "schema_validation",
+    )
+  }
+  const use_fixed = search_mode.fixed_strings
+  if use_fixed {
+    invoke_params = invoke_params + {fixed_strings: true}
+  }
+  fn run_project_search(harness: Harness, request: dict) -> ToolHandlerDispatchResult {
+    if treatment_enabled(harness, SEARCH_HYBRID_RERANK_FLAG_KEY) {
+      return host_search_ranked_result(harness, request)
+    }
+    return host_search_result(harness, request)
+  }
+  let regex_error = ""
+  let zero_match_retry: SearchZeroMatchRetry? = nil
+  let project_text = ""
+  if !use_fixed {
+    regex_error = search_regex_validation_error(pattern)
+  }
+  if regex_error {
+    if !search_mode.literal_fallback {
+      return tool_handler_rejected(
+        search_format_invalid_regex(pattern, search_mode, regex_error),
+        "schema_validation",
+      )
+    }
+    // Auto-retry an implicit regex-mode query that failed to PARSE as a fixed
+    // string: the model was almost certainly searching for literal code
+    // (unbalanced parens, a stray quantifier) rather than writing an intentional
+    // regex.
+    const project_result = run_project_search(harness, invoke_params + {fixed_strings: true})
+    if project_result.status == "rejected" {
+      return project_result
+    }
+    project_text = project_result.text
+  } else {
+    const project_result = run_project_search(harness, invoke_params)
+    if project_result.status == "rejected" {
+      return project_result
+    }
+    project_text = project_result.text
+    // Second net, for what the parse check cannot see: a query that parses fine
+    // and still is not what the model meant. See `search-literal-retry.harn`.
+    if search_mode.literal_fallback && !search_text_has_matches(project_text) {
+      const retried = search_zero_match_literal_retry(
+        pattern,
+        invoke_params,
+        { request -> run_project_search(harness, request) },
+      )
+      if retried.text {
+        project_text = retried.text
+        zero_match_retry = retried
+      }
+    }
+  }
+  // A zero-match result must name the pattern; a blank or bare empty-state body
+  // is indistinguishable from a broken tool. Match the Swift host's "No matches
+  // found" prefix because empty-result classifiers key on it.
+  const project_trimmed = project_text.trim()
+  if !project_trimmed || project_trimmed.starts_with("No matches found") {
+    project_text = search_format_no_matches(
+      pattern,
+      search_mode,
+      regex_error,
+      scope_path,
+      file_glob,
+    )
+  } else if regex_error {
+    if search_text_has_matches(project_text) && !search_text_is_error(project_text) {
+      project_text = search_append_fallback_metadata(
+        project_text,
+        pattern,
+        search_mode,
+        regex_error,
+      )
+    }
+  } else if zero_match_retry {
+    project_text = search_append_zero_match_fallback_metadata(
+      project_text,
+      pattern,
+      search_mode,
+      zero_match_retry.candidate_count,
+      zero_match_retry.matched_count,
+    )
+  }
+  project_text = search_add_truncation_affordance(project_text, invoke_params)
+  const filename_prelude = intent == "text" || file_glob ? "" : search_filename_path_prelude(
+    harness,
+    pattern,
+    scope_path,
+  )
+  const project_with_paths = if filename_prelude {
+    if search_text_has_matches(project_text) {
+      "${filename_prelude}\n\nText matches for \"${pattern}\":\n${project_text}"
+    } else {
+      filename_prelude
+    }
+  } else {
+    project_text
+  }
+  // When the caller hasn't scoped to an explicit subdirectory, also search the
+  // project's dependency / SDK roots so a symbol that lives OUTSIDE the
+  // workspace (an SDK header, a crate's registry source, a module-cache file)
+  // is DISCOVERABLE instead of being guessed. Dep-root hits are LABELLED
+  // read-only by the resolver. (lib/grounding/dependency-roots.harn)
+  if scope_path || file_glob {
+    return tool_handler_completed(project_with_paths)
+  }
+  const dep_text = dependency_roots_search(harness, invoke_params)
+  if dep_text {
+    const header = if search_text_has_matches(project_with_paths) {
+      project_with_paths + "\n"
+    } else {
+      ""
+    }
+    return tool_handler_completed("${header}${dep_text}")
+  }
+  return tool_handler_completed(project_with_paths)
+}
+
+/**
+ * Run a search, then say so when the matches are one resolvable symbol that
+ * `rename_symbol` can rename in a single call. `rename_symbol_offered` is true
+ * only when that tool is on this session's surface.
+ */
+pub fn agent_search_result(
+  harness: Harness,
+  params: dict,
+  rename_symbol_offered: bool = false,
+) -> ToolHandlerDispatchResult {
+  const result = search_dispatch(harness, params)
+  if !rename_symbol_offered || result.status != "completed" {
+    return result
+  }
+  const note = search_rename_note(harness, search_pattern(params), result.text)
+  if note == "" {
+    return result
+  }
+  return tool_handler_completed(result.text.trim() + "\n" + note, result.mutation)
+}
+
+pub fn agent_search(harness: Harness, params: dict) -> string {
+  return agent_search_result(harness, params).text
+}

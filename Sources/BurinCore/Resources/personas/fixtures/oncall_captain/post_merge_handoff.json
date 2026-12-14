@@ -1,0 +1,18 @@
+{
+  "provider": "merge_captain",
+  "kind": "handoff_received",
+  "metadata": {
+    "from_persona": "merge_captain",
+    "to_persona": "oncall_captain",
+    "reason": "post_merge_log_check",
+    "pr_number": "1234",
+    "repo": "example-org/example-repo",
+    "head_sha": "deadbeefcafef00d",
+    "connector_id": "render-logs",
+    "query": "level=error",
+    "service": "burin-code-api",
+    "human_owner": "primary-oncall"
+  },
+  "estimated_cost_usd": 0.0,
+  "estimated_tokens": 0
+}

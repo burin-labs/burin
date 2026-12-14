@@ -1,0 +1,155 @@
+import { llm_text, with_llm_script } from "std/testing"
+import {
+  action_is_verification_like,
+  finalized_first_order_plan,
+  normalize_planner_action_graph,
+  parsed_first_order_plan,
+} from "../../pipelines/lib/runtime/workflow/mod"
+
+fn read_jsonl_fixture(fs: HarnessFs, path: string) -> list {
+  const text = try {
+    const content = fs.read_text(path)
+    content?.content ?? content ?? ""
+  } catch {
+    ""
+  }
+  let rows: list = []
+  for raw_line in text.split("\n") {
+    const line = raw_line.trim()
+    if !line {
+      continue
+    }
+    const parsed = try {
+      json_parse(line)
+    } catch {
+      nil
+    }
+    if parsed != nil {
+      rows = rows + [parsed]
+    }
+  }
+  return rows
+}
+
+fn planner_fixture_payload(fs: HarnessFs, path: string, token: string) -> dict {
+  for row in read_jsonl_fixture(fs, path) {
+    const match_text = to_string(row?.match ?? "")
+    if match_text.contains("[planner]") && match_text.contains("[token=${token}]") {
+      const payload = try {
+        json_parse(to_string(row?.text ?? ""))
+      } catch {
+        nil
+      }
+      if payload != nil {
+        return payload
+      }
+    }
+  }
+  return {}
+}
+
+pipeline test_first_order_plan_parsing_tolerates_null_optional_fields(task: any) {
+  const parsed = parsed_first_order_plan(
+    "{\"mode\":\"plan_then_execute\",\"direction\":\"Patch the grounded files.\",\"targets\":null,\"grounding\":null,\"tasks\":[\"Make the smallest viable change.\"],\"verification\":null,\"unknowns\":null,\"ready\":true}",
+  )
+  assert(parsed != nil, "planner parser should accept explicit null optional fields")
+  assert(len(parsed?.targets ?? []) == 0, "null targets should coerce to []")
+  assert(len(parsed?.grounding ?? []) == 0, "null grounding should coerce to []")
+  assert(
+    len(parsed?.verification ?? []) == 0,
+    "null verification should coerce to [] before finalization",
+  )
+  assert(len(parsed?.unknowns ?? []) == 0, "null unknowns should coerce to []")
+  const finalized = finalized_first_order_plan(parsed, "npm test", ["src/rate-limit.ts"])
+  assert(
+    finalized?.verification == ["npm test"],
+    "finalization should still backfill verification after null-tolerant parsing",
+  )
+  assert(
+    finalized?.targets == ["src/rate-limit.ts"],
+    "finalization should still backfill targets after null-tolerant parsing",
+  )
+}
+
+pipeline test_planner_action_graph_normalizes_single_terminal_verify_batch(
+  harness: Harness,
+  task: any,
+) {
+  const plan = planner_fixture_payload(
+    harness.fs,
+    "fixtures/rate-limit-weak-verify-plan.jsonl",
+    "2",
+  )
+  const graph = normalize_planner_action_graph(
+    harness,
+    "Add rate limiting middleware to the auth module",
+    plan,
+    "./scripts/verify-rate-limit.sh",
+  )
+  const actions = graph?.actions ?? []
+  const action_ids = (actions ?? []).map({ action -> action?.id ?? "" })
+  assert(
+    action_ids
+      == [
+        "create-rate-limit-middleware",
+        "update-middleware-index",
+        "wire-rate-limit-to-routes",
+        "run-verify-script",
+      ],
+    "verify normalization should keep one terminal verify action; got ${action_ids}",
+  )
+  const verify_action = actions[3] ?? {}
+  assert(
+    verify_action?.phase == "verify",
+    "explicit verify action should normalize to phase=verify",
+  )
+  assert(verify_action?.tool_class == "run", "verify action should normalize to tool_class=run")
+  assert(verify_action?.tools == ["run"], "verify action should normalize to run-only tools")
+  assert(
+    verify_action?.command == "./scripts/verify-rate-limit.sh",
+    "verify action should preserve the verification command",
+  )
+  assert(
+    action_is_verification_like(harness, verify_action, "./scripts/verify-rate-limit.sh"),
+    "run-only terminal action should be recognized as verification-like",
+  )
+  const execute_batch = graph?.batches[0] ?? {}
+  const verify_batch = graph?.batches[3] ?? {}
+  assert(execute_batch?.phase == "execute", "first batch should remain an execute batch")
+  assert(verify_batch?.phase == "verify", "last batch should be the single verify batch")
+  assert(
+    verify_batch?.action_ids == ["run-verify-script"],
+    "verify batch should contain only the terminal verify action",
+  )
+  assert(
+    !action_ids.contains("verify_output"),
+    "explicit verify action should prevent a synthetic verify_output action",
+  )
+}
+
+pipeline test_planner_verification_intent_classifier_is_multilingual(harness: Harness) {
+  with_llm_script(
+    harness.llm,
+    [
+      llm_text(
+        json_stringify({is_verification: true, confidence: 0.97, reason: "executes_test_suite"}),
+      ),
+    ],
+    { ->
+      const action = {
+        id: "pruebas",
+        title: "Comprueba la implementación",
+        task: "Ejecuta la suite y confirma que el cambio funciona.",
+      }
+      assert(
+        action_is_verification_like(
+          harness,
+          action,
+          "",
+          {provider: "mock", model: "mock", cache: {disable: true}},
+        ),
+        "semantic classifier should recognize a non-English verification action",
+      )
+    },
+  )
+}

@@ -1,0 +1,123 @@
+// Canonical-path coverage for the model-tailoring evidence witness (bc#7266).
+//
+// The accepted architecture conditions one shared context-profile resolver on
+// catalog facts. Eval evidence must report the decision that resolver actually
+// reached, not infer it later from a model name or from requested settings.
+import { llm_text, with_scenario } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import {
+  resolved_flags_with_agent_context_profile,
+} from "../../pipelines/lib/runtime/resolved-flags-witness"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+const FLAG_RECEIPT_SCHEMA: string = "burin.flag_arming_receipt.v1"
+
+fn flag_arming_receipts(agent: HarnessAgent, session_id: string) -> list {
+  let found = []
+  const snapshot = agent.snapshot(session_id)
+  for event in snapshot?.events ?? [] {
+    const candidates = [
+      event,
+      event?.payload,
+      event?.checkpoint,
+      event?.metadata,
+      event?.typed_checkpoint,
+      event?.event?.payload,
+      event?.event?.typed_checkpoint,
+      event?.event?.payload?.typed_checkpoint,
+    ]
+    for candidate in candidates {
+      if type_of(candidate) == "dict" && candidate?.schema == FLAG_RECEIPT_SCHEMA {
+        found = found + [candidate]
+        break
+      }
+    }
+  }
+  return found
+}
+
+fn set_resolved_flags_payloads(testing: HarnessTesting) -> list {
+  let found = []
+  for call in testing.calls() {
+    if call?.capability != "runtime" || call?.method != "set_resolved_flags" {
+      continue
+    }
+    const args = call?.args ?? []
+    const payload = if type_of(call?.params) == "dict" {
+      call.params
+    } else if type_of(args) == "list" && len(args) > 0
+      && type_of(args[0]) == "dict" {
+      args[0]
+    } else {
+      {}
+    }
+    if type_of(payload?.flags) == "dict" {
+      found = found + [payload.flags]
+    }
+  }
+  return found
+}
+
+/**
+ * FALSIFIER: remove the profile enrichment at the live `run_turn` seam and the
+ * typed receipt returns only the requested feature flag, so this test goes red.
+ * The host call assertion independently proves the headless projection receives
+ * the exact same enriched map that eval receipt recovery prefers.
+ */
+pipeline test_eval_shaped_turn_witnesses_reached_model_profile(harness: Harness) {
+  const session_id = "model-tailoring-witness-" + harness.random.uuid()
+  const input = {
+    selected_tool_format: "native",
+    selected_provider: "mock",
+    selected_model: "mock-model",
+    selected_model_context_window: 8192,
+  }
+  const capabilities = unified_loop_host_mocks(input)
+    + [{capability: "runtime", method: "set_resolved_flags", repeat: true, result: true}]
+  with_scenario(
+    harness,
+    {
+      capabilities: capabilities,
+      llm: [
+        llm_text("Profile witness complete.\n${done_sentinel()}"),
+        llm_text("{\"verdict\":\"done\"}"),
+      ],
+    },
+    { _ ->
+      const _ = run_turn(
+        harness,
+        {session_id: session_id},
+        "Summarize the project without changing files.",
+        "agent",
+      )
+      const receipts = flag_arming_receipts(harness.agent, session_id)
+      assert_eq(len(receipts), 1, "the live turn emits one authoritative flag receipt")
+      const witnessed = receipts[0]?.resolved_flags ?? {}
+      assert_eq(witnessed.capability_class, "constrained")
+      assert_eq(witnessed.resolved_profile, "full")
+      const host_payloads = set_resolved_flags_payloads(harness.testing)
+      assert_eq(len(host_payloads), 1, "the live turn projects one headless witness")
+      assert_eq(
+        host_payloads[0],
+        witnessed,
+        "the typed receipt and headless projection must share one resolved map",
+      )
+    },
+  )
+}
+
+/**
+ * NEGATIVE CONTROL: a profile label without the capability-class decision that
+ * selected it is a partial read, not evidence. The projection must preserve
+ * ordinary flags while refusing to report either model-tailoring field.
+ */
+pipeline test_resolved_profile_requires_reached_capability_class() {
+  const witnessed = resolved_flags_with_agent_context_profile(
+    {"agent.context_tier": "base"},
+    {id: "slim"},
+  )
+  assert_eq(witnessed["agent.context_tier"], "base")
+  assert(!contains(keys(witnessed), "capability_class"))
+  assert(!contains(keys(witnessed), "resolved_profile"))
+}

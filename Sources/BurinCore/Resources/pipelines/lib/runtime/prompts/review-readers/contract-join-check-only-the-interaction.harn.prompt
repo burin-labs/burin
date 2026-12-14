@@ -1,0 +1,4 @@
+
+</contract_join>
+
+Check the interaction across both declared interfaces. Read unchanged paths at this head; an empty diff does not mean an interface is absent. Search directories for affected records and checks. For each changed outcome, trace a concrete input through the old and new behavior to the consumer's exact expectation; inspect cases that distinguish those outcomes, not only cases that still pass. For byte-sensitive interfaces, trace the actual bytes across platform checkout and transformation boundaries. Report a mismatch only when the changed behavior actually reaches the consumer. Report a broken consumer separately from any disagreement with the intended policy change, so either claim can be evaluated on its own evidence. Return concrete candidate findings with file, quote, claim, severity, and rule. Cite a changed line. Do not infer a product-wide verdict.

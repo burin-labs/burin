@@ -1,0 +1,43 @@
+import { register_burin_user_reminder_rule_provider } from "../reminders/rules"
+import { seed_goal_behavior_evidence } from "./goal-behavior-evidence"
+import { seed_session_goal_verify_command } from "./headless-verify-seed"
+import { begin_recovery_scope } from "./recovery/saved-action"
+import { reset_review_ownership_execution } from "./review-readers"
+import {
+  record_structural_guardrails_for,
+  register_structural_working_set_provider,
+} from "./structural-compaction"
+import { classify_task_intent } from "./task-intent"
+import { register_verify_posture_provider } from "./verify-posture"
+
+/** Register turn providers and seed goal-derived policy before projection. */
+pub fn activate_loop_runtime(
+  harness: Harness,
+  session_id: string,
+  task: string,
+  mode: string,
+  captured_input: dict,
+) -> nil {
+  begin_recovery_scope(harness.runtime, session_id)
+  if mode == "review" {
+    // Clear the previous turn before prompt assembly dispatches the new readers.
+    reset_review_ownership_execution(harness.runtime)
+  }
+  register_burin_user_reminder_rule_provider(pick(harness, ["agent", "runtime"]))
+  register_structural_working_set_provider(harness)
+  record_structural_guardrails_for(pick(harness, ["agent", "runtime"]), session_id, [])
+  seed_session_goal_verify_command(harness, mode, session_id, task)
+  if mode == "agent" {
+    seed_goal_behavior_evidence(harness, session_id, task, captured_input)
+  }
+  // Use the current turn's existing classified goal, not the session's prior
+  // goal or a phrase match. The classifier memo also serves authority and lane
+  // selection, and the result is captured before reminder callbacks run.
+  const turn_intent = if mode == "agent" {
+    classify_task_intent(harness, task, captured_input)
+  } else {
+    {}
+  }
+  register_verify_posture_provider(harness, mode, captured_input, turn_intent)
+  return nil
+}

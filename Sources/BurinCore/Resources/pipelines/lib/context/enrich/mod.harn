@@ -1,0 +1,13 @@
+/**
+ * lib/context/enrich/mod.harn
+ *
+ * Public facade for the split enrichment shards. Callers should import
+ * this module (or selectively from it) instead of reaching into
+ * individual shard files; the shard layout is an implementation detail
+ * that may change without touching consumers.
+ */
+pub import "enrich-conventions"
+pub import "enrich-manifest"
+pub import "enrich-source"
+pub import "enrich-test"
+pub import "shared"

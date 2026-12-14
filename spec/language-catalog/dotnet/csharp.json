@@ -1,0 +1,199 @@
+  {
+    "id": "csharp",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)[^/]+\\.runsettings$",
+        "note": "dotnet test run settings."
+      },
+      {
+        "path": "(^|/)xunit\\.runner\\.json$",
+        "note": "xUnit runner configuration."
+      },
+      {
+        "path": "(^|/)Directory\\.Build\\.props$",
+        "line": "IsTestProject|VSTest|TreatWarningsAsErrors|NoWarn",
+        "note": "Directory.Build.props is shared build configuration; only the test and warning keys count."
+      }
+    ],
+    "testRunnerStubNames": [
+      "dotnet"
+    ],
+    "trivialAssertionPatterns": [
+      {
+        "pattern": "\\b(?:Classic)?Assert\\.True\\(\\s*true\\s*\\)",
+        "caseSensitive": true,
+        "note": "xUnit/NUnit Assert.True(true) and NUnit's ClassicAssert.True(true)."
+      }
+    ],
+    "workspaceTestCommands": [
+      "dotnet test(\\s|$)"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "\\[(Fact|Theory)\\s*\\(\\s*Skip\\s*=",
+        "caseSensitive": true,
+        "note": "xUnit [Fact(Skip = \"...\")] / [Theory(Skip = \"...\")] attributes (the @-sigil decorator arm never matches C# bracket attributes)."
+      },
+      {
+        "pattern": "\\[Ignore\\s*(\\]|\\()",
+        "caseSensitive": true,
+        "note": "NUnit/MSTest [Ignore] / [Ignore(\"...\")] attributes."
+      }
+    ],
+    "name": "C#",
+    "taskIntentAliases": [
+      "csharp",
+      "c sharp",
+      "dotnet",
+      ".net"
+    ],
+    "extensions": [
+      "cs"
+    ],
+    "testFilePatterns": [
+      "Tests.cs",
+      "Test.cs",
+      "_test.cs"
+    ],
+    "importPrefixes": [
+      "using "
+    ],
+    "importPathRegex": "using\\s+([\\w.]+)\\s*;",
+    "testFrameworks": [
+      "xunit",
+      "nunit",
+      "mstest"
+    ],
+    "testFrameworkParsers": {
+      "dotnet": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "Passed:",
+              "Failed:"
+            ],
+            "detectContainsAll": [
+              "Total:"
+            ],
+            "totalPatterns": [
+              "Total:\\s+(\\d+)"
+            ],
+            "passedPatterns": [
+              "Passed:\\s+(\\d+)"
+            ],
+            "failedPatterns": [
+              "Failed:\\s+(\\d+)"
+            ],
+            "skippedPatterns": [
+              "Skipped:\\s+(\\d+)"
+            ]
+          }
+        ]
+      },
+      "nunit": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "Passed:",
+              "Failed:"
+            ],
+            "detectContainsAll": [
+              "Total:"
+            ],
+            "totalPatterns": [
+              "Total:\\s+(\\d+)"
+            ],
+            "passedPatterns": [
+              "Passed:\\s+(\\d+)"
+            ],
+            "failedPatterns": [
+              "Failed:\\s+(\\d+)"
+            ],
+            "skippedPatterns": [
+              "Skipped:\\s+(\\d+)"
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [],
+    "resolveExtensions": [
+      "cs"
+    ],
+    "testCommands": {
+      "dotnet": "dotnet test"
+    },
+    "buildCommands": {
+      "build": "dotnet build",
+      "lint": "dotnet format --verify-no-changes"
+    },
+    "warmBuild": {
+      "dotnet": "dotnet build"
+    },
+    "fastCheck": "dotnet build --no-restore",
+    "defaultTestImports": [
+      "using Xunit;"
+    ],
+    "assertionPatterns": [
+      "Assert.Equal(expected, actual)",
+      "Assert.True(condition)",
+      "Assert.Throws<Exception>(() => {})"
+    ],
+    "scaffoldStub": "{ throw new NotImplementedException(); }",
+    "trivialBody": "    return;",
+    "placeholderDeclaration": "public void {name}() {\n{body}\n}",
+    "compileErrorPatterns": [
+      "error CS",
+      "Build FAILED"
+    ],
+    "compileErrorExitCode": 1,
+    "testFilterTemplate": "--filter {testClass}",
+    "passedCountPatterns": [
+      "Passed:\\s+(\\d+)",
+      "Passed!\\s+-\\s+Failed:\\s+0"
+    ],
+    "failedCountPatterns": [
+      "Failed:\\s+(\\d+)"
+    ],
+    "testPassIndicators": [
+      "Passed!",
+      "Failed:   0"
+    ],
+    "totalCountPatterns": [
+      "Total tests:\\s+(\\d+)",
+      "Total:\\s+(\\d+)"
+    ],
+    "namespacePattern": "^namespace\\s+[\\w.]+\\s*[;{]?",
+    "namespaceTemplate": "namespace {package};",
+    "namespaceDerivation": "dotpath",
+    "namespaceRoots": [
+      "src",
+      "test",
+      "tests",
+      "Source",
+      "Sources"
+    ],
+    "entryPointFiles": [
+      "Program.cs"
+    ],
+    "projectChecks": [{"manifest": "*.sln", "test": "dotnet test", "build": "dotnet build", "lint": "dotnet format --verify-no-changes"}, {"manifest": "*.slnx", "test": "dotnet test", "build": "dotnet build", "lint": "dotnet format --verify-no-changes"}, {"manifest": "*.csproj", "test": "dotnet test", "build": "dotnet build", "lint": "dotnet format --verify-no-changes"}],
+    "packageManifests": [
+      "Directory.Build.props"
+    ],
+    "testDirectoryNames": [
+      "Tests",
+      "tests"
+    ],
+    "testScopingHint": "Run 'dotnet test --filter FullyQualifiedName~ClassName' to scope to a specific test class.",
+    "formatters": [
+      {
+        "name": "dotnet format",
+        "kind": "deterministic_in_place",
+        "check": "dotnet format whitespace --folder --include $FILE --verify-no-changes",
+        "apply": "dotnet format whitespace --folder --include $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ]
+  }

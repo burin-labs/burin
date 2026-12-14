@@ -1,0 +1,127 @@
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { agent_tool_handler_result } from "std/agent/tool_lifecycle"
+import { assert_throws, with_capability_fixtures } from "std/testing"
+import { host_credentials_get } from "../../pipelines/lib/host/credentials"
+import {
+  host_environment_pipeline_input,
+  host_pipeline_input,
+} from "../../pipelines/lib/host/runtime"
+import { host_mutation_receipts_enabled } from "../../pipelines/lib/host/workspace"
+import { bind_tool_pipeline_input } from "../../pipelines/lib/tools/pipeline-input"
+import { tool_contracts } from "../../pipelines/lib/tools/surface"
+import { raw_host_input } from "../fixtures/raw-host-input"
+
+pipeline test_handler_reads_the_prepared_input_without_raw_host_authority(harness: Harness) {
+  for input in [
+    {workspace: {project_root_aliases: ["/input-probe"]}, emit_write_stdout_markers: false},
+    {},
+    {workspace: {project_root_aliases: ["/next-input-probe"]}, emit_write_stdout_markers: true},
+  ] {
+    with_capability_fixtures(
+      harness.testing,
+      [
+        {capability: "runtime", method: "pipeline_input", result: input},
+        {capability: "credentials", method: "get", result: {value: "fixture-token"}},
+      ],
+      { ->
+        const captured = host_pipeline_input(harness.env)
+        const tools = bind_tool_pipeline_input(
+          tool_define(
+            tool_registry(),
+            "read_input",
+            "Read input",
+            {
+              executor: "harn",
+              parameters: {},
+              returns: {type: "object"},
+              prepare: { args ->
+                {operation: args, other_fact: "preserved", burin_pipeline_input: {stale: true}}
+              },
+              handler: { _ ->
+                assert_eq(host_pipeline_input(harness.env), input)
+                assert_eq(host_credentials_get(harness.credentials, "fixture"), "fixture-token")
+                assert_eq(
+                  host_mutation_receipts_enabled(harness.env),
+                  input?.emit_write_stdout_markers != false,
+                )
+                assert_eq(tool_invocation_binding().other_fact, "preserved")
+                assert_throws({ -> raw_host_input() })
+                return agent_tool_handler_result("input_matched", {input_matched: true})
+              },
+            },
+          ),
+          captured,
+        )
+        const result = agent_dispatch_tool_call(
+          harness.tools,
+          {id: "read-input", name: "read_input", arguments: {}},
+          tools,
+        )
+        assert(result?.ok == true, "the handler must dispatch: ${json_stringify(result)}")
+        assert(json_stringify(result).contains("input_matched"))
+      },
+    )
+  }
+}
+
+pipeline test_dispatched_tool_schema_reuses_the_prepared_input(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {workspace: {project_root_aliases: ["/schema-probe"]}},
+      },
+    ],
+    { ->
+      const tools = tool_contracts(harness)
+      const before = harness.testing.calls().filter(
+        { call -> call?.capability == "runtime" && call?.method == "pipeline_input" },
+      )
+      assert(len(before) > 0, "the entry registry must read the prepared input")
+      const result = agent_dispatch_tool_call(
+        harness.tools,
+        {id: "schema", name: "tool_schema", arguments: {name: "look"}},
+        tools,
+      )
+      assert(result?.ok == true, "tool_schema must dispatch: ${json_stringify(result)}")
+      assert(json_stringify(result).contains("## look"), "the real look schema must be returned")
+      assert(json_stringify(result).contains("Parameters"), "the schema must include parameters")
+      const reads = harness.testing.calls().filter(
+        { call -> call?.capability == "runtime" && call?.method == "pipeline_input" },
+      )
+      assert_eq(len(reads), len(before), "nested registry construction must reuse the entry input")
+    },
+  )
+}
+
+pipeline test_failed_or_malformed_host_input_cannot_become_empty_input(harness: Harness) {
+  for fixture in [
+    {capability: "runtime", method: "pipeline_input", error: "host read refused"},
+    {capability: "runtime", method: "pipeline_input", result: nil},
+    {capability: "runtime", method: "pipeline_input", result: []},
+  ] {
+    with_capability_fixtures(
+      harness.testing,
+      [fixture],
+      { -> assert_throws({ -> host_pipeline_input(harness.env) }) },
+    )
+  }
+}
+
+pipeline test_absent_standalone_host_uses_the_explicit_environment_transport(harness: Harness) {
+  const explicit = host_environment_pipeline_input(harness.env)
+  assert(len(keys(explicit)) > 0, "the launcher must supply standalone input")
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        error: "Runtime error: host_call: unsupported operation runtime.pipeline_input",
+      },
+    ],
+    { -> assert_eq(host_pipeline_input(harness.env), explicit) },
+  )
+}

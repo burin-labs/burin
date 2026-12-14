@@ -1,0 +1,120 @@
+import { agent_loop } from "std/agent/loop"
+import { with_llm_mocks } from "std/testing"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+import { tool_contracts } from "../../pipelines/lib/tools/surface"
+
+/** Return every declared tool name from the contract registry. */
+fn all_contract_tool_names(harness: Harness) -> list {
+  const contracts = tool_contracts(harness)
+  const tools_list = contracts.tools ?? []
+  let names: list = []
+  for entry in tools_list {
+    const name = entry?.name ?? ""
+    if name {
+      names = names + [name]
+    }
+  }
+  return names
+}
+
+/** Return tool names exposed in the first mock LLM call for a scoped skill. */
+fn scoped_call_tool_names(harness: Harness, allowed_tools: list) -> list {
+  return with_llm_mocks(
+    harness.llm,
+    [{text: "Inspected."}],
+    { _ ->
+      let registry = skill_registry()
+      registry = skill_define(
+        registry,
+        "explorer_scope",
+        {
+          description: "Explore and inspect a codebase",
+          when_to_use: "User wants to investigate or inspect code",
+          prompt: "Inspect only. Do not edit files or run commands.",
+          allowed_tools: allowed_tools,
+        },
+      )
+      const result = agent_loop(
+        harness,
+        "Investigate the auth flow",
+        "You are a code explorer.",
+        {
+          provider: "mock",
+          tools: tool_contracts(harness),
+          tool_format: "native",
+          max_iterations: 1,
+          skills: registry,
+          skill_match: {strategy: "metadata"},
+          policy: {tool_annotations: tool_annotations_registry()},
+        },
+      )
+      guard result?.status == "done" else {
+        throw "agent loop should complete under the mock provider"
+      }
+      const calls = harness.llm.mock_calls()
+      guard len(calls) >= 1 else {
+        throw "mock provider should record at least one LLM call"
+      }
+      const first_tools = calls[0]?.tools ?? []
+      const declared_names = all_contract_tool_names(harness)
+      let names: list = []
+      for entry in first_tools {
+        const name = entry?.function?.name ?? entry?.name ?? ""
+        if name && declared_names.contains(name) {
+          names = names + [name]
+        }
+      }
+      return names
+    },
+  )
+}
+
+/** Return tool names from the full contract registry for one namespace. */
+fn names_for_namespace(harness: Harness, namespace: string) -> list {
+  const contracts = tool_contracts(harness)
+  const tools_list = contracts.tools ?? []
+  let names: list = []
+  for entry in tools_list {
+    const name = entry?.name ?? ""
+    if entry?.namespace == namespace && name {
+      names = names + [name]
+    }
+  }
+  return names
+}
+
+pipeline test_namespace_read_skill_scope_narrows_to_read_tools(harness: Harness, task: any) {
+  const scoped_names = scoped_call_tool_names(harness, ["namespace:read"])
+  const read_names = names_for_namespace(harness, "read")
+  assert(len(read_names) > 0, "tool surface should declare at least one read-scoped tool")
+  assert(
+    len(scoped_names) == len(read_names),
+    "namespace:read should expose exactly the read namespace; got ${json_stringify(scoped_names)}",
+  )
+  for name in read_names {
+    assert(scoped_names.contains(name), "namespace:read should include ${name}")
+  }
+  for name in scoped_names {
+    assert(read_names.contains(name), "namespace:read should exclude non-read tool ${name}")
+  }
+}
+
+pipeline test_wildcard_skill_scope_keeps_full_surface(harness: Harness, task: any) {
+  const scoped_names = scoped_call_tool_names(harness, ["*"])
+  const full_names = all_contract_tool_names(harness)
+  assert(
+    len(scoped_names) == len(full_names),
+    "wildcard skill scope should preserve the full tool surface; got ${json_stringify(scoped_names)}",
+  )
+  for name in full_names {
+    assert(scoped_names.contains(name), "wildcard skill scope should include ${name}")
+  }
+}
+
+pipeline test_bogus_namespace_skill_scope_yields_zero_tools(harness: Harness, task: any) {
+  const scoped_names = scoped_call_tool_names(harness, ["namespace:bogus"])
+  assert(
+    len(scoped_names) == 0,
+    "unknown namespace should narrow to zero tools without throwing; got ${json_stringify(scoped_names)}",
+  )
+}

@@ -1,0 +1,151 @@
+import { normalize_process_result } from "../../pipelines/lib/host/process"
+import { agent_run_format_result } from "../../pipelines/lib/host/run-format"
+import {
+  failed_verification_repair_response,
+} from "../../pipelines/lib/runtime/workflow/verification-recovery-feedback"
+import { handler_run_result } from "../../pipelines/lib/tools/surface-run-result"
+import { host_verify_failed_clauses_from_body } from "../../pipelines/lib/types/host-verification"
+
+pipeline test_failed_verification_repair_carries_all_observed_clauses(harness: Harness) {
+  let padding = ""
+  while len(padding) < 4000 {
+    padding = padding + "ordinary output without a compiler diagnostic\n"
+  }
+  const body = "Command failed (exit 1)\n" + padding
+    + "VERIFY CLAUSE FAILED [7/16]: grep -qE first lib.rs\n"
+    + "VERIFY CLAUSE FAILED [8/16]: grep -qE second lib.rs\n"
+    + padding
+  const command = "go test ./... -count=1"
+  const info = {tool_results: [{tool_name: "verify", status: "ok", result: body}]}
+  const response = failed_verification_repair_response(harness, info, command, false)
+  const failures = response?.verification?.failed_clauses ?? []
+  assert(len(failures) == 2, "both failures survive diagnostic truncation")
+  assert(
+    failures[0].index == 7 && failures[1].index == 8 && failures[1].total == 16,
+    "the structured list carries clause positions",
+  )
+  assert(
+    to_string(response?.message ?? "").contains("[7/16] grep -qE first lib.rs"),
+    "the repair prompt consumes the first typed failure",
+  )
+  assert(
+    to_string(response?.message ?? "").contains("[8/16] grep -qE second lib.rs"),
+    "the repair prompt consumes the second typed failure",
+  )
+  assert(
+    len(host_verify_failed_clauses_from_body("VERIFY CLAUSE FAILED [9/2]: invalid")) == 0,
+    "invalid positions are not accepted",
+  )
+  assert(
+    len(host_verify_failed_clauses_from_body("ordinary failure")) == 0,
+    "ordinary output does not invent a clause",
+  )
+}
+
+pipeline test_verify_tool_passes_structured_clauses_to_repair(harness: Harness) {
+  const output =
+    "VERIFY CLAUSE FAILED [7/16]: grep -qE first lib.rs\nVERIFY CLAUSE FAILED [8/16]: grep -qE second lib.rs\n"
+  const process = normalize_process_result(
+    {status: "completed", success: false, exit_code: 1, combined: output},
+    {},
+  )
+  const run = agent_run_format_result(
+    harness,
+    process,
+    {command: "fixture verify", intent: "test", ecosystem: "", cwd: "", artifact_snapshot: nil},
+  )
+  const envelope = handler_run_result(run)
+  assert(
+    len(envelope?.data?.failed_clauses ?? []) == 2,
+    "verify tool result carries both structured failures",
+  )
+  const info = {
+    tool_results: [
+      {
+        tool_name: "verify",
+        status: "ok",
+        result: "Command failed (exit 1)\n[excerpt truncated]",
+        raw_output: envelope,
+      },
+    ],
+  }
+  const response = failed_verification_repair_response(harness, info, "fixture verify", false)
+  assert(
+    len(response?.verification?.failed_clauses ?? []) == 2,
+    "repair consumes the tool's typed failures",
+  )
+  assert(
+    to_string(response?.message ?? "").contains("[8/16] grep -qE second lib.rs"),
+    "the second failure reaches the model prompt",
+  )
+  const short_info = {
+    tool_results: [
+      {
+        tool_name: "verify",
+        status: "ok",
+        result:
+          "Command failed (exit 1)\nVERIFY CLAUSE FAILED [7/16]: grep -qE first lib.rs\nVERIFY CLAUSE FAILED [8/16]: grep -qE second lib.rs",
+      },
+    ],
+  }
+  const short_response = failed_verification_repair_response(
+    harness,
+    short_info,
+    "fixture verify",
+    false,
+  )
+  assert(
+    !to_string(short_response?.message ?? "").contains("VERIFY CLAUSE FAILED ["),
+    "the model sees each structured failure once, without duplicated marker lines",
+  )
+  assert(
+    to_string(short_response?.message ?? "").contains("[7/16] grep -qE first lib.rs")
+      && to_string(short_response?.message ?? "").contains("[8/16] grep -qE second lib.rs"),
+    "both checks remain visible",
+  )
+  const green_process = normalize_process_result(
+    {status: "completed", success: true, exit_code: 0, combined: output},
+    {},
+  )
+  const green = agent_run_format_result(
+    harness,
+    green_process,
+    {command: "fixture verify", intent: "test", ecosystem: "", cwd: "", artifact_snapshot: nil},
+  )
+  assert(len(green.failed_clauses ?? []) == 0, "a successful command cannot report failed checks")
+}
+
+pipeline test_repair_distinguishes_native_findings_and_missing_evidence(harness: Harness) {
+  const failure = {index: 8, total: 16, clause: "missing module", source: "native_predicate"}
+  const observation = {
+    status: "incomplete",
+    checked: 3,
+    unmeasured: ["unreadable tree"],
+    failures: [failure],
+  }
+  const info = {
+    tool_results: [
+      {
+        tool_name: "verify",
+        status: "ok",
+        result: "Command failed (exit 1)",
+        raw_output: {data: {failed_clauses: [failure], native_verification: observation}},
+      },
+    ],
+  }
+  const response = failed_verification_repair_response(harness, info, "fixture verify", false)
+  assert(
+    response.verification.failed_clauses[0].source == "native_predicate",
+    "provenance survives the repair boundary",
+  )
+  assert(response.verification.native_verification.checked == 3, "the typed coverage survives")
+  assert(
+    response.message.contains("missing module (native file check)"),
+    "the prompt names the native observation",
+  )
+  assert(
+    response.message.contains("3 measured, 1 unmeasured")
+      && response.message.contains("unreadable tree"),
+    "unmeasured checks are visible",
+  )
+}

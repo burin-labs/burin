@@ -1,0 +1,65 @@
+import {
+  host_ast_extract_symbol,
+  host_ast_remove_symbol,
+  host_ast_replace_symbol,
+} from "../../pipelines/lib/host/ast"
+import { host_get_preread_files, host_parallel_read } from "../../pipelines/lib/host/context"
+import {
+  host_lsp_diagnostics,
+  host_lsp_hover,
+  host_lsp_references_result,
+} from "../../pipelines/lib/host/lsp"
+import { host_record_run } from "../../pipelines/lib/host/runtime"
+import {
+  host_workspace_append_jsonl,
+  host_workspace_invalidate_caches,
+  host_workspace_validate_structured,
+} from "../../pipelines/lib/host/workspace"
+
+pipeline test_optional_host_facts_degrade_without_an_embedding_host(harness: Harness) {
+  const extracted = host_ast_extract_symbol(harness, "/missing/probe.unknown", "probe")
+  assert(
+    extracted.health.coverage == "unavailable",
+    "unavailable structural reads must carry parser health",
+  )
+  const removed = host_ast_remove_symbol(harness, "/missing/probe.unknown", "probe")
+  assert(
+    removed.health.coverage == "unavailable",
+    "unavailable structural deletes must fail closed",
+  )
+  const replaced = host_ast_replace_symbol(
+    harness,
+    "/missing/probe.unknown",
+    "probe",
+    "fn probe() {}",
+  )
+  assert(
+    replaced.health.coverage == "unavailable",
+    "unavailable structural replacements must fail closed",
+  )
+  assert(host_get_preread_files() == {}, "missing preread cache degrades to an empty map")
+  assert(
+    host_parallel_read(["src/main.rs"]) == {},
+    "missing preread batch degrades to an empty map",
+  )
+  assert(
+    host_lsp_diagnostics("src/main.rs")
+      == {available: false, diagnostics: [], error_count: 0, warning_count: 0},
+    "missing LSP diagnostics degrade to the typed unavailable result",
+  )
+  assert(
+    host_lsp_references_result("src/main.rs", 1, 1) == {success: false, locations: []},
+    "missing LSP references degrade to the typed empty location result",
+  )
+  assert(host_lsp_hover("src/main.rs", 1, 1) == "", "missing LSP hover degrades to empty text")
+  assert(!host_record_run({id: "probe"}), "missing run recorder reports false")
+  const validation = host_workspace_validate_structured("{}", "json")
+  assert(
+    !validation.available && !validation.valid,
+    "missing optional structured validator is explicit, not a false valid verdict",
+  )
+  const appended = host_workspace_append_jsonl("/unwritten/probe.jsonl", {ok: true})
+  assert(!appended.success, "missing optional append service reports failure without writing")
+  const invalidated = host_workspace_invalidate_caches(".")
+  assert(!invalidated.success, "missing IDE cache service reports failure")
+}

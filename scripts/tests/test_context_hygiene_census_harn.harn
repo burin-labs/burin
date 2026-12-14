@@ -1,0 +1,136 @@
+// Falsifiers for the context-hygiene census prefix classifier.
+//
+// The census reports zero prefix breaks across every preserved Luna run. A
+// zero is only worth reading if the same code path can report a non-zero, so
+// each shape below is asserted directly, and `prefix_break` is asserted with a
+// pair that differs from the monotone pair by exactly one interior element.
+import {
+  body_digest,
+  classify_prefix_pair,
+  emitter_key,
+  emitter_owner,
+  emitter_owner_from_tags,
+} from "../context-hygiene-census"
+
+pipeline test_growth_at_the_tail_is_monotone() {
+  const verdict = classify_prefix_pair(["a", "b"], ["a", "b", "c"])
+  assert(verdict.shape == "monotone", "tail growth is monotone, got ${verdict.shape}")
+  assert(verdict.common == 2, "whole previous list is common, got ${to_string(verdict.common)}")
+}
+
+pipeline test_identical_lists_are_monotone() {
+  const verdict = classify_prefix_pair(["a", "b"], ["a", "b"])
+  assert(verdict.shape == "monotone", "an unchanged list is monotone, got ${verdict.shape}")
+}
+
+pipeline test_interior_rewrite_is_a_prefix_break() {
+  // The negative control for the census's headline zero: one interior element
+  // changed, everything else identical to the monotone case above.
+  const verdict = classify_prefix_pair(["a", "b", "c"], ["a", "b2", "c"])
+  assert(
+    verdict.shape == "prefix_break",
+    "an interior rewrite must read as a break, got ${verdict.shape}",
+  )
+  assert(verdict.common == 1, "divergence is at position 1, got ${to_string(verdict.common)}")
+}
+
+pipeline test_dropped_interior_message_is_a_prefix_break() {
+  const verdict = classify_prefix_pair(["a", "b", "c"], ["a", "c"])
+  assert(
+    verdict.shape == "prefix_break",
+    "dropping an interior message must read as a break, got ${verdict.shape}",
+  )
+}
+
+pipeline test_truncated_history_is_a_prefix_break() {
+  // Compaction that keeps a shorter head is still a break: the model's cached
+  // prefix no longer matches what is being sent.
+  const verdict = classify_prefix_pair(["a", "b", "c"], ["a", "b"])
+  assert(
+    verdict.shape == "prefix_break",
+    "a shortened history must read as a break, got ${verdict.shape}",
+  )
+}
+
+pipeline test_divergence_at_position_zero_is_a_fresh_conversation() {
+  // A single-shot judge or classifier call shares no message with the previous
+  // one. Counting it as a prefix break would report a rewritten history that
+  // never happened.
+  const verdict = classify_prefix_pair(["a", "b"], ["x", "y"])
+  assert(
+    verdict.shape == "fresh_conversation",
+    "a disjoint list is a fresh conversation, got ${verdict.shape}",
+  )
+  assert(verdict.common == 0, "nothing is common, got ${to_string(verdict.common)}")
+}
+
+pipeline test_emitter_key_drops_the_body_digest() {
+  const key = emitter_key(["burin_structural_working_set", "file_view", "body_sha256:deadbeef"])
+  assert(
+    key == "burin_structural_working_set+file_view",
+    "the digest tag must not enter the emitter key, got ${key}",
+  )
+  assert(emitter_key("not a list") == "(untagged)", "a non-list tag set is untagged")
+  assert(emitter_key(["body_sha256:deadbeef"]) == "(untagged)", "a digest-only tag set is untagged")
+}
+
+pipeline test_body_digest_is_recovered_from_tags() {
+  assert(
+    body_digest(["goal", "body_sha256:deadbeef"]) == "deadbeef",
+    "the body digest must be recoverable from the tag list",
+  )
+  assert(body_digest(["goal"]) == "", "a tag set with no digest yields the empty digest")
+}
+
+pipeline test_emitter_key_drops_provenance_tags() {
+  // Provenance identifies one fire, not one emitter. If it leaked into the key
+  // every emitter would split into a row per reason and the repeat ratio would
+  // read zero for a reason unrelated to repetition.
+  const key = emitter_key(
+    [
+      "runtime_feedback",
+      "verify_completion",
+      "emitter:lib/runtime/ephemeral-feedback.harn",
+      "reason:verify_completion",
+      "body_sha256:deadbeef",
+    ],
+  )
+  assert(
+    key == "runtime_feedback+verify_completion",
+    "provenance tags must not enter the emitter key, got ${key}",
+  )
+}
+
+pipeline test_declared_emitter_beats_the_family_table() {
+  // A fragment that declares its own module is attributed to that module even
+  // when the family table would answer differently, so the table cannot go
+  // stale underneath a renamed emitter.
+  assert(
+    emitter_owner_from_tags(
+      ["runtime_feedback", "kind", "emitter:lib/runtime/somewhere-else.harn"],
+      "runtime_feedback+kind",
+    )
+      == "lib/runtime/somewhere-else.harn",
+    "a declared emitter wins over the family table",
+  )
+  assert(
+    emitter_owner_from_tags(["runtime_feedback", "kind"], "runtime_feedback+kind")
+      == "std/agent/state",
+    "an undeclared fragment falls back to the family table",
+  )
+  assert(
+    emitter_owner_from_tags(["no_such_family"], "no_such_family") == "?",
+    "an undeclared fragment in an unknown family reports a gap",
+  )
+}
+
+pipeline test_unmapped_emitter_family_reports_a_gap() {
+  // An emitter the registry does not know must surface as `?`, never be
+  // silently dropped: the census is how a new or removed emitter is noticed.
+  assert(
+    emitter_owner("burin_structural_working_set+file_view")
+      == "lib/runtime/structural-compaction.harn",
+    "a mapped family resolves to its owning module",
+  )
+  assert(emitter_owner("no_such_family+kind") == "?", "an unmapped family reports a gap")
+}

@@ -1,0 +1,448 @@
+// lib/tools/edit-validate.harn
+//
+// Prewrite artifact guards and precise presentation of Harn parse observations.
+// The installed compiler owns syntax rejection and rollback.
+/** Extensions whose contents are prose or text. No bracket invariants apply. */
+fn prose_format_extensions() -> list {
+  return ["md", "mdx", "markdown", "txt", "text", "log", "rst", "adoc", "asciidoc", "rtf", "tex"]
+}
+
+/** Is `ext` a prose/text format where bracket imbalance is not meaningful? */
+pub fn is_prose_or_text_format(ext: string) -> bool {
+  return prose_format_extensions().contains(ext ?? "")
+}
+
+/** Extensions whose source uses the Zig `\\`-prefixed multiline-string token. */
+fn zig_source_extensions() -> list {
+  return ["zig", "zon"]
+}
+
+/**
+ * Is `ext` a Zig source extension whose multiline-string lines begin with the
+ * `\\` token? Zig 0.16 multiline strings put TWO delimiter backslashes at the
+ * start of each physical line (after optional indentation). Any following
+ * backslashes are literal string content; a lone leading `\` is not the token.
+ */
+fn is_zig_source_extension(ext: string) -> bool {
+  return zig_source_extensions().contains((ext ?? "").lower())
+}
+
+/**
+ * True when `line` is a VALID Zig multiline-string line in a Zig source file: its
+ * first non-whitespace characters include the complete two-backslash `\\` token.
+ * This is the multiline-string line token, so such a line is never a stray/leaked
+ * backslash and must never be flagged by the stray-backslash / under-escape probes.
+ *
+ * Returns false outside Zig sources and for a lone `\` (run==1, a genuine stray
+ * leak). PURE — no host calls, no flag reads.
+ */
+pub fn is_zig_multiline_line(line: string, ext: string) -> bool {
+  guard is_zig_source_extension(ext) else {
+    return false
+  }
+  // Leading-whitespace-then-backslash-run prefix; `regex_match` has findall
+  // semantics, so the anchored `^\s*\\+` returns the full leading prefix.
+  const prefix = regex_match(r"^\s*\\+", line ?? "") ?? []
+  guard len(prefix) > 0 else {
+    return false
+  }
+  const lead_backslashes = to_string(prefix[0] ?? "").trim()
+  // Two backslashes form the token. Any suffix remains literal string content.
+  return len(lead_backslashes) >= 2
+}
+
+/** The lazy-edit placeholder regexes, ported verbatim from Swift. */
+fn lazy_edit_patterns() -> list {
+  return [
+    "(?im)//\\s*\\.\\.\\.?\\s*(rest|remaining|existing|implementation|code|omit)",
+    "(?im)//\\s*TODO:?\\s*(implement|fill|add|complete)",
+    "(?im)#\\s*\\.\\.\\.?\\s*(rest|remaining|existing|implementation|code)",
+    "(?im)/\\*\\s*\\.\\.\\.?\\s*\\*/",
+    "(?im)//\\s*\\.\\.\\.\\s*$",
+    "(?im)#\\s*\\.\\.\\.\\s*$",
+    "(?im)pass\\s*#\\s*\\.\\.\\.",
+  ]
+}
+
+fn lazy_pattern_match_count(text: string) -> int {
+  const body = text ?? ""
+  if !body {
+    return 0
+  }
+  let total: int = 0
+  for pattern in lazy_edit_patterns() {
+    const matches = regex_match(pattern, body) ?? []
+    total = total + len(matches)
+  }
+  return total
+}
+
+fn lazy_pattern_present(text: string) -> bool {
+  const body = text ?? ""
+  if !body {
+    return false
+  }
+  for pattern in lazy_edit_patterns() {
+    if regex_match(pattern, body) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Flag when an existing-file edit truncated the file with placeholder
+ * comments. Triggers when the file had at least 10 lines and shrinks
+ * below 35% of its original line count *and* the new content still
+ * contains at least one lazy placeholder.
+ */
+pub fn check_lazy_edit(old_content: string, new_content: string) -> string {
+  const old_lines = len((old_content ?? "").split("\n"))
+  const new_lines = len((new_content ?? "").split("\n"))
+  if old_lines < 10 {
+    return ""
+  }
+  const threshold = old_lines * 35 / 100
+  if new_lines > threshold {
+    return ""
+  }
+  if !lazy_pattern_present(new_content) {
+    return ""
+  }
+  return "lazy edit: file was truncated from ${old_lines} to ${new_lines} lines with placeholder comments — provide the complete implementation"
+}
+
+/**
+ * Flag when a new file is mostly placeholder scaffolding. Triggers
+ * when the file has at most 10 lines AND more than half of the
+ * non-empty lines match a lazy pattern.
+ */
+pub fn check_lazy_edit_new_file(content: string) -> string {
+  const raw = content ?? ""
+  const lines = raw.split("\n")
+  if len(lines) > 10 {
+    return ""
+  }
+  const lazy_hits = lazy_pattern_match_count(raw)
+  if lazy_hits == 0 {
+    return ""
+  }
+  let non_empty: int = 0
+  for line in lines {
+    if line.trim() != "" {
+      non_empty = non_empty + 1
+    }
+  }
+  if non_empty == 0 {
+    return ""
+  }
+  const ratio_pct = lazy_hits * 100 / non_empty
+  if ratio_pct <= 50 {
+    return ""
+  }
+  return "lazy edit: new file contains mostly placeholder comments — provide the complete implementation"
+}
+
+/**
+ * Name a lone backslash at the reported location. Preserve Zig multiline
+ * strings and continuations with source before the trailing backslash.
+ */
+pub fn stray_backslash_message(content: string, line_1based: int, ext: string = "") -> string {
+  const body = content ?? ""
+  guard body && line_1based > 0 else {
+    return ""
+  }
+  const lines = body.split("\n")
+  guard line_1based <= len(lines) else {
+    return ""
+  }
+  const raw_leaf = to_string(lines[line_1based - 1] ?? "")
+  // A valid Zig multiline line (`\\...`, leading run>=2) trims to at least two
+  // backslashes and so already fails the lone-`\` equality below; the explicit guard makes the
+  // exemption unambiguous and proof against any near-token variant.
+  guard !is_zig_multiline_line(raw_leaf, ext) else {
+    return ""
+  }
+  const leaf = raw_leaf.trim()
+  guard leaf == "\\" else {
+    return ""
+  }
+  return "syntax error: file content contains a stray backslash (a lone `\\`) — this is a multiline-string `\\` double-escape that leaked into the file body. A bare backslash is not valid source. For a Zig multiline string start EACH real line with the TWO-backslash delimiter; any following backslashes are string content. For json/native tool_format pass the raw bytes without extra escaping. Re-issue the edit with the backslash removed/corrected."
+}
+
+/**
+ * The sentinel token a BARE heredoc-opener line declares, or "" when `line` is
+ * not a lone opener. A bare opener is `<<` immediately followed by a single
+ * heredoc tag token (uppercase/digit/underscore — the `<<TAG` shape the text
+ * tool-call format uses) and NOTHING else on the line, so a real source line
+ * carrying a left-shift / stream operator (`arr << x`, `cout << "y"`, `a << 2`)
+ * never qualifies (it has a left operand before `<<` and/or trailing content).
+ * The anchored `^...$` match also rejects a templated `<<<` here-string (the
+ * third `<` is not part of the tag class). PURE — no flag read, no host calls.
+ */
+fn bare_heredoc_opener_sentinel(line: string) -> string {
+  const trimmed = (line ?? "").trim()
+  // `regex_match` returns the list of full-match substrings (findall semantics),
+  // not capture groups — so anchor the WHOLE bare-opener shape and, on a hit,
+  // derive the sentinel by dropping the leading `<<`. A `<<<` here-string fails
+  // the anchored match (the third `<` is outside the tag class).
+  const matches = regex_match("^<<[A-Z0-9_]+$", trimmed) ?? []
+  if len(matches) == 0 {
+    return ""
+  }
+  const opener = to_string(matches[0] ?? "")
+  return opener.replace("<<", "")
+}
+
+/**
+ * LENIENT tolerance for the dominant edit-reject signature: the model leaked the
+ * tool-call heredoc OPENER `<<TAG` (and sometimes a duplicate trailing sentinel
+ * `TAG`) INTO the content body, confused by the heredoc-wrapping layer — e.g.
+ * `edit({ content: <<EOF\n<<EOF\n...real content... })`. When the FIRST content
+ * line is a bare `<<SENTINEL` opener, strip it; if the LAST content line is then
+ * exactly that SENTINEL token (the duplicated closing wrapper), strip it too.
+ * Returns `{content, note}` — the cleaned content plus a one-line correction
+ * note — or the input untouched with an empty note when no unambiguous stray
+ * wrapper is present.
+ *
+ * Conservative / advise-never-block:
+ *   - Only a BARE opener line qualifies (see `bare_heredoc_opener_sentinel`), so
+ *     legitimate content with a mid-line `<<` (shift/stream operators, doc text)
+ *     is never altered.
+ *   - The trailing sentinel is stripped ONLY when it exactly matches the opener's
+ *     tag, so a coincidental bare-uppercase last line of unrelated content stays.
+ *   - Refuses to empty the edit: if stripping would leave no real content line,
+ *     the input is returned untouched (let the validator handle it).
+ *
+ * Pure; the caller owns applying the corrected source.
+ */
+pub fn strip_stray_heredoc_wrapper(content: string) -> dict {
+  const body = to_string(content ?? "")
+  const lines = body.split("\n")
+  // A single physical line cannot be `<<TAG` PLUS real content below it.
+  if (lines.count ?? 0) < 2 {
+    return {content: content, note: ""}
+  }
+  const sentinel = bare_heredoc_opener_sentinel(to_string(lines[0] ?? ""))
+  if !sentinel {
+    return {content: content, note: ""}
+  }
+  // Drop the leading opener line.
+  let kept: list = []
+  let i = 0
+  for ln in lines {
+    if i != 0 {
+      kept = kept + [ln]
+    }
+    i = i + 1
+  }
+  // Drop a trailing sentinel line that duplicates the outer heredoc closer. A
+  // body that ended in a newline leaves a trailing "" element; peel that first
+  // so the sentinel check sees the real last line.
+  let last = (kept.count ?? 0) - 1
+  while last >= 0 && to_string(kept[last] ?? "") == "" {
+    last = last - 1
+  }
+  if last >= 0 && to_string(kept[last] ?? "").trim() == sentinel {
+    let rebuilt: list = []
+    let j = 0
+    for ln in kept {
+      if j != last {
+        rebuilt = rebuilt + [ln]
+      }
+      j = j + 1
+    }
+    kept = rebuilt
+  }
+  // Never strip the edit down to nothing — that would erase the change.
+  const cleaned = kept.join("\n")
+  if cleaned.trim() == "" {
+    return {content: content, note: ""}
+  }
+  return {
+    content: cleaned,
+    note: " (note: stripped a stray heredoc wrapper `<<${sentinel}` that leaked"
+      + " from the tool-call syntax into the content body; the bytes between the"
+      + " opener line and the closing sentinel are ALREADY the content)",
+  }
+}
+
+// Bound the advisory scan for stray tool-call escaping artifacts.
+const MALFORMED_SCAN_LINE_CAP: int = 4000
+
+/** Render an artifact observation without claiming compiler authority. */
+pub fn advisory_pre_parse_warning(message: string) -> string {
+  return "[advisory] applied; a pre-apply check flagged a possible artifact: ${message}. Run your build/verify; the compiler is the authority. If the build fails, fix the named issue."
+}
+
+/** Does a validator detail carry the advisory (non-blocking) marker? */
+pub fn is_advisory_detail(detail: string) -> bool {
+  return (detail ?? "").starts_with("[advisory]")
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// Parse-free artifact checks run before applying an edit. They catch
+// tool-call ARTIFACTS the model did not intend as code — a leaked heredoc marker
+// and a stray channel-double-escape backslash — and is otherwise SILENT. Real
+// syntax errors come from the project compiler at verify time (the sole authority),
+// which is strictly more precise than tree-sitter ever was and never derails the
+// model mid-multi-edit with an intermediate-state warning.
+
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * The 1-based index of the first content line that is not blank (after trim), or
+ * 0 when the body is all blank. Used to anchor the cheap artifact checks at the
+ * line the model actually sees, without a parse.
+ */
+fn first_nonblank_line_index(lines: list) -> int {
+  let n: int = 1
+  for ln in lines {
+    if to_string(ln ?? "").trim() != "" {
+      return n
+    }
+    n = n + 1
+  }
+  return 0
+}
+
+/**
+ * The TRUE hard reject preserved under the advisory pre-parse architecture: the
+ * entire content body is essentially a leaked tool-call heredoc marker and nothing
+ * else — a bare `<<TAG` opener (and optionally its matching bare `TAG` closer) with
+ * NO real content between them. Applying it would write a file whose only bytes are
+ * tool-call SYNTAX. Parse-free (regex over the trimmed non-blank lines). Returns the
+ * cause-naming sentence, or "" when there is real content (which routes to the
+ * apply-with-advisory path instead).
+ */
+pub fn whole_body_leaked_heredoc_error(content: string) -> string {
+  const body = to_string(content ?? "")
+  const lines = body.split("\n")
+  // The real, non-blank content lines.
+  let real: list = []
+  for ln in lines {
+    if to_string(ln ?? "").trim() != "" {
+      real = real + [to_string(ln ?? "").trim()]
+    }
+  }
+  if len(real) == 0 {
+    return ""
+  }
+  const sentinel = bare_heredoc_opener_sentinel(to_string(real[0] ?? ""))
+  if !sentinel {
+    return ""
+  }
+  // Just the opener (1 line), or opener + matching bare closer (2 lines) and
+  // nothing else: the whole body is the leaked marker.
+  const only_opener = len(real) == 1
+  const opener_plus_closer = len(real) == 2 && to_string(real[1] ?? "") == sentinel
+  if only_opener || opener_plus_closer {
+    return "syntax error: the entire file content is a leaked tool-call heredoc marker (`<<${sentinel}`) with no real content — heredoc markers are tool-call SYNTAX, not file content. Pass only the raw file bytes: for the json/native tool_format use a normal JSON string value; for the text tool_format the bytes between the opener line and the closing sentinel are ALREADY the content, so do not write `<<${sentinel}` (or any `<<` opener) inside the body."
+  }
+  return ""
+}
+
+/**
+ * The cheap APPLY-WITH-ADVISORY artifact check: catches the two tool-call /
+ * channel-escaping artifacts that a precise one-line hint fixes, WITHOUT a parse.
+ * Returns the `[advisory]`-marked note (the edit is applied, the note carried
+ * forward), or "" when neither artifact is present (apply SILENTLY — the dominant
+ * valid-incremental case never sees a warning). Order: heredoc opener leak first
+ * (the dominant signature), then the stray lone backslash.
+ *
+ * Parse-free and conservative:
+ *   - A bare `<<TAG` opener line WITH real content after it (the model leaked the
+ *     wrapper but the bytes are real). Dispatch strips wrappers; this helper
+ *     preserves the precise advisory when called directly.
+ *   - A physical line that trims to EXACTLY `\` is a multiline-string `\\`
+ *     double-escape leaked into the body; a real line continuation has content
+ *     before the trailing `\`, so a lone `\` never matches valid source.
+ */
+pub fn edit_artifact_advisory(content: string, ext: string = "") -> string {
+  const body = to_string(content ?? "")
+  guard body.trim() != "" else {
+    return ""
+  }
+  const lines = body.split("\n")
+  // (a) Leaked heredoc opener as the first real content line (with real content
+  // after it — the whole-body case is the hard reject handled separately).
+  const first_idx = first_nonblank_line_index(lines)
+  if first_idx > 0 {
+    const sentinel = bare_heredoc_opener_sentinel(to_string(lines[first_idx - 1] ?? ""))
+    if sentinel {
+      return advisory_pre_parse_warning(
+        "a tool-call heredoc opener (`<<${sentinel}`) leaked into the file body at line ${to_string(first_idx)} — heredoc markers are tool-call SYNTAX, not file content. The bytes between the opener and the closing sentinel are ALREADY the content; remove the stray `<<${sentinel}` line (and any duplicate trailing `${sentinel}`)",
+      )
+    }
+  }
+  // (b) A stray lone backslash line — a multiline-string `\\` double-escape leaked
+  // into the body. Scan bounded by MALFORMED_SCAN_LINE_CAP. A VALID Zig multiline
+  // line begins with the two-backslash `\\` token, so it trims to at least two
+  // backslashes (never a lone `\`) and is already excluded by the `== "\\"` (one-backslash)
+  // match; the explicit `is_zig_multiline_line` guard makes that exemption
+  // unmistakable and future-proofs the scan against any near-token variant.
+  const total = len(lines)
+  const hi = if total < MALFORMED_SCAN_LINE_CAP {
+    total
+  } else {
+    MALFORMED_SCAN_LINE_CAP
+  }
+  let n: int = 1
+  while n <= hi {
+    const raw_line = to_string(lines[n - 1] ?? "")
+    if raw_line.trim() == "\\" && !is_zig_multiline_line(raw_line, ext) {
+      return advisory_pre_parse_warning(stray_backslash_message(body, n))
+    }
+    n = n + 1
+  }
+  return ""
+}
+
+/** Reject an empty tool wrapper or advise about a located tool-call artifact. */
+pub fn fast_artifact_detail(content: string, ext: string = "") -> string {
+  const hard = whole_body_leaked_heredoc_error(content)
+  if hard {
+    return hard
+  }
+  return edit_artifact_advisory(content, ext)
+}
+
+/**
+ * Run the full edit validator against an old→new content transition.
+ * Returns an empty string when the edit passes; otherwise a single
+ * error sentence (without the surrounding rejection envelope so
+ * callers can pick the exact wording).
+ */
+pub fn validate_edit_content(
+  _harness: Harness,
+  old_content: string,
+  new_content: string,
+  ext: string,
+) -> string {
+  const new_body = new_content ?? ""
+  if new_body.trim() == "" {
+    return ""
+  }
+  const lazy = check_lazy_edit(old_content ?? "", new_body)
+  if lazy {
+    return lazy
+  }
+  return fast_artifact_detail(new_body, ext ?? "")
+}
+
+/** Validate a fresh file's content with no prior state. */
+pub fn validate_new_file_content(_harness: Harness, content: string, ext: string) -> string {
+  const body = content ?? ""
+  if body.trim() == "" {
+    return ""
+  }
+  const lazy = check_lazy_edit_new_file(body)
+  if lazy {
+    return lazy
+  }
+  if is_prose_or_text_format(ext ?? "") {
+    return ""
+  }
+  return fast_artifact_detail(body, ext ?? "")
+}

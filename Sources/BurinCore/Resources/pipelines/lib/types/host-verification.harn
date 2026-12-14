@@ -1,0 +1,389 @@
+/** One parsed clause marker from the hardened host verifier output. */
+pub type HostVerifyFailedClause = {
+  clause: string,
+  index: int,
+  total: int,
+  source?: "shell" | "native_predicate",
+}
+
+pub type NativeVerificationObservation = {
+  status: "complete" | "incomplete",
+  checked: int,
+  unmeasured: list<string>,
+  failures: list<HostVerifyFailedClause>,
+}
+
+pub type HostVerifyClauseBundle = {failures: list<HostVerifyFailedClause>}
+
+/** Source-write epoch bound to one host verification observation. */
+pub struct HostVerificationWriteEpoch {
+  source_write_count: int
+  last_source_write_index: int
+  message_count: int
+}
+
+/** Authoritative host verification fact retained for one session. */
+pub struct HostVerificationResult {
+  ok: bool
+  command: string
+  body: string
+  output: string
+  exit_code: int
+  consecutive_failed_after_write: int
+  source_write_count: int
+  last_source_write_index: int
+  message_count: int
+  // The verifier could not start (a missing command). Its `ok: false` is an
+  // environment gap, not a check that ran red.
+  verifier_unavailable: bool
+  observation_id?: string
+  native_verification?: NativeVerificationObservation?
+  failed_clauses?: list<HostVerifyFailedClause>?
+}
+
+/** Build a typed failed-clause marker, rejecting empty output. */
+pub fn host_verify_failed_clause(
+  clause: string,
+  index: int,
+  total: int,
+) -> HostVerifyFailedClause? {
+  const text = to_string(clause ?? "").trim()
+  if !text || index < 1 || total < index {
+    return nil
+  }
+  return {clause: text, index: index, total: total, source: "shell"}
+}
+
+/** Parse every well-formed failure marker visible in a verifier result. */
+pub fn host_verify_failed_clauses_from_body(body: string) -> list<HostVerifyFailedClause> {
+  let failures = []
+  for raw_line in to_string(body ?? "").split("\n") {
+    const line = to_string(raw_line ?? "").trim()
+    for capture in regex_captures(r"^VERIFY CLAUSE FAILED \[([0-9]+)/([0-9]+)\]: (.+)$", line) ?? [] {
+      const groups = capture?.groups ?? []
+      const parsed = host_verify_failed_clause(
+        to_string(groups[2] ?? ""),
+        to_int(groups[0]) ?? 0,
+        to_int(groups[1]) ?? 0,
+      )
+      if parsed != nil {
+        failures = failures + [parsed]
+      }
+    }
+  }
+  return failures
+}
+
+/** Build a source-write epoch and keep its counts relationally coherent. */
+pub fn host_verification_write_epoch(
+  source_write_count: int,
+  last_source_write_index: int,
+  message_count: int,
+) -> HostVerificationWriteEpoch {
+  const writes = max(source_write_count, 0)
+  const messages = max(message_count, 0)
+  const last_write = if writes == 0 || last_source_write_index < 0 {
+    -1
+  } else {
+    min(last_source_write_index, max(messages - 1, 0))
+  }
+  return HostVerificationWriteEpoch {
+    source_write_count: writes,
+    last_source_write_index: last_write,
+    message_count: messages,
+  }
+}
+
+/**
+ * How a read of the session's verification authority turned out.
+ *
+ * `absent` means no verification was attempted. `rejected` means one WAS
+ * attempted and the record we got back is unreadable — a writer defect, not a
+ * quiet session. Collapsing the two is how a malformed record reads as "this
+ * session never ran a verify": bc#6724 lost three fixtures that way, and the
+ * gate's fall-through path cannot tell them apart on its own.
+ */
+pub type HostVerificationReadStatus = "established" | "absent" | "rejected"
+
+/** One read of the authority, carrying WHY a present record was refused. */
+pub type HostVerificationRead = {
+  status: HostVerificationReadStatus,
+  reason: string,
+  result: HostVerificationResult?,
+}
+
+fn host_verification_rejected(reason: string) -> HostVerificationRead {
+  return {status: "rejected", reason: reason, result: nil}
+}
+
+/**
+ * Decode the runtime-store fact once, naming the refusal instead of erasing it.
+ *
+ * Every `rejected` reason below is a distinct way a writer can be wrong, and the
+ * receipt carries the reason verbatim, so the defect is diagnosable from
+ * evidence rather than from a nil.
+ */
+pub fn host_verification_read_from_value(value: unknown) -> HostVerificationRead {
+  if value == nil {
+    return {status: "absent", reason: "", result: nil}
+  }
+  guard type_of(value) == "dict" || type_of(value) == "struct" else {
+    return host_verification_rejected("stored value is a ${type_of(value)}, not a record")
+  }
+  const data = as_dict(value)
+  guard host_verification_result_fields_are_exact(data) else {
+    return host_verification_rejected("record is missing fields or has the wrong types for them")
+  }
+  guard data.command.trim() else {
+    return host_verification_rejected("record names no verify command")
+  }
+  const failed_count = data.consecutive_failed_after_write
+  const source_write_count = data.source_write_count
+  const last_source_write_index = data.last_source_write_index
+  const message_count = data.message_count
+  guard failed_count >= 0
+    && source_write_count >= 0
+    && message_count >= 0
+    && last_source_write_index >= -1
+    && last_source_write_index < max(message_count, 1)
+    && (source_write_count == 0
+      || last_source_write_index
+        >= 0)
+    && (source_write_count > 0 || last_source_write_index == -1)
+    && ((data.ok && failed_count == 0)
+      || (!data.ok
+        && failed_count
+          > 0)) else {
+    return host_verification_rejected(
+      "record's counts contradict each other or cross a green bit with a red streak",
+    )
+  }
+  return {
+    status: "established",
+    reason: "",
+    result: HostVerificationResult {
+      ok: data.ok,
+      command: data.command,
+      body: data.body,
+      output: data.output,
+      exit_code: data.exit_code,
+      consecutive_failed_after_write: failed_count,
+      source_write_count: source_write_count,
+      last_source_write_index: last_source_write_index,
+      message_count: message_count,
+      verifier_unavailable: data?.verifier_unavailable == true,
+      observation_id: data?.observation_id,
+      native_verification: data?.native_verification,
+      failed_clauses: data?.failed_clauses,
+    },
+  }
+}
+
+/** Project the typed fact into the runtime store's JSON-shaped value domain. */
+fn host_verification_result_store_value(result: HostVerificationResult) -> dict {
+  return pick(
+    result,
+    [
+      "ok",
+      "command",
+      "body",
+      "output",
+      "exit_code",
+      "consecutive_failed_after_write",
+      "source_write_count",
+      "last_source_write_index",
+      "message_count",
+      "verifier_unavailable",
+      "observation_id",
+      "native_verification",
+      "failed_clauses",
+    ],
+  )
+}
+
+fn host_verification_result_key(session_id: string) -> string {
+  return "burin.host_verification.${session_id}.result"
+}
+
+fn host_verification_pending_write_key(session_id: string) -> string {
+  return "burin.host_verification.${session_id}.pending_write"
+}
+
+/** Current-turn write receipt, visible before the transcript commits that turn. */
+pub fn record_host_verification_pending_write(
+  runtime: HarnessRuntime,
+  session_id: string,
+  epoch: HostVerificationWriteEpoch,
+) -> nil {
+  const sid = to_string(session_id ?? "").trim()
+  if sid {
+    runtime.store_set(host_verification_pending_write_key(sid), as_dict(epoch))
+  }
+  return nil
+}
+
+pub fn host_verification_pending_write(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> HostVerificationWriteEpoch? {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return nil
+  }
+  const value = runtime.store_get(host_verification_pending_write_key(sid))
+  if type_of(value) != "dict" {
+    return nil
+  }
+  const data = as_dict(value)
+  if type_of(data?.source_write_count) != "int"
+    || type_of(data?.last_source_write_index) != "int"
+    || type_of(data?.message_count) != "int" {
+    return nil
+  }
+  return host_verification_write_epoch(
+    data.source_write_count,
+    data.last_source_write_index,
+    data.message_count,
+  )
+}
+
+pub fn clear_host_verification_pending_write(runtime: HarnessRuntime, session_id: string) -> nil {
+  const sid = to_string(session_id ?? "").trim()
+  if sid {
+    runtime.store_set(host_verification_pending_write_key(sid), nil)
+  }
+  return nil
+}
+
+/** Delete the session's verification authority fact. */
+pub fn clear_host_verification_result_for_session(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> nil {
+  const sid = to_string(session_id ?? "").trim()
+  if sid {
+    runtime.store_set(host_verification_result_key(sid), nil)
+  }
+  return nil
+}
+
+/**
+ * Read and normalize the session's verification authority exactly once,
+ * keeping "nothing was attempted" and "what we stored is unreadable" apart.
+ */
+pub fn host_verification_read_for_session(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> HostVerificationRead {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return {status: "absent", reason: "", result: nil}
+  }
+  return host_verification_read_from_value(runtime.store_get(host_verification_result_key(sid)))
+}
+
+/** The established fact alone. See `host_verification_read_from_value`. */
+pub fn host_verification_result_for_session(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> HostVerificationResult? {
+  return host_verification_read_for_session(runtime, session_id).result
+}
+
+fn host_verification_duplicate_result(
+  previous: HostVerificationResult?,
+  run: dict,
+  command: string,
+  epoch: HostVerificationWriteEpoch,
+) -> bool {
+  if previous == nil {
+    return false
+  }
+  const observation_id = to_string(run?.observation_id ?? "")
+  if observation_id && (previous.observation_id ?? "") {
+    return observation_id == previous.observation_id
+      && previous.source_write_count == epoch.source_write_count
+  }
+  return previous.ok == (run?.ok == true)
+    && previous.command == command
+    && previous.body == to_string(run?.body ?? "")
+    && previous.source_write_count
+      == epoch.source_write_count
+    && previous.message_count == epoch.message_count
+}
+
+/** Normalize and store one host verification observation for a source-write epoch. */
+pub fn record_host_verification_result_for_session_at_epoch(
+  runtime: HarnessRuntime,
+  session_id: string,
+  command: string,
+  run: dict,
+  epoch: HostVerificationWriteEpoch,
+) -> nil {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return nil
+  }
+  const previous = host_verification_result_for_session(runtime, sid)
+  const duplicate = host_verification_duplicate_result(previous, run, command, epoch)
+  const ok = run?.ok == true
+  const prior_failed_count = if duplicate {
+    previous.consecutive_failed_after_write
+  } else if previous != nil && !previous.ok {
+    previous.consecutive_failed_after_write
+  } else {
+    0
+  }
+  const consecutive_failed_after_write = if ok {
+    0
+  } else if duplicate {
+    prior_failed_count
+  } else {
+    prior_failed_count + 1
+  }
+  const result = HostVerificationResult {
+    ok: ok,
+    command: command,
+    body: to_string(run?.body ?? ""),
+    output: to_string(run?.output ?? ""),
+    exit_code: to_int(run?.exit_code) ?? (ok ? 0 : -1),
+    consecutive_failed_after_write: consecutive_failed_after_write,
+    source_write_count: epoch.source_write_count,
+    last_source_write_index: epoch.last_source_write_index,
+    message_count: epoch.message_count,
+    verifier_unavailable: to_string(run?.verifier_unavailable ?? "").trim() != "",
+    observation_id: to_string(run?.observation_id ?? ""),
+    native_verification: run?.native_verification,
+    failed_clauses: run?.failed_clauses,
+  }
+  runtime.store_set(host_verification_result_key(sid), host_verification_result_store_value(result))
+  return nil
+}
+
+fn host_verification_result_fields_are_exact(data: dict) -> bool {
+  return host_verification_result_text_fields_are_exact(data)
+    && host_verification_result_count_fields_are_exact(data)
+    && type_of(data?.ok) == "bool"
+}
+
+fn host_verification_result_text_fields_are_exact(data: dict) -> bool {
+  return type_of(data?.command) == "string"
+    && type_of(data?.body) == "string"
+    && type_of(data?.output) == "string"
+    && (data?.observation_id == nil || type_of(data.observation_id) == "string")
+    && (data?.native_verification == nil
+      || schema_is(data.native_verification, schema_of(NativeVerificationObservation)))
+    && (data?.failed_clauses == nil
+      || schema_is({failures: data.failed_clauses}, schema_of(HostVerifyClauseBundle)))
+}
+
+fn host_verification_result_count_fields_are_exact(data: dict) -> bool {
+  return type_of(data?.exit_code) == "int"
+    && type_of(data?.consecutive_failed_after_write) == "int"
+    && type_of(data?.source_write_count)
+      == "int"
+    && type_of(data?.last_source_write_index) == "int"
+    && type_of(data?.message_count) == "int"
+}
+
+import { as_dict } from "coerce"

@@ -1,0 +1,32 @@
+# burin-tui-session-core — the shared, UI-free turn-reduction policy for the
+# Rust TUI (burin#3754). Both the interactive `app` fold and the `headless`
+# engine driver walked the SAME decoded `RenderEvent`/agent-event stream and
+# computed the SAME per-turn quantities (usage totals, tool-call ledger, TTFT,
+# iteration counts, escalation receipt, budget-exhausted, stance/skill state,
+# assistant text) into different targets. `TurnAccumulator` is the ONE pure
+# reducer both surfaces feed; the presenters (ratatui view vs the headless JSON
+# envelope) stay divergent I/O shells on top of it.
+#
+# LEAF crate: depends only on `protocol` (RenderEvent + agent-event decode) and
+# `util` (usage/skill/completion helpers) — both harn-free fast-lane leaves — so
+# this crate stays out of the heavy harn build path and joins `default-members`.
+[package]
+name = "burin-tui-session-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Decoded ACP wire types (`RenderEvent`) and the agent-event projection
+# (`decode_agent_event`, `AgentEventInfo`, `method::HARN_AGENT_EVENT`).
+# Harn-free leaf.
+burin-tui-protocol = { path = "../protocol" }
+# Shared reduction helpers: `UsageTotals` + `cache_*_tokens_from_event`,
+# `SkillStateSnapshot` + the skill-state merges, and the completion-control
+# text sanitizer. Harn-free fast-lane leaf.
+burin-tui-util = { path = "../util" }
+serde_json = { workspace = true }
+# Client message ids for delivery prompts; already in the lockfile.
+uuid = { version = "1", features = ["v4"] }

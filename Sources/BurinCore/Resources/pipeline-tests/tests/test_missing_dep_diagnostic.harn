@@ -1,0 +1,176 @@
+// tests/test_missing_dep_diagnostic.harn — the run-result missing-dependency
+// advisory MUST reach the model on a missing-module compile error.
+//
+// THE BUG THIS PINS (re-confirms #2681). The #38 dep-resolver only fires on a
+// manifest EDIT; the dominant scala-feat failure writes a SOURCE file that
+// imports a non-declared module, runs `sbt compile`, and sees the downstream
+// `value circe is not a member of io` — with NO diagnostic on the `run`-result
+// path. Across 9 live scala transcripts NO dep-diagnostic text ever reached the
+// model. The producer (`manifest_resolution_fallback`) passes its unit tests yet
+// is INERT in the loop, so these tests drive the LIVE middleware caller
+// (`with_missing_dep_diagnostic`) end-to-end — the path the model actually sees —
+// and assert the cause+declared-deps advisory lands in the observation. A
+// producer-only unit test would have stayed green against the dead path.
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import { catalog_missing_dependency_recovery_clause } from "../../pipelines/lib/lang/catalog"
+import {
+  manifest_declared_dependency_lines,
+  missing_dep_advisory,
+  missing_dep_compile_error,
+  missing_dep_observe,
+  with_missing_dep_diagnostic,
+} from "../../pipelines/lib/tools/missing-dep-diagnostic"
+
+const SCALA_MISSING_IMPORT: string =
+  "[error] ./src/main/scala/rulekit/RuleSerializer.scala:3:8\n[error] value circe is not a member of io\n[error] import io.circe.*\n[error]        ^\n[error] one error found\n[error] (Compile / compileIncremental) Compilation failed"
+
+const BUILD_SBT: string =
+  "val scala3Version = \"3.4.2\"\n\nlazy val root = project\n  .in(file(\".\"))\n  .settings(\n    name := \"rulekit\",\n    scalaVersion := scala3Version,\n    libraryDependencies ++= Seq(\n      \"org.scalatest\" %% \"scalatest\" % \"3.2.18\" % Test,\n      \"com.lihaoyi\" %% \"ujson\" % \"3.1.3\"\n    )\n  )\n"
+
+fn project_root_mocks(root: string) -> list<CapabilityFixture> {
+  return [{capability: "workspace", method: "project_root", result: root}]
+}
+
+fn failed_run(body: string) -> dict {
+  return {ok: false, status: "error", tool_name: "run", observation: body, result: body}
+}
+
+fn advisory_present(result: dict) -> bool {
+  return to_string(result?.observation ?? "").contains("[missing dependency]")
+}
+
+/** The compile-error classifier: missing-module shapes trip; ordinary errors do not. */
+pipeline test_missing_dep_compile_error_classifier() {
+  assert(
+    missing_dep_compile_error("value circe is not a member of io"),
+    "scala missing-module shape must classify as a missing-dep compile error",
+  )
+  assert(
+    missing_dep_compile_error("error[E0432]: unresolved import `serde::Deserialize`"),
+    "rust E0432 / unresolved import must classify",
+  )
+  assert(
+    missing_dep_compile_error("Error: Cannot find module 'lodash'"),
+    "js Cannot find module must classify",
+  )
+  assert(
+    missing_dep_compile_error("no required module provides package github.com/x/y"),
+    "go missing-module must classify",
+  )
+  assert(
+    missing_dep_compile_error("LoadError: cannot load such file -- json"),
+    "ruby LoadError must classify",
+  )
+  // A plain assertion / type failure is NOT a missing-dep error.
+  assert(
+    !missing_dep_compile_error("RuleSerializerSpec FAILED: expected {} but was []"),
+    "an ordinary assertion failure must NOT classify as missing-dep",
+  )
+  assert(!missing_dep_compile_error(""), "empty body must not classify")
+}
+
+/** The advisory names the CAUSE and lists the manifest's declared deps. */
+pipeline test_missing_dep_advisory_surfaces_declared_deps(harness: Harness) {
+  const advisory = missing_dep_advisory(harness, "build.sbt", BUILD_SBT)
+  assert(
+    advisory.contains("[missing dependency]") && advisory.contains("NOT a version mismatch"),
+    "advisory must name the missing-dep CAUSE, not a version mismatch: ${advisory}",
+  )
+  assert(
+    advisory.contains("ujson"),
+    "advisory must surface the already-declared ujson dep: ${advisory}",
+  )
+  assert(
+    advisory.contains("scalatest"),
+    "advisory must surface every declared dep so the model knows what is available: ${advisory}",
+  )
+  assert(
+    advisory.contains(catalog_missing_dependency_recovery_clause(harness, "scala")),
+    "scala build.sbt advisory must use the catalog Scala recovery clause: ${advisory}",
+  )
+  // build.sbt declared-dep extraction keeps the `%`-bearing coordinate lines.
+  const lines = manifest_declared_dependency_lines("build.sbt", BUILD_SBT)
+  assert(
+    len(lines) == 2,
+    "build.sbt declares exactly two deps; got ${len(lines)}: ${json_stringify(lines)}",
+  )
+}
+
+/**
+ * THE LIVE-LOOP ASSERTION (the bug). Driving the MIDDLEWARE CALLER — the exact
+ * path the model sees — a FAILED `run` whose body carries a missing-module
+ * compile error must come back with the cause+declared-deps advisory APPENDED to
+ * the observation, AND that advisory must name the manifest's declared `ujson`.
+ * This is what was dead in the loop: the producer was inert on the run-result path.
+ */
+pipeline test_advisory_reaches_model_on_live_run_result(harness: Harness) {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      with_scenario(
+        harness,
+        {capabilities: project_root_mocks(root)},
+        { _ ->
+          harness.fs.write_text(path_join(root, "build.sbt"), BUILD_SBT)
+          host_fs_cache_invalidate_all()
+          const layer = with_missing_dep_diagnostic(harness)
+          const call = {
+            tool_name: "run",
+            tool_args: {command: "sbt compile"},
+            turn: {session_id: "s"},
+          }
+          const next = { _c -> return failed_run(SCALA_MISSING_IMPORT) }
+          const result = layer(call, next)
+          assert(
+            advisory_present(result),
+            "the missing-dep advisory MUST reach the model-visible observation in the live loop: ${to_string(result?.observation ?? "")}",
+          )
+          assert(
+            to_string(result?.observation ?? "").contains("ujson"),
+            "the advisory must surface the manifest's already-declared ujson dep: ${to_string(result?.observation ?? "")}",
+          )
+          assert(
+            to_string(result?.observation ?? "").contains("value circe is not a member of io"),
+            "the original compile error must be preserved (additive append): ${to_string(result?.observation ?? "")}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+}
+
+/** Purely additive: a non-missing-dep failure and a successful run are untouched. */
+pipeline test_non_missing_dep_results_are_untouched(harness: Harness) {
+  const layer = with_missing_dep_diagnostic(harness)
+  const call = {tool_name: "run", tool_args: {command: "sbt test"}, turn: {session_id: "s"}}
+  // A plain test failure — no missing-module marker — must be returned unchanged.
+  const plain_fail = { _c ->
+    return failed_run("RuleSerializerSpec FAILED: expected {} but was []")
+  }
+  assert(
+    !advisory_present(layer(call, plain_fail)),
+    "an ordinary test failure must NOT earn the missing-dep advisory",
+  )
+  // A non-`run` tool with the marker text must be ignored (scoped to `run`).
+  const edit_fail = { _c ->
+    return {
+      ok: false,
+      status: "error",
+      tool_name: "edit",
+      observation: "value circe is not a member of io",
+    }
+  }
+  assert(
+    !advisory_present(missing_dep_observe(harness, "edit", edit_fail(nil))),
+    "a non-run tool result must NOT be annotated (scoped to run)",
+  )
+}

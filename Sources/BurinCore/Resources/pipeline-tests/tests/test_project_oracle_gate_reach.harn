@@ -1,0 +1,317 @@
+// Does the completion gate REACH the project-suite oracle on a green stop?
+//
+// `test_project_oracle.harn` pins the reading: what a red suite means, what an
+// unmeasured one means, and what the veto says. It never asks whether the gate
+// calls it. That was the whole defect. The oracle's one consumer was a
+// decorator on the verify-failure path, so it ran only once the gate had
+// already decided something was wrong. On the path where the narrow declared
+// command is green and the model says done, it was never called at all, and an
+// oracle reachable only from the failure path cannot falsify a green.
+//
+// The measured shape: two mechanical readings that were the same narrow
+// command. A run green on the one test file it had just written was green
+// twice, and nothing looked at the code it changed on the way past.
+//
+// These cases drive the real gate at its production entry point. Only two
+// things are steered: the resolved project command, through the store override
+// the resolver already reads, and the process result, through a capability
+// fixture. Everything between them is production code.
+import { CapabilityFixture, with_capability_fixtures } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import { seed_session_goal } from "./goal_session_fixture"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+/** The narrow verifier the task declared, and the one the agent actually ran. */
+const DECLARED_VERIFY_COMMAND = "pytest -q tests/test_new_thing.py"
+
+/** The project's own suite, wider than the declared command. */
+const PROJECT_SUITE_COMMAND = "pytest -q"
+
+fn flag_key(session_id: string) -> string {
+  return "burin.host_run_verify.${session_id}.test_variant_override"
+}
+
+fn command_key(session_id: string) -> string {
+  return "burin.host_run_verify.${session_id}.command_override"
+}
+
+fn baseline_key(session_id: string) -> string {
+  return "burin.baseline_verify.${session_id}.result"
+}
+
+/**
+ * Arm the reading: the flag, the resolved command, and the green baseline the
+ * veto is measured against.
+ *
+ * The baseline is not scaffolding. A red suite is a REGRESSION only against a
+ * suite that was green before the agent touched anything; without one, the same
+ * red is equally a project that was already failing or a suite that could not
+ * run at all.
+ */
+fn arm_oracle(runtime: HarnessRuntime, session_id: string) -> nil {
+  runtime.store_set(flag_key(session_id), "on")
+  runtime.store_set(command_key(session_id), PROJECT_SUITE_COMMAND)
+  runtime.store_set(baseline_key(session_id), {ok: true, body: "12 passed, 0 failed"})
+  return nil
+}
+
+fn disarm_oracle(runtime: HarnessRuntime, session_id: string) -> nil {
+  runtime.store_set("burin.project_oracle.${session_id}.last_reading", nil)
+  runtime.store_set(command_key(session_id), nil)
+  runtime.store_set(flag_key(session_id), nil)
+  runtime.store_set(baseline_key(session_id), nil)
+  return nil
+}
+
+/**
+ * The stop this is about: the agent wrote source, ran the DECLARED command,
+ * and it passed. Nothing here is wrong on its own terms, which is exactly why
+ * the gate used to wave it through.
+ */
+fn green_narrow_verify_then_done() -> list {
+  return [
+    {role: "tool", name: "edit", content: "[result of edit]\nUpdated src/providers/battery.py"},
+    {
+      role: "tool",
+      name: "verify",
+      content: "[result of verify]\nCommand succeeded (exit 0)\n1 passed, 0 failed",
+    },
+    {role: "assistant", content: "Implemented and verified. <done>${done_sentinel()}</done>"},
+  ]
+}
+
+/** The project suite disagrees with the narrow command. */
+fn project_suite_red() -> CapabilityFixture {
+  return {
+    capability: "process",
+    method: "exec",
+    result: {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      combined: "=== FAILURES ===\nE   AssertionError: BatteryProvider not implemented",
+      inline_output: "=== FAILURES ===\nE   AssertionError: BatteryProvider not implemented",
+    },
+  }
+}
+
+/** The direction control: the project suite agrees. */
+fn project_suite_green() -> CapabilityFixture {
+  return {
+    capability: "process",
+    method: "exec",
+    result: {
+      status: "completed",
+      exit_code: 0,
+      success: true,
+      combined: "12 passed, 0 failed",
+      inline_output: "12 passed, 0 failed",
+    },
+  }
+}
+
+/**
+ * The gate reads the declared command off the SESSION GOAL, not off the
+ * payload, so a scenario that only puts it in the payload leaves the veto with
+ * half its content and no way to tell that from the gate dropping it.
+ */
+fn gate_status_for(harness: Harness, session_id: string, transcript: list) -> dict {
+  harness.agent.open(session_id)
+  const _ = seed_session_goal(
+    harness.agent,
+    session_id,
+    "Finish once the declared verifier passes",
+    {verify_command: DECLARED_VERIFY_COMMAND},
+  )
+  return burin_completion_verification_status(
+    harness,
+    workflow_completion_gate_payload(transcript) + {session_id: session_id},
+  )
+}
+
+fn gate_status(harness: Harness, session_id: string) -> dict {
+  return gate_status_for(harness, session_id, green_narrow_verify_then_done())
+}
+
+pipeline test_a_green_project_suite_leaves_the_stop_alone(harness: Harness) {
+  // The direction control, and it is not optional. Without it the case above
+  // passes just as well against a gate that refuses every stop, which is the
+  // failure mode a veto this consequential must not be allowed to hide.
+  const sid = "project-oracle-gate-reach-green"
+  arm_oracle(harness.runtime, sid)
+  with_capability_fixtures(
+    harness.testing,
+    [project_suite_green()],
+    { _ ->
+      const status = gate_status(harness, sid)
+      assert(status?.ok, "both readings green must still finish; got ${json_stringify(status)}")
+    },
+  )
+  disarm_oracle(harness.runtime, sid)
+}
+
+pipeline test_an_unresolved_project_suite_never_blocks(harness: Harness) {
+  // NOT MEASURED is not a failure. With no project command resolved the gate
+  // must behave exactly as it did before this reading existed, or every project
+  // without a discoverable suite pays for the feature.
+  const sid = "project-oracle-gate-reach-unmeasured"
+  harness.runtime.store_set(flag_key(sid), "on")
+  harness.runtime.store_set(baseline_key(sid), {ok: true, body: "12 passed, 0 failed"})
+  harness.runtime.store_set(command_key(sid), {force_no_command: true})
+  const status = gate_status(harness, sid)
+  assert(
+    status?.ok,
+    "an unresolved project suite must not block a green stop; got ${json_stringify(status)}",
+  )
+  disarm_oracle(harness.runtime, sid)
+}
+
+pipeline test_the_oracle_is_not_consulted_when_the_flag_is_off(harness: Harness) {
+  // The lever still works. With the flag off the gate must not run the project
+  // suite at all, which is what makes this safe to default on for a profile and
+  // off for another.
+  const sid = "project-oracle-gate-reach-off"
+  harness.runtime.store_set(flag_key(sid), "off")
+  harness.runtime.store_set(baseline_key(sid), {ok: true, body: "12 passed, 0 failed"})
+  harness.runtime.store_set(command_key(sid), PROJECT_SUITE_COMMAND)
+  with_capability_fixtures(
+    harness.testing,
+    [project_suite_red()],
+    { _ ->
+      const status = gate_status(harness, sid)
+      assert(
+        status?.ok,
+        "with the flag off a red project suite must not be read at all; got ${json_stringify(status)}",
+      )
+    },
+  )
+  disarm_oracle(harness.runtime, sid)
+}
+
+fn project_exec_count(testing: HarnessTesting) -> int {
+  return len(
+    testing.calls().filter({ call -> call?.capability == "process" && call?.operation == "exec" })
+      .to_list(),
+  )
+}
+
+pipeline test_the_flag_off_path_runs_no_project_process(harness: Harness) {
+  // The cost claim, stated as a count rather than a wall clock. A stop that
+  // used to finish immediately must still make ZERO host process calls when
+  // the reading is not armed, or the feature is charged to every run whether
+  // or not anyone asked for it.
+  const sid = "project-oracle-gate-reach-cost-off"
+  harness.runtime.store_set(flag_key(sid), "off")
+  harness.runtime.store_set(baseline_key(sid), {ok: true, body: "12 passed, 0 failed"})
+  harness.runtime.store_set(command_key(sid), PROJECT_SUITE_COMMAND)
+  with_capability_fixtures(
+    harness.testing,
+    [project_suite_green()],
+    { _ ->
+      const _ = gate_status(harness, sid)
+      assert_eq(project_exec_count(harness.testing), 0)
+    },
+  )
+  disarm_oracle(harness.runtime, sid)
+}
+
+pipeline test_a_red_suite_with_no_green_baseline_never_vetoes(harness: Harness) {
+  // The case my first six missed, and the one CI found. Every scenario above
+  // supplies an exec fixture, so the suite always ran and always returned a
+  // verdict. A suite that CANNOT run — missing toolchain, sandbox denial, a
+  // project that was already red — reaches the gate the same way a genuine
+  // failure does, as a non-zero exit. Measured: the real command exits 2 in a
+  // fixture-free scenario, which no exit-status rule can tell from tests that
+  // ran and failed.
+  //
+  // The baseline is what separates them. With no green baseline recorded before
+  // the agent's first write, a red suite says nothing about the agent, and
+  // vetoing on it would block a stop on projects that have done nothing wrong.
+  const sid = "project-oracle-gate-reach-no-baseline"
+  harness.runtime.store_set(flag_key(sid), "on")
+  harness.runtime.store_set(command_key(sid), PROJECT_SUITE_COMMAND)
+  harness.runtime.store_set(baseline_key(sid), nil)
+  with_capability_fixtures(
+    harness.testing,
+    [project_suite_red()],
+    { _ ->
+      const status = gate_status(harness, sid)
+      assert(
+        status?.ok,
+        "a red suite with no green baseline must not block a green stop; got ${json_stringify(status)}",
+      )
+      // And it must not have paid for the run either: with no baseline there is
+      // no reading worth taking, so the suite is never executed.
+      assert_eq(project_exec_count(harness.testing), 0)
+    },
+  )
+  disarm_oracle(harness.runtime, sid)
+}
+
+pipeline test_a_red_baseline_is_not_a_green_one(harness: Harness) {
+  // The adjacent case: a baseline exists and is RED. The project was already
+  // failing when the agent arrived, so a red suite at the stop is the same red,
+  // not a regression the agent caused.
+  const sid = "project-oracle-gate-reach-red-baseline"
+  harness.runtime.store_set(flag_key(sid), "on")
+  harness.runtime.store_set(command_key(sid), PROJECT_SUITE_COMMAND)
+  harness.runtime.store_set(baseline_key(sid), {ok: false, body: "3 failed"})
+  with_capability_fixtures(
+    harness.testing,
+    [project_suite_red()],
+    { _ ->
+      const status = gate_status(harness, sid)
+      assert(
+        status?.ok,
+        "a red suite over a red baseline is not a regression; got ${json_stringify(status)}",
+      )
+      assert_eq(project_exec_count(harness.testing), 0)
+    },
+  )
+  disarm_oracle(harness.runtime, sid)
+}
+
+pipeline test_a_stop_that_wrote_nothing_never_runs_the_suite(harness: Harness) {
+  // The other half of the regression premise, and the second thing CI found.
+  // A regression needs two endpoints: a green baseline BEFORE the work, and a
+  // red suite AFTER it. `saw_write` is the second endpoint. A turn that wrote
+  // no source has changed nothing the suite could measure, so a reading at the
+  // stop can only repeat the reading the baseline already took — the same
+  // command, over the same bytes, in the same turn.
+  //
+  // Skipping it gives up no reach: there is no regression such a turn could
+  // have caused. It does give back the duplicate run, which is what the live
+  // flag-reachability contract was measuring when it pinned one project process
+  // call per no-write turn and got two.
+  const sid = "project-oracle-gate-reach-no-write"
+  arm_oracle(harness.runtime, sid)
+  with_capability_fixtures(
+    harness.testing,
+    [project_suite_red()],
+    { _ ->
+      // No session goal here, deliberately. A declared verifier refuses this
+      // stop before the oracle is ever consulted, which would make the case
+      // pass whether or not the guard exists.
+      harness.agent.open(sid)
+      const status = burin_completion_verification_status(
+        harness,
+        workflow_completion_gate_payload(
+          [
+            {role: "tool", name: "look", content: "[result of look]\nsrc/providers/battery.py"},
+            {role: "assistant", content: "Nothing to change. <done>${done_sentinel()}</done>"},
+          ],
+        )
+          + {session_id: sid},
+      )
+      // This stop is refused, but for a reason that has nothing to do with the
+      // project suite: no declared verifier ran. What is pinned here is that
+      // the oracle is not the party refusing it, and that the veto added no
+      // second suite run on top of the one the failure-path coaching already
+      // takes.
+      assert_ne(to_string(status?.reason ?? ""), "project_oracle_regression")
+      assert_eq(project_exec_count(harness.testing), 0)
+    },
+  )
+  disarm_oracle(harness.runtime, sid)
+}

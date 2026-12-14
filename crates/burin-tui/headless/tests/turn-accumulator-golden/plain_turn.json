@@ -1,0 +1,69 @@
+{
+  "task": "say hi",
+  "session_id": "sess-golden-plain",
+  "session_close": {
+    "status": "skipped"
+  },
+  "session_mode_id": null,
+  "assistant_text": "Hello world.",
+  "assistant_messages": [
+    "Hello world."
+  ],
+  "transcript": {
+    "assistant_messages": [
+      "Hello world."
+    ],
+    "tool_calls": []
+  },
+  "completed": true,
+  "tool_calls": [],
+  "tool_call_events": [],
+  "logs": [],
+  "logs_dropped": 0,
+  "stance_transitions": [],
+  "skill_states": [],
+  "control_requests": [
+    "session/prompt"
+  ],
+  "control_events": null,
+  "host_requests": [],
+  "tool_call_inactivity_extensions": 0,
+  "prompt_result": {
+    "stopReason": "end_turn"
+  },
+  "runtime_result": null,
+  "resolved_flags": null,
+  "feature_audit": null,
+  "peer_coordination": null,
+  "abandonment": null,
+  "completion_receipt": null,
+  "context_assembly": null,
+  "pipeline_root": null,
+  "phase_progress": {
+    "clock": "session_prompt",
+    "events": [],
+    "dropped": 0
+  },
+  "incomplete_reason": null,
+  "late_terminal": null,
+  "budget_exhausted": null,
+  "terminal": null,
+  "usage": {
+    "cost_and_token_coverage": "iteration_events_only",
+    "input_tokens": 900,
+    "output_tokens": 120,
+    "cache_read_tokens": 32,
+    "cache_write_tokens": 8,
+    "cost_usd": 0.012,
+    "known_cost_usd": 0.012,
+    "llm_calls": 1,
+    "llm_call_attempts": 1,
+    "iteration_attempts": 1,
+    "wall_clock_ms": 0,
+    "ttft_ms": null,
+    "total_known_cost_usd": 0.012,
+    "total_cost_usd": 0.012,
+    "requested_models": []
+  },
+  "escalation_receipt": null
+}

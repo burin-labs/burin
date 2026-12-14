@@ -1,0 +1,99 @@
+import { agent_reminder_providers_fire } from "std/agent/state"
+import { with_capability_fixtures } from "std/testing"
+import { BURIN_USER_REMINDER_SESSION_EVENTS } from "../../pipelines/lib/reminders/rules"
+import { activate_loop_runtime } from "../../pipelines/lib/runtime/turn-runtime-activation"
+import { reset_session_goal } from "./goal_session_fixture"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+
+pipeline test_turn_callbacks_run_without_pipeline_input(harness: Harness) {
+  const sid = harness.agent.open(nil)
+  reset_session_goal(harness.agent, sid)
+  harness.agent.clear_reminder_providers()
+  harness.agent.clear_session_hooks()
+  const _ = harness.obs.event_log_read("transcript.reminder.lifecycle", nil, 1)
+  const input = {
+    session_id: sid,
+    verify_command: "pytest -q",
+    task_intent: write_task_intent_fixture(),
+  }
+  let rules = [{id: "post-tool", event: "PostToolUse", body: "provider reached"}]
+  for event in BURIN_USER_REMINDER_SESSION_EVENTS {
+    rules = rules + [{id: "hook-${event}", event: event, body: "hook reached ${event}"}]
+  }
+  const snapshot = {project_root: "/workspace", diagnostics: [], rules: rules}
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "runtime", method: "pipeline_input", result: input},
+      {capability: "runtime", method: "reminder_rules", result: snapshot, unregistered_ok: true},
+      {capability: "workspace", method: "project_root", result: "/workspace"},
+    ],
+    { _ -> activate_loop_runtime(harness, sid, "Edit README", "agent", input) },
+  )
+  reset_session_goal(harness.agent, sid)
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "runtime", method: "pipeline_input", error: "host input unavailable"},
+      {capability: "runtime", method: "reminder_rules", result: snapshot, unregistered_ok: true},
+      {capability: "workspace", method: "project_root", result: "/workspace"},
+    ],
+    { _ ->
+      for event in [
+        "SessionStart",
+        "SessionIdle",
+        "PostToolUse",
+        "PostCompact",
+        "OnBudgetThreshold",
+      ] {
+        const report = agent_reminder_providers_fire(
+          harness.agent,
+          sid,
+          event,
+          {session: {id: sid}, tool_name: "edit", path: "README.md"},
+          {},
+        )
+        if event == "PostToolUse" {
+          assert((report?.fired_count ?? 0) > 0, "the registered user-rule provider must fire")
+        }
+      }
+      for event in BURIN_USER_REMINDER_SESSION_EVENTS {
+        const hook = __host_fire_session_hook(event, {session: {id: sid}, path: "README.md"})
+        assert(hook?.control == "allow", "${event} hook must complete")
+      }
+      return nil
+    },
+  )
+  const transcript = json_stringify(harness.agent.snapshot(sid))
+  assert(transcript.contains("provider reached"), "the registered user-rule provider must inject")
+  assert(
+    !transcript.contains("No verification command is declared"),
+    "the captured verifier must survive",
+  )
+  for event in BURIN_USER_REMINDER_SESSION_EVENTS {
+    assert(transcript.contains("hook reached ${event}"), "the ${event} hook must inject")
+  }
+  const events = harness.obs.event_log_read("transcript.reminder.lifecycle", nil, 200)
+  assert(len(events) < 200, "the provider evaluation census must not be truncated")
+  let observed = []
+  for record in events {
+    if record?.kind == "transcript.reminder.provider_evaluated"
+      && record?.payload?.session_id == sid {
+      assert(record?.payload?.error == nil, "provider evaluation failed: ${json_stringify(record)}")
+      observed = observed + [record.payload.provider_id]
+    }
+  }
+  for provider in [
+    "burin_user_reminder_rules",
+    "burin_structural_working_set",
+    "burin.verify_posture",
+  ] {
+    assert(
+      observed.contains(provider),
+      "the ${provider} provider must be evaluated: ${json_stringify(observed)}",
+    )
+  }
+  harness.agent.clear_reminder_providers()
+  harness.agent.clear_session_hooks()
+  harness.agent.close(sid)
+}

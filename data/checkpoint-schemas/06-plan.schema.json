@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://burin.dev/schemas/checkpoints/06-plan.schema.json",
+  "type": "object",
+  "required": ["run_id", "lane", "stage", "at", "schema_version", "planning_route", "parsed_plan"],
+  "properties": {
+    "run_id": { "type": "string", "minLength": 1 },
+    "lane": { "type": "string" },
+    "stage": { "const": "plan" },
+    "at": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "workflow": { "type": "string" },
+    "run_record_path": { "type": "string" },
+    "planning_route": { "type": "string" },
+    "planning_route_reason": { "type": "string" },
+    "parsed_plan": { "type": "object" },
+    "plan_artifacts": { "type": "array" }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,18 @@
+---
+source: render/src/linear.rs
+expression: term.backend()
+---
+"[event] Burin TUI — screen reader mode.                     "
+"[event] Use /accessibility off to return to the full layout,"
+"or /help for commands.                                      "
+"[user] Add a hello function.                                "
+"[assistant] Done. Added hello().                            "
+"[event] Prompt:                                             "
+"                                                            "
+"                                                            "
+"                                                            "
+"                                                            "
+"                                                            "
+"                                                            "
+"                                                            "
+"                                                            "

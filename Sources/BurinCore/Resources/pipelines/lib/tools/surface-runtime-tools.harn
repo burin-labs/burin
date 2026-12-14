@@ -1,0 +1,69 @@
+/**
+ * Runtime-identity introspection tool handlers for the Burin tool surface.
+ *
+ * Each handler answers a `current_*` identity query (model, provider, context
+ * window, Harn version, harness) from the live `harness.runtime.introspection()`
+ * snapshot so the model can query facts instead of guessing them. The registry
+ * in `surface.harn` wires these handlers onto the declared introspection tools.
+ */
+type ToolNameList = list
+
+/** Runtime identity facts Burin lets the model query instead of guessing. */
+pub fn runtime_introspection_tool_names() -> ToolNameList {
+  return [
+    "current_model",
+    "current_provider",
+    "current_context_window",
+    "current_harn_version",
+    "current_harness",
+  ]
+}
+
+fn runtime_introspection_resolved(snapshot: any) -> bool {
+  return snapshot?.provider != nil || snapshot?.model != nil || snapshot?.tool_format != nil
+}
+
+pub fn runtime_current_model_handler(runtime: HarnessRuntime, _args: dict) -> string {
+  const snapshot = runtime.introspection()
+  return json_stringify(
+    {
+      model: snapshot?.model ?? "",
+      model_alias: snapshot?.model_alias,
+      tier: snapshot?.tier ?? "",
+      family: snapshot?.family ?? "",
+      resolved: runtime_introspection_resolved(snapshot),
+    },
+  )
+}
+
+pub fn runtime_current_provider_handler(runtime: HarnessRuntime, _args: dict) -> string {
+  const snapshot = runtime.introspection()
+  return json_stringify(
+    {
+      provider: snapshot?.provider ?? "",
+      tool_format: snapshot?.tool_format ?? "",
+      resolved: runtime_introspection_resolved(snapshot),
+    },
+  )
+}
+
+pub fn runtime_current_context_window_handler(runtime: HarnessRuntime, _args: dict) -> string {
+  const snapshot = runtime.introspection()
+  return json_stringify(
+    {
+      context_window: snapshot?.context_window,
+      runtime_context_window: snapshot?.runtime_context_window,
+      resolved: runtime_introspection_resolved(snapshot),
+    },
+  )
+}
+
+pub fn runtime_current_harn_version_handler(runtime: HarnessRuntime, _args: dict) -> string {
+  const snapshot = runtime.introspection()
+  return json_stringify({harn_version: snapshot?.harn_version ?? ""})
+}
+
+pub fn runtime_current_harness_handler(runtime: HarnessRuntime, _args: dict) -> string {
+  const snapshot = runtime.introspection()
+  return json_stringify({harness: snapshot?.harness ?? "harn"})
+}

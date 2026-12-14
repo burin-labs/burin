@@ -1,0 +1,1 @@
+Error: dispatch merge integrity — fanned out {{ snapshot_items_count }} unit(s) but joined {{ result_count }} result(s). The batch result is unreliable; re-run the units yourself and report the mismatch.

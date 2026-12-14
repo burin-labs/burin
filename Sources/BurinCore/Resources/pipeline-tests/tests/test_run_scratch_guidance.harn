@@ -1,0 +1,100 @@
+import { with_scenario, with_temp_dir } from "std/testing"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { agent_run_result } from "../../pipelines/lib/host/tools"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+pipeline test_run_first_provider_call_delivers_portable_scratch_guidance(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({selected_tool_format: "native"}),
+      llm: [{text: "<done>##DONE##</done>"}],
+    },
+    { _ ->
+      const _ = run_turn(harness, {}, "Configure the project and capture its log.", "agent")
+      const calls = harness.llm.mock_calls()
+      assert(len(calls) > 0, "the first provider request must actually be reached")
+      const tools = (calls[0]?.tools ?? []).filter(
+        { entry -> (entry?.function?.name ?? entry?.name) == "run" },
+      )
+        .to_list()
+      assert_eq(len(tools), 1, "the provider must receive one canonical run contract")
+      const description = tools[0]?.function?.description ?? tools[0]?.description ?? ""
+      assert(description.contains("workspace-relative"), "build and log guidance must be eager")
+      assert(description.contains("TMPDIR") && description.contains("TEMP"))
+      assert(description.contains("writable private temporary directory"))
+      assert(description.contains("/tmp` are not generally writable"))
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+@heavy(threads: 2)
+pipeline test_run_guidance_paths_work_in_the_confined_command_runner(harness: Harness) {
+  if !harness.system.sandbox_confinement().confines_processes {
+    skip("this host cannot confine the command")
+  }
+  const cmake = harness.tools.run_command({argv: ["cmake", "--version"]})
+  if cmake.exit_code != 0 {
+    skip("CMake is required for the configure-path probe")
+  }
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(
+        path_join(root, "CMakeLists.txt"),
+        "cmake_minimum_required(VERSION 3.16)\nproject(scratch_guidance NONE)\n",
+      )
+      harness.fs.write_text(
+        path_join(root, "scratch.sh"),
+        "set -eu\ntest -n \"$TMPDIR\"\nscratch=$(mktemp \"$TMPDIR/burin-guidance.XXXXXX\")\ntrap 'rm -f \"$scratch\"' EXIT\nprintf PRIVATE-SCRATCH > \"$scratch\"\ncat \"$scratch\"\n",
+      )
+      with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_host_mocks({selected_tool_format: "native"}, root)
+            + [
+              {
+                capability: "permission",
+                method: "request",
+                unregistered_ok: true,
+                result: {approved: true},
+                repeat: true,
+              },
+            ],
+          llm: [],
+        },
+        { _ ->
+          harness.runtime.with_execution_policy(
+            {sandbox_profile: "os_hardened"},
+            fn() -> nil {
+              assert_eq(harness.system.sandbox_active_profile(), "os_hardened")
+              const configured = agent_run_result(
+                harness,
+                {command: "cmake -S . -B build > configure.log", cwd: root},
+              )
+              assert_eq(configured.run_outcome.exit_code, 0, configured.text)
+              assert(harness.fs.exists(path_join(root, "build/CMakeCache.txt")))
+              assert(
+                (harness.fs.read_text(path_join(root, "configure.log")) ?? "").contains(
+                  "Configuring done",
+                ),
+              )
+              const scratch = agent_run_result(harness, {argv: ["sh", "scratch.sh"], cwd: root})
+              assert_eq(scratch.run_outcome.exit_code, 0, scratch.text)
+              assert(scratch.text.contains("PRIVATE-SCRATCH"), "the private scratch write must run")
+              return nil
+            },
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}

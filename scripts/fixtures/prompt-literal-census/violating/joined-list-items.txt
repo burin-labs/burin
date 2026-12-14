@@ -1,0 +1,9 @@
+fn nudge() -> string {
+  return join(
+    [
+      "Stop gathering context once the answer is grounded in files.",
+      "Reply with the answer and cite the files that support it now.",
+    ],
+    " ",
+  )
+}

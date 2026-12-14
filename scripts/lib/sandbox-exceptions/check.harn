@@ -1,0 +1,220 @@
+import {
+  SandboxException,
+  SandboxExceptionReport,
+  SandboxExceptionViolation,
+  SwiftSandboxException,
+} from "./types"
+
+const REQUIRED_FIELDS = ["entrypoint", "boundary", "reason", "sandboxEvidence"]
+
+fn violation(code: string, message: string, script: string? = nil) -> SandboxExceptionViolation {
+  return {code: code, script: script, message: message}
+}
+
+/** Return package scripts whose Harn invocation disables the run sandbox. */
+pub fn package_sandbox_exceptions(package_scripts: dict) -> dict {
+  let found = {}
+  for name in keys(package_scripts).sorted() {
+    const command = to_string(package_scripts[name] ?? "")
+    const tokens = command.split(" ").filter({ token -> trim(token) != "" }).to_list()
+    if tokens.any({ token -> token.ends_with("harnw") })
+      && tokens.contains("run")
+      && tokens.contains("--no-sandbox") {
+      found[name] = command
+    }
+  }
+  return found
+}
+
+/**
+ * The exact text a Swift call site uses to turn the run sandbox off.
+ *
+ * The quotes are part of the needle on purpose. Prose mentions the flag in
+ * backticks — the comment above a reviewed call site does, and so does the
+ * doc comment on the one helper that owns the decision. Matching the bare
+ * word would count those as call sites, and a gate that fires on a sentence
+ * teaches people to stop writing the sentence.
+ */
+const SWIFT_SANDBOX_BYPASS_LITERAL = "\"--no-sandbox\""
+
+/**
+ * Swift sources that launch Harn with the run sandbox off.
+ *
+ * Takes already-read sources as `path -> contents` rather than reading the
+ * tree itself, so the caller owns which tree is censused and a test can drive
+ * this with a known-positive and a known-negative file.
+ */
+pub fn swift_sandbox_exceptions(sources: dict) -> dict {
+  let found = {}
+  for path in keys(sources).sorted() {
+    // The boundary compares evaluated argv; its literal is a denial, not a request.
+    if path == "Sources/BurinCore/Platform/SubprocessDrain.swift" {
+      continue
+    }
+    const count = len(to_string(sources[path] ?? "").split(SWIFT_SANDBOX_BYPASS_LITERAL)) - 1
+    if count > 0 {
+      found[path] = count
+    }
+  }
+  return found
+}
+
+/**
+ * Compare the Swift call sites on disk with their typed reviewed registry.
+ *
+ * Symmetric with the package check in both directions: a site with no row is
+ * unreviewed, and a row naming a site that no longer disables the sandbox is
+ * stale and must go rather than sit as permission nobody needs.
+ */
+pub fn check_swift_sandbox_exceptions(
+  sources: dict,
+  registry: list<SwiftSandboxException>,
+) -> list<SandboxExceptionViolation> {
+  const sites = swift_sandbox_exceptions(sources)
+  let registered = {}
+  let violations: list<SandboxExceptionViolation> = []
+  for row in registry {
+    const site = trim(row.site)
+    if site == "" {
+      violations = violations + [violation("empty_site", "registry row has no site")]
+      continue
+    }
+    if registered[site] != nil {
+      violations = violations
+        + [violation("duplicate_swift_row", "site appears more than once", site)]
+      continue
+    }
+    registered[site] = true
+    for field in ["owner", "reason", "sandboxEvidence"] {
+      if trim(to_string(row[field] ?? "")) == "" {
+        violations = violations
+          + [violation("empty_field", field + " must be a non-empty string", site)]
+      }
+    }
+    if len(row.requiredCapabilities) == 0 {
+      violations = violations
+        + [violation("missing_capability", "requiredCapabilities must not be empty", site)]
+    }
+    if sites[site] == nil {
+      violations = violations
+        + [
+          violation(
+            "stale_swift_row",
+            "Swift source no longer disables the sandbox, or the path moved",
+            site,
+          ),
+        ]
+      continue
+    }
+    if !to_string(sources[site] ?? "").contains(row.owner) {
+      violations = violations
+        + [violation("owner_mismatch", "source does not declare " + row.owner, site)]
+    }
+    if sites[site] != 1 {
+      violations = violations
+        + [
+          violation(
+            "multiple_swift_exceptions",
+            "one reviewed decision must contain exactly one bypass literal",
+            site,
+          ),
+        ]
+    }
+  }
+  for site in keys(sites).sorted() {
+    if registered[site] == nil {
+      violations = violations
+        + [
+          violation(
+            "unreviewed_swift_exception",
+            "Swift source disables the sandbox without a registry row",
+            site,
+          ),
+        ]
+    }
+  }
+  return violations
+}
+
+/** Compare the executable package surface with its typed reviewed registry. */
+pub fn check_sandbox_exceptions(
+  package_scripts: dict,
+  registry: list<SandboxException>,
+  swift_sources: dict = {},
+  swift_registry: list<SwiftSandboxException> = [],
+) -> SandboxExceptionReport {
+  const package_rows = package_sandbox_exceptions(package_scripts)
+  let registered = {}
+  let violations: list<SandboxExceptionViolation> = []
+  for row in registry {
+    const script = trim(row.script)
+    if script == "" {
+      violations = violations + [violation("empty_script", "registry row has no script")]
+      continue
+    }
+    if registered[script] != nil {
+      violations = violations
+        + [violation("duplicate_registry_row", "script appears more than once", script)]
+      continue
+    }
+    registered[script] = true
+    for field in REQUIRED_FIELDS {
+      if trim(to_string(row[field] ?? "")) == "" {
+        violations = violations
+          + [violation("empty_field", field + " must be a non-empty string", script)]
+      }
+    }
+    if len(row.requiredCapabilities) == 0 {
+      violations = violations
+        + [violation("missing_capability", "requiredCapabilities must not be empty", script)]
+    }
+    if row.inputClass == "path" && !row.boundary.starts_with("canonical:") {
+      violations = violations
+        + [
+          violation(
+            "missing_canonical_boundary",
+            "path-bearing exceptions must name their filesystem-backed canonical boundary",
+            script,
+          ),
+        ]
+    }
+    const command = package_rows[script]
+    if command == nil {
+      violations = violations
+        + [violation("stale_registry_row", "package script does not disable the sandbox", script)]
+    } else if !to_string(command).contains(row.entrypoint) {
+      violations = violations
+        + [
+          violation(
+            "entrypoint_mismatch",
+            "package command does not invoke " + row.entrypoint,
+            script,
+          ),
+        ]
+    }
+  }
+  for script in keys(package_rows).sorted() {
+    if registered[script] == nil {
+      violations = violations
+        + [
+          violation(
+            "unreviewed_exception",
+            "package script disables the sandbox without a registry row",
+            script,
+          ),
+        ]
+    }
+  }
+  const swift_sites = swift_sandbox_exceptions(swift_sources)
+  violations = violations + check_swift_sandbox_exceptions(swift_sources, swift_registry)
+  return {
+    schemaVersion: 1,
+    ok: len(violations) == 0,
+    packageExceptionCount: len(keys(package_rows)),
+    registryExceptionCount: len(registry),
+    swiftSourcesRead: len(keys(swift_sources)),
+    swiftExceptionCount: len(keys(swift_sites)),
+    swiftRegistryExceptionCount: len(swift_registry),
+    violations: violations,
+  }
+}

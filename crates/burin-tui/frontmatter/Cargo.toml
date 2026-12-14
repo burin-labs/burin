@@ -1,0 +1,12 @@
+# Shared frontmatter parsing stays independent of Burin's runtime crates.
+[package]
+name = "burin-tui-frontmatter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json = { workspace = true }
+serde-saphyr = { version = "2.0", default-features = false, features = ["deserialize"] }

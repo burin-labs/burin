@@ -1,0 +1,722 @@
+// lib/tools/precise-refactor.harn
+//
+// The `move_symbol`, `extract_function`, and `change_signature` agent tools:
+// thin Burin adapters over the harn-hostlib code-index refactors (#10365), built
+// like `rename_symbol`. Harn resolves the symbol or region, rewrites every
+// affected file, and refuses with a typed tag rather than writing a partial
+// refactor. This file only:
+//
+//   1. normalizes the flat tool args into the builtin's request shape,
+//   2. dispatches the builtin, and
+//   3. turns the tagged response into one model-facing dict whose `message`
+//      says what happened and, on every non-applied result, the next action.
+//
+// No result is a silent no-op: the shared envelope parser turns an unknown tag
+// or a malformed response into `error`. The tools reach the model only when the
+// runtime provides the method (tool-surface-gates.harn::with_precise_refactor_tools).
+import { omit } from "std/json"
+import { ToolRegistry } from "std/tools"
+import {
+  CodeIndexRefactorResult,
+  CodeIndexRefactorSite,
+  CodeIndexRenameResult,
+  host_codeindex_ensure_initialised,
+} from "../host/codeindex"
+import {
+  codeindex_refactor_error,
+  host_codeindex_refactor,
+  host_codeindex_refactor_available,
+} from "../host/codeindex-refactor"
+import { withheld_precise_edit_refusal } from "../host/precise-edit-tools"
+import { host_fs_cache_invalidate_all, host_record_session_edit } from "../host/workspace"
+import { as_dict } from "../types/coerce"
+import {
+  TOOL_HANDLER_OUTPUT_SCHEMA,
+  ToolHandlerDispatchResult,
+  ToolHandlerMutation,
+  tool_handler_completed,
+  tool_handler_envelope,
+} from "../types/tool-handler-result"
+import { applied_edit_changed_paths } from "./edit-dispatch-result"
+import {
+  precise_edit_proof_request,
+  precise_edit_proof_result,
+  precise_edit_result_text,
+} from "./precise-edit-proof"
+
+/**
+ * A validated request: the builtin `args`, plus `summary` (what the call would
+ * do, in words) and `subject` (the symbol or new function name) for messages.
+ */
+type PreciseRefactorRequest = {args: dict, summary: string, subject: string, path: string}
+
+fn refactor_error(op: string, message: string) -> dict {
+  return {ok: false, status: "error", applied: false, op: op, message: message}
+}
+
+/** First non-empty trimmed string among the candidate keys, else "". */
+fn first_arg(params: dict, keys: list) -> string {
+  for key in keys {
+    const value = to_string(params[key] ?? "").trim()
+    if value != "" {
+      return value
+    }
+  }
+  return ""
+}
+
+/** A positive integer, accepting numeric strings; 0 when absent or invalid. */
+fn positive_int(value: any) -> int {
+  if type_of(value) == "int" {
+    return value >= 1 ? value : 0
+  }
+  const parsed = to_int(to_string(value ?? "").trim()) ?? 0
+  return parsed >= 1 ? parsed : 0
+}
+
+/** First positive integer among candidate keys. */
+fn positive_int_arg(params: dict, keys: list) -> int {
+  for key in keys {
+    const value = positive_int(params[key])
+    if value >= 1 {
+      return value
+    }
+  }
+  return 0
+}
+
+/** The builtin's `symbol_ref`: `name` + `path`, with optional `line`/`kind` pins. */
+fn symbol_ref(symbol: string, path: string, params: dict) -> dict {
+  let ref: dict = {name: symbol, path: path}
+  const line = positive_int_arg(params, ["line", "symbol_line"])
+  if line >= 1 {
+    ref = ref + {line: line}
+  }
+  const kind = first_arg(params, ["kind"])
+  if kind != "" {
+    ref = ref + {kind: kind}
+  }
+  return ref
+}
+
+fn with_dry_run(args: dict, params: dict) -> dict {
+  return params?.dry_run == true ? args + {dry_run: true} : args
+}
+
+fn move_symbol_request(params: dict) -> PreciseRefactorRequest | string {
+  const symbol = first_arg(params, ["symbol", "name"])
+  const path = first_arg(params, ["path", "file"])
+  const to_path = first_arg(params, ["to_path", "target_file", "destination", "to"])
+  if symbol == "" {
+    return "move_symbol requires `symbol`: the name of the declaration to move."
+  }
+  if path == "" {
+    return "move_symbol requires `path`: the workspace-relative file where `${symbol}` is DEFINED. Use `search` or `look` to find it."
+  }
+  if to_path == "" {
+    return "move_symbol requires `to_path`: the workspace-relative file to move `${symbol}` into."
+  }
+  if to_path == path {
+    return "`to_path` must differ from `path` (`${path}`). To rename `${symbol}`, use `rename_symbol`."
+  }
+  const seed = symbol_ref(symbol, path, params)
+  return {
+    args: with_dry_run(
+      {symbol: symbol, path: path, to_path: to_path}
+        + omit(seed, ["name", "path"]),
+      params,
+    ),
+    summary: "moving `${symbol}` from `${path}` to `${to_path}`",
+    subject: symbol,
+    path: path,
+  }
+}
+
+/**
+ * The region is `start_line`..`end_line` (Harn defaults `end_line` to
+ * `start_line`) or `region`, the region's exact source text.
+ */
+fn extract_function_request(params: dict) -> PreciseRefactorRequest | string {
+  const path = first_arg(params, ["path", "file"])
+  const new_name = first_arg(params, ["new_name", "name", "function_name"])
+  const start_line = positive_int_arg(params, ["start_line"])
+  const end_line = positive_int_arg(params, ["end_line"])
+  const region = type_of(params?.region) == "string" ? params.region : ""
+  if path == "" {
+    return "extract_function requires `path`: the workspace-relative file holding the code to extract."
+  }
+  if start_line == 0 && region.trim() == "" {
+    return "extract_function requires `start_line` (and `end_line` for more than one line), or `region` with the exact source text to extract. `look` at `${path}` to get them."
+  }
+  if start_line > 0 && end_line > 0 && end_line < start_line {
+    return "`end_line` (${to_string(end_line)}) is before `start_line` (${to_string(start_line)}); pass the first and last line of the statements, 1-based and inclusive."
+  }
+  if new_name == "" {
+    return "extract_function requires `new_name`: the name of the new function."
+  }
+  let args: dict = {
+    path: path,
+    new_name: new_name,
+    all_occurrences: params?.all_occurrences != false,
+  }
+  let where = "`${region.trim()}`"
+  if start_line > 0 {
+    args = args + {start_line: start_line}
+    where = "line ${to_string(start_line)}"
+    if end_line > 0 {
+      args = args + {end_line: end_line}
+      where = "lines ${to_string(start_line)}-${to_string(end_line)}"
+    }
+  } else {
+    args = args + {region: region}
+  }
+  for key in ["signature", "helper"] {
+    const text = first_arg(params, [key])
+    if text != "" {
+      args = args + {[key]: text}
+    }
+  }
+  return {
+    args: with_dry_run(args, params),
+    summary: "extracting ${where} of `${path}` into `${new_name}`",
+    subject: new_name,
+    path: path,
+  }
+}
+
+fn signature_param(raw: any) -> dict? {
+  if type_of(raw) != "dict" {
+    return nil
+  }
+  const name = first_arg(raw, ["name"])
+  if name == "" {
+    return nil
+  }
+  let out: dict = {name: name}
+  for key in ["from", "type", "default", "call_value"] {
+    if raw[key] != nil {
+      out = out + {[key]: raw[key]}
+    }
+  }
+  return out
+}
+
+fn change_signature_request(params: dict) -> PreciseRefactorRequest | string {
+  const symbol = first_arg(params, ["symbol", "name"])
+  const path = first_arg(params, ["path", "file"])
+  if symbol == "" {
+    return "change_signature requires `symbol`: the function or method whose parameters change."
+  }
+  if path == "" {
+    return "change_signature requires `path`: the workspace-relative file where `${symbol}` is DEFINED. Use `search` or `look` to find it."
+  }
+  if type_of(params?.params) != "list" {
+    return "change_signature requires `params`: the complete new parameter list, in order, as [{name, from?, type?, default?, call_value?}]. Use `from` to keep an existing parameter and `call_value` to fill a new one at each call site."
+  }
+  let new_params: list<dict> = []
+  for raw in params.params {
+    const param = signature_param(raw)
+    if param == nil {
+      return "Every `params` entry needs a non-empty `name`; got ${json_stringify(raw)}."
+    }
+    new_params = new_params + [param]
+  }
+  return {
+    args: with_dry_run({symbol_ref: symbol_ref(symbol, path, params), params: new_params}, params),
+    summary: "changing the parameters of `${symbol}`",
+    subject: symbol,
+    path: path,
+  }
+}
+
+fn refactor_request(op: string, params: dict) -> PreciseRefactorRequest | string {
+  if op == "move_symbol" {
+    return move_symbol_request(params)
+  }
+  if op == "extract_function" {
+    return extract_function_request(params)
+  }
+  return change_signature_request(params)
+}
+
+fn touched_paths(raw: CodeIndexRenameResult) -> list<string> {
+  return raw.touched_files.map({ f -> f.path }).filter({ path -> path != "" }).to_list()
+}
+
+/** Ambiguity candidates as `path:line (kind)` hints. */
+fn candidate_list(raw: CodeIndexRenameResult) -> string {
+  const sites = raw.ambiguous_candidates.map({ c -> "${c.path}:${to_string(c.line)} (${c.kind})" })
+    .to_list()
+  return len(sites) == 0 ? "no candidates reported" : join(sites, ", ")
+}
+
+/** Name-clash sites as 1-based `path:row[:col]` hints. */
+fn conflict_list(raw: CodeIndexRenameResult) -> string {
+  let sites: list<string> = []
+  for c in raw.conflicts {
+    const col = c.col != nil ? ":${to_string(c.col + 1)}" : ""
+    sites = sites + ["${c.path}:${to_string((c.row ?? 0) + 1)}${col} (`${c.shadow}`)"]
+  }
+  return join(sites, ", ")
+}
+
+/** Sites as `path:line` hints, each with its reason and source line when present. */
+fn site_list(sites: list<CodeIndexRefactorSite>) -> string {
+  let rendered: list<string> = []
+  for site in sites {
+    let entry = "${site.path}:${to_string(site.line)}"
+    if site.reason != "" {
+      entry = entry + " (${site.reason})"
+    }
+    if site.text != "" {
+      entry = entry + " `${site.text}`"
+    }
+    rendered = rendered + [entry]
+  }
+  return join(rendered, ", ")
+}
+
+/** `details` plus the blocking sites and name clashes, as evidence text. */
+fn refusal_evidence(result: CodeIndexRefactorResult) -> string {
+  let parts: list<string> = []
+  if result.envelope.details.trim() != "" {
+    const details = result.envelope.details.trim()
+    parts = parts + [regex_match(r"[.!?]$", details) != nil ? details : details + "."]
+  }
+  if len(result.fields.sites) > 0 {
+    parts = parts + ["Blocking: ${site_list(result.fields.sites)}."]
+  }
+  if len(result.envelope.conflicts) > 0 {
+    parts = parts + ["Clashes at ${conflict_list(result.envelope)}."]
+  }
+  return join(parts, " ")
+}
+
+fn name_list(names: list<string>) -> string {
+  return len(names) == 0 ? "nothing" : join(names.map({ n -> "`${n}`" }).to_list(), ", ")
+}
+
+/** The applied-result sentence, built from each operation's own fields. */
+fn applied_sentence(
+  op: string,
+  result: CodeIndexRefactorResult,
+  request: PreciseRefactorRequest,
+) -> string {
+  const fields = result.fields
+  const paths = touched_paths(result.envelope)
+  const files = "${to_string(len(paths))} file(s): ${join(paths, ", ")}"
+  if op == "move_symbol" {
+    let sentence =
+      "Moved `${request.subject}` to `${to_string(request.args?.to_path)}` and updated its references across ${files}."
+    if len(fields.comments_left_behind) > 0 {
+      sentence = sentence
+        + " Plain comments stayed at the old location: ${site_list(fields.comments_left_behind)}. Move or delete the ones that described `${request.subject}` with `edit`."
+    }
+    return sentence
+  }
+  if op == "extract_function" {
+    let sentence =
+      "Extracted `${request.subject}` in `${to_string(request.args?.path)}`, taking ${name_list(fields.inputs)} and returning ${name_list(fields.outputs)}. Replaced ${to_string(fields.occurrences_replaced)} occurrence(s) with `${fields.call}`."
+    if len(fields.sites) > 0 {
+      sentence = sentence
+        + " Similar copies were left unchanged: ${site_list(fields.sites)}. Replace them with `edit` if they should call `${request.subject}` too."
+    }
+    return sentence
+  }
+  return "Changed `${request.subject}` to (${join(fields.parameters_after, ", ")}) and rewrote ${to_string(fields.call_sites_updated)} call site(s) across ${files}. ${result.envelope.details}"
+}
+
+/** The message for an operation-specific refusal; nil for a shared tag. */
+@complexity(allow)
+fn op_refusal_message(
+  tag: string,
+  result: CodeIndexRefactorResult,
+  request: PreciseRefactorRequest,
+) -> string? {
+  const subject = request.subject
+  const why = refusal_evidence(result)
+  const fields = result.fields
+  if tag == "destination_conflict" {
+    return "Nothing was moved: `${to_string(request.args?.to_path)}` already declares `${subject}`. ${why} Choose a different `to_path`, or rename one of the two with `rename_symbol` first."
+  }
+  if tag == "visibility_required" {
+    return "Nothing was moved: `${subject}` is private and its old module still uses it. ${why} Make it public with `edit` (for example `pub` or `export`), then call move_symbol again."
+  }
+  if tag == "import_cycle" {
+    return "Nothing was moved: importing `${subject}` from `${to_string(request.args?.to_path)}` would create an import cycle. ${why} Choose a destination that does not import from `${request.path}`."
+  }
+  if tag == "control_flow_escapes" {
+    return "Nothing was extracted: control flow leaves the region. ${why} Choose a region that excludes the jump, or restructure it with `edit` first."
+  }
+  if tag == "signature_mismatch" {
+    return "Nothing was extracted: the given `signature` does not match the region, which reads ${name_list(fields.inputs)} and produces ${name_list(fields.outputs)}. ${why} Call extract_function again without `signature`, or with parameters named exactly ${name_list(fields.inputs)}."
+  }
+  if tag == "types_required" {
+    return "Nothing was extracted: this language needs explicit types. ${why} Call extract_function again with a `signature` that types the parameters ${name_list(fields.inputs)} and returns ${name_list(fields.outputs)}."
+  }
+  if tag == "name_conflict" {
+    return "Nothing was extracted: `${subject}` already names something in that file. ${why} Call extract_function again with a different `new_name`."
+  }
+  if tag == "unsupported_region" {
+    return "Nothing was extracted: this region cannot become a standalone function, for example because it reads `self` or `this`, assigns a name used after it inside an expression, or produces mixed outputs. ${why} Choose whole statements that avoid that, or make the change with `edit`."
+  }
+  if tag == "parameter_in_use" {
+    return "Nothing was changed: the body of `${subject}` still uses a parameter the new list drops. ${why} Remove those uses with `edit` first, or keep the parameter by listing it with `from`."
+  }
+  if tag == "value_reference" {
+    return "Nothing was changed: `${subject}` is passed or stored as a value, so those uses cannot be rewritten. ${why} Make this change with `edit`, updating those references as well."
+  }
+  if tag == "unsupported_call_site" {
+    return "Nothing was changed: some calls cannot be rewritten automatically. ${why} Rewrite those calls with `edit`, then call change_signature again."
+  }
+  if tag == "overrides_present" {
+    return "Nothing was changed: `${subject}` is overridden or implemented elsewhere, and those signatures would have to change too. ${why} Change the base declaration and every override together with `edit`."
+  }
+  return nil
+}
+
+/** The message for a shared envelope tag that is not a success. */
+fn shared_refusal_message(
+  op: string,
+  tag: string,
+  result: CodeIndexRefactorResult,
+  request: PreciseRefactorRequest,
+) -> string {
+  const raw = result.envelope
+  const why = refusal_evidence(result)
+  if tag == "no_match" {
+    if op == "extract_function" {
+      return "Nothing was extracted: the region did not line up with code in `${to_string(request.args?.path)}`. ${why} `look` at the file and pass the exact first and last line of whole statements, or the exact text as `region`."
+    }
+    return "Nothing was changed: no declaration named `${request.subject}` was found in `${request.path}`. ${why} Confirm the name and the file where it is DEFINED with `search` or `look`, or pass `line`."
+  }
+  if tag == "ambiguous_symbol" {
+    const pick =
+      op == "extract_function" ? "pass `start_line` and `end_line` for the one you mean" : "pass the `line` of the one you mean"
+    return "Nothing was changed: several matches for `${request.subject}`: ${candidate_list(raw)}. Call ${op} again and ${pick}."
+  }
+  if tag == "conflict" {
+    const next =
+      op == "change_signature" ? "Choose a parameter name the body does not already use." : "Choose a different name, or rename the existing one with `rename_symbol` first."
+    return "Nothing was changed: the change would capture an existing name. ${why} ${next}"
+  }
+  if tag == "invalid_identifier" {
+    return "Nothing was changed: `${request.subject}` is not a valid identifier in this language. Call ${op} again with a name that starts with a letter or underscore and contains only identifier characters."
+  }
+  if tag == "unsupported_language" {
+    return "Nothing was changed: ${op} does not support this file's language. ${why} Make the change with `edit` instead."
+  }
+  if tag == "syntax_error" {
+    return "Nothing was changed: the file does not parse, or the result would not. ${why} Fix the syntax error with `edit` first, or make the whole change with `edit`."
+  }
+  return "${op} could not run: ${raw.details} Nothing was written. Check the arguments and call it again, or make the change with `edit`."
+}
+
+/** The model-facing status for a shared tag: the adapter's vocabulary, not Harn's. */
+fn shared_status(tag: string) -> string {
+  if tag == "no_match" {
+    return "not_found"
+  }
+  if tag == "ambiguous_symbol" {
+    return "ambiguous"
+  }
+  return tag
+}
+
+/**
+ * Map one refactor result to the model-facing dict. A dry run and a partial
+ * write arrive as `applied` with the `dry_run` / `applied` flags. `ok`, `status`,
+ * `applied`, and `message` are load-bearing; the structured fields ride along.
+ */
+pub fn format_precise_refactor_result(
+  op: string,
+  result: CodeIndexRefactorResult,
+  request: PreciseRefactorRequest,
+) -> dict {
+  const raw = result.envelope
+  const tag = raw.result
+  const paths = touched_paths(raw)
+  const base = {op: op, touched_files: paths, sites: result.fields.sites, details: raw.details}
+  if tag == "applied" && raw.dry_run {
+    return base
+      + {
+        ok: true,
+        status: "dry_run",
+        applied: false,
+        message:
+          "dry_run: ${request.summary} would change ${to_string(len(paths))} file(s): ${join(paths, ", ")}. Nothing was written. Call ${op} again without `dry_run` to apply it.",
+      }
+  }
+  if tag == "applied" && !raw.applied {
+    const failed = raw.failed_paths_with_reasons.map({ f -> "${f.path} (${f.reason})" }).to_list()
+    return base
+      + {
+        ok: false,
+        status: "partial",
+        applied: false,
+        failed_paths: raw.failed_paths_with_reasons,
+        message:
+          "${op} was only partly written: ${join(failed, ", ")} failed. The workspace is now inconsistent. `look` at the touched files (${join(paths, ", ")}), then finish or revert the change with `edit` and run the build.",
+      }
+  }
+  if tag == "applied" {
+    return base
+      + {
+        ok: true,
+        status: "applied",
+        applied: true,
+        message:
+          "${applied_sentence(op, result, request)} Run the project's build or test command to confirm it.",
+      }
+  }
+  const refusal = op_refusal_message(tag, result, request)
+  if refusal != nil {
+    return base + {ok: false, status: tag, applied: false, message: refusal}
+  }
+  return base
+    + {
+      ok: false,
+      status: shared_status(tag),
+      applied: false,
+      message: shared_refusal_message(op, tag, result, request),
+    }
+}
+
+/** Run one refactor through the runtime's typed code-index capability. */
+pub fn precise_refactor_handler(harness: Harness, op: string, raw_params: unknown) -> dict {
+  const withheld = withheld_precise_edit_refusal(harness, op)
+  if withheld != nil {
+    return refactor_error(op, withheld)
+  }
+  const request = refactor_request(op, as_dict(raw_params))
+  if type_of(request) == "string" {
+    return refactor_error(op, request)
+  }
+  let raw = codeindex_refactor_error("This Burin runtime does not provide `${op}`.")
+  if host_codeindex_refactor_available(harness.ast, op) {
+    host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]))
+    raw = host_codeindex_refactor(
+      harness.code_index,
+      op,
+      precise_edit_proof_request(harness, request.args),
+    )
+  }
+  return precise_edit_proof_result(
+    harness,
+    format_precise_refactor_result(op, raw, request),
+    raw.envelope.proof,
+    raw.envelope.dry_run ? "Refactor preview" : applied_sentence(op, raw, request),
+    raw.envelope.applied && !raw.envelope.dry_run,
+    touched_paths(raw.envelope),
+  )
+}
+
+/**
+ * Run `op` and declare its mutation. Applied paths become session edits; a
+ * partial write refreshes reads without claiming a complete mutation; every
+ * other result declares `not_applied`.
+ */
+pub fn precise_refactor_handler_result(
+  harness: Harness,
+  op: string,
+  raw_params: unknown,
+) -> ToolHandlerDispatchResult {
+  const result = precise_refactor_handler(harness, op, raw_params)
+  const status = to_string(result?.status ?? "")
+  let mutation: ToolHandlerMutation? = nil
+  if status == "applied" || status == "partial" {
+    host_fs_cache_invalidate_all()
+  }
+  if status == "applied" && result?.applied == true {
+    let paths: list<string> = []
+    for path in result?.touched_files ?? [] {
+      paths = paths + applied_edit_changed_paths(harness, to_string(path).trim())
+    }
+    if len(paths) > 0 {
+      for path in paths {
+        host_record_session_edit(harness.agent, path)
+      }
+      mutation = {mutation_status: "applied", changed_paths: paths}
+    }
+  } else if status != "partial" {
+    mutation = {mutation_status: "not_applied", changed_paths: []}
+  }
+  return tool_handler_completed(precise_edit_result_text(result), mutation, result?.proof)
+}
+
+/**
+ * Add the `move_symbol`, `extract_function`, and `change_signature` contracts to
+ * an agent tool registry. They are registered unconditionally, like
+ * `rename_symbol`; the surface offers each one only on a runtime that provides
+ * it (tool-surface-gates.harn::with_precise_refactor_tools).
+ */
+pub fn define_precise_refactor_tools(tools: ToolRegistry, harness: Harness) -> ToolRegistry {
+  let out = tools
+  out = tool_define(
+    out,
+    "move_symbol",
+    "Move a declaration (function, type/class, or module-level name) to another file in ONE call, updating its imports and references everywhere. Prefer this over cutting and pasting with `edit`. Pass `symbol`, the defining `path`, and the destination `to_path`; add `line` and `kind` to pick one of several same-name declarations. It refuses, writing nothing, when the destination already declares the name, when the symbol must become public first, or when the move would create an import cycle; the reply says what to do next. Plain comments next to the declaration stay behind and are listed in the reply. After it applies, run the project's build/test command.",
+    {
+      compact: true,
+      namespace: "write",
+      executor: "harn",
+      handler: { args ->
+        tool_handler_envelope(precise_refactor_handler_result(harness, "move_symbol", args))
+      },
+      parameters: {
+        symbol: {
+          type: "string",
+          description: "The name of the declaration to move.",
+          required: true,
+        },
+        path: {
+          type: "string",
+          description: "Workspace-relative file where `symbol` is DEFINED now.",
+          required: true,
+        },
+        to_path: {
+          type: "string",
+          description:
+            "Workspace-relative destination file. It may not exist yet; it must differ from `path`.",
+          required: true,
+        },
+        line: {
+          type: "integer",
+          description: "Optional 1-based line of the declaration, to pick one of several matches.",
+          required: false,
+        },
+        kind: {
+          type: "string",
+          description: "Optional symbol kind to disambiguate: Function | Type | Module.",
+          required: false,
+        },
+        dry_run: {
+          type: "boolean",
+          description: "When true, report the files that would change without writing.",
+          required: false,
+        },
+      },
+      policy: {
+        path_params: ["path", "to_path"],
+        side_effect_level: "workspace_write",
+        mutation_classification: "workspace_write",
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  out = tool_define(
+    out,
+    "extract_function",
+    "Extract statements or an expression into a new function in ONE call, passing the values it reads as parameters and returning the values the rest of the code needs. By default it also replaces identical copies in the same file with a call. Pass `path`, `new_name`, and the 1-based `start_line` and inclusive `end_line`, or `region` with the exact source text. It infers the signature; pass `signature` when the language needs explicit types. It refuses, writing nothing, when control flow leaves the region, when `new_name` is taken, when types cannot be inferred, or when the region cannot stand alone; the reply says what to do next. After it applies, run the project's build/test command.",
+    {
+      compact: true,
+      namespace: "write",
+      executor: "harn",
+      handler: { args ->
+        tool_handler_envelope(precise_refactor_handler_result(harness, "extract_function", args))
+      },
+      parameters: {
+        path: {
+          type: "string",
+          description: "Workspace-relative file holding the statements.",
+          required: true,
+        },
+        start_line: {
+          type: "integer",
+          description: "1-based first line of the statements to extract.",
+          required: false,
+        },
+        end_line: {
+          type: "integer",
+          description: "1-based last line (inclusive) of the statements to extract.",
+          required: false,
+        },
+        region: {
+          type: "string",
+          description:
+            "The exact source text to extract, instead of `start_line` and `end_line`. Text that occurs more than once is refused as ambiguous unless `all_occurrences` is true.",
+          required: false,
+        },
+        new_name: {type: "string", description: "Name of the new function.", required: true},
+        signature: {
+          type: "string",
+          description:
+            "Optional typed header for the new function, such as `fn total(items: &[Item]) -> u32`; its name must equal `new_name`. Omit it to let the tool infer one.",
+          required: false,
+        },
+        helper: {
+          type: "string",
+          description:
+            "Optional escape hatch: the complete new function, inserted verbatim. Its name and parameters are checked like `signature`.",
+          required: false,
+        },
+        all_occurrences: {
+          type: "boolean",
+          description:
+            "Replace every identical copy of the statements with a call. Defaults to true; false replaces only this region.",
+          required: false,
+        },
+        dry_run: {
+          type: "boolean",
+          description: "When true, report the files that would change without writing.",
+          required: false,
+        },
+      },
+      policy: {
+        path_params: ["path"],
+        side_effect_level: "workspace_write",
+        mutation_classification: "workspace_write",
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  out = tool_define(
+    out,
+    "change_signature",
+    "Change a function's parameters and rewrite every call site in ONE call: add, remove, reorder, or rename parameters. Pass `symbol`, its defining `path`, and `params`, the complete new parameter list in order. For each entry, `from` names the existing parameter it keeps (omit it for a new one), and a new parameter needs `call_value`, the argument written at each existing call, or a `default`. It refuses, writing nothing, when a removed parameter is still used, when the function is passed around as a value, when a call cannot be rewritten, or when overrides would also need changing; the reply says what to do next. After it applies, run the project's build/test command.",
+    {
+      compact: true,
+      namespace: "write",
+      executor: "harn",
+      handler: { args ->
+        tool_handler_envelope(precise_refactor_handler_result(harness, "change_signature", args))
+      },
+      parameters: {
+        symbol: {
+          type: "string",
+          description: "The function or method whose parameters change.",
+          required: true,
+        },
+        path: {
+          type: "string",
+          description: "Workspace-relative file where `symbol` is DEFINED.",
+          required: true,
+        },
+        params: {
+          type: "array",
+          description:
+            "The complete new parameter list, in order. Each entry is {name, from?, type?, default?, call_value?}.",
+          items: {type: "object"},
+          required: true,
+        },
+        line: {
+          type: "integer",
+          description: "Optional 1-based line of the declaration, to pick one of several matches.",
+          required: false,
+        },
+        dry_run: {
+          type: "boolean",
+          description: "When true, report the files that would change without writing.",
+          required: false,
+        },
+      },
+      policy: {
+        path_params: ["path"],
+        side_effect_level: "workspace_write",
+        mutation_classification: "workspace_write",
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  return out
+}

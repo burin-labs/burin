@@ -1,0 +1,296 @@
+[
+  {
+    "languageId": "python",
+    "adapterName": "debugpy",
+    "fileExtensions": ["py"],
+    "adapterType": "module",
+    "candidates": [
+      { "path": "/opt/homebrew/bin/python3", "moduleArgs": ["-m", "debugpy.adapter"] },
+      { "path": "/usr/local/bin/python3", "moduleArgs": ["-m", "debugpy.adapter"] },
+      { "path": "/usr/bin/python3", "moduleArgs": ["-m", "debugpy.adapter"] },
+      { "path": "$HOME/.local/bin/python3", "moduleArgs": ["-m", "debugpy.adapter"] }
+    ],
+    "verifyCommand": "python3 -c \"import debugpy; print(debugpy.__version__)\"",
+    "minimumVersion": "1.8.0",
+    "launchKind": "launch",
+    "launchArgs": {
+      "console": "internalConsole",
+      "justMyCode": true
+    },
+    "promptFields": ["program", "args", "cwd"],
+    "installCommands": {
+      "macOS": "python3 -m pip install --upgrade debugpy",
+      "linuxApt": "python3 -m pip install --upgrade debugpy || sudo apt-get install -y python3-debugpy",
+      "linuxPacman": "python3 -m pip install --upgrade debugpy",
+      "windowsWinget": "python -m pip install --upgrade debugpy",
+      "generic": "python3 -m pip install --upgrade debugpy"
+    },
+    "installHint": "Requires Python 3 and pip. Run `python3 -m pip install debugpy`."
+  },
+  {
+    "languageId": "node",
+    "adapterName": "js-debug",
+    "fileExtensions": ["js", "mjs", "cjs"],
+    "adapterType": "binary",
+    "candidates": [
+      { "path": "$HOME/.burin/dap/js-debug/src/dapDebugServer.js", "runtime": "node" },
+      { "path": "/opt/homebrew/lib/node_modules/js-debug/src/dapDebugServer.js", "runtime": "node" },
+      { "path": "/usr/local/lib/node_modules/js-debug/src/dapDebugServer.js", "runtime": "node" }
+    ],
+    "verifyCommand": "node -e \"require('fs').accessSync(process.env.HOME + '/.burin/dap/js-debug/src/dapDebugServer.js')\"",
+    "minimumVersion": "1.90.0",
+    "launchKind": "launch",
+    "launchArgs": {
+      "type": "pwa-node",
+      "console": "internalConsole"
+    },
+    "promptFields": ["program", "args", "cwd"],
+    "installCommands": {
+      "macOS": "See https://github.com/microsoft/vscode-js-debug/releases — download a pinned release tarball, verify its SHA256 against the release notes, then unpack into $HOME/.burin/dap/js-debug/",
+      "linuxApt": "See https://github.com/microsoft/vscode-js-debug/releases — download a pinned release tarball, verify its SHA256, then unpack into $HOME/.burin/dap/js-debug/",
+      "generic": "Download js-debug DAP tarball from https://github.com/microsoft/vscode-js-debug/releases into $HOME/.burin/dap/ — verify the upstream SHA256 before extracting"
+    },
+    "installHint": "Requires Node 18+. Burin no longer ships a curl-pipe-tar one-liner (F22) — install manually from a verified release tarball into ~/.burin/dap/js-debug."
+  },
+  {
+    "languageId": "typescript",
+    "adapterName": "js-debug",
+    "fileExtensions": ["ts", "tsx", "jsx"],
+    "adapterType": "binary",
+    "candidates": [
+      { "path": "$HOME/.burin/dap/js-debug/src/dapDebugServer.js", "runtime": "node" },
+      { "path": "/opt/homebrew/lib/node_modules/js-debug/src/dapDebugServer.js", "runtime": "node" },
+      { "path": "/usr/local/lib/node_modules/js-debug/src/dapDebugServer.js", "runtime": "node" }
+    ],
+    "verifyCommand": "node -e \"require('fs').accessSync(process.env.HOME + '/.burin/dap/js-debug/src/dapDebugServer.js')\"",
+    "launchKind": "launch",
+    "launchArgs": {
+      "type": "pwa-node",
+      "console": "internalConsole"
+    },
+    "promptFields": ["program", "args", "cwd"],
+    "installCommands": {
+      "macOS": "See https://github.com/microsoft/vscode-js-debug/releases — download a pinned release tarball, verify its SHA256, then unpack into $HOME/.burin/dap/js-debug/",
+      "linuxApt": "See https://github.com/microsoft/vscode-js-debug/releases — download a pinned release tarball, verify its SHA256, then unpack into $HOME/.burin/dap/js-debug/",
+      "generic": "Download js-debug DAP tarball from https://github.com/microsoft/vscode-js-debug/releases into $HOME/.burin/dap/ — verify the upstream SHA256 before extracting"
+    },
+    "installHint": "Requires Node 18+ and ts-node or a compiled JS entry point. Install js-debug manually (F22) — Burin no longer surfaces a curl-pipe-tar one-liner."
+  },
+  {
+    "languageId": "go",
+    "adapterName": "delve",
+    "fileExtensions": ["go"],
+    "adapterType": "binary",
+    "candidates": [
+      { "path": "$HOME/go/bin/dlv", "binaryArgs": ["dap"] },
+      { "path": "/opt/homebrew/bin/dlv", "binaryArgs": ["dap"] },
+      { "path": "/usr/local/bin/dlv", "binaryArgs": ["dap"] }
+    ],
+    "verifyCommand": "dlv version",
+    "minimumVersion": "1.20.0",
+    "launchKind": "launch",
+    "launchArgs": {
+      "mode": "auto"
+    },
+    "promptFields": ["program", "args", "cwd", "buildFlags"],
+    "installCommands": {
+      "macOS": "brew install delve",
+      "linuxApt": "go install github.com/go-delve/delve/cmd/dlv@latest",
+      "linuxPacman": "sudo pacman -S --noconfirm delve",
+      "windowsWinget": "go install github.com/go-delve/delve/cmd/dlv@latest",
+      "generic": "go install github.com/go-delve/delve/cmd/dlv@latest"
+    },
+    "installHint": "Requires Go. `go install github.com/go-delve/delve/cmd/dlv@latest` then ensure $HOME/go/bin is on PATH."
+  },
+  {
+    "languageId": "rust",
+    "adapterName": "codelldb",
+    "fileExtensions": ["rs"],
+    "adapterType": "binary",
+    "candidates": [
+      { "path": "$HOME/.burin/dap/codelldb/extension/adapter/codelldb" },
+      { "path": "/opt/homebrew/opt/llvm/bin/lldb-dap" },
+      { "path": "/usr/local/bin/lldb-dap" },
+      { "path": "/usr/bin/lldb-dap" }
+    ],
+    "verifyCommand": "lldb-dap --version || \"$HOME/.burin/dap/codelldb/extension/adapter/codelldb\" --version",
+    "launchKind": "launch",
+    "launchArgs": {
+      "stopOnEntry": false
+    },
+    "promptFields": ["program", "args", "cwd"],
+    "installCommands": {
+      "macOS": "brew install llvm",
+      "linuxApt": "sudo apt-get install -y lldb",
+      "linuxPacman": "sudo pacman -S --noconfirm lldb",
+      "generic": "Install CodeLLDB from https://github.com/vadimcn/codelldb/releases into $HOME/.burin/dap/codelldb"
+    },
+    "installHint": "Requires a built Rust binary (cargo build). Point `program` at target/debug/<binary>. Uses lldb-dap or CodeLLDB."
+  },
+  {
+    "languageId": "swift",
+    "adapterName": "lldb-dap",
+    "fileExtensions": ["swift"],
+    "adapterType": "binary",
+    "candidates": [
+      { "path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/lldb-dap" },
+      { "path": "/Library/Developer/CommandLineTools/usr/bin/lldb-dap" },
+      { "path": "/opt/homebrew/opt/llvm/bin/lldb-dap" },
+      { "path": "/usr/local/bin/lldb-dap" }
+    ],
+    "verifyCommand": "lldb-dap --version",
+    "launchKind": "launch",
+    "launchArgs": {
+      "stopOnEntry": false
+    },
+    "promptFields": ["program", "args", "cwd"],
+    "installCommands": {
+      "macOS": "xcode-select --install",
+      "linuxApt": "sudo apt-get install -y lldb",
+      "generic": "Install LLDB (ships with Xcode on macOS; `lldb` package on Linux)."
+    },
+    "installHint": "Requires a Swift-built binary (swift build). Point `program` at .build/debug/<target>."
+  },
+  {
+    "languageId": "c",
+    "adapterName": "lldb-dap",
+    "fileExtensions": ["c", "h"],
+    "adapterType": "binary",
+    "candidates": [
+      { "path": "/opt/homebrew/opt/llvm/bin/lldb-dap" },
+      { "path": "/usr/local/bin/lldb-dap" },
+      { "path": "/usr/bin/lldb-dap" },
+      { "path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/lldb-dap" }
+    ],
+    "verifyCommand": "lldb-dap --version",
+    "launchKind": "launch",
+    "launchArgs": { "stopOnEntry": false },
+    "promptFields": ["program", "args", "cwd"],
+    "installCommands": {
+      "macOS": "brew install llvm",
+      "linuxApt": "sudo apt-get install -y lldb",
+      "linuxPacman": "sudo pacman -S --noconfirm lldb",
+      "generic": "Install LLDB with DAP support."
+    },
+    "installHint": "Requires a compiled C binary (gcc/clang -g)."
+  },
+  {
+    "languageId": "zig",
+    "adapterName": "lldb-dap",
+    "fileExtensions": ["zig"],
+    "adapterType": "binary",
+    "candidates": [
+      { "path": "/opt/homebrew/opt/llvm/bin/lldb-dap" },
+      { "path": "/usr/local/bin/lldb-dap" },
+      { "path": "/usr/bin/lldb-dap" },
+      { "path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/lldb-dap" }
+    ],
+    "verifyCommand": "lldb-dap --version",
+    "launchKind": "launch",
+    "launchArgs": { "stopOnEntry": false },
+    "promptFields": ["program", "args", "cwd"],
+    "installCommands": {
+      "macOS": "brew install llvm",
+      "linuxApt": "sudo apt-get install -y lldb",
+      "linuxPacman": "sudo pacman -S --noconfirm lldb",
+      "generic": "Install LLDB with DAP support."
+    },
+    "installHint": "Requires a Zig-built binary (zig build). Point `program` at zig-out/bin/<target>."
+  },
+  {
+    "languageId": "elixir",
+    "adapterName": "ElixirLS",
+    "fileExtensions": ["ex", "exs"],
+    "adapterType": "binary",
+    "candidates": [
+      { "path": "$HOME/.local/share/elixir-ls/debug_adapter.sh" },
+      { "path": "$HOME/.local/bin/debug_adapter.sh" },
+      { "path": "/opt/homebrew/bin/debug_adapter.sh" },
+      { "path": "/usr/local/bin/debug_adapter.sh" }
+    ],
+    "verifyCommand": "command -v debug_adapter.sh >/dev/null && echo ok",
+    "launchKind": "launch",
+    "launchArgs": {
+      "request": "launch",
+      "projectDir": "${cwd}"
+    },
+    "promptFields": ["program", "args", "cwd"],
+    "installCommands": {
+      "macOS": "brew install elixir-ls",
+      "linuxApt": "See https://github.com/elixir-lsp/elixir-ls/releases — download a pinned release zip, verify the SHA256, then unzip into $HOME/.local/share/elixir-ls (F22)",
+      "generic": "Download ElixirLS from https://github.com/elixir-lsp/elixir-ls/releases and unzip into $HOME/.local/share/elixir-ls — verify the upstream SHA256 before extracting"
+    },
+    "installHint": "Requires Elixir + Erlang/OTP. ElixirLS ships a stdio DAP adapter (debug_adapter.sh). Install manually from a verified release zip (F22)."
+  },
+  {
+    "languageId": "haskell",
+    "adapterName": "haskell-debug-adapter",
+    "fileExtensions": ["hs", "lhs"],
+    "adapterType": "binary",
+    "candidates": [
+      { "path": "$HOME/.cabal/bin/haskell-debug-adapter" },
+      { "path": "$HOME/.local/bin/haskell-debug-adapter" },
+      { "path": "/opt/homebrew/bin/haskell-debug-adapter" },
+      { "path": "/usr/local/bin/haskell-debug-adapter" }
+    ],
+    "verifyCommand": "haskell-debug-adapter --version",
+    "launchKind": "launch",
+    "launchArgs": {
+      "startup": "${program}",
+      "logLevel": "WARNING"
+    },
+    "promptFields": ["program", "args", "cwd"],
+    "installCommands": {
+      "macOS": "cabal update && cabal install haskell-debug-adapter",
+      "linuxApt": "cabal update && cabal install haskell-debug-adapter",
+      "generic": "cabal install haskell-debug-adapter (requires GHC + cabal-install)"
+    },
+    "installHint": "Requires GHC + cabal. Uses phoityne stdio DAP."
+  },
+  {
+    "languageId": "kotlin",
+    "adapterName": "kotlin-debug-adapter",
+    "fileExtensions": ["kt", "kts"],
+    "adapterType": "binary",
+    "candidates": [
+      { "path": "/opt/homebrew/bin/kotlin-debug-adapter" },
+      { "path": "/usr/local/bin/kotlin-debug-adapter" },
+      { "path": "$HOME/.local/bin/kotlin-debug-adapter" }
+    ],
+    "verifyCommand": "kotlin-debug-adapter --help 2>&1 | head -n 1",
+    "launchKind": "launch",
+    "launchArgs": {
+      "projectRoot": "${cwd}"
+    },
+    "promptFields": ["program", "args", "cwd"],
+    "installCommands": {
+      "macOS": "brew install kotlin-language-server",
+      "linuxApt": "echo 'Kotlin DAP has no apt package; build from https://github.com/fwcd/kotlin-language-server'",
+      "generic": "Install kotlin-language-server (bundles kotlin-debug-adapter). See https://github.com/fwcd/kotlin-language-server."
+    },
+    "installHint": "Requires a JVM and a built Kotlin project. fwcd/kotlin-language-server bundles a stdio DAP."
+  },
+  {
+    "languageId": "cpp",
+    "adapterName": "lldb-dap",
+    "fileExtensions": ["cpp", "cc", "cxx", "hpp", "hh", "hxx"],
+    "adapterType": "binary",
+    "candidates": [
+      { "path": "/opt/homebrew/opt/llvm/bin/lldb-dap" },
+      { "path": "/usr/local/bin/lldb-dap" },
+      { "path": "/usr/bin/lldb-dap" },
+      { "path": "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/lldb-dap" }
+    ],
+    "verifyCommand": "lldb-dap --version",
+    "launchKind": "launch",
+    "launchArgs": { "stopOnEntry": false },
+    "promptFields": ["program", "args", "cwd"],
+    "installCommands": {
+      "macOS": "brew install llvm",
+      "linuxApt": "sudo apt-get install -y lldb",
+      "linuxPacman": "sudo pacman -S --noconfirm lldb",
+      "generic": "Install LLDB with DAP support."
+    },
+    "installHint": "Requires a compiled C++ binary (clang++/g++ -g)."
+  }
+]

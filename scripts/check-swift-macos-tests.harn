@@ -1,0 +1,425 @@
+const QUERY = """
+(directive) @directive
+(class_declaration declaration_kind: ["class" "extension"] @kind name: (_) @class_name) @class
+(function_declaration name: (_) @function_name) @function
+[(comment) (multiline_comment) (line_string_literal) (multi_line_string_literal) (raw_string_literal)] @noncode
+"""
+
+type Scope = {name: string, start: int, end: int}
+
+type Region = {start: int, end: int}
+
+type DirectiveInventory = {
+  conditions: list<string>,
+  unknown: list<string>,
+  unparsedMac: list<string>,
+}
+
+type NativeRegions = {
+  regions: list<Region>,
+  conditions: list<string>,
+  unknown: list<string>,
+  unparsedMac: list<string>,
+}
+
+pub type MacosSwiftCensus = {
+  selectors: list<string>,
+  declaredTests: list<string>,
+  damaged: bool,
+  retainedClass: bool,
+  conditions: list<string>,
+  unknownConditions: list<string>,
+}
+
+type PlatformRule = {condition: string, macos: bool, linux: bool}
+
+type PlatformCondition = {macos: bool, linux: bool, known: bool}
+
+type Branch = {
+  start: int,
+  macos: bool,
+  linux: bool,
+  remainingMac: bool,
+  remainingLinux: bool,
+  unknown: bool,
+}
+
+const PLATFORM_RULES: list<PlatformRule> = [
+  {condition: "os(macOS)", macos: true, linux: false},
+  {condition: "os(Linux)", macos: false, linux: true},
+  {condition: "os(Windows)", macos: false, linux: false},
+  {condition: "canImport(Darwin)", macos: true, linux: false},
+  {condition: "canImport(Glibc)", macos: false, linux: true},
+  {condition: "canImport(Security)", macos: true, linux: false},
+  {condition: "canImport(AppKit)", macos: true, linux: false},
+  {condition: "canImport(Combine)", macos: true, linux: false},
+  {condition: "canImport(FoundationNetworking)", macos: false, linux: true},
+]
+
+/** Known boolean conditions are evaluated on both platforms; other syntax fails closed. */
+pub fn platform_condition(text: string) -> PlatformCondition {
+  const condition = text.trim()
+  for operator in ["||", "&&"] {
+    const parts = split(condition, operator)
+    if len(parts) > 1 {
+      let result = {macos: operator == "&&", linux: operator == "&&", known: true}
+      for part in parts {
+        const value = platform_condition(part)
+        result.known = result.known && value.known
+        if operator == "||" {
+          result.macos = result.macos || value.macos
+          result.linux = result.linux || value.linux
+        } else {
+          result.macos = result.macos && value.macos
+          result.linux = result.linux && value.linux
+        }
+      }
+      return result
+    }
+  }
+  if condition.starts_with("!") {
+    const value = platform_condition(condition.slice(1))
+    return {macos: !value.macos, linux: !value.linux, known: value.known}
+  }
+  const rules = PLATFORM_RULES.filter({ rule -> rule.condition == condition })
+  if len(rules) == 1 {
+    const rule = rules[0]
+    return {macos: rule.macos, linux: rule.linux, known: true}
+  }
+  return {macos: true, linux: false, known: false}
+}
+
+fn captured(captures: dict, key: string, name: string) -> Scope? {
+  const node = captures[key]
+  const identifier = captures[name]
+  if node == nil || identifier == nil {
+    return nil
+  }
+  return {
+    name: to_string(identifier.text),
+    start: to_int(node.range.start_byte),
+    end: to_int(node.range.end_byte),
+  }
+}
+
+fn intersects(scope: Scope, region: Region) -> bool {
+  return scope.start < region.end && scope.end > region.start
+}
+
+fn enclosing(classes: list<Scope>, function: Scope) -> Scope? {
+  let result = nil
+  for cls in classes {
+    if cls.start <= function.start && cls.end >= function.end
+      && (result == nil || cls.end - cls.start < result.end - result.start) {
+      result = cls
+    }
+  }
+  return result
+}
+
+fn enter_branch(parent: Branch?, value: PlatformCondition, start: int) -> Branch {
+  const macos = parent == nil || parent.macos
+  const linux = parent == nil || parent.linux
+  return {
+    start: start,
+    macos: macos && value.macos,
+    linux: linux && value.linux,
+    remainingMac: macos && !value.macos,
+    remainingLinux: linux && !value.linux,
+    unknown: !value.known || (parent?.unknown ?? false),
+  }
+}
+
+fn directive_inventory(matches: list<dict>, source: string) -> DirectiveInventory {
+  const lines = split(source, "\n")
+  const excluded = matches.filter({ matched -> matched?.captures?.noncode != nil })
+  const parsed = matches.filter({ matched -> matched?.captures?.directive != nil })
+  let conditions: set<string> = set()
+  let unknown: set<string> = set()
+  let unparsedMac: set<string> = set()
+  for row in range(0, len(lines)) {
+    const line = (lines[row] ?? "").trim()
+    if !line.starts_with("#if") && !line.starts_with("#elseif") {
+      continue
+    }
+    if excluded.any(
+      { matched ->
+        const range = matched.captures.noncode.range
+        return range.start_row <= row && range.end_row >= row
+      },
+    ) {
+      continue
+    }
+    const code = replace(replace(split(line, "//")[0] ?? line, " ", ""), "\t", "")
+    const condition = code.starts_with("#elseif") ? code.slice(7) : code.slice(3)
+    const value = platform_condition(condition)
+    conditions = conditions.union(set([condition]))
+    if !value.known {
+      unknown = unknown.union(set([condition]))
+    }
+    if (!value.known || value.macos != value.linux)
+      && !parsed.any({ matched -> matched.captures.directive.range.start_row == row }) {
+      unparsedMac = unparsedMac.union(set([condition]))
+    }
+  }
+  return {
+    conditions: conditions.to_list().sorted(),
+    unknown: unknown.to_list().sorted(),
+    unparsedMac: unparsedMac.to_list().sorted(),
+  }
+}
+
+fn native_regions(matches: list<dict>, source: string) -> NativeRegions {
+  const lines = split(source, "\n")
+  let stack: list<Branch> = []
+  let regions: list<Region> = []
+  for matched in matches {
+    const captures = matched?.captures ?? {}
+    const directive = captures.directive
+    if directive == nil {
+      continue
+    }
+    // Swift's directive node can stop before a boolean continuation. The AST
+    // anchors the real directive; its source row supplies the complete condition.
+    const line = lines[to_int(directive.range.start_row)] ?? to_string(directive.text)
+    const text = replace(replace((split(line, "//")[0] ?? line).trim(), " ", ""), "\t", "")
+    const conditional = text.starts_with("#if") || text.starts_with("#elseif")
+    const expression = text.starts_with("#elseif") ? text.slice(7) : text.slice(3)
+    const value = conditional ? platform_condition(expression) : {
+      macos: true,
+      linux: true,
+      known: true,
+    }
+    if text.starts_with("#if") {
+      const parent = len(stack) > 0 ? stack[len(stack) - 1] : nil
+      stack = stack + [enter_branch(parent, value, to_int(directive.range.end_byte))]
+    } else if text == "#else" || text.starts_with("#elseif") || text == "#endif" {
+      if len(stack) == 0 {
+        throw "Unmatched Swift branch: " + text
+      }
+      let top = stack[len(stack) - 1]
+      if top == nil {
+        throw "Swift branch stack lost its current branch"
+      }
+      if (top.macos && !top.linux) || top.unknown {
+        regions = regions + [{start: top.start, end: to_int(directive.range.start_byte)}]
+      }
+      if text == "#endif" {
+        stack = stack.slice(0, len(stack) - 1)
+      } else {
+        top.macos = top.remainingMac && value.macos
+        top.linux = top.remainingLinux && value.linux
+        top.remainingMac = top.remainingMac && !value.macos
+        top.remainingLinux = top.remainingLinux && !value.linux
+        top.unknown = top.unknown || !value.known
+        top.start = to_int(directive.range.end_byte)
+        stack[len(stack) - 1] = top
+      }
+    }
+  }
+  if len(stack) > 0 {
+    throw "Swift directive census has unclosed #if regions"
+  }
+  const inventory = directive_inventory(matches, source)
+  return {
+    regions: regions,
+    conditions: inventory.conditions,
+    unknown: inventory.unknown,
+    unparsedMac: inventory.unparsedMac,
+  }
+}
+
+/** Native compiler branches need a Mac proof even when Linux compiles the enclosing test. */
+fn uncertain_classes(had_errors: bool, branches: NativeRegions) -> bool {
+  return (had_errors && len(branches.regions) > 0) || len(branches.unparsedMac) > 0
+    || len(branches.unknown) > 0
+}
+
+pub fn macos_swift_census(ast: HarnessAst, source: string) -> MacosSwiftCensus {
+  const searched = ast.search({source: source, language: "swift", query: QUERY})
+  if searched?.result != "ok" || (searched?.truncated ?? false) {
+    throw "Swift AST census failed: " + to_string(searched?.details)
+  }
+  const matches: list<dict> = searched?.matches ?? []
+  let classes: list<Scope> = []
+  let functions: list<Scope> = []
+  for matched in matches {
+    const captures = matched?.captures ?? {}
+    const cls = captured(captures, "class", "class_name")
+    if cls != nil
+      && (to_string(captures.class.text).contains("XCTestCase") || captures.kind.text == "extension") {
+      classes = classes + [cls]
+    }
+    const function = captured(captures, "function", "function_name")
+    if function != nil {
+      functions = functions + [function]
+    }
+  }
+  const branches = native_regions(matches, source)
+  const regions: list<Region> = branches.regions
+  const uncertain_source = uncertain_classes(searched?.had_errors ?? false, branches)
+  if len(classes) == 0 {
+    if uncertain_source && source.contains("XCTestCase") {
+      throw "Damaged platform-sensitive Swift source has no reliable XCTest class declaration"
+    }
+    return {
+      selectors: [],
+      declaredTests: [],
+      damaged: false,
+      retainedClass: false,
+      conditions: branches.conditions,
+      unknownConditions: branches.unknown,
+    }
+  }
+  let selectors: set<string> = set()
+  let declared: set<string> = set()
+  for function in functions.filter({ function -> function.name.starts_with("test") }) {
+    const cls = enclosing(classes, function)
+    if cls != nil {
+      declared = declared.union(set(["${cls.name}/${function.name}"]))
+    }
+  }
+  // A damaged parse may omit the native function entirely. Conditional
+  // imports alone remain cheap only when the rest of that file parsed fully.
+  let uncertain = uncertain_source
+  for region in regions {
+    // Conditional imports alone do not require rerunning generic tests.
+    const affected = functions.filter({ function -> intersects(function, region) })
+    const native_classes = classes.filter(
+      { cls -> cls.start >= region.start && cls.start < region.end },
+    )
+    for cls in native_classes {
+      selectors = selectors.union(set([cls.name]))
+    }
+    for function in affected {
+      const cls = enclosing(classes, function)
+      if cls == nil {
+        // Swift tree-sitter can terminate a class at an #if. Never trust its
+        // incomplete ancestry to omit a native test in the damaged tail.
+        uncertain = true
+      } else if function.name.starts_with("test") {
+        selectors = selectors.union(set([cls.name + "/" + function.name]))
+      } else {
+        selectors = selectors.union(set([cls.name]))
+      }
+    }
+  }
+  if uncertain {
+    for cls in classes {
+      selectors = selectors.union(set([cls.name]))
+    }
+  }
+  const values = selectors.to_list().filter(
+    { selector -> !selector.contains("/") || !selectors.contains(split(selector, "/")[0]) },
+  )
+  return {
+    selectors: values.sorted(),
+    declaredTests: declared.to_list().sorted(),
+    damaged: uncertain && (searched?.had_errors ?? false),
+    retainedClass: uncertain,
+    conditions: branches.conditions,
+    unknownConditions: branches.unknown,
+  }
+}
+
+pub fn selector_covered(selector: string, filters: list<string>) -> bool {
+  return filters.contains(selector) || filters.contains(split(selector, "/")[0])
+}
+
+fn main(harness: Harness) {
+  const root = harness.fs.cwd()
+  const policy = toml_parse(harness.fs.read_text(path_join(root, "scripts/ci-policy.toml")) ?? "")
+  const filters: list<string> = policy?.swift_macos?.test_filters ?? []
+  // The daily scheduled macOS integration lane runs both registries. A
+  // cross-platform test with a Darwin implementation may therefore move to
+  // Linux on the merge queue without losing its macOS branch proof.
+  const integration: list<string> = (policy?.swift_subprocess_macos?.test_filters ?? [])
+    + (policy?.swift_subprocess_linux?.test_filters ?? [])
+  if len(filters) == 0 {
+    throw "Missing swift_macos.test_filters"
+  }
+  const sources = harness.fs.glob(
+    "**/*.swift",
+    {base: path_join(root, "Tests/BurinCoreTests"), ignore_policy: "project"},
+  )
+  if len(sources) == 0 {
+    throw "Swift native census measured zero sources"
+  }
+  let native_count = 0
+  let damaged: list<string> = []
+  let retained: list<string> = []
+  let missing: list<string> = []
+  let found: set<string> = set()
+  let conditions: set<string> = set()
+  let unknown: list<string> = []
+  for path in sources {
+    const census = macos_swift_census(harness.ast, harness.fs.read_text(path) ?? "")
+    found = found.union(set(census.declaredTests))
+    for condition in census.conditions {
+      conditions = conditions.union(set([condition]))
+    }
+    for condition in census.unknownConditions {
+      unknown = unknown + [path + ": unknown condition " + condition + "; whole class retained"]
+    }
+    if census.damaged {
+      damaged = damaged + [path + ": " + join(census.selectors, ", ")]
+    }
+    if census.retainedClass {
+      retained = retained + [path + ": " + join(census.selectors, ", ")]
+    }
+    for selector in census.selectors {
+      native_count = native_count + 1
+      found = found.union(set([selector]))
+      if !selector_covered(selector, filters) && !selector_covered(selector, integration) {
+        missing = missing + [path + ": " + selector]
+      }
+    }
+  }
+  if native_count == 0 {
+    throw "Swift native census measured zero native selectors"
+  }
+  for filter in filters {
+    if filter == "BurinAppTests" {
+      continue
+    }
+    if !found.to_list().any({ selector -> selector_covered(selector, [filter]) }) {
+      missing = missing + ["Stale swift_macos.test_filters selector: " + filter]
+    }
+  }
+  harness.stdio.println(
+    "Swift native census: " + to_string(len(sources)) + " sources, "
+      + to_string(native_count)
+      + " native selectors, "
+      + to_string(len(damaged))
+      + " damaged files, "
+      + to_string(len(retained))
+      + " conservative class selections, "
+      + to_string(len(missing))
+      + " missing/stale selectors",
+  )
+  for file in retained {
+    harness.stdio.println("Retained source with uncertain class ancestry: " + file)
+  }
+  harness.stdio.println(
+    "Platform condition inventory: " + to_string(len(conditions)) + " distinct conditions, "
+      + to_string(len(unknown))
+      + " unknown source conditions",
+  )
+  for condition in conditions.to_list().sorted() {
+    const value = platform_condition(condition)
+    harness.stdio.println(
+      condition + ": macOS=" + to_string(value.macos) + " Linux=" + to_string(value.linux)
+        + " known="
+        + to_string(value.known),
+    )
+  }
+  for reason in unknown {
+    harness.stdio.println(reason)
+  }
+  if len(missing) > 0 {
+    for entry in missing {
+      harness.stdio.eprintln(entry)
+    }
+    harness.runtime.exit(1)
+  }
+}

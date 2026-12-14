@@ -1,0 +1,195 @@
+import { as_dict, as_list } from "../types/coerce"
+
+/**
+ * How a formatter's `check` command reports a target that is already clean.
+ *
+ * `exit_zero`: a zero exit means clean, whatever it prints (`prettier -l`,
+ * `rustfmt --check`, `dart format --set-exit-if-changed`).
+ * `exit_zero_and_silent`: a zero exit with no output means clean; a listed
+ * path means dirty (`gofmt -l` exits zero either way).
+ */
+pub type FormatterCleanSignal = "exit_zero" | "exit_zero_and_silent"
+
+/**
+ * What a formatter rewrites. `file` formatters rewrite only the edited file and
+ * receive it through the required `$FILE` placeholder. `module` formatters
+ * rewrite the module the file belongs to (`go mod tidy` rewrites `go.mod`), so
+ * they run in the declaring directory and must name a declaration.
+ */
+pub type FormatterScope = "file" | "module"
+
+/**
+ * One manifest key path whose presence declares the formatter, for example
+ * `package.json` at `["devDependencies", "prettier"]`. The manifest is JSON.
+ */
+pub type FormatterManifestKey = {manifest: string, key_path: list<string>}
+
+/**
+ * What a project must contain for the formatter to run. A file named in
+ * `files`, or a key in `manifest_keys`, found in the edited file's directory
+ * or any ancestor up to the project root.
+ */
+pub type FormatterDeclaration = {files: list<string>, manifest_keys: list<FormatterManifestKey>}
+
+/**
+ * A deterministic formatter that can report drift (`check`) and rewrite its
+ * target in place (`apply`).
+ *
+ * A formatter with `declared_by` runs only in a project that declares it (for
+ * example prettier, which must come from the project's own install). One
+ * without it is the language's known formatter and applies to any project.
+ * Either way the runner applies it only to a target that was formatter-clean
+ * before the edit. This decoder is the typed boundary for the language
+ * catalog's `formatters` entries.
+ */
+pub type LanguageFormatterContract = {
+  name: string,
+  kind: "deterministic_in_place",
+  scope: FormatterScope,
+  check: string,
+  apply: string,
+  clean_when: FormatterCleanSignal,
+  declared_by: FormatterDeclaration?,
+}
+
+fn nonempty_strings(value: unknown) -> list<string>? {
+  guard type_of(value) == "list" else {
+    return nil
+  }
+  let out: list<string> = []
+  for item in as_list(value) {
+    guard type_of(item) == "string" && item.trim() != "" else {
+      return nil
+    }
+    out = out + [item.trim()]
+  }
+  return out
+}
+
+fn formatter_clean_signal(value: unknown) -> FormatterCleanSignal? {
+  if value == "exit_zero" {
+    return "exit_zero"
+  }
+  if value == "exit_zero_and_silent" {
+    return "exit_zero_and_silent"
+  }
+  return nil
+}
+
+fn formatter_scope(value: unknown) -> FormatterScope? {
+  if value == nil || value == "file" {
+    return "file"
+  }
+  if value == "module" {
+    return "module"
+  }
+  return nil
+}
+
+fn formatter_manifest_key(value: unknown) -> FormatterManifestKey? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const raw = as_dict(value)
+  const manifest = to_string(raw?.manifest ?? "").trim()
+  const key_path = nonempty_strings(raw?.keyPath ?? raw?.key_path)
+  if manifest && key_path != nil && len(key_path) > 0 {
+    return {manifest: manifest, key_path: key_path}
+  }
+  return nil
+}
+
+fn formatter_declaration(value: unknown) -> FormatterDeclaration? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const raw = as_dict(value)
+  const files = nonempty_strings(raw?.files ?? [])
+  let manifest_keys: list<FormatterManifestKey> = []
+  const raw_keys = raw?.manifestKeys ?? raw?.manifest_keys ?? []
+  guard type_of(raw_keys) == "list" else {
+    return nil
+  }
+  for raw_key in as_list(raw_keys) {
+    const key = formatter_manifest_key(raw_key)
+    if key == nil {
+      return nil
+    }
+    manifest_keys = manifest_keys + [key]
+  }
+  if files != nil && len(files) + len(manifest_keys) > 0 {
+    return {files: files, manifest_keys: manifest_keys}
+  }
+  return nil
+}
+
+/**
+ * Decode and validate one formatter entry. A malformed entry decodes to nil:
+ * an unknown kind, scope, or clean signal; a missing name or command; a file
+ * formatter without `$FILE` in both commands; a malformed declaration; or a
+ * module formatter without one.
+ */
+pub fn formatter_contract_from_value(value: unknown) -> LanguageFormatterContract? {
+  guard type_of(value) == "dict" else {
+    return nil
+  }
+  const raw = as_dict(value)
+  guard raw?.kind == "deterministic_in_place" else {
+    return nil
+  }
+  const name = to_string(raw?.name ?? "").trim()
+  const check = to_string(raw?.check ?? "").trim()
+  const apply = to_string(raw?.apply ?? "").trim()
+  const scope = formatter_scope(raw?.scope)
+  const clean_when = formatter_clean_signal(raw?.cleanWhen ?? raw?.clean_when)
+  guard name && check && apply else {
+    return nil
+  }
+  if scope == "file" && !(check.contains("$FILE") && apply.contains("$FILE")) {
+    return nil
+  }
+  const raw_declaration = raw?.declaredBy ?? raw?.declared_by
+  const declared_by = formatter_declaration(raw_declaration)
+  if raw_declaration != nil && declared_by == nil {
+    return nil
+  }
+  if scope == "module" && declared_by == nil {
+    return nil
+  }
+  if scope != nil && clean_when != nil {
+    return {
+      name: name,
+      kind: "deterministic_in_place",
+      scope: scope,
+      check: check,
+      apply: apply,
+      clean_when: clean_when,
+      declared_by: declared_by,
+    }
+  }
+  return nil
+}
+
+/**
+ * Decode a language profile's ordered `formatters` list. Nil when the list or
+ * any entry is malformed, so a bad catalog row runs no formatter at all rather
+ * than a surprising subset. An absent list is an empty one.
+ */
+pub fn language_formatter_contracts(profile: dict) -> list<LanguageFormatterContract>? {
+  const raw = profile?.formatters
+  if raw == nil {
+    return []
+  }
+  guard type_of(raw) == "list" else {
+    return nil
+  }
+  let out: list<LanguageFormatterContract> = []
+  for entry in as_list(raw) {
+    const contract = formatter_contract_from_value(entry)
+    if contract == nil {
+      return nil
+    }
+    out = out + [contract]
+  }
+  return out
+}

@@ -1,0 +1,71 @@
+import { qualification } from "../check-companion-ui-results"
+
+fn summary(count: int) -> dict {
+  return {
+    result: "Passed",
+    passedTests: count,
+    failedTests: 0,
+    skippedTests: 0,
+    totalTestCount: count,
+    runtimeWarnings: [],
+  }
+}
+
+fn tree() -> dict {
+  return {
+    testNodes: [
+      {
+        nodeType: "Test Suite",
+        children: [
+          {
+            nodeType: "Test Case",
+            nodeIdentifier:
+              "BurinCompanionUITests/DrawNavigationTests/testCompactNotebookNavigationReturnsToSelectedNotebook()",
+            result: "Passed",
+          },
+          {
+            nodeType: "Test Case",
+            nodeIdentifier:
+              "BurinCompanionUITests/DrawNavigationTests/testDrawingExpansionRetainsNoteAndOffersUsableTouchTargets()",
+            result: "Passed",
+          },
+          {
+            nodeType: "Test Case",
+            nodeIdentifier:
+              "BurinCompanionUITests/DrawNavigationTests/testRegularNotebookKeepsPrimaryActionsReachable()",
+            result: "Passed",
+          },
+        ],
+      },
+    ],
+  }
+}
+
+pipeline test_actual_ui_case_identities_are_required() {
+  assert(qualification(summary(3), tree(), false).ok)
+  const missing = qualification(summary(3), tree(), true)
+  assert(!missing.ok)
+  assert_eq(missing.pending, 2)
+}
+
+pipeline test_empty_partial_skipped_duplicate_and_failed_runs_cannot_claim_ui_health() {
+  assert(!qualification(summary(0), {testNodes: []}, false).ok)
+  assert(!qualification(summary(3), {testNodes: []}, false).ok)
+  const complete = tree()
+  const nodes = complete.testNodes[0].children
+  assert(!qualification(summary(3), {testNodes: nodes[0:2]}, false).ok)
+  assert(!qualification(summary(6), {testNodes: nodes + nodes}, false).ok)
+  const skipped = {testNodes: nodes[0:2] + [nodes[2] + {result: "Skipped"}]}
+  assert(!qualification(summary(3), skipped, false).ok)
+  assert(!qualification(summary(3) + {failedTests: 1}, complete, false).ok)
+  assert(!qualification(summary(3) + {result: "unknown"}, complete, false).ok)
+  const warned = qualification(
+    summary(3) + {runtimeWarnings: [{message: "Modifying state during view update"}]},
+    complete,
+    false,
+  )
+  assert(!warned.ok)
+  assert_eq(warned.runtimeWarningCount, 1)
+  assert_eq(warned.pending, 0)
+  assert(warned.failingNames.contains("XCTest runtime warnings"))
+}

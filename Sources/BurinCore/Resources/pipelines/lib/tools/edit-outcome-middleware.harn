@@ -1,0 +1,38 @@
+import { handler_result_data } from "./handler-result"
+
+fn edit_outcome_is_product_error(outcome: dict) -> bool {
+  const status = to_string(outcome?.edit_status ?? "")
+  return status == "rejected_not_applied"
+}
+
+/** Stamp producer-owned edit facts onto the flat tool-result envelope. */
+pub fn annotate_edit_outcome(result: dict) -> dict {
+  const facts = handler_result_data(result)
+  const outcome = facts?.edit_outcome
+    ?? {
+      schema: "burin.tool_edit_outcome.v1",
+      edit_status: "unknown",
+      mutation_status: "unknown",
+      rejection_class: "other",
+      post_edit_check_status: "none",
+      post_edit_check: {
+        schema: "burin.post_edit_check.v1",
+        status: "none",
+        blocking_diagnostics: false,
+        diff_sanity_advisory: false,
+        needs_next_turn_before_verify: false,
+      },
+    }
+  const mutation_status = to_string(outcome?.mutation_status ?? facts?.mutation_status ?? "unknown")
+  const requires_repair = outcome?.post_edit_check?.needs_next_turn_before_verify ?? false
+  return result
+    + {
+      edit_outcome: outcome,
+      edit_status: outcome?.edit_status ?? "unknown",
+      mutation_status: mutation_status,
+      product_error: edit_outcome_is_product_error(outcome),
+      requires_repair_before_verify: requires_repair,
+      diagnostics_error_count: facts?.diagnostics_error_count,
+      changed_paths: facts?.changed_paths ?? [],
+    }
+}

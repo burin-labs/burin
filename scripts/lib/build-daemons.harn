@@ -1,0 +1,398 @@
+// scripts/lib/build-daemons.harn
+//
+// EVAL PROCESS HYGIENE — leaked build-daemon census + fixture-scoped reap.
+//
+// Eval trials spawn long-lived language build servers (sbt `--detach-stdio`
+// servers, Gradle daemons, dotnet/MSBuild servers) inside fixture checkouts.
+// Every such daemon is launched with the fixture's own `.burin/headless-cache`
+// as its cache/boot/ivy/gradle-user-home root (see `headless_sandbox_cache_env`
+// in `tui-headless.harn`), so its command line always names an absolute path
+// under `<fixture>/.burin/headless-cache`. That marker is what lets us reap them
+// PRECISELY: a leaked daemon is a build-tool process whose command line points
+// at a fixture headless-cache, never a bare `java`/`gradle` a human is running.
+//
+// The pure half (matcher, `ps` parser, census, pid selection) takes explicit
+// process facts so it is unit-testable without spawning real processes. The
+// impure half (`process_facts_measurement_with`, `census_leaked_build_daemons`,
+// `reap_build_daemons_for_root`) shells out to `ps`/`kill`.
+import { command_run } from "std/command"
+
+pub type ProcessFactsReason = "probe_succeeded" \
+  | "probe_errored" \
+  | "probe_timed_out" \
+  | "probe_failed" \
+  | "probe_truncated" \
+  | "probe_truncation_unreported" \
+  | "probe_empty"
+
+pub type ProcessFactsMeasurement = {measured: bool, reason: ProcessFactsReason, facts: list}
+
+pub type ProcessCensusStage = {
+  phase: string,
+  measured: bool,
+  reason: ProcessFactsReason,
+  process_count: int?,
+}
+
+pub type DaemonReapReceipt = {
+  reaped: int?,
+  keep: bool,
+  measured: bool,
+  reason: "verified" | "kept" | "census_unavailable",
+  pending_phase: string?,
+  pids: list<int>,
+  survivors: list<int>?,
+  measurements: list<ProcessCensusStage>,
+}
+
+/**
+ * The fixture-relative cache marker every headless build daemon carries in its
+ * command line. A daemon rooted at `<fixture>/.burin/headless-cache/...` is a
+ * fixture-owned build server; nothing else long-lived runs from there.
+ */
+pub fn headless_cache_marker() -> string {
+  return path_join(".burin", "headless-cache")
+}
+
+/**
+ * Build-server / JVM tokens that distinguish a long-lived build daemon from a
+ * transient process that merely referenced the cache path (a `grep`, an editor).
+ * A reapable daemon's command line names BOTH a fixture headless-cache path AND
+ * one of these — so the reap never targets a bare `java` with no fixture root.
+ */
+pub fn build_daemon_tokens() -> list<string> {
+  return ["java", "sbt", "gradle", "GradleDaemon", "MSBuild", "VBCSCompiler", "dotnet", "Metals"]
+}
+
+/**
+ * True when `cmdline` looks like a build daemon rooted under `cache_root` — the
+ * command line must name the cache path AND a build-server token. `cache_root`
+ * is either a concrete fixture path (`<fixture>/.burin/headless-cache`, for a
+ * scoped reap) or the bare `.burin/headless-cache` marker (for a broad census).
+ */
+pub fn is_build_daemon_cmdline(cmdline: string, cache_root: string) -> bool {
+  const line = to_string(cmdline ?? "")
+  const marker = to_string(cache_root ?? "")
+  if marker == "" || !line.contains(marker) {
+    return false
+  }
+  for token in build_daemon_tokens() {
+    if line.contains(token) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Parse `ps axww -o pid=,args=` style output into `{pid, cmdline}` facts. Each
+ * line is `<leading spaces><pid> <full command line>`; the first whitespace-run
+ * splits the pid from the (space-bearing) command line. Blank/garbage lines and
+ * a self-referential `ps` line are dropped.
+ */
+pub fn parse_process_facts(ps_output: string) -> list {
+  let facts = []
+  for raw in split(to_string(ps_output ?? ""), "\n") {
+    const line = trim(raw)
+    if line == "" {
+      continue
+    }
+    const captures = regex_captures("^(\\d+)\\s+(.+)$", line) ?? []
+    if len(captures) == 0 {
+      continue
+    }
+    const groups = captures[0]?.groups ?? []
+    const pid = to_int(to_string(groups[0] ?? "")) ?? 0
+    const cmdline = trim(to_string(groups[1] ?? ""))
+    if pid <= 0 || cmdline == "" {
+      continue
+    }
+    facts = facts + [{pid: pid, cmdline: cmdline}]
+  }
+  return facts
+}
+
+/** Trim a command line for a compact receipt so provenance stays small. */
+fn compact_cmdline(cmdline: string) -> string {
+  const line = to_string(cmdline ?? "")
+  if len(line) <= 240 {
+    return line
+  }
+  return substring(line, 0, 240) + "…"
+}
+
+/**
+ * Pure census: count the process facts that look like leaked build daemons
+ * (command line names any `.burin/headless-cache` path + a build-server token),
+ * with a compact per-process receipt. `count` feeds `pre_run_leaked_daemon_count`.
+ */
+pub fn census_build_daemons(process_facts: list) -> dict {
+  let processes = []
+  for fact in process_facts ?? [] {
+    if is_build_daemon_cmdline(to_string(fact?.cmdline ?? ""), headless_cache_marker()) {
+      processes = processes + [{pid: fact?.pid ?? 0, cmdline: compact_cmdline(fact?.cmdline ?? "")}]
+    }
+  }
+  return {count: len(processes), processes: processes}
+}
+
+/**
+ * Pure selection: the pids of build daemons rooted under `cache_root` — used by
+ * the scoped reap to kill ONLY the caller fixture's daemons.
+ */
+pub fn select_daemon_pids(process_facts: list, cache_root: string) -> list<int> {
+  let pids = []
+  for fact in process_facts ?? [] {
+    if is_build_daemon_cmdline(to_string(fact?.cmdline ?? ""), cache_root) {
+      const pid = to_int(to_string(fact?.pid ?? 0)) ?? 0
+      if pid > 0 && !contains(pids, pid) {
+        pids = pids + [pid]
+      }
+    }
+  }
+  return pids
+}
+
+/**
+ * KEEP-DAEMONS override. Reaping is the DEFAULT (per-cell independence + no
+ * cross-run accumulation); `BURIN_EVAL_KEEP_DAEMONS` truthy opts OUT so a
+ * debugging session can keep warm servers. Any other value (unset, "0") reaps.
+ */
+pub fn keep_build_daemons_requested(env: HarnessEnv) -> bool {
+  const raw = trim(to_string(env.get("BURIN_EVAL_KEEP_DAEMONS") ?? "")).lower()
+  return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
+}
+
+/** Keep measurement failure separate from a successful process census. */
+pub fn process_facts_measurement_with(run_fn: any) -> ProcessFactsMeasurement {
+  const attempted = try {
+    run_fn(
+      ["ps", "axww", "-o", "pid=,args="],
+      {timeout_ms: 8000, capture: {max_inline_bytes: 4000000}},
+    )
+  }
+  if !is_ok(attempted) {
+    return {measured: false, reason: "probe_errored", facts: []}
+  }
+  const child = unwrap(attempted)
+  if child?.timed_out ?? false {
+    return {measured: false, reason: "probe_timed_out", facts: []}
+  }
+  if !(child?.success ?? false) {
+    return {measured: false, reason: "probe_failed", facts: []}
+  }
+  if child?.stdout_truncated == nil {
+    return {measured: false, reason: "probe_truncation_unreported", facts: []}
+  }
+  if child.stdout_truncated {
+    return {measured: false, reason: "probe_truncated", facts: []}
+  }
+  const facts = parse_process_facts(to_string(child?.stdout ?? ""))
+  if len(facts) == 0 {
+    return {measured: false, reason: "probe_empty", facts: []}
+  }
+  return {measured: true, reason: "probe_succeeded", facts: facts}
+}
+
+/**
+ * Broad census of leaked build daemons across ALL fixture headless-caches on
+ * this host (a run receipt, not a reap). Records `count` + a compact process
+ * list so every `trials-*.json` carries `pre_run_leaked_daemon_count`. Host-wide
+ * by design — no project scope, since the leak accumulates across every fixture.
+ */
+pub fn daemon_census_from_measurement(measurement: ProcessFactsMeasurement) -> dict {
+  if !measurement.measured {
+    return {count: nil, processes: nil, measured: false, reason: measurement.reason}
+  }
+  return census_build_daemons(measurement.facts) + {measured: true, reason: measurement.reason}
+}
+
+/** Return a count only when the census explicitly proves it was measured. */
+pub fn measured_daemon_count(census: any) -> int? {
+  if census?.measured != true || type_of(census?.count) != "int" {
+    return nil
+  }
+  const count = to_int(census.count)
+  return count != nil && count >= 0 ? count : nil
+}
+
+pub fn census_leaked_build_daemons(tools: HarnessTools) -> dict {
+  return daemon_census_from_measurement(
+    process_facts_measurement_with({ argv, options -> command_run(tools, argv, options) }),
+  )
+}
+
+pub fn daemon_reap_warning(receipt: DaemonReapReceipt, project: string) -> string? {
+  if !receipt.measured && !receipt.keep {
+    return "Build-daemon cleanup is unmeasured for ${basename(project)} at ${receipt.pending_phase ?? "unknown"}"
+  }
+  const survivors = receipt.survivors
+  if survivors != nil && len(survivors) > 0 {
+    const pids = join(survivors.map({ pid -> to_string(pid) }).to_list(), ",")
+    return "Build-daemon cleanup: ${len(survivors)} survived TERM+KILL for ${basename(project)} (pids ${pids})"
+  }
+  return nil
+}
+
+/** Send `signal` (e.g. "TERM"/"KILL") to `pids` in one `kill` call, best-effort. */
+fn signal_pids(tools: HarnessTools, pids: list<int>, signal: string) -> nil {
+  if len(pids) == 0 {
+    return nil
+  }
+  let argv = ["kill", "-" + signal]
+  for pid in pids {
+    argv = argv + [to_string(pid)]
+  }
+  const _ = command_run(tools, argv, {timeout_ms: 8000, capture: {max_inline_bytes: 200000}})
+  return nil
+}
+
+/** Best-effort short settle so a signaled daemon can exit (and init reap its zombie). */
+fn settle_briefly(tools: HarnessTools) -> nil {
+  const _ = command_run(
+    tools,
+    ["sleep", "0.4"],
+    {timeout_ms: 3000, capture: {max_inline_bytes: 1000}},
+  )
+  return nil
+}
+
+/**
+ * Of `targeted`, the pids that STILL match the fixture daemon signature in
+ * `census_facts`. Pure: re-matching the signature (not just the raw pid) is
+ * pid-reuse safe, so a recycled pid now running something else no longer matches
+ * and is not counted as a survivor.
+ */
+fn surviving_daemon_pids(cache_root: string, targeted: list<int>, census_facts: list) -> list<int> {
+  const current = select_daemon_pids(census_facts, cache_root)
+  let alive = []
+  for pid in targeted {
+    if contains(current, pid) && !contains(alive, pid) {
+      alive = alive + [pid]
+    }
+  }
+  return alive
+}
+
+/**
+ * The escalation state machine, with the `ps`/`kill`/`sleep` seams injected so it
+ * is unit-testable without spawning real processes:
+ *   - `census_fn(phase)` returns a measured process census for `phase` in
+ *     {"initial", "after_term", "after_kill"}; the live binding ignores `phase`
+ *     and re-runs `ps` each time, a mock returns scripted facts per phase.
+ *   - `signal_fn(pids, signal)` sends `signal` to `pids`.
+ *   - `settle_fn()` waits for signalled daemons to exit.
+ *
+ * Kill exit codes LIE: a detached JVM can outlive a `kill -TERM` that exits 0
+ * (observed: a whole-batch TERM+KILL returned 0 while every daemon was still
+ * resident). So we escalate and VERIFY by re-census: TERM, re-census, KILL only
+ * the survivors, re-census again, and REPORT anything still alive rather than
+ * trust the signal. An unavailable census leaves survivors and reaped unknown.
+ */
+fn reap_receipt(
+  targeted: list<int>,
+  survivors: list<int>?,
+  measurements: list<ProcessCensusStage>,
+  pending_phase: string? = nil,
+) -> DaemonReapReceipt {
+  return {
+    reaped: if pending_phase == nil {
+      len(targeted) - len(survivors ?? [])
+    } else {
+      nil
+    },
+    keep: false,
+    measured: pending_phase == nil,
+    reason: if pending_phase == nil {
+      "verified"
+    } else {
+      "census_unavailable"
+    },
+    pending_phase: pending_phase,
+    pids: targeted,
+    survivors: survivors,
+    measurements: measurements,
+  }
+}
+
+fn measurement_row(phase: string, measurement: ProcessFactsMeasurement) -> ProcessCensusStage {
+  return {
+    phase: phase,
+    measured: measurement.measured,
+    reason: measurement.reason,
+    process_count: if measurement.measured {
+      len(measurement.facts)
+    } else {
+      nil
+    },
+  }
+}
+
+pub fn reap_daemons_with(
+  cache_root: string,
+  census_fn: fn(string) -> ProcessFactsMeasurement,
+  signal_fn: fn(list<int>, string) -> nil,
+  settle_fn: fn() -> nil,
+) -> DaemonReapReceipt {
+  const initial: ProcessFactsMeasurement = census_fn("initial")
+  let measurements = [measurement_row("initial", initial)]
+  if !initial.measured {
+    return reap_receipt([], nil, measurements, "initial")
+  }
+  const targeted = select_daemon_pids(initial.facts, cache_root)
+  if len(targeted) == 0 {
+    return reap_receipt([], [], measurements)
+  }
+  signal_fn(targeted, "TERM")
+  settle_fn()
+  const after_term: ProcessFactsMeasurement = census_fn("after_term")
+  measurements = measurements + [measurement_row("after_term", after_term)]
+  if !after_term.measured {
+    return reap_receipt(targeted, nil, measurements, "after_term")
+  }
+  let survivors = surviving_daemon_pids(cache_root, targeted, after_term.facts)
+  if len(survivors) > 0 {
+    signal_fn(survivors, "KILL")
+    settle_fn()
+    const after_kill: ProcessFactsMeasurement = census_fn("after_kill")
+    measurements = measurements + [measurement_row("after_kill", after_kill)]
+    if !after_kill.measured {
+      return reap_receipt(targeted, nil, measurements, "after_kill")
+    }
+    survivors = surviving_daemon_pids(cache_root, targeted, after_kill.facts)
+  }
+  return reap_receipt(targeted, survivors, measurements)
+}
+
+/**
+ * Reap the build daemons rooted at `project`'s `.burin/headless-cache`. A no-op
+ * when `BURIN_EVAL_KEEP_DAEMONS` is truthy. Runs from BOTH the per-cell reset
+ * and the interrupt-path reset (`reset_eval_project`), so a killed ladder still
+ * reaps. Binds the live `ps`/`kill`/`sleep` seams into `reap_daemons_with`.
+ */
+pub fn reap_build_daemons_for_root(
+  harness: {env: HarnessEnv, tools: HarnessTools},
+  project: string,
+) -> DaemonReapReceipt {
+  if keep_build_daemons_requested(harness.env) {
+    return {
+      reaped: nil,
+      keep: true,
+      pids: [],
+      survivors: nil,
+      measured: false,
+      reason: "kept",
+      pending_phase: nil,
+      measurements: [],
+    }
+  }
+  const cache_root = path_join(path_normalize(to_string(project ?? "")), ".burin", "headless-cache")
+  return reap_daemons_with(
+    cache_root,
+    { _phase ->
+      process_facts_measurement_with({ argv, options -> command_run(harness.tools, argv, options) })
+    },
+    { pids, signal -> signal_pids(harness.tools, pids, signal) },
+    { -> settle_briefly(harness.tools) },
+  )
+}

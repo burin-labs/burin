@@ -1,0 +1,28 @@
+import { with_temp_dir } from "std/testing"
+import {
+  host_compare_swap_file,
+  host_content_hash_label,
+} from "../../../../Sources/BurinCore/Resources/pipelines/lib/host/workspace"
+
+pipeline test_FOCUSED_HARN_GUARDED_WRITE_SENTINEL(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "guarded-write.txt")
+      const before = "before\n"
+      harness.fs.write_text(path, before)
+      const result = host_compare_swap_file(
+        harness,
+        path,
+        "after\n",
+        host_content_hash_label(before),
+        false,
+      )
+      assert(
+        result.result == "applied",
+        "focused test must reach native guarded write: " + to_string(result),
+      )
+      assert(harness.fs.read_text(path) == "after\n", "guarded write should update the fixture")
+    },
+  )
+}

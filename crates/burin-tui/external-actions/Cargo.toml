@@ -1,0 +1,18 @@
+[package]
+name = "burin-tui-external-actions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+burin-tui-util = { path = "../util" }
+burin-tui-protocol = { path = "../protocol" }
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+time = { version = "0.3", features = ["formatting"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,236 @@
+// tests/test_emit_feedback_tool_intent.harn
+//
+// Guards the `agent.emit_feedback_tool_intent` lever (audit #21, default ON):
+// the one-shot tool-call-intent-without-emission corrective feedback injected by
+// the LIVE agent-mode post-turn callback (`burin_agent_post_turn_callback`, the
+// seam the unified loop wires as `post_turn_callback`).
+//
+// Covered contracts:
+//   - Explicit OFF disables this lever while the shared unfinished-intent owner
+//     remains available to the generic post-turn policy.
+//   - ON + a zero-tool-call turn carrying the emission-collapse signature with no
+//     write: exactly ONE corrective feedback, anchored with a `<tool_call>\n`
+//     prefill.
+//   - ON does NOT fire when the turn parsed a tool call, when a write already
+//     succeeded, or when the shared structural signature is absent.
+//   - At most once per run.
+//   - The shared detector is pure over its text input and live tool registry.
+import "../../pipelines/lib/context/prompt-format"
+import {
+  emit_feedback_tool_intent_reset,
+} from "../../pipelines/lib/runtime/emit-feedback-tool-intent"
+import {
+  looks_like_unfinished_tool_intent,
+} from "../../pipelines/lib/runtime/unfinished-tool-intent"
+import { burin_agent_post_turn_callback } from "../../pipelines/lib/runtime/workflow/mod"
+import { with_empty_project } from "./workflow_runtime_test_helpers"
+
+const OVERRIDE_KEY: string = "burin.emit_feedback_tool_intent.test_variant_override"
+
+// Stable substring of the corrective feedback that no other verdict emits.
+const NUDGE_MARKER: string = "described a tool call but did not emit it"
+
+fn verdict_message(result: dict | string) -> string {
+  if type_of(result) == "dict" {
+    return to_string(result?.message ?? "")
+  }
+  return to_string(result ?? "")
+}
+
+/** Drive the LIVE agent post-turn callback under a pinned (empty-task) input. */
+fn callback_verdict(harness: Harness, info: dict) -> dict | string {
+  return with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [{capability: "runtime", method: "pipeline_input", result: {task: "Make a project change."}}],
+    { _ -> burin_agent_post_turn_callback(harness, info) },
+  )
+}
+
+/**
+ * A zero-tool-call turn whose visible text carries a language-agnostic tool
+ * identifier from the live registry and no write.
+ */
+fn collapsed_intent_turn(session_id: string, iteration: int) -> dict {
+  return {
+    iteration: iteration,
+    session_id: session_id,
+    tool_names: [],
+    session_successful_tools: [],
+    session_has_edit: false,
+    last_assistant_text: "Let me create the file with exact_patch.",
+    tool_results: [],
+    consecutive_single_tool_turns: 0,
+  }
+}
+
+/**
+ * ON: a zero-tool-call turn carrying the emission-collapse signature with no
+ * write earns ONE corrective feedback, anchored with the `<tool_call>\n` prefill.
+ */
+pipeline test_emit_feedback_tool_intent_fires_on_collapse(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      harness.runtime.store_set(OVERRIDE_KEY, "on")
+      emit_feedback_tool_intent_reset(harness.runtime, "eft-fire")
+      const verdict = callback_verdict(harness, collapsed_intent_turn("eft-fire", 1))
+      assert(
+        verdict_message(verdict).contains(NUDGE_MARKER),
+        "ON + a qwen-style hollow intent turn must fire the corrective feedback",
+      )
+      assert(
+        verdict_message(verdict).contains("native tool format"),
+        "the corrective feedback must steer to the native tool format",
+      )
+      harness.runtime.store_set(OVERRIDE_KEY, nil)
+      emit_feedback_tool_intent_reset(harness.runtime, "eft-fire")
+    },
+  )
+}
+
+/** ON but the turn parsed a tool call: silent (the model did emit). */
+pipeline test_emit_feedback_tool_intent_silent_when_tool_emitted(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      harness.runtime.store_set(OVERRIDE_KEY, "on")
+      emit_feedback_tool_intent_reset(harness.runtime, "eft-emitted")
+      const info = collapsed_intent_turn("eft-emitted", 1)
+        + {tool_names: ["run"], session_successful_tools: ["run"]}
+      const verdict = callback_verdict(harness, info)
+      assert(
+        !verdict_message(verdict).contains(NUDGE_MARKER),
+        "a turn that actually parsed a tool call must not be nudged",
+      )
+      harness.runtime.store_set(OVERRIDE_KEY, nil)
+      emit_feedback_tool_intent_reset(harness.runtime, "eft-emitted")
+    },
+  )
+}
+
+/** ON but a write already succeeded this session: silent (not a hollow turn). */
+pipeline test_emit_feedback_tool_intent_silent_after_write(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      harness.runtime.store_set(OVERRIDE_KEY, "on")
+      emit_feedback_tool_intent_reset(harness.runtime, "eft-wrote")
+      const info = collapsed_intent_turn("eft-wrote", 1) + {session_has_edit: true}
+      const verdict = callback_verdict(harness, info)
+      assert(
+        !verdict_message(verdict).contains(NUDGE_MARKER),
+        "a session that already wrote must not earn the emission-collapse nudge",
+      )
+      harness.runtime.store_set(OVERRIDE_KEY, nil)
+      emit_feedback_tool_intent_reset(harness.runtime, "eft-wrote")
+    },
+  )
+}
+
+/**
+ * ON but the text carries NO emission-collapse signature (plain prose-intent that
+ * the pre-existing guard owns): this lever stays silent, proving it is disjoint
+ * from the pre-existing prose-intent handling rather than double-firing on it.
+ */
+pipeline test_emit_feedback_tool_intent_silent_without_signature(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      harness.runtime.store_set(OVERRIDE_KEY, "on")
+      emit_feedback_tool_intent_reset(harness.runtime, "eft-prose")
+      const info = collapsed_intent_turn("eft-prose", 1)
+        + {last_assistant_text: "I will make a change next."}
+      const verdict = callback_verdict(harness, info)
+      assert(
+        !verdict_message(verdict).contains(NUDGE_MARKER),
+        "plain prose without structural evidence or a tool identifier must stay silent",
+      )
+      harness.runtime.store_set(OVERRIDE_KEY, nil)
+      emit_feedback_tool_intent_reset(harness.runtime, "eft-prose")
+    },
+  )
+}
+
+/** At most ONE nudge per run: the second qualifying post-turn is silent. */
+pipeline test_emit_feedback_tool_intent_fires_at_most_once(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      harness.runtime.store_set(OVERRIDE_KEY, "on")
+      emit_feedback_tool_intent_reset(harness.runtime, "eft-once")
+      const first = callback_verdict(harness, collapsed_intent_turn("eft-once", 1))
+      assert(
+        verdict_message(first).contains(NUDGE_MARKER),
+        "the first qualifying post-turn must fire",
+      )
+      const second = callback_verdict(harness, collapsed_intent_turn("eft-once", 2))
+      assert(
+        !verdict_message(second).contains(NUDGE_MARKER),
+        "the nudge must fire at most once per run",
+      )
+      harness.runtime.store_set(OVERRIDE_KEY, nil)
+      emit_feedback_tool_intent_reset(harness.runtime, "eft-once")
+    },
+  )
+}
+
+/** The shared unfinished-intent detector is pure over text plus the live tool registry. */
+pipeline test_unfinished_tool_intent_signal_is_pure(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      assert(
+        looks_like_unfinished_tool_intent(harness, "Let me create the file with exact_patch."),
+        "qwen-style narration naming a registry tool identifier is an emission-collapse signature",
+      )
+      assert(
+        looks_like_unfinished_tool_intent(harness, "Now to=functions.run with args"),
+        "a provider channel header is recognized by structural shape",
+      )
+      assert(
+        looks_like_unfinished_tool_intent(
+          harness,
+          "<tool_call>run({\"cmd\":\"pnpm test\"})</tool_call>",
+        ),
+        "canonical tool-call markup is an emission-collapse signature",
+      )
+      assert(
+        looks_like_unfinished_tool_intent(harness, "Ahora usaré scaffold para crear el proyecto."),
+        "non-English narration naming a registry tool identifier is recognized",
+      )
+      assert(
+        looks_like_unfinished_tool_intent(
+          harness,
+          "Ahora ejecutaré `run` para verificar el cambio.",
+        ),
+        "backticked common-word tool identifiers are structural intent evidence",
+      )
+      assert(
+        looks_like_unfinished_tool_intent(
+          harness,
+          "Je vais appeler \"look\" pour lire le fichier.",
+        ),
+        "quoted common-word tool identifiers are structural intent evidence",
+      )
+      assert(
+        looks_like_unfinished_tool_intent(harness, "Puis look({ path: \"src/main.zig\" })"),
+        "an inline registry tool call opener is structural intent evidence",
+      )
+      assert(
+        !looks_like_unfinished_tool_intent(harness, "I will run the tests before I finish."),
+        "a bare common word remains insufficient without structural tool syntax",
+      )
+      assert(
+        !looks_like_unfinished_tool_intent(harness, "I will make a change next."),
+        "plain prose without structural evidence or a tool identifier is not a signature",
+      )
+      assert(!looks_like_unfinished_tool_intent(harness, ""), "empty text is never a signature")
+    },
+  )
+}

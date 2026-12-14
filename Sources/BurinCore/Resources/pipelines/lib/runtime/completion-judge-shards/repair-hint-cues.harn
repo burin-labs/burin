@@ -1,0 +1,265 @@
+/**
+ * Repair hints decorated onto a failure cue: toolchain-specific evidence and assertion reconciliation.
+ */
+import { record_symbol_grounding_decision } from "../../grounding/symbol-grounding-liveness"
+import { symbol_grounding_enabled } from "../../host/feature-flags"
+import {
+  symbol_grounding_line,
+  symbol_grounding_missing_symbols,
+} from "./feedback-frame-and-symbol-grounding"
+
+/**
+ * Append the flag-gated SYMBOL-GROUNDING note to a verify-failure cue. With
+ * `agent.symbol_grounding` OFF (or when the failed body has no missing-symbol
+ * error) this returns `cue` unchanged. When ON and a "cannot find 'X' in scope" /
+ * undeclared-identifier / undefined-symbol error is present, it appends one bounded
+ * grounding line per hallucinated symbol so the model stops reinventing nonexistent
+ * names. The opportunity (missing symbols in the body) is derived independently of
+ * the flag, and the delivered directive is recorded as one correlated liveness
+ * decision; telemetry is guarded and never alters the returned directive.
+ */
+pub fn verify_failure_cue_with_symbol_grounding(
+  harness: Harness,
+  cue: string,
+  failed_run_body: string,
+  session_id: string = "",
+) -> string {
+  const enabled = symbol_grounding_enabled(harness)
+  const symbols = symbol_grounding_missing_symbols(harness, failed_run_body)
+  let lines: list<string> = []
+  if enabled {
+    for symbol in symbols {
+      lines = lines + [symbol_grounding_line(harness, symbol)]
+    }
+  }
+  const directive = join(lines, "\n")
+  record_symbol_grounding_decision(harness.agent, session_id, symbols, enabled, directive)
+  return len(lines) > 0 ? "${cue}\n\nIf this failure needs fixing for the task:\n${directive}" : cue
+}
+
+fn swiftpm_duplicate_producer_module(body: string) -> string {
+  const captures = regex_captures(r"Compiling Swift Module '([^']+)'", to_string(body ?? ""))
+  if len(captures) > 0 {
+    return to_string(captures[0]?.groups[0] ?? "").trim()
+  }
+  return ""
+}
+
+fn swiftpm_duplicate_producer_source_basename(body: string) -> string {
+  const captures = regex_captures(r"/([^/\s]+\.swift)\.o\b", to_string(body ?? ""))
+  if len(captures) > 0 {
+    return to_string(captures[0]?.groups[0] ?? "").trim()
+  }
+  return ""
+}
+
+/**
+ * SwiftPM's "multiple producers" diagnostic means the same module/object is
+ * being produced twice, most often from duplicate target definitions or a stale
+ * duplicate source file under the same target. Without a specific cue, cheap
+ * models tend to edit `Package.swift` or re-run tests even after directory
+ * listings show the duplicate file. Point them at the natural repair: reconcile
+ * the duplicate source/target state and delete/move the stale wrong-path file.
+ */
+fn verify_failure_cue_with_swiftpm_duplicate_producer_hint(
+  cue: string,
+  failed_run_body: string,
+) -> string {
+  const body = to_string(failed_run_body ?? "")
+  const lower = body.lower()
+  if !lower.contains("multiple producers") || !body.contains("Compiling Swift Module") {
+    return cue
+  }
+  const module = swiftpm_duplicate_producer_module(body)
+  const source = swiftpm_duplicate_producer_source_basename(body)
+  const module_part = if module {
+    " for SwiftPM module `${module}`"
+  } else {
+    ""
+  }
+  const source_part = if source {
+    " The object named `${source}.o` usually points at duplicate `${source}` files/classes."
+  } else {
+    ""
+  }
+  const hint =
+    "SwiftPM is reporting `multiple producers`${module_part}: the same target/object is being compiled twice, not a flaky test assertion.${source_part} Reconcile the duplicate source/target state now: inspect the target directory and `Package.swift`, then delete or move any stale wrong-path duplicate file you created. Do not keep editing the manifest unless `Package.swift` actually contains duplicate target entries."
+  return "${cue}\n\n${hint}"
+}
+
+fn pest_duplicate_description_evidence(body: string) -> dict {
+  const captures = regex_captures(
+    r"A test with the description `([^`]+)` already exists in the filename `([^`]+)`",
+    to_string(body ?? ""),
+  )
+  if len(captures) > 0 {
+    return {
+      description: to_string(captures[0]?.groups[0] ?? "").trim(),
+      file: to_string(captures[0]?.groups[1] ?? "").trim(),
+    }
+  }
+  return {}
+}
+
+/**
+ * Pest reports duplicate `it(...)` / `test(...)` descriptions as
+ * `TestAlreadyExist`. Cheap models often chase nearby duplicate imports instead,
+ * because the file also tends to contain a second imported block after append
+ * churn. Point the repair at the actual runner contract: descriptions in one
+ * Pest file are unique, so consolidate/rename/delete the duplicate test block.
+ */
+fn verify_failure_cue_with_pest_duplicate_description_hint(
+  cue: string,
+  failed_run_body: string,
+) -> string {
+  const body = to_string(failed_run_body ?? "")
+  const lower = body.lower()
+  if !lower.contains("testalreadyexist")
+    || !lower.contains("a test with the description")
+    || !lower.contains("already exists in the filename") {
+    return cue
+  }
+  const evidence = pest_duplicate_description_evidence(body)
+  const description = to_string(evidence?.description ?? "").trim()
+  const file = to_string(evidence?.file ?? "").trim()
+  const description_part = if description {
+    " `${description}`"
+  } else {
+    ""
+  }
+  const file_part = if file {
+    " in `${basename(file)}`"
+  } else {
+    ""
+  }
+  const hint =
+    "Pest is reporting a duplicate test description${description_part}${file_part}, not a flaky assertion or an import problem. In one Pest file, every `it(...)` / `test(...)` description must be unique. Open the test file and consolidate, rename, or delete the duplicated test block; keep one behavior-sensitive case per required behavior, then re-run the focused Pest file."
+  return "${cue}\n\n${hint}"
+}
+
+fn pest_folder_test_case_evidence(body: string) -> dict {
+  const captures = regex_captures(
+    r"Test case \[([^\]]+)\] (?:can not|cannot) be used\. The folder \[([^\]]+)\] already uses the test case \[([^\]]+)\]",
+    to_string(body ?? ""),
+  )
+  if len(captures) > 0 {
+    return {
+      requested: to_string(captures[0]?.groups[0] ?? "").trim(),
+      file: to_string(captures[0]?.groups[1] ?? "").trim(),
+      existing: to_string(captures[0]?.groups[2] ?? "").trim(),
+    }
+  }
+  return {}
+}
+
+/**
+ * Pest treats `uses(TestCase::class)` as a folder-level binding when declared
+ * in `tests/Pest.php`. Cheap models creating a new Pest file often add another
+ * local `use Tests\TestCase; uses(TestCase::class);` pair after seeing sibling
+ * Laravel assertions, which makes the runner reject the file before assertions
+ * run. Point the repair at the duplicated binding, not at service code or test
+ * assertions.
+ */
+fn verify_failure_cue_with_pest_folder_test_case_hint(
+  cue: string,
+  failed_run_body: string,
+) -> string {
+  const body = to_string(failed_run_body ?? "")
+  const lower = body.lower()
+  if !lower.contains("test case [")
+    || (!lower.contains("can not be used")
+      && !lower.contains("cannot be used"))
+    || !lower.contains("already uses the test case") {
+    return cue
+  }
+  const evidence = pest_folder_test_case_evidence(body)
+  const file = to_string(evidence?.file ?? "").trim()
+  const file_part = if file {
+    " for `${basename(file)}`"
+  } else {
+    ""
+  }
+  const hint =
+    "Pest is reporting a duplicate folder-level test-case binding${file_part}, not a failing assertion. Laravel Pest suites often bind `Tests\\TestCase` once in `tests/Pest.php` for a whole folder. Check `tests/Pest.php` and sibling tests, then remove the local `use Tests\\TestCase;` / `uses(TestCase::class);` pair from the new Pest file unless neighboring files in the same folder also declare it. Re-run the focused Pest file after that smallest edit."
+  return "${cue}\n\n${hint}"
+}
+
+fn c_posix_visibility_symbol_candidates() -> list<string> {
+  return [
+    "clock_getres",
+    "clock_gettime",
+    "fdopen",
+    "fileno",
+    "ftruncate",
+    "getdelim",
+    "getline",
+    "gmtime_r",
+    "localtime_r",
+    "lstat",
+    "mkstemp",
+    "nanosleep",
+    "pclose",
+    "popen",
+    "readlink",
+    "realpath",
+    "sigaction",
+    "strdup",
+    "strndup",
+    "strtok_r",
+    "symlink",
+    "truncate",
+  ]
+}
+
+fn c_posix_implicit_declaration_symbols(body: string) -> list<string> {
+  let out: list<string> = []
+  for capture in regex_captures(
+    r"implicit declaration of function[^A-Za-z_]*([A-Za-z_][A-Za-z0-9_]*)",
+    to_string(body ?? ""),
+  ) {
+    const symbol = to_string(capture?.groups[0] ?? "").trim()
+    if symbol && c_posix_visibility_symbol_candidates().contains(symbol) && !out.contains(symbol) {
+      out = out + [symbol]
+    }
+  }
+  return out
+}
+
+/**
+ * GCC/Clang report POSIX functions as `implicit declaration of function` when
+ * the translation unit or build flags hide the prototype. Cheap models often
+ * respond by rewriting unrelated existing C files wholesale. Point the repair at
+ * the natural C boundary: feature-test macros/includes/local replacement in the
+ * failing translation unit, followed by the focused build.
+ */
+fn verify_failure_cue_with_c_posix_implicit_declaration_hint(
+  cue: string,
+  failed_run_body: string,
+) -> string {
+  const symbols = c_posix_implicit_declaration_symbols(failed_run_body)
+  if len(symbols) == 0 {
+    return cue
+  }
+  const symbol_part = join(symbols, "`, `")
+  const hint =
+    "The C compiler is reporting an implicit declaration for POSIX/library function `${symbol_part}`. Treat this as a prototype visibility problem, not a reason to rewrite unrelated source files. Apply the smallest repair at the failing translation unit or build flags: define the project-appropriate feature-test macro such as `_POSIX_C_SOURCE 200809L` before any system headers, include the owning header, or replace that call locally with a tiny portable helper. Then re-run the focused build/test."
+  return "${cue}\n\n${hint}"
+}
+
+pub fn verify_failure_cue_with_runner_diagnostic_hints(
+  cue: string,
+  failed_run_body: string,
+) -> string {
+  const body = to_string(failed_run_body ?? "")
+  const hints = verify_failure_cue_with_c_posix_implicit_declaration_hint(
+    verify_failure_cue_with_pest_folder_test_case_hint(
+      verify_failure_cue_with_pest_duplicate_description_hint(
+        verify_failure_cue_with_swiftpm_duplicate_producer_hint("", body),
+        body,
+      ),
+      body,
+    ),
+    body,
+  )
+  return hints ? "${cue}\n\nIf this failure needs fixing for the task:${hints}" : cue
+}

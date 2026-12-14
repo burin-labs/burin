@@ -1,0 +1,114 @@
+import { agent_session_apply_reminder_post_turn } from "std/agent/state"
+import {
+  corrective_emit,
+  corrective_live_keys,
+  corrective_retire_on_workspace_write,
+  corrective_retire_outcomes,
+  corrective_retire_pass,
+} from "../../pipelines/lib/runtime/workflow/corrective-lifecycle"
+
+const STEER: string = "Use the observed tool error to choose the next repair."
+
+const TTL: int = 2
+
+/** Emit the steer the way a site does while its predicate is still unmet. */
+fn emit_steer(harness: {agent: HarnessAgent, runtime: HarnessRuntime}, session_id: string) -> bool {
+  return corrective_emit(
+    pick(harness, ["agent", "runtime"]),
+    session_id,
+    "repair_probe",
+    STEER,
+    corrective_retire_on_workspace_write(),
+    TTL,
+  )
+}
+
+/** Reminders still being carried into the next prompt for this session. */
+fn carried_count(agent: HarnessAgent, session_id: string, turn: int) -> int {
+  const applied = agent_session_apply_reminder_post_turn(agent, session_id, turn)
+  return to_int(applied?.remaining_count ?? 0)
+}
+
+/**
+ * A post-turn corrective must stop being carried once its predicate is satisfied (#6891).
+ *
+ * The bug: a steer derived from `!session_has_edit` was injected once on the
+ * durable path and then re-projected on every later turn, still live across nine
+ * successful edits with its guard false for every re-emission after the first.
+ *
+ * The guarantee this pins is a STALENESS BOUND, not instant removal. Revocation
+ * cannot retract a delivered reminder — measured, and filed as harn#7050 — so the
+ * finite ttl is what bounds carriage. Once the predicate is satisfied the site
+ * stops emitting and the steer leaves the prompt within TTL turns.
+ *
+ * Both polarities are asserted. Without the negative control — predicate still
+ * unmet, steer still carried — a test could pass simply because nothing was ever
+ * emitted, which is how a retirement test looks green while proving nothing.
+ */
+pipeline test_corrective_carriage_is_bounded_by_its_predicate(harness: Harness) {
+  const session = "corrective-retire-" + harness.random.uuid()
+  harness.agent.open(session)
+  // NEGATIVE CONTROL: while the predicate is unmet the site keeps emitting, and
+  // the steer must keep being carried. Re-emission here is correct behavior.
+  assert(
+    emit_steer(pick(harness, ["agent", "runtime"]), session),
+    "a corrective is delivered while its predicate is unmet",
+  )
+  assert(
+    contains(corrective_live_keys(harness.runtime, session), "repair_probe"),
+    "the delivered corrective is registered live",
+  )
+  assert(
+    carried_count(harness.agent, session, 1) > 0,
+    "the steer is carried while its predicate holds",
+  )
+  assert(
+    emit_steer(pick(harness, ["agent", "runtime"]), session),
+    "a still-unmet steer refreshes rather than being refused",
+  )
+  assert(
+    len(corrective_live_keys(harness.runtime, session)) == 1,
+    "refreshing a live corrective does not duplicate its registration",
+  )
+  assert(
+    carried_count(harness.agent, session, 2) > 0,
+    "a refreshed steer survives past its original ttl while still unmet",
+  )
+  const not_retired = corrective_retire_pass(pick(harness, ["agent", "runtime"]), session, [])
+  assert(len(not_retired) == 0, "an unmet condition retires nothing")
+  // THE FLIP: the predicate is satisfied, so the site stops emitting and the
+  // owner retires the steer.
+  const retired = corrective_retire_pass(
+    pick(harness, ["agent", "runtime"]),
+    session,
+    [corrective_retire_on_workspace_write()],
+  )
+  assert(
+    contains(retired, "repair_probe"),
+    "the corrective retires on the turn its condition holds",
+  )
+  assert(
+    len(corrective_live_keys(harness.runtime, session)) == 0,
+    "a retired corrective is no longer live",
+  )
+  // Retirement is VERIFIED from the recorded revoke outcome, never assumed —
+  // the runtime misreports a delivered reminder, so the outcome is evidence
+  // about what happened, not proof that carriage stopped.
+  const outcomes = corrective_retire_outcomes(harness.runtime, session)
+  assert(len(outcomes) == 1, "the retirement recorded exactly one revoke outcome")
+  assert(
+    to_string(outcomes[0]?.key ?? "") == "repair_probe",
+    "the recorded outcome names the retired corrective",
+  )
+  assert(to_string(outcomes[0]?.status ?? "") != "", "the revoke outcome is recorded, not assumed")
+  // THE BOUND: with no further emission, carriage ends within TTL turns.
+  let turn = 3
+  let carried = 1
+  for _step in range(0, TTL) {
+    carried = carried_count(harness.agent, session, turn)
+    turn = turn + 1
+  }
+  assert(carried == 0, "the steer stops being carried within its ttl once the predicate is met")
+  harness.agent.close(session)
+  harness.stdio.println("corrective carriage bounded")
+}

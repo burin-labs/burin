@@ -1,0 +1,12 @@
+---
+source: render/src/tool_call.rs
+expression: terminal.backend()
+---
+"✓ Ran { cmd: "cargo test --all"…, running 3 tests "
+"  │ running 3 tests                               "
+"  │ test a ... ok                                 "
+"  │ test b ... ok                                 "
+"  │ test c ... ok                                 "
+"  │ test result: ok                               "
+"                                                  "
+"                                                  "

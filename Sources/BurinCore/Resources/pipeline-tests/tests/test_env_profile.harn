@@ -1,0 +1,587 @@
+// tests/test_env_profile.harn — shared repo environment profile + diagnosis.
+//
+// Ports the pinned expectations from the deleted native twins (Swift
+// RepoEnvironmentProfileBuilder tests and Rust env_profile.rs unit tests) so
+// the single Harn implementation keeps their exact output contract.
+import { with_temp_dir } from "std/testing"
+import {
+  logical_command_resolver_install_test_doubles,
+} from "../../pipelines/lib/host/command-resolver"
+import {
+  env_diagnose,
+  env_diagnose_command_matches_alias,
+  env_diagnose_fact_path,
+  env_diagnose_first_executable_token,
+} from "../../pipelines/lib/host/env-diagnose"
+import {
+  EnvironmentConcurrencyGuard,
+  EnvironmentProfileCommand,
+  env_profile_build,
+  env_profile_from_value,
+  env_profile_materialize,
+} from "../../pipelines/lib/host/env-profile"
+import { preferred_test_command } from "../../pipelines/lib/runtime/test-command"
+
+fn write_fixture(fs: HarnessFs, root: string, relative: string, content: string) {
+  const parts = relative.split("/")
+  if len(parts) > 1 {
+    let dir = root
+    for part in parts[0:len(parts) - 1] {
+      dir = path_join(dir, part)
+      fs.mkdir(dir)
+    }
+  }
+  fs.write_text(path_join(root, relative), content)
+}
+
+pipeline test_configured_repository_hooks_are_prepared_by_the_shared_profile(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const before = env_profile_build(harness.fs, root)
+      assert_eq(before.setupCommands.len(), 0, "an unconfigured repository has no hook preparation")
+      write_fixture(harness.fs, root, ".pre-commit-config.yaml", "repos: []\n")
+      const after = env_profile_build(harness.fs, root)
+      const commands = after.setupCommands
+      assert_eq(
+        len(commands),
+        1,
+        "the configured repository hook environment is prepared exactly once",
+      )
+      const command = commands[0] ?? unreachable("the root hook setup command must exist")
+      assert_eq(command.command, "pre-commit install-hooks")
+      assert_eq(command.workingDirectory, ".")
+    },
+  )
+}
+
+pipeline test_environment_maps_are_normalized_at_profile_boundary() {
+  const profile = env_profile_from_value(
+    {
+      schemaVersion: 1,
+      packageManagers: [],
+      runtimes: [],
+      setupCommands: [
+        {
+          id: "setup",
+          label: "Setup",
+          command: "pnpm install",
+          workingDirectory: ".",
+          environment: {" npm_config_cache ": " .cache ", BAD: 7},
+          reason: "install dependencies",
+        },
+      ],
+      testCommands: [],
+      serviceCommands: [],
+      checkCommands: [],
+      conventionFiles: [],
+      lockFiles: [],
+      containerRequirements: [],
+      artifactPolicies: [],
+      concurrencyGuards: [
+        {
+          system: "cargo",
+          scope: ".",
+          policy: "exclusive",
+          environment: {CARGO_TARGET_DIR: ".burin/cache/cargo-target"},
+        },
+      ],
+    },
+  )
+  assert(!profile, "a non-string command environment value must reject the complete profile")
+  const valid = env_profile_from_value(
+    {
+      schemaVersion: 1,
+      packageManagers: [],
+      runtimes: [],
+      setupCommands: [
+        {
+          id: "setup",
+          label: "Setup",
+          command: "pnpm install",
+          workingDirectory: ".",
+          environment: {npm_config_cache: ".cache"},
+          reason: "install dependencies",
+        },
+      ],
+      testCommands: [],
+      serviceCommands: [],
+      checkCommands: [],
+      conventionFiles: [],
+      lockFiles: [],
+      containerRequirements: [],
+      artifactPolicies: [],
+      concurrencyGuards: [
+        {
+          system: "cargo",
+          scope: ".",
+          policy: "exclusive",
+          environment: {CARGO_TARGET_DIR: ".burin/cache/cargo-target"},
+        },
+      ],
+    },
+  )
+  const command: EnvironmentProfileCommand? = valid?.setupCommands?.[0]
+  const guard_policy: EnvironmentConcurrencyGuard? = valid?.concurrencyGuards?.[0]
+  assert(command?.environment?.["npm_config_cache"] == ".cache", "command env stays keyed")
+  assert(
+    guard_policy?.environment?.["CARGO_TARGET_DIR"] == ".burin/cache/cargo-target",
+    "guard env stays keyed",
+  )
+}
+
+fn command_strings(commands: list<EnvironmentProfileCommand>) -> list<string> {
+  let out: list<string> = []
+  for command in commands {
+    out = out + [command.command]
+  }
+  return out
+}
+
+pipeline test_declared_checks_come_from_makefile_ci_and_scripts(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, "Cargo.toml", "[package]\nname=\"x\"")
+      write_fixture(harness.fs, root, "rustfmt.toml", "edition = \"2021\"")
+      write_fixture(harness.fs, root, "clippy.toml", "")
+      write_fixture(
+        harness.fs,
+        root,
+        "Makefile",
+        ".PHONY: lint test release\nCARGO := cargo\n\nlint:\n\tcargo fmt --check\n\t@cargo clippy -- -D warnings\n\ntest: build\n\tcargo test\n\nrelease:\n\tcargo publish\n%.o: %.c\n\tcc $<\n",
+      )
+      write_fixture(
+        harness.fs,
+        root,
+        "package.json",
+        "{\"scripts\": {\"lint\": \"eslint .\", \"deploy\": \"vercel\", \"typecheck\": \"tsc\"}}",
+      )
+      write_fixture(
+        harness.fs,
+        root,
+        ".github/workflows/ci.yml",
+        "jobs:\n  build:\n    name: Build\n    steps:\n      - uses: actions/checkout@v4\n      - run: cargo build --workspace --all-targets\n      - run: cargo test\n      - run: |\n          echo done\n          cargo run -- $"
+          + "{{ matrix.arg }}\n          npm install\n",
+      )
+      const profile = env_profile_build(harness.fs, root)
+      const checks = command_strings(profile.checkCommands)
+      assert(
+        json_stringify(checks)
+          == json_stringify(
+            [
+              "make lint",
+              "make test",
+              "npm run lint",
+              "npm run typecheck",
+              "cargo build --workspace --all-targets",
+              "cargo test",
+            ],
+          ),
+        "declared checks in source order without release, deploy, runner or install steps: "
+          + json_stringify(checks),
+      )
+      assert(
+        profile.checkCommands[0]?.reason
+          == "Makefile target `lint` runs: cargo fmt --check; cargo clippy -- -D warnings",
+        "a Makefile check names what its recipe runs: "
+          + to_string(profile.checkCommands[0]?.reason),
+      )
+      assert(
+        json_stringify(profile.conventionFiles) == "[\"clippy.toml\",\"rustfmt.toml\"]",
+        "convention files: " + json_stringify(profile.conventionFiles),
+      )
+      const written = env_profile_materialize(harness.fs, root, true)
+      const reread = env_profile_from_value(json_parse(harness.fs.read_text(written.path)))
+      assert(
+        json_stringify(command_strings(reread?.checkCommands ?? [])) == json_stringify(checks),
+        "the persisted profile reads its declared checks back",
+      )
+    },
+  )
+}
+
+pipeline test_swift_package_yields_swift_test_command(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, "Package.swift", "// swift-tools-version:6.0")
+      const profile = env_profile_build(harness.fs, root)
+      assert(profile.schemaVersion == 1, "schemaVersion must be 1")
+      assert(
+        command_strings(profile.testCommands).contains(
+          "swift test --scratch-path .burin/cache/swift-build",
+        ),
+        "swift test command expected",
+      )
+      assert(json_stringify(profile.runtimes) == "[\"swift\"]", "runtimes must be [swift]")
+      return nil
+    },
+  )
+}
+
+pipeline test_cargo_project_yields_cargo_test_command_and_policies(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, "Cargo.toml", "[package]\nname=\"x\"")
+      const profile = env_profile_build(harness.fs, root)
+      assert(
+        command_strings(profile.testCommands).contains(
+          "cargo test --target-dir .burin/cache/cargo-target",
+        ),
+        "cargo test command expected",
+      )
+      const policy = profile.artifactPolicies[0]
+      assert(policy.path == "target", "cargo target policy path")
+      assert(policy.strategy == "isolatePerWorktree", "cargo target policy strategy")
+      assert(policy.cachePath == ".burin/cache/cargo-target", "cargo target policy cache path")
+      const guard_policy = profile.concurrencyGuards[0]
+      assert(guard_policy.system == "cargo" && guard_policy.scope == ".", "cargo guard expected")
+      assert(
+        guard_policy.environment["CARGO_TARGET_DIR"] == ".burin/cache/cargo-target",
+        "cargo guard environment expected",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_node_scripts_yield_setup_test_service_policy_and_guard(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(
+        harness.fs,
+        root,
+        "package.json",
+        "{\"scripts\":{\"test\":\"jest\",\"build\":\"tsc\",\"dev\":\"vite\"}}",
+      )
+      write_fixture(harness.fs, root, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+      const profile = env_profile_build(harness.fs, root)
+      const tests = command_strings(profile.testCommands)
+      assert(tests.contains("pnpm test"), "pnpm test expected")
+      assert(tests.contains("pnpm build"), "pnpm build expected")
+      assert(
+        command_strings(profile.setupCommands).contains("pnpm install --frozen-lockfile"),
+        "pnpm frozen install expected",
+      )
+      assert(command_strings(profile.serviceCommands).contains("pnpm dev"), "pnpm dev expected")
+      const setup = profile.setupCommands[0]
+      assert(setup.environment["npm_config_cache"] == ".burin/cache/npm", "npm cache env expected")
+      assert(json_stringify(profile.lockFiles) == "[\"pnpm-lock.yaml\"]", "lock file recorded")
+      return nil
+    },
+  )
+}
+
+pipeline test_polyglot_php_project_keeps_pest_as_a_project_test_command(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, "package.json", "{\"scripts\":{\"build\":\"vite build\"}}")
+      write_fixture(
+        harness.fs,
+        root,
+        "composer.json",
+        "{\"require-dev\":{\"pestphp/pest\":\"^4.0\",\"phpunit/phpunit\":\"^12.0\"}}",
+      )
+      write_fixture(harness.fs, root, "composer.lock", "{}")
+      const profile = env_profile_build(harness.fs, root)
+      const tests = command_strings(profile.testCommands)
+      assert(tests.contains("npm run build"), "polyglot Node build command expected")
+      assert(tests.contains("./vendor/bin/pest"), "Pest must remain a project test command")
+      let command_map = {}
+      for command in profile.testCommands {
+        command_map[command.command] = command.workingDirectory
+      }
+      assert(
+        preferred_test_command(command_map) == "./vendor/bin/pest",
+        "the product profile's project-test projection must prefer Pest over the Node build",
+      )
+      assert(
+        command_strings(profile.setupCommands).contains(
+          "composer install --no-interaction --quiet",
+        ),
+        "Composer setup command expected",
+      )
+      assert(profile.runtimes.contains("php"), "PHP runtime expected")
+      assert(profile.packageManagers.contains("composer"), "Composer manager expected")
+      assert(profile.lockFiles.contains("composer.lock"), "composer.lock expected")
+      return nil
+    },
+  )
+}
+
+pipeline test_node_workspace_member_setup_managed_by_ancestor(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(
+        harness.fs,
+        root,
+        "package.json",
+        "{\"workspaces\":[\"packages/*\"],\"scripts\":{\"test\":\"jest\"}}",
+      )
+      write_fixture(harness.fs, root, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+      write_fixture(
+        harness.fs,
+        root,
+        "packages/api/package.json",
+        "{\"scripts\":{\"test\":\"node t\"}}",
+      )
+      const profile = env_profile_build(harness.fs, root)
+      let member_setups = []
+      for command in profile.setupCommands {
+        if command.workingDirectory == "packages/api" {
+          member_setups = member_setups + [command]
+        }
+      }
+      assert(len(member_setups) == 0, "workspace members must not get their own install command")
+      assert(
+        command_strings(profile.testCommands).contains("pnpm test"),
+        "workspace root test command expected",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_docker_compose_and_root_facts(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, "compose.yml", "services:\n  db:\n    image: postgres\n")
+      write_fixture(harness.fs, root, "scripts/fetch-harn.sh", "#!/bin/sh\n")
+      write_fixture(harness.fs, root, ".burin/mcp.json", "{}")
+      const profile = env_profile_build(harness.fs, root)
+      assert(
+        json_stringify(profile.containerRequirements) == "[\"docker compose\"]",
+        "compose requirement expected",
+      )
+      const service = profile.serviceCommands[0]
+      assert(service.command == "docker compose up --build", "compose service command expected")
+      assert(
+        command_strings(profile.setupCommands).contains("./scripts/fetch-harn.sh"),
+        "harn fetch setup expected",
+      )
+      assert(profile.mcpConfigPolicy?.path == ".burin/mcp.json", "mcp policy expected")
+      return nil
+    },
+  )
+}
+
+pipeline test_python_lockfiles_pick_manager(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, "pyproject.toml", "[project]\nname=\"x\"")
+      const plain = env_profile_build(harness.fs, root)
+      assert(
+        command_strings(plain.testCommands).contains("python -m pytest"),
+        "plain pytest expected",
+      )
+      write_fixture(harness.fs, root, "uv.lock", "")
+      const with_uv = env_profile_build(harness.fs, root)
+      assert(command_strings(with_uv.testCommands).contains("uv run pytest"), "uv pytest expected")
+      assert(command_strings(with_uv.setupCommands).contains("uv sync"), "uv sync expected")
+      return nil
+    },
+  )
+}
+
+pipeline test_subproject_detection_and_stable_ordering(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, "tools/go.mod", "module example.com/x\n")
+      write_fixture(
+        harness.fs,
+        root,
+        "tools/cmk/CMakeLists.txt",
+        "cmake_minimum_required(VERSION 3.20)\nproject(cmk)\n",
+      )
+      const profile = env_profile_build(harness.fs, root)
+      const tests = command_strings(profile.testCommands)
+      assert(tests.contains("go test ./..."), "nested go module detected")
+      let dirs = []
+      for command in profile.testCommands {
+        dirs = dirs + [command.workingDirectory]
+      }
+      assert(
+        json_stringify(dirs) == "[\"tools\",\"tools/cmk\"]",
+        "test commands must sort by working directory, got ${json_stringify(dirs)}",
+      )
+      return nil
+    },
+  )
+}
+
+/** Stable (workingDirectory, id) ordering: "tools" sorts before "tools/cmk". */
+pipeline test_empty_project_has_no_commands(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const profile = env_profile_build(harness.fs, root)
+      assert(len(profile.testCommands) == 0, "no test commands for empty dir")
+      assert(len(profile.setupCommands) == 0, "no setup commands for empty dir")
+      return nil
+    },
+  )
+}
+
+pipeline test_profile_materialize_writes_fact_file(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, "Cargo.toml", "[package]\nname=\"x\"")
+      const payload = env_profile_materialize(harness.fs, root, true)
+      assert(payload.wrote, "profile must be written, got ${json_stringify(payload)}")
+      const raw = harness.fs.read_text(path_join(root, ".burin", "environment-profile.json"))
+      assert(raw.contains("\"schemaVersion\": 1"), "persisted profile must retain its schema")
+      return nil
+    },
+  )
+}
+
+pipeline test_diagnose_reports_uninstalled_deps_and_mined_recommendations(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, "package.json", "{}")
+      write_fixture(harness.fs, root, "Makefile", "setup:\n\tnpm install\n\tbrew install ripgrep\n")
+      const diagnosis = env_diagnose(harness, root, "")
+      assert(!diagnosis.ready, "missing node_modules must block readiness")
+      const deps = diagnosis.uninstalled_deps
+      assert(len(deps) == 1 && deps[0]?.ecosystem == "node", "node dependency fact expected")
+      assert(
+        diagnosis.recommendations.contains("npm install"),
+        "mined npm install recommendation expected, got ${json_stringify(diagnosis.recommendations)}",
+      )
+      assert(
+        !diagnosis.recommendations.contains("brew install"),
+        "brew install applies only when tools are missing",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_diagnose_reports_php_composer_mined_recommendation(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, "composer.lock", "{}")
+      write_fixture(harness.fs, root, "Makefile", "setup:\n\tcomposer install\n")
+      const diagnosis = env_diagnose(harness, root, "")
+      const deps = diagnosis.uninstalled_deps
+      assert(len(deps) == 1 && deps[0]?.ecosystem == "php", "php dependency fact expected")
+      assert(
+        diagnosis.recommendations.contains("composer install"),
+        "mined composer install recommendation expected, got ${json_stringify(diagnosis.recommendations)}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_diagnose_command_alias_matching_is_token_bounded() {
+  assert(
+    env_diagnose_command_matches_alias("go mod download", "go"),
+    "go setup verb should match go",
+  )
+  assert(
+    !env_diagnose_command_matches_alias("cargo build", "go"),
+    "short aliases must not match unrelated executable substrings",
+  )
+  assert(
+    env_diagnose_command_matches_alias("/usr/bin/php composer.phar install", "php"),
+    "path-qualified executables should match their basename alias",
+  )
+}
+
+pipeline test_diagnose_verify_tool_probe_and_first_token(harness: Harness) {
+  assert(
+    env_diagnose_first_executable_token("FOO=1 env cd pytest -q") == "pytest",
+    "env/assignment/flag/guard tokens must be skipped",
+  )
+  assert(
+    env_diagnose_first_executable_token("\"swift\" test") == "swift",
+    "quoted executables must be unwrapped",
+  )
+  assert(env_diagnose_first_executable_token("") == nil, "empty command has no executable")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const diagnosis = env_diagnose(harness, root, "definitely-not-a-real-binary-9f2 test")
+      const missing = diagnosis.missing_tools
+      assert(
+        len(missing) == 1 && missing[0]?.displayName == "definitely-not-a-real-binary-9f2",
+        "missing verify tool must be reported, got ${json_stringify(missing)}",
+      )
+      assert(!diagnosis.ready, "missing verify tool blocks readiness")
+      return nil
+    },
+  )
+}
+
+pipeline test_diagnose_python_version_uses_shared_interpreter_resolver(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_fixture(harness.fs, root, ".python-version", "3.13.0\n")
+      logical_command_resolver_install_test_doubles(
+        harness.runtime,
+        {python: "definitely-not-real-python-9f2"},
+      )
+      const diagnosis = env_diagnose(harness, root, "", true)
+      logical_command_resolver_install_test_doubles(harness.runtime, nil)
+      const versions = diagnosis.declared_vs_installed_versions
+      assert(
+        len(versions) == 1 && versions[0]?.["tool"] == "python",
+        "python version fact expected",
+      )
+      assert(
+        versions[0]?.["status"] == "tool-missing",
+        "resolver-selected missing python must be reported",
+      )
+      assert(versions[0]?.["installed"] == "missing", "missing python installed value expected")
+      return nil
+    },
+  )
+}
+
+pipeline test_diagnose_serves_lsp_override(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const served = env_diagnose(harness, root, "", true)
+      assert(len(served.missing_lsp) == 0, "serves_lsp=true must suppress the host gap entry")
+      const gap = env_diagnose(harness, root, "", false)
+      const entries = gap.missing_lsp
+      assert(
+        len(entries) == 1 && entries[0]?.served != true,
+        "serves_lsp=false must surface the host gap entry",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_diagnose_fact_path_and_iso_timestamp(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      assert(
+        env_diagnose_fact_path(root) == path_join(root, ".burin", "env-diagnosis.json"),
+        "fact path must be .burin/env-diagnosis.json under the root",
+      )
+      const diagnosis = env_diagnose(harness, root, "", true)
+      assert(
+        ends_with(diagnosis.evaluatedAt, "Z"),
+        "evaluatedAt must be ISO-8601 UTC, got ${diagnosis.evaluatedAt}",
+      )
+      return nil
+    },
+  )
+}

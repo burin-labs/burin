@@ -1,0 +1,181 @@
+// Run: pnpm run test:harn:file -- Sources/BurinCore/Resources/pipeline-tests/tests/test_prewrite_verify_failure.harn
+//
+// bc#8035. A verification that failed BEFORE any workspace write was re-read as
+// a failure AFTER the latest write, on every completion-gate scan after the
+// first write. The actor was then told its latest edit broke verification when
+// what actually failed was a check that ran before it touched anything.
+//
+// The cause was a session-sticky latch answering an ordered question. The scan
+// seeded its local `saw_write` from `remember_session_write`, which is true for
+// the rest of a session once any turn writes, so the post-write-failure branch
+// fired on messages that chronologically preceded the write. On a session's
+// FIRST scan the local flag is still false at that point, which is why this
+// only appears from the second scan onward.
+//
+// The fixture is verbatim from the archived run that produced 53 injections of
+// "Verification did not pass after the latest workspace write" and ended at
+// `max_nudges` with a green workspace. Its first message is the task's own
+// step-one precondition check, which was SUPPOSED to be red.
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import { seed_session_goal } from "./goal_session_fixture"
+import { with_empty_project } from "./workflow_runtime_test_helpers"
+
+// Resolved from this file's directory, not the working directory.
+// Kept in a subdirectory rather than beside the other fixtures. The repo-HUD
+// test renders that shared directory under a 240-character budget and asserts a
+// specific entry survives, so any new fixture whose name sorts ahead of that
+// entry silently pushes it out and reds a test that has nothing to do with the
+// change. This path sorts after it, and the nesting keeps the next fixture out
+// of the arithmetic entirely.
+const FIXTURE = "fixtures/transcripts/prewrite-verify-failure.json"
+
+fn fixture(fs: HarnessFs) -> dict {
+  return json_parse(fs.read_text(FIXTURE))
+}
+
+/**
+ * The gate's verdict over the first `count` fixture messages, in `session`.
+ *
+ * Calling this twice on one session is the point: the durable write latch is
+ * set by the first call and read by the second, which is the state every real
+ * run is in from its second scan onward.
+ */
+fn verdict_over(harness: Harness, session: string, data: dict, count: int) -> dict {
+  harness.agent.open(session)
+  const _ = seed_session_goal(
+    harness.agent,
+    session,
+    "Add median aggregation and finish once the declared verifier passes",
+    {verify_command: to_string(data.verify_command)},
+  )
+  let sent: list = []
+  let index = 0
+  for message in data.messages {
+    if index < count {
+      sent = sent + [message]
+    }
+    index = index + 1
+  }
+  return burin_completion_verification_status(
+    harness,
+    {
+      transcript: json_stringify(
+        sent + [{role: "assistant", content: "The task is complete.\n\n${done_sentinel()}"}],
+      ),
+      text: "<done>${done_sentinel()}</done>",
+      stop_reason: "sentinel",
+      session_id: session,
+    },
+  )
+}
+
+pipeline test_a_prewrite_failure_is_not_reported_as_post_write(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      // THE FALSIFIER. Scan the whole transcript twice in one session. The write is
+      // visible at message 2 and the only failed verification is at message 1, which
+      // precedes it. The second scan must not claim a post-write failure.
+      const data = fixture(harness.fs)
+      const session = "prewrite-8035-repeat"
+      const first = verdict_over(harness, session, data, 4)
+      const second = verdict_over(harness, session, data, 4)
+      assert(
+        first.saw_write || second.saw_write,
+        "the fixture must contain a landed source write, or this case proves nothing; got ${json_stringify(first)}",
+      )
+      assert(
+        !second.failed_after_last_write,
+        "the only failed verification precedes the write, so the second scan must not report a post-write failure; got ${json_stringify(second)}",
+      )
+      const second_reason = to_string(second?.reason ?? "")
+      assert(
+        second_reason != "failed_verification",
+        "and the verdict must not be a verification failure; got ${second_reason}",
+      )
+    },
+  )
+}
+
+pipeline test_the_first_scan_of_a_session_is_unchanged(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      // Direction control. The first scan was always correct; it must stay
+      // byte-identical, or the fix is a behaviour change dressed as a bug fix.
+      const data = fixture(harness.fs)
+      const only = verdict_over(harness, "prewrite-8035-first-${harness.random.uuid()}", data, 4)
+      assert(
+        !only.failed_after_last_write,
+        "a first scan never claimed a post-write failure here; got ${json_stringify(only)}",
+      )
+    },
+  )
+}
+
+pipeline test_a_compacted_write_still_makes_a_failure_post_write(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      // Direction control, and the reason the latch cannot simply be dropped. A
+      // long session compacts its early messages away, so the write can be gone
+      // from the transcript while the session certainly wrote. A failure in a
+      // transcript with no write, in a session the latch says has written, IS after
+      // that write and must still be treated as one.
+      const data = fixture(harness.fs)
+      const session = "prewrite-8035-compacted"
+      const _ = verdict_over(harness, session, data, 4)
+      const compacted = verdict_over(harness, session, data, 1)
+      assert(
+        compacted.saw_write,
+        "the latch must survive into a transcript that no longer shows the write; got ${json_stringify(compacted)}",
+      )
+      assert(
+        compacted.failed_after_last_write,
+        "a failure in a transcript whose write was compacted away is still post-write; got ${json_stringify(compacted)}",
+      )
+    },
+  )
+}
+
+pipeline test_a_failure_after_a_visible_write_still_counts(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      // Direction control. The branch must still fire for what it was written for.
+      const data = fixture(harness.fs)
+      const session = "prewrite-8035-genuine"
+      let reordered: list = []
+      // Put the landed write first and the failed verification after it.
+      reordered = reordered + [data.messages[1]] + [data.messages[0]]
+      harness.agent.open(session)
+      const _ = seed_session_goal(
+        harness.agent,
+        session,
+        "Add median aggregation and finish once the declared verifier passes",
+        {verify_command: to_string(data.verify_command)},
+      )
+      const status = burin_completion_verification_status(
+        harness,
+        {
+          transcript: json_stringify(
+            reordered
+              + [{role: "assistant", content: "The task is complete.\n\n${done_sentinel()}"}],
+          ),
+          text: "<done>${done_sentinel()}</done>",
+          stop_reason: "sentinel",
+          session_id: session,
+        },
+      )
+      assert(
+        status.failed_after_last_write,
+        "a verification that failed AFTER a visible write must still be reported as one; got ${json_stringify(status)}",
+      )
+    },
+  )
+}

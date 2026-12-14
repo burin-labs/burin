@@ -1,0 +1,192 @@
+import { as_dict } from "../../types/coerce"
+import {
+  clear_host_verification_pending_write,
+  clear_host_verification_result_for_session,
+} from "../../types/host-verification"
+import {
+  EvidenceObservation,
+  PendingEvidenceRead,
+  PendingObservationBatch,
+  read_pending_batch,
+} from "./model"
+
+/** Keep write history even when an edit reports errors or old messages are removed. */
+fn session_write_landed_key(session_id: string) -> string {
+  return "burin.workflow.session_write_landed.${session_id}"
+}
+
+fn baseline_workspace_uncertain_key(session_id: string) -> string {
+  return "burin.workflow.baseline_workspace_uncertain.${session_id}"
+}
+
+fn baseline_verifier_unavailable_key(session_id: string) -> string {
+  return "burin.workflow.baseline_verifier_unavailable.${session_id}"
+}
+
+/** An unavailable pre-edit verifier cannot be retried later as the original baseline. */
+pub fn remember_baseline_verifier_unavailable(
+  runtime: HarnessRuntime,
+  session_id: string,
+  unavailable: bool,
+) -> bool {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return true
+  }
+  if unavailable {
+    runtime.store_set(baseline_verifier_unavailable_key(sid), true)
+    return true
+  }
+  return runtime.store_get(baseline_verifier_unavailable_key(sid)) == true
+}
+
+/** Remember an unmeasured possible write until the session is reset. */
+pub fn remember_baseline_workspace_uncertainty(
+  runtime: HarnessRuntime,
+  session_id: string,
+  uncertain: bool,
+) -> bool {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return true
+  }
+  if uncertain {
+    runtime.store_set(baseline_workspace_uncertain_key(sid), true)
+    return true
+  }
+  return runtime.store_get(baseline_workspace_uncertain_key(sid)) == true
+}
+
+/** Remember a completed write for the rest of the session. */
+pub fn remember_session_write(runtime: HarnessRuntime, session_id: string, landed: bool) -> bool {
+  const session_key = to_string(session_id ?? "").trim()
+  if !session_key {
+    return landed
+  }
+  if landed {
+    runtime.store_set(session_write_landed_key(session_key), true)
+    return true
+  }
+  return runtime.store_get(session_write_landed_key(session_key)) ?? false
+}
+
+fn session_failed_check_key(session_id: string) -> string {
+  return "burin.workflow.session_failed_check.${session_id}"
+}
+
+/**
+ * Keep a failed-check record when old messages are removed. The test-first
+ * rule still needs to know that a check failed before the repair.
+ */
+pub fn remember_session_failed_check(
+  runtime: HarnessRuntime,
+  session_id: string,
+  observed: bool,
+) -> bool {
+  const session_key = to_string(session_id ?? "").trim()
+  if !session_key {
+    return observed
+  }
+  if observed {
+    runtime.store_set(session_failed_check_key(session_key), true)
+    return true
+  }
+  return runtime.store_get(session_failed_check_key(session_key)) ?? false
+}
+
+fn session_written_paths_key(session_id: string) -> string {
+  return "burin.workflow.session_written_paths.${session_id}"
+}
+
+/**
+ * Add `paths` to the source paths written in this session and return them all.
+ * The test-first rule needs these paths after old messages are removed.
+ */
+pub fn remember_session_written_paths(
+  runtime: HarnessRuntime,
+  session_id: string,
+  paths: list<string>,
+) -> list<string> {
+  const session_key = to_string(session_id ?? "").trim()
+  if !session_key {
+    return paths
+  }
+  const stored: list<string> = runtime.store_get(session_written_paths_key(session_key)) ?? []
+  let merged: list<string> = stored
+  for path in paths ?? [] {
+    if !merged.contains(path) {
+      merged = merged + [path]
+    }
+  }
+  if len(merged) > len(stored) {
+    runtime.store_set(session_written_paths_key(session_key), merged)
+  }
+  return merged
+}
+
+/** Clear saved evidence when a session is reset. */
+pub fn clear_session_evidence(runtime: HarnessRuntime, session_id: string) -> nil {
+  const session_key = to_string(session_id ?? "").trim()
+  if session_key {
+    clear_pending_evidence(runtime, session_key)
+    clear_host_verification_result_for_session(runtime, session_key)
+    runtime.store_set(session_write_landed_key(session_key), nil)
+    runtime.store_set(baseline_workspace_uncertain_key(session_key), nil)
+    runtime.store_set(baseline_verifier_unavailable_key(session_key), nil)
+    runtime.store_set(session_failed_check_key(session_key), nil)
+    runtime.store_set(session_written_paths_key(session_key), nil)
+  }
+  return nil
+}
+
+fn pending_key(session_id: string) -> string {
+  return "burin.execution_evidence.${session_id}.pending"
+}
+
+pub fn read_pending_evidence(runtime: HarnessRuntime, session_id: string) -> PendingEvidenceRead {
+  if !session_id {
+    return PendingEvidenceRead {status: "absent", observations: []}
+  }
+  const problem_key = pending_key(session_id) + ".rejected"
+  const rejected = runtime.store_get(problem_key) == true
+  const value = runtime.store_get(pending_key(session_id))
+  if value == nil {
+    return PendingEvidenceRead {status: rejected ? "rejected" : "absent", observations: []}
+  }
+  const parsed = try {
+    read_pending_batch(value)
+  }
+  if is_err(parsed) {
+    // Keep the rejection before clearing the bad record, even if a write fails.
+    runtime.store_set(problem_key, true)
+    runtime.store_set(pending_key(session_id), nil)
+    return PendingEvidenceRead {status: "rejected", observations: []}
+  }
+  return PendingEvidenceRead {
+    status: rejected ? "rejected" : "established",
+    observations: unwrap(parsed).observations,
+  }
+}
+
+pub fn store_pending_observations(
+  runtime: HarnessRuntime,
+  session_id: string,
+  facts: list<EvidenceObservation>,
+) -> nil {
+  if session_id {
+    runtime.store_set(
+      pending_key(session_id),
+      as_dict(PendingObservationBatch {observations: facts}),
+    )
+  }
+  return nil
+}
+
+pub fn clear_pending_evidence(runtime: HarnessRuntime, session_id: string) -> nil {
+  store_pending_observations(runtime, session_id, [])
+  if session_id {
+    runtime.store_set(pending_key(session_id) + ".rejected", nil)
+  }
+  clear_host_verification_pending_write(runtime, session_id)
+  return nil
+}

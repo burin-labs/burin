@@ -1,0 +1,94 @@
+import {
+  burin_completion_decision_record,
+  burin_completion_trust_record,
+} from "../Sources/BurinApp/Resources/harn-scripts/inline_completion_trust"
+import {
+  trigger_flow_control_approximation,
+} from "../Sources/BurinApp/Resources/harn-scripts/lib/trigger-flow-control"
+
+fn trigger_flow_input() -> dict {
+  return {
+    window_seconds: 60,
+    events: [
+      {
+        kind: "trigger.rate_limited",
+        payload: {binding_id: "binding-a", queue_key: "main", cost_usd: 0.5},
+      },
+      {
+        kind: "trigger.dispatched",
+        payload: {binding_id: "binding-a", queue_key: "main", cost_usd: 0.25},
+      },
+    ],
+  }
+}
+
+fn smoke_require(condition: bool, message: string) -> nil {
+  if !condition {
+    throw "app-script smoke failed: " + message
+  }
+  return nil
+}
+
+fn smoke_trigger_flow_control(stdio: HarnessStdio) -> nil {
+  const parsed = trigger_flow_control_approximation(trigger_flow_input())
+  const output = json_stringify(parsed)
+  if type_of(parsed) != "dict"
+    || parsed?.triggers == nil
+    || !output.contains("\"binding-a\"")
+    || !output.contains("\"used_usd\":0.75") {
+    throw "unexpected trigger-flow-control output: " + output
+  }
+  stdio.println("trigger-flow-control runtime smoke passed")
+  return nil
+}
+
+fn smoke_inline_completion_trust(harness: Harness) -> nil {
+  const accepted = burin_completion_trust_record(
+    harness.clock,
+    harness.random,
+    {
+      record_id: "completion-accepted",
+      decision: "accepted",
+      provider: "openai",
+      model_id: "gpt-test",
+      completion_kind: "next_edit",
+      context_hash: "sha256:accepted",
+    },
+  )
+  smoke_require(accepted.actor_id == "inline-completion/openai/gpt-test", "accepted actor id")
+  smoke_require(accepted.action == "inline_completion.next_edit", "accepted action")
+  smoke_require(accepted.outcome == "success", "accepted outcome")
+  smoke_require(accepted.trace_id == "completion-accepted", "accepted trace id")
+  smoke_require(accepted.evidence_refs[0].decision == "accepted", "accepted evidence")
+  const timed_out = burin_completion_trust_record(
+    harness.clock,
+    harness.random,
+    {record_id: "completion-timeout", decision: "timed_out"},
+  )
+  smoke_require(timed_out.action == "inline_completion.inline_insert", "timeout action")
+  smoke_require(timed_out.outcome == "timeout", "timeout outcome")
+  const dismissed = burin_completion_trust_record(
+    harness.clock,
+    harness.random,
+    {record_id: "completion-dismissed", decision: "dismissed"},
+  )
+  smoke_require(dismissed.outcome == "denied", "dismissed outcome")
+  const partial = burin_completion_decision_record(
+    harness.clock,
+    harness.random,
+    {cost_usd: nil, known_cost_usd: 0.01, unpriced_calls: 1, usage_unknown_calls: 1},
+  )
+  smoke_require(partial.cost_usd == nil, "partial cost stays unavailable")
+  smoke_require(partial.metadata.known_cost_usd == 0.01, "partial subtotal retained")
+  smoke_require(partial.metadata.unpriced_calls == 1, "unpriced count retained")
+  smoke_require(partial.metadata.usage_unknown_calls == 1, "unknown usage count retained")
+  const zero = burin_completion_decision_record(harness.clock, harness.random, {cost_usd: 0.0})
+  smoke_require(zero.cost_usd == 0.0, "measured zero retained")
+  harness.stdio.println("inline-completion trust projection smoke passed")
+  return nil
+}
+
+fn main(harness: Harness) {
+  smoke_trigger_flow_control(harness.stdio)
+  smoke_inline_completion_trust(harness)
+}

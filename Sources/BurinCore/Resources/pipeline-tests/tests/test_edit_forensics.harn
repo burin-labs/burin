@@ -1,0 +1,126 @@
+// Cheap isolated coverage for lib/tools/edit-forensics.harn that COMPLEMENTS
+// the happy-path persistence already pinned in
+// test_edit_validate_error_locality.harn (#2243): the real write + envelope +
+// record shape are covered there. This file covers the surfaces that test does
+// NOT exercise:
+//   - the pure helpers (rejected_edit_dir, pad3-via-record-naming),
+//   - the "failure-proof by construction" degradation contract: when the
+//     per-directory record cap is reached, persist returns "" and the forensic
+//     envelope degrades to the plain [Edit rejected] envelope.
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { edit_rejected_envelope } from "../../pipelines/lib/tools/edit-error-messages"
+import {
+  edit_rejected_envelope_forensic,
+  persist_rejected_edit,
+  rejected_edit_dir,
+} from "../../pipelines/lib/tools/edit-forensics"
+
+fn forensics_mocks(dir: string) -> list<CapabilityFixture> {
+  return [
+    {capability: "workspace", method: "project_root", result: dir},
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+  ]
+}
+
+/** ── pure accessor ── */
+pipeline test_rejected_edit_dir_is_project_local_burin_path() {
+  assert_eq(
+    rejected_edit_dir(),
+    ".burin/rejected-edits",
+    "records live under the project-local .burin substrate",
+  )
+}
+
+/** ── happy-path naming (exercises pad3 zero-padding via the record filename) ── */
+pipeline test_persist_first_record_is_zero_padded(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        forensics_mocks(dir),
+        { _ ->
+          const saved = persist_rejected_edit(
+            harness,
+            path_join(dir, "Widget.swift"),
+            "let x = 1\n",
+            "syntax error",
+          )
+          assert(
+            saved.contains(".burin/rejected-edits/001-Widget.swift.rejected.json"),
+            "the first record is index 001 (pad3 zero-pads) and keeps the basename; got: ${saved}",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** ── degradation contract: cap reached -> persist returns "" -> bare envelope ── */
+pipeline test_forensic_envelope_degrades_when_record_cap_reached(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        forensics_mocks(dir),
+        { _ ->
+          let i = 0
+          while i < 40 {
+            persist_rejected_edit(
+              harness,
+              path_join(dir, "Seed${to_string(i)}.swift"),
+              "x\n",
+              "seed reason",
+            )
+            i += 1
+          }
+          const detail = "syntax error: unexpected token"
+          const path = path_join(dir, "Over.swift")
+          const saved = persist_rejected_edit(harness, path, "let y = 2\n", detail)
+          assert_eq(
+            saved,
+            "",
+            "persist must skip (return \"\") once the per-dir record cap is reached",
+          )
+          const envelope = edit_rejected_envelope_forensic(harness, detail, path, "let y = 2\n")
+          assert_eq(
+            envelope,
+            edit_rejected_envelope(detail, path),
+            "when persistence is skipped the forensic envelope degrades to the plain [Edit rejected] envelope",
+          )
+          assert(
+            !envelope.contains("Rejected content saved to"),
+            "a skipped persist must not claim a saved record",
+          )
+        },
+      )
+    },
+  )
+}
+
+/** ── failure-proof: persist always returns a string, never throws ── */
+pipeline test_persist_is_failure_proof(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        forensics_mocks(dir),
+        { _ ->
+          const saved = persist_rejected_edit(
+            harness,
+            path_join(dir, "Ok.swift"),
+            "content\n",
+            "reason",
+          )
+          assert(type_of(saved) == "string", "persist always returns a string, never throws")
+        },
+      )
+    },
+  )
+}

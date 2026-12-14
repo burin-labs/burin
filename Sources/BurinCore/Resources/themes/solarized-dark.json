@@ -1,0 +1,28 @@
+{
+  "name": "Solarized Dark",
+  "type": "dark",
+  "colors": {
+    "foreground": "#93a1a1",
+    "focusBorder": "#268bd2",
+    "editor.background": "#002b36",
+    "editor.foreground": "#93a1a1",
+    "editor.selectionBackground": "#073642",
+    "editorCursor.foreground": "#93a1a1",
+    "editorLineNumber.foreground": "#586e75",
+    "editorLineNumber.activeForeground": "#93a1a1",
+    "sideBar.background": "#00212b",
+    "sideBar.foreground": "#93a1a1",
+    "sideBar.border": "#00171f",
+    "panel.background": "#00212b",
+    "panel.border": "#00171f",
+    "activityBarBadge.background": "#268bd2"
+  },
+  "tokenColors": [
+    { "scope": "comment", "settings": { "foreground": "#586e75" } },
+    { "scope": ["keyword", "keyword.control", "storage"], "settings": { "foreground": "#859900" } },
+    { "scope": ["string", "string.quoted"], "settings": { "foreground": "#2aa198" } },
+    { "scope": ["constant.numeric", "constant.language.numeric"], "settings": { "foreground": "#d33682" } },
+    { "scope": ["entity.name.type", "entity.name.class", "support.type", "storage.type"], "settings": { "foreground": "#b58900" } },
+    { "scope": ["entity.name.function", "support.function"], "settings": { "foreground": "#268bd2" } }
+  ]
+}

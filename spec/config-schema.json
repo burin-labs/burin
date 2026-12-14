@@ -1,0 +1,1096 @@
+{
+  "$comment": "Owns every key in ~/.burin/config.json (or $BURIN_HOME/config.json). The settings-file help page is generated from this registry; scripts/check-documentation-contracts.harn checks that it stays current. Rust config_schema_parity and Swift ConfigSchemaParityTests check the typed settings against this list. Types: boolean, string, integer, number, string[], or enum with values. A null default means absent until written; default_note explains absence. Surfaces: read_write, read, or none. minimum and maximum bound an integer or number, inclusive; every agent_write integer or number declares both. agent_write: true lets the agent change the key when asked (settings.set); unmarked keys, including every key that decides what the agent itself may do, stay with the person's own controls.",
+  "version": 1,
+  "file": "~/.burin/config.json",
+  "blocks": [
+    {
+      "key": "modelSelection",
+      "title": "Model selection",
+      "summary": "The provider and model every surface starts with. Written by `/model` in the terminal app and the Models & keys settings in the desktop app; absent until one of them pins a choice.",
+      "owners": {
+        "tui": "crates/burin-tui/util/src/model_selection_config.rs",
+        "ide": "Sources/BurinCore/Settings/ModelSelectionSettings.swift"
+      },
+      "keys": [
+        {
+          "path": "modelSelection.provider",
+          "type": "string",
+          "default": null,
+          "default_note": "Block absent: the catalog default",
+          "summary": "Provider id of the selected model.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "read"
+          },
+          "set_by": "`/model`, Models & keys"
+        },
+        {
+          "path": "modelSelection.modelId",
+          "type": "string",
+          "default": null,
+          "default_note": "Block absent: the catalog default",
+          "summary": "Model id of the selected model.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "read"
+          },
+          "set_by": "`/model`, Models & keys"
+        },
+        {
+          "path": "modelSelection.preference",
+          "type": "enum",
+          "values": [
+            "automatic",
+            "user"
+          ],
+          "default": null,
+          "default_note": "Required when the block is present",
+          "summary": "`automatic` follows the catalog default; `user` keeps the pinned choice even when the catalog default moves.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "read"
+          },
+          "set_by": "`/model`, Models & keys"
+        },
+        {
+          "path": "modelSelection.reasoningEffort",
+          "type": "string",
+          "default": null,
+          "default_note": "Absent: the model's own default",
+          "summary": "Reasoning effort for the pinned model, when the model supports one.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "read"
+          },
+          "set_by": "`/model`, Models & keys",
+          "env_override": "`HARN_LLM_PROVIDER` and `HARN_LLM_MODEL` in the environment win over this block."
+        }
+      ]
+    },
+    {
+      "key": "privacy",
+      "title": "Model privacy",
+      "summary": "The machine's ceiling for new model runs. First-run setup and Privacy settings write this profile; choosing a model remains separate. Stop ongoing runs before tightening it. Until you save a choice, model requests stay on this machine and training discounts are disabled. A supplied malformed or incomplete profile refuses new model runs.\n\nSupervised local servers must match the effective profile before reuse, attachment, or another prompt. A server with different or unconfirmed settings stays running, but Burin refuses to use it for the new run.\n\nCloud and other unattested remote services cannot confirm this ceiling. A restricted or unsaved profile refuses those launches before sending prompt or code. They require both `privacy.inferenceReach: \"anyHosted\"` and `privacy.allowTrainingDiscounts: true` until the service supports the ceiling.",
+
+      "owners": {
+        "tui": "crates/burin-tui/util/src/privacy_profile.rs",
+        "ide": "Sources/BurinCore/Settings/PrivacyProfile.swift"
+      },
+      "keys": [
+        {
+          "path": "privacy.inferenceReach",
+          "type": "enum",
+          "values": ["localOnly", "hostedOpenWeight", "anyHosted"],
+          "default": "localOnly",
+          "default_note": "Block absent: `localOnly`; Settings marks the choice as unsaved",
+          "summary": "Allow only local model inference, hosted routes with affirmative open-weight evidence, or any hosted route. Harn refuses routes outside this ceiling before inference transport.",
+          "surfaces": {"tui": "read_write", "ide": "read_write", "headless": "read"},
+          "set_by": "First-run setup, Privacy settings"
+        },
+        {
+          "path": "privacy.allowTrainingDiscounts",
+          "type": "boolean",
+          "default": false,
+          "default_note": "Block absent: `false`; enabling discounts does not allow hosted inference",
+          "summary": "Allow provider options that exchange training use for a discount. Disabled by default; disabling this does not replace your provider agreement or assert zero retention.",
+          "surfaces": {"tui": "read_write", "ide": "read_write", "headless": "read"},
+          "set_by": "First-run setup, Privacy settings"
+        }
+      ]
+    },
+    {
+      "key": "agent",
+      "title": "Agent",
+      "summary": "Machine-wide defaults for how a session behaves. Each session may still tighten them.",
+      "owners": {
+        "tui": "crates/burin-tui/util/src/agent_config.rs",
+        "ide": "Sources/BurinCore/Settings/AgentSettings.swift"
+      },
+      "keys": [
+        {
+          "path": "agent.terminalWrapup.enabled",
+          "agent_write": true,
+          "type": "boolean",
+          "default": true,
+          "summary": "Let the agent write a short wrap-up when a turn ends without a natural closing message.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "read"
+          }
+        },
+        {
+          "path": "agent.userRules.includeOtherAgents",
+          "type": "boolean",
+          "default": false,
+          "summary": "Also load other coding agents' personal rules files (~/.codex/AGENTS.md, ~/.claude/CLAUDE.md, ~/.agents/AGENTS.md) into every project's rules. Off by default, because another agent's file is written for that agent.",
+          "surfaces": {
+            "tui": "read",
+            "ide": "read",
+            "headless": "read"
+          }
+        },
+        {
+          "path": "agent.spendingLimits.enabled",
+          "type": "boolean",
+          "default": true,
+          "summary": "Whether a new session gets a spend ceiling at all. Leave it on and every surface arms the product default. Turn it off and every surface runs with no cost ceiling, headless included; the run receipt records that the ceiling was switched off here rather than never configured.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "read"
+          }
+        },
+        {
+          "path": "agent.spendingLimits.maxCostUsd",
+          "type": "number",
+          "default": 1,
+          "default_note": "Absent: the 1.00 USD product default is armed, not an unlimited session",
+          "summary": "Hard cost ceiling in US dollars for a new session. The run stops when it is reached.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "read"
+          },
+          "set_by": "`/limit`"
+        },
+        {
+          "path": "agent.spendingLimits.maxTokens",
+          "type": "integer",
+          "default": null,
+          "default_note": "Absent: no token ceiling",
+          "summary": "Hard token ceiling for a new session. The run stops when it is reached.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "read"
+          },
+          "set_by": "`/limit`"
+        }
+      ]
+    },
+    {
+      "key": "notifications",
+      "title": "Notifications",
+      "summary": "When and how Burin tells you a turn finished, failed, or is waiting on you. Off until you turn it on.\n\nA native decision model such as `openrouter/typesafe/jev-1.14` selects a fixed headline template: needs a decision, needs access, verification needs attention, waiting on a dependency, or ready for review. Its provider credential is required. Low confidence or an unavailable model keeps the normal notification body. Failed and needs-input events retain attention urgency. Headline selection doesn't decide whether a notification is delivered.",
+      "owners": {
+        "tui": "crates/burin-tui/util/src/notification_config.rs",
+        "ide": "Sources/BurinCore/Settings/NotificationSettings.swift"
+      },
+      "keys": [
+        {
+          "path": "notifications.enabled",
+          "agent_write": true,
+          "type": "boolean",
+          "default": false,
+          "summary": "Master switch for every notification.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "`/notify`, Notifications settings"
+        },
+        {
+          "path": "notifications.events.turnComplete",
+          "agent_write": true,
+          "type": "boolean",
+          "default": true,
+          "summary": "Notify when a turn completes.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "`/notify`, Notifications settings"
+        },
+        {
+          "path": "notifications.events.needsInput",
+          "agent_write": true,
+          "type": "boolean",
+          "default": true,
+          "summary": "Notify when the agent is waiting for an answer or an approval.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "`/notify`, Notifications settings"
+        },
+        {
+          "path": "notifications.events.failed",
+          "agent_write": true,
+          "type": "boolean",
+          "default": true,
+          "summary": "Notify when a turn fails.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "`/notify`, Notifications settings"
+        },
+        {
+          "path": "notifications.channels.desktop",
+          "agent_write": true,
+          "type": "boolean",
+          "default": true,
+          "summary": "Show a desktop notification.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "`/notify`, Notifications settings"
+        },
+        {
+          "path": "notifications.channels.sound",
+          "agent_write": true,
+          "type": "boolean",
+          "default": true,
+          "summary": "Play a sound with the notification.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "`/notify`, Notifications settings"
+        },
+        {
+          "path": "notifications.channels.bell",
+          "agent_write": true,
+          "type": "boolean",
+          "default": false,
+          "summary": "Ring the terminal bell (terminal app only).",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "`/notify`"
+        },
+        {
+          "path": "notifications.onlyWhenUnfocused",
+          "agent_write": true,
+          "type": "boolean",
+          "default": true,
+          "summary": "Skip completion and failure notifications while Burin is the focused window. Needs-input notifications are never skipped.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "`/notify`, Notifications settings"
+        },
+        {
+          "path": "notifications.minTurnSeconds",
+          "agent_write": true,
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 86400,
+          "summary": "Only notify for turns that ran at least this many seconds. Needs-input notifications are exempt.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "`/notify`, Notifications settings"
+        },
+        {
+          "path": "notifications.summary.enabled",
+          "agent_write": true,
+          "type": "boolean",
+          "default": false,
+          "summary": "Replace the notification body with a one-line model-written summary of the turn.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "`/notify`, Notifications settings"
+        },
+        {
+          "path": "notifications.summary.model",
+          "type": "string",
+          "default": "auto",
+          "summary": "Model used for the summary; `auto` lets Burin pick a small one.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "`/notify`, Notifications settings"
+        }
+      ]
+    },
+    {
+      "key": "sessionTitles",
+      "title": "Session names",
+      "summary": "Who names your sessions. A choice made in either app is honored by both.",
+      "owners": {
+        "tui": "crates/burin-tui/util/src/session_title_config.rs",
+        "ide": "Sources/BurinCore/Settings/SessionTitleSettings.swift"
+      },
+      "keys": [
+        {
+          "path": "sessionTitles.mode",
+          "agent_write": true,
+          "type": "enum",
+          "values": [
+            "smart",
+            "instant",
+            "off"
+          ],
+          "default": "smart",
+          "summary": "`smart` names a session from the work once it gets going; `instant` names it on this device from the first line; `off` keeps your first line as the name.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "the terminal app's Settings, Agent > Session names; the desktop app's **Auto-generate conversation titles** toggle (Settings > Advanced > Usage & costs) only switches between `smart` and `off`"
+        },
+        {
+          "path": "sessionTitles.model",
+          "type": "string",
+          "default": "auto",
+          "summary": "Model used to write the name in `smart` mode; `auto` lets Burin pick a small one.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "Settings"
+        }
+      ]
+    },
+    {
+      "key": "signals",
+      "title": "Signals",
+      "summary": "Whether your running sessions hear about events outside the conversation, such as main going red or a production alert, and which ones. Monitors decide when an event fires and at what threshold; these settings decide whether your sessions take it.",
+      "owners": {
+        "tui": "crates/burin-tui/util/src/signals_config.rs",
+        "ide": "Sources/BurinCore/Settings/SignalsSettings.swift"
+      },
+      "keys": [
+        {
+          "path": "signals.enabled",
+          "type": "boolean",
+          "default": true,
+          "summary": "Let sessions on this machine receive signals. Off, no session registers to take one.",
+          "surfaces": {
+            "tui": "read",
+            "ide": "read",
+            "headless": "read"
+          },
+          "set_by": "Edit the file"
+        },
+        {
+          "path": "signals.dispatchIntervalSeconds",
+          "agent_write": true,
+          "type": "integer",
+          "default": 60,
+          "minimum": 1,
+          "maximum": 86400,
+          "summary": "Minimum seconds between monitor-driven model turns in a local TUI session (1–86400). Applies when a new session starts; restarting a host preserves the session's existing cadence.",
+          "surfaces": {
+            "tui": "read",
+            "ide": "read",
+            "headless": "none"
+          },
+          "set_by": "Edit the file"
+        },
+        {
+          "path": "signals.showInTranscript",
+          "agent_write": true,
+          "type": "boolean",
+          "default": false,
+          "summary": "Show each delivered signal as a line in the conversation. Off, a signal appears only in the detailed trace view and the session's evidence.",
+          "surfaces": {
+            "tui": "read",
+            "ide": "read",
+            "headless": "read"
+          },
+          "set_by": "Edit the file"
+        },
+        {
+          "path": "signals.minimumSeverity",
+          "type": "enum",
+          "values": [
+            "info",
+            "warning",
+            "urgent"
+          ],
+          "default": "info",
+          "summary": "The least severe signal a session takes. `urgent` signals interrupt the current step; others wait for the next tool call to finish.",
+          "surfaces": {
+            "tui": "read",
+            "ide": "read",
+            "headless": "read"
+          },
+          "set_by": "Edit the file"
+        },
+        {
+          "path": "signals.mutedMonitors",
+          "type": "string[]",
+          "default": [],
+          "summary": "Monitor ids whose signals your sessions never take, such as `github.open_pull_requests`.",
+          "surfaces": {
+            "tui": "read",
+            "ide": "read",
+            "headless": "read"
+          },
+          "set_by": "Edit the file"
+        },
+        {
+          "path": "signals.quietHours.start",
+          "agent_write": true,
+          "type": "string",
+          "default": null,
+          "default_note": "Absent: no quiet hours",
+          "summary": "Local time, as `HH:MM`, when quiet hours begin. During quiet hours only `urgent` signals are delivered.",
+          "surfaces": {
+            "tui": "read",
+            "ide": "read",
+            "headless": "read"
+          },
+          "set_by": "Edit the file"
+        },
+        {
+          "path": "signals.quietHours.end",
+          "agent_write": true,
+          "type": "string",
+          "default": null,
+          "default_note": "Absent: no quiet hours",
+          "summary": "Local time, as `HH:MM`, when quiet hours end. A window may cross midnight.",
+          "surfaces": {
+            "tui": "read",
+            "ide": "read",
+            "headless": "read"
+          },
+          "set_by": "Edit the file"
+        },
+        {
+          "path": "signals.fallback",
+          "type": "enum",
+          "values": [
+            "mostRecentSession",
+            "none"
+          ],
+          "default": "mostRecentSession",
+          "summary": "Where a signal goes when no running session works in its repository: `mostRecentSession` gives it to the session you used last; `none` holds it until a matching session starts or the signal expires.",
+          "surfaces": {
+            "tui": "read",
+            "ide": "read",
+            "headless": "read"
+          },
+          "set_by": "Edit the file"
+        }
+      ]
+    },
+    {
+      "key": "permissions",
+      "title": "Permissions",
+      "summary": "How far the permission rules in a project's `permission-policy.json` are trusted.",
+      "owners": {
+        "tui": "crates/burin-tui/util/src/permissions_config.rs",
+        "ide": "Sources/BurinCore/Settings/PermissionsSettings.swift"
+      },
+      "keys": [
+        {
+          "path": "permissions.wildcardRules",
+          "type": "enum",
+          "values": [
+            "never",
+            "trustedOnly",
+            "always"
+          ],
+          "default": "trustedOnly",
+          "summary": "Whether a wildcard `allow` rule is honored: never, only in a workspace you have marked trusted, or everywhere.",
+          "surfaces": {
+            "tui": "read",
+            "ide": "read",
+            "headless": "read"
+          },
+          "set_by": "Edit the file"
+        },
+        {
+          "path": "permissions.inheritWorktreeTrust",
+          "type": "boolean",
+          "default": true,
+          "summary": "Record trust from a trusted main checkout when a linked Git worktree opens. Existing trust or distrust decisions always win.",
+          "surfaces": {
+            "tui": "read",
+            "ide": "read",
+            "headless": "read"
+          },
+          "set_by": "Edit the file"
+        }
+      ]
+    },
+    {
+      "key": "connectedServices",
+      "title": "Connected services",
+      "summary": "Which connected services (accounts linked with `harn connect`) the agent may use. A service in neither list follows what Harn reports.",
+      "owners": {
+        "tui": "crates/burin-tui/util/src/connected_services.rs",
+        "ide": "Sources/BurinCore/ExternalActions/ConnectedServicesSettings.swift"
+      },
+      "keys": [
+        {
+          "path": "connectedServices.enabled",
+          "type": "string[]",
+          "default": [],
+          "summary": "Service ids the agent may always use.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "read"
+          },
+          "set_by": "`/services`; the desktop app enables a service when you finish its connector setup"
+        },
+        {
+          "path": "connectedServices.disabled",
+          "type": "string[]",
+          "default": [],
+          "summary": "Service ids the agent may never use, even after a later `harn connect`.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "read"
+          },
+          "set_by": "`/services`; finishing a connector's setup in the desktop app removes its service from this list"
+        }
+      ]
+    },
+    {
+      "key": "githubCliLogin",
+      "title": "GitHub CLI login",
+      "summary": "Whether read-only `gh` commands the agent runs may use your GitHub CLI login. With no answer they do not.",
+      "owners": {
+        "tui": "crates/burin-tui/util/src/github_cli_login.rs"
+      },
+      "keys": [
+        {
+          "path": "githubCliLogin.decision",
+          "type": "enum",
+          "values": ["allowed", "declined"],
+          "default": null,
+          "default_note": "Unset: `gh` commands do not use your login.",
+          "summary": "Your answer. Unset until the terminal app asks.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "read"
+          },
+          "set_by": "The question the terminal app asks when a session opens; edit the file to change your answer"
+        }
+      ]
+    },
+    {
+      "key": "externalActions",
+      "title": "External actions",
+      "summary": "Safety policy for actions that reach outside your machine, such as a purchase or a booking. A managed `~/.burin/managed-policy.json` can only tighten these.",
+      "owners": {
+        "tui": "crates/burin-tui/external-actions/src/policy_types.rs",
+        "ide": "Sources/BurinCore/ExternalActions/ExternalActionPolicyModels.swift"
+      },
+      "keys": [
+        {
+          "path": "externalActions.approvalMode",
+          "type": "enum",
+          "values": [
+            "ask",
+            "adversarial_auto"
+          ],
+          "default": "ask",
+          "summary": "`ask` asks you before every consequential action; `adversarial_auto` lets an independent reviewer model approve actions under the limits below.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read",
+            "headless": "none"
+          },
+          "set_by": "`/safety approval`"
+        },
+        {
+          "path": "externalActions.liveActionsEnabled",
+          "type": "boolean",
+          "default": false,
+          "summary": "Allow live actions, as opposed to test or sandbox ones.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read",
+            "headless": "none"
+          },
+          "set_by": "`/safety live`"
+        },
+        {
+          "path": "externalActions.requireBiometricForLive",
+          "type": "boolean",
+          "default": true,
+          "summary": "Require Touch ID (or an equivalent) before a live action runs.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read",
+            "headless": "none"
+          },
+          "set_by": "`/safety biometric`"
+        },
+        {
+          "path": "externalActions.testAutoLimitMinor",
+          "type": "integer",
+          "default": 10000000,
+          "summary": "Highest amount, in minor currency units (cents), that automatic review may approve for a test action.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read",
+            "headless": "none"
+          },
+          "set_by": "`/safety test-limit`"
+        },
+        {
+          "path": "externalActions.liveAutoLimitMinor",
+          "type": "integer",
+          "default": 0,
+          "summary": "Highest amount, in minor currency units (cents), that automatic review may approve for a live action.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read",
+            "headless": "none"
+          },
+          "set_by": "`/safety live-limit`"
+        },
+        {
+          "path": "externalActions.currency",
+          "type": "string",
+          "default": "USD",
+          "summary": "ISO 4217 currency the limits are counted in.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read",
+            "headless": "none"
+          },
+          "set_by": "Edit the file"
+        },
+        {
+          "path": "externalActions.safetyReviewer.provider",
+          "type": "string",
+          "default": "",
+          "summary": "Provider of the independent reviewer model. Empty lets Burin pick a model from a different family than the acting one.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read",
+            "headless": "none"
+          },
+          "set_by": "Edit the file"
+        },
+        {
+          "path": "externalActions.safetyReviewer.model",
+          "type": "string",
+          "default": "",
+          "summary": "Independent reviewer model. Empty lets Burin pick.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read",
+            "headless": "none"
+          },
+          "set_by": "Edit the file"
+        }
+      ]
+    },
+    {
+      "key": "tui",
+      "title": "Terminal app",
+      "summary": "Preferences only the terminal app uses. `tui.session.*` is also read by `burin headless`, which runs the same sessions without the screen, and by the runtime the desktop app launches for its own agent sessions. The desktop app does not read these keys itself.",
+      "owners": {
+        "tui": "crates/burin-tui/util/src/session_config.rs"
+      },
+      "keys": [
+        {
+          "path": "tui.accessibilityMode",
+          "agent_write": true,
+          "type": "enum",
+          "values": [
+            "auto",
+            "on",
+            "off"
+          ],
+          "default": "auto",
+          "summary": "Screen-reader mode: `auto` turns it on when a screen reader is detected.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "none"
+          },
+          "set_by": "`/accessibility`",
+          "env_override": "`BURIN_TUI_ACCESSIBLE=1` forces it on."
+        },
+        {
+          "path": "tui.mouse",
+          "agent_write": true,
+          "type": "boolean",
+          "default": true,
+          "summary": "Capture the mouse so the wheel scrolls the transcript. Off hands drag-select and copy back to the terminal.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "none"
+          },
+          "set_by": "`/mouse`",
+          "env_override": "`BURIN_TUI_NO_MOUSE=1` forces it off; `BURIN_TUI_MOUSE` forces either way."
+        },
+        {
+          "path": "tui.statusLine",
+          "agent_write": true,
+          "type": "enum",
+          "values": [
+            "simplified",
+            "standard"
+          ],
+          "default": "standard",
+          "summary": "How much of the top header and the key-hint bar below the composer to show.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "Settings"
+        },
+        {
+          "path": "tui.transcriptDensity",
+          "agent_write": true,
+          "type": "enum",
+          "values": [
+            "minimal",
+            "standard",
+            "full"
+          ],
+          "default": "standard",
+          "summary": "How much of each tool result and reply is shown before you expand it.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "Settings; the desktop app's View menu and transcript toolbar"
+        },
+        {
+          "path": "tui.session.conversationLanguage",
+          "agent_write": true,
+          "type": "string",
+          "default": null,
+          "default_note": "Absent: your system language, or English",
+          "summary": "Language the agent replies in, as a code such as `fr` or `zh-Hans`.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "read"
+          },
+          "set_by": "`/language`"
+        },
+        {
+          "path": "tui.session.approvalRung",
+          "type": "enum",
+          "values": [
+            "auto",
+            "auto-review",
+            "auto-edit",
+            "prompt",
+            "prompt-writes",
+            "never"
+          ],
+          "default": null,
+          "default_note": "Absent: `auto-review`",
+          "summary": "How much the agent asks you before it acts, for every new session. `auto-review` edits this project freely and lets a reviewer model approve routine commands, asking you only about what it will not approve; `auto-edit` edits freely and asks you before every command and network access; `prompt` asks before everything; `prompt-writes` asks before writes, commands and network; `auto` asks for nothing; `never` grants everything without review. Catastrophic commands are refused at every setting.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "none"
+          },
+          "set_by": "`/approve`, Settings"
+        },
+        {
+          "path": "tui.session.securityMode",
+          "type": "enum",
+          "values": [
+            "spotlight",
+            "strict",
+            "local-ml",
+            "off"
+          ],
+          "default": null,
+          "default_note": "Absent: the runtime default",
+          "summary": "How prompt-injection guarding treats content the agent reads.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "read"
+          },
+          "set_by": "`/guard mode`"
+        },
+        {
+          "path": "tui.session.guardModel",
+          "type": "string",
+          "default": null,
+          "default_note": "Absent: Harn's default guard model",
+          "summary": "Local classifier used by `local-ml` guarding.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "read"
+          },
+          "set_by": "`/guard model`"
+        },
+        {
+          "path": "tui.session.gitCheckpoint",
+          "type": "boolean",
+          "default": null,
+          "default_note": "Absent: on",
+          "summary": "Take a git checkpoint before the agent edits files, so `/rewind` can restore them.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "none"
+          },
+          "set_by": "`/checkpoint`"
+        },
+        {
+          "path": "tui.session.sandboxProfile",
+          "type": "enum",
+          "values": [
+            "worktree",
+            "review",
+            "unrestricted"
+          ],
+          "default": null,
+          "default_note": "Absent: `worktree`",
+          "summary": "How much the operating system confines the commands the agent runs. `worktree` scopes writes to the workspace; `review` confines them the same way, for a reviewer that runs the project's own test and build tools; `unrestricted` gives them your own authority. Desktop reads this setting through the bundled Burin runtime. Bare Harn overrides and source checkouts without the Burin helper do not apply it.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "read",
+            "headless": "read"
+          },
+          "set_by": "Settings, or `--sandbox-profile` on `burin headless`"
+        },
+        {
+          "path": "tui.session.midTurnDelivery",
+          "agent_write": true,
+          "type": "enum",
+          "values": [
+            "steer",
+            "interrupt",
+            "queue"
+          ],
+          "default": null,
+          "default_note": "Absent: `steer`",
+          "summary": "What sending a message during a running turn does: steer the agent, interrupt it, or queue for the next turn.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "none"
+          },
+          "set_by": "Settings"
+        }
+      ]
+    },
+    {
+      "key": "lane",
+      "title": "Autonomous lane",
+      "summary": "Settings for an unattended lane session that keeps working from a charter file. Off and fail-closed until `/lane start`.",
+      "owners": {
+        "tui": "crates/burin-tui/util/src/lane_config.rs"
+      },
+      "keys": [
+        {
+          "path": "lane.enabled",
+          "type": "boolean",
+          "default": false,
+          "summary": "Whether the lane may run. Enabled with an empty `charterPath` loads as disabled.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "none"
+          },
+          "set_by": "`/lane start`, `/lane stop`"
+        },
+        {
+          "path": "lane.charterPath",
+          "type": "string",
+          "default": "",
+          "summary": "Path to the charter the lane works from.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "none"
+          },
+          "set_by": "`/lane start`"
+        },
+        {
+          "path": "lane.intervalSeconds",
+          "type": "integer",
+          "default": 300,
+          "summary": "Seconds between one continuation and the next.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "none"
+          },
+          "set_by": "`/lane`"
+        },
+        {
+          "path": "lane.maxContinuationsPerHour",
+          "type": "integer",
+          "default": 12,
+          "summary": "Ceiling on continuations in any hour.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "none"
+          },
+          "set_by": "`/lane`"
+        },
+        {
+          "path": "lane.spendCapUsd",
+          "type": "number",
+          "default": 50,
+          "summary": "Cost ceiling in US dollars for the lane.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "none"
+          },
+          "set_by": "`/lane`"
+        },
+        {
+          "path": "lane.offboardRecipient",
+          "type": "string",
+          "default": null,
+          "default_note": "Absent: no hand-off",
+          "summary": "Peer or session that receives the lane's receipt when it stands down.",
+          "surfaces": {
+            "tui": "read_write",
+            "ide": "none",
+            "headless": "none"
+          },
+          "set_by": "`/lane`"
+        }
+      ]
+    },
+    {
+      "key": "fileBlurbs",
+      "title": "File tree captions",
+      "summary": "Optional model-written captions for files and folders in the desktop file tree. Repository-written descriptions are always used first.",
+      "owners": {
+        "ide": "Sources/BurinCore/Settings/FileBlurbSettings.swift"
+      },
+      "keys": [
+        {
+          "path": "fileBlurbs.enabled",
+          "agent_write": true,
+          "type": "boolean",
+          "default": false,
+          "summary": "Fill gaps in repository-written file and folder captions with a model.",
+          "surfaces": {"tui": "none", "ide": "read_write", "headless": "none"},
+          "set_by": "First-run setup, Editor settings"
+        },
+        {
+          "path": "fileBlurbs.model",
+          "type": "string",
+          "default": "auto",
+          "summary": "Model used for gap filling; auto prefers a reachable local model, then a low-cost cloud route.",
+          "surfaces": {"tui": "none", "ide": "read_write", "headless": "none"},
+          "set_by": "Editor settings"
+        },
+        {
+          "path": "fileBlurbs.dailySpendCapUSD",
+          "type": "number",
+          "default": 0.25,
+          "summary": "Maximum cloud-model spend per project per UTC day for file tree captions, in US dollars.",
+          "surfaces": {"tui": "none", "ide": "read_write", "headless": "none"},
+          "set_by": "Editor settings"
+        },
+        {
+          "path": "fileBlurbs.maxPathsPerPass",
+          "agent_write": true,
+          "type": "integer",
+          "default": 16,
+          "minimum": 1,
+          "maximum": 128,
+          "summary": "Maximum file and folder captions considered in one background pass.",
+          "surfaces": {"tui": "none", "ide": "read_write", "headless": "none"},
+          "set_by": "Editor settings"
+        },
+        {
+          "path": "fileBlurbs.rescanIntervalSeconds",
+          "agent_write": true,
+          "type": "integer",
+          "default": 3600,
+          "minimum": 60,
+          "maximum": 86400,
+          "summary": "How often an open project rechecks file captions after changes made while the app was closed.",
+          "surfaces": {"tui": "none", "ide": "read_write", "headless": "none"},
+          "set_by": "Editor settings"
+        }
+      ]
+    },
+    {
+      "key": "rewind",
+      "title": "Rewind",
+      "summary": "What the desktop app does after you choose an earlier message to rewind to.",
+      "owners": {
+        "ide": "Sources/BurinCore/Settings/RewindSettings.swift"
+      },
+      "keys": [
+        {
+          "path": "rewind.confirmation",
+          "type": "enum",
+          "values": [
+            "preview",
+            "conversationAndFiles",
+            "conversationOnly"
+          ],
+          "default": "preview",
+          "summary": "`preview` shows which files a rewind would restore and asks first. `conversationOnly` rewinds the conversation straight away. `conversationAndFiles` also restores files straight away, but still shows the preview when a file would be kept or cannot be restored, files cannot be checked, or an outside effect cannot be undone.",
+          "surfaces": {
+            "tui": "none",
+            "ide": "read_write",
+            "headless": "none"
+          },
+          "set_by": "the desktop app's rewind preview (**Don't show this again**) and Settings > Agent > Rewind"
+        }
+      ]
+    },
+    {
+      "key": "voice",
+      "title": "Voice",
+      "summary": "Voice input for the terminal app (`/voice`, behind `BURIN_TUI_VOICE_ENABLED`).",
+      "owners": {
+        "tui": "crates/burin-tui/app/src/commands/voice.rs"
+      },
+      "keys": [
+        {
+          "path": "voice.backend",
+          "type": "enum",
+          "values": [
+            "auto",
+            "whispercpp",
+            "openai-api"
+          ],
+          "default": "auto",
+          "summary": "Which transcription backend `/voice` prefers. An unknown value reads as `auto`.",
+          "surfaces": {
+            "tui": "read",
+            "ide": "none",
+            "headless": "none"
+          },
+          "set_by": "Edit the file"
+        }
+      ]
+    }
+  ]
+}

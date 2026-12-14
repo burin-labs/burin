@@ -1,0 +1,7 @@
+pipeline run(harness: Harness) {
+  require prompt == "", "an image-only message has no text"
+  require len(prompt_content) == 1, "the composer must send only its image"
+  require prompt_content[0].type == "image", "the image reaches the program"
+  harness.fs.write_text("received-image.json", json_stringify(prompt_content))
+  harness.runtime.emit_response({text: "Image received"})
+}

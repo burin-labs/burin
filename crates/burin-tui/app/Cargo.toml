@@ -1,0 +1,119 @@
+[package]
+name = "burin-tui-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+# Library target holds the testable core (loop / event mapper / view) so the
+# headless integration test can drive the same code without raw terminal I/O.
+[lib]
+name = "burin_tui_app"
+path = "src/lib.rs"
+
+# The runnable binary is a thin terminal-lifecycle shell over the lib. Named
+# `burin` (not `burin-tui`) since the #1381 flip: this IS the default `burin`
+# CLI shipped via `@burin/cli`, replacing the deleted Node/Ink `tui/`.
+[[bin]]
+name = "burin"
+path = "src/main.rs"
+
+[dependencies]
+burin-tui-durable-file = { path = "../durable-file" }
+ratatui = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+# `engine` links harn (git dep) — pulling it in is why `app` is excluded from
+# the workspace `default-members` fast lane (see ../Cargo.toml). It re-exports
+# the protocol wire types, so the app talks ACP through it.
+burin-tui-engine = { path = "../engine" }
+# The headless subcommand surface. `burin headless ...` reuses this library's
+# `run_from_args`, so there is no separate `burin-headless` binary. It is
+# already engine-linked (same heavy harn path `app` pulls via `engine`), so it
+# adds no new heavy build dependency.
+burin-tui-headless = { path = "../headless" }
+# The whole Harn toolchain, so `burin` also answers as `harn`, `harn-lsp` and
+# `harn-dap` through links named for them. The features are the release
+# `harn` binary's: hostlib, the embedded stdlib, and mimalloc.
+harn-cli = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", features = ["embedded-stdlib"] }
+# The stdlib artifacts `embedded-stdlib` compiles in, registered for in-process
+# runs too, not only the `harn` entry.
+harn-stdlib-artifacts = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+mimalloc = { version = "0.1.52", default-features = false }
+burin-tui-render = { path = "../render" }
+burin-tui-state = { path = "../state" }
+burin-tui-protocol = { path = "../protocol" }
+burin-tui-input = { path = "../input" }
+burin-tui-widgets = { path = "../widgets" }
+# Real host facts (project root, fs, git, exec) so tool-using turns work, and
+# the slash-command framework. Both are harn-free (fast lane), but they are
+# only wired here.
+burin-tui-host = { path = "../host" }
+burin-tui-protected-profile = { path = "../protected-profile" }
+burin-tui-commands = { path = "../commands" }
+# Typed local policy and receipt ledger used by `/safety`, `/activity`, and
+# `/spend`. The app owns presentation; this leaf crate owns persistence shapes.
+burin-tui-external-actions = { path = "../external-actions" }
+# Shared local permission/approval command behavior. Leaf, no harn.
+burin-tui-permissions = { path = "../permissions" }
+# Shared, UI-free per-turn reduction policy (burin#3754). The interactive fold
+# adopts its canonical tool-call dedup key so the timeline single-sources the
+# same ledger policy the headless driver already uses. Leaf, no harn.
+burin-tui-session-core = { path = "../session-core" }
+# Shared leaf helpers, including the optional local Agents API `/attach`
+# client. Leaf, no harn.
+burin-host-core = { path = "../host-core" }
+burin-tui-util = { path = "../util", features = ["local-agent-attach", "notifications", "support-report"] }
+# The git commit `burin` was built from. Nothing below the app may depend on
+# it: it changes every commit, and its dependents recompile with it.
+burin-tui-build-stamp = { path = "../build-stamp" }
+# Native OS toast/sound backend for opt-in turn-end / needs-input notifications.
+# The send runs off the render loop (spawned on a std thread) and swallows
+# errors, so a missing notification daemon never breaks a frame.
+notify = { workspace = true }
+# `image-data` enables `Clipboard::get_image` (raw RGBA pixels) for #3219's
+# clipboard-image paste; `image` (re-exported via that feature, declared here
+# explicitly) re-encodes those pixels to PNG before base64.
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control", "image-data"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+base64 = "0.23"
+shlex = "2"
+tempfile = "3"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+zeroize = { workspace = true }
+sha2 = { workspace = true }
+
+[dev-dependencies]
+# `test-support` exposes `test_env::EnvGuard`: the ONE environment lock every
+# env-mutating test in this binary must share. A per-crate copy cannot
+# serialize against the other crates' tests here.
+burin-tui-util = { path = "../util", features = ["test-support", "test-backend"] }
+# The peer-lease heartbeat refresher in `peer_coordination_dogfood` must write
+# like the product writes: the host prunes an unparseable lease on sight, so a
+# torn `fs::write` mid-scan deletes the seeded peer and the pivot under test
+# silently never happens (bc#7136).
+hex = { workspace = true }
+insta = { version = "1", features = ["filters"] }
+vt100 = "0.16"
+# Same pin and features Harn's own `harn-sqlite` uses, so the schema-marker
+# fixture in `agent_context_store_isolation` links the SQLite already in the
+# graph rather than resolving a second one.
+rusqlite = { version = "0.41", features = ["bundled"] }
+sha2 = { workspace = true }
+harn-session-store = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+# `agent_server` drives the local Agents API over HTTP.
+reqwest = { workspace = true }
+
+# Raw POSIX descriptor calls: the runtime-stderr capture dups fd 2 for the
+# lifetime of the terminal takeover (#8980).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Raw POSIX pseudo-terminal calls, so the input regressions can drive crossterm
+# with the byte sequences a real terminal emits (#5722), and so the stderr
+# capture can be proven against a real terminal. Only where a pty exists.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"

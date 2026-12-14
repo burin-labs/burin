@@ -1,0 +1,254 @@
+import { GeneratedFile } from "./repository-scripts"
+
+type Dispatch = "instant_read" | "instant_config" | "conversation_mutating" | "session_lifecycle"
+
+type UsageSource = {command: list<string>, exclude?: list<string>}
+
+type Surface = {
+  status: "supported" | "partial" | "non_goal",
+  category?: string,
+  summary?: string,
+  usage?: string,
+  usage_from_harn_subcommands?: UsageSource,
+  note?: string,
+  reason?: string,
+  command?: string,
+  args?: list<string>,
+}
+
+type CatalogCommand = {
+  name: string,
+  aliases: list<string>,
+  summary: string,
+  category: string,
+  dispatch_class: Dispatch,
+  usage?: string,
+  surfaces: dict<string, Surface>,
+}
+
+pub type CommandCatalog = {
+  schema_version: int,
+  categories: list<string>,
+  surface_categories: dict<string, list<string>>,
+  surface_non_goal_reasons: dict<string, string>,
+  commands: list<CatalogCommand>,
+}
+
+pub type CommandTree = {name: string, subcommands: list<CommandTree>}
+
+type ArgumentEnvelope = {schemaVersion: int, ok: bool, data: CommandTree}
+
+fn unique(values: list<string>, context: string) -> nil {
+  require len(values) > 0 && len(values.unique()) == len(values)
+    && values.all({ value -> value.trim() != "" }),
+    "${context} must be populated and unique"
+}
+
+fn symbol(value: string) -> bool {
+  return regex_match(r"^[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*$", value) != nil
+}
+
+fn text(value: string) -> string {
+  require regex_match(r"[\x00-\x1f\x7f]", value) == nil,
+    "command text must fit on one line: ${json_stringify(value)}"
+  return value.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+fn projection(command: CatalogCommand, surface: string) -> Surface {
+  const value = command.surfaces[surface]
+  if value == nil {
+    throw "${command.name}: missing ${surface} projection"
+  }
+  return value
+}
+
+/** Validate the catalog once before any surface consumes its decisions. */
+pub fn command_catalog(value: unknown) -> CommandCatalog {
+  const catalog = schema_expect(value, schema_of(CommandCatalog))
+  require catalog.schema_version == 1 && len(catalog.commands) > 0,
+    "command catalog must contain version 1 commands"
+  unique(catalog.categories, "command categories")
+  require catalog.categories.all({ category -> symbol(category) }), "invalid command category"
+  for surface in ["ide", "tui"] {
+    unique(catalog.surface_categories[surface] ?? [], "${surface} categories")
+  }
+  let words: list<string> = []
+  for command in catalog.commands {
+    for word in [command.name] + command.aliases {
+      require word.starts_with("/") && len(word) > 1 && !words.contains(word),
+        "duplicate or invalid command spelling: ${word}"
+      text(word)
+      words.push(word)
+    }
+    require command.summary.trim() != "" && catalog.categories.contains(command.category),
+      "${command.name}: missing summary or unknown category"
+    require keys(command.surfaces).sorted() == ["headless", "ide", "tui"],
+      "${command.name}: declare exactly ide, tui, and headless projections"
+    for surface in ["ide", "tui", "headless"] {
+      const entry = projection(command, surface)
+      const context = "${command.name}.${surface}"
+      if entry.status == "non_goal" {
+        require (entry.reason ?? catalog.surface_non_goal_reasons[surface] ?? "").trim() != "",
+          "${context}: non-goal requires a reason"
+      } else {
+        require entry.reason == nil, "${context}: reason is only valid for a non-goal"
+      }
+      require entry.usage == nil || entry.usage_from_harn_subcommands == nil,
+        "${context}: declare literal or Harn-owned usage, not both"
+      if entry.usage_from_harn_subcommands != nil {
+        const source = entry.usage_from_harn_subcommands
+        require len(source.command) > 0 && source.command.all({ word -> word.trim() != "" }),
+          "${context}: Harn command path must be populated"
+        const excluded = source.exclude ?? []
+        require len(excluded.unique()) == len(excluded)
+          && excluded.all({ name -> name.trim() != "" }),
+          "${context}: invalid exclusions"
+        require command.name == "/${source.command[len(source.command) - 1]}",
+          "${context}: Harn command path projects a different command"
+      }
+      if surface == "headless" {
+        require entry.status != "partial", "${context}: headless cannot be partial"
+        require entry.status == "supported" ? (entry.command ?? "").trim() != "" : entry.command
+          == nil
+          && entry.args == nil,
+          "${context}: only supported headless projections can name a command and arguments"
+        require (entry.args ?? []).all({ arg -> arg != "" }), "${context}: empty argument"
+      } else {
+        require entry.command == nil && entry.args == nil,
+          "${context}: command and arguments belong to headless projections"
+        if entry.category != nil {
+          require (catalog.surface_categories[surface] ?? []).contains(entry.category)
+            && symbol(entry.category),
+            "${context}: unknown category"
+        }
+        if surface == "ide" && entry.status != "non_goal" {
+          require (entry.category ?? "").trim() != "" && (entry.summary ?? "").trim() != ""
+            && (entry.usage ?? "").trim() != "",
+            "${context}: category, summary, and usage are required"
+        }
+        require entry.status != "partial" || (entry.note ?? "").trim() != "",
+          "${context}: partial projection needs a note"
+      }
+    }
+  }
+  return catalog
+}
+
+/** Read the parser's structured command tree without depending on help formatting. */
+pub fn command_tree(value: unknown) -> CommandTree {
+  const result = schema_expect(value, schema_of(ArgumentEnvelope))
+  require result.ok && result.schemaVersion == 1 && result.data.name == "harn"
+    && len(result.data.subcommands) > 0,
+    "Harn returned no supported command tree"
+  return result.data
+}
+
+fn subcommands(root: CommandTree, path: list<string>) -> list<string> {
+  let command = root
+  for word in path {
+    const next = command.subcommands.filter({ child -> child.name == word }).to_list()
+    require len(next) == 1, "unknown or ambiguous Harn command: ${path.join(" ")}"
+    command = unwrap(next[0])
+  }
+  const names = command.subcommands.map({ child -> child.name }).filter({ name -> name != "help" })
+    .to_list()
+  unique(names, "Harn ${path.join(" ")} subcommands")
+  return names
+}
+
+fn usage(command: CatalogCommand, entry: Surface, tree: CommandTree) -> string {
+  if entry.usage != nil {
+    return entry.usage
+  }
+  if entry.usage_from_harn_subcommands != nil {
+    const source = entry.usage_from_harn_subcommands
+    const available = subcommands(tree, source.command)
+    const excluded = source.exclude ?? []
+    require excluded.all({ name -> available.contains(name) }),
+      "${command.name}: cannot exclude an unknown Harn subcommand"
+    const included = available.filter({ name -> !excluded.contains(name) }).to_list()
+    require len(included) > 0, "${command.name}: Harn usage has no remaining subcommands"
+    return "/${source.command.join(" ")} ${included.join("|")}"
+  }
+  return command.usage ?? command.name
+}
+
+fn variant(value: string, upper_first: bool) -> string {
+  let result = ""
+  for word in value.split("_") {
+    result += result == "" && !upper_first ? word : "${word.substring(0, 1).upper()}${word.substring(1)}"
+  }
+  return result
+}
+
+fn header() -> list<string> {
+  return [
+    "// GENERATED by scripts/generate-command-catalog.harn. Do not edit by hand.",
+    "// Source of truth: spec/slash-command-catalog.json",
+    "// Regenerate: pnpm run codegen:commands",
+    "",
+  ]
+}
+
+/** Project one validated catalog into the two shipped native command tables. */
+pub fn command_projections(catalog: CommandCatalog, tree: CommandTree) -> list<GeneratedFile> {
+  let swift = header()
+    + [
+      "extension SlashCommandRegistry {",
+      "    /// The IDE's default command set, projected from the cross-surface",
+      "    /// slash-command catalog. Handlers are installed separately via",
+      "    /// `installHandler(for:handler:)`.",
+      "    static let generatedDefaultCommands: [Command] = [",
+    ]
+  let rust = header()
+    + [
+      "use super::{CommandCategory, CommandDispatchClass, CommandStatus, SlashCommand};",
+      "",
+      "/// The Rust TUI's command table, projected from the cross-surface",
+      "/// slash-command catalog. Catalog order is preserved so picker/help",
+      "/// rendering stays predictable.",
+      "#[rustfmt::skip]",
+      "pub(super) const COMMANDS: &[SlashCommand] = &[",
+    ]
+  for command in catalog.commands {
+    const ide = projection(command, "ide")
+    if ide.status == "supported" {
+      swift += [
+        "        Command(",
+        "            name: \"${text(command.name)}\",",
+        "            description: \"${text(ide.summary ?? command.summary)}\",",
+        "            usage: \"${text(usage(command, ide, tree))}\",",
+        "            category: .${ide.category},",
+        "            dispatchClass: .${variant(command.dispatch_class, false)}",
+        "        ),",
+      ]
+    }
+    const tui = projection(command, "tui")
+    if tui.status != "non_goal" {
+      const aliases = command.aliases.map({ alias -> "\"${text(alias)}\"" }).to_list().join(", ")
+      const note = tui.note == nil ? "None" : "Some(\"${text(tui.note)}\")"
+      rust += [
+        "    SlashCommand {",
+        "        name: \"${text(command.name)}\",",
+        "        aliases: &[${aliases}],",
+        "        summary: \"${text(command.summary)}\",",
+        "        category: CommandCategory::${variant(tui.category ?? command.category, true)},",
+        "        usage: \"${text(usage(command, tui, tree))}\",",
+        "        status: CommandStatus::${tui.status == "partial" ? "Partial" : "Supported"},",
+        "        status_note: ${note},",
+        "        dispatch_class: CommandDispatchClass::${variant(command.dispatch_class, true)},",
+        "    },",
+      ]
+    }
+  }
+  return [
+    {
+      path: "Sources/BurinCore/Commands/CommandCatalog.generated.swift",
+      content: (swift + ["    ]", "}", ""]).join("\n"),
+    },
+    {
+      path: "crates/burin-tui/commands/src/catalog.generated.rs",
+      content: (rust + ["];", ""]).join("\n"),
+    },
+  ]
+}

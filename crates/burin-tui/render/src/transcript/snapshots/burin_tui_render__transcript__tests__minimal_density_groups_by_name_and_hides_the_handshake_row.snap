@@ -1,0 +1,13 @@
+---
+source: render/src/transcript/tests.rs
+expression: rows
+---
+[
+    "── You ─────────────────────────────────────────────────────",
+    "fix the auth bug",
+    "Burin",
+    "Looking at the auth module.",
+    "✓ Read 3 files",
+    "✓ Edited auth.rs, 1 file changed, 0.0s",
+    "✕ Read failed no such file, 0.0s",
+]

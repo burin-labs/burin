@@ -1,0 +1,1472 @@
+import { dependency_root_symbol_hint } from "../grounding/dependency-roots"
+import { index_changes } from "../index/changes"
+import { index_hot } from "../index/hot"
+import { index_word_hits } from "../index/word"
+import { read_lines_from_text, workspace_relative_path } from "../tools/path-utils"
+import { kind_group, render_numbered_lines, render_symbol_line } from "../tools/result-format"
+import { as_list } from "../types/coerce"
+import {
+  ToolHandlerDispatchResult,
+  tool_handler_attempt,
+  tool_handler_rejection,
+} from "../types/tool-handler-result"
+import { host_ast_extract_symbol } from "./ast"
+import { host_codeindex_read_range } from "./codeindex"
+pub import { format_callers, format_diagnostics } from "./look-inspection-format"
+pub import {
+  look_dedup_decision,
+  look_file_changed,
+  look_full_text_live,
+  look_note_served_detail,
+  outline_escalation_hint,
+} from "./look-read-delivery"
+import { look_number_lines, look_number_lines_with_window_note } from "./look-render"
+import { ScoredLookResult, format_detail, format_symbol_line, sort_scored } from "./look-scoring"
+import {
+  LOOK_DEFAULT_READ_LIMIT,
+  content_line_count,
+  look_bare_read_serves_content,
+} from "./look-sizing"
+import { host_lsp_hover, host_lsp_references } from "./lsp"
+// lib/host/look.harn
+//
+// Unified path-centric read/inspect tool. Dispatches on an optional
+// `intent` arg to cover outlines, full symbol source, raw line ranges,
+// LSP diagnostics, the turn-to-turn change stream, and the hot-files
+// feed. Composes symbol index, AST, LSP, metadata, and workspace
+// primitives into ranked results that handle model uncertainty
+// gracefully.
+import { FileOutlineSymbol, host_get_file_outline, host_metadata_get } from "./metadata"
+import {
+  host_file_exists,
+  host_is_dir,
+  host_list_entries,
+  host_project_root,
+  host_read_text,
+  host_unreadable_path_rejection,
+} from "./workspace"
+import { host_search } from "./workspace-search-host"
+
+/** Classify a look result for the served-detail record: outline skeleton vs content. */
+fn look_served_detail(result: string) -> string {
+  if result.starts_with("Outline of") {
+    return "outline"
+  }
+  return "content"
+}
+
+/** Determine the search scope from a file or folder parameter. */
+pub fn look_search_scope(file: string, folder: string) -> string {
+  if file {
+    return file
+  }
+  if folder {
+    return "${folder}/**/*"
+  }
+  return ""
+}
+
+/** Convert absolute paths under the current project root to workspace-relative paths. */
+pub fn look_workspace_relative_path(harness: Harness, raw_path: string) -> string {
+  return workspace_relative_path(raw_path, host_project_root(harness) ?? "")
+}
+
+/** Search for text matches of a query within a file or folder scope. */
+pub fn look_text_matches(harness: Harness, query: string, file: string, folder: string) -> string {
+  guard query else {
+    return ""
+  }
+  let params: dict = {pattern: query}
+  const scope = look_search_scope(file, folder)
+  if scope {
+    params = params + {file_glob: scope}
+  }
+  const result = host_search(harness, params) ?? ""
+  if !result || result.starts_with("Error:") || result.starts_with("No matches found") {
+    return ""
+  }
+  return result
+}
+
+@complexity(allow)
+/** Score a single symbol against the query, returning 0 if no match. */
+pub fn score_symbol(
+  query_lower: string,
+  sym: dict,
+  scope_file: string,
+  scope_folder: string,
+) -> int {
+  const name = sym?.name ?? ""
+  const name_lower = lowercase(name)
+  let match_score: int = 0
+  if name == query_lower {
+    // query was already lowercased, exact match if original matches
+    match_score = 90
+  }
+  if name_lower == query_lower {
+    if match_score < 90 {
+      match_score = 90
+    }
+    // Check for true case-sensitive exact (query might have been mixed case)
+    if name == query_lower || name_lower == query_lower {
+      match_score = 90
+    }
+  }
+  if match_score == 0 && name_lower.starts_with(query_lower) {
+    match_score = 70
+  }
+  if match_score == 0 && name_lower.ends_with(query_lower) {
+    match_score = 50
+  }
+  if match_score == 0 && name_lower.contains(query_lower) {
+    match_score = 40
+  }
+  if match_score == 0 {
+    return 0
+  }
+  // Kind boost: type definitions are most useful for lookup. NOTE this branch
+  // deliberately does NOT use `kind_group(kind) == "type"`: it excludes `type`
+  // and `typealias` (which kind_group's "type" set includes), so adopting it
+  // here would change the boost and is not byte-identical.
+  const kind = sym?.kind ?? ""
+  if kind == "class" || kind == "struct" || kind == "enum" || kind == "protocol"
+    || kind
+      == "interface" {
+    match_score = match_score + 30
+  } else if kind_group(kind) == "callable" {
+    match_score = match_score + 20
+  } else if kind == "module" {
+    match_score = match_score + 25
+  } else if kind == "property" || kind == "variable" || kind == "constant" {
+    match_score = match_score + 10
+  }
+  // Scope boost
+  const file_path = sym?.file_path ?? ""
+  if scope_file && file_path == scope_file {
+    match_score = match_score + 20
+  } else if scope_folder && file_path.starts_with(scope_folder) {
+    match_score = match_score + 15
+  }
+  // Importance boost (0-10 additional points)
+  const importance = sym?.importance ?? 0.0
+  match_score = match_score + to_int(importance * 10)
+  // Demote test files slightly unless query itself contains "test"
+  if !query_lower.contains("test")
+    && (file_path.contains("_test.") || file_path.contains("/test")
+      || file_path.contains("/tests/")
+      || file_path.contains("Test.")) {
+    match_score = match_score - 5
+  }
+  return match_score
+}
+
+/** Format a file outline from AST data, rendering type bodies inline. */
+pub fn format_outline(file_path: string, outline_data: list<FileOutlineSymbol>) -> string {
+  let lines: list = ["Outline of ${file_path}:"]
+  lines = lines + [""]
+  for sym in outline_data {
+    const name = sym.name
+    const kind = sym.kind
+    const line_num = sym.line
+    const sig = sym.signature
+    let entry: string = "  ${name}"
+    if kind {
+      entry = "${entry} [${kind}]"
+    }
+    entry = "${entry} (line ${line_num})"
+    if sig && sig != name {
+      entry = "${entry}\n    ${sig}"
+    }
+    lines = lines + [entry]
+  }
+  if len(outline_data) == 0 {
+    lines = lines + ["  (no symbols found)"]
+  }
+  return join(lines, "\n")
+}
+
+/**
+ * Split an identifier into lowercase tokens on camelCase/PascalCase/snake_case boundaries.
+ * "MetricProvider" -> ["metric", "provider"]
+ * "get_user_by_id" -> ["get", "user", "by", "id"]
+ */
+pub fn split_identifier_tokens(name: string) -> list<string> {
+  let tokens: list<string> = []
+  let current: string = ""
+  let i: int = 0
+  while i < len(name) {
+    const ch = name[i:i + 1]
+    if ch == "_" || ch == "-" || ch == "." || ch == "/" {
+      if current {
+        tokens = tokens + [lowercase(current)]
+      }
+      current = ""
+    } else if ch != lowercase(ch) && len(current) > 0 {
+      // Uppercase char after existing content
+      const prev_ch = current[len(current) - 1:len(current)]
+      if prev_ch == lowercase(prev_ch) {
+        // lowercase->Uppercase: standard camelCase boundary (e.g., "metric|Provider")
+        tokens = tokens + [lowercase(current)]
+        current = ch
+      } else {
+        // UPPER->Upper: check if next char is lowercase (acronym boundary)
+        // e.g., "CPU|Provider" -> split before this char
+        const next_idx = i + 1
+        if next_idx < len(name) {
+          const next_ch = name[next_idx:next_idx + 1]
+          if next_ch == lowercase(next_ch) && next_ch != "_" && next_ch != "-" {
+            // This uppercase starts a new word after an acronym: "HTM|L|Parser" -> split before ch
+            tokens = tokens + [lowercase(current)]
+            current = ch
+          } else {
+            current = current + ch
+          }
+        } else {
+          current = current + ch
+        }
+      }
+    } else {
+      current = current + ch
+    }
+    i = i + 1
+  }
+  if current {
+    tokens = tokens + [lowercase(current)]
+  }
+  return tokens
+}
+
+/** Compute token-level Jaccard similarity (0-100). */
+pub fn token_jaccard(tokens_a: list, tokens_b: list) -> int {
+  if len(tokens_a) == 0 || len(tokens_b) == 0 {
+    return 0
+  }
+  let shared: int = 0
+  let used_indices: list = []
+  for ta in tokens_a {
+    let j: int = 0
+    while j < len(tokens_b) {
+      if !used_indices.contains(j) && tokens_b[j] == ta {
+        shared = shared + 1
+        used_indices = used_indices + [j]
+        break
+      }
+      j = j + 1
+    }
+  }
+  const union_size = len(tokens_a) + len(tokens_b) - shared
+  if union_size == 0 {
+    return 0
+  }
+  return shared * 100 / union_size
+}
+
+/** Check if two identifiers share a trailing "role" token (e.g., Provider, Manager, Service). */
+pub fn role_suffix_match(tokens_a: list, tokens_b: list) -> bool {
+  if len(tokens_a) == 0 || len(tokens_b) == 0 {
+    return false
+  }
+  return tokens_a[len(tokens_a) - 1] == tokens_b[len(tokens_b) - 1]
+}
+
+/** Check if two identifiers share a leading "domain" token (e.g., Battery, Metric). */
+pub fn domain_prefix_match(tokens_a: list, tokens_b: list) -> bool {
+  if len(tokens_a) == 0 || len(tokens_b) == 0 {
+    return false
+  }
+  return tokens_a[0] == tokens_b[0]
+}
+
+/** Extract the directory component from a file path. */
+pub fn parent_dir(path: string) -> string {
+  const idx = path.last_index_of("/")
+  if idx >= 0 {
+    return path[0:idx]
+  }
+  return ""
+}
+
+/**
+ * Hybrid missing-symbol suggestion scorer combining token Jaccard, role suffix, scope proximity, and kind.
+ */
+pub fn not_found_suggestion_score(
+  query_lower: string,
+  sym: dict,
+  scope_file: string,
+  scope_folder: string,
+  query_tokens: list,
+) -> int {
+  const name = sym?.name ?? ""
+  const name_lower = lowercase(name)
+  const {kind = "", file_path = ""} = sym ?? {}
+  guard name_lower else {
+    return 0
+  }
+  // Filter to structurally relevant symbol kinds. NOTE this set is NOT
+  // `kind_group(kind) in {type, callable}`: it includes `typealias` but
+  // excludes the bare `type` kind, so folding it onto kind_group would change
+  // which symbols pass the filter and is not byte-identical.
+  if !(kind == "class" || kind == "struct" || kind == "enum" || kind == "protocol"
+    || kind
+      == "interface"
+    || kind == "function"
+    || kind == "method"
+    || kind == "typealias") {
+    return 0
+  }
+  const name_tokens = split_identifier_tokens(name)
+  // 1. Token Jaccard (0-100, strongest signal)
+  const jaccard = token_jaccard(query_tokens, name_tokens)
+  if jaccard == 0 {
+    // No shared tokens at all — not a useful suggestion
+    return 0
+  }
+  // 2. Role suffix match (0-30): shared trailing token like "Provider", "Service", "Manager"
+  let role_score: int = 0
+  if role_suffix_match(query_tokens, name_tokens) {
+    role_score = 30
+  } else if domain_prefix_match(query_tokens, name_tokens) {
+    role_score = 15
+  }
+  // 3. Scope proximity (0-20)
+  let scope_score: int = 0
+  if scope_file && file_path == scope_file {
+    scope_score = 20
+  } else if scope_folder && file_path.starts_with(scope_folder) {
+    scope_score = 15
+  } else {
+    // Sibling directory bonus: same parent
+    let query_dir: string = ""
+    if scope_folder {
+      query_dir = scope_folder
+    } else if scope_file {
+      query_dir = parent_dir(scope_file)
+    }
+    if query_dir {
+      const sym_dir = parent_dir(file_path)
+      const query_parent = parent_dir(query_dir)
+      if query_parent && sym_dir.starts_with(query_parent) {
+        scope_score = 10
+      }
+    }
+  }
+  // 4. Kind compatibility (0-15)
+  let kind_score: int = 0
+  // Infer query's likely kind from token count (multi-token = likely type)
+  const query_kind_group = "type"
+  if kind_group(kind) == query_kind_group {
+    kind_score = 15
+  }
+  // Combine: token Jaccard is dominant
+  return jaccard + role_score + scope_score + kind_score
+}
+
+/**
+ * Serve line-range content when a `look({ file })` outline request lands on a
+ * language with no tree-sitter outline support (Go, plain text, config, …).
+ *
+ * Without this, the first read of every such file returned a redirect error
+ * ("No symbol outline … use intent: read") that weak models had to spend a
+ * full turn acting on — a fixed per-file wasted-turn tax on Go and any
+ * non-outline language. We reuse the existing read path (project-root-relative
+ * code index with an on-disk fallback) and cap the window so the response stays
+ * cheap; the model can always request more lines with intent: "read".
+ *
+ * `offset`/`limit` are honored when the caller supplied them. A bare
+ * `look({ file })` with no window still serves the head and emits the
+ * "use intent: read offset: N" hint. A `look({ file, offset: 121, limit: 120 })`
+ * with NO explicit intent previously stayed on this outline path and had its
+ * offset silently dropped — it got the head FOREVER, the exact pagination trap
+ * that sent or-qwen3.6 into a 33-turn read-loop on rust-test. We now route that
+ * obvious read intent to the requested window instead.
+ */
+fn look_outline_fallthrough_read(
+  harness: Harness,
+  file: string,
+  offset: int?,
+  limit: int?,
+) -> string {
+  const head_lines = 120
+  // Honor an explicit window; otherwise serve the head. A negative/zero offset
+  // is normalized by the intent:read path (clamps to line 1).
+  const start = if offset != nil && (offset ?? 1) >= 1 {
+    offset ?? 1
+  } else {
+    1
+  }
+  const window = if limit != nil && (limit ?? 0) > 0 {
+    limit ?? head_lines
+  } else {
+    head_lines
+  }
+  const body = agent_look(harness, {file: file, intent: "read", offset: start, limit: window})
+  guard body && !body.starts_with("Error:") else {
+    // Read path itself failed (missing/unreadable). Fall back to the original
+    // redirect so the model still gets an actionable next step.
+    return harness.fs.render_prompt("prompts/look/no-outline.harn.prompt", {file: file})
+  }
+  const line_count = len(body.split("\n"))
+  let note: string =
+    "${file} has no symbol outline (the language has no tree-sitter outline support); showing lines ${start}-${start + line_count - 1} instead."
+  if line_count >= window {
+    note = "${note} Use look({ file: \"${file}\", intent: \"read\", offset: ${start + line_count}, limit: ${window} }) for more."
+  }
+  return "${note}\n\n${body}"
+}
+
+/**
+ * Read a file's full text. `host_read_text` itself anchors relative paths to
+ * the project root (matching the fingerprint's resolution), so the served
+ * bytes and the dedup fingerprint agree.
+ */
+fn look_full_file_text(harness: Harness, file: string) -> string {
+  guard file else {
+    return ""
+  }
+  return host_read_text(harness, file) ?? ""
+}
+
+/**
+ * Full numbered content for a SMALL file, or "" when the file is missing,
+ * empty, or over the threshold. Serving content directly on the first bare
+ * look removes the outline→read fetch dance small files paid per #2115.
+ */
+fn look_small_file_content(harness: Harness, file: string, options: dict = {}) -> string {
+  const text = look_full_file_text(harness, file)
+  guard text else {
+    return ""
+  }
+  if !look_bare_read_serves_content(text, options) {
+    return ""
+  }
+  const line_count = len(text.split("\n"))
+  return "${file} (${to_string(line_count)} lines — full content):\n${look_number_lines(text, 1)}"
+}
+
+/**
+ * Full numbered content served as a one-step detail escalation: the model
+ * re-issued a read whose prior result was outline-only, which is it telling
+ * us the outline was not enough. Returns "" when the file cannot be read
+ * (the caller falls through to the normal dispatch).
+ */
+fn look_escalated_content(harness: Harness, file: string) -> string {
+  const text = look_full_file_text(harness, file)
+  guard text else {
+    return ""
+  }
+  const line_count = len(text.split("\n"))
+  return "Your previous look at ${file} returned only the outline (structure, not source). Serving the full content now (${to_string(line_count)} lines):\n${look_number_lines(text, 1)}"
+}
+
+fn look_scalar_param_error(
+  name: string,
+  aliases: list,
+  role: string,
+  actual: string,
+  example: string,
+) -> string {
+  return "Error: look parameter `${name}` must be ${role}; got ${actual}. Accepted aliases: ${join(aliases, ", ")}. Pass plain text, e.g. ${example}."
+}
+
+/**
+ * Read one scalar look parameter group safely.
+ *
+ * Public tool calls arrive as untyped JSON. The old `(a ?? b ?? \"\").trim()`
+ * shape crashed on dict/list values before the tool could return repair
+ * feedback. Keep scalar forgiveness (numbers/bools stringify) but reject
+ * structured values with a typed, actionable tool error.
+ */
+fn look_scalar_param(params: dict, aliases: list, role: string, example: string) -> dict {
+  for name in aliases {
+    const value = params[name]
+    if value == nil {
+      continue
+    }
+    const actual = type_of(value)
+    if actual == "dict" || actual == "list" {
+      return {
+        ok: false,
+        value: "",
+        error: look_scalar_param_error(to_string(name), aliases, role, actual, example),
+      }
+    }
+    return {ok: true, value: to_string(value ?? "").trim(), error: ""}
+  }
+  return {ok: true, value: "", error: ""}
+}
+
+/**
+ * Dispatch for the `look` tool: resolve a query to source ranges, outlines, or
+ * diagnostics with grounded results. Thin wrapper around `look_dispatch` that
+ * owns the redundant-read dedup seam: a byte-identical content read (outline /
+ * read / full_text) of an unmodified file, repeated within the recency window,
+ * either points back (the prior result carried the content) or escalates to
+ * full content (the prior result was outline-only — refusing here asserted a
+ * false "already in the conversation" and fed degenerate re-read loops, #2115).
+ * Skipped for dynamic intents (changes/hot/diagnostics) and query-only symbol
+ * searches.
+ */
+fn normalized_look_params(params: dict) -> dict {
+  let next = params ?? {}
+  const line_start = to_int(next?.line_start ?? next?.start_line ?? next?.start) ?? 0
+  const line_end = to_int(next?.line_end ?? next?.end_line ?? next?.end) ?? 0
+  if line_start > 0 && line_end > 0 && line_end < line_start {
+    next = next
+      + {
+        _range_error:
+          "Error: invalid look read range: end line ${to_string(line_end)} is before start line ${to_string(line_start)}. Use line_start <= line_end, or omit line_end to read from line ${to_string(line_start)} with the default bounded window.",
+      }
+  }
+  if line_start > 0 && next?.offset == nil {
+    next = next + {offset: line_start}
+  }
+  if line_start > 0 && line_end >= line_start && next?.limit == nil {
+    next = next + {limit: line_end - line_start + 1}
+  } else if line_start <= 0 && line_end > 0 && next?.offset == nil && next?.limit == nil {
+    next = next + {offset: 1, limit: line_end}
+  }
+  const has_file = to_string(next?.file ?? next?.path ?? "").trim() != ""
+  const has_query = to_string(next?.query ?? next?.pattern ?? next?.word ?? "").trim() != ""
+  const intent = to_string(next?.intent ?? "").trim()
+  if has_file && !has_query && intent == "full_text" {
+    next = next + {intent: "read"}
+  } else if has_file && intent == "" && (next?.offset != nil || next?.limit != nil) {
+    next = next + {intent: "read"}
+  }
+  return next
+}
+
+pub fn agent_look(harness: Harness, params: dict) -> string {
+  return agent_look_with_options(harness, params, {})
+}
+
+/**
+ * Execute look under a resolved context profile. Tool registration captures the
+ * profile for a turn, so whole-file thresholds stay aligned with the prompt
+ * budget instead of relying on a model-name special case in the read handler.
+ */
+fn agent_look_with_options_text(harness: Harness, params: dict, options: dict = {}) -> string {
+  const normalized_params = normalized_look_params(params ?? {})
+  const query_param = look_scalar_param(
+    normalized_params,
+    ["query", "pattern", "word"],
+    "a string or scalar search query",
+    "look({ query: \"SymbolName\" })",
+  )
+  if !(query_param?.ok ?? false) {
+    throw tool_handler_rejection(
+      to_string(query_param?.error ?? "Error: invalid look query parameter"),
+      "schema_validation",
+    )
+  }
+  const raw_query = to_string(query_param?.value ?? "")
+  const query = if raw_query.starts_with("file://") || raw_query.contains("/")
+    || raw_query.contains("\\") {
+    look_workspace_relative_path(harness, raw_query)
+  } else {
+    raw_query
+  }
+  const path_param = look_scalar_param(
+    normalized_params,
+    ["path"],
+    "a string or scalar workspace path",
+    "look({ path: \"src/main.swift\", intent: \"read\" })",
+  )
+  if !(path_param?.ok ?? false) {
+    throw tool_handler_rejection(
+      to_string(path_param?.error ?? "Error: invalid look path parameter"),
+      "schema_validation",
+    )
+  }
+  const file_param = look_scalar_param(
+    normalized_params,
+    ["file"],
+    "a string or scalar workspace path",
+    "look({ file: \"src/main.swift\", intent: \"read\" })",
+  )
+  if !(file_param?.ok ?? false) {
+    throw tool_handler_rejection(
+      to_string(file_param?.error ?? "Error: invalid look file parameter"),
+      "schema_validation",
+    )
+  }
+  const path_alias = to_string(path_param?.value ?? "")
+  const raw_file = to_string(file_param?.value ?? "")
+  const selected_file = if raw_file {
+    raw_file
+  } else {
+    path_alias
+  }
+  const file = look_workspace_relative_path(harness, selected_file)
+  const range_error = to_string(normalized_params?._range_error ?? "")
+  if range_error {
+    throw tool_handler_rejection(range_error, "schema_validation")
+  }
+  const folder_param = look_scalar_param(
+    normalized_params,
+    ["folder"],
+    "a string or scalar workspace folder",
+    "look({ folder: \"Sources\", intent: \"read\" })",
+  )
+  if !(folder_param?.ok ?? false) {
+    throw tool_handler_rejection(
+      to_string(folder_param?.error ?? "Error: invalid look folder parameter"),
+      "schema_validation",
+    )
+  }
+  const intent_param = look_scalar_param(
+    normalized_params,
+    ["intent"],
+    "a string intent",
+    "look({ file: \"src/main.swift\", intent: \"read\" })",
+  )
+  if !(intent_param?.ok ?? false) {
+    throw tool_handler_rejection(
+      to_string(intent_param?.error ?? "Error: invalid look intent parameter"),
+      "schema_validation",
+    )
+  }
+  const folder = look_workspace_relative_path(harness, to_string(folder_param?.value ?? ""))
+  const intent = to_string(intent_param?.value ?? "")
+  let dedup_key: string = ""
+  if file != "" && (intent == "" || intent == "read" || intent == "full_text") {
+    // Collapse only result-equivalent full-content verbs into one ``content``
+    // bucket. Query-bearing full_text is NOT equivalent to the default
+    // file+query symbol-detail lookup: it extracts exact source, while the
+    // default query path returns index/LSP detail. Keep those buckets distinct
+    // so the dedup pointer never suppresses a real source escalation.
+    const dedup_intent = if intent == "full_text" && query {
+      "symbol_source"
+    } else if intent == "" && query {
+      "symbol_detail"
+    } else {
+      "content"
+    }
+    dedup_key = "${dedup_intent}|${file}|${query}|${to_string(normalized_params?.offset ?? 0)}|${to_string(normalized_params?.limit ?? 0)}"
+    const decision = look_dedup_decision(
+      harness,
+      file,
+      dedup_key,
+      to_string(options?.conversation_id ?? ""),
+    )
+    const action = decision.action
+    if action == "pointer" {
+      return decision.message
+    }
+    if action == "escalate" {
+      // The prior result for this exact call was outline-only — the repeat is
+      // the model asking for more detail. Serve the full content this time.
+      // (Unreadable/missing file: fall through and let the dispatch re-report.)
+      const escalated = look_escalated_content(harness, file)
+      if escalated != "" {
+        look_note_served_detail(
+          pick(harness, ["agent", "runtime"]),
+          dedup_key,
+          "content",
+          to_string(options?.conversation_id ?? ""),
+        )
+        return escalated
+      }
+    }
+  }
+  const result = look_dispatch(harness, normalized_params, query, file, folder, intent, options)
+  if dedup_key != "" {
+    look_note_served_detail(
+      pick(harness, ["agent", "runtime"]),
+      dedup_key,
+      look_served_detail(result),
+      to_string(options?.conversation_id ?? ""),
+    )
+  }
+  return result
+}
+
+pub fn agent_look_with_options_result(
+  harness: Harness,
+  params: dict,
+  options: dict = {},
+) -> ToolHandlerDispatchResult {
+  return tool_handler_attempt({ -> agent_look_with_options_text(harness, params, options) })
+}
+
+pub fn agent_look_with_options(harness: Harness, params: dict, options: dict = {}) -> string {
+  return agent_look_with_options_result(harness, params, options).text
+}
+
+@complexity(allow)
+/** The intent/shape dispatch behind `agent_look` (dedup handled by the wrapper). */
+fn look_dispatch(
+  harness: Harness,
+  params: dict,
+  query: string,
+  file: string,
+  folder: string,
+  intent: string,
+  options: dict = {},
+) -> string {
+  // --- Intent: changes (workspace-wide, no path required) ---
+  if intent == "changes" {
+    return index_changes(pick(harness, ["env", "code_index"]), params?.since, params?.limit)
+  }
+  // --- Intent: hot (workspace-wide, no path required) ---
+  if intent == "hot" {
+    return index_hot(pick(harness, ["env", "code_index"]), params?.limit)
+  }
+  // --- Intent: search (text grep compatibility) ---
+  if intent == "search" {
+    guard query else {
+      throw tool_handler_rejection(
+        "Error: look({ intent: \"search\" }) requires `query`. For project text search, call search({ query: \"...\" }); for raw file text, call look({ file: \"${file}\", intent: \"read\" }).",
+        "schema_validation",
+      )
+    }
+    const text_matches = look_text_matches(harness, query, file, folder)
+    if text_matches {
+      return "Text matches for \"${query}\":\n${text_matches}\n\nNote: `search({ query: \"${query}\" })` is the direct project text-search tool when it is listed in Selected tools."
+    }
+    const scope = if file {
+      " in ${file}"
+    } else if folder {
+      " under ${folder}"
+    } else {
+      ""
+    }
+    return harness.fs.render_prompt(
+      "prompts/look/no-text-matches.harn.prompt",
+      {query: query, scope: scope, file: file},
+    )
+  }
+  // --- Intent: read (raw line-range read) ---
+  if intent == "read" {
+    if file == "" && folder != "" {
+      return render_folder_overview(harness, folder, options)
+    }
+    guard file else {
+      throw tool_handler_rejection(
+        "Error: look({ intent: \"read\" }) requires `file` (or alias `path`); pass `folder` to list a directory.",
+        "schema_validation",
+      )
+    }
+    // A directory passed via `file:` with intent:read returned an EMPTY string
+    // (host_codeindex_read_range/host_read_text both yield nothing for a dir),
+    // sending weak models into a degenerate retry loop until they abandon lookup
+    // and write blind. List its contents instead — same guard the sibling
+    // outline branch uses for `look({ file: <dir> })`. This also hardens the
+    // outline fallthrough, which routes back through intent:read.
+    if host_is_dir(harness, file) {
+      return render_folder_overview(harness, file, options)
+    }
+    // Line numbers are 1-based. A model passing offset:0 (0-based mental model)
+    // or a negative offset must not defeat the index — clamp to line 1.
+    const start_raw = params?.offset
+    const start = if start_raw == nil || (start_raw ?? 1) < 1 {
+      1
+    } else {
+      start_raw
+    }
+    const raw_limit = params?.limit
+    const requested_limit = if raw_limit != nil {
+      to_int(raw_limit) ?? 0
+    } else {
+      0
+    }
+    // A bare intent:read used to request the whole file. Bound it by default so
+    // large files page like explicit windows, while files <= this window still
+    // return fully and therefore carry no false continuation hint. Non-positive
+    // explicit limits take the same default instead of producing a silent empty
+    // result from an inverted range.
+    const effective_limit = if raw_limit != nil && requested_limit > 0 {
+      requested_limit
+    } else {
+      LOOK_DEFAULT_READ_LIMIT
+    }
+    const start_val = start ?? 1
+    const end_val: int? = start_val + effective_limit - 1
+    // Changed files bypass the lagging index; unchanged reads retain the fast indexed range.
+    const file_changed = look_file_changed(file)
+    const payload = if file_changed {
+      nil
+    } else {
+      host_codeindex_read_range(harness.code_index, file, start, end_val)
+    }
+    if payload == nil {
+      // The code index is project-root-relative, but harness.fs reads are
+      // cwd-relative and cwd is not guaranteed to equal the project root —
+      // resolve to an absolute path so a real on-disk file is never reported
+      // as "missing" just because the index lagged or the cwd differs.
+      const root = host_project_root(harness)
+      const abs = if file.starts_with("/") {
+        file
+      } else if root {
+        "${root}/${file}"
+      } else {
+        file
+      }
+      // `look_full_text_live` reads fresh from disk (bypassing the memoized read
+      // cache) when the file changed this session, so both the served slice and
+      // the past-EOF line count below reflect the LIVE file, never stale bytes.
+      const full_text = look_full_text_live(harness, file, abs, file_changed)
+      if full_text {
+        const slice = read_lines_from_text(full_text, start, end_val)
+        if slice == "" {
+          // Non-empty file but the requested start is past the last line —
+          // a silent empty result sends cheap models into a retry loop.
+          // Return an actionable diagnostic instead.
+          const file_line_count = len(full_text.split("\n"))
+          const requested_start = start ?? 1
+          if requested_start > file_line_count {
+            throw tool_handler_rejection(
+              "Error: ${file} has ${to_string(file_line_count)} line(s); requested start ${to_string(requested_start)} is past EOF — use offset 1..${to_string(file_line_count)} or look({ file: \"${file}\", intent: \"read\", offset: 1, limit: 120 }).",
+              "schema_validation",
+            )
+          }
+        }
+        return look_number_lines_with_window_note(
+          slice,
+          start ?? 1,
+          effective_limit,
+          file,
+          content_line_count(full_text),
+        )
+      }
+      if !host_file_exists(harness, abs) {
+        throw host_unreadable_path_rejection(harness.fs, root, abs, file)
+      }
+      // The file exists and is readable but has no content. Say so explicitly:
+      // "" reads as a silent no-op the model retries, the dir guard's own loop.
+      return "${file} is empty (0 bytes)."
+    }
+    const index_content = payload.content
+    if index_content == "" {
+      // The code index returned a non-nil payload but empty content — the start
+      // offset is likely past the file's last line. Read the full text to get
+      // the actual line count and return an actionable diagnostic rather than
+      // a silent empty result that triggers a retry loop.
+      const root = host_project_root(harness)
+      const abs = if file.starts_with("/") {
+        file
+      } else if root {
+        "${root}/${file}"
+      } else {
+        file
+      }
+      // Base the past-EOF line count on the LIVE file, never on possibly-stale
+      // bytes: a false past-EOF is exactly what sends a model into the re-read
+      // thrash loop. This branch is only reached for an UNCHANGED file (a changed
+      // file forced payload=nil above), so the fast cache is correct here; pass
+      // the known-false signal to skip a redundant change scan.
+      const full_text = look_full_text_live(harness, file, abs, file_changed)
+      const file_line_count = if full_text {
+        len(full_text.split("\n"))
+      } else {
+        0
+      }
+      const requested_start = start ?? 1
+      if file_line_count > 0 && requested_start > file_line_count {
+        throw tool_handler_rejection(
+          "Error: ${file} has ${to_string(file_line_count)} line(s); requested start ${to_string(requested_start)} is past EOF — use offset 1..${to_string(file_line_count)} or look({ file: \"${file}\", intent: \"read\", offset: 1, limit: 120 }).",
+          "schema_validation",
+        )
+      }
+    }
+    // Resolve the file's true line count ONLY when the served window filled the
+    // effective limit (the only case that could carry a continuation) — so the
+    // precise "more remains" check never points the model past EOF, while the
+    // common short-window / no-more case pays no extra read.
+    const served_count = len(index_content.split("\n"))
+    const total_lines = if served_count >= effective_limit {
+      const total_root = host_project_root(harness)
+      const total_abs = if file.starts_with("/") {
+        file
+      } else if total_root {
+        "${total_root}/${file}"
+      } else {
+        file
+      }
+      const total_text = host_read_text(harness, total_abs) ?? ""
+      if total_text {
+        content_line_count(total_text)
+      } else {
+        0
+      }
+    } else {
+      0
+    }
+    return look_number_lines_with_window_note(
+      index_content,
+      start ?? 1,
+      effective_limit,
+      file,
+      total_lines,
+    )
+  }
+  // --- Intent: diagnostics (LSP errors/warnings for a file) ---
+  if intent == "diagnostics" {
+    guard file else {
+      throw tool_handler_rejection(
+        "Error: look({ intent: \"diagnostics\" }) requires `file` (or alias `path`).",
+        "schema_validation",
+      )
+    }
+    return format_diagnostics(file)
+  }
+  // --- Intent: callers (reverse dependency graph — who imports this file) ---
+  if intent == "callers" {
+    guard file else {
+      throw tool_handler_rejection(
+        "Error: look({ intent: \"callers\" }) requires `file` (or alias `path`).",
+        "schema_validation",
+      )
+    }
+    return format_callers(
+      pick(harness, ["env", "code_index"]),
+      file,
+      params?.direction,
+      params?.limit,
+    )
+  }
+  // Reject unknown explicit intents so models get a clear error rather than
+  // silent fallthrough to outline/search mode.
+  if intent && intent != "outline" && intent != "full_text" && intent != "type"
+    && intent
+      != "definition"
+    && intent != "search"
+    && intent != "references" {
+    throw tool_handler_rejection(
+      "Error: unknown intent '${intent}'. Valid intents: outline, full_text, search, read, diagnostics, changes, hot, callers, type, definition, references.",
+      "schema_validation",
+    )
+  }
+  // Validate: at least one parameter required for the remaining intents
+  if !query && !file && !folder {
+    throw tool_handler_rejection(
+      "Usage: look({ file: \"path/to/file.go\" }) for an outline, look({ query: <real symbol/class/function name> }) for a symbol search, look({ file, query, intent: \"full_text\" }) for a symbol's source, look({ file, intent: \"read\", offset, limit }) for a raw line range, look({ file, intent: \"diagnostics\" }) for LSP errors, look({ intent: \"changes\" }) for recent edits, or look({ intent: \"hot\" }) for recently-touched files.",
+      "schema_validation",
+    )
+  }
+  if intent == "full_text" && file && !query {
+    throw tool_handler_rejection(
+      "Error: look({ intent: \"full_text\" }) requires both `file` and `query` because it returns one symbol's exact source, not a whole file. To read raw file text instead, call look({ file: \"${file}\", intent: \"read\", offset: 1, limit: 120 }) or look({ file: \"${file}\" }). To search text, call search({ query: \"...\", path: \"${file}\" }) when `search` is listed, or look({ file: \"${file}\", intent: \"search\", query: \"...\" }).",
+      "schema_validation",
+    )
+  }
+  // If query looks like a file path, redirect to file mode
+  if query && !file && (query.contains("/") || query.contains(".")) {
+    if host_file_exists(harness, query) {
+      // Pass the intent through unchanged: a bare file-shaped query stays a
+      // bare look, so the small-file content-on-first-look path (#2115) and
+      // the dedup seam apply exactly as if the model had passed `file:`.
+      return agent_look_with_options_text(harness, {file: query, intent: intent}, options)
+    }
+  }
+  // --- Intent: full_text (extract a single symbol's complete source) ---
+  if intent == "full_text" && file && query {
+    const result = host_ast_extract_symbol(harness, file, query)
+    if result.found {
+      const text = result.text
+      const start = result.start_line
+      const end_line = result.end_line
+      // `enumerate()` yields {index, value} dicts — the old `pair[0]`/`pair[1]`
+      // indexing returned nil and threw "Cannot add int and nil" on every match.
+      // Use the canonical gutter helper so this shares edit's coordinate frame.
+      const numbered = render_numbered_lines(text.split("\n"), start)
+      return "## ${query} (${file}, lines ${start}-${end_line})\n${numbered}"
+    }
+    return "Symbol '${query}' not found in ${file}. Use look({ file: \"${file}\" }) to see available symbols."
+  }
+  // --- Intent: outline (file given, no query) ---
+  if file && !query {
+    // A directory passed via `file:` (the natural thing for a model to do)
+    // should list its contents, not dead-end. Route it to the folder overview
+    // so the model gets real discovery instead of re-issuing the same call.
+    if host_is_dir(harness, file) {
+      return render_folder_overview(harness, file, options)
+    }
+    // Content-on-first-look (#2115): a bare look({ file }) — no intent, no
+    // window args — on a small file serves the full source immediately. The
+    // outline skeleton for a ≤200-line file just forces a second fetch (45% of
+    // look results were outlines; 148 files needed a second/third fetch in the
+    // corpus). An explicit intent: "outline" still returns the outline, and
+    // explicit offset/limit keeps the existing paginated behavior.
+    if intent == "" && params?.offset == nil && params?.limit == nil {
+      const small = look_small_file_content(harness, file, options)
+      if small != "" {
+        return small
+      }
+    }
+    const outline_data = host_get_file_outline(harness, file)
+    if len(outline_data) == 0 {
+      if !host_file_exists(harness, file) {
+        return "Path '${file}' does not exist."
+      }
+      // The language has no tree-sitter outline (Go, plain text, config, …).
+      // Auto-fall-through to a read instead of returning a redirect the model
+      // must burn a whole turn to act on. Same empty-outline signal the redirect
+      // used; we just serve content immediately. Honor an offset/limit the
+      // caller passed alongside `file:` (no explicit intent) so paginating a
+      // no-outline file isn't trapped on the head forever.
+      return look_outline_fallthrough_read(harness, file, params?.offset, params?.limit)
+    }
+    return "${format_outline(file, outline_data)}\n\n${outline_escalation_hint(harness, file)}"
+  }
+  // --- Intent: folder overview ---
+  if folder && !query && !file {
+    return render_folder_overview(harness, folder, options)
+  }
+  // --- Symbol query (with optional file/folder scoping) ---
+  return look_symbol_query_dispatch(harness, file, folder, query, intent)
+}
+
+/** Render a directory overview: enrichment metadata when present, else a listing. */
+fn render_folder_overview(harness: Harness, folder: string, options: dict = {}) -> string {
+  // A file passed via `folder:` should show its outline, not be reported as a
+  // non-existent/empty directory (the inverse of the look({file:<dir>}) fix).
+  if host_file_exists(harness, folder) && !host_is_dir(harness, folder) {
+    // Same content-on-first-look rule as the look({ file }) path (#2115).
+    const small = look_small_file_content(harness, folder, options)
+    if small != "" {
+      return small
+    }
+    const outline_data = host_get_file_outline(harness, folder)
+    if len(outline_data) > 0 {
+      return "${format_outline(folder, outline_data)}\n\n${outline_escalation_hint(harness, folder)}"
+    }
+    // No outline for this language — serve head-of-file content instead of a
+    // redirect the model must burn a turn on (same fix as the look({file}) path).
+    return look_outline_fallthrough_read(harness, folder, nil, nil)
+  }
+  const facts = host_metadata_get(harness.project, folder, "facts") ?? {}
+  const types_data = host_metadata_get(harness.project, folder, "types") ?? {}
+  let lines: list = ["Directory: ${folder}"]
+  lines = lines + [""]
+  const defined_types = as_list(types_data?.definedTypes)
+  if len(defined_types) > 0 {
+    lines = lines + ["Defined types:"]
+    for type_name in defined_types {
+      lines = lines + ["  - ${to_string(type_name)}"]
+    }
+    lines = lines + [""]
+  }
+  const sigs = as_list(facts?.functionSignatures)
+  if len(sigs) > 0 {
+    lines = lines + ["Function signatures:"]
+    let sig_count: int = 0
+    for sig in sigs {
+      if sig_count >= 20 {
+        lines = lines + ["  ... (${len(sigs) - 20} more)"]
+        break
+      }
+      lines = lines + ["  - ${to_string(sig)}"]
+      sig_count = sig_count + 1
+    }
+    lines = lines + [""]
+  }
+  if len(defined_types) == 0 && len(sigs) == 0 {
+    // Fallback: list directory files and show their outlines when no
+    // enrichment metadata exists. This gives the model enough structural
+    // information to decide which file to read or edit.
+    const entries = host_list_entries(harness, folder)
+    let file_count: int = 0
+    for entry in entries {
+      const name = entry.name
+      if !name || name.starts_with(".") {
+        continue
+      }
+      const entry_path = "${folder}/${name}"
+      const outline = host_get_file_outline(harness, entry_path)
+      if outline && (outline.count ?? 0) > 0 {
+        lines = lines + ["${name}:"]
+        let sym_count: int = 0
+        for sym in outline {
+          if sym_count >= 10 {
+            lines = lines + ["  ... (${(outline.count ?? 0) - 10} more)"]
+            break
+          }
+          const sym_name = sym.name
+          const sig = sym.signature
+          // Preserve the original's "emit nothing when BOTH sig and name are
+          // empty" guard; render_symbol_line owns the sig-vs-name line shape.
+          if sig || sym_name {
+            lines = lines
+              + [
+                render_symbol_line(
+                  pick(sym, ["name", "kind", "line", "end_line", "signature"]),
+                  "compact_kind",
+                ),
+              ]
+          }
+          sym_count = sym_count + 1
+        }
+        lines = lines + [""]
+      } else {
+        lines = lines + [name]
+      }
+      file_count = file_count + 1
+      if file_count >= 15 {
+        lines = lines + ["... (${len(entries) - 15} more entries)"]
+        break
+      }
+    }
+    if file_count == 0 {
+      lines = lines + ["Directory is empty or does not exist."]
+    }
+  }
+  return join(lines, "\n")
+}
+
+/** Resolve a symbol query against the project index, with optional file/folder scoping. */
+fn look_symbol_query_dispatch(
+  harness: Harness,
+  file: string,
+  folder: string,
+  query: string,
+  intent: string,
+) -> string {
+  const query_lower = lowercase(query)
+  // Best-effort: the project symbol index is optional enrichment for symbol
+  // queries. A narrowed sub-agent worker policy without the `project`
+  // capability makes this THROW (not return nil), and `??` only catches nil —
+  // so degrade to [] rather than hard-fail the read tool for a child.
+  const symbols = try {
+    host_call("project.symbol_index", {}) ?? []
+  } catch {
+    []
+  }
+  // Tier 0: Score all symbols
+  let scored: list<ScoredLookResult> = []
+  for sym in symbols {
+    const score = score_symbol(query_lower, sym, file, folder)
+    if score > 0 {
+      scored = scored
+        + [
+          ScoredLookResult {
+            name: to_string(sym?.name ?? ""),
+            kind: to_string(sym?.kind ?? ""),
+            file_path: to_string(sym?.file_path ?? ""),
+            line: to_int(sym?.line) ?? 0,
+            signature: to_string(sym?.signature ?? ""),
+            container: to_string(sym?.container ?? ""),
+            importance: to_float(sym?.importance) ?? 0.0,
+            ref_count: to_int(sym?.ref_count) ?? 0,
+            score: score,
+          },
+        ]
+    }
+  }
+  const ranked = sort_scored(scored)
+  // Cap results
+  const top_results = if len(ranked) > 10 {
+    ranked[0:10]
+  } else {
+    ranked
+  }
+  // --- No matches: suggestions ---
+  if len(top_results) == 0 {
+    return look_not_found(harness, query, query_lower, symbols, file, folder)
+  }
+  // --- Single strong match: show detail + optional LSP ---
+  if len(top_results) == 1
+    || ((top_results[0]?.score ?? 0) >= 90
+      && (len(top_results) < 2
+        || (top_results[1]?.score
+            ?? 0)
+          < 70)) {
+    const best = top_results[0]
+      ?? ScoredLookResult {
+        name: "",
+        kind: "",
+        file_path: "",
+        line: 0,
+        signature: "",
+        container: "",
+        importance: 0.0,
+        ref_count: 0,
+        score: 0,
+      }
+    // Warn when the caller scoped to a specific file but the best match
+    // came from somewhere else — otherwise the model assumes the result
+    // satisfies the file: argument and burns turns reasoning from the
+    // wrong source. Observed in py-test 2026-04-14 transcript.
+    const best_file: string = best.file_path
+    const scope_mismatch: bool = file != "" && best_file != "" && best_file != file
+    let lsp_info: string = ""
+    // Try LSP hover for richer type info (tier 2)
+    if intent == "type" || intent == "definition" || intent == "" {
+      const hover_text = host_lsp_hover(best.file_path, max(best.line, 1), 1)
+      if hover_text {
+        lsp_info = hover_text
+      }
+    }
+    // References intent
+    if intent == "references" {
+      const locations = host_lsp_references(best.file_path, max(best.line, 1), 1)
+      if len(locations) > 0 {
+        let ref_lines: list = ["References to ${best.name} (${len(locations)} found):"]
+        ref_lines = ref_lines + [""]
+        for loc in locations {
+          ref_lines = ref_lines + ["  ${to_string(loc)}"]
+        }
+        return join(ref_lines, "\n")
+      }
+      const text_matches = look_text_matches(harness, query, file, folder)
+      if text_matches {
+        return "${format_detail(best, lsp_info)}\n\nText matches:\n${text_matches}"
+      }
+      return "${format_detail(best, lsp_info)}\n\n(No LSP references found and no text matches found.)"
+    }
+    const detail: string = format_detail(best, lsp_info)
+    if scope_mismatch {
+      return harness.fs.render_prompt(
+        "prompts/look/outside-file-scope.harn.prompt",
+        {query: query, file: file, detail: detail},
+      )
+    }
+    return detail
+  }
+  // --- Multiple matches: show ranked list ---
+  let lines: list = ["Found ${len(top_results)} matches for \"${query}\":"]
+  lines = lines + [""]
+  let idx: int = 1
+  for item in top_results {
+    lines = lines + [format_symbol_line(idx, item)]
+    idx = idx + 1
+  }
+  return join(lines, "\n")
+}
+
+@complexity(allow)
+/** Handle the "not found" case with suggestions, word-index fallback, and text matches. */
+pub fn look_not_found(
+  harness: Harness,
+  query: string,
+  query_lower: string,
+  symbols: list,
+  file: string,
+  folder: string,
+) -> string {
+  const query_tokens = split_identifier_tokens(query)
+  // Phase 1: fast lexical scoring
+  let suggestions: list<ScoredLookResult> = []
+  for sym in symbols {
+    const name = sym?.name ?? ""
+    const score = not_found_suggestion_score(query_lower, sym, file, folder, query_tokens)
+    if score > 0 {
+      let already: bool = false
+      for existing in suggestions {
+        if existing.name == name {
+          already = true
+        }
+      }
+      if !already {
+        suggestions = suggestions
+          + [
+            ScoredLookResult {
+              name: to_string(name),
+              kind: to_string(sym?.kind ?? ""),
+              file_path: to_string(sym?.file_path ?? ""),
+              line: 0,
+              signature: "",
+              container: "",
+              importance: 0.0,
+              ref_count: 0,
+              score: score,
+            },
+          ]
+      }
+    }
+  }
+  const ranked_suggestions = sort_scored(suggestions)
+  // Phase 2: embedding rerank on top ~10 candidates
+  const rerank_candidates = if len(ranked_suggestions) > 10 {
+    ranked_suggestions[0:10]
+  } else {
+    ranked_suggestions
+  }
+  // Build a description string for embedding: "kind name in dir"
+  const query_desc = query_lower
+  const reranked = rerank_candidates.map(
+    { sug ->
+      const sug_desc = "${sug.kind} ${lowercase(sug.name)} in ${parent_dir(sug.file_path)}"
+      const embed_score = try {
+        host_call("project.symbol_similarity", {a: query_desc, b: sug_desc}) ?? 0.0
+      } catch {
+        0.0
+      }
+      const embed_bonus = to_int(embed_score * 15)
+      const original_score = sug.score
+      ScoredLookResult {
+        name: sug.name,
+        kind: sug.kind,
+        file_path: sug.file_path,
+        line: sug.line,
+        signature: sug.signature,
+        container: sug.container,
+        importance: sug.importance,
+        ref_count: sug.ref_count,
+        score: original_score + embed_bonus,
+      }
+    },
+  )
+  const final_ranked = sort_scored(reranked)
+  let top_suggestions: list<ScoredLookResult> = []
+  let top_count: int = 0
+  for sug in final_ranked {
+    if top_count >= 5 {
+      break
+    }
+    top_suggestions = top_suggestions + [sug]
+    top_count = top_count + 1
+  }
+  // Also check directory metadata for types
+  let metadata_types: list = []
+  if folder {
+    const types_data = host_metadata_get(harness.project, folder, "types") ?? {}
+    metadata_types = as_list(types_data?.definedTypes)
+  }
+  // Look up text-level matches first so we can reshape the response based
+  // on what actually exists in the tree. When a query turns out to be a
+  // code fragment ("if existing is not None:") or an inexact spelling
+  // that still occurs verbatim in the source, leading with matches
+  // instead of the "evidence of non-existence" framing prevents the
+  // mixed-signal bug that drives weaker agents into unnecessary
+  // clarification or discovery loops.
+  const word_hits = index_word_hits(pick(harness, ["env", "code_index"]), query)
+  const text_matches = look_text_matches(harness, query, file, folder)
+  const has_text_evidence = len(word_hits) > 0 || text_matches != ""
+  const looks_like_code_fragment = query_is_code_fragment(query)
+  let lines: list = []
+  if looks_like_code_fragment && has_text_evidence {
+    // Code fragments never hit the symbol index; skip the "no symbol"
+    // framing entirely and present the matches as the primary answer.
+    lines = lines + ["Code fragment '${query}' — not an identifier. Leading with text matches:"]
+  } else if has_text_evidence {
+    lines = lines + ["No symbol '${query}' indexed, but the exact text appears in the workspace:"]
+  } else {
+    lines = lines + ["No symbol '${query}' found in the project index."]
+  }
+  if len(word_hits) > 0 {
+    lines = lines + [""]
+    lines = lines + ["Literal identifier occurrences:"]
+    let shown: int = 0
+    for hit in word_hits {
+      if shown >= 10 {
+        break
+      }
+      lines = lines + ["  ${hit?.path ?? ""}:${hit?.line ?? 0}"]
+      shown = shown + 1
+    }
+  }
+  if text_matches {
+    lines = lines + [""]
+    lines = lines + ["Text matches:"]
+    lines = lines + [text_matches]
+  }
+  if len(top_suggestions) > 0 {
+    lines = lines + [""]
+    lines = lines + ["Similar symbols:"]
+    for sug in top_suggestions {
+      lines = lines + ["  - ${sug.name} [${sug.kind}] ${sug.file_path}"]
+    }
+  }
+  if len(metadata_types) > 0 {
+    lines = lines + [""]
+    lines = lines + ["Types defined in ${folder}:"]
+    for type_name in metadata_types {
+      lines = lines + ["  - ${to_string(type_name)}"]
+    }
+  }
+  // Before the "do not fabricate" guardrail, consult the project's dependency /
+  // SDK roots. The symbol index is project-root scoped, so a real symbol that
+  // lives in an external dependency (an SDK header, a crate's registry source, a
+  // module-cache file) reads as "not found" here even though it DOES exist. If
+  // dep-root search surfaces it, convert the hallucination trap into a concrete
+  // "did you mean <real symbol> in <dep file>" pointer and SUPPRESS the
+  // fabricate guardrail — the symbol is real, just outside the workspace.
+  const dep_hint = if !looks_like_code_fragment {
+    dependency_root_symbol_hint(harness, query)
+  } else {
+    ""
+  }
+  if dep_hint {
+    lines = lines + [""]
+    lines = lines
+      + [
+        "Found `${query}` in a read-only dependency / SDK root (not in this workspace). Use it as-is — do NOT redefine it:",
+      ]
+    lines = lines + [dep_hint]
+    return join(lines, "\n")
+  }
+  // Only emit the "do not fabricate this symbol" guardrail when the
+  // query is plausibly an identifier AND no text evidence contradicts
+  // the claim. On code fragments or when the text clearly exists, the
+  // framing is misleading and unhelpful.
+  if !has_text_evidence && !looks_like_code_fragment {
+    lines = lines + [""]
+    lines = lines + ["This is evidence that `${query}` does not exist in the local codebase."]
+    lines = lines + ["A task merely naming `${query}` is NOT a request to create it."]
+    lines = lines
+      + [
+        "Do NOT create that symbol unless the task explicitly says to add, create, or define a new type or protocol.",
+      ]
+    if len(metadata_types) > 0 {
+      lines = lines
+        + ["Prefer adapting the implementation to one of the existing local types listed above."]
+    }
+  }
+  return join(lines, "\n")
+}
+
+// Best-effort embedding rerank: optional, and throws under a narrowed
+// worker policy lacking `project` — degrade to 0.0 instead of failing.
+// Embedding contributes up to 15 points (scaled from 0.0-1.0)
+/**
+ * Heuristic: does `query` look like a code fragment rather than a plain
+ * identifier? Used to route queries past the symbol-index scorer (which
+ * can never match them) and to suppress the "symbol not found" framing
+ * that would otherwise contradict the text matches returned below.
+ */
+fn query_is_code_fragment(query: string) -> bool {
+  const trimmed = query.trim()
+  if !trimmed {
+    return false
+  }
+  // Fragments contain operators, brackets, or punctuation that cannot
+  // appear in most languages' identifiers.
+  for needle in [":", "==", "!=", "<=", ">=", "->", "=>", "(", ")", "{", "}", "[", "]", "'", "\""] {
+    if trimmed.contains(needle) {
+      return true
+    }
+  }
+  // Whitespace-separated tokens where at least one is a control-flow or
+  // definition keyword are almost certainly fragments, not identifiers.
+  if trimmed.contains(" ") {
+    const tokens = trimmed.split(" ")
+    for raw in tokens {
+      const tok = raw.trim().lower()
+      for kw in [
+        "if",
+        "elif",
+        "else",
+        "for",
+        "while",
+        "def",
+        "fn",
+        "func",
+        "function",
+        "class",
+        "struct",
+        "let",
+        "var",
+        "const",
+        "return",
+        "import",
+        "from",
+      ] {
+        if tok == kw {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}

@@ -1,0 +1,10 @@
+Edit the following code from {{fileName}}.
+
+Instruction: {{instruction}}
+
+Code to edit:
+```
+{{selectedCode}}
+```
+
+Return ONLY the edited code, nothing else. No explanation, no markdown fences, no prefix/suffix. Just the raw edited code that should replace the selection.

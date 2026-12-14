@@ -1,0 +1,20 @@
+{
+  "legacyIdentities": {
+    "Sources/BurinCore/Resources/pipeline-tests/tests/test_edit_range.harn": "Sources/BurinCore/Resources/pipeline-tests/tests/test_edit_range.harn",
+    "Sources/BurinCore/Resources/pipeline-tests/tests/test_static_check_fallback.harn": "Sources/BurinCore/Resources/pipeline-tests/tests/test_static_check_fallback.harn",
+    "Sources/BurinCore/Resources/pipeline-tests/tests/test_tool_surface_integrity.harn": "Sources/BurinCore/Resources/pipeline-tests/tests/test_tool_surface_integrity.harn",
+    "Sources/BurinCore/Resources/pipeline-tests/tests/test_tracked_flag_reachability.harn": "Sources/BurinCore/Resources/pipeline-tests/tests/test_tracked_flag_reachability.harn",
+    "Sources/BurinCore/Resources/pipeline-tests/tests/test_workflow_runtime_completion.harn": "Sources/BurinCore/Resources/pipeline-tests/tests/test_workflow_runtime_completion.harn",
+    "Sources/BurinCore/Resources/pipeline-tests/tests/test_workflow_runtime_post_turn_callbacks.harn": "Sources/BurinCore/Resources/pipeline-tests/tests/test_workflow_runtime_post_turn_callbacks.harn",
+    "Sources/BurinCore/Resources/pipelines/lib/host/output.harn": "Sources/BurinCore/Resources/pipelines/lib/host/output.harn",
+    "Sources/BurinCore/Resources/pipelines/lib/lang/catalog.harn": "Sources/BurinCore/Resources/pipelines/lib/lang/catalog.harn",
+    "Sources/BurinCore/Resources/pipelines/lib/tools/edit-dispatch.harn": "Sources/BurinCore/Resources/pipelines/lib/tools/edit-dispatch.harn",
+    "Sources/BurinCore/Resources/pipelines/lib/tools/static-check-fallback.harn": "Sources/BurinCore/Resources/pipelines/lib/tools/static-check-fallback.harn",
+    "scripts/meter-stick.harn": "scripts/meter-stick.harn",
+    "scripts/run-eval.harn": "scripts/run-eval.harn",
+    "scripts/tests/test_eval_agreement_harn.harn": "scripts/tests/test_eval_agreement_harn.harn",
+    "scripts/tests/test_eval_catalog_harn.harn": "scripts/tests/test_eval_catalog_harn.harn"
+  },
+  "maxNewFileLines": 1500,
+  "schemaVersion": 3
+}

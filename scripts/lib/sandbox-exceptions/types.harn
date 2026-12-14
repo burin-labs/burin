@@ -1,0 +1,57 @@
+pub type SandboxInputClass = "none" | "flags" | "identifier" | "path"
+
+pub type SandboxEvidenceKind = "observed_failure" | "observed_hidden_input" | "source_contract"
+
+/** One reviewed exception to Harn's default run sandbox. */
+pub type SandboxException = {
+  script: string,
+  entrypoint: string,
+  requiredCapabilities: list<string>,
+  inputClass: SandboxInputClass,
+  boundary: string,
+  reason: string,
+  sandboxEvidence: string,
+  evidenceKind: SandboxEvidenceKind,
+}
+
+/**
+ * One reviewed Swift call site that launches Harn with the run sandbox off.
+ *
+ * A package script is named by its script name; a Swift call site has no such
+ * name, so it is identified by the source file that spells the flag and the
+ * declaration that owns the decision. Keeping both means a row cannot survive
+ * the code moving to a different function inside the same file.
+ */
+pub type SwiftSandboxException = {
+  site: string,
+  owner: string,
+  launches: list<{site: string, anchor: string}>,
+  requiredCapabilities: list<string>,
+  reason: string,
+  sandboxEvidence: string,
+  evidenceKind: SandboxEvidenceKind,
+}
+
+pub type SandboxExceptionViolation = {code: string, script: string?, message: string}
+
+pub type SandboxExceptionReport = {
+  schemaVersion: int,
+  ok: bool,
+  packageExceptionCount: int,
+  registryExceptionCount: int,
+  /**
+   * Swift sources read, call sites found, and rows reviewed, each counted
+   * separately and separately from the package numbers above.
+   *
+   * `swiftSourcesRead` exists because the Swift census answers its question by
+   * absence: no call site found reads exactly like every call site reviewed.
+   * A census that read zero files would therefore pass while proving nothing,
+   * so the caller asserts this count is non-zero and the gate fails when it is
+   * not. Folding these into the package counters would hide the same way: one
+   * column two mechanisms satisfy cannot fail.
+   */
+  swiftSourcesRead: int,
+  swiftExceptionCount: int,
+  swiftRegistryExceptionCount: int,
+  violations: list<SandboxExceptionViolation>,
+}

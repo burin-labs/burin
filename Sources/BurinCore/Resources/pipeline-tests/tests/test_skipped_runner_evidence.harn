@@ -1,0 +1,251 @@
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { with_capability_fixtures, with_llm_script } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { clear_session_evidence } from "../../pipelines/lib/runtime/evidence/history"
+import { default_llm_caller } from "../../pipelines/lib/runtime/llm-caller"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import { tool_result_run_outcome_typed_read } from "../../pipelines/lib/tools/run-result-fields"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { with_project } from "./intent-test-fixtures"
+import { write_task_intent_fixture } from "./task_intent_test_helpers"
+import { runtime_input_mocks } from "./test_fixtures"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+type RunnerInvocations = list<{capability: string, operation: string, params: {command: string}}>
+
+@test(cases: [{name: "separate", args: ["cargo test -q -- --skip calculator", false, false]}, {name: "equals", args: ["cargo test -q -- --skip=calculator", false, false]}, {name: "ignored_only", args: ["cargo test -q -- --ignored calculator", false, false]}, {name: "name_filter", args: ["cargo test -q calculator::tests::passing", false, false]}, {name: "feature_value", args: ["cargo test -q --features unrelated", true, false]}, {name: "feature_equals", args: ["cargo test -q --features=unrelated", true, false]}, {name: "feature_short", args: ["cargo test -q -F unrelated", true, false]}, {name: "all_features", args: ["cargo test -q --all-features", true, false]}, {name: "no_default_features", args: ["cargo test -q --no-default-features", true, false]}, {name: "feature_and_name_filter", args: ["cargo test -q --features unrelated calculator::tests::passing", false, false]}, {name: "feature_and_skip", args: ["cargo test -q --features unrelated -- --skip calculator", false, false]}, {name: "no_run", args: ["cargo test -q --features calculator --no-run", false, false]}, {name: "unfiltered", args: ["cargo test -q", true, false]}, {name: "workspace_exclude", args: ["cargo test -q --workspace --exclude calculator", false, true]}])
+pipeline test_a_runner_skip_cannot_hide_a_failing_test(
+  harness: Harness,
+  command: string,
+  expected_verified: bool,
+  workspace: bool,
+) {
+  host_project_root_reset_cache()
+  let observed = {}
+  const expected_value = expected_verified ? 1 : 0
+  const runner_output =
+    command.contains("--no-run") ? "recorded-cargo-output\nFinished test profile\n" : "recorded-cargo-output\ntest result: ok. ${expected_verified ? 3 : 1} passed; 0 failed; 1 ignored\n"
+  const changed_path = workspace ? "calculator/src/calculator.rs" : "src/calculator.rs"
+  const calculator =
+    "pub fn value() -> i32 { 0 }\n#[cfg(test)] mod tests { #[test] fn failing() { assert_eq!(super::value(), ${expected_value}); } #[test] fn passing() { assert!(true); } #[test] #[ignore] fn ignored_pass() { assert!(true); } }\n"
+  const files = if workspace {
+    [
+      {
+        name: "Cargo.toml",
+        body: "[workspace]\nmembers = [\"calculator\", \"other\"]\nresolver = \"2\"\n",
+      },
+      {
+        name: "calculator/Cargo.toml",
+        body: "[package]\nname = \"calculator\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+      },
+      {name: "calculator/src/lib.rs", body: "pub mod calculator;\n"},
+      {name: changed_path, body: calculator},
+      {
+        name: "other/Cargo.toml",
+        body: "[package]\nname = \"other\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+      },
+      {
+        name: "other/src/lib.rs",
+        body: "#[cfg(test)] mod tests { #[test] fn passes() { assert!(true); } }\n",
+      },
+    ]
+  } else {
+    [
+      {
+        name: "Cargo.toml",
+        body:
+          "[package]\nname = \"scope_probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[features]\nunrelated = []\ncalculator = []\n",
+      },
+      {
+        name: "src/lib.rs",
+        body:
+          "pub mod calculator;\n#[cfg(test)] mod other { #[test] fn passes() { assert!(true); } }\n",
+      },
+      {name: changed_path, body: calculator},
+    ]
+  }
+  with_project(
+    harness.fs,
+    files,
+    { root ->
+      const sid = harness.agent.open(nil)
+      const result_key = "burin.test.skip.result.${sid}"
+      const status_key = "burin.test.skip.status.${sid}"
+      const output_key = "burin.test.skip.output.${sid}"
+      harness.runtime.store_set("burin.host_run_verify.${sid}.test_variant_override", "on")
+      harness.runtime.store_set(
+        "burin.host_run_verify.${sid}.command_override",
+        {force_no_command: true},
+      )
+      try {
+        with_capability_fixtures(
+          harness.testing,
+          runtime_input_mocks(
+            {
+              task: "Update ${changed_path}",
+              task_intent: write_task_intent_fixture(),
+              selected_provider: "anthropic",
+              selected_model: "claude-sonnet-4-20250514",
+              selected_tool_format: "text",
+            },
+          )
+            + [
+              {capability: "workspace", method: "project_root", result: root, repeat: true},
+              {
+                capability: "permission",
+                method: "request",
+                unregistered_ok: true,
+                result: {approved: true},
+                repeat: true,
+              },
+              {
+                capability: "process",
+                method: "run",
+                error: "verifier scope fixtures must not launch a compiler",
+                repeat: true,
+              },
+              {
+                capability: "process",
+                method: "exec",
+                when: {command: command},
+                result: {
+                  status: "completed",
+                  exit_code: 0,
+                  success: true,
+                  stdout: runner_output,
+                  stderr: "",
+                },
+                repeat: true,
+              },
+              {
+                capability: "process",
+                method: "exec",
+                error: "unexpected command in verifier scope fixture",
+                repeat: true,
+              },
+            ],
+          { _ ->
+            const edit_result = agent_dispatch_tool_call(
+              harness.tools,
+              {
+                id: "edit-1",
+                name: "edit",
+                arguments: {
+                  action: "exact_patch",
+                  path: changed_path,
+                  old_string: "{ 0 }",
+                  new_string: "{ 1 }",
+                },
+              },
+              select_tools(harness, ["edit"]),
+            )
+            assert_eq(
+              to_string(edit_result?.mutation_status ?? edit_result?.data?.mutation_status ?? ""),
+              "applied",
+            )
+            // Scope credit depends on the command and its completed result,
+            // not on compilation or the operating system's process timing.
+            const call = json_stringify(
+              {name: "run", args: {command: command, background: false, timeout_ms: 120000}},
+            )
+            with_llm_script(
+              harness.llm,
+              [{text: "<tool_call>\n${call}\n</tool_call>"}],
+              { _ ->
+                const options: AgentSpec = {
+                  provider: "mock",
+                  model: "mock-model",
+                  session_id: sid,
+                  max_iterations: 1,
+                  loop_until_done: true,
+                  done_sentinel: "##DONE##",
+                  tools: select_tools(harness, ["run"]),
+                  tool_format: "text",
+                  llm_caller: default_llm_caller(harness),
+                  post_turn_callback: { info ->
+                    const result = (info?.tool_results ?? [])[0] ?? {}
+                    harness.runtime.store_set(
+                      result_key,
+                      tool_result_run_outcome_typed_read(result),
+                    )
+                    harness.runtime.store_set(output_key, json_stringify(result))
+                    const edit = {
+                      role: "tool",
+                      tool_name: "edit",
+                      tool_call_id: "edit-1",
+                      result: edit_result,
+                    }
+                    const payload = workflow_completion_gate_payload(
+                      [edit, result + {role: "tool"}],
+                    )
+                      + {session_id: sid}
+                    harness.runtime.store_set(
+                      status_key,
+                      burin_completion_verification_status(harness, payload),
+                    )
+                    return nil
+                  },
+                }
+                const _ = agent_loop(harness, "Update ${changed_path}", "Use the tools.", options)
+              },
+            )
+            const invocations = schema_expect(
+              harness.testing.calls().filter(
+                { entry -> entry?.capability == "process" && entry?.operation == "exec" },
+              ),
+              schema_of(RunnerInvocations),
+            )
+            const runs = invocations.filter({ entry -> entry.params.command == command })
+            assert_eq(len(runs), 1, "the canonical run handler must consume the command fixture")
+            const run = runs[0]
+            assert(run != nil, "the canonical run handler must reach the process boundary")
+            assert_eq(run.params.command, command)
+          },
+        )
+        observed = {
+          execution: harness.runtime.store_get(result_key),
+          status: harness.runtime.store_get(status_key),
+          output: harness.runtime.store_get(output_key),
+        }
+      } finally {
+        harness.runtime.store_set("burin.host_run_verify.${sid}.test_variant_override", nil)
+        harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+        harness.runtime.store_set(result_key, nil)
+        harness.runtime.store_set(status_key, nil)
+        harness.runtime.store_set(output_key, nil)
+        clear_session_evidence(harness.runtime, sid)
+        harness.agent.close(sid)
+      }
+      return nil
+    },
+  )
+  host_project_root_reset_cache()
+  assert_eq(observed.execution?.status, "established")
+  assert_eq(
+    observed.execution?.outcome?.command_status,
+    "succeeded",
+    "the recorded runner result must succeed: ${observed.output}",
+  )
+  assert(to_string(observed.output ?? "").contains("recorded-cargo-output"))
+  if command.contains("--no-run") {
+    assert(!to_string(observed.output ?? "").contains("test result:"), "no tests should run")
+  } else {
+    assert(
+      to_string(observed.output ?? "").contains(expected_verified ? "3 passed" : "1 passed"),
+      "the run result must retain the recorded test summary",
+    )
+  }
+  assert(observed.status?.saw_write, "the completion gate must observe the edit")
+  assert_eq(
+    observed.status?.ok,
+    expected_verified,
+    "the gate must match the check's scope: ${json_stringify(observed.status)}",
+  )
+  assert_eq(
+    observed.status?.reason,
+    expected_verified ? "verified_after_write" : "missing_verification",
+    "the gate must match the executed check: ${json_stringify(observed.status)}",
+  )
+}

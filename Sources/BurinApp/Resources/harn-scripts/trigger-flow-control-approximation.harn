@@ -1,0 +1,30 @@
+import { parse } from "std/cli/argparse"
+import { trigger_flow_control_approximation } from "./lib/trigger-flow-control"
+
+pipeline default(harness: Harness) {
+  const options = try {
+    unwrap(
+      parse(
+        {
+          name: "trigger-flow-control-approximation",
+          args: [{name: "input_path", kind: "positional", required: false}],
+        },
+        argv,
+      ),
+    ).options
+  } catch {
+    {}
+  }
+  const input_path = options?.input_path
+  guard input_path != nil && input_path != "" else {
+    harness.stdio.println("{\"triggers\":{}}")
+    return
+  }
+  const input = try {
+    const file = harness.fs.read_text(input_path)
+    json_parse(file?.content ?? file ?? "{}")
+  } catch {
+    {}
+  }
+  harness.stdio.println(json_stringify(trigger_flow_control_approximation(input)))
+}

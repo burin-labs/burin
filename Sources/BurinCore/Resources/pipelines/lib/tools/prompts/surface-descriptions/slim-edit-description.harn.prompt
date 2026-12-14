@@ -1,0 +1,8 @@
+Workspace edit for the named task target. Every call requires `path`; choose only the listed action.{{ slim_edit_action_guard }} {{ style_guidance }} {{ multiline_guidance }}
+
+- `create`(content) creates a named new file; use `overwrite: true` only when replacement is intended.
+- `append`(content) adds a grounded EOF block.
+- `insert_after`(anchor, content) adds a local block after unique current text.
+- `exact_patch`(old_string, new_string) replaces one unique current span copied from the target.
+
+After the write, run the supplied verification before another broad change.

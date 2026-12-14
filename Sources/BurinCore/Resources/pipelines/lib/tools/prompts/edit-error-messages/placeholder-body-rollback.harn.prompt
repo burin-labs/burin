@@ -1,0 +1,1 @@
+Error: [Edit rejected] Every edited symbol still has a placeholder-like body after this patch, so the edit was rolled back. Replace at least one targeted body with a real assertion or implementation.

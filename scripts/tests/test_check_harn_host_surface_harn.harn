@@ -1,0 +1,126 @@
+import { assert_throws, with_temp_dir } from "std/testing"
+import {
+  code_index_mock_violations,
+  collect_harn_host_calls,
+  collect_typed_host_surface,
+  undeclared_swift_operations,
+  undisposed_headless_operations,
+} from "../check-harn-host-surface"
+
+pipeline test_code_index_mock_guard_is_structural_and_rejects_escapes(harness: Harness) {
+  const source = """
+const fake = "{capability: \"codeindex\", operation: \"current_agent_id\"}"
+// {capability: "codeindex", method: "current_agent_id"}
+const typo = {capability: "codeindex", method: "current_agent_id", result: 0}
+const escaped = {
+  capability: "code_index",
+  method: "current_agent_id",
+  unregistered_ok: true,
+  result: 731,
+}
+const valid = {capability: "code_index", method: "current_agent_id", result: 731}
+"""
+  const violations = code_index_mock_violations(harness.ast, "fixture.harn", source)
+  assert_eq(len(violations), 2, "only real invalid mock dictionaries are rejected")
+  assert(violations.any({ row -> row.contains("unregistered capability codeindex") }))
+  assert(violations.any({ row -> row.contains("escapes registered code_index.current_agent_id") }))
+}
+
+pipeline test_secret_handlers_are_discovered_from_swift_extensions(harness: Harness) {
+  const surface = collect_typed_host_surface(harness.fs)
+  const secret_ops = ["secret.get", "secret.set", "secret.delete", "secret.list"]
+  for op in secret_ops {
+    assert(surface.typedOps[op], "collect_typed_host_surface includes " + op)
+  }
+  assert(
+    len(keys(surface.wildcardCaps)) == 0,
+    "collect_typed_host_surface does not rely on wildcard fallback",
+  )
+}
+
+pipeline test_nested_dotted_harn_host_calls_are_discovered(harness: Harness) {
+  const calls = collect_harn_host_calls(pick(harness, ["fs", "ast"]))
+  assert(
+    calls["dashboard.write_bulletin"] != nil,
+    "collect_harn_host_calls includes nested dashboard.write_bulletin",
+  )
+}
+
+pipeline test_host_call_census_ignores_prose_and_reads_real_call_nodes(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(
+        path_join(root, "pipeline.harn"),
+        """
+const literal = "host_call(\\\"phantom.quoted\\\", {})"
+// host_call("phantom.comment", {})
+fn invoke(operation: string) {
+  prefix_host_call("phantom.prefixed", {})
+  host_call(operation, "phantom.second")
+  host_call /* a call may contain comments */ ("workspace.project_root", {})
+  host_call("runtime.pipeline_input", {})
+}
+""",
+      )
+      const calls = collect_harn_host_calls(pick(harness, ["fs", "ast"]), root)
+      assert_eq(keys(calls).sorted(), ["runtime.pipeline_input", "workspace.project_root"])
+    },
+  )
+}
+
+pipeline test_pipeline_corpus_without_host_calls_is_not_a_clean_surface(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "pipeline.harn"), "fn helper() { return 1 }\n")
+      assert_throws(
+        { -> collect_harn_host_calls(pick(harness, ["fs", "ast"]), root) },
+        "a pipeline corpus with zero host_call operations measured nothing",
+      )
+    },
+  )
+}
+
+pipeline test_swift_operation_outside_the_declared_surface_is_rejected() {
+  // The runtime manifest is the union of the builtin handlers and the
+  // registered `host.*` callbacks, so either source can outrun the manifest.
+  assert(
+    undeclared_swift_operations(
+      {"session.active_roots": true, "session.load_skill": true},
+      {"editor.get_active_file": true},
+      {"session.active_roots": true, "session.load_skill": true},
+    )
+      == ["editor.get_active_file"],
+    "a callback the declared surface does not list is reported",
+  )
+  assert(
+    undeclared_swift_operations({"project.future_fact": true}, {}, {})
+      == ["project.future_fact"],
+    "a builtin handler the declared surface does not list is reported",
+  )
+}
+
+pipeline test_acp_method_callbacks_are_not_exempt_from_the_declared_surface() {
+  // ACP `skill/match` is registered as `acp.skill.match`, which the callback
+  // collector does not treat as a host operation. If a `host.skill.match`
+  // registration ever came back, the checker must report it — there is no
+  // exemption that would hide a synthesized `skill` capability (bc#6543).
+  assert(
+    undeclared_swift_operations({}, {"skill.match": true}, {}) == ["skill.match"],
+    "a host.skill.match callback is undeclared, not exempt",
+  )
+}
+
+pipeline test_headless_surface_rejects_a_declared_operation_with_no_disposition() {
+  const surface = {
+    supported: {project: ["file_index"]},
+    unsupportedCapabilities: {},
+    unsupportedOperations: {},
+  }
+  assert(
+    undisposed_headless_operations({"project.file_index": [], "project.future_fact": []}, surface)
+      == ["project.future_fact"],
+    "every declared host operation requires a supported or explicitly unsupported headless disposition",
+  )
+}

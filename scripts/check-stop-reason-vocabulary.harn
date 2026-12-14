@@ -1,0 +1,409 @@
+// scripts/check-stop-reason-vocabulary.harn
+//
+// Product stop reasons must have named owners, live emitters and shared readers.
+// Harn's no-progress reasons must also agree with the Rust presentation.
+import { find_files } from "std/fs"
+import {
+  completion_refusal_stop_reasons,
+  no_progress_hard_stop_reasons,
+} from "../Sources/BurinCore/Resources/pipelines/lib/runtime/stop-reasons"
+
+const PIPELINES_DIR = "Sources/BurinCore/Resources/pipelines"
+
+const OWNER_REL = "lib/runtime/stop-reasons.harn"
+
+const RUNTIME_REL = "lib/runtime"
+
+/** The Rust file that writes a reader-facing sentence per terminal stop reason. */
+const NO_PROGRESS_RUST_REL = "crates/burin-tui/session-core/src/stop_class.rs"
+
+/**
+ * One fragment of the sentence each no-progress arm writes. These are the arms'
+ * identity: the names in the pattern may be added to, but the sentence is what
+ * the reader sees, so it is the stable anchor.
+ */
+const NO_PROGRESS_ARM_ANCHORS = ["it was not making progress", "a thrash loop"]
+
+/**
+ * Terminating-verdict stop reasons that are NOT loop-policy cutoffs, each with
+ * the reason it is allowed to stay a literal at its emission site.
+ *
+ * This exists so the emitter census can be exhaustive: every literal
+ * `stop_reason:` emission in the runtime is either a family member (which must
+ * use the owner's constant) or is listed here. An unlisted literal FAILS
+ * instead of vanishing — a whitelist can only be audited from the inside if the
+ * unknown case is loud.
+ */
+fn non_cutoff_stop_reason_literals() -> dict {
+  return {
+    // A workflow terminal response that reached a natural end; the closed
+    // NATURAL_STOP_REASONS set on the harn side owns this word, not burin.
+    natural: "a natural completion, not a policy cut",
+  }
+}
+
+/** Strip line comments and doc blocks so prose naming a reason is not a hit. */
+fn code_lines(source: string) -> list<string> {
+  let out = []
+  let in_block = false
+  for line in split(source, "\n") {
+    const trimmed = trim(line)
+    if in_block {
+      if regex_match(r"\*/", trimmed) != nil {
+        in_block = false
+      }
+      continue
+    }
+    if trimmed.starts_with("/*") {
+      if regex_match(r"\*/", trimmed) == nil {
+        in_block = true
+      }
+      continue
+    }
+    if trimmed.starts_with("//") || trimmed.starts_with("*") {
+      continue
+    }
+    out = out + [line]
+  }
+  return out
+}
+
+/**
+ * The owner's constants, parsed from its source text: `pub const NAME: string =
+ * "value"`. Text, not the imported module, so a fixture tree exercises the same
+ * path the repository does; `owner_module_parity` below pins text == module on
+ * the live tree.
+ */
+pub fn owner_constants(fs: HarnessFs, root: string) -> dict {
+  const path = path_join(root, PIPELINES_DIR, OWNER_REL)
+  const source = try {
+    fs.read_text(path)
+  }
+  if is_err(source) {
+    throw "stop-reason owner file missing or unreadable: ${path}"
+  }
+  let constants = {}
+  for line in code_lines(unwrap(source)) {
+    for capture in regex_captures(
+      "pub const ([A-Z][A-Z0-9_]*)\\s*:\\s*string\\s*=\\s*\"([a-z0-9_]+)\"",
+      line,
+    )
+      ?? [] {
+      constants[to_string(capture?.groups[0] ?? "")] = to_string(capture?.groups[1] ?? "")
+    }
+  }
+  if len(keys(constants)) == 0 {
+    throw "no `pub const NAME: string = \"...\"` found in ${path}; the census cannot run"
+  }
+  return constants
+}
+
+/**
+ * EMITTER CENSUS over `Sources/.../pipelines/lib/runtime/`: every
+ * `stop_reason:` field on an emitted verdict either names an owner constant, is
+ * a listed non-cutoff literal, or passes an upstream value through.
+ *
+ * Returns {violations, emitted_values, identifier_sites, passthrough_sites}.
+ * `emitted_values` is the set of family values with a live emitter, which
+ * `uncovered_vocabulary` diffs against the owner's list.
+ */
+pub fn emitter_census(fs: HarnessFs, root: string) -> dict {
+  const constants = owner_constants(fs, root)
+  const dir = path_join(root, PIPELINES_DIR, RUNTIME_REL)
+  const owner_path = path_join(root, PIPELINES_DIR, OWNER_REL)
+  let violations = []
+  let emitted = {}
+  let identifier_sites = 0
+  let passthrough_sites = 0
+  for path in find_files(fs, dir, "**/*.harn") {
+    if path == owner_path || path.ends_with(OWNER_REL) {
+      continue
+    }
+    const source = try {
+      fs.read_text(path)
+    }
+    if is_err(source) {
+      continue
+    }
+    for line in code_lines(unwrap(source)) {
+      // A type annotation or defaulted parameter (`stop_reason: string = ...`)
+      // is a signature, not an emission.
+      if regex_match(r"stop_reason\s*:\s*string\b", line) != nil {
+        continue
+      }
+      for capture in regex_captures(r"stop_reason\s*:\s*([A-Z][A-Z0-9_]*)\b", line) ?? [] {
+        const name = to_string(capture?.groups[0] ?? "")
+        const value = constants[name]
+        if value == nil {
+          violations = violations
+            + [
+              "${path}: `stop_reason: ${name}` names no constant exported by ${OWNER_REL}; "
+                + "mint new stop reasons there, not at the stop site",
+            ]
+        } else {
+          emitted[to_string(value)] = true
+          identifier_sites = identifier_sites + 1
+        }
+      }
+      for capture in regex_captures("stop_reason\\s*:\\s*\"([a-z0-9_]+)\"", line) ?? [] {
+        const value = to_string(capture?.groups[0] ?? "")
+        if contains(completion_refusal_stop_reasons(), value) || value.ends_with("_cutoff") {
+          violations = violations
+            + [
+              "${path}: `stop_reason: \"${value}\"` inlines a cutoff literal; "
+                + "emit the ${OWNER_REL} constant so every consumer list widens with it",
+            ]
+        } else if non_cutoff_stop_reason_literals()[value] == nil {
+          violations = violations
+            + [
+              "${path}: `stop_reason: \"${value}\"` is a literal this census does not classify; "
+                + "add it to the owner if it is a policy cutoff, or to "
+                + "`non_cutoff_stop_reason_literals()` with the reason it is not",
+            ]
+        }
+      }
+      if regex_match("stop_reason\\s*:\\s*[A-Z\"]", line) == nil
+        && regex_match(r"stop_reason\s*:\s*\S", line)
+          != nil {
+        // `stop_reason: final_stop_reason`, `stop_reason: to_string(...)` — a
+        // pass-through of an upstream reason mints no vocabulary.
+        passthrough_sites = passthrough_sites + 1
+      }
+    }
+  }
+  return {
+    violations: violations,
+    emitted_values: keys(emitted).sorted(),
+    identifier_sites: identifier_sites,
+    passthrough_sites: passthrough_sites,
+  }
+}
+
+/**
+ * Vocabulary entries with no live emitter. A reason the owner exports but
+ * nothing emits is consumer behavior claimed for a value that never occurs —
+ * drift in the opposite direction from bc#6699, equally silent.
+ */
+pub fn uncovered_vocabulary(fs: HarnessFs, root: string) -> list<string> {
+  const constants = owner_constants(fs, root)
+  const census = emitter_census(fs, root)
+  let uncovered = []
+  for name in keys(constants).sorted() {
+    const value = to_string(constants[name] ?? "")
+    if !contains(census.emitted_values, value) {
+      uncovered = uncovered
+        + ["${OWNER_REL} exports `${name}` (\"${value}\") but no runtime stop site emits it"]
+    }
+  }
+  return uncovered
+}
+
+/**
+ * CONSUMER CONTAINMENT: outside the owner and the test trees, no `.harn` code
+ * line spells a family member as a string literal. Consumers import the owner's
+ * membership functions; tests may assert wire values directly.
+ */
+pub fn inlined_consumer_literals(fs: HarnessFs, root: string) -> list<string> {
+  const family = completion_refusal_stop_reasons()
+  let violations = []
+  const trees = [path_join(root, PIPELINES_DIR), path_join(root, "scripts")]
+  for tree in trees {
+    for path in find_files(fs, tree, "**/*.harn") {
+      // The owner defines the strings; tests byte-pin them on purpose; this
+      // check names them to enforce the rule. Exemptions test the ROOT-RELATIVE
+      // path so a root that itself lives under a `tests/` directory (the test
+      // runner's temp roots do) cannot exempt the whole tree.
+      const rel = substring(path, len(root), len(path))
+      if rel.ends_with(OWNER_REL)
+        || contains(rel, "/tests/")
+        || rel.ends_with("check-stop-reason-vocabulary.harn") {
+        continue
+      }
+      const source = try {
+        fs.read_text(path)
+      }
+      if is_err(source) {
+        continue
+      }
+      for line in code_lines(unwrap(source)) {
+        for value in family {
+          if contains(line, "\"${value}\"") {
+            violations = violations
+              + [
+                "${path}: inlines \"${value}\"; consumers read "
+                  + "`completion_refusal_stop_reasons()` / the owner's constants instead of "
+                  + "holding a private copy",
+              ]
+          }
+        }
+      }
+    }
+  }
+  return violations
+}
+
+/** Every exported product stop constant belongs to the completion-refusal family. */
+pub fn owner_module_parity(fs: HarnessFs, root: string) -> list<string> {
+  const constants = owner_constants(fs, root)
+  const refusals = completion_refusal_stop_reasons()
+  let violations = []
+  for name in keys(constants).sorted() {
+    const value = to_string(constants[name] ?? "")
+    const in_refusals = contains(refusals, value)
+    if !in_refusals {
+      violations = violations
+        + [
+          "${OWNER_REL}: const `${name}` (\"${value}\") must be in completion_refusal_stop_reasons()",
+        ]
+    }
+  }
+  for value in refusals {
+    let named = false
+    for name in keys(constants) {
+      if to_string(constants[name] ?? "") == value {
+        named = true
+      }
+    }
+    if !named {
+      violations = violations
+        + ["${OWNER_REL}: a stop-reason family lists \"${value}\" with no named constant"]
+    }
+  }
+  return violations
+}
+
+/**
+ * The two Rust match arms that write the reader-facing sentence for a
+ * no-progress stop, and the family the eval funnel routes on, must hold the
+ * same names.
+ *
+ * WHY (bc#6641). Eight names spell two events. `stop_class.rs` recognized all
+ * eight; the funnel recognized one, the bare `no_progress`. A run the harness
+ * stopped for thrashing therefore read as a voluntary finish and was labelled
+ * `authored_but_failed`, a label asserting that an edit reached the executor.
+ * The two sides can only stay one family structurally.
+ *
+ * The arms are found by the sentence each one writes rather than by line
+ * number, because the sentence is the thing a reader sees and is therefore the
+ * thing that cannot be quietly renamed. An arm whose anchor stops matching
+ * fails loudly here instead of silently checking nothing.
+ */
+pub fn no_progress_family_parity(fs: HarnessFs, root: string) -> list<string> {
+  const path = path_join(root, NO_PROGRESS_RUST_REL)
+  const source = try {
+    fs.read_text(path)
+  }
+  if is_err(source) {
+    return ["${NO_PROGRESS_RUST_REL} missing or unreadable; the no-progress family has no mirror"]
+  }
+  const text = unwrap(source)
+  const segments = split(text, "=> {")
+  let arms_found = 0
+  let mirrored: list<string> = []
+  let index = 0
+  for segment in segments {
+    index = index + 1
+    if index >= len(segments) {
+      break
+    }
+    const body_head = substring(
+      to_string(segments[index] ?? ""),
+      0,
+      min(400, len(to_string(segments[index] ?? ""))),
+    )
+    let anchored = false
+    for anchor in NO_PROGRESS_ARM_ANCHORS {
+      if body_head.index_of(anchor) != nil && body_head.index_of(anchor) >= 0 {
+        anchored = true
+      }
+    }
+    if !anchored {
+      continue
+    }
+    arms_found = arms_found + 1
+    // Only the arm PATTERN: the tail of this segment after whichever came last,
+    // the previous arm's closing brace or the `match` head. Reading the whole
+    // segment sweeps in the preceding arm's own sentence, and for the FIRST arm
+    // it sweeps in the `strip_prefix("agent_terminal_")` above the match.
+    const after_brace = segment.last_index_of("}") ?? -1
+    const after_match = segment.last_index_of("match ") ?? -1
+    const pattern_start = max(after_brace, after_match)
+    const pattern = if pattern_start >= 0 {
+      substring(segment, pattern_start, len(segment))
+    } else {
+      segment
+    }
+    for capture in regex_captures("\"([a-z0-9_]+)\"", pattern) ?? [] {
+      mirrored = mirrored + [to_string(capture?.groups[0] ?? "")]
+    }
+  }
+  if arms_found != len(NO_PROGRESS_ARM_ANCHORS) {
+    return [
+      "${NO_PROGRESS_RUST_REL}: found ${to_string(arms_found)} of "
+        + "${to_string(len(NO_PROGRESS_ARM_ANCHORS))} no-progress arms by their sentences; "
+        + "the anchors no longer match, so this rule is checking nothing",
+    ]
+  }
+  const family = no_progress_hard_stop_reasons()
+  let violations = []
+  for value in mirrored {
+    if !contains(family, value) {
+      violations = violations
+        + [
+          "${NO_PROGRESS_RUST_REL} routes \"${value}\" to a no-progress sentence, but "
+            + "no_progress_hard_stop_reasons() omits it; the funnel would read that stop as a "
+            + "voluntary finish (bc#6641)",
+        ]
+    }
+  }
+  for value in family {
+    if !contains(mirrored, value) {
+      violations = violations
+        + [
+          "no_progress_hard_stop_reasons() lists \"${value}\", which no no-progress arm in "
+            + "${NO_PROGRESS_RUST_REL} recognizes",
+        ]
+    }
+  }
+  return violations
+}
+
+/** Every ownership and projection violation. */
+pub fn stop_reason_vocabulary_violations(fs: HarnessFs, root: string) -> list<string> {
+  const census = emitter_census(fs, root)
+  return census.violations
+    + uncovered_vocabulary(fs, root)
+    + inlined_consumer_literals(fs, root)
+    + no_progress_family_parity(fs, root)
+    + owner_module_parity(fs, root)
+}
+
+fn main(harness: Harness) {
+  const root = harness.fs.cwd()
+  const violations = stop_reason_vocabulary_violations(harness.fs, root)
+  if len(violations) > 0 {
+    harness.stdio.eprintln("Stop-reason vocabulary ownership violations:")
+    for violation in violations {
+      harness.stdio.eprintln("  - ${violation}")
+    }
+    harness.stdio.eprintln("")
+    harness.stdio.eprintln(
+      "The vocabulary's one owner is ${PIPELINES_DIR}/${OWNER_REL}; mint, retire, and",
+    )
+    harness.stdio.eprintln(
+      "mirror stop reasons there. See that file's header for who consumes the family.",
+    )
+    harness.runtime.exit(1)
+  }
+  const census = emitter_census(harness.fs, root)
+  harness.stdio.println(
+    "stop-reason vocabulary: ${to_string(len(census.emitted_values))} reason(s) live across "
+      + "${to_string(census.identifier_sites)} stop site(s), "
+      + "${to_string(census.passthrough_sites)} pass-through site(s), rust mirror in sync.",
+  )
+  harness.stdio.println(
+    "  scope: `stop_reason:` fields under ${PIPELINES_DIR}/${RUNTIME_REL} and family string "
+      + "literals in non-test .harn code; a verdict built with a differently named field or a "
+      + "reason assembled at runtime is not visible to this check.",
+  )
+}

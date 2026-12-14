@@ -1,0 +1,217 @@
+// The resolver answers "how is a change here verified" with the repository's
+// declared check SET, not one command.
+//
+// Observed on the headless agent path (sqlite-utils): the resolver inferred
+// one check, `just test`, from the Justfile. The agent ran it after its last
+// edit, it passed, and the gate accepted the stop. The graded result still
+// failed on black and flake8, which live in the repository's `just lint`
+// recipe. A repository that splits test and lint had its lint skipped.
+import { project_check, project_verify_set } from "../../pipelines/lib/project/checks"
+import { with_project } from "./project-check-fixtures"
+
+const JUSTFILE: string =
+  "test:\n    pytest\n\nlint:\n    black . --check\n    flake8\n\ntypecheck:\n    mypy sqlite_utils\n\ndocs:\n    cog -r docs/*.rst\n"
+
+fn workflow(steps: string) -> string {
+  return "name: test\non: [push, pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: pip install -e '.[test]'\n${steps}"
+}
+
+fn members(harness: Harness, root: string) -> list<string> {
+  return project_verify_set(harness, root, root).members.map({ item -> item.command }).to_list()
+}
+
+/** A Justfile's `test` and `lint` recipes that CI runs are both in the set. */
+pipeline test_ci_run_test_and_lint_recipes_are_both_in_the_set(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "Justfile", body: JUSTFILE},
+      {
+        name: ".github/workflows/test.yml",
+        body: workflow("      - run: just test\n      - run: just lint\n"),
+      },
+    ],
+    { root ->
+      const set = project_verify_set(harness, root, root)
+      assert_eq(set.state, "resolved")
+      assert_eq(set.basis, "ci_steps")
+      assert_eq(members(harness, root), ["just test", "just lint"])
+    },
+  )
+}
+
+/** CI that runs the recipes inside one multi-line block still declares them. */
+pipeline test_recipes_a_multi_line_ci_block_runs_are_in_the_set(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "Justfile", body: JUSTFILE},
+      {
+        name: ".github/workflows/test.yml",
+        body: workflow("      - run: |\n          just test\n          just lint\n"),
+      },
+    ],
+    { root ->
+      const set = project_verify_set(harness, root, root)
+      assert_eq(set.basis, "ci_run_recipes")
+      assert_eq(members(harness, root), ["just test", "just lint"])
+    },
+  )
+}
+
+/** An aggregate recipe is the whole set on its own, ahead of the CI steps it bundles. */
+pipeline test_an_aggregate_check_recipe_is_the_single_member(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "Justfile", body: JUSTFILE + "\ncheck: lint test\n"},
+      {
+        name: ".github/workflows/test.yml",
+        body: workflow("      - run: just test\n      - run: just lint\n"),
+      },
+    ],
+    { root ->
+      const set = project_verify_set(harness, root, root)
+      assert_eq(set.basis, "aggregate_recipe")
+      assert_eq(members(harness, root), ["just check"])
+    },
+  )
+}
+
+/**
+ * sqlite-utils' own shape: the first recipe is `default: test lint`, and CI
+ * runs bare `python -m pytest` and `flake8`. A bare `just` is the project's
+ * check, so it outranks CI steps that skip black, mypy and the cog check.
+ */
+pipeline test_a_default_recipe_of_test_and_lint_is_the_aggregate(harness: Harness) {
+  const ci = workflow("      - run: python -m pytest\n      - run: flake8\n")
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "Justfile", body: "# Run tests and linters\n@default: test lint\n\n" + JUSTFILE},
+      {name: ".github/workflows/test.yml", body: ci},
+    ],
+    { root ->
+      assert_eq(project_verify_set(harness, root, root).basis, "aggregate_recipe")
+      assert_eq(members(harness, root), ["just default"])
+      assert_eq(project_check(harness, root, "test", root).check?.command, "just test")
+    },
+  )
+  // Controls: a default with its own body, or one naming a recipe that is no
+  // check, is not the project's check, and CI's steps answer as before.
+  for body in ["default:\n    just --list\n\n" + JUSTFILE, "default: docs\n\n" + JUSTFILE] {
+    with_project(
+      pick(harness, ["fs", "testing"]),
+      [{name: "Justfile", body: body}, {name: ".github/workflows/test.yml", body: ci}],
+      { root ->
+        assert_eq(project_verify_set(harness, root, root).basis, "ci_steps")
+        assert_eq(members(harness, root), ["python -m pytest", "flake8"])
+      },
+    )
+  }
+}
+
+/**
+ * A CI with many check steps yields a bounded set: the one test check the
+ * resolver already picks, then lints, never a step that needs a container or
+ * a release, and never more than three members.
+ */
+pipeline test_a_many_step_ci_yields_one_test_check_and_its_lints(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {
+        name: ".github/workflows/test.yml",
+        body: workflow(
+          "      - run: pytest\n"
+            + "      - run: tox\n"
+            + "      - run: docker compose run app pytest\n"
+            + "      - run: ruff check .\n"
+            + "      - run: flake8\n"
+            + "      - run: pylint\n"
+            + "      - run: mypy .\n"
+            + "      - run: npm publish\n",
+        ),
+      },
+    ],
+    { root ->
+      const set = project_verify_set(harness, root, root)
+      assert_eq(set.basis, "ci_steps")
+      // The test member is the resolver's own pick; tox and the containerised
+      // run stay out, and the lints stop at the cap.
+      assert_eq(members(harness, root), ["pytest", "ruff check .", "flake8"])
+      assert_eq(project_check(harness, root, "verify", root).check?.command, "pytest")
+    },
+  )
+}
+
+/** A test step that needs a container never becomes the set's test check. */
+pipeline test_a_containerised_ci_test_step_never_joins_the_set(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {
+        name: ".github/workflows/test.yml",
+        body: workflow(
+          "      - run: docker compose run app pytest\n      - run: pytest\n      - run: flake8\n",
+        ),
+      },
+    ],
+    { root -> assert_eq(members(harness, root), ["pytest", "flake8"]) },
+  )
+}
+
+/**
+ * A recipe CI never runs (`typecheck`, `docs`) and a command nobody declared
+ * never join the set: with CI running only the tests, lint is not added either.
+ */
+pipeline test_a_recipe_ci_does_not_run_and_a_guess_never_join_the_set(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "Justfile", body: JUSTFILE},
+      {name: "pyproject.toml", body: "[project]\nname = \"sqlite-utils\"\n"},
+      {name: ".github/workflows/test.yml", body: workflow("      - run: |\n          just test\n")},
+    ],
+    { root ->
+      const found = members(harness, root)
+      assert_eq(found, ["just test"])
+      for absent in ["just typecheck", "just docs", "just lint", "pytest", "ruff check ."] {
+        assert(!found.contains(absent), "${absent} joined the set: ${json_stringify(found)}")
+      }
+    },
+  )
+}
+
+/** Without CI or an aggregate the set is the one ranked check, as before. */
+pipeline test_a_repo_without_a_declared_set_keeps_its_ranked_check(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [{name: "Justfile", body: JUSTFILE}],
+    { root ->
+      const set = project_verify_set(harness, root, root)
+      assert_eq(set.basis, "single_check")
+      assert_eq(members(harness, root), ["just test"])
+    },
+  )
+}
+
+/** A check the user stated outranks the repository's set. */
+pipeline test_a_user_stated_check_outranks_the_declared_set(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "AGENTS.md", body: "Test: `python -m pytest -q`\n"},
+      {name: "Justfile", body: JUSTFILE},
+      {
+        name: ".github/workflows/test.yml",
+        body: workflow("      - run: just test\n      - run: just lint\n"),
+      },
+    ],
+    { root ->
+      const set = project_verify_set(harness, root, root)
+      assert_eq(set.basis, "single_check")
+      assert_eq(members(harness, root), ["python -m pytest -q"])
+    },
+  )
+}

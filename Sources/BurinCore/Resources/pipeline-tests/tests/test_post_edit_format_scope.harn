@@ -1,0 +1,118 @@
+import { CapabilityFixture } from "std/testing"
+import { host_metadata_cache_reset } from "../../pipelines/lib/host/metadata-snapshot"
+import { agent_edit_result } from "../../pipelines/lib/tools/edit-dispatch"
+import {
+  code_index_agent_id_mock,
+  with_checked_host_mocks,
+  with_pipeline_test_temp_dir,
+} from "./test_fixtures"
+
+/** Real edit effects retain file formatting without invoking module commands. */
+@heavy(threads: 1)
+pipeline test_agent_edits_format_files_without_running_module_maintenance(harness: Harness) {
+  const mocks: list<CapabilityFixture> = [
+    code_index_agent_id_mock(),
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {
+      capability: "workspace",
+      method: "invalidate_caches",
+      unregistered_ok: true,
+      result: {success: true},
+    },
+    {
+      capability: "project",
+      method: "metadata_get",
+      result: {
+        stack_profile: {
+          languageProfiles: [
+            {
+              id: "go",
+              extensions: ["go"],
+              formatters: [
+                {
+                  name: "fixture-file-formatter",
+                  kind: "deterministic_in_place",
+                  scope: "file",
+                  check: "gofmt -l $FILE",
+                  apply: "gofmt -w $FILE",
+                  cleanWhen: "exit_zero_and_silent",
+                },
+                {
+                  name: "fixture-module-maintenance",
+                  kind: "deterministic_in_place",
+                  scope: "module",
+                  check: "printf module-check-fired > module-check-fired",
+                  apply: "printf module-apply-fired > module-apply-fired",
+                  cleanWhen: "exit_zero_and_silent",
+                  declaredBy: {files: ["go.mod"], manifestKeys: []},
+                },
+              ],
+            },
+          ],
+        },
+      },
+    },
+  ]
+  host_metadata_cache_reset()
+  try {
+    with_checked_host_mocks(
+      harness.testing,
+      mocks,
+      { _ ->
+        with_pipeline_test_temp_dir(
+          pick(harness, ["fs", "random"]),
+          "file-format-scope",
+          { dir ->
+            const root = path_join(harness.fs.cwd(), "../../../../../", dir)
+            harness.fs.write_text(path_join(root, "go.mod"), "module fixture\n")
+            const path = path_join(dir, "value.go")
+            const created = agent_edit_result(
+              harness,
+              {
+                action: "create",
+                path: path,
+                content: "package fixture\n\nfunc Value( )int { return 1 }\n",
+              },
+            )
+            assert_eq(created.edit_outcome.mutation_status, "applied")
+            assert(
+              created.text.contains("fixture-file-formatter"),
+              "the project formatter must run",
+            )
+            assert_eq(
+              harness.fs.read_text(path_join(root, "value.go")),
+              "package fixture\n\nfunc Value() int { return 1 }\n",
+              "the real file formatter must run after create",
+            )
+            const module_check_marker = path_join(root, "module-check-fired")
+            assert(
+              !harness.fs.exists(module_check_marker),
+              "module checker fired: ${harness.fs.exists(module_check_marker) ? harness.fs.read_text(module_check_marker) : "absent"}",
+            )
+            const edited = agent_edit_result(
+              harness,
+              {
+                action: "exact_patch",
+                path: path,
+                old_string: "func Value() int { return 1 }",
+                new_string: "func Value( )int { return 2 }",
+              },
+            )
+            assert_eq(edited.edit_outcome.mutation_status, "applied")
+            assert(edited.text.contains("fixture-file-formatter"), "the project formatter must run")
+            assert_eq(
+              harness.fs.read_text(path_join(root, "value.go")),
+              "package fixture\n\nfunc Value() int { return 2 }\n",
+              "the real file formatter must run after an existing-file edit",
+            )
+            assert(!harness.fs.exists(path_join(root, "module-check-fired")))
+            assert(!harness.fs.exists(path_join(root, "module-apply-fired")))
+          },
+        )
+      },
+    )
+  } finally {
+    host_metadata_cache_reset()
+  }
+}

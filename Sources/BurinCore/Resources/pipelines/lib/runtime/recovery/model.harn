@@ -1,0 +1,138 @@
+import { as_dict } from "../../types/coerce"
+import { EscalationReceipt } from "../escalation-receipt-contract"
+
+pub type TurnAction = "continue" | "guide" | "retry_check" | "change_model" | "stop"
+
+pub type TurnKind = "agent" | "workflow" | "terminal" | "self_verifying"
+
+pub type ModelChange = {
+  provider?: string,
+  model?: string,
+  tool_format?: string,
+  thinking?: bool,
+  reasoning_effort?: string,
+  reasoning_policy?: string,
+  reasoning_scale?: string,
+  reasoning_task?: string,
+}
+
+type ToolClaim = {tool_name: string}
+
+type VerificationFeedback = {
+  command: string,
+  diagnostic_status: "swallowed" | "missing" | "observed" | "observed_truncated",
+  diagnostic_excerpt: string,
+}
+
+/** The callback fields Harn accepts, with the rules' own supporting records. */
+pub type TurnReply = {
+  schema?: string,
+  receipt_kind?: string,
+  signature?: string,
+  category?: string,
+  location?: string?,
+  diagnostic_message?: string,
+  attempt_count?: int,
+  module_candidates?: list<string>,
+  kind?: string,
+  feedback_kind?: string,
+  message?: string,
+  stop?: bool,
+  needs_verify?: bool,
+  stop_reason?: string,
+  final_status?: string,
+  reason?: string,
+  prefill?: string,
+  tool_choice?: string,
+  llm_options?: {tool_choice?: string?},
+  next_options?: ModelChange,
+  next_tool_claim?: ToolClaim,
+  receipt?: EscalationReceipt,
+  verification?: VerificationFeedback,
+  tool_name?: string,
+  repeat_count?: int,
+  missing_required_output_paths?: list<string>,
+  step?: int,
+  max_steps?: int,
+  trigger_signature?: string,
+  trigger_reason?: string,
+  goal_objective?: string,
+  next_step?: string,
+  attempt?: int,
+  max_attempts?: int,
+  judge_disposition?: string,
+  judge_confidence?: float?,
+  judge_confidence_kind?: string?,
+  judge_unavailable?: bool,
+  judge_error?: string,
+}
+
+/** One chosen action, returned through the callback. */
+pub struct NextAction {
+  action: TurnAction
+  rule: string
+  reply: TurnReply
+  format: "empty" | "text" | "record"
+  allow_advice: bool
+}
+
+/** Read a rule's result. Message text never decides what the loop does. */
+pub fn read_next_action(
+  value: dict | string | nil,
+  rule: string,
+  hint: TurnAction = "guide",
+  allow_advice: bool = false,
+) -> NextAction {
+  if value == nil || value == "" {
+    return NextAction {
+      action: "continue",
+      rule: rule,
+      reply: {},
+      format: "empty",
+      allow_advice: true,
+    }
+  }
+  if type_of(value) == "string" {
+    return NextAction {
+      action: "guide",
+      rule: rule,
+      reply: {message: to_string(value)},
+      format: "text",
+      allow_advice: allow_advice,
+    }
+  }
+  const shape = schema_of(TurnReply)
+  const fields = keys(shape.properties)
+  for key in keys(as_dict(value)) {
+    if !fields.contains(key) {
+      throw "Unknown turn reply field from ${rule}: ${key}"
+    }
+  }
+  const reply = schema_expect(value, schema_of(TurnReply))
+  let action: TurnAction = hint
+  if reply.stop ?? false {
+    action = "stop"
+  } else if reply.next_options != nil {
+    action = "change_model"
+  } else if len(keys(reply)) == 0 {
+    action = "continue"
+  }
+  return NextAction {
+    action: action,
+    rule: rule,
+    reply: reply,
+    format: "record",
+    allow_advice: action == "continue" || (action == "guide" && allow_advice),
+  }
+}
+
+/** Keep the callback's existing result format. */
+pub fn next_action_reply(decision: NextAction) -> dict | string {
+  if decision.format == "empty" {
+    return ""
+  }
+  if decision.format == "text" {
+    return decision.reply.message ?? ""
+  }
+  return decision.reply
+}

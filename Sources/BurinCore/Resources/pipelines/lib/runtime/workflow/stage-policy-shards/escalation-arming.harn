@@ -1,0 +1,269 @@
+import {
+  ESCALATE_ON_COMPILE_ERROR_FLAG_KEY,
+  escalate_on_verify_fail_variant,
+  session_scoped_treatment_enabled,
+  verify_fail_churn_credit_cap,
+} from "../../../host/feature-flags"
+import { workflow_smart_model_target_resolved } from "../model-change"
+
+// lib/runtime/workflow/stage-policy-shards/escalation-arming.harn
+//
+// Whether each within-run escalation trigger could fire AT ALL this run.
+//
+// A trigger that is configured ON and still never fires is indistinguishable, in
+// every artifact a run produces, from one that was never configured. Both show
+// escalation_count zero. That ambiguity has already cost real measurements: a
+// meter arm read a cheap model as failing to converge when the trigger meant to
+// rescue it could not have fired, and the forensics for two eval cells recorded
+// "ladder armed, escalation served 0" with no way to say which of the two it was.
+//
+// The sibling receipt `escalation_target_unresolved` already covers one such
+// case: armed, but no stronger model resolves. This covers the other: armed, a
+// target resolves, and the trigger's own FLOOR cannot be reached given the rest
+// of the configuration.
+//
+// It changes no verdict and flips no default. It only makes the shape visible.
+/**
+ * One trigger's arming and reachability for a run.
+ *
+ * `armed` is what the operator configured. `reachability` is whether that
+ * configuration can reach the trigger's floor, and it is deliberately
+ * THREE-VALUED, because two of the three answers are not booleans:
+ *
+ *   - `reachable`: the floor is reachable on any failure shape.
+ *   - `conditional`: the floor is reachable on SOME failure shapes and held out
+ *     of range on others. Reporting this as unreachable would be a false
+ *     negative, and reporting it as reachable would hide the case that motivated
+ *     the receipt.
+ *   - `unreachable`: the floor cannot be reached at all under this
+ *     configuration.
+ *
+ * `condition` names the shape a `conditional` row depends on, and is empty
+ * otherwise. A reader deciding whether a zero escalation count is a fact about
+ * the model needs the condition, not just the word.
+ *
+ * `churn_credit_cap` is the run's resolved `agent.verify_fail_churn_credit_cap`,
+ * reported on every trigger so the two rows are directly comparable. Only the
+ * verify-fail trigger's floor depends on it; 0 means unbounded churn credit.
+ */
+pub type EscalationTriggerName = "compile_error" | "verify_fail"
+
+pub type EscalationTriggerReachability = "reachable" | "conditional" | "unreachable"
+
+pub type EscalationTriggerCondition = "" | "repeated_identical_failures_only"
+
+pub type EscalationTriggerReason = "off" \
+  | "escalation_target_unresolved" \
+  | "churn_independent_floor" \
+  | "streak_floor_held_back_on_churned_diagnostics_by_unbounded_churn_credit" \
+  | "streak_floor_bounded_by_churn_credit_cap" \
+  | "first_error_floor"
+
+pub type EscalationTriggerArming = {
+  trigger: EscalationTriggerName,
+  variant: string,
+  armed: bool,
+  reachability: EscalationTriggerReachability,
+  condition: EscalationTriggerCondition,
+  reason: EscalationTriggerReason,
+  churn_credit_cap: int,
+}
+
+/**
+ * The reachability of `agent.escalate_on_verify_fail` given the run's whole
+ * configuration, not just its own flag.
+ *
+ * The shipped `on` variant waits for `consecutive_failed_verifications` to reach
+ * the escalation threshold. That streak is held back every time the failing
+ * verify's diagnostic set CHURNS, and the crediting is unconditional:
+ * `completion_gate_verify_errors_converging` is not behind a flag. The only
+ * thing that bounds it is `agent.verify_fail_churn_credit_cap`, which defaults
+ * to 0, meaning unbounded.
+ *
+ * That makes `on` with no cap CONDITIONAL, not unreachable. Repeated IDENTICAL
+ * failures do not churn, so the streak advances and the trigger fires normally.
+ * It is the churned shape — a different error each attempt, which is the
+ * dominant shape of a cheap model failing to converge — that the credit holds
+ * back indefinitely. Calling that unreachable would be a false claim about every
+ * run whose failures repeat, and this module exists to stop a receipt from
+ * making confident claims it cannot support.
+ *
+ * A `cN` cap removes the condition by bounding the credit. The
+ * `first_write_fail` variant never had it: it keys on the churn-INDEPENDENT
+ * post-write failure boolean.
+ */
+pub fn verify_fail_trigger_arming(
+  harness: Harness,
+  target_resolved: bool,
+  session_id: string = "",
+) -> EscalationTriggerArming {
+  const variant = escalate_on_verify_fail_variant(harness, session_id)
+  const cap = verify_fail_churn_credit_cap(harness)
+  guard variant != "off" else {
+    return {
+      trigger: "verify_fail",
+      variant: variant,
+      armed: false,
+      reachability: "unreachable",
+      condition: "",
+      reason: "off",
+      churn_credit_cap: cap,
+    }
+  }
+  guard target_resolved else {
+    return {
+      trigger: "verify_fail",
+      variant: variant,
+      armed: true,
+      reachability: "unreachable",
+      condition: "",
+      reason: "escalation_target_unresolved",
+      churn_credit_cap: cap,
+    }
+  }
+  if variant == "first_write_fail" {
+    return {
+      trigger: "verify_fail",
+      variant: variant,
+      armed: true,
+      reachability: "reachable",
+      condition: "",
+      reason: "churn_independent_floor",
+      churn_credit_cap: cap,
+    }
+  }
+  guard cap > 0 else {
+    return {
+      trigger: "verify_fail",
+      variant: variant,
+      armed: true,
+      reachability: "conditional",
+      condition: "repeated_identical_failures_only",
+      reason: "streak_floor_held_back_on_churned_diagnostics_by_unbounded_churn_credit",
+      churn_credit_cap: cap,
+    }
+  }
+  return {
+    trigger: "verify_fail",
+    variant: variant,
+    armed: true,
+    reachability: "reachable",
+    condition: "",
+    reason: "streak_floor_bounded_by_churn_credit_cap",
+    churn_credit_cap: cap,
+  }
+}
+
+/**
+ * The compile-error trigger's reachability. It fires on the FIRST countable
+ * compiler diagnostic with no streak floor, so being on is being reachable and
+ * there is no second flag to get wrong. Reported anyway so a reader comparing
+ * the two triggers sees one answer per trigger rather than one answer and a
+ * silence.
+ */
+pub fn compile_error_trigger_arming(
+  harness: Harness,
+  target_resolved: bool,
+  session_id: string = "",
+) -> EscalationTriggerArming {
+  const enabled = session_scoped_treatment_enabled(
+    harness,
+    ESCALATE_ON_COMPILE_ERROR_FLAG_KEY,
+    session_id,
+  )
+  return {
+    trigger: "compile_error",
+    variant: if enabled {
+      "on"
+    } else {
+      "off"
+    },
+    armed: enabled,
+    reachability: if enabled && target_resolved {
+      "reachable"
+    } else {
+      "unreachable"
+    },
+    condition: "",
+    reason: if enabled && !target_resolved {
+      "escalation_target_unresolved"
+    } else if enabled {
+      "first_error_floor"
+    } else {
+      "off"
+    },
+    churn_credit_cap: verify_fail_churn_credit_cap(harness),
+  }
+}
+
+fn escalation_arming_emitted_key(session_id: string) -> string {
+  return "burin.escalation.${session_id}.trigger_arming_emitted"
+}
+
+/**
+ * Record every trigger's arming and reachability once per escalation-enabled run.
+ *
+ * Emitted for the OFF triggers too. A receipt that only spoke when something was
+ * armed would leave "configured off" and "this escalation-enabled run never
+ * reached the arming seam" sharing one silence, which is the ambiguity this
+ * exists to remove.
+ */
+pub fn emit_escalation_trigger_arming_once(harness: Harness, info: dict) -> nil {
+  const session_id = to_string(info?.session_id ?? info?.turn?.session_id ?? "").trim()
+  guard session_id else {
+    return nil
+  }
+  guard harness.runtime.store_get(escalation_arming_emitted_key(session_id)) == nil else {
+    return nil
+  }
+  harness.runtime.store_set(escalation_arming_emitted_key(session_id), true)
+  const target_resolved = workflow_smart_model_target_resolved(harness)
+  const triggers = [
+    compile_error_trigger_arming(harness, target_resolved, session_id),
+    verify_fail_trigger_arming(harness, target_resolved, session_id),
+  ]
+  // Typed records, so read the fields directly: a `?? false` here would turn a
+  // field this module failed to set into a confident "reachable".
+  //
+  // Two lists rather than one. Folding `conditional` into `unreachable` would
+  // make the receipt overclaim on runs whose failures repeat identically, where
+  // the trigger fires normally; dropping it would hide the shape that motivated
+  // the receipt. A reader gating on "was this run's zero a model fact" needs
+  // both empty.
+  let unreachable: list<string> = []
+  let conditional: list<string> = []
+  for entry in triggers {
+    if entry.armed && entry.reachability == "unreachable" {
+      unreachable = unreachable + [entry.trigger]
+    }
+    if entry.armed && entry.reachability == "conditional" {
+      conditional = conditional + [entry.trigger]
+    }
+  }
+  // Not wrapped in `try`, matching `emit_escalation_target_unresolved_once`. A
+  // swallowed emit would make a receipt that failed to write look exactly like a
+  // run with nothing to report, which is the failure this receipt is for.
+  harness.agent.emit_event(
+    session_id,
+    "typed_checkpoint",
+    {
+      schema: "burin.escalation_trigger_arming.v1",
+      kind: "escalation_trigger_arming",
+      receipt_kind: "escalation_trigger_arming",
+      triggers: triggers,
+      armed_but_unreachable: unreachable,
+      armed_but_conditional: conditional,
+    },
+  )
+  if len(unreachable) > 0 {
+    harness.obs.log_info(
+      "ESCALATION_TRIGGER_UNREACHABLE: ${join(unreachable, ", ")} configured ON but cannot fire under this run's configuration; a zero escalation count says nothing about the model",
+    )
+  }
+  if len(conditional) > 0 {
+    harness.obs.log_info(
+      "ESCALATION_TRIGGER_CONDITIONAL: ${join(conditional, ", ")} configured ON but its floor is held out of range on churned diagnostics; it still fires on repeated identical failures",
+    )
+  }
+  return nil
+}

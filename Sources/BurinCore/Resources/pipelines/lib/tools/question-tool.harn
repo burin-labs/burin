@@ -1,0 +1,44 @@
+import { ToolRegistry } from "std/tools"
+
+/**
+ * One contract for every host's blocking question. The host capability owns
+ * delivery and the response; the VM never executes a separate handler.
+ */
+pub fn define_question_tool(tools: ToolRegistry) -> ToolRegistry {
+  return tool_define(
+    tools,
+    "ask_user",
+    "Ask the user one short blocking question when the task stays genuinely underspecified after repo discovery or is blocked on a product/scope decision (behavior, API shape, placement, naming, limits, rollout, tradeoffs). Do not ask for facts the repo or tools can answer; prefer one decisive question over a list.",
+    {
+      compact: true,
+      namespace: "interaction",
+      executor: "host_bridge",
+      host_capability: "interaction.ask",
+      parameters: {
+        question: {
+          type: "string",
+          description: "Clear, concise question for the user",
+          required: true,
+        },
+        options: {
+          type: "array",
+          items: {type: "string"},
+          description:
+            "Concrete answer choices, in display order. Leave empty for a free-text question.",
+          required: false,
+        },
+        multiple: {
+          type: "boolean",
+          description: "Whether more than one answer choice may be selected. Defaults to false.",
+          required: false,
+        },
+        type: {
+          type: "string",
+          description: "Optional question kind such as clarification or approval",
+          required: false,
+        },
+      },
+      returns: {type: "string"},
+    },
+  )
+}

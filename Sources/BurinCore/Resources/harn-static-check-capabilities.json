@@ -1,0 +1,239 @@
+{
+  "agent": [
+    "emit_plan",
+    "request_planner_question"
+  ],
+  "credentials": [
+    "delete",
+    "get",
+    "list",
+    "set"
+  ],
+  "dashboard": [
+    "attach_widget",
+    "create_task",
+    "get_state",
+    "open_canvas",
+    "patch_state",
+    "schedule_job",
+    "update_task",
+    "write_bulletin"
+  ],
+  "env": [
+    "host",
+    "install"
+  ],
+  "external_action": [
+    "authorize",
+    "list",
+    "record",
+    "spend_summary"
+  ],
+  "folders": {
+    "operations": {
+      "add": {
+        "optional": true
+      },
+      "list": {
+        "optional": true
+      },
+      "remove": {
+        "optional": true
+      }
+    }
+  },
+  "hypothesis": {
+    "operations": {
+      "admit_plan": {
+        "optional": true
+      },
+      "attest_event": {
+        "optional": true
+      },
+      "operation": {
+        "optional": true
+      }
+    }
+  },
+  "interaction": [
+    "ask"
+  ],
+  "lsp": [
+    "definition",
+    "diagnostics",
+    "hover",
+    "references"
+  ],
+  "merge_captain": [
+    "disable",
+    "pause",
+    "resume",
+    "status",
+    "sweep"
+  ],
+  "permission": [
+    "request"
+  ],
+  "prmonitor": [
+    "append_supervision",
+    "commit_and_push",
+    "gh_snapshot",
+    "log_query",
+    "now_iso",
+    "persist_bundle",
+    "persist_report",
+    "prepare_worktree",
+    "resolve_repository",
+    "run_commands",
+    "schedule_iso"
+  ],
+  "process": [
+    "get_default_shell",
+    "list_shells",
+    "set_default_shell",
+    "shell_invocation"
+  ],
+  "project": {
+    "operations": {
+      "compute_content_hash": {},
+      "file_index": {},
+      "generate_skills": {},
+      "generate_templates": {},
+      "intake_status": {},
+      "mcp_config": {
+        "optional": true
+      },
+      "metadata_get": {},
+      "metadata_inspect": {},
+      "metadata_refresh_hashes": {},
+      "metadata_save": {},
+      "metadata_set": {},
+      "metadata_stale": {},
+      "peer_message": {},
+      "peer_presence": {},
+      "skills": {
+        "optional": true
+      },
+      "symbol_index": {},
+      "symbol_rank": {},
+      "symbol_similarity": {}
+    }
+  },
+  "protected_profile": [
+    "disclose",
+    "status"
+  ],
+  "runtime": {
+    "operations": {
+      "emit_response": {},
+      "execute_hook": {},
+      "hook_stats": {},
+      "pipeline_input": {},
+      "qc_default_model": {},
+      "read_resource": {},
+      "record_run": {},
+      "reminder_rules": {},
+      "run_pipeline": {},
+      "set_abandonment": {
+        "optional": true
+      },
+      "set_completion_receipt": {
+        "optional": true
+      },
+      "set_context_assembly": {
+        "optional": true
+      },
+      "set_feature_audit": {
+        "optional": true
+      },
+      "set_peer_coordination": {
+        "optional": true
+      },
+      "set_resolved_flags": {
+        "optional": true
+      },
+      "set_result": {},
+      "set_tool_guard": {}
+    }
+  },
+  "secret": [
+    "delete",
+    "get",
+    "list",
+    "set"
+  ],
+  "session": [
+    "active_roots",
+    "changed_paths",
+    "load_skill",
+    "preread_get",
+    "preread_put",
+    "preread_read_many",
+    "workspace_trusted"
+  ],
+  "session_inputs": [
+    "list",
+    "remove",
+    "request"
+  ],
+  "settings": {
+    "operations": {
+      "list": {
+        "optional": true
+      },
+      "set": {
+        "optional": true
+      }
+    }
+  },
+  "workers": {
+    "operations": {
+      "answer": {
+        "optional": true
+      },
+      "list": {
+        "optional": true
+      },
+      "merge": {
+        "optional": true
+      },
+      "start": {
+        "optional": true
+      },
+      "status": {
+        "optional": true
+      },
+      "steer": {
+        "optional": true
+      },
+      "stop": {
+        "optional": true
+      }
+    }
+  },
+  "workflow": [
+    "inspect_bundle",
+    "inspect_candidate",
+    "inspect_proposal",
+    "list",
+    "patch",
+    "run_bundle",
+    "shadow"
+  ],
+  "workspace": [
+    "append_jsonl",
+    "compare_swap_text",
+    "create_directory",
+    "delete",
+    "invalidate_caches",
+    "metadata_summary",
+    "move",
+    "project_root",
+    "project_root_aliases",
+    "search",
+    "service_status",
+    "service_stop",
+    "validate_structured",
+    "write_text"
+  ]
+}

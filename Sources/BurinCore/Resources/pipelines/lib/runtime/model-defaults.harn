@@ -1,0 +1,26 @@
+// lib/runtime/model-defaults.harn
+//
+// Single source of truth for the model IDs Burin defaults to when nothing else
+// selects one. These are POLICY defaults, co-located so every last-resort model
+// is discoverable in one place with the constraint that pins its value. The
+// catalog (providers.toml / provider-catalog.json) owns which models EXIST; this
+// module owns which one we pick when no explicit model, env override, or QC
+// default resolves one.
+/**
+ * On-device last-resort model id for local (OpenAI-compatible) runtimes. MUST be
+ * a model bundled/available on-device: it is the final fallback when neither
+ * `LOCAL_LLM_MODEL` nor a provider QC-default resolves a concrete local model, so
+ * notification-summary and workflow QC resolution can't drift apart.
+ */
+pub fn on_device_fallback_model_id() -> string {
+  return "gemma-4-e4b-it"
+}
+
+/**
+ * Default model id for grounded-facts extraction (repo-hud, churn) when neither
+ * an explicit arg nor `HARN_LLM_MODEL` / `BENCH_MODEL` is set. A local model so
+ * fact extraction runs offline by default.
+ */
+pub fn grounded_facts_fallback_model_id() -> string {
+  return "local:qwen3.6"
+}

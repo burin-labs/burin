@@ -1,0 +1,298 @@
+// lib/host/computer.harn
+//
+// Thin wrappers over Harn's `hostlib_computer_*` builtins (computer use:
+// screenshot + mouse/keyboard). Each wrapper catches any backend error
+// (permission not granted, unsupported platform) and returns a safe default so
+// the tool handler never explodes mid-flight.
+//
+// The MAIN tool handler is `agent_computer`, which the surface registers as the
+// off-by-default `computer` tool. It builds one neutral action dict from the
+// tool params, (optionally) executes it, and ALWAYS returns a fresh screenshot
+// afterward (observe-after-act). The harn-vm side depends on the exact return
+// shape documented on `agent_computer`.
+//
+// Coordinates the model provides are in screenshot (target) space; the backend
+// maps them to native pixels internally, so they pass through unchanged.
+import { tool_handler_payload } from "../types/tool-handler-result"
+
+/**
+ * Typed outcome of a hostlib computer call. Carries the backend's OWN error text
+ * on failure so distinct failures stay distinct at the call site (emit facts at
+ * the source — never collapse "not armed" / "screenshot first" / "malformed
+ * action" / "permission denied" into one generic message). `value` holds the
+ * ScreenImage or execute-result dict on success and is `{}` on failure; read it
+ * only after checking `ok`.
+ */
+pub type ComputerScreenImage = {
+  base64: string,
+  media_type: string,
+  width: int,
+  height: int,
+  scale_factor: float,
+}
+
+pub type ComputerScreenshotCallResult = {ok: bool, value: ComputerScreenImage?, error: string}
+
+pub type ComputerExecuteCallResult = {ok: bool, executed: int, error: string}
+
+pub type ComputerToolResult = {ok: bool, text: string, screenshot: ComputerScreenImage?}
+
+/** Preserve the screenshot channel while declaring the producer's disposition. */
+pub fn computer_tool_envelope(result: ComputerToolResult) {
+  return tool_handler_payload(result.text, result, result.ok) + {screenshot: result.screenshot}
+}
+
+pub fn normalize_computer_screen_image(value: unknown) -> ComputerScreenImage? {
+  if type_of(value) != "dict"
+    || type_of(value?.base64) != "string"
+    || type_of(value?.media_type) != "string"
+    || type_of(value?.width) != "int"
+    || type_of(value?.height) != "int"
+    || type_of(value?.scale_factor) != "float" {
+    return nil
+  }
+  return {
+    base64: value.base64,
+    media_type: value.media_type,
+    width: value.width,
+    height: value.height,
+    scale_factor: value.scale_factor,
+  }
+}
+
+/**
+ * Capture a screenshot. On success `value` is the raw ScreenImage dict
+ * (`{base64, media_type, width, height, scale_factor}`); on failure `error`
+ * carries the backend's message (e.g. "computer use is not armed …", "no
+ * coordinate transform yet …", a permission-preflight message, or a
+ * malformed-argument deserialize error).
+ */
+pub fn host_computer_screenshot(computer: HarnessComputer) -> ComputerScreenshotCallResult {
+  const result = try {
+    computer.screenshot({})
+  }
+  if is_ok(result) {
+    const image = normalize_computer_screen_image(unwrap(result))
+    if image != nil {
+      return {ok: true, value: image, error: ""}
+    }
+    return {ok: false, value: nil, error: "computer screenshot returned malformed data"}
+  }
+  return {ok: false, value: nil, error: to_string(unwrap_err(result))}
+}
+
+/**
+ * Execute a list of neutral action dicts. Same typed outcome as
+ * `host_computer_screenshot` so the caller reports the actual cause (unarmed
+ * backend vs. malformed action vs. denied permission) rather than guessing.
+ */
+pub fn host_computer_execute(
+  computer: HarnessComputer,
+  actions: list,
+) -> ComputerExecuteCallResult {
+  const result = try {
+    computer.execute({actions: actions})
+  }
+  if is_ok(result) {
+    const value = unwrap(result)
+    if type_of(value?.executed) == "int" {
+      return {ok: true, executed: value.executed, error: ""}
+    }
+    return {ok: false, executed: 0, error: "computer execute returned malformed data"}
+  }
+  return {ok: false, executed: 0, error: to_string(unwrap_err(result))}
+}
+
+/**
+ * The neutral actions the `computer` tool accepts, tagged by their `action`
+ * key. `screenshot` is handled separately (capture-only, no execute step).
+ */
+fn computer_action_names() -> dict {
+  return {
+    mouse_move: true,
+    click: true,
+    mouse_down: true,
+    mouse_up: true,
+    drag: true,
+    scroll: true,
+    type: true,
+    key: true,
+    hold_key: true,
+    wait: true,
+  }
+}
+
+/** Human-readable list of every valid action, used in error messages. */
+fn computer_valid_actions_text() -> string {
+  return "screenshot, mouse_move, click, mouse_down, mouse_up, drag, scroll, type, key, hold_key, wait."
+}
+
+/**
+ * Build one neutral action dict from the tool args for a non-screenshot
+ *  action. Tolerant defaults: button -> "left", count -> 1. Coordinates pass
+ *  through unchanged (screenshot/target space). Returns nil for an unknown
+ *  action so the handler can report it.
+ */
+fn build_computer_action(action: string, args: dict) -> dict? {
+  const known = computer_action_names()
+  if !(known[action] ?? false) {
+    return nil
+  }
+  let out = {action: action}
+  // Coordinates (screenshot/target space — passed through unchanged).
+  if args?.x != nil {
+    out = out + {x: to_int(args?.x) ?? 0}
+  }
+  if args?.y != nil {
+    out = out + {y: to_int(args?.y) ?? 0}
+  }
+  if args?.from_x != nil {
+    out = out + {from_x: to_int(args?.from_x) ?? 0}
+  }
+  if args?.from_y != nil {
+    out = out + {from_y: to_int(args?.from_y) ?? 0}
+  }
+  if args?.to_x != nil {
+    out = out + {to_x: to_int(args?.to_x) ?? 0}
+  }
+  if args?.to_y != nil {
+    out = out + {to_y: to_int(args?.to_y) ?? 0}
+  }
+  // Mouse button (tolerant default "left") for the button-bearing actions.
+  if ["click", "mouse_down", "mouse_up", "drag"].contains(action) {
+    out = out + {button: to_string(args?.button ?? "left")}
+  }
+  // Click repeat count (tolerant default 1).
+  if action == "click" {
+    out = out + {count: to_int(args?.count) ?? 1}
+  }
+  // Modifier keys, when supplied.
+  if args?.modifiers != nil {
+    out = out + {modifiers: args?.modifiers ?? []}
+  }
+  // Scroll direction + amount.
+  if action == "scroll" {
+    out = out + {direction: to_string(args?.direction ?? "down")}
+    if args?.amount != nil {
+      out = out + {amount: to_int(args?.amount) ?? 3}
+    }
+  }
+  // Text entry / key chords.
+  if action == "type" {
+    out = out + {text: to_string(args?.text ?? "")}
+  }
+  if ["key", "hold_key"].contains(action) {
+    out = out + {keys: to_string(args?.keys ?? "")}
+  }
+  // Explicit durations (hold_key, wait).
+  if args?.duration_ms != nil {
+    out = out + {duration_ms: to_int(args?.duration_ms) ?? 0}
+  }
+  return out
+}
+
+/**
+ * Short human summary of the action that just ran. The caller appends the
+ * capture summary, so this contains no base64 data or screenshot dimensions.
+ */
+fn computer_action_summary(action: string, act: dict) -> string {
+  const x = to_string(act?.x ?? 0)
+  const y = to_string(act?.y ?? 0)
+  if action == "mouse_move" {
+    return "Moved mouse to (${x}, ${y})."
+  } else if action == "click" {
+    return "Clicked ${to_string(act?.button ?? "left")} at (${x}, ${y})."
+  } else if action == "mouse_down" {
+    return "Pressed ${to_string(act?.button ?? "left")} at (${x}, ${y})."
+  } else if action == "mouse_up" {
+    return "Released ${to_string(act?.button ?? "left")} at (${x}, ${y})."
+  } else if action == "drag" {
+    return "Dragged from (${to_string(act?.from_x ?? 0)}, ${to_string(act?.from_y ?? 0)}) to (${to_string(act?.to_x ?? 0)}, ${to_string(act?.to_y ?? 0)})."
+  } else if action == "scroll" {
+    return "Scrolled ${to_string(act?.direction ?? "down")} at (${x}, ${y})."
+  } else if action == "type" {
+    return "Typed ${to_string(len(to_string(act?.text ?? "")))} characters."
+  } else if action == "key" {
+    return "Pressed key ${to_string(act?.keys ?? "")}."
+  } else if action == "hold_key" {
+    return "Held key ${to_string(act?.keys ?? "")}."
+  } else if action == "wait" {
+    return "Waited ${to_string(act?.duration_ms ?? 500)}ms."
+  }
+  return "Ran ${action}."
+}
+
+/** Format the screenshot-dimensions tail shared by every success message. */
+fn computer_capture_summary(shot: ComputerScreenImage) -> string {
+  return "Captured screenshot ${shot.width}x${shot.height}."
+}
+
+/**
+ * MAIN `computer` tool handler. Reads `args.action`, builds the matching
+ *  neutral action dict, executes it (unless it is a plain `screenshot`), then
+ *  ALWAYS captures a fresh screenshot (observe-after-act).
+ *
+ *  Return shape (the harn-vm side depends on this EXACTLY):
+ *    - success: `{ok: true, text: "<short summary>", screenshot: <ScreenImage>}`
+ *      where `screenshot` is the RAW ScreenImage dict (`base64`, `media_type`,
+ *      `width`, `height`, `scale_factor`) — never stringified or wrapped. The
+ *      `text` stays short and never carries base64.
+ *    - failure (backend unavailable / permission not granted / capture failed):
+ *      `{ok: false, text: "<error explanation>"}` with NO `screenshot` key.
+ *    - missing/unknown action: `{ok: false, text: "Unknown computer action:
+ *      <x>. Valid: ..."}`.
+ */
+pub fn agent_computer(computer: HarnessComputer, args: dict) -> ComputerToolResult {
+  const action = to_string(args?.action ?? "").trim()
+  if action == "" {
+    return {
+      ok: false,
+      text: "Unknown computer action: . Valid: ${computer_valid_actions_text()}",
+      screenshot: nil,
+    }
+  }
+  if action == "screenshot" {
+    const shot = host_computer_screenshot(computer)
+    if !shot.ok {
+      return {ok: false, text: "Screenshot capture failed: ${shot.error}", screenshot: nil}
+    }
+    const image = shot.value
+    if image == nil {
+      return {ok: false, text: "Screenshot capture returned no image", screenshot: nil}
+    }
+    return {ok: true, text: computer_capture_summary(image), screenshot: image}
+  }
+  const built = build_computer_action(action, args)
+  if built == nil {
+    return {
+      ok: false,
+      text: "Unknown computer action: ${action}. Valid: ${computer_valid_actions_text()}",
+      screenshot: nil,
+    }
+  }
+  const executed = host_computer_execute(computer, [built])
+  if !executed.ok {
+    return {
+      ok: false,
+      text: "Computer action '${action}' failed: ${executed.error}",
+      screenshot: nil,
+    }
+  }
+  const shot = host_computer_screenshot(computer)
+  if !shot.ok {
+    return {
+      ok: false,
+      text: "Action '${action}' ran but the follow-up screenshot failed: ${shot.error}",
+      screenshot: nil,
+    }
+  }
+  const image = shot.value
+  if image == nil {
+    return {ok: false, text: "Follow-up screenshot returned no image", screenshot: nil}
+  }
+  return {
+    ok: true,
+    text: "${computer_action_summary(action, built)} ${computer_capture_summary(image)}",
+    screenshot: image,
+  }
+}

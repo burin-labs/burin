@@ -1,0 +1,5 @@
+[defaults.bindings.swift]
+module_name = "BurinHostCoreBindings"
+ffi_module_name = "BurinHostCoreFFI"
+generate_immutable_records = true
+omit_checksums = false

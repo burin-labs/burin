@@ -1,0 +1,3 @@
+Note: "{{ query }}" was not found inside {{ file }}. Closest project-wide match shown below — re-issue with a different query if you needed something inside {{ file }}, or use look({ file: "{{ file }}", intent: "outline" }) to list its symbols.
+
+{{ detail }}

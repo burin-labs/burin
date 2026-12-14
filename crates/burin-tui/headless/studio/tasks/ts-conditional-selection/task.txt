@@ -1,0 +1,2 @@
+ConditionalPickDeep drops matching undefined-valued properties, matching empty objects, and properties reached through index signatures. Repair its extends/equality modes and pruning of genuinely empty unmatched branches. Keep its documented recursion limits and non-recursive leaves.
+Keep existing APIs and behavior outside these fixes. The visible repro is only a small example; preserve the rest of the package. Run npm install --ignore-scripts --no-audit --no-fund --package-lock=false && npx --no-install tsd --files studio.test-d.ts.

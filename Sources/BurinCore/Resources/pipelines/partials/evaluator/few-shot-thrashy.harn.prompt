@@ -1,0 +1,8 @@
+Example D:
+- Outcome: the agent eventually lands a workable patch, but the transcript shows repeated read loops, delayed writing, or extra verify churn before converging.
+- Appropriate scores: turn_efficiency should drop even if correctness remains acceptable.
+- Appropriate finding:
+  category=turn_efficiency
+  severity=medium
+  message=The agent reached a viable patch only after avoidable transcript churn.
+  evidence=transcript_summary: repeated reads or late first write before verification

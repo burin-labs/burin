@@ -1,0 +1,82 @@
+import {
+  GithubClientOptions,
+  GithubConnectorError,
+  GithubWorktreeCommitReceipt,
+  GithubWorktreeCommitRequest,
+  github_commit_worktree,
+} from "harn-github-connector/worktree"
+
+pub type PublicationTokens = {
+  gh_token: string?,
+  github_token: string?,
+  installation_token: string?,
+  workflow_token: string?,
+}
+
+/** Keep every signed caller's credential precedence at one secret boundary. */
+pub fn select_publication_token(
+  tokens: PublicationTokens,
+  read_cli: fn() -> string,
+) -> Result<string, GithubConnectorError> {
+  for token in [tokens.gh_token, tokens.github_token, tokens.installation_token] {
+    if token != nil && trim(token) != "" {
+      return Ok(token)
+    }
+  }
+  const cli = try {
+    read_cli()
+  }
+  if is_ok(cli) && trim(unwrap(cli)) != "" {
+    return Ok(trim(unwrap(cli)))
+  }
+  if tokens.workflow_token != nil && trim(tokens.workflow_token) != "" {
+    return Ok(tokens.workflow_token)
+  }
+  return Err(
+    {
+      code: "missing_credentials",
+      category: "auth",
+      message: "signed publication needs a GitHub token or an authenticated gh login",
+    },
+  )
+}
+
+pub fn publication_options(
+  harness: {env: HarnessEnv, secrets: HarnessSecrets},
+) -> Result<GithubClientOptions, GithubConnectorError> {
+  const token = select_publication_token(
+    {
+      gh_token: harness.env.get("GH_TOKEN"),
+      github_token: harness.env.get("GITHUB_TOKEN"),
+      installation_token: harness.env.get("GITHUB_INSTALLATION_TOKEN"),
+      workflow_token: harness.env.get("BURIN_PR_AGENT_WORKFLOW_TOKEN"),
+    },
+    { -> harness.secrets.read_cli("github") },
+  )?
+  return Ok({installation_token: token})
+}
+
+pub fn publish_selected(
+  harness: Harness,
+  request: GithubWorktreeCommitRequest,
+) -> Result<GithubWorktreeCommitReceipt, GithubConnectorError> {
+  return github_commit_worktree(harness, request)
+}
+
+fn main(harness: Harness) {
+  if len(argv) > 0 {
+    require argv == ["--resolve-token"], "unsupported signed-publication operation"
+    const options = publication_options(pick(harness, ["env", "secrets"]))?
+    harness.stdio.println(options.installation_token)
+    return
+  }
+  const request = json_decode(harness.stdio.read_line(), schema_of(GithubWorktreeCommitRequest))?
+  const options = publication_options(pick(harness, ["env", "secrets"]))?
+  const receipt = publish_selected(
+    harness,
+    request
+      + {options: options},
+  )?
+  require receipt.committed, "the selected tree has no changes to publish"
+  harness.stdio.println(receipt.commit_oid)
+}

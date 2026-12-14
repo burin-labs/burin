@@ -1,0 +1,195 @@
+// scripts/tests/test_source_scan_harn.harn
+//
+// Regression coverage for the shared repository source walker and the
+// AppleDouble guard built into it.
+//
+// The hazard is not hypothetical and this file proves it rather than asserting
+// it: each case writes a real sidecar whose bytes are not valid UTF-8, shows
+// that reading it as text throws, and then shows that everything the walker
+// returns is readable.
+import { with_temp_dir } from "std/testing"
+import { collect_source_files, is_apple_double_sidecar } from "../lib/source-scan"
+
+/**
+ * `0xFF` is not a legal UTF-8 lead byte, so this stands in for the binary
+ * resource fork macOS writes into a `._` sidecar.
+ */
+fn write_undecodable(fs: HarnessFs, file_path: string) {
+  fs.write_bytes(file_path, bytes_from_hex("ff"))
+}
+
+pipeline test_reading_an_apple_double_sidecar_as_text_throws(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const sidecar = path_join(root, "._Watcher.swift")
+      write_undecodable(harness.fs, sidecar)
+      // Establish the failure the guard exists to prevent. If this ever stops
+      // throwing, the guard's rationale needs rereading, not its code.
+      let threw = false
+      try {
+        harness.fs.read_text(sidecar)
+      } catch (_error) {
+        threw = true
+      }
+      assert(threw, "an AppleDouble sidecar cannot be read as text")
+    },
+  )
+}
+
+pipeline test_collect_source_files_skips_sidecars_and_stays_readable(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const nested = path_join(root, "Daemon")
+      harness.fs.mkdir(nested)
+      harness.fs.write_text(path_join(root, "Watcher.swift"), "final class Watcher {}\n")
+      harness.fs.write_text(path_join(nested, "Other.swift"), "struct Other {}\n")
+      // Both sidecars carry the walked extension, which is exactly why an
+      // extension-only walk collects them.
+      write_undecodable(harness.fs, path_join(root, "._Watcher.swift"))
+      write_undecodable(harness.fs, path_join(nested, "._Other.swift"))
+      const found = collect_source_files(harness.fs, root, [".swift"], [])
+      assert(len(found) == 2, "both real sources were collected, got " + to_string(len(found)))
+      // The behavioral claim: every returned path reads as text. Without the
+      // guard this loop throws on the first sidecar.
+      for file_path in found {
+        assert(
+          len(harness.fs.read_text(file_path)) > 0,
+          "collected file reads as text: " + file_path,
+        )
+      }
+    },
+  )
+}
+
+pipeline test_collect_source_files_prunes_skip_dirs_and_dedupes(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const vendored = path_join(root, "node_modules")
+      harness.fs.mkdir(vendored)
+      harness.fs.write_text(path_join(root, "app.ts"), "export const a = 1\n")
+      harness.fs.write_text(path_join(vendored, "dep.ts"), "export const b = 2\n")
+      const found = collect_source_files(harness.fs, root, [".ts", "app.ts"], ["node_modules"])
+      // `node_modules` is pruned by entry name, and `app.ts` matches both
+      // extension patterns but is returned once.
+      assert(len(found) == 1, "pruned and deduped to one file, got " + to_string(len(found)))
+      assert(ends_with(found[0] ?? "", "app.ts"), "the surviving file is the project source")
+    },
+  )
+}
+
+pipeline test_collect_source_files_prunes_generated_toolchains_before_stat(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const nested = path_join(root, "tests")
+      const cache = path_join(nested, ".harn-toolchain-cache")
+      const similar = path_join(nested, ".harn-toolchain-cache-not-generated")
+      harness.fs.mkdir(cache, true)
+      harness.fs.mkdir(similar, true)
+      const owner = path_join(nested, "Owner.swift")
+      const ordinary = path_join(similar, "Ordinary.swift")
+      harness.fs.write_text(owner, "register(\"host.editor.owner\")\n")
+      harness.fs.write_text(ordinary, "struct Ordinary {}\n")
+      harness.fs.write_text(
+        path_join(cache, "Phantom.swift"),
+        "register(\"host.editor.phantom\")\n",
+      )
+      // Real toolchain caches contain links to system libraries. The walk must
+      // prune the cache before stat can follow one outside its source roots.
+      const guarded: any = {
+        stat: { path ->
+          if path == cache || path.starts_with(cache + "/") {
+            throw {kind: "permission_denied", message: "generated toolchain was visited"}
+          }
+          harness.fs.stat(path)
+        },
+        list_dir: { path -> harness.fs.list_dir(path) },
+      }
+      const found = collect_source_files(guarded, root, [".swift"], [])
+      assert_eq(found, [ordinary, owner].sorted(), "only real repository sources survive")
+      assert(
+        !found.any({ path -> harness.fs.read_text(path).contains("host.editor.phantom") }),
+        "generated toolchain files cannot invent host operations",
+      )
+    },
+  )
+}
+
+pipeline test_guard_does_not_swallow_ordinary_names() {
+  // A leading `._` is the whole signal. Names that merely contain the sequence,
+  // or start with a single dot, are ordinary files and must survive.
+  assert(is_apple_double_sidecar("Sources/A/._Watcher.swift"), "leading ._ is a sidecar")
+  assert(is_apple_double_sidecar("._Watcher.swift"), "bare sidecar with no directory")
+  assert(!is_apple_double_sidecar("Sources/A/Watcher.swift"), "an ordinary source is kept")
+  assert(!is_apple_double_sidecar("Sources/A/foo._bar.swift"), "._ mid-name is not a sidecar")
+  assert(!is_apple_double_sidecar("Sources/A/.hidden.swift"), "a dotfile is not a sidecar")
+}
+
+/**
+ * bc#9585: a sibling check's atomic write removes its temp file between the
+ * walker's listing and its stat. The file is real and on disk when the walk
+ * starts and when it is listed; it is deleted at the moment of the stat,
+ * exactly the order the rehearsal hit. The vanished entry is skipped and
+ * the real source is still returned. `any` because HarnessFs has no test
+ * double and the walker only calls these methods.
+ */
+pipeline test_collect_source_files_skips_an_entry_deleted_mid_walk(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "Watcher.swift"), "final class Watcher {}\n")
+      const temp = path_join(root, "Watcher.swift.tmp.8W82Rq")
+      harness.fs.write_text(temp, "partial")
+      // The sibling's rename lands after every existence check the walker
+      // could make and just before its stat: the file is on disk until the
+      // stat call itself, then gone.
+      const racing: any = {
+        exists: { path -> harness.fs.exists(path) },
+        stat: { path ->
+          if path == temp && harness.fs.exists(temp) {
+            harness.fs.delete(temp)
+          }
+          harness.fs.stat(path)
+        },
+        list_dir: { path -> harness.fs.list_dir(path) },
+      }
+      assert(harness.fs.exists(temp), "the temp file exists when the walk starts")
+      const found = collect_source_files(racing, root, [".swift", ".8W82Rq"], [])
+      assert_eq(found, [path_join(root, "Watcher.swift")])
+      assert(!harness.fs.exists(temp), "the temp file really was deleted mid-walk")
+    },
+  )
+}
+
+/**
+ * Only a vanished entry is forgiven. Any other stat failure still fails the
+ * scan, so a real source the walker cannot read is never silently dropped.
+ */
+pipeline test_collect_source_files_still_fails_on_other_stat_errors(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "Watcher.swift"), "final class Watcher {}\n")
+      const denying: any = {
+        exists: { path -> true },
+        stat: { path ->
+          if path.ends_with("Watcher.swift") {
+            throw {error: "io_error", kind: "permission_denied", message: "denied"}
+          }
+          harness.fs.stat(path)
+        },
+        list_dir: { path -> harness.fs.list_dir(path) },
+      }
+      let threw = false
+      try {
+        collect_source_files(denying, root, [".swift"], [])
+      } catch (_error) {
+        threw = true
+      }
+      assert(threw, "a stat error other than not_found must fail the scan")
+    },
+  )
+}

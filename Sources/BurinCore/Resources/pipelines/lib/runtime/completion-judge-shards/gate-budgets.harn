@@ -1,0 +1,272 @@
+import { agent_emit_event } from "std/agent/state"
+/** Veto and nudge budgets and the session keys behind them. */
+import { session_goal_verify_command } from "../../agent/session_goal"
+import { record_host_verification_result_for_session_at_epoch } from "../../types/host-verification"
+import { source_version_for_session } from "../evidence/source-version"
+import { resolve_test_command } from "../test-command"
+import { verifier_runner_known_missing } from "../test-runner-availability"
+
+/**
+ * After this many verification failures in a row following file writes, the
+ * completion check (which can block the agent from stopping — a "veto") steps up
+ * from "just run verification again" to a more specific instruction that names
+ * the failing assertion / source line. Follows the same convention as the
+ * repeat-tool limits (a small, named knob defaulting to 3), so the agent gets two
+ * cheap retries before the firmer coaching kicks in. This is only a "not done
+ * yet" veto: it never tells the agent to emit the completion marker, which is
+ * owned by the prompt/prefill layer.
+ */
+pub const VERIFY_FAILURE_ESCALATION_ATTEMPTS: int = 3
+
+/**
+ * Per-session budget for deterministic completion-gate vetoes. The Harn runtime
+ * caps `verify_completion_judge` (the LLM judge) but the deterministic
+ * `verify_completion` closure can be re-entered indefinitely unless Burin caps
+ * it too. After this many vetoes the gate stops vetoing and the run ends on the
+ * model's own stop as `completion_unverified` with reason `veto_budget_exhausted`.
+ * Unverified post-write stops count per source version: a new source write
+ * opens a fresh window, so a repair loop keeps its veto, while repeated claims
+ * over unchanged source end unverified instead of riding vetoes into the
+ * runtime's no-progress stop. 3 matches the other small bounded-retry knobs in
+ * this area (VERIFY_FAILURE_ESCALATION_ATTEMPTS, the repeat-tool limits): the
+ * agent gets the soft nudge, a second chance, and escalated coaching once
+ * before lower-risk stop classes stop burning timeout budget.
+ */
+pub const COMPLETION_GATE_MAX_VETOES: int = 3
+
+/** Session-store key for the per-session completion-gate veto counter. */
+fn completion_gate_veto_count_key(session_id: string) -> string {
+  return "burin.completion_gate.${session_id}.veto_count"
+}
+
+/** Session-store key for unverified post-write vetoes: `{source_write_count, count}`. */
+fn completion_gate_post_write_veto_key(session_id: string) -> string {
+  return "burin.completion_gate.${session_id}.post_write_vetoes"
+}
+
+fn completion_gate_unverified_after_write(status: dict) -> bool {
+  return (status?.saw_write ?? false) && !(status?.verification_after_last_write ?? false)
+}
+
+/** Unverified post-write vetoes recorded against the status's source version. */
+pub fn completion_gate_post_write_vetoes_used(
+  runtime: HarnessRuntime,
+  session_id: string,
+  status: dict,
+) -> int {
+  const stored = runtime.store_get(completion_gate_post_write_veto_key(session_id))
+  if type_of(stored) != "dict"
+    || to_int(stored?.source_write_count) != to_int(status?.source_write_count ?? 0) {
+    return 0
+  }
+  return to_int(stored?.count) ?? 0
+}
+
+/**
+ * Session id for the gate's veto budget, from the judge payload (Harn's
+ * `__judge_payload` has carried `session_id` since the agent loop moved into
+ * Harn). Empty when the status is computed outside a live session (direct
+ * unit-test / receipt calls) — the cap only applies with a real session
+ * identity, so stateless status reads never burn or consult the budget.
+ */
+pub fn completion_gate_session_id(payload: dict) -> string {
+  return to_string(payload?.session_id ?? "").trim()
+}
+
+fn headless_verify_seed_decision_key(session_id: string) -> string {
+  return "burin.headless_verify_command_seed.${session_id}.decision"
+}
+
+fn headless_verify_seed_no_veto_receipt_key(session_id: string) -> string {
+  return "burin.headless_verify_command_seed.${session_id}.no_veto_receipt_emitted"
+}
+
+/** Record the direct outcome of resolving a safe verifier for the headless session. */
+pub fn record_headless_verify_seed_decision(
+  runtime: HarnessRuntime,
+  session_id: string,
+  status: string,
+  reason: string,
+) -> nil {
+  const sid = session_id.trim()
+  if !sid {
+    return nil
+  }
+  runtime.store_set(
+    headless_verify_seed_decision_key(sid),
+    {status: status.trim(), reason: reason.trim()},
+  )
+  runtime.store_set(headless_verify_seed_no_veto_receipt_key(sid), nil)
+  return nil
+}
+
+/**
+ * Return true when verify-repair must degrade to log-only because verifier
+ * discovery authoritatively returned unavailable. An explicit verifier added
+ * later restores normal authority immediately.
+ */
+pub fn headless_verify_seed_degraded_lane_no_veto(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  origin: string,
+) -> bool {
+  const sid = session_id.trim()
+  if !sid || session_goal_verify_command(harness.agent, sid) {
+    return false
+  }
+  const decision = harness.runtime.store_get(headless_verify_seed_decision_key(sid))
+  if to_string(decision?.status ?? "") != "unavailable" {
+    return false
+  }
+  if !harness.runtime.store_get(headless_verify_seed_no_veto_receipt_key(sid)) {
+    const receipt_kind = "headless_verify_command_seed_no_veto"
+    const _ = try {
+      agent_emit_event(
+        harness.agent,
+        sid,
+        "typed_checkpoint",
+        {
+          schema: "harn.agent_loop_recovery_receipt.v1",
+          kind: receipt_kind,
+          receipt_kind: receipt_kind,
+          status: "fired",
+          action: "log_only_no_veto",
+          reason: to_string(decision?.reason ?? "safe_project_verify_command_unavailable"),
+          origin: origin.trim(),
+          session_id: sid,
+        },
+      )
+    }
+    harness.runtime.store_set(headless_verify_seed_no_veto_receipt_key(sid), true)
+  }
+  return true
+}
+
+/**
+ * Whether this session's verifier cannot start on this host (bc#9348).
+ *
+ * A declared command counts when its own runner is a program a verifier run
+ * found missing. With no declared command, verifier discovery must have retired
+ * the scan-picked check for that same reason. Either way no run of it can
+ * measure anything, so the run ends unverified and nothing coaches a repair.
+ */
+pub fn session_verifier_cannot_start(
+  runtime: HarnessRuntime,
+  session_id: string,
+  declared_verify_command: string,
+) -> bool {
+  const declared = declared_verify_command.trim()
+  if declared {
+    return verifier_runner_known_missing(runtime, session_id, declared)
+  }
+  const sid = session_id.trim()
+  guard sid else {
+    return false
+  }
+  const decision = runtime.store_get(headless_verify_seed_decision_key(sid))
+  return to_string(decision?.status ?? "") == "unavailable"
+    && to_string(decision?.reason ?? "") == "project_verifier_runner_missing"
+}
+
+fn completion_gate_vetoes_used(runtime: HarnessRuntime, session_id: string) -> int {
+  return to_int(runtime.store_get(completion_gate_veto_count_key(session_id))) ?? 0
+}
+
+/**
+ * Charge one veto against the session's completion-gate budget (no-op without a
+ * session id). A veto of an unverified post-write status also charges that
+ * source version's window.
+ */
+pub fn completion_gate_record_veto(
+  runtime: HarnessRuntime,
+  payload: dict,
+  status: dict? = nil,
+) -> nil {
+  const session_id = completion_gate_session_id(payload)
+  if !session_id {
+    return nil
+  }
+  runtime.store_set(
+    completion_gate_veto_count_key(session_id),
+    completion_gate_vetoes_used(runtime, session_id) + 1,
+  )
+  if status != nil && completion_gate_unverified_after_write(status) {
+    runtime.store_set(
+      completion_gate_post_write_veto_key(session_id),
+      {
+        source_write_count: to_int(status?.source_write_count) ?? 0,
+        count: completion_gate_post_write_vetoes_used(runtime, session_id, status) + 1,
+      },
+    )
+  }
+  return nil
+}
+
+/**
+ * The status-level budget is class-aware: an unverified post-write status
+ * counts only the vetoes against its own source version, so each repair write
+ * gets a fresh window.
+ */
+pub fn completion_gate_veto_budget_used_for_status(
+  runtime: HarnessRuntime,
+  payload: dict,
+  status: dict,
+) -> int {
+  const session_id = completion_gate_session_id(payload)
+  if !session_id {
+    return 0
+  }
+  if completion_gate_unverified_after_write(status) {
+    return completion_gate_post_write_vetoes_used(runtime, session_id, status)
+  }
+  return completion_gate_vetoes_used(runtime, session_id)
+}
+
+pub fn completion_gate_veto_budget_exhausted_for_status(
+  runtime: HarnessRuntime,
+  payload: dict,
+  status: dict,
+) -> bool {
+  const used = completion_gate_veto_budget_used_for_status(runtime, payload, status)
+  return used >= COMPLETION_GATE_MAX_VETOES
+}
+
+pub fn completion_gate_resolve_scoped_project_verify_command(
+  harness: Harness,
+  target_paths: list = [],
+) -> string {
+  for raw_path in target_paths ?? [] {
+    const target_path = to_string(raw_path ?? "").trim()
+    if !target_path {
+      continue
+    }
+    const command = try {
+      resolve_test_command(harness, "", target_path).trim()
+    } catch {
+      ""
+    }
+    if command {
+      return command
+    }
+  }
+  return ""
+}
+
+pub fn record_host_verification_result_for_session(
+  harness: Harness,
+  session_id: string,
+  command: string,
+  run: dict,
+) -> nil {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return nil
+  }
+  return record_host_verification_result_for_session_at_epoch(
+    harness.runtime,
+    sid,
+    command,
+    run,
+    source_version_for_session(harness, sid),
+  )
+}

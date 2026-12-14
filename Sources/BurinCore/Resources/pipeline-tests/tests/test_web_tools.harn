@@ -1,0 +1,449 @@
+// tests/test_web_tools.harn — Harn-owned web search + fetch implementation.
+//
+// The tools no longer round-trip through a `web.*` host capability: HTTP runs
+// through `harness.net.request` (mocked with `http_mock`), search API keys
+// come from env or the existing `credentials.get` host op, and extraction /
+// safety pre-checks are pure Harn functions exercised directly.
+import { with_scenario } from "std/testing"
+import {
+  web_catalog_provider_for_model,
+  web_decode_entities,
+  web_duckduckgo_search_from_html,
+  web_ensure_egress_policy,
+  web_fetch_handler,
+  web_fetch_url_deny_reason,
+  web_html_to_text,
+  web_parse_duckduckgo_html,
+  web_search_handler,
+  web_summarizer_options,
+  web_summarizer_route,
+} from "../../pipelines/lib/tools/web"
+import { assert_provider_overlay_loaded } from "./test_fixtures"
+
+pipeline test_web_search_missing_query_is_tool_error(harness: Harness) {
+  const output = web_search_handler(harness, {})
+  assert(
+    output == "Error: Missing required parameter: query",
+    "missing query must be a tool error, got ${output}",
+  )
+}
+
+pipeline test_web_search_tavily_formats_answer_and_results(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "credentials",
+          method: "get",
+          unregistered_ok: true,
+          result: {value: "test-key"},
+        },
+      ],
+    },
+    { _ ->
+      harness.testing.http_mock(
+        "POST",
+        "https://api.tavily.com/search",
+        {
+          status: 200,
+          headers: {"Content-Type": "application/json"},
+          body: json_stringify(
+            {
+              answer: "Use the new configuration API.",
+              results: [
+                {
+                  title: "Library 2.x Migration",
+                  url: "https://example.com/migration",
+                  content: "The 2.x release renamed configure() to setup().",
+                },
+              ],
+            },
+          ),
+        },
+      )
+      const output = web_search_handler(
+        harness,
+        {query: "library 2.x configure", provider: "tavily"},
+      )
+      assert(
+        output.contains("Provider: Tavily"),
+        "tavily output must name the provider, got ${output}",
+      )
+      assert(output.contains("Use the new configuration API."), "tavily answer must be rendered")
+      assert(output.contains("https://example.com/migration"), "tavily result url must be rendered")
+      assert(output.contains("renamed configure()"), "tavily snippet must be rendered")
+      return nil
+    },
+  )
+}
+
+pipeline test_web_search_exa_uses_highlights(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "credentials",
+          method: "get",
+          unregistered_ok: true,
+          result: {value: "test-key"},
+        },
+      ],
+    },
+    { _ ->
+      harness.testing.http_mock(
+        "POST",
+        "https://api.exa.ai/search",
+        {
+          status: 200,
+          headers: {"Content-Type": "application/json"},
+          body: json_stringify(
+            {
+              results: [
+                {
+                  title: "API Reference",
+                  url: "https://docs.example.com/api",
+                  highlights: ["Call client.responses.create for the Responses API."],
+                  text: "A much longer page body.",
+                },
+              ],
+            },
+          ),
+        },
+      )
+      const output = web_search_handler(harness, {query: "responses api", provider: "exa"})
+      assert(output.contains("Provider: Exa"), "exa output must name the provider")
+      assert(output.contains("https://docs.example.com/api"), "exa result url must be rendered")
+      assert(output.contains("client.responses.create"), "exa highlight must be the snippet")
+      assert(
+        !output.contains("much longer page body"),
+        "exa full text must not leak when highlights exist",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_web_search_ddg_parses_results_and_decodes_entities() {
+  const html =
+    "<a rel=\"nofollow\" class=\"result__a\" href=\"/l/?kh=-1&uddg=https%3A%2F%2Fexample.com%2Fdocs%3Fx%3D1\">Example &amp; <b>Docs</b></a><a class=\"result__snippet\">Tips &amp; tricks for &lt;code&gt;</a>"
+  const results = web_parse_duckduckgo_html(html)
+  assert(len(results) == 1, "one DDG result expected, got ${len(results)}")
+  assert(
+    results[0]?.title == "Example & Docs",
+    "title must strip tags and decode entities, got ${results[0]?.title}",
+  )
+  assert(
+    results[0]?.url == "https://example.com/docs?x=1",
+    "redirect uddg url must be decoded, got ${results[0]?.url}",
+  )
+  assert(
+    results[0]?.snippet == "Tips & tricks for <code>",
+    "snippet must strip tags and decode entities, got ${results[0]?.snippet}",
+  )
+}
+
+pipeline test_web_search_ddg_bot_detection_is_actionable_error() {
+  const blocked_html =
+    "<html><body><form id=\"challenge-form\" action=\"//duckduckgo.com/anomaly.js?sv=html\"><div class=\"anomaly-modal__modal\"></div></form></body></html>"
+  const output = web_duckduckgo_search_from_html("test query", blocked_html)
+  assert(starts_with(output, "Error:"), "bot-detection response must be an error, got ${output}")
+  assert(output.contains("bot detection"), "error must mention bot detection")
+  assert(
+    output.contains("TAVILY_API_KEY") || output.contains("EXA_API_KEY"),
+    "error must suggest an API key fix",
+  )
+}
+
+pipeline test_web_fetch_deny_reasons() {
+  // Allowed: public https + loopback http.
+  for url in [
+    "https://example.com/page",
+    "http://localhost:8080/x",
+    "http://127.0.0.1:8080/x",
+    "http://127.5.5.5:8080/x",
+    "http://[::1]:8080/x",
+    // Boundary neighbours of the reserved-literal ranges must NOT be
+    // over-blocked at this hostname layer.
+    "https://192.0.1.1/x",
+    "https://192.88.100.1/x",
+  ] {
+    assert(web_fetch_url_deny_reason(url) == nil, "${url} must be allowed")
+  }
+  // Refused at the hostname layer with stable messages.
+  const cases = [
+    {url: "http://example.com/page", want: "non-https"},
+    {url: "file:///etc/passwd", want: "unsupported URL scheme"},
+    {url: "https://metadata.google.internal/computeMetadata/v1/", want: "cloud-metadata"},
+    {url: "https://anything.internal/health", want: "'*.internal'"},
+    {url: "https://10.0.0.5/x", want: "10.0.0.0/8"},
+    {url: "https://192.168.1.1/x", want: "192.168.0.0/16"},
+    {url: "https://172.16.0.1/x", want: "172.16.0.0/12"},
+    {url: "https://100.64.0.1/x", want: "100.64.0.0/10"},
+    {url: "https://169.254.169.254/latest/meta-data", want: "169.254.0.0/16"},
+    {url: "https://239.255.255.255/x", want: "224.0.0.0/4"},
+    {url: "https://192.0.0.1/x", want: "192.0.0.0/24"},
+    {url: "https://192.88.99.1/x", want: "192.88.99.0/24"},
+    {url: "https://240.0.0.1/x", want: "240.0.0.0/4"},
+    {url: "https://255.255.255.255/x", want: "240.0.0.0/4"},
+  ]
+  // NOTE: `https:///path` (empty host) is NORMALIZED by the URL parser to
+  // host `path` (WHATWG semantics), so it fails later at DNS instead of the
+  // missing-host pre-check the Swift URL parser used to hit.
+  for case in cases {
+    const reason = to_string(web_fetch_url_deny_reason(case.url) ?? "")
+    assert(
+      reason.contains(to_string(case.want)),
+      "${case.url} must be refused with ${case.want}, got ${reason}",
+    )
+  }
+}
+
+pipeline test_web_fetch_private_addresses_blocked_by_egress(harness: Harness) {
+  // Literal protection is enforced before request; DNS-rebind protection is
+  // still enforced by Harn's egress policy at connect time.
+  for url in [
+    "https://10.0.0.5/x",
+    "https://192.168.1.1/x",
+    "https://172.16.0.1/x",
+    "https://100.64.0.1/x",
+    "https://169.254.169.254/latest/meta-data",
+    "https://[fe80::1]/x",
+    "https://[fc00::1]/x",
+    // Reserved IPv4 literals the egress classifier misses in harn v0.9.11 are
+    // refused earlier by the hostname pre-check (also without touching network).
+    "https://192.0.0.1/x",
+    "https://192.88.99.1/x",
+    "https://240.0.0.1/x",
+  ] {
+    const output = web_fetch_handler(harness, {url: url, raw: true})
+    assert(
+      starts_with(output, "Error: web_fetch refused:"),
+      "${url} must be refused, got ${output}",
+    )
+  }
+}
+
+pipeline test_web_ensure_egress_policy_is_idempotent_and_fails_closed(harness: Harness) {
+  // First call installs the block-private policy (or reports one is already
+  // active); either way it must return nil so the request may proceed.
+  const first = web_ensure_egress_policy(harness.net)
+  assert(first == nil, "first ensure must engage a policy, got ${to_string(first ?? "")}")
+  // Repeat installs from web.harn itself are a benign `already configured`
+  // throw, NOT a failure: the fail-closed path must only trip on a genuine
+  // install error where no policy is active, so a second call still returns
+  // nil rather than a refusal string.
+  const second = web_ensure_egress_policy(harness.net)
+  assert(second == nil, "repeat ensure must stay idempotent, got ${to_string(second ?? "")}")
+}
+
+pipeline test_web_fetch_html_is_extracted_and_summarized(harness: Harness) {
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {
+          capability: "runtime",
+          method: "pipeline_input",
+          result: {
+            task: "What changed in the 2.x API?",
+            selected_provider: "local",
+            selected_model: "local-docs-model",
+          },
+        },
+      ],
+      llm: [{text: "Use `setup()` in 2.x.\n\nSources: https://example.com/docs"}],
+    },
+    { _ ->
+      harness.testing.http_mock(
+        "GET",
+        "https://example.com/docs",
+        {
+          status: 200,
+          headers: {"Content-Type": "text/html; charset=utf-8"},
+          body:
+            "<html><header>Nav</header><body><h1>Docs</h1><script>x()</script><p>Use setup() in 2.x.</p></body></html>",
+        },
+      )
+      const output = web_fetch_handler(harness, {url: "https://example.com/docs"})
+      assert(
+        output.contains("Web fetch summary:"),
+        "web_fetch must return the summary header, got ${output}",
+      )
+      assert(output.contains("Use `setup()`"), "web_fetch must include summarizer output")
+      assert(
+        output.contains("Source: https://example.com/docs"),
+        "web_fetch must preserve source attribution",
+      )
+      assert(!output.contains("<h1>"), "web_fetch must not leak raw HTML into the main transcript")
+      return nil
+    },
+  )
+}
+
+pipeline test_web_fetch_raw_bypasses_summarizer(harness: Harness) {
+  with_scenario(
+    harness,
+    {llm: []},
+    { _ ->
+      harness.testing.http_mock(
+        "GET",
+        "https://example.com/plain",
+        {status: 200, headers: {"Content-Type": "text/plain"}, body: "raw body"},
+      )
+      const output = web_fetch_handler(harness, {url: "https://example.com/plain", raw: true})
+      assert(
+        output == "Fetched: https://example.com/plain\n\nraw body",
+        "raw fetch must bypass LLM summary, got ${output}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_web_fetch_json_and_binary_render_by_content_type(harness: Harness) {
+  harness.testing.http_mock(
+    "GET",
+    "https://example.com/data.json",
+    {status: 200, headers: {"Content-Type": "application/json"}, body: "{\"ok\":true}"},
+  )
+  const json_output = web_fetch_handler(harness, {url: "https://example.com/data.json", raw: true})
+  assert(
+    starts_with(json_output, "JSON from https://example.com/data.json:"),
+    "json responses keep the JSON prefix, got ${json_output}",
+  )
+  harness.testing.http_mock(
+    "GET",
+    "https://example.com/blob",
+    {status: 200, headers: {"Content-Type": "application/octet-stream"}, body: "xxxx"},
+  )
+  const binary_output = web_fetch_handler(harness, {url: "https://example.com/blob", raw: true})
+  assert(
+    binary_output.contains("bytes of application/octet-stream (binary)"),
+    "binary responses are summarized, got ${binary_output}",
+  )
+}
+
+pipeline test_web_fetch_http_error_status_is_tool_error(harness: Harness) {
+  harness.testing.http_mock(
+    "GET",
+    "https://example.com/missing",
+    {status: 404, headers: {}, body: "not found"},
+  )
+  const output = web_fetch_handler(harness, {url: "https://example.com/missing", raw: true})
+  assert(
+    output == "Error: HTTP 404 from https://example.com/missing",
+    "non-2xx must become an HTTP error, got ${output}",
+  )
+}
+
+pipeline test_web_fetch_reader_failure_falls_back_to_direct(harness: Harness) {
+  harness.testing.http_mock(
+    "GET",
+    "https://r.jina.ai/https://example.com/page",
+    {status: 500, headers: {}, body: "reader down"},
+  )
+  harness.testing.http_mock(
+    "GET",
+    "https://example.com/page",
+    {status: 200, headers: {"Content-Type": "text/plain"}, body: "direct body"},
+  )
+  const output = web_fetch_handler(
+    harness,
+    {url: "https://example.com/page", raw: true, use_jina_reader: true},
+  )
+  assert(
+    output == "Fetched: https://example.com/page\n\ndirect body",
+    "reader failure must fall back to direct fetch, got ${output}",
+  )
+}
+
+pipeline test_web_html_to_text_removes_chrome_and_decodes_entities() {
+  const text = web_html_to_text(
+    "<html><header>nav</header><body><h1>Title</h1><script>x()</script><p>A&nbsp;B</p></body></html>",
+  )
+  assert(
+    text == "Title\nA B",
+    "html_to_text must drop chrome and decode entities, got ${json_stringify(text)}",
+  )
+  assert(
+    web_decode_entities("Tips &amp; tricks for &lt;code&gt;") == "Tips & tricks for <code>",
+    "entity decode must handle the named set",
+  )
+}
+
+pipeline test_web_summarizer_max_tokens_allows_long_docs(harness: Harness) {
+  with_scenario(
+    harness,
+    {capabilities: [{capability: "runtime", method: "pipeline_input", result: {}}]},
+    { _ ->
+      const opts = web_summarizer_options(harness)
+      assert(
+        (opts?.max_tokens ?? 0) >= 2400,
+        "summarizer max_tokens must be at least 2400 so multi-section API docs are not truncated mid-sentence; got ${opts?.max_tokens ?? 0}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_web_summarizer_resolves_catalog_alias_without_name_matching(harness: Harness) {
+  assert_provider_overlay_loaded(harness.llm)
+  assert_eq(web_catalog_provider_for_model(harness.llm, "cloud-twin"), "openrouter")
+  assert_eq(
+    web_catalog_provider_for_model(harness.llm, "cloud-twin-lookalike"),
+    "",
+    "negative control: an unregistered lookalike must not inherit the alias provider",
+  )
+}
+
+pipeline test_web_summarizer_uses_generated_provider_classification(harness: Harness) {
+  const catalog = {
+    providers: [
+      {id: "synthetic-local", classification: "local"},
+      {id: "synthetic-hosted", classification: "hosted"},
+    ],
+    qc_defaults: {"synthetic-hosted": "hosted-qc"},
+  }
+  const local = web_summarizer_route(
+    harness.llm,
+    catalog,
+    {
+      override_provider: "",
+      override_model: "",
+      selected_provider: "synthetic-local",
+      selected_model: "operator-selected-local-model",
+    },
+  )
+  const hosted = web_summarizer_route(
+    harness.llm,
+    catalog,
+    {
+      override_provider: "",
+      override_model: "",
+      selected_provider: "synthetic-hosted",
+      selected_model: "operator-selected-hosted-model",
+    },
+  )
+  assert_eq(local, {provider: "synthetic-local", model: "operator-selected-local-model"})
+  assert_eq(hosted, {provider: "synthetic-hosted", model: "hosted-qc"})
+  assert(
+    local?.model != hosted?.model,
+    "classification must change route selection or this control is vacuous",
+  )
+}
+
+pipeline test_web_summarizer_explicit_provider_remains_authoritative(harness: Harness) {
+  const route = web_summarizer_route(
+    harness.llm,
+    {providers: [], qc_defaults: {}},
+    {
+      override_provider: "operator-provider",
+      override_model: "cloud-twin",
+      selected_provider: "",
+      selected_model: "",
+    },
+  )
+  assert_eq(route, {provider: "operator-provider", model: "cloud-twin"})
+}

@@ -1,0 +1,70 @@
+import { with_capability_fixtures } from "std/testing"
+import { shell_quote_argv } from "../../pipelines/lib/lang/shell"
+import { authoritative_check_fallback } from "../../pipelines/lib/tools/static-check-fallback"
+import { exec_calls } from "./static_check_fallback_test_helpers"
+
+pipeline test_completed_checker_timeout_words_and_exit_124_remain_diagnostics(harness: Harness) {
+  for exit_code in [1, 124] {
+    for message in [
+      "literal 'timed out' is invalid",
+      "literal 'command timed out after' is invalid",
+    ] {
+      const output = "/tmp/F.swift:7:1: error: ${message}\n"
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "process",
+            method: "exec",
+            result: {
+              status: "completed",
+              exit_code: exit_code,
+              success: false,
+              timed_out: false,
+              inline_output: output,
+            },
+          },
+        ],
+        { _ ->
+          const result = authoritative_check_fallback(harness, "/tmp/F.swift", "swift")
+          assert(result.available, "a completed checker must retain its actual diagnostic")
+          assert_eq(result.error_count, 1)
+          assert_eq(result.diagnostics[0]?.line, 7)
+          assert_eq(result.diagnostics[0]?.message, message)
+          const calls = exec_calls(harness.testing)
+          assert_eq(len(calls), 1, "the production checker must actually dispatch")
+          assert_eq(
+            calls[0].params.command,
+            shell_quote_argv(harness.system, ["swiftc", "-parse", "/tmp/F.swift"]),
+          )
+        },
+      )
+    }
+  }
+}
+
+pipeline test_typed_checker_timeout_needs_no_output_marker(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "timed_out",
+          exit_code: -1,
+          success: false,
+          timed_out: true,
+          inline_output: "",
+        },
+      },
+    ],
+    { _ ->
+      const result = authoritative_check_fallback(harness, "/tmp/F.swift", "swift")
+      assert(!result.available, "a timed-out checker measured no syntax verdict")
+      assert_eq(result.error_count, 0)
+      assert(to_string(result.provenance).contains("timed out"))
+      assert_eq(len(exec_calls(harness.testing)), 1)
+    },
+  )
+}

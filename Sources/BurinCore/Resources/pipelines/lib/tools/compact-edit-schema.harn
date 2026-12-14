@@ -1,0 +1,40 @@
+/** Replace only prose on the established full edit contract. */
+pub fn compact_edit_parameter_descriptions(parameters: dict) -> dict {
+  const descriptions = {
+    action: "Single action; omit only for an ops batch.",
+    path: "Workspace-relative target file.",
+    range_start: "1-based start line; or use anchor.",
+    range_end:
+      "Inclusive end line. Required for delete_range; replace_range defaults to its start.",
+    anchor: "Unique current line text or substring instead of range_start.",
+    content: "File text for create/append, or replacement/insertion text for line actions.",
+    name: "New function or method name.",
+    class: "Enclosing type for insert_method.",
+    signature: "Full signature for insert_function/insert_method.",
+    body: "New function/method body, without outer braces when appropriate.",
+    position:
+      "Insertion: end, start, after:Symbol, before:Symbol. Methods: end or a member anchor. Line actions: alias for anchor.",
+    function_name: "Existing function/method for replace_body, or declaration for remove_symbol.",
+    new_body: "Replacement function/method body only; keep its signature and braces.",
+    symbol_name: "One existing declaration for replace_symbol.",
+    new_text: "One complete replacement declaration, including its signature and body.",
+    import_statement: "Import line for add_import.",
+    old_string: "Exact unique current span for exact_patch; copy whitespace verbatim.",
+    new_string: "Replacement text for exact_patch.",
+    ops: "Same-file atomic batch: [{op, ...action fields}]. Omit top-level action.",
+    overwrite: "Allow create to replace an existing file.",
+  }
+  let compact: dict = {}
+  for name in keys(parameters) {
+    const parameter = parameters[name]
+    compact = compact
+      + {
+        [name]: if descriptions[name] != nil {
+          parameter + {description: descriptions[name]}
+        } else {
+          parameter
+        },
+      }
+  }
+  return compact
+}

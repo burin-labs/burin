@@ -1,0 +1,136 @@
+// Cheap isolated coverage for lib/tools/config-validate.harn — structured
+// config-file validation (JSON/JSONC/plist/XML/YAML) used by the edit path.
+// `structured_kind_for_path` and `strip_jsonc_comments` are pure; only
+// `validate_config_file` reaches the `workspace.validate_structured` host
+// primitive, which we mock via with_host_mocks.
+import { with_capability_fixtures } from "std/testing"
+import {
+  strip_jsonc_comments,
+  structured_kind_for_path,
+  validate_config_file,
+} from "../../pipelines/lib/tools/config-validate"
+
+/** ── structured_kind_for_path ── */
+pipeline test_kind_for_path_maps_known_extensions() {
+  assert_eq(structured_kind_for_path("a/b.json"), "json", ".json maps to the json validator")
+  assert_eq(structured_kind_for_path("a/b.yaml"), "yaml", ".yaml maps to yaml")
+  assert_eq(structured_kind_for_path("a/b.yml"), "yaml", ".yml maps to yaml")
+  assert_eq(structured_kind_for_path("a/b.plist"), "plist", ".plist maps to plist")
+  assert_eq(structured_kind_for_path("Project.csproj"), "xml", ".csproj is validated as xml")
+}
+
+pipeline test_kind_for_path_tsconfig_is_jsonc() {
+  // tsconfig/jsconfig allow comments in practice, so they route to JSONC.
+  assert_eq(structured_kind_for_path("tsconfig.json"), "jsonc", "tsconfig.json is treated as jsonc")
+  assert_eq(
+    structured_kind_for_path("packages/app/jsconfig.json"),
+    "jsonc",
+    "jsconfig.json is treated as jsonc",
+  )
+}
+
+pipeline test_kind_for_path_pom_xml_special_case() {
+  assert_eq(structured_kind_for_path("pom.xml"), "xml", "pom.xml is recognized as xml by basename")
+}
+
+pipeline test_kind_for_path_unknown_is_empty() {
+  assert_eq(
+    structured_kind_for_path("src/main.rs"),
+    "",
+    "a non-config extension yields the empty kind",
+  )
+  assert_eq(structured_kind_for_path("README"), "", "an extension-less file yields the empty kind")
+}
+
+/** ── strip_jsonc_comments ── */
+pipeline test_strip_jsonc_removes_line_comment() {
+  const out = strip_jsonc_comments("{\n  \"a\": 1 // trailing\n}")
+  assert(!out.contains("trailing"), "a // line comment is stripped")
+  assert(out.contains("\"a\": 1"), "the preceding value survives")
+}
+
+pipeline test_strip_jsonc_removes_block_comment() {
+  const out = strip_jsonc_comments("{/* hello */\"a\": 1}")
+  assert(!out.contains("hello"), "a /* */ block comment is stripped")
+  assert(out.contains("\"a\": 1"), "code around the block comment survives")
+}
+
+pipeline test_strip_jsonc_preserves_comment_like_string_content() {
+  // A `//` INSIDE a string literal is data, not a comment, and must survive.
+  const out = strip_jsonc_comments("{\"url\": \"https://x.example\"}")
+  assert(
+    out.contains("https://x.example"),
+    "a // inside a string literal is not treated as a comment",
+  )
+}
+
+pipeline test_strip_jsonc_noop_on_plain_json() {
+  const src = "{\"a\":1,\"b\":[2,3]}"
+  assert_eq(strip_jsonc_comments(src), src, "comment-free JSON round-trips unchanged")
+}
+
+/** ── validate_config_file ── */
+pipeline test_validate_skips_non_config_paths() {
+  // A non-config path deliberately skips authority while preserving the
+  // permissive disposition expected by unconditional callers.
+  const result = validate_config_file("src/main.rs", "this is not json {{{")
+  assert(!result.available && result.valid, "non-config files are explicitly skipped")
+}
+
+pipeline test_validate_dispatches_json_to_host(harness: Harness) {
+  // The validator verdict is carried as a plain dict; `validate_config_file`
+  // forwards it unchanged for a recognized config path. (We avoid an `error`
+  // key here: host-call envelopes treat `{error: ...}` as a thrown host error.)
+  const result = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "validate_structured",
+        unregistered_ok: true,
+        result: {valid: false, message: "bad json"},
+      },
+    ],
+    { _ -> validate_config_file("config.json", "{not valid}") },
+  )
+  assert(result.available && !result.valid, "a .json path forwards an authoritative verdict")
+  assert_eq(result.error, "bad json", "the host message is normalized to the error contract")
+}
+
+pipeline test_validate_rejects_malformed_host_verdict_as_unavailable(harness: Harness) {
+  const result = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "validate_structured",
+        unregistered_ok: true,
+        result: {valid: "yes", message: "not a typed verdict"},
+      },
+    ],
+    { _ -> validate_config_file("config.json", "{}") },
+  )
+  assert(
+    !result.available && !result.valid && result.error == "",
+    "malformed host data is unavailable, never a positive validation authority",
+  )
+}
+
+pipeline test_validate_jsonc_strips_then_validates(harness: Harness) {
+  // The JSONC branch strips comments BEFORE validation. With comments stripped,
+  // the mocked host validator (which we make say valid:true) is what runs; this
+  // proves the jsonc path reaches the host rather than failing on the comment.
+  const result = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "validate_structured",
+        unregistered_ok: true,
+        result: {valid: true},
+      },
+    ],
+    { _ -> validate_config_file("tsconfig.json", "{\n // a comment\n \"strict\": true\n}") },
+  )
+  assert(result.available && result.valid, "jsonc content validates after comment stripping")
+}

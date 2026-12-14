@@ -1,0 +1,47 @@
+// test_read_command_output_contract.harn
+//
+// Pins the `read_command_output` argument-error contract (burin-code #4141).
+//
+// Adversarial tool-surface audit F-038: `read_command_output` errored on 8 of 9
+// calls in the 64-trial census. Models repeatedly send `command_id: "0"` and get
+// a generic "requires `path`, `handle_id`, or `command_id` from a prior run
+// result" that never says WHERE a valid handle comes from, nor rejects the
+// obviously-invalid placeholder. Real transcript eval-kotlin-workflow-…-t5
+// events L280/288/296/304/312 sent `command_id: "0"` five times in a row.
+//
+// The error must (a) reject a placeholder locator ("0"/empty/null) explicitly,
+// (b) name `run({ background: true })` as the handle source, and (c) clarify a
+// foreground run's output is already inline.
+import { agent_read_command_output } from "../../pipelines/lib/host/tools"
+
+pipeline test_read_command_output_rejects_placeholder_handle(harness: Harness) {
+  const result = agent_read_command_output(harness.tools, {command_id: "0"})
+  assert(result.starts_with("Error:"), "a placeholder handle must error; got: ${result}")
+  assert(
+    result.contains("0") && result.contains("not a valid"),
+    "the error must name the invalid placeholder value; got: ${result}",
+  )
+  assert(
+    result.contains("run({ background: true })"),
+    "the error must name run({ background: true }) as the handle source; got: ${result}",
+  )
+}
+
+pipeline test_read_command_output_missing_locator_names_source(harness: Harness) {
+  const result = agent_read_command_output(harness.tools, {})
+  assert(result.starts_with("Error:"), "a missing locator must error; got: ${result}")
+  assert(
+    result.contains("run({ background: true })") && result.contains("inline"),
+    "the no-locator error must name the background-run source and note foreground output is inline; got: ${result}",
+  )
+}
+
+pipeline test_read_command_output_unknown_handle_is_actionable(harness: Harness) {
+  // A real-shaped but unknown handle: not a placeholder, but no artifact exists.
+  const result = agent_read_command_output(harness.tools, {handle_id: "bg-does-not-exist-xyz"})
+  assert(result.starts_with("Error:"), "an unknown handle must error; got: ${result}")
+  assert(
+    result.contains("bg-does-not-exist-xyz") && result.contains("run({ background: true })"),
+    "the unknown-handle error must echo the handle and name the background-run source; got: ${result}",
+  )
+}

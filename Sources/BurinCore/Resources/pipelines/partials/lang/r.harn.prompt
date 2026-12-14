@@ -1,0 +1,19 @@
+### R guidance
+
+- Package layout: functions in `R/`, tests in `tests/testthat/test-*.R`, documentation generated from `roxygen2` comments.
+- Tests use testthat (`test_that("foo", { expect_equal(a, b) })`).
+- Verification: `R CMD check .`, `devtools::test()`, or `testthat::test_file("tests/testthat/test-foo.R")` for a focused run.
+- Keep imports via `NAMESPACE` / `@importFrom` rather than `library()` inside package code. Do not widen the `DESCRIPTION` Imports without intent.
+
+Example edit — add a testthat expectation:
+
+{{ raw }}
+<tool_call>
+edit({ action: "insert_after", path: "tests/testthat/test-widget.R", anchor: "test_that(\"existing behavior\"", content: <<EOF
+test_that("normalize collapses whitespace", {
+  expect_equal(normalize("  a  b  "), "a b")
+})
+EOF
+})
+</tool_call>
+{{ endraw }}

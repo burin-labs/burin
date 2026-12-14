@@ -1,0 +1,21 @@
+import { host_codeindex_indexed_file_count } from "../host/codeindex"
+
+/**
+ * Shared DEGRADED discriminator for index-backed grounding mechanisms
+ * (bc#4667). A grounding card that keys on the code index is INERT — not merely
+ * dormant — when the index is cold: it silently drops to a byte-identical "no
+ * enrichment" path that looks the same as "nothing to enrich". Every index-backed
+ * self-liveness receipt records `index_state` from this one owner so the eval
+ * manifest can tell FIRED (real enrichment) apart from DEGRADED (armed, ran, but
+ * the index had nothing to offer). `indexed_file_count == 0` is the single fact
+ * that separates the two.
+ */
+/**
+ * Observe-only: is the code index populated right now? Pure read with NO
+ * side effect — never warms the index. This is the discriminator telemetry
+ * emitters use, so a self-liveness receipt stays byte-identical to today's
+ * behavior on the lazy bootstrap path (it records inertness, it does not fix it).
+ */
+pub fn grounding_index_indexed(code_index: HarnessCodeIndex) -> bool {
+  return host_codeindex_indexed_file_count(code_index) > 0
+}

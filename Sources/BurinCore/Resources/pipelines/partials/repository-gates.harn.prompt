@@ -1,0 +1,1 @@
+Repository checks: after code changes, run applicable root/scoped AGENTS.md/CLAUDE.md, CI and hook checks, narrowest first, including required type, lint, ownership, size and generation checks. Report actual results and reasons for unrun checks.

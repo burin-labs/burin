@@ -1,0 +1,224 @@
+import {
+  ResidentModel,
+  ollama_resident_models,
+  residency_admission_verdict,
+  residency_from_probe_receipt,
+  single_model_resident,
+} from "../lib/local-model-residency"
+
+fn holding(runtime: string, model: string) -> ResidentModel {
+  return {runtime: runtime, model: model, sizeBytes: nil, source: "probe"}
+}
+
+/**
+ * The case this module exists for: a host nobody asked is not a free host.
+ *
+ * Both halves matter. Nothing asked at all, and a runtime that WAS asked and
+ * did not answer, must read as unknown rather than as an empty resident set,
+ * because an empty set is indistinguishable from a clear host.
+ */
+pipeline test_an_unmeasured_host_is_unknown_and_never_clear(harness: Harness) {
+  const nothing_asked = residency_admission_verdict(
+    {attempted: false, unreadable: [], models: []},
+    "qwen3.6:35b",
+  )
+  assert_eq(nothing_asked.state, "unknown")
+  assert(contains(nothing_asked.reason, "unmeasured"))
+  // A runtime asked and silent, with an EMPTY model list. This is the shape
+  // that reads as a free host if the two are folded together.
+  const silent = residency_admission_verdict(
+    {attempted: true, unreadable: ["ollama"], models: []},
+    "qwen3.6:35b",
+  )
+  assert_eq(silent.state, "unknown")
+  assert(contains(silent.reason, "ollama"), "the runtime that could not be read is named")
+  assert_eq(silent.evicts, [])
+}
+
+pipeline test_a_host_holding_nothing_or_only_the_wanted_model_is_clear(harness: Harness) {
+  assert_eq(
+    residency_admission_verdict({attempted: true, unreadable: [], models: []}, "qwen3.6:35b").state,
+    "clear",
+  )
+  assert_eq(
+    residency_admission_verdict(
+      {attempted: true, unreadable: [], models: [holding("ollama", "qwen3.6:35b")]},
+      "qwen3.6:35b",
+    ).state,
+    "clear",
+  )
+  // An untagged request means whatever tag the host resolved it to.
+  assert_eq(
+    residency_admission_verdict(
+      {attempted: true, unreadable: [], models: [holding("ollama", "qwen3.6:35b")]},
+      "qwen3.6",
+    ).state,
+    "clear",
+  )
+}
+
+pipeline test_another_consumers_model_is_named_not_counted(harness: Harness) {
+  const verdict = residency_admission_verdict(
+    {attempted: true, unreadable: [], models: [holding("ollama", "devstral-small-2:24b")]},
+    "qwen3.6:35b",
+  )
+  assert_eq(verdict.state, "would_evict")
+  assert_eq(len(verdict.evicts), 1)
+  assert(
+    contains(to_string(verdict.evicts[0]), "devstral-small-2:24b"),
+    "the resident model is named",
+  )
+  assert(contains(to_string(verdict.evicts[0]), "ollama"), "the runtime holding it is named")
+  assert(contains(verdict.reason, "qwen3.6:35b"), "the model being started is named too")
+}
+
+/**
+ * Two tags of one family are two sets of weights.
+ *
+ * Reading them as one name would admit exactly the eviction this guard exists
+ * to report, and quietly: the caller would be told the host is clear while a
+ * different model is about to be dropped.
+ */
+pipeline test_two_tags_of_one_family_are_not_the_same_model(harness: Harness) {
+  const verdict = residency_admission_verdict(
+    {attempted: true, unreadable: [], models: [holding("ollama", "llama3.2:1b")]},
+    "llama3.2:3b",
+  )
+  assert_eq(verdict.state, "would_evict")
+  assert(contains(to_string(verdict.evicts[0]), "llama3.2:1b"))
+}
+
+pipeline test_an_unreadable_residency_body_answers_nil_not_an_empty_set(harness: Harness) {
+  // A server holding nothing answers with an empty list, and that is a real
+  // measurement of a free runtime.
+  assert_eq(ollama_resident_models("ollama", "probe", "{\"models\":[]}"), [])
+  // A body that cannot be parsed is not a measurement at all. Answering `[]`
+  // here would put a silent runtime into the resident set as "holding nothing"
+  // and the verdict would read clear.
+  assert_eq(ollama_resident_models("ollama", "probe", "not json"), nil)
+  assert_eq(ollama_resident_models("ollama", "probe", nil), nil)
+  assert_eq(ollama_resident_models("ollama", "probe", "[]"), nil)
+  const read = ollama_resident_models(
+    "ollama",
+    "probe",
+    "{\"models\":[{\"model\":\"devstral-small-2:24b\",\"size\":16000000000}]}",
+  )
+  assert_eq(len(read), 1)
+  assert_eq(read?.[0]?.model, "devstral-small-2:24b")
+  assert_eq(read?.[0]?.sizeBytes, 16000000000)
+}
+
+pipeline test_a_reachable_single_model_server_is_holding_its_model(harness: Harness) {
+  // llama.cpp has no "what else is loaded" endpoint because the answer is
+  // always the one model it was started with, so reachable IS resident.
+  const held = single_model_resident("llamacpp", "http://localhost:8001", "local-qwen3.6-gguf")
+  assert_eq(len(held), 1)
+  assert_eq(held[0]?.model, "local-qwen3.6-gguf")
+  assert_eq(held[0]?.runtime, "llamacpp")
+  // A server that reported no model id yields nothing to hold, rather than a
+  // row naming the empty string.
+  assert_eq(single_model_resident("llamacpp", "http://localhost:8001", nil), [])
+  assert_eq(single_model_resident("llamacpp", "http://localhost:8001", "  "), [])
+}
+
+fn probe_status(kind: string, reachable: bool, residency_path: any, served: any) -> dict {
+  return at_url(kind, reachable, residency_path, served, "http://127.0.0.1:9/")
+}
+
+fn at_url(
+  kind: string,
+  reachable: bool,
+  residency_path: any,
+  served: any,
+  base_url: string,
+) -> dict {
+  return {
+    candidate: {kind: kind, residencyPath: residency_path},
+    baseUrl: base_url,
+    reachable: reachable,
+    primary: {servingIdentity: {modelId: served}},
+  }
+}
+
+/**
+ * The probe receipt is the only record of which endpoints answered, so the
+ * residency read must take its reachable set from there and nowhere else.
+ *
+ * A runtime that did not answer is not asked, and so is not unreadable: a
+ * server that is down is not a server whose residency we failed to read. The
+ * single-model runtime below declares no residency endpoint, which is what
+ * keeps this case free of a network call.
+ */
+pipeline test_residency_is_read_from_the_endpoints_the_receipt_says_answered(harness: Harness) {
+  const read = residency_from_probe_receipt(
+    harness.tools,
+    "curl",
+    {
+      statuses: [
+        probe_status("llamacpp", true, nil, "qwen3.6:35b"),
+        probe_status("vllm", false, "/api/ps", nil),
+      ],
+    },
+  )
+  assert(read.attempted)
+  assert_eq(read.unreadable, [], "a runtime that never answered is not an unreadable one")
+  assert_eq(len(read.models), 1)
+  assert_eq(read.models[0]?.runtime, "llamacpp")
+  assert_eq(read.models[0]?.model, "qwen3.6:35b")
+}
+
+/** Nothing reachable is nothing asked, which must stay unknown, never clear. */
+pipeline test_a_receipt_with_no_reachable_runtime_is_unmeasured(harness: Harness) {
+  const read = residency_from_probe_receipt(
+    harness.tools,
+    "curl",
+    {statuses: [probe_status("ollama", false, "/api/ps", nil)]},
+  )
+  assert_eq(read.attempted, false)
+  assert_eq(residency_admission_verdict(read, "qwen3.6:35b").state, "unknown")
+}
+
+/**
+ * Two servers are two consumers. Two candidates naming ONE server never reach
+ * this reader: the census refuses them as `endpoint_shared` (bc#9038, see
+ * `test_two_candidates_on_one_server_are_refused_by_the_census`).
+ */
+pipeline test_two_servers_are_two_consumers(harness: Harness) {
+  const read = residency_from_probe_receipt(
+    harness.tools,
+    "curl",
+    {
+      statuses: [
+        at_url("vllm", true, nil, "devstral-small-2:24b", "http://localhost:8000"),
+        at_url("llamacpp", true, nil, "qwen3.6:35b", "http://localhost:8001"),
+      ],
+    },
+  )
+  assert_eq(len(read.models), 2, "two DIFFERENT servers are two consumers")
+  assert_eq(read.unreadable, [])
+}
+
+/**
+ * A JSON object with no `models` list did not answer the question.
+ *
+ * It was read as an empty list, so a runtime replying `{}`, an error envelope,
+ * or a future shape that renames the field all reported a host holding nothing
+ * and admitted the start. A missing list is unreadable, which is unknown, and
+ * unknown is refused.
+ */
+pipeline test_a_body_without_a_models_list_is_unreadable_not_empty(harness: Harness) {
+  assert_eq(ollama_resident_models("ollama", "s", "{}"), nil, "no field is not an empty field")
+  assert_eq(
+    ollama_resident_models("ollama", "s", "{\"error\": \"model not found\"}"),
+    nil,
+    "an error envelope is not an empty host",
+  )
+  assert_eq(
+    ollama_resident_models("ollama", "s", "{\"models\": \"none\"}"),
+    nil,
+    "and neither is a models field that is not a list",
+  )
+  // CONTROL: a real empty list IS a measured empty host, so this refuses a
+  // shape rather than refusing to read.
+  assert_eq(ollama_resident_models("ollama", "s", "{\"models\": []}"), [])
+}

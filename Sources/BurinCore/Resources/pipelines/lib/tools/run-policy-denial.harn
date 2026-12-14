@@ -1,0 +1,37 @@
+/**
+ * A deny-pattern refusal split by audience so model teaching does not leak to
+ * human surfaces and callers never re-derive wording.
+ */
+pub type CommandDenial = {machine_reason: string, model_cue: string, human_summary: string}
+
+/** Build the audience-split denial for a whole command or offending segment. */
+pub fn command_denial(pattern: string, segment: string?) -> CommandDenial {
+  const model_anchor = if segment != nil {
+    "command denied by policy pattern '${pattern}' in shell segment `${segment}`"
+  } else {
+    "command denied by policy pattern '${pattern}'"
+  }
+  const machine_reason = if segment != nil {
+    "pattern '${pattern}' in segment `${segment}`"
+  } else {
+    "pattern '${pattern}'"
+  }
+  const echo_write_cue = if segment != nil {
+    "`echo` shell segment `${segment}` denied because shell output redirection would write a file"
+  } else {
+    "`echo` denied because shell output redirection would write a file"
+  }
+  return {
+    machine_reason: machine_reason,
+    model_cue: if pattern == "echo *>*" {
+      "${echo_write_cue}; use `edit` or `run_codemod` for file changes, or remove the file redirect to print diagnostic/control-flow output"
+    } else {
+      "${model_anchor}; use `look` for known files, use a text-search-capable tool only when the current lane exposes one, reserve `scan_workspace` for structural pattern+language scans, use edit/run_codemod for file changes, or run only for build/test/lint/format/git verification"
+    },
+    human_summary: if pattern == "echo *>*" {
+      "Blocked because shell output redirection would write a file outside the edit workflow."
+    } else {
+      "Blocked by command policy (pattern '${pattern}') — the agent was redirected to a safer tool."
+    },
+  }
+}

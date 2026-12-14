@@ -1,0 +1,306 @@
+[
+  {
+    "language": "zig,c,cpp",
+    "shape": "member-set",
+    "regex": "['\"]([^'\"]+)['\"] has no member named ['\"]([^'\"]+)['\"]",
+    "type_group": 1,
+    "member_group": 2,
+    "note": "Zig/C/C++ (clang/gcc): quoted TYPE has no member named quoted MEMBER. Zig prefixes struct/enum/union; the quoted type is captured either way."
+  },
+  {
+    "language": "clang",
+    "shape": "member-set",
+    "regex": "no member named ['\"]([^'\"]+)['\"] in ['\"]([^'\"]+)['\"]",
+    "type_group": 2,
+    "member_group": 1,
+    "note": "Clang: no member named MEMBER in TYPE (member first)."
+  },
+  {
+    "language": "swift",
+    "shape": "member-set",
+    "regex": "(?:value of )?type ['\"]([^'\"]+)['\"] has no member ['\"]([^'\"]+)['\"]",
+    "type_group": 1,
+    "member_group": 2,
+    "note": "Swift: optional 'value of ' prefix absorbs the 'value of type' -> 'type' compiler drift; covers both the concrete-type and the bare metatype/protocol form (e.g. `type 'Equatable' has no member 'battery'`)."
+  },
+  {
+    "language": "typescript",
+    "shape": "member-set",
+    "regex": "Property ['\"]([^'\"]+)['\"] does not exist on type ['\"]([^'\"]+)['\"]",
+    "type_group": 2,
+    "member_group": 1,
+    "note": "TypeScript: Property MEMBER does not exist on type TYPE (member first)."
+  },
+  {
+    "language": "php",
+    "shape": "member-set",
+    "regex": "Call to undefined method ([A-Za-z_\\\\][A-Za-z0-9_\\\\]*)::([A-Za-z_][A-Za-z0-9_]*)\\(",
+    "type_group": 1,
+    "member_group": 2,
+    "note": "PHP/Laravel runtime: Call to undefined method FQCN::method()."
+  },
+  {
+    "language": "php",
+    "shape": "member-set",
+    "regex": "Method ([A-Za-z_\\\\][A-Za-z0-9_\\\\]*)::([A-Za-z_][A-Za-z0-9_]*)\\(\\) does not exist",
+    "type_group": 1,
+    "member_group": 2,
+    "note": "PHP static analyzers: Method FQCN::method() does not exist."
+  },
+  {
+    "language": "php",
+    "shape": "member-set",
+    "regex": "Undefined property: ([A-Za-z_\\\\][A-Za-z0-9_\\\\]*)::\\$([A-Za-z_][A-Za-z0-9_]*)",
+    "type_group": 1,
+    "member_group": 2,
+    "note": "PHP runtime: Undefined property: FQCN::$prop."
+  },
+  {
+    "language": "php",
+    "shape": "member-set",
+    "regex": "Property ([A-Za-z_\\\\][A-Za-z0-9_\\\\]*)::\\$([A-Za-z_][A-Za-z0-9_]*) does not exist",
+    "type_group": 1,
+    "member_group": 2,
+    "note": "PHP static analysis: Property FQCN::$prop does not exist."
+  },
+  {
+    "language": "php",
+    "shape": "member-set",
+    "regex": "Undefined constant ([A-Za-z_\\\\][A-Za-z0-9_\\\\]*)::([A-Za-z_][A-Za-z0-9_]*)",
+    "type_group": 1,
+    "member_group": 2,
+    "note": "PHP class-constant/enum-case: Undefined constant FQCN::CASE."
+  },
+  {
+    "language": "rust",
+    "shape": "member-set",
+    "regex": "no method named `([^`]+)` found for [^`]*`([^`]+)`",
+    "type_group": 2,
+    "member_group": 1,
+    "note": "Rust: no method named `MEMBER` found for ... `TYPE` (member first)."
+  },
+  {
+    "language": "rust",
+    "shape": "member-set",
+    "regex": "no field `([^`]+)` on type `([^`]+)`",
+    "type_group": 2,
+    "member_group": 1,
+    "note": "Rust: no field `MEMBER` on type `TYPE` (member first)."
+  },
+  {
+    "language": "go",
+    "shape": "member-set",
+    "regex": "type ([\\w./]+) has no field or method (\\w+)",
+    "type_group": 1,
+    "member_group": 2,
+    "note": "Go: type TYPE has no field or method MEMBER (type first)."
+  },
+  {
+    "language": "csharp",
+    "shape": "member-set",
+    "regex": "'([^']+)' does not contain a definition for '([^']+)'",
+    "type_group": 1,
+    "member_group": 2,
+    "note": "C#: TYPE does not contain a definition for MEMBER (type first)."
+  },
+  {
+    "language": "scala",
+    "shape": "member-set",
+    "regex": "value (\\w+) is not a member of ([\\w.]+)",
+    "type_group": 2,
+    "member_group": 1,
+    "note": "Scala: value MEMBER is not a member of TYPE (member first)."
+  },
+  {
+    "language": "cpp-gcc",
+    "shape": "member-set",
+    "regex": "'(\\w+)' is not a member of '([^']+)'",
+    "type_group": 2,
+    "member_group": 1,
+    "note": "C++ (gcc, distinct from clang's 'no member named' phrasing): MEMBER is not a member of TYPE (member first)."
+  },
+  {
+    "language": "python",
+    "shape": "member-set",
+    "regex": "AttributeError: '([^']+)' object has no attribute '(\\w+)'",
+    "type_group": 1,
+    "member_group": 2,
+    "note": "Python: AttributeError: TYPE object has no attribute MEMBER (type first)."
+  },
+  {
+    "language": "swift",
+    "shape": "name-not-found",
+    "regex": "cannot find '([A-Za-z_][A-Za-z0-9_]*)' in scope",
+    "type_group": null,
+    "member_group": 1,
+    "note": "Swift: cannot find 'X' in scope."
+  },
+  {
+    "language": "rust",
+    "shape": "name-not-found",
+    "regex": "cannot find (?:value|function|type|macro) `([A-Za-z_][A-Za-z0-9_]*)`",
+    "type_group": null,
+    "member_group": 1,
+    "note": "Rust: cannot find value/function/type/macro `X` in this scope."
+  },
+  {
+    "language": "cpp-clang",
+    "shape": "name-not-found",
+    "regex": "use of undeclared identifier '([A-Za-z_][A-Za-z0-9_]*)'",
+    "type_group": null,
+    "member_group": 1,
+    "note": "C/C++ (clang): use of undeclared identifier 'X'."
+  },
+  {
+    "language": "c-gcc",
+    "shape": "name-not-found",
+    "regex": "'([A-Za-z_][A-Za-z0-9_]*)' undeclared",
+    "type_group": null,
+    "member_group": 1,
+    "note": "C (gcc): 'X' undeclared."
+  },
+  {
+    "language": "scala",
+    "shape": "name-not-found",
+    "regex": "(?i)not found:\\s*(?:value|type)?\\s*([A-Za-z_][A-Za-z0-9_]*)",
+    "type_group": null,
+    "member_group": 1,
+    "note": "Scala: Not found: X / not found: value X (case-insensitive prefix, optional value/type qualifier)."
+  },
+  {
+    "language": "go",
+    "shape": "name-not-found",
+    "regex": "undefined:\\s*([A-Za-z_][A-Za-z0-9_.]*)",
+    "type_group": null,
+    "member_group": 1,
+    "note": "Go: undefined: X."
+  },
+  {
+    "language": "php",
+    "shape": "name-not-found",
+    "regex": "(?i)(?:class|trait|interface|enum) ['\"`](?:[A-Za-z0-9_\\\\]+\\\\)*([A-Za-z_][A-Za-z0-9_]*)['\"`] (?:not found|was not found)",
+    "type_group": null,
+    "member_group": 1,
+    "note": "PHP runtime (Laravel `Class/Trait/Interface/Enum \"Ns\\X\" not found`) and Pest's `The class `X` was not found` — captures the trailing symbol segment across any FQCN."
+  },
+  {
+    "language": "php",
+    "shape": "name-not-found",
+    "regex": "Call to undefined function (?:[A-Za-z0-9_\\\\]+\\\\)*([A-Za-z_][A-Za-z0-9_]*)\\(",
+    "type_group": null,
+    "member_group": 1,
+    "note": "PHP: Call to undefined function Ns\\foo() — captures the trailing function name."
+  },
+  {
+    "language": "php",
+    "shape": "name-not-found",
+    "regex": "Undefined constant ['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]",
+    "type_group": null,
+    "member_group": 1,
+    "note": "PHP: bare Undefined constant \"FOO\" (the class-const Type::CASE form is a MISSING-MEMBER error, handled by the member-set rows above)."
+  },
+  {
+    "language": "kotlin",
+    "shape": "name-not-found",
+    "regex": "unresolved reference:? '?(\\w+)'?",
+    "type_group": null,
+    "member_group": 1,
+    "note": "Kotlin: unresolved reference: X (optional colon/quote punctuation across compiler versions)."
+  },
+  {
+    "language": "java",
+    "shape": "name-not-found",
+    "regex": "symbol:\\s+(?:method|variable|class)\\s+(\\w+)",
+    "type_group": null,
+    "member_group": 1,
+    "note": "Java (javac multi-line diagnostic): the `symbol:   method/variable/class X` continuation line."
+  },
+  {
+    "language": "csharp",
+    "shape": "name-not-found",
+    "regex": "The name '(\\w+)' does not exist in the current context",
+    "type_group": null,
+    "member_group": 1,
+    "note": "C#: The name 'X' does not exist in the current context."
+  },
+  {
+    "language": "csharp",
+    "shape": "name-not-found",
+    "regex": "The type or namespace name '(\\w+)' could not be found",
+    "type_group": null,
+    "member_group": 1,
+    "note": "C#: The type or namespace name 'X' could not be found."
+  },
+  {
+    "language": "scala",
+    "shape": "name-not-found",
+    "regex": "not found: (?:value|type) (\\w+)",
+    "type_group": null,
+    "member_group": 1,
+    "note": "Scala: not found: value/type X (tighter, case-sensitive variant; the broader case-insensitive row above already covers this shape first)."
+  },
+  {
+    "language": "elixir",
+    "shape": "name-not-found",
+    "regex": "function ([\\w.]+)\\.(\\w+)/\\d+ is undefined or private",
+    "type_group": 1,
+    "member_group": 2,
+    "note": "Elixir: function Module.fn/N is undefined or private. Captures the owning module (group 1, informational) and the function name (group 2, the bare-symbol grounding target)."
+  },
+  {
+    "language": "ruby",
+    "shape": "name-not-found",
+    "regex": "undefined method '(\\w+)'",
+    "type_group": null,
+    "member_group": 1,
+    "note": "Ruby: undefined method 'X'."
+  },
+  {
+    "language": "ruby",
+    "shape": "name-not-found",
+    "regex": "uninitialized constant ([\\w:]+)",
+    "type_group": null,
+    "member_group": 1,
+    "note": "Ruby: uninitialized constant X (also matches namespaced Foo::Bar constants)."
+  },
+  {
+    "language": "go",
+    "shape": "name-not-found",
+    "regex": "undefined: ([\\w.]+)",
+    "type_group": null,
+    "member_group": 1,
+    "note": "Go: undefined: X (unanchored variant; the row above already covers this shape first)."
+  },
+  {
+    "language": "typescript",
+    "shape": "name-not-found",
+    "regex": "Cannot find name '(\\w+)'",
+    "type_group": null,
+    "member_group": 1,
+    "note": "TypeScript: Cannot find name 'X'."
+  },
+  {
+    "language": "typescript",
+    "shape": "name-not-found",
+    "regex": "Module '[^']+' has no exported member '(\\w+)'",
+    "type_group": null,
+    "member_group": 1,
+    "note": "TypeScript: Module '...' has no exported member 'X'."
+  },
+  {
+    "language": "swift",
+    "shape": "name-not-found",
+    "regex": "cannot find '(\\w+)' in scope",
+    "type_group": null,
+    "member_group": 1,
+    "note": "Swift: cannot find 'X' in scope (unanchored variant; the row above already covers this shape first)."
+  },
+  {
+    "language": "rust",
+    "shape": "name-not-found",
+    "regex": "cannot find (?:value|function|type) (\\w+) in this scope",
+    "type_group": null,
+    "member_group": 1,
+    "note": "Rust: cannot find value/function/type X in this scope, no backtick delimiters (the row above already covers the standard backtick-delimited rustc form first)."
+  }
+]

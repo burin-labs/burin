@@ -1,0 +1,27 @@
+// health/commands.harn
+//
+// Ports `burin headless commands` to a pipeline. Swift renders the slash-
+// command catalog from `SlashCommandRegistry.shared` (the same source
+// the IDE's /help reads) and hands it through `pipeline_input` so this
+// stage stays a thin formatter: text passes through verbatim, JSON
+// callers get the structured payload.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+/** Pipeline entry point. Reads `{rendered_text, commands, output_format}`. */
+pipeline health_commands(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const output_format = (input?.output_format ?? "text").lower()
+  if output_format == "json" || output_format == "jsonl" {
+    const payload = {
+      action: "commands",
+      ok: true,
+      commands: input?.commands ?? [],
+      count: len(input?.commands ?? []),
+    }
+    host_set_result(harness, json_stringify(payload))
+    return
+  }
+  const text = input?.rendered_text ?? ""
+  host_set_result(harness, text)
+}

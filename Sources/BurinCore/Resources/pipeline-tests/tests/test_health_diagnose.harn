@@ -1,0 +1,349 @@
+// test_health_diagnose.harn
+//
+// Coverage for `lib/health/diagnose.harn` — provider classification and
+// MCP file inspection used by `health/diagnose.harn`. The Swift host
+// used to enforce these contracts via HostProviderKeyDiagnostic /
+// HostMCPDiagnostic; ownership moved to Harn in #817.
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { configured_presence_results, render_result_lines } from "../../pipelines/lib/health/check"
+import {
+  mcp_diagnostic,
+  provider_catalog,
+  provider_catalog_from_artifact,
+  provider_diagnostics,
+} from "../../pipelines/lib/health/diagnose"
+
+fn missing_credentials() -> list<CapabilityFixture> {
+  return [
+    {
+      capability: "credentials",
+      method: "get",
+      repeat: true,
+      unregistered_ok: true,
+      result: {value: nil},
+    },
+  ]
+}
+
+/** Catalog includes every hosted provider with an actionable env-key auth path. */
+pipeline test_provider_catalog_covers_known_providers(harness: Harness, task: any) {
+  const catalog = provider_catalog(pick(harness, ["fs", "env"]), harness.fs)
+  const labels = catalog.map({ entry -> entry.label })
+  for expected in [
+    "Anthropic",
+    "OpenAI",
+    "OpenRouter",
+    "Hugging Face",
+    "Together AI",
+    "Alibaba DashScope",
+    "Fireworks",
+    "Google Gemini",
+    "Groq",
+  ] {
+    assert(labels.contains(expected), "catalog missing '${expected}'")
+  }
+  const bedrock = catalog.filter({ entry -> entry.account == "bedrock" })
+  assert(
+    len(bedrock) == 0,
+    "providers without simple env-key auth should stay out of readiness probes",
+  )
+}
+
+/** Provider health probes derive from the generated catalog shape, not a fixed list. */
+pipeline test_provider_catalog_derives_auth_required_providers(task: any) {
+  const catalog = provider_catalog_from_artifact(
+    {
+      providers: [
+        {id: "local", display_name: "Local", auth: {required: false, env: []}},
+        {id: "bedrock", display_name: "Bedrock", auth: {required: true, env: []}},
+        {id: "acme", display_name: "Acme Models", auth: {required: true, env: ["ACME_API_KEY"]}},
+      ],
+    },
+  )
+  assert(
+    json_stringify(catalog)
+      == json_stringify([{label: "Acme Models", account: "acme", env_keys: ["ACME_API_KEY"]}]),
+    "derived catalog should include only actionable auth-required providers: ${json_stringify(catalog)}",
+  )
+}
+
+/** Process env values surface as `environment` source. */
+pipeline test_diagnostics_classify_environment_first(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "credentials",
+        method: "get",
+        unregistered_ok: true,
+        result: {account: "anthropic", value: nil},
+      },
+    ],
+    { _ ->
+      const diagnostics = provider_diagnostics(
+        harness,
+        {ANTHROPIC_API_KEY: "sk-ant-env-precedence"},
+        {ANTHROPIC_API_KEY: "sk-ant-dotenv"},
+        "",
+      )
+      const anthropic = diagnostics.filter({ entry -> entry?.provider == "Anthropic" })[0]
+      assert(
+        anthropic?.source == "environment",
+        "process env must win; got '${anthropic?.source ?? ""}'",
+      )
+      assert(anthropic?.configured, "anthropic must classify as configured")
+    },
+  )
+}
+
+/** .env values should avoid credential-store reads. */
+pipeline test_diagnostics_classify_dotenv_before_credentials(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    missing_credentials(),
+    { _ ->
+      const diagnostics = provider_diagnostics(
+        harness,
+        {},
+        {
+          ANTHROPIC_API_KEY: "sk-ant-dotenv",
+          OPENAI_API_KEY: "sk-openai-dotenv",
+          OPENROUTER_API_KEY: "sk-or-dotenv",
+          HF_TOKEN: "hf-dotenv",
+          TOGETHER_AI_API_KEY: "together-dotenv",
+          DASHSCOPE_API_KEY: "dashscope-dotenv",
+          FIREWORKS_API_KEY: "fireworks-dotenv",
+        },
+        "",
+      )
+      const anthropic = diagnostics.filter({ entry -> entry?.provider == "Anthropic" })[0]
+      assert(
+        anthropic?.source == ".env",
+        ".env must win before credentials; got '${anthropic?.source ?? ""}'",
+      )
+      assert(
+        harness.testing.calls().all({ call -> call?.params?.account != "anthropic" }),
+        ".env-configured Anthropic must not touch its credential store entry",
+      )
+    },
+  )
+}
+
+/** Credential-store fallback when env is empty. */
+pipeline test_diagnostics_fall_back_to_credential_store(harness: Harness, task: any) {
+  const catalog = provider_catalog(pick(harness, ["fs", "env"]))
+  let fixtures: list<CapabilityFixture> = []
+  for provider in catalog {
+    fixtures = fixtures
+      + [
+        {
+          capability: "credentials",
+          method: "get",
+          when: {account: provider.account},
+          repeat: true,
+          unregistered_ok: true,
+          result: {
+            account: provider.account,
+            value: if provider.account == "openai" {
+              "sk-openai-keychain"
+            } else {
+              nil
+            },
+          },
+        },
+      ]
+  }
+  with_capability_fixtures(
+    harness.testing,
+    fixtures,
+    { _ ->
+      const diagnostics = provider_diagnostics(harness, {}, {}, "")
+      const openai = diagnostics.filter({ entry -> entry?.provider == "OpenAI" })[0]
+      assert(
+        openai?.source == "credential_store",
+        "keychain hit must classify as credential_store; got '${openai?.source ?? ""}'",
+      )
+      assert(openai?.configured, "openai must classify as configured")
+      assert(
+        diagnostics.filter({ entry -> entry?.provider != "OpenAI" }).all(
+          { entry -> !entry?.configured },
+        ),
+        "other providers without credentials must remain unconfigured",
+      )
+      assert(
+        harness.testing.calls().any({ call -> call?.params?.account == "openai" }),
+        "the OpenAI credential must be requested by account",
+      )
+    },
+  )
+}
+
+/** Missing keys produce an actionable message naming the env var + account. */
+pipeline test_diagnostics_missing_message_names_provider(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "credentials",
+        method: "get",
+        unregistered_ok: true,
+        result: {account: "openai", value: nil},
+      },
+    ],
+    { _ ->
+      const diagnostics = provider_diagnostics(harness, {}, {}, "")
+      const openai = diagnostics.filter({ entry -> entry?.provider == "OpenAI" })[0]
+      assert(!openai?.configured, "openai must be missing without any env/store value")
+      assert(
+        (openai?.message ?? "").contains("OPENAI_API_KEY"),
+        "missing message must name the env var; got '${openai?.message ?? ""}'",
+      )
+      assert(
+        (openai?.message ?? "").contains("keys set openai --from-env"),
+        "missing message must point at `keys set <account> --from-env`; got '${openai?.message ?? ""}'",
+      )
+    },
+  )
+}
+
+/** `health/check` should not claim "no keys" when env/.env proves configured providers. */
+pipeline test_health_check_presence_fallback_derives_configured_rows(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    missing_credentials(),
+    { _ ->
+      const results = configured_presence_results(
+        harness,
+        {FIREWORKS_API_KEY: "fw-env-key"},
+        {OPENROUTER_API_KEY: "or-dotenv-key"},
+        "",
+      )
+      const providers = results.map({ entry -> entry?.provider })
+      assert(providers.contains("Fireworks"), "env-configured Fireworks should produce a check row")
+      assert(
+        providers.contains("OpenRouter"),
+        ".env-configured OpenRouter should produce a check row",
+      )
+      const fireworks = results.filter({ entry -> entry?.provider == "Fireworks" })[0]
+      assert(!(fireworks?.valid ?? true), "presence fallback must not claim live key validity")
+      assert(
+        fireworks?.metadata?.validation == "not_run",
+        "presence fallback must mark live validation as not_run",
+      )
+      const rendered = render_result_lines(fireworks)
+      assert(
+        rendered[0].contains("? Fireworks: Key configured in environment"),
+        "presence fallback should render as unknown, not failed; got '${json_stringify(rendered)}'",
+      )
+    },
+  )
+}
+
+/** Host-supplied live healthcheck rows keep the normal validity rendering. */
+pipeline test_health_check_live_results_render_as_validated(task: any) {
+  const lines = render_result_lines(
+    {
+      provider: "OpenRouter",
+      valid: true,
+      message: "Key valid",
+      metadata: {status: "200", method: "GET"},
+    },
+  )
+  assert(
+    lines[0].contains("✓ OpenRouter: Key valid"),
+    "live valid rows should render with check mark",
+  )
+  assert(lines.contains("    method: GET"), "metadata should be rendered deterministically")
+  assert(lines.contains("    status: 200"), "metadata should include status")
+}
+
+/** Non-existent MCP file path returns exists=false without warnings. */
+pipeline test_mcp_diagnostic_missing_file(harness: Harness, task: any) {
+  const diagnostic = mcp_diagnostic(
+    harness.fs,
+    "/tmp/burin-code-mcp-does-not-exist-${harness.clock.elapsed()}.json",
+  )
+  assert(!diagnostic?.exists, "missing file must be exists=false")
+  assert(diagnostic?.server_count == 0, "missing file must report 0 servers")
+}
+
+/** MCP diagnostics read Harn's canonical `mcpServers` key only. */
+pipeline test_mcp_diagnostic_uses_canonical_mcp_servers_key(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "mcp.json")
+      const body = json_stringify(
+        {
+          servers: {legacy: {command: "node", args: ["legacy.js"]}},
+          mcpServers: {canonical: {command: "node", args: ["canonical.js"]}},
+        },
+      )
+      harness.fs.write_text(path, body)
+      const diagnostic = mcp_diagnostic(harness.fs, path)
+      assert(diagnostic?.exists, "canonical test file should exist")
+      assert(diagnostic?.server_count == 1, "diagnostic should count only mcpServers")
+      assert(len(diagnostic?.warnings ?? []) == 0, "canonical command should not warn")
+    },
+  )
+}
+
+/**
+ * Invalid JSON surfaces as `exists=true` with a warning but still carries a
+ * complete `server_count` field. The typed McpDiagnostic record makes this
+ * structural guarantee — no exit branch may omit `server_count`.
+ */
+pipeline test_mcp_diagnostic_invalid_json_keeps_complete_shape(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "mcp.json")
+      harness.fs.write_text(path, "{ not valid json")
+      const diagnostic = mcp_diagnostic(harness.fs, path)
+      assert(diagnostic?.exists, "invalid-JSON file exists on disk")
+      assert(diagnostic?.server_count == 0, "invalid JSON reports 0 servers, not nil")
+      assert(
+        (diagnostic?.warnings ?? []).contains("Invalid JSON."),
+        "invalid JSON must warn; got '${json_stringify(diagnostic?.warnings)}'",
+      )
+    },
+  )
+}
+
+/** An empty path short-circuits to a complete `exists=false` record. */
+pipeline test_mcp_diagnostic_empty_path_keeps_complete_shape(harness: Harness, task: any) {
+  const diagnostic = mcp_diagnostic(harness.fs, "")
+  assert(!diagnostic?.exists, "empty path must be exists=false")
+  assert(diagnostic?.server_count == 0, "empty path reports 0 servers, not nil")
+  assert(len(diagnostic?.warnings ?? []) == 0, "empty path must not warn")
+}
+
+/** A dotenv hit must name the file it came from, not the bare `.env` label. */
+pipeline test_dotenv_source_names_the_file_it_was_read_from(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    missing_credentials(),
+    { _ ->
+      const named = provider_diagnostics(
+        harness,
+        {},
+        {ANTHROPIC_API_KEY: "sk-ant-dotenv"},
+        "/somewhere/else/.env",
+      )
+      const anthropic = named.filter({ entry -> entry?.provider == "Anthropic" })[0]
+      assert(
+        anthropic?.source == "/somewhere/else/.env",
+        "a known dotenv path must be the source; got '${anthropic?.source ?? ""}'",
+      )
+      assert(
+        (anthropic?.message ?? "").contains("/somewhere/else/.env"),
+        "the message must name the file to edit; got '${anthropic?.message ?? ""}'",
+      )
+      const unknown = provider_diagnostics(harness, {}, {ANTHROPIC_API_KEY: "sk-ant-dotenv"}, "")
+      assert(
+        unknown.filter({ entry -> entry?.provider == "Anthropic" })[0]?.source == ".env",
+        "an unknown path must fall back to the bare label, not an empty source",
+      )
+    },
+  )
+}

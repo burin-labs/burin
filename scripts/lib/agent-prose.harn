@@ -1,0 +1,232 @@
+/**
+ * Sentence-length measurement for agent-facing markdown.
+ *
+ * `AGENTS.md` and `SKILL.md` are instructions a model reads without a human to
+ * ask for clarification. ASD-STE100, the controlled-English standard the
+ * aerospace industry uses so maintenance procedures cannot be misread, caps a
+ * descriptive sentence at 25 words and asks for one instruction per sentence.
+ * That rule transfers.
+ *
+ * STE's ~900-word approved vocabulary does not transfer, and is deliberately
+ * not mechanized here. It collapses `verify`, `check`, `confirm`, and `ensure`
+ * into `make sure`, and this repo gives several of those distinct meanings:
+ * `harn check` is a command, "verification" is a defined concept, and
+ * "validate" is schema validation.
+ *
+ * Only sentence length is counted. Prose style stays a human judgment; a
+ * sentence that runs long is a countable fact.
+ */
+import { is_dir, relative_path } from "std/fs"
+
+/** Words allowed in one sentence before it counts as a violation. */
+pub const AGENT_PROSE_WORD_LIMIT = 25
+
+/** A fragment shorter than this is a label or table remnant, not a sentence. */
+const MIN_SENTENCE_WORDS = 4
+
+/**
+ * Strip everything that is not prose, so a table row or a fenced example never
+ * reads as a run-on sentence.
+ *
+ * Order matters: fenced blocks go first, because a fence can contain lines that
+ * would otherwise pass the per-line filters below.
+ */
+pub fn prose_text(raw: string) -> string {
+  let text = regex_replace(r"(?s)```.*?```", " ", raw) ?? raw
+  text = regex_replace(r"(?s)^---\n.*?\n---\n", "", text) ?? text
+  let kept: list<string> = []
+  for line in text.split("\n") {
+    // Table rows and indented code carry no prose sentences.
+    if trim(line).starts_with("|") || regex_match(r"^    +\S", line) != nil {
+      continue
+    }
+    kept = kept + [line]
+  }
+  text = join(kept, "\n")
+  // Bold markers sit between a lead-in's full stop and the next sentence
+  // (`**Rule.** Detail...`), which would hide the boundary and merge two
+  // sentences into one long false positive. Single `*` stays: it is also the
+  // list-item marker the block splitter strips later.
+  text = regex_replace(r"\*\*|__", "", text) ?? text
+  // Inline code and link targets are one token each, not sentence content.
+  text = regex_replace(r"`[^`]*`", "CODE", text) ?? text
+  return regex_replace(r"\[([^\]]*)\]\([^)]*\)", r"${1}", text) ?? text
+}
+
+fn word_count(sentence: string) -> int {
+  let count = 0
+  for part in sentence.split(" ") {
+    if trim(part) != "" {
+      count = count + 1
+    }
+  }
+  return count
+}
+
+const BLOCK_MARKER = r"^\s*(?:[-*+]|\d+\.|#+|>)\s+"
+
+/**
+ * Split one paragraph into the units a reader treats as separate.
+ *
+ * A list item is its own unit even when it ends without punctuation. Flattening
+ * the whole paragraph first would weld a bullet list of short entries into one
+ * pseudo-sentence, and reporting that as a run-on teaches the reader to raise
+ * the baseline rather than rewrite anything. Lines that carry no marker are
+ * continuations and join the unit above them.
+ */
+fn paragraph_units(block: string) -> list<string> {
+  let units: list<string> = []
+  let current = ""
+  for line in block.split("\n") {
+    if trim(line) == "" {
+      continue
+    }
+    if regex_match(BLOCK_MARKER, line) != nil {
+      if trim(current) != "" {
+        units = units + [current]
+      }
+      current = regex_replace(BLOCK_MARKER, "", line) ?? line
+    } else {
+      current = if current == "" {
+        line
+      } else {
+        current + " " + trim(line)
+      }
+    }
+  }
+  if trim(current) != "" {
+    units = units + [current]
+  }
+  return units
+}
+
+/**
+ * The sentences in one document that exceed `limit` words, in document order.
+ *
+ * Paragraphs split on blank lines and then into list items and headings, and
+ * each unit splits again on sentence-final punctuation. Harn's regex engine has
+ * no lookbehind, so that last split marks the boundary with a newline.
+ *
+ * The sentence itself is returned, not just a tally, because the only useful
+ * response to this gate is to rewrite a specific sentence.
+ */
+pub fn oversized_sentences(raw: string, limit: int = AGENT_PROSE_WORD_LIMIT) -> list<string> {
+  let found: list<string> = []
+  for block in prose_text(raw).split("\n\n") {
+    for unit in paragraph_units(block) {
+      const marked = regex_replace(r"([.!?])\s+", "$1\n", unit) ?? unit
+      for sentence in marked.split("\n") {
+        const trimmed = trim(sentence)
+        const words = word_count(trimmed)
+        if words >= MIN_SENTENCE_WORDS && words > limit {
+          found = found + [trimmed]
+        }
+      }
+    }
+  }
+  return found
+}
+
+/** How many sentences in one document exceed `limit` words. */
+pub fn oversized_sentence_count(raw: string, limit: int = AGENT_PROSE_WORD_LIMIT) -> int {
+  return len(oversized_sentences(raw, limit))
+}
+
+/** Agent-facing markdown basenames this ratchet governs. */
+pub fn agent_prose_filenames() -> list<string> {
+  return ["AGENTS.md", "SKILL.md"]
+}
+
+/**
+ * Every directory tree that ships agent-facing markdown. `Sources` holds the
+ * skills that ship inside the product; `.claude` holds the ones this repo's own
+ * agents read. The repository-root `AGENTS.md` is picked up by name, not by
+ * walking `.`, which would recurse through build output.
+ *
+ * This lives beside `agent_prose_filenames` because the pair is the ratchet's
+ * read scope, and CI has to gate the Harn lint job on exactly that scope: a
+ * document the ratchet reads but no paths-filter entry names is a document the
+ * ratchet cannot judge, because its job never runs.
+ *
+ * The filter entries are keyed on the basenames, so a root added here is
+ * already covered; a name added to `agent_prose_filenames` is not, and
+ * `test_harn_filter_covers_agent_prose_documents` fails until CI names it.
+ */
+pub fn agent_prose_scan_roots() -> list<string> {
+  return ["Sources", "scripts", "site", "crates", ".claude"]
+}
+
+fn is_agent_prose_file(file_path: string) -> bool {
+  for name in agent_prose_filenames() {
+    if basename(file_path) == name {
+      return true
+    }
+  }
+  return false
+}
+
+fn skipped_prose_path(repo_path: string) -> bool {
+  // `package-generations/` is generated package output, not authored guidance;
+  // ratcheting it would fail CI on a regeneration nobody wrote.
+  for fragment in ["node_modules/", "target/", ".build/", "dist/", ".git/", "package-generations/"] {
+    if repo_path.contains(fragment) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Repo-relative path -> count of sentences over `limit`.
+ *
+ * A file with zero oversized sentences is absent from the result. Absence means
+ * finished, which is exactly what `count-ratchet` expects of an entry at or
+ * under cap.
+ */
+pub fn oversized_sentence_counts(
+  fs: HarnessFs,
+  root: string,
+  include_dirs: list<string>,
+  limit: int = AGENT_PROSE_WORD_LIMIT,
+) -> dict {
+  let counts = {}
+  let scanned = 0
+  // The repository-root `AGENTS.md` is the contract every other document
+  // defers to, and it sits in no include directory. Read it by name rather
+  // than walking `.`, which would recurse through node_modules and build
+  // output and would key the same file twice.
+  for name in agent_prose_filenames() {
+    const root_file = path_join(root, name)
+    if fs.exists(root_file) {
+      scanned = scanned + 1
+      const root_oversized = oversized_sentence_count(fs.read_text(root_file), limit)
+      if root_oversized > 0 {
+        counts[name] = root_oversized
+      }
+    }
+  }
+  for include_dir in include_dirs {
+    const absolute_dir = path_join(root, include_dir)
+    if !is_dir(fs, absolute_dir) {
+      continue
+    }
+    for entry in fs.walk(absolute_dir, {follow_symlinks: false}) {
+      const repo_path = replace(relative_path(root, entry.path), "\\", "/")
+      if !entry.is_file || skipped_prose_path(repo_path) || !is_agent_prose_file(entry.path) {
+        continue
+      }
+      scanned = scanned + 1
+      const oversized = oversized_sentence_count(fs.read_text(entry.path), limit)
+      if oversized > 0 {
+        counts[repo_path] = oversized
+      }
+    }
+  }
+  if scanned == 0 {
+    throw "agent prose ratchet measured nothing: no "
+      + join(agent_prose_filenames(), "/")
+      + " under "
+      + join(include_dirs, ", ")
+  }
+  return counts
+}

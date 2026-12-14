@@ -1,0 +1,147 @@
+[
+  {
+    "id": "cargo",
+    "ecosystems": ["cargo"],
+    "manifests": ["Cargo.toml"],
+    "roots": [
+      {
+        "type": "envFallback",
+        "candidates": [
+          {"name": "CARGO_HOME", "suffix": "registry/src"},
+          {"name": "HOME", "suffix": ".cargo/registry/src"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "swift",
+    "ecosystems": ["swift"],
+    "manifests": ["Package.swift"],
+    "roots": [
+      {"type": "env", "name": "SDKROOT"},
+      {"type": "command", "argv": ["xcrun", "--show-sdk-path"]},
+      {"type": "projectPath", "path": ".build/checkouts"}
+    ]
+  },
+  {
+    "id": "go",
+    "ecosystems": ["go"],
+    "manifests": ["go.mod"],
+    "roots": [
+      {"type": "command", "argv": ["go", "env", "GOMODCACHE"]},
+      {"type": "command", "argv": ["go", "env", "GOROOT"], "suffix": "src"}
+    ]
+  },
+  {
+    "id": "uv",
+    "ecosystems": ["uv"],
+    "manifests": ["uv.lock"],
+    "roots": [
+      {
+        "type": "command",
+        "argv": [
+          "python3",
+          "-c",
+          "import site,sysconfig;print('\\n'.join(filter(None,[sysconfig.get_path('purelib'),sysconfig.get_path('platlib')]+list(getattr(site,'getsitepackages',lambda:[])())+([site.getusersitepackages()] if site.ENABLE_USER_SITE else []))))"
+        ],
+        "splitLines": true
+      }
+    ]
+  },
+  {
+    "id": "poetry",
+    "ecosystems": ["poetry"],
+    "manifests": ["poetry.lock"],
+    "roots": [
+      {
+        "type": "command",
+        "argv": [
+          "python3",
+          "-c",
+          "import site,sysconfig;print('\\n'.join(filter(None,[sysconfig.get_path('purelib'),sysconfig.get_path('platlib')]+list(getattr(site,'getsitepackages',lambda:[])())+([site.getusersitepackages()] if site.ENABLE_USER_SITE else []))))"
+        ],
+        "splitLines": true
+      }
+    ]
+  },
+  {
+    "id": "pip",
+    "ecosystems": ["pip"],
+    "manifests": ["pyproject.toml", "setup.py", "requirements.txt"],
+    "roots": [
+      {
+        "type": "command",
+        "argv": [
+          "python3",
+          "-c",
+          "import site,sysconfig;print('\\n'.join(filter(None,[sysconfig.get_path('purelib'),sysconfig.get_path('platlib')]+list(getattr(site,'getsitepackages',lambda:[])())+([site.getusersitepackages()] if site.ENABLE_USER_SITE else []))))"
+        ],
+        "splitLines": true
+      }
+    ]
+  },
+  {
+    "id": "pnpm",
+    "ecosystems": ["pnpm"],
+    "manifests": ["pnpm-lock.yaml"],
+    "roots": [
+      {
+        "type": "firstNonempty",
+        "candidates": [
+          {"type": "command", "argv": ["pnpm", "root"]},
+          {"type": "projectPath", "path": "node_modules"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "yarn",
+    "ecosystems": ["yarn"],
+    "manifests": ["yarn.lock"],
+    "roots": [
+      {
+        "type": "firstNonempty",
+        "candidates": [
+          {"type": "command", "argv": ["npm", "root"]},
+          {"type": "projectPath", "path": "node_modules"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "npm",
+    "ecosystems": ["npm"],
+    "manifests": ["package.json"],
+    "roots": [
+      {
+        "type": "firstNonempty",
+        "candidates": [
+          {"type": "command", "argv": ["npm", "root"]},
+          {"type": "projectPath", "path": "node_modules"}
+        ]
+      }
+    ]
+  },
+  {
+    "id": "gradle",
+    "ecosystems": ["gradle"],
+    "manifests": ["build.gradle", "build.gradle.kts"],
+    "roots": [
+      {"type": "env", "name": "HOME", "suffix": ".gradle/caches/modules-2/files-2.1"}
+    ]
+  },
+  {
+    "id": "maven",
+    "ecosystems": ["maven"],
+    "manifests": ["pom.xml"],
+    "roots": [
+      {
+        "type": "envFallback",
+        "candidates": [
+          {"name": "MAVEN_REPO_LOCAL"},
+          {"name": "HOME", "suffix": ".m2/repository"}
+        ]
+      }
+    ]
+  }
+]

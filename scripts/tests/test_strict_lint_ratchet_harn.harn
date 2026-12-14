@@ -1,0 +1,564 @@
+/**
+ * The strict-lint ratchet decides one staged Harn file, so these cases pin the
+ * decision in BOTH directions: a file that raises its own warning count is
+ * refused, and a file that holds or lowers it is accepted. A ratchet tested only
+ * on the refusing side would pass just as well if it refused everything, and one
+ * tested only on the accepting side would pass if it accepted everything.
+ *
+ * `lint_counts` is also read against real `harn lint --strict --json` output
+ * rather than a hand-written string, because a counter that never sees the real
+ * format can report a confident zero forever.
+ */
+import { command_run } from "std/command"
+import { with_temp_dir } from "std/testing"
+import { eval_repo_root } from "../lib/repo-root"
+import { lint_counts, ratchet_refusal } from "../lib/strict-lint-ratchet"
+
+pipeline test_raising_the_count_is_refused() {
+  const refusal = ratchet_refusal("scripts/lib/thing.harn", 0, 3, 2)
+  assert(refusal != "", "3 warnings against a baseline of 2 must be refused")
+  assert(
+    refusal.contains("up from 2"),
+    "the refusal must name the baseline it was measured against: " + refusal,
+  )
+}
+
+pipeline test_holding_or_lowering_the_count_is_accepted() {
+  assert(ratchet_refusal("a.harn", 0, 2, 2) == "", "an unchanged count is accepted")
+  assert(ratchet_refusal("a.harn", 0, 1, 2) == "", "a lowered count is accepted")
+  assert(ratchet_refusal("a.harn", 0, 0, 2) == "", "clearing the file entirely is accepted")
+}
+
+pipeline test_a_new_file_starts_at_zero() {
+  assert(
+    ratchet_refusal("new.harn", 0, 1, 0) != "",
+    "a file with no committed copy has a budget of zero, so one warning is refused",
+  )
+  assert(ratchet_refusal("new.harn", 0, 0, 0) == "", "a clean new file is accepted")
+}
+
+pipeline test_an_error_is_never_ratcheted() {
+  const refusal = ratchet_refusal("broken.harn", 1, 0, 99)
+  assert(refusal != "", "an error fails on sight even under a generous warning baseline")
+  assert(
+    refusal.contains("never ratcheted"),
+    "the refusal must say errors are not subject to the ratchet: " + refusal,
+  )
+}
+
+pipeline test_counter_reads_real_lint_output(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "one-warning.harn")
+      const clean = path_join(dir, "clean.harn")
+      harness.fs.write_text(clean, "pub fn only(used: string) -> string { return used }\n")
+      // An unused parameter is a warning, which strict promotes to a failing
+      // finding; nothing here imports, so the file lints the same anywhere.
+      harness.fs.write_text(
+        path,
+        "pub fn only(used: string, unused: string) -> string {\n  return used\n}\n",
+      )
+      const child = command_run(
+        harness.tools,
+        ["./scripts/harnw", "lint", "--strict", "--json", path, clean],
+        {cwd: root, timeout_ms: 120000, capture: {max_inline_bytes: 200000}},
+      )
+      const output = child.stdout
+      const exit_code = child.exit_code
+      if exit_code == nil {
+        throw "the completed lint process must report an exit code"
+      }
+      const counts = lint_counts(output, exit_code, [path, clean])
+      assert(
+        counts[path]?.warnings == 1,
+        "one unused parameter reads as exactly one warning, not zero: " + output,
+      )
+      assert(
+        counts[path]?.errors == 0,
+        "a file that lints cleanly apart from the warning has no errors: " + output,
+      )
+      assert(counts[clean] == {errors: 0, warnings: 0}, "the clean row is measured")
+      let duplicate = json_parse(output)
+      const clean_row = duplicate.data.files.find({ file -> file.path == clean })
+      duplicate.data.files = duplicate.data.files + [clean_row]
+      duplicate.data.summary.ok += 1
+      const duplicate_result = try {
+        lint_counts(json_stringify(duplicate), exit_code, [path, clean])
+      }
+      assert(is_err(duplicate_result), "duplicate response rows refuse")
+      assert(
+        to_string(unwrap_err(duplicate_result)).contains("duplicate measurement"),
+        "the requested-path census must reject the otherwise valid duplicate report",
+      )
+      assert(
+        is_err(
+          try {
+            lint_counts(output, exit_code, [path])
+          },
+        ),
+        "extra rows refuse",
+      )
+      assert(
+        is_err(
+          try {
+            lint_counts(output, exit_code, [path, clean, "missing.harn"])
+          },
+        ),
+        "missing rows refuse",
+      )
+      assert(
+        is_err(
+          try {
+            lint_counts(output, exit_code, [path, path])
+          },
+        ),
+        "duplicate requests refuse",
+      )
+      assert(
+        is_err(
+          try {
+            lint_counts(output, exit_code, [])
+          },
+        ),
+        "empty requests refuse",
+      )
+      assert(
+        is_err(
+          try {
+            lint_counts("", 0, [path])
+          },
+        ),
+        "empty output refuses",
+      )
+      assert(
+        is_err(
+          try {
+            lint_counts(output, 2, [path, clean])
+          },
+        ),
+        "failed execution refuses",
+      )
+    },
+  )
+}
+
+/**
+ * The two cases above decide numbers. These two run the real gate against this
+ * repository, because a correct decision function wired to nothing still ships
+ * a hook that gates nothing.
+ */
+pipeline test_gate_accepts_a_file_carrying_its_committed_warnings(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  // A bare `harn lint --strict` refuses every commit that stages a file with a
+  // warning, which is the whole reason this gate exists. The ratchet must accept
+  // one whose count has not moved. The baseline is a fixture rather than a real
+  // file: this case used to read the eval runner and a CI checkout without
+  // `origin/main` had no committed copy of anything.
+  const committed_name = fixture_name(harness.random, "committed")
+  const base = synthetic_baseline(harness.tools, root, committed_name, ONE_WARNING_BODY)
+  const committed = path_join("scripts", "lib", committed_name)
+  harness.fs.write_text(path_join(root, committed), ONE_WARNING_BODY)
+  const gate = run_gate_against(harness.tools, root, base, [committed])
+  harness.fs.delete(path_join(root, committed))
+  assert(gate.code == 0, "an unmodified file that already carries warnings must pass: " + gate.text)
+}
+
+pipeline test_gate_accepts_a_commit_that_fixes_a_committed_lint_error(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  // A Harn release can promote a lint to an error, so a committed copy can carry
+  // an error finding. The commit that removes it must pass; refusing it would
+  // make the ratchet block the fix it exists to allow.
+  const committed_name = fixture_name(harness.random, "committed")
+  const base = synthetic_baseline(harness.tools, root, committed_name, ONE_ERROR_BODY)
+  const committed = path_join("scripts", "lib", committed_name)
+  harness.fs.write_text(path_join(root, committed), CLEAN_BODY)
+  const gate = run_gate_against(harness.tools, root, base, [committed])
+  harness.fs.delete(path_join(root, committed))
+  assert(gate.code == 0, "removing a committed lint error must pass: " + gate.text)
+}
+
+pipeline test_gate_refuses_a_staged_lint_error_its_committed_copy_also_carries(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  // Measuring the committed copy's errors must not excuse the staged copy's.
+  const committed_name = fixture_name(harness.random, "committed")
+  const base = synthetic_baseline(harness.tools, root, committed_name, ONE_ERROR_BODY)
+  const committed = path_join("scripts", "lib", committed_name)
+  harness.fs.write_text(path_join(root, committed), ONE_ERROR_BODY)
+  const gate = run_gate_against(harness.tools, root, base, [committed])
+  harness.fs.delete(path_join(root, committed))
+  assert(gate.code == 1, "a staged lint error must be refused: " + gate.text)
+}
+
+pipeline test_gate_accepts_the_absolute_path_lint_staged_actually_passes(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  // lint-staged hands the hook ABSOLUTE paths, and a git `<ref>:<path>` pathspec
+  // only resolves a repository-relative one. An absolute path therefore reads as
+  // "no committed copy", takes a baseline of zero, and refuses a file for
+  // warnings it has always carried — while still printing a plausible refusal.
+  // The relative-path cases above cannot see that, so this drives the real shape.
+  const committed_name = fixture_name(harness.random, "committed")
+  const base = synthetic_baseline(harness.tools, root, committed_name, ONE_WARNING_BODY)
+  const committed = path_join("scripts", "lib", committed_name)
+  harness.fs.write_text(path_join(root, committed), ONE_WARNING_BODY)
+  const gate = run_gate_against(harness.tools, root, base, [path_join(root, committed)])
+  harness.fs.delete(path_join(root, committed))
+  assert(
+    gate.code == 0,
+    "an absolute staged path must resolve to the same committed baseline as a"
+      + " relative one: "
+      + gate.text,
+  )
+}
+
+pipeline test_gate_refuses_a_new_file_that_carries_a_warning(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  // `.strict-lint-baseline.harn` is git-ignored, so this scratch file is
+  // untracked (budget zero) and can never be committed by accident.
+  const relative = path_join("scripts", "lib", fixture_name(harness.random, "new"))
+  const scratch = path_join(root, relative)
+  harness.fs.write_text(scratch, ONE_WARNING_BODY)
+  // A fixture base that knows nothing about this path, so "new" is a property of
+  // the path rather than of whether the checkout happens to have a base branch.
+  const base = synthetic_baseline(
+    harness.tools,
+    root,
+    fixture_name(harness.random, "committed"),
+    CLEAN_BODY,
+  )
+  const gate = run_gate_against(harness.tools, root, base, [relative])
+  harness.fs.delete(scratch)
+  assert(
+    gate.code == 1,
+    "a new file with one warning has a budget of zero and must be refused: " + gate.text,
+  )
+  assert(
+    gate.text.contains("up from 0"),
+    "the refusal must say the new file's baseline was zero: " + gate.text,
+  )
+}
+
+/**
+ * A file split RELOCATES findings. The four cases below pin the hybrid rule that
+ * makes that possible without letting anything new through: a staged file with a
+ * committed copy is still judged on its own, and only files with no committed
+ * copy fall back to the commit's total.
+ */
+fn write_scratch(fs: HarnessFs, root: string, name: string, body: string) -> string {
+  const relative = path_join("scripts", "lib", name)
+  fs.write_text(path_join(root, relative), body)
+  return relative
+}
+
+const ONE_WARNING_BODY =
+  "pub fn control(used: string, unused: string) -> string {\n  return used\n}\n"
+
+const CLEAN_BODY = "pub fn control(used: string) -> string {\n  return used\n}\n"
+
+// A tool handler returning a dict literal is an error-severity finding.
+const ONE_ERROR_BODY =
+  "pub fn control() {\n  return tool_define(\n    tool_registry(),\n    \"probe\",\n    \"Probe.\",\n    {parameters: {}, handler: { _args -> {ok: true} }},\n  )\n}\n"
+
+pipeline test_relocating_warnings_into_new_files_passes(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  // A committed file that keeps its warning, staged beside a NEW file that adds
+  // none: the total does not rise, so it passes.
+  const committed_name = fixture_name(harness.random, "committed")
+  const base = synthetic_baseline(harness.tools, root, committed_name, ONE_WARNING_BODY)
+  const committed = path_join("scripts", "lib", committed_name)
+  const fresh = path_join("scripts", "lib", fixture_name(harness.random, "new"))
+  harness.fs.write_text(path_join(root, committed), ONE_WARNING_BODY)
+  harness.fs.write_text(path_join(root, fresh), CLEAN_BODY)
+  const gate = run_gate_against(harness.tools, root, base, [committed, fresh])
+  harness.fs.delete(path_join(root, committed))
+  harness.fs.delete(path_join(root, fresh))
+  assert(
+    gate.code == 0,
+    "a new file that adds no warnings must not be refused alongside a committed"
+      + " file that carries them: "
+      + gate.text,
+  )
+}
+
+pipeline test_a_lone_new_file_with_a_warning_is_still_refused(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  const scratch = write_scratch(
+    harness.fs,
+    root,
+    fixture_name(harness.random, "lone-new"),
+    ONE_WARNING_BODY,
+  )
+  const base = synthetic_baseline(
+    harness.tools,
+    root,
+    fixture_name(harness.random, "committed"),
+    CLEAN_BODY,
+  )
+  const gate = run_gate_against(harness.tools, root, base, [scratch])
+  harness.fs.delete(path_join(root, scratch))
+  assert(
+    gate.code == 1,
+    "a new file carrying a warning with nothing else staged ADDS one and must be"
+      + " refused: "
+      + gate.text,
+  )
+}
+
+pipeline test_a_committed_file_gaining_a_warning_is_refused_regardless_of_totals(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  // The committed fixture is clean and its staged copy gains a warning, staged
+  // beside a clean new file. Even with the commit's total at one against a
+  // committed total of zero, the per-file rule must refuse the file that
+  // regressed rather than net it against the rest of the commit.
+  const committed_name = fixture_name(harness.random, "committed")
+  const base = synthetic_baseline(harness.tools, root, committed_name, CLEAN_BODY)
+  const committed = path_join("scripts", "lib", committed_name)
+  const fresh = path_join("scripts", "lib", fixture_name(harness.random, "new"))
+  harness.fs.write_text(path_join(root, committed), ONE_WARNING_BODY)
+  harness.fs.write_text(path_join(root, fresh), CLEAN_BODY)
+  const gate = run_gate_against(harness.tools, root, base, [committed, fresh])
+  harness.fs.delete(path_join(root, committed))
+  harness.fs.delete(path_join(root, fresh))
+  assert(
+    gate.code == 1,
+    "a committed file that raises its own count is refused on its own terms, not"
+      + " netted against the rest of the commit: "
+      + gate.text,
+  )
+  assert(
+    gate.text.contains(committed_name),
+    "the refusal must name the file that regressed: " + gate.text,
+  )
+}
+
+/**
+ * The case the whole hybrid rule exists for: a committed file SHEDS a warning
+ * while a new file GAINS one, so the staged set carries the same total and
+ * nothing was added. Under the per-file rule alone the new file's budget was
+ * zero and this was refused, which forbade every file split.
+ *
+ * The baseline is a SYNTHETIC commit built with git plumbing, not a real file in
+ * this repository. An earlier version of this case read a specific unused import
+ * out of the live eval runner, and the first change to that runner deleted the
+ * import and reddened every PR that touched it. A control that depends on what
+ * the tree happens to contain measures the tree, not the rule.
+ */
+// `git commit-tree` refuses to write a commit with no author identity, and a CI
+// runner has none configured. Supply a fixed placeholder through the
+// environment rather than running `git config`, which would write to the
+// runner's or the repository's own configuration to make a test pass.
+const FIXTURE_GIT_IDENTITY = {
+  GIT_AUTHOR_NAME: "ratchet fixture",
+  GIT_AUTHOR_EMAIL: "ratchet-fixture@invalid",
+  GIT_COMMITTER_NAME: "ratchet fixture",
+  GIT_COMMITTER_EMAIL: "ratchet-fixture@invalid",
+}
+
+fn git_out(tools: HarnessTools, root: string, args: list<string>, stdin_text: string) -> string {
+  const child = command_run(
+    tools,
+    ["git"] + args,
+    {
+      cwd: root,
+      timeout_ms: 60000,
+      stdin: stdin_text,
+      env: FIXTURE_GIT_IDENTITY,
+      capture: {max_inline_bytes: 40000},
+    },
+  )
+  if !(child?.success ?? false) {
+    throw "git " + join(args, " ") + " failed: " + trim(to_string(child?.stderr ?? ""))
+  }
+  return trim(to_string(child?.stdout ?? ""))
+}
+
+/**
+ * A commit whose tree holds exactly one file, at `path`, with `body` as its
+ * content. It has no parent, so it is not an ancestor of HEAD: only a gate that
+ * consults the base branch BEFORE the merge-base can read a baseline from it.
+ */
+fn synthetic_baseline(tools: HarnessTools, root: string, name: string, body: string) -> string {
+  const blob = git_out(tools, root, ["hash-object", "-w", "--stdin"], body)
+  const inner = git_out(tools, root, ["mktree"], "100644 blob " + blob + "\t" + name + "\n")
+  const lib = git_out(tools, root, ["mktree"], "040000 tree " + inner + "\tlib\n")
+  const scripts = git_out(tools, root, ["mktree"], "040000 tree " + lib + "\tscripts\n")
+  return git_out(tools, root, ["commit-tree", scripts, "-m", "ratchet fixture"], "")
+}
+
+fn run_gate_against(
+  tools: HarnessTools,
+  root: string,
+  base_ref: string,
+  paths: list<string>,
+  env: dict<string, string> = {},
+) -> dict {
+  const child = command_run(
+    tools,
+    [
+      "./scripts/harnw",
+      "run",
+      "scripts/check-strict-lint-ratchet.harn",
+      "--",
+      "--base-ref",
+      base_ref,
+    ]
+      + paths,
+    {cwd: root, timeout_ms: 240000, env: env, capture: {max_inline_bytes: 400000}},
+  )
+  return {
+    code: child?.exit_code,
+    text: to_string(child?.stdout ?? "") + "\n" + to_string(child?.stderr ?? ""),
+  }
+}
+
+/**
+ * One fixture path per case, never a shared constant.
+ *
+ * Two module-level names used to serve every case here. Serially that is
+ * invisible; under `--parallel` a dozen cases wrote and deleted ONE path, so a
+ * case deleted the file a sibling had just written and six cases failed in a
+ * full-suite run while the same file passed on its own. A fixture another case
+ * can reach is not a fixture. The suffix stays git-ignored, so no name this
+ * returns can be committed by accident, and a "new" fixture is guaranteed to
+ * have no committed copy.
+ */
+fn fixture_name(random: HarnessRandom, role: string) -> string {
+  return role + "-" + random.uuid_v7() + ".strict-lint-baseline.harn"
+}
+
+pipeline test_a_shed_warning_may_land_in_a_new_file(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  // The baseline holds one warning for the committed path.
+  const committed_name = fixture_name(harness.random, "committed")
+  const base = synthetic_baseline(harness.tools, root, committed_name, ONE_WARNING_BODY)
+  const committed = path_join("scripts", "lib", committed_name)
+  const fresh = path_join("scripts", "lib", fixture_name(harness.random, "new"))
+  // The staged tree sheds it there and gains it in a file with no committed copy.
+  harness.fs.write_text(path_join(root, committed), CLEAN_BODY)
+  harness.fs.write_text(path_join(root, fresh), ONE_WARNING_BODY)
+  const gate = run_gate_against(harness.tools, root, base, [committed, fresh])
+  harness.fs.delete(path_join(root, committed))
+  harness.fs.delete(path_join(root, fresh))
+  assert(
+    gate.code == 0,
+    "one warning moved from a committed file into a new one does not raise the"
+      + " staged set's total, so it must pass: "
+      + gate.text,
+  )
+}
+
+pipeline test_the_same_shape_without_the_shed_is_refused(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  const committed_name = fixture_name(harness.random, "committed")
+  const base = synthetic_baseline(harness.tools, root, committed_name, ONE_WARNING_BODY)
+  const committed = path_join("scripts", "lib", committed_name)
+  const fresh = path_join("scripts", "lib", fixture_name(harness.random, "new"))
+  // Identical to the case above except the committed file KEEPS its warning, so
+  // the new file's warning is an addition rather than a relocation.
+  harness.fs.write_text(path_join(root, committed), ONE_WARNING_BODY)
+  harness.fs.write_text(path_join(root, fresh), ONE_WARNING_BODY)
+  const gate = run_gate_against(harness.tools, root, base, [committed, fresh])
+  harness.fs.delete(path_join(root, committed))
+  harness.fs.delete(path_join(root, fresh))
+  assert(
+    gate.code == 1,
+    "two warnings against a committed total of one is an addition and must be"
+      + " refused: "
+      + gate.text,
+  )
+}
+
+/**
+ * The defect this case exists for: on a checkout with no base branch, every path
+ * read as having no committed copy and the gate judged an ordinary commit as if
+ * every file in it were brand new. An unresolvable base is not a base whose files
+ * are absent, and the gate must say so instead of measuring against zero.
+ */
+pipeline test_an_unresolvable_base_refuses_instead_of_reading_as_new(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  const committed = path_join("scripts", "lib", fixture_name(harness.random, "committed"))
+  harness.fs.write_text(path_join(root, committed), ONE_WARNING_BODY)
+  const gate = run_gate_against(harness.tools, root, "refs/heads/no-such-base-branch", [committed])
+  harness.fs.delete(path_join(root, committed))
+  assert(gate.code == 1, "a base ref that names no commit must not pass: " + gate.text)
+  assert(
+    gate.text.contains("cannot resolve a baseline commit"),
+    "the refusal must name the missing base rather than report the file as new: " + gate.text,
+  )
+}
+
+pipeline test_gate_batches_lint_as_the_staged_set_grows(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const shim = path_join(dir, "count-harn.sh")
+      const log = path_join(dir, "lint-calls.txt")
+      harness.fs.write_text(
+        shim,
+        "#!/bin/sh\nif [ \"$1\" = lint ]; then printf 'lint\\n' >> \"$RATCHET_TEST_LOG\"; fi\nexec \"$RATCHET_REAL_HARN\" \"$@\"\n",
+      )
+      const executable = command_run(harness.tools, ["chmod", "+x", shim], {cwd: root})
+      assert(executable.success, "the counting wrapper must be executable")
+      const committed_name = fixture_name(harness.random, "batch-committed")
+      const base = synthetic_baseline(harness.tools, root, committed_name, ONE_WARNING_BODY)
+      let paths = [path_join("scripts", "lib", committed_name)]
+      harness.fs.write_text(path_join(root, paths[0]), ONE_WARNING_BODY)
+      for _ in range(3) {
+        const path = path_join("scripts", "lib", fixture_name(harness.random, "batch-new"))
+        paths = paths + [path]
+        harness.fs.write_text(path_join(root, path), CLEAN_BODY)
+      }
+      let observations = []
+      for count in [1, 4] {
+        harness.fs.write_text(log, "")
+        const result = run_gate_against(
+          harness.tools,
+          root,
+          base,
+          paths.slice(0, count),
+          {
+            BURIN_HARN_BINARY: shim,
+            // The counting shim delegates to the installed runtime, but is not
+            // itself a published executable with an artifact receipt.
+            BURIN_HARN_ALLOW_VERSION_ONLY_RUNTIME: if harness.fs.exists(
+              path_join(root, ".harn-revision"),
+            ) {
+              "0"
+            } else {
+              "1"
+            },
+            RATCHET_TEST_LOG: log,
+            RATCHET_REAL_HARN: path_join(root, "Sources/BurinCore/Resources/bin/harn"),
+          },
+        )
+        const calls = harness.fs.read_text(log).trim()
+        observations = observations
+          + [
+            {
+              targets: count,
+              code: result.code,
+              text: result.text,
+              calls: if calls == "" {
+                0
+              } else {
+                len(calls.split("\n"))
+              },
+            },
+          ]
+      }
+      for path in paths {
+        harness.fs.delete(path_join(root, path))
+      }
+      for observed in observations {
+        assert_eq(observed.code, 0, "the unchanged warning must pass: " + observed.text)
+        assert_eq(
+          observed.calls,
+          2,
+          "expected two lint batches for ${observed.targets} targets; got ${observed.calls}",
+        )
+      }
+    },
+  )
+}

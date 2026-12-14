@@ -1,0 +1,332 @@
+import { with_scenario, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { feature_flags_reset_freeze } from "../../pipelines/lib/host/feature-flags"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { served_system_without_session_authority } from "./served_system_test_helpers"
+import {
+  unified_loop_host_mocks,
+  unified_loop_project_mocks,
+  unified_loop_project_turn_preview,
+  unified_loop_turn_preview,
+} from "./unified_loop_test_helpers"
+
+fn context_snapshot_for(agent: HarnessAgent, session_id: string) -> dict? {
+  for event in agent.snapshot(session_id)?.events ?? [] {
+    for candidate in [
+      event,
+      event?.checkpoint,
+      event?.payload,
+      event?.metadata,
+      event?.event?.typed_checkpoint,
+      event?.event?.payload?.typed_checkpoint,
+    ] {
+      if type_of(candidate) == "dict" && candidate?.schema == "burin.context_snapshot.v1" {
+        return candidate
+      }
+    }
+  }
+  return nil
+}
+
+/** Read the cacheable system prefix for a mocked project root. */
+fn system_prefix_for_root(harness: Harness, root: string) -> string {
+  host_project_root_reset_cache()
+  reset_bootstrap_cache("")
+  const system_prompt = to_string(
+    with_scenario(
+      harness,
+      {capabilities: unified_loop_project_mocks(root), llm: []},
+      { _ -> unified_loop_project_turn_preview(harness, "hello", "agent")?.system ?? "" },
+    ),
+  )
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+  return system_prompt
+}
+
+pipeline test_unified_loop_renders_bootstrap_for_hello(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks(), llm: []},
+    { _ ->
+      const preview = unified_loop_turn_preview(harness, "hello", "agent")
+      const first_system = to_string(preview?.system ?? "")
+      const trace = to_string(preview?.text ?? "")
+      assert((preview?.mode ?? "") == "agent", "hello should resolve to agent mode")
+      assert(
+        trace.contains("<bootstrap>"),
+        "dry-run prompt trace should carry the bootstrap block; got: ${trace}",
+      )
+      assert(
+        trace.contains("<workspace_outline>"),
+        "bootstrap should include the workspace outline section",
+      )
+      // No profile, memory, or hypothesis exists in this scenario, so their
+      // blocks are omitted rather than served as placeholders.
+      assert(!trace.contains("<user_profile>"), "an empty user profile renders no block")
+      assert(!trace.contains("<memories>"), "an empty memory layer renders no block")
+      assert(!trace.contains("<context_budget_ladder>"), "the budget ladder is not model-facing")
+      assert(trace.contains("## Web Tools"), "agent-mode prompt should include web tool guidance")
+      assert(
+        !trace.contains("Classify a coding-agent prompt"),
+        "deleted routing prompt must never be included",
+      )
+      assert(
+        first_system.contains("You are the Burin assistant"),
+        "system prefix should carry the agent preamble",
+      )
+      assert(len(harness.llm.mock_calls()) == 0, "prompt preview must not enter the agent loop")
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_unified_loop_composes_system_prompt_parts(harness: Harness) {
+  reset_bootstrap_cache("")
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks(), llm: []},
+    { _ ->
+      const first_system = to_string(
+        unified_loop_turn_preview(harness, "hello", "agent")?.system ?? "",
+      )
+      const preamble_marker = "You are the Burin assistant"
+      const appendix_marker = "Tool-call discipline:"
+      const body_marker = "<bootstrap>"
+      const preamble_at = first_system.index_of(preamble_marker)
+      const body_at = first_system.index_of(body_marker)
+      const appendix_at = first_system.index_of(appendix_marker)
+      assert(preamble_at >= 0, "composed prompt should carry the Burin assistant preamble")
+      assert(body_at > preamble_at, "bootstrap body should follow the preamble")
+      assert(appendix_at > body_at, "tool-call discipline appendix should land after the body")
+      assert(
+        first_system.contains("in inspected source, manifests, primary docs or tool output"),
+        "composed prompt should carry the file-specific answer grounding contract",
+      )
+      assert(
+        first_system.contains("Report actual verification and remaining unknowns."),
+        "composed prompt should require final answers instead of progress narration",
+      )
+      assert(
+        first_system.contains("There is no `read` or `read_file` tool"),
+        "composed prompt should steer latent read-tool habits back to look({intent: \"read\"})",
+      )
+      assert(len(harness.llm.mock_calls()) == 0, "prompt preview must not enter the agent loop")
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+@heavy(threads: 8)
+pipeline test_unified_loop_dry_run_matches_served_system_prompt(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      for tool_format in ["native", "json", "text"] {
+        feature_flags_reset_freeze()
+        reset_bootstrap_cache("")
+        const host_input = {selected_tool_format: tool_format}
+        const host_mocks = unified_loop_project_mocks(root, host_input)
+        with_scenario(
+          harness,
+          {
+            // Host input, project state, and code-index snapshots are stable for
+            // the scenario and explicitly repeat across preview + live traversal.
+            capabilities: host_mocks,
+            llm: [{text: "<done>##DONE##</done>"}],
+          },
+          { _ ->
+            const preview = unified_loop_project_turn_preview(harness, "hello", "agent")
+            const _ = run_turn(harness, {}, "hello", "agent")
+            const calls = harness.llm.mock_calls()
+            assert(len(calls) > 0, "live loop must reach the mocked provider boundary")
+            const served = served_system_without_session_authority(
+              harness.fs,
+              to_string(calls[0]?.system ?? ""),
+            )
+            const rendered = to_string(preview?.served_system_prompt ?? "")
+            let mismatch = 0
+            const compared = min(len(rendered), len(served))
+            while mismatch < compared && rendered[mismatch] == served[mismatch] {
+              mismatch = mismatch + 1
+            }
+            const context_start = max(0, mismatch - 80)
+            const context_end = min(compared, mismatch + 240)
+            assert(
+              rendered == served,
+              "dry-run system must equal the first provider-bound system prompt (tool_format=${tool_format}); preview=${len(rendered)} served=${len(served)} first_diff=${mismatch} preview_context=${json_stringify(rendered[context_start:context_end])} served_context=${json_stringify(served[context_start:context_end])}",
+            )
+            const manifest = preview?.served_system_manifest ?? {}
+            let fragment_ids: list = []
+            let tool_guidance_count = 0
+            for fragment in manifest?.fragments ?? [] {
+              const id = to_string(fragment?.id ?? "")
+              if fragment?.included ?? false {
+                fragment_ids = fragment_ids + [id]
+              }
+              if id.starts_with("tool:") && (fragment?.included ?? false) {
+                tool_guidance_count = tool_guidance_count + 1
+              }
+            }
+            assert(
+              fragment_ids.contains("primary:loop_contract"),
+              "dry-run manifest must prove Harn's loop contract was assembled; ids=${json_stringify(fragment_ids)}",
+            )
+            const expected_tool_contract = if tool_format == "json" {
+              "primary:json_tool_contract"
+            } else if tool_format == "text" {
+              "primary:text_tool_contract"
+            } else {
+              "primary:native_tool_contract"
+            }
+            assert(
+              fragment_ids.contains(expected_tool_contract),
+              "dry-run manifest must prove Harn's ${tool_format} tool contract was assembled; ids=${json_stringify(fragment_ids)}",
+            )
+            assert(
+              tool_guidance_count > 0,
+              "dry-run manifest must prove capability-gated tool guidance was assembled",
+            )
+            assert(
+              to_string(preview?.text ?? "").contains("----- BEGIN SERVED SYSTEM PROMPT -----"),
+              "operator output must render the authoritative served system block",
+            )
+            return nil
+          },
+        )
+      }
+      return nil
+    },
+  )
+}
+
+reset_bootstrap_cache("")
+
+feature_flags_reset_freeze()
+
+pipeline test_unified_loop_system_prompt_is_cache_stable_across_workspace_anchors(
+  harness: Harness,
+) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const first_root = path_join(root, "first")
+      const second_root = path_join(root, "second")
+      harness.fs.mkdir(first_root)
+      harness.fs.mkdir(second_root)
+      const first = system_prefix_for_root(harness, first_root)
+      const second = system_prefix_for_root(harness, second_root)
+      assert(
+        first.contains("You are the Burin assistant") && first.contains("Tool-call discipline:"),
+        "cacheable system prefix must remain non-empty when the bootstrap body is deferred",
+      )
+      assert(
+        first == second,
+        "system prompt before workspace-anchor reminders must be stable across re-anchors",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_unified_loop_system_prompt_excludes_workspace_anchor(harness: Harness) {
+  host_project_root_reset_cache()
+  reset_bootstrap_cache("")
+  const root = "/tmp/burin-anchor-leak-probe"
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_project_mocks(root), llm: []},
+    { _ ->
+      const first_system = to_string(
+        unified_loop_project_turn_preview(harness, "hello", "agent")?.system ?? "",
+      )
+      assert(
+        !first_system.contains(root),
+        "system prompt must not contain the workspace anchor path",
+      )
+      assert(
+        !first_system.contains("burin-anchor-leak-probe"),
+        "system prompt must not contain the anchor display name",
+      )
+      assert(
+        !first_system.contains("<project_root>"),
+        "system prompt must not render project_root tags",
+      )
+      assert(
+        !first_system.contains("Project root:"),
+        "system prompt must not render project-root prose",
+      )
+      assert(len(harness.llm.mock_calls()) == 0, "prompt preview must not enter the agent loop")
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+}
+
+pipeline test_unified_loop_seeds_session_workspace_anchor_from_pipeline_input(harness: Harness) {
+  host_project_root_reset_cache()
+  reset_bootstrap_cache("")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const extra = path_join(root, "mounted")
+      harness.fs.mkdir(extra)
+      with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(
+            root,
+            {
+              selected_tool_format: "native",
+              workspace_anchor: {
+                primary: root,
+                additional_roots: [{path: extra, mount_mode: "sandboxed"}],
+              },
+            },
+          ),
+          llm: [{text: "ack\n${done_sentinel()}"}, {text: "{\"verdict\":\"done\"}"}],
+        },
+        { _ ->
+          const result = run_turn(harness, {}, "hello", "agent")
+          const anchor = harness.agent.workspace_anchor(result?.session_id ?? "")
+          const snapshot = context_snapshot_for(harness.agent, result?.session_id ?? "")
+          assert(
+            anchor?.primary == root,
+            "Harn session should inherit the host workspace anchor primary",
+          )
+          assert(
+            anchor?.additional_roots[0]?.path == extra,
+            "Harn session should inherit mounted workspace roots",
+          )
+          assert(
+            anchor?.additional_roots[0]?.mount_mode == "sandboxed",
+            "Harn session should inherit mounted root mode",
+          )
+          assert(snapshot != nil, "live run_turn must emit the typed context snapshot")
+          assert(
+            snapshot?.project_root == root,
+            "context snapshot must use the live workspace anchor",
+          )
+          assert(
+            harness.fs.stat(path_join(root, ".harn/memory/project/pattern-learning/events.jsonl"))
+              != nil,
+            "the real turn must open its memory store inside the private workspace fixture",
+          )
+          assert(
+            (snapshot?.system_prompt ?? "").contains("You are the Burin assistant"),
+            "context snapshot must carry the live model-facing system prompt",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  reset_bootstrap_cache("")
+  host_project_root_reset_cache()
+}

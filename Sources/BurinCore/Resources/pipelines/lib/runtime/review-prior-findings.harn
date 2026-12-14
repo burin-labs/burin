@@ -1,0 +1,1155 @@
+import {
+  SchemaContract,
+  SchemaContractFailure,
+  ValidationRule,
+  schema_contract,
+  schema_contract_check,
+  validation_issue,
+  validation_rule,
+} from "std/schema"
+import { as_dict, as_list } from "../types/coerce"
+import { ReviewRefusedCommand } from "./review-command-evidence"
+
+/** The exact wire contract for open bot findings gathered before review. */
+pub const REVIEW_PRIOR_FINDINGS_SCHEMA: string = "burin.review_prior_findings.v2"
+
+/**
+ * One open bot finding gathered before the review turn starts.
+ *
+ * `evidence_command` is the command the review that RAISED this finding
+ * recorded as its proof, recovered from the thread body. It is the thing a
+ * later head re-runs, and carrying it is what makes re-verification a
+ * mechanical act rather than a re-derivation. Empty when the raising review
+ * verified nothing, and then the citation in `body` is what gets re-read.
+ */
+pub type PriorReviewFinding = {
+  fingerprint: string,
+  /** Empty only when the opaque body carries its actual published review node. */
+  thread_ids: list<string>,
+  file: string,
+  body: string,
+  evidence_command: string,
+  original_heads: list<string>,
+  /**
+   * The author's latest reply on the thread; absent or empty when nobody has
+   * answered. It is an input to the re-check, never its verdict: a reply that
+   * claims a fix names what to re-run, and a reply that disputes the finding
+   * names what to re-read. Optional (`?:`) rather than nullable so a packet
+   * from a gatherer that predates the field, which omits the key, still
+   * satisfies the contract.
+   */
+  author_response?: string,
+}
+
+/**
+ * The mechanism's slug, read out of the thread body the packet already carries.
+ *
+ * Deliberately NOT a packet field. The headless host decodes this packet with
+ * a strict reader and re-encodes it, so a new key has to reach every merge
+ * base before the gatherer may emit it: a review runs the merge base's binary
+ * against the head's pipelines, and the round after the first rule was posted
+ * would meet a decoder that refuses the key. The body is already an opaque
+ * string to that reader, and the marker is already written into it so a later
+ * run can recognize its own comment, so nothing new has to cross the boundary.
+ *
+ * Empty for a thread opened before rules existed. Those are re-decided the
+ * same way; they simply cannot be matched by identity.
+ */
+pub fn prior_finding_rule(body: string) -> string {
+  const found = regex_captures(r"<!-- burin-rule:([a-z0-9-]{1,64}) -->", body) ?? []
+  if len(found) == 0 {
+    return ""
+  }
+  return to_string(as_list(as_dict(found[0])?.groups)[0] ?? "")
+}
+
+/** One file's motion between the previous review round and this head. */
+pub type PreviousRoundFile = {
+  path: string,
+  /** `unchanged` (a rebase, not an edit), `changed`, `added`, or `dropped`. */
+  change: string,
+  /** The base branch touched this file between the two rounds. */
+  base_moved: bool,
+  /**
+   * For a `changed` file, the inclusive `[start, end]` line ranges at this
+   * head that differ from the earlier head. Absent means the whole file.
+   */
+  touched?: list<list<int>>,
+}
+
+/**
+ * What the gatherer learned about the review round before this one.
+ *
+ * `none` when this head is the first the bot reviews. `unavailable` when an
+ * earlier round exists but its head cannot be compared, and `reason` says
+ * why; a force-push that left the old head unfetchable is the usual case.
+ * `computed` when every file's motion since that round was measured with the
+ * base branch's own motion factored out: a file whose change against its base
+ * has the same patch identity in both rounds was rebased, not edited.
+ *
+ * The delta scopes the re-review's new non-blocking findings; carried ones
+ * are re-decided whatever moved. `previous_round_prompt_block` states that
+ * rule and `review-round-scope` enforces it.
+ */
+pub type PreviousReviewRound = {
+  status: string,
+  head_sha: string,
+  base_sha: string,
+  summary: string,
+  reason: string,
+  files: list<PreviousRoundFile>,
+  /**
+   * Every earlier head this reviewer reviewed on the pull request, oldest
+   * first, for review-history reporting.
+   */
+  reviewed_heads: list<string>,
+}
+
+pub const PREVIOUS_ROUND_NONE: string = "none"
+
+pub const PREVIOUS_ROUND_COMPUTED: string = "computed"
+
+pub const PREVIOUS_ROUND_UNAVAILABLE: string = "unavailable"
+
+const ROUND_FILE_CHANGES: list<string> = ["unchanged", "changed", "added", "dropped"]
+
+/** The round a first review, or a packet that predates the field, carries. */
+pub fn no_previous_round() -> PreviousReviewRound {
+  return {
+    status: PREVIOUS_ROUND_NONE,
+    head_sha: "",
+    base_sha: "",
+    summary: "",
+    reason: "",
+    files: [],
+    reviewed_heads: [],
+  }
+}
+
+/** Exact review identity plus every open bot finding visible before the turn. */
+pub type PriorReviewFindingsInput = {
+  schema: string,
+  repository: string,
+  pr: int,
+  head_sha: string,
+  findings: list<PriorReviewFinding>,
+  /** Optional for the same reason as `author_response`: older gatherers omit it. */
+  previous_round?: PreviousReviewRound,
+}
+
+/** One untrusted model verdict before exact-head proof is normalized. */
+type RequestedPriorFindingResolution = {
+  fingerprint: string,
+  verdict: string,
+  head_sha: string,
+  evidence: string,
+  recheck_route?: string,
+  recheck_command?: string,
+  replacement_attempt?: string,
+  rederivation_attempt?: string,
+}
+
+/**
+ * The four answers a review may give about a prior finding at its own head.
+ *
+ * Two close the finding and two withhold, and the pair that withholds is split
+ * on purpose. `still_open` is a claim that the defect is there NOW, backed by
+ * evidence taken at this head. `unverified` is a claim about the review, not
+ * about the code: nobody re-checked, so the finding keeps blocking and the
+ * body says that is why. Collapsing the two is the defect this vocabulary
+ * exists to make impossible, because it lets the absence of a re-check read
+ * exactly like a confirmed reproduction.
+ */
+pub const PRIOR_FINDING_FIXED: string = "fixed_at"
+
+pub const PRIOR_FINDING_GONE: string = "no_longer_applies"
+
+pub const PRIOR_FINDING_OPEN: string = "still_open"
+
+pub const PRIOR_FINDING_UNVERIFIED: string = "unverified"
+
+/** True when this verdict closes the finding and releases its thread. */
+pub fn prior_finding_is_closed(verdict: string) -> bool {
+  return verdict == PRIOR_FINDING_FIXED || verdict == PRIOR_FINDING_GONE
+}
+
+/**
+ * The review's answer to an author's reply on a finding it keeps open.
+ *
+ * `does_not_hold` is the only answer a `still_open` row can carry, with a reason
+ * that engages what the reply said. `holds` belongs on a `no_longer_applies`
+ * row, and saying it on a `still_open` row is refused: a finding whose dispute
+ * holds is not open.
+ */
+pub type PriorFindingDispute = {verdict: string, reason: string}
+
+pub const PRIOR_DISPUTE_HOLDS: string = "holds"
+
+pub const PRIOR_DISPUTE_DOES_NOT_HOLD: string = "does_not_hold"
+
+/** The producer's explicit verdict for one prior finding fingerprint. */
+pub struct PriorFindingResolution {
+  fingerprint: string
+  verdict: string
+  head_sha: string
+  evidence: string
+  /**
+   * How the verdict was reached: `recorded_command`, `cited_lines`,
+   * `replacement_seam`, `rederived_behavior`, `seam_gone_unverified`, or
+   * `unverified`. Absent only on receipts written before bc#8782.
+   */
+  recheck_route?: string
+  /**
+   * Present on a `still_open` row for a finding the author replied to. Measured
+   * on 2026-09-28: 9 of 9 re-raises after an author's reply restated the
+   * recorded probe and never answered the reply, though the prompt asked for
+   * exactly that. The field makes the answer part of the verdict. Also kept
+   * on a `no_longer_applies` row whose dispute `holds`: the review conceded.
+   */
+  dispute?: PriorFindingDispute
+  /**
+   * The environment's refusal of the recorded command, when that is why the
+   * row is `unverified`. A refused re-check cannot be fixed by re-running it,
+   * so such a row is final and never asked for again.
+   */
+  environment_refusal?: string
+}
+
+/**
+ * Why a `still_open` row for an answered finding cannot stand, or "" when it
+ * can. Every other verdict, and every finding nobody answered, needs nothing.
+ */
+pub fn prior_dispute_defect(
+  entry: unknown,
+  finding: PriorReviewFinding,
+  verdict: string,
+) -> string {
+  if verdict != PRIOR_FINDING_OPEN || (finding.author_response ?? "").trim() == "" {
+    return ""
+  }
+  const dispute = type_of(entry) == "dict" ? entry?.dispute : nil
+  const said = to_string(dispute?.verdict ?? "").trim()
+  const reason = to_string(dispute?.reason ?? "").trim()
+  if type_of(dispute) != "dict" || said == "" {
+    return "The author replied on this finding's threads, and a `still_open` row for it must answer "
+      + "that reply: add `dispute: {verdict: \"does_not_hold\", reason}` saying why the reply does "
+      + "not change the finding, or resolve it `no_longer_applies` with `dispute: {verdict: \"holds\", reason}` "
+      + "if the reply is right."
+  }
+  if said == PRIOR_DISPUTE_HOLDS {
+    return "This row keeps the finding `still_open` while saying the author's dispute holds. If the "
+      + "reply is right, the finding is not open: resolve it `no_longer_applies` with this same dispute."
+  }
+  if said != PRIOR_DISPUTE_DOES_NOT_HOLD {
+    return "`dispute.verdict` was `${said}`; it is one of holds, does_not_hold."
+  }
+  if reason == "" {
+    return "`dispute` carries no `reason`; say what in the author's reply does not hold, and why."
+  }
+  return ""
+}
+
+/**
+ * Whether a resolution row keeps the dispute it was emitted with. A rejected
+ * dispute rides a `still_open` row. A conceded one rides `no_longer_applies`:
+ * the thread reply it becomes is how a reviewer false positive is harvested
+ * into the calibration corpus. Either way a dispute needs an author's reply to
+ * answer; one invented without a reply would post an answer to nobody and, if
+ * conceded, a false positive nobody claimed.
+ */
+fn resolution_keeps_dispute(
+  verdict: string,
+  dispute: unknown,
+  finding: PriorReviewFinding,
+) -> bool {
+  if type_of(dispute) != "dict" || (finding.author_response ?? "").trim() == "" {
+    return false
+  }
+  if verdict == PRIOR_FINDING_OPEN {
+    return true
+  }
+  return verdict == PRIOR_FINDING_GONE
+    && to_string(dispute?.verdict ?? "").trim() == PRIOR_DISPUTE_HOLDS
+    && to_string(dispute?.reason ?? "").trim() != ""
+}
+
+/**
+ * The round delta's own rule, apart from the findings' because it is its
+ * own contract: a round that never happened lists nothing, one that could not
+ * be measured says why, and one that was measured names both heads and lists
+ * each file once with a change kind the prompt block knows how to sort.
+ */
+fn usable_round_rule() -> ValidationRule<PriorReviewFindingsInput> {
+  return validation_rule(
+    "prior_review_round_usable",
+    fn(packet: PriorReviewFindingsInput) -> list<ValidationIssue> {
+      const round = packet.previous_round ?? no_previous_round()
+      const issue = fn(message: string) -> list<ValidationIssue> { return [
+        validation_issue("review_prior_findings.round_invalid", message, "previous_round"),
+      ] }
+      if round.reviewed_heads.any({ head -> regex_match(r"^[0-9a-f]{40}$", head) == nil }) {
+        return issue("every reviewed head is a full commit identifier")
+      }
+      if round.status == PREVIOUS_ROUND_NONE {
+        return len(round.files) == 0 ? [] : issue("a round that never happened lists no files")
+      }
+      if round.status != PREVIOUS_ROUND_COMPUTED && round.status != PREVIOUS_ROUND_UNAVAILABLE {
+        return issue("previous round status must be none, computed, or unavailable")
+      }
+      if regex_match(r"^[0-9a-f]{40}$", round.head_sha) == nil {
+        return issue("a previous round names the full head it reviewed")
+      }
+      if round.status == PREVIOUS_ROUND_UNAVAILABLE {
+        return round.reason.trim() != "" && len(round.files) == 0 ? [] : issue(
+          "an unavailable round says why and lists no files",
+        )
+      }
+      if regex_match(r"^[0-9a-f]{40}$", round.base_sha) == nil {
+        return issue("a computed round names the full base it was measured against")
+      }
+      let seen: list<string> = []
+      for file in round.files {
+        const unsafe_path = file.path == "" || file.path.starts_with("/")
+          || file.path.split("/").contains("..")
+        if unsafe_path || seen.contains(file.path) || !ROUND_FILE_CHANGES.contains(file.change) {
+          return issue("each round file is a unique safe path with a known change kind")
+        }
+        for span in file.touched ?? [] {
+          if len(span) != 2 || span[0] < 1 || span[1] < span[0] {
+            return issue("each touched span is a [start, end] line pair with 1 <= start <= end")
+          }
+        }
+        seen = seen + [file.path]
+      }
+      return []
+    },
+  )
+}
+
+/** Structural and exact-head authority for the untrusted prior-findings packet. */
+pub fn prior_review_findings_contract(
+  repository: string,
+  pr: int,
+  head_sha: string,
+) -> SchemaContract<PriorReviewFindingsInput> {
+  const exact_review = validation_rule(
+    "prior_review_findings_exact_review",
+    fn(packet: PriorReviewFindingsInput) -> list<ValidationIssue> {
+      // One issue per fact, each naming its own field. Folding all four into
+      // a head_sha mismatch sent an investigation to the wrong half of the
+      // system: a packet written by one tree's schema and read by another's
+      // was reported as a head that did not match, which it was not.
+      let issues: list<ValidationIssue> = []
+      if packet.schema != REVIEW_PRIOR_FINDINGS_SCHEMA {
+        issues = issues
+          + [
+            validation_issue(
+              "review_prior_findings.schema_mismatch",
+              "the packet was written by schema " + packet.schema + ", but this review reads "
+                + REVIEW_PRIOR_FINDINGS_SCHEMA,
+              "schema",
+            ),
+          ]
+      }
+      if packet.repository != repository {
+        issues = issues
+          + [
+            validation_issue(
+              "review_prior_findings.repository_mismatch",
+              "the packet names repository " + packet.repository + ", not " + repository,
+              "repository",
+            ),
+          ]
+      }
+      if packet.pr != pr {
+        issues = issues
+          + [
+            validation_issue(
+              "review_prior_findings.pull_request_mismatch",
+              "the packet names pull request " + to_string(packet.pr) + ", not " + to_string(pr),
+              "pr",
+            ),
+          ]
+      }
+      if packet.head_sha != head_sha {
+        issues = issues
+          + [
+            validation_issue(
+              "review_prior_findings.head_mismatch",
+              "the packet was gathered at head " + packet.head_sha + ", but this review runs at "
+                + head_sha,
+              "head_sha",
+            ),
+          ]
+      }
+      return issues
+    },
+  )
+  const usable_findings = validation_rule(
+    "prior_review_findings_usable",
+    fn(packet: PriorReviewFindingsInput) -> list<ValidationIssue> {
+      let seen: list<string> = []
+      let seen_threads: list<string> = []
+      for finding in packet.findings {
+        const unsafe_file = finding.file == "" || finding.file.starts_with("/")
+          || finding.file.split("/").contains("..")
+        if regex_match(r"^[0-9a-f]{16}$", finding.fingerprint) == nil
+          || seen.contains(finding.fingerprint)
+          || (len(finding.thread_ids) == 0
+            && regex_match(r"<!-- burin-finding-review:[A-Za-z0-9_=-]{1,128} -->", finding.body)
+              == nil)
+          || len(finding.original_heads) == 0
+          || finding.body.trim() == ""
+          || unsafe_file {
+          return [
+            validation_issue(
+              "review_prior_findings.finding_invalid",
+              "each fingerprint must be unique and carry a thread or published review source, heads, body, and a safe file",
+              "findings",
+            ),
+          ]
+        }
+        for thread_id in finding.thread_ids {
+          if thread_id.trim() == "" || seen_threads.contains(thread_id) {
+            return [
+              validation_issue(
+                "review_prior_findings.thread_invalid",
+                "thread identifiers must be non-empty and unique",
+                "findings.thread_ids",
+              ),
+            ]
+          }
+          seen_threads = seen_threads + [thread_id]
+        }
+        for original_head in finding.original_heads {
+          if regex_match(r"^[0-9a-f]{40}$", original_head) == nil {
+            return [
+              validation_issue(
+                "review_prior_findings.original_head_invalid",
+                "original review heads must be full commit identifiers",
+                "findings.original_heads",
+              ),
+            ]
+          }
+        }
+        seen = seen + [finding.fingerprint]
+      }
+      return []
+    },
+  )
+  return schema_contract(
+    schema_of(PriorReviewFindingsInput),
+    [exact_review, usable_findings, usable_round_rule()],
+  )
+}
+
+/** Validate and narrow the packet without a fail-open empty-list fallback. */
+pub fn validate_prior_review_findings(
+  raw: unknown,
+  repository: string,
+  pr: int,
+  head_sha: string,
+) -> Result<PriorReviewFindingsInput, SchemaContractFailure> {
+  return schema_contract_check(raw, prior_review_findings_contract(repository, pr, head_sha))
+}
+
+/**
+ * When a command this turn ran is the recorded one re-typed, say where the
+ * two diverge. On bc#8934 the model re-ran a recorded command with its
+ * shell escapes simplified, was refused as "not run", and could not tell
+ * why from a refusal that only quoted the record; the divergence was at one
+ * character, and naming it is the difference between a corrected retry and
+ * a wasted round. Only a command sharing the record's opening is a
+ * candidate; unrelated commands say nothing.
+ */
+fn near_miss_note(recorded: string, executed: list<string>) -> string {
+  const head = recorded.substring(0, min(24, len(recorded)))
+  for command in executed {
+    if command == recorded || !command.starts_with(head) {
+      continue
+    }
+    let at = 0
+    const bound = min(len(command), len(recorded))
+    while at < bound && command.substring(at, at + 1) == recorded.substring(at, at + 1) {
+      at = at + 1
+    }
+    return " A command you ran begins the same way and diverges at character ${to_string(at)}: "
+      + "you ran `${command.substring(max(0, at - 12), min(len(command), at + 24))}` where the "
+      + "record has `${recorded.substring(max(0, at - 12), min(len(recorded), at + 24))}`. "
+      + "Run it as run({prior_finding: \"<fingerprint>\"}) instead of copying it, and emit again."
+  }
+  return ""
+}
+
+/**
+ * The `run` arguments for `run({prior_finding: <fingerprint>})`: the finding's
+ * recorded command, byte for byte, in place of anything the model typed.
+ *
+ * The re-check is held to the exact recorded command, and the model copying
+ * a five-hundred-character command with three levels of shell escaping got
+ * it wrong two rounds running, each time at the same character, each time
+ * "correcting" the escapes it was told to keep. A fingerprint is sixteen hex
+ * characters. Naming the finding instead of transcribing its command makes
+ * the exact re-run the easy path rather than the careful one, and the
+ * dispatch record then carries the recorded command itself, so the receipt's
+ * matcher needs no second rule.
+ *
+ * Returns the arguments unchanged when no fingerprint is named. Refuses,
+ * with the reason the model needs, a fingerprint the packet does not carry,
+ * a finding that recorded no command, and a call that also names a command
+ * of its own, because "which one ran" must never be a question.
+ */
+pub fn prior_finding_run_args(
+  findings: list<PriorReviewFinding>,
+  args: dict,
+) -> Result<dict, string> {
+  const fingerprint = to_string(args?.prior_finding ?? "").trim()
+  if fingerprint == "" {
+    return Ok(args)
+  }
+  for key in ["command", "commands", "argv", "intent"] {
+    if args[key] != nil {
+      return Err(
+        "`prior_finding` names the command to run; do not also pass `${key}`. "
+          + "Call run({prior_finding: \"${fingerprint}\"}) with nothing else.",
+      )
+    }
+  }
+  for finding in findings {
+    if finding.fingerprint != fingerprint {
+      continue
+    }
+    const recorded = finding.evidence_command.trim()
+    if recorded == "" {
+      return Err(
+        "prior finding ${fingerprint} recorded no command; re-read the lines it cites in "
+          + "${finding.file} at this head and decide it from those.",
+      )
+    }
+    let out: dict = {}
+    for key in keys(args) {
+      if key != "prior_finding" {
+        out[key] = args[key]
+      }
+    }
+    return Ok(out + {command: recorded})
+  }
+  return Err(
+    "no prior finding with fingerprint ${fingerprint} is in this review's packet; "
+      + "the fingerprints are the ones listed in the prompt.",
+  )
+}
+
+/**
+ * Validate one requested resolution against its exact fingerprint and head.
+ *
+ * EVERY verdict now names the head it was decided at and carries evidence,
+ * `still_open` included. Before, `still_open` was the one answer that required
+ * neither, so re-asserting a finding cost nothing and a review that had not
+ * looked produced the same row as one that had. Requiring the head and the
+ * evidence on all four means the row itself records that somebody decided
+ * something here, and the only way to withhold without deciding is the
+ * `unverified` verdict, which says so in its own name.
+ */
+fn requested_prior_resolution_contract(
+  fingerprint: string,
+  current_head: string,
+) -> SchemaContract<RequestedPriorFindingResolution> {
+  const proof = validation_rule(
+    "requested_prior_resolution_proof",
+    fn(row: RequestedPriorFindingResolution) -> list<ValidationIssue> {
+      const known = row.verdict == PRIOR_FINDING_FIXED || row.verdict == PRIOR_FINDING_GONE
+        || row.verdict == PRIOR_FINDING_OPEN
+        || row.verdict == PRIOR_FINDING_UNVERIFIED
+      if row.fingerprint == fingerprint && regex_match(r"^[0-9a-f]{16}$", row.fingerprint) != nil
+        && known
+        && row.head_sha == current_head
+        && row.evidence.trim() != "" {
+        return []
+      }
+      return [
+        validation_issue(
+          "review_prior_resolution.proof_invalid",
+          "a prior verdict must address one fingerprint at this exact head with evidence",
+          "verdict",
+        ),
+      ]
+    },
+  )
+  return schema_contract(schema_of(RequestedPriorFindingResolution), [proof])
+}
+
+/**
+ * The prior fingerprints this emit left for the harness to answer.
+ *
+ * A row lands `unverified` two ways, and only one of them is acceptable. The
+ * model may CHOOSE it — "I could not re-check this, here is why" — and that is
+ * a decision, recorded and reported as one. The harness AUTHORS it when the
+ * model said nothing, said two things, or claimed an outcome it had not run
+ * the command for, and that is not a decision at all.
+ *
+ * The distinction is what the emit handler refuses on. Without it, a review
+ * that never reached for the prior findings writes a receipt that withholds,
+ * and the pull request stays blocked until a person intervenes — which is the
+ * defect this file exists to remove, moved one step later. With it, the review
+ * is sent back to do the re-check, and the escape hatch out of the loop is an
+ * explicit `unverified` row, so a genuinely uncheckable finding still lands.
+ *
+ * Read off the request rather than recomputed: this asks only which outcome
+ * the model chose, and never re-decides whether that choice was backed. That
+ * stays in `normalize_prior_finding_resolutions`, which is its one owner.
+ */
+/**
+ * Why one submitted row failed to count as a decision.
+ *
+ * A refusal that says only "this was not decided" is unactionable when the
+ * model believes it decided it. bc#8740: the review re-ran the recorded
+ * command, produced real evidence, and sent the decision in a field called
+ * `status`. The contract reads `verdict`, so the row counted as no decision,
+ * and the refusal told the review to do again the thing it had just done.
+ * Naming the field it actually sent turns a loop into a one-line correction.
+ */
+pub fn prior_resolution_defect(entry: unknown, current_head: string) -> string {
+  if type_of(entry) != "dict" {
+    return "no row was sent for it"
+  }
+  const verdict = to_string(entry?.verdict ?? "").trim()
+  if verdict == "" {
+    for alias in ["status", "state", "resolution", "decision", "outcome"] {
+      if to_string(entry[alias] ?? "").trim() != "" {
+        return "its decision was sent in `" + alias + "`; the field is `verdict`"
+      }
+    }
+    return "it carries no `verdict` field"
+  }
+  const known = verdict == PRIOR_FINDING_FIXED || verdict == PRIOR_FINDING_GONE
+    || verdict == PRIOR_FINDING_OPEN
+    || verdict == PRIOR_FINDING_UNVERIFIED
+  if !known {
+    return "`verdict` was `" + verdict + "`, which is not one of fixed_at, no_longer_applies, "
+      + "still_open, unverified"
+  }
+  const head = to_string(entry?.head_sha ?? "").trim()
+  if head != current_head {
+    return head == "" ? "it names no `head_sha`; every verdict names "
+      + current_head : "it names head_sha `" + head + "`, not this head " + current_head
+  }
+  if to_string(entry?.evidence ?? "").trim() == "" {
+    return "it carries no `evidence`"
+  }
+  // The row is well formed. Whatever is wrong with it is semantic, and
+  // normalization already decided that and said so in the row it wrote. This
+  // returns empty rather than guessing, so the caller reaches the one owner
+  // that knows.
+  return ""
+}
+
+/**
+ * Why one fingerprint is still undecided, in words the review can act on.
+ *
+ * Two owners answer two different questions and neither can answer the
+ * other's. The raw row answers "is this row the wrong SHAPE": a decision sent
+ * in `status`, a stale head, a verdict outside the vocabulary. Normalization
+ * answers "is this row's CLAIM unbacked": bc#8776's reviewer found the gap,
+ * where a syntactically perfect `fixed_at` whose recorded command was never
+ * run is downgraded to `unverified` and the shape diagnosis has nothing to
+ * say about it. That row's own evidence names the command to re-run, so the
+ * refusal quotes it rather than re-deriving a worse version of it.
+ */
+pub fn prior_resolution_refusal_reason(
+  resolutions: list<PriorFindingResolution>,
+  raw: unknown,
+  fingerprint: string,
+  current_head: string,
+) -> string {
+  const shape = prior_resolution_defect(submitted_prior_resolution(raw, fingerprint), current_head)
+  if shape != "" {
+    return shape
+  }
+  for resolution in resolutions {
+    if resolution.fingerprint == fingerprint && resolution.evidence.trim() != "" {
+      return resolution.evidence.trim()
+    }
+  }
+  return "it did not satisfy the resolution contract"
+}
+
+/** The submitted row for one fingerprint, or nil when none was sent. */
+pub fn submitted_prior_resolution(raw: unknown, fingerprint: string) -> unknown {
+  const requested = type_of(raw) == "list" ? raw : []
+  for entry in requested {
+    if type_of(entry) == "dict" && to_string(entry?.fingerprint ?? "").trim() == fingerprint {
+      return entry
+    }
+  }
+  return nil
+}
+
+/**
+ * The instruction block that asks a review to decide its carried findings.
+ *
+ * It lives here, beside the contract that reads the answers, because the two
+ * drifted apart once already: the `emit_review` tool description named
+ * `verdict` and this block named nothing, so bc#8740 sent a correct decision
+ * in `status` and it counted as no decision at all. One module now owns both
+ * the field the prompt asks for and the field the contract reads.
+ *
+ * Returns the empty string when nothing is carried, so the caller can splice
+ * it unconditionally.
+ */
+pub fn prior_findings_prompt_block(findings: list<PriorReviewFinding>, head_sha: string) -> string {
+  let prior_lines: list<string> = []
+  for finding in findings {
+    // The recorded command is named on its own line rather than left buried in
+    // the body, because it is the instruction: re-run THIS at THIS head. A
+    // finding that recorded none says so, so the model is not left guessing
+    // whether it missed one.
+    const recheck =
+      finding.evidence_command.trim() != "" ? "\n  Re-run at this head with run({prior_finding: \"${finding.fingerprint}\"}), which dispatches the recorded command byte for byte: ${finding.evidence_command.trim()}" : "\n  No command was recorded; re-read the lines this finding cites in ${finding.file} at this head."
+    // The author's reply is carried beside the command, not folded into the
+    // body, so the model can tell what the raising review claimed from what
+    // the author answered. It is evidence to weigh, never the verdict.
+    const reply = (finding.author_response ?? "").trim()
+    const answered =
+      reply != "" ? "\n  The author replied to this finding, oldest first:\n${reply}\n  If a reply claims a fix, the re-run above decides it. If a reply disputes the finding, re-read what it cites at this head. A `still_open` resolution for this finding MUST carry `dispute: {verdict: \"does_not_hold\", reason}`, where the reason answers what the reply said, not what the recorded command printed; without it the emit is refused. If the reply is right, resolve it `no_longer_applies` with `dispute: {verdict: \"holds\", reason}` saying what the reply got right." : ""
+    // The slug is named so the model can reuse it. Without it the model has
+    // only its own earlier sentence to recognize the mechanism by, which it
+    // rewrites, so the same defect came back under a new fingerprint on every
+    // head and the thread count grew while each generation stayed correctly
+    // open. A finding from before slugs existed carries none and says so.
+    const slug = prior_finding_rule(finding.body)
+    const identity =
+      slug != "" ? "\n  This mechanism's rule is `${slug}`. If you find it still present at this head, emit its finding with exactly that rule rather than a new one: a new slug opens a second thread for a defect already withholding here.\n  If you raise a DIFFERENT mechanism in ${finding.file} while this one is still open, that finding needs `distinct_from: [{rule: \"${slug}\", reason: \"...\"}]` saying how it differs. Without it the emit is refused." : ""
+    prior_lines = prior_lines
+      + [
+        "- ${finding.fingerprint} ${finding.file}: ${finding.body}${identity}${recheck}${answered}",
+      ]
+  }
+  if len(prior_lines) == 0 {
+    return ""
+  }
+  return "<prior_review_findings>\n"
+    + "FIRST TASK, BEFORE READING THE DIFF. There "
+    + (len(prior_lines) == 1 ? "is 1 open finding" : "are ${len(prior_lines)} open findings")
+    + " carried from an earlier head, and deciding "
+    + (len(prior_lines) == 1 ? "it" : "them")
+    + " is a precondition for recording any review at all. Do this now, while you still have "
+    + "budget, and only then review the diff.\n"
+    + "Leaving this until the end is the known way this review fails: emit_review is refused "
+    + "for an undecided finding, and by then there may be no budget left to obey the refusal. "
+    + "The refusal is not a warning you can defer.\n"
+    + "These findings were raised against an EARLIER head and are open. Each one is "
+    + "re-decided HERE, at ${head_sha}, before it may go on withholding approval. "
+    + "For each fingerprint: run its recorded command, or read the lines it cites in the "
+    + "file as it stands now. Then return exactly one resolution for it.\n"
+    + "Each resolution is a row in emit_review's `resolutions`, and the decision goes in the "
+    + "field named `verdict`. Not `status`, not `state`, not `resolution`: a row whose "
+    + "verdict is missing is read as no decision at all, and the emit is refused.\n"
+    + "  {\"fingerprint\": \"...\", \"verdict\": \"fixed_at\", \"head_sha\": "
+    + "\"${head_sha}\", \"evidence\": \"what you saw this turn\"}\n"
+    + "  fixed_at — the recorded command no longer shows the problem, or the cited lines no "
+    + "longer read that way. Evidence is the command's output or the current lines.\n"
+    + "  no_longer_applies — the code the finding was about is gone from this head.\n"
+    + "  still_open — you re-checked and the problem is there NOW. Evidence is what you saw "
+    + "this turn, not what the earlier review saw.\n"
+    + "  unverified — you could not re-check it, and why.\n"
+    + "If the recorded command no longer reaches the code, inspect the change's replacement "
+    + "seam first; failing that, re-derive a test from the finding's claimed WRONG behavior. "
+    + "Do not close merely because the old command stopped working. For a decision reached by "
+    + "either route, set `recheck_route` to `replacement_seam` or `rederived_behavior` and "
+    + "`recheck_command` to the exact command you ran this turn; describe its output and "
+    + "whether the defect reproduced in `evidence`. If neither route can decide it, set "
+    + "`verdict` to `unverified`, `recheck_route` to `seam_gone_unverified`, and name both "
+    + "failed attempts in `replacement_attempt` and `rederivation_attempt` as well as `evidence`.\n"
+    + "A command's exit status is NOT the verdict. Read what the finding claims, then ask "
+    + "whether THAT is what you just saw. A recorded command is often a negative control: "
+    + "the finding says a gate wrongly exits 0 while a defect is present, so once it is "
+    + "fixed the same command exits non-zero and names the defect. That output is the FIX, "
+    + "not the reproduction. Returning `still_open` with evidence that describes the "
+    + "behaviour the finding asked for is the one mistake this block exists to prevent. If "
+    + "what you got does not match the wrong behaviour the finding described, it is "
+    + "`fixed_at`.\n"
+    + "Every resolution names head_sha ${head_sha} and carries evidence. An omitted "
+    + "or unbacked resolution is recorded as `unverified` and still withholds approval, so "
+    + "silence never closes a finding and never confirms one either.\n"
+    + join(prior_lines, "\n")
+    + "\n</prior_review_findings>"
+}
+
+pub fn prior_findings_needing_recheck(
+  resolutions: list<PriorFindingResolution>,
+  raw: unknown,
+) -> list<string> {
+  const requested = type_of(raw) == "list" ? raw : []
+  let out: list<string> = []
+  for resolution in resolutions {
+    if resolution.verdict != PRIOR_FINDING_UNVERIFIED
+      || (resolution.environment_refusal ?? "") != "" {
+      continue
+    }
+    let chosen = false
+    for entry in requested {
+      if type_of(entry) == "dict"
+        && to_string(entry?.fingerprint ?? "").trim() == resolution.fingerprint
+        && to_string(entry?.verdict ?? "").trim() == PRIOR_FINDING_UNVERIFIED
+        && missing_seam_defect(entry) == "" {
+        chosen = true
+      }
+    }
+    if !chosen {
+      out = out + [resolution.fingerprint]
+    }
+  }
+  return out
+}
+
+/**
+ * The final `unverified` row for a finding whose recorded command the
+ * environment refused this turn, or nil when it ran or was never refused.
+ */
+fn refused_recheck_resolution(
+  finding: PriorReviewFinding,
+  current_head: string,
+  executed_commands: list<string>,
+  refused_commands: list<ReviewRefusedCommand>,
+) -> PriorFindingResolution? {
+  const recorded = finding.evidence_command.trim()
+  if recorded == "" || executed_commands.contains(recorded) {
+    return nil
+  }
+  const refusal = refused_commands.find({ entry -> entry.command == recorded })
+  if refusal == nil {
+    return nil
+  }
+  const named = refusal.reason.trim() != "" ? refusal.reason.trim() : "no reason given"
+  return PriorFindingResolution {
+    fingerprint: finding.fingerprint,
+    verdict: PRIOR_FINDING_UNVERIFIED,
+    head_sha: current_head,
+    evidence: "The finding's recorded command `${recorded}` was refused by the environment "
+      + "at this head (${named}), so it could not be re-checked and the finding stays unverified "
+      + "unless a re-check at its replacement seam decides it.",
+    recheck_route: "unverified",
+    environment_refusal: named,
+  }
+}
+
+/** The harness's own row for a fingerprint the review did not decide. */
+fn unverified_resolution(
+  fingerprint: string,
+  current_head: string,
+  reason: string,
+) -> PriorFindingResolution {
+  return PriorFindingResolution {
+    fingerprint: fingerprint,
+    verdict: PRIOR_FINDING_UNVERIFIED,
+    head_sha: current_head,
+    evidence: reason,
+    recheck_route: "unverified",
+  }
+}
+
+/**
+ * Why a submitted `seam_gone_unverified` row cannot land, or "" when it can.
+ *
+ * Read from the submitted row's fields, never from the normalized evidence
+ * text: the refusal quotes that text back to the model, and a corrected row
+ * that echoes it must still be accepted rather than sent back forever.
+ */
+fn missing_seam_defect(entry: unknown) -> string {
+  if type_of(entry) != "dict"
+    || to_string(entry?.recheck_route ?? "").trim() != "seam_gone_unverified" {
+    return ""
+  }
+  if to_string(entry?.verdict ?? "").trim() != PRIOR_FINDING_UNVERIFIED {
+    return "A `seam_gone_unverified` route says neither route decided the finding, so its verdict must be `unverified`."
+  }
+  let missing: list<string> = []
+  if to_string(entry?.replacement_attempt ?? "").trim() == "" {
+    missing = missing + ["`replacement_attempt`"]
+  }
+  if to_string(entry?.rederivation_attempt ?? "").trim() == "" {
+    missing = missing + ["`rederivation_attempt`"]
+  }
+  if len(missing) == 0 {
+    return ""
+  }
+  return "A missing repro seam lands as unverified only with both failed attempts named; this row is missing "
+    + join(missing, " and ")
+    + "."
+}
+
+fn alternative_recheck_proven(
+  candidate: RequestedPriorFindingResolution,
+  executed_commands: list<string>,
+) -> bool {
+  const alternate = candidate.recheck_route == "replacement_seam"
+    || candidate.recheck_route == "rederived_behavior"
+  const command = (candidate.recheck_command ?? "").trim()
+  return alternate && command != "" && executed_commands.contains(command)
+}
+
+/** Whether the review's single answer re-checked the finding by a proven alternative route. */
+fn refusal_superseded(
+  matches: list<unknown>,
+  finding: PriorReviewFinding,
+  current_head: string,
+  executed_commands: list<string>,
+) -> bool {
+  if len(matches) != 1 {
+    return false
+  }
+  const checked = schema_contract_check(
+    matches[0],
+    requested_prior_resolution_contract(finding.fingerprint, current_head),
+  )
+  return is_ok(checked) && alternative_recheck_proven(unwrap(checked), executed_commands)
+}
+
+/**
+ * Emit one verdict for every prior fingerprint, none of them free.
+ *
+ * bc#8696. A correct finding was fixed and went on blocking the pull request,
+ * because the carry-forward treated "this review said nothing about the
+ * fingerprint" as "the finding still holds". That is absence reading as a
+ * result, pointed at the blocking side: the review body asserted the threads
+ * would stay open until a review carried exact-head evidence, and nothing made
+ * carrying it a condition of anything.
+ *
+ * So there is no longer a verdict that a silent review can land on. Omission,
+ * duplication, and malformed proof become `unverified` with the harness's own
+ * reason, which still withholds and is reported under its own heading rather
+ * than as a confirmed reproduction.
+ *
+ * `executed_commands` closes the other half. A prior finding that recorded a
+ * command is decided by RE-RUNNING that command, so a verdict about it is only
+ * as good as the dispatch record: claiming `fixed_at` or `still_open` without
+ * the command appearing among this turn's completed commands is downgraded to
+ * `unverified`, exactly as an unrun `evidence_command` downgrades a new
+ * finding's `verified` flag. One rule, applied in both directions, so a model
+ * can neither talk a finding closed nor talk one open.
+ *
+ * `refused_commands` separates "not run" from "could not run". A recorded
+ * command the environment refused is `unverified` with the refusal named, and
+ * the row is final: asking the review to re-run a command the sandbox will
+ * refuse again only loops it into a forced partial. On self-hosted runners the
+ * sandbox refused setup-node's `node`, and the calibration replay thrashed six
+ * turns and landed a forced partial every time (run 36417266100).
+ */
+pub fn normalize_prior_finding_resolutions(
+  raw: unknown,
+  prior: list<PriorReviewFinding>,
+  current_head: string,
+  executed_commands: list<string> = [],
+  refused_commands: list<ReviewRefusedCommand> = [],
+) -> list<PriorFindingResolution> {
+  const requested = type_of(raw) == "list" ? raw : []
+  let out: list<PriorFindingResolution> = []
+  for finding in prior {
+    let matches: list<unknown> = []
+    for entry in requested {
+      if type_of(entry) == "dict"
+        && to_string(entry?.fingerprint ?? "").trim() == finding.fingerprint {
+        matches = matches + [entry]
+      }
+    }
+    // A refused re-check is the row whatever the review sent, including nothing
+    // at all, which is what a forced partial after the refusal sends. The one
+    // exception is a re-check proven at the replacement seam: a recorded command
+    // naming a file the change replaced can be refused forever (#11938).
+    const refused = refused_recheck_resolution(
+      finding,
+      current_head,
+      executed_commands,
+      refused_commands,
+    )
+    if refused != nil && !refusal_superseded(matches, finding, current_head, executed_commands) {
+      out = out + [refused]
+      continue
+    }
+    if len(matches) == 0 {
+      out = out
+        + [
+          unverified_resolution(
+            finding.fingerprint,
+            current_head,
+            "This review returned no resolution for this fingerprint at this head.",
+          ),
+        ]
+      continue
+    }
+    if len(matches) > 1 {
+      out = out
+        + [
+          unverified_resolution(
+            finding.fingerprint,
+            current_head,
+            "This review returned more than one conflicting resolution for this fingerprint.",
+          ),
+        ]
+      continue
+    }
+    const checked = schema_contract_check(
+      matches[0],
+      requested_prior_resolution_contract(finding.fingerprint, current_head),
+    )
+    if is_err(checked) {
+      out = out
+        + [
+          unverified_resolution(
+            finding.fingerprint,
+            current_head,
+            "This review's resolution did not name this head with evidence.",
+          ),
+        ]
+      continue
+    }
+    const candidate = unwrap(checked)
+    const seam_defect = missing_seam_defect(matches[0])
+    if seam_defect != "" {
+      out = out + [unverified_resolution(finding.fingerprint, current_head, seam_defect)]
+      continue
+    }
+    const disputed = prior_dispute_defect(matches[0], finding, candidate.verdict)
+    if disputed != "" {
+      out = out + [unverified_resolution(finding.fingerprint, current_head, disputed)]
+      continue
+    }
+    const recorded = finding.evidence_command.trim()
+    // Every verdict but `unverified`, in both directions. `no_longer_applies`
+    // is held to the same proof as `fixed_at` deliberately: both close the
+    // finding and resolve its thread, so exempting one would leave a sentence
+    // that costs nothing as the cheapest way to clear a finding, and the model
+    // would find it. `unverified` is the one answer that does not need the
+    // command, because not having run it is what that answer says.
+    const decides = candidate.verdict != PRIOR_FINDING_UNVERIFIED
+    const alternate_proven = alternative_recheck_proven(candidate, executed_commands)
+    if recorded != "" && decides && !executed_commands.contains(recorded) && !alternate_proven {
+      out = out
+        + [
+          unverified_resolution(
+            finding.fingerprint,
+            current_head,
+            "The finding's recorded command `${recorded}` was not run in this review turn, "
+              + "so its verdict `${candidate.verdict}` carries no exact-head evidence."
+              + near_miss_note(recorded, executed_commands),
+          ),
+        ]
+      continue
+    }
+    const dispute = matches[0]?.dispute
+    const carries_dispute = resolution_keeps_dispute(candidate.verdict, dispute, finding)
+    out = out
+      + [
+        carries_dispute ? PriorFindingResolution {
+          fingerprint: finding.fingerprint,
+          verdict: candidate.verdict,
+          head_sha: current_head,
+          evidence: candidate.evidence.trim(),
+          recheck_route: alternate_proven ? to_string(
+            candidate.recheck_route,
+          ) : recorded == "" ? "cited_lines" : "recorded_command",
+          dispute: {
+            verdict: to_string(dispute?.verdict ?? "").trim(),
+            reason: to_string(dispute?.reason ?? "").trim(),
+          },
+        } : PriorFindingResolution {
+          fingerprint: finding.fingerprint,
+          verdict: candidate.verdict,
+          head_sha: current_head,
+          evidence: candidate.evidence.trim()
+            + (candidate.recheck_route == "seam_gone_unverified" ? " Replacement-seam attempt: "
+              + to_string(candidate.replacement_attempt)
+              + "; re-derivation attempt: "
+              + to_string(candidate.rederivation_attempt) : ""),
+          recheck_route: candidate.recheck_route == "seam_gone_unverified" ? "seam_gone_unverified" : candidate
+            .verdict
+            == PRIOR_FINDING_UNVERIFIED ? "unverified" : alternate_proven ? to_string(
+            candidate.recheck_route,
+          ) : recorded == "" ? "cited_lines" : "recorded_command",
+        },
+      ]
+  }
+  return out
+}
+
+/**
+ * The block that tells a re-review what moved since the round before it.
+ *
+ * It names files, not diffs: the reviewer has the checkout and the earlier
+ * head is fetchable whenever the status is `computed`, so the round's edit to
+ * a file is one `git diff` away and the model decides which ones to read.
+ * The block makes the round's edits the re-review's scope: carried findings
+ * are re-decided in full, and a new finding outside the edited lines is
+ * raised only when it blocks. `review-round-scope` enforces the second half
+ * at the receipt, so the prompt states the rule and never carries it alone.
+ *
+ * Returns the empty string for a first review, so the caller can splice it
+ * unconditionally.
+ */
+pub fn previous_round_prompt_block(round: PreviousReviewRound, head_sha: string) -> string {
+  if round.status == PREVIOUS_ROUND_NONE {
+    return ""
+  }
+  const summary = round.summary.trim()
+  const said = summary != "" ? " That review said: ${summary}" : ""
+  if round.status == PREVIOUS_ROUND_UNAVAILABLE {
+    return "<previous_review_round>\n"
+      + "This pull request was reviewed before, at head ${round.head_sha}.${said}\n"
+      + "What changed since that head could not be measured: ${round.reason.trim()}. "
+      + "Review this head from its full diff. The carried findings above are what survives "
+      + "from that round; the earlier verdict is context, never evidence.\n"
+      + "Re-decide every carried finding and raise only new blocking findings.\n"
+      + "</previous_review_round>"
+  }
+  let unchanged: list<string> = []
+  let changed: list<string> = []
+  let added: list<string> = []
+  let dropped: list<string> = []
+  let base_moved: list<string> = []
+  for file in round.files {
+    if file.change == "unchanged" {
+      unchanged = unchanged + [file.path]
+    } else if file.change == "changed" {
+      const spans = (file.touched ?? []).map(
+        { span -> span[0] == span[1] ? "${span[0]}" : "${span[0]}-${span[1]}" },
+      )
+      changed = changed
+        + [file.touched == nil ? file.path : "${file.path} (lines ${join(spans, ", ")})"]
+    } else if file.change == "added" {
+      added = added + [file.path]
+    } else {
+      dropped = dropped + [file.path]
+    }
+    if file.base_moved {
+      base_moved = base_moved + [file.path]
+    }
+  }
+  const row =
+    fn(label: string, paths: list<string>) -> string { return len(paths) == 0 ? "" : "\n  ${label}: "
+    + join(paths, ", ") }
+  return "<previous_review_round>\n"
+    + "This pull request was reviewed before, at head ${round.head_sha} on base "
+    + "${round.base_sha}.${said}\n"
+    + "How each file moved between that head and ${head_sha}, with the base branch's own "
+    + "motion factored out (a file whose change against its base is the same patch in both "
+    + "rounds was rebased, not edited):"
+    + row("Unchanged since that review", unchanged)
+    + row("Edited in this round", changed)
+    + row("New in this round", added)
+    + row("Dropped since that review", dropped)
+    + row("Base branch moved under", base_moved)
+    + "\nThe round's edit to a file is `git diff ${round.head_sha} ${head_sha} -- <path>`; it "
+    + "includes any base motion in that file, so read it beside the pull request diff, not "
+    + "instead of it.\n"
+    + "This round's edits are the scope of this re-review. Re-decide every carried finding, "
+    + "then review the lines edited in this round and the files new in it, reading the full "
+    + "pull request diff for context. Raise only new blocking findings; new non-blocking "
+    + "candidates are left out of every re-review, including on edited lines. "
+    + "A file the earlier review passed is not approved for this "
+    + "head's use of it, so a blocking defect an edit exposes elsewhere is still yours to "
+    + "raise. A dropped file closes the findings that cited it only if the code they were "
+    + "about is gone, which you check. Decide from what you see at this head; the earlier "
+    + "verdict is context, never evidence.\n"
+    + "</previous_review_round>"
+}

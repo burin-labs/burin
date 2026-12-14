@@ -1,0 +1,17 @@
+{{if unresolved}}The repository's own pre-commit checks{{if runner}} (`{{runner}}`){{end}} still refuse this change after the bounded repair attempts. Do not claim completion; report the unresolved refusal and the output below.{{else}}The repository's own pre-commit checks{{if runner}} (`{{runner}}`){{end}} refused this change, so a commit of the current working tree would be rejected and the task is not finished.{{end}}
+{{if rewrote}}
+The checks passed but rewrote files in your working tree. Review each change; keep it if it is right, then finish again so the rewritten tree is checked:
+{{changed}}
+{{end}}
+{{if output}}
+Output from the checks{{if exit_code}} (exit {{exit_code}}){{end}}:
+
+```
+{{output}}
+```
+{{end}}
+{{if other_changes}}
+The checks also changed these files while running:
+{{changed}}
+{{end}}
+{{if unresolved}}{{else}}Fix the cause the output names, for example a missing registry or ownership row, an over-long file, or a formatting difference, then finish again. {{end}}Do not bypass, skip, or disable the repository's hooks.

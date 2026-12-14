@@ -1,0 +1,238 @@
+import { agent_completion_signal } from "std/agent/completion_signal"
+import {
+  post_turn_carries_final_marker,
+} from "../../pipelines/lib/runtime/completion-final-response"
+import { burin_agent_post_turn_callback } from "../../pipelines/lib/runtime/workflow/mod"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { with_empty_project } from "./workflow_runtime_test_helpers"
+
+const EXACT_VERIFY: string = "python -m pytest tests/test_app.py -q"
+
+fn edit_result(path: string) -> dict {
+  return {
+    role: "tool",
+    name: "edit",
+    content: "[result of edit]\nUpdated ${path}\n[end of edit result]",
+  }
+}
+
+fn run_result(command: string, succeeded: bool) -> dict {
+  return {
+    role: "tool",
+    name: "run",
+    command: command,
+    content: if succeeded {
+      "[result of run]\nCommand succeeded (exit 0): ${command}\n1 passed\n[end of run result]"
+    } else {
+      "[result of run]\nCommand failed (exit 1): ${command}\n1 failed\n[end of run result]"
+    },
+  }
+}
+
+fn post_turn_info(
+  session_id: string,
+  tool_names: list = ["run"],
+  text: string = "",
+  has_edit: bool = true,
+  raw_text: string? = nil,
+  parsed_done_marker: string = "",
+) -> dict {
+  return {
+    session_id: session_id,
+    iteration: 3,
+    text: text,
+    raw_text: raw_text ?? text,
+    parsed_done_marker: parsed_done_marker,
+    completion_signal: agent_completion_signal(raw_text ?? text, "##DONE##", parsed_done_marker),
+    visible_text: text,
+    last_assistant_text: text,
+    has_tool_calls: len(tool_names) > 0,
+    tool_names: tool_names,
+    successful_tool_names: tool_names,
+    session_successful_tools: if has_edit {
+      ["edit"] + tool_names
+    } else {
+      tool_names
+    },
+    session_has_edit: has_edit,
+    tool_results: [],
+    consecutive_single_tool_turns: 0,
+  }
+}
+
+fn callback_for_messages(
+  harness: Harness,
+  session_id: string,
+  messages: list,
+  info: dict,
+) -> dict | string {
+  reset_session_goal(harness.agent, session_id)
+  const _ = seed_session_goal(
+    harness.agent,
+    session_id,
+    "Fix src/app.py and verify it",
+    {verify_command: EXACT_VERIFY},
+  )
+  harness.agent.open(session_id)
+  for message in messages {
+    harness.agent.inject(session_id, message)
+  }
+  return burin_agent_post_turn_callback(harness, info)
+}
+
+fn assert_tools_remain_available(verdict: dict | string, scenario: string) -> nil {
+  if verdict?.llm_options?.tool_choice == "none" {
+    throw "${scenario} must not restrict the next request to a final response; got ${json_stringify(verdict)}"
+  }
+  return nil
+}
+
+/**
+ * The gate may only prevent a premature stop, never cause one. Falsifier: the
+ * Sol baseline (2026-09-28, #8720). A pass injected "Verification passed …
+ * Do not call more tools" at contract authority; it outranked the completion
+ * judge's "not complete", and a turn whose fix was never attempted ended. A pass
+ * now injects nothing (the result is already in view), and the model's own
+ * final turn after it still stops at once, with no extra round.
+ */
+pipeline test_a_passing_check_injects_nothing_and_the_models_own_stop_goes_through(
+  harness: Harness,
+) {
+  const sid = "verified_finalization_pass_injects_nothing"
+  harness.runtime.store_set("burin.workflow.tool_choice_required.${sid}", true)
+  const verdict = callback_for_messages(
+    harness,
+    sid,
+    [edit_result("src/app.py"), run_result(EXACT_VERIFY, true)],
+    post_turn_info(sid),
+  )
+  const message = to_string(verdict?.message ?? verdict ?? "")
+  assert(!message.contains("Do not call more tools"), "a pass must not order the stop: ${message}")
+  assert(!(verdict?.stop ?? false), "a pass does not end the turn: ${json_stringify(verdict)}")
+  assert(
+    verdict?.kind != "verification_passed_emit_done",
+    "no finalization directive follows a pass: ${json_stringify(verdict)}",
+  )
+  assert_tools_remain_available(verdict, "a passing check")
+  const final = burin_agent_post_turn_callback(
+    harness,
+    post_turn_info(sid, [], "Implemented the fix and verified it with the declared test command."),
+  )
+  assert(
+    final?.stop == true
+      && final?.kind == "verified_final_response_stop"
+      && final?.stop_reason == "natural",
+    "the model's own final response after a pass stops at once; got ${json_stringify(final)}",
+  )
+  harness.runtime.store_set("burin.workflow.tool_choice_required.${sid}", nil)
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_failed_declared_verify_does_not_disable_tools(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "verified_finalization_failed_exact"
+      const verdict = callback_for_messages(
+        harness,
+        sid,
+        [edit_result("src/app.py"), run_result(EXACT_VERIFY, false)],
+        post_turn_info(sid),
+      )
+      assert_tools_remain_available(verdict, "a failed exact verifier")
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}
+
+pipeline test_generic_success_does_not_disable_tools(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "verified_finalization_generic_success"
+      const verdict = callback_for_messages(
+        harness,
+        sid,
+        [edit_result("src/app.py"), run_result("python -m ruff check src/app.py", true)],
+        post_turn_info(sid),
+      )
+      assert_tools_remain_available(verdict, "an unrelated successful command")
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}
+
+pipeline test_declared_verify_without_source_write_does_not_disable_tools(harness: Harness) {
+  const sid = "verified_finalization_no_write"
+  const verdict = callback_for_messages(
+    harness,
+    sid,
+    [run_result(EXACT_VERIFY, true)],
+    post_turn_info(sid, ["run"], "", false),
+  )
+  assert_tools_remain_available(verdict, "verification without a source write")
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_success_before_later_source_edit_does_not_disable_tools(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "verified_finalization_stale_success"
+      const verdict = callback_for_messages(
+        harness,
+        sid,
+        [edit_result("src/app.py"), run_result(EXACT_VERIFY, true), edit_result("src/app.py")],
+        post_turn_info(sid, ["edit"]),
+      )
+      assert_tools_remain_available(verdict, "a verifier success made stale by a later source edit")
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}
+
+/**
+ * The post-turn payload carries three text lenses and only `raw_text` keeps the
+ * runtime protocol block: Harn's text-tool parser splits a response into tool
+ * calls plus prose, and `<done>##DONE##</done>` is a runtime signal that lands
+ * in neither, so it is gone from `info.text` before Burin ever sees it. The
+ * final-marker check must therefore read the structured completion signal or
+ * the raw lens; asking it against `info.text` can only ever return no, no
+ * matter what the model wrote.
+ */
+pipeline test_final_marker_is_read_through_a_lens_that_still_holds_it(harness: Harness) {
+  const stripped = "Verification passed: 5 passed."
+  const raw = stripped + "\n\n<done>##DONE##</done>"
+  const production_shape = {
+    text: stripped,
+    visible_text: stripped,
+    last_assistant_text: stripped,
+    raw_text: raw,
+    parsed_done_marker: "##DONE##",
+    completion_signal: {declared: true, source: "parsed_done_marker"},
+  }
+  assert(
+    post_turn_carries_final_marker(production_shape),
+    "a turn that emitted the marker must be reported as carrying it",
+  )
+  assert(
+    post_turn_carries_final_marker(
+      {completion_signal: {declared: true, source: "parsed_done_marker"}},
+    ),
+    "the runtime decision remains authoritative without response text",
+  )
+  assert(
+    !post_turn_carries_final_marker(
+      {
+        raw_text: raw,
+        parsed_done_marker: "##DONE##",
+        completion_signal: {declared: false, source: "disabled"},
+      },
+    ),
+    "response text cannot override the runtime's disabled marker decision",
+  )
+  const _ = harness
+}

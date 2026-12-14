@@ -1,0 +1,168 @@
+// Render the Project HUD exactly as the context pack would include it,
+// plus compact diagnostics for source, freshness, and token budget.
+import { estimate_text_tokens } from "std/llm/budget"
+import { builder_repo_hud_preview_report } from "../lib/context/builder-shards/evidence-selection"
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+const REPO_HUD_LEVELS = ["off", "deterministic", "stored_facts", "path_scoped"]
+
+fn repo_hud_normalize_level(raw: string) -> string {
+  const normalized = (raw ?? "").trim().lower().replace("-", "_")
+  if normalized == "stored" || normalized == "facts" {
+    return "stored_facts"
+  }
+  if normalized == "path" || normalized == "path_scoped_facts" || normalized == "deep" {
+    return "path_scoped"
+  }
+  if REPO_HUD_LEVELS.contains(normalized) {
+    return normalized
+  }
+  return "off"
+}
+
+fn option_value(args: list, name: string) -> string {
+  let index = 0
+  while index < len(args ?? []) {
+    const value = args[index] ?? ""
+    if value == name {
+      return args[index + 1] ?? ""
+    }
+    if value.starts_with(name + "=") {
+      return value.split("=")[1] ?? ""
+    }
+    index += 1
+  }
+  return ""
+}
+
+fn positional_dirs(args: list) -> list {
+  let dirs: list = []
+  let skip_next = false
+  for arg in args ?? [] {
+    const value = to_string(arg ?? "")
+    if !value {
+      continue
+    }
+    if skip_next {
+      skip_next = false
+      continue
+    }
+    if value == "preview" || value == "diagnose" || value == "diag" || value == "status" {
+      continue
+    }
+    if value == "--level" || value == "--entry-limit" || value == "--line-budget" {
+      skip_next = true
+      continue
+    }
+    if value.starts_with("--level=") || value.starts_with("--entry-limit=")
+      || value.starts_with("--line-budget=") {
+      continue
+    }
+    if value.starts_with("--") {
+      continue
+    }
+    dirs = dirs + [value]
+  }
+  if len(dirs) == 0 {
+    return ["."]
+  }
+  return dirs
+}
+
+fn int_option(args: list, name: string, fallback: int) -> int {
+  const raw = option_value(args, name)
+  if !raw {
+    return fallback
+  }
+  return to_int(raw) ?? fallback
+}
+
+fn source_summary(counts: dict) -> string {
+  const {deterministic = 0, stored_metadata: stored = 0, path_scoped = 0, none = 0} = counts ?? {}
+  return "deterministic=${deterministic}, stored=${stored}, path-scoped=${path_scoped}, unlabeled=${none}"
+}
+
+fn freshness_summary(counts: dict) -> string {
+  const {fresh = 0, stale: stale_direct = 0, stale_hash = 0} = counts ?? {}
+  const stale = stale_direct + stale_hash
+  const {disabled = 0, missing: missing_direct = 0, missing_record = 0} = counts ?? {}
+  const {missing_required_fields = 0, wrong_kind = 0, wrong_path = 0} = counts ?? {}
+  const missing = missing_direct + missing_record + missing_required_fields + wrong_kind
+    + wrong_path
+  return "fresh=${fresh}, stale=${stale}, missing=${missing}, disabled=${disabled}"
+}
+
+fn render_project_hud_block(report: dict) -> string {
+  const block = report?.block ?? ""
+  if !block {
+    return ""
+  }
+  return "## Project HUD\n"
+    + block
+    + "\nHUD annotations are compact orientation hints from deterministic scan and stored metadata. Verify exact behavior from files before editing.\n"
+}
+
+fn report_with_budget(report: dict) -> dict {
+  const block = render_project_hud_block(report)
+  return report
+    + {
+      rendered_block: block,
+      estimated_tokens: if block {
+        estimate_text_tokens(block)
+      } else {
+        0
+      },
+    }
+}
+
+fn render_text(report: dict) -> string {
+  const enabled = report?.enabled ?? false
+  let lines: list = []
+  lines = lines + ["Project HUD preview"]
+  lines = lines
+    + ["Level: ${report?.level ?? "off"} (${if enabled { "enabled" } else { "disabled" }})"]
+  lines = lines + ["Approx context cost: ${report?.estimated_tokens ?? 0} tokens"]
+  lines = lines + ["Fact sources: ${source_summary(report?.source_counts ?? {})}"]
+  lines = lines + ["Freshness: ${freshness_summary(report?.freshness_counts ?? {})}"]
+  if (report?.truncated_dirs ?? 0) > 0 {
+    lines = lines
+      + [
+        "Truncation: ${report?.truncated_dirs ?? 0} director${if report?.truncated_dirs == 1 { "y" } else { "ies" }} hit the preview budget",
+      ]
+  }
+  if !enabled {
+    lines = lines + ["", "No Project HUD block will be added while the level is off."]
+    return join(lines, "\n") + "\n"
+  }
+  const block = report?.rendered_block ?? ""
+  if !block {
+    lines = lines + ["", "No Project HUD lines were available for the selected path set."]
+    return join(lines, "\n") + "\n"
+  }
+  lines = lines + ["", block]
+  return join(lines, "\n") + "\n"
+}
+
+pipeline repo_hud_preview(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const args = input?.args ?? input?.argv ?? []
+  const raw_level = input?.level ?? option_value(args, "--level")
+  const level = repo_hud_normalize_level(raw_level)
+  const dirs = if input?.dirs {
+    input?.dirs
+  } else {
+    positional_dirs(args)
+  }
+  const entry_limit = int_option(args, "--entry-limit", input?.entry_limit ?? 8)
+  const line_budget = int_option(args, "--line-budget", input?.line_budget ?? 220)
+  const report = report_with_budget(
+    builder_repo_hud_preview_report(harness, dirs, entry_limit, line_budget, level),
+  )
+  const output_format = (input?.output_format ?? "text").lower()
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(harness, json_stringify(report))
+    return
+  }
+  host_set_result(harness, render_text(report))
+}

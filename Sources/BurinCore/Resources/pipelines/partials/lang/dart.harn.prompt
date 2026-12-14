@@ -1,0 +1,24 @@
+### Dart / Flutter guidance
+
+- Pub layout: source under `lib/`, tests under `test/` as `*_test.dart`. Flutter apps use the same layout plus `lib/main.dart`.
+- Tests use `package:test` (`test('does X', () { expect(a, equals(b)); })`) or Flutter's `testWidgets`. Match the repo.
+- Verification: `dart test`, `dart test test/foo_test.dart --name "pattern"`, or `flutter test` for Flutter projects.
+- Null safety is mandatory in modern Dart — avoid `!` unless the non-null is clearly guaranteed. Do not add packages to `pubspec.yaml` casually.
+
+Example edit — create a small test file:
+
+{{ raw }}
+<tool_call>
+edit({ action: "create", path: "test/widget_test.dart", content: <<EOF
+import 'package:test/test.dart';
+import 'package:app/widget.dart';
+
+void main() {
+  test('normalize collapses whitespace', () {
+    expect(Widget.normalize('  a  b  '), equals('a b'));
+  });
+}
+EOF
+})
+</tool_call>
+{{ endraw }}

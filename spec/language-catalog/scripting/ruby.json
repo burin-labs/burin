@@ -1,0 +1,209 @@
+  {
+    "id": "ruby",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)\\.rspec$",
+        "note": "RSpec's default command-line options file."
+      },
+      {
+        "path": "(^|/)spec/spec_helper\\.rb$",
+        "note": "RSpec's global configuration hook."
+      },
+      {
+        "path": "(^|/)spec/rails_helper\\.rb$",
+        "note": "Rails RSpec configuration hook."
+      },
+      {
+        "path": "(^|/)\\.rubocop\\.ya?ml$",
+        "note": "RuboCop configuration, which a lint-shaped verify command enforces."
+      }
+    ],
+    "testRunnerStubNames": [
+      "rspec"
+    ],
+    "skipVectors": [
+      {
+        "pattern": "^\\s*(pending|skip)\\s*(\\(|[\"'])",
+        "caseSensitive": false,
+        "note": "RSpec line-leading pending/skip."
+      },
+      {
+        "pattern": "\\b(xit|xdescribe|xcontext)\\b",
+        "caseSensitive": false,
+        "note": "RSpec/Jasmine x-prefixed declarations. Jasmine is JavaScript; the accessor unions rows, so one home is enough."
+      }
+    ],
+    "name": "Ruby",
+    "lineComment": "#",
+    "extensions": [
+      "rb"
+    ],
+    "testFilePatterns": [
+      "_test.rb",
+      "_spec.rb",
+      "test_"
+    ],
+    "importPrefixes": [
+      "require ",
+      "require_relative "
+    ],
+    "importPathRegex": "require(?:_relative)?\\s+['\"]([^'\"]+)['\"]",
+    "testFrameworks": [
+      "rspec",
+      "minitest"
+    ],
+    "testFrameworkParsers": {
+      "rspec": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "examples",
+              "failures"
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+examples?"
+            ],
+            "failedPatterns": [
+              "\\d+\\s+examples?,\\s+(\\d+)\\s+failures?"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+pending"
+            ],
+            "timePatterns": [
+              "Finished in ([0-9.]+ seconds)"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^\\s*\\d+\\)\\s+(.+)$",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      },
+      "minitest": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              " runs, ",
+              " assertions, "
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+runs?"
+            ],
+            "failedPatterns": [
+              "\\d+\\s+runs?,\\s+\\d+\\s+assertions?,\\s+(\\d+)\\s+failures?"
+            ],
+            "errorPatterns": [
+              "\\d+\\s+runs?,\\s+\\d+\\s+assertions?,\\s+\\d+\\s+failures?,\\s+(\\d+)\\s+errors?"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+skips?"
+            ]
+          }
+        ]
+      },
+      "rake": {
+        "formats": [
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              " runs, ",
+              " assertions, "
+            ],
+            "totalPatterns": [
+              "(\\d+)\\s+runs?"
+            ],
+            "failedPatterns": [
+              "\\d+\\s+runs?,\\s+\\d+\\s+assertions?,\\s+(\\d+)\\s+failures?"
+            ],
+            "errorPatterns": [
+              "\\d+\\s+runs?,\\s+\\d+\\s+assertions?,\\s+\\d+\\s+failures?,\\s+(\\d+)\\s+errors?"
+            ],
+            "skippedPatterns": [
+              "(\\d+)\\s+skips?"
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "spec_helper.rb",
+      "test_helper.rb",
+      "rails_helper.rb"
+    ],
+    "resolveExtensions": [
+      "rb"
+    ],
+    "testCommands": {
+      "rspec": "bundle exec rspec",
+      "minitest": "bundle exec ruby -Itest"
+    },
+    "buildCommands": {
+      "lint": "bundle exec rubocop"
+    },
+    "toolchainProbe": {
+      "rspec": "bundle exec rspec --dry-run"
+    },
+    "fastCheck": "ruby -c",
+    "defaultTestImports": [
+      "require 'rspec'"
+    ],
+    "assertionPatterns": [
+      "expect(x).to eq(y)",
+      "expect { block }.to raise_error(Error)"
+    ],
+    "scaffoldStub": "raise NotImplementedError",
+    "trivialBody": "    nil",
+    "placeholderDeclaration": "def {name}\n{body}\nend",
+    "testPlaceholderDeclaration": "it \"{name}\" do\n{body}\nend",
+    "compileErrorPatterns": [
+      "SyntaxError",
+      "LoadError",
+      "NameError"
+    ],
+    "compileErrorExitCode": 1,
+    "testFilterTemplate": "{file}",
+    "passedCountPatterns": [
+      "(\\d+)\\s+examples?,\\s+0\\s+failures",
+      "(\\d+)\\s+(?:passed|passing)"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failures?",
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "0 failures"
+    ],
+    "entryPointFiles": [
+      "app.rb",
+      "main.rb"
+    ],
+    "packageManifests": [
+      "Gemfile"
+    ],
+    "testDirectoryNames": [
+      "spec",
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "Run 'rspec path/to/spec_file.rb' or 'ruby -Itest path/to/test_file.rb' to scope to a specific file.",
+    "dependencyResolve": {
+      "command": "cd $DIR && bundle lock 2>&1",
+      "manifests": [
+        "Gemfile"
+      ]
+    },
+    "formatters": [
+      {
+        "name": "rubocop",
+        "kind": "deterministic_in_place",
+        "check": "rubocop --only Layout --format quiet $FILE",
+        "apply": "rubocop --autocorrect --only Layout --format quiet $FILE",
+        "cleanWhen": "exit_zero"
+      }
+    ]
+  }

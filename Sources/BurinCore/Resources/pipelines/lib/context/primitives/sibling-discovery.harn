@@ -1,0 +1,59 @@
+import { host_extract_sibling_patterns } from "../../host/explore"
+import { host_cache_file, host_get_file_outline } from "../../host/metadata"
+import { host_read_text_best_effort } from "../../host/workspace"
+import "../../types/sibling"
+
+/**
+ * lib/context/primitives/sibling-discovery.harn
+ *
+ * Sibling test context extraction and post-run cleanup helpers.
+ * Read sibling files and extract reusable local patterns.
+ */
+pub fn gather_siblings(harness: Harness, siblings: list) -> SiblingGather {
+  let sibling_content: string = ""
+  let full_sibling_content: string = ""
+  let included: int = 0
+  for sib_name in siblings {
+    if included < 1 {
+      const sib = host_read_text_best_effort(harness, sib_name)
+      if sib {
+        host_cache_file(sib_name, sib)
+        full_sibling_content = "${full_sibling_content}${sib}\n"
+        const lines = sib.split("\n")
+        let preview = sib
+        if (lines.count ?? 0) > 120 {
+          let char_count: int = 0
+          let line_count: int = 0
+          for line in lines {
+            if line_count >= 120 {
+              // Append function signatures from the rest of the file
+              const outline = host_get_file_outline(harness, sib_name)
+              let sig_summary: string = ""
+              for sym in outline {
+                if sym.line > 120 && sym.signature {
+                  sig_summary = "${sig_summary}\n// ${sym.signature}"
+                }
+              }
+              const remaining_lines = to_int(lines.count ?? 0) - 120
+              preview = "${sib[0:char_count]}\n// ... (${to_string(remaining_lines)} more lines)${sig_summary}"
+              line_count = 121
+            }
+            if line_count < 120 {
+              const line_chars = line?.count ?? 0
+              char_count = char_count + line_chars + 1
+              line_count = line_count + 1
+            }
+          }
+        }
+        sibling_content = "${sibling_content}## REFERENCE: ${sib_name}\n```\n${preview}\n```\n\n"
+        included = included + 1
+      }
+    }
+  }
+  const patterns = host_extract_sibling_patterns(full_sibling_content)
+  return SiblingGather {
+    content: sibling_content,
+    raw_content: full_sibling_content,
+    patterns: patterns,
+  }
+}

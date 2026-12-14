@@ -1,0 +1,215 @@
+import { as_dict } from "./coerce"
+
+/** Fixed forensic facts emitted in a `search_metadata:` result line. */
+pub struct SearchResultMetadata {
+  query: string
+  status: string
+  error: string
+  requested_mode: string
+  effective_mode: string
+  fixed_strings: bool
+  literal_fallback: bool
+  default_source: string
+  regex_status: string
+  literal_status: string
+  regex_error: string
+  fallback_reason: string
+  search_mode: string
+  index_state: string
+  /** How many literal candidates a zero-match retry expanded the query into. */
+  retry_candidates: int
+  /** How many of those candidates actually produced hits. */
+  retry_candidates_matched: int
+}
+
+/** Resolved matching semantics before a search is dispatched. */
+pub struct SearchResolveMode {
+  ok: bool
+  status: string
+  error: string
+  requested_mode: string
+  effective_mode: string
+  fixed_strings: bool
+  literal_fallback: bool
+  default_source: string
+}
+
+/** Normalize the text-wire metadata record once before consumers inspect it. */
+pub fn search_result_metadata_from_value(raw: unknown) -> SearchResultMetadata {
+  const payload = as_dict(raw)
+  return SearchResultMetadata {
+    query: to_string(payload?.query ?? ""),
+    status: to_string(payload?.status ?? ""),
+    error: to_string(payload?.error ?? ""),
+    requested_mode: to_string(payload?.requested_mode ?? ""),
+    effective_mode: to_string(payload?.effective_mode ?? ""),
+    fixed_strings: payload?.fixed_strings == true,
+    literal_fallback: payload?.literal_fallback == true,
+    default_source: to_string(payload?.default_source ?? ""),
+    regex_status: to_string(payload?.regex_status ?? ""),
+    literal_status: to_string(payload?.literal_status ?? ""),
+    regex_error: to_string(payload?.regex_error ?? ""),
+    fallback_reason: to_string(payload?.fallback_reason ?? ""),
+    search_mode: to_string(payload?.search_mode ?? ""),
+    index_state: to_string(payload?.index_state ?? ""),
+    retry_candidates: to_int(payload?.retry_candidates ?? 0),
+    retry_candidates_matched: to_int(payload?.retry_candidates_matched ?? 0),
+  }
+}
+
+/** Resolve search semantics independently of the host feature-flag transport. */
+pub fn search_resolve_mode_from_params(params: dict) -> SearchResolveMode {
+  const wants_regex = params?.regex == true
+  const wants_literal = params?.fixed_strings == true || params?.literal == true
+  if wants_regex && wants_literal {
+    return SearchResolveMode {
+      ok: false,
+      status: "invalid_arguments",
+      error: "conflicting_search_modes",
+      requested_mode: "conflict",
+      effective_mode: "none",
+      fixed_strings: false,
+      literal_fallback: false,
+      default_source: "",
+    }
+  }
+  if wants_literal {
+    return SearchResolveMode {
+      ok: true,
+      status: "",
+      error: "",
+      requested_mode: "literal",
+      effective_mode: "literal",
+      fixed_strings: true,
+      literal_fallback: false,
+      default_source: "",
+    }
+  }
+  if wants_regex {
+    return SearchResolveMode {
+      ok: true,
+      status: "",
+      error: "",
+      requested_mode: "regex",
+      effective_mode: "regex",
+      fixed_strings: false,
+      literal_fallback: false,
+      default_source: "",
+    }
+  }
+  return SearchResolveMode {
+    ok: true,
+    status: "",
+    error: "",
+    requested_mode: "auto",
+    effective_mode: "regex",
+    fixed_strings: false,
+    literal_fallback: true,
+    default_source: "",
+  }
+}
+
+/** Prefix of the self-speaking metadata line appended to search results. */
+pub const SEARCH_METADATA_PREFIX: string = "search_metadata:"
+
+pub fn search_metadata_line(metadata: dict) -> string {
+  return SEARCH_METADATA_PREFIX + " " + json_stringify(metadata)
+}
+
+/**
+ * Fold `extra` into a result's `search_metadata:` line, replacing it in place.
+ *
+ * A result carries ONE metadata line. `search_result_metadata` reads the first
+ * one it finds, so appending a second leaves the later fact unreadable by
+ * every consumer while looking, in the raw text, like it was recorded. A
+ * degradation fact that cannot be read is worse than none: it reports itself
+ * as present. When the text carries no line yet, this adds one.
+ */
+pub fn search_merge_metadata_line(text: string, extra: dict) -> string {
+  let kept: list = []
+  let existing: dict = {}
+  for line in to_string(text ?? "").split("\n") {
+    const trimmed = line.trim()
+    if trimmed.starts_with(SEARCH_METADATA_PREFIX) {
+      const raw = trimmed[len(SEARCH_METADATA_PREFIX):].trim()
+      const parsed = try {
+        json_parse(raw)
+      } catch {
+        nil
+      }
+      existing = existing + as_dict(parsed)
+    } else {
+      kept = kept + [line]
+    }
+  }
+  return join(kept, "\n").trim() + "\n" + search_metadata_line(existing + extra)
+}
+
+pub fn search_base_metadata(pattern: string, mode: SearchResolveMode) -> dict {
+  const metadata = {
+    query: pattern,
+    requested_mode: mode.requested_mode,
+    effective_mode: mode.effective_mode,
+    literal_fallback: mode.literal_fallback,
+  }
+  const default_source = mode.default_source.trim()
+  if default_source {
+    return metadata + {default_source: default_source}
+  }
+  return metadata
+}
+
+pub fn search_append_fallback_metadata(
+  text: string,
+  pattern: string,
+  mode: SearchResolveMode,
+  regex_error: string,
+) -> string {
+  guard regex_error else {
+    return text
+  }
+  // Matches lead the result; the trailing metadata records the literal
+  // resolution as a typed fact. The verbose `regex_error` STRING is deliberately
+  // omitted from the model-facing line (bc#4854) — the search succeeded as a
+  // literal, so surfacing an "Invalid regex" parse error only invites the model
+  // to "fix" a query that already worked.
+  const metadata = search_base_metadata(pattern, mode)
+    + {
+      status: "matches",
+      effective_mode: "literal",
+      regex_status: "invalid",
+      literal_fallback: true,
+      fallback_reason: "invalid_regex",
+      literal_status: "matches",
+    }
+  return text.trim() + "\n" + search_metadata_line(metadata)
+}
+
+/**
+ * Typed degradation fact for the ZERO-MATCH literal retry. Sibling of
+ * `search_append_fallback_metadata`, and the difference is the point: that one
+ * fires when the regex failed to PARSE, this one when it parsed perfectly and
+ * matched nothing, so `regex_status` stays `"valid"` rather than telling the
+ * reader a well-formed query was malformed.
+ */
+pub fn search_append_zero_match_fallback_metadata(
+  text: string,
+  pattern: string,
+  mode: SearchResolveMode,
+  candidate_count: int = 0,
+  matched_count: int = 0,
+) -> string {
+  const metadata = search_base_metadata(pattern, mode)
+    + {
+      status: "matches",
+      effective_mode: "literal",
+      regex_status: "valid",
+      literal_fallback: true,
+      fallback_reason: "regex_zero_match",
+      literal_status: "matches",
+      // The retry's shape: a single-branch rescue vs a partial alternation one.
+      retry_candidates: candidate_count,
+      retry_candidates_matched: matched_count,
+    }
+  return text.trim() + "\n" + search_metadata_line(metadata)
+}

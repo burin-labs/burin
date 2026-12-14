@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://burin.dev/schemas/checkpoints/03-lane.schema.json",
+  "type": "object",
+  "required": ["run_id", "lane", "stage", "at", "schema_version", "execution_contract", "target_paths"],
+  "properties": {
+    "run_id": { "type": "string", "minLength": 1 },
+    "lane": { "type": "string" },
+    "stage": { "const": "lane" },
+    "at": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "workflow": { "type": "string" },
+    "run_record_path": { "type": "string" },
+    "planning_route": { "type": "string" },
+    "planning_route_reason": { "type": "string" },
+    "execution_contract": { "type": "object" },
+    "execution_mode": { "type": "string" },
+    "output_role": { "type": "string" },
+    "read_only": { "type": "boolean" },
+    "target_paths": { "type": "array" }
+  },
+  "additionalProperties": true
+}

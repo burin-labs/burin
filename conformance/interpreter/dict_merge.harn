@@ -1,0 +1,7 @@
+pipeline test(harness: Harness, task: any) {
+  const a = {x: 1}
+  const b = {y: 2}
+  const c = a.merge(b)
+  harness.stdio.log(c.has("x"))
+  harness.stdio.log(c.has("y"))
+}

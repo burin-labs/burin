@@ -1,0 +1,344 @@
+// Burin model-call policy: product receipts, classifier routing and project
+// cache storage. Harn owns the caller, retry, schema and cache lifecycle.
+import { agent_emit_event } from "std/agent/state"
+import { sqlite_cache } from "std/cache"
+import { env_bool, env_str } from "std/config"
+import { omit } from "std/json"
+import * as llm_callers from "std/llm/caller"
+import { LlmCaller } from "std/llm/caller"
+import { with_cache, with_logging, with_retry } from "std/llm/handlers"
+import { safe_structured_call } from "std/llm/safe"
+import { host_project_root } from "../host/workspace"
+import { STRUCTURED_CALL_ROLE, with_call_role } from "./call-roles"
+import { burin_verification_escalation_attribution } from "./completion-judge"
+import {
+  EscalationModelRoute,
+  EscalationReceipt,
+  require_escalation_receipt,
+} from "./escalation-receipt-contract"
+import { sanitize_model_route_options } from "./model-selection"
+import { with_structured_prefill } from "./prefill"
+import {
+  verification_escalation_intent_receipt_for_session,
+  verification_escalation_served_receipt_store_key,
+} from "./verification-escalation-state"
+
+const CACHE_NAMESPACE = "burin.llm.read_heavy"
+
+const CACHE_TTL = "30d"
+
+const CACHE_MAX_ENTRIES = 10000
+
+pub type ProviderAttemptsSchema = "burin.llm_provider_attempts.v1"
+
+pub const PROVIDER_ATTEMPTS_CHECKPOINT_SCHEMA: ProviderAttemptsSchema =
+  "burin.llm_provider_attempts.v1"
+
+pub type ProviderAttemptCounts = {total: int, rate_limited: int, empty_completion: int, other: int}
+
+pub type ProviderAttemptsReceipt = {
+  schema: ProviderAttemptsSchema,
+  session_id: string,
+  iteration: int?,
+  provider_attempts: ProviderAttemptCounts,
+}
+
+fn __response_text(value: any) -> string {
+  return to_string(value?.text ?? value?.content ?? value?.message?.content ?? "")
+}
+
+fn __response_tool_calls(value: any) -> list {
+  const tool_calls = value?.tool_calls ?? value?.toolCalls ?? value?.native_tool_calls
+    ?? value?.nativeToolCalls
+    ?? []
+  if type_of(tool_calls) == "list" {
+    return tool_calls
+  }
+  return []
+}
+
+fn __response_output_tokens(value: any) {
+  return to_int(
+    value?.output_tokens ?? value?.outputTokens ?? value?.usage?.output_tokens
+      ?? value?.usage?.outputTokens
+      ?? value?.usage?.completion_tokens
+      ?? value?.usage?.completionTokens,
+  )
+}
+
+fn __response_output_token_count(value: any) -> int {
+  return to_int(__response_output_tokens(value)) ?? 0
+}
+
+fn __response_has_real_content(value: any) -> bool {
+  return trim(__response_text(value)) != "" || len(__response_tool_calls(value)) > 0
+}
+
+fn __llm_call_session_id(call: any) -> string {
+  return to_string(
+    call?.turn?.session_id ?? call?.opts?.session_id ?? call?.opts?.cache?.session_id ?? "",
+  )
+    .trim()
+}
+
+fn __served_route(call: any, value: any) -> EscalationModelRoute {
+  return {
+    provider: value?.provider ?? call?.opts?.provider,
+    model: value?.model ?? call?.opts?.model,
+  }
+}
+
+/**
+ * Build the served-proof receipt for a smart-model escalation response.
+ *
+ * The fired escalation receipt is routing intent; this receipt is evidence that
+ * the target provider/model actually returned usable content. Empty billed
+ * completions therefore do not count as served, even when providers report
+ * positive completion tokens.
+ */
+pub fn burin_escalation_served_receipt_for_response(
+  runtime: HarnessRuntime,
+  call: dict,
+  value: any,
+) -> EscalationReceipt? {
+  const session_id = __llm_call_session_id(call)
+  if !session_id {
+    return nil
+  }
+  const output_tokens = __response_output_token_count(value)
+  if output_tokens <= 0 || !__response_has_real_content(value) {
+    return nil
+  }
+  const route = __served_route(call, value)
+  const attribution = burin_verification_escalation_attribution(runtime, session_id, route)
+  if !(attribution?.escalated ?? false) || !(attribution?.attributed_ok ?? false) {
+    return nil
+  }
+  const intent = verification_escalation_intent_receipt_for_session(runtime, session_id)
+  const convergence = intent?.convergence ?? {status: "served", verification_green: false}
+  const iteration = to_int(call?.turn?.iteration)
+  const attempt = to_int(call?.turn?.attempt)
+  return require_escalation_receipt(
+    (intent ?? {})
+      + {
+        schema: "burin.escalation_receipt.v1",
+        receipt_kind: "verification_escalation_served",
+        status: "served",
+        session_id: session_id,
+        provider: route.provider,
+        model: route.model,
+        to_model: intent?.to_model ?? attribution?.target ?? route,
+        served: true,
+        smart_model_served: true,
+        served_output_tokens: output_tokens,
+        output_tokens: output_tokens,
+        served_model: {
+          provider: route.provider,
+          model: route.model,
+          output_tokens: output_tokens,
+          content: true,
+          tool_call_count: len(__response_tool_calls(value)),
+          iteration: iteration,
+          attempt: attempt,
+        },
+        source: "provider_call_response",
+        convergence: convergence
+          + {smart_model_served: true},
+      },
+    "invalid served escalation receipt at production",
+  )
+}
+
+fn __emit_escalation_served_receipt(
+  runtime: HarnessRuntime,
+  agent: HarnessAgent,
+  call: dict,
+  envelope: any,
+) -> nil {
+  if !(envelope?.ok ?? false) {
+    return nil
+  }
+  const receipt = burin_escalation_served_receipt_for_response(runtime, call, envelope?.value)
+  if receipt == nil {
+    return nil
+  }
+  const key = verification_escalation_served_receipt_store_key(receipt.session_id)
+  if runtime.store_get(key) != nil {
+    return nil
+  }
+  const emitted = try {
+    agent_emit_event(agent, receipt.session_id, "typed_checkpoint", receipt)
+  }
+  if is_ok(emitted) {
+    runtime.store_set(key, receipt)
+  }
+  return nil
+}
+
+/**
+ * Project Harn's typed per-call provider-attempt accounting into the live
+ * Burin agent-event stream. Retry classification remains entirely Harn-owned;
+ * this receipt only carries the closed counters already present in
+ * `LlmResult.usage.provider_attempts`.
+ *
+ * Clean one-request calls stay sparse, matching Harn's usage envelope and run
+ * record. The shared Burin turn reducer adds these retry deltas to its logical
+ * LLM-call count to recover the genuine provider-request total.
+ */
+pub fn provider_attempts_receipt_for_response(
+  call: dict,
+  envelope: any,
+) -> ProviderAttemptsReceipt? {
+  if !(envelope?.ok ?? false) {
+    return nil
+  }
+  const attempts = envelope?.value?.usage?.provider_attempts
+  if type_of(attempts) != "dict" {
+    return nil
+  }
+  const total = to_int(attempts?.total) ?? 0
+  if total <= 1 {
+    return nil
+  }
+  const session_id = __llm_call_session_id(call)
+  if !session_id {
+    return nil
+  }
+  return {
+    schema: PROVIDER_ATTEMPTS_CHECKPOINT_SCHEMA,
+    session_id: session_id,
+    iteration: to_int(call?.turn?.iteration),
+    provider_attempts: {
+      total: total,
+      rate_limited: to_int(attempts?.rate_limited) ?? 0,
+      empty_completion: to_int(attempts?.empty_completion) ?? 0,
+      other: to_int(attempts?.other) ?? 0,
+    },
+  }
+}
+
+fn __emit_provider_attempts_receipt(agent: HarnessAgent, call: dict, envelope: any) -> nil {
+  const receipt = provider_attempts_receipt_for_response(call, envelope)
+  if receipt == nil {
+    return nil
+  }
+  const _ = try {
+    agent_emit_event(agent, receipt.session_id, "typed_checkpoint", receipt)
+  }
+  return nil
+}
+
+/** Harn's caller with per-attempt logging and Burin's product receipts. */
+pub fn default_llm_caller(harness: Harness) -> LlmCaller {
+  const caller = with_retry(
+    harness,
+    with_logging(harness, llm_callers.default_llm_caller(harness.agent, harness.llm), {}),
+    {max_attempts: 3, max_elapsed_ms: 150000},
+  )
+  return { call ->
+    const envelope = caller(call)
+    __emit_escalation_served_receipt(harness.runtime, harness.agent, call, envelope)
+    __emit_provider_attempts_receipt(harness.agent, call, envelope)
+    return envelope
+  }
+}
+
+/**
+ * True when the read-heavy LLM cache should be bypassed. Honors both the
+ * explicit `BURIN_CACHE_DISABLE` switch and the implicit `BURIN_LLM_MOCK_PATH`
+ * replay signal — when responses are queued from a JSONL fixture they are
+ * already deterministic, so caching them would just leak the overlay
+ * sqlite file across `harn test-bench run` replays and break determinism.
+ */
+pub fn cache_disabled(env: HarnessEnv) -> bool {
+  if env_bool(env, "BURIN_CACHE_DISABLE", false) {
+    return true
+  }
+  return env_str(env, "BURIN_LLM_MOCK_PATH") != nil
+}
+
+fn __cache_db_path(harness: Harness) -> string {
+  const root = (host_project_root(harness) ?? "").trim()
+  guard root else {
+    return ""
+  }
+  const dir = path_join(root, ".burin/cache")
+  const _ = try {
+    harness.fs.mkdir(dir)
+  }
+  return path_join(dir, "llm.sqlite")
+}
+
+/**
+ * Default sqlite-backed store at <project>/.burin/cache/llm.sqlite.
+ * Returns nil when the cache is disabled or no project root is known.
+ */
+pub fn project_cache_store(harness: Harness, namespace: string = CACHE_NAMESPACE) -> dict? {
+  if cache_disabled(harness.env) {
+    return nil
+  }
+  const path = __cache_db_path(harness)
+  guard path else {
+    return nil
+  }
+  return sqlite_cache(path, {namespace: namespace, ttl: CACHE_TTL, max_entries: CACHE_MAX_ENTRIES})
+}
+
+fn __resolve_store(harness: Harness, opts: dict) -> dict? {
+  const cache_opts = opts?.cache ?? {}
+  if cache_opts?.disable ?? false {
+    return nil
+  }
+  const store_override = cache_opts?.store
+  if store_override != nil {
+    return store_override
+  }
+  const namespace = cache_opts?.namespace ?? CACHE_NAMESPACE
+  return project_cache_store(harness, namespace)
+}
+
+fn __session_id(opts: dict) -> string {
+  return to_string(opts?.cache?.session_id ?? opts?.session_id ?? "")
+}
+
+fn __structured_provider_opts(opts: dict) -> dict {
+  const provider_opts = omit(opts, ["cache"])
+  if provider_opts?.stream != nil {
+    return provider_opts
+  }
+  return provider_opts + {stream: false}
+}
+
+/**
+ * Cache read-only classifier and judge results in the project store.
+ * Non-streaming defaults keep classifier JSON out of assistant narration.
+ */
+pub fn cached_structured_call(harness: Harness, prompt: string, schema: dict, opts: dict) -> dict {
+  // Sanitize after the final route and schema-specific prefill are assembled.
+  const resolved_opts = sanitize_model_route_options(
+    harness.llm,
+    with_structured_prefill(harness, opts, schema),
+  )
+  const provider_opts = with_call_role(
+    __structured_provider_opts(resolved_opts),
+    STRUCTURED_CALL_ROLE,
+  )
+  const store = __resolve_store(harness, resolved_opts)
+  guard store else {
+    return safe_structured_call(harness.llm, prompt, schema, provider_opts)
+  }
+  const caller = with_cache(
+    harness,
+    { call -> safe_structured_call(harness.llm, call.prompt, schema, call.opts) },
+    // Schema affects the answer; mock scope only partitions fixture queues.
+    {store: store, ttl: CACHE_TTL, output_schema: schema, mock_scope: nil},
+  )
+  return caller(
+    {
+      prompt: prompt,
+      system: provider_opts?.system,
+      opts: provider_opts,
+      turn: {session_id: __session_id(resolved_opts)},
+    },
+  )
+}

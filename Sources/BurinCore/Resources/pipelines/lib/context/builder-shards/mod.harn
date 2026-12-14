@@ -1,0 +1,14 @@
+/**
+ * lib/context/builder-shards/mod.harn
+ *
+ * Public facade for the split context-builder shards. Callers should
+ * import this module (or selectively from it) instead of reaching into
+ * individual shard files; the shard layout is an implementation detail
+ * that may change without touching consumers.
+ */
+pub import "cross-cutting-helpers"
+pub import "evidence-selection"
+pub import "first-action"
+pub import "input-normalization"
+pub import "pack-artifacts"
+pub import "system-prompt"

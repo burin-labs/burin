@@ -1,0 +1,116 @@
+import { write_stderr } from "std/io"
+import { check_sandbox_exceptions } from "./lib/sandbox-exceptions/check"
+import {
+  sandbox_exceptions,
+  swift_sandbox_exceptions_registry,
+} from "./lib/sandbox-exceptions/registry"
+import {
+  SWIFT_SANDBOX_REGISTRY_PATH,
+  render_swift_sandbox_registry,
+} from "./lib/sandbox-exceptions/swift-runtime"
+
+/** The Swift tree the census covers: the shipped product, not its tests. */
+const SWIFT_SOURCE_ROOT = "Sources"
+
+/**
+ * Read every Swift source under `Sources/`, as `path -> contents`.
+ *
+ * Paths are repository-relative because that is how a registry row names a
+ * site; a row must not depend on where the checkout lives.
+ */
+fn read_swift_sources(fs: HarnessFs, root: string) -> dict {
+  let sources = {}
+  const cwd = fs.cwd()
+  const base = path_join(cwd, root)
+  // `glob` answers with absolute paths. A registry row names a site
+  // repository-relative, so strip the checkout prefix here rather than
+  // letting every row carry one machine's directory layout.
+  const prefix = cwd + "/"
+  for absolute in fs.glob("**/*.swift", {base: base, ignore_policy: "project"}) {
+    const contents = fs.read_text(absolute)
+    if contents != nil {
+      const relative = if absolute.starts_with(prefix) {
+        absolute.slice(len(prefix), len(absolute))
+      } else {
+        absolute
+      }
+      sources[relative] = contents
+    }
+  }
+  return sources
+}
+
+fn main(harness: Harness) {
+  const outcome = try {
+    const package = json_parse(
+      harness.fs.read_text(path_join(harness.fs.cwd(), "package.json")) ?? "{}",
+    )
+    const swift_sources = read_swift_sources(harness.fs, SWIFT_SOURCE_ROOT)
+    const report = check_sandbox_exceptions(
+      package?.scripts ?? {},
+      sandbox_exceptions(),
+      swift_sources,
+      swift_sandbox_exceptions_registry(),
+    )
+    // A measured zero is not the same as measuring nothing. The Swift census
+    // decides by absence, so a glob that matched no file would report no
+    // unreviewed call site and read exactly like a clean tree. Refuse before
+    // the verdict rather than publish one this run cannot support.
+    if report.swiftSourcesRead == 0 {
+      write_stderr(
+        harness.stdio,
+        "sandbox-exception empty_swift_census: no Swift source was read under "
+          + SWIFT_SOURCE_ROOT
+          + "/, so the call-site census proved nothing\n",
+      )
+      harness.runtime.exit(1)
+    }
+    if !report.ok {
+      for row in report.violations {
+        write_stderr(
+          harness.stdio,
+          "sandbox-exception " + row.code
+            + if row.script == nil {
+              ""
+            } else {
+              " [" + row.script + "]"
+            }
+            + ": "
+            + row.message
+            + "\n",
+        )
+      }
+      harness.runtime.exit(1)
+    }
+    const projection = render_swift_sandbox_registry(
+      swift_sources,
+      swift_sandbox_exceptions_registry(),
+    )
+    const projection_path = path_join(harness.fs.cwd(), SWIFT_SANDBOX_REGISTRY_PATH)
+    if argv.contains("--write") {
+      harness.fs.write_text(projection_path, projection)
+    } else if harness.fs.read_text(projection_path) != projection {
+      throw "Swift sandbox launch policy is stale; run scripts/check-harn-sandbox-exceptions.harn --write"
+    }
+    // Report the shape, not a bare verdict: the counts are what let a reader
+    // see that both censuses actually ran and how much each one covered.
+    harness.stdio.print(
+      "Harn sandbox exceptions: "
+        + to_string(report.registryExceptionCount)
+        + " package scripts reviewed, "
+        + to_string(report.swiftRegistryExceptionCount)
+        + " Swift bypass decisions reviewed ("
+        + to_string(report.swiftExceptionCount)
+        + " found across "
+        + to_string(report.swiftSourcesRead)
+        + " Swift sources)\n",
+    )
+  }
+  if !is_ok(outcome) {
+    write_stderr(
+      harness.stdio,
+      "check-harn-sandbox-exceptions: " + to_string(unwrap_err(outcome)) + "\n",
+    )
+    harness.runtime.exit(1)
+  }
+}

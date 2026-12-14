@@ -1,0 +1,363 @@
+# Receiver-owned remote build retention
+/.keep-evidence
+
+# Swift Package Manager
+.build/
+# An alternate SwiftPM scratch path (`swift build --scratch-path`). Same
+# generated layout as `.build/`, different directory name, so the entry above
+# never matched it — a snapshot commit once picked up 12,920 files from here.
+.build-settings-ui/
+Packages/
+*.xcodeproj
+xcuserdata/
+DerivedData/
+
+# TemplateValidator fast-check leftovers. These files are written into the
+# project tree by Sources/BurinCore/Templates/TemplateValidator.swift while
+# running compile checks against a template. Cleaned via defer on the happy
+# path; ignored here so the occasional crash-mid-validation leak doesn't
+# pollute source trees or block compile.
+burin_template_check_generated.*
+.burin_template_check_generated.*
+
+# Xcode
+*.pbxuser
+!default.pbxuser
+*.mode1v3
+!default.mode1v3
+*.mode2v3
+!default.mode2v3
+*.perspectivev3
+!default.perspectivev3
+*.xccheckout
+*.moved-aside
+*.xcuserstate
+*.xcscmblueprint
+*.xcworkspace
+!default.xcworkspace
+
+# `contents.xcworkspacedata` names the projects in the workspace, so it is
+# reviewed and tracked. `*.xcodeproj` and `*.xcworkspace` above exclude the
+# directories on the way to it, and a walker prunes an excluded directory
+# instead of descending, so reaching a tracked file inside one takes an
+# explicit re-include of each directory before re-excluding its contents.
+!burin/burin.xcodeproj/
+burin/burin.xcodeproj/*
+!burin/burin.xcodeproj/project.xcworkspace/
+burin/burin.xcodeproj/project.xcworkspace/*
+!burin/burin.xcodeproj/project.xcworkspace/contents.xcworkspacedata
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+.DocumentRevisions-V100
+.fseventsd
+.Spotlight-V100
+.TemporaryItems
+.Trashes
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+.AppleDB
+.AppleDesktop
+Network Trash Folder
+Temporary Items
+.apdisk
+
+# Swift
+*.swiftpm
+.swiftpm/
+
+# Build artifacts
+.build/
+build/
+*.o
+*.lo
+*.la
+*.al
+.libs
+*.so
+*.dylib
+*.a
+
+# Playgrounds
+timeline.xctimeline
+playground.xcworkspace
+
+# CocoaPods
+Pods/
+
+# Carthage
+Carthage/Build/
+
+# fastlane
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots/**/*.png
+fastlane/test_output
+
+# Code coverage
+*.gcda
+*.gcno
+
+# SPM - Swift Package Manager
+.swiftpm/config/registries.json
+.swiftpm/xcode/package.xcworkspace/contents.xcworkspacedata
+
+# IDE
+# `launch.json` is reviewed, shared debugger configuration; the rest of
+# `.vscode/` is per-developer state. Excluding the *contents* rather than the
+# directory is load-bearing: a walker prunes an excluded directory outright and
+# never descends, so a negation under a plain `.vscode/` can never fire. (`git
+# check-ignore` still reports the file as un-ignored, because it matches rules
+# against the path it is handed instead of walking to it.)
+.vscode/*
+!.vscode/launch.json
+.idea/
+*.swp
+*.swo
+*~
+
+# Cursor AI
+.cursor/
+
+# Burin project-local state
+# Task budgets are derived from the local individual-trial history.
+/scripts/meter-records/turn-budgets.json
+.burin/state/
+.burin*/
+**/.burin*/
+# The repository's declared sandbox grants and signal policy are checked in;
+# nothing else here is.
+!/.burin/
+/.burin/*
+!/.burin/sandbox.json
+!/.burin/signals.json
+# The reviewer's repository policy and its own admission gates are checked in.
+!/.burin/review-policy.json
+!/.burin/review-gates/
+!/.burin/review-gates/**
+# Exceptions: checked-in tests and templates intentionally include `.burin/`
+# to exercise or demonstrate the runtime layout. Git cannot re-include a path
+# under an excluded directory, so each needs its own `!dir/` before `!dir/**`.
+!Sources/BurinCore/Resources/pipeline-tests/tests/.burin/
+!Sources/BurinCore/Resources/pipeline-tests/tests/.burin/**
+!templates/
+!templates/.burin/
+!templates/.burin/**
+!scripts/fixtures/crystallized-tools/internal-api/project/.burin/
+!scripts/fixtures/crystallized-tools/internal-api/project/.burin/**
+Sources/BurinCore/Resources/pipeline-tests/tests/.burin/state/
+Sources/BurinCore/Resources/pipeline-tests/tests/.burin/state/**
+Sources/BurinCore/Resources/pipeline-tests/tests/.harn-state/
+Sources/BurinCore/Resources/pipeline-tests/tests/.tmp/
+
+# App bundle
+Burin Code.app/
+dist/
+
+# Generated brand assets (use SVG sources instead)
+burin-icon-*.png
+burin-logo*.png
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Rust workspace (Cargo)
+# Cargo.lock IS committed because the workspace ships a binary
+# (`crates/burin-cli` → `burin`). The target/ build cache is not.
+target/
+
+# Server (Node/Bun)
+node_modules/
+.pnpm-store/
+
+# Editor extension
+editor-extension/out/
+editor-extension/*.vsix
+
+# Site
+site/dist/
+site/.ssr/
+site/node_modules/
+*.tsbuildinfo
+
+# Claude
+.claude/*
+**/.claude/*
+!.claude/settings.json
+!.claude/commands/
+!.claude/skills/
+
+# Local salvage archives from old agent/worktree cleanup.
+.worktree-salvage/
+
+# Codex
+.codex/*
+!.codex/hooks.json
+
+# Harn local run state
+.harn*/
+# The fleet projection contract is reviewed source. Keep every other root-level
+# Harn runtime artifact ignored while allowing project-aware tools to discover
+# this tracked file.
+!/.harn/
+/.harn/*
+!/.harn/fleet-projections.toml
+# Written after repin-harn write/codegen finishes. Pin-surface inSync is not
+# this receipt; a mid-run failure must not look complete to --skip-verify.
+.harn-repin-write-complete
+
+# Inline-expression temp files: `harn run -e ...` writes a hidden
+# `.harn-eval-XXXXXX.harn` in cwd so relative imports resolve, and
+# `NamedTempFile` deletes it on graceful drop. Crash / SIGKILL /
+# upstream SIGPIPE leaks one behind, so ignore the pattern at the
+# repo level instead of polluting source trees.
+.harn-eval-*.harn
+
+# Bundled harn binaries (downloaded via scripts/fetch-harn.sh). Ignore the
+# contents but keep the directory (.gitkeep) so SwiftPM's `.copy("Resources/bin")`
+# resolves before fetch-harn has run (otherwise it warns "Invalid Resource").
+Sources/BurinCore/Resources/bin/*
+!Sources/BurinCore/Resources/bin/.gitkeep
+
+# Frozen Harn package generation projected by scripts/fetch-harn.sh for the
+# distributable BurinCore runtime. Keep the resource directory present before
+# bootstrap, but never commit machine-generated package snapshots.
+Sources/BurinCore/Resources/harn-package-state/*
+!Sources/BurinCore/Resources/harn-package-state/.gitkeep
+
+# Template validator scratch files
+**/burin_template_check_generated.*
+**/.burin_template_check_generated.*
+
+# Python bytecode caches
+__pycache__/
+*.pyc
+
+# Python virtual environments
+**/.venv/
+
+# LoRA training artifacts
+artifacts/lora/
+# Unsloth writes JIT-compiled model shims next to the training scripts and
+# at the repo root on first run; these are runtime build output, not source.
+**/unsloth_compiled_cache/
+
+# Harn run records in eval fixtures (runtime output)
+scripts/eval-fixtures/**/.harn-runs/
+scripts/eval-fixtures/**/.harn/
+
+.remember
+
+.worktrees
+
+# Harn persistent-store state emitted by `harnw test` runs against
+# pipeline test files. The test runner writes to the source_dir-scoped
+# state root, so this directory appears under the tests/ folder.
+Sources/BurinCore/Resources/pipelines/tests/.harn/
+Sources/BurinCore/Resources/pipelines/tests/.harn-runs/
+
+# Precompiled agent-pipeline bytecode. `scripts/fetch-harn.sh` runs
+# `harn precompile` after installing the pinned binary, writing an adjacent
+# bytecode, module and interface artifacts next to each pipeline source so a fresh
+# checkout / post-repin machine loads bytecode instead of cold-compiling the
+# ~370-module tree. These are generated (keyed to the installed harn binary and
+# regenerated on every version bump), never committed. `.copy("Resources/pipelines")`
+# in Package.swift still bundles them into the app because fetch-harn runs
+# before `swift build`. `.precompile-stamp` records the version they match.
+Sources/BurinCore/Resources/pipelines/**/*.harnbc
+Sources/BurinCore/Resources/pipelines/**/*.harnmod
+Sources/BurinCore/Resources/pipelines/**/*.harnifc
+Sources/BurinCore/Resources/pipelines/.precompile-stamp
+scripts/lib/**/*.harnbc
+scripts/lib/**/*.harnmod
+scripts/lib/**/*.harnifc
+scripts/lib/.precompile-stamp
+scripts/tests/**/*.harnbc
+scripts/tests/**/*.harnmod
+scripts/tests/**/*.harnifc
+scripts/tests/.precompile-stamp
+# Transient fixtures test_focused_harn_file_harn.harn writes into the live
+# checkout (static-error, escape, escape-contained, and off-root cases).
+# Ignoring every one keeps the harness-ownership inventory, which counts
+# untracked nonignored files, from racing them (bc#10008).
+scripts/tests/_focused_harn_*
+# Shared/self-hosted CI points Harn's content-addressed module cache here.
+# It is restored and populated by the fetch-harn action, never source state.
+.blacksmith/harn-cache/
+# CI's per-run Harn signals store; see HARN_EXT_SIGNALS_DIR in ci.yml.
+.harn-test-signals-*/
+
+# Throwaway debugging probes (zz_ prefix convention). `pnpm run test:harn` globs
+# the whole tests/ dir, so a stray probe would otherwise run as a real test and
+# could pollute or break the suite. Never commit these.
+Sources/BurinCore/Resources/pipelines/tests/zz_*
+
+# Context-engineering ablation reports (#802). The input transcripts under
+# each mode dir are committed; the rendered report.{md,json} are generated
+# artifacts whose timestamps change every run.
+scripts/eval-fixtures/ablation/**/report.md
+scripts/eval-fixtures/ablation/**/report.json
+
+# @burin/cli build outputs. tools/build.mjs assembles the pipelines tree,
+# provider catalog, providers.toml, and the Harn package boundary
+# (harn.toml + harn.lock + .harn) from Sources/BurinCore/Resources/*; the
+# release workflow drops the cross-compiled `burin` binaries into the platform
+# packages.
+npm/cli/pipelines/
+npm/cli/provider-catalog/
+npm/cli/providers.toml
+npm/cli/harn.toml
+npm/cli/harn.lock
+npm/cli/.harn/
+npm/cli/.cache/
+npm/cli/binaries/
+npm/cli/*.tgz
+npm/cli/platforms/*/bin/
+npm/cli/platforms/*/package.json
+npm/cli/platforms/*/LICENSE
+npm/cli/THIRD-PARTY-NOTICES.txt
+npm/cli/platforms/*/THIRD-PARTY-NOTICES.txt
+
+# Dev-only override binary for the harn compaction lifecycle (see HARN_BINARY_OVERRIDE.md)
+.harn-binary-override
+
+# Stray protocol artifact: harn bindings are hand-maintained in protocol/src/lib.rs (#1482); the dump-protocol-artifacts generated.rs is not a module here.
+crates/burin-tui/protocol/src/generated.rs
+
+# Stray stderr/stdout capture files from local gate/eval runs (e.g. `cmd 2>err2`).
+# These leak into the tree when a debugging session redirects output to a bare
+# file; ignored so they can't be committed again (an `err2` slipped in via #1518).
+/err
+/err[0-9]*
+/out
+/out[0-9]*
+/nohup.out
+
+# Generated subsystem map and ownership index, projected from
+# scripts/config/harness-ownership.json by check-harness-ownership.harn.
+# Committing it made every PR registering an artifact conflict with every other
+# one, and a dirty head gets zero workflow runs here, so the projection silently
+# froze CI on sibling PRs (#5632). Regenerate with `pnpm run docs:harness-ownership`.
+docs/architecture/harness-ownership.md
+
+# Measured CI wall-time samples, staged inside the checkout by
+# .github/workflows/ci-latency-observed.yml because the Harn sandbox refuses
+# reads outside its workspace roots.
+.observed-ci-runs.json
+.observed-ci-list.json
+.observed-ci-jobs.json
+.observed-ci-jobs.ndjson
+
+# Transient baseline copies written by the strict-lint ratchet (scripts/check-strict-lint-ratchet.harn).
+*.strict-lint-baseline.harn
+
+# Machine-local files Burin and agents write into the main checkout: the
+# generated `/env sync` seeding plan for local caches, and agent evidence scratch.
+/.worktreesync.toml
+/coordination/

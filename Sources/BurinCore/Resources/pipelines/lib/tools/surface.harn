@@ -1,0 +1,1486 @@
+import { runtime_introspection_tools } from "std/agent/introspection"
+import { ToolRegistry } from "std/tools"
+import { agent_computer, computer_tool_envelope } from "../host/computer"
+import { precise_edit_schema_compact_enabled } from "../host/precise-edit-tools"
+import { host_pipeline_input, host_workspace } from "../host/runtime"
+import { bundle_handler } from "../index/bundle"
+import { code_bundle_handler } from "../index/code_bundle"
+import { qmode_append_user_pref } from "../qmode_profile"
+import { define_assistant_tools } from "../runtime/assistant"
+import { template_scaffold_result } from "../runtime/template"
+import {
+  KILL_COMMAND_OUTPUT_SCHEMA,
+  TOOL_HANDLER_OUTPUT_SCHEMA,
+} from "../types/tool-handler-result"
+import { background_handle_runtime_policy, dashboard_mutation_policy } from "./annotations"
+import { define_command_output_tool } from "./command-output-tool"
+import { delete_handler } from "./delete-tool"
+import {
+  edit_arg_aliases,
+  edit_dependency_key_params,
+  edit_dependency_range_params,
+} from "./dependency-keys"
+import { edit_schema_is_compact, profile_edit_actions } from "./edit-action-contract"
+pub import { edit_tool_parameters } from "./edit-tool-parameters"
+import { define_folder_tools } from "./folders"
+import { GIT_TOOL_INPUT_SCHEMA } from "./git"
+import { bind_tool_pipeline_input } from "./pipeline-input"
+import { define_precise_refactor_tools } from "./precise-refactor"
+import { define_question_tool } from "./question-tool"
+import { define_rename_symbol_tool } from "./rename-symbol"
+import { define_review_tool } from "./review-tool"
+import { define_session_input_tools } from "./session-inputs"
+import { define_settings_tools } from "./settings"
+import {
+  edit_multiline_guidance,
+  edit_wrong_action_guard,
+  run_tool_description,
+  slim_edit_description,
+  verify_tool_description,
+} from "./surface-descriptions"
+import {
+  EDIT_TOOL_OUTPUT_SCHEMA,
+  handler_edit_result,
+  profile_edit_handler,
+} from "./surface-edit-result"
+pub import { agent_tool_names } from "./surface-names"
+import {
+  RUN_TOOL_OUTPUT_SCHEMA,
+  handler_run,
+  handler_verify,
+  prepare_run,
+  prepare_verify,
+  run_dispatch_setup,
+} from "./surface-run-result"
+import {
+  runtime_current_context_window_handler,
+  runtime_current_harn_version_handler,
+  runtime_current_harness_handler,
+  runtime_current_model_handler,
+  runtime_current_provider_handler,
+  runtime_introspection_tool_names,
+} from "./surface-runtime-tools"
+import { render_tool_schema } from "./tool-schema"
+import {
+  typed_dispatch_handler,
+  typed_find_references_handler,
+  typed_git_handler,
+  typed_glob_handler,
+  typed_kill_command_handler,
+  typed_look_handler,
+  typed_poll_command_handler,
+  typed_run_codemod_handler,
+  typed_scan_workspace_handler,
+  typed_search_handler,
+  typed_subagent_handler,
+  typed_wait_command_handler,
+  typed_web_fetch_handler,
+  typed_web_search_handler,
+} from "./typed-surface-handlers"
+import { web_ensure_egress_policy } from "./web"
+
+/**
+ * Burin-owned tool contracts and per-stage subsets.
+ * Every registration declares its executor. Harn handlers run inside the VM;
+ * host_bridge dispatches to BurinCore through the checked host capability.
+ * // tool-name-lint: ignore-start — canonical names in tool_define copy, not bare refs.
+ */
+type ToolNameList = list
+
+/** Runtime policy for edit operations. */
+pub fn edit_runtime_policy() -> dict {
+  return {
+    path_params: ["path"],
+    dependency_key_params: edit_dependency_key_params(),
+    dependency_range_params: edit_dependency_range_params(),
+    arg_aliases: edit_arg_aliases(),
+    side_effect_level: "workspace_write",
+    mutation_classification: "workspace_write",
+  }
+}
+
+/** Runtime policy for shell verification/build commands. */
+pub fn run_runtime_policy() -> dict {
+  return {
+    side_effect_level: "process_exec",
+    mutation_classification: "ambient_side_effect",
+    command_runner: "v2",
+    command_policy_profile: "burin_agent_run",
+  }
+}
+
+/**
+ * Runtime policy for the write-capable `git` tool. Like `run`, every git
+ * operation routes through command-runner v2 under Burin's command policy; the
+ * handler additionally attaches an approval `pre` hook for mutating operations.
+ */
+pub fn git_runtime_policy() -> dict {
+  return run_runtime_policy()
+}
+
+/** Register the standard full-power edit tool. */
+pub fn define_edit_tool(harness: Harness, tools: ToolRegistry, options: dict = {}) -> ToolRegistry {
+  const multiline_guidance = edit_multiline_guidance(harness, options)
+  const style_guidance =
+    "Preserve surrounding style (indentation width/tabs, quote/string style, punctuation, blank-line density, nearby helper/import patterns) unless the task asks to reformat."
+  const slim_actions = profile_edit_actions(options)
+  const edit_description = if precise_edit_schema_compact_enabled(harness)
+    && !edit_schema_is_compact(options) {
+    harness.fs.render_prompt(
+      "@partials/edit-schema-compact.harn.prompt",
+      {multiline_guidance: multiline_guidance},
+    )
+  } else if len(slim_actions) > 0 {
+    slim_edit_description(harness, options, style_guidance, multiline_guidance)
+  } else {
+    "Precise workspace edit. Measure twice, cut once: ground the exact current target (snapshot, `look`, `search`, or outline) before changing existing code, then pick the NARROWEST action whose preconditions hold. **Every action requires `path` — on every call, including retries.** **Every call also requires an explicit `action`, except the `ops` batch below; `anchor` + `content` is ambiguous between `insert_before`, `insert_after`, and `replace_range`, so name the one you mean.** ${edit_wrong_action_guard()} ${style_guidance} ${multiline_guidance}\n\nActions (required fields in parens):\n- `create`(content) — new file; add `overwrite: true` to replace an existing one, and use it with full intended content for files you broke with earlier edits instead of stacking line-range repairs. To remove a file use `delete({ path: \"...\" })`, never an empty overwrite.\n- `append`(content) — plain EOF add; prefer a grounded `insert_after`/`exact_patch` in syntax-sensitive code.\n- `replace_body`(function_name, new_body) — one confirmed function/method body, signature and braces preserved. NOT for classes/structs/enums/modules/test macros/whole files.\n- `replace_symbol`(symbol_name, new_text) — exactly one isolatable declaration.\n- `insert_function`(name, signature, body) — new top-level function; optional `position` end/start/after:Sym/before:Sym. `insert_method`(class, name, signature, body) — new member inside a type. `add_import`(import_statement). `remove_symbol`(function_name).\n- `replace_range`/`insert_after`/`insert_before`/`delete_range`(range_start or `anchor`, plus content) — macro/test blocks, localized whole type/class rewrites, localized insertions, or uncertain symbol kind. `anchor` (exact current line or unique substring) is safer than a guessed line number.\n- `exact_patch`(old_string, new_string) — one unique current span; copy `old_string` verbatim with enough surrounding context.\n- `ops` batch: omit top-level `action` and pass `ops: [...]` for several coordinated edits on the SAME `path`."
+  }
+  return tool_define(
+    tools,
+    "edit",
+    edit_description,
+    {
+      namespace: "write",
+      executor: "harn",
+      handler: { args -> profile_edit_handler(harness, args, slim_actions, options) },
+      parameters: edit_tool_parameters(harness, options),
+      policy: edit_runtime_policy(),
+      returns: EDIT_TOOL_OUTPUT_SCHEMA,
+    },
+  )
+}
+
+/** Append a declared tool entry to a registry by name. */
+pub fn append_declared_tool(
+  registry: ToolRegistry,
+  declared_registry: ToolRegistry,
+  name: string,
+  extra: dict = {},
+) -> ToolRegistry {
+  const entry = tool_find(declared_registry, name)
+  guard entry != nil else {
+    return registry
+  }
+  return tool_define(registry, name, entry.description ?? "", entry + extra)
+}
+
+pub type ToolRegistryExtension = fn(Harness, ToolRegistry, dict) -> ToolRegistry
+
+/** Build the declared tool registry with tool_schema. */
+pub fn declared_surface_tools(
+  harness: Harness,
+  options: dict = {},
+  extend: ToolRegistryExtension? = nil,
+) -> ToolRegistry {
+  const _ = web_ensure_egress_policy(harness.net)
+  let tools = tool_registry()
+  tools = tool_define(
+    tools,
+    "tool_schema",
+    "Get the full parameter schema and usage guide for any tool listed in 'Other tools'.",
+    {
+      namespace: "meta",
+      executor: "harn",
+      handler: { args -> tool_schema_handler_with_options(harness, args, options, extend) },
+      parameters: {name: {type: "string", description: "Tool name to look up", required: true}},
+      returns: {type: "string"},
+    },
+  )
+  return if extend != nil {
+    extend(harness, tools, options)
+  } else {
+    tools
+  }
+}
+
+/** Build the complete tool contract registry with all agent tools. */
+pub fn tool_contracts(
+  harness: Harness,
+  options: dict = {},
+  extend: ToolRegistryExtension? = nil,
+) -> ToolRegistry {
+  let tools = declared_surface_tools(harness, options, extend)
+  const runtime = harness.runtime
+  const runtime_tools = runtime_introspection_tools(
+    tool_registry(),
+    {only: runtime_introspection_tool_names()},
+  )
+  tools = append_declared_tool(
+    tools,
+    runtime_tools,
+    "current_model",
+    {namespace: "read", handler: { args -> runtime_current_model_handler(runtime, args) }},
+  )
+  tools = append_declared_tool(
+    tools,
+    runtime_tools,
+    "current_provider",
+    {namespace: "read", handler: { args -> runtime_current_provider_handler(runtime, args) }},
+  )
+  tools = append_declared_tool(
+    tools,
+    runtime_tools,
+    "current_context_window",
+    {namespace: "read", handler: { args -> runtime_current_context_window_handler(runtime, args) }},
+  )
+  tools = append_declared_tool(
+    tools,
+    runtime_tools,
+    "current_harn_version",
+    {namespace: "read", handler: { args -> runtime_current_harn_version_handler(runtime, args) }},
+  )
+  tools = append_declared_tool(
+    tools,
+    runtime_tools,
+    "current_harness",
+    {namespace: "read", handler: { args -> runtime_current_harness_handler(runtime, args) }},
+  )
+  // search — Harn handler composing workspace.search, with `intent: "identifier"` for the O(1) inverted-index hit list.
+  tools = tool_define(
+    tools,
+    "search",
+    "Search project text. Default grep-like (exact symbol, literal substring, or regex-like pattern); use `intent: \"identifier\"` for an O(1) inverted-index lookup of exhaustive exact-identifier hits.",
+    {
+      compact: true,
+      namespace: "read",
+      executor: "harn",
+      handler: { args -> typed_search_handler(harness, args, options) },
+      parameters: {
+        query: {
+          type: "string",
+          description:
+            "Exact identifier, literal substring, or regex-like text pattern to find. `pattern` and `word` are accepted as aliases.",
+          required: false,
+        },
+        pattern: {type: "string", description: "Alias for `query`.", required: false},
+        word: {
+          type: "string",
+          description: "Alias for `query`, especially with intent=identifier.",
+          required: false,
+        },
+        file_glob: {
+          type: "string",
+          description: "Optional glob to narrow the search; `!glob` excludes instead",
+          required: false,
+        },
+        rank_query: {
+          type: "string",
+          description:
+            "Optional semantic phrase for reranking broad literal searches; the literal `query`/`pattern` is still the only text matched.",
+          required: false,
+        },
+        path: {
+          type: "string",
+          description:
+            "Optional directory (workspace-relative) to scope the search to; defaults to the whole project. `folder` is accepted as an alias.",
+          required: false,
+        },
+        intent: {
+          type: "string",
+          description:
+            "Optional dispatch: text (default — project grep) or identifier (O(1) inverted-index hits)",
+          required: false,
+        },
+        max_results: {
+          type: "number",
+          description: "Maximum hits for intent=identifier (default 80)",
+          required: false,
+        },
+        literal: {
+          type: "boolean",
+          description:
+            "Match `query` as a literal fixed string instead of a regex; set this when searching for a line of code with `(`, `)`, `.`, `[`, `*`, etc. (`fixed_strings` is an alias).",
+          required: false,
+        },
+        fixed_strings: {
+          type: "boolean",
+          description: "Alias for `literal: true`.",
+          required: false,
+        },
+        regex: {
+          type: "boolean",
+          description:
+            "Force strict regex matching of `query` (overrides a literal default). Invalid regex patterns return structured `invalid_regex` feedback instead of falling back to literal.",
+          required: false,
+        },
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  tools = tool_define(
+    tools,
+    "delete",
+    "Delete one workspace file. Use this for whole-file removals, stale test cleanup, and the delete half of a rename/move. Pass the project-relative `path` of the file to remove; for partial line deletion use `edit` with `action: \"delete_range\"` instead.",
+    {
+      compact: true,
+      namespace: "write",
+      executor: "harn",
+      handler: { args -> delete_handler(harness, args) },
+      parameters: {
+        path: {
+          type: "string",
+          description: "Project-relative path of the file to delete.",
+          required: true,
+        },
+      },
+      returns: {type: "string"},
+    },
+  )
+  // scan_workspace — Harn rule-engine scan surface with structured matches
+  // and report tables. Matching and table generation live in std/rules.
+  tools = tool_define(
+    tools,
+    "scan_workspace",
+    "Structural AST/code scan returning matches plus data tables. Use only for syntactic code patterns with `pattern` + `language` (e.g. `console.log($ARG)`). Not for bare identifiers, quoted strings, regex, or text lookup; for known files use `look`, and when Selected tools includes `search`, use `search({ query: \"...\" })` for literal text or identifiers.",
+    {
+      compact: true,
+      namespace: "read",
+      executor: "harn",
+      handler: { args -> typed_scan_workspace_handler(harness, args) },
+      parameters: {
+        pattern: {
+          type: "string",
+          description:
+            "Inline structural AST/code pattern such as `console.log($ARG)`. Requires `language`. Do not pass bare identifiers (`Tokenize`), quoted strings, regex (`\\.ok\\(`), or literal text.",
+          required: false,
+        },
+        language: {
+          type: "string",
+          description:
+            "Rule language for inline `pattern`, e.g. javascript, typescript, swift, harn, rust.",
+          required: false,
+        },
+        paths: {
+          type: "array",
+          items: {type: "string"},
+          description: "Workspace files or directories to scan. Defaults to the workspace root.",
+          required: false,
+        },
+        path: {
+          type: "string",
+          description: "Single-file or directory alias for `paths`.",
+          required: false,
+        },
+        max_files: {
+          type: "integer",
+          description: "Maximum files to scan (default 2000, max 10000).",
+          required: false,
+        },
+        max_matches: {
+          type: "integer",
+          description:
+            "Maximum match rows returned inline (default 200, max 1000). Data tables still carry totals.",
+          required: false,
+        },
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  // glob — bounded file discovery for models trained on common agent tool surfaces.
+  tools = tool_define(
+    tools,
+    "glob",
+    "Find workspace files by a glob-like path pattern (e.g. `Tests/**/Providers/*.swift`, `**/providers.toml`); use `search` for text inside files and `look` for a known file.",
+    {
+      compact: true,
+      namespace: "read",
+      executor: "harn",
+      handler: { args -> typed_glob_handler(harness, args) },
+      parameters: {
+        pattern: {
+          type: "string",
+          description:
+            "Workspace-relative glob-like file path pattern, for example `Tests/**/Providers/*.swift` or `**/package.json`.",
+          required: true,
+        },
+        folder: {
+          type: "string",
+          description: "Optional workspace-relative folder to search from.",
+          required: false,
+        },
+        limit: {
+          type: "number",
+          description: "Maximum matching files to return (default 80, max 500).",
+          required: false,
+        },
+        max_depth: {
+          type: "number",
+          description:
+            "Maximum directory levels below `folder` to descend; 0 searches only the folder itself.",
+          required: false,
+        },
+        max_results: {type: "number", description: "Alias for `limit`.", required: false},
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  // edit — Harn handler composing workspace.write_text / ast.* / index-edit
+  tools = define_edit_tool(harness, tools, options)
+  // run_codemod — dry-run-default Harn rule-engine codemod surface. Applying
+  // requires the preview_id from the current dry run.
+  tools = tool_define(
+    tools,
+    "run_codemod",
+    "Preview or apply a Harn rule-engine codemod. Dry-run is the default and returns per-file unified diffs, safety buckets, and a `preview_id`. To write, rerun with `dry_run: false` and the current `preview_id`; the handler recomputes the preview and refuses stale previews or changes above behavior-preserving safety.",
+    {
+      compact: true,
+      namespace: "write",
+      executor: "harn",
+      handler: { args -> typed_run_codemod_handler(harness, args) },
+      parameters: {
+        pattern: {
+          type: "string",
+          description:
+            "Inline structural pattern for a one-off codemod. Requires `language` and `fix`.",
+          required: false,
+        },
+        language: {
+          type: "string",
+          description:
+            "Rule language for inline `pattern`, e.g. javascript, typescript, swift, harn, rust.",
+          required: false,
+        },
+        fix: {type: "string", description: "Inline fix template for `pattern`.", required: false},
+        safety: {
+          type: "string",
+          description:
+            "Safety class for inline codemods, and REQUIRED whenever you pass `pattern` + `fix`. Only `format-only` and `behavior-preserving` can be applied; omitting this defaults the rule to `scope-local`, which is above that ceiling, so the rewrite would be computed and then refused. Use `behavior-preserving` for a mechanical rewrite that preserves semantics, `format-only` for whitespace.",
+          required: false,
+        },
+        rule_toml: {
+          type: "string",
+          description: "Full TOML codemod rule source with a top-level `fix`.",
+          required: false,
+        },
+        rule_path: {
+          type: "string",
+          description: "Workspace path to one TOML codemod rule.",
+          required: false,
+        },
+        rule_pack: {
+          type: "string",
+          description:
+            "Workspace path to a directory of TOML rules; non-codemod rules are skipped.",
+          required: false,
+        },
+        rule_id: {
+          type: "string",
+          description: "Rule id to resolve from .harn/rules, .burin/rules, rules, or rules/std.",
+          required: false,
+        },
+        paths: {
+          type: "array",
+          items: {type: "string"},
+          description: "Workspace files or directories to codemod. Defaults to the workspace root.",
+          required: false,
+        },
+        path: {
+          type: "string",
+          description: "Single-file or directory alias for `paths`.",
+          required: false,
+        },
+        dry_run: {
+          type: "boolean",
+          description:
+            "Default true. Set false only after reviewing the returned diffs and passing `preview_id`.",
+          required: false,
+        },
+        preview_id: {
+          type: "string",
+          description: "Preview id returned by a dry run. Required when `dry_run: false`.",
+          required: false,
+        },
+        max_files: {
+          type: "integer",
+          description: "Maximum files to scan (default 2000, max 10000).",
+          required: false,
+        },
+      },
+      policy: {
+        path_params: ["path", "paths"],
+        side_effect_level: "workspace_write",
+        mutation_classification: "workspace_write",
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  tools = define_rename_symbol_tool(tools, harness)
+  tools = define_precise_refactor_tools(tools, harness)
+  tools = tool_define(
+    tools,
+    "find_references",
+    "Find every place a code symbol (function, type/class, or module-level name) is REFERENCED across the whole repository, in ONE read-only call. Strongly prefer this over a series of `search` calls when you are about to change, move, or delete a symbol and need to find each use first: when you know the exact symbol position, pass `path` + 1-based `line`/`col` to prefer live LSP semantic references; otherwise it falls back to the typed code graph — call sites come back as exact `path:line` locations and cross-file references as the set of files that use the name — so you can drive a precise, grounded multi-site edit. It also reports where the symbol is DEFINED in fallback mode, so an unknown name is reported as not-found rather than silently empty. This tool only READS — it never edits; follow it with `edit` (or `rename_symbol` for a pure rename) to make the changes.",
+    {
+      compact: true,
+      namespace: "read",
+      executor: "harn",
+      handler: { args -> typed_find_references_handler(harness, args, harness.tools) },
+      parameters: {
+        symbol: {
+          type: "string",
+          description: "The function, type, or module-level name to find references for.",
+          required: true,
+        },
+        path: {
+          type: "string",
+          description:
+            "Optional workspace-relative file containing the symbol. Provide with `line` and `col` to prefer LSP semantic references.",
+          required: false,
+        },
+        line: {
+          type: "integer",
+          description:
+            "Optional 1-based line of the symbol location. Requires `path` and `col` for the LSP path.",
+          required: false,
+        },
+        col: {
+          type: "integer",
+          description:
+            "Optional 1-based column/character of the symbol location. Requires `path` and `line` for the LSP path.",
+          required: false,
+        },
+      },
+      policy: {
+        path_params: ["path"],
+        side_effect_level: "read_only",
+        mutation_classification: "read_only",
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  // run — thin Burin name over Harn command-runner v2 with policy-profile blocking.
+  const dispatch = run_dispatch_setup(harness)
+  tools = tool_define(
+    tools,
+    "run",
+    run_tool_description(harness.fs),
+    {
+      namespace: "execute",
+      executor: "harn",
+      prepare: { args -> prepare_run(harness, args, dispatch, options) },
+      handler: { args -> handler_run(harness, args, options, dispatch) },
+      parameters: dispatch.parameters,
+      policy: run_runtime_policy(),
+      returns: RUN_TOOL_OUTPUT_SCHEMA,
+    },
+  )
+  tools = tool_define(
+    tools,
+    "verify",
+    verify_tool_description(),
+    {
+      compact: true,
+      namespace: "execute",
+      executor: "harn",
+      handler: { args -> handler_verify(harness, args, options?.verifier_authority) },
+      prepare: { args -> prepare_verify(harness, args, dispatch) },
+      parameters: {
+        reason: {
+          type: "string",
+          description: "Optional short reason for command-policy audit context.",
+          required: false,
+        },
+      },
+      policy: run_runtime_policy(),
+      returns: RUN_TOOL_OUTPUT_SCHEMA,
+    },
+  )
+  tools = define_command_output_tool(tools, harness.tools)
+  tools = tool_define(
+    tools,
+    "poll_command",
+    "Check a background command handle returned by `run({ background: true })` without blocking. If the command is still running, returns the handle status plus a bounded live-output preview when output exists; if it completed, returns the same formatted command result and output artifact path as `run`.",
+    {
+      compact: true,
+      namespace: "execute",
+      executor: "harn",
+      handler: { args -> typed_poll_command_handler(harness, args) },
+      parameters: {
+        handle_id: {
+          type: "string",
+          description: "Handle returned by `run({ background: true })`.",
+          required: true,
+        },
+      },
+      policy: background_handle_runtime_policy(),
+      returns: RUN_TOOL_OUTPUT_SCHEMA,
+    },
+  )
+  tools = tool_define(
+    tools,
+    "wait_command",
+    "Wait for a background command handle returned by `run({ background: true })`. Use this once you need the build/test result; it returns the same formatted command result and output artifact path as `run`.",
+    {
+      namespace: "execute",
+      executor: "harn",
+      handler: { args -> typed_wait_command_handler(harness, args) },
+      parameters: {
+        handle_id: {
+          type: "string",
+          description: "Handle returned by `run({ background: true })`.",
+          required: true,
+        },
+        timeout_ms: {
+          type: "number",
+          description: "Maximum time to wait in milliseconds. Defaults to 60000.",
+          required: false,
+        },
+      },
+      policy: background_handle_runtime_policy(),
+      returns: RUN_TOOL_OUTPUT_SCHEMA,
+    },
+  )
+  tools = tool_define(
+    tools,
+    "kill_command",
+    "Cancel a background command handle returned by `run({ background: true })` when it is no longer useful.",
+    {
+      namespace: "execute",
+      executor: "harn",
+      handler: { args -> typed_kill_command_handler(harness, args) },
+      parameters: {
+        handle_id: {
+          type: "string",
+          description: "Handle returned by `run({ background: true })`.",
+          required: true,
+        },
+        wait_result_ms: {
+          type: "number",
+          description:
+            "Optional milliseconds to wait for a final killed-result payload. Defaults to 1000.",
+          required: false,
+        },
+      },
+      policy: background_handle_runtime_policy(),
+      returns: KILL_COMMAND_OUTPUT_SCHEMA,
+    },
+  )
+  // git — Burin-owned write counterpart to harn's read-only git_inspect. Builds
+  // structured git commands and dispatches them through the same command-runner
+  // v2 safety floor as `run`; mutating operations (add/commit/push/branch
+  // create/checkout/open_pr) are gated behind the command-policy approval hook.
+  tools = tool_define(
+    tools,
+    "git",
+    "Write git tool: commit/branch/push, worktrees, PRs/issues (the write counterpart to read-only git inspection). `operation`: status, diff (`staged?`/`paths?`), log (`max_count?`), branch (list or create with `name`), add (`paths`), commit (`message`, `all?`), checkout (`name`, `create?`), push (`remote?`/`branch?`/`set_upstream?`), open_pr (`title`, `body?`/`base?`/`draft?`/`forge?`), worktree_add (`path`, `branch?`/`base_ref?`), worktree_list, worktree_remove (`path`, `force?`), pr_view (`number?`), pr_checks (`number?`), pr_merge (`method`, `number?`/`auto?`), issue_view (`number`), issue_create (`title`, `body?`/`labels?`). Read-only operations run freely; mutating ones require approval and never bypass command safety. Forge verbs default to GitHub (`gh`); pass `forge: \"gitlab\"` for glab. Use `run` only for git verification this tool does not cover.",
+    {
+      namespace: "execute",
+      executor: "harn",
+      handler: { args -> typed_git_handler(harness, args) },
+      input_schema: GIT_TOOL_INPUT_SCHEMA,
+      policy: git_runtime_policy(),
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  const look_small_file_lines = to_int(options?.agent_context_profile?.look_small_file_lines) ?? 200
+  // look — Harn handler unifying symbol/outline lookup, raw line reads, LSP diagnostics, the change stream, the hot-files feed, and reverse-dependency queries behind a single path-centric tool.
+  tools = tool_define(
+    tools,
+    "look",
+    "Read/inspect workspace by path. `file` alone returns full numbered content for small files (≤${to_string(look_small_file_lines)} lines) or a symbol outline for larger ones; add `intent: \"read\"` + `offset`/`limit` for a raw line range, or `folder` for a directory listing. `query` searches the symbol index (scope with `file`/`folder`); prefer `search({ query })` when `search` is in Selected tools. Other `intent`s: `full_text` (one symbol's source; requires file+query), `search` (text matches; requires query), `diagnostics` (LSP errors for a file), `changes` (turn version log), `hot` (recently-edited files), `callers` (reverse-dependency edges — the impact-analysis query before a non-trivial refactor).",
+    {
+      compact: true,
+      namespace: "read",
+      executor: "harn",
+      handler: { args -> typed_look_handler(harness, args, options) },
+      parameters: {
+        query: {
+          type: "string",
+          description: "Symbol name or partial name to search for",
+          required: false,
+        },
+        file: {type: "string", description: "File path; `path` alias accepted.", required: false},
+        folder: {
+          type: "string",
+          description: "Directory to list or scope lookup.",
+          required: false,
+        },
+        intent: {
+          type: "string",
+          description:
+            "outline (default), search (text matches; query), read (raw lines), full_text (one symbol; file+query), diagnostics, changes, hot, callers.",
+          required: false,
+        },
+        offset: {
+          type: "number",
+          description: "1-based start line for intent=read",
+          required: false,
+        },
+        limit: {
+          type: "number",
+          description: "Line count for intent=read, or record cap for intent=changes/hot/callers",
+          required: false,
+        },
+        since: {type: "number", description: "Sequence number for intent=changes", required: false},
+        direction: {
+          type: "string",
+          description:
+            "For intent=callers: \"importers\" (default — reverse edges) or \"imports\" (forward)",
+          required: false,
+        },
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  // scaffold — Harn handler over template manifest + workspace write primitives, with `intent` dispatch for list/get/create.
+  tools = tool_define(
+    tools,
+    "scaffold",
+    "Deterministic template-driven file creation — prefer over edit create for a new file. Default/`create` writes the best matching template and returns a content snapshot + outline for follow-up grounded edits; `list` enumerates templates (optional `language`/`category`); `get` previews the best match for a `path`. If it fails 'File already exists', edit the file instead; if 'No matching template', use edit create. In same-package test files, do not redeclare helpers that already live in sibling test files.",
+    {
+      compact: true,
+      namespace: "write",
+      executor: "harn",
+      handler: { args -> handler_edit_result(template_scaffold_result(harness, args)) },
+      parameters: {
+        intent: {
+          type: "string",
+          description:
+            "Optional dispatch: create (default — create a file), list (enumerate templates), get (inspect best matching template)",
+          required: false,
+        },
+        path: {
+          type: "string",
+          description:
+            "Relative path to the file to create, or target path to resolve a template against for intent=get",
+          required: false,
+        },
+        source_path: {
+          type: "string",
+          description: "Related source file path when creating a test or resolving a template",
+          required: false,
+        },
+        language: {
+          type: "string",
+          description: "Optional language override or filter",
+          required: false,
+        },
+        category: {
+          type: "string",
+          description: "Optional category override or filter such as unit-test",
+          required: false,
+        },
+        id: {type: "string", description: "Exact template id for intent=get", required: false},
+        label: {type: "string", description: "Template label for intent=get", required: false},
+        name: {
+          type: "string",
+          description: "Optional symbol/class name placeholder override",
+          required: false,
+        },
+        test_name: {
+          type: "string",
+          description: "Optional test name placeholder override",
+          required: false,
+        },
+        body: {
+          type: "string",
+          description: "Optional scaffold body placeholder override",
+          required: false,
+        },
+        overwrite: {
+          type: "boolean",
+          description: "Set true only when intentionally replacing an existing file",
+          required: false,
+        },
+      },
+      returns: EDIT_TOOL_OUTPUT_SCHEMA,
+    },
+  )
+  // bundle — batch several read-only calls into one turn
+  tools = tool_define(
+    tools,
+    "bundle",
+    "Batch up to 20 read-only look/search/glob calls into one turn, collapsing multi-file exploration from many turns into one. `ops`: [{call_id, tool, args}]; returns a dict keyed by call_id.",
+    {
+      compact: true,
+      namespace: "read",
+      executor: "harn",
+      handler: { params -> bundle_handler(harness, params) },
+      parameters: {
+        ops: {
+          type: "list",
+          description: "List of {call_id, tool, args} operations",
+          required: true,
+        },
+      },
+      returns: {type: "string"},
+      guidance:
+        "When several independent reads are known up front, batch them into one turn — either as parallel tool calls or with one `bundle` call. Both are equivalent; `bundle` keeps a single fixed list in one transcript event.",
+    },
+  )
+  // code_bundle — governed Code Mode wrapper over Harn's composition
+  // executor. The snippet runs in a read-only sandbox with one wrapper
+  // per binding (`look`, `search`, `glob` for MVP); every child call is
+  // dispatched through the existing handlers and appears in transcripts
+  // as an ordinary read/search event. Use this when an exploration
+  // needs loops, conditionals, filtering, or joining over read data —
+  // when a fixed call list is enough, `bundle` stays cheaper.
+  tools = tool_define(
+    tools,
+    "code_bundle",
+    "Run a short read-only Harn snippet (NOT JS/Python) that composes look/search/glob through loops, conditionals, and data joins. `snippet` is the Harn body only (no entrypoint wrapper): bind with `let`, `return` a value, call bindings as `look({path})`/`search({query})`/`glob({pattern})`. Limits: 20 child calls, 30s, 64 KiB output; no imports, subprocesses, network, or writes. Prefer `bundle` for a fixed call list and a direct read tool for a single fact.",
+    {
+      compact: true,
+      defer_loading: true,
+      namespace: "read",
+      executor: "harn",
+      handler: { args -> code_bundle_handler(harness, args) },
+      parameters: {
+        snippet: {
+          type: "string",
+          description:
+            "Harn snippet body to execute. Bindings: `look({path, offset, limit, intent})`, `search({query, intent, file_glob})`, `glob({pattern, folder, limit})`. Use `let`, `for`, `if`, dict/list literals, and the pure helpers (`len`, `keys`, `values`, `json_parse`, `json_stringify`, `split`, `join`, …). No imports, subprocesses, network, or workspace writes.",
+          required: true,
+        },
+        max_operations: {
+          type: "integer",
+          description: "Optional ceiling on child binding calls (default 20).",
+          required: false,
+        },
+        max_output_bytes: {
+          type: "integer",
+          description:
+            "Optional cap on combined stdout + return-value size in bytes (default 65536).",
+          required: false,
+        },
+        timeout_ms: {
+          type: "integer",
+          description: "Optional execution timeout in milliseconds (default 30000).",
+          required: false,
+        },
+      },
+      returns: {type: "string"},
+      guidance: harness.fs.render_prompt("prompts/surface/code-bundle-guidance.harn.prompt", {}),
+    },
+  )
+  tools = define_question_tool(tools)
+  tools = define_session_input_tools(pick(harness, ["net", "secrets"]), tools)
+  tools = define_settings_tools(tools)
+  tools = define_folder_tools(tools)
+  tools = tool_define(
+    tools,
+    "dashboard_get_state",
+    "Inspect Burin Home dashboard state for the current project. Returns the dashboard document and load diagnostics without mutating Home.",
+    {
+      compact: true,
+      defer_loading: true,
+      namespace: "home",
+      executor: "host_bridge",
+      host_capability: "dashboard.get_state",
+      parameters: {},
+      returns: {type: "object"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "dashboard_patch_state",
+    "Apply one audited Burin Home event payload. Use this only for structured dashboard patches such as upsert_section, upsert_card, reorder_sections, or reorder_cards. Destructive payloads (replace_document, remove_section, remove_card) require host approval before passing destructive_approved=true.",
+    {
+      compact: true,
+      defer_loading: true,
+      namespace: "home",
+      executor: "host_bridge",
+      host_capability: "dashboard.patch_state",
+      parameters: {
+        payload: {
+          type: "object",
+          description: "DashboardEventPayload object with a kind field.",
+          required: true,
+        },
+        destructive_approved: {
+          type: "boolean",
+          description: "Set true only after explicit approval for replace/remove payloads.",
+          required: false,
+        },
+      },
+      policy: dashboard_mutation_policy(),
+      returns: {type: "object"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "dashboard_create_task",
+    "Create a task card in Burin Home. Use this for task cards the user should see in Home; do not write dashboard JSON manually.",
+    {
+      compact: true,
+      defer_loading: true,
+      namespace: "home",
+      executor: "host_bridge",
+      host_capability: "dashboard.create_task",
+      parameters: {
+        title: {type: "string", description: "Task title.", required: true},
+        summary: {type: "string", description: "Optional task summary.", required: false},
+        status: {
+          type: "string",
+          description: "todo | in_progress | blocked | done | canceled. Default: todo.",
+          required: false,
+        },
+        priority: {
+          type: "string",
+          description: "low | normal | high | urgent. Default: normal.",
+          required: false,
+        },
+        due_at: {type: "string", description: "Optional ISO-8601 due date/time.", required: false},
+        workflow_id: {
+          type: "string",
+          description: "Optional workflow id to associate with the task.",
+          required: false,
+        },
+        run_ids: {
+          type: "array",
+          items: {type: "string"},
+          description: "Optional Harn run ids.",
+          required: false,
+        },
+        github_refs: {
+          type: "array",
+          items: {type: "object"},
+          description: "Optional GitHub refs.",
+          required: false,
+        },
+        slack_refs: {
+          type: "array",
+          items: {type: "object"},
+          description: "Optional Slack refs.",
+          required: false,
+        },
+        widget_refs: {
+          type: "array",
+          items: {type: "object"},
+          description: "Optional widget refs.",
+          required: false,
+        },
+        issue_url: {type: "string", description: "Optional GitHub issue URL.", required: false},
+        pull_request_url: {
+          type: "string",
+          description: "Optional pull request URL.",
+          required: false,
+        },
+      },
+      policy: dashboard_mutation_policy(),
+      returns: {type: "object"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "dashboard_update_task",
+    "Update a Burin Home task card by id. Omitted fields are left unchanged.",
+    {
+      compact: true,
+      defer_loading: true,
+      namespace: "home",
+      executor: "host_bridge",
+      host_capability: "dashboard.update_task",
+      parameters: {
+        card_id: {type: "string", description: "Dashboard task card id.", required: true},
+        title: {type: "string", description: "New task title.", required: false},
+        summary: {type: "string", description: "New task summary.", required: false},
+        status: {
+          type: "string",
+          description: "todo | in_progress | blocked | done | canceled.",
+          required: false,
+        },
+        priority: {type: "string", description: "low | normal | high | urgent.", required: false},
+        due_at: {type: "string", description: "ISO-8601 due date/time.", required: false},
+        canvas_document_id: {
+          type: "string",
+          description: "Canvas document id to link.",
+          required: false,
+        },
+        workflow_id: {
+          type: "string",
+          description: "Workflow id to associate with the task.",
+          required: false,
+        },
+        run_ids: {
+          type: "array",
+          items: {type: "string"},
+          description: "Harn run ids.",
+          required: false,
+        },
+        github_refs: {
+          type: "array",
+          items: {type: "object"},
+          description: "GitHub refs.",
+          required: false,
+        },
+        slack_refs: {
+          type: "array",
+          items: {type: "object"},
+          description: "Slack refs.",
+          required: false,
+        },
+        widget_refs: {
+          type: "array",
+          items: {type: "object"},
+          description: "Widget refs.",
+          required: false,
+        },
+        issue_url: {type: "string", description: "GitHub issue URL.", required: false},
+        pull_request_url: {type: "string", description: "Pull request URL.", required: false},
+      },
+      policy: dashboard_mutation_policy(),
+      returns: {type: "object"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "dashboard_open_canvas",
+    "Create or link a portable canvas reference from a Burin Home task. BurinCore records the reference; the GUI decides whether to open a native canvas tab.",
+    {
+      compact: true,
+      defer_loading: true,
+      namespace: "home",
+      executor: "host_bridge",
+      host_capability: "dashboard.open_canvas",
+      parameters: {
+        card_id: {type: "string", description: "Existing task card id to link.", required: false},
+        canvas_document_id: {
+          type: "string",
+          description: "Canvas id to attach. Generated when omitted.",
+          required: false,
+        },
+        title: {
+          type: "string",
+          description: "Task title if a new task card is needed.",
+          required: false,
+        },
+        summary: {
+          type: "string",
+          description: "Task summary if a new task card is needed.",
+          required: false,
+        },
+      },
+      policy: dashboard_mutation_policy(),
+      returns: {type: "object"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "dashboard_attach_widget",
+    "Attach a generated widget manifest to a Burin Home task card. The host writes the manifest under .burin/home/widgets/<widget_id>/manifest.json and rejects unsafe widget ids.",
+    {
+      compact: true,
+      defer_loading: true,
+      namespace: "home",
+      executor: "host_bridge",
+      host_capability: "dashboard.attach_widget",
+      parameters: {
+        card_id: {type: "string", description: "Dashboard task card id.", required: true},
+        widget_id: {
+          type: "string",
+          description: "Safe widget id using letters, digits, underscore, or dash.",
+          required: true,
+        },
+        title: {
+          type: "string",
+          description: "Widget title shown on the Home card.",
+          required: true,
+        },
+        kind: {type: "string", description: "native | web | harn. Default: harn.", required: false},
+        manifest: {
+          type: "object",
+          description: "Widget manifest JSON object to persist.",
+          required: true,
+        },
+      },
+      policy: dashboard_mutation_policy(),
+      returns: {type: "object"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "dashboard_schedule_job",
+    "Record a delegated Harn job request in Burin Home. This does not run a scheduler inside Burin; it records the audited Home card for a job managed elsewhere.",
+    {
+      compact: true,
+      defer_loading: true,
+      namespace: "home",
+      executor: "host_bridge",
+      host_capability: "dashboard.schedule_job",
+      parameters: {
+        title: {type: "string", description: "Job card title.", required: true},
+        summary: {type: "string", description: "Optional job summary.", required: false},
+        status: {
+          type: "string",
+          description:
+            "queued | running | blocked | succeeded | failed | canceled | unknown. Default: queued.",
+          required: false,
+        },
+        job_id: {type: "string", description: "External scheduler job id.", required: false},
+        harn_run_id: {type: "string", description: "Harn run id.", required: false},
+        harn_workflow_id: {type: "string", description: "Harn workflow id.", required: false},
+      },
+      policy: dashboard_mutation_policy(),
+      returns: {type: "object"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "dashboard_write_bulletin",
+    "Propose a profile bulletin in Burin Home for review. This does not append to prompt context or USER_PROFILE.md directly.",
+    {
+      compact: true,
+      defer_loading: true,
+      namespace: "home",
+      executor: "host_bridge",
+      host_capability: "dashboard.write_bulletin",
+      parameters: {
+        bullet: {
+          type: "string",
+          description: "One proposed profile/preference bulletin.",
+          required: true,
+        },
+        title: {type: "string", description: "Optional bulletin card title.", required: false},
+        scope: {type: "string", description: "user | project. Default: project.", required: false},
+        scope_detail: {
+          type: "string",
+          description: "Optional human-readable scope qualifier.",
+          required: false,
+        },
+        confidence: {type: "string", description: "low | medium | high.", required: false},
+        review_after: {
+          type: "string",
+          description: "Optional ISO-8601 date/time when this should be reviewed.",
+          required: false,
+        },
+        expires_at: {
+          type: "string",
+          description: "Optional ISO-8601 date/time when this stops being reliable.",
+          required: false,
+        },
+        evidence: {
+          type: "list",
+          description: "Optional provenance entries with id, kind, label, url, and excerpt.",
+          required: false,
+        },
+        reviewed_records: {
+          type: "list",
+          description: "Optional reviewed record references already inspected by the agent.",
+          required: false,
+        },
+      },
+      policy: dashboard_mutation_policy(),
+      returns: {type: "object"},
+    },
+  )
+  // web_search — Harn wrapper over the host's configured web search backend.
+  // Defer-loaded so its schema only enters
+  // the context when the model calls tool_search and explicitly pulls
+  // web-search into the turn's vocabulary.
+  tools = tool_define(
+    tools,
+    "web_search",
+    "Search the web for external documentation or facts when local code is insufficient.",
+    {
+      compact: true,
+      defer_loading: true,
+      namespace: "web",
+      executor: "harn",
+      handler: { args -> typed_web_search_handler(harness, args) },
+      parameters: {query: {type: "string", description: "Search query", required: true}},
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  // web_fetch — Harn wrapper over host fetch/extraction plus LLM compression.
+  // Same defer-loading rationale as web_search; the overwhelming majority
+  // of turns never need it.
+  tools = tool_define(
+    tools,
+    "web_fetch",
+    "Fetch a specific URL and return a task-conditioned summary of the extracted page content.",
+    {
+      compact: true,
+      defer_loading: true,
+      namespace: "web",
+      executor: "harn",
+      handler: { args -> typed_web_fetch_handler(harness, args) },
+      parameters: {
+        url: {type: "string", description: "Absolute URL to fetch", required: true},
+        query: {
+          type: "string",
+          description:
+            "Optional task or question to condition the summary; defaults to the current user task.",
+          required: false,
+        },
+        raw: {
+          type: "boolean",
+          description: "Return extracted content without LLM summarization for debugging.",
+          required: false,
+        },
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  // emit_plan — plan-mode terminal tool. Surfaces a structured plan
+  // (schema-compatible with first_order_plan: mode/direction/targets/
+  // grounding/tasks/verification/unknowns/ready) to the host's plan-
+  // approval UI and ends the turn (`stop_after_successful_tools` is
+  // wired in `lib/runtime/agent-loop.harn`). The host_capability label
+  // (`agent.emit_plan`) is the canonical bridge identifier consumed by
+  // ACP `tool_call_update.executor` and `harn check`'s host-capability
+  // binding scan.
+  tools = tool_define(
+    tools,
+    "emit_plan",
+    "Emit the final structured plan and end the planning turn — the user reviews it in the plan-approval UI and either approves (next turn runs in agent mode with the full execute surface) or asks for changes. Pass `plan` as this JSON object (or a JSON-stringified version):\n  {\n    \"mode\": \"fast_execute\" | \"plan_then_execute\",\n    \"direction\": \"one sentence summarizing the approach\",\n    \"targets\": [\"workspace-relative/path.ext\", ...],\n    \"grounding\": [{\"path\": \"...\", \"role\": \"sibling_exemplar|convention_anchor|source_under_change\", \"why\": \"phrase\"}],\n    \"tasks\": [\"concrete step referencing real paths/symbols\", \"...\"],\n    \"verification\": [\"command or check\"],\n    \"unknowns\": [\"unresolved scope decisions, otherwise empty\"],\n    \"ready\": true | false\n  }\nIf you need an answer before you can plan, do NOT call this — ask in plain text (≤3 sentences, offer a default), end the turn, and continue from the reply.",
+    {
+      compact: true,
+      namespace: "interaction",
+      executor: "host_bridge",
+      host_capability: "agent.emit_plan",
+      parameters: {
+        plan: {
+          type: "object",
+          description:
+            "The plan as a JSON object matching the schema above. The host accepts either an object or a JSON-stringified version of it; structured object form is preferred when the provider supports it.",
+          required: true,
+        },
+      },
+      returns: {type: "string"},
+    },
+  )
+  // Review-mode interaction contract and receipt handler.
+  tools = define_review_tool(tools, harness)
+  // save_user_pref — propose a durable preference for human review. The
+  // host writes a pending Profile Bulletin; accepted bulletins enter
+  // prompt context through the memories layer.
+  tools = tool_define(
+    tools,
+    "save_user_pref",
+    "Propose a durable user preference from THIS conversation for the Profile Bulletins review queue (accepted bulletins enter future prompt context; pending do not). Call when the user explicitly states something to remember next time (branch policy, response shape, naming, framework, tone). `scope`: 'user' (any project), 'project' (this repo), or 'cwd' (default 'project'). Idempotent. Do not save <user_profile> facts already shown, derivable repo facts (paths, structure, code), or fix recipes.",
+    {
+      compact: true,
+      namespace: "interaction",
+      executor: "harn",
+      handler: { args -> save_user_pref_handler(harness, args) },
+      parameters: {
+        bullet: {
+          type: "string",
+          description:
+            "One-line preference, written as the user would describe it. Example: \"All services should default to JSON responses with a status field, e.g. {status: 'ok'}.\"",
+          required: true,
+        },
+        scope: {
+          type: "string",
+          description: "Where to save it: 'user', 'project', or 'cwd'. Default: 'project'.",
+          required: false,
+        },
+      },
+      returns: {type: "string"},
+    },
+  )
+  // subagent — nested read-only agent for research/planning delegation.
+  // Defer-loaded: only a small fraction of turns benefit from nested
+  // delegation, and the long description is expensive in the prompt.
+  tools = tool_define(
+    tools,
+    "subagent",
+    "Delegate one focused READ-ONLY research/planning subtask to a nested agent (surface: look/search/scan_workspace; no writes, runs, or nested subagents). Returns one concise summary. Use only to split a major task into a clearly-scoped investigation (e.g. how a subsystem works before editing, or planning a multi-file refactor); not for small inspections you can do in a call or two, and not as a substitute for writing code yourself.",
+    {
+      compact: true,
+      defer_loading: true,
+      namespace: "delegation",
+      executor: "harn",
+      handler: { args -> typed_subagent_handler(harness, args) },
+      parameters: {
+        category: {
+          type: "string",
+          description:
+            "One of: `research` (investigate unknown code or behavior), `plan` (design an approach for a complex change), `explore` (survey an unfamiliar area of the repo). Defaults to `research`.",
+          required: false,
+        },
+        task: {
+          type: "string",
+          description:
+            "Clear, focused task description for the subagent. Be specific about what you need answered or planned. Include concrete file paths, symbol names, or open questions. Avoid vague prompts like 'look around'.",
+          required: true,
+        },
+        expected_output: {
+          type: "string",
+          description:
+            "Optional: describe the shape of the answer you want back (e.g. 'a bulleted list of error types returned by Parse, with the exact line numbers where each is returned'). Weaker models return more useful answers when the shape is specified.",
+          required: false,
+        },
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  // dispatch — write-capable PARALLEL fanout. Unlike `subagent` (one
+  // blocking read-only investigation), `dispatch` hands a LIST of independent
+  // units of work to concurrent write-capable children that run at the same
+  // time, then joins them. Defer-loaded: only delegation-shaped turns benefit,
+  // and the schema is large. The assistant coordinates workers by design, so
+  // it gets the schema up front.
+  const assistant = host_workspace(host_pipeline_input(harness.env) ?? {}).assistant
+  tools = tool_define(
+    tools,
+    "dispatch",
+    "Hand INDEPENDENT units of work to PARALLEL write-capable subagents (surface: look/edit/delete/scaffold/run_codemod), then join and return a combined report. Describe the change ONCE in `shared_context`; give each child a short `task` plus the `targets` globs it owns — a child READs anywhere but WRITEs only its targets, so siblings never collide. Children do NOT build/test — after dispatch returns, YOU verify the batch and handle any reported blocker. Use for a bulk change that splits into ~3+ independent units and is not a single mechanical codemod; not for one file, sequentially-dependent work, or small changes. One layer only — children cannot call dispatch or subagent.",
+    {
+      compact: true,
+      defer_loading: !assistant,
+      namespace: "delegation",
+      executor: "harn",
+      handler: { args -> typed_dispatch_handler(harness, args) },
+      parameters: {
+        tasks: {
+          type: "array",
+          items: {type: "object"},
+          description:
+            "The units of work, one per child subagent. Each entry is { task: string (what this child must do), targets?: string[] (GLOB patterns for the file path(s) this child may write — scopes its edits and prevents collisions with siblings. The child can READ anywhere; it can only WRITE matching paths. For a rename/move, include a glob that covers BOTH the old and new path, e.g. \"src/users.*\" so the child can create the new file and delete the old one. Omit only when the child legitimately needs repo-wide write), name?: string (short label for progress/reporting), expected_output?: string (the shape of the report you want back) }. Keep entries INDEPENDENT — anything order-dependent must not be split across children.",
+          required: true,
+        },
+        shared_context: {
+          type: "string",
+          description:
+            "Context that applies to EVERY unit — describe the common migration/pattern, the reference file to imitate, and any conventions ONCE here instead of repeating them in every task. Name any reference/exemplar file by its CONCRETE repo-relative path: children read with `look` only and cannot search or glob, so a reference described only by symbol or convention is unreachable to them. Describe the PATTERN, not the file list: do NOT enumerate all the files here, or each child may try to do the whole batch. Each file's own specifics belong in that unit's `task`. Prepended to each child's prompt.",
+          required: false,
+        },
+        max_parallel: {
+          type: "integer",
+          description:
+            "Maximum children to run at once (default 8, clamped to 1..16). Children beyond this run in subsequent waves. Lower it if the provider rate-limits; raise it for many small independent units.",
+          required: false,
+        },
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  // computer — off-by-default computer-use tool. Screenshot + mouse/keyboard
+  // control that ALWAYS returns a fresh screenshot after each action, so the
+  // model can see the screen and act on pixel coordinates read off it. The
+  // CONTRACT is registered unconditionally (exactly like the background async
+  // tools poll_command/wait_command/kill_command); the `agent.computer_use`
+  // flag gates EXPOSURE via `with_computer_tools` in the name-list/ceiling,
+  // which is evaluated at prompt time. Gating the contract itself read the flag
+  // during surface build — too early / wrong scope — and silently dropped the
+  // tool, so the ceiling advertised it while dispatch 404'd it (tool_ceiling).
+  tools = tool_define(
+    tools,
+    "computer",
+    "Control the computer: take a screenshot and drive the mouse/keyboard. EVERY call returns a fresh screenshot of the screen AFTER the action runs, so start by calling `action: \"screenshot\"` to see the screen, then read pixel coordinates off that screenshot and click/type/scroll at them. All `x`/`y` (and `from_x`/`from_y`/`to_x`/`to_y`) coordinates are in SCREENSHOT pixels — use the exact coordinates you see in the latest screenshot; the backend maps them to native pixels. Actions (`action`, required): `screenshot` (capture only); `mouse_move` (x, y); `click` (x, y, button `left`|`right`|`middle` default left, count default 1, modifiers); `mouse_down`/`mouse_up` (button, x, y); `drag` (button, from_x, from_y, to_x, to_y, modifiers); `scroll` (x, y, direction `up`|`down`|`left`|`right`, amount, modifiers); `type` (text); `key` (keys, e.g. \"ctrl+s\" or \"Return\"); `hold_key` (keys, duration_ms); `wait` (duration_ms). Take a fresh screenshot and re-read coordinates before each click — the screen changes as you act.",
+    {
+      namespace: "execute",
+      executor: "harn",
+      handler: { args -> computer_tool_envelope(agent_computer(harness.computer, args)) },
+      parameters: {
+        action: {
+          type: "string",
+          description:
+            "Which computer action to run: screenshot, mouse_move, click, mouse_down, mouse_up, drag, scroll, type, key, hold_key, wait.",
+          required: true,
+        },
+        x: {type: "number", description: "Target X in screenshot pixels.", required: false},
+        y: {type: "number", description: "Target Y in screenshot pixels.", required: false},
+        button: {
+          type: "string",
+          description: "Mouse button: left (default), right, or middle.",
+          required: false,
+        },
+        count: {
+          type: "number",
+          description: "Click count (default 1; use 2 for double-click).",
+          required: false,
+        },
+        modifiers: {
+          type: "array",
+          description:
+            "Modifier keys held during the action (e.g. [\"cmd\"], [\"ctrl\", \"shift\"]).",
+          required: false,
+        },
+        from_x: {
+          type: "number",
+          description: "Drag start X in screenshot pixels.",
+          required: false,
+        },
+        from_y: {
+          type: "number",
+          description: "Drag start Y in screenshot pixels.",
+          required: false,
+        },
+        to_x: {type: "number", description: "Drag end X in screenshot pixels.", required: false},
+        to_y: {type: "number", description: "Drag end Y in screenshot pixels.", required: false},
+        direction: {
+          type: "string",
+          description: "Scroll direction: up, down, left, or right.",
+          required: false,
+        },
+        amount: {
+          type: "number",
+          description: "Scroll amount in wheel steps (default 3).",
+          required: false,
+        },
+        text: {
+          type: "string",
+          description: "Text to type for `action: \"type\"`.",
+          required: false,
+        },
+        keys: {
+          type: "string",
+          description:
+            "Key or chord for `key`/`hold_key`, e.g. \"ctrl+s\", \"Return\", \"Escape\".",
+          required: false,
+        },
+        duration_ms: {
+          type: "number",
+          description: "Duration in milliseconds for `hold_key` and `wait`.",
+          required: false,
+        },
+      },
+      // Structured return: the handler returns `{ok, text, screenshot:{ScreenImage}}`.
+      // A `string` return type coerces that dict to its display string, which
+      // stringifies the screenshot (the model then never receives it as an image
+      // and the base64 bloats the transcript). `object` preserves the dict so the
+      // screenshot rides back to the model as an image content block.
+      returns: {type: "object"},
+    },
+  )
+  tools = define_assistant_tools(tools, harness, host_pipeline_input(harness.env) ?? {})
+  return bind_tool_pipeline_input(tools, host_pipeline_input(harness.env))
+}
+
+/** Render a schema from the same profile-bound contract as the active tool. */
+pub fn tool_schema_handler_with_options(
+  harness: Harness,
+  args: dict,
+  options: dict = {},
+  extend: ToolRegistryExtension? = nil,
+) -> string {
+  const name = args?.name ?? ""
+  guard name else {
+    return "Error: missing required parameter: name"
+  }
+  // Schema inspection constructs descriptions, never live credential bindings.
+  const all = tool_contracts(harness, options + {bind_service_credentials: false}, extend)
+  return render_tool_schema(name, all.tools ?? [])
+}
+
+pub fn select_tools(
+  harness: Harness,
+  names: ToolNameList,
+  options: dict = {},
+  extend: ToolRegistryExtension? = nil,
+) -> ToolRegistry {
+  return tool_select(tool_contracts(harness, options + {admitted_tool_names: names}, extend), names)
+}
+
+/**
+ * Handle the save_user_pref tool by proposing the bullet to the host's
+ * Profile Bulletins review queue. Pending proposals stay out of prompt
+ * context until the user accepts them.
+ */
+pub fn save_user_pref_handler(harness: Harness, args: dict) -> string {
+  const bullet = (args?.bullet ?? "").trim()
+  guard bullet else {
+    return "Error: bullet was empty."
+  }
+  const raw_scope = (args?.scope ?? "project").trim().lower()
+  const scope = if ["user", "project", "cwd"].contains(raw_scope) {
+    raw_scope
+  } else {
+    "project"
+  }
+  return qmode_append_user_pref(harness, scope, bullet)
+}
+// tool-name-lint: ignore-end

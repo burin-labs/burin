@@ -1,0 +1,102 @@
+type Summary = {
+  result: string,
+  passedTests: int,
+  failedTests: int,
+  skippedTests: int,
+  totalTestCount: int,
+  runtimeWarnings: list<unknown>,
+}
+
+type Tree = {testNodes: list<unknown>}
+
+type Node = {nodeType: string, children?: list<unknown>, nodeIdentifier?: string, result?: string}
+
+type Case = {id: string, result: string}
+
+const UI_CASES = [
+  "DrawNavigationTests/testCompactNotebookNavigationReturnsToSelectedNotebook",
+  "DrawNavigationTests/testDrawingExpansionRetainsNoteAndOffersUsableTouchTargets",
+  "DrawNavigationTests/testRegularNotebookKeepsPrimaryActionsReachable",
+]
+
+const UNIT_CASES = [
+  "ConversationScopeTests/testConnectionSummaryCannotProjectStaleWorkAsCurrentConnectionState",
+  "NotebookPersistenceTests/testSamplePreviewLeavesExistingAuthoredInkAndNotesUntouched",
+]
+
+fn collect_cases(raw: unknown) -> list<Case> {
+  const node = schema_expect(raw, schema_of(Node))
+  if node.nodeType == "Test Case" {
+    const parts = replace(node.nodeIdentifier ?? "", "()", "").split("/")
+    if len(parts) < 2 {
+      throw "XCTest case is missing its suite/method identity"
+    }
+    return [
+      {
+        id: (parts[len(parts) - 2] ?? "") + "/" + (parts[len(parts) - 1] ?? ""),
+        result: node.result ?? "unreported",
+      },
+    ]
+  }
+  let cases: list<Case> = []
+  for child in node.children ?? [] {
+    cases = cases + collect_cases(child)
+  }
+  return cases
+}
+
+/** Verify execution and outcome, not merely a written result bundle. */
+pub fn qualification(raw_summary: unknown, raw_tree: unknown, include_units: bool) -> dict {
+  const summary = schema_expect(raw_summary, schema_of(Summary))
+  const tree = schema_expect(raw_tree, schema_of(Tree))
+  let cases: list<Case> = []
+  for node in tree.testNodes {
+    cases = cases + collect_cases(node)
+  }
+  const expected = UI_CASES + (include_units ? UNIT_CASES : [])
+  let pending: list<string> = []
+  let failed: list<string> = []
+  for id in expected {
+    const observed = cases.filter(fn(item) { return item.id == id })
+    if len(observed) == 0 {
+      pending.push(id)
+    } else if len(observed) != 1 || observed[0]?.result != "Passed" {
+      failed.push(id)
+    }
+  }
+  if summary.result != "Passed" || summary.failedTests != 0 || summary.skippedTests != 0
+    || summary.totalTestCount <= 0
+    || summary.passedTests != summary.totalTestCount {
+    failed.push("XCTest run summary")
+  }
+  if len(summary.runtimeWarnings) != 0 {
+    failed.push("XCTest runtime warnings")
+  }
+  return {
+    ok: len(pending) == 0 && len(failed) == 0,
+    expected: len(expected),
+    observed: len(expected) - len(pending),
+    pending: len(pending),
+    pendingNames: pending,
+    failingNames: failed,
+    passedTests: summary.passedTests,
+    skippedTests: summary.skippedTests,
+    totalTests: summary.totalTestCount,
+    runtimeWarningCount: len(summary.runtimeWarnings),
+  }
+}
+
+fn main(harness: Harness) {
+  if len(argv) != 3 || !["default", "dark-large"].contains(argv[0]) {
+    throw "usage: check-companion-ui-results.harn -- <default|dark-large> <summary.json> <tests.json>"
+  }
+  const result = qualification(
+    json_parse(harness.fs.read_text(argv[1])),
+    json_parse(harness.fs.read_text(argv[2])),
+    argv[0] == "default",
+  )
+  harness.stdio.println(json_stringify(result))
+  if !result.ok {
+    harness.runtime.exit(1)
+  }
+}

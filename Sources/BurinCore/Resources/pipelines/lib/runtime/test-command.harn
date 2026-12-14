@@ -1,0 +1,1001 @@
+// lib/runtime/test-command.harn
+//
+// Harn-owned selection and scoping of verification commands.
+import { derived_test_filter_template } from "../host/project-facts"
+import { makefile_check_targets } from "../host/repo-checks"
+import { command_has_shell_chaining } from "../host/shell-command-shape"
+import { host_project_root } from "../host/workspace"
+import { assertion_apis_for_line, command_mentions_alias, lookup_framework } from "../lang/catalog"
+import { language_profile_for_id, resolve_catalog_command } from "../lang/runtime"
+import { shell_quote_arg } from "../lang/shell"
+import {
+  profile_declaring_test_file_runner,
+  test_file_command_for_path,
+} from "../lang/test-file-command"
+import {
+  ProjectCheck,
+  ProjectVerifySet,
+  project_check,
+  project_check_candidates,
+  project_check_candidates_for,
+} from "../project/checks"
+import { test_runner_availability_for_commands } from "./test-runner-availability"
+
+/**
+ * Normalize test command keys so shell commands are always the key.
+ * How far a measured-absent runner is demoted below every present one.
+ *
+ * Larger than any score `scoped_command_score` can produce, so presence
+ * dominates scoping preference: a command that cannot execute is worth less
+ * than a broad one that can, whatever it names.
+ */
+const TEST_RUNNER_ABSENT_PENALTY: int = 1000
+
+pub fn normalized_test_commands(commands: dict) -> dict {
+  let normalized: dict = {}
+  for key in keys(commands ?? {}) {
+    const value = commands[key] ?? ""
+    if looks_like_shell_command(key) {
+      normalized[key] = value
+    } else if looks_like_shell_command(value) {
+      normalized[value] = key
+    }
+  }
+  return normalized
+}
+
+/** Select the highest-scoring test command from the normalized set. */
+pub fn preferred_test_command(commands: dict) -> string {
+  const normalized = normalized_test_commands(commands)
+  const command_list = keys(normalized).sorted()
+  guard len(command_list) > 0 else {
+    return ""
+  }
+  let best: string = command_list[0] ?? ""
+  let best_score: int = preference_score(best)
+  for command in command_list {
+    const score = preference_score(command)
+    if score > best_score {
+      best = command
+      best_score = score
+    }
+  }
+  return best
+}
+
+/** Score a test command by heuristic preference (higher is better). */
+pub fn preference_score(command: string) -> int {
+  const lower = (command ?? "").lower()
+  let score: int = 0
+  if lower.contains("integration") || lower.contains("e2e") {
+    score = score - 100
+  }
+  if lower.starts_with("uv run ") {
+    score = score + 30
+  }
+  if command_has_shell_chaining(command) {
+    score = score - 10
+  }
+  if lower.contains(" test ") || lower.ends_with(" test") || lower.starts_with("test ") {
+    score = score + 5
+  }
+  if lower.contains("./") || lower.contains("/") || lower.contains("*") {
+    score = score + 2
+  }
+  score = score - len(lower.split(" "))
+  return score
+}
+
+/** Returns true when a command is a wrapper/alias rather than a direct runner. */
+pub fn is_indirect_test_command(command: string) -> bool {
+  const lower = (command ?? "").trim().lower()
+  guard lower else {
+    return false
+  }
+  return lower.starts_with("make ")
+    || lower.starts_with("just ")
+    || lower.starts_with("task ")
+    || lower == "npm test"
+    || lower.starts_with("npm test ")
+    || lower == "pnpm test"
+    || lower.starts_with("pnpm test ")
+    || lower == "yarn test"
+    || lower.starts_with("yarn test ")
+    || lower == "bun test"
+    || lower.starts_with("bun test ")
+}
+
+/** Check whether a candidate string looks like a shell command. */
+pub fn looks_like_shell_command(candidate: string) -> bool {
+  const trimmed = (candidate ?? "").trim()
+  guard trimmed else {
+    return false
+  }
+  if trimmed.starts_with("./") || trimmed.starts_with("cd ") {
+    return true
+  }
+  if trimmed.contains(" ") || trimmed.contains("/") {
+    return true
+  }
+  return false
+}
+
+/**
+ * Load the language profile for a test file path: the file's own language,
+ * never a project-wide primary one.
+ */
+pub fn profile_for_test_path(harness: Harness, target_path: string = "") -> dict {
+  const requested_language = target_path ? extname(target_path).replace(".", "") : ""
+  if requested_language {
+    let profile = language_profile_for_id(harness, requested_language) ?? {}
+    if len(keys(profile)) == 0 {
+      profile = profile_declaring_test_file_runner(harness, requested_language)
+    }
+    return profile_with_detected_filter_template(profile, derived_test_filter_template(harness))
+  }
+  return profile_with_detected_filter_template({}, derived_test_filter_template(harness))
+}
+
+/** Prefer scanner-detected project filtering over static language defaults. */
+pub fn profile_with_detected_filter_template(profile: dict, detected_template: string) -> dict {
+  guard detected_template else {
+    return profile ?? {}
+  }
+  // Mark the template as project-derived. The language guard below only
+  // refuses templates the LANGUAGE supplied; a template the project scanner
+  // found belongs to this project's own runner by construction.
+  return (profile ?? {})
+    + {
+      test_filter_template: detected_template,
+      testFilterTemplate: detected_template,
+      test_filter_detected: true,
+      testFilterDetected: true,
+    }
+}
+
+/** Strip a path prefix and a leading `./` so `./gradlew` compares as `gradlew`. */
+fn command_token_stem(token: string) -> string {
+  const trimmed = to_string(token ?? "").trim()
+  guard trimmed else {
+    return ""
+  }
+  const parts = trimmed.split("/")
+  return parts[len(parts) - 1] ?? ""
+}
+
+/**
+ * The runner names a language profile spells its OWN test commands with: both
+ * the framework key (`pytest`, `vitest`, `ctest`) and the executable the command
+ * starts with (`python`, `npx`, `swift`). Compound and wrapper commands are
+ * skipped because they name a build system rather than a language runner.
+ */
+pub fn profile_runner_tokens(profile: dict) -> list {
+  const commands = normalized_test_commands(
+    (profile ?? {})?.test_commands ?? (profile ?? {})?.testCommands ?? {},
+  )
+  let tokens = []
+  for command in keys(commands) {
+    const name = to_string(commands[command] ?? "").trim()
+    if command_has_shell_chaining(command) || is_indirect_test_command(command) {
+      continue
+    }
+    const head = command_token_stem(command.split(" ")[0] ?? "")
+    for candidate in [name, head] {
+      if candidate && !tokens.contains(candidate) {
+        tokens = tokens + [candidate]
+      }
+    }
+  }
+  return tokens
+}
+
+/**
+ * Why `command` must not take `profile`'s filter template, or "" when it may.
+ *
+ * The profile is resolved from the TARGET PATH's extension while the base
+ * command comes from the project, so the two can name different languages.
+ * Composing them produced `swift test tests/test_foo.py` (#7865): the whole
+ * Swift suite runs, the Python path is an argument it ignores, and the result
+ * is reported as scoped to the change. Returning a reason here leaves the base
+ * command unscoped and gives the caller something to say about why.
+ *
+ * A project-scanned template or an indirect project command does not establish
+ * a language mismatch. Filter argument compatibility is checked separately.
+ */
+pub fn test_command_language_mismatch(
+  command: string,
+  target_path: string,
+  profile: dict,
+) -> string {
+  const base = to_string(command ?? "").trim()
+  guard base && target_path else {
+    return ""
+  }
+  const resolved_profile = profile ?? {}
+  if resolved_profile?.test_filter_detected || resolved_profile?.testFilterDetected {
+    return ""
+  }
+  if command_has_shell_chaining(base) || is_indirect_test_command(base) {
+    return ""
+  }
+  const tokens = profile_runner_tokens(resolved_profile)
+  guard len(tokens) > 0 else {
+    return ""
+  }
+  for raw_token in base.split(" ") {
+    const stem = command_token_stem(raw_token)
+    guard stem else {
+      continue
+    }
+    for token in tokens {
+      if stem == token || (len(token) >= 3 && stem.starts_with(token)) {
+        return ""
+      }
+    }
+  }
+  const label = to_string(resolved_profile?.name ?? resolved_profile?.id ?? "the target")
+  return "the resolved runner is not a ${label} test runner, so its file filter was not applied"
+}
+
+/**
+ * Check a selected verifier against the target's own language, without a project filter override.
+ */
+pub fn test_command_matches_target_language(
+  harness: Harness,
+  command: string,
+  target_path: string,
+) -> bool {
+  const extension = extname(target_path).replace(".", "")
+  const profile = language_profile_for_id(harness, extension)
+  return !test_command_language_mismatch(command, target_path, profile)
+}
+
+/** Strip test suffixes and prefixes from a file name using the language profile. */
+pub fn strip_test_suffix(file_name: string, profile: dict) -> string {
+  const name = file_name ?? ""
+  const patterns = (profile?.test_file_patterns ?? []).sorted()
+  for pattern in patterns {
+    if name.ends_with(pattern) {
+      const stripped = name[0:len(name) - len(pattern)]
+      return basename(stripped).replace(extname(stripped), "")
+    }
+    if name.starts_with(pattern) {
+      const stripped = name[len(pattern):]
+      return basename(stripped).replace(extname(stripped), "")
+    }
+  }
+  return basename(name).replace(extname(name), "")
+}
+
+/** Check whether a target path looks like a test file based on the language profile. */
+pub fn target_is_test_file(target_path: string, profile: dict) -> bool {
+  guard target_path else {
+    return false
+  }
+  const file_name = basename(target_path)
+  const patterns = profile?.test_file_patterns ?? []
+  for pattern in patterns {
+    guard pattern else {
+      continue
+    }
+    if file_name.starts_with(pattern) || file_name.ends_with(pattern) {
+      return true
+    }
+  }
+  const dir = dirname(target_path) ?? ""
+  for test_dir in profile?.test_directory_names ?? ["tests", "test"] {
+    guard test_dir else {
+      continue
+    }
+    if dir == test_dir || dir.starts_with("${test_dir}/") || dir.contains("/${test_dir}/")
+      || dir.ends_with("/${test_dir}") {
+      return true
+    }
+  }
+  return false
+}
+
+/** Scope a test command to a specific file using the language profile filter template. */
+pub fn scope_test_command_with_profile(
+  command: string,
+  target_path: string,
+  profile: dict,
+) -> string {
+  guard command && target_path else {
+    return command
+  }
+  if profile?.test_filter_disabled {
+    return command
+  }
+  const template = profile?.test_filter_template ?? ""
+  guard template else {
+    return command
+  }
+  // Only expand the filter template when the target is itself a test file.
+  // Pointing test runners at a src/ file (e.g. `pytest src/foo.py`) collects
+  // zero items and makes verification useless; fall back to the unscoped
+  // command so the project's default suite runs.
+  if !target_is_test_file(target_path, profile) {
+    return command
+  }
+  // A wrapper can check this language without accepting its runner's flags.
+  if is_indirect_test_command(command)
+    && !(profile?.test_filter_detected || profile?.testFilterDetected) {
+    return command
+  }
+  // The template belongs to the target path's language; the base command may
+  // belong to another. Composing across languages is never a scoped command.
+  if test_command_language_mismatch(command, target_path, profile) {
+    return command
+  }
+  const file_name = basename(target_path)
+  const test_name = strip_test_suffix(file_name, profile)
+  const test_class = file_name.replace(extname(file_name), "")
+  const dir = dirname(target_path) ?? "."
+  const expanded = template.replace("{file}", target_path).replace("{fileName}", file_name).replace(
+    "{testName}",
+    test_name,
+  )
+    .replace("{testClass}", test_class)
+    .replace("{dir}", dir)
+  if !expanded || command.contains(expanded) {
+    return command
+  }
+  // When the base command has a recursive wildcard and the filter is a
+  // more specific path of the same kind, replace instead of appending.
+  if command.contains("./...") && expanded.starts_with("./") && expanded.ends_with("/") {
+    return command.replace("./...", expanded)
+  }
+  return "${command} ${expanded}"
+}
+
+/**
+ * SwiftPM nests its OWN inner `sandbox-exec` to compile the package manifest and
+ * build/test. Under the outer eval seatbelt boundary, that nested sandbox can
+ * still abort the build BEFORE compiling any code
+ * when the host cannot grant it (`sandbox_apply: Operation not permitted`) — a
+ * correct solution fails identically to a broken one. SwiftPM is the only
+ * toolchain in the battery that nests sandbox-exec, and the eval is TRUSTED code,
+ * so the inner sandbox buys nothing. Make `--disable-sandbox` INTRINSIC to every
+ * swift build/test/run/package command the catalog templates, so the in-loop
+ * `run(swift test)`, the eval `auto` verify, AND the IDE all carry it without a
+ * PATH shim. This is the catalog-profile owner that lets the eval-shims/swift
+ * shim be deleted in a later phase.
+ *
+ * The cache flags give item-E warm/in-loop cache PARITY by construction: both the
+ * warm-build and the grade/in-loop test command run in the project cwd, so the
+ * project-relative `--cache-path`/`--manifest-cache` resolve to the SAME dirs —
+ * the in-loop semantic tier (and verify) hit the cache the warm-build primed
+ * instead of cold-compiling under a warm banner.
+ */
+pub fn swift_intrinsic_args() -> list {
+  return ["--disable-sandbox", "--manifest-cache", "local", "--cache-path", ".build/burin-cache"]
+}
+
+/**
+ * Append the intrinsic swift args (see `swift_intrinsic_args`) to a swift
+ * build/test/run/package command, idempotently. Non-swift commands and commands
+ * that already carry `--disable-sandbox` are returned unchanged so the augment is
+ * safe to apply at every templating seam.
+ */
+pub fn augment_swift_command(command: string) -> string {
+  const trimmed = (command ?? "").trim()
+  guard trimmed else {
+    return command ?? ""
+  }
+  // Only a direct `swift build|test|run|package` invocation nests the inner
+  // sandbox; leave compound/wrapped commands (make/just/scripted) verbatim so we
+  // never inject flags a wrapper would reject.
+  const is_swift_subcommand = trimmed.starts_with("swift build")
+    || trimmed.starts_with("swift test")
+    || trimmed.starts_with("swift run")
+    || trimmed.starts_with("swift package")
+  guard is_swift_subcommand else {
+    return command ?? ""
+  }
+  if trimmed.contains("--disable-sandbox") {
+    return command ?? ""
+  }
+  return (command ?? "").trim() + " " + join(swift_intrinsic_args(), " ")
+}
+
+/** Deduplicate a command list while preserving order. */
+pub fn dedupe_test_commands(commands: list) -> list {
+  let unique = []
+  for command in commands ?? [] {
+    if command && !unique.contains(command) {
+      unique = unique + [command]
+    }
+  }
+  return unique
+}
+
+/** Render one resolved check for the command runner without losing its folder. */
+pub fn project_check_execution_command(harness: Harness, check: ProjectCheck) -> string {
+  return if check.cwd {
+    "cd ${shell_quote_arg(harness.system, path_join(host_project_root(harness), check.cwd))} && ${check.command}"
+  } else {
+    check.command
+  }
+}
+
+/**
+ * One command that runs every member of a check set in order and fails at the
+ * first red one. A member stated for another folder runs there in a subshell,
+ * so the next member still runs where it is stated.
+ */
+pub fn project_verify_set_execution_command(harness: Harness, set: ProjectVerifySet) -> string {
+  return join(
+    set.members.map(
+      { item -> item.cwd ? "(${project_check_execution_command(harness, item)})" : item.command },
+    )
+      .to_list(),
+    " && ",
+  )
+}
+
+/**
+ * The candidate base commands for a target path: the runner the changed file
+ * itself declares, then the check the project states for verification. A
+ * strong manifest's default recipe
+ * counts only when `allow_manifest_fallback` admits it; nothing else is
+ * guessed.
+ */
+pub fn candidate_test_commands(
+  harness: Harness,
+  command: string,
+  target_path: string = "",
+  allow_manifest_fallback: bool = true,
+) -> list {
+  if command {
+    // A supplied verifier has authority over project discovery. In particular,
+    // a missing runner must be reported as unavailable, not silently replaced
+    // with an unrelated installed runner from the target file's language.
+    return [command]
+  }
+  let candidates = []
+  // A command derived from the changed file itself, ahead of every
+  // project-level candidate: a project runner may be unable to execute the
+  // changed file and so cannot fail because of it (#7831).
+  const file_scoped = test_file_command_for_path(
+    harness.system,
+    profile_for_test_path(harness, target_path),
+    target_path,
+  )
+  if file_scoped {
+    candidates = candidates + [resolve_catalog_command(harness, file_scoped)]
+  }
+  // Only the project's chosen check competes: scoring every stated command
+  // would let a lower tier's direct runner outrank what the user stated.
+  const chosen = project_check(harness, "", "verify").check
+  if chosen != nil && (chosen.source != "catalog" || allow_manifest_fallback) {
+    const check = chosen ?? unreachable("checked above")
+    candidates = candidates + [project_check_execution_command(harness, check)]
+  }
+  return dedupe_test_commands(candidates)
+}
+
+/** Score a scoped test command for a specific target. */
+pub fn scoped_command_score(
+  base_command: string,
+  scoped_command: string,
+  target_path: string,
+) -> int {
+  let score = preference_score(base_command)
+  guard target_path else {
+    return score
+  }
+  if is_indirect_test_command(base_command) {
+    score = score - 40
+  } else {
+    score = score + 40
+  }
+  if scoped_command != base_command {
+    score = score + 20
+  }
+  const file_name = basename(target_path)
+  const dir = dirname(target_path) ?? ""
+  if file_name && scoped_command.contains(file_name) {
+    score = score + 20
+  }
+  if dir && (scoped_command.contains(dir) || scoped_command.contains("./${dir}/")) {
+    score = score + 15
+  }
+  return score
+}
+
+/**
+ * Whether `command` actually exercises `target_path`.
+ *
+ * A resolved command that names neither the file nor its directory is the
+ * project's broad runner, chosen because nothing narrower was determinable. The
+ * caller must be able to say that, because a broad suite passing is not
+ * evidence about the change, and a broad suite failing for its own reasons —
+ * a cold cache, an unrelated red test — reads as the change being wrong. Both
+ * happened in #7831.
+ */
+pub fn command_is_scoped_to_target(command: string, target_path: string) -> bool {
+  guard command && target_path else {
+    return false
+  }
+  const file_name = basename(target_path)
+  if file_name && command.contains(file_name) {
+    return true
+  }
+  const dir = dirname(target_path) ?? ""
+  return dir != "" && dir != "." && command.contains(dir)
+}
+
+/**
+ * Resolve the best test command for a target path, using derived commands and profile fallbacks.
+ */
+pub fn resolve_test_command(
+  harness: Harness,
+  command: string,
+  target_path: string = "",
+  allow_manifest_fallback: bool = true,
+) -> string {
+  const resolved_target_path = target_path ?? ""
+  const profile = profile_for_test_path(harness, resolved_target_path)
+  const candidates = candidate_test_commands(
+    harness,
+    command,
+    resolved_target_path,
+    allow_manifest_fallback,
+  )
+  guard len(candidates) > 0 else {
+    return ""
+  }
+  // Ask whether each candidate's runner can execute here, but only when there
+  // is a choice to make: with one candidate the answer changes nothing and the
+  // host scan is pure cost. The probe DEMOTES rather than eliminates, so a
+  // machine missing every runner still resolves to its best command and the
+  // caller reports "could not run" from the record instead of the resolver
+  // silently returning nothing (#7875 item 2).
+  const probe_runners = len(candidates) > 1
+  let scoped_commands: list<string> = []
+  for base_command in candidates {
+    scoped_commands = scoped_commands
+      + [scope_test_command_with_profile(base_command, resolved_target_path, profile)]
+  }
+  // ONE probe for the whole candidate set, not one per candidate. Hundreds of
+  // manifest-derived candidates name a handful of distinct runners, and the
+  // probe answers the set in at most one host scan and remembers it for the
+  // run (bc#8951).
+  const probes = if probe_runners {
+    test_runner_availability_for_commands(harness, scoped_commands)
+  } else {
+    {}
+  }
+  let best_command = ""
+  let best_score = -100000
+  for index in range(0, len(candidates)) {
+    const base_command = to_string(candidates[index] ?? "")
+    const scoped_command = to_string(scoped_commands[index] ?? "")
+    const base_score = scoped_command_score(base_command, scoped_command, resolved_target_path)
+    const probe = probes[scoped_command] ?? {}
+    const absent = to_string(probe?.state ?? "") == "unavailable" && (probe?.measured ?? false)
+    const score = if absent {
+      base_score - TEST_RUNNER_ABSENT_PENALTY
+    } else {
+      base_score
+    }
+    if !best_command || score > best_score {
+      best_command = scoped_command
+      best_score = score
+    }
+  }
+  // Make swift's `--disable-sandbox` + cache-parity flags intrinsic to every
+  // resolved swift command (the catalog-profile owner — see swift_intrinsic_args).
+  return augment_swift_command(best_command)
+}
+
+/**
+ * Derive a SCOPED test command that targets ONLY the test(s) a candidate itself
+ * authored/modified, from `changed_files` (the candidate's own diff paths) and a
+ * `base_command` (the project-own broad runner). Language-general and
+ * registry-driven: each changed path resolves to its language profile from the
+ * bundled catalog (by extension) and, when the path is a test file, is scoped via
+ * that profile's `test_filter_template` (`swift test --filter <Class>`,
+ * `... ctest ... -R <target>`, `pytest <file>`, `go test ./<dir>/`, …). Returns
+ * the FIRST scopable candidate test command that differs from `base_command`, or
+ * "" when no changed path is a scopable test file (the caller then falls back to
+ * the broad command).
+ *
+ * SELF-VERIFICATION, NOT ORACLE-READING (best-of-N #2029/#2291): the scope is
+ * derived purely from the CANDIDATE'S OWN authored file names + static catalog
+ * knowledge — never from the eval's `def.verify`/expected outputs. Running the
+ * model's own test scoped to itself measures self-consistency (does the impl the
+ * model wrote satisfy the test the model wrote), so a self-consistent candidate
+ * passes while an inconsistent one fails.
+ *
+ * The selector deliberately overrides the profile's `test_filter_disabled` guard:
+ * that flag suppresses AUTOMATIC scoping in the general in-loop verification path
+ * (where a runner could be pointed at a not-yet-built target and silently collect
+ * zero tests), but here we are deliberately scoping to a test file the candidate
+ * demonstrably authored. The shared `scope_test_command_with_profile` path (and
+ * the agent loop that calls it) is unaffected — the override lives only in the
+ * per-candidate scoping copy below.
+ */
+pub fn scoped_target_test_command(
+  harness: Harness,
+  base_command: string,
+  changed_files: list,
+) -> string {
+  const base = (base_command ?? "").trim()
+  guard base else {
+    return ""
+  }
+  for path in changed_files ?? [] {
+    const target = to_string(path ?? "").trim()
+    guard target else {
+      continue
+    }
+    const profile = language_profile_for_id(harness, extname(basename(target)).replace(".", ""))
+    guard len(keys(profile)) > 0 else {
+      continue
+    }
+    if !target_is_test_file(target, profile) {
+      continue
+    }
+    // Force-enable filtering for THIS scoping decision only; see the doc comment.
+    const scoping_profile = profile + {test_filter_disabled: false, testFilterDisabled: false}
+    const scoped = scope_test_command_with_profile(base, target, scoping_profile)
+    if scoped != base {
+      return scoped
+    }
+  }
+  return ""
+}
+
+/**
+ * The check Burin runs after an edit, and why.
+ *
+ * `basis` names where the command came from: `learned_fast_check` is the
+ * project's own declared fast check, `mapped_tests` runs the test files the
+ * changed paths map to, and `none` means no narrow check could be derived, so
+ * nothing runs and `reason` says why. The full suite is never a post-edit
+ * check: it belongs to the stop gate and the required checks.
+ */
+pub type PostEditCheck = {
+  command: string,
+  basis: "learned_fast_check" | "mapped_tests" | "none",
+  targets: list<string>,
+  reason: string,
+}
+
+/** At most this many test files run after one edit. */
+const POST_EDIT_MAX_TEST_FILES: int = 8
+
+fn project_relative(root: string, raw: string) -> string {
+  const path = to_string(raw ?? "").trim().replace("\\", "/")
+  guard path else {
+    return ""
+  }
+  const prefix = root.ends_with("/") ? root : "${root}/"
+  if root && path.starts_with(prefix) {
+    return path[len(prefix):]
+  }
+  return path.starts_with("./") ? path[2:] : path
+}
+
+fn is_named_test_file(path: string, profile: dict) -> bool {
+  for pattern in profile?.test_file_patterns ?? [] {
+    const fragment = to_string(pattern ?? "").lower()
+    if fragment && !fragment.contains("/") {
+      const file_name = basename(path).lower()
+      if file_name.starts_with(fragment) || file_name.ends_with(fragment) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+fn test_file_names_for(stem: string, extension: string, profile: dict) -> list<string> {
+  let names: list<string> = []
+  for pattern in profile?.test_file_patterns ?? [] {
+    const fragment = to_string(pattern ?? "")
+    const name = if fragment.ends_with("_") {
+      "${fragment}${stem}${extension}"
+    } else if fragment.starts_with("_") || fragment.starts_with(".") {
+      fragment.ends_with(extension) ? "${stem}${fragment}" : "${stem}${fragment}${extension}"
+    } else {
+      ""
+    }
+    if name && !names.contains(name) {
+      names.push(name)
+    }
+  }
+  return names
+}
+
+/**
+ * The existing test files a source file maps to by name: the test file
+ * beside it, or one under a test directory that mirrors its folder with or
+ * without the leading package folder (`pkg/dialects/x.py` maps to
+ * `tests/dialects/test_x.py` and `tests/pkg/dialects/test_x.py`).
+ */
+fn mapped_test_files(fs: HarnessFs, root: string, path: string, profile: dict) -> list<string> {
+  const file_name = basename(path)
+  const extension = extname(file_name)
+  const stem = file_name.replace(extension, "")
+  const names = test_file_names_for(stem, extension, profile)
+  guard stem && len(names) > 0 else {
+    return []
+  }
+  const dir = dirname(path) ?? ""
+  const folder = dir == "." ? "" : dir
+  const segments = folder ? folder.split("/") : []
+  const below_package = len(segments) > 1 ? join(segments[1:], "/") : ""
+  let dirs: list<string> = [folder]
+  for raw_test_dir in profile?.test_directory_names ?? [] {
+    const test_dir = to_string(raw_test_dir ?? "")
+    guard test_dir else {
+      continue
+    }
+    for candidate in [
+      folder ? "${test_dir}/${folder}" : test_dir,
+      below_package ? "${test_dir}/${below_package}" : test_dir,
+      test_dir,
+    ] {
+      if !dirs.contains(candidate) {
+        dirs.push(candidate)
+      }
+    }
+  }
+  let found: list<string> = []
+  for test_dir in dirs {
+    for name in names {
+      const candidate = test_dir ? "${test_dir}/${name}" : name
+      if !found.contains(candidate) && fs.exists(path_join(root, candidate)) {
+        found.push(candidate)
+      }
+    }
+  }
+  return found
+}
+
+/**
+ * The per-file runner for one test file: the framework its own assertions
+ * name, else the first framework its language lists that has one.
+ */
+/**
+ * The commands that say how this project runs its tests: the check its test
+ * and verify intents resolve to, then the full suite, each followed by its Makefile
+ * target's recipe when it is `make <target>`. A `make test` names no
+ * framework; its recipe (`python -m unittest`) does.
+ */
+fn declared_runner_commands(
+  fs: HarnessFs,
+  root: string,
+  candidates: list,
+  full_commands: list<string>,
+) -> list<string> {
+  const makefile = try {
+    fs.read_text(path_join(root, "Makefile"))
+  } catch {
+    ""
+  }
+  let recipes: dict = {}
+  for target in makefile_check_targets(to_string(makefile ?? "")) {
+    recipes[target.name] = target.recipe
+  }
+  // Only the check each intent resolves to speaks for the project: a side
+  // target such as an integration-test recipe does not name its runner.
+  const stated = candidates.filter({ item -> item.source != "learned" }).to_list()
+  let declared: list<string> = []
+  for intent in ["test", "verify"] {
+    const chosen = project_check_candidates_for(stated, intent)
+    if len(chosen) > 0 {
+      declared.push(to_string(chosen[0]?.command ?? "").trim())
+    }
+  }
+  let commands: list<string> = []
+  for command in declared + full_commands {
+    guard command && !commands.contains(command) else {
+      continue
+    }
+    commands.push(command)
+    const target = regex_captures(r"^make\s+([A-Za-z0-9_.\-]+)\s*$", command)
+    if len(target ?? []) > 0 {
+      commands = commands + (recipes[to_string(target[0]?.groups[0] ?? "")] ?? [])
+    }
+  }
+  return commands
+}
+
+/**
+ * The framework the project's own test command runs, among this language's
+ * frameworks with a per-file runner: the first declared command that names
+ * one of a framework's `testCommandAliases` decides.
+ */
+fn declared_test_framework(harness: Harness, commands: list<string>, profile: dict) -> string {
+  const language = to_string(profile?.id ?? profile?.language ?? "").lower()
+  for command in commands {
+    for framework in profile?.test_frameworks ?? [] {
+      const record = lookup_framework(harness, to_string(framework ?? ""))
+      const runner = to_string(record?.fileCommand ?? record?.file_command ?? "").trim()
+      const types = record?.projectTypes ?? record?.project_types ?? []
+      guard runner && types.contains(language) else {
+        continue
+      }
+      for alias in record?.testCommandAliases ?? record?.test_command_aliases ?? [] {
+        if command_mentions_alias(command, to_string(alias ?? "")) {
+          return runner
+        }
+      }
+    }
+  }
+  return ""
+}
+
+/**
+ * The per-file runner for one test file. The project's declared runner
+ * decides first; without one, the file's own imports and distinctive
+ * assertions name its framework, and otherwise the language's first listed
+ * framework runs.
+ */
+fn test_file_runner(
+  harness: Harness,
+  root: string,
+  path: string,
+  profile: dict,
+  declared_commands: list<string>,
+) -> string {
+  const declared = declared_test_framework(harness, declared_commands, profile)
+  if declared {
+    return declared
+  }
+  const language = to_string(profile?.id ?? profile?.language ?? "").lower()
+  const text = try {
+    harness.fs.read_text(path_join(root, path))
+  } catch {
+    ""
+  }
+  let apis: list = []
+  for line in to_string(text ?? "").split("\n") {
+    for api in assertion_apis_for_line(harness, line) {
+      if !apis.contains(api) {
+        apis.push(api)
+      }
+    }
+  }
+  // Only this language's frameworks compete: a `bats.assert` substring in a
+  // Python file must not pick a shell runner and push the choice to a default.
+  let fallback = ""
+  for framework in profile?.test_frameworks ?? [] {
+    const record = lookup_framework(harness, to_string(framework ?? ""))
+    const command = to_string(record?.fileCommand ?? record?.file_command ?? "").trim()
+    const types = record?.projectTypes ?? record?.project_types ?? []
+    guard command && types.contains(language) else {
+      continue
+    }
+    for api in record?.assertion_apis ?? record?.assertionApis ?? [] {
+      if api != "assert" && api != "expect" && apis.contains(api) {
+        return command
+      }
+    }
+    // A file that imports its framework runs under it even with no
+    // assertion of its own.
+    for marker in record?.fileMarkers ?? record?.file_markers ?? [] {
+      if len(regex_match(to_string(marker ?? ""), to_string(text ?? "")) ?? []) > 0 {
+        return command
+      }
+    }
+    if !fallback {
+      fallback = command
+    }
+  }
+  return fallback
+}
+
+fn runner_command(system: HarnessSystem, template: string, files: list<string>) -> string {
+  if template.ends_with("{file}") {
+    const quoted = files.map({ file -> shell_quote_arg(system, file) }).to_list()
+    return template.replace("{file}", join(quoted, " "))
+  }
+  let parts: list<string> = []
+  for file in files {
+    const dir = dirname(file) ?? "."
+    const part = template.replace("{file}", shell_quote_arg(system, file)).replace(
+      "{dir}",
+      dir == "." ? "." : dir,
+    )
+    if !parts.contains(part) {
+      parts.push(part)
+    }
+  }
+  return join(parts, " && ")
+}
+
+fn post_edit_none(reason: string) -> PostEditCheck {
+  return {command: "", basis: "none", targets: [], reason: reason}
+}
+
+/**
+ * The narrowest check that covers `changed_paths` after an edit.
+ *
+ * In order: the project's declared fast check, then the test files the
+ * changed paths are or map to, run with their own framework's per-file
+ * runner. A command equal to one of `full_commands` is never chosen; when
+ * nothing narrower exists the result is `none`, and the caller skips the
+ * post-edit check rather than running the full suite.
+ */
+pub fn post_edit_check(
+  harness: Harness,
+  changed_paths: list,
+  full_commands: list<string> = [],
+  project_root: string = "",
+) -> PostEditCheck {
+  const full = full_commands.map({ command -> to_string(command ?? "").trim() }).filter(
+    { command -> command != "" },
+  )
+    .to_list()
+  const root = project_root ? project_root : host_project_root(harness)
+  const candidates = try {
+    project_check_candidates(harness, root, root)
+  } catch {
+    []
+  }
+  const learned = candidates.filter({ item -> item.source == "learned" && item.intent == "test" })
+    .to_list()
+  const declared_commands = declared_runner_commands(harness.fs, root, candidates, full)
+  for item in learned {
+    const command = project_check_execution_command(harness, item).trim()
+    if command && !full.contains(command) {
+      return {command: command, basis: "learned_fast_check", targets: [], reason: item.origin}
+    }
+  }
+  let targets: list<string> = []
+  let runners: dict = {}
+  let order: list<string> = []
+  for raw in changed_paths ?? [] {
+    const path = project_relative(root, raw)
+    guard path && len(targets) < POST_EDIT_MAX_TEST_FILES else {
+      continue
+    }
+    const profile = profile_for_test_path(harness, path)
+    guard len(profile?.test_file_patterns ?? []) > 0 else {
+      continue
+    }
+    const files = if is_named_test_file(path, profile) {
+      harness.fs.exists(path_join(root, path)) ? [path] : []
+    } else {
+      mapped_test_files(harness.fs, root, path, profile)
+    }
+    for file in files {
+      if targets.contains(file) || len(targets) >= POST_EDIT_MAX_TEST_FILES {
+        continue
+      }
+      // A catalog `python` resolves to the interpreter this host has.
+      const runner = resolve_catalog_command(
+        harness,
+        test_file_runner(harness, root, file, profile, declared_commands),
+      )
+      guard runner else {
+        continue
+      }
+      targets.push(file)
+      if runners[runner] == nil {
+        runners[runner] = []
+        order.push(runner)
+      }
+      runners[runner] = runners[runner] + [file]
+    }
+  }
+  guard len(targets) > 0 else {
+    return post_edit_none(
+      "no test file maps to the changed files and the project declares no fast check",
+    )
+  }
+  let parts: list<string> = []
+  for runner in order {
+    parts.push(runner_command(harness.system, runner, runners[runner] ?? []))
+  }
+  const command = join(parts, " && ")
+  if full.contains(command) {
+    return post_edit_none("the only check for the changed files is the full suite")
+  }
+  return {command: command, basis: "mapped_tests", targets: targets, reason: ""}
+}

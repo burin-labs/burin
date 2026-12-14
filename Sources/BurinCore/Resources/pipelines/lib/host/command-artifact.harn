@@ -1,0 +1,207 @@
+// lib/host/command-artifact.harn
+//
+// Line reads and workspace-capture cleanup for command-output artifacts.
+//
+// Harn hostlib writes every command's output under its own artifact namespace in
+// the OS temp directory, outside the workspace. The code index and the workspace
+// file API both refuse that path once the index is built and a workspace policy
+// is in force, which is every live session. Hostlib's `read_command_output` is
+// the one reader that admits the artifact: it resolves a handle or command id to
+// its artifact, and it accepts an explicit path only when the path lies inside
+// hostlib's own artifact namespace. Every read of command output goes through
+// here so no caller reaches the artifact through a workspace-scoped reader.
+import { read_lines_from_text } from "../tools/path-utils"
+import { host_codeindex_read_range } from "./codeindex"
+import { clean_command_output } from "./text"
+
+/** Hostlib's per-call byte ceiling for `read_command_output`. */
+const ARTIFACT_CHUNK_BYTES: int = 1048576
+
+/** The artifact's resolved path and the requested lines. */
+pub type CommandArtifactLines = {path: string, content: string}
+
+/** One hostlib byte-range response, including its source offset and extent. */
+pub type CommandArtifactBytes = {
+  path: string,
+  offset: int,
+  bytes_read: int,
+  total_bytes: int,
+  eof: bool,
+  content: string,
+}
+
+/** A byte page; workspace readers may not report the complete size. */
+pub type CommandOutputBytePage = {
+  path: string,
+  bytes_read: int,
+  total_bytes: int?,
+  eof: bool,
+  content: string,
+}
+
+/** Authority needed to read captured output, including a workspace capture fallback. */
+pub type OutputReader = {tools: HarnessTools, code_index: HarnessCodeIndex}
+
+/** Assemble the reader from its two attenuated capabilities. */
+pub fn output_reader(tools: HarnessTools, code_index: HarnessCodeIndex) -> OutputReader {
+  return {tools: tools, code_index: code_index}
+}
+
+/** Read a bounded byte range from a command artifact through hostlib. */
+pub fn command_artifact_read_bytes(
+  tools: HarnessTools,
+  locator: dict,
+  offset: int,
+  length: int,
+) -> CommandArtifactBytes? {
+  const chunk = try {
+    tools.read_command_output(locator + {offset: offset, length: length})
+  } catch {
+    nil
+  }
+  match schema_parse(chunk, schema_of(CommandArtifactBytes)) {
+    Ok(value) -> { return value }
+    Err(_) -> { return nil }
+  }
+}
+
+/** Read an artifact, or a workspace capture that a run actually returned. */
+pub fn command_output_read_byte_page(
+  tools: HarnessTools,
+  locator: dict,
+  offset: int,
+  length: int,
+) -> CommandOutputBytePage? {
+  const artifact = command_artifact_read_bytes(tools, locator, offset, length)
+  if artifact != nil {
+    return pick(artifact, ["path", "bytes_read", "total_bytes", "eof", "content"])
+  }
+  const path = to_string(locator?.path ?? "")
+  if !path || !_output_temp_files.contains(path) {
+    return nil
+  }
+  const result = try {
+    tools.read_file({path: path, offset: offset, limit_bytes: length, encoding: "binary"})
+  }
+  if is_err(result) {
+    return nil
+  }
+  const response = unwrap(result)
+  if response?.encoding != "base64" || type_of(response?.content) != "string"
+    || type_of(response?.size) != "int"
+    || type_of(response?.truncated) != "bool" {
+    return nil
+  }
+  const decoded = try {
+    bytes_from_base64(response.content)
+  }
+  if is_err(decoded) || bytes_len(unwrap(decoded)) != response.size {
+    return nil
+  }
+  return {
+    path: path,
+    bytes_read: response.size,
+    total_bytes: nil,
+    eof: !response.truncated,
+    content: bytes_to_string_lossy(unwrap(decoded)),
+  }
+}
+
+/**
+ * Read lines `start..end` (1-based, inclusive) of a command-output artifact.
+ * `locator` carries one of `handle_id`, `command_id`, or `path`. Returns nil
+ * when hostlib does not recognize the locator as a command artifact, so a path
+ * outside the artifact namespace is never read here.
+ */
+pub fn command_artifact_read_lines(
+  tools: HarnessTools,
+  locator: dict,
+  start: int,
+  end: int,
+) -> CommandArtifactLines? {
+  const first = command_artifact_read_bytes(tools, locator, 0, ARTIFACT_CHUNK_BYTES)
+  guard first != nil else {
+    return nil
+  }
+  const path = first.path
+  let text = first.content
+  let offset = first.bytes_read
+  let eof = first.eof
+  // Stop once the text holds line `end`: `end` newlines precede line `end + 1`.
+  while !eof && offset > 0 && len(text.split("\n")) <= end {
+    const chunk = command_artifact_read_bytes(tools, locator, offset, ARTIFACT_CHUNK_BYTES)
+    if chunk == nil {
+      break
+    }
+    if chunk.bytes_read <= 0 {
+      break
+    }
+    text = text + chunk.content
+    offset = offset + chunk.bytes_read
+    eof = chunk.eof
+  }
+  return {path: path, content: read_lines_from_text(text, start, end)}
+}
+
+/**
+ * Read lines `start..end` of a command's output artifact.
+ *
+ * The artifact lives in hostlib's namespace under the OS temp directory, which
+ * the code index refuses once it is built over the workspace, so hostlib reads
+ * it. The code index remains the reader for an output path hostlib did not
+ * write, such as a host that captured output into the workspace.
+ */
+fn read_output_lines(harness: OutputReader, output_path: string, start: int, end: int) -> string {
+  guard output_path else {
+    return ""
+  }
+  const artifact = command_artifact_read_lines(harness.tools, {path: output_path}, start, end)
+  if artifact != nil {
+    return artifact.content
+  }
+  return host_codeindex_read_range(harness.code_index, output_path, start, end)?.content ?? ""
+}
+
+/**
+ * Read the first N lines of a command's output artifact.
+ *
+ * The raw artifact on disk keeps every byte (escape sequences, `\r` redraws);
+ * only this MODEL-FACING read is de-noised via `clean_command_output` so the
+ * transcript carries readable text instead of sbt/cargo/gradle terminal-control
+ * spew (e.g. `\x1b[0J` screen-clears and `\r` progress overwrites). The
+ * failure-detection scanners that consume this body already run line-anchored
+ * `strip_ansi` and benefit from the same cleanup, and the `L<n>:` line numbers
+ * they report stay consistent with what the model sees.
+ */
+pub fn read_output_head(harness: OutputReader, output_path: string, lines: int) -> string {
+  return clean_command_output(read_output_lines(harness, output_path, 1, lines))
+}
+
+/** Read the last N lines of a command's output artifact (model-facing, de-noised). */
+pub fn read_output_tail(
+  harness: OutputReader,
+  output_path: string,
+  line_count: int,
+  lines: int,
+) -> string {
+  const start = if line_count - lines + 1 > 1 {
+    line_count - lines + 1
+  } else {
+    1
+  }
+  return clean_command_output(read_output_lines(harness, output_path, start, line_count))
+}
+
+// ─── Session tracking ──────────────────────────────────────────────
+// Tracks temp files created by command output so they can be cleaned up.
+let _output_temp_files: list = []
+
+/** Register a temp file path for later cleanup. */
+pub fn register_temp_file(path: string) -> nil {
+  guard path else {
+    return
+  }
+  if !_output_temp_files.contains(path) {
+    _output_temp_files = _output_temp_files + [path]
+  }
+}

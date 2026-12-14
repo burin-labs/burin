@@ -1,0 +1,602 @@
+import { with_capability_fixtures } from "std/testing"
+import {
+  apply_reasoning_effort_variant,
+  apply_selected_model,
+  declared_reasoning_effort_levels,
+  sanitize_model_route_options,
+  selected_model_override,
+} from "../../../pipelines/lib/runtime/model-selection"
+import { workflow_smart_model_override } from "../../../pipelines/lib/runtime/workflow/mod"
+import { parse_json_or_nil } from "../../../pipelines/lib/types/coerce"
+
+fn llm_pipeline_input_schema(fs: HarnessFs) -> dict {
+  for path in [
+    "../../../contracts/llm_pipeline_input.json",
+    "Sources/BurinCore/Resources/contracts/llm_pipeline_input.json",
+  ] {
+    const raw = try {
+      fs.read_text(path)
+    } catch {
+      ""
+    }
+    if raw {
+      return parse_json_or_nil(raw) ?? {}
+    }
+  }
+  return {}
+}
+
+fn llm_pipeline_input_properties(fs: HarnessFs) -> dict {
+  const schema = llm_pipeline_input_schema(fs)
+  return schema?.properties ?? {}
+}
+
+/**
+ * Runtime capability fixtures are consumed in order; model helpers may read the stable input repeatedly.
+ */
+fn pipeline_input_fixtures(input: dict, count: int = 16) -> list {
+  let fixtures: list = []
+  for _ in range(0, count) {
+    fixtures = fixtures + [{capability: "runtime", method: "pipeline_input", result: input}]
+  }
+  return fixtures
+}
+
+pipeline test_llm_pipeline_input_schema_covers_harn_model_selection_keys(
+  harness: Harness,
+  task: any,
+) {
+  const properties = llm_pipeline_input_properties(harness.fs)
+  for key in [
+    "selected_model",
+    "selected_provider",
+    "selected_tool_format",
+    "selected_reasoning_effort",
+    "selected_reasoning_policy",
+    "selected_reasoning_scale",
+    "selected_reasoning_task",
+    "smart_model",
+    "smart_provider",
+    "smart_tool_format",
+    "smart_reasoning_policy",
+  ] {
+    const property = properties[key] ?? {}
+    assert(type_of(property) == "dict", "llm_pipeline_input schema missing '${key}'")
+    assert(property?.type == "string", "llm_pipeline_input.${key} must be string")
+  }
+  for key in [
+    "selected_thinking",
+    "smart_thinking",
+    "web_tools_enabled",
+    "terminal_wrapup_enabled",
+    "hermetic_context",
+  ] {
+    const property = properties[key] ?? {}
+    assert(type_of(property) == "dict", "llm_pipeline_input schema missing '${key}'")
+    assert(property?.type == "boolean", "llm_pipeline_input.${key} must be boolean")
+  }
+  for key in [
+    "selected_model_context_window",
+    "selected_max_tokens",
+    "selected_timeout_ms",
+    "selected_idle_timeout_ms",
+  ] {
+    const property = properties[key] ?? {}
+    assert(type_of(property) == "dict", "llm_pipeline_input schema missing '${key}'")
+    assert(property?.type == "integer", "llm_pipeline_input.${key} must be integer")
+  }
+  for key in ["selected_temperature", "selected_top_p"] {
+    const property = properties[key] ?? {}
+    assert(type_of(property) == "dict", "llm_pipeline_input schema missing '${key}'")
+    assert(property?.type == "number", "llm_pipeline_input.${key} must be number")
+  }
+  const equivalent_failover = properties["selected_equivalent_failover"] ?? {}
+  assert(
+    type_of(equivalent_failover) == "dict" && type_of(equivalent_failover?.oneOf) == "list",
+    "llm_pipeline_input schema must allow selected_equivalent_failover as bool or object",
+  )
+  const approval_policy = properties["approval_policy"] ?? {}
+  assert(type_of(approval_policy) == "dict", "llm_pipeline_input schema missing approval_policy")
+  assert(approval_policy?.type == "object", "llm_pipeline_input.approval_policy must be object")
+  // bc#6294: the connectors the agent may use. lib/runtime/assistant
+  // gates connector tools on `connected_services.enabled`, so the schema has to
+  // keep describing exactly that shape.
+  const connected_services = properties["connected_services"] ?? {}
+  assert(
+    type_of(connected_services) == "dict",
+    "llm_pipeline_input schema missing connected_services",
+  )
+  assert(
+    connected_services?.type == "object",
+    "llm_pipeline_input.connected_services must be object",
+  )
+  assert(
+    connected_services?.properties?.enabled?.type == "array",
+    "llm_pipeline_input.connected_services.enabled must be an array of connector ids",
+  )
+  assert(
+    connected_services?.properties?.enabled?.items?.type == "string",
+    "llm_pipeline_input.connected_services.enabled must hold connector id strings",
+  )
+  // bc#4282: host-injected feature-flag variant map (flag key -> variant string).
+  const feature_flag_variants = properties["feature_flag_variants"] ?? {}
+  assert(
+    type_of(feature_flag_variants) == "dict",
+    "llm_pipeline_input schema missing feature_flag_variants",
+  )
+  assert(
+    feature_flag_variants?.type == "object",
+    "llm_pipeline_input.feature_flag_variants must be object",
+  )
+  assert(
+    feature_flag_variants?.additionalProperties?.type == "string",
+    "llm_pipeline_input.feature_flag_variants values must be variant strings",
+  )
+  for key in ["selected_reasoning_policy", "selected_reasoning_effort", "smart_reasoning_policy"] {
+    const values = properties[key]?.enum ?? []
+    assert(values.contains("max"), "llm_pipeline_input.${key} must preserve max reasoning")
+  }
+}
+
+pipeline test_llm_pipeline_input_fixture_drives_harn_model_selection(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    pipeline_input_fixtures(
+      {
+        selected_model: "gemma-4-e4b-it",
+        selected_provider: "local",
+        selected_mode: "agent",
+        selected_tool_format: "native",
+        selected_thinking: true,
+        selected_model_context_window: 32768,
+        selected_reasoning_effort: "medium",
+        selected_reasoning_policy: "auto",
+        selected_reasoning_scale: "medium",
+        selected_reasoning_task: "code",
+        selected_temperature: 0.3,
+        selected_top_p: 0.8,
+        selected_max_tokens: 2048,
+        selected_timeout_ms: 450000,
+        selected_idle_timeout_ms: 120000,
+        selected_equivalent_failover: {max_routes: 2},
+        smart_model: "claude-opus-4.7",
+        smart_provider: "anthropic",
+        smart_tool_format: "native",
+        smart_thinking: true,
+        smart_reasoning_policy: "auto",
+        timeout_seconds: 300.0,
+        dry_run: false,
+        enable_reflection: false,
+        plan_only: false,
+        approval_policy: {rules: [{action: "ask", match: {tool: "edit"}}]},
+        execution: {cwd: "/tmp/burin"},
+      },
+    ),
+    { _ ->
+      const selected = selected_model_override(harness.env)
+      assert(selected?.model == "gemma-4-e4b-it", "selected model must reach Harn llm opts")
+      assert(selected?.provider == "local", "selected provider must reach Harn llm opts")
+      assert(selected?.tool_format == "native", "selected tool format must reach Harn llm opts")
+      assert(selected?.thinking, "selected thinking must reach Harn llm opts")
+      assert(selected?.effort == "medium", "selected effort must reach Harn llm opts")
+      assert(
+        selected?.reasoning_policy == "auto",
+        "selected reasoning policy must reach Harn llm opts",
+      )
+      assert(
+        selected?.reasoning_scale == "medium",
+        "selected reasoning scale must reach Harn llm opts",
+      )
+      assert(selected?.reasoning_task == "code", "selected reasoning task must reach Harn llm opts")
+      assert(
+        selected?.equivalent_failover?.max_routes == 2,
+        "selected equivalent_failover must reach Harn llm opts",
+      )
+      const applied = apply_selected_model(harness, {temperature: 0.2})
+      assert(applied?.model == "gemma-4-e4b-it", "apply_selected_model must keep selected model")
+      assert(applied?.provider == "local", "apply_selected_model must keep selected provider")
+      assert(
+        applied?.tool_format == "native",
+        "apply_selected_model must keep selected tool format",
+      )
+      assert(applied?.thinking, "apply_selected_model must keep selected thinking")
+      assert(
+        applied?.effort == nil,
+        "apply_selected_model must strip unsupported selected effort for local models",
+      )
+      assert(applied?.reasoning_policy == "auto", "apply_selected_model must keep reasoning policy")
+      assert(applied?.reasoning_scale == "medium", "apply_selected_model must keep reasoning scale")
+      assert(applied?.reasoning_task == "code", "apply_selected_model must keep reasoning task")
+      assert(applied?.temperature == 0.2, "apply_selected_model must preserve caller options")
+      assert(applied?.top_p == 0.8, "apply_selected_model must apply selected top_p")
+      assert(applied?.max_tokens == 2048, "apply_selected_model must apply selected max tokens")
+      assert(applied?.timeout_ms == 450000, "the selected total request deadline must reach Harn")
+      assert(
+        applied?.idle_timeout_ms == 120000,
+        "the selected stream idle deadline must reach Harn",
+      )
+      const bounded = apply_selected_model(harness, {timeout_ms: 5000, idle_timeout_ms: 2000})
+      assert(bounded?.timeout_ms == 5000, "an explicit caller total deadline must win")
+      assert(bounded?.idle_timeout_ms == 2000, "an explicit caller idle deadline must win")
+      assert(
+        applied?.equivalent_failover?.max_routes == 2,
+        "apply_selected_model must apply selected equivalent_failover",
+      )
+      const smart = workflow_smart_model_override(harness)
+      assert(smart?.model == "claude-opus-4.7", "smart model must reach workflow override")
+      assert(smart?.provider == "anthropic", "smart provider must reach workflow override")
+      assert(smart?.tool_format == "native", "smart tool format must reach workflow override")
+      assert(smart?.thinking, "smart thinking must reach workflow override")
+      assert(
+        smart?.reasoning_policy == "auto",
+        "smart reasoning policy must reach workflow override",
+      )
+    },
+  )
+}
+
+pipeline test_workflow_smart_model_override_escalates_across_tool_formats(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    pipeline_input_fixtures(
+      {
+        selected_model: "qwen3.6-35b-a3b-ud-q4-k-xl",
+        selected_provider: "llamacpp",
+        selected_tool_format: "text",
+        smart_model: "claude-opus-4.7",
+        smart_provider: "anthropic",
+        smart_tool_format: "native",
+      },
+    ),
+    { _ ->
+      const smart = workflow_smart_model_override(harness)
+      assert(
+        len(keys(smart)) > 0,
+        "a cheap(text) -> smart(native) pairing must still produce an override, not a silent no-op",
+      )
+      assert(
+        smart?.model == "claude-opus-4.7",
+        "smart model must escalate despite a format mismatch",
+      )
+      assert(
+        smart?.provider == "anthropic",
+        "smart provider must escalate despite a format mismatch",
+      )
+      assert(
+        smart?.tool_format == "native",
+        "the escalated model must run with ITS OWN tool format",
+      )
+    },
+  )
+}
+
+pipeline test_apply_selected_model_strips_cache_for_unsupported_provider(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    pipeline_input_fixtures(
+      {
+        selected_model: "qwen3.6-35b-a3b-ud-q4-k-xl",
+        selected_provider: "llamacpp",
+        selected_tool_format: "native",
+      },
+    ),
+    { _ ->
+      const applied = apply_selected_model(harness, {temperature: 0.2, cache: true})
+      assert(applied?.model == "qwen3.6-35b-a3b-ud-q4-k-xl", "selected model must be preserved")
+      assert(applied?.provider == "llamacpp", "selected provider must be preserved")
+      assert(applied?.cache == nil, "unsupported prompt cache option must be omitted")
+      assert(applied?.temperature == 0.2, "other caller options must be preserved")
+    },
+  )
+}
+
+pipeline test_apply_selected_model_keeps_cache_for_supported_provider(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    pipeline_input_fixtures(
+      {
+        selected_model: "claude-sonnet-4-6",
+        selected_provider: "anthropic",
+        selected_tool_format: "native",
+      },
+    ),
+    { _ ->
+      const applied = apply_selected_model(harness, {temperature: 0.2, cache: true})
+      assert(applied?.cache, "supported prompt cache option must be preserved")
+    },
+  )
+}
+
+pipeline test_auxiliary_model_route_preserves_read_through_cache_control(
+  harness: Harness,
+  task: any,
+) {
+  const applied = sanitize_model_route_options(
+    harness.llm,
+    {
+      provider: "openrouter",
+      model: "qwen/qwen3.6-max-preview",
+      cache: {disable: true, namespace: "fixture-read-through"},
+      max_tokens: 700,
+    },
+  )
+  assert(
+    applied?.cache?.disable,
+    "provider capability filtering must preserve the independent read-through cache policy",
+  )
+  assert(
+    applied?.cache?.namespace == "fixture-read-through",
+    "provider filtering must preserve every read-through cache control as one object",
+  )
+  assert(applied?.provider == "openrouter", "the auxiliary provider must be preserved")
+  assert(applied?.model == "qwen/qwen3.6-max-preview", "the auxiliary model must be preserved")
+  assert(applied?.max_tokens == 700, "other auxiliary call options must be preserved")
+}
+
+// -------------------------------------------------------------------------------------------------
+// agent.model.reasoning_effort variant flag (apply_reasoning_effort_variant)
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Each experiment arm (low/medium/high) sets `effort` to that exact
+ * level for a model that declares `reasoning_effort_supported` (openai/o3).
+ */
+pipeline test_reasoning_effort_variant_sets_param_for_supporting_model(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    pipeline_input_fixtures({selected_model: "o3", selected_provider: "openai"}),
+    { _ ->
+      for level in ["low", "medium", "high"] {
+        const base = apply_selected_model(harness, {temperature: 0.2})
+        const armed = apply_reasoning_effort_variant(harness.llm, base, level)
+        assert(
+          armed?.effort == level,
+          "arm '" + level + "' must set effort to '" + level + "', got: "
+            + to_string(armed?.effort),
+        )
+        assert(armed?.model == "o3", "the model selection must be untouched by the effort flag")
+        assert(
+          armed?.provider == "openai",
+          "the provider selection must be untouched by the effort flag",
+        )
+      }
+    },
+  )
+}
+
+/** The default `off` arm is a no-op even for a supporting model. */
+pipeline test_reasoning_effort_variant_off_is_noop_for_supporting_model(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    pipeline_input_fixtures({selected_model: "o3", selected_provider: "openai"}),
+    { _ ->
+      const base = apply_selected_model(harness, {temperature: 0.2})
+      const armed = apply_reasoning_effort_variant(harness.llm, base, "off")
+      assert(armed == base, "the off arm leaves the request byte-identical")
+      assert(armed?.effort == nil, "the off arm never injects effort")
+    },
+  )
+}
+
+/**
+ * FAIL CLOSED at the capability gate. A model WITHOUT the knob (local gemma)
+ * used to return the request byte-identical on an on-arm, which ran the trial at
+ * DEFAULT effort while the operator believed they had set one — the same silence
+ * as an undeclared level, one gate later.
+ *
+ * Falsifier: restore `if supported == nil || !supported { return options }` and
+ * this case goes red.
+ */
+pipeline test_reasoning_effort_variant_fails_closed_for_nonsupporting_model(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    pipeline_input_fixtures({selected_model: "gemma-4-e4b-it", selected_provider: "local"}),
+    { _ ->
+      const base = apply_selected_model(harness, {temperature: 0.2})
+      let threw = false
+      let message = ""
+      const armed = try {
+        apply_reasoning_effort_variant(harness.llm, base, "high")
+      } catch (e) {
+        threw = true
+        message = to_string(e)
+        nil
+      }
+      assert(
+        threw,
+        "a model without the knob must refuse a REQUESTED effort, not run at default; got: "
+          + json_stringify(armed),
+      )
+      assert(
+        contains(message, "reasoning_effort_unsupported_model"),
+        "the error is typed by id: " + message,
+      )
+      assert(contains(message, "high"), "the error names what was REQUESTED: " + message)
+      assert(
+        contains(message, "reasoning_effort_supported: false")
+          || contains(message, "could not be determined"),
+        "the error names why the model cannot take it: " + message,
+      )
+      // CONTROL: the default `off` arm is still a silent no-op on the SAME model,
+      // so the refusal is scoped to a real request and no default run can trip it.
+      const off_armed = apply_reasoning_effort_variant(harness.llm, base, "off")
+      assert(off_armed == base, "the off arm stays byte-identical for a non-supporting model")
+    },
+  )
+}
+
+/** An already-set explicit effort wins over the flag arm. */
+pipeline test_reasoning_effort_variant_preserves_explicit_effort(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    pipeline_input_fixtures({selected_model: "o3", selected_provider: "openai"}),
+    { _ ->
+      const base = apply_selected_model(harness, {temperature: 0.2, effort: "low"})
+      const armed = apply_reasoning_effort_variant(harness.llm, base, "high")
+      assert(armed?.effort == "low", "an explicit caller effort must win over the flag arm")
+    },
+  )
+}
+
+/**
+ * DEFAULT (no flag overlay): the flag read-point inside `apply_selected_model`
+ * resolves to `off`, so the request for a supporting model is byte-identical to
+ * a build with no flag plumbing — no `effort` injected.
+ */
+pipeline test_apply_selected_model_default_off_is_byte_identical(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    pipeline_input_fixtures({selected_model: "o3", selected_provider: "openai"}),
+    { _ ->
+      const applied = apply_selected_model(harness, {temperature: 0.2})
+      assert(
+        applied?.effort == nil,
+        "with no flag overlay the default-off flag must not inject effort, got: "
+          + to_string(applied?.effort),
+      )
+      assert(applied?.model == "o3", "the default-off path must leave model selection unchanged")
+      assert(applied?.temperature == 0.2, "the default-off path must preserve caller options")
+    },
+  )
+}
+
+/**
+ * A model whose catalog row ENUMERATES its effort levels accepts every one of
+ * them, including the two the old hard-coded `low|medium|high` list dropped.
+ *
+ * Observed 2026-08-29 (multi-model smoke matrix, flag P4):
+ * `--flag agent.model.reasoning_effort=xhigh` against `openai/gpt-5.6-luna`
+ * produced no knob, no warning, and a transcript indistinguishable from a
+ * successful high-effort run, so every "hosted Luna xhigh" baseline taken
+ * through this flag was measuring DEFAULT effort. The catalog row declares
+ * `["none","low","medium","high","xhigh","max"]`.
+ *
+ * Falsifier: restore the `key == "low" || key == "medium" || key == "high"`
+ * accept list and the `xhigh` and `max` rows below go red.
+ */
+pipeline test_reasoning_effort_variant_accepts_every_catalog_declared_level(
+  harness: Harness,
+  task: any,
+) {
+  const declared = declared_reasoning_effort_levels(harness.llm, "gpt-5.6-luna")
+  // NON-VACUITY: the row must actually enumerate, or this test proves nothing.
+  assert(
+    len(declared) > 0,
+    "gpt-5.6-luna must declare an effort enumeration for this test to mean anything",
+  )
+  assert(
+    contains(declared, "xhigh") && contains(declared, "max"),
+    "the declared levels must include the two the old accept list dropped: "
+      + json_stringify(declared),
+  )
+  with_capability_fixtures(
+    harness.testing,
+    pipeline_input_fixtures({selected_model: "gpt-5.6-luna", selected_provider: "openai"}),
+    { _ ->
+      for level in declared {
+        if level == "none" {
+          continue
+        }
+        const base = apply_selected_model(harness, {temperature: 0.2})
+        const armed = apply_reasoning_effort_variant(harness.llm, base, level)
+        assert(
+          armed?.effort == level,
+          "declared level '" + level + "' must reach the request, got: "
+            + to_string(armed?.effort),
+        )
+      }
+    },
+  )
+}
+
+/**
+ * FAIL CLOSED. A level the resolved model never declared throws, naming what was
+ * requested against what the row accepts, instead of silently running at default.
+ */
+pipeline test_reasoning_effort_variant_fails_closed_on_undeclared_level(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    pipeline_input_fixtures({selected_model: "gpt-5.6-luna", selected_provider: "openai"}),
+    { _ ->
+      const base = apply_selected_model(harness, {temperature: 0.2})
+      let threw = false
+      let message = ""
+      const armed = try {
+        apply_reasoning_effort_variant(harness.llm, base, "ultra")
+      } catch (e) {
+        threw = true
+        message = to_string(e)
+        nil
+      }
+      assert(
+        threw,
+        "an undeclared level must throw rather than degrade to default effort; got: "
+          + json_stringify(armed),
+      )
+      assert(
+        contains(message, "reasoning_effort_undeclared_level"),
+        "the error is typed by id: " + message,
+      )
+      assert(contains(message, "ultra"), "the error names what was REQUESTED: " + message)
+      assert(
+        contains(message, "xhigh") && contains(message, "max"),
+        "the error names what the row DECLARES: " + message,
+      )
+      // The knob is never injected on the refused path.
+      assert(armed == nil, "a refused level yields no options dict")
+    },
+  )
+}
+
+/**
+ * A row that enumerates NOTHING (`openai/o3`) falls back to the
+ * `llm_pipeline_input` contract enum, so `xhigh` is accepted there too — and a
+ * value outside even that enum still fails closed.
+ */
+pipeline test_reasoning_effort_variant_falls_back_to_the_contract_enum(
+  harness: Harness,
+  task: any,
+) {
+  assert(
+    len(declared_reasoning_effort_levels(harness.llm, "o3")) == 0,
+    "o3 must enumerate nothing for this fallback test to exercise the fallback",
+  )
+  with_capability_fixtures(
+    harness.testing,
+    pipeline_input_fixtures({selected_model: "o3", selected_provider: "openai"}),
+    { _ ->
+      const base = apply_selected_model(harness, {temperature: 0.2})
+      const armed = apply_reasoning_effort_variant(harness.llm, base, "xhigh")
+      assert(
+        armed?.effort == "xhigh",
+        "an un-enumerated row accepts the contract enum, got: " + to_string(armed?.effort),
+      )
+      let threw = false
+      const _ = try {
+        apply_reasoning_effort_variant(harness.llm, base, "ultra")
+      } catch (e) {
+        threw = true
+        nil
+      }
+      assert(threw, "a value outside the contract enum fails closed even with no enumeration")
+    },
+  )
+}

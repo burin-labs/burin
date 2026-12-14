@@ -1,0 +1,24 @@
+Based on this post-run reflection, extract 0-2 LESSONS LEARNED that would help a future agent session on this project.
+
+A valid lesson must be:
+- Generalizable across multiple tasks (not specific to one file or one run)
+- Actionable (tells the agent what to do or avoid)
+- Not ephemeral (no test counts, compiler errors, or file-specific import issues)
+
+Examples of GOOD lessons:
+- In this project, always run goimports after editing .go files
+- The test helpers in this project wrap the parser internally — call them directly instead of re-implementing
+
+Examples of BAD lessons (do NOT output these):
+- Test results: 50 tests, 39 passed (ephemeral)
+- unusedImport: foo.go:4: strings imported and not used (file-specific)
+- VERIFICATION_PASSED: yes (metadata, not a lesson)
+
+Reflection:
+{{reflection_text}}
+
+Factual summary:
+{{factual_summary}}
+
+Output each lesson as a single bullet starting with '- '. Output NOTHING else.
+If no valid lessons exist, output nothing at all.

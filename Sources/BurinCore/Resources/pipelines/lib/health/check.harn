@@ -1,0 +1,86 @@
+// lib/health/check.harn
+//
+// Rendering and host-fallback helpers for `health/check.harn`.
+import { provider_diagnostics } from "./diagnose"
+
+pub fn render_result_lines(result: dict) -> list {
+  const {provider = "", valid = false, message = ""} = result ?? {}
+  const metadata = result?.metadata ?? {}
+  const icon = if metadata?.validation == "not_run" {
+    "?"
+  } else if valid {
+    "✓"
+  } else {
+    "✗"
+  }
+  let lines: list = []
+  lines = lines + ["  ${icon} ${provider}: ${message}"]
+  // Stable ordering for deterministic transcripts.
+  const metadata_keys = keys(metadata).sorted()
+  for key in metadata_keys {
+    lines = lines + ["    ${key}: ${metadata[key]}"]
+  }
+  return lines
+}
+
+pub fn configured_presence_results(
+  harness: Harness,
+  env: dict,
+  dotenv: dict,
+  dotenv_path: string,
+) -> list {
+  let results: list = []
+  for diagnostic in provider_diagnostics(harness, env, dotenv, dotenv_path) {
+    if !(diagnostic?.configured ?? false) {
+      continue
+    }
+    const source = diagnostic?.source ?? "unknown"
+    results = results
+      + [
+        {
+          provider: diagnostic?.provider ?? "",
+          valid: false,
+          message: "Key configured in ${source}; live validation was not run by this surface.",
+          metadata: {
+            source: source,
+            validation: "not_run",
+            env_keys: join(diagnostic?.env_keys ?? [], ", "),
+          },
+        },
+      ]
+  }
+  return results
+}
+
+/**
+ * What a healthcheck run actually answered, counted once.
+ *
+ * Presence and validity are different questions and the command's output is
+ * shaped like an answer to the second, so they are counted separately here.
+ * A row whose metadata says validation did not run reports that a key exists,
+ * nothing more, and must not reach `valid_count`.
+ *
+ * `ok` says no configured provider was found broken. It is deliberately not
+ * "every provider works": with nothing validated, nothing is known to be
+ * broken either, and `validation_ran` is what tells those two apart. Reporting
+ * `ok` alone would let a revoked key read exactly like a working one.
+ */
+pub fn health_summary(results: list) -> dict {
+  let valid_count = 0
+  let validated_count = 0
+  for result in results ?? [] {
+    if (result?.metadata?.validation ?? "") != "not_run" {
+      validated_count = validated_count + 1
+      if result?.valid ?? false {
+        valid_count = valid_count + 1
+      }
+    }
+  }
+  return {
+    configured_count: len(results ?? []),
+    validated_count: validated_count,
+    valid_count: valid_count,
+    validation_ran: validated_count > 0,
+    ok: valid_count == validated_count,
+  }
+}

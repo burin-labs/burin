@@ -1,0 +1,183 @@
+//! Burin's exploration steering list: how it behaves, and the pre-approval
+//! seam that applies it.
+//!
+//! Split from `run-policy.harn` so the classification (which commands match)
+//! and the enforcement decision (whether a match refuses) have separate homes.
+import { host_pipeline_input } from "../host/runtime"
+import { burin_command_denial_reason } from "./run-policy"
+import { CommandDenial } from "./run-policy-denial"
+
+/**
+ * How the exploration steering list behaves for this run.
+ *
+ * `suggest` is the default: a matching command still RUNS, and the steering
+ * arrives as a receipt naming the tool the wrapper would have preferred.
+ * `strict` restores the refusal.
+ *
+ * # Why the default moved
+ *
+ * This list is model steering, not a security boundary — its own ownership note
+ * says so, and says it is deliberately not registered with Harn's command
+ * policy. That made it a SECOND place a command could be refused, which is the
+ * defect: Harn's command policy is meant to be the one refusal owner, and a
+ * hardcoded list beside it refuses with no consent routing and no receipt.
+ *
+ * A 48 h fleet census measured the cost. One lane took an OS write refusal it
+ * could not read, and then every diagnostic it reached for — creating a temp
+ * directory, touching a probe file, listing the cache it had just been refused
+ * — was refused again by this list. The agent had no way to inspect its own
+ * environment, so one bad command became a session-long stall.
+ *
+ * Steering an agent toward the better tool is worth doing. Refusing the command
+ * outright, from a list that no policy owner can see, was not.
+ */
+pub fn burin_command_steering_mode_of(declared: string) -> string {
+  if to_string(declared ?? "").trim().lower() == "strict" {
+    return "strict"
+  }
+  return "suggest"
+}
+
+/**
+ * Read the mode this run selected.
+ *
+ * Two sources, and the second is not redundant. The steering gate runs at the
+ * pre-approval precheck seam, which fires BEFORE the host's pipeline input is
+ * reachable — measured, not assumed: an instrumented run there sees an input
+ * dict with zero keys. Pipeline input is still read first, because that is
+ * where the value belongs for every later caller; the host also stamps it into
+ * the run environment so the earliest gate resolves the same answer as the
+ * latest one.
+ *
+ * `BURIN_COMMAND_STEERING_MODE` is host-set transport, not an operator knob.
+ * The operator chooses with `--command-policy`, which is the one typed input,
+ * and the host projects that choice onto both channels.
+ */
+pub fn burin_command_steering_mode(env: HarnessEnv) -> string {
+  const input = host_pipeline_input(env) ?? {}
+  const declared = to_string(input?.command_steering_mode ?? "").trim()
+  if declared {
+    return burin_command_steering_mode_of(declared)
+  }
+  return burin_command_steering_mode_of(to_string(env.get("BURIN_COMMAND_STEERING_MODE") ?? ""))
+}
+
+/**
+ * The steering refusal, which now exists only in strict mode.
+ *
+ * Enforcement is deliberately split from classification:
+ * [`burin_command_denial_reason`] still answers "does this command match the
+ * steering list", because the suggestion is worth recording even when it is not
+ * worth refusing over. This function answers the separate question of whether
+ * the match should stop the command, and it is the one every caller asks.
+ */
+pub fn burin_command_steering_refusal_in_mode(mode: string, command: string) -> CommandDenial? {
+  if burin_command_steering_mode_of(mode) != "strict" {
+    return nil
+  }
+  return burin_command_denial_reason(command)
+}
+
+/** The steering refusal for this run's mode. */
+pub fn burin_command_steering_refusal(env: HarnessEnv, command: string) -> CommandDenial? {
+  return burin_command_steering_refusal_in_mode(burin_command_steering_mode(env), command)
+}
+
+/**
+ * The steering suggestion for a command that is being allowed to run: the tool
+ * the wrapper would have preferred, or `nil` when nothing matched.
+ *
+ * Returns nothing in strict mode, where the command is refused instead and the
+ * refusal is already the message.
+ */
+/** Topic for the receipt a suggest-mode steering match leaves behind. */
+const COMMAND_STEERING_SUGGESTION_TOPIC = "burin.tool.command_steering"
+
+/**
+ * Record that the steering list matched and the command was allowed anyway.
+ *
+ * This is the whole of "receipt-only": the preference is queryable afterwards,
+ * so the steering list can still be measured and tuned, without any command
+ * being refused over it.
+ */
+pub fn burin_emit_command_steering_suggestion(
+  tool_name: string,
+  pattern: string,
+  preferred: string,
+) -> nil {
+  const _ = try {
+    event_log.emit(
+      COMMAND_STEERING_SUGGESTION_TOPIC,
+      "suggestion",
+      {
+        schema: "burin.tool.command_steering.v1",
+        tool: tool_name,
+        matched_pattern: pattern,
+        preferred_tool_cue: preferred,
+      },
+    )
+  }
+  return nil
+}
+
+pub fn burin_command_steering_suggestion_in_mode(mode: string, command: string) -> CommandDenial? {
+  if burin_command_steering_mode_of(mode) == "strict" {
+    return nil
+  }
+  return burin_command_denial_reason(command)
+}
+
+/** The steering suggestion for this run's mode. */
+pub fn burin_command_steering_suggestion(env: HarnessEnv, command: string) -> CommandDenial? {
+  return burin_command_steering_suggestion_in_mode(burin_command_steering_mode(env), command)
+}
+
+/**
+ * Build the pre-approval precheck closure for the harn `tool_precheck` seam.
+ * It projects `burin_command_denial_reason`'s audience-split refusal onto the
+ * seam's deny descriptor, so a `run` command the steering blocks is refused
+ * before any approval prompt. Returns `nil` (allow) for any tool or command the
+ * steering does not block, keeping every other call on its normal path.
+ */
+pub fn burin_command_precheck(env: HarnessEnv) {
+  return burin_command_precheck_in_mode(burin_command_steering_mode(env))
+}
+
+/**
+ * The precheck closure for an explicit mode. Split out so the seam's contract
+ * is testable in both modes without a live host: the steering gate runs before
+ * the host's pipeline input is reachable, so a test cannot select the mode by
+ * arranging input.
+ */
+pub fn burin_command_precheck_in_mode(mode: string) {
+  return { call ->
+    if to_string(call?.tool ?? "") != "run" {
+      return nil
+    }
+    const command = to_string(call?.arguments?.command ?? "")
+    if !command {
+      return nil
+    }
+    const denial = burin_command_steering_refusal_in_mode(mode, command)
+    if !denial {
+      // Suggest mode reaches here for a matching command. The precheck seam can
+      // only deny or allow, so the receipt is emitted here and the call
+      // continues down its normal path.
+      const suggestion = burin_command_steering_suggestion_in_mode(mode, command)
+      if suggestion {
+        burin_emit_command_steering_suggestion(
+          "run",
+          suggestion.machine_reason,
+          suggestion.model_cue,
+        )
+      }
+      return nil
+    }
+    return {
+      deny: true,
+      model_cue: denial.model_cue,
+      machine_reason: denial.machine_reason,
+      human_summary: denial.human_summary,
+    }
+  }
+}

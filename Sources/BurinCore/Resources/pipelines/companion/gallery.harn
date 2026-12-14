@@ -1,0 +1,106 @@
+import { github_slug_from_remote } from "std/connectors/github/repository"
+import { host_process_run } from "../lib/host/process"
+import { host_project_root } from "../lib/host/workspace"
+import { pipeline_input, pipeline_result } from "../lib/runtime/one-shot"
+import { call_typed } from "harn-github-connector/default"
+
+type Repository = {nameWithOwner: string}
+
+type Issue = {
+  id: string,
+  number: int,
+  title: string,
+  url: string,
+  updatedAt: string,
+  repository: Repository,
+  closedByPullRequestsReferences: {
+    nodes: list<{url: string, state: string}>,
+    pageInfo: {hasNextPage: bool},
+  },
+  timelineItems: {
+    nodes: list<{source: {url?: string, state?: string}}>,
+    pageInfo: {hasPreviousPage: bool},
+  },
+}
+
+type SearchIssues = {nodes: list<Issue>, pageInfo: {hasNextPage: bool}}
+
+type GalleryGraph = {data: {issues: SearchIssues}, errors?: list<dict>}
+
+/** Fetch one bounded source page and structured open-PR ownership. */
+pub fn gallery_fetch(harness: Harness, repo: string, phrase: string, options: dict = {}) -> dict {
+  const query = harness.fs.render_prompt("@prompts/companion/gallery-query.harn.prompt", {})
+  const result = call_typed<GalleryGraph>(
+    harness,
+    "graphql",
+    options
+      + {
+        allow_gh_auth_fallback: true,
+        timeout_ms: 20000,
+        query: query,
+        variables: {issues: "repo:${repo} is:issue is:open ${phrase}"},
+      },
+    schema_of(GalleryGraph),
+  )
+  if is_err(result) {
+    return {repo: repo, items: [], incomplete: true, error: unwrap_err(result).message}
+  }
+  const response = unwrap(result)
+  if len(response?.errors ?? []) > 0 {
+    return {
+      repo: repo,
+      items: [],
+      incomplete: true,
+      error: "GitHub returned an incomplete source response.",
+    }
+  }
+  const graph = response.data
+  const incomplete = graph.issues.pageInfo.hasNextPage
+  const items = graph.issues.nodes.filter({ issue -> issue.repository.nameWithOwner == repo }).map(
+    { issue ->
+      {
+        id: issue.id,
+        number: issue.number,
+        title: issue.title,
+        url: issue.url,
+        updatedAt: issue.updatedAt,
+        inFlight: issue.closedByPullRequestsReferences.nodes.any({ pull -> pull.state == "OPEN" })
+          || issue.timelineItems.nodes.any({ event -> event.source.state == "OPEN" }),
+        ownershipIncomplete: issue.closedByPullRequestsReferences.pageInfo.hasNextPage
+          || issue.timelineItems.pageInfo.hasPreviousPage,
+      }
+    },
+  )
+    .to_list()
+  return {repo: repo, items: items, incomplete: incomplete, error: nil}
+}
+
+pipeline default(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const root = host_project_root(harness)
+  const remote = host_process_run(
+    harness,
+    ["git", "remote", "get-url", "origin"],
+    root,
+    "inherit",
+    5000,
+  )
+  const repo = if remote.success {
+    github_slug_from_remote(remote.stdout.trim())
+  } else {
+    nil
+  }
+  if repo == nil {
+    pipeline_result(
+      harness,
+      json_stringify(
+        {items: [], incomplete: true, error: "This project has no verified GitHub remote."},
+      ),
+    )
+    return
+  }
+  pipeline_result(
+    harness,
+    json_stringify(gallery_fetch(harness, repo, substring(to_string(input?.text ?? ""), 0, 180))),
+  )
+}

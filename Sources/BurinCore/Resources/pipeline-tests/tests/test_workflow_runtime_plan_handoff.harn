@@ -1,0 +1,212 @@
+import { with_capability_fixtures } from "std/testing"
+import "../../pipelines/lib/context/prompt-format"
+import {
+  apply_selected_helper_model,
+  apply_selected_model,
+} from "../../pipelines/lib/runtime/model-selection"
+import { execution_contract } from "../../pipelines/lib/runtime/pipeline"
+import {
+  derive_template_test_name,
+  generic_test_scaffold,
+} from "../../pipelines/lib/runtime/template"
+import { run_runtime_policy } from "../../pipelines/lib/tools/surface"
+import { with_repository } from "./repository_commit_checks_test_helpers"
+
+pipeline test_existing_test_verification_path_does_not_force_grounded_create(
+  harness: Harness,
+  task: any,
+) {
+  with_repository(
+    harness.testing,
+    harness.fs.cwd(),
+    {},
+    { ->
+      const contract = execution_contract(
+        harness,
+        "Extend fixtures/test_calc.py so multiply and divide are covered.",
+        "",
+        "python -m pytest fixtures/test_calc.py",
+      )
+      assert(
+        len(contract.required_output_paths) == 0,
+        "existing grounded test paths from the verify command must not be treated as missing outputs",
+      )
+      assert(
+        contract.lane != "grounded_create",
+        "existing test file work should not route to grounded_create",
+      )
+    },
+  )
+}
+
+pipeline test_verify_only_new_test_path_is_hint_not_required_output(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [],
+    { _ ->
+      const verify = "test -f tests/test_calc_extra.py && python -m pytest tests/test_calc_extra.py"
+      const contract = execution_contract(
+        harness,
+        "Write additional tests for calculator edge cases.",
+        "",
+        verify,
+      )
+      assert(len(contract.known_paths) == 0, "verifier paths must not become known target paths")
+      assert(
+        len(contract.required_output_paths) == 0,
+        "verifier paths must not become required output paths",
+      )
+      assert(
+        contract.lane != "grounded_create",
+        "verifier-only paths must not force create-first workflow lanes",
+      )
+      assert(
+        contract.verification_scope == verify,
+        "the verifier command should remain available as an executable verification hint",
+      )
+    },
+  )
+}
+
+pipeline test_run_runtime_policy_declares_process_exec_side_effects(task: any) {
+  const policy = run_runtime_policy()
+  assert(
+    policy?.side_effect_level == "process_exec",
+    "run runtime policy should declare its side-effect level",
+  )
+  assert(
+    policy?.mutation_classification == "ambient_side_effect",
+    "run runtime policy should declare a matching mutation classification",
+  )
+}
+
+pipeline test_generic_go_test_scaffold_emits_editable_placeholder_symbol(
+  harness: Harness,
+  task: any,
+) {
+  const scaffold = generic_test_scaffold(harness, "internal/manifest/parser_extra_test.go", "go")
+  assert(
+    scaffold.contains("func TestParserExtra(t *testing.T) {"),
+    "generic Go test scaffold should emit a concrete editable test symbol",
+  )
+  assert(
+    scaffold.contains("}"),
+    "generic Go test scaffold should include a placeholder body block for repair",
+  )
+}
+
+pipeline test_go_template_test_name_avoids_double_prefix(harness: Harness, task: any) {
+  const test_name = derive_template_test_name(
+    harness,
+    "internal/manifest/parser_extra_test.go",
+    "go",
+  )
+  assert(
+    test_name == "ParserExtra",
+    "Go template testName replacement should not include a Test prefix",
+  )
+}
+
+pipeline test_apply_selected_model_uses_pipeline_input(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          selected_model: "gemma-4-e4b-it",
+          selected_provider: "local",
+          selected_tool_format: "native",
+          selected_thinking: true,
+          selected_reasoning_effort: "high",
+          selected_reasoning_policy: "auto",
+          selected_reasoning_scale: "large",
+          selected_reasoning_task: "code",
+          selected_top_p: 0.9,
+          selected_max_tokens: 4096,
+        },
+      },
+    ],
+    { _ ->
+      const opts = apply_selected_model(harness, {temperature: 0.1, max_tokens: 120})
+      assert(
+        opts?.model == "gemma-4-e4b-it",
+        "selected model should be threaded into internal llm opts",
+      )
+      assert(
+        opts?.provider == "local",
+        "selected provider should be threaded into internal llm opts",
+      )
+      assert(
+        opts?.tool_format == "native",
+        "selected tool format should be threaded into internal llm opts",
+      )
+      assert(opts?.thinking, "selected thinking should be threaded into internal llm opts")
+      assert(
+        opts?.reasoning_effort == nil,
+        "unsupported selected effort should be stripped from internal llm opts for local models",
+      )
+      assert(
+        opts?.reasoning_policy == "auto",
+        "selected reasoning policy should be threaded into internal llm opts",
+      )
+      assert(
+        opts?.reasoning_scale == "large",
+        "selected reasoning scale should be threaded into internal llm opts",
+      )
+      assert(
+        opts?.reasoning_task == "code",
+        "selected reasoning task should be threaded into internal llm opts",
+      )
+      assert(opts?.top_p == 0.9, "selected top_p should be threaded into internal llm opts")
+      assert(opts?.temperature == 0.1, "existing llm options should be preserved")
+      assert(opts?.max_tokens == 120, "existing llm options should be preserved")
+    },
+  )
+}
+
+/**
+ * A bounded helper routes on the selected model at its lowest effort (#9238).
+ *
+ * The run selected `xhigh`. The agent's own options carry it; the helper's must
+ * not, or a 300-token classifier with an 8 s budget times out and falls back,
+ * which is what the task-intent classifier did on 20 of 25 trials.
+ *
+ * FALSIFIER: make `apply_selected_helper_model` return
+ * `apply_selected_model(harness, options, captured_input)` unchanged and the
+ * helper arm reads `xhigh`.
+ */
+pipeline test_bounded_helper_does_not_inherit_the_agents_effort(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          selected_model: "gpt-5.6-luna",
+          selected_provider: "openai",
+          selected_reasoning_effort: "xhigh",
+        },
+      },
+    ],
+    { _ ->
+      const agent = apply_selected_model(harness, {max_tokens: 120})
+      assert(
+        agent?.effort == "xhigh",
+        "control: the agent's own options carry the selected effort; got "
+          + json_stringify(agent?.effort),
+      )
+      const helper = apply_selected_helper_model(harness, {max_tokens: 300, timeout_ms: 8000})
+      assert(helper?.model == "gpt-5.6-luna", "the helper still routes on the selected model")
+      assert(
+        ["minimal", "low"].contains(to_string(helper?.effort ?? "")),
+        "a bounded helper states the model's lowest effort, not the agent's; got "
+          + json_stringify(helper?.effort),
+      )
+      const stated = apply_selected_helper_model(harness, {effort: "medium"})
+      assert(stated?.effort == "medium", "a helper that states its own effort keeps it")
+    },
+  )
+}

@@ -1,0 +1,1 @@
+Error: missing range_start (or anchor) for replace_range. Minimal shape: edit({ action: "replace_range", path: "{{ path }}", range_start: <line>, range_end: <line>, {{ multiline_field_example }} }) — or pass anchor: "exact line text" instead of range_start.

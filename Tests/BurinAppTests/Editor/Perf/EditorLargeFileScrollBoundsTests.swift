@@ -1,0 +1,303 @@
+import XCTest
+import BurinCore
+@testable import BurinApp
+
+@MainActor
+final class EditorLargeFileScrollBoundsTests: XCTestCase {
+    /// A Windows-authored, tab-indented file with emoji behind a license header:
+    /// the status bar, Go to Line, LSP positions, and the Tab key must all count
+    /// in the editor's own UTF-16 units, and stay fast at 20k lines.
+    func testLargeCRLFFilePositionsAndIndentationMatchTheEditor() throws {
+        let header = String(repeating: "// Copyright 2026 The Authors. Licensed under the Apache License 2.0.\r\n", count: 4)
+        let body = (1...20_000).map { "export const v\($0) = {\r\n\tlabel: \"café 🚀\",\r\n};\r\n" }.joined()
+        let harness = EditorLargeFileHarness(content: header + body, language: "typescript")
+        let starts = NativeEditorSelectionEngine.lineStarts(in: harness.textView.string as NSString)
+        XCTAssertEqual(harness.coordinator.effectiveIndent, "\t", "Tab inserts the file's own indent")
+
+        let cursor = MutexBox<(line: Int, column: Int)?>(initialState: nil)
+        let observer = NotificationCenter.default.addObserver(forName: .editorCursorMoved, object: nil, queue: nil) { note in
+            cursor.withLock { $0 = (note.userInfo?["line"] as? Int ?? 0, note.userInfo?["column"] as? Int ?? 0) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let line = 50_000
+        harness.textView.setSelectedRange(NSRange(location: starts[line - 1] + 8, length: 0))
+        XCTAssertEqual(cursor.withLock { $0?.line }, line)
+        XCTAssertEqual(cursor.withLock { $0?.column }, 9)
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        let lsp = harness.textView.lspPosition(at: starts[line - 1] + 8)
+        XCTAssertLessThan(started.duration(to: clock.now), .milliseconds(250), "completion position must not stall typing")
+        XCTAssertEqual(lsp.line, line - 1)
+        XCTAssertEqual(lsp.character, 8)
+
+        NotificationCenter.default.post(name: .editorScrollToLine, object: nil, userInfo: ["line": 60_000])
+        XCTAssertEqual(harness.textView.selectedRange().location, starts[60_000 - 1], "Go to Line lands on the line's first character")
+    }
+
+    func testLargeHarnScrollClampsAtDocumentBottom() throws {
+        let content = try loadFixture(minimumLineCount: 3_500)
+        let harness = EditorLargeFileHarness(content: content)
+
+        harness.renderFirstScreen()
+        harness.scrollDown(lines: 3_500)
+        harness.forceOverscrollPastBottomWithoutViewportSync()
+
+        XCTAssertLessThanOrEqual(
+            harness.currentScrollOffsetY,
+            harness.maxScrollOffsetY + 1,
+            "Editor should clamp the clip view to the last valid scroll offset"
+        )
+        XCTAssertLessThanOrEqual(
+            harness.visibleMaxY,
+            harness.documentHeight + 1,
+            "Visible viewport should never extend past the document height"
+        )
+        XCTAssertLessThanOrEqual(
+            harness.lastLineGapToVisibleBottom,
+            48,
+            "Bottom scroll position should keep the final line close to the viewport bottom"
+        )
+    }
+
+    func testLargeHarnWindowActivationResyncClampsViewport() throws {
+        let content = try loadFixture(minimumLineCount: 3_500)
+        let harness = EditorLargeFileHarness(content: content)
+
+        harness.renderFirstScreen()
+        harness.scrollDown(lines: 3_500)
+        harness.forceOverscrollPastBottomWithoutViewportSync()
+        harness.refreshViewportAfterWindowActivation()
+
+        XCTAssertLessThanOrEqual(
+            harness.currentScrollOffsetY,
+            harness.maxScrollOffsetY + 1,
+            "Window-activation refresh should clamp the clip view back into bounds"
+        )
+        XCTAssertLessThanOrEqual(
+            harness.lastLineGapToVisibleBottom,
+            48,
+            "Window-activation refresh should keep the final line near the viewport bottom"
+        )
+    }
+
+    func testLargeHarnWindowActivationRestoresSavedBottomViewport() throws {
+        let content = try loadFixture(minimumLineCount: 3_500)
+        let harness = EditorLargeFileHarness(content: content)
+
+        harness.renderFirstScreen()
+        harness.scrollDown(lines: 3_500)
+        let bottomOffset = harness.currentScrollOffsetY
+
+        // Simulate AppKit trying to reveal the insertion point while the
+        // text view changes first-responder state during window activation.
+        harness.simulateResponderScrollJump(to: bottomOffset * 0.5)
+        harness.refreshViewportAfterWindowActivation()
+
+        XCTAssertEqual(
+            harness.currentScrollOffsetY,
+            bottomOffset,
+            accuracy: 1,
+            "Window activation should restore the user's pre-deactivation viewport"
+        )
+        XCTAssertLessThanOrEqual(
+            harness.lastLineGapToVisibleBottom,
+            48,
+            "Restoring the saved viewport should keep the final line near the viewport bottom"
+        )
+        XCTAssertEqual(
+            harness.verticalScrollerFloatValue,
+            harness.expectedVerticalScrollerFloatValue,
+            accuracy: 0.02,
+            "Scroller chrome should stay synchronized with the clamped clip-view position"
+        )
+    }
+
+    func testLargeHarnWindowActivationDoesNotGrowDocumentHeight() throws {
+        let content = try loadFixture(minimumLineCount: 3_500)
+        let harness = EditorLargeFileHarness(content: content)
+
+        harness.renderFirstScreen()
+        harness.scrollDown(lines: 3_500)
+        let baselineHeight = harness.documentHeight
+
+        harness.refreshViewportAfterWindowActivation()
+        harness.refreshViewportAfterWindowActivation()
+
+        XCTAssertEqual(
+            harness.documentHeight,
+            baselineHeight,
+            accuracy: 1,
+            "Activation refreshes should not grow the document height for a stable file"
+        )
+        XCTAssertLessThanOrEqual(
+            harness.currentScrollOffsetY,
+            harness.maxScrollOffsetY + 1,
+            "Activation refreshes should keep the clip view clamped to the document height"
+        )
+    }
+
+    func testLargeHarnWindowFocusNotificationsClampAfterOverscroll() throws {
+        try InteractiveWindowTestSupport.requireRealWindowHost()
+        let content = try loadFixture(minimumLineCount: 3_500)
+        let harness = EditorLargeFileHarness(content: content)
+        defer { harness.closeHostWindow() }
+
+        _ = harness.installHostWindow()
+        harness.renderFirstScreen()
+        harness.scrollDown(lines: 3_500)
+        harness.forceOverscrollPastBottomWithoutViewportSync()
+        let preChurnHeight = harness.documentHeight
+        let preChurnOffset = harness.currentScrollOffsetY
+
+        harness.simulateWindowFocusLossAndReturn()
+
+        XCTAssertEqual(harness.documentHeight, preChurnHeight, accuracy: 1)
+        XCTAssertLessThanOrEqual(
+            harness.currentScrollOffsetY,
+            harness.maxScrollOffsetY + 1,
+            "Window focus notifications should not leave the viewport past document end"
+        )
+        XCTAssertLessThan(
+            abs(harness.currentScrollOffsetY - (harness.maxScrollOffsetY > 0 ? harness.maxScrollOffsetY : 0)),
+            1.5,
+            "Focus notifications should clamp to the real end of the document"
+        )
+        XCTAssertLessThan(
+            abs(preChurnOffset - harness.currentScrollOffsetY),
+            1.5,
+            "Window focus notifications should preserve user's intended viewport"
+        )
+    }
+
+    func testLargeHarnWindowFocusChurnIsStable() throws {
+        try InteractiveWindowTestSupport.requireRealWindowHost()
+        let content = try loadFixture(minimumLineCount: 3_500)
+        let harness = EditorLargeFileHarness(content: content)
+        defer { harness.closeHostWindow() }
+
+        _ = harness.installHostWindow()
+        harness.renderFirstScreen()
+        harness.scrollDown(lines: 3_500)
+        let baselineHeight = harness.documentHeight
+        let baselineMaxOffset = harness.maxScrollOffsetY
+        harness.simulateFocusChurn(iterations: 4, useRealWindowTransitions: true)
+
+        XCTAssertLessThanOrEqual(
+            abs(harness.documentHeight - baselineHeight),
+            1,
+            "Repeated focus churn should not inflate measured document height"
+        )
+        XCTAssertLessThanOrEqual(
+            abs(harness.maxScrollOffsetY - baselineMaxOffset),
+            1,
+            "Repeated focus churn should not inflate measured document height"
+        )
+        XCTAssertLessThanOrEqual(
+            harness.currentScrollOffsetY,
+            harness.maxScrollOffsetY + 1,
+            "Repeated focus churn should keep scroll offset in-bounds"
+        )
+    }
+
+    func testLargeHarnWindowFocusChurnPreservesViewportAfterExternalJolt() throws {
+        try InteractiveWindowTestSupport.requireRealWindowHost()
+        let content = try loadFixture(minimumLineCount: 3_500)
+        let harness = EditorLargeFileHarness(content: content)
+        defer { harness.closeHostWindow() }
+
+        _ = harness.installHostWindow()
+        harness.renderFirstScreen()
+        harness.scrollDown(lines: 3_500)
+
+        let expectedOffset = harness.currentScrollOffsetY
+        harness.simulateWindowFocusDidResign()
+        harness.setSystemScrollOffsetY(expectedOffset * 0.5)
+        harness.simulateWindowFocusDidBecome()
+
+        XCTAssertEqual(
+            harness.currentScrollOffsetY,
+            expectedOffset,
+            accuracy: 1,
+            "Viewport should restore to the pre-resign scroll position after focus churn"
+        )
+    }
+
+    func testLargeHarnMakeFirstResponderDoesNotReopenExpandedRange() throws {
+        try InteractiveWindowTestSupport.requireRealWindowHost()
+        let content = try loadFixture(minimumLineCount: 3_500)
+        let harness = EditorLargeFileHarness(content: content)
+        defer { harness.closeHostWindow() }
+
+        _ = harness.installHostWindow()
+        harness.renderFirstScreen()
+        harness.scrollDown(lines: 3_500)
+        harness.forceOverscrollPastBottomWithoutViewportSync(extra: 3200)
+        _ = harness.hostWindow?.makeFirstResponder(harness.textView)
+
+        XCTAssertLessThanOrEqual(
+            harness.currentScrollOffsetY,
+            harness.maxScrollOffsetY + 1,
+            "becomeFirstResponder should not clamp past end-of-document"
+        )
+    }
+
+    func testLargeHarnResponderTransitionBlocksSystemScrollJumps() throws {
+        let content = try loadFixture(minimumLineCount: 3_500)
+        let harness = EditorLargeFileHarness(content: content)
+
+        harness.renderFirstScreen()
+        harness.scrollDown(lines: 3_500)
+        let bottomOffset = harness.currentScrollOffsetY
+
+        harness.simulateResponderScrollJump(to: bottomOffset * 0.5)
+
+        XCTAssertEqual(
+            harness.currentScrollOffsetY,
+            bottomOffset,
+            accuracy: 1,
+            "Responder transition guard should reject non-user scroll jumps while focus is transitioning"
+        )
+
+        harness.setSystemScrollOffsetY(bottomOffset * 0.5)
+
+        XCTAssertEqual(
+            harness.currentScrollOffsetY,
+            bottomOffset * 0.5,
+            accuracy: 1,
+            "Ordinary scroll position changes should still work outside responder transitions"
+        )
+    }
+
+    private func loadFixture(minimumLineCount: Int) throws -> String {
+        let url = try repositoryRoot()
+            .appendingPathComponent("Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn")
+        let content = try String(contentsOf: url, encoding: .utf8)
+        let lines = content.split(separator: "\n", omittingEmptySubsequences: false)
+        guard !lines.isEmpty else { return content }
+
+        var expanded: [Substring] = []
+        while expanded.count < minimumLineCount {
+            expanded.append(contentsOf: lines)
+        }
+
+        return expanded.prefix(minimumLineCount).joined(separator: "\n")
+    }
+
+    private func repositoryRoot() throws -> URL {
+        let fm = FileManager.default
+        var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+
+        while !fm.fileExists(atPath: dir.appendingPathComponent("Package.swift").path) {
+            let parent = dir.deletingLastPathComponent()
+            guard parent.path != dir.path else {
+                throw NSError(domain: "EditorLargeFileScrollBoundsTests", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "Could not locate repository root from \(#filePath)"
+                ])
+            }
+            dir = parent
+        }
+
+        return dir
+    }
+}

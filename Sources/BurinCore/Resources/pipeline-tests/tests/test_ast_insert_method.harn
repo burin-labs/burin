@@ -1,0 +1,424 @@
+// tests/test_ast_insert_method.harn
+//
+// Mechanism tests for the `insert_method` edit action — the deterministic
+// "add a NEW method into an EXISTING class/type body" op that the model
+// otherwise freehands with `replace_range` (hand-counting the closing brace
+// and hand-matching one indent level).
+//
+// Contracts pinned here:
+//   1. Brace language (Swift): the new method lands INSIDE the class body,
+//      just before its closing brace, indented to MATCH the existing members'
+//      leading whitespace (not the declaration's, not a guessed unit). The
+//      spliced source passes the tree-sitter validate gate.
+//   2. Indentation language (Python): a class WITH existing members mirrors
+//      their indentation; the result parses.
+//   3. Rust `impl` block: the method lands inside the block by name lookup.
+//   4. Idempotency: a name that already exists hands back (success:false)
+//      WITHOUT writing — directs to replace_body, never duplicates.
+//   5. Unknown type: a class not in the outline hands back with the available
+//      symbols hint and a replace_range redirect — file unchanged.
+//   6. Graceful fallback: an indentation-sensitive language whose target class
+//      has NO members to anchor to hands back rather than guessing an indent
+//      unit (which would be an IndentationError) — file unchanged.
+//   7. The `edit({ action: "insert_method", ... })` dispatch path reaches the
+//      handler, and the action is INFERRED from `class` + `name` + `signature`
+//      even when `action` is omitted (and wins over `insert_function`).
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { ast_insert_method } from "../../pipelines/lib/tools/ast"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import {
+  edit_dispatch_action,
+  edit_dispatch_request_from_value,
+} from "../../pipelines/lib/types/edit-dispatch"
+import { deterministic_edit_mocks, with_edit_workspace } from "./edit_test_fixtures"
+import { with_checked_host_mocks } from "./test_fixtures"
+
+pipeline test_edit_workspace_cleans_up_after_return_and_throw(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "session", method: "changed_paths", unregistered_ok: true, result: ["outer"]}],
+    { _ ->
+      for should_throw in [false, true] {
+        const prior_calls = harness.testing.calls()
+        let staged = ""
+        const caught = try {
+          with_edit_workspace(
+            pick(harness, ["fs", "testing"]),
+            [
+              {
+                capability: "session",
+                method: "changed_paths",
+                unregistered_ok: true,
+                result: ["inner"],
+              },
+            ],
+            { dir ->
+              staged = dir
+              harness.fs.write_text(path_join(dir, "fixture.txt"), "fixture\n")
+              assert(harness.session.changed_paths({}) == ["inner"], "the inner mock must fire")
+              if should_throw {
+                throw "edit fixture body failed"
+              }
+            },
+          )
+          nil
+        } catch (error) {
+          error
+        }
+        assert(
+          caught
+            == if should_throw {
+              "edit fixture body failed"
+            } else {
+              nil
+            },
+          "body failures must propagate unchanged",
+        )
+        assert(staged != "" && !harness.fs.exists(staged), "the staged directory must be deleted")
+        assert(harness.testing.calls() == prior_calls, "the outer call log must be restored")
+        assert(harness.session.changed_paths({}) == ["outer"], "the outer mock must be restored")
+      }
+    },
+  )
+}
+
+/** A Swift class with one existing method, indented four spaces. */
+fn swift_class_source() -> string {
+  return join(
+    [
+      "import Foundation",
+      "",
+      "final class Widget {",
+      "    func existing() -> Int {",
+      "        return 1",
+      "    }",
+      "}",
+      "",
+    ],
+    "\n",
+  )
+}
+
+pipeline test_insert_method_swift_lands_inside_body_with_member_indent(
+  harness: Harness,
+  task: any,
+) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "Widget.swift")
+      harness.fs.write_text(path, swift_class_source())
+      const result = ast_insert_method(
+        harness,
+        {
+          path: path,
+          class: "Widget",
+          name: "added",
+          signature: "func added() -> Int",
+          body: "return 2",
+        },
+      )
+      assert(
+        result?.success,
+        "a well-formed Swift method insert must be accepted; got ${to_string(result)}",
+      )
+      const after = harness.fs.read_text(path) ?? ""
+      const lines = after.split("\n")
+      let decl_line = -1
+      let close_line = -1
+      let index = 0
+      for line in lines {
+        if line.contains("func added()") {
+          decl_line = index
+        }
+        if line.trim() == "}" {
+          close_line = index
+        }
+        index += 1
+      }
+      assert(decl_line >= 0, "the new method must appear in the file; got:\n${after}")
+      assert(
+        (lines[decl_line] ?? "").starts_with("    func added()"),
+        "the method must carry the existing member's four-space indent; got `${lines[decl_line]}`",
+      )
+      assert(
+        decl_line < close_line,
+        "the method must land before the class closing brace; decl@${to_string(decl_line)} close@${to_string(close_line)}",
+      )
+      assert(after.contains("func existing()"), "the existing method must survive; got:\n${after}")
+    },
+  )
+}
+
+/**
+ * The method declaration must be indented to match the existing member
+ * (four spaces) — NOT at column 0 and NOT above the class.
+ * It must land INSIDE the class — before the final closing brace.
+ * The original member must survive untouched.
+ */
+pipeline test_insert_method_python_mirrors_member_indent(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "widget.py")
+      const source = join(
+        ["class Widget:", "    def existing(self):", "        return 1", ""],
+        "\n",
+      )
+      harness.fs.write_text(path, source)
+      const result = ast_insert_method(
+        harness,
+        {
+          path: path,
+          class: "Widget",
+          name: "added",
+          signature: "def added(self)",
+          body: "return 2",
+        },
+      )
+      assert(
+        result?.success,
+        "a well-formed Python method insert must be accepted; got ${to_string(result)}",
+      )
+      const after = harness.fs.read_text(path) ?? ""
+      assert(
+        after.contains("\n    def added(self)"),
+        "the Python method must mirror the existing member's four-space indent; got:\n${after}",
+      )
+      assert(
+        after.contains("def existing(self)"),
+        "the existing method must survive; got:\n${after}",
+      )
+    },
+  )
+}
+
+/**
+ * The def must carry the existing member's four-space indent so the
+ * class body stays valid (a column-0 def would close the class).
+ */
+pipeline test_insert_method_rust_impl_block(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "widget.rs")
+      const source = join(
+        [
+          "pub struct Widget;",
+          "",
+          "impl Widget {",
+          "    pub fn existing(&self) -> i32 {",
+          "        1",
+          "    }",
+          "}",
+          "",
+        ],
+        "\n",
+      )
+      harness.fs.write_text(path, source)
+      const result = ast_insert_method(
+        harness,
+        {
+          path: path,
+          class: "Widget",
+          name: "added",
+          signature: "pub fn added(&self) -> i32",
+          body: "2",
+        },
+      )
+      if result?.success ?? false {
+        const after = harness.fs.read_text(path) ?? ""
+        assert(after.contains("pub fn added(&self)"), "added method must be present on success")
+        assert(after.contains("pub fn existing(&self)"), "existing method must survive")
+      } else {
+        const after = harness.fs.read_text(path) ?? ""
+        assert(
+          after == source,
+          "a hand-back must leave the file byte-for-byte unchanged; got:\n${after}",
+        )
+      }
+    },
+  )
+}
+
+/**
+ * Rust associates methods with the `impl Widget` block; the outline
+ * symbol for that block is "Widget". If the host outline surfaces it,
+ * the insert succeeds inside; if not, it must hand back cleanly (never
+ * corrupt). Either way the existing method survives and `added` is not
+ * duplicated outside a valid position.
+ */
+pipeline test_insert_method_duplicate_name_hands_back(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "Widget.swift")
+      const source = swift_class_source()
+      harness.fs.write_text(path, source)
+      const result = ast_insert_method(
+        harness,
+        {
+          path: path,
+          class: "Widget",
+          name: "existing",
+          signature: "func existing() -> Int",
+          body: "return 9",
+        },
+      )
+      assert(
+        !(result?.success ?? false),
+        "inserting a method whose name already exists must hand back; got ${to_string(result)}",
+      )
+      assert(
+        result?.reason == "duplicate_symbol",
+        "the hand-back must carry the typed duplicate-symbol reason; got ${to_string(result)}",
+      )
+      assert(
+        harness.fs.read_text(path) == source,
+        "a duplicate-name hand-back must NOT modify the file",
+      )
+    },
+  )
+}
+
+pipeline test_insert_method_unknown_class_hands_back(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "Widget.swift")
+      const source = swift_class_source()
+      harness.fs.write_text(path, source)
+      const result = ast_insert_method(
+        harness,
+        {
+          path: path,
+          class: "Nonexistent",
+          name: "added",
+          signature: "func added() -> Int",
+          body: "return 2",
+        },
+      )
+      assert(
+        !(result?.success ?? false),
+        "an unknown enclosing type must hand back, never guess; got ${to_string(result)}",
+      )
+      assert(
+        result?.reason == "class_not_found",
+        "the hand-back must carry the typed class-not-found reason; got ${to_string(result)}",
+      )
+      assert(
+        harness.fs.read_text(path) == source,
+        "an unknown-class hand-back must NOT modify the file",
+      )
+    },
+  )
+}
+
+pipeline test_insert_method_indentation_lang_empty_body_hands_back(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "empty.py")
+      const source = join(["class Empty:", "    pass", ""], "\n")
+      harness.fs.write_text(path, source)
+      const result = ast_insert_method(
+        harness,
+        {path: path, class: "Empty", name: "added", signature: "def added(self)", body: "return 2"},
+      )
+      if result?.success ?? false {
+        const after = harness.fs.read_text(path) ?? ""
+        assert(
+          after.contains("\n    def added(self)"),
+          "on success the def mirrors the 4-space body indent",
+        )
+        assert(after.contains("class Empty"), "the class header must survive")
+      } else {
+        assert(
+          harness.fs.read_text(path) == source,
+          "a hand-back must leave the file byte-for-byte unchanged",
+        )
+      }
+    },
+  )
+}
+
+/**
+ * A Python class whose body is just `pass` exposes no real member to
+ * anchor indentation to. Guessing an indent unit risks an
+ * IndentationError, so the deterministic path must hand back rather
+ * than write garbage.
+ * `pass` is an existing indented line, so the member-indent scan may
+ * legitimately anchor to it (4 spaces) and SUCCEED with a valid def, OR
+ * hand back. Both are acceptable; corruption is not. On success the file
+ * must still parse (validate gate) and keep `class Empty`.
+ */
+pipeline test_insert_method_dispatch_and_inference(harness: Harness, task: any) {
+  // The action is inferred from class + name + signature with NO explicit
+  // `action`, and that inference must beat insert_function (which would
+  // otherwise claim name + signature).
+  const inferred = edit_dispatch_action(
+    edit_dispatch_request_from_value(
+      {
+        path: "X.swift",
+        class: "Widget",
+        name: "added",
+        signature: "func added() -> Int",
+        body: "return 2",
+      },
+    ),
+  )
+  assert(
+    inferred == "insert_method",
+    "class + name + signature must infer insert_method (not insert_function); got `${inferred}`",
+  )
+  const no_class = edit_dispatch_action(
+    edit_dispatch_request_from_value(
+      {path: "X.swift", name: "added", signature: "func added() -> Int"},
+    ),
+  )
+  assert(
+    no_class == "insert_function",
+    "name + signature WITHOUT class must still infer insert_function; got `${no_class}`",
+  )
+  // End-to-end through agent_edit (explicit action), confirming the dispatcher
+  // routes the call to the handler.
+  with_checked_host_mocks(
+    harness.testing,
+    deterministic_edit_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "Widget.swift")
+          harness.fs.write_text(path, swift_class_source())
+          const dispatched = agent_edit(
+            harness,
+            {
+              action: "insert_method",
+              path: path,
+              class: "Widget",
+              name: "added",
+              signature: "func added() -> Int",
+              body: "return 2",
+            },
+          )
+          const text = to_string(dispatched)
+          assert(
+            !text.contains("Unknown file-update action"),
+            "insert_method must be a known dispatch action; got: ${text}",
+          )
+          assert(
+            (harness.fs.read_text(path) ?? "").contains("func added()"),
+            "the dispatched insert_method must reach the handler and add the method; got: ${text}",
+          )
+        },
+      )
+    },
+  )
+}

@@ -1,0 +1,637 @@
+/** Host-resolved variants and request evidence, frozen together for one run. */
+pub import "../types/feature-flags"
+import { HostFeatureFlagVariants, host_feature_flag_variants } from "./feature-flag-variants"
+import { host_pipeline_input } from "./runtime"
+import { escalation_flag_default, tracked_flag_default } from "./tracked-flags"
+
+let _injected_memo: HostFeatureFlagVariants? = nil
+
+fn _injected_variants(env: HarnessEnv) -> HostFeatureFlagVariants {
+  const hit = _injected_memo
+  if hit != nil {
+    return hit
+  }
+  const value = host_feature_flag_variants(env)
+  _injected_memo = value
+  return value
+}
+
+/** Tests may install a new host snapshot in the same VM. */
+pub fn feature_flags_reset_freeze() -> nil {
+  _injected_memo = nil
+  return nil
+}
+
+/** A present empty snapshot is delivered; an absent snapshot is not. */
+pub fn flag_delivery_status(env: HarnessEnv) -> FlagDeliveryStatus {
+  const injected = _injected_variants(env)
+  return {injected: injected.present}
+}
+
+/** Resolve the host value, shipping policy, or an untracked caller's fallback. */
+pub fn feature_variant(
+  env: HarnessEnv,
+  key: string,
+  fallback: string = "off",
+) -> FeatureVariantResolution {
+  const injected = _injected_variants(env)
+  const variant = injected.variants[key]
+  if injected.present && variant != nil {
+    return {variant: variant, source: "injected"}
+  }
+  return {variant: tracked_flag_default(key, fallback), source: "default"}
+}
+
+/** Witness each requested key through the same treatment resolver its gate reads. */
+pub fn resolved_overlay_flag_map(harness: Harness) -> FlagVariantMap {
+  const requested = _injected_variants(harness.env).requested
+  let out: FlagVariantMap = {}
+  for key in keys(requested) {
+    out = out + {[key]: treatment_variant(pick(harness, ["env", "runtime"]), to_string(key), "off")}
+  }
+  return out
+}
+
+/** The normalized variants the frozen per-run overlay explicitly requested. */
+pub fn requested_overlay_flag_map(env: HarnessEnv) -> FlagVariantMap {
+  return _injected_variants(env).requested
+}
+
+pub fn requested_overlay_flag_status(env: HarnessEnv) -> FlagRequestStatus {
+  return _injected_variants(env).request_status
+}
+
+/**
+ * THE shared truthy-sentinel check. `true` when the (trimmed) variant string is
+ * one of the conventional sentinels (`on` / `true` / `enabled`). This is the
+ * single definition every flag/treatment/eval-overlay reader delegates to so the
+ * same variant yields the same bool everywhere and matches the other SDKs.
+ */
+pub fn variant_is_truthy(variant: string) -> bool {
+  const trimmed = (variant ?? "").trim()
+  return trimmed == "on" || trimmed == "true" || trimmed == "enabled"
+}
+
+/**
+ * Boolean shorthand — true when the resolved variant is one of the
+ * conventional truthy sentinels ("on" / "true" / "enabled"). Matches
+ * the other SDKs exactly so the same flag yields the same bool
+ * everywhere.
+ */
+pub fn feature_flag(env: HarnessEnv, key: string) -> bool {
+  const value = feature_variant(env, key, "off")
+  return variant_is_truthy(value.variant)
+}
+
+// -------------------------------------------------------------------------------------------------
+// Blessed treatment-gate idiom
+// -------------------------------------------------------------------------------------------------
+
+//
+// Treatment readers preserve the frozen host snapshot and test override seam.
+// Read shipping defaults from tracked-flags.harn rather than declaring a fallback.
+/**
+ * The store key a pipeline test pins to force a treatment ON/OFF without touching
+ * the real `~/.burin` cache or the process env. Derived from the flag key by
+ * dropping a leading `agent.` / `harness.` namespace segment, so
+ * `agent.computer_use` -> `burin.computer_use.test_variant_override`.
+ */
+pub fn treatment_override_key(flag_key: string) -> string {
+  let suffix = flag_key
+  if suffix.starts_with("agent.") {
+    suffix = suffix[6:]
+  } else if suffix.starts_with("harness.") {
+    suffix = suffix[8:]
+  }
+  return "burin." + suffix + ".test_variant_override"
+}
+
+/**
+ * Resolve a treatment flag's VARIANT (typed accessor) the blessed way: a
+ * store-backed test override first, then the frozen host snapshot and shipping
+ * policy. `fallback` applies to untracked keys. Use this for variant-typed
+ * treatments (e.g. `agent.model.reasoning_effort` -> `low`/`medium`/`high`);
+ * use `treatment_enabled` for the common ON/OFF case.
+ *
+ * `override_key` defaults to `treatment_override_key(flag_key)`; pass it only
+ * when a flag's historical test-override suffix does not match that derivation.
+ */
+pub fn treatment_variant(
+  harness: {env: HarnessEnv, runtime: HarnessRuntime},
+  flag_key: string,
+  fallback: string = "off",
+  override_key: any = nil,
+) -> string {
+  const okey = override_key ?? treatment_override_key(flag_key)
+  const test_override = to_string(harness.runtime.store_get(okey) ?? "").trim()
+  if test_override != "" {
+    return test_override
+  }
+  const resolved = feature_variant(harness.env, flag_key, fallback)
+  return resolved.variant.trim()
+}
+
+/**
+ * Session-scoped variant of `treatment_override_key`. Pipeline tests use this
+ * for live-loop flags whose runtime behavior is already per session, so parallel
+ * tests can flip a flag for one synthetic session (or one target path) without
+ * changing another.
+ */
+pub fn session_scoped_treatment_override_key(flag_key: string, session_id: string) -> string {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return treatment_override_key(flag_key)
+  }
+  let suffix = to_string(flag_key ?? "")
+  if suffix.starts_with("agent.") {
+    suffix = suffix[6:]
+  } else if suffix.starts_with("harness.") {
+    suffix = suffix[8:]
+  }
+  return "burin.${suffix}.${sid}.test_variant_override"
+}
+
+/**
+ * Resolve a treatment variant with an optional session-scoped test override
+ * ahead of the ordinary process-wide test override and frozen flag cache.
+ */
+pub fn session_scoped_treatment_variant(
+  harness: Harness,
+  flag_key: string,
+  fallback: string = "off",
+  session_id: string = "",
+  override_key: any = nil,
+) -> string {
+  const sid = to_string(session_id ?? "").trim()
+  if sid {
+    const test_override = to_string(
+      harness.runtime.store_get(session_scoped_treatment_override_key(flag_key, sid)) ?? "",
+    )
+      .trim()
+    if test_override != "" {
+      return test_override
+    }
+  }
+  return treatment_variant(pick(harness, ["env", "runtime"]), flag_key, fallback, override_key)
+}
+
+/**
+ * THE blessed one-line treatment gate. `true` when the treatment's resolved
+ * variant is a conventional truthy sentinel (`on`/`true`/`enabled`), reading the
+ * store test override, frozen host snapshot, then the shipping default.
+ *
+ *     if treatment_enabled("agent.my_treatment") { ... }
+ *
+ * Every existing per-flag `*_enabled()` helper is exactly this call; new
+ * treatments should call it directly (optionally wrapping it in a named
+ * `pub fn my_treatment_enabled()` for a stable, importable symbol).
+ */
+pub fn treatment_enabled(harness: Harness, flag_key: string, override_key: any = nil) -> bool {
+  return variant_is_truthy(
+    treatment_variant(pick(harness, ["env", "runtime"]), flag_key, "off", override_key),
+  )
+}
+
+/** Session-scoped form of `treatment_enabled`; see `session_scoped_treatment_variant`. */
+pub fn session_scoped_treatment_enabled(
+  harness: Harness,
+  flag_key: string,
+  session_id: string = "",
+  override_key: any = nil,
+) -> bool {
+  return variant_is_truthy(
+    session_scoped_treatment_variant(harness, flag_key, "off", session_id, override_key),
+  )
+}
+
+// The "protect-from-trimming" experiment flag. When ON, Burin adds the literal `[no-compact]`
+// heading marker to the important live-context blocks (the current-file view, the just-edited
+// window, immediate grounding, the exemplar, the plan objective, and the remaining-failures
+// list), so that harn's always-on transcript trimming leaves those blocks intact. When OFF (the
+// default), no marker is added, so harn's transcript-trimming (observation_mask) is free to cut
+// those live blocks down — the bare baseline. Tracked in scripts/lib/eval-flag-
+// overlay.harn::tracked_flags.
+pub const NO_COMPACT_PIN_FLAG = "harness.compaction.no_compact_pin"
+
+/** Pure map from an ON/OFF decision to the heading marker. */
+fn _no_compact_tag_for(on: bool) -> string {
+  return on ? "[no-compact]" : ""
+}
+
+/**
+ * The single source of the `[no-compact]` heading marker. Returns `"[no-compact]"`
+ * when the `harness.compaction.no_compact_pin` treatment is ON, else `""`. Every
+ * emission site appends this (with a leading space) to a pinned heading; with the
+ * flag OFF the heading is byte-identical to an un-pinned heading. Reads the FROZEN
+ * per-run flag vector, so all emission sites in one run agree.
+ */
+pub fn no_compact_tag(env: HarnessEnv) -> string {
+  return _no_compact_tag_for(feature_flag(env, NO_COMPACT_PIN_FLAG))
+}
+
+/**
+ * Purpose labels: the agent declares a plain-language heading for each run of
+ * tool calls, which the TUI draws over those rows. DEFAULT OFF, on the SAME key
+ * the Rust TUI reads, so a session cannot declare labels nothing draws. Harn
+ * owns the grammar and the `purpose_label` event; this forwards the flag.
+ * A TREATMENT: labels never gate a call, but asking for extra output every turn
+ * can move task performance, so confirm through the meter before a default-on
+ * flip. OFF leaves the loop byte-identical (empty fragment, inert extraction).
+ */
+pub fn purpose_labels_enabled(harness: Harness) -> bool {
+  return treatment_enabled(harness, "tui.purpose_labels")
+}
+
+// ORPHANED-REFERENCE post-edit advisory (zig-feat/zig-test thrash, run 20260626-225130). When
+// ON, an edit that REMOVES a top-level symbol DEFINITION (it was in the file outline before the
+// edit and is gone after) while the SAME name is still REFERENCED elsewhere in the file gets an
+// advisory note appended to the otherwise-successful edit result: "your edit removed `X`, still
+// called at line N — restore it or update the callers." The compiler catches this too (`use of
+// undeclared identifier 'X'`), but only after a verify round-trip, and the model then burns
+// turns blindly rediscovering WHICH symbol it dropped and WHERE (evidence: zig-test t3 deleted
+// writeEscaped/computeMaxKeyWidth/writeEntries while still calling them; reasoning turns 68-97
+// were pure rediscovery). This surfaces the orphan at edit-apply time, collapsing ~10 repair
+// turns into 1.
+pub const ORPHANED_REFERENCE_GUARD_FLAG_KEY = "agent.orphaned_reference_guard"
+
+// The INFERENCE terminal wrap-up is no longer a feature flag: it graduated to the
+// user-facing `agent.terminalWrapup.enabled` product setting (default ON). The
+// harn runtime cannot read `~/.burin`, so the setting is resolved HOST-SIDE and
+// injected as the `terminal_wrapup_enabled` field of `runtime.pipeline_input`;
+// the gate reader is `lib/runtime/terminal-wrapup.harn::terminal_wrapup_enabled`.
+// The flag cache is for server-owned rollout levers, so the gate does not belong
+// here.
+// The ESCALATE-ON-FIRST-COMPILE-ERROR treatment. Flag key.
+pub const ESCALATE_ON_COMPILE_ERROR_FLAG_KEY = "agent.escalate_on_compile_error"
+
+/** Default cap on consecutive verify-fail churn credits when the cap flag is plainly ON. */
+const VERIFY_FAILURE_CHURN_CREDIT_CAP_DEFAULT: int = 4
+
+// The VERIFY-FAIL-ESCALATION churn-credit CAP. Flag key.
+pub const VERIFY_FAIL_CHURN_CREDIT_CAP_FLAG_KEY = "agent.verify_fail_churn_credit_cap"
+
+/**
+ * Resolve the CAP on how many times IN A ROW the verify-fail escalation streak may be
+ * WITHHELD because the diagnostic set "churned" (`completion_gate_verify_errors_converging`,
+ * which is UNCONDITIONAL, so this cap is the only thing bounding it). Returns 0 when
+ * OFF (unbounded churn credit = the shipped behavior); a positive N when ON.
+ *
+ * THE BUG this closes (zig-feat S2, 2026-06-25, fw-gpt-oss-120b with escalation ARMED:
+ * `agent.stop_policy=escalate_single`, `BURIN_SMART_ESCALATION=1`,
+ * `BURIN_EVAL_SMART_MODEL=sonnet`): the model authored an edit and ran the declared
+ * verify EIGHT times, each producing a GENUINELY DIFFERENT compiler error class in the
+ * SAME ~20-line region (`expected ';'` -> `incompatible types 'i64'/'bool'` ->
+ * `expected ';'` -> `incompatible types 'i64'/'void'` -> `expected optional type` -> ...),
+ * never reaching a pass. The escalation streak keys on `consecutive_failed_after_write`,
+ * but `completion_gate_verify_errors_converging` credited EVERY churned transition as
+ * "active repair" and reset the streak each time, so it never reached the 3-strike trip.
+ * `escalation_recommended` stayed false across all eight failures, the cheap model rode
+ * the wall budget to a clean `verification_failed` stop, and the within-run escalation to
+ * the smart model NEVER fired — exactly the clean-fail thrash it exists to rescue. The
+ * location-shift fix (#2954) does not cover this: these are genuinely DISTINCT error
+ * messages, not one class at a shifting line.
+ *
+ * THE FIX (verifier-preserving, language-agnostic): churn credit is bounded. A
+ * genuinely-converging run reaches a PASS (which resets everything) within a few churns;
+ * a run that keeps churning through distinct errors for MANY cycles without ever passing
+ * is a stuck-churn loop, not progress. After N consecutive churn credits with no
+ * intervening pass, the gate STOPS crediting churn and advances the streak as a
+ * flat/identical set would, so the streak reaches the 3-strike trip and escalation fires.
+ * A passing run or a fresh source write still resets the churn-credit run as before.
+ *
+ * DEFAULT OFF (convergence-affecting treatment, meter-gated per AGENTS.md). OFF = 0 =
+ * unbounded credit = byte-identical to the shipped escalation behavior. The variant
+ * encodes the cap as `cN` (e.g. `c4`, `c6`); a plain `on` uses the default cap
+ * (`VERIFY_FAILURE_CHURN_CREDIT_CAP_DEFAULT`). Tracked so a paired meter arm flips
+ * `agent.verify_fail_churn_credit_cap` between `off` and a `cN` cap; its OFF base is
+ * recorded in scripts/lib/eval-flag-overlay.harn::base_flag_variants.
+ */
+pub fn verify_fail_churn_credit_cap(harness: Harness) -> int {
+  const variant = treatment_variant(
+    pick(harness, ["env", "runtime"]),
+    VERIFY_FAIL_CHURN_CREDIT_CAP_FLAG_KEY,
+    "off",
+  )
+  if variant == "off" || variant == "false" || variant == "disabled" {
+    return 0
+  }
+  if len(variant) >= 2 && variant[0:1] == "c" {
+    const parsed = to_int(variant[1:])
+    if parsed != nil && parsed > 0 {
+      return parsed
+    }
+  }
+  // A plain truthy variant (`on`/`true`/...) uses the default cap.
+  return VERIFY_FAILURE_CHURN_CREDIT_CAP_DEFAULT
+}
+
+// The ESCALATE-ON-VERIFY-FAIL treatment. Flag key. Distinct from
+// `agent.verify_fail_churn_credit_cap` above — that flag CAPS how long a churning diagnostic set
+// may keep resetting the completion gate's `consecutive_failed_after_write` streak; this flag is
+// a standalone ESCALATION TRIGGER, modeled on `agent.escalate_on_compile_error`, for the sibling
+// class the compile-error trigger excludes. Without the cap, `on` fires only on repeated
+// identical failures, not churned diagnostics.
+pub const ESCALATE_ON_VERIFY_FAIL_FLAG_KEY = "agent.escalate_on_verify_fail"
+
+/**
+ * The RESOLVED variant string for `agent.escalate_on_verify_fail`, so the
+ * converter can distinguish the shipped streak-floor behavior from the
+ * CHURN-INDEPENDENT `first_write_fail` variant below. `"off"` (the default)
+ * means the trigger is disabled; any other value means enabled.
+ *
+ * THE `first_write_fail` VARIANT (default is still `off`, so byte-identical
+ * until an operator opts a session into it): the shipped `on` variant gates
+ * escalation on `consecutive_failed_verifications >= VERIFY_FAILURE_ESCALATION_ATTEMPTS`
+ * (3). That count is the churn-credited `consecutive_failed_after_write` streak, and
+ * `completion_gate_verify_errors_converging` WITHHOLDS it whenever the failing
+ * verifies churn. That crediting is UNCONDITIONAL — no flag turns it off — so the bound is
+ * `agent.verify_fail_churn_credit_cap`, default 0 = unbounded. CONSEQUENCE: `on`
+ * alone is CONDITIONAL, not dead: repeated IDENTICAL failures do not churn, so the
+ * streak advances and it fires. On the CHURNED shape it was written for it never
+ * does (observed: swift-feat `edit_applied_but_wrong`, escalation_count=0 across
+ * the failing trials; zig-feat S2 above, served=0). An arm wanting it on that
+ * shape must set a `cN` cap too; `burin.escalation_trigger_arming.v1` records each
+ * trigger reachable/conditional/unreachable, so a zero count is not a model fact. The
+ * `first_write_fail` variant breaks that tension by keying on the
+ * churn-INDEPENDENT `failed_after_last_write` boolean instead of the credited
+ * streak: it hands the step to the stronger model on the FIRST post-write
+ * verify failure with no compiler diagnostic — symmetric with
+ * `agent.escalate_on_compile_error`, which already fires on the first compile
+ * error with no streak floor. Convergence- and cost-affecting; a TREATMENT to
+ * be confirmed through the meter (over-escalation / cost-per-solved /
+ * convergence@frontier) before any default flip.
+ */
+pub fn escalate_on_verify_fail_variant(harness: Harness, session_id: string = "") -> string {
+  return session_scoped_treatment_variant(
+    harness,
+    ESCALATE_ON_VERIFY_FAIL_FLAG_KEY,
+    "off",
+    session_id,
+  )
+}
+
+/**
+ * True when a smart-escalation target is configured for this run — the arming
+ * condition `agent.stop_policy=escalate_single` keys on. Two equivalent producers, matching
+ * the ladder's existing arming surface:
+ *   - `BURIN_SMART_ESCALATION` truthy (the explicit env switch; normalization
+ *     MUST match lib/runtime/smart-escalation.harn::smart_escalation_env_truthy), or
+ *   - a non-empty `smart_model` in the host pipeline input (the operator/eval
+ *     pin `workflow_smart_model_override()` consumes).
+ * Escalation-shape flags are policy of the escalation ladder, not of solo runs:
+ * with neither producer set this returns false and their unarmed policy applies.
+ */
+pub fn escalation_target_configured(env: HarnessEnv) -> bool {
+  const normalized = regex_replace("\\s+", "", to_string(env.get("BURIN_SMART_ESCALATION") ?? ""))
+    .lower()
+  if ["1", "true", "yes", "on"].contains(normalized) {
+    return true
+  }
+  return to_string(host_pipeline_input(env)?.smart_model ?? "").trim() != ""
+}
+
+/**
+ * THE single resolution of the raw `agent.stop_policy` variant, shared by the
+ * stop-decision seam (stage-policies.harn::stop_policy_variant) and the ladder
+ * arming check (smart-escalation.harn::smart_escalation_enabled) so the two can
+ * never disagree. An explicit variant (overlay/cache/test override — including
+ * an explicit `off` ablation arm) always wins; the stop-decision seam owns the
+ * accepted variant set (`reverify`, `reverify_on_forced_stop`, `verify_repair`,
+ * `escalate_single`) and normalizes unknown values
+ * back to `off`. An ABSENT flag defaults to `escalate_single` when a
+ * smart-escalation target is configured (`escalation_target_configured`), else
+ * `reverify_on_forced_stop` — the bounded solo floor; explicit `off` remains the kill switch.
+ */
+pub fn stop_policy_resolved_variant(harness: Harness) -> string {
+  const explicit = treatment_variant(pick(harness, ["env", "runtime"]), "agent.stop_policy", "")
+  if explicit != "" {
+    return explicit
+  }
+  return escalation_flag_default("agent.stop_policy", escalation_target_configured(harness.env))
+}
+
+// Flag key for the hard TURN CAP (`agent.turn_cap`; default off = no cap).
+pub const TURN_CAP_FLAG_KEY = "agent.turn_cap"
+
+/**
+ * Hard ceiling on agent turns for this run, or 0 for NO cap (the default).
+ *
+ * The product vocabulary is TURNS because that is what an operator counts. The
+ * mechanism is Harn's ITERATION BUDGET: `agent-loop.harn` translates a non-zero cap
+ * into `iteration_budget: {mode: "fixed", initial: N, max: N, extend_by: 0}` — the
+ * same shape ask mode already uses in production — and Harn enforces the ceiling and
+ * terminates with `stop_reason: "max_iterations"`. Burin adds no enforcement of its
+ * own, so there is exactly one ceiling policy and it lives upstream.
+ *
+ * `n<N>` sets the cap.
+ * Absent, `off`, or unparseable leaves the mode's adaptive budget byte-identical to
+ * today, so the baseline arm is unchanged.
+ */
+pub fn turn_cap(harness: Harness) -> int {
+  const variant = treatment_variant(pick(harness, ["env", "runtime"]), TURN_CAP_FLAG_KEY, "off")
+  if variant == "" || variant == "off" || variant == "false" || variant == "disabled" {
+    return 0
+  }
+  if len(variant) >= 2 && variant[0:1] == "n" {
+    const parsed = to_int(variant[1:])
+    if parsed != nil && parsed > 0 {
+      return parsed
+    }
+  }
+  return 0
+}
+
+// The RUN FEATURE AUDIT TRAIL (RFAT) master switch. Flag key.
+pub const FEATURE_AUDIT_TRAIL_FLAG_KEY = "agent.feature_audit_trail"
+
+// Observation-mask policy tuning arm (#2011). When ON, observation-mask compaction keeps a
+// longer live tail while trimming older tool-output bodies harder. Default OFF and tracked for
+// paired meter arms.
+pub const OBSERVATION_MASK_TUNING_FLAG_KEY = "harness.compaction.observation_mask_tuning"
+
+// Goal-scoped context assembly (#2027). When ON and the active session goal (or host input)
+// declares verifier-derived lane targets, the live bootstrap ranks those paths first and lowers
+// the generic workspace/recent-activity caps. The agent can still widen with `look`/`search`;
+// this only changes default prompt spend. Default OFF and tracked for paired meter arms.
+pub const GOAL_SCOPED_CONTEXT_FLAG_KEY = "agent.goal_scoped_context"
+
+// PageRank structural repo-map grounding (#2030). When ON and the active lane declares multiple
+// target paths or a high target count, the live bootstrap asks harn-hostlib for a task-
+// personalized symbol map and injects the bounded result below the live-file budget. Default OFF
+// and tracked for paired meter arms.
+pub const STRUCTURAL_REPO_MAP_CONTEXT_FLAG_KEY = "agent.structural_repo_map_context"
+
+// Agent-visible computer-use tool. When ON, the active agent surface includes the off-by-default
+// `computer` tool (screenshot + mouse/keyboard control that returns a fresh screenshot after
+// each action). When OFF (the default), the tool is absent from the surface. Tracked in
+// scripts/lib/eval-flag-overlay.harn::tracked_flags.
+pub const COMPUTER_USE_FLAG_KEY = "agent.computer_use"
+
+/**
+ * Resolve whether the computer-use tool is ON for this run. Reads the frozen
+ * feature-flag client with the same store-backed test override pattern as the
+ * other agent-surface treatments. Default OFF.
+ *
+ * `BURIN_COMPUTER_USE=on|1|true` is a process-env force-enable escape hatch for
+ * local dev / dogfooding, so a developer can arm the tool without standing up a
+ * feature-flag overlay.
+ *
+ * ⚠️ METER INTEGRITY: this env force is invisible to the baseline flag
+ * fingerprint (which is derived from the overlay via `tracked_flags`), so it
+ * MUST NEVER be set in a measurement/eval environment — doing so would arm the
+ * tool while the fingerprint still records `agent.computer_use = off`, a hidden
+ * cutover inside the supposed floor (see eval-flag-overlay #meter-integrity C1).
+ * Measured runs arm the tool ONLY through the `agent.computer_use` overlay flag,
+ * whose fingerprint is honest. The env hatch is a non-measured dev convenience;
+ * when the overlay resolves reliably at surface-build time it can be dropped
+ * entirely.
+ */
+pub fn computer_use_enabled(harness: Harness) -> bool {
+  // Overlay-driven flag first: this is the fingerprint-honest path used by every
+  // measured run.
+  if treatment_enabled(harness, COMPUTER_USE_FLAG_KEY) {
+    return true
+  }
+  // Dev-only env escape hatch (never set under measurement — see the doc above).
+  const forced = to_string(harness.env.get("BURIN_COMPUTER_USE") ?? "").trim().lower()
+  return forced == "on" || forced == "1" || forced == "true"
+}
+
+// TEST-TASK EDIT-TIME SCOPE GUARD (default OFF). The deterministic-recovery upgrade of the
+// retired `agent.test_task_regression_guard` advisory.
+pub const TEST_TASK_SCOPE_GUARD_FLAG_KEY = "agent.test_task_scope_guard"
+
+// FEATURE-TASK CREATE-ONLY SCOPE GUARD (default OFF). Complements `agent.test_task_scope_guard`:
+// when a feature/additive task carries an explicit target contract, edits to existing non-test
+// production files outside that target set are rejected and rolled back before they can corrupt
+// a create-only/add-new-files task. It never guesses scope for vague tasks; no explicit targets
+// means no block.
+pub const FEATURE_TASK_SCOPE_GUARD_FLAG_KEY = "agent.feature_task_scope_guard"
+
+// STATIC-PATTERN VERSION GATE (default OFF).
+pub const STATIC_PATTERN_VERSION_GATE_FLAG_KEY = "agent.static_pattern_version_gate"
+
+// Default-OFF verify-surface congruence for CREATED files. When ON and the session CREATED a new
+// source file (first write to a previously-absent path), the green-verify seam ADDITIONALLY
+// compiles that file in its NARROWEST declared compilation context — the project's own toolchain
+// single-file check — so a new file that only resolves inside the whole-project build graph but
+// FAILS its standalone context is surfaced as a located in-loop diagnostic rather than passing a
+// blind green.
+// Language-general and data-gated: fires only where the language profile declares a
+// `standaloneFileImportPolicy` (the compile- context hazard) or an `authoritativeCheck` (a
+// single-file parse tier); a language with neither is DORMANT. Derives ONLY from the model's own
+// file creation + catalog DATA, never from any declared/withheld verify command.
+pub const CREATED_FILE_NARROW_VERIFY_FLAG_KEY = "agent.created_file_narrow_verify"
+
+pub fn created_file_narrow_verify_enabled(harness: Harness, session_id: string = "") -> bool {
+  return session_scoped_treatment_variant(
+    harness,
+    CREATED_FILE_NARROW_VERIFY_FLAG_KEY,
+    "off",
+    session_id,
+  )
+    == "on"
+}
+
+// The symbol-grounding treatment flag. When ON, a missing-symbol compiler error in a failed
+// verify result (swift "cannot find 'X' in scope", c/cpp "use of undeclared identifier 'X'",
+// scala "Not found: X", go "undefined: X", rust "cannot find value/function `X`") makes the
+// completion gate append a bounded grounding note to the verify-failure feedback naming the
+// missing symbol and the closest REAL candidate symbols found in the project, plus a "use one of
+// these or remove the reference — do NOT invent a new name" directive. The cheap model otherwise
+// reinvents another nonexistent symbol and thrashes to a wall-budget timeout.
+pub const SYMBOL_GROUNDING_FLAG_KEY = "agent.symbol_grounding"
+
+/**
+ * Resolve whether the `agent.symbol_grounding` treatment is ON for this run via
+ * the blessed treatment gate (store test override, then the per-run frozen
+ * overlay/cache), defaulting to the promoted base-ON floor. An explicit overlay
+ * `off` resolves to OFF (a meter ablation arm); the absence of any overlay
+ * resolves to ON.
+ */
+pub fn symbol_grounding_enabled(harness: Harness) -> bool {
+  return variant_is_truthy(
+    treatment_variant(pick(harness, ["env", "runtime"]), SYMBOL_GROUNDING_FLAG_KEY),
+  )
+}
+
+// Budgeted context selection is the shipping policy; `all` and `off` remain explicit arms.
+pub const DIGEST_INJECTION_FLAG_KEY = "agent.digest_injection"
+
+/** Normalize a raw variant token to one of `budget` | `all` | `off`. */
+fn normalize_digest_injection_variant(raw: string) -> string {
+  const token = lowercase(trim(raw ?? ""))
+  if token == "all" {
+    return "all"
+  }
+  if token == "off" || token == "false" || token == "none" {
+    return "off"
+  }
+  // `budget`, `on`, `true`, the empty/unknown fallback — all resolve to the
+  // budget cutover so the absence of an overlay is the new default behavior.
+  return "budget"
+}
+
+/**
+ * Resolve the `agent.digest_injection` variant for this run: `budget` (default),
+ * `all`, or `off`. Reads the per-run frozen flag client with the same store-backed
+ * test override the other agent treatments use (production never sets the store
+ * key). Shipping policy supplies `budget` when no override is present.
+ */
+pub fn digest_injection_variant(harness: Harness) -> string {
+  return normalize_digest_injection_variant(
+    treatment_variant(pick(harness, ["env", "runtime"]), DIGEST_INJECTION_FLAG_KEY),
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// Token-efficiency treatments (transcript-forensic levers, all default OFF)
+// -------------------------------------------------------------------------------------------------
+
+// Post-run REFLECTION-WRITE treatment (cross-run learning lever, default OFF). When ON, a
+// completed agent turn writes the structured post-run reflection + curated lessons.md /
+// hierarchical build_gotchas via lib/runtime/reflection.harn::write_run_reflection. Before this
+// flag the WRITE path had ZERO live callers — the recovered-run learner, lessons.md, and the
+// per-directory build_gotchas namespace were all inert (looks-shipped/no-op class), so the read-
+// back (`adapter.harn` lessons + the build_gotchas context shard) always read empty. When OFF
+// (the default) the run-completion path is byte-identical to today (no LLM reflection call, no
+// disk write), so the eval baseline measures the no-learning floor. The Swift app additionally
+// gates the write on its product opt-in (`host_pipeline_input().enable_reflection`); the meter
+// reaches it through this tracked flag. Read via
+// lib/runtime/reflection.harn::reflection_write_for_turn_enabled. Tracked in scripts/lib/eval-
+// flag-overlay.harn::tracked_flags.
+pub const REFLECTION_WRITE_FLAG_KEY = "agent.reflection_write"
+
+// Hybrid lexical + similarity search reranking (default OFF). `search`'s lexical backend
+// (`hostlib_tools_search`, ripgrep-style) returns matches in raw filesystem-walk order and
+// truncates at the caller's `max_matches` with no relevance signal, so a query that hits more
+// lines than the limit keeps whatever the walk visited first rather than the most relevant hits.
+// When ON, `search` over-fetches a wider lexical candidate pool and reranks it by cosine
+// relatedness to the query (Harn's offline `hostlib_embed_top_k` capability, previously unused
+// in Burin) before truncating to the requested limit — same matches, better-selected/ordered
+// subset. When OFF (the default) `search` is byte-identical to today. Read via
+// lib/host/tools.harn::agent_search (`host_search` vs `host_search_ranked` in
+// lib/host/workspace.harn). Tracked in scripts/lib/eval-flag-overlay.harn::tracked_flags.
+pub const SEARCH_HYBRID_RERANK_FLAG_KEY = "agent.search_hybrid_rerank"
+
+// Repair-with-the-file-in-view treatment (`agent.repair_source_view`, default OFF). When a
+// `verify`/`run`/`build`/`test` result FAILS and its body carries one or more `path:line[:col]`
+// compiler/test source pointers, or a line-range edit is rejected after resolving a concrete
+// target line, append a source block that reads the CURRENT content around that line and shows
+// it with line numbers.
+pub const REPAIR_SOURCE_VIEW_FLAG_KEY = "agent.repair_source_view"
+
+// Cross-run learned grounding cards (`agent.learned_gotcha_cards`, default OFF). Closes the
+// learning loop's compounding gap: the reflection write path captures a generalizable lesson
+// plus the error signature it recovered from into a per- directory `learned_gotcha_cards`
+// metadata namespace (provenance + a confidence count). The learned-card feedback
+// subscriber delivers a promoted lesson when that diagnostic recurs. Anti-
+// overfit: a learned card is probationary (confidence < 2) until INDEPENDENTLY rediscovered
+// across a second run, so an N=1 anecdote never fires.
+pub const LEARNED_GOTCHA_CARDS_FLAG_KEY = "agent.learned_gotcha_cards"
+
+/** Capture one host snapshot before the turn freezes model policy. */
+pub fn feature_flags_freeze(env: HarnessEnv) -> nil {
+  const _ = _injected_variants(env)
+  return nil
+}

@@ -1,0 +1,267 @@
+// Mechanism-liveness contract for the two typed escalation receipts the
+// measurement wave's canary asserts (bc#4589, bc#3161 Gap 1). Both mechanisms
+// were already wired and live on `main`; these fields make their liveness
+// meter-FALSIFIABLE — a served escalation self-describes WHY it fired
+// (`trigger_kind`) and from WHERE its streak was credited
+// (`verify_streak_source`), so `escalation_served` and the
+// host-verify streak credit are structural assertions the canary can classify
+// FIRED vs INERT_BUG, never a substring match on `trigger_reason`.
+//
+// Layer 1 (pure): the trigger classifier normalizes the free-text status ONCE at
+// the receipt boundary into the typed enum. Layer 2 (pure): the receipt carries
+// both typed fields, threaded from the completion status. Layer 3 (live seam):
+// a model that edits and declares done WITHOUT ever running verify has its
+// escalation streak credited entirely by the harness-run verifier, tagged
+// `host_verify`, so the `>=3` escalation threshold trips off host verifies.
+import { CapabilityFixture } from "std/testing"
+import {
+  clear_host_verification_result_for_session,
+  host_run_verify_command_once,
+  host_verification_result_for_session,
+  record_host_verification_result_for_session,
+} from "../../pipelines/lib/runtime/completion-judge"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  burin_verification_escalation_receipt,
+  escalation_trigger_kind,
+} from "../../pipelines/lib/runtime/workflow/stage-policies"
+import { with_empty_project } from "./workflow_runtime_test_helpers"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+/** Source-writing edit tool result — the same shape the escalation tests inject. */
+fn edit_message() -> dict {
+  return {role: "tool", name: "edit", content: "[result of edit]\nUpdated src/calc.py"}
+}
+
+/** FAILED model-initiated verify run carried in the transcript. */
+fn failed_run_message() -> dict {
+  return {
+    role: "tool",
+    name: "run",
+    content: "[result of run]\nCommand failed: pytest -q\nE   assert add(2, 2) == 4\nexit=1",
+  }
+}
+
+/** Mock a failed host process.exec shape, the harness-run verifier. */
+fn failed_host_exec_mock() -> CapabilityFixture {
+  return {
+    capability: "process",
+    method: "exec",
+    result: {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      combined: "=== FAILURES ===\nE   assert add(2, 2) == 4",
+      inline_output: "=== FAILURES ===\nE   assert add(2, 2) == 4",
+    },
+  }
+}
+
+/**
+ * Seed host-run verifier failures through the same recording seam production
+ * uses. Each cycle advances the source-write epoch so identical failures remain
+ * non-duplicate and increment `consecutive_failed_after_write`.
+ */
+fn seed_host_verify_failure_streak(harness: Harness, sid: string, cycles: int) -> nil {
+  let i = 0
+  while i < cycles {
+    harness.agent.inject(sid, edit_message())
+    const run = host_run_verify_command_once(harness, "pytest -q", sid)
+    record_host_verification_result_for_session(harness, sid, "pytest -q", run)
+    i = i + 1
+  }
+  return nil
+}
+
+/** Build a status payload with source writes but no model-initiated verify run. */
+fn edits_only_payload(sid: string, writes: int) -> dict {
+  let messages: list = []
+  let i = 0
+  while i < writes {
+    messages = messages + [edit_message()]
+    i = i + 1
+  }
+  messages = messages + [{role: "assistant", content: "Done."}]
+  return workflow_completion_gate_payload(messages) + {session_id: sid}
+}
+
+// -------------------------------------------------------------------------------------------------
+// Layer 1 — the pure trigger classifier (single normalization boundary).
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_escalation_trigger_kind_classifies_every_lane() {
+  assert(
+    escalation_trigger_kind({escalation_reason: "critic_vet_takeover"}) == "critic_vet_takeover",
+    "the escalate-to-vet takeover classifies distinctly",
+  )
+  assert(
+    escalation_trigger_kind({escalation_reason: "escalate_on_compile_error"}) == "compile_error",
+    "the compile-error trigger classifies distinctly",
+  )
+  assert(
+    escalation_trigger_kind({escalation_reason: "escalate_on_verify_fail"}) == "verify_fail",
+    "the verify-fail trigger classifies distinctly",
+  )
+  assert(
+    escalation_trigger_kind({escalation_reason: "stuck_terminal_without_write"})
+      == "no_write_terminal",
+    "a zero-write terminal handoff classifies as no_write_terminal",
+  )
+  assert(
+    escalation_trigger_kind({escalation_reason: "voluntary_red_completion_with_budget_remaining"})
+      == "forced_red_stop",
+    "a forced/voluntary red stop conversion classifies as forced_red_stop",
+  )
+  // The base #1857 verify-threshold streak (the default) — no special reason.
+  assert(
+    escalation_trigger_kind({escalation_reason: "verify_failed_after_write_threshold"})
+      == "verify_threshold",
+    "the base repeated-verify-failure streak classifies as verify_threshold",
+  )
+  assert(
+    escalation_trigger_kind({}) == "verify_threshold",
+    "an empty status defaults to the base verify_threshold trigger",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// Layer 2 — the receipt threads both typed fields from the completion status.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_escalation_receipt_carries_typed_trigger_kind_and_streak_source(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const to_model = {provider: "anthropic", model: "claude-opus-4-7"}
+      // An escalation credited by host-run verifies: both typed fields must land on the
+      // receipt AND its nested escalation block.
+      const host_receipt = burin_verification_escalation_receipt(
+        pick(harness, ["fs", "env"]),
+        {
+          escalation_reason: "verify_failed_after_write_threshold",
+          consecutive_failed_verifications: 2,
+          verify_streak_source: "host_verify",
+          verification_required: true,
+        },
+        to_model,
+        {session_id: "typed-host-verify-receipt", iteration: 6},
+      )
+      assert(
+        host_receipt.verify_streak_source == "host_verify",
+        "the receipt carries the host_verify streak provenance; got ${json_stringify(host_receipt)}",
+      )
+      assert(
+        host_receipt.escalation?.verify_streak_source == "host_verify",
+        "the nested escalation block also carries the streak provenance",
+      )
+      // A base verify-threshold escalation with no source recorded defaults to
+      // model_verify — the receipt is self-describing for the common case too.
+      const base_receipt = burin_verification_escalation_receipt(
+        pick(harness, ["fs", "env"]),
+        {
+          escalation_reason: "verify_failed_after_write_threshold",
+          consecutive_failed_verifications: 3,
+        },
+        to_model,
+        {session_id: "typed-threshold-receipt", iteration: 9},
+      )
+      assert(
+        base_receipt.trigger_kind == "verify_threshold",
+        "a base streak escalation carries trigger_kind=verify_threshold",
+      )
+      assert(
+        base_receipt.verify_streak_source == "model_verify",
+        "an escalation with no recorded host credit defaults to model_verify",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// Layer 3 — bc#3161 Gap 1: harness-run verifies credit the SAME escalation streak.
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * EFFECT — no model verify runs, but harness-run verifier failures credit the
+ * shared escalation streak to >=3 and tag it `host_verify`.
+ */
+pipeline test_host_verify_streak_credits_escalation_tagged_host_verify(harness: Harness) {
+  const sid = "host-verify-streak-escalates"
+  harness.agent.open(sid)
+  clear_host_verification_result_for_session(harness.runtime, sid)
+  const status = with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [failed_host_exec_mock()],
+    { _ ->
+      seed_host_verify_failure_streak(harness, sid, 3)
+      burin_completion_verification_status(harness, edits_only_payload(sid, 3))
+    },
+  )
+  // Precondition: the transcript itself has no model-initiated verify, so any
+  // streak MUST come from the host verifier.
+  assert(
+    (to_int(
+        host_verification_result_for_session(harness.runtime, sid)?.consecutive_failed_after_write,
+      )
+        ?? 0)
+      >= 3,
+    "the harness-run verifier must have recorded a >=3 failure streak; got ${json_stringify(host_verification_result_for_session(harness.runtime, sid))}",
+  )
+  assert(!status.ok, "a run whose harness verifier keeps failing is not done")
+  assert(
+    (to_int(status.consecutive_failed_verifications) ?? 0) >= 3,
+    "host-run verify failures must credit the SAME escalation streak to >=3; got ${to_string(status.consecutive_failed_verifications)}",
+  )
+  assert(
+    status.escalation_recommended,
+    "the base #1857 threshold must trip off host-run verifies even though the model never verified",
+  )
+  assert(
+    status.verify_streak_source == "host_verify",
+    "the streak must self-describe as host_verify credit; got ${json_stringify(status.verify_streak_source)}",
+  )
+  clear_host_verification_result_for_session(harness.runtime, sid)
+  harness.agent.close(sid)
+}
+
+/**
+ * BYTE-IDENTICAL / OFF-ARM — with no host verifier fact recorded, a model-only
+ * failed-verify run keeps model_verify provenance and unchanged defaults.
+ */
+pipeline test_model_only_streak_defaults_model_verify_source(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "host-verify-streak-model-only"
+      harness.agent.open(sid)
+      clear_host_verification_result_for_session(harness.runtime, sid)
+      // No host mock and no probe: the fact store stays empty, exactly like a run
+      // with host_run_verify OFF. The model itself ran three failing verifies.
+      const payload = workflow_completion_gate_payload(
+        [
+          edit_message(),
+          failed_run_message(),
+          edit_message(),
+          failed_run_message(),
+          edit_message(),
+          failed_run_message(),
+          {role: "assistant", content: "Done."},
+        ],
+      )
+        + {session_id: sid}
+      const status = burin_completion_verification_status(harness, payload)
+      assert(
+        host_verification_result_for_session(harness.runtime, sid) == nil,
+        "no host verifier fact must be recorded on the off-arm path",
+      )
+      assert(
+        status.verify_streak_source == "model_verify",
+        "a model-only streak self-describes as model_verify; got ${json_stringify(status.verify_streak_source)}",
+      )
+      clear_host_verification_result_for_session(harness.runtime, sid)
+      harness.agent.close(sid)
+    },
+  )
+}

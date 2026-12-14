@@ -1,0 +1,23 @@
+/** Match a declared output format without accepting a contradictory summary. */
+pub fn framework_format_matches(format: dict, content: string) -> bool {
+  const contains_any = format?.detectContainsAny ?? []
+  if len(contains_any) > 0 && !contains_any.any({ needle -> content.contains(needle ?? "") }) {
+    return false
+  }
+  for needle in format?.detectContainsAll ?? [] {
+    if !content.contains(needle ?? "") {
+      return false
+    }
+  }
+  for pattern in format?.detectRegexes ?? [] {
+    if !regex_match(pattern ?? "", content) {
+      return false
+    }
+  }
+  for pattern in format?.rejectRegexes ?? [] {
+    if regex_match(pattern ?? "", content) {
+      return false
+    }
+  }
+  return true
+}

@@ -1,0 +1,115 @@
+import { ensure_parent_dir, write_json } from "std/fs"
+
+// Crash-safe + disk-full-aware durable writes for eval run-state, trials
+// summaries, and the meter ledger.
+//
+// WHY: a long-running N>=5 holdout must survive reboot / OOM / disk-full at ANY
+// instant without leaving a half-written, unparseable JSON behind. `write_json`
+// / `write_text` write the destination IN PLACE — a kill mid-write truncates the
+// real file, and on resume the corrupted run-state / ledger can no longer be
+// read (the whole accumulated baseline is lost). These helpers write to a
+// sibling temp file and atomically `rename` it over the destination, so the
+// destination is only ever the OLD complete file or the NEW complete file, never
+// a torn one. ENOSPC (disk full) is detected and surfaced as a clear, explicit
+// error instead of a silent partial write.
+//
+// DRY: this is the ONE place the temp+rename + ENOSPC contract lives, shared by
+// run-eval (run-state, trials summary) and longitudinal-record (ledger append),
+// so the durability guarantee can never drift between the two write paths.
+/** Whether an error message looks like an out-of-space / disk-full failure. */
+pub fn is_no_space_error(message: string) -> bool {
+  const normalized = lowercase(to_string(message ?? ""))
+  return normalized.contains("no space")
+    || normalized.contains("enospc")
+    || normalized.contains("disk full")
+    || normalized.contains("quota exceeded")
+    || normalized.contains("dquot")
+}
+
+/** Sibling temp path for an atomic write of `path` (same dir => same filesystem). */
+fn temp_sibling(harness: {clock: HarnessClock, random: HarnessRandom}, path: string) -> string {
+  return path + ".tmp-" + to_string(harness.clock.timestamp()) + "-"
+    + to_string(harness.random.range(0, 1000000))
+}
+
+/**
+ * Re-raise a write failure, upgrading a disk-full error to an explicit,
+ * operator-actionable message that says the durable state was NOT corrupted (the
+ * temp file is discarded; the prior complete file is intact). `what` names the
+ * artifact (e.g. "run-state", "trials summary", "meter ledger").
+ */
+fn rethrow_write_error(what: string, path: string, message: string) -> nil {
+  if is_no_space_error(message) {
+    throw "DISK FULL writing " + what + " (" + path + "): " + message
+      + " — the durable file was NOT modified (atomic temp write discarded). "
+      + "Free space, then RESUME: completed work is preserved in the ledger and "
+      + "the prior complete state file is intact."
+  }
+  throw "failed to write " + what + " (" + path + "): " + message
+}
+
+/**
+ * Atomically write `text` to `path`: ensure the parent dir, write a sibling temp
+ * file, then `rename` it over `path`. A crash before the rename leaves `path`
+ * untouched (the temp file is orphaned, never the destination). Disk-full is
+ * surfaced via `rethrow_write_error`. `what` labels the artifact for errors.
+ */
+pub fn atomic_write_text(
+  harness: Harness,
+  path: string,
+  text: string,
+  what: string = "file",
+) -> nil {
+  ensure_parent_dir(harness.fs, path)
+  const temp = temp_sibling(pick(harness, ["clock", "random"]), path)
+  const written = try {
+    harness.fs.write_text(temp, text)
+  }
+  if !is_ok(written) {
+    // Best-effort cleanup of a partial temp; never mask the original error.
+    const _ = try {
+      harness.fs.delete(temp)
+    }
+    rethrow_write_error(what, path, to_string(unwrap_err(written)))
+  }
+  const renamed = try {
+    harness.fs.rename(temp, path)
+  }
+  if !is_ok(renamed) {
+    const _ = try {
+      harness.fs.delete(temp)
+    }
+    rethrow_write_error(what, path, to_string(unwrap_err(renamed)))
+  }
+  return nil
+}
+
+/**
+ * Atomically write `value` as pretty JSON to `path`: `write_json` into a sibling
+ * temp file, then `rename` it over `path`. A crash before the rename leaves
+ * `path` untouched. Disk-full is surfaced via `rethrow_write_error`. `what`
+ * labels the artifact for errors.
+ */
+pub fn atomic_write_json(harness: Harness, path: string, value: any, what: string = "json") -> nil {
+  ensure_parent_dir(harness.fs, path)
+  const temp = temp_sibling(pick(harness, ["clock", "random"]), path)
+  const written = try {
+    write_json(harness.fs, temp, value, {pretty: true})
+  }
+  if !is_ok(written) {
+    const _ = try {
+      harness.fs.delete(temp)
+    }
+    rethrow_write_error(what, path, to_string(unwrap_err(written)))
+  }
+  const renamed = try {
+    harness.fs.rename(temp, path)
+  }
+  if !is_ok(renamed) {
+    const _ = try {
+      harness.fs.delete(temp)
+    }
+    rethrow_write_error(what, path, to_string(unwrap_err(renamed)))
+  }
+  return nil
+}

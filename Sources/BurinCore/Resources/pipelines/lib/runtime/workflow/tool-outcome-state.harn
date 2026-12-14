@@ -1,0 +1,111 @@
+import { emit_stall_ladder_arming_receipt } from "./stall-ladder-receipts"
+
+// lib/runtime/workflow/tool-outcome-state.harn
+//
+// The tool-outcome sink's per-session scratch: one key shape, one typed accessor
+// per value shape, and the feedback recorder every lane goes through. A leaf, so
+// a lane can live in its own module without an import cycle through the sink.
+/** How many recorded feedbacks one session keeps. */
+pub const LOOP_FEEDBACK_HISTORY_SIZE: int = 8
+
+pub fn loop_key(session_id: string, kind: string) -> string {
+  return "burin.workflow.tool_outcome.${session_id}.${kind}"
+}
+
+pub fn read_dict(runtime: HarnessRuntime, session_id: string, kind: string) -> dict {
+  return runtime.store_get(loop_key(session_id, kind)) ?? {}
+}
+
+pub fn write_dict(runtime: HarnessRuntime, session_id: string, kind: string, value: dict) -> nil {
+  runtime.store_set(loop_key(session_id, kind), value)
+  return nil
+}
+
+pub fn read_list(runtime: HarnessRuntime, session_id: string, kind: string) -> list {
+  return runtime.store_get(loop_key(session_id, kind)) ?? []
+}
+
+pub fn write_list(runtime: HarnessRuntime, session_id: string, kind: string, value: list) -> nil {
+  runtime.store_set(loop_key(session_id, kind), value)
+  return nil
+}
+
+pub fn read_bool(runtime: HarnessRuntime, session_id: string, kind: string) -> bool {
+  return runtime.store_get(loop_key(session_id, kind)) ?? false
+}
+
+pub fn read_int(runtime: HarnessRuntime, session_id: string, kind: string) -> int {
+  return to_int(runtime.store_get(loop_key(session_id, kind))) ?? 0
+}
+
+pub fn read_string(runtime: HarnessRuntime, session_id: string, kind: string) -> string {
+  return to_string(runtime.store_get(loop_key(session_id, kind)) ?? "")
+}
+
+pub fn write_bool(runtime: HarnessRuntime, session_id: string, kind: string, value: bool) -> nil {
+  runtime.store_set(loop_key(session_id, kind), value)
+  return nil
+}
+
+pub fn write_int(runtime: HarnessRuntime, session_id: string, kind: string, value: int) -> nil {
+  runtime.store_set(loop_key(session_id, kind), value)
+  return nil
+}
+
+pub fn write_string(
+  runtime: HarnessRuntime,
+  session_id: string,
+  kind: string,
+  value: string,
+) -> nil {
+  runtime.store_set(loop_key(session_id, kind), value)
+  return nil
+}
+
+/** Session-store key holding the last arming signature emitted for `lane`. */
+pub fn record_feedback(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  kind: string,
+  message: string,
+  fields: dict = {},
+) -> nil {
+  if !message {
+    return nil
+  }
+  let feedbacks = read_list(harness.runtime, session_id, "feedbacks")
+  feedbacks = feedbacks + [{kind: kind, message: message} + fields]
+  if len(feedbacks) > LOOP_FEEDBACK_HISTORY_SIZE {
+    feedbacks = feedbacks.slice(len(feedbacks) - LOOP_FEEDBACK_HISTORY_SIZE)
+  }
+  write_list(harness.runtime, session_id, "feedbacks", feedbacks)
+  harness.agent.inject_feedback(session_id, kind, message)
+  return nil
+}
+
+pub fn stall_ladder_arming_state_key(lane: string) -> string {
+  return "stall_ladder_arming_${lane}"
+}
+
+/**
+ * Emit a lane's arming receipt on its first evaluation and thereafter only when
+ * the RESOLVED arming state changes, so a mid-session disarm stays visible
+ * without one receipt per turn.
+ */
+pub fn record_stall_ladder_arming(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  lane: string,
+  armed: bool,
+  arm_reason: string,
+  treatments: dict = {},
+) -> nil {
+  const key = stall_ladder_arming_state_key(lane)
+  const signature = "${armed ? "armed" : "disarmed"}|${arm_reason}"
+  if read_string(harness.runtime, session_id, key) == signature {
+    return nil
+  }
+  write_string(harness.runtime, session_id, key, signature)
+  emit_stall_ladder_arming_receipt(harness.agent, session_id, lane, armed, arm_reason, treatments)
+  return nil
+}

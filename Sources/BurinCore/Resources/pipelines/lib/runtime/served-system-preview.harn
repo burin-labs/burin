@@ -1,0 +1,38 @@
+import { tool_batch_inject_resolution_tool } from "std/agent/loop_batch_proposals"
+import { agent_loop_options } from "std/agent/options"
+import { agent_build_turn_system_fragments } from "std/agent/preflight"
+import { agent_progress_apply_options } from "std/agent/progress"
+import { agent_skills_preview } from "std/agent/skills"
+import { agent_lifecycle_tools } from "std/agent/workers"
+
+/**
+ * Explain the first provider-bound system prompt without starting a session.
+ * Harn owns option normalization, lifecycle and skill projections, fragment
+ * ordering, and provenance; Burin supplies its resolved turn options.
+ */
+pub fn preview_served_system(harness: Harness, system_body: string, base_options: dict) -> dict {
+  let options = agent_loop_options(
+    harness,
+    agent_progress_apply_options(harness.agent, base_options),
+  )
+  options = options + {tools: agent_lifecycle_tools(harness.agent, options?.tools, options)}
+  options = agent_skills_preview(harness.agent, options)
+  options = options + tool_batch_inject_resolution_tool(options)
+  // Reproduce `agent_session_init`'s persisted primary block through the same
+  // reducer instead of guessing from Burin's source fields.
+  const persisted_primary = if system_body {
+    system_body
+  } else {
+    to_string(harness.agent.prompt_explain(options)?.system ?? "")
+  }
+  options = options
+    + {
+      _primary_system: if persisted_primary {
+        persisted_primary
+      } else {
+        " "
+      },
+    }
+  const fragments = agent_build_turn_system_fragments(harness, {session_id: ""}, options, 0)
+  return harness.agent.prompt_explain(options + {_system_fragments: fragments})
+}

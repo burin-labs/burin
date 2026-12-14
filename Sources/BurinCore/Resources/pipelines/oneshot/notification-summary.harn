@@ -1,0 +1,181 @@
+// oneshot/notification-summary.harn
+//
+// Optional one-line, LLM-summarized notification headline. Both hosts (the
+// native IDE via `LightweightPipelineRunner` and the Rust TUI via
+// `harn_driver::run_pipeline`) invoke this pipeline when the shared
+// `notifications.summary.enabled` config flag is on, to replace a generic
+// "session: ready" toast body with a glanceable headline such as
+// "Rate-limit middleware needs a scope decision".
+//
+// Contract
+//   Input (host_pipeline_input):
+//     {
+//       event:            "turn_complete" | "needs_input" | "failed",
+//       project:          string,
+//       session_title:    string,
+//       last_message:     string?   (turn_complete / failed),
+//       pending_question: string?   (needs_input),
+//       model:            string?   (config `summary.model`; "auto"/"" = resolve)
+//     }
+//   Output (pipeline_result, JSON string):
+//     { ok: true,  headline: string, urgency: "normal" | "attention" }
+//     { ok: false }   -- host falls back to the plain PR1/PR2 notification.
+//
+// Graceful degradation is mandatory: no reachable model, a provider error, a
+// parse failure, or any thrown exception all degrade to `{ ok: false }`. The
+// host never surfaces an error and never blocks turn completion on this call.
+//
+// Model resolution (auto): a concrete alias wins; otherwise prefer a reachable
+// on-device local endpoint, else the cheapest credentialed cloud provider's QC
+// default model, else `{ ok: false }`. Routing stays in Harn — the hosts only
+// pass the configured alias through.
+import { EvaluationPolicy } from "std/predicate"
+import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
+import { AutoModelRoute, resolve_auto_model_route_live } from "../lib/runtime/auto-model-ladder"
+import { NOTIFICATION_SUMMARY_CALL_ROLE, with_call_role } from "../lib/runtime/call-roles"
+import { cached_structured_call } from "../lib/runtime/llm-caller"
+import { apply_model_role_defaults, apply_selected_model } from "../lib/runtime/model-selection"
+import { notification_router } from "../lib/runtime/notification-decision"
+import { prepare_one_shot } from "../lib/runtime/one-shot"
+
+/** Structured schema for the summary call: a short headline plus a coarse urgency. */
+const SUMMARY_SCHEMA = {
+  type: "object",
+  properties: {
+    headline: {type: "string"},
+    urgency: {type: "string", enum: ["normal", "attention"]},
+  },
+  required: ["headline", "urgency"],
+}
+
+const SUMMARY_SYSTEM =
+  "You write a single, glanceable notification headline for a coding-agent session. "
+  + "Reply with a short imperative or noun phrase (about ten words or fewer) that names the session "
+  + "and what it needs or just did, so the user can decide whether to switch to it. No quotes, no prose."
+
+/** Build the summary prompt from the host-supplied session context. */
+pub fn build_summary_prompt(input: dict) -> string {
+  const event = to_string(input?.event ?? "turn_complete").trim()
+  const project = to_string(input?.project ?? "").trim()
+  const session_title = to_string(input?.session_title ?? "").trim()
+  const detail = to_string(input?.pending_question ?? input?.last_message ?? "").trim()
+  let lines = ["Event: ${event}"]
+  if project {
+    lines = lines + ["Project: ${project}"]
+  }
+  if session_title {
+    lines = lines + ["Session: ${session_title}"]
+  }
+  if detail {
+    const label = if event == "needs_input" {
+      "Pending question"
+    } else {
+      "Latest update"
+    }
+    lines = lines + ["${label}: ${detail}"]
+  }
+  lines = lines
+    + [
+      "",
+      "Write one glanceable headline (about ten words or fewer) for this session's notification.",
+    ]
+  return join(lines, "\n")
+}
+
+/** Coerce an arbitrary urgency value into the schema enum, defaulting to "normal". */
+fn normalize_urgency(raw: any) -> string {
+  if to_string(raw ?? "").trim().lower() == "attention" {
+    return "attention"
+  }
+  return "normal"
+}
+
+/** Shape a structured-call value dict into the host output envelope. */
+pub fn shape_summary_envelope(value: any) -> dict {
+  const headline = to_string(value?.headline ?? "").trim()
+  guard headline else {
+    return {ok: false}
+  }
+  return {ok: true, headline: headline, urgency: normalize_urgency(value?.urgency)}
+}
+
+/** Build the structured-call options for a resolved route. */
+fn build_call_options(harness: Harness, route: AutoModelRoute) -> dict {
+  let base = {system: SUMMARY_SYSTEM, temperature: 0.2, max_tokens: 60}
+  if route.model {
+    base = base + {model: route.model}
+  }
+  if route.provider {
+    base = base + {provider: route.provider}
+  }
+  return apply_selected_model(harness, apply_model_role_defaults(base, "summarize", "small"))
+}
+
+/** Do the single structured LLM call with the selected options and shape the result. */
+fn summarize_with_options(harness: Harness, input: dict, options: dict) -> dict {
+  const envelope = try {
+    cached_structured_call(
+      harness,
+      build_summary_prompt(input),
+      SUMMARY_SCHEMA,
+      with_call_role(options + {cache: {disable: true}}, NOTIFICATION_SUMMARY_CALL_ROLE),
+    )
+  } catch {
+    {ok: false}
+  }
+  guard envelope?.ok ?? false else {
+    return {ok: false}
+  }
+  return shape_summary_envelope(envelope?.value ?? envelope?.data ?? {})
+}
+
+// Disable the read-heavy cache: each turn's context is unique, so a hit
+// would be a correctness bug and storing would just pollute llm.sqlite.
+/**
+ * Build the notification-summary envelope for a host input dict. Any failure to
+ * resolve a model or complete the call degrades to `{ ok: false }`.
+ */
+pub fn build_notification_summary(harness: Harness, input: dict) -> dict {
+  const route = resolve_auto_model_route_live(pick(harness, ["env", "llm"]), input?.model)
+  guard route else {
+    return {ok: false}
+  }
+  const options = build_call_options(harness, route)
+  const resolved = harness.llm.resolved_options(options)
+  const capabilities = harness.llm.provider_capabilities(resolved.provider, resolved.model)
+  if capabilities?.decision_protocol != nil && capabilities.decision_protocol != "structured_llm" {
+    let evaluation: EvaluationPolicy = {
+      backend: "native_decision",
+      provider: resolved.provider,
+      model: resolved.model,
+      threshold: 0.0,
+      evaluation_cost_limit: 0.001,
+    }
+    const timeout_ms = to_int(options?.timeout_ms)
+    if timeout_ms != nil {
+      evaluation.timeout_ms = timeout_ms
+    }
+    const app = notification_router(harness.fs, evaluation)
+    const result = app.dispatch(
+      harness,
+      {
+        event: input?.event ?? "turn_complete",
+        session_title: input?.session_title ?? "",
+        detail: input?.pending_question ?? input?.last_message ?? "",
+      },
+    )
+    return result.kind == "dispatched" ? result.value : {ok: false}
+  }
+  return summarize_with_options(harness, input, options)
+}
+
+pipeline notification_summary(harness: Harness) {
+  const _ = prepare_one_shot(harness)
+  const input = host_pipeline_input(harness.env) ?? {}
+  const result = try {
+    build_notification_summary(harness, input)
+  } catch {
+    {ok: false}
+  }
+  host_set_result(harness, json_stringify(result))
+}

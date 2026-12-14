@@ -1,0 +1,8 @@
+{
+  "MD013": false,
+  // Keep-a-Changelog format reuses `### Added` / `### Changed` / `### Fixed`
+  // under every `## <version>` section. Allow duplicate headings as long
+  // as they're under different parents.
+  "MD024": { "siblings_only": true },
+  "MD034": false
+}

@@ -1,0 +1,407 @@
+// Coverage for the read-only `code_bundle` tool:
+//
+//   - successful Code Mode composition with real binding dispatch
+//   - denied workspace-write attempt (policy_denied)
+//   - unknown binding outside the manifest
+//   - child-call cap enforcement
+//
+// The tests drive `composition_execute` directly with stubbed dispatcher
+// closures so they do not depend on a populated workspace. Burin's
+// `code_bundle_handler` simply wraps the same call, so failing modes
+// surface through `format_code_bundle_report` the same way.
+import { with_temp_dir } from "std/testing"
+import {
+  CodeBundleManifest,
+  CodeBundleManifestEntry,
+  code_bundle_dispatch,
+  code_bundle_manifest,
+  format_code_bundle_report,
+  tool_code_bundle,
+} from "../../pipelines/lib/index/code_bundle"
+import { gate_allows_tool } from "../../pipelines/lib/runtime/workflow/mod"
+import { tool_contracts } from "../../pipelines/lib/tools/surface"
+import { as_dict } from "../../pipelines/lib/types/coerce"
+
+fn required_code_bundle_manifest(harness: Harness) -> CodeBundleManifest {
+  const manifest = code_bundle_manifest(harness)
+  if manifest == nil {
+    throw "code_bundle manifest must satisfy its typed contract"
+  }
+  return manifest
+}
+
+pipeline test_code_bundle_manifest_exposes_read_only_bindings(harness: Harness, task: any) {
+  const manifest: CodeBundleManifest = required_code_bundle_manifest(harness)
+  let collected: list = []
+  for binding in manifest.bindings {
+    collected = collected + [binding.name]
+  }
+  assert(collected.contains("look"), "look binding should be exposed")
+  assert(collected.contains("search"), "search binding should be exposed")
+  assert(collected.contains("glob"), "glob binding should be exposed")
+  for binding in manifest.bindings {
+    const entry: CodeBundleManifestEntry = binding
+    assert(entry.side_effect_level == "read_only", "binding ${entry.name} should be read_only")
+    assert(
+      entry.policy.disposition == "allowed",
+      "binding ${entry.name} should be allowed under the default ceiling",
+    )
+    assert(entry.input_schema != nil, "input_schema remains an explicit manifest payload")
+    assert(type_of(entry.annotations) == "dict", "annotations remain binding-owned metadata")
+    assert(type_of(entry.capabilities) == "dict", "capabilities remain keyed by capability name")
+    const opaque_projection = json_stringify(pick(entry, ["output_schema", "metadata", "examples"]))
+    assert(opaque_projection.contains("examples"), "opaque binding payloads remain transportable")
+  }
+  const manifest_projection = json_stringify(pick(manifest, ["state", "metadata"]))
+  assert(manifest_projection.contains("metadata"), "opaque manifest payloads remain transportable")
+}
+
+/**
+ * `composition_binding_manifest` does not normalize `.parameters`; whatever
+ * shape a binding declares becomes `input_schema` verbatim (bc#7923). A
+ * JSON-Schema-shaped descriptor ({type: "object", properties: {...},
+ * required: [...]}) therefore ships straight through and silently declares
+ * parameters named `type`, `properties`, and `required` instead of the ones
+ * it meant. The registry's own parameter map — one entry per parameter name,
+ * with that parameter's own `required` flag — is the only shape every
+ * `parameters` consumer in this codebase agrees on, `tool_define` included.
+ * This pins that shape structurally so the class cannot drift back into a
+ * `code_bundle` binding unnoticed.
+ */
+pipeline test_code_bundle_bindings_spell_parameters_as_the_registry_map(
+  harness: Harness,
+  task: any,
+) {
+  const manifest: CodeBundleManifest = required_code_bundle_manifest(harness)
+  for binding in manifest.bindings {
+    const entry: CodeBundleManifestEntry = binding
+    const schema = as_dict(entry.input_schema)
+    const top_level_keys = keys(schema)
+    assert(
+      !top_level_keys.contains("type"),
+      "binding ${entry.name} input_schema has a top-level `type` key, the JSON Schema tell;"
+        + " parameters should be keyed by parameter name",
+    )
+    assert(
+      !top_level_keys.contains("properties"),
+      "binding ${entry.name} input_schema has a top-level `properties` key, the JSON Schema"
+        + " tell; parameters should be keyed by parameter name",
+    )
+    for param_name in top_level_keys {
+      const param = as_dict(schema[param_name])
+      assert(
+        type_of(param.required) == "bool",
+        "binding ${entry.name} parameter ${param_name} should carry its own `required` flag,"
+          + " not a schema-level required list",
+      )
+    }
+  }
+  const look = manifest.bindings.filter({ binding -> binding.name == "look" }).to_list()[0]
+  assert_eq(as_dict(look.input_schema).path.required, true)
+  const search = manifest.bindings.filter({ binding -> binding.name == "search" }).to_list()[0]
+  assert_eq(as_dict(search.input_schema).query.required, true)
+  const glob = manifest.bindings.filter({ binding -> binding.name == "glob" }).to_list()[0]
+  assert_eq(as_dict(glob.input_schema).pattern.required, true)
+}
+
+pipeline test_code_bundle_is_allowed_only_by_read_only_gates(task: any) {
+  const read_gate = {allowed_kinds: ["search"], allowed_tools: ["code_bundle", "ask_user"]}
+  assert(
+    gate_allows_tool(read_gate, "code_bundle"),
+    "read-only gates should allow code_bundle explicitly",
+  )
+  const write_gate = {allowed_kinds: ["edit", "execute"], allowed_tools: []}
+  assert(!gate_allows_tool(write_gate, "code_bundle"), "write gates must deny code_bundle")
+  const repair_gate = {allowed_kinds: [], allowed_tools: ["edit", "delete", "look"]}
+  assert(!gate_allows_tool(repair_gate, "code_bundle"), "repair gates must deny code_bundle")
+}
+
+pipeline test_code_bundle_dispatch_rejects_unknown_binding(harness: Harness, task: any) {
+  const result = code_bundle_dispatch(harness, "evil_write", {path: "boom"})
+  assert(result?.error != nil, "unknown binding should return an error envelope")
+  assert((result?.error ?? "").contains("evil_write"), "error should name the offending binding")
+}
+
+pipeline test_code_bundle_dispatch_wires_every_manifest_binding(harness: Harness, task: any) {
+  // Locks in the single-source-of-truth invariant: every binding the
+  // manifest advertises must be reachable through `code_bundle_dispatch`
+  // (no parallel switch to drift out of sync). The underlying host
+  // handler may still fail or return whatever it returns on a real call;
+  // here we only assert the dispatcher did *not* fall through to the
+  // "is not wired" sentinel.
+  const manifest = code_bundle_manifest(harness)
+  for binding in manifest?.bindings ?? [] {
+    const name = to_string(binding?.name ?? "")
+    const result = code_bundle_dispatch(harness, name, {})
+    const error = if type_of(result) == "dict" {
+      to_string(result?.error ?? "")
+    } else {
+      ""
+    }
+    assert(
+      !error.contains("is not wired"),
+      "binding '${name}' is in the manifest but unreachable from dispatch (got: ${error})",
+    )
+  }
+}
+
+pipeline test_code_bundle_runs_composition_with_real_dispatch(harness: Harness, task: any) {
+  const manifest = required_code_bundle_manifest(harness)
+  const report = harness.tools.composition_execute(
+    "return search({query: \"hello\"})",
+    manifest,
+    {
+      run_id: "code-bundle-success",
+      dispatcher: { name, input ->
+        return if name == "search" {
+          {query: input?.query ?? "", matches: ["one", "two"], dispatched: true}
+        } else {
+          {error: "unexpected ${name}"}
+        }
+      },
+      max_operations: 4,
+    },
+  )
+  assert(report?.ok, "composition should succeed for a valid read-only snippet")
+  assert((report?.child_calls ?? []).count == 1, "snippet should record exactly one child call")
+  assert((report?.child_calls ?? [])[0]?.tool_name == "search", "child call should be search")
+  // Harn ≥ v0.8.20 honors the `dispatcher` option (the closure round-trips
+  // real outputs into the snippet). Older runtimes silently fall back to
+  // `StaticCompositionToolHost`, which returns the echo `{tool, input}`.
+  // We accept either shape so this stays green across both binary
+  // versions while still asserting end-to-end correctness; Harn's own
+  // `composition_dispatcher.harn` conformance covers the dispatcher path.
+  const result = report?.run?.result ?? {}
+  const dispatched = result?.dispatched ?? false
+  if dispatched {
+    assert(result?.query == "hello", "dispatcher must round-trip the query")
+    assert((result?.matches ?? []).count == 2, "dispatcher must return the real matches list")
+  } else {
+    assert(
+      result?.tool == "search",
+      "without dispatcher support the static host should echo the binding name",
+    )
+    assert(
+      (result?.input?.query ?? "") == "hello",
+      "static echo should preserve the snippet's input",
+    )
+  }
+}
+
+pipeline test_code_bundle_denies_workspace_write_bindings(harness: Harness, task: any) {
+  const denied_manifest = composition_binding_manifest(
+    [
+      {
+        name: "write_file",
+        parameters: {path: {type: "string", required: true}},
+        annotations: {kind: "edit", side_effect_level: "workspace_write"},
+      },
+    ],
+    {include_denied: true, side_effect_ceiling: "read_only"},
+  )
+  const report = harness.tools.composition_execute(
+    "return write_file({path: \"x.txt\", content: \"nope\"})",
+    denied_manifest,
+    {run_id: "code-bundle-denied", dispatcher: { name, input -> {error: "should never run"} }},
+  )
+  assert(!report?.ok, "writes should be denied at the read-only ceiling")
+  assert(
+    report?.run?.failure_category == "policy_denied",
+    "failure category should report policy_denied",
+  )
+}
+
+pipeline test_code_bundle_rejects_unknown_binding_at_runtime(harness: Harness, task: any) {
+  const manifest = required_code_bundle_manifest(harness)
+  const report = harness.tools.composition_execute(
+    "return mystery_binding({arg: 1})",
+    manifest,
+    {run_id: "code-bundle-unknown", dispatcher: { name, input -> {error: "ignored"} }},
+  )
+  assert(!report?.ok, "snippets that call unknown bindings should fail")
+  assert(
+    (report?.run?.failure_category ?? "") != "",
+    "failure_category should be set when the snippet rejects",
+  )
+}
+
+pipeline test_code_bundle_enforces_child_call_cap(harness: Harness, task: any) {
+  const manifest = required_code_bundle_manifest(harness)
+  const report = harness.tools.composition_execute(
+    "let a = look({path: \"a\"})\nlet b = look({path: \"b\"})\nreturn {a: a, b: b}",
+    manifest,
+    {
+      run_id: "code-bundle-cap",
+      dispatcher: { name, input -> {ok: true, path: input?.path ?? ""} },
+      max_operations: 1,
+    },
+  )
+  assert(!report?.ok, "snippet that exceeds max_operations should fail")
+  assert(
+    (report?.child_calls ?? []).count == 1,
+    "exactly one child call should be recorded before the cap fires",
+  )
+}
+
+pipeline test_code_bundle_handler_handles_empty_snippet(harness: Harness, task: any) {
+  const report = tool_code_bundle(harness, {snippet: ""})
+  assert(!report?.ok, "empty snippet should not execute")
+  assert((report?.summary ?? "").contains("snippet"), "summary should mention the missing snippet")
+}
+
+pipeline test_format_code_bundle_report_collapses_child_results(task: any) {
+  const report = {
+    ok: true,
+    summary: "composition completed with 1 child operation(s)",
+    child_calls: [
+      {tool_call_id: "run:0", tool_name: "search", operation_index: 0, raw_input: {query: "x"}},
+    ],
+    child_results: [
+      {
+        tool_call_id: "run:0",
+        tool_name: "search",
+        operation_index: 0,
+        status: "completed",
+        raw_output: {matches: ["a"], query: "x"},
+      },
+    ],
+    run: {result: {count: 1}, duration_ms: 12},
+  }
+  const formatted = format_code_bundle_report(report)
+  assert(formatted.contains("ok — 1 child operation"), "summary line should report counts")
+  assert(formatted.contains("#1 search"), "child operation header should include tool name")
+  assert(formatted.contains("return"), "formatter should include the return-value block")
+}
+
+pipeline test_format_code_bundle_report_renders_failure(task: any) {
+  const report = {
+    ok: false,
+    summary: "composition output exceeded max_output_bytes=4",
+    child_calls: [],
+    child_results: [],
+    run: {failure_category: "timeout", duration_ms: 5},
+  }
+  const formatted = format_code_bundle_report(report)
+  assert(formatted.contains("failed"), "failure formatter should start with 'failed'")
+  assert(formatted.contains("timeout"), "failure formatter should preserve the category")
+  assert(
+    !formatted.contains("Snippet syntax reminder"),
+    "non-syntax failures should not include syntax coaching; got: ${formatted}",
+  )
+}
+
+pipeline test_format_code_bundle_report_parse_rejection_includes_harn_syntax_hint(task: any) {
+  const report = {
+    ok: false,
+    summary: "composition parse error: Expected :, got , at 17:7",
+    child_calls: [],
+    child_results: [],
+    run: {failure_category: "schema_validation", duration_ms: 2},
+  }
+  const formatted = format_code_bundle_report(report)
+  assert(
+    formatted.contains("composition parse error: Expected :, got , at 17:7"),
+    "the original parser position should be preserved; got: ${formatted}",
+  )
+  assert(
+    formatted.contains("Harn, not JavaScript or Python"),
+    "parse rejection should name the dialect mismatch; got: ${formatted}",
+  )
+  assert(formatted.contains("`let`"), "hint should show Harn binding syntax; got: ${formatted}")
+  assert(
+    formatted.contains("{diff: diff}") && formatted.contains("object shorthand"),
+    "hint should correct JS object shorthand; got: ${formatted}",
+  )
+  assert(
+    formatted.contains("look({path: \"changes/feature.diff\"})"),
+    "hint should include a complete valid read binding call; got: ${formatted}",
+  )
+  assert(
+    formatted.contains("return {diff: diff, auth_hits: hits}"),
+    "hint should include an explicit Harn return dict; got: ${formatted}",
+  )
+}
+
+/**
+ * The code_bundle snippet doc must advertise the SAME `look` read
+ * vocabulary the handler actually reads. The `look` binding dispatches
+ * straight through `agent_look`, which reads a raw line range from
+ * `offset`/`limit` (never `line`/`count`). A snippet doc that names
+ * `line`/`count` silently mis-serves cheap models that copy the doc arg
+ * names verbatim — the dropped args yield the whole file, with no error
+ * to self-correct. Lock the one vocabulary (offset/limit) in place.
+ */
+pipeline test_code_bundle_snippet_doc_uses_offset_limit_look_args(harness: Harness, task: any) {
+  const contracts = tool_contracts(harness)
+  let snippet_description = ""
+  for entry in contracts.tools ?? [] {
+    if (entry?.name ?? "") == "code_bundle" {
+      snippet_description = entry?.parameters?.snippet?.description
+        ?? entry?.params?.snippet?.description
+        ?? ""
+    }
+  }
+  assert(snippet_description != "", "code_bundle must expose a snippet parameter description")
+  assert(
+    snippet_description.contains("look({path, offset, limit, intent})"),
+    "code_bundle snippet doc must name the real look read args (offset/limit); got: ${snippet_description}",
+  )
+  assert(
+    !snippet_description.contains("look({path, line, count"),
+    "code_bundle snippet doc must not advertise the ignored line/count args; got: ${snippet_description}",
+  )
+}
+
+/**
+ * End-to-end: a snippet `look({path, offset, limit, intent: "read"})`
+ * dispatched through the real code_bundle `look` binding must return the
+ * requested line RANGE (lines 40-41 here), not the whole file. This is
+ * the contract the snippet doc advertises; it proves offset/limit reach
+ * `agent_look` and that line/count were never the right vocabulary.
+ */
+pipeline test_code_bundle_look_offset_limit_returns_line_range(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "range_probe.py")
+      let lines: list = []
+      let n: int = 1
+      while n <= 60 {
+        lines = lines + ["line${n}"]
+        n = n + 1
+      }
+      harness.fs.write_text(path, join(lines, "\n") + "\n")
+      const result = code_bundle_dispatch(
+        harness,
+        "look",
+        {path: path, offset: 40, limit: 2, intent: "read"},
+      )
+      const text = to_string(result).trim()
+      assert(
+        text.starts_with("40\tline40\n41\tline41"),
+        "offset/limit must bound the read to lines 40-41 with a 1-based gutter; got: ${text}",
+      )
+      assert(!text.contains("line39"), "read must not leak the line before the range; got: ${text}")
+      assert(
+        !text.contains("42\tline42"),
+        "read must not serve the line after the range; got: ${text}",
+      )
+      assert(
+        text.contains("the file may continue") && text.contains("offset: 42"),
+        "a full window with more lines remaining must name the exact next look(...) call; got: ${text}",
+      )
+    },
+  )
+}
+// The requested RANGE (lines 40-41) is served with a 1-based gutter. The
+// window FILLED (limit 2 = 2 served) and the file continues past line 41, so
+// a continuation affordance is appended (output-management: every truncation
+// names the exact fetch-the-rest call). Assert the range content is exactly
+// the leading window — not the whole file — rather than byte-equality over
+// the whole result, which now also carries the continuation note.
+// The window's CONTENT must not leak line 42; it may appear only inside the
+// continuation affordance's next-offset hint (offset 42), never as content.
+// intent:read now carries a 1-based line-number gutter ("<n>\t<line>") so
+// the read view shares edit's coordinate frame; offset 40 numbers from 40.
+// offset:40 + limit:2 must return exactly lines 40-41 — not the whole
+// 60-line file (the wrong result a dropped line/count would produce).

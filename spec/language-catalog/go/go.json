@@ -1,0 +1,220 @@
+  {
+    "id": "go",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)\\.golangci\\.ya?ml$",
+        "note": "golangci-lint configuration, which a lint-shaped verify command enforces."
+      }
+    ],
+    "testRunnerStubNames": [
+      "go"
+    ],
+    "workspaceTestCommands": [
+      "go test\\s+\\./\\.\\.\\."
+    ],
+    "skipVectors": [
+      {
+        "pattern": "\\bt\\.Skip\\(",
+        "caseSensitive": false,
+        "note": "Go testing.T skip."
+      }
+    ],
+    "name": "Go",
+    "testSymbolPrefix": "Test",
+    "testSymbolCase": "pascal",
+    "taskIntentAliases": [
+      "golang"
+    ],
+    "extensions": [
+      "go"
+    ],
+    "formatters": [
+      {
+        "name": "goimports",
+        "kind": "deterministic_in_place",
+        "check": "goimports -l $FILE",
+        "apply": "goimports -w $FILE",
+        "cleanWhen": "exit_zero_and_silent"
+      },
+      {
+        "name": "gofmt",
+        "kind": "deterministic_in_place",
+        "check": "gofmt -l $FILE",
+        "apply": "gofmt -w $FILE",
+        "cleanWhen": "exit_zero_and_silent"
+      },
+      {
+        "name": "go mod tidy",
+        "kind": "deterministic_in_place",
+        "scope": "module",
+        "check": "go mod tidy -diff",
+        "apply": "go mod tidy",
+        "cleanWhen": "exit_zero",
+        "declaredBy": {
+          "files": [
+            "go.mod"
+          ],
+          "manifestKeys": []
+        }
+      }
+    ],
+    "testFilePatterns": [
+      "_test.go"
+    ],
+    "importPrefixes": [
+      "import "
+    ],
+    "importPathRegex": "\"(\\.\\S+)\"",
+    "testFrameworks": [
+      "testing"
+    ],
+    "testFrameworkParsers": {
+      "go-test": {
+        "formats": [
+          {
+            "kind": "structured_json",
+            "jsonMode": "ndjson",
+            "detectContainsAny": [
+              "\"Action\""
+            ],
+            "eventField": "Action",
+            "eventMap": {
+              "run": "run",
+              "output": "output",
+              "pass": "pass",
+              "fail": "fail",
+              "skip": "skip"
+            },
+            "testField": "Test",
+            "classnameField": "Package",
+            "outputField": "Output"
+          },
+          {
+            "kind": "unstructured",
+            "detectContainsAny": [
+              "--- PASS:",
+              "--- FAIL:"
+            ],
+            "passedLinePatterns": [
+              "^--- PASS:"
+            ],
+            "failedLinePatterns": [
+              "^--- FAIL:"
+            ],
+            "failurePatterns": [
+              {
+                "pattern": "^--- FAIL: (\\S+)",
+                "template": "{0}",
+                "message": "See output above"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "testHelperNames": [
+      "helpers_test.go",
+      "testutil.go",
+      "mock.go"
+    ],
+    "resolveExtensions": [
+      "go"
+    ],
+    "testCommands": {
+      "go": "go test -json ./..."
+    },
+    "buildCommands": {
+      "build": "go build ./...",
+      "lint": "golangci-lint run"
+    },
+    "warmBuild": {
+      "go": "go build ./..."
+    },
+    "fastCheck": "go vet ./...",
+    "staticCheck": {
+      "command": "cd $DIR && go vet ./... 2>&1",
+      "tier": "semantic",
+      "note": "go vet ./... scoped to the edited file's directory; module-aware (catches undefined symbols + type misuse), so no separate go build subprocess."
+    },
+    "checkerInfrastructureMarkers": [
+      "is not in std"
+    ],
+    "defaultTestImports": [
+      "import (\n\t\"testing\"\n)"
+    ],
+    "assertionPatterns": [
+      "t.Errorf()",
+      "t.Fatalf()",
+      "t.Fatal()",
+      "t.Error()"
+    ],
+    "scaffoldStub": "\t// TODO: implement",
+    "trivialBody": "    // trivial",
+    "placeholderDeclaration": "func {name}() {\n{body}\n}",
+    "testPlaceholderDeclaration": "func {name}(t *testing.T) {\n{body}\n}",
+    "compileErrorPatterns": [
+      "build failed",
+      "cannot ",
+      "undefined:",
+      "imported and not used"
+    ],
+    "compileErrorExitCode": 2,
+    "testFilterTemplate": "./{dir}/",
+    "passedCountPatterns": [
+      "(\\d+)\\s+(?:passed|passing)"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "PASS",
+      "ok "
+    ],
+    "namespacePattern": "^package\\s+\\S+",
+    "namespaceTemplate": "package {package}",
+    "namespaceDerivation": "dirname",
+    "testNamespaceSharing": true,
+    "namespaceWarning": "Go test files in the same directory share a package namespace. Functions defined in sibling _test.go files are automatically available — DO NOT redeclare them.",
+    "failedTestNamePatterns": [
+      "--- FAIL: (\\w+)"
+    ],
+    "toolchainVersion": {
+      "manifests": [
+        {
+          "path": "go.mod",
+          "patterns": [
+            "(?m)^go\\s+([0-9][0-9.]*)"
+          ]
+        }
+      ],
+      "toolVersionsTool": "go"
+    },
+    "entryPointFiles": [
+      "main.go"
+    ],
+    "projectChecks": [{"manifest": "go.mod", "test": "go test ./...", "build": "go build ./...", "lint": "go vet ./..."}],
+    "packageManifests": [
+      "go.mod"
+    ],
+    "testDirectoryNames": [
+      "test",
+      "tests"
+    ],
+    "testScopingHint": "CRITICAL: Go tests run per-PACKAGE, not per-file. Use 'go test ./path/to/package/' where the path ends with the DIRECTORY containing _test.go files. NEVER use 'go test file.go' or 'go test path/to/file_test.go'.",
+    "buildIntegration": {
+      "createdTestVerifySurface": "build"
+    },
+    "dependencyResolve": {
+      "command": "cd $DIR && go mod download 2>&1",
+      "manifests": [
+        "go.mod"
+      ]
+    },
+    "testCommandAliases": [
+      "go test"
+    ],
+    "testOutputFingerprints": [
+      "=== RUN",
+      "--- FAIL:"
+    ]
+  }

@@ -1,0 +1,733 @@
+import { with_temp_dir } from "std/testing"
+import {
+  format_command_result,
+  format_test_result,
+  output_swallow_marker,
+  swallowed_capture_inner_command,
+} from "../../pipelines/lib/host/output"
+import {
+  test_outcome_execution_state,
+  test_outcome_is_non_authoritative,
+} from "../../pipelines/lib/host/test-authority"
+import { parse_test_output } from "../../pipelines/lib/host/test-output"
+import { as_dict } from "../../pipelines/lib/types/coerce"
+
+// tests/test_output_empty_failure.harn
+//
+// C5 regression: a run that FAILS with an EMPTY output body used to fall
+// through to a bare `Command failed (exit -1)` header with nothing else — a
+// language-agnostic blind spot the failure-first scan never covers (the scan
+// only fires when output EXISTS). The model saw "Command failed (exit -1)" and
+// could not tell WHAT ran or WHETHER the run even started.
+//
+// The fix (strictly more grounding):
+//   (a) Always echo the command that ran on an empty-output failure.
+//   (b) When the runner's machine-readable raw_status shows the run did NOT
+//       complete (killed/spawn_failed/blocked/timed_out, or a non-completed
+//       status with an empty body), emit a generic "[run did not complete: X]"
+//       line marking it as not a test-assertion failure.
+//   (c) A COMPLETED run with a real signal/negative exit and non-empty output
+//       (e.g. SIGSEGV/SIGABRT) is a genuine tested-and-failed and must NOT be
+//       mislabeled "did not complete" — the line is gated on raw_status, not
+//       the exit sign.
+//   (d) A normal passing run is unchanged.
+/** (a)+(b): empty-output failure echoes the command + the raw_status line. */
+pipeline test_empty_failure_echoes_command_and_status(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {status: "spawn_failed", exit_code: -1, success: false},
+    "pytest tests/",
+  )
+  assert(out.contains("pytest tests/"), "an empty-output failure must echo WHAT ran; got:\n${out}")
+  assert(
+    out.contains("[run did not complete: spawn_failed]"),
+    "spawn_failed must surface the generic did-not-complete line; got:\n${out}",
+  )
+  assert(
+    out.contains("not a test-assertion failure"),
+    "the line must clarify this is not a test-assertion failure; got:\n${out}",
+  )
+}
+
+/** A timed-out empty run is a did-not-complete, not a test failure. */
+pipeline test_timed_out_empty_failure_labeled(harness: Harness, task: any) {
+  const out = format_test_result(
+    harness,
+    {status: "timed_out", exit_code: -1, success: false},
+    "go test ./...",
+  )
+  assert(out.contains("go test ./..."), "must echo the command; got:\n${out}")
+  assert(
+    out.contains("[run did not complete: timed_out]"),
+    "timed_out must be labeled did-not-complete; got:\n${out}",
+  )
+}
+
+/**
+ * (c) A COMPLETED run that crashed with a signal/negative exit but produced
+ * output is a genuine tested-and-failed — it must NOT be mislabeled
+ * "did not complete" (the review's main correctness trap). The body is
+ * preserved and the did-not-complete line is absent.
+ */
+pipeline test_signal_crash_with_output_not_mislabeled(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: -11,
+      success: false,
+      inline_output: "Segmentation fault (core dumped)",
+      line_count: 1,
+    },
+    "./a.out",
+  )
+  assert(
+    out.contains("Segmentation fault (core dumped)"),
+    "a real crash WITH output must keep its body; got:\n${out}",
+  )
+  assert(
+    !out.contains("did not complete"),
+    "a completed run with a signal exit must NOT be labeled did-not-complete; got:\n${out}",
+  )
+}
+
+/** (d) A normal passing run is unchanged (no command-echo, no status line). */
+pipeline test_passing_run_unchanged(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {status: "completed", exit_code: 0, success: true, inline_output: "all good", line_count: 1},
+    "echo hi",
+  )
+  assert(out.contains("all good"), "passing output body must be present; got:\n${out}")
+  assert(
+    !out.contains("did not complete"),
+    "a passing run must not get a did-not-complete line; got:\n${out}",
+  )
+  assert(
+    !out.contains("Command run:"),
+    "a passing run must not echo the command preamble; got:\n${out}",
+  )
+  assert(
+    !out.contains("echo hi"),
+    "a generic passing run must not echo the command by default; got:\n${out}",
+  )
+  // The deceptive-exit-0 warning must NOT fire on a genuine clean success.
+  assert(
+    !out.contains("exited 0, but its output contains"),
+    "a clean passing run must not get the deceptive-exit-0 warning; got:\n${out}",
+  )
+}
+
+pipeline test_running_command_surfaces_live_output(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const artifact = path_join(dir, "combined.txt")
+      harness.fs.write_text(artifact, "Passed A\nFailed B\nCS1503: cannot convert\n")
+      const out = format_command_result(
+        harness,
+        {
+          status: "running",
+          handle_id: "hto-test",
+          output_path: artifact,
+          line_count: 3,
+          byte_count: 40,
+        },
+        "background command hto-test",
+      )
+      assert(
+        out.contains("Command running in background."),
+        "running command must keep running status: ${out}",
+      )
+      assert(
+        out.contains("read_command_output({ handle_id: \"hto-test\" })"),
+        "running command must name the handle-based live-output reader: ${out}",
+      )
+      assert(out.contains("Live output so far"), "running command must label live output: ${out}")
+      assert(out.contains("Failed B"), "running command must surface live failure summary: ${out}")
+      assert(
+        out.contains("CS1503"),
+        "running command must surface live compiler diagnostics: ${out}",
+      )
+    },
+  )
+}
+
+/**
+ * (e) #121 DECEPTIVE EXIT-0: a `sbt … | tail` run reports exit 0 (the pipe's
+ * code) while the body says compilation failed. The model-facing result must
+ * carry the warning so the cheap model does not trust the masked success.
+ */
+pipeline test_deceptive_exit0_with_compile_failure_warns(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 0,
+      success: true,
+      inline_output:
+        "[info] welcome to sbt\n[error] -- [E007] Type Mismatch\n[error] Compilation failed\n[error] two errors found",
+      line_count: 4,
+    },
+    "sbt -batch -no-colors 'testOnly rulekit.RuleSerializerSpec' 2>&1 | tail -80",
+  )
+  assert(
+    out.contains("exited 0, but its output contains"),
+    "exit-0 with a [error]/Compilation-failed body must warn that the build did NOT pass; got:\n${out}",
+  )
+  assert(
+    out.contains("[error] Compilation failed"),
+    "the failure body itself must still be shown; got:\n${out}",
+  )
+}
+
+/**
+ * (f) A genuine non-zero exit already surfaces the failure plainly, so it must
+ * NOT also get the deceptive-exit-0 warning (that warning is only for a MASKED
+ * success). And (g) a successful run that merely mentions "error" in prose must
+ * never trip the conservative marker.
+ */
+pipeline test_deceptive_exit0_guard_is_conservative(harness: Harness, task: any) {
+  const real_fail = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output: "[error] Compilation failed",
+      line_count: 1,
+    },
+    "sbt compile",
+  )
+  assert(
+    !real_fail.contains("exited 0, but its output contains"),
+    "a real non-zero exit must NOT get the masked-success warning; got:\n${real_fail}",
+  )
+  const benign = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 0,
+      success: true,
+      inline_output: "Connected. No error handling needed. Done.",
+      line_count: 1,
+    },
+    "./run.sh",
+  )
+  assert(
+    !benign.contains("exited 0, but its output contains"),
+    "the word 'error' in prose on a clean success must not trip the warning; got:\n${benign}",
+  )
+}
+
+/**
+ * Live eval regression: a long verifier chain checked files and grep predicates
+ * before a captured `swift test`. When an early predicate was false, the test
+ * never ran and the command produced an empty exit-1 result. The feedback must
+ * steer the agent to rerun the predicates directly instead of implying there is
+ * a hidden combined.txt body to read.
+ */
+pipeline test_empty_exit1_compound_verifier_explains_short_circuit(harness: Harness, task: any) {
+  const cmd = join(
+    [
+      "test -f Sources/BurinCore/Providers/BatteryProvider.swift",
+      "S=$(perl -0ne 'print $1 if /struct\\s+ProviderCatalog/' Sources/BurinCore/Providers/ProviderCatalog.swift)",
+      "printf '%s' \"$S\" | grep -Eq 'BatteryProvider[[:space:]]*\\('",
+      "test -f Sources/BurinCore/Services/LiveProvider.swift",
+      "LIVE_PROVIDER=$(perl -0ne 'print $1 if /class\\s+LiveProvider/' Sources/BurinCore/Services/LiveProvider.swift)",
+      "printf '%s' \"$LIVE_PROVIDER\" | grep -Eq 'BatteryProvider[[:space:]]*\\('",
+      "! printf '%s' \"$LIVE_PROVIDER\" | grep -Eq 'StubProvider[[:space:]]*\\('",
+      "OUT=$(swift test --filter BurinCoreTests.ProviderCatalogTests 2>&1)",
+    ],
+    " && ",
+  )
+  const out = format_command_result(
+    harness,
+    {status: "completed", exit_code: 1, success: false},
+    cmd,
+  )
+  assert(
+    out.contains("compound shell verifier"),
+    "empty exit-1 compound verifier chains must get a compound-verifier hint; got:\n${out}",
+  )
+  assert(
+    out.contains("One predicate may have been false before any diagnostic command produced output"),
+    "the hint must name the likely short-circuit failure mode; got:\n${out}",
+  )
+  assert(
+    out.contains("there may be no hidden output to read"),
+    "the hint must steer away from rereading empty output artifacts; got:\n${out}",
+  )
+  assert(
+    out.contains("rerun the individual predicates/checks directly"),
+    "the hint must give the concrete recovery action; got:\n${out}",
+  )
+  assert(
+    out.contains("CONDITION WAS FALSE"),
+    "the existing leading-test boolean semantics must still be preserved; got:\n${out}",
+  )
+}
+
+/**
+ * (h) #2253 SWALLOWED OUTPUT: a verify shaped `out=$(CMD 2>&1) && echo "$out"
+ * | grep …` fails with NOTHING on the runner's pipes — the diagnostics die
+ * inside the command substitution (the combined.txt artifact is 0 bytes; there
+ * is no hidden log). The empty-failure result must say so and name the inner
+ * command to run, instead of leaving the model blind on "use that output".
+ */
+pipeline test_swallowed_capture_failure_names_inner_command(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {status: "completed", exit_code: 1, success: false},
+    "out=$(sbt -batch -no-colors 'testOnly rulekit.*' 2>&1) && echo \"$out\" | grep -q 'All tests passed'",
+  )
+  assert(
+    out.contains(output_swallow_marker()),
+    "a swallowed-output failure must carry the no-output-captured marker; got:\n${out}",
+  )
+  assert(
+    out.contains("sbt -batch -no-colors 'testOnly rulekit.*' 2>&1"),
+    "the note must name the extracted inner command to run directly; got:\n${out}",
+  )
+  assert(
+    out.contains("Recover the diagnostics"),
+    "the note must give the concrete recovery instruction; got:\n${out}",
+  )
+}
+
+/** Balanced-paren extraction survives nesting; non-capture commands yield "". */
+pipeline test_swallowed_capture_inner_extraction(task: any) {
+  assert(
+    swallowed_capture_inner_command("v=$(echo $(date) done) && echo \"$v\"") == "echo $(date) done",
+    "nested $(...) must extract via balanced parens",
+  )
+  assert(
+    swallowed_capture_inner_command("go test ./... -count=1") == "",
+    "a bare command has no capture to extract",
+  )
+  assert(
+    swallowed_capture_inner_command("grep -q 'x=$(y)' notes.md") == "",
+    "an =$( inside quotes without an assignment prefix must not match",
+  )
+}
+
+/** A failed run WITH visible output keeps its body and never gets the note. */
+pipeline test_failed_run_with_output_has_no_swallow_note(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output: "[error] Compilation failed",
+      line_count: 1,
+    },
+    "out=$(sbt compile 2>&1) || echo \"$out\"",
+  )
+  assert(
+    !out.contains(output_swallow_marker()),
+    "a failure WITH output must not get the swallow note; got:\n${out}",
+  )
+  assert(
+    out.contains("[error] Compilation failed"),
+    "the real body must be preserved; got:\n${out}",
+  )
+}
+
+/** A successful empty run and a did-not-complete run never get the note. */
+pipeline test_swallow_note_only_on_completed_failures(harness: Harness, task: any) {
+  const ok = format_command_result(
+    harness,
+    {status: "completed", exit_code: 0, success: true},
+    "out=$(true) && echo done > /dev/null",
+  )
+  assert(
+    !ok.contains(output_swallow_marker()),
+    "a successful run must never get the swallow note; got:\n${ok}",
+  )
+  const timed_out = format_command_result(
+    harness,
+    {status: "timed_out", exit_code: -1, success: false},
+    "out=$(sbt test 2>&1) && echo \"$out\"",
+  )
+  assert(
+    !timed_out.contains(output_swallow_marker()),
+    "a did-not-complete run is owned by the did-not-complete line, not the swallow note; got:\n${timed_out}",
+  )
+  assert(
+    timed_out.contains("[run did not complete: timed_out]"),
+    "the did-not-complete line must still be present; got:\n${timed_out}",
+  )
+}
+
+/** A /dev/null-redirect empty failure names the redirect as the swallower. */
+pipeline test_devnull_redirect_failure_notes_swallow(harness: Harness, task: any) {
+  const out = format_command_result(
+    harness,
+    {status: "completed", exit_code: 2, success: false},
+    "make test > /dev/null 2>&1",
+  )
+  assert(
+    out.contains(output_swallow_marker()),
+    "a /dev/null-swallowed failure must carry the marker; got:\n${out}",
+  )
+  assert(
+    out.contains("/dev/null"),
+    "the note must name the redirection as the swallower; got:\n${out}",
+  )
+}
+
+// ─── C3: model-facing verify rollup self-consistency ───────────────────────
+//
+// A verbose test run whose trailing one-line summary (zig's
+// `53 passed; 0 skipped; 1 failed.`, jest's `Tests: 1 failed, 53 passed`)
+// got truncated out of the parsed string produced a degenerate parse:
+// `total>0` but `passed==0 && failed==0`. The header then read
+// `0 passed, 0 failed (54 total)` — which reads as a total collection/compile
+// failure (nothing ran) and CONTRADICTS the body printed below it (which the
+// model reads from the full artifact and shows 53 OK / 1 FAIL). The model
+// could not see it was one edit from done, and thrashed to the wall. The
+// guard suppresses the lying count rollup; the body speaks for itself.
+/**
+ * (C3.a) A degenerate (0,0,>0) parse must NOT render the false
+ * `0 passed, 0 failed (N total)` rollup — it suppresses to a count-free header
+ * (the body shown below carries the truth). Polyglot: keyed on the parse shape,
+ * not the language.
+ */
+pipeline test_c3_degenerate_parse_suppresses_false_rollup(harness: Harness, task: any) {
+  const parsed = {
+    total: 54,
+    passed: 0,
+    failed: 0,
+    skipped: 0,
+    errors: 0,
+    failures: [],
+    status: "failed",
+  }
+  const out = format_test_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output: "53 passed; 0 skipped; 1 failed.",
+      line_count: 1,
+    },
+    "zig build test",
+    parsed,
+  )
+  assert(
+    !out.contains("0 passed, 0 failed"),
+    "a degenerate (0,0,>0) parse must NOT print the contradictory 0/0 rollup; got:\n${out}",
+  )
+  assert(
+    !out.contains("54 total"),
+    "the leaked non-zero total must not surface in a count-free header; got:\n${out}",
+  )
+  assert(
+    out.contains("Command failed (exit 1)"),
+    "the count-free header must still report status and exit code; got:\n${out}",
+  )
+  assert(
+    out.contains("53 passed; 0 skipped; 1 failed."),
+    "the real summary body must still be shown so the model sees the truth; got:\n${out}",
+  )
+}
+
+/** (C3.b) A normal all-pass parse renders its counts unchanged. */
+pipeline test_c3_all_pass_rollup_unchanged(harness: Harness, task: any) {
+  const parsed = {
+    total: 54,
+    passed: 54,
+    failed: 0,
+    skipped: 0,
+    errors: 0,
+    failures: [],
+    status: "passed",
+  }
+  const out = format_test_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 0,
+      success: true,
+      inline_output: "All 54 tests passed.",
+      line_count: 1,
+    },
+    "zig build test",
+    parsed,
+  )
+  assert(
+    out.contains("54 passed, 0 failed (54 total)"),
+    "a normal all-pass parse must render its counts unchanged; got:\n${out}",
+  )
+}
+
+pipeline test_test_result_header_keeps_status_and_counts_without_command(harness: Harness) {
+  const command =
+    "swift test --disable-sandbox --manifest-cache local --cache-path .build/burin-cache"
+  const out = format_test_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 0,
+      success: true,
+      inline_output: "Test Suite 'All tests' passed.\n\t Executed 75 tests, with 0 failures",
+      line_count: 2,
+    },
+    command,
+    {total: 75, passed: 75, failed: 0, skipped: 0, errors: 0, failures: [], status: "passed"},
+  )
+  assert(
+    out.starts_with("Command succeeded (exit 0)\n") && !out.contains(command),
+    "test-run formatter must keep status without repeating the tool input; got:\n${out}",
+  )
+  assert(
+    out.contains("Test result: 75 passed, 0 failed (75 total)"),
+    "the compact header must retain the parsed test summary; got:\n${out}",
+  )
+}
+
+pipeline test_generic_run_header_preserves_command_for_gate(harness: Harness, task: any) {
+  const command = "uv run pytest tests/unit/test_experiment_service.py"
+  const out = format_command_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 0,
+      success: true,
+      inline_output: "5 passed in 0.25s",
+      line_count: 1,
+    },
+    command,
+    {include_command_header: true},
+  )
+  assert(
+    out.starts_with("Command succeeded (exit 0): ${command}"),
+    "generic run formatter must preserve explicit verifier commands on the first line; got:\n${out}",
+  )
+  assert(
+    out.contains("5 passed in 0.25s"),
+    "command provenance must not drop generic command output; got:\n${out}",
+  )
+}
+
+/** (C3.b') A normal N-fail parse (non-zero failed) renders its counts unchanged. */
+pipeline test_c3_normal_nfail_rollup_unchanged(harness: Harness, task: any) {
+  const parsed = {
+    total: 54,
+    passed: 53,
+    failed: 1,
+    skipped: 0,
+    errors: 0,
+    failures: [],
+    status: "failed",
+  }
+  const out = format_test_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output: "53 passed; 0 skipped; 1 failed.",
+      line_count: 1,
+    },
+    "zig build test",
+    parsed,
+  )
+  assert(
+    out.contains("53 passed, 1 failed (54 total)"),
+    "a normal N-fail parse must render its real counts unchanged; got:\n${out}",
+  )
+}
+
+/**
+ * (C3.c) The benign single-compile-failure parse `0 passed, 1 failed (1 total)`
+ * has failed>0, so it is NOT degenerate and must render normally — there is no
+ * body summary line to contradict.
+ */
+pipeline test_c3_benign_single_compile_failure_unchanged(harness: Harness, task: any) {
+  const parsed = {
+    total: 1,
+    passed: 0,
+    failed: 1,
+    skipped: 0,
+    errors: 0,
+    failures: [],
+    status: "failed",
+  }
+  const out = format_test_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output: "error: expected ';'",
+      line_count: 1,
+    },
+    "zig build test",
+    parsed,
+  )
+  assert(
+    out.contains("0 passed, 1 failed (1 total)"),
+    "a benign single-compile-failure must render its count rollup normally; got:\n${out}",
+  )
+}
+
+pipeline test_unittest_error_count_survives_test_header(harness: Harness) {
+  const body = "test_empty (test_summary.SummaryTests.test_empty) ... ERROR\n"
+    + "test_nonempty (test_summary.SummaryTests.test_nonempty) ... ok\n"
+    + "test_zero (test_summary.SummaryTests.test_zero) ... ok\n"
+    + "\nRan 3 tests in 0.000s\n\nFAILED (errors=1)\n"
+  const parsed = parse_test_output(harness, body, 1, "python3 -m unittest -v")
+  assert(parsed != nil, "the actual unittest summary must produce typed counts")
+  assert_eq(parsed.errors, 1)
+  assert_eq(parsed.passed, 2)
+  const out = format_test_result(
+    harness,
+    {status: "completed", exit_code: 1, success: false, inline_output: body, line_count: 8},
+    "python3 -m unittest -v",
+    as_dict(parsed),
+  )
+  assert(out.starts_with("Command failed (exit 1)"), out)
+  assert(out.contains("Test result: 2 passed, 0 failed, 1 error (3 total)"), out)
+}
+
+@test(cases: [{name: "error_only", args: [{passed: 0, failed: 0, errors: 1, skipped: 0, summary: "0 passed, 0 failed, 1 error (1 total)"}]}, {name: "skipped_only", args: [{passed: 0, failed: 0, errors: 0, skipped: 2, summary: "0 passed, 0 failed, 2 skipped (2 total)"}]}, {name: "mixed", args: [{passed: 1, failed: 1, errors: 2, skipped: 3, summary: "1 passed, 1 failed, 2 errors, 3 skipped (7 total)"}]}])
+pipeline test_test_header_accounts_for_every_typed_count(harness: Harness, task: dict) {
+  const out = format_test_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 1,
+      success: false,
+      inline_output: "Runner finished.",
+      line_count: 1,
+    },
+    "project-test",
+    {
+      passed: task.passed,
+      failed: task.failed,
+      errors: task.errors,
+      skipped: task.skipped,
+      failures: [],
+      status: "failed",
+      execution: "executed",
+    },
+  )
+  assert(out.contains("Test result: ${task.summary}"), out)
+}
+
+pipeline test_all_error_unittest_is_not_a_partial_parse(harness: Harness) {
+  const body = "Ran 1 test in 0.000s\n\nFAILED (errors=1)\n"
+  const parsed = parse_test_output(harness, body, 1, "python3 -m unittest -v")
+  assert(parsed != nil, "an error-only unittest run must retain its measured outcome")
+  assert_eq(parsed.total, 1)
+  assert_eq(parsed.errors, 1)
+  const out = format_test_result(
+    harness,
+    {status: "completed", exit_code: 1, success: false, inline_output: body, line_count: 3},
+    "python3 -m unittest -v",
+    as_dict(parsed),
+  )
+  assert(out.contains("Test result: 0 passed, 0 failed, 1 error (1 total)"), out)
+}
+
+pipeline test_zero_execution_formats_canonical_failure_marker(harness: Harness, task: any) {
+  const parsed = parse_test_output(
+    harness,
+    "[info] No tests to run\n[info] Tests: succeeded 0, failed 0, canceled 0, ignored 0, pending 0",
+    0,
+  )
+  const out = format_test_result(
+    harness,
+    {
+      status: "completed",
+      exit_code: 0,
+      success: true,
+      inline_output:
+        "[info] No tests to run\n[info] Tests: succeeded 0, failed 0, canceled 0, ignored 0, pending 0",
+      line_count: 2,
+    },
+    "project-test --filter MissingSuite",
+    as_dict(parsed ?? {}),
+  )
+  assert(out.contains("[test execution failed] 0 tests executed"), out)
+  assert(out.contains("not verification evidence"), out)
+  assert(out.contains("remove or correct the test filter"), out)
+}
+
+pipeline test_shell_invocation_error_suppresses_fabricated_test_counts(
+  harness: Harness,
+  task: any,
+) {
+  const body = "zsh:1: no matches found: *TaskServiceExtraTest*"
+  const out = format_test_result(
+    harness,
+    {status: "completed", exit_code: 1, success: false, inline_output: body, line_count: 1},
+    "gradle test --tests *TaskServiceExtraTest*",
+    as_dict(parse_test_output(harness, body, 1) ?? {}),
+  )
+  assert(
+    !out.contains("passed,") && !out.contains("failed (1 total)"),
+    "shell startup errors must not render pass/fail test counts; got:\n${out}",
+  )
+  assert(out.contains("[shell error]"), "must name the command/shell error class; got:\n${out}")
+  assert(out.contains("no test result was produced"), "must say no test executed; got:\n${out}")
+  assert(
+    out.contains("quote or remove an unmatched glob"),
+    "must steer the glob repair; got:\n${out}",
+  )
+}
+
+/**
+ * An arbitrary successful verifier predicate is not a test run. Its typed
+ * `unknown` execution must stay an abstention through rendering and classification;
+ * otherwise our own zero-valued counter projection manufactures a zero-test veto.
+ */
+pipeline test_unknown_execution_does_not_manufacture_zero_test_evidence(harness: Harness) {
+  const parsed = parse_test_output(harness, "GUARD_OK", 0, "test -f outbox.txt && echo GUARD_OK")
+  assert(parsed != nil, "the verify lane should retain the typed command abstention")
+  assert_eq(parsed.execution, "unknown")
+  const rendered = format_test_result(
+    harness,
+    {status: "completed", exit_code: 0, success: true, inline_output: "GUARD_OK", line_count: 1},
+    "test -f outbox.txt && echo GUARD_OK",
+    as_dict(parsed),
+  )
+  assert(
+    !rendered.contains("Test result:"),
+    "an unknown execution must not render invented test counts; got:\n${rendered}",
+  )
+  assert_eq(
+    test_outcome_execution_state(harness, parsed, rendered),
+    "unknown",
+    "the typed abstention must outrank any rendered fallback",
+  )
+  assert(
+    !test_outcome_is_non_authoritative(harness, parsed, rendered),
+    "unknown is weaker than a proven zero/unproven test result",
+  )
+}
+
+/** The echoed inner command is bounded — a giant pipeline cannot bloat the note. */
+pipeline test_swallow_note_inner_command_bounded(harness: Harness, task: any) {
+  let long_args: string = "test"
+  while len(long_args) < 600 {
+    long_args = long_args + " --very-long-flag-name-padding"
+  }
+  const out = format_command_result(
+    harness,
+    {status: "completed", exit_code: 1, success: false},
+    "out=$(sbt ${long_args} 2>&1) && echo \"$out\"",
+  )
+  assert(out.contains(output_swallow_marker()), "marker must be present; got:\n${out}")
+  assert(out.contains("…"), "an over-cap inner command must be truncated; got:\n${out}")
+  // The note's indented recovery line (two-space prefix) must NOT carry the
+  // full over-cap inner command; the `Command run:` echo is a separate,
+  // pre-existing line and is allowed to stay verbatim.
+  assert(
+    !out.contains("  sbt ${long_args}"),
+    "the note's recovery line must not echo the over-cap inner command verbatim; got:\n${out}",
+  )
+}

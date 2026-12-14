@@ -1,0 +1,190 @@
+{
+  "edit_failure_receipt": {
+    "schema": "burin.edit_failure_receipt.v1",
+    "prefixes": ["Edit failure receipt:"],
+    "trailing_markers": ["</tool_result>"]
+  },
+  "textual_failure": {
+    "prefixes": [
+      "error:",
+      "no such ",
+      "no matching template",
+      "no edits were applied",
+      "no valid tool",
+      "file already exists",
+      "missing required parameter"
+    ],
+    "markers": ["[edit rejected]"]
+  },
+  "dispatch_rejection": {
+    "error_kinds": ["invalid_arguments", "permission_denied"]
+  },
+  "provider_fault": {
+    "cause_tokens": ["empty_arguments_truncated", "empty_arguments_dropped"],
+    "text_markers": [
+      "empty_arguments_truncated",
+      "empty_arguments_dropped",
+      "arrived with empty arguments"
+    ]
+  },
+  "codemod_apply": {
+    "dry_run_markers": [
+      "\"dry_run\":true",
+      "dry_run: true",
+      "\"status\":\"dry_run\"",
+      "status: dry_run"
+    ],
+    "applied_markers": [
+      "\"status\":\"applied\"",
+      "status: applied",
+      "\"dry_run\":false",
+      "dry_run: false",
+      "file(s) rewritten",
+      "rewrote "
+    ]
+  },
+  "post_edit_check": {
+    "blocking_markers": [
+      "\n## diagnostics (",
+      "-> fix these errors before running verification"
+    ],
+    "diagnostic_markers": ["## diagnostics (", " error"],
+    "unchecked_markers": ["\n## coverage: unavailable", "\n## coverage: syntactic_only"],
+    "advisory_markers": ["[diff-sanity advisory]", "[syntax advisory]", "[advisory]"],
+    "diff_sanity_markers": ["[diff-sanity advisory]"]
+  },
+  "edit_apply": {
+    "first_line_markers": [
+      "[edit applied]",
+      "[edit applied ",
+      "[edit outcome: applied_still_failing]"
+    ],
+    "first_line_prefixes": [
+      "applied ",
+      "created ",
+      "deleted ",
+      "edited ",
+      "inserted ",
+      "patched ",
+      "removed ",
+      "replaced ",
+      "updated ",
+      "wrote "
+    ]
+  },
+  "command_verification": {
+    "command_groups": [
+      {
+        "name": "pytest",
+        "invocations": [["pytest"], ["python", "-m", "pytest"], ["python3", "-m", "pytest"]],
+        "wrappers": [
+          {
+            "prefix": ["uv", "run"],
+            "options_with_values": [
+              "--with",
+              "--with-requirements",
+              "--python",
+              "--project",
+              "--directory",
+              "--env-file",
+              "--config-file"
+            ]
+          }
+        ],
+        "output_modifier_flags": ["-q", "--quiet", "-v", "--verbose"],
+        "output_modifier_patterns": ["^-q+$", "^-v+$"]
+      }
+    ]
+  },
+  "edit_failure_receipt_classes": [
+    {
+      "class": "syntax_error",
+      "reason_codes": [
+        "new_parse_or_lint_error",
+        "authoritative_parse_regression",
+        "authoritative_parse_reject"
+      ],
+      "detectors": ["edit_lint_reject"]
+    },
+    {
+      "class": "rolled_back",
+      "phases": ["scope_guard", "diff_sanity_guard", "placeholder_guard"],
+      "detectors": [
+        "test_task_explicit_target_guard",
+        "test_task_scope_guard",
+        "feature_task_scope_guard",
+        "diff_sanity_guard"
+      ]
+    },
+    {
+      "class": "body_integrity",
+      "reason_codes": ["body_splice_corruption"],
+      "detectors": ["function_body_integrity_check"]
+    }
+  ],
+  "edit_rejection": {
+    "generic_markers": ["[edit rejected]", "no edits were applied"]
+  },
+  "edit_rejection_classes": [
+    {
+      "class": "missing_location",
+      "markers": ["missing range_start"]
+    },
+    {
+      "class": "missing_range_end",
+      "markers": ["missing range_end"]
+    },
+    {
+      "class": "missing_old_string",
+      "markers": ["exact_patch requires old_string"]
+    },
+    {
+      "class": "ambiguous_old_string",
+      "markers": ["old_string appears", "old_string matches more than one location"]
+    },
+    {
+      "class": "target_exists",
+      "markers": ["already exists"]
+    },
+    {
+      "class": "syntax_error",
+      "markers": [
+        "syntax error",
+        "parse error",
+        "could not be parsed",
+        "authoritative syntax check"
+      ]
+    },
+    {
+      "class": "anchor_error",
+      "patterns": [
+        "anchor\\s+(is\\s+)?missing",
+        "anchor\\s+(is\\s+)?ambiguous",
+        "ambiguous\\s+anchor",
+        "anchor\\s+not\\s+found",
+        "unsafe\\s+replace_range",
+        "could\\s+not\\s+resolve"
+      ]
+    },
+    {
+      "class": "invalid_arguments",
+      "markers": ["invalid_arguments", "missing required parameter", "malformed edit"]
+    },
+    {
+      "class": "permission_denied",
+      "markers": ["permission_denied", "permission denied"]
+    },
+    {
+      "class": "no_op",
+      "markers": ["[no-op edit]", "no-op"]
+    },
+    {
+      "class": "rolled_back",
+      "markers": ["was rolled back", "edit was rolled back", "rolled back"]
+    },
+    {
+      "class": "body_integrity",
+      "markers": ["would remove or corrupt"]
+    }
+  ]
+}

@@ -1,0 +1,471 @@
+[
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "task",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Task text, not a policy decision."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "read_roots",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Operator-supplied read-only directories, admitted once by resolve_external_read_root before the session is built."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "from_pr",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "PR identity consumed by the GitHub context loader."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "from_issue",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Issue identity consumed by the shared GitHub context loader."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "from_diff",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Diff input path consumed by review context loader."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "trigger_comment",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "External task text provenance."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "pr_context_max_diff_bytes",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Context payload byte ceiling owned by github_pr_context::DEFAULT_MAX_DIFF_BYTES; not runner/stop/stall control."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "goal",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Session objective text."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "goal_acceptance",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Acceptance text associated with the objective."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "verify_command",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Declared oracle command identity; authority is governed by registered verification policies."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "required_checks",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Declared check commands the run must pass, not an oracle; the completion gate runs them and owns the stop decision."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "needs_link",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Declared build shape, not a policy decision: it selects whether the build preflight probes the linker, and the probe's own refusal is the governed step."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "receipt",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Review output destination; receipt requirement belongs the completion gate."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "model",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Catalog model identity."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "smart_model",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Escalation destination identity; activation uses registered escalation policy."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "smart_provider",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Escalation catalog provider identity."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "smart_tool_format",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Escalation wire format identity."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "llm_mock",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Deterministic response-fixture input used by canonical CLI replay, not a product stop-policy toggle."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "llm_mock_record",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Response capture destination, mutually exclusive with replay input."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "record_tape",
+    "owner": "AgentArgs / Harn run-tape recording",
+    "evidence": "Destination for a new Studio recording; Harn owns tape recording and replay semantics."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "branch_from",
+    "owner": "AgentArgs / Harn run-tape branching",
+    "evidence": "Existing Studio recording to branch from; Harn owns replay and branch admission."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "prompt_edits",
+    "owner": "AgentArgs / Harn prompt branch planner",
+    "evidence": "Path to source-checked prompt edits supplied to Harn's branch planner."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "live_after",
+    "owner": "AgentArgs / Harn run-tape branching",
+    "evidence": "Requested recorded-call boundary supplied to Harn's branch plan."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "control_events",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Control-plane event payload, not a policy override; ACP stop/steer semantics own interpretation."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "control_socket",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Control-plane socket address; ACP owns stop/steer semantics."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "ask_timeout",
+    "owner": "AgentArgs / control-socket ask forwarding",
+    "evidence": "Liveness bound on a forwarded approval ask; expiry refuses the call, so it can only narrow what runs."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "exit_with_controller",
+    "owner": "AgentArgs / interrupt::OperatorSignals controller lifeline",
+    "evidence": "Standard input closing is answered as an operator stop, so the flag can only end a run early; it never decides what the agent does."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "session_inputs",
+    "owner": "SessionInputManager / Harn session input policy",
+    "evidence": "Explicit configuration file identity. The shared input contract owns validation, lifetime and permitted use."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "rest",
+    "owner": "AgentArgs / canonical headless assembler",
+    "evidence": "Positional task text."
+  },
+  {
+    "scope": "burin-native-options",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+    "expression": "tools",
+    "owner": "Harn AgentOptions / Burin tool and prompt adapters",
+    "evidence": "Native tool declarations from product surface assembly."
+  },
+  {
+    "scope": "burin-native-options",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+    "expression": "tool_caller",
+    "owner": "Harn AgentOptions / Burin tool and prompt adapters",
+    "evidence": "Actual Burin effect adapter; capability policy owns admissibility."
+  },
+  {
+    "scope": "burin-native-options",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+    "expression": "policy",
+    "owner": "Harn AgentOptions / Burin tool and prompt adapters",
+    "evidence": "Capability policy built from canonical tool annotations."
+  },
+  {
+    "scope": "burin-native-options",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+    "expression": "system",
+    "owner": "Harn AgentOptions / Burin tool and prompt adapters",
+    "evidence": "Prompt content from owning prompt assembly."
+  },
+  {
+    "scope": "burin-native-options",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+    "expression": "llm_caller",
+    "owner": "Harn AgentOptions / Burin tool and prompt adapters",
+    "evidence": "Provider-call adapter, not a policy switch."
+  },
+  {
+    "scope": "burin-native-options",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn",
+    "expression": "llm_caller_transport",
+    "owner": "Harn AgentOptions / Burin tool and prompt adapters",
+    "evidence": "Provider transport capability fact: forwards_assistant_prefill=true."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineInput.swift",
+    "expression": "\"user_state_root\"",
+    "owner": "AgentPipelineInput shared payload",
+    "evidence": "Host-resolved storage root; pipeline does not resolve user credentials or settings."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineInput.swift",
+    "expression": "\"signals\"",
+    "owner": "AgentPipelineInput shared payload",
+    "evidence": "Host-resolved signal settings the sandboxed pipeline cannot read from the user's config; a registration choice, not a model-facing gate."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineInput.swift",
+    "expression": "\"task\"",
+    "owner": "AgentPipelineInput shared payload",
+    "evidence": "Task text."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineInput.swift",
+    "expression": "\"selected_model\"",
+    "owner": "AgentPipelineInput shared payload",
+    "evidence": "Catalog model identity."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineInput.swift",
+    "expression": "\"selected_provider\"",
+    "owner": "AgentPipelineInput shared payload",
+    "evidence": "Catalog provider identity."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"selected_reasoning_policy\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Model request contract, shared with cli.effort."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineInput.swift",
+    "expression": "\"selected_mode\"",
+    "owner": "AgentPipelineInput shared payload",
+    "evidence": "Projection of cli.mode/product mode selection."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"selected_tool_format\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Catalog wire-format identity."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"selected_model_context_window\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Catalog context capacity fact."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"executor_model\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Executor catalog model identity."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"executor_provider\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Executor catalog provider identity."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"smart_model\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Escalation target identity, not activation."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"smart_reasoning_policy\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Escalation model request contract."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"smart_tool_format\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Escalation wire-format identity."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"smart_provider\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Escalation catalog provider identity."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"timeout_seconds\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Projection of registered cli.timeout deadline."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineInput.swift",
+    "expression": "\"web_tools_enabled\"",
+    "owner": "AgentPipelineInput shared payload",
+    "evidence": "Inverse projection of registered cli.no_web permission."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"feature_flag_variants\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Typed flag overlay carrier; broad resolver selectors inventory each consumed key."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"feature_flag_requests\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Local request variants and read validity captured atomically with effective flags."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"project_config_seq\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Configuration revision identity."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"approval_policy\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Projection of registered cli.approve authority."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"approval_resolver\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Who answers the asks approval_policy produces; the second half of the same cli.approve rung."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"verify_command\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Declared verifier command fact, governed by registered verification authority."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"execution\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Execution identity envelope."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"transcript\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Transcript payload governed by Harn lifecycle."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"resume_path\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Persistence input location."
+  },
+  {
+    "scope": "burin-host-input",
+    "file": "Sources/BurinCore/Agent/AgentPipelineRunner.swift",
+    "expression": "\"persist_path\"",
+    "owner": "AgentPipelineRunner host payload",
+    "evidence": "Persistence output location."
+  },
+  {
+    "scope": "burin-env-escalation",
+    "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/smart-escalation.harn",
+    "expression": "name",
+    "owner": "escalation_catalog_path_candidates",
+    "evidence": "Loops over the two fixed catalog-path variables BURIN_PROVIDER_CATALOG and BURIN_PROVIDER_CATALOG_PATH; locates the provider catalog file, never chooses a runner flag."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "review_pr",
+    "owner": "AgentArgs / canonical review context assembler",
+    "evidence": "Canonical PR identity for a materialized review diff, not an operator-selectable policy."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "review_head_sha",
+    "owner": "AgentArgs / canonical review context assembler",
+    "evidence": "Exact revision identity binding the materialized diff and prior findings to one PR head."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "review_base_rev",
+    "owner": "AgentArgs / canonical review context assembler",
+    "evidence": "Source revision identity for the before-change file map; it does not select a stop or recovery policy."
+  },
+  {
+    "scope": "burin-cli-fields",
+    "file": "crates/burin-tui/headless/src/cli_agent.rs",
+    "expression": "review_prior_findings",
+    "owner": "AgentArgs / canonical review context assembler",
+    "evidence": "Location of versioned prior-finding evidence; the canonical review receipt owns resolution policy, not this file-path input."
+  }
+]

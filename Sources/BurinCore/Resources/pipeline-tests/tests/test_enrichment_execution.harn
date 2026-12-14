@@ -1,0 +1,171 @@
+import { CapabilityFixture, with_scenario, with_temp_dir } from "std/testing"
+import { collect_per_dir_failures } from "../../pipelines/infra/enrich"
+import {
+  enrich_source_batch,
+  enrich_test_batch,
+  enrich_test_dir,
+} from "../../pipelines/lib/context/enrich/mod"
+import { host_metadata_cache_reset } from "../../pipelines/lib/host/metadata"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+
+fn enrichment_mocks(root: string) -> list<CapabilityFixture> {
+  const fixtures: list<CapabilityFixture> = [
+    {capability: "workspace", method: "project_root", result: root},
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_provider: "mock",
+        selected_model: "mock-model",
+        selected_tool_format: "native",
+      },
+    },
+    {capability: "project", method: "metadata_get", result: {facts: {sourceImports: "import os"}}},
+    {capability: "project", method: "metadata_set", result: true},
+    {capability: "project", method: "compute_content_hash", result: "fixture-content"},
+  ]
+  let repeated: list<CapabilityFixture> = []
+  for _i in range(40) {
+    repeated = repeated + fixtures
+  }
+  return repeated
+}
+
+fn directory(path: string, helpers: list = []) -> dict {
+  return {dir: path, samples: [{path: "${path}/sample", content: "import os"}], helpers: helpers}
+}
+
+fn writes(testing: HarnessTesting, dir: string, namespace: string) -> list {
+  return testing.calls().filter(
+    { call ->
+      call?.capability == "project" && call?.operation == "metadata_set"
+        && call?.params?.dir == dir
+        && call?.params?.namespace == namespace
+    },
+  )
+    .map({ call -> call.params.value })
+    .to_list()
+}
+
+pipeline test_partial_enrichment_batches_retry_only_missing_directories(harness: Harness) {
+  for stage in ["source", "test"] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        host_metadata_cache_reset()
+        host_project_root_reset_cache()
+        const first = stage == "source" ? {codePatterns: ["first convention"]} : {
+          testFramework: "first-framework",
+        }
+        const second = stage == "source" ? {codePatterns: ["fallback convention"]} : {
+          testFramework: "fallback-framework",
+        }
+        with_scenario(
+          harness,
+          {
+            capabilities: enrichment_mocks(root),
+            llm: [{text: json_stringify({alpha: first})}, {text: json_stringify(second)}],
+          },
+          { _ ->
+            const call_start = len(harness.llm.mock_calls())
+            const batch = [directory("alpha"), directory("beta")]
+            const result = stage == "source" ? enrich_source_batch(
+              harness,
+              batch,
+            ) : enrich_test_batch(harness, batch)
+            assert_eq(result, {alpha: true, beta: true})
+            const calls = harness.llm.mock_calls()
+            assert_eq(
+              len(calls) - call_start,
+              2,
+              "${stage}: a partial batch must use one batch call and one missing-directory fallback",
+            )
+            const namespace = stage == "source" ? "codebase" : "test"
+            const field = stage == "source" ? "codePatterns" : "framework"
+            assert_eq(
+              writes(harness.testing, "alpha", namespace)[-1][field],
+              stage == "source" ? first.codePatterns : first.testFramework,
+            )
+            assert_eq(
+              writes(harness.testing, "beta", namespace)[-1][field],
+              stage == "source" ? second.codePatterns : second.testFramework,
+            )
+            for dir in ["alpha", "beta"] {
+              assert_eq(
+                len(
+                  writes(harness.testing, dir, "classification").filter(
+                    { value -> value["${stage}Enriched"] == true },
+                  ),
+                ),
+                1,
+                "every successful directory must be marked complete exactly once",
+              )
+            }
+          },
+        )
+      },
+    )
+  }
+}
+
+pipeline test_failed_test_enrichment_preserves_deterministic_helper_grounding(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      host_metadata_cache_reset()
+      host_project_root_reset_cache()
+      with_scenario(
+        harness,
+        {
+          capabilities: enrichment_mocks(root),
+          // Valid JSON with a wrong shape defeats extraction, retries, and repair.
+          llm: [{text: "[]"}, {text: "[]"}, {text: "[]"}, {text: "[]"}, {text: "[]"}],
+        },
+        { _ ->
+          const helper = {path: "tests/setup.py", content: "def setup_database():\n    pass"}
+          const result = enrich_test_dir(harness, directory("tests", [helper]))
+          assert(!result, "invalid model output must remain a failed enrichment")
+          assert(
+            len(harness.llm.mock_calls()) > 0,
+            "the failing provider path must actually be reached",
+          )
+          const grounding = writes(harness.testing, "tests", "test")
+          assert(len(grounding) > 0, "deterministic helper evidence must survive model failure")
+          assert(
+            grounding[0]?.setupFileContents.contains("setup_database"),
+            "persist the actual helper body",
+          )
+          assert_eq(
+            len(
+              writes(harness.testing, "tests", "classification").filter(
+                { value -> value?.testEnriched == true },
+              ),
+            ),
+            0,
+            "failed model output cannot mark the directory complete",
+          )
+          assert_eq(writes(harness.testing, "tests", "enrichment")[-1]?.lastStatus, "failed")
+        },
+      )
+    },
+  )
+}
+
+/**
+ * A batch that throws enriched none of its directories. Analyze must count
+ * every one of them as failed, or the run reads as complete and a later
+ * Analyze skips folders that were never enriched.
+ */
+pipeline test_a_thrown_enrichment_batch_fails_every_directory_in_it(harness: Harness) {
+  const batches = [[{dir: "app/api"}, {dir: "app/core"}], [{dir: "tests"}]]
+  const settled = parallel settle batches with { max_concurrent: 2 } { batch ->
+    if batch[0]?.dir == "app/api" {
+      throw "host refused the batch"
+    }
+    {tests: false}
+  }
+  assert_eq(
+    collect_per_dir_failures(harness.obs, "source", batches, settled.results, []),
+    ["app/api", "app/core", "tests"],
+  )
+}

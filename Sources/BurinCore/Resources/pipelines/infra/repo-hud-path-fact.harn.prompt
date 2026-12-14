@@ -1,0 +1,8 @@
+Path: `{{ path }}`
+Kind: {{ kind }}
+Sample:
+```
+{{ sample }}
+```
+
+Write one or two short Project HUD facts for this exact path. Facts should help a coding agent orient quickly. Do not restate the extension unless it is the only useful signal.

@@ -1,0 +1,1 @@
+Pass multiline strings as raw native string arguments; do not include text-mode wrapper delimiters, Markdown fences, or JSON/tool-call envelopes inside `content`, `body`, `new_body`, `new_text`, `old_string`, or `new_string`.

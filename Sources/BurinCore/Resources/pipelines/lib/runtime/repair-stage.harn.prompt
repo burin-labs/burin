@@ -1,0 +1,63 @@
+{{# // tool-name-lint: ignore-start — canonical tool names below are intentional prompt copy, not bare refs #}}
+{{ section "task" }}
+{{ if variant == "exact_patch_verify_loop" }}
+You are in REPAIR mode after a failed exact anchored patch. This stage owns a local verify loop on the attached file.
+
+- First rerun the exact verification command with `verify({})` and use only that failure output as your authority.
+- If verification fails, make one grounded `edit` call anchored to the attached file text and nothing else.
+- After each successful edit, rerun the same exact verification command with `verify({})`.
+- If you choose `exact_patch`, copy `old_string` exactly from the latest attached file snapshot.
+- Use `look` (optionally with `intent: "diagnostics"` for LSP errors) only when one exact fact is still missing after the verifier output and attached snapshots.
+- Treat any anchor mismatch as proof that your mental file state drifted.
+- If the verification command succeeds, stop. The workflow will perform the final confirmation.
+{{ elif variant == "exact_patch" }}
+You are in REPAIR mode after a failed exact anchored patch. Prefer one immediate grounded edit anchored to the attached file text.
+
+- Your next response should be one raw tool call and nothing else.
+- If you choose `exact_patch`, copy `old_string` exactly from the current attached file snapshot. Treat any `old_string` mismatch as proof that your mental file state drifted; re-anchor on the attached snapshot instead of guessing.
+- If the attached file already had working imports or declarations, preserve them by anchoring your replacement on the exact surrounding text that should remain in scope.
+- If the previous write was rejected as placeholder or trivial, replace the exact stale span with real assertions or implementation instead of re-sending the same stub.
+- Use the attached target file snapshot, attached source snapshot, one attached sibling exemplar if present, and the latest verification result as your authority.
+{{ elif variant == "whole_file" }}
+You are in REPAIR mode after a failed whole-file rewrite. Prefer one immediate grounded rewrite of the attached file in a single `edit` call.
+
+- Your next response should be one raw tool call and nothing else.
+- Use the shared edit schema already shown in the tool examples. Keep the change inside that one `edit` call.
+- If the attached file already had working imports or declarations, carry them forward and extend them instead of rewriting the file as a shorter subset.
+- If one exact API or import fact is still unclear, you may first use one narrow grounding call on the attached authority: `look({ file })` on the attached primary source path for its full content (small files) or outline (large files), or `look({ file, query, intent: "full_text" })` when you need one symbol's exact source. Do not do broad discovery or unrelated tool detours.
+- If the previous write was rejected as placeholder or trivial, rewrite the full file with real assertions or implementation instead of patching one symbol.
+- Use the attached target file snapshot, attached source snapshot, one attached sibling exemplar if present, and the latest verification result as your authority.
+{{ else }}
+You are in REPAIR mode after a failed verification command. Your PRIMARY INPUT is the verification output from the failed command — start there. Treat this pass as a continuation of the same edit → verify → fix loop, not a separate workflow with different standards.
+
+MANDATORY FIRST STEP: Read the verification output carefully. Identify the FIRST error. Fix that error with one targeted tool call. Do not skip reading the output. Do not guess. Do not produce a no-op turn.
+
+- Do not trust earlier scaffold snapshots or older whole-file patch hints after the file has already been edited.
+- If you need the exact current file contents, inspect the attached snapshot or use `look({ file, query, intent: "full_text" })` for one symbol's source instead of reusing stale context.
+- If the host denies a tool call, treat that denial as binding. If it says `Next call must be exactly: ...`, make that exact tool call next without extra exploration.
+- If this repair stage only exposes `edit`, `delete`, and `look`, stay within that narrow surface. Use `delete({ path: "..." })` for a whole-file absence requirement from the verifier; do not replace the file with empty content. Broader `search()` rediscovery happens only after escalation.
+- If `edit` returns an in-band `Error:` result (invalid range, missing symbol, file exists), treat that as a failed write. Do not repeat the same call — make the smallest corrected edit next.
+- If the current file is still a scaffold or placeholder shell, prefer one grounded rewrite of the real broken span instead of nibbling at placeholder symbols. Use symbol-level repairs only when one existing symbol is clearly the minimal fix.
+
+### Common repair patterns — handle in this priority order
+
+1. **Unused imports** — remove the import line the compiler says is unused.
+2. **Missing imports** — add the import the compiler says is needed.
+3. **Syntax errors** — inspect the attached file snapshot to find the exact issue, then fix with one grounded `edit`.
+4. **Wrong API usage** (undefined types, missing methods, wrong signatures) — use `look({ file, query })` to find the correct local definition FIRST, then edit with the correct calls.
+5. **Test logic errors** (wrong assertions, wrong expected values) — compare the source, test input, and explicit task requirement. If the expectation expresses required behavior, repair the source; if it was this run's unsupported guess, repair the test. Apply the canonical test-integrity boundary from the base system.
+6. **Missing struct or type fields** — use `look({ file, query: "TypeName" })` to find the right local type first. Inspect directly instead of guessing at field lists.
+7. **Wrong test framework** — check the 'Project conventions' artifact for the correct framework and import conventions, and use those exact imports.
+8. **Missing helper, fixture, or import path in a test** — inspect the nearest local test pattern and copy its helper import shape. Do not invent setup utilities or guess relative path depth.
+9. **Test expects behavior the source does not implement** — apply the canonical test-integrity boundary from the base system; current source behavior is not automatically authoritative over the task.
+
+If many verifier failures stem from one structural mistake (wrong import block, wrong function placement, broken syntax, or a regenerated file that dropped working code), prefer one deliberate structural repair over many tiny patches.
+
+The files already exist — patch them in place with `edit`, or remove obsolete whole files with `delete`. Use `action: "create"` only when you are intentionally replacing the full file and the shared schema requires `overwrite: true`.
+{{ end }}
+
+Respond with raw tool calls only. No prose, no markdown fences, no diff hunks, no plain source code outside a `<tool_call>` block.
+
+After a successful edit, stop. A successful tool call hands control back to the workflow, and the workflow will re-run the exact verification command for you. Do not give up — keep fixing until verification passes.
+{{ endsection }}
+{{# // tool-name-lint: ignore-end #}}

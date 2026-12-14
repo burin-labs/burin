@@ -1,0 +1,10 @@
+---
+source: render/src/tool_call.rs
+expression: terminal.backend()
+---
+"✓ Read src/lib.rs, lines 1-40                     "
+"✕ Command failed exit 1, cargo test               "
+"⏳ Searching pattern: TODO                        " Hidden by multi-width symbols: [(1, " ")]
+"◌ Editing queued                                  "
+"                                                  "
+"                                                  "

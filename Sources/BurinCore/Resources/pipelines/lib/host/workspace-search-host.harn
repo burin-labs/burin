@@ -1,0 +1,243 @@
+import {
+  ToolHandlerDispatchResult,
+  tool_handler_completed,
+  tool_handler_rejected,
+} from "../types/tool-handler-result"
+import { host_project_root } from "./workspace"
+// lib/host/workspace-search-host.harn
+//
+// Burin's workspace-search entry points: anchoring a request to the project
+// root, handing it to whichever backend can serve it, and rendering the
+// answer.
+//
+// These lived in `workspace.harn` beside every other workspace capability,
+// which made the one file that everything imports the file that also owned
+// search. They are separated here because search now has a contract of its
+// own — `workspace-search-contract.harn` states what a search covers and
+// what it reports, and `workspace-search-transport.harn` moves and renders
+// it — and the entry points belong with that contract rather than with
+// directory listings and file writes.
+import {
+  HostSearchMatch,
+  HostlibSearchRequest,
+  WorkspaceSearchRequest,
+  workspace_search_hostlib_request,
+  workspace_search_hybrid_rerank_matches,
+  workspace_search_request_from_params,
+  workspace_search_result_from_value,
+} from "./workspace-search-contract"
+import { workspace_search_render, workspace_search_run } from "./workspace-search-transport"
+
+/**
+ * Anchor a search `path` to the project root.
+ *
+ * `hostlib_tools_search` walks `WalkBuilder::new(path)` and a relative `path`
+ * (including the default ".") normalizes against the VM/OS process cwd, which is
+ * NOT guaranteed to equal the project root on the headless eval surface (the
+ * harness spawns `burin headless` from the burin-code repo while
+ * `HARN_PROJECT_ROOT`/`--project` point at the example repo). Without anchoring,
+ * search descends the wrong directory tree and returns cwd-relative matches the
+ * model then reads/edits anchored to the project root — phantom matches and
+ * edits landing in a different tree. Resolve to the project-root-anchored form
+ * so search agrees with `look`, the code index, and fs reads/writes (which
+ * already anchor via `host_resolve_workspace_path`). Absolute paths pass
+ * through; the bare "." default collapses to the project root itself.
+ */
+fn host_search_path(harness: Harness, raw_path: string) -> string {
+  const path = raw_path ? raw_path : "."
+  if path.starts_with("/") {
+    return path
+  }
+  const root = host_project_root(harness)
+  guard root else {
+    return path
+  }
+  if path == "." {
+    return root
+  }
+  return "${root}/${path}"
+}
+
+/**
+ * Normalize loose search params (accepting the pattern/query, glob/file_glob,
+ * max_matches/max_results, and rank_query/reason aliases) into a canonical
+ * workspace-search request, anchoring relative paths to the project root and
+ * passing optional flags through only when explicitly set.
+ */
+pub fn host_search_request(harness: Harness, params: dict) -> WorkspaceSearchRequest {
+  return workspace_search_request_from_params(
+    params,
+    host_search_path(harness, to_string(params?.path ?? ".")),
+  )
+}
+
+/**
+ * Convert Burin's richer search request shape into the strict hostlib
+ * `hostlib_tools_search` request shape. Keep rerank-only metadata such as
+ * `rank_query` out of this boundary; Harn consumes it before/after hostlib.
+ */
+pub fn host_search_hostlib_request(request: WorkspaceSearchRequest) -> HostlibSearchRequest {
+  return workspace_search_hostlib_request(request)
+}
+
+/** Search workspace files for a pattern. */
+pub fn host_search_result(harness: Harness, params: dict) -> ToolHandlerDispatchResult {
+  const request = host_search_request(harness, params ?? {})
+  const legacy_result = try {
+    harness.workspace.search(params ?? {})
+  } catch {
+    nil
+  }
+  if legacy_result != nil && type_of(legacy_result) == "string" {
+    return tool_handler_completed(legacy_result)
+  }
+  // A host that returns the structured result answers directly. The dict is
+  // the contract; the prose below is rendered from it, so a host search and a
+  // hostlib search describe themselves the same way rather than each
+  // inventing its own wording.
+  if type_of(legacy_result) == "dict" || type_of(legacy_result) == "struct" {
+    const host_result = workspace_search_result_from_value(legacy_result)
+    return tool_handler_completed(
+      workspace_search_render(
+        host_project_root(harness),
+        host_result.matches,
+        false,
+        host_result.files_searched,
+      ),
+    )
+  }
+  // A rejected request (e.g. an invalid regex pattern) must surface as an
+  // explicit error: swallowed into an empty body, it is indistinguishable
+  // from a broken tool instead of an actionable, fixable input problem.
+  const hostlib_outcome = workspace_search_run(pick(harness, ["fs", "tools"]), request)
+  const hostlib_result = hostlib_outcome.result
+  if hostlib_result != nil {
+    return tool_handler_completed(
+      workspace_search_render(
+        host_project_root(harness),
+        hostlib_result.matches,
+        hostlib_result.truncated,
+        hostlib_result.files_searched,
+      ),
+    )
+  }
+  if hostlib_outcome.error {
+    return tool_handler_rejected("Error: ${hostlib_outcome.error}")
+  }
+  return tool_handler_rejected("Error: search not available.")
+}
+
+pub fn host_search(harness: Harness, params: dict) -> string {
+  return host_search_result(harness, params).text
+}
+
+// ── Hybrid lexical + similarity reranking (default OFF) ─────────────────
+//
+// `hostlib_tools_search` (ripgrep-style: `WalkBuilder` + `grep-searcher`)
+// returns matches in raw filesystem-walk order and truncates at
+// `max_matches` with NO relevance signal — a query that hits more lines
+// than the caller's limit silently keeps whatever the walk happened to
+// visit first, not the most relevant hits. Harn's `embed` hostlib
+// capability (`hostlib_embed_top_k`, cosine similarity over a lexical-hash
+// or optional static-embedding backend; see harn-hostlib `embed/mod.rs`)
+// already exists for this exact "rank a corpus against a query" shape but
+// had zero callers in Burin. This section wires it into `search` as an
+// opt-in hybrid reranker: over-fetch a wider candidate pool from the
+// deterministic lexical backend (so relevant-but-late matches survive
+// past the walk-order truncation), then re-sort by embedding relatedness
+// to the query before truncating to the caller's requested limit.
+//
+// Purely a REORDERING/selection layer over the same lexical match set —
+// it never changes which lines count as a match (the regex/fixed-string
+// matcher is unchanged), only which subset survives truncation and what
+// order they are presented in. Gated behind `agent.search_hybrid_rerank`
+// (default OFF; see `lib/host/feature-flags.harn`), so baseline behavior
+// is byte-identical until a caller explicitly opts in.
+/**
+ * Widen factor applied to `max_matches` before reranking, so relevant hits
+ * further down the raw walk order have a chance to survive truncation.
+ */
+const SEARCH_RERANK_OVERFETCH_FACTOR: int = 8
+
+/** Hard cap on the widened fetch so a huge pattern can't blow up cost. */
+const SEARCH_RERANK_OVERFETCH_CAP: int = 400
+
+/**
+ * Rerank `matches` (the raw `hostlib_tools_search` match list) by cosine
+ * relatedness of each match's surrounding text to `pattern`, break ties by
+ * original walk order (stable), and keep the top `keep`. Pure/deterministic:
+ * `hostlib_embed_top_k` is a local, offline, cross-platform builtin (no
+ * network, no model download) — see harn-hostlib `embed/mod.rs`.
+ */
+pub fn host_search_hybrid_rerank_matches(
+  embed: HarnessEmbed,
+  matches: list<HostSearchMatch>,
+  pattern: string,
+  keep: int,
+) -> list<HostSearchMatch> {
+  return workspace_search_hybrid_rerank_matches(embed, matches, pattern, keep)
+}
+
+/**
+ * Hybrid-reranked variant of `host_search`. Over-fetches a wider candidate
+ * pool from the deterministic lexical backend, reranks by embedding
+ * relatedness to `rank_query` (or the literal pattern when no semantic query
+ * was supplied), and truncates to the caller's requested `max_matches` before
+ * rendering. Callers should gate use of this entry point behind
+ * `treatment_enabled("agent.search_hybrid_rerank")` (see `lib/host/tools.harn`)
+ * — `host_search` remains the unconditional default.
+ */
+pub fn host_search_ranked_result(harness: Harness, params: dict) -> ToolHandlerDispatchResult {
+  const base_request = host_search_request(harness, params ?? {})
+  const requested_max = base_request.max_matches
+  const widened_max = min(
+    SEARCH_RERANK_OVERFETCH_CAP,
+    requested_max * SEARCH_RERANK_OVERFETCH_FACTOR,
+  )
+  const request = WorkspaceSearchRequest {
+    pattern: base_request.pattern,
+    path: base_request.path,
+    max_matches: max(widened_max, requested_max),
+    rank_query: base_request.rank_query,
+    glob: base_request.glob,
+    case_insensitive: base_request.case_insensitive,
+    fixed_strings: base_request.fixed_strings,
+    include_hidden: base_request.include_hidden,
+    exclude_globs: base_request.exclude_globs,
+    context_before: base_request.context_before,
+    context_after: base_request.context_after,
+  }
+  const outcome = workspace_search_run(pick(harness, ["fs", "tools"]), request)
+  const result = outcome.result
+  if result == nil {
+    if outcome.error {
+      return tool_handler_rejected("Error: ${outcome.error}")
+    }
+    return tool_handler_rejected("Error: search not available.")
+  }
+  const matches = result.matches
+  const rank_query = if base_request.rank_query {
+    base_request.rank_query
+  } else {
+    base_request.pattern
+  }
+  const ranked_matches = host_search_hybrid_rerank_matches(
+    harness.embed,
+    matches,
+    rank_query,
+    requested_max,
+  )
+  const was_truncated = result.truncated || len(matches) > len(ranked_matches)
+  return tool_handler_completed(
+    workspace_search_render(
+      host_project_root(harness),
+      ranked_matches,
+      was_truncated,
+      result.files_searched,
+    ),
+  )
+}
+
+pub fn host_search_ranked(harness: Harness, params: dict) -> string {
+  return host_search_ranked_result(harness, params).text
+}

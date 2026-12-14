@@ -1,0 +1,1 @@
+Complete replacement text for action='replace_symbol' — exactly one full declaration (preamble + signature + body); no siblings or whole-file content. Use heredoc for multiline content: `<<EOF\n...\nEOF`.

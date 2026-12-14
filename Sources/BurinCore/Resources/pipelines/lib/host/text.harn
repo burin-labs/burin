@@ -1,0 +1,79 @@
+/**
+ * Strip ANSI/VT100 escape sequences from `text`. Removes both CSI sequences
+ * (SGR colors, cursor controls — `\x1b[ ... <final>`) AND OSC sequences
+ * (e.g. hyperlinks/titles — `\x1b] ... <BEL|ST>`).
+ *
+ * The single shared strip used by every output/diagnostic surface that
+ * line-anchors regex markers (lib/host/output.harn, lib/host/test-output.harn).
+ * Real toolchains (sbt/scalac, vitest, cargo) emit
+ * color codes even to a non-TTY pipe, so a line like
+ * `\x1b[0J\x1b[0m\x1b[31m[error]\x1b[0m Not found: ujson` still STARTS with an
+ * escape after a whitespace-only trim — leaving the `^\[error\]` style anchors
+ * unable to match and the actionable error silently dropped from `verify`
+ * feedback. Stripping ANSI first restores the leading marker.
+ */
+pub fn strip_ansi(text: string) -> string {
+  const no_csi = regex_replace(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", text ?? "") ?? (text ?? "")
+  return regex_replace(r"\x1b\][^\x07]*(\x07|\x1b\\)", "", no_csi) ?? no_csi
+}
+
+/**
+ * De-noise a command-output BODY for the MODEL'S context. Builds on `strip_ansi`
+ * (which only removes escape SEQUENCES) and additionally collapses bare carriage
+ * returns (`\r` NOT followed by `\n`) the way a real terminal renders them: a
+ * progress line that repeatedly redraws itself with `\r` shows only its FINAL
+ * state on screen, so within one display line we keep only the text after the
+ * last in-line `\r`.
+ *
+ * This is the MODEL-FACING-ONLY cleaner — apply it to the text presented in a
+ * tool result, never to the raw artifact on disk. It is SEPARATE from
+ * `strip_ansi` on purpose: `strip_ansi` is the per-line/whole-content stripper
+ * the failure-DETECTION scanners (output.harn, test-output.harn, errors.harn)
+ * run before line-anchored regex matching; folding `\r`-collapsing into it would
+ * change how those scanners segment lines. Real toolchains (sbt/scalac, cargo,
+ * gradle, npm) emit both kinds of noise to a non-TTY pipe — sbt alone feeds tens
+ * of thousands of raw escape chars (mostly `\x1b[0J` screen-clears) and `\r`
+ * progress redraws into the transcript, corrupting the model's ability to parse
+ * the compile/test errors underneath. `\r\n` (CRLF line endings) is preserved
+ * verbatim: only an in-line `\r` with no following `\n` collapses.
+ */
+pub fn clean_command_output(text: string) -> string {
+  const stripped = strip_ansi(text ?? "")
+  guard stripped.contains("\r") else {
+    return stripped
+  }
+  // Collapse bare in-line carriage returns per display line. Splitting on `\n`
+  // first means a CRLF line ending (`\r\n`) is never crossed by the greedy
+  // collapse (the regex engine here has no look-around), so `\r\n` survives
+  // verbatim while an in-line progress redraw keeps only its final segment.
+  let out_lines: list = []
+  for seg in stripped.split("\n") {
+    out_lines = out_lines + [collapse_inline_carriage_returns(seg)]
+  }
+  return join(out_lines, "\n")
+}
+
+/**
+ * Collapse bare carriage-return overwrites within ONE display line (no `\n`):
+ * a terminal redraws the line in place on each `\r`, so the visible result is
+ * whatever was printed after the LAST `\r`. A trailing `\r` (the CR half of a
+ * CRLF the caller split on `\n`) is preserved so the line ending round-trips.
+ */
+fn collapse_inline_carriage_returns(seg: string) -> string {
+  guard seg.contains("\r") else {
+    return seg
+  }
+  const ends_cr = regex_match(r"\r$", seg)
+  const core = if ends_cr {
+    seg[:len(seg) - 1]
+  } else {
+    seg
+  }
+  // `.` matches `\r` but not `\n`; this segment has no `\n`, so the greedy
+  // `.*\r` keeps only the text after the final in-line carriage return.
+  const collapsed = regex_replace(r".*\r", "", core) ?? core
+  if ends_cr {
+    return collapsed + "\r"
+  }
+  return collapsed
+}

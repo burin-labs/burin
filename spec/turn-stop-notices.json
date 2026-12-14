@@ -1,0 +1,196 @@
+{
+  "schemaVersion": 1,
+  "terminalClasses": {
+    "context_overflow": {
+      "transcript": "The model's context window is full. Start a new task or reduce the context, then resend the message.",
+      "status": "Model context is full. Reduce context and resend.",
+      "showRoute": true
+    },
+    "provider_misconfigured": {
+      "transcript": "Burin couldn't use a model for this request. To continue, {modelAction} or add the provider key using {keyLocation}, then resend the message.",
+      "status": "Couldn't use a model. Choose one or add a provider key.",
+      "showRoute": true
+    },
+    "provider_unavailable": {
+      "transcript": "The model provider is temporarily unavailable. Check that the model service is running and reachable, then wait briefly before sending your prompt again. You can also {modelAction}.",
+      "status": "Provider unavailable. Wait or change models.",
+      "showRoute": true
+    },
+    "provider_content_policy": {
+      "transcript": "The model provider refused this request under its content policy. Change the request or {modelAction}.",
+      "status": "Provider content policy refusal. Change the request or model.",
+      "showRoute": true
+    },
+    "provider_billing": {
+      "transcript": "The model provider account is out of credit or over its spending limit. Add credit or raise the limit, use your own provider key, or {modelAction}, then resend.",
+      "status": "Out of credit. Add credit or change models.",
+      "showRoute": true
+    },
+    "rate_limited": {
+      "transcript": "The model provider is rate limiting this task. Wait briefly before sending your prompt again, or {modelAction}.",
+      "status": "Provider rate limit. Wait or change models.",
+      "showRoute": true
+    },
+    "timeout": {
+      "transcript": "The model service took too long to respond. Check the provider connection, then send your prompt again when the service is ready, or {modelAction}.",
+      "status": "Model timed out. Check the connection and resend.",
+      "showRoute": true
+    },
+    "resource_busy": {
+      "transcript": "Burin's local session store is temporarily busy, so the turn did not finish. Wait a moment, then resend the message.",
+      "status": "Session store busy. Wait a moment, then resend.",
+      "showRoute": false
+    },
+    "tool_policy_rejected": {
+      "transcript": "The request was blocked by a configured policy. Review the applicable settings or permissions before retrying.",
+      "status": "Request blocked. Review settings or permissions.",
+      "showRoute": false
+    },
+    "host_bridge_unimplemented": {
+      "transcript": "The current runtime cannot provide a required tool. {restartAction}, then resend the message.",
+      "status": "A required tool is unavailable. Restart the agent runtime.",
+      "showRoute": false
+    },
+    "agent_loop_protocol_failure": {
+      "transcript": "Burin's agent runtime could not process a tool call. {restartAction}, then resend the message. If it happens again, open the transcript diagnostics.",
+      "status": "Agent runtime could not process a tool call. Restart it and see diagnostics.",
+      "showRoute": false
+    },
+    "parse_dropped": {
+      "transcript": "The model could not complete the agent's request. To continue, {modelAction}, then resend the message.",
+      "status": "The model could not complete the request. Change models and resend.",
+      "showRoute": true
+    },
+    "generic_throw": {
+      "transcript": "The task stopped before Burin could reply. Retry the task, or open the transcript diagnostics for the full failure.",
+      "status": "Task stopped before Burin replied. See diagnostics.",
+      "showRoute": true
+    },
+    "managed_spend_paused": {
+      "transcript": "The model provider or gateway paused this request, for example because the account reached a spending limit. Check your provider account, then retry, or {modelAction}.",
+      "status": "Provider paused the request. Check the account or change models.",
+      "showRoute": true
+    },
+    "managed_allowance_unavailable": {
+      "transcript": "The model provider or gateway refused this request because the account's allowance is unavailable. Check your provider account, then retry, or {modelAction}.",
+      "status": "Provider allowance unavailable. Check the account or change models.",
+      "sourceMessage": true,
+      "showRoute": true
+    }
+  },
+  "fallback": {
+    "transcript": "The task stopped in a way this version of Burin does not recognize. Update Burin, then retry.",
+    "status": "Task stopped for an unknown reason. Update Burin.",
+    "showRoute": false
+  },
+  "runtimeExit": {
+    "transcript": "Burin's agent runtime stopped before the turn finished. {restartAction}, then resend the message.",
+    "status": "Agent runtime stopped. Restart it and resend.",
+    "showRoute": false
+  },
+  "connectionFailure": {
+    "transcript": "Burin could not reach the model provider. Check your network connection, then retry. You can also {modelAction}.",
+    "status": "Cannot reach the model provider. Check the connection.",
+    "showRoute": true
+  },
+  "budgetCeilings": {
+    "kinds": {
+      "max_iterations": "iteration",
+      "total_cost": "spend",
+      "total_budget_usd": "spend",
+      "llm_cost_usd": "spend",
+      "call_budget": "spend",
+      "unpriced_call": "unpriced_call",
+      "reserved_terminal_verify_failed": "verify_failed",
+      "token_budget": "tokens",
+      "llm_tokens": "tokens",
+      "deadline": "time",
+      "wall_clock": "time"
+    },
+    "sentences": {
+      "iteration": "Stopped after {steps} steps. Say continue to give it more.",
+      "spend": "Stopped at the {limit} session limit ({spent} spent). Raise the limit to continue.",
+      "spend_no_limit": "Stopped at the session spend limit ({spent} spent). Raise the limit to continue.",
+      "tokens": "Stopped at the {limit}-token session limit.",
+      "tokens_no_limit": "Stopped at the session token limit.",
+      "time": "Stopped after {minutes} minutes.",
+      "time_one_minute": "Stopped after 1 minute.",
+      "time_no_limit": "Stopped at the session time limit.",
+      "unpriced_call": "Stopped because this model has no known price, so the spend limit cannot be checked.",
+      "verify_failed": "Stopped at a session limit with the last check still failing.",
+      "unknown": "Stopped at a session limit."
+    },
+    "examples": [
+      {
+        "kind": "max_iterations",
+        "maxIterations": 96,
+        "sentence": "Stopped after 96 steps. Say continue to give it more."
+      },
+      {
+        "kind": "max_iterations",
+        "sentence": "Stopped at a session limit."
+      },
+      {
+        "kind": "total_cost",
+        "limitValue": 1.0,
+        "spentUsd": 0.98,
+        "sentence": "Stopped at the $1.00 session limit ($0.98 spent). Raise the limit to continue."
+      },
+      {
+        "kind": "llm_cost_usd",
+        "limitValue": 2.5,
+        "spentUsd": 2.51,
+        "sentence": "Stopped at the $2.50 session limit ($2.51 spent). Raise the limit to continue."
+      },
+      {
+        "kind": "call_budget",
+        "spentUsd": 0.5,
+        "sentence": "Stopped at the session spend limit ($0.50 spent). Raise the limit to continue."
+      },
+      {
+        "kind": "total_budget_usd",
+        "sentence": "Stopped at a session limit."
+      },
+      {
+        "kind": "llm_tokens",
+        "limitValue": 2000000,
+        "sentence": "Stopped at the 2,000,000-token session limit."
+      },
+      {
+        "kind": "token_budget",
+        "sentence": "Stopped at the session token limit."
+      },
+      {
+        "kind": "wall_clock",
+        "wallClockMs": 1800000,
+        "sentence": "Stopped after 30 minutes."
+      },
+      {
+        "kind": "deadline",
+        "wallClockMs": 20000,
+        "sentence": "Stopped after 1 minute."
+      },
+      {
+        "kind": "deadline",
+        "sentence": "Stopped at the session time limit."
+      },
+      {
+        "kind": "unpriced_call",
+        "sentence": "Stopped because this model has no known price, so the spend limit cannot be checked."
+      },
+      {
+        "kind": "reserved_terminal_verify_failed",
+        "sentence": "Stopped at a session limit with the last check still failing."
+      },
+      {
+        "kind": "something_new",
+        "sentence": "Stopped at a session limit."
+      }
+    ]
+  },
+  "keyRejected": {
+    "transcript": "{provider} rejected your API key. Replace it using {keyLocation}, or {modelAction}, then resend the message.",
+    "status": "{provider} rejected your API key. Replace it or change models.",
+    "showRoute": false
+  }
+}

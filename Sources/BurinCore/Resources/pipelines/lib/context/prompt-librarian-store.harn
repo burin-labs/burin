@@ -1,0 +1,830 @@
+// lib/context/prompt-librarian-store.harn
+//
+// Session-store projection for Burin's prompt-librarian logs.
+//
+// Swift UI code still uses `PromptLibrarianStore` as a local projection, but
+// Harn pipelines own refresh/review mutations directly so generic
+// prompt-librarian behavior does not have to bounce through host capabilities.
+import { prompt_library, prompt_library_suggest } from "std/prompt_library"
+import { host_project_root } from "../host/workspace"
+import {
+  agent_context_append,
+  agent_context_path,
+  agent_context_project,
+  agent_context_project_value,
+} from "./agent-context-store"
+
+const PL_TRANSCRIPT_CAP = 200
+
+const PL_EVICTION_FLOOR = 0.1
+
+fn pl_text(value: any) -> string {
+  return to_string(value ?? "").trim()
+}
+
+fn pl_session_id(kind: string) -> string {
+  return "burin.agent_context.prompt_librarian.${kind}"
+}
+
+fn pl_log_path(
+  harness: {agent: HarnessAgent, obs: HarnessObs},
+  root: string,
+  kind: string,
+) -> string {
+  return agent_context_path(harness, pl_session_id(kind), {root: root})
+}
+
+fn pl_sort_fragments(records: list) -> list {
+  let out: list = []
+  for record in records ?? [] {
+    let inserted = false
+    let next: list = []
+    for existing in out {
+      if !inserted && pl_text(record?.id) < pl_text(existing?.id) {
+        next = next + [record]
+        inserted = true
+      }
+      next = next + [existing]
+    }
+    if !inserted {
+      next = next + [record]
+    }
+    out = next
+  }
+  return out
+}
+
+fn pl_date(value: any) -> string {
+  return pl_text(value)
+}
+
+fn pl_sort_harvested(records: list) -> list {
+  let out: list = []
+  for record in records ?? [] {
+    let inserted = false
+    let next: list = []
+    for existing in out {
+      const lhs = pl_date(record?.capturedAt ?? record?.captured_at)
+      const rhs = pl_date(existing?.capturedAt ?? existing?.captured_at)
+      if !inserted && lhs < rhs {
+        next = next + [record]
+        inserted = true
+      }
+      next = next + [existing]
+    }
+    if !inserted {
+      next = next + [record]
+    }
+    out = next
+  }
+  return out
+}
+
+fn pl_valid_id(id: string) -> bool {
+  const value = pl_text(id)
+  return value != "" && regex_match(r"^[A-Za-z0-9_.\-]+$", value) != nil
+}
+
+fn pl_invalid_id_error(id: string) -> string {
+  return "Prompt librarian fragment id contains unsupported characters: '${pl_text(id)}'."
+}
+
+fn pl_not_found_error(id: string) -> string {
+  return "Pending proposal '${pl_text(id)}' not found."
+}
+
+fn pl_public_tags(tags: any) -> list {
+  return (tags ?? []).map({ tag -> pl_text(tag) }).filter({ tag -> tag != "" }).to_list()
+}
+
+fn pl_token_budget(body: string, raw_budget: any) -> int {
+  const budget = to_int(raw_budget ?? 0)
+  if budget > 0 {
+    return budget
+  }
+  return max(1, to_int(len(body) / 4))
+}
+
+fn pl_fragment_internal(value: any) {
+  const id = pl_text(value?.id)
+  const body = to_string(value?.body ?? "")
+  if id == "" || body == "" {
+    return nil
+  }
+  let fragment: dict = {
+    id: id,
+    title: pl_text(value?.title) == "" ? id : pl_text(value?.title),
+    body: body,
+    tags: pl_public_tags(value?.tags),
+    tokenBudget: pl_token_budget(body, value?.tokenBudget ?? value?.token_budget),
+    provenance: pl_text(value?.provenance) == "" ? "manual" : pl_text(value?.provenance),
+    status: pl_text(value?.status) == "" ? "accepted" : pl_text(value?.status),
+  }
+  const tenant_id = value?.tenantID ?? value?.tenant_id
+  if tenant_id != nil {
+    fragment = fragment + {tenantID: pl_text(tenant_id)}
+  }
+  const members = pl_public_tags(value?.members)
+  if len(members) > 0 {
+    fragment = fragment + {members: members}
+  }
+  if value?.support != nil {
+    fragment = fragment + {support: to_int(value?.support)}
+  }
+  if value?.tokensSaved != nil || value?.tokens_saved != nil {
+    fragment = fragment + {tokensSaved: to_int(value?.tokensSaved ?? value?.tokens_saved)}
+  }
+  if value?.monthlySavingsUSD != nil || value?.monthly_savings_usd != nil {
+    fragment = fragment
+      + {monthlySavingsUSD: to_float(value?.monthlySavingsUSD ?? value?.monthly_savings_usd)}
+  }
+  if value?.score != nil {
+    fragment = fragment + {score: to_float(value?.score)}
+  }
+  return fragment
+}
+
+fn pl_fragment_public(fragment: any) -> dict {
+  let out: dict = {
+    id: pl_text(fragment?.id),
+    title: pl_text(fragment?.title),
+    body: to_string(fragment?.body ?? ""),
+    tags: pl_public_tags(fragment?.tags),
+    token_budget: to_int(fragment?.tokenBudget ?? fragment?.token_budget ?? 0),
+    provenance: pl_text(fragment?.provenance),
+    status: pl_text(fragment?.status),
+  }
+  if fragment?.tenantID != nil || fragment?.tenant_id != nil {
+    out = out + {tenant_id: pl_text(fragment?.tenantID ?? fragment?.tenant_id)}
+  }
+  const members = pl_public_tags(fragment?.members)
+  if len(members) > 0 {
+    out = out + {members: members}
+  }
+  if fragment?.support != nil {
+    out = out + {support: to_int(fragment?.support)}
+  }
+  if fragment?.tokensSaved != nil || fragment?.tokens_saved != nil {
+    out = out + {tokens_saved: to_int(fragment?.tokensSaved ?? fragment?.tokens_saved)}
+  }
+  if fragment?.monthlySavingsUSD != nil || fragment?.monthly_savings_usd != nil {
+    out = out
+      + {
+        monthly_savings_usd: to_float(fragment?.monthlySavingsUSD ?? fragment?.monthly_savings_usd),
+      }
+  }
+  if fragment?.score != nil {
+    out = out + {score: to_float(fragment?.score)}
+  }
+  return out
+}
+
+fn pl_append(harness: Harness, workspace_root: string, kind: string, payload: any) -> dict {
+  return agent_context_append(
+    pick(harness, ["agent", "obs"]),
+    pl_session_id(kind),
+    payload,
+    {
+      root: workspace_root,
+      tenant_id: prompt_librarian_tenant_id(harness, workspace_root),
+      kind_type: "LibrarianEntry",
+      tags: ["agent_context", "prompt_librarian", kind],
+    },
+  )
+}
+
+/**
+ * The error message from a failed store write, or `""` when the write landed.
+ *
+ * `agent_context_append` degrades an unusable store instead of throwing, so a
+ * mutation entry point must ask before reporting success — otherwise a
+ * schema-incompatible or unwritable store would answer "saved" to a caller
+ * whose record was never stored.
+ */
+fn pl_save_error(saved: dict) -> string {
+  if saved?.ok == false {
+    return pl_text(saved?.error)
+  }
+  return ""
+}
+
+fn pl_save_library(harness: Harness, workspace_root: string, fragments: list) -> dict {
+  return pl_append(harness, workspace_root, "library", {operation: "replace", records: fragments})
+}
+
+fn pl_pending_value(
+  harness: Harness,
+  workspace_root: string,
+  now: string = harness.clock.date_iso(),
+) -> dict {
+  const fallback = {generatedAt: now, proposals: []}
+  return agent_context_project_value(
+    pick(harness, ["agent", "obs"]),
+    pl_session_id("pending"),
+    fallback,
+    {root: workspace_root},
+  )
+}
+
+fn pl_save_pending(
+  harness: Harness,
+  workspace_root: string,
+  proposals: list,
+  generated_at: string,
+) -> dict {
+  return pl_append(
+    harness,
+    workspace_root,
+    "pending",
+    {operation: "replace", value: {generatedAt: generated_at, proposals: proposals}},
+  )
+}
+
+pub fn prompt_librarian_library(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+) -> list {
+  const root = pl_text(workspace_root)
+  if root == "" {
+    return []
+  }
+  return pl_sort_fragments(
+    agent_context_project(pick(harness, ["agent", "obs"]), pl_session_id("library"), {root: root}),
+  )
+}
+
+pub fn prompt_librarian_tenant_id(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+) -> string {
+  const root = pl_text(workspace_root)
+  if root == "" {
+    return ""
+  }
+  return "burin-" + substring(sha256(root), 0, 12)
+}
+
+pub fn prompt_librarian_library_path(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+) -> string {
+  const root = pl_text(workspace_root)
+  if root == "" {
+    return ""
+  }
+  // The session store is SQLite-backed; the per-stream `.jsonl` path is a
+  // logical identifier, not a materialized file. Existence is whether the
+  // projection still holds an accepted fragment, not whether a file is present.
+  if len(prompt_librarian_library(harness, root)) == 0 {
+    return ""
+  }
+  return pl_log_path(pick(harness, ["agent", "obs"]), root, "library")
+}
+
+pub fn prompt_librarian_harvested_conversations(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+) -> list {
+  const root = pl_text(workspace_root)
+  if root == "" {
+    return []
+  }
+  return pl_sort_harvested(
+    agent_context_project(
+      pick(harness, ["agent", "obs"]),
+      pl_session_id("harvested"),
+      {root: root},
+    ),
+  )
+    .map(
+      { record ->
+        {
+          id: pl_text(record?.id),
+          tenant_id: pl_text(record?.tenantID ?? record?.tenant_id),
+          text: to_string(record?.text ?? ""),
+          captured_at: pl_date(record?.capturedAt ?? record?.captured_at),
+        }
+      },
+    )
+    .to_list()
+}
+
+pub fn prompt_librarian_state(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+) -> dict {
+  const root = pl_text(workspace_root)
+  const fallback = {utility: {}, optedOut: [], sessionFragments: {}}
+  if root == "" {
+    return fallback
+  }
+  return agent_context_project_value(
+    pick(harness, ["agent", "obs"]),
+    pl_session_id("state"),
+    fallback,
+    {root: root},
+  )
+}
+
+fn pl_state_opted_out(state: dict) -> list {
+  return state?.optedOut ?? state?.opted_out ?? []
+}
+
+fn pl_state_session_fragments(state: dict) -> dict {
+  return state?.sessionFragments ?? state?.session_fragments ?? {}
+}
+
+fn pl_state_utility(state: dict) -> dict {
+  return state?.utility ?? {}
+}
+
+fn pl_state_with_parts(
+  state: dict,
+  utility: dict,
+  session_fragments: dict,
+  opted_out: list,
+) -> dict {
+  return {utility: utility, optedOut: opted_out, sessionFragments: session_fragments}
+}
+
+fn pl_find_fragment(fragments: list, id: string) {
+  const target = pl_text(id)
+  if target == "" {
+    return nil
+  }
+  for fragment in fragments ?? [] {
+    if pl_text(fragment?.id) == target {
+      return fragment
+    }
+  }
+  return nil
+}
+
+fn pl_find_fragment_index(fragments: list, id: string) -> int {
+  const target = pl_text(id)
+  let index = 0
+  while index < len(fragments ?? []) {
+    if pl_text(fragments[index]?.id) == target {
+      return index
+    }
+    index = index + 1
+  }
+  return -1
+}
+
+fn pl_accepted_fragments(fragments: list, opted_out: list) -> list {
+  return (fragments ?? []).filter(
+    { fragment ->
+      pl_text(fragment?.status) == "accepted" && !opted_out.contains(pl_text(fragment?.id))
+    },
+  )
+    .to_list()
+}
+
+fn pl_record_injection_state(
+  state: dict,
+  fragment_id: string,
+  session_id: string,
+  now: string,
+) -> dict {
+  const id = pl_text(fragment_id)
+  let session_fragments = pl_state_session_fragments(state)
+  if pl_text(session_id) != "" {
+    session_fragments = session_fragments + {[session_id]: id}
+  }
+  let utility = pl_state_utility(state)
+  const existing = utility[id] ?? {}
+  const score = min(1.0, to_float(existing?.score ?? 1.0) + 0.1)
+  utility = utility
+    + {
+      [id]: {
+        injectionCount: to_int(existing?.injectionCount ?? existing?.injection_count ?? 0) + 1,
+        overrideCount: to_int(existing?.overrideCount ?? existing?.override_count ?? 0),
+        lastInjectedAt: now,
+        score: score,
+      },
+    }
+  return pl_state_with_parts(state, utility, session_fragments, pl_state_opted_out(state))
+}
+
+fn pl_save_state(harness: Harness, workspace_root: string, state: dict) -> dict {
+  return pl_append(harness, workspace_root, "state", {operation: "replace", value: state})
+}
+
+fn pl_resolve_fragment(
+  harness: Harness,
+  workspace_root: string,
+  session_id: string,
+  message: string,
+  top_n: int = 1,
+) -> dict {
+  const fragments = prompt_librarian_library(harness, workspace_root)
+  if len(fragments) == 0 {
+    return {}
+  }
+  const state = prompt_librarian_state(harness, workspace_root)
+  const opted_out = pl_state_opted_out(state)
+  const cached_id = pl_text(pl_state_session_fragments(state)[session_id])
+  if cached_id != "" && !opted_out.contains(cached_id) {
+    const cached = pl_find_fragment(fragments, cached_id)
+    if cached != nil {
+      return {fragment: cached, state: state}
+    }
+  }
+  const library = prompt_library(pl_accepted_fragments(fragments, opted_out))
+  const ranked = prompt_library_suggest(library, {query: message, limit: top_n})
+  if len(ranked) == 0 {
+    return {}
+  }
+  return {fragment: ranked[0], state: state}
+}
+
+fn pl_header_count(fragment: any) -> int {
+  if fragment?.support != nil {
+    return to_int(fragment?.support ?? 1)
+  }
+  if fragment?.members != nil {
+    return len(fragment?.members ?? [])
+  }
+  return 1
+}
+
+fn pl_render_block(fragment: any) -> string {
+  const header =
+    "📚 Injected from ${to_string(pl_header_count(fragment))} related past conversations"
+  return join(
+    [
+      "<prompt_librarian fragment_id=\"${pl_text(fragment?.id)}\" provenance=\"${pl_text(fragment?.provenance)}\">",
+      "<provenance_chip>${header}</provenance_chip>",
+      to_string(fragment?.body ?? ""),
+      "</prompt_librarian>",
+    ],
+    "\n",
+  )
+}
+
+pub fn prompt_librarian_replace_pending(
+  harness: Harness,
+  proposals: list,
+  workspace_root: string = host_project_root(harness),
+  now: string = harness.clock.date_iso(),
+) -> dict {
+  const root = pl_text(workspace_root)
+  if root == "" {
+    return {replaced: 0, is_error: true, error: "workspace_root is required"}
+  }
+  const fragments = (proposals ?? []).map({ proposal -> pl_fragment_internal(proposal) }).filter(
+    { fragment -> fragment != nil },
+  )
+    .to_list()
+  const saved = pl_save_error(pl_save_pending(harness, root, fragments, now))
+  if saved != "" {
+    return {replaced: 0, is_error: true, error: saved}
+  }
+  return {replaced: len(fragments)}
+}
+
+pub fn prompt_librarian_list_pending(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+  now: string = harness.clock.date_iso(),
+) -> dict {
+  const root = pl_text(workspace_root)
+  if root == "" {
+    return {proposals: []}
+  }
+  const pending = pl_pending_value(harness, root, now)
+  return {
+    generated_at: pl_date(pending?.generatedAt ?? pending?.generated_at),
+    proposals: (pending?.proposals ?? []).map({ fragment -> pl_fragment_public(fragment) })
+      .to_list(),
+  }
+}
+
+pub fn prompt_librarian_accept(
+  harness: Harness,
+  id: string,
+  workspace_root: string = host_project_root(harness),
+) -> dict {
+  const root = pl_text(workspace_root)
+  const fragment_id = pl_text(id)
+  if root == "" {
+    return {accepted: false, is_error: true, error: "workspace_root is required"}
+  }
+  if !pl_valid_id(fragment_id) {
+    return {accepted: false, is_error: true, error: pl_invalid_id_error(fragment_id)}
+  }
+  const pending = pl_pending_value(harness, root)
+  const proposals = pending?.proposals ?? []
+  const index = pl_find_fragment_index(proposals, fragment_id)
+  if index < 0 {
+    return {accepted: false, is_error: true, error: pl_not_found_error(fragment_id)}
+  }
+  let fragment = (proposals[index] ?? {}) + {status: "accepted"}
+  let remaining: list = []
+  let i = 0
+  while i < len(proposals) {
+    if i != index {
+      remaining = remaining + [proposals[i]]
+    }
+    i = i + 1
+  }
+  const pending_saved = pl_save_error(
+    pl_save_pending(
+      harness,
+      root,
+      remaining,
+      pl_date(pending?.generatedAt ?? pending?.generated_at),
+    ),
+  )
+  if pending_saved != "" {
+    return {accepted: false, is_error: true, error: pending_saved}
+  }
+  const library = prompt_librarian_library(harness, root).filter(
+    { existing -> pl_text(existing?.id) != fragment_id },
+  )
+    .to_list()
+  const library_saved = pl_save_error(pl_save_library(harness, root, library + [fragment]))
+  if library_saved != "" {
+    return {accepted: false, is_error: true, error: library_saved}
+  }
+  return {accepted: true, fragment: pl_fragment_public(fragment)}
+}
+
+pub fn prompt_librarian_reject(
+  harness: Harness,
+  id: string,
+  workspace_root: string = host_project_root(harness),
+) -> dict {
+  const root = pl_text(workspace_root)
+  const fragment_id = pl_text(id)
+  if root == "" {
+    return {rejected: false, is_error: true, error: "workspace_root is required"}
+  }
+  if !pl_valid_id(fragment_id) {
+    return {rejected: false, is_error: true, error: pl_invalid_id_error(fragment_id)}
+  }
+  const pending = pl_pending_value(harness, root)
+  const proposals = pending?.proposals ?? []
+  if pl_find_fragment_index(proposals, fragment_id) < 0 {
+    return {rejected: false, is_error: true, error: pl_not_found_error(fragment_id)}
+  }
+  const remaining = proposals.filter({ proposal -> pl_text(proposal?.id) != fragment_id }).to_list()
+  const saved = pl_save_error(
+    pl_save_pending(
+      harness,
+      root,
+      remaining,
+      pl_date(pending?.generatedAt ?? pending?.generated_at),
+    ),
+  )
+  if saved != "" {
+    return {rejected: false, is_error: true, error: saved}
+  }
+  return {rejected: true}
+}
+
+pub fn prompt_librarian_set_opted_out(
+  harness: Harness,
+  id: string,
+  opted_out: bool,
+  workspace_root: string = host_project_root(harness),
+) -> dict {
+  const root = pl_text(workspace_root)
+  const fragment_id = pl_text(id)
+  if root == "" {
+    return {is_error: true, error: "workspace_root is required"}
+  }
+  if !pl_valid_id(fragment_id) {
+    return {is_error: true, error: pl_invalid_id_error(fragment_id)}
+  }
+  const state = prompt_librarian_state(harness, root)
+  let opted = pl_state_opted_out(state)
+  if opted_out {
+    if !opted.contains(fragment_id) {
+      opted = opted + [fragment_id]
+    }
+  } else {
+    opted = opted.filter({ existing -> existing != fragment_id }).to_list()
+  }
+  const saved = pl_save_error(
+    pl_save_state(
+      harness,
+      root,
+      pl_state_with_parts(state, pl_state_utility(state), pl_state_session_fragments(state), opted),
+    ),
+  )
+  if saved != "" {
+    return {is_error: true, error: saved}
+  }
+  return {opted_out: opted_out}
+}
+
+pub fn prompt_librarian_record_override(
+  harness: Harness,
+  id: string,
+  workspace_root: string = host_project_root(harness),
+) -> dict {
+  const root = pl_text(workspace_root)
+  const fragment_id = pl_text(id)
+  if root == "" {
+    return {is_error: true, error: "workspace_root is required"}
+  }
+  if !pl_valid_id(fragment_id) {
+    return {is_error: true, error: pl_invalid_id_error(fragment_id)}
+  }
+  const state = prompt_librarian_state(harness, root)
+  const existing = pl_state_utility(state)[fragment_id] ?? {}
+  const score = to_float(existing?.score ?? 1.0) * 0.5
+  const override_count = to_int(existing?.overrideCount ?? existing?.override_count ?? 0) + 1
+  const injection_count = to_int(existing?.injectionCount ?? existing?.injection_count ?? 0)
+  let utility = pl_state_utility(state)
+  let entry = {injectionCount: injection_count, overrideCount: override_count, score: score}
+  if existing?.lastInjectedAt != nil || existing?.last_injected_at != nil {
+    entry = entry
+      + {lastInjectedAt: pl_date(existing?.lastInjectedAt ?? existing?.last_injected_at)}
+  }
+  utility = utility + {[fragment_id]: entry}
+  const saved = pl_save_error(
+    pl_save_state(
+      harness,
+      root,
+      pl_state_with_parts(
+        state,
+        utility,
+        pl_state_session_fragments(state),
+        pl_state_opted_out(state),
+      ),
+    ),
+  )
+  if saved != "" {
+    return {is_error: true, error: saved}
+  }
+  return {score: score, override_count: override_count}
+}
+
+pub fn prompt_librarian_evict_below_floor(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+  floor: float = PL_EVICTION_FLOOR,
+) -> dict {
+  const root = pl_text(workspace_root)
+  if root == "" {
+    return {evicted: [], evicted_count: 0, is_error: true, error: "workspace_root is required"}
+  }
+  const state = prompt_librarian_state(harness, root)
+  const utility = pl_state_utility(state)
+  const library = prompt_librarian_library(harness, root)
+  let evicted: list = []
+  let kept: list = []
+  for fragment in library {
+    const id = pl_text(fragment?.id)
+    const score = utility[id]?.score
+    if score != nil && to_float(score) < floor {
+      evicted = evicted + [id]
+    } else {
+      kept = kept + [fragment]
+    }
+  }
+  if len(evicted) > 0 {
+    const saved = pl_save_error(pl_save_library(harness, root, kept))
+    if saved != "" {
+      return {evicted: [], evicted_count: 0, is_error: true, error: saved}
+    }
+  }
+  return {evicted: evicted, evicted_count: len(evicted)}
+}
+
+fn pl_stats_utility(state: dict) -> dict {
+  let out: dict = {}
+  for id in keys(pl_state_utility(state)) {
+    const entry = pl_state_utility(state)[id] ?? {}
+    let public_entry: dict = {
+      injection_count: to_int(entry?.injectionCount ?? entry?.injection_count ?? 0),
+      override_count: to_int(entry?.overrideCount ?? entry?.override_count ?? 0),
+      score: to_float(entry?.score ?? 1.0),
+    }
+    if entry?.lastInjectedAt != nil || entry?.last_injected_at != nil {
+      public_entry = public_entry
+        + {last_injected_at: pl_date(entry?.lastInjectedAt ?? entry?.last_injected_at)}
+    }
+    out = out + {[id]: public_entry}
+  }
+  return out
+}
+
+pub fn prompt_librarian_stats(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+) -> dict {
+  const root = pl_text(workspace_root)
+  if root == "" {
+    return {
+      library: [],
+      harvested_count: 0,
+      transcript_cap: PL_TRANSCRIPT_CAP,
+      pending_count: 0,
+      pending_generated_at: "",
+      opted_out: [],
+      utility: {},
+      tenant_id: "",
+      library_path: "",
+    }
+  }
+  const library = prompt_librarian_library(harness, root)
+  const pending = prompt_librarian_list_pending(harness, root)
+  const state = prompt_librarian_state(harness, root)
+  return {
+    library: library.map({ fragment -> pl_fragment_public(fragment) }).to_list(),
+    harvested_count: len(prompt_librarian_harvested_conversations(harness, root)),
+    transcript_cap: PL_TRANSCRIPT_CAP,
+    pending_count: len(pending?.proposals ?? []),
+    pending_generated_at: pending?.generated_at ?? "",
+    opted_out: pl_state_opted_out(state),
+    utility: pl_stats_utility(state),
+    tenant_id: prompt_librarian_tenant_id(harness, root),
+    library_path: prompt_librarian_library_path(harness, root),
+  }
+}
+
+pub fn prompt_librarian_export_jsonl(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+) -> dict {
+  const root = pl_text(workspace_root)
+  if root == "" {
+    return {text: "", is_error: true, error: "workspace_root is required"}
+  }
+  const lines = prompt_librarian_library(harness, root).map(
+    { fragment -> json_stringify(fragment) },
+  )
+    .to_list()
+  return {text: join(lines, "\n")}
+}
+
+pub fn prompt_librarian_wipe(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+) -> dict {
+  const root = pl_text(workspace_root)
+  if root == "" {
+    return {wiped: false, is_error: true, error: "workspace_root is required"}
+  }
+  // Clear each stream through the store API. The session store is SQLite-backed,
+  // so a `clear` mutation empties the projection where deleting a per-stream
+  // `.jsonl` file no longer would.
+  for kind in ["library", "harvested", "pending", "state"] {
+    const saved = pl_save_error(
+      agent_context_append(
+        pick(harness, ["agent", "obs"]),
+        pl_session_id(kind),
+        {operation: "clear"},
+        {root: root},
+      ),
+    )
+    if saved != "" {
+      return {wiped: false, is_error: true, error: saved}
+    }
+  }
+  return {wiped: true}
+}
+
+pub fn prompt_librarian_context(
+  harness: Harness,
+  workspace_root: string = host_project_root(harness),
+  session_id: string = "",
+  message: string = "",
+) -> dict {
+  const root = pl_text(workspace_root)
+  const trimmed = pl_text(message)
+  if root == "" || trimmed == "" {
+    return {body: ""}
+  }
+  const resolved = pl_resolve_fragment(harness, root, session_id, trimmed, 1)
+  const fragment = resolved?.fragment
+  if fragment == nil {
+    return {body: ""}
+  }
+  const now = harness.clock.date_iso()
+  const next_state = pl_record_injection_state(
+    resolved?.state ?? prompt_librarian_state(harness, root),
+    fragment?.id,
+    session_id,
+    now,
+  )
+  // Deliberately unchecked: this runs on the turn path, and the injection
+  // bookkeeping is not what the caller asked for. A store that refuses the
+  // write has already logged it; the resolved fragment still renders.
+  pl_save_state(harness, root, next_state)
+  return {
+    body: pl_render_block(fragment),
+    fragment_id: pl_text(fragment?.id),
+    provenance: pl_text(fragment?.provenance),
+    members: fragment?.members ?? [],
+    support: to_int(fragment?.support ?? 0),
+    tokens_saved: to_int(fragment?.tokensSaved ?? fragment?.tokens_saved ?? 0),
+    monthly_savings_usd: to_float(
+      fragment?.monthlySavingsUSD ?? fragment?.monthly_savings_usd ?? 0,
+    ),
+  }
+}

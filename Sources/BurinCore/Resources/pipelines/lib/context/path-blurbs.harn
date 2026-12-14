@@ -1,0 +1,434 @@
+// One Burin caption per exact path, stored in Harn path metadata. Directory
+// metadata inherits parent fields; the embedded path rejects inherited records.
+import { host_read_text_best_effort, host_resolve_workspace_path } from "../host/workspace"
+
+pub const PATH_BLURB_NAMESPACE = "burin:path_blurb"
+
+pub const REPO_BLURB_VERSION = "repo-v2"
+
+pub fn path_blurb_normalize(path: string) -> string {
+  let normalized = (path ?? "").replace("\\", "/").trim()
+  while normalized.starts_with("./") {
+    normalized = normalized[2:]
+  }
+  while normalized.ends_with("/") {
+    normalized = normalized[0:len(normalized) - 1]
+  }
+  return normalized
+}
+
+fn path_blurb_raw_record(project: HarnessProject, path: string, kind: string) -> dict? {
+  const normalized = path_blurb_normalize(path)
+  const record = try {
+    project.path_metadata_get(
+      {path: normalized, namespace: PATH_BLURB_NAMESPACE, options: {kind: kind}},
+    )
+  } catch {
+    nil
+  }
+  if record?.path != normalized || record?.kind != kind {
+    return nil
+  }
+  return record
+}
+
+pub fn path_blurb_record(project: HarnessProject, path: string, kind: string) -> dict? {
+  const record = path_blurb_raw_record(project, path, kind)
+  if !(record?.blurb ?? "") {
+    return nil
+  }
+  return record
+}
+
+pub fn path_blurb_purpose(project: HarnessProject, dir: string) -> string {
+  return path_blurb_record(project, dir, "dir")?.blurb ?? ""
+}
+
+fn short_sentence(raw: string) -> string {
+  let text = regex_replace(r"\[([^\]]+)\]\([^)]+\)", "$1", raw ?? "").replace("\t", " ").trim()
+  while text.starts_with("#") || text.starts_with("*") || text.starts_with("/") {
+    text = text[1:].trim()
+  }
+  if text.starts_with("<!--") {
+    text = text[4:].trim()
+  }
+  if text.ends_with("-->") {
+    text = text[0:len(text) - 3].trim()
+  }
+  if text.starts_with("```") || text.starts_with("---") || text.starts_with("!") {
+    return ""
+  }
+  const fragments = text.split(".")
+  const candidates = if len(fragments) == 1 {
+    fragments
+  } else {
+    fragments[:len(fragments) - 1]
+  }
+  for fragment in candidates {
+    const sentence = fragment.trim()
+    if len(sentence) < 16 || len(sentence) > 180 {
+      continue
+    }
+    const lower = sentence.lower()
+    if lower.starts_with("this file ") || lower.starts_with("@param ") {
+      continue
+    }
+    let instructs = false
+    for instruction in [
+      "use ",
+      "keep ",
+      "add ",
+      "run ",
+      "put ",
+      "do ",
+      "prefer ",
+      "resolve ",
+      "route ",
+      "describe ",
+      "tie ",
+      "preserve ",
+    ] {
+      if lower.starts_with(instruction) {
+        instructs = true
+      }
+    }
+    if !instructs {
+      return sentence + "."
+    }
+  }
+  return ""
+}
+
+fn file_readable(harness: Harness, path: string) -> bool {
+  const absolute = host_resolve_workspace_path(harness, path)
+  const stat = try {
+    harness.fs.stat(absolute)
+  } catch {
+    {}
+  }
+  return (stat?.is_file ?? false) && (to_int(stat?.size) ?? 0) <= 65536
+}
+
+fn text_at(harness: Harness, path: string) -> string {
+  if !file_readable(harness, path) {
+    return ""
+  }
+  return host_read_text_best_effort(harness, path)
+}
+
+fn first_capture_group(captures: list) -> string {
+  if len(captures) == 0 {
+    return ""
+  }
+  const groups = captures[0]?.groups ?? []
+  return if len(groups) > 0 {
+    to_string(groups[0] ?? "")
+  } else {
+    ""
+  }
+}
+
+fn markdown_description(text: string, source: string) -> dict? {
+  let line_number = 0
+  let paragraph = ""
+  let paragraph_start = 0
+  let in_list = false
+  let in_code_block = false
+  for line in (text ?? "").split("\n") {
+    line_number = line_number + 1
+    const trimmed = line.trim()
+    if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+      in_code_block = !in_code_block
+      paragraph = ""
+      in_list = false
+      continue
+    }
+    if in_code_block {
+      continue
+    }
+    if !trimmed {
+      paragraph = ""
+      in_list = false
+      continue
+    }
+    if trimmed.starts_with("#") || trimmed.starts_with("---") {
+      paragraph = ""
+      in_list = false
+      continue
+    }
+    if trimmed.starts_with("-") || trimmed.starts_with("*") {
+      paragraph = trimmed[1:].trim()
+      paragraph_start = line_number
+      in_list = true
+      const list_blurb = if paragraph.contains(".") {
+        short_sentence(paragraph)
+      } else {
+        ""
+      }
+      if list_blurb {
+        return {blurb: list_blurb, source: "${source}#L${paragraph_start}", source_text: text}
+      }
+      continue
+    }
+    if trimmed.starts_with("<!--") || trimmed.starts_with("[")
+      || trimmed.starts_with("!")
+      || trimmed.starts_with("```") {
+      paragraph = ""
+      in_list = false
+      continue
+    }
+    if in_list {
+      paragraph = "${paragraph} ${trimmed}".trim()
+      const list_blurb = if paragraph.contains(".") {
+        short_sentence(paragraph)
+      } else {
+        ""
+      }
+      if list_blurb {
+        return {blurb: list_blurb, source: "${source}#L${paragraph_start}", source_text: text}
+      }
+      continue
+    }
+    if !paragraph {
+      paragraph_start = line_number
+    }
+    paragraph = "${paragraph} ${trimmed}".trim()
+    // Wait for a complete sentence rather than inventing a period at a line wrap.
+    const blurb = if paragraph.contains(".") {
+      short_sentence(paragraph)
+    } else {
+      ""
+    }
+    if blurb {
+      return {blurb: blurb, source: "${source}#L${paragraph_start}", source_text: text}
+    }
+    if line_number >= 24 {
+      break
+    }
+  }
+  return nil
+}
+
+fn comment_boilerplate(line: string) -> bool {
+  const lower = line.lower()
+  return lower.contains("copyright") || lower.contains("spdx") || lower.contains("license")
+    || lower.contains("created by")
+    || lower.contains("<reference")
+    || lower.contains(".swift")
+    || lower.contains(".harn")
+    || lower.contains(".rs")
+    || lower.contains(".ts")
+}
+
+fn comment_description(text: string, source: string) -> dict? {
+  let line_number = 0
+  let paragraph = ""
+  let paragraph_start = 0
+  for line in (text ?? "").split("\n") {
+    line_number = line_number + 1
+    if line_number > 32 {
+      break
+    }
+    const trimmed = line.trim()
+    if !trimmed || trimmed == "//" || trimmed == "/*" || trimmed == "/**"
+      || trimmed == "*/"
+      || trimmed == "#" {
+      paragraph = ""
+      continue
+    }
+    if !(trimmed.starts_with("//") || trimmed.starts_with("#") || trimmed.starts_with("*")) {
+      break
+    }
+    if comment_boilerplate(trimmed) {
+      paragraph = ""
+      continue
+    }
+    let fragment = trimmed
+    while fragment.starts_with("#") || fragment.starts_with("*") || fragment.starts_with("/") {
+      fragment = fragment[1:].trim()
+    }
+    if !paragraph {
+      paragraph_start = line_number
+    }
+    paragraph = "${paragraph} ${fragment}".trim()
+    // A wrapped source comment is one sentence, not a caption cut off at
+    // the visual line width of the file.
+    const blurb = if regex_match(r"\.(?:\s|$)", paragraph) != nil {
+      short_sentence(paragraph)
+    } else {
+      ""
+    }
+    if blurb {
+      return {blurb: blurb, source: "${source}#L${paragraph_start}", source_text: text}
+    }
+  }
+  return nil
+}
+
+fn manifest_description(harness: Harness, path: string) -> dict? {
+  const body = text_at(harness, path)
+  if !body {
+    return nil
+  }
+  if path.ends_with("package.json") {
+    const parsed = try {
+      json_parse(body)
+    } catch {
+      nil
+    }
+    const blurb = short_sentence(to_string(parsed?.description ?? ""))
+    if blurb {
+      return {blurb: blurb, source: "${path}:description", source_text: body}
+    }
+  } else {
+    const captures = regex_captures("(?m)^\\s*description\\s*[=:]\\s*\"([^\"]+)\"", body)
+    const blurb = short_sentence(first_capture_group(captures))
+    if blurb {
+      return {blurb: blurb, source: "${path}:description", source_text: body}
+    }
+  }
+  return nil
+}
+
+fn source_for_file(harness: Harness, path: string) -> dict? {
+  const lower = path.lower()
+  if lower.ends_with("/package.json") || path == "package.json"
+    || lower.ends_with("/cargo.toml")
+    || path == "Cargo.toml"
+    || lower.ends_with("/package.swift")
+    || path == "Package.swift" {
+    const manifest = manifest_description(harness, path)
+    if manifest {
+      return manifest
+    }
+  }
+  const body = text_at(harness, path)
+  if !body {
+    return nil
+  }
+  if lower.ends_with(".md") || lower.ends_with(".markdown") {
+    return markdown_description(body, path)
+  }
+  if lower.ends_with(".yml") || lower.ends_with(".yaml") {
+    const captures = regex_captures(r"(?m)^name:\s*([^\n]+)", body)
+    const blurb = short_sentence(first_capture_group(captures))
+    if blurb {
+      return {blurb: blurb, source: "${path}:name", source_text: body}
+    }
+  }
+  return comment_description(body, path)
+}
+
+fn source_for_directory(harness: Harness, path: string) -> dict? {
+  if path == "docs" {
+    return {
+      blurb: "Guides, references, and design notes for this project.",
+      source: "convention:docs",
+      source_text: path,
+    }
+  }
+  if path == ".github/workflows" {
+    return {
+      blurb: "Automation that builds, checks, and releases this repository.",
+      source: "convention:.github/workflows",
+      source_text: path,
+    }
+  }
+  for name in ["README.md", "README", "AGENTS.md"] {
+    const source = if path == "." {
+      name
+    } else {
+      "${path}/${name}"
+    }
+    const body = text_at(harness, source)
+    const description = markdown_description(body, source)
+    if description {
+      return description
+    }
+  }
+  const owners = if path == "." {
+    "CODEOWNERS"
+  } else {
+    "${path}/CODEOWNERS"
+  }
+  const owner_description = comment_description(text_at(harness, owners), owners)
+  if owner_description {
+    return owner_description
+  }
+  for name in ["package.json", "Cargo.toml", "Package.swift"] {
+    const source = if path == "." {
+      name
+    } else {
+      "${path}/${name}"
+    }
+    const description = manifest_description(harness, source)
+    if description {
+      return description
+    }
+  }
+  // A source-file header describes that exact file, not its containing folder.
+  return nil
+}
+
+pub fn repo_path_blurb(harness: Harness, path: string, kind: string) -> dict? {
+  const normalized = path_blurb_normalize(path)
+  const source = if kind == "dir" {
+    source_for_directory(harness, normalized)
+  } else {
+    source_for_file(harness, normalized)
+  }
+  if !source {
+    return nil
+  }
+  return {
+    path: normalized,
+    kind: kind,
+    blurb: source?.blurb,
+    provenance: "repo",
+    source: source?.source,
+    content_hash: sha256(source?.source_text ?? ""),
+    prompt_version: REPO_BLURB_VERSION,
+    generated_at: harness.clock.date_iso(),
+  }
+}
+
+/** One writer for repository-authored captions, shared by Files and enrichment. */
+pub fn refresh_repo_path_blurb(harness: Harness, path: string, kind: string) -> dict? {
+  const record = repo_path_blurb(harness, path, kind)
+  if !record {
+    const previous = path_blurb_raw_record(harness.project, path, kind)
+    if previous?.provenance == "repo" && (previous?.blurb ?? "") {
+      // An empty exact-path record masks the obsolete caption without
+      // exposing an inherited parent caption as this item's description.
+      harness.project.path_metadata_set(
+        {
+          path: path,
+          namespace: PATH_BLURB_NAMESPACE,
+          data: {
+            path: path_blurb_normalize(path),
+            kind: kind,
+            blurb: "",
+            provenance: "repo",
+            source: "",
+            content_hash: "",
+            prompt_version: REPO_BLURB_VERSION,
+            generated_at: harness.clock.date_iso(),
+          },
+          options: {kind: kind},
+        },
+      )
+    }
+    return nil
+  }
+  const previous = path_blurb_record(harness.project, path, kind)
+  if previous?.provenance == "repo" && previous?.content_hash == record?.content_hash
+    && previous?.blurb == record?.blurb
+    && previous?.source == record?.source
+    && previous?.prompt_version == record?.prompt_version {
+    return previous
+  }
+  harness.project.path_metadata_set(
+    {path: path, namespace: PATH_BLURB_NAMESPACE, data: record, options: {kind: kind}},
+  )
+  return record
+}

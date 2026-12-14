@@ -1,0 +1,1 @@
+replace_symbol needs the AST host, which is unavailable on this surface. Use edit({ action: "exact_patch", path: "{{ path }}", old_string: <current text of {{ symbol_name }}>, new_string: <new text> }) — read the file first to copy old_string verbatim — or edit({ action: "replace_range", ... }) over the symbol's line span.

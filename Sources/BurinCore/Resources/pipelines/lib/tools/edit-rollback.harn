@@ -1,0 +1,105 @@
+import { host_codeindex_reindex_file } from "../host/codeindex"
+import {
+  host_delete_file,
+  host_fs_cache_invalidate,
+  host_read_text_state,
+  host_write_file,
+} from "../host/workspace"
+import { edit_digest, edit_file_digest } from "./edit-digest"
+
+pub fn rollback_rejected_edit(
+  harness: Harness,
+  path: string,
+  existed_before: bool,
+  original_text: string,
+) -> dict {
+  const before_state = host_read_text_state(harness, path)
+  const before_exists = before_state.exists
+  const before_content = before_state.content
+  const before_digest = if before_exists {
+    edit_digest(before_content)
+  } else {
+    nil
+  }
+  const original_digest = if existed_before {
+    edit_digest(original_text)
+  } else {
+    nil
+  }
+  const mutated = if existed_before {
+    !before_exists || before_content != original_text
+  } else {
+    before_exists
+  }
+  if !mutated {
+    return {
+      mutated: false,
+      rollback: "completed",
+      before_sha256: before_digest,
+      original_sha256: original_digest,
+      restored_sha256: before_digest,
+      after_sha256: before_digest,
+      rollback_error: nil,
+    }
+  }
+  if existed_before {
+    const restore_result = host_write_file(harness, path, original_text, true)
+    const restored = restore_result.success ?? false
+    if restored {
+      // Read caches and indexed outlines must describe the restored bytes together.
+      host_fs_cache_invalidate(path)
+      host_codeindex_reindex_file(harness.code_index, path)
+    }
+    const after_digest = edit_file_digest(harness, path)
+    return {
+      mutated: mutated,
+      rollback: if restored {
+        "completed"
+      } else {
+        "failed"
+      },
+      before_sha256: before_digest,
+      original_sha256: original_digest,
+      restored_sha256: after_digest,
+      after_sha256: after_digest,
+      rollback_error: if restored {
+        nil
+      } else {
+        to_string(restore_result.message ?? "restore write failed")
+      },
+    }
+  }
+  // A stale missing-file precondition must never authorize deleting an existing file.
+  if host_read_text_state(harness, path).exists {
+    const after_digest = edit_file_digest(harness, path)
+    return {
+      mutated: mutated,
+      rollback: "not_attempted",
+      before_sha256: before_digest,
+      original_sha256: original_digest,
+      restored_sha256: after_digest,
+      after_sha256: after_digest,
+      note: "stale_missing_precondition_file_exists",
+    }
+  }
+  const delete_result = host_delete_file(harness, path)
+  const deleted = delete_result.success ?? false
+  const after_digest = edit_file_digest(harness, path)
+  return {
+    mutated: mutated,
+    rollback: if deleted {
+      "completed"
+    } else {
+      "failed"
+    },
+    before_sha256: before_digest,
+    original_sha256: original_digest,
+    restored_sha256: after_digest,
+    after_sha256: after_digest,
+    rollback_error: if deleted {
+      nil
+    } else {
+      to_string(delete_result.message ?? "delete rollback failed")
+    },
+  }
+}

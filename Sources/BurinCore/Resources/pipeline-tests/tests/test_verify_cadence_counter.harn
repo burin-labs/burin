@@ -1,0 +1,335 @@
+// tests/test_verify_cadence_counter.harn
+//
+// #6890, counter half. Five js-test trials at xhigh each made 52-61 applied
+// edits against 0-3 verifier runs; t3 — the only failure — made 61 edits and
+// never ran the verifier once, and was cut at the wall with the grading
+// verifier reporting one wrong assertion out of seven.
+//
+// Nothing in the harness could have said so. The only `edits_since_verify` in
+// the tree was derived inside a flag-gated HUD recorder (since retired), which
+// returned early unless its flag was armed, so on the default
+// path the number was never computed. These pin that the counter is now LIVE
+// with no flag armed anywhere in this file.
+//
+// The counter is the signal owner; the bounded gate below is its default policy
+// projection onto edit feedback and typed liveness receipts.
+import { agent_capture_events } from "std/agent/events"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  fresh_tool_outcome_test_session,
+  reset_tool_outcome_state,
+  tool_outcome_event_router,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+import { verify_cadence_of } from "../../pipelines/lib/runtime/workflow/verify-cadence"
+import { verify_cadence_record_edit } from "../../pipelines/lib/runtime/workflow/verify-cadence"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+
+fn cadence_gate_receipts(events: list) -> list {
+  let receipts: list = []
+  for event in events {
+    for candidate in [
+      event,
+      event?.checkpoint,
+      event?.payload,
+      event?.typed_checkpoint,
+      event?.payload?.typed_checkpoint,
+      event?.event?.typed_checkpoint,
+      event?.event?.payload?.typed_checkpoint,
+      event?.event?.payload?.event?.typed_checkpoint,
+    ] {
+      if candidate?.schema == "burin.verify_cadence_gate.v1"
+        && candidate?.receipt_kind
+          == "verify_cadence_gate_due" {
+        receipts = receipts + [candidate]
+      }
+    }
+  }
+  return receipts
+}
+
+fn emit_turn(
+  harness: Harness,
+  session_id: string,
+  call_id: string,
+  tool_name: string,
+  kind: string,
+  raw_input: dict,
+  status: string,
+  raw_output: dict,
+  error: string? = nil,
+) -> nil {
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {
+      type: "tool_call",
+      tool_call_id: call_id,
+      tool_name: tool_name,
+      kind: kind,
+      raw_input: raw_input,
+    },
+  )
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {
+      type: "tool_call_update",
+      tool_call_id: call_id,
+      tool_name: tool_name,
+      status: status,
+      raw_output: raw_output,
+      error: error,
+    },
+  )
+  return nil
+}
+
+fn emit_applied_edit(harness: Harness, session_id: string, n: int) -> nil {
+  return emit_turn(
+    harness,
+    session_id,
+    "edit_${to_string(n)}",
+    "edit",
+    "edit",
+    {path: "src/cron.js", action: "replace"},
+    "completed",
+    {text: "Replaced range in src/cron.js"},
+  )
+}
+
+fn emit_verify(harness: Harness, session_id: string, n: int) -> nil {
+  return emit_turn(
+    harness,
+    session_id,
+    "verify_${to_string(n)}",
+    "verify",
+    "execute",
+    {command: "npm test"},
+    "completed",
+    {text: "Tests: 7 passed"},
+  )
+}
+
+fn emit_run(harness: Harness, session_id: string, n: int) -> nil {
+  return emit_turn(
+    harness,
+    session_id,
+    "run_${to_string(n)}",
+    "run",
+    "execute",
+    {command: "node -e 'console.log(1)'"},
+    "completed",
+    {text: "1"},
+  )
+}
+
+pipeline test_applied_edits_accumulate_unverified_debt(harness: Harness) {
+  const sid = "cadence_debt"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  for n in [1, 2, 3, 4, 5] {
+    emit_applied_edit(harness, sid, n)
+  }
+  const cadence = verify_cadence_of(harness.runtime, sid)
+  assert(cadence.editsTotal == 5, "five applied edits must be counted; got ${to_string(cadence)}")
+  assert(cadence.editsSinceVerify == 5, "none of them were verified; got ${to_string(cadence)}")
+  assert(cadence.verifyRuns == 0, "no verifier ran; got ${to_string(cadence)}")
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}
+
+pipeline test_a_verify_clears_the_edit_debt(harness: Harness) {
+  const sid = "cadence_verify_reset"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  for n in [1, 2, 3] {
+    emit_applied_edit(harness, sid, n)
+  }
+  emit_verify(harness, sid, 1)
+  for n in [4, 5] {
+    emit_applied_edit(harness, sid, n)
+  }
+  const cadence = verify_cadence_of(harness.runtime, sid)
+  assert(
+    cadence.editsSinceVerify == 2,
+    "the debt must restart at the verify, not accumulate; got ${to_string(cadence)}",
+  )
+  assert(cadence.verifyRuns == 1, "the verifier ran once; got ${to_string(cadence)}")
+  assert(cadence.editsTotal == 5, "the session total keeps counting; got ${to_string(cadence)}")
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}
+
+pipeline test_a_bare_run_is_a_check_but_not_a_verification(harness: Harness) {
+  // The discriminator the js-test trials needed. t3 probed with `run` at 16
+  // seconds and never verified; one merged counter would have called that
+  // "checked" and hidden the gap.
+  const sid = "cadence_run_vs_verify"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  for n in [1, 2, 3] {
+    emit_applied_edit(harness, sid, n)
+  }
+  emit_run(harness, sid, 1)
+  for n in [4, 5] {
+    emit_applied_edit(harness, sid, n)
+  }
+  const cadence = verify_cadence_of(harness.runtime, sid)
+  assert(
+    cadence.editsSinceCheck == 2,
+    "a bare run is a look at reality and clears the check debt; got ${to_string(cadence)}",
+  )
+  assert(
+    cadence.editsSinceVerify == 5,
+    "a bare run is NOT a verification and must not clear the verify debt; got ${to_string(cadence)}",
+  )
+  assert(cadence.verifyRuns == 0, "no verifier ran; got ${to_string(cadence)}")
+  assert(cadence.checkRuns == 1, "one check ran; got ${to_string(cadence)}")
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}
+
+pipeline test_a_rejected_edit_is_not_an_applied_edit(harness: Harness) {
+  const sid = "cadence_rejected_edit"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  emit_turn(
+    harness,
+    sid,
+    "edit_1",
+    "edit",
+    "edit",
+    {path: "src/cron.js", action: "replace"},
+    "failed",
+    {text: "The call was rejected before execution."},
+    "invalid_arguments",
+  )
+  const cadence = verify_cadence_of(harness.runtime, sid)
+  assert(
+    cadence.editsTotal == 0,
+    "an edit the tool refused never reached the workspace; got ${to_string(cadence)}",
+  )
+  assert(cadence.editsSinceVerify == 0, "and so owes no verification; got ${to_string(cadence)}")
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}
+
+pipeline test_the_js_test_t3_shape_is_now_a_readable_number(harness: Harness) {
+  // 61 applied edits, zero verifier runs, no flag armed anywhere in this file.
+  // Before this counter existed the default path produced no such number.
+  const sid = "cadence_t3_shape"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  let n = 1
+  while n <= 61 {
+    emit_applied_edit(harness, sid, n)
+    n = n + 1
+  }
+  const cadence = verify_cadence_of(harness.runtime, sid)
+  assert(
+    cadence.editsSinceVerify == 61 && cadence.verifyRuns == 0 && cadence.checkRuns == 0,
+    "sixty-one unverified edits must be legible as sixty-one; got ${to_string(cadence)}",
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}
+
+pipeline test_resetting_the_detector_clears_the_cadence_counters(harness: Harness) {
+  const sid = "cadence_reset"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  for n in [1, 2, 3] {
+    emit_applied_edit(harness, sid, n)
+  }
+  emit_verify(harness, sid, 1)
+  reset_tool_outcome_state(harness.runtime, sid)
+  const cadence = verify_cadence_of(harness.runtime, sid)
+  assert(
+    cadence.editsTotal == 0 && cadence.editsSinceVerify == 0 && cadence.editsSinceCheck == 0
+      && cadence.verifyRuns
+        == 0
+      && cadence.checkRuns == 0,
+    "a reset session must not inherit the previous one's cadence debt; got ${to_string(cadence)}",
+  )
+}
+
+pipeline test_third_applied_edit_result_delivers_a_verify_checkpoint(harness: Harness) {
+  const sid = "cadence_tool_feedback"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  verify_cadence_record_edit(harness.runtime, sid)
+  verify_cadence_record_edit(harness.runtime, sid)
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "answer.txt")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {session_id: sid, verify_command: "npm test -- --runInBand"},
+            repeat: true,
+          },
+        ],
+        { _ ->
+          const result = agent_edit(harness, {action: "create", path: path, content: "answer\n"})
+          assert(
+            result.contains("## Verification checkpoint due"),
+            "the third applied edit must deliver the cadence gate in the edit result; got ${result}",
+          )
+          assert(
+            result.contains("3 edits have been applied") && result.contains("verify({})")
+              && result.contains("Further edits remain available"),
+            "the gate must name its measured debt and authoritative next action; got ${result}",
+          )
+        },
+      )
+    },
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}
+
+pipeline test_cadence_gate_emits_one_typed_receipt_per_verify_epoch(harness: Harness) {
+  const sid = "cadence_gate_receipt"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, verify_command: "npm test -- --runInBand"},
+        repeat: true,
+      },
+    ],
+    { _ ->
+      const first_capture = agent_capture_events(
+        harness.agent,
+        sid,
+        fn() {
+          emit_applied_edit(harness, sid, 1)
+          emit_applied_edit(harness, sid, 2)
+          emit_applied_edit(harness, sid, 3)
+          emit_applied_edit(harness, sid, 4)
+        },
+      )
+      const first_receipts = cadence_gate_receipts(first_capture?.events ?? [])
+      assert(
+        len(first_receipts) == 1,
+        "one verification epoch must emit one compact liveness receipt; events=${json_stringify(first_capture?.events ?? [])}",
+      )
+      const first = first_receipts[0]
+      assert(
+        first?.schema == "burin.verify_cadence_gate.v1"
+          && first?.edits_since_verify == 3
+          && first?.reminder_after_edits == 3,
+        "the receipt must carry the exact firing state; got ${json_stringify(first)}",
+      )
+      const second_capture = agent_capture_events(
+        harness.agent,
+        sid,
+        fn() {
+          emit_verify(harness, sid, 1)
+          emit_applied_edit(harness, sid, 5)
+          emit_applied_edit(harness, sid, 6)
+          emit_applied_edit(harness, sid, 7)
+        },
+      )
+      assert(
+        len(cadence_gate_receipts(second_capture?.events ?? [])) == 1,
+        "a successful verifier run must open a fresh cadence epoch; events=${json_stringify(second_capture?.events ?? [])}",
+      )
+    },
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}

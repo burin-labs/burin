@@ -1,0 +1,150 @@
+// lib/host/project-intake.harn
+//
+// Typed owner for the live `project.intake_status` host projection shared by
+// health status and preflight surfaces.
+import { SchemaContract, schema_contract, schema_contract_check } from "std/schema"
+
+pub type ProjectContextArtifact = {
+  id: string,
+  kind: string,
+  title: string,
+  source: string,
+  provenance: string,
+  freshness: string,
+  relative_path: string,
+  detail: string,
+}
+
+pub type ContextDigestDriftRecord = {
+  id: string,
+  artifact_id: string,
+  artifact_file: string,
+  directory: string,
+  state: string,
+  reason: string,
+  relative_path: string,
+  token_count: int,
+}
+
+/**
+ * How much of the project the scan behind `file_count` covered. `file_limit`
+ * stopped at the file cap, `stale` is earlier evidence kept after a failed or
+ * truncated rescan, and `unknown` means the host had no scan to describe.
+ */
+pub type ProjectScanCoverage = "complete" | "file_limit" | "stale" | "unavailable" | "unknown"
+
+/** Canonical readiness snapshot emitted by `ProjectContextReadiness.intakeStatusACP`. */
+pub type ProjectIntakeStatus = {
+  has_scan_result: bool,
+  scan_coverage: ProjectScanCoverage,
+  file_count: int,
+  symbol_count: int,
+  metadata_entry_count: int,
+  metadata_missing_count: int,
+  metadata_ready_state: string,
+  metadata_stale_count: int,
+  metadata_gap_count: int,
+  has_tier2_metadata: bool,
+  enrichment_failure_count: int,
+  context_digest_count: int,
+  context_digest_missing_count: int,
+  fresh_context_digest_count: int,
+  stale_context_digest_count: int,
+  context_digest_drift_count: int,
+  context_digest_drift_stale_count: int,
+  context_digest_drift_unverified_count: int,
+  skill_count: int,
+  skills_exist: bool,
+  skills_ready: bool,
+  template_count: int,
+  template_version: int,
+  templates_ready: bool,
+  needs_enrichment: bool,
+  execution_readiness: string,
+  context_readiness_summary: string,
+  context_gaps: list<string>,
+  context_stale_components: list<string>,
+  context_artifacts: list<ProjectContextArtifact>,
+  context_digest_drift_records: list<ContextDigestDriftRecord>,
+  ready: bool,
+  maintenance_pending_count: int,
+  maintenance_failed_count: int,
+  maintenance_permanently_failed_count: int,
+  maintenance_running_lane: string,
+  maintenance_documentation_drift_count: int,
+}
+
+pub type ProjectIntakeStatusRead = {kind: "unavailable"} \
+  | {kind: "malformed"} \
+  | {kind: "status", value: ProjectIntakeStatus}
+
+pub fn project_intake_status_contract() -> SchemaContract<ProjectIntakeStatus> {
+  return schema_contract(schema_of(ProjectIntakeStatus), [])
+}
+
+/** Complete fail-closed snapshot used when the host is absent or malformed. */
+pub fn empty_project_intake_status() -> ProjectIntakeStatus {
+  return {
+    has_scan_result: false,
+    scan_coverage: "unknown",
+    file_count: 0,
+    symbol_count: 0,
+    metadata_entry_count: 0,
+    metadata_missing_count: 0,
+    metadata_ready_state: "",
+    metadata_stale_count: 0,
+    metadata_gap_count: 0,
+    has_tier2_metadata: false,
+    enrichment_failure_count: 0,
+    context_digest_count: 0,
+    context_digest_missing_count: 0,
+    fresh_context_digest_count: 0,
+    stale_context_digest_count: 0,
+    context_digest_drift_count: 0,
+    context_digest_drift_stale_count: 0,
+    context_digest_drift_unverified_count: 0,
+    skill_count: 0,
+    skills_exist: false,
+    skills_ready: false,
+    template_count: 0,
+    template_version: 0,
+    templates_ready: false,
+    needs_enrichment: false,
+    execution_readiness: "",
+    context_readiness_summary: "",
+    context_gaps: [],
+    context_stale_components: [],
+    context_artifacts: [],
+    context_digest_drift_records: [],
+    ready: false,
+    maintenance_pending_count: 0,
+    maintenance_failed_count: 0,
+    maintenance_permanently_failed_count: 0,
+    maintenance_running_lane: "",
+    maintenance_documentation_drift_count: 0,
+  }
+}
+
+/** Return the current factual project intake/readiness snapshot. */
+pub fn read_project_intake_status() -> ProjectIntakeStatusRead {
+  const result = try {
+    host_call("project.intake_status", {})
+  }
+  if !is_ok(result) {
+    return {kind: "unavailable"}
+  }
+  const checked = schema_contract_check(unwrap(result), project_intake_status_contract())
+  if is_err(checked) {
+    return {kind: "malformed"}
+  }
+  return {kind: "status", value: unwrap(checked)}
+}
+
+/** Return the current factual snapshot, or a complete fail-closed display value. */
+pub fn host_project_intake_status() -> ProjectIntakeStatus {
+  const read = read_project_intake_status()
+  if read.kind == "status" {
+    return read.value
+  }
+  return empty_project_intake_status()
+}

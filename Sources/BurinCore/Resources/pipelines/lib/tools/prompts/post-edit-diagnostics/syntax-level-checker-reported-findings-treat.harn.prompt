@@ -1,0 +1,1 @@
+-> Syntax-level checker reported findings. Treat them as advisory until the build/tests confirm them; do not chase framework/DSL unresolved-name noise if verify is the real authority.

@@ -1,0 +1,8 @@
+/** Deterministic text projection for bounded diagnostics and evidence fields. */
+pub fn clip_text(text: string, max_chars: int) -> string {
+  const value = to_string(text ?? "")
+  if len(value) <= max_chars {
+    return value
+  }
+  return value[0:max_chars] + "\n...(truncated)..."
+}

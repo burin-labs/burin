@@ -1,0 +1,441 @@
+// test_edit_existence_desync.harn
+//
+// Reproduction + guardrail for the catastrophic create→edit→structural-action
+// existence desync (eval-go-test-20260607-214740-llm): the agent created a file
+// with `edit({action: "create"})`, edited it via line-range ops, then issued
+// `exact_patch` / `replace_body` against the SAME path and was told the file was
+// "missing" — even though it was on disk the whole time. The "missing" path then
+// silently destroyed the agent's work, converting a near-solved task into a
+// guaranteed timeout (`files_written: 0`).
+//
+// The contract pinned here: a create→edit→exact_patch and create→edit→replace_body
+// round-trip on the same path NEVER reports the file "missing" while the file is
+// on disk. `edit` and `look`/disk must agree on existence.
+import { CapabilityFixture, with_temp_dir } from "std/testing"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import { edit_dispatch_request_from_value } from "../../pipelines/lib/types/edit-dispatch"
+import { deterministic_edit_mocks, with_edit_workspace } from "./edit_test_fixtures"
+import { with_checked_host_mocks } from "./test_fixtures"
+
+/**
+ * The headless eval surface that produced the original desync does NOT bridge
+ * `ast.*` host_call operations (they resolve only on the Swift IDE host), so
+ * `ast.function_bodies` returns its `?? []` default. Mock that degraded behavior
+ * so `replace_body`/`replace_symbol` exercise the surface where the original bug
+ * occurred. Without this, the test host throws on the unsupported op instead of
+ * letting the dispatcher take its degraded path.
+ */
+fn headless_ast_unavailable_mocks() -> list<CapabilityFixture> {
+  return deterministic_edit_mocks()
+    + [
+      {capability: "ast", method: "function_bodies", unregistered_ok: true, result: []},
+      {
+        capability: "ast",
+        method: "extract_function_body",
+        unregistered_ok: true,
+        result: {found: false},
+      },
+      {capability: "ast", method: "replace_symbol", unregistered_ok: true, result: nil},
+      {capability: "ast", method: "symbol_suggestions", unregistered_ok: true, result: []},
+    ]
+}
+
+fn seed_go_file() -> string {
+  return join(
+    [
+      "package manifest",
+      "",
+      "import (",
+      "\t\"strings\"",
+      "\t\"testing\"",
+      ")",
+      "",
+      "func TestParse_Empty(t *testing.T) {",
+      "\t_, err := Parse(strings.NewReader(\"\"))",
+      "\tif err != nil {",
+      "\t\tt.Fatalf(\"unexpected error: %v\", err)",
+      "\t}",
+      "}",
+    ],
+    "\n",
+  )
+}
+
+pipeline test_create_then_exact_patch_never_reports_missing(harness: Harness, task: any) {
+  with_checked_host_mocks(
+    harness.testing,
+    deterministic_edit_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "parser_extra_test.go")
+          const created = agent_edit(
+            harness,
+            {action: "create", path: path, content: seed_go_file()},
+          )
+          assert(created.contains("Created"), "create must succeed; got: ${created}")
+          assert(harness.fs.exists(path), "file must be on disk after create")
+          const edited = agent_edit(
+            harness,
+            {
+              action: "replace_range",
+              path: path,
+              range_start: 1,
+              range_end: 1,
+              content: "package manifest // touched",
+            },
+          )
+          assert(!edited.starts_with("Error:"), "line-range edit must apply; got: ${edited}")
+          assert(harness.fs.exists(path), "file must still be on disk after line-range edit")
+          const patched = agent_edit(
+            harness,
+            {
+              action: "exact_patch",
+              path: path,
+              old_string: "func TestParse_Empty(t *testing.T) {",
+              new_string: "func TestParse_EmptyManifest(t *testing.T) {",
+            },
+          )
+          assert(
+            !patched.contains("is missing"),
+            "exact_patch on an on-disk file must NOT report it missing; got: ${patched}",
+          )
+          assert(
+            !patched.contains("requires an existing file"),
+            "exact_patch must see the on-disk file as existing; got: ${patched}",
+          )
+          assert(harness.fs.exists(path), "exact_patch must never destroy the on-disk file")
+          const after = harness.fs.read_text(path) ?? ""
+          assert(
+            after.contains("TestParse_EmptyManifest"),
+            "exact_patch must apply against the on-disk text; got: ${after}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// A REAL change: a byte-identical replacement now returns the #2239
+// corrective `[No-op edit]` result instead of a success verb.
+/**
+ * create → line-range edit → replace_body on the SAME on-disk path. A structural
+ * action over a file the agent created (and `look` can read) must never report
+ * "File not found" or silently destroy it, even where the AST host is degraded.
+ */
+pipeline test_create_then_replace_body_never_reports_missing(harness: Harness, task: any) {
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    headless_ast_unavailable_mocks(),
+    { dir ->
+      const path = path_join(dir, "parser_extra_test.go")
+      const created = agent_edit(harness, {action: "create", path: path, content: seed_go_file()})
+      assert(created.contains("Created"), "create must succeed; got: ${created}")
+      const edited = agent_edit(
+        harness,
+        {
+          action: "replace_range",
+          path: path,
+          range_start: 1,
+          range_end: 1,
+          content: "package manifest // touched",
+        },
+      )
+      assert(!edited.starts_with("Error:"), "line-range edit must apply; got: ${edited}")
+      const replaced = agent_edit(
+        harness,
+        {
+          action: "replace_body",
+          path: path,
+          function_name: "TestParse_Empty",
+          new_body: "\t_, err := Parse(strings.NewReader(\"x\"))\n\t_ = err",
+        },
+      )
+      assert(
+        !replaced.contains("File not found"),
+        "replace_body on an on-disk file must NOT report it missing; got: ${replaced}",
+      )
+      assert(harness.fs.exists(path), "replace_body must never destroy the on-disk file")
+    },
+  )
+}
+
+// A REAL change: a byte-identical replacement now returns the #2239
+// corrective `[No-op edit]` result instead of a success verb.
+/**
+ * A failed batch op must roll back to the pre-batch content of an existing file,
+ * never delete it — the catastrophic deletion path from transcript msg 42-43.
+ */
+pipeline test_failed_batch_op_does_not_destroy_existing_file(harness: Harness, task: any) {
+  // DIRECT reproduction of the catastrophic deletion (transcript msg 42-43):
+  // a batch `ops:[{replace_body ...}]` whose only op FAILS. Post-#1996 the
+  // headless AST works via hostlib (it no longer dead-ends on the mocked
+  // host_call), so we force the failure with a function the seed does NOT
+  // contain — a genuine "not found" — rather than a mocked-unavailable host.
+  // The delete-prevention property under test is trigger-independent: any failed
+  // batch op must restore the PRE-BATCH content of an EXISTING file, never delete
+  // it. Before the fix, `rollback_rejected_edit` deleted the file whenever the
+  // backup's `exists` flag was false, silently destroying the agent's work.
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    headless_ast_unavailable_mocks(),
+    { dir ->
+      const path = path_join(dir, "parser_extra_test.go")
+      const original = seed_go_file()
+      const created = agent_edit(harness, {action: "create", path: path, content: original})
+      assert(created.contains("Created"), "create must succeed; got: ${created}")
+      assert(harness.fs.exists(path), "file must be on disk after create")
+      const batch = agent_edit(
+        harness,
+        {
+          path: path,
+          ops: [
+            {
+              op: "replace_body",
+              function_name: "FunctionAbsentFromSeed_ForcesBatchFailure",
+              new_body: "\t_, err := Parse(strings.NewReader(\"x\"))\n\t_ = err",
+            },
+          ],
+        },
+      )
+      assert(
+        batch.starts_with("Error:"),
+        "the failing batch op must surface an error; got: ${batch}",
+      )
+      assert(
+        harness.fs.exists(path),
+        "a failed batch op must NOT delete an existing file (it must roll back to prior content); got missing file, result: ${batch}",
+      )
+      const after = harness.fs.read_text(path) ?? ""
+      assert(
+        after == original,
+        "a failed batch op must restore the pre-batch content verbatim; got: ${after}",
+      )
+    },
+  )
+}
+
+/**
+ * BUG #2: edit schema/runtime contract drift — the replacement-text field is one
+ * concept named four ways; any synonym must bind for any action.
+ */
+pipeline test_replacement_text_param_name_is_unified_across_actions(task: any) {
+  // The replacement-text field is one concept named four ways. A model that
+  // picks any synonym for any action must bind it — `replace_range({ new_string })`
+  // used to dead-end on "missing content for replace_range" (transcript msg 23).
+  // `content` is the canonical name; new_string/new_text/new_body/new are aliases.
+  const from_new_string = edit_dispatch_request_from_value(
+    {action: "replace_range", path: "f.go", range_start: 1, new_string: "replacement"},
+  )
+  assert(
+    from_new_string.content == "replacement",
+    "replace_range must accept `new_string` as a `content` alias; got '${to_string(from_new_string.content)}'",
+  )
+  const from_content = edit_dispatch_request_from_value(
+    {action: "replace_symbol", path: "f.go", symbol_name: "Foo", content: "func Foo() {}"},
+  )
+  assert(
+    from_content.new_text == "func Foo() {}",
+    "replace_symbol must accept `content` as a `new_text` alias; got '${from_content.new_text}'",
+  )
+  const from_new_text = edit_dispatch_request_from_value(
+    {action: "replace_body", path: "f.go", function_name: "Foo", new_text: "return 1"},
+  )
+  assert(
+    from_new_text.new_body == "return 1",
+    "replace_body must accept `new_text` as a `new_body` alias; got '${from_new_text.new_body}'",
+  )
+  // Own canonical key still wins when both are present.
+  const both = edit_dispatch_request_from_value(
+    {action: "exact_patch", path: "f.go", old_string: "a", new_string: "canon", content: "alias"},
+  )
+  assert(
+    both.new_string == "canon",
+    "exact_patch must prefer its own `new_string` over the `content` alias; got '${both.new_string}'",
+  )
+}
+
+pipeline test_replace_range_with_new_string_alias_applies_end_to_end(harness: Harness, task: any) {
+  // End-to-end regression for transcript msg 23: `replace_range` carrying
+  // `new_string` (the exact_patch synonym) must apply, not error "missing content".
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "f.go")
+      harness.fs.write_text(path, "package main\n\nfunc main() {\n\tx := 0\n}\n")
+      const result = agent_edit(
+        harness,
+        {
+          action: "replace_range",
+          path: path,
+          range_start: 4,
+          range_end: 4,
+          new_string: "\tx := 99",
+        },
+      )
+      assert(
+        !result.contains("missing content"),
+        "replace_range with `new_string` must not report missing content; got: ${result}",
+      )
+      assert(
+        !result.starts_with("Error:"),
+        "replace_range with `new_string` must apply; got: ${result}",
+      )
+      const after = harness.fs.read_text(path) ?? ""
+      assert(after.contains("x := 99"), "the new_string payload must be spliced; got: ${after}")
+    },
+  )
+}
+
+pipeline test_replace_symbol_without_ast_host_redirects_not_dead_ends(harness: Harness, task: any) {
+  // BUG #2(a): the schema advertises `replace_symbol`, but on the headless surface
+  // the AST host is absent and the old code returned an opaque
+  // "replace_symbol not available" (transcript msg 45). The action must never
+  // strand the model: surface an actionable redirect to a working action instead.
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    headless_ast_unavailable_mocks(),
+    { dir ->
+      const path = path_join(dir, "f.go")
+      harness.fs.write_text(path, "package main\n\nfunc Foo() {\n\treturn\n}\n")
+      const result = agent_edit(
+        harness,
+        {
+          action: "replace_symbol",
+          path: path,
+          symbol_name: "Foo",
+          new_text: "func Foo() { return }",
+        },
+      )
+      assert(
+        !result.contains("not available"),
+        "replace_symbol must not dead-end on an opaque 'not available'; got: ${result}",
+      )
+      assert(
+        result.contains("exact_patch") || result.contains("replace_range"),
+        "replace_symbol must redirect to a working action; got: ${result}",
+      )
+      assert(harness.fs.exists(path), "the redirect must not touch the file")
+    },
+  )
+}
+
+pipeline test_missing_content_error_echoes_minimal_arg_shape(harness: Harness, task: any) {
+  // BUG #2(c): a missing-required-param rejection must echo the correct minimal
+  // arg shape for the ATTEMPTED action, not just name the field.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "f.go")
+      harness.fs.write_text(path, "package main\n")
+      const result = agent_edit(harness, {action: "replace_range", path: path, range_start: 1})
+      assert(
+        result.contains("missing content for replace_range"),
+        "must name the missing field; got: ${result}",
+      )
+      assert(
+        result.contains("action: \"replace_range\"") && result.contains("content:"),
+        "must echo the minimal arg shape for the attempted action; got: ${result}",
+      )
+    },
+  )
+}
+
+pipeline test_actionless_bounded_replace_range_applies(harness: Harness, task: any) {
+  // Weak models sometimes emit the semantically complete shape
+  // `{path, range_start, range_end, content}` but omit the discriminator. The
+  // explicit end bound makes this replacement, not insertion.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "f.txt")
+      harness.fs.write_text(path, "one\ntwo\nthree\n")
+      const result = agent_edit(harness, {path: path, range_start: 2, range_end: 2, content: "TWO"})
+      assert(
+        !result.starts_with("Error:"),
+        "bounded actionless range edit must apply; got: ${result}",
+      )
+      assert(
+        harness.fs.read_text(path) == "one\nTWO\nthree\n",
+        "bounded actionless range edit must replace exactly the requested line",
+      )
+    },
+  )
+}
+
+pipeline test_actionless_single_point_line_edit_still_fails_closed(harness: Harness, task: any) {
+  // `{path, range_start, content}` is still ambiguous between insert_after and
+  // replace_range, so keep requiring an explicit action.
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "f.txt")
+      harness.fs.write_text(path, "one\ntwo\n")
+      const result = agent_edit(harness, {path: path, range_start: 2, content: "TWO"})
+      assert(
+        result.contains("missing action"),
+        "single-point actionless line edit must fail closed; got: ${result}",
+      )
+      assert(
+        harness.fs.read_text(path) == "one\ntwo\n",
+        "ambiguous actionless edit must not modify the file",
+      )
+    },
+  )
+}
+
+/**
+ * The ambiguous-shape rejection must NAME the three candidate actions.
+ *
+ * Replayed from an observed go-feat trial: the model sent `{path, anchor,
+ * content}`, got back a rejection listing all thirteen actions, and spent a
+ * full round trip re-sending the identical edit with `action: "insert_before"`.
+ * The call stays rejected — `anchor` + content genuinely is ambiguous between
+ * insert_before, insert_after, and replace_range, and #3768 recorded that
+ * guessing produces duplicate-line repair loops — but the rejection must ask
+ * the answerable question rather than hand back a catalogue.
+ */
+pipeline test_actionless_anchor_edit_names_the_candidate_actions(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "engine.go")
+      const anchor = "// ProjectState returns the full project state from the store."
+      harness.fs.write_text(
+        path,
+        "package engine\n\n${anchor}\nfunc (e *Engine) ProjectState() {}\n",
+      )
+      const result = agent_edit(
+        harness,
+        {path: path, anchor: anchor, content: "// ListProjects returns the names.\n${anchor}"},
+      )
+      assert(
+        result.contains("missing action"),
+        "the ambiguous anchor shape must still fail closed; got: ${result}",
+      )
+      for candidate in ["insert_before", "insert_after", "replace_range"] {
+        assert(
+          result.contains(candidate),
+          "the rejection must name `${candidate}` as a candidate; got: ${result}",
+        )
+      }
+      assert(
+        !result.contains("add_import"),
+        "the aimed rejection must not fall back to the full thirteen-action catalogue; got: ${result}",
+      )
+      assert(
+        harness.fs.read_text(path).contains("package engine"),
+        "the rejected ambiguous edit must not modify the file",
+      )
+      // Negative control: a call with NO location handle still gets the generic
+      // catalogue, so the aimed message cannot be mistaken for a global rewrite.
+      const generic = agent_edit(harness, {path: path, reason: "no handle at all"})
+      assert(
+        generic.contains("missing action") && generic.contains("add_import"),
+        "a handle-less call must still receive the full action list; got: ${generic}",
+      )
+    },
+  )
+}

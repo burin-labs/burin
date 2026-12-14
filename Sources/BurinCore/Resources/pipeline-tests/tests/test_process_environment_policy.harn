@@ -1,0 +1,32 @@
+import {
+  ProcessEnvironmentPolicy,
+  host_process_environment_policy,
+} from "../../pipelines/lib/host/process-policy"
+
+pipeline test_process_environment_policy_accepts_hostlib_modes() {
+  for mode in ["inherit_clean", "replace", "patch"] {
+    const policy: ProcessEnvironmentPolicy = host_process_environment_policy({env_mode: mode})
+    assert(policy.env_mode == mode, "hostlib mode `${mode}` must survive normalization")
+  }
+}
+
+pipeline test_process_environment_policy_normalizes_dynamic_environment_keys() {
+  const policy: ProcessEnvironmentPolicy = host_process_environment_policy(
+    {env: {" CUSTOM ": "value", INVALID: 7, EMPTY: ""}},
+  )
+  assert(policy.env["CUSTOM"] == "value", "dynamic process env keys are trimmed once")
+  assert(!keys(policy.env).contains("INVALID"), "non-string process env values are rejected")
+  assert(policy.env["EMPTY"] == "", "legal empty environment values are preserved")
+}
+
+pipeline test_process_environment_policy_rejects_unsupported_merge() {
+  const policy = host_process_environment_policy({env_mode: "merge"})
+  assert(
+    policy.env_mode == "patch",
+    "unsupported merge mode must fail closed to the sanitized patch policy",
+  )
+  assert(
+    policy.env_remove.contains("HARN_LLM_TRANSCRIPT_DIR"),
+    "failing closed must retain the inherited-Harn-state removal policy",
+  )
+}

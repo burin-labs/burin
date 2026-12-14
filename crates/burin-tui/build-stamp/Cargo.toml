@@ -1,0 +1,18 @@
+# burin-tui-build-stamp — the git source identity of the `burin` executable.
+#
+# Every commit changes this identity, so whatever compiles it in is rebuilt on
+# every commit. It used to live in `util`, which nearly every TUI crate depends
+# on: a scripts-only commit recompiled ten workspace crates before the link. It
+# is a dependency of `burin-tui-app` alone, and `main` installs it into
+# `burin_tui_util::product_info`, so a commit now recompiles only this crate
+# and the app before the link.
+#
+# Zero dependencies, so it compiles in well under a second.
+[package]
+name = "burin-tui-build-stamp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+build = "build.rs"

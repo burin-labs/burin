@@ -1,0 +1,134 @@
+import { session_display_title } from "../runtime/session-naming"
+// lib/host/session-index.harn
+//
+// Project-local dispatcher routing state. Canonical chat history lives in
+// Harn's session store; this Burin-owned projection keeps only compact routing
+// summaries used by dispatcher policy.
+import { as_dict, parse_json_or_nil } from "../types/coerce"
+import { host_project_root } from "./workspace"
+
+/** Compact dispatcher-facing summary of one durable chat session. */
+pub struct DispatcherSession {
+  id: string
+  title: string
+  summary: string
+  last_user_message: string
+  updated_at: string
+}
+
+/** Versioned local session index owned by the dispatcher. */
+pub struct DispatcherSessionIndex {
+  schema_version: int
+  sessions: list<DispatcherSession>
+}
+
+/** Return the project-local dispatcher session index path. */
+pub fn dispatcher_index_path(harness: Harness, project_root: string = "") -> string {
+  const root = (project_root ?? "").trim() ? (project_root ?? "").trim() : host_project_root(
+    harness,
+  )
+  return path_join(root, ".burin", "dispatcher", "session-index.json")
+}
+
+fn empty_index() -> DispatcherSessionIndex {
+  return DispatcherSessionIndex {schema_version: 1, sessions: []}
+}
+
+fn normalize_session(raw: dict) -> DispatcherSession {
+  return DispatcherSession {
+    id: to_string(raw?.id ?? "").trim(),
+    title: session_display_title(raw?.title),
+    summary: to_string(raw?.summary ?? "").trim(),
+    last_user_message: to_string(raw?.last_user_message ?? "").trim(),
+    updated_at: to_string(raw?.updated_at ?? "").trim(),
+  }
+}
+
+/** Normalize host-supplied sessions into the compact router schema. */
+pub fn session_index_normalize(raw_sessions: list) -> list<DispatcherSession> {
+  let sessions: list<DispatcherSession> = []
+  let seen: dict = {}
+  for raw in raw_sessions ?? [] {
+    const session = normalize_session(as_dict(raw))
+    const id = session.id
+    if id && !seen[id] {
+      seen[id] = true
+      sessions = sessions + [session]
+    }
+  }
+  return sessions
+}
+
+/** Read the dispatcher index, returning an empty schema when absent or corrupt. */
+pub fn session_index_read(harness: Harness, project_root: string = "") -> DispatcherSessionIndex {
+  const path = dispatcher_index_path(harness, project_root)
+  guard harness.fs.exists(path) else {
+    return empty_index()
+  }
+  const parsed = try {
+    parse_json_or_nil(harness.fs.read_text(path))
+  } catch {
+    nil
+  }
+  guard parsed else {
+    return empty_index()
+  }
+  const payload = as_dict(parsed)
+  return DispatcherSessionIndex {
+    schema_version: 1,
+    sessions: session_index_normalize(payload?.sessions ?? []),
+  }
+}
+
+/** Persist the full compact session list for the dispatcher router. */
+pub fn session_index_write(
+  harness: Harness,
+  project_root: string,
+  sessions: list,
+) -> DispatcherSessionIndex {
+  const path = dispatcher_index_path(harness, project_root)
+  harness.fs.mkdir(dirname(path))
+  const index = DispatcherSessionIndex {
+    schema_version: 1,
+    sessions: session_index_normalize(sessions),
+  }
+  harness.fs.write_text(path, json_stringify(index))
+  return index
+}
+
+/** Insert or replace one session summary in the dispatcher index. */
+pub fn session_index_upsert(
+  harness: Harness,
+  project_root: string,
+  session: dict,
+) -> DispatcherSessionIndex {
+  const current = session_index_read(harness, project_root)
+  const normalized = normalize_session(session ?? {})
+  const target_id = normalized.id
+  guard target_id else {
+    return current
+  }
+  let sessions: list<DispatcherSession> = []
+  let replaced = false
+  for existing in current.sessions {
+    if existing.id == target_id {
+      sessions = sessions + [normalized]
+      replaced = true
+    } else {
+      sessions = sessions + [existing]
+    }
+  }
+  if !replaced {
+    sessions = [normalized] + sessions
+  }
+  return session_index_write(harness, project_root, sessions)
+}
+
+/** Replace the persisted index with the host's current saved-conversation list. */
+pub fn session_index_replace_from_host(
+  harness: Harness,
+  project_root: string,
+  sessions: list,
+) -> DispatcherSessionIndex {
+  return session_index_write(harness, project_root, sessions)
+}

@@ -1,0 +1,516 @@
+// lib/runtime/terminal-wrapup.harn
+//
+// Product policy for the INFERENCE terminal wrap-up (the
+// `agent.terminalWrapup.enabled` user setting, default ON). A non-natural
+// terminal — one where the model never produced a closing user-facing message
+// (budget/turn exhaustion, stuck, verify cap, forced no-progress, pace cutoff) —
+// should tell the user the truth in the conversation's own language, not a
+// hardcoded English template.
+//
+// GATE OWNERSHIP: whether the wrap-up arms is a user PRODUCT setting stored in
+// the machine-global `~/.burin/config.json` `agent` block. The harn agent-loop
+// runtime CANNOT read `~/.burin` (the sandbox roots are project + pipeline only;
+// a `host_read_text` there is denied and silently degrades), so the setting is
+// resolved HOST-SIDE (Rust TUI/headless + Swift IDE read config.json unsandboxed)
+// and injected into the loop as the `terminal_wrapup_enabled` field of the
+// `runtime.pipeline_input` contract. `terminal_wrapup_enabled` reads that
+// injected value, default ON when the host does not supply it — so an absent
+// field is byte-identical to ON and only an explicit host-injected `false`
+// (the user's opt-out) turns it off.
+//
+// The mechanism lives in harn's agent loop (`__agent_loop_final_wrapup`): one
+// tool-free LLM call that appends a single instruction message to the run's
+// existing transcript (prefix reuse) and narrates the terminal. This module is
+// the Burin HOST side:
+//
+//   1. `terminal_wrapup_loop_options` hands harn a product `wrapup_directive`
+//      (the shared prompt asset) so harn's in-loop wrap-up uses product wording
+//      for the terminals it already covers — CAPABILITY-GUARDED so an older
+//      linked harn (which ignores the opt) stays byte-identical to today.
+//   2. `terminal_wrapup_backstop_message` covers the terminals harn's in-loop
+//      wrap-up does NOT reach (no-tool / ineligible stop kind / empty wrap-up):
+//      it assembles the structured terminal facts, makes ONE tool-free call
+//      through the SAME directive, and returns the narration — degrading
+//      silently to "" so the caller falls back to the hardcoded floor.
+//
+// Degradation philosophy mirrors oneshot/notification-summary.harn: any failure
+// (no model, provider error, parse failure, timeout, thrown exception) yields ""
+// and the caller keeps today's behavior. The wrap-up never blocks turn
+// completion and never re-judges the run's outcome.
+import { agent_emit_event, agent_session_messages } from "std/agent/state"
+import { host_pipeline_input } from "../host/runtime"
+import { TERMINAL_WRAPUP_CALL_ROLE, with_call_role } from "./call-roles"
+import { burin_completion_verification_status_for_session } from "./completion-judge"
+import { apply_model_role_defaults, apply_selected_model } from "./model-selection"
+import {
+  completion_authority_unavailable_stop_reasons,
+  completion_check_unmeasured_stop_reasons,
+  completion_refusal_stop_reasons,
+} from "./stop-reasons"
+
+/**
+ * Whether the terminal wrap-up arms this run. The gate is a user PRODUCT setting
+ * (`agent.terminalWrapup.enabled`) resolved HOST-SIDE from `~/.burin/config.json`
+ * (the harn runtime cannot read `~/.burin`) and injected as the
+ * `terminal_wrapup_enabled` field of `runtime.pipeline_input`. Default ON: an
+ * absent field reads as ON, so the sad-path narration ships on unless the host
+ * injects the user's explicit `false`. Machine-global — not session-scoped.
+ */
+pub fn terminal_wrapup_enabled(env: HarnessEnv) -> bool {
+  return host_pipeline_input(env)?.terminal_wrapup_enabled != false
+}
+
+/**
+ * The harn version that first honors the `wrapup_directive` / `wrapup_context`
+ * loop opts (Piece 1 lands on harn main and reaches Burin at this repin).
+ */
+const WRAPUP_DIRECTIVE_MIN_HARN: list<int> = [0, 10, 25]
+
+const WRAPUP_RECEIPT_SCHEMA: string = "burin.terminal_wrapup.v1"
+
+/** Small max_tokens: the wrap-up is 2-4 sentences, never a work turn. */
+const WRAPUP_MAX_TOKENS: int = 300
+
+/** Short wall bound: a terminal is already over budget; never stall the close. */
+const WRAPUP_TIMEOUT_SECS: int = 30
+
+/**
+ * Parse a "MAJOR.MINOR.PATCH" version (leading `v` and any `-pre`/`+build`
+ * suffix tolerated) into a `[major, minor, patch]` int triple. Missing or
+ * non-numeric components read as 0 so a malformed string sorts BELOW any real
+ * release (fail-closed: an unparseable harn version never claims the capability).
+ */
+pub fn wrapup_parse_version(version: string) -> list<int> {
+  // Leading `v` optional; any `-pre`/`+build` suffix dropped — take only the
+  // `digits(.digits)*` run, mirroring lib/grounding/toolchain-version.harn.
+  const caps = regex_captures(r"^v?([0-9]+(?:\.[0-9]+)*)", to_string(version ?? "").trim())
+  const core = if (caps.count ?? 0) > 0 {
+    to_string(caps[0]?.groups[0] ?? "")
+  } else {
+    ""
+  }
+  if core == "" {
+    return [0, 0, 0]
+  }
+  const head = core.split(".")
+  const component = { idx -> to_int(head[idx]) ?? 0 }
+  return [component(0), component(1), component(2)]
+}
+
+/** True when `version` (a triple) is >= `floor` (a triple), lexicographically. */
+fn wrapup_version_gte(version: list<int>, floor: list<int>) -> bool {
+  let i = 0
+  while i < 3 {
+    const v = version[i] ?? 0
+    const f = floor[i] ?? 0
+    if v != f {
+      return v > f
+    }
+    i = i + 1
+  }
+  return true
+}
+
+/**
+ * True when the version string satisfies the wrap-up-directive floor. Pure and
+ * exported so the capability gate is unit-testable without a live runtime.
+ */
+pub fn harn_version_supports_wrapup(version: string) -> bool {
+  return wrapup_version_gte(wrapup_parse_version(version), WRAPUP_DIRECTIVE_MIN_HARN)
+}
+
+/**
+ * Whether the LINKED harn honors the host `wrapup_directive` loop opt. Reads the
+ * runtime's reported harn version. On any failure to introspect, returns false
+ * (fail-closed): the in-loop upgrade is skipped and harn's generic wrap-up runs,
+ * which is exactly today's behavior — never an error.
+ */
+pub fn harn_supports_host_wrapup_directive(runtime: HarnessRuntime) -> bool {
+  const version = try {
+    to_string(runtime.introspection()?.harn_version ?? "")
+  } catch (e) {
+    ""
+  }
+  return harn_version_supports_wrapup(version)
+}
+
+/**
+ * The shared wrap-up directive text (the single wording source for both the
+ * in-loop harn path and the Burin backstop). Static Liquid asset — no per-turn
+ * variables — so both paths narrate identically.
+ */
+pub fn terminal_wrapup_directive(fs: HarnessFs) -> string {
+  return try {
+    fs.render_prompt("terminal-wrapup.harn.prompt", {})
+  } catch (e) {
+    ""
+  }
+}
+
+/**
+ * Who reads a delegated child's wrap-up. The shared directive asset addresses
+ * "the user", which is right for a main-lane turn and wrong for a child whose
+ * final message is consumed verbatim by the parent agent that delegated the
+ * unit. Supplied as a FACT — harn renders `wrapup_context` as an authoritative
+ * facts block and the asset already instructs the model to read that block as
+ * authoritative — rather than as a second copy of the directive, so the asset
+ * stays the single wording source and both paths still narrate identically.
+ */
+fn delegated_wrapup_context() -> dict {
+  return {
+    delegated_child: true,
+    result_consumer: "parent_agent",
+    reader:
+      "The parent agent that delegated this unit consumes this message verbatim as the child's result. There is no human reader on this turn, so report partial progress and blockers as facts the parent must act on.",
+  }
+}
+
+/**
+ * Loop options that arm harn's in-loop terminal wrap-up with product wording.
+ * Returns `{}` (byte-identical to today) unless the setting is ON AND the linked
+ * harn understands the opt AND the directive asset rendered.
+ *
+ * Merged into `build_loop_options_base`, which every lane that runs a loop goes
+ * through. It used to be merged one level up in `build_loop_options`, so the
+ * delegated-worker lane silently ran without it and a truncated child closed on
+ * harn's generic budget-limit sentence (bc#5592) — exactly the case where the
+ * parent most needs an honest account of partial work, since it consumes the
+ * child's final message as the result.
+ *
+ * `delegated` adds the child-reader facts; the directive itself is unchanged.
+ */
+pub fn terminal_wrapup_loop_options(harness: Harness, delegated: bool = false) -> dict {
+  if !terminal_wrapup_enabled(harness.env) {
+    return {}
+  }
+  if !harn_supports_host_wrapup_directive(harness.runtime) {
+    return {}
+  }
+  const directive = terminal_wrapup_directive(harness.fs)
+  if trim(directive) == "" {
+    return {}
+  }
+  if delegated {
+    return {wrapup_directive: directive, wrapup_context: delegated_wrapup_context()}
+  }
+  return {wrapup_directive: directive}
+}
+
+// -------------------------------------------------------------------------------------------------
+// Backstop path: terminals harn's in-loop wrap-up does not reach.
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Coarse, language-generic classification of a terminal: is the closing message
+ * about a RESOURCE limit the user can only fix by re-running / widening budget
+ * (infra), or about the model failing to converge (model-actionable)? Fed to the
+ * narration so it steers the "suggested next step" without prescribing prose.
+ */
+pub fn terminal_wrapup_classification(stop_reason: string, run: dict) -> string {
+  const reason = to_string(stop_reason ?? "").trim().lower()
+  const status = to_string(run?.status ?? "").trim().lower()
+  const resource = ["budget_exhausted", "max_iterations", "timeout"]
+  const actionable = [
+    "no_progress_loop",
+    "no_progress",
+    "stuck",
+    "verify_capped",
+    "verify_exhausted",
+  ]
+  if contains(resource, reason) || status == "budget_exhausted" {
+    return "resource_limit"
+  }
+  if contains(actionable, reason) {
+    return "model_actionable"
+  }
+  // A completion authority that could not decide is its own situation. It is
+  // not a budget the user can widen and it is not a model that failed to
+  // converge, so folding it into either of those would give the reader the
+  // wrong next step. Before this had a name it fell to "unknown", which made
+  // the product tell the user the reason was not one it recognized about a
+  // stop the product emits itself.
+  if contains(completion_authority_unavailable_stop_reasons(), reason)
+    || contains(completion_check_unmeasured_stop_reasons(), reason) {
+    return "judge_unavailable"
+  }
+  // Every other completion refusal ran its check and the work stayed red, or
+  // the agent gave no visible reply: work to fix, not a budget to widen.
+  if contains(completion_refusal_stop_reasons(), reason) {
+    return "model_actionable"
+  }
+  return "unknown"
+}
+
+/**
+ * The set of tool names that mutate the workspace, used to reconstruct the
+ * write ledger from the run's tool calls. Not language-specific.
+ */
+const WRAPUP_WRITE_TOOLS: list<string> = [
+  "edit",
+  "write",
+  "create",
+  "create_file",
+  "apply",
+  "apply_patch",
+  "multi_edit",
+  "str_replace",
+]
+
+/**
+ * Rough line count for a write/edit tool call, from whichever content-bearing
+ * argument it carries. Approximate by design — the transcript holds the exact
+ * diffs; this is a glanceable magnitude for the narration.
+ */
+fn wrapup_call_line_count(args: dict) -> int {
+  const body = to_string(
+    args?.content ?? args?.new_string ?? args?.new_str ?? args?.text ?? args?.replacement ?? "",
+  )
+  if body == "" {
+    return 0
+  }
+  return len(split(body, "\n"))
+}
+
+/**
+ * Reconstruct files-touched (path + rough line count) from the run's tool-call
+ * ledger. Collapses repeat writes to the same path, summing their line counts.
+ */
+pub fn terminal_wrapup_files_touched(run: dict) -> list {
+  let by_path = {}
+  let order = []
+  for call in run?.tools?.calls ?? [] {
+    const name = to_string(call?.name ?? "").trim().lower()
+    if !contains(WRAPUP_WRITE_TOOLS, name) {
+      continue
+    }
+    const args = if type_of(call?.arguments) == "dict" {
+      call.arguments
+    } else if type_of(call?.args) == "dict" {
+      call.args
+    } else {
+      {}
+    }
+    const path = to_string(args?.path ?? args?.file ?? args?.file_path ?? args?.filename ?? "")
+      .trim()
+    if path == "" {
+      continue
+    }
+    const prior = by_path[path] ?? 0
+    if prior == 0 && !contains(order, path) {
+      order = order + [path]
+    }
+    by_path[path] = prior + wrapup_call_line_count(args)
+  }
+  let files = []
+  for path in order {
+    files = files + [{path: path, lines: by_path[path] ?? 0}]
+  }
+  return files
+}
+
+/**
+ * The structured terminal facts fed to the backstop narration. Every field is
+ * derived from signals the loop already produced (stop reason, run status, the
+ * tool-call write ledger, the verification status). The stop reason is
+ * AUTHORITATIVE — the narration states it as fact and must not re-judge it.
+ */
+pub fn terminal_wrapup_context(
+  harness: Harness,
+  run: dict,
+  stop_reason: string,
+  session_id: string,
+) -> dict {
+  const verification = try {
+    burin_completion_verification_status_for_session(harness, session_id, "", "terminal")
+  } catch (e) {
+    {}
+  }
+  const files = terminal_wrapup_files_touched(run)
+  return {
+    terminal_kind: to_string(stop_reason ?? "").trim(),
+    final_status: to_string(run?.status ?? "").trim(),
+    classification: terminal_wrapup_classification(stop_reason, run),
+    files_touched: files,
+    files_touched_count: len(files),
+    saw_write: verification?.saw_write ?? false,
+    verification_after_last_write: verification?.verification_after_last_write ?? false,
+    failed_after_last_write: verification?.failed_after_last_write ?? false,
+    last_failure:
+      to_string(verification?.last_failure_summary ?? verification?.reason ?? "").trim(),
+  }
+}
+
+/**
+ * Why the run stopped, in words a reader can act on.
+ *
+ * `terminal_kind` is a wire value (`turn_end_judge_cap_reached`,
+ * `verifier_state_cutoff`) and `classification` is an enum. Handing either to the
+ * model and telling it they explain the stop is how "The run stopped because the
+ * done-judge cap was reached" reached a founder's screen: the model was doing
+ * exactly what it was told, with the only vocabulary it was given.
+ *
+ * So the model is given the sentence and never the term. The raw values stay in
+ * the receipt, which is where an auditor reads them.
+ */
+pub fn terminal_wrapup_stop_summary(classification: string) -> string {
+  if classification == "resource_limit" {
+    return "The run reached a limit on how much work it was allowed to do in one go. "
+      + "Nothing about the task itself failed, so re-running or allowing more room is the fix."
+  }
+  if classification == "model_actionable" {
+    return "The run stopped because it had stopped making progress, not because it ran out "
+      + "of room. Repeating the same approach will not help; the request needs to be narrowed "
+      + "or pointed at the specific thing that owns the behavior."
+  }
+  if classification == "judge_unavailable" {
+    return "The run stopped because the check that decides whether the work is finished could not "
+      + "give an answer, even after being asked again. The work itself was not judged bad; it was "
+      + "not judged at all, so the run stopped rather than claim it was done."
+  }
+  return "The run stopped before finishing, and the reason is not one this harness recognizes."
+}
+
+/**
+ * The model's view of the terminal context.
+ *
+ * The full context is the record and the receipt keeps all of it. This drops the
+ * two fields that are vocabulary rather than fact — `terminal_kind` and
+ * `classification` — and replaces them with the sentence they were being asked
+ * to stand in for. Everything else is already a product fact the closing message
+ * should report: what was written, whether it was verified, what failed.
+ *
+ * One projection, one owner. A caller that wants the wire values reads the
+ * context; a caller that talks to the model reads this.
+ */
+pub fn terminal_wrapup_model_context(context: dict) -> dict {
+  let out = {}
+  for key in keys(context).sorted() {
+    if key != "terminal_kind" && key != "classification" {
+      out[key] = context[key]
+    }
+  }
+  out["why_it_stopped"] = terminal_wrapup_stop_summary(
+    to_string(context?.classification ?? "").trim(),
+  )
+  return out
+}
+
+/**
+ * The trailing instruction message appended to the run's transcript for the
+ * backstop call: the shared directive plus the model's view of the context as
+ * deterministic JSON.
+ */
+pub fn terminal_wrapup_backstop_instruction(fs: HarnessFs, context: dict) -> string {
+  const directive = terminal_wrapup_directive(fs)
+  if trim(directive) == "" {
+    return ""
+  }
+  const rendered = try {
+    json_stringify(terminal_wrapup_model_context(context))
+  } catch (e) {
+    ""
+  }
+  if trim(rendered) == "" {
+    return directive
+  }
+  return directive + "\n\nTerminal context (authoritative facts):\n" + rendered
+}
+
+fn wrapup_emit_receipt(
+  agent: HarnessAgent,
+  session_id: string,
+  status: string,
+  context: dict,
+) -> nil {
+  if trim(session_id) == "" {
+    return nil
+  }
+  const _ = try {
+    agent_emit_event(
+      agent,
+      session_id,
+      "typed_checkpoint",
+      {
+        schema: WRAPUP_RECEIPT_SCHEMA,
+        kind: "terminal_wrapup",
+        receipt_kind: "terminal_wrapup",
+        path: "backstop",
+        status: status,
+        terminal_kind: context?.terminal_kind ?? "",
+        classification: context?.classification ?? "",
+        files_touched_count: context?.files_touched_count ?? 0,
+      },
+    )
+  }
+  return nil
+}
+
+/**
+ * Narrate a non-natural terminal harn's in-loop wrap-up did not reach, via ONE
+ * tool-free inference call that reuses the run's transcript as the prefix (the
+ * instruction rides a single trailing user message; the loop's system prompt is
+ * passed through unchanged for cache reuse). Returns the narration, or "" on any
+ * failure so the caller falls back to the hardcoded floor. Emits a typed receipt
+ * either way so evals can observe wrap-up presence/failure.
+ */
+pub fn terminal_wrapup_backstop_message(
+  harness: Harness,
+  run: dict,
+  stop_reason: string,
+  session_id: string,
+  system_prompt: string = "",
+) -> string {
+  if !terminal_wrapup_enabled(harness.env) {
+    return ""
+  }
+  const context = terminal_wrapup_context(harness, run, stop_reason, session_id)
+  // Narrate ONLY agent-policy terminal stops (resource limits, no-progress /
+  // stuck) — the sad path this wrap-up exists for. A host-owned failure (a
+  // provider / runtime error, or any errored run whose stop reason is not a
+  // recognized agent-policy terminal) classifies as "unknown"; the host owns
+  // that error and must surface it, so the turn keeps its empty text rather
+  // than papering a real failure over with a friendly close. Mirrors the
+  // hardcoded floor, which already stays silent for host-owned stops.
+  if context.classification == "unknown" {
+    wrapup_emit_receipt(harness.agent, session_id, "skipped", context)
+    return ""
+  }
+  const instruction = terminal_wrapup_backstop_instruction(harness.fs, context)
+  if trim(instruction) == "" {
+    wrapup_emit_receipt(harness.agent, session_id, "skipped", context)
+    return ""
+  }
+  const prefix = try {
+    agent_session_messages(harness.agent, session_id) ?? []
+  } catch (e) {
+    []
+  }
+  const messages = prefix + [{role: "user", content: instruction}]
+  // Reuse the loop's selected model (best-effort prefix-cache reuse) and pass the
+  // system prompt through unchanged. No tools offered, small budget, one attempt
+  // (direct `llm_call`, no retry wrapper), provider prompt-caching left ON. Model
+  // resolution and dispatch are both inside the try so any failure (no model,
+  // provider error, timeout) degrades to "" rather than throwing into the loop.
+  const text = try {
+    const opts: any = apply_selected_model(
+      harness,
+      apply_model_role_defaults(
+        {temperature: 0.2, max_tokens: WRAPUP_MAX_TOKENS, session_id: session_id},
+        "summarize",
+        "small",
+      ),
+    )
+      + {messages: messages, timeout_ms: WRAPUP_TIMEOUT_SECS * 1000, stream: false, tools: nil}
+    const served: any = with_call_role(opts, TERMINAL_WRAPUP_CALL_ROLE)
+    const result = harness.llm.call("", system_prompt, served)
+    to_string(result.text ?? "").trim()
+  } catch (e) {
+    ""
+  }
+  if text == "" {
+    wrapup_emit_receipt(harness.agent, session_id, "degraded", context)
+    return ""
+  }
+  wrapup_emit_receipt(harness.agent, session_id, "served", context)
+  return text
+}

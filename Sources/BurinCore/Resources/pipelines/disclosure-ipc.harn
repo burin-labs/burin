@@ -1,0 +1,98 @@
+// disclosure-ipc.harn
+//
+// Render commit/PR authorship disclosure from an actor chain (Identity
+// B5). Burin builds the RFC 8693 chain + identities, picks an author
+// mode, and invokes this pipeline so Harn's `std/disclosure` owns all
+// byline/trailer assembly — Swift never builds trailers itself.
+//
+// Input envelope (staged JSON file passed as the positional arg):
+//
+//     {
+//       "chain": {"sub": "user:riley", "act": {"sub": "agent:burin"}},
+//       "identities": { "<subject>": {name, email, github?, human}, ... },
+//       "author_mode": "human" | "bot",
+//       "message": "<commit message>",
+//       "project_root": "/abs/path"   // optional; overlays harn.toml
+//     }
+//
+// Output (single prefixed line):
+//
+//     BURIN_DISCLOSURE_RESULT:{ ok, author_mode, message, trailers, ... }
+import { parse } from "std/cli/argparse"
+import { append_git_trailers, render } from "std/disclosure"
+
+fn __principal_view(principal: any) {
+  if principal == nil {
+    return nil
+  }
+  return {
+    subject: to_string(principal?.subject ?? ""),
+    name: to_string(principal?.name ?? ""),
+    email: to_string(principal?.email ?? ""),
+    login: if principal?.github != nil {
+      to_string(principal.github)
+    } else {
+      nil
+    },
+    human: principal?.human,
+  }
+}
+
+fn __principal_label(principal: any) {
+  return {
+    subject: to_string(principal?.subject ?? ""),
+    role: to_string(principal?.role ?? ""),
+    label: to_string(principal?.label ?? ""),
+    human: principal?.human,
+  }
+}
+
+fn __render(harness: {fs: HarnessFs, env: HarnessEnv}, input: dict) -> dict {
+  const chain = input?.chain ?? {}
+  const mode = to_string(input?.author_mode ?? "human")
+  const message = to_string(input?.message ?? "")
+  const project_root = to_string(input?.project_root ?? "")
+  const options = {
+    project: project_root != "",
+    project_root: project_root,
+    env: false,
+    config: {identities: input?.identities ?? {}, surfaces: {github: {author_mode: mode}}},
+  }
+  const github = render(harness.env, harness.fs, chain, "github", options)
+  // Bot-authored commits get no human co-author trailer; the GitHub
+  // surface already decided this from `author_mode`, so reuse its flag
+  // rather than re-running the (mode-agnostic) git surface.
+  const assembled = if github.append_git_trailers {
+    append_git_trailers(harness.env, harness.fs, message, chain, options)
+  } else {
+    message
+  }
+  return {
+    ok: true,
+    author_mode: github.author_mode,
+    mode: github.mode,
+    message: assembled,
+    trailers: github.trailers,
+    auth_identity: github.auth_identity,
+    commit_auth_identity: github.commit_auth_identity,
+    pull_request_auth_identity: github.pull_request_auth_identity,
+    omit_custom_commit_author: github.omit_custom_commit_author,
+    author: __principal_view(github.author),
+    co_author: __principal_view(github.co_author),
+    principals: github.principals.map(__principal_label),
+  }
+}
+
+pipeline default(harness: Harness) {
+  const input_path = unwrap(
+    parse({name: "burin-disclosure-ipc", args: [{name: "input_path", kind: "positional"}]}, argv),
+  ).options.input_path
+  const input_file = harness.fs.read_text(input_path)
+  const input = json_parse(input_file?.content ?? input_file ?? "{}") ?? {}
+  const result = try {
+    __render(pick(harness, ["fs", "env"]), input ?? {})
+  } catch {
+    {ok: false, error: "harn disclosure render failed"}
+  }
+  harness.stdio.println("BURIN_DISCLOSURE_RESULT:" + json_stringify(result))
+}

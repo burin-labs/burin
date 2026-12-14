@@ -1,0 +1,1341 @@
+// lib/tools/middleware.harn — Burin's project-wide tool-execution middleware.
+//
+// Every `agent_loop(...)` invocation in the burin-code coding agent threads
+// calls through `burin_tool_caller()`, a `compose_tool_callers([...])` stack
+// built from `std/llm/tool_middleware`. Cross-cutting concerns (audit
+// metadata, optional consent gate, secret redaction, required reason,
+// telemetry, summary, dry-run) are composed once at the edge instead of
+// being open-coded into each tool handler or sprinkled across `lib/tools/`,
+// `lib/agent/`, and `lib/host/`.
+//
+// Schema-time decoration (currently: `with_required_reason`) goes through
+// `burin_tools_with_middleware(registry)` so the runtime advertises the
+// extra parameters to the model in the same registry shape it will accept.
+//
+// The Harn agent_loop runtime auto-emits a `tool_call_audit` AgentEvent
+// whenever a middleware layer attaches `audit` metadata to a result. Hosts
+// (BurinApp and TUI) consume that canonical event stream — there is no
+// Burin-side fan-out beyond the optional sinks below.
+import {
+  compose_tool_callers,
+  tool_inject_param,
+  tools_use_middleware,
+  with_audit_log,
+  with_consent,
+  with_dry_run,
+  with_redaction,
+  with_required_reason,
+  with_summary,
+  with_telemetry,
+} from "std/llm/tool_middleware"
+import { redact } from "std/oauth/redaction"
+import { ToolRegistry } from "std/tools"
+import { host_runtime_dry_run } from "../host/runtime"
+import { agent_recursive_listing, recursive_listing_was_truncated } from "../host/tools"
+import { host_read_text_best_effort, host_session_edited_paths } from "../host/workspace"
+import { dict_without_key } from "../runtime/dict-utils"
+import { start_worker_args_with_declared_check } from "../runtime/worker-check-default"
+import { as_list } from "../types/coerce"
+import { with_edit_target_mistake_counter } from "./edit-target-mistake-counter"
+import { with_missing_dep_diagnostic } from "./missing-dep-diagnostic"
+import { outline_contains_symbol } from "./result-format"
+import { argv_command_from_value, shell_command_from_value } from "./run-command-normalize"
+import { annotate_run_outcome } from "./run-outcome-middleware"
+import { burin_text_contains_secret_value } from "./run-policy"
+import { with_same_turn_red_edit_run_guard } from "./same-turn-red-edit-guard"
+import { burin_tool_args } from "./tool-call-shape"
+import {
+  burin_tool_name_is_file_read_alias,
+  burin_tool_name_is_folder_tree_alias,
+  canonical_burin_edit_action_name,
+  canonical_burin_tool_name,
+  strip_burin_tool_namespace,
+} from "./tool-names"
+
+// -------------------------------------------------------------------------------------------------
+// Sinks
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Default audit-log sink. Logs one INFO line per completed tool call so the
+ * canonical Burin/Harn log stream captures it (BurinLogger picks the line
+ * up via `subsystem: "harn-pipeline"`). The structured payload also reaches
+ * IDE/TUI consumers via the auto-emitted `tool_call_audit` AgentEvent; this
+ * sink is for operator-visible breadcrumbs, not the wire surface.
+ */
+pub fn burin_audit_sink(obs: HarnessObs, record: dict) -> nil {
+  const name = to_string(record?.tool_name ?? "?")
+  const status = to_string(record?.status ?? "?")
+  const duration = to_string(record?.duration_ms ?? 0)
+  const summary = to_string(record?.audit?.summary ?? "")
+  const suffix = if summary {
+    " — ${summary}"
+  } else {
+    ""
+  }
+  obs.log_info("tool_audit ${name} status=${status} duration_ms=${duration}${suffix}")
+  return nil
+}
+
+/**
+ * Default telemetry sink. Logs one DEBUG line in OTel `gen_ai.tool.*`
+ * shape — exporters can hook the same hostlib log channel to forward
+ * spans without each tool handler emitting its own.
+ */
+pub fn burin_telemetry_sink(obs: HarnessObs, record: dict) -> nil {
+  const name = to_string(record?.gen_ai_tool_name ?? "?")
+  const status = to_string(record?.status ?? "?")
+  const duration = to_string(record?.duration_ms ?? 0)
+  obs.log_debug("tool_telemetry ${name} status=${status} duration_ms=${duration}")
+  return nil
+}
+
+// -------------------------------------------------------------------------------------------------
+// Redaction policy
+// -------------------------------------------------------------------------------------------------
+
+const SECRET_KEY_FRAGMENTS: list = [
+  "password",
+  "secret",
+  "token",
+  "api_key",
+  "apikey",
+  "auth",
+  "bearer",
+  "credential",
+  "private_key",
+]
+
+fn key_looks_secret(key: string) -> bool {
+  const lowered = key.lower()
+  for fragment in SECRET_KEY_FRAGMENTS {
+    if lowered.contains(fragment) {
+      return true
+    }
+  }
+  return false
+}
+
+fn redact_string(value: string) -> string {
+  const length = len(value)
+  if length <= 6 {
+    return "***"
+  }
+  const tail = value.substring(length - 4, length)
+  return "***${tail}"
+}
+
+fn redact_dict(value: dict) -> dict {
+  let redacted = {}
+  let fields: list = []
+  for key in value.keys() {
+    const raw = value[key]
+    const key_secret = key_looks_secret(key)
+    if key_secret {
+      const masked = if type_of(raw) == "string" {
+        redact_string(raw)
+      } else {
+        "***"
+      }
+      redacted = redacted + {[key]: masked}
+      fields = fields + [key]
+      continue
+    }
+    if type_of(raw) == "string" && burin_text_contains_secret_value(raw) {
+      // The shared Harn policy removes only secret spans. A source read or
+      // command output may contain one credential among useful evidence.
+      const masked = redact(raw)
+      redacted = redacted + {[key]: masked}
+      if masked != raw {
+        fields = fields + [key]
+      }
+      continue
+    }
+    if type_of(raw) == "dict" {
+      const nested = redact_dict(raw)
+      redacted = redacted + {[key]: nested?.value}
+      for inner_key in as_list(nested?.fields) {
+        fields = fields + ["${key}.${inner_key}"]
+      }
+      continue
+    }
+    redacted = redacted + {[key]: raw}
+  }
+  return {value: redacted, fields: fields}
+}
+
+/**
+ * Default redactor for `with_redaction`. Masks result dict values whose key
+ * looks like a credential (`password`, `token`, `api_key`, etc.). Other string
+ * fields use Harn's canonical span redaction, preserving unrelated text.
+ *
+ * Only outputs (`phase: "out"`) are rewritten. Inputs (`phase: "in"`) pass
+ * through untouched because the handler receives them. Non-dict results are
+ * returned unchanged so middleware stays inert when the tool doesn't deal in
+ * dicts.
+ */
+pub fn burin_redactor(record: dict) -> dict {
+  const phase = to_string(record?.phase ?? "in")
+  const target = if phase == "in" {
+    record?.args
+  } else {
+    record?.result
+  }
+  if type_of(target) != "dict" {
+    if phase == "in" {
+      return {args: target, redacted_fields: []}
+    }
+    return {result: target, redacted_fields: []}
+  }
+  // Arguments are the handler's real input, so redaction never rewrites them.
+  // Masking `secret_headers`, a `max_tokens` setting or a fixture written by an
+  // edit hands the tool "***". The recorded copy is Harn's redaction policy.
+  if phase == "in" {
+    return {args: target, redacted_fields: []}
+  }
+  const outcome = redact_dict(target)
+  return {result: outcome?.value ?? target, redacted_fields: outcome?.fields ?? []}
+}
+
+// -------------------------------------------------------------------------------------------------
+// Summary renderer
+// -------------------------------------------------------------------------------------------------
+
+fn first_string_arg(args: dict, candidates: list) -> string {
+  for key in candidates {
+    const value = args[key]
+    if type_of(value) == "string" {
+      const trimmed = value.trim()
+      if trimmed {
+        return trimmed
+      }
+    }
+  }
+  return ""
+}
+
+fn truncate(text: string, cap: int) -> string {
+  if len(text) <= cap {
+    return text
+  }
+  return text.substring(0, cap) + "…"
+}
+
+/**
+ * Default summary renderer for `with_summary`. Produces a short,
+ * user-facing one-liner per tool call so the IDE / TUI / CLI can render
+ * "Searched for ServiceError" instead of "search ran" — falling back to
+ * the tool name when no obvious summary field is present.
+ *
+ * The string lands on `audit.summary`. `with_required_reason` already
+ * writes the model-supplied reason to the same slot when present;
+ * `with_summary` runs *underneath* it in the stack so a model-supplied
+ * reason wins.
+ */
+pub fn burin_summary_renderer(call: dict, _result: dict) -> string {
+  const name = to_string(call?.tool_name ?? "")
+  guard name else {
+    return ""
+  }
+  const args = if type_of(call?.tool_args) == "dict" {
+    call.tool_args
+  } else {
+    {}
+  }
+  const primary = first_string_arg(
+    args,
+    ["query", "command", "intent", "path", "file", "url", "name", "question"],
+  )
+  if primary {
+    return "${name}: ${truncate(primary, 80)}"
+  }
+  return name
+}
+
+// -------------------------------------------------------------------------------------------------
+// Tool caller composition
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Build the project-wide tool caller. Layers are listed outer-first; each
+ * wrapper either calls `next` or short-circuits with a typed status.
+ *
+ * `opts` (all optional). Pass an explicit `nil` for any key to opt out of
+ * that layer entirely; omit the key to use the default:
+ *   audit_sink:         override default `burin_audit_sink`.
+ *   telemetry_sink:     override default `burin_telemetry_sink`.
+ *   consent:            callable `(call) -> bool|dict` that gates
+ *                       pipeline-level approval beyond the PreToolUse
+ *                       hook engine. Off by default; the hook engine
+ *                       is the canonical consent surface.
+ *   redactor:           override default `burin_redactor`.
+ *   summary_renderer:   override default `burin_summary_renderer`.
+ *   required_reason:    config dict for `with_required_reason`. Defaults
+ *                       to fill-blank mode so legacy prompts keep working
+ *                       while the audit slot is populated.
+ *   dry_run:            override the default (which gates on
+ *                       `runtime.pipeline_input.dry_run`) with a custom
+ *                       `with_dry_run` config dict.
+ *
+ * Order matters. `compose_tool_callers` applies wrappers right-to-left, so the
+ * LEFTMOST entry in `burin_tool_caller_layers` is the OUTERMOST wrapper and the last
+ * to observe a result on the way back out.
+ *
+ * The red-verification bound is the outermost GUARD (just inside the alias layer):
+ * it refuses a source mutation before the executor runs, and a refusal must not be
+ * observed by the advisory thrash guards as if it were a real tool result.
+ *
+ * `with_audit_log` and `with_telemetry` sit outside redaction, consent,
+ * required-reason, summary, shell-listing, dry-run and the binder, which is what lets
+ * them observe consent denials and dry-run short-circuits. They are NOT the outermost
+ * layers overall: the alias layer, the typed run-outcome annotation, and the advisory
+ * guards are outside THEM. So envelope facts those outer layers add — for example
+ * `annotate_run_outcome`'s `command_status` — are stamped AFTER audit and telemetry
+ * have already run and do not appear in their records. `with_required_reason` runs
+ * outside `with_summary` so a model-supplied reason wins on `audit.summary`.
+ */
+pub fn burin_tool_caller(harness: Harness, opts: dict = {}) {
+  const layers = burin_tool_caller_layers(harness, opts)
+  return compose_tool_callers(harness.clock, layers)
+}
+
+/**
+ * Schema-time decorator for the agent's tool registry. Currently applies
+ * `with_required_reason`'s schema transform so the model sees `reason` as
+ * a tool parameter; future schema decorators (e.g. dry-run hints) layer
+ * here without touching every callsite.
+ *
+ * Pass `{required_reason: nil}` (or any explicit `nil`) to opt out of
+ * the schema augmentation — the layer is otherwise on by default.
+ */
+pub fn burin_tools_with_middleware(
+  harness: Harness,
+  registry: ToolRegistry,
+  opts: dict = {},
+) -> ToolRegistry {
+  let decorated = registry
+  if required_reason_enabled(opts) {
+    decorated = tools_use_middleware(
+      decorated,
+      burin_reason_schema_transform(required_reason_config(opts)),
+    )
+  }
+  return decorated
+}
+
+/**
+ * Default `with_required_reason` config. Fill-blank-on-missing keeps the
+ * runtime forgiving while populating `audit.summary` with whatever reason
+ * the model supplies. The runtime strips the synthetic `reason` field before
+ * dispatch by default. Burin's native handlers do not consume it, and strict
+ * external MCP tools reject undeclared properties. Audit keeps the value.
+ * `schema_required: false` is deliberate: some provider-native routers
+ * drop the whole argument object when the model omits a required synthetic
+ * field. The caller still fills/audits missing reasons without losing the
+ * real tool arguments.
+ *
+ * To force every call to declare `reason: "..."` (rejecting the call when
+ * absent), pass `{required_reason: {on_missing: "reject", schema_required: true}}`
+ * to both `burin_tool_caller` and `burin_tools_with_middleware`.
+ */
+pub fn burin_required_reason_defaults() -> dict {
+  return {
+    field: "reason",
+    description:
+      "Brief one-line reason for invoking this tool — surfaces in audit + tool-call summaries.",
+    on_missing: "fill_blank",
+    audit_key: "summary",
+    strip: true,
+    schema_required: false,
+  }
+}
+
+fn burin_reason_schema_transform(config: dict) {
+  const field = to_string(config?.field ?? "reason")
+  const description = to_string(
+    config?.description
+      ?? "Brief one-line reason for invoking this tool — surfaces in audit + tool-call summaries.",
+  )
+  const schema_required = if opts_has_key(config ?? {}, "schema_required") {
+    config.schema_required
+  } else {
+    to_string(config?.on_missing ?? "reject") == "reject"
+  }
+  const schema_fragment = {type: "string", description: description, required: schema_required}
+  return { entry ->
+    return tool_inject_param(entry, field, schema_fragment, {required: schema_required})
+  }
+}
+
+fn opts_has_key(opts: dict, key: string) -> bool {
+  return contains(opts.keys(), key)
+}
+
+/**
+ * Resolve a layer value with three states:
+ *   - key absent in `opts`        → use `default_value`
+ *   - key present and value nil   → drop the layer
+ *   - key present with a value    → use that value
+ *
+ * The harn linter rejects `value == false` literals; `nil` is the
+ * canonical opt-out sentinel for layer composition (`compose_tool_callers`
+ * already treats nil entries as inert).
+ */
+fn layer_value(opts: dict, key: string, default_value: any) {
+  if !opts_has_key(opts, key) {
+    return default_value
+  }
+  return opts[key]
+}
+
+fn required_reason_enabled(opts: dict) -> bool {
+  if !opts_has_key(opts, "required_reason") {
+    return true
+  }
+  return opts.required_reason != nil
+}
+
+fn required_reason_config(opts: dict) -> dict {
+  const raw = opts?.required_reason
+  if type_of(raw) == "dict" {
+    return raw
+  }
+  return burin_required_reason_defaults()
+}
+
+// Harn's parse-boundary compat already unwraps `tool`/`function`/`tool_call`
+// wrappers whose payload uses `name`/`tool` + `args`/`arguments`/`parameters`
+// (including flattened sibling args). This list stays wider so Burin still
+// unwraps the wrapper names Harn does not treat as generic (`code`, `tools`,
+// `functions`) and payloads keyed by `tool_name`.
+const GENERIC_WRAPPER_TOOL_NAMES: list = ["code", "tool", "tools", "function", "functions"]
+
+const KNOWN_CANONICAL_BURIN_TOOLS: list = [
+  "tool_schema",
+  "current_model",
+  "current_provider",
+  "current_context_window",
+  "current_harn_version",
+  "current_harness",
+  "look",
+  "search",
+  "edit",
+  "run_codemod",
+  "run",
+  "read_command_output",
+  "poll_command",
+  "wait_command",
+  "kill_command",
+  "bundle",
+  "code_bundle",
+  "glob",
+  "scan_workspace",
+  "ask_user",
+  "scaffold",
+  "emit_plan",
+  "save_user_pref",
+  "remember",
+  "subagent",
+  "dispatch",
+  "start_worker",
+  "worker_status",
+  "steer_worker",
+  "answer_worker",
+  "stop_workers",
+  "merge_workers",
+  "web_search",
+  "web_fetch",
+  "dashboard_get_state",
+  "dashboard_patch_state",
+  "dashboard_create_task",
+  "dashboard_update_task",
+  "dashboard_open_canvas",
+  "dashboard_attach_widget",
+  "dashboard_schedule_job",
+  "dashboard_write_bulletin",
+]
+
+fn known_canonical_burin_tool_name(name: string) -> bool {
+  return KNOWN_CANONICAL_BURIN_TOOLS.contains(to_string(name ?? "").trim())
+}
+
+fn nested_wrapper_inner_tool_name(args: dict) -> string {
+  return to_string(args?.name ?? args?.tool_name ?? args?.tool ?? "").trim()
+}
+
+fn nested_wrapper_payload_args(args: dict) -> dict {
+  if type_of(args?.args) == "dict" {
+    return args.args
+  }
+  if type_of(args?.arguments) == "dict" {
+    return args.arguments
+  }
+  return {}
+}
+
+fn nested_wrapper_burin_tool_name(outer_name: string, args: dict) -> string {
+  if len(keys(nested_wrapper_payload_args(args))) == 0 {
+    return ""
+  }
+  const outer_tool = strip_burin_tool_namespace(outer_name)
+  if !GENERIC_WRAPPER_TOOL_NAMES.contains(outer_tool) {
+    return ""
+  }
+  const inner_name = nested_wrapper_inner_tool_name(args)
+  const inner_tool = canonical_burin_tool_name(inner_name)
+  if inner_name != "" && known_canonical_burin_tool_name(inner_tool) {
+    return inner_tool
+  }
+  return ""
+}
+
+fn normalized_nested_burin_tool_args(
+  outer_name: string,
+  canonical_outer_name: string,
+  args: dict,
+) -> dict {
+  const inner_args = nested_wrapper_payload_args(args)
+  if len(keys(inner_args)) == 0 {
+    return args
+  }
+  const inner_name = nested_wrapper_inner_tool_name(args)
+  const outer_tool = canonical_outer_name
+  const inner_tool = canonical_burin_tool_name(inner_name)
+  if inner_name != "" && inner_tool != outer_tool {
+    return args
+  }
+  const action = canonical_burin_edit_action_name(inner_name)
+  if action {
+    return inner_args + {action: action}
+  }
+  return inner_args
+}
+
+fn normalized_explicit_run_command_args(args: dict) -> dict {
+  const raw = args?.command
+  if raw == nil || type_of(raw) == "string" {
+    return args
+  }
+  const argv = argv_command_from_value(raw)
+  if argv != nil {
+    return dict_without_key(args, "command") + {argv: argv}
+  }
+  const command = shell_command_from_value(raw)
+  if command {
+    return args + {command: command}
+  }
+  return args
+}
+
+fn normalized_explicit_run_commands_args(args: dict) -> dict {
+  if type_of(args?.commands) != "list" {
+    return args
+  }
+  let commands: list = []
+  let changed = false
+  for entry in args.commands {
+    if type_of(entry) == "dict" && entry?.command != nil && type_of(entry?.command) != "string" {
+      const argv = argv_command_from_value(entry.command)
+      if argv != nil {
+        commands = commands + [dict_without_key(entry, "command") + {argv: argv}]
+        changed = true
+        continue
+      }
+      const command = shell_command_from_value(entry.command)
+      if command {
+        commands = commands + [entry + {command: command}]
+        changed = true
+        continue
+      }
+    }
+    if type_of(entry) == "list" {
+      const argv = argv_command_from_value(entry)
+      if argv != nil {
+        commands = commands + [{argv: argv}]
+        changed = true
+        continue
+      }
+      const command = shell_command_from_value(entry)
+      if command {
+        commands = commands + [command]
+        changed = true
+        continue
+      }
+    }
+    commands = commands + [entry]
+  }
+  if changed {
+    return args + {commands: commands}
+  }
+  return args
+}
+
+fn normalized_run_cmd_args(args: dict) -> dict {
+  const raw = args?.cmd
+  if raw == nil {
+    return args
+  }
+  const canonical_args = dict_without_key(args, "cmd")
+  const argv = argv_command_from_value(raw)
+  if argv != nil {
+    return canonical_args + {argv: argv}
+  }
+  const command = shell_command_from_value(raw)
+  if command {
+    return canonical_args + {command: command}
+  }
+  return args
+}
+
+fn normalized_run_alias_args(raw_name: string, canonical_name: string, args: dict) -> dict {
+  if canonical_name != "run" {
+    return args
+  }
+  let next_args = normalized_explicit_run_command_args(args)
+  next_args = normalized_explicit_run_commands_args(next_args)
+  if args?.command != nil || args?.commands != nil {
+    return next_args
+  }
+  const stripped = strip_burin_tool_namespace(raw_name)
+  if !["run", "exec", "shell", "bash", "container.exec", "container_exec"].contains(stripped) {
+    return next_args
+  }
+  return normalized_run_cmd_args(next_args)
+}
+
+fn normalize_shell_outer_escaped_quotes(command: string) -> string {
+  const source = command ?? ""
+  let out = ""
+  let quote = ""
+  let i = 0
+  while i < len(source) {
+    const ch = source[i:i + 1]
+    if quote == "'" {
+      if ch == "'" {
+        quote = ""
+      }
+      out = out + ch
+      i = i + 1
+      continue
+    }
+    if quote == "\"" {
+      if ch == "\\" && i + 1 < len(source) {
+        out = out + source[i:i + 2]
+        i = i + 2
+        continue
+      }
+      if ch == "\"" {
+        quote = ""
+      }
+      out = out + ch
+      i = i + 1
+      continue
+    }
+    if ch == "\\" && i + 1 < len(source) && source[i + 1:i + 2] == "\"" {
+      out = out + "\""
+      i = i + 2
+      continue
+    }
+    if ch == "\\" && i + 1 < len(source) {
+      out = out + source[i:i + 2]
+      i = i + 2
+      continue
+    }
+    if ch == "'" || ch == "\"" {
+      quote = ch
+    }
+    out = out + ch
+    i = i + 1
+  }
+  return out
+}
+
+fn normalized_run_shell_quote_args(canonical_name: string, args: dict) -> dict {
+  if canonical_name != "run" {
+    return args
+  }
+  let next_args = args
+  const command = args?.command
+  if type_of(command) == "string" {
+    const normalized = normalize_shell_outer_escaped_quotes(to_string(command ?? ""))
+    if normalized != command {
+      next_args = next_args + {command: normalized}
+    }
+  }
+  if type_of(args?.commands) == "list" {
+    let normalized_commands: list = []
+    let changed = false
+    for entry in args.commands {
+      if type_of(entry) == "dict" && type_of(entry?.command) == "string" {
+        const normalized = normalize_shell_outer_escaped_quotes(to_string(entry?.command ?? ""))
+        if normalized != entry.command {
+          normalized_commands = normalized_commands + [entry + {command: normalized}]
+          changed = true
+        } else {
+          normalized_commands = normalized_commands + [entry]
+        }
+        continue
+      }
+      if type_of(entry) == "string" {
+        const normalized = normalize_shell_outer_escaped_quotes(to_string(entry ?? ""))
+        if normalized != entry {
+          normalized_commands = normalized_commands + [normalized]
+          changed = true
+        } else {
+          normalized_commands = normalized_commands + [entry]
+        }
+        continue
+      }
+      normalized_commands = normalized_commands + [entry]
+    }
+    if changed {
+      next_args = next_args + {commands: normalized_commands}
+    }
+  }
+  return next_args
+}
+
+fn first_string_arg_value(args: dict, candidates: list) -> string {
+  for key in candidates {
+    const raw = args[key]
+    if type_of(raw) == "string" {
+      return to_string(raw ?? "").trim()
+    }
+  }
+  return ""
+}
+
+fn normalized_folder_tree_alias_args(raw_name: string, canonical_name: string, args: dict) -> dict {
+  if canonical_name != "look" || !burin_tool_name_is_folder_tree_alias(raw_name) {
+    return args
+  }
+  if args?.folder != nil {
+    return args
+  }
+  const folder = first_string_arg_value(args, ["path", "dir", "directory", "root", "cwd"])
+  const resolved = if folder {
+    folder
+  } else {
+    "."
+  }
+  return args + {folder: resolved}
+}
+
+fn normalized_file_read_alias_args(raw_name: string, canonical_name: string, args: dict) -> dict {
+  if canonical_name != "look" || !burin_tool_name_is_file_read_alias(raw_name) {
+    return args
+  }
+  let next_args = args
+  if args?.file == nil {
+    const file = first_string_arg_value(args, ["file", "path", "filename", "file_path", "filepath"])
+    if file {
+      next_args = next_args + {file: file}
+    }
+  }
+  if next_args?.file != nil && next_args?.intent == nil {
+    next_args = next_args + {intent: "read"}
+  }
+  const line_start = to_int(args?.line_start ?? args?.start_line ?? args?.start) ?? 0
+  const line_end = to_int(args?.line_end ?? args?.end_line ?? args?.end) ?? 0
+  if line_start > 0 && next_args?.offset == nil {
+    next_args = next_args + {offset: line_start}
+  }
+  if line_start > 0 && line_end >= line_start && next_args?.limit == nil {
+    next_args = next_args + {limit: line_end - line_start + 1}
+  }
+  return next_args
+}
+
+fn listing_words(command: string) -> list {
+  const squashed = regex_replace(r"\s+", " ", to_string(command ?? "").trim())
+  let words: list = []
+  for raw in split(squashed, " ") {
+    const word = to_string(raw ?? "").trim()
+    if word {
+      words = words + [word]
+    }
+  }
+  return words
+}
+
+fn listing_path_token_is_safe(token: string) -> bool {
+  if regex_match(r"^[A-Za-z0-9._][A-Za-z0-9._/-]*$", token) == nil {
+    return false
+  }
+  for segment in split(token, "/") {
+    if to_string(segment ?? "") == ".." {
+      return false
+    }
+  }
+  return true
+}
+
+fn ls_listing_from_words(words: list) -> dict? {
+  if words != ["ls"] {
+    return nil
+  }
+  return {folder: ".", recursive: false}
+}
+
+fn tree_long_flag_is_inert(token: string) -> bool {
+  return contains(["--dirsfirst", "--fullpath", "--noreport"], token)
+    || token.starts_with("--charset=")
+}
+
+fn listing_decimal_int(value: string) {
+  if regex_match(r"^\d+$", value) == nil {
+    return nil
+  }
+  return to_int(value) ?? 0
+}
+
+fn tree_option_from_words(words: list, idx: int, end_options: bool) {
+  if end_options {
+    return nil
+  }
+  const token = to_string(words[idx] ?? "")
+  if token == "--" {
+    return {next_idx: idx + 1, end_options: true}
+  }
+  if token == "-L" {
+    const level_idx = idx + 1
+    if level_idx >= len(words) {
+      return {invalid: true}
+    }
+    const level = listing_decimal_int(to_string(words[level_idx] ?? ""))
+    if level == nil {
+      return {invalid: true}
+    }
+    return {next_idx: level_idx + 1, level: level}
+  }
+  if token.starts_with("-L") && len(token) > 2 {
+    const level = listing_decimal_int(token[2:len(token)])
+    if level == nil {
+      return {invalid: true}
+    }
+    return {next_idx: idx + 1, level: level}
+  }
+  if token.starts_with("--level=") {
+    const level = listing_decimal_int(token[len("--level="):len(token)])
+    if level == nil {
+      return {invalid: true}
+    }
+    return {next_idx: idx + 1, level: level}
+  }
+  if token == "-I" || token == "-P" {
+    // Include/exclude patterns alter the result set. Falling through to the
+    // real command is safer than serving an unfiltered structured tree.
+    return {invalid: true}
+  }
+  if token.starts_with("--") {
+    if !tree_long_flag_is_inert(token) {
+      return {invalid: true}
+    }
+    return {next_idx: idx + 1}
+  }
+  if token.starts_with("-") && token != "-" {
+    // `-d` filters files and `-x` changes traversal at filesystem boundaries;
+    // neither can be represented by `agent_recursive_listing`.
+    if regex_match(r"^-[afinsFpugQNR]+$", token) == nil {
+      return {invalid: true}
+    }
+    return {next_idx: idx + 1}
+  }
+  return nil
+}
+
+fn tree_listing_from_words(words: list) {
+  if len(words) == 0 || to_string(words[0] ?? "") != "tree" {
+    return nil
+  }
+  let folder = ""
+  let level = 0
+  let end_options = false
+  let idx = 1
+  while idx < len(words) {
+    const token = to_string(words[idx] ?? "")
+    const option = tree_option_from_words(words, idx, end_options)
+    if option?.invalid ?? false {
+      return nil
+    }
+    if option != nil {
+      end_options = option?.end_options ?? end_options
+      if option?.level != nil {
+        level = option.level
+      }
+      idx = option.next_idx
+      continue
+    }
+    if folder != "" || !listing_path_token_is_safe(token) {
+      return nil
+    }
+    folder = token
+    idx = idx + 1
+  }
+  let result = {
+    folder: if folder {
+      folder
+    } else {
+      "."
+    },
+    recursive: true,
+  }
+  if level > 0 {
+    result = result + {max_depth: max(level - 1, 0)}
+  }
+  return result
+}
+
+pub fn shell_listing_folder(command: string) {
+  const trimmed = to_string(command ?? "").trim()
+  if trimmed == "" {
+    return nil
+  }
+  // Only rewrite whole-command directory listing attempts. Anything with shell
+  // composition, redirection, globs, or quoting stays on the normal run path.
+  for marker in ["\n", ";", "&", "|", "<", ">", "`", "$", "*", "?", "[", "]", "\"", "'"] {
+    if trimmed.contains(marker) {
+      return nil
+    }
+  }
+  const words = listing_words(trimmed)
+  const ls_listing = ls_listing_from_words(words)
+  if ls_listing != nil {
+    return ls_listing
+  }
+  const tree_listing = tree_listing_from_words(words)
+  if tree_listing != nil {
+    return tree_listing
+  }
+  return nil
+}
+
+fn edit_path_is_missing(args: dict) -> bool {
+  const raw = args?.path
+  if raw == nil {
+    return true
+  }
+  return to_string(raw ?? "").trim() == ""
+}
+
+fn append_string_needles(needles: list, value: any) -> list {
+  if type_of(value) != "string" {
+    return needles
+  }
+  const trimmed = to_string(value ?? "").trim()
+  if trimmed == "" || needles.contains(trimmed) {
+    return needles
+  }
+  return needles + [trimmed]
+}
+
+fn edit_path_inference_needles(args: dict) -> list {
+  let needles: list = []
+  needles = append_string_needles(needles, args?.anchor)
+  needles = append_string_needles(needles, args?.old_string)
+  if type_of(args?.ops) == "list" {
+    for op in args.ops {
+      if type_of(op) == "dict" {
+        needles = append_string_needles(needles, op?.anchor)
+        needles = append_string_needles(needles, op?.old_string)
+      }
+    }
+  }
+  return needles
+}
+
+fn edit_path_inference_symbol_names(args: dict) -> list {
+  let names: list = []
+  names = append_string_needles(names, args?.symbol_name)
+  names = append_string_needles(names, args?.function_name)
+  if type_of(args?.ops) == "list" {
+    for op in args.ops {
+      if type_of(op) == "dict" {
+        names = append_string_needles(names, op?.symbol_name)
+        names = append_string_needles(names, op?.function_name)
+      }
+    }
+  }
+  return names
+}
+
+fn edited_file_contains_needles(harness: Harness, path: string, needles: list) -> bool {
+  guard path && len(needles) > 0 else {
+    return false
+  }
+  const body = host_read_text_best_effort(harness, path)
+  if body == nil {
+    return false
+  }
+  const text = to_string(body ?? "")
+  for needle in needles {
+    if !text.contains(to_string(needle ?? "")) {
+      return false
+    }
+  }
+  return true
+}
+
+fn edited_file_contains_symbols(harness: Harness, path: string, symbol_names: list) -> bool {
+  guard path && len(symbol_names) > 0 else {
+    return false
+  }
+  for name in symbol_names {
+    if !outline_contains_symbol(harness, path, to_string(name ?? "")) {
+      return false
+    }
+  }
+  return true
+}
+
+fn infer_edit_path_from_grounded_session_edit(harness: Harness, args: dict) -> string {
+  if !edit_path_is_missing(args) {
+    return ""
+  }
+  const action = to_string(args?.action ?? "").trim()
+  if action == "create" {
+    return ""
+  }
+  const needles = edit_path_inference_needles(args)
+  const symbol_names = edit_path_inference_symbol_names(args)
+  if len(needles) == 0 && len(symbol_names) == 0 {
+    return ""
+  }
+  let matches: list = []
+  for path in host_session_edited_paths() {
+    const candidate = to_string(path ?? "").trim()
+    const needle_match = len(needles) == 0
+      || edited_file_contains_needles(harness, candidate, needles)
+    const symbol_match = len(symbol_names) == 0
+      || edited_file_contains_symbols(harness, candidate, symbol_names)
+    if candidate && needle_match && symbol_match {
+      matches = matches + [candidate]
+    }
+  }
+  if len(matches) == 1 {
+    return to_string(matches[0] ?? "")
+  }
+  return ""
+}
+
+fn normalized_edit_missing_path_args(harness: Harness, canonical_name: string, args: dict) -> dict {
+  if canonical_name != "edit" {
+    return args
+  }
+  const inferred = infer_edit_path_from_grounded_session_edit(harness, args)
+  if inferred {
+    return args + {path: inferred}
+  }
+  return args
+}
+
+/**
+ * Normalize residual wrapper/alias tool calls onto Burin's canonical tool
+ * surface. Harn's parse boundary already folds provider namespaces,
+ * `repo_browser.*` verbs, shell aliases, shared edit-action verbs, and
+ * `run` argv/`cmd`/`script` shapes on the native channel; this layer covers
+ * what still reaches the pipeline: mixed-case aliases, bare read/list
+ * aliases, `sub_agent`, Burin-only edit-action verbs, wrapper names Harn
+ * does not treat as generic, text-channel `run` argv/`cmd` shapes, and
+ * Burin product rewrites (shell listings onto the structured read surface,
+ * grounded edit-path inference).
+ */
+pub fn canonical_burin_tool_call(harness: Harness, call: dict) -> dict {
+  const name = to_string(call?.tool_name ?? call?.name ?? "").trim()
+  let tool_name = canonical_burin_tool_name(name)
+  if tool_name == "" {
+    return call
+  }
+  const args = burin_tool_args(call)
+  const nested_tool_name = nested_wrapper_burin_tool_name(name, args)
+  if nested_tool_name != "" {
+    tool_name = nested_tool_name
+  }
+  let next_args = normalized_nested_burin_tool_args(name, tool_name, args)
+  next_args = normalized_run_alias_args(name, tool_name, next_args)
+  next_args = normalized_run_shell_quote_args(tool_name, next_args)
+  next_args = normalized_file_read_alias_args(name, tool_name, next_args)
+  next_args = normalized_folder_tree_alias_args(name, tool_name, next_args)
+  const action = canonical_burin_edit_action_name(name)
+  if action {
+    next_args = next_args + {action: action}
+  }
+  next_args = normalized_edit_missing_path_args(harness, tool_name, next_args)
+  // Only the pipeline can read the project's stated checks, so a worker the
+  // coordinator gave no check gets the project's own here, before the host call.
+  if tool_name == "start_worker" {
+    next_args = start_worker_args_with_declared_check(harness, next_args)
+  }
+  if name == tool_name && next_args == args {
+    return call
+  }
+  return call
+    + {tool_name: tool_name, name: tool_name, tool_args: next_args, arguments: next_args}
+}
+
+fn attach_tool_name_alias_audit(result: dict, from_name: string, to_name: string) -> dict {
+  const audit = if type_of(result?.audit) == "dict" {
+    result.audit
+  } else {
+    {}
+  }
+  const layers = as_list(audit?.layers)
+  const alias_layer = {
+    name: "with_burin_tool_name_aliases",
+    status: "rewritten",
+    from: from_name,
+    to: to_name,
+  }
+  return result
+    + {audit: audit + {layers: layers + [alias_layer]}}
+}
+
+fn with_burin_tool_name_aliases(harness: Harness) {
+  return { call, next ->
+    const normalized = canonical_burin_tool_call(harness, call)
+    const result = next(normalized)
+    if to_string(normalized?.tool_name ?? "") == to_string(call?.tool_name ?? call?.name ?? "") {
+      return result
+    }
+    return attach_tool_name_alias_audit(
+      result,
+      to_string(call?.tool_name ?? call?.name ?? ""),
+      to_string(normalized?.tool_name ?? ""),
+    )
+  }
+}
+
+fn dry_run_layer(env: HarnessEnv, opts: dict) {
+  const raw = layer_value(opts, "dry_run", nil)
+  if type_of(raw) == "dict" {
+    return with_dry_run(raw)
+  }
+  // Default: gate on runtime.pipeline_input.dry_run so the agent
+  // honors `--dry-run` flags without each pipeline opting in.
+  if !opts_has_key(opts, "dry_run") && host_runtime_dry_run(env) {
+    return with_dry_run({message: "(burin dry-run)"})
+  }
+  return nil
+}
+
+fn shell_listing_command(args: dict) -> string {
+  let command = to_string(args?.command ?? "").trim()
+  if command == "" && args?.argv != nil {
+    command = shell_command_from_value(args.argv)
+  }
+  return command
+}
+
+/**
+ * Structured audit event for a shell-listing rewrite. Rides the ambient
+ * `event_log` already used by the run-policy credential guard — no new
+ * plumbing. Best-effort (wrapped in `try`): a telemetry failure must never
+ * block turn completion. Complements the result-attached `shell_listing_intent`
+ * audit layer with the requested command, the backend that served it, the
+ * scope walked, and whether the render hit its line cap.
+ */
+fn emit_shell_listing_rewrite_event(command: string, listing: dict, listing_text: string) -> nil {
+  const _ = try {
+    event_log.emit(
+      "burin.tool.rewrite",
+      "served",
+      {
+        schema: "burin.tool.rewrite.v1",
+        requested_command: command,
+        served_tool: listing?.recursive ? "recursive_listing" : "shallow_listing",
+        served_scope: to_string(listing?.folder ?? "."),
+        result_truncated: recursive_listing_was_truncated(listing_text),
+      },
+    )
+  }
+  return nil
+}
+
+fn shell_listing_served_result(call: dict, listing: dict, listing_text: string) -> dict {
+  const tool_name = to_string(call?.tool_name ?? "run")
+  const scope = if listing?.recursive {
+    "recursive"
+  } else {
+    "shallow"
+  }
+  return {
+    ok: true,
+    status: "ok",
+    tool_name: tool_name,
+    tool_call_id: call?.call_id,
+    arguments: burin_tool_args(call),
+    result: listing_text,
+    rendered_result: listing_text,
+    observation: "[result of ${tool_name}]\n${listing_text}\n[end of ${tool_name} result]\n",
+    audit: {
+      kind: "read",
+      summary: "served ${scope} listing from structured workspace facts",
+      layers: [
+        {
+          name: "shell_listing_intent",
+          status: "served",
+          folder: to_string(listing?.folder ?? "."),
+          scope: scope,
+          backend: "structured_listing",
+        },
+      ],
+    },
+  }
+}
+
+/**
+ * Directory-listing intent server.
+ *
+ * A bare `ls` or supported `tree` listing is served INLINE as the
+ * command's own stdout, rendered from structured workspace facts
+ * (`agent_recursive_listing` over `host_list_entries`); a shallow listing is
+ * the same walk bounded to depth 0.
+ *
+ * NOTHING here renames the call. An earlier fold renamed recursive listings to
+ * `glob` and shallow listings to `look`, so the reply came back labeled for a
+ * tool the model never called. That breaks call-result correspondence twice
+ * over. Model-visible narration cannot repair it; the RESULT SHAPE must carry
+ * the correspondence, so the reply is labeled as the ORIGINAL `run` call.
+ *
+ * The rename also destroyed evidence. The completion judge reads the EXECUTED
+ * tool name out of Harn's evidence packet, so a `run ls` folded to `look` made
+ * an acceptance item that says "using the terminal" permanently unprovable: the
+ * agent ran the command, the packet showed a read, and the judge vetoed every
+ * tool-free turn until `done_judge_cap_reached`. Serving the listing under the
+ * call's own name keeps the terminal action in the evidence.
+ *
+ * Opt out with `{shell_listing_intent: nil}`.
+ */
+fn with_shell_listing_intent(harness: Harness) {
+  return { call, next ->
+    if to_string(call?.tool_name ?? "") != "run" {
+      return next(call)
+    }
+    const command = shell_listing_command(burin_tool_args(call))
+    if command == "" {
+      return next(call)
+    }
+    const listing = shell_listing_folder(command)
+    if listing == nil {
+      return next(call)
+    }
+    // A shallow `ls` is the same breadth-first walk bounded to the start
+    // directory's immediate children.
+    const max_depth = if listing.recursive {
+      listing?.max_depth
+    } else {
+      0
+    }
+    const listing_text = agent_recursive_listing(
+      harness,
+      {folder: listing.folder, max_depth: max_depth},
+    )
+    emit_shell_listing_rewrite_event(command, listing, listing_text)
+    return shell_listing_served_result(call, listing, listing_text)
+  }
+}
+
+/**
+ * Lift the `run` / `verify` producer's typed command and test facts onto the flat
+ * tool-result envelope, mirroring `annotate_edit_outcome` for the edit lane.
+ *
+ * Registered near the LEFT of the layer list, so it is one of the outermost wrappers
+ * and stamps the result last on the way out. That is what puts the facts on the dict
+ * the agent loop actually receives (verified live: the post-turn `tool_results` record
+ * carries `command_status`). The tradeoff is that audit and telemetry are INNER and
+ * have already run, so those sinks do not see these fields.
+ *
+ * Only ever ADDS fields — the rendered text a model reads is returned untouched.
+ */
+fn with_run_outcome_annotation() {
+  return { call, next ->
+    const result = next(call)
+    if type_of(result) != "dict" {
+      return result
+    }
+    if !["run", "verify"].contains(to_string(call?.tool_name ?? "")) {
+      return result
+    }
+    return annotate_run_outcome(result)
+  }
+}
+
+fn burin_tool_caller_layers(harness: Harness, opts: dict) -> list {
+  let layers: list = []
+  layers = layers + [with_burin_tool_name_aliases(harness)]
+  // Typed run/verify envelope. Immediately inside the alias layer so
+  // `call.tool_name` is already canonical, and outside every advisory/redaction
+  // layer so the annotation survives onto the recorded result.
+  layers = layers + [with_run_outcome_annotation()]
+  // Run-result missing-dependency diagnostic. Observes a FAILED `run` whose body
+  // carries a missing-module compile error (`value X is not a member of <pkg>`,
+  // Rust E0432, JS `Cannot find module`, Go / Ruby equivalents) and appends ONE
+  // advisory naming the CAUSE (a referenced module is not on the dependency
+  // graph, NOT a version mismatch) plus the project manifest's already-declared
+  // deps — so the model uses an available library instead of hallucinating a
+  // coordinate. The #38 dep-resolver only fires on a manifest EDIT; this is the
+  // missing run-result rung. Advisory only — never blocks/stops/escalates; see
+  // lib/tools/missing-dep-diagnostic.harn. Opt out with
+  // `{missing_dep_diagnostic: nil}`.
+  if layer_value(opts, "missing_dep_diagnostic", true) != nil {
+    layers = layers + [with_missing_dep_diagnostic(harness)]
+  }
+  // Per-edit-target consecutive-mistake counter (SOTA GAP-4, Cline per-target
+  // limit). Observes the rendered edit result and, when the SAME (file, anchor)
+  // target fails to apply repeatedly, appends one strategy-switch advisory.
+  // Purely additive: a successful edit's result is returned untouched; advisory
+  // only — never blocks/stops/escalates. See edit-target-mistake-counter.harn.
+  // Opt out with `{edit_target_mistake_counter: nil}`.
+  if layer_value(opts, "edit_target_mistake_counter", true) != nil {
+    layers = layers + [with_edit_target_mistake_counter(harness)]
+  }
+  // Same-turn edit->run dependency guard. If an edit result already carries
+  // blocking post-edit diagnostics, later run/verify calls emitted in that same
+  // assistant response are skipped so the next model turn can repair the
+  // diagnostic first. Opt out with `{same_turn_red_edit_run_guard: nil}`.
+  if layer_value(opts, "same_turn_red_edit_run_guard", true) != nil {
+    layers = layers + [with_same_turn_red_edit_run_guard(harness)]
+  }
+  const audit = layer_value(opts, "audit_sink", { record -> burin_audit_sink(harness.obs, record) })
+  if audit != nil {
+    layers = layers + [with_audit_log(harness.clock, harness.fs, audit)]
+  }
+  const telemetry = layer_value(
+    opts,
+    "telemetry_sink",
+    { record -> burin_telemetry_sink(harness.obs, record) },
+  )
+  if telemetry != nil {
+    layers = layers + [with_telemetry(harness, telemetry)]
+  }
+  const redactor = layer_value(opts, "redactor", burin_redactor)
+  if redactor != nil {
+    layers = layers + [with_redaction(redactor)]
+  }
+  const consent = layer_value(opts, "consent", nil)
+  if consent != nil {
+    layers = layers + [with_consent(harness.clock, consent)]
+  }
+  if required_reason_enabled(opts) {
+    const reason_mw = with_required_reason(required_reason_config(opts))
+    layers = layers + [reason_mw.caller]
+  }
+  const summary = layer_value(opts, "summary_renderer", burin_summary_renderer)
+  if summary != nil {
+    layers = layers + [with_summary(summary)]
+  }
+  // Serve a recursive `run` listing (`ls -R`, `tree`) inline as its own stdout
+  // rather than relabeling it as a `glob` result the model never called. Inner
+  // to redaction/summary/audit so the served listing is redacted, summarized,
+  // and audited like any tool result; outer to dry-run so a read-only listing
+  // still answers under `--dry-run`. Opt out with
+  // `{shell_listing_intent: nil}`.
+  if layer_value(opts, "shell_listing_intent", true) != nil {
+    layers = layers + [with_shell_listing_intent(harness)]
+  }
+  const dry = dry_run_layer(harness.env, opts)
+  if dry != nil {
+    layers = layers + [dry]
+  }
+  return layers
+}

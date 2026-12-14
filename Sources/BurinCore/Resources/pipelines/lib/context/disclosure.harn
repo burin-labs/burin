@@ -1,0 +1,23 @@
+// Product recovery actions for std/context/disclosure.
+// Workspace files are reachable through look; bundled skill bodies require load_skill.
+/** Recovery for content whose full text sits at a workspace path `look` reaches. */
+pub fn disclosure_look_recovery(paths: list) -> string {
+  const usable = paths ?? []
+  guard len(usable) > 0 else {
+    return ""
+  }
+  return "look ${join(usable, ", ")}"
+}
+
+/** Recovery for a bundled SKILL.md body, which only `load_skill` can fetch. */
+pub fn disclosure_skill_recovery(skill_names: list) -> string {
+  const usable = skill_names ?? []
+  guard len(usable) > 0 else {
+    return ""
+  }
+  let calls: list = []
+  for name in usable {
+    calls = calls + ["load_skill({ name: \"${name}\" })"]
+  }
+  return join(calls, " or ")
+}

@@ -1,0 +1,275 @@
+// eval/run.harn
+//
+// Pipeline entry point for `burin headless eval`. Reads pipeline_input,
+// resolves the eval selector, invokes the bundled `harn` binary via
+// the shared `host_process_run` wrapper, persists the canonical
+// artifact set under `<output_root>/<run_id>/`, and emits the
+// `burin_harn_eval_run` envelope consumed by `scripts/run-eval.sh`,
+// the burin-portal, and `release-fixture --shadow`.
+import { timed } from "std/timing"
+import {
+  artifact_paths,
+  build_command,
+  ensure_run_directory,
+  failure_note,
+  kind_merge_captain,
+  normalize_kind,
+  resolve_path,
+  resolve_selector,
+  run_merge_captain_audit,
+} from "../lib/eval/runner"
+import { host_process_run } from "../lib/host/process"
+import { host_set_result } from "../lib/host/runtime"
+import { host_file_exists, host_project_root, host_write_file } from "../lib/host/workspace"
+import "../lib/runtime/one-shot"
+
+/**
+ * ─── Input plumbing ─────────────────────────────────────────────────
+ */
+fn read_input(input: dict, key: string) -> string {
+  const value = input[key] ?? ""
+  return to_string(value) ?? ""
+}
+
+fn input_int(input: dict, key: string, fallback: int) -> int {
+  const raw = input[key]
+  if raw == nil {
+    return fallback
+  }
+  const parsed = to_int(raw)
+  if parsed == nil {
+    return fallback
+  }
+  return parsed
+}
+
+fn input_bool(input: dict, key: string) -> bool {
+  const raw = input[key]
+  if raw == nil {
+    return false
+  }
+  return (type_of(raw) == "bool" && raw) || raw == "true" || raw == 1
+}
+
+// ─── Result writer ──────────────────────────────────────────────────
+/**
+ * Persist `run.json` and `command.json` next to the captured stdout/
+ * stderr. The burin-portal and `scripts/compare-eval-baseline.harn`
+ * key off `_type`, `version`, `kind`, `selector`, `success`, `exit_code`,
+ * `run_directory`, and the `artifacts` sub-dict.
+ */
+fn persist_artifacts(
+  harness: Harness,
+  envelope: dict,
+  resolved: dict,
+  request: dict,
+  command: list,
+  exit_code: int,
+  artifacts: dict,
+) -> nil {
+  // run.json — the canonical envelope.
+  host_write_file(harness, artifacts?.summary ?? "", json_stringify(envelope), true, false)
+  // command.json — argv + selector echo, sortable like the Swift writer.
+  const {model_route = "", timeout_tier = ""} = request ?? {}
+  const command_record = {
+    _type: "burin_harn_eval_command",
+    version: 1,
+    kind: resolved?.kind ?? "",
+    selector: request?.selector ?? "",
+    source: resolved?.source_path ?? "",
+    command: command,
+    exit_code: exit_code,
+    success: exit_code == 0,
+    model_route: if model_route {
+      model_route
+    } else {
+      nil
+    },
+    timeout_tier: if timeout_tier {
+      timeout_tier
+    } else {
+      nil
+    },
+  }
+  host_write_file(harness, artifacts?.command ?? "", json_stringify(command_record), true, false)
+}
+
+/**
+ * ─── Error path ─────────────────────────────────────────────────────
+ */
+fn emit_error(harness: Harness, message: string, output_format: string) -> nil {
+  const payload = {_type: "burin_harn_eval_run", version: 1, success: false, error: message}
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(harness, json_stringify(payload))
+    return
+  }
+  host_set_result(harness, "Error: " + message)
+}
+
+// ─── Pipeline entry point ───────────────────────────────────────────
+/**
+ * Eval-run pipeline. Reads:
+ *   {
+ *     project_root, selector, kind, model_route, timeout_tier,
+ *     watch (bool), max_sweeps (int), shadow (bool), run_id,
+ *     output_root, harn_binary, timeout_seconds (int),
+ *     output_format ("text" | "json")
+ *   }
+ *
+ * Writes `run.json`, `command.json`, `stdout.txt`, `stderr.txt` to
+ * the resolved run directory and `host_set_result`s the canonical
+ * `burin_harn_eval_run` envelope as pretty JSON (the Swift formatter
+ * always emitted pretty-sorted-keys JSON to stdout, so the default
+ * output_format here is `json` for parity).
+ */
+pipeline eval_run(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const output_format = read_input(input, "output_format").lower()
+  const selector = read_input(input, "selector").trim()
+  guard selector else {
+    emit_error(harness, "No eval selector was provided.", output_format)
+    return
+  }
+  const project_root = read_input(input, "project_root")
+  const resolved_root = if project_root {
+    project_root
+  } else {
+    host_project_root(harness)
+  }
+  const explicit_kind_raw = read_input(input, "kind")
+  const explicit_kind = if explicit_kind_raw {
+    normalize_kind(explicit_kind_raw)
+  } else {
+    ""
+  }
+  if explicit_kind_raw && !explicit_kind {
+    emit_error(
+      harness,
+      "unknown eval kind '" + explicit_kind_raw + "'. Use: merge-captain, eval-pack, release",
+      output_format,
+    )
+    return
+  }
+  const resolved = resolve_selector(harness, selector, explicit_kind, resolved_root)
+  if len(keys(resolved)) == 0 {
+    emit_error(
+      harness,
+      "Could not resolve eval selector '" + selector
+        + "' as a known fixture, eval pack, or release fixture.",
+      output_format,
+    )
+    return
+  }
+  const harn_binary_override = read_input(input, "harn_binary")
+  const harn_binary_resolved = if harn_binary_override {
+    resolve_path(harness.env, harn_binary_override, resolved_root)
+  } else {
+    ""
+  }
+  guard harn_binary_resolved && host_file_exists(harness, harn_binary_resolved) else {
+    emit_error(
+      harness,
+      "Could not locate the harn binary. Run ./scripts/fetch-harn.sh or set BURIN_HARN_BINARY.",
+      output_format,
+    )
+    return
+  }
+  const run_dir = ensure_run_directory(
+    pick(harness, ["clock", "env"]),
+    resolved_root,
+    read_input(input, "output_root"),
+    read_input(input, "run_id"),
+    resolved?.kind ?? "",
+    resolved?.display_name ?? "",
+  )
+  const artifacts = artifact_paths(run_dir?.run_directory ?? "", resolved?.kind ?? "")
+  const request = {
+    project_root: resolved_root,
+    selector: selector,
+    model_route: read_input(input, "model_route"),
+    timeout_tier: read_input(input, "timeout_tier"),
+    watch: input_bool(input, "watch"),
+    max_sweeps: input_int(input, "max_sweeps", 1),
+    shadow: input_bool(input, "shadow"),
+  }
+  const command = build_command(harn_binary_resolved, resolved, request, artifacts)
+  const timeout_seconds = input_int(input, "timeout_seconds", 300)
+  // The harn subprocess is host-owned — we cannot observe its internal
+  // phases from this VM. Wrap the spawn in a `std/timing` span so the
+  // run envelope carries a normalized duration alongside the trace ids,
+  // instead of forcing every consumer to subtract process timestamps.
+  const eval_segment = timed(
+    harness.clock,
+    "burin.eval.run",
+    {kind: resolved?.kind ?? "", selector: selector, timeout_seconds: timeout_seconds},
+    { -> host_process_run(harness, command, resolved_root, "inherit", timeout_seconds * 1000) },
+  )
+  const result = eval_segment.result
+  const exit_code = to_int(result?.exit_code) ?? -1
+  const success = exit_code == 0
+  // Mirror the Swift FileHandle redirection by writing the inline
+  // stdout / stderr to the canonical artifact paths.
+  host_write_file(harness, artifacts.stdout ?? "", result?.stdout ?? "", true, false)
+  host_write_file(harness, artifacts.stderr ?? "", result?.stderr ?? "", true, false)
+  // Merge Captain post-audit: re-run `merge-captain audit` on the
+  // transcript so `state-machine-report.json` lands beside the rest
+  // of the artifacts when the transcript file actually exists.
+  if resolved?.kind == kind_merge_captain() && (artifacts.transcript ?? "") != "" {
+    if host_file_exists(harness, artifacts.transcript ?? "") {
+      run_merge_captain_audit(
+        harness,
+        harn_binary_resolved,
+        artifacts.transcript ?? "",
+        artifacts.state_machine_report ?? "",
+        resolved_root,
+        timeout_seconds,
+      )
+    }
+  }
+  const note = failure_note(resolved?.kind ?? "", exit_code)
+  // Normalized timing summary derived from the std/timing span around
+  // the subprocess invocation, plus the command-runner duration_ms as a
+  // sanity-check sibling. Surfaced on the canonical
+  // `burin_harn_eval_run` envelope so eval/benchmark consumers read a
+  // span-derived duration instead of subtracting wall-clock timestamps.
+  const timing = {
+    duration_ms: eval_segment.timing.duration_ms,
+    trace_id: eval_segment.timing.trace_id,
+    span_id: eval_segment.timing.span_id,
+    started_at_ms: eval_segment.timing.started_at_ms,
+    ended_at_ms: eval_segment.timing.ended_at_ms,
+    host_duration_ms: to_int(result?.duration_ms) ?? 0,
+  }
+  const envelope = {
+    _type: "burin_harn_eval_run",
+    version: 1,
+    kind: resolved?.kind ?? "",
+    selector: selector,
+    source: resolved?.source_path ?? "",
+    success: success,
+    exit_code: exit_code,
+    run_directory: run_dir?.run_directory ?? "",
+    artifacts: artifacts,
+    harn_command: command,
+    timing: timing,
+    note: if note {
+      note
+    } else {
+      nil
+    },
+  }
+  persist_artifacts(harness, envelope, resolved, request, command, exit_code, artifacts)
+  if output_format == "text" {
+    const summary = if success {
+      "OK"
+    } else {
+      "FAIL"
+    }
+    host_set_result(
+      harness,
+      "${summary} ${resolved?.kind ?? ""} ${selector} → ${run_dir?.run_directory ?? ""}",
+    )
+    return
+  }
+  host_set_result(harness, json_stringify(envelope))
+}

@@ -1,0 +1,89 @@
+import { with_temp_dir } from "std/testing"
+import { walk_inventory } from "../../pipelines/lib/context/workspace-inventory"
+import { render_outline_lines } from "../../pipelines/lib/context/workspace-outline"
+
+@test(cases: [{name: "file", args: ["file limit"]}, {name: "directory", args: ["directory limit"]}, {name: "entry", args: ["entry limit"]}])
+pipeline test_walk_limits_report_unenumerated_paths(harness: Harness, bound: string) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "src/app/db/repositories"))
+      harness.fs.mkdir(path_join(root, "empty"))
+      harness.fs.write_text(path_join(root, "a.py"), "a = 1")
+      harness.fs.write_text(path_join(root, "b.py"), "b = 2")
+      const limits = {
+        max_files: if bound == "file limit" {
+          1
+        } else {
+          20
+        },
+        max_directories: if bound == "directory limit" {
+          1
+        } else {
+          20
+        },
+        max_entries: if bound == "entry limit" {
+          1
+        } else {
+          20
+        },
+      }
+      const result = walk_inventory(harness.fs, root, limits)
+      assert(!result.complete)
+      assert(len(result.paths) <= limits.max_files)
+      assert(result.visited_directories <= limits.max_directories)
+      assert(result.examined_entries <= limits.max_entries)
+      assert(len(result.dropped) == 1)
+      const drop = result.dropped[0]
+      guard drop else {
+        throw "the stopped walk must report a drop"
+      }
+      assert(drop.reason == "walk_limit")
+      assert(drop.after == bound)
+      assert(drop.count == -1, "unvisited files have an unknown count")
+      const rendered = join(render_outline_lines([], {inventory_dropped: result.dropped}), "\n")
+      assert(rendered.contains(bound) && rendered.contains("count unknown"))
+    },
+  )
+}
+
+pipeline test_walk_empty_and_unreadable_are_distinct(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const empty = walk_inventory(harness.fs, root)
+      assert(empty.complete && len(empty.paths) == 0 && len(empty.dropped) == 0)
+      assert(empty.visited_directories == 1 && empty.examined_entries == 0)
+      const missing = walk_inventory(harness.fs, path_join(root, "missing"))
+      assert(!missing.complete && len(missing.paths) == 0)
+      assert(missing.visited_directories == 1 && missing.examined_entries == 0)
+      const drop = missing.dropped[0]
+      guard drop else {
+        throw "the unreadable directory must report a drop"
+      }
+      assert(drop.reason == "walk_unreadable")
+      assert(drop.count == -1)
+      assert(
+        join(render_outline_lines([], {inventory_dropped: missing.dropped}), "\n").contains(
+          "the workspace root",
+        ),
+      )
+    },
+  )
+}
+
+pipeline test_walk_preserves_ignore_policy_and_deep_names(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const file = "src/app/db/repositories/nested/run repo.py"
+      harness.fs.mkdir(path_join(root, "src/app/db/repositories/nested"))
+      harness.fs.mkdir(path_join(root, "node_modules/deep"))
+      harness.fs.write_text(path_join(root, file), "def load_run(): pass")
+      harness.fs.write_text(path_join(root, "node_modules/deep/generated.js"), "noise")
+      const result = walk_inventory(harness.fs, root)
+      assert(result.complete && result.paths == [file])
+      assert(result.visited_directories == 6, "ignored directories must not be visited")
+    },
+  )
+}

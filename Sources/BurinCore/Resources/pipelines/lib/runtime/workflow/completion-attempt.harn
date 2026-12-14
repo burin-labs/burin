@@ -1,0 +1,32 @@
+import { turn_observed_tool_names } from "./turn-inspection"
+
+/**
+ * True when this post-turn payload is a voluntary completion attempt: no tool
+ * activity, and either an explicit completion marker or non-empty final text.
+ * Live post-turn payloads carry text as `text` or `visible_text`; hand-built and
+ * terminal payloads can instead use the explicit completion fields below.
+ */
+pub fn turn_is_voluntary_completion_attempt(info: dict, last_text: string) -> bool {
+  if len(turn_observed_tool_names(info)) > 0
+    || (info?.has_tool_calls ?? false)
+    || len(info?.tool_results ?? []) > 0
+    || (to_int(info?.tool_count) ?? 0) > 0 {
+    return false
+  }
+  const text = to_string(
+    if (last_text ?? "").trim() {
+      last_text
+    } else {
+      info?.text ?? info?.visible_text ?? ""
+    },
+  )
+  if (info?.completion_signal?.declared ?? false) || (info?.completion?.proposed ?? false) {
+    return true
+  }
+  const stop_reason = to_string(
+    info?.stop_reason ?? info?.turn_stop_reason ?? info?.turn?.stop_reason ?? "",
+  )
+    .trim()
+    .lower()
+  return ["stop", "end_turn", "sentinel"].contains(stop_reason) || text.trim() != ""
+}

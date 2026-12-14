@@ -1,0 +1,444 @@
+import { assert_error_contains } from "std/testing"
+import {
+  AccountingEndpoint,
+  AccountingInputs,
+  AccountingProvider,
+  UNVERIFIED_CACHE_USAGE,
+  UNVERIFIED_STREAM_USAGE,
+  UndeclaredAccounting,
+  check_committed_stale_cache_waivers,
+  check_committed_stale_waivers,
+  check_committed_undeclared_cache_usage,
+  check_committed_undeclared_stream_usage,
+  committed_catalog,
+  find_stale_cache_waivers,
+  find_stale_waivers,
+  find_undeclared_cache_usage,
+  find_undeclared_stream_usage,
+  normalize_accounting_inputs,
+  rides_openai_sse,
+} from "../check-overlay-stream-usage-accounting"
+
+fn require_first<T>(items: list<T>, message: string) -> T {
+  const first = items[0]
+  if first == nil {
+    throw message
+  }
+  return first
+}
+
+/**
+ * Unit tests for the streaming-usage declaration gate
+ * (check-overlay-stream-usage-accounting.harn).
+ *
+ * The gate's job: flag a Burin-declared provider that harn streams over OpenAI
+ * SSE but that never says whether it reports token usage in that stream. That
+ * silence is what produced bc#7091 — `llamacpp` calls succeeded with correct
+ * content and `input_tokens: 0`, `output_tokens: 0`,
+ * `usage_unknown_calls == call count`, because harn only attaches
+ * `stream_options {include_usage: true}` when the row opts in. These tests lock
+ * the rule, each skip clause that must NOT flag, the waiver, waiver expiry, and
+ * the empty-corpus guard, and assert the committed catalog is clean.
+ */
+/** A one-row typed input. `sua`/`cua` nil means that field is absent. */
+fn fixture(
+  id: string,
+  protocols: list<string>,
+  wire_protocol: string?,
+  sua: bool?,
+  cua: bool? = nil,
+) -> AccountingInputs {
+  let row = {
+    id: id,
+    classification: "local",
+    endpoint: {chat_endpoint: "/v1/chat/completions"},
+    protocols: protocols,
+  }
+  if wire_protocol != nil {
+    row = row + {local_runtime: {wire_protocol: wire_protocol}}
+  }
+  if sua != nil {
+    row = row + {stream_usage_accounting: sua}
+  }
+  if cua != nil {
+    row = row + {cache_usage_accounting: cua}
+  }
+  return normalize_accounting_inputs({providers: [row]}, {providers: {[id]: {}}}, "fixture")
+}
+
+fn undeclared_for(
+  id: string,
+  protocols: list<string>,
+  wire_protocol: string?,
+  sua: bool?,
+) -> list<UndeclaredAccounting> {
+  return find_undeclared_stream_usage(fixture(id, protocols, wire_protocol, sua))
+}
+
+/**
+ * An OpenAI-SSE row that DOES declare the field. Appended to fixtures whose own
+ * rows all skip, so the evidence guard still measures something and the "no
+ * false flag" assertions stay non-vacuous.
+ */
+fn with_sentinel_evidence(f: AccountingInputs) -> AccountingInputs {
+  return AccountingInputs {
+    providers: f.providers
+      + [
+        AccountingProvider {
+          id: "sentinel-provider",
+          classification: "hosted",
+          endpoint: AccountingEndpoint {chat_endpoint: "/chat/completions"},
+          protocols: ["openai_chat_completions"],
+          local_wire_protocol: nil,
+          stream_usage_accounting: true,
+          cache_usage_accounting: true,
+        },
+      ],
+    overlay_provider_ids: f.overlay_provider_ids + ["sentinel-provider"],
+  }
+}
+
+/** --- the llamacpp hole class --------------------------------------------- */
+pipeline test_flags_openai_sse_provider_with_no_declaration() {
+  const undeclared = undeclared_for(
+    "llamacpp-like",
+    ["openai_chat_completions"],
+    "open_ai_compatible",
+    nil,
+  )
+  assert(len(undeclared) == 1, "one undeclared streaming-usage row expected")
+  const row = require_first(undeclared, "expected one streaming finding")
+  assert(row.provider_id == "llamacpp-like", "provider id carried through")
+  assert(
+    row.chat_endpoint == "/v1/chat/completions",
+    "chat endpoint carried through for the report",
+  )
+  assert(row.classification == "local", "classification carried through")
+}
+
+pipeline test_clean_when_declared_true() {
+  const undeclared = undeclared_for(
+    "llamacpp-like",
+    ["openai_chat_completions"],
+    "open_ai_compatible",
+    true,
+  )
+  assert(len(undeclared) == 0, "an explicit true is a declaration")
+}
+
+pipeline test_clean_when_declared_false() {
+  // The gate demands an answer, not a particular answer. `together` legitimately
+  // declares false, and a considered false is not a hole.
+  const undeclared = undeclared_for("together-like", ["openai_chat_completions"], nil, false)
+  assert(len(undeclared) == 0, "an explicit false is a declaration, not a hole")
+}
+
+/** --- skip clauses: each must NOT flag ------------------------------------ */
+pipeline test_ignores_provider_that_does_not_speak_openai_chat() {
+  // Anthropic/Gemini dialects never consult this field.
+  const undeclared = find_undeclared_stream_usage(
+    with_sentinel_evidence(fixture("anthropic-like", ["anthropic_messages"], nil, nil)),
+  )
+  assert(len(undeclared) == 0, "a non-OpenAI-chat provider is out of scope")
+}
+
+pipeline test_ignores_ollama_ndjson_dialect() {
+  // Harn routes Ollama as OllamaNdjson and derives include_usage from the `/v1/`
+  // endpoint instead, so a declaration here would be inert config.
+  const undeclared = find_undeclared_stream_usage(
+    with_sentinel_evidence(fixture("ollama-like", ["openai_chat_completions"], "ollama_api", nil)),
+  )
+  assert(len(undeclared) == 0, "Ollama's NDJSON dialect is out of scope")
+}
+
+pipeline test_ignores_overlay_row_absent_from_generated_catalog() {
+  // Suppressed/renamed rows are check-provider-overlay-audit's divergence to
+  // report, not this gate's.
+  const base = with_sentinel_evidence(
+    normalize_accounting_inputs({providers: []}, {providers: {}}, "empty fixture"),
+  )
+  const with_ghost = AccountingInputs {
+    providers: base.providers,
+    overlay_provider_ids: base.overlay_provider_ids + ["ghost"],
+  }
+  assert(
+    len(find_undeclared_stream_usage(with_ghost)) == 0,
+    "an overlay row with no generated counterpart is out of scope",
+  )
+}
+
+pipeline test_ignores_catalog_row_burin_does_not_declare() {
+  // Harn's baseline carries this silence on many further providers. Those are
+  // upstream declarations to report, not facts to copy into Burin's overlay.
+  const base = with_sentinel_evidence(
+    normalize_accounting_inputs({providers: []}, {providers: {}}, "empty fixture"),
+  )
+  const with_harn_only = AccountingInputs {
+    providers: base.providers
+      + [
+        AccountingProvider {
+          id: "harn-only",
+          classification: "hosted",
+          endpoint: AccountingEndpoint {chat_endpoint: "/chat/completions"},
+          protocols: ["openai_chat_completions"],
+          local_wire_protocol: nil,
+          stream_usage_accounting: nil,
+          cache_usage_accounting: nil,
+        },
+      ],
+    overlay_provider_ids: base.overlay_provider_ids,
+  }
+  assert(
+    len(find_undeclared_stream_usage(with_harn_only)) == 0,
+    "a harn-baseline-only provider is out of scope",
+  )
+}
+
+/** --- the dialect predicate ----------------------------------------------- */
+pipeline test_rides_openai_sse_predicate() {
+  assert(
+    rides_openai_sse(
+      require_first(
+        fixture("openai", ["openai_chat_completions"], nil, true).providers,
+        "expected fixture provider",
+      ),
+    ),
+    "an OpenAI-chat row with no local runtime rides OpenAI SSE",
+  )
+  assert(
+    !rides_openai_sse(
+      require_first(
+        fixture("ollama", ["openai_chat_completions"], "ollama_api", nil).providers,
+        "expected fixture provider",
+      ),
+    ),
+    "an Ollama-dialect row does not ride OpenAI SSE",
+  )
+  assert(
+    !rides_openai_sse(
+      require_first(fixture("other", [], nil, nil).providers, "expected fixture provider"),
+    ),
+    "a row speaking no OpenAI chat does not",
+  )
+}
+
+/** --- the waiver ---------------------------------------------------------- */
+pipeline test_waived_provider_is_not_flagged() {
+  const waived = UNVERIFIED_STREAM_USAGE[0].provider_id
+  const undeclared = find_undeclared_stream_usage(
+    with_sentinel_evidence(fixture(waived, ["openai_chat_completions"], "open_ai_compatible", nil)),
+  )
+  assert(len(undeclared) == 0, "a waived provider is not flagged")
+}
+
+pipeline test_every_waiver_carries_a_reason() {
+  // A waiver without a stated reason is an unreviewed silence — exactly the
+  // thing this gate exists to end.
+  for waiver in UNVERIFIED_STREAM_USAGE {
+    assert(
+      len(waiver.reason.trim()) > 40,
+      "waiver for " + waiver.provider_id + " must state a substantive reason",
+    )
+  }
+}
+
+pipeline test_llamacpp_is_not_waived() {
+  // llamacpp's behavior was observed on the wire, so it must carry a real
+  // declaration rather than hide behind a waiver.
+  assert(
+    !UNVERIFIED_STREAM_USAGE.any({ waiver -> waiver.provider_id == "llamacpp" }),
+    "llamacpp's streaming usage was observed and must be declared, not waived",
+  )
+}
+
+/** --- waiver expiry ------------------------------------------------------- */
+pipeline test_waiver_is_stale_once_the_provider_declares() {
+  const waived = UNVERIFIED_STREAM_USAGE[0].provider_id
+  const f = with_sentinel_evidence(
+    fixture(waived, ["openai_chat_completions"], "open_ai_compatible", true),
+  )
+  assert(contains(find_stale_waivers(f), waived), "a waiver whose provider now declares is stale")
+}
+
+pipeline test_waiver_is_not_stale_while_the_gap_is_real() {
+  const waived = UNVERIFIED_STREAM_USAGE[0].provider_id
+  const f = with_sentinel_evidence(
+    fixture(waived, ["openai_chat_completions"], "open_ai_compatible", nil),
+  )
+  assert(!contains(find_stale_waivers(f), waived), "a waiver covering a live gap is not stale")
+}
+
+pipeline test_committed_catalog_has_no_stale_waivers(harness: Harness) {
+  assert(
+    len(check_committed_stale_waivers(harness.fs)) == 0,
+    "every UNVERIFIED_STREAM_USAGE entry must still describe a real declaration gap",
+  )
+}
+
+/** --- the empty-corpus guard ---------------------------------------------- */
+pipeline test_empty_corpus_throws_rather_than_passing() {
+  // If the catalog's shape drifts (renamed providers array, moved protocols
+  // key), every row skips and an empty result would read as a clean overlay.
+  assert_error_contains(
+    { ->
+      find_undeclared_stream_usage(
+        normalize_accounting_inputs({providers: []}, {providers: {}}, "empty fixture"),
+      )
+    },
+    "measured nothing",
+  )
+}
+
+pipeline test_normalizer_rejects_missing_catalog_shape() {
+  assert_error_contains(
+    { -> normalize_accounting_inputs({}, {providers: {}}, "missing catalog fixture") },
+    "catalog must contain a providers array",
+  )
+}
+
+pipeline test_normalizer_rejects_missing_overlay_shape() {
+  assert_error_contains(
+    { -> normalize_accounting_inputs({providers: []}, {}, "missing overlay fixture") },
+    "overlay must contain a [providers] table",
+  )
+}
+
+pipeline test_normalizer_rejects_malformed_provider_row() {
+  assert_error_contains(
+    { ->
+      normalize_accounting_inputs(
+        {
+          providers: [
+            {
+              id: "malformed",
+              classification: "hosted",
+              endpoint: {chat_endpoint: "/chat/completions"},
+              protocols: ["openai_chat_completions"],
+              stream_usage_accounting: "yes",
+            },
+          ],
+        },
+        {providers: {malformed: {}}},
+        "malformed row fixture",
+      )
+    },
+    "only boolean accounting declarations",
+  )
+}
+
+/** --- the committed artifact ---------------------------------------------- */
+pipeline test_committed_catalog_declares_stream_usage_for_every_openai_sse_row(harness: Harness) {
+  assert(
+    len(check_committed_undeclared_stream_usage(harness.fs)) == 0,
+    "every OpenAI-SSE provider Burin declares must state whether it reports streaming usage",
+  )
+}
+
+/**
+ * The cache-accounting sibling of the same silence.
+ *
+ * `stream_usage_accounting` and `cache_usage_accounting` are two declarations
+ * on one row, and undeclared reads as false for both. The cache half fails
+ * worse than the streaming half: Harn does not merely lose the number, it
+ * zeroes `cache_read_tokens`, sets `cache_supported: false`, and labels the
+ * result `cache_visibility: "unsupported"` — an assertion that the route
+ * reports nothing. The zero then reads as an audited fact instead of an
+ * unmeasured field, and every cached prompt token is billed as fresh input.
+ *
+ * llama.cpp does automatic prefix caching and reports the hit in the standard
+ * `usage.prompt_tokens_details.cached_tokens`. Measured on the wire against
+ * b10603-c060ca974 with two identical bounded completions: cold
+ * `cached_tokens: 0`, warm `cached_tokens: 6032` of 6036. Through `llm.call`,
+ * the same pair reports cache_read 8 then 5315 of 5319 while wall time drops
+ * 979ms to 89ms, so the cache served the prefill in both readings.
+ *
+ * This locks the measured llamacpp declaration so removing it cannot hide
+ * behind a waiver. The general OpenAI-SSE cache gate is
+ * `find_undeclared_cache_usage` below.
+ */
+pipeline test_committed_catalog_declares_cache_accounting_for_llamacpp(harness: Harness) {
+  const catalog = committed_catalog(harness.fs)
+  let row = nil
+  for candidate in catalog {
+    if candidate.id == "llamacpp" {
+      row = candidate
+    }
+  }
+  assert(row != nil, "the committed catalog must still carry a llamacpp row")
+  assert(
+    row.cache_usage_accounting == true,
+    "llamacpp's prompt-cache reporting was observed on the wire and must stay declared; "
+      + "undeclared zeroes cache_read_tokens and labels the zero as 'unsupported'",
+  )
+}
+
+/** --- cache sibling (bc#7164) -------------------------------------------- */
+pipeline test_flags_openai_sse_provider_with_no_cache_declaration() {
+  const undeclared = find_undeclared_cache_usage(
+    fixture("together-like", ["openai_chat_completions"], nil, true, nil),
+  )
+  assert(len(undeclared) == 1, "one undeclared cache-usage row expected")
+  const row = require_first(undeclared, "expected one cache finding")
+  assert(row.provider_id == "together-like", "provider id carried through")
+  assert_eq(to_string(row.field), "cache_usage_accounting", "the hole names the cache field")
+}
+
+pipeline test_cache_clean_when_declared_false() {
+  const undeclared = find_undeclared_cache_usage(
+    fixture("together-like", ["openai_chat_completions"], nil, true, false),
+  )
+  assert(len(undeclared) == 0, "an explicit false is a cache declaration, not a hole")
+}
+
+pipeline test_cache_waived_provider_is_not_flagged() {
+  const waived = UNVERIFIED_CACHE_USAGE[0].provider_id
+  const undeclared = find_undeclared_cache_usage(
+    with_sentinel_evidence(
+      fixture(waived, ["openai_chat_completions"], "open_ai_compatible", true, nil),
+    ),
+  )
+  assert(len(undeclared) == 0, "a cache-waived provider is not flagged")
+}
+
+pipeline test_every_cache_waiver_carries_a_reason() {
+  for waiver in UNVERIFIED_CACHE_USAGE {
+    assert(
+      len(waiver.reason.trim()) > 40,
+      "cache waiver for " + waiver.provider_id + " must state a substantive reason",
+    )
+  }
+}
+
+pipeline test_llamacpp_is_not_cache_waived() {
+  assert(
+    !UNVERIFIED_CACHE_USAGE.any({ waiver -> waiver.provider_id == "llamacpp" }),
+    "llamacpp's cache reporting was observed and must be declared, not waived",
+  )
+}
+
+pipeline test_cache_waiver_is_stale_once_the_provider_declares() {
+  const waived = UNVERIFIED_CACHE_USAGE[0].provider_id
+  const f = with_sentinel_evidence(
+    fixture(waived, ["openai_chat_completions"], "open_ai_compatible", true, true),
+  )
+  assert(
+    contains(find_stale_cache_waivers(f), waived),
+    "a cache waiver whose provider now declares is stale",
+  )
+}
+
+pipeline test_committed_catalog_has_no_stale_cache_waivers(harness: Harness) {
+  assert(
+    len(check_committed_stale_cache_waivers(harness.fs)) == 0,
+    "every UNVERIFIED_CACHE_USAGE entry must still describe a real declaration gap",
+  )
+}
+
+pipeline test_committed_catalog_declares_or_waives_cache_usage_for_every_openai_sse_row(
+  harness: Harness,
+) {
+  assert(
+    len(check_committed_undeclared_cache_usage(harness.fs)) == 0,
+    "every OpenAI-SSE provider Burin declares must state cache accounting or carry a waiver",
+  )
+}

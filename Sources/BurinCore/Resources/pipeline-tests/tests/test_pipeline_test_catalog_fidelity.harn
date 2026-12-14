@@ -1,0 +1,61 @@
+// tests/test_pipeline_test_catalog_fidelity.harn
+//
+// A pipeline test must not silently measure a degraded
+// provider catalog.
+//
+// The sandbox used to resolve routes without their provider-specific capability
+// rows, so a route fell back to its model's generic default. Any test asserting
+// on `resolve_model` or anything derived from it then passed identically before
+// and after the change it claimed to cover: the assertion ran, and measured
+// nothing. That is the failure mode where absence reads as success, and it is
+// invisible from the test output.
+//
+// These cases are the detector the issue asks for. They pin routes whose
+// resolved format is provider-specific rather than the generic default, so a
+// regression to the degraded catalog changes the answer here and names itself,
+// instead of quietly hollowing out every other route-derived assertion in this
+// suite.
+@test
+pipeline test_a_provider_specific_tool_format_survives_into_the_sandbox(
+  harness: Harness,
+  task: unknown,
+) {
+  // `text` is the discriminator. It is never a generic default: it is the
+  // heredoc grammar a route carries only because a provider row says so. If
+  // these read anything else, the sandbox has stopped applying provider rows
+  // and every route-derived assertion in this suite is measuring a fallback.
+  for model in ["openai/gpt-oss-120b", "qwen/qwen3-coder"] {
+    const route = harness.llm.resolve_model(model)
+    assert_eq(to_string(route?.provider), "openrouter")
+    assert_eq(
+      to_string(route?.tool_format),
+      "text",
+      "a provider-specific tool format must survive into the test sandbox",
+    )
+  }
+}
+
+@test
+pipeline test_the_detector_can_tell_routes_apart(harness: Harness, task: unknown) {
+  // THE DIRECTION CONTROL. A sandbox that answered "text" for everything would
+  // satisfy the case above while being just as broken. These routes must come
+  // back with their own formats, so the assertion above is reading the route
+  // and not a constant.
+  const anthropic = harness.llm.resolve_model("claude-sonnet-4-6")
+  assert_eq(to_string(anthropic?.provider), "anthropic")
+  assert_eq(to_string(anthropic?.tool_format), "native")
+  const openai = harness.llm.resolve_model("gpt-4o")
+  assert_eq(to_string(openai?.provider), "openai")
+  assert_eq(to_string(openai?.tool_format), "native")
+}
+
+@test
+pipeline test_route_resolution_reaches_a_real_catalog_at_all(harness: Harness, task: unknown) {
+  // Non-vacuity. If resolution returned nil or an empty provider, both cases
+  // above would still need explaining, but a reader would not know whether the
+  // catalog was degraded or absent. This separates the two.
+  const route = harness.llm.resolve_model("claude-sonnet-4-6")
+  assert(route != nil, "route resolution must return a route")
+  assert(to_string(route?.provider) != "", "a resolved route must name its provider")
+  assert(to_string(route?.tool_format) != "", "a resolved route must name its tool format")
+}

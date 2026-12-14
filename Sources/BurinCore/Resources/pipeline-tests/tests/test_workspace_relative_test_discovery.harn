@@ -1,0 +1,86 @@
+import { with_temp_dir } from "std/testing"
+import {
+  host_fs_cache_invalidate_all,
+  host_list_entries,
+  host_project_root,
+  host_resolve_workspace_path,
+} from "../../pipelines/lib/host/workspace"
+import { agent_glob, agent_recursive_listing } from "../../pipelines/lib/host/workspace-glob"
+import { intent_resolve_command } from "../../pipelines/lib/tools/intent"
+import { with_repository } from "./repository_commit_checks_test_helpers"
+
+/** The process working directory is not the selected project on every surface. */
+pipeline test_relative_test_discovery_lists_the_selected_project(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "pytest.ini"), "[pytest]\n")
+      harness.fs.write_text(path_join(root, "test_math.py"), "def test_math():\n    assert True\n")
+      harness.fs.mkdir(path_join(root, "tests"))
+      harness.fs.write_text(
+        path_join(root, "tests/test_extra.py"),
+        "def test_extra():\n    assert True\n",
+      )
+      assert(harness.fs.cwd() != root, "the control must use a different process working directory")
+      with_repository(
+        harness.testing,
+        root,
+        {},
+        { ->
+          host_fs_cache_invalidate_all()
+          assert_eq(host_project_root(harness), root, "the selected project must be bound")
+          assert_eq(host_resolve_workspace_path(harness, "."), root, "resolve the project root")
+          const entries = host_list_entries(harness, ".")
+          assert(
+            entries.map({ entry -> entry.name }).contains("test_math.py"),
+            "list the selected project",
+          )
+          assert(
+            entries.map({ entry -> entry.path }).contains("test_math.py"),
+            "relative listings preserve the project-relative metadata key",
+          )
+          const command = intent_resolve_command(harness, "test", "", {})
+          assert(
+            command?.ok && command?.command?.contains("pytest"),
+            "select the selected project's pytest, not the process cwd's check: ${json_stringify(command)}",
+          )
+          assert(
+            host_list_entries(harness, "").map({ entry -> entry.name }).contains("test_math.py"),
+            "an empty listing path also names the selected project",
+          )
+          const glob = agent_glob(harness, {pattern: "**/*.py"})
+          assert(
+            glob.contains("test_extra.py"),
+            "glob must reach the selected project's nested test",
+          )
+          const listing = agent_recursive_listing(harness, {})
+          assert(
+            listing.contains("test_math.py"),
+            "recursive listing must include the project root",
+          )
+          assert(listing.contains("test_extra.py"), "recursive listing must reach nested tests")
+        },
+      )
+    },
+  )
+}
+
+/** An empty selected project must not fall back to a nonempty process cwd. */
+pipeline test_empty_selected_project_does_not_list_the_process_cwd(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      assert(harness.fs.cwd() != root, "the control must use a different process working directory")
+      with_repository(
+        harness.testing,
+        root,
+        {},
+        { ->
+          host_fs_cache_invalidate_all()
+          assert_eq(host_project_root(harness), root)
+          assert_eq(len(host_list_entries(harness, ".")), 0, "an empty project stays empty")
+        },
+      )
+    },
+  )
+}

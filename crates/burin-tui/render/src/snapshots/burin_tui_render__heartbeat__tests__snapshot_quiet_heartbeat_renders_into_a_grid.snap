@@ -1,0 +1,6 @@
+---
+source: render/src/heartbeat.rs
+assertion_line: 228
+expression: terminal.backend()
+---
+"nothing new for 24s             "

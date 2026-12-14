@@ -1,0 +1,650 @@
+import { agent_capture_events } from "std/agent/events"
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+import { with_capability_fixtures, with_llm_script } from "std/testing"
+import { host_process_cancel } from "../../pipelines/lib/host/process"
+import { run_is_exact_active_verifier } from "../../pipelines/lib/host/run-trust"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { default_llm_caller } from "../../pipelines/lib/runtime/llm-caller"
+import {
+  fresh_tool_outcome_test_session,
+  install_tool_outcome_sink,
+  tool_outcome_event_router,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+import {
+  verify_cadence_of,
+  verify_cadence_record_edit,
+} from "../../pipelines/lib/runtime/workflow/verify-cadence"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import {
+  run_dispatch_result,
+  run_dispatch_status_result,
+} from "../../pipelines/lib/tools/run-dispatch-result"
+import { tool_result_workspace_mutation } from "../../pipelines/lib/tools/run-result-fields"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { handler_run_result } from "../../pipelines/lib/tools/surface-run-result"
+import { with_project } from "./intent-test-fixtures"
+
+pipeline test_exact_verifier_run_resets_checkpoint_after_real_result(harness: Harness) {
+  const command = "python3 -B -m unittest -q test_app.py"
+  host_project_root_reset_cache()
+  with_project(
+    harness.fs,
+    [
+      {
+        name: "test_app.py",
+        body:
+          "import unittest\nclass TestApp(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(1, 2)\n",
+      },
+      {name: "notes.txt", body: "a\nb\nc\n"},
+    ],
+    { root ->
+      const init = harness.process.run({program: "git", args: ["init", "-q"], cwd: root})
+      assert(init.success, "the fixture must have a census-capable checkout")
+      const add = harness.process.run({program: "git", args: ["add", "."], cwd: root})
+      assert(add.success, "the fixture files must be visible to the census")
+      const sid = harness.agent.open(nil)
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {session_id: sid, verify_command: command, task: "Fix the test."},
+            repeat: true,
+          },
+          {
+            capability: "project",
+            method: "skills",
+            unregistered_ok: true,
+            result: [],
+            repeat: true,
+          },
+          {capability: "workspace", method: "project_root", result: root, repeat: true},
+          {
+            capability: "permission",
+            method: "request",
+            unregistered_ok: true,
+            result: {approved: true},
+            repeat: true,
+          },
+        ],
+        { _ ->
+          assert(
+            run_is_exact_active_verifier(harness, {command: command}, sid),
+            "the command must be the active verifier",
+          )
+          fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+          install_tool_outcome_sink(harness, sid)
+          const calls = [
+            {name: "verify", args: {}},
+            {
+              name: "edit",
+              args: {
+                action: "exact_patch",
+                path: "test_app.py",
+                old_string: "1, 2",
+                new_string: "1, 1",
+              },
+            },
+            {
+              name: "edit",
+              args: {action: "exact_patch", path: "notes.txt", old_string: "a", new_string: "A"},
+            },
+            {
+              name: "edit",
+              args: {action: "exact_patch", path: "notes.txt", old_string: "b", new_string: "B"},
+            },
+            {name: "run", args: {command: command}},
+          ]
+          const script = calls.map(
+            { call -> {text: "<tool_call>\n${json_stringify(call)}\n</tool_call>"} },
+          )
+          const captured = agent_capture_events(
+            harness.agent,
+            sid,
+            fn() { with_llm_script(
+              harness.llm,
+              script,
+              { _ ->
+                const options: AgentSpec = {
+                  provider: "mock",
+                  model: "mock-model",
+                  session_id: sid,
+                  max_iterations: 5,
+                  loop_until_done: true,
+                  done_sentinel: "##DONE##",
+                  tools: select_tools(harness, ["run", "edit", "verify"]),
+                  tool_format: "text",
+                  llm_caller: default_llm_caller(harness),
+                }
+                return agent_loop(harness, "Fix the test.", "Use the tools.", options)
+              },
+            ) },
+          )
+          const updates = (captured?.events ?? []).filter(
+            { e -> e?.type == "tool_call_update" && e?.status == "completed" },
+          )
+          const runs = updates.filter({ e -> e?.tool_name == "run" || e?.tool_name == "verify" })
+          const edits = updates.filter({ e -> e?.tool_name == "edit" })
+          assert(
+            len(runs) == 2 && len(edits) == 3,
+            "all five real tool calls must complete: ${json_stringify(updates)}",
+          )
+          assert(
+            runs[0]?.raw_output?.data?.run_outcome?.command_status == "failed",
+            "first verifier must fail",
+          )
+          assert(
+            runs[1]?.raw_output?.data?.run_outcome?.command_status == "succeeded",
+            "fixed verifier must pass",
+          )
+          const verified_run = runs[1]
+          if verified_run == nil {
+            throw "the settled verifier must emit a tool update"
+          }
+          if type_of(verified_run) != "dict" {
+            throw "the settled verifier must emit a tool update record"
+          }
+          const census = tool_result_workspace_mutation(verified_run)
+          assert(
+            census != nil && census.mutation_status == "not_applied"
+              && len(census.unobserved ?? []) == 0,
+            "the settled verifier must have a fully observed unchanged workspace: ${json_stringify(census)}",
+          )
+          const next_edit = agent_edit(
+            harness,
+            {action: "exact_patch", path: "${root}/notes.txt", old_string: "c", new_string: "C"},
+          )
+          assert(
+            !next_edit.contains("Verification checkpoint due"),
+            "a passed exact verifier must reset the checkpoint: ${next_edit}",
+          )
+          const cadence = verify_cadence_of(harness.runtime, sid)
+          assert(
+            !cadence.redVerifyOpen && cadence.editsSinceVerify == 0,
+            "the successful verifier must clear stale failure and debt: ${json_stringify(cadence)}",
+          )
+          fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+        },
+      )
+      harness.agent.close(sid)
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+@test(cases: [{name: "other_command", args: [{command: "cargo test --help"}, "succeeded"]}, {name: "other_cwd", args: [{command: "cargo test", cwd: "other"}, "succeeded"]}, {name: "extra_environment", args: [{command: "cargo test", env: {MODE: "changed"}}, "succeeded"]}, {name: "compound_command", args: [{command: "cargo test || true"}, "succeeded"]}, {name: "pending", args: [{command: "cargo test"}, "running"]}, {name: "unreported", args: [{command: "cargo test"}, "unknown"]}, {name: "changed_workspace", args: [{command: "cargo test"}, "changed_workspace"]}, {name: "different_recorded_command", args: [{command: "cargo test"}, "different_recorded_command"]}, {name: "missing_census", args: [{command: "cargo test"}, "missing_census"]}, {name: "unobserved_paths", args: [{command: "cargo test"}, "unobserved_paths"]}])
+pipeline test_other_runs_cannot_clear_verification_failure(
+  harness: Harness,
+  args: dict,
+  command_status: string,
+) {
+  const sid = "exact-run-negative-${harness.random.uuid()}"
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, verify_command: "cargo test"},
+        repeat: true,
+      },
+    ],
+    { _ ->
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      const red = handler_run_result(
+        run_dispatch_result("failed", {status: "completed", exit_code: 1}, "cargo test"),
+      )
+      emit_run_result(harness, sid, "initial", "verify", {}, red)
+      verify_cadence_record_edit(harness.runtime, sid)
+      const result = if ["succeeded", "missing_census"].contains(command_status) {
+        handler_run_result(
+          run_dispatch_result("passed", {status: "completed", exit_code: 0}, "cargo test"),
+        )
+      } else if command_status == "running" {
+        handler_run_result(
+          run_dispatch_result("running", {status: "running", handle_id: "pending"}, "cargo test"),
+        )
+      } else if command_status == "changed_workspace" {
+        const passed = handler_run_result(
+          run_dispatch_result("passed", {status: "completed", exit_code: 0}, "cargo test"),
+        )
+        passed
+          + {
+            data: passed.data
+              + {
+                workspace_mutation: {
+                  mutation_status: "applied",
+                  changed_paths: ["app.py"],
+                  unobserved: [],
+                },
+              },
+          }
+      } else if command_status == "unobserved_paths" {
+        const passed = handler_run_result(
+          run_dispatch_result("passed", {status: "completed", exit_code: 0}, "cargo test"),
+        )
+        passed
+          + {
+            data: passed.data
+              + {
+                workspace_mutation: {
+                  mutation_status: "not_applied",
+                  changed_paths: [],
+                  unobserved: [".venv/"],
+                },
+              },
+          }
+      } else if command_status == "different_recorded_command" {
+        handler_run_result(
+          run_dispatch_result("passed", {status: "completed", exit_code: 0}, "cargo test --help"),
+        )
+      } else {
+        {text: "unreported"}
+      }
+      emit_run_result(
+        harness,
+        sid,
+        "probe",
+        "run",
+        args,
+        result,
+        command_status != "missing_census",
+      )
+      const state = verify_cadence_of(harness.runtime, sid)
+      assert(
+        state.redVerifyOpen && state.editsSinceVerify == 1 && state.verifyRuns == 1,
+        "an unrelated, pending, or unreported run must not change verification: ${json_stringify(state)}",
+      )
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+pipeline test_failed_exact_verifier_run_keeps_failure(harness: Harness) {
+  const sid = "exact-run-failed-${harness.random.uuid()}"
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, verify_command: "cargo test"},
+        repeat: true,
+      },
+    ],
+    { _ ->
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      verify_cadence_record_edit(harness.runtime, sid)
+      const red = handler_run_result(
+        run_dispatch_result("failed", {status: "completed", exit_code: 1}, "cargo test"),
+      )
+      emit_run_result(harness, sid, "failed", "run", {command: "cargo test"}, red)
+      const state = verify_cadence_of(harness.runtime, sid)
+      assert(
+        state.redVerifyOpen && state.editsSinceVerify == 0 && state.verifyRuns == 1,
+        "the failed exact verifier must be recorded as a failure: ${json_stringify(state)}",
+      )
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+@test(cases: [{name: "edit_completes_during_run", args: [false]}, {name: "edit_is_already_running", args: [true]}])
+pipeline test_overlapping_edit_does_not_clear_verification(
+  harness: Harness,
+  edit_started_first: bool,
+) {
+  const sid = "exact-run-overlap-${harness.random.uuid()}"
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, verify_command: "cargo test"},
+        repeat: true,
+      },
+    ],
+    { _ ->
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      const red = handler_run_result(
+        run_dispatch_result("failed", {status: "completed", exit_code: 1}, "cargo test"),
+      )
+      emit_run_result(harness, sid, "initial", "verify", {}, red)
+      const edit_call = {
+        type: "tool_call",
+        tool_call_id: "edit",
+        tool_name: "edit",
+        kind: "edit",
+        raw_input: {path: "app.py"},
+      }
+      const run_call = {
+        type: "tool_call",
+        tool_call_id: "run",
+        tool_name: "run",
+        kind: "execute",
+        raw_input: {command: "cargo test"},
+      }
+      if edit_started_first {
+        tool_outcome_event_router(harness, sid, edit_call)
+      }
+      tool_outcome_event_router(harness, sid, run_call)
+      if !edit_started_first {
+        tool_outcome_event_router(harness, sid, edit_call)
+        tool_outcome_event_router(
+          harness,
+          sid,
+          {
+            type: "tool_call_update",
+            tool_call_id: "edit",
+            tool_name: "edit",
+            status: "completed",
+            raw_output: {text: "Patched app.py"},
+          },
+        )
+      }
+      const green = handler_run_result(
+        run_dispatch_result("passed", {status: "completed", exit_code: 0}, "cargo test"),
+      )
+      tool_outcome_event_router(
+        harness,
+        sid,
+        {
+          type: "tool_call_update",
+          tool_call_id: "run",
+          tool_name: "run",
+          status: "completed",
+          raw_output: with_clean_census(green),
+        },
+      )
+      const state = verify_cadence_of(harness.runtime, sid)
+      assert(
+        state.redVerifyOpen && state.verifyRuns == 1,
+        "a check overlapping another tool cannot clear verification state: ${json_stringify(state)}",
+      )
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+@test(cases: [{name: "known_handle", args: ["background", true]}, {name: "unknown_handle", args: ["", false]}])
+pipeline test_background_command_keeps_verifier_uncredited_until_settled(
+  harness: Harness,
+  handle: string,
+  settles: bool,
+) {
+  const sid = "exact-run-background-${harness.random.uuid()}"
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, verify_command: "cargo test"},
+        repeat: true,
+      },
+    ],
+    { _ ->
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      const red = handler_run_result(
+        run_dispatch_result("failed", {status: "completed", exit_code: 1}, "cargo test"),
+      )
+      const green = handler_run_result(
+        run_dispatch_result("passed", {status: "completed", exit_code: 0}, "cargo test"),
+      )
+      const running = handler_run_result(
+        run_dispatch_result("running", {status: "running", handle_id: handle}, "sleep"),
+      )
+      emit_run_result(harness, sid, "initial", "verify", {}, red)
+      emit_run_result(harness, sid, "background", "run", {command: "sleep"}, running)
+      const still_running = handler_run_result(
+        run_dispatch_result("running", {status: "running"}, "sleep"),
+      )
+      emit_run_result(
+        harness,
+        sid,
+        "still-running",
+        "poll_command",
+        {handle_id: "background"},
+        still_running,
+      )
+      emit_run_result(harness, sid, "first", "run", {command: "cargo test"}, green)
+      assert(
+        verify_cadence_of(harness.runtime, sid).redVerifyOpen,
+        "a background command may still change the workspace",
+      )
+      const denied = handler_run_result(
+        run_dispatch_status_result("denied", "consent_denied", "sleep"),
+      )
+      emit_run_result(harness, sid, "denied", "wait_command", {handle_id: "background"}, denied)
+      emit_run_result(harness, sid, "after-denial", "run", {command: "cargo test"}, green)
+      assert(
+        verify_cadence_of(harness.runtime, sid).redVerifyOpen,
+        "a denied wait does not settle the background command",
+      )
+      const settled = handler_run_result(
+        run_dispatch_result("done", {status: "completed", exit_code: 0}, "sleep"),
+      )
+      emit_run_result(harness, sid, "wait", "wait_command", {handle_id: "background"}, settled)
+      emit_run_result(harness, sid, "second", "run", {command: "cargo test"}, green)
+      assert(
+        verify_cadence_of(harness.runtime, sid).redVerifyOpen != settles,
+        "only a known matching handle can settle the background command",
+      )
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}
+
+fn emit_run_result(
+  harness: Harness,
+  sid: string,
+  id: string,
+  name: string,
+  args: dict,
+  result: dict,
+  provide_census: bool = true,
+) -> nil {
+  tool_outcome_event_router(
+    harness,
+    sid,
+    {type: "tool_call", tool_call_id: id, tool_name: name, kind: "execute", raw_input: args},
+  )
+  tool_outcome_event_router(
+    harness,
+    sid,
+    {
+      type: "tool_call_update",
+      tool_call_id: id,
+      tool_name: name,
+      status: "completed",
+      raw_output: provide_census ? with_clean_census(result) : result,
+    },
+  )
+  return nil
+}
+
+fn with_clean_census(result: dict) -> dict {
+  if result?.data?.workspace_mutation != nil {
+    return result
+  }
+  return result
+    + {
+      data: (result?.data ?? {})
+        + {workspace_mutation: {mutation_status: "not_applied", changed_paths: [], unobserved: []}},
+    }
+}
+
+pipeline test_cancelled_background_command_allows_a_new_exact_verifier(harness: Harness) {
+  host_project_root_reset_cache()
+  with_project(
+    harness.fs,
+    [{name: "file.txt", body: "fixture\n"}],
+    { root ->
+      const sid = harness.agent.open(nil)
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {session_id: sid, verify_command: "cargo test"},
+            repeat: true,
+          },
+          {
+            capability: "project",
+            method: "skills",
+            unregistered_ok: true,
+            result: [],
+            repeat: true,
+          },
+          {capability: "workspace", method: "project_root", result: root, repeat: true},
+          {
+            capability: "permission",
+            method: "request",
+            unregistered_ok: true,
+            result: {approved: true},
+            repeat: true,
+          },
+        ],
+        { _ ->
+          fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+          install_tool_outcome_sink(harness, sid)
+          const red = handler_run_result(
+            run_dispatch_result("failed", {status: "completed", exit_code: 1}, "cargo test"),
+          )
+          emit_run_result(harness, sid, "initial", "verify", {}, red)
+          const started = run_one_tool(
+            harness,
+            sid,
+            {name: "run", args: {command: "sleep 30", background: true}},
+          )
+          const runs = started.filter(
+            { e ->
+              e?.type == "tool_call_update" && e?.tool_name == "run" && e?.status == "completed"
+            },
+          )
+          assert(
+            len(runs) == 1 && runs[0]?.raw_output?.data?.run_outcome?.command_status == "running",
+            "the process must really start in the background",
+          )
+          const handle = to_string(runs[0]?.raw_output?.data?.run_outcome?.handle_id ?? "")
+          assert(handle != "", "the real background process must have a handle")
+          try {
+            const cancelled = run_one_tool(
+              harness,
+              sid,
+              {name: "kill_command", args: {handle_id: handle, wait_result_ms: 3000}},
+            )
+            const kills = cancelled.filter(
+              { e ->
+                e?.type == "tool_call_update" && e?.tool_name == "kill_command"
+                  && e?.status == "completed"
+              },
+            )
+            const terminal = kills[0]?.raw_output?.data?.process_terminal
+            assert(
+              len(kills) == 1 && terminal?.handle_id == handle,
+              "the real kill must publish a terminal receipt: ${json_stringify(kills)}",
+            )
+            const green = handler_run_result(
+              run_dispatch_result("passed", {status: "completed", exit_code: 0}, "cargo test"),
+            )
+            emit_run_result(harness, sid, "after-kill", "run", {command: "cargo test"}, green)
+            assert(
+              !verify_cadence_of(harness.runtime, sid).redVerifyOpen,
+              "a terminated background process must not prevent a later verifier",
+            )
+          } finally {
+            const _ = try {
+              host_process_cancel(harness.tools, {handle_id: handle})
+            }
+            fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+          }
+        },
+      )
+      harness.agent.close(sid)
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+fn run_one_tool(harness: Harness, sid: string, call: dict) -> list {
+  const script = [{text: "<tool_call>\n${json_stringify(call)}\n</tool_call>"}]
+  const captured = agent_capture_events(
+    harness.agent,
+    sid,
+    fn() { with_llm_script(
+      harness.llm,
+      script,
+      { _ ->
+        const options: AgentSpec = {
+          provider: "mock",
+          model: "mock-model",
+          session_id: sid,
+          max_iterations: 1,
+          loop_until_done: true,
+          done_sentinel: "##DONE##",
+          tools: select_tools(harness, ["run", "kill_command"]),
+          tool_format: "text",
+          llm_caller: default_llm_caller(harness),
+        }
+        return agent_loop(harness, "Use the requested tool.", "Use the tools.", options)
+      },
+    ) },
+  )
+  return captured?.events ?? []
+}
+
+@test(cases: [{name: "terminal_timeout", args: ["timeout", true]}, {name: "unmeasured_cancel", args: ["unmeasured", false]}, {name: "wrong_handle", args: ["wrong", false]}])
+pipeline test_only_a_terminal_matching_handle_releases_background(
+  harness: Harness,
+  kind: string,
+  settles: bool,
+) {
+  const sid = "terminal-handle-${harness.random.uuid()}"
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, verify_command: "cargo test"},
+        repeat: true,
+      },
+    ],
+    { _ ->
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      const red = handler_run_result(
+        run_dispatch_result("failed", {status: "completed", exit_code: 1}, "cargo test"),
+      )
+      const green = handler_run_result(
+        run_dispatch_result("passed", {status: "completed", exit_code: 0}, "cargo test"),
+      )
+      const running = handler_run_result(
+        run_dispatch_result("running", {status: "running", handle_id: "background"}, "sleep"),
+      )
+      emit_run_result(harness, sid, "initial", "verify", {}, red)
+      emit_run_result(harness, sid, "background", "run", {command: "sleep"}, running)
+      if kind == "timeout" {
+        const timed_out = handler_run_result(
+          run_dispatch_status_result("timed out", "timed_out", "sleep"),
+        )
+        emit_run_result(harness, sid, "wait", "wait_command", {handle_id: "background"}, timed_out)
+      } else {
+        const receipt = kind == "wrong" ? {
+          data: {process_terminal: {handle_id: "other", status: "killed"}},
+        } : {data: {}}
+        emit_run_result(harness, sid, "kill", "kill_command", {handle_id: "background"}, receipt)
+      }
+      emit_run_result(harness, sid, "verify", "run", {command: "cargo test"}, green)
+      assert(
+        verify_cadence_of(harness.runtime, sid).redVerifyOpen != settles,
+        "only the matching terminal result can release the background handle",
+      )
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}

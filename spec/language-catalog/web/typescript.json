@@ -1,0 +1,192 @@
+  {
+    "id": "typescript",
+    "verifierConfigPaths": [
+      {
+        "path": "(^|/)vitest\\.config\\.[a-z]+$",
+        "note": "Vitest runner configuration."
+      },
+      {
+        "path": "(^|/)vitest\\.workspace\\.[a-z]+$",
+        "note": "Vitest workspace projection of which suites run."
+      },
+      {
+        "path": "(^|/)tsconfig([.-][A-Za-z0-9_.-]+)?\\.json$",
+        "line": "\"(strict|strictNullChecks|noImplicitAny|noUnusedLocals|noUnusedParameters|skipLibCheck|exclude|include|types|typeRoots)\"\\s*:",
+        "note": "tsconfig is shared build configuration; only the strictness and file-selection keys change what a type-checking verify accepts."
+      }
+    ],
+    "name": "TypeScript",
+    "taskIntentAliases": [
+      "ts"
+    ],
+    "extensions": [
+      "ts",
+      "tsx",
+      "mts",
+      "cts"
+    ],
+    "testFilePatterns": [
+      ".test.ts",
+      ".spec.ts",
+      ".integration.test.ts",
+      ".e2e.test.ts"
+    ],
+    "importPrefixes": [
+      "import ",
+      "} from ",
+      "require("
+    ],
+    "importPathRegex": "from\\s+['\"](\\.\\S+)['\"]",
+    "testFrameworks": [
+      "vitest",
+      "jest",
+      "mocha"
+    ],
+    "testHelperNames": [
+      "integration-helpers.ts",
+      "integration-helpers.js",
+      "integration-setup.ts",
+      "test-utils.ts",
+      "helpers.ts"
+    ],
+    "resolveExtensions": [
+      "ts",
+      "tsx",
+      "js",
+      "jsx"
+    ],
+    "testCommands": {
+      "vitest": "npx vitest run",
+      "jest": "npx jest",
+      "mocha": "npx mocha"
+    },
+    "toolchainProbe": {
+      "vitest": "{node_exec} vitest --version",
+      "jest": "{node_exec} jest --version",
+      "mocha": "{node_exec} mocha --version"
+    },
+    "buildCommands": {
+      "typecheck": "npx tsc --noEmit",
+      "lint": "npx eslint"
+    },
+    "fastCheck": "npx tsc --noEmit",
+    "staticCheck": {
+      "command": null,
+      "tier": "skip",
+      "note": "No cheap single-file fallback: tsc --noEmit on one file is noisy without a project-scoped invocation. Semantic checking is deferred to the agent-driven verify / E2 oracle (run via the tsconfig project)."
+    },
+    "defaultTestImports": [
+      "import { describe, it, expect } from 'vitest'"
+    ],
+    "assertionPatterns": [
+      "expect(x).toBe(y)",
+      "expect(x).toEqual(y)",
+      "expect(x).toBeDefined()"
+    ],
+    "scaffoldStub": "{ throw new Error(\"TODO\") }",
+    "trivialBody": "    // trivial",
+    "placeholderDeclaration": "export function {name}() {\n{body}\n}",
+    "testPlaceholderDeclaration": "it(\"{name}\", () => {\n{body}\n})",
+    "compileErrorPatterns": [
+      "error TS",
+      "Cannot find module",
+      "has no exported member"
+    ],
+    "compileErrorExitCode": 2,
+    "testFilterTemplate": "-- {file}",
+    "passedCountPatterns": [
+      "Tests:\\s+(\\d+)\\s+passed",
+      "(\\d+)\\s+(?:passed|passing)"
+    ],
+    "failedCountPatterns": [
+      "(\\d+)\\s+failed"
+    ],
+    "testPassIndicators": [
+      "0 failed"
+    ],
+    "formatters": [
+      {
+        "name": "prettier",
+        "kind": "deterministic_in_place",
+        "check": "node_modules/.bin/prettier --list-different $FILE",
+        "apply": "node_modules/.bin/prettier --write $FILE",
+        "cleanWhen": "exit_zero_and_silent",
+        "declaredBy": {
+          "files": [
+            ".prettierrc",
+            ".prettierrc.json",
+            ".prettierrc.yaml",
+            ".prettierrc.yml",
+            ".prettierrc.json5",
+            ".prettierrc.js",
+            ".prettierrc.cjs",
+            ".prettierrc.mjs",
+            ".prettierrc.ts",
+            ".prettierrc.cts",
+            ".prettierrc.mts",
+            ".prettierrc.toml",
+            "prettier.config.js",
+            "prettier.config.cjs",
+            "prettier.config.mjs",
+            "prettier.config.ts",
+            "prettier.config.cts",
+            "prettier.config.mts"
+          ],
+          "manifestKeys": [
+            {
+              "manifest": "package.json",
+              "keyPath": [
+                "prettier"
+              ]
+            },
+            {
+              "manifest": "package.json",
+              "keyPath": [
+                "devDependencies",
+                "prettier"
+              ]
+            },
+            {
+              "manifest": "package.json",
+              "keyPath": [
+                "dependencies",
+                "prettier"
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "entryPointFiles": [
+      "index.ts",
+      "main.ts",
+      "app.ts",
+      "server.ts",
+      "mod.ts"
+    ],
+    "packageManifests": [
+      "package.json"
+    ],
+    "testDirectoryNames": [
+      "__tests__",
+      "tests",
+      "test",
+      "spec"
+    ],
+    "testScopingHint": "Run tests for a specific file: 'npx vitest run path/to/file.test.ts' or 'npx jest path/to/file.test.ts'.",
+    "dependencyResolve": {
+      "command": "cd $DIR && npm install --package-lock-only --no-audit --no-fund 2>&1",
+      "manifests": [
+        "package.json"
+      ]
+    },
+    "testCommandAliases": [
+      "vitest",
+      "jest",
+      "mocha"
+    ],
+    "testOutputFingerprints": [
+      "expect(",
+      "toBe("
+    ]
+  }

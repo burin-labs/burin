@@ -1,0 +1,10 @@
+import { format_harn_sources } from "./lib/harn-source-maintenance"
+
+fn main(harness: Harness) {
+  require argv == [] || argv == ["--fix"], "usage: check-harn-format.harn [--fix]"
+  const root = harness.fs.cwd()
+  const binary = harness.env.get("HARN") ?? path_join(root, "Sources/BurinCore/Resources/bin/harn")
+  if !format_harn_sources(harness, root, binary, argv == []) {
+    harness.runtime.exit(1)
+  }
+}

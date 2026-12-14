@@ -1,0 +1,1122 @@
+// tests/test_result_classify.harn
+//
+// Unit coverage for the shared tool-result classifiers extracted from the
+// completion gate and the loop detector into lib/tools/result-classify.harn.
+// These pin the exact string-set / edge-string behavior that BOTH former
+// callers depended on so the DRY extraction is provably behavior-preserving:
+//
+//   * the canonical capitalized in-band failure envelopes the emitters produce
+//     (`Error: [Edit rejected]`, `File already exists`, `Missing required
+//     parameter`, `No matching template`),
+//   * the run_codemod applied/dry-run/rewritten vocabulary plus the
+//     `"status":"dry_run"` negative guard, and
+//   * the successful-write dispatch over (tool_name, kind, text), including the
+//     loop-detector-only `kind == "edit"` branch.
+//
+// The reconciliation the extraction made (case-insensitive matching, unifying
+// completion-judge's case-sensitive set with loop-detector's lower-cased set)
+// is pinned explicitly: the canonical capitalized strings still classify the
+// same, and a non-canonically-cased failure is now also caught.
+import {
+  agent_event_raw_output_text,
+  tool_call_cause_is_provider_fault,
+  tool_command_satisfies_declared,
+  tool_result_classification_catalog_invariant_errors,
+  tool_result_classification_catalog_invariant_errors_for,
+  tool_result_command_header,
+  tool_result_command_status,
+  tool_result_command_status_is_failure,
+  tool_result_edit_failure_receipt_prefix,
+  tool_result_edit_failure_receipt_schema,
+  tool_result_edit_mutation_status,
+  tool_result_edit_outcome,
+  tool_result_edit_outcome_from_record,
+  tool_result_edit_rejection_class,
+  tool_result_is_codemod_apply,
+  tool_result_is_dispatch_rejection,
+  tool_result_is_edit_tool_rejection,
+  tool_result_is_provider_fault,
+  tool_result_is_successful_write,
+  tool_result_is_textual_failure,
+  tool_result_post_edit_check_from_record,
+  tool_result_post_edit_check_status,
+  tool_result_post_edit_check_status_from_record,
+} from "../../pipelines/lib/tools/result-classify"
+
+pipeline test_tool_result_classification_catalog_invariants(harness: Harness) {
+  const errors = tool_result_classification_catalog_invariant_errors(harness)
+  assert(
+    len(errors) == 0,
+    "bundled tool-result classification catalog must satisfy placement invariants: ${to_string(errors)}",
+  )
+  const bad = {
+    edit_rejection: {generic_markers: ["[Edit rejected]"]},
+    edit_rejection_classes: [
+      {class: "anchor_error", markers: ["[Edit rejected]"]},
+      {class: "syntax_error", patterns: [r"\[edit rejected\]"]},
+    ],
+  }
+  const bad_errors = tool_result_classification_catalog_invariant_errors_for(bad)
+  assert(
+    len(bad_errors) == 2,
+    "synthetic bad catalog should expose both errors: ${to_string(bad_errors)}",
+  )
+  assert(
+    bad_errors[0]?.rule == "generic_edit_rejection_marker_not_class_specific",
+    "first diagnostic should name the generic-marker placement rule: ${to_string(bad_errors)}",
+  )
+  assert(
+    bad_errors[0]?.field == "markers" && bad_errors[0]?.class == "anchor_error",
+    "literal marker diagnostic should remain structured: ${to_string(bad_errors)}",
+  )
+  assert(
+    bad_errors[1]?.field == "patterns" && bad_errors[1]?.class == "syntax_error",
+    "regex diagnostic should remain structured: ${to_string(bad_errors)}",
+  )
+}
+
+/**
+ * `agent_event_raw_output_text` extracts the body from every real `raw_output`
+ * shape. The live wire shape is a BARE STRING (or null), not a `{ text: ... }`
+ * dict — the
+ * dead-grounding-sink bug was every consumer reading `raw_output?.text` and
+ * getting nil on the real stream. Pin all three shapes here.
+ */
+pipeline test_agent_event_raw_output_text_extracts_every_shape() {
+  // The live shape: a bare string.
+  assert(
+    agent_event_raw_output_text({raw_output: "Command failed (exit 1): boom"})
+      == "Command failed (exit 1): boom",
+    "a bare-string raw_output must return the string verbatim",
+  )
+  // The dict shape the unit tests hand-build.
+  assert(
+    agent_event_raw_output_text({raw_output: {text: "diag body"}}) == "diag body",
+    "a { text: ... } dict must return .text",
+  )
+  // Common dict aliases some host tools use.
+  assert(agent_event_raw_output_text({raw_output: {output: "out"}}) == "out", "dict .output alias")
+  assert(agent_event_raw_output_text({raw_output: {body: "bod"}}) == "bod", "dict .body alias")
+  // Null / missing / non-stringy shapes degrade to "" (never throw).
+  assert(agent_event_raw_output_text({raw_output: nil}) == "", "null raw_output -> empty")
+  assert(agent_event_raw_output_text({}) == "", "missing raw_output -> empty")
+  assert(agent_event_raw_output_text({raw_output: 42}) == "", "non-string/dict raw_output -> empty")
+  assert(
+    agent_event_raw_output_text({raw_output: {other: "x"}}) == "",
+    "dict without text/output/body -> empty",
+  )
+  assert(
+    agent_event_raw_output_text({raw_output: {body: "event body"}, result: "workflow body"})
+      == "event body",
+    "event extraction must not fall through to a workflow result field",
+  )
+  assert(
+    agent_event_raw_output_text({result: "workflow body"}) == "",
+    "event extraction must ignore a post-turn workflow-only result",
+  )
+}
+
+pipeline test_command_header_parses_current_and_legacy_shapes() {
+  const current = tool_result_command_header(
+    "Command succeeded (exit 0): uv run pytest tests/unit/test_api.py\n3 passed",
+  )
+  assert(current?.status == "succeeded", "current exit header status: ${to_string(current)}")
+  assert(
+    current?.prefix == "Command succeeded",
+    "current exit header prefix: ${to_string(current)}",
+  )
+  assert(current?.has_exit_code == true, "current exit header should expose exit-code presence")
+  assert(current?.exit_code == "0", "current exit header code: ${to_string(current)}")
+  assert(
+    current?.command == "uv run pytest tests/unit/test_api.py",
+    "current exit header command: ${to_string(current)}",
+  )
+  const legacy = tool_result_command_header("Command failed: cargo test -p crate\nfailures:")
+  assert(legacy?.status == "failed", "legacy colon header status: ${to_string(legacy)}")
+  assert(
+    tool_result_command_status("Command failed: cargo test -p crate\nfailures:") == "failed",
+    "status helper should expose the normalized parsed status",
+  )
+  assert(legacy?.has_exit_code == false, "legacy colon header has no exit code")
+  assert(
+    legacy?.command == "cargo test -p crate",
+    "legacy colon header command: ${to_string(legacy)}",
+  )
+}
+
+pipeline test_command_header_parses_wrapped_and_commandless_shapes() {
+  const wrapped = tool_result_command_header(
+    "[result of run]\ninline Command succeeded: ignored\n\t Command timed out (exit 124): zig build test\r\nCommand failed: later header\n[end of run result]",
+  )
+  assert(wrapped?.status == "timed_out", "wrapped status: ${to_string(wrapped)}")
+  assert(wrapped?.exit_code == "124", "wrapped exit code: ${to_string(wrapped)}")
+  assert(wrapped?.command == "zig build test", "wrapped command: ${to_string(wrapped)}")
+  assert(
+    tool_result_command_status("Command failed to start (exit -1): pytest -q") == "spawn_failed",
+    "failed-to-start status must parse from the host renderer vocabulary",
+  )
+  assert(
+    tool_result_command_status("Command was blocked (exit -1): rm -rf /") == "blocked",
+    "blocked status must parse from the host renderer vocabulary",
+  )
+  assert(
+    tool_result_command_status("Command was killed (exit -1): go test ./...") == "killed",
+    "killed status must parse from the host renderer vocabulary",
+  )
+  assert(
+    tool_result_command_status("Command running in background (exit 0): npm test") == "running",
+    "background status must parse without classifying as a completed failure",
+  )
+  const commandless = tool_result_command_header("Command succeeded (exit 0)\nREADME.md:3:TODO fix")
+  assert(commandless?.status == "succeeded", "commandless status: ${to_string(commandless)}")
+  assert(commandless?.has_exit_code == true, "commandless exit marker: ${to_string(commandless)}")
+  assert(
+    commandless?.command == "",
+    "commandless result must not invent a command: ${to_string(commandless)}",
+  )
+  for body in ["plain tool output", "inline Command succeeded: ignored\ncommand failed: wrong case"] {
+    const absent = tool_result_command_header(body)
+    assert(absent?.status == "", "plain output has no command header: ${to_string(absent)}")
+    assert(absent?.command == "", "plain output has no command: ${to_string(absent)}")
+  }
+}
+
+pipeline test_tool_command_satisfies_declared_allows_only_output_modifiers(harness: Harness) {
+  const verifier = "uv run pytest tests/unit/test_experiment_service.py"
+  assert(
+    tool_command_satisfies_declared(
+      harness,
+      "uv run pytest tests/unit/test_experiment_service.py -q",
+      verifier,
+    ),
+    "pytest quiet output variant should satisfy the declared verifier",
+  )
+  assert(
+    tool_command_satisfies_declared(
+      harness,
+      "python -m py_compile src/experiment_service.py && uv run pytest tests/unit/test_experiment_service.py -q",
+      verifier,
+    ),
+    "fast-check prefix plus quiet verifier should satisfy the declared verifier",
+  )
+  assert(
+    tool_command_satisfies_declared(
+      harness,
+      "uv run pytest tests/unit/test_experiment_service.py --verbose",
+      verifier,
+    ),
+    "pytest verbosity-only variants should satisfy the declared verifier",
+  )
+  assert(
+    !tool_command_satisfies_declared(
+      harness,
+      "uv run pytest tests/unit/test_experiment_service.py -k create",
+      verifier,
+    ),
+    "pytest -k changes selection and must not satisfy the declared verifier",
+  )
+  assert(
+    !tool_command_satisfies_declared(
+      harness,
+      "uv run pytest tests/unit/test_experiment_service.py -x",
+      verifier,
+    ),
+    "pytest -x changes fail-fast semantics and must not satisfy the declared verifier",
+  )
+  assert(
+    !tool_command_satisfies_declared(
+      harness,
+      "uv run pytest tests/unit/test_other_service.py -q",
+      verifier,
+    ),
+    "a different test target must not satisfy the declared verifier",
+  )
+  const compound =
+    "grep -v pytest src/config.py && uv run pytest tests/unit/test_experiment_service.py"
+  assert(
+    tool_command_satisfies_declared(harness, "${compound} -q", compound),
+    "pytest output modifiers may vary without stripping semantic flags from neighboring segments",
+  )
+  assert(
+    !tool_command_satisfies_declared(
+      harness,
+      "grep pytest src/config.py && uv run pytest tests/unit/test_experiment_service.py -q",
+      compound,
+    ),
+    "semantic flags in non-pytest verifier segments must remain part of the command identity",
+  )
+  assert(
+    tool_command_satisfies_declared(
+      harness,
+      "uv run --with pytest --no-project pytest tests/unit/test_experiment_service.py -q",
+      "uv run --with pytest --no-project pytest tests/unit/test_experiment_service.py",
+    ),
+    "uv run pytest wrapper options should still permit pytest output-only variants",
+  )
+}
+
+pipeline test_textual_failure_canonical_envelopes(harness: Harness, task: any) {
+  // The exact strings the host emitters produce (see edit-error-messages.harn,
+  // edit-dispatch.harn, workspace.harn, template.harn).
+  assert(
+    tool_result_is_textual_failure(
+      harness,
+      "Error: [Edit rejected] something. Your edit was NOT applied.",
+    ),
+    "canonical `Error: [Edit rejected]` envelope is a textual failure",
+  )
+  assert(
+    tool_result_is_textual_failure(
+      harness,
+      "Error: File already exists: tests/test_calc.py. Refusing to replace existing content.",
+    ),
+    "canonical `Error: File already exists` is a textual failure",
+  )
+  assert(
+    tool_result_is_textual_failure(
+      harness,
+      "File already exists: foo.py. scaffold only creates new files.",
+    ),
+    "bare `File already exists` prefix is a textual failure",
+  )
+  assert(
+    tool_result_is_textual_failure(harness, "Missing required parameter: path"),
+    "`Missing required parameter` prefix is a textual failure",
+  )
+  assert(
+    tool_result_is_textual_failure(harness, "No matching template for foo.py"),
+    "`No ` prefix is a textual failure",
+  )
+  // `[Edit rejected]` is matched as a substring, not only a prefix.
+  assert(
+    tool_result_is_textual_failure(harness, "some preamble then [Edit rejected] later"),
+    "`[Edit rejected]` is matched anywhere in the body",
+  )
+}
+
+pipeline test_textual_failure_negatives(harness: Harness, task: any) {
+  assert(!tool_result_is_textual_failure(harness, ""), "empty body is not a failure")
+  assert(!tool_result_is_textual_failure(harness, "   "), "whitespace-only body is not a failure")
+  assert(
+    !tool_result_is_textual_failure(harness, "Wrote 42 lines to src/main.py"),
+    "a normal success body is not a failure",
+  )
+  assert(
+    !tool_result_is_textual_failure(harness, "Command succeeded\nall tests pass"),
+    "a successful run body is not a failure",
+  )
+  // `No ` requires a trailing space — `Nothing` must not trip the prefix.
+  assert(
+    !tool_result_is_textual_failure(harness, "Nothing to change"),
+    "`No` without a trailing space is not a failure",
+  )
+  // BENIGN "No ..." host-tool output must NOT be a failure. The previous bare
+  // `starts_with("no ")` swept all of these in, feeding the SSoT's downstream
+  // consumers (completion gate, loop detector, futile guard, learned-card feedback)
+  // phantom failures on routine search/status results.
+  for benign in [
+    "No matches found for pattern 'foo'",
+    "No matches found.",
+    "No files matched **/*.zig in scope.",
+    "No text matches found for `bar`",
+    "No diagnostics available for src/main.zig",
+    "No symbol outline for foo.txt (the language has no tree-sitter outline support).",
+    "No files import src/util.zig.",
+    "No changes since seq 42.",
+    "No information found for this query.",
+    "No command output available at /tmp/run.log",
+    "No tests were affected by this change; skipping.",
+  ] {
+    assert(
+      !tool_result_is_textual_failure(harness, benign),
+      "benign `No ...` search/status output must not be a textual failure; tripped on: ${benign}",
+    )
+  }
+  // ...while the ENUMERATED genuine host-tool errors stay failures.
+  assert(
+    tool_result_is_textual_failure(harness, "No such file or directory: src/missing.zig"),
+    "`No such file` is a genuine failure",
+  )
+  assert(
+    tool_result_is_textual_failure(harness, "no edits were applied to src/main.zig"),
+    "`no edits were applied` is a genuine edit failure",
+  )
+  assert(
+    tool_result_is_textual_failure(harness, "No valid tool call was parsed. Your next response..."),
+    "`No valid tool ...` is a genuine tool-parse failure",
+  )
+}
+
+pipeline test_textual_failure_case_insensitive_reconciliation(harness: Harness, task: any) {
+  // Reconciliation: completion-judge matched case-SENSITIVELY, loop-detector
+  // case-INSENSITIVELY. The unified predicate is case-insensitive, so the
+  // canonical capitalized form and any other casing classify identically.
+  assert(
+    tool_result_is_textual_failure(harness, "error: lowercase variant"),
+    "lower-cased `error:` is caught (loop-detector parity)",
+  )
+  assert(
+    tool_result_is_textual_failure(harness, "ERROR: upper variant"),
+    "upper-cased `ERROR:` is caught",
+  )
+  assert(
+    tool_result_is_textual_failure(harness, "file already exists: foo"),
+    "lower-cased `file already exists` is caught",
+  )
+  assert(
+    tool_result_is_textual_failure(harness, "preamble [EDIT REJECTED] tail"),
+    "upper-cased `[EDIT REJECTED]` is caught",
+  )
+}
+
+pipeline test_command_status_is_failure_predicate(task: any) {
+  // Non-success terminal outcomes are failures.
+  for failed_status in ["failed", "timed_out", "spawn_failed", "blocked", "killed", "cancelled"] {
+    assert(
+      tool_result_command_status_is_failure(failed_status),
+      "'${failed_status}' is a non-success terminal command outcome",
+    )
+  }
+  // Success and still-running are not failures; casing/whitespace tolerant.
+  assert(
+    !tool_result_command_status_is_failure("succeeded"),
+    "a succeeded command is not a failure",
+  )
+  assert(
+    !tool_result_command_status_is_failure("  Succeeded "),
+    "status matching is case/space tolerant",
+  )
+  assert(
+    !tool_result_command_status_is_failure("running"),
+    "a backgrounded command is not a failure",
+  )
+  // An absent header ABSTAINS — never decides a failure.
+  assert(!tool_result_command_status_is_failure(""), "an absent status abstains, never a failure")
+}
+
+pipeline test_codemod_apply_positives(harness: Harness, task: any) {
+  assert(
+    tool_result_is_codemod_apply(
+      harness,
+      "{\"status\":\"applied\",\"dry_run\":false,\"summary\":{}}",
+    ),
+    "JSON `status: applied` + `dry_run:false` is an apply",
+  )
+  assert(
+    tool_result_is_codemod_apply(harness, "status: applied\ndry_run: false\n2 file(s) rewritten."),
+    "textual `status: applied` is an apply",
+  )
+  assert(
+    tool_result_is_codemod_apply(harness, "2 file(s) rewritten."),
+    "`file(s) rewritten` is an apply",
+  )
+  assert(
+    tool_result_is_codemod_apply(harness, "Rewrote 3 files"),
+    "`rewrote ` (case-insensitive) is an apply",
+  )
+}
+
+pipeline test_codemod_apply_negatives(harness: Harness, task: any) {
+  assert(!tool_result_is_codemod_apply(harness, ""), "empty body is not an apply")
+  assert(
+    !tool_result_is_codemod_apply(
+      harness,
+      "{\"status\":\"dry_run\",\"dry_run\":true,\"summary\":{}}",
+    ),
+    "dry-run preview is not an apply",
+  )
+  // The `"status":"dry_run"` guard is the one loop-detector was missing; pin it
+  // so the unified predicate keeps the complete negative-guard set.
+  assert(
+    !tool_result_is_codemod_apply(harness, "status: dry_run\nstatus: applied"),
+    "`status: dry_run` short-circuits even with a later `status: applied`",
+  )
+  assert(
+    !tool_result_is_codemod_apply(harness, "Error: [Edit rejected] applied nothing"),
+    "an in-band failure body is never an apply even if it says applied",
+  )
+  assert(
+    !tool_result_is_codemod_apply(harness, "No changes were necessary"),
+    "a no-op codemod body is not an apply",
+  )
+}
+
+pipeline test_successful_write_edit_and_scaffold(harness: Harness, task: any) {
+  assert(
+    tool_result_is_successful_write(harness, "edit", "", "Wrote 10 lines to src/main.py"),
+    "a clean edit is a successful write",
+  )
+  assert(
+    tool_result_is_successful_write(
+      harness,
+      "scaffold",
+      "",
+      "Created tests/test_calc.py from template",
+    ),
+    "a clean scaffold is a successful write",
+  )
+  assert(
+    !tool_result_is_successful_write(harness, "edit", "", "Error: [Edit rejected] bad patch"),
+    "a rejected edit is not a successful write",
+  )
+  assert(
+    !tool_result_is_successful_write(harness, "scaffold", "", "File already exists: foo.py"),
+    "a scaffold that hit an existing file is not a successful write",
+  )
+}
+
+pipeline test_semantic_rename_write_requires_applied_result(harness: Harness) {
+  const applied =
+    "{applied: true, match_count: 26, status: applied, touched_files: [src/record.rs]}"
+  assert(
+    tool_result_is_successful_write(harness, "rename_symbol", "", applied),
+    "the live semantic rename result must count as a workspace write",
+  )
+  for body in [
+    "{applied: false, status: dry_run, touched_files: [src/record.rs]}",
+    "{applied: false, status: partial, touched_files: [src/record.rs]}",
+    "{applied: false, status: not_found, touched_files: []}",
+    "{applied: true, status: dry_run, touched_files: [src/record.rs]}",
+  ] {
+    assert(
+      !tool_result_is_successful_write(harness, "rename_symbol", "", body),
+      "a preview, partial result, or miss must not count as a successful rename: ${body}",
+    )
+  }
+}
+
+pipeline test_edit_outcome_splits_applied_mutation_from_advisory_status(
+  harness: Harness,
+  task: any,
+) {
+  const advisory =
+    "Applied 6 ops to src/main/scala/rulekit/RuleSerializer.scala\n\n[Diff-sanity advisory] Strong warning: the edit to src/main/scala/rulekit/RuleSerializer.scala was applied, but the diff looks destructive rather than corrective."
+  const outcome = tool_result_edit_outcome(harness, "edit", "edit", advisory)
+  assert(
+    outcome.mutation_status == "applied",
+    "applied edit text must classify as a landed mutation even if the protocol status was failed: ${to_string(outcome)}",
+  )
+  assert(
+    outcome.post_edit_check_status == "advisory",
+    "diff-sanity advisory belongs to the post-edit check channel: ${to_string(outcome)}",
+  )
+  assert(
+    tool_result_is_successful_write(harness, "edit", "edit", advisory),
+    "applied advisory edit is still a successful workspace write",
+  )
+}
+
+pipeline test_edit_outcome_recognizes_canonical_bracketed_edit_receipt(
+  harness: Harness,
+  task: any,
+) {
+  const receipt = "[edit applied] src/calc.py (4 lines)"
+  const outcome = tool_result_edit_outcome(harness, "edit", "edit", receipt)
+  assert(
+    outcome.mutation_status == "applied",
+    "canonical live edit receipt must classify as a landed mutation: ${to_string(outcome)}",
+  )
+  assert(
+    outcome.post_edit_check_status == "ok",
+    "plain applied receipt has no post-edit diagnostic channel: ${to_string(outcome)}",
+  )
+  assert(
+    tool_result_is_successful_write(harness, "edit", "edit", receipt),
+    "canonical live edit receipt is a successful workspace write",
+  )
+}
+
+pipeline test_edit_outcome_names_blocking_post_edit_diagnostics(harness: Harness, task: any) {
+  const body =
+    "Replaced lines in tests/Unit/Services/EntryExtraTest.php\n\n## Diagnostics (2 errors, via authoritative-check (php))\n  L76 ERROR: syntax error, unexpected token \"=>\"\n-> Fix these errors before running verification."
+  const outcome = tool_result_edit_outcome(harness, "edit", "edit", body)
+  assert(
+    outcome.mutation_status == "applied",
+    "replacement text means the mutation landed: ${to_string(outcome)}",
+  )
+  assert(
+    outcome.post_edit_check_status == "blocking",
+    "blocking diagnostics must be separate from mutation status: ${to_string(outcome)}",
+  )
+  assert(
+    outcome.rejection_class == "none",
+    "applied edits with post-edit diagnostics must not be reclassified as edit rejections: ${to_string(outcome)}",
+  )
+  assert(
+    tool_result_post_edit_check_status(harness, body) == "blocking",
+    "blocking classifier should be direct",
+  )
+  assert(
+    outcome.schema == "burin.tool_edit_outcome.v1"
+      && outcome.post_edit_check.schema
+        == "burin.post_edit_check.v1",
+    "typed edit outcome should carry versioned nested post-edit check metadata",
+  )
+  assert(
+    outcome.post_edit_check.needs_next_turn_before_verify,
+    "blocking typed post-edit check should require a next turn before verify",
+  )
+}
+
+pipeline test_typed_post_edit_check_metadata_wins_over_missing_prose(harness: Harness, task: any) {
+  const record = {
+    post_edit_check: {
+      schema: "burin.post_edit_check.v1",
+      status: "blocking",
+      blocking_diagnostics: true,
+      diff_sanity_advisory: false,
+      needs_next_turn_before_verify: true,
+    },
+  }
+  assert(
+    tool_result_post_edit_check_status_from_record(harness, record, "Updated src/main.rs")
+      == "blocking",
+    "typed blocking metadata should not depend on rendered diagnostic prose",
+  )
+}
+
+pipeline test_post_edit_check_record_falls_back_to_text_for_legacy_results(
+  harness: Harness,
+  task: any,
+) {
+  const body =
+    "Updated src/main.rs\n\n## Diagnostics (1 errors, via rustc)\n  L10 ERROR: expected `;`\n-> Fix these errors before running verification."
+  const malformed = {post_edit_check: {schema: "burin.post_edit_check.v1", status: "mystery"}}
+  const check = tool_result_post_edit_check_from_record(harness, malformed, body)
+  assert(check.status == "blocking", "malformed typed metadata should fall back to legacy text")
+  assert(check.blocking_diagnostics, "fallback check should preserve blocking diagnostics")
+}
+
+pipeline test_edit_outcome_names_unchecked_post_edit_coverage(harness: Harness, task: any) {
+  const unavailable =
+    "Updated src/main/scala/rulekit/RuleSerializer.scala\n\n## Coverage: unavailable\nNote: no semantic, type, or even syntax checker was available for this edit."
+  const syntactic_only =
+    "Updated src/parser.zig\n\n## Coverage: syntactic_only\nNote: only syntax-level checking ran; run the authoritative verifier before declaring done."
+  const unavailable_outcome = tool_result_edit_outcome(harness, "edit", "edit", unavailable)
+  const syntactic_outcome = tool_result_edit_outcome(harness, "edit", "edit", syntactic_only)
+  assert(
+    unavailable_outcome.mutation_status == "applied",
+    "unchecked coverage is still a landed mutation: ${to_string(unavailable_outcome)}",
+  )
+  assert(
+    unavailable_outcome.post_edit_check_status == "unchecked",
+    "coverage-unavailable post-edit note must not collapse to ok: ${to_string(unavailable_outcome)}",
+  )
+  assert(
+    syntactic_outcome.post_edit_check_status == "unchecked",
+    "syntax-only coverage cannot clear semantic/type/test diagnostics: ${to_string(syntactic_outcome)}",
+  )
+}
+
+pipeline test_edit_outcome_rejections_are_not_applied_mutations(harness: Harness, task: any) {
+  const rejected =
+    "Error: [Edit rejected] src/main.py still contains only placeholder content. The edit was rolled back."
+  assert(
+    tool_result_edit_mutation_status(harness, "edit", "edit", rejected) == "not_applied",
+    "rolled-back edit must not be a landed mutation",
+  )
+  assert(
+    tool_result_edit_rejection_class(harness, "edit", "edit", rejected) == "rolled_back",
+    "rolled-back edit rejection should expose a typed rejection class",
+  )
+  assert(
+    tool_result_edit_outcome(harness, "edit", "edit", rejected).rejection_class == "rolled_back",
+    "structured edit outcome should carry the same rejection class",
+  )
+  assert(
+    !tool_result_is_successful_write(harness, "edit", "edit", rejected),
+    "rolled-back edit is not a write",
+  )
+}
+
+pipeline test_edit_outcome_unknown_text_is_not_applied_mutation(harness: Harness, task: any) {
+  const ambiguous = "Operation finished"
+  const outcome = tool_result_edit_outcome(harness, "edit", "edit", ambiguous)
+  assert(
+    outcome.mutation_status == "unknown",
+    "ambiguous edit-like text must not be promoted to an applied mutation: ${to_string(outcome)}",
+  )
+  assert(
+    !tool_result_is_successful_write(harness, "edit", "edit", ambiguous),
+    "only normalized mutation-applied vocabulary counts as a successful write",
+  )
+}
+
+pipeline test_successful_write_kind_edit_branch(harness: Harness, task: any) {
+  // loop-detector-only branch: an `edit` KIND counts as a write even when the
+  // tool name is not literally edit/scaffold. completion-judge passes kind=""
+  // so this never fires for it.
+  assert(
+    tool_result_is_successful_write(harness, "apply_patch", "edit", "Wrote 4 lines"),
+    "an edit-kind result is a successful write regardless of tool name",
+  )
+  assert(
+    !tool_result_is_successful_write(harness, "apply_patch", "edit", "Error: [Edit rejected] nope"),
+    "an edit-kind result that failed in-band is not a successful write",
+  )
+  assert(
+    !tool_result_is_successful_write(harness, "apply_patch", "", "Wrote 4 lines"),
+    "with kind='' a non-edit/scaffold tool name is not a write (completion-judge parity)",
+  )
+}
+
+pipeline test_successful_write_codemod_and_unknown(harness: Harness, task: any) {
+  assert(
+    tool_result_is_successful_write(harness, "run_codemod", "", "status: applied\ndry_run: false"),
+    "an applying run_codemod is a successful write",
+  )
+  assert(
+    !tool_result_is_successful_write(harness, "run_codemod", "", "status: dry_run\ndry_run: true"),
+    "a dry-run run_codemod is not a successful write",
+  )
+  assert(
+    !tool_result_is_successful_write(harness, "run", "execute", "Command succeeded"),
+    "a successful run is not classified as a write",
+  )
+  assert(
+    !tool_result_is_successful_write(harness, "lookup", "read", "some file contents"),
+    "a read-only tool is not a write",
+  )
+}
+
+pipeline test_provider_fault_cause_tokens(harness: Harness, task: any) {
+  // harn#3224's machine-readable causes on the dispatch envelope / inner
+  // invalid_arguments result for tool calls whose arguments arrived empty.
+  assert(
+    tool_call_cause_is_provider_fault(harness, "empty_arguments_truncated"),
+    "empty_arguments_truncated is the provider-fault class",
+  )
+  assert(
+    tool_call_cause_is_provider_fault(harness, "empty_arguments_dropped"),
+    "empty_arguments_dropped is the provider-fault class",
+  )
+  assert(
+    tool_call_cause_is_provider_fault(harness, "  Empty_Arguments_Dropped  "),
+    "cause matching is whitespace/case tolerant",
+  )
+  assert(!tool_call_cause_is_provider_fault(harness, ""), "an absent cause is not a provider fault")
+  assert(
+    !tool_call_cause_is_provider_fault(harness, "schema_validation"),
+    "other categories are not the provider-fault class",
+  )
+}
+
+pipeline test_provider_fault_text_fallback(harness: Harness, task: any) {
+  // The exact cause-named feedback strings harn#3224 emits (truncated and
+  // dropped variants) classify via the rendered text when no cause field is
+  // available to the caller.
+  assert(
+    tool_result_is_provider_fault(
+      harness,
+      "",
+      "Tool 'edit' arrived with EMPTY arguments because the response hit the output-token limit (finish_reason=length): your tool call's arguments were TRUNCATED by the output limit. Re-issue the call with shorter content, or split the change into several smaller calls.",
+    ),
+    "the truncated cause-named feedback string is a provider fault",
+  )
+  assert(
+    tool_result_is_provider_fault(
+      harness,
+      "",
+      "Tool 'edit' arrived with EMPTY arguments — a known provider/template fault where the arguments you authored are dropped at the provider boundary, not a formatting mistake on your part. Re-issue the same call with its full arguments.",
+    ),
+    "the dropped cause-named feedback string is a provider fault",
+  )
+  // The inner result's machine token rides serialized envelopes.
+  assert(
+    tool_result_is_provider_fault(
+      harness,
+      "",
+      "{\"error\":\"invalid_arguments\",\"tool\":\"edit\",\"cause\":\"empty_arguments_dropped\"}",
+    ),
+    "a serialized result carrying the cause token is a provider fault",
+  )
+  // The cause field wins even when the text says nothing.
+  assert(
+    tool_result_is_provider_fault(harness, "empty_arguments_truncated", "anything"),
+    "an explicit cause classifies regardless of text",
+  )
+  // Old-binary (pre-#3224) outputs keep their legacy classification.
+  assert(
+    !tool_result_is_provider_fault(harness, "", "Missing required parameter: path"),
+    "the legacy missing-parameter message is NOT the provider-fault class",
+  )
+  assert(
+    tool_result_is_textual_failure(harness, "Missing required parameter: path"),
+    "the legacy missing-parameter message stays a plain textual failure",
+  )
+  assert(
+    !tool_result_is_provider_fault(harness, "", "Wrote 42 lines to src/main.py"),
+    "a normal success body is not a provider fault",
+  )
+}
+
+pipeline test_dispatch_rejection_shapes(harness: Harness, task: any) {
+  // #2245 (the #2192 class, closed at the SHAPE level): harn's dispatch emits
+  // exactly two machine inner-result error kinds — `invalid_arguments`
+  // (recoverable_tool_result) and `permission_denied` (denied_tool_result).
+  // Compact JSON serialization (envelopes / logs).
+  assert(
+    tool_result_is_dispatch_rejection(
+      harness,
+      "{\"error\":\"invalid_arguments\",\"tool\":\"edit\",\"reason\":\"Tool 'edit' is missing required parameter(s): path.\",\"next_step\":\"This was a fixable call-format slip. Re-call `edit` with the missing parameter(s) (path) included.\"}",
+    ),
+    "compact invalid_arguments JSON is a dispatch rejection",
+  )
+  // Pretty-printed serialization (render_tool_result uses to_string_pretty —
+  // the exact body the model and the loop detector see in transcripts).
+  assert(
+    tool_result_is_dispatch_rejection(
+      harness,
+      "{\n  \"error\": \"invalid_arguments\",\n  \"tool\": \"edit\",\n  \"reason\": \"Tool 'edit' is missing required parameter(s): path.\"\n}",
+    ),
+    "pretty-printed invalid_arguments JSON is a dispatch rejection",
+  )
+  // Harn dict stringification (a structured raw_output through to_string).
+  assert(
+    tool_result_is_dispatch_rejection(harness, "{error: invalid_arguments, reason: x, tool: edit}"),
+    "harn-stringified dict shape is a dispatch rejection",
+  )
+  // The sibling kind from denied_tool_result.
+  assert(
+    tool_result_is_dispatch_rejection(
+      harness,
+      "{\"error\": \"permission_denied\", \"tool\": \"edit\", \"reason\": \"blocked by policy\"}",
+    ),
+    "permission_denied is the sibling dispatch-rejection kind",
+  )
+  // Negatives: empty, other kinds, and prose that merely mentions the token.
+  assert(!tool_result_is_dispatch_rejection(harness, ""), "empty body is not a dispatch rejection")
+  assert(
+    !tool_result_is_dispatch_rejection(
+      harness,
+      "{\"error\": \"something_else\", \"tool\": \"edit\"}",
+    ),
+    "an unknown error kind is not a dispatch rejection",
+  )
+  assert(
+    !tool_result_is_dispatch_rejection(
+      harness,
+      "the previous call failed with invalid_arguments; this one applied cleanly",
+    ),
+    "prose mentioning the bare token without the field shape never classifies",
+  )
+  assert(
+    !tool_result_is_dispatch_rejection(harness, "Edited src/main.py"),
+    "a normal success body is not a dispatch rejection",
+  )
+}
+
+pipeline test_edit_tool_rejection_includes_dispatch_shapes(harness: Harness, task: any) {
+  // #2245 Bug B: the c-test t5 rejection shape — the dispatcher bounced the
+  // call, the change never reached the file — must classify as a tool-side
+  // edit rejection so the repair budget HOLDS the streak.
+  const body =
+    "{\n  \"error\": \"invalid_arguments\",\n  \"tool\": \"edit\",\n  \"reason\": \"Tool 'edit' is missing required parameter(s): old_string, new_string.\",\n  \"next_step\": \"This was a fixable call-format slip. Re-call `edit` with the missing parameter(s) included.\"\n}"
+  assert(
+    tool_result_is_edit_tool_rejection(harness, "edit", "edit", body),
+    "an invalid_arguments dispatch rejection of an edit is a tool-side rejection",
+  )
+  assert(
+    tool_result_is_edit_tool_rejection(harness, "scaffold", "", body),
+    "scaffold dispatch rejections classify too",
+  )
+  assert(
+    tool_result_is_edit_tool_rejection(harness, "apply_patch", "edit", body),
+    "the edit-KIND branch covers dispatch rejections regardless of tool name",
+  )
+  assert(
+    tool_result_is_edit_tool_rejection(
+      harness,
+      "edit",
+      "edit",
+      "{\"error\": \"permission_denied\", \"reason\": \"blocked by policy\"}",
+    ),
+    "a permission-denied edit never reached the file either",
+  )
+  assert(
+    tool_result_edit_rejection_class(
+      harness,
+      "edit",
+      "edit",
+      "{\"error\": \"permission_denied\", \"reason\": \"blocked by policy\"}",
+    )
+      == "permission_denied",
+    "dispatch permission denials should be classified without loop-detector prose parsing",
+  )
+  assert(
+    tool_result_edit_rejection_class(harness, "edit", "edit", body) == "invalid_arguments",
+    "dispatch invalid-arguments edit rejections should expose a typed class",
+  )
+  assert(
+    tool_result_edit_rejection_class(
+      harness,
+      "edit",
+      "edit",
+      "Error: unsafe replace_range in Sources/App.swift: anchor 'public func run()' resolved to block-opening line 12, content is multiline, and no range_end was supplied.",
+    )
+      == "anchor_error",
+    "anchor/range edit guard rejections should expose a typed class",
+  )
+  assert(
+    !tool_result_is_edit_tool_rejection(
+      harness,
+      "edit",
+      "edit",
+      "Error: unrelated note mentions anchor and range but does not match a tool rejection shape.",
+    ),
+    "legacy fallback should not classify broad anchor/range words as edit rejections",
+  )
+  assert(
+    tool_result_edit_rejection_class(
+      harness,
+      "edit",
+      "edit",
+      "Error: missing range_start (or anchor) for insert_after.",
+    )
+      == "missing_location",
+    "missing edit location should expose a typed class",
+  )
+  assert(
+    tool_result_edit_rejection_class(
+      harness,
+      "edit",
+      "edit",
+      "Error: missing range_end for replace_range.",
+    )
+      == "missing_range_end",
+    "missing edit range end should expose a typed class",
+  )
+  assert(
+    tool_result_edit_rejection_class(
+      harness,
+      "edit",
+      "edit",
+      "Error: exact_patch requires old_string copied from the current file snapshot.",
+    )
+      == "missing_old_string",
+    "missing exact-patch old_string should expose a typed class",
+  )
+  assert(
+    tool_result_edit_rejection_class(harness, "edit", "edit", "Error: old_string appears 3 times.")
+      == "ambiguous_old_string",
+    "ambiguous exact-patch old_string should expose a typed class",
+  )
+  assert(
+    tool_result_edit_rejection_class(harness, "edit", "edit", "File already exists: src/main.py")
+      == "target_exists",
+    "existing target file should expose a typed class",
+  )
+  assert(
+    tool_result_edit_rejection_class(
+      harness,
+      "edit",
+      "edit",
+      "Error: [Edit rejected] syntax error: line 218: }. Your edit was NOT applied to src/main.py. Fix the issue and retry.",
+    )
+      == "syntax_error",
+    "generic edit-rejected banners must not outrank a specific syntax-error class",
+  )
+  assert(
+    tool_result_edit_rejection_class(
+      harness,
+      "edit",
+      "edit",
+      "Error: [Edit rejected] edit failed before applying.",
+    )
+      == "other",
+    "generic edit-rejected banners prove rejection but not a specific class",
+  )
+  // The predicate stays gated on edit/scaffold: a rejected `run` is not an
+  // EDIT-tool rejection (the repair-budget edit accounting is edit-scoped).
+  assert(
+    !tool_result_is_edit_tool_rejection(harness, "run", "execute", body),
+    "non-edit tools stay outside the edit-rejection class",
+  )
+  // Existing vocabulary is unchanged.
+  assert(
+    tool_result_is_edit_tool_rejection(harness, "edit", "edit", "[Edit rejected] rolled back"),
+    "the legacy [Edit rejected] banner still classifies",
+  )
+  assert(
+    tool_result_is_edit_tool_rejection(
+      harness,
+      "edit",
+      "edit",
+      "Error: unsafe replace_range in Sources/App.swift: anchor 'public func run()' resolved to block-opening line 12, content is multiline, and no range_end was supplied.",
+    ),
+    "unsafe replace_range is a tool-side guard rejection; the file was not changed",
+  )
+  assert(
+    !tool_result_is_edit_tool_rejection(harness, "edit", "edit", "Edited src/main.py"),
+    "a clean edit is never a rejection",
+  )
+  // And a dispatch rejection can never read as a landed write.
+  assert(
+    !tool_result_is_successful_write(harness, "edit", "edit", body),
+    "an invalid_arguments-rejected edit is not a successful write",
+  )
+}
+
+pipeline test_edit_outcome_from_record_prefers_structured_rejection_class(harness: Harness) {
+  const record = {
+    edit_outcome: {
+      schema: "burin.tool_edit_outcome.v1",
+      mutation_status: "not_applied",
+      rejection_class: "ambiguous_old_string",
+      post_edit_check_status: "none",
+      post_edit_check: {
+        schema: "burin.post_edit_check.v1",
+        status: "none",
+        blocking_diagnostics: false,
+        diff_sanity_advisory: false,
+        needs_next_turn_before_verify: false,
+      },
+    },
+  }
+  const outcome = tool_result_edit_outcome_from_record(
+    harness,
+    "edit",
+    "edit",
+    record,
+    "Error: exact_patch requires old_string copied from the current file snapshot.",
+  )
+  assert(
+    outcome.rejection_class == "ambiguous_old_string",
+    "structured edit_outcome.rejection_class must beat legacy fallback text",
+  )
+  assert(
+    outcome.mutation_status == "not_applied",
+    "structured edit_outcome.mutation_status should be preserved",
+  )
+}
+
+pipeline test_edit_outcome_from_record_falls_back_from_unknown_rejection_class(harness: Harness) {
+  const record = {
+    edit_outcome: {
+      schema: "burin.tool_edit_outcome.v1",
+      mutation_status: "not_applied",
+      rejection_class: "provider_specific_unregistered_class",
+      post_edit_check_status: "none",
+      post_edit_check: {
+        schema: "burin.post_edit_check.v1",
+        status: "none",
+        blocking_diagnostics: false,
+        diff_sanity_advisory: false,
+        needs_next_turn_before_verify: false,
+      },
+    },
+  }
+  const outcome = tool_result_edit_outcome_from_record(
+    harness,
+    "edit",
+    "edit",
+    record,
+    "Error: missing range_end for replace_range.",
+  )
+  assert(
+    outcome.rejection_class == "missing_range_end",
+    "unknown structured rejection classes should fall back to the shared legacy classifier",
+  )
+}
+
+pipeline test_edit_outcome_from_record_preserves_unknown_structured_failure(harness: Harness) {
+  const record = {
+    edit_outcome: {
+      schema: "burin.tool_edit_outcome.v1",
+      mutation_status: "not_applied",
+      rejection_class: "provider_specific_unregistered_class",
+      post_edit_check_status: "none",
+      post_edit_check: {
+        schema: "burin.post_edit_check.v1",
+        status: "none",
+        blocking_diagnostics: false,
+        diff_sanity_advisory: false,
+        needs_next_turn_before_verify: false,
+      },
+    },
+  }
+  const outcome = tool_result_edit_outcome_from_record(harness, "edit", "edit", record, "")
+  assert(
+    outcome.mutation_status == "not_applied",
+    "structured mutation_status should classify the failure even when prose is absent",
+  )
+  assert(
+    outcome.rejection_class == "other",
+    "unknown structured rejection classes should degrade to other, not disappear",
+  )
+}
+
+pipeline test_edit_outcome_from_record_uses_structured_dispatch_error(harness: Harness) {
+  const record = {
+    raw_output: {error: "invalid_arguments", message: "missing required argument: path"},
+  }
+  const outcome = tool_result_edit_outcome_from_record(harness, "edit", "edit", record, "")
+  assert(
+    outcome.mutation_status == "not_applied",
+    "structured dispatch rejection should classify as not_applied without rendered prose",
+  )
+  assert(
+    outcome.rejection_class == "invalid_arguments",
+    "structured dispatch error kind should classify the edit rejection",
+  )
+}
+
+pipeline test_edit_outcome_from_record_does_not_let_none_hide_fallback(harness: Harness) {
+  const record = {
+    edit_outcome: {
+      schema: "burin.tool_edit_outcome.v1",
+      mutation_status: "not_applied",
+      rejection_class: "none",
+      post_edit_check_status: "none",
+      post_edit_check: {
+        schema: "burin.post_edit_check.v1",
+        status: "none",
+        blocking_diagnostics: false,
+        diff_sanity_advisory: false,
+        needs_next_turn_before_verify: false,
+      },
+    },
+  }
+  const outcome = tool_result_edit_outcome_from_record(
+    harness,
+    "edit",
+    "edit",
+    record,
+    "Error: exact_patch requires old_string copied from the current file snapshot.",
+  )
+  assert(
+    outcome.rejection_class == "missing_old_string",
+    "structured rejection_class=none should not hide a more specific fallback class",
+  )
+}
+
+pipeline test_edit_rejection_class_uses_schema_receipt_before_legacy_text(harness: Harness) {
+  const receipt = {
+    schema: tool_result_edit_failure_receipt_schema(harness),
+    phase: "post_edit_check",
+    reason_code: "new_parse_or_lint_error",
+    detector: "edit_lint_reject",
+  }
+  const body =
+    "Error: edit failed.\n\n${tool_result_edit_failure_receipt_prefix(harness)} ${json_stringify(receipt)}"
+  assert(
+    tool_result_edit_rejection_class(harness, "edit", "edit", body) == "syntax_error",
+    "schema receipt reason_code should classify the edit failure without depending on the rendered prose",
+  )
+}
+
+pipeline test_provider_fault_is_not_successful_write(harness: Harness, task: any) {
+  assert(
+    !tool_result_is_successful_write(
+      harness,
+      "edit",
+      "edit",
+      "Tool 'edit' arrived with EMPTY arguments — a known provider/template fault where the arguments you authored are dropped at the provider boundary, not a formatting mistake on your part. Re-issue the same call with its full arguments.",
+    ),
+    "a provider-fault empty-args edit result is not a landed write",
+  )
+  assert(
+    tool_result_is_successful_write(harness, "edit", "edit", "Wrote 10 lines to src/main.py"),
+    "a clean edit stays a successful write",
+  )
+}

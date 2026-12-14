@@ -1,0 +1,56 @@
+import { agent_tool_handler_result } from "std/agent/tool_lifecycle"
+import { ToolRegistry } from "std/tools"
+import {
+  ReviewDiffInput,
+  ReviewDiffRead,
+  review_diff_chunk,
+} from "../runtime/review-diff-completeness"
+import { tool_handler_envelope, tool_handler_rejected } from "../types/tool-handler-result"
+
+type ReviewDiffReadData = {
+  dispatch_status: "completed" | "rejected",
+  review_diff_read?: ReviewDiffRead,
+}
+
+/** The source returned and the dispatched range receipt have one owner. */
+pub fn define_review_diff_tool(tools: ToolRegistry, input: ReviewDiffInput) -> ToolRegistry {
+  return tool_define(
+    tools,
+    "read_review_diff",
+    "Read a bounded range of the complete patch supplied by the host. Start at the first "
+      + "undelivered byte; the tool preserves UTF-8 boundaries and returns its exact byte range. "
+      + "Continue at end_byte until whole_bytes. Omitted patch ranges must be read before "
+      + "emitting a complete review. A file census or a claimed read does not satisfy this gate.",
+    {
+      namespace: "read",
+      executor: "harn",
+      handler: { args ->
+        const chunk = try {
+          require type_of(args?.start_byte) == "int", "start_byte must be an integer"
+          review_diff_chunk(input, args.start_byte)
+        }
+        if is_err(chunk) {
+          return tool_handler_envelope(tool_handler_rejected(to_string(unwrap_err(chunk))))
+        }
+        const returned = unwrap(chunk)
+        const data: ReviewDiffReadData = {
+          dispatch_status: "completed",
+          review_diff_read: returned.facts,
+        }
+        return agent_tool_handler_result(
+          "[no-compact]\n" + json_stringify(returned.facts) + "\n" + returned.text,
+          data,
+          "ok",
+        )
+      },
+      parameters: {
+        start_byte: {
+          type: "integer",
+          description: "First undelivered UTF-8 patch byte.",
+          required: true,
+        },
+      },
+      returns: schema_to_json_schema(schema_of(ReviewDiffReadData)),
+    },
+  )
+}

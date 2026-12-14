@@ -1,0 +1,57 @@
+// tests/test_scope_discipline.harn
+//
+// Guards the LIVE in-process agent loop's prompt-assembly path for the SCOPE
+// DISCIPLINE directive — an UNCONDITIONAL product floor on every agent
+// answering surface.
+//
+// ROOT CAUSE (the t04 scope-destruction class): live dogfood trials recurrently
+// rewrote unrelated code to make their own change fit. The inverse failure also
+// occurred: broad agent lanes patched symptoms downstream instead of fixing a
+// real shared cause at its owner. The floor therefore has three typed semantic
+// projections: workspace-wide write authority, named-target-only write
+// authority, and read-only investigation. A boolean "can write" cannot express
+// that contract.
+//
+// NO FLAG. #6452 retired `agent.scope_discipline` and dropped it from
+// `tracked_flags()`, so there is no ON arm to distinguish from an OFF arm and no
+// `burin.scope_discipline.test_variant_override` for a test to set — the eval
+// overlay CLI rejects the key outright. What remains worth pinning is PRESENCE
+// on the agent surfaces and ABSENCE on the non-agent ones.
+//
+// These tests assert the directive lands in the SAME `mode_overlay_lines`
+// overlay the live loop renders (lib/runtime/agent-loop.harn), exactly as
+// test_missing_input_honesty.harn does for its sibling, so the dead-wire class
+// (directive wired only into the legacy builder the loop never calls) cannot
+// silently come back.
+import { mode_overlay_lines } from "../../pipelines/lib/runtime/agent-loop"
+
+// Stable substring of the canonical directive that no other overlay line emits.
+const SCOPE_DISCIPLINE_MARKER: string = "Scope discipline"
+
+fn overlay_text(harness: Harness, mode: string) -> string {
+  return join(mode_overlay_lines(harness, mode), "\n")
+}
+
+/** The general agent overlay (the live loop path) carries the scope-discipline line. */
+pipeline test_scope_discipline_present_by_default(harness: Harness) {
+  const text = overlay_text(harness, "agent")
+  assert(
+    text.contains(SCOPE_DISCIPLINE_MARKER)
+      && text.contains("one owning-layer fix over duplicated downstream patches")
+      && text.contains("inspect its callers and verify the affected surface")
+      && !text.contains("patch only the named target files"),
+    "the general live loop must carry the workspace-write scope posture",
+  )
+}
+
+/**
+ * The non-agent (plan) overlay never carries the directive: it is scoped to the
+ * agent answering surfaces, matching the sibling behavioral-attribute nudges.
+ */
+pipeline test_scope_discipline_skips_non_agent_overlay(harness: Harness) {
+  const text = overlay_text(harness, "plan")
+  assert(
+    !text.contains(SCOPE_DISCIPLINE_MARKER),
+    "plan mode is not an agent answering surface, so the scope-discipline directive stays off there",
+  )
+}

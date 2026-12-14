@@ -1,0 +1,1 @@
+Command blocked: this turn makes no file changes, so `run` accepts only read-only inspection commands (listing, reading, searching, git status/log/diff/show, and gh issue, pr, repo, release, run, and search reads). {{ reason }}. Tell the person which command you did not run and why.

@@ -1,0 +1,5 @@
+fn require_root(root: string) {
+  if root == "" {
+    throw "workspace root is empty: you must call this only after the host resolved a project root, so check the launch arguments first"
+  }
+}

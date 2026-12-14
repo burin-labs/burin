@@ -1,0 +1,15 @@
+Record the final findings and end the review. A finding has:
+
+{"file":"workspace-relative/path","rule":"stable-kebab-case-mechanism","quote":"exact source line","claim":"what breaks and how to fix it","severity":"issue","blocking":true,"evidence_command":"exact command run this turn","attribution":{"cause":"change_caused","reason":"why this edit causes it","evidence":"what establishes causality","change":{"file":"changed/path","removed_line":"exact removed line or empty","added_line":"exact added line or empty"}}}
+
+Severity values: {{severities}}. Severity and blocking are separate. The runtime decides verification; do not supply `verified` or `change_verified`. A substantive source-inspection finding can receive an independent check when that route is available.
+
+`rule` identifies the mechanism across pushes. Reuse a prior rule verbatim for the same defect. Put every other occurrence under `instances: [{file, quote}]`; omit file when it is the primary file. Copy quotes exactly. The runtime resolves locations and checks the changed-hunk witness.
+
+For a new rule on a file with open findings, add `distinct_from: [{rule, reason}]` for each open rule, explaining the actual difference. Cite an edited document's current contract with `contract: {file, quote}`.
+
+Optional evidence fields: `ci_check` names this head's failing CI check. If an evidence command was refused, set `evidence_refused: true` and copy its refusal into `evidence_refusal_reason`. A stated `tradeoff` names an accepted id; set `contradicts_claim: true` only when the implementation contradicts that statement.
+
+From round three, a new issue is advisory unless it touches a protected path or proves a regression against an earlier reviewed head. For a regression, provide `regression: {head, command}` with the full earlier head and a successful behavior check executed against it this turn. Carried findings retain their existing thread and are re-decided.
+
+Decide all prior findings at this head using the resolution contract supplied beside them, including the author's dispute when present. Empty findings do not settle prior findings. If a finding is refused, correct the named evidence and emit again; do not silently drop it. A refusal supplies a `candidate_id`. To reword its claim while repairing its rule or location, include `corrections: [{candidate_id, replacement_rule}]` and exactly one substantive finding with that rule. The receipt preserves the original and replacement claims. Without an explicit correction, keep an unnamed candidate's exact claim or a named candidate's rule. The independent checker decides refutations; omitting a submitted candidate leaves it unresolved. A successful write completes the turn.

@@ -1,0 +1,190 @@
+import { swift_package_resources } from "./swift-package-resources"
+
+pub type BundleArtifact = {
+  path: string,
+  kind: "resource" | "skill" | "runtime-projection",
+  minBytes: int,
+}
+
+pub type BundleManifest = {schema: string, artifacts: list<BundleArtifact>}
+
+pub const BUNDLE_PROJECTION_PATH = "Sources/BurinCore/Resources/bundle-projection.json"
+
+const CORE = "Sources/BurinCore/"
+
+const RUNTIME = [
+  "harn-runtime.toml",
+  "harn-package-state/project/harn.lock",
+  "harn-package-state/state/package-current.toml",
+]
+
+fn without_prefix(value: string, prefix: string) -> string {
+  return if value.starts_with(prefix) {
+    value[len(prefix):]
+  } else {
+    value
+  }
+}
+
+/** Include new project files, exclude ignored output and staged or unstaged deletions. */
+pub fn bundle_source_files(
+  harness: {fs: HarnessFs, process: HarnessProcess},
+  root: string,
+  path: string,
+) -> list<string> {
+  const listed = harness.process.run(
+    {
+      program: "git",
+      args: [
+        "-C",
+        root,
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        path,
+      ],
+    },
+  )
+  if !listed.success {
+    throw "bundle input census failed: ${listed.stderr}"
+  }
+  return listed.stdout.split("\0").filter(
+    { file ->
+      const full = path_join(root, file)
+      return file != "" && harness.fs.exists(full) && (harness.fs.stat(full)?.is_file ?? false)
+    },
+  )
+    .sorted()
+}
+
+/** Packagers prune checkout-only pipeline files; ask the same classifier. */
+fn dev_only_pipeline_paths(
+  process: HarnessProcess,
+  root: string,
+  paths: list<string>,
+) -> list<string> {
+  const relative = paths.filter({ path -> path.starts_with("pipelines/") }).map(
+    { path -> without_prefix(path, "pipelines/") },
+  )
+  if len(relative) == 0 {
+    return []
+  }
+  const classified = process.run(
+    {
+      program: "bash",
+      args: [path_join(root, "scripts/harn-bundle-layout.sh"), "--classify-pipeline-paths"],
+      stdin: relative.join("\n") + "\n",
+    },
+  )
+  if !classified.success {
+    throw "cannot classify bundled pipeline paths: ${classified.stderr}"
+  }
+  let dev: list<string> = []
+  for line in classified.stdout.split("\n") {
+    const fields = line.split("\t")
+    if len(fields) == 2 && fields[0] == "dev" {
+      dev = dev + ["pipelines/${fields[1]}"]
+    }
+  }
+  return dev
+}
+
+pub fn bundle_manifest(harness: Harness, root: string = ".") -> BundleManifest {
+  const declarations = swift_package_resources(
+    pick(harness, ["ast", "fs"]),
+    path_join(root, "Package.swift"),
+    "BurinCore",
+  )
+  const contract = harness.process.run(
+    {
+      program: "bash",
+      args: [path_join(root, "scripts/lib/harn-bytecode-artifact-contract.sh"), "extensions"],
+    },
+  )
+  const extensions = contract.stdout.trim().split("\n")
+  if !contract.success || len(extensions) == 0 || extensions.contains("") {
+    throw "cannot read the Harn bytecode artifact contract: ${contract.stderr}"
+  }
+  let paths: set<string> = set(RUNTIME + ["bundle-projection.json"])
+  for declaration in declarations {
+    if path_is_absolute(declaration) || declaration.split("/").contains("..") {
+      throw "Swift package resource must stay inside BurinCore: ${declaration}"
+    }
+    const bundled = without_prefix(declaration, "Resources/")
+    if bundled == "bin" || bundled.starts_with("bin/") || bundled == "bundle-projection.json" {
+      continue
+    }
+    const input = "${CORE}${declaration}"
+    const files = bundle_source_files(pick(harness, ["fs", "process"]), root, input)
+    if len(files) == 0 {
+      throw "Swift package resource has no present project files: ${declaration}"
+    }
+    for file in files {
+      const path = without_prefix(without_prefix(file, CORE), "Resources/")
+      const name = basename(path)
+      const extension = without_prefix(path_extension(name), ".")
+      if ![".DS_Store", ".precompile-stamp", ".gitkeep"].contains(name)
+        && !extensions.contains(extension)
+        && !path.starts_with("bin/") {
+        paths = paths.union(set([path]))
+      }
+    }
+  }
+  paths = paths.difference(set(dev_only_pipeline_paths(harness.process, root, paths.to_list())))
+  let artifacts: list<BundleArtifact> = []
+  for path in paths.to_list().sorted() {
+    const kind = if RUNTIME.contains(path) {
+      "runtime-projection"
+    } else if regex_match(r"^pipelines/lib/skills/[^/]+/SKILL\.md$", path) != nil {
+      "skill"
+    } else {
+      "resource"
+    }
+    artifacts = artifacts + [{path: path, kind: kind, minBytes: 1}]
+  }
+  const skills = artifacts.filter({ artifact -> artifact.kind == "skill" })
+  if len(skills) < 20 {
+    throw "expected at least 20 packaged skills; found ${len(skills)}"
+  }
+  return {schema: "burin.bundle-projection/v1", artifacts: artifacts}
+}
+
+fn missing_at(fs: HarnessFs, root: string, manifest: BundleManifest) -> list<string> {
+  return manifest.artifacts.filter(
+    { artifact ->
+      const path = path_join(root, artifact.path)
+      if !fs.exists(path) {
+        return true
+      }
+      const stat = fs.stat(path)
+      return stat == nil || !stat.is_file || stat.size < artifact.minBytes
+    },
+  )
+    .map({ artifact -> artifact.path })
+    .to_list()
+}
+
+/** SwiftPM emits either a flat bundle or a macOS Contents/Resources bundle. */
+pub fn missing_bundle_artifacts(
+  fs: HarnessFs,
+  root: string,
+  manifest: BundleManifest,
+) -> list<string> {
+  if len(manifest.artifacts) == 0 {
+    throw "cannot verify a bundle against an empty projection"
+  }
+  const flat = missing_at(fs, root, manifest)
+  const nested_root = path_join(root, "Contents/Resources")
+  if len(flat) == 0 || !fs.exists(nested_root) {
+    return flat
+  }
+  const nested = missing_at(fs, nested_root, manifest)
+  return if len(nested) < len(flat) {
+    nested.map({ path -> "Contents/Resources/${path}" }).to_list()
+  } else {
+    flat
+  }
+}

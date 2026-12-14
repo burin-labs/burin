@@ -1,0 +1,88 @@
+import Foundation
+import XCTest
+@testable import BurinApp
+@testable import BurinCore
+@testable import LSPClient
+
+@MainActor
+final class LSPManagerRoutingTests: XCTestCase {
+    private func installFixtureServer(in directory: URL) throws -> URL {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/lsp-scope-server.py")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let server = directory.appendingPathComponent("server.py")
+        try FileManager.default.copyItem(at: fixture, to: server)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: server.path)
+        return server
+    }
+
+    private func fixtureEvidence(_ server: String) -> String {
+        [".started", ".root", ".opened", ".stopped", ".stderr"].map { suffix in
+            do {
+                return "\(suffix): \(try String(contentsOfFile: server + suffix, encoding: .utf8).prefix(4096))"
+            } catch {
+                return "\(suffix): \(error.localizedDescription)"
+            }
+        }.joined(separator: "\n")
+    }
+
+    func testSiblingServersRouteDocumentsAndRecoverFromStartupFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-lsp-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let alias = root.appendingPathComponent("alias")
+        var configs: [LSPLanguageConfig] = []
+        var serverPaths: [String] = []
+        for name in ["first", "second"] {
+            let package = root.appendingPathComponent(name)
+            let server = try installFixtureServer(in: package)
+            try name.write(to: package.appendingPathComponent("source.vendor"), atomically: true, encoding: .utf8)
+            var config = LSPLanguageConfig(languageId: "vendor", serverName: name,
+                candidates: [.init("/usr/bin/false"), .init(server.path)], arguments: [], fileExtensions: ["vendor"])
+            config.scopeRoot = alias.appendingPathComponent(name).path
+            configs.append(config)
+            serverPaths.append(server.path)
+        }
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: root)
+        let manager = LSPManager(registry: LSPServerRegistry(configs: configs))
+        manager.configure(projectRoot: alias.path)
+        defer { manager.stopAll() }
+        for name in ["first", "second", "first"] {
+            let package = root.appendingPathComponent(name)
+            let source = alias.appendingPathComponent("\(name)/source.vendor")
+            _ = await manager.findReferences(path: source.path, line: 0, character: 0)
+            let server = package.appendingPathComponent("server.py").path
+            XCTAssertEqual(try? String(contentsOfFile: server + ".root", encoding: .utf8),
+                LSPFileURI.uri(forPath: WorkspaceTrustStore.normalizedProjectRoot(package.path)), fixtureEvidence(server))
+            XCTAssertEqual(try? String(contentsOfFile: server + ".opened", encoding: .utf8), name, fixtureEvidence(server))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: server + ".stopped"))
+        }
+        XCTAssertEqual(manager.activeServers, ["vendor": true], "UI status aggregates package sessions by language")
+        manager.stopAll()
+        for _ in 0..<100 where !serverPaths.allSatisfy({ FileManager.default.fileExists(atPath: $0 + ".stopped") }) {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(serverPaths.allSatisfy { FileManager.default.fileExists(atPath: $0 + ".stopped") })
+    }
+
+    func testStartupFailureEvidenceRetainsFixtureError() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-lsp-failure-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let server = try installFixtureServer(in: root)
+        let source = root.appendingPathComponent("source.vendor")
+        try "probe".write(to: source, atomically: true, encoding: .utf8)
+        var config = LSPLanguageConfig(languageId: "vendor", serverName: "failing",
+            candidates: [.init(server.path)], arguments: ["--fail-startup"],
+            fileExtensions: ["vendor"])
+        config.scopeRoot = root.path
+        let manager = LSPManager(registry: LSPServerRegistry(configs: [config]))
+        manager.configure(projectRoot: root.path)
+        defer { manager.stopAll() }
+        _ = await manager.findReferences(path: source.path, line: 0, character: 0)
+        let evidence = fixtureEvidence(server.path)
+        XCTAssertEqual(manager.activeServers["vendor"], false)
+        XCTAssertEqual(try String(contentsOfFile: server.path + ".started", encoding: .utf8), "started")
+        XCTAssertTrue(evidence.contains("controlled LSP startup failure"), evidence)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: server.path + ".root"))
+    }
+}

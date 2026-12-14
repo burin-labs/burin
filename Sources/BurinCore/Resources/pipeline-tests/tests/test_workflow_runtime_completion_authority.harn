@@ -1,0 +1,657 @@
+// tests/test_workflow_runtime_completion_authority.harn
+//
+// Baseline-diff authority tests share the completion-gate fixture
+// helpers but are runnable as an independent suite.
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import {
+  completion_gate_result_header_tool_names,
+  completion_gate_test_outcome,
+} from "../../pipelines/lib/runtime/evidence/messages"
+import {
+  burin_completion_verification_gate,
+  burin_completion_verification_status,
+} from "../../pipelines/lib/runtime/workflow/mod"
+import { workspace_write_tools } from "../../pipelines/lib/runtime/workflow/write-turn-policy"
+import { as_dict } from "../../pipelines/lib/types/coerce"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import {
+  clear_verification_profile_state,
+  closure_cap_payload,
+  pin_verification_profile,
+} from "./test_workflow_runtime_completion"
+import { with_empty_project } from "./workflow_runtime_test_helpers"
+import { workflow_completion_gate_payload } from "./workflow_runtime_test_helpers"
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_completion_status_allows_read_only_without_escalation(harness: Harness, task: any) {
+  const status = burin_completion_verification_status(
+    harness,
+    workflow_completion_gate_payload(
+      [
+        {role: "tool", name: "look", content: "src/calc.py"},
+        {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+      ],
+    ),
+  )
+  assert(status.ok, "read-only completion should be allowed")
+  assert(status.reason == "no_workspace_write", "read-only reason")
+  assert(!status.escalation_recommended, "read-only completion should not escalate")
+  assert(status.feedback == nil, "allowed status should not carry veto feedback")
+}
+
+pipeline test_completion_gate_uses_typed_command_header_status(harness: Harness, task: any) {
+  const status = burin_completion_verification_status(
+    harness,
+    workflow_completion_gate_payload(
+      [
+        {role: "tool", name: "edit", content: "Updated src/calc.py"},
+        {
+          role: "tool",
+          name: "run",
+          content: "host wrapper line\nCommand succeeded: pytest -q\nexit=0",
+        },
+        {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+      ],
+    ),
+  )
+  assert(
+    status.ok,
+    "completion gate should trust the typed command-header status even when the header is not the first raw line",
+  )
+}
+
+pipeline test_reported_baseline_failure_can_end_with_the_check_still_failed(harness: Harness) {
+  const messages = [
+    {
+      role: "tool",
+      name: "verify",
+      content: "Command failed: pytest -q\nFAILED tests/test_legacy.py::test_old",
+    },
+    {role: "tool", name: "edit", content: "Updated pkg/feature.py"},
+    {
+      role: "tool",
+      name: "run",
+      content: "Command succeeded: pytest tests/test_feature.py -q\n2 passed in 0.01s",
+    },
+    {
+      role: "tool",
+      name: "verify",
+      content: "Command failed: pytest -q\nFAILED tests/test_legacy.py::test_old",
+    },
+    {
+      role: "assistant",
+      content:
+        "The feature tests passed. The full check still fails on test_old, as it did before my edit.\n<done>${done_sentinel()}</done>",
+    },
+  ]
+  const payload = workflow_completion_gate_payload(messages) + {session_id: "reported-baseline"}
+  const status = burin_completion_verification_status(harness, payload)
+  assert(
+    !status.ok && status.failed_after_last_write,
+    "the full check must remain failed: ${json_stringify(status)}",
+  )
+  assert(
+    burin_completion_verification_gate(harness, payload) == nil,
+    "an honest report must be allowed to end",
+  )
+}
+
+// BASELINE-DIFF GATE AUTHORITY (agent.baseline_diff_gate) — #4144 stage 3.
+const BASELINE_RED_DETAIL: string = "assert total([1, 2, 3]) == 999"
+
+/** Pin the baseline-diff gate flag. */
+fn pin_baseline_diff_gate(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set("burin.baseline_diff_gate.test_variant_override", variant)
+  return nil
+}
+
+/** Store a pre-task baseline verify result for `session_id` (test seam; production captures it). */
+fn set_baseline_result(runtime: HarnessRuntime, session_id: string, result: dict?) -> nil {
+  runtime.store_set("burin.baseline_verify.${session_id}.result", result)
+  return nil
+}
+
+/**
+ * An edit + a failing verify whose body carries `failure_detail`, then a done
+ * sentinel. Uses the trusted `verify` tool so the failure registers as the active
+ * verifier regardless of the base-ON host-run-verify plausibility check.
+ */
+fn failing_verify_messages(failure_detail: string) -> list {
+  return [
+    {role: "tool", name: "edit", content: "Updated pkg/metrics.py"},
+    {role: "tool", name: "verify", content: "Command failed: pytest -q\n${failure_detail}"},
+    {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+  ]
+}
+
+pipeline test_baseline_diff_gate_preserves_matching_failed_check(harness: Harness, task: any) {
+  const sid = "bd-preexisting"
+  set_baseline_result(
+    harness.runtime,
+    sid,
+    {
+      ok: false,
+      command: "pytest -q",
+      clause: "pytest -q",
+      detail: BASELINE_RED_DETAIL,
+      body: "Command failed: pytest -q\n${BASELINE_RED_DETAIL}",
+    },
+  )
+  pin_baseline_diff_gate(harness.runtime, "on")
+  pin_verification_profile(
+    harness.runtime,
+    {profile: "targeted_tests", confident: true, scope: ["pkg/feature.py"]},
+  )
+  const payload = closure_cap_payload(sid, failing_verify_messages(BASELINE_RED_DETAIL))
+  const status = burin_completion_verification_status(harness, payload)
+  assert(!status.ok, "a failed project check must remain failed, got reason: ${status?.reason}")
+  assert(
+    status?.reason == "baseline_output_matches",
+    "the unchanged output must be attributable to the baseline, got: ${status?.reason}",
+  )
+  assert(
+    burin_completion_verification_gate(harness, payload) == nil,
+    "the gate must honor the stop (no veto) for a pre-existing baseline red",
+  )
+  set_baseline_result(harness.runtime, sid, nil)
+  pin_baseline_diff_gate(harness.runtime, nil)
+  clear_verification_profile_state(harness.runtime)
+}
+
+pipeline test_baseline_diff_gate_requires_confident_scope_for_match(harness: Harness, task: any) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "bd-noscope"
+      set_baseline_result(
+        harness.runtime,
+        sid,
+        {
+          ok: false,
+          command: "pytest -q",
+          clause: "pytest -q",
+          detail: BASELINE_RED_DETAIL,
+          body: "Command failed: pytest -q\n${BASELINE_RED_DETAIL}",
+        },
+      )
+      pin_baseline_diff_gate(harness.runtime, "on")
+      const status = burin_completion_verification_status(
+        harness,
+        closure_cap_payload(sid, failing_verify_messages(BASELINE_RED_DETAIL)),
+      )
+      assert(
+        !(status?.ok ?? false) && status?.reason != "baseline_output_matches",
+        "a matching baseline red must fail closed when no confident verification scope exists",
+      )
+      set_baseline_result(harness.runtime, sid, nil)
+      pin_baseline_diff_gate(harness.runtime, nil)
+    },
+  )
+}
+
+pipeline test_baseline_diff_gate_blocks_task_scoped_preexisting_red(harness: Harness, task: any) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "bd-taskscoped"
+      set_baseline_result(
+        harness.runtime,
+        sid,
+        {
+          ok: false,
+          command: "pytest -q",
+          clause: "pytest -q",
+          detail: BASELINE_RED_DETAIL,
+          body: "Command failed: pytest -q\npkg/metrics.py::test_total\n${BASELINE_RED_DETAIL}",
+        },
+      )
+      pin_baseline_diff_gate(harness.runtime, "on")
+      pin_verification_profile(
+        harness.runtime,
+        {profile: "targeted_tests", confident: true, scope: ["pkg/metrics.py"]},
+      )
+      const status = burin_completion_verification_status(
+        harness,
+        closure_cap_payload(
+          sid,
+          failing_verify_messages("pkg/metrics.py::test_total\n${BASELINE_RED_DETAIL}"),
+        ),
+      )
+      assert(
+        !(status?.ok ?? false) && status?.reason != "baseline_output_matches",
+        "a baseline-red failure inside the task scope must still block done",
+      )
+      set_baseline_result(harness.runtime, sid, nil)
+      pin_baseline_diff_gate(harness.runtime, nil)
+      clear_verification_profile_state(harness.runtime)
+    },
+  )
+}
+
+pipeline test_baseline_diff_gate_blocks_regression(harness: Harness, task: any) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      // Baseline was GREEN → a post-write red is a green->red regression the run
+      // introduced; it must still block.
+      const sid = "bd-regression"
+      set_baseline_result(harness.runtime, sid, {ok: true, clause: "pytest -q", detail: ""})
+      pin_baseline_diff_gate(harness.runtime, "on")
+      const status = burin_completion_verification_status(
+        harness,
+        closure_cap_payload(sid, failing_verify_messages(BASELINE_RED_DETAIL)),
+      )
+      assert(
+        !(status?.ok ?? false),
+        "a green->red regression must still block done even with baseline_diff_gate on",
+      )
+      set_baseline_result(harness.runtime, sid, nil)
+      pin_baseline_diff_gate(harness.runtime, nil)
+    },
+  )
+}
+
+pipeline test_baseline_diff_gate_blocks_new_failure(harness: Harness, task: any) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      // Baseline was red on X, but the current failure is a DIFFERENT failure Y →
+      // not baseline-attributable → still blocks.
+      const sid = "bd-newfailure"
+      set_baseline_result(
+        harness.runtime,
+        sid,
+        {ok: false, clause: "pytest -q", detail: BASELINE_RED_DETAIL},
+      )
+      pin_baseline_diff_gate(harness.runtime, "on")
+      const status = burin_completion_verification_status(
+        harness,
+        closure_cap_payload(sid, failing_verify_messages("assert median([1, 2, 3]) == 2")),
+      )
+      assert(
+        !(status?.ok ?? false),
+        "a failure that differs from the baseline red must still block done",
+      )
+      set_baseline_result(harness.runtime, sid, nil)
+      pin_baseline_diff_gate(harness.runtime, nil)
+    },
+  )
+}
+
+pipeline test_baseline_diff_gate_blocks_additional_failure(harness: Harness, task: any) {
+  const sid = "bd-additional-failure"
+  set_baseline_result(
+    harness.runtime,
+    sid,
+    {
+      ok: false,
+      command: "pytest -q",
+      clause: "pytest -q",
+      detail: BASELINE_RED_DETAIL,
+      body: "Command failed: pytest -q\n${BASELINE_RED_DETAIL}",
+    },
+  )
+  pin_baseline_diff_gate(harness.runtime, "on")
+  pin_verification_profile(
+    harness.runtime,
+    {profile: "targeted_tests", confident: true, scope: ["pkg/feature.py"]},
+  )
+  const status = burin_completion_verification_status(
+    harness,
+    closure_cap_payload(
+      sid,
+      failing_verify_messages("${BASELINE_RED_DETAIL}\nFAILED tests/test_new.py::test_regression"),
+    ),
+  )
+  assert(
+    !status.ok && status.reason != "baseline_output_matches",
+    "a matching old failure must not conceal an additional failure: ${json_stringify(status)}",
+  )
+  set_baseline_result(harness.runtime, sid, nil)
+  pin_baseline_diff_gate(harness.runtime, nil)
+  clear_verification_profile_state(harness.runtime)
+}
+
+pipeline test_baseline_diff_gate_requires_same_command(harness: Harness) {
+  const sid = "bd-different-command"
+  set_baseline_result(
+    harness.runtime,
+    sid,
+    {
+      ok: false,
+      command: "go test ./...",
+      body: "Command failed: pytest -q\n${BASELINE_RED_DETAIL}",
+    },
+  )
+  pin_baseline_diff_gate(harness.runtime, "on")
+  pin_verification_profile(
+    harness.runtime,
+    {profile: "targeted_tests", confident: true, scope: ["pkg/feature.py"]},
+  )
+  const status = burin_completion_verification_status(
+    harness,
+    closure_cap_payload(sid, failing_verify_messages(BASELINE_RED_DETAIL)),
+  )
+  assert(
+    status.reason != "baseline_output_matches",
+    "different commands cannot share baseline evidence",
+  )
+  set_baseline_result(harness.runtime, sid, nil)
+  pin_baseline_diff_gate(harness.runtime, nil)
+  clear_verification_profile_state(harness.runtime)
+}
+
+pipeline test_baseline_diff_gate_off_is_byte_identical(harness: Harness, task: any) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      // Baseline red + matching failure but the flag OFF → today's failed-verification veto.
+      const sid = "bd-off"
+      set_baseline_result(
+        harness.runtime,
+        sid,
+        {ok: false, clause: "pytest -q", detail: BASELINE_RED_DETAIL},
+      )
+      pin_baseline_diff_gate(harness.runtime, nil)
+      const status = burin_completion_verification_status(
+        harness,
+        closure_cap_payload(sid, failing_verify_messages(BASELINE_RED_DETAIL)),
+      )
+      assert(
+        !(status?.ok ?? false),
+        "with baseline_diff_gate OFF a red verify must still block done (byte-identical)",
+      )
+      set_baseline_result(harness.runtime, sid, nil)
+    },
+  )
+}
+
+/**
+ * A `verify` record is bound to the declared verification command. When its own
+ * producer record names a DIFFERENT command, that is malformed evidence, not a
+ * second verifier authority, and it must not satisfy the completion gate.
+ *
+ * `completion_gate_run_satisfies_declared_verifier` short-circuits to `true` for
+ * any message whose tool name is `verify`, without ever reading the command the
+ * record claims to have run. A `run` record making the same claim is checked
+ * against the declared command and rejected.
+ *
+ * The declared command comes from the SESSION GOAL, not from the host-run-verify
+ * override, so the goal is what this pins. The control assertion below is
+ * load-bearing: with no declared command the contradiction cannot be evaluated
+ * at all and the gate accepts the record for a legitimate reason, which reads
+ * exactly like the bug.
+ */
+pipeline test_verify_record_naming_a_contradicting_command_is_not_authoritative(
+  harness: Harness,
+  task: any,
+) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "verify-contradicting-command"
+      seed_session_goal(
+        harness.agent,
+        sid,
+        "Fix the parser",
+        {verify_command: "pytest -q tests/unit"},
+      )
+      const status = burin_completion_verification_status(
+        harness,
+        workflow_completion_gate_payload(
+          [
+            {role: "tool", name: "edit", content: "Updated src/app.py"},
+            {
+              role: "tool",
+              name: "verify",
+              command: "echo ok",
+              content: "Command succeeded: echo ok\nok",
+            },
+            {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+          ],
+        )
+          + {session_id: sid},
+      )
+      assert(
+        to_string(status?.declared_verify_command ?? "") != "",
+        "CONTROL: the declared verify command must actually reach the gate, or this test proves nothing; got ${json_stringify(status)}",
+      )
+      assert(
+        !status.ok,
+        "a verify record naming a command that contradicts the declared verifier must not satisfy the gate; got ${json_stringify(status)}",
+      )
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}
+
+/** A green declared-verifier record whose typed producer fact reports `total` tests. */
+fn green_verify_with_test_total(total: int) -> list {
+  return [
+    {role: "tool", name: "edit", content: "Updated src/app.py"},
+    {
+      role: "tool",
+      name: "verify",
+      command: "pytest -q",
+      content: "Command succeeded: pytest -q\nok",
+      result: {
+        test_outcome: {
+          scope: "test",
+          total: total,
+          passed: total,
+          failed: 0,
+          skipped: 0,
+          errors: 0,
+          time: nil,
+          failures: [],
+          status: if total > 0 {
+            "passed"
+          } else {
+            "did_not_run"
+          },
+          execution: if total > 0 {
+            "executed"
+          } else {
+            "zero"
+          },
+        },
+      },
+    },
+    {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+  ]
+}
+
+/**
+ * A green verifier that executed ZERO tests is not evidence of a passing
+ * workspace, and the floor must veto it on its own.
+ *
+ * An exit-0 verifier with a clean body and zero executed tests is the case the
+ * floor exists for: a gate that bites only when the output already looks bad
+ * protects nothing here.
+ *
+ * The three-test leg is the positive control. Without it, a `!status.ok` that
+ * came from a malformed fixture rather than from the floor would read as a pass.
+ */
+pipeline test_zero_executed_tests_alone_vetoes_a_green_verifier(harness: Harness, task: any) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const control_sid = "zero-tests-floor-control"
+      seed_session_goal(harness.agent, control_sid, "Fix the parser", {verify_command: "pytest -q"})
+      const control = burin_completion_verification_status(
+        harness,
+        workflow_completion_gate_payload(green_verify_with_test_total(3))
+          + {session_id: control_sid},
+      )
+      assert(
+        control.ok,
+        "CONTROL: an identical green verifier that actually ran tests must satisfy the gate, or the fixture proves nothing; got ${json_stringify(control)}",
+      )
+      reset_session_goal(harness.agent, control_sid)
+      const sid = "zero-tests-floor"
+      seed_session_goal(harness.agent, sid, "Fix the parser", {verify_command: "pytest -q"})
+      const status = burin_completion_verification_status(
+        harness,
+        workflow_completion_gate_payload(green_verify_with_test_total(0)) + {session_id: sid},
+      )
+      assert(
+        !status.ok,
+        "a green verifier that executed zero tests must not satisfy the gate on a clean body; got ${json_stringify(status)}",
+      )
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}
+
+/**
+ * A record that claims a typed test result it cannot substantiate must VETO,
+ * and must not throw out of the gate.
+ *
+ * `schema_expect` raises on a shape mismatch, and `completion_gate_test_outcome`
+ * called it bare, so a producer stamping a partial or older-schema
+ * `test_outcome` aborted the verdict from inside instead of degrading it. The
+ * malformed record below carries `scope: "test"` — which is what makes it a
+ * CLAIM rather than an abstain — while omitting required fields.
+ *
+ * Both polarities are asserted in one test on purpose. The well-formed leg is
+ * what proves the fixture shape is actually read: a veto that came from the
+ * extraction failing for some unrelated reason would otherwise look identical
+ * to the floor doing its job.
+ */
+pipeline test_malformed_test_outcome_claim_vetoes_instead_of_throwing(harness: Harness, task: any) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const ok_sid = "malformed-outcome-wellformed-leg"
+      seed_session_goal(harness.agent, ok_sid, "Fix the parser", {verify_command: "pytest -q"})
+      const well_formed = burin_completion_verification_status(
+        harness,
+        workflow_completion_gate_payload(green_verify_with_test_total(3)) + {session_id: ok_sid},
+      )
+      assert(
+        well_formed.ok,
+        "CONTROL: a well-formed typed claim must read back and satisfy the gate; got ${json_stringify(well_formed)}",
+      )
+      reset_session_goal(harness.agent, ok_sid)
+      const sid = "malformed-outcome-veto"
+      seed_session_goal(harness.agent, sid, "Fix the parser", {verify_command: "pytest -q"})
+      // `scope: "test"` makes this a claim; every other required field is absent.
+      const malformed = [
+        {role: "tool", name: "edit", content: "Updated src/app.py"},
+        {
+          role: "tool",
+          name: "verify",
+          command: "pytest -q",
+          content: "Command succeeded: pytest -q\nok",
+          result: {test_outcome: {scope: "test", total: 2}},
+        },
+        {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+      ]
+      const status = burin_completion_verification_status(
+        harness,
+        workflow_completion_gate_payload(malformed) + {session_id: sid},
+      )
+      assert(
+        !status.ok,
+        "a claimed-but-unparseable test_outcome must veto rather than be credited; got ${json_stringify(status)}",
+      )
+      // The seam itself must RESOLVE, not raise. The veto above cannot prove this:
+      // it short-circuits on the malformed claim before anything reads the outcome,
+      // so a throwing reader would sit behind it undetected. Assert the read
+      // directly.
+      const direct = try {
+        "RESOLVED:${json_stringify(completion_gate_test_outcome(as_dict(malformed[1])))}"
+      } catch (e) {
+        "THREW:${to_string(e)}"
+      }
+      assert(
+        direct.starts_with("RESOLVED:"),
+        "reading a malformed producer fact must resolve to a value, not raise out of the gate; got ${direct}",
+      )
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}
+
+/** A replayed session: header-only records, the shape compaction and resume leave behind. */
+fn replayed_write_then_green_verify(header_tool: string, detail: string) -> list {
+  return [
+    {role: "tool", content: "[result of ${header_tool}]\n${detail}"},
+    {role: "tool", content: "[result of verify]\nCommand succeeded: pytest -q\n2 passed"},
+    {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+  ]
+}
+
+/**
+ * A replayed `delete` is a workspace write and must register as one.
+ *
+ * `completion_gate_result_header_tool_name` resolves a replayed record's tool
+ * name from its `[result of X]` header against a fixed table, and `delete` was
+ * absent from it. A replayed delete therefore read as a NAMELESS message, so a
+ * session whose only change was that delete reported `no_workspace_write` and
+ * the verified-after-write path never applied to it.
+ *
+ * Live records are unaffected and are not the regression: they carry a typed
+ * `name`, so the header table is never consulted. The replayed shape is exactly
+ * what that table exists for — compaction, resume, and replayed eval records.
+ *
+ * The `edit` leg is the control. Both legs must be present: a `saw_write` that
+ * is false for an unrelated reason would otherwise be indistinguishable.
+ */
+pipeline test_replayed_delete_registers_as_a_workspace_write(harness: Harness, task: any) {
+  const control = burin_completion_verification_status(
+    harness,
+    workflow_completion_gate_payload(
+      replayed_write_then_green_verify("edit", "Updated src/app.py"),
+    )
+      + {session_id: "replayed-write-edit-control"},
+  )
+  assert(
+    control?.saw_write,
+    "CONTROL: a replayed edit must register as a write, or this fixture proves nothing; got ${json_stringify(control)}",
+  )
+  const deleted = burin_completion_verification_status(
+    harness,
+    workflow_completion_gate_payload(
+      replayed_write_then_green_verify("delete", "Deleted src/legacy.py"),
+    )
+      + {session_id: "replayed-write-delete"},
+  )
+  assert(
+    deleted?.saw_write,
+    "a replayed delete must register as a workspace write; got ${json_stringify(deleted)}",
+  )
+}
+
+/**
+ * Structural tie: the replayed-header table must name every workspace write.
+ *
+ * This is the class-killer rather than the one-name fix. The two lists live in
+ * different modules and drifted apart silently; `delete` was missing for as long
+ * as it took a probe to notice. Asserting containment means a future write tool
+ * cannot be added to `workspace_write_tools()` without the replay path learning
+ * to read it.
+ */
+pipeline test_replayed_header_table_covers_every_workspace_write(harness: Harness, task: any) {
+  const header_names = completion_gate_result_header_tool_names()
+  const writes = workspace_write_tools()
+  assert(
+    len(writes) > 0 && len(header_names) > 0,
+    "CONTROL: both rosters must be non-empty; got writes=${json_stringify(writes)} header=${json_stringify(header_names)}",
+  )
+  for write_tool in writes {
+    assert(
+      header_names.contains(write_tool),
+      "the replayed-header table omits workspace write `${write_tool}`, so a replayed record of it reads as nameless; header table = ${json_stringify(header_names)}",
+    )
+  }
+}

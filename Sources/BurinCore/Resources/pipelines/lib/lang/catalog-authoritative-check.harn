@@ -1,0 +1,162 @@
+// lib/lang/catalog-authoritative-check.harn
+//
+// THE `authoritativeCheck` DESCRIPTOR READERS — one module owning every read of
+// the catalog's authoritative fast single-file checker declaration (arguments,
+// output format, first-error-only), plus the has-checker predicate built on it.
+// Split out of catalog.harn so the descriptor's whole read surface lives beside
+// its own documentation; catalog.harn keeps profile RESOLUTION, this module
+// keeps descriptor INTERPRETATION. `profile_*` readers are the unit-test seam
+// (pure dict, no catalog load); `catalog_*` wrappers resolve the language first.
+import { language_catalog_profile } from "./catalog"
+
+/** Report a declaration even when its arguments are malformed. */
+pub fn profile_authoritative_check_declared(profile: dict) -> bool {
+  return (profile?.authoritative_check ?? profile?.authoritativeCheck) != nil
+}
+
+/**
+ * Resolve the catalog-declared AUTHORITATIVE FAST single-file checker command
+ * for `language` (a catalog id OR a bare extension — `language_catalog_profile`
+ * resolves both). An authoritative checker is a real compiler front-end pass
+ * (e.g. `zig ast-check`, a single-file AstGen run) that is cheap enough for the
+ * per-edit ladder AND trustworthy enough to be PREFERRED over the bundled
+ * tree-sitter grammar when the two disagree — the generalized escape from the
+ * "lagging grammar mis-lexes valid modern source into a phantom-error storm"
+ * class (#3010, originally zig-only).
+ *
+ * Returns the validated argument template, or an empty list. This is REGISTRY CONFIG, not a
+ * code branch: a new language earns an authoritative-checker escape by adding a
+ * catalog `authoritativeCheck` entry, with no pipeline edit.
+ */
+pub fn catalog_authoritative_check_argv(harness: Harness, language: string) -> list<string> {
+  return profile_authoritative_check_argv(language_catalog_profile(harness, language))
+}
+
+/** Resolve the catalog-declared output parser for an authoritative checker. */
+pub fn catalog_authoritative_check_output_format(harness: Harness, language: string) -> string {
+  return profile_authoritative_check_output_format(language_catalog_profile(harness, language))
+}
+
+/**
+ * PURE profile-level reader for the authoritative-checker arguments — the
+ * unit-test seam. Reads `authoritativeCheck.argv` (snake/camel) off a catalog
+ * PROFILE DICT with no catalog load, so a test can prove the capability is
+ * config-only by feeding a hand-built fixture profile for a SECOND language and
+ * asserting it reads as authoritative without any code branch.
+ */
+pub fn profile_authoritative_check_argv(profile: dict) -> list<string> {
+  const check = profile?.authoritative_check ?? profile?.authoritativeCheck ?? {}
+  return single_file_check_argv(check)
+}
+
+/** Validate one catalog-owned single-file argv template. */
+pub fn single_file_check_argv(check: any) -> list<string> {
+  if type_of(check) != "dict" {
+    return []
+  }
+  const raw = check?.argv
+  if type_of(raw) != "list" || len(raw) < 2 {
+    return []
+  }
+  let argv: list<string> = []
+  let files = 0
+  for arg in raw {
+    if type_of(arg) != "string" || arg == "" {
+      return []
+    }
+    if arg == "$FILE" {
+      files = files + 1
+    }
+    argv = argv + [arg]
+  }
+  if files != 1 || argv[0] == "$FILE" {
+    return []
+  }
+  return argv
+}
+
+/** Bind the validated single-file template without shell interpolation. */
+pub fn single_file_check_argv_for_path(argv: list<string>, path: string) -> list<string> {
+  return argv.map(
+    { arg ->
+      if arg == "$FILE" {
+        path
+      } else {
+        arg
+      }
+    },
+  )
+    .to_list()
+}
+
+/**
+ * PURE profile-level reader for the authoritative-checker output shape. The
+ * static-check fallback owns parser implementations; catalog/profile data owns
+ * which parser a language's checker emits.
+ */
+pub fn profile_authoritative_check_output_format(profile: dict) -> string {
+  const check = profile?.authoritative_check ?? profile?.authoritativeCheck ?? {}
+  guard check else {
+    return ""
+  }
+  const format = to_string(check?.output_format ?? check?.outputFormat ?? "").trim()
+  if format {
+    return format
+  }
+  return "positional"
+}
+
+/**
+ * PURE profile-level reader for the first-error-only fact — the unit-test seam.
+ * Reads `authoritativeCheck.firstErrorOnly` (snake/camel) off a catalog PROFILE
+ * DICT with no catalog load. Defaults to `false`: a checker is presumed to
+ * report every error unless the catalog declares otherwise, because the
+ * first-error-only accommodations (chain-evaluated repair acceptance) are
+ * strictly more permissive and must not engage on hearsay.
+ */
+pub fn profile_authoritative_check_first_error_only(profile: dict) -> bool {
+  const check = profile?.authoritative_check ?? profile?.authoritativeCheck ?? {}
+  return check?.first_error_only ?? check?.firstErrorOnly ?? false
+}
+
+/**
+ * Whether `language` declares a catalog AUTHORITATIVE FAST single-file checker.
+ * A malformed declaration still counts as declared so it cannot silently skip
+ * the checker path; the descriptor reader reports it unavailable. The post-edit
+ * advisory uses it to decide whether to PREFER the authoritative checker over
+ * the bundled tree-sitter grammar (flag `agent.post_edit_authoritative_checker`).
+ */
+pub fn catalog_has_authoritative_check(harness: Harness, language: string) -> bool {
+  return profile_authoritative_check_declared(language_catalog_profile(harness, language))
+}
+
+/** The resolved `authoritativeCheck` descriptor, absent fields normalized. */
+pub struct AuthoritativeCheckDescriptor {
+  argv: list<string>
+  output_format: string
+  first_error_only: bool
+}
+
+/**
+ * Resolve a language's whole `authoritativeCheck` descriptor in ONE profile
+ * lookup, never throwing: a catalog that fails to load reads as a language that
+ * declares no checker (`argv: []`), which every consumer already treats as
+ * unavailable. Consumers that need more than one field should use this instead
+ * of stacking the single-field wrappers, so the resolve-then-read dance has one
+ * owner.
+ */
+pub fn catalog_authoritative_check_descriptor(
+  harness: Harness,
+  language: string,
+) -> AuthoritativeCheckDescriptor {
+  const profile = try {
+    language_catalog_profile(harness, language ?? "")
+  } catch {
+    {}
+  }
+  return AuthoritativeCheckDescriptor {
+    argv: profile_authoritative_check_argv(profile),
+    output_format: profile_authoritative_check_output_format(profile),
+    first_error_only: profile_authoritative_check_first_error_only(profile),
+  }
+}

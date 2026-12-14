@@ -1,0 +1,87 @@
+import { GeneratedFile, check_mode, sync_artifacts } from "./lib/repository-scripts"
+
+type Disposition = {supported: bool, reason?: string}
+
+type Method = {name: string, optional?: bool, headless?: Disposition}
+
+type Capability = {namespace: string, headless?: Disposition, methods: list<Method>}
+
+type Registry = {schemaVersion: "burin.host-capability-surface/v1", capabilities: list<Capability>}
+
+type StaticCapability = list<string> | {operations: dict<string, {optional?: bool}>}
+
+fn validate_disposition(value: Disposition) {
+  require value.supported ? value.reason == nil : (value.reason ?? "").trim() != "",
+    "supported operations cannot carry a reason; unsupported operations need a reason"
+}
+
+pub fn project_host_capabilities(value: unknown) -> list<GeneratedFile> {
+  const registry = schema_expect(value, schema_of(Registry))
+  require len(registry.capabilities) > 0, "capabilities must be nonempty"
+  let namespaces: list<string> = []
+  let canonical: dict<string, StaticCapability> = {}
+  let supported: dict<string, list<string>> = {}
+  let unsupported_capabilities: dict<string, string> = {}
+  let unsupported_operations: dict<string, string> = {}
+  for capability in registry.capabilities.sorted_by({ row -> row.namespace }) {
+    require regex_match("^[a-z0-9_]+$", capability.namespace) != nil,
+      "invalid capability namespace: ${capability.namespace}"
+    require !namespaces.contains(capability.namespace),
+      "duplicate namespace: ${capability.namespace}"
+    namespaces.push(capability.namespace)
+    if capability.headless != nil {
+      validate_disposition(capability.headless)
+    }
+    require len(capability.methods) > 0, "${capability.namespace}: methods must be nonempty"
+    let names: list<string> = []
+    let served: list<string> = []
+    let operations: dict<string, {optional?: bool}> = {}
+    const whole = capability.headless?.supported == false
+      && capability.methods.all({ method -> method.headless == nil })
+    for method in capability.methods.sorted_by({ row -> row.name }) {
+      require regex_match("^[a-z0-9_]+$", method.name) != nil, "invalid method: ${method.name}"
+      const name = "${capability.namespace}.${method.name}"
+      require !names.contains(method.name), "duplicate method: ${name}"
+      names.push(method.name)
+      const disposition = method.headless ?? capability.headless
+      require disposition != nil, "${name}: missing headless disposition"
+      validate_disposition(disposition)
+      operations[method.name] = method.optional == true ? {optional: true} : {}
+      if disposition.supported {
+        served.push(method.name)
+      } else if !whole {
+        unsupported_operations[name] = disposition.reason ?? ""
+      }
+    }
+    const has_optional = capability.methods.any({ method -> method.optional == true })
+    canonical[capability.namespace] = has_optional ? {operations: operations} : names
+    if whole {
+      unsupported_capabilities[capability.namespace] = capability.headless?.reason ?? ""
+    } else if len(served) > 0 {
+      supported[capability.namespace] = served
+    }
+  }
+  return [
+    {
+      path: "Sources/BurinCore/Resources/harn-static-check-capabilities.json",
+      content: "${json_stringify_pretty(canonical)}\n",
+    },
+    {
+      path: "crates/burin-tui/host/headless-host-surface.json",
+      content: "${json_stringify_pretty({
+      schemaVersion: "burin.headless-host-surface/v1", supported: supported,
+      unsupportedCapabilities: unsupported_capabilities, unsupportedOperations: unsupported_operations,
+    })}\n",
+    },
+  ]
+}
+
+fn main(harness: Harness) {
+  const root = path_normalize(path_join(harness.fs.source_dir(), ".."))
+  const files = project_host_capabilities(
+    json_parse(harness.fs.read_text(path_join(root, "spec/host-capability-surface.json"))),
+  )
+  if !sync_artifacts(pick(harness, ["fs", "stdio"]), files, check_mode(argv), root) {
+    harness.runtime.exit(1)
+  }
+}

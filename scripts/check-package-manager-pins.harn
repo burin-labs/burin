@@ -1,0 +1,90 @@
+import { require_evidence } from "./lib/gate-evidence"
+
+const SKIP = [".build", ".burin-evals", ".burin-live-evals"]
+
+type RootManifest = {packageManager: string}
+
+type NestedManifest = {packageManager?: string}
+
+fn nested_projects(fs: HarnessFs, root: string) -> list<string> {
+  let found: list<string> = []
+  // Harn owns build/runtime exclusions; project ignore files cannot hide a package.
+  for entry in fs.walk(root, {max_depth: 1, follow_symlinks: false, ignore_policy: "builtin"}) {
+    if entry.depth != 1 || !entry.is_dir || SKIP.contains(basename(entry.path)) {
+      continue
+    }
+    if fs.exists(path_join(entry.path, "pnpm-lock.yaml")) {
+      found = found + [entry.path]
+    }
+    found = found + nested_projects(fs, entry.path)
+  }
+  return found.sorted()
+}
+
+/** Compare every discovered package; fix mode changes only its package-manager field. */
+pub fn check_pins(
+  fs: HarnessFs,
+  root: string,
+  fix: bool = false,
+) -> {projects: int, errors: list<string>} {
+  const root_manifest = json_decode(
+    fs.read_text(path_join(root, "package.json")),
+    schema_of(RootManifest),
+  )?
+  const pin = root_manifest.packageManager
+  if pin == "" {
+    throw "root package.json has no packageManager pin"
+  }
+  const projects = nested_projects(fs, root)
+  require_evidence(len(projects), "check-package-manager-pins", "nested pnpm projects")
+  let errors: list<string> = []
+  for project in projects {
+    const path = path_join(project, "package.json")
+    // Preserve the unowned manifest fields when applying the one-field update.
+    const raw = json_parse(fs.read_text(path))
+    const manifest = schema_parse(raw, schema_of(NestedManifest))?
+    if manifest.packageManager == pin {
+      continue
+    }
+    if fix {
+      let next: dict = {}
+      for key in keys(raw) {
+        if key == "packageManager" {
+          continue
+        }
+        if key == "scripts" {
+          next = next + {packageManager: pin}
+        }
+        next = next + {[key]: raw[key]}
+      }
+      if !keys(next).contains("packageManager") {
+        next = next + {packageManager: pin}
+      }
+      fs.write_text(path, json_stringify_pretty(next) + "\n")
+    } else {
+      errors = errors
+        + [
+          path + ": " + (manifest.packageManager ?? "no packageManager pin") + " (expected " + pin
+            + ")",
+        ]
+    }
+  }
+  return {projects: len(projects), errors: errors}
+}
+
+fn main(harness: Harness) {
+  if argv != [] && argv != ["--fix"] {
+    throw "usage: check-package-manager-pins.harn [--fix]"
+  }
+  const verdict = check_pins(harness.fs, harness.fs.cwd(), argv == ["--fix"])
+  harness.stdio.println(
+    "Package manager pins: projects=" + to_string(verdict.projects) + " problems="
+      + to_string(len(verdict.errors)),
+  )
+  for error in verdict.errors {
+    harness.stdio.eprintln(error)
+  }
+  if len(verdict.errors) > 0 {
+    harness.runtime.exit(1)
+  }
+}

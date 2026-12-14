@@ -1,0 +1,39 @@
+import { codeindex_normalize_edit_result } from "../../pipelines/lib/host/codeindex"
+import { format_rename_symbol_result } from "../../pipelines/lib/tools/rename-symbol"
+
+pipeline test_rename_refusal_contract_preserves_host_facts() {
+  for tag in ["declined", "scope_exceeded", "backend_unavailable", "refused", "cancelled"] {
+    const wire = {
+      result: tag,
+      applied: false,
+      dry_run: false,
+      scope: "file",
+      symbol: {name: "Widget", new_name: "Gadget", path: "src/lib.rs", line: 2, kind: nil},
+      touched_files: [],
+      conflicts: [],
+      warnings: ["src/main.rs"],
+      failed_paths_with_reasons: [],
+      match_count: 0,
+      details: "Rename refused; no files changed.",
+    }
+    const decoded = codeindex_normalize_edit_result("rename_symbol", wire)
+    guard decoded else {
+      throw "published rename refusal ${tag} must decode at the owning boundary"
+    }
+    assert_eq(decoded.result, tag)
+    const formatted = format_rename_symbol_result(decoded, "Widget", "Gadget", "file")
+    assert_eq(formatted.status, tag)
+    assert(formatted.applied == false && formatted.ok == false)
+    assert_eq(formatted.touched_files, [])
+    assert_eq(formatted.warnings, ["src/main.rs"])
+    assert_eq(formatted.details, wire.details)
+    assert(formatted.message.contains(wire.details), "the reason must reach the person")
+    assert(
+      formatted.message.contains(tag == "cancelled" ? "Rename stopped" : "Rename refused"),
+      "the message must distinguish a stop from a refusal",
+    )
+    for op in ["move_symbol", "extract_function", "change_signature"] {
+      assert_eq(codeindex_normalize_edit_result(op, wire), nil, "${tag} is rename-specific")
+    }
+  }
+}

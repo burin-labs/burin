@@ -1,0 +1,304 @@
+pub type ProducerObligation = {
+  workflow_path: string,
+  job_name: string,
+  required_steps: list<string>,
+  upload_step: string,
+  recipe_identity: string,
+  full_suite: {
+    job_name: string,
+    step_name: string,
+    producer: {head_sha: string, head_branch: string, actor_login: string, actor_id: string},
+  }?,
+}
+
+pub type ProducerRun = {
+  id: int,
+  run_attempt: int,
+  head_sha: string,
+  event: string,
+  path: string,
+  head_branch: string,
+  status: string,
+  conclusion: string?,
+  actor: {login: string, id: int?}?,
+}
+
+type ProducerStep = {
+  name: string,
+  number: int,
+  status: string,
+  conclusion: string?,
+  started_at: string?,
+  completed_at: string?,
+}
+
+type ProducerJob = {
+  id: int,
+  run_id: int,
+  run_attempt: int,
+  head_sha: string,
+  name: string,
+  status: string,
+  conclusion: string?,
+  steps: list<ProducerStep>,
+}
+
+type JobPage = {total_count: int, jobs: list<ProducerJob>}
+
+type JobPages = list<JobPage>
+
+type ArtifactRun = {id: int, head_sha: string, repository_id: int, head_repository_id: int}
+
+pub type LinuxArtifact = {
+  id: int,
+  name: string,
+  expired: bool,
+  digest: string,
+  size_in_bytes: int,
+  created_at: string,
+  workflow_run: ArtifactRun,
+}
+
+type ArtifactPage = {total_count: int, artifacts: list<LinuxArtifact>}
+
+type ArtifactPages = list<ArtifactPage>
+
+pub type ArtifactRequest = {
+  repository_id: int,
+  artifact_name: string,
+  source_commit: string,
+  source_tree: string,
+  build_input_identity: string,
+  recipe_identity: string,
+  max_archive_bytes: int,
+}
+
+pub type QualifiedArtifact = {
+  schema: string,
+  source_commit: string,
+  source_tree: string,
+  binary_commit: string,
+  build_input_identity: string,
+  recipe_identity: string,
+  workflow_path: string,
+  run_id: int,
+  run_attempt: int,
+  job_id: int,
+  artifact_id: int,
+  archive_digest: string,
+  archive_bytes: int,
+  measured_jobs: int,
+  measured_artifacts: int,
+}
+
+fn full_sha(value: string) -> bool {
+  return regex_match("^[0-9a-f]{40}$", value) != nil
+}
+
+fn successful_step(job: ProducerJob, name: string) -> ProducerStep {
+  const matches = job.steps.filter({ step -> step.name == name })
+  require len(matches) == 1, "missing or duplicate producer step: " + name
+  const step = matches[0]
+  if step == nil {
+    throw "missing producer step: " + name
+  }
+  require step.number > 0 && step.status == "completed" && step.conclusion == "success",
+    "producer step did not succeed: "
+    + name
+  require step.started_at != nil && step.completed_at != nil
+    && step.started_at <= step.completed_at,
+    "unmeasured producer step interval: " + name
+  return step
+}
+
+fn measured_jobs(value: unknown, run: ProducerRun) -> list<ProducerJob> {
+  const pages = schema_expect(value, schema_of(JobPages))
+  const first = pages[0]
+  if first == nil {
+    throw "unmeasured job census"
+  }
+  require first.total_count > 0, "unmeasured job census"
+  let jobs: list<ProducerJob> = []
+  let ids: list<int> = []
+  for page in pages {
+    require page.total_count == first.total_count, "job census changed"
+    for job in page.jobs {
+      require job.id > 0 && !ids.contains(job.id), "duplicate or invalid job identity"
+      require job.run_id == run.id && job.run_attempt == run.run_attempt
+        && job.head_sha == run.head_sha,
+        "job belongs to another producer attempt"
+      require run.status != "completed" || job.status == "completed",
+        "completed producer contains active jobs"
+      ids = ids + [job.id]
+      jobs = jobs + [job]
+    }
+  }
+  require len(jobs) == first.total_count, "incomplete job census"
+  return jobs
+}
+
+fn measured_artifacts(value: unknown) -> list<LinuxArtifact> {
+  const pages = schema_expect(value, schema_of(ArtifactPages))
+  const first = pages[0]
+  if first == nil {
+    throw "unmeasured artifact census"
+  }
+  require first.total_count > 0, "unmeasured artifact census"
+  let artifacts: list<LinuxArtifact> = []
+  let ids: list<int> = []
+  for page in pages {
+    require page.total_count == first.total_count, "artifact census changed"
+    for artifact in page.artifacts {
+      require artifact.id > 0 && !ids.contains(artifact.id),
+        "duplicate or invalid artifact identity"
+      ids = ids + [artifact.id]
+      artifacts = artifacts + [artifact]
+    }
+  }
+  require len(artifacts) == first.total_count, "incomplete artifact census"
+  return artifacts
+}
+
+fn require_producer(run: ProducerRun, workflow_path: string) {
+  require full_sha(run.head_sha) && run.id > 0 && run.run_attempt > 0,
+    "unmeasured producer identity"
+  require run.path == workflow_path
+    && regex_match("^\\.github/workflows/[a-z][a-z0-9-]*\\.yml$", workflow_path) != nil
+    && ((run.event == "push" && run.head_branch == "main")
+      || run.event == "workflow_dispatch"
+      || (run.event == "merge_group" && starts_with(run.head_branch, "gh-readonly-queue/main/"))),
+    "foreign artifact producer"
+  require (run.status == "completed"
+      && [
+        "success",
+        "failure",
+        "cancelled",
+        "timed_out",
+        "action_required",
+        "neutral",
+        "skipped",
+        "stale",
+      ]
+        .contains(run.conclusion))
+    || (["queued", "in_progress"].contains(run.status) && run.conclusion == nil),
+    "incoherent producer status"
+}
+
+fn require_checkpoint_full_suite(
+  run: ProducerRun,
+  obligation: ProducerObligation,
+  jobs: list<ProducerJob>,
+) {
+  require run.status == "completed" && run.conclusion == "success",
+    "checkpoint producer has not passed its full workflow"
+  require jobs.all({ job -> job.conclusion != nil }), "unmeasured checkpoint job outcome"
+  const full_suite = obligation.full_suite
+  if full_suite == nil {
+    throw "unmeasured checkpoint full-suite obligation"
+  }
+  require full_suite.job_name != "" && full_suite.step_name != "",
+    "unmeasured checkpoint full-suite obligation"
+  const actor = run.actor
+  require actor != nil && actor.id != nil && full_suite.producer.actor_login == actor.login
+    && full_suite.producer.actor_id == to_string(actor.id)
+    && full_suite.producer.head_sha == run.head_sha
+    && full_suite.producer.head_branch == run.head_branch,
+    "checkpoint source or actor differs from its canonical projection"
+  const aggregates = jobs.filter({ job -> job.name == full_suite.job_name })
+  require len(aggregates) == 1, "missing or duplicate checkpoint full-suite aggregate"
+  const aggregate = aggregates[0]
+  if aggregate == nil {
+    throw "missing checkpoint full-suite aggregate"
+  }
+  require aggregate.status == "completed" && aggregate.conclusion == "success",
+    "checkpoint full-suite aggregate did not succeed"
+  successful_step(aggregate, full_suite.step_name)
+}
+
+/** Qualify the immutable upload, independently of unrelated push or queue outcomes. */
+pub fn qualify_artifact(
+  request: ArtifactRequest,
+  run: ProducerRun,
+  obligation: ProducerObligation,
+  job_pages: unknown,
+  artifact_pages: unknown,
+) -> QualifiedArtifact {
+  require full_sha(request.source_commit) && full_sha(request.source_tree)
+    && full_sha(request.build_input_identity),
+    "unmeasured current Git inputs"
+  require request.repository_id > 0 && request.max_archive_bytes > 0,
+    "unmeasured artifact owner or byte ceiling"
+  require_producer(run, obligation.workflow_path)
+  require obligation.recipe_identity == request.recipe_identity
+    && regex_match("^[0-9a-f]{64}$", request.recipe_identity) != nil,
+    "producer build recipe differs"
+  require len(obligation.required_steps) > 0
+    && len(obligation.required_steps.unique()) == len(obligation.required_steps)
+    && !obligation.required_steps.contains(obligation.upload_step),
+    "unmeasured or duplicate artifact obligations"
+  const jobs = measured_jobs(job_pages, run)
+  if run.event == "workflow_dispatch" {
+    require_checkpoint_full_suite(run, obligation, jobs)
+  }
+  const selected = jobs.filter({ job -> job.name == obligation.job_name })
+  require len(selected) == 1, "missing or duplicate artifact producer job"
+  const producer = selected[0]
+  if producer == nil {
+    throw "missing artifact producer job"
+  }
+  require (producer.status == "completed" && producer.conclusion == "success")
+    || (run.status == "in_progress" && producer.status == "in_progress"
+      && producer.conclusion == nil),
+    "artifact producer job did not succeed"
+  const upload = successful_step(producer, obligation.upload_step)
+  for name in obligation.required_steps {
+    const step = successful_step(producer, name)
+    require step.number < upload.number && step.completed_at <= upload.started_at,
+      "artifact product proof did not precede upload"
+  }
+  const artifacts = measured_artifacts(artifact_pages)
+  const binaries = artifacts.filter({ artifact -> artifact.name == request.artifact_name })
+  require len(binaries) == 1, "missing or duplicate binary artifact"
+  const binary = binaries[0]
+  if binary == nil {
+    throw "missing binary artifact"
+  }
+  require !binary.expired && binary.size_in_bytes > 0
+    && binary.size_in_bytes <= request.max_archive_bytes,
+    "expired, empty or oversized binary archive"
+  require binary.workflow_run.id == run.id && binary.workflow_run.head_sha == run.head_sha
+    && binary.workflow_run.repository_id == request.repository_id
+    && binary.workflow_run.head_repository_id == request.repository_id,
+    "artifact belongs to another source or repository"
+  require regex_match("^sha256:[0-9a-f]{64}$", binary.digest) != nil, "unmeasured archive digest"
+  require binary.created_at >= upload.started_at && binary.created_at <= upload.completed_at,
+    "artifact was not produced by this upload attempt"
+  return {
+    schema: "burin.linux_artifact_proof.v1",
+    source_commit: request.source_commit,
+    source_tree: request.source_tree,
+    binary_commit: run.head_sha,
+    build_input_identity: request.build_input_identity,
+    recipe_identity: request.recipe_identity,
+    workflow_path: run.path,
+    run_id: run.id,
+    run_attempt: run.run_attempt,
+    job_id: producer.id,
+    artifact_id: binary.id,
+    archive_digest: binary.digest,
+    archive_bytes: binary.size_in_bytes,
+    measured_jobs: len(jobs),
+    measured_artifacts: len(artifacts),
+  }
+}
+
+/** Authenticate bytes before extraction or executing the binary's self report. */
+pub fn verified_binary(archive: bytes, proof: QualifiedArtifact, max_binary_bytes: int) -> bytes {
+  require len(archive) == proof.archive_bytes && "sha256:" + sha256(archive) == proof.archive_digest,
+    "binary archive digest or byte count differs"
+  require max_binary_bytes > 0, "unmeasured binary byte ceiling"
+  const members = zip_extract(archive, {max_decompressed_bytes: max_binary_bytes})
+  require len(members) == 1 && members[0].path == "burin" && len(members[0].content) > 0,
+    "binary archive must contain exactly one nonempty burin executable"
+  return members[0].content
+}

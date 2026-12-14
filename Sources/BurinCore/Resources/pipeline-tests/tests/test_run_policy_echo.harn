@@ -1,0 +1,73 @@
+import { with_capability_fixtures } from "std/testing"
+import { agent_run } from "../../pipelines/lib/host/tools"
+import { burin_command_denial_reason } from "../../pipelines/lib/tools/run-policy"
+import { burin_command_precheck_in_mode } from "../../pipelines/lib/tools/run-policy-steering"
+
+fn is_allowed(command: string) -> bool {
+  return burin_command_denial_reason(command) == nil
+}
+
+/**
+ * Plain and control-flow echo reaches execution, while echo file writes stop at
+ * the same policy/precheck boundary with feedback that explains the real rule.
+ */
+pipeline test_echo_control_flow_allowed_and_file_writes_denied(harness: Harness, task: any) {
+  const allowed = [
+    "echo \"not found\"",
+    "test -f result.json || echo \"not found\"",
+    "echo \"comparison: left > right\"",
+    "echo found | grep found",
+    "echo \"discarded\" > /dev/null",
+  ]
+  for command in allowed {
+    assert(is_allowed(command), "non-writing echo must be allowed: ${command}")
+  }
+  const denied = [
+    "echo \"not found\" > debug.log",
+    "test -f result.json || echo \"not found\" >> debug.log",
+  ]
+  for command in denied {
+    assert(!is_allowed(command), "file-writing echo must stay denied: ${command}")
+  }
+  const denial = burin_command_denial_reason(denied[0] ?? "")
+  assert(
+    (denial?.model_cue ?? "").contains("shell output redirection would write a file"),
+    "echo-write feedback must explain the actual rule: ${to_string(denial)}",
+  )
+  assert(
+    (denial?.model_cue ?? "").contains("use `edit`"),
+    "echo-write feedback must direct file changes to edit: ${to_string(denial)}",
+  )
+  const precheck = burin_command_precheck_in_mode("strict")
+  assert_eq(
+    precheck({tool: "run", arguments: {command: "echo \"not found\""}}),
+    nil,
+    "the runtime precheck must allow plain echo",
+  )
+  const precheck_denial = precheck({tool: "run", arguments: {command: denied[0] ?? ""}})
+  assert_eq(precheck_denial?.deny, true, "the runtime precheck must deny echo file writes")
+  assert(
+    (precheck_denial?.human_summary ?? "").contains("would write a file"),
+    "human feedback must explain the echo-write rule: ${to_string(precheck_denial)}",
+  )
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {exit_code: 0, stdout: "not found\n", stderr: ""},
+      },
+    ],
+    { _ ->
+      const result = to_string(agent_run(harness, {command: "echo \"not found\""}))
+      assert(result.contains("not found"), "plain echo must reach process execution: ${result}")
+      const calls = harness.testing.calls().filter(
+        { call -> call?.capability == "process" && call?.operation == "exec" },
+      )
+      assert_eq(len(calls), 1, "plain echo must spawn exactly once")
+    },
+  )
+  const blocked = to_string(agent_run(harness, {command: denied[0] ?? ""}))
+  assert(blocked.contains("command blocked"), "echo file write must stop before spawn: ${blocked}")
+}

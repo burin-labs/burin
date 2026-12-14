@@ -1,0 +1,13 @@
+// Smallest pipeline that proves a session can be opened.
+//
+// The first-run gauntlet runs this before it attempts a real turn. It calls no
+// model, reads no workspace, and returns a fixed string, so the only things it
+// can exercise are the ones under test: bundled-pipeline resolution, runtime
+// package staging, the ACP handshake, session/new, session/prompt, and the
+// host result callback. When a turn fails, running this first says whether the
+// session boundary or the turn itself is at fault.
+import { host_set_result } from "../lib/host/runtime"
+
+pipeline default(harness: Harness) {
+  host_set_result(harness, "session-new-ok")
+}

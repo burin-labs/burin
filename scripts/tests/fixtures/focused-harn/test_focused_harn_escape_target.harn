@@ -1,0 +1,10 @@
+/**
+ * Planted payload for the focused-runner containment regression. The
+ * regression copies this file above the checkout and points an
+ * approved-looking path at the copy; reaching `harn test` at all would print
+ * the sentinel below.
+ */
+pipeline test_FOCUSED_HARN_ESCAPE_SENTINEL(harness: Harness) {
+  harness.stdio.println("FOCUSED_HARN_ESCAPE_SENTINEL")
+  assert(true)
+}

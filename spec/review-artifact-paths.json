@@ -1,0 +1,130 @@
+{
+  "$comment": "Source of truth for 'would a reviewer be asked to read this file'. The lists are DATA and both surfaces read them from here rather than restating them: scripts/lib/review-trigger.ts and crates/burin-tui/util/src/review_artifact_path.rs. Both test suites read the vectors below. A file classified `artifact` is named to the review and never ingested; it is not thereby unreviewed-in-secret, because the receipt says it was skipped and why.",
+  "rule": [
+    "A path is an artifact when it is verified (see `verified`), matches both parts of a pathRules entry, any of its segments matches `segments`, or it ends with any entry in `suffixes`. Otherwise it is source.",
+    "A generated file is a projection of something else, so a finding about it belongs on the thing that generates it, and a reviewer cannot tell the difference from the diff alone. A lockfile is a resolver's output. A data file is the output of the command under review rather than the command.",
+    "Matching is on the whole path with a leading slash prepended, so `segments` anchor on component boundaries rather than matching a substring of a name.",
+    "The lists are enumerated rather than pattern-guessed, so widening this policy is a decision somebody made rather than a regex that quietly grew."
+  ],
+  "$configurationWithoutReviewRules": "Explicit non-code configuration basenames with no configured automated-review rules. A diff containing only these files and artifacts stands down before paid review. These remain source, so a mixed review can read them. Unknown configuration and this policy's own source remain reviewable. Matching is exact and applies in every directory.",
+  "configurationWithoutReviewRules": [
+    {
+      "basename": ".gitignore",
+      "reason": "No configured review rules apply to version-control ignore patterns."
+    }
+  ],
+  "suffixes": [
+    ".generated.rs",
+    ".generated.swift",
+    ".generated.ts",
+    ".generated.harn",
+    ".generated.json",
+    ".lock",
+    "-lock.json",
+    "-lock.yaml",
+    "Cargo.lock",
+    "pnpm-lock.yaml",
+    "package-lock.json",
+    "poetry.lock",
+    "uv.lock",
+    "go.sum",
+    ".ndjson",
+    ".jsonl"
+  ],
+  "segments": [
+    "/generated/",
+    "/__generated__/",
+    "/node_modules/",
+    "/dist/"
+  ],
+  "$verified": "Artifacts a mechanism already proves, which the review names with line counts instead of carrying their content or diff. Every guarded group in scripts/lib/generated-artifacts.ts is verified through its projection, spec/review-verified-artifacts.generated.json; this list holds only the exact paths that registry does not own, each with what proves it.",
+  "verified": [],
+  "pathRules": [],
+  "vectors": [
+    {
+      "path": "personas/merge_captain/fixtures/github_snapshot.json",
+      "artifact": false,
+      "why": "a handwritten fixture outside the declared generated metadata directory remains source"
+    },
+    {
+      "path": "src/app.ts",
+      "artifact": false,
+      "why": "ordinary source"
+    },
+    {
+      "path": "scripts/lib/meter-split-relabel.harn",
+      "artifact": false,
+      "why": "ordinary source under a directory that also holds data"
+    },
+    {
+      "path": "src/generated-names.ts",
+      "artifact": false,
+      "why": "a name that merely starts with the word, not a generated segment"
+    },
+    {
+      "path": "docs/eval/meter-stick.md",
+      "artifact": false,
+      "why": "prose is reviewable"
+    },
+    {
+      "path": "pnpm-lock.yaml",
+      "artifact": true,
+      "why": "resolver output"
+    },
+    {
+      "path": "Cargo.lock",
+      "artifact": true,
+      "why": "resolver output"
+    },
+    {
+      "path": "burin-portal/src/generated/harn-protocol.ts",
+      "artifact": true,
+      "why": "a generated segment"
+    },
+    {
+      "path": "Sources/Core/Wire.generated.swift",
+      "artifact": true,
+      "why": "a generated suffix"
+    },
+    {
+      "path": "web/node_modules/left-pad/index.js",
+      "artifact": true,
+      "why": "vendored dependency"
+    },
+    {
+      "path": "scripts/meter-records/ledger.ndjson",
+      "artifact": true,
+      "why": "the output of the command under review, not the command"
+    },
+    {
+      "path": "some/where/else/readings.ndjson",
+      "artifact": true,
+      "why": "newline-delimited JSON is a data format wherever it sits"
+    },
+    {
+      "path": "lora-corpus/validate.ts",
+      "artifact": false,
+      "why": "the validator is code even though the corpus beside it is data"
+    },
+    {
+      "path": "lora-corpus/data/tool-calls.jsonl",
+      "artifact": true,
+      "why": "a versioned training corpus is data, caught by its format rather than by its directory"
+    },
+    {
+      "path": "Sources/BurinCore/Resources/provider-catalog/provider-catalog.json",
+      "artifact": true,
+      "why": "the generated-artifact registry claims it and its model-catalog drift job checks it"
+    },
+    {
+      "path": ".harn-migration-bundle.md",
+      "artifact": false,
+      "why": "its generator has no check mode or drift gate, so altered guidance stays reviewable source"
+    },
+    {
+      "path": "crates/burin-tui/Cargo.toml",
+      "artifact": false,
+      "why": "the manifest is the source the lockfile is resolved from"
+    }
+  ]
+}

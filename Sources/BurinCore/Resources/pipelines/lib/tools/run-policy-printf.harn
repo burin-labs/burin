@@ -1,0 +1,55 @@
+import { shell_words } from "../lang/runtime"
+
+/**
+ * A `printf %s $VAR` / `printf %s\n $VAR` command re-emits ALREADY-CAPTURED
+ * output: its sole argument is a bare shell variable, never a fabricated
+ * literal. Re-emitting a captured variable is a read-only FORMATTING operation,
+ * safe wherever it appears in a verification pipeline. Safety is a property of
+ * THIS command (variable replay vs. literal), not of what segment follows it.
+ */
+pub fn command_policy_variable_printf_replay(segment: string) -> bool {
+  const tokens = shell_words(segment ?? "")
+  if len(tokens) != 3 || tokens[0] != "printf" {
+    return false
+  }
+  const format = tokens[1]
+  if format != "%s" && format != "%s\\n" {
+    return false
+  }
+  return regex_match(r"^\$[A-Za-z_][A-Za-z0-9_]*$", tokens[2]) != nil
+}
+
+/**
+ * Status-echo `printf` — format string with a conversion + only shell
+ * expansions / digits as args, no redirects. Covers the dogfood idiom
+ * `printf '…exit=%s\n' $?` without re-opening literal fabrication
+ * (`printf 'verification passed'`). File-writing redirects stay denied.
+ */
+pub fn command_policy_status_echo_printf(segment: string) -> bool {
+  const tokens = shell_words(segment ?? "")
+  if len(tokens) < 3 || (tokens[0] ?? "").lower() != "printf" {
+    return false
+  }
+  for token in tokens {
+    const t = token ?? ""
+    if t == ">" || t == ">>" || t.starts_with(">") || t.contains(">/") || t.contains(">>") {
+      return false
+    }
+  }
+  const format = tokens[1] ?? ""
+  if !format.contains("%") {
+    return false
+  }
+  let i = 2
+  while i < len(tokens) {
+    const t = tokens[i] ?? ""
+    const is_exit = t == "$?"
+    const is_var = regex_match(r"^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$", t) != nil
+    const is_digits = regex_match(r"^[0-9]+$", t) != nil
+    if !is_exit && !is_var && !is_digits {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}

@@ -1,0 +1,90 @@
+[
+  {
+    "name": "unpersisted-uniqueness",
+    "triggerContains": ["not to be valid", "id: nil"],
+    "triggerAll": true,
+    "wrong": "in-memory object for uniqueness/DB validation test",
+    "correct": "persist the first record to DB before testing uniqueness/duplicate validation",
+    "category": "test-pattern"
+  },
+  {
+    "name": "method-on-nil",
+    "triggerContains": ["undefined method", "for nil"],
+    "triggerAll": true,
+    "wrong": "calling method on nil — object was not created or returned nil",
+    "correct": "verify object creation succeeded before calling methods; use create! or assert non-nil",
+    "category": "test-pattern"
+  },
+  {
+    "name": "method-on-nil-ruby",
+    "triggerContains": ["NoMethodError", "for nil:NilClass"],
+    "triggerAll": true,
+    "wrong": "calling method on nil — object was not created or returned nil",
+    "correct": "verify object creation succeeded before calling methods; use create! or assert non-nil",
+    "category": "test-pattern"
+  },
+  {
+    "name": "connection-refused",
+    "triggerContains": ["ECONNREFUSED"],
+    "triggerAll": false,
+    "wrong": "test hits real external service (DB, API, etc.)",
+    "correct": "mock/stub external dependencies — tests must not require running services",
+    "category": "test-pattern"
+  },
+  {
+    "name": "connection-refused-generic",
+    "triggerContains": ["connection refused", "Connection refused"],
+    "triggerAll": false,
+    "wrong": "test hits real external service (DB, API, etc.)",
+    "correct": "mock/stub external dependencies — tests must not require running services",
+    "category": "test-pattern"
+  },
+  {
+    "name": "null-pointer-java",
+    "triggerContains": ["NullPointerException"],
+    "triggerAll": false,
+    "wrong": "test references null object — setup may have failed or mock not configured",
+    "correct": "verify mock setup returns non-null; use @BeforeEach to initialize test fixtures",
+    "category": "test-pattern"
+  },
+  {
+    "name": "attribute-error-python",
+    "triggerContains": ["AttributeError", "'NoneType'"],
+    "triggerAll": true,
+    "wrong": "calling attribute on None — object not created or function returned None",
+    "correct": "assert object is not None before accessing attributes; check factory/setup",
+    "category": "test-pattern"
+  },
+  {
+    "name": "timeout-exceeded",
+    "triggerContains": ["Timeout", "timed out", "deadline exceeded"],
+    "triggerAll": false,
+    "wrong": "test timed out — async operation may need await or callback",
+    "correct": "increase timeout or ensure async operations are properly awaited/resolved",
+    "category": "test-pattern"
+  },
+  {
+    "name": "go-import-cycle",
+    "triggerContains": ["import cycle not allowed"],
+    "triggerAll": false,
+    "wrong": "test file uses package foo_test and imports package foo from same directory",
+    "correct": "use package foo (same as source) so you're inside the package — no import needed. Only use _test package for black-box testing.",
+    "category": "test-pattern"
+  },
+  {
+    "name": "go-redeclared-symbol",
+    "triggerContains": ["redeclared in this block"],
+    "triggerAll": false,
+    "wrong": "helper function redeclared — already defined in sibling _test.go file",
+    "correct": "Go test files in the same package share scope. Use outline to check sibling test files before defining helpers.",
+    "category": "test-pattern"
+  },
+  {
+    "name": "go-build-failed",
+    "triggerContains": ["build failed", "FAIL"],
+    "triggerAll": true,
+    "wrong": "running go test ./... instead of scoped package test",
+    "correct": "scope test command to the specific package: go test ./path/to/package/ instead of ./...",
+    "category": "test-pattern"
+  }
+]

@@ -1,0 +1,48 @@
+/** Counts for one gathered section after its prompt budget is applied. */
+pub type ReviewSectionCensus = {
+  available: bool,
+  entries: int,
+  lines: int,
+  reason: string,
+  unavailable_entries?: int,
+  truncated_entries?: int,
+  unmeasured_entries?: int,
+}
+
+pub type ReviewWorkflowOwnerCensus = {lines: int}
+
+/** Measured transport of rendered review data into the initial user message. */
+pub type ReviewContextDelivery = {role: string, blocks: int, bytes: int}
+
+/**
+ * The repository's REVIEW.md files, by path: every file found, those delivered
+ * (whole or cut), and those the rules budget left out.
+ */
+pub type ReviewRulesCensus = {
+  found: int,
+  delivered: list<string>,
+  truncated: list<string>,
+  omitted: list<string>,
+}
+
+pub type ReviewContextAbsent = {
+  present: bool,
+  review_rules?: ReviewRulesCensus,
+  delivery?: ReviewContextDelivery,
+}
+
+pub type ReviewContextPresent = {
+  present: bool,
+  change_intent: ReviewSectionCensus,
+  author_trajectory: ReviewSectionCensus,
+  repo_map: ReviewSectionCensus,
+  changed_file_contents: ReviewSectionCensus,
+  workflow_command_owners: ReviewWorkflowOwnerCensus,
+  referenced_definitions: ReviewSectionCensus,
+  sibling_pull_requests: ReviewSectionCensus,
+  review_rules?: ReviewRulesCensus,
+  delivery?: ReviewContextDelivery,
+}
+
+/** Absence preserves the small receipt used when no context was projected. */
+pub type ReviewContextCensus = ReviewContextAbsent | ReviewContextPresent

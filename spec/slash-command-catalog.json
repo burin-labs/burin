@@ -1,0 +1,2261 @@
+{
+  "schema_version": 1,
+  "description": "Single source of truth for command identity, dispatch timing, and explicit IDE, TUI, and headless projection decisions. Harn-owned subcommands are projected from the pinned clap tree. Generated readers: Sources/BurinCore/Commands/CommandCatalog.generated.swift and crates/burin-tui/commands/src/catalog.generated.rs; headless mappings are parity-checked against the canonical clap tree (regen/check: pnpm run codegen:commands). Handlers stay surface-local.",
+  "categories": [
+    "core",
+    "session",
+    "workspace",
+    "runtime",
+    "knowledge",
+    "account",
+    "integrations",
+    "feedback",
+    "diagnostics",
+    "experimental"
+  ],
+  "surface_categories": {
+    "ide": [
+      "model",
+      "credentials",
+      "conversation",
+      "planning",
+      "feedback",
+      "project",
+      "appearance"
+    ],
+    "tui": [
+      "core",
+      "session",
+      "workspace",
+      "runtime",
+      "knowledge",
+      "account",
+      "integrations",
+      "feedback",
+      "diagnostics",
+      "experimental"
+    ]
+  },
+  "surface_non_goal_reasons": {
+    "ide": "This command is intentionally terminal-only; the IDE exposes the capability through native UI when applicable.",
+    "tui": "This command is intentionally IDE-only; the terminal uses its native control or platform affordance when applicable.",
+    "headless": "This is an interactive or session-local control; headless automation uses explicit CLI arguments or has no meaningful batch equivalent."
+  },
+  "commands": [
+    {
+      "name": "/portal",
+      "aliases": [],
+      "summary": "Open, check, or stop the Burin Workbench portal server.",
+      "category": "account",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/notify",
+      "aliases": [],
+      "summary": "Configure turn-end / needs-input notifications (desktop, sound, bell).",
+      "category": "runtime",
+      "usage": "/notify [status|on|off|test]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/lane",
+      "aliases": [],
+      "summary": "Run a guarded standing charter on an idle timer.",
+      "category": "runtime",
+      "usage": "/lane start <charter-path> [--interval <dur>] [--spend-cap-usd <n>] [--max-continuations-per-hour <n>] [--offboard-to <session-id>] | /lane stop | /lane status",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/gui",
+      "aliases": [
+        "/open-gui"
+      ],
+      "summary": "Open the current TUI context in the Burin Code GUI.",
+      "category": "core",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "gui"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/prompts",
+      "aliases": [],
+      "summary": "List, show, or edit saved prompt templates.",
+      "category": "knowledge",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/usage",
+      "aliases": [],
+      "summary": "Report token/cost usage over a time window.",
+      "category": "session",
+      "usage": "/usage [current|today|7d|30d|all]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/skill-catalog",
+      "aliases": [],
+      "summary": "Browse the resolved skill catalog.",
+      "category": "knowledge",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/analyze-feedback",
+      "aliases": [],
+      "summary": "Analyze the dogfooding feedback log for the session.",
+      "category": "feedback",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/model",
+      "aliases": [],
+      "summary": "List or choose a model and adjust its thinking level.",
+      "category": "runtime",
+      "usage": "/model [list|set <model>|effort <level>]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "model",
+          "summary": "Switch the active model",
+          "usage": "/model <alias>"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/setup",
+      "aliases": [],
+      "summary": "Show setup guidance and change inference privacy.",
+      "category": "runtime",
+      "usage": "/setup [status|privacy|dismiss|reset]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal",
+          "reason": "The first-run setup card is an interactive surface. `burin headless setup` is a different verb (the macOS app's workspace preparation) and is refused on the headless surface, so there is no headless projection of /setup."
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/guard",
+      "aliases": [],
+      "summary": "Manage prompt-injection guard mode and local guard models.",
+      "category": "runtime",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/ollama",
+      "aliases": [],
+      "summary": "Inspect or unload local Ollama models.",
+      "category": "runtime",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/llama-server",
+      "aliases": [
+        "/llama"
+      ],
+      "summary": "Manage the local llama.cpp server.",
+      "category": "runtime",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/mode",
+      "aliases": [],
+      "summary": "Switch agent mode (agent|plan|ask|architect).",
+      "category": "core",
+      "usage": "/mode <agent|plan|ask|architect>",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/theme",
+      "aliases": [],
+      "summary": "Switch the UI theme (auto|dark|light).",
+      "category": "core",
+      "usage": "/theme <auto|dark|light>",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "appearance",
+          "summary": "List, select, or import editor themes",
+          "usage": "/theme [list] | <name> | import <path-to-vscode-theme.json>"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/language",
+      "aliases": [],
+      "summary": "Set the conversation language.",
+      "category": "core",
+      "usage": "/language <code-or-name>",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/agent",
+      "aliases": [],
+      "summary": "Switch to agent mode.",
+      "category": "core",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "agent"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/architect",
+      "aliases": [],
+      "summary": "Switch to architect (read-only design) mode.",
+      "category": "core",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/plan",
+      "aliases": [],
+      "summary": "Switch to plan mode or create a revisioned collaborative plan workspace.",
+      "category": "core",
+      "usage": "/plan [task]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "planning",
+          "summary": "Enter planning mode with a task description",
+          "usage": "/plan [--review] <description>"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "agent",
+          "args": [
+            "--mode",
+            "plan"
+          ]
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/apply",
+      "aliases": [],
+      "summary": "Apply the latest plan in live mode, or flush staged writes in staged mode.",
+      "category": "workspace",
+      "usage": "/apply [--all|<path> ...]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/apply-mode",
+      "aliases": [],
+      "summary": "Switch the filesystem apply mode (live|staged).",
+      "category": "workspace",
+      "usage": "/apply-mode <live|staged>",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/discard-staged",
+      "aliases": [],
+      "summary": "Discard all staged filesystem changes.",
+      "category": "workspace",
+      "usage": "/discard-staged [--all|<path> ...]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/restore",
+      "aliases": [],
+      "summary": "Restore the workspace/conversation to before a tool call.",
+      "category": "workspace",
+      "usage": "/restore <tool-call-id|latest>",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/rewind",
+      "aliases": [],
+      "summary": "Pick an earlier message to rewind to, the same as pressing Esc twice.",
+      "category": "workspace",
+      "usage": "/rewind",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/review",
+      "aliases": [],
+      "summary": "Review the edits the agent applied this turn.",
+      "category": "workspace",
+      "usage": "/review [apply [--mode live|staged] | clear | structural]",
+      "surfaces": {
+        "tui": {
+          "status": "supported",
+          "note": "two-pane diff review with per-hunk discard marks; /review apply actuates marked decisions in staged or live mode; /review structural (or `s` in the pane) toggles the syntax-aware structural diff overlay"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/checkpoint",
+      "aliases": [],
+      "summary": "Create or restore a Git checkpoint for the current workspace.",
+      "category": "workspace",
+      "usage": "/checkpoint [status|on|off|create|list|revert <id> [confirm]]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "checkpoint"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/undo",
+      "aliases": [],
+      "summary": "Roll back the most recent agent edits",
+      "category": "session",
+      "usage": "/undo",
+      "surfaces": {
+        "ide": {
+          "status": "supported",
+          "category": "conversation",
+          "summary": "Roll back the most recent agent edits",
+          "usage": "/undo"
+        },
+        "tui": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/redo",
+      "aliases": [],
+      "summary": "Reapply the most recent rolled-back edits",
+      "category": "session",
+      "usage": "/redo",
+      "surfaces": {
+        "ide": {
+          "status": "supported",
+          "category": "conversation",
+          "summary": "Reapply the most recent rolled-back edits",
+          "usage": "/redo"
+        },
+        "tui": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/pending",
+      "aliases": [],
+      "summary": "List messages waiting for the agent to read them.",
+      "category": "session",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/replace",
+      "aliases": [],
+      "summary": "Change a message the agent has not read yet.",
+      "category": "session",
+      "usage": "/replace [latest|id] <text>",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/withdraw",
+      "aliases": [],
+      "summary": "Withdraw a message the agent has not read yet.",
+      "category": "session",
+      "usage": "/withdraw [latest|id]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/good",
+      "aliases": [
+        "/g"
+      ],
+      "summary": "Rate the current turn good (optional comment).",
+      "category": "feedback",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "feedback",
+          "summary": "Flag the last response as helpful",
+          "usage": "/good [note]"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/bad",
+      "aliases": [
+        "/b"
+      ],
+      "summary": "Rate the current turn bad (optional comment).",
+      "category": "feedback",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "feedback",
+          "summary": "Flag the last response as unhelpful",
+          "usage": "/bad [note]"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/report",
+      "aliases": [],
+      "summary": "Save a local problem report, with optional transcript, to attach to a GitHub issue.",
+      "category": "feedback",
+      "surfaces": {
+        "tui": {
+          "status": "supported",
+          "usage": "/report [message]"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "feedback",
+          "summary": "Save a local problem report",
+          "usage": "/report [message]"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/feedback",
+      "aliases": [],
+      "summary": "Log a free-form feedback note for the session.",
+      "category": "feedback",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/workflow",
+      "aliases": [],
+      "summary": "Inspect, run, or patch a workflow.",
+      "category": "runtime",
+      "usage": "/workflow supervisor <status|start|stop|...>",
+      "surfaces": {
+        "tui": {
+          "status": "partial",
+          "note": "Supervisor status, start, stop, and patch flows are available in the TUI."
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "workflow"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/cancel",
+      "aliases": [],
+      "summary": "Cancel the running turn or a pending prompt.",
+      "category": "core",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "session_lifecycle"
+    },
+    {
+      "name": "/restart-harn",
+      "aliases": [],
+      "summary": "Restart the Harn supervisor after diagnostic mode.",
+      "category": "runtime",
+      "usage": "/restart-harn",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/ask",
+      "aliases": [],
+      "summary": "Switch to ask mode.",
+      "category": "core",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/clear",
+      "aliases": [
+        "/new",
+        "/reset"
+      ],
+      "summary": "Start fresh: cancel any running turn and clear the conversation.",
+      "category": "core",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "conversation",
+          "summary": "Start fresh: cancel any running turn and clear the conversation",
+          "usage": "/clear"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "session_lifecycle"
+    },
+    {
+      "name": "/cost",
+      "aliases": [],
+      "summary": "Show the session cost report.",
+      "category": "session",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/limit",
+      "aliases": [
+        "/spend-limit"
+      ],
+      "summary": "Set or show the per-session spend limit (USD or tokens).",
+      "category": "session",
+      "usage": "/limit [$N|Ntok|off]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/context",
+      "aliases": [],
+      "summary": "Show how much of the model's context window the latest request used.",
+      "category": "diagnostics",
+      "usage": "/context [status|refresh|--verbose]",
+      "surfaces": {
+        "tui": {
+          "status": "partial",
+          "note": "Per-segment token breakdown, --verbose detail, and readiness refresh are available in the TUI."
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "context"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/context-profile",
+      "aliases": [
+        "/profile"
+      ],
+      "summary": "Show which project context profiles are active and why.",
+      "category": "diagnostics",
+      "usage": "/context-profile [status]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/computer",
+      "aliases": [],
+      "summary": "Check, enable, or disable computer control for new sessions.",
+      "category": "integrations",
+      "usage": "/computer [status|on|off]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/flags",
+      "aliases": [],
+      "summary": "Show resolved feature-flag variants, or set/unset/clear a local dev override.",
+      "category": "diagnostics",
+      "usage": "/flags [key | set <key> <value> | unset <key> | clear]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/goal",
+      "aliases": [],
+      "summary": "Set, show, or clear the session goal and verifier.",
+      "category": "session",
+      "usage": "/goal [set <text> [--verify <cmd>] | show | clear]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "planning",
+          "summary": "Set, show, or clear the active session goal",
+          "usage": "/goal [set <text> [--verify <cmd>] | show | clear]"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/help",
+      "aliases": [],
+      "summary": "Search or list the available slash commands.",
+      "category": "core",
+      "usage": "/help [command|category|search]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "conversation",
+          "summary": "Show the shared slash-command catalog",
+          "usage": "/help"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "help"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/changelog",
+      "aliases": [],
+      "summary": "Open the changelog overlay.",
+      "category": "diagnostics",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/memory",
+      "aliases": [],
+      "summary": "See what Burin learned about this project, and add or forget rules.",
+      "category": "knowledge",
+      "usage": "/memory list|add|forget|accept|reject",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "memory"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/checks",
+      "aliases": [],
+      "summary": "See how Burin tests, builds, and lints this project, and change a command.",
+      "category": "knowledge",
+      "usage": "/checks [set <test|build|lint|verify> <command>|clear <test|build|lint|verify>]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal",
+          "reason": "Settings shows How Burin checks this project."
+        },
+        "headless": {
+          "status": "supported",
+          "command": "memory"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/skill",
+      "aliases": [],
+      "summary": "List, run, or create a skill.",
+      "category": "knowledge",
+      "usage": "/skill list|show <name>|run <name> [args...]|create <name>",
+      "surfaces": {
+        "ide": {
+          "status": "supported",
+          "category": "project",
+          "summary": "List, inspect, or load a resolved skill",
+          "usage": "/skill list|show <name>|load <name>"
+        },
+        "tui": {
+          "status": "supported"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/skills",
+      "aliases": [],
+      "summary": "Toggle, inspect, explain, or dogfood project/user skill activation.",
+      "category": "knowledge",
+      "usage": "/skills [status|active|on|off|explain [--task <text>|<text>]|dogfood [--headless-probe] [--live-headless --model <id>] [--headless-binary <path>] [--fixture <id>] [--skill <name>] [--repeat <n>] [--timeout-seconds <n>]]",
+      "surfaces": {
+        "ide": {
+          "status": "supported",
+          "category": "project",
+          "summary": "Toggle, explain, or dogfood project/user skill activation",
+          "usage": "/skills [status|on|off|explain [--task <text>|<text>]|dogfood [--headless-probe] [--live-headless --model <id>] [--headless-binary <path>] [--fixture <id>] [--skill <name>] [--repeat <n>] [--timeout-seconds <n>]]"
+        },
+        "tui": {
+          "status": "supported"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/harn-skills",
+      "aliases": [],
+      "summary": "Manage Harn-side skill packs.",
+      "category": "knowledge",
+      "usage": "/harn-skills list|get <name>",
+      "surfaces": {
+        "ide": {
+          "status": "supported",
+          "category": "project",
+          "summary": "List or inspect canonical Harn skills",
+          "usage": "/harn-skills [list|get <name>]"
+        },
+        "tui": {
+          "status": "supported"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/import-pack",
+      "aliases": [],
+      "summary": "Import or run a Harn pack bundle.",
+      "category": "knowledge",
+      "usage": "/import-pack <path> [--run]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "partial",
+          "category": "project",
+          "summary": "Import + run a local .harnpack bundle; surfaces trust + Release receipt",
+          "usage": "/import-pack <path>",
+          "note": "The native IDE has session/package import affordances, but the chat slash command is not wired yet."
+        },
+        "headless": {
+          "status": "supported",
+          "command": "import-pack"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/learn",
+      "aliases": [],
+      "summary": "Review and accept/reject learning proposals.",
+      "category": "knowledge",
+      "usage": "/learn [list|accept|reject|status]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "project",
+          "summary": "Review and manage learned memory and skill proposals",
+          "usage": "/learn list | accept <id> | reject <id> | on | off | status"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "learn"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/library",
+      "aliases": [],
+      "summary": "Manage the prompt librarian.",
+      "category": "knowledge",
+      "usage": "/library [list|accept|reject|refresh|status]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "project",
+          "summary": "Review and manage prompt-librarian k-means hotspot fragments",
+          "usage": "/library list | accept <id> | reject <id> | opt-out <id> | opt-in <id> | refresh | status"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/workflows",
+      "aliases": [],
+      "summary": "Open the workflow center.",
+      "category": "runtime",
+      "usage": "/workflows [status]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "workflow"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/run",
+      "aliases": [],
+      "summary": "Run a chosen Harn program (.harn entrypoint) in the in-process engine.",
+      "category": "runtime",
+      "usage": "/run <entry.harn> [prompt...]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/persona",
+      "aliases": [],
+      "summary": "Inspect or control personas.",
+      "category": "runtime",
+      "surfaces": {
+        "tui": {
+          "status": "partial",
+          "usage_from_harn_subcommands": {
+            "command": [
+              "persona"
+            ],
+            "exclude": [
+              "new",
+              "materialize",
+              "supervision"
+            ]
+          },
+          "note": "Interactive scaffolding, conditional materialization, and streaming supervision stay in the Harn CLI."
+        },
+        "ide": {
+          "status": "partial",
+          "category": "project",
+          "summary": "Inspect Harn personas and supervise their lifecycle",
+          "usage": "/persona list|inspect|status|pause|resume|disable|transcript <name>",
+          "note": "The native IDE persona picker and manager are wired; chat slash lifecycle commands remain a follow-up."
+        },
+        "headless": {
+          "status": "supported",
+          "command": "persona"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/merge-captain",
+      "aliases": [],
+      "summary": "Drive the merge-captain sweep across repos.",
+      "category": "runtime",
+      "usage": "/merge-captain [sweep|run|ladder|iterate|audit|mock|help]",
+      "surfaces": {
+        "tui": {
+          "status": "partial",
+          "note": "Sweep, run, ladder, iterate, audit, mock, and help actions are available in the terminal."
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "merge-captain"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/quit",
+      "aliases": [
+        "/exit"
+      ],
+      "summary": "Quit the TUI.",
+      "category": "core",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "session_lifecycle"
+    },
+    {
+      "name": "/scan",
+      "aliases": [],
+      "summary": "Record the repository's checks and conventions for agent sessions.",
+      "category": "diagnostics",
+      "usage": "/scan",
+      "surfaces": {
+        "tui": {
+          "status": "supported",
+          "note": "Runs the shared repository scan that `burin headless setup` and the macOS app's project open run."
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "setup"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/worktree-prune",
+      "aliases": [
+        "/disk-doctor"
+      ],
+      "summary": "List git worktrees with reclaim status and safely prune the disposable ones.",
+      "category": "diagnostics",
+      "usage": "/worktree-prune [--apply] [--min-age <minutes>]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/env",
+      "aliases": [],
+      "summary": "Show or edit the environment profile, lifecycle plan, or worktree sync manifest.",
+      "category": "diagnostics",
+      "usage": "/env [scan|profile [--write|path|edit|doctor]|commands [setup|test|service]|lifecycle [show|doctor|init|refresh [--force]|path|edit|receipt-path|receipts|run-setup|run-teardown]|sync [show|doctor|init|refresh|path|edit]]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "env"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/eval",
+      "aliases": [],
+      "summary": "Run an eval fixture or pack.",
+      "category": "diagnostics",
+      "usage": "/eval <scenario-or-pack>",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "eval"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/monitor-pr",
+      "aliases": [],
+      "summary": "Monitor a pull request.",
+      "category": "diagnostics",
+      "usage": "/monitor-pr <pr-number> [--phase <phase>]",
+      "surfaces": {
+        "tui": {
+          "status": "partial",
+          "note": "Delegates PR phase monitoring to the shared Harn pipeline."
+        },
+        "ide": {
+          "status": "partial",
+          "category": "project",
+          "summary": "Run the PR monitor workflow (--phase log-check fires the post-merge log followup)",
+          "usage": "/monitor-pr <pr-number> [--phase auto|log-check]",
+          "note": "The native PR detail view can launch the monitor; chat slash invocation remains a follow-up."
+        },
+        "headless": {
+          "status": "supported",
+          "command": "pr-monitor"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/approve",
+      "aliases": [],
+      "summary": "Choose how much the agent asks you, and save that choice for new sessions: auto-review (the default: edit freely, a reviewer model approves routine commands and asks you about the rest), auto-edit (edit freely, ask you before every command and network access), auto (allow all safe tools), prompt (ask before everything), prompt-writes, or never (grant everything).",
+      "category": "core",
+      "usage": "/approve [auto|auto-review|auto-edit|prompt|prompt-writes|never|status] [--session]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/trust",
+      "aliases": [],
+      "summary": "Let the agent write, run commands, and use the network in this folder.",
+      "category": "core",
+      "usage": "/trust [status|revoke|forget]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/sandbox",
+      "aliases": [],
+      "summary": "Review or remove this project's extra command permissions.",
+      "category": "core",
+      "usage": "/sandbox",
+      "surfaces": {
+        "tui": { "status": "supported" },
+        "ide": { "status": "non_goal" },
+        "headless": { "status": "non_goal" }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/permissions",
+      "aliases": [],
+      "summary": "Show the workspace permission policy.",
+      "category": "core",
+      "usage": "/permissions [list|add|remove|explain|trust]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "permissions"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/approvals",
+      "aliases": [],
+      "summary": "List or revoke granted approvals.",
+      "category": "core",
+      "usage": "/approvals [list|revoke]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "approvals"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/activity",
+      "aliases": [],
+      "summary": "Show recent bookings, messages, calendar changes, and other external actions.",
+      "category": "core",
+      "usage": "/activity [limit]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/personal-details",
+      "aliases": [],
+      "summary": "Manage encrypted personal details used for approved outside actions.",
+      "category": "core",
+      "usage": "/personal-details [status | import <path> [--confirm] | export <path> | delete --confirm]",
+      "surfaces": {
+        "tui": { "status": "supported" },
+        "ide": { "status": "non_goal" },
+        "headless": { "status": "non_goal" }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/safety",
+      "aliases": [],
+      "summary": "Review or change safeguards for bookings, messages, calendar changes, and other outside actions.",
+      "category": "core",
+      "usage": "/safety [status | approval ask|auto | live on|off | biometric on|off | test-limit $N|off | live-limit $N|off]",
+      "surfaces": {
+        "tui": { "status": "supported" },
+        "ide": { "status": "non_goal" },
+        "headless": { "status": "non_goal" }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/spend",
+      "aliases": [],
+      "summary": "Summarize confirmed external spend separately from model usage.",
+      "category": "core",
+      "usage": "/spend [days]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/secrets",
+      "aliases": [],
+      "summary": "Add and manage private named secrets for this conversation.",
+      "category": "account",
+      "usage": "/secrets [list|add NAME|replace NAME|remove NAME|saved|use NAME|forget NAME|retry] | /secrets defaults [--session|--minutes N|--save] [--keep-clipboard|--erase-clipboard]",
+      "surfaces": {
+        "tui": { "status": "supported" },
+        "ide": { "status": "non_goal", "reason": "Use Secrets & variables beside the composer." },
+        "headless": { "status": "non_goal", "reason": "Preconfigure inputs through the private session control." }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/variables",
+      "aliases": [],
+      "summary": "Add and manage named environment variables for this conversation.",
+      "category": "account",
+      "usage": "/variables [list|add NAME|replace NAME|remove NAME|saved|use NAME|forget NAME|retry] | /variables defaults [--session|--minutes N|--save] [--keep-clipboard|--erase-clipboard]",
+      "surfaces": {
+        "tui": { "status": "supported" },
+        "ide": { "status": "non_goal", "reason": "Use Secrets & variables beside the composer." },
+        "headless": { "status": "non_goal", "reason": "Preconfigure inputs through the private session control." }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/keys",
+      "aliases": [],
+      "summary": "List, set, or clear provider credentials.",
+      "category": "account",
+      "usage": "/keys list|set|get|delete",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "credentials",
+          "summary": "Manage stored LLM provider credentials",
+          "usage": "/keys list | get <provider> | set <provider> <value> | delete <provider>"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "keys"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/services",
+      "aliases": [
+        "/connectors"
+      ],
+      "summary": "Show, set up, enable, or disable connected services.",
+      "category": "integrations",
+      "usage": "/services [status|setup <name> [--from-env ENV_VAR]|enable <name>|disable <name>]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "credentials",
+          "summary": "Inspect workflow connector auth and recovery paths",
+          "usage": "/services [status] | setup <service>"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/lsp",
+      "aliases": [],
+      "summary": "Show active LSP servers.",
+      "category": "integrations",
+      "usage": "/lsp [status]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/mcp",
+      "aliases": [],
+      "summary": "Inspect and manage MCP servers and tools.",
+      "category": "integrations",
+      "usage": "/mcp [list|status|presets|add|add-http|add-stdio|remove|enable|disable|auth|callback]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/compact",
+      "aliases": [],
+      "summary": "Compact the current conversation.",
+      "category": "session",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "supported",
+          "category": "conversation",
+          "summary": "Request transcript compaction with optional instructions",
+          "usage": "/compact [instructions]"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/sessions",
+      "aliases": [
+        "/chats",
+        "/history"
+      ],
+      "summary": "Open the saved-sessions picker.",
+      "category": "session",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "sessions"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/retention",
+      "aliases": [
+        "/forget"
+      ],
+      "summary": "Show, set, or apply how long this project's local session history is kept, or clear it.",
+      "category": "session",
+      "usage": "/retention [keep <days|forever> | sweep | clear [confirm]]",
+      "surfaces": {
+        "tui": {
+          "status": "supported",
+          "note": "Shows the window and the last sweep receipt. `keep` persists tui.history.retentionDays; `sweep` applies the window now; `clear confirm` removes this project's saved sessions, tool results, diffs, and input history."
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "sessions",
+          "note": "`burin headless sessions retention [days|forever]`, `sessions sweep`, `sessions clear --yes`."
+        }
+      },
+      "dispatch_class": "session_lifecycle"
+    },
+    {
+      "name": "/fork",
+      "aliases": [],
+      "summary": "Fork the active session at its head.",
+      "category": "session",
+      "usage": "/fork [title]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "session_lifecycle"
+    },
+    {
+      "name": "/side",
+      "aliases": [],
+      "summary": "Fork the active session at turn N.",
+      "category": "session",
+      "usage": "/side [turn] [title]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/attach",
+      "aliases": [],
+      "summary": "Inspect an Agents API server, or submit a task to it.",
+      "category": "integrations",
+      "usage": "/attach [--url <url>] [--task <text>]",
+      "surfaces": {
+        "tui": {
+          "status": "partial",
+          "note": "Inspect and submit tasks to a local server."
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "attach"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/image",
+      "aliases": [
+        "/img"
+      ],
+      "summary": "Attach an image file to the next prompt (vision models).",
+      "category": "core",
+      "usage": "/image <path-to-image-file>",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/roots",
+      "aliases": [],
+      "summary": "List the session's workspace roots.",
+      "category": "workspace",
+      "usage": "/roots",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/add-root",
+      "aliases": [],
+      "summary": "Add a workspace root to the session.",
+      "category": "workspace",
+      "usage": "/add-root <path>",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/reanchor",
+      "aliases": [],
+      "summary": "Re-anchor the session to a new root path.",
+      "category": "workspace",
+      "usage": "/reanchor <path>",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/fork-to-new-session",
+      "aliases": [],
+      "summary": "Fork to a new session anchored at a path.",
+      "category": "workspace",
+      "usage": "/fork-to-new-session <path>",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "session_lifecycle"
+    },
+    {
+      "name": "/timeline",
+      "aliases": [],
+      "summary": "Open the session timeline overlay.",
+      "category": "session",
+      "surfaces": {
+        "tui": {
+          "status": "partial",
+          "note": "Opens the transcript event summary."
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/subagents",
+      "aliases": [],
+      "summary": "Open or control the subagents panel.",
+      "category": "runtime",
+      "usage": "/subagents [refresh] | /subagents pause|resume|cancel|stop <handle> | /subagents takeover parent|me",
+      "surfaces": {
+        "tui": {
+          "status": "supported",
+          "note": "panel/list/status refresh live from Harn worker updates; pause/resume/cancel/stop dispatch through Harn subagent pipelines"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "conversation_mutating"
+    },
+    {
+      "name": "/channels",
+      "aliases": [],
+      "summary": "Open the channels panel.",
+      "category": "runtime",
+      "surfaces": {
+        "tui": {
+          "status": "supported",
+          "note": "opens the channel panel and refreshes live from Harn session timeline channel receipts"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "channels"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/inbox",
+      "aliases": [],
+      "summary": "Show the workflow inbox.",
+      "category": "runtime",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/copy",
+      "aliases": [],
+      "summary": "Copy a message, tool output, code blocks, or the whole transcript to the clipboard.",
+      "category": "diagnostics",
+      "usage": "/copy [all|code [<n>]|assistant|user|tool <id>|latest]",
+      "surfaces": {
+        "tui": {
+          "status": "supported",
+          "note": "resolves assistant/user/tool targets from the live timeline, copies fenced code blocks from the latest assistant message (/copy code [<n>]), and copies the whole role-labeled transcript (/copy all)"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/rename",
+      "aliases": [],
+      "summary": "Give the current session a name you choose.",
+      "category": "session",
+      "usage": "/rename <title>",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "session_lifecycle"
+    },
+    {
+      "name": "/session",
+      "aliases": [],
+      "summary": "List, inspect, resume, or delete a saved session.",
+      "category": "session",
+      "surfaces": {
+        "tui": {
+          "status": "supported",
+          "note": "List, inspect, resume, and delete saved sessions."
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "session_lifecycle"
+    },
+    {
+      "name": "/debug",
+      "aliases": [],
+      "summary": "Toggle and control the debug overlay.",
+      "category": "diagnostics",
+      "usage": "/debug [on|off|status]",
+      "surfaces": {
+        "tui": {
+          "status": "partial",
+          "note": "Toggle, status, and debug rendering controls are available."
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/doctor",
+      "aliases": [],
+      "summary": "Show startup and environment diagnostics on demand.",
+      "category": "diagnostics",
+      "usage": "/doctor",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "supported",
+          "command": "diagnose"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/settings",
+      "aliases": [],
+      "summary": "Show current TUI settings and the commands that change them.",
+      "category": "core",
+      "usage": "/settings [name|help]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/stats",
+      "aliases": [],
+      "summary": "Open the session overview.",
+      "category": "session",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/verbose",
+      "aliases": [
+        "/v"
+      ],
+      "summary": "Toggle verbose tool-call output.",
+      "category": "core",
+      "usage": "/verbose [on|off]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/expand",
+      "aliases": [
+        "/x"
+      ],
+      "summary": "Pin or collapse expanded tool-call output.",
+      "category": "diagnostics",
+      "usage": "/expand [target|all|none|open] [target]",
+      "surfaces": {
+        "tui": {
+          "status": "supported",
+          "note": "pins a persistent expanded row that survives re-render; /expand none collapses, /expand open hands a very large spool to the pager, /expand all lists expandable rows"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/accessibility",
+      "aliases": [],
+      "summary": "Toggle the screen-reader layout (on|off|auto).",
+      "category": "core",
+      "usage": "/accessibility [on|off|auto]",
+      "surfaces": {
+        "tui": {
+          "status": "supported"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/mouse",
+      "aliases": [],
+      "summary": "Turn mouse capture on or off; off lets the terminal drag-select text.",
+      "category": "core",
+      "usage": "/mouse [on|off]",
+      "surfaces": {
+        "tui": {
+          "status": "supported",
+          "note": "on: wheel scrolls the transcript; off: the terminal's own drag-select and copy work. Persisted as tui.mouse; BURIN_TUI_NO_MOUSE still wins."
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/peek",
+      "aliases": [],
+      "summary": "Pin or collapse the inline diff for an edit tool call.",
+      "category": "diagnostics",
+      "usage": "/peek [target|none|open|full|compact] [target]",
+      "surfaces": {
+        "tui": {
+          "status": "supported",
+          "note": "pins a persistent inline diff peek that survives re-render; /peek none collapses, /peek open hands a very large diff to the pager, /peek full|compact print a one-shot notice"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    },
+    {
+      "name": "/voice",
+      "aliases": [],
+      "summary": "Whisper voice transcription input.",
+      "category": "diagnostics",
+      "usage": "/voice [diagnostics]",
+      "surfaces": {
+        "tui": {
+          "status": "partial",
+          "note": "Runs recorder and Whisper capability diagnostics."
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_config"
+    },
+    {
+      "name": "/show-paste",
+      "aliases": [],
+      "summary": "Open a coalesced composer paste in your pager.",
+      "category": "diagnostics",
+      "usage": "/show-paste [preview] [<paste-id>]",
+      "surfaces": {
+        "tui": {
+          "status": "supported",
+          "note": "spools the full paste to .burin/composer-pastes/ and opens it via your pager/opener; /show-paste preview shows the bounded inline preview"
+        },
+        "ide": {
+          "status": "non_goal"
+        },
+        "headless": {
+          "status": "non_goal"
+        }
+      },
+      "dispatch_class": "instant_read"
+    }
+  ]
+}

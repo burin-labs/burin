@@ -1,0 +1,112 @@
+{
+  "edges": [
+    {
+      "from": "packages/app",
+      "kind": "imports",
+      "to": "packages/core",
+      "weight": 1
+    },
+    {
+      "from": "packages/app",
+      "kind": "imports",
+      "to": "packages/ui",
+      "weight": 1
+    },
+    {
+      "from": "packages/ui",
+      "kind": "imports",
+      "to": "packages/core",
+      "weight": 1
+    }
+  ],
+  "generated_at": "2026-10-03T15:00:00Z",
+  "layers": [],
+  "nodes": [
+    {
+      "files": 4,
+      "id": ".",
+      "kind": "group",
+      "label": "atlas-fixture",
+      "languages": [
+        "typescript"
+      ],
+      "layer": null,
+      "parent": null,
+      "summary": null,
+      "summary_stale": false
+    },
+    {
+      "files": 3,
+      "id": "packages",
+      "kind": "group",
+      "label": "packages",
+      "languages": [
+        "typescript"
+      ],
+      "layer": null,
+      "parent": ".",
+      "summary": null,
+      "summary_stale": false
+    },
+    {
+      "files": 1,
+      "id": "packages/app",
+      "kind": "module",
+      "label": "app",
+      "languages": [
+        "typescript"
+      ],
+      "layer": null,
+      "parent": "packages",
+      "summary": null,
+      "summary_stale": false
+    },
+    {
+      "files": 1,
+      "id": "packages/core",
+      "kind": "module",
+      "label": "core",
+      "languages": [
+        "typescript"
+      ],
+      "layer": null,
+      "parent": "packages",
+      "summary": "Domain model shared by every package in the fixture.",
+      "summary_stale": false
+    },
+    {
+      "files": 1,
+      "id": "packages/ui",
+      "kind": "module",
+      "label": "ui",
+      "languages": [
+        "typescript"
+      ],
+      "layer": null,
+      "parent": "packages",
+      "summary": "Renders the domain model for people.",
+      "summary_stale": true
+    },
+    {
+      "files": 1,
+      "id": "tools",
+      "kind": "module",
+      "label": "tools",
+      "languages": [
+        "typescript"
+      ],
+      "layer": null,
+      "parent": ".",
+      "summary": null,
+      "summary_stale": false
+    }
+  ],
+  "project": {
+    "name": "atlas-fixture"
+  },
+  "schema": "burin.atlas.v1",
+  "source": {
+    "head": "0123456789abcdef0123456789abcdef01234567",
+    "index_seq": 0
+  }
+}

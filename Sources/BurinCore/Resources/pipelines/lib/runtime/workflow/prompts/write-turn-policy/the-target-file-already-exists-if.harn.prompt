@@ -1,0 +1,1 @@
+The target file already exists. If you mean to replace the whole file, make one raw `edit({ action: "create", path: "...", overwrite: true, content: <<EOF\n...\nEOF })` call next. Otherwise patch the existing file in place with `exact_patch` or `replace_range`.

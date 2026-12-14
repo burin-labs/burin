@@ -1,0 +1,128 @@
+import { with_capability_fixtures } from "std/testing"
+import {
+  fresh_tool_outcome_test_session,
+  tool_outcome_event_router,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+import { verify_cadence_of } from "../../pipelines/lib/runtime/workflow/verify-cadence"
+import { run_dispatch_result } from "../../pipelines/lib/tools/run-dispatch-result"
+import { handler_run_result } from "../../pipelines/lib/tools/surface-run-result"
+
+fn observe(
+  harness: Harness,
+  sid: string,
+  id: string,
+  name: string,
+  args: dict,
+  result: dict,
+) -> nil {
+  tool_outcome_event_router(
+    harness,
+    sid,
+    {type: "tool_call", tool_call_id: id, tool_name: name, kind: "execute", raw_input: args},
+  )
+  tool_outcome_event_router(
+    harness,
+    sid,
+    {
+      type: "tool_call_update",
+      tool_call_id: id,
+      tool_name: name,
+      status: "completed",
+      raw_output: result,
+    },
+  )
+  return nil
+}
+
+pipeline test_background_verification_preserves_failure_until_known_success(harness: Harness) {
+  const sid = "cadence_background_observation"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  const red = handler_run_result(
+    run_dispatch_result(
+      "Command failed (exit 1): cargo test\ntest assertion failed",
+      {status: "completed", exit_code: 1},
+      "cargo test",
+    ),
+  )
+  const green = handler_run_result(
+    run_dispatch_result(
+      "Command succeeded (exit 0): cargo test\ntest result: ok",
+      {status: "completed", exit_code: 0},
+      "cargo test",
+    ),
+  )
+  observe(
+    harness,
+    sid,
+    "start",
+    "verify",
+    {},
+    handler_run_result(
+      run_dispatch_result(
+        "Command running in background. Handle: cmd_cadence",
+        {status: "running", handle_id: "cmd_cadence"},
+        "cargo test",
+      ),
+    ),
+  )
+  assert(
+    !verify_cadence_of(harness.runtime, sid).redVerifyOpen,
+    "pending verification establishes no failure",
+  )
+  observe(harness, sid, "resolve", "wait_command", {handle_id: "cmd_cadence"}, red)
+  const failed = verify_cadence_of(harness.runtime, sid)
+  assert(
+    failed.redVerifyOpen && failed.verifyRuns == 1,
+    "the known handle must report failure without double-counting verification",
+  )
+  observe(harness, sid, "probe", "run", {command: "cargo test"}, green)
+  observe(harness, sid, "unrelated", "wait_command", {handle_id: "other"}, green)
+  observe(harness, sid, "unknown", "verify", {}, {text: "No command result available"})
+  assert(
+    verify_cadence_of(harness.runtime, sid).redVerifyOpen,
+    "side probes, unknown handles, and absent results must not erase failure",
+  )
+  observe(harness, sid, "green", "verify", {}, green)
+  const passed = verify_cadence_of(harness.runtime, sid)
+  assert(
+    !passed.redVerifyOpen && passed.editsSinceRedVerify == 0,
+    "an observed successful verifier must clear failure",
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}
+
+pipeline test_missing_precondition_does_not_report_suite_failure(harness: Harness) {
+  const sid = "cadence_missing_precondition"
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {task: "Add a test", required_output_paths: ["definitely/not/a/real/path_zz9.rs"]},
+        repeat: true,
+      },
+    ],
+    { _ ->
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      observe(
+        harness,
+        sid,
+        "missing",
+        "verify",
+        {},
+        handler_run_result(
+          run_dispatch_result(
+            "Command failed (exit 1): test -f definitely/not/a/real/path_zz9.rs && cargo test",
+            {status: "completed", exit_code: 1},
+          ),
+        ),
+      )
+      assert(
+        !verify_cadence_of(harness.runtime, sid).redVerifyOpen,
+        "a missing output means the suite never ran",
+      )
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+    },
+  )
+}

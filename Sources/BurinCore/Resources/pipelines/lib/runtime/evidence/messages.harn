@@ -1,0 +1,295 @@
+// Read tool fields from live results and saved messages in one place.
+import { SEMANTIC_WRITE_TOOL_NAMES } from "../../host/precise-edit-tools"
+import {
+  tool_command_has_verifier_invocation,
+  tool_command_normalize,
+  tool_command_satisfies_declared,
+  tool_result_command_header,
+} from "../../tools/result-classify"
+import {
+  tool_result_command_status_from_record,
+  tool_result_run_outcome_from_record,
+  tool_result_test_outcome_from_record,
+} from "../../tools/run-result-classify"
+import { TestOutputResult } from "../../types/run-dispatch"
+import {
+  parse_verify_command_with_options,
+  verify_command_and_clauses,
+  verify_command_grouped_and_clauses,
+} from "../verify-command"
+
+fn completion_gate_value_text(value: unknown) -> string {
+  if type_of(value) == "string" {
+    return to_string(value)
+  }
+  if value != nil {
+    return json_stringify(value)
+  }
+  return ""
+}
+
+/** Read the body from a live result or a saved message. */
+pub fn completion_gate_raw_message_text(message: dict) -> string {
+  for source in [message, message?.result, message?.raw_output] {
+    if !["dict", "struct"].contains(type_of(source)) {
+      const direct = completion_gate_value_text(source)
+      if direct {
+        return direct
+      }
+      continue
+    }
+    const candidates = [
+      source?.content,
+      source?.text,
+      source?.message,
+      source?.output,
+      source?.value,
+    ]
+    for candidate in candidates {
+      const text = completion_gate_value_text(candidate)
+      if text {
+        return text
+      }
+    }
+  }
+  return ""
+}
+
+/** Include every write tool so replay does not lose writes such as file deletes. */
+pub fn completion_gate_result_header_tool_names() -> list {
+  return ["edit", "delete", "scaffold", "run_codemod"] + SEMANTIC_WRITE_TOOL_NAMES
+    + ["run", "verify", "wait_command", "poll_command"]
+}
+
+fn completion_gate_result_header_tool_name(text: string) -> string {
+  const first_line = to_string((text ?? "").trim().split("\n")[0] ?? "").trim().lower()
+  for name in completion_gate_result_header_tool_names() {
+    if first_line == "[result of ${name}]" {
+      return name
+    }
+  }
+  return ""
+}
+
+fn completion_gate_result_body(text: string) -> string {
+  const trimmed = (text ?? "").trim()
+  const lines = trimmed.split("\n")
+  const first_line = to_string(lines[0] ?? "").trim().lower()
+  if !first_line.starts_with("[result of ") {
+    return trimmed
+  }
+  let body_lines = []
+  let index = 0
+  for line in lines {
+    if index > 0 {
+      body_lines = body_lines + [line]
+    }
+    index = index + 1
+  }
+  return join(body_lines, "\n").trim()
+}
+
+pub fn completion_gate_message_text(message: dict) -> string {
+  return completion_gate_result_body(completion_gate_raw_message_text(message))
+}
+
+pub fn completion_gate_command_header(message: dict) -> dict {
+  return tool_result_command_header(completion_gate_message_text(message).trim())
+}
+
+/** Prefer the tool's typed status. Older messages may supply only a text header. */
+pub fn completion_gate_command_status(message: dict) -> string {
+  return tool_result_command_status_from_record(
+    message,
+    completion_gate_message_text(message).trim(),
+  )
+}
+
+/** The producer's parsed test result for a transcript message, when present. */
+pub fn completion_gate_test_outcome(message: dict) -> TestOutputResult? {
+  return tool_result_test_outcome_from_record(message)
+}
+
+pub fn completion_gate_tool_name(message: dict) -> string {
+  for candidate in [message?._harn?.tool_name, message?.name, message?.tool_name] {
+    const name = to_string(candidate ?? "").trim().lower()
+    if name {
+      return name
+    }
+  }
+  return completion_gate_result_header_tool_name(completion_gate_raw_message_text(message))
+}
+
+pub fn completion_gate_normalize_command(command: string) -> string {
+  return tool_command_normalize(command)
+}
+
+/**
+ * The whole command and clauses whose shell operators require their success.
+ * A shell's inherited functions remain outside this syntax-only accounting.
+ */
+pub fn completion_gate_command_clauses(command: string) -> list<string> {
+  const whole = completion_gate_normalize_command(command)
+  guard whole else {
+    return []
+  }
+  let clauses: list<string> = [whole]
+  const parsed = verify_command_grouped_and_clauses(command)
+  if !parsed.safe {
+    return clauses
+  }
+  for part in parsed.clauses {
+    const clause = completion_gate_normalize_command(part)
+    if clause && !clauses.contains(clause) {
+      clauses.push(clause)
+    }
+    const source = part.trim()
+    if source.starts_with("(") && source.ends_with(")") {
+      const inner = source.substring(1, len(source) - 1).trim()
+      if verify_command_and_clauses(inner).safe {
+        const group = completion_gate_normalize_command(inner)
+        if group && !clauses.contains(group) {
+          clauses.push(group)
+        }
+      }
+    }
+  }
+  return clauses
+}
+
+fn completion_gate_run_command_from_body(message: dict) -> string {
+  return completion_gate_normalize_command(
+    to_string(completion_gate_command_header(message)?.command ?? ""),
+  )
+}
+
+pub fn completion_gate_run_command(message: dict) -> string {
+  const run = tool_result_run_outcome_from_record(message)
+  if run.command {
+    return completion_gate_normalize_command(run.command)
+  }
+  for candidate in [
+    message?.command,
+    message?.args?.command,
+    message?.arguments?.command,
+    message?.input?.command,
+    message?.raw_input?.command,
+    message?.rawInput?.command,
+  ] {
+    const command = completion_gate_normalize_command(to_string(candidate ?? ""))
+    if command {
+      return command
+    }
+  }
+  return completion_gate_normalize_command(completion_gate_run_command_from_body(message))
+}
+
+pub fn completion_gate_command_satisfies_declared(
+  harness: Harness,
+  candidate: string,
+  declared: string,
+) -> bool {
+  return tool_command_satisfies_declared(harness, candidate, declared)
+}
+
+pub fn completion_gate_run_satisfies_declared_verifier(
+  harness: Harness,
+  message: dict,
+  declared: string,
+) -> bool {
+  const observed = completion_gate_run_command(message)
+  if completion_gate_tool_name(message) == "verify" {
+    // The verify tool runs the chosen command. Refuse a result naming another.
+    if !observed || !declared {
+      return true
+    }
+    return completion_gate_command_satisfies_declared(harness, observed, declared)
+  }
+  return completion_gate_command_satisfies_declared(harness, observed, declared)
+}
+
+/** Test command names used by command and message readers. */
+fn completion_gate_test_runner_invocations() -> list<string> {
+  return [
+    "pytest",
+    "unittest",
+    "python -m unittest",
+    "python3 -m unittest",
+    "go test",
+    "cargo test",
+    "tsc -p",
+    "tsc --noemit",
+    "swift test",
+    "xcodebuild test",
+    "npm test",
+    "pnpm test",
+    "yarn test",
+    "bun test",
+    "vitest",
+    "jest",
+    "mocha",
+    "ava ",
+    "node --test",
+    "deno test",
+    "ctest",
+    "rspec",
+    "bundle exec rspec",
+    "composer test",
+    "mvn test",
+    "sbt test",
+    "sbt -batch test",
+    "sbt -batch -no-colors test",
+    "sbt testonly",
+    "sbt -batch testonly",
+    "sbt -batch -no-colors testonly",
+    "gradle test",
+    "./gradlew test",
+    "bash ./gradlew test",
+    "dotnet test",
+    "zig test",
+    "php artisan test",
+    "vendor/bin/pest",
+    "./vendor/bin/pest",
+    "pest ",
+    "harn test",
+    "make test",
+    "just test",
+    "task test",
+    "rake test",
+    "mix test",
+    "rebar3 eunit",
+    "prove ",
+    "run_tests",
+    "run-tests",
+    "test.sh",
+    "scripts/test",
+  ]
+}
+
+/** Match the program being run, so a name quoted in its arguments does not count. */
+pub fn completion_gate_command_has_test_runner(harness: Harness, command: string) -> bool {
+  const parsed = parse_verify_command_with_options(command, {skipGuards: false, skipSetup: false})
+  const invocation = (parsed?.commandTokens ?? []).join(" ")
+  const executable = basename(to_string(parsed?.executable ?? ""))
+  const normalized = ([executable] + (parsed?.args ?? [])).join(" ")
+  if tool_command_has_verifier_invocation(harness, normalized) {
+    return true
+  }
+  for value in completion_gate_test_runner_invocations() {
+    const head = value.trim()
+    for candidate in [invocation.lower(), normalized.lower()] {
+      if candidate == head || candidate.starts_with(head + " ") {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+pub fn completion_gate_transcript_messages(payload: dict) -> list {
+  const parsed = json_parse(to_string(payload?.transcript ?? "[]"))
+  if type_of(parsed) == "list" {
+    return parsed
+  }
+  return []
+}

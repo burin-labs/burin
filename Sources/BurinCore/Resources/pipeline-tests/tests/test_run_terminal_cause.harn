@@ -1,0 +1,188 @@
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  tool_result_run_outcome_from_record,
+  tool_result_run_outcome_read,
+  tool_run_outcome_from_facts,
+} from "../../pipelines/lib/tools/run-result-classify"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { fixture_repo, with_repository } from "./repository_commit_checks_test_helpers"
+
+fn dispatched_result(harness: Harness, name: string, command: string) -> dict {
+  const registry = select_tools(harness, [name])
+  return agent_dispatch_tool_call(
+    harness.tools,
+    {
+      id: "terminal_${name}",
+      name: name,
+      arguments: name == "run" ? {command: command, background: false} : {},
+    },
+    registry,
+  )
+}
+
+fn check_live_cause(
+  harness: Harness,
+  command: string,
+  expected_signal: string,
+  expected_exit: int,
+) -> nil {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = fixture_repo(harness, path_join(root, "repo"), "")
+      const sid = harness.agent.open(nil)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Observe terminal cause",
+        {verify_command: command},
+      )
+      with_repository(
+        harness.testing,
+        repo,
+        {session_id: sid, verify_command: command},
+        { ->
+          with_capability_fixtures(
+            harness.testing,
+            [
+              {
+                capability: "runtime",
+                method: "pipeline_input",
+                result: {session_id: sid, verify_command: command},
+                repeat: true,
+              },
+              {capability: "workspace", method: "project_root", result: repo, repeat: true},
+              {
+                capability: "project",
+                method: "skills",
+                unregistered_ok: true,
+                result: [],
+                repeat: true,
+              },
+              {
+                capability: "permission",
+                method: "request",
+                unregistered_ok: true,
+                result: {approved: true},
+                repeat: true,
+              },
+            ],
+            { _ ->
+              for name in ["run", "verify"] {
+                const executed = dispatched_result(harness, name, command)
+                assert(
+                  executed.ok,
+                  "the canonical handler must dispatch: ${json_stringify(executed)}",
+                )
+                const facts = executed.data.run_outcome
+                assert_eq(facts.exit_code, expected_exit)
+                assert(
+                  expected_signal == "" ? facts.signal == "" : [expected_signal, "SIG15"].contains(
+                    facts.signal,
+                  ),
+                  "the real ${name} envelope must retain the process signal: ${json_stringify(executed)}",
+                )
+                assert_eq(facts.timed_out, false)
+                assert(
+                  executed.rendered_result.contains("terminal-cause"),
+                  "the actual process must produce its marker",
+                )
+                const read = tool_result_run_outcome_from_record({_harn: {data: executed.data}}, "")
+                assert_eq(
+                  read.signal,
+                  facts.signal,
+                  "durable typed readback must preserve the exact host signal",
+                )
+                assert_eq(read.timed_out, false)
+              }
+            },
+          )
+        },
+      )
+      reset_session_goal(harness.agent, sid)
+      harness.agent.close(sid)
+    },
+  )
+  return nil
+}
+
+pipeline test_actual_run_and_verify_retain_signal(harness: Harness) {
+  check_live_cause(harness, "printf terminal-cause; kill -TERM $$", "SIGTERM", -1)
+}
+
+pipeline test_actual_run_and_verify_retain_measured_no_signal(harness: Harness) {
+  check_live_cause(harness, "printf terminal-cause", "", 0)
+}
+
+pipeline test_dispatched_timeout_retains_typed_cause(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = fixture_repo(harness, path_join(root, "repo"), "")
+      with_repository(
+        harness.testing,
+        repo,
+        {},
+        { ->
+          with_capability_fixtures(
+            harness.testing,
+            [
+              {
+                capability: "process",
+                method: "exec",
+                when: {mode: "shell"},
+                result: {
+                  status: "timed_out",
+                  exit_code: -1,
+                  signal: "SIGKILL",
+                  timed_out: true,
+                  success: false,
+                  stdout: "timeout-marker",
+                  stderr: "",
+                  duration_ms: 100,
+                },
+                repeat: true,
+              },
+            ],
+            { _ ->
+              const executed = dispatched_result(harness, "run", "printf timeout-marker")
+              assert(executed.ok, "a failed command remains a successful tool dispatch")
+              assert_eq(executed.data.run_outcome.command_status, "timed_out")
+              assert_eq(executed.data.run_outcome.signal, "SIGKILL")
+              assert_eq(executed.data.run_outcome.timed_out, true)
+              const calls = harness.testing.calls().filter(
+                { call ->
+                  call?.capability == "process"
+                    && call?.operation == "exec"
+                    && call?.params?.mode == "shell"
+                },
+              )
+              assert_eq(len(calls), 1, "the canonical process fixture must actually be consumed")
+            },
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_missing_terminal_cause_stays_unknown() {
+  const old = tool_run_outcome_from_facts("failed", -1, "pwd")
+  for record in [{run_outcome: old}, {}, {raw_output: {data: {run_outcome: old}}}] {
+    const read = tool_result_run_outcome_from_record(
+      record,
+      "Command failed (exit -1): pwd\nSIGTERM timed out",
+    )
+    assert_eq(read.signal, nil, "rendered prose must not invent a measured signal")
+    assert_eq(read.timed_out, nil, "missing timeout measurement is unknown")
+  }
+}
+
+pipeline test_malformed_terminal_facts_are_rejected() {
+  const old = tool_run_outcome_from_facts("failed", -1, "pwd")
+  for invalid in [old + {signal: 15}, old + {timed_out: "false"}] {
+    assert_eq(tool_result_run_outcome_read({run_outcome: invalid}, "").status, "rejected")
+  }
+}

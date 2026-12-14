@@ -1,0 +1,5 @@
+pipeline test(harness: Harness, task: any) {
+  harness.stdio.log(false)
+  harness.stdio.log(true)
+  harness.stdio.log(!true)
+}

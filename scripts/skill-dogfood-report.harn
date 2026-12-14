@@ -1,0 +1,123 @@
+import { parse_args } from "std/cli"
+import { write_stderr } from "std/io"
+import {
+  finalize_skill_dogfood_report,
+  render_skill_dogfood_markdown,
+  run_skill_dogfood_report,
+  skill_dogfood_report_artifact_paths,
+  write_skill_dogfood_report_artifacts,
+} from "../Sources/BurinCore/Resources/pipelines/lib/eval/skill-dogfood/report"
+
+const arg_spec = [
+  {kind: "option", name: "out", flags: ["--out"], default: ".burin/reports/skill-dogfood"},
+  {kind: "flag", name: "json", flags: ["--json"], default: false},
+  {kind: "flag", name: "headlessProbe", flags: ["--headless-probe"], default: false},
+  {kind: "flag", name: "liveHeadless", flags: ["--live-headless"], default: false},
+  {kind: "option", name: "headlessBinary", flags: ["--headless-binary"], default: ""},
+  {kind: "option", name: "fixture", flags: ["--fixture"], default: "zsh-worktree-agent-rules"},
+  {kind: "option", name: "skill", flags: ["--skill"], default: "zsh-scripting"},
+  {kind: "option", name: "model", flags: ["--model"], default: ""},
+  {kind: "option", name: "timeoutSeconds", flags: ["--timeout-seconds"], default: "180"},
+  {kind: "option", name: "repeat", flags: ["--repeat", "--trials"], default: ""},
+]
+
+fn usage() -> string {
+  return join(
+    [
+      "Usage: ./scripts/harnw run scripts/skill-dogfood-report.harn -- [--out DIR] [--json]",
+      "Live:  ./scripts/harnw run --no-sandbox scripts/skill-dogfood-report.harn -- --live-headless --model MODEL",
+      "",
+      "Runs deterministic skill-selection dogfood fixtures against the production",
+      "Burin/Harn skill activation path and writes report.json + report.md.",
+      "",
+      "This command does not call a live model by default, so it is safe to run",
+      "outside the coordinated eval/headless-agent lane.",
+      "",
+      "Optional probes:",
+      "  --headless-probe       Run one deterministic burin headless load_skill probe with LLM mock replay.",
+      "  --live-headless        Run real burin headless probes; acquire the eval/headless lane and use harnw run --no-sandbox.",
+      "  --headless-binary PATH Use a prebuilt burin headless binary.",
+      "  --fixture ID           Fixture for the headless probe (default: zsh-worktree-agent-rules).",
+      "  --skill NAME           Skill the probe should load (default: zsh-scripting).",
+      "  --model MODEL          Model for --live-headless.",
+      "  --repeat N             Probe repetitions (live defaults to 2; max 5).",
+      "  --timeout-seconds N    Headless probe wall-clock timeout.",
+    ],
+    "\n",
+  )
+    + "\n"
+}
+
+fn parse_cli(fs: HarnessFs, argv_values: list<string>) -> dict {
+  const parsed = parse_args(argv_values, arg_spec)
+  if parsed?._help ?? false {
+    return {help: true}
+  }
+  if len(parsed?._errors ?? []) > 0 {
+    throw join(parsed._errors, "\n")
+  }
+  if len(parsed?._extras ?? []) > 0 {
+    throw "unknown argument(s): " + join(parsed._extras, ", ")
+  }
+  return {
+    help: false,
+    out: path_normalize(
+      path_join(fs.cwd(), to_string(parsed?.out ?? ".burin/reports/skill-dogfood")),
+    ),
+    json: parsed?.json ?? false,
+    headless_probe: parsed?.headlessProbe ?? false,
+    live_headless: parsed?.liveHeadless ?? false,
+    headless_binary: parsed?.headlessBinary ?? "",
+    fixture: parsed?.fixture ?? "zsh-worktree-agent-rules",
+    skill_name: parsed?.skill ?? "zsh-scripting",
+    model: parsed?.model ?? "",
+    timeout_seconds: to_int(parsed?.timeoutSeconds) ?? 180,
+    repeat: to_int(parsed?.repeat),
+  }
+}
+
+fn main(harness: Harness) {
+  const parsed = try {
+    parse_cli(harness.fs, argv)
+  }
+  if is_err(parsed) {
+    write_stderr(harness.stdio, to_string(unwrap_err(parsed)) + "\n")
+    harness.runtime.exit(1)
+  }
+  const options = unwrap(parsed)
+  if options?.help ?? false {
+    harness.stdio.print(usage())
+    return
+  }
+  if (options?.live_headless ?? false) && to_string(options?.model ?? "").trim() == "" {
+    write_stderr(
+      harness.stdio,
+      "--live-headless requires --model and an acquired eval/headless lane.\n",
+    )
+    harness.runtime.exit(1)
+  }
+  const raw_report = run_skill_dogfood_report(
+    harness,
+    {
+      headless_probe: options?.headless_probe ?? false,
+      live_headless: options?.live_headless ?? false,
+      headless_binary: options?.headless_binary ?? "",
+      fixture: options?.fixture ?? "zsh-worktree-agent-rules",
+      skill_name: options?.skill_name ?? "zsh-scripting",
+      model: options?.model ?? "",
+      timeout_seconds: options?.timeout_seconds ?? 180,
+      repeat: options?.repeat,
+    },
+  )
+  const report_artifacts = skill_dogfood_report_artifact_paths(options.out)
+  const report = finalize_skill_dogfood_report(raw_report, report_artifacts)
+  write_skill_dogfood_report_artifacts(harness.fs, report, report_artifacts)
+  if options?.json ?? false {
+    harness.stdio.println(json_stringify(report))
+  } else {
+    harness.stdio.print(render_skill_dogfood_markdown(report))
+  }
+  if report?.summary?.status != "pass" || report?.live_model_trials_summary?.status == "fail" {
+    harness.runtime.exit(1)
+  }
+}

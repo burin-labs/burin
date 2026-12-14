@@ -1,0 +1,6 @@
+Stopped as requested.
+
+- `HarnPromptErrorData` has typed `terminal_class`, `kind`, and `code` fields, but no provider-connection-specific value.
+- `TurnStopClass` includes `ProviderUnavailable`, but the legacy text classifier does not classify "failed to connect to provider" into it.
+
+I reverted the prose equality match, its test, and the changelog fragment. The worktree is clean and no commit was created. The focused test build was stopped after the change was reverted, so the full check has not run.

@@ -1,0 +1,1347 @@
+# providers.toml — Burin Code's product-local overlay on top of Harn's
+# bundled provider catalog.
+#
+# Harn ships its own canonical providers.toml at
+# crates/harn-vm/src/llm/providers.toml (mirrored into Burin via the
+# generated `spec/provider-catalog/provider-catalog.json` artifact, which
+# is decoded into the `Storage` ProviderRegistry seeds before any overlay
+# applies). This file SHOULD ONLY contain deltas Burin actually needs on
+# top of that baseline — IDE icons, Burin-shaped aliases like `or-*` /
+# `tog-*` / `ds-*` / `fw-*`, Burin-specific local provider tuning
+# (larger `runtime_context_window`s than the generic Harn default), and
+# the per-pattern `[model_defaults.X]` hyperparameter blocks Burin's
+# eval harness relies on.
+#
+# Three tools, coarsest to finest. Reach for the finest one that fits:
+#
+#   `[models.<id>]`       adds a route Harn does not carry. On an id Harn
+#                         *does* carry it replaces the whole row, dropping
+#                         every field it forgets to restate — so use it only
+#                         for genuinely new routes.
+#   `[patch.models.<id>]` merges fields into a baseline row. This is the right
+#                         tool for "same route, one thing different".
+#   `[suppress]`          hides a baseline route Burin should not surface.
+#
+# `pnpm run lint:harn` runs `harn provider catalog overlay-audit --check`,
+# which fails on any entry the baseline already covers and prints the smaller
+# patch for any whole-row copy. When Harn's catalog changes, update
+# `.harn-version` and run `pnpm run codegen:models`; rows Burin does not
+# override follow along on their own.
+# See `Sources/BurinCore/Providers/ProviderRegistry.swift` for the load order.
+#
+# Resolution order at startup (later overlays win on per-key basis):
+#   1. Bundled provider-catalog.json (generated from Harn's providers.toml —
+#      the upstream baseline)
+#   2. This file (loaded via the `harnw` shell helper or by setting
+#      HARN_HOST_PROVIDERS_CONFIG to its path)
+#   3. HARN_PROVIDERS_CONFIG, otherwise ~/.config/harn/providers.toml
+#      (user override)
+#
+# tool_format policy (Harn v0.8.91+): the text channel's default format is now
+# fenced-JSON (`json`), a delimiter-safe peer of native that root-fixes the
+# `<<EOF` heredoc-leak class (`syntax error: line 0: <<`). So an alias that
+# only needs the text channel (its native tool calls are unreliable) should
+# leave `tool_format` UNSET and inherit `json` — do NOT pin `tool_format =
+# "text"` (legacy heredoc) unless a specific model has empirically regressed
+# under json, in which case pin `text` with a comment recording the regression.
+# `tool_format = "native"` stays an explicit, validated pin for models whose
+# native function calling is reliable.
+
+# Routes Harn knows about but Burin should not surface or recommend.
+[suppress]
+routes = [
+  # Together serverless no longer exposes these as usable chat-completions
+  # routes for normal API keys, but Harn's public catalog may still discover
+  # them from upstream provider listings.
+  "together:Qwen/Qwen3-Coder-Next-FP8",
+  "together:google/gemma-4-31B-it",
+  # OpenRouter carries this stale Qwen3.5 route in some upstream listings; the
+  # current Burin aliases use Qwen3.6 or the explicit Together 9B route.
+  "openrouter:Qwen/Qwen3.5-9B",
+  # Ollama's qwen3.6 coding image reuses a qwen3.5-family server-side parser
+  # that returns HTTP 500 on Burin text-tool output. The validated local Qwen3.6
+  # path is the llama.cpp `local-qwen3.6` alias. Neither route is in the static
+  # catalog — both are discovered at runtime — so `overlay-audit` reports them
+  # without gating.
+  "ollama:qwen3.6:35b-a3b-coding-nvfp4",
+]
+
+# ─── Providers ───────────────────────────────────────────────────────────────
+
+[providers.anthropic]
+display_name = "Anthropic"
+icon = "brain.head.profile"
+base_url = "https://api.anthropic.com/v1"
+auth_style = "header"
+auth_header = "x-api-key"
+auth_env = "ANTHROPIC_API_KEY"
+chat_endpoint = "/messages"
+
+[providers.anthropic.extra_headers]
+anthropic-version = "2023-06-01"
+
+[providers.anthropic.healthcheck]
+method = "POST"
+path = "/messages/count_tokens"
+body = '{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"x"}]}'
+
+[providers.openai]
+display_name = "OpenAI"
+icon = "sparkle"
+base_url = "https://api.openai.com/v1"
+auth_style = "bearer"
+auth_env = "OPENAI_API_KEY"
+chat_endpoint = "/chat/completions"
+
+[providers.openai.healthcheck]
+method = "GET"
+path = "/models"
+
+[providers.openrouter]
+display_name = "OpenRouter"
+icon = "globe"
+base_url = "https://openrouter.ai/api/v1"
+auth_style = "bearer"
+auth_env = "OPENROUTER_API_KEY"
+chat_endpoint = "/chat/completions"
+
+[providers.openrouter.healthcheck]
+method = "GET"
+path = "/auth/key"
+
+[providers.huggingface]
+display_name = "Hugging Face"
+icon = "arrow.triangle.branch"
+base_url = "https://router.huggingface.co/v1"
+auth_style = "bearer"
+auth_env = ["HF_TOKEN", "HUGGINGFACE_API_KEY"]
+chat_endpoint = "/chat/completions"
+
+[providers.huggingface.healthcheck]
+method = "GET"
+url = "https://huggingface.co/api/whoami-v2"
+
+[providers.ollama]
+display_name = "Ollama"
+icon = "desktopcomputer"
+base_url = "http://127.0.0.1:11434"
+base_url_env = "OLLAMA_HOST"
+auth_style = "none"
+# Use the OpenAI-compat endpoint instead of native /api/chat (NDJSON).
+# WARNING: switching endpoints no longer dodges Ollama's qwen3.5-family
+# tool-call extractors (qwen3coder.go, qwen35.go). On older Ollama the
+# parser only ran on /api/chat, so /v1/chat/completions returned raw
+# content untouched. As of Ollama ~0.18+ (verified on 0.24.0) the same
+# parser runs on the /v1 path too: when the model emits Burin's text-mode
+# `name({...})` / `<tool_call>` output, or its tool-call output is
+# truncated by the token/context budget, the parser fails with EOF and
+# Ollama returns HTTP 500 instead of degrading to raw content. Both are
+# open upstream bugs: ollama/ollama#14986 (prompt requesting <tool_call>
+# output) and ollama/ollama#14570 (truncated tool-call output). There is
+# no request flag to disable the server-side parser. For reliable local
+# qwen3.x serve it via llama.cpp on :8001 (scripts/local-llama-qwen36.sh),
+# which has no implicit parser — see scripts/README.md "Ollama / Qwen3
+# parser caveat". /v1 is kept here as the better of the two Ollama paths.
+chat_endpoint = "/v1/chat/completions"
+chat_api_adapter = "ollama_openai_compat"
+
+[providers.ollama.healthcheck]
+method = "GET"
+path = "/api/tags"
+
+[providers.together]
+display_name = "Together AI"
+icon = "cloud.bolt"
+base_url = "https://api.together.xyz/v1"
+base_url_env = "TOGETHER_AI_BASE_URL"
+auth_style = "bearer"
+auth_env = "TOGETHER_AI_API_KEY"
+chat_endpoint = "/chat/completions"
+rpm = 500
+# Together reports prompt-cache hits in `usage.prompt_tokens_details.cached_tokens`.
+# Measured by harn#9719: cold, warm and changed-prefix probes returned 0, 1792
+# and 0 cached tokens. Harn v0.10.166 declares this in its own catalog; remove
+# this line when the Harn repin reaches that release.
+cache_usage_accounting = true
+
+[providers.together.healthcheck]
+method = "GET"
+path = "/models"
+
+[providers.local]
+display_name = "Local"
+icon = "network"
+base_url = "http://localhost:8000"
+base_url_env = "LOCAL_LLM_BASE_URL"
+auth_style = "none"
+chat_endpoint = "/v1/chat/completions"
+completion_endpoint = "/v1/completions"
+
+[providers.local.healthcheck]
+method = "GET"
+path = "/v1/models"
+
+# llama.cpp / llama-server — OpenAI-compat, default port 8001 (kept
+# distinct from `local` so vLLM + llama.cpp can co-exist during A/B
+# testing). Swap `base_url` via LLAMACPP_BASE_URL or point `local` at
+# 8001 and skip this entry if you only run one.
+[providers.llamacpp]
+display_name = "llama.cpp"
+icon = "terminal"
+base_url = "http://localhost:8001"
+base_url_env = "LLAMACPP_BASE_URL"
+auth_style = "none"
+chat_endpoint = "/v1/chat/completions"
+completion_endpoint = "/v1/completions"
+# llama-server reports token counts in a stream only when the request asks for
+# them, and it carries them in a trailing empty-`choices` chunk after the
+# finish-reason frame. Harn reads this one field twice: it attaches
+# `stream_options {include_usage: true}` to the request, and it keeps the SSE
+# reader open past the finish frame so the trailing accounting chunk is not
+# discarded. Undeclared is false, which is why every local trial recorded
+# input_tokens 0 / output_tokens 0 / usage_unknown_calls == call count.
+# Verified on the wire against llama.cpp b10603-c060ca974, two bounded
+# 8-token completions: without stream_options the SSE body carries no `usage`
+# object at all; with it, the trailing chunk carries
+# usage{prompt_tokens, completion_tokens, total_tokens}.
+stream_usage_accounting = true
+# llama-server does automatic prefix caching and reports the hit in the standard
+# OpenAI field, `usage.prompt_tokens_details.cached_tokens` (it also carries
+# `timings.cache_n`). Undeclared is false, and false does not merely lose the
+# number: Harn zeroes `cache_read_tokens`, sets `cache_supported: false`, and
+# labels the result `cache_visibility: "unsupported"` — which asserts the route
+# reports nothing, so the zero reads as an intentional, audited fact rather than
+# as an unmeasured field. The parse sites were correct and simply gated off.
+# Verified on the wire against llama.cpp b10603-c060ca974 with two identical
+# bounded completions: cold `cached_tokens: 0`, warm `cached_tokens: 6032` of
+# 6036 prompt tokens. Through `llm.call` on this route the same pair reports
+# cache_read 8 then 5315 of 5319, with wall time dropping 979ms -> 89ms, so the
+# cache demonstrably served the prefill in both readings.
+cache_usage_accounting = true
+
+[providers.llamacpp.healthcheck]
+method = "GET"
+path = "/v1/models"
+
+# Apple Silicon MLX (mlx_lm.server) — OpenAI-compatible text server. Serves
+# the coding-tuned Qwen3.6-35B-A3B MoE (3B active params), the fast local
+# Apple-native coding route. Default port 8002 keeps it distinct from `local`
+# (vLLM @ 8000) and `llamacpp` (8001) so all three local engines can co-exist.
+# Launch with `scripts/local-mlx-qwen36-27b.sh start`. First-time install:
+# `scripts/install-mlx-server.sh`.
+[providers.mlx]
+display_name = "MLX"
+icon = "applelogo"
+base_url = "http://localhost:8002"
+base_url_env = "MLX_BASE_URL"
+auth_style = "none"
+chat_endpoint = "/v1/chat/completions"
+
+[providers.mlx.healthcheck]
+method = "GET"
+# mlx_lm.server /health returns a bare {"status": "ok"} (200) for reachability.
+# Unlike mlx_vlm it does not advertise the loaded checkpoint here; served-model
+# identity is confirmed by Harn's model-info readiness probe.
+path = "/health"
+
+# Alibaba Cloud DashScope — authoritative Qwen provider. OpenAI-compat
+# endpoint (international region). Qwen3.6 Plus / Flash live here first.
+[providers.dashscope]
+display_name = "Alibaba DashScope"
+icon = "cloud.rainbow.half"
+base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+base_url_env = "DASHSCOPE_BASE_URL"
+auth_style = "bearer"
+auth_env = ["DASHSCOPE_API_KEY", "ALIBABA_API_KEY"]
+chat_endpoint = "/chat/completions"
+
+[providers.dashscope.healthcheck]
+method = "GET"
+path = "/models"
+
+# Fireworks AI — hosts closed Qwen3.6 Plus (non-Alibaba) plus Llama,
+# Mixtral, DeepSeek. OpenAI-compat.
+[providers.fireworks]
+display_name = "Fireworks"
+icon = "flame"
+base_url = "https://api.fireworks.ai/inference/v1"
+base_url_env = "FIREWORKS_BASE_URL"
+auth_style = "bearer"
+auth_env = "FIREWORKS_API_KEY"
+chat_endpoint = "/chat/completions"
+
+[providers.fireworks.healthcheck]
+method = "GET"
+path = "/models"
+
+# Moonshot AI / DeepInfra / SambaNova ship in harn's bundled baseline
+# catalog as of the pinned `.harn-version` (v0.8.166), but these blocks
+# stay in the overlay to carry IDE display metadata (display_name +
+# icon) the baseline schema doesn't ship. Provider merge is whole-object
+# per name, so each block must mirror the baseline mechanics verbatim —
+# when the pin bumps, re-diff these against harn's 10-providers/all.toml.
+[providers.moonshot]
+display_name = "Moonshot AI"
+icon = "moon.stars"
+base_url = "https://api.moonshot.ai/v1"
+base_url_env = "MOONSHOT_BASE_URL"
+auth_style = "bearer"
+auth_env = ["MOONSHOT_API_KEY", "MOONSHOT_AI_API_KEY", "KIMI_API_KEY"]
+chat_endpoint = "/chat/completions"
+completion_endpoint = "/completions"
+features = ["native_tools", "reasoning", "prompt_caching"]
+
+[providers.moonshot.healthcheck]
+method = "GET"
+path = "/models"
+
+# DeepInfra — OpenAI-compatible host for open-weight models. Compat surface is
+# under the `/v1/openai` path prefix, so it rides in base_url.
+[providers.deepinfra]
+display_name = "DeepInfra"
+icon = "square.stack.3d.up"
+base_url = "https://api.deepinfra.com/v1/openai"
+base_url_env = "DEEPINFRA_BASE_URL"
+auth_style = "bearer"
+auth_env = ["DEEPINFRA_API_KEY", "DEEPINFRA_TOKEN"]
+chat_endpoint = "/chat/completions"
+features = ["native_tools"]
+
+[providers.deepinfra.healthcheck]
+method = "GET"
+path = "/models"
+
+# SambaNova Cloud — fast RDU-hosted OpenAI-compatible inference.
+[providers.sambanova]
+display_name = "SambaNova"
+icon = "bolt.horizontal"
+base_url = "https://api.sambanova.ai/v1"
+base_url_env = "SAMBANOVA_BASE_URL"
+auth_style = "bearer"
+auth_env = "SAMBANOVA_API_KEY"
+chat_endpoint = "/chat/completions"
+features = ["native_tools"]
+
+[providers.sambanova.healthcheck]
+method = "GET"
+path = "/models"
+
+# ─── Model aliases ───────────────────────────────────────────────────────────
+# Short names → (full model ID, provider). Users can extend this section.
+
+[aliases]
+# Anthropic shortcuts not yet carried by the pinned Harn baseline. Each leaves
+# as soon as `overlay-audit` reports that the baseline owns it.
+# `sonnet` and `sonnet5` come from Harn: `sonnet` is claude-sonnet-5-5 since
+# v0.10.153 and `sonnet5` stays claude-sonnet-5;
+# a product row here shadowed Harn's `sonnet` with Sonnet 4.6.
+opus47   = { id = "claude-opus-4-7",            provider = "anthropic" }
+opus46   = { id = "claude-opus-4-6",            provider = "anthropic" }
+# `haiku` comes from Harn. Note for whoever edits `opus` next: Fable is the
+# Mythos-class tier *above* Opus, not an Opus successor, so `opus` tracks the
+# current Opus generation and never Fable.
+#
+# `fable` still resolves to Harn's baseline `claude-fable-5`; the pinned
+# baseline predates Fable 5.1. Harn's own alias moves to 5.1 with the repin,
+# at which point `fable51` becomes a baseline alias and leaves this file.
+# `fable51` is pinned-generation addressing and stays correct either way.
+fable51  = { id = "claude-fable-5-1",           provider = "anthropic", tool_format = "native" }
+
+# OpenAI shorthand aliases burin-specific to the IDE picker / TUI.
+gpt4o = { id = "gpt-4o", provider = "openai" }
+gpt4o-mini = { id = "gpt-4o-mini", provider = "openai" }
+
+# HuggingFace — Qwen3.6 (April 2026, Apache 2.0 — unified multimodal MoE
+# with preserve_thinking for agentic workloads. Keep explicit HF aliases here;
+# the bare `qwen3.6` selector is Harn-owned and routes to the hosted value
+# preset.
+"qwen3.6-35b" = { id = "Qwen/Qwen3.6-35B-A3B", provider = "huggingface" }
+"qwen3.6-fp8" = { id = "Qwen/Qwen3.6-35B-A3B-FP8", provider = "huggingface" }
+# Qwen3.6 27B Dense (April 2026, Apache 2.0 — flagship-level coding in a
+# 27B vision-language dense model). Routed through HuggingFace Inference
+# until first-party hosts list it; local Apple-Silicon inference goes
+# through the `mlx` provider below.
+"qwen3.6-27b" = { id = "Qwen/Qwen3.6-27B", provider = "huggingface" }
+"hf-qwen3.6-27b" = { id = "Qwen/Qwen3.6-27B", provider = "huggingface" }
+
+# HuggingFace — Qwen3.5 (needs enable_thinking for tools, unreliable native — use text)
+qwen = { id = "Qwen/Qwen3-Coder-Next", provider = "huggingface" }
+"qwen3.5" = { id = "Qwen/Qwen3.5-35B-A3B", provider = "huggingface" }
+"qwen3.5-35b" = { id = "Qwen/Qwen3.5-35B-A3B", provider = "huggingface" }
+"qwen3.5-27b" = { id = "Qwen/Qwen3.5-27B", provider = "huggingface" }
+
+# HuggingFace — Qwen3 (older, unreliable native tools — use text)
+qwen3 = { id = "Qwen/Qwen3.5-35B-A3B", provider = "huggingface" }
+"qwen3-30b" = { id = "Qwen/Qwen3-30B-A3B", provider = "huggingface" }
+"qwen3-coder" = { id = "Qwen/Qwen3-Coder-Next", provider = "huggingface" }
+
+# HuggingFace — DeepSeek (strong native function calling)
+deepseek = { id = "deepseek-ai/DeepSeek-V3-0324", provider = "huggingface", tool_format = "native" }
+"deepseek-v3" = { id = "deepseek-ai/DeepSeek-V3-0324", provider = "huggingface", tool_format = "native" }
+
+# HuggingFace — Gemma 4. Keep product aliases, but inherit Harn's route-level
+# tool contract instead of claiming native support in the product overlay.
+gemma4 = { id = "google/gemma-4-26B-a4b-it", provider = "huggingface" }
+"gemma4-31b" = { id = "google/gemma-4-31B-it", provider = "huggingface" }
+"gemma4-26b" = { id = "google/gemma-4-26B-a4b-it", provider = "huggingface" }
+"gemma4-12b" = { id = "google/gemma-4-12B-it", provider = "huggingface" }
+"gemma4-e4b" = { id = "google/gemma-4-e4b-it", provider = "huggingface" }
+"gemma4-e2b" = { id = "google/gemma-4-e2b-it", provider = "huggingface" }
+
+# OpenRouter — Qwen3.6. Harn owns the canonical model rows, prices, tool
+# policy, reasoning suppression, and upstream route denylist. Burin keeps only
+# short product aliases here.
+"or-qwen3.6" = { id = "qwen/qwen3.6-flash", provider = "openrouter", tool_format = "native" }
+"or-qwen3.6-plus" = { id = "qwen/qwen3.6-plus", provider = "openrouter", tool_format = "native" }
+"or-qwen3.6-flash" = { id = "qwen/qwen3.6-flash", provider = "openrouter", tool_format = "native" }
+"or-qwen3.6-35b" = { id = "qwen/qwen3.6-35b-a3b", provider = "openrouter", tool_format = "native" }
+"qwen3.7" = { id = "qwen/qwen3.7-max", provider = "openrouter", tool_format = "native" }
+"qwen3.7-max" = { id = "qwen/qwen3.7-max", provider = "openrouter", tool_format = "native" }
+"qwen3.7-plus" = { id = "qwen/qwen3.7-plus", provider = "openrouter", tool_format = "native" }
+"or-qwen3.7-max" = { id = "qwen/qwen3.7-max", provider = "openrouter", tool_format = "native" }
+"or-qwen3.7-plus" = { id = "qwen/qwen3.7-plus", provider = "openrouter", tool_format = "native" }
+"tog-qwen3.7-max" = { id = "Qwen/Qwen3.7-Max", provider = "together", tool_format = "native" }
+
+# OpenRouter — Qwen value routes. Keep aliases explicit so the TUI picker,
+# eval dashboard, and credit calculator all see the current live IDs.
+"or-qwen3-coder" = { id = "qwen/qwen3-coder", provider = "openrouter" }
+"or-qwen3-coder-plus" = { id = "qwen/qwen3-coder-plus", provider = "openrouter" }
+# OpenRouter Qwen3-Coder routes are native_unreliable in v0.8.140
+# (preferred_format=text). Leave tool_format UNSET so they inherit the canonical
+# text channel — do NOT pin native (footgun #3574/#3578).
+"or-qwen3-coder-next" = { id = "qwen/qwen3-coder-next", provider = "openrouter" }
+"or-qwen3-coder-30b" = { id = "qwen/qwen3-coder-30b-a3b-instruct", provider = "openrouter" }
+"or-qwen3-next-80b" = { id = "qwen/qwen3-next-80b-a3b-instruct", provider = "openrouter", tool_format = "native" }
+"or-qwen3-235b-2507" = { id = "qwen/qwen3-235b-a22b-2507", provider = "openrouter", tool_format = "native" }
+"step-3.7-flash" = { id = "stepfun/step-3.7-flash", provider = "openrouter", tool_format = "native" }
+"or-step-3.7-flash" = { id = "stepfun/step-3.7-flash", provider = "openrouter", tool_format = "native" }
+# OpenRouter — DeepSeek. V3.2 advertises native tools but coding-agent runs
+# observed provider-native failures (v0.8.140 catalog: native_unreliable,
+# preferred_format=text). Leave tool_format UNSET so these inherit the canonical
+# text channel and Harn recovers DSML markers — do NOT pin native (footgun
+# #3574/#3578).
+"or-deepseek" = { id = "deepseek/deepseek-v3.2", provider = "openrouter" }
+"or-deepseek-v3" = { id = "deepseek/deepseek-v3.2", provider = "openrouter" }
+# Cacheable cloud PROXY for eval runs (NOT the canonical gate — that stays the
+# free GPU-local `local-qwen3.6`). DeepSeek V3.2 uses IMPLICIT prompt caching:
+# OpenRouter's DeepSeek route caches automatically with a 90% read discount
+# ($0.252 -> $0.0252 / MTok), and Harn's openai_compat response parser already
+# registers those cache_read tokens — so this caches NOW, with no dependency on
+# harn#3197 (which only adds explicit cache-breakpoint emission for routes like
+# qwen3-coder-plus). `cloud-twin` is the eval-facing alias the cloud proxy runs
+# point at as the affordable, timeout-free twin of `local-qwen3.6`.
+"cloud-twin" = { id = "deepseek/deepseek-v3.2", provider = "openrouter" }
+"or-deepseek-cloud-twin" = { id = "deepseek/deepseek-v3.2", provider = "openrouter" }
+"or-deepseek-v4-flash" = { id = "deepseek/deepseek-v4-flash", provider = "openrouter" }
+# Dated DeepSeek V4 snapshots. Deferred until the v0.10.100 runtime bump because
+# their name, pricing, context window and capabilities come from the Harn
+# baseline catalog and the vendored baseline predated them -- an alias added
+# earlier would have resolved to no model at all. The bump landed them, so these
+# resolve now. Pin a dated snapshot when a run has to stay comparable across
+# time; the undated `or-deepseek-v4-flash` alias above follows whatever the host
+# currently serves. `deepseek-v4-pro` is dated because the undated Together
+# route it used to name stopped answering on its 2026-08-27 sunset date.
+"or-deepseek-v4-pro-0813" = { id = "deepseek/deepseek-v4-pro-0813", provider = "openrouter" }
+"or-deepseek-v4-flash-0731" = { id = "deepseek/deepseek-v4-flash-0731", provider = "openrouter" }
+# OpenRouter — Mistral. Harn owns the route-specific tool protocol.
+"or-codestral" = { id = "mistralai/codestral-2508", provider = "openrouter" }
+# OpenRouter — Google Gemini. OpenRouter's streaming native-tool path has
+# returned empty assistant/tool payloads in evals; pin Harn's heredoc text-tool
+# contract instead of inheriting the model row's native preference.
+# Follow Harn's recommended replacement, retaining the text-tool contract.
+# The 2026-10-21 OpenRouter index quotes the same $0.30/$2.50 per MTok
+# as 2.5 Flash and no expiration for this route; 3.8 Flash costs more.
+"or-gemini-flash" = { id = "google/gemini-3.5-flash-lite", provider = "openrouter", tool_format = "text" }
+# OpenRouter — Meta Llama (native function calling)
+"or-llama-scout" = { id = "meta-llama/llama-4-scout", provider = "openrouter", tool_format = "native" }
+# GPT-OSS 120B (open-weight harmony/reasoning MoE, Apache-2.0). The same
+# logical weights are served by many providers; the catalog rows exist already
+# (OpenRouter `openai/gpt-oss-120b`, Cerebras `gpt-oss-120b`, Groq
+# `groq/openai/gpt-oss-120b`): context_window 131072, native+text tools
+# (preferred native), preserve_thinking=false (harmony reasoning is summary-only
+# and must NOT be fed back as context). These aliases only add Burin's per-route
+# shorthand — pricing/capabilities come from the existing catalog rows.
+#
+# ROUTE CALIBRATION (initial probe 2026-06-13, paid keys, N=5 edit-tool prompt;
+# see docs/eval/provider-catalog-calibration.md). The short single-turn probe
+# found clean native tool_calls, but longer JSONL eval loops later reproduced
+# provider-native empty/no-dispatch tails on OpenRouter and Fireworks GPT-OSS
+# after successful agent work. Keep those provider aliases on Harn's heredoc
+# text-tool contract until their native routes are proven clean in multi-turn
+# agent loops; Harn v0.8.133 moved GPT-OSS off JSON text tools after live probes
+# showed JSON string escaping corrupts backslash-heavy source bodies.
+# Mean wall from the initial probe (lower=better):
+#   Cerebras  0.36s   250 RPM / 250K TPM   <- OPTIMAL baseline route
+#   Groq      0.35s  1000 RPM /   8K TPM   <- fast but 8K TPM unusable for coding
+#   SambaNova 0.45s    60 RPM / 12K req-day
+#   OpenRouter 0.74s  (JSON text tools now; native route has long-loop tails)
+#   Fireworks 1.03s
+#   Together  5.25s    (high variance, max 7.9s)
+#   DeepInfra 5.14s    (high variance, max 10.1s)
+# The prior comment here claimed a "Cerebras free-tier 5 RPM throttle"; with the
+# provisioned paid key Cerebras measures 250 RPM / 250K TPM and is the fastest
+# route with a coding-viable token budget -- preferred for the eval baseline.
+# Groq's headline 1000 RPM is undercut by an 8K tokens/min cap that a single
+# coding turn can blow, so it is NOT recommended as the coding baseline.
+# Cerebras is measured-correct as pinned: the 2026-07-31 tool-calibrate sweep
+# scored this route native 24/42 (57.1%), json 24/42 (57.1%) and text 0 of 42.
+# `native` here matches its best measured channel, and the channel it collapses
+# on is the one it is NOT routed to. Do not "correct" this row toward text.
+"cb-gpt-oss-120b" = { id = "gpt-oss-120b", provider = "cerebras", tool_format = "native" }
+# Measured mispriced, fix pending upstream: this route scored native 59.5% /
+# json 54.8% / text 9.5% in the same sweep, and inherits `text` from the catalog.
+# Correcting it means re-opening native, which only Harn's capability source can
+# do (see the harn.toml openrouter row for why an overlay pin cannot).
+"or-gpt-oss-120b" = { id = "openai/gpt-oss-120b", provider = "openrouter" }
+# Direct alternate (clean native tools, verified by probe) -- kept for A/B /
+# fallback; slower or token-capped than Cerebras, so not the default baseline.
+"groq-gpt-oss-120b" = { id = "groq/openai/gpt-oss-120b", provider = "groq", tool_format = "native" }
+# SambaNova (`gpt-oss-120b`, 0.45s 5/5 clean) and Fireworks also serve this
+# model and are carried below as explicit Burin overlay rows. Fireworks GPT-OSS
+# takes its tool channel from Harn's catalog row alone (native since Harn's
+# 2026-09-27 re-measurement); Burin carries no capability override for it, so
+# the managed-supply capability fingerprint matches Harn's (bc#10292).
+# OpenRouter GPT-OSS is still on heredoc `text` (its `text` arm measured
+# 9.5% against 59.5% native; that route is tracked separately — its Burin
+# capability row shadows Harn's better-specified glob row, which is the defect
+# to fix before arguing about its format).
+# OpenRouter — Gemma 4 (Google, April 2026 — native function calling)
+"or-gemma4" = { id = "google/gemma-4-26b-a4b-it", provider = "openrouter", tool_format = "native" }
+"or-gemma4-26b" = { id = "google/gemma-4-26b-a4b-it", provider = "openrouter", tool_format = "native" }
+"or-gemma4-31b" = { id = "google/gemma-4-31b-it", provider = "openrouter", tool_format = "native" }
+# OpenRouter — Moonshot Kimi K2.7 Code. Harn normalizes its fixed sampling
+# params and auto/none-only native `tool_choice` contract, but the 2026-06-24
+# forced-format sweep (N=5) measured native DISPATCHING 5/5 yet double-escaping
+# backslash-heavy bodies (1/5 fidelity) and fenced-JSON emitting no parseable
+# call (0/5); only the escape-free heredoc text channel carried the body
+# byte-clean 5/5. The model preferred_format is `text`; pin it here so the
+# alias does not override the catalog's measured-best format onto a body-
+# corrupting native channel.
+"kimi-k2.7-code" = { id = "moonshotai/kimi-k2.7-code", provider = "openrouter", tool_format = "text" }
+"openrouter-kimi-k2.7-code" = { id = "moonshotai/kimi-k2.7-code", provider = "openrouter", tool_format = "text" }
+"or-kimi-k2.7-code" = { id = "moonshotai/kimi-k2.7-code", provider = "openrouter", tool_format = "text" }
+# OpenRouter — Anthropic Claude (native function calling, 1M context)
+# or-sonnet5: Claude Sonnet 5 via OpenRouter (GA 2026-06-30). 1M context,
+# adaptive thinking, $2/$10 introductory pricing through 2026-08-31
+# (standard $3/$15 from 2026-09-01). Preferred escalation smart-model
+# candidate for evals: fastest Anthropic tier on OpenRouter with full
+# native tool calling.
+"or-sonnet5"  = { id = "anthropic/claude-sonnet-5",   provider = "openrouter", tool_format = "native" }
+"or-opus47" = { id = "anthropic/claude-opus-4.7", provider = "openrouter", tool_format = "native" }
+"or-opus46" = { id = "anthropic/claude-opus-4.6", provider = "openrouter", tool_format = "native" }
+"or-sonnet46" = { id = "anthropic/claude-sonnet-4.6", provider = "openrouter", tool_format = "native" }
+
+# Ollama — Qwen3.6 (April 2026). The qwen3.6:35b-a3b-coding-nvfp4 image's
+# Ollama modelfile reuses a qwen3.5-family server-side tool-call parser that
+# returns HTTP 500 on Burin's text-tool output, so it has no working Ollama
+# route. The validated local qwen3.6 path is `local-qwen3.6` (llama.cpp); the
+# zero-setup Ollama default is `devstral-small-2`.
+
+# Ollama — Qwen
+#
+# The qwen3.5-35b-a3b-coding-nvfp4 image ships with a stripped chat
+# template ({{ .Prompt }} only), so neither `chat_template_kwargs` nor
+# the `tools` parameter ever reach the model. With nothing telling it
+# tool calling is available, the model produces internal-monologue prose
+# instead of `<tool_call>` blocks. Use the qwen3:30b / qwen3:32b /
+# qwen2.5-coder:latest aliases below — they ship with a proper Hermes
+# template that interpolates `tools` and respects enable_thinking.
+"qwen3-235b" = { id = "qwen3:235b-a22b-q4_K_M", provider = "ollama" }
+"qwen3.5-coding" = { id = "qwen3.5:35b-a3b-coding-nvfp4", provider = "ollama" }
+"qwen3.5-35b-coding" = { id = "qwen3.5:35b-a3b-coding-nvfp4", provider = "ollama" }
+"qwen3.5-coding-nvfp4" = { id = "qwen3.5:35b-a3b-coding-nvfp4", provider = "ollama" }
+# Tool-capable Ollama Qwen variants (Hermes-style template).
+"ollama-qwen3-32b"           = { id = "qwen3:32b", provider = "ollama" }
+"ollama-qwen3-32b-native"    = { id = "qwen3:32b", provider = "ollama", tool_format = "native" }
+"ollama-qwen3-30b"           = { id = "qwen3:30b-a3b", provider = "ollama" }
+"ollama-qwen3-30b-native"    = { id = "qwen3:30b-a3b", provider = "ollama", tool_format = "native" }
+
+# Local Gemma 4 quants — routed through the OpenAI-compatible `local` provider
+# (default localhost:8000/v1/chat/completions), the path Burin's eval harness
+# and LoRA verification use because it matches vLLM, SGLang, and LMDeploy. The
+# `id` is the served-model-name from scripts/local-vllm-gemma4.sh — keep the two
+# in sync if you swap backends. `tool_format` is deliberately unset so these
+# inherit the text channel's fenced-JSON default, matching the Burin LoRA corpus
+# after #1986 (see `lora-corpus/convert_to_json_tools.harn`).
+"local-gemma4-26b-fp8"  = { id = "gemma-4-26b-a4b-it-fp8",   provider = "local" }
+"local-gemma4-26b-nvfp4" = { id = "gemma-4-26b-a4b-it-nvfp4", provider = "local" }
+
+# llama.cpp / llama-server — Unsloth Dynamic 2.0 GGUF. The `id` must match the
+# `--alias` / `-a` passed to `llama-server` (see scripts/local-llama-qwen36.sh).
+#
+# tool_format stays UNSET here. Harn's family row now advertises native tools;
+# the exact Q4 route deliberately selects text through harn.toml, and the
+# alias_tool_calling overrides below retain its measured failures. The full
+# 2026-10-13 Burin edit-schema
+# probe still loses required edit fields, including in streaming native calls.
+# See docs/eval/receipts/qwen36-native-tools-2026-10-13.md and #6946 for the
+# current receipt and the earlier dogfood T0.1 edit-thrash RCA.
+"llamacpp-qwen3.6-q5"          = { id = "qwen3.6-35b-a3b-ud-q5-k-xl",   provider = "llamacpp" }
+
+# MLX (mlx_lm.server) — Apple Silicon native. The default MLX route is the
+# coding-tuned Qwen3.6-35B-A3B MoE (3B active params): the fast Apple-native
+# local coding model, sharing the weights lineage of the validated llama.cpp
+# GGUF path (local-qwen3.6 on :8001). Served via mlx_lm.server; see
+# scripts/local-mlx-qwen36-27b.sh. 4-bit (~22 GB) is the default and fits
+# 48 GB with ample KV-cache headroom; 8-bit is the higher-precision build.
+"mlx-qwen3.6"            = { id = "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit", provider = "mlx", tool_format = "native" }
+"mlx-qwen3.6-35b"        = { id = "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit", provider = "mlx", tool_format = "native" }
+"mlx-qwen3.6-35b-a3b"    = { id = "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit", provider = "mlx", tool_format = "native" }
+"mlx-qwen3.6-35b-a3b-q4" = { id = "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit", provider = "mlx", tool_format = "native" }
+"mlx-qwen3.6-35b-a3b-q8" = { id = "unsloth/Qwen3.6-35B-A3B-MLX-8bit",    provider = "mlx", tool_format = "native" }
+# Canonical local-MLX shorthand. Kept as `local-qwen3.6-27b` for compatibility
+# (scripts/lib/local-runtime-config.harn and eval launchers reference
+# this alias); the id now resolves to the 35B-A3B MoE.
+"local-qwen3.6-27b"      = { id = "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit", provider = "mlx", tool_format = "native" }
+"local-qwen3.6-mlx"      = { id = "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit", provider = "mlx", tool_format = "native" }
+
+# DashScope — authoritative Qwen3.6 Plus / Flash routes (OpenAI-compat
+# via `/compatible-mode/v1`). IDs match Alibaba Cloud's public API.
+"ds-qwen3.6"       = { id = "qwen3.6-plus",         provider = "dashscope", tool_format = "native" }
+"ds-qwen3.6-plus"  = { id = "qwen3.6-plus",         provider = "dashscope", tool_format = "native" }
+"ds-qwen3.6-flash" = { id = "qwen3.6-flash",        provider = "dashscope", tool_format = "native" }
+"ds-qwen-max"      = { id = "qwen-max",             provider = "dashscope", tool_format = "native" }
+"ds-qwen-plus"     = { id = "qwen-plus",            provider = "dashscope", tool_format = "native" }
+
+# Fireworks — Qwen3.6 Plus (closed, non-Alibaba host) plus its Llama /
+# DeepSeek routes for A/B comparison against OpenRouter/Together. The product
+# aliases inherit Harn's route-level tool protocol.
+"fw-qwen3.6"          = { id = "accounts/fireworks/models/qwen3p6-plus",        provider = "fireworks", tool_format = "native" }
+"fw-qwen3.6-plus"     = { id = "accounts/fireworks/models/qwen3p6-plus",        provider = "fireworks", tool_format = "native" }
+"fw-deepseek"         = { id = "accounts/fireworks/models/deepseek-v3p2",       provider = "fireworks" }
+"fw-llama-scout"      = { id = "accounts/fireworks/models/llama-4-scout-instruct-basic", provider = "fireworks" }
+"fw-qwen3-coder-480b" = { id = "accounts/fireworks/models/qwen3-coder-480b-a35b-instruct", provider = "fireworks", tool_format = "native" }
+
+# Moonshot AI — direct Kimi K2 routes (first-party, reliable native tools).
+"moon-kimi" = { id = "moonshot/kimi-k2.6", provider = "moonshot", tool_format = "native" }
+# Kimi-K2.7-Code first-party route: native is `native_unreliable` (forced-off
+# native emitted no dispatchable tool_calls and claimed the tool was
+# unavailable); the model preferred_format is fenced-JSON, which completed the
+# loop. Pin `json` so this alias does not override onto the failing native
+# channel.
+"moon-kimi-code" = { id = "moonshot/kimi-k2.7-code", provider = "moonshot", tool_format = "json" }
+
+# DeepInfra — open-weight OpenAI-compatible host (cheap DeepSeek/Qwen routes).
+"di-deepseek" = { id = "deepinfra/deepseek-ai/DeepSeek-V4-Pro", provider = "deepinfra", tool_format = "native" }
+# Qwen3.6-35B-A3B native tool calling is unreliable on DeepInfra: the 2026-06-24
+# forced-format sweep (N=5) measured native billing empty completions (1/5) and
+# fenced-JSON flaky (2/5), while the escape-free heredoc text channel carried a
+# backslash-heavy Zig body byte-clean 5/5. The bare-model preferred_format is
+# already `text`; the sibling `deepinfra-qwen3.6` inherits it. Pin `text` here
+# too — the legacy `native` pin was a footgun overriding the proven format.
+"di-qwen3.6" = { id = "deepinfra/Qwen/Qwen3.6-35B-A3B", provider = "deepinfra", tool_format = "text" }
+# GPT-OSS 120B on DeepInfra. Inherit Harn's measured text route.
+"di-gpt-oss-120b" = { id = "deepinfra/openai/gpt-oss-120b", provider = "deepinfra" }
+# GLM-5.2 on DeepInfra — short `di-` shorthand for the GLM-5.2 route harn already
+# ships in the baseline catalog (canonical id deepinfra/zai-org/GLM-5.2, also
+# reachable as `deepinfra-glm-5.2`). Cheapest GLM-5.2 route (DeepInfra is
+# 0.95/3.00 vs the together/baseten 1.40/4.40 rows). It is no longer the only
+# 1M-context GLM-5.2 route — the OpenRouter `z-ai/glm-5.2` row is 1M too.
+# This route keeps the fenced-JSON pin, but for a NEW reason. Harn's old
+# glm-family `native_unreliable` verdict (markup leaking into content) was
+# retired on 2026-08-15 after a re-probe found GLM's native channel clean on
+# every reachable host. DeepInfra's GLM-5.2 deployment specifically was the one
+# genuine failure: with tool_choice=required it returns 38 duplicate native tool
+# calls for a single intent (deterministic 4/4, sync and streaming), while
+# GLM-5.1 and DeepSeek on the same host return one. A duplicate storm is worse
+# than a leak — each phantom call gets dispatched — so stay on fenced JSON here.
+# The earlier 2026-06-28 curl smoke did pass, which is exactly why it was not
+# enough: it used the default tool_choice and never exercised `required`.
+"di-glm5.2" = { id = "deepinfra/zai-org/GLM-5.2", provider = "deepinfra", tool_format = "json" }
+
+# SambaNova retired its DeepSeek V3.2 cloud route on 2026-11-03. Keep no
+# product alias for that route; historical model identities remain in Harn.
+"sn-llama" = { id = "sambanova/Meta-Llama-3.3-70B-Instruct", provider = "sambanova", tool_format = "native" }
+# GPT-OSS 120B on SambaNova. Harn owns the route-specific tool protocol and
+# readiness limits; the product alias remains available without a format pin.
+"sn-gpt-oss-120b" = { id = "sambanova/gpt-oss-120b", provider = "sambanova" }
+
+# Ollama — Gemma 4. Harn's provider matrix currently marks Ollama Gemma
+# native tools unsupported, so every Ollama Gemma alias stays on the text
+# channel (left unset → fenced-JSON default; do not pin legacy heredoc
+# `text`). Re-check `harn check --provider-matrix` before flipping any of
+# these to native.
+"ollama-gemma4"      = { id = "gemma4:26b", provider = "ollama" }
+"ollama-gemma4-26b"  = { id = "gemma4:26b", provider = "ollama" }
+"ollama-gemma4-128k" = { id = "gemma4-128k:latest", provider = "ollama" }
+"ollama-gemma4-31b"  = { id = "gemma4:31b", provider = "ollama" }
+"ollama-gemma4-e4b"  = { id = "gemma4:e4b", provider = "ollama" }
+"ollama-gemma4-e2b"  = { id = "gemma4:e2b", provider = "ollama" }
+# Gemma 4 12B is published on Ollama only as quantized variants (no bare 12b tag);
+# mlx = Apple Silicon, nvfp4 = NVIDIA Blackwell. These quants are text-channel only.
+"ollama-gemma4-12b"       = { id = "gemma4:12b-mlx", provider = "ollama" }
+"ollama-gemma4-12b-nvfp4" = { id = "gemma4:12b-nvfp4", provider = "ollama" }
+"ollama-gemma4-12b-mxfp8" = { id = "gemma4:12b-mxfp8", provider = "ollama" }
+# Gemma 4 26B/31B via the direct Gemini API — multimodal (text+image), native
+# function calling. (OpenRouter routes already exist above as `or-gemma4*`.)
+"gemini-gemma4-31b"       = { id = "models/gemma-4-31b-it", provider = "gemini", tool_format = "native" }
+"gemini-gemma4-26b"       = { id = "models/gemma-4-26b-a4b-it", provider = "gemini", tool_format = "native" }
+
+# Together AI
+# Qwen 3.6 Plus is streaming/reasoning-only on Together's OpenAI-compatible
+# route and does not advertise function calling in the serverless table. Keep it
+# selectable for answer-only work, but do not route native tools through it.
+"tog-qwen3.6" = { id = "Qwen/Qwen3.6-Plus", provider = "together" }
+"tog-qwen3.6-plus" = { id = "Qwen/Qwen3.6-Plus", provider = "together" }
+# Together's GLM route is GLM-5.2. GLM-5.1 and GLM-5 exist in Together's model
+# listing but are NOT on the serverless tier — calling either returns HTTP 400
+# `model_not_available` asking you to provision a dedicated endpoint (verified
+# 2026-08-15), so the old `tog-glm-5.1` alias could never complete a run.
+#
+# No tool_format pin: Harn owns the GLM tool channel and now prefers native for
+# the Together GLM routes (2026-08-15 re-probe — Together GLM-5.2 returned a
+# single clean `message.tool_calls` on auto and required, sync and streaming).
+# The previous `text` pin here restated a Harn verdict that has since changed;
+# inheriting the catalog keeps one owner for the channel decision.
+"tog-glm" = { id = "zai-org/GLM-5.2", provider = "together" }
+"tog-glm-5.2" = { id = "zai-org/GLM-5.2", provider = "together" }
+# MiniMax-M2.7 backslash-heavy bodies only round-trip on the escape-free text
+# channel: v0.8.140 forced-format sweep (N=5) measured native 1/5 fidelity and
+# fenced-JSON 2/5 (flaky), heredoc text 4/5 — best on dispatch + fidelity. Pin
+# `text` to match the canonical catalog preferred_format (supersedes the
+# 2026-06-20 json pin; see provider-catalog model MiniMaxAI/MiniMax-M2.7).
+"tog-minimax-m2.7" = { id = "MiniMaxAI/MiniMax-M2.7", provider = "together", tool_format = "text" }
+# Kimi current serverless route.
+"kimi-k2.6" = { id = "moonshotai/Kimi-K2.6", provider = "together", tool_format = "native" }
+"kimi" = { id = "moonshotai/Kimi-K2.6", provider = "together", tool_format = "native" }
+# Qwen3-Coder 480B is scheduled for Together serverless removal on 2026-06-04.
+# Keep the explicit alias for pinned runs, but prefer OpenRouter's coder route
+# or Together Qwen3 235B for new live evals.
+"qwen3-coder-480b" = { id = "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", provider = "together" }
+"tog-qwen3-coder" = { id = "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8", provider = "together" }
+# DeepSeek V3.1 was removed from Together serverless; the dated V4 Pro snapshot
+# is the current documented replacement. Both aliases named the undated
+# `deepseek-ai/DeepSeek-V4-Pro` preview route, which Together retired on its
+# announced 2026-08-27 sunset date. The baseline row for it carries that sunset
+# and names `deepseek-ai/DeepSeek-V4-Pro-0813` as its successor.
+"tog-deepseek" = { id = "deepseek-ai/DeepSeek-V4-Pro-0813", provider = "together", tool_format = "native" }
+"deepseek-v4-pro" = { id = "deepseek-ai/DeepSeek-V4-Pro-0813", provider = "together", tool_format = "native" }
+# Qwen3-235B: no reliable native tool calling on Together → text channel
+# (unset, inherits fenced-JSON default)
+"tog-qwen3-235b" = { id = "Qwen/Qwen3-235B-A22B-Instruct-2507-tput", provider = "together" }
+# Gemma 3n: limited tool support (pre-Gemma 4) → text channel (unset,
+# inherits fenced-JSON default)
+"tog-gemma3n" = { id = "google/gemma-3n-E4B-it", provider = "together" }
+"gemma3n" = { id = "google/gemma-3n-E4B-it", provider = "together" }
+
+# ─── Provider inference rules ────────────────────────────────────────────────
+# Tried in order; first match wins. Burin-specific overrides on top of
+# harn's defaults (which already cover claude-*, gpt-*, o1*, o3*, o4*,
+# bedrock/anthropic/meta/amazon/mistral/cohere prefixes, and gemini-*).
+
+[[inference_rules]]
+pattern = "local-*"
+provider = "local"
+
+[[inference_rules]]
+contains = "/"
+provider = "openrouter"
+
+[[inference_rules]]
+contains = ":"
+provider = "ollama"
+
+# ─── Model tier rules ────────────────────────────────────────────────────────
+# Burin-specific tier overrides for models Harn defaults don't classify.
+# Harn already covers: 9b -> small, a3b -> small, gemma-4-e{2,4}b -> small,
+# gemma-4-{26,31}b -> mid/frontier, gemma4:{26,31}b -> mid/frontier,
+# claude-* -> frontier, gpt-4o -> frontier.
+#
+# These are runtime-lookup rules, not catalog rows: harn's `model_tier()`
+# consults them for ids with no row of their own, which is how the Ollama image
+# tags, MLX builds, and local GGUFs discovered at runtime get a tier at all.
+# They do not reach the generated artifact — the exporter emits a row's own
+# `tier` or the "mid" default.
+#
+# The surviving consumer is model selection, chiefly harn's
+# `complementary_reviewer` (scored on tier distance from the author model),
+# which scripts/run-eval.harn uses to pick a cross-family reviewer. Nothing
+# bills off these; see the note on the `tier` pins further down.
+
+[[tier_rules]]
+contains = "qwen3.6"
+tier = "frontier"
+
+[[tier_rules]]
+contains = "qwen3.7"
+tier = "frontier"
+
+[[tier_rules]]
+contains = "qwen3p6"
+tier = "frontier"
+
+[[tier_rules]]
+contains = "Kimi-K2.6"
+tier = "frontier"
+
+[[tier_rules]]
+contains = "kimi-k2.7-code"
+tier = "frontier"
+
+[[tier_rules]]
+contains = "Qwen3-Coder-480B"
+tier = "frontier"
+
+[[tier_rules]]
+contains = "DeepSeek-V4"
+tier = "frontier"
+
+[[tier_rules]]
+contains = "step-3.7-flash"
+tier = "mid"
+
+[[tier_rules]]
+contains = "GLM-5.1"
+tier = "frontier"
+
+[[tier_rules]]
+contains = "GLM-5.2"
+tier = "frontier"
+
+[[tier_rules]]
+contains = "MiniMax-M2.7"
+tier = "frontier"
+
+[[tier_rules]]
+contains = "Qwen3.5-397B"
+tier = "frontier"
+
+[[tier_rules]]
+contains = "Qwen3-235B"
+tier = "frontier"
+
+[[tier_rules]]
+contains = "gemma-3n"
+tier = "small"
+
+# ─── Model-specific defaults ─────────────────────────────────────────────────
+# These are DEFAULTS; explicit llm_call options always override them.
+
+# Qwen 3.6 (April 2026). Alibaba's model card recommends temperature 0.6,
+# top_p 0.95, top_k 20, min_p 0.0 for coding / agentic tasks. OpenRouter's
+# current supported-parameters metadata for `qwen/qwen3.6-*` does not include
+# top_k, so the OpenRouter-prefixed block intentionally omits it and lets Harn's
+# provider capability matrix own the route-specific tool/reasoning/parameter
+# contract. The presence_penalty 1.5 that we kept for 3.5 is too aggressive for
+# 3.6's post-trained response distribution — lowering to the canonical 0 keeps
+# long thinking traces coherent.
+#
+# presence_penalty = 0.0 is pinned EXPLICITLY (not just omitted) because
+# harn merges every glob-matching model_defaults block and resolves each key
+# last-wins by sorted pattern, with no most-specific preference. A
+# provider-prefixed id like `qwen/qwen3.6-plus` matches BOTH this 3.6 block
+# AND the broad `qwen/*` block below, which sets presence_penalty = 1.5.
+# Omitting the key here lets that 1.5 leak through; setting it to 0.0 here
+# (the 3.6 patterns sort after the broad ones) overrides it back to canonical.
+[model_defaults."qwen/qwen3.6*"]
+temperature = 0.6
+top_p = 0.95
+presence_penalty = 0.0
+
+[model_defaults."Qwen/Qwen3.6*"]
+temperature = 0.6
+top_p = 0.95
+top_k = 20
+presence_penalty = 0.0
+
+# `overlay-audit` reports the next three globs as matching nothing, and they
+# stay: Ollama image tags, MLX builds, and local llama.cpp GGUF ids are
+# discovered at runtime and never enumerated in Harn's catalog. This is why an
+# unmatched entry is a report rather than a gate failure.
+
+[model_defaults."qwen3.6:*"]
+temperature = 0.6
+top_p = 0.95
+top_k = 20
+presence_penalty = 0.0
+
+[model_defaults."qwen3p6*"]
+temperature = 0.6
+top_p = 0.95
+top_k = 20
+presence_penalty = 0.0
+
+# Unsloth's MLX builds reuse the Qwen3.6 chat template; same defaults.
+[model_defaults."unsloth/Qwen3.6-27B*"]
+temperature = 0.6
+top_p = 0.95
+top_k = 20
+presence_penalty = 0.0
+
+# Local llama.cpp / unsloth GGUF ids are bare (no vendor prefix) and hyphenated,
+# e.g. `qwen3.6-35b-a3b-ud-q4-k-xl` (the `--alias` llama-server serves and the
+# `id` our local-qwen3.6* aliases resolve to). The colon (`qwen3.6:*`) and
+# `qwen3p6*` patterns above only catch Ollama/HF-style ids, so the local eval
+# path matched no qwen3.6 default and fell through to llama.cpp's high default
+# temperature (~0.8) — which destabilizes the multi-turn agent loop into mangled
+# `<done>`/`<tool_call>` blocks. Pin the model card's coding/agentic sampling.
+[model_defaults."qwen3.6-*"]
+temperature = 0.6
+top_p = 0.95
+top_k = 20
+presence_penalty = 0.0
+
+[model_defaults."qwen/*"]
+temperature = 0.3
+top_p = 0.8
+presence_penalty = 1.5
+
+[model_defaults."Qwen/*"]
+temperature = 0.3
+top_p = 0.8
+presence_penalty = 1.5
+
+[model_defaults."deepseek/*"]
+temperature = 0.6
+
+[model_defaults."deepseek-ai/*"]
+temperature = 0.6
+
+# Gemma 4 defaults (Google, April 2026). Google recommends temperature 1.0 for
+# instruction-tuned variants per the model card, with top_p 0.95 and top_k 64.
+# These land in the mid range for creativity while still being deterministic
+# enough for tool calling and agentic workflows.
+[model_defaults."google/gemma-4-*"]
+temperature = 1.0
+top_p = 0.95
+top_k = 64
+
+[model_defaults."gemma4:*"]
+temperature = 1.0
+top_p = 0.95
+top_k = 64
+
+[model_defaults."google/gemma-4-*-it"]
+temperature = 1.0
+top_p = 0.95
+top_k = 64
+
+[model_defaults."google/Gemma-4-*"]
+temperature = 1.0
+top_p = 0.95
+top_k = 64
+
+[model_defaults."mistralai/codestral-*"]
+temperature = 0.2
+frequency_penalty = 0.1
+
+[model_defaults."devstral-small-2:*"]
+temperature = 0.15
+top_p = 0.95
+frequency_penalty = 0.1
+
+[model_defaults."moonshotai/*"]
+temperature = 0.6
+
+[model_defaults."google/gemma-3n-*"]
+# Gemma 3N is materially smaller than Gemma 4 and is more brittle on the
+# strict tagged-response / text-tool protocol when sampled too hot. Keep its
+# default decoding tighter so tool calls stay syntactically recoverable.
+temperature = 0.2
+top_p = 0.8
+top_k = 32
+
+# GPT-OSS 120B (harmony/reasoning MoE). OpenAI's model card recommends
+# temperature 1.0 / top_p 1.0 because the model self-regulates via its
+# reasoning channel, but for the multi-turn agent loop a slightly cooler
+# decode keeps tool dispatch deterministic without suppressing the harmony
+# reasoning. These sampling defaults are shared by every gpt-oss route id;
+# route-specific tool-format policy still lives on the aliases above. The four
+# patterns cover each provider's wire id: bare `gpt-oss-120b`
+# (Cerebras/SambaNova), `openai/gpt-oss-120b` (OpenRouter),
+# `groq/openai/gpt-oss-120b` (Groq), and `accounts/fireworks/models/gpt-oss-120b`
+# (Fireworks).
+[model_defaults."gpt-oss-120b"]
+temperature = 0.7
+top_p = 1.0
+
+[model_defaults."openai/gpt-oss-120b"]
+temperature = 0.7
+top_p = 1.0
+
+[model_defaults."groq/openai/gpt-oss-120b"]
+temperature = 0.7
+top_p = 1.0
+
+[model_defaults."accounts/fireworks/models/gpt-oss-120b"]
+temperature = 0.7
+top_p = 1.0
+
+# ─── Model catalog (display metadata for the IDE) ────────────────────────────
+# Routes Harn's bundled catalog does not carry: canonical model ID →
+# human-readable name, provider, context window, capabilities, pricing, and
+# optional streamTimeout (seconds). Rows Harn already ships belong in
+# `[patch.models]` below instead.
+#
+# Loaded by BurinApp's model picker via BurinCore.ProviderRegistry. Together
+# with the Harn baseline these rows are the only source of model display
+# metadata and pricing across IDE / CLI / TUI / server credits / eval
+# dashboard; any Swift/TS code that reads pricing goes through the registry
+# (or the server-side generated catalog derived from this file at build time).
+#
+# capabilities values:
+#   tools, vision, streaming, prompt_caching, thinking,
+#   extended_thinking     (Claude 4.6 and earlier Opus)
+#   adaptive_thinking     (Claude Opus 4.7+; the two are mutually exclusive —
+#                          4.7 returns HTTP 400 on `thinking.type = enabled`.)
+#
+# pricing values are USD per million tokens. cache_read_per_mtok and
+# cache_write_per_mtok are optional and only apply to providers that charge
+# separately for prompt-cache reads/writes (Anthropic does; OpenAI folds
+# cache reads into the input price). Omit the whole `pricing` table for
+# models we don't bill (Ollama, local vLLM, bring-your-own-key passthroughs
+# like OpenRouter where the user pays OR directly).
+#
+# Assistant-prefill (the self-verifying stage's tight-`<done>` lever, and
+# every brevity nudge in `lib/runtime/workflow/stage-policies.harn`) is now
+# gated by Harn's per-model `supports_assistant_prefill` capability via
+# `lib/runtime/prefill.harn::assistant_prefill_supported()`. No overlay
+# field or env var is consulted — the capability matrix is the only gate.
+
+[models]
+
+# Anthropic Haiku 4.5 and the OpenAI gpt-4o family are registered in harn's
+# bundled providers.toml with canonical pricing, so they stay out of the local
+# overlay.
+
+# Hugging Face — Qwen3.6 (April 2026, Apache 2.0 — native 256K context,
+# extensible to 1M via YaRN; unified multimodal MoE with preserve_thinking).
+"Qwen/Qwen3.6-35B-A3B" = { name = "Qwen3.6 35B A3B", provider = "huggingface", context_window = 262144, logical_model = "qwen3.6-35b-a3b", equivalence_group = "qwen3.6-35b-a3b", capabilities = ["tools", "vision", "streaming", "thinking"] }
+"Qwen/Qwen3.6-35B-A3B-FP8" = { name = "Qwen3.6 35B A3B (FP8)", provider = "huggingface", context_window = 262144, logical_model = "qwen3.6-35b-a3b", equivalence_group = "qwen3.6-35b-a3b", capabilities = ["tools", "vision", "streaming", "thinking"] }
+"Qwen/Qwen3.6-27B" = { name = "Qwen3.6 27B Dense", provider = "huggingface", context_window = 262144, logical_model = "qwen3.6-27b", equivalence_group = "qwen3.6-27b", capabilities = ["tools", "vision", "streaming", "thinking"] }
+
+# Hugging Face (pricing is Novita pass-through; omit for models without charged HF routing)
+"Qwen/Qwen3.5-35B-A3B" = { name = "Qwen3.5 35B (budget)", provider = "huggingface", context_window = 131072, pricing = { input_per_mtok = 0.25, output_per_mtok = 2.00 }, capabilities = ["tools", "streaming"] }
+"Qwen/Qwen3.5-27B" = { name = "Qwen3.5 27B", provider = "huggingface", context_window = 131072, pricing = { input_per_mtok = 0.30, output_per_mtok = 2.40 }, capabilities = ["tools", "streaming"] }
+"Qwen/Qwen3-Coder-Next" = { name = "Qwen3 Coder Next", provider = "huggingface", context_window = 262144, pricing = { input_per_mtok = 0.20, output_per_mtok = 1.50 }, capabilities = ["tools", "streaming"] }
+"Qwen/Qwen3-30B-A3B" = { name = "Qwen3 30B (legacy)", provider = "huggingface", context_window = 131072, capabilities = ["tools", "streaming"] }
+"deepseek-ai/DeepSeek-V3-0324" = { name = "DeepSeek V3", provider = "huggingface", context_window = 131072, stream_timeout = 120, pricing = { input_per_mtok = 0.27, output_per_mtok = 1.12 }, capabilities = ["tools", "streaming"] }
+"google/gemma-4-26B-a4b-it" = { name = "Gemma 4 26B MoE (A4B)", provider = "huggingface", context_window = 262144, logical_model = "gemma-4-26b-a4b-it", equivalence_group = "gemma-4-26b-a4b-it", capabilities = ["tools", "vision", "streaming", "thinking"] }
+"google/gemma-4-12B-it" = { name = "Gemma 4 12B Unified", provider = "huggingface", context_window = 262144, logical_model = "gemma-4-12b-it", equivalence_group = "gemma-4-12b-it", capabilities = ["tools", "vision", "audio", "streaming", "thinking"] }
+"google/gemma-4-e4b-it" = { name = "Gemma 4 E4B", provider = "huggingface", context_window = 131072, capabilities = ["tools", "vision", "streaming", "thinking"] }
+"google/gemma-4-e2b-it" = { name = "Gemma 4 E2B", provider = "huggingface", context_window = 131072, capabilities = ["tools", "vision", "streaming", "thinking"] }
+"Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8" = { name = "Qwen3 Coder 480B", provider = "together", context_window = 256000, pricing = { input_per_mtok = 2.00, output_per_mtok = 2.00 }, capabilities = ["tools", "streaming"], deprecated = true, deprecation_note = "Together serverless removal is scheduled for 2026-06-04; prefer OpenRouter qwen/qwen3-coder or Together Qwen3 235B." }
+"Qwen/Qwen3-235B-A22B-Instruct-2507-tput" = { name = "Qwen3 235B", provider = "together", context_window = 262144, pricing = { input_per_mtok = 0.20, output_per_mtok = 0.60 }, capabilities = ["tools", "streaming"] }
+"google/gemma-3n-E4B-it" = { name = "Gemma 3N E4B", provider = "together", context_window = 32768, pricing = { input_per_mtok = 0.06, output_per_mtok = 0.12 }, capabilities = ["streaming"] }
+# These three OpenRouter Anthropic routes are overlay-only (harn's baseline
+# carries the dashed `anthropic/claude-sonnet-4-6` / `-opus-4.8` spellings, not
+# these dotted ones), so the overlay owns their whole pricing table. Harn still
+# infers `prompt_cache = true` for them from the Anthropic family, and
+# `estimate_cost_usd` bills cache-read tokens at `input_per_mtok` whenever
+# `cache_read_per_mtok` is absent — so omitting the cache tiers booked every
+# cached read on these routes at 10x its real price. `or-sonnet46` is the eval
+# judge/escalation alias and runs cache-heavy, so that overstatement landed
+# squarely on the spend telemetry used to compare routes (bc#3542).
+#
+# The read/write tiers below are Anthropic's uniform 0.1x/1.25x-of-input ladder,
+# copied from harn's own canonical rows for the identical provider and model
+# family (`anthropic/claude-sonnet-4-6` = 0.30/3.75 at 3.00 input;
+# `anthropic/claude-opus-4.8` and `anthropic/claude-opus-5` = 0.50/6.25 at 5.00
+# input). They are not independent estimates.
+"anthropic/claude-opus-4.7" = { name = "Claude Opus 4.7 (OR)", provider = "openrouter", context_window = 1000000, pricing = { input_per_mtok = 5.00, output_per_mtok = 25.00, cache_read_per_mtok = 0.50, cache_write_per_mtok = 6.25 }, capabilities = ["tools", "vision", "streaming", "adaptive_thinking"] }
+"anthropic/claude-opus-4.6" = { name = "Claude Opus 4.6 (OR)", provider = "openrouter", context_window = 1000000, pricing = { input_per_mtok = 5.00, output_per_mtok = 25.00, cache_read_per_mtok = 0.50, cache_write_per_mtok = 6.25 }, capabilities = ["tools", "vision", "streaming", "extended_thinking"] }
+"anthropic/claude-sonnet-4.6" = { name = "Claude Sonnet 4.6 (OR)", provider = "openrouter", context_window = 200000, pricing = { input_per_mtok = 3.00, output_per_mtok = 15.00, cache_read_per_mtok = 0.30, cache_write_per_mtok = 3.75 }, capabilities = ["tools", "vision", "streaming"] }
+"qwen/qwen3-coder-plus" = { name = "Qwen3 Coder Plus", provider = "openrouter", context_window = 131072, pricing = { input_per_mtok = 0.65, output_per_mtok = 3.25 }, capabilities = ["tools", "streaming"] }
+"qwen/qwen3-coder-30b-a3b-instruct" = { name = "Qwen3 Coder 30B A3B", provider = "openrouter", context_window = 160000, pricing = { input_per_mtok = 0.07, output_per_mtok = 0.27 }, capabilities = ["tools", "streaming"] }
+"qwen/qwen3-next-80b-a3b-instruct" = { name = "Qwen3 Next 80B A3B", provider = "openrouter", context_window = 262144, pricing = { input_per_mtok = 0.09, output_per_mtok = 1.10 }, capabilities = ["tools", "streaming"] }
+"qwen/qwen3-235b-a22b-2507" = { name = "Qwen3 235B A22B 2507", provider = "openrouter", context_window = 262144, pricing = { input_per_mtok = 0.071, output_per_mtok = 0.10 }, capabilities = ["tools", "streaming"] }
+"mistralai/codestral-2508" = { name = "Codestral", provider = "openrouter", context_window = 262144, pricing = { input_per_mtok = 0.30, output_per_mtok = 0.90 }, capabilities = ["tools", "streaming"] }
+"meta-llama/llama-4-scout" = { name = "Llama 4 Scout", provider = "openrouter", context_window = 327680, pricing = { input_per_mtok = 0.08, output_per_mtok = 0.30 }, capabilities = ["tools", "streaming"] }
+
+# Ollama — `context_window` is the model/catalog ceiling, while
+# `runtime_context_window` is the default passed as `num_ctx`. 80K tokens
+# fits Burin's coding-agent loop comfortably (an agent turn can pull in
+# tens of thousands of tokens of repo context across the look() calls
+# Nessie fires per turn). Users can raise or lower it via Burin's IDE/TUI
+# context-window setting, HARN_OLLAMA_NUM_CTX, or OLLAMA_CONTEXT_LENGTH.
+"llama3.1:latest" = { name = "Llama 3.1", provider = "ollama", context_window = 32000, capabilities = ["tools", "streaming"] }
+"llava:latest" = { name = "LLaVA", provider = "ollama", context_window = 8000, capabilities = ["vision", "streaming"] }
+"mistral:latest" = { name = "Mistral", provider = "ollama", context_window = 32000, capabilities = ["tools", "streaming"] }
+"codellama:latest" = { name = "Code Llama", provider = "ollama", context_window = 16000, capabilities = ["streaming"] }
+"qwen2.5-coder:latest" = { name = "Qwen 2.5 Coder", provider = "ollama", context_window = 32000, capabilities = ["tools", "streaming"] }
+"qwen3.5:35b-a3b-coding-nvfp4" = { name = "Qwen 3.5 35B Coding", provider = "ollama", context_window = 32000, stream_timeout = 600, capabilities = ["tools", "streaming"] }
+"qwen3:235b-a22b-q4_K_M" = { name = "Qwen 3 235B MoE", provider = "ollama", context_window = 32000, stream_timeout = 600, capabilities = ["tools", "streaming"] }
+"qwen3:32b" = { name = "Qwen 3 32B", provider = "ollama", context_window = 32000, stream_timeout = 300, capabilities = ["tools", "streaming"] }
+"qwen3:30b-a3b" = { name = "Qwen 3 30B MoE", provider = "ollama", context_window = 32000, stream_timeout = 300, capabilities = ["tools", "streaming"] }
+"qwen3:latest" = { name = "Qwen 3", provider = "ollama", context_window = 32000, stream_timeout = 600, capabilities = ["tools", "streaming"] }
+"gemma4:26b-nvfp4" = { name = "Gemma 4 26B MoE (NVFP4)", provider = "ollama", context_window = 262144, runtime_context_window = 81920, stream_timeout = 300, logical_model = "gemma-4-26b-a4b-it", equivalence_group = "gemma-4-26b-a4b-it", capabilities = ["tools", "vision", "streaming", "thinking"] }
+"gemma4-128k:latest" = { name = "Gemma 4 26B MoE (128K Ollama)", provider = "ollama", context_window = 131072, runtime_context_window = 81920, stream_timeout = 300, logical_model = "gemma-4-26b-a4b-it", equivalence_group = "gemma-4-26b-a4b-it", capabilities = ["tools", "vision", "streaming", "thinking"] }
+"gemma4:31b" = { name = "Gemma 4 31B", provider = "ollama", context_window = 262144, runtime_context_window = 81920, stream_timeout = 600, logical_model = "gemma-4-31b-it", equivalence_group = "gemma-4-31b-it", capabilities = ["tools", "vision", "streaming", "thinking"] }
+"gemma4:31b-nvfp4" = { name = "Gemma 4 31B (NVFP4)", provider = "ollama", context_window = 262144, runtime_context_window = 81920, stream_timeout = 600, logical_model = "gemma-4-31b-it", equivalence_group = "gemma-4-31b-it", capabilities = ["tools", "vision", "streaming", "thinking"] }
+"gemma4:e4b" = { name = "Gemma 4 E4B", provider = "ollama", context_window = 131072, stream_timeout = 180, capabilities = ["tools", "vision", "streaming", "thinking"] }
+"gemma4:e2b" = { name = "Gemma 4 E2B", provider = "ollama", context_window = 131072, stream_timeout = 120, capabilities = ["tools", "vision", "streaming", "thinking"] }
+"gemma-4-26b-a4b-it-fp8" = { name = "Gemma 4 26B MoE FP8 (local)", provider = "local", context_window = 131072, stream_timeout = 600, logical_model = "gemma-4-26b-a4b-it", equivalence_group = "gemma-4-26b-a4b-it", capabilities = ["streaming", "thinking"] }
+"gemma-4-26b-a4b-it-nvfp4" = { name = "Gemma 4 26B MoE NVFP4 (local)", provider = "local", context_window = 131072, stream_timeout = 600, capabilities = ["streaming", "thinking"] }
+"unsloth/Qwen3.6-35B-A3B-MLX-8bit"    = { name = "Qwen3.6 35B-A3B (MLX 8-bit)", provider = "mlx", context_window = 262144, runtime_context_window = 65536, stream_timeout = 900, logical_model = "qwen3.6-35b-a3b", equivalence_group = "qwen3.6-35b-a3b", capabilities = ["tools", "streaming", "thinking"] }
+
+# DashScope — pricing listed in Alibaba's Bailian dashboard, USD-
+# equivalent rates vary by region so we leave pricing off.
+"qwen3.6-plus" = { name = "Qwen3.6 Plus (DashScope)", provider = "dashscope", context_window = 1048576, stream_timeout = 600, capabilities = ["tools", "vision", "streaming"] }
+"qwen3.6-flash" = { name = "Qwen3.6 Flash (DashScope)", provider = "dashscope", context_window = 1048576, stream_timeout = 300, capabilities = ["tools", "streaming"] }
+"qwen-max" = { name = "Qwen Max (DashScope)", provider = "dashscope", context_window = 131072, stream_timeout = 300, capabilities = ["tools", "streaming"] }
+"qwen-plus" = { name = "Qwen Plus (DashScope)", provider = "dashscope", context_window = 131072, stream_timeout = 300, capabilities = ["tools", "streaming"] }
+
+# Fireworks — Qwen3.6 Plus + selected routes we'd A/B against
+# OpenRouter / Together. Pricing pulled from Fireworks model card
+# (public as of April 2026).
+"accounts/fireworks/models/qwen3p6-plus" = { name = "Qwen3.6 Plus (Fireworks)", provider = "fireworks", context_window = 1048576, pricing = { input_per_mtok = 0.50, output_per_mtok = 3.00, cache_read_per_mtok = 0.10 }, capabilities = ["tools", "vision", "streaming", "extended_thinking"] }
+"accounts/fireworks/models/deepseek-v3p2" = { name = "DeepSeek V3.2 (Fireworks)", provider = "fireworks", context_window = 131072, stream_timeout = 120, pricing = { input_per_mtok = 0.26, output_per_mtok = 0.38 }, capabilities = ["tools", "streaming"] }
+"accounts/fireworks/models/llama-4-scout-instruct-basic" = { name = "Llama 4 Scout (Fireworks)", provider = "fireworks", context_window = 524288, pricing = { input_per_mtok = 0.10, output_per_mtok = 0.30 }, capabilities = ["tools", "streaming"] }
+"accounts/fireworks/models/qwen3-coder-480b-a35b-instruct" = { name = "Qwen3 Coder 480B (Fireworks)", provider = "fireworks", context_window = 262144, pricing = { input_per_mtok = 0.45, output_per_mtok = 1.80 }, capabilities = ["tools", "streaming"] }
+
+# Together AI hosts Qwen3.6 Plus as `Qwen/Qwen3.6-Plus`, but not the
+# open-weight Qwen3.6-35B-A3B route. Keep the 35B-A3B aliases on
+# HuggingFace/local providers until Together publishes that exact model ID.
+
+# ─── Quality-check model defaults (per provider) ─────────────────────────────
+# Burin-specific overrides on top of Harn's qc_defaults. OpenAI intentionally
+# inherits Harn's role-aware default so family updates remain single-source.
+# (anthropic = claude-haiku-4-5,
+#  openrouter = google/gemini-2.5-flash, ollama = llama3.2,
+#  local = gemma-4-26b-a4b-it). The keys below extend the harn baseline
+# with hosts harn doesn't yet ship and override `together`, `local`,
+# `ollama` for burin's specific tuning.
+
+
+# ─── Baseline route deltas ───────────────────────────────────────────────────
+# `[patch.models.<id>]` merges these fields into the row Harn's bundled catalog
+# already ships, instead of replacing it. That direction matters: a whole-row
+# `[models.<id>]` copy silently drops every baseline field it forgets to
+# restate — `strengths`, `tier`, `open_weight`, a deprecation marker, even
+# `wire_model` — and freezes pricing and context windows against upstream
+# refreshes, because the stale local copy is what wins the merge. A patch
+# states only what Burin needs different and lets the rest track Harn.
+#
+# `harn provider catalog overlay-audit --overlay <this file> --check` fails on
+# any entry that could be a patch or deleted outright; `pnpm run lint:harn`
+# runs it.
+
+[patch.models]
+# Anthropic. Two deltas, on every Claude row:
+#
+#   `capabilities` — Burin's thinking vocabulary is finer than Harn's generic
+#   `thinking` tag. `adaptive_thinking` (Opus 4.7+) and `extended_thinking`
+#   (4.6 and earlier) are mutually exclusive and drive the thinking-mode
+#   plumbing and picker copy, so the distinction has to survive the merge.
+#
+#   `serving_tiers` — the off-by-default accelerated tier (speed="fast",
+#   premium-priced). Harn does not model per-tier pricing for these rows.
+#
+# Everything else — context windows, base pricing, deprecation markers,
+# supersession — comes from Harn and refreshes with it.
+# Supersession remains a Burin overlay until Harn's catalog carries it.
+claude-opus-4-8 = { deprecated = true, superseded_by = "claude-opus-5", deprecation_note = "Superseded by claude-opus-5 (same $5/$25 pricing).", capabilities = ["tools", "vision", "streaming", "prompt_caching", "adaptive_thinking"], serving_tiers = [{ cost_multiplier = 2.0, economics = "premium", id = "fast", label = "Fast mode", mode = "synchronous", otps_speedup = 2.5, status = "research_preview", pricing = { cache_read_per_mtok = 1.0, cache_write_per_mtok = 12.5, input_per_mtok = 10.0, output_per_mtok = 50.0 }, request = { beta_header = "fast-mode-2026-02-01", param = "speed", value = "fast" } }] }
+claude-opus-5 = { capabilities = ["tools", "vision", "streaming", "prompt_caching", "adaptive_thinking"], serving_tiers = [{ cost_multiplier = 2.0, economics = "premium", id = "fast", label = "Fast mode", mode = "synchronous", otps_speedup = 2.5, status = "research_preview", pricing = { cache_read_per_mtok = 1.0, cache_write_per_mtok = 12.5, input_per_mtok = 10.0, output_per_mtok = 50.0 }, request = { beta_header = "fast-mode-2026-02-01", param = "speed", value = "fast" } }] }
+
+# Fable 5 has no fast-mode tier, and its adaptive thinking is always on — an
+# explicit `disabled` is an API 400.
+claude-fable-5 = { capabilities = ["tools", "vision", "streaming", "prompt_caching", "adaptive_thinking"] }
+# Fable 5.1 arrived in Harn's baseline at v0.10.127, so everything except the
+# thinking vocabulary now tracks upstream — including the cache-read rate, which
+# Anthropic bills at its own rate for this row rather than the uniform ratio the
+# other Claude rows follow.
+claude-fable-5-1 = { capabilities = ["tools", "vision", "streaming", "prompt_caching", "adaptive_thinking"] }
+claude-sonnet-5 = { capabilities = ["tools", "vision", "streaming", "prompt_caching", "adaptive_thinking"] }
+claude-opus-4-7 = { capabilities = ["tools", "vision", "streaming", "prompt_caching", "adaptive_thinking"], serving_tiers = [{ cost_multiplier = 6.0, economics = "premium", id = "fast", label = "Fast mode", mode = "synchronous", otps_speedup = 2.5, status = "research_preview", pricing = { cache_read_per_mtok = 3.0, cache_write_per_mtok = 37.5, input_per_mtok = 30.0, output_per_mtok = 150.0 }, request = { beta_header = "fast-mode-2026-02-01", param = "speed", value = "fast" } }] }
+# Sonnet 4.6 reaches 1M in beta; Burin surfaces the generally available
+# 200k window so the picker never promises a context the default key cannot use.
+claude-sonnet-4-6 = { capabilities = ["tools", "vision", "streaming", "prompt_caching"], context_window = 200000 }
+claude-opus-4-6 = { capabilities = ["tools", "vision", "streaming", "prompt_caching", "extended_thinking"], serving_tiers = [{ cost_multiplier = 6.0, economics = "premium", id = "fast", label = "Fast mode", mode = "synchronous", otps_speedup = 2.5, status = "deprecated", pricing = { cache_read_per_mtok = 3.0, cache_write_per_mtok = 37.5, input_per_mtok = 30.0, output_per_mtok = 150.0 }, request = { beta_header = "fast-mode-2026-02-01", param = "speed", value = "fast" } }] }
+"google/gemma-4-31B-it" = { equivalence_group = "gemma-4-31b-it", logical_model = "gemma-4-31b-it", name = "Gemma 4 31B", provider = "huggingface" }
+
+# OpenAI legacy retirement (bc#3542). Harn's baseline carries `deprecated` for
+# `claude-sonnet-4-20250514` (Anthropic sunset 2026-06-15). From v0.10.144 it
+# ships `gpt-4o` `active` again, because the API model outlived the retired
+# `chatgpt-4o-latest` alias, and it ships `gpt-4o-mini` `active` with only a
+# `superseded_by` hint. Burin retired both on its own schedule, so both are
+# marked here and the three stay retired together whatever the baseline says.
+#
+# The rows themselves stay in the catalog on purpose: model identity is part of
+# the eval pairing key, so historical ledger entries and replays must keep
+# resolving these ids. Retirement is enforced only against *new* selection, in
+# `model_catalog::resolve_from_catalog` and Swift's `ModelRegistry`, both of
+# which read `deprecation.status` — neither hard-codes an id list.
+gpt-4o = { deprecated = true, superseded_by = "gpt-5.4-mini", deprecation_note = "Retired by Burin 2026-08-01. Use gpt-5.4-mini for cheap routing or gpt-5.5 for frontier." }
+gpt-4o-mini = { deprecated = true, superseded_by = "gpt-5.4-mini", deprecation_note = "Retired by Burin 2026-08-01 alongside gpt-4o. Use gpt-5.4-mini for cheap routing." }
+
+# Together AI
+"Qwen/Qwen3.6-Plus" = { capabilities = ["vision", "streaming", "thinking"] }
+"Qwen/Qwen3.5-397B-A17B" = { capabilities = ["tools", "streaming"], name = "Qwen3.5 397B A17B" }
+"Qwen/Qwen3.5-9B" = { context_window = 262144, provider = "together", pricing = { input_per_mtok = 0.17, output_per_mtok = 0.25 } }
+"moonshotai/Kimi-K2.6" = { capabilities = ["tools", "streaming", "thinking"], name = "Kimi K2.6" }
+"deepseek-ai/DeepSeek-V4-Pro-0813" = { name = "DeepSeek V4 Pro 0813" }
+
+# OpenRouter (pricing is OR pass-through for our credit calculations; some
+# are omitted because we've never exercised them for billed workloads).
+# anthropic/claude-sonnet-5: OpenRouter confirmed slug (openrouter.ai/anthropic/claude-sonnet-5,
+# 2026-06-30). OR reports $2/$10 per MTok, 1M context. Introductory Anthropic
+# pricing through 2026-08-31; standard $3/$15 from 2026-09-01. Adaptive
+# thinking. Primary eval escalation smart-model candidate (or-sonnet5 alias).
+"anthropic/claude-sonnet-5" = { capabilities = ["tools", "vision", "streaming", "adaptive_thinking"], name = "Claude Sonnet 5 (OR)" }
+"qwen/qwen3-coder" = { context_window = 131072, name = "Qwen3 Coder", pricing = { output_per_mtok = 1.0 } }
+"deepseek/deepseek-v4-flash" = { name = "DeepSeek V4 Flash" }
+# DeepSeek V3.2 is the cacheable cloud PROXY for eval runs (`cloud-twin` alias).
+# OpenRouter's live model list currently reports $0.2288/$0.3432 per MTok.
+"deepseek/deepseek-v3.2" = { capabilities = ["tools", "streaming", "prompt_caching"], stream_timeout = 120.0 }
+"google/gemini-2.5-flash" = { capabilities = ["tools", "streaming"], name = "Gemini 2.5 Flash" }
+"google/gemma-4-26b-a4b-it" = { capabilities = ["tools", "vision", "streaming"], equivalence_group = "gemma-4-26b-a4b-it", logical_model = "gemma-4-26b-a4b-it", name = "Gemma 4 26B MoE" }
+"google/gemma-4-31b-it" = { capabilities = ["tools", "vision", "streaming"], equivalence_group = "gemma-4-31b-it", logical_model = "gemma-4-31b-it", name = "Gemma 4 31B", pricing = { input_per_mtok = 0.13, output_per_mtok = 0.38 } }
+# Gemma 4 26B/31B via the Gemini API, keyed by the `models/` REST resource name
+# (collision-free with the bare local keys) — multimodal full weights.
+"models/gemma-4-31b-it" = { equivalence_group = "gemma-4-31b-it", logical_model = "gemma-4-31b-it" }
+"models/gemma-4-26b-a4b-it" = { equivalence_group = "gemma-4-26b-a4b-it", logical_model = "gemma-4-26b-a4b-it" }
+"devstral-small-2:24b" = { equivalence_group = "devstral-small-2", logical_model = "devstral-small-2", runtime_context_window = 81920 }
+"gemma4:26b" = { equivalence_group = "gemma-4-26b-a4b-it", logical_model = "gemma-4-26b-a4b-it", runtime_context_window = 81920 }
+# Gemma 4 12B Ollama quants are TEXT-ONLY at 128K (vision projector dropped in the
+# conversion, verified via `ollama show gemma4:12b-mlx`) — no "vision" capability.
+"gemma4:12b-mlx" = { equivalence_group = "gemma-4-12b-it", logical_model = "gemma-4-12b-it", runtime_context_window = 81920 }
+"gemma4:12b-nvfp4" = { equivalence_group = "gemma-4-12b-it", logical_model = "gemma-4-12b-it", runtime_context_window = 81920 }
+"gemma4:12b-mxfp8" = { equivalence_group = "gemma-4-12b-it", logical_model = "gemma-4-12b-it", runtime_context_window = 81920 }
+
+# Local vLLM (bare model ids matching `providers.local` aliases above).
+# These MUST be here so `selected_model_context_window` resolves for local
+# runs; otherwise the model window resolves to 0 and the pipeline falls back to
+# its model_window==0 default (a 24000-token compaction threshold in
+# lib/runtime/agent-loop.harn; the Swift .local default is 32768), both far below the
+# real 131072 served window — so compaction kicks in far earlier and eval
+# numbers stop being comparable across these rows. Every `--served-model-name`
+# in scripts/local-vllm-gemma4.sh MUST have a matching row here. Windows reflect
+# what our vLLM container actually serves.
+gemma-4-e4b-it = { capabilities = ["streaming", "thinking"] }
+gemma-4-e2b-it = { capabilities = ["streaming", "thinking"] }
+gemma-4-26b-a4b-it = { capabilities = ["streaming", "thinking"], equivalence_group = "gemma-4-26b-a4b-it", logical_model = "gemma-4-26b-a4b-it" }
+gemma-4-31b-it = { capabilities = ["streaming", "thinking"], equivalence_group = "gemma-4-31b-it", logical_model = "gemma-4-31b-it" }
+
+# llama.cpp — Unsloth Dynamic 2.0 GGUF served by `llama-server`. The model
+# advertises its trained context ceiling; `runtime_context_window` mirrors the
+# launcher's validated safe default `--ctx-size`. Burin's shared local
+# context-window setting can override it before starting or warming the server.
+"qwen3.6-35b-a3b-ud-q5-k-xl" = { equivalence_group = "qwen3.6-35b-a3b", logical_model = "qwen3.6-35b-a3b", tier = "frontier" }
+"qwen3.6-35b-a3b" = { equivalence_group = "qwen3.6-35b-a3b", logical_model = "qwen3.6-35b-a3b", tier = "frontier" }
+# GPT-OSS 120B (open-weight harmony/reasoning MoE, Apache-2.0). Same logical
+# model as cerebras/groq/openrouter gpt-oss-120b, routed through Fireworks for
+# its very high per-minute prompt-token ceiling (live x-ratelimit header reports
+# 7.2M prompt-tokens/min vs Cerebras' 250K TPM) — the eval re-baseline headroom
+# winner. Harn owns this route's tool contract (native stays closed); the
+# text-channel grammar is pinned to `json` by
+# `harn.toml [[capabilities.provider.fireworks]]` on measured evidence. This
+# product row contributes only presentation metadata and pricing — `tool_support`
+# is NOT a providers.toml overlay field (Harn ignores it here with a warning), so
+# format policy has to live in the capabilities overlay.
+"accounts/fireworks/models/gpt-oss-120b" = { capabilities = ["tools", "streaming", "thinking", "extended_thinking", "structured_output"], pricing = { cache_read_per_mtok = 0.015 }, tier = "mid" }
+
+# Moonshot AI / DeepInfra / SambaNova model rows now come from harn's
+# bundled baseline (pinned v0.8.166) — the former overlay duplicates were
+# trimmed. The baseline also carries the deprecation flags for
+# sambanova/DeepSeek-V4-Pro and sambanova/Llama-4-Maverick that the
+# overlay copies used to mask, and the `sn-` aliases follow the successors
+# those flags name rather than the retired rows. Only the gpt-oss rows below
+# stay: their probe-verified pricing deliberately differs from the baseline
+# rate.
+# GPT-OSS 120B on DeepInfra and SambaNova — open-weight harmony MoE, same logical
+# model as cerebras/groq/openrouter/fireworks. Both live-probed clean 8/8
+# (well-formed tool_calls, reasoning in a separate channel, no billed empties,
+# 2026-06-13). The di-/sn- aliases' tool_format="native" flips native=true.
+# DeepInfra publishes no per-minute token ceiling (generous, but ~52 tok/s in the
+# probe). SambaNova is fast (~674 tok/s) but request-capped at 60 RPM / 12K
+# req/day per the x-ratelimit headers, so it suits low-concurrency cell shards,
+# not the bulk re-baseline. The catalog key is harn's provider/<wire-id> form, but
+# the leading provider segment is NOT auto-stripped on the wire, so each row sets an
+# explicit wire_model (the bare model name the provider's API expects) — mirroring
+# the groq gpt-oss-120b row. Without it harn sent the prefixed catalog id → HTTP 404.
+#
+# `tier = "mid"` on these three is a capability judgement, not billing. Harn
+# rates every gpt-oss-120b route `frontier`; Burin runs these as its CHEAP lane,
+# and the verification-escalation ladder reads tier to decide whether the
+# primary is already strong enough that escalating is pointless
+# (`smart-escalation.harn::primary_already_capable`, frontier+ → skip). Letting
+# them inherit `frontier` silently disarms the cheap→frontier ladder: the
+# primary is judged already capable, no target resolves, and the run just
+# continues on the cheap model
+# (`test_escalation_target_keyedness::test_keyed_provider_resolves_target_and_escalation_fires`).
+# Harn's baseline is not self-consistent here — the same weights are `frontier`
+# on baseten/cerebras/groq/nvidia/openrouter too, so escalating away from THOSE
+# routes is already suppressed. That predates this pin and belongs with the
+# catalog-driven-classifier work tracked in bc#5220; do not widen the pin here
+# without eval evidence.
+"deepinfra/openai/gpt-oss-120b" = { capabilities = ["tools", "streaming", "thinking", "extended_thinking", "structured_output"], pricing = { input_per_mtok = 0.039, output_per_mtok = 0.19 }, tier = "mid" }
+"sambanova/gpt-oss-120b" = { capabilities = ["tools", "streaming", "thinking", "extended_thinking", "structured_output"], tier = "mid" }
+
+# llama.cpp Q4_K_XL: Burin measured this build's resident set and safe context
+# on Apple Silicon, which is host-specific and not something Harn can catalog.
+#
+# `tier` pins. Two reasons survive, both genuine capability disagreements with
+# Harn — see the gpt-oss-120b rows above for the other one:
+#
+#   Burin rates the local Qwen3.6 GGUFs frontier-capable for local work where
+#   Harn's row says mid.
+#
+# A pin has to be on the row. `[[tier_rules]]` are consulted only by
+# `model_tier(id)` for ids with no catalog row of their own; anything reading a
+# catalog *entry* — the exporter, and the escalation ladder's tier checks — sees
+# the row's own `tier` or the "mid" default. So the `contains = "qwen3.6"` rule
+# below never reaches these rows. Verified twice: regenerating with the pins
+# removed drops all three to "mid", and adding a `contains = "gpt-oss-120b"`
+# rule did not change the escalation ladder's behaviour at all.
+#
+# The other reason is gone. Fifteen rows here used to pin `tier = "mid"` so they
+# would not inherit Harn's (accurate) frontier classification, because a paid
+# plan gated frontier routes. Burin has no plans now, so those rows track Harn
+# again. Do not reintroduce a `tier` pin for pricing reasons.
+
+[patch.models."qwen3.6-35b-a3b-ud-q4-k-xl"]
+runtime_context_window = 65536
+logical_model = "qwen3.6-35b-a3b"
+equivalence_group = "qwen3.6-35b-a3b"
+tier = "frontier"
+
+[patch.models."qwen3.6-35b-a3b-ud-q4-k-xl".local_memory]
+kv_cache_gib_per_1k_ctx = 0.1
+max_recommended_context = 65536
+last_verified = "2026-06-05"
+notes = "Empirical llama-server RSS was about 19.5 GiB at ctx=8192 with q8_0 KV on Apple Silicon. Treat as a conservative launch guard, not an exact allocator model."
+
+[qc_defaults]
+together = "Qwen/Qwen3-235B-A22B-Instruct-2507-tput"
+fireworks = "accounts/fireworks/models/deepseek-v3p2"   # cheap + fast
+dashscope = "qwen3.6-flash"                             # cheap Qwen tier
+ollama = "devstral-small-2:24b"                         # local default (Ollama auto-serves; qwen3.x hits Ollama's server-side tool-call parser → HTTP 500, so it runs via llamacpp instead)
+llamacpp = "qwen3.6-35b-a3b-ud-q4-k-xl"                 # local GGUF default
+local = "gemma-4-26b-a4b-it-fp8"                        # vLLM default
+mlx = "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"            # Apple Silicon default (coding MoE)
+
+# ─── Alias tool-calling probe overrides ──────────────────────────────────────
+# Intentional standing Burin override of Harn's native-capable family and its
+# one-tool alias probe: native capability does not prove Burin's full edit
+# contract. On 2026-10-13, the pinned Harn adapter lost required edit fields in
+# 12 of 24 long-context turns across edit/look/run, including streaming native.
+# All three aliases resolve to the same measured Q4 route, so share this result.
+# harn.toml owns effective routing for the exact provider/model pair, covering
+# aliases, the configured default, and direct IDs. The two model-field
+# divergences are declared in provider-catalog-overrides.json.
+# Receipt: docs/eval/receipts/qwen36-native-tools-2026-10-13.md; RCA: #6946.
+# Text's pass is retained historical evidence, not a new text measurement.
+# These sections stay last so they do not capture bare alias keys into a table.
+[alias_tool_calling."llamacpp-qwen3.6-q4"]
+native = "fail"
+text = "pass"
+streaming_native = "fail"
+fallback_mode = "text"
+failure_reason = "native_edit_fields_missing"
+last_probe_at = "2026-10-13"
+
+[alias_tool_calling."local-qwen3.6"]
+native = "fail"
+text = "pass"
+streaming_native = "fail"
+fallback_mode = "text"
+failure_reason = "native_edit_fields_missing"
+last_probe_at = "2026-10-13"
+
+[alias_tool_calling."local-qwen3.6-gguf"]
+native = "fail"
+text = "pass"
+streaming_native = "fail"
+fallback_mode = "text"
+failure_reason = "native_edit_fields_missing"
+last_probe_at = "2026-10-13"

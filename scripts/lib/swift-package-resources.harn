@@ -1,0 +1,117 @@
+import { swift_literal_string } from "./swift-resource-inputs"
+
+const TARGET_QUERY = """
+((call_expression
+  (prefix_expression (simple_identifier) @callee)
+  (call_suffix (value_arguments
+    (value_argument name: (value_argument_label) @label value: (_) @name)
+    (value_argument name: (value_argument_label) @resource_label
+      value: (array_literal) @resources)))) @target
+  (#eq? @callee "target")
+  (#eq? @label "name")
+  (#eq? @resource_label "resources"))
+((call_expression
+  (prefix_expression (simple_identifier) @target_callee)
+  (call_suffix (value_arguments
+    (value_argument name: (value_argument_label) @target_label value: (_) @declared_name))))
+  (#eq? @target_callee "target")
+  (#eq? @target_label "name"))
+(array_literal (_) @entry) @array
+(comment) @comment
+(multiline_comment) @comment
+"""
+
+const RESOURCE_QUERY = """
+(call_expression
+  (prefix_expression (simple_identifier) @callee)
+  (call_suffix (value_arguments (value_argument value: (_) @path) @argument))) @call
+"""
+
+type Capture = {text: string, range: {start_byte: int, end_byte: int}}
+
+type Match = {captures: dict<string, Capture>}
+
+type Search = {result: string, truncated: bool, had_errors: bool, matches: list<Match>}
+
+fn capture(row: Match, name: string) -> Capture {
+  const value = row.captures[name]
+  if value == nil {
+    throw "Swift syntax query omitted ${name}"
+  }
+  return value
+}
+
+fn search(ast: HarnessAst, source: string, query: string) -> list<Match> {
+  const result = schema_expect(
+    ast.search({source: source, language: "swift", query: query}),
+    schema_of(Search),
+  )
+  if result.result != "ok" || result.truncated || result.had_errors {
+    throw "cannot read Swift package resources from damaged, unsupported, or truncated syntax"
+  }
+  return result.matches
+}
+
+/** Read actual Swift calls so comments, strings, and other targets cannot add resources. */
+pub fn swift_package_resources(
+  harness: {ast: HarnessAst, fs: HarnessFs},
+  path: string,
+  target: string,
+) -> list<string> {
+  const matches = search(harness.ast, harness.fs.read_text(path), TARGET_QUERY)
+  const declarations = matches.filter(
+    { row ->
+      const name = row.captures["declared_name"]
+      return name != nil && swift_literal_string(name.text) == target
+    },
+  )
+    .to_list()
+  const targets = matches.filter(
+    { row ->
+      const name = row.captures["name"]
+      return name != nil && swift_literal_string(name.text) == target
+    },
+  )
+    .to_list()
+  const matched = targets[0]
+  if len(declarations) != 1 || len(targets) != 1 || matched == nil {
+    throw "expected one ${target} target with a literal resources array; found ${len(targets)}"
+  }
+  const array = matched.captures["resources"]
+  require array != nil, "Swift target query omitted its resources array"
+  const comments = matches.filter({ row -> keys(row.captures).contains("comment") }).map(
+    { row -> capture(row, "comment").range.start_byte },
+  )
+    .to_list()
+  let paths: list<string> = []
+  for row in matches {
+    const parent = row.captures["array"]
+    const entry = row.captures["entry"]
+    if parent == nil || entry == nil || parent.range != array.range
+      || comments.contains(entry.range.start_byte) {
+      continue
+    }
+    const calls = search(harness.ast, entry.text, RESOURCE_QUERY).filter(
+      { call ->
+        return capture(call, "call").text == entry.text
+          && ["copy", "process"].contains(capture(call, "callee").text)
+          && capture(call, "path").text == capture(call, "argument").text
+      },
+    )
+      .to_list()
+    const call = calls[0]
+    const value = if len(calls) == 1 && call != nil {
+      swift_literal_string(capture(call, "path").text)
+    } else {
+      nil
+    }
+    if value == nil || value == "" {
+      throw "unsupported ${target} resource: ${entry.text}"
+    }
+    paths = paths + [value]
+  }
+  if len(paths) == 0 {
+    throw "${target} declares no resources"
+  }
+  return paths
+}

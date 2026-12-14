@@ -1,0 +1,344 @@
+import { with_temp_dir } from "std/testing"
+import {
+  call_role_coverage,
+  call_role_coverage_violations,
+  census_violations,
+  oneshot_fixture_violations,
+} from "../check-call-role-coverage"
+import { eval_repo_root } from "../lib/repo-root"
+
+const PIPELINES = "Sources/BurinCore/Resources/pipelines"
+
+fn write_pipeline(fs: HarnessFs, root: string, rel: string, body: string) {
+  const path = path_join(root, PIPELINES, rel)
+  fs.mkdir(dirname(path) ?? "")
+  fs.write_text(path, body)
+}
+
+/**
+ * The real tree must be fully declared. This is the coverage number the lane
+ * reports: every direct provider call names its purpose, and the seam covers
+ * the rest. The verdict is the CI check's own (`call_role_coverage_violations`),
+ * so this test and the always-on check cannot disagree about a call site.
+ */
+pipeline test_repository_llm_call_sites_all_declare_a_role(harness: Harness) {
+  const coverage = call_role_coverage(harness.fs, eval_repo_root(harness.fs))
+  assert(
+    coverage.directCallCount > 0 && coverage.seamCallCount > 0,
+    "the scan must find call sites at all; got ${to_string(coverage.directCallCount)} direct and ${to_string(coverage.seamCallCount)} seam",
+  )
+  const violations = call_role_coverage_violations(coverage)
+  assert(
+    len(violations) == 0,
+    "call site(s) without a declared purpose: ${json_stringify(violations)}",
+  )
+}
+
+/**
+ * A seam call that leans on the seam's default role is a violation in the SAME
+ * verdict the check exits on. The check used to report these and pass; #7780's
+ * forensics synthesis call went through that gap while the test that would have
+ * caught it sat in a path-gated job (bc#7806).
+ */
+pipeline test_coverage_verdict_fails_a_seam_call_leaning_on_the_default(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_pipeline(
+        harness.fs,
+        root,
+        "lib/runtime/lean.harn",
+        "fn lean(prompt: string) {\n"
+          + "  return cached_structured_call(harness, prompt, {provider: \"mock\"})\n}\n",
+      )
+      const coverage = call_role_coverage(harness.fs, root)
+      assert(len(coverage.directUndeclared) == 0, "no direct call was written")
+      const violations = call_role_coverage_violations(coverage)
+      assert(
+        len(violations) == 1 && contains(to_string(violations[0]), "cached_structured_call("),
+        "a seam call without a role must be a verdict row; got ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+/** The verdict's positive control: a seam call that names its role is not a row. */
+pipeline test_coverage_verdict_accepts_a_declared_seam_call(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_pipeline(
+        harness.fs,
+        root,
+        "lib/runtime/named.harn",
+        "fn named(prompt: string) {\n"
+          + "  return cached_structured_call(harness, prompt, {call_role: \"burin.named\"})\n}\n",
+      )
+      const coverage = call_role_coverage(harness.fs, root)
+      assert(coverage.seamCallCount == 1, "the seam call must be counted")
+      const violations = call_role_coverage_violations(coverage)
+      assert(
+        len(violations) == 0,
+        "a declared seam call must not be a row; got ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+/**
+ * NON-VACUITY: a passing coverage check is only evidence if an undeclared call
+ * site would actually fail it. A structural gate that cannot fail reads exactly
+ * like a clean repository, which is the failure mode this whole lane is about.
+ */
+pipeline test_coverage_check_catches_an_undeclared_call_site(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_pipeline(
+        harness.fs,
+        root,
+        "lib/runtime/rogue.harn",
+        "fn rogue(prompt: string) {\n  return llm_call(prompt, nil, {provider: \"mock\"})\n}\n",
+      )
+      const coverage = call_role_coverage(harness.fs, root)
+      assert(
+        len(coverage.directUndeclared) == 1,
+        "an undeclared direct call must be reported got ${json_stringify(coverage.directUndeclared)}",
+      )
+    },
+  )
+}
+
+/** A declared call site in the same shape must NOT be reported — no over-fire. */
+pipeline test_coverage_check_accepts_a_declared_call_site(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_pipeline(
+        harness.fs,
+        root,
+        "lib/runtime/tidy.harn",
+        "fn tidy(prompt: string) {\n"
+          + "  const options: any = with_call_role({provider: \"mock\"}, WEB_SUMMARIZER_CALL_ROLE)\n"
+          + "  return llm_call(prompt, nil, options)\n}\n",
+      )
+      const coverage = call_role_coverage(harness.fs, root)
+      assert(
+        len(coverage.directUndeclared) == 0,
+        "a declared call must not be reported got ${json_stringify(coverage.directUndeclared)}",
+      )
+    },
+  )
+}
+
+/**
+ * Prose naming a call form is not a call site. The scanner strips comments, so
+ * a doc block that mentions `llm_call(` cannot manufacture a phantom finding
+ * that pressures someone into "declaring" a comment.
+ */
+pipeline test_coverage_check_ignores_call_forms_in_comments(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_pipeline(
+        harness.fs,
+        root,
+        "lib/runtime/documented.harn",
+        "/**\n * Wraps llm_call( for the caller.\n */\n// see llm_call( above\nfn documented() {\n  return nil\n}\n",
+      )
+      const coverage = call_role_coverage(harness.fs, root)
+      assert(
+        coverage.directCallCount == 0,
+        "commented call forms must not count as call sites got ${to_string(coverage.directCallCount)}",
+      )
+    },
+  )
+}
+
+/**
+ * NON-VACUITY for the `default_llm_caller()` shape. The first version of this
+ * check knew only the `llm_call(` family, so three real sites — the
+ * primary-error extractor and both reflection calls — sat undeclared while the
+ * gate reported full coverage. A gate blind to a call shape reports success
+ * over the shapes it happens to know, which is indistinguishable from a clean
+ * repository. This pins the shape so it cannot go blind again.
+ */
+pipeline test_coverage_check_sees_an_undeclared_default_llm_caller_site(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_pipeline(
+        harness.fs,
+        root,
+        "lib/agent/rogue-caller.harn",
+        "fn rogue(prompt: string) {\n"
+          + "  const opts = apply_selected_model({temperature: 0.0})\n"
+          + "  const caller = default_llm_caller()\n"
+          + "  return caller({prompt: prompt, system: nil, opts: opts})\n}\n",
+      )
+      const coverage = call_role_coverage(harness.fs, root)
+      assert(
+        len(coverage.directUndeclared) == 1,
+        "an undeclared default_llm_caller site must be reported got ${json_stringify(coverage.directUndeclared)}",
+      )
+    },
+  )
+}
+
+/**
+ * `default_llm_caller()` handed to `agent_loop` as its `llm_caller` is NOT a
+ * call site: Harn's loop stamps `agent.main` on those calls. Reporting it would
+ * push someone to "declare" a main agent turn as an auxiliary role, which is
+ * the exact miscount bc#5565 fixed, in reverse.
+ */
+pipeline test_coverage_check_ignores_llm_caller_passed_to_agent_loop(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_pipeline(
+        harness.fs,
+        root,
+        "lib/runtime/loop-host.harn",
+        "fn drive(message: string) {\n"
+          + "  return agent_loop(message, nil, {llm_caller: default_llm_caller()})\n}\n",
+      )
+      const coverage = call_role_coverage(harness.fs, root)
+      assert(
+        coverage.directCallCount == 0,
+        "an agent_loop llm_caller option is not a declaring call site got ${to_string(coverage.directCallCount)}",
+      )
+    },
+  )
+}
+
+/**
+ * THE WHITELIST MUST BE AUDITABLE FROM OUTSIDE ITSELF.
+ *
+ * `llm_completion(` reached a provider for the entire life of this check
+ * without appearing in it, and the check reported 0 undeclared the whole time —
+ * "passes over the shapes it happens to know" is indistinguishable from a clean
+ * repository. Asking the gate whether it is complete has no answer from the
+ * inside; the only audit is a census derived independently from the sources.
+ *
+ * So an LLM-shaped call form that is neither a known provider call nor an
+ * explicitly classified non-provider form must FAIL, loudly, rather than be
+ * silently skipped.
+ */
+pipeline test_census_flags_an_unclassified_llm_call_form(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_pipeline(
+        harness.fs,
+        root,
+        "lib/runtime/future-builtin.harn",
+        "fn speculate(prompt: string) {\n  return llm_streaming_call(prompt, {provider: \"mock\"})\n}\n",
+      )
+      const violations = census_violations(harness.fs, root)
+      assert(
+        contains(violations, "llm_streaming_call("),
+        "an unclassified LLM-shaped form must be reported got ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+/** A Burin-local helper whose name contains `llm` is not a provider entry point. */
+pipeline test_census_ignores_locally_defined_llm_helpers(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_pipeline(
+        harness.fs,
+        root,
+        "lib/runtime/local-helper.harn",
+        "fn llm_difficulty_hint(task: string) -> string {\n  return task\n}\n"
+          + "fn use_it(task: string) -> string {\n  return llm_difficulty_hint(task)\n}\n",
+      )
+      const violations = census_violations(harness.fs, root)
+      assert(
+        len(violations) == 0,
+        "a locally defined helper is not an unclassified provider form got ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+/** The real tree must be fully classified — no LLM-shaped form left unlisted. */
+pipeline test_repository_has_no_unclassified_llm_call_forms(harness: Harness) {
+  const violations = census_violations(harness.fs, eval_repo_root(harness.fs))
+  assert(
+    len(violations) == 0,
+    "unclassified LLM-shaped call form(s): ${json_stringify(violations)}",
+  )
+}
+
+pipeline test_repository_one_shots_prepare_the_shared_fixture(harness: Harness) {
+  const violations = oneshot_fixture_violations(harness.fs, eval_repo_root(harness.fs))
+  assert(
+    len(violations) == 0,
+    "one-shot pipeline(s) missing fixture preparation: ${json_stringify(violations)}",
+  )
+}
+
+pipeline test_one_shot_fixture_check_catches_an_unprepared_entry(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_pipeline(
+        harness.fs,
+        root,
+        "oneshot/rogue.harn",
+        "pipeline rogue(harness: Harness) {\n  const reply = harness.llm.call(\"hi\")\n}\n",
+      )
+      const violations = oneshot_fixture_violations(harness.fs, root)
+      assert(
+        len(violations) == 1
+          && to_string(violations[0] ?? "").ends_with("oneshot/rogue.harn"),
+        "an unprepared one-shot entry must be reported: ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+pipeline test_one_shot_fixture_check_ignores_preparation_words_in_comments(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_pipeline(
+        harness.fs,
+        root,
+        "oneshot/comment-only.harn",
+        "// prepare_one_shot(harness)\n"
+          + "pipeline comment_only(harness: Harness) {\n"
+          + "  const reply = harness.llm.call(\"hi\")\n}\n",
+      )
+      const violations = oneshot_fixture_violations(harness.fs, root)
+      assert(
+        len(violations) == 1,
+        "comment prose must not satisfy the preparation contract: ${json_stringify(violations)}",
+      )
+    },
+  )
+}
+
+pipeline test_one_shot_fixture_check_accepts_the_shared_preparation(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_pipeline(
+        harness.fs,
+        root,
+        "oneshot/prepared.harn",
+        "pipeline prepared(harness: Harness) {\n"
+          + "  const _ = prepare_one_shot(harness)\n"
+          + "  const reply = harness.llm.call(\"hi\")\n}\n",
+      )
+      const violations = oneshot_fixture_violations(harness.fs, root)
+      assert(
+        len(violations) == 0,
+        "the shared preparation should satisfy the one-shot contract: ${json_stringify(violations)}",
+      )
+    },
+  )
+}

@@ -1,0 +1,137 @@
+{
+  "version": 1,
+  "id": "trace_release_0",
+  "source": "/work/harn-0/runs/release-0.json",
+  "source_hash": "sha256:50af4b09d88cc8e952514cec6bc70690094373bf4c92aef2459bd824c03ba174",
+  "workflow_id": null,
+  "started_at": null,
+  "finished_at": null,
+  "flow": null,
+  "actions": [
+    {
+      "id": "trace_release_0-checkout",
+      "kind": "tool_call",
+      "name": "git.checkout_branch",
+      "timestamp": null,
+      "inputs": null,
+      "output": null,
+      "observed_output": null,
+      "parameters": {
+        "branch_name": "release-0.7.0",
+        "repo_path": "/work/harn-0"
+      },
+      "side_effects_known": false,
+      "side_effects": [
+        {
+          "kind": "git_ref",
+          "target": "release-branch",
+          "capability": "git.write",
+          "mutation": null,
+          "metadata": {}
+        }
+      ],
+      "capabilities": [
+        "git.write"
+      ],
+      "required_secrets": [],
+      "approval": null,
+      "cost": {
+        "model": null,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_cost_usd": 0.0,
+        "wall_ms": 0
+      },
+      "duration_ms": null,
+      "deterministic": true,
+      "fuzzy": null,
+      "metadata": {}
+    },
+    {
+      "id": "trace_release_0-manifest",
+      "kind": "file_mutation",
+      "name": "update_manifest_version",
+      "timestamp": null,
+      "inputs": {
+        "path": "harn.toml",
+        "version": "0.7.0"
+      },
+      "output": null,
+      "observed_output": null,
+      "parameters": {
+        "path": "harn.toml",
+        "version": "0.7.0"
+      },
+      "side_effects_known": false,
+      "side_effects": [
+        {
+          "kind": "file_write",
+          "target": "harn.toml",
+          "capability": "fs.write",
+          "mutation": null,
+          "metadata": {}
+        }
+      ],
+      "capabilities": [
+        "fs.write"
+      ],
+      "required_secrets": [
+        "CRATES_IO_TOKEN"
+      ],
+      "approval": null,
+      "cost": {
+        "model": null,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_cost_usd": 0.0,
+        "wall_ms": 0
+      },
+      "duration_ms": null,
+      "deterministic": true,
+      "fuzzy": null,
+      "metadata": {}
+    },
+    {
+      "id": "trace_release_0-release",
+      "kind": "tool_call",
+      "name": "prepare_release_notes",
+      "timestamp": null,
+      "inputs": null,
+      "output": null,
+      "observed_output": null,
+      "parameters": {
+        "release_target": "crates.io",
+        "version": "0.7.0"
+      },
+      "side_effects_known": false,
+      "side_effects": [],
+      "capabilities": [],
+      "required_secrets": [],
+      "approval": null,
+      "cost": {
+        "model": null,
+        "model_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_cost_usd": 0.0,
+        "wall_ms": 0
+      },
+      "duration_ms": null,
+      "deterministic": true,
+      "fuzzy": null,
+      "metadata": {}
+    }
+  ],
+  "replay_run": null,
+  "replay_allowlist": [],
+  "usage": {
+    "model_calls": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "total_cost_usd": 0.0,
+    "wall_ms": 0
+  },
+  "metadata": {}
+}

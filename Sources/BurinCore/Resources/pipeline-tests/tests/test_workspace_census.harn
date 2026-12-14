@@ -1,0 +1,106 @@
+import {
+  CensusListing,
+  WorkspaceCensus,
+  census_changed_paths,
+  census_filter_off_options,
+  census_mutation,
+  census_status_paths,
+} from "../../pipelines/lib/host/workspace-census"
+
+pipeline test_a_census_lists_each_dirty_path_and_whether_it_exists(harness: Harness) {
+  const status =
+    " M src/app.py\n?? tests/new_test.py\n D docs/old.md\nR  lib/a.py -> lib/b.py\n!! generated/schema.py\n!! target/\n"
+  assert_eq(
+    census_status_paths(status),
+    {
+      paths: {
+        "src/app.py": true,
+        "tests/new_test.py": true,
+        "docs/old.md": false,
+        "lib/a.py": false,
+        "lib/b.py": true,
+      },
+      ignored: ["generated/schema.py", "target/"],
+    },
+  )
+  const listing: CensusListing? = census_status_paths(status)
+  assert_eq((listing?.paths ?? {})["lib/a.py"], false)
+  assert_eq(census_status_paths("?? \"odd\\tname.py\"\n"), nil)
+  assert_eq(census_status_paths("!! \"odd\\tname.py\"\n"), nil)
+}
+
+pipeline test_a_command_changed_what_its_two_censuses_disagree_on(harness: Harness) {
+  const before: WorkspaceCensus = {
+    root: "/repo",
+    files: {"src/app.py": "h1", "CHANGELOG.md": "h2", "tests/frozen.py": "h3"},
+    ignored: ["target/"],
+    filters_off: [],
+    edit_mark: 0,
+  }
+  // The command rewrote an already-dirty file, restored another to its
+  // committed content, created one, and left one alone.
+  const after: WorkspaceCensus = {
+    root: "/repo",
+    files: {"src/app.py": "h9", "CHANGELOG.md": "h2", "out/gen.py": "h4"},
+    ignored: ["generated/schema.py", "target/"],
+    filters_off: [],
+    edit_mark: 0,
+  }
+  assert_eq(census_changed_paths(before, after), ["out/gen.py", "src/app.py", "tests/frozen.py"])
+  assert_eq(
+    census_mutation(before, before),
+    {mutation_status: "not_applied", changed_paths: [], unobserved: ["target/"]},
+  )
+  // A generator that wrote only an ignored file changed nothing the census
+  // hashes, and says so without claiming that file was left alone.
+  assert_eq(
+    census_mutation(before, before + {ignored: ["generated/schema.py", "target/"]}),
+    {
+      mutation_status: "not_applied",
+      changed_paths: [],
+      unobserved: ["generated/schema.py", "target/"],
+    },
+  )
+  assert_eq(census_mutation(before, nil), nil)
+  assert_eq(census_mutation(before, after + {root: "/elsewhere"}), nil)
+  // A file Burin's edit tool wrote while the command ran is the edit tool's.
+  assert_eq(
+    census_mutation(before, after, ["src/app.py"])?.changed_paths,
+    ["out/gen.py", "tests/frozen.py"],
+  )
+}
+
+pipeline test_a_census_lists_its_first_changes_and_counts_the_rest(harness: Harness) {
+  let files: dict<string, string> = {}
+  for index in range(0, 130) {
+    files["gen/file_${index}.py"] = "h${index}"
+  }
+  const before = {root: "/repo", files: {}, ignored: [], filters_off: [], edit_mark: 0}
+  const mutation = census_mutation(before, before + {files: files})
+  assert_eq(len(mutation?.changed_paths ?? []), 100)
+  assert_eq(mutation?.more, 30)
+  assert_eq(census_mutation(before, before)?.more, nil)
+}
+
+pipeline test_a_census_switches_off_every_filter_the_repository_configures(harness: Harness) {
+  const config =
+    "filter.lfs.clean git-lfs clean -- %f\nfilter.lfs.process git-lfs filter-process\nfilter.my.crypt.clean sh run.sh\n"
+  assert_eq(
+    census_filter_off_options(config),
+    [
+      "-c",
+      "filter.lfs.clean=",
+      "-c",
+      "filter.lfs.process=",
+      "-c",
+      "filter.lfs.required=false",
+      "-c",
+      "filter.my.crypt.clean=",
+      "-c",
+      "filter.my.crypt.process=",
+      "-c",
+      "filter.my.crypt.required=false",
+    ],
+  )
+  assert_eq(census_filter_off_options(""), [])
+}

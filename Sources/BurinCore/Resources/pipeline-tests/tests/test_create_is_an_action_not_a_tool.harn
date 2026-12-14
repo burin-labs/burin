@@ -1,0 +1,40 @@
+// `create` is an `edit` action. Two stage overrides called it a tool.
+//
+// Both overrides told the model "if this stage exposes `scaffold` or `create`
+// ... use those tools". `scaffold` is registered; `create` is not, and never
+// has been — it is one of `edit`'s actions. A model reading that literally
+// emits a `create(...)` call that cannot dispatch.
+//
+// Neither asset was covered by the tool-name checker: both opened with a
+// whole-file `tool-name-lint: ignore`, which also silenced "is this a real
+// tool?". The checker now forbids whole-file ignore and keeps unknown-tool
+// / edit-action-as-tool checks on. These assertions remain the behavioral
+// pin for the override that still ships.
+import { agent_tool_names } from "../../pipelines/lib/tools/surface"
+
+const OVERRIDES: list<string> = [
+  "../../pipelines/lib/runtime/workflow-owned-action-override.harn.prompt",
+]
+
+pipeline test_create_is_not_a_registered_tool(harness: Harness) {
+  const names = agent_tool_names(harness)
+  // Non-vacuity: an empty registry would satisfy the `!contains` on its own.
+  assert(len(names) > 0, "tool registry came back empty; the premise is untested")
+  assert(names.contains("scaffold"), "scaffold is expected to be a real tool in this comparison")
+  assert(!names.contains("create"), "create is registered as a tool; this test's premise is stale")
+}
+
+pipeline test_no_override_presents_create_as_a_tool(harness: Harness) {
+  for asset in OVERRIDES {
+    const text = harness.fs.render_prompt(asset, {})
+    assert(text != "", "${asset} rendered empty")
+    assert(
+      !text.contains("`scaffold` or `create`") && !text.contains("scaffold or create"),
+      "${asset} still offers create alongside a real tool",
+    )
+    assert(
+      text.contains("action: \"create\""),
+      "${asset} should name the create ACTION so a missing target can still be made",
+    )
+  }
+}

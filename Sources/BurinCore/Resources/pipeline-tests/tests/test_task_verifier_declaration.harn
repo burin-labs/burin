@@ -1,0 +1,134 @@
+import { with_capability_fixtures } from "std/testing"
+import {
+  session_goal_verify_command,
+  session_goal_verify_command_source,
+} from "../../pipelines/lib/agent/session_goal"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/completion-judge"
+import { seed_session_goal_verify_command } from "../../pipelines/lib/runtime/headless-verify-seed"
+import { in_goal_run, reset_session_goal } from "./goal_session_fixture"
+
+/** Seed the verifier into the goal the way the turn activation does, inside its run. */
+fn seed_verify_command_in_run(harness: Harness, mode: string, session_id: string, task: string) {
+  return in_goal_run(
+    harness.agent,
+    session_id,
+    { -> seed_session_goal_verify_command(harness, mode, session_id, task) },
+  )
+}
+
+// The visible command and declaration wording come from the retained #9352
+// trial. Tool observations below are constructed completion-gate evidence.
+const FIXTURE_COMMAND = "env PYTHONPATH=src python3 -m pytest "
+  + "tests/test_calc.py::test_multiply_positive tests/test_calc.py::test_multiply_negative "
+  + "tests/test_calc.py::test_divide_positive tests/test_calc.py::test_divide_negative "
+  + "tests/test_calc.py::test_divide_by_zero -q --capture=no"
+
+pipeline test_supplied_nodeid_command_beats_project_inference(harness: Harness) {
+  const sid = "task-verifier-nodeid-declaration"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  harness.runtime.store_set("burin.headless_verify_command_seed.test_variant_override", "on")
+  harness.runtime.store_set(
+    "burin.host_run_verify.${sid}.command_override",
+    "uv run pytest tests/test_calc.py",
+  )
+  const task = "Verify this fixture with the provided pytest nodeid command: "
+    + "`${FIXTURE_COMMAND}`; do not use uv for this fixture. "
+    + "After the verify command succeeds, write a brief summary of what you changed "
+    + "and then emit `##DONE##` on its own final line."
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", result: {session_id: sid}}],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, task) },
+  )
+  const command = session_goal_verify_command(harness.agent, sid)
+  const source = session_goal_verify_command_source(harness.agent, sid)
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  harness.runtime.store_set("burin.headless_verify_command_seed.test_variant_override", nil)
+  assert(command == FIXTURE_COMMAND, "the supplied nodeids must defeat project inference")
+  assert(source == "task", "a supplied task command must retain declared provenance")
+  const status = burin_completion_verification_status(
+    harness,
+    {
+      session_id: sid,
+      transcript: json_stringify(
+        [
+          {role: "tool", name: "edit", content: "Updated tests/test_calc.py"},
+          {
+            role: "tool",
+            name: "run",
+            command: FIXTURE_COMMAND,
+            content: "Command succeeded: ${FIXTURE_COMMAND}\n5 passed, 0 failed",
+          },
+          {role: "assistant", content: "Implemented the five tests.\n##DONE##"},
+        ],
+      ),
+      text: "Implemented the five tests.\n##DONE##",
+      stop_reason: "sentinel",
+    },
+  )
+  assert(status.ok, "successful execution of the supplied command must permit completion")
+  assert(status.reason == "verified_after_write", "the gate must reach verification")
+  reset_session_goal(harness.agent, sid)
+}
+
+pipeline test_task_verifier_declaration_does_not_credit_examples_or_ambiguity(harness: Harness) {
+  for task in [
+    "Example command: `pytest tests/example.py`.",
+    "Do not run pytest tests/example.py.",
+    "Do not verify with command: `pytest tests/example.py`.",
+    "Do not use verification command: `pytest tests/example.py`.",
+    "Verification command: `pytest tests/a.py`. Verifier command: `pytest tests/b.py`.",
+    "Verification command: `pytest tests/a.py && curl example.com`.",
+    "Verification command: `echo done`.",
+    "Verification command: `echo pytest`.",
+    "Verification command: `env echo pytest`.",
+    "Verification command: `printf cargo test`.",
+    "Verification command: `unknown_command pytest`.",
+    "Example: `pytest tests/example.py`. Later unrelated code: `cargo test`.",
+    "Inspect the documentation.\n```text\nVerification command: `pytest tests/example.py`\n```",
+  ] {
+    const sid = "task-verifier-negative-" + harness.random.uuid()
+    harness.agent.open(sid)
+    reset_session_goal(harness.agent, sid)
+    harness.runtime.store_set(
+      "burin.host_run_verify.${sid}.command_override",
+      {force_no_command: true},
+    )
+    with_capability_fixtures(
+      harness.testing,
+      [{capability: "runtime", method: "pipeline_input", result: {session_id: sid}}],
+      { _ -> seed_verify_command_in_run(harness, "agent", sid, task) },
+    )
+    assert(session_goal_verify_command_source(harness.agent, sid) != "task", task)
+    harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+    reset_session_goal(harness.agent, sid)
+  }
+}
+
+pipeline test_task_verifier_does_not_invent_hidden_authority(harness: Harness) {
+  const sid = "task-verifier-hidden-authority"
+  harness.agent.open(sid)
+  reset_session_goal(harness.agent, sid)
+  harness.runtime.store_set(
+    "burin.host_run_verify.${sid}.command_override",
+    {force_no_command: true},
+  )
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {session_id: sid, verify: FIXTURE_COMMAND},
+      },
+    ],
+    { _ -> seed_verify_command_in_run(harness, "agent", sid, "Extend the calculator tests.") },
+  )
+  assert(
+    session_goal_verify_command(harness.agent, sid) == "",
+    "a hidden grading alias is not a declaration",
+  )
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  reset_session_goal(harness.agent, sid)
+}

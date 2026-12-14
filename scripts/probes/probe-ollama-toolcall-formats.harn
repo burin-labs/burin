@@ -1,0 +1,64 @@
+import { parse_args } from "std/cli"
+import { write_stderr } from "std/io"
+import {
+  default_host,
+  default_model,
+  run_native_surface,
+  run_openai_surface,
+} from "../lib/ollama-toolcall-probes"
+
+const arg_spec = [
+  {kind: "option", name: "host", flags: ["--host"], default: default_host()},
+  {kind: "option", name: "model", flags: ["--model"], default: default_model()},
+  {kind: "option", name: "surface", flags: ["--surface"], default: "openai"},
+  {kind: "flag", name: "help", flags: ["--help", "-h"], default: false},
+]
+
+fn usage() -> string {
+  return "probe-ollama-toolcall-formats.harn - probe Ollama qwen tool-call parser behavior.\n"
+    + "\n"
+    + "Usage:\n"
+    + "  ./scripts/harnw run --no-sandbox scripts/probes/probe-ollama-toolcall-formats.harn -- [options]\n"
+    + "\n"
+    + "Options:\n"
+    + "  --host HOST        Ollama host:port (default: "
+    + default_host()
+    + ")\n"
+    + "  --model MODEL      Ollama model tag (default: "
+    + default_model()
+    + ")\n"
+    + "  --surface SURFACE  openai, native, or both (default: openai)\n"
+}
+
+fn main(_harness: Harness) {
+  const parsed = parse_args(argv, arg_spec)
+  if (parsed?.help ?? false) || (parsed?._help ?? false) {
+    _harness.stdio.print(usage())
+    return
+  }
+  if len(parsed?._errors ?? []) > 0 {
+    write_stderr(_harness.stdio, join(parsed._errors, "\n") + "\n")
+    _harness.runtime.exit(2)
+  }
+  const surface = lowercase(trim(to_string(parsed?.surface ?? "openai")))
+  if !["openai", "native", "both"].contains(surface) {
+    write_stderr(_harness.stdio, "--surface must be openai, native, or both\n")
+    _harness.runtime.exit(2)
+  }
+  const host = trim(to_string(parsed?.host ?? default_host()))
+  const model = trim(to_string(parsed?.model ?? default_model()))
+  const base_url = if starts_with(host, "http://") || starts_with(host, "https://") {
+    host
+  } else {
+    "http://" + host
+  }
+  if surface == "openai" || surface == "both" {
+    run_openai_surface(_harness, base_url, model)
+  }
+  if surface == "both" {
+    _harness.stdio.println("")
+  }
+  if surface == "native" || surface == "both" {
+    run_native_surface(_harness, base_url, model)
+  }
+}

@@ -1,0 +1,135 @@
+{
+  "schema": "burin.harn_outcome_vocabularies.v1",
+  "doc": "Registry for scripts/check-outcome-vocabulary.harn. Each vocabulary names ONE producer source and the consumer sites Burin is allowed to branch on it from. See the check's header for the ownership argument and for why the producer is never read from ~/.cargo/git/checkouts.",
+  "generatedBinding": "Sources/BurinCore/ACP/HarnProtocol.generated.swift",
+  "vocabularies": [
+    {
+      "name": "agent_terminal_class",
+      "ownerKind": "generated_swift_type",
+      "owner": "HarnAgentTerminalClass",
+      "fields": ["terminal_class", "terminalClass"],
+      "consumers": [
+        {
+          "path": "crates/burin-tui/session-core/src/stop_class.rs",
+          "symbol": "pub fn turn_stop_class_for",
+          "role": "rust_patterns",
+          "minLiterals": 0,
+          "note": "Matches the generated open enum HarnAgentTerminalClass exhaustively; no wire literal is read. Listed so a literal reappearing here (a hand-maintained mirror creeping back, the shape #7735 sub-ask 3 deleted) is judged against the vocabulary. The floor is zero on purpose: a typed match yields no literals and that is the desired reading."
+        }
+      ]
+    },
+    {
+      "name": "agent_terminal_kind",
+      "ownerKind": "generated_swift_type",
+      "owner": "HarnAgentTerminalKind",
+      "fields": ["terminal_kind", "terminalKind"],
+      "consumers": []
+    },
+    {
+      "name": "agent_terminal_owner",
+      "ownerKind": "generated_swift_type",
+      "owner": "HarnAgentTerminalOwner",
+      "fields": ["terminal_owner"],
+      "consumers": []
+    },
+    {
+      "name": "side_effect_level",
+      "ownerKind": "generated_swift_type",
+      "owner": "HarnSideEffectLevel",
+      "fields": ["side_effect_level", "sideEffectLevel"],
+      "consumers": [
+        {
+          "path": "Sources/BurinCore/Harn/HarnHostServer+Hooks.swift",
+          "symbol": "func defaultHookSideEffectLevel",
+          "role": "returns",
+          "minLiterals": 0,
+          "note": "Returns typed HarnSideEffectLevel.rawValue; any future handwritten return remains checked against the owning vocabulary."
+        }
+      ]
+    },
+    {
+      "name": "worker_status",
+      "ownerKind": "generated_swift_type",
+      "owner": "HarnWorkerStatus",
+      "fields": ["worker_status"],
+      "consumers": []
+    },
+    {
+      "name": "tool_permission_policy_outcome",
+      "ownerKind": "generated_swift_type",
+      "owner": "HarnToolPermissionPolicyOutcome",
+      "fields": ["policy_outcome"],
+      "consumers": []
+    },
+    {
+      "name": "composition_binding_disposition",
+      "ownerKind": "harn_type_union",
+      "owner": "CompositionBindingDisposition",
+      "ownerSource": "Sources/BurinCore/Resources/pipelines/lib/index/code_bundle.harn",
+      "fields": ["disposition"],
+      "consumers": [
+        {
+          "path": "Sources/BurinCore/Permissions/PermissionRequestContext.swift",
+          "symbol": "var compositionDispositionLabel",
+          "role": "cases",
+          "minLiterals": 3,
+          "note": "Renders the composition binding policy's disposition. The producer is code_bundle.harn's CodeBundleBindingPolicy, not HarnToolPermissionPolicyOutcome; the two vocabularies overlap on `allowed`/`denied` and diverge on everything else."
+        },
+        {
+          "path": "Sources/BurinApp/Views/Conversation/CommandLifecycleViews.swift",
+          "symbol": "func isDeniedChild",
+          "role": "cases",
+          "minLiterals": 1,
+          "note": "Second reader of the same field, in the child-operation row."
+        },
+        {
+          "path": "Sources/BurinApp/Views/Conversation/CommandLifecycleViews.swift",
+          "symbol": "func isApprovalGatedChild",
+          "role": "cases",
+          "minLiterals": 1,
+          "note": "Third reader of the same field."
+        }
+      ]
+    },
+    {
+      "name": "llm_error_kind",
+      "ownerKind": "generated_swift_type",
+      "owner": "HarnLlmErrorKind",
+      "fields": ["error_kind"],
+      "consumers": [
+        {
+          "path": "Sources/BurinCore/Harn/HarnPromptFailureNotice.swift",
+          "symbol": "static func message(for data: HarnACPPromptErrorData)",
+          "role": "cases",
+          "minLiterals": 0,
+          "vocabularies": ["llm_error_kind", "llm_error_reason"],
+          "note": "Switches on the prompt-error envelope's typed facts. Since bc#7886 the three Harn-owned fields are read through their generated types by HarnACPPromptErrorData+Vocabularies.swift, so no wire literal is spelled here. `code` is a provider passthrough and is deliberately NOT gated here; `kind` and `reason` are Harn vocabularies and are. Floor zero matches the Rust sibling in crates/burin-tui/protocol/src/prompt_error.rs: a typed branch yields no literals, and a literal reappearing here is judged against the vocabulary."
+        }
+      ]
+    },
+    {
+      "name": "llm_error_reason",
+      "ownerKind": "generated_swift_type",
+      "owner": "HarnLlmErrorReason",
+      "fields": ["error_reason"],
+      "consumers": [
+        {
+          "path": "crates/burin-tui/protocol/src/prompt_error.rs",
+          "symbol": "pub fn failure_kind",
+          "role": "rust_patterns",
+          "minLiterals": 0,
+          "vocabularies": ["llm_error_reason"],
+          "note": "Matches the generated open enum HarnLlmErrorReason exhaustively since #7735; the wire string is decoded once by serde at the boundary. `kind` is only ever transient or terminal and `code` is a provider passthrough, so neither is a discriminator here. Floor zero: a typed match yields no literals, and a literal reappearing is judged against the vocabulary."
+        }
+      ]
+    },
+    {
+      "name": "llm_error_category",
+      "ownerKind": "generated_swift_type",
+      "owner": "HarnLlmErrorCategory",
+      "fields": ["error_category"],
+      "consumers": []
+    }
+  ],
+  "baseline": []
+}

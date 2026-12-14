@@ -1,0 +1,221 @@
+import {
+  disclosure_trailer,
+  heading_boundary_keep_count,
+  truncate_at_section_boundary,
+} from "std/context/disclosure"
+/**
+ * Progressive-disclosure trailers: the pointer must be FOLLOWABLE.
+ *
+ * A truncation note that states an omission without a retrieval action leaves
+ * the model knowing something is missing and not how to get it. Three of the
+ * four context blocks shipped exactly that, and `lang_authoring` shipped no
+ * note at all. These tests pin the loop, not the wording.
+ *
+ * THE TRAP THIS FILE IS BUILT AROUND: a trailer naming a path is indistinguishable
+ * from a trailer naming a path that does not exist. `test_project_rules_trailer_path_is_readable`
+ * therefore parses the path back OUT of the rendered trailer and reads it through
+ * the harness fs, asserting the file's real content is the same text the block
+ * truncated. Asserting the trailer merely CONTAINS a filename would pass against
+ * a decorative pointer, which is the defect this whole change is about.
+ */
+import { with_scenario } from "std/testing"
+import {
+  disclosure_look_recovery,
+  disclosure_skill_recovery,
+} from "../../pipelines/lib/context/disclosure"
+import {
+  AgentInstructionBlock,
+  render_agent_instruction_blocks,
+  truncate_lines_to_token_budget,
+} from "../../pipelines/lib/host/agent-instructions"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+const MARKDOWN_DOC: string =
+  "# Title\n\nIntro paragraph that sets up the document.\n\n## Alpha\n\n- alpha one\n- alpha two\n- alpha three\n\n## Beta\n\n- beta one\n- beta two\n\n## Gamma\n\n- gamma one\n"
+
+// -------------------------------------------------------------------------------------------------
+// (1) THE FORMAT OWNER
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_disclosure_trailer_is_silent_when_nothing_omitted(harness: Harness) {
+  assert(
+    disclosure_trailer(10, 10, "files", "look AGENTS.md") == "",
+    "a block that fits must render no trailer at all",
+  )
+  assert(
+    disclosure_trailer(12, 10, "files", "look AGENTS.md") == "",
+    "shown >= total must render no trailer",
+  )
+}
+
+pipeline test_disclosure_trailer_names_both_the_cut_and_the_action(harness: Harness) {
+  const trailer = disclosure_trailer(12, 24, "sections", "look docs/AGENTS.md")
+  assert(
+    trailer == "<truncated: showing 12 of 24 sections; full text: look docs/AGENTS.md>",
+    "one owner, one format; got ${trailer}",
+  )
+}
+
+/**
+ * The load-bearing refusal. A recovery-less trailer is the defect restated in a
+ * new format, so the owner must not be able to render one.
+ */
+pipeline test_disclosure_trailer_refuses_a_decorative_pointer(harness: Harness) {
+  const threw = try {
+    disclosure_trailer(1, 2, "files", "   ")
+    false
+  } catch {
+    true
+  }
+  assert(threw, "a trailer with no recovery action must throw, not render a dead end")
+}
+
+// -------------------------------------------------------------------------------------------------
+// (2) SECTION-BOUNDARY TRUNCATION — no dangling markdown
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * The founder's "confusing boundary" constraint, asserted structurally: after a
+ * cut the rendered text must not end inside a bullet list, and must not end on
+ * a heading whose body was dropped.
+ */
+pipeline test_section_truncation_never_dangles_mid_list(harness: Harness) {
+  // A budget that lands the LINE cut inside `## Alpha`'s bullet list.
+  const cut = truncate_at_section_boundary(MARKDOWN_DOC, 20)
+  assert(cut.truncated, "the fixture must actually overflow this budget")
+  const rendered = cut.rendered
+  assert(rendered != "", "a truncation must still render the part that fit")
+  const lines = split(rendered, "\n")
+  const last = to_string(lines[len(lines) - 1] ?? "").trim()
+  assert(
+    !last.starts_with("-"),
+    "the cut severed a bullet list mid-item — the exact confusing boundary this truncator exists to prevent: ${rendered}",
+  )
+  assert(
+    !last.starts_with("#"),
+    "the cut left a heading with no body, which promises a section that is not there: ${rendered}",
+  )
+  assert(
+    cut.total == len(split(MARKDOWN_DOC, "\n")),
+    "total must count the WHOLE document, not the kept part",
+  )
+}
+
+pipeline test_section_truncation_is_a_noop_under_budget(harness: Harness) {
+  const cut = truncate_at_section_boundary(MARKDOWN_DOC, 100000)
+  assert(!cut.truncated, "a document under budget must not be marked truncated")
+  assert(cut.rendered == MARKDOWN_DOC, "an under-budget document must pass through unchanged")
+}
+
+/**
+ * The fallback arm. A document with no blank line and no heading has no
+ * boundary to back up to; emitting nothing would be worse than a line cut, so
+ * the helper degrades to the line cut rather than returning empty.
+ */
+pipeline test_section_truncation_falls_back_when_no_boundary_exists(harness: Harness) {
+  const solid = "- one\n- two\n- three\n- four\n- five\n- six\n- seven\n- eight"
+  const keep = heading_boundary_keep_count(split(solid, "\n"), 3)
+  assert(keep == 3, "with no blank line or heading the line cut stands; got ${keep}")
+  const cut = truncate_at_section_boundary(solid, 6)
+  assert(cut.rendered != "", "the fallback must still render content")
+}
+
+// -------------------------------------------------------------------------------------------------
+// (3) THE LOOP IS REAL — read the trailer's own path back off disk
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Parse the path OUT of the rendered trailer, read that file through the
+ * harness fs, and require its content to be the text the block truncated.
+ *
+ * This is the falsifier for "the pointer isn't decorative": a trailer naming a
+ * path that does not exist, or naming the wrong file, fails here while every
+ * substring-style assertion in the suite still passes.
+ */
+pipeline test_project_rules_trailer_path_is_readable(harness: Harness) {
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks({selected_tool_format: "native"}), llm: []},
+    { _ ->
+      const dir = harness.fs.temp_dir()
+      const rules_path = "${dir}/AGENTS.md"
+      let body = "# Project rules\n"
+      for index in range(200) {
+        body = body
+          + "\n## Section ${index}\n\n- rule ${index} line one\n- rule ${index} line two\n"
+      }
+      harness.fs.write_text(rules_path, body)
+      const blocks: list<AgentInstructionBlock> = [
+        AgentInstructionBlock {path: rules_path, content: body, depth: 0, user_scope: false},
+      ]
+      const rendered = render_agent_instruction_blocks(blocks, 120)
+      assert(
+        rendered.contains("<truncated:"),
+        "an oversized root AGENTS.md must be truncated with a trailer; got:\n${rendered}",
+      )
+      assert(
+        rendered.contains(rules_path),
+        "the trailer must name the REAL discovered path, not the generic filename list: ${rendered}",
+      )
+      // Follow the pointer the way the model would.
+      const marker = "look "
+      const at = rendered.last_index_of(marker)
+      assert(at != nil && at >= 0, "the trailer must carry a `look` action: ${rendered}")
+      let pointed = rendered[at + len(marker):]
+      const close = pointed.index_of(">")
+      if close != nil && close >= 0 {
+        pointed = pointed[0:close]
+      }
+      pointed = pointed.trim()
+      assert(
+        harness.fs.exists(pointed),
+        "the trailer points at `${pointed}`, which does not exist — a decorative pointer",
+      )
+      const recovered = harness.fs.read_text(pointed)
+      assert(
+        to_string(recovered ?? "").trim() == body.trim(),
+        "following the trailer must recover the FULL untruncated rules, not a copy or a fragment",
+      )
+      assert(
+        len(to_string(recovered ?? "")) > len(rendered),
+        "the recovered file must be larger than the truncated block, or nothing was actually disclosed",
+      )
+      return nil
+    },
+  )
+}
+
+/**
+ * The within-file truncator's trailer carries whatever recovery the caller
+ * supplies, so a caller that passes a real path gets a followable pointer.
+ */
+pipeline test_within_file_truncation_carries_the_supplied_recovery(harness: Harness) {
+  const out = truncate_lines_to_token_budget(
+    MARKDOWN_DOC,
+    12,
+    disclosure_look_recovery(["docs/AGENTS.md"]),
+  )
+  assert(out.contains("<truncated:"), "an over-budget block must carry a trailer: ${out}")
+  assert(
+    out.contains("full text: look docs/AGENTS.md"),
+    "the trailer must carry the caller's real recovery action: ${out}",
+  )
+}
+
+/**
+ * Bundled SKILL.md bodies live inside BurinCore Resources, NOT in the
+ * workspace, so a `look` path would be unfollowable from a lane. Their recovery
+ * is the `load_skill` tool call instead.
+ */
+pipeline test_skill_recovery_uses_load_skill_not_a_path(harness: Harness) {
+  const recovery = disclosure_skill_recovery(["zig-scripting"])
+  assert(
+    recovery == "load_skill({ name: \"zig-scripting\" })",
+    "a bundled card is reachable only through load_skill; got ${recovery}",
+  )
+  assert(
+    !recovery.contains("look "),
+    "a SKILL.md body is not at a workspace path, so the trailer must not send the model to `look`",
+  )
+  assert(disclosure_look_recovery([]) == "", "no paths means no look action to advertise")
+}

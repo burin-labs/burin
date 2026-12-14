@@ -1,0 +1,137 @@
+// scripts/check-user-facing-prose.harn
+//
+// A user-facing closing message must not explain the run in the harness's own
+// words.
+//
+// Founder behavioral note 1: the agent never says it cannot act because its
+// system prompt forbids it, and never tells the reader that a judge will grade
+// its work next. Measured on the 2026-09-01 dogfood, over the DISPLAY
+// projection a person actually sees, that class was 27.6% of user-facing words
+// and the largest defect present. Nothing in the prompt assets forbids it,
+// because the words are handed to the model as authoritative facts and it
+// relays them.
+//
+// This gate does not cure that. It catches it, and it names the owner of every
+// word it catches so a fix has somewhere to go. The cure is at the injection
+// seam and is proposed separately.
+//
+// The corpus here is fixtures (plain .txt: these are message bodies, not
+// documents), and the corpus is TWO-SIDED on purpose:
+//   - every file under `clean/` must produce zero violations, which is what the
+//     gate protects;
+//   - every file under `violating/` must produce at least one, which is what
+//     stops the gate from passing vacuously. A checker whose vocabulary silently
+//     emptied would pass a one-sided corpus and read exactly like a clean repo.
+// The clean side carries a false-positive control that uses `edit`, `run`,
+// `look`, `search`, and `delete` as ordinary English verbs, because a gate that
+// flags those is a gate someone turns off.
+//
+// The same checker runs over persisted display spans from live runs; see
+// `display_span_texts` in the library. This script owns only the fixture side.
+import { find_files } from "std/fs"
+import { control_plane_violations, control_plane_vocabulary } from "./lib/user-facing-prose"
+
+const FIXTURE_REL = "scripts/fixtures/user-facing-prose"
+
+const CLEAN_REL = "clean"
+
+const VIOLATING_REL = "violating"
+
+/** One corpus side, read from disk. */
+fn corpus_files(fs: HarnessFs, root: string, side: string) -> list<string> {
+  const dir = path_join(root, FIXTURE_REL, side)
+  const found = try {
+    find_files(fs, dir, "**/*.txt")
+  }
+  if is_err(found) {
+    throw "prose corpus side missing or unreadable: ${dir}"
+  }
+  const files = unwrap(found) ?? []
+  if len(files) == 0 {
+    throw "prose corpus side ${side} is empty: ${dir}; the gate cannot run"
+  }
+  return files.sorted()
+}
+
+fn short_path(root: string, path: string) -> string {
+  return replace(substring(path, len(root), len(path)), "\\", "/")
+}
+
+/**
+ * Findings across both corpus sides.
+ *
+ * A clean file with a violation and a violating file WITHOUT one are both
+ * failures, and they fail with different sentences so the reader knows whether
+ * the product regressed or the instrument did.
+ */
+pub fn user_facing_prose_violations(fs: HarnessFs, root: string) -> list<string> {
+  const vocabulary = control_plane_vocabulary(fs, root)
+  let out: list<string> = []
+  for path in corpus_files(fs, root, CLEAN_REL) {
+    const body = try {
+      fs.read_text(path)
+    }
+    if is_err(body) {
+      out = out + ["could not read ${short_path(root, path)}"]
+      continue
+    }
+    for hit in control_plane_violations(unwrap(body), vocabulary) {
+      out = out
+        + [
+          "${short_path(root, path)} names `${hit.term}` to the user "
+            + "(${hit.evidence}; owner: ${hit.source})",
+        ]
+    }
+  }
+  for path in corpus_files(fs, root, VIOLATING_REL) {
+    const body = try {
+      fs.read_text(path)
+    }
+    if is_err(body) {
+      out = out + ["could not read ${short_path(root, path)}"]
+      continue
+    }
+    if len(control_plane_violations(unwrap(body), vocabulary)) == 0 {
+      out = out
+        + [
+          "INSTRUMENT: ${short_path(root, path)} is a positive control and the checker "
+            + "found nothing in it; the vocabulary no longer covers what it was built to catch",
+        ]
+    }
+  }
+  return out
+}
+
+fn main(harness: Harness) {
+  const root = harness.fs.cwd()
+  const violations = user_facing_prose_violations(harness.fs, root)
+  if len(violations) > 0 {
+    harness.stdio.eprintln("User-facing prose names the control plane:")
+    for violation in violations {
+      harness.stdio.eprintln("  - ${violation}")
+    }
+    harness.stdio.eprintln("")
+    harness.stdio.eprintln(
+      "A closing message reports what happened to the workspace. It does not name the",
+    )
+    harness.stdio.eprintln(
+      "judge, the contract, a directive, a stop reason, or an internal tool. Vocabulary",
+    )
+    harness.stdio.eprintln("owners: lib/tools/annotations.harn, lib/runtime/stop-reasons.harn, and")
+    harness.stdio.eprintln("${FIXTURE_REL}/../../../spec/user-facing-prose-vocabulary.json.")
+    harness.runtime.exit(1)
+  }
+  const vocabulary = control_plane_vocabulary(harness.fs, root)
+  const clean = corpus_files(harness.fs, root, CLEAN_REL)
+  const violating = corpus_files(harness.fs, root, VIOLATING_REL)
+  harness.stdio.println(
+    "user-facing prose: ${to_string(len(vocabulary))} control-plane term(s) across 3 owners, "
+      + "${to_string(len(clean))} clean fixture(s) pass, "
+      + "${to_string(len(violating))} positive control(s) still fire.",
+  )
+  harness.stdio.println(
+    "  scope: literal, case-insensitive terms in fixture closing messages. A term the "
+      + "model paraphrases, assembles at runtime, or invents a synonym for is NOT visible "
+      + "to this check, and neither is any live run — see `display_span_texts` for that.",
+  )
+}

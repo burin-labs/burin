@@ -1,0 +1,10 @@
+"NSMicrophoneUsageDescription" = "O Burin usa o microfone apenas para transcrever sua voz no campo de mensagem do chat neste Mac.";
+"NSSpeechRecognitionUsageDescription" = "O Burin usa o reconhecimento de fala no dispositivo para transformar sua voz em texto no campo de mensagem.";
+"Source Code" = "Código-fonte";
+"Swift Source" = "Código-fonte Swift";
+"Plain Text" = "Texto simples";
+"Markdown" = "Markdown";
+"TypeScript Source" = "Código-fonte TypeScript";
+"CSS" = "CSS";
+"HTML" = "HTML";
+"Folder" = "Pasta";

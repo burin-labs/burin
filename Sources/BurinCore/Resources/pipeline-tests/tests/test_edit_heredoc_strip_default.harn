@@ -1,0 +1,182 @@
+// tests/test_edit_heredoc_strip_default.harn
+//
+// Canonical edit-path coverage for conservative tool-wrapper correction.
+//
+// Root cause (zig-feat fw-gpt-oss-120b, run 20260627-015333): in the native JSON
+// tool format the model — trained on the text `name({...})` + `<<TAG ... TAG`
+// heredoc format — emits a heredoc OPENER `<<EOF` as the first line of the `content`
+// argument. The edit tool wrote the body verbatim, so the file's first line became a
+// literal `<<EOF` (an unparseable token in every language). The advisory pre-parse
+// check DETECTED it but only WARNED; the broken byte landed and the model burned
+// turns recovering. A bare `<<TAG` opener at line 1 is unconditionally a tool-format
+// artifact, so the proven, conservative `strip_stray_heredoc_wrapper` now fires by
+// default and the model never sees a self-inflicted `<<EOF` syntax error.
+//
+// These cases drive the REAL public `agent_edit` entrypoint over genuine temp files
+// (in-process hostlib fs/ast builtins; no mock of the edit body), then read the bytes
+// back from disk — proving the on-disk file is what we claim, at the raw-byte layer.
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
+import { code_index_agent_id_mock, with_checked_host_mocks } from "./test_fixtures"
+
+/** Deterministic post-edit tiers: LSP off, no formatter shell-out, no reindex noise. */
+fn deterministic_mocks() -> list<CapabilityFixture> {
+  return [
+    {capability: "lsp", method: "diagnostics", unregistered_ok: true, result: {}},
+    code_index_agent_id_mock(),
+    {capability: "session", method: "changed_paths", unregistered_ok: true, result: []},
+    {capability: "process", method: "exec", result: {exit_code: 0, stdout: "", stderr: ""}},
+    {
+      capability: "workspace",
+      method: "invalidate_caches",
+      unregistered_ok: true,
+      result: {success: true},
+    },
+  ]
+}
+
+// -------------------------------------------------------------------------------------------------
+// (1) create: a leaked `<<EOF` opener + duplicate trailing sentinel is STRIPPED by default.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_create_strips_leaked_heredoc_wrapper_by_default(harness: Harness, task: any) {
+  with_checked_host_mocks(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "main.zig")
+          const leaked = "<<EOF\nconst std = @import(\"std\");\npub fn main() void {}\nEOF\n"
+          const _ = agent_edit(harness, {action: "create", path: path, content: leaked})
+          const on_disk = to_string(harness.fs.read_text(path))
+          assert(
+            !on_disk.contains("<<EOF"),
+            "the leaked `<<EOF` opener must be stripped from the created file; got: ${on_disk}",
+          )
+          assert(
+            on_disk.starts_with("const std = @import(\"std\");"),
+            "the real first line must survive the strip; got: ${on_disk}",
+          )
+          assert(
+            !on_disk.contains("\nEOF\n") && !on_disk.ends_with("EOF\n"),
+            "the duplicate trailing `EOF` sentinel must be stripped too; got: ${on_disk}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// The exact failing shape: the model wrapped real bytes in the tool-call
+// heredoc opener it confused for file content.
+
+// -------------------------------------------------------------------------------------------------
+// (2) create: backslash content round-trips BYTE-EXACT (no `\\`->`\\\\` doubling).
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_create_preserves_backslash_multiline_byte_exact(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "doc.zig")
+          const body = "const usage =\n    \\\\Usage: tool <cmd>\n    \\\\  run    do a thing\n;\n"
+          const _ = agent_edit(harness, {action: "create", path: path, content: body})
+          const on_disk = to_string(harness.fs.read_text(path))
+          assert(
+            on_disk == body,
+            "backslash multiline content must round-trip byte-exact (no doubling); got: ${on_disk}",
+          )
+          assert(
+            !on_disk.contains("\\\\\\\\"),
+            "no `\\\\` must be doubled into `\\\\\\\\` on the apply path; got: ${on_disk}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// A correctly authored Zig multiline string: each real line is prefixed with
+// exactly TWO backslashes. The edit tool must write these bytes verbatim — a
+// backslash-doubling round-trip would turn `\\` into `\\\\` and break the build.
+// `\\` in this harn string literal is ONE backslash on disk, so `\\\\` here is
+// the two-backslash Zig prefix we author and expect back unchanged.
+// Explicit anti-doubling assertion: a four-backslash run must never appear.
+
+// -------------------------------------------------------------------------------------------------
+// (3) replace_range: a leaked opener in the replacement body is not welded into the file.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_replace_range_strips_leaked_opener_by_default(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "lib.zig")
+          const _ = agent_edit(
+            harness,
+            {action: "create", path: path, content: "const a = 1;\nconst b = 2;\nconst c = 3;\n"},
+          )
+          const _ = agent_edit(
+            harness,
+            {
+              action: "replace_range",
+              path: path,
+              range_start: 2,
+              range_end: 2,
+              content: "<<EOF\nconst b = 22;\nEOF",
+            },
+          )
+          const on_disk = to_string(harness.fs.read_text(path))
+          assert(
+            !on_disk.contains("<<EOF"),
+            "the leaked opener must not be welded into the spliced file; got: ${on_disk}",
+          )
+          assert(
+            on_disk.contains("const b = 22;"),
+            "the real replacement body must land; got: ${on_disk}",
+          )
+        },
+      )
+    },
+  )
+}
+
+// Replace line 2 with a body the model wrapped in a stray heredoc opener.
+
+// -------------------------------------------------------------------------------------------------
+// (4) Negative: a legitimate leading `<<` shift/stream line is NOT stripped (no false positive).
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_create_leaves_legitimate_leading_shift_untouched(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    deterministic_mocks(),
+    { _ ->
+      with_temp_dir(
+        harness.fs,
+        { dir ->
+          const path = path_join(dir, "shift.cpp")
+          const body = "std::cout << \"hi\\n\";\nreturn 0;\n"
+          const _ = agent_edit(harness, {action: "create", path: path, content: body})
+          const on_disk = to_string(harness.fs.read_text(path))
+          assert(
+            on_disk == body,
+            "a leading shift/stream `<<` line must be untouched (no false strip); got: ${on_disk}",
+          )
+        },
+      )
+    },
+  )
+}
+// First line uses a left-shift / stream operator — a left operand precedes
+// `<<`, so it is NOT a bare `<<TAG` opener and must survive byte-identical.

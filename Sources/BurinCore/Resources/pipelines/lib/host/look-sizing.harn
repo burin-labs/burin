@@ -1,0 +1,52 @@
+// lib/host/look-sizing.harn
+//
+// How much of a file a `look` serves. `look.harn` applies these rules; read
+// eviction asks the same ones, so the two cannot disagree about whether a read
+// already carried the whole file.
+// Content-on-first-look threshold (#2115): a bare look({ file }) on a file at
+// or under this size serves the FULL numbered source instead of an outline
+// skeleton. Evidence from 29 eval transcripts: 45% of 656 look results were
+// outline skeletons and 148 files needed a second/third fetch to get actual
+// content — for small files the outline saves almost nothing and costs a whole
+// extra round trip. 200 lines matches the issue's proposed threshold and covers
+// the observed corpus (typical files 14-60L, max 229L); the byte cap guards
+// pathological line lengths (minified/one-line files). Larger files keep
+// outline-first with an explicit escalation affordance.
+pub const LOOK_SMALL_FILE_LINES: int = 200
+
+pub const LOOK_SMALL_FILE_BYTES: int = 16384
+
+pub const LOOK_DEFAULT_READ_LIMIT: int = LOOK_SMALL_FILE_LINES
+
+/**
+ * Count the lines of `text` the way a 1-based reader sees them: a SINGLE trailing
+ * newline does not introduce a phantom final line. `"a\nb\nc\n"` is 3 lines, not 4.
+ * Used to derive a file's true line count for the windowed-read EOF check so a
+ * trailing newline never makes the continuation hint point one line past EOF.
+ */
+pub fn content_line_count(text: string) -> int {
+  guard text else {
+    return 0
+  }
+  const trimmed = if text.ends_with("\n") {
+    text[0:len(text) - 1]
+  } else {
+    text
+  }
+  return len(trimmed.split("\n"))
+}
+
+/**
+ * Whether a bare `look({file})` serves `text` as full content rather than an
+ * outline. The one owner of that rule: read eviction asks it too, so the two
+ * never disagree at the boundary. Lines are counted as `split("\n")` does, so
+ * a 200-line file ending in a newline is 201 and gets an outline. Without
+ * `options`, the default bounds apply; every profile only raises them.
+ */
+pub fn look_bare_read_serves_content(text: string, options: dict = {}) -> bool {
+  const max_bytes = to_int(options?.agent_context_profile?.look_small_file_bytes)
+    ?? LOOK_SMALL_FILE_BYTES
+  const max_lines = to_int(options?.agent_context_profile?.look_small_file_lines)
+    ?? LOOK_SMALL_FILE_LINES
+  return len(text) <= max_bytes && len(text.split("\n")) <= max_lines
+}

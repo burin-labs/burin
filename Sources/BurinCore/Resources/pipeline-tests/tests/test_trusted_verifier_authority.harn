@@ -1,0 +1,375 @@
+import { agent_capture_events } from "std/agent/events"
+import { assert_throws, with_scenario, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { agent_verify_preparation } from "../../pipelines/lib/host/agent-run-tools"
+import { capture_declared_verifier_authority } from "../../pipelines/lib/host/run-trust"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import {
+  burin_approval_review_policy,
+  burin_approval_reviewer_for,
+} from "../../pipelines/lib/runtime/approval-reviewer"
+import { completion_judge_reply } from "./completion_judge_fixture"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { fixture_repo, sh } from "./repository_commit_checks_test_helpers"
+import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+
+pipeline test_verifier_capture_uses_the_fresh_host_binding(harness: Harness) {
+  const fresh = {
+    schema: "burin.verifier_authority.v1",
+    source: "prepared_headless_run",
+    intent_id: "fresh-intent",
+    lease_fingerprint: "fresh-lease",
+    plan_fingerprint: "fresh-plan",
+    sandbox_profile: "os_hardened",
+    workspace_root: "/projected-workspace",
+    command: "make test",
+  }
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {capability: "runtime", method: "pipeline_input", result: {verifier_authority: fresh}},
+      ],
+    },
+    { _ ->
+      const captured = capture_declared_verifier_authority(
+        harness.runtime,
+        {verifier_authority: {intent_id: "stale-intent", workspace_root: "/old-workspace"}},
+      )
+      assert_eq(captured, fresh, "a retained input cannot supply the new launch's authority")
+      const reads = harness.testing.calls().filter(
+        { call -> call?.capability == "runtime" && call?.method == "pipeline_input" },
+      )
+      assert_eq(len(reads), 1, "the capture must reach the host capability")
+    },
+  )
+}
+
+pipeline test_verifier_capture_rejects_malformed_host_facts(harness: Harness) {
+  for raw in [17, {}, {command: "make test"}] {
+    with_scenario(
+      harness,
+      {
+        capabilities: [
+          {capability: "runtime", method: "pipeline_input", result: {verifier_authority: raw}},
+        ],
+      },
+      { _ ->
+        assert_throws(
+          { -> capture_declared_verifier_authority(harness.runtime, {verifier_authority: raw}) },
+        )
+      },
+    )
+  }
+}
+
+fn review_context_probe(
+  harness: Harness,
+  root: string,
+  input: dict,
+  request: dict,
+  authorization: string = "high",
+) -> dict {
+  return with_scenario(
+    harness,
+    {
+      capabilities: [
+        {capability: "workspace", method: "project_root", result: root},
+        {capability: "runtime", method: "pipeline_input", result: input},
+      ],
+      llm: [
+        {
+          text: json_stringify(
+            {risk: "medium", authorization: authorization, rationale: "Scripted review."},
+          ),
+        },
+      ],
+    },
+    { _ ->
+      const reviewer = burin_approval_reviewer_for(
+        harness,
+        burin_approval_review_policy(harness.fs, input),
+        input,
+        "Write the requested tests.",
+      )
+      const decision = reviewer(request)
+      const calls = harness.llm.mock_calls()
+      assert_eq(len(calls), 1, "The scoped review must actually reach the provider boundary")
+      return {
+        approved: decision?.approved ?? false,
+        context_received: to_string(calls[0].system).contains(
+          "Operator-selected verification for this action",
+        ),
+      }
+    },
+  )
+}
+
+pipeline test_verifier_review_context_is_bound_to_the_exact_prepared_action(harness: Harness) {
+  const root = "/workspace"
+  const command = "bash verify.sh"
+  const input = {
+    verifier_authority: {
+      source: "prepared_headless_run",
+      intent_id: "headless-test",
+      lease_fingerprint: "test-lease",
+      plan_fingerprint: "test-plan",
+      sandbox_profile: "os_hardened",
+      workspace_root: root,
+      command: command,
+    },
+  }
+  const request = {
+    tool: "verify",
+    arguments: {command: command, cwd: root},
+    action: "ask",
+    category: "verification",
+    session_id: "bound-review",
+  }
+  for row in [
+    {name: "Verify", input: input, request: request, expected: true},
+    {name: "promoted Run", input: input, request: request + {tool: "run"}, expected: true},
+    {
+      name: "altered command",
+      input: input,
+      request: request + {arguments: {command: "bash other.sh", cwd: root}},
+      expected: false,
+    },
+    {
+      name: "altered root",
+      input: input,
+      request: request + {arguments: {command: command, cwd: "/other"}},
+      expected: false,
+    },
+    {name: "other tool", input: input, request: request + {tool: "edit"}, expected: false},
+    {name: "missing binding", input: {}, request: request, expected: false},
+    {
+      name: "forged binding",
+      input: input
+        + {verifier_authority: input.verifier_authority + {command: "bash forged.sh"}},
+      request: request,
+      expected: false,
+    },
+  ] {
+    const observed = review_context_probe(harness, root, row.input, row.request)
+    assert_eq(observed.context_received, row.expected, "Authority scope: ${row.name}")
+  }
+  const declined = review_context_probe(harness, root, input, request, "unknown")
+  assert(declined.context_received, "The declining reviewer received the authorization fact")
+  assert(!declined.approved, "Validated context must not override the reviewer's actual verdict")
+}
+
+pipeline test_verifier_review_context_follows_the_prepared_linked_worktree(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const main = fixture_repo(harness, path_join(root, "main"), "")
+      const real_main = sh(harness, main, "git rev-parse --show-toplevel").trim()
+      const lane = path_join(root, "lane")
+      sh(harness, main, "git worktree add -q -b lane ${lane}")
+      const real_lane = sh(harness, lane, "git rev-parse --show-toplevel").trim()
+      const other = fixture_repo(harness, path_join(root, "other"), "")
+      const real_other = sh(harness, other, "git rev-parse --show-toplevel").trim()
+      const command = "bash verify.sh"
+      const sid = harness.agent.open(nil)
+      harness.agent.inject(sid, {role: "user", content: "Write the tests in the linked worktree."})
+      harness.agent.inject(
+        sid,
+        {role: "tool", name: "edit", content: "Updated ${path_join(real_lane, "src/app.py")}"},
+      )
+      const _ = seed_session_goal(harness.agent, sid, "Write tests", {verify_command: command})
+      const input = {
+        session_id: sid,
+        verifier_authority: {
+          source: "prepared_headless_run",
+          intent_id: "linked-test",
+          lease_fingerprint: "test-lease",
+          plan_fingerprint: "test-plan",
+          sandbox_profile: "os_hardened",
+          workspace_root: real_main,
+          command: command,
+        },
+      }
+      host_project_root_reset_cache()
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "workspace", method: "project_root", result: real_main},
+            {capability: "runtime", method: "pipeline_input", result: input},
+          ],
+        },
+        { _ ->
+          const prepared = agent_verify_preparation(harness, {}, input)
+          assert_eq(
+            prepared.operation.cwd,
+            real_lane,
+            "The owning preparation must select the linked worktree",
+          )
+          const request = {
+            tool: "verify",
+            arguments: prepared.operation,
+            action: "ask",
+            category: "verification",
+            session_id: sid,
+          }
+          assert(
+            review_context_probe(harness, real_main, input, request).context_received,
+            "The exact prepared linked-worktree verifier must receive its operator authorization",
+          )
+          for wrong_root in [real_main, real_other] {
+            const altered = request + {arguments: prepared.operation + {cwd: wrong_root}}
+            assert(
+              !review_context_probe(harness, real_main, input, altered).context_received,
+              "A different root must not inherit the active linked-worktree verifier's authority",
+            )
+          }
+        },
+      )
+      host_project_root_reset_cache()
+      reset_session_goal(harness.agent, sid)
+      harness.agent.close(sid)
+    },
+  )
+}
+
+pipeline test_trusted_verifier_authority_reaches_the_product_turn(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const command = "bash verify.sh"
+      const session_id = "trusted-verifier-" + harness.random.uuid()
+      const _ = seed_session_goal(
+        harness.agent,
+        session_id,
+        "Run the mutation test",
+        {verify_command: command, verify_command_source: "pipeline_input"},
+      )
+      harness.fs.write_text(root + "/verify.sh", "exit 0\n")
+      reset_bootstrap_cache("")
+      with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(
+            root,
+            {
+              verify_command: command,
+              session_goal_id: session_id,
+              verifier_authority: {
+                source: "prepared_headless_run",
+                intent_id: "headless-test-1",
+                lease_fingerprint: "blake3:test-lease",
+                plan_fingerprint: "blake3:test-plan",
+                sandbox_profile: "os_hardened",
+                workspace_root: root,
+                command: command,
+              },
+              approval_resolver: "auto_review",
+              approval_policy: {
+                version: 1,
+                rules: [{id: "review-verifier", action: "ask", match: {tool: "verify"}}],
+              },
+            },
+          )
+            + [
+              {
+                capability: "process",
+                method: "exec",
+                params: {command: command},
+                repeat: true,
+                result: {
+                  exit_code: 0,
+                  status: 0,
+                  success: true,
+                  inline_output:
+                    "[info] All tests passed.\n[error] Failed tests:\n[error] ExampleSpec\n[info] (mutant killed as expected)",
+                  line_count: 4,
+                },
+              },
+            ],
+          llm: [
+            {tool_calls: [{id: "verify-mutation", name: "verify", arguments: {}}]},
+            {
+              text: json_stringify(
+                {
+                  risk: "low",
+                  authorization: "high",
+                  rationale: "The operator declared this verifier.",
+                },
+              ),
+            },
+            {text: "The mutation test passed.\n${done_sentinel()}"},
+            completion_judge_reply({verdict: "done", detail: "The requested verifier passed."}),
+          ],
+        },
+        { _ ->
+          const captured = agent_capture_events(
+            harness.agent,
+            session_id,
+            fn() { return run_turn(
+              harness,
+              {session_id: session_id},
+              "Run the mutation test and report its result. Do not edit files.",
+              "agent",
+            ) },
+          )
+          assert(len(harness.llm.mock_calls()) >= 2, "The actor must run verification and answer")
+          const verifier_calls = harness.testing.calls().filter(
+            { call ->
+              call?.capability == "process" && call?.operation == "exec"
+                && call?.params?.command == command
+            },
+          )
+          assert_eq(
+            len(verifier_calls),
+            1,
+            "The product turn must call the declared verifier once, including completion",
+          )
+          const reviews = harness.llm.mock_calls().filter(
+            { call -> call.mock_scope == "agent.approval_review" },
+          )
+            .to_list()
+          assert_eq(len(reviews), 1, "The verifier must reach the automatic reviewer")
+          assert(
+            to_string(reviews[0].system).contains("Operator-selected verification for this action"),
+            "The reviewer must receive the validated prepared-run authority before deciding",
+          )
+          for schema in ["burin.session_goal_observation.v1", "burin.verifier_authority_receipt.v1"] {
+            assert(
+              captured.events.any(
+                fn(event) { return event.type == "typed_checkpoint"
+                  && event?.checkpoint?.schema == schema },
+              ),
+              "The product turn must emit ${schema}",
+            )
+          }
+          assert(
+            captured.events.any(
+              fn(event) { return event?.checkpoint?.receipt_kind == "declared_verifier_authority"
+                && event?.checkpoint?.disposition == "accepted" },
+            ),
+            "The versionless host binding must authorize the declared verifier",
+          )
+          assert(
+            contains(captured.result.text, "mutation test passed"),
+            "A passing trusted verifier must preserve the actor's completion instead of restarting work",
+          )
+          const receipts = captured.events.filter(
+            fn(event) { return event.type == "typed_checkpoint"
+              && event?.checkpoint?.kind == "verify_oracle_exit_authority" },
+          )
+            .to_list()
+          assert(len(receipts) > 0, "The actual product turn must reach verifier exit authority")
+          assert(
+            receipts.any(fn(event) { return event?.checkpoint?.status == "exempted" }),
+            "The completion decision must honor the trusted verifier's exit status",
+          )
+        },
+      )
+      reset_session_goal(harness.agent, session_id)
+      reset_bootstrap_cache("")
+    },
+  )
+}

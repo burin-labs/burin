@@ -1,0 +1,189 @@
+import {
+  check_protocol_coverage,
+  terminal_classes,
+  turn_stop_artifacts,
+} from "../generate-turn-stop-notices"
+import { sync_artifacts } from "../lib/repository-scripts"
+
+type NoticeTranslations = dict<string, string>
+
+fn fixture(fs: HarnessFs) -> string {
+  const repository = dirname(dirname(fs.source_dir()))
+  const root = fs.mkdtemp_in_workspace("turn-stop-")
+  for path in [
+    "spec/turn-stop-notices.json",
+    "scripts/config/gate-read-scope.json",
+    "burin-portal/src/generated/harn-protocol.ts",
+  ] {
+    const destination = path_join(root, path)
+    fs.mkdir(dirname(destination))
+    fs.write_text(destination, fs.read_text(path_join(repository, path)))
+  }
+  for pattern in [
+    "Sources/BurinApp/Resources/Localization/*/Localizable.strings",
+    "crates/burin-tui/util/src/locales/turn-stops/*.json",
+  ] {
+    const paths = fs.glob(pattern, {base: repository})
+    assert(len(paths) > 0, "notice catalog input census was empty: ${pattern}")
+    for path in paths {
+      assert(path.starts_with("${repository}/"), "catalog escaped its repository")
+      const relative = substring(path, len(repository) + 1)
+      const destination = path_join(root, relative)
+      fs.mkdir(dirname(destination))
+      fs.write_text(destination, fs.read_text(path))
+    }
+  }
+  return root
+}
+
+pipeline test_turn_stop_generator_preserves_product_code_and_recovers_both_artifacts(
+  harness: Harness,
+) {
+  const root = fixture(harness.fs)
+  defer {
+    harness.fs.delete(root)
+  }
+  const repository = dirname(dirname(harness.fs.source_dir()))
+  const files = turn_stop_artifacts(pick(harness, ["fs", "ast"]), root)
+  const native_locales = harness.fs.glob(
+    "Sources/BurinApp/Resources/Localization/*/Localizable.strings",
+    {base: root},
+  )
+  assert(len(native_locales) > 0, "native notice output census has no source locales")
+  assert_eq(len(files), 2 + len(native_locales))
+  const output = pick(harness, ["fs", "stdio"])
+  assert(!sync_artifacts(output, files, true, root))
+  assert(sync_artifacts(output, files, false, root))
+  assert(sync_artifacts(output, files, true, root))
+  for file in files {
+    const expected = harness.fs.read_text(path_join(repository, file.path))
+    assert_eq(file.content, expected, "product code changed: ${file.path}")
+    harness.fs.write_text(path_join(root, file.path), "tampered\n")
+  }
+  assert(!sync_artifacts(output, files, true, root))
+  assert(sync_artifacts(output, files, false, root))
+  assert(sync_artifacts(output, files, true, root))
+  const source = path_join(root, "spec/turn-stop-notices.json")
+  const original = harness.fs.read_text(source)
+  const mutations = [
+    {from: "\"schemaVersion\": 1", to: "\"schemaVersion\": 2"},
+    {from: "\"context_overflow\":", to: "\"missing_class\":"},
+    {from: "\"showRoute\": true", to: "\"showRoute\": \"true\""},
+    {from: "\"sourceMessage\": true", to: "\"sourceMessage\": \"true\""},
+    {from: "\"showRoute\": true", to: "\"extra\": 1, \"showRoute\": true"},
+    {from: "\"schemaVersion\": 1", to: "\"extra\": 1, \"schemaVersion\": 1"},
+    {from: "{modelAction}", to: "{unsupported}"},
+    {from: "{modelAction}", to: "{modelAction"},
+    {from: "Model context is full. Reduce context and resend.", to: " "},
+    {from: "Model context is full. Reduce context and resend.", to: "bad\\nline"},
+  ]
+  for mutation in mutations {
+    const changed = original.replace(mutation.from, mutation.to)
+    assert(changed != original, "input control did not fire: ${mutation.from}")
+    harness.fs.write_text(source, changed)
+    const result = try {
+      const next = turn_stop_artifacts(pick(harness, ["fs", "ast"]), root)
+      sync_artifacts(output, next, false, root)
+    }
+    assert(is_err(result), "invalid notice registry was accepted: ${mutation.to}")
+    for file in files {
+      assert_eq(harness.fs.read_text(path_join(root, file.path)), file.content)
+    }
+  }
+  harness.fs.write_text(source, original)
+  const locale_path = path_join(root, "crates/burin-tui/util/src/locales/turn-stops/ru.json")
+  const locale_source = harness.fs.read_text(locale_path)
+  for invalid in ["missing_message", "wrong_slot"] {
+    let translations = schema_expect(json_parse(locale_source), schema_of(NoticeTranslations))
+    if invalid == "missing_message" {
+      assert((translations["choose a model"] ?? "") != "", "translation control is empty")
+      translations["choose a model"] = ""
+    } else {
+      const key =
+        "Burin could not reach the model provider. Check your network connection, then retry. You can also {modelAction}."
+      const value = translations[key] ?? ""
+      assert(value.contains("{modelAction}"), "translation slot control is absent")
+      translations[key] = value.replace("{modelAction}", "{unsupported}")
+    }
+    harness.fs.write_text(locale_path, json_stringify(translations))
+    assert(
+      is_err(
+        try {
+          const next = turn_stop_artifacts(pick(harness, ["fs", "ast"]), root)
+          sync_artifacts(output, next, false, root)
+        },
+      ),
+      "invalid native translation was accepted: ${invalid}",
+    )
+    for file in files {
+      assert_eq(harness.fs.read_text(path_join(root, file.path)), file.content)
+    }
+  }
+  harness.fs.write_text(locale_path, locale_source)
+  assert(
+    sync_artifacts(output, turn_stop_artifacts(pick(harness, ["fs", "ast"]), root), true, root),
+  )
+}
+
+pipeline test_turn_stop_vocabulary_uses_real_protocol_syntax_and_refuses_incomplete_values(
+  harness: Harness,
+) {
+  const source = r#"export const AGENT_TERMINAL_CLASSES = ["first", "second"] as const"#
+  assert_eq(terminal_classes(harness.ast, source), ["first", "second"])
+  for invalid in [
+    r#"const quoted = 'export const AGENT_TERMINAL_CLASSES = ["first"] as const'"#,
+    "// ${source}",
+    "export const AGENT_TERMINAL_CLASSES = [] as const",
+    source.replace("\"second\"", "\"first\""),
+    source.replace("\"second\"", "computed"),
+    source.replace("\"second\"", "...computed"),
+    source.replace("\"second\"", "42"),
+    source.replace("\"second\"", "[\"nested\"]"),
+    source.replace("[\"first\"", "[,\"first\""),
+    source.replace("\"first\",", "\"first\",,"),
+    "${source}\n${source}",
+    "${source}\nfunction broken( {",
+  ] {
+    assert(
+      is_err(
+        try {
+          terminal_classes(harness.ast, invalid)
+        },
+      ),
+      invalid,
+    )
+  }
+  const root = fixture(harness.fs)
+  defer {
+    harness.fs.delete(root)
+  }
+  const path = path_join(root, "burin-portal/src/generated/harn-protocol.ts")
+  const actual = harness.fs.read_text(path)
+  const classes = terminal_classes(harness.ast, actual)
+  assert(len(classes) > 0 && classes.contains("context_overflow"))
+  const changed = actual.replace(
+    "\"context_overflow\",",
+    "\"context_overflow\",\n  \"new_terminal\",",
+  )
+  assert(changed != actual)
+  harness.fs.write_text(path, changed)
+  assert_eq(len(terminal_classes(harness.ast, changed)), len(classes) + 1)
+  const protocol = "burin-portal/src/generated/harn-protocol.ts"
+  for attempt in [
+    try {
+      turn_stop_artifacts(pick(harness, ["fs", "ast"]), root)
+    },
+    try {
+      check_protocol_coverage(pick(harness, ["fs", "ast"]), root, protocol)
+    },
+  ] {
+    assert(
+      to_string(unwrap_err(attempt)).contains(
+        "spec/turn-stop-notices.json is missing protocol class new_terminal",
+      ),
+      "a new protocol class must name its missing notice",
+    )
+  }
+  harness.fs.write_text(path, actual)
+  assert_eq(check_protocol_coverage(pick(harness, ["fs", "ast"]), root, protocol), len(classes))
+}

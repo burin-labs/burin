@@ -1,0 +1,253 @@
+import { agent_transcript_normalize } from "std/agent/transcript"
+
+/** The whole patch is attribution data; the bounded prefix is prompt data. */
+pub type ReviewDiffInput = {
+  status: "complete" | "truncated" | "unavailable",
+  fullDiff: string?,
+  servedDiff: string,
+  wholeBytes: int?,
+  servedBytes: int?,
+  reason: string,
+}
+
+pub type ReviewDiffRead = {
+  schema: string,
+  source_sha256: string,
+  start_byte: int,
+  end_byte: int,
+  whole_bytes: int,
+}
+
+pub type ReviewDiffChunk = {text: string, facts: ReviewDiffRead}
+
+pub type ReviewDiffRange = {startByte: int, endByte: int}
+
+pub type ReviewDiffCoverage = {
+  complete: bool,
+  sourceSha256: string?,
+  wholeBytes: int?,
+  deliveredBytes: int,
+  pendingBytes: int?,
+  missingRanges: list<ReviewDiffRange>,
+  reason: string,
+}
+
+pub const REVIEW_DIFF_READ_SCHEMA = "burin.review_diff_read.v1"
+
+// Leave room for the range metadata and tool wrapper under Harn's default result limit.
+pub const REVIEW_DIFF_CHUNK_BYTES: int = 60000
+
+/** Completion evidence shared by the receipt writer and its publishers. */
+pub fn review_diff_delivery_complete(raw: unknown) -> bool {
+  const parsed = schema_parse(raw, schema_of(ReviewDiffCoverage))
+  if is_err(parsed) {
+    return false
+  }
+  const delivery = unwrap(parsed)
+  return delivery.complete && delivery.wholeBytes != nil && delivery.wholeBytes >= 0
+    && delivery.deliveredBytes == delivery.wholeBytes
+    && delivery.pendingBytes == 0
+    && len(delivery.missingRanges) == 0
+    && regex_match("^[0-9a-f]{64}$", delivery.sourceSha256 ?? "") != nil
+}
+
+pub fn review_diff_delivery_marker(raw: unknown) -> string {
+  if !review_diff_delivery_complete(raw) {
+    return ""
+  }
+  const delivery = schema_expect(raw, schema_of(ReviewDiffCoverage))
+  return "<!-- review-input: v1 ${delivery.sourceSha256} bytes:${delivery.wholeBytes} -->"
+}
+
+/** Older approvals without a measured source cannot establish an anchor. */
+pub fn review_diff_delivery_marker_present(body: string) -> bool {
+  return len(regex_captures("(?m)^<!-- review-input: v1 ([0-9a-f]{64}) bytes:([0-9]+) -->$", body))
+    == 1
+}
+
+pub fn review_diff_byte_count(text: string) -> int {
+  return bytes_len(bytes_from_string(text))
+}
+
+/** Unknown is retained, including old hosts that supplied only a diff prefix. */
+pub fn review_diff_input(raw: dict) -> ReviewDiffInput {
+  const served = to_string(raw?.diff ?? "")
+  const full: string? = type_of(raw?.full_diff) == "string" ? raw.full_diff : nil
+  const measured = raw?.diff_completeness
+  const whole: int? = type_of(measured?.whole_bytes) == "int" ? measured.whole_bytes : nil
+  const count: int? = type_of(measured?.served_bytes) == "int" ? measured.served_bytes : nil
+  const valid_counts = full != nil && whole != nil && count != nil
+    && whole == review_diff_byte_count(full ?? "")
+    && count == review_diff_byte_count(served)
+  const complete = valid_counts && measured?.status == "complete" && full == served
+  const truncated = valid_counts && measured?.status == "truncated"
+    && (whole ?? 0) > (count ?? 0)
+    && (full ?? "").starts_with(served)
+  return {
+    status: complete ? "complete" : truncated ? "truncated" : "unavailable",
+    fullDiff: full,
+    servedDiff: served,
+    wholeBytes: valid_counts ? whole : nil,
+    servedBytes: valid_counts ? count : nil,
+    reason: complete ? "whole patch delivered" : truncated ? "patch prefix delivered; omitted ranges require a recorded read" : "whole patch completeness is absent or inconsistent: "
+      + to_string(measured?.reason ?? "host supplied no measured completeness"),
+  }
+}
+
+/** Round byte boundaries to UTF-8 scalars; long lines still make bounded progress. */
+pub fn review_diff_chunk(input: ReviewDiffInput, start_byte: int) -> ReviewDiffChunk {
+  require input.status != "unavailable" && input.fullDiff != nil,
+    "the host supplied no usable whole patch"
+  const source = input.fullDiff ?? ""
+  const source_bytes = review_diff_byte_count(source)
+  require start_byte >= 0 && start_byte < source_bytes,
+    "read start must name an existing patch byte"
+  const encoded = bytes_from_string(source)
+  let actual_start = start_byte
+  while is_err(
+    try {
+      bytes_to_string(bytes_slice(encoded, 0, actual_start))
+    },
+  ) {
+    actual_start = actual_start - 1
+  }
+  let end = min(source_bytes, actual_start + REVIEW_DIFF_CHUNK_BYTES)
+  let decoded = try {
+    bytes_to_string(bytes_slice(encoded, actual_start, end))
+  }
+  while is_err(decoded) && end > actual_start {
+    end = end - 1
+    decoded = try {
+      bytes_to_string(bytes_slice(encoded, actual_start, end))
+    }
+  }
+  require end > start_byte && is_ok(decoded), "bounded patch read must advance"
+  const text = unwrap(decoded)
+  return {
+    text: text,
+    facts: {
+      schema: REVIEW_DIFF_READ_SCHEMA,
+      source_sha256: sha256(source),
+      start_byte: actual_start,
+      end_byte: end,
+      whole_bytes: source_bytes,
+    },
+  }
+}
+
+/** Only intact dispatch results followed by a model turn count as delivered. */
+fn measured_read_for_source(facts: any, digest: string, whole: int) -> bool {
+  return facts?.schema == REVIEW_DIFF_READ_SCHEMA && facts?.source_sha256 == digest
+    && facts?.whole_bytes == whole
+    && type_of(facts?.start_byte) == "int"
+    && type_of(facts?.end_byte) == "int"
+    && facts.start_byte >= 0
+    && facts.end_byte > facts.start_byte
+    && facts.end_byte <= whole
+}
+
+fn coverage_for_ranges(input: ReviewDiffInput, ranges: list) -> ReviewDiffCoverage {
+  if input.status == "unavailable" {
+    return {
+      complete: false,
+      sourceSha256: nil,
+      wholeBytes: nil,
+      deliveredBytes: 0,
+      pendingBytes: nil,
+      missingRanges: [],
+      reason: input.reason,
+    }
+  }
+  const whole = input.wholeBytes ?? 0
+  const digest = sha256(input.fullDiff ?? "")
+  let delivered = 0
+  let cursor = 0
+  let missing: list<ReviewDiffRange> = []
+  for range in ranges.sorted_by({ interval -> interval[0] }) {
+    const start = range[0]
+    const end = range[1]
+    if start > cursor {
+      missing = missing + [{startByte: cursor, endByte: start}]
+      cursor = start
+    }
+    if end > cursor {
+      delivered = delivered + end - cursor
+      cursor = end
+    }
+  }
+  if cursor < whole {
+    missing = missing + [{startByte: cursor, endByte: whole}]
+  }
+  return {
+    complete: delivered == whole,
+    sourceSha256: digest,
+    wholeBytes: whole,
+    deliveredBytes: delivered,
+    pendingBytes: whole - delivered,
+    missingRanges: missing,
+    reason: delivered == whole ? "whole patch delivered" : "patch bytes remain undelivered",
+  }
+}
+
+pub fn review_diff_coverage(input: ReviewDiffInput, messages: list) -> ReviewDiffCoverage {
+  const whole = input.wholeBytes ?? 0
+  const digest = sha256(input.fullDiff ?? "")
+  const source = bytes_from_string(input.fullDiff ?? "")
+  let ranges: list = [[0, input.servedBytes ?? 0]]
+  let pending: list = []
+  for row in agent_transcript_normalize(messages) {
+    const directives = row.raw?._harn_directive_ids
+    if row.kind == "user" && !(type_of(directives) == "list" && len(directives) > 0) {
+      ranges = [[0, input.servedBytes ?? 0]]
+      pending = []
+    }
+    if row.kind == "assistant" {
+      ranges = ranges + pending
+      pending = []
+    }
+    if row.kind != "tool_result" || row.origin != "dispatch" || row.outcome != "ok"
+      || row.raw?._harn?.kind != "tool_result"
+      || (row.raw?._harn?.origin != nil && row.raw?._harn?.origin != "dispatch")
+      || row.name != "read_review_diff" {
+      continue
+    }
+    const facts = row.data?.review_diff_read
+    if !measured_read_for_source(facts, digest, whole) {
+      continue
+    }
+    const expected = try {
+      bytes_to_string(bytes_slice(source, facts.start_byte, facts.end_byte))
+    }
+    if is_err(expected) || !row.text.contains(json_stringify(facts) + "\n" + unwrap(expected)) {
+      continue
+    }
+    pending = pending + [[facts.start_byte, facts.end_byte]]
+  }
+  return coverage_for_ranges(input, ranges)
+}
+
+/** Combine trusted delivery measurements without depending on chat retention. */
+pub fn review_diff_merge_coverage(
+  input: ReviewDiffInput,
+  measurements: list<ReviewDiffCoverage>,
+) -> ReviewDiffCoverage {
+  let ranges: list = [[0, input.servedBytes ?? 0]]
+  const whole = input.wholeBytes ?? 0
+  const digest = sha256(input.fullDiff ?? "")
+  for measured in measurements {
+    if measured.sourceSha256 != digest || measured.wholeBytes != whole {
+      continue
+    }
+    let cursor = 0
+    for gap in measured.missingRanges {
+      if gap.startByte > cursor {
+        ranges = ranges + [[cursor, gap.startByte]]
+      }
+      cursor = gap.endByte
+    }
+    if cursor < whole {
+      ranges = ranges + [[cursor, whole]]
+    }
+  }
+  return coverage_for_ranges(input, ranges)
+}

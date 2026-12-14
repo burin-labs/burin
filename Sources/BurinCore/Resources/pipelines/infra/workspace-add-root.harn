@@ -1,0 +1,31 @@
+// Mount an additional root into an existing Harn agent session.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+pipeline workspace_add_root(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const session_id = to_string(input?.session_id ?? "").trim()
+  const path = to_string(input?.path ?? "").trim()
+  const mount_mode = to_string(input?.mount_mode ?? "read_only").trim()
+  if !session_id || !path {
+    host_set_result(harness, json_stringify({ok: false, error: "missing session_id or path"}))
+    return
+  }
+  harness.agent.open(session_id)
+  const result = harness.agent.add_root(
+    session_id,
+    path,
+    {reason: "ide Add Root", mount_mode: mount_mode},
+  )
+  if !result.ok {
+    host_set_result(
+      harness,
+      json_stringify({ok: false, error: result.error ?? "agent_session_add_root failed"}),
+    )
+    return
+  }
+  host_set_result(
+    harness,
+    json_stringify({ok: true, workspace_anchor: harness.agent.workspace_anchor(session_id)}),
+  )
+}

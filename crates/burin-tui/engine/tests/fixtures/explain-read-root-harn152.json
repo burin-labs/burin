@@ -1,0 +1,127 @@
+{
+  "approval_mode": "auto-edit",
+  "workspace_trust": {
+    "acknowledged": true,
+    "effective": "trusted",
+    "source": "invocation"
+  },
+  "request": {
+    "toolName": "edit",
+    "args": {
+      "path": "/tmp/.tmpp27mPa/service.py"
+    },
+    "policyDecision": {
+      "context": {
+        "tool_name": "edit",
+        "side_effect": "workspace_write"
+      }
+    },
+    "workspaceBoundary": {
+      "root": "/tmp/.tmpbXReUJ",
+      "declaredPaths": [
+        "/tmp/.tmpp27mPa/service.py"
+      ]
+    }
+  },
+  "decision": {
+    "action": "deny",
+    "reason": "path '/tmp/.tmpp27mPa/service.py' is under external root '/tmp/.tmpp27mPa' whose access is 'read'; tool 'edit' may only read there",
+    "rule": null,
+    "evaluator": "harn.permission_policy_decision.v1",
+    "receipt": {
+      "type": "harn.permission_policy_decision.v1",
+      "action": "deny",
+      "reason": "path '/tmp/.tmpp27mPa/service.py' is under external root '/tmp/.tmpp27mPa' whose access is 'read'; tool 'edit' may only read there",
+      "matched_rule": {
+        "source": "default_external_path",
+        "action": "deny",
+        "id": "external_root_read_only"
+      },
+      "required_approval": null,
+      "risk_labels": [
+        "external_root_read_only"
+      ],
+      "context": {
+        "tool_name": "edit",
+        "tool_kind": null,
+        "side_effect": "workspace_write",
+        "capabilities": [],
+        "paths": [
+          {
+            "input": "/tmp/.tmpp27mPa/service.py",
+            "kind": "host_absolute",
+            "normalized": "/tmp/.tmpp27mPa/service.py",
+            "workspace_path": null,
+            "host_path": "/tmp/.tmpp27mPa/service.py",
+            "recovered_root_drift": false,
+            "reason": null
+          }
+        ],
+        "command_identities": [],
+        "urls": [],
+        "domains": [],
+        "http_methods": [],
+        "mcp_servers": [],
+        "mcp_tools": [],
+        "agent": null,
+        "persona": null,
+        "mode": null,
+        "env_modes": [],
+        "repeat_count": null,
+        "external_roots": [
+          {
+            "path": "/tmp/.tmpp27mPa",
+            "access": "read"
+          }
+        ]
+      }
+    }
+  },
+  "unevaluated_rules": [],
+  "gates": [
+    {
+      "gate": "approval_policy",
+      "evaluated": true,
+      "note": "policy rules, the sensitive-path default, and the workspace boundary for --path; the run tool's consent check over command text is not part of this"
+    },
+    {
+      "gate": "command_policy",
+      "evaluated": false,
+      "note": "deny patterns over shell command text, applied by the run tool at call time"
+    },
+    {
+      "gate": "published_history",
+      "evaluated": false,
+      "note": "refuses an amend or rebase of a commit already on its upstream, applied by the run tool at call time against the repository's state"
+    },
+    {
+      "gate": "destructive_command",
+      "evaluated": false,
+      "note": "workspace-wiping command scan, applied by the run tool at call time"
+    },
+    {
+      "gate": "credential_exfil",
+      "evaluated": false,
+      "note": "credential-exfiltration scan over command text, applied by the run tool at call time"
+    },
+    {
+      "gate": "egress_policy",
+      "evaluated": false,
+      "note": "network-egress scan over command text, applied by the run tool at call time"
+    },
+    {
+      "gate": "run_write_guard",
+      "evaluated": false,
+      "note": "shell-redirect write guard, applied by the run tool when enabled"
+    },
+    {
+      "gate": "sandbox",
+      "evaluated": false,
+      "note": "OS read/write roots resolved per run from the session's granted roots"
+    }
+  ],
+  "summary": [
+    "Permission decision: deny - path '/tmp/.tmpp27mPa/service.py' is under external root '/tmp/.tmpp27mPa' whose access is 'read'; tool 'edit' may only read there",
+    "To let the agent read a directory outside the workspace without writing it, run `burin headless permissions add-read-root <dir>`."
+  ]
+}

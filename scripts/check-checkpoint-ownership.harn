@@ -1,0 +1,63 @@
+import { source_files } from "./lib/repository-scripts"
+
+type CheckpointContract = {
+  owner: string,
+  review_polarity: string,
+  checkpoint_identity: string,
+  restore: {method: string},
+  host_stores: {tui: string},
+}
+
+fn read_tree(fs: HarnessFs, root: string) -> string {
+  return join(source_files(fs, root, [".rs", ".swift"]).map({ path -> fs.read_text(path) }), "\n")
+}
+
+fn require_count(label: string, text: string, pattern: string, expected: int) {
+  const actual = len(regex_captures(pattern, text))
+  if actual != expected {
+    throw "checkpoint ownership: " + label + ": expected " + to_string(expected) + ", found "
+      + to_string(actual)
+  }
+}
+
+fn main(harness: Harness) {
+  const fixture = json_decode(
+    harness.fs.read_text("spec/checkpoint-contract.json"),
+    schema_of(CheckpointContract),
+  )?
+  if fixture.owner != "harn" || fixture.review_polarity != "apply_then_discard"
+    || fixture.checkpoint_identity != "acp_tool_call_id"
+    || fixture.restore.method != "session/restore_tool_call" {
+    throw "checkpoint ownership: invalid shared contract"
+  }
+  const swift = read_tree(harness.fs, "Sources")
+  const rust = read_tree(harness.fs, "crates/burin-tui")
+  require_count("TUI durable store", rust, r"pub fn create_checkpoint\b", 1)
+  for pattern in [
+    r"\bWorkspaceCheckpointStore\b",
+    r"\bCheckpointManager\b",
+    r"struct Checkpoint\b",
+    r"\brestoreFiles\s*\(",
+    r"\bbeforeWrite\b",
+    r"\bqueueApproval\b",
+    r"\bcommitQueuedText\b",
+    r"\bappliedBeforeReview\b",
+  ] {
+    require_count("retired Swift path", swift, pattern, 0)
+  }
+  require_count(
+    "Swift restore method",
+    harness.fs.read_text("Sources/BurinCore/Harn/HarnVMBridge+Restore.swift"),
+    "session/restore_tool_call",
+    1,
+  )
+  require_count(
+    "Rust restore method",
+    read_tree(harness.fs, "crates/burin-tui/protocol/src"),
+    "(?:^|[^A-Z0-9_])SESSION_RESTORE_TOOL_CALL:\\s*&str\\s*=\\s*\"session/restore_tool_call\"",
+    1,
+  )
+  harness.stdio.println(
+    "Checkpoint ownership OK: Harn identity, apply-then-discard, IDE rewind on Harn checkpoints",
+  )
+}

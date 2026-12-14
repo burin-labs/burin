@@ -1,0 +1,5 @@
+[
+  {"candidate": ".burin/headless-cache/cargo-home", "readOnly": false},
+  {"candidate": ".", "readOnly": false},
+  {"candidate": "../project-cargo", "readOnly": true}
+]

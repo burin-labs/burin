@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "comment": "Per generated-mutation shape and pin, how many intended calls the parser does NOT fully recover. Only an INCREASE blocks. Counting unrecovered rather than merely silent keeps the collateral class visible: a malformed block that takes a healthy call down with it often still raises an error, so the call is gone while the turn reads 'diagnosed'. Regenerate deliberately and review the diff; never widen a cell to make a red go away. TIGHTENED AT v0.10.104 (previously v0.10.102): unrecovered calls fell 77 to 28 across 23 cells down to 8, and NO cell rose. Fifteen cleared outright and they are almost all opener-dialect shapes on the json pin (opener_angle_tool, opener_brackets, opener_function_call, opener_tool_use, label_token_json, label_token_tool, each 5 to 0), plus unclosed_then_good on both pins and inline_backticks. Three improved: truncate_at_85::json 4 to 3, truncated_then_good::json 3 to 1 and ::text 2 to 1. What SURVIVES is the informative part: empty_args and truncate_at_50 are untouched at 5 on both pins, so a genuinely truncated body and an argument-less call remain unrecoverable, which is correct behaviour rather than a gap to close. Cells that now read zero are dropped rather than written as 0, so any reappearance scores against a baseline of 0 and blocks.",
+  "cells": {
+    "mutation.empty_args::json": 5,
+    "mutation.empty_args::text": 5,
+    "mutation.truncate_at_50::json": 5,
+    "mutation.truncate_at_50::text": 5,
+    "mutation.truncate_at_85::json": 3,
+    "mutation.truncate_at_85::text": 3,
+    "mutation.truncated_then_good::json": 1,
+    "mutation.truncated_then_good::text": 1
+  }
+}

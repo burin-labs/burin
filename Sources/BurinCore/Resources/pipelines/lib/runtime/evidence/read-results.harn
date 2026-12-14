@@ -1,0 +1,409 @@
+import { workspace_runtime_path } from "../../context/workspace-ignore"
+import { output_body_has_failure_marker } from "../../host/failure-markers"
+import { test_outcome_is_non_authoritative } from "../../host/test-authority"
+import { tool_result_post_edit_check_status_from_record } from "../../tools/result-classify"
+import {
+  tool_result_embedded_field,
+  tool_result_run_outcome_from_record,
+  tool_result_run_outcome_read,
+  tool_result_test_outcome_claim,
+} from "../../tools/run-result-classify"
+import { tool_result_workspace_mutation } from "../../tools/run-result-fields"
+import {
+  HostVerifyClauseBundle,
+  HostVerifyFailedClause,
+  NativeVerificationObservation,
+  host_verify_failed_clauses_from_body,
+} from "../../types/host-verification"
+import { ToolHandlerMutation } from "../../types/tool-handler-result"
+import { missing_command_from_shell_output } from "../test-runner-availability"
+import {
+  declared_goal_state_satisfied,
+  declared_tool_postcondition_passed,
+} from "../tool-mutation-receipts"
+import {
+  completion_gate_command_satisfies_declared,
+  completion_gate_message_text,
+  completion_gate_run_command,
+  completion_gate_tool_name,
+} from "./messages"
+import {
+  CheckResult,
+  CommandObservation,
+  EvidenceCommandStatus,
+  EvidenceObservation,
+  ObservationScope,
+  ObservationSource,
+  VerificationRules,
+  WriteObservation,
+} from "./model"
+import {
+  changed_paths,
+  paths_change_source,
+  write_changes_source,
+  write_was_applied,
+} from "./writes"
+
+pub fn read_only_command(command: string, intent: string) -> bool {
+  if ["test", "build", "lint"].contains(intent) || !command {
+    return false
+  }
+  const effect = try {
+    command_workspace_effect({request: {command: command}})
+  }
+  return is_ok(effect) && unwrap(effect)?.effect == "read_effect"
+}
+
+/** The shell command declares a workspace write, whatever else it runs. */
+fn write_intent_command(command: string) -> bool {
+  guard command else {
+    return false
+  }
+  const effect = try {
+    command_workspace_effect({request: {command: command}})
+  }
+  return is_ok(effect) && unwrap(effect)?.effect == "write_effect"
+}
+
+/**
+ * A `verify` call, or a `run` that can change or check the workspace, is a
+ * check; a read-only `run` is an observation however it exited.
+ */
+pub fn completion_gate_message_is_check(message: dict) -> bool {
+  if completion_gate_tool_name(message) == "verify" {
+    return true
+  }
+  const outcome = tool_result_run_outcome_from_record(message)
+  return !read_only_command(completion_gate_run_command(message), outcome.intent ?? "")
+}
+
+fn tool_was_run(record: dict) -> bool {
+  if record?.rejected == true
+    || [
+      "rejected",
+      "blocked",
+      "cancelled",
+      "deferred",
+      "skipped",
+      "pending",
+      "in_progress",
+      "error",
+    ]
+      .contains(to_string(record?.status ?? "").lower()) {
+    return false
+  }
+  for source in [record, record?.result, record?.raw_output] {
+    if type_of(source) != "dict" {
+      continue
+    }
+    if source?.ok == false || (source?.dispatch_error ?? source?.data?.dispatch_error ?? false)
+      || ["rejected", "blocked", "deferred", "skipped"].contains(
+        to_string(source?.disposition ?? source?.data?.disposition ?? "").lower(),
+      ) {
+      return false
+    }
+  }
+  return true
+}
+
+fn could_not_start(record: dict, command: string, exit_code: int?, body: string) -> bool {
+  for source in [
+    record?._harn?.data,
+    record?.data,
+    record?.raw_output?.data,
+    record?.raw_output,
+    record?.result?.data,
+  ] {
+    if to_string(source?.verifier_unavailable ?? "").trim() {
+      return true
+    }
+  }
+  return missing_command_from_shell_output(command, exit_code, body) != ""
+}
+
+fn command_handle(record: dict, body: string) -> string {
+  const run = tool_result_embedded_field(record, "run_outcome")
+  let producer_handle = ""
+  if type_of(run) == "dict" {
+    producer_handle = to_string(run?.handle_id ?? "").trim()
+  }
+  for value in [
+    record?.handle_id,
+    record?.handle,
+    record?.args?.handle_id,
+    record?.args?.handle,
+    record?.arguments?.handle_id,
+    record?.input?.handle_id,
+    record?.raw_input?.handle_id,
+    record?.rawInput?.handle_id,
+    producer_handle,
+  ] {
+    const handle = to_string(value ?? "").trim()
+    if handle {
+      return handle
+    }
+  }
+  const captures = regex_captures(r"Handle:\s*([A-Za-z0-9_.\-]+)", body) ?? []
+  if len(captures) == 0 {
+    return ""
+  }
+  return to_string(captures[0]?.groups[0] ?? "").trim()
+}
+
+fn check_result(
+  status: EvidenceCommandStatus,
+  invalid: bool,
+  bad_output: bool,
+  empty_tests: bool,
+  missing_runner: bool,
+) -> CheckResult {
+  if invalid {
+    return "not_proven"
+  }
+  if ["blocked", "consent_denied"].contains(status) {
+    return "blocked"
+  }
+  // A zero exit with no tests still fails the check requirement.
+  if status == "succeeded" && empty_tests {
+    return "failed"
+  }
+  if ["failed", "timed_out", "killed", "spawn_failed", "cancelled"].contains(status) || bad_output {
+    return missing_runner ? "could_not_start" : "failed"
+  }
+  return status == "succeeded" ? "passed" : "not_proven"
+}
+
+/** Unlisted or unobserved project paths cannot establish a document-only mutation. */
+fn command_mutation_is_uncertain(mutation: ToolHandlerMutation?) -> bool {
+  return mutation == nil || (mutation.more ?? 0) != 0
+    || (mutation.unobserved ?? []).any({ path -> !workspace_runtime_path(path) })
+    || (mutation.mutation_status == "applied" && len(mutation.changed_paths) == 0)
+}
+
+fn read_write(harness: Harness, record: dict, tool: string, body: string) -> WriteObservation? {
+  if tool == "run" {
+    const mutation = tool_result_workspace_mutation(record)
+    if mutation?.mutation_status == "applied" {
+      const paths = mutation.changed_paths.filter({ path -> !workspace_runtime_path(path) })
+        .to_list()
+      const uncertain = command_mutation_is_uncertain(mutation)
+      if len(paths) == 0 && !uncertain {
+        return nil
+      }
+      return WriteObservation {
+        paths: paths,
+        touches_source: uncertain || paths_change_source(harness, paths),
+        checked_after_write: false,
+        check_after_edit: "unchecked",
+        feedback: body,
+      }
+    }
+  }
+  if !write_was_applied(harness, record) {
+    return nil
+  }
+  const post_edit = if tool == "edit" || tool == "scaffold" {
+    tool_result_post_edit_check_status_from_record(harness, record, body)
+  } else {
+    "ok"
+  }
+  return WriteObservation {
+    paths: changed_paths(record),
+    touches_source: write_changes_source(harness, record),
+    checked_after_write: declared_tool_postcondition_passed(record),
+    check_after_edit: post_edit,
+    feedback: body,
+  }
+}
+
+type VerifyClauseEvidence = {
+  native: NativeVerificationObservation?,
+  failures: list<HostVerifyFailedClause>,
+}
+
+fn decode_native_verification(raw: unknown) -> NativeVerificationObservation? {
+  if raw == nil {
+    return nil
+  }
+  if schema_is(raw, schema_of(NativeVerificationObservation)) {
+    return schema_expect(raw, schema_of(NativeVerificationObservation))
+  }
+  return {
+    status: "incomplete",
+    checked: 0,
+    unmeasured: ["invalid native verification observation"],
+    failures: [],
+  }
+}
+
+fn read_verify_clause_evidence(record: dict, body: string) -> VerifyClauseEvidence {
+  let raw_native = nil
+  let raw_clauses = nil
+  for source in [record?._harn, record, record?.result, record?.raw_output, record?.audit] {
+    if type_of(source) == "dict" {
+      raw_native = raw_native ?? source?.native_verification ?? source?.data?.native_verification
+      raw_clauses = raw_clauses ?? source?.failed_clauses ?? source?.data?.failed_clauses
+    }
+  }
+  if raw_clauses == nil {
+    return {
+      native: decode_native_verification(raw_native),
+      failures: host_verify_failed_clauses_from_body(body),
+    }
+  }
+  if !schema_is({failures: raw_clauses}, schema_of(HostVerifyClauseBundle)) {
+    return {
+      native: {
+        status: "incomplete",
+        checked: 0,
+        unmeasured: ["invalid failed clauses"],
+        failures: [],
+      },
+      failures: [],
+    }
+  }
+  return {
+    native: decode_native_verification(raw_native),
+    failures: schema_expect({failures: raw_clauses}, schema_of(HostVerifyClauseBundle)).failures,
+  }
+}
+
+fn read_command(
+  harness: Harness,
+  record: dict,
+  rules: VerificationRules,
+  tool: string,
+  body: string,
+) -> CommandObservation? {
+  if !["run", "verify", "wait_command", "poll_command"].contains(tool) {
+    return nil
+  }
+  const read = tool_result_run_outcome_read(record, body)
+  const outcome = read.outcome
+  const claim = tool_result_test_outcome_claim(record)
+  const invalid_claim = read.status == "rejected" || (claim.claimed && claim.outcome == nil)
+  const status = outcome?.command_status ?? "unknown"
+  const typed_command = to_string(outcome?.command ?? "").trim()
+  const command_text = typed_command ? typed_command : completion_gate_run_command(record)
+  const is_declared = (tool == "verify" && (!command_text || !rules.declared_command))
+    || completion_gate_command_satisfies_declared(harness, command_text, rules.declared_command)
+  const trusted_check = tool == "verify" || (rules.declared_command != "" && is_declared)
+  const tests_prove_nothing = test_outcome_is_non_authoritative(harness, claim.outcome, body)
+  const has_failure_marker = status == "succeeded"
+    && output_body_has_failure_marker(harness, body, "", claim.outcome)
+  const output_shows_failure = has_failure_marker && (!trusted_check || tests_prove_nothing)
+  const classification = check_result(
+    status,
+    invalid_claim,
+    output_shows_failure,
+    tests_prove_nothing,
+    could_not_start(record, command_text, outcome?.exit_code, body),
+  )
+  const clause_evidence = if is_declared && classification == "failed" {
+    read_verify_clause_evidence(record, body)
+  } else {
+    {native: nil, failures: []}
+  }
+  const mutation = tool_result_workspace_mutation(record)
+  return CommandObservation {
+    tool: tool,
+    command: command_text,
+    cwd: outcome?.cwd,
+    body: body,
+    status: status,
+    exit_code: outcome?.exit_code,
+    handle: command_handle(record, body),
+    resolves_handle: tool == "wait_command" || tool == "poll_command",
+    intent: outcome?.intent ?? "",
+    availability: invalid_claim ? "rejected" : read.status,
+    result: classification,
+    is_declared_check: is_declared,
+    read_only: read_only_command(command_text, outcome?.intent ?? ""),
+    workspace_unchanged: mutation != nil && !command_mutation_is_uncertain(mutation)
+      && mutation.changed_paths.all(workspace_runtime_path),
+    write_intent: tool == "run" && write_intent_command(command_text),
+    test_outcome: claim.outcome,
+    trusted_exit_used: !invalid_claim && status == "succeeded" && trusted_check
+      && !tests_prove_nothing
+      && has_failure_marker,
+    native_verification: clause_evidence.native,
+    failed_clauses: clause_evidence.failures,
+  }
+}
+
+/** Read tool facts and reject assistant claims or calls that did not run. */
+pub fn observation(
+  harness: Harness,
+  record: dict,
+  rules: VerificationRules,
+  source: ObservationSource,
+  position: int,
+  scope: ObservationScope = "all",
+) -> EvidenceObservation? {
+  const role = to_string(record?.role ?? "").trim().lower()
+  if role == "assistant"
+    || (source == "transcript" && !["tool", "tool_result", "user"].contains(role))
+    || !tool_was_run(record) {
+    return nil
+  }
+  const body = completion_gate_message_text(record)
+  const tool = completion_gate_tool_name(record)
+  const write = read_write(harness, record, tool, body)
+  if scope == "writes" && write == nil {
+    return nil
+  }
+  const command = scope == "writes" ? nil : read_command(harness, record, rules, tool, body)
+  const call_id = to_string(
+    record?._harn?.tool_call_id ?? record?.tool_call_id
+      ?? record?.dispatch_receipt?.tool_call_id
+      ?? "",
+  )
+    .trim()
+  const identity = if call_id {
+    call_id + "/" + (command?.status ?? "write")
+  } else {
+    // Position separates identical calls. Results seen before saving are
+    // matched by their content when no call ID is available.
+    to_string(position) + "/" + sha256(tool + "\n" + body)
+  }
+  return EvidenceObservation {
+    identity: identity,
+    call_id: call_id,
+    position: position,
+    source: source,
+    write: write,
+    command: command,
+    goal_satisfied: declared_goal_state_satisfied(record),
+  }
+}
+
+pub fn observations(
+  harness: Harness,
+  records: list,
+  rules: VerificationRules,
+  source: ObservationSource,
+  offset: int = 0,
+  scope: ObservationScope = "all",
+) -> list<EvidenceObservation> {
+  let facts: list<EvidenceObservation> = []
+  let position = offset
+  for record in records {
+    if type_of(record) == "dict" {
+      const fact = observation(harness, record, rules, source, position, scope)
+      if fact != nil {
+        facts = facts + [fact]
+      }
+    }
+    position = position + 1
+  }
+  return facts
+}
+
+/** Keep real message positions when a callback adds results before they are saved. */
+pub fn next_observation_position(facts: list<EvidenceObservation>) -> int {
+  let position = 0
+  for fact in facts {
+    position = max(position, fact.position + 1)
+  }
+  return position
+}

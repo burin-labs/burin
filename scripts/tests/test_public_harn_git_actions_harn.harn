@@ -1,0 +1,358 @@
+import { command_run } from "std/command"
+import { read_yaml } from "std/fs"
+import { with_temp_dir } from "std/testing"
+
+pipeline test_public_harn_probe_requires_a_measured_missing_ref(harness: Harness) {
+  const repo = dirname(dirname(harness.fs.cwd())) ?? ""
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const config = path_join(root, "gitconfig")
+      const commit = "a".repeat(40)
+      harness.fs.write_text(config, "")
+      harness.fs.write_text(path_join(root, ".harn-version"), "v0.10.173\n")
+      harness.fs.mkdir(path_join(root, "crates/burin-tui"), true)
+      harness.fs.write_text(
+        path_join(root, "crates/burin-tui/Cargo.lock"),
+        "?tag=v0.10.173#${commit}",
+      )
+      for mode in ["transport", "present", "fetch_failed", "empty_commit", "absent"] {
+        harness.fs.write_text(
+          path_join(root, "git"),
+          """
+#!/bin/sh
+case "$*" in
+  *does-not-exist*)
+    printf '%s\n' reached >> '${root}/negative-${mode}'
+    [ '${mode}' != transport ] || exit 128
+    [ '${mode}' != present ] || exit 0
+    exit 2 ;;
+esac
+if [ "$1" = fetch ] && [ '${mode}' = fetch_failed ]; then exit 128; fi
+if [ "$1" = rev-parse ] && [ '${mode}' != empty_commit ]; then printf '%s\n' '${commit}'; fi
+exit 0
+""",
+        )
+        const executable = command_run(
+          harness.tools,
+          {argv: ["chmod", "+x", path_join(root, "git")]},
+        )
+        assert(executable.success, to_string(executable))
+        const ran = command_run(
+          harness.tools,
+          {
+            argv: [
+              "${repo}/scripts/harnw",
+              "run",
+              "${repo}/scripts/verify-public-harn-fetch.harn",
+              "--",
+              config,
+            ],
+            cwd: root,
+            env: {PATH: "${root}:${harness.env.get("PATH") ?? ""}", RUNNER_TEMP: root},
+          },
+        )
+        if mode == "absent" {
+          assert(ran.success, to_string(ran))
+          assert(ran.stdout.contains("negative_control=failed_closed"), to_string(ran))
+        } else {
+          assert(!ran.success, "${mode} cannot prove public revision access: ${ran}")
+        }
+        if mode == "fetch_failed" {
+          assert(ran.stderr.contains("status=completed"), to_string(ran))
+          assert(ran.stderr.contains("exit=128"), to_string(ran))
+        } else if mode == "empty_commit" {
+          assert(ran.stderr.contains("returned no full commit SHA"), to_string(ran))
+        } else {
+          assert(
+            harness.fs.exists(path_join(root, "negative-${mode}")),
+            "${mode} control was not reached: ${ran}",
+          )
+        }
+      }
+    },
+  )
+}
+
+fn action_script(fs: HarnessFs, path: string) -> string {
+  const action = read_yaml(fs, path)
+  const steps = action.runs?.steps ?? []
+  assert_eq(len(steps), 1, path + " must have one bootstrap step")
+  assert_eq(steps[0].shell, "bash")
+  return to_string(steps[0].run ?? "")
+}
+
+fn run_action_script(
+  harness: {fs: HarnessFs, process: HarnessProcess},
+  script: string,
+  root: string,
+  env_file: string,
+  config: string,
+) -> dict {
+  return harness.process.run(
+    {
+      program: "bash",
+      args: ["-c", script],
+      cwd: root,
+      sandbox_profile: "workspace_paths",
+      timeout_ms: 10000,
+      env: {
+        RUNNER_TEMP: root,
+        GITHUB_ACTION_PATH: path_join(
+          dirname(dirname(harness.fs.cwd())) ?? "",
+          ".github/actions/harn-public-git",
+        ),
+        GITHUB_WORKSPACE: path_join(root, "unrelated-caller-workspace"),
+        GITHUB_ENV: env_file,
+        GIT_CONFIG_GLOBAL: config,
+        GIT_CONFIG_NOSYSTEM: "0",
+        GIT_TERMINAL_PROMPT: "1",
+      },
+    },
+  )
+}
+
+pipeline test_public_harn_git_actions_replace_host_state_and_clear_their_file(harness: Harness) {
+  const configure = action_script(harness.fs, "../../.github/actions/harn-public-git/action.yml")
+  const clear = action_script(harness.fs, "../../.github/actions/clear-harn-git-config/action.yml")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const env_file = path_join(root, "github-env")
+      const hostile = path_join(root, "hostile-config")
+      harness.fs.write_text(
+        hostile,
+        "[url \"https://harn-public-fetch.invalid/\"]\n\tinsteadOf = https://github.com/\n",
+      )
+      const configured = run_action_script(
+        pick(harness, ["fs", "process"]),
+        configure,
+        root,
+        env_file,
+        hostile,
+      )
+      assert(configured.success, to_string(configured.stderr ?? configured.combined))
+      const public_config = path_join(root, "harn-public-gitconfig")
+      assert_eq(to_int(harness.fs.stat(public_config)?.size), 0)
+      const projections = harness.fs.read_text(env_file)
+      for expected in [
+        "GIT_CONFIG_GLOBAL=" + public_config,
+        "GIT_CONFIG_NOSYSTEM=1",
+        "GIT_TERMINAL_PROMPT=0",
+        "CARGO_NET_GIT_FETCH_WITH_CLI=true",
+      ] {
+        assert(contains(projections, expected), expected)
+      }
+      const isolated = harness.process.run(
+        {
+          program: "git",
+          args: ["config", "--global", "--get-regexp", "^url\\."],
+          cwd: root,
+          sandbox_profile: "workspace_paths",
+          timeout_ms: 10000,
+          env: {GIT_CONFIG_GLOBAL: public_config, GIT_CONFIG_NOSYSTEM: "1"},
+        },
+      )
+      assert(!isolated.success, "hostile URL rewrite leaked through public Git isolation")
+      const cleared = run_action_script(
+        pick(harness, ["fs", "process"]),
+        clear,
+        root,
+        env_file,
+        public_config,
+      )
+      assert(cleared.success, to_string(cleared.stderr ?? cleared.combined))
+      assert(!(harness.fs.exists(public_config) ?? false))
+      const final_projections = harness.fs.read_text(env_file)
+      for expected in ["GIT_CONFIG_GLOBAL=\n", "GIT_CONFIG_NOSYSTEM=\n", "GIT_TERMINAL_PROMPT=\n"] {
+        assert(contains(final_projections, expected), expected)
+      }
+    },
+  )
+}
+
+pipeline test_public_git_isolation_routes_swiftpm_submodule_and_clears_override(harness: Harness) {
+  const configure = action_script(harness.fs, "../../.github/actions/harn-public-git/action.yml")
+  const clear = action_script(harness.fs, "../../.github/actions/clear-harn-git-config/action.yml")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const env_file = path_join(root, "github-env")
+      const hostile = path_join(root, "hostile-config")
+      harness.fs.write_text(hostile, "")
+      const configured = run_action_script(
+        pick(harness, ["fs", "process"]),
+        configure,
+        root,
+        env_file,
+        hostile,
+      )
+      assert(configured.success, to_string(configured.stderr))
+      const public_config = path_join(root, "harn-public-gitconfig")
+      assert_eq(to_int(harness.fs.stat(public_config).size), 0)
+      const result = harness.process.run(
+        {
+          program: "bash",
+          args: [
+            "-c",
+            """
+set -euo pipefail
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=url.https://hostile.invalid/.insteadOf
+export GIT_CONFIG_VALUE_0=git@github.com:
+while IFS='=' read -r key value; do export "$key=$value"; done < "$GITHUB_ENV"
+git init -q repo
+git -C repo remote add grammar git@github.com:tree-sitter/tree-sitter
+git -C repo remote add other git@github.com:example/other-public
+git -C repo remote add outside git@gitlab.com:example/private
+git -C repo remote get-url grammar
+git -C repo remote get-url other
+git -C repo remote get-url outside
+""",
+          ],
+          cwd: root,
+          sandbox_profile: "workspace_paths",
+          timeout_ms: 10000,
+          env: {GITHUB_ENV: env_file},
+        },
+      )
+      assert(result.success, to_string(result.stderr))
+      assert_eq(
+        trim(result.stdout),
+        "https://github.com/tree-sitter/tree-sitter\nhttps://github.com/example/other-public\ngit@gitlab.com:example/private",
+      )
+      const cleared = run_action_script(
+        pick(harness, ["fs", "process"]),
+        clear,
+        root,
+        env_file,
+        public_config,
+      )
+      assert(cleared.success, to_string(cleared.stderr))
+      assert(contains(harness.fs.read_text(env_file), "GIT_CONFIG_COUNT=0\n"))
+      const after_clear = harness.process.run(
+        {
+          program: "bash",
+          args: [
+            "-c",
+            """
+set -euo pipefail
+while IFS='=' read -r key value; do export "$key=$value"; done < "$GITHUB_ENV"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+git -C repo remote get-url grammar
+""",
+          ],
+          cwd: root,
+          sandbox_profile: "workspace_paths",
+          timeout_ms: 10000,
+          env: {GITHUB_ENV: env_file},
+        },
+      )
+      assert(after_clear.success, to_string(after_clear.stderr))
+      assert_eq(trim(after_clear.stdout), "git@github.com:tree-sitter/tree-sitter")
+    },
+  )
+}
+
+pipeline test_public_harn_action_routes_actual_cargo_source_fetch_through_git(harness: Harness) {
+  const configure = action_script(harness.fs, "../../.github/actions/harn-public-git/action.yml")
+  const git_fixture_helpers = harness.fs.read_text("lib/git-fixture.sh")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const env_file = path_join(root, "github-env")
+      const hostile = path_join(root, "hostile-config")
+      harness.fs.write_text(hostile, "")
+      const configured = run_action_script(
+        pick(harness, ["fs", "process"]),
+        configure,
+        root,
+        env_file,
+        hostile,
+      )
+      assert(configured.success, configured.stderr)
+      const result = harness.process.run(
+        {
+          program: "bash",
+          args: [
+            "-c",
+            git_fixture_helpers
+              + """
+set -euo pipefail
+hook_variables=$(git rev-parse --local-env-vars)
+grep -Fxq GIT_INDEX_FILE <<< "$hook_variables"
+git_fixture_detach_from_hook_env
+while IFS='=' read -r key value; do export "$key=$value"; done < "$GITHUB_ENV"
+real_git=$(command -v git)
+real_cargo=$(command -v cargo)
+mkdir -p source/src consumer shim sentinel
+"$real_git" -C sentinel init -q
+git_fixture_configure sentinel
+printf 'parent fixture\n' > sentinel/sentinel
+"$real_git" -C sentinel add .
+"$real_git" -C sentinel commit -qm sentinel
+"$real_git" hash-object sentinel/.git/index > parent-index-before
+"$real_git" -C sentinel rev-parse HEAD > parent-head-before
+export GIT_INDEX_FILE="$PWD/sentinel/.git/index"
+# Exercise the same repository-local hook boundary with a real parent index.
+git_fixture_detach_from_hook_env
+[[ ! -v GIT_INDEX_FILE ]]
+printf '[package]\nname="public-dependency"\nversion="0.1.0"\nedition="2021"\n' > source/Cargo.toml
+printf 'pub fn fixture() {}\n' > source/src/lib.rs
+"$real_git" -C source init -q
+git_fixture_configure source
+"$real_git" -C source add .
+"$real_git" -C source commit -qm fixture
+"$real_git" hash-object sentinel/.git/index > parent-index-after
+"$real_git" -C sentinel rev-parse HEAD > parent-head-after
+cmp parent-index-before parent-index-after || { printf 'Git fixture changed parent index\n' >&2; exit 1; }
+cmp parent-head-before parent-head-after || { printf 'Git fixture changed parent ref\n' >&2; exit 1; }
+printf '[package]\nname="consumer"\nversion="0.1.0"\nedition="2021"\n[dependencies]\npublic-dependency={git="file://%s/source"}\n' "$PWD" > consumer/Cargo.toml
+mkdir consumer/src
+printf 'fn main() {}\n' > consumer/src/main.rs
+cat > shim/git <<'SHIM'
+#!/bin/bash
+printf '%s\n' "$*" >> "$GIT_ROUTE_TRACE"
+record_method() {
+  while [[ "$1" == -c ]]; do shift 2; done
+  printf '%s\n' "$1" >> "$GIT_ROUTE_METHODS"
+}
+record_method "$@"
+exec "$REAL_GIT" "$@"
+SHIM
+chmod +x shim/git
+export REAL_GIT="$real_git" GIT_ROUTE_TRACE="$PWD/git-route" GIT_ROUTE_METHODS="$PWD/git-methods" PATH="$PWD/shim:$PATH"
+export CARGO_HOME="$PWD/cargo-home" CARGO_TARGET_DIR="$PWD/target"
+export RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER=
+"$real_cargo" metadata --manifest-path consumer/Cargo.toml --format-version 1 > metadata.json
+""",
+          ],
+          cwd: root,
+          sandbox_profile: "workspace_paths",
+          timeout_ms: 30000,
+          env: {
+            GITHUB_ENV: env_file,
+            CARGO_NET_GIT_FETCH_WITH_CLI: "false",
+            BURIN_ALLOW_RAW_CARGO: "1",
+          },
+        },
+      )
+      assert(result.success, result.stderr)
+      const metadata = json_parse(harness.fs.read_text(path_join(root, "metadata.json")))
+      assert(
+        metadata.packages.any(
+          fn(package) { package.name == "public-dependency"
+            && starts_with(package.source ?? "", "git+file:") },
+        ),
+      )
+      const trace = path_join(root, "git-route")
+      assert(harness.fs.exists(trace), "Cargo resolved the source without reaching system Git")
+      const git_commands = harness.fs.read_text(trace)
+      const git_methods = harness.fs.read_text(path_join(root, "git-methods"))
+      assert(
+        regex_match(r"(?m)^fetch$", git_methods) != nil,
+        "Cargo never dispatched its source fetch through Git: " + git_commands,
+      )
+    },
+  )
+}

@@ -1,0 +1,170 @@
+import { ast_parse_errors, ast_parse_errors_result } from "std/ast"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { parse_errors_to_diagnostics } from "../../pipelines/lib/tools/parse-diagnostics"
+import {
+  append_diagnostics_to_result,
+  diagnostics_coverage,
+} from "../../pipelines/lib/tools/post-edit-diagnostics"
+import { static_check_fallback } from "../../pipelines/lib/tools/static-check-fallback"
+import { exec_calls } from "./static_check_fallback_test_helpers"
+
+pipeline test_verified_parser_findings_remain_located_without_claiming_type_coverage(
+  harness: Harness,
+) {
+  const source = "fn example() { let value = ; }\n"
+  const parse = ast_parse_errors(harness.ast, source, "rust")
+  assert(parse.supported && len(parse.errors) > 0)
+  assert_eq(parse.health.coverage, "inconclusive")
+  const result = parse_errors_to_diagnostics(parse)
+  assert(result.available)
+  assert(result.error_count > 0)
+  assert(len(result.diagnostics) > 0)
+  assert_eq(result.diagnostics[0]?.line, 1)
+  assert_eq(result.diagnostics[0]?.severity_label, "ERROR")
+  assert((result.diagnostics[0]?.message ?? "").contains("syntax"))
+  assert(parse_errors_to_diagnostics(parse, true).available)
+  const unverified = parse
+    + {health: parse.health + {corpus: parse.health.corpus + {fitness: "unverified"}}}
+  const advisory = parse_errors_to_diagnostics(unverified)
+  assert_eq(advisory.error_count, 0)
+  assert_eq(advisory.diagnostics[0]?.severity_label, "ADVISORY")
+  assert(!parse_errors_to_diagnostics(unverified, true).available)
+}
+
+pipeline test_modern_kotlin_parser_findings_require_compiler_confirmation(harness: Harness) {
+  const source =
+    "class Logger { fun log(message: String) {} }\ncontext(logger: Logger)\nfun example() { logger.log(\"ok\") }\n"
+  const parsed = ast_parse_errors(harness.ast, source, "kotlin")
+  assert_eq(parsed.health.grammar.language, "kotlin")
+  assert_eq(parsed.health.corpus.fitness, "verified")
+  assert(len(parsed.errors) > 0, "the bundled grammar must reach the modern-syntax gap")
+  const result = parse_errors_to_diagnostics(parsed)
+  assert(result.available)
+  assert_eq(result.error_count, 0)
+  assert_eq(result.diagnostics[0]?.severity_label, "ADVISORY")
+  assert(!parse_errors_to_diagnostics(parsed, true).available)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "Example.kt")
+      harness.fs.write_text(path, source)
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "lsp",
+            method: "diagnostics",
+            unregistered_ok: true,
+            result: {available: false, diagnostics: [], error_count: 0},
+          },
+        ],
+        { _ ->
+          const feedback = append_diagnostics_to_result(harness, "Edited Example.kt", path)
+          assert(feedback.contains("## Advisory notes ("), feedback)
+          assert(!feedback.contains("## Diagnostics ("), feedback)
+          assert_eq(harness.fs.read_text(path), source)
+        },
+      )
+    },
+  )
+}
+
+pipeline test_unsupported_or_unattested_parse_never_reads_as_clean(harness: Harness) {
+  const unsupported = ast_parse_errors(harness.ast, "example", "__missing__")
+  assert(!parse_errors_to_diagnostics(unsupported, true).available)
+  const unattested = ast_parse_errors_result({supported: true, errors: []})
+  assert(!parse_errors_to_diagnostics(unattested, true).available)
+  const clean = ast_parse_errors(harness.ast, "fn example() {}", "rust")
+  const measured = parse_errors_to_diagnostics(clean, true)
+  assert(measured.available)
+  assert_eq(measured.error_count, 0)
+  const resolved = ast_parse_errors_result(
+    {
+      supported: true,
+      errors: [{start_row: 0, snippet: "valid modern syntax"}],
+      health: clean.health + {source: {observation: "errors", authority: "configured-compiler"}},
+    },
+  )
+  const compiler_accepted = parse_errors_to_diagnostics(resolved, true)
+  assert(compiler_accepted.available)
+  assert_eq(compiler_accepted.error_count, 0)
+  assert_eq(len(compiler_accepted.diagnostics), 0)
+}
+
+/** Java syntax checking uses the shared parser without starting `javac`. */
+pipeline test_static_check_fallback_java_uses_tree_sitter_syntax_without_process(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "Example.java")
+      harness.fs.write_text(
+        path,
+        "class Example {\n  int f() {\n    int x = 1\n    return x;\n  }\n}\n",
+      )
+      const result = static_check_fallback(harness, path, "java")
+      assert(result.available, "java tree-sitter syntax fallback must be available")
+      assert_eq(result.provenance, "tree-sitter-parse")
+      assert(result.error_count > 0, "broken Java fixture must surface syntax diagnostics")
+      const first = result.diagnostics[0]
+      assert(first.column > 0, "Java diagnostics need a 1-based column")
+      assert_eq(len(exec_calls(harness.testing)), 0, "Java fallback must not start a compiler")
+    },
+  )
+}
+
+pipeline test_static_check_fallback_java_clean_parse_is_available_syntax_only(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "Example.java")
+      harness.fs.write_text(
+        path,
+        "class Example {\n  int f() {\n    int x = 1;\n    return x;\n  }\n}\n",
+      )
+      const result = static_check_fallback(harness, path, "java")
+      assert(result.available, "clean Java syntax fallback must be available")
+      assert_eq(result.error_count, 0)
+      assert_eq(result.provenance, "tree-sitter-parse")
+      assert_eq(diagnostics_coverage(result.provenance), "syntactic_only")
+      assert_eq(len(exec_calls(harness.testing)), 0, "Java fallback must not start a compiler")
+    },
+  )
+}
+
+pipeline test_parse_diagnostics_include_whole_file_overwrite_hint(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "broken.ts")
+      harness.fs.write_text(path, "export const =\n")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "lsp",
+            method: "diagnostics",
+            unregistered_ok: true,
+            result: {diagnostics: [], error_count: 0, available: false},
+          },
+        ],
+        { _ ->
+          const result = append_diagnostics_to_result(harness, "Edited broken.ts", path)
+          assert(
+            result.contains("## Diagnostics (") && result.contains("tree-sitter-parse"),
+            result,
+          )
+          assert(
+            result.contains("newly-created or broadly syntax-broken file")
+              && result.contains("overwrite: true"),
+            result,
+          )
+          assert(
+            result.contains("Syntax-level checker reported findings")
+              && !result.contains("Fix these errors before running verification."),
+            result,
+          )
+        },
+      )
+    },
+  )
+}

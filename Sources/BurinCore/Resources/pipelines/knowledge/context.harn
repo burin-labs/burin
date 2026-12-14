@@ -1,0 +1,53 @@
+// knowledge/context.harn
+//
+// Ports `burin headless context [--retry]` from Swift to a Harn pipeline.
+// The heavy lifting still happens in BurinCore — the Swift dispatcher
+// (`runContextPipeline` in PipelineSubcommands.swift) captures
+// `ProjectContextReadiness`, optionally retries failed maintenance
+// entries through `MaintenanceQueueStore`, and hands both the compact
+// text rendering and the canonical JSON encoding through
+// `pipeline_input`. The pipeline selects the right output stream for the
+// caller and emits the retry header when applicable.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+fn pluralize(count: int, singular: string, plural: string) -> string {
+  if count == 1 {
+    return singular
+  }
+  return plural
+}
+
+fn retry_banner(retry_result: dict) -> string {
+  const {moved_count: moved = 0, permanently_failed_count: permanent = 0} = retry_result ?? {}
+  const suffix_moved = pluralize(moved, "entry", "entries")
+  let banner = "Re-enqueued ${moved} failed maintenance ${suffix_moved}"
+  if permanent > 0 {
+    const suffix_permanent = pluralize(permanent, "entry", "entries")
+    banner = banner
+      + "; ${permanent} permanently-failed ${suffix_permanent} skipped (max 3 attempts reached)"
+  }
+  return banner
+}
+
+/**
+ * Pipeline entry point. Reads `{compact_text, readiness_json, retry, retry_result, output_format}`.
+ */
+pipeline knowledge_context(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const output_format = to_string(input?.output_format ?? "text").lower()
+  const do_retry: bool = input?.retry ?? false
+  const retry_result = input?.retry_result ?? {}
+  if output_format == "json" || output_format == "jsonl" {
+    const body = to_string(input?.readiness_json ?? "")
+    host_set_result(harness, body)
+    return
+  }
+  const compact_text = to_string(input?.compact_text ?? "")
+  if do_retry {
+    const banner = retry_banner(retry_result)
+    host_set_result(harness, banner + "\n" + compact_text)
+    return
+  }
+  host_set_result(harness, compact_text)
+}

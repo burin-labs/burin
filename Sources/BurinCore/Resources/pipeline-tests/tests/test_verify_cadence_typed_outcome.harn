@@ -1,0 +1,184 @@
+import { agent_capture_events } from "std/agent/events"
+import { with_scenario } from "std/testing"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import {
+  fresh_tool_outcome_test_session,
+  install_tool_outcome_sink,
+  tool_outcome_event_router,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+import { verify_cadence_of } from "../../pipelines/lib/runtime/workflow/verify-cadence"
+import {
+  run_dispatch_result,
+  run_dispatch_status_result,
+} from "../../pipelines/lib/tools/run-dispatch-result"
+import { handler_run_result } from "../../pipelines/lib/tools/surface-run-result"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+fn observe(
+  harness: Harness,
+  session: string,
+  id: string,
+  name: string,
+  args: dict,
+  result: dict,
+) -> nil {
+  tool_outcome_event_router(
+    harness,
+    session,
+    {type: "tool_call", tool_call_id: id, tool_name: name, kind: "execute", raw_input: args},
+  )
+  tool_outcome_event_router(
+    harness,
+    session,
+    {
+      type: "tool_call_update",
+      tool_call_id: id,
+      tool_name: name,
+      status: "completed",
+      raw_output: result,
+    },
+  )
+}
+
+pipeline test_verify_cadence_uses_runner_facts_over_rendered_headers(harness: Harness) {
+  const session = "typed-verify-cadence"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), session)
+  const failed = handler_run_result(
+    run_dispatch_result(
+      "Command succeeded (exit 0): pytest",
+      {status: "completed", exit_code: 1},
+      "pytest",
+      "test",
+    ),
+  )
+  observe(harness, session, "red", "verify", {}, failed)
+  assert(
+    verify_cadence_of(harness.runtime, session).redVerifyOpen,
+    "an executed failure must open the red epoch",
+  )
+  observe(harness, session, "absent", "verify", {}, {text: "Command succeeded (exit 0): pytest"})
+  assert(
+    verify_cadence_of(harness.runtime, session).redVerifyOpen,
+    "text without a result must not clear failure",
+  )
+  const malformed = failed
+    + {data: failed.data + {run_outcome: failed.data.run_outcome + {exit_code: 0}}}
+  observe(harness, session, "malformed", "verify", {}, malformed)
+  assert(
+    verify_cadence_of(harness.runtime, session).redVerifyOpen,
+    "a contradictory result must not clear failure",
+  )
+  const passed = handler_run_result(
+    run_dispatch_result(
+      "Command failed (exit 1): pytest",
+      {status: "completed", exit_code: 0},
+      "pytest",
+      "test",
+    ),
+  )
+  observe(harness, session, "green", "verify", {}, passed)
+  assert(
+    !verify_cadence_of(harness.runtime, session).redVerifyOpen,
+    "a later executed success must clear the red epoch",
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), session)
+}
+
+pipeline test_verify_cadence_tracks_the_runner_handle_without_rendered_text(harness: Harness) {
+  const session = "typed-background-verify-cadence"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), session)
+  const running = handler_run_result(
+    run_dispatch_result(
+      "Verification is still running.",
+      {status: "running", handle_id: "cmd_typed"},
+      "pytest",
+      "test",
+    ),
+  )
+  observe(harness, session, "start", "verify", {}, running)
+  const unrelated = handler_run_result(
+    run_dispatch_result("Finished.", {status: "completed", exit_code: 0}, "other"),
+  )
+  observe(harness, session, "other", "wait_command", {handle_id: "other"}, unrelated)
+  assert(
+    !verify_cadence_of(harness.runtime, session).redVerifyOpen,
+    "an unrelated handle must not settle verification",
+  )
+  const failed = handler_run_result(
+    run_dispatch_result(
+      "Verification finished.",
+      {status: "completed", exit_code: 1},
+      "pytest",
+      "test",
+    ),
+  )
+  observe(harness, session, "wait", "wait_command", {handle_id: "cmd_typed"}, failed)
+  const cadence = verify_cadence_of(harness.runtime, session)
+  assert(
+    cadence.redVerifyOpen && cadence.verifyRuns == 1,
+    "the matching background failure must be observed once",
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), session)
+}
+
+pipeline test_denied_verify_is_not_a_success(harness: Harness) {
+  const session = "typed-denied-verify-cadence"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), session)
+  const denied = handler_run_result(
+    run_dispatch_status_result("Permission was denied.", "consent_denied", "pytest"),
+  )
+  observe(harness, session, "denied", "verify", {}, denied)
+  assert(
+    verify_cadence_of(harness.runtime, session).redVerifyOpen,
+    "a denied verifier must not be counted as green",
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), session)
+}
+
+pipeline test_live_verify_reaches_cadence_with_the_runner_result(harness: Harness) {
+  const session = "typed-verify-live-${harness.random.uuid()}"
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks({verify_command: "pytest -q"})
+        + [
+          {
+            capability: "process",
+            method: "exec",
+            result: {
+              status: "completed",
+              exit_code: 1,
+              success: false,
+              inline_output: "test failed",
+              line_count: 1,
+            },
+          },
+        ],
+      llm: [
+        {tool_calls: [{id: "verify-live", name: "verify", arguments: {}}]},
+        {text: "<done>##DONE##</done>"},
+      ],
+    },
+    { _ ->
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), session)
+      install_tool_outcome_sink(harness, session)
+      const captured = agent_capture_events(
+        harness.agent,
+        session,
+        fn() { return run_turn(harness, {session_id: session}, "Verify the project.", "agent") },
+      )
+      const updates = (captured?.events ?? []).filter(
+        { event ->
+          event?.type == "tool_call_update" && event?.tool_name == "verify"
+            && event?.raw_output?.data?.run_outcome?.command_status == "failed"
+        },
+      )
+      assert(len(updates) == 1, "the live turn must publish the failed verifier's typed result")
+      assert(
+        verify_cadence_of(harness.runtime, session).redVerifyOpen,
+        "the live verifier failure must reach cadence",
+      )
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), session)
+    },
+  )
+}

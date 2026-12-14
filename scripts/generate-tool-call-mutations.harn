@@ -1,0 +1,46 @@
+import { parse_args } from "std/cli"
+import { sync_artifacts } from "./lib/repository-scripts"
+import { mutation_corpus } from "./lib/tool-call-mutations"
+
+type Arguments = {
+  write: bool,
+  output: string,
+  _errors: list<string>,
+  _extras: list<string>,
+  _positional: list<string>,
+}
+
+fn main(harness: Harness) {
+  const args = schema_expect(
+    parse_args(
+      argv,
+      [
+        {kind: "flag", name: "write", flags: ["--write"]},
+        {
+          kind: "option",
+          name: "output",
+          flags: ["--output"],
+          default:
+            "Sources/BurinCore/Resources/pipeline-tests/fixtures/tool-call-spans/mutations.jsonl",
+        },
+      ],
+    ),
+    schema_of(Arguments),
+  )
+  require len(args._errors) == 0 && len(args._extras) == 0 && len(args._positional) == 0,
+    "usage: generate-tool-call-mutations.harn [--write] [--output <corpus.jsonl>]"
+  const corpus = mutation_corpus()
+  const content = "${corpus.rows.map({ row -> json_stringify(row) }).to_list().join("\n")}\n"
+  const root = path_normalize(path_join(harness.fs.source_dir(), ".."))
+  harness.stdio.println(
+    "mutations: ${len(corpus.rows)} from ${corpus.seeds} seed(s) x ${corpus.operators} operator(s) (${corpus.controls} became negative controls)",
+  )
+  if !sync_artifacts(
+    pick(harness, ["fs", "stdio"]),
+    [{path: args.output, content: content}],
+    !args.write,
+    root,
+  ) {
+    harness.runtime.exit(1)
+  }
+}

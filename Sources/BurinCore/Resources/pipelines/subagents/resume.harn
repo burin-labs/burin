@@ -1,0 +1,44 @@
+// subagents/resume.harn
+//
+// Resume a previously-suspended subagent (or replay from a
+// snapshot path). Wraps the harn#1837 / S-03
+// `__host_worker_resume(worker_or_snapshot, input_or_options?,
+// continue_transcript?)` primitive so the host can drive a
+// resume from the `/subagents` TUI + `burin subagents
+// resume <handle>` CLI (#944).
+//
+// Input envelope:
+//
+//     {
+//       "handle": "wkr_a1f3",
+//       "input": { ... }              // optional new input
+//       "continue_transcript": true   // optional; default true
+//     }
+//
+// Output (host_set_result):
+//
+//     {
+//       "ok": true,
+//       "handle": "wkr_a1f3",
+//       "resumed_at": "2026-05-21T11:00:01Z"
+//     }
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+pipeline default(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const handle = input?.handle ?? ""
+  if handle == "" {
+    host_set_result(
+      harness,
+      json_stringify({ok: false, error: "subagents resume: missing `handle`"}),
+    )
+    return
+  }
+  const {input: resume_input = nil, continue_transcript = true} = input ?? {}
+  const result = __host_worker_resume(handle, resume_input, continue_transcript)
+  host_set_result(
+    harness,
+    json_stringify({ok: true, handle: handle, resumed_at: result?.resumed_at ?? ""}),
+  )
+}

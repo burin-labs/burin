@@ -1,0 +1,309 @@
+import { with_fs, with_scenario } from "std/testing"
+import { atlas_node_summary, atlas_serve } from "../../pipelines/infra/atlas"
+import { current_path_blurb_hash } from "../../pipelines/infra/path-blurbs"
+import {
+  AtlasGraphInput,
+  AtlasSummary,
+  atlas_assemble,
+  atlas_build,
+  atlas_caption_summary,
+  atlas_fold_nodes,
+  atlas_git_ignored,
+  atlas_text,
+  atlas_tree_stamp,
+} from "../../pipelines/lib/atlas/atlas"
+import { host_process_run } from "../../pipelines/lib/host/process"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+
+// The Swift companion kit decodes this same file, so both sides are pinned to
+// one `burin.atlas.v1` document.
+const SHARED_FIXTURE = "../../../../../spec/atlas/atlas-v1.example.json"
+
+const FIXTURE_HEAD = "0123456789abcdef0123456789abcdef01234567"
+
+const FIXTURE_GENERATED_AT = "2026-10-03T15:00:00Z"
+
+/** A TypeScript monorepo: three packages under one folder plus a loose tools dir. */
+const FIXTURE_FILES = {
+  "atlas-fixture/packages/app/package.json": "{\"name\": \"app\"}\n",
+  "atlas-fixture/packages/app/src/main.ts":
+    "import { Model } from \"../../core/src/model\";\nimport { render } from \"../../ui/src/view\";\nexport const app = render(new Model());\n",
+  "atlas-fixture/packages/core/package.json": "{\"name\": \"core\"}\n",
+  "atlas-fixture/packages/core/README.md":
+    "# core\n\nDomain model shared by every package in the fixture.\n",
+  "atlas-fixture/packages/core/src/model.ts": "export class Model {}\n",
+  "atlas-fixture/packages/ui/package.json": "{\"name\": \"ui\"}\n",
+  "atlas-fixture/packages/ui/src/view.ts":
+    "import { Model } from \"../../core/src/model\";\nexport function render(m: Model) { return m; }\n",
+  "atlas-fixture/tools/gen.ts": "export const gen = 1;\n",
+  // Ignored trees the index still walks must not reach the map.
+  "atlas-fixture/.gitignore": "cache/\n",
+  "atlas-fixture/cache/pkg/package.json": "{\"name\": \"pkg\"}\n",
+  "atlas-fixture/cache/pkg/index.ts": "import { Model } from \"../../packages/core/src/model\";\n",
+}
+
+/**
+ * Real captions, plus one model caption written against an older version of
+ * `packages/ui`, so the shared fixture carries a stale summary for the iPad to
+ * render. Staleness still comes from the real folder hash comparison.
+ */
+fn fixture_summary(harness: Harness, id: string) -> AtlasSummary {
+  if id == "packages/ui" {
+    return atlas_caption_summary(
+      nil,
+      {blurb: "Renders the domain model for people.", content_hash: "hash-before-the-last-edit"},
+      current_path_blurb_hash(harness, id, "dir"),
+    )
+  }
+  return atlas_node_summary(harness, id)
+}
+
+fn ids(nodes: list) -> list<string> {
+  let out: list<string> = []
+  for node in nodes {
+    out = out + [node.id]
+  }
+  return out
+}
+
+fn node_by_id(nodes: list, id: string) -> dict? {
+  for node in nodes {
+    if node.id == id {
+      return node
+    }
+  }
+  return nil
+}
+
+pipeline test_atlas_folds_modules_into_folders_without_single_child_chains(harness: Harness) {
+  const graph: AtlasGraphInput = {
+    nodes: [
+      {id: ".", files: 2, languages: ["swift"]},
+      {id: "Sources/BurinApp", files: 10, languages: ["swift"]},
+      {id: "Sources/BurinCore", files: 30, languages: ["swift"]},
+      {id: "apps/ipad/Kit", files: 4, languages: ["swift"]},
+      {id: "crates/tui", files: 5, languages: ["rust"]},
+      {id: "crates/tui/util", files: 3, languages: ["rust"]},
+      {id: "site/src/a", files: 1, languages: ["typescript"]},
+      {id: "site/src/b", files: 2, languages: ["typescript", "css"]},
+    ],
+    edges: [],
+    index_seq: 0,
+  }
+  const nodes = atlas_fold_nodes(graph, "demo")
+  assert_eq(
+    ids(nodes),
+    [
+      ".",
+      "Sources",
+      "Sources/BurinApp",
+      "Sources/BurinCore",
+      "apps/ipad/Kit",
+      "crates/tui",
+      "crates/tui/util",
+      "site/src",
+      "site/src/a",
+      "site/src/b",
+    ],
+    "groups exist only where a folder holds two or more children",
+  )
+  const root = node_by_id(nodes, ".")
+  assert_eq(root?.parent, nil, "the root is the only node without a parent")
+  assert_eq(root?.label, "demo", "the root module is labeled with the project name")
+  const sources = node_by_id(nodes, "Sources")
+  assert_eq(sources?.kind, "group")
+  assert_eq(sources?.parent, ".", "top-level folders sit under the root")
+  assert_eq(sources?.files, 40, "a group totals its modules' files")
+  assert_eq(node_by_id(nodes, "Sources/BurinCore")?.parent, "Sources")
+  assert_eq(node_by_id(nodes, "Sources/BurinCore")?.label, "BurinCore")
+  const kit = node_by_id(nodes, "apps/ipad/Kit")
+  assert_eq(kit?.parent, ".", "a one-child folder chain collapses away")
+  assert_eq(kit?.label, "apps/ipad/Kit", "a collapsed node keeps the path it stands for")
+  const util = node_by_id(nodes, "crates/tui/util")
+  assert_eq(util?.parent, "crates/tui", "a module nested in a module is its child")
+  assert_eq(util?.kind, "module")
+  const site = node_by_id(nodes, "site/src")
+  assert_eq(site?.label, "site/src")
+  assert_eq(site?.languages, ["css", "typescript"], "a group unions its languages")
+}
+
+pipeline test_atlas_marks_model_captions_stale_when_the_folder_changed(harness: Harness) {
+  assert_eq(
+    atlas_caption_summary("From the README.", {blurb: "old", content_hash: "x"}, "y"),
+    {summary: "From the README.", stale: false},
+    "repository captions are read fresh and win",
+  )
+  assert_eq(
+    atlas_caption_summary(nil, {blurb: "Runs agents.", content_hash: "h1"}, "h1"),
+    {summary: "Runs agents.", stale: false},
+  )
+  assert_eq(
+    atlas_caption_summary(nil, {blurb: "Runs agents.", content_hash: "h1"}, "h2"),
+    {summary: "Runs agents.", stale: true},
+    "a caption written against an older folder hash is stale",
+  )
+  assert_eq(
+    atlas_caption_summary(nil, {blurb: "Runs agents.", content_hash: "h1"}, ""),
+    {summary: "Runs agents.", stale: true},
+    "an unmeasurable folder never vouches for a caption",
+  )
+  assert_eq(atlas_caption_summary(nil, nil, "h1"), {summary: nil, stale: false})
+}
+
+pipeline test_atlas_output_is_deterministic(harness: Harness) {
+  const graph: AtlasGraphInput = {
+    nodes: [{id: "b", files: 1, languages: ["go"]}, {id: "a", files: 1, languages: ["go"]}],
+    edges: [{from: "b", to: "a", weight: 2}, {from: "a", to: "b", weight: 1}],
+    index_seq: 7,
+  }
+  const first = atlas_text(atlas_assemble(graph, "p", nil, FIXTURE_GENERATED_AT))
+  const reordered: AtlasGraphInput = {
+    nodes: [{id: "a", files: 1, languages: ["go"]}, {id: "b", files: 1, languages: ["go"]}],
+    edges: [{from: "a", to: "b", weight: 1}, {from: "b", to: "a", weight: 2}],
+    index_seq: 7,
+  }
+  assert_eq(
+    atlas_text(atlas_assemble(reordered, "p", nil, FIXTURE_GENERATED_AT)),
+    first,
+    "input order never changes the bytes",
+  )
+  assert(first.contains("\"head\": null"), "a project outside git says so")
+}
+
+@serial(group: "codeindex")
+pipeline test_atlas_builds_the_shared_fixture_from_a_real_index(harness: Harness) {
+  with_fs(
+    harness.fs,
+    FIXTURE_FILES,
+    { dir ->
+      const root = path_join(dir, "atlas-fixture")
+      const init = host_process_run(harness, ["git", "init", "-q"], root, "inherit", 30000)
+      assert_eq(init.exit_code, 0, "the fixture is a git checkout")
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      const atlas = with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "workspace", method: "project_root", result: root},
+            {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+          ],
+          llm: [],
+        },
+        { _ ->
+          atlas_build(
+            harness.code_index,
+            root,
+            FIXTURE_HEAD,
+            FIXTURE_GENERATED_AT,
+            { id -> fixture_summary(harness, id) },
+            { ids -> atlas_git_ignored(harness, root, ids) },
+          )
+        },
+      )
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      assert_eq(
+        ids(atlas.nodes),
+        [".", "packages", "packages/app", "packages/core", "packages/ui", "tools"],
+      )
+      assert_eq(node_by_id(atlas.nodes, ".")?.label, "atlas-fixture")
+      assert_eq(node_by_id(atlas.nodes, "packages/ui")?.summary_stale, true)
+      assert(len(atlas.edges) == 3, "app -> core, app -> ui, ui -> core")
+      assert_eq(
+        node_by_id(atlas.nodes, "packages/core")?.summary,
+        "Domain model shared by every package in the fixture.",
+        "the README caption reaches the node",
+      )
+      assert_eq(
+        atlas_text(atlas),
+        harness.fs.read_text(SHARED_FIXTURE),
+        "the shared fixture is exactly what the builder writes",
+      )
+    },
+  )
+}
+
+pipeline test_atlas_stamp_changes_when_an_untracked_file_is_edited(harness: Harness) {
+  with_fs(
+    harness.fs,
+    {"repo/tracked.ts": "export const a = 1;\n", "repo/new.ts": "one\n"},
+    { dir ->
+      const root = path_join(dir, "repo")
+      const git = { argv -> host_process_run(harness, ["git"] + argv, root, "inherit", 30000) }
+      assert_eq(git(["init", "-q"]).exit_code, 0)
+      git(["add", "tracked.ts"])
+      const commit = git(
+        [
+          "-c",
+          "user.name=t",
+          "-c",
+          "user.email=t@example.invalid",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "-qm",
+          "init",
+        ],
+      )
+      assert_eq(commit.exit_code, 0, "the fixture has a HEAD")
+      const head = trim(git(["rev-parse", "HEAD"]).stdout)
+      const before = atlas_tree_stamp(harness, root, head)
+      assert(before != nil, "a git checkout always has a stamp")
+      assert_eq(atlas_tree_stamp(harness, root, head), before, "an unchanged tree keeps its stamp")
+      harness.fs.write_text(path_join(root, "new.ts"), "two\n")
+      assert(
+        atlas_tree_stamp(harness, root, head) != before,
+        "editing an untracked file invalidates the cached atlas",
+      )
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_atlas_cache_hit_still_refreshes_captions(harness: Harness) {
+  with_fs(
+    harness.fs,
+    {"repo/src/a.ts": "export const a = 1;\n", "repo/lib/b.ts": "export const b = 1;\n"},
+    { dir ->
+      const root = path_join(dir, "repo")
+      const git = { argv -> host_process_run(harness, ["git"] + argv, root, "inherit", 30000) }
+      git(["init", "-q"])
+      git(["add", "."])
+      git(
+        [
+          "-c",
+          "user.name=t",
+          "-c",
+          "user.email=t@example.invalid",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "-qm",
+          "init",
+        ],
+      )
+      let caption = "First caption for this folder."
+      const summary_for = { id -> {summary: caption, stale: false} }
+      assert_eq(atlas_serve(harness, root, false, summary_for).status, "built")
+      assert_eq(
+        atlas_serve(harness, root, false, summary_for).status,
+        "fresh",
+        "an unchanged tree and unchanged captions reuse the cache",
+      )
+      caption = "A caption written after the atlas was built."
+      assert_eq(
+        atlas_serve(harness, root, false, { id -> {summary: caption, stale: false} }).status,
+        "recaptioned",
+        "a caption change outside git still reaches the cached atlas",
+      )
+      const written = json_parse(
+        harness.fs.read_text(path_join(root, ".burin/architecture/atlas.json")),
+      )
+      assert_eq(written.nodes[0].summary, caption)
+    },
+  )
+}

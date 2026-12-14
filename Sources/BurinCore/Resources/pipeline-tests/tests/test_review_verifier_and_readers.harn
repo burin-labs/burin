@@ -1,0 +1,684 @@
+import { with_capability_fixtures, with_llm_mocks, with_scenario, with_temp_dir } from "std/testing"
+import { IndependentReviewerRoute } from "../../pipelines/lib/runtime/independent-reviewer"
+import {
+  ReviewFinding,
+  review_finding_with_evidence_gate,
+} from "../../pipelines/lib/runtime/review-finding"
+import {
+  review_diff_file_sections,
+  review_diff_slices,
+  review_parallel_readers,
+  review_parallel_subagents,
+  review_reader_diff,
+  review_readers_block,
+  review_subagent_json,
+} from "../../pipelines/lib/runtime/review-readers"
+import {
+  anchor_review_findings,
+  normalize_review_findings,
+  reader_candidate_findings,
+} from "../../pipelines/lib/runtime/review-receipt"
+import {
+  ReviewVerification,
+  ReviewVerificationSubject,
+  review_finding_needs_verification,
+  review_verification_consensus,
+  review_verification_from,
+  review_verification_outcome,
+  review_verification_subject,
+  verify_review_receipt,
+  verify_subjects,
+} from "../../pipelines/lib/runtime/review-verifier"
+import { as_dict } from "../../pipelines/lib/types/coerce"
+import { ReviewChangedFile } from "../../pipelines/lib/types/review-changed-file"
+import { collect_mock_prompt_text, unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+const DIFF = "diff --git a/lib.harn b/lib.harn\n--- a/lib.harn\n+++ b/lib.harn\n@@ -1,2 +1,2 @@\n"
+  + " fn total(xs) {\n-  return sum(xs)\n+  return sum(xs) - 1\n"
+
+fn anchored(fs: HarnessFs, attribution: dict) -> ReviewFinding {
+  const result = anchor_review_findings(
+    fs,
+    DIFF,
+    normalize_review_findings(
+      [
+        {
+          file: "lib.harn",
+          rule: "total-off-by-one",
+          quote: "return sum(xs) - 1",
+          claim: "Every total is one short, so an invoice of 10 shows 9.",
+          severity: "issue",
+          blocking: false,
+          attribution: attribution,
+        },
+      ],
+    ),
+  )
+  require len(result.findings) == 1, "fixture must anchor: " + json_stringify(result.rejected)
+  return unwrap(result.findings.first())
+}
+
+const CAUSED = {
+  cause: "change_caused",
+  reason: "The edit subtracts one from every total.",
+  evidence: "The added line returns sum(xs) - 1.",
+  change: {file: "lib.harn", removed_line: "  return sum(xs)", added_line: "  return sum(xs) - 1"},
+}
+
+fn check(verdict: string, breaks: bool, change_caused: bool) -> ReviewVerification {
+  return ReviewVerification {
+    verdict: verdict,
+    change_caused: change_caused,
+    breaks: breaks,
+    reason: "lib.harn:2 returns sum(xs) - 1",
+    evidence_quote: "return sum(xs) - 1",
+  }
+}
+
+pipeline test_only_validated_successful_children_supply_votes(harness: Harness) {
+  const data = {verdict: "confirmed", change_caused: true, breaks: true}
+  assert(review_subagent_json({ok: true, data: data}) == data)
+  assert(review_subagent_json({ok: false, data: data}) == nil)
+  assert(
+    review_subagent_json({ok: false, summary: json_stringify(data)}) == nil,
+    "a failed child's plausible transcript cannot bypass Harn's return schema",
+  )
+}
+
+fn reader_child_schema() -> dict {
+  return {
+    type: "object",
+    required: ["findings"],
+    properties: {findings: {type: "array", items: {type: "object"}}},
+  }
+}
+
+fn run_parallel_reader_child(harness: Harness, responses: list<dict>, options: dict = {}) -> dict {
+  return with_llm_mocks(
+    harness.llm,
+    responses,
+    { _ ->
+      const before = len(harness.llm.mock_calls())
+      const results = review_parallel_subagents(
+        harness,
+        ["Return a findings object for this read-only review slice."],
+        {
+          provider: "mock",
+          max_iterations: 3,
+          loop_until_done: false,
+          turn_policy: {require_action_or_yield: false, allow_done_sentinel: true},
+          returns: {schema: reader_child_schema()},
+          call_role: "review.reader",
+        }
+          + options,
+        1,
+      )
+      return {results: results, calls: harness.llm.mock_calls()[before:]}
+    },
+  )
+}
+
+/**
+ * The verifier as production builds it (role policy, host ceiling, `returns`)
+ * completes a vote. The 2026-10-27 envelopes show votes ending in a terminal
+ * `permission_denied` after the model called a tool named `json` to "return" its
+ * answer; Harn ends a child at once for a name outside its allowed list, and
+ * the host ceiling forbids adding one, so the prompts must say that no tool
+ * returns the result.
+ */
+pipeline test_a_verifier_vote_completes_and_is_told_no_tool_returns_it(harness: Harness) {
+  const verdict =
+    "{\"verdict\":\"confirmed\",\"change_caused\":true,\"breaks\":true,\"reason\":\"lib.harn:2 returns sum(xs) - 1\",\"evidence_quote\":\"return sum(xs) - 1\"}"
+  const subject = review_verification_subject(
+    {
+      file: "lib.harn",
+      quote: "return sum(xs) - 1",
+      claim: "Every total is one short.",
+      severity: "issue",
+      attribution: CAUSED + {change_verified: true},
+    },
+  )
+  const prompts = with_llm_mocks(
+    harness.llm,
+    [{text: verdict}, {text: verdict}],
+    { _ ->
+      const checks = verify_subjects(
+        harness,
+        DIFF,
+        [subject],
+        IndependentReviewerRoute {provider: "mock", model: "mock-verifier", family: "mock"},
+      )
+      const check = unwrap(checks.first())
+      assert(
+        check.verdict == "confirmed",
+        "the vote completed instead of ending in a denial: " + json_stringify(check),
+      )
+      return collect_mock_prompt_text(harness.llm.mock_calls())
+    },
+  )
+  assert(
+    prompts.contains("no tool returns it"),
+    "the verifier is told that no tool, including `json`, returns its answer",
+  )
+}
+
+/**
+ * A full inspection allowance still has a natural, validated answer turn, and a
+ * model that reaches for a tool on it (the verifier's `json` call, seen in the
+ * 2026-10-27 review envelopes) gets exactly one retry. A second tool call fails.
+ */
+pipeline test_review_children_reserve_an_answer_without_promoting_exhaustion(harness: Harness) {
+  for spec in [
+    {role: "review.candidate_challenge", work: 3},
+    {role: "review.verifier", work: 8},
+    {role: "review.reader", work: 12},
+  ] {
+    const key = "review-answer-reserve-" + harness.random.uuid()
+    const tools = tool_define(
+      tool_registry(),
+      "inspect",
+      "Read the next source fact.",
+      {
+        handler: { _ ->
+          const count = (to_int(harness.runtime.store_get(key)) ?? 0) + 1
+          harness.runtime.store_set(key, count)
+          return "inspected-source-${count}"
+        },
+        parameters: {},
+        returns: {type: "string"},
+        annotations: {kind: "read", side_effect_level: "read_only"},
+      },
+    )
+    const inspections = range(0, spec.work).map(
+      { index -> {tool_calls: [{id: "inspect-${index}", name: "inspect", arguments: {}}]} },
+    )
+      .to_list()
+    for answer in ["natural", "recovers", "refuses"] {
+      const refuses_final = answer == "refuses"
+      const final_calls = answer == "natural" ? 1 : 2
+      harness.runtime.store_set(key, 0)
+      const run = run_parallel_reader_child(
+        harness,
+        inspections
+          + (answer == "natural" ? [] : [
+            {tool_calls: [{id: "forbidden-final-inspection", name: "inspect", arguments: {}}]},
+          ])
+          + [
+            refuses_final ? {
+              tool_calls: [{id: "forbidden-retry-inspection", name: "inspect", arguments: {}}],
+            } : {text: "{\"findings\":[{\"claim\":\"source-backed candidate\"}]}"},
+          ],
+        {
+          call_role: spec.role,
+          provider: "anthropic",
+          model: "claude-sonnet-5-5",
+          tool_format: "native",
+          tools: tools,
+          allowed_tools: ["inspect"],
+          iteration_budget: {mode: "fixed", initial: spec.work, max: spec.work, extend_by: 0},
+        },
+      )
+      const outcome = as_dict(run.results.first()) ?? {}
+      assert_eq(harness.runtime.store_get(key), spec.work, "only inspection turns execute tools")
+      assert_eq(
+        run.calls.len(),
+        spec.work + final_calls,
+        "${spec.role} answer=${answer}: expected ${spec.work + final_calls} calls, got ${run.calls.len()}, error=${to_string(outcome.error)}",
+      )
+      assert(len(run.calls[0]?.tools ?? []) > 0, "the inspection request advertises its real tool")
+      for call in run.calls {
+        assert(
+          !(call?.tools ?? []).any({ tool -> tool?.name == "agent_await_resumption" }),
+          "a foreground review child must answer rather than wait for a future resumption",
+        )
+      }
+      assert_eq(
+        len(run.calls[spec.work]?.tools ?? []),
+        0,
+        "the final provider request advertises no tools",
+      )
+      const final_prompt = collect_mock_prompt_text([run.calls[spec.work]])
+      assert(
+        final_prompt.contains("inspected-source-${spec.work}"),
+        "the last evidence reached the answer",
+      )
+      assert(
+        final_prompt.contains("This final turn has no tools"),
+        "the answer phase actually fired",
+      )
+      if answer == "recovers" {
+        assert(
+          collect_mock_prompt_text([run.calls[spec.work + 1]]).contains("none exist on this turn"),
+          "the retry says why the tool call was wasted",
+        )
+        assert_eq(len(run.calls[spec.work + 1]?.tools ?? []), 0, "the retry advertises no tools")
+      }
+      if refuses_final {
+        assert(!outcome.ok, "a child that refuses its answer turn twice remains failed")
+        assert(review_subagent_json(outcome.result) == nil, "failed output cannot become a vote")
+      } else {
+        const data = review_subagent_json(outcome.result)
+        assert(
+          outcome.ok && data?.findings?.len() == 1,
+          "a natural answer is admitted before exhaustion (answer=${answer} role=${spec.role} ok=${to_string(outcome.ok)} error=${to_string(outcome.error)} result=${substring(json_stringify(outcome.result), 0, 1500)})",
+        )
+      }
+    }
+  }
+}
+
+pipeline test_failed_readers_keep_source_bounded_and_unread_work_visible(harness: Harness) {
+  const failed = review_readers_block([], [], [DIFF])
+  assert(failed.contains("0 returned validated results; 1 failed"))
+  assert(failed.contains(DIFF), "the lead gets the failed reader's complete diff")
+  assert(!failed.contains("The readers reported nothing"), "failure is not a measured zero")
+  const clean = review_readers_block([DIFF], [])
+  assert(clean.contains("1 returned validated results; 0 failed"))
+  assert(
+    clean.contains("The readers reported nothing"),
+    "a validated empty result is a measured zero",
+  )
+  const huge = DIFF + repeat("界", 30000)
+  const fallback = review_readers_block([], [], [huge])
+  assert(!fallback.contains(huge), "an oversized failed slice must not become a lead message")
+  assert(fallback.contains("lib.harn") && fallback.contains("read_review_diff"))
+  assert(!fallback.contains("The readers reported nothing"))
+  const ordinary = DIFF + repeat("x", 30000)
+  const combined = review_readers_block([], [], [ordinary, ordinary, ordinary])
+  assert(bytes_len(bytes_from_string(combined)) < 66000, "failed slices share one handoff budget")
+  assert(combined.contains(ordinary) && combined.contains("read_review_diff"))
+  assert(combined.contains("0 returned validated results; 3 failed"))
+}
+
+pipeline test_oversized_review_children_refuse_before_the_provider_and_keep_valid_siblings(
+  harness: Harness,
+) {
+  with_llm_mocks(
+    harness.llm,
+    [{text: "{\"findings\":[]}"}],
+    { _ ->
+      const before = len(harness.llm.mock_calls())
+      const results = review_parallel_subagents(
+        harness,
+        [DIFF + repeat("界", 30000), "Return an empty findings object for this small slice."],
+        {
+          provider: "mock",
+          max_iterations: 3,
+          loop_until_done: false,
+          turn_policy: {require_action_or_yield: false, allow_done_sentinel: true},
+          returns: {schema: reader_child_schema()},
+          call_role: "review.reader",
+        },
+        1,
+      )
+      assert_eq(len(results), 2)
+      assert(results[0]?.ok == false, "oversized work remains a failed read")
+      assert(review_subagent_json(results[0]?.result) == nil)
+      assert(results[1]?.ok == true, "independent small work still reaches its answer")
+      assert_eq(
+        len(harness.llm.mock_calls()) - before,
+        1,
+        "only the valid sibling calls a provider",
+      )
+      return nil
+    },
+  )
+}
+
+/** The verifier's view of an anchored finding, read back the way the receipt stores it. */
+fn subject(finding: ReviewFinding) -> ReviewVerificationSubject {
+  return review_verification_subject(json_parse(json_stringify(finding)))
+}
+
+/**
+ * The evidence gate: two readers who agree are not evidence. The false blockers
+ * on #11807 and #12361 were each "confirmed independently", so a unanimous
+ * confirmation of a change-caused break with a matching witness leaves the
+ * finding as the reviewer wrote it; only a runtime-derived kind makes it block.
+ */
+pipeline test_a_confirmation_never_promotes_a_finding(harness: Harness) {
+  const caused = subject(anchored(harness.fs, CAUSED))
+  assert(caused.change_verified, "the anchor matched the witness")
+  assert(review_verification_outcome(caused, check("confirmed", true, true)) == "keep")
+}
+
+pipeline test_confirmed_evidence_gated_finding_requires_a_thread(harness: Harness) {
+  const base = anchored(harness.fs, CAUSED)
+  const finding = review_finding_with_evidence_gate(finding_flagged(base, true, false, "none", ""))
+  assert(!finding.blocking)
+  assert_eq(finding.evidence_gate, "gated")
+  const gated = subject(finding)
+  const confirmation = check("confirmed", true, true)
+  assert_eq(review_verification_outcome(gated, confirmation), "thread")
+  assert_eq(review_verification_outcome(gated, check("uncertain", false, false)), "keep")
+  assert_eq(review_verification_outcome(gated, check("refuted", false, false)), "drop")
+  assert_eq(review_verification_outcome(gated, check("confirmed", true, false)), "keep")
+  assert_eq(review_verification_outcome(subject(base), confirmation), "keep")
+  const inherited = review_verification_subject(
+    json_parse(json_stringify(finding))
+      + {attribution: {cause: "inherited", change_verified: true}},
+  )
+  assert_eq(review_verification_outcome(inherited, confirmation), "keep")
+}
+
+pipeline test_verifier_writes_confirmed_gate_to_the_receipt(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const original = finding_flagged(anchored(harness.fs, CAUSED), true, false, "none", "")
+      const finding = review_finding_with_evidence_gate(original)
+      harness.fs.write_text(
+        path,
+        json_stringify({findings: [finding], refuted: [], partial: false}),
+      )
+      const input = {
+        mode: "review",
+        selected_model: "gpt-6-luna",
+        selected_provider: "openai",
+        review_verifier_model: "claude-sonnet-5-5",
+        review_verifier_provider: "anthropic",
+        review: {receipt_path: path, diff: DIFF},
+      }
+      const verdict =
+        "{\"verdict\":\"confirmed\",\"change_caused\":true,\"breaks\":true,\"reason\":\"The sum is one short\",\"evidence_quote\":\"return sum(xs) - 1\"}"
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "runtime", method: "pipeline_input", result: input}],
+        { _ ->
+          with_llm_mocks(
+            harness.llm,
+            [{text: verdict}, {text: verdict}],
+            { _ -> assert_eq(verify_review_receipt(harness), 1) },
+          )
+        },
+      )
+      const written = json_parse(harness.fs.read_text(path))
+      assert_eq(written.findings[0].evidence_gate, "confirmed_thread")
+      assert_eq(written.findings[0].blocking, false)
+      assert_eq(written.findings[0].verified, false)
+    },
+  )
+}
+
+/** The same finding with the fields the evidence gate reads set. */
+fn finding_flagged(
+  base: ReviewFinding,
+  blocking: bool,
+  verified: bool,
+  kind: string,
+  ci_check: string,
+) -> ReviewFinding {
+  return ReviewFinding {
+    file: base.file,
+    line: base.line,
+    rule: base.rule,
+    distinct_from: base.distinct_from,
+    claim: base.claim,
+    severity: base.severity,
+    evidence_command: base.evidence_command,
+    verified: verified,
+    verification: base.verification,
+    verification_reason: base.verification_reason,
+    evidence_kind: kind,
+    evidence_exit: base.evidence_exit,
+    side_channel_denials: base.side_channel_denials,
+    ci_check: ci_check,
+    tradeoff: base.tradeoff,
+    contradicts_claim: base.contradicts_claim,
+    quote: base.quote,
+    instances: base.instances,
+    blocking: blocking,
+    evidence_gate: base.evidence_gate,
+    attribution: base.attribution,
+    regression: base.regression,
+    contract: base.contract,
+  }
+}
+
+/**
+ * The evidence gate: a finding is blocking only when the runtime derived its
+ * evidence. A model's own `blocking` flag, with no executed reproduction, no
+ * failed project check, and no failed CI check behind it, posts as a comment.
+ * The negative controls keep the gate from passing vacuously.
+ */
+pipeline test_blocking_requires_runtime_derived_evidence(harness: Harness) {
+  const base = anchored(harness.fs, CAUSED)
+  const demoted = review_finding_with_evidence_gate(finding_flagged(base, true, false, "none", ""))
+  assert(!demoted.blocking, "an asserted blocker with no evidence posts as a comment")
+  assert_eq(demoted.claim, base.claim, "demotion changes the severity of the post, not the claim")
+  for kind in ["reproduction", "project_check", "ci_failure"] {
+    assert(
+      review_finding_with_evidence_gate(finding_flagged(base, true, true, kind, "")).blocking,
+      "a runtime-verified " + kind + " finding keeps blocking",
+    )
+  }
+  // A finding citing a CI check is settled by the host after the review reads CI.
+  assert(
+    review_finding_with_evidence_gate(finding_flagged(base, true, false, "none", "Swift build"))
+      .blocking,
+    "the host, not the reviewer, decides a cited CI check",
+  )
+  // A comment stays a comment, and inspection evidence (a grep) never blocks.
+  assert(
+    !review_finding_with_evidence_gate(finding_flagged(base, false, false, "none", "")).blocking,
+  )
+  assert(
+    !review_finding_with_evidence_gate(finding_flagged(base, true, false, "inspection", ""))
+      .blocking,
+    "reading source is not evidence",
+  )
+}
+
+pipeline test_verifier_challenges_every_substantive_candidate(harness: Harness) {
+  const row = json_parse(json_stringify(anchored(harness.fs, CAUSED)))
+  assert(review_finding_needs_verification(review_verification_subject(row)))
+  for excluded in [
+    row + {verified: true},
+    row + {severity: "unknown"},
+    row + {severity: ""},
+    row + {attribution: {cause: "inherited", change_verified: true}},
+    row + {attribution: {cause: "change_caused", change_verified: false}},
+  ] {
+    assert(
+      review_finding_needs_verification(review_verification_subject(excluded)),
+      "confirmation eligibility must not prevent a substantive refutation",
+    )
+  }
+  const accepted = review_verification_subject(
+    row + {tradeoff: "no-compat-shim"},
+    ["no-compat-shim"],
+    ["lib.harn"],
+  )
+  assert(review_finding_needs_verification(accepted))
+  assert(
+    !review_finding_needs_verification(review_verification_subject(row + {severity: "question"})),
+  )
+}
+
+pipeline test_no_confirmation_promotes_under_any_attribution_or_tradeoff(harness: Harness) {
+  const row = json_parse(json_stringify(anchored(harness.fs, CAUSED)))
+  const unwitnessed = subject(anchored(harness.fs, {cause: "unknown", reason: "", evidence: ""}))
+  for candidate in [
+    review_verification_subject(
+      row + {tradeoff: "no-compat-shim"},
+      ["no-compat-shim"],
+      ["lib.harn"],
+    ),
+    review_verification_subject(
+      row + {tradeoff: "no-compat-shim", contradicts_claim: true},
+      ["no-compat-shim"],
+      ["lib.harn"],
+    ),
+    unwitnessed,
+  ] {
+    assert(review_verification_outcome(candidate, check("confirmed", true, true)) == "keep")
+  }
+}
+
+/**
+ * The qualified independent route removes a refuted candidate. A contradictory
+ * vote claiming the finding both breaks behavior and is refuted changes nothing.
+ */
+pipeline test_refuted_findings_are_removed_without_accepting_contradictions(harness: Harness) {
+  const caused = subject(anchored(harness.fs, CAUSED))
+  assert(review_verification_outcome(caused, check("refuted", false, false)) == "drop")
+  assert(review_verification_outcome(caused, check("refuted", true, true)) == "keep")
+}
+
+/** A verifier that could not run decodes as uncertain and changes nothing. */
+pipeline test_uncertain_and_non_breaking_findings_pass_through(harness: Harness) {
+  const caused = subject(anchored(harness.fs, CAUSED))
+  for verification in [
+    review_verification_from(nil),
+    check("confirmed", false, true),
+    check("confirmed", true, false),
+  ] {
+    assert(review_verification_outcome(caused, verification) == "keep", verification.verdict)
+  }
+}
+
+/**
+ * harn#9803: a 120 KB change was cut at 60 KB. Slices must cover every file,
+ * whole, and stay within the reader cap.
+ */
+pipeline test_slices_cover_every_file_whole(harness: Harness) {
+  let diff = ""
+  for index in range(0, 30) {
+    diff = diff + "diff --git a/f${index}.rs b/f${index}.rs\n@@ -1 +1 @@\n" + "+" + "x".repeat(4000)
+      + "\n"
+  }
+  const slices = review_diff_slices(diff)
+  assert(len(slices) >= 2 && len(slices) <= 4, "slice count: ${len(slices)}")
+  let files = 0
+  for slice in slices {
+    files = files + len(review_diff_file_sections(slice))
+  }
+  assert(files == 30, "every file lands in exactly one slice: ${files}")
+  assert(len(review_diff_slices(DIFF)) == 1, "a small change is one slice, so no fan-out")
+}
+
+/** Generated snapshots must not fan out or return as huge failed-reader slices. */
+pipeline test_readers_keep_source_and_refuse_an_unmeasured_artifact_skip(harness: Harness) {
+  const generated = "diff --git a/meta/0000_snapshot.json b/meta/0000_snapshot.json\n"
+    + "-"
+    + "x".repeat(100000)
+    + "\n"
+  const source = "diff --git a/schema.ts b/schema.ts\n+export const table = pgTable()\n"
+  const diff = generated + source
+  const snapshot = ReviewChangedFile {
+    path: "meta/0000_snapshot.json",
+    diff_bytes: len(generated),
+    kind: "artifact",
+  }
+  const schema = ReviewChangedFile {path: "schema.ts", diff_bytes: len(source), kind: "source"}
+  const filtered = review_reader_diff(diff, [snapshot, schema])
+  assert(!filtered.contains("_snapshot.json") && filtered.contains("pgTable()"))
+  assert(len(review_diff_slices(filtered)) == 1, "artifact size cannot trigger reader fan-out")
+  assert(review_reader_diff(diff, []) == diff, "absence is not permission to skip")
+  assert(
+    review_reader_diff(diff, [schema, snapshot]) == diff,
+    "a misaligned census keeps the whole diff",
+  )
+  assert(review_reader_diff(source, [schema]) == source, "ordinary source stays unchanged")
+  with_scenario(
+    harness,
+    {
+      // Routing reads the bundled ownership registry for every repository;
+      // it names another repository, so this one gets repository depth.
+      capabilities: unified_loop_host_mocks({review: {full_diff: diff}})
+        + [
+          {
+            capability: "runtime",
+            method: "read_resource",
+            result: {content: json_stringify({repository: "example-org/example-repo"})},
+            unregistered_ok: true,
+          },
+        ],
+      llm: [],
+    },
+    { _ ->
+      const served = review_parallel_readers(harness, [snapshot, schema], "outside/repository")
+      assert(served.contains(source), "the lead receives all source when no reader is needed")
+      assert(!served.contains("_snapshot.json"), "artifact bodies stay out of the handoff")
+      assert(len(harness.llm.mock_calls()) == 0, "artifact size does not spend a reader call")
+      return nil
+    },
+  )
+}
+
+/**
+ * One confirming check promoted comment-only and already-guarded claims to
+ * blockers on the 2026-10-13 calibration run. A verdict changes a finding only
+ * when every independent check agrees.
+ */
+pipeline test_split_checks_change_nothing(harness: Harness) {
+  const caused = subject(anchored(harness.fs, CAUSED))
+  const split = review_verification_consensus(
+    [check("confirmed", true, true), check("refuted", true, true)],
+  )
+  assert(review_verification_outcome(caused, split) == "keep", split.reason)
+  const unanimous = review_verification_consensus(
+    [check("confirmed", true, true), check("confirmed", true, true)],
+  )
+  assert(review_verification_outcome(caused, unanimous) == "keep", "agreement is not evidence")
+  const refuted = review_verification_consensus(
+    [check("refuted", false, false), check("refuted", false, false)],
+  )
+  assert(review_verification_outcome(caused, refuted) == "drop")
+  assert(review_verification_consensus([]).verdict == "uncertain", "no checks decide nothing")
+  assert(
+    review_verification_consensus([check("confirmed", true, true)]).verdict == "uncertain",
+    "one returned check cannot stand in for the required independent checks",
+  )
+}
+
+/**
+ * A reader's finding on a changed line survives the lead's omission as a
+ * pending blocker, and unanimous independent confirmation opens its required
+ * thread. One that quotes unchanged text or only suggests stays prose.
+ */
+pipeline test_reader_findings_on_changed_lines_reach_independent_verification(harness: Harness) {
+  const reader = { quote, severity ->
+    {
+      file: "lib.harn",
+      quote: quote,
+      claim: "Every total is one short, so an invoice of 10 shows 9.",
+      severity: severity,
+      rule: "total-off-by-one",
+    }
+  }
+  const seeded = reader_candidate_findings(
+    harness.fs,
+    DIFF,
+    [],
+    [
+      reader("return sum(xs) - 1", "issue"),
+      reader("fn total(xs) {", "issue"),
+      reader("return sum(xs) - 1", "suggestion"),
+    ],
+  )
+  assert_eq(len(seeded), 1)
+  const anchored = anchor_review_findings(harness.fs, DIFF, seeded)
+  assert_eq(len(anchored.findings), 1)
+  const gated = review_finding_with_evidence_gate(unwrap(anchored.findings.first()))
+  assert_eq(gated.evidence_gate, "gated")
+  assert_eq(
+    review_verification_outcome(
+      subject(gated),
+      review_verification_consensus(
+        [check("confirmed", true, true), check("confirmed", true, true)],
+      ),
+    ),
+    "thread",
+  )
+  assert_eq(
+    review_verification_outcome(
+      subject(gated),
+      review_verification_consensus(
+        [check("refuted", false, false), check("refuted", false, false)],
+      ),
+    ),
+    "drop",
+  )
+}

@@ -1,0 +1,420 @@
+// lib/host/env-detect.harn
+//
+// Tool detection, owned here rather than by either host.
+//
+// bc#8991: the catalog and the scan used to be host capabilities, so each
+// surface answered them with whatever it happened to implement. The TUI host
+// answered with nothing, and the agent there could never learn that a test
+// runner existed on the machine. Detection is deterministic work over a
+// registry plus a child process, which is Harn's to own, and the facts come
+// from `environment_catalog_generated.harn`, projected from the one registry.
+//
+// Every probe is bounded. A check command that reaches the network stalls
+// under egress denial rather than answering: `pnpm --version` fetches the npm
+// registry and takes 70 seconds to fail confined, against milliseconds
+// unconfined. The registry's own test refuses such a command, and this timeout
+// is the second line of that defence, so one tool cannot stall a whole scan.
+import {
+  EnvironmentInstallCommands,
+  EnvironmentToolFact,
+  environment_tool_categories,
+  environment_tool_facts,
+} from "./environment_catalog_generated"
+import { host_process_run } from "./process"
+
+/**
+ * Canned check-command output, keyed by tool id, for a test that needs a
+ * named tool present or absent without depending on the machine it runs on.
+ *
+ * The same seam `toolchain-version.harn` uses, for the same reason: this
+ * module's whole job is to spawn a child, so a test of what it concludes must
+ * be able to say what the child said. Production never sets it, and a tool the
+ * map does not name is probed for real, so a fixture cannot silently turn the
+ * detector off.
+ */
+const TEST_PROBE_KEY: string = "burin.env_detect.test.probe_output"
+
+/**
+ * How many times `detect_tools` has been asked, for a test that measures what
+ * asking costs rather than only what it answers.
+ *
+ * The economics this preserves are bc#8951's: 270 candidate commands naming a
+ * handful of runners must cost one pass, not one per candidate. That used to
+ * be countable because detection was a host call and the test harness records
+ * those; detection is now in-process, so the count has to be kept here or the
+ * regression has no instrument.
+ */
+const DETECTION_COUNT_KEY: string = "burin.env_detect.detection_count"
+
+/** How many detection passes have run in this VM. */
+pub fn detection_pass_count(runtime: HarnessRuntime) -> int {
+  return to_int(runtime.store_get(DETECTION_COUNT_KEY) ?? 0)
+}
+
+/** How long one check command gets before it is treated as not answering. */
+const PROBE_TIMEOUT_MS: int = 5000
+
+/** How long the executable lookup gets. Shorter: it never leaves the host. */
+const LOOKUP_TIMEOUT_MS: int = 3000
+
+/**
+ * How long a whole scan gets, across every tool.
+ *
+ * The catalog is 41 tools and one probe may take PROBE_TIMEOUT_MS, so a purely
+ * per-tool bound permits a scan far longer than the pipeline timeout the hosts
+ * run this under. Reaching that wall is the worst outcome available: the run
+ * dies with one opaque failure instead of an answer per tool, and the caller
+ * cannot tell a stalled machine from a broken pipeline. This budget sits under
+ * the shortest host timeout (60s in the Swift bridge) so the scan always
+ * returns something it can explain.
+ */
+const SCAN_DEADLINE_MS: int = 45000
+
+/** What a tool the scan's budget cut is reported as. */
+const SCAN_DEADLINE_REASON: string =
+  "the scan's overall time budget ran out before this tool was checked, so nothing was measured about it"
+
+/** One catalog entry as a consumer sees it. */
+pub struct EnvironmentCatalogRow {
+  id: string
+  display_name: string
+  category: string
+  category_display: string
+}
+
+/**
+ * What a probe found, or why it found nothing.
+ *
+ * `answered` is separate from `found` on purpose. A check command that ran and
+ * said the tool is not there is a measurement; one that timed out, or that the
+ * scan's budget cut before it started, measured nothing. Folding those into a
+ * single false is the bc#8991 defect at a smaller scale.
+ */
+pub struct EnvironmentDetection {
+  id: string
+  display_name: string
+  category: string
+  found: bool
+  answered: bool
+  version: string?
+  path: string?
+  install_hint: string?
+  install_command: string?
+  docs_url: string?
+  reason: string?
+}
+
+fn category_display_map() -> dict {
+  let names: dict = {}
+  for category in environment_tool_categories() {
+    names[category.id] = category.display_name
+  }
+  return names
+}
+
+/** The catalog every surface answers `env.list` from. */
+pub fn environment_catalog_rows() -> list<EnvironmentCatalogRow> {
+  const names = category_display_map()
+  let rows: list<EnvironmentCatalogRow> = []
+  for fact in environment_tool_facts() {
+    rows = rows
+      + [
+        EnvironmentCatalogRow {
+          id: fact.id,
+          display_name: fact.display_name,
+          category: fact.category,
+          category_display: to_string(names[fact.category] ?? fact.category),
+        },
+      ]
+  }
+  return rows
+}
+
+/** The install command for this host, or nil where the platform has none. */
+pub fn install_command_for_host(commands: EnvironmentInstallCommands, host: string) -> string? {
+  if host == "macOS" {
+    return commands.macos ?? commands.generic
+  }
+  if host == "linuxApt" {
+    return commands.linux_apt ?? commands.generic
+  }
+  if host == "linuxPacman" {
+    return commands.linux_pacman ?? commands.linux_apt ?? commands.generic
+  }
+  if host == "linuxOther" {
+    return commands.generic ?? commands.linux_apt
+  }
+  if host == "windows" {
+    return commands.windows_winget ?? commands.generic
+  }
+  return commands.generic
+}
+
+/**
+ * The host string the registry's install commands are keyed by, or "unknown".
+ *
+ * The platform itself is MEASURED with `uname`, not inferred from whether a
+ * marker file can be read. An earlier version of this function asked whether
+ * `/System/Library/CoreServices/SystemVersion.plist` existed and treated a
+ * refusal as "no": under the confinement the product actually runs the scan in,
+ * that path is not readable, so a Mac fell through every branch and reported
+ * itself as `linuxOther` while every tool on it was being found correctly.
+ *
+ * So there is no guessed terminal any more. Nothing measured is "unknown",
+ * which costs the caller a platform-specific install command and costs it
+ * nothing else. The Linux flavour still comes from a marker file, because
+ * there the worst case is the generic Linux command rather than a wrong
+ * operating system.
+ */
+pub fn detection_host(harness: Harness) -> string {
+  // There is no `BURIN_HOST_OS` override. It was read here and no host, on any
+  // surface, ever set it, so under a granted environment policy it resolved to
+  // nil and the branch was dead weight that read like a supported seam.
+  if harness.env.get("WINDIR") != nil {
+    return "windows"
+  }
+  const kernel = measured_kernel_name(harness)
+  if kernel == "Darwin" {
+    return "macOS"
+  }
+  if kernel == "Linux" {
+    if host_file_is_present(harness.fs, "/etc/debian_version") {
+      return "linuxApt"
+    }
+    if host_file_is_present(harness.fs, "/etc/arch-release") {
+      return "linuxPacman"
+    }
+    return "linuxOther"
+  }
+  return "unknown"
+}
+
+/** What `uname -s` says, or "" when the probe could not be run at all. */
+fn measured_kernel_name(harness: Harness) -> string {
+  const canned = canned_probe(harness.runtime, "__kernel__")
+  if canned != nil {
+    return trim(to_string(canned))
+  }
+  const result = host_process_run(
+    harness,
+    ["/usr/bin/env", "uname", "-s"],
+    "",
+    "inherit",
+    LOOKUP_TIMEOUT_MS,
+  )
+  if (result.timed_out ?? false) || !(result.success ?? false) {
+    return ""
+  }
+  return trim(to_string(result.stdout ?? ""))
+}
+
+fn host_file_is_present(fs: HarnessFs, path: string) -> bool {
+  const probe = try {
+    fs.exists(path)
+  }
+  if !is_ok(probe) {
+    return false
+  }
+  return unwrap(probe) == true
+}
+
+/**
+ * The version a probe's output states, or nil when the pattern does not match.
+ *
+ * Nil rather than "unknown": a caller that cannot tell an unparsed version
+ * from a tool reporting the literal word has to guess, and the tool is found
+ * either way.
+ */
+fn version_from(output: string, pattern: string) -> string? {
+  const captures = try {
+    regex_captures(pattern, output)
+  }
+  if !is_ok(captures) {
+    return nil
+  }
+  const matches = unwrap(captures) ?? []
+  if len(matches) == 0 {
+    return nil
+  }
+  const group = matches[0]?.groups[0]
+  if group == nil {
+    return nil
+  }
+  const text = trim(to_string(group))
+  if text == "" {
+    return nil
+  }
+  return text
+}
+
+fn lookup_argv(binary: string, host: string) -> list {
+  if host == "windows" {
+    return ["where", binary]
+  }
+  return ["/usr/bin/env", "sh", "-c", "command -v " + binary]
+}
+
+fn resolved_path(harness: Harness, fact: EnvironmentToolFact, host: string) -> string? {
+  const binary = fact.binary_name ?? fact.id
+  const result = host_process_run(
+    harness,
+    lookup_argv(binary, host),
+    "",
+    "inherit",
+    LOOKUP_TIMEOUT_MS,
+  )
+  if !(result.success ?? false) {
+    return nil
+  }
+  const lines = to_string(result.stdout ?? "").split("\n")
+  if len(lines) == 0 {
+    return nil
+  }
+  const first = trim(to_string(lines[0] ?? ""))
+  if first == "" {
+    return nil
+  }
+  return first
+}
+
+fn not_found(
+  fact: EnvironmentToolFact,
+  host: string,
+  reason: string,
+  answered: bool = true,
+) -> EnvironmentDetection {
+  return EnvironmentDetection {
+    id: fact.id,
+    display_name: fact.display_name,
+    category: fact.category,
+    found: false,
+    answered: answered,
+    version: nil,
+    path: nil,
+    install_hint: fact.install_hint,
+    install_command: install_command_for_host(fact.install_commands, host),
+    docs_url: fact.docs_url,
+    reason: reason,
+  }
+}
+
+/** Run one tool's check command and say what it found. */
+fn canned_probe(runtime: HarnessRuntime, id: string) -> any {
+  const canned = runtime.store_get(TEST_PROBE_KEY)
+  if type_of(canned) != "dict" {
+    return nil
+  }
+  return canned[id]
+}
+
+fn detection_from_canned(
+  fact: EnvironmentToolFact,
+  host: string,
+  canned: any,
+) -> EnvironmentDetection {
+  const output = trim(to_string(canned ?? ""))
+  if output == "" {
+    return not_found(fact, host, "the check command answered with nothing")
+  }
+  return EnvironmentDetection {
+    id: fact.id,
+    display_name: fact.display_name,
+    category: fact.category,
+    found: true,
+    answered: true,
+    version: version_from(output, fact.version_regex),
+    path: "/canned/" + (fact.binary_name ?? fact.id),
+    install_hint: fact.install_hint,
+    install_command: install_command_for_host(fact.install_commands, host),
+    docs_url: fact.docs_url,
+    reason: nil,
+  }
+}
+
+pub fn detect_tool(
+  harness: Harness,
+  fact: EnvironmentToolFact,
+  host: string,
+  budget_ms: int = PROBE_TIMEOUT_MS,
+) -> EnvironmentDetection {
+  const canned = canned_probe(harness.runtime, fact.id)
+  if canned != nil {
+    return detection_from_canned(fact, host, canned)
+  }
+  // One tool never gets more than its own timeout, and never more than what is
+  // left of the whole scan's budget. Without the second clause a handful of
+  // stalling probes spend the pipeline's wall instead of their own, and the
+  // caller gets one opaque pipeline failure rather than a named answer per tool.
+  const timeout_ms = if budget_ms < PROBE_TIMEOUT_MS {
+    budget_ms
+  } else {
+    PROBE_TIMEOUT_MS
+  }
+  if timeout_ms <= 0 {
+    return not_found(fact, host, SCAN_DEADLINE_REASON, false)
+  }
+  const argv = ["/usr/bin/env", "sh", "-c", fact.check_command]
+  const result = host_process_run(harness, argv, "", "inherit", timeout_ms)
+  if result.timed_out ?? false {
+    // Named rather than folded into "not installed". A probe that never
+    // answered is not evidence the tool is absent, and under egress denial a
+    // check command that reaches the network looks exactly like this.
+    return not_found(
+      fact,
+      host,
+      "the check command did not answer within " + to_string(timeout_ms) + "ms",
+      false,
+    )
+  }
+  if !(result.success ?? false) {
+    return not_found(
+      fact,
+      host,
+      "the check command exited "
+        + to_string(result.exit_code ?? "with no status"),
+    )
+  }
+  const output = trim(to_string(result.stdout ?? "") + "\n" + to_string(result.stderr ?? ""))
+  if output == "" {
+    return not_found(fact, host, "the check command answered with nothing")
+  }
+  return EnvironmentDetection {
+    id: fact.id,
+    display_name: fact.display_name,
+    category: fact.category,
+    found: true,
+    answered: true,
+    version: version_from(output, fact.version_regex),
+    path: resolved_path(harness, fact, host),
+    install_hint: fact.install_hint,
+    install_command: install_command_for_host(fact.install_commands, host),
+    docs_url: fact.docs_url,
+    reason: nil,
+  }
+}
+
+/**
+ * Detect the named tools, or every tool in the catalog when none are named.
+ *
+ * An id the catalog does not carry is skipped rather than refused: one unknown
+ * id must not erase the measurement of every known one (bc#8956).
+ */
+pub fn detect_tools(
+  harness: Harness,
+  ids: list<string> = [],
+  scan_budget_ms: int = SCAN_DEADLINE_MS,
+) -> list<EnvironmentDetection> {
+  harness.runtime.store_set(DETECTION_COUNT_KEY, detection_pass_count(harness.runtime) + 1)
+  const host = detection_host(harness)
+  const wanted = ids ?? []
+  const deadline_ms = harness.clock.now_ms() + scan_budget_ms
+  let detections: list<EnvironmentDetection> = []
+  for fact in environment_tool_facts() {
+    if len(wanted) > 0 && !wanted.contains(fact.id) {
+      continue
+    }
+    const remaining_ms = deadline_ms - harness.clock.now_ms()
+    detections = detections + [detect_tool(harness, fact, host, remaining_ms)]
+  }
+  return detections
+}

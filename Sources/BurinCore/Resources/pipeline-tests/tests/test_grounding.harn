@@ -1,0 +1,251 @@
+import {
+  fresh_grounding_test_session,
+  grounding_event_router,
+  grounding_injections_for,
+  grounding_path_tokens,
+} from "../../pipelines/lib/grounding/mod"
+
+pipeline test_path_tokenizer_preserves_delimiter_and_tail_semantics(harness: Harness, task: any) {
+  const text =
+    "a/a.rs b/b.ts\nc/c.py\rd/d.go`e/e.rs\"f/f.ts'g/g.py,h/h.go;i/i.rs:j/j.ts(k/k.py)l/l.go[m/m.rs]n/n.ts{o/o.py}p/p.go<q/q.rs>"
+  assert_eq(
+    grounding_path_tokens(harness, text),
+    [
+      "a/a.rs",
+      "b/b.ts",
+      "c/c.py",
+      "d/d.go",
+      "e/e.rs",
+      "f/f.ts",
+      "g/g.py",
+      "h/h.go",
+      "i/i.rs",
+      "j/j.ts",
+      "k/k.py",
+      "l/l.go",
+      "m/m.rs",
+      "n/n.ts",
+      "o/o.py",
+      "p/p.go",
+      "q/q.rs",
+    ],
+  )
+}
+
+pipeline test_path_tokenizer_handles_one_long_unbroken_token(harness: Harness, task: any) {
+  const token = range(0, 100000).map({ _ -> "x" }).to_list().join("") + ".rs"
+  assert_eq(grounding_path_tokens(harness, token), [token])
+}
+
+/**
+ * Harvesting: a tool_call_update with raw_output containing a path
+ * grounds that path for subsequent prose lint passes. The agent cites
+ * src/foo.py right after a read — no grounding_violation should fire.
+ */
+pipeline test_read_result_grounds_cited_paths(harness: Harness, task: any) {
+  fresh_grounding_test_session(pick(harness, ["agent", "runtime"]), "test_session_read")
+  grounding_event_router(
+    harness,
+    "test_session_read",
+    {type: "tool_call", tool_name: "look", kind: "read", raw_input: {path: "src/foo.py"}},
+  )
+  grounding_event_router(
+    harness,
+    "test_session_read",
+    {
+      type: "tool_call_update",
+      tool_name: "look",
+      status: "completed",
+      raw_output: {text: "1\tdef foo(): pass\n2\treturn 42\n"},
+    },
+  )
+  grounding_event_router(
+    harness,
+    "test_session_read",
+    {type: "agent_message_chunk", content: "I edited src/foo.py to return 1 instead of 42"},
+  )
+  const fired = grounding_injections_for(harness.runtime, "test_session_read")
+  assert(
+    len(fired) == 0,
+    "grounded prose must not trigger grounding_violation; got ${len(fired)} injections",
+  )
+}
+
+/**
+ * Bug-3 regression: prose that cites a path surfaced by a prior
+ * search's raw_output (but not directly read) must NOT be flagged.
+ * Substring suppression against raw_output is the load-bearing
+ * mechanism here.
+ */
+pipeline test_search_raw_output_suppresses_unread_path(harness: Harness, task: any) {
+  fresh_grounding_test_session(pick(harness, ["agent", "runtime"]), "test_session_search")
+  grounding_event_router(
+    harness,
+    "test_session_search",
+    {
+      type: "tool_call",
+      tool_name: "search",
+      kind: "search",
+      raw_input: {pattern: "parse_response"},
+    },
+  )
+  // Search surfaces src/http/client.py in its result body.
+  grounding_event_router(
+    harness,
+    "test_session_search",
+    {
+      type: "tool_call_update",
+      tool_name: "search",
+      status: "completed",
+      raw_output: {
+        text:
+          "src/http/client.py:12: def parse_response(body: str) -> dict:\nsrc/http/client.py:24:     return parse_response(resp.text)",
+      },
+    },
+  )
+  // Agent cites src/http/client.py without having explicitly read it.
+  // Must NOT trigger grounding_violation because the search raw_output
+  // contained the path.
+  grounding_event_router(
+    harness,
+    "test_session_search",
+    {
+      type: "agent_message_chunk",
+      content: "parse_response lives in src/http/client.py and is called from two spots",
+    },
+  )
+  const fired = grounding_injections_for(harness.runtime, "test_session_search")
+  assert(
+    len(fired) == 0,
+    "search raw_output must suppress unread-but-surfaced path mentions; got ${len(fired)} injections",
+  )
+}
+
+/**
+ * Live-shape + clip regression: a tool_call_update whose `raw_output` is a BARE
+ * STRING (the production wire shape) longer than the 4096-byte suppression cap
+ * must (a) be harvested for path tokens and (b) clip without throwing. The path
+ * deliberately appears after the suppression cap: harvesting covers the whole
+ * result even though only bounded text is retained. Before the
+ * raw_output string-shape fix the sink saw "" (dict-only `.text` read), so the
+ * `clip_for_suppression` slice path was dead — and it called the LIST `.slice`
+ * method on a string, which threw the moment a real long body reached it. This
+ * pins both: the string body grounds its path AND the clip uses the string slice.
+ */
+pipeline test_long_string_raw_output_harvests_after_suppression_clip(harness: Harness, task: any) {
+  fresh_grounding_test_session(pick(harness, ["agent", "runtime"]), "test_session_long_string")
+  grounding_event_router(
+    harness,
+    "test_session_long_string",
+    {type: "tool_call", tool_name: "search", kind: "search", raw_input: {pattern: "handler"}},
+  )
+  // A bare STRING prefix over 4096 bytes but under 4096 characters. The path is
+  // deliberately AFTER it: clipping may bound substring history, but harvesting
+  // only the prefix would silently lose this grounded reference.
+  const padding = "filler line of search output text\n".repeat(50) + "🌱a".repeat(500)
+  assert(bytes_len(bytes_from_string(padding)) > 4096, "fixture must exercise the clipping path")
+  grounding_event_router(
+    harness,
+    "test_session_long_string",
+    {
+      type: "tool_call_update",
+      tool_name: "search",
+      status: "completed",
+      raw_output: padding + "\nsrc/long/handler.go:5: func handler() {}\n",
+    },
+  )
+  // Citing the late path must be grounded by the whole-result token scan even
+  // though the retained suppression prefix cannot contain it.
+  grounding_event_router(
+    harness,
+    "test_session_long_string",
+    {type: "agent_message_chunk", content: "the handler lives in src/long/handler.go"},
+  )
+  const fired = grounding_injections_for(harness.runtime, "test_session_long_string")
+  assert_eq(fired, [])
+}
+
+/**
+ * Positive path: an `edit` event does NOT populate grounded tokens
+ * (edit is mutation, not exploration). A subsequent prose citation
+ * of a path with no prior read/search must fire a grounding_violation.
+ */
+pipeline test_unbacked_prose_citation_fires_injection(harness: Harness, task: any) {
+  fresh_grounding_test_session(pick(harness, ["agent", "runtime"]), "test_session_edit")
+  grounding_event_router(
+    harness,
+    "test_session_edit",
+    {type: "tool_call", tool_name: "edit", kind: "edit", raw_input: {path: "src/bar.rs"}},
+  )
+  grounding_event_router(
+    harness,
+    "test_session_edit",
+    {type: "agent_message_chunk", content: "I think src/bar.rs needs a new function"},
+  )
+  const fired = grounding_injections_for(harness.runtime, "test_session_edit")
+  assert(
+    len(fired) == 1,
+    "ungrounded prose citation must trigger exactly one grounding_violation; got ${len(fired)}",
+  )
+  const msg = fired[0] ?? ""
+  assert(msg.contains("src/bar.rs"), "injection message must name the offending token; got: ${msg}")
+  assert(
+    msg.contains("Grounding check"),
+    "injection message must start with 'Grounding check'; got: ${msg}",
+  )
+}
+
+/**
+ * Empty conversation: no grounded refs, no raw_output — router must
+ * still handle every event type gracefully with zero injections.
+ */
+pipeline test_empty_state_no_injections(harness: Harness, task: any) {
+  fresh_grounding_test_session(pick(harness, ["agent", "runtime"]), "test_session_empty")
+  grounding_event_router(
+    harness,
+    "test_session_empty",
+    {type: "agent_message_chunk", content: "Just some prose without any paths"},
+  )
+  grounding_event_router(harness, "test_session_empty", {type: "iteration_start", iteration: 0})
+  grounding_event_router(
+    harness,
+    "test_session_empty",
+    {type: "iteration_end", iteration: 0, iteration_info: {tool_names: []}},
+  )
+  const fired = grounding_injections_for(harness.runtime, "test_session_empty")
+  assert(len(fired) == 0, "empty state must fire zero injections; got ${len(fired)}")
+}
+
+/**
+ * Duplicate-within-turn dedup: the router must not fire the same
+ * token twice in a single turn. A second prose chunk citing the same
+ * unbacked token should be suppressed until `iteration_start` clears the
+ * dedup set.
+ */
+pipeline test_injection_dedup_within_turn(harness: Harness, task: any) {
+  fresh_grounding_test_session(pick(harness, ["agent", "runtime"]), "test_session_dedup")
+  grounding_event_router(
+    harness,
+    "test_session_dedup",
+    {type: "agent_message_chunk", content: "The bug is in lib/foo.ts"},
+  )
+  grounding_event_router(
+    harness,
+    "test_session_dedup",
+    {type: "agent_message_chunk", content: "Specifically inside lib/foo.ts line 42"},
+  )
+  const fired = grounding_injections_for(harness.runtime, "test_session_dedup")
+  assert(len(fired) == 1, "same unbacked token must only inject once per turn; got ${len(fired)}")
+  // A new turn resets the dedup set — the same token should fire again.
+  grounding_event_router(harness, "test_session_dedup", {type: "iteration_start", iteration: 1})
+  grounding_event_router(
+    harness,
+    "test_session_dedup",
+    {type: "agent_message_chunk", content: "Still looking at lib/foo.ts"},
+  )
+  const fired_after_turn = grounding_injections_for(harness.runtime, "test_session_dedup")
+  assert(
+    len(fired_after_turn) == 2,
+    "dedup must reset on iteration_start; got ${len(fired_after_turn)} total",
+  )
+}

@@ -1,0 +1,72 @@
+# burin-tui-host — thin ACP host adapter for the Rust TUI (#1420).
+#
+# Harn hostlib owns deterministic filesystem, git, process, search, scanner,
+# and code-index behavior. This crate answers only host facts tied to the ACP
+# client session: project root, runtime input/result, session listings, and
+# permission decisions.
+#
+# DEPENDENCY STRATEGY: deliberately LIGHT. It has NO engine/harn dependency, so
+# it stays in the workspace's fast lane (built by the default member set, unlike
+# `engine`).
+[package]
+name = "burin-tui-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+harn-execution-policy = { git = "https://github.com/burin-labs/harn.git", tag = "v0.10.204" }
+# The host-responder traits (`HostResponder`/`HostResponse`) + JSON-RPC code
+# constants live in the harn-free protocol crate, which keeps `host` off the
+# heavy harn build path.
+burin-tui-durable-file = { path = "../durable-file" }
+burin-tui-protocol = { path = "../protocol" }
+# Shared leaf helpers: safe typed `serde_json::Value` getters (#1421). Also a
+# leaf (no harn), so it adds nothing to the build path.
+burin-tui-util = { path = "../util" }
+# The merged permission policy projected into `runtime.pipeline_input`
+# (bc#6486). Also a harn-free leaf, so it keeps this crate in the fast lane.
+burin-tui-permissions = { path = "../permissions" }
+burin-tui-external-actions = { path = "../external-actions" }
+burin-tui-protected-profile = { path = "../protected-profile" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+url = "2"
+keyring = "4.1"
+rusqlite = { version = "0.41", features = ["bundled"] }
+time = { version = "0.3", features = ["formatting"] }
+# Match harn-hostlib workspace search semantics without pulling Harn into this
+# deliberately light ACP product-facts adapter.
+ignore = "0.4"
+# Content hashes for `workspace.compare_swap_text` must match Swift/Core
+# (`sha256:<hex>`) so guarded edits share one CAS contract across hosts.
+sha2 = { workspace = true }
+hex = "0.4"
+# The sealed credential-file fallback (bc#7611): Argon2id stretches the user's
+# key, AES-256-GCM seals the document, matching protected-profile's envelope.
+aes-gcm = { workspace = true }
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+base64 = { workspace = true }
+getrandom = { workspace = true }
+zeroize = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Match Swift CredentialService's canonical `com.burin` generic-password
+# Keychain service without pulling Linux secret-service/dbus dependencies into
+# the fast host crate.
+security-framework = "3"
+# `kSecAttrAccessible` is not wrapped by security-framework; the writer names
+# the key itself so both surfaces send one protection class (#7612).
+core-foundation = "0.10"
+security-framework-sys = "2"
+
+[dev-dependencies]
+tokio = { workspace = true }
+# `test-support` exposes `test_env::EnvGuard`: the ONE environment lock every
+# env-mutating test in this binary must share. A per-crate copy cannot
+# serialize against the other crates' tests here.
+burin-tui-util = { path = "../util", features = ["test-support"] }
+# Temp dirs for unit tests. Already in the lockfile.
+tempfile = "3"

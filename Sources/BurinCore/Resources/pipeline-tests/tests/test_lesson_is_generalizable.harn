@@ -1,0 +1,61 @@
+// tests/test_lesson_is_generalizable.harn
+//
+// Pins the KEEP/DROP boundary of the `lesson_is_generalizable` STARVING FILTER
+// in `lib/runtime/reflection.harn`. The old filter rejected ANY bullet that
+// merely MENTIONED a filename/extension (`.go`/`.py`/`.ts`/`.rs`) or contained
+// a single `/`, silently dropping real generalizable gotchas like
+// "Prefer scalatest-only deps in build.sbt" or "std.fs moved to std.Io".
+//
+// The relaxed filter drops only repo-PATH-specific lessons (absolute paths or
+// `dir/file.ext`-shaped tokens) plus the existing "this task"/"this repo"
+// scoping, while keeping bare manifest names and API tokens. Deterministic,
+// no cloud — below the reachability gate, above the live eval.
+import { lesson_is_generalizable } from "../../pipelines/lib/runtime/reflection"
+
+pipeline test_lesson_keeps_manifest_and_api_gotchas(task: any) {
+  // A manifest mention (build.sbt) must survive — it names a tool, not a path.
+  assert(
+    lesson_is_generalizable("- Prefer scalatest-only deps in build.sbt"),
+    "a manifest-naming gotcha (build.sbt) must be kept",
+  )
+  // An API token (std.fs / std.Io) has a dot but no slash — keep it.
+  assert(
+    lesson_is_generalizable("- std.fs moved to std.Io in Zig 0.16; use std.Io.Dir.cwd()"),
+    "an API-token gotcha (std.fs/std.Io) must be kept",
+  )
+  // A plain generalizable verb-led gotcha with no path at all.
+  assert(
+    lesson_is_generalizable("- Avoid ArrayList init without an allocator argument"),
+    "a plain generalizable gotcha must be kept",
+  )
+  // Another manifest name (go.mod) — bare filename, no path, no drop.
+  assert(
+    lesson_is_generalizable("- When a manifest lists go.mod, run go mod tidy first"),
+    "a bare manifest filename (go.mod) must be kept",
+  )
+}
+
+pipeline test_lesson_drops_repo_path_and_scoped(task: any) {
+  // Task-scoped lessons stay rejected.
+  assert(
+    !lesson_is_generalizable("- This task needs the parser combinator"),
+    "a 'this task' scoped lesson must be dropped",
+  )
+  // Absolute path pinning a specific file location.
+  assert(
+    !lesson_is_generalizable("- Edit /Users/dev/repo/src/parser.go to fix it"),
+    "an absolute-path lesson must be dropped",
+  )
+  // Repo-relative dir/file.ext path.
+  assert(
+    !lesson_is_generalizable("- Fix tests/parser_extra_test.go before rerunning the suite"),
+    "a dir/file.ext repo-path lesson must be dropped",
+  )
+  // Too short to be a useful lesson.
+  assert(!lesson_is_generalizable("- short"), "a too-short bullet must be dropped")
+  // Not a bullet (missing the leading '- ').
+  assert(
+    !lesson_is_generalizable("Prefer scalatest-only deps in build.sbt without a bullet prefix"),
+    "a non-bullet line must be dropped",
+  )
+}

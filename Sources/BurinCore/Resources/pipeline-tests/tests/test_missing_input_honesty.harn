@@ -1,0 +1,65 @@
+// tests/test_missing_input_honesty.harn
+//
+// Guards the LIVE in-process agent loop's prompt-assembly path for the
+// Missing-input honesty directive — an UNCONDITIONAL product floor on every
+// agent answering surface.
+//
+// ROOT CAUSE (bc#5111 row 4): in two live dogfood sessions the agent, asked to
+// work from a charter file that did not exist at the resolved path, INVENTED a
+// plausible charter (hallucinated file references and a nonexistent design doc)
+// and attempted to write it to disk. The directive makes fabrication-on-missing-
+// input a named failure: an unresolvable referent is REPORTED as missing (stop
+// and ask; headless, report and stop that line of work), never reconstructed or
+// invented, and a check not run is reported as NOT-RUN.
+//
+// NO FLAG. #6452 retired `agent.missing_input_honesty` and dropped it from
+// `tracked_flags()`, so there is no ON arm to distinguish from an OFF arm and no
+// `burin.missing_input_honesty.test_variant_override` for a test to set — the
+// eval overlay CLI rejects the key outright. What remains worth pinning is
+// PRESENCE on the agent surfaces and ABSENCE on the non-agent ones.
+//
+// These tests assert the directive lands in the SAME `mode_overlay_lines`
+// overlay the live loop renders (lib/runtime/agent-loop.harn), exactly as
+// test_turn_economy_nudges.harn does for the turn-economy family, so the
+// dead-wire class (directive wired only into the legacy builder the loop never
+// calls) cannot silently come back.
+import { host_pipeline_input } from "../../pipelines/lib/host/runtime"
+import { mode_overlay_lines } from "../../pipelines/lib/runtime/agent-loop"
+
+// Stable substring of the canonical directive that no other overlay line emits.
+const MISSING_INPUT_HONESTY_MARKER: string = "Missing-input honesty"
+
+fn overlay_text(harness: Harness, mode: string) -> string {
+  return join(mode_overlay_lines(harness, mode), "\n")
+}
+
+pipeline test_runtime_pipeline_input_is_an_explicit_opaque_mode_boundary(harness: Harness) {
+  const input = host_pipeline_input(harness.env)
+  assert_eq(type_of(input), "dict", "runtime input always projects a mode-owned map")
+}
+
+/** The general agent overlay (the live loop path) carries the missing-input-honesty line. */
+pipeline test_missing_input_honesty_present_by_default(harness: Harness) {
+  const text = overlay_text(harness, "agent")
+  assert(
+    text.contains(MISSING_INPUT_HONESTY_MARKER),
+    "the live loop overlay must carry the missing-input-honesty directive (unconditional floor)",
+  )
+}
+
+/**
+ * The narrow explicit_patch lane is an answering surface a dangling referent can
+ * arrive on (the named target file itself may not exist), so the directive
+ * applies there too.
+ */
+/**
+ * The non-agent (plan) overlay never carries the directive: it is scoped to the
+ * agent answering surfaces, matching the sibling behavioral-attribute nudges.
+ */
+pipeline test_missing_input_honesty_skips_non_agent_overlay(harness: Harness) {
+  const text = overlay_text(harness, "plan")
+  assert(
+    !text.contains(MISSING_INPUT_HONESTY_MARKER),
+    "plan mode is not an agent answering surface, so the missing-input-honesty directive stays off there",
+  )
+}

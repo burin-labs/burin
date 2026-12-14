@@ -1,0 +1,82 @@
+// tests/test_verify_command_clause_skipping.harn
+//
+// `parse_verify_command` walks a verify line skipping guards and setup clauses
+// until it reaches the real verifier, and every caller trusts the executable it
+// names: the eval preflight probes for that binary, and `check_case_fixture`
+// routes a case to an infra-skip when the probe comes back missing.
+//
+// THE BUG: a clause of nothing but variable assignments left the cursor on the
+// `&&` that followed it, and the parser returned that operator as the
+// executable. The preflight then hunted for a binary named `&&`, never found
+// one, and reported "required verify toolchain not installed: &&". The case
+// never ran, and the skip read like a missing toolchain rather than a parse
+// failure.
+//
+// The live casualty was `zig-single-owner-registration-canary`, a
+// mechanism-fitness canary: a gate that had been silently skipping. Its verify
+// hits the same shape twice, once on `probe=...` and once on the `trap` cleanup
+// hook it installs for itself, so `trap` is setup like `cd` and `echo` rather
+// than a candidate verifier.
+//
+// These cases bind to the parser rather than to the catalog because the parser
+// is the seam every caller shares. The catalog case itself is covered
+// end-to-end by the `eval-golden-selftest` job, which reported
+// `fixture_preflight_deferred` before this fix and `PASS [patch]` after it.
+import { parse_verify_command, verify_executable } from "../../pipelines/lib/runtime/verify-command"
+
+/** The exact verify shipped by `zig-single-owner-registration-canary`. */
+const ZIG_CANARY_VERIFY = "test -f src/metadata.zig && probe=src/.burin-metadata-canary.zig"
+  + " && trap 'rm -f \"$probe\"' EXIT && printf '%s\\n' 'const std = @import(\"std\");'"
+  + " 'const iniparse = @import(\"root.zig\");' > \"$probe\" && zig test \"$probe\""
+  + " && zig test src/metadata.zig && zig build test --summary all"
+
+pipeline test_assignment_only_clause_does_not_leave_a_separator_as_the_executable() {
+  assert(
+    verify_executable("test -f a.zig && probe=b.zig && zig build test") == "zig",
+    "an assignment-only clause must not make `&&` the parsed command",
+  )
+  assert(
+    parse_verify_command("test -f a.zig && probe=b.zig && zig build test").envAssignments?.probe
+      == "b.zig",
+    "the skipped assignment is still captured, not discarded",
+  )
+  assert(
+    verify_executable("cargo test && OUT=1 && echo done") == "cargo",
+    "an assignment after the verifier does not change which command was found",
+  )
+}
+
+pipeline test_trap_cleanup_hook_is_setup_not_the_verifier() {
+  assert(
+    verify_executable("test -f a.zig && trap 'rm -f x' EXIT && zig build test") == "zig",
+    "a cleanup hook a verify installs for itself is setup, never the verifier",
+  )
+}
+
+pipeline test_zig_canary_verify_resolves_to_zig() {
+  // Vacuity guard: the shape under test is the assignment plus the trap. If the
+  // canary's command is ever rewritten without them, this case proves nothing
+  // and should be updated rather than left to pass on a simpler string.
+  assert(ZIG_CANARY_VERIFY.contains("probe="), "the fixture must still carry an assignment clause")
+  assert(ZIG_CANARY_VERIFY.contains("trap "), "the fixture must still install a trap")
+  assert(
+    verify_executable(ZIG_CANARY_VERIFY) == "zig",
+    "the mechanism-fitness canary must probe zig, not a shell operator",
+  )
+}
+
+pipeline test_ordinary_verify_shapes_are_unchanged() {
+  assert(verify_executable("go test ./...") == "go", "a bare command is its own executable")
+  assert(
+    verify_executable("test -f src/lib.rs && cargo test") == "cargo",
+    "a leading test guard is still skipped",
+  )
+  assert(
+    verify_executable("env PYTHONPATH=src python3 -m pytest tests/ -x -q") == "python3",
+    "a leading env wrapper still resolves the wrapped command",
+  )
+  assert(
+    verify_executable("cd packages/server && pnpm exec vitest run x.test.ts") == "pnpm",
+    "a leading cd is still skipped",
+  )
+}

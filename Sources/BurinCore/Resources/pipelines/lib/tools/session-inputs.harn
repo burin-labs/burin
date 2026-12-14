@@ -1,0 +1,140 @@
+import { ToolRegistry } from "std/tools"
+import { with_http_identity } from "./http-identity"
+
+pub const SESSION_INPUT_TOOL_NAMES: list<string> = [
+  "list_session_inputs",
+  "request_session_input",
+  "remove_session_input",
+  "authenticated_request",
+]
+
+type NamedInputRequest = {name: string}
+
+type SecretHeaderBinding = {name: string, prefix?: string}
+
+type AuthenticatedRequest = {
+  method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE",
+  url: string,
+  secret_headers: dict<string, SecretHeaderBinding>,
+  headers?: dict<string, string>,
+  body?: string,
+}
+
+fn list_inputs(secrets: HarnessSecrets) -> string {
+  return json_stringify(secrets.inputs())
+}
+
+fn remove_input(secrets: HarnessSecrets, args: dict) -> string {
+  const request = schema_expect(args, schema_of(NamedInputRequest))
+  return json_stringify({removed: secrets.remove_input(request.name)})
+}
+
+fn authenticated_request(net: HarnessNet, args: dict) -> string {
+  const request = schema_expect(args, schema_of(AuthenticatedRequest))
+  const response = net.request(
+    request.method,
+    request.url,
+    {
+      secret_headers: request.secret_headers,
+      headers: with_http_identity(request.headers ?? {}, request.secret_headers),
+      body: request.body ?? "",
+      timeout_ms: 30000,
+      max_response_bytes: 65536,
+      follow_redirects: false,
+    },
+  )
+  return json_stringify(response)
+}
+
+/** Named-input tools never accept or return private values. */
+pub fn define_session_input_tools(
+  harness: {net: HarnessNet, secrets: HarnessSecrets},
+  registry: ToolRegistry,
+) -> ToolRegistry {
+  let tools = tool_define(
+    registry,
+    "list_session_inputs",
+    "List available secret names and environment variables. Secret values are never returned. Use a secret by name in authenticated_request or the run tool's input_env bindings.",
+    {
+      namespace: "read",
+      defer_loading: true,
+      executor: "harn",
+      handler: { _args -> list_inputs(harness.secrets) },
+      parameters: {},
+      returns: {type: "string"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "request_session_input",
+    "Ask for a missing named secret through Burin's private entry controls. Never ask someone to paste a secret value into the conversation.",
+    {
+      namespace: "interaction",
+      defer_loading: true,
+      executor: "host_bridge",
+      host_capability: "session_inputs.request",
+      parameters: {
+        name: {
+          type: "string",
+          required: true,
+          description: "Name for the missing input, such as SERVICE_KEY.",
+        },
+      },
+      returns: {type: "object"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "remove_session_input",
+    "Remove a named input from this conversation. This does not delete a saved credential or revoke a credential at its provider.",
+    {
+      namespace: "meta",
+      defer_loading: true,
+      executor: "harn",
+      handler: { args -> remove_input(harness.secrets, args) },
+      parameters: {name: {type: "string", required: true, description: "Input name to remove."}},
+      returns: {type: "string"},
+    },
+  )
+  return tool_define(
+    tools,
+    "authenticated_request",
+    "Make a bounded HTTPS request using named inputs for private headers. For example, Authorization can bind to {name: SERVICE_KEY, prefix: 'Bearer '}. Only names appear in arguments. Website restrictions are enforced; credentials are never forwarded through redirects. The normal network and tool permissions still apply.",
+    {
+      namespace: "web",
+      defer_loading: true,
+      executor: "harn",
+      handler: { args -> authenticated_request(harness.net, args) },
+      parameters: {
+        method: {
+          type: "string",
+          enum: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"],
+          required: true,
+        },
+        url: {type: "string", required: true, description: "Absolute HTTPS URL."},
+        secret_headers: {
+          type: "object",
+          required: true,
+          additionalProperties: {
+            type: "object",
+            required: ["name"],
+            additionalProperties: false,
+            properties: {name: {type: "string"}, prefix: {type: "string"}},
+          },
+        },
+        headers: {
+          type: "object",
+          required: false,
+          additionalProperties: {type: "string"},
+          description: "Ordinary, model-visible headers.",
+        },
+        body: {
+          type: "string",
+          required: false,
+          description: "Ordinary, model-visible request body.",
+        },
+      },
+      returns: {type: "string"},
+    },
+  )
+}

@@ -1,0 +1,671 @@
+import { ProcessExecutionResult, host_process_exec } from "../host/process"
+import {
+  host_fs_cache_invalidate,
+  host_project_root,
+  host_resolve_workspace_path,
+} from "../host/workspace"
+import { language_catalog_profile } from "../lang/catalog"
+import {
+  FormatterDeclaration,
+  LanguageFormatterContract,
+  formatter_contract_from_value,
+  language_formatter_contracts,
+} from "../lang/formatter-contract"
+import { shell_quote_arg } from "../lang/shell"
+import { as_dict, parse_json_or_nil } from "../types/coerce"
+
+// lib/tools/post-edit-format.harn
+//
+// The one owner of "format a file after the agent edits it". Every successful
+// edit path calls `capture_post_edit_format_baseline` before it writes and
+// `auto_format_edited_file` after, and nothing else runs a formatter.
+//
+// The rule, per file formatter in the language's ordered list: it runs after an
+// edit only when its target was formatter-clean before the edit. The pre-edit
+// `check` decides that; a new file counts as clean for a file formatter. A
+// target that was already off the formatter's layout is left alone, so the
+// diff stays the agent's edit. A formatter with a declaration also needs the
+// project to declare it; one without is the language's known formatter.
+//
+// An unavailable project-declared formatter is reported in the edit result.
+// An unavailable catalog fallback remains in the typed outcome without adding
+// noise when the catalog has no evidence that the project requires it.
+// Nothing blocks an edit.
+/** Wall-clock budget for a format pass. Formatters are fast; 10s is generous. */
+fn format_timeout_seconds() -> int {
+  return 10
+}
+
+/** Deepest ancestor walk when looking for a formatter declaration. */
+fn max_declaration_depth() -> int {
+  return 64
+}
+
+/**
+ * Why one formatter did or did not rewrite its target.
+ *
+ * `new_file` and `clean` are the two eligible baselines. `formatted` is the
+ * only rewrite. Every other value is a no-op reason.
+ */
+pub type PostEditFormatReason = "new_file" \
+  | "clean" \
+  | "no_formatter" \
+  | "not_declared" \
+  | "not_owner" \
+  | "pre_edit_unclean" \
+  | "formatter_unavailable" \
+  | "no_baseline" \
+  | "already_clean" \
+  | "apply_failed" \
+  | "formatted"
+
+/** What the pre-edit probe decided for one formatter. */
+pub type FormatterBaseline = {
+  name: string,
+  eligible: bool,
+  reason: PostEditFormatReason,
+  formatter: LanguageFormatterContract?,
+  cwd: string,
+  unavailable: string,
+  requires_declaration: bool,
+}
+
+/**
+ * What the pre-edit probe decided for one path: one entry per formatter in
+ * catalog order, and the summary `reason` (see `summary_reason`).
+ */
+pub type PostEditFormatBaseline = {
+  reason: PostEditFormatReason,
+  formatters: list<FormatterBaseline>,
+}
+
+/** What one formatter did after the edit. `unavailable` names why it could not run. */
+pub type FormatterOutcome = {
+  name: string,
+  reason: PostEditFormatReason,
+  unavailable: string,
+  requires_declaration: bool,
+}
+
+/** The post-edit result. `note` is appended to the edit result. */
+pub type PostEditFormatResult = {
+  formatted: bool,
+  reason: PostEditFormatReason,
+  note: string,
+  formatters: list<FormatterOutcome>,
+}
+
+// Baselines captured before a write, keyed by resolved path, consumed by the
+// matching `auto_format_edited_file` call after it.
+let _format_baselines: dict = {}
+
+// Fingerprint of the bytes and formatter configuration a formatter last saw
+// clean, keyed by formatter name and resolved path. The next edit of an
+// unchanged file under unchanged configuration skips that pre-edit `check`.
+let _known_clean: dict = {}
+
+/** The lower-cased file extension (no leading dot), e.g. "harn" for foo.harn. */
+fn extension_of(path: string) -> string {
+  const ext = extname(path ?? "")
+  if ext.starts_with(".") {
+    return ext[1:].lower()
+  }
+  return ext.lower()
+}
+
+/**
+ * The bundled Harn-source formatter. Target-language formatters belong to the
+ * language catalog and arrive through the same typed contract; `.harn` is
+ * local because it is the pipeline implementation language, not an entry in
+ * the target-language catalog. `harn fmt --check --json` emits a structured
+ * `ok` flag, which `check_reports_clean` reads before the clean signal.
+ */
+fn pipeline_language_formatters(language: string) -> list<LanguageFormatterContract> {
+  guard language == "harn" else {
+    return []
+  }
+  const contract = formatter_contract_from_value(
+    {
+      name: "harn fmt",
+      kind: "deterministic_in_place",
+      check: "harn fmt --check --json $FILE",
+      apply: "harn fmt $FILE",
+      cleanWhen: "exit_zero",
+      declaredBy: {files: ["harn.toml"], manifestKeys: []},
+    },
+  )
+  return contract == nil ? [] : [contract]
+}
+
+/** Per-file edits never run module-wide maintenance or formatting. */
+fn resolve_formatters(harness: Harness, language: string) -> list<LanguageFormatterContract> {
+  const profile = try {
+    language_catalog_profile(harness, language)
+  } catch {
+    {}
+  }
+  const catalog = language_formatter_contracts(profile) ?? []
+  const formatters = if len(catalog) > 0 {
+    catalog
+  } else {
+    pipeline_language_formatters(language)
+  }
+  return formatters.filter({ formatter -> formatter.scope == "file" }).to_list()
+}
+
+/**
+ * Directories searched for a declaration, nearest first: the file's directory
+ * and each ancestor up to and including the project root. A file outside the
+ * project root searches only its own directory.
+ */
+fn declaration_dirs(root: string, absolute_path: string) -> list<string> {
+  const start = dirname(absolute_path) ?? ""
+  guard start else {
+    return []
+  }
+  const trimmed_root = regex_replace("/+$", "", root)
+  const inside_root = trimmed_root != ""
+    && (start == trimmed_root || start.starts_with(trimmed_root + "/"))
+  guard inside_root else {
+    return [start]
+  }
+  let out: list<string> = []
+  let dir = start
+  let depth = 0
+  while depth < max_declaration_depth() {
+    out = out + [dir]
+    if dir == trimmed_root {
+      return out
+    }
+    const parent = dirname(dir) ?? ""
+    if parent == "" || parent == dir {
+      return out
+    }
+    dir = parent
+    depth = depth + 1
+  }
+  return out
+}
+
+/** True when the JSON manifest holds a value at `key_path`. */
+fn manifest_has_key(fs: HarnessFs, manifest_path: string, key_path: list<string>) -> bool {
+  let node = try {
+    parse_json_or_nil(fs.read_text(manifest_path))
+  } catch {
+    nil
+  }
+  for key in key_path {
+    guard type_of(node) == "dict" else {
+      return false
+    }
+    node = as_dict(node)[key]
+  }
+  return node != nil
+}
+
+fn project_root_or_empty(harness: Harness) -> string {
+  return try {
+    host_project_root(harness)
+  } catch {
+    ""
+  }
+}
+
+/**
+ * Prettier configuration is availability, not authority. Package scripts and
+ * lint hooks that run Biome take precedence; two configs without a declared
+ * owner are ambiguous, so preserve the edit instead of guessing.
+ */
+fn project_owns_prettier(harness: Harness, absolute_path: string) -> bool {
+  let biome_config = false
+  for dir in declaration_dirs(project_root_or_empty(harness), absolute_path) {
+    biome_config = biome_config || harness.fs.exists(path_join(dir, "biome.json"))
+      || harness.fs.exists(path_join(dir, "biome.jsonc"))
+    const manifest = try {
+      as_dict(parse_json_or_nil(harness.fs.read_text(path_join(dir, "package.json"))))
+    } catch {
+      {}
+    }
+    const scripts = as_dict(manifest?.scripts)
+    let prettier_owner = false
+    let biome_owner = false
+    for name in ["format", "format:check", "check", "lint"] {
+      const command = to_string(scripts[name] ?? "")
+      biome_owner = biome_owner
+        || regex_match(r"(^|[\s/;&|])biome\s+(check|format)(\s|$)", command) != nil
+      prettier_owner = prettier_owner
+        || regex_match(r"(^|[\s/;&|])prettier(\s|$)", command) != nil
+    }
+    for hook in [
+      "lefthook.yml",
+      "lefthook.yaml",
+      ".lefthook.yml",
+      ".lefthook.yaml",
+      ".husky/pre-commit",
+    ] {
+      const command = try {
+        harness.fs.read_text(path_join(dir, hook))
+      } catch {
+        ""
+      }
+      biome_owner = biome_owner
+        || regex_match(r"(^|[\s/;&|])biome\s+(check|format)(\s|$)", command) != nil
+    }
+    if biome_owner || prettier_owner {
+      return !biome_owner
+    }
+  }
+  return !biome_config
+}
+
+/** The nearest directory that declares the formatter, or "" when none does. */
+fn declaring_dir(
+  harness: Harness,
+  declaration: FormatterDeclaration,
+  absolute_path: string,
+) -> string {
+  for dir in declaration_dirs(project_root_or_empty(harness), absolute_path) {
+    for name in declaration.files {
+      if harness.fs.exists(path_join(dir, name)) {
+        return dir
+      }
+    }
+    for key in declaration.manifest_keys {
+      const manifest_path = path_join(dir, key.manifest)
+      if harness.fs.exists(manifest_path)
+        && manifest_has_key(harness.fs, manifest_path, key.key_path) {
+        return dir
+      }
+    }
+  }
+  return ""
+}
+
+/**
+ * Where a formatter runs: the declaring directory when it has a declaration
+ * (or "" when the project does not declare it), otherwise the project root, or
+ * the file's own directory for a file outside the project.
+ */
+fn formatter_cwd(
+  harness: Harness,
+  formatter: LanguageFormatterContract,
+  absolute_path: string,
+) -> string {
+  if formatter.declared_by != nil {
+    return declaring_dir(harness, formatter.declared_by, absolute_path)
+  }
+  const dirs = declaration_dirs(project_root_or_empty(harness), absolute_path)
+  return len(dirs) > 0 ? dirs[len(dirs) - 1] ?? "" : ""
+}
+
+/** Run a format command in `cwd`, substituting `$FILE` with the quoted path. */
+fn run_format(
+  harness: Harness,
+  command_template: string,
+  file_quoted: string,
+  cwd: string,
+) -> ProcessExecutionResult {
+  const command = command_template.replace("$FILE", file_quoted)
+  return host_process_exec(
+    harness,
+    {mode: "shell", command: command, cwd: cwd, timeout_ms: format_timeout_seconds() * 1000},
+  )
+}
+
+/**
+ * Why the formatter could not run, or "" when it ran. A missing binary or
+ * module, a check mode the installed version lacks, and a Windows shell that
+ * cannot resolve the command all read as "not installed or not runnable here".
+ */
+fn unavailable_cause(result: ProcessExecutionResult) -> string {
+  if result.timed_out || result.status == "timed_out" {
+    return "timed out"
+  }
+  if result.status == "consent_denied" {
+    return "was declined"
+  }
+  if result.status == "blocked" {
+    return "was blocked by the command policy"
+  }
+  const body = "${result.inline_output}\n${result.combined}".lower()
+  const missing = result.status == "spawn_failed"
+    || result.exit_code == 127
+    || body.contains("command not found")
+    || body.contains("not recognized")
+    || body.contains("no module named")
+    || body.contains("there is no package called")
+    || body.contains("flag provided but not defined")
+  return missing ? "is not installed or not runnable here" : ""
+}
+
+/**
+ * Does the `check` pass say the target is formatter-clean? A structured
+ * `{ok: bool}` envelope (`harn fmt --check --json`) is authoritative;
+ * otherwise the contract's `clean_when` signal decides.
+ */
+fn check_reports_clean(
+  formatter: LanguageFormatterContract,
+  result: ProcessExecutionResult,
+) -> bool {
+  const raw = result.stdout.trim()
+  const parsed = parse_json_or_nil(raw)
+  if parsed && type_of(parsed) == "dict" && parsed?.ok != nil {
+    return parsed?.ok == true
+  }
+  if result.exit_code != 0 {
+    return false
+  }
+  if formatter.clean_when == "exit_zero_and_silent" {
+    return raw == ""
+  }
+  return true
+}
+
+fn cache_key(formatter: LanguageFormatterContract, absolute_path: string) -> string {
+  return "${formatter.name}\n${absolute_path}"
+}
+
+/**
+ * The file's bytes plus every declaration file and manifest in the formatter's
+ * directory, so an edit to the formatter's configuration (or to `go.mod` for
+ * `go mod tidy`) invalidates the cache. Nil when the file cannot be read.
+ */
+fn clean_fingerprint(
+  fs: HarnessFs,
+  formatter: LanguageFormatterContract,
+  cwd: string,
+  absolute_path: string,
+) -> string? {
+  const text = try {
+    fs.read_text(absolute_path)
+  } catch {
+    nil
+  }
+  guard text != nil else {
+    return nil
+  }
+  let parts: list<string> = [sha256(text)]
+  const declaration = formatter.declared_by
+  if declaration != nil {
+    const names = declaration.files
+      + declaration.manifest_keys.map({ key -> key.manifest }).to_list()
+    for name in names {
+      const config = path_join(cwd, name)
+      if fs.exists(config) {
+        const bytes = try {
+          fs.read_text(config)
+        } catch {
+          ""
+        }
+        parts = parts + ["${name}:${sha256(bytes)}"]
+      }
+    }
+  }
+  return join(parts, "|")
+}
+
+/** Remember the file's current bytes and configuration as clean for this formatter. */
+fn remember_clean(
+  fs: HarnessFs,
+  formatter: LanguageFormatterContract,
+  cwd: string,
+  absolute_path: string,
+) -> nil {
+  const fingerprint = clean_fingerprint(fs, formatter, cwd, absolute_path)
+  if fingerprint != nil {
+    _known_clean = _known_clean + {[cache_key(formatter, absolute_path)]: fingerprint}
+  }
+  return nil
+}
+
+fn ineligible(
+  formatter: LanguageFormatterContract,
+  reason: PostEditFormatReason,
+  unavailable: string = "",
+) -> FormatterBaseline {
+  return {
+    name: formatter.name,
+    eligible: false,
+    reason: reason,
+    formatter: nil,
+    cwd: "",
+    unavailable: unavailable,
+    requires_declaration: formatter.declared_by != nil,
+  }
+}
+
+fn eligible(
+  formatter: LanguageFormatterContract,
+  reason: PostEditFormatReason,
+  cwd: string,
+) -> FormatterBaseline {
+  return {
+    name: formatter.name,
+    eligible: true,
+    reason: reason,
+    formatter: formatter,
+    cwd: cwd,
+    unavailable: "",
+    requires_declaration: formatter.declared_by != nil,
+  }
+}
+
+/** The pre-edit decision for one formatter: the check that enforces the rule. */
+fn probe_formatter(
+  harness: Harness,
+  formatter: LanguageFormatterContract,
+  absolute_path: string,
+) -> FormatterBaseline {
+  if formatter.name == "prettier" && !project_owns_prettier(harness, absolute_path) {
+    return ineligible(formatter, "not_owner")
+  }
+  const cwd = formatter_cwd(harness, formatter, absolute_path)
+  guard cwd else {
+    return ineligible(formatter, "not_declared")
+  }
+  if formatter.scope == "file" && !harness.fs.exists(absolute_path) {
+    return eligible(formatter, "new_file", cwd)
+  }
+  const fingerprint = clean_fingerprint(harness.fs, formatter, cwd, absolute_path)
+  if fingerprint != nil && _known_clean[cache_key(formatter, absolute_path)] == fingerprint {
+    return eligible(formatter, "clean", cwd)
+  }
+  const check = run_format(
+    harness,
+    formatter.check,
+    shell_quote_arg(harness.system, absolute_path),
+    cwd,
+  )
+  const cause = unavailable_cause(check)
+  if cause {
+    return ineligible(formatter, "formatter_unavailable", cause)
+  }
+  guard check_reports_clean(formatter, check) else {
+    return ineligible(formatter, "pre_edit_unclean")
+  }
+  remember_clean(harness.fs, formatter, cwd, absolute_path)
+  return eligible(formatter, "clean", cwd)
+}
+
+/**
+ * One reason standing for several formatters: `formatted` when any rewrote,
+ * then `formatter_unavailable` when any could not run (so the state is never
+ * hidden behind a sibling's no-op), otherwise the first formatter's reason.
+ */
+fn summary_reason(reasons: list<PostEditFormatReason>) -> PostEditFormatReason {
+  guard len(reasons) > 0 else {
+    return "no_formatter"
+  }
+  if reasons.contains("formatted") {
+    return "formatted"
+  }
+  if reasons.contains("formatter_unavailable") {
+    return "formatter_unavailable"
+  }
+  return reasons[0] ?? "no_formatter"
+}
+
+/**
+ * Decide, before an edit writes `path`, which of its language's formatters may
+ * run afterwards. The decision is recorded for the matching
+ * `auto_format_edited_file` call and returned.
+ *
+ * Each eligible formatter pays one `check` per existing file whose current
+ * bytes and configuration it has not already seen clean. Calling this again
+ * before the write is cheap.
+ */
+pub fn capture_post_edit_format_baseline(harness: Harness, path: string) -> PostEditFormatBaseline {
+  guard path else {
+    return {reason: "no_formatter", formatters: []}
+  }
+  const absolute_path = host_resolve_workspace_path(harness, path)
+  let formatters: list<FormatterBaseline> = []
+  for formatter in resolve_formatters(harness, extension_of(path)) {
+    const probed = try {
+      probe_formatter(harness, formatter, absolute_path)
+    } catch {
+      ineligible(formatter, "formatter_unavailable", "failed to start")
+    }
+    formatters = formatters + [probed]
+  }
+  const baseline: PostEditFormatBaseline = {
+    reason: summary_reason(formatters.map({ entry -> entry.reason }).to_list()),
+    formatters: formatters,
+  }
+  _format_baselines = _format_baselines + {[absolute_path]: baseline}
+  return baseline
+}
+
+/** Run one eligible formatter after the edit: check for drift, then apply. */
+fn apply_formatter(
+  harness: Harness,
+  formatter: LanguageFormatterContract,
+  cwd: string,
+  path: string,
+  key: string,
+) -> FormatterOutcome {
+  const requires_declaration = formatter.declared_by != nil
+  const file_quoted = shell_quote_arg(harness.system, key)
+  const check = run_format(harness, formatter.check, file_quoted, cwd)
+  const check_cause = unavailable_cause(check)
+  if check_cause {
+    return {
+      name: formatter.name,
+      reason: "formatter_unavailable",
+      unavailable: check_cause,
+      requires_declaration: requires_declaration,
+    }
+  }
+  if check_reports_clean(formatter, check) {
+    remember_clean(harness.fs, formatter, cwd, key)
+    return {
+      name: formatter.name,
+      reason: "already_clean",
+      unavailable: "",
+      requires_declaration: requires_declaration,
+    }
+  }
+  const apply = run_format(harness, formatter.apply, file_quoted, cwd)
+  // A formatter that exits non-zero may still have rewritten part of its target.
+  host_fs_cache_invalidate(path)
+  if formatter.scope == "module" && formatter.declared_by != nil {
+    for name in formatter.declared_by.files {
+      host_fs_cache_invalidate(path_join(cwd, name))
+    }
+  }
+  const apply_cause = unavailable_cause(apply)
+  if apply_cause {
+    return {
+      name: formatter.name,
+      reason: "formatter_unavailable",
+      unavailable: apply_cause,
+      requires_declaration: requires_declaration,
+    }
+  }
+  if !apply.success {
+    return {
+      name: formatter.name,
+      reason: "apply_failed",
+      unavailable: "",
+      requires_declaration: requires_declaration,
+    }
+  }
+  remember_clean(harness.fs, formatter, cwd, key)
+  return {
+    name: formatter.name,
+    reason: "formatted",
+    unavailable: "",
+    requires_declaration: requires_declaration,
+  }
+}
+
+/** The edit-result note: which formatters rewrote the file, and which could not run. */
+fn outcome_note(path: string, outcomes: list<FormatterOutcome>) -> string {
+  let note = ""
+  const formatted = outcomes.filter({ outcome -> outcome.reason == "formatted" }).map(
+    { outcome -> outcome.name },
+  )
+    .to_list()
+  if len(formatted) > 0 {
+    note = note
+      + "\n\nNote: auto-formatted ${path} with ${join(formatted, ", ")} (it was formatter-clean before this edit, so only this edit's drift was rewritten)."
+  }
+  for outcome in outcomes {
+    if outcome.reason == "not_owner" {
+      note = note
+        + "\n\nNote: skipped Prettier on ${path}: the project declares Biome or has competing formatter configurations without a clear owner. The edit's formatting was preserved; use the project's format/check commands."
+    }
+    if outcome.reason == "formatter_unavailable" && outcome.requires_declaration {
+      note = note
+        + "\n\nFormatter unavailable: ${outcome.name} ${outcome.unavailable}, so it did not run on ${path}. The edit itself is unaffected."
+    }
+  }
+  return note
+}
+
+/**
+ * Apply the language's formatters to a just-edited file, each only when the
+ * baseline captured before the edit found its target clean and the file now
+ * has drift. Without a captured baseline this is a no-op.
+ *
+ * Every failure mode falls through to a no-op outcome for that formatter; this
+ * never raises and never blocks the edit.
+ */
+pub fn auto_format_edited_file(harness: Harness, path: string) -> PostEditFormatResult {
+  guard path else {
+    return {formatted: false, reason: "no_baseline", note: "", formatters: []}
+  }
+  const key = host_resolve_workspace_path(harness, path)
+  const captured = _format_baselines[key]
+  _format_baselines = _format_baselines + {[key]: nil}
+  guard captured != nil else {
+    return {formatted: false, reason: "no_baseline", note: "", formatters: []}
+  }
+  const baseline: PostEditFormatBaseline = captured
+  let outcomes: list<FormatterOutcome> = []
+  for entry in baseline.formatters {
+    const formatter = entry.formatter
+    const outcome: FormatterOutcome = if entry.eligible && formatter != nil {
+      try {
+        apply_formatter(harness, formatter, entry.cwd, path, key)
+      } catch {
+        {
+          name: entry.name,
+          reason: "apply_failed",
+          unavailable: "",
+          requires_declaration: entry.requires_declaration,
+        }
+      }
+    } else {
+      pick(entry, ["name", "reason", "unavailable", "requires_declaration"])
+    }
+    outcomes = outcomes + [outcome]
+  }
+  const reason = summary_reason(outcomes.map({ outcome -> outcome.reason }).to_list())
+  return {
+    formatted: reason == "formatted",
+    reason: reason,
+    note: outcome_note(path, outcomes),
+    formatters: outcomes,
+  }
+}

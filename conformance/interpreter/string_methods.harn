@@ -1,0 +1,10 @@
+pipeline test(harness: Harness, task: any) {
+  harness.stdio.log("hello world".replace("world", "harn"))
+  harness.stdio.log("a,b,c".split(","))
+  harness.stdio.log("  hello  ".trim())
+  harness.stdio.log("hello".starts_with("hel"))
+  harness.stdio.log("hello".starts_with("xyz"))
+  harness.stdio.log("hello".ends_with("lo"))
+  harness.stdio.log("hello".ends_with("xy"))
+  harness.stdio.log("hello".substring(1, 3))
+}

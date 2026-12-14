@@ -1,0 +1,1 @@
+Function '{{ function_name }}' in {{ path }} looks like a macro-style block, not a reliably isolated function body. Use edit({ action: "replace_range", ... }) with current numbered lines or edit({ action: "exact_patch", ... }) copied from the file instead of replace_body.

@@ -1,0 +1,13 @@
+{
+  "artifact": "tree-sitter-rust.wasm",
+  "sha256": "feff3b232b016fe538f17899758701a8f51bc6d3f10116b93291965a376054dd",
+  "bytes": 1028560,
+  "source": {
+    "npm": "@vscode/tree-sitter-wasm",
+    "version": "0.1.4",
+    "path": "wasm/tree-sitter-rust.wasm",
+    "grammar": "tree-sitter-rust",
+    "license": "MIT"
+  },
+  "why": "Vendored so the check parses with no network and no build step at run time. This build was chosen over tree-sitter-wasms 0.1.13, whose Rust grammar predates C string literals and rejects cr\"...\" as a parse error; both were measured against the conformance set in scripts/tests/test-check-test-env-writes.ts and only this one passes it. Refresh by reinstalling the source package, copying the file and recording the new digest here; the test verifies the digest on every run."
+}

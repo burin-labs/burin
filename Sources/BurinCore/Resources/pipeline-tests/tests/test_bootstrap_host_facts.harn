@@ -1,0 +1,133 @@
+import { with_capability_fixtures, with_scenario, with_temp_dir } from "std/testing"
+import {
+  build_bootstrap_context,
+  reset_bootstrap_cache,
+} from "../../pipelines/lib/context/bootstrap"
+import { host_find_file_name } from "../../pipelines/lib/host/context"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import { code_index_write_change } from "./test_fixtures"
+
+fn bootstrap_mocks(
+  root: string,
+  input: dict = {},
+  file_index: list = [],
+  change_events: list = [],
+) -> list {
+  const current_seq = if len(change_events) > 0 {
+    len(change_events)
+  } else {
+    0
+  }
+  return [
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_tool_format: "native",
+        selected_provider: "mock",
+        selected_model: "mock-model",
+      }
+        + input,
+    },
+    {capability: "project", method: "file_index", unregistered_ok: true, result: file_index},
+    {capability: "project", method: "skills", unregistered_ok: true, result: []},
+    {capability: "workspace", method: "project_root", result: root},
+    {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+    {capability: "code_index", method: "current_seq", result: current_seq},
+    {capability: "code_index", method: "changes_since", result: change_events},
+  ]
+}
+
+fn write_nested_file(fs: HarnessFs, root: string, path: string, content: string) -> nil {
+  let current = root
+  const parts = path.split("/")
+  let i = 0
+  while i + 1 < len(parts) {
+    current = path_join(current, parts[i])
+    if !fs.exists(current) {
+      fs.mkdir(current)
+    }
+    i = i + 1
+  }
+  fs.write_text(path_join(root, path), content)
+  return nil
+}
+
+pipeline test_bootstrap_recent_activity_consumes_code_index_change_stream(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_nested_file(
+        harness.fs,
+        root,
+        "src/recent.rs",
+        "fn sentinel_recent_symbol() -> i32 {\n    1\n}\n",
+      )
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      reset_bootstrap_cache("")
+      const context = with_scenario(
+        harness,
+        {
+          capabilities: bootstrap_mocks(
+            root,
+            {task: "Update src/recent.rs"},
+            [],
+            [code_index_write_change("src/recent.rs", 41, 42)],
+          ),
+          llm: [],
+        },
+        { _ ->
+          build_bootstrap_context(
+            harness,
+            "task-start-recent-activity",
+            nil,
+            "Update src/recent.rs",
+          )
+        },
+      )
+      const recent = context?.recent_activity ?? []
+      assert(
+        context?.seq == 1,
+        "bootstrap seq must come from the code_index current_seq mock; got: ${context}",
+      )
+      assert(len(recent) == 1, "bootstrap should project one recent activity entry; got: ${recent}")
+      assert(
+        recent[0]?.path == "src/recent.rs",
+        "recent activity should preserve the code_index change path; got: ${recent}",
+      )
+      reset_bootstrap_cache("")
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+    },
+  )
+}
+
+pipeline test_host_find_file_name_requires_exact_extension_when_query_has_one(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "project",
+        method: "file_index",
+        unregistered_ok: true,
+        result: [{path: "src/Foo.go"}, {path: "src/FooService.rs"}],
+      },
+    ],
+    { _ ->
+      const explicit = host_find_file_name(harness, "Foo.rs", true)
+      assert(
+        len(explicit) == 0,
+        "explicit extension must not stem-match other extensions; got: ${explicit}",
+      )
+      const stem = host_find_file_name(harness, "Foo", true)
+      assert(
+        stem.contains("src/Foo.go"),
+        "extensionless query should still allow stem lookup; got: ${stem}",
+      )
+    },
+  )
+}

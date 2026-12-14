@@ -1,0 +1,721 @@
+import { with_scenario } from "std/testing"
+import {
+  burin_loop_mode_completion_policy,
+} from "../../pipelines/lib/runtime/agent-loop-completion-policy"
+// tests/test_completion_receipt.harn
+//
+// The product-written packet receipt, exercised on the packet that motivated
+// it.
+//
+// A headless packet declared three acceptance items and a verify command that
+// was already green on its base commit. Nothing downstream could say which
+// evidence closed which row, because Harn's `judge_decision` event carries the
+// verdict but not the per-row report, and the eval recovered the run's terminal
+// cause by scanning the run record for the words `timeout`, `budget_exhausted`
+// and `hard_stop` — a second implementation of a decision the product had
+// already made, whose fall-through read an absent word as a voluntary finish.
+//
+// These cases assert the two halves the receipt now owns: the row map is
+// derived from typed facts rather than prose, and the terminal cause is
+// classified from the stop-reason vocabulary's owner rather than scanned.
+import {
+  CompletionReceipt,
+  build_completion_receipt,
+  completion_receipt_contract_for_session,
+  completion_receipt_for_session,
+  completion_receipt_for_turn,
+  completion_receipt_marks,
+  completion_receipt_rows,
+  completion_receipt_terminal_cause,
+  completion_receipt_with_run_terminal,
+  publish_completion_receipt,
+  record_completion_receipt,
+  record_completion_receipt_contract,
+  record_settled_completion_receipt,
+} from "../../pipelines/lib/runtime/completion-receipt"
+import { task_completion_requirement_contract } from "../../pipelines/lib/runtime/task-requirements"
+
+const PACKET_ONE_VERIFY: string =
+  "./scripts/harnw test scripts/tests/test_run_eval_early_abort_harn.harn"
+
+/** The three items the real packet declared, verbatim in shape. */
+fn packet_one_items() -> list {
+  return [
+    {
+      id: "acceptance-the-owning-test-file--6d2a72d8",
+      text: "The owning test file gains cases for the new profile.",
+      source: "acceptance",
+    },
+    {
+      id: "climb-semantics-are-unchanged-d6a95eef",
+      text: "Climb semantics are unchanged.",
+      source: "acceptance",
+    },
+    {
+      id: "run-profile-help-lists-the-serve-08475d24",
+      text: "Run-profile help lists the served profile.",
+      source: "acceptance",
+    },
+  ]
+}
+
+fn gate_state(verifier_passed: bool, last_command: string, any_verification: bool = true) -> any {
+  return {
+    saw_any_verification: any_verification,
+    saw_write: true,
+    saw_idempotent_goal_state: false,
+    verification_after_last_write: verifier_passed,
+    failed_after_last_write: !verifier_passed,
+    declared_verifier_passed: verifier_passed,
+    declared_verifier_green_before_first_write: false,
+    consecutive_failed_after_write: 0,
+    last_failed_run_body: "",
+    last_failed_run_status: "",
+    latest_edit_feedback: "",
+    written_paths_since_verify: [],
+    source_written_paths: [],
+    source_write_count: 1,
+    last_successful_verify_command: last_command,
+    persistent_parse_failure_streak: 0,
+    persistent_parse_failure_path: "",
+    persistent_parse_failure_diagnostic_count: 0,
+    verify_streak_source: "model_verify",
+    running_declared_verifier_handle: "",
+  }
+}
+
+pipeline test_unrelated_semantic_rows_do_not_close_from_one_green_command() {
+  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const rows = completion_receipt_rows(
+    contract,
+    PACKET_ONE_VERIFY,
+    gate_state(true, PACKET_ONE_VERIFY),
+  )
+  assert_eq(len(rows), 3)
+  for row in rows {
+    assert_eq(row.closed_by, nil)
+    assert_eq(row.met, nil)
+    assert(
+      row.requirement_id != "",
+      "a row a reader cannot address by id is not a receipt: ${json_stringify(row)}",
+    )
+  }
+}
+
+pipeline test_a_red_verifier_does_not_measure_unrelated_semantic_rows() {
+  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const rows = completion_receipt_rows(contract, PACKET_ONE_VERIFY, gate_state(false, ""))
+  assert_eq(len(rows), 3)
+  for row in rows {
+    assert_eq(row.closed_by, nil)
+    assert_eq(row.met, nil)
+  }
+}
+
+pipeline test_a_prose_row_reports_not_measured_rather_than_closed() {
+  // CONTROL, and the whole point of the tri-state. With no verifier declared a
+  // row accepts the assistant's own output, and there is no deterministic
+  // signal to read. `met` must be nil — NOT MEASURED. Defaulting it either way
+  // is the absence-reads-as-a-verdict failure this receipt exists to end.
+  const contract = task_completion_requirement_contract(packet_one_items())
+  const rows = completion_receipt_rows(contract, "", gate_state(false, ""))
+  assert_eq(len(rows), 3)
+  for row in rows {
+    assert_eq(row.closed_by, nil)
+    assert_eq(row.met, nil)
+  }
+  const receipt = build_completion_receipt(
+    "s1",
+    false,
+    "no_verifier",
+    "",
+    contract,
+    gate_state(false, ""),
+  )
+  assert_eq(receipt.rows_total, 3)
+  assert_eq(receipt.rows_measured, 0)
+  assert_eq(receipt.rows_closed, 0)
+}
+
+pipeline test_the_receipt_reports_the_command_that_actually_ran() {
+  // The agent satisfied the declaration with a superset command. Naming only
+  // the declared string would send a reader looking for a run that never
+  // happened under it.
+  const contract = task_completion_requirement_contract(
+    [{id: "verify", text: "Run the declared verifier.", source: "verify_command"}],
+    PACKET_ONE_VERIFY,
+  )
+  const rows = completion_receipt_rows(
+    contract,
+    PACKET_ONE_VERIFY,
+    gate_state(true, "./scripts/harnw test scripts/tests"),
+  )
+  for row in rows {
+    assert_eq(row.closed_by, "./scripts/harnw test scripts/tests")
+  }
+}
+
+pipeline test_the_terminal_cause_is_classified_not_scanned() {
+  assert_eq(completion_receipt_terminal_cause("thrash_hard_stop", nil, false), "hard_stop")
+  assert_eq(
+    completion_receipt_terminal_cause("max_iterations", nil, false),
+    "budget_exhausted_stop",
+  )
+  assert_eq(completion_receipt_terminal_cause("agent_timeout", nil, false), "timeout")
+  assert_eq(completion_receipt_terminal_cause("tool_calls", {kind: "timeout"}, false), "timeout")
+  assert_eq(completion_receipt_terminal_cause("end_turn", nil, true), "model_done")
+}
+
+pipeline test_typed_policy_stop_does_not_become_a_voluntary_finish() {
+  for reason in ["pace_cutoff", "external_policy_stop"] {
+    assert_eq(
+      completion_receipt_terminal_cause(reason, {kind: "policy_stop"}, true),
+      "hard_stop",
+      "a typed policy stop remains imposed even when the artifact passed verification",
+    )
+  }
+  assert_eq(
+    completion_receipt_terminal_cause("saved_results_unreadable", {kind: "policy_stop"}, false),
+    nil,
+    "unreadable results must remain unclassified rather than a measured cut",
+  )
+}
+
+pipeline test_an_unrecognised_stop_is_unclassified_never_a_finish() {
+  // THE FALSIFIER for the deleted reconstruction. Its last branch answered
+  // `model_done` for a stop it did not recognise, so a run nobody measured
+  // reached the meter as a voluntary finish. Nil is the honest answer.
+  assert_eq(completion_receipt_terminal_cause("something_new_nobody_listed", nil, false), nil)
+  assert_eq(completion_receipt_terminal_cause("", nil, false), nil)
+  assert_eq(completion_receipt_terminal_cause(nil, nil, false), nil)
+}
+
+pipeline test_a_verifier_that_never_ran_is_not_a_verifier_that_went_red() {
+  // THE FALSIFIER for the infra-block class. Three of the four M23 sessions
+  // declared a verify command that never executed, because the worktree had no
+  // pinned runtime and the sandbox denied the fetch. `declared_verifier_passed`
+  // is false in both worlds, so every reader called them failing runs and went
+  // looking for the red output. There is none to find.
+  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const blocked = build_completion_receipt(
+    "s-blocked",
+    false,
+    "verification_missing",
+    PACKET_ONE_VERIFY,
+    contract,
+    gate_state(false, "", false),
+  )
+  const red = build_completion_receipt(
+    "s-red",
+    false,
+    "verification_failed",
+    PACKET_ONE_VERIFY,
+    contract,
+    gate_state(false, ""),
+  )
+  assert_eq(blocked.product_session.declared_verifier_passed, false)
+  assert_eq(red.product_session.declared_verifier_passed, false)
+  assert(
+    blocked.product_session.any_verification_ran
+      != red.product_session.any_verification_ran,
+    "an infra-blocked run and a red one must not read identically",
+  )
+  // The blocked run gets its OWN terminal cause once the seam folds the stop in.
+  const blocked_folded = completion_receipt_with_run_terminal(blocked, "end_turn", nil)
+  assert_eq(blocked_folded.terminal_cause, "verifier_never_ran")
+  // The negative control: same stop, same open gate, a verifier that DID run.
+  // It stays unclassified rather than borrowing the infra label.
+  const red_folded = completion_receipt_with_run_terminal(red, "end_turn", nil)
+  assert_eq(red_folded.terminal_cause, nil)
+  // A stronger fact about the stop still wins. A budget ceiling explains why the
+  // verifier never got its turn, and must not be overwritten by the consequence.
+  const starved = completion_receipt_with_run_terminal(blocked, "budget_exhausted", nil)
+  assert_eq(starved.terminal_cause, "budget_exhausted_stop")
+}
+
+pipeline test_measured_missing_reply_blocks_a_natural_completion() {
+  const receipt = build_completion_receipt(
+    "missing-reply",
+    true,
+    "no_workspace_write",
+    "",
+    nil,
+    gate_state(false, ""),
+  )
+  const missing = completion_receipt_with_run_terminal(receipt, "sentinel", nil, "", false)
+  assert_eq(missing.gate_passed, false)
+  assert_eq(missing.gate_reason, "missing_visible_reply")
+  assert_eq(missing.product_session.passed, false)
+  assert_eq(missing.product_session.gate_reason, "missing_visible_reply")
+  assert_eq(missing.final_stop_reason, "missing_visible_reply")
+  assert_eq(missing.terminal_cause, "missing_visible_reply")
+  assert_eq(
+    completion_receipt_terminal_cause("missing_visible_reply", nil, false),
+    "missing_visible_reply",
+  )
+  const natural_missing = completion_receipt_with_run_terminal(
+    receipt,
+    "sentinel",
+    {kind: "natural", owner: "model"},
+    "",
+    false,
+  )
+  assert_eq(natural_missing.gate_passed, false)
+  assert_eq(natural_missing.terminal_cause, "missing_visible_reply")
+  const present = completion_receipt_with_run_terminal(receipt, "sentinel", nil, "", true)
+  assert_eq(present.gate_passed, true)
+  assert_eq(present.gate_reason, "no_workspace_write")
+  const unmeasured = completion_receipt_with_run_terminal(receipt, "sentinel", nil)
+  assert_eq(
+    unmeasured.gate_reason,
+    "no_workspace_write",
+    "absence of a measurement is not a measured empty reply",
+  )
+  assert_eq(unmeasured.terminal_cause, "model_done")
+  const timeout = completion_receipt_with_run_terminal(
+    receipt,
+    "agent_timeout",
+    {kind: "timeout", owner: "harness"},
+    "",
+    false,
+  )
+  assert_eq(timeout.terminal_cause, "timeout")
+  assert_eq(timeout.gate_reason, "no_workspace_write")
+  const unverified = build_completion_receipt(
+    "missing-verifier",
+    false,
+    "declared_verifier_missing",
+    "python3 verify.py",
+    nil,
+    gate_state(false, "", false),
+  )
+  const unverified_empty = completion_receipt_with_run_terminal(
+    unverified,
+    "sentinel",
+    {kind: "natural", owner: "model"},
+    "pipeline_input",
+    false,
+  )
+  assert_eq(unverified_empty.gate_reason, "missing_visible_reply")
+  assert_eq(unverified_empty.terminal_cause, "missing_visible_reply")
+  assert_eq(unverified_empty.stop_decision.accepted, false)
+  // The keyless offline example's shape: an edit, no declared verifier, so the
+  // gate's advisory cue. Readers settle it as unverified, not refused, so the
+  // missing reply must refuse it instead.
+  const advisory = build_completion_receipt(
+    "advisory",
+    false,
+    "missing_verification",
+    "",
+    nil,
+    gate_state(false, "", false),
+  )
+  const advisory_empty = completion_receipt_with_run_terminal(
+    advisory,
+    "sentinel",
+    {kind: "natural", owner: "model"},
+    "",
+    false,
+  )
+  assert_eq(advisory_empty.gate_reason, "missing_visible_reply")
+  assert_eq(advisory_empty.terminal_cause, "missing_visible_reply")
+  const advisory_replied = completion_receipt_with_run_terminal(
+    advisory,
+    "sentinel",
+    {kind: "natural", owner: "model"},
+    "",
+    true,
+  )
+  assert_eq(advisory_replied.gate_reason, "missing_verification")
+  assert_eq(advisory_replied.terminal_cause, "model_done")
+  const cancelled = completion_receipt_with_run_terminal(
+    receipt,
+    "cancelled",
+    {kind: "user_cancelled", owner: "user"},
+    "",
+    false,
+  )
+  assert_eq(cancelled.terminal.kind, "user_cancelled")
+  assert_eq(
+    cancelled.terminal_cause,
+    completion_receipt_with_run_terminal(
+      receipt,
+      "cancelled",
+      {kind: "user_cancelled", owner: "user"},
+    )?.terminal_cause,
+    "missing-reply handling preserves the existing cancellation classification",
+  )
+  assert_eq(
+    cancelled.gate_reason,
+    "no_workspace_write",
+    "cancellation keeps its own terminal cause",
+  )
+}
+
+pipeline test_unverified_terminal_refuses_an_earlier_gate_pass() {
+  const passed = build_completion_receipt(
+    "late-authority-failure",
+    true,
+    "no_workspace_write",
+    "",
+    nil,
+    gate_state(false, ""),
+  )
+  const terminal = {
+    kind: "completion_unverified",
+    owner: "policy",
+    reason: "completion_judge_error",
+  }
+  const refused = completion_receipt_with_run_terminal(passed, "end_turn", terminal, "", nil)
+  assert_eq(refused.gate_passed, false)
+  assert_eq(refused.product_session.passed, false)
+  assert_eq(refused.gate_reason, terminal.reason)
+  assert_eq(refused.final_stop_reason, terminal.reason)
+  assert_eq(refused.terminal, terminal)
+  assert_eq(refused.terminal_cause, nil, "unclassified authority failure is never model_done")
+  const existing = build_completion_receipt(
+    "existing-refusal",
+    false,
+    "declared_verifier_missing",
+    "python3 verify.py",
+    nil,
+    gate_state(false, "", false),
+  )
+  const preserved = completion_receipt_with_run_terminal(existing, "end_turn", terminal)
+  assert_eq(preserved.gate_passed, false)
+  assert_eq(preserved.product_session.passed, false)
+  assert_eq(preserved.gate_reason, "declared_verifier_missing")
+  assert_eq(preserved.terminal, terminal)
+  assert_eq(preserved.terminal_cause, nil)
+}
+
+pipeline test_terminal_settlement_publishes_only_changed_acceptance(harness: Harness) {
+  with_scenario(
+    harness,
+    {capabilities: [{capability: "agent", method: "emit_event", repeat: true, result: true}]},
+    { _ ->
+      const receipt = build_completion_receipt(
+        "settlement-publication",
+        true,
+        "no_workspace_write",
+        "",
+        nil,
+        gate_state(false, ""),
+      )
+      record_completion_receipt(harness.runtime, receipt.session_id, receipt)
+      publish_completion_receipt(pick(harness, ["agent", "runtime"]), receipt.session_id)
+      const initial_calls = harness.testing.calls()
+      assert_eq(
+        len(initial_calls),
+        1,
+        "the gate publication must actually reach the event method: ${json_stringify(initial_calls)}",
+      )
+      const visible = completion_receipt_with_run_terminal(receipt, "sentinel", nil, "", true)
+      guard visible != nil else {
+        throw "the visible reply fixture must produce a receipt"
+      }
+      const first = record_settled_completion_receipt(
+        pick(harness, ["agent", "runtime"]),
+        receipt,
+        visible,
+      )
+      assert_eq(
+        len(harness.testing.calls()),
+        1,
+        "unchanged acceptance emits no duplicate checkpoint",
+      )
+      const missing = completion_receipt_with_run_terminal(first, "sentinel", nil, "", false)
+      guard missing != nil else {
+        throw "the missing reply fixture must produce a receipt"
+      }
+      const rejected = record_settled_completion_receipt(
+        pick(harness, ["agent", "runtime"]),
+        first,
+        missing,
+      )
+      assert_eq(
+        len(harness.testing.calls()),
+        2,
+        "changed acceptance must reach every stream reader",
+      )
+      assert_eq(
+        rejected.recorded_seq,
+        completion_receipt_for_session(harness.runtime, receipt.session_id)?.recorded_seq,
+        "the forwarded receipt has the stored sequence",
+      )
+      assert_eq(rejected.gate_passed, false)
+      assert_eq(rejected.product_session.passed, false)
+      return nil
+    },
+  )
+}
+
+pipeline test_failed_receipt_store_cannot_restore_a_stale_acceptance(harness: Harness) {
+  const previous = build_completion_receipt(
+    "failed-settlement-store",
+    true,
+    "no_workspace_write",
+    "",
+    nil,
+    gate_state(false, ""),
+  )
+    + {recorded_seq: 1}
+  const missing = completion_receipt_with_run_terminal(previous, "sentinel", nil, "", false)
+  guard missing != nil else {
+    throw "the persistence failure fixture must produce a receipt"
+  }
+  with_scenario(
+    harness,
+    {
+      capabilities: [
+        {capability: "runtime", method: "store_get", repeat: true, result: previous},
+        {
+          capability: "runtime",
+          method: "store_set",
+          repeat: true,
+          error: "fixture persistence failure",
+        },
+        {capability: "agent", method: "emit_event", repeat: true, result: true},
+      ],
+    },
+    { _ ->
+      const reported = record_settled_completion_receipt(
+        pick(harness, ["agent", "runtime"]),
+        previous,
+        missing,
+      )
+      assert_eq(
+        reported.gate_passed,
+        false,
+        "failed persistence must not substitute the old accepted receipt",
+      )
+      assert_eq(reported.product_session.passed, false)
+      const publications = harness.testing.calls().filter({ call -> call?.capability == "agent" })
+        .to_list()
+      assert_eq(len(publications), 1, "the measured rejection still reaches the stream")
+      return nil
+    },
+  )
+}
+
+pipeline test_no_ledger_and_an_empty_ledger_do_not_read_the_same() {
+  // Both project zero rows, and both were observed in the M23 event stores. A
+  // task that declared no acceptance contract is UNMEASURED; a task that
+  // declared an empty one said there was nothing to accept. `rows_total: 0`
+  // cannot tell them apart, which is absence reading as success.
+  const none = build_completion_receipt(
+    "s-none",
+    true,
+    "verified_after_write",
+    PACKET_ONE_VERIFY,
+    nil,
+    gate_state(true, PACKET_ONE_VERIFY),
+  )
+  const empty = build_completion_receipt(
+    "s-empty",
+    true,
+    "verified_after_write",
+    PACKET_ONE_VERIFY,
+    {requirements: []},
+    gate_state(true, PACKET_ONE_VERIFY),
+  )
+  assert_eq(none.rows_total, 0)
+  assert_eq(empty.rows_total, 0)
+  assert_eq(none.ledger_declared, false)
+  assert_eq(empty.ledger_declared, true)
+  // The negative control: a real ledger still reports itself declared, so the
+  // flag is not just "the row list is empty" spelled twice.
+  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const real = build_completion_receipt(
+    "s-real",
+    true,
+    "verified_after_write",
+    PACKET_ONE_VERIFY,
+    contract,
+    gate_state(true, PACKET_ONE_VERIFY),
+  )
+  assert_eq(real.ledger_declared, true)
+  assert_eq(real.rows_total, 3)
+}
+
+pipeline test_an_imposed_terminal_is_marked_at_the_reporting_seam() {
+  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const base = build_completion_receipt(
+    "s1",
+    false,
+    "verifier_green_before_any_write",
+    PACKET_ONE_VERIFY,
+    contract,
+    gate_state(false, ""),
+  )
+  assert_eq(base.terminal_cause, nil)
+  assert_eq(base.gate_reason, "verifier_green_before_any_write")
+  const imposed = completion_receipt_with_run_terminal(
+    base,
+    "thrash_hard_stop",
+    {kind: "policy_stop", owner: "policy", reason: "post_turn_stop"},
+  )
+  assert_eq(imposed.terminal_cause, "hard_stop")
+  assert_eq(imposed.harness_termination, true)
+  // The gate's own words survive the fold; they are a different question.
+  assert_eq(imposed.gate_reason, "verifier_green_before_any_write")
+  const voluntary = completion_receipt_with_run_terminal(
+    base,
+    "end_turn",
+    {kind: "natural", owner: "agent", reason: "end_turn"},
+  )
+  assert_eq(voluntary.harness_termination, false)
+}
+
+pipeline test_completion_receipt_contract_for_session_round_trips(harness: Harness) {
+  // The contract the judge policy stored must come back byte-for-byte, because
+  // the receipt's whole claim is that it describes the ledger the gate APPLIED
+  // rather than one rebuilt later against a transcript that has moved on.
+  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  record_completion_receipt_contract(harness.runtime, "sess-round-trip", contract)
+  const read_back = completion_receipt_contract_for_session(harness.runtime, "sess-round-trip")
+  assert_eq(read_back, contract)
+  // Absence stays absence: a session the policy never ran for has no contract,
+  // which is a different fact from a task that declared no acceptance ledger.
+  assert_eq(completion_receipt_contract_for_session(harness.runtime, "sess-never"), nil)
+  assert_eq(completion_receipt_contract_for_session(harness.runtime, ""), nil)
+}
+
+pipeline test_the_receipt_terminal_field_carries_harns_record_verbatim(harness: Harness) {
+  // `terminal` is Harn's typed checkpoint, carried through untouched. Burin
+  // must not mirror its shape: a parallel copy would drop whatever field Harn
+  // adds next, the first time Burin re-encoded the receipt.
+  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const base = build_completion_receipt(
+    "s-term",
+    true,
+    "verified_after_write",
+    PACKET_ONE_VERIFY,
+    contract,
+    gate_state(true, PACKET_ONE_VERIFY),
+  )
+  const harn_terminal = {
+    kind: "policy_stop",
+    owner: "policy",
+    reason: "post_turn_stop",
+    terminalClass: "a_field_burin_does_not_model",
+  }
+  const folded: CompletionReceipt? = completion_receipt_with_run_terminal(
+    base,
+    "end_turn",
+    harn_terminal,
+  )
+  guard folded != nil else {
+    throw "folding a terminal onto a real receipt must not drop it"
+  }
+  assert_eq(folded.terminal, harn_terminal)
+  assert_eq(
+    folded.terminal?.terminalClass,
+    "a_field_burin_does_not_model",
+    "an unmodelled field must survive the carry",
+  )
+  const _ = record_completion_receipt(harness.runtime, "s-term", folded)
+  const stored = completion_receipt_for_session(harness.runtime, "s-term")
+  assert_eq(stored?.terminal, harn_terminal)
+}
+
+pipeline test_the_receipt_is_findable_when_the_session_id_moved(harness: Harness) {
+  // THE REGRESSION. The gate runs inside a post-turn callback, where the agent
+  // id is a freshly minted per-turn uuid; the reporting seam reads the run's
+  // own session id. Keyed only by session, the receipt was written under one id
+  // and looked for under another, and read as ABSENT on a run that had produced
+  // one. That is this module manufacturing the exact answer it exists to stop.
+  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const receipt = build_completion_receipt(
+    "per-turn-uuid-nobody-else-knows",
+    true,
+    "verified_after_write",
+    PACKET_ONE_VERIFY,
+    contract,
+    gate_state(true, PACKET_ONE_VERIFY),
+  )
+  record_completion_receipt(harness.runtime, "per-turn-uuid-nobody-else-knows", receipt)
+  // The reporting seam asks with the RUN's id, which never saw a write.
+  const found = completion_receipt_for_session(harness.runtime, "the-runs-own-session-id")
+  assert(found != nil, "a receipt written under another id must still be findable")
+  assert_eq(found.rows_total, 3)
+  // And it says which run it describes, so the fallback cannot silently
+  // attribute one run's receipt to another without a reader noticing.
+  assert_eq(found.session_id, "per-turn-uuid-nobody-else-knows")
+}
+
+/** A receipt the gate wrote in loop `gate_id` for run `owner`. */
+fn gate_receipt(gate_id: string, owner: string, passed: bool) -> CompletionReceipt {
+  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  return build_completion_receipt(
+    gate_id,
+    passed,
+    passed ? "verified_after_write" : "verification_required",
+    PACKET_ONE_VERIFY,
+    contract,
+    gate_state(passed, PACKET_ONE_VERIFY),
+  )
+    + {owner_session_id: owner}
+}
+
+/**
+ * A turn reports only the receipt its own run's gate wrote during that turn.
+ * Falsifier (a dogfood session, 2026-09-27): turn 2 ended on a text reply that
+ * said the work was not done, the gate never ran, and the reporting seam read
+ * the newest stored receipt, an earlier pass, so the TUI printed "Verified".
+ * The same read also answered with a concurrent session's receipt.
+ */
+pipeline test_a_turn_reports_only_its_own_runs_receipt_from_this_turn(harness: Harness) {
+  const rt = harness.runtime
+  // Run C has stored nothing under its own id when its turn starts, and run B,
+  // in the same engine process, records a pass during that turn. The
+  // process-wide fallback now answers for C with B's pass; C's turn must not.
+  const c_marks = completion_receipt_marks(rt, ["run-c"])
+  record_completion_receipt(rt, "loop-b", gate_receipt("loop-b", "run-b", true))
+  assert_eq(completion_receipt_for_session(rt, "run-c")?.session_id, "loop-b")
+  assert_eq(completion_receipt_for_turn(rt, ["run-c"], c_marks), nil)
+  // Run B finds its own receipt under its run id, not only under its loop id.
+  assert_eq(completion_receipt_for_turn(rt, ["run-b"], {})?.session_id, "loop-b")
+  // Run A's first turn passed. Its second turn's gate never runs, while B
+  // keeps recording.
+  record_completion_receipt(rt, "run-a", gate_receipt("run-a", "run-a", true))
+  const a_turn_two = completion_receipt_marks(rt, ["run-a"])
+  record_completion_receipt(rt, "loop-b", gate_receipt("loop-b", "run-b", true))
+  assert_eq(completion_receipt_for_turn(rt, ["run-a"], a_turn_two), nil)
+  // Run A's third turn delegates to a child loop, whose gate refuses; run B
+  // records again afterwards. A's own refusal is reported, not B's newer pass
+  // and not A's older pass still stored under A's key.
+  const a_turn_three = completion_receipt_marks(rt, ["run-a"])
+  record_completion_receipt(rt, "child-of-a", gate_receipt("child-of-a", "", false))
+  record_completion_receipt(rt, "loop-b", gate_receipt("loop-b", "run-b", true))
+  const reported = completion_receipt_for_turn(rt, ["child-of-a", "run-a"], a_turn_three)
+  assert_eq(reported?.session_id, "child-of-a")
+  assert_eq(reported?.gate_passed, false)
+  // Run A's fourth turn gates in its own loop and passes.
+  const a_turn_four = completion_receipt_marks(rt, ["run-a"])
+  record_completion_receipt(rt, "loop-a-4", gate_receipt("loop-a-4", "run-a", true))
+  assert_eq(completion_receipt_for_turn(rt, ["run-a"], a_turn_four)?.session_id, "loop-a-4")
+}
+
+/**
+ * The live wiring: the agent-mode gate stores its receipt under the run's
+ * session even when Harn hands it a different loop id, so the seam's owned
+ * read finds it without the process-wide fallback.
+ */
+pipeline test_the_agent_gate_stores_its_receipt_under_the_run(harness: Harness) {
+  const policy = burin_loop_mode_completion_policy(harness, "run-owning-the-gate", "agent")
+  const gate = policy.verify_completion
+  const marks = completion_receipt_marks(harness.runtime, ["run-owning-the-gate"])
+  const _ = gate(
+    {
+      session_id: "loop-id-the-gate-was-handed",
+      transcript: json_stringify([{role: "assistant", content: "Ready."}]),
+      text: "Ready.",
+      stop_reason: "post_turn",
+    },
+  )
+  const found = completion_receipt_for_turn(harness.runtime, ["run-owning-the-gate"], marks)
+  assert(found != nil, "the gate's receipt must be stored under the run's own id")
+  assert_eq(found.session_id, "loop-id-the-gate-was-handed")
+  assert_eq(found.owner_session_id, "run-owning-the-gate")
+}

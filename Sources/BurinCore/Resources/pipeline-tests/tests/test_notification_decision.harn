@@ -1,0 +1,207 @@
+import { state } from "std/decision"
+import { EvaluationPolicy } from "std/predicate"
+import {
+  EvaluationFixture,
+  llm_text,
+  with_capability_fixtures,
+  with_evaluation_fixtures,
+  with_llm_mocks,
+  with_llm_script,
+} from "std/testing"
+import { notification_router } from "../../pipelines/lib/runtime/notification-decision"
+import { build_notification_summary } from "../../pipelines/oneshot/notification-summary"
+
+fn fixture(
+  capabilities: {fs: HarnessFs, llm: HarnessLlm},
+  input: dict,
+  label: string,
+  confidence: float = 1.0,
+  timeout_ms: int? = nil,
+) -> EvaluationFixture {
+  const resolved = capabilities.llm.resolved_options({model: input.model})
+  let evaluation: EvaluationPolicy = {
+    backend: "native_decision",
+    provider: resolved.provider,
+    model: resolved.model,
+    threshold: 0.0,
+    evaluation_cost_limit: 0.001,
+  }
+  if timeout_ms != nil {
+    evaluation.timeout_ms = timeout_ms
+  }
+  const app = notification_router(capabilities.fs, evaluation)
+  const normalized = {
+    event: input.event,
+    session_title: input.session_title,
+    detail: input?.pending_question ?? input?.last_message ?? "",
+  }
+  return {
+    site_id: "stdlib.decision.dispatch.v1",
+    state: state(app.definition, json_stringify(normalized)),
+    questions: app.definition.questions,
+    policy: app.definition.policy.evaluation,
+    answers: {
+      applicable: {kind: "boolean", verdict: true, confidence: 1.0, evidence: "fixture"},
+      route: {kind: "choice", choice: label, confidence: confidence, evidence: "fixture"},
+    },
+  }
+}
+
+pipeline test_native_notification_headline_reaches_the_existing_host_entrypoint(harness: Harness) {
+  const input = {
+    event: "turn_complete",
+    session_title: "Cache repair",
+    last_message: "The test still fails",
+    model: "openrouter/typesafe/jev-1.14",
+  }
+  with_evaluation_fixtures(
+    harness,
+    [fixture(pick(harness, ["fs", "llm"]), input, "verification")],
+    { ->
+      const result = build_notification_summary(harness, input)
+      assert_eq(result.ok, true)
+      assert_eq(result.headline, "Cache repair: verification needs attention")
+      assert_eq(result.urgency, "attention")
+      const receipt = harness.llm.evaluation_receipt(result.decision_receipt)
+      assert_eq(receipt.kind, "retained")
+      if receipt.kind == "retained" {
+        assert_eq(receipt.receipt.physical_attempts, 0)
+      }
+    },
+  )
+  assert_eq(len(harness.llm.mock_calls()), 0)
+}
+
+pipeline test_uncertain_native_headline_keeps_the_existing_notification_fallback(harness: Harness) {
+  const input = {
+    event: "turn_complete",
+    session_title: "Cache repair",
+    last_message: "Something happened",
+    model: "openrouter/typesafe/jev-1.14",
+  }
+  with_evaluation_fixtures(
+    harness,
+    [fixture(pick(harness, ["fs", "llm"]), input, "review", 0.7)],
+    { -> assert_eq(build_notification_summary(harness, input), {ok: false}) },
+  )
+  assert_eq(len(harness.llm.mock_calls()), 0)
+}
+
+pipeline test_native_headline_cannot_downgrade_host_attention_events(harness: Harness) {
+  for event in ["needs_input", "failed"] {
+    const input = {
+      event: event,
+      session_title: "Cache repair",
+      model: "openrouter/typesafe/jev-1.14",
+    }
+      + (event == "needs_input" ? {pending_question: "Ready for review"} : {
+        last_message: "Ready for review",
+      })
+    with_evaluation_fixtures(
+      harness,
+      [fixture(pick(harness, ["fs", "llm"]), input, "review")],
+      { ->
+        const result = build_notification_summary(harness, input)
+        assert_eq(result.ok, true)
+        assert_eq(result.urgency, "attention")
+      },
+    )
+  }
+}
+
+pipeline test_invalid_native_notification_input_never_reaches_inference(harness: Harness) {
+  with_evaluation_fixtures(
+    harness,
+    [],
+    { ->
+      const result = build_notification_summary(
+        harness,
+        {event: "other", model: "openrouter/typesafe/jev-1.14"},
+      )
+      assert_eq(result, {ok: false})
+    },
+  )
+}
+
+pipeline test_selected_native_model_overrides_the_summary_route(harness: Harness) {
+  const input = {
+    event: "failed",
+    session_title: "Cache repair",
+    last_message: "The test fails",
+    model: "mock-model",
+  }
+  const native = "openrouter/typesafe/jev-1.14"
+  const expected = fixture(
+    pick(harness, ["fs", "llm"]),
+    input + {model: native},
+    "verification",
+    1.0,
+    500,
+  )
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {selected_model: native, selected_provider: "openrouter", selected_timeout_ms: 500},
+        repeat: true,
+      },
+    ],
+    { ->
+      with_llm_mocks(
+        harness.llm,
+        [],
+        { ->
+          with_evaluation_fixtures(
+            harness,
+            [expected],
+            { ->
+              const result = build_notification_summary(harness, input)
+              assert_eq(result.ok, true)
+              assert_eq(result.headline, "Cache repair: verification needs attention")
+              assert_eq(len(harness.llm.mock_calls()), 0)
+            },
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_selected_generative_model_overrides_the_native_summary_route(harness: Harness) {
+  const input = {
+    event: "turn_complete",
+    session_title: "Cache repair",
+    last_message: "Ready",
+    model: "openrouter/typesafe/jev-1.14",
+  }
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {selected_model: "mock-model", selected_provider: "openai"},
+        repeat: true,
+      },
+    ],
+    { ->
+      with_evaluation_fixtures(
+        harness,
+        [],
+        { ->
+          with_llm_script(
+            harness.llm,
+            [llm_text("{\"headline\":\"Selected model responded\",\"urgency\":\"normal\"}")],
+            { ->
+              const result = build_notification_summary(harness, input)
+              assert_eq(result.headline, "Selected model responded")
+              assert_eq(len(harness.llm.mock_calls()), 1)
+            },
+          )
+        },
+      )
+    },
+  )
+}

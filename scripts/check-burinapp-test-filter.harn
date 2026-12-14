@@ -1,0 +1,92 @@
+pub type SwiftTarget = {
+  name: string,
+  type: string,
+  path?: string,
+  dependencies?: list<{byName?: list<unknown>}>,
+}
+
+type SwiftManifest = {targets: list<SwiftTarget>}
+
+/** Read this small paths-filter block, rejecting aliases and unsupported rows. */
+pub fn test_filter_from_yaml(source: string) -> list<string> {
+  const lines = source.replace("\r\n", "\n").split("\n")
+  const headers =
+    range(0, len(lines)).filter({ i -> lines[i] == "swift-burinapp-tests:" }).to_list()
+  if len(headers) != 1 {
+    throw "ci-path-filters.yml must declare one swift-burinapp-tests list"
+  }
+  let paths: list<string> = []
+  for line in lines[(headers[0] ?? 0) + 1:] {
+    if line != "" && !line.starts_with(" ") && !line.starts_with("#") {
+      break
+    }
+    if line.trim() == "" || line.trim_start().starts_with("#") {
+      continue
+    }
+    const captures = regex_captures("^  - '([^']+)'$", line)
+    if len(captures) != 1 {
+      throw "swift-burinapp-tests uses an unsupported paths-filter row"
+    }
+    paths = paths + [captures[0].groups[0]]
+  }
+  if len(paths) == 0 {
+    throw "swift-burinapp-tests has no path rows"
+  }
+  return paths
+}
+
+/** The SwiftPM target relationship owns which inputs the CI trigger must cover. */
+pub fn test_filter_errors(targets: list<SwiftTarget>, filter: list<string>) -> list<string> {
+  if len(targets) == 0 {
+    return ["SwiftPM package has no target census"]
+  }
+  const apps = targets.filter({ target -> target.name == "BurinApp" })
+  const tests = targets.filter({ target -> target.name == "BurinAppTests" })
+  if len(apps) != 1 || len(tests) != 1 {
+    return ["SwiftPM must declare exactly one BurinApp and BurinAppTests target"]
+  }
+  const app = apps[0]
+  const test = tests[0]
+  if test.type != "test" || app.type != "executable" {
+    return ["SwiftPM BurinAppTests must test the BurinApp executable target"]
+  }
+  for path in [app.path, test.path] {
+    if path == nil || path == "" || path.contains("..") {
+      return ["SwiftPM must declare paths for BurinApp and BurinAppTests"]
+    }
+  }
+  if !(test.dependencies ?? []).any({ dependency -> (dependency.byName ?? [])[0] == "BurinApp" }) {
+    return ["BurinAppTests must depend on the BurinApp product target"]
+  }
+  return [
+    (app.path ?? "").trim_end("/") + "/**",
+    (test.path ?? "").trim_end("/") + "/**",
+    "Package.swift",
+    "Package.resolved",
+  ]
+    .filter({ path -> !filter.contains(path) })
+    .map({ path -> "swift-burinapp-tests misses SwiftPM-owned input " + path })
+    .to_list()
+}
+
+fn main(harness: Harness) {
+  if harness.system.platform().os != "darwin" {
+    throw "BurinApp target census requires macOS; Package.swift declares the native targets only there"
+  }
+  const result = harness.process.run({program: "swift", args: ["package", "dump-package"]})
+  if !result.success {
+    throw "SwiftPM target census failed: " + result.stderr
+  }
+  const manifest = json_decode(result.stdout, schema_of(SwiftManifest))?
+  const errors = test_filter_errors(
+    manifest.targets,
+    test_filter_from_yaml(harness.fs.read_text(".github/ci-path-filters.yml")),
+  )
+  for error in errors {
+    harness.stdio.eprintln(error)
+  }
+  if len(errors) > 0 {
+    harness.runtime.exit(1)
+  }
+  harness.stdio.println("BurinAppTests PR filter covers its SwiftPM product and test inputs")
+}

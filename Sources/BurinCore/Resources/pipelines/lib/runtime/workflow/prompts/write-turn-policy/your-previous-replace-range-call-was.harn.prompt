@@ -1,0 +1,1 @@
+Your previous `replace_range` call was missing `range_end`. Make one corrected raw `edit` call next with both `range_start` and `range_end`, or use `exact_patch` / `create(... overwrite: true)` if that better matches the intended change.

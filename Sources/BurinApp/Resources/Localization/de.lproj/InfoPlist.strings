@@ -1,0 +1,10 @@
+"NSMicrophoneUsageDescription" = "Burin verwendet das Mikrofon ausschließlich, um deine Stimme auf diesem Mac in Text im Chat-Eingabefeld umzuwandeln.";
+"NSSpeechRecognitionUsageDescription" = "Burin verwendet die Spracherkennung auf dem Gerät, um deine Stimme in Text im Eingabefeld umzuwandeln.";
+"Source Code" = "Quellcode";
+"Swift Source" = "Swift-Quellcode";
+"Plain Text" = "Reiner Text";
+"Markdown" = "Markdown";
+"TypeScript Source" = "TypeScript-Quellcode";
+"CSS" = "CSS";
+"HTML" = "HTML";
+"Folder" = "Ordner";

@@ -1,0 +1,108 @@
+import { gated_prefill_text } from "./prefill"
+
+pub struct RuntimePolicyLlmOptions {
+  tool_choice: string
+}
+
+/**
+ * Closed carrier for feedback and stop decisions returned by post-turn policy.
+ * Optional actuator fields are present only for policies that own that action.
+ */
+pub struct RuntimePolicyVerdict {
+  kind?: string
+  feedback_kind?: string
+  message: string
+  stop?: bool
+  needs_verify?: bool
+  stop_reason?: string
+  reason?: string
+  prefill?: string
+  tool_choice?: string
+  llm_options?: RuntimePolicyLlmOptions
+}
+
+pub struct RuntimePolicyStopInput {
+  kind: string
+  stop_reason: string
+  reason: string
+  message: string
+  needs_verify?: bool
+}
+
+/** Build an advisory post-turn feedback decision. */
+pub fn runtime_policy_feedback(feedback_kind: string, message: string) -> RuntimePolicyVerdict {
+  return RuntimePolicyVerdict {
+    // `kind` is the established callback semantic consumed by policy callers.
+    // `feedback_kind` is the unambiguous telemetry projection; stop verdicts
+    // deliberately omit it so receipt extraction never guesses from `kind`.
+    kind: feedback_kind,
+    feedback_kind: feedback_kind,
+    message: message,
+  }
+}
+
+/** Build advisory feedback with capability-gated assistant prefill. */
+pub fn runtime_policy_feedback_with_prefill(
+  harness: Harness,
+  feedback_kind: string,
+  message: string,
+  prefill_text: string,
+) -> RuntimePolicyVerdict {
+  const prefill = gated_prefill_text(harness, prefill_text)
+  if prefill {
+    return RuntimePolicyVerdict {
+      kind: feedback_kind,
+      feedback_kind: feedback_kind,
+      message: message,
+      prefill: prefill,
+    }
+  }
+  return runtime_policy_feedback(feedback_kind, message)
+}
+
+/** Build a terminal post-turn policy decision. */
+pub fn runtime_policy_stop(input: RuntimePolicyStopInput) -> RuntimePolicyVerdict {
+  let verdict = RuntimePolicyVerdict {
+    kind: input.kind,
+    message: input.message,
+    stop: true,
+    stop_reason: input.stop_reason,
+    reason: input.reason,
+  }
+  if input.needs_verify != nil {
+    verdict.needs_verify = input.needs_verify
+  }
+  return verdict
+}
+
+/** Project the typed policy into the Harn agent-loop callback wire shape. */
+pub fn runtime_policy_verdict_to_value(
+  verdict: RuntimePolicyVerdict,
+) -> dict<string, string | bool | dict<string, string>> {
+  let out: dict<string, string | bool | dict<string, string>> = {message: verdict.message}
+  for field in [
+    {key: "kind", value: verdict.kind},
+    {key: "feedback_kind", value: verdict.feedback_kind},
+    {key: "stop_reason", value: verdict.stop_reason},
+    {key: "reason", value: verdict.reason},
+    {key: "prefill", value: verdict.prefill},
+    {key: "tool_choice", value: verdict.tool_choice},
+  ] {
+    if field.value != nil {
+      out[field.key] = field.value
+    }
+  }
+  if verdict.stop != nil {
+    out["stop"] = verdict.stop
+  }
+  if verdict.needs_verify != nil {
+    out["needs_verify"] = verdict.needs_verify
+  }
+  if verdict.llm_options != nil {
+    // Agent-loop callback values cross a dynamic wire boundary. Keep policy
+    // construction typed above it, then project the nested struct to the plain
+    // dictionary shape the stdlib callback contract accepts.
+    out["llm_options"] = {tool_choice: verdict.llm_options.tool_choice}
+  }
+  return out
+}

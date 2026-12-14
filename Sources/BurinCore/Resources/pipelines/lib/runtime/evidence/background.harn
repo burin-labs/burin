@@ -1,0 +1,41 @@
+import { ProcessExecutionResult, host_process_wait } from "../../host/process"
+
+/** The newest finished check may pass only when no newer check is running. */
+pub struct PendingVerifierResult {
+  passed: bool
+  running_handle: string
+  settled: ProcessExecutionResult?
+}
+
+pub fn read_pending_verifier(tools: HarnessTools, handles: list<string>) -> PendingVerifierResult {
+  let running_handle = ""
+  for handle in handles.reversed() {
+    const result = try {
+      host_process_wait(tools, {handle_id: handle, timeout_ms: 0})
+    } catch {
+      nil
+    }
+    guard result else {
+      continue
+    }
+    if result.status == "running" {
+      if running_handle == "" {
+        running_handle = handle
+      }
+      continue
+    }
+    // A rules refusal or an unknown handle is not a settled verifier.
+    if !["completed", "failed", "cancelled", "killed", "timed_out"].contains(result.status) {
+      continue
+    }
+    return PendingVerifierResult {
+      passed: running_handle == ""
+        && result.status == "completed"
+        && result.exit_code == 0
+        && result.success,
+      running_handle: running_handle,
+      settled: result,
+    }
+  }
+  return PendingVerifierResult {passed: false, running_handle: running_handle, settled: nil}
+}

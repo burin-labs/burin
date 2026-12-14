@@ -1,0 +1,241 @@
+{
+  "description": "Documentation directive patterns for hover tooltip parsing. LSP servers render doc comments into markdown; these patterns match the rendered output. Each pattern group maps a semantic role (param, returns, etc.) to regex patterns that match it in the LSP hover markdown.",
+  "formats": {
+    "jsdoc": {
+      "languages": ["typescript", "javascript"],
+      "paramPatterns": [
+        "^@param\\s+\\{([^}]+)\\}\\s+(\\w+)\\s*[-—]?\\s*(.*)",
+        "^@param\\s+(\\w+)\\s*[-—]?\\s*(.*)",
+        "^\\*\\s*@param\\s+\\{([^}]+)\\}\\s+(\\w+)\\s*[-—]?\\s*(.*)",
+        "^\\*\\s*@param\\s+(\\w+)\\s*[-—]?\\s*(.*)"
+      ],
+      "returnPatterns": [
+        "^@returns?\\s+\\{([^}]+)\\}\\s*(.*)",
+        "^@returns?\\s+(.*)"
+      ],
+      "throwsPatterns": [
+        "^@throws\\s+\\{([^}]+)\\}\\s*(.*)",
+        "^@throws\\s+(.*)"
+      ],
+      "deprecatedPattern": "^@deprecated\\s*(.*)",
+      "examplePattern": "^@example",
+      "seePattern": "^@see\\s+(.*)",
+      "linkPattern": "\\{@link\\s+([^}|]+?)(?:\\|([^}]+))?\\}"
+    },
+    "javadoc": {
+      "languages": ["java", "kotlin", "scala"],
+      "paramPatterns": [
+        "^@param\\s+(\\w+)\\s+(.*)"
+      ],
+      "returnPatterns": [
+        "^@return\\s+(.*)"
+      ],
+      "throwsPatterns": [
+        "^@throws\\s+(\\w+)\\s+(.*)",
+        "^@exception\\s+(\\w+)\\s+(.*)"
+      ],
+      "deprecatedPattern": "^@deprecated\\s*(.*)",
+      "examplePattern": null,
+      "seePattern": "^@see\\s+(.*)",
+      "linkPattern": "\\{@link\\s+([^}]+)\\}"
+    },
+    "doxygen": {
+      "languages": ["c", "cpp", "csharp"],
+      "paramPatterns": [
+        "^[@\\\\]param(?:\\[(?:in|out|in,out)\\])?\\s+(\\w+)\\s+(.*)",
+        "^\\\\param\\s+(\\w+)\\s+(.*)"
+      ],
+      "returnPatterns": [
+        "^[@\\\\]returns?\\s+(.*)"
+      ],
+      "throwsPatterns": [
+        "^[@\\\\]throws?\\s+(.*)",
+        "^[@\\\\]exception\\s+(.*)"
+      ],
+      "deprecatedPattern": "^[@\\\\]deprecated\\s*(.*)",
+      "examplePattern": null,
+      "seePattern": "^[@\\\\]see\\s+(.*)",
+      "linkPattern": null
+    },
+    "rustdoc": {
+      "languages": ["rust"],
+      "sectionHeaders": {
+        "examples": "# Examples?",
+        "panics": "# Panics?",
+        "errors": "# Errors?",
+        "safety": "# Safety"
+      },
+      "paramPatterns": [],
+      "returnPatterns": [],
+      "throwsPatterns": [],
+      "deprecatedPattern": null,
+      "examplePattern": null,
+      "seePattern": null,
+      "linkPattern": "\\[`([^`]+)`\\]"
+    },
+    "python_rst": {
+      "languages": ["python"],
+      "paramPatterns": [
+        "^:param\\s+(\\w+):\\s*(.*)",
+        "^:type\\s+(\\w+):\\s*(.*)",
+        "^Args:\\s*$",
+        "^\\s+(\\w+)\\s*(?:\\(([^)]+)\\))?:\\s*(.*)"
+      ],
+      "returnPatterns": [
+        "^:returns?:\\s*(.*)",
+        "^:rtype:\\s*(.*)",
+        "^Returns:\\s*$"
+      ],
+      "throwsPatterns": [
+        "^:raises?\\s+(\\w+):\\s*(.*)",
+        "^Raises:\\s*$"
+      ],
+      "deprecatedPattern": "^\\.\\.\\s+deprecated::\\s*(.*)",
+      "examplePattern": "^(?:Example|Examples|>>>)",
+      "seePattern": "^\\.\\.\\s+seealso::\\s*(.*)",
+      "linkPattern": null
+    },
+    "swift_docc": {
+      "languages": ["swift"],
+      "paramPatterns": [
+        "^-\\s+[Pp]arameter\\s+(\\w+):\\s*(.*)",
+        "^-\\s+[Pp]arameters:\\s*$"
+      ],
+      "returnPatterns": [
+        "^-\\s+[Rr]eturns:\\s*(.*)"
+      ],
+      "throwsPatterns": [
+        "^-\\s+[Tt]hrows:\\s*(.*)"
+      ],
+      "deprecatedPattern": null,
+      "examplePattern": null,
+      "seePattern": null,
+      "linkPattern": "``([^`]+)``"
+    },
+    "godoc": {
+      "languages": ["go"],
+      "paramPatterns": [],
+      "returnPatterns": [],
+      "throwsPatterns": [],
+      "deprecatedPattern": "^Deprecated:\\s*(.*)",
+      "examplePattern": null,
+      "seePattern": null,
+      "linkPattern": "\\[([^\\]]+)\\]"
+    },
+    "rdoc": {
+      "languages": ["ruby"],
+      "paramPatterns": [
+        "^\\+\\w+\\+\\s*[-—]\\s*(.*)",
+        "^\\[\\w+\\]\\s+(.*)"
+      ],
+      "returnPatterns": [
+        "^Returns\\s+(.*)"
+      ],
+      "throwsPatterns": [
+        "^Raises\\s+(.*)"
+      ],
+      "deprecatedPattern": null,
+      "examplePattern": "^==\\s+Example",
+      "seePattern": null,
+      "linkPattern": null
+    },
+    "phpdoc": {
+      "languages": ["php"],
+      "paramPatterns": [
+        "^@param\\s+(\\S+)\\s+\\$(\\w+)\\s*(.*)"
+      ],
+      "returnPatterns": [
+        "^@return\\s+(\\S+)\\s*(.*)"
+      ],
+      "throwsPatterns": [
+        "^@throws\\s+(\\S+)\\s*(.*)"
+      ],
+      "deprecatedPattern": "^@deprecated\\s*(.*)",
+      "examplePattern": null,
+      "seePattern": "^@see\\s+(.*)",
+      "linkPattern": "\\{@link\\s+([^}]+)\\}"
+    },
+    "dartdoc": {
+      "languages": ["dart"],
+      "paramPatterns": [
+        "^\\[\\w+\\]\\s+(.*)"
+      ],
+      "returnPatterns": [
+        "^Returns\\s+(.*)"
+      ],
+      "throwsPatterns": [
+        "^Throws\\s+(.*)"
+      ],
+      "deprecatedPattern": "^@[Dd]eprecated",
+      "examplePattern": "^```",
+      "seePattern": null,
+      "linkPattern": "\\[([^\\]]+)\\]"
+    },
+    "zigdoc": {
+      "languages": ["zig"],
+      "paramPatterns": [
+        "^///\\s*`(\\w+)`:?\\s*(.*)"
+      ],
+      "returnPatterns": [
+        "^///\\s*Returns:?\\s*(.*)"
+      ],
+      "throwsPatterns": [],
+      "deprecatedPattern": null,
+      "examplePattern": null,
+      "seePattern": null,
+      "linkPattern": null
+    },
+    "elixirdoc": {
+      "languages": ["elixir"],
+      "paramPatterns": [
+        "^\\s*\\*\\s*`(\\w+)`\\s*[-—]\\s*(.*)"
+      ],
+      "returnPatterns": [
+        "^Returns\\s+(.*)"
+      ],
+      "throwsPatterns": [],
+      "deprecatedPattern": "^@deprecated\\s*(.*)",
+      "examplePattern": "^## Examples?",
+      "seePattern": null,
+      "linkPattern": "`([^`]+)`"
+    },
+    "luadoc": {
+      "languages": ["lua"],
+      "paramPatterns": [
+        "^---\\s*@param\\s+(\\w+)\\s+(.*)"
+      ],
+      "returnPatterns": [
+        "^---\\s*@return\\s+(.*)"
+      ],
+      "throwsPatterns": [],
+      "deprecatedPattern": null,
+      "examplePattern": null,
+      "seePattern": "^---\\s*@see\\s+(.*)",
+      "linkPattern": null
+    },
+    "haddock": {
+      "languages": ["haskell"],
+      "paramPatterns": [],
+      "returnPatterns": [],
+      "throwsPatterns": [],
+      "deprecatedPattern": null,
+      "examplePattern": "^>>>",
+      "seePattern": null,
+      "linkPattern": "'([^']+)'"
+    },
+    "roxygen2": {
+      "languages": ["r"],
+      "paramPatterns": [
+        "^#'\\s*@param\\s+(\\w+)\\s+(.*)"
+      ],
+      "returnPatterns": [
+        "^#'\\s*@return\\s+(.*)"
+      ],
+      "throwsPatterns": [],
+      "deprecatedPattern": null,
+      "examplePattern": "^#'\\s*@examples",
+      "seePattern": "^#'\\s*@seealso\\s+(.*)",
+      "linkPattern": "\\\\link\\{([^}]+)\\}"
+    }
+  }
+}

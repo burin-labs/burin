@@ -1,0 +1,266 @@
+import { with_capability_fixtures } from "std/testing"
+import { host_process_exec } from "../../pipelines/lib/host/process"
+import { shell_quote_argv } from "../../pipelines/lib/lang/shell"
+import { authoritative_check_fallback } from "../../pipelines/lib/tools/static-check-fallback"
+
+pipeline test_checker_invokes_powershell_without_interpolating_path(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "list_shells",
+        result: {
+          default_shell_id: "pwsh",
+          shells: [{id: "pwsh", path: "/usr/bin/pwsh", available: true}],
+        },
+      },
+      {
+        capability: "process",
+        method: "exec",
+        result: {status: "completed", exit_code: 0, success: true},
+      },
+    ],
+    { _ ->
+      const result = authoritative_check_fallback(harness, "/tmp/O'Brien $HOME.swift", "swift")
+      const calls = harness.testing.calls().filter(
+        { call -> call.capability == "process" && call.method == "exec" },
+      )
+      assert_eq(len(calls), 1, "the compiler check must reach the process runner")
+      assert_eq(calls[0]?.params?.shell?.id, "pwsh", "the analyzed shell must execute")
+      assert_eq(
+        calls[0]?.params?.command,
+        "& 'swiftc' '-parse' '/tmp/O''Brien $HOME.swift'",
+        "PowerShell must invoke the executable and treat every argument literally",
+      )
+      assert(result.available && result.error_count == 0, "the checker must complete")
+    },
+  )
+}
+
+pipeline test_unclassified_powershell_failure_is_unmeasured(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "list_shells",
+        result: {
+          default_shell_id: "powershell",
+          shells: [{id: "powershell", path: "/usr/bin/powershell", available: true}],
+        },
+      },
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: 1,
+          success: false,
+          inline_output: "unclassified failure",
+        },
+      },
+    ],
+    { _ ->
+      const result = authoritative_check_fallback(harness, "/tmp/F.swift", "swift")
+      assert(!result.available, "unclassified PowerShell failure cannot prove a source error")
+      assert(result.provenance.contains("unmeasured"), "uncertainty must remain explicit")
+    },
+  )
+}
+
+pipeline test_powershell_located_checker_failure_remains_a_diagnostic(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "list_shells",
+        result: {
+          default_shell_id: "powershell",
+          shells: [{id: "powershell", path: "/usr/bin/powershell", available: true}],
+        },
+      },
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: 1,
+          success: false,
+          inline_output: "/tmp/F.swift:7:1: error: type is not recognized\n",
+        },
+      },
+    ],
+    { _ ->
+      const result = authoritative_check_fallback(harness, "/tmp/F.swift", "swift")
+      assert(
+        result.available && result.error_count == 1,
+        "located compiler errors remain code evidence",
+      )
+      assert_eq(result.diagnostics[0]?.line, 7)
+    },
+  )
+}
+
+pipeline test_checker_diagnostic_is_not_a_missing_tool(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: 1,
+          success: false,
+          inline_output: "/tmp/a folder/F.swift:7:1: error: type is not recognized\n",
+          line_count: 1,
+        },
+      },
+    ],
+    { _ ->
+      const result = authoritative_check_fallback(harness, "/tmp/a folder/F.swift", "swift")
+      const calls = harness.testing.calls().filter(
+        { call -> call.capability == "process" && call.method == "exec" },
+      )
+      assert_eq(len(calls), 1, "the compiler check must actually run")
+      assert_eq(calls[0]?.params?.mode, "shell")
+      assert_eq(
+        calls[0]?.params?.command,
+        shell_quote_argv(harness.system, ["swiftc", "-parse", "/tmp/a folder/F.swift"]),
+      )
+      assert(result.available, "a completed checker is available: ${json_stringify(result)}")
+      assert_eq(result.error_count, 1, "the compiler diagnostic must remain an error")
+      assert_eq(result.diagnostics[0]?.line, 7)
+    },
+  )
+}
+
+pipeline test_typed_missing_checker_is_unavailable(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {status: "completed", exit_code: 127, missing_program: "swiftc", success: false},
+      },
+    ],
+    { _ ->
+      const result = authoritative_check_fallback(harness, "/tmp/F.swift", "swift")
+      assert(!result.available, "a proven missing checker cannot produce a syntax verdict")
+      assert_eq(result.error_count, 0)
+    },
+  )
+}
+
+pipeline test_checker_spawn_failure_is_unavailable(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "process", method: "exec", result: {status: "spawn_failed", success: false}}],
+    { _ ->
+      const result = authoritative_check_fallback(harness, "/tmp/F.swift", "swift")
+      assert(!result.available, "a typed launch failure cannot produce a syntax verdict")
+      assert_eq(result.error_count, 0)
+      assert_eq(
+        len(
+          harness.testing.calls().filter(
+            { call -> call.capability == "process" && call.method == "exec" },
+          ),
+        ),
+        1,
+      )
+    },
+  )
+}
+
+pipeline test_completed_checker_exit_127_is_a_diagnostic(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: 127,
+          success: false,
+          inline_output: "/tmp/F.swift:7:1: error: command not found in source\n",
+        },
+      },
+    ],
+    { _ ->
+      const result = authoritative_check_fallback(harness, "/tmp/F.swift", "swift")
+      assert(result.available, "a located diagnostic is not a missing executable")
+      assert_eq(result.error_count, 1)
+      assert_eq(result.diagnostics[0]?.line, 7)
+    },
+  )
+}
+
+pipeline test_unexplained_exit_127_is_unmeasured(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "completed",
+          exit_code: 127,
+          success: false,
+          inline_output: "unclassified failure",
+        },
+      },
+    ],
+    { _ ->
+      const result = authoritative_check_fallback(harness, "/tmp/F.swift", "swift")
+      assert(
+        !result.available,
+        "an unexplained exit cannot prove either a missing tool or a code diagnostic",
+      )
+      assert(to_string(result.provenance).contains("unmeasured"))
+    },
+  )
+}
+
+pipeline test_blocked_checker_is_unavailable(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "process", method: "exec", result: {status: "blocked", success: false}}],
+    { _ ->
+      const result = authoritative_check_fallback(harness, "/tmp/F.swift", "swift")
+      assert(!result.available, "a blocked process cannot produce a syntax verdict")
+      assert_eq(result.error_count, 0)
+    },
+  )
+}
+
+pipeline test_missing_argv_executable_has_a_typed_spawn_failure(harness: Harness) {
+  const result = host_process_exec(
+    harness,
+    {mode: "argv", argv: ["burin-quality-checker-missing-824f"], timeout_ms: 3000},
+  )
+  assert_eq(
+    result.status,
+    "spawn_failed",
+    "a missing executable must not look like a completed checker",
+  )
+  assert(!result.success)
+}
+
+pipeline test_real_shell_missing_executable_has_typed_evidence(harness: Harness) {
+  const name = "burin-quality-checker-missing-824f"
+  const result = host_process_exec(
+    harness,
+    {
+      mode: "shell",
+      command: shell_quote_argv(harness.system, [name, "-parse", "/tmp/F.swift"]),
+      timeout_ms: 3000,
+    },
+  )
+  assert_eq(result.status, "completed", json_stringify(result))
+  assert_eq(result.exit_code, 127, json_stringify(result))
+  assert(result.missing_program == nil || result.missing_program == name, json_stringify(result))
+}

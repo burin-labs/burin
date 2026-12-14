@@ -1,0 +1,132 @@
+// Closed diagnostics contract shared by the static-check producers.
+//
+// This module owns the fixed result shape and the single raw-wire decoder;
+// language-specific fallback policy remains in static-check-fallback.harn.
+import { as_dict, as_int, as_list } from "../types/coerce"
+
+pub const STATIC_CHECK_DIAGNOSTIC_LIMIT = 8
+
+/** The only severity vocabulary emitted by static-check producers. */
+pub type StaticCheckSeverity = "ERROR" | "ADVISORY"
+
+/** One located static-check finding, shared by AST and process-backed rungs. */
+pub struct StaticCheckDiagnostic {
+  line: int
+  column: int
+  message: string
+  severity_label: StaticCheckSeverity
+  source: string
+}
+
+/**
+ * The closed static-check result at the post-edit boundary.
+ *
+ * `available` means a checker established the finding set; `infrastructure`
+ * means the checker was prevented from making a trustworthy code claim.
+ */
+pub struct StaticCheckEnvelope {
+  error_count: int
+  diagnostics: list<StaticCheckDiagnostic>
+  provenance: string
+  available: bool
+  infrastructure: bool
+}
+
+fn static_check_severity_from_value(value: unknown) -> StaticCheckSeverity {
+  if value == "ADVISORY" {
+    return "ADVISORY"
+  }
+  return "ERROR"
+}
+
+fn static_check_diagnostic_from_value(value: unknown) -> StaticCheckDiagnostic {
+  const raw = as_dict(value)
+  return StaticCheckDiagnostic {
+    line: as_int(raw.line, 0),
+    column: as_int(raw.column, 0),
+    message: to_string(raw.message ?? ""),
+    severity_label: static_check_severity_from_value(raw.severity_label),
+    source: to_string(raw.source ?? "static-check"),
+  }
+}
+
+/** Build the canonical LSP-compatible diagnostics envelope. */
+pub fn envelope(
+  findings: list<StaticCheckDiagnostic>,
+  provenance: string,
+  error_count: int? = nil,
+) -> StaticCheckEnvelope {
+  return StaticCheckEnvelope {
+    error_count: error_count ?? len(findings),
+    diagnostics: findings,
+    provenance: provenance,
+    available: true,
+    infrastructure: false,
+  }
+}
+
+/** Build one canonical diagnostic entry. */
+pub fn diagnostic(
+  line: int,
+  column: int,
+  message: string,
+  severity_label: StaticCheckSeverity,
+  source: string,
+) -> StaticCheckDiagnostic {
+  return StaticCheckDiagnostic {
+    line: line,
+    column: column,
+    message: message,
+    severity_label: severity_label,
+    source: source,
+  }
+}
+
+/** Return an honest empty result when no checker applies or can run. */
+pub fn unavailable_result(provenance: string) -> StaticCheckEnvelope {
+  return StaticCheckEnvelope {
+    error_count: 0,
+    diagnostics: [],
+    provenance: provenance,
+    available: false,
+    infrastructure: false,
+  }
+}
+
+/** Return an empty result when checker output is an infrastructure denial. */
+pub fn checker_infrastructure_result(provenance: string) -> StaticCheckEnvelope {
+  return StaticCheckEnvelope {
+    error_count: 0,
+    diagnostics: [],
+    provenance: provenance,
+    available: false,
+    infrastructure: true,
+  }
+}
+
+/**
+ * Normalize a callback/legacy wire value once before it enters the closed
+ * static-check contract. An infrastructure verdict wins over crossed
+ * `available: true` data so blocked toolchains cannot become false code errors.
+ */
+pub fn static_check_envelope_from_value(value: unknown) -> StaticCheckEnvelope {
+  const raw = as_dict(value)
+  const provenance = to_string(raw.provenance ?? "static-check").trim()
+  if raw.infrastructure {
+    return checker_infrastructure_result(provenance)
+  }
+  if !raw.available {
+    return unavailable_result(provenance)
+  }
+  let diagnostics: list<StaticCheckDiagnostic> = []
+  for item in as_list(raw.diagnostics) {
+    diagnostics = diagnostics + [static_check_diagnostic_from_value(item)]
+  }
+  const reported_count = as_int(raw.error_count, len(diagnostics))
+  const error_count = if reported_count >= len(diagnostics) {
+    reported_count
+  } else {
+    len(diagnostics)
+  }
+  return envelope(diagnostics, provenance, error_count)
+}

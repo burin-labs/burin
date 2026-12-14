@@ -1,0 +1,533 @@
+// Burin adapters for the code-index refactors `move_symbol`, `extract_function`,
+// and `change_signature` (#10365; lib/tools/precise-refactor.harn).
+//
+// Harn owns the refactors and returns `rename_symbol`'s envelope plus each
+// operation's refusal tags and top-level fields. Capability fixtures answer the
+// typed code-index methods with captured or deliberately malformed responses.
+// Every call crosses the production transport and shared response parser.
+// The tests prove the Burin half: argument
+// normalization, the text-only refusal, a model-facing message for every result,
+// the mutation record, and that the tools reach the surface exactly when the
+// runtime provides the method.
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  codeindex_normalize_edit_result,
+  host_codeindex_ensure_initialised,
+} from "../../pipelines/lib/host/codeindex"
+import {
+  CODE_INDEX_REFACTOR_OPS,
+  host_codeindex_refactor_available,
+} from "../../pipelines/lib/host/codeindex-refactor"
+import { host_ast_capable_languages } from "../../pipelines/lib/host/codeindex-rename-capability"
+import { treatment_override_key } from "../../pipelines/lib/host/feature-flags"
+import {
+  host_session_edited_paths,
+  host_session_edited_paths_reset_for_tests,
+} from "../../pipelines/lib/host/workspace"
+import { tool_names_for_mode_and_task } from "../../pipelines/lib/runtime/agent-loop"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+import {
+  precise_refactor_handler,
+  precise_refactor_handler_result,
+} from "../../pipelines/lib/tools/precise-refactor"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { ToolHandlerDispatchResult } from "../../pipelines/lib/types/tool-handler-result"
+
+const MOVE_ARGS: dict = {symbol: "Widget", path: "src/lib.rs", to_path: "src/widget.rs"}
+
+const EXTRACT_ARGS: dict = {path: "render.py", start_line: 2, end_line: 4, new_name: "prepare"}
+
+const SIGNATURE_ARGS: dict = {
+  symbol: "add",
+  path: "add.rs",
+  params: [
+    {name: "a", from: "a"},
+    {name: "b", from: "b"},
+    {name: "c", type: "i64", call_value: "0"},
+  ],
+}
+
+const INDEX_FIXTURE: CapabilityFixture = {
+  capability: "code_index",
+  method: "rebuild",
+  result: {files_indexed: 1, files_skipped: 0, elapsed_ms: 0},
+  repeat: true,
+}
+
+fn args_for(op: string) -> dict {
+  if op == "move_symbol" {
+    return MOVE_ARGS
+  }
+  if op == "extract_function" {
+    return EXTRACT_ARGS
+  }
+  return SIGNATURE_ARGS
+}
+
+/** The captured response for `op` that demonstrates `key`. */
+fn captured(fs: HarnessFs, op: string, key: string) -> dict {
+  const doc = json_parse(fs.read_text("../fixtures/code-index-refactor-responses.json"))
+  const response = doc?.[op]?.[key]
+  assert(type_of(response) == "dict", "fixture has ${op}/${key}")
+  return response
+}
+
+/**
+ * A synthetic `move_symbol` response with `tag`, reusing the captured envelope
+ * with move's own fields.
+ */
+fn move_response(fs: HarnessFs, tag: string, fields: dict = {}) -> dict {
+  const base = captured(fs, "change_signature", tag == "applied" ? "applied" : "value_reference")
+  return base
+    + {
+      result: tag,
+      symbol: {name: "Widget", path: "src/lib.rs", line: nil, kind: nil},
+      sites: [],
+      comments_left_behind: [],
+    }
+    + fields
+}
+
+/** Exercise the production handler with a typed capability reply, never a dispatch override. */
+fn refactor(harness: Harness, op: string, args: dict, raw: unknown) -> dict {
+  return with_capability_fixtures(
+    harness.testing,
+    [INDEX_FIXTURE, {capability: "code_index", method: op, result: raw}],
+    { _ ->
+      const before = len(recorded(harness.testing))
+      const result = precise_refactor_handler(harness, op, args)
+      assert_eq(len(recorded(harness.testing)), before + 1, "the typed refactor fired exactly once")
+      return result
+    },
+  )
+}
+
+fn dispatch(harness: Harness, op: string, args: dict, raw: unknown) -> ToolHandlerDispatchResult {
+  return with_capability_fixtures(
+    harness.testing,
+    [INDEX_FIXTURE, {capability: "code_index", method: op, result: raw}],
+    { _ ->
+      const before = len(recorded(harness.testing))
+      const result = precise_refactor_handler_result(harness, op, args)
+      assert_eq(
+        len(recorded(harness.testing)),
+        before + 1,
+        "the typed mutation path fired exactly once",
+      )
+      return result
+    },
+  )
+}
+
+fn codeindex_calls(testing: HarnessTesting) -> list {
+  return testing.calls().filter({ call -> call?.capability == "code_index" }).to_list()
+}
+
+fn recorded(testing: HarnessTesting) -> list {
+  return codeindex_calls(testing).filter(
+    { call -> CODE_INDEX_REFACTOR_OPS.contains(call?.operation) },
+  )
+    .map({ call -> call?.params })
+    .to_list()
+}
+
+fn with_store_values(runtime: HarnessRuntime, values: dict, body: any) -> any {
+  for key in values.keys() {
+    runtime.store_set(key, values[key])
+  }
+  try {
+    return body()
+  } finally {
+    for key in values.keys() {
+      runtime.store_set(key, nil)
+    }
+  }
+}
+
+/**
+ * Every captured refusal yields its status and a message that carries Harn's
+ * evidence and names a concrete next action. A refusal must not fall through to
+ * the generic `could not run` text, which is what an unmapped tag would produce.
+ */
+@serial(group: "codeindex-state")
+pipeline test_every_captured_refusal_maps_to_an_actionable_message(harness: Harness) {
+  const expectations = {
+    no_match: ["not_found", "`look`"],
+    ambiguous_symbol: ["ambiguous", "the one you mean"],
+    conflict: ["conflict", "use.rs:2:9 (`c`)"],
+    unsupported_language: ["unsupported_language", "with `edit` instead"],
+    value_reference: ["value_reference", "mul.ts:4"],
+    parameter_in_use: ["parameter_in_use", "uses removed parameter `b`"],
+    unsupported_call_site: ["unsupported_call_site", "spread argument `...args`"],
+    overrides_present: ["overrides_present", "over.ts:7"],
+    control_flow_escapes: [
+      "control_flow_escapes",
+      "jump.py:4 (returns from the enclosing function)",
+    ],
+    signature_mismatch: ["signature_mismatch", "parameters named exactly `a`"],
+    types_required: ["types_required", "types the parameters `a` and returns `x`"],
+    name_conflict: ["name_conflict", "taken.py:1"],
+    unsupported_region: ["unsupported_region", "method receiver"],
+  }
+  const doc = json_parse(harness.fs.read_text("../fixtures/code-index-refactor-responses.json"))
+  let checked = 0
+  for op in ["extract_function", "change_signature"] {
+    for key in doc[op].keys() {
+      if key == "applied" || key == "dry_run" {
+        continue
+      }
+      const expected = expectations[key]
+      assert(expected != nil, "every captured tag has an expectation; missing ${key}")
+      const result = refactor(harness, op, args_for(op), doc[op][key])
+      assert_eq(result?.status, expected[0], "${op}/${key} status")
+      assert(result?.ok == false && result?.applied == false, "${op}/${key} is not a success")
+      const message = to_string(result?.message)
+      assert(
+        message.contains(expected[1]),
+        "${op}/${key} carries `${expected[1]}`; got: ${message}",
+      )
+      assert(!message.contains("could not run"), "${op}/${key} has its own message")
+      checked = checked + 1
+    }
+  }
+  assert(
+    checked == 16,
+    "CONTROL: the captured refusals were all exercised; got ${to_string(checked)}",
+  )
+}
+
+/**
+ * Tags no capture produced still map: `syntax_error` (no fixture triggered it)
+ * and every synthetic `move_symbol` refusal.
+ */
+@serial(group: "codeindex-state")
+pipeline test_uncaptured_tags_map_to_actionable_messages(harness: Harness) {
+  const syntax = captured(harness.fs, "change_signature", "value_reference")
+    + {result: "syntax_error", sites: [], details: "add.rs does not parse"}
+  const parsed = refactor(harness, "change_signature", SIGNATURE_ARGS, syntax)
+  assert_eq(parsed?.status, "syntax_error")
+  assert(to_string(parsed?.message).contains("Fix the syntax error"))
+  const move_cases = [
+    ["destination_conflict", "Choose a different `to_path`"],
+    ["visibility_required", "Make it public"],
+    ["import_cycle", "does not import from `src/lib.rs`"],
+  ]
+  for row in move_cases {
+    const tag = to_string(row[0])
+    const result = refactor(
+      harness,
+      "move_symbol",
+      MOVE_ARGS,
+      move_response(harness.fs, tag, {details: "blocked"}),
+    )
+    assert_eq(result?.status, tag)
+    assert(to_string(result?.message).contains(to_string(row[1])), "move/${tag}")
+  }
+}
+
+/**
+ * Applied, dry-run, and partial results read as what they are, and the applied
+ * message is built from the operation's own fields rather than the envelope.
+ */
+@serial(group: "codeindex-state")
+pipeline test_applied_dry_run_and_partial_read_the_real_fields(harness: Harness) {
+  const extract = refactor(
+    harness,
+    "extract_function",
+    EXTRACT_ARGS,
+    captured(harness.fs, "extract_function", "applied"),
+  )
+  assert_eq(extract?.status, "applied")
+  assert_eq(extract?.touched_files, ["render.py"])
+  const extract_message = to_string(extract?.message)
+  assert(extract_message.contains("taking `base`, `qty`"), "inputs come from `inputs`")
+  assert(extract_message.contains("with `prepare(base, qty)`"), "the call comes from `call`")
+  const signature = refactor(
+    harness,
+    "change_signature",
+    SIGNATURE_ARGS,
+    captured(harness.fs, "change_signature", "applied"),
+  )
+  assert_eq(signature?.status, "applied")
+  const signature_message = to_string(signature?.message)
+  assert(signature_message.contains("(a: i64, b: i64, c: i64)"), "from `parameters_after`")
+  assert(signature_message.contains("rewrote 2 call site(s)"), "from `call_sites_updated`")
+  for op in ["extract_function", "change_signature"] {
+    const preview = refactor(
+      harness,
+      op,
+      args_for(op) + {dry_run: true},
+      captured(harness.fs, op, "dry_run"),
+    )
+    assert_eq(preview?.status, "dry_run", "${op} dry run")
+    assert(preview?.applied == false)
+    assert(to_string(preview?.message).contains("Nothing was written"))
+    const partial = refactor(
+      harness,
+      op,
+      args_for(op),
+      captured(harness.fs, op, "applied")
+        + {applied: false, failed_paths_with_reasons: [{path: "add.rs", reason: "write refused"}]},
+    )
+    assert_eq(partial?.status, "partial", "${op} applied=false is partial, never applied")
+    assert(to_string(partial?.message).contains("add.rs (write refused)"))
+  }
+  const moved = refactor(
+    harness,
+    "move_symbol",
+    MOVE_ARGS,
+    move_response(
+      harness.fs,
+      "applied",
+      {
+        comments_left_behind: [
+          {path: "src/lib.rs", line: 1, kind: "comment", reason: "", text: "// Widget docs"},
+        ],
+      },
+    ),
+  )
+  assert_eq(moved?.status, "applied")
+  assert(
+    to_string(moved?.message).contains("Plain comments stayed at the old location: src/lib.rs:1"),
+    "move reports `comments_left_behind`",
+  )
+}
+
+/**
+ * The parsers refuse another op's refusal tag, a response missing a field the
+ * operation always emits, and a field of the wrong type, so none can read as a
+ * success. Rename keeps its own closed tag set.
+ */
+@serial(group: "codeindex-state")
+pipeline test_unknown_or_malformed_response_is_an_error(harness: Harness) {
+  const crossed = refactor(
+    harness,
+    "change_signature",
+    SIGNATURE_ARGS,
+    captured(harness.fs, "change_signature", "value_reference") + {result: "name_conflict"},
+  )
+  assert_eq(crossed?.status, "error", "an extract-only tag is not a change_signature result")
+  const applied = captured(harness.fs, "change_signature", "applied")
+  let missing: dict = {}
+  for key in applied.keys() {
+    if key != "parameters_after" {
+      missing = missing + {[key]: applied[key]}
+    }
+  }
+  const dropped = refactor(harness, "change_signature", SIGNATURE_ARGS, missing)
+  assert_eq(dropped?.status, "error", "a response without `parameters_after` is malformed")
+  assert(to_string(dropped?.message).contains("could not read"))
+  const mistyped = refactor(
+    harness,
+    "extract_function",
+    EXTRACT_ARGS,
+    captured(harness.fs, "extract_function", "applied") + {occurrences_replaced: "1"},
+  )
+  assert_eq(mistyped?.status, "error", "a string count is malformed")
+  assert(
+    codeindex_normalize_edit_result(
+      "rename_symbol",
+      captured(harness.fs, "change_signature", "value_reference"),
+    )
+      == nil,
+    "rename keeps its own closed tag set",
+  )
+}
+
+/** Aliases normalize into the builtin's request; invalid calls never reach the host. */
+@serial(group: "codeindex-state")
+pipeline test_arguments_normalize_and_invalid_calls_stop_before_dispatch(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [INDEX_FIXTURE]
+      + CODE_INDEX_REFACTOR_OPS.map(
+        { op ->
+          return {
+            capability: "code_index",
+            method: op,
+            result: captured(harness.fs, "change_signature", "dry_run"),
+            repeat: true,
+          }
+        },
+      )
+        .to_list(),
+    { _ ->
+      precise_refactor_handler(
+        harness,
+        "move_symbol",
+        {
+          name: "Widget",
+          file: "src/lib.rs",
+          destination: "src/widget.rs",
+          line: "2",
+          dry_run: true,
+        },
+      )
+      precise_refactor_handler(
+        harness,
+        "extract_function",
+        {file: "dup.py", region: "print(a + 1)", function_name: "show", all_occurrences: false},
+      )
+      precise_refactor_handler(
+        harness,
+        "extract_function",
+        {path: "typed.rs", start_line: 2, new_name: "dbl", signature: "fn dbl(a: i64) -> i64"},
+      )
+      precise_refactor_handler(
+        harness,
+        "change_signature",
+        SIGNATURE_ARGS + {params: [{name: "size", from: "n", ignored: true}]},
+      )
+      const requests = recorded(harness.testing)
+      assert_eq(len(requests), 4)
+      assert_eq(
+        requests[0],
+        {symbol: "Widget", path: "src/lib.rs", line: 2, to_path: "src/widget.rs", dry_run: true},
+      )
+      assert_eq(
+        requests[1],
+        {path: "dup.py", new_name: "show", all_occurrences: false, region: "print(a + 1)"},
+        "`region` is the exact source text",
+      )
+      assert_eq(
+        requests[2],
+        {
+          path: "typed.rs",
+          new_name: "dbl",
+          all_occurrences: true,
+          start_line: 2,
+          signature: "fn dbl(a: i64) -> i64",
+        },
+        "`end_line` is left to Harn's default",
+      )
+      assert_eq(
+        requests[3],
+        {symbol_ref: {name: "add", path: "add.rs"}, params: [{name: "size", from: "n"}]},
+      )
+      const calls_before_invalid = len(codeindex_calls(harness.testing))
+      const invalid = [
+        ["move_symbol", {symbol: "Widget", path: "src/lib.rs"}, "requires `to_path`"],
+        ["move_symbol", MOVE_ARGS + {to_path: "src/lib.rs"}, "use `rename_symbol`"],
+        [
+          "extract_function",
+          {path: "a.py", start_line: 9, end_line: 2, new_name: "f"},
+          "is before",
+        ],
+        ["extract_function", {path: "a.py", new_name: "f"}, "or `region`"],
+        ["extract_function", {path: "a.py", region: "x = 1"}, "requires `new_name`"],
+        ["change_signature", {symbol: "add", path: "add.rs"}, "requires `params`"],
+        ["change_signature", SIGNATURE_ARGS + {params: [{type: "u32"}]}, "non-empty `name`"],
+      ]
+      for row in invalid {
+        const result = precise_refactor_handler(harness, to_string(row[0]), row[1])
+        assert_eq(result?.status, "error")
+        assert(to_string(result?.message).contains(row[2]), "got: ${to_string(result?.message)}")
+      }
+      assert_eq(len(recorded(harness.testing)), 4, "no invalid call reached the host")
+      assert_eq(
+        len(codeindex_calls(harness.testing)),
+        calls_before_invalid,
+        "invalid requests do not initialise or call the code index",
+      )
+    },
+  )
+}
+
+/**
+ * The mutation record: applied paths become session edits and an `applied`
+ * mutation; a dry run or refusal declares `not_applied`; a partial write claims
+ * no complete mutation and records no edit.
+ */
+@serial(group: "codeindex-state")
+pipeline test_mutation_record_follows_the_result(harness: Harness) {
+  const applied = captured(harness.fs, "change_signature", "applied")
+  const dry_run = captured(harness.fs, "change_signature", "dry_run")
+  const refused = captured(harness.fs, "change_signature", "overrides_present")
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.write_text(path_join(dir, "add.rs"), "fn add(a: i64, b: i64) -> i64 { a + b }\n")
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index", "agent"]), dir)
+      host_session_edited_paths_reset_for_tests()
+      const done = dispatch(harness, "change_signature", SIGNATURE_ARGS, applied)
+      assert_eq(done.mutation?.mutation_status, "applied")
+      assert_eq(done.mutation?.changed_paths, ["add.rs"])
+      assert_eq(host_session_edited_paths(), ["add.rs"])
+      host_session_edited_paths_reset_for_tests()
+      const preview = dispatch(
+        harness,
+        "change_signature",
+        SIGNATURE_ARGS + {dry_run: true},
+        dry_run,
+      )
+      assert_eq(preview.mutation?.mutation_status, "not_applied")
+      assert_eq(preview.mutation?.changed_paths, [])
+      const refusal = dispatch(harness, "change_signature", SIGNATURE_ARGS, refused)
+      assert_eq(refusal.mutation?.mutation_status, "not_applied")
+      const partial = dispatch(
+        harness,
+        "change_signature",
+        SIGNATURE_ARGS,
+        applied
+          + {applied: false, failed_paths_with_reasons: [{path: "add.rs", reason: "disk full"}]},
+      )
+      assert(partial.mutation == nil, "a partial write cannot claim a complete mutation")
+      assert_eq(host_session_edited_paths(), [], "only an applied refactor records session edits")
+      host_session_edited_paths_reset_for_tests()
+    },
+  )
+}
+
+/** The text-only arm refuses every refactor before the host is called. */
+pipeline test_text_only_arm_refuses_before_dispatch(harness: Harness) {
+  const before = len(codeindex_calls(harness.testing))
+  with_store_values(
+    harness.runtime,
+    {[treatment_override_key("agent.precise_edit_tools")]: "off"},
+    { ->
+      for op in CODE_INDEX_REFACTOR_OPS {
+        const result = precise_refactor_handler_result(harness, op, args_for(op))
+        assert(to_string(result.text).contains("not available in this run"), "${op} is refused")
+        assert_eq(result.mutation?.mutation_status, "not_applied")
+      }
+    },
+  )
+  assert_eq(
+    len(codeindex_calls(harness.testing)),
+    before,
+    "the refusal precedes every code-index call",
+  )
+}
+
+/**
+ * On the real runtime, with no override, every refactor the AST capability table
+ * supports reaches an editing surface with its registered contract, never a
+ * read-only one, and the text-only arm withholds it. The old gate also required
+ * the legacy host manifest to list `code_index`, so all three were withheld from
+ * every model (bc#11314).
+ */
+@serial(group: "codeindex-state")
+pipeline test_refactor_tools_reach_an_editing_surface(harness: Harness) {
+  const task = "Move Widget into its own module."
+  const names = tool_names_for_mode_and_task(harness, "agent", task)
+  const readonly_names = tool_names_for_mode_and_task(harness, "ask", task)
+  for op in CODE_INDEX_REFACTOR_OPS {
+    assert(
+      len(host_ast_capable_languages(harness.ast, op)) > 0,
+      "CONTROL: the AST capability table supports ${op}",
+    )
+    assert(host_codeindex_refactor_available(harness.ast, op), "${op} is available")
+    assert(names.contains(op), "${op} is offered on an editing surface")
+    assert(!readonly_names.contains(op), "${op} never reaches a read-only surface")
+    assert_eq(len(select_tools(harness, [op], {}).tools ?? []), 1, "${op} has one contract")
+    assert_eq(tool_annotations_registry()[op]?.side_effect_level, "workspace_write")
+  }
+  const text_only = with_store_values(
+    harness.runtime,
+    {[treatment_override_key("agent.precise_edit_tools")]: "off"},
+    { -> return tool_names_for_mode_and_task(harness, "agent", task) },
+  )
+  for op in CODE_INDEX_REFACTOR_OPS {
+    assert(!text_only.contains(op), "the text-only arm withholds ${op}")
+  }
+}

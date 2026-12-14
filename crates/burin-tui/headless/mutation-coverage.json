@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 3,
+  "_doc": [
+    "Mutation-receipt coverage for every headless subcommand (#6472 step 4).",
+    "",
+    "Every name in cli.rs's SUBCOMMANDS inventory must appear here exactly once.",
+    "A row is either exercised or exempt-with-a-reason; there is no third option,",
+    "and there is no way to add a subcommand without deciding which it is. That",
+    "is the point: enrollments are instances, and the defect #6472 found was that",
+    "nothing stops the next mutating subcommand landing unrecorded.",
+    "",
+    "An exercised case declares the argv to run in a sandbox and what the",
+    "measurement must show:",
+    "  records   - the run leaves a durable delta AND a receipt naming a path in it",
+    "  read-only - the run leaves no durable delta AND writes no receipt",
+    "",
+    "A case may declare 'setup': argv run before measurement begins, for cases",
+    "with a precondition. Setup writes land in the baseline, not the delta.",
+    "",
+    "'exempt' is not a free pass, it is a debt with a name attached. Exemptions",
+    "are printed on every run so the list stays visible rather than accumulating",
+    "quietly. Anything exempt for 'not measured yet' is a hole that is known."
+  ],
+  "subcommands": [
+    {
+      "name": "checkpoint",
+      "cases": [
+        { "setup_git": true, "argv": ["checkpoint", "create"], "expect": "records" },
+        { "setup_git": true, "argv": ["checkpoint", "list"], "expect": "read-only" },
+        { "setup_git": true, "setup": [["checkpoint", "create"]], "argv": ["checkpoint", "list"], "expect": "read-only" },
+        { "setup_git": true, "fixture": "checkpoint-revert", "argv": ["checkpoint", "revert"], "expect": "records" }
+      ]
+    },
+    {
+      "name": "approvals",
+      "cases": [
+        { "argv": ["approvals", "list"], "expect": "read-only" },
+        {
+          "setup": [
+            ["permissions", "add", "allow", "--id", "coverage-approval", "--tool", "run", "--command", "echo coverage", "--reason", "mutation-coverage seed"]
+          ],
+          "argv": ["approvals", "revoke", "coverage-approval"],
+          "expect": "records"
+        }
+      ]
+    },
+    {
+      "name": "permissions",
+      "cases": [
+        { "argv": ["permissions", "list"], "expect": "read-only" },
+        { "argv": ["permissions", "validate"], "expect": "read-only" },
+        {
+          "argv": ["permissions", "add", "allow", "--layer", "user", "--tool", "read", "--id", "coverage-allow-read"],
+          "expect": "records"
+        },
+        {
+          "setup": [
+            ["permissions", "add", "allow", "--layer", "user", "--tool", "read", "--id", "coverage-doomed-rule"]
+          ],
+          "argv": ["permissions", "remove", "coverage-doomed-rule", "--layer", "user"],
+          "expect": "records"
+        }
+      ]
+    },
+    {
+      "name": "env",
+      "cases": [
+        { "argv": ["env", "lifecycle", "path"], "expect": "read-only" },
+        { "argv": ["env", "lifecycle", "init"], "expect": "records" },
+        { "argv": ["env", "lifecycle", "refresh"], "expect": "records" }
+      ]
+    },
+    { "name": "help", "cases": [{ "argv": ["help"], "expect": "read-only" }] },
+    { "name": "version", "cases": [{ "argv": ["version"], "expect": "read-only" }] },
+    { "name": "commands", "cases": [{ "argv": ["commands"], "expect": "read-only" }] },
+    { "name": "echo", "cases": [{ "argv": ["echo", "hi"], "expect": "read-only" }] },
+    { "name": "sandbox", "exempt": "measured 2026-09-30 on macOS CI: `sandbox probe --path .` exits 0, and the only delta is the Harn toolchain cache the agent's spawn seam provisions for every confined child (.harn-toolchain-cache/swiftpm/<id>/swift and xcrun, and .harn-tmp/.gitignore). The probe spawns through that seam on purpose, so the delta is what any agent command leaves, not a probe write. A host that cannot install confinement spawns nothing and writes nothing" },
+
+    { "name": "resolve-model", "cases": [{ "argv": ["resolve-model", "--model", "ollama/devstral-small-2:24b"], "expect": "read-only" }] },
+    { "name": "agent", "exempt": "runs a model turn; needs a provider catalog and mock fixture, and the agent loop has its own run-authority receipts" },
+    { "name": "agents", "exempt": "delegates to a Harn agent-jobs surface that expects a live job store" },
+    { "name": "attach", "exempt": "connects to a running Agents API server; nothing to attach to in a sandbox" },
+    { "name": "serve", "exempt": "long-running server; never returns, so it cannot be bracketed by a before/after inventory" },
+    { "name": "repl", "exempt": "interactive REPL; blocks on stdin" },
+    { "name": "gui", "exempt": "emits a handoff link for a desktop app that is not present in a sandbox" },
+
+    { "name": "keys", "exempt": "credential lifecycle; exercising it would create, read, or rotate real provider credentials, which needs explicit human authorization naming the service and environment. NOT measured, and this is the highest-value unmeasured row in the table" },
+
+    { "name": "sessions", "cases": [{ "argv": ["sessions", "list"], "expect": "read-only" }] },
+    { "name": "session", "exempt": "remote lifecycle control requires a live ACP endpoint; focused protocol and served-session tests cover its request and receipt shapes" },
+    { "name": "import-pack", "exempt": "needs a signed .harnpack fixture; none exists in the repo. Source reading says the success path writes .burin/receipts/harnpack-*.json plus a trust entry, which is an unenrolled parallel ledger" },
+    { "name": "import", "exempt": "reads another tool's config from a path the sandbox has no fixture for" },
+
+    { "name": "check", "exempt": "provider credential health; reaches the network and reports 0 providers configured in a sandbox, so it would measure nothing" },
+    { "name": "eval", "exempt": "refused before dispatch since bc#7579/bc#7578: this surface does not serve it (see surface_disposition::UNSERVED), so it exits 2 with a typed refusal and touches nothing" },
+    { "name": "merge-captain", "exempt": "reaches GitHub to patrol and merge live pull requests; a sandbox run would either no-op on a missing token or act on real repository state, and neither is a measurement" },
+    { "name": "pr-monitor", "exempt": "polls GitHub for pull-request status; needs a token and a live PR, and its local writes are cache-shaped rather than a durable artifact this check can bracket" },
+    { "name": "triage", "exempt": "reads and comments on GitHub issues; exercising it would post to a real tracker, which is an external effect a coverage sandbox must not produce" },
+
+    { "name": "channels", "exempt": "measured 2026-08-17: exits 1 with no delta in a bare sandbox, so it reaches a channel surface that is not there. Exercising it needs a live session" },
+    { "name": "context", "exempt": "context show measured 2026-08-17: exit 0, and the only delta is Harn runtime bootstrap under .harn/ (events.sqlite, its init lock, and the ignore marker). Nothing Burin owns is written, but enrolling it means deciding whether the delegate's own state directory belongs in a Burin receipt, and it does not" },
+    { "name": "diagnose", "exempt": "measured 2026-08-17: exit 0, and the only delta is Harn runtime bootstrap under .harn/ (events.sqlite, its init lock, and the ignore marker). Nothing Burin owns is written, but enrolling it means deciding whether the delegate's own state directory belongs in a Burin receipt, and it does not" },
+        { "name": "learn", "exempt": "measured 2026-08-17: learn list exits 0 and APPENDS to .harn/memory/project/pattern-learning/events.jsonl. A list command writing to a memory event log is worth a second look, but the store is Harn-owned, so the question is whether Burin should receipt it at all" },
+    { "name": "librarian", "exempt": "measured 2026-08-17: librarian list exits 0 and creates .harn/session-store.sqlite. Harn-owned store again; enrolling it is the same open question as learn" },
+    { "name": "memory", "exempt": "measured 2026-10-31: memory list exits 0 and its only delta is Harn runtime bootstrap under .harn/ (events.sqlite, its init lock, the ignore marker, an fs-cas lock), as for repo-hud. add/forget/accept/reject append to the Harn session store without a Burin receipt, the same open question as learn and librarian" },
+    { "name": "path-metadata", "exempt": "DEFECT, not coverage debt. Measured 2026-08-17: `set` exits 0 reporting {ok:true} and persists nothing — a following `get` returns record:null and `entries` returns []. An in-process probe shows the write DOES land (path_metadata_get returns the value immediately after path_metadata_set in the same run) and does not survive process exit, so headless set is a no-op by construction. Deliberately NOT enrolled as read-only: the delta really is empty, so this check would pass, and encoding that would make the bug the expected behavior. Enroll it as `records` once the write persists" },
+    { "name": "persona", "exempt": "not measured yet; harn-delegated supervision, scoped to a live session the sandbox has no way to create" },
+    { "name": "plan-review", "exempt": "needs a model turn: it takes --file/--title plus author and reviewer models rather than an action verb, and runs a cross-family review. Its markdown plan edit remains a likely unenrolled mutation" },
+    { "name": "preflight", "exempt": "measured 2026-08-17: exits 1 in a bare sandbox after Harn runtime bootstrap, so the sandbox cannot satisfy its preconditions" },
+    { "name": "repo-hud", "exempt": "measured 2026-08-17: exit 0, and the only delta is Harn runtime bootstrap under .harn/ (events.sqlite, its init lock, and the ignore marker). Nothing Burin owns is written, but enrolling it means deciding whether the delegate's own state directory belongs in a Burin receipt, and it does not" },
+    { "name": "scan", "exempt": "measured 2026-08-17: exits 1 with no delta in a bare sandbox, so the engine-driven scan never runs" },
+    { "name": "setup", "exempt": "refused before dispatch since bc#7579: this surface does not serve it (see surface_disposition::UNSERVED), so it exits 2 with a typed refusal and touches nothing. The 2026-08-17 measurement (exit 0, Harn bootstrap delta only, against an EMPTY project) described the dispatch this replaced" },
+    { "name": "status", "exempt": "measured 2026-08-17: exit 0, and the only delta is Harn runtime bootstrap under .harn/ (events.sqlite, its init lock, and the ignore marker). Nothing Burin owns is written, but enrolling it means deciding whether the delegate's own state directory belongs in a Burin receipt, and it does not" },
+    { "name": "subagents", "exempt": "not measured yet; harn-delegated and scoped to a live session the sandbox has no way to create" },
+    { "name": "teardown", "exempt": "refused before dispatch since bc#7579: this surface does not serve it (see surface_disposition::UNSERVED), so it exits 2 with a typed refusal and deletes nothing. Real generated-state removal on this surface is unimplemented and would be the row worth measuring when it exists (see bc#7576)" },
+    { "name": "workflow", "exempt": "still unmeasured, but the argv is now known: it takes `workflow supervisor <list|status <id>|drain-dlq|replay <id>|catchup>` or `workflow crystallize <args>`, not a bare action verb. Bare `workflow supervisor` exits 0 with no delta printing usage, which exercises nothing. `crystallize` writes project traces and is the row worth measuring" }
+  ]
+}

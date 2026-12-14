@@ -1,0 +1,40 @@
+fn grounding_count(facts: dict, key: string) -> int {
+  const runtime = facts?.runtime ?? {}
+  const grounding = facts?.grounding_feedback ?? runtime?.grounding_feedback ?? {}
+  return to_int(grounding[key]) ?? 0
+}
+
+/** Interpret the card effect and enrichment quality recorded in archived trials. */
+pub fn member_set_grounding_liveness_row() -> dict {
+  return {
+    flag_key: "agent.member_set_grounding",
+    label: "member_set_grounding",
+    family: "grounding",
+    severity: "high",
+    precondition: { facts -> grounding_count(facts, "member_set_grounding_opportunity_count") > 0 },
+    fired: { facts ->
+      grounding_count(facts, "member_set_grounding_handled_count")
+        >= grounding_count(facts, "member_set_grounding_opportunity_count")
+        && grounding_count(facts, "member_set_grounding_index_unavailable_count") == 0
+    },
+    degraded_signal: { facts ->
+      grounding_count(facts, "member_set_grounding_handled_count")
+        >= grounding_count(facts, "member_set_grounding_opportunity_count")
+        && grounding_count(facts, "member_set_grounding_index_unavailable_count") > 0
+    },
+    describe: { facts ->
+      "missing-member opportunities="
+        + to_string(grounding_count(facts, "member_set_grounding_opportunity_count"))
+        + ", handled="
+        + to_string(grounding_count(facts, "member_set_grounding_handled_count"))
+        + ", delivered="
+        + to_string(grounding_count(facts, "member_set_grounding_card_delivery_count"))
+        + ", deduplicated="
+        + to_string(grounding_count(facts, "member_set_grounding_deduplicated_count"))
+        + ", index unavailable="
+        + to_string(grounding_count(facts, "member_set_grounding_index_unavailable_count"))
+        + ", enriched="
+        + to_string(grounding_count(facts, "member_set_grounding_enriched_count"))
+    },
+  }
+}

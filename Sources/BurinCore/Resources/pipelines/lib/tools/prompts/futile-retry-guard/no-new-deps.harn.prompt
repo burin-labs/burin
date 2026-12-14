@@ -1,0 +1,1 @@
+Stop trying to add or reconfigure an external dependency. Solve the task with ONLY the standard library and the dependencies the project ALREADY declares.

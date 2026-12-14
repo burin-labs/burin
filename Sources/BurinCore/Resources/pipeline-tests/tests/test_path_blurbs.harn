@@ -1,0 +1,1290 @@
+import {
+  CapabilityFixture,
+  llm_text,
+  with_llm_script,
+  with_scenario,
+  with_temp_dir,
+} from "std/testing"
+import {
+  file_blurb_policy,
+  fill_model_path_blurbs,
+  fill_model_path_blurbs_with_route,
+  finish_background_path_blurb_batch,
+  next_background_path_blurb_batch,
+} from "../../pipelines/infra/model-path-blurbs"
+import {
+  allowed_path,
+  current_path_blurb_hash,
+  ignored_paths,
+  refresh_repo_path_blurbs,
+} from "../../pipelines/infra/path-blurbs"
+import {
+  PATH_BLURB_NAMESPACE,
+  REPO_BLURB_VERSION,
+  path_blurb_record,
+} from "../../pipelines/lib/context/path-blurbs"
+import { repo_hud_current_path_hash } from "../../pipelines/lib/context/repo-hud/path-facts"
+import { host_process_run } from "../../pipelines/lib/host/process"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import { resolve_auto_model_route } from "../../pipelines/lib/runtime/auto-model-ladder"
+
+fn path_blurb_project_mocks(
+  root: string,
+  stdout: string,
+  spool_path: string = "",
+) -> list<CapabilityFixture> {
+  const records = stdout.replace("\n", "\0")
+  const project_root: CapabilityFixture = {
+    capability: "workspace",
+    method: "project_root",
+    result: root,
+    repeat: true,
+  }
+  const process_exec: CapabilityFixture = {
+    capability: "process",
+    method: "exec",
+    repeat: true,
+    result: {
+      exit_code: 0,
+      status: 0,
+      success: true,
+      stdout: records,
+      inline_output: records,
+      output_path: spool_path,
+      output_sha256: if spool_path {
+        "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      } else {
+        ""
+      },
+      byte_count: if spool_path {
+        len(stdout) + 1
+      } else {
+        0
+      },
+      line_count: len(stdout.split("\n")),
+    },
+  }
+  return [project_root, process_exec]
+}
+
+fn with_path_blurb_project(
+  harness: Harness,
+  root: string,
+  stdout: string,
+  body: any,
+  spool_path: string = "",
+) {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  const result = with_scenario(
+    harness,
+    {capabilities: path_blurb_project_mocks(root, stdout, spool_path), llm: []},
+    body,
+  )
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return result
+}
+
+fn oversized_path_inventory() -> string {
+  let out = ""
+  let index = 0
+  while len(out) < 51000 {
+    out = "${out}src/generated/module_${to_string(index)}_padding_padding_padding.rs\n"
+    index = index + 1
+  }
+  return out
+}
+
+fn set_root_caption(project: HarnessProject, blurb: string) {
+  project.path_metadata_set(
+    {
+      path: ".",
+      namespace: PATH_BLURB_NAMESPACE,
+      options: {kind: "dir"},
+      data: {path: ".", kind: "dir", blurb: blurb, provenance: "repo"},
+    },
+  )
+}
+
+fn mock_model_caption_input(paths: list, max_paths: int = 128) -> dict {
+  return {
+    paths: paths,
+    settings: {enabled: true, model: "mock-model", daily_spend_cap_usd: 0.25},
+    budget_status: "reserved",
+    max_paths: max_paths,
+  }
+}
+
+pipeline test_file_blurb_policy_owns_model_and_budget_decisions() {
+  const settings = {enabled: true, model: "auto", daily_spend_cap_usd: 0.25}
+  const allowed = file_blurb_policy({settings: settings, budget_status: "reserved"})
+  const exhausted = file_blurb_policy({settings: settings, budget_status: "exhausted"})
+  const unavailable = file_blurb_policy({settings: settings, budget_status: "unavailable"})
+  const disabled = file_blurb_policy(
+    {
+      settings: {enabled: false, model: "auto", daily_spend_cap_usd: 0.25},
+      budget_status: "disabled",
+    },
+  )
+  const missing = file_blurb_policy({})
+  const malformed = file_blurb_policy(
+    {
+      settings: {enabled: true, model: "", daily_spend_cap_usd: "invalid"},
+      budget_status: "reserved",
+    },
+  )
+  assert(
+    allowed?.model_enabled && !allowed?.local_only && allowed?.model == "auto",
+    "a reserved daily allowance permits hosted caption inference",
+  )
+  assert(
+    exhausted?.model_enabled && exhausted?.local_only,
+    "an exhausted daily allowance can still use a served local model",
+  )
+  assert(
+    !unavailable?.model_enabled && unavailable?.model_reason == "usage_unavailable",
+    "an unreadable usage ledger refuses inference rather than treating it as $0",
+  )
+  assert(
+    !disabled?.model_enabled && disabled?.model_reason == "off",
+    "disabled captions never call a model",
+  )
+  assert(!missing?.model_enabled && missing?.local_only, "missing settings and budget fail closed")
+  assert(
+    malformed?.local_only && malformed?.model == "auto",
+    "a malformed cap cannot authorize hosted inference",
+  )
+  assert(
+    allowed?.scan_epoch.contains(REPO_BLURB_VERSION),
+    "a repository-caption source policy change must restart saved coverage at the first path",
+  )
+  const changed_model = file_blurb_policy(
+    {
+      settings: {enabled: true, model: "ollama:sample", daily_spend_cap_usd: 0.25},
+      budget_status: "reserved",
+    },
+  )
+  const changed_cap = file_blurb_policy(
+    {settings: {enabled: true, model: "auto", daily_spend_cap_usd: 0.3}, budget_status: "reserved"},
+  )
+  assert(
+    allowed?.scan_epoch != changed_model?.scan_epoch
+      && allowed?.scan_epoch != changed_cap?.scan_epoch
+      && allowed?.scan_epoch != disabled?.scan_epoch
+      && allowed?.scan_epoch != exhausted?.scan_epoch
+      && exhausted?.scan_epoch != unavailable?.scan_epoch,
+    "a model, cap, enablement, or budget eligibility change restarts the durable scan cursor",
+  )
+}
+
+pipeline test_empty_caption_ignore_query_in_real_git_repository(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const initialized = host_process_run(harness, ["git", "init", "-q"], root)
+      assert(initialized.exit_code == 0, "git fixture must initialize: ${initialized.stderr}")
+      harness.fs.write_text(path_join(root, ".gitignore"), "ignored.txt\n")
+      const positive = ignored_paths(harness, root, ["ignored.txt", "README.md"])
+      assert(
+        positive?.ok && positive?.ignored?.["ignored.txt"] && !positive?.ignored?.["README.md"],
+        "the actual Git ignore path must distinguish an ignored file from an authored file",
+      )
+      const empty = ignored_paths(harness, root, [])
+      assert(
+        empty?.ok && len(empty?.ignored ?? {}) == 0,
+        "a filtered legacy caption queue must finish without an empty Git invocation: ${json_stringify(empty)}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_model_folder_caption_restores_with_shared_freshness_hash(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "sample"))
+      harness.fs.mkdir(path_join(root, ".burin/metadata"))
+      harness.fs.mkdir(path_join(root, ".harn-runs/session"))
+      harness.fs.mkdir(path_join(root, ".github/workflows"))
+      harness.fs.write_text(
+        path_join(root, ".github/workflows/README.md"),
+        "These workflows run repository automation and validation.\n",
+      )
+      harness.fs.write_text(
+        path_join(root, "sample/child.txt"),
+        "A fixture with no authored caption.\n",
+      )
+      assert(
+        !allowed_path(".burin/metadata") && !allowed_path(".harn-runs/session")
+          && allowed_path(".github/workflows"),
+        "internal generated state is excluded while authored dot-directories remain eligible",
+      )
+      const route = resolve_auto_model_route(
+        "auto",
+        {local: {healthy: false}, cloud: [{provider: "openrouter", model: "mock-model"}]},
+      )
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "workspace", method: "project_root", result: root, repeat: true},
+          ],
+          llm: [],
+        },
+        { _ ->
+          with_llm_script(
+            harness.llm,
+            [
+              llm_text("{\"blurb\":\"A fixture file used to test folder caption recovery.\"}"),
+              llm_text("{\"blurb\":\"The sample folder groups its fixture text file.\"}"),
+            ],
+            { _ ->
+              const generated = fill_model_path_blurbs_with_route(
+                harness,
+                mock_model_caption_input(
+                  [
+                    {path: "sample/child.txt", kind: "file"},
+                    {path: "sample", kind: "dir"},
+                    {path: ".burin/metadata", kind: "dir"},
+                    {path: ".harn-runs/session", kind: "dir"},
+                    {path: ".github/workflows", kind: "dir"},
+                  ],
+                  8,
+                ),
+                route,
+              )
+              const before = path_blurb_record(harness.project, "sample", "dir")
+              assert(
+                generated?.attempted == 2 && before?.provenance == "model"
+                  && path_blurb_record(harness.project, ".burin/metadata", "dir") == nil
+                  && path_blurb_record(harness.project, ".harn-runs/session", "dir") == nil,
+                "actual model input excludes internal dirs while generating child and folder captions: ${json_stringify(generated)}",
+              )
+              assert(
+                path_blurb_record(harness.project, ".github/workflows", "dir")?.provenance
+                  == "repo",
+                "an authored dot-directory remains eligible for repository captions",
+              )
+              assert(
+                before?.content_hash != repo_hud_current_path_hash(harness, "sample", "dir"),
+                "negative control: the folder model hash includes child-caption evidence beyond the raw listing hash",
+              )
+              const restored = refresh_repo_path_blurbs(harness, [{path: "sample", kind: "dir"}])
+              assert(
+                restored?.ok && restored?.records[0]?.provenance == "model"
+                  && restored?.records[0]?.content_hash == before?.content_hash,
+                "repo refresh must retain a fresh model folder caption using the same hash as its writer",
+              )
+              assert(
+                len(harness.llm.mock_calls()) == 2,
+                "restoring a persisted folder caption must not invoke the model again",
+              )
+              harness.project.path_metadata_set(
+                {
+                  path: ".burin",
+                  namespace: PATH_BLURB_NAMESPACE,
+                  options: {kind: "dir"},
+                  data: {
+                    path: ".burin",
+                    kind: "dir",
+                    blurb: "Internal workspace metadata and generated state.",
+                    provenance: "repo",
+                  },
+                },
+              )
+              harness.project.path_metadata_set(
+                {
+                  path: ".harn-runs",
+                  namespace: PATH_BLURB_NAMESPACE,
+                  options: {kind: "dir"},
+                  data: {
+                    path: ".harn-runs",
+                    kind: "dir",
+                    blurb: "Internal Harn run artifacts and generated state.",
+                    provenance: "repo",
+                  },
+                },
+              )
+              const internal_hash = current_path_blurb_hash(harness, ".burin/metadata", "dir")
+              harness.project.path_metadata_set(
+                {
+                  path: ".burin/metadata",
+                  namespace: PATH_BLURB_NAMESPACE,
+                  options: {kind: "dir"},
+                  data: {
+                    path: ".burin/metadata",
+                    kind: "dir",
+                    blurb: "Old model summary of internal metadata.",
+                    base_blurb: "Old model summary of internal metadata.",
+                    provenance: "model",
+                    source: "mock-model",
+                    content_hash: internal_hash,
+                    prompt_version: "model-v1",
+                    generated_at: "2026-09-27T00:00:00Z",
+                  },
+                },
+              )
+              const internal_run_hash = current_path_blurb_hash(
+                harness,
+                ".harn-runs/session",
+                "dir",
+              )
+              harness.project.path_metadata_set(
+                {
+                  path: ".harn-runs/session",
+                  namespace: PATH_BLURB_NAMESPACE,
+                  options: {kind: "dir"},
+                  data: {
+                    path: ".harn-runs/session",
+                    kind: "dir",
+                    blurb: "Old model summary of internal run output.",
+                    base_blurb: "Old model summary of internal run output.",
+                    provenance: "model",
+                    source: "mock-model",
+                    content_hash: internal_run_hash,
+                    prompt_version: "model-v1",
+                    generated_at: "2026-09-27T00:00:00Z",
+                  },
+                },
+              )
+              const old_internal_caption = path_blurb_record(
+                harness.project,
+                ".burin/metadata",
+                "dir",
+              )
+              const old_internal_run = path_blurb_record(
+                harness.project,
+                ".harn-runs/session",
+                "dir",
+              )
+              const legacy_queue = [
+                {path: ".burin/metadata", kind: "dir"},
+                {path: ".harn-runs/session", kind: "dir"},
+              ]
+              const legacy_epoch = "legacy-internal-caption-queue"
+              assert(
+                finish_background_path_blurb_batch(
+                  harness.project,
+                  "",
+                  legacy_queue,
+                  true,
+                  legacy_epoch,
+                  true,
+                  "children",
+                  legacy_queue,
+                ),
+                "a prior version's internal path repair queue can be restored",
+              )
+              const resumed = fill_model_path_blurbs_with_route(
+                harness,
+                {
+                  background: true,
+                  settings: {enabled: true, model: "auto", daily_spend_cap_usd: 0.25},
+                  budget_status: "reserved",
+                  max_paths: 2,
+                  scan_epoch: legacy_epoch,
+                },
+                route,
+              )
+              const after_internal = path_blurb_record(harness.project, ".burin/metadata", "dir")
+              const after_internal_run = path_blurb_record(
+                harness.project,
+                ".harn-runs/session",
+                "dir",
+              )
+              assert(
+                resumed?.ok && resumed?.attempted == 0 && resumed?.reconciled == 0
+                  && !resumed?.more_work
+                  && after_internal?.content_hash == old_internal_caption?.content_hash
+                  && after_internal?.blurb == old_internal_caption?.blurb
+                  && after_internal_run?.content_hash == old_internal_run?.content_hash
+                  && after_internal_run?.blurb == old_internal_run?.blurb
+                  && len(harness.llm.mock_calls()) == 2,
+                "resuming an old internal repair queue must neither call the model nor mutate its caption",
+              )
+              return nil
+            },
+          )
+          return nil
+        },
+      )
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_background_path_blurb_scan_advances_and_rejects_truncation(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      const inventory = "alpha/a.txt\nbeta/b.txt\ngamma/c.txt\ndelta/d.txt\n"
+      with_path_blurb_project(
+        harness,
+        root,
+        inventory,
+        { _ ->
+          const first = next_background_path_blurb_batch(harness, root, 2)
+          assert(first?.ok && len(first?.paths ?? []) == 2, "first bounded batch must be selected")
+          set_root_caption(
+            harness.project,
+            "The repository root contains its product source and tools.",
+          )
+          assert(
+            finish_background_path_blurb_batch(
+              harness.project,
+              first?.cursor ?? "",
+              first?.inventory_snapshot ?? [],
+              first?.more_work ?? false,
+              first?.scan_epoch ?? "",
+              true,
+            ),
+            "cursor and inventory snapshot must persist in Harn's scan-state metadata",
+          )
+          assert(
+            path_blurb_record(harness.project, ".", "dir")?.blurb
+              == "The repository root contains its product source and tools.",
+            "scan cursor writes must not replace the root folder caption",
+          )
+          set_root_caption(harness.project, "The root also holds tests and supporting packages.")
+          const expected_retry = next_background_path_blurb_batch(harness, root, 2)
+          assert(
+            finish_background_path_blurb_batch(
+              harness.project,
+              expected_retry?.cursor ?? "",
+              expected_retry?.inventory_snapshot ?? [],
+              expected_retry?.more_work ?? false,
+              expected_retry?.scan_epoch ?? "",
+              false,
+            ),
+            "a failed provider batch must leave its durable cursor unchanged",
+          )
+          const second = next_background_path_blurb_batch(harness, root, 2)
+          assert(
+            second?.ok && len(second?.paths ?? []) == 2,
+            "second bounded batch must be selected: ${json_stringify(second)}",
+          )
+          assert(
+            json_stringify(second?.paths) == json_stringify(expected_retry?.paths),
+            "the batch after a provider failure must be selected again for retry",
+          )
+          let overlap = false
+          for left in first?.paths ?? [] {
+            for right in second?.paths ?? [] {
+              if left?.path == right?.path && left?.kind == right?.kind {
+                overlap = true
+              }
+            }
+          }
+          assert(!overlap, "second pass must advance beyond the first selected paths")
+          assert(
+            path_blurb_record(harness.project, ".", "dir")?.blurb
+              == "The root also holds tests and supporting packages.",
+            "root caption writes must not erase the persisted scan cursor",
+          )
+          assert(
+            finish_background_path_blurb_batch(
+              harness.project,
+              second?.cursor ?? "",
+              second?.inventory_snapshot ?? [],
+              false,
+              second?.scan_epoch ?? "",
+              true,
+            ),
+            "the terminal batch must clear its saved inventory and cursor",
+          )
+          const terminal_state = harness.project.path_metadata_get(
+            {
+              path: "__burin_path_blurb_inventory__",
+              namespace: "burin:path_blurb_scan",
+              options: {kind: "file"},
+            },
+          )
+          const terminal_cursor = harness.project.path_metadata_get(
+            {path: ".", namespace: "burin:path_blurb_scan", options: {kind: "dir"}},
+          )
+          assert(
+            len(terminal_state?.inventory_snapshot ?? []) == 0
+              && terminal_cursor?.scan_cursor == "",
+            "completed sweeps must release the snapshot and reset the durable cursor",
+          )
+          const model_off = fill_model_path_blurbs(
+            harness,
+            {
+              background: true,
+              settings: {enabled: false, model: "auto", daily_spend_cap_usd: 0.25},
+              budget_status: "disabled",
+              max_paths: 1,
+              scan_epoch: "model-off-wide-page",
+            },
+          )
+          assert(
+            model_off?.ok && model_off?.selected > 1 && model_off?.attempted == 0,
+            "a model-off sweep must cover more than the model-call page without inference",
+          )
+          return nil
+        },
+      )
+      harness.fs.write_text(path_join(root, "truncated-spool.txt"), "short mismatched spool\n")
+      with_path_blurb_project(
+        harness,
+        root,
+        oversized_path_inventory(),
+        { _ ->
+          const incomplete = next_background_path_blurb_batch(harness, root, 2, "new-app-process")
+          assert(!incomplete?.ok, "a capture over the host stdout cap must fail closed")
+          assert(
+            incomplete?.reason == "inventory_incomplete",
+            "truncated inventory must report the structured incomplete state",
+          )
+          return nil
+        },
+        path_join(root, "truncated-spool.txt"),
+      )
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_background_path_blurb_resume_terminates_and_budget_restore_restarts(
+  harness: Harness,
+) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      let inventory = ""
+      let index = 0
+      while index < 300 {
+        inventory = "${inventory}module_${to_string(index)}.txt\n"
+        index = index + 1
+      }
+      with_path_blurb_project(
+        harness,
+        root,
+        inventory,
+        { _ ->
+          const settings = {enabled: true, model: "auto", daily_spend_cap_usd: 0.25}
+          const exhausted = file_blurb_policy({settings: settings, budget_status: "exhausted"})
+          const restored = file_blurb_policy({settings: settings, budget_status: "reserved"})
+          const epoch = exhausted?.scan_epoch ?? ""
+          const old_caption_epoch = "file-blurb-v4:repo-v1:true:true:true:auto:0.25"
+          const old_policy_batch = next_background_path_blurb_batch(
+            harness,
+            root,
+            37,
+            old_caption_epoch,
+          )
+          assert(
+            old_policy_batch?.ok && len(old_policy_batch?.inventory_snapshot ?? []) == 300,
+            "the pre-change policy must have a saved inventory to resume",
+          )
+          const inventory_snapshot = old_policy_batch?.inventory_snapshot ?? []
+          assert(
+            finish_background_path_blurb_batch(
+              harness.project,
+              old_policy_batch?.cursor ?? "",
+              inventory_snapshot,
+              true,
+              old_caption_epoch,
+              true,
+            ),
+            "the pre-change policy must persist its in-progress cursor",
+          )
+          const saved_inventory = harness.project.path_metadata_get(
+            {
+              path: "__burin_path_blurb_inventory__",
+              namespace: "burin:path_blurb_scan",
+              options: {kind: "file"},
+            },
+          )
+          const saved_cursor = harness.project.path_metadata_get(
+            {path: ".", namespace: "burin:path_blurb_scan", options: {kind: "dir"}},
+          )
+          assert(
+            saved_inventory?.scan_epoch == old_caption_epoch
+              && len(saved_inventory?.inventory_snapshot ?? []) == 300
+              && saved_cursor?.scan_cursor == old_policy_batch?.cursor,
+            "the fixture must contain the old epoch, inventory, and pending cursor",
+          )
+          const first = next_background_path_blurb_batch(harness, root, 37, epoch)
+          assert(
+            first?.ok && first?.paths[0]?.path == inventory_snapshot[0]?.path,
+            "the new caption policy must reject the saved cursor and rebuild from the first path",
+          )
+          let seen: dict = {}
+          let more_work = true
+          let rounds = 0
+          let batch = first
+          while more_work && rounds < 12 {
+            for request in batch?.paths ?? [] {
+              const key = "${request?.kind}:${request?.path}"
+              assert(!seen[key], "a resumed page must not revisit ${key}")
+              seen[key] = true
+            }
+            more_work = batch?.more_work ?? false
+            assert(
+              finish_background_path_blurb_batch(
+                harness.project,
+                batch?.cursor ?? "",
+                inventory_snapshot,
+                more_work,
+                epoch,
+                true,
+              ),
+              "every successful bounded page must persist its cursor",
+            )
+            rounds = rounds + 1
+            if rounds == 7 {
+              assert(
+                len(keys(seen)) >= 250,
+                "the durable cursor must have advanced near the inventory end",
+              )
+              const restarted = next_background_path_blurb_batch(
+                harness,
+                root,
+                37,
+                restored?.scan_epoch ?? "",
+              )
+              assert(
+                restarted?.ok
+                  && restarted?.paths[0]?.path == inventory_snapshot[0]?.path,
+                "restoring cloud budget must revisit paths passed during the outage",
+              )
+            }
+            if more_work {
+              batch = next_background_path_blurb_batch(harness, root, 37, epoch)
+              assert(batch?.ok, "the persisted snapshot must resume: ${json_stringify(batch)}")
+            }
+          }
+          assert(
+            !more_work && rounds < 12 && len(keys(seen)) == 300,
+            "the resumed sweep must terminate after covering every inventory entry once",
+          )
+          return nil
+        },
+      )
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_unavailable_model_uses_full_deterministic_background_page(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      let inventory = ""
+      for name in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"] {
+        harness.fs.write_text(path_join(root, "${name}.txt"), "plain fixture\n")
+        inventory = "${inventory}${name}.txt\n"
+      }
+      const cloud_route = resolve_auto_model_route(
+        "auto",
+        {local: {healthy: false}, cloud: [{provider: "openrouter", model: "gemini-flash"}]},
+      )
+      assert(cloud_route?.provider == "openrouter", "fixture needs a cloud-only route")
+      with_path_blurb_project(
+        harness,
+        root,
+        inventory,
+        { _ ->
+          const unavailable = fill_model_path_blurbs_with_route(
+            harness,
+            {
+              background: true,
+              settings: {enabled: true, model: "auto", daily_spend_cap_usd: 0.25},
+              budget_status: "exhausted",
+              max_paths: 2,
+              scan_epoch: "unavailable-wide-page",
+            },
+            cloud_route,
+          )
+          assert(
+            unavailable?.ok && unavailable?.reason == "model_unavailable"
+              && unavailable?.attempted == 0
+              && unavailable?.selected > 2
+              && unavailable?.more_work == false,
+            "no served local model should finish this small deterministic inventory in one pass: ${json_stringify(unavailable)}",
+          )
+          return nil
+        },
+      )
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_background_scan_of_only_generated_paths_finishes_without_work(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      const route = resolve_auto_model_route(
+        "auto",
+        {local: {healthy: false}, cloud: [{provider: "openrouter", model: "gemini-flash"}]},
+      )
+      with_path_blurb_project(
+        harness,
+        root,
+        ".burin/metadata/state.json\n",
+        { _ ->
+          const input = mock_model_caption_input([], 2) + {background: true}
+          const pass = fill_model_path_blurbs_with_route(harness, input, route)
+          assert(
+            pass?.ok && pass?.attempted == 0 && !(pass?.more_work ?? false),
+            "a repository tracking only generated state finishes with no work: ${json_stringify(pass)}",
+          )
+          return nil
+        },
+      )
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_background_provider_failure_requests_delayed_retry(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      harness.fs.mkdir(path_join(root, "Sources"))
+      harness.fs.write_text(
+        path_join(root, "Sources/Widget.swift"),
+        "import Foundation\nstruct Widget { func render() -> String { \"widget\" } }\n",
+      )
+      const route = resolve_auto_model_route(
+        "auto",
+        {local: {healthy: false}, cloud: [{provider: "openrouter", model: "mock-model"}]},
+      )
+      assert(route?.provider == "openrouter", "fixture needs a model route")
+      with_path_blurb_project(
+        harness,
+        root,
+        "Sources/Widget.swift\n",
+        { _ ->
+          const first_batch = next_background_path_blurb_batch(
+            harness,
+            root,
+            1,
+            "provider-failure-retry",
+          )
+          with_llm_script(
+            harness.llm,
+            [{error: {kind: "terminal", reason: "provider_unavailable", message: "offline"}}],
+            { _ ->
+              const report = fill_model_path_blurbs_with_route(
+                harness,
+                {
+                  background: true,
+                  settings: {enabled: true, model: "auto", daily_spend_cap_usd: 0.25},
+                  budget_status: "reserved",
+                  max_paths: 1,
+                  scan_epoch: "provider-failure-retry",
+                },
+                route,
+              )
+              assert(report?.ok, "provider failure is a recoverable background result")
+              assert(
+                report?.reason == "provider_failed",
+                "provider failure keeps its reason: ${json_stringify(report)}",
+              )
+              assert(
+                report?.retry_pending == true,
+                "pending provider pages request a delayed retry",
+              )
+              assert(
+                report?.more_work == false,
+                "retry does not masquerade as a successful next page",
+              )
+              const retry_batch = next_background_path_blurb_batch(
+                harness,
+                root,
+                1,
+                "provider-failure-retry",
+              )
+              assert(
+                retry_batch?.paths[0]?.path == first_batch?.paths[0]?.path,
+                "the delayed retry reselects the unadvanced durable page: ${json_stringify(retry_batch)}",
+              )
+              assert(len(harness.llm.mock_calls()) == 1, "one failed page makes one provider call")
+              return nil
+            },
+          )
+        },
+      )
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_background_reconciles_parent_and_child_across_pages(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      harness.fs.mkdir(path_join(root, "folder"))
+      harness.fs.write_text(path_join(root, "folder/child.txt"), "plain fixture content\n")
+      const route = resolve_auto_model_route(
+        "auto",
+        {local: {healthy: false}, cloud: [{provider: "openrouter", model: "mock-model"}]},
+      )
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "workspace", method: "project_root", result: root, repeat: true},
+            {
+              capability: "process",
+              method: "exec",
+              when: {mode: "argv", argv: ["git", "ls-files", "-z", "--cached"]},
+              result: {exit_code: 0, stdout: "folder/child.txt\0"},
+              repeat: true,
+            },
+            {
+              capability: "process",
+              method: "exec",
+              when: {
+                mode: "argv",
+                argv: ["git", "ls-files", "-z", "--others", "--exclude-standard"],
+              },
+              result: {exit_code: 0, stdout: ""},
+              repeat: true,
+            },
+            {
+              capability: "process",
+              method: "exec",
+              when: {mode: "argv", argv: ["git", "check-ignore", "--", "folder"]},
+              result: {exit_code: 1, stdout: ""},
+              repeat: true,
+            },
+            {
+              capability: "process",
+              method: "exec",
+              when: {mode: "argv", argv: ["git", "check-ignore", "--", "folder/child.txt"]},
+              result: {exit_code: 1, stdout: ""},
+              repeat: true,
+            },
+          ],
+          llm: [],
+        },
+        { _ ->
+          with_llm_script(
+            harness.llm,
+            [
+              llm_text("{\"blurb\":\"A folder for product fixture source files.\"}"),
+              llm_text("{\"blurb\":\"A small source fixture used by the product.\"}"),
+              llm_text("{\"blurb\":\"The product fixture folder containing its source file.\"}"),
+              llm_text("{\"blurb\":\"A source fixture in the product fixture folder.\"}"),
+            ],
+            { _ ->
+              let more_work = true
+              let rounds = 0
+              let reports: list = []
+              while more_work && rounds < 8 {
+                const report = fill_model_path_blurbs_with_route(
+                  harness,
+                  {
+                    background: true,
+                    settings: {enabled: true, model: "auto", daily_spend_cap_usd: 0.25},
+                    budget_status: "reserved",
+                    max_paths: 1,
+                    scan_epoch: "cross-page-reconciliation",
+                  },
+                  route,
+                )
+                assert(
+                  report?.ok && report?.selected <= 1,
+                  "each background step stays within its one-path cap: ${json_stringify(report)}",
+                )
+                more_work = report?.more_work ?? false
+                reports = reports + [report]
+                rounds = rounds + 1
+                if rounds == 2 {
+                  const queued = next_background_path_blurb_batch(
+                    harness,
+                    root,
+                    1,
+                    "cross-page-reconciliation",
+                  )
+                  assert(
+                    queued?.phase == "parents" && queued?.paths?.[0]?.path == "folder",
+                    "the completed discovery must persist its parent repair page",
+                  )
+                  const unavailable = fill_model_path_blurbs_with_route(
+                    harness,
+                    {
+                      background: true,
+                      settings: {enabled: false, model: "auto", daily_spend_cap_usd: 0.25},
+                      budget_status: "disabled",
+                      max_paths: 1,
+                      scan_epoch: "cross-page-reconciliation",
+                    },
+                    route,
+                  )
+                  const resumed = next_background_path_blurb_batch(
+                    harness,
+                    root,
+                    1,
+                    "cross-page-reconciliation",
+                  )
+                  assert(
+                    unavailable?.attempted == 0 && !unavailable?.more_work
+                      && resumed?.phase == "parents"
+                      && resumed?.paths?.[0]?.path == "folder",
+                    "a temporary model outage must retain the durable repair page",
+                  )
+                }
+              }
+              const parent = path_blurb_record(harness.project, "folder", "dir")
+              const child = path_blurb_record(harness.project, "folder/child.txt", "file")
+              assert(
+                !more_work && rounds >= 4 && len(harness.llm.mock_calls()) == 4,
+                "one parent refresh and one child reconciliation must finish without repeating calls: ${json_stringify(reports)} child=${json_stringify(child)}",
+              )
+              assert(
+                parent?.blurb == "The product fixture folder containing its source file."
+                  && child?.parent_blurb_hash == sha256(parent?.blurb ?? ""),
+                "the saved child must name the final parent caption, even across cursor pages",
+              )
+              const next = fill_model_path_blurbs_with_route(
+                harness,
+                {
+                  background: true,
+                  settings: {enabled: true, model: "auto", daily_spend_cap_usd: 0.25},
+                  budget_status: "reserved",
+                  max_paths: 1,
+                  scan_epoch: "cross-page-reconciliation",
+                },
+                route,
+              )
+              assert(
+                next?.attempted == 0 && len(harness.llm.mock_calls()) == 4,
+                "a completed repair must not buy another caption on the next sweep",
+              )
+              return nil
+            },
+          )
+          return nil
+        },
+      )
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      return nil
+    },
+  )
+  return nil
+}
+
+pipeline test_model_fills_only_the_repo_gap(harness: Harness) {
+  const root = path_join(harness.fs.cwd(), "../../../../..")
+  with_scenario(
+    harness,
+    {
+      capabilities: [{capability: "workspace", method: "project_root", result: root}],
+      llm: [
+        llm_text(
+          "{\"blurb\":\"Controls optional file tree caption generation and its daily budget.\"}",
+        ),
+        llm_text("{\"blurb\":\"Application icon asset for the Burin Code macOS app.\"}"),
+        llm_text("{\"blurb\":\"A platform icon image used by the macOS app.\"}"),
+      ],
+    },
+    { _ ->
+      const repo_path = "Sources/BurinCore/Resources/pipelines/AGENTS.md"
+      const model_path = "Sources/BurinApp/Views/Settings/FileBlurbSettingsView.swift"
+      const binary_asset_path = "Sources/BurinApp/Assets.xcassets/AppIcon.appiconset/icon_64x64.png"
+      const asset_parent_path = "Sources/BurinApp/Assets.xcassets/AppIcon.appiconset"
+      const original_parent_blurb = "A set of app icon sizes for the macOS target."
+      harness.project.path_metadata_set(
+        {
+          path: asset_parent_path,
+          namespace: PATH_BLURB_NAMESPACE,
+          options: {kind: "dir"},
+          data: {
+            path: asset_parent_path,
+            kind: "dir",
+            blurb: original_parent_blurb,
+            provenance: "repo",
+          },
+        },
+      )
+      const report = fill_model_path_blurbs(
+        harness,
+        mock_model_caption_input(
+          [
+            {path: repo_path, kind: "file"},
+            {path: model_path, kind: "file"},
+            {path: binary_asset_path, kind: "file"},
+          ],
+        ),
+      )
+      assert(report?.ok, "the mock pass must return a structured result")
+      assert(
+        report?.attempted == 2,
+        "repo-documented files avoid a model call; an undocumented image can use identity evidence",
+      )
+      assert(report?.usage?.input_tokens > 0, "structured usage is on the envelope root")
+      assert(report?.usage?.accounting_complete, "reported mock calls complete accounting")
+      assert(!report?.usage?.is_local, "a model alias without local proof is not local")
+      assert(
+        path_blurb_record(harness.project, repo_path, "file")?.provenance == "repo",
+        "human-written text must retain repo provenance",
+      )
+      const generated = path_blurb_record(harness.project, model_path, "file")
+      assert(generated?.provenance == "model", "the model caption must be marked model")
+      assert(generated?.source.contains("mock-model"), "source names the model route")
+      assert(generated?.content_hash, "model caption carries the source hash")
+      const asset = path_blurb_record(harness.project, binary_asset_path, "file")
+      assert(
+        asset?.provenance == "model" && asset?.source.contains("mock-model"),
+        "a binary asset gets a model caption from safe path and sibling evidence without reading image bytes",
+      )
+      assert(
+        asset?.content_hash == sha256(harness.fs.read_bytes(path_join(root, binary_asset_path))),
+        "the stored binary caption hash must follow actual asset bytes",
+      )
+      const first_parent_hash = sha256(original_parent_blurb)
+      assert(
+        asset?.prompt_version == "model-v1+parent-v1"
+          && asset?.parent_blurb_hash == first_parent_hash,
+        "first child generation must include and stamp an existing parent caption",
+      )
+      const unchanged = fill_model_path_blurbs(
+        harness,
+        mock_model_caption_input([{path: binary_asset_path, kind: "file"}]),
+      )
+      assert(
+        unchanged?.attempted == 0,
+        "unchanged parent context must not buy a second caption call",
+      )
+      const changed_parent_blurb = "The icon set contains Burin Code's macOS application artwork."
+      harness.project.path_metadata_set(
+        {
+          path: asset_parent_path,
+          namespace: PATH_BLURB_NAMESPACE,
+          options: {kind: "dir"},
+          data: {
+            path: asset_parent_path,
+            kind: "dir",
+            blurb: changed_parent_blurb,
+            provenance: "repo",
+          },
+        },
+      )
+      const reconciled = fill_model_path_blurbs(
+        harness,
+        mock_model_caption_input([{path: binary_asset_path, kind: "file"}]),
+      )
+      const refreshed_asset = path_blurb_record(harness.project, binary_asset_path, "file")
+      assert(
+        reconciled?.attempted == 1
+          && refreshed_asset?.parent_blurb_hash == sha256(changed_parent_blurb),
+        "a changed parent must trigger exactly one child reconciliation call",
+      )
+    },
+  )
+  return nil
+}
+
+pipeline test_new_child_waits_for_parent_context_without_extra_first_pass_spend(harness: Harness) {
+  const root = path_join(harness.fs.cwd(), "../../../../..")
+  with_scenario(
+    harness,
+    {
+      capabilities: [{capability: "workspace", method: "project_root", result: root}],
+      llm: [
+        llm_text("{\"blurb\":\"A macOS app icon image in the asset catalog.\"}"),
+        llm_text("{\"blurb\":\"The macOS app icon set with its image sizes.\"}"),
+        llm_text("{\"blurb\":\"The small macOS app icon image in the icon set.\"}"),
+        llm_text("{\"blurb\":\"The revised macOS app icon image.\"}"),
+      ],
+    },
+    { _ ->
+      const parent = "Sources/BurinApp/Assets.xcassets/AppIcon.appiconset"
+      const child = "${parent}/icon_64x64.png"
+      const requests = [{path: child, kind: "file"}, {path: parent, kind: "dir"}]
+      const first = fill_model_path_blurbs(harness, mock_model_caption_input(requests, 2))
+      const initial_child = path_blurb_record(harness.project, child, "file")
+      const initial_parent = path_blurb_record(harness.project, parent, "dir")
+      assert(
+        first?.attempted == 2 && first?.wrote == 2 && first?.reconciled == 0
+          && initial_child?.prompt_version == "model-v1"
+          && initial_parent?.provenance == "model",
+        "a fresh child and parent each get one call; the first pass never doubles child spend",
+      )
+      const second = fill_model_path_blurbs(harness, mock_model_caption_input(requests, 2))
+      const reconciled_child = path_blurb_record(harness.project, child, "file")
+      assert(
+        second?.attempted == 1 && second?.reconciled == 1
+          && reconciled_child?.prompt_version == "model-v1+parent-v1"
+          && reconciled_child?.parent_blurb_hash == sha256(initial_parent?.blurb),
+        "the next visit may add parent context with one bounded call",
+      )
+      const changed_parent = "Revised human-written macOS app icon set guidance."
+      harness.project.path_metadata_set(
+        {
+          path: parent,
+          namespace: PATH_BLURB_NAMESPACE,
+          options: {kind: "dir"},
+          data: {path: parent, kind: "dir", blurb: changed_parent, provenance: "repo"},
+        },
+      )
+      const third = fill_model_path_blurbs(
+        harness,
+        mock_model_caption_input([{path: child, kind: "file"}], 1),
+      )
+      assert(
+        third?.attempted == 1
+          && path_blurb_record(harness.project, child, "file")?.parent_blurb_hash
+            == sha256(changed_parent),
+        "a later parent change still refreshes the child exactly once",
+      )
+    },
+  )
+  return nil
+}
+
+pipeline test_exhausted_cloud_budget_still_records_served_local_caption(harness: Harness) {
+  const root = path_join(harness.fs.cwd(), "../../../../..")
+  const local_route = resolve_auto_model_route(
+    "auto",
+    {
+      local: {healthy: true, provider: "ollama", model: "devstral-small-2:24b", is_local: true},
+      cloud: [{provider: "openrouter", model: "gemini-flash"}],
+    },
+  )
+  assert(
+    local_route?.provider == "ollama" && local_route?.is_local == true,
+    "a served local route wins and carries typed locality",
+  )
+  with_scenario(
+    harness,
+    {capabilities: [{capability: "workspace", method: "project_root", result: root}], llm: []},
+    { _ ->
+      with_llm_script(
+        harness.llm,
+        [llm_text("{\"blurb\":\"Settings for optional file tree caption generation.\"}")],
+        { _ ->
+          const local = fill_model_path_blurbs_with_route(
+            harness,
+            {
+              paths: [
+                {path: "Sources/BurinApp/Views/Settings/FileBlurbSettingsView.swift", kind: "file"},
+              ],
+              settings: {enabled: true, model: "auto", daily_spend_cap_usd: 0.25},
+              budget_status: "exhausted",
+            },
+            local_route,
+          )
+          assert(
+            local?.ok && local?.attempted == 1 && local?.usage?.is_local == true
+              && local?.usage?.provider == "ollama"
+              && local?.usage?.cost_usd == 0
+              && local?.usage?.accounting_complete == true,
+            "with no cloud budget, a served Ollama caption succeeds with a complete $0 receipt: ${json_stringify(local)}",
+          )
+        },
+      )
+    },
+  )
+  const cloud_route = resolve_auto_model_route(
+    "auto",
+    {local: {healthy: false}, cloud: [{provider: "openrouter", model: "gemini-flash"}]},
+  )
+  assert(cloud_route?.provider == "openrouter", "negative control resolves to cloud")
+  with_scenario(
+    harness,
+    {capabilities: [{capability: "workspace", method: "project_root", result: root}], llm: []},
+    { _ ->
+      with_llm_script(
+        harness.llm,
+        [llm_text("{\"blurb\":\"This cloud caption must never be requested.\"}")],
+        { _ ->
+          const cloud = fill_model_path_blurbs_with_route(
+            harness,
+            {
+              paths: [
+                {path: "Sources/BurinApp/Views/Settings/FileBlurbSettingsView.swift", kind: "file"},
+              ],
+              settings: {enabled: true, model: "auto", daily_spend_cap_usd: 0.25},
+              budget_status: "exhausted",
+            },
+            cloud_route,
+          )
+          assert(
+            !cloud?.ok && cloud?.reason == "model_unavailable" && cloud?.attempted == 0,
+            "without a served local route, exhausted cloud budget suppresses provider calls",
+          )
+        },
+      )
+    },
+  )
+  return nil
+}
+
+pipeline test_folder_caption_tracks_child_captions_across_batches(harness: Harness) {
+  const root = path_join(harness.fs.cwd(), "../../../../..")
+  with_scenario(
+    harness,
+    {
+      capabilities: [{capability: "workspace", method: "project_root", result: root}],
+      llm: [
+        llm_text("{\"blurb\":\"A folder containing platform application icon resources.\"}"),
+        llm_text("{\"blurb\":\"The square PNG application icon used by the app.\"}"),
+        llm_text(
+          "{\"blurb\":\"The app icon asset catalog includes the square PNG used by the app.\"}",
+        ),
+      ],
+    },
+    { _ ->
+      const folder = "Sources/BurinApp/Assets.xcassets/AppIcon.appiconset"
+      const child = "${folder}/icon_64x64.png"
+      const first = fill_model_path_blurbs(
+        harness,
+        mock_model_caption_input([{path: folder, kind: "dir"}]),
+      )
+      assert(first?.attempted == 1, "the first bounded batch must generate its folder caption")
+      const initial_hash = path_blurb_record(harness.project, folder, "dir")?.content_hash
+      const second = fill_model_path_blurbs(
+        harness,
+        mock_model_caption_input([{path: child, kind: "file"}]),
+      )
+      assert(second?.attempted == 1, "the later batch must generate the child caption")
+      const third = fill_model_path_blurbs(
+        harness,
+        mock_model_caption_input([{path: folder, kind: "dir"}]),
+      )
+      const refreshed = path_blurb_record(harness.project, folder, "dir")
+      assert(
+        third?.attempted == 1 && refreshed?.content_hash != initial_hash,
+        "a later child caption must change the folder input hash and refresh its summary",
+      )
+      return nil
+    },
+  )
+  return nil
+}

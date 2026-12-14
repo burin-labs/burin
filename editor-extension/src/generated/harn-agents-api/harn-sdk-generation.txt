@@ -1,0 +1,7 @@
+language=typescript
+harn_version=0.10.173
+sdk_version=0.10.0
+openapi_spec=crates/harn-serve/openapi.yaml
+openapi_sha256=1f586a4b44d1693dddb3dab70156f86edb7b01da3c28d2dd4d0401693d98d576
+generator=@hey-api/openapi-ts@0.97.0
+typescript=typescript@6.0.3

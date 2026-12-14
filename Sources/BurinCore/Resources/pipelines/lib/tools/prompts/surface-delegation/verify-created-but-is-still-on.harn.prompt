@@ -1,0 +1,1 @@
+**verify:** created {{ created }} but {{ leftover }} is still on disk untouched — if this unit replaced or renamed a file, delete the old path; right now the batch holds both.

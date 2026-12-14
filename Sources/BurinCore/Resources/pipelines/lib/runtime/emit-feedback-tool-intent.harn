@@ -1,0 +1,84 @@
+// lib/runtime/emit-feedback-tool-intent.harn — one-shot tool-call-intent-without-emission
+// corrective feedback (unconditional floor; retired `agent.emit_feedback_tool_intent`
+// is no longer a gate; the audit-#21 emission-collapse lever).
+//
+// THE MEASURED GAP (audit #21). Models periodically COLLAPSE the emission: a
+// turn states a concrete tool-call intent but emits zero parsed tool calls and
+// then yields. Provider channel headers, canonical call markup, and prose naming
+// a live tool are different projections of the same unfinished-call state.
+//
+// THE LEVER. When a turn parsed ZERO tool calls, made no successful workspace
+// write this session, and the visible text carries a shared emission-collapse
+// signature, the agent-mode post-turn callback injects ONE corrective feedback
+// turn ("You described a tool call but did not emit it — emit it now in the native
+// tool format") prefixed with a `<tool_call>\n` so the next assistant turn starts
+// inside the call shape. At most once per run.
+//
+// HONESTY CONTRACT (tested in pipeline-tests/tests/test_emit_feedback_tool_intent.harn,
+// `test_unfinished_tool_intent_signal_is_pure`): detection reads ONLY the
+// turn's own visible assistant text and the live tool registry — the same
+// signals the existing post-turn guards read. It never reads def.verify, the
+// eval oracle, or any grading internals, so the nudge cannot leak knowledge the
+// model was not given.
+//
+// AUDIT NOTE (liveness): the zero-landed-writes guard is INTENDED, not drift
+// (present since the original #2381 introduction, git-blame confirmed).
+// `unfinished-tool-intent.harn` owns detection for this arm and the generic
+// workflow guard so new provider/model projections cannot silently diverge.
+import { RuntimePolicyVerdict, runtime_policy_feedback_with_prefill } from "./policy-verdict"
+import { looks_like_unfinished_tool_intent } from "./unfinished-tool-intent"
+
+/** Store key a pipeline test pins to force the flag without env/disk. */
+fn emit_feedback_tool_intent_state_key(session_id: string) -> string {
+  return "burin.emit_feedback_tool_intent.${session_id}.nudged"
+}
+
+/**
+ * Clear the per-session one-shot state. The session store is process-global and
+ * persists across runs, so tests must reset before asserting. `pub` for the unit
+ * tests; production never needs it (a fresh session has no state).
+ */
+pub fn emit_feedback_tool_intent_reset(runtime: HarnessRuntime, session_id: string) -> nil {
+  runtime.store_set(emit_feedback_tool_intent_state_key((session_id ?? "").trim()), nil)
+  return nil
+}
+
+/**
+ * The one-shot corrective verdict, or nil when the nudge does not apply. Fires
+ * when ALL of: the turn parsed ZERO tool calls; no workspace
+ * write has succeeded this session; the visible text carries an audit-#21
+ * emission-collapse signature; and this run has not already nudged. At most one
+ * nudge per run, marked BEFORE returning so a replayed verdict can never
+ * double-fire. The `<tool_call>\n` prefill physically anchors the next assistant
+ * turn inside the call shape, the same anchor the existing intent guards use.
+ */
+pub fn emit_feedback_tool_intent_verdict(harness: Harness, info: dict) -> RuntimePolicyVerdict? {
+  if len(info?.tool_names ?? []) != 0 {
+    return nil
+  }
+  if info?.session_has_edit ?? false {
+    return nil
+  }
+  const session_id = to_string(info?.session_id ?? info?.turn?.session_id ?? "").trim()
+  if !session_id {
+    return nil
+  }
+  const last_text = to_string(info?.last_assistant_text ?? "")
+  if !looks_like_unfinished_tool_intent(harness, last_text) {
+    return nil
+  }
+  const nudged_key = emit_feedback_tool_intent_state_key(session_id)
+  if harness.runtime.store_get(nudged_key) ?? false {
+    return nil
+  }
+  harness.runtime.store_set(nudged_key, true)
+  return runtime_policy_feedback_with_prefill(
+    harness,
+    "tool_intent_without_call",
+    harness.fs.render_prompt(
+      "prompts/emit-feedback-tool-intent/you-described-a-tool-call-but.harn.prompt",
+      {},
+    ),
+    "<tool_call>\n",
+  )
+}

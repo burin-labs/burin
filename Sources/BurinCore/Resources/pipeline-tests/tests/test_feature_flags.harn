@@ -1,0 +1,222 @@
+import { with_capability_fixtures } from "std/testing"
+import {
+  HostFeatureFlagVariants,
+  host_feature_flag_variants,
+} from "../../pipelines/lib/host/feature-flag-variants"
+import {
+  feature_flags_reset_freeze,
+  feature_variant,
+  flag_arming_receipt,
+  flag_delivery_status,
+  requested_overlay_flag_map,
+  requested_overlay_flag_status,
+  resolved_overlay_flag_map,
+  treatment_enabled,
+  treatment_override_key,
+  treatment_variant,
+} from "../../pipelines/lib/host/feature-flags"
+import { FlagArmingReceipt } from "../../pipelines/lib/types/feature-flags"
+
+fn _pipeline_input_mocks(input: dict, count: int = 16) -> list {
+  let mocks = []
+  for _ in range(count) {
+    mocks += [{capability: "runtime", method: "pipeline_input", result: input}]
+  }
+  return mocks
+}
+
+pipeline test_requested_flags_follow_the_host_snapshot(harness: Harness) {
+  feature_flags_reset_freeze()
+  with_capability_fixtures(
+    harness.testing,
+    _pipeline_input_mocks(
+      {
+        feature_flag_variants: {"tests.requested-from-host": "on", "tests.cache-only": "high"},
+        feature_flag_requests: {variants: {"tests.requested-from-host": "on"}, valid: true},
+      },
+    ),
+    { _ ->
+      assert_eq(feature_variant(harness.env, "tests.requested-from-host").variant, "on")
+      const requested = requested_overlay_flag_map(harness.env)
+      const snapshot: HostFeatureFlagVariants = host_feature_flag_variants(harness.env)
+      assert_eq(snapshot.requested, requested)
+      assert_eq(requested, {"tests.requested-from-host": "on"})
+      assert_eq(resolved_overlay_flag_map(harness), requested)
+      assert_eq(requested_overlay_flag_status(harness.env), "ready")
+    },
+  )
+  feature_flags_reset_freeze()
+}
+
+pipeline test_feature_variant_prefers_injected_map(harness: Harness) {
+  feature_flags_reset_freeze()
+  with_capability_fixtures(
+    harness.testing,
+    _pipeline_input_mocks(
+      {
+        feature_flag_variants: {
+          "agent.demo": "on",
+          "agent.effort": "  high  ",
+          "agent.flagged_off": false,
+          "agent.invalid": 7,
+        },
+        feature_flag_requests: {variants: {}, valid: true},
+      },
+    ),
+    { _ ->
+      const injected: HostFeatureFlagVariants = host_feature_flag_variants(harness.env)
+      assert_eq(injected.variants["agent.demo"], "on")
+      assert_eq(feature_variant(harness.env, "agent.demo").source, "injected")
+      assert_eq(feature_variant(harness.env, "agent.effort").variant, "high")
+      assert_eq(feature_variant(harness.env, "agent.flagged_off", "on").variant, "off")
+      for key in ["agent.invalid", "agent.absent"] {
+        assert_eq(feature_variant(harness.env, key, "safe"), {variant: "safe", source: "default"})
+      }
+      assert(flag_delivery_status(harness.env).injected)
+    },
+  )
+  feature_flags_reset_freeze()
+}
+
+pipeline test_tracked_defaults_ignore_caller_fallback_but_preserve_custom_flags(harness: Harness) {
+  feature_flags_reset_freeze()
+  with_capability_fixtures(
+    harness.testing,
+    _pipeline_input_mocks(
+      {feature_flag_variants: {}, feature_flag_requests: {variants: {}, valid: true}},
+    ),
+    { _ ->
+      assert_eq(feature_variant(harness.env, "agent.post_edit_verify_loop", "off").variant, "on")
+      assert_eq(feature_variant(harness.env, "agent.baseline_verify", "on").variant, "off")
+      assert_eq(feature_variant(harness.env, "agent.context_tier").variant, "learned")
+      assert_eq(feature_variant(harness.env, "agent.digest_injection").variant, "budget")
+      assert_eq(feature_variant(harness.env, "agent.stop_policy", "").variant, "")
+      assert_eq(feature_variant(harness.env, "tests.custom", "safe").variant, "safe")
+      assert_eq(requested_overlay_flag_map(harness.env), {})
+    },
+  )
+  feature_flags_reset_freeze()
+}
+
+pipeline test_feature_flags_freeze_one_host_observation_until_reset(harness: Harness) {
+  feature_flags_reset_freeze()
+  const on = {
+    feature_flag_variants: {"frozen.flag": "on"},
+    feature_flag_requests: {variants: {"frozen.flag": "on"}, valid: true},
+  }
+  const off = {
+    feature_flag_variants: {"frozen.flag": "off"},
+    feature_flag_requests: {variants: {"frozen.flag": "off"}, valid: true},
+  }
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "runtime", method: "pipeline_input", result: on},
+      {capability: "runtime", method: "pipeline_input", result: off},
+    ],
+    { _ ->
+      assert_eq(feature_variant(harness.env, "frozen.flag").variant, "on")
+      assert_eq(requested_overlay_flag_map(harness.env), {"frozen.flag": "on"})
+      assert_eq(feature_variant(harness.env, "frozen.flag").variant, "on")
+      feature_flags_reset_freeze()
+      assert_eq(feature_variant(harness.env, "frozen.flag").variant, "off")
+      assert_eq(requested_overlay_flag_map(harness.env), {"frozen.flag": "off"})
+    },
+  )
+  feature_flags_reset_freeze()
+}
+
+pipeline test_missing_or_malformed_requests_never_read_as_an_empty_success(harness: Harness) {
+  for cell in [
+    {input: {feature_flag_variants: {}}, status: "missing", pending: 1, failing: []},
+    {
+      input: {feature_flag_variants: {}, feature_flag_requests: {variants: {}, valid: false}},
+      status: "malformed",
+      pending: 0,
+      failing: ["feature_flag_requests"],
+    },
+    {
+      input: {feature_flag_variants: {}, feature_flag_requests: {variants: [], valid: true}},
+      status: "malformed",
+      pending: 0,
+      failing: ["feature_flag_requests"],
+    },
+  ] {
+    feature_flags_reset_freeze()
+    with_capability_fixtures(
+      harness.testing,
+      _pipeline_input_mocks(cell.input),
+      { _ ->
+        const requested = requested_overlay_flag_map(harness.env)
+        const resolved = resolved_overlay_flag_map(harness)
+        const status = requested_overlay_flag_status(harness.env)
+        const receipt = flag_arming_receipt(requested, resolved, status)
+        assert_eq(status, cell.status)
+        assert(!receipt.all_requested_resolved)
+        assert_eq(receipt.pending_count, cell.pending)
+        assert_eq(receipt.failing_names, cell.failing)
+        assert_eq(feature_variant(harness.env, "missing", "safe").variant, "safe")
+      },
+    )
+  }
+  feature_flags_reset_freeze()
+}
+
+pipeline test_flag_arming_receipt_binds_requested_to_resolved_variants() {
+  const clear: FlagArmingReceipt = flag_arming_receipt({named: "high"}, {named: "high"}, "ready")
+  assert_eq(clear.requested_flags, {named: "high"})
+  assert_eq(clear.resolved_flags, {named: "high"})
+  assert(clear.all_requested_resolved)
+  assert_eq(clear.pending_count, 0)
+  assert_eq(clear.failing_names, [])
+  assert(flag_arming_receipt({}, {}, "ready").all_requested_resolved)
+  const dropped = flag_arming_receipt({changed: "high", missing: "on"}, {changed: "off"}, "ready")
+  assert(!dropped.all_requested_resolved)
+  assert_eq(dropped.failing_names, ["changed", "missing"])
+  const missing = dropped.mismatches[1]
+  assert(missing != nil)
+  assert_eq(missing.resolved_present, false)
+}
+
+pipeline test_treatment_override_key_matches_hand_written() {
+  assert_eq(
+    treatment_override_key("agent.computer_use"),
+    "burin.computer_use.test_variant_override",
+  )
+  assert_eq(
+    treatment_override_key("harness.compaction.no_compact_pin"),
+    "burin.compaction.no_compact_pin.test_variant_override",
+  )
+  assert_eq(treatment_override_key("standalone"), "burin.standalone.test_variant_override")
+}
+
+pipeline test_treatment_enabled_store_override(harness: Harness) {
+  feature_flags_reset_freeze()
+  const key = "agent.__unit_probe__"
+  const override_key = treatment_override_key(key)
+  for cell in [
+    {value: nil, enabled: false},
+    {value: "on", enabled: true},
+    {value: "true", enabled: true},
+    {value: "off", enabled: false},
+    {value: "garbage", enabled: false},
+  ] {
+    harness.runtime.store_set(override_key, cell.value)
+    assert_eq(treatment_enabled(harness, key), cell.enabled)
+  }
+  harness.runtime.store_set(override_key, nil)
+  feature_flags_reset_freeze()
+}
+
+pipeline test_treatment_variant_typed(harness: Harness) {
+  feature_flags_reset_freeze()
+  const key = "agent.__unit_variant_probe__"
+  const override_key = treatment_override_key(key)
+  harness.runtime.store_set(override_key, nil)
+  assert_eq(treatment_variant(pick(harness, ["env", "runtime"]), key, "off"), "off")
+  assert_eq(treatment_variant(pick(harness, ["env", "runtime"]), key, "budget"), "budget")
+  harness.runtime.store_set(override_key, "high")
+  assert_eq(treatment_variant(pick(harness, ["env", "runtime"]), key, "off"), "high")
+  harness.runtime.store_set(override_key, nil)
+  feature_flags_reset_freeze()
+}

@@ -1,0 +1,19 @@
+[package]
+name = "burin-tui-protected-profile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+base64.workspace = true
+burin-tui-durable-file = { path = "../durable-file" }
+burin-tui-protocol = { path = "../protocol" }
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

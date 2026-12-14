@@ -1,0 +1,47 @@
+// path-metadata/get.harn
+//
+// Read a path-scoped metadata record by exact path + optional
+// namespace. Wraps Harn v0.8.31's `path_metadata_get(path, namespace?,
+// opts?)` so operators and tooling can pull per-file or per-directory
+// enrichment facts from a single CLI surface.
+//
+// Input envelope (passed in via `BURIN_PIPELINE_INPUT_JSON`):
+//
+//     {
+//       "path": "src/lib/foo.rs",            // required
+//       "namespace": "burin:enrichment",     // optional
+//       "opts": { "kind": "dir" }            // optional, forwards verbatim
+//     }
+//
+// Output (host_set_result):
+//
+//     {
+//       "ok": true,
+//       "path": "src/lib/foo.rs",
+//       "namespace": "burin:enrichment",
+//       "record": { ... } | null
+//     }
+//
+// Missing-path or builtin error returns `{ok: false, error: "..."}`.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+pipeline default(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const path = input?.path ?? ""
+  if path == "" {
+    host_set_result(
+      harness,
+      json_stringify({ok: false, error: "path-metadata get: missing `path`"}),
+    )
+    return
+  }
+  const {namespace = nil, opts = {}} = input ?? {}
+  const record = harness.project.path_metadata_get(
+    {path: path, namespace: namespace, options: opts},
+  )
+  host_set_result(
+    harness,
+    json_stringify({ok: true, path: path, namespace: namespace ?? "", record: record}),
+  )
+}

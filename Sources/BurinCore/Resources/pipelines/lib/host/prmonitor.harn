@@ -1,0 +1,387 @@
+// lib/host/prmonitor.harn
+//
+// Thin wrappers around the `prmonitor.*` host capability — the
+// pr-monitor pipeline's only bridge to Swift-side shelling for `gh`,
+// `git`, and the workflow-bundle persistence under
+// `<projectRoot>/.burin/workflows/pr-monitor/pr-N/`. The pipeline owns
+// every branch of the runner state machine; these helpers just keep
+// `host_call` boilerplate out of the orchestration logic.
+import { as_dict } from "../types/coerce"
+
+/** One normalized GitHub Actions/status-context row. */
+pub struct PRMonitorCheck {
+  name: string
+  workflowName: string
+  status: string
+  conclusion: string
+  startedAt: string
+  completedAt: string
+  detailsURL: string
+}
+
+/** One normalized GitHub pull-request review row. */
+pub struct PRMonitorReview {
+  author: string
+  state: string
+  submittedAt: string
+}
+
+/** GitHub pull-request snapshot used by the monitor state machine. */
+pub struct PRMonitorSnapshot {
+  error: string
+  pullRequestNumber: int
+  title: string
+  url: string
+  headRef: string
+  baseRef: string
+  headSHA: string
+  isMerged: bool
+  mergeable: bool?
+  checks: list<PRMonitorCheck>
+  reviews: list<PRMonitorReview>
+}
+
+/** Prepared per-PR worktree returned by the host policy boundary. */
+pub struct PRMonitorWorktree {
+  error: string
+  path: string
+  reused: bool
+}
+
+/** One sequential PR-monitor shell command result. */
+pub struct PRMonitorCommandResult {
+  command: string
+  exit_code: int
+  output: string
+}
+
+/** Delayed log-query outcome from the host connector boundary. */
+pub struct PRMonitorLogQueryResult {
+  connector_id: string
+  status: string
+  summary: string
+  matching_lines: int
+  recovery_hint: string
+  queried_at: string
+  detail: string
+}
+
+/** Result of appending a report to on-call supervision. */
+pub struct PRMonitorSupervisionAppendResult {
+  appended: bool
+  error: string
+}
+
+fn pr_monitor_check_from_value(raw: unknown) -> PRMonitorCheck? {
+  guard type_of(raw) == "dict" else {
+    return nil
+  }
+  const payload = as_dict(raw)
+  return PRMonitorCheck {
+    name: to_string(payload?.name ?? payload?.context ?? "check"),
+    workflowName: to_string(payload?.workflowName ?? ""),
+    status: to_string(payload?.status ?? "UNKNOWN"),
+    conclusion: to_string(payload?.conclusion ?? ""),
+    startedAt: to_string(payload?.startedAt ?? ""),
+    completedAt: to_string(payload?.completedAt ?? ""),
+    detailsURL: to_string(payload?.detailsURL ?? payload?.detailsUrl ?? ""),
+  }
+}
+
+fn pr_monitor_checks_from_value(raw: unknown) -> list<PRMonitorCheck> {
+  guard type_of(raw) == "list" else {
+    return []
+  }
+  let checks: list<PRMonitorCheck> = []
+  for value in raw {
+    const check = pr_monitor_check_from_value(value)
+    if check {
+      checks = checks + [check]
+    }
+  }
+  return checks
+}
+
+fn pr_monitor_review_from_value(raw: unknown) -> PRMonitorReview? {
+  guard type_of(raw) == "dict" else {
+    return nil
+  }
+  const payload = as_dict(raw)
+  const author = if type_of(payload?.author) == "dict" {
+    to_string(payload?.author?.login ?? "reviewer")
+  } else {
+    to_string(payload?.author ?? "reviewer")
+  }
+  return PRMonitorReview {
+    author: author,
+    state: to_string(payload?.state ?? "COMMENTED"),
+    submittedAt: to_string(payload?.submittedAt ?? ""),
+  }
+}
+
+fn pr_monitor_reviews_from_value(raw: unknown) -> list<PRMonitorReview> {
+  guard type_of(raw) == "list" else {
+    return []
+  }
+  let reviews: list<PRMonitorReview> = []
+  for value in raw {
+    const review = pr_monitor_review_from_value(value)
+    if review {
+      reviews = reviews + [review]
+    }
+  }
+  return reviews
+}
+
+/** Normalize a host snapshot or test fixture at the PR-monitor boundary. */
+pub fn pr_monitor_snapshot_from_value(raw: unknown) -> PRMonitorSnapshot {
+  const payload = as_dict(raw)
+  return PRMonitorSnapshot {
+    error: to_string(payload?.error ?? ""),
+    pullRequestNumber: to_int(payload?.pullRequestNumber ?? payload?.number) ?? 0,
+    title: to_string(payload?.title ?? ""),
+    url: to_string(payload?.url ?? ""),
+    headRef: to_string(payload?.headRef ?? payload?.head_ref ?? ""),
+    baseRef: to_string(payload?.baseRef ?? payload?.base_ref ?? ""),
+    headSHA: to_string(payload?.headSHA ?? payload?.head_sha ?? ""),
+    isMerged: payload?.isMerged ?? payload?.merged ?? false,
+    mergeable: if type_of(payload?.mergeable) == "bool" {
+      payload?.mergeable
+    } else {
+      nil
+    },
+    checks: pr_monitor_checks_from_value(payload?.checks),
+    reviews: pr_monitor_reviews_from_value(payload?.reviews),
+  }
+}
+
+fn pr_monitor_worktree_from_value(raw: unknown) -> PRMonitorWorktree {
+  const payload = as_dict(raw)
+  return PRMonitorWorktree {
+    error: to_string(payload?.error ?? ""),
+    path: to_string(payload?.path ?? ""),
+    reused: payload?.reused ?? false,
+  }
+}
+
+fn pr_monitor_command_result_from_value(raw: unknown) -> PRMonitorCommandResult {
+  const payload = as_dict(raw)
+  return PRMonitorCommandResult {
+    command: to_string(payload?.command ?? ""),
+    exit_code: to_int(payload?.exit_code) ?? 1,
+    output: to_string(payload?.output ?? ""),
+  }
+}
+
+fn pr_monitor_log_query_result_from_value(raw: unknown) -> PRMonitorLogQueryResult {
+  const payload = as_dict(raw)
+  return PRMonitorLogQueryResult {
+    connector_id: to_string(payload?.connector_id ?? payload?.connectorId ?? ""),
+    status: to_string(payload?.status ?? "connector_unavailable"),
+    summary: to_string(payload?.summary ?? ""),
+    matching_lines: to_int(payload?.matching_lines) ?? 0,
+    recovery_hint: to_string(payload?.recovery_hint ?? payload?.recoveryHint ?? ""),
+    queried_at: to_string(payload?.queried_at ?? ""),
+    detail: to_string(payload?.detail ?? ""),
+  }
+}
+
+fn pr_monitor_supervision_append_result_from_value(
+  raw: unknown,
+) -> PRMonitorSupervisionAppendResult {
+  const payload = as_dict(raw)
+  return PRMonitorSupervisionAppendResult {
+    appended: payload?.appended ?? false,
+    error: to_string(payload?.error ?? ""),
+  }
+}
+
+/** Fetch the PR snapshot from the GitHub CLI (`gh pr view ...`). */
+pub fn host_pr_gh_snapshot(
+  repository: string,
+  pr_number: int,
+  project_root: string,
+) -> PRMonitorSnapshot {
+  const result = try {
+    host_call(
+      "prmonitor.gh_snapshot",
+      {repository: repository, pr_number: pr_number, project_root: project_root},
+    )
+  }
+  if !is_ok(result) {
+    return pr_monitor_snapshot_from_value({error: "gh_unavailable"})
+  }
+  return pr_monitor_snapshot_from_value(unwrap(result) ?? {error: "gh_empty_response"})
+}
+
+/** Materialize or reuse the per-PR worktree on disk. */
+pub fn host_pr_prepare_worktree(
+  project_root: string,
+  pr_number: int,
+  head_ref: string,
+  head_sha: string,
+  worktree_path: string = "",
+) -> PRMonitorWorktree {
+  const result = try {
+    host_call(
+      "prmonitor.prepare_worktree",
+      {
+        project_root: project_root,
+        pr_number: pr_number,
+        head_ref: head_ref,
+        head_sha: head_sha,
+        worktree_path: worktree_path,
+      },
+    )
+  }
+  if !is_ok(result) {
+    return pr_monitor_worktree_from_value({error: "git_failed", path: ""})
+  }
+  return pr_monitor_worktree_from_value(unwrap(result) ?? {error: "git_empty_response"})
+}
+
+/**
+ * Run a list of shell commands inside `worktree_path`, sequentially, bailing
+ * on the first non-zero exit. Returns the per-command result list, matching
+ * the legacy `LocalPRMonitorWorkspaceExecutor.run(_:in:)` shape.
+ */
+pub fn host_pr_run_commands(worktree_path: string, commands: list) -> list<PRMonitorCommandResult> {
+  const result = try {
+    host_call("prmonitor.run_commands", {worktree_path: worktree_path, commands: commands})
+  }
+  if !is_ok(result) {
+    return []
+  }
+  let command_results: list<PRMonitorCommandResult> = []
+  for raw in unwrap(result) ?? [] {
+    command_results = command_results + [pr_monitor_command_result_from_value(raw)]
+  }
+  return command_results
+}
+
+/** Commit any working-tree changes and push to `head_ref` on origin. */
+pub fn host_pr_commit_and_push(
+  worktree_path: string,
+  head_ref: string,
+  message: string,
+) -> PRMonitorCommandResult {
+  const result = try {
+    host_call(
+      "prmonitor.commit_and_push",
+      {worktree_path: worktree_path, head_ref: head_ref, message: message},
+    )
+  }
+  if !is_ok(result) {
+    return pr_monitor_command_result_from_value(
+      {command: "git push", exit_code: 1, output: "host_call failed"},
+    )
+  }
+  return pr_monitor_command_result_from_value(
+    unwrap(result) ?? {command: "git push", exit_code: 1, output: ""},
+  )
+}
+
+/** Persist the bundle JSON under `.burin/workflows/pr-monitor/pr-N/bundle.json`. */
+pub fn host_pr_persist_bundle(project_root: string, pr_number: int, bundle: dict) -> string {
+  const result = try {
+    host_call(
+      "prmonitor.persist_bundle",
+      {project_root: project_root, pr_number: pr_number, bundle: bundle},
+    )
+  }
+  if !is_ok(result) {
+    return ""
+  }
+  return unwrap(result) ?? ""
+}
+
+/** Persist the report JSON under `.burin/workflows/pr-monitor/pr-N/report.json`. */
+pub fn host_pr_persist_report(project_root: string, pr_number: int, report: dict) -> string {
+  const result = try {
+    host_call(
+      "prmonitor.persist_report",
+      {project_root: project_root, pr_number: pr_number, report: report},
+    )
+  }
+  if !is_ok(result) {
+    return ""
+  }
+  return unwrap(result) ?? ""
+}
+
+/**
+ * Drive the log-query connector for a delayed-log-check phase. Returns the
+ * canonical `PRMonitorLogQueryResult` envelope, or a `connector_unavailable`
+ * fallback when no provider is wired.
+ */
+pub fn host_pr_log_query(followup: dict, bundle: dict, snapshot: dict) -> PRMonitorLogQueryResult {
+  const result = try {
+    host_call("prmonitor.log_query", {followup: followup, bundle: bundle, snapshot: snapshot})
+  }
+  if !is_ok(result) {
+    return PRMonitorLogQueryResult {
+      connector_id: followup?.connectorId ?? "",
+      status: "connector_unavailable",
+      summary: "Log-query host capability unavailable.",
+      matching_lines: 0,
+      recovery_hint: "Run `/connectors setup <id>` once the log connector ships.",
+      queried_at: host_pr_now_iso(),
+      detail: "",
+    }
+  }
+  return pr_monitor_log_query_result_from_value(unwrap(result))
+}
+
+/** Append oncall_captain supervision events for the report. */
+pub fn host_pr_append_supervision(
+  project_root: string,
+  report: dict,
+) -> PRMonitorSupervisionAppendResult {
+  const result = try {
+    host_call("prmonitor.append_supervision", {project_root: project_root, report: report})
+  }
+  if !is_ok(result) {
+    return pr_monitor_supervision_append_result_from_value({appended: false})
+  }
+  return pr_monitor_supervision_append_result_from_value(unwrap(result) ?? {appended: false})
+}
+
+/** Resolve the GitHub `owner/repo` from the project's origin remote. */
+pub fn host_pr_resolve_repository(project_root: string) -> string {
+  const result = try {
+    host_call("prmonitor.resolve_repository", {project_root: project_root})
+  }
+  if !is_ok(result) {
+    return ""
+  }
+  return unwrap(result) ?? ""
+}
+
+/**
+ * Return an ISO-8601 timestamp with fractional seconds in UTC. The pipeline
+ * uses this for every receipt/event/awakening timestamp so the JSON envelope
+ * matches what the Swift runner emitted.
+ */
+pub fn host_pr_now_iso() -> string {
+  const result = try {
+    host_call("prmonitor.now_iso", {})
+  }
+  if !is_ok(result) {
+    return ""
+  }
+  return unwrap(result) ?? ""
+}
+
+/**
+ * Schedule a delayed timestamp `delay_seconds` after the current clock.
+ * Returns an ISO-8601 string in the same format `host_pr_now_iso` produces.
+ */
+pub fn host_pr_schedule_iso(delay_seconds: int) -> string {
+  const result = try {
+    host_call("prmonitor.schedule_iso", {delay_seconds: delay_seconds})
+  }
+  if !is_ok(result) {
+    return ""
+  }
+  return unwrap(result) ?? ""
+}

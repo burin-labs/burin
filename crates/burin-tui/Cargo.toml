@@ -1,0 +1,231 @@
+# Burin Rust/ratatui TUI workspace. This is
+# the default `burin` CLI since the #1381 flip. The SDK crate
+# `burin-feature-flags-rs` is a member so the `util` crate can read the shared
+# `~/.burin/flags.json` cache and CI builds + tests it. Member crates split so
+# incremental rebuilds touch one crate. Every member must stay inside this
+# directory — see the note on the `burin-feature-flags-rs` member below.
+[workspace]
+resolver = "2"
+members = [
+    "app",
+    "render",
+    "state",
+    "widgets",
+    "protocol",
+    "input",
+    "engine",
+    "commands",
+    "host",
+    "headless",
+    "util",
+    "build-stamp",
+    "host-core",
+    "monitor",
+    "host-core-ffi",
+    "host-core-bindgen",
+    "permissions",
+    "session-core",
+    "external-actions",
+    "protected-profile",
+    "durable-file",
+    "frontmatter",
+    "testkit",
+    "xtask",
+    # SDK crate for the `~/.burin/flags.json` feature-flag cache, consumed by
+    # `util`. It lives under this directory rather than beside it because
+    # Dependabot only uploads files under the `directory` it is scoped to, and a
+    # member outside that subtree leaves Cargo unable to construct the workspace
+    # at all (reported as a bare "No Cargo.toml!"). See #5873.
+    "burin-feature-flags-rs",
+]
+# `engine`, `app`, and `headless` link harn (git dep) — heavy to build and need
+# cross-repo auth — so they are excluded from the default set the fast-lane CI
+# builds (`headless` pulls harn via `engine` for the agent-running subcommands).
+# Build/test them explicitly with `-p burin-tui-{engine,app,headless}`. A cached
+# + authed harn-linked CI job is a tracked follow-up (#1364). `commands` and
+# `host` are LIGHT (no harn dep), so they stay in the fast-lane default set.
+# `util` and `permissions` are shared LEAF crates — no harn deps. `testkit`
+# (PTY test harness) and `xtask` (dev toolbox) are LIGHT — no harn dep — so they
+# stay in the fast-lane default set and are built + clippied + tested by CI.
+default-members = [
+    "render",
+    "state",
+    "widgets",
+    "protocol",
+    "input",
+    "commands",
+    "host",
+    "util",
+    "build-stamp",
+    "host-core",
+    "permissions",
+    "session-core",
+    "external-actions",
+    "protected-profile",
+    "durable-file",
+    "frontmatter",
+    "testkit",
+    "xtask",
+    "burin-feature-flags-rs",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+# Workspace crates are application code, not libraries, so none is published
+# to crates.io. Members inherit this with `publish.workspace = true`.
+publish = false
+repository = "https://github.com/burin-labs/burin"
+
+[workspace.dependencies]
+harn-provider-catalog = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+uniffi = { version = "=0.32.2", default-features = false }
+ratatui = "0.30.2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "io-util"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+agent-client-protocol-schema = "1.10.2"
+hex = "0.4"
+sha2 = "0.11"
+tracing = "0.1"
+anyhow = "1"
+clap = { version = "4", features = ["derive", "string"] }
+dotenvy = "0.15"
+jsonc-parser = { version = "0.34", features = ["serde"] }
+nucleo-matcher = "0.3"
+# Native OS toast/sound for opt-in turn-end / needs-input notifications. Only
+# the interactive `app` crate references it; the send is spawned off the render
+# loop and swallows errors so a missing notification daemon never breaks a frame.
+notify-rust = "4"
+# Cross-platform filesystem watcher (FSEvents / inotify / ReadDirectoryChangesW).
+# Used by the interactive `app` crate to bump the session-stable bootstrap
+# invalidation token (`project_config_seq`, bc#5379) when a project instruction
+# file changes; the same crate already backs harn-hostlib's `fs_watch` builtins.
+notify = "9"
+# `app`, `host`, and `util` all need the same blocking + rustls client, so the
+# version and feature set live here to keep the three in lockstep. `rustls`
+# (not default-features) keeps the build off the platform OpenSSL. It is the
+# 0.13 successor to 0.12's `rustls-tls`, and now pairs the aws-lc-rs provider
+# with rustls-platform-verifier, so trust anchors come from the OS store
+# instead of the roots webpki-roots used to bundle into the binary.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
+aes-gcm = "0.11"
+base64 = "0.23"
+getrandom = "0.4"
+zeroize = { version = "1", features = ["derive"] }
+
+# xcb 1.7.0 requires quick-xml ^0.30; its compatibility backport keeps
+# quick-xml >=0.41.0 for RUSTSEC-2026-0194/0195 until a fixed release is available.
+[patch.crates-io]
+xcb = { git = "https://github.com/rust-x-bindings/rust-xcb", rev = "ae3b2cd080e78173223038ccbebdc644eaf4a9ad" }
+# vt100 0.16 only uses the UnicodeWidthChar API available in 0.2.0, while its
+# upstream lower bound conflicts with ratatui's unicode-width pin.
+vt100 = { git = "https://github.com/burin-labs/vt100-rust", rev = "3e2118132db07811ab961cdf9ebb4c61ac2a0580" }
+
+# Dev builds keep first-party crates unoptimized for fast incremental rebuilds.
+#
+# This is the one debug-info policy for every dev and test build: lanes, CI,
+# repin, prewarm and cross-surface acceptance. Do not override it with
+# CARGO_PROFILE_* in a workflow or script. Each distinct override is a distinct
+# profile, so every dependency is compiled again in a target or cache that two
+# recipes share. On 2026-11-15, lanes (`debug = 1`), CI (dev 0, test
+# line-tables-only) and repin (0/0) built three copies.
+#
+# Workspace crates keep line tables, so panic backtraces and the fatal-signal
+# report's `addr2line -f -i` keep files, lines and inlined function names.
+# Dependencies carry none. Under `debug = 1` a burin-tui-app test binary was
+# about 1.1 GiB, 79% of it DWARF.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Optimize only the third-party rendering pipeline so the interactive TUI stays
+# responsive in debug builds. This is deliberately an allowlist, not a blanket
+# `package."*"`: that also optimized the git-pinned harn crates (harn-vm,
+# harn-serve, harn-hostlib, ...), which dominate cold-build wall time and peak
+# RSS on the eval/CI path. With the allowlist, harn now builds at opt-level 0,
+# and the headless eval surface — which links harn but not the TUI render
+# crates — skips this optimization entirely. See #1571.
+# fancy-regex is syntect's `default-fancy` regex engine; it must be optimized
+# alongside syntect for highlighting to stay fast.
+[profile.dev.package.ratatui]
+opt-level = 2
+[profile.dev.package.syntect]
+opt-level = 2
+[profile.dev.package.fancy-regex]
+opt-level = 2
+[profile.dev.package.pulldown-cmark]
+opt-level = 2
+[profile.dev.package.similar]
+opt-level = 2
+
+# The reviewer and every headless turn build Harn's code index over the whole
+# repository before the first model call. Unoptimized, that is minutes of
+# hashing per review (bc#10946: about 2.4 CPU-minutes in the first 3.5 minutes
+# of a burin-code review); optimized, it is seconds.
+[profile.dev.package.harn-hostlib]
+opt-level = 2
+
+# A debug TUI compiles the agent pipeline in-process before its first model
+# call. Unoptimized, a cold compile took 54 s on an idle Linux CI runner and timed out
+# the terminal smoke on busy runners; with the Harn compiler crates optimized
+# it takes 25 s. harn-vm itself stays at opt-level 0 (see #1571 above).
+[profile.dev.package.harn-lexer]
+opt-level = 2
+[profile.dev.package.harn-parser]
+opt-level = 2
+[profile.dev.package.harn-ir]
+opt-level = 2
+[profile.dev.package.harn-modules]
+opt-level = 2
+[profile.dev.package.harn-kernel]
+opt-level = 2
+[profile.dev.package.harn-vm-core]
+opt-level = 2
+
+# Shipped `burin` size (issue #4067). Packaging used to ship an unstripped
+# release binary; strip here so every release path (CI, package-tui-tarball,
+# local `cargo build --release`) matches without a manual post-link strip.
+# `split-debuginfo = "packed"` keeps crash symbols beside the binary (.dSYM /
+# .dwp) instead of inside the download artifact. Thin LTO matches Harn's
+# everyday release profile and what release.yml previously forced via env.
+#
+# Rejected after trade-off audit (keep measuring if revisit):
+# - `opt-level = "z"` / `"s"`: more size, risks TUI/Harn steady-state latency.
+# - `lto = true` + `codegen-units = 1` here: it doubles every CI link, so it
+#   lives in `profile.dist` below.
+# - `panic = "abort"`: drops unwind tables but fights in-process Harn recovery
+#   paths that expect unwinding.
+[profile.release]
+lto = "thin"
+codegen-units = 16
+strip = "symbols"
+split-debuginfo = "packed"
+
+# The shipped `burin` (release.yml). Fat LTO with one codegen unit cut the
+# stripped, gzipped binary from 60.3 to 49.8 MiB (#4066) at roughly twice the
+# link time, so only the distribution build pays for it; dev and CI builds
+# keep `release`.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
+# Eval-only (scripts/lib/headless-build-command.harn): release codegen without the
+# thin-LTO link, which was 297 of 314 s of a one-line-change rebuild.
+[profile.eval]
+inherits = "release"
+lto = "off"
+incremental = true
+
+# The Swift app's bundle step (scripts/host-core/bundle.sh) owns this library's
+# symbols: it extracts a UUID-matched dSYM and then runs Apple's post-link
+# strip. rustc's own stripping misaligned LINKEDIT on macOS 27 before Rust 1.98
+# (rust-lang/rust#157750, #10831). 1.99.1 output is aligned, but handing the
+# strip back to rustc would change the shipped dSYM path, so it stays with the
+# bundle step until a signed IDE release proves that change.
+[profile.release.package.burin-host-core-ffi]
+strip = "none"

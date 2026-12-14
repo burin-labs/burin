@@ -1,0 +1,1481 @@
+// Shared verifier-command parsing and hardening for eval grading and in-loop
+// runtime verification.
+//
+// A "verify command" is the shell line an eval case runs to decide pass/fail
+// (e.g. `env PYTHONPATH=src python3 -m pytest tests/ -x -q` or
+// `! grep -rq token src && go test ./...`). Both the preflight tooling-probe
+// (`scripts/lib/preflight-eval-env.harn`) and the environment diagnostics
+// (`scripts/lib/diagnose-env.harn`) need to extract the REAL leading executable
+// and any leading env assignments from such a line. This module is the single
+// source of truth for that parsing/hardening so eval grading, preflight, and
+// host-run verification cannot silently diverge.
+const DECLARED_VERIFY_COMMAND_INPUT_KEYS = [
+  "verify_command",
+  "verifyCommand",
+  "verification_command",
+  "verificationCommand",
+  "verifier_command",
+  "verifierCommand",
+]
+
+const RUNTIME_VERIFY_COMMAND_INPUT_KEYS = DECLARED_VERIFY_COMMAND_INPUT_KEYS + ["verify"]
+
+const ORACLE_GUARD_VERIFY_COMMAND_INPUT_KEYS = RUNTIME_VERIFY_COMMAND_INPUT_KEYS
+  + ["expected_command", "expectedCommand"]
+
+/** Field names that are safe to treat as an explicitly declared verifier. */
+pub fn declared_verify_command_input_keys() -> list {
+  return DECLARED_VERIFY_COMMAND_INPUT_KEYS
+}
+
+/** Field names compared only for oracle-contamination guards. */
+pub fn oracle_guard_verify_command_input_keys() -> list {
+  return ORACLE_GUARD_VERIFY_COMMAND_INPUT_KEYS
+}
+
+pub fn first_verify_command_input_value(input: dict = {}, keys: list = []) -> string {
+  if type_of(input) != "dict" {
+    return ""
+  }
+  for key in keys ?? [] {
+    const value = input[key]
+    if type_of(value) == "string" && value.trim() {
+      return value.trim()
+    }
+  }
+  return ""
+}
+
+pub fn declared_verify_command_input_value(input: dict = {}) -> string {
+  return first_verify_command_input_value(input, DECLARED_VERIFY_COMMAND_INPUT_KEYS)
+}
+
+pub fn runtime_verify_command_input_value(input: dict = {}) -> string {
+  return first_verify_command_input_value(input, RUNTIME_VERIFY_COMMAND_INPUT_KEYS)
+}
+
+/**
+ * The checks the host declared this run must pass (`agent --required-check`).
+ *
+ * Unlike the verify keys above, these are not an oracle: the run is told about
+ * them, and the completion gate runs each one at every stop. The key is
+ * deliberately absent from the oracle-guard list. Blank and repeated entries
+ * collapse, so an empty list means the run declared none.
+ */
+pub fn declared_required_checks(input: dict = {}) -> list<string> {
+  if type_of(input) != "dict" || type_of(input?.required_checks) != "list" {
+    return []
+  }
+  let checks: list<string> = []
+  for raw in input.required_checks {
+    const command = type_of(raw) == "string" ? raw.trim() : ""
+    if command && !checks.contains(command) {
+      checks = checks + [command]
+    }
+  }
+  return checks
+}
+
+/** Tokenize a shell command, honoring single/double quotes and backslash escapes. */
+fn opens_command_substitution(source: string, index: int, ch: string) -> bool {
+  return ch == "$" && index + 1 < len(source) && source[index + 1:index + 2] == "("
+}
+
+fn closes_command_substitution(ch: string, depth: int) -> bool {
+  return ch == ")" && depth > 0
+}
+
+fn adjacent_shell_operator(source: string, index: int, ch: string) -> string {
+  if ch == ";" || ch == "(" || ch == ")" {
+    return ch
+  }
+  if (ch == "&" || ch == "|") && index + 1 < len(source)
+    && source[index + 1:index + 2] == ch {
+    return ch + ch
+  }
+  return ""
+}
+
+/** Tokenize verifier shell syntax without executing substitutions. */
+pub fn shell_words(command: string) -> list<string> {
+  const source = command ?? ""
+  let words = []
+  let current = ""
+  let quote = ""
+  let command_substitution_depth = 0
+  let i = 0
+  while i < len(source) {
+    const ch = source[i:i + 1]
+    if quote == "" && regex_match("^\\s$", ch) != nil {
+      if current != "" {
+        words = words + [current]
+        current = ""
+      }
+      i = i + 1
+      continue
+    }
+    if ch == "'" && quote != "\"" {
+      if quote == "'" {
+        quote = ""
+      } else {
+        quote = "'"
+      }
+      i = i + 1
+      continue
+    }
+    if ch == "\"" && quote != "'" {
+      if quote == "\"" {
+        quote = ""
+      } else {
+        quote = "\""
+      }
+      i = i + 1
+      continue
+    }
+    if ch == "\\" && quote != "'" && i + 1 < len(source) {
+      current = current + source[i + 1:i + 2]
+      i = i + 2
+      continue
+    }
+    if quote == "" && opens_command_substitution(source, i, ch) {
+      current = current + "$("
+      command_substitution_depth = command_substitution_depth + 1
+      i = i + 2
+      continue
+    }
+    if quote == "" && closes_command_substitution(ch, command_substitution_depth) {
+      current = current + ch
+      command_substitution_depth = command_substitution_depth - 1
+      i = i + 1
+      continue
+    }
+    if quote == "" && command_substitution_depth == 0 {
+      const operator = adjacent_shell_operator(source, i, ch)
+      if operator != "" {
+        if current != "" {
+          words = words + [current]
+          current = ""
+        }
+        words = words + [operator]
+        i = i + len(operator)
+        continue
+      }
+    }
+    current = current + ch
+    i = i + 1
+  }
+  if current != "" {
+    words = words + [current]
+  }
+  return words
+}
+
+fn unique_strings(values: list<string>) -> list<string> {
+  let seen = {}
+  let out = []
+  for value in values {
+    const key = trim(to_string(value ?? ""))
+    if key == "" || (seen[key] ?? false) {
+      continue
+    }
+    seen[key] = true
+    out = out + [key]
+  }
+  return out
+}
+
+fn terminal_infra_skip_guard_segment(command: string) -> string {
+  const source = command ?? ""
+  const marker = source.lower().index_of("infra-skip")
+  if marker == nil {
+    return ""
+  }
+  const before_marker = source[0:marker]
+  const parts = split(before_marker, ";")
+  if len(parts) == 0 {
+    return before_marker
+  }
+  return to_string(parts[len(parts) - 1] ?? "")
+}
+
+/**
+ * Return `command -v <tool>` checks from the terminal `... || { echo
+ * infra-skip; exit N; }` guard in a verify command.
+ *
+ * This is intentionally separate from `parse_verify_command`: the primary
+ * parser should keep skipping setup/provisioning clauses until it reaches the
+ * actual verifier runner, while the infra-skip guard parser names the tools
+ * whose absence must route the case to an env-skip before the agent runs.
+ */
+pub fn infra_skip_guard_verify_tools(command: string) -> list<string> {
+  const segment = terminal_infra_skip_guard_segment(command)
+  if trim(segment) == "" || !segment.contains("||") {
+    return []
+  }
+  const tokens = shell_words(segment)
+  let tools = []
+  let index = 0
+  while index + 2 < len(tokens) {
+    if tokens[index] == "command" && tokens[index + 1] == "-v" {
+      const tool_name = trim(to_string(tokens[index + 2] ?? ""))
+      if tool_name != "" && !starts_with(tool_name, "-") && !tool_name.contains("/")
+        && !tool_name.contains(">") {
+        tools = tools + [tool_name]
+      }
+      index = index + 3
+      continue
+    }
+    index = index + 1
+  }
+  return unique_strings(tools)
+}
+
+pub fn optional_pre_infra_skip_installer(command: string, executable: string) -> bool {
+  const tool_name = trim(to_string(executable ?? "")).lower()
+  if tool_name == "" {
+    return false
+  }
+  const source = (command ?? "").lower()
+  const marker = source.index_of("infra-skip")
+  if marker == nil {
+    return false
+  }
+  const before_marker = source[0:marker]
+  if !before_marker.contains("command -v " + tool_name) {
+    return false
+  }
+  return before_marker.contains(" " + tool_name + " install")
+    || starts_with(trim(before_marker), tool_name + " install")
+}
+
+fn env_assignment_name(token: string) {
+  const eq = (token ?? "").index_of("=")
+  if eq == nil || eq <= 0 {
+    return nil
+  }
+  const name = token[0:eq]
+  if regex_match("^[A-Za-z_][A-Za-z0-9_]*$", name) == nil {
+    return nil
+  }
+  return name
+}
+
+fn opens_multitoken_command_substitution_assignment(token: string) -> bool {
+  const assignment_name = env_assignment_name(token) ?? ""
+  if assignment_name == "" {
+    return false
+  }
+  const value = token[len(assignment_name) + 1:]
+  return starts_with(value, "$(") && !value.contains(")")
+}
+
+fn parse_leading_env(tokens: list<string>) -> dict {
+  let index = 0
+  let assignments = {}
+  let wrapped = false
+  if len(tokens) > 0 && tokens[0] == "env" {
+    wrapped = true
+    index = 1
+    while index < len(tokens) {
+      const token = tokens[index] ?? ""
+      if token == "--" {
+        index = index + 1
+        break
+      }
+      const assignment_name = env_assignment_name(token) ?? ""
+      if assignment_name != "" {
+        if opens_multitoken_command_substitution_assignment(token) {
+          break
+        }
+        const value = token[len(assignment_name) + 1:]
+        assignments = assignments + {[assignment_name]: value}
+        index = index + 1
+        continue
+      }
+      break
+    }
+  } else {
+    while index < len(tokens) {
+      const token = tokens[index] ?? ""
+      const assignment_name = env_assignment_name(token) ?? ""
+      if assignment_name != "" {
+        if opens_multitoken_command_substitution_assignment(token) {
+          break
+        }
+        const value = token[len(assignment_name) + 1:]
+        assignments = assignments + {[assignment_name]: value}
+        index = index + 1
+        continue
+      }
+      break
+    }
+  }
+  return {index: index, assignments: assignments, wrappedWithEnv: wrapped}
+}
+
+/**
+ * Shell control tokens that may LEAD a command but are not probe-able
+ * executables: the `!` negation operator, subshell/group openers, and the
+ * `time` keyword. Without skipping these, a verify like `! grep ... && go test`
+ * makes the preflight probe a tool literally named `!` and abort the case as
+ * "REQUIRED VERIFY TOOLING MISSING: !".
+ */
+fn is_shell_control_lead(token: string) -> bool {
+  return token == "!" || token == "(" || token == "{" || token == "time" || token == "if"
+    || token == "then"
+    || token == "elif"
+    || token == "else"
+    || token == "fi"
+}
+
+fn is_shell_separator(token: string) -> bool {
+  return token == "&&" || token == "||" || token == ";"
+}
+
+fn is_shell_closer(token: string) -> bool {
+  return token == ")" || token == "}" || token == "]" || token == "]]"
+}
+
+fn is_shell_guard_command(token: string) -> bool {
+  return token == "test" || token == "[" || token == "[["
+}
+
+fn is_shell_setup_command(token: string) -> bool {
+  return token == "cd" || token == "true" || token == "false" || token == "echo"
+    || token == "printf"
+    || token == "command"
+    || token == "exit"
+    || token == "export"
+    || token == "rm"
+    || token == "trap"
+}
+
+fn is_shell_loop_lead(token: string) -> bool {
+  return token == "for" || token == "select" || token == "while" || token == "until"
+}
+
+fn skip_shell_loop(tokens: list<string>, index: int) -> int {
+  let depth = 1
+  let cursor = index + 1
+  while cursor < len(tokens) {
+    const token = tokens[cursor] ?? ""
+    if is_shell_loop_lead(token) {
+      depth = depth + 1
+    } else if token == "done" {
+      depth = depth - 1
+      if depth == 0 {
+        return cursor + 1
+      }
+    }
+    cursor = cursor + 1
+  }
+  return cursor
+}
+
+/**
+ * A cleanup hook a verify installs for itself (`trap 'rm -f "$probe"' EXIT`)
+ * is setup, never the verifier. Left unskipped it becomes the parsed
+ * executable and the toolchain probe hunts for a binary named `trap`.
+ */
+fn skip_to_next_clause(tokens: list<string>, index: int) -> int {
+  let cursor = index
+  while cursor < len(tokens) && !is_shell_separator(tokens[cursor] ?? "") {
+    cursor = cursor + 1
+  }
+  return cursor
+}
+
+fn skip_bracket_clause(tokens: list<string>, index: int) -> int {
+  const close = if (tokens[index] ?? "") == "[[" {
+    "]]"
+  } else {
+    "]"
+  }
+  let cursor = index + 1
+  while cursor < len(tokens) {
+    if tokens[cursor] == close {
+      return cursor + 1
+    }
+    cursor = cursor + 1
+  }
+  return skip_to_next_clause(tokens, index)
+}
+
+fn command_substitution_probe(tokens: list<string>, index: int) -> dict {
+  const token = tokens[index] ?? ""
+  const captures = regex_captures("^([A-Za-z_][A-Za-z0-9_]*)=\\$\\(([^\\s\\)]+)", token ?? "") ?? []
+  if len(captures) == 0 {
+    return {executable: "", envAssignments: {}}
+  }
+  const groups = captures[0]?.groups ?? []
+  // Distinguish a captured RUNNER (`out=$(sbt …)`, `L=$(zig build test …)`) — whose
+  // first inner word IS the verify tool we must probe — from a value-embedded
+  // substitution (`PATH=$(pwd)/bin:$PATH`) that is just part of an env-assignment
+  // VALUE and whose inner word (`pwd`) is NOT the verify tool. The discriminator
+  // is whether `$(` closes WITHIN this single token: a value-embedded substitution
+  // closes here (the `)` plus trailing text like `/bin:$PATH` are part of the same
+  // shell word), while a captured runner's command spans into the following tokens
+  // (no `)` in this token — e.g. `L=$(zig`), so its closing paren and the rest of
+  // the pipeline live in later tokens. Keying on the token's own `)` is robust to
+  // the inner command taking positional ARGS (`zig build test`) — unlike a
+  // next-token-is-a-flag heuristic, which wrongly DECLINED `$(zig build …)` and let
+  // `L=$(zig` fall through to env-assignment parsing, exposing the inner positional
+  // `build` as the (bogus) verify tool and aborting the case as tooling-missing.
+  const eq = token.index_of("=")
+  const after_assign = if eq != nil && eq >= 0 {
+    token[eq + 1:]
+  } else {
+    token
+  }
+  if after_assign.contains(")") {
+    return {executable: "", envAssignments: {}}
+  }
+  let inner_index = index
+  let inner = trim(to_string(groups[1] ?? ""))
+  let assignments = {}
+  if inner == "env" {
+    inner = ""
+    inner_index = inner_index + 1
+    while inner_index < len(tokens) {
+      const candidate = trim(to_string(tokens[inner_index] ?? ""))
+      if candidate == "--" {
+        inner_index = inner_index + 1
+        if inner_index < len(tokens) {
+          inner = trim(to_string(tokens[inner_index] ?? ""))
+        }
+        break
+      }
+      const assignment_name = env_assignment_name(candidate) ?? ""
+      if assignment_name == "" {
+        inner = candidate
+        break
+      }
+      assignments = assignments + {[assignment_name]: candidate[len(assignment_name) + 1:]}
+      inner_index = inner_index + 1
+    }
+  }
+  while env_assignment_name(inner) != nil {
+    const assignment_name = env_assignment_name(inner) ?? ""
+    assignments = assignments + {[assignment_name]: inner[len(assignment_name) + 1:]}
+    inner_index = inner_index + 1
+    if inner_index >= len(tokens) {
+      return {executable: "", envAssignments: assignments}
+    }
+    inner = trim(to_string(tokens[inner_index] ?? ""))
+    if inner == "--" {
+      continue
+    }
+  }
+  return {executable: trim(replace(inner, ")", "")), envAssignments: assignments}
+}
+
+fn parsed_empty(tokens: list<string>, assignments: dict, wrapped: bool) -> dict {
+  return {
+    executable: "",
+    args: [],
+    commandTokens: [],
+    tokens: tokens,
+    envAssignments: assignments,
+    wrappedWithEnv: wrapped,
+  }
+}
+
+fn parsed_command(
+  tokens: list<string>,
+  index: int,
+  executable: string,
+  assignments: dict,
+  wrapped: bool,
+) -> dict {
+  return {
+    executable: executable,
+    args: tokens[index + 1:],
+    commandTokens: [executable] + tokens[index + 1:],
+    tokens: tokens,
+    envAssignments: assignments,
+    wrappedWithEnv: wrapped,
+  }
+}
+
+/**
+ * Parse a verifier command into its executable, args, and leading env
+ * assignments, skipping shell env assignments and leading control operators.
+ */
+@complexity(allow)
+pub fn parse_verify_command(command: string) -> dict {
+  return parse_verify_command_with_options(command, {})
+}
+
+@complexity(allow)
+pub fn parse_verify_command_with_options(command: string, options: dict = {}) -> dict {
+  const tokens = shell_words(command)
+  const env_prefix = parse_leading_env(tokens)
+  let index = env_prefix.index
+  let assignments = env_prefix.assignments
+  const skip_guards = options?.skipGuards ?? true
+  const skip_setup = options?.skipSetup ?? true
+  while index < len(tokens) {
+    while index < len(tokens)
+      && (is_shell_separator(tokens[index] ?? "")
+        || is_shell_closer(tokens[index] ?? "")) {
+      index = index + 1
+    }
+    while index < len(tokens) && is_shell_control_lead(tokens[index] ?? "") {
+      index = index + 1
+    }
+    while index < len(tokens) {
+      const substitution = if skip_guards {
+        command_substitution_probe(tokens, index)
+      } else {
+        {executable: "", envAssignments: {}}
+      }
+      if substitution.executable != "" {
+        return parsed_command(
+          tokens,
+          index,
+          substitution.executable,
+          assignments + (substitution?.envAssignments ?? {}),
+          env_prefix.wrappedWithEnv,
+        )
+      }
+      const token = tokens[index] ?? ""
+      const assignment_name = env_assignment_name(token) ?? ""
+      if assignment_name == "" {
+        break
+      }
+      const value = token[len(assignment_name) + 1:]
+      assignments = assignments + {[assignment_name]: value}
+      index = index + 1
+    }
+    if index >= len(tokens) {
+      break
+    }
+    // A clause made only of variable assignments (`probe=out.zig && zig test ...`)
+    // leaves the cursor on the separator that follows it. Re-enter the loop so
+    // the skips at the top consume it: falling through here would name `&&` as
+    // the command to run, and a probe for a binary called `&&` never finds one,
+    // which silently routes the case to an infra-skip instead of verifying it.
+    if is_shell_separator(tokens[index] ?? "")
+      || is_shell_closer(tokens[index] ?? "")
+      || is_shell_control_lead(tokens[index] ?? "") {
+      continue
+    }
+    const token = tokens[index] ?? ""
+    if skip_guards && (token == "[" || token == "[[") {
+      index = skip_bracket_clause(tokens, index)
+      continue
+    }
+    if skip_guards && is_shell_guard_command(token) {
+      index = skip_to_next_clause(tokens, index)
+      continue
+    }
+    if skip_setup && is_shell_setup_command(token) {
+      index = skip_to_next_clause(tokens, index)
+      continue
+    }
+    if skip_guards && is_shell_loop_lead(token) {
+      index = skip_shell_loop(tokens, index)
+      continue
+    }
+    return parsed_command(tokens, index, token, assignments, env_prefix.wrappedWithEnv)
+  }
+  return parsed_empty(tokens, assignments, env_prefix.wrappedWithEnv)
+}
+
+pub fn verify_executable(command: string) -> string {
+  return parse_verify_command(command).executable
+}
+
+pub type VerifyCommandClauses = {safe: bool, clauses: list<string>}
+
+/**
+ * Split a verify command into its top-level `&&` clauses, quote-aware.
+ *
+ * Returns `{safe: bool, clauses: list<string>}`. `safe: false` means the
+ * command contains shell constructs this scanner cannot PROVE are reorderable
+ * into per-clause guards (`||`, pipes, `;`, subshells/groups, command
+ * substitution, heredocs, comments, backgrounding, newlines, unbalanced
+ * quotes), so callers must use the command verbatim — conservative correctness
+ * over coverage. Quoted operators (e.g. a `|` inside a grep pattern) are
+ * literal text and stay safe. `2>&1` / `>&2` fd-dup redirects are clause-local
+ * and stay safe.
+ */
+pub fn verify_command_and_clauses(command: string) -> VerifyCommandClauses {
+  return verify_command_scan_and_clauses(command, false)
+}
+
+/** Split a successful AND chain while retaining parenthesized clauses whole. */
+pub fn verify_command_grouped_and_clauses(command: string) -> VerifyCommandClauses {
+  const parsed = verify_command_scan_and_clauses(command, true)
+  if !parsed.safe {
+    return parsed
+  }
+  for clause in parsed.clauses {
+    // A subshell cannot exit or install traps in its caller. Its own complete
+    // status still applies to the following outer clause.
+    if clause.trim().starts_with("(") {
+      continue
+    }
+    const executable = to_string(
+      parse_verify_command_with_options(clause, {skipGuards: false, skipSetup: false})?.executable
+        ?? "",
+    )
+    if [
+      "exit",
+      "exec",
+      "return",
+      "break",
+      "continue",
+      "trap",
+      "eval",
+      "source",
+      ".",
+      "command",
+      "builtin",
+    ]
+      .contains(executable)
+      || executable.contains("$") {
+      return {safe: false, clauses: []}
+    }
+  }
+  return parsed
+}
+
+@complexity(allow)
+fn verify_command_scan_and_clauses(command: string, allow_groups: bool) -> VerifyCommandClauses {
+  const source = command ?? ""
+  const unsafe_split: VerifyCommandClauses = {safe: false, clauses: []}
+  let clauses: list<string> = []
+  let current = ""
+  let quote = ""
+  let depth = 0
+  let i = 0
+  while i < len(source) {
+    const ch = source[i:i + 1]
+    if ch == "\n" || ch == "\r" {
+      return unsafe_split
+    }
+    if quote == "'" {
+      if ch == "'" {
+        quote = ""
+      }
+      current = current + ch
+      i = i + 1
+      continue
+    }
+    if quote == "\"" {
+      // Backticks and $(...) still substitute inside double quotes.
+      if ch == "`" {
+        return unsafe_split
+      }
+      if ch == "$" && i + 1 < len(source) && source[i + 1:i + 2] == "(" {
+        return unsafe_split
+      }
+      if ch == "\\" && i + 1 < len(source) {
+        current = current + source[i:i + 2]
+        i = i + 2
+        continue
+      }
+      if ch == "\"" {
+        quote = ""
+      }
+      current = current + ch
+      i = i + 1
+      continue
+    }
+    if ch == "\\" && i + 1 < len(source) {
+      current = current + source[i:i + 2]
+      i = i + 2
+      continue
+    }
+    if ch == "'" || ch == "\"" {
+      quote = ch
+      current = current + ch
+      i = i + 1
+      continue
+    }
+    if ch == "&" {
+      if i + 1 < len(source) && source[i + 1:i + 2] == "&" {
+        if depth > 0 {
+          current = current + "&&"
+          i = i + 2
+          continue
+        }
+        const clause = trim(current)
+        if clause == "" {
+          return unsafe_split
+        }
+        clauses = clauses + [clause]
+        current = ""
+        i = i + 2
+        continue
+      }
+      // `2>&1` / `>&2` fd-dup redirects bind within the clause and are safe;
+      // any other bare `&` (backgrounding, bash `&>`) is not provably safe.
+      if i > 0 && source[i - 1:i] == ">" {
+        current = current + ch
+        i = i + 1
+        continue
+      }
+      return unsafe_split
+    }
+    if ch == "(" || ch == ")" {
+      if !allow_groups {
+        return unsafe_split
+      }
+      depth = depth + (ch == "(" ? 1 : -1)
+      if depth < 0 {
+        return unsafe_split
+      }
+      current = current + ch
+      i = i + 1
+      continue
+    }
+    if ch == "|" || ch == ";" || ch == "{" || ch == "}" || ch == "`"
+      || ch
+        == "#" {
+      return unsafe_split
+    }
+    if ch == "$" && i + 1 < len(source) && source[i + 1:i + 2] == "(" {
+      return unsafe_split
+    }
+    if ch == "<" && i + 1 < len(source) && source[i + 1:i + 2] == "<" {
+      return unsafe_split
+    }
+    current = current + ch
+    i = i + 1
+  }
+  if quote != "" || depth != 0 {
+    return unsafe_split
+  }
+  const final_clause = trim(current)
+  if final_clause == "" {
+    return unsafe_split
+  }
+  return {safe: true, clauses: clauses + [final_clause]}
+}
+
+/** Count only safely parsed top-level verifier clauses. */
+pub fn verify_command_clause_count(command: string) -> int? {
+  const parsed = verify_command_and_clauses(command)
+  return parsed.safe ? len(parsed.clauses) : nil
+}
+
+/** Quote arbitrary text as a single-quoted POSIX shell word. */
+fn shell_single_quoted(text: string) -> string {
+  const source = text ?? ""
+  let out = "'"
+  let i = 0
+  while i < len(source) {
+    const ch = source[i:i + 1]
+    if ch == "'" {
+      out = out + "'\\''"
+    } else {
+      out = out + ch
+    }
+    i = i + 1
+  }
+  return out + "'"
+}
+
+fn existence_guard_path(clause: string, head: string, tail: string) -> string {
+  for arm in ["\"([^\"]+)\"", "'([^']+)'", "([^\\s\\]]+)"] {
+    const pattern = "^" + head + arm + tail + "$"
+    for capture in regex_captures(pattern, clause) ?? [] {
+      const groups = capture?.groups ?? []
+      const path = to_string(groups[0] ?? "").trim()
+      if path != "" {
+        return path
+      }
+    }
+  }
+  return ""
+}
+
+/**
+ * Name the deliverable a failed existence-guard clause was checking, so a
+ * `test -f X` failure reads "file not found: X" instead of nothing. Negated
+ * guards (`[ ! -f X ]`, `test ! -f X` — the flag-removal shape) invert to
+ * "file still exists: X". Returns "" for any clause that is not a plain
+ * existence guard.
+ */
+fn existence_guard_hint(clause: string) -> string {
+  const trimmed = to_string(clause ?? "").trim()
+  for probe in [
+    {head: r"test\s+!\s+-[ef]\s+", tail: r"\s*", message: "file still exists: "},
+    {head: r"\[\s+!\s+-[ef]\s+", tail: r"\s+\]", message: "file still exists: "},
+    {head: r"test\s+-[ef]\s+", tail: r"\s*", message: "file not found: "},
+    {head: r"\[\s+-[ef]\s+", tail: r"\s+\]", message: "file not found: "},
+  ] {
+    const path = existence_guard_path(trimmed, probe.head, probe.tail)
+    if path != "" {
+      return probe.message + path
+    }
+  }
+  return ""
+}
+
+fn verify_failure_messages(clause: string, index: int, total: int) -> string {
+  let messages = [
+    "VERIFY CLAUSE FAILED [" + to_string(index + 1) + "/" + to_string(total) + "]: " + clause,
+  ]
+  const hint = existence_guard_hint(clause)
+  if hint != "" {
+    messages = messages + [hint]
+  }
+  let quoted = []
+  for message in messages {
+    quoted = quoted + [shell_single_quoted(message)]
+  }
+  return join(quoted, " ")
+}
+
+fn fail_fast_verify_clause(clause: string, index: int, total: int) -> string {
+  return clause
+    + " || { burin_verify_rc=$?; printf '%s\\n' "
+    + verify_failure_messages(clause, index, total)
+    + "; exit $burin_verify_rc; }"
+}
+
+/**
+ * Rewrite a compound `A && B && C` verify into a clause-attributing form that
+ * names WHICH clause failed before exiting:
+ *
+ *   A || { rc=$?; echo 'VERIFY CLAUSE FAILED [1/3]: A'; exit $rc; }; B || ...
+ *
+ * Why: every remaining graded matrix cell verifies with
+ * `test -f <deliverable> && <test runner>`. When the leading `test -f` guard
+ * fails, the whole compound exits 1 with ZERO output — the agent loop's verify
+ * gate sees an invariant, empty, unattributable failure (the model cannot tell
+ * "wrong path" from "tests failed"), and the constant empty digest falsely
+ * advances the no-progress oracle. The attributed line is both the actionable
+ * model-facing signal and a REAL per-failure digest.
+ *
+ * Shell clauses always retain their original short-circuit behavior. Typed
+ * independent predicates are evaluated separately by the verifier owner.
+ */
+pub fn attribute_verify_clauses(command: string) -> string {
+  const raw = to_string(command ?? "")
+  const split = verify_command_and_clauses(raw)
+  if !split.safe || len(split.clauses) < 2 {
+    return raw
+  }
+  const total = len(split.clauses)
+  let segments = []
+  let index = 0
+  for clause in split.clauses {
+    segments = segments + [fail_fast_verify_clause(clause, index, total)]
+    index = index + 1
+  }
+  return join(segments, "; ")
+}
+
+fn char_is_space(ch: string) -> bool {
+  return regex_match("^\\s$", ch ?? "") != nil
+}
+
+/**
+ * From the index just AFTER a `$(`, return the index of the matching close
+ * paren, honoring single/double quotes, backslash escapes, and nested `$(…)`
+ * / `(…)`. Returns -1 when the parens are unbalanced (an authoring error we
+ * decline to rewrite).
+ */
+fn command_substitution_close(source: string, start: int) -> int {
+  let depth = 1
+  let i = start
+  let quote = ""
+  while i < len(source) {
+    const ch = source[i:i + 1]
+    if quote == "'" {
+      if ch == "'" {
+        quote = ""
+      }
+      i = i + 1
+      continue
+    }
+    if quote == "\"" {
+      if ch == "\\" && i + 1 < len(source) {
+        i = i + 2
+        continue
+      }
+      if ch == "\"" {
+        quote = ""
+      }
+      i = i + 1
+      continue
+    }
+    if ch == "'" || ch == "\"" {
+      quote = ch
+      i = i + 1
+      continue
+    }
+    if ch == "\\" && i + 1 < len(source) {
+      i = i + 2
+      continue
+    }
+    if ch == "(" {
+      depth = depth + 1
+      i = i + 1
+      continue
+    }
+    if ch == ")" {
+      depth = depth - 1
+      if depth == 0 {
+        return i
+      }
+      i = i + 1
+      continue
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+/** Match a `VAR=$(` capture assignment starting at `i`. */
+fn capture_assignment_at(source: string, i: int) -> dict {
+  const captures = regex_captures("^([A-Za-z_][A-Za-z0-9_]*)=\\$\\(", source[i:]) ?? []
+  if len(captures) == 0 {
+    return {found: false}
+  }
+  const groups = captures[0]?.groups ?? []
+  const var_name = to_string(groups[0] ?? "")
+  if var_name == "" {
+    return {found: false}
+  }
+  return {found: true, var_name: var_name, inner_start: i + len(var_name) + 3}
+}
+
+/**
+ * Pure file-read / text-transform commands. A `VAR=$(TRANSFORM file) && …`
+ * capture whose inner command is one of these produces a FILE'S CONTENT (e.g.
+ * the source the agent just wrote), and in the verify shapes that hit this its
+ * value is mere grep-fodder for a downstream guard
+ * (`S=$(perl … BatteryProvider.swift) && printf '%s' "$S" | grep -q …`), never
+ * the failure signal. Echoing such a capture (the diagnostics-preserving brace
+ * group in `preserve_captured_output`) would dump the WHOLE captured file body
+ * as if it were command output: when a later `&&` guard fails before the real
+ * runner runs, the model reads its own echoed source back as the "test result"
+ * — no compiler/test error, because the runner never executed — and thrashes or
+ * falsely declares done. So these captures are left untouched (their value is
+ * only consumed by a downstream guard, so no diagnostics are lost). Everything
+ * else — real build/test RUNNERS (`out=$(sbt …)`, `OUT=$(swift test …)`) and
+ * arbitrary scripts/binaries (`out=$(sh build.sh …)`) — keeps the echo, since
+ * its captured output IS the diagnostics worth surfacing. Denylist (not a runner
+ * allowlist) so an unknown runner still gets its diagnostics preserved.
+ */
+const CAPTURE_TEXT_TRANSFORM_EXECUTABLES: list = [
+  "perl",
+  "sed",
+  "awk",
+  "gawk",
+  "cat",
+  "head",
+  "tail",
+  "cut",
+  "tr",
+  "fold",
+  "rev",
+  "tac",
+  "nl",
+  "expand",
+  "unexpand",
+  "xxd",
+  "od",
+  "base64",
+  "dd",
+  "strings",
+]
+
+/** Typed projection of who presents one captured runner's success output. */
+pub struct CapturedOutputProjection {
+  success_output_owned_by_suffix: bool
+}
+
+/**
+ * Decide whether the first downstream clause already presents `$VAR` to the
+ * transcript. A pipe or redirect consumes that output, so it is not a display
+ * owner. This typed decision prevents the hardener and the original verifier
+ * from both printing a successful report.
+ */
+fn captured_output_projection(suffix: string, variable: string) -> CapturedOutputProjection {
+  let remaining = to_string(suffix ?? "").trim()
+  if remaining.starts_with("&&") {
+    remaining = remaining[2:].trim()
+  }
+  const boundary = remaining.index_of("&&")
+  const clause = if boundary == nil {
+    remaining
+  } else {
+    remaining[0:boundary].trim()
+  }
+  const references_capture = regex_match(
+    "\\$(?:\\{" + variable + "\\}|" + variable + ")(?:[^A-Za-z0-9_]|$)",
+    clause,
+  )
+    != nil
+  const display_command = clause.starts_with("printf ") || clause.starts_with("echo ")
+  const presents_capture = references_capture
+    && display_command
+    && !clause.contains("|")
+    && !clause.contains(">")
+  return CapturedOutputProjection {success_output_owned_by_suffix: presents_capture}
+}
+
+/**
+ * Whether a captured `$( … )` inner command is a pure file-read / text-transform
+ * whose value is grep-fodder rather than failure diagnostics. Strips a leading
+ * `env VAR=… ` wrapper (via `parse_verify_command`) and a `dir/tool` path prefix,
+ * then matches the leading executable's basename against
+ * `CAPTURE_TEXT_TRANSFORM_EXECUTABLES`. Returns false for runners and unknown
+ * commands so their captured output is still surfaced on the short-circuit path.
+ */
+fn captured_inner_is_text_transform(inner: string) -> bool {
+  const exe = parse_verify_command(to_string(inner ?? "")).executable
+  guard exe != "" else {
+    return false
+  }
+  // Normalize `./path/to/tool` and `dir/tool` to the tool basename.
+  const slash = exe.last_index_of("/") ?? -1
+  const base = if slash >= 0 {
+    exe[slash + 1:]
+  } else {
+    exe
+  }
+  return contains(CAPTURE_TEXT_TRANSFORM_EXECUTABLES, base)
+}
+
+/**
+ * Make a `VAR=$(CMD 2>&1) && …` capture print its output BY CONSTRUCTION.
+ *
+ * The flag-add/test eval verifies that capture a runner's output and gate the
+ * rest of the chain on it — `out=$(sbt … 2>&1) && echo "$out" | grep …` — have
+ * a silent failure mode: when CMD fails, `out=$(…)` exits nonzero, the `&&`
+ * short-circuits, and the captured diagnostics in `$out` are NEVER printed.
+ * The verify fails with ZERO output, so the agent loop's verify gate (and a
+ * human reading the transcript) sees an empty, unattributable failure and has
+ * to re-run the inner command by hand — deterministic wasted work.
+ *
+ * This rewrites each `&&`-gated capture clause into a status-preserving group.
+ * Without an existing success-path display the group is:
+ *
+ *   { VAR=$(CMD 2>&1); burin_capture_rc=$?; printf '%s\n' "$VAR"; [ "$burin_capture_rc" -eq 0 ]; }
+ *
+ * When the immediately following clause already presents `$VAR`, the group
+ * instead guards its print with `[ "$burin_capture_rc" -ne 0 ]`.
+ *
+ * The projection prints the captured output on every path unless the original suffix
+ * already owns its success-path display. In that case the generated group
+ * prints only on failure and the original suffix prints once on success. This
+ * preserves exit semantics. The brace group exits with CMD's status, so the `&&` chain still stops on
+ * failure) and leaves `$VAR` set for later clauses in the same shell. A
+ * capture already followed by `;` (a hand-written diagnostics-preserving
+ * shape) is left untouched, so the transform is idempotent. Single source of
+ * truth: callers apply this to every verify command instead of hand-rolling
+ * the brace group per eval case.
+ *
+ * Skipped when the captured inner command is a pure file-read / text-transform
+ * (`captured_inner_is_text_transform`): a text-transform capture whose value is
+ * mere grep-fodder — `S=$(perl … BatteryProvider.swift) && printf '%s' "$S" |
+ * grep -q …` — must NOT be echoed, because doing so dumps the WHOLE captured
+ * FILE BODY (the source the agent just wrote) as if it were command output. When
+ * a later `&&` guard fails before the real runner runs, the model would read its
+ * own echoed source back as the "test result" — no compiler/test error, because
+ * the runner never executed — and thrash or falsely declare done. Such captures
+ * are left untouched (their value is only consumed by a downstream guard, never
+ * the failure signal). Real runners and arbitrary scripts/binaries still get the
+ * echo, since their captured output IS the diagnostics worth surfacing.
+ */
+@complexity(allow)
+pub fn preserve_captured_output(command: string) -> string {
+  const source = to_string(command ?? "")
+  if !source.contains("=$(") {
+    return source
+  }
+  let out = ""
+  let i = 0
+  while i < len(source) {
+    const at_boundary = i == 0 || char_is_space(source[i - 1:i])
+    if at_boundary {
+      const capture = capture_assignment_at(source, i)
+      if capture.found {
+        const close = command_substitution_close(source, capture.inner_start)
+        if close >= 0 {
+          let cursor = close + 1
+          while cursor < len(source) && char_is_space(source[cursor:cursor + 1]) {
+            cursor = cursor + 1
+          }
+          const inner = source[capture.inner_start:close]
+          if source[cursor:cursor + 2] == "&&" && !captured_inner_is_text_transform(inner) {
+            const clause = source[i:close + 1]
+            const projection = captured_output_projection(source[cursor:], capture.var_name)
+            const print_capture = "printf '%s\\n' \"$" + capture.var_name + "\""
+            const generated_printer = if projection.success_output_owned_by_suffix {
+              "if [ \"$burin_capture_rc\" -ne 0 ]; then " + print_capture + "; fi"
+            } else {
+              print_capture
+            }
+            out = out
+              + "{ "
+              + clause
+              + "; burin_capture_rc=$?; "
+              + generated_printer
+              + "; [ \"$burin_capture_rc\" -eq 0 ]; }"
+            i = close + 1
+            continue
+          }
+        }
+      }
+    }
+    out = out + source[i:i + 1]
+    i = i + 1
+  }
+  return out
+}
+
+/**
+ * The full diagnostics-preserving rewrite applied to EVERY eval verify
+ * command before it runs: first stop a `VAR=$(CMD) && …` capture from
+ * swallowing CMD's output (`preserve_captured_output`), then name WHICH `&&`
+ * clause failed (`attribute_verify_clauses`). The two compose cleanly —
+ * commands with `$(…)` bypass clause attribution (it cannot prove them safe),
+ * and commands without a gated capture are untouched by the capture pass — so
+ * this single seam is the shared verify builder for all callers.
+ */
+pub fn harden_verify_command(command: string) -> string {
+  return attribute_verify_clauses(preserve_captured_output(command))
+}
+
+// ── Deliverable derivation from the deterministic verify command ──────────────
+//
+// Every eval cell's pass/fail is decided by a deterministic shell verify line.
+// That line already names — at high confidence — the files the task must produce
+// or modify (`test -f <path>`, `grep -qE <pat> <literal-file>`). The completion
+// gate's required-output contract was previously populated ONLY from a per-case
+// `expectedOutputs` declaration, so a cell that declared none (e.g. `go-feat`)
+// gave the gate an empty required-output list — and the post-write nudge then
+// steered the cheap model to STOP before building the rest of the deliverable.
+//
+// This derivation reads the verify command and extracts the file obligations it
+// asserts, so the SAME `required_output_paths` channel the gate already consumes
+// is populated for EVERY case directly from its own oracle — no per-case wheel.
+//
+// Conservatism is the contract: we extract ONLY high-confidence file
+// obligations, so we never fabricate a deliverable for a cell whose verify has
+// none (a pure `go test ./...` / `cargo test` derives an empty contract and the
+// `declared == []` vacuous-satisfaction semantics are preserved untouched).
+//   - `test -f <path>` / `test -e <path>` (and `[ -f <path> ]` / `[ -e <path> ]`)
+//     -> <path> is a HARD required output file. Negated guards (`test ! -f`,
+//     `[ ! -f X ]` — the flag-removal "this file must be GONE" shape) are NOT
+//     deliverables and are ignored.
+//   - a NON-recursive `grep ... <literal-file-path>` whose final positional
+//     argument is a concrete file path (has a directory segment or a known
+//     source extension, is not a glob, not a directory) -> that file is a HARD
+//     required-to-exist obligation (e.g. `/status` registered in a routes file).
+//   - a RECURSIVE `grep -r ... <dir>` -> a SOFT obligation ("a file under <dir>
+//     satisfying <pattern>"). The gate is file-EXISTENCE only and cannot grep,
+//     so a soft obligation is surfaced to the agent as grounding but is NEVER
+//     added to the existence-gated hard list.
+//   - generic test runners (`go test`, `cargo test`, `make`, `pytest`, `vitest`,
+//     `tsc`, …) assert behavior, not files -> nothing is derived from them.
+/** Shell separators between top-level clauses of a verify command. */
+fn deliverable_is_clause_separator(token: string) -> bool {
+  return token == "&&" || token == "||" || token == ";" || token == "|"
+    || token == "("
+    || token == ")"
+    || token == "{"
+    || token == "}"
+}
+
+/**
+ * Split a tokenized verify command into per-clause token lists at top-level
+ * shell separators. Unlike `compound_and_clauses` (which bails to `safe:false`
+ * on any `||`/`;`/pipe so the hardener can pass the command verbatim), this is
+ * deliberately permissive: each clause is examined independently for a HIGH
+ * CONFIDENCE file obligation, and a clause we do not recognize contributes
+ * nothing, so an unparseable neighbor never causes over-derivation.
+ */
+fn deliverable_clause_token_lists(command: string) -> list {
+  const tokens = shell_words(to_string(command ?? ""))
+  let clauses: list = []
+  let current: list = []
+  for token in tokens {
+    if deliverable_is_clause_separator(token) {
+      if len(current) > 0 {
+        clauses = clauses + [current]
+        current = []
+      }
+      continue
+    }
+    current = current + [token]
+  }
+  if len(current) > 0 {
+    clauses = clauses + [current]
+  }
+  return clauses
+}
+
+/** A glob/brace-expansion argument is not a concrete deliverable path. */
+fn deliverable_path_is_glob(path: string) -> bool {
+  const value = to_string(path ?? "")
+  return value.contains("*") || value.contains("?") || value.contains("[")
+    || value.contains("{")
+}
+
+/**
+ * A bare basename with no directory segment and no recognizable source
+ * extension (e.g. `.`, `src`, `cli`, `cmd`) is a DIRECTORY/argument, not a
+ * concrete file deliverable. We require either a directory segment (`a/b.go`)
+ * or a known source-file extension before treating a grep target as a hard
+ * file obligation, so a `grep -r <pat> src` recursion target is never mistaken
+ * for a file.
+ */
+fn deliverable_looks_like_file_path(path: string) -> bool {
+  const value = to_string(path ?? "").trim()
+  guard value != "" else {
+    return false
+  }
+  if deliverable_path_is_glob(value) {
+    return false
+  }
+  if value == "." || value == ".." || value.ends_with("/") {
+    return false
+  }
+  const has_dir_segment = value.contains("/")
+  const dot = value.last_index_of(".") ?? -1
+  const slash = value.last_index_of("/") ?? -1
+  const has_extension = dot > slash && dot >= 0 && dot < len(value) - 1
+  return has_dir_segment || has_extension
+}
+
+/**
+ * The path argument of a `test`/`[` existence guard clause, or "" when the
+ * clause is not a positive `-f`/`-e` existence guard. Negated guards (a `!`
+ * token anywhere in the clause) assert ABSENCE and return "".
+ */
+fn deliverable_existence_guard_path(clause_tokens: list) -> string {
+  guard len(clause_tokens) >= 3 else {
+    return ""
+  }
+  const head = to_string(clause_tokens[0] ?? "")
+  guard head == "test" || head == "[" || head == "[[" else {
+    return ""
+  }
+  for token in clause_tokens {
+    if to_string(token ?? "") == "!" {
+      return ""
+    }
+  }
+  let index = 1
+  while index < len(clause_tokens) {
+    const flag = to_string(clause_tokens[index] ?? "")
+    if (flag == "-f" || flag == "-e") && index + 1 < len(clause_tokens) {
+      const candidate = to_string(clause_tokens[index + 1] ?? "").trim()
+      if candidate != "" && candidate != "]" && candidate != "]]"
+        && !deliverable_path_is_glob(candidate) {
+        return candidate
+      }
+    }
+    index = index + 1
+  }
+  return ""
+}
+
+/** Whether a grep flag bundle requests recursive (`-r`/`-R`) traversal. */
+fn deliverable_grep_flag_is_recursive(flag: string) -> bool {
+  const value = to_string(flag ?? "")
+  guard value.starts_with("-") && !value.starts_with("--") else {
+    return value == "--recursive" || value == "--dereference-recursive"
+  }
+  // Bundled short flags like `-rqE` carry `r`/`R` among the letters.
+  return value.contains("r") || value.contains("R")
+}
+
+/** Whether a grep flag (long or short) takes a following value argument. */
+fn deliverable_grep_flag_consumes_value(flag: string) -> bool {
+  const value = to_string(flag ?? "")
+  return value == "-e" || value == "-f" || value == "-m" || value == "-A"
+    || value == "-B"
+    || value == "-C"
+    || value == "--regexp"
+    || value == "--file"
+    || value == "--include"
+    || value == "--exclude"
+    || value == "--exclude-dir"
+}
+
+/**
+ * Classify a `grep` clause's deliverable obligation. Returns a dict:
+ *   { hard_file: <path|"">, soft_dirs: <list of dirs>, pattern: <string> }
+ * - non-recursive grep with a concrete final file-path positional -> hard_file.
+ * - recursive grep (`-r`/`-R`) -> soft_dirs (the path positionals after the
+ *   pattern) + pattern, never a hard file.
+ * A negated grep clause (the flag-removal `! grep -rq token src` shape, which
+ * asserts the pattern is ABSENT) yields nothing.
+ */
+fn deliverable_grep_obligation(clause_tokens: list) -> dict {
+  const empty = {hard_file: "", soft_dirs: [], pattern: ""}
+  guard len(clause_tokens) >= 2 else {
+    return empty
+  }
+  const head = to_string(clause_tokens[0] ?? "")
+  guard head == "grep" || head == "egrep" || head == "fgrep" || head == "rg" else {
+    return empty
+  }
+  let recursive = false
+  let index = 1
+  let pattern = ""
+  let positionals: list = []
+  while index < len(clause_tokens) {
+    const token = to_string(clause_tokens[index] ?? "")
+    if token == "--" {
+      index = index + 1
+      while index < len(clause_tokens) {
+        positionals = positionals + [to_string(clause_tokens[index] ?? "")]
+        index = index + 1
+      }
+      break
+    }
+    if token.starts_with("-") && token != "-" {
+      if deliverable_grep_flag_is_recursive(token) {
+        recursive = true
+      }
+      // `-e PATTERN` / `--regexp=PATTERN` supply the pattern explicitly.
+      if (token == "-e" || token == "--regexp") && index + 1 < len(clause_tokens) {
+        pattern = to_string(clause_tokens[index + 1] ?? "")
+        index = index + 2
+        continue
+      }
+      if deliverable_grep_flag_consumes_value(token) && !token.contains("=") {
+        index = index + 2
+        continue
+      }
+      index = index + 1
+      continue
+    }
+    positionals = positionals + [token]
+    index = index + 1
+  }
+  guard len(positionals) > 0 else {
+    return empty
+  }
+  // First positional is the pattern unless an explicit `-e`/`--regexp` set it.
+  let path_positionals = positionals
+  if pattern == "" {
+    pattern = to_string(positionals[0] ?? "")
+    path_positionals = positionals[1:]
+  }
+  if recursive {
+    let soft_dirs: list = []
+    for candidate in path_positionals {
+      const value = to_string(candidate ?? "").trim()
+      if value != "" && value != "." {
+        soft_dirs = soft_dirs + [value]
+      }
+    }
+    return {hard_file: "", soft_dirs: soft_dirs, pattern: pattern}
+  }
+  // Non-recursive: a single concrete file-path positional is a hard obligation.
+  if len(path_positionals) == 1 {
+    const candidate = to_string(path_positionals[0] ?? "").trim()
+    if deliverable_looks_like_file_path(candidate) {
+      return {hard_file: candidate, soft_dirs: [], pattern: pattern}
+    }
+  }
+  return {hard_file: "", soft_dirs: [], pattern: pattern}
+}
+
+/**
+ * Derive the deliverable contract a verify command asserts. Returns
+ *   { required_files: list, soft_obligations: list }
+ * where `required_files` are the HIGH-CONFIDENCE existence-gated file paths
+ * (feedable directly into the completion gate's `required_output_paths`
+ * channel), and `soft_obligations` are `{ dirs, pattern }` "a file under <dir>
+ * matching <pattern>" obligations surfaced to the agent as grounding only.
+ *
+ * Pure (no host access) and `pub` for direct unit testing. Conservative by
+ * construction: a verify with no file obligations (pure test runner) yields
+ * empty lists, so callers that branch on `len(required_files) == 0` keep their
+ * existing vacuous-satisfaction semantics.
+ */
+pub fn deliverables_from_verify_command(command: string) -> dict {
+  let required_files: list = []
+  let soft_obligations: list = []
+  for clause_tokens in deliverable_clause_token_lists(command) {
+    const existence_path = deliverable_existence_guard_path(clause_tokens)
+    if existence_path != "" {
+      if !contains(required_files, existence_path) {
+        required_files = required_files + [existence_path]
+      }
+      continue
+    }
+    const grep = deliverable_grep_obligation(clause_tokens)
+    if to_string(grep?.hard_file ?? "") != "" {
+      const file = to_string(grep.hard_file)
+      if !contains(required_files, file) {
+        required_files = required_files + [file]
+      }
+      continue
+    }
+    if len(grep?.soft_dirs ?? []) > 0 {
+      soft_obligations = soft_obligations
+        + [{dirs: grep.soft_dirs, pattern: to_string(grep?.pattern ?? "")}]
+    }
+  }
+  return {required_files: required_files, soft_obligations: soft_obligations}
+}
+
+/**
+ * The high-confidence required-output file paths a verify command asserts —
+ * the existence-gated subset of `deliverables_from_verify_command`, for the
+ * completion gate's `required_output_paths` channel. Empty for verifies with
+ * no concrete file obligation (pure test runners), preserving `declared == []`
+ * vacuous-satisfaction.
+ */
+pub fn required_output_paths_from_verify_command(command: string) -> list {
+  return deliverables_from_verify_command(command).required_files
+}
+
+/**
+ * Render the run's full deliverable contract derived from its verify command —
+ * the still-missing required output files PLUS the soft "a file under <dir>
+ * matching <pattern>" obligations a recursive grep asserts — as a single
+ * grounding line. Empty when the verify declares no derivable file obligation
+ * (pure test runner), so a test-only cell never gets a spurious deliverable
+ * nudge.
+ */
+pub fn derived_deliverable_grounding(missing_outputs: list, verify_command: string) -> string {
+  const contract = deliverables_from_verify_command(verify_command)
+  let parts: list = []
+  if len(missing_outputs) > 0 {
+    parts = parts + ["required file(s) that do not exist yet: " + join(missing_outputs, ", ")]
+  }
+  for obligation in contract?.soft_obligations ?? [] {
+    const dirs = join(obligation?.dirs ?? [], "/ or ") + "/"
+    const pattern = to_string(obligation?.pattern ?? "")
+    if pattern != "" {
+      parts = parts + ["a file under " + dirs + " matching `" + pattern + "`"]
+    }
+  }
+  if len(parts) == 0 {
+    return ""
+  }
+  // The caller reaches this ONLY while a required output is still missing, and
+  // its own comment says not to steer the model to verify yet. The closing
+  // clause used to do exactly that anyway, in the same sentence that names the
+  // missing file. On a cell whose verifier opens `test -f <required file>`, that
+  // is an instruction to run a command the harness has just proved will fail for
+  // a reason unrelated to the code; the red then armed the mutation bound and
+  // refused a correct edit. Only a HARD missing output suppresses the clause: a
+  // soft "a file under <dir> matching <pattern>" obligation is a guess about
+  // shape, not a proven precondition failure.
+  const action = if len(missing_outputs) > 0 {
+    ". Build the remaining piece(s) now. Do not run `verify({})` until they"
+      + " exist: this verifier checks for them first, so it would fail on the"
+      + " missing file rather than on your code."
+  } else {
+    ". Build the remaining piece(s) now, then run `verify({})`."
+  }
+  return "Your verifier requires the full deliverable, not just the file you just wrote — "
+    + join(parts, "; ")
+    + action
+}

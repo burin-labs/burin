@@ -1,0 +1,115 @@
+/**
+ * Event-log integrity defects and their typed ingest waiver.
+ *
+ * A trials summary whose event stream has integrity defects refuses ledger
+ * ingest by default. The one narrow path in is a class-scoped waiver that
+ * names every defect KIND present plus a mandatory operator reason, both of
+ * which travel with the ledger row forever (`event_log_waiver_receipt`).
+ * The blanket forensic override (--allow-partial-ingest) lives with the
+ * caller and skips this module entirely.
+ */
+fn int_of(value: any) -> int {
+  return to_int(value) ?? 0
+}
+
+pub fn event_log_defect_count(integrity: any) -> int {
+  return int_of(integrity?.defect_count ?? integrity?.defectCount ?? 0)
+}
+
+/**
+ * Aggregate event-log defect kinds (kind -> occurrence count) across the
+ * summary-level integrity block and every trials_summary entry.
+ *
+ * A positive defect_count whose integrity block declares NO per-kind map is
+ * producer drift; it surfaces as the reserved kind `undeclared_defect` so it
+ * can never be waived by naming a real kind.
+ */
+pub fn event_log_defect_kinds(summary: dict) -> dict {
+  let scopes = [summary?.event_log_integrity]
+  for entry in summary?.trials_summary ?? [] {
+    scopes = scopes + [entry?.event_log_integrity]
+  }
+  let kinds = {}
+  for integrity in scopes {
+    const declared = integrity?.defects ?? {}
+    for kind in keys(declared) {
+      kinds = kinds + {[kind]: int_of(kinds[kind] ?? 0) + int_of(declared[kind] ?? 0)}
+    }
+    if event_log_defect_count(integrity) > 0 && len(keys(declared)) == 0 {
+      kinds = kinds
+        + {
+          undeclared_defect: int_of(kinds["undeclared_defect"] ?? 0)
+            + event_log_defect_count(integrity),
+        }
+    }
+  }
+  return kinds
+}
+
+/**
+ * Refusal reason for event-log defects not covered by a typed waiver
+ * ("" = ingestable).
+ *
+ * The waiver is class-scoped and auditable: `{kinds: list<string>, reason:
+ * string}` must name EVERY defect kind present and carry a non-empty reason.
+ * Anything else refuses — an unnamed kind, a missing reason, or producer
+ * drift (`undeclared_defect`, which no waiver kind list can cover by naming
+ * a real kind). Callers record the applied waiver into row provenance via
+ * `event_log_waiver_receipt`.
+ */
+pub fn unwaived_event_log_defect_refusal(summary: dict, waiver: dict?) -> string {
+  const defect_kinds = event_log_defect_kinds(summary)
+  guard len(keys(defect_kinds)) > 0 else {
+    return ""
+  }
+  const waived_kinds = waiver?.kinds ?? []
+  if len(waived_kinds) > 0 && trim(to_string(waiver?.reason ?? "")) == "" {
+    return "event-log defect waiver requires a non-empty --waiver-reason"
+  }
+  let unwaived = []
+  for kind in keys(defect_kinds).sorted() {
+    if !waived_kinds.contains(kind) {
+      unwaived = unwaived + [kind + "=" + to_string(int_of(defect_kinds[kind] ?? 0))]
+    }
+  }
+  guard len(unwaived) > 0 else {
+    return ""
+  }
+  return "refusing to ingest trials summary with unwaived event-log defects ("
+    + join(unwaived, ", ")
+    + "); waive each kind explicitly with --waive-event-log-defect <kind> --waiver-reason <why>, "
+    + "or pass --allow-partial-ingest for a blanket forensic override"
+}
+
+/**
+ * Build the typed waiver from CLI options, or nil when no kinds were named.
+ * A lone --waiver-reason is operator confusion and fails loudly.
+ */
+pub fn event_log_waiver_from_options(kinds: list, reason: any) -> dict? {
+  if len(kinds ?? []) > 0 {
+    return {kinds: kinds, reason: to_string(reason ?? "")}
+  }
+  if trim(to_string(reason ?? "")) != "" {
+    throw "--waiver-reason requires at least one --waive-event-log-defect <kind>"
+  }
+  return nil
+}
+
+/**
+ * Provenance receipt for an APPLIED event-log defect waiver, or nil when the
+ * summary had no defects (a waiver that matched nothing leaves no trace, so
+ * clean rows never carry waiver fields).
+ */
+pub fn event_log_waiver_receipt(summary: dict, waiver: dict?) -> dict? {
+  guard type_of(waiver) == "dict" else {
+    return nil
+  }
+  const defect_kinds = event_log_defect_kinds(summary)
+  guard len(keys(defect_kinds)) > 0 else {
+    return nil
+  }
+  return {
+    event_log_defects_waived: defect_kinds,
+    event_log_waiver_reason: trim(to_string(waiver?.reason ?? "")),
+  }
+}

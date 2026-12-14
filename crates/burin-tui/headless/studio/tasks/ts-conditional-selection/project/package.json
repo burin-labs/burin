@@ -1,0 +1,15 @@
+{
+  "name": "studio-type-fest",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "types": "index.d.ts",
+  "dependencies": {
+    "tagged-tag": "1.0.0"
+  },
+  "devDependencies": {
+    "tsd": "0.33.0",
+    "typescript": "5.9.3",
+    "expect-type": "1.2.2"
+  }
+}

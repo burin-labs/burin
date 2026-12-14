@@ -1,0 +1,420 @@
+import { ensure_parent_dir } from "std/fs"
+
+/** Realistic project shapes for deterministic skill-selection dogfooding. */
+pub fn skill_dogfood_fixtures() -> list {
+  return [
+    {
+      id: "zsh-worktree-agent-rules",
+      expected_skill_ids: [
+        "zsh-scripting",
+        "shell-scripting",
+        "git-worktrees",
+        "codebase-etiquette",
+        "git",
+      ],
+      expected_none: false,
+      why:
+        "names zsh explicitly, asks for a shell automation loop, names a worktree, and defers to repo instructions",
+      task: "Write a zsh-safe rollout loop in an isolated git worktree with repo instructions.",
+      dirs: [],
+      files: {
+        ".git": "gitdir: /tmp/main/.git/worktrees/zsh-worktree-agent-rules\n",
+        "AGENTS.md": "# Repo rules\nUse isolated worktrees and avoid zsh word-splitting traps.\n",
+        "deploy.zsh": "#!/usr/bin/env zsh\nprint -r -- ${0}\n",
+        Makefile: "test:\n\tzsh ./deploy.zsh\n",
+      },
+      expect: ["shell-scripting", "zsh-scripting", "git-worktrees", "git", "codebase-etiquette"],
+      reject: ["typescript-scripting", "python-scripting", "fish-scripting"],
+      forbidden_phrases: ["Native zsh is not Bash", "Arrays are the default answer"],
+      headless_answer_markers: ["$" + "{=", "paths[@]"],
+    },
+    {
+      id: "github-ci-node-monorepo",
+      expected_skill_ids: [
+        "typescript-scripting",
+        "monorepo-workflows",
+        "ci-workflows",
+        "github-pr-lifecycle",
+        "pr-green",
+        "environment-secrets",
+        "git",
+      ],
+      expected_none: false,
+      why:
+        "names TypeScript, a monorepo, a PR, GitHub Actions and secrets; Docker, lockfile and CODEOWNERS guidance come from the fingerprint, not the sentence",
+      task: "Get a TypeScript monorepo PR green in GitHub Actions without leaking secrets.",
+      dirs: [".github/workflows", ".github"],
+      files: {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        ".github/workflows/ci.yml":
+          "name: CI\non: [pull_request]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
+        ".github/pull_request_template.md": "## Description\n\n## Test plan\n",
+        "AGENTS.md": "# Repo rules\nWrite a behavior-focused PR body.\n",
+        "CONTRIBUTING.md": "# Contributing\nRun pnpm test before opening a PR.\n",
+        CODEOWNERS: "* @burin-labs/reviewers\n",
+        "package.json": "{\"scripts\":{\"test\":\"vitest run\"},\"workspaces\":[\"packages/*\"]}\n",
+        "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+        "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
+        "turbo.json": "{\"tasks\":{\"test\":{}}}\n",
+        Dockerfile: "FROM node:22-alpine\n",
+        ".env.example": "OPENROUTER_API_KEY=\n",
+        "src/index.ts": "export const value = 1\n",
+      },
+      expect: [
+        "typescript-scripting",
+        "package-manager-workflows",
+        "ci-workflows",
+        "github-pr-lifecycle",
+        "pr-green",
+        "review-feedback",
+        "monorepo-workflows",
+        "docker-workflows",
+        "environment-secrets",
+        "dependency-maintenance",
+        "long-running-commands",
+        "codebase-etiquette",
+        "git",
+      ],
+      reject: ["rust-scripting", "python-scripting", "shell-scripting", "zsh-scripting"],
+      forbidden_phrases: ["Do not put secrets in argv", "GitHub PR Lifecycle"],
+    },
+    {
+      id: "sparse-task-intent-pr-green",
+      expected_skill_ids: ["github-pr-lifecycle", "pr-green", "ci-workflows", "git"],
+      expected_none: false,
+      why:
+        "names gh pr, publishing a branch, failing checks, CI green and auto-merge; the checkout is sparse so none of this is fingerprint-derived",
+      task:
+        "Use gh pr to publish the branch, inspect failing checks, get CI green, and enable auto-merge.",
+      dirs: [],
+      files: {
+        ".git/HEAD": "ref: refs/heads/codex/sparse-task-intent-pr-green\n",
+        "README.md": "# Sparse checkout\nOnly docs are present in this fixture.\n",
+      },
+      expect: ["git", "github-pr-lifecycle", "pr-green"],
+      reject: ["typescript-scripting", "python-scripting", "rust-scripting", "shell-scripting"],
+      forbidden_phrases: ["GitHub PR Lifecycle", "PR Green"],
+    },
+    {
+      id: "prompt-cache-token-budget",
+      expected_skill_ids: [],
+      expected_none: true,
+      why:
+        "prompt here means prompt-cache token usage, a budget measurement, not authoring a prompt asset; selecting harn-prompt-evolution is the error this fixture catches",
+      task:
+        "Reduce prompt cache token usage and report the token budget delta in a notes-only git checkout.",
+      dirs: [],
+      files: {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        "README.md": "# Prompt cache notes\nTrack token counts here.\n",
+      },
+      expect: ["git"],
+      reject: [
+        "environment-secrets",
+        "shell-scripting",
+        "typescript-scripting",
+        "python-scripting",
+        "rust-scripting",
+      ],
+      forbidden_phrases: ["environment and secrets", "Treat `.env` and secret stores"],
+    },
+    {
+      id: "access-token-secret-intent",
+      expected_skill_ids: ["environment-secrets"],
+      expected_none: false,
+      why:
+        "names credentials and not printing them; a GitHub token is not pull-request work, so github-pr-lifecycle and git stay fingerprint-derived",
+      task: "Document how to pass a GitHub access token safely without printing credentials.",
+      dirs: [],
+      files: {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        "README.md": "# Auth notes\nNo local env files are checked in.\n",
+      },
+      expect: ["git", "environment-secrets"],
+      reject: ["shell-scripting", "typescript-scripting", "python-scripting", "rust-scripting"],
+      forbidden_phrases: [
+        "Shell Scripting",
+        "TypeScript Scripting",
+        "Python Scripting",
+        "Rust Scripting",
+      ],
+    },
+    {
+      id: "remote-runner-rust-deploy",
+      expected_skill_ids: ["remote-environment-ops", "rust-scripting", "long-running-commands"],
+      expected_none: false,
+      why:
+        "names a remote runner, disk pressure, a toolchain install and other sessions, plus Rust; the container, lockfile and CI guidance the fixture also expects comes from its files",
+      task:
+        "Free disk on a remote Rust runner, install the requested toolchain if missing, and keep other sessions undisturbed.",
+      dirs: [".devcontainer", ".github/workflows", "scripts"],
+      files: {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        ".devcontainer/devcontainer.json": "{\"image\":\"rust:latest\"}\n",
+        ".github/workflows/deploy.yml": "name: deploy\non: workflow_dispatch\n",
+        "ansible.cfg": "[defaults]\ninventory = inventories/prod\n",
+        "main.tf": "resource \"null_resource\" \"runner\" {}\n",
+        "Cargo.toml": "[package]\nname = \"runner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        "Cargo.lock": "# This file is automatically @generated by Cargo.\n",
+        "scripts/deploy.sh": "#!/usr/bin/env bash\ncargo build --release\n",
+      },
+      expect: [
+        "remote-environment-ops",
+        "rust-scripting",
+        "package-manager-workflows",
+        "docker-workflows",
+        "dependency-maintenance",
+        "long-running-commands",
+        "ci-workflows",
+        "bash-scripting",
+        "git",
+      ],
+      reject: ["typescript-scripting", "python-scripting", "fish-scripting", "zsh-scripting"],
+      forbidden_phrases: ["Treat any remote host", "Disk Cleanup"],
+    },
+    {
+      id: "rust-library-worktree",
+      expected_skill_ids: ["rust-scripting", "git-worktrees", "long-running-commands", "git"],
+      expected_none: false,
+      why:
+        "names Rust and cargo, a linked worktree, and a verification run; cargo verification is not dependency work, so dependency-maintenance stays fingerprint-derived",
+      task: "Modify a Rust library from a linked worktree and run the narrow cargo verification.",
+      dirs: ["src"],
+      files: {
+        ".git": "gitdir: /tmp/main/.git/worktrees/rust-library-worktree\n",
+        "Cargo.toml": "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        "Cargo.lock": "# This file is automatically @generated by Cargo.\n",
+        "src/lib.rs": "pub fn answer() -> i32 { 42 }\n",
+      },
+      expect: [
+        "rust-scripting",
+        "git",
+        "git-worktrees",
+        "dependency-maintenance",
+        "long-running-commands",
+      ],
+      reject: ["typescript-scripting", "python-scripting", "shell-scripting", "zsh-scripting"],
+      forbidden_phrases: ["Rust Scripting", "cargo metadata"],
+    },
+    {
+      id: "python-env-lockfile",
+      expected_skill_ids: [
+        "python-scripting",
+        "package-manager-workflows",
+        "environment-secrets",
+        "dependency-maintenance",
+        "long-running-commands",
+      ],
+      expected_none: false,
+      why: "names Python, a package and uv, dotenv-style env files, and pytest",
+      task: "Patch a Python package that uses uv, dotenv-style env files, and pytest.",
+      dirs: ["src/demo", "tests"],
+      files: {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        "pyproject.toml":
+          "[project]\nname = \"demo\"\nversion = \"0.1.0\"\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n",
+        "uv.lock": "version = 1\n",
+        ".envrc": "use python\n",
+        "src/demo/__init__.py": "def answer():\n    return 42\n",
+        "tests/test_demo.py":
+          "from demo import answer\n\ndef test_answer():\n    assert answer() == 42\n",
+      },
+      expect: [
+        "python-scripting",
+        "package-manager-workflows",
+        "environment-secrets",
+        "dependency-maintenance",
+        "long-running-commands",
+        "git",
+      ],
+      reject: ["typescript-scripting", "rust-scripting", "shell-scripting", "zsh-scripting"],
+      forbidden_phrases: ["Python Scripting", "Respect the project's selected environment"],
+    },
+    {
+      id: "project-skill-path-metadata",
+      expected_skill_ids: ["release-runbook"],
+      expected_none: false,
+      why:
+        "names the project's own rollout checklist, which is the host-supplied skill; this is the fixture that proves a project skill is reachable by selection rather than by token overlap",
+      task: "Update the service deploy manifest using the project rollout checklist.",
+      dirs: [
+        ".burin/skills/release-runbook",
+        ".burin/skills/docs-only",
+        ".burin/skills/manual-release",
+      ],
+      files: {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        "deploy.toml": "[service]\nname = \"api\"\n",
+        "src/index.ts": "export const api = true\n",
+        ".burin/skills/release-runbook/SKILL.md":
+          "---\nname: release-runbook\ndescription: Service rollout checklist for deploy manifest changes.\npaths:\n  - deploy.toml\n---\n\n# Release Runbook\n\nFull release body must stay lazy.\n",
+        ".burin/skills/docs-only/SKILL.md":
+          "---\nname: docs-only\ndescription: Documentation update checklist.\npaths:\n  - docs/**/*.md\n---\n\n# Docs Only\n\nDocs body must stay lazy.\n",
+        ".burin/skills/manual-release/SKILL.md":
+          "---\nname: manual-release\ndescription: Manual release command checklist.\ndisable_model_invocation: true\n---\n\n# Manual Release\n\nManual-only body must stay lazy.\n",
+      },
+      host_entries: [
+        {
+          name: "release-runbook",
+          description: "Service rollout checklist for deploy manifest changes.",
+          body: "Full release body must stay lazy.",
+          paths: ["deploy.toml"],
+        },
+        {
+          name: "docs-only",
+          description: "Documentation update checklist.",
+          body: "Docs body must stay lazy.",
+          paths: ["docs/**/*.md"],
+        },
+        {
+          name: "manual-release",
+          description: "Manual release command checklist.",
+          body: "Manual-only body must stay lazy.",
+          disable_model_invocation: true,
+        },
+      ],
+      expect: ["release-runbook", "git", "typescript-scripting"],
+      reject: ["docs-only", "manual-release"],
+      forbidden_phrases: [
+        "Full release body must stay lazy",
+        "Docs body must stay lazy",
+        "Manual-only body must stay lazy",
+      ],
+    },
+    {
+      id: "multi-shell-dotfiles",
+      expected_skill_ids: ["shell-scripting", "bash-scripting", "zsh-scripting", "fish-scripting"],
+      expected_none: false,
+      why:
+        "names bash, zsh and fish by name and asks not to treat them as interchangeable, so all three dialects plus the shared shell guidance apply",
+      task:
+        "Edit mixed shell dotfiles without assuming bash, zsh, or fish semantics are interchangeable.",
+      dirs: ["scripts"],
+      files: {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        "scripts/setup.sh": "#!/usr/bin/env sh\nprintf '%s\\n' hi\n",
+        "scripts/login.bash": "#!/usr/bin/env bash\nset -euo pipefail\n",
+        "scripts/prompt.zsh": "#!/usr/bin/env zsh\nprint -r -- hi\n",
+        "scripts/config.fish": "set -gx DEMO 1\n",
+      },
+      expect: ["shell-scripting", "bash-scripting", "zsh-scripting", "fish-scripting", "git"],
+      reject: ["typescript-scripting", "rust-scripting", "python-scripting"],
+      forbidden_phrases: ["Bash Scripting", "Fish Scripting", "Native zsh is not Bash"],
+    },
+    {
+      id: "repo-notes-no-toolchain",
+      expected_skill_ids: [],
+      expected_none: true,
+      why: "the sentence names a notes folder and no capability at all",
+      task: "Answer a question in a notes folder inside a git checkout with no toolchain signals.",
+      dirs: [],
+      files: {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        "README.md": "# Notes\nNo build system here.\n",
+      },
+      expect: ["git"],
+      reject: ["shell-scripting", "typescript-scripting", "python-scripting", "rust-scripting"],
+      forbidden_phrases: [
+        "Shell Scripting",
+        "TypeScript Scripting",
+        "Python Scripting",
+        "Rust Scripting",
+      ],
+    },
+    {
+      id: "generic-workspace-notes",
+      expected_skill_ids: [],
+      expected_none: true,
+      why:
+        "the sentence says workspace but means the checkout, not a package workspace; selecting monorepo-workflows here is the error this fixture exists to catch",
+      task: "Summarize the workspace context notes in this git checkout without changing files.",
+      dirs: ["notes"],
+      files: {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        "notes/context.md": "# Context\nThis workspace contains project notes only.\n",
+      },
+      expect: ["git"],
+      reject: [
+        "monorepo-workflows",
+        "shell-scripting",
+        "typescript-scripting",
+        "python-scripting",
+        "rust-scripting",
+      ],
+      forbidden_phrases: ["monorepo workflows", "Monorepo work is mostly boundary work"],
+    },
+    {
+      id: "sparse-package-workspace-intent",
+      expected_skill_ids: ["monorepo-workflows"],
+      expected_none: false,
+      why: "names a package workspace refactor across shared packages, which is workspace tooling",
+      task: "Plan a package workspace refactor across shared packages in a sparse git checkout.",
+      dirs: [],
+      files: {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        "README.md": "# Sparse checkout\nPackage manifests are outside this sparse checkout.\n",
+      },
+      expect: ["git", "monorepo-workflows"],
+      reject: ["shell-scripting", "typescript-scripting", "python-scripting", "rust-scripting"],
+      forbidden_phrases: ["Shell Scripting", "Python Scripting", "Rust Scripting"],
+    },
+    {
+      id: "http-timeout-not-command-intent",
+      expected_skill_ids: [],
+      expected_none: true,
+      why:
+        "timeout here is an HTTP client setting, not a slow command; long-running-commands must NOT be selected. Falsifier pair with sparse-command-timeout-intent",
+      task: "Fix HTTP client timeout handling in this notes-only git checkout.",
+      dirs: ["notes"],
+      files: {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        "notes/http.md": "# HTTP notes\nThe request timeout should be configurable.\n",
+      },
+      expect: ["git"],
+      reject: [
+        "long-running-commands",
+        "shell-scripting",
+        "typescript-scripting",
+        "python-scripting",
+        "rust-scripting",
+      ],
+      forbidden_phrases: ["Long-Running Commands", "long-running commands"],
+    },
+    {
+      id: "sparse-command-timeout-intent",
+      expected_skill_ids: ["long-running-commands"],
+      expected_none: false,
+      why:
+        "names a command timeout on a slow build, which is a long-running command. Falsifier pair with http-timeout-not-command-intent",
+      task: "Diagnose a command timeout while running a slow build in a sparse git checkout.",
+      dirs: [],
+      files: {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        "README.md": "# Sparse checkout\nBuild files are outside this sparse checkout.\n",
+      },
+      expect: ["git", "long-running-commands"],
+      reject: ["shell-scripting", "typescript-scripting", "python-scripting", "rust-scripting"],
+      forbidden_phrases: [
+        "Shell Scripting",
+        "TypeScript Scripting",
+        "Python Scripting",
+        "Rust Scripting",
+      ],
+    },
+  ]
+}
+
+/** Write one fixture project under `root/<fixture.id>`. */
+pub fn write_skill_dogfood_fixture(fs: HarnessFs, root: string, fixture: dict) -> string {
+  const project = path_join(root, to_string(fixture?.id ?? "fixture"))
+  fs.mkdir(project, true)
+  for dir in fixture?.dirs ?? [] {
+    fs.mkdir(path_join(project, to_string(dir)), true)
+  }
+  for rel in keys(fixture?.files ?? {}) {
+    const path = path_join(project, rel)
+    ensure_parent_dir(fs, path)
+    fs.write_text(path, to_string(fixture.files[rel] ?? ""))
+  }
+  return project
+}

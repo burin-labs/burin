@@ -1,0 +1,59 @@
+/**
+ * The one Cargo invocation that builds an eval-owned `burin headless` binary.
+ *
+ * Every launcher that compiles the headless binary for evaluation (the local
+ * run-eval preflight, the remote GPU-host plan) renders this list, so the
+ * profile is decided once.
+ *
+ * `--profile eval`: inherits release (opt-level 3, so `optimized: true`) with
+ * thin LTO off. On a Linux build host a one-line change rebuilt in 8 s against 314 s for
+ * `--release`, because the `burin` link was 297 s of that. The
+ * binary stamps `buildProfile: "eval"`, so a meter row can tell it from a
+ * shipped LTO build. The reasoning below is why it is not the dev profile:
+ *
+ * (original rationale, for `--release`) the dev and test profiles pin the linked Harn crates at
+ * opt-level 0 (`[profile.dev]` in `crates/burin-tui/Cargo.toml`, #1571), and the
+ * agent loop's bookkeeping between model calls runs 4-6x slower there. Measured
+ * on py-smoke against one model server at the same commit (#7550): the gap
+ * after each tool dispatch was 56-86 ms on an optimized binary and 272-348 ms
+ * on an unoptimized one, on both an idle Linux host and an idle Mac, about
+ * one extra second of loop wall per model call. A timing read from a
+ * dev-profile binary therefore measures the profile, not the loop, and the
+ * shipped product is a release build. The cold build costs more (a GPU host,
+ * 24 cores, no cache: 3:17 wall and 12.1 GB peak RSS for release against 1:52
+ * and 8.7 GB for test), which one short trial's overhead repays after roughly
+ * six trials; CI review and canary lanes that share artifacts with `cargo test`
+ * keep `--profile test` and their receipts record `optimized: false`.
+ *
+ * `--locked`: evaluation must never rewrite a tracked lockfile. Doing so
+ * dirties the checkout after startup and makes a later durable-run resume
+ * indistinguishable from a changed harness. A stale lockfile is an input
+ * error, so Cargo must report it instead of repairing it.
+ */
+pub fn headless_cargo_build_command() -> list<string> {
+  return [
+    "cargo",
+    "build",
+    "--locked",
+    "--profile",
+    "eval",
+    "-p",
+    "burin-tui-app",
+    "--bin",
+    "burin",
+  ]
+}
+
+/**
+ * The Cargo profile directory the invocation above writes into. A launcher that
+ * locates the built binary derives its path from this, not from a literal, so
+ * the binary it runs is the one this command just built.
+ */
+pub fn headless_cargo_profile_dir() -> string {
+  return "eval"
+}
+
+/** The same invocation as one shell line, for logs and remote plans. */
+pub fn headless_cargo_build_command_line() -> string {
+  return join(headless_cargo_build_command(), " ")
+}

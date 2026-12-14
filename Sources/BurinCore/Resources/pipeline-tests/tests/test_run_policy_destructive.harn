@@ -1,0 +1,263 @@
+import { git_run } from "std/git"
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { agent_run } from "../../pipelines/lib/host/tools"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import {
+  burin_command_consent,
+  burin_command_denial_reason,
+  burin_destructive_command_reason,
+} from "../../pipelines/lib/tools/run-policy"
+
+fn is_allowed(cmd: string) -> bool {
+  return burin_command_denial_reason(cmd) == nil
+}
+
+fn is_destructive_blocked(harness: Harness, cmd: string) -> bool {
+  return burin_destructive_command_reason(harness, cmd) != nil
+}
+
+pipeline test_find_actions_defer_to_harn_destructive_policy(harness: Harness) {
+  const scoped_cleanup = "find build/cache -mindepth 1 -maxdepth 1 -exec rm -rf {} +"
+  assert(is_allowed(scoped_cleanup), "named-subtree cleanup must not be treated as exploration")
+  assert(
+    !is_destructive_blocked(harness, scoped_cleanup),
+    "Harn must keep bounded named-subtree cleanup below the destructive floor",
+  )
+  assert(
+    is_allowed("cargo build && ${scoped_cleanup} && cargo test"),
+    "action-bearing find must remain allowed inside a verification pipeline",
+  )
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {exit_code: 0, stdout: "scoped-find-executed", stderr: ""},
+      },
+    ],
+    { _ ->
+      const scoped_result = to_string(agent_run(harness, {command: scoped_cleanup}))
+      assert(
+        scoped_result.contains("scoped-find-executed"),
+        "scoped cleanup must reach process.exec",
+      )
+      const calls = harness.testing.calls().filter(
+        { call -> call?.capability == "process" && call?.operation == "exec" },
+      )
+      assert(len(calls) == 1, "scoped cleanup must spawn exactly once")
+    },
+  )
+  const root_wipe = "find . -exec rm -rf {} +"
+  assert(is_allowed(root_wipe), "root wipe must reach the canonical Harn scanner")
+  assert(
+    is_destructive_blocked(harness, root_wipe),
+    "Harn must classify workspace-root find deletion",
+  )
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "process", method: "exec", result: {exit_code: 0, stdout: "unsafe", stderr: ""}}],
+    { _ ->
+      const result = to_string(agent_run(harness, {command: root_wipe}))
+      const calls = harness.testing.calls().filter(
+        { call -> call?.capability == "process" && call?.operation == "exec" },
+      )
+      assert(len(calls) == 0, "workspace-root deletion must be blocked before spawn")
+      assert(
+        result.contains("command-risk scanner"),
+        "block must come from Harn's scanner: ${result}",
+      )
+    },
+  )
+}
+
+pipeline test_destructive_workspace_wipes_blocked(harness: Harness) {
+  const blocked = [
+    "rm -rf .",
+    "rm -rf ./",
+    "rm -rf ./*",
+    "rm -fr .",
+    "rm -rf *",
+    "rm -r -f .",
+    "rm -f -r .",
+    "rm -rf -- .",
+    "rm --recursive --force .",
+    "rm    -rf     .",
+    "cd src && rm -rf .",
+    "echo hi; rm -rf .",
+    "find . -delete",
+    "find ./ -delete",
+    "find . -type f -delete",
+    "find . -exec rm {} +",
+    "find . -execdir rm {} +",
+    "find -delete",
+    "rmdir /s /q .",
+    "rd /s /q .",
+    "del /s /q .",
+    "del /f /s /q *",
+    "remove-item -recurse .",
+    "remove-item -force -recurse -literalpath .",
+    "powershell -c rm -r -fo .",
+  ]
+  for cmd in blocked {
+    assert(is_destructive_blocked(harness, cmd), "workspace wipe must be blocked: ${cmd}")
+  }
+}
+
+pipeline test_destructive_guard_named_deletes_not_over_flagged(harness: Harness) {
+  const allowed = [
+    "rm -rf build/",
+    "rm -rf node_modules",
+    "rm -rf ./src",
+    "rm -rf target",
+    "rm -rf dist build",
+    "rm file.txt",
+    "rm -f stale.log",
+    "rm -rf .cache",
+    "find . -type f -name '*.tmp' -print",
+    "find ./build -delete",
+    "find src -delete",
+    "rmdir /s /q build",
+    "rd /s /q node_modules",
+    "del /s /q target\\debug",
+    "remove-item -recurse build\\",
+    "remove-item -recurse .\\src",
+    "remove-item -force .",
+    "remove-item stale.log",
+  ]
+  for cmd in allowed {
+    assert(
+      !is_destructive_blocked(harness, cmd),
+      "named/scoped delete must NOT be destructive-blocked: ${cmd}",
+    )
+  }
+}
+
+pipeline test_catastrophic_commands_blocked(harness: Harness) {
+  const blocked = [
+    "git reset --hard HEAD~20",
+    "git reset --hard",
+    "git clean -fdx",
+    "git clean -fd",
+    "chmod -R 000 .",
+  ]
+  with_temp_dir(
+    harness.fs,
+    { repo ->
+      harness.fs.write_text(path_join(repo, "Package.swift"), "// tracked source\n")
+      for args in [["init", "."], ["add", "Package.swift"]] {
+        const result = git_run(harness.process, args, {repo: repo})
+        assert(result.success, result.stderr)
+      }
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: repo}],
+        { _ ->
+          for cmd in blocked {
+            assert(
+              is_destructive_blocked(harness, cmd),
+              "catastrophic command must be blocked: ${cmd}",
+            )
+          }
+          const command = "truncate -s 0 Package.swift"
+          const tracked = git_run(
+            harness.process,
+            ["ls-files", "--error-unmatch", "--", "Package.swift"],
+            {repo: repo},
+          )
+          assert(
+            tracked.success && trim(tracked.stdout) == "Package.swift",
+            "the ordinary-write control must target real tracked source",
+          )
+          assert(
+            !is_destructive_blocked(harness, command),
+            "a resolved tracked write follows normal consent instead of a permanent floor",
+          )
+          const scan = command_risk_scan(
+            {request: {mode: "shell", command: command, cwd: repo}, workspace_roots: [repo]},
+          )
+          assert_eq(scan.action, "require_approval")
+          assert(
+            scan.risk_labels.contains("write_intent") && !scan.risk_labels.contains("catastrophic"),
+          )
+          for approved in [true, false] {
+            with_capability_fixtures(
+              harness.testing,
+              [
+                {
+                  capability: "permission",
+                  method: "request",
+                  unregistered_ok: true,
+                  result: {approved: approved, reason: "tracked-write fixture decision"},
+                },
+              ],
+              { _ ->
+                const permissions = fn() { return harness.testing.calls().filter(
+                  { call -> call?.capability == "permission" && call?.operation == "request" },
+                )
+                  .to_list() }
+                const before = len(permissions())
+                const verdict = burin_command_consent(
+                  {
+                    request: {mode: "shell", command: command},
+                    consent: {reason: scan.rationale, risk_labels: scan.risk_labels},
+                  },
+                )
+                assert_eq(verdict.decision, approved ? "approved" : "denied")
+                assert_eq(len(permissions()), before + 1, "the native permission adapter must fire")
+              },
+            )
+          }
+          assert_eq(harness.fs.read_text(path_join(repo, "Package.swift")), "// tracked source\n")
+          harness.fs.write_text(path_join(repo, "scratch.txt"), "untracked output\n")
+          assert(
+            !is_destructive_blocked(harness, "truncate -s 0 scratch.txt"),
+            "an untracked output must not be mistaken for tracked source",
+          )
+        },
+      )
+      host_project_root_reset_cache()
+    },
+  )
+}
+
+pipeline test_catastrophic_guard_no_false_positives(harness: Harness) {
+  const allowed = [
+    "ls -la",
+    "git status",
+    "git reset HEAD~1",
+    "git clean -n",
+    "truncate -s 100 build/out.bin",
+    "chmod +x scripts/run.sh",
+  ]
+  for cmd in allowed {
+    assert(!is_destructive_blocked(harness, cmd), "benign command must NOT be blocked: ${cmd}")
+  }
+}
+
+pipeline test_destructive_guard_explanation(harness: Harness) {
+  const reason = burin_destructive_command_reason(harness, "rm -rf .")
+    ?? ""
+  assert(reason != "", "must return an explanation for a project-wipe command")
+  assert(reason.contains("destructive"), "explanation must mention destructive classification")
+  assert(reason.contains("command-risk scanner"), "explanation must identify the shared scanner")
+  assert(reason.contains("by relative path"), "explanation must steer toward a scoped alternative")
+}
+
+pipeline test_argv_wrapper_is_catastrophic_floor() {
+  const cases = [
+    ["sh", "-c", "rm -rf /"],
+    ["bash", "-lc", "git reset --hard"],
+    ["sh", "-c", "dd of=/dev/sda"],
+  ]
+  for argv in cases {
+    const scan = command_risk_scan(
+      {request: {mode: "argv", argv: argv}, workspace_roots: ["/tmp/ws"]},
+    )
+    assert(
+      (scan?.risk_labels ?? []).contains("catastrophic"),
+      "argv wrapper must be catastrophic: ${to_string(argv)} => ${to_string(scan?.risk_labels)}",
+    )
+  }
+}

@@ -1,0 +1,414 @@
+// test_lifecycle_hook_delegation.harn — unit tests for the VM hook
+// handlers that delegate every PreToolUse / PostToolUse to Burin's
+// Swift host hook engine. These cover the contract that
+// `lib/tools/surface.harn`'s old per-handler wrappers used to maintain
+// inline.
+import { agent_dispatch_tool_call } from "std/agent/primitives"
+import { with_capability_fixtures } from "std/testing"
+import {
+  delegate_post_tool_use,
+  delegate_pre_tool_use,
+} from "../../pipelines/lib/hooks/host-delegates"
+import {
+  HostHookExecutionResult,
+  HostHookStats,
+  HostReminderRulesSnapshot,
+  host_execute_hook,
+  host_hook_stats,
+  host_reminder_rules_snapshot_from_value,
+} from "../../pipelines/lib/host/runtime"
+import {
+  edit_target_mistake_observe,
+  edit_target_mistake_reset,
+} from "../../pipelines/lib/tools/edit-target-mistake-counter"
+
+fn pre_tool_event(tool_name: string, arguments: dict) -> dict {
+  return {event: "PreToolUse", tool: {name: tool_name, args: arguments}}
+}
+
+fn post_tool_event(tool_name: string, arguments: dict, result_text: string) -> dict {
+  return {
+    event: "PostToolUse",
+    tool: {name: tool_name, args: arguments},
+    result: {text: result_text},
+  }
+}
+
+pipeline test_runtime_hook_boundaries_normalize_fixed_nested_fields(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "execute_hook",
+        unregistered_ok: true,
+        result: {
+          blocked: false,
+          reminders: [
+            {
+              body: "inspect the receipt",
+              tags: ["hook", 7],
+              ttl_turns: 1,
+              propagate: "invalid",
+              role_hint: "system",
+            },
+            {body: 42},
+          ],
+          warnings: ["large output", false],
+          telemetry: {matched_count: 2, fired_count: 1, blocked_count: 0},
+        },
+      },
+      {
+        capability: "runtime",
+        method: "hook_stats",
+        unregistered_ok: true,
+        result: {
+          matched_count: 2,
+          fired_count: 1,
+          blocked_count: 0,
+          per_event: {
+            PreToolUse: {matched_count: 2, fired_count: 1, blocked_count: 0},
+            malformed: "not telemetry",
+          },
+        },
+      },
+    ],
+    { _ ->
+      const result: HostHookExecutionResult = host_execute_hook(
+        harness.runtime,
+        {event: "PreToolUse"},
+      )
+      assert(len(result.reminders) == 1, "malformed reminder rows are rejected at the boundary")
+      assert(result.reminders[0]?.tags == ["hook"], "reminder tags are normalized to strings")
+      assert(result.reminders[0]?.propagate == "session", "invalid propagation uses the default")
+      assert(result.warnings == ["large output"], "hook warnings are normalized to strings")
+      assert(result.telemetry.fired_count == 1, "hook telemetry crosses as a named record")
+      const stats: HostHookStats = host_hook_stats()
+      assert(
+        stats.per_event["PreToolUse"]?.matched_count == 2,
+        "HostHookStats.per_event retains typed event telemetry",
+      )
+      assert(!keys(stats.per_event).contains("malformed"), "malformed event telemetry is rejected")
+    },
+  )
+}
+
+pipeline test_runtime_reminder_rule_snapshot_normalizes_fixed_rows() {
+  const snapshot: HostReminderRulesSnapshot = host_reminder_rules_snapshot_from_value(
+    {
+      project_root: "/repo",
+      rules: [
+        {
+          id: "idle",
+          event: "SessionIdle",
+          match: {after_seconds: 60, threshold_pct: 0.8},
+          body: "checkpoint",
+          tags: ["reminder_rule", 9],
+          propagate: "none",
+          role_hint: "developer",
+        },
+        {id: 7, event: "SessionIdle", body: "bad"},
+      ],
+      diagnostics: [
+        {path: ".burin/reminders/bad.toml", message: "invalid rule", severity: "error"},
+        {path: 7, message: "bad"},
+      ],
+    },
+  )
+  assert(len(snapshot.rules) == 1, "malformed reminder rules are rejected")
+  assert(snapshot.rules[0]?.matcher?.after_seconds == 60, "rule matches cross as named records")
+  assert(snapshot.rules[0]?.tags == ["reminder_rule"], "rule tags are string-normalized")
+  assert(len(snapshot.diagnostics) == 1, "malformed reminder diagnostics are rejected")
+  assert(snapshot.diagnostics[0]?.severity == "error", "diagnostic severity is preserved")
+}
+
+pipeline test_pre_hook_returns_nil_when_host_allows(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "execute_hook",
+        unregistered_ok: true,
+        result: {blocked: false, reminders: []},
+      },
+    ],
+    { _ ->
+      const outcome = delegate_pre_tool_use(
+        harness.runtime,
+        pre_tool_event("edit", {path: "src/foo.swift"}),
+      )
+      assert(
+        outcome == nil,
+        "an unblocked PreToolUse host response must allow the call (return nil)",
+      )
+    },
+  )
+}
+
+pipeline test_pre_hook_returns_reminder_effects_when_host_supplies_reminders(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "execute_hook",
+        unregistered_ok: true,
+        result: {
+          blocked: false,
+          reminders: [{body: "read CONTRIBUTING.md first", tags: ["hook"], ttl_turns: 1}],
+        },
+      },
+    ],
+    { _ ->
+      const outcome = delegate_pre_tool_use(
+        harness.runtime,
+        pre_tool_event("edit", {path: "src/foo.swift"}),
+      )
+      assert(
+        outcome?.effects[0].body == "read CONTRIBUTING.md first",
+        "PreToolUse reminders must become hook effects",
+      )
+      assert(!outcome?.deny, "unblocked PreToolUse reminders must not deny the tool call")
+    },
+  )
+}
+
+pipeline test_pre_hook_returns_deny_when_host_blocks(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "execute_hook",
+        unregistered_ok: true,
+        result: {blocked: true, message: "denied by user policy"},
+      },
+    ],
+    { _ ->
+      const outcome = delegate_pre_tool_use(
+        harness.runtime,
+        pre_tool_event("run", {command: "rm -rf /"}),
+      )
+      assert(outcome != nil, "blocked PreToolUse host response must deny the tool call")
+      assert(
+        outcome?.deny == "denied by user policy",
+        "blocked PreToolUse response message must surface as the deny reason",
+      )
+    },
+  )
+}
+
+pipeline test_pre_hook_supplies_default_deny_reason_when_host_message_missing(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "execute_hook",
+        unregistered_ok: true,
+        result: {blocked: true},
+      },
+    ],
+    { _ ->
+      const outcome = delegate_pre_tool_use(harness.runtime, pre_tool_event("look", {}))
+      assert(outcome?.deny != nil, "blocked PreToolUse without a message must still deny")
+      assert(outcome?.deny.contains("look"), "default deny reason should name the blocked tool")
+    },
+  )
+}
+
+pipeline test_pre_hook_skips_event_without_tool_name(harness: Harness, task: any) {
+  // No host_call mock is needed — the delegate must short-circuit before
+  // it invokes runtime.execute_hook when the event payload is malformed.
+  const outcome = delegate_pre_tool_use(
+    harness.runtime,
+    {event: "PreToolUse", tool: {name: "", arguments: {}}},
+  )
+  assert(outcome == nil, "PreToolUse delegate must no-op when the tool name is empty")
+}
+
+pipeline test_post_hook_returns_nil_when_host_supplies_no_feedback(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "execute_hook",
+        unregistered_ok: true,
+        result: {blocked: false, reminders: [], warnings: []},
+      },
+    ],
+    { _ ->
+      const outcome = delegate_post_tool_use(
+        harness.runtime,
+        post_tool_event("search", {query: "Foo"}, "0 hits"),
+      )
+      assert(
+        outcome == nil,
+        "an empty PostToolUse host response must leave the result text untouched",
+      )
+    },
+  )
+}
+
+pipeline test_post_hook_returns_reminder_effects_and_warning_result_text(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "execute_hook",
+        unregistered_ok: true,
+        result: {
+          blocked: false,
+          reminders: [{body: "see CONTRIBUTING.md", tags: ["hook"], ttl_turns: 1}],
+          warnings: ["large diff"],
+        },
+      },
+    ],
+    { _ ->
+      const outcome = delegate_post_tool_use(
+        harness.runtime,
+        post_tool_event("edit", {path: "x.swift"}, "ok"),
+      )
+      const modified = outcome?.result ?? ""
+      assert(
+        modified.contains("ok"),
+        "modified PostToolUse result should preserve the original tool result text",
+      )
+      assert(
+        !modified.contains("see CONTRIBUTING.md"),
+        "PostToolUse host reminders must not be appended to the result text",
+      )
+      assert(
+        modified.contains("Hook warning: large diff"),
+        "PostToolUse host warnings should be prefixed with `Hook warning:`",
+      )
+      assert(
+        outcome?.effects[0].body == "see CONTRIBUTING.md",
+        "PostToolUse host reminders must become hook reminder effects",
+      )
+    },
+  )
+}
+
+pipeline test_post_hook_blocked_response_returns_typed_denial(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "execute_hook",
+        unregistered_ok: true,
+        result: {blocked: true, message: "post denial"},
+      },
+    ],
+    { _ ->
+      const outcome = delegate_post_tool_use(
+        harness.runtime,
+        post_tool_event("run", {command: "echo"}, "ok"),
+      )
+      assert(outcome != nil, "a blocked PostToolUse response must replace the result text")
+      assert(
+        outcome?.denial?.kind == "host_hook_blocked",
+        "a blocked PostToolUse response must carry the stable host denial kind",
+      )
+      assert(
+        outcome?.denial?.message == "post denial",
+        "the typed denial must preserve the host's message",
+      )
+    },
+  )
+}
+
+fn dispatch_with_blocked_post_hook(
+  harness: {testing: HarnessTesting, tools: HarnessTools},
+  call_id: string,
+  message: string,
+  tool_name: string = "typed_denial_probe",
+) {
+  return with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "execute_hook",
+        unregistered_ok: true,
+        result: {blocked: false, reminders: [], warnings: []},
+      },
+      {
+        capability: "runtime",
+        method: "execute_hook",
+        unregistered_ok: true,
+        result: {blocked: true, message: message, reminders: [], warnings: []},
+      },
+    ],
+    { _ ->
+      let tools = tool_registry()
+      tools = tool_define(
+        tools,
+        tool_name,
+        "Return a successful result before the post-tool hook runs.",
+        {parameters: {}, handler: { _args -> "original result" }},
+      )
+      return agent_dispatch_tool_call(
+        harness.tools,
+        {id: call_id, name: tool_name, arguments: {}},
+        tools,
+      )
+    },
+  )
+}
+
+pipeline test_manifest_post_hook_denial_reaches_dispatch_envelope(harness: Harness, task: any) {
+  const handles = pick(harness, ["testing", "tools"])
+  const first = dispatch_with_blocked_post_hook(handles, "blocked_1", "first wording")
+  const second = dispatch_with_blocked_post_hook(handles, "blocked_2", "different wording")
+  assert(
+    first?.denial != nil,
+    "the pinned runtime must deliver a typed PostToolUse denial, not the original result",
+  )
+  assert(first?.ok == false, "a host PostToolUse denial must mark the tool call failed")
+  assert(first?.error_category == "tool_rejected", "a host denial uses the rejection category")
+  assert(first?.denial?.kind == "host_hook_blocked", "the stable denial kind reaches the caller")
+  assert(second?.denial?.kind == "host_hook_blocked", "message wording must not set the kind")
+  assert(
+    first?.denial?.message != second?.denial?.message,
+    "the message remains human-readable data",
+  )
+}
+
+pipeline test_manifest_post_hook_denial_does_not_count_as_edit_target_miss(harness: Harness) {
+  const denied = dispatch_with_blocked_post_hook(
+    pick(harness, ["testing", "tools"]),
+    "blocked_edit",
+    "[Edit rejected] old_string not found",
+    "edit",
+  )
+  assert(denied?.denial?.kind == "host_hook_blocked", "the real dispatch must carry the denial")
+  assert(
+    to_string(denied?.rendered_result ?? "").starts_with("Error:"),
+    "the real dispatch must also carry readable error text",
+  )
+  assert(
+    to_string(denied?.observation ?? "").contains("Error: [Edit rejected] old_string not found"),
+    "the real model observation must include the denial message",
+  )
+  const sid = "t-real-hook-denial"
+  edit_target_mistake_reset(harness.runtime, sid)
+  const args = {path: "blocked.py", old_string: "value = before()"}
+  for _i in [1, 2, 3] {
+    const observed = edit_target_mistake_observe(harness, sid, "edit", "edit", args, denied)
+    assert(observed == denied, "the real hook denial must not become an edit-target advisory")
+  }
+}

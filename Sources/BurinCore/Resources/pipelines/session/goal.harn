@@ -1,0 +1,140 @@
+// session/goal.harn
+//
+// Shared slash-command backend for `/goal` in the TUI and IDE.
+import {
+  clear_session_goal,
+  get_session_goal,
+  render_session_goal_text,
+  session_goal_id_from,
+  set_session_goal,
+} from "../lib/agent/session_goal"
+import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+fn clean_text(value: any) -> string {
+  return to_string(value ?? "").trim()
+}
+
+fn unquote_token_text(value: string) -> string {
+  let text = clean_text(value)
+  if len(text) >= 2
+    && ((text.starts_with("\"") && text.ends_with("\""))
+      || (text.starts_with("'")
+        && text.ends_with("'"))) {
+    text = text[1:len(text) - 1]
+  }
+  return text.trim()
+}
+
+fn goal_usage() -> string {
+  return "Usage: /goal [set <text> [--verify <cmd>] | show | clear]"
+}
+
+fn parse_set_args(tokens: list) -> dict {
+  let objective_tokens: list = []
+  let verify_tokens: list = []
+  let saw_verify = false
+  for raw in tokens {
+    const token = to_string(raw ?? "")
+    if saw_verify {
+      verify_tokens = verify_tokens + [token]
+      continue
+    }
+    if token == "--verify" {
+      saw_verify = true
+      continue
+    }
+    if token.starts_with("--verify=") {
+      saw_verify = true
+      const value = token[len("--verify="):]
+      if value {
+        verify_tokens = verify_tokens + [value]
+      }
+      continue
+    }
+    objective_tokens = objective_tokens + [token]
+  }
+  return {
+    objective: clean_text(join(objective_tokens, " ")),
+    verify_command: unquote_token_text(join(verify_tokens, " ")),
+  }
+}
+
+/**
+ * Execute the shared `/goal` slash-command backend for the active session. The
+ * goal lives in the session's canonical journal, so a command that runs outside
+ * a turn prepares the session's run itself: that run hydrates a cold session and
+ * owns the write.
+ */
+pub fn session_goal_command_result(agent: HarnessAgent, input: dict = {}) -> dict {
+  const session_id = session_goal_id_from(agent, input)
+  const args: list = input?.args ?? []
+  const first = if len(args) > 0 {
+    clean_text(args[0] ?? "").lower()
+  } else {
+    clean_text(input?.action ?? "").lower()
+  }
+  if !session_id {
+    return {ok: false, action: first, text: "No active session for /goal."}
+  }
+  // A read takes no run: a live turn holds the session's writer lease, and
+  // the goal is read from the journal without it.
+  if first == "" || first == "show" || first == "status" {
+    const goal = get_session_goal(agent, session_id)
+    return {ok: true, action: "show", goal: goal, text: render_session_goal_text(goal)}
+  }
+  return agent.with_run(
+    session_id,
+    {session_id: session_id},
+    { -> session_goal_command_in_run(agent, session_id, args, first, input) },
+  )
+}
+
+fn session_goal_command_in_run(
+  agent: HarnessAgent,
+  session_id: string,
+  args: list,
+  first: string,
+  input: dict,
+) -> dict {
+  if first == "clear" || first == "unset" {
+    const existed = clear_session_goal(agent, session_id)
+    return {
+      ok: true,
+      action: "clear",
+      cleared: existed,
+      text: if existed {
+        "Cleared session goal."
+      } else {
+        "No active goal."
+      },
+    }
+  }
+  if first == "set" {
+    const parsed = parse_set_args(args[1:])
+    const objective = clean_text(parsed?.objective ?? "")
+    if !objective {
+      return {ok: false, action: "set", text: goal_usage()}
+    }
+    const source = clean_text(input?.source ?? "")
+    const goal = set_session_goal(
+      agent,
+      session_id,
+      objective,
+      {verify_command: parsed?.verify_command ?? "", source: source ? source : "user"},
+    )
+    return {ok: true, action: "set", goal: goal, text: render_session_goal_text(goal)}
+  }
+  return {ok: false, action: first, text: goal_usage()}
+}
+
+pipeline session_goal(harness: Harness, task: any) {
+  const input = host_pipeline_input(harness.env) ?? pipeline_input(harness.env) ?? {}
+  const result = session_goal_command_result(harness.agent, input)
+  const output_format = clean_text(input?.output_format ?? "").lower()
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(harness, json_stringify(result))
+    return
+  }
+  host_set_result(harness, to_string(result?.text ?? ""))
+}

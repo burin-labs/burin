@@ -1,0 +1,52 @@
+import { agent_session_messages } from "std/agent/state"
+import {
+  HostVerificationWriteEpoch,
+  host_verification_pending_write,
+} from "../../types/host-verification"
+import { VerificationRules } from "./model"
+import { observations } from "./read-results"
+import { build_evidence } from "./reducer"
+
+/** Use the shared reducer's write version rather than recounting writes elsewhere. */
+pub fn source_version_from_messages(
+  harness: Harness,
+  messages: list,
+) -> HostVerificationWriteEpoch {
+  const rules = VerificationRules {
+    declared_command: "",
+    project_command: "",
+    host_run_verification: false,
+    max_change_credit: 0,
+  }
+  let version = build_evidence(
+    harness,
+    observations(harness, messages, rules, "callback", 0, "writes"),
+    rules,
+  ).source_version
+  version.message_count = len(messages)
+  return version
+}
+
+pub fn source_version_for_session(
+  harness: Harness,
+  session_id: string,
+) -> HostVerificationWriteEpoch {
+  const messages = if session_id {
+    try {
+      agent_session_messages(harness.agent, session_id)
+    } catch {
+      []
+    }
+  } else {
+    []
+  }
+  const committed = source_version_from_messages(harness, messages)
+  const pending = host_verification_pending_write(harness.runtime, session_id)
+  if pending != nil
+    && (pending.source_write_count > committed.source_write_count
+      || (pending.source_write_count == committed.source_write_count
+        && pending.message_count > committed.message_count)) {
+    return pending
+  }
+  return committed
+}

@@ -1,0 +1,1747 @@
+import { agent_capture_events } from "std/agent/events"
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import "../../pipelines/lib/context/prompt-format"
+import { host_project_root_reset_cache, host_write_file } from "../../pipelines/lib/host/workspace"
+import { record_headless_verify_seed_decision } from "../../pipelines/lib/runtime/completion-judge"
+import {
+  burin_terminal_post_turn_callback,
+  post_write_reset_session_state,
+  stop_policy_flag_key,
+  stop_policy_routing,
+  stop_policy_variant,
+} from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  fresh_tool_outcome_test_session,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { loop_recovery_receipts } from "./stuck_handoff_test_helpers"
+import { read_only_task_intent_fixture } from "./task_intent_test_helpers"
+import {
+  burin_agent_post_turn_callback,
+  burin_post_turn_callback,
+  burin_self_verifying_post_turn_callback,
+  inject_red_post_write_verify_transcript,
+  seed_green_verify,
+  with_empty_project,
+  workflow_command_result_fixture,
+  workflow_emit_loop_result,
+} from "./workflow_runtime_test_helpers"
+
+/** Pin a stop-policy variant for one test scenario (production never sets this). */
+pub fn pin_stop_policy_variant(runtime: HarnessRuntime, variant: string) -> nil {
+  runtime.store_set("burin.stop_policy.test_variant_override", variant)
+  return nil
+}
+
+/** Clear the stop-policy test override so later scenarios resolve normally. */
+pub fn clear_stop_policy_variant(runtime: HarnessRuntime) -> nil {
+  runtime.store_set("burin.stop_policy.test_variant_override", nil)
+  return nil
+}
+
+pipeline test_post_turn_callback_does_not_prefill_when_done_sentinel_present(
+  harness: Harness,
+  task: any,
+) {
+  const info = {
+    iteration: 1,
+    tool_names: [],
+    last_assistant_text: "All done. <done>${done_sentinel()}</done>",
+    session_successful_tools: ["edit"],
+    tool_results: [],
+    consecutive_single_tool_turns: 0,
+  }
+  const result = burin_post_turn_callback(harness, info)
+  assert(type_of(result) == "dict", "done-sentinel branch should return the stop dict")
+  assert(result?.stop ?? false, "done-sentinel branch should request loop stop")
+  assert(
+    to_string(result?.prefill ?? "") == "",
+    "done-sentinel branch must not also force a `<tool_call>` prefill",
+  )
+}
+
+fn verify_after_write_info() -> dict {
+  return {
+    iteration: 2,
+    tool_names: ["edit"],
+    successful_tool_names: ["edit"],
+    session_successful_tools: ["edit"],
+    session_has_edit: true,
+    tool_results: [{tool_name: "edit", status: "ok", result: "Created cmd/oxctl/status.go"}],
+    consecutive_single_tool_turns: 0,
+    last_assistant_text: "",
+  }
+}
+
+fn verify_after_write_tool_result_only_info() -> dict {
+  return {
+    iteration: 2,
+    tool_names: ["edit"],
+    successful_tool_names: [],
+    session_successful_tools: [],
+    session_has_edit: false,
+    tool_results: [{tool_name: "edit", status: "ok", result: "Created cmd/oxctl/status.go"}],
+    consecutive_single_tool_turns: 0,
+    last_assistant_text: "",
+  }
+}
+
+fn verify_after_write_tool_name_only_info(session_id: string = "") -> dict {
+  return {
+    session_id: session_id,
+    iteration: 2,
+    tool_names: ["edit"],
+    successful_tool_names: [],
+    session_successful_tools: [],
+    session_has_edit: false,
+    tool_results: [],
+    consecutive_single_tool_turns: 0,
+    last_assistant_text: "",
+  }
+}
+
+/** The two-file Go project the verify-after-write mocks name as required outputs. */
+fn seed_oxctl_status_fixture(fs: HarnessFs, dir: string) -> nil {
+  fs.mkdir(path_join(dir, "cmd/oxctl"), true)
+  fs.mkdir(path_join(dir, "internal/daemon/handlers"), true)
+  fs.write_text(path_join(dir, "cmd/oxctl/status.go"), "package main\n")
+  fs.write_text(path_join(dir, "internal/daemon/handlers/status.go"), "package handlers\n")
+  return nil
+}
+
+fn verify_after_write_mocks(project_root: string, required_paths: list) -> list<CapabilityFixture> {
+  return [
+    {capability: "workspace", method: "project_root", result: project_root},
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_provider: "anthropic",
+        selected_model: "claude-sonnet-4-20250514",
+        selected_tool_format: "text",
+        verify_command: "go test ./... -count=1",
+        required_output_paths: required_paths,
+      },
+    },
+  ]
+}
+
+fn verify_after_write_mocks_with_task(
+  project_root: string,
+  required_paths: list,
+  task_text: string,
+) -> list {
+  return [
+    {capability: "workspace", method: "project_root", result: project_root},
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_provider: "anthropic",
+        selected_model: "claude-sonnet-4-20250514",
+        selected_tool_format: "text",
+        verify_command: "go test ./... -count=1",
+        required_output_paths: required_paths,
+        task: task_text,
+      },
+    },
+  ]
+}
+
+fn verify_after_write_no_prefill_mocks(
+  project_root: string,
+  required_paths: list,
+) -> list<CapabilityFixture> {
+  return [
+    {capability: "workspace", method: "project_root", result: project_root},
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_provider: "fireworks",
+        selected_model: "accounts/fireworks/models/gpt-oss-120b",
+        selected_tool_format: "native",
+        verify_command: "go test ./... -count=1",
+        required_output_paths: required_paths,
+      },
+    },
+  ]
+}
+
+pipeline test_post_turn_callback_forces_verify_after_required_outputs_exist(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(dir, ["cmd/oxctl/status.go"]),
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "cmd"))
+          harness.fs.mkdir(path_join(dir, "cmd/oxctl"))
+          harness.fs.write_text(path_join(dir, "cmd/oxctl/status.go"), "package main\n")
+          const result = burin_post_turn_callback(harness, verify_after_write_info())
+          assert(type_of(result) == "dict", "post-write verifier nudge should be structured")
+          assert(
+            result?.kind == "verify_after_required_outputs",
+            "nudge should be specifically classified",
+          )
+          assert(
+            !to_string(result?.message ?? "").contains("go test ./... -count=1"),
+            "nudge should not repeat long verification commands on every edit",
+          )
+          assert(
+            to_string(result?.message ?? "").contains(
+              "runs the active verifier exactly as declared",
+            ),
+            "nudge should explain that verify runs the declared command without retyping",
+          )
+          assert(
+            to_string(result?.prefill ?? "").contains("verify({})"),
+            "nudge should prefill a verify call",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_post_turn_callback_waits_for_named_existing_target_before_verify(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  const sid = "verify_waits_for_named_existing_target"
+  post_write_reset_session_state(harness.runtime, sid)
+  const task_text = "Create src/schema.zig and wire it into src/main.zig."
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks_with_task(dir, ["src/schema.zig"], task_text),
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "src"))
+          harness.fs.write_text(path_join(dir, "src/schema.zig"), "pub const Schema = struct {};\n")
+          harness.fs.write_text(path_join(dir, "src/main.zig"), "pub fn main() void {}\n")
+          const result = burin_post_turn_callback(
+            harness,
+            verify_after_write_info()
+              + {
+                session_id: sid,
+                tool_results: [{tool_name: "edit", status: "ok", result: "Created src/schema.zig"}],
+              },
+          )
+          assert(
+            result == "",
+            "verify nudge must wait until task-named non-required target is touched; got ${json_stringify(result)}",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_post_turn_callback_verifies_after_named_existing_target_is_touched(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  const sid = "verify_after_named_existing_target_touched"
+  post_write_reset_session_state(harness.runtime, sid)
+  const task_text = "Create src/schema.zig and wire it into src/main.zig."
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks_with_task(dir, ["src/schema.zig"], task_text),
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "src"))
+          harness.fs.write_text(path_join(dir, "src/schema.zig"), "pub const Schema = struct {};\n")
+          harness.fs.write_text(path_join(dir, "src/main.zig"), "pub fn main() void {}\n")
+          const first = burin_post_turn_callback(
+            harness,
+            verify_after_write_info()
+              + {
+                session_id: sid,
+                tool_results: [{tool_name: "edit", status: "ok", result: "Created src/schema.zig"}],
+              },
+          )
+          assert(
+            first == "",
+            "first write should wait on src/main.zig; got ${json_stringify(first)}",
+          )
+          const second = burin_post_turn_callback(
+            harness,
+            verify_after_write_info()
+              + {
+                session_id: sid,
+                tool_results: [
+                  {tool_name: "edit", status: "ok", result: "Replaced lines in src/main.zig"},
+                ],
+              },
+          )
+          assert(
+            second?.kind == "verify_after_required_outputs",
+            "after the named existing target is touched, verify nudge should fire; got ${json_stringify(second)}",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_post_turn_callback_detects_successful_write_from_tool_result(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(dir, ["cmd/oxctl/status.go"]),
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "cmd"))
+          harness.fs.mkdir(path_join(dir, "cmd/oxctl"))
+          harness.fs.write_text(path_join(dir, "cmd/oxctl/status.go"), "package main\n")
+          const result = burin_post_turn_callback(
+            harness,
+            verify_after_write_tool_result_only_info(),
+          )
+          assert(
+            type_of(result) == "dict",
+            "tool-result-only write should still trigger verifier nudge",
+          )
+          assert(
+            result?.kind == "verify_after_required_outputs",
+            "tool-result-only write should be treated as a successful workspace write",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_post_turn_callback_detects_successful_write_from_tool_name_only_payload(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(dir, ["cmd/oxctl/status.go"]),
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "cmd"))
+          harness.fs.mkdir(path_join(dir, "cmd/oxctl"))
+          harness.fs.write_text(path_join(dir, "cmd/oxctl/status.go"), "package main\n")
+          const result = burin_post_turn_callback(harness, verify_after_write_tool_name_only_info())
+          assert(
+            result?.kind == "verify_after_required_outputs",
+            "tool-name-only write turns from the live loop should still trigger verifier nudge",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_post_turn_callback_does_not_force_verify_while_required_outputs_missing(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(
+          dir,
+          ["cmd/oxctl/status.go", "internal/daemon/handlers/status.go"],
+        ),
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "cmd"))
+          harness.fs.mkdir(path_join(dir, "cmd/oxctl"))
+          harness.fs.write_text(path_join(dir, "cmd/oxctl/status.go"), "package main\n")
+          const result = burin_post_turn_callback(harness, verify_after_write_info())
+          assert(
+            type_of(result) == "dict",
+            "an incomplete deliverable contract should ground the model; got ${to_string(result)}",
+          )
+          assert(
+            result?.kind == "deliverable_contract_incomplete",
+            "missing-output nudge is the deliverable-grounding kind, not verify_after_required_outputs; got ${json_stringify(result)}",
+          )
+          assert(
+            to_string(result?.message ?? "").contains("internal/daemon/handlers/status.go"),
+            "the grounding names the still-missing required file; got ${json_stringify(result)}",
+          )
+          assert(
+            !to_string(result?.prefill ?? "").contains("verify({})"),
+            "the grounding nudge must not prefill a premature verify call; got ${json_stringify(result)}",
+          )
+          assert(
+            to_string(result?.message ?? "").contains("Do not run `verify({})`"),
+            "the WORDS, not just the kind: the message must tell the model not to verify while a required file the verifier checks for is missing; got ${json_stringify(result)}",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/** Do not steer the model to verify while declared outputs are still missing. */
+pipeline test_post_turn_callback_verify_nudge_preempts_repair_loop_budget(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  const sid = "verify_preempts_loop_budget"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  for idx in [1, 2, 3, 4, 5] {
+    workflow_emit_loop_result(
+      harness,
+      sid,
+      "run_${to_string(idx)}",
+      "run",
+      "execute",
+      {command: "go test ./... -count=1"},
+      "failed",
+      {text: "Command failed: go test ./...\nFAIL"},
+    )
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(dir, ["cmd/oxctl/status.go"]),
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "cmd"))
+          harness.fs.mkdir(path_join(dir, "cmd/oxctl"))
+          harness.fs.write_text(path_join(dir, "cmd/oxctl/status.go"), "package main\n")
+          host_project_root_reset_cache()
+          const result = burin_post_turn_callback(
+            harness,
+            verify_after_write_tool_name_only_info(sid),
+          )
+          assert(
+            result?.kind == "verify_after_required_outputs",
+            "verifier nudge should preempt generic loop stop once required outputs exist; got ${json_stringify(result)}",
+          )
+        },
+      )
+    },
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  host_project_root_reset_cache()
+}
+
+pipeline test_self_verifying_success_clears_the_repair_loop_without_ordering_a_stop(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  const sid = "self_verify_success_preempts_loop_budget"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  for idx in [1, 2, 3, 4, 5, 6, 7, 8] {
+    workflow_emit_loop_result(
+      harness,
+      sid,
+      "run_${to_string(idx)}",
+      "run",
+      "execute",
+      {command: "go test ./... -count=1"},
+      "failed",
+      {text: "Command failed: go test ./...\nFAIL"},
+    )
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_no_prefill_mocks(dir, ["cmd/oxctl/status.go"]),
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "cmd"))
+          harness.fs.mkdir(path_join(dir, "cmd/oxctl"))
+          harness.fs.write_text(path_join(dir, "cmd/oxctl/status.go"), "package main\n")
+          const result = burin_self_verifying_post_turn_callback(
+            harness,
+            exact_success_after_failed_verify_info(harness.agent, sid),
+          )
+          assert(
+            result?.kind != "verification_passed_emit_done" && !(result?.stop ?? false),
+            "a green verifier neither stops the loop nor orders the stop; got ${json_stringify(result)}",
+          )
+        },
+      )
+    },
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  host_project_root_reset_cache()
+}
+
+fn failed_verification_info(session_id: string = "verify_failed_repair_test") -> dict {
+  return {
+    session_id: session_id,
+    iteration: 3,
+    tool_names: ["run"],
+    successful_tool_names: ["run"],
+    session_successful_tools: ["edit", "run"],
+    session_has_edit: true,
+    tool_results: [
+      {
+        tool_name: "run",
+        arguments: {command: "go test ./... -count=1"},
+        status: "ok",
+        result:
+          "[result of run]\nCommand failed (exit 1)\ncmd/oxctl/status.go:20:17: undefined: cli.ClientFromContext\n[end of run result]",
+      },
+    ],
+    consecutive_single_tool_turns: 0,
+    last_assistant_text: "",
+  }
+}
+
+fn failed_verification_lookup_info(session_id: string = "verify_failed_repair_test") -> dict {
+  return {
+    session_id: session_id,
+    iteration: 4,
+    tool_names: ["look"],
+    successful_tool_names: ["look"],
+    session_successful_tools: ["edit", "run", "look"],
+    session_has_edit: true,
+    tool_results: [
+      {
+        tool_name: "look",
+        status: "ok",
+        result: "func clientFrom(ctx context.Context) *client.Client",
+      },
+    ],
+    consecutive_single_tool_turns: 0,
+    last_assistant_text: "",
+  }
+}
+
+fn failed_verification_json_arguments_info(
+  session_id: string = "verify_failed_repair_test",
+) -> dict {
+  return {
+    session_id: session_id,
+    iteration: 3,
+    tool_names: ["run"],
+    successful_tool_names: ["run"],
+    session_successful_tools: ["edit", "run"],
+    session_has_edit: true,
+    tool_calls: [
+      {function: {name: "run", arguments: json_stringify({command: "go test ./... -count=1"})}},
+    ],
+    tool_results: [
+      {
+        tool_name: "run",
+        status: "ok",
+        result:
+          "[result of run]\nCommand failed (exit 1)\ncmd/oxctl/status.go:20:17: undefined: cli.ClientFromContext\n[end of run result]",
+      },
+    ],
+    consecutive_single_tool_turns: 0,
+    last_assistant_text: "",
+  }
+}
+
+fn failed_verification_result_text_command_info(
+  session_id: string = "verify_failed_repair_test",
+) -> dict {
+  return {
+    session_id: session_id,
+    iteration: 3,
+    tool_names: ["run"],
+    successful_tool_names: ["run"],
+    session_successful_tools: ["edit", "run"],
+    session_has_edit: true,
+    tool_results: [
+      {
+        tool_name: "run",
+        status: "ok",
+        result:
+          "[result of run]\nCommand failed: go test ./... -count=1\ncmd/oxctl/status.go:20:17: undefined: cli.ClientFromContext\n[end of run result]",
+      },
+    ],
+    consecutive_single_tool_turns: 0,
+    last_assistant_text: "",
+  }
+}
+
+fn partial_success_run_after_failed_verification_info(
+  session_id: string = "verify_failed_repair_test",
+) -> dict {
+  return {
+    session_id: session_id,
+    iteration: 4,
+    tool_names: ["run"],
+    successful_tool_names: ["run"],
+    session_successful_tools: ["edit", "run"],
+    session_has_edit: true,
+    tool_results: [
+      {
+        tool_name: "run",
+        arguments: {
+          command: "test -f cmd/oxctl/status.go && test -f internal/daemon/handlers/status.go",
+        },
+        status: "ok",
+        result: "[result of run]\nCommand succeeded (exit 0)\n[end of run result]",
+      },
+    ],
+    consecutive_single_tool_turns: 0,
+    last_assistant_text: "",
+  }
+}
+
+fn exact_success_after_failed_verify_info(
+  agent: HarnessAgent,
+  session_id: string = "verify_failed_repair_test",
+) -> dict {
+  seed_green_verify(agent, session_id)
+  return {
+    session_id: session_id,
+    iteration: 4,
+    tool_names: ["run"],
+    successful_tool_names: ["run"],
+    session_successful_tools: ["edit", "run"],
+    session_has_edit: true,
+    tool_results: [
+      {
+        tool_name: "run",
+        arguments: {command: "go test ./... -count=1"},
+        status: "ok",
+        result: "[result of run]\nCommand succeeded (exit 0)\n[end of run result]",
+      },
+    ],
+    consecutive_single_tool_turns: 0,
+    last_assistant_text: "",
+  }
+}
+
+/**
+ * #2253: the failed verify's tool result carries the formatter's
+ * `[no output captured]` swallow marker — the verify command's own `var=$(...)`
+ * capture discarded the diagnostics, so there is NO output to consult.
+ */
+fn swallowed_failed_verification_info(session_id: string) -> dict {
+  return {
+    session_id: session_id,
+    iteration: 3,
+    tool_names: ["run"],
+    successful_tool_names: ["run"],
+    session_successful_tools: ["edit", "run"],
+    session_has_edit: true,
+    tool_results: [
+      {
+        tool_name: "run",
+        arguments: {command: "go test ./... -count=1"},
+        status: "ok",
+        result:
+          "[result of run]\nCommand failed (exit 1)\nCommand run: go test ./... -count=1\n[no output captured] — the command failed but printed nothing: its own `var=$(...)` capture consumed the diagnostics into a shell variable.\nRecover the diagnostics by running the inner command directly:\n  go test ./... -count=1\n[end of run result]",
+      },
+    ],
+    consecutive_single_tool_turns: 0,
+    last_assistant_text: "",
+  }
+}
+
+/** The bare diagnostics-recovery run the swallowed-output nudge asked for. */
+fn recovery_run_after_swallowed_verification_info(session_id: string) -> dict {
+  return {
+    session_id: session_id,
+    iteration: 4,
+    tool_names: ["run"],
+    successful_tool_names: ["run"],
+    session_successful_tools: ["edit", "run"],
+    session_has_edit: true,
+    tool_results: [
+      {
+        tool_name: "run",
+        arguments: {command: "go test ./internal/daemon/... -run TestStatus -v"},
+        status: "ok",
+        result:
+          "[result of run]\nCommand failed (exit 1)\n--- FAIL: TestStatus (0.00s)\n    status_test.go:12: expected 5 got 4\n[end of run result]",
+      },
+    ],
+    consecutive_single_tool_turns: 0,
+    last_assistant_text: "",
+  }
+}
+
+pipeline test_post_turn_callback_nudges_repair_after_failed_verification(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(
+          dir,
+          ["cmd/oxctl/status.go", "internal/daemon/handlers/status.go"],
+        ),
+        { _ ->
+          seed_oxctl_status_fixture(harness.fs, dir)
+          const result = burin_post_turn_callback(
+            harness,
+            failed_verification_info("verify_failed_initial"),
+          )
+          assert(type_of(result) == "dict", "failed verifier nudge should be structured")
+          assert(
+            result?.kind == "repair_after_failed_verification",
+            "failed verifier nudge should be classified",
+          )
+          assert(
+            result?.verification?.command == "go test ./... -count=1",
+            "failed verifier nudge should carry the typed verification command",
+          )
+          assert(
+            result?.verification?.diagnostic_status == "observed"
+              && to_string(result?.verification?.diagnostic_excerpt ?? "").trim() != "",
+            "failed verifier nudge should carry a non-empty typed diagnostic excerpt",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * #2253: a verify failure whose tool result carries the swallow marker must
+ * NOT claim "use that output as the authority" (there is none) — it steers to
+ * the diagnostics-recovery run named in the tool result instead.
+ */
+pipeline test_post_turn_callback_swallowed_verify_failure_steers_recovery(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(
+          dir,
+          ["cmd/oxctl/status.go", "internal/daemon/handlers/status.go"],
+        ),
+        { _ ->
+          seed_oxctl_status_fixture(harness.fs, dir)
+          const result = burin_post_turn_callback(
+            harness,
+            swallowed_failed_verification_info("verify_failed_swallowed"),
+          )
+          assert(
+            result?.kind == "repair_after_failed_verification",
+            "swallowed verify failure should still arm repair; got ${json_stringify(result)}",
+          )
+          assert(
+            result?.verification?.diagnostic_status == "swallowed"
+              && result?.verification?.diagnostic_excerpt == "",
+            "swallowed verifier output must be represented as a typed absence",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * #2253: after a swallowed-output verify failure, ONE bare non-verify run (the
+ * recovery the nudge asked for) is allowed without the "verification was
+ * rerun" scold; the allowance is consumed, so a second one scolds as before.
+ */
+pipeline test_post_turn_callback_allows_one_recovery_run_after_swallowed_failure(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(
+          dir,
+          ["cmd/oxctl/status.go", "internal/daemon/handlers/status.go"],
+        ),
+        { _ ->
+          seed_oxctl_status_fixture(harness.fs, dir)
+          const sid = "verify_failed_swallowed_recovery"
+          const first = burin_post_turn_callback(harness, swallowed_failed_verification_info(sid))
+          assert(
+            first?.kind == "repair_after_failed_verification",
+            "swallowed verify failure should arm repair; got ${json_stringify(first)}",
+          )
+          const second = burin_post_turn_callback(
+            harness,
+            recovery_run_after_swallowed_verification_info(sid),
+          )
+          assert(
+            !to_string(second?.message ?? "").contains("still unrepaired"),
+            "the one recovery run must not be scolded as a blind verifier rerun; got ${json_stringify(second)}",
+          )
+          const third = burin_post_turn_callback(
+            harness,
+            recovery_run_after_swallowed_verification_info(sid),
+          )
+          assert(
+            to_string(third?.message ?? "").contains("still unrepaired"),
+            "the allowance is single-use: a second non-verify run scolds; got ${json_stringify(third)}",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_post_turn_callback_matches_verifier_json_arguments(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(
+          dir,
+          ["cmd/oxctl/status.go", "internal/daemon/handlers/status.go"],
+        ),
+        { _ ->
+          seed_oxctl_status_fixture(harness.fs, dir)
+          const result = burin_post_turn_callback(
+            harness,
+            failed_verification_json_arguments_info("verify_failed_json_args"),
+          )
+          assert(
+            result?.kind == "repair_after_failed_verification",
+            "provider-style JSON tool arguments should still match the exact verifier",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_post_turn_callback_matches_verifier_from_result_text(harness: Harness, task: any) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(
+          dir,
+          ["cmd/oxctl/status.go", "internal/daemon/handlers/status.go"],
+        ),
+        { _ ->
+          seed_oxctl_status_fixture(harness.fs, dir)
+          const result = burin_post_turn_callback(
+            harness,
+            failed_verification_result_text_command_info("verify_failed_result_text_command"),
+          )
+          assert(
+            result?.kind == "repair_after_failed_verification",
+            "run-result command headers should match the exact verifier when structured args are absent",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_post_turn_callback_partial_success_does_not_clear_failed_verifier_repair(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(
+          dir,
+          ["cmd/oxctl/status.go", "internal/daemon/handlers/status.go"],
+        ),
+        { _ ->
+          seed_oxctl_status_fixture(harness.fs, dir)
+          const sid = "partial_success_keeps_repair_pending"
+          const first = burin_post_turn_callback(harness, failed_verification_info(sid))
+          assert(
+            first?.kind == "repair_after_failed_verification",
+            "failed exact verifier should arm repair",
+          )
+          const second = burin_post_turn_callback(
+            harness,
+            partial_success_run_after_failed_verification_info(sid),
+          )
+          assert(
+            second?.kind == "repair_after_failed_verification",
+            "a weaker successful run must not clear the failed-verifier repair gate",
+          )
+          assert(
+            to_string(second?.message ?? "").contains(
+              "previous verifier failure was still unrepaired",
+            ),
+            "partial success should still force a repair edit; got ${json_stringify(second)}",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_post_turn_callback_exact_success_clears_failed_verifier_repair(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_no_prefill_mocks(
+          dir,
+          ["cmd/oxctl/status.go", "internal/daemon/handlers/status.go"],
+        ),
+        { _ ->
+          seed_oxctl_status_fixture(harness.fs, dir)
+          const sid = "exact_success_clears_repair_pending"
+          const first = burin_post_turn_callback(harness, failed_verification_info(sid))
+          assert(
+            first?.kind == "repair_after_failed_verification",
+            "failed exact verifier should arm repair",
+          )
+          const second = burin_post_turn_callback(
+            harness,
+            exact_success_after_failed_verify_info(harness.agent, sid),
+          )
+          assert(
+            second?.kind != "repair_after_failed_verification"
+              && second?.kind != "verification_passed_emit_done"
+              && !(second?.stop ?? false),
+            "a green exact verifier clears the repair without ordering the stop; got ${json_stringify(second)}",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_post_turn_callback_failed_verifier_nudge_preempts_repair_loop_budget(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  const sid = "failed_verify_preempts_loop_budget"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  for idx in [1, 2, 3, 4, 5] {
+    workflow_emit_loop_result(
+      harness,
+      sid,
+      "run_${to_string(idx)}",
+      "run",
+      "execute",
+      {command: "go test ./... -count=1"},
+      "failed",
+      {text: "Command failed: go test ./...\nFAIL"},
+    )
+  }
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(
+          dir,
+          ["cmd/oxctl/status.go", "internal/daemon/handlers/status.go"],
+        ),
+        { _ ->
+          seed_oxctl_status_fixture(harness.fs, dir)
+          host_project_root_reset_cache()
+          const result = burin_post_turn_callback(harness, failed_verification_info(sid))
+          assert(
+            result?.kind == "repair_after_failed_verification",
+            "failed-verifier nudge should preempt generic loop stop; got ${json_stringify(result)}",
+          )
+        },
+      )
+    },
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  host_project_root_reset_cache()
+}
+
+pipeline test_post_turn_callback_allows_one_lookup_then_forces_repair_edit(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(
+          dir,
+          ["cmd/oxctl/status.go", "internal/daemon/handlers/status.go"],
+        ),
+        { _ ->
+          seed_oxctl_status_fixture(harness.fs, dir)
+          const sid = "verify_failed_lookup_then_edit"
+          const first = burin_post_turn_callback(harness, failed_verification_info(sid))
+          assert(
+            first?.kind == "repair_after_failed_verification",
+            "first failed verifier turn should arm repair",
+          )
+          const second = burin_post_turn_callback(harness, failed_verification_lookup_info(sid))
+          assert(type_of(second) == "dict", "post-lookup repair nudge should be structured")
+          assert(
+            second?.kind == "repair_after_failed_verification",
+            "post-lookup nudge should keep repair kind",
+          )
+          assert(
+            to_string(second?.message ?? "").contains(
+              "lookup after the verifier failure is complete",
+            ),
+            "post-lookup nudge should explain why editing is now required",
+          )
+          assert(
+            to_string(second?.prefill ?? "").contains("edit("),
+            "post-lookup repair nudge should prefill an edit call",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_post_turn_callback_does_not_force_repair_while_required_outputs_missing(
+  harness: Harness,
+  task: any,
+) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        verify_after_write_mocks(
+          dir,
+          ["cmd/oxctl/status.go", "internal/daemon/handlers/status.go"],
+        ),
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "cmd"))
+          harness.fs.mkdir(path_join(dir, "cmd/oxctl"))
+          harness.fs.write_text(path_join(dir, "cmd/oxctl/status.go"), "package main\n")
+          const result = burin_post_turn_callback(
+            harness,
+            failed_verification_info("verify_failed_missing_outputs"),
+          )
+          assert(
+            result == "",
+            "failed-verifier repair nudge should wait until every declared output exists; got ${to_string(result)}",
+          )
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_host_write_file_defaults_are_valid_booleans(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "workspace",
+        method: "write_text",
+        unregistered_ok: true,
+        result: {success: true, message: "ok"},
+      },
+    ],
+    { _ ->
+      const result = host_write_file(harness, "tests/test_calc.py", "content")
+      assert(
+        result.success ?? false,
+        "host_write_file should be callable without optional bool args",
+      )
+    },
+  )
+}
+
+pipeline test_host_write_file_falls_back_to_native_harn_fs_when_host_is_absent(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const target_dir = path_join(root, "tests", "nested")
+      const target = path_join(target_dir, "test_calc.py")
+      with_capability_fixtures(
+        harness.testing,
+        [],
+        { _ ->
+          const created = host_write_file(harness, target, "one\n", false, false)
+          assert(
+            created.success ?? false,
+            "native fallback should create files when host returns nil",
+          )
+          assert(
+            harness.fs.exists(target_dir),
+            "native fallback should create missing parent directories",
+          )
+          assert(
+            harness.fs.read_text(target) == "one\n",
+            "native fallback should write real file content",
+          )
+          const rejected = host_write_file(harness, target, "two\n", false, false)
+          assert(!(rejected.success ?? false), "native fallback should honor overwrite=false")
+          assert(
+            to_string(rejected.message ?? "").contains("already exists"),
+            "overwrite=false rejection should keep the standard existing-file hint",
+          )
+          const overwritten = host_write_file(harness, target, "two\n", true, false)
+          assert(
+            overwritten.success ?? false,
+            "native fallback should overwrite when explicitly allowed",
+          )
+          assert(
+            harness.fs.read_text(target) == "two\n",
+            "native fallback should persist overwrite content",
+          )
+        },
+      )
+    },
+  )
+}
+
+// agent.stop_policy VARIANT flag (collapses the verify-gate / escalation decision)
+/**
+ * The flag key is the canonical, tracked id. Keeping it stable matters because
+ * `tracked_flags()` in scripts/lib/eval-flag-overlay.harn folds this exact key
+ * into the harness-config fingerprint.
+ */
+pipeline test_stop_policy_flag_key_is_canonical(task: any) {
+  assert(stop_policy_flag_key() == "agent.stop_policy", "stop-policy flag key is agent.stop_policy")
+}
+
+/**
+ * Default solo resolution (no overlay, no smart target) owns bounded forced-stop
+ * recovery. Explicit `off` remains the counterfactual floor and kill switch.
+ */
+pipeline test_stop_policy_default_resolves_forced_stop_recovery(harness: Harness, task: any) {
+  clear_stop_policy_variant(harness.runtime)
+  assert(
+    stop_policy_variant(harness) == "reverify_on_forced_stop",
+    "no overlay + no smart target resolves to bounded forced-stop recovery",
+  )
+}
+
+/** Each named variant resolves through, and any unknown variant degrades to off. */
+pipeline test_stop_policy_variant_override_resolves_each_named_variant(
+  harness: Harness,
+  task: any,
+) {
+  pin_stop_policy_variant(harness.runtime, "reverify")
+  assert(stop_policy_variant(harness) == "reverify", "reverify override resolves")
+  pin_stop_policy_variant(harness.runtime, "escalate_single")
+  assert(stop_policy_variant(harness) == "escalate_single", "escalate_single override resolves")
+  pin_stop_policy_variant(harness.runtime, "verify_repair")
+  assert(stop_policy_variant(harness) == "verify_repair", "verify_repair override resolves")
+  pin_stop_policy_variant(harness.runtime, "ladder")
+  assert(stop_policy_variant(harness) == "off", "retired ladder variant degrades to off")
+  pin_stop_policy_variant(harness.runtime, "nonsense")
+  assert(stop_policy_variant(harness) == "off", "an unrecognized variant degrades to the off floor")
+  clear_stop_policy_variant(harness.runtime)
+}
+
+/**
+ * The pure routing decision is the single switch each variant flows through.
+ * `off` runs neither collapsed branch (the floor); `reverify` runs only the
+ * verify-gate conversion; `escalate_single` runs only the single-rung
+ * escalation; `verify_repair` runs only the cheap-model repair conversion.
+ */
+pipeline test_stop_policy_routing_is_a_clean_switch(task: any) {
+  const off = stop_policy_routing("off")
+  assert(
+    !(off.reverify_enabled ?? true)
+      && !(off.verify_repair_enabled ?? true)
+      && !(off.escalation_enabled ?? true),
+    "off runs neither branch: the floor has no conversion or escalation",
+  )
+  const reverify = stop_policy_routing("reverify")
+  assert(
+    (reverify.reverify_enabled ?? false)
+      && !(reverify.verify_repair_enabled ?? true)
+      && !(reverify.escalation_enabled ?? true),
+    "reverify runs only the verify-gate conversion",
+  )
+  const repair = stop_policy_routing("verify_repair")
+  assert(
+    !(repair.reverify_enabled ?? true)
+      && (repair.verify_repair_enabled ?? false)
+      && !(repair.escalation_enabled ?? true),
+    "verify_repair runs only the cheap-model repair conversion",
+  )
+  const escalate = stop_policy_routing("escalate_single")
+  assert(
+    !(escalate.reverify_enabled ?? true)
+      && !(escalate.verify_repair_enabled ?? true)
+      && (escalate.escalation_enabled ?? false),
+    "escalate_single runs only the single-rung escalation",
+  )
+  assert(stop_policy_routing("nonsense").variant == "off", "an unrecognized variant routes as off")
+}
+
+// -------------------------------------------------------------------------------------------------
+// agent.stop_policy=reverify_on_forced_stop VARIANT: forced-stop convergence guard (t5 seam)
+// -------------------------------------------------------------------------------------------------
+
+/** Store key for the bounded verify-gate conversion counter (mirrors stage-policies). */
+pub fn reverify_conversions_key(session_id: string) -> string {
+  return "burin.workflow.verify_gate.${session_id}.reverify_conversions"
+}
+
+/** Reset the verify-gate conversion counter between scenarios. */
+pub fn clear_reverify_conversions(runtime: HarnessRuntime, session_id: string) -> nil {
+  runtime.store_set(reverify_conversions_key(session_id), nil)
+  return nil
+}
+
+pipeline test_stop_policy_off_honors_voluntary_done_without_conversion(
+  harness: Harness,
+  task: any,
+) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      pin_stop_policy_variant(harness.runtime, "off")
+      const sid = "stop_policy_off_voluntary_done"
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      clear_reverify_conversions(harness.runtime, sid)
+      harness.agent.inject(
+        sid,
+        {role: "tool", name: "edit", content: "[result of edit]\nUpdated Sources/App/main.swift"},
+      )
+      const result = burin_post_turn_callback(
+        harness,
+        {
+          session_id: sid,
+          iteration: 4,
+          tool_names: [],
+          tool_results: [],
+          session_has_edit: true,
+          last_assistant_text: "<done>${done_sentinel()}</done>",
+        },
+      )
+      assert(
+        type_of(result) == "dict" && (result?.stop ?? false),
+        "off floor honors voluntary done",
+      )
+      assert(
+        to_string(result?.kind ?? "") != "verify_required_before_stop",
+        "off floor must not convert voluntary done into a reverify directive",
+      )
+      assert(
+        harness.runtime.store_get(reverify_conversions_key(sid)) == nil,
+        "off floor never charges the reverify conversion counter",
+      )
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      clear_reverify_conversions(harness.runtime, sid)
+      clear_stop_policy_variant(harness.runtime)
+    },
+  )
+}
+
+/**
+ * `agent.stop_policy=reverify` owns voluntary completion attempts. A model that
+ * emits `<done>` after a source edit whose post-write verify is red/missing gets
+ * the same bounded reverify directive as a forced no-progress stop instead of a
+ * completed run.
+ */
+pipeline test_reverify_converts_voluntary_done_with_missing_post_write_verify(
+  harness: Harness,
+  task: any,
+) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      pin_stop_policy_variant(harness.runtime, "reverify")
+      const sid = "reverify_voluntary_done_missing"
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      clear_reverify_conversions(harness.runtime, sid)
+      harness.agent.inject(
+        sid,
+        {role: "tool", name: "edit", content: "[result of edit]\nUpdated Sources/App/main.swift"},
+      )
+      const result = burin_post_turn_callback(
+        harness,
+        {
+          session_id: sid,
+          iteration: 4,
+          tool_names: [],
+          tool_results: [],
+          session_has_edit: true,
+          last_assistant_text: "<done>${done_sentinel()}</done>",
+        },
+      )
+      assert(
+        type_of(result) == "dict" && result?.kind == "verify_required_before_stop",
+        "reverify must convert voluntary done over an unverified source write; got ${json_stringify(result)}",
+      )
+      assert(!(result?.stop ?? false), "converted voluntary done must continue the run")
+      assert(
+        to_string(result?.message ?? "").contains("Run the verification command now"),
+        "conversion message should force a fresh verification run",
+      )
+      assert(
+        (to_int(harness.runtime.store_get(reverify_conversions_key(sid))) ?? 0) == 1,
+        "voluntary done conversion charges the shared bounded counter",
+      )
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      clear_reverify_conversions(harness.runtime, sid)
+      clear_stop_policy_variant(harness.runtime)
+    },
+  )
+}
+
+pipeline test_reverify_honors_voluntary_done_after_green_post_write_verify(
+  harness: Harness,
+  task: any,
+) {
+  pin_stop_policy_variant(harness.runtime, "reverify")
+  const sid = "reverify_voluntary_done_green"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  clear_reverify_conversions(harness.runtime, sid)
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", "swift build")
+  harness.agent.inject(
+    sid,
+    {role: "tool", name: "edit", content: "[result of edit]\nUpdated Sources/App/main.swift"},
+  )
+  harness.agent.inject(
+    sid,
+    workflow_command_result_fixture(
+      harness,
+      "swift build",
+      "[result of run]\nCommand succeeded: swift build\nBuild complete!",
+      0,
+      "",
+    ),
+  )
+  const result = burin_post_turn_callback(
+    harness,
+    {
+      session_id: sid,
+      iteration: 4,
+      tool_names: [],
+      tool_results: [],
+      session_has_edit: true,
+      last_assistant_text: "<done>${done_sentinel()}</done>",
+    },
+  )
+  assert(
+    type_of(result) == "dict" && (result?.stop ?? false),
+    "reverify must still honor voluntary done after a green post-write verify",
+  )
+  assert(
+    harness.runtime.store_get(reverify_conversions_key(sid)) == nil,
+    "green voluntary done never charges the reverify conversion counter",
+  )
+  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  clear_reverify_conversions(harness.runtime, sid)
+  clear_stop_policy_variant(harness.runtime)
+}
+
+/**
+ * Arm a forced `no_progress_loop` stop the same way the live loop detector
+ * does: five identical failing `run` calls produce a repair request that
+ * `burin_post_turn_callback` surfaces as a forced stop.
+ */
+pub fn arm_forced_loop_stop(harness: Harness, session_id: string) -> nil {
+  for idx in [1, 2, 3, 4, 5] {
+    workflow_emit_loop_result(
+      harness,
+      session_id,
+      "run_${to_string(idx)}",
+      "run",
+      "execute",
+      {command: "swift build"},
+      "failed",
+      {text: "Command failed: swift build\nerror: cannot find type 'StatusReporter' in scope"},
+    )
+  }
+  return nil
+}
+
+/** The post-turn info shape of the turn on which the forced stop surfaces. */
+pub fn forced_stop_turn_info(session_id: string) -> dict {
+  return {
+    session_id: session_id,
+    iteration: 4,
+    tool_names: ["run"],
+    tool_results: [{tool_name: "run", status: "failed", result: "FAIL"}],
+  }
+}
+
+fn captured_recovery_receipts(events: list, receipt_kind: string) -> list {
+  return loop_recovery_receipts(events, [receipt_kind])
+}
+
+fn captured_verify_repair_receipts(events: list) -> list {
+  return captured_recovery_receipts(events, "verify_repair_stop_policy")
+}
+
+pipeline test_verify_repair_converts_voluntary_done_over_red_verify_with_regrounding(
+  harness: Harness,
+  task: any,
+) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      pin_stop_policy_variant(harness.runtime, "verify_repair")
+      const sid = "verify_repair_voluntary_red"
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      reset_session_goal(harness.agent, sid)
+      clear_reverify_conversions(harness.runtime, sid)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Finish after Swift builds",
+        {verify_command: "swift build"},
+      )
+      inject_red_post_write_verify_transcript(harness, sid)
+      const captured = agent_capture_events(
+        harness.agent,
+        sid,
+        fn() { return burin_post_turn_callback(
+          harness,
+          {
+            session_id: sid,
+            iteration: 4,
+            tool_names: [],
+            tool_results: [],
+            session_has_edit: true,
+            last_assistant_text: "<done>${done_sentinel()}</done>",
+          },
+        ) },
+      )
+      const result = captured.result
+      assert(
+        type_of(result) == "dict" && result?.kind == "verify_required_before_stop",
+        "verify_repair must veto voluntary done over a red verifier; got ${json_stringify(result)}",
+      )
+      assert(!(result?.stop ?? false), "converted voluntary done must continue cheap-model repair")
+      const message = to_string(result?.message ?? "")
+      assert(
+        message.contains("active verifier is `swift build`"),
+        "repair cue should name verifier: ${message}",
+      )
+      assert(
+        message.contains("Mandatory re-ground before the next edit"),
+        "repair cue should force re-grounding: ${message}",
+      )
+      assert(
+        (to_int(harness.runtime.store_get(reverify_conversions_key(sid))) ?? 0) == 1,
+        "verify_repair charges the shared bounded conversion counter",
+      )
+      const receipts = captured_verify_repair_receipts(captured.events ?? [])
+      assert(len(receipts) == 1, "verify_repair must emit exactly one recovery receipt")
+      const receipt = receipts[0] ?? {}
+      assert(receipt?.session_id == sid, "receipt must name the session")
+      assert(
+        receipt?.action == "continue",
+        "receipt must show the stop was converted into continuation",
+      )
+      assert(
+        receipt?.reason == "verify_repair_before_stop",
+        "receipt must carry the mechanism reason",
+      )
+      assert(
+        receipt?.verification?.declared_verify_command == "swift build",
+        "receipt must carry the active verifier",
+      )
+      reset_session_goal(harness.agent, sid)
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      clear_reverify_conversions(harness.runtime, sid)
+      clear_stop_policy_variant(harness.runtime)
+    },
+  )
+}
+
+pipeline test_verify_repair_degrades_to_stop_when_seed_is_unavailable(harness: Harness, task: any) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      pin_stop_policy_variant(harness.runtime, "verify_repair")
+      const sid = "verify_repair_seed_unavailable"
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      reset_session_goal(harness.agent, sid)
+      clear_reverify_conversions(harness.runtime, sid)
+      record_headless_verify_seed_decision(
+        harness.runtime,
+        sid,
+        "unavailable",
+        "safe_project_verify_command_unavailable",
+      )
+      inject_red_post_write_verify_transcript(harness, sid)
+      const captured = agent_capture_events(
+        harness.agent,
+        sid,
+        fn() { return burin_post_turn_callback(
+          harness,
+          {
+            session_id: sid,
+            iteration: 4,
+            tool_names: [],
+            tool_results: [],
+            session_has_edit: true,
+            last_assistant_text: "<done>${done_sentinel()}</done>",
+          },
+        ) },
+      )
+      const result = captured.result
+      assert(
+        type_of(result) == "dict" && (result?.stop ?? false),
+        "verify_repair without verifier authority must honor done like stop_policy=off; got ${json_stringify(result)}",
+      )
+      assert(
+        to_string(result?.kind ?? "") != "verify_required_before_stop",
+        "degraded verify_repair must not inject a blind continue directive",
+      )
+      assert(
+        harness.runtime.store_get(reverify_conversions_key(sid)) == nil,
+        "degraded verify_repair must not charge the conversion budget",
+      )
+      const receipts = captured_recovery_receipts(
+        captured.events ?? [],
+        "headless_verify_command_seed_no_veto",
+      )
+      assert(len(receipts) == 1, "degraded stop must emit exactly one typed no-veto receipt")
+      assert((receipts[0] ?? {})?.action == "log_only_no_veto", json_stringify(receipts))
+      reset_session_goal(harness.agent, sid)
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      clear_reverify_conversions(harness.runtime, sid)
+      clear_stop_policy_variant(harness.runtime)
+    },
+  )
+}
+
+pipeline test_verify_repair_converts_terminal_budget_exit_over_red_verify_with_receipt(
+  harness: Harness,
+  task: any,
+) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      pin_stop_policy_variant(harness.runtime, "verify_repair")
+      const sid = "verify_repair_terminal_red"
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      reset_session_goal(harness.agent, sid)
+      clear_reverify_conversions(harness.runtime, sid)
+      const _ = seed_session_goal(
+        harness.agent,
+        sid,
+        "Finish after Swift builds",
+        {verify_command: "swift build"},
+      )
+      inject_red_post_write_verify_transcript(harness, sid)
+      const terminal_info = terminal_budget_exit_turn_info(sid)
+      const captured = agent_capture_events(
+        harness.agent,
+        sid,
+        fn() { return burin_terminal_post_turn_callback(harness, terminal_info) },
+      )
+      const result = captured.result
+      assert(
+        type_of(result) == "dict" && result?.kind == "verify_required_before_stop",
+        "verify_repair must convert terminal max-iteration over red verification; got ${json_stringify(result)}",
+      )
+      assert(!(result?.stop ?? false), "converted terminal stop must continue cheap-model repair")
+      const receipts = captured_verify_repair_receipts(captured.events ?? [])
+      assert(len(receipts) == 1, "terminal conversion must emit exactly one verify_repair receipt")
+      const receipt = receipts[0] ?? {}
+      assert(receipt?.stop_kind == "terminal_stop", "receipt must identify a terminal stop")
+      assert(
+        receipt?.stop_reason == "max_iterations",
+        "receipt must preserve the terminal stop reason",
+      )
+      reset_session_goal(harness.agent, sid)
+      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+      clear_reverify_conversions(harness.runtime, sid)
+      clear_stop_policy_variant(harness.runtime)
+    },
+  )
+}
+
+/** The terminal callback payload Harn emits when adaptive iteration cap is exhausted. */
+pub fn terminal_budget_exit_turn_info(
+  session_id: string,
+  stop_reason: string = "max_iterations",
+) -> dict {
+  return {
+    session_id: session_id,
+    terminal: true,
+    final_status: "budget_exhausted",
+    stop_reason: stop_reason,
+    iteration: 48,
+    max_iterations: 48,
+    tool_names: [],
+    tool_results: [],
+  }
+}
+
+// Default parser/write recovery: re-inject parser-rejected prose write plans as edit/scaffold turns
+
+// -------------------------------------------------------------------------------------------------
+
+/** Clear the parser/write recovery counter for a session between scenarios. */
+fn clear_parse_write_recovery_counter(runtime: HarnessRuntime, session_id: string) -> nil {
+  runtime.store_set("burin.workflow.parse_write_recovery.${session_id}.reinjections", nil)
+  return nil
+}
+
+/** A read-only task must never be converted into an edit/scaffold write turn. */
+pipeline test_parse_write_recovery_skips_read_only_task(harness: Harness, task: any) {
+  pin_stop_policy_variant(harness.runtime, "off")
+  const sid = "parse_write_recovery_readonly"
+  clear_parse_write_recovery_counter(harness.runtime, sid)
+  const info = {
+    session_id: sid,
+    iteration: 3,
+    tool_names: [],
+    session_successful_tools: ["look"],
+    session_has_edit: false,
+    last_assistant_text: "We need to write notes in docs/parser_extra.md before answering.",
+    tool_results: [],
+    consecutive_single_tool_turns: 0,
+  }
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          selected_provider: "anthropic",
+          selected_model: "claude-sonnet-4-20250514",
+          selected_tool_format: "text",
+          task: "Read the parser and explain the behavior without editing files.",
+          task_intent: read_only_task_intent_fixture(),
+        },
+      },
+    ],
+    { _ ->
+      const result = burin_post_turn_callback(harness, info)
+      assert(
+        !(type_of(result) == "dict" && result?.kind == "parse_write_recovery_required"),
+        "read-only tasks must not receive parser/write edit prefill",
+      )
+    },
+  )
+  clear_parse_write_recovery_counter(harness.runtime, sid)
+  clear_stop_policy_variant(harness.runtime)
+}
+
+/** Clear the one-shot tool-choice arm flag so scenarios stay independent. */
+fn clear_tool_choice_arm(runtime: HarnessRuntime, session_id: string) -> nil {
+  runtime.store_set("burin.workflow.tool_choice_required.${session_id}", nil)
+  return nil
+}
+
+/** Pipeline-input mock declaring one required output that does not exist on disk. */
+fn missing_output_pipeline_input_mock() -> CapabilityFixture {
+  return {
+    capability: "runtime",
+    method: "pipeline_input",
+    result: {
+      task: "Implement the feature",
+      required_output_paths: ["definitely/not/a/real/path_zz9.go"],
+      selected_provider: "anthropic",
+      selected_model: "claude-sonnet-4-20250514",
+      selected_tool_format: "text",
+    },
+  }
+}
+
+/** A stop verdict (done sentinel accepted) is never converted into a forced tool call. */
+pipeline test_agent_one_shot_tool_choice_never_fires_on_stop(harness: Harness, task: any) {
+  const sid = "agent_tool_choice_stop"
+  clear_tool_choice_arm(harness.runtime, sid)
+  const info = {
+    session_id: sid,
+    iteration: 3,
+    has_tool_calls: false,
+    tool_names: [],
+    session_successful_tools: ["edit"],
+    session_has_edit: true,
+    last_assistant_text: "All done. <done>${done_sentinel()}</done>",
+    tool_results: [],
+    consecutive_single_tool_turns: 0,
+  }
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [missing_output_pipeline_input_mock()],
+    { _ ->
+      const result = burin_agent_post_turn_callback(harness, info)
+      assert(
+        type_of(result) == "dict" && (result?.stop ?? false),
+        "the stop verdict must pass through",
+      )
+      assert(
+        result?.llm_options?.tool_choice != "required",
+        "a stopping turn must never be forced into a tool call; got ${json_stringify(result)}",
+      )
+    },
+  )
+  clear_tool_choice_arm(harness.runtime, sid)
+}
+// A1: agent.clean_checkout_grounding (flag, ON by default)
+//
+// ON appends one language-agnostic clean-vs-dirty grading-boundary advisory to
+// the repair / verify-path system text ONLY. OFF is a byte-for-byte no-op, and
+// the advisory must never leak into the planning/ask/architect stage prompts.
+// `tracked_flags()` registers `agent.clean_checkout_grounding` (scripts/lib/
+// eval-flag-overlay.harn) so the future meter A/B can flip it.
+
+// -------------------------------------------------------------------------------------------------
+

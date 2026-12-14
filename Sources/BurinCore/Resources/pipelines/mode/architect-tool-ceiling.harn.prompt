@@ -1,0 +1,1 @@
+Tool calls outside this allowlist are rejected by the runtime with a `tool 'X' exceeds tool ceiling` error. Do not attempt `edit`, `run_codemod`, `run`, `scaffold`, `read_command_output`, `ask_user`, web, dashboard, or subagent tools — they are intentionally unavailable in architect mode.

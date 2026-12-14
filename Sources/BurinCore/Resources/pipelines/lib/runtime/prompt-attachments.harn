@@ -1,0 +1,82 @@
+/**
+ * The first turn's prompt content: the blocks a host sends with
+ * `session/prompt`, plus the reading brief for each typed attachment.
+ *
+ * Typed attachments arrive as ACP embedded resources. The host sends
+ * data only; each media type's reading instructions live here as a prompt
+ * asset, so every surface that can attach the data gets the same behavior.
+ *
+ * harn-serve normalizes an embedded resource into a text block that keeps
+ * `uri` and `media_type`, which is what this module matches on.
+ */
+/** A drawing from a companion device: strokes, recognized text, pages. */
+pub const SKETCH_MEDIA_TYPE = "application/vnd.burin.sketch+json"
+
+/** Atlas nodes a companion device selected, with the user's request. */
+pub const ATLAS_FOCUS_MEDIA_TYPE = "application/vnd.burin.atlas-focus+json"
+
+/** A drawing to build as a working HTML prototype, or corrections to one. */
+pub const PROTOTYPE_REQUEST_MEDIA_TYPE = "application/vnd.burin.prototype-request+json"
+
+/** Each typed attachment's reading brief, by media type. */
+const BRIEFS = {
+  "application/vnd.burin.sketch+json": "@prompts/companion/sketch-brief.harn.prompt",
+  "application/vnd.burin.atlas-focus+json": "@prompts/companion/atlas-focus-brief.harn.prompt",
+  "application/vnd.burin.prototype-request+json": "@prompts/companion/prototype-brief.harn.prompt",
+  "application/vnd.burin.work-intent+json": "@prompts/companion/work-intent-brief.harn.prompt",
+}
+
+/**
+ * Places each media type's reading brief before the first attachment of that
+ * type. Content with no known typed attachment passes through unchanged; nil
+ * stays nil.
+ */
+pub fn expand_typed_attachments(fs: HarnessFs, content: list?) -> list? {
+  if content == nil {
+    return nil
+  }
+  let expanded = []
+  let briefed = {}
+  for block in content {
+    const media_type = block?.media_type
+    const brief_path = if media_type == nil {
+      nil
+    } else {
+      BRIEFS[media_type]
+    }
+    if brief_path != nil && briefed[media_type] == nil {
+      const brief = fs.render_prompt(brief_path, {})
+      expanded = expanded + [{type: "text", text: brief, _meta: {burinAttachmentBrief: true}}]
+      briefed = briefed + {[media_type]: true}
+    }
+    expanded = expanded + [block]
+  }
+  return expanded
+}
+
+/**
+ * Seed content for the loop's first user turn: the ACP `prompt_content` ambient,
+ * which harn-serve binds to the prompt's content blocks (text plus multimodal
+ * image/file attachments) on EVERY `session/prompt`, in-process runtime included.
+ * Dropping it silently discards a user's attachments. Empty or non-list content
+ * resolves to nil so the text `message` seeds the turn instead.
+ *
+ * `injected_content` is a test seam — `harn test` cannot set an ACP ambient, so
+ * without it a regression that drops attachments is unfalsifiable from pipeline
+ * tests. Production passes nothing and reads the global.
+ */
+pub fn initial_user_content_for_loop(injected_content: unknown = nil) -> list? {
+  const content = if injected_content != nil {
+    injected_content
+  } else {
+    try {
+      prompt_content
+    } catch {
+      []
+    }
+  }
+  if type_of(content) != "list" || len(content) == 0 {
+    return nil
+  }
+  return content
+}

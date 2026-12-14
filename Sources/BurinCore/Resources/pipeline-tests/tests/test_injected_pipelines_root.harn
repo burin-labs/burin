@@ -1,0 +1,109 @@
+// bc#8963. The host resolves the pipelines root outside the sandbox and
+// carries it in `pipeline_input.pipelines_root`. These cases pin that the
+// pipelines READ that value rather than rebuilding the tree's location from
+// the hard-coded `Sources/BurinCore/Resources/pipelines` path, which is the
+// host's filesystem layout and is only true for the burin-code checkout.
+//
+// The falsifier this file exists to be: with the injected root ignored, the
+// first case cannot find a skill that lives nowhere the ancestor walk looks.
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { bundled_skill_markdown_from_filesystem } from "../../pipelines/lib/host/adapter"
+import { host_pipelines_root } from "../../pipelines/lib/host/pipelines-root"
+import { host_environment_pipeline_input } from "../../pipelines/lib/host/runtime"
+import { host_read_pipeline_resource } from "../../pipelines/lib/host/workspace"
+
+/** Enough `runtime.pipeline_input` answers for one resolution pass. */
+fn pipelines_root_mocks(root: string) -> list<CapabilityFixture> {
+  let mocks: list<CapabilityFixture> = []
+  for _ in range(0, 32) {
+    mocks = mocks
+      + [{capability: "runtime", method: "pipeline_input", result: {pipelines_root: root}}]
+  }
+  return mocks
+}
+
+pipeline test_the_injected_root_is_what_the_pipelines_read(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      // A pipelines tree parked where no ancestor walk from the working
+      // directory would ever reach it, which is every packaged and pinned
+      // layout in the issue.
+      const tree = path_join(dir, "elsewhere")
+      const skill_dir = path_join(tree, "lib/skills/bc8963-probe")
+      harness.fs.mkdir(skill_dir)
+      harness.fs.write_text(
+        path_join(skill_dir, "SKILL.md"),
+        "---\nname: bc8963-probe\n---\n\nreached through the injected root\n",
+      )
+      harness.fs.mkdir(path_join(tree, "data"))
+      harness.fs.write_text(path_join(tree, "data/probe.json"), "{\"reached\":true}")
+      with_capability_fixtures(
+        harness.testing,
+        pipelines_root_mocks(tree),
+        { _ ->
+          assert_eq(host_pipelines_root(harness.env), tree)
+          const markdown = bundled_skill_markdown_from_filesystem(
+            pick(harness, ["fs", "env"]),
+            "bc8963-probe",
+          )
+          assert(
+            markdown.contains("reached through the injected root"),
+            "the injected pipelines root must be the tree the pipelines read",
+          )
+          assert_eq(
+            host_read_pipeline_resource(pick(harness, ["fs", "env"]), "data/probe.json"),
+            "{\"reached\":true}",
+          )
+          assert_eq(
+            host_read_pipeline_resource(
+              pick(harness, ["fs", "env"]),
+              "../elsewhere/data/probe.json",
+            ),
+            "",
+          )
+        },
+      )
+    },
+  )
+}
+
+pipeline test_no_injected_root_is_not_a_root(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    pipelines_root_mocks(""),
+    { _ ->
+      assert_eq(host_pipelines_root(harness.env), "")
+      assert_eq(
+        bundled_skill_markdown_from_filesystem(pick(harness, ["fs", "env"]), "zsh-scripting"),
+        "",
+        "a missing root must not discover a different pipelines tree in the checkout",
+      )
+      assert_eq(
+        host_read_pipeline_resource(pick(harness, ["fs", "env"]), "data/language-catalog.json"),
+        "",
+      )
+    },
+  )
+}
+
+pipeline test_only_an_explicit_standalone_root_fills_an_absent_host_field(harness: Harness) {
+  const standalone = json_parse(harness.env.get("BURIN_PIPELINE_INPUT_JSON") ?? "{}")
+  const root = standalone.pipelines_root
+  assert(type_of(root) == "string" && root != "", "the launcher must actually supply a root")
+  assert_eq(host_environment_pipeline_input(harness.env), standalone)
+  for case in [
+    {host: {}, expected: root},
+    {host: {session_id: "fixture"}, expected: root},
+    {host: {pipelines_root: ""}, expected: ""},
+    {host: {pipelines_root: 42}, expected: ""},
+    {host: {pipelines_root: nil}, expected: ""},
+    {host: {pipelines_root: "/host tree"}, expected: "/host tree"},
+  ] {
+    with_capability_fixtures(
+      harness.testing,
+      [{capability: "runtime", method: "pipeline_input", result: case.host}],
+      { _ -> assert_eq(host_pipelines_root(harness.env), case.expected) },
+    )
+  }
+}

@@ -1,0 +1,132 @@
+// A promoted learned check becomes the session's verifier: it replaces the
+// scanner's generic runner, and a declared verifier still outranks it.
+import { with_capability_fixtures } from "std/testing"
+import {
+  session_goal_verify_command,
+  session_goal_verify_command_source,
+} from "../../pipelines/lib/agent/session_goal"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { project_check } from "../../pipelines/lib/project/checks"
+import { seed_session_goal_verify_command } from "../../pipelines/lib/runtime/agent-loop"
+import { in_goal_run, reset_session_goal } from "./goal_session_fixture"
+
+const SCANNER_COMMAND: string = "python3 -m pytest"
+
+const LEARNED_COMMAND: string =
+  "python3 tools/codegen.py && python3 tools/build_wire.py && python3 -m pytest -q -m 'not soak'"
+
+fn write_receipt(fs: HarnessFs, root: string, name: string, verify_command: string?) -> nil {
+  const receipt = {
+    schema: "burin.crystallization.promotion-receipt.v1",
+    name: name,
+    kind: "harn_tool",
+    verifyCommand: verify_command,
+  }
+  fs.write_text(
+    path_join(root, ".burin", "capabilities", name, "receipt.json"),
+    json_stringify(receipt),
+  )
+  return nil
+}
+
+fn seed(
+  harness: Harness,
+  root: string,
+  session_id: string,
+  input: dict = {},
+  scanner_override: string = SCANNER_COMMAND,
+  reset: bool = true,
+) -> dict {
+  if reset {
+    reset_session_goal(harness.agent, session_id)
+  }
+  harness.runtime.store_set("burin.headless_verify_command_seed.test_variant_override", "on")
+  harness.runtime.store_set(
+    "burin.host_run_verify.${session_id}.command_override",
+    scanner_override ? scanner_override : nil,
+  )
+  const _ = with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "runtime", method: "pipeline_input", result: {session_id: session_id} + input},
+      {capability: "workspace", method: "project_root", result: root},
+    ],
+    { _ ->
+      in_goal_run(
+        harness.agent,
+        session_id,
+        { ->
+          seed_session_goal_verify_command(harness, "agent", session_id, "Add a Silence message")
+        },
+      )
+    },
+  )
+  harness.runtime.store_set("burin.host_run_verify.${session_id}.command_override", nil)
+  harness.runtime.store_set("burin.headless_verify_command_seed.test_variant_override", nil)
+  return {
+    command: session_goal_verify_command(harness.agent, session_id),
+    source: session_goal_verify_command_source(harness.agent, session_id),
+  }
+}
+
+pipeline test_learned_verifier_replaces_the_scanner_runner(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("learned-verifier-")
+  write_receipt(harness.fs, root, "relay-check", LEARNED_COMMAND)
+  const seeded = seed(harness, root, "learned-seed", {}, "")
+  harness.fs.delete(root)
+  assert_eq(seeded, {command: LEARNED_COMMAND, source: "learned_capability"})
+}
+
+pipeline test_declared_verifier_outranks_a_learned_one(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("learned-verifier-")
+  write_receipt(harness.fs, root, "relay-check-declared", LEARNED_COMMAND)
+  const seeded = seed(harness, root, "declared-seed", {verify_command: "make test"})
+  harness.fs.delete(root)
+  assert_eq(seeded, {command: "make test", source: "pipeline_input"})
+}
+
+pipeline test_a_capability_without_a_verifier_leaves_the_scanner_in_charge(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("learned-verifier-")
+  write_receipt(harness.fs, root, "relay-lookup", nil)
+  const seeded = seed(harness, root, "scanner-seed")
+  harness.fs.delete(root)
+  assert_eq(seeded, {command: SCANNER_COMMAND, source: "project_scan"})
+}
+
+pipeline test_headless_seed_keeps_the_resolvers_user_check_ahead_of_a_learned_one(
+  harness: Harness,
+) {
+  const root = harness.fs.mkdtemp_in_workspace("user-before-learned-")
+  const stated = "python3 -m unittest -q"
+  harness.fs.write_text(
+    path_join(root, "AGENTS.md"),
+    "## Verification\nRun tests with `${stated}`.\n",
+  )
+  write_receipt(harness.fs, root, "relay-check", LEARNED_COMMAND)
+  host_project_root_reset_cache()
+  const chosen = project_check(harness, root, "verify", root).check
+  assert_eq(chosen?.source, "user_stated")
+  assert_eq(chosen?.command, stated)
+  const seeded = seed(harness, root, "user-before-learned-seed", {}, "")
+  harness.fs.delete(root)
+  assert_eq(seeded.command, stated)
+}
+
+pipeline test_a_new_user_check_replaces_a_previously_inferred_learned_seed(harness: Harness) {
+  const root = harness.fs.mkdtemp_in_workspace("followup-user-before-learned-")
+  const stated = "python3 -m unittest -q"
+  write_receipt(harness.fs, root, "relay-check", LEARNED_COMMAND)
+  host_project_root_reset_cache()
+  const before = seed(harness, root, "followup-user-before-learned-seed", {}, "")
+  assert_eq(before, {command: LEARNED_COMMAND, source: "learned_capability"})
+  harness.fs.write_text(
+    path_join(root, "AGENTS.md"),
+    "## Verification\nRun tests with `${stated}`.\n",
+  )
+  const chosen = project_check(harness, root, "verify", root).check
+  assert_eq(chosen?.source, "user_stated")
+  assert_eq(chosen?.command, stated)
+  const after = seed(harness, root, "followup-user-before-learned-seed", {}, "", false)
+  harness.fs.delete(root)
+  assert_eq(after.command, stated)
+}

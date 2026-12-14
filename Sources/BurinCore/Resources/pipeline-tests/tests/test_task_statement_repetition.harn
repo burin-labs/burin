@@ -1,0 +1,377 @@
+// Regression: one copy of the task per served message.
+//
+// THE OBSERVED DEFECT. In eval run 20260829-123950 the actor received the same
+// 2.5 KB task statement three times inside ONE re-anchor message on ONE turn:
+// as "Objective: ..." (the goal stored the whole statement), again re-split into
+// "- [ ] " open items, and a third time as the rendered frozen checklist. The
+// `## Session goal` pin carried a fourth copy on the same turn. Thirteen
+// re-anchor fires cost 72,010 B of directive body against 17,441 output tokens.
+//
+// The task text below is the verbatim statement from that run.
+import { session_goal_objective_from_task } from "../../pipelines/lib/agent/session_goal"
+import { session_goal_context } from "../../pipelines/lib/agent/session_goal_loop"
+import { task_clauses_from_text } from "../../pipelines/lib/runtime/task-clauses"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+
+const OBSERVED_TASK: string =
+  """Add a new 'ox status' CLI subcommand that calls the daemon-wide GET /api/v1/status endpoint and prints a table of running services across all stored projects, showing project, name, state, health, and uptime. Add the route handler in internal/daemon/handlers/status.go and wire the top-level /api/v1/status route in internal/daemon/routes.go.
+
+Task Success Checklist:
+Treat each item below as a required completion criterion.
+- The daemon implements a real top-level GET /api/v1/status route that aggregates running service status across all stored projects and returns project, name, state, health, and uptime fields, not a static placeholder or an invented default project.
+- The route is registered through the existing daemon routing mechanism and uses the fixture's existing service/status abstractions where available.
+- The ox status CLI subcommand calls the daemon-wide status endpoint without requiring a project selector and handles HTTP or daemon errors clearly.
+- The CLI renders a readable table containing project, service name, state, health, and uptime for each returned service.
+- Tests or exercised code cover both endpoint behavior and CLI formatting enough to catch an unwired handler or empty/stub table.
+
+Eval Runtime Contract:
+- Project root: /private/tmp/burin-luna-rc-120.KD9VqZ/burin/.burin-evals/workspaces/go-12bd4b8cd688
+- `run(...)` executes shell commands from the project root by default.
+- Run the verification command from that root exactly as given; do not prefix it with `cd /testbed`, `cd /workspace`, `cd /workspaces`, or any other synthetic benchmark-container path.
+- If a command needs a subdirectory, use a relative path that exists inside the project.
+- Verification command: grep -rqE 'Use:[[:space:]]*"status"' cli cmd || { burin_verify_rc=$?; printf '%s\\n' 'VERIFY CLAUSE FAILED [1/4]: grep -rqE '\\''Use:[[:space:]]*"status"'\\'' cli cmd'; exit $burin_verify_rc; }; test -f internal/daemon/handlers/status.go || { burin_verify_rc=$?; printf '%s\\n' 'VERIFY CLAUSE FAILED [2/4]: test -f internal/daemon/handlers/status.go' 'file not found: internal/daemon/handlers/status.go'; exit $burin_verify_rc; }; grep -qE '/status' internal/daemon/routes.go || { burin_verify_rc=$?; printf '%s\\n' 'VERIFY CLAUSE FAILED [3/4]: grep -qE '\\''/status'\\'' internal/daemon/routes.go'; exit $burin_verify_rc; }; go test ./... -count=1 || { burin_verify_rc=$?; printf '%s\\n' 'VERIFY CLAUSE FAILED [4/4]: go test ./... -count=1'; exit $burin_verify_rc; }
+- After the verification command succeeds, emit `##DONE##` on its own line."""
+
+const OBSERVED_VERIFY_COMMAND: string =
+  "grep -rqE 'Use:[[:space:]]*\"status\"' cli cmd || { burin_verify_rc=$?; printf '%s\\\\n' 'VERIFY CLAUSE FAILED [1/4]: grep -rqE '\\\\''Use:[[:space:]]*\"status\"'\\\\'' cli cmd'; exit $burin_verify_rc; }; test -f internal/daemon/handlers/status.go || { burin_verify_rc=$?; printf '%s\\\\n' 'VERIFY CLAUSE FAILED [2/4]: test -f internal/daemon/handlers/status.go' 'file not found: internal/daemon/handlers/status.go'; exit $burin_verify_rc; }; grep -qE '/status' internal/daemon/routes.go || { burin_verify_rc=$?; printf '%s\\\\n' 'VERIFY CLAUSE FAILED [3/4]: grep -qE '\\\\''/status'\\\\'' internal/daemon/routes.go'; exit $burin_verify_rc; }; go test ./... -count=1 || { burin_verify_rc=$?; printf '%s\\\\n' 'VERIFY CLAUSE FAILED [4/4]: go test ./... -count=1'; exit $burin_verify_rc; }"
+
+const OBSERVED_CHECKLIST_FRAMING: string =
+  "Treat each item below as a required completion criterion."
+
+const _: string = "wire the top-level /api/v1/status route in internal/daemon/routes.go."
+
+/** Count non-overlapping occurrences of `needle` in `haystack`. */
+fn occurrences(haystack: string, needle: string) -> int {
+  guard needle != "" else {
+    return 0
+  }
+  return len(to_string(haystack ?? "").split(needle)) - 1
+}
+
+/** Saved context must not duplicate the current task's long contract. */
+pipeline test_goal_turn_carries_one_copy_of_the_task(harness: Harness, task: any) {
+  const session_id = "test-prompt-repetition-turn"
+  const goal = seed_session_goal(
+    harness.agent,
+    session_id,
+    session_goal_objective_from_task(OBSERVED_TASK),
+    {verify_command: OBSERVED_VERIFY_COMMAND, verify_command_source: "pipeline_input"},
+  )
+  assert_eq(goal.verify_command, OBSERVED_VERIFY_COMMAND)
+  // The model reads the saved context and the request side by side.
+  const text = session_goal_context(harness.fs, goal, false) + "\n\n" + OBSERVED_TASK
+  assert_eq(occurrences(text, OBSERVED_TASK), 1)
+  assert_eq(occurrences(text, "Eval Runtime Contract:"), 1)
+  assert_eq(occurrences(text, "Task Success Checklist:"), 1)
+  assert_eq(occurrences(text, OBSERVED_CHECKLIST_FRAMING), 1)
+  assert(len(text) < 2 * len(OBSERVED_TASK), "saved context must not carry another whole contract")
+  reset_session_goal(harness.agent, session_id)
+}
+
+/**
+ * The line between a checklist heading and its bullets is framing, not a
+ * requirement. It was frozen as acceptance item 3 and could never be satisfied.
+ */
+pipeline test_checklist_framing_line_is_not_an_acceptance_item(harness: Harness, task: any) {
+  const clauses = task_clauses_from_text(OBSERVED_TASK, 24)
+  assert(len(clauses) > 0, "observed task should still yield clauses")
+  for clause in clauses {
+    assert(
+      clause != OBSERVED_CHECKLIST_FRAMING,
+      "checklist framing prose must not become an acceptance item",
+    )
+  }
+  // The author's bullets are still the section's requirements.
+  assert(
+    clauses.contains(
+      "The CLI renders a readable table containing project, service name, state, health, and uptime for each returned service.",
+    ),
+    "authored checklist bullets must survive",
+  )
+  // Prose above the first labeled block is still split into clauses.
+  assert(
+    clauses.contains("Add the route handler in internal/daemon/handlers/status.go")
+      && clauses.contains("wire the top-level /api/v1/status route in internal/daemon/routes.go."),
+    "both imperative actions in objective prose must survive",
+  )
+}
+
+/**
+ * A negation that wraps onto the next line keeps its scope. Observed on a
+ * headless PR-landing run: the task contract
+ * listed "the merge yourself" as a required clause, the opposite of the
+ * instruction. A capitalized next line is still its own clause.
+ */
+pipeline test_wrapped_negation_is_not_an_acceptance_item(harness: Harness, task: any) {
+  const clauses = task_clauses_from_text(
+    """A merge of `origin/main` is already in progress in this checkout. Do not start, abort, or commit
+the merge yourself. Git could not reconcile these files; resolve every conflict marker in the
+files listed below.
+Fix the failing check
+Run the project's verifier before you finish.""",
+    24,
+  )
+  for clause in clauses {
+    assert(
+      !clause.contains("merge yourself"),
+      "a wrapped prohibition must not become a requirement",
+    )
+  }
+  assert(
+    clauses.contains("resolve every conflict marker in the files listed below."),
+    "a requirement wrapped after a connector must survive as one clause",
+  )
+  assert(clauses.contains("Fix the failing check"), "a capitalized line stays its own clause")
+  // Without a connector or an open prohibition above it, a lowercase line is
+  // an authored requirement, whatever its verb, length or punctuation.
+  for verb in ["check", "ensure"] {
+    assert(
+      task_clauses_from_text("Implement the status endpoint\n${verb} the endpoint is registered")
+        == ["Implement the status endpoint", "${verb} the endpoint is registered"],
+      "an unlisted lowercase requirement stays separate (${verb})",
+    )
+    assert(
+      task_clauses_from_text("Do not push the branch\n${verb} the endpoint is registered")
+        == ["${verb} the endpoint is registered"],
+      "an unlisted lowercase requirement after a prohibition stays required (${verb})",
+    )
+  }
+  assert(
+    task_clauses_from_text("Add the CLI command\nverify the endpoint with integration tests")
+      == ["Add the CLI command", "verify the endpoint with integration tests"],
+    "two short lowercase-led requirements stay two clauses",
+  )
+  // A continuation that does not open a new clause keeps a prohibition's
+  // scope, and a trailing connector always carries the clause on.
+  for clause in task_clauses_from_text("Do not start, abort, or commit\nthe merge yourself.") {
+    assert(!clause.contains("merge yourself"), "a short wrapped prohibition keeps its scope")
+  }
+  assert(
+    task_clauses_from_text("Update the parser and\nthe formatter tests.")
+      == ["Update the parser and the formatter tests."],
+    "a line ending on a connector continues",
+  )
+  const long_line =
+    "Implement the daemon-wide status endpoint and return all service fields from every stored project"
+  for ending in ["", ".", "?"] {
+    assert(
+      task_clauses_from_text(long_line + "\nverify the endpoint with integration tests" + ending)
+        == [long_line, "verify the endpoint with integration tests" + ending],
+      "a long requirement keeps the next requirement separate (ending '${ending}')",
+    )
+    assert(
+      task_clauses_from_text("Do not push the branch\nrun the tests before you finish" + ending)
+        == ["run the tests before you finish" + ending],
+      "a requirement after a prohibition stays required (ending '${ending}')",
+    )
+  }
+}
+
+/**
+ * The whole line-boundary class in one table. A lowercase line joins the line
+ * above only when that line stopped on a connector, or left a prohibition open
+ * and the new line starts with a function word whose noun phrase has no modal
+ * predicate of its own. Every other lowercase line is its own requirement.
+ */
+pipeline test_line_boundary_class(harness: Harness, task: any) {
+  const cases = [
+    // A wrapped prohibition keeps its scope.
+    {text: "Do not start, abort, or commit\nthe merge yourself.", want: []},
+    {text: "Never push\nto main directly.", want: []},
+    {text: "Do not edit\nany file that must stay generated.", want: []},
+    {text: "Avoid touching\nthe lockfile until CI is green.", want: []},
+    {text: "Do not push the branch\nor merge it yourself.", want: []},
+    // A requirement after a prohibition stays required, whatever opens it.
+    {
+      text: "Do not push the branch\ncheck the endpoint is registered",
+      want: ["check the endpoint is registered"],
+    },
+    {
+      text: "Do not push the branch\nensure the endpoint is registered",
+      want: ["ensure the endpoint is registered"],
+    },
+    {
+      text: "Do not push the branch\nrun the tests before you finish.",
+      want: ["run the tests before you finish."],
+    },
+    {
+      text: "Do not push the branch\nthe tests must pass first.",
+      want: ["the tests must pass first."],
+    },
+    {
+      text: "Do not push the branch\nyour change needs to keep the API stable.",
+      want: ["your change needs to keep the API stable."],
+    },
+    {text: "Do not push the branch\nall tests should pass.", want: ["all tests should pass."]},
+    // A prohibition that already names its object has ended, whatever follows.
+    {
+      text: "Do not push the branch\nthe endpoint is registered",
+      want: ["the endpoint is registered"],
+    },
+    {
+      text: "Do not push the branch\nthe endpoint should be registered",
+      want: ["the endpoint should be registered"],
+    },
+    {
+      text: "Do not push the branch\nthe endpoint passes tests",
+      want: ["the endpoint passes tests"],
+    },
+    {text: "Never force-push it\nthe tests must stay green.", want: ["the tests must stay green."]},
+    // A bare verb list still waits for its object, unless the line has its own predicate.
+    {
+      text: "Do not push branches\nthe endpoint is registered",
+      want: ["the endpoint is registered"],
+    },
+    // A line ending on a modal, copula or preposition waits for its complement.
+    {
+      text: "The endpoint must\nreturn 200 for a healthy daemon.",
+      want: ["The endpoint must return 200 for a healthy daemon."],
+    },
+    {
+      text: "Every new flag is\ndocumented in the settings reference.",
+      want: ["Every new flag is documented in the settings reference."],
+    },
+    {
+      text: "Route the request through\nthe shared transport.",
+      want: ["Route the request through the shared transport."],
+    },
+    // A line ending on a subordinator waits for its condition.
+    {
+      text: "Update the parser if\nthe formatter tests fail.",
+      want: ["Update the parser if the formatter tests fail."],
+    },
+    {text: "Do not update unless\nthe endpoint is unavailable", want: []},
+    {text: "Do not edit because\nthe generated file is missing", want: []},
+    {
+      text: "Rerun the suite until\nevery shard passes.",
+      want: ["Rerun the suite until every shard passes."],
+    },
+    // Every modal gives a noun phrase its own predicate, the same list that
+    // keeps a line ending on one open.
+    {
+      text: "Do not push branches\nthe endpoint can return 200",
+      want: ["the endpoint can return 200"],
+    },
+    {
+      text: "Do not push branches\nthe endpoint could return 200",
+      want: ["the endpoint could return 200"],
+    },
+    {
+      text: "Do not push branches\nthe endpoint may return 200",
+      want: ["the endpoint may return 200"],
+    },
+    {
+      text: "Do not push branches\nthe endpoint might return 200",
+      want: ["the endpoint might return 200"],
+    },
+    {
+      text: "Do not push branches\nthe endpoint would return 200",
+      want: ["the endpoint would return 200"],
+    },
+    {
+      text: "The endpoint can\nreturn 200 for a healthy daemon.",
+      want: ["The endpoint can return 200 for a healthy daemon."],
+    },
+    // Auxiliaries and the semi-modal "need" are predicates too.
+    {text: "Do not push branches\nthe endpoint has status", want: ["the endpoint has status"]},
+    {text: "Do not push branches\nthe services have status", want: ["the services have status"]},
+    {text: "Do not push branches\nthe endpoint needs review", want: ["the endpoint needs review"]},
+    {
+      text: "Do not push branches\nthe endpoint needs to pass",
+      want: ["the endpoint needs to pass"],
+    },
+    {
+      text: "Do not push branches\nthe endpoint does return 200",
+      want: ["the endpoint does return 200"],
+    },
+    // A colon after a prohibition hands its object to the next line; it is not
+    // a section heading. A colon after anything else still is one.
+    {text: "Do not start, abort, or commit:\nthe merge yourself.", want: []},
+    {text: "Do not touch these files:\nthe lockfile or the generated bindings.", want: []},
+    {
+      text: "Do not push branches:\nthe endpoint must stay registered.",
+      want: ["the endpoint must stay registered."],
+    },
+    {text: "Acceptance criteria:\n- add the changelog entry", want: ["add the changelog entry"]},
+    // A long subject still carries its own predicate.
+    {
+      text:
+        "Do not push branches\nthe endpoint for the service in every stored project is registered",
+      want: ["the endpoint for the service in every stored project is registered"],
+    },
+    // A sentence wrapped across three or more lines stays one clause.
+    {
+      text: "Update the parser if\nthe formatter tests\nfail.",
+      want: ["Update the parser if the formatter tests fail."],
+    },
+    {
+      text: "The endpoint must\nreturn 200\nfor a healthy daemon.",
+      want: ["The endpoint must return 200 for a healthy daemon."],
+    },
+    {
+      text: "Route the request through\nthe shared\ntransport.",
+      want: ["Route the request through the shared transport."],
+    },
+    {text: "Do not start, abort, or commit\nthe merge\nyourself.", want: []},
+    // A wrapped sentence ends at its punctuation; the next line is its own.
+    {
+      text:
+        "Update the parser if\nthe formatter tests fail.\nrun the full suite before you finish.",
+      want: [
+        "Update the parser if the formatter tests fail.",
+        "run the full suite before you finish.",
+      ],
+    },
+    // A modal in the next sentence does not reach back into this one.
+    {
+      text: "Do not start, abort, or commit\nthe merge yourself. Git could not merge these files.",
+      want: ["Git could not merge these files."],
+    },
+    // Undecidable from closed word classes, so the tie keeps the prohibition's
+    // scope: splitting would turn a forbidden action into a required one.
+    {text: "Do not push branches\nthe endpoint passes tests", want: []},
+    {text: "Do not edit generated files\nthe endpoint passes tests", want: []},
+    {
+      text: "Do not push the branch\nand check the endpoint is registered",
+      want: ["check the endpoint is registered"],
+    },
+    // After an ordinary requirement only a trailing connector joins.
+    {
+      text: "Implement the status endpoint\ncheck the endpoint is registered",
+      want: ["Implement the status endpoint", "check the endpoint is registered"],
+    },
+    {
+      text: "Implement the status endpoint\nthe tests must pass.",
+      want: ["Implement the status endpoint", "the tests must pass."],
+    },
+    {
+      text: "Update the parser and\nthe formatter tests.",
+      want: ["Update the parser and the formatter tests."],
+    },
+    {
+      text: "Wire the new flag to\nthe settings panel.",
+      want: ["Wire the new flag to the settings panel."],
+    },
+    // A capitalized line, a blank line or a list item never joins.
+    {
+      text: "Do not push the branch\nThe tests must pass first.",
+      want: ["The tests must pass first."],
+    },
+    {
+      text: "Do not push the branch\n\nthe tests must pass first.",
+      want: ["the tests must pass first."],
+    },
+    {text: "Do not push the\n- add the changelog entry", want: ["add the changelog entry"]},
+  ]
+  let failures: list<string> = []
+  for case in cases {
+    const got = task_clauses_from_text(case.text)
+    if got != case.want {
+      failures = failures
+        + [
+          "${json_stringify(case.text)}: want ${json_stringify(case.want)}, got ${json_stringify(got)}",
+        ]
+    }
+  }
+  assert(failures == [], failures.join("\n"))
+}

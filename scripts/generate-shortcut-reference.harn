@@ -1,0 +1,10 @@
+import { shortcut_projection } from "./lib/documentation/shortcut-reference"
+import { check_mode, sync_artifacts } from "./lib/repository-scripts"
+
+fn main(harness: Harness) {
+  const root = path_normalize(path_join(harness.fs.source_dir(), ".."))
+  const file = shortcut_projection(harness.fs, root)
+  if !sync_artifacts(pick(harness, ["fs", "stdio"]), [file], check_mode(argv)) {
+    harness.runtime.exit(1)
+  }
+}

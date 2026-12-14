@@ -1,0 +1,19 @@
+{
+  "$comment": "How a command tool call's arguments read as one line in a transcript row. `run` accepts a shell string (`command`, or its `cmd` alias), an argv list (`argv`, or `command` given as a list), or a batch (`commands`, each a string, `{command}`, or `{argv}`), per lib/tools/middleware.harn. The IDE (Sources/BurinCore/Agent/ToolSummary.swift) and the TUI (crates/burin-tui/app/src/core/actions/previews.rs) each test every vector here, so a row reads the same on both surfaces. An argument shape with no command yields an empty string: a row shows no detail rather than a placeholder.",
+  "schemaVersion": 1,
+  "vectors": [
+    {"input": {"command": "git diff README.md"}, "expected": "git diff README.md"},
+    {"input": {"cmd": "ls -la"}, "expected": "ls -la"},
+    {"input": {"command": ["git", "status", "--short"]}, "expected": "git status --short"},
+    {"input": {"argv": ["wc", "-c", "README.md"]}, "expected": "wc -c README.md"},
+    {"input": {"argv": ["grep", "-n", "-x", "Edited line.", "README.md"], "reason": "Post-write check"}, "expected": "grep -n -x 'Edited line.' README.md"},
+    {"input": {"argv": ["echo", "it's"]}, "expected": "echo 'it'\\''s'"},
+    {"input": {"argv": ["printf", ""]}, "expected": "printf ''"},
+    {"input": {"commands": ["cargo test"]}, "expected": "cargo test"},
+    {"input": {"commands": ["cargo test", "cargo fmt --check"]}, "expected": "cargo test and 1 more"},
+    {"input": {"commands": [{"command": "make lint", "cwd": "app"}, {"argv": ["make", "test"]}, "make docs"]}, "expected": "make lint and 2 more"},
+    {"input": {"commands": [{"argv": ["wc", "-c", "a b.txt"]}]}, "expected": "wc -c 'a b.txt'"},
+    {"input": {"argv": []}, "expected": ""},
+    {"input": {"reason": "no command given"}, "expected": ""}
+  ]
+}

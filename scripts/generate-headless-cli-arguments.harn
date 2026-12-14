@@ -1,0 +1,64 @@
+import { GeneratedFile, check_mode, sync_artifacts } from "./lib/repository-scripts"
+
+type Argument = {id: string, global: bool, action: string}
+
+type Command = {name: string, arguments: list<Argument>, subcommands: list<Command>}
+
+type Envelope = {ok: bool, schemaVersion: int, data: Command}
+
+/** Leave inherited arguments at their declaration, as the native parser does. */
+fn declared(command: Command, globals: list<string>) -> Command {
+  const arguments = command.arguments.filter(
+    { arg ->
+      !globals.contains(arg.id)
+        && !["help", "helpShort", "helpLong", "version"].contains(arg.action)
+    },
+  )
+    .to_list()
+  const inherited = globals
+    + arguments.filter({ arg -> arg.global }).map({ arg -> arg.id }).to_list()
+  let subcommands: list<Command> = []
+  for child in command.subcommands {
+    if child.name != "help" {
+      subcommands.push(declared(child, inherited))
+    }
+  }
+  return command
+    + {arguments: arguments, subcommands: subcommands}
+}
+
+pub fn project_headless_arguments(value: unknown, version: string) -> GeneratedFile {
+  const envelope = schema_expect(value, schema_of(Envelope))
+  require envelope.ok && envelope.schemaVersion == 1 && envelope.data.name == "harn"
+    && len(envelope.data.subcommands) > 0,
+    "Harn returned no supported argument contract"
+  let commands: dict<string, Command> = {}
+  for name in ["persona", "merge-captain", "crystallize"] {
+    const command = envelope.data.subcommands.find({ child -> child.name == name })
+    require command != nil && len(command.arguments) > 0,
+      "Harn argument contract is missing ${name}"
+    commands[name] = declared(command, [])
+  }
+  return {
+    path: "crates/burin-tui/headless/harn-arguments.generated.json",
+    content: "${json_stringify_pretty({
+    generatedBy: "scripts/generate-headless-cli-arguments.harn from Harn --argument-schema",
+    harnVersion: version, schemaVersion: envelope.schemaVersion, commands: commands,
+  })}\n",
+  }
+}
+
+fn main(harness: Harness) {
+  const root = path_normalize(path_join(harness.fs.source_dir(), ".."))
+  const result = harness.process.run(
+    {program: path_join(root, "scripts/harnw"), args: ["--argument-schema"], cwd: root},
+  )
+  require result.success, "Harn argument export failed: ${result.stderr}"
+  const file = project_headless_arguments(
+    json_parse(result.stdout),
+    harness.fs.read_text(path_join(root, ".harn-version")).trim(),
+  )
+  if !sync_artifacts(pick(harness, ["fs", "stdio"]), [file], check_mode(argv), root) {
+    harness.runtime.exit(1)
+  }
+}

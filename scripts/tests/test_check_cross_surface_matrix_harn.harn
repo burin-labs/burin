@@ -1,0 +1,505 @@
+import {
+  build_sections,
+  collect_seam_report,
+  load_spec,
+  parse_swift_registry_defaults,
+  parse_tui_builtin_commands,
+  parse_tui_command_catalog,
+  parse_tui_headless_subcommands,
+  validate_against_sources,
+  validate_command_catalog_headless_projection,
+  validate_command_catalog_parity,
+  validate_spec,
+} from "../check-cross-surface-matrix"
+import { apply_auto_sections } from "../lib/markdown-auto-sections"
+
+fn clone(value: any) {
+  return json_parse(json_stringify(value))
+}
+
+fn with_first_command_cell(spec: dict, surface: string, cell: dict) -> dict {
+  const commands = spec?.slash_commands ?? []
+  const first = (commands[0] ?? {}) + {[surface]: cell}
+  return spec + {slash_commands: [first] + commands[1:]}
+}
+
+fn with_first_capability_tui(spec: dict, cell: dict) -> dict {
+  const capabilities = spec?.capabilities ?? []
+  const first = (capabilities[0] ?? {}) + {tui: cell}
+  return spec + {capabilities: [first] + capabilities[1:]}
+}
+
+fn without_command(spec: dict, name: string) -> dict {
+  return spec
+    + {slash_commands: (spec?.slash_commands ?? []).filter({ row -> row?.name != name }).to_list()}
+}
+
+fn with_command_row(spec: dict, name: string, patch: dict) -> dict {
+  return spec
+    + {
+      slash_commands: (spec?.slash_commands ?? []).map(
+        { row ->
+          if row?.name == name {
+            row + patch
+          } else {
+            row
+          }
+        },
+      )
+        .to_list(),
+    }
+}
+
+fn with_command_cell(spec: dict, name: string, surface: string, patch: dict) -> dict {
+  const row =
+    (spec?.slash_commands ?? []).filter({ candidate -> candidate?.name == name }).to_list()[0]
+    ?? {}
+  return with_command_row(spec, name, {[surface]: (row[surface] ?? {}) + patch})
+}
+
+pipeline test_live_spec_passes(harness: Harness) {
+  const spec = load_spec(harness.fs)
+  const errors = validate_spec(spec)
+    + validate_against_sources(harness.fs, spec)
+    + validate_command_catalog_parity(harness.fs, spec)
+    + collect_seam_report(harness.fs, spec).errors
+  assert(len(errors) == 0, "live spec passes validation: " + join(errors, "; "))
+}
+
+pipeline test_catalog_parser_reads_the_shipped_table(harness: Harness) {
+  const catalog = parse_tui_command_catalog(harness.fs)
+  assert(len(keys(catalog)) >= 100, "parse_tui_command_catalog reads the whole table")
+  assert(catalog["/mode"]?.usage == "/mode <agent|plan|ask|architect>", "usage is parsed")
+  assert(catalog["/expand"]?.aliases == ["/x"], "aliases are parsed")
+  assert(catalog["/persona"]?.status == "partial", "status is parsed")
+}
+
+pipeline test_fabricated_description_verb_is_rejected(harness: Harness) {
+  const spec = with_command_row(
+    clone(load_spec(harness.fs)),
+    "/mode",
+    {description: "Switch agent mode (agent|plan|ask|architect|telepathy)"},
+  )
+  const errors = validate_command_catalog_parity(harness.fs, spec)
+  assert(
+    errors.any({ error -> error.contains("/mode\"].description claims verbs") }),
+    "parity flags a verb the TUI does not accept",
+  )
+}
+
+pipeline test_dropped_description_verb_is_rejected(harness: Harness) {
+  const spec = with_command_row(
+    clone(load_spec(harness.fs)),
+    "/approve",
+    {description: "Set tool approval mode (auto|prompt)"},
+  )
+  const errors = validate_command_catalog_parity(harness.fs, spec)
+  assert(
+    errors.any({ error -> error.contains("/approve\"].description claims verbs") }),
+    "parity flags a verb list missing shipped alternatives",
+  )
+}
+
+pipeline test_tui_status_drift_is_rejected(harness: Harness) {
+  const spec = with_command_cell(clone(load_spec(harness.fs)), "/mode", "tui", {status: "partial"})
+  const errors = validate_command_catalog_parity(harness.fs, spec)
+  assert(
+    errors.any({ error -> error.contains("/mode\"].tui.status is \"partial\"") }),
+    "parity flags a TUI status the catalog contradicts",
+  )
+}
+
+pipeline test_ide_status_is_not_governed_by_the_catalog(harness: Harness) {
+  // The catalog's `ide` column answers "is there an IDE slash command"; the
+  // matrix's answers "is the capability reachable in the IDE". Comparing them
+  // would report drift on rows the catalog never governed.
+  const spec = with_command_cell(
+    clone(load_spec(harness.fs)),
+    "/mode",
+    "ide",
+    {status: "planned", tracking_issue: "example-org/example-repo#2231", note: "hypothetical"},
+  )
+  const errors = validate_command_catalog_parity(harness.fs, spec)
+  assert(
+    !errors.any({ error -> error.contains("/mode\"].ide") }),
+    "parity leaves IDE cells to their own surface",
+  )
+}
+
+pipeline test_alias_rows_inherit_catalog_status(harness: Harness) {
+  const spec = with_command_cell(clone(load_spec(harness.fs)), "/exit", "tui", {status: "planned"})
+  const errors = validate_command_catalog_parity(harness.fs, spec)
+  assert(
+    errors.any({ error -> error.contains("/exit\"].tui.status is \"planned\"") }),
+    "parity resolves an alias row through its primary command",
+  )
+}
+
+pipeline test_declared_aliases_must_match_the_catalog(harness: Harness) {
+  const spec = with_command_row(clone(load_spec(harness.fs)), "/expand", {aliases: ["/xx"]})
+  const errors = validate_command_catalog_parity(harness.fs, spec)
+  assert(
+    errors.any({ error -> error.contains("/expand\"].aliases is [/xx]") }),
+    "parity flags aliases the shipped table does not declare",
+  )
+}
+
+pipeline test_prose_seam_requires_an_unverifiable_marker(harness: Harness) {
+  const spec = with_command_cell(
+    clone(load_spec(harness.fs)),
+    "/compact",
+    "ide",
+    {seam: "Conversation menu \\u{2192} Compact", seam_unverifiable: nil},
+  )
+  const report = collect_seam_report(harness.fs, spec, {})
+  assert(
+    report.errors.any({ error -> error.contains("names no checkable reference") }),
+    "a prose-only seam is an error rather than a silent pass",
+  )
+}
+
+pipeline test_marked_seams_are_inventoried_not_errors(harness: Harness) {
+  const spec = with_command_cell(
+    clone(load_spec(harness.fs)),
+    "/compact",
+    "ide",
+    {seam: "Conversation menu \\u{2192} Compact", seam_unverifiable: true},
+  )
+  const report = collect_seam_report(harness.fs, spec, {})
+  assert(
+    !report.errors.any({ error -> error.contains("slash_commands./compact.ide") }),
+    "a marked seam does not fail the check",
+  )
+  assert(
+    report.unverifiable.any({ entry -> entry.contains("slash_commands./compact.ide") }),
+    "a marked seam shows up in the inventory",
+  )
+}
+
+pipeline test_stale_unverifiable_marker_is_rejected(harness: Harness) {
+  const spec = with_command_cell(
+    clone(load_spec(harness.fs)),
+    "/compact",
+    "ide",
+    {seam_unverifiable: true},
+  )
+  const report = collect_seam_report(harness.fs, spec, {})
+  assert(
+    report.errors.any({ error -> error.contains("seam_unverifiable is stale") }),
+    "a marker on a checkable seam is flagged rather than trusted",
+  )
+}
+
+pipeline test_missing_seam_path_is_an_error(harness: Harness) {
+  const spec = with_command_cell(
+    clone(load_spec(harness.fs)),
+    "/compact",
+    "ide",
+    {seam: "Sources/BurinApp/Services/Conversation/NotAFile.swift"},
+  )
+  const report = collect_seam_report(harness.fs, spec, {})
+  assert(
+    report.errors.any({ error -> error.contains("cites a missing path") }),
+    "a seam citing a path that does not exist fails the check",
+  )
+}
+
+pipeline test_missing_seam_source_file_is_an_error(harness: Harness) {
+  const spec = with_command_cell(
+    clone(load_spec(harness.fs)),
+    "/compact",
+    "ide",
+    {seam: "ConversationManager+Compression.swift renders the compaction affordance."},
+  )
+  const report = collect_seam_report(harness.fs, spec, {"SomeOtherFile.swift": true})
+  assert(
+    report.errors.any({ error -> error.contains("cites a missing source file") }),
+    "a seam citing an unknown source file fails the check",
+  )
+}
+
+pipeline test_sections_render_idempotently(harness: Harness) {
+  const spec = load_spec(harness.fs)
+  const skeleton = join(
+    [
+      "<!-- AUTO-GENERATED:status-legend START -->",
+      "<!-- AUTO-GENERATED:status-legend END -->",
+      "<!-- AUTO-GENERATED:slash-commands START -->",
+      "<!-- AUTO-GENERATED:slash-commands END -->",
+      "<!-- AUTO-GENERATED:capabilities START -->",
+      "<!-- AUTO-GENERATED:capabilities END -->",
+      "<!-- AUTO-GENERATED:opencode-audit START -->",
+      "<!-- AUTO-GENERATED:opencode-audit END -->",
+      "<!-- AUTO-GENERATED:owner-issues START -->",
+      "<!-- AUTO-GENERATED:owner-issues END -->",
+      "<!-- AUTO-GENERATED:issue-links START -->",
+      "<!-- AUTO-GENERATED:issue-links END -->",
+    ],
+    "\n",
+  )
+  const first = apply_auto_sections(skeleton, build_sections(spec))
+  const second = apply_auto_sections(first, build_sections(spec))
+  assert(first == second, "build_sections + apply_auto_sections is idempotent")
+}
+
+pipeline test_partial_cells_require_tracking_issue(harness: Harness) {
+  const spec = with_first_command_cell(
+    clone(load_spec(harness.fs)),
+    "ide",
+    {status: "partial", note: "missing issue ref"},
+  )
+  const errors = validate_spec(spec)
+  assert(
+    len(errors.filter({ error -> error.contains("requires a \"tracking_issue\"") }).to_list()) > 0,
+    "validate_spec flags partial cell without tracking_issue",
+  )
+}
+
+pipeline test_non_goal_cells_require_reason(harness: Harness) {
+  const spec = with_first_command_cell(clone(load_spec(harness.fs)), "ide", {status: "non_goal"})
+  const errors = validate_spec(spec)
+  assert(
+    len(
+      errors.filter({ error -> error.contains("status=non_goal requires a \"reason\"") }).to_list(),
+    )
+      > 0,
+    "validate_spec flags non_goal cell without reason",
+  )
+}
+
+pipeline test_supported_cells_require_seam(harness: Harness) {
+  const spec = with_first_command_cell(clone(load_spec(harness.fs)), "ide", {status: "supported"})
+  const errors = validate_spec(spec)
+  assert(
+    len(
+      errors.filter({ error -> error.contains("status=supported requires a \"seam\"") }).to_list(),
+    )
+      > 0,
+    "validate_spec flags supported cell without seam",
+  )
+}
+
+pipeline test_tui_cells_require_headless_verdict(harness: Harness) {
+  const spec = with_first_command_cell(
+    clone(load_spec(harness.fs)),
+    "tui",
+    {status: "supported", seam: "demo"},
+  )
+  const errors = validate_spec(spec)
+  assert(
+    len(errors.filter({ error -> error.contains("missing \"headless_supported\"") }).to_list()) > 0,
+    "validate_spec flags TUI cells without headless_supported",
+  )
+}
+
+pipeline test_tui_cells_reject_deleted_node_tui_paths(harness: Harness) {
+  const spec = with_first_command_cell(
+    clone(load_spec(harness.fs)),
+    "tui",
+    {status: "supported", seam: "tui/src/util/commands.ts", headless_supported: true},
+  )
+  const errors = validate_spec(spec)
+  assert(
+    len(errors.filter({ error -> error.contains("deleted Node TUI surface") }).to_list()) > 0,
+    "validate_spec flags deleted tui/src references in TUI cells",
+  )
+}
+
+pipeline test_tui_cells_reject_bare_node_tui_filenames(harness: Harness) {
+  const spec = with_first_command_cell(
+    clone(load_spec(harness.fs)),
+    "tui",
+    {
+      status: "supported",
+      seam: "crates/burin-tui/commands/src/registry.rs (/accessibility) + screen-reader-app.tsx",
+      headless_supported: true,
+    },
+  )
+  const errors = validate_spec(spec)
+  assert(
+    len(errors.filter({ error -> error.contains("deleted Node TUI surface") }).to_list()) > 0,
+    "validate_spec flags bare deleted Node TUI filenames in TUI cells",
+  )
+}
+
+pipeline test_tui_cells_allow_path_qualified_typescript_references(harness: Harness) {
+  const spec = with_first_command_cell(
+    clone(load_spec(harness.fs)),
+    "tui",
+    {
+      status: "supported",
+      seam:
+        "crates/burin-tui/commands/src/registry.rs; codegen via scripts/generate-command-catalog.harn",
+      headless_supported: true,
+    },
+  )
+  const errors = validate_spec(spec)
+  assert(
+    len(errors.filter({ error -> error.contains("deleted Node TUI surface") }).to_list()) == 0,
+    "validate_spec allows path-qualified TypeScript references in TUI cells",
+  )
+}
+
+pipeline test_headless_cells_reject_deleted_node_tui_command(harness: Harness) {
+  const spec = clone(load_spec(harness.fs))
+  const rows = spec?.opencode_audit_capabilities ?? []
+  const first = (rows[0] ?? {}) + {headless: {status: "supported", seam: "tui --headless sessions"}}
+  const mutated = spec + {opencode_audit_capabilities: [first] + rows[1:]}
+  const errors = validate_spec(mutated)
+  assert(
+    len(errors.filter({ error -> error.contains("deleted Node TUI surface") }).to_list()) > 0,
+    "validate_spec flags deleted tui --headless references in headless cells",
+  )
+}
+
+pipeline test_tracking_issues_must_be_declared(harness: Harness) {
+  const spec = with_first_command_cell(
+    clone(load_spec(harness.fs)),
+    "tui",
+    {
+      status: "partial",
+      tracking_issue: "example-org/example-repo#9999",
+      note: "demo",
+      headless_supported: false,
+    },
+  )
+  const errors = validate_spec(spec)
+  assert(
+    len(errors.filter({ error -> error.contains("tracked_owner_issues missing") }).to_list()) > 0,
+    "validate_spec flags tracking_issue not declared in tracked_owner_issues",
+  )
+}
+
+pipeline test_commands_missing_from_matrix_are_rejected(harness: Harness) {
+  const spec = without_command(clone(load_spec(harness.fs)), "/help")
+  const errors = validate_against_sources(
+    harness.fs,
+    spec,
+    {
+      swiftRegistry: {"/help": true},
+      tuiBuiltins: {"/help": true},
+      tuiHeadlessSubcommands: parse_tui_headless_subcommands(harness.fs),
+    },
+  )
+  assert(
+    len(
+      errors.filter({ error -> error.contains("SlashCommandRegistry.swift declares \"/help\"") })
+        .to_list(),
+    )
+      > 0,
+    "validate_against_sources flags Swift registry commands missing from the matrix",
+  )
+}
+
+pipeline test_tui_commands_missing_from_matrix_are_rejected(harness: Harness) {
+  const spec = without_command(clone(load_spec(harness.fs)), "/portal")
+  const errors = validate_against_sources(
+    harness.fs,
+    spec,
+    {
+      swiftRegistry: parse_swift_registry_defaults(harness.fs),
+      tuiBuiltins: {"/portal": true},
+      tuiHeadlessSubcommands: parse_tui_headless_subcommands(harness.fs),
+    },
+  )
+  assert(
+    len(
+      errors.filter(
+        { error ->
+          error.contains("crates/burin-tui/commands/src/registry.rs declares \"/portal\"")
+        },
+      )
+        .to_list(),
+    )
+      > 0,
+    "validate_against_sources flags Rust TUI commands missing from the matrix",
+  )
+}
+
+pipeline test_unknown_headless_subcommands_are_rejected(harness: Harness) {
+  const spec = with_first_capability_tui(
+    clone(load_spec(harness.fs)),
+    {status: "supported", seam: "burin headless nonsense --do-it", headless_supported: true},
+  )
+  const errors = validate_against_sources(
+    harness.fs,
+    spec,
+    {
+      swiftRegistry: parse_swift_registry_defaults(harness.fs),
+      tuiBuiltins: parse_tui_builtin_commands(harness.fs),
+      tuiHeadlessSubcommands: {agent: true, status: true},
+    },
+  )
+  assert(
+    len(
+      errors.filter(
+        { error -> error.contains("burin headless nonsense") && error.contains("unknown") },
+      )
+        .to_list(),
+    )
+      > 0,
+    "validate_against_sources flags unknown burin headless subcommands",
+  )
+}
+
+pipeline test_command_catalog_requires_explicit_headless_decision(harness: Harness) {
+  const errors = validate_command_catalog_headless_projection(
+    harness.fs,
+    {agent: true},
+    {commands: [{name: "/agent", surfaces: {}}]},
+  )
+  assert(
+    errors.any({ error -> error.contains("missing explicit projection decision") }),
+    "catalog validation rejects an omitted headless decision",
+  )
+}
+
+pipeline test_command_catalog_rejects_unknown_headless_projection(harness: Harness) {
+  const errors = validate_command_catalog_headless_projection(
+    harness.fs,
+    {agent: true},
+    {
+      commands: [
+        {name: "/agent", surfaces: {headless: {status: "supported", command: "missing-command"}}},
+      ],
+    },
+  )
+  assert(
+    errors.any({ error -> error.contains("unknown `burin headless missing-command`") }),
+    "catalog validation rejects a supported projection that is not reachable in clap",
+  )
+}
+
+pipeline test_command_catalog_requires_non_goal_reason(harness: Harness) {
+  const errors = validate_command_catalog_headless_projection(
+    harness.fs,
+    {agent: true},
+    {commands: [{name: "/theme", surfaces: {headless: {status: "non_goal"}}}]},
+  )
+  assert(
+    errors.any({ error -> error.contains("non_goal projection must explain why") }),
+    "catalog validation rejects an unexplained headless non-goal",
+  )
+}
+
+pipeline test_source_parsers_cover_live_surfaces(harness: Harness) {
+  const swift_names = parse_swift_registry_defaults(harness.fs)
+  assert(swift_names["/help"], "parse_swift_registry_defaults includes /help")
+  assert(swift_names["/keys"], "parse_swift_registry_defaults includes /keys")
+  assert(
+    !(swift_names["/monitor-pr"] ?? false),
+    "partial native-only IDE controls are not misreported as runnable slash commands",
+  )
+  assert(len(keys(swift_names)) >= 8, "parse_swift_registry_defaults returns expected entries")
+  const tui_names = parse_tui_builtin_commands(harness.fs)
+  assert(tui_names["/inbox"], "parse_tui_builtin_commands includes /inbox")
+  assert(tui_names["/persona"], "partial TUI commands remain in the generated picker")
+  assert(tui_names["/workflows"], "parse_tui_builtin_commands includes /workflows")
+  assert(len(keys(tui_names)) >= 25, "parse_tui_builtin_commands returns expected entries")
+  const headless_names = parse_tui_headless_subcommands(harness.fs)
+  assert(headless_names.agent, "parse_tui_headless_subcommands includes agent")
+  assert(headless_names.eval, "parse_tui_headless_subcommands includes eval")
+  assert(headless_names.env, "parse_tui_headless_subcommands includes env")
+  assert(headless_names.sessions, "parse_tui_headless_subcommands includes sessions")
+  assert(len(keys(headless_names)) >= 10, "parse_tui_headless_subcommands returns expected entries")
+}

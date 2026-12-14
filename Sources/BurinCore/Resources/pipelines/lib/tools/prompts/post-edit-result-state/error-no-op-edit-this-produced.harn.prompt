@@ -1,0 +1,1 @@
+Error: [No-op edit] This {{ action }} produced no change — the replacement text{{ target_label }} is byte-identical to the file's current content, so {{ path }} was NOT modified. Re-read the region and supply the CHANGED content, or use a different action (insert_function to add a new symbol, exact_patch for a targeted change).

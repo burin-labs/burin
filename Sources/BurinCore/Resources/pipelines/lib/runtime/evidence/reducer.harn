@@ -1,0 +1,464 @@
+import {
+  HostVerificationResult,
+  HostVerificationWriteEpoch,
+  host_verification_write_epoch,
+} from "../../types/host-verification"
+import { checks_written_work, is_active_check } from "./check-scope"
+import { command_mentions_changed_path } from "./check-scope"
+import {
+  completion_gate_parse_structural_diagnostic_profile,
+  completion_gate_verify_diagnostic_set,
+} from "./diagnostics"
+import { completion_gate_command_clauses } from "./messages"
+import {
+  CommandObservation,
+  EvidenceHistory,
+  EvidenceObservation,
+  EvidenceState,
+  PendingVerification,
+  VerificationProgress,
+  VerificationRules,
+  WriteObservation,
+  empty_evidence,
+} from "./model"
+import { read_only_command } from "./read-results"
+import { paths_are_documents } from "./writes"
+
+pub fn new_evidence() -> EvidenceState {
+  return EvidenceState {
+    evidence: empty_evidence(),
+    source_version: host_verification_write_epoch(0, -1, 0),
+    pending: [],
+    progress: VerificationProgress {
+      diagnostics: [],
+      change_credit_used: 0,
+      parse_failure_path: "",
+      parse_failure_last_write_count: 0,
+    },
+    failed_checks: [],
+    seen: [],
+    rejected_count: 0,
+    last_declared_identity: "",
+    declared_result: nil,
+    writer_run_position: -1,
+    tool_write_positions: {},
+    last_run_position: -1,
+    saw_non_document_write: false,
+  }
+}
+
+fn command_failed(run: CommandObservation) -> bool {
+  return ["failed", "could_not_start", "blocked"].contains(run.result)
+}
+
+fn passed(state: EvidenceState, command: string) -> EvidenceState {
+  let next = state
+  next.evidence.verification_after_last_write = true
+  next.evidence.failed_after_last_write = false
+  next.evidence.consecutive_failed_after_write = 0
+  next.evidence.last_failed_run_body = ""
+  next.evidence.last_failed_run_status = ""
+  next.evidence.last_successful_verify_command = command
+  next.evidence.latest_edit_feedback = ""
+  next.evidence.written_paths_since_verify = []
+  next.evidence.persistent_parse_failure_streak = 0
+  next.evidence.persistent_parse_failure_path = ""
+  next.evidence.persistent_parse_failure_diagnostic_count = 0
+  next.progress = new_evidence().progress
+  return next
+}
+
+fn errors_changed(previous: list<string>, current: list<string>) -> bool {
+  return len(previous) > 0
+    && (len(current) < len(previous)
+      || previous.any({ diagnostic -> !current.contains(diagnostic) }))
+}
+
+fn failed(
+  harness: Harness,
+  state: EvidenceState,
+  run: CommandObservation,
+  rules: VerificationRules,
+) -> EvidenceState {
+  let next = state
+  next.evidence.verification_after_last_write = false
+  next.evidence.failed_after_last_write = true
+  const diagnostics = completion_gate_verify_diagnostic_set(run.body)
+  const credit = errors_changed(next.progress.diagnostics, diagnostics)
+    && (rules.max_change_credit == 0 || next.progress.change_credit_used < rules.max_change_credit)
+  if credit {
+    next.progress.change_credit_used = next.progress.change_credit_used + 1
+  } else {
+    next.evidence.consecutive_failed_after_write = next.evidence.consecutive_failed_after_write + 1
+  }
+  next.progress.diagnostics = diagnostics
+  const paths = if len(next.evidence.written_paths_since_verify) > 0 {
+    next.evidence.written_paths_since_verify
+  } else {
+    next.evidence.source_written_paths
+  }
+  const profile = completion_gate_parse_structural_diagnostic_profile(harness, diagnostics, paths)
+  if !profile.active {
+    next.evidence.persistent_parse_failure_streak = 0
+    next.progress.parse_failure_path = ""
+    next.progress.parse_failure_last_write_count = 0
+  } else if next.evidence.source_write_count > next.progress.parse_failure_last_write_count {
+    next.evidence.persistent_parse_failure_streak = if profile.path
+      == next.progress.parse_failure_path {
+      next.evidence.persistent_parse_failure_streak + 1
+    } else {
+      1
+    }
+    next.progress.parse_failure_path = profile.path
+    next.progress.parse_failure_last_write_count = next.evidence.source_write_count
+  }
+  next.evidence.persistent_parse_failure_path = next.progress.parse_failure_path
+  next.evidence.persistent_parse_failure_diagnostic_count = profile.diagnostic_count
+  next.evidence.last_failed_run_body = run.body
+  next.evidence.last_failed_run_status = run.status
+  return next
+}
+
+/** A direct read-only verifier depends on workspace writes, including documents. */
+fn apply_write(
+  state: EvidenceState,
+  write: WriteObservation,
+  position: int,
+  rules: VerificationRules,
+) -> EvidenceState {
+  let next = state
+  if !paths_are_documents(write.paths) {
+    next.saw_non_document_write = true
+  }
+  next.evidence.saw_write = true
+  next.evidence.workspace_write_count = next.evidence.workspace_write_count + 1
+  if write.touches_source || read_only_command(rules.declared_command, "") {
+    next.evidence.source_write_count = next.evidence.source_write_count + 1
+    next.source_version = host_verification_write_epoch(
+      next.evidence.source_write_count,
+      position,
+      position + 1,
+    )
+    next.evidence.source_written_paths = next.evidence.source_written_paths + write.paths
+    next.evidence.written_paths_since_verify = next.evidence.written_paths_since_verify
+      + write.paths
+    next.evidence.verification_after_last_write = false
+    next.evidence.declared_verifier_passed = false
+    next.evidence.passed_clauses_since_write = []
+    next.evidence.unstarted_clauses_since_write = []
+    next.last_declared_identity = ""
+    next.declared_result = nil
+    next.evidence.latest_edit_feedback = write.feedback
+    if write.check_after_edit == "blocking" {
+      next.evidence.failed_after_last_write = true
+      next.evidence.consecutive_failed_after_write = max(
+        next.evidence.consecutive_failed_after_write,
+        1,
+      )
+      next.evidence.last_failed_run_body = write.feedback
+    } else if write.check_after_edit != "unchecked" || !next.evidence.failed_after_last_write
+      || !next.evidence.last_failed_run_body.trim() {
+      next.evidence.failed_after_last_write = false
+      next.evidence.last_failed_run_body = ""
+    }
+    next.evidence.last_failed_run_status = ""
+  } else if next.evidence.source_write_count == 0 && !next.evidence.verification_after_last_write {
+    next.evidence.written_paths_since_verify = next.evidence.written_paths_since_verify
+      + write.paths
+  }
+  next.evidence.document_writes_without_verifier = !next.saw_non_document_write
+    && next.evidence.source_write_count == 0
+    && !rules.declared_command
+    && !rules.project_command
+  if write.checked_after_write {
+    next = passed(next, "")
+    next.evidence.declared_verifier_passed = true
+  }
+  return next
+}
+
+struct CommandLink {
+  state: EvidenceState
+  started: PendingVerification?
+}
+
+/** Carry the starting check's scope to its later result, then retire its handle. */
+fn link_command(
+  harness: Harness,
+  state: EvidenceState,
+  run: CommandObservation,
+  rules: VerificationRules,
+) -> CommandLink {
+  let next = state
+  let resolved: PendingVerification? = nil
+  if run.resolves_handle && ["passed", "failed", "could_not_start"].contains(run.result) {
+    for pending in next.pending {
+      if (run.handle && pending.handle == run.handle) || (!run.handle && len(next.pending) == 1) {
+        resolved = pending
+      }
+    }
+    if resolved != nil {
+      next.pending = next.pending.filter({ pending -> pending.handle != resolved.handle }).to_list()
+    }
+  }
+  if run.status == "running" && !run.resolves_handle && run.handle
+    && !next.pending.any({ pending -> pending.handle == run.handle }) {
+    next.pending = next.pending
+      + [
+        PendingVerification {
+          handle: run.handle,
+          is_active_check: is_active_check(
+            harness,
+            run,
+            rules,
+            next.evidence.written_paths_since_verify,
+          ),
+          is_declared_check: rules.declared_command != "" && run.is_declared_check,
+          source_write_count: next.evidence.source_write_count,
+        },
+      ]
+  }
+  return CommandLink {state: next, started: resolved}
+}
+
+fn remember_declared_result(
+  state: EvidenceState,
+  run: CommandObservation,
+  identity: string,
+) -> EvidenceState {
+  let next = state
+  next.last_declared_identity = identity
+  next.declared_result = run
+  next.evidence.declared_verifier_passed = run.result == "passed"
+  if run.result == "passed" && !next.evidence.saw_write {
+    next.evidence.declared_verifier_green_before_first_write = true
+  }
+  if run.result == "failed" {
+    next.evidence.saw_failed_check = true
+    next.evidence.declared_verifier_green_before_first_write = false
+  }
+  return next
+}
+
+fn apply_finished_check(
+  harness: Harness,
+  state: EvidenceState,
+  run: CommandObservation,
+  rules: VerificationRules,
+  resolved: PendingVerification?,
+  identity: string,
+) -> EvidenceState {
+  let next = state
+  const current_resolution = resolved != nil
+    && resolved.source_write_count == next.evidence.source_write_count
+  const declared = rules.declared_command != ""
+    && (run.resolves_handle ? current_resolution && (resolved.is_declared_check ?? false) : run
+      .is_declared_check)
+  if declared && run.result != "blocked" {
+    next = remember_declared_result(next, run, identity)
+  }
+  if run.result == "failed" {
+    next.failed_checks = next.failed_checks + [run]
+  }
+  const paths = len(next.evidence.written_paths_since_verify) > 0 ? next.evidence
+    .written_paths_since_verify : next.evidence.source_written_paths
+  const active = run.resolves_handle ? current_resolution
+    && (resolved.is_active_check ?? false) : is_active_check(harness, run, rules, paths)
+  if run.result == "passed"
+    && (next.evidence.saw_write || next.evidence.saw_idempotent_goal_state)
+    && active
+    && (rules.declared_command != "" || !run.read_only) {
+    return passed(
+      next,
+      run.resolves_handle || run.tool == "verify" ? rules.declared_command : run.command,
+    )
+  }
+  // A declared verifier is the only authority on red once it exists: another
+  // command failing (a lint whose tool cannot reach the network) is reported
+  // through `failed_checks`, never a veto. Output text is never matched: a
+  // changed `parser.rs` must not claim every log line naming `logq-parser`
+  // (bc#11286).
+  const relevant_failure = rules.declared_command == ""
+    && next.evidence.verification_after_last_write
+    && command_mentions_changed_path(run.command, next.evidence.source_written_paths)
+  if command_failed(run) && next.evidence.saw_write && (active || relevant_failure) {
+    return failed(harness, next, run, rules)
+  }
+  return next
+}
+
+/**
+ * Note which commands passed, or could not start, since the last source write.
+ * A check set's members are matched against these, whichever tool ran them. A
+ * command that passed passed every clause. One that could not start is noted
+ * whole: which clause of a chain failed to start is unknown, and the clauses
+ * before it may have passed.
+ */
+fn record_clauses(state: EvidenceState, command: string, result: string) -> EvidenceState {
+  let next = state
+  if result == "passed" {
+    for clause in completion_gate_command_clauses(command) {
+      if !next.evidence.passed_clauses_since_write.contains(clause) {
+        next.evidence.passed_clauses_since_write = next.evidence.passed_clauses_since_write
+          + [clause]
+      }
+    }
+  }
+  const whole = completion_gate_command_clauses(command).take(1).to_list()
+  if result == "could_not_start" && len(whole) > 0
+    && !next.evidence.unstarted_clauses_since_write.contains(whole[0] ?? "") {
+    next.evidence.unstarted_clauses_since_write = next.evidence.unstarted_clauses_since_write
+      + whole
+  }
+  return next
+}
+
+/** Apply each observed tool result once, in the order it happened. */
+pub fn apply_observation(
+  harness: Harness,
+  state: EvidenceState,
+  observation: EvidenceObservation,
+  rules: VerificationRules,
+) -> EvidenceState {
+  if state.seen.contains(observation.identity) {
+    return state
+  }
+  let next = state
+  const position = observation.position
+  next.seen = next.seen + [observation.identity]
+  next.source_version.message_count = max(next.source_version.message_count, position + 1)
+  const write = observation.write
+  if write != nil {
+    for path in write.paths {
+      next.tool_write_positions[to_string(path)] = position
+    }
+    return apply_write(next, write, position, rules)
+  }
+  if observation.goal_satisfied {
+    next.evidence.saw_idempotent_goal_state = true
+    next.evidence.verification_after_last_write = false
+    next.evidence.failed_after_last_write = false
+    return next
+  }
+  const run = observation.command
+  guard run else {
+    return next
+  }
+  if run.availability == "rejected" {
+    next.rejected_count = next.rejected_count + 1
+    return next
+  }
+  if ["run", "verify"].contains(run.tool) && ["succeeded", "failed"].contains(run.status) {
+    next.last_run_position = position
+    if !run.read_only && !(run.workspace_unchanged ?? false) {
+      next.writer_run_position = position
+    }
+    const unattributed = rules.unattributed_write
+    if unattributed != nil && unattributed.position == position {
+      next = apply_write(
+        next,
+        WriteObservation {
+          paths: unattributed.paths,
+          touches_source: unattributed.touches_source,
+          checked_after_write: false,
+          check_after_edit: "unchecked",
+          feedback: "",
+        },
+        position,
+        rules,
+      )
+    }
+  }
+  const link = link_command(harness, next, run, rules)
+  next = link.state
+  if run.resolves_handle && link.started == nil {
+    return next
+  }
+  if ["succeeded", "failed", "timed_out", "killed", "spawn_failed", "cancelled"].contains(
+    run.status,
+  ) {
+    next.evidence.saw_any_verification = true
+  }
+  if !(run.result == "passed") && !command_failed(run) {
+    return next
+  }
+  next = record_clauses(next, run.command, run.result)
+  return apply_finished_check(harness, next, run, rules, link.started, observation.identity)
+}
+
+/** A host-run check applies to the source version it checked. */
+pub fn apply_host_result(
+  state: EvidenceState,
+  fact: HostVerificationResult?,
+  pending_write: HostVerificationWriteEpoch? = nil,
+) -> EvidenceState {
+  if pending_write != nil
+    && pending_write.source_write_count > state.evidence.source_write_count
+    && (fact == nil || fact.source_write_count < pending_write.source_write_count) {
+    let next = state
+    next.evidence.saw_write = true
+    next.evidence.verification_after_last_write = false
+    next.evidence.declared_verifier_passed = false
+    next.evidence.failed_after_last_write = false
+    next.evidence.last_successful_verify_command = ""
+    next.evidence.passed_clauses_since_write = []
+    next.evidence.unstarted_clauses_since_write = []
+    return next
+  }
+  if fact == nil || fact.source_write_count == 0
+    || fact.source_write_count < state.evidence.source_write_count {
+    return state
+  }
+  let next = state
+  next.evidence.host_verification = fact
+  next.evidence.saw_write = true
+  next.evidence.saw_any_verification = true
+  if fact.ok {
+    next = record_clauses(passed(next, fact.command), fact.command, "passed")
+    next.evidence.declared_verifier_passed = true
+    return next
+  }
+  next.evidence.verification_after_last_write = false
+  next.evidence.failed_after_last_write = true
+  next.evidence.declared_verifier_passed = false
+  next.evidence.declared_verifier_green_before_first_write = false
+  next.evidence.saw_failed_check = (next.evidence.saw_failed_check ?? false)
+    || !fact.verifier_unavailable
+  if fact.consecutive_failed_after_write > next.evidence.consecutive_failed_after_write {
+    next.evidence.verify_streak_source = "host_verify"
+    next.evidence.consecutive_failed_after_write = fact.consecutive_failed_after_write
+  }
+  if fact.body {
+    next.evidence.last_failed_run_body = fact.body
+    next.evidence.last_failed_run_status = "failed"
+  }
+  return next
+}
+
+/** A failed check may cover a test written later in the session. */
+pub fn finish_evidence(harness: Harness, state: EvidenceState) -> EvidenceState {
+  let next = state
+  for run in next.failed_checks {
+    if !(next.evidence.saw_failed_check ?? false)
+      && checks_written_work(harness, run, next.evidence.source_written_paths) {
+      next.evidence.saw_failed_check = true
+    }
+  }
+  return next
+}
+
+pub fn build_evidence(
+  harness: Harness,
+  facts: list<EvidenceObservation>,
+  rules: VerificationRules,
+  history: EvidenceHistory? = nil,
+) -> EvidenceState {
+  let state = new_evidence()
+  state.evidence.pending_evidence_status = history?.pending_status ?? "absent"
+  state.evidence.saw_write = (history?.saw_write ?? false)
+    && !facts.any({ fact -> fact.write != nil && (fact.write.touches_source ?? false) })
+  for fact in facts {
+    state = apply_observation(harness, state, fact, rules)
+  }
+  return finish_evidence(harness, state)
+}

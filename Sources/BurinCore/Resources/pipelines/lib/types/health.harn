@@ -1,0 +1,30 @@
+import { as_list } from "coerce"
+
+/**
+ * One MCP config-file probe result. Stable shape rendered by the `/health`
+ * diagnose surface: `path` is the file that was probed, `exists` reports
+ * whether it was readable, `server_count` is the number of canonical
+ * `mcpServers` entries, and `warnings` carries non-fatal config notes
+ * (missing command, non-stdio transport, unreadable/invalid JSON).
+ */
+pub struct McpDiagnostic {
+  path: string
+  exists: bool
+  server_count: int
+  warnings: list
+}
+
+/** Build a typed MCP diagnostic from concrete probe results. */
+pub fn mcp_diagnostic_record(
+  path: string,
+  exists: bool,
+  server_count: int = 0,
+  warnings: list = [],
+) -> McpDiagnostic {
+  return McpDiagnostic {
+    path: to_string(path ?? ""),
+    exists: exists ?? false,
+    server_count: server_count ?? 0,
+    warnings: as_list(warnings ?? []),
+  }
+}

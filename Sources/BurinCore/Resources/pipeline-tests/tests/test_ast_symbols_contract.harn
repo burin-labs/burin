@@ -1,0 +1,124 @@
+// Contract regression for the flat AST-symbol boundary. The public wrapper
+// must expose validated symbol rows rather than an open host map.
+import { schema_contract_check } from "std/schema"
+import { with_temp_dir } from "std/testing"
+import {
+  AstFunctionBody,
+  AstFunctionBodyResult,
+  AstImportsResult,
+  AstSymbolExtractionResult,
+  AstSymbolMutationResult,
+  AstSymbolsResult,
+  ast_symbols_result_contract,
+  host_ast_extract_function_body,
+  host_ast_extract_symbol,
+  host_ast_function_bodies,
+  host_ast_imports,
+  host_ast_remove_symbol,
+  host_ast_symbols,
+  normalize_ast_function_bodies,
+  normalize_ast_imports_result,
+  normalize_ast_symbol_extraction_result,
+  normalize_ast_symbol_mutation_result,
+  normalize_ast_symbols_result,
+} from "../../pipelines/lib/host/ast"
+
+pipeline test_ast_symbols_are_typed_and_live(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "symbols.go")
+      harness.fs.write_text(path, "package symbols\n\nfunc run() {}\n")
+      const found: AstSymbolsResult = host_ast_symbols(harness, path)
+      assert(found.path == path, "the typed result keeps its requested path")
+      assert(found.language == "go", "the typed result names its language")
+      let found_run = false
+      for symbol in found.symbols {
+        if symbol.name == "run" {
+          found_run = true
+          assert(symbol.kind == "function", "run must retain its symbol kind")
+          assert(symbol.start_row >= 0, "symbol rows remain zero-based host coordinates")
+          assert(symbol.end_row >= symbol.start_row, "symbol spans cannot run backwards")
+        }
+      }
+      assert(found_run, "the real AST builtin must return the run symbol")
+    },
+  )
+}
+
+/** A backwards row cannot reach scope or grounding policy as a plausible symbol. */
+pipeline test_ast_symbols_fail_closed_for_invalid_host_row(harness: Harness, task: any) {
+  const path = "source.go"
+  const crossed = {
+    path: path,
+    language: "go",
+    symbols: [{name: "run", kind: "function", signature: "func run()", start_row: 4, end_row: 1}],
+  }
+  const checked = schema_contract_check(crossed, ast_symbols_result_contract())
+  assert(is_err(checked), "a symbol end row cannot precede its start row")
+  const normalized: AstSymbolsResult = normalize_ast_symbols_result(crossed, path)
+  assert(len(normalized.symbols) == 0, "invalid host rows must fail closed to an empty outline")
+  assert(normalized.path == path, "failed-closed results retain the requested path")
+  assert(normalized.language == "go", "failed-closed results retain the requested language")
+}
+
+/** Every live fixed-shape AST projection crosses the public owner as a named type. */
+pipeline test_remaining_ast_results_are_typed_and_live(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "contracts.go")
+      harness.fs.write_text(
+        path,
+        "package contracts\n\nimport \"fmt\"\n\nfunc run() { fmt.Println(\"ok\") }\n",
+      )
+      const imports: AstImportsResult = host_ast_imports(harness, path)
+      assert(imports.supported, "the Go import extractor must be live")
+      let found_import = false
+      for statement in imports.statements {
+        if statement.text == "import \"fmt\"" {
+          found_import = true
+        }
+      }
+      assert(found_import, "the typed import keeps its text")
+      const bodies: list<AstFunctionBody> = host_ast_function_bodies(harness, path)
+      const run_body = bodies.filter({ entry -> entry.name == "run" })[0]
+      assert(run_body.body_isolated, "the function-body merge must isolate run")
+      assert(run_body.body_text.contains("fmt.Println"), "the typed body keeps its source")
+      const extracted_body: AstFunctionBodyResult = host_ast_extract_function_body(
+        harness.ast,
+        harness.fs.read_text(path),
+        "run",
+        "go",
+      )
+      assert(extracted_body.found, "the single-body extractor must find run")
+      const extracted: AstSymbolExtractionResult = host_ast_extract_symbol(harness, path, "run")
+      assert(extracted.found, "the typed symbol extraction must find run")
+      assert(extracted.text.contains("func run"), "the extracted symbol keeps exact source")
+      const removed: AstSymbolMutationResult = host_ast_remove_symbol(harness, path, "run")
+      assert(removed.success, "the typed symbol mutation must remove run")
+    },
+  )
+}
+
+/** Malformed and crossed host payloads fail closed before reaching AST consumers. */
+pipeline test_remaining_ast_results_fail_closed_at_owner(harness: Harness, task: any) {
+  const imports: AstImportsResult = normalize_ast_imports_result(
+    {supported: true, statements: [{text: "", line: -1}]},
+  )
+  assert(!imports.supported && imports.statements == [], "invalid import rows fail unavailable")
+  const bodies: list<AstFunctionBody> = normalize_ast_function_bodies(
+    [{name: "run", kind: "function", signature: "func run()", start_line: 4, end_line: 1}],
+  )
+  assert(bodies == [], "backwards function-body spans fail closed")
+  const extracted: AstSymbolExtractionResult = normalize_ast_symbol_extraction_result(
+    {found: true, text: "func run() {}", start_line: 5, end_line: 2},
+    "go",
+  )
+  assert(!extracted.found, "a backwards extracted span cannot claim success")
+  const mutation: AstSymbolMutationResult = normalize_ast_symbol_mutation_result(
+    {success: true, host_unavailable: true, message: "crossed"},
+    "go",
+  )
+  assert(!mutation.success, "a successful mutation cannot also report an unavailable host")
+}

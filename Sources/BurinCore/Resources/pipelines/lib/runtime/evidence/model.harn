@@ -1,0 +1,317 @@
+import {
+  HostVerificationResult,
+  HostVerificationWriteEpoch,
+  HostVerifyFailedClause,
+  NativeVerificationObservation,
+} from "../../types/host-verification"
+import { RunCommandStatus, TestOutputResult } from "../../types/run-dispatch"
+
+/** Missing evidence and an invalid producer claim have different meanings. */
+pub type EvidenceStatus = "established" | "absent" | "rejected"
+
+pub type ObservationSource = "transcript" | "callback" | "host"
+
+pub type ObservationScope = "all" | "writes"
+
+pub const UNREADABLE_RESULTS_MESSAGE =
+  "Saved tool results could not be read. Start a new session to continue."
+
+pub struct PendingEvidenceRead {
+  status: EvidenceStatus
+  observations: list<EvidenceObservation>
+}
+
+pub struct EvidenceHistory {
+  saw_write: bool
+  pending_status: EvidenceStatus
+}
+
+pub type EvidenceCommandStatus = RunCommandStatus | "cancelled"
+
+pub type PostEditStatus = "ok" | "blocking" | "unchecked"
+
+pub type CheckResult = "passed" | "failed" | "could_not_start" | "blocked" | "not_proven"
+
+/** A completed write, regardless of the message shown to the agent. */
+pub struct WriteObservation {
+  paths: list<string>
+  touches_source: bool
+  checked_after_write: bool
+  check_after_edit: PostEditStatus
+  feedback: string
+}
+
+/** Command facts read once. A background result keeps the rules of its starting call. */
+pub struct CommandObservation {
+  tool: string
+  command: string
+  cwd: string?
+  body: string
+  status: EvidenceCommandStatus
+  exit_code: int?
+  handle: string
+  resolves_handle: bool
+  intent: string
+  availability: EvidenceStatus
+  result: CheckResult
+  is_declared_check: bool
+  read_only: bool
+  workspace_unchanged?: bool
+  // The shell command declares a workspace write (`sed -i`, `perl -pi`, ...).
+  write_intent?: bool
+  test_outcome: TestOutputResult?
+  trusted_exit_used: bool
+  native_verification?: NativeVerificationObservation?
+  failed_clauses?: list<HostVerifyFailedClause>?
+}
+
+/** One tool result. Other modules use this shape instead of raw messages. */
+pub struct EvidenceObservation {
+  identity: string
+  call_id: string
+  position: int
+  source: ObservationSource
+  write: WriteObservation?
+  command: CommandObservation?
+  goal_satisfied: bool
+}
+
+/**
+ * A workspace change no write tool reported, attributed to the shell command
+ * that declared a write. `paths` come from the workspace diff.
+ */
+pub struct UnattributedWrite {
+  position: int
+  paths: list<string>
+  touches_source: bool
+}
+
+/** Rules choose which checks count and how much progress to credit. */
+pub struct VerificationRules {
+  declared_command: string
+  project_command: string
+  host_run_verification: bool
+  max_change_credit: int
+  unattributed_write?: UnattributedWrite?
+}
+
+/** The check rules and source version when a background command started. */
+pub struct PendingVerification {
+  handle: string
+  is_active_check: bool
+  is_declared_check: bool
+  source_write_count: int
+}
+
+/** Diagnostic history used by the existing escalation rules. */
+pub struct VerificationProgress {
+  diagnostics: list<string>
+  change_credit_used: int
+  parse_failure_path: string
+  parse_failure_last_write_count: int
+}
+
+/** Parse errors tied to one changed source file. */
+pub struct ParseFailureProfile {
+  active: bool
+  path: string
+  diagnostic_count: int
+}
+
+/** The common evidence view consumed by completion, verification, and recovery. */
+pub struct SessionEvidence {
+  pending_evidence_status: EvidenceStatus
+  saw_write: bool
+  saw_idempotent_goal_state: bool
+  verification_after_last_write: bool
+  // Every write so far changed only prose documents, with no project verifier
+  // to run: the applied write's own post-edit state is the available evidence.
+  document_writes_without_verifier: bool
+  failed_after_last_write: bool
+  saw_any_verification: bool
+  declared_verifier_passed: bool
+  declared_verifier_green_before_first_write: bool
+  saw_failed_check?: bool
+  consecutive_failed_after_write: int
+  last_failed_run_body: string
+  last_failed_run_status: string
+  latest_edit_feedback: string
+  written_paths_since_verify: list<string>
+  source_written_paths: list<string>
+  session_source_written_paths?: list<string>
+  source_write_count: int
+  // Every applied write, source or not: a README edit or formatter run counts.
+  workspace_write_count: int
+  last_successful_verify_command: string
+  // Each `&&` clause of every command that passed, or could not start, since
+  // the last source write: what a check set's members are matched against.
+  passed_clauses_since_write: list<string>
+  unstarted_clauses_since_write: list<string>
+  persistent_parse_failure_streak: int
+  persistent_parse_failure_path: string
+  persistent_parse_failure_diagnostic_count: int
+  verify_streak_source: string
+  running_declared_verifier_handle: string
+  host_verification?: HostVerificationResult
+}
+
+/** Working state for building the evidence view. */
+pub struct EvidenceState {
+  evidence: SessionEvidence
+  source_version: HostVerificationWriteEpoch
+  pending: list<PendingVerification>
+  progress: VerificationProgress
+  failed_checks: list<CommandObservation>
+  seen: list<string>
+  rejected_count: int
+  last_declared_identity: string
+  declared_result: CommandObservation?
+  // Latest finished command not classified read-only, and the latest finished
+  // command of any kind: where a workspace change no write tool reported is placed.
+  writer_run_position: int
+  // Each path a write tool reported, mapped to its latest write position. The
+  // workspace diff skips a path only when no writing command ran after that write.
+  tool_write_positions: dict
+  last_run_position: int
+  saw_non_document_write: bool
+}
+
+/** Results waiting to be saved in session history. */
+pub struct PendingObservationBatch {
+  observations: list<EvidenceObservation>
+}
+
+/**
+ * JSON has records but no struct names. These closed storage shapes are read
+ * only here; the rest of the loop receives the structs above.
+ */
+type StoredWrite = {
+  paths: list<string>,
+  touches_source: bool,
+  checked_after_write: bool,
+  check_after_edit: PostEditStatus,
+  feedback: string,
+}
+
+type StoredCommand = {
+  tool: string,
+  command: string,
+  cwd: string?,
+  body: string,
+  status: EvidenceCommandStatus,
+  exit_code: int?,
+  handle: string,
+  resolves_handle: bool,
+  intent: string,
+  availability: EvidenceStatus,
+  result: CheckResult,
+  is_declared_check: bool,
+  read_only: bool,
+  workspace_unchanged?: bool,
+  write_intent?: bool,
+  test_outcome: TestOutputResult?,
+  trusted_exit_used: bool,
+  native_verification?: NativeVerificationObservation?,
+  failed_clauses?: list<HostVerifyFailedClause>?,
+}
+
+type StoredObservation = {
+  identity: string,
+  call_id: string,
+  position: int,
+  source: ObservationSource,
+  write: StoredWrite?,
+  command: StoredCommand?,
+  goal_satisfied: bool,
+}
+
+type StoredBatch = {observations: list<StoredObservation>}
+
+/** Restore a saved callback batch, rejecting missing or invalid fields. */
+pub fn read_pending_batch(value: unknown) -> PendingObservationBatch {
+  const saved = schema_expect(value, schema_of(StoredBatch))
+  let observations: list<EvidenceObservation> = []
+  for item in saved.observations {
+    const write = item.write
+    const run = item.command
+    observations = observations
+      + [
+        EvidenceObservation {
+          identity: item.identity,
+          call_id: item.call_id,
+          position: item.position,
+          source: item.source,
+          write: if write == nil {
+            nil
+          } else {
+            WriteObservation {
+              paths: write.paths,
+              touches_source: write.touches_source,
+              checked_after_write: write.checked_after_write,
+              check_after_edit: write.check_after_edit,
+              feedback: write.feedback,
+            }
+          },
+          command: if run == nil {
+            nil
+          } else {
+            CommandObservation {
+              tool: run.tool,
+              command: run.command,
+              cwd: run.cwd,
+              body: run.body,
+              status: run.status,
+              exit_code: run.exit_code,
+              handle: run.handle,
+              resolves_handle: run.resolves_handle,
+              intent: run.intent,
+              availability: run.availability,
+              result: run.result,
+              is_declared_check: run.is_declared_check,
+              read_only: run.read_only,
+              workspace_unchanged: run.workspace_unchanged ?? false,
+              write_intent: run.write_intent ?? false,
+              test_outcome: run.test_outcome,
+              trusted_exit_used: run.trusted_exit_used,
+              native_verification: run.native_verification,
+              failed_clauses: run.failed_clauses,
+            }
+          },
+          goal_satisfied: item.goal_satisfied,
+        },
+      ]
+  }
+  return PendingObservationBatch {observations: observations}
+}
+
+pub fn empty_evidence() -> SessionEvidence {
+  return SessionEvidence {
+    pending_evidence_status: "absent",
+    saw_write: false,
+    saw_idempotent_goal_state: false,
+    verification_after_last_write: false,
+    document_writes_without_verifier: false,
+    failed_after_last_write: false,
+    saw_any_verification: false,
+    declared_verifier_passed: false,
+    declared_verifier_green_before_first_write: false,
+    saw_failed_check: false,
+    consecutive_failed_after_write: 0,
+    last_failed_run_body: "",
+    last_failed_run_status: "",
+    latest_edit_feedback: "",
+    written_paths_since_verify: [],
+    source_written_paths: [],
+    session_source_written_paths: [],
+    source_write_count: 0,
+    workspace_write_count: 0,
+    last_successful_verify_command: "",
+    passed_clauses_since_write: [],
+    unstarted_clauses_since_write: [],
+    persistent_parse_failure_streak: 0,
+    persistent_parse_failure_path: "",
+    persistent_parse_failure_diagnostic_count: 0,
+    verify_streak_source: "model_verify",
+    running_declared_verifier_handle: "",
+  }
+}

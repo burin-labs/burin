@@ -1,0 +1,1 @@
+`cwd: "{{ cwd }}"` is a synthetic benchmark path that does not exist in this project. Omit `cwd:` to run from the project root, or pass an existing subdirectory relative to it.

@@ -1,0 +1,48 @@
+[
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'scripts/lib/flag-defaults.harn', 'line': 39, 'reader': 'pub fn conditional_default_flags'}, {'file': 'Sources/BurinCore/Resources/pipelines/lib/runtime/workflow/stage-policy-shards/stop-policy-routing.harn', 'line': 174, 'reader': 'pub fn stop_policy_routing'}]",
+    "expiry": "2026-09-13",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.escalate_on_compile_error",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/workflow/stage-policy-shards/escalation-arming.harn",
+        "reader": "session_scoped_treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/workflow/stage-policy-shards/escalation-economics.harn",
+        "reader": "session_scoped_treatment_enabled"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "ESCALATE_ON_COMPILE_ERROR_FLAG_KEY"
+      }
+    ],
+    "reason": "Routing and verification escalation change spend and available repair time. Preserve current armed/unarmed shape until replaced atomically by one Harn completion/recovery policy with Burin target and project-verifier facts. These are not aliases merely because they share a stop seam.",
+    "verdict": "KEEP-with-expiry"
+  },
+  {
+    "default": "off (tracked baseline)",
+    "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'scripts/lib/flag-defaults.harn', 'line': 39, 'reader': 'pub fn conditional_default_flags'}, {'file': 'Sources/BurinCore/Resources/pipelines/lib/runtime/workflow/stage-policy-shards/stop-policy-routing.harn', 'line': 174, 'reader': 'pub fn stop_policy_routing'}]",
+    "expiry": "2026-09-13",
+    "kind": "feature flag",
+    "layer": "runner",
+    "name": "agent.escalate_on_verify_fail",
+    "reachability": "unknown",
+    "readers": [
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "session_scoped_treatment_variant"
+      },
+      {
+        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
+        "reader": "ESCALATE_ON_VERIFY_FAIL_FLAG_KEY"
+      }
+    ],
+    "reason": "Routing and verification escalation change spend and available repair time. Preserve current armed/unarmed shape until replaced atomically by one Harn completion/recovery policy with Burin target and project-verifier facts. These are not aliases merely because they share a stop seam.",
+    "verdict": "KEEP-with-expiry"
+  }
+]

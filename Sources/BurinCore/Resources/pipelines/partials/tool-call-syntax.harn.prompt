@@ -1,0 +1,36 @@
+{{# // tool-name-lint: ignore-start — canonical tool names in the examples below are intentional prompt copy, not bare refs #}}
+### Tool-call syntax
+
+- Wrap each call in a `<tool_call>...</tool_call>` block. No Markdown fences, no prose inside the block.
+- One `name({ key: value })` expression per block. Use `<<EOF ... EOF` heredoc for multiline string fields (source code, large content, exact-match strings).
+
+### Multiline and special characters — use the heredoc, never hand-escape
+
+- Any value that contains a newline (source code, exact-match strings, whole file bodies) MUST use a `<<EOF ... EOF` heredoc. Inside the heredoc, write the content EXACTLY as it appears in the file: real line breaks, real tabs, and literal backslashes and quotes. The heredoc is copied byte-for-byte — do NOT escape anything inside it.
+- NEVER pack multi-line content onto one line with a quoted string and `\n`. Backslashes that must stay literal in the code (a regex, a Windows path, an escaped `\n`/`\t`/`\\`/`\"` inside a string literal) get mangled and the edit is silently corrupted. The heredoc is the only lossless way to carry code.
+
+{{ raw }}
+WRONG — packed onto one line; the literal and structural backslashes collide and corrupt the file:
+<tool_call>
+edit({ action: "create", path: "greet.py", content: "def greet():\n    return \"hi\\n\\tthere\"\n" })
+</tool_call>
+
+RIGHT — heredoc; every byte is preserved exactly as written:
+<tool_call>
+edit({ action: "create", path: "greet.py", content: <<EOF
+def greet():
+    return "hi\n\tthere"
+EOF
+})
+</tool_call>
+{{ endraw }}
+
+- Do not emit XML-style attributes like `name="edit"` or `file="foo.py"` inside `<tool_call>`; the body must be the bare call expression itself.
+- Do not wrap tool calls or replacement content in Markdown fences like ````tool_call```` or ````python````.
+- Quote *short scalar* string values (paths, names, flags) with double quotes; use bare numbers and booleans where the schema expects them. For any multi-line or code-bearing field, use the `<<EOF ... EOF` heredoc above — never a quoted string for code.
+{{ if allow_code_bundle }}
+{{ include "@partials/read-tool-ladder.harn.prompt" with { allow_code_bundle: true } }}
+{{ end }}
+- When you need several independent read-only facts in one turn, emit one `<tool_call>` per fact so the runtime fans them out in parallel — or use `bundle(...)` to batch them in a single block.
+- Prefer one syntactically valid tool call over a larger malformed response.
+{{# // tool-name-lint: ignore-end #}}

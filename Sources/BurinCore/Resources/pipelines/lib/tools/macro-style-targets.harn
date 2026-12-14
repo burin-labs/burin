@@ -1,0 +1,48 @@
+/**
+ * Helpers for outline entries that look like macro-expanded blocks rather than
+ * ordinary function/type declarations. Structural edit actions target real AST
+ * declarations; macro-style blocks often need line-range or exact-text edits.
+ */
+fn macro_style_target_names() -> list {
+  return ["TEST", "TEST_F", "TEST_P", "TYPED_TEST", "TYPED_TEST_P"]
+}
+
+pub fn is_macro_style_target_name(name: string) -> bool {
+  const normalized = uppercase((name ?? "").trim())
+  return contains(macro_style_target_names(), normalized)
+}
+
+pub fn is_macro_style_outline_entry(entry: dict) -> bool {
+  const kind = lowercase((entry?.kind ?? "").trim())
+  if kind == "macro" {
+    return true
+  }
+  const signature = uppercase((entry?.signature ?? "").trim())
+  if signature {
+    for macro_name in macro_style_target_names() {
+      if signature.starts_with("${macro_name}(") {
+        return true
+      }
+    }
+    return false
+  }
+  return is_macro_style_target_name(entry?.name ?? "")
+}
+
+pub fn outline_has_macro_style_targets(symbols: list) -> bool {
+  for entry in symbols {
+    if is_macro_style_outline_entry(entry) {
+      return true
+    }
+  }
+  return false
+}
+
+pub fn target_is_macro_style(function_name: string, symbols: list) -> bool {
+  for entry in symbols {
+    if (entry?.name ?? "") == function_name && is_macro_style_outline_entry(entry) {
+      return true
+    }
+  }
+  return false
+}

@@ -1,0 +1,23 @@
+import { parse } from "std/cli/argparse"
+
+pipeline default(harness: Harness, task: any) {
+  const input_path = unwrap(
+    parse(
+      {name: "burin-hostlib-scanner-ipc", args: [{name: "input_path", kind: "positional"}]},
+      argv,
+    ),
+  ).options.input_path
+  const input_file = harness.fs.read_text(input_path)
+  const input = json_parse(input_file?.content ?? input_file ?? "{}") ?? {}
+  const root = input?.root ?? harness.env.get("HARN_PROJECT_ROOT") ?? "."
+  const result = harness.scanner.scan_project(
+    {
+      root: root,
+      include_hidden: input?.include_hidden ?? false,
+      max_files: input?.max_files ?? 0,
+      include_git_history: input?.include_git_history ?? true,
+      repo_map_token_budget: input?.repo_map_token_budget ?? 1200,
+    },
+  )
+  harness.stdio.println("BURIN_HOSTLIB_SCANNER_RESULT:" + json_stringify(result))
+}

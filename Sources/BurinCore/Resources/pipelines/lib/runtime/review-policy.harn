@@ -1,0 +1,522 @@
+/**
+ * How a review turn is driven, kept next to nothing else.
+ *
+ * Its own module rather than a section of `review-receipt.harn` because the
+ * policy names the mode's terminal tool and its turn feedback, and both of
+ * those already import the receipt: folding them in builds an import cycle the
+ * checker accepts and the runtime refuses at load.
+ *
+ * Everything mechanical about "a loop whose exit condition is an artifact"
+ * lives in `deliverable-loop.harn` and knows nothing about reviews. What is
+ * here is only what review OWNS: how a unified diff is measured, what a review
+ * of that size costs, and what to write if the loop dies. A second deliverable
+ * mode declares its own three and gets the same guarantees.
+ */
+import { context_profile_root } from "../context/context-profile"
+import { turn_cap } from "../host/feature-flags"
+import { host_pipeline_input } from "../host/runtime"
+import { burin_tool_precheck_supported } from "../tools/run-policy"
+import { as_dict } from "../types/coerce"
+import { agent_deadline_duration_ms } from "./agent-deadline"
+import {
+  DeliverableBudget,
+  DeliverableBudgetShape,
+  DeliverableWorkload,
+  deliverable_budget,
+  deliverable_iteration_budget,
+  deliverable_loop_policy,
+  terminal_landing_reason,
+} from "./deliverable-loop"
+import { REVIEW_STOP_AFTER_TOOLS } from "./mode-tool-surface"
+import { review_text_turn_feedback } from "./planner-feedback"
+import { REVIEW_NO_COMMAND_EVIDENCE } from "./review-command-evidence"
+import { ReviewDiffCoverage } from "./review-diff-completeness"
+import {
+  record_review_diff_progress,
+  reset_review_diff_progress,
+  review_diff_progress,
+  review_diff_progress_feedback,
+} from "./review-diff-progress"
+import { review_evidence_precheck, review_workspace_compiles } from "./review-evidence-budget"
+import {
+  force_partial_review_receipt,
+  partial_review_receipt_for_context,
+  review_receipt_exists,
+} from "./review-forced-receipt"
+import { REVIEW_BUDGET_SHAPE, REVIEW_SHADOW_CEILING } from "./review-mode-config"
+import {
+  ReviewContext,
+  ReviewDiffFacts,
+  reset_review_receipt_write,
+  review_context,
+  review_diff_facts,
+} from "./review-receipt"
+import { verify_review_receipt } from "./review-verifier"
+
+/**
+ * What a review costs, in the vocabulary the generic loop budgets in.
+ *
+ * The floor is anchored on the seeded-defect corpus: eleven-line diffs, 10
+ * receipts out of 10, median 119 s. Those runs are the evidence that it is
+ * enough for a small change, and nothing below it is defensible for a large
+ * one.
+ *
+ * The ceiling sits above the largest exhausted run measured on a real pull
+ * request. Those died at 37, 38, 41 and 44 iterations having already reached
+ * for the terminal tool, so a ceiling anywhere near those numbers reproduces
+ * the defect on the next slightly larger diff. It is not a guess about how many
+ * turns a review needs; it is a bound on how much a runaway review may spend,
+ * and the forced terminal emit is what makes hitting it survivable.
+ */
+pub fn review_budget_shape() -> DeliverableBudgetShape {
+  return REVIEW_BUDGET_SHAPE
+}
+
+/** A diff's size in the generic loop's vocabulary. */
+pub fn review_workload(size: ReviewDiffFacts) -> DeliverableWorkload {
+  // Each full 50 changed lines adds a site, even inside a single large hunk.
+  return DeliverableWorkload {scopes: size.files, sites: size.hunks + size.lines / 50}
+}
+
+/**
+ * Size the budget against the change rather than against the mode word.
+ *
+ * A review ends only when a specific artifact exists, and the work between the
+ * model's first look and that artifact scales with the diff. A run that reasons
+ * its way to a conclusion and is cut one call short of recording it has not
+ * failed to converge — it was never given room to finish.
+ */
+pub fn review_budget_for_diff(size: ReviewDiffFacts) -> DeliverableBudget {
+  return deliverable_budget(review_workload(size), review_budget_shape())
+}
+
+/** The iteration-budget record a review of this size runs under. */
+pub fn review_iteration_budget(budget: DeliverableBudget) -> dict {
+  return deliverable_iteration_budget(budget)
+}
+
+// -------------------------------------------------------------------------------------------------
+// The wall, as review enforces it.
+// -------------------------------------------------------------------------------------------------
+
+//
+// bc#8366. A 2264-line review ran the host's whole `--timeout 1500` wall and
+// left no receipt: 42 iterations, 41 model calls, 411 tool calls, no assistant
+// text, `terminal=null`. The iteration budget above is not what ended it and
+// neither is the forced terminal emit, because neither of them was reached.
+//
+// The reason is a lever-shaped non-lever. The host projects its wall into
+// `agent_deadline`, and `apply_agent_deadline` puts it on the loop options as
+// `deadline_ms`. In harn v0.10.132 that option is resolved into
+// `opts._deadline_at_ms` and then read by exactly one thing: the completion
+// judge's admission check. No iteration compares the clock to it, so the loop
+// never lands a terminal on the wall, `terminal_callback` never fires, and the
+// process is killed from outside with the receipt still unwritten.
+//
+// So the mode that owns the deliverable enforces the same number from the seam
+// it already has. The post-turn callback runs on every turn; it is where a
+// review can still see the clock while it has turns left to spend. Two
+// thresholds, both inside the projected wall:
+//
+//   * WARN. Tell the model its budget is nearly gone and that the receipt is
+//     now the only acceptable next act. It may still write a better receipt
+//     than the harness can.
+//   * EMIT. Stop asking. Write the partial receipt from the staged findings and
+//     stop the loop. This is the harness's own last act and it does not depend
+//     on the model doing anything.
+//
+// The reserve is what makes the EMIT threshold survivable: it is the room the
+// receipt write, the loop unwind, and the host's own teardown need before the
+// outer wall arrives. A wall reached with no reserve is the defect again.
+/** Room left for the forced receipt write, the loop unwind, and host teardown. */
+pub const REVIEW_EMIT_RESERVE_MS: int = 120000
+
+/** Room left for the model to write its own, better receipt after the warning. */
+pub const REVIEW_WARN_LEAD_MS: int = 300000
+
+/**
+ * When this review must warn and when it must emit, in the loop's own clock.
+ *
+ * `armed` is false when no wall was projected. Absence must read as absence:
+ * arming on a zero budget would force a partial receipt on the first turn of
+ * every run that never had a wall, which is the direction control the
+ * issue names.
+ */
+pub struct ReviewDeadline {
+  armed: bool
+  warn_at_ms: int
+  emit_at_ms: int
+}
+
+/**
+ * Place both thresholds inside the projected wall.
+ *
+ * The reserves are subtracted, but never so far that a threshold lands at or
+ * before the start: on a short wall the halving keeps both strictly inside the
+ * run and in order, so a `--timeout 30` review still gets turns before it is
+ * forced rather than being emitted at zero.
+ */
+pub fn review_deadline(started_at_ms: int, deadline_duration_ms: int) -> ReviewDeadline {
+  const duration = to_int(deadline_duration_ms ?? 0)
+  if duration <= 0 {
+    return ReviewDeadline {armed: false, warn_at_ms: 0, emit_at_ms: 0}
+  }
+  const emit_offset = max(duration - REVIEW_EMIT_RESERVE_MS, duration / 2)
+  const warn_offset = max(duration - REVIEW_WARN_LEAD_MS, emit_offset / 2)
+  return ReviewDeadline {
+    armed: true,
+    warn_at_ms: started_at_ms + warn_offset,
+    emit_at_ms: started_at_ms + emit_offset,
+  }
+}
+
+/**
+ * What this turn owes the wall: `emit`, `warn`, or `none`.
+ *
+ * Pure, so the thresholds can be falsified without a clock or a loop. The
+ * effect that follows an `emit` belongs to the caller, because writing a file
+ * and stopping a loop are not decisions.
+ *
+ * A run whose RECEIPT ALREADY EXISTS owes nothing, and forcing a second write
+ * over the model's own receipt is exactly what
+ * `partial_review_receipt_for_context` refuses to do anyway.
+ *
+ * THE TEST IS THE RECEIPT, NOT THE TOOL CALL. This used to return `none` as
+ * soon as the turn's `tool_names` contained `emit_review`, reasoning that the
+ * loop stops on that tool by itself. It does not when the emit is REFUSED:
+ * bc#8770's review called `emit_review` twenty-one times across iterations 7
+ * to 29, was refused every time, wrote no receipt, and posted nothing — and
+ * this net, the one mechanism whose whole job is "an unfinished review still
+ * posts what it found", had disarmed itself on the first of those calls. A
+ * safety net keyed on the attempt rather than the outcome is switched off by
+ * precisely the failure it exists to cover.
+ */
+pub fn review_deadline_action(wall: ReviewDeadline, now_ms: int, receipt_written: bool) -> string {
+  if !wall.armed {
+    return "none"
+  }
+  if receipt_written {
+    return "none"
+  }
+  const now = to_int(now_ms ?? 0)
+  if now >= wall.emit_at_ms {
+    return "emit"
+  }
+  if now >= wall.warn_at_ms {
+    return "warn"
+  }
+  return "none"
+}
+
+/**
+ * The instant a review's wall is measured from.
+ *
+ * `turn_started_ms` is `run_turn`'s first clock reading, which is as close to
+ * the host's own watchdog start as anything inside the VM can be. A caller
+ * with none passes 0 and gets the reading taken here, which is the behavior
+ * before bc#8408 and is never worse than it: a later anchor only ever
+ * schedules the forced emit later, and an anchor of 0 taken literally would
+ * schedule it in the distant past and force a partial receipt on turn one.
+ */
+pub fn review_wall_anchor(clock: HarnessClock, turn_started_ms: int) -> int {
+  const anchor = to_int(turn_started_ms ?? 0)
+  if anchor > 0 {
+    return anchor
+  }
+  return clock.monotonic_ms()
+}
+
+/**
+ * The turn's clock zero, frozen where the turn actually begins.
+ *
+ * A module-level freeze rather than a threaded parameter because the only
+ * caller that knows the instant is `run_turn`'s first statement, and the only
+ * reader is a policy built several frames below it through builders shared with
+ * every other mode. Threading it would put a review-shaped argument on every
+ * one of those signatures for one mode's benefit; this puts the whole coupling
+ * in two lines that name each other.
+ *
+ * Overwritten on every turn, so a second turn in the same process anchors on
+ * its own start rather than inheriting the first one's.
+ */
+let _review_turn_started_ms: int = 0
+
+/** Record the turn's clock zero and return it, so the caller keeps one reading. */
+pub fn review_wall_freeze(clock: HarnessClock) -> int {
+  const now = clock.monotonic_ms()
+  _review_turn_started_ms = now
+  return now
+}
+
+/** The frozen turn start for this run, or 0 when no turn has frozen one. */
+pub fn review_frozen_turn_start() -> int {
+  return _review_turn_started_ms
+}
+
+/** The landing reason a forced-at-the-wall receipt records. */
+pub const REVIEW_DEADLINE_TERMINAL: string = "wall_clock_deadline"
+
+/**
+ * What the wall says to a turn, in the loop's post-turn vocabulary.
+ *
+ * `stop` ends the loop; the loop treats an embedder stop as authoritative and
+ * lets nothing override it. A warning carries a message and does not stop, so
+ * the model still gets to write a better receipt than the harness can.
+ */
+pub struct ReviewDeadlineVerdict {
+  stop: bool
+  message: string
+}
+
+/** What the model is told when its wall is nearly spent but not yet reached. */
+pub fn review_deadline_warning() -> ReviewDeadlineVerdict {
+  return ReviewDeadlineVerdict {
+    stop: false,
+    message: "This review's wall-clock budget is nearly spent. Stop reading and call "
+      + "`emit_review` NOW with the findings you already have, and say in `summary` which "
+      + "files you covered and which you did not. If you do not, the harness will write a "
+      + "partial receipt for you from the findings staged so far and end the review.",
+  }
+}
+
+/**
+ * What the wall owes this turn, receipt included, or `nil` when it owes nothing.
+ *
+ * The whole wall rule with its one effect, taking the review context
+ * explicitly so it can be driven against a temp destination and a chosen clock
+ * reading. `review_loop_policy` supplies the live context and the real clock and
+ * adds nothing; a test that could only reach this through the loop would be
+ * testing the loop.
+ *
+ * `nil` means "not the wall's business this turn", and the caller falls through
+ * to its ordinary post-turn feedback. It is deliberately distinct from the
+ * empty-string verdict, which is itself an answer meaning "say nothing".
+ */
+pub fn review_deadline_verdict(
+  clock: HarnessClock,
+  fs: HarnessFs,
+  context: ReviewContext,
+  wall: ReviewDeadline,
+  now_ms: int,
+  info: dict,
+  delivery: ReviewDiffCoverage? = nil,
+) -> ReviewDeadlineVerdict? {
+  match review_deadline_action(wall, now_ms, review_receipt_exists(fs, context.receipt_path)) {
+    "emit" -> {
+      // The harness's own last act, taken while the loop is still alive rather
+      // than at a terminal the wall never reaches. A receipt the model already
+      // wrote is left exactly as it is: this only ever fills an absence.
+      const _ = partial_review_receipt_for_context(
+        clock,
+        fs,
+        context,
+        REVIEW_DEADLINE_TERMINAL,
+        [],
+        REVIEW_NO_COMMAND_EVIDENCE,
+        [],
+        nil,
+        delivery,
+      )
+      return ReviewDeadlineVerdict {
+        stop: true,
+        message: "The review's wall-clock budget is spent. The harness has written a partial "
+          + "receipt naming the coverage this run reached.",
+      }
+    }
+    "warn" -> { return review_deadline_warning() }
+    _ -> { return nil }
+  }
+}
+
+/** A post-turn proposal to end the turn, with no message for the model. */
+pub struct ReviewStopProposal {
+  stop: bool
+}
+
+/**
+ * Propose ending the turn after an `emit_review` call that failed, or `nil`.
+ *
+ * `emit_review_handler` rejects a call for one reason only: the receipt could
+ * not be written. Its correctable refusals are completed calls on purpose, so
+ * this never proposes ending a turn the model can still repair.
+ *
+ * A successful emit proposes the end through `stop_after_successful_tools`. A
+ * failed one satisfies neither that nor the required-tool rule, and without
+ * this proposal nothing bounds the retries short of the budget ceiling: a
+ * scripted review against an unwritable path ran 140 turns where it had run 21
+ * while the failure still read as a success (bc#9594). The proposal still goes
+ * through the completion gate, which vetoes while no receipt is on disk, so
+ * retries stay bounded by the verify budget exactly as before and the terminal
+ * net gets the last write.
+ */
+pub fn review_failed_emit_verdict(info: dict) -> ReviewStopProposal? {
+  if !(info?.rejected_tool_names ?? []).contains("emit_review") {
+    return nil
+  }
+  return ReviewStopProposal {stop: true}
+}
+
+/** The landing reason a review terminal records. One vocabulary, not a second. */
+pub fn review_terminal_reason(info: dict) -> string {
+  return terminal_landing_reason(info)
+}
+
+/**
+ * The loop policy a review turn runs under.
+ *
+ * This lived inline in the agent loop's `mode == "review"` branch, which made
+ * the mode word its owner: the numbers that decide when a review is finished
+ * sat in a different module from the receipt they are about, and an entry point
+ * that wanted them had to be that mode. The policy belongs with the artifact it
+ * exists to produce, so the mode branch is now one call.
+ *
+ * `loop_until_done` is on and the receipt tool is the only acceptable terminal.
+ * Left to stop naturally the model reliably reasons its way to a conclusion and
+ * then ends the turn describing it, writing no receipt — measured at 37
+ * iterations and 173 tool calls with nothing on disk. Pairing the two makes the
+ * deliverable the exit condition rather than the model's sense of being done.
+ */
+pub fn review_loop_policy(harness: Harness, policy: dict = {}) -> dict {
+  const context = unwrap(review_context(harness))
+  // Read once, at policy construction, in the same clock domain the callback
+  // will compare against. Re-reading the host input per turn would let a
+  // mid-run projection change move the wall under a review that is already
+  // spending against it.
+  //
+  // bc#8408: the ANCHOR is the turn's own clock zero, not this moment. The
+  // host's wall starts when the turn starts, and everything between that and
+  // this line — VM boot, module load, context assembly — is time already spent
+  // out of the same budget. Anchoring here charged it to the emit reserve
+  // instead, so a slow start silently shrank the reserve and a start slower
+  // than the reserve scheduled the forced emit past the wall, where it can
+  // never fire. Zero means the caller has no anchor to give, and then this
+  // moment is the best available one.
+  const wall = review_deadline(
+    review_wall_anchor(harness.clock, review_frozen_turn_start()),
+    agent_deadline_duration_ms(host_pipeline_input(harness.env)),
+  )
+  // The shadow record is this review's alone. The session store outlives the
+  // process on a host, so without this each review's counts started where the
+  // previous one stopped.
+  harness.runtime.store_set(REVIEW_SHADOW_KEY, nil)
+  reset_review_receipt_write(harness.runtime)
+  reset_review_diff_progress(harness.runtime)
+  return deliverable_loop_policy(
+    REVIEW_STOP_AFTER_TOOLS,
+    review_budget_for_diff(review_diff_facts(context.diff)),
+    turn_cap(harness),
+    { info ->
+      record_review_diff_progress(harness, context.diff_input, info)
+      const delivery = review_diff_progress(harness, context.diff_input)
+      review_shadow_observe(harness.runtime, info)
+      const owed = review_deadline_verdict(
+        harness.clock,
+        harness.fs,
+        context,
+        wall,
+        harness.clock.monotonic_ms(),
+        info,
+        delivery,
+      )
+      // Projected into the loop's own verdict shape here rather than returned
+      // as one, so the wall's answer stays a typed value everywhere it is
+      // decided and only becomes a loop option at the seam that consumes it.
+      if owed != nil {
+        return pick(owed, ["stop", "message"])
+      }
+      const failed = review_failed_emit_verdict(info)
+      if failed != nil {
+        return pick(failed, ["stop"])
+      }
+      const feedback = review_text_turn_feedback(info)
+      if feedback == "" && !(info?.tool_names ?? []).contains("emit_review") {
+        return {
+          message: review_diff_progress_feedback(
+            delivery,
+            (info?.tool_names ?? []).contains("read_review_diff"),
+          ),
+        }
+      }
+      return feedback
+    },
+    { landing ->
+      review_shadow_log(pick(harness, ["obs", "runtime"]), landing)
+      force_partial_review_receipt(harness, landing)
+      // Whatever wrote the receipt, every substantive finding in it is
+      // checked independently when the trusted route enables verification.
+      // Partial receipts stay incomplete and do not start more model work.
+      const _ = verify_review_receipt(harness)
+    },
+  )
+    + review_precheck(harness, context, policy)
+}
+
+/**
+ * Review mode's pre-approval precheck, as a loop option: the evidence budget
+ * (bc#9364) in front of whatever precheck `policy` already installs. Empty on a
+ * runtime without the seam, the same gate the steering precheck takes.
+ *
+ * The head and workspace facts are resolved here, in the pipeline body, for the
+ * reason `review_context` gives: the precheck runs where the host's pipeline
+ * input is unreachable.
+ */
+fn review_precheck(harness: Harness, context: ReviewContext, policy: dict) -> dict {
+  if !burin_tool_precheck_supported(harness.runtime) {
+    return {}
+  }
+  const compiled = review_workspace_compiles(harness.fs, context_profile_root(harness))
+  return {
+    tool_precheck: review_evidence_precheck(
+      harness,
+      context.head_sha,
+      compiled,
+      policy?.tool_precheck,
+    ),
+  }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Shadow budget log (bc#9681).
+// -------------------------------------------------------------------------------------------------
+
+//
+// Records, for every review, how many turns it took, whether
+// `REVIEW_SHADOW_CEILING` would have cut it, and how many turns followed the
+// first `emit_review` call and the last evidence `run`. Nothing reads it back:
+// it is a log line in the envelope, so the ceiling is decided from real pull
+// requests before any review is cut by it.
+pub const REVIEW_SHADOW_KEY: string = "burin.review.budget_shadow"
+
+fn review_shadow_observe(runtime: HarnessRuntime, info: dict) -> nil {
+  const prior = as_dict(runtime.store_get(REVIEW_SHADOW_KEY)) ?? {}
+  const turn = (to_int(prior?.turns) ?? 0) + 1
+  const names = info?.tool_names ?? []
+  const first_emit = to_int(prior?.first_emit_turn) ?? 0
+  runtime.store_set(
+    REVIEW_SHADOW_KEY,
+    {
+      turns: turn,
+      last_run_turn: names.contains("run") ? turn : to_int(prior?.last_run_turn) ?? 0,
+      first_emit_turn: first_emit == 0 && names.contains("emit_review") ? turn : first_emit,
+    },
+  )
+  return nil
+}
+
+/** The shadow record for a finished review, as the log line carries it. */
+pub fn review_shadow_line(state: dict, landing: string) -> string {
+  const turns = to_int(state?.turns) ?? 0
+  const first_emit = to_int(state?.first_emit_turn) ?? 0
+  const last_run = to_int(state?.last_run_turn) ?? 0
+  const after_emit = first_emit > 0 ? turns - first_emit : -1
+  const after_run = last_run > 0 ? turns - last_run : -1
+  return "REVIEW_BUDGET_SHADOW: turns=${turns} shadow_ceiling=${REVIEW_SHADOW_CEILING}"
+    + " would_cut=${turns > REVIEW_SHADOW_CEILING} turns_after_first_emit=${after_emit}"
+    + " turns_after_last_run=${after_run} landing=${landing}"
+}
+
+fn review_shadow_log(harness: {obs: HarnessObs, runtime: HarnessRuntime}, landing: string) -> nil {
+  const state = as_dict(harness.runtime.store_get(REVIEW_SHADOW_KEY)) ?? {}
+  harness.obs.log_info(review_shadow_line(state, landing))
+  return nil
+}

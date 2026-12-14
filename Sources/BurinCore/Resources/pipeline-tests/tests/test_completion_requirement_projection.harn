@@ -1,0 +1,301 @@
+import { session_goal_acceptance_items_from } from "../../pipelines/lib/agent/session_goal"
+import {
+  task_completion_requirement_contract,
+  task_requirement_acceptance_items,
+  task_requirement_clauses_from_text,
+  task_requirement_declared_acceptance_items,
+} from "../../pipelines/lib/runtime/task-requirements"
+
+pipeline test_negated_action_list_cannot_become_positive_acceptance_items(harness: Harness) {
+  const task =
+    "You're in the admitted worktree for bc#8720 (already claimed on the board), then do #8720 end to end here: make the owning test fail first, fix, run the owning test, commit it signed on branch ab-sol/t3. This is a measurement run: do not push, open a PR, or comment on GitHub."
+  const items = task_requirement_acceptance_items(harness, task)
+  assert(items.any({ item -> item.text == "fix" }), "the corrective action must survive")
+  assert(
+    !items.any(
+      { item ->
+        item.text.lower().contains("open a pr") || item.text.lower().contains("comment on github")
+          || item.text.lower().contains("do not push")
+      },
+    ),
+    "prohibited effects cannot become work to satisfy",
+  )
+}
+
+pipeline test_affirmative_action_conjunction_preserves_both_deliverables(harness: Harness) {
+  assert_eq(
+    task_requirement_clauses_from_text("open a PR and comment on the issue"),
+    ["open a PR", "comment on the issue"],
+  )
+  assert_eq(
+    task_requirement_clauses_from_text("make the owning test fail first, fix, run the owning test"),
+    ["make the owning test fail first", "fix", "run the owning test"],
+  )
+}
+
+pipeline test_negation_scope_resets_only_at_an_explicit_new_instruction(harness: Harness) {
+  assert_eq(task_requirement_clauses_from_text("do not push, open a PR, or comment on GitHub"), [])
+  assert_eq(
+    task_requirement_clauses_from_text("do not push, but commit it locally"),
+    ["commit it locally"],
+  )
+  assert_eq(
+    task_requirement_clauses_from_text("do not push. Run the owning test."),
+    ["Run the owning test."],
+  )
+  assert_eq(
+    task_requirement_clauses_from_text(
+      "- Do not push, open a PR, or comment on GitHub.\n- Run the owning test.",
+    ),
+    ["Run the owning test."],
+  )
+}
+
+pipeline test_quoted_actions_and_field_lists_are_not_new_instructions(harness: Harness) {
+  assert_eq(
+    task_requirement_clauses_from_text(
+      "Add the literal \"do not push. open a PR, or comment\" to docs.",
+    ),
+    ["Add the literal \"do not push. open a PR, or comment\" to docs."],
+  )
+  assert_eq(
+    task_requirement_clauses_from_text(
+      "Create a record with fields (title, slug, content_type_id).",
+    ),
+    ["Create a record with fields (title, slug, content_type_id)."],
+  )
+  assert_eq(task_requirement_clauses_from_text("Don't push, open a PR, or comment on GitHub."), [])
+}
+
+/**
+ * Superseded by bc#7759. The three cases below used to assert that a task with
+ * no authored ledger acquired one synthesized row from its own prose, and that a
+ * declared verifier was the only thing that suppressed it. The founder ruling
+ * removed the row itself, so the verifier no longer has anything to suppress and
+ * every one of these tasks now projects an empty ledger. Preserved as one case
+ * so the superseded shapes stay covered rather than silently dropped.
+ */
+pipeline test_no_task_shape_synthesizes_a_row_from_its_own_prose() {
+  assert_eq(
+    unwrap(
+      task_completion_requirement_contract(
+        session_goal_acceptance_items_from(
+          [
+            {
+              text:
+                "Task Success Checklist:\n- Create the requested artifact.\n- Exercise the requested behavior.",
+              source: "task",
+            },
+          ],
+        ),
+      ),
+    ).requirements[0].name,
+    "Task Success Checklist:\n- Create the requested artifact.\n- Exercise the requested behavior.",
+  )
+  // The same three statements, arriving as tasks rather than as authored rows,
+  // project nothing at all.
+  assert_eq(task_completion_requirement_contract(), nil)
+  assert_eq(task_completion_requirement_contract([]), nil)
+}
+
+pipeline test_frozen_items_are_the_whole_ledger() {
+  // Acceptance items someone actually wrote stay enforced, and a declared
+  // verifier no longer changes the projection either way.
+  const contract = task_completion_requirement_contract(
+    [{id: "artifact", text: "Create the requested artifact.", source: "task"}],
+  )
+  assert_eq(len(contract.requirements), 1)
+  assert_eq(contract.requirements[0].requirement_id, "artifact")
+}
+
+/**
+ * --- bc#7759: no invented acceptance rows ------------------------------------
+ * Founder ruling 2026-09-02: a row exists only when there is something real to
+ * verify. A conversational task with nothing checkable carries ZERO rows, and
+ * must not cost an extra completion-judge round trip to itemize a requirement
+ * nobody wrote. These pin the empty ledger and keep the authored ledger intact.
+ */
+pipeline test_a_no_verifier_conversational_task_carries_no_acceptance_rows() {
+  // The bc#7759 repro. `Say hello.` declares nothing, promises nothing, and has
+  // nothing checkable, so the ledger is empty and the judge is asked only its
+  // holistic done/continue question. Before the fix this returned exactly one
+  // row, `say-hello-edb3b4d6`.
+  assert_eq(task_completion_requirement_contract(), nil)
+  assert_eq(task_completion_requirement_contract([]), nil)
+  // An entry with no text is not a row either, so an empty-ish ledger cannot
+  // smuggle one back in.
+  assert_eq(
+    task_completion_requirement_contract(
+      session_goal_acceptance_items_from([{text: "   ", source: "task"}]),
+    ),
+    nil,
+  )
+}
+
+pipeline test_authored_acceptance_rows_are_still_enforced() {
+  // Negative control for the rule above. Removing the catch-all must not
+  // weaken a ledger someone actually wrote, with or without a verifier.
+  const contract = task_completion_requirement_contract(
+    [
+      {id: "artifact", text: "Create the requested artifact.", source: "task"},
+      {id: "verify", text: "Run `pytest tests/test_calc.py`.", source: "verify_command"},
+    ],
+  )
+  assert_eq(len(contract.requirements), 2)
+  assert_eq(contract.requirements[0].requirement_id, "artifact")
+  assert_eq(contract.requirements[1].requirement_id, "verify")
+}
+
+/**
+ * A row requires a declaration. Parsing a sentence out of a request must not
+ * invent another completion obligation.
+ */
+pipeline test_declared_backing_yields_rows_and_prose_never_does(harness: Harness) {
+  // Declared: a verifier and two target paths named by the host contract.
+  const declared = task_requirement_declared_acceptance_items(
+    harness,
+    "Add a greeting helper to src/greet.py and cover it in tests/test_greet.py.",
+    "",
+    {
+      verify_command: "pytest tests/test_greet.py",
+      target_paths: ["src/greet.py", "tests/test_greet.py"],
+    },
+  )
+  let sources: list<string> = []
+  for item in declared {
+    sources = sources + [to_string(item?.source ?? "")]
+  }
+  // A declared verifier deliberately produces NO row: it already decides the run
+  // as a deterministic gate, and a second ledger authority over the same fact
+  // vetoes verified-green work whenever the judge answers without itemizing it.
+  // See the note on `task_requirement_declared_acceptance_items`.
+  assert(!sources.contains("verify_command"), "the verifier gate is not also a ledger row")
+  assert(sources.contains("target_path"), "a declared target path is a real row")
+  assert(!sources.contains("task"), "a clause parsed out of the request is not a declared row")
+  // The same paths named only in the request's wording, with nothing declared
+  // in typed input, are NOT rows. A GitHub PR trigger whose context block lists
+  // changed files used to turn "inspect this" into acceptance rows about
+  // editing them, which is the catch-all's defect through the target parser.
+  assert_eq(
+    len(
+      task_requirement_declared_acceptance_items(
+        harness,
+        "Add a greeting helper to src/greet.py and cover it in tests/test_greet.py.",
+        "",
+        {},
+      ),
+    ),
+    0,
+  )
+  // Conversational, nothing declared: no row at all, on default config.
+  assert_eq(len(task_requirement_declared_acceptance_items(harness, "Say hello.", "", {})), 0)
+  assert_eq(
+    len(task_requirement_declared_acceptance_items(harness, "What does this repo do?", "", {})),
+    0,
+  )
+  assert_eq(
+    len(
+      task_requirement_declared_acceptance_items(
+        harness,
+        "Review the implementation, explain any risks, and suggest what to do next.",
+        "",
+        {},
+      ),
+    ),
+    0,
+  )
+  // Acceptance prose someone actually wrote IS declared.
+  assert(
+    len(
+      task_requirement_declared_acceptance_items(harness, "Do the work.", "The helper exists.", {}),
+    )
+      > 0,
+    "authored acceptance prose is a declared row",
+  )
+}
+
+pipeline test_nested_test_authoring_target_paths_are_declared_acceptance(harness: Harness) {
+  const declared = task_requirement_declared_acceptance_items(
+    harness,
+    "Write a test for the service behavior.",
+    "",
+    {
+      task_contract: {
+        authors_tests: true,
+        output_role: "test",
+        target_paths: ["tests/unit/test_service.py"],
+      },
+    },
+  )
+  assert_eq(len(declared), 1, "the nested typed test target reaches the completion ledger")
+  assert_eq(declared[0].source, "target_path")
+  assert_eq(declared[0].text, "Modify the exact target path `tests/unit/test_service.py`.")
+}
+
+/**
+ * The standing verification-scope line is policy the model should read, not an
+ * item the agent can close. Projecting it into Harn's ledger creates a row that
+ * can never be met, so the completion gate could never accept.
+ */
+pipeline test_standing_policy_never_becomes_a_ledger_row() {
+  const contract = task_completion_requirement_contract(
+    [
+      {
+        id: "verify",
+        text: "Run the exact scoped verification command `pytest`.",
+        source: "verify_command",
+      },
+      {
+        id: "scope",
+        text: "The scoped verification command is the acceptance bar.",
+        source: "verification_scope",
+      },
+    ],
+  )
+  assert_eq(len(contract.requirements), 1)
+  assert_eq(contract.requirements[0].requirement_id, "verify")
+}
+
+/**
+ * A verifier row is settled by the verifier's own passing receipt, not by the
+ * judge's citation formatting. Harn only reads a receipt as settling an item
+ * whose evidence kind IS verification, so the row has to narrow its roles.
+ */
+/**
+ * A verifier row is no longer derived, but a host can still hand one in through
+ * the frozen ledger. When it does, the row must narrow its evidence kind so the
+ * verifier's own passing receipt can settle it instead of the judge's citation
+ * formatting.
+ */
+pipeline test_a_verifier_row_accepts_only_deterministic_verification() {
+  const contract = task_completion_requirement_contract(
+    [
+      {
+        id: "verify",
+        text: "Run the exact scoped verification command `pytest`.",
+        source: "verify_command",
+      },
+    ],
+  )
+  assert_eq(contract.requirements[0].evidence_roles, ["deterministic_verification"])
+  // A row backed by authored prose, with NO verifier declared, accepts prose —
+  // and says so. It no longer inherits the default, because an omitted
+  // `evidence_roles` inherits BOTH roles and there is then no way to tell a row
+  // that chose prose from a row nobody decided about.
+  const authored = task_completion_requirement_contract(
+    [{id: "authored", text: "The helper exists.", source: "acceptance"}],
+  )
+  assert_eq(authored.requirements[0].evidence_roles, ["assistant_output"])
+  // A verifier's presence does not associate its result with this semantic row.
+  // Harn must assess and cite runtime-derived evidence for the authored
+  // requirement ID; the assistant's own output is never one of them.
+  const with_verifier = task_completion_requirement_contract(
+    [{id: "authored", text: "The helper exists.", source: "acceptance"}],
+    "pytest -q tests/test_helper.py",
+  )
+  assert_eq(
+    with_verifier.requirements[0].evidence_roles,
+    ["deterministic_verification", "mutation_summary"],
+  )
+  assert_eq(with_verifier.requirements[0].name, "The helper exists.")
+}

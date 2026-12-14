@@ -1,0 +1,93 @@
+import {
+  reading_level_report,
+  reading_level_score,
+  render_reading_level_table,
+} from "../lib/reading-level"
+
+// Every markup rule appears once, including a tilde fence that contains a
+// backtick fence line and an unterminated fence that swallows the rest. The
+// expected numbers were produced by the JavaScript scorer this replaced.
+const PAGE = [
+  "---",
+  "title: Ignored frontmatter words everywhere",
+  "---",
+  "import Thing from './thing'",
+  "# Getting started with the workbench",
+  "",
+  "The editor opens your project. It reads every file! Does it index symbols? Yes.",
+  "",
+  "- Install the application from the website.",
+  "1. Open a folder and wait.",
+  "",
+  "```sh",
+  "echo not prose at all here",
+  "```",
+  "~~~",
+  "```",
+  "still inside the tilde fence",
+  "~~~",
+  "| table | row |",
+  "Use `inline code` and [the guide](https://example.com/guide) and ![alt text](img.png).",
+  "<Callout>Tagged</Callout> <!-- hidden comment --> https://example.com/bare",
+  "---",
+  "    indented code block line",
+  "```",
+  "unterminated fence swallows the rest",
+  "Many more words here.",
+]
+  .join("\n")
+
+fn near(actual: float, expected: float) -> bool {
+  return actual - expected < 0.000000001 && expected - actual < 0.000000001
+}
+
+pipeline test_score_counts_prose_only(harness: Harness) {
+  const result = reading_level_score(PAGE)
+  assert(result != nil, "the page has prose")
+  assert_eq(result.words, 36)
+  assert_eq(result.sentences, 9)
+  assert(near(result.wordsPerSentence, 4.0), to_string(result.wordsPerSentence))
+  assert(near(result.syllablesPerWord, 1.5), to_string(result.syllablesPerWord))
+  assert(near(result.grade, 3.6700000000000017), to_string(result.grade))
+  assert(near(result.ease, 75.87500000000001), to_string(result.ease))
+  assert_eq(result.longest, "Install the application from the website.")
+}
+
+pipeline test_a_page_of_code_has_no_prose(harness: Harness) {
+  assert(reading_level_score("```\nonly code\n```\n") == nil, "code is not prose")
+}
+
+/** The first unit only replaces the empty seed when it has more words. */
+pipeline test_a_one_word_page_has_no_longest_unit(harness: Harness) {
+  const result = reading_level_score("Short.")
+  assert_eq(result.words, 1)
+  assert_eq(result.longest, "")
+  assert(near(result.grade, -3.3999999999999986), to_string(result.grade))
+}
+
+pipeline test_report_flags_pages_over_the_limit(harness: Harness) {
+  const report = reading_level_report(
+    [
+      {path: "docs/hard.md", display: "docs/hard.md", text: PAGE},
+      {path: "docs/code.md", display: "docs/code.md", text: "```\nx\n```\n"},
+    ],
+    3.5,
+  )
+  assert_eq(report.failures, 1)
+  assert_eq(
+    report.over,
+    [{path: "docs/hard.md", longest: "Install the application from the website."}],
+  )
+  assert_eq(report.rows[0], ["docs/hard.md", "36", "4.0", "3.7", "OVER 3.5"])
+  assert_eq(report.rows[1], ["docs/code.md", "-", "-", "-", "no prose"])
+  assert_eq(
+    render_reading_level_table(report.rows),
+    [
+      "file          words  avg-sent  grade  status",
+      "docs/hard.md     36       4.0    3.7  OVER 3.5",
+      "docs/code.md      -         -      -  no prose",
+    ]
+      .join("\n"),
+  )
+  assert_eq(reading_level_report([{path: "a.md", display: "a.md", text: PAGE}], nil).failures, 0)
+}

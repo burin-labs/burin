@@ -1,0 +1,15 @@
+import { host_project_verifier_exec } from "../../pipelines/lib/host/project-verifier"
+
+/**
+ * A host-owned verifier is still a real process dispatch. The shared command
+ * policy's consent gate must refuse a sudo-labelled command before spawn;
+ * removing the policy envelope makes this falsifier reach the shell instead.
+ */
+pipeline test_project_verifier_executes_under_burin_command_policy(harness: Harness, task: any) {
+  const result = host_project_verifier_exec(harness, "sudo true")
+  assert(
+    result.status == "consent_denied",
+    "sudo consent must be refused before the project verifier reaches the shell: ${result}",
+  )
+  assert(to_string(result.stderr ?? "").contains("approval unavailable"))
+}

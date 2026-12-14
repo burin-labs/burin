@@ -1,0 +1,1518 @@
+// lib/tools/ast.harn
+//
+// AST compound tool compositions. These functions replace the Swift
+// `ASTCompoundTools` implementations; they orchestrate tree-sitter
+// primitives exposed via host-ast.harn and workspace helpers exposed
+// via host-workspace.harn.
+//
+// Handlers follow the `agent_edit` contract: they return a dict
+// {success: bool, message: string} so `host-tools.harn` can treat
+// them interchangeably with the raw host_* primitives they replaced.
+//
+// Commit 0 of the migration bootstraps this file with only imports.
+// Per-tool compositions land in subsequent commits (A-D).
+import {
+  AstFunctionBody,
+  AstSymbolMutationResult,
+  host_ast_extract_function_body,
+  host_ast_function_bodies,
+  host_ast_imports,
+  host_ast_remove_symbol,
+  host_ast_replace_symbol,
+  host_ast_symbol_suggestions,
+} from "../host/ast"
+import { host_read_text, host_write_file } from "../host/workspace"
+import { language_profile_for_path } from "../lang/runtime"
+import { EditDispatchRequest } from "../types/edit-dispatch"
+import {
+  body_integrity_rejection_message,
+  edit_advisory_suffix,
+  multiline_field_example,
+} from "./edit-error-messages"
+import { persist_rejected_edit } from "./edit-forensics"
+import {
+  is_advisory_detail,
+  validate_edit_content,
+  validate_new_file_content,
+} from "./edit-validate"
+import { target_is_macro_style } from "./macro-style-targets"
+import { build_method_insertion } from "./member-insertion"
+
+/**
+ * Language-agnostic insertion FLOOR for top-of-file splices: the 0-based
+ * line index just past the file's prologue — shebang (line 1 only),
+ * `<?php`, `declare(...)`, and `package`/`namespace`/`module` declarations.
+ * Imports must NEVER land above these lines: in PHP a `use` above `<?php`
+ * breaks the whole script (`strict_types declaration must be the very
+ * first statement`), in Kotlin/Java/Go an `import` above `package` is a
+ * compile error. This floor holds REGARDLESS of catalog/profile state —
+ * it is the defense for the #2238 empty-catalog degradation, where
+ * `find_import_insertion_point` lost its `importPrefixes` and spliced
+ * every import at line 1.
+ */
+pub fn import_insertion_floor(lines: list) -> int {
+  let floor = 0
+  let index = 0
+  for line in lines {
+    const trimmed = (line ?? "").trim()
+    if trimmed == "" {
+      index += 1
+      continue
+    }
+    const is_shebang = index == 0 && trimmed.starts_with("#!")
+    const is_prologue = is_shebang
+      || trimmed.starts_with("<?php")
+      || trimmed.starts_with("declare(")
+      || trimmed.starts_with("package ")
+      || trimmed.starts_with("namespace ")
+      || trimmed.starts_with("module ")
+    if !is_prologue {
+      break
+    }
+    floor = index + 1
+    index += 1
+  }
+  return floor
+}
+
+/**
+ * Find the line at which a new import should be inserted. Walks the
+ * file looking for existing imports (via the language catalog's
+ * `importPrefixes`) and returns the line *after* the last one, i.e.
+ * the insertion index in 0-based half-open form. If no existing
+ * imports are found, returns the prologue floor (top of file for files
+ * without a prologue). Callers typically prepend a blank line when
+ * splicing into a file that had no imports. The result is always
+ * clamped to `import_insertion_floor` so an empty/missing profile can
+ * never splice an import above a shebang, `<?php`, `declare(...)`, or
+ * `package`/`namespace`/`module` line (#2238).
+ */
+pub fn find_import_insertion_point(lines: list, profile: dict) -> int {
+  const floor = import_insertion_floor(lines)
+  const prefixes = profile?.importPrefixes ?? profile?.import_prefixes ?? []
+  if len(prefixes) == 0 {
+    return floor
+  }
+  let last_import_line = 0
+  let index = 0
+  for line in lines {
+    const trimmed = (line ?? "").trim()
+    for prefix in prefixes {
+      if prefix && trimmed.starts_with(prefix) {
+        last_import_line = index + 1
+        break
+      }
+    }
+    index += 1
+  }
+  return max(last_import_line, floor)
+}
+
+/**
+ * Compound edit: add an import statement, deduplicating and placing
+ * it at the end of the file's existing import block. Mirrors the
+ * Swift ASTCompoundTools.addImport behaviour but composes tree-sitter
+ * primitives in Harn rather than hiding the logic in Swift.
+ */
+pub fn ast_add_import(harness: Harness, params: dict) -> dict {
+  const path = params?.path ?? ""
+  const import_statement = params?.import_statement ?? params?.import ?? ""
+  guard path else {
+    return {success: false, message: "missing path"}
+  }
+  guard import_statement else {
+    return {success: false, message: "missing import_statement"}
+  }
+  const source = host_read_text(harness, path)
+  guard source else {
+    return {success: false, message: "File not found: ${path}"}
+  }
+  const normalized = import_statement.trim()
+  // Dedup — prefer tree-sitter import extraction, fall back to a
+  // whole-line scan for languages the grammar doesn't cover.
+  const imports_result = host_ast_imports(harness, path)
+  if imports_result.supported {
+    for statement in imports_result.statements {
+      if statement.text.trim() == normalized {
+        return {success: true, message: "Import already exists"}
+      }
+    }
+  } else {
+    for line in source.split("\n") {
+      if (line ?? "").trim() == normalized {
+        return {success: true, message: "Import already exists"}
+      }
+    }
+  }
+  const lines = source.split("\n")
+  const profile = language_profile_for_path(harness, path)
+  const insertion_line = find_import_insertion_point(lines, profile)
+  const before = lines[0:insertion_line]
+  const after = lines[insertion_line:len(lines)]
+  const new_lines = before + [import_statement] + after
+  const new_source = join(new_lines, "\n")
+  // Same tree-sitter delta gate the line-range edit path uses: an import
+  // splice that introduces NEW parse errors must be rejected before it
+  // reaches disk. Before this gate, add_import wrote via host_write_file
+  // unchecked — so the #2238 line-1 splice "succeeded" while correct-shaped
+  // insert_after edits were being syntax-rejected, inverting the model's
+  // trust signals.
+  const raw_ext = extname(path)
+  const ext = if raw_ext.starts_with(".") {
+    raw_ext[1:]
+  } else {
+    raw_ext
+  }
+  const validation_detail = validate_edit_content(harness, source, new_source, ext)
+  const advisory_suffix = if validation_detail && is_advisory_detail(validation_detail) {
+    edit_advisory_suffix(validation_detail)
+  } else {
+    ""
+  }
+  if validation_detail && !advisory_suffix {
+    // `[Edit rejected]` is the canonical tool-side rejection vocabulary
+    // (`edit_rejected_envelope`); carrying it here keeps
+    // `tool_result_is_edit_tool_rejection` exempting the turn from
+    // repair-budget accounting, same as line-range rejections.
+    const _ = persist_rejected_edit(harness, path, new_source, validation_detail)
+    return {
+      success: false,
+      message:
+        "[Edit rejected] add_import would introduce a syntax error: ${validation_detail}. Your import was NOT applied to ${path}. Import statement was: ${import_statement}",
+    }
+  }
+  const write_result = host_write_file(harness, path, new_source, true)
+  if !write_result.success {
+    return {success: false, message: "Failed to write file: ${write_result.message}"}
+  }
+  return {
+    success: true,
+    line: insertion_line + 1,
+    message: "Added import at line ${to_string(insertion_line + 1)}${advisory_suffix}",
+  }
+}
+
+/**
+ * Find the line index immediately after the package/module/import
+ * preamble — the insertion point for `position=start`. Extends
+ * `importPrefixes` with universal preamble prefixes (package, module,
+ * namespace) so languages whose catalogs only list imports still
+ * work.
+ */
+pub fn find_end_of_preamble(lines: list, profile: dict) -> int {
+  const import_prefixes = profile?.importPrefixes ?? profile?.import_prefixes ?? []
+  const prefixes = import_prefixes + ["package ", "module ", "namespace "]
+  let last = 0
+  let index = 0
+  for line in lines {
+    const trimmed = (line ?? "").trim()
+    for prefix in prefixes {
+      if prefix && trimmed.starts_with(prefix) {
+        last = index + 1
+        break
+      }
+    }
+    index += 1
+  }
+  // Same prologue floor as imports: `position=start` must never land above a
+  // shebang / `<?php` / `declare(...)` line, even with an empty profile.
+  return max(last, import_insertion_floor(lines))
+}
+
+/**
+ * Build the source text for a new function, respecting the target
+ * language's block style. Python-like languages (uses_indentation)
+ * format as `{sig}:` followed by an indented body; brace-based
+ * languages wrap the body in braces. Body indentation defaults to
+ * four spaces — the agent pipeline re-indents against the target
+ * file's actual style via the surrounding edit path.
+ */
+pub fn build_function_text(signature: string, body: string, profile: dict) -> string {
+  const uses_indent = profile?.usesIndentation ?? profile?.uses_indentation ?? false
+  // An empty body must not emit a whitespace-only suite line: in Python that is
+  // an IndentationError, and in brace languages it leaves a stray indented blank
+  // line. Emit a valid placeholder instead.
+  if (body ?? "").trim() == "" {
+    if uses_indent {
+      return "${signature}:\n    pass"
+    }
+    return "${signature} {\n}"
+  }
+  let indented_lines: list = []
+  for line in body.split("\n") {
+    indented_lines = indented_lines + ["    ${line}"]
+  }
+  const indented_body = join(indented_lines, "\n")
+  if uses_indent {
+    return "${signature}:\n${indented_body}"
+  }
+  return "${signature} {\n${indented_body}\n}"
+}
+
+/**
+ * Resolve the `position` argument to a 0-based line index inside
+ * `lines`. Recognized values: `"end"`, `"start"`, `"after:<name>"`,
+ * `"before:<name>"`. Returns `{ok, line, message}`.
+ */
+/** Render the outline's symbol names so a failed positioning anchor can re-ground. */
+fn available_symbol_hint(outline: list<AstFunctionBody>) -> string {
+  let names: list = []
+  for entry in outline {
+    const nm = entry.name
+    if nm != "" && !names.contains(nm) {
+      names = names + [nm]
+    }
+  }
+  if len(names) == 0 {
+    return " The file has no editable top-level symbols yet; use position: \"end\" or \"start\"."
+  }
+  return " Available symbols: ${join(names[0:12], ", ")}."
+}
+
+fn resolve_insertion_line(
+  outline: list<AstFunctionBody>,
+  position: string,
+  lines: list,
+  profile: dict,
+) -> dict {
+  if position == "end" {
+    return {ok: true, line: len(lines), message: ""}
+  }
+  if position == "start" {
+    return {ok: true, line: find_end_of_preamble(lines, profile), message: ""}
+  }
+  if position.starts_with("after:") {
+    const target_name = position[6:]
+    for entry in outline {
+      if entry.name == target_name {
+        return {ok: true, line: entry.end_line, message: ""}
+      }
+    }
+    return {
+      ok: false,
+      line: 0,
+      message:
+        "Symbol '${target_name}' not found for positioning.${available_symbol_hint(outline)}",
+    }
+  }
+  if position.starts_with("before:") {
+    const target_name = position[7:]
+    for entry in outline {
+      if entry.name == target_name {
+        return {ok: true, line: entry.start_line - 1, message: ""}
+      }
+    }
+    return {
+      ok: false,
+      line: 0,
+      message:
+        "Symbol '${target_name}' not found for positioning.${available_symbol_hint(outline)}",
+    }
+  }
+  return {ok: true, line: len(lines), message: ""}
+}
+
+/** Return true when any outline entry has the given name. */
+fn outline_has_symbol(outline: list<AstFunctionBody>, name: string) -> bool {
+  for entry in outline {
+    if entry.name == name {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Compound edit: insert a new function/method/test at the requested
+ * position. Position is `end`, `start`, `after:name`, or `before:name`.
+ * Deduplicates by outline name, validates the resulting source with
+ * tree-sitter before writing.
+ */
+pub fn ast_insert_function(harness: Harness, params: dict) -> dict {
+  const {path = "", name = "", signature = "", body = "", position = "end"} = params ?? {}
+  guard path else {
+    return {success: false, message: "missing path"}
+  }
+  guard name else {
+    return {success: false, message: "missing name"}
+  }
+  guard signature else {
+    return {success: false, message: "missing signature"}
+  }
+  const source = host_read_text(harness, path)
+  guard source else {
+    return {success: false, message: "File not found: ${path}"}
+  }
+  const outline = host_ast_function_bodies(harness, path)
+  if outline_has_symbol(outline, name) {
+    return {
+      success: false,
+      message:
+        "Function '${name}' already exists in file. Use a structural body-update operation to modify it.",
+    }
+  }
+  const profile = language_profile_for_path(harness, path)
+  const func_text = build_function_text(signature, body, profile)
+  const lines = source.split("\n")
+  const resolved = resolve_insertion_line(outline, position, lines, profile)
+  if !resolved.ok {
+    return {success: false, message: resolved.message}
+  }
+  const insertion_line = resolved.line
+  const clamped_line = if insertion_line > len(lines) {
+    len(lines)
+  } else if insertion_line < 0 {
+    0
+  } else {
+    insertion_line
+  }
+  const before = lines[0:clamped_line]
+  const after = lines[clamped_line:len(lines)]
+  const func_lines = func_text.split("\n")
+  const new_lines = before + [""] + func_lines + after
+  const new_source = join(new_lines, "\n")
+  const raw_ext = extname(path)
+  const ext = if raw_ext.starts_with(".") {
+    raw_ext[1:]
+  } else {
+    raw_ext
+  }
+  const validation_detail = validate_new_file_content(harness, new_source, ext)
+  const advisory_suffix = if validation_detail && is_advisory_detail(validation_detail) {
+    edit_advisory_suffix(validation_detail)
+  } else {
+    ""
+  }
+  if validation_detail && !advisory_suffix {
+    const _ = persist_rejected_edit(harness, path, new_source, validation_detail)
+    return {
+      success: false,
+      message:
+        "Insert produced syntax error: ${validation_detail}. Function text was:\n${func_text}",
+    }
+  }
+  const write_result = host_write_file(harness, path, new_source, true)
+  if !write_result.success {
+    return {success: false, message: "Failed to write file: ${write_result.message}"}
+  }
+  return {
+    success: true,
+    message: "Inserted function '${name}' at line ${to_string(clamped_line + 2)}${advisory_suffix}",
+  }
+}
+
+/** Extract the leading whitespace (spaces + tabs) of a single line. */
+pub fn leading_whitespace(line: string) -> string {
+  let result = ""
+  let i = 0
+  const n = len(line ?? "")
+  while i < n {
+    const ch = line[i:i + 1]
+    if ch == " " || ch == "\t" {
+      result = result + ch
+      i += 1
+    } else {
+      break
+    }
+  }
+  return result
+}
+
+/** Count leading whitespace characters. */
+pub fn leading_whitespace_count(line: string) -> int {
+  return len(leading_whitespace(line ?? ""))
+}
+
+/** De-indent a block by the minimum leading whitespace across non-blank lines. */
+pub fn dedent_by_common_indent(text: string) -> string {
+  const lines = (text ?? "").split("\n")
+  let min_indent = -1
+  for line in lines {
+    const trimmed = (line ?? "").trim()
+    if !trimmed {
+      continue
+    }
+    const count = leading_whitespace_count(line)
+    if min_indent < 0 || count < min_indent {
+      min_indent = count
+    }
+  }
+  if min_indent <= 0 {
+    return text
+  }
+  let result: list = []
+  for line in lines {
+    if (line ?? "").trim() == "" {
+      // A blank or whitespace-only line carries no indent to strip; normalize it
+      // to empty so dedent never leaves trailing whitespace behind.
+      result = result + [""]
+    } else if len(line) >= min_indent {
+      result = result + [line[min_indent:]]
+    } else {
+      result = result + [line]
+    }
+  }
+  return join(result, "\n")
+}
+
+/**
+ * Defensive repair: when an LLM emits the full function declaration
+ * as `new_body` instead of just the inner statements, strip the
+ * wrapper so the replacement re-binds cleanly to the existing
+ * declaration. Uses the same tree-sitter extractor the target file
+ * uses, so the stripping is language-agnostic — any language the
+ * extractor supports is covered automatically.
+ *
+ * Why: weaker coder models (seen in the field with local qwen 32B)
+ * frequently emit `func Name(args) { ... }` as `new_body` for
+ * replace_body, producing a nested declaration and syntax errors.
+ * Stripping turns that hard failure into a silent correction.
+ * Strip the `func Name(...) { ... }` wrapper from a brace-style body
+ * snippet that the tree-sitter extractor was able to isolate. Returns
+ * the inner statements, dedented.
+ */
+fn unwrap_braced_function_body(body: string) -> string {
+  const first_brace = body.index_of("{")
+  const last_brace = body.last_index_of("}")
+  if first_brace >= 0 && last_brace >= 0 && first_brace < last_brace {
+    let inner = body[first_brace + 1:last_brace]
+    if inner.starts_with("\n") {
+      inner = inner[1:]
+    }
+    if inner.ends_with("\n") {
+      inner = inner[0:len(inner) - 1]
+    }
+    return dedent_by_common_indent(inner)
+  }
+  return dedent_by_common_indent(body)
+}
+
+/**
+ * Collect the indented body lines under a Python `def` header.
+ * Returns `{lines, saw_indented}` so the caller can decide whether
+ * the candidate counted as a wrapper at all. Blank lines inside the
+ * body are preserved as `""`.
+ */
+fn collect_python_body_lines(lines: list, start_idx: int, header_indent: int) -> dict {
+  let body_lines: list = []
+  let saw_indented_line = false
+  let idx: int = start_idx
+  while idx < len(lines) {
+    const line = lines[idx] ?? ""
+    const trimmed = line.trim()
+    if !trimmed {
+      body_lines = body_lines + [""]
+      idx += 1
+      continue
+    }
+    const indent = len(leading_whitespace(line))
+    if indent <= header_indent {
+      break
+    }
+    saw_indented_line = true
+    body_lines = body_lines + [line]
+    idx += 1
+  }
+  return {lines: body_lines, saw_indented: saw_indented_line}
+}
+
+/**
+ * Python-specific fallback: strip a `def name(...):` (or `async def`)
+ * header and return the dedented body when the extractor missed it.
+ * Returns the original input unchanged when no wrapper is detected.
+ */
+fn strip_python_def_wrapper(new_body: string, trimmed_name: string) -> string {
+  const lines = (new_body ?? "").split("\n")
+  let start_index: int = 0
+  while start_index < len(lines) && !(lines[start_index] ?? "").trim() {
+    start_index += 1
+  }
+  if start_index >= len(lines) {
+    return new_body
+  }
+  const header_line = lines[start_index] ?? ""
+  const header = header_line.trim()
+  const starts_with_def = header.starts_with("def ${trimmed_name}(")
+    || header.starts_with("async def ${trimmed_name}(")
+  if !(starts_with_def && header.ends_with(":")) {
+    return new_body
+  }
+  const header_indent = len(leading_whitespace(header_line))
+  const collected = collect_python_body_lines(lines, start_index + 1, header_indent)
+  if collected.saw_indented {
+    return dedent_by_common_indent(join(collected.lines, "\n"))
+  }
+  return new_body
+}
+
+/**
+ * Defensive repair: when an LLM emits the full function declaration
+ * as `new_body` instead of just the inner statements, strip the
+ * wrapper so the replacement re-binds cleanly to the existing
+ * declaration. Uses the same tree-sitter extractor the target file
+ * uses, so the stripping is language-agnostic — any language the
+ * extractor supports is covered automatically. Falls back to a
+ * Python-specific `def`-stripping path when the extractor misses.
+ *
+ * Why: weaker coder models (seen in the field with local qwen 32B)
+ * frequently emit `func Name(args) { ... }` as `new_body` for
+ * replace_body, producing a nested declaration and syntax errors.
+ * Stripping turns that hard failure into a silent correction.
+ */
+pub fn strip_accidental_function_wrapper(
+  ast: HarnessAst,
+  new_body: string,
+  function_name: string,
+  ext: string,
+) -> string {
+  const trimmed_name = (function_name ?? "").trim()
+  guard trimmed_name else {
+    return new_body
+  }
+  const extracted = host_ast_extract_function_body(ast, new_body ?? "", trimmed_name, ext ?? "")
+  if extracted.found {
+    return unwrap_braced_function_body(extracted.body_text)
+  }
+  if ext == "py" {
+    return strip_python_def_wrapper(new_body, trimmed_name)
+  }
+  return new_body
+}
+
+/**
+ * Generate the coherent three-case error message when
+ * `replace_function_body` cannot locate an extractable body for
+ * the requested symbol.
+ *
+ * - Case (a): the outliner sees `function_name` but the extractor
+ *   could not isolate its body. This typically means a syntax
+ *   error near the declaration. Emit a pointed "exists but body
+ *   could not be isolated" message that directs the agent to fix
+ *   the structural issue.
+ * - Case (b): the outliner does not see the symbol but fuzzy
+ *   matching surfaces near-name candidates. Emit the suggestions.
+ * - Case (c): the outliner does not see the symbol and there are
+ *   no near-name candidates. Emit a bare "not found" error.
+ */
+pub fn replace_function_body_error(
+  harness: Harness,
+  path: string,
+  function_name: string,
+  bodies: list<AstFunctionBody>,
+) -> dict {
+  let outline_has_name = false
+  for entry in bodies {
+    if entry.name == function_name {
+      outline_has_name = true
+      break
+    }
+  }
+  if outline_has_name {
+    if target_is_macro_style(function_name, bodies) {
+      return {
+        success: false,
+        message: harness.fs.render_prompt(
+          "prompts/ast/function-in-looks-like-a-macro.harn.prompt",
+          {function_name: function_name, path: path},
+        ),
+      }
+    }
+    return {
+      success: false,
+      message: harness.fs.render_prompt(
+        "prompts/ast/function-exists-in-but-its-body.harn.prompt",
+        {function_name: function_name, path: path},
+      ),
+    }
+  }
+  const suggestions = host_ast_symbol_suggestions(harness, path, function_name, 3)
+  if len(suggestions) == 0 {
+    return {success: false, message: "Function '${function_name}' not found in ${path}."}
+  }
+  return {
+    success: false,
+    message:
+      "Function '${function_name}' not found in ${path}. Suggestions: ${join(suggestions, ", ")}",
+  }
+}
+
+/**
+ * Re-indent a body block by a given prefix, preserving blank lines.
+ * Re-indent a replacement body to `indent`.
+ *
+ * The supplied body carries whatever indentation the MODEL wrote, and a model
+ * that has just read the file writes the body already indented to match it.
+ * Prepending `indent` to those lines therefore DOUBLES the indentation: a
+ * 2-space body spliced at a 4-space indent lands at 6. Observed 2026-09-02 on
+ * shipped v0.2.1 — a model sent a correctly 2-space-indented `replace_body`
+ * for a top-level TypeScript function and the tool wrote it at 6 spaces, while
+ * every file the structural codemod path touched stayed byte-correct.
+ *
+ * Nothing caught it because indentation does not change syntactic validity in
+ * a brace language, so the in-memory syntax + extraction oracle that gates the
+ * write passes a mis-indented body without complaint.
+ *
+ * Normalize first: strip the body's own common indent, then apply the target.
+ * A body the model sent flush-left is unaffected (its common indent is zero),
+ * so this only ever removes the doubling.
+ */
+/**
+ * Rebase a block whose first line is flush but whose later lines already carry
+ * `abs_indent`: models write a body copied from the file that way, and
+ * re-indenting it as-is stair-steps every line after the first.
+ */
+fn rebase_flush_first_line(text: string, abs_indent: string) -> string {
+  const lines = text.split("\n")
+  let first = 0
+  while first < len(lines) && (lines[first] ?? "").trim() == "" {
+    first += 1
+  }
+  if abs_indent == "" || first >= len(lines) || leading_whitespace(lines[first] ?? "") != "" {
+    return text
+  }
+  let rest_seen = false
+  for line in lines[first + 1:len(lines)] {
+    if line.trim() == "" {
+      continue
+    }
+    if !line.starts_with(abs_indent) {
+      return text
+    }
+    rest_seen = true
+  }
+  if !rest_seen {
+    return text
+  }
+  let out: list = lines[0:first + 1]
+  for line in lines[first + 1:len(lines)] {
+    out = out
+      + [
+        if line.trim() == "" {
+          ""
+        } else {
+          line[len(abs_indent):]
+        },
+      ]
+  }
+  return join(out, "\n")
+}
+
+fn indented_body_lines(new_body: string, indent: string) -> list {
+  const normalized = dedent_by_common_indent(rebase_flush_first_line(new_body ?? "", indent))
+  let out: list = []
+  for line in normalized.split("\n") {
+    if line.trim() == "" {
+      out = out + [""]
+    } else {
+      out = out + [indent + line]
+    }
+  }
+  return out
+}
+
+/**
+ * Build the replacement line list for a Python-like (indentation-based)
+ * function body. Returns `{ok, lines, message}`.
+ */
+fn replace_indent_body_lines(
+  lines: list,
+  body_start: int,
+  body_end: int,
+  new_body: string,
+) -> dict {
+  const first_body_line = lines[body_start - 1] ?? ""
+  const indent = leading_whitespace(first_body_line)
+  const replacement = indented_body_lines(new_body, indent)
+  return {
+    ok: true,
+    message: "",
+    lines: lines[0:body_start - 1] + replacement + lines[body_end:len(lines)],
+  }
+}
+
+/**
+ * Locate the 1-based line carrying the opening `{` for a brace body whose
+ * extractor reported `body_start`.
+ *
+ * The hostlib body extractor's `body_start_line` convention is NOT uniform
+ * across tree-sitter grammars: for rust/go/java/swift/ts/csharp/php it points
+ * at the SIGNATURE line that carries the opening `{`, but for kotlin (and any
+ * grammar whose `function_body` node begins after the brace) it points at the
+ * FIRST CONTENT line, which has no `{`. The old splice read `lines[body_start-1]`
+ * and hard-failed "Could not locate opening brace" on the kotlin convention —
+ * a false reject of a perfectly clean file. Scan backward a bounded window from
+ * `body_start` to the nearest line that actually contains `{`, so the splice is
+ * robust to whichever line convention the grammar emits. Returns the 1-based
+ * brace line, or 0 when no `{` is found within the window.
+ */
+fn locate_brace_line(lines: list, body_start: int) -> int {
+  let probe: int = body_start
+  const floor = if body_start - 3 > 1 {
+    body_start - 3
+  } else {
+    1
+  }
+  while probe >= floor {
+    const text = lines[probe - 1] ?? ""
+    if text.index_of("{") >= 0 {
+      return probe
+    }
+    probe = probe - 1
+  }
+  return 0
+}
+
+/**
+ * Build the replacement line list for a brace-based function body.
+ * Preserves text up to and including the opening `{` (re-locating the brace
+ * line when the extractor's `body_start` points past it), re-indents the new
+ * body, and closes with the original closing-line indent + `}`.
+ */
+/**
+ * The indentation the existing brace body already uses, measured from its
+ * first non-blank line between the opening brace and the closing line.
+ * Returns "" when there is nothing to measure, so the caller can fall back.
+ */
+fn existing_body_indent(lines: list, brace_line_no: int, body_end: int) -> string {
+  let i = brace_line_no
+  while i < body_end - 1 {
+    const line = lines[i] ?? ""
+    if line.trim() != "" {
+      return leading_whitespace(line)
+    }
+    i += 1
+  }
+  return ""
+}
+
+fn replace_brace_body_lines(
+  lines: list,
+  body_start: int,
+  body_end: int,
+  new_body: string,
+  function_name: string,
+  path: string,
+) -> dict {
+  const brace_line_no = locate_brace_line(lines, body_start)
+  if brace_line_no <= 0 {
+    return {
+      ok: false,
+      message: "Could not locate opening brace for '${function_name}' in ${path}.",
+      lines: [],
+    }
+  }
+  const brace_line = lines[brace_line_no - 1] ?? ""
+  const close_line = lines[body_end - 1] ?? ""
+  const brace_idx = brace_line.index_of("{")
+  const brace_indent = leading_whitespace(brace_line)
+  const closing_indent = leading_whitespace(close_line)
+  // Prefer the indentation the FILE already uses for this body over a fixed
+  // four spaces: a 2-space TypeScript file re-indented to 4 is a diff on every
+  // replaced line, and the syntax oracle cannot see the difference. Fall back
+  // to the old constant only when the existing body has no non-blank line to
+  // measure (an empty body being filled in).
+  const existing_indent = existing_body_indent(lines, brace_line_no, body_end)
+  const body_indent = if existing_indent != "" {
+    existing_indent
+  } else {
+    brace_indent + "    "
+  }
+  const first_line_kept = brace_line[0:brace_idx + 1]
+  const body_replacement = indented_body_lines(new_body, body_indent)
+  const replacement = [first_line_kept] + body_replacement + [closing_indent + "}"]
+  // Everything before the brace line (signature / decorators / preceding lines
+  // the extractor's body_start may have skipped past) is preserved verbatim;
+  // everything from the brace line through body_end is the replaced body.
+  return {
+    ok: true,
+    message: "",
+    lines: lines[0:brace_line_no - 1] + replacement + lines[body_end:len(lines)],
+  }
+}
+
+/** Locate the target function body record (returns nil when missing). */
+fn find_isolated_function_body(
+  bodies: list<AstFunctionBody>,
+  function_name: string,
+) -> AstFunctionBody? {
+  for entry in bodies {
+    if entry.name == function_name && entry.body_isolated {
+      return entry
+    }
+  }
+  return nil
+}
+
+/**
+ * Compound edit: replace only the body of an existing function,
+ * preserving its signature and decorators. The language profile's
+ * `usesIndentation` flag picks which splice style (indentation suite
+ * vs enclosing `{}` block) is TRIED FIRST; the in-memory syntax +
+ * extraction oracle then decides which candidate actually lands, so a
+ * file whose real block style differs from the catalog default (Scala
+ * braces under the Scala 3 indent flag) still applies losslessly.
+ */
+pub fn ast_replace_function_body(harness: Harness, params: dict) -> dict {
+  const {path = "", function_name = "", new_body: raw_new_body = ""} = params ?? {}
+  guard path else {
+    return {success: false, message: "missing path"}
+  }
+  guard function_name else {
+    return {
+      success: false,
+      message: harness.fs.render_prompt(
+        "prompts/ast/missing-function-name-for-replace-body.harn.prompt",
+        {},
+      ),
+    }
+  }
+  // An empty replacement body would silently GUT the function (leaving an empty
+  // `foo() {}` / `def foo():` with no body) and still report "Replaced body" —
+  // a false success that strands the model believing its fix landed when its
+  // code was discarded. This fires when the body field is empty: either the
+  // model forgot it, or it put the body under an alias the replacement pool
+  // does not carry (`code`, `source`, `new_code`, …) so `new_body` arrived
+  // empty. Mirror replace_symbol's `new_text` guard — name the canonical field
+  // plus its aliases so the model recovers in one step. To intentionally empty
+  // a body, use delete_range/replace_range over the body's line span.
+  guard raw_new_body.trim() else {
+    return {
+      success: false,
+      message: harness.fs.render_prompt(
+        "prompts/ast/missing-new-body-for-replace-body.harn.prompt",
+        {
+          path: path,
+          function_name: function_name,
+          multiline_field_example: multiline_field_example(harness, "new_body"),
+        },
+      ),
+    }
+  }
+  const source = host_read_text(harness, path)
+  guard source else {
+    return {success: false, message: "File not found: ${path}"}
+  }
+  const raw_ext = extname(path)
+  const ext = if raw_ext.starts_with(".") {
+    raw_ext[1:]
+  } else {
+    raw_ext
+  }
+  const new_body = strip_accidental_function_wrapper(harness.ast, raw_new_body, function_name, ext)
+  const bodies = host_ast_function_bodies(harness, path)
+  const target = find_isolated_function_body(bodies, function_name)
+  guard target else {
+    return replace_function_body_error(harness, path, function_name, bodies)
+  }
+  const profile = language_profile_for_path(harness, path)
+  const uses_indent = profile?.usesIndentation ?? profile?.uses_indentation ?? false
+  const {body_start_line: body_start = 0, body_end_line: body_end = 0} = target ?? {}
+  if body_start <= 0 || body_end <= 0 {
+    return {
+      success: false,
+      message: "Function '${function_name}' body range unavailable in ${path}.",
+    }
+  }
+  const lines = source.split("\n")
+  // BODY-STYLE SELECTION IS EMPIRICAL, NOT CATALOG-STATIC. The catalog's
+  // `usesIndentation` flag is a per-LANGUAGE default, but several languages
+  // carry BOTH styles per-file (Scala 2 braces vs Scala 3 optional braces),
+  // so trusting the flag alone corrupts every brace-style body in an
+  // indent-flagged language: the indent splice drops the closing `}` the
+  // brace body needs, the integrity check then rejects, and NO payload the
+  // model can author will ever apply, including correct statements-only
+  // bodies in brace-style files. Build the catalog-preferred splice
+  // first (byte-identical behavior where it already worked), and when THAT
+  // candidate fails the same in-memory syntax+extraction oracle that gates
+  // the write anyway, try the other style before rejecting. The oracle — not
+  // the flag — decides what lands.
+  const preferred = if uses_indent {
+    replace_indent_body_lines(lines, body_start, body_end, new_body)
+  } else {
+    replace_brace_body_lines(lines, body_start, body_end, new_body, function_name, path)
+  }
+  const alternate = if uses_indent {
+    replace_brace_body_lines(lines, body_start, body_end, new_body, function_name, path)
+  } else {
+    replace_indent_body_lines(lines, body_start, body_end, new_body)
+  }
+  return commit_function_body_replacement(
+    harness,
+    path,
+    ext,
+    function_name,
+    [preferred, alternate],
+    raw_new_body,
+    body_start,
+    body_end,
+  )
+}
+
+/** One splice candidate's in-memory integrity verdict. */
+fn function_body_candidate_verdict(
+  harness: Harness,
+  new_source: string,
+  function_name: string,
+  ext: string,
+) -> dict {
+  const validation_detail = validate_new_file_content(harness, new_source, ext)
+  // A whole-file tree-sitter cascade (grammar limit) is advisory, not a real
+  // syntax error introduced by this body replacement — never hard-reject the
+  // write on it; carry the warning into the success message instead. A
+  // localized, high-confidence error still blocks.
+  const advisory = validation_detail && is_advisory_detail(validation_detail)
+  if validation_detail && !advisory {
+    return {ok: false, syntax_detail: validation_detail, advisory_suffix: ""}
+  }
+  // In-memory check: the target function must still be extractable
+  // from the new source. If the replacement corrupts the enclosing
+  // declaration, reject the candidate. The outline post-edit check in
+  // host-tools.harn catches some cases but not all.
+  const verify = host_ast_extract_function_body(harness.ast, new_source, function_name, ext)
+  if !verify.found {
+    return {ok: false, syntax_detail: "", advisory_suffix: ""}
+  }
+  const advisory_suffix = if advisory {
+    edit_advisory_suffix(validation_detail)
+  } else {
+    ""
+  }
+  return {ok: true, syntax_detail: "", advisory_suffix: advisory_suffix}
+}
+
+/**
+ * Validate, integrity-check, and write the first splice candidate that
+ * passes the in-memory syntax + extraction oracle. Candidates arrive in
+ * preference order (`{ok, lines, message}` build results); a build that
+ * failed structurally (no opening brace found) is skipped. When every
+ * candidate fails, returns the actionable body-integrity rejection carrying
+ * the typed `failure` envelope the dispatcher projects into an edit-failure
+ * receipt. Extracted so the outer dispatcher stays under the
+ * cyclomatic-complexity limit.
+ */
+fn commit_function_body_replacement(
+  harness: Harness,
+  path: string,
+  ext: string,
+  function_name: string,
+  candidates: list,
+  raw_new_body: string,
+  body_start: int,
+  body_end: int,
+) -> dict {
+  let first_source = ""
+  let first_syntax_detail = ""
+  for candidate in candidates {
+    if !(candidate?.ok ?? false) {
+      continue
+    }
+    const new_source = join(candidate?.lines ?? [], "\n")
+    const verdict = function_body_candidate_verdict(harness, new_source, function_name, ext)
+    if !first_source {
+      first_source = new_source
+      first_syntax_detail = to_string(verdict?.syntax_detail ?? "")
+    }
+    if !(verdict?.ok ?? false) {
+      continue
+    }
+    const write_result = host_write_file(harness, path, new_source, true)
+    if !write_result.success {
+      return {success: false, message: "Failed to write file: ${write_result.message}"}
+    }
+    const line_count = len(raw_new_body.split("\n"))
+    return {
+      success: true,
+      message:
+        "Replaced body of '${function_name}' (${to_string(line_count)} lines)${verdict?.advisory_suffix ?? ""}",
+    }
+  }
+  if first_source {
+    const _ = persist_rejected_edit(
+      harness,
+      path,
+      first_source,
+      first_syntax_detail ? first_syntax_detail : "body integrity check failed for '${function_name}'",
+    )
+  }
+  return {
+    success: false,
+    message: body_integrity_rejection_message(
+      path,
+      function_name,
+      body_start,
+      body_end,
+      raw_new_body,
+      first_syntax_detail,
+    ),
+    failure: {
+      phase: "body_integrity",
+      reason_code: "body_splice_corruption",
+      detector: "function_body_integrity_check",
+      recovery_verb: "read_current_body_span_then_exact_patch",
+      source_line: body_start,
+      facts: {
+        function_name: function_name,
+        body_start: body_start,
+        body_end: body_end,
+        syntax_detail: first_syntax_detail,
+      },
+    },
+  }
+}
+
+/**
+ * Re-ground a symbol-mutation miss the same way `replace_function_body_error`
+ * re-grounds a `replace_body` miss. The host primitives (`ast.remove_symbol`,
+ * `ast.replace_symbol`) return a bare "Symbol not found" with no file path and
+ * no symbol menu when the hostlib fuzzy matcher comes up empty (transpositions,
+ * wrong-char typos, longer-than-real, hallucinated names) — the canonical
+ * weak-model near-miss modes. Append the file path plus near-name suggestions,
+ * falling back to the outline-symbol menu when suggestions are empty, so the
+ * model can recover instead of dead-ending. Wording is kept parallel to
+ * `replace_function_body_error` so transcripts stay comparable.
+ */
+fn enrich_symbol_miss(
+  harness: Harness,
+  result: AstSymbolMutationResult,
+  path: string,
+  name: string,
+) -> AstSymbolMutationResult {
+  const message = result.message
+  if result.success || !message.contains("not found") {
+    return result
+  }
+  const suggestions = host_ast_symbol_suggestions(harness, path, name, 3)
+  if len(suggestions) > 0 {
+    return {
+      success: false,
+      host_unavailable: false,
+      message: "Symbol '${name}' not found in ${path}. Suggestions: ${join(suggestions, ", ")}",
+      health: result.health,
+    }
+  }
+  const hint = available_symbol_hint(host_ast_function_bodies(harness, path))
+  return {
+    success: false,
+    host_unavailable: false,
+    message: "Symbol '${name}' not found in ${path}.${hint}",
+    health: result.health,
+  }
+}
+
+/**
+ * Compound edit: delete a named symbol from a file. This is a thin
+ * passthrough over the `ast.remove_symbol` host primitive, which now
+ * does read + hostlib `symbol_delete` + write in one shot. The
+ * enclosing `agent_edit` wrapper calls `structured_edit_postcondition_error`
+ * after this returns to verify the symbol actually left the outline.
+ */
+pub fn ast_remove_symbol(harness: Harness, params: dict) -> dict {
+  const {path = "", function_name = ""} = params ?? {}
+  guard path else {
+    return {success: false, message: "missing path"}
+  }
+  guard function_name else {
+    return {success: false, message: "missing function_name"}
+  }
+  return enrich_symbol_miss(
+    harness,
+    host_ast_remove_symbol(harness, path, function_name),
+    path,
+    function_name,
+  )
+}
+
+/**
+ * Compound edit: replace a named symbol's entire definition
+ * (preamble + signature + body) with caller-provided text.
+ * The Swift primitive locates the symbol by tree-sitter name,
+ * splices the replacement, validates syntax, and writes atomically.
+ */
+pub fn ast_replace_symbol(harness: Harness, params: dict) -> dict {
+  const {path = "", symbol_name = "", new_text = ""} = params ?? {}
+  guard path else {
+    return {success: false, message: "missing path"}
+  }
+  guard symbol_name else {
+    return {
+      success: false,
+      message: harness.fs.render_prompt(
+        "prompts/ast/missing-symbol-name-for-replace-symbol.harn.prompt",
+        {path: path, multiline_field_example: multiline_field_example(harness, "new_text")},
+      ),
+    }
+  }
+  guard new_text else {
+    return {
+      success: false,
+      message: harness.fs.render_prompt(
+        "prompts/ast/missing-new-text-for-replace-symbol.harn.prompt",
+        {
+          path: path,
+          symbol_name: symbol_name,
+          multiline_field_example: multiline_field_example(harness, "new_text"),
+        },
+      ),
+    }
+  }
+  const result = host_ast_replace_symbol(harness, path, symbol_name, new_text)
+  // `replace_symbol` runs IN-PROCESS via the `hostlib_ast_symbol_replace` builtin
+  // (host/ast.harn `symbol_mutation_via_hostlib`), so it applies on the headless
+  // eval / TUI surface too — NOT only in the Swift IDE. `host_unavailable` is
+  // reached only in the residual case where the hostlib builtin throws (e.g. a
+  // language the AST layer cannot parse) AND the Swift `ast.replace_symbol`
+  // fallback is also absent (headless). In that case never strand the model on an
+  // opaque "not available": redirect to a structural action that works on every
+  // surface (exact_patch over the symbol's current text, or replace_range over its
+  // line span).
+  if result.host_unavailable {
+    return {
+      success: false,
+      message: harness.fs.render_prompt(
+        "prompts/ast/replace-symbol-needs-the-ast-host.harn.prompt",
+        {path: path, symbol_name: symbol_name},
+      ),
+    }
+  }
+  return enrich_symbol_miss(harness, result, path, symbol_name)
+}
+
+// ── insert_method ────────────────────────────────────────────────────────
+//
+// Deterministic compound edit: add a NEW method/member inside an EXISTING
+// class/struct/type body, at the canonical "end of the body" slot just
+// before the type's closing line. This is the rote op the model otherwise
+// freehands with `replace_range` — it has to hand-count the closing-brace
+// line and hand-match one indent level. Both facts are deterministic given
+// the AST outline (the enclosing type's `end_line`) and the language profile
+// (`usesIndentation`), so this belongs on the deterministic path.
+//
+// Contract: edit({ action: "insert_method", path, class, name, signature,
+//   body }). `class` is the enclosing type's name; `name` is the new
+// method's name. Java checks parameter types for duplicate declarations.
+// The handler reuses `host_ast_function_bodies` (outline w/ 1-based inclusive start/end
+// lines + `brace_based`), `language_profile_for_path` (indent unit), the
+// shared `build_function_text` renderer, and the same tree-sitter
+// `validate_new_file_content` gate every structural edit shares.
+//
+// Graceful degradation — it cleanly HANDS BACK (success:false, pointed
+// message → freehand `replace_range`/`exact_patch`) rather than producing
+// garbage when: the class is not in the outline; a member conflicts with an existing one;
+// an indentation-based language exposes no member indent to anchor to; or
+// the spliced source fails the syntax gate. Never writes on any of those.
+/**
+ * Resolve the indentation an inserted member should carry inside `entry`'s
+ * body. Prefers an EXISTING member's leading whitespace (the most faithful
+ * read of the file's real style — tabs vs spaces, width), scanning the body
+ * span for the first non-blank, more-indented-than-the-declaration line.
+ * Falls back to the class declaration's own indent plus one unit when the
+ * body is empty. Returns "" (caller hands back) only for an indentation-based
+ * language with an empty body, where guessing the unit risks an
+ * IndentationError.
+ */
+fn member_indent_for_class(lines: list, entry: AstFunctionBody, profile: dict) -> string {
+  const decl_line_idx = entry.start_line - 1
+  const end_line_idx = entry.end_line - 1
+  const decl_indent = if decl_line_idx >= 0 && decl_line_idx < len(lines) {
+    leading_whitespace(lines[decl_line_idx] ?? "")
+  } else {
+    ""
+  }
+  const decl_indent_count = len(decl_indent)
+  // 1) Mirror an existing member's exact leading whitespace.
+  let scan = decl_line_idx + 1
+  while scan < end_line_idx && scan < len(lines) {
+    const line = lines[scan] ?? ""
+    if line.trim() != "" && leading_whitespace_count(line) > decl_indent_count {
+      return leading_whitespace(line)
+    }
+    scan += 1
+  }
+  // 2) Empty body: brace languages tolerate a best-effort unit; indentation
+  //    languages do not (a wrong unit is a hard IndentationError), so hand back.
+  const uses_indent = profile?.usesIndentation ?? profile?.uses_indentation ?? false
+  if uses_indent {
+    return ""
+  }
+  const unit = if decl_indent.contains("\t") {
+    "\t"
+  } else {
+    "    "
+  }
+  return decl_indent + unit
+}
+
+/**
+ * Render a method declaration's lines at `indent`. A brace-language body
+ * nests one `unit` deeper, the unit the type's members already use, and a
+ * declaration-only member (an interface or abstract method ending in `;`)
+ * gets no body. Indentation languages keep `build_function_text`'s suite.
+ */
+fn build_member_lines(
+  signature: string,
+  body: string,
+  profile: dict,
+  indent: string,
+  unit: string,
+) -> list {
+  const uses_indent = profile?.usesIndentation ?? profile?.uses_indentation ?? false
+  if uses_indent {
+    let out: list = []
+    for line in build_function_text(signature, body, profile).split("\n") {
+      out = out
+        + [
+          if line == "" {
+            ""
+          } else {
+            indent + line
+          },
+        ]
+    }
+    return out
+  }
+  const sig_lines = indented_body_lines(signature, indent)
+  const has_body = (body ?? "").trim() != ""
+  if !has_body && signature.trim().ends_with(";") {
+    return sig_lines
+  }
+  const last = len(sig_lines) - 1
+  const head = sig_lines[0:last] + [sig_lines[last] + " {"]
+  if !has_body {
+    return head + [indent + "}"]
+  }
+  return head + indented_body_lines(body, indent + unit) + [indent + "}"]
+}
+
+/**
+ * Resolve insert_method's optional `position` (`after:<member>` or
+ * `before:<member>`) to a 0-based line index inside the type's body, or nil
+ * for the default end-of-body slot. `before:` lands above the member's doc
+ * comment and annotations so it never splits them from their declaration.
+ */
+fn member_insertion_index(
+  outline: list<AstFunctionBody>,
+  class_entry: AstFunctionBody,
+  position: string,
+  lines: list,
+) -> dict {
+  if position == "" || position == "end" {
+    return {ok: true, index: nil}
+  }
+  const after = position.starts_with("after:")
+  const before = position.starts_with("before:")
+  guard after || before else {
+    return {
+      ok: false,
+      message: "position must be after:<member> or before:<member>; got '${position}'.",
+    }
+  }
+  const target = if after {
+    position[6:]
+  } else {
+    position[7:]
+  }
+  const within = { inner, outer ->
+    inner.start_line > outer.start_line && inner.end_line < outer.end_line
+  }
+  for entry in outline {
+    if entry.name != target || !within(entry, class_entry) {
+      continue
+    }
+    // The outline is flat: a namesake inside a nested type is not a member of this one.
+    if outline.any({ other -> within(other, class_entry) && within(entry, other) }) {
+      continue
+    }
+    if after {
+      return {ok: true, index: entry.end_line}
+    }
+    let idx = entry.start_line - 1
+    while idx > 0 {
+      const prev = (lines[idx - 1] ?? "").trim()
+      const leading = prev.starts_with("/*") || prev.starts_with("*") || prev.starts_with("//")
+        || prev.starts_with("@")
+        || prev.starts_with("#[")
+      if !leading {
+        break
+      }
+      idx -= 1
+    }
+    return {ok: true, index: idx}
+  }
+  return {
+    ok: false,
+    message:
+      "Member '${target}' not found inside '${class_entry.name}' for position.${available_symbol_hint(outline)}",
+  }
+}
+
+/** The edit dispatcher's entry: every member field of the typed request reaches the handler. */
+pub fn ast_insert_method_for_request(
+  harness: Harness,
+  path: string,
+  request: EditDispatchRequest,
+) -> dict {
+  return ast_insert_method(
+    harness,
+    {
+      path: path,
+      class: request.class_name,
+      name: request.name,
+      signature: request.signature,
+      body: request.body,
+      position: request.position,
+    },
+  )
+}
+
+/**
+ * Compound edit: insert a NEW method `name` into the EXISTING type `class`
+ * inside `path`, just before the type's closing line, indented to match the
+ * type's existing members. Checks Java overload identity, validates the
+ * result with tree-sitter before writing, and hands back cleanly on every
+ * case it cannot serve deterministically.
+ */
+pub fn ast_insert_method(harness: Harness, params: dict) -> dict {
+  const {path = "", body = "", signature = "", name = ""} = params ?? {}
+  const class_name = params?.class ?? params?.class_name ?? params?.type ?? params?.enclosing ?? ""
+  guard path else {
+    return {success: false, message: "missing path"}
+  }
+  guard class_name else {
+    return {
+      success: false,
+      message: harness.fs.render_prompt(
+        "prompts/ast/missing-class-the-enclosing-type-name.harn.prompt",
+        {path: path, multiline_field_example: multiline_field_example(harness, "body")},
+      ),
+    }
+  }
+  guard name else {
+    return {success: false, message: "missing name (the new method's name) for insert_method."}
+  }
+  guard signature else {
+    return {
+      success: false,
+      message:
+        "missing signature (the method declaration line, e.g. \"func foo() -> Int\") for insert_method.",
+    }
+  }
+  const source = host_read_text(harness, path)
+  guard source else {
+    return {success: false, message: "File not found: ${path}"}
+  }
+  const outline = host_ast_function_bodies(harness, path)
+  const raw_ext = extname(path)
+  const ext = lowercase(
+    if raw_ext.starts_with(".") {
+      raw_ext[1:]
+    } else {
+      raw_ext
+    },
+  )
+  // Other languages retain the conservative guard until their AST owner can compare methods.
+  if ext != "java" && outline_has_symbol(outline, name) {
+    return {
+      success: false,
+      reason: "duplicate_symbol",
+      message:
+        "A symbol named '${name}' already exists in ${path}. To change it use edit({ action: \"replace_body\", path: \"${path}\", function_name: \"${name}\", ... }); insert_method only ADDS new members.",
+    }
+  }
+  // Locate the enclosing type entry.
+  let class_entry: AstFunctionBody? = nil
+  for entry in outline {
+    if entry.name == class_name {
+      class_entry = entry
+      break
+    }
+  }
+  guard class_entry else {
+    return {
+      success: false,
+      reason: "class_not_found",
+      message: harness.fs.render_prompt(
+        "prompts/ast/type-not-found-in-if-the.harn.prompt",
+        {class_name: class_name, path: path, available_symbol_hint: available_symbol_hint(outline)},
+      ),
+    }
+  }
+  const lines = source.split("\n")
+  // `end_line` is 1-based inclusive — the type's closing line. Insert the new
+  // member on the line BEFORE it (0-based half-open index = end_line - 1).
+  const end_line = class_entry.end_line
+  const insert_at = end_line - 1
+  if insert_at < 0 || insert_at > len(lines) {
+    return {
+      success: false,
+      message: harness.fs.render_prompt(
+        "prompts/ast/could-not-resolve-the-body-span.harn.prompt",
+        {class_name: class_name, path: path},
+      ),
+    }
+  }
+  const profile = language_profile_for_path(harness, path)
+  const indent = member_indent_for_class(lines, class_entry, profile)
+  if indent == "" {
+    return {
+      success: false,
+      message: harness.fs.render_prompt(
+        "prompts/ast/in-has-no-existing-members-to.harn.prompt",
+        {class_name: class_name, path: path},
+      ),
+    }
+  }
+  const decl_indent = leading_whitespace(lines[class_entry.start_line - 1] ?? "")
+  const unit = if len(indent) > len(decl_indent) && indent.starts_with(decl_indent) {
+    indent[len(decl_indent):]
+  } else {
+    "    "
+  }
+  const member_lines = build_member_lines(signature, body, profile, indent, unit)
+  const placed = member_insertion_index(
+    outline,
+    class_entry,
+    to_string(params?.position ?? "").trim(),
+    lines,
+  )
+  if !placed.ok {
+    return {success: false, reason: "position_not_found", message: placed.message}
+  }
+  const slot = placed.index ?? insert_at
+  const proposal = build_method_insertion(
+    harness.ast,
+    ext,
+    class_entry,
+    name,
+    lines,
+    slot,
+    slot != insert_at,
+    member_lines,
+  )
+  if proposal.refusal != nil {
+    return proposal.refusal
+  }
+  const new_source = proposal.source
+  const validation_detail = validate_new_file_content(harness, new_source, ext)
+  const advisory_suffix = if validation_detail && is_advisory_detail(validation_detail) {
+    edit_advisory_suffix(validation_detail)
+  } else {
+    ""
+  }
+  if validation_detail && !advisory_suffix {
+    const _ = persist_rejected_edit(harness, path, new_source, validation_detail)
+    return {
+      success: false,
+      message:
+        "Inserting method '${name}' into '${class_name}' produced a syntax error: ${validation_detail}. Method text was:\n${join(member_lines, "\n")}\nUse edit({ action: \"replace_range\", ... }) over the type's body if the structure is unusual.",
+    }
+  }
+  const write_result = host_write_file(harness, path, new_source, true)
+  if !write_result.success {
+    return {success: false, message: "Failed to write file: ${write_result.message}"}
+  }
+  return {
+    success: true,
+    message:
+      "Inserted method '${name}' into '${class_name}' at line ${to_string(slot + 1)}${advisory_suffix}",
+  }
+}

@@ -1,0 +1,37 @@
+import {
+  task_intent_route_provider,
+  task_intent_timeout_ms,
+} from "../../pipelines/lib/runtime/task-intent"
+
+// The classifier waits long enough for a cold local model to read its prompt
+// (#11574: 9 of 9 keyless local turns lost it at 8 s), and no longer for hosted.
+const CATALOG = {
+  providers: [{id: "ollama", classification: "local"}, {id: "anthropic", classification: "hosted"}],
+}
+
+pipeline test_local_providers_wait_longer_than_hosted() {
+  assert_eq(task_intent_timeout_ms(CATALOG, "ollama", {}), 60000)
+  assert_eq(task_intent_timeout_ms(CATALOG, "anthropic", {}), 8000)
+}
+
+pipeline test_explicit_timeout_wins_and_unknown_catalogs_stay_short() {
+  assert_eq(task_intent_timeout_ms(CATALOG, "ollama", {timeout_ms: 1500}), 1500)
+  assert_eq(task_intent_timeout_ms(nil, "ollama", {}), 8000)
+  assert_eq(task_intent_timeout_ms({}, "ollama", {}), 8000)
+  assert_eq(task_intent_timeout_ms(CATALOG, "unlisted", {}), 8000)
+}
+
+/**
+ * A `local:<model>` selection reaches the classifier as `provider: "auto"`;
+ * the model's route decides locality, so it still gets the local bound.
+ */
+pipeline test_auto_provider_uses_the_model_route() {
+  assert_eq(task_intent_route_provider("auto", "ollama"), "ollama")
+  assert_eq(task_intent_route_provider("", "ollama"), "ollama")
+  assert_eq(task_intent_route_provider("anthropic", "ollama"), "anthropic")
+  assert_eq(
+    task_intent_timeout_ms(CATALOG, task_intent_route_provider("auto", "ollama"), {}),
+    60000,
+  )
+  assert_eq(task_intent_timeout_ms(CATALOG, task_intent_route_provider("auto", ""), {}), 8000)
+}

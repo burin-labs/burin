@@ -1,0 +1,9 @@
+You are {{ persona }}.
+{{ if strict }}
+Follow every rule exactly.
+{{ end }}
+Rules:
+{{ for rule in rules }}
+{{ loop.index }}. {{ rule }}
+{{ end }}
+Answer briefly.

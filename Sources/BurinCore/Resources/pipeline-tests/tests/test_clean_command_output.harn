@@ -1,0 +1,97 @@
+// tests/test_clean_command_output.harn
+//
+// MODEL-FACING context-quality regression: command-output BODIES presented to
+// the model must be de-noised of terminal-control escape sequences and bare
+// carriage-return overwrites. Evidence (scala/zig sbt transcripts): sbt feeds
+// the model tens of thousands of raw ANSI escape chars — most of them
+// `[0J` screen-clears — plus `\r` progress redraws, burying the compile/test
+// errors underneath. `clean_command_output` is the single model-facing cleaner
+// applied at the output-presentation seam (lib/host/output.harn); `strip_ansi`
+// stays the pure escape-sequence stripper the failure-DETECTION scanners run.
+//
+// The raw artifact on disk is intentionally NOT cleaned — only the copy the
+// model sees. These tests pin: (a) CSI/SGR + screen-clear stripping, (b) OSC
+// stripping, (c) bare `\r` overwrite collapsing, (d) CRLF line endings and real
+// error TEXT survive intact, and (e) source carrying literal backslash-escape
+// SEQUENCES (not real control bytes) is left untouched.
+import { clean_command_output, strip_ansi } from "../../pipelines/lib/host/text"
+
+// Real terminal-control bytes, embedded literally like the sbt evidence lines.
+const ESC = ""
+
+const BEL = ""
+
+/**
+ * The exact noise shape sbt/scalac emits to a non-TTY pipe: a screen-clear
+ * (`CSI 0J`), SGR color around an `[error]` tag, then the real compile error.
+ * The cleaned body must keep the error TEXT verbatim with the escapes gone.
+ */
+pipeline test_clean_strips_sbt_ansi_keeps_error_text(task: any) {
+  const raw = "${ESC}[0J${ESC}[0m${ESC}[31m[error]${ESC}[0m Not found: ujson"
+  const cleaned = clean_command_output(raw)
+  assert(cleaned == "[error] Not found: ujson", "expected clean error line, got '${cleaned}'")
+  assert(!cleaned.contains(ESC), "no ESC byte may survive: '${cleaned}'")
+}
+
+/** A bare CSI screen-clear with no surrounding text collapses to empty. */
+pipeline test_clean_strips_bare_screen_clear(task: any) {
+  assert(clean_command_output("${ESC}[0J") == "", "bare screen-clear must vanish")
+  assert(clean_command_output("${ESC}[2J${ESC}[H") == "", "clear+home must vanish")
+}
+
+/** OSC sequences (BEL- and ST-terminated hyperlinks/titles) are removed. */
+pipeline test_clean_strips_osc(task: any) {
+  // OSC-8 hyperlink params, ST-terminated (`ESC \`), wrapping a visible label.
+  const st_cleaned = clean_command_output("${ESC}]8;;file://x${ESC}\\error: boom")
+  assert(!st_cleaned.contains(ESC), "ST-terminated OSC must be stripped: '${st_cleaned}'")
+  assert(
+    st_cleaned == "error: boom",
+    "text after an ST-terminated OSC must survive: '${st_cleaned}'",
+  )
+  // OSC window-title, BEL-terminated.
+  const bel_cleaned = clean_command_output("${ESC}]0;build${BEL}done")
+  assert(!bel_cleaned.contains(ESC), "BEL-terminated OSC must be stripped: '${bel_cleaned}'")
+  assert(bel_cleaned == "done", "text after a BEL-terminated OSC must survive: '${bel_cleaned}'")
+}
+
+/**
+ * Bare carriage-return overwrites collapse to the FINAL on-line state, the way a
+ * terminal renders a progress bar that redraws itself in place. CRLF endings are
+ * NOT collapsed: each display line keeps only the text after its last in-line
+ * `\r`, but line structure is preserved.
+ */
+pipeline test_clean_collapses_carriage_returns(task: any) {
+  assert(
+    clean_command_output("10%\r50%\r100% done") == "100% done",
+    "progress redraw must collapse to final",
+  )
+  // CRLF line endings preserved; per-line CR overwrites still collapse.
+  const body = clean_command_output("a\rA\r\nb\rB")
+  assert(body == "A\r\nB", "CRLF must survive while in-line CR collapses: '${body}'")
+}
+
+/**
+ * No-op safety: plain text with no escapes and no CR is returned byte-for-byte,
+ * and source code carrying literal backslash-escape SEQUENCES (the four source
+ * characters `\`, `x`, `1`, `b` — NOT a real ESC byte) is left untouched: only
+ * genuine terminal-control bytes are stripped.
+ */
+pipeline test_clean_is_noop_on_plain_and_literal_escapes(task: any) {
+  assert(
+    clean_command_output("error: expected 2, got 3") == "error: expected 2, got 3",
+    "plain text changed",
+  )
+  // A real ESC byte adjacent to the literal four-character text "\x1b": only the
+  // genuine control byte is stripped; the literal source characters survive.
+  const mixed = "${ESC}[0Jcode uses \\x1b[0J literally"
+  assert(
+    clean_command_output(mixed) == "code uses \\x1b[0J literally",
+    "literal escape text must survive: '${clean_command_output(mixed)}'",
+  )
+}
+
+/** strip_ansi remains the pure escape stripper — it must NOT collapse `\r`. */
+pipeline test_strip_ansi_does_not_collapse_cr(task: any) {
+  assert(strip_ansi("a\rb") == "a\rb", "strip_ansi must leave bare CR intact")
+  assert(strip_ansi("${ESC}[31mX${ESC}[0m") == "X", "strip_ansi must still strip CSI")
+}

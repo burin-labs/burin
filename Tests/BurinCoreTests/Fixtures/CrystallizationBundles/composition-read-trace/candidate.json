@@ -1,0 +1,254 @@
+{
+  "schema": "harn.crystallization.candidate.bundle",
+  "schema_version": 2,
+  "generated_at": "1793580731",
+  "generator": {
+    "tool": "harn",
+    "version": "0.10.183"
+  },
+  "kind": "candidate",
+  "candidate_id": "candidate_1201396ee4fe9c9a",
+  "external_key": "composition-read-trace",
+  "title": "composition_read_trace (2 steps)",
+  "team": "platform",
+  "repo": "example-org/example-repo",
+  "risk_level": "low",
+  "workflow": {
+    "path": "workflow.harn",
+    "name": "composition_read_trace",
+    "package_name": "composition-workflows",
+    "package_version": "0.1.0"
+  },
+  "source_trace_hashes": [
+    "sha256:composition-snippet"
+  ],
+  "source_traces": [
+    {
+      "trace_id": "composition_a",
+      "source_hash": "sha256:composition-snippet",
+      "source_url": "composition_run",
+      "source_receipt_id": null,
+      "fixture_path": "fixtures/composition_a.json"
+    },
+    {
+      "trace_id": "composition_b",
+      "source_hash": "sha256:composition-snippet",
+      "source_url": "composition_run",
+      "source_receipt_id": null,
+      "fixture_path": "fixtures/composition_b.json"
+    }
+  ],
+  "deterministic_steps": [
+    {
+      "index": 1,
+      "kind": "composition_run",
+      "name": "execute_composition",
+      "segment": "deterministic",
+      "parameter_refs": [
+        "binding_manifest_hash",
+        "language",
+        "requested_side_effect_ceiling",
+        "snippet_hash"
+      ],
+      "side_effects_known": false,
+      "side_effects": [],
+      "capabilities": [
+        "workspace.read_text"
+      ],
+      "required_secrets": [],
+      "approval": null,
+      "review_notes": []
+    },
+    {
+      "index": 2,
+      "kind": "tool_call",
+      "name": "read_file",
+      "segment": "deterministic",
+      "parameter_refs": [
+        "path"
+      ],
+      "side_effects_known": false,
+      "side_effects": [],
+      "capabilities": [
+        "workspace.read_text"
+      ],
+      "required_secrets": [],
+      "approval": null,
+      "review_notes": []
+    }
+  ],
+  "fuzzy_steps": [],
+  "side_effects": [],
+  "capabilities": [
+    "workspace.read_text"
+  ],
+  "required_secrets": [],
+  "savings": {
+    "model_calls_avoided": 0,
+    "input_tokens_avoided": 0,
+    "output_tokens_avoided": 0,
+    "estimated_cost_usd_avoided": 0.0,
+    "wall_ms_avoided": 4,
+    "cpu_runtime_cost_usd": 0.0,
+    "remaining_model_calls": 0
+  },
+  "shadow": {
+    "pass": true,
+    "compared_traces": 2,
+    "failures": [],
+    "traces": [
+      {
+        "trace_id": "composition_a",
+        "source_hash": "sha256:composition-snippet",
+        "pass": true,
+        "details": [],
+        "compared_receipts": 2,
+        "replay_oracle": {
+          "name": "composition_read_trace_shadow_receipts_composition_a",
+          "expectation": "match",
+          "passed": true,
+          "first_run_counts": {
+            "event_log_entries": 4,
+            "trigger_firings": 0,
+            "llm_interactions": 0,
+            "protocol_interactions": 0,
+            "approval_interactions": 0,
+            "effect_receipts": 2,
+            "persona_runtime_states": 0,
+            "agent_transcript_deltas": 0,
+            "final_artifacts": 0,
+            "policy_decisions": 1,
+            "channel_receipts": 0,
+            "lifecycle_receipts": 0
+          },
+          "second_run_counts": {
+            "event_log_entries": 4,
+            "trigger_firings": 0,
+            "llm_interactions": 0,
+            "protocol_interactions": 0,
+            "approval_interactions": 0,
+            "effect_receipts": 2,
+            "persona_runtime_states": 0,
+            "agent_transcript_deltas": 0,
+            "final_artifacts": 0,
+            "policy_decisions": 1,
+            "channel_receipts": 0,
+            "lifecycle_receipts": 0
+          },
+          "protocol_fixture_refs": [],
+          "divergence": null
+        }
+      },
+      {
+        "trace_id": "composition_b",
+        "source_hash": "sha256:composition-snippet",
+        "pass": true,
+        "details": [],
+        "compared_receipts": 2,
+        "replay_oracle": {
+          "name": "composition_read_trace_shadow_receipts_composition_b",
+          "expectation": "match",
+          "passed": true,
+          "first_run_counts": {
+            "event_log_entries": 4,
+            "trigger_firings": 0,
+            "llm_interactions": 0,
+            "protocol_interactions": 0,
+            "approval_interactions": 0,
+            "effect_receipts": 2,
+            "persona_runtime_states": 0,
+            "agent_transcript_deltas": 0,
+            "final_artifacts": 0,
+            "policy_decisions": 1,
+            "channel_receipts": 0,
+            "lifecycle_receipts": 0
+          },
+          "second_run_counts": {
+            "event_log_entries": 4,
+            "trigger_firings": 0,
+            "llm_interactions": 0,
+            "protocol_interactions": 0,
+            "approval_interactions": 0,
+            "effect_receipts": 2,
+            "persona_runtime_states": 0,
+            "agent_transcript_deltas": 0,
+            "final_artifacts": 0,
+            "policy_decisions": 1,
+            "channel_receipts": 0,
+            "lifecycle_receipts": 0
+          },
+          "protocol_fixture_refs": [],
+          "divergence": null
+        }
+      }
+    ]
+  },
+  "eval_pack": {
+    "path": "harn.eval.toml",
+    "link": null
+  },
+  "skill": null,
+  "fixtures": [
+    {
+      "path": "fixtures/composition_a.json",
+      "trace_id": "composition_a",
+      "source_hash": "sha256:composition-snippet",
+      "redacted": true
+    },
+    {
+      "path": "fixtures/composition_b.json",
+      "trace_id": "composition_b",
+      "source_hash": "sha256:composition-snippet",
+      "redacted": true
+    }
+  ],
+  "promotion": {
+    "owner": null,
+    "approver": null,
+    "author": null,
+    "rollout_policy": "shadow_then_canary",
+    "rollback_target": "keep source traces and previous package version",
+    "created_at": "1793580731",
+    "workflow_version": "0.1.0",
+    "package_name": "composition-workflows",
+    "sample_count": 2,
+    "confidence": 0.99,
+    "shadow_success_count": 2,
+    "shadow_failure_count": 0,
+    "divergence_history": [],
+    "approval_history": [],
+    "criteria": {
+      "min_examples": 2,
+      "min_confidence": 0.8,
+      "requires_shadow_pass": true,
+      "requires_no_rejections": true,
+      "requires_human_approval": true,
+      "approval_reason": "workflow candidates start in shadow mode and require explicit human approval before promotion",
+      "status": "needs_approval",
+      "reasons": [
+        "human approval has not been recorded"
+      ]
+    },
+    "estimated_time_token_savings": {
+      "model_calls_avoided": 0,
+      "input_tokens_avoided": 0,
+      "output_tokens_avoided": 0,
+      "estimated_cost_usd_avoided": 0.0,
+      "wall_ms_avoided": 4,
+      "cpu_runtime_cost_usd": 0.0,
+      "remaining_model_calls": 0
+    }
+  },
+  "redaction": {
+    "applied": true,
+    "rules": [
+      "sensitive_keys",
+      "secret_value_heuristic"
+    ],
+    "summary": "fixture payloads scrubbed of secret-like values and sensitive keys before write",
+    "fixture_count": 2
+  },
+  "confidence": 0.99,
+  "rejection_reasons": [],
+  "warnings": []
+}

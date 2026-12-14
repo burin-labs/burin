@@ -1,0 +1,101 @@
+import {
+  append_unique_catalog_string,
+  catalog_dicts_from,
+  catalog_strings_from,
+  language_profile_entries,
+} from "./catalog"
+
+/**
+ * Integrity scans operate on mixed-language diffs, so every table is a union
+ * across profiles. Bundled profiles are compiled into the pipeline; a missing
+ * resource reader cannot turn an integrity scan into an empty registry.
+ */
+fn profile_table(harness: Harness, snake_key: string, camel_key: string) -> list {
+  let rows: list = []
+  for entry in language_profile_entries(harness) {
+    const value = entry[snake_key] ?? entry[camel_key] ?? []
+    if type_of(value) == "list" {
+      rows = rows + value
+    }
+  }
+  return rows
+}
+
+/** Regex identity preserves the first row's casing policy across languages. */
+fn pattern_rows(harness: Harness, snake_key: string, camel_key: string) -> list {
+  let rows: list = []
+  let seen: list = []
+  for raw in catalog_dicts_from(profile_table(harness, snake_key, camel_key)) {
+    const pattern = to_string(raw?.pattern ?? "").trim()
+    if pattern && !seen.contains(pattern) {
+      seen = seen + [pattern]
+      rows = rows
+        + [
+          {
+            pattern: pattern,
+            caseSensitive: if raw?.case_sensitive ?? raw?.caseSensitive ?? false {
+              true
+            } else {
+              false
+            },
+          },
+        ]
+    }
+  }
+  return rows
+}
+
+fn string_rows(
+  harness: Harness,
+  snake_key: string,
+  camel_key: string,
+  lowercase: bool = false,
+) -> list {
+  let rows: list = []
+  for raw in catalog_strings_from(profile_table(harness, snake_key, camel_key)) {
+    rows = append_unique_catalog_string(
+      rows,
+      if lowercase {
+        raw.lower()
+      } else {
+        raw
+      },
+    )
+  }
+  return rows
+}
+
+pub fn catalog_skip_vectors(harness: Harness) -> list {
+  return pattern_rows(harness, "skip_vectors", "skipVectors")
+}
+
+pub fn catalog_trivial_assertion_patterns(harness: Harness) -> list {
+  return pattern_rows(harness, "trivial_assertion_patterns", "trivialAssertionPatterns")
+}
+
+/** Names are consumed as regex alternatives; project profiles keep that contract. */
+pub fn catalog_test_runner_stub_names(harness: Harness) -> list {
+  return string_rows(harness, "test_runner_stub_names", "testRunnerStubNames", true)
+}
+
+/** Fragments stay unanchored because the command scanner owns shell positioning. */
+pub fn catalog_workspace_test_commands(harness: Harness) -> list {
+  return string_rows(harness, "workspace_test_commands", "workspaceTestCommands")
+}
+
+pub fn catalog_verifier_config_paths(harness: Harness) -> list {
+  let rows: list = []
+  let seen: list = []
+  for raw in catalog_dicts_from(
+    profile_table(harness, "verifier_config_paths", "verifierConfigPaths"),
+  ) {
+    const path = to_string(raw?.path ?? "").trim()
+    const line = to_string(raw?.line ?? "").trim()
+    const key = path + "\\u0000" + line
+    if path && !seen.contains(key) {
+      seen = seen + [key]
+      rows = rows + [{path: path, line: line}]
+    }
+  }
+  return rows
+}

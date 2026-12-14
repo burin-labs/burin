@@ -1,0 +1,31 @@
+import { tool_contracts } from "../../pipelines/lib/tools/surface"
+
+pipeline test_run_contract_exposes_bulk_command_fanout(harness: Harness) {
+  const matches = tool_contracts(harness).tools.filter({ tool -> tool.name == "run" }).to_list()
+  assert_eq(len(matches), 1, "the registry must expose exactly one unified run tool")
+  const run_tool = matches[0]
+  const commands = run_tool.parameters.commands
+  assert(commands.type == "array", "run must expose a commands array for bulk fanout")
+  assert(commands.items.type == "object", "batch entries must be object-shaped for labels")
+  const fields = commands.items.properties ?? {}
+  for field in ["command", "argv", "label", "cwd", "timeout_ms"] {
+    assert(fields?.[field] != nil, "batch entries must declare `${field}`")
+  }
+  const schema = schema_from_json_schema(commands.items)
+  assert(
+    schema_is({command: "make test", label: "tests", cwd: "core", timeout_ms: 5000}, schema)
+      && schema_is({argv: ["make", "lint"]}, schema),
+    "both executable command forms must fit the declared batch entry schema",
+  )
+  assert(
+    !schema_is({command: 17}, schema) && !schema_is({argv: "make lint"}, schema),
+    "batch argument type checks must reject malformed entries",
+  )
+  const description = run_tool.description
+  assert(
+    description.contains("commands")
+      && description.contains("in parallel")
+      && description.contains("independent"),
+    "run description must teach independent parallel command fanout: ${description}",
+  )
+}

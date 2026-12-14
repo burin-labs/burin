@@ -1,0 +1,66 @@
+import { CustodyContext, bound_native_custody, native_custody } from "../lib/process-custody"
+
+pipeline test_native_custody_requires_positive_kernel_control() {
+  const complete = {
+    guardian_custody_complete: true,
+    root_pid: 123,
+    survivor_count: 0,
+    omitted_child_count: 0,
+    surviving_children: [],
+  }
+  const result = native_custody(complete)
+  assert_eq(result.status, "complete")
+  assert_eq(result.pending, 0)
+  assert_eq(len(result.reasons), 0)
+  for incomplete in [
+    nil,
+    {},
+    complete + {guardian_custody_complete: false},
+    complete + {root_pid: 0},
+    complete + {survivor_count: nil},
+    complete + {survivor_count: 1},
+    complete + {omitted_child_count: 1},
+    complete + {surviving_children: [{pid: 7}]},
+  ] {
+    const refused = native_custody(incomplete)
+    assert_eq(refused.status, "unknown")
+    assert_eq(refused.pending, nil)
+    assert_eq(len(refused.reasons) > 0, true)
+  }
+}
+
+pipeline test_registered_payload_root_is_joined_to_native_cleanup() {
+  const context: CustodyContext = {
+    directory: "/fixture",
+    request_sha256: sha256("request"),
+    source_sha256: sha256("source"),
+    runtime_sha256: sha256("runtime"),
+    owner_identity: {},
+    transport: "finite",
+    controller_path: "/controller.ts",
+    controller_sha256: sha256("controller"),
+    node_path: "/node",
+    guard_report_path: nil,
+    admission_path: nil,
+  }
+  const cleanup = {
+    guardian_custody_complete: true,
+    root_pid: 22,
+    survivor_count: 0,
+    omitted_child_count: 0,
+    surviving_children: [],
+  }
+  const registration = {context: context, root_identity: {pid: 22}, process_group_id: 7}
+  assert_eq(bound_native_custody(cleanup, registration, context, 7).status, "complete")
+  for wrong in [
+    nil,
+    registration + {root_identity: {pid: 7}},
+    registration + {context: context + {request_sha256: sha256("foreign")}},
+    registration + {process_group_id: 8},
+  ] {
+    const result = bound_native_custody(cleanup, wrong, context, 7)
+    assert_eq(result.status, "unknown")
+    assert_eq(result.pending, nil)
+    assert(len(result.reasons) > 0)
+  }
+}

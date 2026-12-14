@@ -1,0 +1,126 @@
+// A worker the coordinator gave no check gets the project's stated one, filled
+// in by the tool-call normalizer before the host starts it. A project that
+// states none gives the worker none, so it hands back `unverified`.
+import { with_temp_dir } from "std/testing"
+import { canonical_burin_tool_call } from "../../pipelines/lib/tools/middleware"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { fixture_repo, with_repository } from "./repository_commit_checks_test_helpers"
+
+fn start_args(harness: Harness, makefile: string, args: dict, input: dict = {}) -> dict {
+  return with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = fixture_repo(harness, root, "")
+      if makefile {
+        harness.fs.write_text(path_join(repo, "Makefile"), makefile)
+      }
+      return with_repository(
+        harness.testing,
+        repo,
+        input,
+        { ->
+          const call = canonical_burin_tool_call(
+            harness,
+            {tool_name: "start_worker", arguments: args},
+          )
+          call?.arguments ?? args
+        },
+      )
+    },
+  )
+}
+
+pipeline test_a_worker_without_a_check_gets_the_projects_declared_check(harness: Harness) {
+  const args = start_args(
+    harness,
+    "test:\n\tpython3 -m unittest discover -s tests\n",
+    {task: "Fix the parser.", goal: "fix-parser"},
+  )
+  assert_eq(args.verify_command, "make test", json_stringify(args))
+  assert_eq(args.task, "Fix the parser.")
+}
+
+pipeline test_a_named_check_is_kept_and_no_declared_check_means_none(harness: Harness) {
+  const named = start_args(
+    harness,
+    "test:\n\tpython3 -m unittest\n",
+    {task: "t", goal: "g", verify_command: "pytest tests/test_parser.py"},
+  )
+  assert_eq(named.verify_command, "pytest tests/test_parser.py")
+  const none = start_args(harness, "", {task: "t", goal: "g"})
+  assert(none?.verify_command == nil, json_stringify(none))
+}
+
+/**
+ * The run's declared verifier is a possibly secret oracle. A worker's check is
+ * run and its output shown to the worker's model, so an oracle never reaches
+ * one, whether the model named it or the project declares the same command.
+ */
+pipeline test_a_check_matching_the_declared_verifier_never_reaches_a_worker(harness: Harness) {
+  const oracle = {verify_command: "python3 -m pytest -q tests/hidden_test.py"}
+  const named = start_args(
+    harness,
+    "test:\n\tpython3 -m unittest\n",
+    {task: "t", goal: "g", verify_command: "python3 -m pytest -q tests/hidden_test.py"},
+    oracle,
+  )
+  assert_eq(named.verify_command, "make test", json_stringify(named))
+  const declared = start_args(
+    harness,
+    "test:\n\tpython3 -m unittest\n",
+    {task: "t", goal: "g", verify_command: "make test"},
+    {verify: "make test"},
+  )
+  assert(declared?.verify_command == nil, json_stringify(declared))
+  const defaulted = start_args(
+    harness,
+    "test:\n\tpython3 -m unittest\n",
+    {task: "t", goal: "g"},
+    {verify: "make test"},
+  )
+  assert(defaulted?.verify_command == nil, json_stringify(defaulted))
+  assert_eq(defaulted.task, "t")
+}
+
+/**
+ * Only a hidden oracle is withheld. A coordinator whose own task named
+ * `make test` hands the same command to its worker, named or defaulted.
+ */
+pipeline test_a_check_matching_the_task_verifier_reaches_the_worker(harness: Harness) {
+  const sid = "coordinator-task-verifier"
+  seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix the parser",
+    {verify_command: "make test", verify_command_source: "task"},
+  )
+  const input = {session_id: sid}
+  const named = start_args(
+    harness,
+    "test:\n\tpython3 -m unittest\n",
+    {task: "t", goal: "g", verify_command: "make test"},
+    input,
+  )
+  assert_eq(named.verify_command, "make test", json_stringify(named))
+  const defaulted = start_args(
+    harness,
+    "test:\n\tpython3 -m unittest\n",
+    {task: "t", goal: "g"},
+    input,
+  )
+  assert_eq(defaulted.verify_command, "make test", json_stringify(defaulted))
+  seed_session_goal(
+    harness.agent,
+    sid,
+    "Fix the parser",
+    {verify_command: "make test", verify_command_source: "pipeline_input"},
+  )
+  const hidden = start_args(
+    harness,
+    "test:\n\tpython3 -m unittest\n",
+    {task: "t", goal: "g"},
+    input,
+  )
+  assert(hidden?.verify_command == nil, json_stringify(hidden))
+  reset_session_goal(harness.agent, sid)
+}

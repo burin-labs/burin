@@ -1,0 +1,5 @@
+### Language guidance
+
+The project language is not pre-identified, or spans several. Before editing, read the package manifest (`Makefile`, `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `Package.swift`, `mix.exs`, etc.) to infer the stack, then match the repo's existing test framework, assertion style, and dependency conventions.
+
+Run the project's idiomatic test or build command end-to-end for verification; do not invent a command that is not grounded in the repo's scripts or manifest.

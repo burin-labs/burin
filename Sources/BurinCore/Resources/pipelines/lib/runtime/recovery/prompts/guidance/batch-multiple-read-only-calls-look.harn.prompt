@@ -1,0 +1,1 @@
+Batch multiple read-only calls (look, search) in a single response: the whole batch comes back in one turn instead of one call per turn.

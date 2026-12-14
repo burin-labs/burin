@@ -1,0 +1,68 @@
+import { with_capability_fixtures } from "std/testing"
+import { ask_text_turn_feedback } from "../../pipelines/lib/runtime/planner-feedback"
+
+pipeline test_ask_text_turn_feedback_stops_on_text_answer(harness: Harness, task: any) {
+  const result = ask_text_turn_feedback(
+    harness,
+    {iteration: 0, tool_count: 0, visible_text: "A concise answer."},
+  )
+  assert(result?.stop, "ask callback should accept a text-only completion")
+}
+
+pipeline test_ask_text_turn_feedback_forces_answer_after_read_budget(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {
+          selected_provider: "anthropic",
+          selected_model: "claude-sonnet-4-20250514",
+          selected_tool_format: "text",
+        },
+      },
+    ],
+    { _ ->
+      const result = ask_text_turn_feedback(
+        harness,
+        {iteration: 1, tool_count: 1, tool_names: ["look"]},
+      )
+      assert(
+        to_string(result?.message ?? "").contains("Do not call more tools"),
+        "ask callback should tell the model to stop reading",
+      )
+      assert(
+        result?.prefill == "<user_response>",
+        "ask callback should prefill the final answer tag without trailing whitespace",
+      )
+    },
+  )
+}
+
+pipeline test_ask_text_turn_feedback_drops_prefill_for_unsupported_model(
+  harness: Harness,
+  task: any,
+) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {selected_provider: "openai", selected_model: "gpt-5"},
+      },
+    ],
+    { _ ->
+      const result = ask_text_turn_feedback(
+        harness,
+        {iteration: 1, tool_count: 1, tool_names: ["look"]},
+      )
+      assert(
+        to_string(result?.message ?? "").contains("Do not call more tools"),
+        "ask callback must preserve the stop-reading instruction",
+      )
+      assert(result?.prefill == nil, "ask callback must not bypass the model capability gate")
+    },
+  )
+}

@@ -1,0 +1,121 @@
+pub type SourceFunction = {
+  name: string,
+  kind: string,
+  start_row: int,
+  start_col: int,
+  end_row: int,
+  end_col: int,
+}
+
+pub type SourceSyntax = {language: string, functions: list<SourceFunction>, code: string?}
+
+type SourceNode = {text: string, range: {start_byte: int, end_byte: int}}
+
+type Comments = {
+  result: string,
+  had_errors: bool,
+  truncated: bool,
+  matches: list<{captures: dict<string, SourceNode>}>,
+}
+
+type Symbols = {language: string, symbols: list<SourceFunction>}
+
+fn comments(ast: HarnessAst, source: string, language: string) -> Comments {
+  const query = if language == "rust" {
+    "[(line_comment) (block_comment)] @comment"
+  } else if language == "swift" {
+    "[(comment) (multiline_comment)] @comment"
+  } else {
+    "(comment) @comment"
+  }
+  const result = schema_expect(
+    ast.search({source: source, language: language, query: query}),
+    schema_of(Comments),
+  )
+  require result.result == "ok" && !result.truncated,
+    "cannot inspect ${language} comments: ${result.result}"
+  return result
+}
+
+fn masked_source(source: string, parsed: Comments) -> string {
+  require !parsed.had_errors, "cannot remove comments from incomplete syntax"
+  const bytes = bytes_from_string(source)
+  let pieces: list<string> = []
+  let previous = 0
+  for found in parsed.matches {
+    const comment = found.captures["comment"]
+    require comment != nil, "native comment query returned no capture"
+    const start = comment.range.start_byte
+    const end = comment.range.end_byte
+    require start >= 0 && end >= start && end <= bytes_len(bytes),
+      "native comment span is outside its source"
+    if start < previous {
+      require end <= previous, "native comment spans overlap without nesting"
+      continue
+    }
+    pieces.push(bytes_to_string(bytes_slice(bytes, previous, start)))
+    // Keep byte positions and lines stable, including Unicode in comments.
+    pieces.push(
+      comment.text.split("\n").map({ line -> repeat(" ", bytes_len(bytes_from_string(line))) })
+        .to_list()
+        .join("\n"),
+    )
+    previous = end
+  }
+  pieces.push(bytes_to_string(bytes_slice(bytes, previous, bytes_len(bytes))))
+  return pieces.join("")
+}
+
+/** Return comment-free code only when its complete syntax was observed. */
+pub fn mask_source_comments(ast: HarnessAst, source: string, language: string) -> string {
+  return masked_source(source, comments(ast, source, language))
+}
+
+/** Native symbols own named function boundaries across the supported languages. */
+pub fn source_syntax(ast: HarnessAst, path: string, source: string) -> SourceSyntax {
+  const symbols = schema_expect(ast.symbols({path: path}), schema_of(Symbols))
+  require symbols.language != "", "source language was not observed: ${path}"
+  const parsed = comments(ast, source, symbols.language)
+  return {
+    language: symbols.language,
+    functions: symbols.symbols.filter({ symbol -> ["function", "method"].contains(symbol.kind) })
+      .to_list(),
+    code: if parsed.had_errors {
+      nil
+    } else {
+      masked_source(source, parsed)
+    },
+  }
+}
+
+pub fn source_function_at(functions: list<SourceFunction>, line: int) -> SourceFunction? {
+  return functions.filter({ function -> function.start_row <= line && function.end_row >= line })
+    .sorted_by({ function -> function.end_row - function.start_row })
+    .first()
+}
+
+/** Apply native byte columns to UTF-8 bytes, never to character offsets. */
+pub fn source_function_text(source: string, function: SourceFunction) -> string {
+  const lines = source.split("\n")
+  require function.start_row >= 0 && function.end_row >= function.start_row
+    && function.end_row < len(lines),
+    "native function rows are outside their source"
+  const start = bytes_len(bytes_from_string(lines[0:function.start_row].join("\n")))
+    + function.start_col
+    + if function.start_row == 0 {
+      0
+    } else {
+      1
+    }
+  const end = bytes_len(bytes_from_string(lines[0:function.end_row].join("\n")))
+    + function.end_col
+    + if function.end_row == 0 {
+      0
+    } else {
+      1
+    }
+  const bytes = bytes_from_string(source)
+  require start >= 0 && end > start && end <= bytes_len(bytes),
+    "native function bytes are outside their source"
+  return bytes_to_string(bytes_slice(bytes, start, end))
+}

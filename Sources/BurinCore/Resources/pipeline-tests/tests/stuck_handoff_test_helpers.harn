@@ -1,0 +1,53 @@
+pub fn loop_stuck_event_payloads(events: list) -> list {
+  let out = []
+  for event in events {
+    const kind = to_string(event?.type ?? event?.kind ?? "")
+    if kind == "loop_stuck" {
+      out = out + [event?.payload ?? event]
+    } else if kind == "loop_stuck_signal" {
+      out = out + [event?.payload ?? {}]
+    }
+  }
+  return out
+}
+
+fn typed_checkpoint_candidates(event: any) -> list {
+  return [
+    event,
+    event?.payload,
+    event?.checkpoint,
+    event?.typedCheckpoint,
+    event?.typed_checkpoint,
+    event?.event?.payload,
+    event?.event?.checkpoint,
+    event?.event?.typedCheckpoint,
+    event?.event?.typed_checkpoint,
+    event?.event?.payload?.checkpoint,
+    event?.event?.payload?.typedCheckpoint,
+    event?.event?.payload?.typed_checkpoint,
+    event?.event?.payload?.event,
+    event?.event?.payload?.event?.checkpoint,
+    event?.event?.payload?.event?.typedCheckpoint,
+    event?.event?.payload?.event?.typed_checkpoint,
+  ]
+}
+
+/** Capture typed loop-recovery receipts independent of event envelope shape. */
+pub fn loop_recovery_receipts(events: list, receipt_kinds: list = []) -> list {
+  let receipts = []
+  for event in events {
+    for candidate in typed_checkpoint_candidates(event) {
+      if type_of(candidate) != "dict"
+        || to_string(candidate?.schema ?? "")
+          != "harn.agent_loop_recovery_receipt.v1" {
+        continue
+      }
+      const kind = to_string(candidate?.receipt_kind ?? candidate?.kind ?? "")
+      if len(receipt_kinds) == 0 || receipt_kinds.contains(kind) {
+        receipts = receipts + [candidate]
+      }
+      break
+    }
+  }
+  return receipts
+}

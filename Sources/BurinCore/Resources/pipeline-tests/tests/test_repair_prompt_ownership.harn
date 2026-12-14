@@ -1,0 +1,19 @@
+import { prompt_floor_grounding_contract } from "../../pipelines/lib/agent/prompt-floor"
+
+pipeline test_general_edit_floor_uses_canonical_test_integrity_policy(harness: Harness) {
+  const prompt = prompt_floor_grounding_contract(
+    harness,
+    {gated: true, has_edit: true, has_run: true},
+  )
+  const integrity = harness.fs.render_prompt("@partials/test-integrity-policy.harn.prompt", {})
+    .trim()
+  assert(len(integrity) > 0, "the canonical test-integrity policy must render")
+  assert(
+    len(prompt.split(integrity)) - 1 == 1,
+    "general edit floor should project exactly one canonical test-integrity policy",
+  )
+  assert(
+    !prompt.contains("set it to the observed value"),
+    "general floor must not blindly rewrite expectations to current output",
+  )
+}

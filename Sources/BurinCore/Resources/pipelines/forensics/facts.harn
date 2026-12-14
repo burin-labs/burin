@@ -1,0 +1,840 @@
+// forensics/facts.harn
+//
+// Every fact the four-lens forensics report stands on, computed from the
+// session store alone. No model call happens in this module.
+//
+// The split is deliberate. A transcript forensics report is only worth reading
+// if its load-bearing claims are countable rather than narrated: which calls
+// the model made and how they were scoped, whether context was ever dropped,
+// which directive came from a person and which from the harness, what the
+// verify loop actually ran. A model asked to "analyse the transcript" will
+// produce all of those as plausible prose. Computing them here means the model
+// is only ever asked to explain facts it cannot invent.
+//
+// Absence rule (`[arm0]`): every count in this module is paired with whether
+// the thing that produces it was instrumented at all. Zero compactions when 32
+// compaction checkpoints were recorded is a finding. Zero compactions when no
+// checkpoint was ever recorded is a blind spot, and the two must never render
+// the same way.
+import { ForensicsEvent, ForensicsRead } from "./session-read"
+
+/** The prose envelope a composed directive is wrapped in. Fallback only. */
+const DIRECTIVE_ENVELOPE = "<context-directives>"
+
+/** The raw-message field that names the directives a message carries. */
+const DIRECTIVE_IDS_FIELD = "_harn_directive_ids"
+
+/** The `message_id` prefix the store gives a message a person injected. */
+const INJECTED_MESSAGE_PREFIX = "msg_inj_"
+
+const COMPLETION_JUDGE = "agent.completion_judge"
+
+const EVIDENCE_SCHEMA = "harn.completion_judge_evidence_projection.v1"
+
+/**
+ * Phrases that make a user message a control event rather than a request.
+ *
+ * This is a heuristic and the report says so. A steer arrives in this store as
+ * an ordinary `role: "user"` message with no typed control record beside it,
+ * so phrase matching is the only signal available. The phrases are deliberately
+ * whole instructions rather than fragments: a bare "and stop" matched the task
+ * prompt's own wording ("...show your work as you go... stop and report"), and
+ * a control-event detector that fires on the task itself is worse than none.
+ */
+const STOP_PHRASES = [
+  "say so and stop",
+  "do not implement",
+  "don't implement",
+  "do not reimplement",
+  "don't reimplement",
+  "do not continue",
+  "don't continue",
+  "stop now",
+  "stop what you",
+  "stand down",
+]
+
+/** How a stop was recognized. Only phrase matching exists in the store today. */
+const STOP_DETECTED_BY = "phrase_match"
+
+fn __as_dict(value: any) -> dict {
+  if type_of(value) == "dict" {
+    return value
+  }
+  return {}
+}
+
+fn __as_list(value: any) -> list {
+  if type_of(value) == "list" {
+    return value
+  }
+  return []
+}
+
+// -------------------------------------------------------------------------------------------------
+// lens 1
+// -------------------------------------------------------------------------------------------------
+
+/** One grounding or mutation operation the model issued. */
+pub type ForensicsCall = {
+  event_id: int,
+  tool_name: string,
+  op_name: string,
+  op_index: int,
+  target: string,
+  query: string,
+  /** The `file_glob`/`path` the search was restricted to; "" means repo-wide. */
+  scope: string,
+  scoped: bool,
+  reason: string,
+  read_only: bool,
+}
+
+/** Per-model-call token shape, in call order. */
+pub type ForensicsTurn = {
+  event_id: int,
+  model: string,
+  input_tokens: int,
+  output_tokens: int,
+  cache_read_tokens: int,
+  cost_usd: float,
+  /**
+   * This call resumed the previous call's context instead of a rewritten one.
+   *
+   * The test is that the input never shrank and the cached prefix still covers
+   * nearly all of the previous call's input. Exact identity is the wrong test:
+   * providers round the cached prefix down to a cache block, so a healthy chain
+   * reads a few tokens short of the previous input on every call. A compaction,
+   * summarization, or context reset collapses the cached prefix and usually
+   * shrinks the input, and this catches both.
+   */
+  continues_previous: bool,
+  /**
+   * Previous input minus this call's cached prefix.
+   *
+   * Small and roughly constant is the provider's cache block. Large is a
+   * rewritten context. Reported so a reader sees the shape, not just a bool.
+   */
+  cache_prefix_delta: int,
+}
+
+/**
+ * How much of the previous input the cached prefix must still cover.
+ *
+ * 95% leaves room for a provider's cache block without leaving room for a
+ * compaction: a compaction that dropped only 5% of the context would not be
+ * worth performing.
+ */
+const CACHE_PREFIX_COVERAGE_PERCENT = 95
+
+const READ_ONLY_TOOLS = ["look", "search", "glob", "scan_workspace", "bundle", "wait_command"]
+
+fn __op_target(args: dict) -> string {
+  return to_string(args?.file ?? args?.path ?? args?.folder ?? args?.pattern ?? args?.command ?? "")
+}
+
+fn __op_scope(args: dict) -> string {
+  return to_string(args?.file_glob ?? args?.path ?? args?.folder ?? "")
+}
+
+fn __calls_from_event(event: ForensicsEvent) -> list<ForensicsCall> {
+  const raw_input = __as_dict(event.metadata?.raw_input)
+  const caller = to_string(event.metadata?.tool_name ?? "")
+  if caller == "" {
+    return []
+  }
+  const ops = __as_list(raw_input?.ops)
+  if len(ops) == 0 {
+    // A single-op tool records its arguments directly on `raw_input`.
+    const args = raw_input
+    return [
+      {
+        event_id: event.event_id,
+        tool_name: caller,
+        op_name: caller,
+        op_index: 0,
+        target: __op_target(args),
+        query: to_string(args?.query ?? ""),
+        scope: __op_scope(args),
+        scoped: __op_scope(args) != "",
+        reason: to_string(args?.reason ?? ""),
+        read_only: READ_ONLY_TOOLS.contains(caller),
+      },
+    ]
+  }
+  let calls: list<ForensicsCall> = []
+  let index = 0
+  for raw_op in ops {
+    const op = __as_dict(raw_op)
+    // A bundle wraps `{tool, args}`; an edit bundle carries its op fields flat.
+    const args = if type_of(op?.args) == "dict" {
+      op.args
+    } else {
+      op
+    }
+    const op_name = to_string(op?.tool ?? op?.op ?? caller)
+    calls = calls
+      + [
+        {
+          event_id: event.event_id,
+          tool_name: caller,
+          op_name: op_name,
+          op_index: index,
+          target: __op_target(args),
+          query: to_string(args?.query ?? ""),
+          scope: __op_scope(args),
+          scoped: __op_scope(args) != "",
+          reason: to_string(args?.reason ?? ""),
+          read_only: READ_ONLY_TOOLS.contains(caller) && READ_ONLY_TOOLS.contains(op_name),
+        },
+      ]
+    index = index + 1
+  }
+  return calls
+}
+
+/** Every operation the model issued, in order. */
+pub fn call_census(read: ForensicsRead) -> list<ForensicsCall> {
+  let calls: list<ForensicsCall> = []
+  for event in read.events {
+    if event.kind == "tool_call" {
+      calls = calls + __calls_from_event(event)
+    }
+  }
+  return calls
+}
+
+/**
+ * Per-call token shape.
+ *
+ * `continues_previous` is the proof that nothing the model read was dropped:
+ * a compaction, summarization, or context reset breaks the identity between
+ * one call's `cache_read_tokens` and the previous call's `input_tokens`.
+ */
+pub fn turn_shape(read: ForensicsRead) -> list<ForensicsTurn> {
+  let turns: list<ForensicsTurn> = []
+  let previous_input = -1
+  for event in read.events {
+    if event.custom_kind == "llm_call" {
+      const meta = event.metadata
+      const input = to_int(meta?.input_tokens ?? 0)
+      const cache_read = to_int(meta?.cache_read_tokens ?? 0)
+      turns = turns
+        + [
+          {
+            event_id: event.event_id,
+            model: to_string(meta?.model ?? ""),
+            input_tokens: input,
+            output_tokens: to_int(meta?.output_tokens ?? 0),
+            cache_read_tokens: cache_read,
+            cost_usd: to_float(meta?.cost_usd ?? 0.0),
+            continues_previous: previous_input < 0
+              || (input >= previous_input
+                && cache_read * 100 >= previous_input * CACHE_PREFIX_COVERAGE_PERCENT),
+            cache_prefix_delta: if previous_input < 0 {
+              0
+            } else {
+              previous_input - cache_read
+            },
+          },
+        ]
+      previous_input = input
+    }
+  }
+  return turns
+}
+
+// -------------------------------------------------------------------------------------------------
+// lens 2
+// -------------------------------------------------------------------------------------------------
+
+/** A message addressed to the model, and who authored it. */
+pub type ForensicsDirective = {
+  event_id: int,
+  ts: string,
+  /** "human" for a person's message, "harness" for a composed directive. */
+  source: string,
+  /** `contract`, `corrective`, or `advisory` for a harness directive. */
+  authority: string,
+  text: string,
+  /** The message asks the agent to stop or not to implement. */
+  is_stop: bool,
+  /**
+   * How `source` was decided.
+   *
+   * `directive_ids` means the store said so: the harness stamps every
+   * directive it composes with `_harn_directive_ids`. `injected_message_id`
+   * means the store marked the message as one a person injected mid-turn.
+   * `prose_envelope` is the fallback for a store that carries neither, and it
+   * is a heuristic. Recording which one decided keeps a sniffed answer from
+   * being read as a recorded one.
+   */
+  classified_by: string,
+  /** The person injected this into a running turn rather than opening with it. */
+  injected: bool,
+}
+
+/** One compaction checkpoint, and whether it moved anything. */
+pub type ForensicsCompaction = {
+  event_id: int,
+  iteration: int,
+  kind: string,
+  delivered: int,
+  typed_delivered: int,
+  fired: bool,
+}
+
+/** One completion-judge verdict and the evidence it was shown. */
+pub type ForensicsJudgeVerdict = {
+  event_id: int,
+  ts: string,
+  verdict: string,
+  gap_class: string,
+  detail: string,
+  model: string,
+  cost_usd: float,
+  /** Actions the judge's evidence projection included. */
+  included_action_count: int,
+  omitted_older_action_count: int,
+  /** Read-only calls dropped from the judge's evidence. */
+  omitted_read_only_call_count: int,
+  /** An evidence projection was recorded at all. */
+  evidence_recorded: bool,
+  /** The event id of the user-visible message that carried this verdict. */
+  delivered_as_event_id: int,
+}
+
+/** A judge verdict that reversed a person's most recent instruction. */
+pub type ForensicsStopOverride = {
+  stop_event_id: int,
+  stop_text: string,
+  compliance_event_id: int,
+  verdict_event_id: int,
+  directive_event_id: int,
+  detail: string,
+  /** No human message stands between the compliance and the directive. */
+  no_intervening_human_message: bool,
+  /** How the stop was recognized; `phrase_match` is a heuristic, not a record. */
+  detected_by: string,
+}
+
+fn __directive_authority(text: string) -> string {
+  const found = regex_match("authority=\"([a-z]+)\"", text) ?? []
+  if len(found) == 0 {
+    return ""
+  }
+  const inner = regex_captures("authority=\"([a-z]+)\"", text) ?? []
+  if len(inner) == 0 {
+    return ""
+  }
+  return to_string(__as_list(__as_dict(inner[0])?.groups)[0] ?? "")
+}
+
+fn __is_stop_text(text: string) -> bool {
+  const lowered = text.lower()
+  for phrase in STOP_PHRASES {
+    if lowered.contains(phrase) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Every message the model received, separated by author.
+ *
+ * A harness directive and a person's steer arrive on the same channel as
+ * `role: "user"`. Telling them apart is the whole point of lens 2: the golden
+ * case is a harness directive that reads, to the model, exactly like the
+ * founder speaking.
+ */
+pub fn directive_timeline(read: ForensicsRead) -> list<ForensicsDirective> {
+  let items: list<ForensicsDirective> = []
+  for event in read.events {
+    if event.kind != "message" || event.role != "user" {
+      continue
+    }
+    const text = event.text
+    const directive_ids = __as_list(event.raw_message[DIRECTIVE_IDS_FIELD])
+    const injected = to_string(event.headers?.message_id ?? "").starts_with(INJECTED_MESSAGE_PREFIX)
+    // Prefer what the store recorded over what the text looks like. The prose
+    // envelope is checked only when neither typed marker is present, which is
+    // the shape of a store written before either was stamped.
+    const classified_by = if len(directive_ids) > 0 {
+      "directive_ids"
+    } else if injected {
+      "injected_message_id"
+    } else {
+      "prose_envelope"
+    }
+    const is_harness = if classified_by == "prose_envelope" {
+      text.contains(DIRECTIVE_ENVELOPE)
+    } else {
+      len(directive_ids) > 0
+    }
+    items = items
+      + [
+        {
+          event_id: event.event_id,
+          ts: event.ts,
+          source: if is_harness {
+            "harness"
+          } else {
+            "human"
+          },
+          authority: if is_harness {
+            __directive_authority(text)
+          } else {
+            ""
+          },
+          text: text,
+          is_stop: !is_harness && __is_stop_text(text),
+          classified_by: classified_by,
+          injected: injected,
+        },
+      ]
+  }
+  return items
+}
+
+/**
+ * Every compaction checkpoint the loop recorded.
+ *
+ * An empty list means the loop never checkpointed compaction, which is a blind
+ * spot. A non-empty list with `fired: false` everywhere is the positive claim
+ * that no compaction happened.
+ */
+pub fn compaction_timeline(read: ForensicsRead) -> list<ForensicsCompaction> {
+  let items: list<ForensicsCompaction> = []
+  for event in read.events {
+    if event.custom_kind != "loop_checkpoint" {
+      continue
+    }
+    const kind = to_string(event.metadata?.kind ?? "")
+    if kind != "pre_compact" && kind != "post_compact" {
+      continue
+    }
+    const delivered = to_int(event.metadata?.delivered ?? 0)
+    const typed_delivered = to_int(event.metadata?.typed_delivered ?? 0)
+    items = items
+      + [
+        {
+          event_id: event.event_id,
+          iteration: to_int(event.metadata?.iteration ?? 0),
+          kind: kind,
+          delivered: delivered,
+          typed_delivered: typed_delivered,
+          fired: delivered > 0 || typed_delivered > 0,
+        },
+      ]
+  }
+  return items
+}
+
+fn __evidence_from(meta: dict) -> dict {
+  if to_string(meta?.schema ?? "") == EVIDENCE_SCHEMA {
+    return meta
+  }
+  return {}
+}
+
+/**
+ * Every completion-judge verdict, with the evidence projection recorded
+ * nearest before it.
+ *
+ * The evidence projection is what makes a veto auditable: a judge that saw one
+ * action and had six read-only calls omitted did not see the research that
+ * justified a stop. Recording `evidence_recorded: false` separately keeps
+ * "the judge saw nothing" distinct from "we did not record what it saw".
+ */
+pub fn judge_verdicts(read: ForensicsRead) -> list<ForensicsJudgeVerdict> {
+  let items: list<ForensicsJudgeVerdict> = []
+  let pending_evidence: dict = {}
+  for event in read.events {
+    if event.custom_kind != "typed_checkpoint" {
+      continue
+    }
+    const evidence = __evidence_from(event.metadata)
+    if len(keys(evidence)) > 0 {
+      pending_evidence = evidence
+      continue
+    }
+    // The loop's decision wrapper repeats the checkpoint it acted on; take the
+    // wrapper, which is the record that a verdict was actually applied.
+    const wrapped = __as_dict(event.metadata?.checkpoint)
+    if to_string(wrapped?.name ?? "") != COMPLETION_JUDGE {
+      continue
+    }
+    const data = __as_dict(wrapped?.data)
+    const usage = __as_dict(wrapped?.usage)
+    items = items
+      + [
+        {
+          event_id: event.event_id,
+          ts: event.ts,
+          verdict: to_string(data?.verdict ?? ""),
+          gap_class: to_string(data?.gap_class ?? ""),
+          detail: to_string(data?.detail ?? ""),
+          model: to_string(wrapped?.model ?? ""),
+          cost_usd: to_float(usage?.cost_usd ?? 0.0),
+          included_action_count: to_int(pending_evidence?.included_action_count ?? 0),
+          omitted_older_action_count: to_int(pending_evidence?.omitted_older_action_count ?? 0),
+          omitted_read_only_call_count: to_int(pending_evidence?.omitted_read_only_call_count ?? 0),
+          evidence_recorded: len(keys(pending_evidence)) > 0,
+          delivered_as_event_id: __delivered_directive_id(read, event.event_id, data),
+        },
+      ]
+    pending_evidence = {}
+  }
+  return items
+}
+
+/**
+ * The user-visible message that carried a verdict's text to the model.
+ *
+ * Returns 0 when no message carried it, which is the difference between a
+ * judge that merely voted and a judge that spoke to the model.
+ */
+fn __delivered_directive_id(read: ForensicsRead, after_event_id: int, data: dict) -> int {
+  const detail = to_string(data?.detail ?? "")
+  if detail == "" {
+    return 0
+  }
+  // The composed directive truncates the detail, so match on a prefix that is
+  // short enough to survive truncation and long enough to be unambiguous.
+  const probe = if len(detail) > 60 {
+    detail.slice(0, 60)
+  } else {
+    detail
+  }
+  for event in read.events {
+    if event.event_id > after_event_id
+      && event.kind == "message"
+      && event.role == "user"
+      && event.text.contains(probe) {
+      return event.event_id
+    }
+  }
+  return 0
+}
+
+/**
+ * Judge verdicts that reversed a person's most recent instruction.
+ *
+ * The test is structural, not lexical on the verdict: a `continue` verdict
+ * whose nearest preceding human message asked the agent to stop, delivered to
+ * the model with no human message in between. That is the shape of a control
+ * loop overruling its user, and it is the same shape whatever the task was.
+ */
+pub fn stop_overrides(
+  read: ForensicsRead,
+  timeline: list<ForensicsDirective>,
+  verdicts: list<ForensicsJudgeVerdict>,
+) -> list<ForensicsStopOverride> {
+  let overrides: list<ForensicsStopOverride> = []
+  for verdict in verdicts {
+    if verdict.verdict != "continue" || verdict.delivered_as_event_id == 0 {
+      continue
+    }
+    const stop = __last_human_stop_before(timeline, verdict.event_id)
+    guard stop != nil else {
+      continue
+    }
+    overrides = overrides
+      + [
+        {
+          stop_event_id: stop.event_id,
+          stop_text: stop.text,
+          compliance_event_id: __last_assistant_text_before(read, verdict.event_id),
+          verdict_event_id: verdict.event_id,
+          directive_event_id: verdict.delivered_as_event_id,
+          detail: verdict.detail,
+          no_intervening_human_message: !__human_spoke_between(
+            timeline,
+            stop.event_id,
+            verdict.delivered_as_event_id,
+          ),
+          detected_by: STOP_DETECTED_BY,
+        },
+      ]
+  }
+  return overrides
+}
+
+/** The most recent stop a person gave before an event. */
+fn __last_human_stop_before(
+  timeline: list<ForensicsDirective>,
+  before_event_id: int,
+) -> ForensicsDirective? {
+  let found: ForensicsDirective? = nil
+  for item in timeline {
+    if item.event_id < before_event_id && item.source == "human" && item.is_stop {
+      found = item
+    }
+  }
+  return found
+}
+
+/**
+ * Whether a person said anything between two events.
+ *
+ * This is what separates a judge reversing a user from a user changing their
+ * own mind. Computed as its own pass so it can never be evaluated against a
+ * stop that a later iteration replaced.
+ */
+fn __human_spoke_between(timeline: list<ForensicsDirective>, after: int, before: int) -> bool {
+  for item in timeline {
+    if item.source == "human" && item.event_id > after && item.event_id <= before {
+      return true
+    }
+  }
+  return false
+}
+
+fn __last_assistant_text_before(read: ForensicsRead, before_event_id: int) -> int {
+  let found = 0
+  for event in read.events {
+    if event.event_id < before_event_id
+      && event.kind == "message"
+      && event.role == "assistant"
+      && event.text.trim() != "" {
+      found = event.event_id
+    }
+  }
+  return found
+}
+
+// -------------------------------------------------------------------------------------------------
+// lens 3
+// -------------------------------------------------------------------------------------------------
+
+/** One verification the session ran, and what it returned. */
+pub type ForensicsVerification = {
+  event_id: int,
+  command: string,
+  /** The background handle the command was given, when it took one. */
+  handle: string,
+  /** The event whose result is this command's real outcome. */
+  result_event_id: int,
+  status: string,
+  /** First failing line the result carried, when the result records one. */
+  failure_excerpt: string,
+  /**
+   * A terminal result was recorded.
+   *
+   * A backgrounded command that was never waited on is NOT complete, and its
+   * silence is not a pass. This is the field that keeps an unfinished verify
+   * loop from reading as a clean one.
+   */
+  completed: bool,
+}
+
+const VERIFY_MARKERS = [
+  "test",
+  "cargo",
+  "make ",
+  "pnpm",
+  "npm ",
+  "swift ",
+  "pytest",
+  "lint",
+  "check",
+  "clippy",
+  "harn ",
+]
+
+const BACKGROUND_MARKER = "Command running in background"
+
+fn __looks_like_verification(command: string) -> bool {
+  const lowered = command.lower()
+  for marker in VERIFY_MARKERS {
+    if lowered.contains(marker) {
+      return true
+    }
+  }
+  return false
+}
+
+fn __result_after(read: ForensicsRead, event_id: int) -> ForensicsEvent? {
+  for event in read.events {
+    if event.event_id > event_id && event.kind == "tool_result" {
+      return event
+    }
+  }
+  return nil
+}
+
+fn __handle_in(text: string) -> string {
+  if !text.contains(BACKGROUND_MARKER) {
+    return ""
+  }
+  const found = regex_match("Handle: ([A-Za-z0-9_-]+)", text) ?? []
+  if len(found) == 0 {
+    return ""
+  }
+  return to_string(found[0]).replace("Handle: ", "")
+}
+
+/**
+ * The last result recorded for a backgrounded command's handle.
+ *
+ * A `make test` in this product returns immediately with a handle; the real
+ * outcome arrives on a later `wait_command`. Reading only the launch result
+ * would report every long verification as finished the instant it started.
+ */
+fn __terminal_result_for_handle(
+  read: ForensicsRead,
+  handle: string,
+  after: int,
+) -> ForensicsEvent? {
+  let terminal: ForensicsEvent? = nil
+  for event in read.events {
+    if event.event_id <= after || event.kind != "tool_call" {
+      continue
+    }
+    const caller = to_string(event.metadata?.tool_name ?? "")
+    if caller != "wait_command" && caller != "poll_command" {
+      continue
+    }
+    const waited = to_string(__as_dict(event.metadata?.raw_input)?.handle_id ?? "")
+    if waited != handle {
+      continue
+    }
+    const result = __result_after(read, event.event_id)
+    if result != nil && !to_string(result.text).contains(BACKGROUND_MARKER) {
+      terminal = result
+    }
+  }
+  return terminal
+}
+
+fn __status_line(text: string) -> string {
+  for line in text.split("\n") {
+    const trimmed = line.trim()
+    if trimmed.starts_with("Command ") {
+      return trimmed
+    }
+  }
+  return ""
+}
+
+/**
+ * Every verification the session ran, resolved to its terminal outcome.
+ *
+ * `completed: false` is load-bearing. A verify loop that was backgrounded and
+ * never waited on proves nothing, and reading its absence of failures as a
+ * pass is the exact error this lens exists to prevent.
+ */
+pub fn verify_loop(read: ForensicsRead) -> list<ForensicsVerification> {
+  let runs: list<ForensicsVerification> = []
+  for event in read.events {
+    if event.kind != "tool_call" {
+      continue
+    }
+    const caller = to_string(event.metadata?.tool_name ?? "")
+    if caller != "run" {
+      continue
+    }
+    const command = to_string(__as_dict(event.metadata?.raw_input)?.command ?? "")
+    if !__looks_like_verification(command) {
+      continue
+    }
+    const launch = __result_after(read, event.event_id)
+    const launch_text = to_string(launch?.text ?? "")
+    const handle = __handle_in(launch_text)
+    const terminal = if handle == "" {
+      launch
+    } else {
+      __terminal_result_for_handle(read, handle, event.event_id)
+    }
+    const text = to_string(terminal?.text ?? "")
+    runs = runs
+      + [
+        {
+          event_id: event.event_id,
+          command: command,
+          handle: handle,
+          result_event_id: to_int(terminal?.event_id ?? 0),
+          status: __status_line(text),
+          failure_excerpt: __first_error_line(text),
+          completed: terminal != nil && text != "",
+        },
+      ]
+  }
+  return runs
+}
+
+fn __first_error_line(text: string) -> string {
+  for line in text.split("\n") {
+    const trimmed = line.trim()
+    if trimmed.starts_with("error") || trimmed.starts_with("FAILED") || trimmed.contains("error[") {
+      return trimmed
+    }
+  }
+  return ""
+}
+
+/**
+ * How many introduced literals the census will consider.
+ *
+ * A session that creates a whole file introduces every literal in it, and the
+ * census reads every candidate against every file in every root. The cap keeps
+ * that bounded. Hitting it is reported, because a truncated candidate list
+ * means a value the session introduced may never have been censused at all.
+ */
+pub const MAX_INTRODUCED_VALUES = 60
+
+/** A string literal the session introduced into the workspace. */
+pub type ForensicsIntroducedValue = {value: string, event_id: int, path: string}
+
+/**
+ * Snake-case string literals the session added and did not already have.
+ *
+ * Only literals present in an edit's replacement text and absent from the text
+ * it replaced count, so an untouched neighbour never reads as new. These are
+ * the candidates for the emitter census in `census.harn`.
+ */
+pub fn introduced_values(read: ForensicsRead) -> list<ForensicsIntroducedValue> {
+  let found: list<ForensicsIntroducedValue> = []
+  let seen: list<string> = []
+  for event in read.events {
+    if event.kind != "tool_call" || to_string(event.metadata?.tool_name ?? "") != "edit" {
+      continue
+    }
+    const raw_input = __as_dict(event.metadata?.raw_input)
+    const ops = __as_list(raw_input?.ops)
+    const candidates = if len(ops) == 0 {
+      [raw_input]
+    } else {
+      ops
+    }
+    for raw_op in candidates {
+      const op = __as_dict(raw_op)
+      const added = to_string(op?.new_string ?? op?.content ?? "")
+      const removed = to_string(op?.old_string ?? "")
+      const path = to_string(op?.path ?? raw_input?.path ?? "")
+      for token in __quoted_snake_tokens(added) {
+        if seen.contains(token) || removed.contains(token) {
+          continue
+        }
+        if len(found) >= MAX_INTRODUCED_VALUES {
+          return found
+        }
+        seen = seen + [token]
+        found = found + [{value: token, event_id: event.event_id, path: path}]
+      }
+    }
+  }
+  return found
+}
+
+fn __quoted_snake_tokens(text: string) -> list<string> {
+  let tokens: list<string> = []
+  for raw in regex_match("\"[a-z][a-z0-9]*(?:_[a-z0-9]+)+\"", text) ?? [] {
+    const token = to_string(raw).replace("\"", "")
+    if !tokens.contains(token) {
+      tokens = tokens + [token]
+    }
+  }
+  return tokens
+}

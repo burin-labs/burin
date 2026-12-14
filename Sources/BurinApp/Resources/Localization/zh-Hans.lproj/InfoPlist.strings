@@ -1,0 +1,10 @@
+"NSMicrophoneUsageDescription" = "Burin 仅使用麦克风将你的语音转写到这台 Mac 上的聊天输入框中。";
+"NSSpeechRecognitionUsageDescription" = "Burin 使用设备端语音识别，将你的语音转换为输入框中的文字。";
+"Source Code" = "源代码";
+"Swift Source" = "Swift 源代码";
+"Plain Text" = "纯文本";
+"Markdown" = "Markdown";
+"TypeScript Source" = "TypeScript 源代码";
+"CSS" = "CSS";
+"HTML" = "HTML";
+"Folder" = "文件夹";

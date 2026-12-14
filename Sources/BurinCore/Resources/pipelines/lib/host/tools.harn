@@ -1,0 +1,21 @@
+pub import { search_append_fallback_metadata } from "../types/search"
+// Agent-surface tool handlers composed over raw host capabilities.
+// Keep this module as the stable public surface while command execution and
+// project search live behind focused modules.
+pub import "./agent-run-tools"
+pub import "./agent-search-tools"
+pub import {
+  agent_kill_command,
+  agent_kill_command_result,
+  agent_poll_command_result,
+  agent_read_command_output,
+  agent_read_command_output_result,
+  agent_wait_command,
+  agent_wait_command_result,
+} from "./background-command-tools"
+pub import {
+  agent_glob,
+  agent_glob_result,
+  agent_recursive_listing,
+  recursive_listing_was_truncated,
+} from "./workspace-glob"

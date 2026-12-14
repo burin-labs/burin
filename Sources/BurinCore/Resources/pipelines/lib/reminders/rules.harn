@@ -1,0 +1,356 @@
+import {
+  HostReminderRule,
+  HostReminderRulesSnapshot,
+  host_reminder_rules_snapshot_from_value,
+  host_user_reminder_rules,
+} from "../host/runtime"
+import { path_basename, path_normalize, path_pattern_matches } from "../tools/path-utils"
+
+const BURIN_USER_REMINDER_PROVIDER_ID: string = "burin_user_reminder_rules"
+
+// Process-lifetime once-guard for session-hook registration. Previously this
+// idempotency flag lived in the persistent KV store
+// (burin.user_reminder_rules.session_hooks_installed), but the store survives
+// `reset` (which excludes .harn) and is reloaded by every fresh headless
+// process. In evals each trial is a fresh process with a fresh in-memory hook
+// registry but the SAME persisted store, so from trial 2+ the hooks would
+// never re-register. A module-level var is per-process (correct here) and
+// matches the existing once-guard idiom (e.g. _bundled_skill_registry_loaded).
+let _session_hooks_installed: bool = false
+
+const BURIN_USER_REMINDER_PROVIDER_EVENTS: list = [
+  "PostToolUse",
+  "OnBudgetThreshold",
+  "SessionIdle",
+  "PostCompact",
+]
+
+pub const BURIN_USER_REMINDER_SESSION_EVENTS: list = [
+  "FileEdited",
+  "PreCompact",
+  "PostTurn",
+  "PermissionAsked",
+  "PermissionReplied",
+  "SessionError",
+  "PreFinish",
+  "PostFinish",
+]
+
+fn normalized_event_name(ctx: dict) -> string {
+  return to_string(ctx?.event ?? ctx?.payload?.event ?? "").trim()
+}
+
+fn normalized_payload(ctx: dict) -> dict {
+  if type_of(ctx?.payload) == "dict" {
+    return ctx?.payload ?? {}
+  }
+  return {}
+}
+
+fn tool_name_for_payload(payload: dict) -> string {
+  return to_string(
+    payload?.tool_name
+      ?? payload?.tool?.name
+      ?? payload?.tool?.tool_name
+      ?? payload?.name
+      ?? "",
+  )
+    .trim()
+}
+
+fn path_candidates(payload: dict) -> list {
+  let paths: list = []
+  for key in ["path", "file_path", "source_path", "file", "folder"] {
+    const value = to_string(payload[key] ?? "").trim()
+    if value {
+      paths = paths + [value]
+    }
+  }
+  for value in payload?.paths ?? [] {
+    const path = to_string(value ?? "").trim()
+    if path {
+      paths = paths + [path]
+    }
+  }
+  for nested in [
+    payload?.tool_input,
+    payload?.tool_args,
+    payload?.tool?.arguments,
+    payload?.arguments,
+  ] {
+    if type_of(nested) != "dict" {
+      continue
+    }
+    for key in ["path", "file_path", "source_path", "file", "folder"] {
+      const value = to_string(nested[key] ?? "").trim()
+      if value {
+        paths = paths + [value]
+      }
+    }
+  }
+  let expanded: list = []
+  for path in paths {
+    const normalized = path_normalize(path)
+    const file_name = path_basename(normalized)
+    if normalized && !expanded.contains(normalized) {
+      expanded = expanded + [normalized]
+    }
+    if file_name && !expanded.contains(file_name) {
+      expanded = expanded + [file_name]
+    }
+  }
+  return expanded
+}
+
+fn numeric_value(value: unknown) -> float? {
+  if type_of(value) == "int" || type_of(value) == "float" {
+    return to_float(value)
+  }
+  if type_of(value) == "string" {
+    return to_float(value)
+  }
+  return nil
+}
+
+fn max_numeric_at(payload: dict, keys: list) -> float {
+  let out: float = 0.0
+  for key in keys {
+    const value = numeric_value(payload[key])
+    if value != nil && value > out {
+      out = value
+    }
+  }
+  return out
+}
+
+fn output_size(payload: dict) -> float {
+  const keys = ["output_size", "output_size_bytes", "original_size", "final_size"]
+  let size = max_numeric_at(payload, keys)
+  for nested in [payload?.result, payload?.tool_response] {
+    if type_of(nested) != "dict" {
+      continue
+    }
+    const nested_size = max_numeric_at(nested, keys)
+    if nested_size > size {
+      size = nested_size
+    }
+    const text = to_string(nested?.text ?? "")
+    if text && len(text) > size {
+      size = to_float(len(text))
+    }
+  }
+  return size
+}
+
+fn idle_seconds(payload: dict) -> float {
+  const direct = numeric_value(payload?.after_seconds) ?? numeric_value(payload?.idle_seconds)
+  if direct != nil {
+    return direct ?? 0.0
+  }
+  const wake_ms = numeric_value(payload?.wake_interval_ms)
+  if wake_ms != nil {
+    return (wake_ms ?? 0.0) / 1000.0
+  }
+  return 0.0
+}
+
+fn normalized_threshold(value: float) -> float {
+  if value > 1.0 {
+    return value / 100.0
+  }
+  return value
+}
+
+fn budget_ratio(payload: dict) -> float {
+  const threshold = numeric_value(payload?.threshold_pct)
+  if threshold != nil {
+    return normalized_threshold(threshold ?? 0.0)
+  }
+  const used = numeric_value(payload?.tokens_used)
+  const window = numeric_value(payload?.context_window)
+  const window_value = window ?? 0.0
+  if used != nil && window_value > 0.0 {
+    return (used ?? 0.0) / window_value
+  }
+  return 0.0
+}
+
+fn rule_matches(rule: HostReminderRule, ctx: dict) -> bool {
+  if rule.event.trim() != normalized_event_name(ctx) {
+    return false
+  }
+  const matcher = rule.matcher
+  const payload = normalized_payload(ctx)
+  const tool_glob = to_string(matcher.tool_glob ?? "").trim()
+  if tool_glob && !glob_match(tool_glob, tool_name_for_payload(payload)) {
+    return false
+  }
+  const path_glob = to_string(matcher.path_glob ?? "").trim()
+  if path_glob {
+    let matched_path = false
+    for path in path_candidates(payload) {
+      if path_pattern_matches(path_glob, path) {
+        matched_path = true
+        break
+      }
+    }
+    if !matched_path {
+      return false
+    }
+  }
+  const output_size_min = numeric_value(matcher.output_size_min)
+  if output_size_min != nil && output_size(payload) < (output_size_min ?? 0.0) {
+    return false
+  }
+  const after_seconds = numeric_value(matcher.after_seconds)
+  if after_seconds != nil && idle_seconds(payload) < (after_seconds ?? 0.0) {
+    return false
+  }
+  const threshold_pct = numeric_value(matcher.threshold_pct)
+  if threshold_pct != nil && budget_ratio(payload) < normalized_threshold(threshold_pct ?? 0.0) {
+    return false
+  }
+  return true
+}
+
+fn value_at_path(root: unknown, path: list) -> unknown {
+  let current = root
+  for part in path {
+    if type_of(current) != "dict" {
+      return nil
+    }
+    current = current[part ?? ""]
+  }
+  return current
+}
+
+fn template_value(expression: string, ctx: dict) -> string {
+  const trimmed = to_string(expression ?? "").trim()
+  if trimmed == "event" || trimmed == "event.name" {
+    return normalized_event_name(ctx)
+  }
+  if trimmed == "session_id" {
+    return to_string(ctx?.session_id ?? ctx?.session?.id ?? "")
+  }
+  if trimmed.starts_with("payload.") {
+    return to_string(value_at_path(normalized_payload(ctx), trimmed[8:].split(".")) ?? "")
+  }
+  if trimmed.starts_with("event.") {
+    return to_string(value_at_path(normalized_payload(ctx), trimmed[6:].split(".")) ?? "")
+  }
+  if trimmed.starts_with("session.") {
+    return to_string(value_at_path(ctx?.session ?? {}, trimmed[8:].split(".")) ?? "")
+  }
+  return to_string(value_at_path(normalized_payload(ctx), trimmed.split(".")) ?? "")
+}
+
+fn render_template(template: string, ctx: dict) -> string {
+  let rendered = to_string(template ?? "")
+  for cap in regex_captures(r"\{\{\s*([^}]+?)\s*\}\}", rendered) {
+    const token = cap?.match ?? ""
+    const expression = cap?.groups[0] ?? ""
+    if token {
+      rendered = rendered.replace(token, template_value(expression, ctx))
+    }
+  }
+  return rendered
+}
+
+fn reminder_effect_for_rule(rule: HostReminderRule, ctx: dict) -> dict {
+  const fallback_id = rule.id
+  const tags = if len(rule.tags) > 0 {
+    rule.tags
+  } else {
+    ["reminder_rule", fallback_id]
+  }
+  let reminder = {
+    body: render_template(rule.body, ctx),
+    tags: tags,
+    dedupe_key: rule.dedupe_key ?? "reminder-rule/${fallback_id}",
+    preserve_on_compact: rule.preserve_on_compact,
+    propagate: rule.propagate,
+    role_hint: rule.role_hint,
+  }
+  if rule.ttl_turns != nil {
+    reminder = reminder + {ttl_turns: rule.ttl_turns}
+  }
+  return {reminder: reminder}
+}
+
+/** Evaluate the current project reminder-rule snapshot for one event context. */
+pub fn evaluate_burin_user_reminder_rules(
+  runtime: HarnessRuntime,
+  ctx: dict,
+  snapshot: unknown = nil,
+) -> list {
+  const resolved_snapshot: HostReminderRulesSnapshot = if snapshot == nil {
+    host_user_reminder_rules(runtime)
+  } else {
+    host_reminder_rules_snapshot_from_value(snapshot)
+  }
+  let effects: list = []
+  for rule in resolved_snapshot.rules {
+    if rule_matches(rule, ctx) {
+      effects = effects + [reminder_effect_for_rule(rule, ctx)]
+    }
+  }
+  return effects
+}
+
+fn register_burin_user_reminder_rule_session_hook(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  event: string,
+) -> nil {
+  harness.agent.register_session_hook(
+    event,
+    { payload ->
+      const effects = evaluate_burin_user_reminder_rules(
+        harness.runtime,
+        {
+          event: event,
+          session: payload?.session ?? {},
+          session_id: payload?.session?.id ?? payload?.session_id ?? "",
+          payload: payload ?? {},
+          options: {},
+        },
+      )
+      if len(effects) == 0 {
+        return nil
+      }
+      return {effects: effects}
+    },
+  )
+  return nil
+}
+
+/** Register project TOML reminder rules with the agent reminder surfaces. */
+pub fn register_burin_user_reminder_rule_provider(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+) -> nil {
+  // Skip registration entirely when the project has no reminder rules. With no
+  // rules the provider and session hooks evaluate to zero effects anyway, so
+  // this is behaviour-preserving for real output. It also keeps the
+  // reminder-rule closures from ever being registered (and therefore invoked)
+  // in the common no-rules case, which is where a child-VM mis-dispatch of the
+  // pipeline fn `evaluate_burin_user_reminder_rules` to the host bridge throws
+  // (`Host error -32601`) and kills the turn. The snapshot read is a cheap
+  // `host_call("runtime.reminder_rules")` already used at agent-loop setup.
+  const snapshot = host_user_reminder_rules(harness.runtime)
+  if len(snapshot.rules) == 0 {
+    return nil
+  }
+  harness.agent.register_reminder_provider(
+    {
+      id: BURIN_USER_REMINDER_PROVIDER_ID,
+      subscribes_to: BURIN_USER_REMINDER_PROVIDER_EVENTS,
+      evaluate: { ctx -> return evaluate_burin_user_reminder_rules(harness.runtime, ctx ?? {}) },
+    },
+  )
+  if !_session_hooks_installed {
+    for event in BURIN_USER_REMINDER_SESSION_EVENTS {
+      register_burin_user_reminder_rule_session_hook(pick(harness, ["agent", "runtime"]), event)
+    }
+    _session_hooks_installed = true
+  }
+  return nil
+}

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "version": "1.2.2",
+  "maxBytes": 32212254720,
+  "platforms": {
+    "darwin-arm64": {
+      "asset": "kache-aarch64-apple-darwin.tar.gz",
+      "archiveSha256": "10d09e146852a8df8796cf642ca58872107a7f391b7647ec8cc253cf289af0a9",
+      "binarySha256": "5d16630b15c1a7f50e2d3d17d741d2e6a5bbbcc19c1036aae0c265f34ffa4fbb"
+    },
+    "darwin-x64": {
+      "asset": "kache-x86_64-apple-darwin.tar.gz",
+      "archiveSha256": "9a1c3ecc89cf36b23512a93868226140d46f1f70cf6cb648bfe08eeafb25a368",
+      "binarySha256": "4542642e2294a0e5e532468c44098fa882ad1d1dd5c37a67c0c7fab6b853328e"
+    },
+    "linux-x64": {
+      "asset": "kache-x86_64-unknown-linux-musl.tar.gz",
+      "archiveSha256": "f2f6555dee50945c2a90a7fb793c2084a00cc6459d08ac2306d38d905064321b",
+      "binarySha256": "49cb84258385c2a9c36157d38ed01ad24c5a681b02b3ded5edb70476b3f966a6"
+    },
+    "linux-arm64": {
+      "asset": "kache-aarch64-unknown-linux-musl.tar.gz",
+      "archiveSha256": "38856cee613f6ee0ec579099fc9205b840a0b45bb763f4b8fa782d25d93c18ef",
+      "binarySha256": "b4209cdce1160a473d1eff8bf66fc573efcdd97f1ae21245cbb812cd8d9bbe48"
+    }
+  }
+}

@@ -1,0 +1,1 @@
+All declared required output files now exist after your latest edit. Run `verify({})` next; it runs the active verifier exactly as declared without retyping or shell-escaping. Do not read or edit again until you have its output. If it fails, repair only the concrete failure it reports.

@@ -1,0 +1,101 @@
+// Characterization coverage for the per-language scaffold-template conventions
+// in lib/runtime/template.harn (control/template-catalog-fold).
+//
+// These pin the EXACT output of the functions whose per-language branch
+// clusters are being folded into catalog data (`testSymbolPrefix`/
+// `testSymbolCase`/`lineComment`), so the fold is proven behavior-preserving.
+// Cases marked "LATENT-BUG FIX" assert the corrected value: the prior code
+// keyed the comment prefix on the literal token "sh" and so returned "//" for
+// the canonical shell id and its bash/zsh extensions; the catalog `lineComment`
+// fact on the shell profile corrects all of them to "#".
+import {
+  derive_template_test_name,
+  derive_test_name,
+  generic_test_scaffold,
+  scaffold_comment_prefix,
+} from "../../pipelines/lib/runtime/template"
+
+pipeline test_generic_python_test_scaffold_is_valid_source(harness: Harness) {
+  const parser = "import ast, sys; ast.parse(sys.argv[1]); print('SCAFFOLD_PARSED')"
+  for language in ["python", "py"] {
+    const source = generic_test_scaffold(harness, "test_scaffold.py", language)
+    assert(source.contains("def test_scaffold():"), "the scaffold must declare an editable test")
+    const parsed = harness.process.run({program: "python3", args: ["-c", parser, source]})
+    assert(parsed.success, "the default Python scaffold must parse: ${parsed.stderr}")
+    assert(parsed.stdout.trim() == "SCAFFOLD_PARSED", "the Python parser must actually run")
+  }
+  const broken = harness.process.run(
+    {program: "python3", args: ["-c", parser, "def broken():\npass\n"]},
+  )
+  assert(!broken.success, "the parser must reject an unindented body")
+  assert(broken.stderr.contains("IndentationError"), "the syntax refusal must identify indentation")
+}
+
+fn eq(actual: string, expected: string, label: string) -> nil {
+  assert(actual == expected, "${label}: got '${actual}' want '${expected}'")
+  return nil
+}
+
+pipeline test_scaffold_comment_prefix_by_language(harness: Harness) {
+  eq(scaffold_comment_prefix(harness, "python"), "#", "python")
+  eq(scaffold_comment_prefix(harness, "py"), "#", "py extension")
+  eq(scaffold_comment_prefix(harness, "ruby"), "#", "ruby")
+  eq(scaffold_comment_prefix(harness, "rb"), "#", "rb extension")
+  eq(scaffold_comment_prefix(harness, "lua"), "--", "lua")
+  eq(scaffold_comment_prefix(harness, "sh"), "#", "sh extension")
+  eq(scaffold_comment_prefix(harness, "yaml"), "#", "yaml")
+  eq(scaffold_comment_prefix(harness, "yml"), "#", "yml")
+  eq(scaffold_comment_prefix(harness, "toml"), "#", "toml")
+  eq(scaffold_comment_prefix(harness, "ini"), "#", "ini")
+  eq(scaffold_comment_prefix(harness, "go"), "//", "go default")
+  eq(scaffold_comment_prefix(harness, "rust"), "//", "rust default")
+  eq(scaffold_comment_prefix(harness, "java"), "//", "java default")
+  eq(scaffold_comment_prefix(harness, ""), "//", "empty default")
+  // LATENT-BUG FIX: canonical shell id + its bash/zsh extensions now resolve
+  // to the shell profile's `lineComment` ("#") instead of the "//" default.
+  eq(scaffold_comment_prefix(harness, "shell"), "#", "shell id (bug fix)")
+  eq(scaffold_comment_prefix(harness, "bash"), "#", "bash extension (bug fix)")
+  eq(scaffold_comment_prefix(harness, "zsh"), "#", "zsh extension (bug fix)")
+}
+
+pipeline test_derive_test_name_by_language(harness: Harness) {
+  eq(derive_test_name(harness, "src/foo_bar.go", "go"), "TestFooBar", "go pascal + Test prefix")
+  eq(
+    derive_test_name(harness, "src/foo_bar.py", "python"),
+    "test_foo_bar",
+    "python snake + test_ prefix",
+  )
+  eq(derive_test_name(harness, "src/foo_bar.py", "py"), "test_foo_bar", "python via py extension")
+  eq(
+    derive_test_name(harness, "src/foo_bar.rs", "rust"),
+    "test_foo_bar",
+    "rust snake + test_ prefix",
+  )
+  eq(derive_test_name(harness, "src/foo_bar.rs", ""), "test_foo_bar", "rust via extension fallback")
+  eq(
+    derive_test_name(harness, "src/foo_bar.swift", "swift"),
+    "testFooBar",
+    "swift camel + test prefix",
+  )
+  eq(derive_test_name(harness, "src/Foo.java", "java"), "Foo", "default pascal, no prefix")
+  // Empty-stem fallbacks.
+  eq(derive_test_name(harness, "_test.py", "python"), "test_case", "python empty fallback")
+  eq(derive_test_name(harness, "_test.go", "go"), "TestCase", "go empty fallback")
+  eq(derive_test_name(harness, "_test.swift", "swift"), "testCase", "swift empty fallback")
+}
+
+pipeline test_derive_template_test_name_strips_prefix(harness: Harness) {
+  eq(derive_template_test_name(harness, "src/foo_bar.go", "go"), "FooBar", "go strips Test")
+  eq(
+    derive_template_test_name(harness, "src/foo_bar.py", "python"),
+    "foo_bar",
+    "python strips test_",
+  )
+  eq(derive_template_test_name(harness, "src/foo_bar.rs", "rust"), "foo_bar", "rust strips test_")
+  eq(
+    derive_template_test_name(harness, "src/foo_bar.swift", "swift"),
+    "FooBar",
+    "swift strips test",
+  )
+  eq(derive_template_test_name(harness, "src/Foo.java", "java"), "Foo", "default unchanged")
+}

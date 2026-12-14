@@ -1,0 +1,168 @@
+import { host_pipeline_input, host_runtime_hermetic_context } from "../host/runtime"
+import { active_task_intent, task_intent_skill_ids } from "../runtime/task-intent"
+import { language_ids_from_skill_names } from "./skill-task-intent"
+
+const FULL_PROFILE_ID: string = "full"
+
+// The host reports the effective serving window after runtime sizing. A route
+// may retain a broad catalog tier yet be constrained by its local KV budget.
+const CONSTRAINED_CONTEXT_WINDOW_TOKENS: int = 16384
+
+fn catalog_model_facts(llm: HarnessLlm, input: dict = {}) -> dict {
+  const model = to_string(input?.selected_model ?? "").trim()
+  if !model {
+    return {}
+  }
+  const info = try {
+    llm.model_info(model)
+  } catch {
+    {}
+  }
+  if type_of(info) != "dict" {
+    return {}
+  }
+  const catalog = if type_of(info?.catalog) == "dict" {
+    info?.catalog
+  } else {
+    {}
+  }
+  const declared_window = to_int(input?.selected_model_context_window) ?? 0
+  const catalog_window = to_int(
+    catalog?.runtime_context_window ?? catalog?.context_window ?? info?.runtime_context_window
+      ?? info?.context_window,
+  )
+    ?? 0
+  return {
+    tier: to_string(catalog?.tier ?? info?.tier ?? "").trim().lower(),
+    context_window: if declared_window > 0 {
+      declared_window
+    } else {
+      catalog_window
+    },
+    catalog_known: len(catalog) > 0,
+  }
+}
+
+/** Resolve the capability class without model-name or provider-name branching. */
+pub fn model_capability_class(model_facts: dict = {}) -> string {
+  const tier = to_string(model_facts?.tier ?? "").trim().lower()
+  const context_window = to_int(model_facts?.context_window) ?? 0
+  if tier == "small"
+    || (context_window > 0 && context_window <= CONSTRAINED_CONTEXT_WINDOW_TOKENS) {
+    return "constrained"
+  }
+  if tier == "mid" {
+    return "standard"
+  }
+  if tier == "frontier" || tier == "reasoning" {
+    return "frontier"
+  }
+  return "unknown"
+}
+
+pub fn full_agent_context_profile(capability_class: string = "unknown", lane: string = "") -> dict {
+  return {
+    id: FULL_PROFILE_ID,
+    capability_class: capability_class,
+    lane: lane,
+    budget_profile: "full",
+    scaffolding: "none",
+    scaffolding_text: "",
+    budget_overrides: {},
+    active_skill_budget_tokens: 900,
+    hermetic_context: false,
+    include_external_skills: true,
+    include_learned_context: true,
+    include_lang_authoring: true,
+    edit_actions: [],
+    look_small_file_lines: 200,
+    look_small_file_bytes: 16384,
+  }
+}
+
+/**
+ * Drop machine-dependent context layers from an already-resolved profile.
+ *
+ * External skills are discovered from the operator's own catalogs, so a run
+ * that renders their cards serves a prompt that varies per workstation. Applied
+ * once, after profile selection, so every profile inherits the same
+ * guarantee from one place instead of each restating it.
+ */
+fn hermetic_agent_context_profile(profile: dict, hermetic_context: bool) -> dict {
+  guard hermetic_context else {
+    return profile
+  }
+  return profile + {hermetic_context: true, include_external_skills: false}
+}
+
+/**
+ * Scope the eager language-authoring body to tasks that are ABOUT a language.
+ *
+ * The block used to be gated on the project fingerprint, so a polyglot
+ * repository paid for a full language SKILL.md body on every call of every
+ * task, including tasks that never touch that language. The fingerprint
+ * answers the wrong question. `task_named_language_ids` answers the right one
+ * and the skill matcher already computes it.
+ *
+ * Applied once, after profile selection, so every profile inherits the rule
+ * from one place. A profile that already opted out stays out: this narrows,
+ * it never turns the block back on. `provider_test_strategy_grounding_section`
+ * has gated itself on task facts all along; this makes its sibling match.
+ */
+fn task_scoped_lang_authoring_profile(profile: dict, task_named_languages: list) -> dict {
+  guard profile?.include_lang_authoring ?? true else {
+    return profile
+  }
+  return profile + {include_lang_authoring: len(task_named_languages ?? []) > 0}
+}
+
+/** Project catalog facts and explicit context choices onto the full profile. */
+pub fn agent_context_profile_from_facts(
+  model_facts: dict = {},
+  lane: dict = {},
+  hermetic_context: bool = false,
+  task_named_languages: list = [],
+) -> dict {
+  const capability_class = model_capability_class(model_facts)
+  const lane_id = to_string(lane?.lane ?? "").trim()
+  return task_scoped_lang_authoring_profile(
+    hermetic_agent_context_profile(
+      full_agent_context_profile(capability_class, lane_id),
+      hermetic_context,
+    ),
+    task_named_languages,
+  )
+}
+
+/** Resolve catalog facts and host context choices for the live turn. */
+pub fn agent_context_profile_for(
+  harness: Harness,
+  input: dict = {},
+  lane: dict = {},
+  allow_llm: bool = true,
+) -> dict {
+  const resolved_input = if len(input ?? {}) > 0 {
+    input
+  } else {
+    host_pipeline_input(harness.env) ?? {}
+  }
+  // One classification, read once here and carried on the profile, so every
+  // shard downstream consumes the same typed decision instead of re-deriving
+  // it from the task's words.
+  const intent_skill_ids = task_intent_skill_ids(active_task_intent(harness, allow_llm))
+  return agent_context_profile_from_facts(
+    catalog_model_facts(harness.llm, resolved_input),
+    lane,
+    host_runtime_hermetic_context(resolved_input),
+    language_ids_from_skill_names(intent_skill_ids),
+  )
+    + {intent_skill_ids: intent_skill_ids}
+}
+
+pub fn agent_context_profile_budget(profile: dict, layer_id: string, fallback: int) -> int {
+  const budget_override = to_int((profile?.budget_overrides ?? {})[layer_id])
+  if budget_override != nil && budget_override >= 0 {
+    return budget_override
+  }
+  return fallback
+}

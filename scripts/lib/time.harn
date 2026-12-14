@@ -1,0 +1,29 @@
+/** Return a UTC timestamp label suitable for reports. */
+pub fn utc_timestamp_label(clock: HarnessClock, now: unknown = nil) -> string {
+  const value = now ?? clock.timestamp()
+  const numeric = to_float(value)
+  if numeric != nil {
+    const formatted = date_format(numeric, "%Y-%m-%dT%H:%M:%SZ") ?? ""
+    if formatted != "" {
+      return formatted
+    }
+  }
+  return to_string(value)
+}
+
+/** Return a compact timestamp suitable for artifact directory names. */
+pub fn compact_timestamp_id(clock: HarnessClock, now: unknown = nil) -> string {
+  const value = now ?? clock.timestamp()
+  const numeric = to_float(value)
+  if numeric != nil {
+    const formatted = date_format(numeric, "%Y%m%d-%H%M%S") ?? ""
+    if formatted != "" {
+      return formatted
+    }
+  }
+  const compact = regex_replace("[^0-9]", "", to_string(value))
+  if len(compact) >= 14 {
+    return compact[0:8] + "-" + compact[8:14]
+  }
+  return compact
+}

@@ -1,0 +1,184 @@
+import { AgentResult } from "std/agent/contracts"
+import { GoalSpec } from "std/agent/goal"
+import { agent_loop } from "std/agent/loop"
+import { agent_completion_obligations } from "std/agent/obligations"
+import {
+  agent_session_control_events,
+  agent_session_inject_reminder,
+  agent_session_messages,
+} from "std/agent/state"
+import { ContextFragment, context_fragment_reminder } from "../context/fragment"
+import {
+  GoalPinOptions,
+  get_session_goal,
+  render_goal_pin_for,
+  session_goal_spec,
+  set_session_goal,
+} from "./session_goal"
+
+fn latest_delivered_steer(agent: HarnessAgent, session_id: string) -> dict? {
+  let latest = nil
+  for message in agent_session_messages(agent, session_id) {
+    if message?.role == "user"
+      && ["finish_step", "interrupt_immediate"].contains(message?.injectedMode ?? "") {
+      latest = message
+    }
+  }
+  return latest
+}
+
+/** The saved goal's model-facing context, or "" when no goal is active. */
+pub fn session_goal_context(fs: HarnessFs, goal: dict?, include_verify: bool) -> string {
+  const body = render_goal_pin_for(fs, goal, GoalPinOptions {include_verify: include_verify})
+  if !body {
+    return ""
+  }
+  return "Earlier session goal context:\n${body}"
+}
+
+fn session_goal_context_slot(session_id: string) -> string {
+  return "burin/session-goal-context/${session_id}"
+}
+
+/**
+ * Deliver saved goal context as harness context, never inside the person's
+ * message. Prepending it to the request rewrote what the person typed in the
+ * transcript, so every surface that shows the conversation showed the old
+ * objective glued to the new request. Advisory authority keeps the latest
+ * request in charge. The context lives for one model call and is delivered
+ * again before each call while the goal stays active: a reminder the model has
+ * seen cannot be taken back, so a cleared goal must simply stop being renewed.
+ */
+pub fn deliver_session_goal_context(
+  harness: {agent: HarnessAgent, fs: HarnessFs},
+  session_id: string,
+  goal: dict?,
+  include_verify: bool,
+) -> nil {
+  const context = session_goal_context(harness.fs, goal, include_verify)
+  if !context {
+    return nil
+  }
+  agent_session_inject_reminder(
+    harness.agent,
+    session_id,
+    context_fragment_reminder(
+      ContextFragment {
+        emitter: "lib/agent/session_goal_loop.harn",
+        reason: "saved_goal_context",
+        family: "session_goal",
+        kind: "saved_context",
+        body: context,
+        dedupe_key: session_goal_context_slot(session_id),
+        authority: "advisory",
+        role_hint: "developer",
+        ttl_turns: 1,
+        preserve_on_compact: true,
+        propagate: "none",
+      },
+    ),
+  )
+  return nil
+}
+
+/** Project a delivered direction once, independently of checklist writes. */
+pub fn sync_session_goal_control(
+  agent: HarnessAgent,
+  session_id: string,
+  goal_id: string,
+  spec: GoalSpec,
+  projected_control: string,
+) -> string {
+  const obligations = agent_completion_obligations(agent, session_id, spec.objective)
+  const delivered = latest_delivered_steer(agent, session_id)
+  const message_id = to_string(delivered?.messageId ?? "")
+  const retarget = obligations.retarget
+  if obligations.accepted_stop != nil || !message_id || message_id == projected_control {
+    return projected_control
+  }
+  const accepted = agent_session_control_events(agent, session_id).find(
+    { event -> event?.message_id == message_id },
+  )
+  const objective = if retarget != nil && retarget.message_id == message_id {
+    retarget.objective
+  } else {
+    to_string(accepted?.text ?? delivered?.content ?? "").trim()
+  }
+  if !objective {
+    return projected_control
+  }
+  set_session_goal(
+    agent,
+    goal_id,
+    objective,
+    {
+      source: "steer",
+      acceptance: "",
+      acceptance_items: [],
+      verify_command: "",
+      verify_command_source: "",
+    },
+  )
+  return message_id
+}
+
+/** Run Harn's managed goal and retain its operator-controlled projection. */
+pub fn run_session_goal_loop(
+  harness: Harness,
+  message: string,
+  system: string,
+  options: dict,
+  goal_id: string,
+  include_verify: bool,
+) -> AgentResult {
+  const original = get_session_goal(harness.agent, goal_id)
+  const spec: GoalSpec = session_goal_spec(
+    original,
+    GoalPinOptions {include_verify: include_verify},
+  )
+    ?? {objective: message, success_criteria: []}
+  let projected_control = to_string(
+    latest_delivered_steer(harness.agent, options.session_id)?.messageId ?? "",
+  )
+  const sync = { ->
+    projected_control = sync_session_goal_control(
+      harness.agent,
+      options.session_id,
+      goal_id,
+      spec,
+      projected_control,
+    )
+    return nil
+  }
+  const previous = options?.post_turn_callback
+  deliver_session_goal_context(
+    pick(harness, ["agent", "fs"]),
+    options.session_id,
+    original,
+    include_verify,
+  )
+  const current = options
+    + {
+      post_turn_callback: { info ->
+        sync()
+        const verdict = if previous == nil {
+          nil
+        } else {
+          previous(info)
+        }
+        // Renew for the next call; a goal cleared during this one is not renewed.
+        deliver_session_goal_context(
+          pick(harness, ["agent", "fs"]),
+          options.session_id,
+          get_session_goal(harness.agent, goal_id),
+          include_verify,
+        )
+        return verdict
+      },
+    }
+  const outcome = try {
+    agent_loop(harness, message, system, current)
+  }
+  sync()
+  return unwrap(outcome)
+}

@@ -1,0 +1,383 @@
+import { done_sentinel } from "../agent/contract"
+import { UNREADABLE_RESULTS_MESSAGE } from "./evidence/model"
+import { SAVED_RESULTS_UNREADABLE } from "./stop-reasons"
+import { terminal_wrapup_backstop_message, terminal_wrapup_enabled } from "./terminal-wrapup"
+
+struct AssistantTranscriptVisibility {
+  saw_present: bool
+  text: string
+}
+
+/**
+ * Typed terminal runs need one product-facing text contract. This module owns
+ * transcript recovery, natural-turn fallback, and truthful abnormal-turn
+ * narration; the agent loop only consumes the resulting public functions.
+ */
+/**
+ * True when a transcript entry or block is marked as NOT user-facing.
+ *
+ * Harn stamps every transcript entry and block with a `visibility`, defaulting
+ * to `public` and using `internal` as the explicit opt-out. The agent's own
+ * lifecycle bookkeeping rides the transcript as `role: "assistant"` with
+ * `visibility: "internal"` — a run that suspended pending workspace trust
+ * carried one such entry reading "Agent loop reached a terminal state", and
+ * selecting on role alone adopted it as the turn's visible reply. Thirty-five
+ * characters of internal vocabulary reached the user in place of the refusal's
+ * own words, and because the text was then non-empty
+ * `ensure_non_empty_turn_text` returned at its first line, so the narration
+ * path below it never ran (bc#7847).
+ *
+ * Absent is not internal. An entry with no `visibility` keeps its existing
+ * treatment, so this narrows exactly the entries Harn marked and nothing else.
+ */
+fn is_internal_transcript_visibility(value: unknown) -> bool {
+  return to_string(value ?? "").trim().lower() == "internal"
+}
+
+fn append_transcript_text_candidate(candidates: list, value: unknown) -> list {
+  if type_of(value) != "string" {
+    return candidates
+  }
+  const rendered = to_string(value ?? "").trim()
+  return candidates + [rendered]
+}
+
+fn assistant_message_text_candidates(message: dict) -> list {
+  if is_internal_transcript_visibility(message?.visibility) {
+    return []
+  }
+  for value in [message?.visible_text, message?.text, message?.raw_text] {
+    if type_of(value) == "string" {
+      return append_transcript_text_candidate([], value)
+    }
+  }
+  let candidates: list = []
+  const content = message?.content
+  if type_of(content) == "string" {
+    candidates = append_transcript_text_candidate(candidates, content)
+  } else if type_of(content) == "list" {
+    for block in content ?? [] {
+      if is_internal_transcript_visibility(block?.visibility) {
+        continue
+      }
+      const value = if type_of(block?.text) == "string" {
+        block.text
+      } else {
+        block?.content
+      }
+      candidates = append_transcript_text_candidate(candidates, value)
+    }
+  }
+  return candidates
+}
+
+fn captured_response_body(text: string, tag: string) -> string? {
+  const matches = regex_captures("(?is)<${tag}\\b[^>]*>(.*?)</${tag}>", text ?? "") ?? []
+  if len(matches) == 0 {
+    return nil
+  }
+  return to_string((matches[0]?.groups ?? [])[0] ?? "").trim()
+}
+
+fn assistant_transcript_visible_candidate(text: string) -> string {
+  const trimmed = (text ?? "").trim()
+  if !trimmed {
+    return ""
+  }
+  const user_response = captured_response_body(trimmed, "user_response")
+  if user_response != nil {
+    return user_response
+  }
+  const assistant_prose = captured_response_body(trimmed, "assistant_prose")
+  if assistant_prose != nil {
+    return assistant_prose
+  }
+  if regex_match(r"(?s)^<tool_call\b[^>]*>.*?</tool_call>\s*$", trimmed) {
+    return ""
+  }
+  if regex_match(r"(?s)^(?:tool\.)?[A-Za-z_][A-Za-z0-9_.-]*\s*\(.*\)\s*$", trimmed) {
+    return ""
+  }
+  return trimmed
+    |> regex_replace(r"(?is)<done\b[^>]*>.*?</done>", "", _)
+    |> regex_replace("(?m)^\\s*" + done_sentinel() + "\\s*$", "", _)
+    |> { result -> result.trim() }
+}
+
+fn assistant_transcript_candidate_group_visibility(
+  candidates: list,
+) -> AssistantTranscriptVisibility {
+  const count = len(candidates ?? [])
+  if count == 0 {
+    return AssistantTranscriptVisibility {saw_present: false, text: ""}
+  }
+  return AssistantTranscriptVisibility {
+    saw_present: true,
+    text: assistant_transcript_visible_candidate(to_string(candidates[count - 1] ?? "")),
+  }
+}
+
+fn is_visible_assistant_entry(entry: dict) -> bool {
+  if to_string(entry?.role ?? "").trim() != "assistant" {
+    return false
+  }
+  return !is_internal_transcript_visibility(entry?.visibility)
+}
+
+fn assistant_transcript_visibility(run: dict) -> AssistantTranscriptVisibility {
+  let measured = AssistantTranscriptVisibility {saw_present: false, text: ""}
+  // Messages and events are parallel projections, not one ordered stream.
+  // Either stream's measured empty final reply vetoes stale mirror recovery.
+  for entries in [run?.transcript?.messages ?? [], run?.transcript?.events ?? []] {
+    let index = len(entries) - 1
+    while index >= 0 {
+      const entry = entries[index]
+      if is_visible_assistant_entry(entry) {
+        const group = assistant_transcript_candidate_group_visibility(
+          assistant_message_text_candidates(entry),
+        )
+        if group.saw_present {
+          if group.text == "" {
+            return group
+          }
+          if !measured.saw_present {
+            measured = group
+          }
+          break
+        }
+      }
+      index = index - 1
+    }
+  }
+  return measured
+}
+
+/**
+ * The text Harn admitted when it published the actor message at
+ * `message_index`, or nil when no publication record names that message.
+ *
+ * Publication flips the message's marker but keeps its raw draft, done
+ * sentinel included. The admitted reply is the sanitized text on Harn's
+ * `assistant_publication` event, the same projection Harn streamed. Joining the
+ * raw draft returned the sentinel too, so the terminal reply differed from the
+ * streamed one and the TUI rendered the answer twice (bc#8709).
+ */
+fn harn_published_reply_text(run: dict, message_index: int) -> string? {
+  const events = run?.transcript?.events ?? []
+  let index = len(events) - 1
+  while index >= 0 {
+    const event = events[index]
+    if to_string(event?.kind ?? "") == "assistant_publication" {
+      for change in event?.metadata?.changes ?? [] {
+        if change?.message_index == message_index
+          && to_string(change?.disposition ?? "") == "published" {
+          return to_string(event?.text ?? "").trim()
+        }
+      }
+    }
+    index = index - 1
+  }
+  return nil
+}
+
+/**
+ * The reply Harn settled for a transcript that manages assistant publication,
+ * or nil when no message carries Harn's publication marker.
+ *
+ * Harn marks each actor message `pending`, `withheld` or `published`; only the
+ * trailing answer of a turn can be published. The newest actor message is
+ * therefore this turn's settlement: its text when published, empty otherwise.
+ * Only markers after the newest user message belong to the current turn.
+ * Read that marker before visibility can hide a pending or withheld draft.
+ * `run.visible_text` cannot answer this. Harn fills it with the newest
+ * published text anywhere in the session, so a turn whose answer was withheld
+ * or published empty would report the previous turn's reply. Event mirrors
+ * carry no marker and a withheld draft projects there as internal, so the
+ * decision reads messages only.
+ */
+fn harn_settled_reply(run: dict) -> string? {
+  const messages = run?.transcript?.messages ?? []
+  let managed = false
+  for entry in messages {
+    if to_string(entry?.role ?? "") == "assistant" && entry?.harn_assistant_publication != nil {
+      managed = true
+      break
+    }
+  }
+  if !managed {
+    return nil
+  }
+  let index = len(messages) - 1
+  while index >= 0 {
+    const entry = messages[index]
+    if to_string(entry?.role ?? "") == "user" {
+      return ""
+    }
+    // A bookkeeping turn is the loop's placeholder for a withdrawn draft, not a reply.
+    // Publication is measured before visibility: withheld/pending actor drafts
+    // may be internal, but still settle this turn rather than an older answer.
+    if to_string(entry?.role ?? "") == "assistant"
+      && entry?.harn_bookkeeping_turn != true
+      && entry?.harn_assistant_publication != nil {
+      const publication = entry?.harn_assistant_publication
+      if to_string(publication) != "published" {
+        return ""
+      }
+      const admitted = harn_published_reply_text(run, index)
+      if admitted != nil {
+        return admitted
+      }
+      // Reinterpreting the draft here would turn literal prose that
+      // resembles a tool call into silence.
+      let parts: list = []
+      for candidate in assistant_message_text_candidates(entry) {
+        if candidate != "" {
+          parts = parts + [candidate]
+        }
+      }
+      return join(parts, "\n\n")
+    }
+    index = index - 1
+  }
+  return ""
+}
+
+pub fn extract_visible_text(run: dict) -> string {
+  // Managed transcripts retain unadmitted drafts for inspection. Only the
+  // newest settled actor message speaks for this turn; an empty or withheld
+  // settlement is a measured refusal, never permission to recover cached or
+  // raw transcript prose.
+  const settled = harn_settled_reply(run)
+  if settled != nil {
+    // A plan-mode fold authors its visible text from this run's emitted plan
+    // and carries the source transcript only for inspection.
+    if run?.source_run != nil && to_string(run?.visible_text ?? "").trim() != "" {
+      return to_string(run.visible_text).trim()
+    }
+    return settled
+  }
+  const transcript_visibility = assistant_transcript_visibility(run)
+  if transcript_visibility.saw_present && transcript_visibility.text == "" {
+    return ""
+  }
+  if run?.visible_text {
+    return assistant_transcript_visible_candidate(to_string(run?.visible_text ?? ""))
+  }
+  if transcript_visibility.saw_present {
+    return transcript_visibility.text
+  }
+  return ""
+}
+
+/** A natural turn's actual reply, measured before synthetic retry presentation. */
+pub fn measured_turn_reply_present(run: dict?, stop_reason: string) -> bool? {
+  if run == nil || !turn_ended_cleanly(run, stop_reason) {
+    return nil
+  }
+  return extract_visible_text(run).trim() != ""
+}
+
+// Default user-facing reply for a turn that ended cleanly but produced no
+// visible text. A trivial prompt must never yield an empty assistant message.
+const EMPTY_TURN_FALLBACK_TEXT: string = "I couldn't produce a reply. Please try again."
+
+/**
+ * True when the turn's stop is a USER cancellation (as opposed to the agent
+ * giving up). Cancellations must keep their empty text so the host surfaces the
+ * real reason; only the agent's own terminal stops earn a synthetic message.
+ */
+fn is_user_cancellation(run: dict, stop_reason: string) -> bool {
+  if run?.terminal?.kind == "user_cancelled" {
+    return true
+  }
+  const normalized = (stop_reason ?? "").trim().lower()
+  if normalized == "cancelled" || normalized == "canceled" {
+    return true
+  }
+  return to_string(run?.status ?? "").trim().lower() == "cancelled"
+}
+
+/**
+ * True when the agent loop ended on its own terms — the model stopped the
+ * turn naturally (sentinel / end_turn / natural / stop_after_successful_tools)
+ * rather than being cancelled by the host or aborting on a runtime error.
+ *
+ * Empty natural turns trigger #1391. Cancellations and errors keep their own
+ * stop reasons rather than receiving a synthetic reply.
+ */
+pub fn turn_ended_cleanly(run: dict, stop_reason: string) -> bool {
+  const terminal_kind = to_string(run?.terminal?.kind ?? "").trim()
+  if terminal_kind {
+    return terminal_kind == "natural"
+  }
+  const normalized = (stop_reason ?? "").trim().lower()
+  if normalized == "cancelled" || normalized == "canceled" {
+    return false
+  }
+  const status = to_string(run?.status ?? "").trim().lower()
+  if status == "failed" || status == "error" || status == "cancelled" {
+    return false
+  }
+  if run?.error != nil {
+    return false
+  }
+  return true
+}
+
+/**
+ * Guarantee a non-empty user-facing reply for a turn that ended cleanly.
+ *
+ * `agent_loop` can return a turn whose visible text is empty even though it
+ * stopped naturally (`stop_reason: end_turn`) — a weak/local model emitting an
+ * empty completion, a provider returning a blank message, or any future loop
+ * regression. The unified loop is the single choke point every auto-mode turn
+ * flows through, so backstopping here keeps the public contract — "a turn
+ * always returns assistant text" — independent of model, provider, or runtime
+ * version. Cancelled / errored turns keep their empty text so the host can act
+ * on the real stop reason.
+ */
+pub fn ensure_non_empty_turn_text(
+  harness: Harness,
+  visible: string,
+  run: dict,
+  stop_reason: string,
+  session_id: string = "",
+  system_prompt: string = "",
+) -> string {
+  if stop_reason == SAVED_RESULTS_UNREADABLE {
+    return UNREADABLE_RESULTS_MESSAGE
+  }
+  if (visible ?? "").trim() {
+    return visible
+  }
+  if !turn_ended_cleanly(run, stop_reason) {
+    // Abnormal terminal stop with no model text. A USER cancellation stays empty
+    // so the host surfaces its own reason. An AGENT terminal stop (repair-budget
+    // exhaustion, no-progress, pace-cutoff) must NOT end in silence.
+    if !is_user_cancellation(run, stop_reason) {
+      // INFERENCE wrap-up (`agent.terminalWrapup.enabled` setting, default ON):
+      // for terminals harn's in-loop wrap-up misses, narrate a truthful close via
+      // ONE tool-free call; degrades to "" so the hardcoded floor below still runs.
+      if terminal_wrapup_enabled(harness.env) {
+        const narrated = terminal_wrapup_backstop_message(
+          harness,
+          run,
+          stop_reason,
+          session_id,
+          system_prompt,
+        )
+        if narrated != "" {
+          harness.obs.log_warn(
+            "UNIFIED_LOOP: empty visible text on agent terminal stop_reason=${stop_reason} — substituting inference wrap-up",
+          )
+          return narrated
+        }
+      }
+    }
+    return visible
+  }
+  harness.obs.log_warn(
+    "UNIFIED_LOOP: empty visible text on clean turn stop_reason=${stop_reason} — substituting fallback reply",
+  )
+  return EMPTY_TURN_FALLBACK_TEXT
+}

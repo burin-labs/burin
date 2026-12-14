@@ -1,0 +1,8 @@
+{
+  "GitHub access used your gh login": "GitHub 접근에 gh 로그인을 사용했습니다",
+  "Let the agent use your GitHub login?": "에이전트가 GitHub 로그인을 사용하도록 허용할까요?",
+  "Read-only gh commands, like listing issues, would use your gh login and can see your private repositories. Burin keeps it in memory and gives it to gh alone. Commands that change anything never get it.": "이슈 목록 보기 같은 읽기 전용 gh 명령이 gh 로그인을 사용하며 비공개 저장소를 볼 수 있습니다. Burin은 로그인을 메모리에만 보관하고 gh에만 전달합니다. 무언가를 변경하는 명령은 절대 받지 않습니다.",
+  "Not now": "나중에",
+  "GitHub login": "GitHub 로그인",
+  "Could not save your answer. The agent will not use your GitHub login.": "답변을 저장할 수 없습니다. 에이전트는 GitHub 로그인을 사용하지 않습니다."
+}

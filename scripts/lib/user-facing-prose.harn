@@ -1,0 +1,276 @@
+// scripts/lib/user-facing-prose.harn
+//
+// The vocabulary a user-facing closing message must not contain, and the
+// checker over it.
+//
+// Burin's agent sometimes ends a run by explaining itself in the harness's own
+// words. Two real closing messages from the 2026-09-01 dogfood:
+//
+//   "No file-editing task was ever specified in the contract, so no `edit` /
+//    `scaffold` / `run_codemod` call is warranted here."
+//   "I got stuck in a loop trying to satisfy corrective directives ... The run
+//    stopped because the done-judge cap was reached."
+//
+// Both name machinery the reader has no way to act on. On the projection a
+// person actually sees, that class was 27.6% of words. It is behavioral note 1
+// in the founder's spec, and nothing in the prompt tapestry forbids it.
+//
+// This module owns the WORDS. The gate that runs it owns the corpus.
+//
+// The vocabulary is generated, never hand-typed, so it cannot go stale:
+//   - tool names come from `tool_annotations_registry()`, the same registry the
+//     VM reads for policy, so a new tool is covered the day it is added;
+//   - stop reasons are parsed from `lib/runtime/stop-reasons.harn`, the owner
+//     the stop-reason gate already pins;
+//   - the rest is Harn-owned, has no importable Burin projection, and is
+//     vendored in `spec/user-facing-prose-vocabulary.json` behind a version pin
+//     that FAILS when `.harn-version` moves. A stale vendored list is the
+//     failure mode this whole file exists to prevent, so it is loud.
+import {
+  tool_annotations_registry,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/tools/annotations"
+
+const SPEC_REL = "spec/user-facing-prose-vocabulary.json"
+
+const HARN_VERSION_REL = ".harn-version"
+
+const STOP_REASON_OWNER_REL = "Sources/BurinCore/Resources/pipelines/lib/runtime/stop-reasons.harn"
+
+/**
+ * One flagged span, as data rather than a formatted string.
+ *
+ * `term` is what matched and `source` is which owner minted it, so a failure
+ * message can point at the file to change instead of at a word.
+ */
+pub type ProseViolation = {term: string, source: string, evidence: string}
+
+/**
+ * Tool names that are also ordinary English.
+ *
+ * `run`, `edit`, `look`, `find`, `search`, and `delete` are verbs a good
+ * closing message uses constantly ("run the tests", "look at the file"). A gate
+ * that flags them is a gate someone turns off. They are matched ONLY in
+ * backticks, which is how the observed offender wrote them and how a model
+ * names an API rather than an action. Every other tool name carries an
+ * underscore and is matched bare, because no ordinary sentence contains
+ * `run_codemod`.
+ */
+fn bare_word_tool(name: string) -> bool {
+  return name.contains("_")
+}
+
+/** Strip line comments and doc blocks so prose naming a term is not a hit. */
+pub fn prose_code_lines(source: string) -> list<string> {
+  let out = []
+  let in_block = false
+  for line in split(source, "\n") {
+    const trimmed = trim(line)
+    if in_block {
+      if trimmed.contains("*/") {
+        in_block = false
+      }
+      continue
+    }
+    if starts_with(trimmed, "/*") {
+      if !trimmed.contains("*/") {
+        in_block = true
+      }
+      continue
+    }
+    if starts_with(trimmed, "//") || starts_with(trimmed, "*") {
+      continue
+    }
+    out = out + [line]
+  }
+  return out
+}
+
+/**
+ * The Harn-owned half of the vocabulary, with its pin checked.
+ *
+ * Throws rather than returning empty when the spec is missing, unparseable, or
+ * pinned to a different Harn than the repository builds against. An empty
+ * vocabulary would make every corpus pass, which is the exact shape of a gate
+ * that measures nothing.
+ */
+pub fn vendored_phrases(fs: HarnessFs, root: string) -> list<ProseViolation> {
+  const spec_path = path_join(root, SPEC_REL)
+  const raw = try {
+    fs.read_text(spec_path)
+  }
+  if is_err(raw) {
+    throw "user-facing prose vocabulary missing or unreadable: ${spec_path}"
+  }
+  const parsed = try {
+    json_parse(unwrap(raw))
+  }
+  if is_err(parsed) {
+    throw "user-facing prose vocabulary is not valid JSON: ${spec_path}"
+  }
+  const spec = unwrap(parsed)
+  const pinned = to_string(spec?.vendoredFrom?.harnVersion ?? "").trim()
+  const version_raw = try {
+    fs.read_text(path_join(root, HARN_VERSION_REL))
+  }
+  if is_err(version_raw) {
+    throw "cannot read ${HARN_VERSION_REL}; the vendored pin cannot be checked"
+  }
+  const actual = trim(unwrap(version_raw))
+  if pinned != actual {
+    throw "vendored prose vocabulary is pinned to ${pinned} but the repository builds "
+      + "against ${actual}; re-read the Harn sources named in ${SPEC_REL} and restamp it"
+  }
+  let out: list<ProseViolation> = []
+  for entry in spec?.phrases ?? [] {
+    const phrase = to_string(entry?.phrase ?? "").trim()
+    if phrase != "" {
+      out = out
+        + [
+          {
+            term: phrase,
+            source: "${SPEC_REL} (harn ${pinned})",
+            evidence: to_string(entry?.evidence ?? ""),
+          },
+        ]
+    }
+  }
+  if len(out) == 0 {
+    throw "${SPEC_REL} declares no phrases; the checker cannot run"
+  }
+  return out
+}
+
+/** Every tool name Burin exposes, from the registry the VM itself reads. */
+pub fn tool_name_tokens() -> list<string> {
+  const registry = tool_annotations_registry()
+  const names = keys(registry).sorted()
+  if len(names) == 0 {
+    throw "tool_annotations_registry() is empty; the checker cannot run"
+  }
+  return names
+}
+
+/** Loop-policy stop reasons, parsed from the owner the stop-reason gate pins. */
+pub fn stop_reason_tokens(fs: HarnessFs, root: string) -> list<string> {
+  const path = path_join(root, STOP_REASON_OWNER_REL)
+  const source = try {
+    fs.read_text(path)
+  }
+  if is_err(source) {
+    throw "stop-reason owner missing or unreadable: ${path}"
+  }
+  let values: list<string> = []
+  for line in prose_code_lines(unwrap(source)) {
+    for capture in regex_captures(
+      "pub const [A-Z][A-Z0-9_]*\\s*:\\s*string\\s*=\\s*\"([a-z0-9_]+)\"",
+      line,
+    )
+      ?? [] {
+      values = values + [to_string(capture?.groups[0] ?? "")]
+    }
+  }
+  if len(values) == 0 {
+    throw "no stop-reason constants found in ${path}; the checker cannot run"
+  }
+  return values.sorted()
+}
+
+/** The whole vocabulary, assembled from its three owners. */
+pub fn control_plane_vocabulary(fs: HarnessFs, root: string) -> list<ProseViolation> {
+  let out = vendored_phrases(fs, root)
+  for name in tool_name_tokens() {
+    out = out
+      + [
+        {
+          term: name,
+          source: "lib/tools/annotations.harn::tool_annotations_registry",
+          evidence: if bare_word_tool(name) {
+            "an internal tool name"
+          } else {
+            "an internal tool name, matched only in backticks"
+          },
+        },
+      ]
+  }
+  for reason in stop_reason_tokens(fs, root) {
+    out = out
+      + [
+        {
+          term: reason,
+          source: "lib/runtime/stop-reasons.harn",
+          evidence: "a raw stop reason, which reaches the model as an authoritative fact",
+        },
+      ]
+  }
+  return out
+}
+
+fn term_present(text: string, lowered: string, entry: ProseViolation) -> bool {
+  const term = entry.term
+  if entry.source == "lib/tools/annotations.harn::tool_annotations_registry" {
+    if text.contains("`" + term + "`") {
+      return true
+    }
+    return bare_word_tool(term) && lowered.contains(term.lower())
+  }
+  return lowered.contains(term.lower())
+}
+
+/**
+ * Every vocabulary term present in one user-facing message.
+ *
+ * Case-insensitive, and deliberately literal: a term assembled at runtime, a
+ * paraphrase, or a synonym the model invents is NOT visible to this check. The
+ * gate says so in its own output rather than implying it caught everything.
+ */
+pub fn control_plane_violations(
+  text: string,
+  vocabulary: list<ProseViolation>,
+) -> list<ProseViolation> {
+  const lowered = text.lower()
+  let out: list<ProseViolation> = []
+  for entry in vocabulary {
+    if term_present(text, lowered, entry) {
+      out = out + [entry]
+    }
+  }
+  return out
+}
+
+/**
+ * The user-facing closing messages persisted in one session store.
+ *
+ * The store keeps TWO public assistant spans per turn. One is the display
+ * projection, which is what a person sees. The other carries `raw_message` and
+ * is the unparsed model output, which the renderer never paints and which still
+ * contains the completion marker. Measuring the second and calling it
+ * user-facing is a mistake this lane already made once; the discriminator is
+ * the presence of `raw_message`, and it is the whole reason this function
+ * exists instead of a query.
+ */
+pub fn display_span_texts(
+  _harness: {fs: HarnessFs, sqlite: HarnessSqlite},
+  read: dict,
+) -> list<string> {
+  let out: list<string> = []
+  for event in read?.events ?? [] {
+    const transcript = event?.payload?.transcript_event
+    if type_of(transcript) != "dict" {
+      continue
+    }
+    if to_string(transcript?.role ?? "") != "assistant" {
+      continue
+    }
+    if to_string(transcript?.visibility ?? "") != "public" {
+      continue
+    }
+    if len(keys(event?.raw_message ?? {})) > 0 {
+      continue
+    }
+    const text = to_string(transcript?.text ?? "").trim()
+    if text != "" {
+      out = out + [text]
+    }
+  }
+  return out
+}

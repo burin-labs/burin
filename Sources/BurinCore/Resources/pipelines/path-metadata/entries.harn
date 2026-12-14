@@ -1,0 +1,37 @@
+// path-metadata/entries.harn
+//
+// Enumerate all metadata entries in a namespace (or every namespace
+// when none is given). Wraps Harn v0.8.31's
+// `path_metadata_entries(namespace?, opts?)` so dashboards / scripts
+// can iterate the populated path-scoped facts without re-scanning
+// disk shards by hand.
+//
+// Input envelope:
+//
+//     {
+//       "namespace": "burin:enrichment",     // optional; nil → all
+//       "opts": {}                           // optional, forwards verbatim
+//     }
+//
+// Output (host_set_result):
+//
+//     {
+//       "ok": true,
+//       "namespace": "burin:enrichment",
+//       "entries": [
+//         { "path": "src/foo.rs", "kind": "file", "data": { ... } },
+//         ...
+//       ]
+//     }
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+pipeline default(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const {namespace = nil, opts = {}} = input ?? {}
+  const entries = harness.project.path_metadata_entries({namespace: namespace, options: opts})
+  host_set_result(
+    harness,
+    json_stringify({ok: true, namespace: namespace ?? "", entries: entries ?? []}),
+  )
+}

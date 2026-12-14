@@ -1,0 +1,191 @@
+//
+//  CodeEditorView+Body.swift
+//  burin
+//
+//  Extension containing the body view, notification handlers, and
+//  content change observers for CodeEditorView.
+//
+
+import SwiftUI
+
+extension CodeEditorView {
+
+    // MARK: - Gutter Helpers
+
+    var gutterMarks: [DiagnosticGutterMark] {
+        fileDiagnostics.gutterMarks()
+    }
+
+    func gutterMark(forLine line: Int) -> DiagnosticGutterMark? {
+        gutterMarks.first { $0.id == line - 1 }
+    }
+
+    func probeOverlayOffset(forLine line: Int) -> CGFloat {
+        CGFloat(max(0, line - 1)) * (themeManager.baseFontSize + 4) + 4
+    }
+
+    // MARK: - Inline Diff Highlights
+
+    /// Compute inline diff highlight lines for the current file from pending edits.
+    var diffHighlightLines: [Int: DiffLineHighlight] {
+        let pendingForFile = pendingEditsManager.pendingEdits.filter {
+            $0.filePath == filePath && $0.status == .pending
+        }
+        guard let edit = pendingForFile.last else { return [:] }
+
+        let hunks = edit.hunks
+        var result: [Int: DiffLineHighlight] = [:]
+
+        for (hunkIdx, hunk) in hunks.enumerated() {
+            if hunkIdx < edit.hunkStatuses.count && edit.hunkStatuses[hunkIdx].status != .pending {
+                continue
+            }
+
+            for line in hunk.lines {
+                if case .addition = line.type, let lineNum = line.newLineNumber {
+                    result[lineNum] = .added
+                }
+            }
+        }
+        return result
+    }
+
+    /// Describes a hunk overlay position for the per-hunk accept/reject buttons
+    struct HunkOverlayInfo: Identifiable {
+        let id: Int
+        let editId: UUID
+        let firstLine: Int
+        let additions: Int
+        let deletions: Int
+    }
+
+    /// Compute per-hunk overlay positions for pending edits on the current file
+    var hunkOverlays: [HunkOverlayInfo] {
+        let pendingForFile = pendingEditsManager.pendingEdits.filter {
+            $0.filePath == filePath && $0.status == .pending
+        }
+        guard let edit = pendingForFile.last else { return [] }
+
+        let hunks = edit.hunks
+        var overlays: [HunkOverlayInfo] = []
+
+        for (hunkIdx, hunk) in hunks.enumerated() {
+            if hunkIdx < edit.hunkStatuses.count && edit.hunkStatuses[hunkIdx].status != .pending {
+                continue
+            }
+
+            let firstNewLine = hunk.lines.first(where: { $0.newLineNumber != nil })?.newLineNumber ?? 1
+            let additions = hunk.lines.filter { $0.type == .addition }.count
+            let deletions = hunk.lines.filter { $0.type == .deletion }.count
+
+            overlays.append(HunkOverlayInfo(
+                id: hunkIdx,
+                editId: edit.id,
+                firstLine: firstNewLine,
+                additions: additions,
+                deletions: deletions
+            ))
+        }
+        return overlays
+    }
+
+    // MARK: - Notification Handlers
+
+    var notificationHandlers: some View {
+        EmptyView()
+            .onReceive(NotificationCenter.default.publisher(for: .findInFile)) { _ in
+                find.isVisible = true
+                find.focusRequestToken = UUID()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .goToLine)) { _ in
+                goToLine.text = ""
+                goToLine.isVisible = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .toggleBlame)) { _ in
+                showBlame.toggle()
+                if showBlame {
+                    let dir = (filePath as NSString).deletingLastPathComponent
+                    blameService.fetchBlame(filePath: filePath, projectRoot: dir, currentContent: document.content)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .editorVisibleRangeChanged)) { notification in
+                if let first = notification.userInfo?["firstLine"] as? Int,
+                   let last = notification.userInfo?["lastLine"] as? Int {
+                    let sourcePath = notification.userInfo?["filePath"] as? String ?? ""
+                    guard sourcePath == filePath else { return }
+                    updateViewport(firstVisibleLine: first, lastVisibleLine: last)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .editorSelectionsChanged)) { notification in
+                let sourcePath = notification.userInfo?["filePath"] as? String ?? ""
+                guard sourcePath == filePath,
+                      let ranges = notification.userInfo?["ranges"] as? [NSRange] else { return }
+                editorSelections = ranges.map(EditorSelection.init(range:))
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .agentFilesChanged)) { notification in
+                if let files = notification.userInfo?["files"] as? [String],
+                   files.contains(filePath) || files.contains(where: { filePath.hasSuffix($0) }) {
+                    Task { await document.loadFile() }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .inlineAIEdit)) { _ in
+                NotificationCenter.default.post(
+                    name: .getEditorSelectionForInlineEdit,
+                    object: nil,
+                    userInfo: ["filePath": filePath]
+                )
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .editorSelectionForInlineEdit)) { notification in
+                if let selection = notification.userInfo?["selection"] as? String,
+                   let range = notification.userInfo?["range"] as? NSRange,
+                   let sourcePath = notification.userInfo?["filePath"] as? String,
+                   sourcePath == filePath,
+                   !selection.isEmpty {
+                    inlineEdit.selectedCode = selection
+                    inlineEdit.selectionRange = range
+                    inlineEdit.isVisible = true
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .probeTypecheckSelection)) { _ in
+                guard EditorStateProvider.shared.activeFilePath == filePath else { return }
+                runProbeTypecheck(
+                    selectedText: EditorStateProvider.shared.selectedText,
+                    line: EditorStateProvider.shared.cursorLine
+                )
+            }
+    }
+
+    // MARK: - Content Change Handler
+
+    func handleContentChange(newValue: String) {
+        let signpostState = EditorPerfSignposts.begin("HandleContentChange")
+        defer { EditorPerfSignposts.end("HandleContentChange", signpostState) }
+        lineCount = newValue.split(separator: "\n", omittingEmptySubsequences: false).count
+
+        if document.hasUnsavedChanges {
+            NotificationCenter.default.post(
+                name: .previewTabPromote,
+                object: nil,
+                userInfo: ["filePath": filePath]
+            )
+        }
+        NotificationCenter.default.post(
+            name: .editorContentDidChange,
+            object: nil,
+            userInfo: ["filePath": filePath]
+        )
+
+        documentVersion += 1
+        Task {
+            await lspManager.updateDocument(path: filePath, content: newValue, version: documentVersion)
+        }
+
+        gitGutter.updateGutter(forFile: filePath, currentContent: newValue)
+
+        if showBlame {
+            blameService.invalidate(filePath: filePath)
+        }
+
+        scheduleDeferredEditorAnalysis(for: newValue, version: documentVersion)
+    }
+}

@@ -1,0 +1,390 @@
+/**
+ * One reviewed finding's shape, and how its evidence is decided.
+ *
+ * Split from `review-receipt.harn` at the file-length cap. This is the leaf:
+ * the receipt re-exports these names, and nothing here imports it back.
+ */
+import { ReviewChangeWitness } from "./review-anchor"
+import {
+  ReviewCommandEvidence,
+  ReviewSideChannelDenial,
+  review_evidence_verdict,
+  review_verification_reason,
+} from "./review-command-evidence"
+import { ReviewContractCitation } from "./review-contract-citation"
+import {
+  REVIEW_EVIDENCE_INSPECTION,
+  REVIEW_EVIDENCE_NONE,
+  REVIEW_EVIDENCE_PROJECT_CHECK,
+  review_evidence_kind_of,
+  review_evidence_withholds,
+} from "./review-evidence-kind"
+import { ReviewFindingDistinction } from "./review-finding-distinction"
+import {
+  ReviewRegressionClaim,
+  review_regression_refusal,
+  review_round_allows_finding,
+} from "./review-round-budget"
+import { review_tradeoff_decision } from "./review-stated-tradeoffs"
+
+/**
+ * Why a finding is or is not checked, as a closed vocabulary.
+ *
+ * `verified` is a claim someone ran a command against. `unverified` is a claim
+ * nobody checked. `refused` is a claim nobody COULD check here, because the
+ * command the reviewer needed was outside its authority.
+ *
+ * The third state is the point (bc#8060). Collapsing it into `unverified`
+ * makes a reviewer the harness would not let gather evidence read exactly like
+ * a reviewer that did not bother, and the number a reader draws a conclusion
+ * from — how many findings were checked — then reports a confinement decision
+ * as a model result.
+ */
+pub const REVIEW_VERIFICATIONS: list<string> = ["verified", "unverified", "refused"]
+
+pub type ReviewEvidenceGate = "" | "gated" | "confirmed_thread"
+
+pub struct ReviewFindingAttribution {
+  cause: string
+  reason: string
+  evidence: string
+  change: ReviewChangeWitness
+  /** Set by the diff owner, never trusted from model input. */
+  change_verified: bool
+}
+
+/**
+ * One more place the same rule is broken.
+ *
+ * A finding is one mechanism; its instances are every location that
+ * mechanism produces, each located by its own quote through the same resolver
+ * as the finding's primary quote. The author fixes the class once and every
+ * instance's thread closes under the finding's one fingerprint. Three findings
+ * that are one rule cost the author three fixes and the reviewer three rounds,
+ * and the author here is usually an agent paying the full round each time.
+ */
+pub struct ReviewFindingInstance {
+  file: string
+  line: int
+  quote: string
+}
+
+/** One reviewed defect, located and checkable. */
+pub struct ReviewFinding {
+  file: string
+  line: int
+  /**
+   * The mechanism's name, chosen by the reviewer and stable across heads.
+   *
+   * This is the finding's identity. `claim` cannot be: it is a sentence the
+   * model rewrites every time it describes the same defect, so hashing it made
+   * one mechanism a new finding on every push. On #8882 one rule was raised
+   * seven times under seven fingerprints, each correctly re-decided as still
+   * open, because no two wordings agreed.
+   *
+   * A slug is what a reviewer can deliberately repeat. Re-declaring it on the
+   * same file is how the reviewer says "the one I just re-decided", and the
+   * duplicate is then suppressed instead of opening a second thread.
+   */
+  rule: string
+  /**
+   * The open rules on this file that this finding is not, each with a reason.
+   *
+   * Required only when the file already carries an open finding under another
+   * rule. Reusing that rule says "the one you just re-decided"; naming it here
+   * says "a different mechanism, and here is how". Saying neither is refused,
+   * so a second thread on a file costs a sentence rather than nothing.
+   */
+  distinct_from: list<ReviewFindingDistinction>
+  claim: string
+  severity: string
+  evidence_command: string
+  verified: bool
+  /** One of `REVIEW_VERIFICATIONS`. `verified` is the bool of the same name. */
+  verification: string
+  /** Why, in the reviewer's own words, when the state is not `verified`. */
+  verification_reason: string
+  /**
+   * What the evidence command was, from `review-evidence-budget`: decided by
+   * the runtime from the dispatch record, never taken from the model.
+   */
+  evidence_kind: string
+  /** The completed evidence command's exit status, when it completed. */
+  evidence_exit: int?
+  /**
+   * Sandbox denials on optional side channels the completed evidence command
+   * touched, such as syslog. Kept as notes; they did not void the evidence.
+   */
+  side_channel_denials: list<ReviewSideChannelDenial>
+  /** A CI check the finding cites; the posting host reads whether it failed at this head. */
+  ci_check: string
+  /**
+   * A tradeoff the pull request states (`review-stated-tradeoffs`) that this finding is about, or "".
+   */
+  tradeoff: string
+  /** The reviewer's claim that the change does not do what that tradeoff states. */
+  contradicts_claim: bool
+  quote: string
+  /**
+   * Every other location of the same mechanism; the receipt refuses the whole finding when one cannot be located.
+   */
+  instances: list<ReviewFindingInstance>
+  blocking: bool
+  /** Runtime-owned state of a blocker demoted by the evidence gate. */
+  evidence_gate: ReviewEvidenceGate
+  attribution: ReviewFindingAttribution
+  /** The earlier reviewed head this finding says a later push regressed (`review-round-budget`). */
+  regression: ReviewRegressionClaim
+  /** The documented contract this finding says the change breaks, cited from the head. */
+  contract: ReviewContractCitation
+}
+
+/**
+ * A finding the receipt refused, and the reason.
+ *
+ * Rejections are returned to the model rather than dropped silently. A model
+ * that quoted code which is not in the file has misread the diff, and it can
+ * only correct that if it is told which quote failed to match.
+ */
+pub struct ReviewFindingRejection {
+  file: string
+  quote: string
+  claim: string
+  reason: string
+}
+
+/**
+ * A finding with its evidence decided from this turn's dispatch records.
+ *
+ * A refused command stays refused. A completed one is classified by its argv
+ * and exit status; only a reproduction or a failed project check withholds.
+ * Anything else, including a command named but never run, does not.
+ */
+pub fn review_finding_with_evidence(
+  finding: ReviewFinding,
+  evidence: ReviewCommandEvidence,
+  tracked: list<string>,
+  changed: list<string>,
+) -> ReviewFinding {
+  const command = finding.evidence_command
+  const refused = finding.verification == "refused"
+    || review_evidence_verdict(command, true, evidence)?.verification == "refused"
+  const completed = !refused && command != "" && evidence.completed.contains(command)
+  const kind = completed ? review_evidence_kind_of(command, tracked, changed) : REVIEW_EVIDENCE_NONE
+  const exit = completed ? to_int(evidence.exits[command]) : nil
+  const side_channel_denials: list<ReviewSideChannelDenial> = completed ? to_list(
+    evidence.side_channel_denials[command] ?? [],
+  ) : []
+  const verified = completed && review_evidence_withholds(kind, exit)
+  const verification = refused ? "refused" : verified ? "verified" : "unverified"
+  const reason = if refused {
+    review_evidence_verdict(command, true, evidence)?.reason ?? finding.verification_reason
+  } else if verified {
+    ""
+  } else if kind == REVIEW_EVIDENCE_INSPECTION {
+    "the evidence reads or re-encodes the code rather than running the project's own check"
+  } else if kind == REVIEW_EVIDENCE_PROJECT_CHECK {
+    "the project check passed"
+  } else {
+    review_verification_reason("unverified", command, "")
+  }
+  return ReviewFinding {
+    file: finding.file,
+    line: finding.line,
+    rule: finding.rule,
+    distinct_from: finding.distinct_from,
+    claim: finding.claim,
+    severity: finding.severity,
+    evidence_command: command,
+    verified: verified,
+    verification: verification,
+    verification_reason: reason,
+    evidence_kind: kind,
+    evidence_exit: exit,
+    side_channel_denials: side_channel_denials,
+    ci_check: finding.ci_check,
+    tradeoff: finding.tradeoff,
+    contradicts_claim: finding.contradicts_claim,
+    quote: finding.quote,
+    instances: finding.instances,
+    blocking: finding.blocking,
+    evidence_gate: finding.evidence_gate,
+    attribution: finding.attribution,
+    regression: finding.regression,
+    contract: finding.contract,
+  }
+}
+
+/** A finding after its stated tradeoff is decided: kept, posted as a comment, or refused. */
+pub type ReviewTradeoffOutcome = {finding: ReviewFinding, refusal: string}
+
+/**
+ * Apply the stated-tradeoff rule (`review-stated-tradeoffs`) to one finding.
+ * A finding about a tradeoff the pull request states posts as a comment
+ * unless the change contradicts the statement or touches a safety area.
+ */
+pub fn review_finding_with_tradeoff(
+  finding: ReviewFinding,
+  declared: list<string>,
+  changed_files: list<string>,
+) -> ReviewTradeoffOutcome {
+  const decision = review_tradeoff_decision(
+    finding.tradeoff,
+    finding.contradicts_claim,
+    finding.file,
+    finding.blocking,
+    declared,
+    changed_files,
+  )
+  if !decision.demote {
+    return {finding: finding, refusal: decision.refusal}
+  }
+  return {finding: review_finding_advisory(finding), refusal: ""}
+}
+
+/** The same finding, posted as a comment rather than a blocker. */
+fn review_finding_advisory(
+  finding: ReviewFinding,
+  evidence_gate: ReviewEvidenceGate = "",
+  blocking: bool = false,
+) -> ReviewFinding {
+  return ReviewFinding {
+    file: finding.file,
+    line: finding.line,
+    rule: finding.rule,
+    distinct_from: finding.distinct_from,
+    claim: finding.claim,
+    severity: finding.severity,
+    evidence_command: finding.evidence_command,
+    verified: finding.verified,
+    verification: finding.verification,
+    verification_reason: finding.verification_reason,
+    evidence_kind: finding.evidence_kind,
+    evidence_exit: finding.evidence_exit,
+    side_channel_denials: finding.side_channel_denials,
+    ci_check: finding.ci_check,
+    tradeoff: finding.tradeoff,
+    contradicts_claim: finding.contradicts_claim,
+    quote: finding.quote,
+    instances: finding.instances,
+    blocking: blocking,
+    evidence_gate: evidence_gate,
+    attribution: finding.attribution,
+    regression: finding.regression,
+    contract: finding.contract,
+  }
+}
+
+/**
+ * Apply the evidence gate: a finding is blocking only when the runtime derived
+ * its evidence (an executed reproduction, a failed project check, or a failed CI
+ * check), never because a model asserted it or two models agreed.
+ *
+ * A finding that cites a CI check is left alone here: the host reads that check
+ * after the review and settles it (`apply_ci_evidence`). Everything else that
+ * is blocking without verified evidence is gated for independent review. Applied when the
+ * receipt is built, after the attribution and anchor rules have judged the
+ * model's own claim, so a model is still told to repair a witness it got wrong.
+ */
+pub fn review_finding_with_evidence_gate(finding: ReviewFinding) -> ReviewFinding {
+  if !finding.blocking || finding.verified {
+    return finding
+  }
+  if finding.ci_check != "" {
+    return review_finding_advisory(finding, "gated", true)
+  }
+  return review_finding_advisory(finding, "gated")
+}
+
+/** Every path a finding speaks to: its file, each instance, and its change witness. */
+fn review_finding_locations(finding: ReviewFinding) -> list<string> {
+  let paths: list<string> = [finding.file]
+  for path in finding.instances.map({ instance -> instance.file })
+    + [finding.attribution.change.file] {
+    if path != "" && !paths.contains(path) {
+      paths = paths + [path]
+    }
+  }
+  return paths
+}
+
+/**
+ * Apply the round budget (`review-round-budget`) to one finding: refuse an
+ * unproven regression claim, and post as a comment a NEW blocking finding on a
+ * late round unless it proves a regression or sits on a protected path. A
+ * finding restating a carried rule is re-decided on its thread instead.
+ */
+pub fn review_finding_with_round_budget(
+  finding: ReviewFinding,
+  reviewed_heads: list<string>,
+  head_sha: string,
+  evidence: ReviewCommandEvidence,
+  carried_rules: list<string>,
+  tracked: list<string>,
+  changed: list<string>,
+) -> ReviewTradeoffOutcome {
+  const refusal = review_regression_refusal(
+    finding.regression,
+    reviewed_heads,
+    head_sha,
+    evidence,
+    tracked,
+    changed,
+  )
+  if refusal != "" {
+    return {finding: finding, refusal: refusal}
+  }
+  const withholding = finding.blocking && finding.attribution.cause == "change_caused"
+  if !withholding
+    || review_round_allows_finding(
+      {reviewed_heads: reviewed_heads, carried_rules: carried_rules},
+      finding.rule,
+      finding.regression.head,
+      review_finding_locations(finding),
+    ) {
+    return {finding: finding, refusal: ""}
+  }
+  return {finding: review_finding_advisory(finding), refusal: ""}
+}
+
+/** What deciding a finding reads from its review, apart from this turn's evidence records. */
+pub type ReviewDecisionInputs = {
+  tracked: list<string>,
+  changed: list<string>,
+  /** The host-measured changed files only; a tradeoff never demotes on a parsed fallback. */
+  changed_files: list<string>,
+  declared_tradeoffs: list<string>,
+  /** Heads this reviewer reviewed earlier on the pull request; their count is the round. */
+  reviewed_heads: list<string>,
+  head_sha: string,
+  carried_rules: list<string>,
+}
+
+/**
+ * Decide one finding's evidence, stated tradeoff, and round budget, in
+ * that order. The one sequence both the emit and the forced partial receipt
+ * run, so neither can admit a row the other would refuse.
+ */
+pub fn review_finding_decided(
+  finding: ReviewFinding,
+  evidence: ReviewCommandEvidence,
+  inputs: ReviewDecisionInputs,
+) -> ReviewTradeoffOutcome {
+  const traded = review_finding_with_tradeoff(
+    review_finding_with_evidence(finding, evidence, inputs.tracked, inputs.changed),
+    inputs.declared_tradeoffs,
+    inputs.changed_files,
+  )
+  if traded.refusal != "" {
+    return traded
+  }
+  return review_finding_with_round_budget(
+    traded.finding,
+    inputs.reviewed_heads,
+    inputs.head_sha,
+    evidence,
+    inputs.carried_rules,
+    inputs.tracked,
+    inputs.changed,
+  )
+}

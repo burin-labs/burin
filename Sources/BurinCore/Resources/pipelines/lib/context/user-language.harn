@@ -1,0 +1,20 @@
+/**
+ * The host resolves the person's reply language from its own settings and
+ * passes `pipeline_input.user_language` as `{code, name}`. English, or no
+ * preference, leaves it absent so the default prompt stays unchanged.
+ */
+pub fn unified_loop_user_language_directive(fs: HarnessFs, input: dict) -> string {
+  const language = input?.user_language
+  if type_of(language) != "dict" {
+    return ""
+  }
+  const language_code = to_string(language?.code ?? "").trim()
+  const language_name = to_string(language?.name ?? "").trim()
+  if !language_code || !language_name {
+    return ""
+  }
+  return fs.render_prompt(
+    "@partials/user-language-directive.harn.prompt",
+    {language_name: language_name, language_code: language_code},
+  )
+}

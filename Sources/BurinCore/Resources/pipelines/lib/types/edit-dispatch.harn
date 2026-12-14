@@ -1,0 +1,586 @@
+import { StaticCheckEnvelope } from "../tools/static-check-contract"
+import { PreciseEditProof } from "./precise-edit-proof"
+
+/** Canonical edit-tool request shape after alias normalization. */
+pub struct EditDispatchRequest {
+  action: string
+  path: string
+  content: string
+  content_present: bool
+  function_name: string
+  new_body: string
+  symbol_name: string
+  new_text: string
+  name: string
+  signature: string
+  body: string
+  class_name: string
+  position: string
+  anchor: string
+  content_hash: string
+  import_statement: string
+  old_string: string
+  new_string: string
+  range_start: int?
+  range_end: int?
+  range_end_anchor: string
+  overwrite: bool
+  ops: list<EditDispatchRequest>
+  raw: dict<string, unknown>
+}
+
+/** Typed outcome of comparing authoritative pre-edit and post-edit checks. */
+pub struct AuthoritativeParseRejectState {
+  applicable: bool
+  available: bool
+  language: string
+  catalog_authoritative: bool
+  pre_available: bool
+  pre_errors: int
+  post_available: bool
+  post_errors: int
+  post_clean: bool
+  regression: bool
+  should_reject: bool
+  detail: string
+  reason_code: string
+  check_unavailable_reason: string
+  scratch_error: string
+  post_check: StaticCheckEnvelope
+}
+
+/** Typed result of consulting deterministic repair for an authoritative regression. */
+pub type PostEditCheckStatus = "none" | "ok" | "unchecked" | "advisory" | "blocking"
+
+pub type EditMutationStatus = "none" | "unknown" | "not_applied" | "applied"
+
+pub type EditOutcomeStatus = "none" \
+  | "unknown" \
+  | "rejected_not_applied" \
+  | "applied_clean" \
+  | "applied_still_failing"
+
+pub type PostEditCheck = {
+  schema: "burin.post_edit_check.v1",
+  status: PostEditCheckStatus,
+  blocking_diagnostics: bool,
+  diff_sanity_advisory: bool,
+  needs_next_turn_before_verify: bool,
+}
+
+pub type ToolEditOutcome = {
+  schema: "burin.tool_edit_outcome.v1",
+  edit_status: EditOutcomeStatus,
+  mutation_status: EditMutationStatus,
+  rejection_class: string,
+  post_edit_check_status: PostEditCheckStatus,
+  post_edit_check: PostEditCheck,
+}
+
+/** Ground-truth edit producer result before the tool dispatcher renders it. */
+pub type EditDispatchResult = {
+  text: string,
+  edit_outcome: ToolEditOutcome,
+  diagnostics_error_count: int?,
+  changed_paths: list<string>,
+  proof?: PreciseEditProof,
+}
+
+/** Typed handoff from diagnostics rendering into the authoritative reject step. */
+pub struct PostEditDiagnosticsResult {
+  result: string
+  post_edit_check: PostEditCheck
+  diagnostics_error_count: int?
+}
+
+/** Typed handoff from authoritative parse validation back to edit dispatch. */
+pub struct PostEditParseResult {
+  result: string
+  mutation_status: EditMutationStatus
+  rejection_class: string
+}
+
+fn edit_failure_receipt_optional_string(value: unknown) -> string? {
+  return type_of(value) == "string" ? value : nil
+}
+
+pub type EditMutationTruth = "yes" | "no" | "unknown"
+
+/** Collapse legacy booleans and string spellings into one durable mutation truth. */
+pub fn edit_mutation_truth_from_value(value: unknown) -> EditMutationTruth {
+  if type_of(value) == "bool" {
+    return value ? "yes" : "no"
+  }
+  if value == "yes" || value == "true" || value == "applied" {
+    return "yes"
+  }
+  if value == "no" || value == "false" || value == "not_applied" {
+    return "no"
+  }
+  return "unknown"
+}
+
+/** Preserve detector-owned keys while making the open JSON value contract explicit. */
+pub fn edit_open_fields_from_value(value: unknown) -> dict<string, unknown> {
+  if type_of(value) != "dict" {
+    return {}
+  }
+  let fields: dict<string, unknown> = {}
+  for key in value.keys() {
+    fields = fields + {[key]: value[key]}
+  }
+  return fields
+}
+
+/** Normalize the durable edit-failure receipt at its typed owner boundary. */
+pub fn edit_failure_receipt_from_value(
+  value: unknown,
+  expected_schema: string,
+) -> EditFailureReceipt? {
+  if type_of(value) != "dict" || value.schema != expected_schema {
+    return nil
+  }
+  return EditFailureReceipt {
+    schema: value.schema,
+    path: to_string(value.path ?? ""),
+    action: to_string(value.action ?? ""),
+    phase: to_string(value.phase ?? ""),
+    reason_code: to_string(value.reason_code ?? ""),
+    rejection_class: to_string(value.rejection_class ?? ""),
+    detector: to_string(value.detector ?? ""),
+    mutated: edit_mutation_truth_from_value(value.mutated),
+    rollback: to_string(value.rollback ?? ""),
+    before_sha256: edit_failure_receipt_optional_string(value.before_sha256),
+    original_sha256: edit_failure_receipt_optional_string(value.original_sha256),
+    restored_sha256: edit_failure_receipt_optional_string(value.restored_sha256),
+    after_sha256: edit_failure_receipt_optional_string(value.after_sha256),
+    rollback_error: edit_failure_receipt_optional_string(value.rollback_error),
+    recovery_verb: to_string(value.recovery_verb ?? ""),
+    facts: edit_open_fields_from_value(value.facts),
+  }
+}
+
+/** Stable, normalized event-log projection of one parse-reject branch. */
+pub struct PostEditParseRejectDecision {
+  schema: string
+  receipt_kind: string
+  session_id: string
+  path: string
+  action: string
+  enabled: bool
+  batch_deferred: bool
+  existed_before: bool
+  applicable: bool
+  handled: bool
+  language: string
+  catalog_authoritative: bool
+  check_available: bool
+  pre_available: bool
+  pre_errors: int
+  post_available: bool
+  post_errors: int
+  regression: bool
+  should_reject: bool
+  reason_code: string
+  check_unavailable_reason: string
+  scratch_error: string
+  rejected: bool
+  rollback_completed: bool
+  rollback_error: string
+}
+
+/** Stable tool-result receipt for a rejected edit and any rollback attempt. */
+pub struct EditFailureReceipt {
+  schema: string
+  path: string
+  action: string
+  phase: string
+  reason_code: string
+  rejection_class: string
+  detector: string
+  mutated: EditMutationTruth
+  rollback: string
+  before_sha256: string?
+  original_sha256: string?
+  restored_sha256: string?
+  after_sha256: string?
+  rollback_error: string?
+  recovery_verb: string
+  facts: dict<string, unknown>
+}
+
+fn edit_dispatch_source_or_empty(raw: unknown) -> any {
+  const kind = type_of(raw)
+  if kind == "dict" || kind == "struct" {
+    return raw
+  }
+  return {}
+}
+
+fn dict_or_empty(raw: unknown) -> dict<string, unknown> {
+  return edit_open_fields_from_value(raw)
+}
+
+/**
+ * The shared replacement-text alias pool. The edit schema historically named the
+ * same concept four different ways — `content` (line-range), `new_string`
+ * (exact_patch), `new_body` (replace_body), `new_text` (replace_symbol) — so a
+ * model that picked the wrong synonym for the action lost a whole turn to
+ * "missing content for replace_range". Collapse them to ONE pool so any synonym
+ * binds for any action. `raw` is `unknown` because batch ops arrive as a typed
+ * `EditDispatchRequest` STRUCT, not a dict, so we must use field access (which
+ * works on both struct and dict) — dynamic string indexing throws on structs.
+ *
+ * `own_first` lets each caller prefer the action's own canonical field before the
+ * shared pool, so a well-formed call that sets exactly one synonym always binds
+ * the intended one and ordering never matters.
+ */
+fn edit_replacement_alias(raw: unknown) -> unknown {
+  const source = edit_dispatch_source_or_empty(raw)
+  if source?.content != nil {
+    return source?.content
+  }
+  if source?.new_string != nil {
+    return source?.new_string
+  }
+  if source?.new != nil {
+    return source?.new
+  }
+  if source?.new_text != nil {
+    return source?.new_text
+  }
+  if source?.new_body != nil {
+    return source?.new_body
+  }
+  return source?.body
+}
+
+/** Resolve a replacement-text field, preferring `own_first` then the shared pool. */
+fn edit_replacement_payload(raw: unknown, own_first: unknown) -> unknown {
+  if own_first != nil {
+    return own_first
+  }
+  return edit_replacement_alias(raw)
+}
+
+/**
+ * Resolve the enclosing-type name for `insert_method`. `class` is a reserved
+ * keyword in Harn, so it cannot be read via struct/field access (`source?.class`
+ * fails to parse); reach it through dict indexing on the raw payload, falling
+ * back to the non-reserved synonyms a model might emit. Returns "" when none
+ * are present so the action's own "missing class" guidance fires.
+ */
+fn edit_dispatch_class_name(raw: unknown) -> string {
+  const source = edit_dispatch_source_or_empty(raw)
+  // Non-reserved synonyms first (safe via field access on struct or dict).
+  const synonym = source?.class_name ?? source?.type ?? source?.enclosing ?? source?.owner
+  if synonym != nil && to_string(synonym).trim() != "" {
+    return to_string(synonym)
+  }
+  // `class` is reserved — only the dict form exposes it, via string indexing.
+  if type_of(raw) == "dict" {
+    const direct = raw["class"]
+    if direct != nil {
+      return to_string(direct)
+    }
+  }
+  return ""
+}
+
+fn normalized_edit_content(raw: unknown) -> string {
+  // Line-range `content`: canonical is `content`/`body`, but tolerate the
+  // exact_patch/replace_* synonyms so `replace_range({ new_string: ... })` binds
+  // instead of erroring "missing content".
+  const source = edit_dispatch_source_or_empty(raw)
+  const own = if source?.content != nil {
+    source?.content
+  } else {
+    source?.body
+  }
+  return to_string(edit_replacement_payload(raw, own) ?? "")
+}
+
+fn normalized_edit_operations(value: unknown, fallback_path: string) -> list<EditDispatchRequest> {
+  let ops: list<EditDispatchRequest> = []
+  if type_of(value) != "list" {
+    return ops
+  }
+  for op in value {
+    ops = ops + [edit_dispatch_request_from_value(op, fallback_path)]
+  }
+  return ops
+}
+
+/** True only for numeric values or strings that are entirely an integer literal. */
+fn edit_range_end_is_strict_numeric(value: unknown) -> bool {
+  const kind = type_of(value)
+  if kind == "int" || kind == "float" {
+    return true
+  }
+  if kind != "string" {
+    return false
+  }
+  const text = to_string(value).trim()
+  if text == "" {
+    return false
+  }
+  const chars = text.split("")
+  let index = 0
+  for ch in chars {
+    if index == 0 && (ch == "-" || ch == "+") {
+      if len(chars) == 1 {
+        return false
+      }
+      index = index + 1
+      continue
+    }
+    if ch < "0" || ch > "9" {
+      return false
+    }
+    index = index + 1
+  }
+  return true
+}
+
+/**
+ * Preserve a textual `range_end` / `end` value separately from the numeric
+ * coercion. Weak models sometimes intend "replace from this anchor through the
+ * line containing this later anchor" and send `range_end: "def nextThing"`.
+ * Coercing that to nil loses useful intent and turns a repair into a generic
+ * missing-range loop. The dispatcher resolves this string fail-closed against
+ * the current file; numeric values still use the canonical `range_end` field.
+ */
+fn edit_range_end_anchor(raw: unknown) -> string {
+  const source = edit_dispatch_source_or_empty(raw)
+  const value = source?.range_end ?? source?.end
+  if value == nil {
+    return ""
+  }
+  if edit_range_end_is_strict_numeric(value) {
+    return ""
+  }
+  return to_string(value).trim()
+}
+
+/** Whether the caller explicitly supplied any replacement-text field. */
+fn edit_replacement_payload_present(raw: unknown) -> bool {
+  const source = edit_dispatch_source_or_empty(raw)
+  if type_of(raw) == "struct" {
+    return source?.content_present ?? false
+  }
+  if source?.content_present == true {
+    return true
+  }
+  if source?.content_present == false {
+    return false
+  }
+  return source?.content != nil
+    || source?.new_string != nil
+    || source?.new != nil
+    || source?.new_text != nil
+    || source?.new_body != nil
+    || (type_of(raw) == "dict" && source?.body != nil)
+}
+
+/** Resolve a range end after its start is known; replacement defaults to one line. */
+pub fn edit_dispatch_range_end(request: EditDispatchRequest, resolved_start: int) -> int {
+  const end = request.range_end ?? 0
+  return if end == 0 && edit_dispatch_action(request) == "replace_range" {
+    resolved_start
+  } else {
+    end
+  }
+}
+
+/** Coerce a raw tool payload or batch op into the typed edit dispatch request. */
+pub fn edit_dispatch_request_from_value(
+  raw: unknown,
+  fallback_path: string = "",
+) -> EditDispatchRequest {
+  const source = edit_dispatch_source_or_empty(raw)
+  const path = to_string(source?.path ?? fallback_path ?? "").trim()
+  return EditDispatchRequest {
+    action: to_string(source?.action ?? source?.op ?? "").trim(),
+    path: path,
+    content: normalized_edit_content(source),
+    content_present: edit_replacement_payload_present(source),
+    function_name: to_string(source?.function_name ?? "").trim(),
+    new_body: to_string(edit_replacement_payload(source, source?.new_body) ?? ""),
+    symbol_name: to_string(source?.symbol_name ?? "").trim(),
+    new_text: to_string(edit_replacement_payload(source, source?.new_text) ?? ""),
+    name: to_string(source?.name ?? "").trim(),
+    signature: to_string(source?.signature ?? ""),
+    body: to_string(source?.body ?? ""),
+    class_name: to_string(edit_dispatch_class_name(raw)).trim(),
+    position: to_string(source?.position ?? "end").trim(),
+    anchor: to_string(source?.anchor ?? "").trim(),
+    content_hash: to_string(
+      source?.content_hash ?? source?.hashline ?? source?.file_hash ?? source?.hash ?? "",
+    )
+      .trim(),
+    import_statement: to_string(
+      source?.import_statement ?? source?.statement ?? source?.import ?? "",
+    ),
+    old_string: to_string(source?.old_string ?? source?.old ?? ""),
+    new_string: to_string(
+      edit_replacement_payload(source, source?.new_string ?? source?.new) ?? "",
+    ),
+    range_start: to_int(source?.range_start ?? source?.line ?? source?.start),
+    range_end: to_int(source?.range_end ?? source?.end),
+    range_end_anchor: edit_range_end_anchor(source),
+    overwrite: source?.overwrite ?? false,
+    ops: normalized_edit_operations(source?.ops, path),
+    raw: dict_or_empty(raw),
+  }
+}
+
+/**
+ * Return the effective edit action, inferring it only from canonical fields
+ * that identify a single unambiguous action when the model omits `action`.
+ *
+ * Cheap models routinely emit an unambiguous structural intent — e.g.
+ * `edit({ function_name, new_body })` (a replace_body) or
+ * `edit({ symbol_name, new_text })` (a replace_symbol) — but forget the `action`
+ * discriminator, then burn turns re-appending the same malformed call to the
+ * bare "missing action" reject. These fields name their action one-to-one, so
+ * we infer them here (mirroring the long-standing `exact_patch` alias below).
+ *
+ * Single-point line-range fields are intentionally NOT inferred.
+ * `anchor`/`range_start` + `content` is ambiguous between insertion and
+ * replacement; inferring `insert_after` caused repair loops where a model meant
+ * "replace this line" but duplicated the stale line instead. A bounded range
+ * (`range_start`/`anchor` plus `range_end`/`range_end_anchor`) with replacement
+ * text is different: the end bound is meaningful for replacement, not insertion,
+ * and content distinguishes it from deletion, so infer `replace_range`.
+ */
+fn edit_dispatch_is_bounded_line_replacement(request: EditDispatchRequest) -> bool {
+  const has_start = request.range_start != nil || request.anchor != ""
+  const has_end = request.range_end != nil || request.range_end_anchor != ""
+  const has_structural_handle = request.function_name != ""
+    || request.symbol_name != ""
+    || request.name != ""
+    || request.signature != ""
+    || request.import_statement != ""
+  return has_start
+    && has_end
+    && request.content_present
+    && request.old_string == ""
+    && !has_structural_handle
+    && len(request.ops) == 0
+}
+
+pub fn edit_dispatch_action(request: EditDispatchRequest) -> string {
+  if request.action {
+    const explicit = request.action.lower()
+    if explicit == "append" || explicit == "append_text" {
+      return "append"
+    }
+    return request.action
+  }
+  if edit_dispatch_is_bounded_line_replacement(request) {
+    return "replace_range"
+  }
+  // exact_patch is the find/replace shape: an `old_string` to locate. It wins
+  // over the structural inferences below because old_string is the strongest,
+  // least-ambiguous signal of intent.
+  if request.old_string || request.raw?.new_string || request.raw?.new {
+    return "exact_patch"
+  }
+  // Structural action INFERENCE (#2432). A coherent edit that
+  // supplies a single, unambiguous location handle but omits `action` used to
+  // dead-reject with "missing action" — burning a whole turn on a syntactically
+  // valid edit. Infer the action from the present handle so a weak model that
+  // forgets the discriminator still applies. Each branch requires the field that
+  // the action's own dispatch reads, AND a replacement payload where the action
+  // mutates content, so a half-formed call still surfaces the right per-action
+  // "missing X" guidance rather than guessing wrong.
+  //   - symbol_name + new_text          -> replace_symbol
+  //   - function_name + new_body        -> replace_body
+  //   - function_name alone (no body)   -> remove_symbol  (the only function_name
+  //                                        action that needs no replacement text)
+  //   - name + signature                -> insert_function
+  //   - import_statement                -> add_import
+  // Inference is intentionally conservative: any field overlap that could mean
+  // two actions (e.g. function_name + new_body could be replace_body OR a
+  // mis-named replace_symbol) resolves to the field's canonical action, and a
+  // call carrying NO handle still returns "" so the caller emits missing-action.
+  if request.symbol_name && request.new_text {
+    return "replace_symbol"
+  }
+  if request.function_name && request.new_body {
+    return "replace_body"
+  }
+  // insert_method is the more specific of the two insertion shapes: it carries
+  // an enclosing `class_name` on top of name + signature, so it must be checked
+  // BEFORE insert_function (which would otherwise greedily claim the call).
+  if request.name && request.signature && request.class_name {
+    return "insert_method"
+  }
+  if request.name && request.signature {
+    return "insert_function"
+  }
+  if request.import_statement {
+    return "add_import"
+  }
+  // function_name with NO replacement payload is unambiguously a removal — the
+  // only structural action that reads function_name and needs no new text.
+  if request.function_name && !request.new_body && !request.new_text
+    && !request.content {
+    return "remove_symbol"
+  }
+  return ""
+}
+
+/** Normalize every batch op with the parent request path as its fallback path. */
+pub fn edit_dispatch_operations(request: EditDispatchRequest) -> list<EditDispatchRequest> {
+  return request.ops
+}
+
+/** Return the single structural symbol target for a normalized edit request. */
+pub fn edit_dispatch_single_target(request: EditDispatchRequest) -> string {
+  const action = edit_dispatch_action(request)
+  if action == "replace_body" || action == "remove_symbol" {
+    return request.function_name
+  }
+  if action == "replace_symbol" {
+    return request.symbol_name
+  }
+  if action == "insert_function" || action == "insert_method" {
+    return request.name
+  }
+  return ""
+}
+
+/**
+ * The missing-`action` rejection, aimed at the shape the caller actually sent.
+ *
+ * The generic form lists all thirteen actions, which is the right answer for a
+ * call carrying no location handle at all and the wrong one for a call that is
+ * a single word short of valid. A single-point handle (`anchor` or
+ * `range_start`) plus replacement text is exactly that case: it is a coherent
+ * edit whose only defect is the missing discriminator, and it is ambiguous
+ * between just THREE actions, not thirteen.
+ *
+ * It stays a rejection rather than an inference on purpose. `anchor` + content
+ * cannot be resolved from the fields — "insert before this line", "insert after
+ * it", and "replace it" are all consistent with what was sent — and #3768
+ * recorded the cost of guessing: inferring `insert_after` produced repair loops
+ * where a model meant "replace this line" and got the stale line duplicated
+ * instead. Naming the three candidates spends the same one round trip on a
+ * question the model can answer, instead of on a list it has to search.
+ */
+pub fn missing_edit_action_message(request: EditDispatchRequest) -> string {
+  const has_single_point_handle = request.anchor != "" || request.range_start != nil
+  const has_replacement_text = request.content_present
+    || request.new_text != ""
+    || request.new_body != ""
+  if has_single_point_handle && has_replacement_text {
+    const handle = if request.anchor != "" {
+      "`anchor`"
+    } else {
+      "`range_start`"
+    }
+    return "Error: missing action. You supplied ${handle} plus replacement text, which is a valid edit shape for THREE different actions, so it cannot be resolved for you: `insert_before` (put the text above the anchor), `insert_after` (put it below), or `replace_range` (overwrite the anchored line itself). Re-send the identical call with the one you mean added as `action`. To replace a span rather than a single point, add an end bound (`range_end` or `range_end_anchor`) and it resolves to replace_range without an explicit action."
+  }
+  return "Error: missing action, and the fields provided don't match any edit shape. Set `action` to one of: create, append, replace_body, replace_symbol, insert_function, insert_method, add_import, remove_symbol, replace_range, insert_after, insert_before, delete_range, exact_patch. Most common: to rewrite a function body, edit({ path, action: \"replace_body\", function_name: \"foo\", new_body: \"...\" }); to replace exact text, edit({ path, action: \"exact_patch\", old_string: \"...copied from the file...\", new_string: \"...\" }). For several edits to one file, pass path + ops: [{ op: \"replace_body\", ... }, ...]."
+}

@@ -1,0 +1,21 @@
+{
+  "description": "VS Code 호환 편집기에서 Burin/Harn 코딩 세션을 시작하거나 연결하세요.",
+  "burin.startOrAttach.title": "Burin: 세션 시작 또는 연결",
+  "burin.newSession.title": "Burin: 새 세션",
+  "burin.attachSession.title": "Burin: 세션 연결",
+  "burin.sendSelectedContext.title": "Burin: 선택한 컨텍스트 보내기",
+  "burin.approveRequest.title": "Burin: 대기 중인 요청 승인",
+  "burin.denyRequest.title": "Burin: 대기 중인 요청 거부",
+  "burin.copySessionLink.title": "Burin: 세션 링크 복사",
+  "burin.shareSession.title": "Burin: 세션 로케이터 공유",
+  "burin.exportSession.title": "Burin: 세션 JSON 내보내기",
+  "burin.showWorkflowTriggerRuns.title": "Burin: 워크플로 트리거 실행 표시",
+  "burin.openNative.title": "Burin: 네이티브 앱에서 열기",
+  "burin.refreshStatus.title": "Burin: 상태 새로 고침",
+  "burin.serverUrl.description": "로컬 Harn/Burin Agents API의 기본 URL입니다.",
+  "burin.serverToken.description": "로컬 Agents API용 Bearer 토큰입니다. 인증이 없는 localhost 서버라면 비워 두세요.",
+  "burin.command.description": "통합 터미널로 대체할 때 사용할 명령입니다.",
+  "burin.nativeUriScheme.description": "네이티브 Burin Code 앱에서 사용하는 URI 스킴입니다.",
+  "burin.statusPollIntervalSeconds.description": "상태 표시줄 새로 고침 간격(초)입니다. 폴링을 비활성화하려면 0으로 설정하세요.",
+  "burin.includeOpenTabPaths.description": "컨텍스트를 보낼 때 현재 보이는 편집기 탭의 경로를 포함합니다. 선택하지 않으면 파일 내용은 포함되지 않습니다."
+}

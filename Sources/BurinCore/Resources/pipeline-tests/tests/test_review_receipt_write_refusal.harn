@@ -1,0 +1,218 @@
+/**
+ * bc#9594 — an `emit_review` whose receipt could not be written is a FAILED
+ * tool call, and the forced receipt net still fires after it.
+ *
+ * The defect: a refused receipt write came back as an ordinary string, so the
+ * tool-result receipt recorded `ok: true`. A live review called `emit_review`
+ * 54 times over 30 minutes against an unwritable `--receipt` path and every
+ * one of those results read as a success to anything counting outcomes.
+ *
+ * The falsifier is `test_an_unwritable_receipt_fails_the_emit_review_call`: it
+ * drives the real tool registry through `agent_loop` and reads the outcome the
+ * VM stamped on the tool-result message. That flag is the same `ok` the VM
+ * writes into `harn.llm_tool_result_receipt.v1`, so an `ok` reading here is the
+ * receipt's reading. Its negative control is the writable-path case, which
+ * proves the outcome is read rather than absent.
+ *
+ * bc#8770 is the trap next to it: the net keys on the receipt being on disk,
+ * never on `emit_review` having been called or having succeeded, so a failed
+ * emit must leave it armed.
+ */
+import { agent_loop } from "std/agent/loop"
+import { with_capability_fixtures, with_llm_script, with_temp_dir } from "std/testing"
+import {
+  burin_loop_mode_completion_policy,
+} from "../../pipelines/lib/runtime/agent-loop-completion-policy"
+import { review_receipt_exists } from "../../pipelines/lib/runtime/review-forced-receipt"
+import {
+  REVIEW_DEADLINE_TERMINAL,
+  review_budget_shape,
+  review_deadline,
+  review_deadline_verdict,
+  review_loop_policy,
+} from "../../pipelines/lib/runtime/review-policy"
+import { review_context_for_input } from "../../pipelines/lib/runtime/review-receipt"
+import { define_review_tool } from "../../pipelines/lib/tools/review-tool"
+
+const DIFF = "diff --git a/fixture.harn b/fixture.harn\n"
+  + "--- a/fixture.harn\n+++ b/fixture.harn\n@@ -1,3 +1,3 @@\n"
+  + " fn full_suite_check() {\n-  delete(copy)\n+  try { delete(copy) }\n }\n"
+
+pipeline test_review_submission_publishes_its_nested_contract(harness: Harness) {
+  const registry = define_review_tool(tool_registry(), harness)
+  const entry = registry.tools[0]
+  const served = entry?.compact == true ? tool_description_summary(entry.description) : entry
+    .description
+  assert(to_string(served).contains("\"rule\":\"stable-kebab-case-mechanism\""))
+  assert(to_string(served).contains("\"file\":\"workspace-relative/path\""))
+  assert(to_string(served).contains("instances: [{file, quote}]"))
+  assert(to_string(served).contains("corrections: [{candidate_id, replacement_rule}]"))
+}
+
+/** What one scripted review run left behind. */
+type EmitRun = {result: dict?, emit_calls: int, stop_reason: string}
+
+/** The emit_review results the session recorded, in order. */
+fn emit_review_results(agent: HarnessAgent, session: string) -> list {
+  let out = []
+  for message in agent.session_messages(session) ?? [] {
+    if message?._harn?.kind == "tool_result" && message?._harn?.tool_name == "emit_review" {
+      out = out + [message]
+    }
+  }
+  return out
+}
+
+/**
+ * Run one scripted `emit_review` call through the live review policy and the
+ * real tool registry. The mock keeps calling `emit_review` once the script
+ * runs out, so `emit_calls` measures how long the loop kept retrying.
+ */
+fn run_one_emit(harness: Harness, receipt_path: string, call_id: string) -> EmitRun {
+  let recorded: EmitRun = {result: nil, emit_calls: 0, stop_reason: ""}
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {mode: "review", review: {receipt_path: receipt_path, diff: DIFF}},
+      },
+    ],
+    { _ ->
+      with_llm_script(
+        harness.llm,
+        [
+          {
+            tool_calls: [
+              {
+                id: call_id,
+                name: "emit_review",
+                arguments: {findings: [], resolutions: [], summary: "The cleanup change is clean."},
+              },
+            ],
+          },
+        ],
+        { ->
+          const session = "review-receipt-write-refusal-" + harness.random.uuid()
+          const options = review_loop_policy(harness)
+            + burin_loop_mode_completion_policy(harness, session, "review")
+            + {
+              provider: "mock",
+              tools: define_review_tool(tool_registry(), harness),
+              tool_format: "native",
+              session_id: session,
+              max_iterations: 1,
+              final_wrapup: false,
+            }
+          const loop = agent_loop(harness, "Review the cleanup change.", nil, options)
+          const results = emit_review_results(harness.agent, session)
+          recorded = {
+            result: results.filter({ message -> message?._harn?.tool_call_id == call_id })[0],
+            emit_calls: len(results),
+            stop_reason: to_string(loop?.stop_reason ?? ""),
+          }
+        },
+      )
+    },
+  )
+  return recorded
+}
+
+/**
+ * A receipt path whose parent is a regular file. No write can create it, and a
+ * `stat` of it answers "absent" rather than "exists", which is the shape of an
+ * out-of-scope `--receipt` path to both the writer and the net.
+ */
+fn blocked_receipt_path(fs: HarnessFs, root: string) -> string {
+  const blocker = path_join(root, "blocker")
+  fs.write_text(blocker, "not a directory\n")
+  return path_join(blocker, "review.json")
+}
+
+/** THE FALSIFIER. */
+pipeline test_an_unwritable_receipt_fails_the_emit_review_call(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = blocked_receipt_path(harness.fs, root)
+      const run = run_one_emit(harness, path, "unwritable")
+      const result = run.result
+      assert(result != nil, "the scripted emit_review call must have been dispatched and recorded")
+      assert(
+        result?._harn?.outcome == "error",
+        "a receipt that could not be written must record a failed call, got outcome "
+          + "${to_string(result?._harn?.outcome)}",
+      )
+      assert(result?.is_error == true, "the provider-facing result must be marked as an error")
+      const text = to_string(result?.content ?? "")
+      assert(
+        text.contains("could not write the review receipt to ${path}"),
+        "the write error must be the failure text the model reads, got: ${text}",
+      )
+      assert(!review_receipt_exists(harness.fs, path), "the fixture path must really be unwritable")
+      // A failed call satisfies neither `stop_after_successful_tools` nor the
+      // required-tool rule. Without the review policy's stop proposal the
+      // scripted loop retried the same path to the budget ceiling; with it the
+      // completion gate's verify budget bounds the retries, as it did before.
+      assert(
+        run.stop_reason != "max_iterations"
+          && run.emit_calls < review_budget_shape().ceiling / 2,
+        "a failed receipt write must not retry to the budget ceiling; got "
+          + "${to_string(run.emit_calls)} emit_review calls, stop ${run.stop_reason}",
+      )
+    },
+  )
+}
+
+/** NEGATIVE CONTROL: a receipt that lands is still a successful call. */
+pipeline test_a_written_receipt_is_a_successful_emit_review_call(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "review.json")
+      const result = run_one_emit(harness, path, "writable").result
+      assert(result != nil, "the scripted emit_review call must have been dispatched and recorded")
+      assert(
+        result?._harn?.outcome == "ok",
+        "a written receipt is a successful call, got outcome ${to_string(result?._harn?.outcome)}",
+      )
+      assert(review_receipt_exists(harness.fs, path), "the receipt must be on disk")
+    },
+  )
+}
+
+/**
+ * bc#8770: a failed emit must not disarm the net. Once the obstacle is gone,
+ * the wall net owes an emit and writes a partial receipt naming its terminal.
+ */
+pipeline test_the_forced_receipt_net_still_fires_after_a_failed_emit(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = blocked_receipt_path(harness.fs, root)
+      const result = run_one_emit(harness, path, "unwritable-then-forced").result
+      assert(result?._harn?.outcome == "error", "precondition: the emit_review call failed")
+      harness.fs.delete(path_join(root, "blocker"))
+      const context = unwrap(
+        review_context_for_input({review: {receipt_path: path, diff: DIFF}}, root),
+      )
+      const verdict = review_deadline_verdict(
+        harness.clock,
+        harness.fs,
+        context,
+        review_deadline(1000, 10000),
+        1000000,
+        {},
+      )
+      assert(verdict?.stop == true, "an expired wall with no receipt on disk must emit and stop")
+      assert(review_receipt_exists(harness.fs, path), "the net must have written the receipt")
+      const receipt = json_parse(harness.fs.read_text(path))
+      assert(receipt?.partial == true, "the net's receipt says it is partial")
+      assert(
+        to_string(receipt?.terminal ?? "") == REVIEW_DEADLINE_TERMINAL,
+        "the net's receipt names the terminal that forced it, got ${to_string(receipt?.terminal)}",
+      )
+    },
+  )
+}

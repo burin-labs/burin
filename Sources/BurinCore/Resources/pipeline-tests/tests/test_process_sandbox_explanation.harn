@@ -1,0 +1,159 @@
+import { with_temp_dir } from "std/testing"
+import {
+  agent_poll_command_result,
+  agent_wait_command_result,
+} from "../../pipelines/lib/host/background-command-tools"
+import { ProcessExecutionResult, normalize_process_result } from "../../pipelines/lib/host/process"
+import { agent_run_format_result } from "../../pipelines/lib/host/run-format"
+import { RunDispatchResult } from "../../pipelines/lib/types/run-dispatch"
+
+@heavy(threads: 2)
+@test(cases: [{name: "poll", args: [false]}, {name: "wait", args: [true]}])
+pipeline test_background_settlement_explains_the_typed_sandbox_denial(
+  harness: Harness,
+  wait: bool,
+) {
+  if !harness.system.sandbox_confinement().confines_processes {
+    skip("this host cannot confine the background child")
+  }
+  const explanation_prompt = path_join(
+    dirname(dirname(harness.fs.source_dir())),
+    "pipelines/lib/host/prompts/sandbox-file-access.harn.prompt",
+  )
+  assert(harness.fs.exists(explanation_prompt), "the actual explanation template must be measured")
+  with_temp_dir(
+    harness.fs,
+    { base ->
+      const workspace = path_join(base, "workspace")
+      harness.fs.mkdir(workspace)
+      const outside = path_join(base, "outside.txt")
+      harness.fs.write_text(outside, "outside read must not succeed\n")
+      harness.runtime.with_execution_policy(
+        {
+          sandbox_profile: "os_hardened",
+          workspace_roots: [workspace],
+          read_only_roots: [workspace, explanation_prompt],
+        },
+        fn() {
+          const start = harness.tools.run_command(
+            {argv: ["cat", outside], cwd: workspace, background: true},
+          )
+          const handle = start.handle_id
+          defer {
+            harness.tools.cancel_handle({handle_id: handle})
+          }
+          assert(type_of(handle) == "string" && handle != "", "real background handle must exist")
+          const settled = harness.tools.wait_command({handle_id: handle, timeout_ms: 10000})
+          assert_eq(settled.exit_code, 1)
+          assert(settled.denial != nil, "the actual producer must report a typed refusal")
+          assert_eq(settled.denial.observability, "inferred")
+          const result = if wait {
+            agent_wait_command_result(harness, {handle_id: handle, timeout_ms: 10000})
+          } else {
+            agent_poll_command_result(harness, {handle_id: handle})
+          }
+          assert_eq(result.run_outcome.command_status, "failed")
+          assert_eq(result.run_outcome.exit_code, 1)
+          assert_eq(result.run_outcome.handle_id, handle)
+          assert_eq(result.dispatch_error, false, "the denied child actually ran")
+          assert_eq(result.denial?.gate, "sandbox_denial")
+          assert_eq(result.denial?.resource, nil)
+          assert(
+            result.text.starts_with("Burin detected a likely sandbox access block"),
+            result.text,
+          )
+          assert(result.text.contains("/permissions add-read-root <folder>"))
+          assert(result.text.contains("did not report the exact blocked path"))
+        },
+      )
+    },
+  )
+}
+
+pipeline test_permission_prose_without_a_typed_refusal_does_not_gain_sandbox_wording(
+  harness: Harness,
+) {
+  const result = normalize_process_result({exit_code: 1, stderr: "Permission denied"})
+  const dispatch = formatted(harness, result, "cat ordinary-file")
+  assert_eq(dispatch.run_outcome.command_status, "failed")
+  assert_eq(dispatch.denial?.gate, "sandbox_denial", "legacy dispatch facts are unchanged")
+  assert_eq(dispatch.denial?.resource, nil)
+  assert(dispatch.text.contains("Permission denied"))
+  assert(!dispatch.text.contains("Burin detected"), dispatch.text)
+  assert(!dispatch.text.contains("add-read-root"), dispatch.text)
+}
+
+fn formatted(
+  harness: Harness,
+  result: ProcessExecutionResult,
+  command: string,
+) -> RunDispatchResult {
+  return agent_run_format_result(
+    harness,
+    result,
+    {command: command, intent: "", ecosystem: "", cwd: "", artifact_snapshot: nil},
+  )
+}
+
+fn refusal() -> dict {
+  return {
+    schema: "harn.process.sandbox_refusal.v1",
+    gate: "process_sandbox",
+    capability: "process.run",
+    mechanism: "home_read",
+    reason: "The command could not read outside its allowed folders.",
+    resource: nil,
+    observability: "inferred",
+    refused_paths: [],
+  }
+}
+
+pipeline test_process_retains_sandbox_refusal_before_rendering(harness: Harness) {
+  const result = normalize_process_result(
+    {exit_code: 1, stderr: "Fatal Python error: init_import_site", denial: refusal()},
+    {command: "sh ./probe.sh"},
+  )
+  assert(result.status == "completed", "a denied child still ran")
+  assert(result.sandbox_denial != nil, "the process boundary must retain Harn's refusal")
+  assert_eq(result.sandbox_denial.mechanism, "home_read")
+  const dispatch = formatted(harness, result, "sh ./probe.sh")
+  assert_eq(dispatch.denial?.gate, "sandbox_denial")
+  assert_eq(dispatch.denial?.resource, nil, "inferred refusals must not invent a precise path")
+  assert(dispatch.text.starts_with("Burin detected a likely sandbox access block"))
+  assert(dispatch.text.contains("/permissions add-read-root <folder>"))
+  assert(dispatch.text.contains("read access only and applies to all projects"))
+  assert(dispatch.text.contains("did not report the exact blocked path"))
+  assert(dispatch.text.contains("Fatal Python error"), "keep the original diagnostic")
+}
+
+pipeline test_malformed_sandbox_refusal_fails_at_process_boundary() {
+  const result = normalize_process_result({exit_code: 1, denial: refusal() + {resource: 42}})
+  assert_eq(result.status, "spawn_failed")
+  assert(result.error.contains("malformed sandbox refusal"))
+}
+
+pipeline test_sandbox_explanation_does_not_invent_denials_for_ordinary_failures(harness: Harness) {
+  const result = normalize_process_result({exit_code: 1, stderr: "AssertionError: expected 2"})
+  const dispatch = formatted(harness, result, "python test.py")
+  assert_eq(dispatch.denial, nil)
+  assert(dispatch.text.contains("AssertionError: expected 2"))
+  assert(!dispatch.text.contains("Burin detected"))
+}
+
+pipeline test_sandbox_explanation_uses_reported_resource_and_does_not_offer_read_for_write(
+  harness: Harness,
+) {
+  const result = normalize_process_result(
+    {
+      exit_code: 1,
+      stderr: "Permission denied",
+      denial: refusal()
+        + {mechanism: "write", resource: "/outside/output", observability: "observed"},
+    },
+  )
+  const dispatch = formatted(harness, result, "sh ./build.sh")
+  assert_eq(dispatch.denial?.resource, "/outside/output")
+  assert(dispatch.text.starts_with("Burin blocked access to `/outside/output`"))
+  assert(dispatch.text.contains("writes inside this project"))
+  assert(!dispatch.text.contains("add-read-root"))
+}

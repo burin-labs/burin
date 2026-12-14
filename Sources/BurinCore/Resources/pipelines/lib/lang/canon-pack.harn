@@ -1,0 +1,98 @@
+import { host_read_pipeline_resource } from "../host/workspace"
+pub import "../types/canon-pack"
+import { parse_json_or_nil } from "../types/coerce"
+
+let _canon_pack_manifest_cache: list<CanonPackManifestEntry> = []
+
+let _canon_pack_manifest_loaded: bool = false
+
+/** Return the bundled harn-canon pack manifest resource path. */
+pub fn canon_pack_manifest_resource_path() -> string {
+  return "data/canon-packs.json"
+}
+
+fn canon_selector_strings(raw: any) -> list<string> {
+  if type_of(raw) != "list" {
+    return []
+  }
+  let out: list<string> = []
+  for item in raw {
+    const text = to_string(item ?? "").trim().lower()
+    if text && !out.contains(text) {
+      out = out + [text]
+    }
+  }
+  return out
+}
+
+pub fn canon_extension_selector(value: string) -> string {
+  return to_string(value ?? "").trim().replace(".", "").lower()
+}
+
+fn normalized_canon_pack(pack: unknown) -> CanonPackManifestEntry? {
+  if type_of(pack) != "dict" {
+    return nil
+  }
+  const id = to_string(pack?.id ?? "").trim()
+  const title = to_string(pack?.title ?? "").trim()
+  const invariants = to_string(pack?.invariants ?? "").trim()
+  const fixtures = to_string(pack?.fixtures ?? "").trim()
+  if !id || !title || !invariants || !fixtures || type_of(pack?.extensions) != "list" {
+    return nil
+  }
+  return CanonPackManifestEntry {
+    id: id,
+    title: title,
+    invariants: invariants,
+    fixtures: fixtures,
+    extensions: canon_selector_strings(pack?.extensions),
+    file_names: canon_selector_strings(pack?.file_names ?? pack?.fileNames ?? []),
+  }
+}
+
+fn read_canon_pack_manifest_raw(harness: Harness) -> string {
+  return host_read_pipeline_resource(
+    pick(harness, ["fs", "env"]),
+    canon_pack_manifest_resource_path(),
+  )
+}
+
+/** Load and memoize harn-canon pack routes. */
+pub fn canon_pack_manifest(harness: Harness) -> list<CanonPackManifestEntry> {
+  if _canon_pack_manifest_loaded {
+    return _canon_pack_manifest_cache
+  }
+  const raw = read_canon_pack_manifest_raw(harness)
+  const parsed = parse_json_or_nil(raw) ?? {}
+  const packs = if type_of(parsed) == "dict" {
+    parsed?.packs ?? []
+  } else {
+    []
+  }
+  let normalized_packs: list<CanonPackManifestEntry> = []
+  for pack in packs {
+    const normalized = normalized_canon_pack(pack)
+    if normalized != nil {
+      normalized_packs = normalized_packs + [normalized]
+    }
+  }
+  _canon_pack_manifest_cache = normalized_packs
+  _canon_pack_manifest_loaded = true
+  return normalized_packs
+}
+
+/** First harn-canon pack whose extension selectors match `extension`. */
+pub fn canon_pack_for_extension(harness: Harness, extension: string) -> CanonPackManifestEntry? {
+  const normalized = canon_extension_selector(extension)
+  guard normalized else {
+    return nil
+  }
+  for pack in canon_pack_manifest(harness) {
+    for ext in pack.extensions {
+      if ext == normalized {
+        return pack
+      }
+    }
+  }
+  return nil
+}

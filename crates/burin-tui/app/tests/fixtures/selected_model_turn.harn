@@ -1,0 +1,24 @@
+import {
+  apply_selected_model,
+} from "../../../../../Sources/BurinCore/Resources/pipelines/lib/runtime/model-selection"
+
+pipeline default(harness: Harness) {
+  const session = harness.llm.call(
+    "session routing probe",
+    nil,
+    {max_tokens: 16, retries: 0, stream: false},
+  )
+  const actor_route = apply_selected_model(harness)
+  const actor = harness.llm.call(
+    "actor routing probe",
+    nil,
+    {
+      model: to_string(actor_route?.model ?? ""),
+      provider: to_string(actor_route?.provider ?? ""),
+      max_tokens: 16,
+      retries: 0,
+      stream: false,
+    },
+  )
+  harness.runtime.emit_response({text: "${session.text} / ${actor.text}"})
+}

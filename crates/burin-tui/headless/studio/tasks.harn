@@ -1,0 +1,188 @@
+import { parse_args } from "std/cli"
+import { read_bank, require_current_task, select_task } from "./bank.harn"
+import { SessionCloseOutcome, grading_allowed, tape_records } from "./recording.harn"
+
+type HeadlessReport = {
+  session_close?: SessionCloseOutcome,
+  studio?: {workspace: string},
+  usage?: {total_provider_calls?: int, llm_calls?: int},
+}
+
+const SPEC = [
+  {kind: "flag", name: "list", flags: ["--list"], default: false},
+  {kind: "option", name: "bank", flags: ["--bank"], default: nil},
+  {kind: "option", name: "task", flags: ["--task"], default: nil},
+  {kind: "option", name: "out", flags: ["--out"], default: nil},
+  {kind: "option", name: "model", flags: ["--model"], default: "claude-haiku-5-5"},
+  {kind: "option", name: "burin", flags: ["--burin"], default: "burin"},
+  {kind: "option", name: "max_spend", flags: ["--max-spend-usd"], default: "0.15"},
+  {kind: "option", name: "timeout", flags: ["--timeout"], default: "600"},
+]
+
+fn checked(process: HarnessProcess, program: string, args: list<string>, cwd: string) -> string {
+  const child = process.run({program: program, args: args, cwd: cwd, timeout_ms: 300000})
+  require child.success, "${program} failed (${child.exit_code}): ${child.stderr}\n${child.stdout}"
+  return child.stdout
+}
+
+fn main(harness: Harness) {
+  const options = parse_args(argv, SPEC)
+  require len(options?._errors ?? []) == 0 && len(options?._extras ?? []) == 0,
+    "invalid arguments: ${json_stringify(options?._errors ?? options?._extras)}"
+  if options?._help ?? false {
+    harness.stdio.println(
+      "tasks.harn --list | --task NAME --out PRIVATE_RUN [--model MODEL] [--burin PATH] [--max-spend-usd 0.15] [--timeout 600]\nRecords the selected task, then exits nonzero if its hidden checks fail.",
+    )
+    return
+  }
+  const root = path_normalize(path_join(harness.fs.cwd(), options.bank ?? harness.fs.source_dir()))
+  const tasks = read_bank(harness.process, root)
+  if options.list {
+    for task in tasks {
+      const baseline = task.baseline
+      const rate = if baseline == nil {
+        "unmeasured"
+      } else {
+        "${baseline.passed}/${baseline.trials} rough (${baseline.model})"
+      }
+      const screen = baseline?.recording
+      const recording = if screen == nil {
+        "tapes unscreened"
+      } else {
+        const status = if screen.branch_blocked {
+          "branch-blocked"
+        } else {
+          "tapes screened"
+        }
+        "${status}: ${screen.redacted_tapes}/${screen.tapes_screened} redacted (${screen.redaction_events} events)"
+      }
+      harness.stdio.println("${task.id}\t${task.language}\t${rate}\t${task.license}\t${recording}")
+    }
+    return
+  }
+  require options.task != nil, "--task is required; use --list"
+  const task = select_task(tasks, options.task)
+  require options.out != nil, "--out must name a new private recording directory"
+  const out = path_normalize(path_join(harness.fs.cwd(), options.out))
+  require !harness.fs.exists(out), "recording directory already exists: ${out}"
+  require to_float(options.max_spend) > 0.0 && to_int(options.timeout) > 0,
+    "spend and timeout must be positive"
+  harness.stdio.eprintln("Preparing ${task.id}; recording with ${options.model} into ${out}")
+  const scratch = harness.fs.mkdtemp("studio-${task.id}-")
+  const project = path_join(scratch, "project")
+  checked(
+    harness.process,
+    "python3",
+    [path_join(root, "prepare.py"), task.id, project],
+    harness.fs.cwd(),
+  )
+  checked(harness.process, "git", ["init", "-q"], project)
+  checked(harness.process, "git", ["add", "-A"], project)
+  checked(
+    harness.process,
+    "git",
+    [
+      "-c",
+      "user.name=Studio fixture",
+      "-c",
+      "user.email=studio@example.invalid",
+      "-c",
+      "commit.gpgsign=false",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "commit",
+      "-qm",
+      "Studio fixture",
+    ],
+    project,
+  )
+  const child = harness.process.run(
+    {
+      program: options.burin,
+      args: [
+        "headless",
+        "agent",
+        "--project",
+        project,
+        "--trust-workspace",
+        "--print-json",
+        "--model",
+        options.model,
+        "--verify-command",
+        task.verify,
+        "--record-tape",
+        out,
+        "--max-spend-usd",
+        options.max_spend,
+        "--timeout",
+        options.timeout,
+        "--task",
+        harness.fs.read_text(path_join(root, "tasks", task.id, "task.txt")),
+      ],
+      cwd: harness.fs.cwd(),
+      timeout_ms: (to_int(options.timeout) + 60) * 1000,
+    },
+  )
+  harness.fs.delete(scratch)
+  harness.stdio.eprintln(child.stderr)
+  if harness.fs.exists(out) {
+    harness.fs.write_text(path_join(out, "headless-result.json"), child.stdout)
+  }
+  const raw = json_parse(child.stdout)
+  const report: HeadlessReport = schema_expect(raw, schema_of(HeadlessReport))
+  require report.studio != nil
+    && (report.usage?.total_provider_calls ?? report.usage?.llm_calls ?? 0) > 0,
+    "recording did not reach a Studio workspace (exit ${child.exit_code}); see ${path_join(out, "headless-result.json")}"
+  require grading_allowed(report.session_close),
+    "recording has no confirmed session closure; hidden checks were withheld; see ${path_join(out, "headless-result.json")}"
+  require harness.fs.exists(path_join(out, "studio-run.json")), "recording has no saved run recipe"
+  const recorded_calls = len(tape_records(harness.fs, out, "llm_call"))
+  require recorded_calls > 0, "recording has no model call; no experiment can branch from it"
+  const redactions = len(tape_records(harness.fs, out, "payload_redaction"))
+  if redactions > 0 {
+    harness.stdio.eprintln(
+      "Recording is branch-blocked: ${redactions} redacted payload events; its workspace can still be graded.",
+    )
+  }
+  require_current_task(harness.process, root, task)
+  const result = harness.process.run(
+    {
+      program: "python3",
+      args: [path_join(root, "grade.py"), task.id, "--workspace", report.studio.workspace],
+      cwd: harness.fs.cwd(),
+      timeout_ms: 120000,
+    },
+  )
+  harness.stdio.eprintln(result.stdout)
+  harness.stdio.eprintln(result.stderr)
+  require_current_task(harness.process, root, task)
+  harness.fs.write_text(
+    path_join(out, "studio-task.json"),
+    json_stringify_pretty(
+      {
+        schema: "burin.studio_recorded_task.v1",
+        task: task.id,
+        fingerprint: task.fingerprint,
+        payload_redactions: redactions,
+      },
+    ),
+  )
+  harness.stdio.println(
+    json_stringify_pretty(
+      raw
+        + {
+          task_bank: {
+            task: task.id,
+            fingerprint: task.fingerprint,
+            recording_exit_code: child.exit_code,
+            recorded_model_calls: recorded_calls,
+            payload_redactions: redactions,
+            branch_blocked: redactions > 0,
+            grade_exit_code: result.exit_code,
+          },
+        },
+    ),
+  )
+  require result.success,
+    "${task.id}: hidden checks failed (exit ${result.exit_code}); recording saved in ${out}"
+}

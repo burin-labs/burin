@@ -1,0 +1,1075 @@
+// lib/runtime/assistant.harn
+//
+// The one owner of the assistant workspace (`burin --assistant`): which tools
+// the assistant gets, the connected services it may reach, the guidance for its
+// private workspace, the `remember` tool that writes what the user asked to be
+// remembered into user-scope memory, and the coordinator's workers.
+//
+// With a project open on a host that runs workers, the assistant is a
+// coordinator: its worker tools start full agents through the host's
+// `workers.*` capability, each in its own worktree, and the coordinator's loop
+// runs as a Harn daemon, so it idles when it has nothing to do and the host
+// wakes it when a worker finishes, asks, or the person steers. The goal ledger
+// is the set of goals the coordinator declared when it started workers; its
+// only authority is to veto an idle while a goal is unmet with no worker left
+// on it. It never ends the session: a met ledger idles like any other.
+import { goal, goal_check } from "std/agent/goal"
+import { agent_session_control_events, agent_session_push_bridge_injection } from "std/agent/state"
+import { ToolRegistry } from "std/tools"
+import { agent_memories_add } from "../context/learned-context"
+import { HostWorkspace, host_task, host_workspace } from "../host/runtime"
+import {
+  PROJECTED_CONNECTOR_TOOL,
+  projected_connector_services,
+} from "../integrations/connector-manifest"
+import { COORDINATOR_GOALS_UNMET } from "./stop-reasons"
+import {
+  natural_post_turn_stop,
+  post_turn_visible_response_text,
+} from "./workflow/terminal-response"
+
+const REMEMBER_TOOL: string = "remember"
+
+/**
+ * The coordinator's worker tools, one per host `workers.*` operation. Each is a
+ * host tool: Harn refuses a raw host call inside a tool handler, so the host
+ * runs the operation through its declared capability.
+ */
+pub const WORKER_TOOL_NAMES: list<string> = [
+  "start_worker",
+  "worker_status",
+  "steer_worker",
+  "answer_worker",
+  "stop_workers",
+  "merge_workers",
+]
+
+/** The parallel fan-out the coordinator's workers replace. */
+const DISPATCH_TOOL: string = "dispatch"
+
+/**
+ * How often an idle coordinator looks for a wake. Harn's daemon wait sleeps
+ * this long, then takes whatever the host queued; with a host attached a
+ * quiet interval wakes nothing, so idling costs no model call.
+ */
+const COORDINATOR_WAKE_INTERVAL_MS: int = 1000
+
+/** Vetoes for one unchanged set of waiting approvals before the coordinator may idle on it. */
+const LEDGER_MAX_VETOES: int = 2
+
+/** Built-in tools that stay useful when no project folder is open. */
+const PRIVATE_WORKSPACE_BUILTIN_TOOLS: list<string> = [
+  "web_search",
+  "web_fetch",
+  "ask_user",
+  "load_skill",
+  "tool_search",
+  "current_model",
+  "current_provider",
+  "current_context_window",
+  "current_harn_version",
+  "current_harness",
+  "list_folders",
+  "add_folder",
+  "remove_folder",
+]
+
+/**
+ * What a connected service does for the user, in their words.
+ *
+ * Open rather than a closed union: the purpose-built providers name their own
+ * capabilities below, and a projected connector names one after itself, which
+ * no list written here could have anticipated.
+ */
+pub type AssistantServiceCapabilityName = string
+
+/** One owner for the tools a connected service admits. */
+pub struct AssistantServiceCapability {
+  provider: string
+  name: AssistantServiceCapabilityName
+  admitted_tools: list<string>
+}
+
+const ASSISTANT_SERVICE_CAPABILITIES: list<AssistantServiceCapability> = [
+  AssistantServiceCapability {
+    provider: "duffel",
+    name: "flights",
+    admitted_tools: ["find_flights", "book_test_flight"],
+  },
+  AssistantServiceCapability {
+    provider: "google_workspace",
+    name: "calendar",
+    admitted_tools: ["check_calendar", "change_calendar"],
+  },
+  AssistantServiceCapability {
+    provider: "google_workspace",
+    name: "email",
+    admitted_tools: ["read_email", "change_email"],
+  },
+]
+
+/**
+ * Every service capability this session can offer.
+ *
+ * The hand-written rows describe providers Burin models in detail. The rest
+ * are derived from what the installed connectors declare about themselves, so
+ * installing a connector is enough to make it reachable and no entry has to be
+ * added here first (bc#6296).
+ */
+pub fn assistant_service_capabilities(input: dict = {}) -> list<AssistantServiceCapability> {
+  let capabilities = ASSISTANT_SERVICE_CAPABILITIES
+  for service in projected_connector_services(input) {
+    capabilities = capabilities
+      + [
+        AssistantServiceCapability {
+          provider: service.provider,
+          name: service.provider,
+          admitted_tools: [PROJECTED_CONNECTOR_TOOL],
+        },
+      ]
+  }
+  return capabilities
+}
+
+fn computer_enabled(input: dict = {}) -> bool {
+  const variant = lowercase(
+    to_string(input?.feature_flag_variants?.["agent.computer_use"] ?? "off").trim(),
+  )
+  return ["on", "true", "enabled"].contains(variant)
+}
+
+fn append_unique_tool_names(names: list<string>, extra: list<string>) -> list<string> {
+  let out = names
+  for name in extra {
+    if !out.contains(name) {
+      out = out + [name]
+    }
+  }
+  return out
+}
+
+/**
+ * The assistant's tool surface over `names`.
+ *
+ * A project session is unchanged. The assistant adds `remember` and the tools
+ * of every connected service; in its private workspace it first narrows to the
+ * built-ins that need no project. `web_names` is the host-gated web pair a
+ * read-only private turn still gets. With a project and a host that runs
+ * workers (`workers_available`), the worker tools replace `dispatch`: the
+ * coordinator's parallel work runs as full agents, never as in-process lanes.
+ */
+pub fn workspace_gated_tool_names(
+  names: list,
+  input: dict = {},
+  read_only: bool = false,
+  web_names: list = [],
+  workers_available: bool = false,
+) -> list {
+  const workspace = host_workspace(input)
+  if !workspace.assistant {
+    return names
+  }
+  let selected = names ?? []
+  if workers_offered(workspace, read_only, workers_available) {
+    selected = append_unique_tool_names(
+      selected.filter({ name -> name != DISPATCH_TOOL }).to_list(),
+      WORKER_TOOL_NAMES,
+    )
+  }
+  if !workspace.project_tools_enabled {
+    selected = selected.filter({ name -> PRIVATE_WORKSPACE_BUILTIN_TOOLS.contains(name) }).to_list()
+    if read_only {
+      selected = append_unique_tool_names(selected, web_names)
+    }
+    if computer_enabled(input) && names.contains("computer") {
+      selected = append_unique_tool_names(selected, ["computer"])
+    }
+  }
+  selected = append_unique_tool_names(selected, [REMEMBER_TOOL])
+  const enabled = input?.connected_services?.enabled ?? []
+  if type_of(enabled) != "list" {
+    return selected
+  }
+  for capability in assistant_service_capabilities(input) {
+    if enabled.contains(capability.provider) {
+      selected = append_unique_tool_names(selected, capability.admitted_tools)
+    }
+  }
+  return selected
+}
+
+/**
+ * Mode guidance for the private workspace, where the coding modes' lines do
+ * not apply, or nil when the session has a project and uses the ordinary
+ * mode lines.
+ */
+pub fn private_workspace_mode_lines_for_input(
+  fs: HarnessFs,
+  input: dict,
+  mode: string,
+  completion_line: string,
+  ask_completion_line: string,
+) -> list<string>? {
+  const workspace = host_workspace(input)
+  if !workspace.assistant || workspace.project_tools_enabled {
+    return nil
+  }
+  const shown_mode = ["agent", "ask", "plan", "architect"].contains(mode) ? mode : "agent"
+  return [
+    fs.render_prompt(
+      "prompts/assistant/private-workspace-mode.harn.prompt",
+      {
+        mode: shown_mode,
+        completion_line: shown_mode == "ask" ? ask_completion_line : completion_line,
+      },
+    )
+      .trim(),
+  ]
+}
+
+/** Host-observed unavailable services, narrowed before they enter a prompt. */
+pub fn assistant_unavailable_service_lines(fs: HarnessFs, input: dict) -> list<string> {
+  if !host_workspace(input).assistant {
+    return []
+  }
+  const raw = input?.connected_services?.unavailable
+  if type_of(raw) != "list" {
+    return []
+  }
+  let facts = []
+  for item in raw[0:16] {
+    if type_of(item) != "dict"
+      || type_of(item?.id) != "string"
+      || type_of(item?.name) != "string"
+      || type_of(item?.status) != "string"
+      || type_of(item?.recovery) != "string" {
+      continue
+    }
+    const status = item.status
+    if ![
+      "missing_auth",
+      "expired_credentials",
+      "revoked_credentials",
+      "missing_scopes",
+      "inaccessible_resource",
+      "transient_provider_outage",
+      "unknown",
+    ]
+      .contains(status)
+      || trim(item.id) == ""
+      || trim(item.name) == ""
+      || trim(item.recovery) == "" {
+      continue
+    }
+    facts = facts + [{service: item.name, recovery: item.recovery}]
+  }
+  if len(facts) == 0 {
+    return []
+  }
+  return [
+    fs.render_prompt(
+      "../../partials/unavailable-connected-services.harn.prompt",
+      {facts: json_stringify(facts)},
+    ),
+  ]
+}
+
+/** Longest quote saved, in characters: a rule or a fact, not a pasted document. */
+const REMEMBER_QUOTE_MAX = 500
+
+/**
+ * What the user typed this turn: the request that opened it, then every steer
+ * or queued message Harn accepted since. Read from the host's pipeline input
+ * and Harn's typed control record, never from transcript rows: user-role rows
+ * there also carry tool results and harness notes, which the user never wrote.
+ */
+fn user_typed_this_turn(harness: {env: HarnessEnv, agent: HarnessAgent}) -> list<string> {
+  let typed: list<string> = []
+  const task = host_task(harness.env).trim()
+  if task != "" {
+    typed = typed + [task]
+  }
+  const session_id = to_string(harness.agent.current_id() ?? "").trim()
+  if session_id == "" {
+    return typed
+  }
+  const controls = try {
+    agent_session_control_events(harness.agent, session_id)
+  } catch (e) {
+    []
+  }
+  for control in controls {
+    const text = to_string(control?.text ?? "").trim()
+    if ["steer", "queue"].contains(control?.action) && text != "" {
+      typed = typed + [text]
+    }
+  }
+  return typed
+}
+
+/** Case, curly quotes and runs of whitespace do not make a quote different words. */
+fn quote_form(text: string) -> string {
+  const straight = regex_replace(
+    r"[\x{2018}\x{2019}]",
+    "'",
+    regex_replace(r"[\x{201C}\x{201D}]", "\"", text),
+  )
+  return regex_replace(r"\s+", " ", straight).trim().lower()
+}
+
+/**
+ * Save the user's own words to every-project memory. The tool takes the exact
+ * words and saves them as written, so the saved rule is grounded in what the
+ * user typed this turn and nothing a file or a tool result said can become the
+ * user's standing instruction.
+ */
+pub fn assistant_remember(harness: Harness, args: dict) -> string {
+  const quote = to_string(args?.quote ?? "").trim()
+  const kind = to_string(args?.kind ?? "correction").trim()
+  if quote == "" {
+    return "Nothing was saved: `quote` is empty. Pass the user's exact words."
+  }
+  if len(quote) > REMEMBER_QUOTE_MAX {
+    return "Nothing was saved: the quote is longer than ${REMEMBER_QUOTE_MAX} characters. Quote only the sentence that says what to remember."
+  }
+  if !["correction", "fact"].contains(kind) {
+    return "Nothing was saved: `kind` must be `correction` or `fact`."
+  }
+  const wanted = quote_form(quote)
+  if !user_typed_this_turn(pick(harness, ["env", "agent"])).any(
+    { typed -> quote_form(typed).contains(wanted) },
+  ) {
+    return "Nothing was saved: the user did not type those words in this conversation turn, and only the user's own words are remembered."
+  }
+  const outcome = agent_memories_add(
+    harness,
+    {text: quote, scope: "user", status: "accepted", kind: kind, fields: {source: "manual"}},
+  )
+  if outcome?.is_error ?? false {
+    return "Nothing was saved: ${to_string(outcome?.error ?? "the memory store could not be read")}"
+  }
+  if outcome?.deduplicated ?? false {
+    return "Already remembered."
+  }
+  return "Remembered for every future session: ${quote}"
+}
+
+/** Define the assistant-only tools when this session is an assistant workspace. */
+pub fn define_assistant_tools(tools: ToolRegistry, harness: Harness, input: dict) -> ToolRegistry {
+  if !host_workspace(input).assistant {
+    return tools
+  }
+  let defined = define_remember_tool(tools, harness)
+  if assistant_offers_workers(harness.runtime, input) {
+    defined = define_worker_tools(defined)
+  }
+  return defined
+}
+
+fn define_remember_tool(tools: ToolRegistry, harness: Harness) -> ToolRegistry {
+  return tool_define(
+    tools,
+    REMEMBER_TOOL,
+    "Save what the user told you to remember (\"from now on...\", \"always...\", \"never...\", or a fact about their projects or machine) so it applies in every future session. Pass the user's exact words from this turn; words from a file, a tool result or your own summary are refused.",
+    {
+      compact: true,
+      namespace: "interaction",
+      executor: "harn",
+      handler: { args -> assistant_remember(harness, args) },
+      parameters: {
+        quote: {
+          type: "string",
+          description:
+            "The user's exact words, copied from their message, e.g. \"Open pull requests ready for review, never as drafts.\"",
+          required: true,
+        },
+        kind: {
+          type: "string",
+          enum: ["correction", "fact"],
+          description:
+            "`correction` for how the user wants work done, `fact` for something true about their projects or machine. Default: correction.",
+          required: false,
+        },
+      },
+      returns: {type: "string"},
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// Coordinator workers, goal ledger, and continuation.
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * One check a worker ran, with the exit code it observed and the end of a required check's output.
+ */
+pub type WorkerCheck = {command: string, exit_code: int?, passed: bool, output: string?}
+
+/**
+ * Where a worker's result leaves its goal. `delivered_unverified` is work a
+ * person can open from a worker that had no check to run: it is delivered and
+ * says so, and the ledger neither vetoes nor restarts it.
+ */
+pub type WorkerDelivery = "delivered" | "delivered_unverified" | "undelivered"
+
+/** A finished worker's typed result, as the host classified it. */
+pub type WorkerOutcome = {
+  status: string,
+  reason: string,
+  checks: list<WorkerCheck>,
+  pr_url: string?,
+  commits: int,
+  files_changed: int,
+  spend_usd: unknown,
+}
+
+/** An approval a running worker is waiting on. */
+pub type WorkerAsk = {request_id: string, tool: string?, input: unknown}
+
+/** One worker, decoded once from the host's `workers.list` record. */
+pub type WorkerRecord = {
+  id: string,
+  goal: string,
+  state: string,
+  branch: string,
+  /** Whether the project's checked-out branch holds every commit on `branch`. */
+  merged: bool,
+  spend_cap_usd: unknown,
+  result: WorkerOutcome?,
+  asks: list<WorkerAsk>,
+  /** Why the pool refused this goal's start; the record is then no worker at all. */
+  refusal: string?,
+}
+
+/** Whether this host runs coordinator workers through `workers.*`. */
+pub fn assistant_workers_available(runtime: HarnessRuntime) -> bool {
+  return runtime.host_has("workers", "start")
+}
+
+/**
+ * Whether the worker tools reach the model: an assistant session with a
+ * project open, not read-only, on a host whose pool can start a worker. The
+ * one rule behind the tool gate, the tool definitions, the persona's worker
+ * guidance and the coordinator's idling, so none of them follows a mode name
+ * while the gate strips the tools.
+ */
+fn workers_offered(workspace: HostWorkspace, read_only: bool, available: bool) -> bool {
+  return workspace.assistant && workspace.project_tools_enabled && !read_only && available
+}
+
+/** `workers_offered` for this session, reading the host's pool availability. */
+pub fn assistant_offers_workers(
+  runtime: HarnessRuntime,
+  input: dict,
+  read_only: bool = false,
+) -> bool {
+  return workers_offered(host_workspace(input), read_only, assistant_workers_available(runtime))
+}
+
+fn int_or_zero(value: unknown) -> int {
+  return type_of(value) == "int" ? value : 0
+}
+
+fn string_or_empty(value: unknown) -> string {
+  return type_of(value) == "string" ? value.trim() : ""
+}
+
+/**
+ * The host's result record, or nil when it is not one. A check without a
+ * boolean `passed` is dropped, which can only make a result fail the ledger.
+ */
+fn decode_worker_outcome(raw: unknown) -> WorkerOutcome? {
+  if type_of(raw) != "dict" || type_of(raw?.status) != "string" {
+    return nil
+  }
+  let checks: list<WorkerCheck> = []
+  if type_of(raw?.checks) == "list" {
+    for check in raw.checks {
+      if type_of(check) != "dict" || type_of(check?.passed) != "bool" {
+        continue
+      }
+      checks = checks
+        + [
+          {
+            command: string_or_empty(check?.command),
+            exit_code: type_of(check?.exit_code) == "int" ? check.exit_code : nil,
+            passed: check.passed,
+            output: type_of(check?.output) == "string" ? check.output : nil,
+          },
+        ]
+    }
+  }
+  const diff = type_of(raw?.diff) == "dict" ? raw.diff : {}
+  const pr_url = string_or_empty(raw?.pr_url)
+  return {
+    status: raw.status,
+    reason: string_or_empty(raw?.reason),
+    checks: checks,
+    pr_url: pr_url != "" ? pr_url : nil,
+    commits: int_or_zero(diff?.commits),
+    files_changed: int_or_zero(diff?.files_changed),
+    spend_usd: raw?.spend_usd,
+  }
+}
+
+/** Decode one `workers.list` entry; nil only when it has no id. */
+pub fn decode_worker_record(raw: unknown) -> WorkerRecord? {
+  if type_of(raw) != "dict" {
+    return nil
+  }
+  const id = string_or_empty(raw?.id)
+  if id == "" {
+    return nil
+  }
+  let asks: list<WorkerAsk> = []
+  const pending = raw?.live?.pendingAsks
+  if type_of(pending) == "list" {
+    for ask in pending {
+      const request_id = type_of(ask) == "dict" ? string_or_empty(ask?.requestId) : ""
+      if request_id != "" {
+        asks = asks
+          + [
+            {
+              request_id: request_id,
+              tool: type_of(ask?.tool) == "string" ? ask.tool : nil,
+              input: ask?.input,
+            },
+          ]
+      }
+    }
+  }
+  const goal = string_or_empty(raw?.goal)
+  return {
+    id: id,
+    goal: goal != "" ? goal : id,
+    state: string_or_empty(raw?.state),
+    branch: string_or_empty(raw?.branch),
+    merged: raw?.merged == true,
+    spend_cap_usd: raw?.spend_cap_usd,
+    result: decode_worker_outcome(raw?.result),
+    asks: asks,
+    refusal: raw?.state == "refused" ? string_or_empty(raw?.reason) : nil,
+  }
+}
+
+/**
+ * Whether one worker result meets the goal it served: it finished `done`, every
+ * check it reports ran and passed, at least one did, and it delivered work a
+ * person can open (a pull request, or commits on its branch).
+ *
+ * The host classifies `done` from the same evidence; the ledger reads the
+ * evidence again itself, so an empty or partial result never counts, whatever
+ * its status word says.
+ */
+pub fn worker_result_delivery(result: WorkerOutcome?) -> WorkerDelivery {
+  if result == nil || (result.pr_url == nil && result.commits == 0) {
+    return "undelivered"
+  }
+  // A worker with no check to run hands back unverified work. It is delivered,
+  // and says so; a restart could not verify it either.
+  if result.status == "unverified" && result.reason == "no_check_evidence" {
+    return "delivered_unverified"
+  }
+  if result.status != "done" || len(result.checks) == 0 {
+    return "undelivered"
+  }
+  if result.checks.any({ check -> !check.passed || (check.exit_code ?? 0) != 0 }) {
+    return "undelivered"
+  }
+  return "delivered"
+}
+
+/** Whether the result delivers its goal, verified or explicitly unverified. */
+pub fn worker_result_meets_goal(result: WorkerOutcome?) -> bool {
+  return worker_result_delivery(result) != "undelivered"
+}
+
+fn goal_ids(workers: list<WorkerRecord>) -> list<string> {
+  let ids: list<string> = []
+  for worker in workers {
+    if !ids.contains(worker.goal) {
+      ids = ids + [worker.goal]
+    }
+  }
+  return ids
+}
+
+/**
+ * Whether a worker's delivery has reached the project: a pull request, or a
+ * branch the project's checked-out branch already holds. A committed branch
+ * nobody merged is not delivered, however good its result.
+ */
+fn worker_delivery_landed(worker: WorkerRecord) -> bool {
+  return worker.result?.pr_url != nil || worker.merged
+}
+
+fn goal_met_by(workers: list<WorkerRecord>, goal_id: string) -> bool {
+  return workers.any(
+    { worker ->
+      worker.goal == goal_id && worker_result_meets_goal(worker.result)
+        && worker_delivery_landed(worker)
+    },
+  )
+}
+
+/** Goals a worker delivered whose branch is not yet in the project's tree. */
+fn unmerged_goals(workers: list<WorkerRecord>, unmet: list<string>) -> list<string> {
+  return unmet.filter(
+    { id ->
+      workers.any(
+        { worker ->
+          worker.goal == id && worker_result_meets_goal(worker.result)
+            && !worker_delivery_landed(worker)
+        },
+      )
+    },
+  )
+    .to_list()
+}
+
+/** The coordinator's goals and where each stands. */
+pub type GoalLedger = {
+  goals: int,
+  met: list<string>,
+  unmet: list<string>,
+  stalled: list<string>,
+  /** Delivered goals whose branch is not merged into the project's tree yet. */
+  unmerged: list<string>,
+  waiting: list<string>,
+}
+
+/**
+ * The coordinator's goal ledger, read from the pool's own records: one Harn
+ * goal criterion per goal the coordinator declared when it started workers,
+ * each met only by a worker result that `worker_result_meets_goal` accepts.
+ * `stalled` are unmet goals with no worker still running on them; `waiting`
+ * are running workers holding an approval only the coordinator can answer.
+ */
+pub fn assistant_goal_ledger(agent: HarnessAgent, workers: list<WorkerRecord>) -> GoalLedger {
+  const ids = goal_ids(workers)
+  let waiting: list<string> = []
+  for worker in workers {
+    if worker.state == "running" && len(worker.asks) > 0 {
+      waiting = waiting + [worker.id]
+    }
+  }
+  if len(ids) == 0 {
+    return {goals: 0, met: [], unmet: [], stalled: [], unmerged: [], waiting: waiting}
+  }
+  const ledger_goal = goal(
+    {
+      objective: "Every goal the coordinator handed to a worker is delivered with passing checks.",
+      success_criteria: ids.map(
+        { id -> {id: id, description: id, check: { facts -> goal_met_by(facts.workers, id) }} },
+      )
+        .to_list(),
+    },
+  )
+  const checked = goal_check(ledger_goal, {workers: workers})
+  const unmerged = unmerged_goals(workers, checked.unmet)
+  const stalled = checked.unmet.filter(
+    { id ->
+      !unmerged.contains(id)
+        && !workers.any({ worker -> worker.goal == id && worker.state == "running" })
+    },
+  )
+    .to_list()
+  return {
+    goals: len(ids),
+    met: checked.met,
+    unmet: checked.unmet,
+    stalled: stalled,
+    unmerged: unmerged,
+    waiting: waiting,
+  }
+}
+
+fn host_workers_list() -> list<WorkerRecord> {
+  const listed = try {
+    host_call("workers.list", {})
+  }
+  if !is_ok(listed) {
+    return []
+  }
+  const raw = unwrap(listed)?.workers
+  if type_of(raw) != "list" {
+    return []
+  }
+  let workers: list<WorkerRecord> = []
+  for entry in raw {
+    const worker = decode_worker_record(entry)
+    if worker != nil {
+      workers = workers + [worker]
+    }
+  }
+  return workers
+}
+
+/** The model-facing record of one worker: its typed result, and any ask it holds. */
+fn worker_view(worker: WorkerRecord) -> dict {
+  let view = pick(worker, ["id", "goal", "state", "branch", "merged"])
+  if worker.result != nil {
+    const result = worker.result
+    view = view
+      + {
+        result: pick(
+          result,
+          ["status", "reason", "checks", "pr_url", "commits", "files_changed", "spend_usd"],
+        ),
+        meets_goal: worker_result_meets_goal(result),
+        delivery: worker_result_delivery(result),
+      }
+  }
+  if len(worker.asks) > 0 {
+    view = view + {waiting_for_answer: worker.asks}
+  }
+  if worker.refusal != nil {
+    view = view + {refused: worker.refusal}
+  }
+  return view
+}
+
+fn workers_json(workers: list<WorkerRecord>) -> string {
+  return json_stringify(workers.map({ worker -> worker_view(worker) }).to_list())
+}
+
+fn worker_id_param(purpose: string) -> dict {
+  return {type: "string", required: true, description: "The worker id ${purpose}."}
+}
+
+/** The worker tools, each a host tool on one `workers.*` operation. */
+fn define_worker_tools(tools: ToolRegistry) -> ToolRegistry {
+  let defined = tool_define(
+    tools,
+    "start_worker",
+    "Start one worker on one independent unit of work. A worker is a full agent with every tool you have, in its own copy of the repository and on its own branch. Give it a self-contained task: the files it owns, what done looks like, the project's check to run before it finishes, and that it commits its work on its branch. It opens a pull request only when the project guidance or a remembered preference says to; otherwise its committed branch is the delivery. Start one worker per unit, all before waiting on any.",
+    {
+      namespace: "agent",
+      executor: "host_bridge",
+      host_capability: "workers.start",
+      parameters: {
+        task: {
+          type: "string",
+          required: true,
+          description: "The complete, self-contained unit of work.",
+        },
+        goal: {
+          type: "string",
+          required: true,
+          description:
+            "A short name for the goal this worker delivers, e.g. \"add-retry\". A replacement for a failed worker reuses the goal.",
+        },
+        verify_command: {
+          type: "string",
+          required: false,
+          description:
+            "The command that proves this unit, such as the item's own tests, when you know one; otherwise the project's declared check is used. The worker must pass it before it stops, and the result reports its outcome and output.",
+        },
+        spend_cap_usd: {
+          type: "number",
+          required: false,
+          description:
+            "The most this worker may spend, in USD. Omit it for an equal share of this session's spending limit.",
+        },
+        folder: {
+          type: "string",
+          required: false,
+          description:
+            "The folder to work in, one of list_folders' folders; omit it in a project session.",
+        },
+      },
+      returns: {type: "object"},
+    },
+  )
+  defined = tool_define(
+    defined,
+    "worker_status",
+    "Every worker you started and where it stands: running or finished; its result (status, the checks it ran with exit codes and the end of a failed check's output, its branch or pull request, spend); and any approval it is waiting on you to answer. A worker's work is delivered when its status is `done`. Status `unverified` with reason `no_check_evidence` and committed work is delivered unverified: report it as delivered without a check, and do not restart it. Read it once when you wake; never call it again to wait for a running worker. End your turn instead: you are woken when a worker finishes or waits for you, and each extra call spends the session's budget.",
+    {
+      namespace: "agent",
+      executor: "host_bridge",
+      host_capability: "workers.list",
+      parameters: {},
+      returns: {type: "object"},
+    },
+  )
+  defined = tool_define(
+    defined,
+    "steer_worker",
+    "Redirect one running worker: the text reaches it before its next step.",
+    {
+      namespace: "agent",
+      executor: "host_bridge",
+      host_capability: "workers.steer",
+      parameters: {
+        id: worker_id_param("to steer"),
+        text: {type: "string", required: true, description: "What to tell the worker."},
+      },
+      returns: {type: "object"},
+    },
+  )
+  defined = tool_define(
+    defined,
+    "answer_worker",
+    "Allow or deny one approval a worker is waiting on. Answer from the project guidance or a remembered preference when one covers it; otherwise ask the person with `ask_user` first.",
+    {
+      namespace: "agent",
+      executor: "host_bridge",
+      host_capability: "workers.answer",
+      parameters: {
+        id: worker_id_param("that is waiting"),
+        request_id: {
+          type: "string",
+          required: true,
+          description: "The `requestId` of the approval it is waiting on.",
+        },
+        outcome: {type: "string", required: true, enum: ["allow", "deny"]},
+      },
+      returns: {type: "object"},
+    },
+  )
+  defined = tool_define(
+    defined,
+    "stop_workers",
+    "Stop one worker, or every worker when no id is given. A stopped pool starts no new workers.",
+    {
+      namespace: "agent",
+      executor: "host_bridge",
+      host_capability: "workers.stop",
+      parameters: {
+        id: {
+          type: "string",
+          required: false,
+          description: "The worker to stop; omit to stop every worker.",
+        },
+      },
+      returns: {type: "object"},
+    },
+  )
+  return tool_define(
+    defined,
+    "merge_workers",
+    "Merge finished workers' branches into the project's checked-out branch, in the order the workers started: every finished worker with commits, or the ids you name. Returns which branches merged, which were already merged, and which conflicted with the files in conflict; a conflicting branch is not merged and the tree is left as it was. A goal is delivered only once its branch is merged (or it opened a pull request). For a conflict, resolve it yourself by merging that branch and fixing the files, or start a new worker on the same goal: workers start from the checked-out commit, so its work applies on top of what merged.",
+    {
+      namespace: "agent",
+      executor: "host_bridge",
+      host_capability: "workers.merge",
+      parameters: {
+        ids: {
+          type: "array",
+          required: false,
+          items: {type: "string"},
+          description: "The workers whose branches to merge; omit to merge every finished worker.",
+        },
+      },
+      returns: {type: "object"},
+    },
+  )
+}
+
+fn ledger_veto_store_key(session_id: string) -> string {
+  return "assistant.ledger_veto.${session_id}"
+}
+
+/**
+ * The ledger's one power: veto the coordinator going idle while a declared goal
+ * is unmet with no worker left on it, or while a worker waits on an approval
+ * only the coordinator can answer. Returns the feedback for that veto, or nil.
+ *
+ * Bounded per goal: a stalled goal is vetoed once. If its retry stalls too,
+ * the coordinator may stop and report it, however the rest of the ledger
+ * changes. Waiting approvals are vetoed at most `LEDGER_MAX_VETOES` times for
+ * one unchanged set. The veto never stops anything; when it says nothing the
+ * session idles, and a met ledger idles too.
+ */
+pub fn assistant_ledger_veto(
+  harness: Harness,
+  session_id: string,
+  workers: list<WorkerRecord>,
+) -> string? {
+  const ledger = assistant_goal_ledger(harness.agent, workers)
+  if len(ledger.stalled) == 0 && len(ledger.waiting) == 0 && len(ledger.unmerged) == 0 {
+    return nil
+  }
+  const key = ledger_veto_store_key(session_id)
+  const prior = harness.runtime.store_get(key)
+  const vetoed_goals: list<string> = type_of(prior?.vetoed_goals) == "list" ? prior
+    .vetoed_goals : []
+  const stalled = ledger.stalled.filter({ id -> !vetoed_goals.contains(id) }).to_list()
+  const fingerprint = json_stringify(ledger.waiting)
+  const waiting_count = if len(ledger.waiting) == 0 {
+    0
+  } else if prior?.waiting_fingerprint == fingerprint {
+    int_or_zero(prior?.waiting_count) + 1
+  } else {
+    1
+  }
+  const waiting = waiting_count > 0 && waiting_count <= LEDGER_MAX_VETOES ? ledger.waiting : []
+  // Delivered work that never reached the project's tree: vetoed for one
+  // unchanged set at most `LEDGER_MAX_VETOES` times, so a merge the
+  // coordinator cannot make ends in its report, not a loop.
+  const unmerged_fingerprint = json_stringify(ledger.unmerged)
+  const unmerged_count = if len(ledger.unmerged) == 0 {
+    0
+  } else if prior?.unmerged_fingerprint == unmerged_fingerprint {
+    int_or_zero(prior?.unmerged_count) + 1
+  } else {
+    1
+  }
+  const unmerged = unmerged_count > 0 && unmerged_count <= LEDGER_MAX_VETOES ? ledger.unmerged : []
+  harness.runtime.store_set(
+    key,
+    {
+      vetoed_goals: vetoed_goals + stalled,
+      waiting_fingerprint: fingerprint,
+      waiting_count: waiting_count,
+      unmerged_fingerprint: unmerged_fingerprint,
+      unmerged_count: unmerged_count,
+    },
+  )
+  if len(stalled) == 0 && len(waiting) == 0 && len(unmerged) == 0 {
+    return nil
+  }
+  return harness.fs.render_prompt(
+    "prompts/assistant/ledger-veto.harn.prompt",
+    {
+      stalled: workers_json(workers.filter({ worker -> stalled.contains(worker.goal) }).to_list()),
+      waiting: workers_json(workers.filter({ worker -> waiting.contains(worker.id) }).to_list()),
+      unmerged: workers_json(
+        workers.filter({ worker -> unmerged.contains(worker.goal) && !worker.merged }).to_list(),
+      ),
+      has_unmerged: len(unmerged) > 0,
+      has_stalled: len(stalled) > 0,
+      has_waiting: len(waiting) > 0,
+    },
+  )
+    .trim()
+}
+
+/**
+ * The wrapped verdict with its stop authority removed. A coordinator's turn
+ * ends in an idle, and only the person's stop or an unattended idle with
+ * nothing left to wait for ends the session, so a callback that would stop a
+ * coding turn says nothing here instead.
+ */
+fn without_stop(verdict: unknown) -> unknown {
+  if verdict == true || (type_of(verdict) == "dict" && (verdict?.stop ?? false)) {
+    return nil
+  }
+  return verdict
+}
+
+/**
+ * Wrap the agent-mode post-turn callback for the coordinator. A turn that
+ * called no tool is the coordinator about to idle; that is the only turn the
+ * ledger reads. A veto is queued for immediate delivery, which the daemon's
+ * idle wait takes at once, so the next turn sees it instead of idling.
+ */
+fn coordinator_post_turn(harness: Harness, info: dict, inner: unknown, attended: bool) -> unknown {
+  const base = without_stop(inner != nil ? inner(info) : nil)
+  if info?.has_tool_calls ?? false {
+    return base
+  }
+  record_coordinator_reply(harness.runtime, info)
+  const session_id = string_or_empty(info?.session_id)
+  if session_id == "" {
+    return base
+  }
+  const workers = host_workers_list()
+  const veto = assistant_ledger_veto(harness, session_id, workers)
+  if veto == nil {
+    return attended ? base : unattended_idle(harness.agent, workers, base)
+  }
+  const queued = try {
+    agent_session_push_bridge_injection(
+      harness.agent,
+      session_id,
+      {body: veto, mode: "interrupt_immediate", tags: ["goal_ledger"]},
+    )
+  }
+  if is_ok(queued) {
+    return base
+  }
+  // No host bridge to queue on: hand the veto to the loop as this turn's feedback.
+  return base == nil || base == "" ? veto : base
+}
+
+/**
+ * Keep the run's result equal to the coordinator's latest reply. Harn publishes
+ * a toolless reply only when the session finalizes, and a coordinator's session
+ * idles between replies, so a run that a stop or its timeout ended carried no
+ * reply at all. The host's result slot is the run's answer on every end
+ * reason; a host without one gets nothing rather than a stdout print.
+ */
+fn record_coordinator_reply(runtime: HarnessRuntime, info: dict) {
+  const text = post_turn_visible_response_text(info)
+  if text == "" {
+    return
+  }
+  const offered = try {
+    runtime.host_has("runtime", "set_result")
+  }
+  if is_ok(offered) && unwrap(offered) {
+    try {
+      host_call("runtime.set_result", {text: text})
+    }
+  }
+}
+
+/**
+ * An idle coordinator nobody can wake ends its run. With no controller
+ * attached, only a worker can wake it, so it idles while a worker is running
+ * or waiting on it, and otherwise stops. The ledger has already had its say:
+ * a goal still unmet here is one the coordinator was vetoed toward and
+ * reported, so the stop names it rather than hiding it behind an idle that
+ * would last until the run's timeout.
+ */
+fn unattended_idle(agent: HarnessAgent, workers: list<WorkerRecord>, base: unknown) -> unknown {
+  if workers.any({ worker -> worker.state == "running" }) {
+    return base
+  }
+  const ledger = assistant_goal_ledger(agent, workers)
+  if len(ledger.unmet) == 0 {
+    return natural_post_turn_stop("coordinator_done")
+  }
+  return natural_post_turn_stop(COORDINATOR_GOALS_UNMET)
+    + {stop_reason: COORDINATOR_GOALS_UNMET, unmet_goals: ledger.unmet}
+}
+
+/**
+ * Whether a person or program can still reach this run: the IDE and TUI
+ * always can, and a headless run can only through its control socket. The
+ * headless host states it as `controller_attached`; a host that says nothing
+ * is an interactive one.
+ */
+fn controller_attached(input: dict) -> bool {
+  return input?.controller_attached ?? true
+}
+
+/**
+ * The coordinator's loop runs as a Harn daemon: a turn that calls no tool
+ * idles instead of ending, and the host wakes it when there is new work.
+ * Harn's model-facing suspension tool is withdrawn: a suspended coordinator
+ * ends its run, and its workers with it, which is a stop the person never
+ * asked for. Without a coordinator surface this adds nothing.
+ */
+pub fn assistant_continuation_options(
+  harness: Harness,
+  input: dict,
+  post_turn_callback: unknown,
+  read_only: bool = false,
+) -> dict {
+  if !assistant_offers_workers(harness.runtime, input, read_only) {
+    return {}
+  }
+  return {
+    daemon: true,
+    loop_until_done: false,
+    done_sentinel: nil,
+    wake_interval_ms: COORDINATOR_WAKE_INTERVAL_MS,
+    agent_await_resumption_enabled: false,
+    post_turn_callback: { info ->
+      coordinator_post_turn(harness, info, post_turn_callback, controller_attached(input))
+    },
+  }
+}

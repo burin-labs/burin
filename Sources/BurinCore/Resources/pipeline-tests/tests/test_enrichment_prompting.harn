@@ -1,0 +1,88 @@
+import {
+  build_source_enrichment_prompt,
+  deterministic_internal_module_paths,
+  deterministic_purpose_from_samples,
+  deterministic_source_code_patterns,
+  deterministic_source_file_creation_pattern,
+  source_sample_evidence_card,
+} from "../../pipelines/lib/context/enrich/mod"
+
+pipeline test_source_sample_evidence_card_prefers_compact_signals(task: any) {
+  const card = source_sample_evidence_card(
+    {
+      path: "src/calc/calc.py",
+      content:
+        "\"\"\"Tiny arithmetic helpers.\"\"\"\nfrom __future__ import annotations\n\n\n# internal note\n\n\ndef add(lhs: float, rhs: float) -> float:\n    return lhs + rhs\n\n\nvalue = lhs + rhs\nmore = value * 2\n",
+    },
+  )
+  assert(card.contains("src/calc/calc.py"), "evidence card should include the sample path")
+  assert(
+    card.contains("def add(lhs: float, rhs: float) -> float:"),
+    "evidence card should keep signature lines",
+  )
+  assert(
+    !card.contains("more = value * 2"),
+    "evidence card should drop arbitrary body lines when stronger signal lines exist",
+  )
+}
+
+pipeline test_build_source_enrichment_prompt_uses_compact_cards(harness: Harness, task: any) {
+  const prompt = build_source_enrichment_prompt(
+    pick(harness, ["fs", "project"]),
+    "src/calc",
+    [
+      {
+        path: "src/calc/calc.py",
+        content:
+          "from __future__ import annotations\n\n\ndef add(lhs: float, rhs: float) -> float:\n    return lhs + rhs\n\nextra_body_line = lhs + rhs\n",
+      },
+    ],
+  )
+  assert(
+    prompt.contains("source-file evidence cards"),
+    "source enrichment prompt should describe the compact evidence-card contract",
+  )
+  assert(
+    prompt.contains("def add(lhs: float, rhs: float) -> float:"),
+    "source enrichment prompt should preserve signature lines",
+  )
+  assert(
+    !prompt.contains("extra_body_line = lhs + rhs"),
+    "source enrichment prompt should not inject arbitrary body lines",
+  )
+}
+
+pipeline test_deterministic_source_baseline_prefers_observed_signals(task: any) {
+  const samples = [
+    {
+      path: "src/calc/calc.py",
+      content:
+        "\"\"\"Tiny arithmetic helpers for the eval.\"\"\"\nfrom __future__ import annotations\n\ndef add(lhs: float, rhs: float) -> float:\n    return lhs + rhs\n",
+    },
+  ]
+  const purpose = deterministic_purpose_from_samples(samples)
+  const pattern = deterministic_source_file_creation_pattern(samples)
+  const code_patterns = deterministic_source_code_patterns(
+    samples,
+    ["def add(lhs: float, rhs: float)"],
+  )
+  const module_paths = deterministic_internal_module_paths(
+    "from .calc import add\nfrom __future__ import annotations",
+  )
+  assert(
+    purpose == "Tiny arithmetic helpers for the eval.",
+    "purpose should come from the leading docstring",
+  )
+  assert(
+    pattern == "Docstring/comment, imports, then declarations",
+    "file-creation pattern should reflect observed file order",
+  )
+  assert(
+    code_patterns.contains("typed declarations"),
+    "deterministic source patterns should preserve typed declarations",
+  )
+  assert(
+    module_paths.contains(".calc"),
+    "deterministic source module paths should preserve clear local imports",
+  )
+}

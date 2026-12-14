@@ -1,0 +1,222 @@
+import { symbol_source_lookup_hint } from "../tools/result-format"
+import { host_changed_paths } from "./explore"
+import {
+  host_fs_cache_generation,
+  host_read_text,
+  host_read_text_fresh,
+  host_resolve_workspace_path,
+} from "./workspace"
+
+// Reuse recent content only while its stat fingerprint, read-cache generation
+// and changed-path signal all permit it. Explicit invalidation advances the
+// generation even for partial writes that cannot claim completed changed paths;
+// a same-size write with an unchanged timestamp must not hide behind a pointer.
+// Unknown stat results and distant reads are always reread. An outline-only
+// prior escalates to content instead of claiming the source is in context.
+const LOOK_DEDUP_RECENCY: int = 6
+
+/** A read belongs to its receiver's conversation, including delegated workers. */
+fn look_conversation_id(agent: HarnessAgent, supplied: string) -> string {
+  const active = to_string(agent.current_id() ?? "")
+  return active != "" ? active : supplied
+}
+
+fn look_served_key(conversation: string, key: string) -> string {
+  return "burin.look.served." + json_stringify([conversation, key])
+}
+
+/** Complete decision from the read-dedup owner. */
+pub struct LookDedupDecision {
+  action: string
+  message: string
+}
+
+/**
+ * True if `file` appears (loosely) in this session's changed-paths set.
+ *
+ * Unions two sources so the dedup guard is correct on EVERY surface:
+ *   1. the host `session.changed_paths` capability — authoritative on hosts
+ *      that serve it, and
+ *   2. the pipeline-level write/delete funnel, which records every user-visible
+ *      agent edit in THIS VM regardless of surface.
+ *
+ * Without (2), a post-edit re-read on the Rust/eval surface is wrongly
+ * suppressed with a stale reuse pointer, hiding the agent's own edit.
+ */
+pub fn look_file_changed(file: string) -> bool {
+  for p in host_changed_paths() {
+    const cp = to_string(p ?? "")
+    if cp && (cp == file || cp.contains(file) || file.contains(cp)) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Cheap on-disk change fingerprint: "size|mtime" from a single stat, resolved to
+ * the project-root-anchored absolute path the read path itself reads (so the
+ * fingerprint and the served content agree). Returns "" when the file cannot be
+ * statted — an unknown fingerprint must NEVER compare equal to a recorded one,
+ * so a vanished/unreadable file is treated as "changed" and never deduped.
+ * Stat is used rather than a content read so this stays allocation-free and is
+ * immune to look's memoized read cache (which would otherwise echo stale bytes).
+ */
+fn look_file_fingerprint(harness: Harness, file: string) -> string {
+  guard file else {
+    return ""
+  }
+  const path = host_resolve_workspace_path(harness, file)
+  const meta = try {
+    harness.fs.stat(path)
+  } catch {
+    {}
+  }
+  guard meta?.is_file ?? false else {
+    return ""
+  }
+  return "${to_string(meta?.size ?? 0)}|${to_string(meta?.modified ?? 0)}"
+}
+
+/**
+ * Full on-disk text of `file` for the raw-read path, freshness-gated on the
+ * session change signal. When the file was edited/changed THIS session
+ * (`look_file_changed`), the persistent code index lags and look's memoized read
+ * cache may still hold the pre-edit bytes — either would make look serve the
+ * STALE pre-edit view and falsely reject a read of the just-added region as
+ * "past EOF" (edit sees 557 lines, look sees the old 431). So bypass both and
+ * read straight from disk; the change signal already proves it moved. For an
+ * UNCHANGED file, keep the memoized fast path so the common context-build read
+ * pays no extra disk hit. Either way this is the single source of truth for the
+ * served bytes AND the past-EOF line-count guard, so the two can never disagree.
+ *
+ * `changed` lets a caller that already computed `look_file_changed(file)` pass it
+ * in to avoid a second scan/host_call; `nil` (the default, and the unit-test
+ * entry) computes it here. `pub` for direct unit testing of the freshness gate.
+ */
+pub fn look_full_text_live(
+  harness: Harness,
+  file: string,
+  abs: string,
+  changed: bool? = nil,
+) -> string {
+  const is_changed = if changed == nil {
+    look_file_changed(file)
+  } else {
+    changed
+  }
+  if is_changed {
+    return host_read_text_fresh(harness, abs)
+  }
+  return host_read_text(harness, abs)
+}
+
+/**
+ * Decide what a repeat content read should do. Returns a dict:
+ *   {action: ""}                    — not a recent duplicate; run the read fresh.
+ *   {action: "escalate"}            — duplicate, but the PRIOR result was
+ *                                     outline-only: the repeat is the model
+ *                                     telling us the outline was not enough, so
+ *                                     serve the full content instead of refusing.
+ *   {action: "pointer", message: …} — duplicate AND the prior result actually
+ *                                     carried the content: point back honestly.
+ * Records the read either way. `pub` for direct unit testing.
+ */
+pub fn look_dedup_decision(
+  harness: Harness,
+  file: string,
+  key: string,
+  conversation_id: string = "",
+) -> LookDedupDecision {
+  const conversation = look_conversation_id(harness.agent, conversation_id)
+  if conversation == "" {
+    return LookDedupDecision {action: "", message: ""}
+  }
+  const runtime = harness.runtime
+  const step_key = "burin.look.step." + conversation
+  const step = (to_int(runtime.store_get(step_key)) ?? 0) + 1
+  runtime.store_set(step_key, step)
+  const served_key = look_served_key(conversation, key)
+  const prior = runtime.store_get(served_key)
+  const fp = look_file_fingerprint(harness, file)
+  const generation = host_fs_cache_generation()
+  // Carry the prior served-detail forward; the caller overwrites it via
+  // look_note_served_detail once it knows what THIS call actually served.
+  const prior_detail = to_string(prior?.detail ?? "")
+  runtime.store_set(served_key, {step: step, fp: fp, generation: generation, detail: prior_detail})
+  guard prior != nil else {
+    return LookDedupDecision {action: "", message: ""}
+  }
+  const gap = step - (prior?.step ?? 0)
+  if gap > LOOK_DEDUP_RECENCY {
+    return LookDedupDecision {action: "", message: ""}
+  }
+  if prior?.generation != generation {
+    return LookDedupDecision {action: "", message: ""}
+  }
+  if look_file_changed(file) {
+    return LookDedupDecision {action: "", message: ""}
+  }
+  // On-disk content changed since the prior read (an external subprocess
+  // mutation the tool-driven changed_paths set never recorded), OR we cannot
+  // stat the file now — either way the prior in-context copy may be stale, so
+  // never suppress the corrective re-read nor assert "has not changed".
+  const prior_fp = to_string(prior?.fp ?? "")
+  if fp == "" || prior_fp == "" || fp != prior_fp {
+    return LookDedupDecision {action: "", message: ""}
+  }
+  if prior_detail != "content" {
+    return LookDedupDecision {action: "escalate", message: ""}
+  }
+  return LookDedupDecision {
+    action: "pointer",
+    message: harness.fs.render_prompt(
+      "prompts/look-read-delivery/identical-to-a-read-you-issued.harn.prompt",
+      {
+        gap: to_string(gap),
+        file: file,
+        symbol_source_lookup_hint: symbol_source_lookup_hint(harness, file),
+      },
+    ),
+  }
+}
+
+/**
+ * Record what KIND of result a look served for `key` after dispatch: "content"
+ * when the actual source/detail went into the conversation, "outline" when only
+ * the skeleton did. A record with no noted detail is treated as NOT-content, so
+ * a repeat escalates rather than emitting a false "already in context" claim.
+ * `pub` for direct unit testing.
+ */
+pub fn look_note_served_detail(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  key: string,
+  detail: string,
+  conversation_id: string = "",
+) -> nil {
+  const conversation = look_conversation_id(harness.agent, conversation_id)
+  if conversation == "" {
+    return
+  }
+  const served_key = look_served_key(conversation, key)
+  const rec = harness.runtime.store_get(served_key)
+  guard rec != nil else {
+    return
+  }
+  harness.runtime.store_set(
+    served_key,
+    {step: rec?.step, fp: rec?.fp, generation: rec?.generation, detail: detail},
+  )
+}
+
+/**
+ * Appended to every outline result so the model knows the SOURCE is not in
+ * context yet and exactly which call fetches it — #2115 transcripts show
+ * models re-issuing the same bare look instead of using the escalation.
+ */
+pub fn outline_escalation_hint(harness: Harness, file: string) -> string {
+  return harness.fs.render_prompt(
+    "prompts/look-read-delivery/outline-only.harn.prompt",
+    {file: file, symbol_source_lookup_hint: symbol_source_lookup_hint(harness, file)},
+  )
+}

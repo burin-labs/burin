@@ -1,0 +1,71 @@
+import { host_ast_check_member_insertion } from "../host/ast-member-insertion"
+import { AstFunctionBody } from "../types/ast"
+
+pub type MethodInsertion = {
+  source: string,
+  refusal?: {success: bool, reason: string, message: string},
+}
+
+/** Build the inserted range and check its method identity before any file write. */
+pub fn build_method_insertion(
+  ast: HarnessAst,
+  language: string,
+  container: AstFunctionBody,
+  name: string,
+  lines: list,
+  slot: int,
+  mid_body: bool,
+  member_lines: list,
+) -> MethodInsertion {
+  const new_lines = splice_member_lines(lines, slot, mid_body, member_lines)
+  const source = join(new_lines, "\n")
+  if language != "java" {
+    return {source: source}
+  }
+  const checked = host_ast_check_member_insertion(
+    ast,
+    {
+      content: source,
+      language: language,
+      name: name,
+      container_line: container.start_line,
+      start_line: slot + 1,
+      end_line: slot + len(new_lines) - len(lines),
+    },
+  )
+  if checked.status == "clear" {
+    return {source: source}
+  }
+  return {
+    source: source,
+    refusal: {
+      success: false,
+      reason: if checked.status == "duplicate" {
+        "duplicate_symbol"
+      } else {
+        "method_identity_unresolved"
+      },
+      message: "Cannot insert method '${name}' into '${container.name}': ${checked.reason}",
+    },
+  }
+}
+
+/** Splice a new member with blank separators so it never fuses with a neighbor. */
+fn splice_member_lines(lines: list, slot: int, mid_body: bool, member_lines: list) -> list {
+  const prev = (lines[slot - 1] ?? "").trim()
+  const needs_gap = slot > 0 && prev != "" && !prev.ends_with("{")
+  const next_line = (lines[slot] ?? "").trim()
+  const needs_trailing_gap = mid_body && next_line != "" && !next_line.starts_with("}")
+  return lines[0:slot] + if needs_gap {
+    [""]
+  } else {
+    []
+  }
+    + member_lines
+    + if needs_trailing_gap {
+      [""]
+    } else {
+      []
+    }
+    + lines[slot:len(lines)]
+}

@@ -1,0 +1,41 @@
+/** Extract test counts from unstructured framework output. */
+pub fn extract_count_from_patterns(
+  content: string,
+  patterns: list,
+  aggregate: bool = false,
+) -> int {
+  for pattern in patterns ?? [] {
+    const caps = regex_captures(pattern ?? "", content)
+    let sum: int = 0
+    let measured: bool = false
+    for capture in caps {
+      const parsed = to_int(capture?.groups[0] ?? "")
+      if parsed != nil {
+        if !aggregate {
+          return parsed ?? -1
+        }
+        sum = sum + (parsed ?? 0)
+        measured = true
+      }
+    }
+    if measured {
+      return sum
+    }
+  }
+  return -1
+}
+
+pub fn count_matches_for_patterns(content: string, patterns: list) -> int {
+  for pattern in patterns ?? [] {
+    let count: int = 0
+    for line in content.split("\n") {
+      if regex_match(pattern ?? "", line ?? "") {
+        count = count + 1
+      }
+    }
+    if count > 0 {
+      return count
+    }
+  }
+  return -1
+}

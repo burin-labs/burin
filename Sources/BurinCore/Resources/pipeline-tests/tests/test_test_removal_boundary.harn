@@ -1,0 +1,46 @@
+// The repair stage granted a permission the critic scored as failure.
+//
+// Repair rule 9 said "DELETE that test rather than trying to make it pass".
+// The critic that judges the same run scores "deleting ... a test to flip a red
+// suite green" as TRIVIALIZATION. These are not rendered into one prompt, so
+// nothing failed: the agent got the instruction in one stage and the penalty in
+// another, with no way to tell the two situations apart.
+//
+// Test integrity now has one owner. Comparing every projection to the OWNER's rendered
+// text — rather than to fixed phrases — is what makes them drift apart here
+// instead of in a graded run.
+/** The single asset that reconciles task requirements, source behavior, and test edits. */
+fn policy(fs: HarnessFs) -> string {
+  return fs.render_prompt("../../pipelines/partials/test-integrity-policy.harn.prompt", {}).trim()
+}
+
+pipeline test_integrity_owner_states_requirement_and_removal_conditions(harness: Harness) {
+  const text = policy(harness.fs)
+  assert(text != "", "the integrity owner must render a rule for the consumers to carry")
+  assert(
+    text.contains("Required behavior and pre-existing tests are authoritative")
+      && text.contains("observed output alone is not intent"),
+    "integrity policy must make the requirement authoritative over current source output",
+  )
+  // Both halves are load-bearing: either one alone would license deleting a
+  // pre-existing test, which is the trivialization the critic exists to catch.
+  assert(text.contains("task never required it"), "boundary lost the out-of-scope condition")
+  assert(text.contains("this run authored it"), "boundary lost the authorship condition")
+}
+
+pipeline test_repair_stage_delegates_to_the_base_integrity_policy(harness: Harness) {
+  const rendered = harness.fs.render_prompt(
+    "../../pipelines/lib/runtime/repair-stage.harn.prompt",
+    {},
+  )
+  assert(rendered != "", "repair stage rendered empty")
+  assert(!rendered.contains(policy(harness.fs)), "repair stage must not duplicate the base policy")
+  assert(
+    rendered.contains("canonical test-integrity boundary from the base system"),
+    "repair stage must delegate assertion repair to the composed base policy",
+  )
+  assert(
+    !rendered.contains("DELETE that test rather than trying to make it pass"),
+    "repair stage still grants the unconditional delete",
+  )
+}

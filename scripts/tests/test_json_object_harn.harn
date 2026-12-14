@@ -1,0 +1,105 @@
+import { assert_throws, with_temp_dir } from "std/testing"
+import {
+  read_json_object,
+  read_json_object_if_present,
+  read_json_object_or,
+  read_json_optional_object,
+  read_json_or,
+} from "../lib/json-object"
+
+pipeline test_json_object_reader_accepts_objects(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "object.json")
+      harness.fs.write_text(path, "{}\n")
+      assert(
+        read_json_object(harness.fs, path, "fixture") == {},
+        "an empty object remains valid evidence",
+      )
+      harness.fs.write_text(path, "{\"name\":\"meter\",\"count\":2}\n")
+      const value = read_json_object(harness.fs, path, "fixture")
+      assert(value.name == "meter", "object fields should remain available")
+      assert(value.count == 2, "object values should remain unchanged")
+    },
+  )
+}
+
+pipeline test_optional_path_reader_defaults_only_an_absent_path(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const missing = path_join(dir, "missing.json")
+      assert(read_json_object_if_present(harness.fs, nil, "optional artifact") == {})
+      assert_throws(
+        { -> read_json_object_if_present(harness.fs, missing, "optional artifact") },
+        "a declared artifact path remains required",
+      )
+    },
+  )
+}
+
+pipeline test_required_json_object_reader_fails_loudly_for_every_invalid_stage(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const missing = path_join(dir, "missing.json")
+      const malformed = path_join(dir, "malformed.json")
+      const array = path_join(dir, "array.json")
+      const deep = path_join(dir, "deep.json")
+      harness.fs.write_text(malformed, "{\"truncated\":")
+      harness.fs.write_text(array, "[1,2,3]\n")
+      harness.fs.write_text(deep, "{\"x\":".repeat(128) + "0" + "}".repeat(128))
+      for path in [missing, dir, malformed, array, deep] {
+        assert_throws(
+          { -> read_json_object(harness.fs, path, "eval evidence") },
+          "required evidence must reject absent, unreadable, malformed, non-object, and too-deep input",
+        )
+      }
+    },
+  )
+}
+
+pipeline test_json_object_reader_rejects_non_objects(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = path_join(dir, "array.json")
+      harness.fs.write_text(path, "[1,2,3]\n")
+      assert_throws(
+        { -> read_json_object(harness.fs, path, "eval catalog") },
+        "an array must not satisfy an object-owned boundary",
+      )
+    },
+  )
+}
+
+pipeline test_json_object_readers_preserve_missing_file_policies(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const missing = path_join(dir, "missing.json")
+      assert(read_json_object_or(harness.fs, missing, {status: "new"}).status == "new")
+      assert(read_json_optional_object(harness.fs, missing) == nil)
+    },
+  )
+}
+
+pipeline test_read_json_or_preserves_missing_and_malformed_fallbacks(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const missing = path_join(dir, "missing.json")
+      const malformed = path_join(dir, "malformed.json")
+      harness.fs.write_text(malformed, "{not valid json")
+      const missing_value = read_json_or(harness.fs, missing, {status: "new"})
+      const malformed_value = read_json_or(harness.fs, malformed, {status: "new"})
+      assert(type_of(missing_value) == "dict")
+      assert(type_of(malformed_value) == "dict")
+      assert(missing_value.status == "new")
+      assert(malformed_value.status == "new")
+      assert(read_json_object_or(harness.fs, malformed, {status: "new"}).status == "new")
+      assert(read_json_optional_object(harness.fs, malformed) == nil)
+    },
+  )
+}

@@ -1,0 +1,89 @@
+// Shared workspace inventory exclusions for prompt-facing repo maps.
+//
+// Keep this directory/component based, not eval-specific: generated build
+// trees, dependency caches, and IDE/runtime outputs are prompt noise across
+// languages, while source-style directories such as `bin/` may be real entry
+// points and should stay visible.
+pub const WORKSPACE_RUNTIME_ENTRY_NAMES: list<string> = [
+  ".burin",
+  ".burin-evals",
+  ".burin-live-evals",
+  ".harn",
+  ".harn-runs",
+  ".harn-toolchain-cache",
+  ".harn-tmp",
+]
+
+/** Live runtime files remain private even when Git lists them as source. */
+pub fn workspace_runtime_path(path: string) -> bool {
+  for component in path.replace("\\", "/").split("/") {
+    if WORKSPACE_RUNTIME_ENTRY_NAMES.contains(component.lower()) {
+      return true
+    }
+  }
+  return false
+}
+
+pub const SKIPPED_WORKSPACE_ENTRY_NAMES: list = WORKSPACE_RUNTIME_ENTRY_NAMES
+  + [
+    ".ds_store",
+    ".build",
+    ".cache",
+    ".claude",
+    ".dart_tool",
+    ".git",
+    ".gradle",
+    ".idea",
+    ".mypy_cache",
+    ".next",
+    ".nuxt",
+    ".parcel-cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".serverless",
+    ".svelte-kit",
+    ".swiftpm",
+    ".terraform",
+    ".tox",
+    ".turbo",
+    ".venv",
+    ".vscode",
+    ".zig-cache",
+    "__pycache__",
+    "build",
+    "cmakefiles",
+    "coverage",
+    "deriveddata",
+    "dist",
+    "node_modules",
+    "obj",
+    "pods",
+    "target",
+    "vendor",
+    "venv",
+    "zig-cache",
+    "zig-out",
+  ]
+
+// Compiled object/build-artifact file suffixes that are noise in a
+// prompt-facing repo map. Matched case-insensitively against the entry name.
+const COMPILED_ARTIFACT_SUFFIXES: list = [".o", ".obj", ".a", ".lib", ".so", ".dylib", ".class"]
+
+pub fn workspace_skip_entry(name: string) -> bool {
+  const normalized = (name ?? "").trim()
+  if normalized == "" || normalized == "." || normalized == ".." {
+    return true
+  }
+  const lower = normalized.lower()
+  if lower.starts_with("build-") || lower.starts_with("cmake-build-") {
+    return true
+  }
+  // Compiled object/build artifacts are prompt noise regardless of which
+  // directory they land in (e.g. a stray `root.o` next to source).
+  for suffix in COMPILED_ARTIFACT_SUFFIXES {
+    if lower.ends_with(suffix) {
+      return true
+    }
+  }
+  return SKIPPED_WORKSPACE_ENTRY_NAMES.contains(lower)
+}

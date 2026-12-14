@@ -1,0 +1,108 @@
+import { with_capability_fixtures } from "std/testing"
+import {
+  ProjectIntakeStatus,
+  host_project_intake_status,
+} from "../../pipelines/lib/host/project-intake"
+
+fn ready_intake_status() -> ProjectIntakeStatus {
+  return {
+    has_scan_result: true,
+    scan_coverage: "file_limit",
+    file_count: 42,
+    symbol_count: 108,
+    metadata_entry_count: 6,
+    metadata_missing_count: 0,
+    metadata_ready_state: "enriched",
+    metadata_stale_count: 0,
+    metadata_gap_count: 0,
+    has_tier2_metadata: true,
+    enrichment_failure_count: 0,
+    context_digest_count: 3,
+    context_digest_missing_count: 0,
+    fresh_context_digest_count: 3,
+    stale_context_digest_count: 0,
+    context_digest_drift_count: 0,
+    context_digest_drift_stale_count: 0,
+    context_digest_drift_unverified_count: 0,
+    skill_count: 2,
+    skills_exist: true,
+    skills_ready: true,
+    template_count: 4,
+    template_version: 2,
+    templates_ready: true,
+    needs_enrichment: false,
+    execution_readiness: "ready",
+    context_readiness_summary: "Context ready",
+    context_gaps: [],
+    context_stale_components: [],
+    context_artifacts: [
+      {
+        id: "facts",
+        kind: "deterministic_scan",
+        title: "Facts",
+        source: "scanner",
+        provenance: ".burin/facts.json",
+        freshness: "ready",
+        relative_path: ".burin/facts.json",
+        detail: "42 files",
+      },
+    ],
+    context_digest_drift_records: [],
+    ready: true,
+    maintenance_pending_count: 0,
+    maintenance_failed_count: 0,
+    maintenance_permanently_failed_count: 0,
+    maintenance_running_lane: "",
+    maintenance_documentation_drift_count: 0,
+  }
+}
+
+pipeline test_project_intake_status_host_round_trip(harness: Harness, task: any) {
+  const expected = ready_intake_status()
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "project", method: "intake_status", unregistered_ok: true, result: expected}],
+    { _ ->
+      const actual = host_project_intake_status()
+      assert(actual.ready, "host authority bit must survive")
+      assert(actual.file_count == 42, "host counts must survive")
+      assert(actual.scan_coverage == "file_limit", "a truncated scan must say so")
+      const artifact = actual.context_artifacts[0]
+      assert(artifact != nil, "nested fact must survive")
+      assert(artifact.kind == "deterministic_scan", "nested fact kind must survive")
+    },
+  )
+}
+
+/** Read `value` through the live host boundary, as the intake pipelines do. */
+fn intake_status_from_host(testing: HarnessTesting, value: unknown) -> ProjectIntakeStatus {
+  return with_capability_fixtures(
+    testing,
+    [{capability: "project", method: "intake_status", unregistered_ok: true, result: value}],
+    { _ -> host_project_intake_status() },
+  )
+}
+
+pipeline test_project_intake_status_json_round_trip(harness: Harness, task: any) {
+  const parsed = json_parse(json_stringify(ready_intake_status()))
+  const actual = intake_status_from_host(harness.testing, parsed)
+  assert(actual.execution_readiness == "ready", "readiness must survive JSON")
+  const artifact = actual.context_artifacts[0]
+  assert(artifact != nil, "artifact must survive JSON")
+  assert(artifact.relative_path == ".burin/facts.json", "path must survive")
+}
+
+/** bc#4284: the coverage vocabulary is closed, so a word the host invents fails closed. */
+pipeline test_project_intake_status_unknown_coverage_fails_closed(harness: Harness, task: any) {
+  const status = ready_intake_status() + {scan_coverage: "mostly"}
+  const actual = intake_status_from_host(harness.testing, json_parse(json_stringify(status)))
+  assert(!actual.ready, "an unknown coverage word must not retain authority")
+  assert(actual.scan_coverage == "unknown", "the fail-closed snapshot names no coverage")
+}
+
+pipeline test_project_intake_status_partial_snapshot_fails_closed(harness: Harness, task: any) {
+  const actual = intake_status_from_host(harness.testing, {ready: true, file_count: 42})
+  assert(!actual.ready, "partial snapshot must not retain authority")
+  assert(actual.file_count == 0, "partial snapshot must not leak counts")
+  assert(actual.context_artifacts == [], "partial snapshot must not leak nested facts")
+}

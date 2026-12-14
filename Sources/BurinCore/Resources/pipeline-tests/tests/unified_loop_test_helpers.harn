@@ -1,0 +1,227 @@
+import { CapabilityFixture } from "std/testing"
+import {
+  dry_run_turn_preview,
+  dry_run_turn_preview_with_bootstrap,
+} from "../../pipelines/lib/runtime/agent-loop"
+import { ToolRegistryExtension } from "../../pipelines/lib/tools/surface"
+
+fn minimal_bootstrap_context() -> dict {
+  return {
+    workspace_outline: [],
+    structural_repo_map: {rendered: "", entries: [], truncated: false, overlay: nil},
+    recent_activity: [],
+    active_skills: "",
+    project_rules: "",
+    user_profile: "",
+    memories: "",
+    human_hypotheses: "",
+    output_style: "",
+    context_budget_ladder: [],
+    seq: 0,
+  }
+}
+
+/** Build the minimal runtime-host mocks shared by unified-loop tests. */
+fn unified_loop_runtime_mocks(
+  input: dict = {selected_tool_format: "native"},
+) -> list<CapabilityFixture> {
+  const runtime_input = {
+    selected_tool_format: "native",
+    selected_provider: "mock",
+    selected_model: "mock-model",
+    // Agent scripts do not supply utility-model replies. Classifier tests
+    // opt in with their own configuration or a typed intent fixture.
+    task_intent_classifier: {enabled: false},
+  }
+    + input
+  return [
+    {capability: "runtime", method: "pipeline_input", repeat: true, result: runtime_input},
+    {capability: "runtime", method: "record_run", result: true},
+    {capability: "project", method: "skills", repeat: true, result: [], unregistered_ok: true},
+  ]
+}
+
+/**
+ * Build the standard host mocks. Prepared-permission tests pass the actual
+ * execution root so their Run cwd agrees with the VM's fixed workspace boundary.
+ * Prompt-only fixtures retain the stable fictional default.
+ */
+pub fn unified_loop_host_mocks(
+  input: dict = {selected_tool_format: "native"},
+  root: string = "/tmp/burin-unified-loop-test-project",
+) -> list<CapabilityFixture> {
+  return unified_loop_runtime_mocks(input)
+    + [
+      {capability: "workspace", method: "project_root", repeat: true, result: root},
+      {
+        capability: "session",
+        method: "active_roots",
+        repeat: true,
+        result: [],
+        unregistered_ok: true,
+      },
+      {
+        capability: "code_index",
+        method: "current_seq",
+        repeat: true,
+        result: 0,
+        unregistered_ok: true,
+      },
+      {
+        capability: "code_index",
+        method: "changes_since",
+        repeat: true,
+        result: [],
+        unregistered_ok: true,
+      },
+    ]
+}
+
+/** Read the canonical permission receipt, excluding unrelated refusal paths. */
+pub fn permission_rule_fired(activity: dict, rule_id: string) -> bool {
+  return (activity?.policy_evaluations ?? []).any({ evaluation -> evaluation?.rule_id == rule_id })
+}
+
+/** Build the host-mock bundle for a fixture project rooted at `root`. */
+pub fn unified_loop_project_mocks(
+  root: string,
+  input: dict = {selected_tool_format: "native"},
+  home_dir: string? = nil,
+) -> list {
+  // Project fixtures can declare acceptance work. Give their actor and judge
+  // distinct catalog families so a missing reviewer route cannot mask the
+  // behavior each fixture actually tests.
+  const routed_input = {
+    selected_provider: "anthropic",
+    selected_model: "claude-sonnet-5",
+    completion_judge_provider: "openai",
+    completion_judge_model: "gpt-5.6-luna",
+  }
+    + input
+  return unified_loop_runtime_mocks(routed_input)
+    + [
+      {
+        capability: "fs",
+        method: "home_dir",
+        repeat: true,
+        result: home_dir ?? path_join(root, ".git", "user-home"),
+      },
+      {capability: "workspace", method: "project_root", repeat: true, result: root},
+      {
+        capability: "session",
+        method: "active_roots",
+        repeat: true,
+        result: [],
+        unregistered_ok: true,
+      },
+      {
+        capability: "code_index",
+        method: "current_seq",
+        repeat: true,
+        result: 0,
+        unregistered_ok: true,
+      },
+      {
+        capability: "code_index",
+        method: "changes_since",
+        repeat: true,
+        result: [],
+        unregistered_ok: true,
+      },
+    ]
+}
+
+/** Write a minimal Rust project fixture under `root`. */
+pub fn write_unified_loop_rust_project(fs: HarnessFs, root: string) {
+  fs.mkdir(path_join(root, ".git"))
+  fs.mkdir(path_join(root, "src"))
+  fs.write_text(
+    path_join(root, "Cargo.toml"),
+    "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+  )
+  fs.write_text(path_join(root, "src/lib.rs"), "pub fn answer() -> i32 { 42 }\n")
+}
+
+/** Add TypeScript markers to the base Rust fixture to model a polyglot repo. */
+pub fn write_unified_loop_polyglot_project(fs: HarnessFs, root: string) {
+  write_unified_loop_rust_project(fs, root)
+  fs.write_text(path_join(root, "package.json"), "{\"scripts\":{\"test\":\"vitest run\"}}\n")
+  fs.write_text(path_join(root, "src/app.ts"), "export const app = 1\n")
+}
+
+/** Aggregate every system prompt and message body across recorded mock calls. */
+pub fn collect_mock_prompt_text(calls: list) -> string {
+  let blocks: list = []
+  for call in calls ?? [] {
+    blocks = blocks + [to_string(call?.system ?? "")]
+    for message in call?.messages ?? [] {
+      blocks = blocks + [to_string(message?.content ?? "")]
+    }
+  }
+  return join(blocks, "\n")
+}
+
+/** Extract the rendered active-skills section from a system prompt. */
+pub fn active_skills_block(system_prompt: string) -> string {
+  const start_split = split(system_prompt ?? "", "<active_skills>")
+  if len(start_split) < 2 {
+    return ""
+  }
+  const end_split = split(start_split[1] ?? "", "</active_skills>")
+  return end_split[0] ?? ""
+}
+
+/** Return distinct tool names advertised in an LLM mock call payload. */
+pub fn mock_call_tool_names(call: dict) -> list {
+  let names: list = []
+  for entry in call?.tools ?? [] {
+    const name = entry?.function?.name ?? entry?.name ?? ""
+    if name && !names.contains(name) {
+      names = names + [name]
+    }
+  }
+  return names
+}
+
+/** Build the first-turn prompt/tool trace without entering the agent loop. */
+pub fn unified_loop_turn_preview(
+  harness: Harness,
+  message: string,
+  mode: string = "agent",
+  transcript: dict = {},
+  extend_tools: ToolRegistryExtension? = nil,
+) -> dict {
+  const preview = dry_run_turn_preview_with_bootstrap(
+    harness,
+    transcript,
+    message,
+    mode,
+    minimal_bootstrap_context(),
+    extend_tools,
+  )
+  return preview + {system: rendered_preview_system_prompt(preview)}
+}
+
+/** Build a dry-run prompt/tool trace from the real mocked project bootstrap. */
+pub fn unified_loop_project_turn_preview(
+  harness: Harness,
+  message: string,
+  mode: string = "agent",
+  transcript: dict = {},
+) -> dict {
+  const preview = dry_run_turn_preview(harness, transcript, message, mode)
+  return preview + {system: rendered_preview_system_prompt(preview)}
+}
+
+/** Join the split prompt parts into the composed system prefix. */
+pub fn rendered_preview_system_prompt(preview: dict) -> string {
+  const parts = preview?.system_prompt ?? {}
+  return join(
+    [
+      to_string(parts?.preamble ?? ""),
+      to_string(parts?.body ?? ""),
+      to_string(parts?.appendix ?? ""),
+    ],
+    "\n",
+  )
+}

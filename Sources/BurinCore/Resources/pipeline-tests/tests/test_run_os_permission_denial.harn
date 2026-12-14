@@ -1,0 +1,876 @@
+import { normalize_process_result } from "../../pipelines/lib/host/process"
+import { explain_sandbox_refusal } from "../../pipelines/lib/host/sandbox-explanation"
+import {
+  burin_tool_policy_denial,
+  process_egress_posture,
+  run_dispatch_result,
+} from "../../pipelines/lib/tools/run-dispatch-result"
+import { as_dict } from "../../pipelines/lib/types/coerce"
+
+/**
+ * A command the OS refused mid-run must be recorded as a denial, not as an
+ * ordinary failure.
+ *
+ * The fixture text is the real shape from the fleet census: 59 records in one
+ * lane where `cargo` started normally, wrote into its relocated target
+ * directory, and took EPERM on a path inside the lane's own worktree. Every one
+ * of those records carried `denial: nil`, so the model read a permission
+ * refusal as a compile failure and retried the same command 59 times.
+ */
+pipeline test_os_permission_refusal_is_recorded_as_a_typed_denial(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 101): cargo test connected_service_admission\n\n"
+      + "error: Operation not permitted (os error 1) at path "
+      + "\"/w/lane/.harn-toolchain-cache/cargo-targetoU8385\"\n",
+    {exit_code: 101, success: false},
+    "cargo test connected_service_admission",
+    "test",
+  )
+  const denial = result.denial
+  assert(denial != nil, "an OS permission refusal must produce a typed denial, not denial: nil")
+  assert(
+    denial.gate == "sandbox_denial",
+    "the denial must name the gate that refused, so a reader can tell it from command_policy",
+  )
+  assert(
+    denial.risk_class == "permission_denied",
+    "the denial must carry the permission risk class",
+  )
+  assert(
+    denial.advisory == false,
+    "a sandbox denial is the environment failing, not a model fumble the gate blocks by design",
+  )
+  assert(
+    to_string(denial.resource ?? "").contains(".harn-toolchain-cache"),
+    "the denial must name the resource the OS refused",
+  )
+}
+
+/**
+ * The POSIX `<path>: <refusal>` form, which is how the shell utilities and libc
+ * wrappers report it. This is the shape that broke `git fetch` over ssh in the
+ * census, where the refusal was on the operator's known-hosts file.
+ */
+pipeline test_posix_permission_refusal_form_is_recognized(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 128)\n"
+      + "hostkeys_find_by_key_hostfile: hostkeys_foreach failed for "
+      + "/home/op/.ssh/known_hosts: Operation not permitted\n"
+      + "fatal: Could not read from remote repository.\n",
+    {exit_code: 128, success: false},
+    "git fetch origin main",
+    "",
+  )
+  assert(result.denial != nil, "the POSIX refusal form must also produce a typed denial")
+  assert(
+    to_string(result.denial.resource ?? "").contains("known_hosts"),
+    "the resource must be the path the OS refused",
+  )
+}
+
+/**
+ * Direction control. This is the assertion that keeps the fix honest: the
+ * detector may only ever ADD a denial to a record that already failed. A real
+ * compile error must stay a plain failure, or the fix has bought a legible
+ * refusal by making every failure look like one.
+ */
+pipeline test_a_real_compile_error_stays_a_compile_error(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 101): cargo test connected_service_admission\n\n"
+      + "error[E0308]: mismatched types\n"
+      + "  --> crates/thing/src/lib.rs:42:9\n"
+      + "   |\n"
+      + "42 |         return 1;\n"
+      + "   |                ^ expected `String`, found integer\n",
+    {exit_code: 101, success: false},
+    "cargo test connected_service_admission",
+    "test",
+  )
+  assert(
+    result.denial == nil,
+    "a compile error carries no permission refusal and must not be recorded as a denial",
+  )
+  assert(result.run_outcome.command_status == "failed", "the compile error is still a failure")
+}
+
+/**
+ * Second direction control, for the near miss. Prose that merely contains the
+ * words must not trip the detector: the patterns require an errno form or a
+ * `<path>: <refusal>` form, and a test NAMED for permissions has neither.
+ */
+pipeline test_prose_mentioning_permission_is_not_a_denial(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 1)\n"
+      + "FAILED: permission_denied_returns_a_typed_error ... assertion failed\n"
+      + "1 test failed\n",
+    {exit_code: 1, success: false},
+    "cargo test permission",
+    "test",
+  )
+  assert(
+    result.denial == nil,
+    "a test name containing the words is not an OS refusal and must not be recorded as one",
+  )
+}
+
+/**
+ * A command that SUCCEEDED never carries a denial, whatever its output says.
+ * A verifier that prints a tolerated permission warning still passed.
+ */
+pipeline test_a_successful_command_is_never_a_denial(task: any) {
+  const result = run_dispatch_result(
+    "Command succeeded (exit 0)\n"
+      + "warning: /home/op/Library/x/configuration: Permission denied, skipping cache\n",
+    {exit_code: 0, success: true},
+    "swift build",
+    "build",
+  )
+  assert(
+    result.denial == nil,
+    "a command that succeeded is not a denial even when its output mentions one",
+  )
+}
+
+/**
+ * A socket the sandbox refused must be recorded as a NETWORK denial, and must
+ * say so in words.
+ *
+ * Before this, a refused socket and a refused file produced the same record:
+ * `permission_denied` with no resource, because a socket has no path to bind
+ * to. The reader was left with the toolchain's own prose, which on this path
+ * names the remote host as the cause and the profile as nothing.
+ */
+pipeline test_a_refused_socket_is_a_network_denial(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 7): curl -sS https://registry.npmjs.org/vitest\n\n"
+      + "curl: (7) Failed to connect to registry.npmjs.org port 443 after 4 ms: "
+      + "Operation not permitted\n",
+    {exit_code: 7, success: false},
+    "curl -sS https://registry.npmjs.org/vitest",
+    "run",
+  )
+  const denial = result.denial
+  assert(denial != nil, "a refused socket must produce a typed denial")
+  assert(denial.gate == "sandbox_denial", "the gate that refused is the sandbox")
+  assert(
+    denial.risk_class == "network_denied",
+    "egress needs its own class, or a refused socket reads exactly like a refused file",
+  )
+  assert(denial.advisory == false, "an egress denial is the environment failing, not a fumble")
+  assert(
+    to_string(denial.resource ?? "").contains("registry.npmjs.org"),
+    "the denial names the endpoint the profile refused: ${to_string(denial.resource ?? "")}",
+  )
+  assert(
+    result.text.contains("denied by the sandbox profile"),
+    "the person reading the receipt is told the profile refused it, not the remote host",
+  )
+}
+
+/** The Go dialer's shape, which names the endpoint and no path at all. */
+pipeline test_a_refused_dial_names_its_endpoint(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 1): go mod download\n\n"
+      + "dial tcp 142.250.72.17:443: connect: operation not permitted\n",
+    {exit_code: 1, success: false},
+    "go mod download",
+    "run",
+  )
+  assert(result.denial?.risk_class == "network_denied", "a refused dial is an egress denial")
+  assert(
+    to_string(result.denial?.resource ?? "").contains("142.250.72.17:443"),
+    "the dialer's own endpoint is the resource: ${to_string(result.denial?.resource ?? "")}",
+  )
+}
+
+/**
+ * THE DIRECTION CONTROL. A refused FILE must keep the file class even when its
+ * path is network-shaped, and a network failure that is not a refusal must not
+ * be relabelled a denial at all.
+ */
+pipeline test_the_network_class_does_not_swallow_its_neighbours(task: any) {
+  // A path was named, so this is a file denial however much `resolv.conf`
+  // looks like networking.
+  const file_denial = run_dispatch_result(
+    "Command failed (exit 1): head /etc/resolv.conf\n\n"
+      + "head: /etc/resolv.conf: Operation not permitted\n",
+    {exit_code: 1, success: false},
+    "head /etc/resolv.conf",
+    "run",
+  ).denial
+  assert(
+    file_denial?.risk_class == "permission_denied",
+    "a named path stays a file denial: ${to_string(file_denial?.risk_class ?? "nil")}",
+  )
+  // A host that is genuinely unreachable answers with no refusal at all. This
+  // recognizer may only name a cause it can positively identify, and an
+  // unreachable host is not one.
+  const outage = run_dispatch_result(
+    "Command failed (exit 6): curl -sS https://registry.npmjs.org/vitest\n\n"
+      + "curl: (6) Could not resolve host: registry.npmjs.org\n",
+    {exit_code: 6, success: false},
+    "curl -sS https://registry.npmjs.org/vitest",
+    "run",
+  )
+  assert(
+    outage.denial == nil,
+    "a name-resolution failure is ambiguous and must NOT be claimed as a denial",
+  )
+  assert(
+    !outage.text.contains("denied by the sandbox profile"),
+    "and the operator must not be told a profile refused something it may not have",
+  )
+  // A command that SUCCEEDED cannot carry a denial, whatever its output says.
+  const green = run_dispatch_result(
+    "Connected to registry.npmjs.org port 443\n",
+    {exit_code: 0, success: true},
+    "curl -sS https://registry.npmjs.org/vitest",
+    "run",
+  )
+  assert(green.denial == nil, "a successful command is never a denial")
+}
+
+/**
+ * A refusal that names NEITHER a path NOR an endpoint must stay a plain
+ * permission denial.
+ *
+ * This is the guard on the boundary the recognizer draws. `network_denied` is
+ * reached only through a socket verb; without one there is nothing to say the
+ * refusal had anything to do with the network, and claiming otherwise would
+ * relabel every pathless file denial as an egress one. The case is easy to
+ * lose to a later, looser marker list, which is why it is asserted rather than
+ * left to the reader of the regex.
+ */
+pipeline test_a_refusal_naming_nothing_is_not_a_socket_denial(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 1): cargo build\n\nerror: Operation not permitted (os error 1)\n",
+    {exit_code: 1, success: false},
+    "cargo build",
+    "run",
+  )
+  const denial = result.denial
+  assert(denial != nil, "the refusal is still a denial, just not a network one")
+  assert(
+    denial.risk_class == "permission_denied",
+    "no path and no socket verb means no egress claim: ${to_string(denial.risk_class)}",
+  )
+  assert(
+    !result.text.contains("denied by the sandbox profile"),
+    "and the operator is not told a profile refused an egress that was never attempted",
+  )
+}
+
+/**
+ * `network is unreachable` reads like a socket verb and is not one. A host with
+ * no route says it, and a profile and an outage produce it alike, so it must
+ * not carry the egress claim on its own.
+ *
+ * The fixture pairs it with an errno refusal deliberately. Without one the
+ * outer guard returns before the socket-verb check runs at all, and the test
+ * would pass no matter what the verb list said — the assertion has to reach the
+ * branch it is about.
+ */
+pipeline test_an_unreachable_network_is_not_claimed_as_a_denial(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 1): go mod download\n\n"
+      + "error: Operation not permitted (os error 1)\nnetwork is unreachable\n",
+    {exit_code: 1, success: false},
+    "go mod download",
+    "run",
+  )
+  assert(result.denial != nil, "the errno refusal reaches the branch under test")
+  assert(
+    to_string(result.denial.risk_class ?? "") == "permission_denied",
+    "an unreachable network is ambiguous and must not be claimed as an egress denial: "
+      + "${to_string(result.denial.risk_class ?? "")}",
+  )
+  assert(
+    !result.text.contains("denied by the sandbox profile"),
+    "nor may the operator be told a profile refused it",
+  )
+}
+
+/**
+ * The refusal and the path in the OTHER order, which is what a shell says when
+ * the refused thing is a REDIRECT target rather than an argument.
+ *
+ * This is the fixture from bc#8085's negative control, recorded on the product
+ * path: a headless run under the default profile whose `echo > <path outside
+ * the workspace>` was refused by the OS write jail. The refusal named the path
+ * and the receipt reported `resource: null`, because the forward
+ * `<path>: <refusal>` form is the only one that was matched and zsh prints the
+ * reverse. Writing outside the workspace is the most common way an agent meets
+ * the jail, so this was the shape that mattered most and the one that said
+ * least.
+ */
+pipeline test_a_reversed_refusal_form_still_names_its_path(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 1)\n"
+      + "zsh:1: operation not permitted: /Users/op/.burin/escape-probe.txt\n",
+    {exit_code: 1, success: false},
+    "/bin/echo escaped > /Users/op/.burin/escape-probe.txt",
+    "",
+  )
+  const denial = result.denial
+  assert(denial != nil, "a refused redirect is still an OS refusal")
+  assert(
+    denial.risk_class == "permission_denied",
+    "a named path is a file denial: ${to_string(denial.risk_class ?? "nil")}",
+  )
+  assert(
+    to_string(denial.resource ?? "") == "/Users/op/.burin/escape-probe.txt",
+    "the denial must name the path the refusal named: ${to_string(denial.resource ?? "nil")}",
+  )
+}
+
+/** bash's spelling of the same refusal, which is already the forward form. */
+pipeline test_the_shells_other_spelling_names_its_path_too(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 1)\n"
+      + "bash: line 1: /Users/op/.burin/escape-probe.txt: Operation not permitted\n",
+    {exit_code: 1, success: false},
+    "/bin/echo escaped > /Users/op/.burin/escape-probe.txt",
+    "",
+  )
+  assert(
+    to_string(result.denial?.resource ?? "") == "/Users/op/.burin/escape-probe.txt",
+    "bash's order must bind the same path: ${to_string(result.denial?.resource ?? "nil")}",
+  )
+}
+
+/**
+ * DIRECTION CONTROL for the reversed form. The new pattern must not bind prose
+ * to the refusal, and it must not turn a non-refusal into one. The path half is
+ * required to start with `/` or `~` for exactly this reason.
+ */
+pipeline test_the_reversed_form_does_not_bind_prose(task: any) {
+  // A refusal followed by prose rather than a path: still a denial (the errno
+  // branch), but with no resource to claim.
+  const prose = run_dispatch_result(
+    "Command failed (exit 1)\n"
+      + "error: Operation not permitted (os error 1)\n"
+      + "permission denied: the configuration cache could not be written\n",
+    {exit_code: 1, success: false},
+    "cargo build",
+    "run",
+  )
+  assert(prose.denial != nil, "the errno refusal reaches the branch under test")
+  assert(
+    to_string(prose.denial.resource ?? "") == "",
+    "prose after the colon is not a path and must not be named as the resource: "
+      + "${to_string(prose.denial.resource ?? "nil")}",
+  )
+  // And a command that did not fail is still not a denial, whatever it printed.
+  const green = run_dispatch_result(
+    "Command succeeded (exit 0)\n"
+      + "zsh:1: operation not permitted: /Users/op/.cache/optional\n",
+    {exit_code: 0, success: true},
+    "swift build",
+    "build",
+  )
+  assert(green.denial == nil, "a successful command is never a denial")
+}
+
+/**
+ * The reversed form must not reach the NETWORK class. A path was named, so this
+ * is a file denial; the egress branch is only reachable when the refusal bound
+ * no resource at all. Asserted rather than left to the reader, because the fix
+ * above moves cases OUT of the pathless bucket and the egress branch is what
+ * reads that bucket.
+ */
+pipeline test_a_reversed_refusal_is_never_an_egress_denial(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 1): curl -o /Users/op/out.json https://registry.npmjs.org/vitest\n\n"
+      + "zsh:1: operation not permitted: /Users/op/out.json\n",
+    {exit_code: 1, success: false},
+    "curl -o /Users/op/out.json https://registry.npmjs.org/vitest",
+    "run",
+  )
+  assert(
+    result.denial?.risk_class == "permission_denied",
+    "the refused thing was the output path, not the socket: "
+      + "${to_string(result.denial?.risk_class ?? "nil")}",
+  )
+  assert(
+    !result.text.contains("denied by the sandbox profile"),
+    "and the operator is not told egress was refused when the file was",
+  )
+}
+
+/**
+ * A colon inside the refused path must survive.
+ *
+ * Truncating `/tmp/build:2/out` to `/tmp/build` is worse than naming no
+ * resource at all: it points the operator at a path that was never refused, and
+ * the whole reason this record exists is to stop a reader fixing the wrong
+ * thing. The reversed form can afford the full path because the path is the last
+ * thing on the line; the forward form cannot, because there the trailing
+ * `: <refusal>` is what ends it.
+ */
+pipeline test_a_colon_in_the_refused_path_survives(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 1)\nzsh:1: operation not permitted: /tmp/build:2/out.txt\n",
+    {exit_code: 1, success: false},
+    "/bin/echo x > /tmp/build:2/out.txt",
+    "",
+  )
+  assert(
+    to_string(result.denial?.resource ?? "") == "/tmp/build:2/out.txt",
+    "the whole path must be named, colons included: "
+      + "${to_string(result.denial?.resource ?? "nil")}",
+  )
+}
+
+/**
+ * Widening the path class must not swallow what follows it. A refusal that names
+ * a path and then says something else about the line keeps the path only.
+ */
+pipeline test_the_widened_path_stops_at_whitespace(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 1)\n"
+      + "error: permission denied: /Users/op/.cache/thing (os error 13)\n",
+    {exit_code: 1, success: false},
+    "cargo build",
+    "run",
+  )
+  assert(
+    to_string(result.denial?.resource ?? "") == "/Users/op/.cache/thing",
+    "trailing prose is not part of the path: ${to_string(result.denial?.resource ?? "nil")}",
+  )
+}
+
+/**
+ * bc#9001. The whole record, read as an operator reads it.
+ *
+ * A hosted trial aborted on `{gate: "sandbox_denial", resource: null}` and the
+ * operator, told to fix the gate or the permission envelope, had no way to
+ * learn which command was refused. The run was quarantined and produced no
+ * trials summary, so it cost a full trial and explained nothing about its own
+ * failure. A denial that cannot name its subject is not a record.
+ */
+pipeline test_a_sandbox_denial_names_the_command_it_refused(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 1): test -f src/lib.rs && perl -0pi -e 's/a/b/' src/lib.rs\n"
+      + "perl: Operation not permitted (os error 1)\n",
+    {exit_code: 1, success: false},
+    "test -f src/lib.rs && perl -0pi -e 's/a/b/' src/lib.rs",
+    "verify",
+  )
+  const denial = result.denial
+  assert(denial != nil, "an OS permission refusal must produce a typed denial")
+  assert_eq(
+    to_string(denial.command),
+    "test -f src/lib.rs && perl -0pi -e 's/a/b/' src/lib.rs",
+    "the denial must name the command the gate refused, verbatim",
+  )
+}
+
+/**
+ * The resource may legitimately be absent — a refused socket has no path — but
+ * the command never is. This is the case that produced the nameless record:
+ * an errno-only refusal with nothing for the path recognizer to bind to.
+ */
+pipeline test_a_resourceless_refusal_still_names_its_command(task: any) {
+  const result = run_dispatch_result(
+    "Command failed (exit 1): cargo build\nOperation not permitted (os error 1)\n",
+    {exit_code: 1, success: false},
+    "cargo build",
+    "build",
+  )
+  const denial = result.denial
+  assert(denial != nil, "an errno-only refusal is still a denial")
+  assert_eq(
+    to_string(denial.command),
+    "cargo build",
+    "a resourceless denial still names its command",
+  )
+}
+
+/**
+ * The producer itself refuses to write a nameless record.
+ *
+ * bc#9001 asked for a control that a denial naming nothing fails the producer.
+ * I read "nothing" as the COMMAND rather than the resource, and the difference
+ * is deliberate: a refused socket genuinely has no path, so requiring a
+ * resource would make a correct network denial unwritable, while every gate
+ * refuses a command it is holding. Refusing here keeps the silence from being
+ * producible at all rather than catching it downstream.
+ */
+pipeline test_the_producer_refuses_a_denial_that_names_no_command(task: any) {
+  const nameless = try {
+    burin_tool_policy_denial("sandbox_denial", "permission_denied", false, "")
+  }
+  assert(is_err(nameless), "a denial that names no command must not be producible")
+  const blank = try {
+    burin_tool_policy_denial("sandbox_denial", "permission_denied", false, "   ")
+  }
+  assert(is_err(blank), "whitespace is not a command name")
+  // CONTROL: the same call with a command must still produce a record, or the
+  // refusal above would be satisfied by a producer that refuses everything.
+  const named = burin_tool_policy_denial(
+    "sandbox_denial",
+    "permission_denied",
+    false,
+    "cargo build",
+  )
+  assert_eq(to_string(named.command), "cargo build", "the ordinary case must still be producible")
+}
+
+/**
+ * What each toolchain printed when the sandbox refused its egress on macOS,
+ * recorded through Harn's real process sandbox (bc#8427), with the endpoint
+ * each one names. None of them carries an errno or the words "operation not
+ * permitted": the profile refused the lookup, so the toolchain reports a name
+ * it could not resolve, exactly as it would for a registry that is down.
+ */
+fn egress_failure_shapes() -> list {
+  return [
+    {
+      command: "git ls-remote git@github.com:octocat/Hello-World.git",
+      output: "ssh: Could not resolve hostname github.com: Temporary failure in name resolution\n"
+        + "fatal: Could not read from remote repository.\n",
+      endpoint: "github.com",
+    },
+    {
+      command: "git fetch origin",
+      output: "ssh: connect to host gitlab.com port 22: Network is unreachable\n"
+        + "fatal: Could not read from remote repository.\n",
+      endpoint: "gitlab.com",
+    },
+    {
+      command: "curl -sS https://registry.npmjs.org/vitest",
+      output: "curl: (6) Could not resolve host: registry.npmjs.org\n",
+      endpoint: "registry.npmjs.org",
+    },
+    {
+      command: "git ls-remote https://github.com/burin-labs/harn.git HEAD",
+      output: "fatal: unable to access 'https://github.com/burin-labs/harn.git/': "
+        + "Could not resolve host: github.com\n",
+      endpoint: "github.com",
+    },
+    {
+      command: "git fetch origin",
+      output: "fatal: unable to access 'https://github.com/burin-labs/harn.git/': "
+        + "Couldn't connect to server\n",
+      endpoint: "github.com",
+    },
+    {
+      command: "node fetch.mjs",
+      output: "TypeError: fetch failed\n    at node:internal/deps/undici/undici:14415:23 {\n"
+        + "  [cause]: Error: getaddrinfo ENOTFOUND registry.npmjs.org\n",
+      endpoint: "registry.npmjs.org",
+    },
+    {
+      command: "npm view vitest version",
+      output: "npm error code ENOTFOUND\nnpm error network request to "
+        + "https://registry.npmjs.org/vitest failed, reason: getaddrinfo ENOTFOUND "
+        + "registry.npmjs.org\n",
+      endpoint: "registry.npmjs.org",
+    },
+    {
+      command: "pnpm install",
+      output: "[ERROR] GET https://registry.npmjs.org/pnpm: fetch failed\n",
+      endpoint: "registry.npmjs.org",
+    },
+    {
+      command: "go list -m -versions golang.org/x/text",
+      output: "go: module golang.org/x/text: Get "
+        + "\"https://proxy.golang.org/golang.org/x/text/@v/list\": dial tcp: lookup "
+        + "proxy.golang.org: no such host\n",
+      endpoint: "proxy.golang.org",
+    },
+    {
+      command: "cargo search serde",
+      output: "    Updating crates.io index\nerror: failed to update registry `crates-io`\n\n"
+        + "Caused by:\n  download of config.json failed\n\nCaused by:\n"
+        + "  [6] Couldn't resolve host name (Could not resolve host: index.crates.io)\n",
+      endpoint: "index.crates.io",
+    },
+    {
+      command: "pip download requests",
+      output: "WARNING: Retrying (Retry(total=0, connect=None, read=None, redirect=None, "
+        + "status=None)) after connection broken by 'NameResolutionError(\"HTTPSConnection("
+        + "host='pypi.org', port=443): Failed to resolve 'pypi.org' ([Errno 8] nodename nor "
+        + "servname provided, or not known)\")': /simple/requests/\n"
+        + "ERROR: No matching distribution found for requests\n",
+      endpoint: "pypi.org",
+    },
+  ]
+}
+
+/**
+ * THE FALSIFIER. Under a profile that denies egress, every shape above is a
+ * network denial naming its endpoint, and the receipt says the profile refused
+ * it. Before this the recognizer had no posture to read, so each of these was
+ * an ordinary non-zero exit and the run read as a dependency problem (#8267).
+ */
+pipeline test_a_failed_fetch_under_an_egress_denying_profile_is_a_network_denial() {
+  for shape in egress_failure_shapes() {
+    const result = run_dispatch_result(
+      "Command failed (exit 1): ${shape.command}\n\n${shape.output}",
+      {exit_code: 1, success: false},
+      shape.command,
+      "run",
+      nil,
+      false,
+      "denied",
+    )
+    assert(
+      result.denial?.risk_class == "network_denied",
+      "${shape.command}: a fetch the profile refused is an egress denial: "
+        + to_string(result.denial),
+    )
+    assert(result.denial?.gate == "sandbox_denial", "${shape.command}: the sandbox refused it")
+    assert_eq(
+      to_string(result.denial?.resource ?? ""),
+      shape.endpoint,
+      "${shape.command}: the denial names the endpoint the toolchain named",
+    )
+    assert(
+      result.text.contains("denied by the sandbox profile"),
+      "${shape.command}: the receipt says the profile refused it, not the registry",
+    )
+  }
+}
+
+/**
+ * THE NEGATIVE CONTROL. The same words under a profile that permits egress, or
+ * when the run cannot say, are an outage and must stay a plain failure.
+ */
+pipeline test_the_same_failure_under_a_permitting_profile_is_not_a_denial() {
+  for posture in ["permitted", "unknown"] {
+    for shape in egress_failure_shapes() {
+      const result = run_dispatch_result(
+        "Command failed (exit 1): ${shape.command}\n\n${shape.output}",
+        {exit_code: 1, success: false},
+        shape.command,
+        "run",
+        nil,
+        false,
+        posture,
+      )
+      assert(
+        result.denial == nil,
+        "${posture} / ${shape.command}: a host that is down says the same words: "
+          + to_string(result.denial),
+      )
+      assert(
+        !result.text.contains("denied by the sandbox profile"),
+        "${posture} / ${shape.command}: and the operator is not told otherwise",
+      )
+    }
+  }
+}
+
+/**
+ * Behind the proxy, SSH's words blame DNS or a key. The result has to say what
+ * really happened and give the way forward, and only SSH gets the HTTPS advice.
+ */
+pipeline test_a_tool_that_goes_around_the_proxy_is_told_what_happened(harness: Harness) {
+  const ssh = explain_sandbox_refusal(
+    harness.fs,
+    run_dispatch_result(
+      "Command failed (exit 128)\n\nssh: Could not resolve hostname github.com: "
+        + "Temporary failure in name resolution\nfatal: Could not read from remote repository.\n",
+      {exit_code: 128, success: false},
+      "git ls-remote git@github.com:octocat/Hello-World.git",
+      "run",
+      nil,
+      false,
+      "proxied",
+    ),
+    nil,
+    "proxied",
+  )
+  assert(ssh.denial?.risk_class == "network_denied", "the sandbox refused it")
+  assert(ssh.text.contains("blocked this SSH connection to github.com"), ssh.text)
+  assert(ssh.text.contains("url.https://github.com/.insteadOf=git@github.com:"), ssh.text)
+  assert(ssh.text.contains("--sandbox-profile unrestricted"), ssh.text)
+  // A remote written as an ssh:// URL does not start with the scp-style
+  // `git@host:` prefix, so the one-command rewrite must name that form too.
+  const ssh_url = explain_sandbox_refusal(
+    harness.fs,
+    run_dispatch_result(
+      "Command failed (exit 128)\n\nssh: Could not resolve hostname github.com: "
+        + "Temporary failure in name resolution\nfatal: Could not read from remote repository.\n",
+      {exit_code: 128, success: false},
+      "git ls-remote ssh://git@github.com/octocat/Hello-World.git",
+      "run",
+      nil,
+      false,
+      "proxied",
+    ),
+    nil,
+    "proxied",
+  )
+  assert(ssh_url.text.contains("blocked this SSH connection to github.com"), ssh_url.text)
+  assert(
+    ssh_url.text.contains("url.https://github.com/.insteadOf=ssh://git@github.com/"),
+    ssh_url.text,
+  )
+  const direct = explain_sandbox_refusal(
+    harness.fs,
+    run_dispatch_result(
+      "Command failed (exit 6)\n\ncurl: (6) Could not resolve host: github.com\n",
+      {exit_code: 6, success: false},
+      "curl --noproxy '*' https://github.com/",
+      "run",
+      nil,
+      false,
+      "proxied",
+    ),
+    nil,
+    "proxied",
+  )
+  assert(direct.denial?.risk_class == "network_denied", "the sandbox refused it")
+  assert(direct.text.contains("blocked this direct connection to github.com"), direct.text)
+  assert(!direct.text.contains("insteadOf"), direct.text)
+}
+
+/**
+ * Text that merely mentions a host or a fetch is not a toolchain's network
+ * failure, even under a denying profile; and a loopback endpoint is a local
+ * socket, never egress.
+ */
+pipeline test_a_denying_profile_does_not_turn_every_failure_into_a_denial() {
+  for output in [
+    "src/api.ts(4,7): error TS2304: Cannot find name 'fetch'.\n",
+    "error[E0425]: cannot find value `registry_host` in this scope\n"
+      + "  --> src/fetch.rs:3:13\n   | let url = \"https://registry.npmjs.org\";\n",
+    "FAIL src/client.test.ts > reports a fetch failure\n"
+      + "AssertionError: expected 'fetch failed' to equal 'Could not resolve host'\n",
+    "curl: (7) Failed to connect to localhost port 3000 after 0 ms: Couldn't connect to server\n",
+    "dial tcp 127.0.0.1:5432: connect: connection refused\n",
+    "dial tcp [::1]:5432: connect: connection refused\n",
+  ] {
+    const result = run_dispatch_result(
+      "Command failed (exit 1)\n\n${output}",
+      {exit_code: 1, success: false},
+      "pnpm test",
+      "test",
+      nil,
+      false,
+      "denied",
+    )
+    assert(result.denial == nil, "not an egress failure: ${output}")
+  }
+  // A command that SUCCEEDED is never a denial, whatever the posture.
+  const green = run_dispatch_result(
+    egress_failure_shapes()[0].output,
+    {exit_code: 0, success: true},
+    "curl -sS https://registry.npmjs.org/vitest || true",
+    "run",
+    nil,
+    false,
+    "denied",
+  )
+  assert(green.denial == nil, "a successful command is never a denial")
+}
+
+/**
+ * The posture comes from Harn's two facts: whether the sandbox confined the
+ * child, and the side-effect ceiling it was spawned under.
+ */
+pipeline test_the_egress_posture_follows_the_confinement_and_the_ceiling() {
+  assert_eq(process_egress_posture(true, {side_effect_level: "process_exec"}), "denied", "")
+  assert_eq(process_egress_posture(true, {side_effect_level: "workspace_write"}), "denied", "")
+  assert_eq(process_egress_posture(true, {side_effect_level: "network"}), "permitted", "")
+  assert_eq(process_egress_posture(true, {side_effect_level: "desktop_control"}), "permitted", "")
+  const network = {side_effect_level: "network"}
+  assert_eq(
+    process_egress_posture(true, network, {direct_network: false, managed_proxy: true}),
+    "proxied",
+    "the proxy is its only route",
+  )
+  assert_eq(
+    process_egress_posture(false, network, {direct_network: false, managed_proxy: true}),
+    "permitted",
+    "an unconfined child can go around a proxy",
+  )
+  assert_eq(
+    process_egress_posture(true, network, {direct_network: false, managed_proxy: false}),
+    "denied",
+    "a host that cannot hold a child to the proxy gives it no network",
+  )
+  assert_eq(
+    process_egress_posture(true, network, {direct_network: true, managed_proxy: false}),
+    "permitted",
+    "a direct route means a failure is the network's",
+  )
+  assert_eq(
+    process_egress_posture(false, {side_effect_level: "process_exec"}),
+    "permitted",
+    "an unconfined child reaches the network as the operator can",
+  )
+  assert_eq(
+    process_egress_posture(nil, {side_effect_level: "process_exec"}),
+    "unknown",
+    "a runner that did not report confinement cannot say",
+  )
+  assert_eq(process_egress_posture(true, nil), "unknown", "no policy in hand cannot say")
+  assert_eq(
+    process_egress_posture(true, {sandbox_profile: "worktree"}),
+    "unknown",
+    "a policy that names no ceiling cannot say",
+  )
+  assert_eq(
+    process_egress_posture(true, {side_effect_level: "teleport"}),
+    "unknown",
+    "a ceiling off the ladder cannot say",
+  )
+}
+
+/**
+ * The runner's `sandbox.enforced` survives normalization as a tri-state, so a
+ * payload that omits it, or reports something other than a bool, reaches the
+ * posture as unknown rather than as an unconfined run, and types no denial.
+ */
+pipeline test_a_missing_sandbox_report_is_unknown_not_unconfined() {
+  const base = {
+    status: "completed",
+    exit_code: 6,
+    success: false,
+    stdout: egress_failure_shapes()[0].output,
+    stderr: "",
+    command: "curl -sS https://registry.npmjs.org/vitest",
+  }
+  const denying = {side_effect_level: "process_exec"}
+  const cases = [
+    {payload: base, enforced: nil, posture: "unknown"},
+    {payload: base + {sandbox: {kind: "sandbox-exec"}}, enforced: nil, posture: "unknown"},
+    {payload: base + {sandbox: {enforced: "yes"}}, enforced: nil, posture: "unknown"},
+    {payload: base + {sandbox: {enforced: false}}, enforced: false, posture: "permitted"},
+    {payload: base + {sandbox: {enforced: true}}, enforced: true, posture: "denied"},
+  ]
+  for row in cases {
+    const result = normalize_process_result(row.payload)
+    assert_eq(
+      result.sandbox_enforced,
+      row.enforced,
+      "enforced for ${to_string(row.payload?.sandbox)}",
+    )
+    const posture = process_egress_posture(result.sandbox_enforced, denying)
+    assert_eq(posture, row.posture, "posture for ${to_string(row.payload?.sandbox)}")
+    const dispatched = run_dispatch_result(
+      result.stdout,
+      as_dict(result),
+      result.command,
+      "run",
+      nil,
+      false,
+      posture,
+    )
+    assert_eq(
+      dispatched.denial?.risk_class,
+      if posture == "denied" {
+        "network_denied"
+      } else {
+        nil
+      },
+      "only a reported confinement under a denying ceiling types a denial: "
+        + to_string(row.payload?.sandbox),
+    )
+  }
+  // A spawn that failed before the runner said anything carries no report.
+  assert_eq(normalize_process_result("not a dict").sandbox_enforced, nil, "spawn failure")
+}

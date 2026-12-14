@@ -1,0 +1,1 @@
+I did not edit anything. I ran the focused test, looked at the two callers, and searched for the remaining uses of the old shape. The build fails because the enum gained a variant that the switch does not handle. Adding the missing arm is the smallest fix, and I can delete the temporary shim once it lands.

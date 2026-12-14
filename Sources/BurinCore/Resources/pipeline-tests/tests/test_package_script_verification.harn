@@ -1,0 +1,193 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { PackageScripts, project_package_scripts } from "../../pipelines/lib/host/package-scripts"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import {
+  candidate_test_commands,
+  resolve_test_command,
+} from "../../pipelines/lib/runtime/test-command"
+import { intent_resolve_command } from "../../pipelines/lib/tools/intent"
+import { assert_resolves, with_project } from "./intent-test-fixtures"
+
+const PACKAGE_WITH_SCRIPTS = json_stringify(
+  {name: "x", scripts: {test: "node test.cjs", build: "node build.cjs", lint: "node lint.cjs"}},
+)
+
+pipeline test_intent_detects_npm_from_package_json(harness: Harness, task: any) {
+  with_project(
+    harness.fs,
+    [{name: "package.json", body: PACKAGE_WITH_SCRIPTS}],
+    { dir ->
+      assert_eq(
+        intent_resolve_command(harness, "test", dir, {}).ecosystem,
+        "npm",
+        "package.json without lockfile runs through npm",
+      )
+      assert_resolves(harness, dir, "test", {}, "npm test")
+      assert_resolves(harness, dir, "test", {filter: "renders"}, "npm test -- -t 'renders'")
+      assert_resolves(harness, dir, "build", {}, "npm run build")
+      assert_resolves(harness, dir, "lint", {}, "npm run lint")
+    },
+  )
+}
+
+pipeline test_intent_pnpm_lockfile_beats_bare_package_json(harness: Harness, task: any) {
+  with_project(
+    harness.fs,
+    [{name: "package.json", body: PACKAGE_WITH_SCRIPTS}, {name: "pnpm-lock.yaml", body: ""}],
+    { dir ->
+      assert_eq(
+        intent_resolve_command(harness, "test", dir, {}).ecosystem,
+        "pnpm",
+        "pnpm-lock.yaml must beat package.json",
+      )
+      assert_resolves(harness, dir, "test", {filter: "Suite"}, "pnpm test -- -t 'Suite'")
+      assert_resolves(harness, dir, "build", {}, "pnpm run build")
+    },
+  )
+}
+
+pipeline test_intent_yarn_lockfile_beats_bare_package_json(harness: Harness, task: any) {
+  with_project(
+    harness.fs,
+    [{name: "package.json", body: PACKAGE_WITH_SCRIPTS}, {name: "yarn.lock", body: ""}],
+    { dir ->
+      assert_eq(
+        intent_resolve_command(harness, "test", dir, {}).ecosystem,
+        "yarn",
+        "yarn.lock must beat package.json",
+      )
+      assert_resolves(harness, dir, "test", {filter: "Suite"}, "yarn run test -t 'Suite'")
+      assert_resolves(harness, dir, "build", {}, "yarn run build")
+      assert_resolves(harness, dir, "lint", {}, "yarn run lint")
+    },
+  )
+}
+
+pipeline test_package_intent_uses_the_manifest_manager(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      for item in [
+        {manager: "npm@11.19.1", command: "npm test"},
+        {manager: "pnpm@10.31.0", command: "pnpm test"},
+        {manager: "yarn@4.9.0", command: "yarn run test"},
+        {manager: "bun@1.2.0", command: "bun run test"},
+      ] {
+        harness.fs.write_text(
+          path_join(root, "package.json"),
+          json_stringify(
+            {
+              name: "manifest-command-owner",
+              packageManager: item.manager,
+              scripts: {test: "node test.cjs", verify: "node verify.cjs"},
+            },
+          ),
+        )
+        const selected = intent_resolve_command(harness, "test", root, {})
+        assert(selected.ok, "${item.manager}: ${json_stringify(selected)}")
+        assert(
+          selected.command == item.command,
+          "${item.manager} selected ${selected.command}, expected ${item.command}",
+        )
+        const package: PackageScripts = project_package_scripts(harness, root)
+        assert_eq(
+          package.commands.verify,
+          selected.ecosystem + " run verify",
+          "the typed projection must preserve arbitrary upstream script names",
+        )
+        if selected.ecosystem == "bun" {
+          assert_resolves(
+            harness,
+            root,
+            "test",
+            {filter: "chosen case"},
+            "bun run test -t 'chosen case'",
+          )
+        }
+      }
+    },
+  )
+}
+
+pipeline test_package_intent_preserves_the_owners_refusal(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      for declaration in ["other@1.0.0", "pnpm@latest"] {
+        const manifest = json_stringify(
+          {packageManager: declaration, scripts: {test: "node test.cjs"}},
+        )
+        harness.fs.write_text(path_join(root, "package.json"), manifest)
+        const selected = intent_resolve_command(harness, "test", root, {})
+        assert(!selected.ok, "Refused declaration selected a runner: ${json_stringify(selected)}")
+        assert(selected.command == "", "A refused declaration must not become npm")
+        with_project(
+          harness.fs,
+          [
+            {name: "package.json", body: manifest},
+            {
+              name: "Cargo.toml",
+              body: "[package]\nname = \"mixed_manifest_control\"\nversion = \"0.1.0\"\n",
+            },
+          ],
+          { mixed ->
+            assert_eq(project_package_scripts(harness, mixed).state, "refused")
+            const cargo = intent_resolve_command(harness, "test", mixed, {})
+            assert(
+              cargo.ok,
+              "Package metadata displaced the existing Cargo owner: ${json_stringify(cargo)}",
+            )
+            assert_eq(cargo.ecosystem, "cargo")
+            assert_eq(cargo.command, "cargo test")
+          },
+        )
+      }
+    },
+  )
+}
+
+pipeline test_a_declared_package_script_is_the_only_project_verifier(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(
+        path_join(root, "package.json"),
+        json_stringify({scripts: {test: "node test.cjs"}}),
+      )
+      const catalog = json_stringify(
+        [
+          {
+            id: "javascript",
+            extensions: ["js", "cjs"],
+            testCommands: {jest: "npx jest"},
+            testFilePatterns: [".test.js"],
+          },
+        ],
+      )
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "workspace", method: "project_root", repeat: true, result: root},
+          {
+            capability: "runtime",
+            method: "read_resource",
+            repeat: true,
+            unregistered_ok: true,
+            result: {content: catalog},
+          },
+        ],
+        { _ ->
+          assert_eq(candidate_test_commands(harness, "", "answer.cjs"), ["npm test"])
+          assert_eq(resolve_test_command(harness, "", "answer.cjs"), "npm test")
+          // With the script gone the catalog's `npx jest` is still loaded, but a
+          // language's usual runner is not something this project states.
+          harness.fs.delete(path_join(root, "package.json"))
+          assert_eq(candidate_test_commands(harness, "", "answer.cjs"), [])
+          assert_eq(resolve_test_command(harness, "", "answer.cjs"), "")
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}

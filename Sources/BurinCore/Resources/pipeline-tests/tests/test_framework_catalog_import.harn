@@ -1,0 +1,60 @@
+import { with_capability_fixtures } from "std/testing"
+import { bundled_framework_records } from "../../pipelines/data/framework-catalog"
+import { host_read_resource } from "../../pipelines/lib/host/runtime"
+import { framework_catalog } from "../../pipelines/lib/lang/catalog"
+import { lookup_test_framework_for_command } from "../../pipelines/lib/lang/test-command-catalog"
+
+pipeline test_framework_catalog_needs_no_host_or_workspace_reads(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "fs", method: "read_text", error: "catalog must not read files"},
+      {
+        capability: "runtime",
+        method: "read_resource",
+        error: "catalog must not read resources",
+        unregistered_ok: true,
+      },
+    ],
+    { _ ->
+      const denied = try {
+        harness.fs.read_text("framework-read-control")
+      } catch {
+        "denied"
+      }
+      assert(denied == "denied", "file-read denial fixture must fire")
+      const resource_denied = try {
+        host_read_resource("framework-read-control")
+      } catch {
+        "denied"
+      }
+      assert(resource_denied == "denied", "resource-read denial fixture must fire")
+      const expected = bundled_framework_records()
+      const actual = framework_catalog(harness)
+      assert(
+        len(actual) == len(expected) && len(actual) > 0,
+        "every bundled framework must resolve",
+      )
+      for {index, value: record} in expected.enumerate() {
+        for key in keys(record) {
+          assert(
+            actual[index][key] == record[key],
+            "framework record field must survive: ${record.name}.${key}",
+          )
+        }
+      }
+      assert(
+        lookup_test_framework_for_command(harness, "python -m pytest")?.name == "pytest",
+        "pytest command resolves",
+      )
+      assert(
+        lookup_test_framework_for_command(harness, "node --test")?.name == "node-test",
+        "node command resolves",
+      )
+      assert(
+        lookup_test_framework_for_command(harness, "echo pesticide") == nil,
+        "ordinary prose is not a runner",
+      )
+    },
+  )
+}

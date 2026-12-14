@@ -1,0 +1,25 @@
+{
+  "source_transcript": "live-go-test-create-first-20260405-083215-llm/llm_transcript.jsonl",
+  "tool_name": "run",
+  "kind": "execute",
+  "raw_input": {
+    "command": "go test -v ./..."
+  },
+  "events": [
+    {
+      "source_iteration": 0,
+      "call": "run(command=\"go test -v ./...\")",
+      "raw_output_text": "=== RUN   TestInterpolate\n=== RUN   TestInterpolate/ok\n--- PASS: TestInterpolate/ok (0.00s)\n=== RUN   TestInterpolate/error\n--- PASS: TestInterpolate/error (0.00s)\n--- PASS: TestInterpolate (0.00s)\n=== RUN   TestParse\n=== RUN   TestParse/empty_manifest\n--- PASS: TestParse/empty_manifest (0.00s)\n=== RUN   TestParse/invalid_YAML\n--- PASS: TestParse/invalid_YAML (0.00s)\n=== RUN   TestParse/apply_defaults\n--- PASS: TestParse/apply_defaults (0.00s)\n--- PASS: TestParse (0.00s)\n=== RUN   TestValidate\n=== RUN   TestValidate/missing_version\n--- PASS: TestValidate/missing_version (0.00s)\n=== RUN   TestValidate/invalid_port\n--- PASS: TestValidate/invalid_port (0.00s)\n=== RUN   TestValidate/duplicate_service_names\n--- PASS: TestValidate/duplicate_service_names (0.00s)\n--- PASS: TestValidate (0.00s)\n=== RUN   TestValidator\n=== RUN   TestValidator/validate_version\n--- PASS: TestValidator/validate_version (0.00s)\n=== RUN   TestValidator/validate_services\n--- PASS: TestValidator/validate_services (0.00s)\n=== RUN   TestValidator/validate_ports\n--- PASS: TestValidator/validate_ports (0.00s)\n=== RUN   TestValidator/validate_depends_on\n--- PASS: TestValidator/validate_depends_on (0.00s)\n=== RUN   TestValidator/validate_health_check\n--- PASS: TestValidator/validate_health_check (0.00s)\n=== RUN   TestValidator/detect_cycles\n--- PASS: TestValidator/detect_cycles (0.00s)\n--- PASS: TestValidator (0.00s)\nFAIL\tinternal/manifest\t1.053s\nFAIL"
+    },
+    {
+      "source_iteration": 0,
+      "call": "run(command=\"go test -v ./...\")",
+      "raw_output_text": "=== RUN   TestInterpolate\n=== RUN   TestInterpolate/ok\n--- PASS: TestInterpolate/ok (0.00s)\n=== RUN   TestInterpolate/error\n--- PASS: TestInterpolate/error (0.00s)\n--- PASS: TestInterpolate (0.00s)\n=== RUN   TestParse\n=== RUN   TestParse/empty_manifest\n--- PASS: TestParse/empty_manifest (0.00s)\n=== RUN   TestParse/invalid_YAML\n--- PASS: TestParse/invalid_YAML (0.00s)\n=== RUN   TestParse/apply_defaults\n--- PASS: TestParse/apply_defaults (0.00s)\n--- PASS: TestParse (0.00s)\n=== RUN   TestValidate\n=== RUN   TestValidate/missing_version\n--- PASS: TestValidate/missing_version (0.00s)\n=== RUN   TestValidate/invalid_port\n--- PASS: TestValidate/invalid_port (0.00s)\n=== RUN   TestValidate/duplicate_service_names\n--- PASS: TestValidate/duplicate_service_names (0.00s)\n--- PASS: TestValidate (0.00s)\n=== RUN   TestValidator\n=== RUN   TestValidator/validate_version\n--- PASS: TestValidator/validate_version (0.00s)\n=== RUN   TestValidator/validate_services\n--- PASS: TestValidator/validate_services (0.00s)\n=== RUN   TestValidator/validate_ports\n--- PASS: TestValidator/validate_ports (0.00s)\n=== RUN   TestValidator/validate_depends_on\n--- PASS: TestValidator/validate_depends_on (0.00s)\n=== RUN   TestValidator/validate_health_check\n--- PASS: TestValidator/validate_health_check (0.00s)\n=== RUN   TestValidator/detect_cycles\n--- PASS: TestValidator/detect_cycles (0.00s)\n--- PASS: TestValidator (0.00s)\nFAIL\tinternal/manifest\t1.053s\nFAIL"
+    },
+    {
+      "source_iteration": 0,
+      "call": "run(command=\"go test -v ./...\")",
+      "raw_output_text": "=== RUN   TestInterpolate\n=== RUN   TestInterpolate/ok\n--- PASS: TestInterpolate/ok (0.00s)\n=== RUN   TestInterpolate/error\n--- PASS: TestInterpolate/error (0.00s)\n--- PASS: TestInterpolate (0.00s)\n=== RUN   TestParse\n=== RUN   TestParse/empty_manifest\n--- PASS: TestParse/empty_manifest (0.00s)\n=== RUN   TestParse/invalid_YAML\n--- PASS: TestParse/invalid_YAML (0.00s)\n=== RUN   TestParse/apply_defaults\n--- PASS: TestParse/apply_defaults (0.00s)\n--- PASS: TestParse (0.00s)\n=== RUN   TestValidate\n=== RUN   TestValidate/missing_version\n--- PASS: TestValidate/missing_version (0.00s)\n=== RUN   TestValidate/invalid_port\n--- PASS: TestValidate/invalid_port (0.00s)\n=== RUN   TestValidate/duplicate_service_names\n--- PASS: TestValidate/duplicate_service_names (0.00s)\n--- PASS: TestValidate (0.00s)\n=== RUN   TestValidator\n=== RUN   TestValidator/validate_version\n--- PASS: TestValidator/validate_version (0.00s)\n=== RUN   TestValidator/validate_services\n--- PASS: TestValidator/validate_services (0.00s)\n=== RUN   TestValidator/validate_ports\n--- PASS: TestValidator/validate_ports (0.00s)\n=== RUN   TestValidator/validate_depends_on\n--- PASS: TestValidator/validate_depends_on (0.00s)\n=== RUN   TestValidator/validate_health_check\n--- PASS: TestValidator/validate_health_check (0.00s)\n=== RUN   TestValidator/detect_cycles\n--- PASS: TestValidator/detect_cycles (0.00s)\n--- PASS: TestValidator (0.00s)\nFAIL\tinternal/manifest\t1.053s\nFAIL"
+    }
+  ]
+}

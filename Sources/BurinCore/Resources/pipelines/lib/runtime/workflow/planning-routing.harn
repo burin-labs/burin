@@ -1,0 +1,61 @@
+import "../../context/primitives/mod"
+import { normalize_verification_command } from "../../context/verification"
+import { as_dict } from "../../types/coerce"
+
+/** Explain why the workflow chose a given first-order planning route. */
+pub fn planning_route_reason(
+  complexity: string,
+  execution_contract: unknown,
+  target_paths: list = [],
+) -> string {
+  const contract_payload = as_dict(execution_contract)
+  if contract_payload?.read_only ?? false {
+    return "read_only"
+  }
+  const execution_mode = contract_payload?.execution_mode ?? "discover_then_write"
+  const target_count = len(target_paths ?? [])
+  if target_count > 0 && execution_mode == "patch_existing_outputs" {
+    return "patch_existing_outputs"
+  }
+  if target_count > 0 && execution_mode == "write_from_context" {
+    return "write_from_context"
+  }
+  const clarification_allowed = contract_payload?.clarification_allowed ?? false
+  const tightly_scoped = target_count > 0 || execution_mode == "write_from_context"
+    || execution_mode
+      == "patch_existing_outputs"
+  if complexity == "instant" && tightly_scoped && !clarification_allowed {
+    return "instant_tightly_scoped"
+  }
+  return "bounded_repo_discovery"
+}
+
+/** Normalize a planner-selected mode into the runtime's canonical values. */
+pub fn normalized_plan_mode(mode: string) -> string {
+  const lower = (mode ?? "").trim().lower()
+  if !lower {
+    return "plan_then_execute"
+  }
+  if lower.contains("fast") {
+    return "fast_execute"
+  }
+  return "plan_then_execute"
+}
+
+/** Return a human-readable label for the plan mode. */
+pub fn plan_mode_label(mode: string) -> string {
+  const normalized = normalized_plan_mode(mode)
+  if normalized == "fast_execute" {
+    return "Fast execute"
+  }
+  return "Plan then execute"
+}
+
+/** Return the planner-visible verification command, omitting no-op sentinels. */
+pub fn planning_verify_command(verify_command: string) -> string {
+  const normalized = normalize_verification_command(verify_command ?? "")
+  if !normalized || normalized == "true" || normalized == "false" || normalized == ":" {
+    return ""
+  }
+  return normalized
+}

@@ -1,0 +1,63 @@
+import {
+  tool_result_edit_outcome,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/tools/result-classify"
+import {
+  prepend_edit_outcome_header,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/tools/result-format"
+
+fn first_line(text: string) -> string {
+  return to_string((text ?? "").split("\n")[0] ?? "")
+}
+
+pipeline test_applied_still_failing_names_first_diagnostic_and_preserves_applied_mutation(
+  harness: Harness,
+) {
+  const base = "Replaced lines in RuleSerializer.scala\n\n"
+    + "## Edited region now reads (lines 15-25, +/-6 context)\n"
+    + "```\n15\tcase object Ok\n```\n"
+  const diags = {
+    error_count: 1,
+    diagnostics: [{line: 65, severity_label: "ERROR", message: "expected ';' after statement"}],
+  }
+  const rendered = prepend_edit_outcome_header(base, "RuleSerializer.scala", diags, "semantic")
+  const line = first_line(rendered)
+  assert(line.starts_with("[edit outcome: applied_still_failing]"), line)
+  assert(line.contains("RuleSerializer.scala:L65"), line)
+  assert(line.contains("outside edited region"), line)
+  assert(line.contains("Do not re-apply"), line)
+  const outcome = tool_result_edit_outcome(
+    harness,
+    "edit",
+    "",
+    rendered
+      + "\n## Diagnostics (1 errors, via scalac)\n-> Fix these errors before running verification.",
+  )
+  assert(outcome.edit_status == "applied_still_failing", json_stringify(outcome))
+  assert(outcome.mutation_status == "applied", json_stringify(outcome))
+  assert(outcome.post_edit_check_status == "blocking", json_stringify(outcome))
+}
+
+pipeline test_rejected_not_applied_stays_distinct_from_post_edit_failure(harness: Harness) {
+  const outcome = tool_result_edit_outcome(
+    harness,
+    "edit",
+    "",
+    "Error: [Edit rejected] authoritative syntax check for swift found a new error.",
+  )
+  assert(outcome.edit_status == "rejected_not_applied", json_stringify(outcome))
+  assert(outcome.mutation_status == "not_applied", json_stringify(outcome))
+  assert(outcome.post_edit_check_status == "none", json_stringify(outcome))
+}
+
+pipeline test_applied_clean_first_line_is_still_an_applied_edit_marker(harness: Harness) {
+  const rendered = prepend_edit_outcome_header(
+    "Created file src/main.rs",
+    "src/main.rs",
+    nil,
+    "semantic",
+  )
+  const outcome = tool_result_edit_outcome(harness, "edit", "", rendered)
+  assert(first_line(rendered) == "Created file src/main.rs", rendered)
+  assert(outcome.edit_status == "applied_clean", json_stringify(outcome))
+  assert(outcome.mutation_status == "applied", json_stringify(outcome))
+}

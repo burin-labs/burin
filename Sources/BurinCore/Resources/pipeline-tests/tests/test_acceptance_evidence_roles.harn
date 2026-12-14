@@ -1,0 +1,136 @@
+// tests/test_acceptance_evidence_roles.harn
+//
+// The falsifier for the acceptance-row evidence contract, replayed from a real
+// run rather than invented.
+//
+// A headless packet declared three acceptance items and a verify command that
+// was already green on the base commit. The completion gate rejected the items
+// by id three times; the model answered by searching, and burned its token
+// budget without finishing. The reason it could not act is that the rows
+// inherited Harn's default evidence roles, which include the model's own
+// output, so "the owning test file gains cases" was a row the model could close
+// by saying it had done so, while the one executable signal it was given was a
+// verify command that could not fail.
+//
+// The contract asserted here: when a task declares a verifier, that verifier is
+// the acceptance bar and prose closes nothing; when it declares none, prose is
+// the only evidence there is and the row says so rather than inheriting it.
+import { task_completion_requirement_contract } from "../../pipelines/lib/runtime/task-requirements"
+
+/** The three items the real run declared, verbatim in shape. */
+fn packet_one_items() -> list {
+  return [
+    {
+      id: "acceptance-the-owning-test-file--6d2a72d8",
+      text: "The owning test file gains cases for the new profile.",
+      source: "acceptance",
+    },
+    {
+      id: "climb-semantics-are-unchanged-d6a95eef",
+      text: "Climb semantics are unchanged.",
+      source: "acceptance",
+    },
+    {
+      id: "run-profile-help-lists-the-serve-08475d24",
+      text: "Run-profile help lists the served profile.",
+      source: "acceptance",
+    },
+  ]
+}
+
+const PACKET_ONE_VERIFY: string =
+  "./scripts/harnw test scripts/tests/test_run_eval_early_abort_harn.harn"
+
+pipeline test_a_declared_verifier_makes_prose_unable_to_close_a_row() {
+  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  assert(contract != nil, "three declared items must project a contract")
+  assert(
+    len(contract.requirements) == 3,
+    "every declared item keeps its row: ${json_stringify(contract)}",
+  )
+  for requirement in contract.requirements {
+    const roles = requirement.evidence_roles
+    assert(
+      roles == ["deterministic_verification", "mutation_summary"],
+      "a row under a declared verifier accepts only runtime-derived evidence:"
+        + " ${json_stringify(requirement)}",
+    )
+    assert(
+      !roles.contains("assistant_output"),
+      "prose must not remain an accepted role: ${json_stringify(requirement)}",
+    )
+    // One green command does not exercise every authored behavior, so the row
+    // must not advertise that command as the way to close it.
+    assert(
+      !to_string(requirement.name).contains(PACKET_ONE_VERIFY),
+      "an authored row must not claim the verifier alone closes it: ${json_stringify(requirement)}",
+    )
+  }
+}
+
+pipeline test_without_a_verifier_prose_closes_the_row_and_says_so() {
+  // CONTROL. The change must not make an unverifiable task impossible to
+  // finish. With no verifier declared there is no executable evidence to
+  // demand, so prose remains the accepted role — stated, not inherited.
+  const contract = task_completion_requirement_contract(packet_one_items())
+  assert(contract != nil, "three declared items must project a contract")
+  for requirement in contract.requirements {
+    assert(
+      requirement.evidence_roles == ["assistant_output"],
+      "with no verifier, prose is the evidence and the row must say so:"
+        + " ${json_stringify(requirement)}",
+    )
+    assert(
+      !to_string(requirement.name).contains("Closed by"),
+      "a row prose can close must not advertise a command: ${json_stringify(requirement)}",
+    )
+  }
+}
+
+pipeline test_no_row_inherits_its_evidence_roles() {
+  // The default is the defect. Harn reads an omitted `evidence_roles` as BOTH
+  // roles, so a row that never declared its own is indistinguishable from one
+  // that chose prose deliberately. Every row must state them.
+  const mixed = [
+    {id: "authored", text: "The helper exists.", source: "acceptance"},
+    {id: "clause", text: "Update the caller.", source: "task"},
+    {id: "path", text: "Modify the exact target path `src/calc.py`.", source: "target_path"},
+    {
+      id: "verify",
+      text: "Run the exact scoped verification command `pytest`.",
+      source: "verify_command",
+    },
+  ]
+  for command in ["", PACKET_ONE_VERIFY] {
+    const contract = task_completion_requirement_contract(mixed, command)
+    for requirement in contract.requirements {
+      assert(
+        requirement?.evidence_roles != nil && len(requirement.evidence_roles) > 0,
+        "every row states its evidence roles, verifier=`${command}`:"
+          + " ${json_stringify(requirement)}",
+      )
+    }
+  }
+}
+
+pipeline test_the_verifier_row_is_unchanged_by_the_rule() {
+  // CONTROL. The row derived from the verifier already accepted only
+  // deterministic verification and already named its command. It must read
+  // identically whether or not the contract passes the verifier separately, so
+  // the new rule cannot be credited with behaviour that predates it.
+  const verifier_row = [
+    {
+      id: "verify",
+      text: "Run the exact scoped verification command `pytest`.",
+      source: "verify_command",
+    },
+  ]
+  const without = task_completion_requirement_contract(verifier_row)
+  const with_command = task_completion_requirement_contract(verifier_row, "pytest")
+  assert_eq(without.requirements, with_command.requirements)
+  assert_eq(without.requirements[0].evidence_roles, ["deterministic_verification"])
+  assert(
+    !to_string(without.requirements[0].name).contains("Closed by"),
+    "the verifier row already names its command in its own text",
+  )
+}

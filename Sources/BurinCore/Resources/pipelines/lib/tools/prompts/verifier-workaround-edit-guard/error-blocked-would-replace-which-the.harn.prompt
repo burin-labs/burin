@@ -1,0 +1,1 @@
+Error: {{ verb }} blocked: `{{ shown }}` would replace `{{ runner }}`, which the verification command `{{ command }}` runs, so the check would run this file instead of the tests. Nothing was written. If `{{ runner }}` cannot run on this host, report that verification could not run.

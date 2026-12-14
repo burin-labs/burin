@@ -1,0 +1,158 @@
+import { github_slug_from_remote } from "std/connectors/github/repository"
+import { host_process_run } from "../lib/host/process"
+import { host_project_root } from "../lib/host/workspace"
+import { pipeline_result } from "../lib/runtime/one-shot"
+import { GithubPullRequestChecks, call_typed } from "harn-github-connector/default"
+
+type Pull = {
+  number: int,
+  url: string,
+  title: string,
+  state: string,
+  headRefOid: string,
+  isDraft: bool,
+}
+
+type Commit = {oid: string}
+
+type Repository = {
+  nameWithOwner: string,
+  pullRequests: {nodes: list<Pull>, pageInfo: {hasNextPage: bool}},
+  object: Commit?,
+}
+
+type Graph = {data: {repository: Repository?}, errors?: list<dict>}
+
+/** Read authoritative PR and check facts for the exact checked-out commit. */
+pub fn repository_status(
+  harness: Harness,
+  repo: string,
+  branch: string,
+  head: string,
+  options: dict = {},
+) -> dict {
+  const parts = repo.split("/")
+  const query = harness.fs.render_prompt("@prompts/companion/repository-status.harn.prompt", {})
+  const response = call_typed<Graph>(
+    harness,
+    "graphql",
+    options
+      + {
+        allow_gh_auth_fallback: true,
+        timeout_ms: 20000,
+        query: query,
+        variables: {owner: parts[0], name: parts[1], branch: branch, head: head},
+      },
+    schema_of(Graph),
+  )
+  if is_err(response) {
+    return {error: unwrap_err(response).message, pullRequests: []}
+  }
+  const graph: Graph = unwrap(response)
+  const repository = graph.data.repository
+  if len(graph.errors ?? []) > 0 || repository == nil || repository.nameWithOwner != repo
+    || repository.object == nil
+    || repository.object.oid != head {
+    return {error: "The repository and commit could not be verified from GitHub.", pullRequests: []}
+  }
+  const matching = repository.pullRequests.nodes.filter({ pull -> pull.headRefOid == head })
+    .to_list()
+  const pulls = matching.map(
+    { pull ->
+      {
+        url: pull.url,
+        title: pull.title,
+        state: pull.state,
+        headSHA: pull.headRefOid,
+        isDraft: pull.isDraft,
+      }
+    },
+  )
+    .to_list()
+  const result = {repository: repo, headSHA: head, branch: branch, pullRequests: pulls}
+  const evidence = call_typed<GithubPullRequestChecks>(
+    harness,
+    "github.pr.checks",
+    options
+      + {
+        allow_gh_auth_fallback: true,
+        timeout_ms: 20000,
+        repo: repo,
+        head_sha: head,
+        pull_number: matching[0]?.number,
+      },
+    schema_of(GithubPullRequestChecks),
+  )
+  if is_err(evidence) {
+    return result + {error: unwrap_err(evidence).message}
+  }
+  const checks: GithubPullRequestChecks = unwrap(evidence)
+  if checks.repo != repo || checks.head_sha != head {
+    return result + {error: "The check results could not be bound to this repository and commit."}
+  }
+  const failures = checks.checks.filter(
+    { check ->
+      check.status == "completed" && !["success", "skipped", "neutral"].contains(check.conclusion)
+    },
+  )
+    .map({ check -> check.name })
+    .to_list()
+  const incomplete = !checks.evidence_complete || repository.pullRequests.pageInfo.hasNextPage
+  return result
+    + {
+      checks: {
+        state: if checks.rollup.total == 0 {
+          "UNREPORTED"
+        } else if incomplete {
+          "PARTIAL"
+        } else if checks.rollup.state == "green" {
+          "SUCCESS"
+        } else if checks.rollup.state == "failing" {
+          "FAILURE"
+        } else {
+          "PENDING"
+        },
+        observed: checks.rollup.total,
+        pending: checks.rollup.pending,
+        failingNames: failures,
+        incomplete: incomplete,
+      },
+    }
+}
+
+pipeline default(harness: Harness) {
+  const root = host_project_root(harness)
+  const remote = host_process_run(
+    harness,
+    ["git", "remote", "get-url", "origin"],
+    root,
+    "inherit",
+    5000,
+  )
+  const commit = host_process_run(harness, ["git", "rev-parse", "HEAD"], root, "inherit", 5000)
+  const branch = host_process_run(
+    harness,
+    ["git", "branch", "--show-current"],
+    root,
+    "inherit",
+    5000,
+  )
+  const status = host_process_run(harness, ["git", "status", "--porcelain"], root, "inherit", 5000)
+  const repo = if remote.success {
+    github_slug_from_remote(remote.stdout.trim())
+  } else {
+    nil
+  }
+  if repo == nil || !commit.success || !branch.success || !status.success
+    || branch.stdout.trim() == "" {
+    pipeline_result(
+      harness,
+      json_stringify(
+        {error: "The task's repository, branch, or commit could not be read.", pullRequests: []},
+      ),
+    )
+    return
+  }
+  const result = repository_status(harness, repo, branch.stdout.trim(), commit.stdout.trim())
+  pipeline_result(harness, json_stringify(result + {dirty: status.stdout.trim() != ""}))
+}

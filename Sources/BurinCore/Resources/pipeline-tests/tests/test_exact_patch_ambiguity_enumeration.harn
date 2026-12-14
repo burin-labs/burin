@@ -1,0 +1,262 @@
+// test_exact_patch_ambiguity_enumeration.harn
+//
+// Regression proofs for the exact_patch ambiguity-rejection defect class
+// (edit-guardrail-recovery forensics). Before this fix an ambiguous exact_patch
+// dead-ended the model twice over: the rejection said only "old_string appears
+// N times" with no WHERE, so the model could not tell which occurrence to
+// anchor and re-sent the same ambiguous patch until its repair budget ran out;
+// and the whitespace/structural-tolerant ambiguity path reused the exact-match
+// wording ("appears N times") even though the literal text appeared nowhere
+// verbatim, coaching the model to hunt for literal duplicates that do not
+// exist.
+//
+// Contract pinned here:
+//   1. an exact-duplicate old_string rejection ENUMERATES each candidate match
+//      (file line number + a short surrounding snippet) so the model can pick
+//      the occurrence to disambiguate, keeps the "appears N times" head, routes
+//      to the same-file replace_range/larger-unique-span strategy, and
+//      classifies as `ambiguous_old_string` so the live edit_rejection_loop
+//      escalation can count it;
+//   2. a whitespace/indentation-tolerant ambiguity (the literal text appears
+//      nowhere verbatim) switches to the honest "matches more than one
+//      location" head and STILL enumerates the tolerant candidate locations
+//      instead of degrading to a bare "ambiguous";
+//   3. the SAME ambiguous rejection twice (same path + class) trips the
+//      bounded edit_rejection_loop escalation, which explicitly tells the model
+//      to stop retrying and switch strategy.
+import { with_temp_dir } from "std/testing"
+import {
+  fresh_tool_outcome_test_session,
+  tool_outcome_event_router,
+  tool_outcome_feedbacks_for,
+} from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
+import { edit_patch_workflow } from "../../pipelines/lib/tools/edit-patch"
+import { tool_result_edit_rejection_class } from "../../pipelines/lib/tools/result-classify"
+
+/** Count non-overlapping occurrences of `needle` in `text`. */
+fn occurrence_count(text: string, needle: string) -> int {
+  return len((text ?? "").split(needle)) - 1
+}
+
+/**
+ * Fixture with the SAME line appearing verbatim at two call sites, so an
+ * exact_patch anchored on that line is literally ambiguous.
+ */
+fn write_exact_duplicate_fixture(fs: HarnessFs, dir: string) -> string {
+  const path = path_join(dir, "handlers.py")
+  fs.write_text(
+    path,
+    join(
+      [
+        "def handler():",
+        "    logger.info(\"processing request\")",
+        "    return run()",
+        "",
+        "def worker():",
+        "    logger.info(\"processing request\")",
+        "    return run()",
+        "",
+      ],
+      "\n",
+    ),
+  )
+  return path
+}
+
+/**
+ * Fixture where the same block appears twice with COLLAPSIBLE internal
+ * whitespace (double spaces around `=`). A needle written with single spaces
+ * appears nowhere verbatim, so the ambiguity is only reachable through the
+ * whitespace/structural-tolerant matcher.
+ */
+fn write_tolerant_duplicate_fixture(fs: HarnessFs, dir: string) -> string {
+  const path = path_join(dir, "compute.py")
+  fs.write_text(
+    path,
+    join(
+      [
+        "def alpha():",
+        "    value  =  compute_thing()",
+        "    total  =  value + one_unit",
+        "    return total",
+        "",
+        "def beta():",
+        "    value  =  compute_thing()",
+        "    total  =  value + one_unit",
+        "    return total",
+        "",
+      ],
+      "\n",
+    ),
+  )
+  return path
+}
+
+/**
+ * Exact-duplicate rejection: keeps the "appears N times" head, enumerates each
+ * candidate match (real file line number + snippet) so the model can anchor,
+ * routes to replace_range, and classifies as ambiguous_old_string.
+ */
+pipeline test_exact_duplicate_rejection_enumerates_candidates(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = write_exact_duplicate_fixture(harness.fs, dir)
+      const result = edit_patch_workflow(
+        harness,
+        path,
+        "    logger.info(\"processing request\")",
+        "    logger.info(\"handled request\")",
+      )
+      assert(!(result?.success ?? false), "an ambiguous exact_patch must be rejected")
+      const message = to_string(result?.message ?? "")
+      assert(
+        message.contains("old_string appears 2 times"),
+        "the exact-duplicate head must report the literal occurrence count; got: ${message}",
+      )
+      assert(
+        occurrence_count(message, "Occurrence at line ") >= 2,
+        "the rejection must enumerate every candidate match location; got: ${message}",
+      )
+      assert(
+        message.contains("Occurrence at line 2:") && message.contains("Occurrence at line 6:"),
+        "the enumerated occurrences must name the current file line numbers; got: ${message}",
+      )
+      assert(
+        message.contains("logger.info(\"processing request\")"),
+        "each enumerated occurrence must show its surrounding source snippet; got: ${message}",
+      )
+      assert(
+        message.contains("replace_range"),
+        "the rejection must route the disambiguation to replace_range; got: ${message}",
+      )
+      assert(
+        tool_result_edit_rejection_class(harness, "edit", "edit", message)
+          == "ambiguous_old_string",
+        "the rejection must classify as ambiguous_old_string (loop-detector countable); got: ${message}",
+      )
+    },
+  )
+}
+
+/**
+ * Tolerant ambiguity: the literal text appears nowhere verbatim, so the head
+ * must switch to the honest "matches more than one location" wording and still
+ * enumerate the tolerant candidate locations.
+ */
+pipeline test_tolerant_ambiguity_uses_honest_head_and_still_enumerates(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = write_tolerant_duplicate_fixture(harness.fs, dir)
+      const needle = join(
+        ["value = compute_thing()", "total = value + one_unit", "return total"],
+        "\n",
+      )
+      const result = edit_patch_workflow(harness, path, needle, "    return total * 2")
+      assert(!(result?.success ?? false), "a tolerant-ambiguous exact_patch must be rejected")
+      const message = to_string(result?.message ?? "")
+      assert(
+        message.contains("matches more than one location"),
+        "the tolerant-ambiguity head must be the honest whitespace-tolerant wording; got: ${message}",
+      )
+      assert(
+        !message.contains("old_string appears"),
+        "the tolerant-ambiguity head must not coach the model to find literal duplicates; got: ${message}",
+      )
+      assert(
+        occurrence_count(message, "Occurrence at line ") >= 2,
+        "the tolerant rejection must still enumerate candidate match locations; got: ${message}",
+      )
+      assert(
+        tool_result_edit_rejection_class(harness, "edit", "edit", message)
+          == "ambiguous_old_string",
+        "the tolerant rejection must also classify as ambiguous_old_string; got: ${message}",
+      )
+    },
+  )
+}
+
+/** Feed a real tool-side rejection message through the loop-detector router. */
+fn emit_ambiguity_rejection_turn(
+  harness: Harness,
+  session_id: string,
+  idx: int,
+  path: string,
+  message: string,
+) -> nil {
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {
+      type: "tool_call",
+      tool_call_id: "ambiguous_patch_${to_string(idx)}",
+      tool_name: "edit",
+      kind: "edit",
+      raw_input: {action: "exact_patch", path: path, old_string: "x", new_string: "y"},
+    },
+  )
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {
+      type: "tool_call_update",
+      tool_call_id: "ambiguous_patch_${to_string(idx)}",
+      tool_name: "edit",
+      status: "completed",
+      raw_output: {text: message},
+    },
+  )
+  tool_outcome_event_router(
+    harness,
+    session_id,
+    {type: "iteration_end", iteration: idx, iteration_info: {tool_count: 1, text: ""}},
+  )
+  return nil
+}
+
+/**
+ * Bounded escalation: the SAME ambiguity rejection twice (same path + class)
+ * trips the edit_rejection_loop nudge that tells the model to stop retrying.
+ */
+pipeline test_repeated_ambiguity_rejection_trips_bounded_escalation(harness: Harness, task: any) {
+  const sid = "exact_patch_ambiguity_escalation"
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = write_exact_duplicate_fixture(harness.fs, dir)
+      const result = edit_patch_workflow(
+        harness,
+        path,
+        "    logger.info(\"processing request\")",
+        "    logger.info(\"handled request\")",
+      )
+      const message = to_string(result?.message ?? "")
+      emit_ambiguity_rejection_turn(harness, sid, 1, path, message)
+      assert(
+        len(tool_outcome_feedbacks_for(harness.runtime, sid)) == 0,
+        "the first ambiguity rejection is a normal retry, not an escalation",
+      )
+      emit_ambiguity_rejection_turn(harness, sid, 2, path, message)
+      const feedbacks = tool_outcome_feedbacks_for(harness.runtime, sid)
+      assert(
+        len(feedbacks) == 1,
+        "the SAME ambiguity rejection twice must trip the bounded edit_rejection_loop escalation",
+      )
+      const feedback = to_string(feedbacks[0]?.message ?? "")
+      assert(
+        feedback.contains("Repeated edit rejection"),
+        "the escalation must name the repeated edit-rejection loop; got: ${feedback}",
+      )
+      assert(
+        feedback.contains("STOP retrying"),
+        "the escalation must tell the model to stop retrying and switch strategy; got: ${feedback}",
+      )
+    },
+  )
+  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
+}

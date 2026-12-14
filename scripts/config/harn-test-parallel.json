@@ -1,0 +1,345 @@
+{
+  "note": "Measured verdicts for `harn test --parallel`, one entry per test file. Harn pays a fixed worker warm-up before its pool can divide anything, so the flag wins only where case work outweighs that warm-up. Case count is not the predictor: a 23-case suite measured 2.71x faster and a 38-case suite measured 1.86x slower. scripts/check-ci-script-contracts.sh holds every call site to whichever list a file is in. Files in neither list measured inside the noise band and are unconstrained.",
+  "measured": "2026-08-15",
+  "method": "Paired runs of the same file, sequential immediately followed by --parallel, wall clock around ./scripts/harnw, median across trials. A file is listed only when the median moves at least 1.20x and no single pair moves less than 1.10x. harn 0.10.100 on macOS with 18 cores; other agent work was resident for part of the window, so absolute times run high and the ratio is the durable number.",
+  "parallelRequired": [
+    {
+      "path": "scripts/tests/test_eval_golden_selftest_harn.harn",
+      "cases": 19,
+      "sequentialMs": 85087,
+      "parallelMs": 27225,
+      "speedup": 3.13,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_eval_agreement_reexec_harn.harn",
+      "cases": 17,
+      "sequentialMs": 31865,
+      "parallelMs": 10673,
+      "speedup": 2.99,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_eval_agreement_harn.harn",
+      "cases": 104,
+      "sequentialMs": 62810,
+      "parallelMs": 21468,
+      "speedup": 2.93,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_eval_report_harn.harn",
+      "cases": 23,
+      "sequentialMs": 69109,
+      "parallelMs": 25507,
+      "speedup": 2.71,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_run_eval_help_model_catalog_harn.harn",
+      "cases": 13,
+      "sequentialMs": 54739,
+      "parallelMs": 22182,
+      "speedup": 2.47,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_run_eval_reset_project_harn.harn",
+      "cases": 15,
+      "sequentialMs": 15497,
+      "parallelMs": 7112,
+      "speedup": 2.18,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_run_eval_reset_harn.harn",
+      "cases": 18,
+      "sequentialMs": 17656,
+      "parallelMs": 8561,
+      "speedup": 2.06,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_focused_harn_file_harn.harn",
+      "cases": 10,
+      "sequentialMs": 26750,
+      "parallelMs": 15266,
+      "speedup": 1.75,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_experiment_engine_harn.harn",
+      "cases": 63,
+      "sequentialMs": 16379,
+      "parallelMs": 9420,
+      "speedup": 1.74,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_project_changes_harn.harn",
+      "cases": 8,
+      "sequentialMs": 18454,
+      "parallelMs": 10612,
+      "speedup": 1.74,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_eval_catalog_harn.harn",
+      "cases": 63,
+      "sequentialMs": 22386,
+      "parallelMs": 14172,
+      "speedup": 1.58,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_eval_mechanism_liveness_harn.harn",
+      "cases": 58,
+      "sequentialMs": 9865,
+      "parallelMs": 6259,
+      "speedup": 1.58,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_verify_command_harn.harn",
+      "cases": 25,
+      "sequentialMs": 8605,
+      "parallelMs": 5481,
+      "speedup": 1.57,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_harness_debugger_harn.harn",
+      "cases": 63,
+      "sequentialMs": 9906,
+      "parallelMs": 6516,
+      "speedup": 1.52,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_experiment_control_policy_harn.harn",
+      "cases": 33,
+      "sequentialMs": 8955,
+      "parallelMs": 6083,
+      "speedup": 1.47,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_judge_calibration_harn.harn",
+      "cases": 25,
+      "sequentialMs": 8135,
+      "parallelMs": 5575,
+      "speedup": 1.46,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_experiment_launcher_harn.harn",
+      "cases": 40,
+      "sequentialMs": 10181,
+      "parallelMs": 7050,
+      "speedup": 1.44,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_live_evals_harn.harn",
+      "cases": 25,
+      "sequentialMs": 7985,
+      "parallelMs": 5851,
+      "speedup": 1.36,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_eval_outcome_harn.harn",
+      "cases": 57,
+      "sequentialMs": 8199,
+      "parallelMs": 6077,
+      "speedup": 1.35,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_eval_telemetry_harn.harn",
+      "cases": 29,
+      "sequentialMs": 6215,
+      "parallelMs": 4721,
+      "speedup": 1.32,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_run_eval_best_of_n_harn.harn",
+      "cases": 22,
+      "sequentialMs": 11798,
+      "parallelMs": 9063,
+      "speedup": 1.3,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_fixture_source_harn.harn",
+      "cases": 6,
+      "sequentialMs": 6808,
+      "parallelMs": 5353,
+      "speedup": 1.27,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_sweep_health_harn.harn",
+      "cases": 27,
+      "sequentialMs": 6401,
+      "parallelMs": 5048,
+      "speedup": 1.27,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_capture_eval_baseline_harn.harn",
+      "cases": 12,
+      "sequentialMs": 7602,
+      "parallelMs": 6134,
+      "speedup": 1.24,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_run_eval_early_abort_harn.harn",
+      "cases": 37,
+      "sequentialMs": 8799,
+      "parallelMs": 7083,
+      "speedup": 1.24,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_experiment_scheduler_harn.harn",
+      "cases": 16,
+      "sequentialMs": 8626,
+      "parallelMs": 7001,
+      "speedup": 1.23,
+      "trials": 2
+    }
+  ],
+  "sequentialByMeasurement": [
+    {
+      "path": "scripts/tests/test_qmode_inspect_harn.harn",
+      "cases": 3,
+      "sequentialMs": 6097,
+      "parallelMs": 6506,
+      "speedup": 0.94,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_eval_runtime_preflight_harn.harn",
+      "cases": 5,
+      "sequentialMs": 6959,
+      "parallelMs": 8155,
+      "speedup": 0.85,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_local_runtime_config_harn.harn",
+      "cases": 9,
+      "sequentialMs": 7511,
+      "parallelMs": 9431,
+      "speedup": 0.8,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_experiment_coordination_harn.harn",
+      "cases": 4,
+      "sequentialMs": 4405,
+      "parallelMs": 5661,
+      "speedup": 0.78,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_preflight_eval_env_harn.harn",
+      "cases": 23,
+      "sequentialMs": 9486,
+      "parallelMs": 12990,
+      "speedup": 0.73,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_check_cross_surface_matrix_harn.harn",
+      "cases": 30,
+      "sequentialMs": 7120,
+      "parallelMs": 11345,
+      "speedup": 0.63,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_env_registry_harn.harn",
+      "cases": 6,
+      "sequentialMs": 4958,
+      "parallelMs": 7955,
+      "speedup": 0.62,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_harness_ownership_harn.harn",
+      "cases": 21,
+      "sequentialMs": 5365,
+      "parallelMs": 8644,
+      "speedup": 0.62,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_meter_shard_harn.harn",
+      "cases": 20,
+      "sequentialMs": 5209,
+      "parallelMs": 8535,
+      "speedup": 0.61,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_authoritative_checker_coverage_harn.harn",
+      "cases": 18,
+      "sequentialMs": 5981,
+      "parallelMs": 10042,
+      "speedup": 0.6,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_call_role_coverage_harn.harn",
+      "cases": 13,
+      "sequentialMs": 7441,
+      "parallelMs": 12500,
+      "speedup": 0.6,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_ci_swift_filters_harn.harn",
+      "cases": 15,
+      "sequentialMs": 5670,
+      "parallelMs": 9394,
+      "speedup": 0.6,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_baseline_model_policy_harn.harn",
+      "cases": 22,
+      "sequentialMs": 5101,
+      "parallelMs": 8845,
+      "speedup": 0.58,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_file_length_ratchet_harn.harn",
+      "cases": 18,
+      "sequentialMs": 6333,
+      "parallelMs": 10831,
+      "speedup": 0.58,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_count_ratchet_harn.harn",
+      "cases": 18,
+      "sequentialMs": 5336,
+      "parallelMs": 9399,
+      "speedup": 0.57,
+      "trials": 2
+    },
+    {
+      "path": "scripts/tests/test_cooldown_operator_status_harn.harn",
+      "cases": 38,
+      "sequentialMs": 7229,
+      "parallelMs": 13412,
+      "speedup": 0.54,
+      "trials": 2
+    }
+  ]
+}

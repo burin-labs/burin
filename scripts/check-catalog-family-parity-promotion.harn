@@ -1,0 +1,209 @@
+// Fails when a model VARIANT (a quant, a per-server build, any entry sharing a
+// logical family) advertises a STRONGER tool-call parity than its own family
+// base, without an explicit receipted override — the "quant-above-family" class.
+//
+// WHY THIS GUARD EXISTS
+// A parity verdict (`tool_support.parity`) is the catalog's claim about whether
+// a route's native tool-calling round-trips cleanly. Variants of one logical
+// model (`equivalence_group` / `logical_model`) share weights and, on the same
+// server, share tool-call behaviour; a quant does not gain reliable native
+// constrained emission its full-precision family lacks. When a single quant is
+// pinned to `native` while its family base is `text_only`, the agent is handed
+// native constrained tool emission on a route the family evidence says corrupts
+// it. That is exactly what shipped for `qwen3.6-35b-a3b-ud-q4-k-xl`: a one-tool
+// probe promoted the Q4_K_XL quant to `native` parity while the logical base
+// `qwen3.6-35b-a3b` and the Q5 sibling stayed `text_only`, which surfaced as
+// severe edit-call thrash on llama.cpp.
+//
+// THE RULE
+// A variant may not ASSERT native reliability (`native` / `native_only` /
+// `interchangeable`) when its family base does NOT assert it (`text_only`,
+// `native_unreliable`, or the unmeasured `unknown`). The comparison is on native
+// reliance, not string equality, so a family that itself asserts native never
+// blocks a native variant — only a promotion ABOVE a non-native family is a
+// violation. A `text_only` or `unknown` variant is never a violation regardless
+// of its family: caution never over-claims.
+//
+// THE ESCAPE HATCH (receipt required)
+// A quant CAN legitimately out-measure its family — a different server, a fresh
+// forced-format sweep. That promotion must be recorded as an explicit override
+// carrying a receipt (the sweep / probe reference). An override with no receipt
+// does not suppress: a naked allowlist entry is indistinguishable from the bug
+// this guard exists to catch. Overrides live in
+// PARITY_FAMILY_PROMOTION_OVERRIDES below (Burin-controlled, one source of
+// truth); the fix for an unearned promotion is to demote the variant at its
+// owning source (harn.toml `[[capabilities.provider.*]]` for local routes, or
+// the harn base catalog), NOT to add an override.
+//
+// SCOPE
+// This guard reads ONLY the committed catalog (no harn re-export), so it is a
+// fast, deterministic, offline lint — the sibling of
+// check-catalog-tool-format-footgun.harn. The footgun gate owns "does an ALIAS
+// resolve to a format its model's parity forbids"; this gate owns "does a MODEL
+// variant claim stronger parity than its family".
+import { require_evidence } from "./lib/gate-evidence"
+
+/**
+ * Resolve the committed catalog relative to this script's own location, not the
+ * process cwd, so the CLI and `harn test` (which runs from scripts/tests) agree.
+ */
+fn committed_catalog_path(fs: HarnessFs) -> string {
+  const root = path_normalize(path_join(fs.source_dir(), ".."))
+  return path_join(
+    root,
+    "Sources",
+    "BurinCore",
+    "Resources",
+    "provider-catalog",
+    "provider-catalog.json",
+  )
+}
+
+// A receipted allow-list of variants that legitimately out-measure their family.
+// Key = model id; value.receipt = the sweep / probe reference that earned the
+// promotion. An entry with an empty receipt is ignored (see find_promotions):
+// this is the ONE source of truth for family-parity overrides, and it must stay
+// empty unless a real re-measurement demands otherwise.
+pub const PARITY_FAMILY_PROMOTION_OVERRIDES = {}
+
+// How strongly a parity verdict ASSERTS that native tool-calling round-trips.
+// >= 2 means "asserts native works"; <= 1 means "does not assert native"
+// (either denies it or has not measured it). A promotion is a variant that
+// asserts native above a family that does not.
+const NATIVE_RELIANCE = {
+  native_unreliable: 0,
+  text_only: 0,
+  unknown: 1,
+  interchangeable: 2,
+  native: 3,
+  native_only: 3,
+}
+
+const ASSERTS_NATIVE = 2
+
+fn reliance(parity: string) -> int {
+  // An unrecognised verdict is treated as `unknown` (neutral, non-asserting):
+  // a parity vocabulary that drifts must not silently read as a native claim.
+  const value = NATIVE_RELIANCE[parity]
+  if value == nil {
+    return NATIVE_RELIANCE.unknown
+  }
+  return value
+}
+
+fn read_catalog(fs: HarnessFs, path: string) -> dict {
+  const raw = fs.read_text(path)
+  if raw == nil {
+    throw "catalog at " + path + " is missing"
+  }
+  const parsed = json_parse(raw)
+  if type_of(parsed) != "dict" || type_of(parsed?.models) != "list" {
+    throw "catalog at " + path + " is missing a models array"
+  }
+  return parsed
+}
+
+fn parity_of(model: dict) -> string {
+  return to_string(model?.tool_support?.parity ?? "unknown")
+}
+
+/** The family base a variant points at, or "" when it is its own base. */
+fn family_base_id(model: dict) -> string {
+  const group = model?.equivalence_group ?? model?.logical_model
+  if group == nil || to_string(group) == to_string(model?.id ?? "") {
+    return ""
+  }
+  return to_string(group)
+}
+
+/**
+ * Every model variant that asserts native tool-calling above a family base that
+ * does not, with no receipted override. Each entry carries variant,
+ * variant_parity, family_base, family_parity.
+ */
+pub fn find_promotions(catalog: dict, overrides: dict = PARITY_FAMILY_PROMOTION_OVERRIDES) -> list {
+  let model_by_id = {}
+  for model in catalog?.models ?? [] {
+    model_by_id[to_string(model?.id ?? "")] = model
+  }
+  let promotions = []
+  let evaluated = 0
+  for model in catalog?.models ?? [] {
+    const base_id = family_base_id(model)
+    if base_id == "" {
+      continue
+    }
+    const base = model_by_id[base_id]
+    if base == nil {
+      // The family base is not in the catalog (suppressed/absent); there is no
+      // family verdict to compare against. That is a catalog-composition
+      // concern, not a parity promotion.
+      continue
+    }
+    evaluated = evaluated + 1
+    const variant_reliance = reliance(parity_of(model))
+    const family_reliance = reliance(parity_of(base))
+    // The class: variant asserts native, family does not.
+    if variant_reliance < ASSERTS_NATIVE || family_reliance >= ASSERTS_NATIVE {
+      continue
+    }
+    // Receipted override suppresses; a naked (empty-receipt) override does not.
+    if len(to_string(overrides[to_string(model?.id ?? "")]?.receipt ?? "").trim()) > 0 {
+      continue
+    }
+    promotions = promotions
+      + [
+        {
+          variant: to_string(model?.id ?? ""),
+          variant_parity: parity_of(model),
+          family_base: to_string(base?.id ?? ""),
+          family_parity: parity_of(base),
+        },
+      ]
+  }
+  // A catalog with no measurable variant families means the grouping keys moved
+  // and this gate is reading nothing — a defect in the gate, not a clean tree.
+  require_evidence(
+    evaluated,
+    "check-catalog-family-parity-promotion",
+    "model variants with a family base",
+  )
+  return promotions
+}
+
+/** Load the committed catalog and return its promotions. */
+pub fn check_committed_promotions(fs: HarnessFs) -> list {
+  return find_promotions(read_catalog(fs, committed_catalog_path(fs)))
+}
+
+fn main(harness: Harness) {
+  const promotions = check_committed_promotions(harness.fs)
+  if len(promotions) == 0 {
+    harness.stdio.println(
+      "check-catalog-family-parity-promotion: OK — no model variant advertises a stronger tool "
+        + "parity than its family base without a receipted override.",
+    )
+    return nil
+  }
+  harness.stdio.eprintln(
+    "check-catalog-family-parity-promotion: QUANT-ABOVE-FAMILY PARITY — a model variant advertises\n"
+      + "  a stronger native tool-call parity than its own family base. A quant does not gain reliable\n"
+      + "  native tool-calling its full-precision family lacks; shipping this hands the agent native\n"
+      + "  constrained emission on a route the family evidence says corrupts tool calls (dropped/garbled\n"
+      + "  calls, edit-call thrash). Demote the variant to its family's parity at the owning source\n"
+      + "  (harn.toml `[[capabilities.provider.*]]` for local routes, or the harn base catalog) and\n"
+      + "  regenerate with `pnpm run codegen:models`. Only if a full forced-format sweep re-measured the\n"
+      + "  variant as genuinely stronger, add a receipted entry to PARITY_FAMILY_PROMOTION_OVERRIDES.\n",
+  )
+  for promotion in promotions {
+    harness.stdio.eprintln(
+      "    " + promotion.variant + " (parity=" + promotion.variant_parity
+        + ") is stronger than family base "
+        + promotion.family_base
+        + " (parity="
+        + promotion.family_parity
+        + ").",
+    )
+  }
+  harness.runtime.exit(1)
+}

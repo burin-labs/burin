@@ -1,0 +1,7 @@
+pipeline test(harness: Harness, task: any) {
+  const base = 10
+  fn offset(x: any) {
+    return x + base
+  }
+  harness.stdio.log(offset(5))
+}

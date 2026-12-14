@@ -1,0 +1,60 @@
+import { agent_tool_result_is_ok, agent_tool_result_outcome } from "std/agent/tool_lifecycle"
+import { TEXT_ONLY_EDIT_ACTIONS } from "../../pipelines/lib/host/precise-edit-tools"
+import { applied_edit_dispatch_result } from "../../pipelines/lib/tools/edit-dispatch-result"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { handler_edit_result } from "../../pipelines/lib/tools/surface-edit-result"
+
+fn tool_by_name(contracts: dict, name: string) -> dict? {
+  for entry in contracts?.tools ?? [] {
+    if entry?.name == name {
+      return entry
+    }
+  }
+  return nil
+}
+
+pipeline test_edit_handler_retains_producer_outcome_facts(harness: Harness) {
+  const slim = select_tools(
+    harness,
+    ["edit"],
+    {agent_context_profile: {edit_actions: TEXT_ONLY_EDIT_ACTIONS}},
+  )
+  const edit = tool_by_name(slim, "edit") ?? {}
+  const rejected = edit.handler({action: "replace_body", path: "src/example.rs"})
+  assert(rejected.text.contains("allows only edit actions"))
+  assert_eq(rejected.schema, "harn.agent_tool_handler_result.v2")
+  assert_eq(rejected.data.mutation_status, "not_applied")
+  assert_eq(rejected.data.edit_outcome.edit_status, "rejected_not_applied")
+  assert_eq(agent_tool_result_is_ok(agent_tool_result_outcome(rejected)), false)
+  assert_eq(rejected.data.changed_paths, [])
+  const output_schema = schema_from_json_schema(edit.outputSchema)
+  assert(schema_is(rejected.data, output_schema), "the refused edit payload must validate")
+  assert(!schema_is({}, output_schema), "missing mutation facts must refuse")
+  assert(
+    !schema_is(rejected.data + {mutation_status: "invented"}, output_schema),
+    "an invalid mutation outcome must refuse",
+  )
+}
+
+pipeline test_scaffold_handler_retains_producer_outcome_facts(harness: Harness) {
+  const tools = select_tools(harness, ["scaffold"])
+  const scaffold = tool_by_name(tools, "scaffold") ?? {}
+  const rejected = scaffold.handler({intent: "invalid"})
+  assert(rejected.text.contains("unknown intent"))
+  assert_eq(rejected.schema, "harn.agent_tool_handler_result.v2")
+  assert_eq(rejected.data.mutation_status, "not_applied")
+  assert_eq(rejected.data.edit_outcome.edit_status, "rejected_not_applied")
+  assert_eq(agent_tool_result_is_ok(agent_tool_result_outcome(rejected)), false)
+  assert_eq(rejected.data.changed_paths, [])
+  assert(
+    schema_is(rejected.data, schema_from_json_schema(scaffold.outputSchema)),
+    "the scaffold refusal must retain its typed edit outcome",
+  )
+}
+
+pipeline test_applied_edit_keeps_its_success_receipt() {
+  const result = handler_edit_result(applied_edit_dispatch_result("Applied one edit."))
+  assert_eq(agent_tool_result_is_ok(agent_tool_result_outcome(result)), true)
+  assert_eq(result.text, "Applied one edit.")
+  assert_eq(result.data.mutation_status, "applied")
+}

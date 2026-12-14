@@ -1,0 +1,66 @@
+// Shared Git repositories with isolated hook and global configuration.
+import { with_capability_fixtures } from "std/testing"
+import { host_process_exec } from "../../pipelines/lib/host/process"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+
+pub fn sh(harness: Harness, cwd: string, command: string) -> string {
+  const result = host_process_exec(
+    harness,
+    {
+      mode: "shell",
+      command: "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; "
+        + command,
+      cwd: cwd,
+    },
+  )
+  assert(result.success, "fixture command failed: ${command}\n${result.combined}")
+  // Callers consume Git's stdout as paths or status. Keep stderr in the
+  // failure message above instead of folding warnings into those values.
+  return result.stdout
+}
+
+/**
+ * A committed repository at `<root>/repo` with `OWNERS` listing `src/app.py`,
+ * then `hook` installed under `.githooks` (after the first commit, so the
+ * fixture commit never runs it). An empty hook installs nothing.
+ */
+pub fn fixture_repo(harness: Harness, root: string, hook: string) -> string {
+  const repo = path_join(root, "repo")
+  harness.fs.mkdir(path_join(repo, "src"), true)
+  harness.fs.write_text(path_join(repo, "src/app.py"), "print('app')\n")
+  harness.fs.write_text(path_join(repo, "OWNERS"), "src/app.py\n")
+  harness.fs.mkdir(path_join(repo, ".githooks"), true)
+  if hook {
+    harness.fs.write_text(path_join(repo, ".githooks/pre-commit"), hook)
+  }
+  // The hook directory is configured only after the fixture's own commit, so
+  // that commit never runs the hook under test.
+  sh(
+    harness,
+    repo,
+    "git init -q . && git config user.name fixture && git config user.email fixture@example.invalid "
+      + "&& git config commit.gpgsign false && git config core.hooksPath /nonexistent-hooks "
+      + "&& { [ ! -f .githooks/pre-commit ] || chmod +x .githooks/pre-commit; } "
+      + "&& git add -A && git commit -q -m init && git config core.hooksPath .githooks",
+  )
+  return repo
+}
+
+pub fn wrote(path: string) -> list {
+  return [{role: "tool", name: "edit", content: "Updated ${path}"}]
+}
+
+pub fn with_repository(testing: HarnessTesting, repo: string, input: dict, body: any) -> any {
+  host_project_root_reset_cache()
+  const result = with_capability_fixtures(
+    testing,
+    [
+      {capability: "runtime", method: "pipeline_input", result: input},
+      {capability: "project", method: "skills", unregistered_ok: true, result: []},
+      {capability: "workspace", method: "project_root", result: repo},
+    ],
+    { _ -> body() },
+  )
+  host_project_root_reset_cache()
+  return result
+}

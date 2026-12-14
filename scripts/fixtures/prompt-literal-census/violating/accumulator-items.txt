@@ -1,0 +1,3 @@
+fn nudge(parts: list) -> list {
+  return parts + ["Never repeat a command that already failed in exactly the same way.", "Change the input or the approach before you run that command again."]
+}

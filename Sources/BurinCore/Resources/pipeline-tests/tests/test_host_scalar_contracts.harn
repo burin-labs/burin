@@ -1,0 +1,26 @@
+import {
+  SourceLocation,
+  source_location_from_line,
+  source_locations_from_body,
+} from "../../pipelines/lib/host/source-locations"
+
+pipeline test_scalar_host_facts_are_typed() {
+  const location: SourceLocation? = source_location_from_line("src/main.rs:42:7: error")
+  assert(location?.path == "src/main.rs" && location?.line == 42, "source pointers are typed")
+  const locations: list<SourceLocation> = source_locations_from_body(
+    "src/main.rs:42:7: error\nsrc/lib.rs(9,2): warning",
+  )
+  assert(len(locations) == 2, "typed source-pointer lists preserve canonical matches")
+}
+
+pipeline test_scalar_host_facts_fail_closed() {
+  assert(
+    normalize_computer_screen_image(
+      {base64: "AAAA", media_type: "image/png", width: 10, height: 10, scale_factor: "2"},
+    )
+      == nil,
+    "a malformed screenshot cannot reach the computer tool result",
+  )
+}
+
+import { normalize_computer_screen_image } from "../../pipelines/lib/host/computer"

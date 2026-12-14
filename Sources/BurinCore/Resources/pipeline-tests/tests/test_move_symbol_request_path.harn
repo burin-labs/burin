@@ -1,0 +1,69 @@
+import { with_temp_dir } from "std/testing"
+import {
+  host_codeindex_ensure_initialised,
+  host_codeindex_reset_indexed_root,
+} from "../../pipelines/lib/host/codeindex"
+import { treatment_override_key } from "../../pipelines/lib/host/feature-flags"
+import { precise_refactor_handler_result } from "../../pipelines/lib/tools/precise-refactor"
+
+/** A real move must reach the flat native request and rewrite its caller's path. */
+@serial(group: "codeindex-state")
+pipeline test_move_symbol_wrapper_reaches_native_move(harness: Harness) {
+  const proof_key = treatment_override_key("agent.precise_edit_proof")
+  harness.runtime.store_set(proof_key, "off")
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, "src"), true)
+      harness.fs.write_text(
+        path_join(root, "Cargo.toml"),
+        "[package]\nname = \"move-path-proof\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+      )
+      harness.fs.write_text(
+        path_join(root, "src/lib.rs"),
+        "pub mod source;\npub mod destination;\n\npub fn call() -> i64 { source::shifted(4) }\n",
+      )
+      harness.fs.write_text(
+        path_join(root, "src/source.rs"),
+        "pub fn shifted(value: i64) -> i64 { value + 1 }\n\npub fn kept() -> i64 { 3 }\n",
+      )
+      harness.fs.write_text(
+        path_join(root, "src/destination.rs"),
+        "pub fn present() -> i64 { 9 }\n",
+      )
+      host_codeindex_reset_indexed_root()
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), root)
+      const result = precise_refactor_handler_result(
+        harness,
+        "move_symbol",
+        {symbol: "shifted", path: "src/source.rs", to_path: "src/destination.rs"},
+      )
+      assert_eq(
+        result.mutation?.mutation_status,
+        "applied",
+        "a valid move reaches the native backend: ${result.text}",
+      )
+      const source = harness.fs.read_text(path_join(root, "src/source.rs"))
+      const destination = harness.fs.read_text(path_join(root, "src/destination.rs"))
+      const caller = harness.fs.read_text(path_join(root, "src/lib.rs"))
+      assert(!source.contains("fn shifted"), "the source declaration was removed")
+      assert(source.contains("pub fn kept()"), "the source keeps unrelated declarations")
+      assert(
+        destination.contains("pub fn shifted(value: i64) -> i64 { value + 1 }"),
+        "the destination contains the exact moved declaration",
+      )
+      assert(
+        destination.contains("pub fn present()"),
+        "the destination keeps its existing declaration",
+      )
+      assert(caller.contains("destination::shifted(4)"), "qualified references follow the move")
+      assert(!caller.contains("source::shifted"), "the old qualified reference is gone")
+      const changed = result.mutation?.changed_paths ?? []
+      assert(changed.contains("src/source.rs"), "source write is recorded")
+      assert(changed.contains("src/destination.rs"), "destination write is recorded")
+      assert(changed.contains("src/lib.rs"), "reference write is recorded")
+      host_codeindex_reset_indexed_root()
+    },
+  )
+  harness.runtime.store_set(proof_key, nil)
+}

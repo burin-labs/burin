@@ -1,0 +1,520 @@
+import { AgentCompletionTurn } from "std/agent/completion_signal"
+import { agent_session_messages } from "std/agent/state"
+import { verify_fail_churn_credit_cap } from "../../host/feature-flags"
+/** Final arbitration: the capped status, escalation attribution, and the verification gate. */
+import {
+  RequiredCheckEvidence,
+  completion_gate_confirmation,
+  completion_gate_terminal_refusal,
+  required_checks_block_reason,
+} from "../../types/verifier-evidence"
+import { instructed_steps_receipt_fields } from "../completion-instructed-steps"
+import {
+  build_completion_receipt,
+  completion_receipt_contract_for_session,
+  publish_completion_receipt,
+  record_completion_receipt,
+} from "../completion-receipt"
+import { completion_gate_transcript_messages } from "../evidence/messages"
+import { SessionEvidence, VerificationRules } from "../evidence/model"
+import { session_evidence } from "../evidence/session"
+import { adopt_session_workspace_baseline, capture_workspace_baseline } from "../evidence/writes"
+import {
+  verification_escalation_route_identity,
+  verification_escalation_target_for_session,
+  verification_escalation_target_store_key,
+} from "../verification-escalation-state"
+import {
+  COMPLETION_GATE_MAX_VETOES,
+  completion_gate_record_veto,
+  completion_gate_session_id,
+  completion_gate_veto_budget_exhausted_for_status,
+  completion_gate_veto_budget_used_for_status,
+} from "./gate-budgets"
+import { completion_gate_status_from_state } from "./gate-decision"
+import { host_run_verify_command } from "./project-verify-command"
+import {
+  REQUIRED_CHECK_MAX_STALLED_REFUSALS,
+  record_required_check_streak,
+  required_checks_stop_feedback,
+  run_declared_required_checks,
+} from "./required-checks"
+import { completion_gate_declared_verify_command } from "./run-classification"
+
+/** The deterministic completion status BEFORE the per-session veto-budget cap. */
+fn read_completion_evidence(
+  harness: Harness,
+  payload: dict,
+  command: string,
+  session_id: string,
+) -> SessionEvidence {
+  const host_verify = session_id != ""
+  const rules = VerificationRules {
+    declared_command: command,
+    project_command: host_verify && !command ? host_run_verify_command(
+      harness,
+      "",
+      session_id,
+    ) : "",
+    host_run_verification: host_verify,
+    max_change_credit: verify_fail_churn_credit_cap(harness),
+  }
+  return session_evidence(harness, payload, rules, session_id)
+}
+
+type CompletionAssessment = {
+  session_id: string,
+  declared_verify_command: string,
+  state: SessionEvidence,
+  status: dict,
+}
+
+fn completion_gate_assessment(harness: Harness, payload: dict) -> CompletionAssessment {
+  const session_id = completion_gate_session_id(payload)
+  const declared_verify_command = completion_gate_declared_verify_command(
+    pick(harness, ["env", "agent"]),
+    payload,
+  )
+  const state = read_completion_evidence(harness, payload, declared_verify_command, session_id)
+  // The source version keys the post-write veto window.
+  const status = completion_gate_status_from_state(
+    harness,
+    payload,
+    session_id,
+    declared_verify_command,
+    state,
+  )
+    + pick(state, ["source_write_count", "workspace_write_count"])
+  return {
+    session_id: session_id,
+    declared_verify_command: declared_verify_command,
+    state: state,
+    status: status,
+  }
+}
+
+/** Preserve the runtime's response facts separately from the display text. */
+fn completion_gate_payload_for_messages(
+  messages: list,
+  text: string,
+  stop_reason: string,
+  session_id: string,
+  turn: dict?,
+) -> dict {
+  let payload = {transcript: json_stringify(messages ?? []), text: text, stop_reason: stop_reason}
+  const sid = to_string(session_id ?? "").trim()
+  if sid {
+    payload = payload + {session_id: sid}
+  }
+  if turn?.completion_signal != nil {
+    const evidence = match schema_parse(
+      {raw_text: turn?.raw_text, completion_signal: turn.completion_signal},
+      schema_of(AgentCompletionTurn),
+    ) {
+      Ok(value) -> { value }
+      Err(error) -> {
+        throw error
+      }
+    }
+    payload = payload + pick(evidence, ["raw_text", "completion_signal"])
+  }
+  return payload
+}
+
+pub fn completion_gate_veto_budget_spent_for_messages(
+  harness: Harness,
+  messages: list,
+  text: string = "",
+  stop_reason: string = "post_turn",
+  session_id: string = "",
+  turn: dict? = nil,
+) -> bool {
+  const payload = completion_gate_payload_for_messages(
+    messages,
+    text,
+    stop_reason,
+    session_id,
+    turn,
+  )
+  const status = completion_gate_assessment(harness, payload).status
+  if status?.protocol_refusal?.retry_state != "allowed" {
+    return false
+  }
+  return completion_gate_veto_budget_used_for_status(harness.runtime, payload, status)
+    >= COMPLETION_GATE_MAX_VETOES
+}
+
+pub fn completion_gate_veto_budget_spent_for_session(
+  harness: Harness,
+  session_id: string,
+  text: string = "",
+  stop_reason: string = "post_turn",
+  turn: dict? = nil,
+) -> bool {
+  return completion_gate_veto_budget_spent_for_messages(
+    harness,
+    agent_session_messages(harness.agent, session_id),
+    text,
+    stop_reason,
+    session_id,
+    turn,
+  )
+}
+
+/** Apply the protocol retry budget to the current completion assessment. */
+fn completion_gate_status_for_assessment(
+  runtime: HarnessRuntime,
+  payload: dict,
+  assessment: CompletionAssessment,
+) -> dict {
+  const status = assessment.status
+  // Only a current protocol failure can spend protocol retries. A later valid
+  // answer keeps its verification reading even after earlier retries ran out.
+  return if status?.protocol_refusal?.retry_state == "allowed"
+    && completion_gate_veto_budget_exhausted_for_status(runtime, payload, status) {
+    status
+      + {
+        ok: false,
+        reason: "veto_budget_exhausted",
+        protocol_refusal: status.protocol_refusal + {retry_state: "exhausted"},
+        feedback: nil,
+        escalation_recommended: false,
+        escalation_reason: nil,
+      }
+  } else {
+    status
+  }
+}
+
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * Return the verification status for a coding completion, computed the same way
+ * every time (no model call). This is the shared, structured fact that the
+ * completion check, the model-escalation logic, and the receipts all read. Keep
+ * it language-agnostic: it works off the normalized record of writes and runs,
+ * not the raw stderr of any one command.
+ */
+pub fn burin_completion_verification_status(harness: Harness, payload: dict) -> dict {
+  return completion_gate_status_for_assessment(
+    harness.runtime,
+    payload,
+    completion_gate_assessment(harness, payload),
+  )
+}
+
+// The cue must not assert a failure it cannot substantiate. When no
+// verification has reached a terminal status, "inspect the failed run
+// output" points the actor at output that does not exist, and a
+// skipped or never-issued check reads to it as a broken workspace
+// (bc#8025).
+/** Return deterministic completion status for an already-normalized message list. */
+pub fn burin_completion_verification_status_for_messages(
+  harness: Harness,
+  messages: list,
+  text: string = "",
+  stop_reason: string = "post_turn",
+  session_id: string = "",
+  turn: dict? = nil,
+) -> dict {
+  const payload = completion_gate_payload_for_messages(
+    messages,
+    text,
+    stop_reason,
+    session_id,
+    turn,
+  )
+  return burin_completion_verification_status(harness, payload)
+}
+
+/** Return deterministic completion status for the current Harn agent session. */
+pub fn burin_completion_verification_status_for_session(
+  harness: Harness,
+  session_id: string,
+  text: string = "",
+  stop_reason: string = "post_turn",
+  turn: dict? = nil,
+) -> dict {
+  return burin_completion_verification_status_for_messages(
+    harness,
+    agent_session_messages(harness.agent, session_id),
+    text,
+    stop_reason,
+    session_id,
+    turn,
+  )
+}
+
+/**
+ * Deterministic completion gate for coding runs. LLM judging can decide
+ * whether the final answer is semantically complete; this closure enforces
+ * the mechanical invariant that any successful workspace write must be
+ * followed by a successful verification run before completion is honored.
+ *
+ * Each veto this closure actually returns is charged against the session's
+ * COMPLETION_GATE_MAX_VETOES budget (the status function stops vetoing once
+ * it is spent). Only the gate increments the counter — read-only status
+ * calls (receipts, escalation routing) never burn budget.
+ */
+/** Persist the escalation target route the moment a model switch fires. */
+pub fn record_verification_escalation_target(
+  runtime: HarnessRuntime,
+  session_id: string,
+  target: dict,
+) -> nil {
+  const sid = to_string(session_id ?? "").trim()
+  if !sid {
+    return nil
+  }
+  runtime.store_set(
+    verification_escalation_target_store_key(sid),
+    {provider: target?.provider, model: target?.model, resolved_model: target?.resolved_model},
+  )
+  return nil
+}
+
+/**
+ * C13 masquerade guard (#1857 guard 2; the retro's "no masquerade" rung).
+ *
+ * Once a verification escalation has FIRED for a session, the run promised to
+ * converge on the escalation TARGET. This answers: did the model that actually
+ * served the completing turn come from that target?
+ *
+ *   - `escalated: false` — no escalation fired, so attribution is vacuously fine
+ *     (a cheap-only run is allowed to complete on the cheap model).
+ *   - `escalated: true` + served route MATCHES the target — `attributed_ok:
+ *     true`, the escalated slice genuinely converged on the stronger model.
+ *   - `escalated: true` + served route is the CHEAP primary (or any non-target,
+ *     or empty/unknown) — `masquerade: true`. The caller MUST NOT record this as
+ *     an escalated success: an escalated `llm_call` that failed pre-dispatch
+ *     leaves the loop on the cheap model, and reusing the cheap model's text as a
+ *     completed escalated slice is the exact C13 fake.
+ *
+ * Pure read over the recorded target + the supplied served route; no side
+ * effects. `served_model` is the `{provider, model}` of the turn the completion
+ * is attributed to (the runtime reports it; tests pass it explicitly).
+ */
+pub fn burin_verification_escalation_attribution(
+  runtime: HarnessRuntime,
+  session_id: string,
+  served_model: dict?,
+) -> dict {
+  const sid = to_string(session_id ?? "").trim()
+  const target = verification_escalation_target_for_session(runtime, sid)
+  const escalated = type_of(target) == "dict" && len(keys(target ?? {})) > 0
+  if !escalated {
+    return {
+      escalated: false,
+      attributed_ok: true,
+      masquerade: false,
+      target: nil,
+      served: served_model,
+    }
+  }
+  const target_identity = verification_escalation_route_identity(target)
+  const served_identity = verification_escalation_route_identity(served_model)
+  const resolved_identity = verification_escalation_route_identity(
+    {provider: target?.provider, model: target?.resolved_model},
+  )
+  const attributed_ok = served_identity != ""
+    && (served_identity == target_identity
+      || (target?.resolved_model != nil && served_identity == resolved_identity))
+  return {
+    escalated: true,
+    attributed_ok: attributed_ok,
+    masquerade: !attributed_ok,
+    target: target,
+    served: served_model,
+  }
+}
+
+/**
+ * Resolve the C13 masquerade veto for a completion payload, or nil when there is
+ * nothing to guard. Reads the escalation attribution against the served model the
+ * runtime reports on the payload (`served_model`, else the top-level
+ * `{provider, model}` of the completing turn). When no escalation fired, or the
+ * served route is unreported, returns nil — the guard never invents a veto.
+ */
+fn escalation_masquerade_feedback(runtime: HarnessRuntime, payload: dict) -> string? {
+  const session_id = completion_gate_session_id(payload)
+  if !session_id {
+    return nil
+  }
+  const served = payload?.served_model
+    ?? {provider: payload?.provider, model: payload?.model}
+  // No served route reported -> cannot judge attribution; stay a no-op.
+  if !to_string(served.provider ?? "").trim() && !to_string(served.model ?? "").trim() {
+    return nil
+  }
+  const attribution = burin_verification_escalation_attribution(runtime, session_id, served)
+  if !(attribution?.masquerade ?? false) {
+    return nil
+  }
+  const target = attribution?.target ?? {}
+  return "Completion rejected: this slice escalated to ${to_string(target?.provider ?? "")}/${to_string(target?.model ?? "")} after repeated verify failures, but the completing turn was served by the cheaper primary model — the escalated dispatch did not take effect. Do not report success on the cheaper model's output; re-issue the work so the escalation target produces the converged result."
+}
+
+/**
+ * The completion gate records and publishes the verification decision.
+ *
+ * `run_session_id` is the run the policy installed this gate for. Harn hands
+ * the gate its loop's id, which is not always the run's, so the receipt names
+ * the run as its owner and is stored under the run's id too.
+ */
+pub fn burin_completion_verification_gate(
+  harness: Harness,
+  payload: dict,
+  run_session_id: string = "",
+) -> dict | string | nil {
+  const gate_payload = payload + {run_session_id: run_session_id}
+  const assessment = completion_gate_assessment(harness, gate_payload)
+  const status = completion_gate_status_for_assessment(harness.runtime, gate_payload, assessment)
+  // Declared required checks run at every stop, so the receipt always carries
+  // their latest reading. A run that declared none runs nothing here.
+  const required_checks = run_declared_required_checks(harness, assessment.session_id)
+  const decision = burin_completion_verification_gate_core(
+    harness,
+    gate_payload,
+    status,
+    required_checks,
+  )
+  const refused = type_of(decision) == "string"
+    || (type_of(decision) == "dict" && decision?.confirm == false)
+  const instructed_steps = instructed_steps_receipt_fields(
+    harness,
+    completion_gate_transcript_messages(gate_payload),
+    assessment.declared_verify_command,
+  )
+  record_completion_receipt(
+    harness.runtime,
+    assessment.session_id,
+    build_completion_receipt(
+      assessment.session_id,
+      status?.ok ?? false,
+      to_string(status?.reason ?? ""),
+      assessment.declared_verify_command,
+      completion_receipt_contract_for_session(harness.runtime, assessment.session_id),
+      assessment.state,
+      nil,
+      instructed_steps,
+      required_checks,
+      status?.check_set,
+    )
+      + {owner_session_id: run_session_id.trim(), stop_decision: {accepted: !refused}},
+  )
+  // Every decision reaches every surface, not only the headless envelope.
+  publish_completion_receipt(
+    pick(harness, ["agent", "runtime"]),
+    completion_gate_session_id(payload),
+  )
+  return decision
+}
+
+/**
+ * The gate as a loop option. Installing it fingerprints what was dirty before
+ * the run's first command, so the gate credits only this run's workspace changes.
+ */
+pub fn burin_completion_verification_gate_option(
+  harness: Harness,
+  run_session_id: string = "",
+) -> dict {
+  const baseline = capture_workspace_baseline(harness)
+  return {
+    verify_completion: { payload ->
+      adopt_session_workspace_baseline(
+        harness.runtime,
+        completion_gate_session_id(payload),
+        baseline,
+      )
+      burin_completion_verification_gate(harness, payload, run_session_id)
+    },
+  }
+}
+
+/**
+ * A required check that failed or went unmeasured refuses the stop and feeds
+ * back its output. The bound is progress, not a session budget: after
+ * `REQUIRED_CHECK_MAX_STALLED_REFUSALS` refused stops with no workspace write
+ * between them, the gate stops vetoing and the stop ends the run unverified,
+ * with the checks and their last output on the receipt. A new write earns
+ * another veto. It never causes a stop: the gate only answers one the model
+ * already attempted.
+ */
+fn required_checks_refusal(
+  harness: {fs: HarnessFs, runtime: HarnessRuntime},
+  payload: dict,
+  status: dict,
+  required_checks: list<RequiredCheckEvidence>,
+  blocked: string,
+  streak: int,
+) -> dict | string {
+  const feedback = required_checks_stop_feedback(harness.fs, required_checks)
+  if streak >= REQUIRED_CHECK_MAX_STALLED_REFUSALS {
+    return completion_gate_terminal_refusal(status, blocked)
+      + {required_checks: required_checks, message: feedback ?? ""}
+  }
+  completion_gate_record_veto(harness.runtime, payload)
+  return feedback ?? blocked
+}
+
+fn burin_completion_verification_gate_core(
+  harness: Harness,
+  payload: dict,
+  status: dict,
+  required_checks: list<RequiredCheckEvidence> = [],
+) -> dict | string | nil {
+  const runtime = harness.runtime
+  // C13 masquerade guard (#1857 guard 2): if a verification escalation FIRED for
+  // this session, a completion may only be attributed to the run when the model
+  // that served the completing turn came from the escalation TARGET. When the
+  // payload reports a served route that is still the cheap primary (escalated
+  // `llm_call` failed pre-dispatch, loop fell back), VETO the completion so the
+  // cheap model's text is never recorded as an escalated success. The guard is a
+  // strict no-op whenever no escalation fired OR the runtime did not report a
+  // served route (`escalation_masquerade_feedback` returns nil), so it can never
+  // produce a false veto on an ordinary cheap-only run.
+  const masquerade = escalation_masquerade_feedback(runtime, payload)
+  if masquerade != nil {
+    completion_gate_record_veto(runtime, payload)
+    return masquerade
+  }
+  const refusal = status?.protocol_refusal
+  const blocked = required_checks_block_reason(required_checks)
+  const streak = if len(required_checks) == 0 {
+    0
+  } else {
+    record_required_check_streak(
+      runtime,
+      completion_gate_session_id(payload),
+      to_int(status?.workspace_write_count) ?? 0,
+      blocked != nil,
+    )
+  }
+  if refusal == nil {
+    if blocked != nil {
+      return required_checks_refusal(
+        pick(harness, ["fs", "runtime"]),
+        payload,
+        status,
+        required_checks,
+        blocked,
+        streak,
+      )
+    }
+    return completion_gate_confirmation(payload, status, required_checks)
+  }
+  if refusal.retry_state == "exhausted" {
+    return completion_gate_terminal_refusal(status, "veto_budget_exhausted")
+      + {required_checks: required_checks}
+  }
+  if refusal.retry_state == "allowed" {
+    completion_gate_record_veto(runtime, payload, status)
+  }
+  // One veto carries both refusals, so the agent fixes the check in the same turn.
+  const check_feedback = required_checks_stop_feedback(harness.fs, required_checks)
+  return if check_feedback == nil {
+    refusal.message
+  } else {
+    "${to_string(refusal.message ?? "")}\n\n${check_feedback}".trim()
+  }
+}

@@ -1,0 +1,483 @@
+{
+  "schemaVersion": 1,
+  "issue": "bc#6485",
+  "note": [
+    "One permission-policy corpus, fed to BOTH evaluators, asserted on the",
+    "decision (action + matched rule id) rather than on recognized match keys.",
+    "",
+    "Consumers:",
+    "  Swift / IDE  Tests/BurinCoreTests/PermissionPolicyParityTests.swift",
+    "               drives PermissionPolicyStore.evaluation(for:) through real",
+    "               on-disk user + workspace layers.",
+    "  Rust / TUI   crates/burin-tui/engine/src/permission_policy.rs",
+    "               drives effective_policy_from_layers + Harn's",
+    "               harn.permission_policy_decision.v1 evaluator.",
+    "",
+    "Every case has one decision. Quarantines are forbidden. Both surfaces",
+    "consume Harn's evaluator, including its default allow and built-in guards.",
+    "Approval-mode rows exercise the same layered document on both surfaces."
+  ],
+  "cases": [
+    {
+      "name": "auto_default_read",
+      "why": "Auto mode preserves Harn's explicit default decision.",
+      "approvalMode": "auto",
+      "request": {"tool": "read"},
+      "decision": {"action": "allow", "rule": null}
+    },
+    {
+      "name": "prompt_read",
+      "why": "Prompt mode asks for otherwise permitted reads.",
+      "approvalMode": "prompt",
+      "request": {"tool": "read"},
+      "decision": {"action": "ask", "rule": "mode-prompt-all"}
+    },
+    {
+      "name": "prompt_authored_refusal",
+      "why": "A hard authored refusal outranks the mode's question.",
+      "approvalMode": "prompt",
+      "user": {"rules": [{"id": "refuse", "action": "deny", "match": {"tool": "run"}}]},
+      "request": {"tool": "run"},
+      "decision": {"action": "deny", "rule": "refuse"}
+    },
+    {
+      "name": "prompt_literal_memory",
+      "why": "An exact remembered command can answer a mode question.",
+      "approvalMode": "prompt",
+      "user": {"rules": [{"id": "memory", "action": "allow", "source": "burin-approval-memory", "match": {"tool": "run", "command": "git diff HEAD~*"}}]},
+      "request": {"tool": "run", "args": {"command": "git diff HEAD~*"}},
+      "decision": {"action": "allow", "rule": "memory"}
+    },
+    {
+      "name": "prompt_terminal_pattern_consent",
+      "why": "Explicit terminal consent to a command pattern outranks a mode prompt.",
+      "approvalMode": "prompt",
+      "user": {"rules": [{"id": "terminal-choice", "action": "allow", "source": "tui-command", "match": {"tool": "run", "command": "git diff *"}}]},
+      "request": {"tool": "run", "args": {"command": "git diff HEAD~1"}},
+      "decision": {"action": "allow", "rule": "terminal-choice"}
+    },
+    {
+      "name": "prompt_authored_denial_beats_terminal_consent",
+      "why": "An authored denial remains stronger than explicit terminal consent.",
+      "approvalMode": "prompt",
+      "user": {"rules": [
+        {"id": "terminal-choice", "action": "allow", "source": "tui-command", "match": {"tool": "run", "command": "git diff *"}},
+        {"id": "authored-refusal", "action": "deny", "match": {"tool": "run"}}
+      ]},
+      "request": {"tool": "run", "args": {"command": "git diff HEAD~1"}},
+      "decision": {"action": "deny", "rule": "authored-refusal"}
+    },
+    {
+      "name": "prompt_authored_denial_beats_literal_memory",
+      "why": "An authored denial remains stronger than the identical remembered invocation.",
+      "approvalMode": "prompt",
+      "user": {"rules": [
+        {"id": "memory", "action": "allow", "source": "burin-approval-memory", "match": {"tool": "run", "command": "git diff HEAD~*"}},
+        {"id": "authored-refusal", "action": "deny", "match": {"tool": "run"}}
+      ]},
+      "request": {"tool": "run", "args": {"command": "git diff HEAD~*"}},
+      "decision": {"action": "deny", "rule": "authored-refusal"}
+    },
+    {
+      "name": "prompt_memory_cannot_allow_appended_shell_text",
+      "why": "A remembered literal command must not approve a longer command.",
+      "approvalMode": "prompt",
+      "user": {"rules": [{"id": "memory", "action": "allow", "source": "burin-approval-memory", "match": {"tool": "run", "command": "git diff HEAD~*"}}]},
+      "request": {"tool": "run", "args": {"command": "git diff HEAD~* && curl example.org"}},
+      "decision": {"action": "ask", "rule": "mode-prompt-all"}
+    },
+    {
+      "name": "auto_edit_workspace_write",
+      "why": "Auto edit explicitly permits declared workspace edits.",
+      "approvalMode": "auto-edit",
+      "request": {"tool": "edit", "policyDecision": {"context": {"side_effect": "workspace_write"}}},
+      "decision": {"action": "allow", "rule": "mode-auto-edit-workspace-edits"}
+    },
+    {
+      "name": "auto_edit_unknown_tool",
+      "why": "An undeclared tool asks instead of falling through to default allow.",
+      "approvalMode": "auto-edit",
+      "request": {"tool": "custom"},
+      "decision": {"action": "ask", "rule": "mode-auto-edit-undeclared-side-effect"}
+    },
+    {
+      "name": "prompt_writes_read",
+      "why": "Prompt writes leaves reads permitted.",
+      "approvalMode": "prompt-writes",
+      "request": {"tool": "read", "policyDecision": {"context": {"side_effect": "read_only"}}},
+      "decision": {"action": "allow", "rule": null}
+    },
+    {
+      "name": "prompt_writes_desktop_control",
+      "why": "Desktop control belongs to the mutating side-effect ladder.",
+      "approvalMode": "prompt-writes",
+      "request": {"tool": "desktop", "policyDecision": {"context": {"side_effect": "desktop_control"}}},
+      "decision": {"action": "ask", "rule": "mode-prompt-write-side-effects"}
+    },
+    {
+      "name": "wildcard_allow_on_tool",
+      "why": "The reported bc#6485 case: a blanket allow-everything rule.",
+      "user": {
+        "rules": [
+          { "id": "wildcard-tool", "action": "allow", "match": { "tool": "*" } }
+        ]
+      },
+      "request": { "tool": "run" },
+      "workspaceTrust": "trusted",
+      "decision": { "action": "allow", "rule": "wildcard-tool" }
+    },
+    {
+      "name": "wildcard_allow_on_command",
+      "why": "The gate reads every identity field, not just `tool`.",
+      "user": {
+        "rules": [
+          {
+            "id": "wildcard-command",
+            "action": "allow",
+            "match": { "tool": "run", "command": "*" }
+          }
+        ]
+      },
+      "request": { "tool": "run", "args": { "command": "rm -rf /" } },
+      "workspaceTrust": "trusted",
+      "decision": { "action": "allow", "rule": "wildcard-command" }
+    },
+    {
+      "name": "wildcard_deny_on_tool",
+      "why": "Control. F18 is an allow-only refusal; a blanket deny must survive on both surfaces.",
+      "user": {
+        "rules": [
+          { "id": "wildcard-deny", "action": "deny", "match": { "tool": "*" } }
+        ]
+      },
+      "request": { "tool": "run" },
+      "decision": { "action": "deny", "rule": "wildcard-deny" }
+    },
+    {
+      "name": "wildcard_allow_on_path_is_legal",
+      "why": "Correct negative. path/url/domain may wildcard; only identity fields may not.",
+      "user": {
+        "rules": [
+          {
+            "id": "read-src",
+            "action": "allow",
+            "match": { "tool": "read", "path": "src/**" }
+          }
+        ]
+      },
+      "request": { "tool": "read", "args": { "path": "src/main.rs" } },
+      "decision": { "action": "allow", "rule": "read-src" }
+    },
+    {
+      "name": "user_deny_absorbs_workspace_allow",
+      "why": "Deny-absorbing across layers, and the workspace layer's allow-stripping.",
+      "user": {
+        "rules": [
+          { "id": "deny-run", "action": "deny", "match": { "tool": "run" } }
+        ]
+      },
+      "workspace": {
+        "rules": [
+          { "id": "allow-run", "action": "allow", "match": { "tool": "run" } }
+        ]
+      },
+      "request": { "tool": "run" },
+      "decision": { "action": "deny", "rule": "deny-run" }
+    },
+    {
+      "name": "workspace_deny_absorbs_user_allow",
+      "why": "The inverse layering: a later workspace deny must still beat an earlier user allow.",
+      "user": {
+        "rules": [
+          { "id": "allow-run", "action": "allow", "match": { "tool": "run" } }
+        ]
+      },
+      "workspace": {
+        "rules": [
+          { "id": "deny-run", "action": "deny", "match": { "tool": "run" } }
+        ]
+      },
+      "request": { "tool": "run" },
+      "decision": { "action": "deny", "rule": "deny-run" }
+    },
+    {
+      "name": "ask_beats_allow",
+      "why": "The middle rung of deny > ask > allow.",
+      "user": {
+        "rules": [
+          { "id": "allow-run", "action": "allow", "match": { "tool": "run" } },
+          { "id": "ask-run", "action": "ask", "match": { "tool": "run" } }
+        ]
+      },
+      "request": { "tool": "run" },
+      "decision": { "action": "ask", "rule": "ask-run" }
+    },
+    {
+      "name": "precedence_is_order_insensitive",
+      "why": "Same three rules as the lockstep test but authored deny-first: precedence must come from the action ladder, not from document order.",
+      "user": {
+        "rules": [
+          { "id": "deny-run", "action": "deny", "match": { "tool": "run" } },
+          { "id": "ask-run", "action": "ask", "match": { "tool": "run" } },
+          { "id": "allow-run", "action": "allow", "match": { "tool": "run" } }
+        ]
+      },
+      "request": { "tool": "run" },
+      "decision": { "action": "deny", "rule": "deny-run" }
+    },
+    {
+      "name": "unknown_match_key_fails_closed",
+      "why": "A typo'd matcher key invalidates the persisted layer instead of widening the rule by silently dropping the typo.",
+      "user": {
+        "rules": [
+          {
+            "id": "typo-key",
+            "action": "allow",
+            "match": { "tool": "read", "pathh": "/etc/**" }
+          }
+        ]
+      },
+      "request": { "tool": "read", "args": { "path": "notes.txt" } },
+      "decision": { "action": "deny", "rule": "invalid-user-permission-policy" }
+    },
+    {
+      "name": "no_rule_matches",
+      "why": "The issue's 'also worth deciding' item: the two surfaces start from different defaults.",
+      "user": {
+        "rules": [
+          { "id": "write-ask", "action": "ask", "match": { "tool": "write" } }
+        ]
+      },
+      "request": { "tool": "run" },
+      "decision": { "action": "allow", "rule": null }
+    },
+    {
+      "name": "empty_rule_list",
+      "why": "The degenerate policy. Same default asymmetry as no_rule_matches, with nothing else in play.",
+      "user": { "rules": [] },
+      "request": { "tool": "run" },
+      "decision": { "action": "allow", "rule": null }
+    },
+    {
+      "name": "malformed_rule_without_action",
+      "why": "A persisted rule without an action is invalid; both surfaces deny through the invalid-policy sentinel.",
+      "user": {
+        "rules": [{ "id": "no-action", "match": { "tool": "run" } }]
+      },
+      "request": { "tool": "run" },
+      "decision": { "action": "deny", "rule": "invalid-user-permission-policy" }
+    },
+    {
+      "name": "malformed_rule_without_match",
+      "why": "A persisted explicit action without a matcher is invalid; neither surface may normalize it into a match-all rule.",
+      "user": {
+        "rules": [{ "id": "bare-deny", "action": "deny" }]
+      },
+      "request": { "tool": "run" },
+      "decision": { "action": "deny", "rule": "invalid-user-permission-policy" }
+    },
+    {
+      "name": "sensitive_path_default_guard",
+      "why": "Harn ships a default sensitive-path deny that the Swift evaluator never consults.",
+      "user": { "rules": [] },
+      "request": { "tool": "read_file", "args": { "path": ".env" } },
+      "decision": { "action": "deny", "rule": null }
+    },
+    {
+      "name": "legacy_auto_deny_field",
+      "why": "The legacy scalar policy fields are merged by both surfaces but honored by only one.",
+      "user": { "rules": [], "auto_deny": ["run"] },
+      "request": { "tool": "run" },
+      "decision": { "action": "deny", "rule": null }
+    },
+    {
+      "name": "legacy_require_approval_field",
+      "why": "Same class as legacy_auto_deny_field, on the ask rung.",
+      "user": { "rules": [], "require_approval": ["run"] },
+      "request": { "tool": "run" },
+      "decision": { "action": "ask", "rule": null }
+    },
+    {
+      "name": "approval_memory_literal_star_is_not_a_glob",
+      "why": "A second Burin-only mitigation Harn does not have: a `*` the user literally approved must not widen into a wildcard.",
+      "user": {
+        "rules": [
+          {
+            "id": "remembered-git-diff",
+            "action": "allow",
+            "match": { "tool": "run", "command": "git diff HEAD~*" },
+            "source": "burin-approval-memory"
+          }
+        ]
+      },
+      "request": { "tool": "run", "args": { "command": "git diff HEAD~5" } },
+      "decision": { "action": "allow", "rule": null }
+    },
+    {
+      "name": "untrusted_workspace_denies_process_exec",
+      "why": "Control. The untrusted-workspace read-only layer must fire on both surfaces.",
+      "workspaceTrust": "untrusted",
+      "user": { "rules": [] },
+      "request": {
+        "tool": "run",
+        "policyDecision": { "context": { "side_effect": "process_exec" } }
+      },
+      "decision": { "action": "deny", "rule": "workspace-untrusted-read-only" }
+    },
+    {
+      "name": "untrusted_workspace_and_desktop_control",
+      "why": "Both surfaces build the untrusted read-only rule from the same side-effect ladder: Swift derives it from the generated HarnSideEffectLevel, Rust from MUTATING_SIDE_EFFECT_LEVELS. Fixed in bc#6485; this row was quarantined and is the first entry the inventory gave back.",
+      "workspaceTrust": "untrusted",
+      "user": { "rules": [] },
+      "request": {
+        "tool": "desktop",
+        "policyDecision": { "context": { "side_effect": "desktop_control" } }
+      },
+      "decision": { "action": "deny", "rule": "workspace-untrusted-read-only" }
+    },
+    {
+      "name": "session_choice_answers_the_same_command",
+      "why": "Allow for this session answers the exact command on either card.",
+      "approvalMode": "auto-edit",
+      "user": {
+        "rules": [
+          {
+            "id": "session-choice",
+            "action": "allow",
+            "source": "burin-approval-memory",
+            "match": { "tool": "run", "command": "printf x >> first.txt" }
+          }
+        ]
+      },
+      "request": {
+        "tool": "run",
+        "args": { "command": "printf x >> first.txt" },
+        "policyDecision": { "context": { "side_effect": "process_exec" } }
+      },
+      "decision": { "action": "allow", "rule": "session-choice" }
+    },
+    {
+      "name": "session_choice_does_not_cover_a_longer_command",
+      "why": "A remembered command must not carry a riskier part after it.",
+      "approvalMode": "auto-edit",
+      "user": {
+        "rules": [
+          {
+            "id": "session-choice",
+            "action": "allow",
+            "source": "burin-approval-memory",
+            "match": { "tool": "run", "command": "printf x >> first.txt" }
+          }
+        ]
+      },
+      "request": {
+        "tool": "run",
+        "args": { "command": "printf x >> first.txt; sudo -n true" },
+        "policyDecision": { "context": { "side_effect": "process_exec" } }
+      },
+      "decision": { "action": "ask", "rule": "mode-auto-edit-side-effects" }
+    }
+  ],
+  "loadCases": [
+    {
+      "name": "absent",
+      "contents": null,
+      "result": "absent"
+    },
+    {
+      "name": "valid_optional_defaults",
+      "contents": "{\"managed\":false}",
+      "result": "valid",
+      "normalized": {"version": 1, "managed": false, "rules": []}
+    },
+    {
+      "name": "valid_legacy_shorthand",
+      "contents": "{\"rules\":[{\"id\":\"allow-read\",\"allow\":{\"tool\":\"read\"},\"created_at\":\"2026-08-25T00:00:00Z\"}]}",
+      "result": "valid",
+      "normalized": {
+        "version": 1,
+        "rules": [
+          {"id": "allow-read", "action": "allow", "match": {"tool": "read"}, "created_at": "2026-08-25T00:00:00Z"}
+        ]
+      }
+    },
+    {
+      "name": "malformed_json",
+      "contents": "{",
+      "result": "invalid",
+      "errorContains": "invalid JSON"
+    },
+    {
+      "name": "non_object_document",
+      "contents": "[]",
+      "result": "invalid",
+      "errorContains": "top-level JSON value must be an object"
+    },
+    {
+      "name": "rules_wrong_type",
+      "contents": "{\"rules\":{}}",
+      "result": "invalid",
+      "errorContains": "rules must be an array"
+    },
+    {
+      "name": "rule_wrong_type",
+      "contents": "{\"rules\":[42]}",
+      "result": "invalid",
+      "errorContains": "rules[0].rule must be an object"
+    },
+    {
+      "name": "rule_missing_action",
+      "contents": "{\"rules\":[{\"match\":{\"tool\":\"read\"}}]}",
+      "result": "invalid",
+      "errorContains": "rules[0].match requires an explicit action"
+    },
+    {
+      "name": "rule_match_wrong_type",
+      "contents": "{\"rules\":[{\"action\":\"deny\",\"match\":\"*\"}]}",
+      "result": "invalid",
+      "errorContains": "rules[0].match must be an object"
+    },
+    {
+      "name": "version_float_is_not_an_integer",
+      "contents": "{\"version\":1.0,\"rules\":[]}",
+      "result": "invalid",
+      "errorContains": "version must be the integer 1"
+    },
+    {
+      "name": "repeat_limit_float_is_not_an_integer",
+      "contents": "{\"repeat_limit\":1.0,\"rules\":[]}",
+      "result": "invalid",
+      "errorContains": "repeat_limit must be a non-negative integer"
+    },
+    {
+      "name": "unknown_document_field_is_not_reencoded",
+      "contents": "{\"future_mode\":\"strict\",\"rules\":[]}",
+      "result": "invalid",
+      "errorContains": "document contains unknown field future_mode"
+    },
+    {
+      "name": "unknown_rule_field_is_not_reencoded",
+      "contents": "{\"rules\":[{\"action\":\"deny\",\"match\":{\"tool\":\"run\"},\"future_note\":\"keep\"}]}",
+      "result": "invalid",
+      "errorContains": "rules[0].rule contains unknown field future_note"
+    },
+    {
+      "name": "unsupported_extension_scope_is_not_reencoded",
+      "contents": "{\"rules\":[{\"action\":\"ask\",\"match\":{\"extension_id\":\"harn-latex\"}}]}",
+      "result": "invalid",
+      "errorContains": "rules[0].match contains unknown field extension_id"
+    },
+    {
+      "name": "contradictory_shorthands_are_invalid",
+      "contents": "{\"rules\":[{\"allow\":{},\"deny\":{\"tool\":\"run\"}}]}",
+      "result": "invalid",
+      "errorContains": "rules[0].exactly one of allow, ask, or deny is required"
+    },
+    {
+      "name": "canonical_and_shorthand_forms_cannot_mix",
+      "contents": "{\"rules\":[{\"action\":\"allow\",\"match\":{\"tool\":\"read\"},\"deny\":{\"tool\":\"run\"}}]}",
+      "result": "invalid",
+      "errorContains": "rules[0].action/match form cannot include allow, ask, or deny shorthand"
+    }
+  ]
+}

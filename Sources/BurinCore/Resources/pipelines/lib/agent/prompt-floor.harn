@@ -1,0 +1,559 @@
+// lib/agent/prompt-floor.harn — the ONE owner of Burin's system-prompt safety
+// and grounding floor, for every lane that talks to a model.
+//
+// WHY THIS MODULE EXISTS (bc#5591): the floor used to be composed inside
+// `build_system_prompt_parts_for_turn`, which has only main-lane callers. Every
+// delegated-worker path hand-built its own system prompt against its own asset,
+// so a write-capable child ran the full 35-tool surface with the grounding
+// contract, the anti-trivialization floor, and all five default-ON guard
+// directives absent from its served bytes. Measured at the provider dispatch
+// boundary, not inferred: 15,669 bytes with every floor marker on the main lane
+// versus 4,124 bytes with none on the executor child.
+//
+// The split this module encodes:
+//
+//   FLOOR (here)  — persona, the grounding contract, deliverable completeness,
+//                   the ordered behavioral directive tail, and the tool-call
+//                   discipline footer. Any lane that can act on a workspace
+//                   gets these.
+//   ROLE (caller) — `<active_mode>`, the mode's surface description, the
+//                   completion-shape line, per-child role text, web tools, and
+//                   the per-turn context body. Legitimately lane-specific.
+//
+// DELEGATED LANES ARE KEYED TO THEIR OWN TOOL SURFACE, not to a hand-declared
+// list: `anchor_disambiguation` needs `edit`. A child that
+// later gains `edit` gains the anchor floor with no second edit anywhere, and a
+// child only receives batching guidance from the tools it actually has.
+//
+// MAIN-LANE LANES KEEP THEIR EXISTING ORDERED SPEC VERBATIM. The main-lane
+// preamble is the meter-frozen prompt-cache prefix, so this module reproduces
+// each existing lane's directive set and order byte-for-byte rather than
+// normalizing them; `test_prompt_floor_ownership.harn` pins the composed bytes
+// by digest so an accidental change there cannot land silently. Normalizing the
+// main lanes onto one directive set is a separate, meter-measured decision.
+import { treatment_variant } from "../host/feature-flags"
+import { host_pipeline_input, host_workspace } from "../host/runtime"
+import { host_project_root } from "../host/workspace"
+import {
+  act_dont_narrate_nudge_lines,
+  anchor_disambiguation_nudge_lines,
+  background_command_nudge_lines,
+  missing_input_honesty_nudge_lines,
+  repository_gates_nudge_lines,
+  scope_discipline_nudge_lines,
+  tool_use_calibration_nudge_lines,
+} from "../runtime/agent-prompt-nudges"
+import { assistant_offers_workers } from "../runtime/assistant"
+import { shown_required_checks } from "../runtime/completion-judge-shards/required-checks"
+import { deliverable_completeness_directive } from "../runtime/task-requirements"
+import { assistant_persona, unified_loop_persona_header } from "./identity"
+
+/** The broad editing agent lane: full surface, general task. */
+pub const FLOOR_LANE_GENERAL: string = "general"
+
+/** Delegated child with parent-reporting clarification and surface-derived scope. */
+pub const FLOOR_LANE_DELEGATED: string = "delegated"
+
+/** Delegated child whose writes are confined to parent-assigned targets. */
+pub const FLOOR_LANE_DELEGATED_TARGET_SCOPED: string = "delegated_target_scoped"
+
+/** Scope authority projected into the prompt floor. */
+pub const SCOPE_POSTURE_READONLY: string = "readonly"
+
+pub const SCOPE_POSTURE_TARGET_SCOPED: string = "target_scoped"
+
+pub const SCOPE_POSTURE_WORKSPACE_WRITE: string = "workspace_write"
+
+/** Where an unresolved material clarification can be delivered. */
+pub const CLARIFICATION_CHANNEL_USER_TURN: string = "user_turn"
+
+pub const CLARIFICATION_CHANNEL_PARENT_REPORT: string = "parent_report"
+
+pub const CLARIFICATION_CHANNEL_FINAL_REPORT: string = "final_report"
+
+/**
+ * Every lane kind the floor knows about. Exposed so a test can enumerate the
+ * lanes and assert each one's floor rather than hardcoding a list that silently
+ * goes stale when a lane is added.
+ */
+pub fn prompt_floor_lane_kinds() -> list<string> {
+  return [FLOOR_LANE_GENERAL, FLOOR_LANE_DELEGATED, FLOOR_LANE_DELEGATED_TARGET_SCOPED]
+}
+
+fn delegated_floor_lane(lane_kind: string) -> bool {
+  return lane_kind == FLOOR_LANE_DELEGATED || lane_kind == FLOOR_LANE_DELEGATED_TARGET_SCOPED
+}
+
+/** Tools whose presence makes a lane write-capable. */
+const FLOOR_WRITE_TOOL_NAMES: list<string> = ["edit", "delete", "scaffold", "run_codemod", "run"]
+
+/**
+ * The surface facts the floor keys off, derived from the lane's OWN tool-name
+ * list so a lane's guards can never drift from what it can actually do.
+ *
+ * `gated` records whether the caller actually supplied a surface. An empty list
+ * means "no surface declared" — capability gating is then inert and the lane's
+ * ordered spec stands alone. It is never read as "this lane has no tools", which
+ * would silently strip every capability-keyed guard.
+ */
+pub fn prompt_floor_surface(tool_names: list) -> dict {
+  const names = if type_of(tool_names) == "list" {
+    tool_names
+  } else {
+    []
+  }
+  let write_capable = false
+  for name in FLOOR_WRITE_TOOL_NAMES {
+    if names.contains(name) {
+      write_capable = true
+    }
+  }
+  return {
+    gated: len(names) > 0,
+    write_capable: write_capable,
+    has_edit: names.contains("edit"),
+    has_run: names.contains("run"),
+    has_search: names.contains("search"),
+    has_scan_workspace: names.contains("scan_workspace"),
+  }
+}
+
+/**
+ * Resolve semantic prompt posture from the lane kind and its actual surface.
+ * Lane authority wins over a raw `write_capable` bit: explicit-patch lanes can
+ * write but only to named targets, while a delegated read-only child cannot.
+ */
+fn prompt_floor_scope_posture(lane_kind: string, surface: dict) -> string {
+  if lane_kind == FLOOR_LANE_DELEGATED_TARGET_SCOPED {
+    return SCOPE_POSTURE_TARGET_SCOPED
+  }
+  if delegated_floor_lane(lane_kind)
+    && (surface?.gated ?? false)
+    && !(surface?.write_capable ?? false) {
+    return SCOPE_POSTURE_READONLY
+  }
+  return SCOPE_POSTURE_WORKSPACE_WRITE
+}
+
+/** Resolve the lane's real clarification destination once. */
+fn prompt_floor_clarification_channel(lane_kind: string) -> string {
+  if delegated_floor_lane(lane_kind) {
+    return CLARIFICATION_CHANNEL_PARENT_REPORT
+  }
+  return CLARIFICATION_CHANNEL_USER_TURN
+}
+
+/**
+ * Grounding-contract template flags derived from the lane's surface (#6867).
+ *
+ * The floor's grounding bullets are not all expressible on every lane: "RUN it
+ * and copy the OBSERVED output" needs `run`, and "proceed directly to editing"
+ * needs `edit`. Rendered unconditionally, plan / ask / architect got a floor
+ * ordering them to run probes and rewrite files in the same prompt whose mode
+ * overlay says those tools will be rejected.
+ *
+ * Both flags stay TRUE when the caller declared no surface. An empty
+ * `tool_names` means "not stated", never "this lane has nothing" — reading it
+ * the other way would strip the whole contract from every call site that has
+ * not been taught to pass a surface yet, including the meter-frozen cache
+ * prefix.
+ */
+pub fn prompt_floor_grounding_flags(surface: dict) -> dict {
+  const gated = surface?.gated ?? false
+  const edit_guidance = !gated || (surface?.has_edit ?? false)
+  const run_guidance = !gated || (surface?.has_run ?? false)
+  return {edit_guidance: edit_guidance, run_guidance: run_guidance}
+}
+
+/**
+ * Resolve the `agent.dispatch.parallel_tool_calls` variant from the per-run
+ * frozen flag-set. `off` (DEFAULT / fallback) keeps the current parallel
+ * guidance; `serial` switches the footer to one-call-per-turn. Frozen at
+ * `run_turn` entry via `feature_flags_freeze`, so every read in a turn agrees.
+ */
+pub fn tool_call_dispatch_variant(harness: Harness) -> string {
+  return treatment_variant(
+    pick(harness, ["env", "runtime"]),
+    "agent.dispatch.parallel_tool_calls",
+    "off",
+  )
+}
+
+/** Closed dispatch policies projected by the prompt footer. */
+pub type ToolCallDispatchPolicy = "phase_parallel" | "serial"
+
+/**
+ * Normalize the open feature-flag value once into the closed policy the prompt
+ * renderer consumes. Unknown values preserve the default phase-parallel path.
+ */
+pub fn tool_call_dispatch_policy_for_variant(variant: string) -> ToolCallDispatchPolicy {
+  if variant == "serial" {
+    return "serial"
+  }
+  return "phase_parallel"
+}
+
+/**
+ * Build the always-on tool-call discipline footer for a resolved dispatch
+ * `variant`. The footer is stable across every turn in a session and lands in
+ * a `system` fragment with `position: "after"` so the provider's prompt-cache
+ * suffix stays warm even when per-turn librarian signals
+ * change. The default (`off`) variant projects the canonical phase-aware
+ * fan-out policy.
+ *
+ * The variant and lane are passed in so tests can assert the canonical
+ * footer exactly and that `serial` swaps only the dispatch line. Any
+ * unrecognized variant falls back to the phase-parallel default so a stray
+ * overlay value can never silently degrade behavior.
+ *
+ * Clarification policy does not belong in this tool-syntax footer. It is owned
+ * by `partials/clarification-policy.harn.prompt`, rendered through the prompt
+ * floor for every answering lane. Keeping it here used to give the model two
+ * disagreeing rules about whether to inspect first and made the delegated-lane
+ * availability switch part of an unrelated tool-format interface.
+ *
+ * Exposed publicly so the prompt-composition test can pin both arms without
+ * round-tripping through the env-resolved feature-flag overlay (conformance
+ * tests cannot mutate `harness.env.get`).
+ */
+pub fn tool_call_discipline_footer_for_dispatch(
+  fs: HarnessFs,
+  variant: string,
+  surface: dict = {},
+) -> string {
+  const gated = surface?.gated ?? false
+  return fs.render_prompt(
+    "../../partials/tool-call-discipline.harn.prompt",
+    {
+      serial: tool_call_dispatch_policy_for_variant(variant) == "serial",
+      has_search: !gated || (surface?.has_search ?? false),
+      has_scan: !gated || (surface?.has_scan_workspace ?? false),
+    },
+  )
+    .trim()
+}
+
+/**
+ * A workspace counts as a Harn project when its root carries a `harn.toml`
+ * manifest — the marker `harn check --workspace` keys off. Gates the
+ * `harn skill` grounding bullet (#2122 defect 3) so non-Harn projects
+ * (every eval repo among them) do not carry dangling guidance about a
+ * corpus that is irrelevant to them. Root-anchored on purpose: the VM cwd
+ * is not guaranteed to equal the project root on the headless eval surface.
+ */
+fn workspace_is_harn_project(harness: Harness) -> bool {
+  const root = (host_project_root(harness) ?? "").trim()
+  guard root else {
+    return false
+  }
+  return try {
+    harness.fs.exists(path_join(root, "harn.toml"))
+  } catch {
+    false
+  }
+}
+
+/**
+ * The `## Grounding` contract: evidence discipline, the anti-trivialization
+ * floor, and the self-authored-test reconcile rule. Floor for EVERY lane,
+ * read-only children included — facts-before-inference and untrusted-data
+ * handling matter as much to an investigator as to an editor, and splitting the
+ * shared asset to drop the write-oriented bullets from read-only lanes would
+ * create a second wording source for no behavioral gain.
+ */
+pub fn prompt_floor_grounding_contract(
+  harness: Harness,
+  surface: dict = {},
+  target_disposition: dict = {},
+) -> string {
+  // Relative, not the `@partials/` package-root alias. Package-root asset
+  // resolution walks up for a harn.toml from the module's path as ACCUMULATED
+  // through the import chain, and that path is not normalized first: reached via
+  // the deep chain that ends at this module, the alias fails with "no harn.toml
+  // found above .../lib/context/../grounding/../runtime/./workflow/../..." even
+  // though the same call resolves fine on a direct import. A relative path needs
+  // no walk-up, so it is stable from every caller. Revert to the alias once
+  // burin-labs/harn#5810 normalizes the module path.
+  const flags = prompt_floor_grounding_flags(surface)
+  const create_paths = target_disposition?.create_paths ?? []
+  const edit_paths = target_disposition?.edit_paths ?? []
+  return harness.fs.render_prompt(
+    "../../partials/grounding.harn.prompt",
+    {
+      harn_project: workspace_is_harn_project(harness),
+      edit_guidance: flags.edit_guidance,
+      run_guidance: flags.run_guidance,
+      has_target_disposition: len(create_paths) > 0 || len(edit_paths) > 0,
+      create_targets: join(create_paths.map({ path -> "`${path}`" }), ", "),
+      edit_targets: join(edit_paths.map({ path -> "`${path}`" }), ", "),
+    },
+  )
+}
+
+/**
+ * The ordered directive spec for a lane kind — the single ordering owner.
+ *
+ * Every renderer below returns [] when its flag is off, so one spec expresses
+ * both the base-ON floor and the flag-gated experiment steers without any
+ * caller re-deriving the order. The four main-lane specs reproduce the historical
+ * hand-written sequences EXACTLY (see the module header on why they are not
+ * normalized); `delegated` is the new one and carries only the five default-ON
+ * floor guards, surface-gated.
+ */
+fn prompt_floor_directive_spec(lane_kind: string) -> list<string> {
+  if delegated_floor_lane(lane_kind) {
+    return ["anchor", "missing_input_honesty", "scope_discipline", "act_dont_narrate"]
+  }
+  // FLOOR_LANE_GENERAL and any unrecognized value: the broad editing lane's
+  // historical sequence. Falling back to the widest floor is deliberate — a
+  // typo'd lane kind must never resolve to fewer guards.
+  return [
+    "background",
+    "anchor",
+    "tool_use_calibration",
+    "repository_gates",
+    "missing_input_honesty",
+    "scope_discipline",
+    "act_dont_narrate",
+  ]
+}
+
+/**
+ * Render one named directive entry.
+ *
+ * `surface` gates every entry whose text names a specific tool, so a lane can
+ * never be told to use a tool it does not have. The `anchor` entry is withheld
+ * when editing is unavailable. Two entries are reworded instead, because
+ * the guard itself is surface-independent and only its remedy names a tool
+ * (#6868): `tool_use_calibration` prescribes the run/script tools, and
+ * `scope_discipline` enumerates mutations. Those two land on every lane in one
+ * wording or the other — dropping them would take a real product floor with
+ * them.
+ *
+ * Gating applies ONLY when the caller supplied a tool list (`surface.gated`).
+ * The main lanes' ordered specs already encode some of this distinction by hand
+ * (the read-only spec omits `anchor`) and
+ * those sequences are the meter-frozen cache prefix, so a caller that has not
+ * resolved a surface keeps its exact bytes. That keeps the surface rule additive
+ * for new lanes instead of a silent subtraction on frozen ones.
+ */
+fn prompt_floor_directive_entry_lines(
+  harness: Harness,
+  entry: string,
+  surface: dict,
+  input: dict,
+  clarification_channel: string,
+  scope_posture: string,
+) -> list {
+  const gated = surface?.gated ?? false
+  match entry {
+    "background" -> { return background_command_nudge_lines(harness) }
+    "anchor" -> {
+      if gated && !(surface?.has_edit ?? false) {
+        return []
+      }
+      return anchor_disambiguation_nudge_lines(harness)
+    }
+    "tool_use_calibration" -> { return tool_use_calibration_nudge_lines(
+      harness,
+      !gated || (surface?.has_run ?? false),
+    ) }
+    "repository_gates" -> { return repository_gates_nudge_lines(
+      harness.fs,
+      !gated || (surface?.has_run ?? false),
+      shown_required_checks(harness, input),
+    ) }
+    "missing_input_honesty" -> { return missing_input_honesty_nudge_lines(
+      harness.fs,
+      clarification_channel,
+    ) }
+    "scope_discipline" -> { return scope_discipline_nudge_lines(harness.fs, scope_posture) }
+    "act_dont_narrate" -> { return act_dont_narrate_nudge_lines(harness) }
+    _ -> { return [] }
+  }
+}
+
+/**
+ * The ordered behavioral directive tail for one lane.
+ *
+ * `tool_names` is consulted only for the two surface-gated entries; pass the
+ * lane's real tool list so a delegated child's guards follow its own surface.
+ * The main-lane callers pass their resolved lane surface for the same reason.
+ */
+pub fn prompt_floor_directive_lines(
+  harness: Harness,
+  lane_kind: string,
+  tool_names: list = [],
+  input: dict = {},
+) -> list {
+  const surface = prompt_floor_surface(tool_names)
+  const clarification_channel = prompt_floor_clarification_channel(lane_kind)
+  const scope_posture = prompt_floor_scope_posture(lane_kind, surface)
+  const resolved_input = if len(input) > 0 {
+    input
+  } else {
+    host_pipeline_input(harness.env) ?? {}
+  }
+  let lines: list = []
+  for entry in prompt_floor_directive_spec(lane_kind) {
+    lines = lines
+      + prompt_floor_directive_entry_lines(
+        harness,
+        entry,
+        surface,
+        resolved_input,
+        clarification_channel,
+        scope_posture,
+      )
+  }
+  return lines
+}
+
+/**
+ * Whether a lane carries the deliverable-completeness directive. Every main
+ * lane does (unchanged, including the read-only and plan/ask lanes, which have
+ * carried it since it shipped); a delegated child carries it only when it can
+ * actually produce an artifact.
+ */
+fn prompt_floor_includes_deliverable(lane_kind: string, surface: dict) -> bool {
+  if delegated_floor_lane(lane_kind) {
+    return surface?.write_capable ?? false
+  }
+  return true
+}
+
+/**
+ * The floor as addressable SEGMENTS rather than one blob.
+ *
+ * Segments are what let the main lane splice the floor back into its historical
+ * positions — persona/grounding/deliverable at the head of the cacheable
+ * preamble, `directive_lines` at the tail of the mode overlay, footer in the
+ * appendix — so `build_system_prompt_parts_for_turn` becomes a CONSUMER of this
+ * owner while its served bytes stay identical. A blob interface would have
+ * forced a byte change on the meter-frozen cache prefix.
+ *
+ * `opts`: `{footer_lane?: string, input?: dict, read_only?: bool}`. Scope and clarification
+ * posture are lane facts resolved here, not caller-provided booleans.
+ */
+pub fn prompt_floor_segments(
+  harness: Harness,
+  lane_kind: string,
+  tool_names: list = [],
+  opts: dict = {},
+) -> dict {
+  const surface = prompt_floor_surface(tool_names)
+  const input = if type_of(opts?.input) == "dict" {
+    opts?.input ?? {}
+  } else {
+    host_pipeline_input(harness.env) ?? {}
+  }
+  const workspace = host_workspace(input)
+  // The private workspace has no project, so its floor is the personal one.
+  const private_workspace = workspace.assistant && !workspace.project_tools_enabled
+  return {
+    persona: if workspace.assistant {
+      assistant_persona(
+        harness.fs,
+        workspace.project_tools_enabled,
+        // The gate's own predicate: the floor's tool list is the mode's
+        // static surface, which never carries the host-gated worker tools.
+        assistant_offers_workers(harness.runtime, input, opts?.read_only ?? false),
+      )
+    } else {
+      unified_loop_persona_header()
+    },
+    grounding: if private_workspace {
+      private_workspace_grounding_contract(harness.fs)
+    } else {
+      prompt_floor_grounding_contract(harness, surface)
+    },
+    deliverable: if private_workspace {
+      private_workspace_deliverable_directive()
+    } else if prompt_floor_includes_deliverable(lane_kind, surface) {
+      deliverable_completeness_directive(harness.fs)
+    } else {
+      ""
+    },
+    directive_lines: if private_workspace {
+      []
+    } else {
+      prompt_floor_directive_lines(harness, lane_kind, tool_names, input)
+    },
+    discipline_footer: tool_call_discipline_footer_for_dispatch(
+      harness.fs,
+      tool_call_dispatch_variant(harness),
+      surface,
+    ),
+  }
+}
+
+fn private_workspace_grounding_contract(fs: HarnessFs) -> string {
+  return fs.render_prompt("../../partials/assistant-grounding.harn.prompt", {})
+}
+
+fn private_workspace_deliverable_directive() -> string {
+  return join(
+    [
+      "## Complete the whole request",
+      "Treat each named outcome and constraint as required. Research before recommending; compare meaningful alternatives; preserve uncertainty; and never turn a preview, draft, or sandbox action into a live external effect.",
+      "When an action could spend money, contact another person, change a calendar, place an order, or publish data, show the exact target and effect and use only the connected service's governed action path.",
+    ],
+    "\n",
+  )
+}
+
+/**
+ * The delegated-lane floor as Harn `system_prompt_parts` — the shape
+ * `build_loop_options_base` already consumes, turning `preamble` into a
+ * `position: "before"` fragment and `appendix` into `position: "after"` around
+ * the child's own role prompt. Used by the planner and executor children, which
+ * already route through that builder; the only thing they were missing was
+ * anything to pass.
+ */
+pub fn delegated_floor_prompt_parts(harness: Harness, tool_names: list, opts: dict = {}) -> dict {
+  const requested_lane = to_string(opts?.lane_kind ?? FLOOR_LANE_DELEGATED)
+  const lane_kind = if delegated_floor_lane(requested_lane) {
+    requested_lane
+  } else {
+    FLOOR_LANE_DELEGATED
+  }
+  const segments = prompt_floor_segments(harness, lane_kind, tool_names, opts)
+  let head: list = [segments?.persona, "", segments?.grounding]
+  if to_string(segments?.deliverable ?? "") {
+    head = head + ["", segments?.deliverable]
+  }
+  const directives = segments?.directive_lines ?? []
+  if len(directives) > 0 {
+    head = head + [""] + directives
+  }
+  return {
+    preamble: join(head, "\n"),
+    body: "",
+    appendix: to_string(segments?.discipline_footer ?? ""),
+  }
+}
+
+/**
+ * The delegated-lane floor wrapped around a child's role prompt as ONE system
+ * string, for the `subagent` / `dispatch` children — they hand their options to
+ * `sub_agent_run` / `agent_fanout` directly and pass a single `system` string
+ * rather than Harn prompt parts.
+ */
+pub fn delegated_floor_system_prompt(
+  harness: Harness,
+  role_prompt: string,
+  tool_names: list,
+  opts: dict = {},
+) -> string {
+  const parts = delegated_floor_prompt_parts(harness, tool_names, opts)
+  return join(
+    [
+      to_string(parts?.preamble ?? ""),
+      "",
+      to_string(role_prompt ?? "").trim(),
+      "",
+      to_string(parts?.appendix ?? ""),
+    ],
+    "\n",
+  )
+}

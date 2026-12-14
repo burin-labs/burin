@@ -1,0 +1,271 @@
+import { edit_whitespace_delta_inside_quotes } from "std/edit"
+// lib/tools/edit-error-messages.harn
+//
+// Reusable error wording for the edit composition. Keeping the
+// exact strings here — not inlined at each call site — lets the
+// dispatcher and the per-stage modules share phrasing without drift,
+// and makes it trivial to adjust a single line of agent-facing copy
+// without hunting through the tool surface.
+import { resolve_tool_format } from "../runtime/tool-format"
+
+/**
+ * Render the multi-line value EXAMPLE for an edit field (`content`,
+ * `new_text`, …) in the active tool-call wire format. The recovery/error
+ * messages below coach a model that just mis-shaped an edit call, so the
+ * example must match the format that model actually emits in:
+ *   - text   → the heredoc the weak text-channel models need:
+ *              `content: <<EOF\n...\nEOF` (unchanged from before).
+ *   - json   → a normal JSON string with escaped newlines, NOT a heredoc:
+ *              `content: "line1\nline2"`.
+ *   - native → the raw string value with no wrapper delimiters at all.
+ *
+ * These error builders run deep inside edit dispatch and are handed only the
+ * model's tool arguments, which do not carry the wire format. So we resolve
+ * the format through the canonical resolver in `lib/runtime/tool-format.harn`
+ * (the same path the tool schema and assistant-prefill use): the live runtime
+ * fact, then the selected model's catalog default, so an unknown format resolves
+ * to the MODEL's real paradigm rather than always to heredoc/text. The shared
+ * leaf imports only `host/runtime`, so there is no cycle with the edit dispatcher
+ * that imports this module.
+ *
+ * Resolves the wire format for an edit example when the caller didn't pin one.
+ */
+fn resolved_edit_example_format(harness: Harness) -> string {
+  return resolve_tool_format(harness, {})
+}
+
+/**
+ * Render the multi-line value EXAMPLE for an edit field (`content`,
+ * `new_text`, …) in the active tool-call wire format. An explicit
+ * `tool_format` wins; otherwise `resolved_edit_example_format()` picks the
+ * runtime fact then the selected model's catalog default.
+ */
+pub fn multiline_field_example(
+  harness: Harness,
+  field_name: string,
+  tool_format: string = "",
+) -> string {
+  const format = if tool_format {
+    tool_format
+  } else {
+    resolved_edit_example_format(harness)
+  }
+  if format == "json" {
+    // Plain JSON string with \n escapes — explicitly NOT a heredoc.
+    return "${field_name}: \"line1\\nline2\""
+  }
+  if format == "native" {
+    // Raw multi-line string argument, no wrapper delimiters.
+    return "${field_name}: <multiline string>"
+  }
+  // Default / text channel: the heredoc weak text models are coached on.
+  return "${field_name}: <<EOF\\n...\\nEOF"
+}
+
+/** Wrap a validator failure in the canonical rejection envelope. */
+pub fn edit_rejected_envelope(detail: string, path: string) -> string {
+  return "Error: [Edit rejected] ${detail}. Your edit was NOT applied to ${path}. Fix the issue and retry."
+}
+
+/**
+ * Render the non-blocking suffix appended to a SUCCESSFUL edit when the syntax
+ * validator produced an ADVISORY (cascade / grammar-limit) detail rather than a
+ * hard reject. The write was already applied; this surfaces the warning so the
+ * model still sees a potential issue and the build stays the arbiter, but a
+ * tree-sitter grammar limitation can never block a correct edit. The leading
+ * `[advisory]` marker is stripped (it was a routing tag, not agent copy).
+ */
+pub fn edit_advisory_suffix(detail: string) -> string {
+  const body = if (detail ?? "").starts_with("[advisory] ") {
+    detail[11:]
+  } else {
+    detail ?? ""
+  }
+  return "\n\n[syntax advisory] ${body}"
+}
+
+/**
+ * Canonical exact_patch ambiguity message with occurrence context.
+ *
+ * `occurrences > 1` is the exact-match count ("old_string appears N times").
+ * `occurrences <= 0` means a WHITESPACE/STRUCTURAL-tolerant matcher found more
+ * than one candidate window while the literal text appears nowhere verbatim —
+ * saying "appears N times" there would be false and would coach the model to
+ * hunt for literal duplicates that do not exist. Both wordings carry the same
+ * machine classification (see `ambiguous_old_string` markers in
+ * data/tool-result-classification.json).
+ */
+pub fn ambiguous_patch_message(path: string, occurrences: int, context_blocks: string) -> string {
+  const head = if occurrences > 1 {
+    "old_string appears ${occurrences} times in ${path}."
+  } else {
+    "old_string matches more than one location in ${path} (whitespace/indentation-tolerant match; the literal text appears nowhere verbatim)."
+  }
+  let msg =
+    "${head} Do not retry the same ambiguous exact_patch. If you need to change one occurrence, include more surrounding lines from the current file so old_string is unique. If you need to make the same local fix at several repeated sites, make one same-file `edit({ path: \"${path}\", ops: [...] })` call with explicit `replace_range` entries using the line numbers below, or use larger unique `exact_patch` spans per occurrence. Do not rewrite the whole file just to escape an ambiguous patch."
+  if context_blocks {
+    msg = "${msg}\n\n${context_blocks}"
+  }
+  return "Error: ${msg}"
+}
+
+/**
+ * Actionable body-integrity rejection for `replace_body` (#4788 contract:
+ * what failed, why, exact current-span state, what form succeeds). Emitted
+ * only after BOTH splice styles (brace and indentation) failed the in-memory
+ * integrity oracle, so the wording can honestly say the tool tried every
+ * lossless application route before rejecting. The leading "Body replacement
+ * would remove or corrupt" phrase is the stable classification marker
+ * (`body_integrity` in data/tool-result-classification.json) — keep it.
+ */
+pub fn body_integrity_rejection_message(
+  path: string,
+  function_name: string,
+  body_start: int,
+  body_end: int,
+  new_body: string,
+  syntax_detail: string,
+) -> string {
+  const trimmed = (new_body ?? "").trim()
+  const opens = len(trimmed.split("{")) - 1
+  const closes = len(trimmed.split("}")) - 1
+  const diagnosis = if syntax_detail {
+    "splicing it produced: ${syntax_detail}"
+  } else if opens != closes {
+    "your new_body has ${to_string(opens)} opening '{' vs ${to_string(closes)} closing '}' — the imbalance swallows the code after '${function_name}'"
+  } else if trimmed.starts_with("{") && trimmed.ends_with("}") {
+    "your new_body is wrapped in its own outer `{ ... }`; send only the inner statements — the tool re-attaches the declaration and its braces"
+  } else {
+    "after splicing, '${function_name}' was no longer a parseable declaration"
+  }
+  return "Body replacement would remove or corrupt '${function_name}' in ${path}, so the edit was NOT applied (no bytes were written; both the brace-style and indentation-style splice were tried). Detected: ${diagnosis}. The current body of '${function_name}' still spans lines ${to_string(body_start)}-${to_string(body_end)}, unchanged. To fix: resend replace_body with new_body as ONLY the inner statements, or re-read lines ${to_string(body_start)}-${to_string(body_end)} with look(...) and target them directly with edit({ action: \"exact_patch\", path: \"${path}\", old_string: <verbatim current text>, new_string: <replacement> }) or replace_range over those exact lines. Do not resend the same new_body unchanged."
+}
+
+/** Canonical "old_string not found" message after every fuzzy fallback. */
+pub fn old_string_not_found_message(path: string) -> string {
+  return "Error: old_string not found in ${path}. Make sure it matches exactly (including whitespace/indentation)."
+}
+
+/**
+ * Canonical "whitespace-only edit rejected" message. When the strings carry
+ * quotes or backslashes, the intended change may have collapsed to identical
+ * bytes in the escaping layer — the model cannot EXPRESS the edit through
+ * quoted string fields, so point it at the lossless routes instead of leaving
+ * it to oscillate on escaping depth until the repair budget dies.
+ */
+pub fn whitespace_only_change_message(old_string: string = "", new_string: string = "") -> string {
+  const base =
+    "Error: Rejected: the edit only changes whitespace/indentation, not code. Please make a meaningful change."
+  const escape_bearing = old_string.contains("\\") || old_string.contains("\"")
+    || new_string.contains("\\")
+    || new_string.contains("\"")
+  if !escape_bearing {
+    return base
+  }
+  const identical = old_string == new_string
+  if !identical && edit_whitespace_delta_inside_quotes(old_string, new_string) {
+    return base
+  }
+  const shape =
+    identical ? "old_string and new_string arrived byte-identical after escaping" : "this edit's strings carry quotes/backslashes that are easy to lose in escaping"
+  return base
+    + " NOTE: ${shape} — for code-bearing edits containing quotes or backslashes, put the"
+    + " content in a heredoc body (<<EOF ... EOF) where escaping is literal, or target the"
+    + " line by number with replace_range instead of re-tuning backslashes."
+}
+
+/**
+ * Build the exact wording of the patch-growth guardrail. Matches the
+ * phrasing of the old Swift guardrail verbatim so eval transcripts
+ * stay bit-for-bit comparable across the port.
+ */
+pub fn patch_growth_rejection(
+  harness: Harness,
+  path: string,
+  old_file_lines: int,
+  new_file_lines: int,
+  old_match_lines: int,
+  new_match_lines: int,
+) -> string {
+  return harness.fs.render_prompt(
+    "prompts/edit-error-messages/error-patch-rejected-applying-this-patch.harn.prompt",
+    {
+      path: path,
+      old_file_lines: old_file_lines,
+      new_file_lines: new_file_lines,
+      old_match_lines: old_match_lines,
+      new_match_lines: new_match_lines,
+      multiline_field_example: multiline_field_example(harness, "content"),
+    },
+  )
+}
+
+/** Success message for a patch applied against the original file. */
+pub fn patch_success_message(
+  path: string,
+  old_lines: int,
+  new_lines: int,
+  suffix: string,
+) -> string {
+  return "Patched ${path}: replaced ${old_lines} lines with ${new_lines} lines${suffix}"
+}
+
+/** Suffix describing the fuzzy-match level used by a successful patch. */
+pub fn fuzzy_match_suffix(kind: string) -> string {
+  if kind == "whitespace" {
+    return " (fuzzy whitespace match)"
+  }
+  if kind == "structural" {
+    return " (fuzzy structural match — your old_string differed in whitespace. Re-read the file before your next patch so your internal model matches reality.)"
+  }
+  if kind == "context" {
+    return " (single-line context match — your old_string differed only in leading/trailing whitespace or a trailing comment. Re-read the file before your next patch so your internal model matches reality.)"
+  }
+  return ""
+}
+
+/** A create or overwrite whose new file content is still only placeholder text. */
+pub fn placeholder_content_rejection_message(
+  fs: HarnessFs,
+  path: string,
+  trigger: string,
+) -> string {
+  return fs.render_prompt(
+    "prompts/edit-error-messages/placeholder-content.harn.prompt",
+    {path: path, trigger: trigger},
+  )
+}
+
+/** A replace_body aimed at a target whose outline kind is not a function or method. */
+pub fn replace_body_kind_mismatch_message(
+  fs: HarnessFs,
+  target: string,
+  path: string,
+  kinds: list,
+) -> string {
+  return fs.render_prompt(
+    "prompts/edit-error-messages/replace-body-kind.harn.prompt",
+    {target: target, path: path, kinds: join(kinds, ", ")},
+  )
+}
+
+/** A patch that left every edited symbol with a placeholder body, so it was rolled back. */
+pub fn placeholder_body_rollback_message(fs: HarnessFs) -> string {
+  return fs.render_prompt("prompts/edit-error-messages/placeholder-body-rollback.harn.prompt", {})
+}
+
+/** A create aimed at a file that already exists with different content. */
+pub fn create_existing_file_message(fs: HarnessFs, path: string) -> string {
+  return fs.render_prompt(
+    "prompts/edit-error-messages/create-existing-file.harn.prompt",
+    {path: path},
+  )
+}
+
+/** An edit whose action names no file-update action. */
+pub fn unknown_edit_action_message(fs: HarnessFs, action: string) -> string {
+  return fs.render_prompt(
+    "prompts/edit-error-messages/unknown-action.harn.prompt",
+    {action: action},
+  )
+}

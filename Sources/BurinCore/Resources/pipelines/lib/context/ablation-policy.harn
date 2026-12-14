@@ -1,0 +1,28 @@
+/** The context regime shared by runtime selection and measurement identity. */
+pub const CONTEXT_TIER_FLAG = "agent.context_tier"
+
+pub const DEFAULT_CONTEXT_TIER = "learned"
+
+pub type ContextTier = "cold" | "scanned" | "enriched" | "learned"
+
+fn recognized_context_tier(value: string) -> ContextTier? {
+  const tier = value.trim().lower()
+  if tier == "cold" || tier == "scanned" || tier == "enriched" || tier == "learned" {
+    return tier
+  }
+  return nil
+}
+
+/** Preserve the historical production fallback while recording the resolved tier. */
+pub fn context_tier_or_default(value: string) -> ContextTier {
+  return recognized_context_tier(value) ?? DEFAULT_CONTEXT_TIER
+}
+
+/** Reject unfaithful recorded labels during meter ingest. */
+pub fn require_context_tier(value: string) -> ContextTier {
+  const tier = recognized_context_tier(value)
+  if tier != nil {
+    return tier
+  }
+  throw "unknown context tier: " + value + " (expected cold, scanned, enriched, or learned)"
+}

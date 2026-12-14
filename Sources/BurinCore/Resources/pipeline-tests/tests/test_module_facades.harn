@@ -1,0 +1,111 @@
+/**
+ * Smoke tests for the shard-family facade modules at:
+ *
+ *   - lib/context/primitives/mod.harn
+ *   - lib/context/builder-shards/mod.harn
+ *   - lib/context/enrich/mod.harn
+ *   - lib/runtime/workflow/mod.harn
+ *
+ * Each facade re-exports its shards' public surface so callers can pin to
+ * the directory rather than individual shard files. These tests exercise
+ * both selective and wildcard import forms through the facades so that
+ * future refactors (file moves inside a shard family) cannot quietly
+ * break facade resolution without a test failure here.
+ *
+ * The wildcard side-effect form (`import "..."`) is exercised on the
+ * enrich facade; mixing wildcard + selective imports of the same module
+ * inside one file is a Harn collision error, so each facade is tested
+ * with one consistent form.
+ */
+import {
+  builder_first_metadata_dir,
+  builder_is_e2e_framework,
+  builder_normalize_verification_command,
+} from "../../pipelines/lib/context/builder-shards/mod"
+import "../../pipelines/lib/context/enrich/mod"
+import {
+  evidence_provenance,
+  looks_like_directory_path,
+  typed_evidence_item,
+} from "../../pipelines/lib/context/primitives/mod"
+import {
+  gate_allows_tool,
+  normalized_plan_mode,
+  parsed_first_order_plan,
+} from "../../pipelines/lib/runtime/workflow/mod"
+
+pipeline test_primitives_facade_reexports_path_evidence_helpers(harness: Harness) {
+  const provenance = evidence_provenance(harness.clock, "facade-test")
+  const item = typed_evidence_item(
+    harness.clock,
+    "target_file",
+    "Sources/Foo.swift",
+    "tier1_scan",
+    provenance,
+    "fresh",
+  )
+  assert_eq(
+    item.kind,
+    "target_file",
+    "selective import via primitives/mod must reach typed_evidence_item",
+  )
+  const prov = evidence_provenance(harness.clock, "facade-test", ["upstream.id"])
+  assert_eq(
+    (prov.upstream_ids ?? []).count,
+    1,
+    "selective import via primitives/mod must reach evidence_provenance",
+  )
+  // looks_like_directory_path lives in path-evidence.harn; pulling it through
+  // the facade proves the re-export carried it across the directory boundary.
+  assert(
+    looks_like_directory_path("Sources/BurinCore/"),
+    "selective import via primitives/mod must reach path-evidence helpers",
+  )
+}
+
+pipeline test_builder_shards_facade_resolves_helpers_from_multiple_shards(harness: Harness) {
+  // One assertion per shard so the test fails specifically if a single
+  // shard ever drops out of the facade re-export list.
+  assert(
+    builder_is_e2e_framework("playwright"),
+    "builder-shards/mod must re-export cross-cutting-helpers (builder_is_e2e_framework)",
+  )
+  assert_eq(
+    builder_first_metadata_dir(pick(harness, ["clock", "project"]), [], "facts"),
+    "",
+    "builder-shards/mod must re-export evidence-selection (builder_first_metadata_dir)",
+  )
+  assert_eq(
+    builder_normalize_verification_command(""),
+    "",
+    "builder-shards/mod must re-export input-normalization (builder_normalize_verification_command)",
+  )
+}
+
+pipeline test_enrich_facade_wildcard_import_resolves_partition_helper() {
+  // partition_dirs lives in enrich/shared.harn. Wildcard `import` of the
+  // facade has to make every re-exported public name visible without an
+  // explicit name list — this test fails if that resolution regresses.
+  const batches = partition_dirs([{dir: "a"}, {dir: "b"}], 1) ?? []
+  assert_eq(
+    batches.count,
+    2,
+    "wildcard enrich/mod import must expose partition_dirs from the shared shard",
+  )
+}
+
+pipeline test_workflow_facade_reexports_helpers_from_multiple_shards(harness: Harness) {
+  // graph + planning-routing + tool-gating are each backed by a different shard. This pipeline is the "one production-style facade
+  // test" the issue calls for.
+  const parsed = parsed_first_order_plan("")
+  assert_eq(parsed, nil, "workflow/mod must re-export parsed_first_order_plan from graph")
+  assert_eq(
+    normalized_plan_mode(""),
+    "plan_then_execute",
+    "workflow/mod must re-export normalized_plan_mode from planning-routing",
+  )
+  assert(
+    gate_allows_tool({}, "edit"),
+    "workflow/mod must re-export gate_allows_tool from tool-gating",
+  )
+}

@@ -1,0 +1,425 @@
+import { with_capability_fixtures } from "std/testing"
+/**
+ * Regression coverage for the package-root prompt asset migration:
+ * `render_prompt("@<alias>/...")` and `render_prompt("@/...")` paths must
+ * resolve against the project root (the harn.toml `[asset_roots]` entry or
+ * the workspace root), not the calling shard's directory. The point is that
+ * moving the caller - including this test, which sits in `tests/` rather
+ * than `lib/...` - never changes which prompt asset gets rendered.
+ */
+import { review_mode_prompt_lines } from "../../pipelines/lib/runtime/review-receipt"
+import { code_review_system_prompt } from "../../pipelines/oneshot/code-review"
+import { measured_review_diff_fields } from "./review_diff_test_helpers"
+
+pipeline test_partials_alias_resolves_from_tests_dir(harness: Harness, task: any) {
+  const prompt = harness.fs.render_prompt("@partials/grounding.harn.prompt", {})
+  assert(
+    prompt.contains("Distinguish observations, inferences and unknowns."),
+    "@partials/ must resolve to Sources/BurinCore/Resources/pipelines/partials regardless of caller location",
+  )
+}
+
+pipeline test_grounding_prompt_requires_evidence_backed_answers(harness: Harness, task: any) {
+  const prompt = harness.fs.render_prompt("@partials/grounding.harn.prompt", {})
+  // Pin the RULES, not the bullet headers. These four properties were carried by
+  // four separate bullets until the evidence bullets were consolidated; pinning
+  // the header names made a pure reorganization read as a lost rule, while a
+  // rewrite that kept the headers and dropped the substance would have passed.
+  assert(
+    prompt.contains("in inspected source, manifests, primary docs or tool output"),
+    "grounding prompt should require file-specific repo evidence behind every claim",
+  )
+  assert(
+    prompt.contains("Report actual verification and remaining unknowns."),
+    "grounding prompt should make final answers synthesize evidence rather than stop at tool narration",
+  )
+  assert(
+    prompt.contains("Distinguish observations, inferences and unknowns"),
+    "grounding prompt should require observed facts to be distinguished from inferred claims",
+  )
+  assert(
+    prompt.contains("Prefer repository evidence to memory"),
+    "grounding prompt should rank local source and command output above recollection",
+  )
+}
+
+pipeline test_prompts_alias_resolves_lib_context(harness: Harness, task: any) {
+  const prompt = harness.fs.render_prompt("@prompts/lib/context/build-system-rules.harn.prompt", {})
+  assert(
+    prompt.contains("Keep output concise"),
+    "@prompts/ must resolve to Sources/BurinCore/Resources/pipelines and reach lib/context shards",
+  )
+}
+
+pipeline test_project_root_form_resolves_partials(harness: Harness, task: any) {
+  const prompt = harness.fs.render_prompt(
+    "@/Sources/BurinCore/Resources/pipelines/partials/grounding.harn.prompt",
+    {},
+  )
+  assert(
+    prompt.contains("Distinguish observations, inferences and unknowns."),
+    "@/ must resolve from the harn.toml ancestor directory",
+  )
+}
+
+pipeline test_language_guidance_dispatch_supports_single_and_list_bindings(
+  harness: Harness,
+  task: any,
+) {
+  // SKILL.md-backed languages (typescript/go/rust/python/c/php/...) route to the eager
+  // SKILL.md lever, not this secondary edit-example path; exercise the dispatch
+  // with partial-backed languages (java/cpp/ruby).
+  const single = harness.fs.render_prompt(
+    "@partials/edit-examples-by-language.harn.prompt",
+    {language: "java"},
+  )
+  assert(
+    single.contains("### Java guidance"),
+    "single-language binding should render Java guidance",
+  )
+  assert(
+    !single.contains("### Ruby guidance"),
+    "single-language binding should not render unrelated languages",
+  )
+  const multiple = harness.fs.render_prompt(
+    "@partials/edit-examples-by-language.harn.prompt",
+    {prompt_languages: ["java", "cpp", "ruby"], include_core_fallbacks: true},
+  )
+  assert(multiple.contains("### Java guidance"), "language list should render Java guidance")
+  assert(multiple.contains("### C / C++ guidance"), "language list should render C++ guidance")
+  assert(multiple.contains("### Ruby guidance"), "language list should render Ruby guidance")
+  assert(
+    multiple.contains("### Shell guidance"),
+    "core fallbacks should still include shell guidance",
+  )
+  assert(
+    multiple.contains("### Harn guidance"),
+    "core fallbacks should still include Harn guidance",
+  )
+}
+
+pipeline test_language_guidance_partial_does_not_duplicate_core_fallbacks(
+  harness: Harness,
+  task: any,
+) {
+  const prompt = harness.fs.render_prompt(
+    "@partials/edit-examples-by-language.harn.prompt",
+    {prompt_languages: ["java"], include_core_fallbacks: true},
+  )
+  assert(prompt.contains("### Java guidance"), "partial should include requested language guidance")
+  assert(prompt.contains("### Shell guidance"), "partial should include shell fallback guidance")
+  assert(prompt.contains("### Harn guidance"), "partial should include Harn fallback guidance")
+  assert(
+    prompt.index_of("### Shell guidance") == prompt.last_index_of("### Shell guidance"),
+    "partial should render shell fallback once",
+  )
+  assert(
+    prompt.index_of("### Harn guidance") == prompt.last_index_of("### Harn guidance"),
+    "partial should render Harn fallback once",
+  )
+}
+
+pipeline test_clarification_prompt_constrains_questions(harness: Harness, task: any) {
+  const prompt = harness.fs.render_prompt(
+    "@prompts/lib/context/clarification-guidance.harn.prompt",
+    {preferred: "true", max_discovery_steps: 3},
+  )
+  assert(
+    prompt.contains(
+      "Ask one concise question only for an unresolved material product or scope choice",
+    ),
+    "preferred clarification prompt should ask one focused question",
+  )
+  assert(
+    prompt.contains("at most 3 bounded"),
+    "clarification prompt should render the discovery budget",
+  )
+  assert(
+    prompt.contains("recommend a default"),
+    "clarification prompt should require a recommended default",
+  )
+  assert(
+    len(prompt.split("Missing-input honesty:")) - 1 == 1,
+    "the legacy context projection must include the canonical clarification policy exactly once",
+  )
+}
+
+pipeline test_plan_mode_prompt_forbids_placeholder_tasks(harness: Harness, task: any) {
+  const prompt = harness.fs.render_prompt("@prompts/mode/plan-system.harn.prompt", {})
+  assert(
+    prompt.contains("make the plan simpler and dumber"),
+    "plan mode should prefer the simplest concrete plan",
+  )
+  assert(
+    prompt.contains("do not include placeholder tasks"),
+    "plan mode should reject vague planning placeholders",
+  )
+}
+
+pipeline test_tool_call_syntax_scopes_composition_guidance_to_read_only_prompts(
+  harness: Harness,
+  task: any,
+) {
+  const read_prompt = harness.fs.render_prompt(
+    "@partials/tool-call-syntax.harn.prompt",
+    {allow_code_bundle: true},
+  )
+  // Read the rule out of its owner rather than restating three of its phrases.
+  // The phrases this used to pin were the pre-ownership wording, so rewording
+  // the rule failed here even when every surface still rendered it — while a
+  // surface that quietly dropped the include would have passed as long as some
+  // other sentence happened to contain them.
+  const ladder = harness.fs.render_prompt(
+    "@partials/read-tool-ladder.harn.prompt",
+    {allow_code_bundle: true},
+  )
+    .trim()
+  assert(ladder != "", "the ladder owner must render a rule to check against")
+  assert(
+    read_prompt.contains(ladder),
+    "read-only syntax prompt should render the owner's direct-vs-bundle-vs-composition rule",
+  )
+  assert(read_prompt.contains("code_bundle"), "read-only syntax prompt should mention code_bundle")
+  const write_prompt = harness.fs.render_prompt("@partials/tool-call-syntax.harn.prompt", {})
+  assert(
+    !write_prompt.contains("code_bundle"),
+    "generic write-stage syntax prompt should not suggest read-composition",
+  )
+}
+
+pipeline test_planning_examples_keep_bundle_and_composition_distinct(harness: Harness, task: any) {
+  const prompt = harness.fs.render_prompt(
+    "@partials/tool-examples.harn.prompt",
+    {stage: "planning", done_sentinel: "##DONE##"},
+  )
+  assert(
+    prompt.contains("`bundle` is preferred for a fixed list of independent reads"),
+    "planning examples should keep ordinary bundle preferred for fixed read batches",
+  )
+  assert(
+    prompt.contains("`code_bundle` is for a short read-only filter or join"),
+    "planning examples should reserve code_bundle for filtering or joining",
+  )
+  assert(
+    prompt.contains("code_bundle({"),
+    "planning examples should include a concrete code_bundle call",
+  )
+  assert(
+    !prompt.contains("pipeline main"),
+    "code_bundle example should not teach a pipeline wrapper",
+  )
+  assert(
+    !prompt.contains("```"),
+    "tool examples should avoid markdown fences that small models copy",
+  )
+}
+
+pipeline test_review_and_web_prompts_require_primary_evidence(harness: Harness, task: any) {
+  const review_prompt = code_review_system_prompt(harness)
+  assert(
+    review_prompt.contains("# Code review"),
+    "code-review prompt should include the shared code-review SKILL.md procedure",
+  )
+  assert(
+    review_prompt.contains("The callers."),
+    "code-review prompt should inherit the skill's order of work",
+  )
+  assert(
+    review_prompt.contains("Prefer one verified defect"),
+    "review prompt should prioritize verified defects over unverified nitpicks",
+  )
+  assert(
+    review_prompt.contains("Burin's code-review JSON contract"),
+    "code-review prompt should preserve the existing JSON output contract",
+  )
+  assert(
+    review_prompt.contains("Ground every suggestion in the visible diff."),
+    "review prompt should forbid unsupported review findings",
+  )
+  assert(
+    !review_prompt.contains("when-to-use:"),
+    "code-review prompt must not leak SKILL.md frontmatter into the model prompt",
+  )
+  const web_prompt = harness.fs.render_prompt(
+    "@partials/agent-web-tools.harn.prompt",
+    {today: "2026-05-14"},
+  )
+  assert(web_prompt.contains("Prefer official docs"), "web prompt should prefer primary sources")
+  assert(
+    web_prompt.contains("source-backed facts"),
+    "web prompt should distinguish cited facts from inference",
+  )
+}
+
+/**
+ * bc#8098 — review mode and the branch-review one-shot are two projections of
+ * one skill, not two copies of one rubric. The falsifier is duplication: if
+ * the procedure is ever pasted back into either prompt asset, or the skill id
+ * stops resolving, one of these assertions fails.
+ */
+pipeline test_review_mode_and_one_shot_share_one_skill(harness: Harness, task: any) {
+  const mode_prompt = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        result: {review: measured_review_diff_fields("")},
+      },
+    ],
+    { _ -> join(review_mode_prompt_lines(harness, ""), "\n") },
+  )
+  const one_shot_prompt = code_review_system_prompt(harness)
+  assert(
+    mode_prompt.contains("# Code review"),
+    "review mode should inject the shared code-review SKILL.md, not its own rubric",
+  )
+  assert(
+    mode_prompt.contains("The callers."),
+    "review mode should inherit the skill's order of work",
+  )
+  assert(
+    one_shot_prompt.contains("The callers."),
+    "the branch-review one-shot should inherit the same order of work",
+  )
+  assert(
+    mode_prompt.contains("spec/platform-surface.json")
+      && one_shot_prompt.contains("spec/platform-surface.json"),
+    "both review surfaces should read the checked platform registry instead of a separate path list",
+  )
+  assert(
+    mode_prompt.contains("emit_review"),
+    "review mode should keep its own receipt contract on top of the shared skill",
+  )
+  assert(
+    !one_shot_prompt.contains("emit_review"),
+    "the branch-review one-shot has its own JSON contract and must not be told to emit a receipt",
+  )
+  const contract_only = harness.fs.render_prompt("@prompts/mode/review-system.harn.prompt", {})
+  assert(
+    !contract_only.contains("The callers."),
+    "the review-mode asset holds the receipt contract only; the procedure lives in the skill",
+  )
+  assert(
+    contract_only.contains("Remove `review-override` after an outage"),
+    "review-mode contract must include the real merged-PR few-shots, not only invented ones",
+  )
+  assert(
+    contract_only.contains("LGTM. Nothing here needs to change before this lands."),
+    "review-mode contract must keep the real empty-approval counterexample",
+  )
+}
+
+/**
+ * harn#1666 — the fix-cycle / planning / repair prompts
+ * declare their structure with `{{ section "task" }}` and
+ * `{{ section "system_framing" }}`. Harn materializes each section to
+ * the wire format the active model prefers: XML scaffolding on Claude,
+ * markdown headers on GPT, ReAct-style prose on text-tool locals. This
+ * test pins that adaptation end-to-end so a Burin-side regression (e.g.
+ * an author hand-rolling `<task>` tags inside the body) gets caught.
+ */
+pipeline test_fix_system_prompt_envelope_adapts_to_active_model(harness: Harness, task: any) {
+  const claude_render = with_llm_render_context(
+    harness.agent,
+    "anthropic",
+    "claude-opus-4-7",
+    { _ ->
+      harness.fs.render_prompt(
+        "@partials/fix-system.harn.prompt",
+        {variant: "create", language: ""},
+      )
+    },
+  )
+  assert(
+    claude_render.contains("<system>") && claude_render.contains("</system>"),
+    "claude profile should wrap the system framing in <system> tags",
+  )
+  assert(
+    claude_render.contains("<task>") && claude_render.contains("</task>"),
+    "claude profile should wrap the task body in <task> tags",
+  )
+  assert(
+    claude_render.contains("Read the failing output carefully"),
+    "claude profile should preserve the canonical workflow content",
+  )
+  const gpt_render = with_llm_render_context(
+    harness.agent,
+    "openai",
+    "gpt-5.4",
+    { _ ->
+      harness.fs.render_prompt(
+        "@partials/fix-system.harn.prompt",
+        {variant: "create", language: ""},
+      )
+    },
+  )
+  assert(
+    gpt_render.contains("## System Instructions"),
+    "gpt profile should render system framing as markdown heading",
+  )
+  assert(gpt_render.contains("## Task"), "gpt profile should render task body as markdown heading")
+  assert(
+    !gpt_render.contains("<task>") && !gpt_render.contains("</task>"),
+    "gpt profile should not emit Claude-only XML scaffolding tags",
+  )
+  const fallback = harness.fs.render_prompt(
+    "@partials/fix-system.harn.prompt",
+    {variant: "create", language: ""},
+  )
+  assert(
+    fallback.contains("System Instructions:") && fallback.contains("Task:"),
+    "fallback (no LLM frame) should render plain section labels",
+  )
+}
+
+pipeline test_planner_and_repair_prompts_use_section_envelope(harness: Harness, task: any) {
+  const claude_planner = with_llm_render_context(
+    harness.agent,
+    "anthropic",
+    "claude-opus-4-7",
+    { _ ->
+      harness.fs.render_prompt(
+        "@partials/planner.harn.prompt",
+        {stage: "plan_first", allow_code_bundle: true},
+      )
+    },
+  )
+  assert(
+    claude_planner.contains("<task>")
+      && claude_planner.contains("This is the final first-order planning turn."),
+    "planner partial should expose the planning instruction body inside <task>",
+  )
+  const claude_repair = with_llm_render_context(
+    harness.agent,
+    "anthropic",
+    "claude-opus-4-7",
+    { _ ->
+      harness.fs.render_prompt(
+        "@prompts/lib/runtime/repair-stage.harn.prompt",
+        {variant: "exact_patch_verify_loop", verify_command: "swift test"},
+      )
+    },
+  )
+  assert(
+    claude_repair.contains("<task>") && claude_repair.contains("REPAIR mode"),
+    "repair-stage prompt should expose the REPAIR instructions inside <task>",
+  )
+}
+
+/**
+ * Helper: push a (provider, model) onto the ambient render-context
+ * stack for the duration of `inner()`, then pop it. Keeps each
+ * capability-aware assertion local and exception-safe.
+ */
+fn with_llm_render_context(
+  agent: HarnessAgent,
+  provider: string,
+  model: string,
+  inner: fn(any) -> any,
+) -> any {
+  agent.push_llm_render_context(provider, model)
+  const result = inner(nil)
+  agent.pop_llm_render_context()
+  return result
+}

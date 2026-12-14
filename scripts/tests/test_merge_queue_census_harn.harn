@@ -1,0 +1,115 @@
+import { merge_queue_page, read_merge_queue } from "../lib/merge-queue-census"
+
+fn node(number: int, head: string?) -> dict {
+  return {
+    state: head == nil ? "QUEUED" : "AWAITING_CHECKS",
+    headCommit: head == nil ? nil : {oid: head},
+    pullRequest: {number: number, id: "PR_" + to_string(number)},
+  }
+}
+
+fn page(nodes: list, total: int, next: string? = nil) -> dict {
+  return {
+    data: {
+      repository: {
+        mergeQueue: {
+          entries: {
+            totalCount: total,
+            pageInfo: {hasNextPage: next != nil, endCursor: next},
+            nodes: nodes,
+          },
+        },
+      },
+    },
+  }
+}
+
+fn refuses(payload: any, needle: string) {
+  const outcome = try {
+    merge_queue_page(payload)
+  }
+  assert(is_err(outcome), "expected a refusal containing: " + needle)
+  assert(to_string(unwrap_err(outcome)).contains(needle), to_string(unwrap_err(outcome)))
+}
+
+pipeline test_a_page_yields_each_entry_with_its_group_head() {
+  const read = merge_queue_page(page([node(1, "aaa"), node(2, nil)], 2))
+  assert_eq(read.next_cursor, "")
+  assert_eq(
+    read.entries,
+    [
+      {number: 1, id: "PR_1", head_sha: "aaa", state: "AWAITING_CHECKS"},
+      {number: 2, id: "PR_2", head_sha: "", state: "QUEUED"},
+    ],
+  )
+}
+
+pipeline test_every_unreadable_shape_refuses_instead_of_reading_as_a_short_queue() {
+  // Each of these used to be, or could be, read as fewer entries than the queue holds.
+  refuses({data: nil, errors: [{message: "rate limited"}]}, "merge queue read failed")
+  refuses(page([node(1, "a")], 1) + {errors: [{message: "partial"}]}, "merge queue read failed")
+  refuses({data: {repository: nil}}, "no repository")
+  refuses({data: {repository: {mergeQueue: nil}}}, "no readable merge queue")
+  refuses(
+    {data: {repository: {mergeQueue: {entries: {totalCount: 1, nodes: [node(1, "a")]}}}}},
+    "no pageInfo",
+  )
+  refuses(
+    {
+      data: {
+        repository: {
+          mergeQueue: {
+            entries: {
+              totalCount: 2,
+              pageInfo: {hasNextPage: true, endCursor: nil},
+              nodes: [node(1, "a")],
+            },
+          },
+        },
+      },
+    },
+    "gives no cursor",
+  )
+  refuses(page([{pullRequest: nil}], 1), "no pull request number or id")
+}
+
+pipeline test_the_reader_follows_every_page_and_checks_the_total() {
+  const pages = {"": page([node(1, "a")], 2, "c1"), c1: page([node(2, "b")], 2)}
+  const entries = read_merge_queue({ cursor -> pages[cursor] })
+  assert_eq(entries.map({ entry -> entry.number }), [1, 2])
+}
+
+pipeline test_the_reader_refuses_a_census_it_cannot_show_complete() {
+  const short = try {
+    read_merge_queue({ cursor -> page([node(1, "a")], 3) })
+  }
+  assert(to_string(unwrap_err(short)).contains("read 1 of 3 entries"))
+  const moved = try {
+    read_merge_queue(
+      { cursor -> cursor == "" ? page([node(1, "a")], 2, "c1") : page([node(2, "b")], 3) },
+    )
+  }
+  assert(to_string(unwrap_err(moved)).contains("changed while it was read"))
+  const looping = try {
+    read_merge_queue({ cursor -> page([], 9, "same") })
+  }
+  assert(to_string(unwrap_err(looping)).contains("cursor repeated"))
+}
+
+pipeline test_a_repeated_entry_is_refused_rather_than_counted_toward_the_total() {
+  // Two copies of one entry satisfy a total of two while a real entry is missing.
+  const twice = try {
+    read_merge_queue({ cursor -> page([node(1, "a"), node(1, "a")], 2) })
+  }
+  assert(to_string(unwrap_err(twice)).contains("lists pull request #1 twice"))
+  const across_pages = try {
+    read_merge_queue(
+      { cursor -> cursor == "" ? page([node(1, "a")], 2, "c1") : page([node(1, "a")], 2) },
+    )
+  }
+  assert(to_string(unwrap_err(across_pages)).contains("twice"))
+  const shared_head = try {
+    read_merge_queue({ cursor -> page([node(1, "a"), node(2, "a")], 2) })
+  }
+  assert(to_string(unwrap_err(shared_head)).contains("for two entries"))
+}

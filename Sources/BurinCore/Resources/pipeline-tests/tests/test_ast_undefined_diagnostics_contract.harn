@@ -1,0 +1,107 @@
+// Contract regression for the headless tree-sitter undefined-name diagnostic
+// fallback. The wrapper owns a complete result state so callers never infer
+// availability or finding authority from an untyped host map.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { AstUndefinedResult, host_ast_diagnose_undefined } from "../../pipelines/lib/host/ast"
+import { append_diagnostics_to_result } from "../../pipelines/lib/tools/post-edit-diagnostics"
+
+/**
+ * The public host wrapper must carry a complete, typed finding envelope over
+ * the real in-process AST builtin, and a complete unavailable state when no
+ * file can be read. No `host_call("ast.*")` fixture is installed here.
+ */
+pipeline test_ast_undefined_diagnostics_are_typed_and_live(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "broken.py")
+      harness.fs.write_text(path, "def run():\n    return missing_name\n")
+      const found: AstUndefinedResult = host_ast_diagnose_undefined(harness, path)
+      assert(found.available, "Python undefined-name analysis must be available")
+      assert(found.error_count > 0, "the real AST builtin must surface the missing name")
+      const first = found.diagnostics[0]
+      assert(first.line == 2, "diagnostic lines stay 1-based; got ${first.line}")
+      assert(
+        first.message.contains("missing_name"),
+        "the diagnostic must name the missing identifier; got '${first.message}'",
+      )
+      assert(
+        first.severity_label == "ADVISORY",
+        "a best-effort resolver cannot card an ERROR; got ${first.severity_label}",
+      )
+      assert(
+        first.message.starts_with("possibly undefined name '"),
+        "the message must read as a possibility, not a verdict; got '${first.message}'",
+      )
+      const unavailable: AstUndefinedResult = host_ast_diagnose_undefined(
+        harness,
+        path_join(root, "missing.py"),
+      )
+      assert(!unavailable.available, "a missing file must produce the unavailable state")
+      assert(unavailable.error_count == 0, "unavailable state has no findings")
+      assert(len(unavailable.diagnostics) == 0, "unavailable state has no diagnostic rows")
+    },
+  )
+}
+
+/**
+ * Canonical fallback path: when no LSP or subprocess checker is available, the
+ * typed AST finding must still reach the agent's post-edit result — as an
+ * ADVISORY, under a header that counts advisories and never claims errors.
+ *
+ * The falsifier this pins: on a language with no authoritative or static
+ * checker (Ruby without ruby-lsp), the ladder falls to this tier and every
+ * framework-injected name it cannot resolve used to render as
+ * `L12 ERROR: undefined name 'ENV'` under `## Diagnostics (N errors...)`. The
+ * model believed the header and went chasing names the interpreter resolves.
+ */
+pipeline test_post_edit_diagnostics_uses_typed_ast_undefined_fallback(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "broken.py")
+      harness.fs.write_text(path, "def run():\n    return missing_name\n")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "process",
+            method: "exec",
+            result: {
+              exit_code: 127,
+              status: 127,
+              success: false,
+              inline_output: "sh: ruff: not found",
+              output_path: "",
+              line_count: 1,
+            },
+          },
+        ],
+        { _ ->
+          const result = append_diagnostics_to_result(harness, "Edited broken.py", path)
+          assert(
+            result.contains("via tree-sitter") && result.contains("missing_name"),
+            "the AST fallback must reach the edit receipt; got: ${result}",
+          )
+          assert(
+            result.contains("## Advisory notes (1 advisories, not errors; via tree-sitter)"),
+            "a tier-4-only result must be headed as advisories, not errors; got: ${result}",
+          )
+          assert(
+            !result.contains("errors, via") && !result.contains("ERROR:"),
+            "no part of an advisory-only result may card an error; got: ${result}",
+          )
+          assert(
+            !result.contains("Fix these errors before running verification."),
+            "advisories must never carry the fix-before-verify order; got: ${result}",
+          )
+          assert(
+            result.contains("L2 ADVISORY: possibly undefined name 'missing_name'"),
+            "the row itself must read as advisory and possible; got: ${result}",
+          )
+          return nil
+        },
+      )
+    },
+  )
+}

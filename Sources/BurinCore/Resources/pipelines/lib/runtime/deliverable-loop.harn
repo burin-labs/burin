@@ -1,0 +1,259 @@
+/**
+ * Loops whose exit condition is an ARTIFACT, not the model running out of
+ * things to say.
+ *
+ * Some turns end when the model stops calling tools. Others are only finished
+ * when a specific file exists: a plan, a findings receipt, a report. The second
+ * kind has two failure modes the first does not, and both of them are the
+ * harness's:
+ *
+ *   1. The budget is sized for the first kind. A loop allowance tuned to "the
+ *      model stopped" has no relationship to how much work the deliverable
+ *      needs, and the work scales with the input.
+ *   2. The only writer of the deliverable is the model's next turn, which is
+ *      exactly what a budget cut takes away. A run one call short of recording
+ *      its conclusion produces nothing, which is indistinguishable from a run
+ *      that concluded there was nothing to record.
+ *
+ * This module owns both answers for every such loop. It knows nothing about
+ * what any particular deliverable is: a caller declares its terminal tool, how
+ * much work its input represents, and what to write if the loop dies. Review
+ * mode is the first consumer; plan mode's `emit_plan` is the same shape.
+ *
+ * ON METERING. This module does not count iterations. It computes a budget and
+ * hands it to the runtime, which owns enforcement and names the terminal. That
+ * split is deliberate: a second meter here would drift from the one the
+ * runtime actually stops on, and the landing reason a caller records would
+ * describe a cut that did not happen. When the runtime grows a soft-budget
+ * landing of its own, this becomes a consumer of it — the shape to keep is
+ * that the budget is DECLARED here and MEASURED there.
+ */
+/**
+ * How much work a deliverable's input represents.
+ *
+ * Two numbers rather than one because they cost differently. A `scope` is an
+ * independent unit the model has to orient in — a file, a section, a module —
+ * and paying that cost again is what makes ten small inputs dearer than one
+ * large one. A `site` is a place inside a scope that has to be looked at.
+ *
+ * A caller measures its own input. Nothing here parses anything.
+ */
+pub struct DeliverableWorkload {
+  scopes: int
+  sites: int
+}
+
+/**
+ * What a particular deliverable's work costs, declared by its owner.
+ *
+ * A shape is data, not a subclass. Two deliverables with the same shape are
+ * budgeted identically, and a reader can compare them without reading either
+ * one's code.
+ */
+pub struct DeliverableBudgetShape {
+  /** Turns the smallest possible input still needs. */
+  base: int
+  /** Turns added per independent scope. */
+  per_scope: int
+  /** Turns added per site inside a scope. */
+  per_site: int
+  /** The most this deliverable may ever be granted. */
+  ceiling: int
+  /** Turns granted per extension once the loop reports progress. */
+  extend_by: int
+  /** Nudges for the smallest input. */
+  base_nudges: int
+  /** The most nudges this deliverable may ever be granted. */
+  nudge_ceiling: int
+}
+
+/** The turn budget a workload earns under a shape. */
+pub struct DeliverableBudget {
+  initial_iterations: int
+  max_iterations: int
+  extend_by: int
+  max_nudges: int
+}
+
+/**
+ * Size a budget from the work in front of the loop.
+ *
+ * Nudges grow with scopes alongside iterations. Widening only the iteration
+ * allowance moves the death from one counter to the other, which is not a fix
+ * and is hard to see afterwards: both cuts are reported as the loop stopping.
+ *
+ * ON THE EXTENSION CEILING. `max_iterations` is `shape.ceiling` and nothing
+ * else. It used to be `min(initial * 2, shape.ceiling)`, which made the
+ * declared ceiling unreachable for every workload whose `wanted` sat below
+ * half of it. The two numbers answer different questions: `initial` is what
+ * the loop opens on, and the ceiling bounds a runaway. Deriving the bound from
+ * the opening grant collapses them, so an under-sized start silently became an
+ * under-sized bound, and a knob an owner turns on the shape never reached the
+ * rule. A real review died at 44 iterations under a declared ceiling of 140,
+ * because 44 was `initial * 2`; that ceiling had been raised precisely to stop
+ * such deaths and could not.
+ */
+pub fn deliverable_budget(
+  workload: DeliverableWorkload,
+  shape: DeliverableBudgetShape,
+) -> DeliverableBudget {
+  const wanted = shape.base + shape.per_scope * workload.scopes + shape.per_site * workload.sites
+  const initial = min(wanted, shape.ceiling)
+  return DeliverableBudget {
+    initial_iterations: initial,
+    max_iterations: shape.ceiling,
+    extend_by: shape.extend_by,
+    max_nudges: min(shape.base_nudges + workload.scopes, shape.nudge_ceiling),
+  }
+}
+
+/** The iteration-budget record a `DeliverableBudget` projects into loop options. */
+pub fn deliverable_iteration_budget(budget: DeliverableBudget) -> dict {
+  return {
+    mode: "adaptive",
+    initial: budget.initial_iterations,
+    max: budget.max_iterations,
+    extend_by: budget.extend_by,
+    expose_decisions: true,
+  }
+}
+
+/**
+ * The typed landing reason for a loop terminal.
+ *
+ * One spelling, read from whichever field the surface that recorded the
+ * terminal happened to fill. A deliverable written at a terminal records this
+ * rather than inventing its own vocabulary, so a reader comparing two partial
+ * artifacts is comparing the same fact. Never empty: an unnamed terminal reads
+ * as `terminal`, because "the loop ended and nobody said why" is itself the
+ * thing a reader needs to see.
+ */
+pub fn terminal_landing_reason(info: dict) -> string {
+  for key in ["stop_reason", "final_status", "status"] {
+    const named = to_string(info[key] ?? "").trim()
+    if named {
+      return named
+    }
+  }
+  return "terminal"
+}
+
+// -------------------------------------------------------------------------------------------------
+// Staging: how a deliverable's content survives the turn that produced it.
+// -------------------------------------------------------------------------------------------------
+
+//
+// The terminal writer can only emit what outlived the loop. A model that
+// assembled its answer and could not write it has that answer nowhere the
+// harness can reach, so the tool that WOULD have written the deliverable
+// stages its payload first, and the terminal reads the staging back.
+//
+// The record is stamped with an identity the caller supplies and matched on
+// read. Without that, a destination reused across two runs would let the first
+// run's content surface as the second run's artifact — a wrong answer that
+// reads exactly like a real one.
+/** The staging record's schema identifier. */
+pub const DELIVERABLE_STAGING_SCHEMA: string = "burin.staged_deliverable.v1"
+
+/** Where a deliverable stages content for the destination it will write. */
+pub fn deliverable_staging_path(destination: string) -> string {
+  return "${destination}.staged.json"
+}
+
+/**
+ * Persist what this turn produced, so a forced terminal emit is not
+ * empty-handed.
+ *
+ * Best effort by construction. Staging failing is never a reason to fail the
+ * write the caller actually asked for, so this returns a bool a caller may
+ * ignore: the deliverable is the promise, and staging only decides how much a
+ * terminal emit can carry.
+ */
+pub fn stage_deliverable(
+  fs: HarnessFs,
+  destination: string,
+  identity: string,
+  payload: unknown,
+) -> bool {
+  if !destination {
+    return false
+  }
+  const written = try {
+    fs.write_text(
+      deliverable_staging_path(destination),
+      json_stringify(
+        {schema: DELIVERABLE_STAGING_SCHEMA, identity: to_string(identity ?? ""), payload: payload},
+      )
+        + "\n",
+    )
+  }
+  return is_ok(written)
+}
+
+/**
+ * Read back what was staged for this exact run, or `nil`.
+ *
+ * An identity mismatch is a miss, not an error. A staging file left by an
+ * earlier run against the same destination is not this run's evidence, and
+ * treating it as one is worse than having nothing.
+ */
+pub fn staged_deliverable(fs: HarnessFs, destination: string, identity: string) -> unknown {
+  if !destination {
+    return nil
+  }
+  const read = fs.read_text_result(deliverable_staging_path(destination))
+  if !is_ok(read) {
+    return nil
+  }
+  const parsed = try {
+    json_parse(to_string(unwrap(read) ?? ""))
+  }
+  if !is_ok(parsed) {
+    return nil
+  }
+  const record = unwrap(parsed)
+  if to_string(record?.schema ?? "") != DELIVERABLE_STAGING_SCHEMA {
+    return nil
+  }
+  if to_string(record?.identity ?? "") != to_string(identity ?? "") {
+    return nil
+  }
+  return record?.payload
+}
+
+/**
+ * The loop policy for a turn whose deliverable is an artifact.
+ *
+ * `terminal_tools` are the tool names that finish the turn. `on_terminal` is
+ * the harness's own last act: it is called with the typed landing reason when
+ * the loop ends, and its job is to make sure the artifact exists. It returns
+ * nothing the loop reads, because by the time it runs the budget it would have
+ * spent is already gone — handing the model one more turn instead would put
+ * the deliverable back behind the thing that just ran out.
+ *
+ * `hard_cap` is an operator's pinned turn ceiling. When it is set the caller's
+ * sizing is withheld entirely: sizing widens a default, and must never override
+ * a stated one.
+ */
+pub fn deliverable_loop_policy(
+  terminal_tools: list,
+  budget: DeliverableBudget,
+  hard_cap: int,
+  post_turn_callback: any,
+  on_terminal: any,
+) -> dict {
+  const policy = {
+    loop_until_done: true,
+    stop_after_successful_tools: terminal_tools,
+    max_nudges: budget.max_nudges,
+    post_turn_callback: post_turn_callback,
+    terminal_callback: { info ->
+      const _ = on_terminal(terminal_landing_reason(info))
+      ""
+    },
+  }
+  if hard_cap > 0 {
+    return policy
+  }
+  return policy + {iteration_budget: deliverable_iteration_budget(budget)}
+}

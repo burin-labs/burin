@@ -1,0 +1,10 @@
+{"schemaVersion":1,"strictScopes":false}
+{"id":"auxiliary","scope":"default","consume":"sticky","match":"*","text":"generic"}
+{"id":"execute-look","scope":"agent.main","consume":"once","match":"*Execute the approved plan*","text":"I will inspect the parser.","tool_calls":[{"name":"look","arguments":{"file":"parser.js","intent":"read","offset":1,"limit":80}}]}
+{"id":"execute-edit","scope":"agent.main","consume":"once","match":"*Execute the approved plan*","text":"The final token needs to be flushed.","tool_calls":[{"name":"edit","arguments":{"action":"exact_patch","path":"parser.js","old_string":"  return numbers","new_string":"  flush()\n  return numbers"}}]}
+{"id":"execute-test","scope":"agent.main","consume":"once","match":"*Execute the approved plan*","text":"I will run the bundled test.","tool_calls":[{"name":"run","arguments":{"command":"./scripts/test.sh"}}]}
+{"id":"execute-done","scope":"agent.main","consume":"sticky","match":"*Execute the approved plan*","text":"<user_response>The sample edit and test result are ready to review.</user_response>\n<done>##DONE##</done>"}
+{"id":"plan","scope":"agent.main","consume":"once","match":"*","text":"I will inspect and fix the sample parser.","tool_calls":[{"name":"emit_plan","arguments":{"plan":{"mode":"fast_execute","direction":"Fix the parser and run its bundled check","targets":["parser.js"],"tasks":["Fix the final integer in parser.js","Run ./scripts/test.sh"],"verification":["./scripts/test.sh"],"ready":true}}}]}
+{"id":"plan-done","scope":"agent.main","consume":"sticky","match":"*","text":"The plan is ready.\n\n##DONE##"}
+{"id":"completion-ok","scope":"completion.judge","consume":"sticky","match":"*Parser tests passed*","text":"{\"verdict\":\"done\",\"detail\":\"The bundled parser test passed.\"}"}
+{"id":"completion-pending","scope":"completion.judge","consume":"sticky","match":"*","text":"{\"verdict\":\"continue\",\"detail\":\"The bundled parser test has not passed.\"}"}

@@ -1,0 +1,8 @@
+{
+  "GitHub access used your gh login": "El acceso a GitHub usó tu inicio de sesión de gh",
+  "Let the agent use your GitHub login?": "¿Permitir que el agente use tu inicio de sesión de GitHub?",
+  "Read-only gh commands, like listing issues, would use your gh login and can see your private repositories. Burin keeps it in memory and gives it to gh alone. Commands that change anything never get it.": "Los comandos gh de solo lectura, como listar issues, usarían tu inicio de sesión de gh y podrían ver tus repositorios privados. Burin lo guarda en memoria y solo se lo da a gh. Los comandos que cambian algo nunca lo reciben.",
+  "Not now": "Ahora no",
+  "GitHub login": "Inicio de sesión de GitHub",
+  "Could not save your answer. The agent will not use your GitHub login.": "No se pudo guardar tu respuesta. El agente no usará tu inicio de sesión de GitHub."
+}

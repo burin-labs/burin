@@ -1,0 +1,89 @@
+import {
+  provider_test_strategy_grounding_section,
+  provider_test_strategy_task_matches,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/grounding/lang-authoring"
+
+fn battery_provider_signals() -> dict {
+  return {
+    required_output_paths: [
+      "Sources/SysMonCore/Providers/BatteryProvider.swift",
+      "Sources/SysMonCore/Providers/LiveSystemProvider.swift",
+      "Tests/SysMonCoreTests/Providers/BatteryProviderTests.swift",
+    ],
+    output_role: "test",
+  }
+}
+
+pipeline test_provider_strategy_uses_structural_signals_for_english_task(harness: Harness) {
+  const task = "Add a BatteryProvider and tests."
+  assert(
+    provider_test_strategy_task_matches(harness, task, battery_provider_signals()),
+    "structured provider/test paths trigger the strategy",
+  )
+  const section = provider_test_strategy_grounding_section(
+    harness,
+    task,
+    battery_provider_signals(),
+  )
+  assert(section.contains("## Provider test strategy"), "grounding renders from structural signals")
+}
+
+pipeline test_provider_strategy_uses_structural_signals_for_non_english_task(harness: Harness) {
+  const task = "Agrega cobertura determinista para la ruta de bateria."
+  assert(
+    provider_test_strategy_task_matches(harness, task, battery_provider_signals()),
+    "non-English task text triggers when structural signals match",
+  )
+}
+
+pipeline test_provider_strategy_does_not_use_task_text_alone(harness: Harness) {
+  const task =
+    "Add a BatteryProvider in Sources/SysMonCore/Providers/BatteryProvider.swift and add tests."
+  assert(
+    !provider_test_strategy_task_matches(harness, task, {}),
+    "task prose alone is not a strategy trigger",
+  )
+}
+
+pipeline test_provider_strategy_rejects_non_test_touching_same_surface(harness: Harness) {
+  assert(
+    !provider_test_strategy_task_matches(
+      harness,
+      "Refactor the battery provider.",
+      {target_paths: ["Sources/SysMonCore/Providers/BatteryProvider.swift"], output_role: "source"},
+    ),
+    "provider/source surface without test-authoring signal does not trigger",
+  )
+}
+
+pipeline test_provider_strategy_rejects_generic_test_authoring(harness: Harness) {
+  assert(
+    !provider_test_strategy_task_matches(
+      harness,
+      "Agrega pruebas.",
+      {
+        required_output_paths: [
+          "Sources/SysMonCore/Formatting/UserFormatter.swift",
+          "Tests/SysMonCoreTests/Formatting/UserFormatterTests.swift",
+        ],
+        output_role: "test",
+      },
+    ),
+    "ordinary test authoring without provider/system surface does not trigger",
+  )
+}
+
+pipeline test_provider_strategy_accepts_explicit_structural_surface_tag(harness: Harness) {
+  assert(
+    provider_test_strategy_task_matches(
+      harness,
+      "Agrega pruebas.",
+      {
+        required_output_paths: ["Tests/SysMonCoreTests/Power/BatteryMappingTests.swift"],
+        output_role: "test",
+        surface_tags: ["system_api"],
+      },
+    ),
+    "scan/enrichment surface tags can feed the same structural gate",
+  )
+}

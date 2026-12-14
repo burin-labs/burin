@@ -1,0 +1,251 @@
+import { host_credentials_get } from "../host/credentials"
+// lib/health/diagnose.harn
+//
+// Provider key + MCP file diagnostics shared by `health/diagnose.harn`
+// and any future surface that needs structured readiness probes.
+import { as_list, parse_json_or_nil } from "../types/coerce"
+import { mcp_diagnostic_record } from "../types/health"
+
+/**
+ * Locate the generated Harn provider catalog bundled with Burin. Runtime
+ * launchers set `BURIN_PROVIDER_CATALOG`; the source-tree fallback keeps
+ * `harn test` and direct pipeline runs deterministic.
+ */
+fn provider_catalog_path_candidates(harness: {fs: HarnessFs, env: HarnessEnv}) -> list<string> {
+  let candidates: list<string> = []
+  for name in ["BURIN_PROVIDER_CATALOG", "BURIN_PROVIDER_CATALOG_PATH"] {
+    const value = trim(to_string(harness.env.get(name) ?? ""))
+    if value {
+      candidates = candidates + [value]
+    }
+  }
+  candidates = candidates
+    + [
+      path_join(
+        harness.fs.source_dir(),
+        "..",
+        "..",
+        "..",
+        "provider-catalog",
+        "provider-catalog.json",
+      ),
+    ]
+  return candidates
+}
+
+fn read_provider_catalog_artifact(harness: {fs: HarnessFs, env: HarnessEnv}) -> dict {
+  for path in provider_catalog_path_candidates(harness) {
+    const raw = try {
+      harness.fs.read_text(path)
+    } catch {
+      nil
+    }
+    if !raw {
+      continue
+    }
+    const text = if type_of(raw) == "string" {
+      raw
+    } else {
+      raw?.content ?? ""
+    }
+    const parsed = parse_json_or_nil(text)
+    if type_of(parsed) == "dict" {
+      return parsed
+    }
+  }
+  return {providers: []}
+}
+
+pub type ProviderHealthEntry = {label: string, account: string, env_keys: list<string>}
+
+fn provider_health_entry(provider: dict) -> ProviderHealthEntry? {
+  const auth = provider?.auth ?? {}
+  let env_keys: list<string> = []
+  for value in as_list(auth?.env) {
+    const env_key = trim(to_string(value ?? ""))
+    if env_key {
+      env_keys = env_keys + [env_key]
+    }
+  }
+  if !(auth?.required ?? false) || len(env_keys) == 0 {
+    return nil
+  }
+  const account = trim(to_string(provider?.id ?? ""))
+  if !account {
+    return nil
+  }
+  return {
+    label: trim(to_string(provider?.display_name ?? account)),
+    account: account,
+    env_keys: env_keys,
+  }
+}
+
+/** Return provider readiness probes derived from Harn's generated catalog. */
+pub fn provider_catalog_from_artifact(catalog: dict) -> list<ProviderHealthEntry> {
+  let providers: list<ProviderHealthEntry> = []
+  for provider in catalog?.providers ?? [] {
+    const entry = provider_health_entry(provider)
+    if entry != nil {
+      providers = providers + [entry]
+    }
+  }
+  return providers
+}
+
+/** Catalog-derived provider readiness probes. */
+pub fn provider_catalog(harness: {fs: HarnessFs, env: HarnessEnv}) -> list<ProviderHealthEntry> {
+  return provider_catalog_from_artifact(read_provider_catalog_artifact(harness))
+}
+
+fn classify_provider(
+  credentials: HarnessCredentials,
+  provider: ProviderHealthEntry,
+  env: dict,
+  dotenv: dict,
+  dotenv_path: string,
+) -> dict {
+  const {env_keys, account, label} = provider
+  // Process environment and .env values win before the credential store.
+  // That matches CredentialService.effectiveValue and avoids touching the
+  // macOS Keychain when a project-local .env already has the key.
+  for key in env_keys {
+    const value = env[key] ?? ""
+    if value {
+      return {
+        provider: label,
+        env_keys: env_keys,
+        source: "environment",
+        configured: true,
+        message: "Configured in process environment.",
+      }
+    }
+  }
+  for key in env_keys {
+    const value = dotenv[key] ?? ""
+    if value {
+      return {
+        provider: label,
+        env_keys: env_keys,
+        source: if dotenv_path {
+          dotenv_path
+        } else {
+          ".env"
+        },
+        configured: true,
+        message: if dotenv_path {
+          "Configured in ${dotenv_path}."
+        } else {
+          "Configured in .env."
+        },
+      }
+    }
+  }
+  const stored = host_credentials_get(credentials, account)
+  if stored {
+    return {
+      provider: label,
+      env_keys: env_keys,
+      source: "credential_store",
+      configured: true,
+      message: "Configured in Burin credential store.",
+    }
+  }
+  const first_key = if len(env_keys) > 0 {
+    env_keys[0]
+  } else {
+    ""
+  }
+  return {
+    provider: label,
+    env_keys: env_keys,
+    source: "missing",
+    configured: false,
+    message: "Set ${first_key} or run `burin headless keys set ${account} --from-env <ENV_VAR>`.",
+  }
+}
+
+/**
+ * Classify every catalog provider against the supplied env + dotenv +
+ * credential-store snapshot. Returns one diagnostic dict per provider
+ * carrying `provider`, `env_keys`, `source`, `configured`, `message`.
+ * `dotenv_path` is the absolute path the host read those dotenv values from;
+ * when it is empty the source falls back to the bare `.env` label.
+ */
+pub fn provider_diagnostics(
+  harness: Harness,
+  env: dict,
+  dotenv: dict,
+  dotenv_path: string,
+) -> list {
+  let diagnostics: list = []
+  for provider in provider_catalog(pick(harness, ["fs", "env"])) {
+    diagnostics = diagnostics
+      + [classify_provider(harness.credentials, provider, env, dotenv, dotenv_path)]
+  }
+  return diagnostics
+}
+
+fn count_servers(parsed: dict) -> int {
+  const servers_block = parsed?.mcpServers ?? {}
+  return len(keys(servers_block))
+}
+
+fn collect_warnings(parsed: dict) -> list {
+  let warnings: list = []
+  const servers_block = parsed?.mcpServers ?? {}
+  for name in keys(servers_block).sorted() {
+    const config = servers_block[name] ?? {}
+    const command = config?.command ?? ""
+    if !command {
+      warnings = warnings + ["${name}: missing command"]
+    }
+    const transport = config?.transport ?? ""
+    if transport && transport != "stdio" {
+      warnings = warnings + ["${name}: transport '${transport}' is not available to burin headless"]
+    }
+  }
+  return warnings
+}
+
+/**
+ * Probe a single MCP config file. Returns `{path, exists, server_count,
+ * warnings}`. Missing files render as `exists=false`; invalid JSON or
+ * non-stdio transports surface as warnings without aborting the rest
+ * of the diagnostic pass.
+ */
+pub fn mcp_diagnostic(fs: HarnessFs, path: string) -> McpDiagnostic {
+  guard path else {
+    return mcp_diagnostic_record(path, false)
+  }
+  const raw = try {
+    fs.read_text(path)
+  } catch {
+    nil
+  }
+  if !raw {
+    return mcp_diagnostic_record(path, false)
+  }
+  const text = if type_of(raw) == "string" {
+    raw
+  } else {
+    raw?.content ?? ""
+  }
+  if !text {
+    return mcp_diagnostic_record(path, true, 0, ["File exists but could not be read."])
+  }
+  const parsed = parse_json_or_nil(text)
+  if !parsed {
+    return mcp_diagnostic_record(path, true, 0, ["Invalid JSON."])
+  }
+  return mcp_diagnostic_record(path, true, count_servers(parsed), collect_warnings(parsed))
+}
+
+/** Probe every supplied MCP config path and return per-path diagnostics. */
+pub fn mcp_diagnostics(fs: HarnessFs, paths: list) -> list<McpDiagnostic> {
+  let diagnostics: list<McpDiagnostic> = []
+  for path in paths ?? [] {
+    diagnostics = diagnostics + [mcp_diagnostic(fs, path)]
+  }
+  return diagnostics
+}

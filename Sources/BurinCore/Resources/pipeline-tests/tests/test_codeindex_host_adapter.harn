@@ -1,0 +1,149 @@
+// Cheap isolated coverage for lib/host/codeindex.harn — the thin adapter over
+// Harn's hostlib_code_index_* builtins (10+ callers via the search/index path).
+// Its contract is twofold and both halves are asserted here against the REAL
+// in-process builtins over a temp workspace (no model, no network):
+//   1. Safe-default contract: every wrapper catches backend errors (most
+//      commonly "index not initialised", or a lookup miss) and returns its
+//      documented default ([] / nil) instead of throwing — the guarantee that
+//      lets callers use it unconditionally mid-flight.
+//   2. Happy path: after ensure_initialised, a path<->id round-trip resolves
+//      a real indexed file.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  host_codeindex_current_agent_id,
+  host_codeindex_deps_get,
+  host_codeindex_ensure_initialised,
+  host_codeindex_id_to_path,
+  host_codeindex_lock_try,
+  host_codeindex_outline_get,
+  host_codeindex_path_to_id,
+  host_codeindex_read_range,
+  host_codeindex_word_get,
+} from "../../pipelines/lib/host/codeindex"
+
+/** A tiny workspace with one indexable source file. */
+fn seed_workspace(fs: HarnessFs, dir: string) -> string {
+  const path = path_join(dir, "alpha.go")
+  const source = join(
+    ["package alpha", "", "func GreetAlpha() string {", "\treturn \"hi\"", "}", ""],
+    "\n",
+  )
+  fs.write_text(path, source)
+  return path
+}
+
+/** ── safe-default contract before/around an empty or missing index ── */
+@serial(group: "codeindex")
+pipeline test_lookups_return_safe_defaults_without_throwing(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      assert_eq(
+        type_of(
+          host_codeindex_word_get(pick(harness, ["env", "code_index"]), "definitely_absent_word"),
+        ),
+        "list",
+        "word_get returns a list",
+      )
+      assert_eq(
+        len(host_codeindex_deps_get(harness.code_index, 999999, "out")),
+        0,
+        "deps_get of an unknown id is the empty list",
+      )
+      assert_eq(
+        len(host_codeindex_outline_get(harness.code_index, 999999)),
+        0,
+        "outline_get of an unknown id is the empty list",
+      )
+      assert(
+        host_codeindex_path_to_id(pick(harness, ["env", "code_index"]), path_join(dir, "nope.go"))
+          == nil,
+        "path_to_id of an unindexed path is nil",
+      )
+      assert(
+        host_codeindex_id_to_path(harness.code_index, 999999) == nil,
+        "id_to_path of an unknown id is nil",
+      )
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_current_agent_id_prefers_host_slot(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [{capability: "code_index", method: "current_agent_id", result: 731}],
+    { _ ->
+      assert_eq(
+        host_codeindex_current_agent_id(harness.code_index),
+        731,
+        "current_agent_id must honor the host-bound code-index agent id before self-registering",
+      )
+    },
+  )
+}
+
+/** ── happy path: a real indexed file resolves path <-> id ── */
+@serial(group: "codeindex")
+pipeline test_indexed_file_path_id_round_trips(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const path = seed_workspace(harness.fs, dir)
+      const stats = host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), dir)
+      assert(stats != nil, "ensure_initialised returns build stats over a real workspace")
+      const id = host_codeindex_path_to_id(pick(harness, ["env", "code_index"]), path)
+      assert(id != nil, "an indexed file resolves to a non-nil id")
+      const back = host_codeindex_id_to_path(harness.code_index, id)
+      assert(back != nil, "the id resolves back to a path")
+      assert(
+        to_string(back).contains("alpha.go"),
+        "the round-tripped path points at the indexed file; got: ${back}",
+      )
+      const outline = host_codeindex_outline_get(harness.code_index, id)
+      assert(len(outline) > 0, "the live index exposes a typed outline")
+      const outline_names = outline.map({ symbol -> symbol.name }).to_list()
+      assert(outline_names.contains("GreetAlpha"), "outline symbol name survives the host boundary")
+      const window = host_codeindex_read_range(harness.code_index, path, 3, 4)
+      assert(window != nil, "the live index returns a typed range read")
+      assert(window.content.contains("GreetAlpha"), "the typed range contains the requested source")
+    },
+  )
+}
+
+/** Malformed or crossed fixed-shape host replies become safe typed defaults at the owner seam. */
+pipeline test_codeindex_contract_rejects_malformed_and_crossed_payloads(harness: Harness) {
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "code_index",
+        method: "outline_get",
+        result: [
+          {name: "Broken", kind: "Function", start_line: 8, end_line: 4, signature: "fn Broken()"},
+        ],
+      },
+      {
+        capability: "code_index",
+        method: "read_range",
+        result: {content: "crossed", start: 7, end: 3},
+      },
+      {capability: "code_index", method: "lock_try", result: {locked: true, holder: 0}},
+    ],
+    { _ ->
+      assert_eq(
+        len(host_codeindex_outline_get(harness.code_index, 1)),
+        0,
+        "crossed outline lines fail closed",
+      )
+      assert(
+        host_codeindex_read_range(harness.code_index, "alpha.go", 1, 2) == nil,
+        "a range whose end precedes its start fails closed",
+      )
+      const lock = host_codeindex_lock_try(harness.code_index, 1, "alpha.go")
+      assert(!lock.locked, "a locked receipt with an invalid holder fails closed")
+      assert(lock.holder == nil, "the safe lock default carries no holder authority")
+    },
+  )
+}

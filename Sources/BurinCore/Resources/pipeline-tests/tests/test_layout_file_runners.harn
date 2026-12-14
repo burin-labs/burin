@@ -1,0 +1,90 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_metadata_cache_reset } from "../../pipelines/lib/host/metadata-snapshot"
+import { language_profile_for_id } from "../../pipelines/lib/lang/runtime"
+import { shell_quote_arg } from "../../pipelines/lib/lang/shell"
+import { test_file_command_for_path } from "../../pipelines/lib/lang/test-file-command"
+import { profile_for_test_path } from "../../pipelines/lib/runtime/test-command"
+
+/**
+ * Targeted verification runs a changed test file through the runner its
+ * language declares for that file, in any directory, and the file's own path
+ * reaches the command quoted.
+ */
+pipeline test_a_changed_test_file_runs_through_its_declared_runner(harness: Harness) {
+  const profile = language_profile_for_id(harness, "shell")
+  assert(!profile.extensions.contains("bats"), "test runners must not redefine source extensions")
+  for directory in ["", "test", "tests/nested"] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        const path = path_join(path_join(root, directory), "example 'quoted';.bats")
+        const resolved = profile_for_test_path(harness, path)
+        assert_eq(resolved.id, "shell")
+        assert_eq(
+          test_file_command_for_path(harness.system, resolved, path),
+          "bats ${shell_quote_arg(harness.system, path)}",
+        )
+      },
+    )
+  }
+}
+
+/**
+ * A project's own per-file runner replaces the language default, and removing it removes the runner.
+ */
+pipeline test_a_project_profile_owns_its_per_file_runner(harness: Harness) {
+  for custom in [true, false] {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        const path = path_join(root, "example.bats")
+        host_metadata_cache_reset()
+        try {
+          with_capability_fixtures(
+            harness.testing,
+            [
+              {
+                capability: "project",
+                method: "metadata_get",
+                result: {
+                  stack_profile: {
+                    languageProfiles: [
+                      {
+                        id: "shell",
+                        extensions: ["sh", "bash", "zsh"],
+                        testFilePatterns: [".bats"],
+                        testFileCommand: if custom {
+                          {bats: "repo-bats {file}"}
+                        } else {
+                          {}
+                        },
+                        testCommands: {suite: "repo-suite"},
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+            { _ ->
+              const targeted = test_file_command_for_path(
+                harness.system,
+                profile_for_test_path(harness, path),
+                path,
+              )
+              assert_eq(
+                targeted,
+                if custom {
+                  "repo-bats ${shell_quote_arg(harness.system, path)}"
+                } else {
+                  ""
+                },
+              )
+            },
+          )
+        } finally {
+          host_metadata_cache_reset()
+        }
+      },
+    )
+  }
+}

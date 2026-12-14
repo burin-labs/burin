@@ -1,0 +1,248 @@
+/**
+ * What one verify run means: diagnostic line classification, run authority, and the first failing assertion.
+ */
+import {
+  required_session_verify_command_from_input,
+  session_goal_id_from,
+} from "../../agent/session_goal"
+import { host_pipeline_input } from "../../host/runtime"
+import { compiler_diagnostic_line_is_match } from "../compile-diagnostics"
+import { completion_gate_non_authoritative_diagnostic_context_line } from "../evidence/diagnostics"
+import { completion_gate_message_text } from "../evidence/messages"
+import { VerificationRules } from "../evidence/model"
+import { observation } from "../evidence/read-results"
+import { completion_gate_session_id } from "./gate-budgets"
+
+pub fn completion_gate_declared_verify_command(
+  harness: {env: HarnessEnv, agent: HarnessAgent},
+  payload: dict,
+) -> string {
+  const session_id = session_goal_id_from(
+    harness.agent,
+    payload,
+    completion_gate_session_id(payload),
+  )
+  const input = host_pipeline_input(harness.env) ?? {}
+  return required_session_verify_command_from_input(harness.agent, input, session_id)
+}
+
+fn completion_gate_assertion_line_prefixes() -> list<string> {
+  return ["--- fail:", "panic:", "thread '", "assertionerror", "assert", "failed:", "e   "]
+}
+
+pub type CompletionGateFailureDiagnosticKind = "compile" | "assertion" | "unknown"
+
+pub type CompletionGateFailureDiagnostic = {kind: CompletionGateFailureDiagnosticKind, line: string}
+
+/** A verification failure's identity and whether it came from an assertion. */
+pub type FailedRunIdentity = {kind: "assertion" | "fallback", text: string}
+
+pub type CompletionGateParseStructuralDiagnosticProfile = {
+  active: bool,
+  path: string,
+  diagnostic_count: int,
+}
+
+pub type CompletionGatePersistentParseFailureState = {
+  streak: int,
+  path: string,
+  last_write_count: int,
+  diagnostic_count: int,
+}
+
+fn completion_gate_assertion_line_needles() -> list<string> {
+  return [
+    "xctassert",
+    " is not equal to ",
+    "assertionerror",
+    "assertion failed",
+    "test failed",
+    " failed -",
+    "panicked at",
+  ]
+}
+
+/**
+ * Return true when a single verification-output line carries an assertion /
+ * failure identity (a failing test name, an `Error:` / `expected ... got`
+ * line, a panic, etc.) rather than a generic banner like a bare `FAIL`.
+ * Language-agnostic: matches the failure idioms common across Go, Rust,
+ * Python, JS, Java, Swift/XCTest, and shell verifiers without committing to any
+ * one.
+ */
+pub fn completion_gate_assertion_bearing_line(line: string) -> bool {
+  const normalized = (line ?? "").trim()
+  guard normalized else {
+    return false
+  }
+  if completion_gate_non_authoritative_diagnostic_context_line(normalized) {
+    return false
+  }
+  const lower = normalized.lower()
+  for prefix in completion_gate_assertion_line_prefixes() {
+    if lower.starts_with(prefix) {
+      return true
+    }
+  }
+  for needle in completion_gate_assertion_line_needles() {
+    if lower.contains(needle) {
+      return true
+    }
+  }
+  if lower.contains("expected") {
+    for companion in [
+      "got",
+      "actual",
+      "but was",
+      "but got",
+      "received",
+      "to equal",
+      "to be",
+      "mismatch",
+    ] {
+      if lower.contains(companion) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+fn completion_gate_failure_diagnostic_for_line(
+  harness: Harness,
+  line: string,
+) -> CompletionGateFailureDiagnostic {
+  const normalized = to_string(line ?? "").trim()
+  if completion_gate_assertion_bearing_line(normalized) {
+    return {kind: "assertion", line: normalized}
+  }
+  if compiler_diagnostic_line_is_match(harness, normalized) {
+    return {kind: "compile", line: normalized}
+  }
+  return {kind: "unknown", line: ""}
+}
+
+/**
+ * Normalize a verify body once into its first authoritative diagnostic kind.
+ * Explicit `>` failure markers retain priority, then source order decides.
+ */
+pub fn completion_gate_first_failure_diagnostic(
+  harness: Harness,
+  body: string,
+) -> CompletionGateFailureDiagnostic {
+  for marked_only in [true, false] {
+    for raw_line in body.split("\n") {
+      let line = to_string(raw_line ?? "").trim()
+      guard line else {
+        continue
+      }
+      const marked = line.starts_with(">")
+      if marked_only != marked {
+        continue
+      }
+      if marked {
+        line = line[1:].trim()
+      }
+      const diagnostic = completion_gate_failure_diagnostic_for_line(harness, line)
+      if diagnostic.kind != "unknown" {
+        const bounded = if len(diagnostic.line) > 200 {
+          diagnostic.line.substring(0, 200)
+        } else {
+          diagnostic.line
+        }
+        return {kind: diagnostic.kind, line: bounded}
+      }
+    }
+  }
+  return {kind: "unknown", line: ""}
+}
+
+/**
+ * Fixture-debug cue (unconditional floor; retired `agent.test_fixture_debug_hint`
+ * is no longer a gate). When the failing run body carries a real TEST-ASSERTION
+ * failure (an assertion-bearing line) rather than a pure COMPILE error, append a
+ * hint to re-examine the CONTENT of any test/fixture the model recently authored
+ * — not only the code under test.
+ * Derived solely from the failing body's shape; never reads expected outputs. A
+ * pure compile error (no assertion line) or an empty body returns the cue
+ * unchanged, since the debug target there is syntax, not fixture content.
+ */
+pub fn verify_failure_cue_with_fixture_hint(
+  harness: Harness,
+  cue: string,
+  failed_run_body: string,
+) -> string {
+  const body = to_string(failed_run_body ?? "").trim()
+  guard body else {
+    return cue
+  }
+  const diagnostic = completion_gate_first_failure_diagnostic(harness, body)
+  // Only a typed assertion diagnostic indicates the code compiled and failed at
+  // runtime. Compile and unknown failures must never receive fixture guidance.
+  guard diagnostic.kind == "assertion" else {
+    return cue
+  }
+  const generic = harness.fs.render_prompt(
+    "prompts/run-classification/this-is-a-runtime-test-assertion.harn.prompt",
+    {},
+  )
+  return "${cue}\n\n${generic}"
+}
+
+pub fn completion_gate_first_failing_display_line(harness: Harness, body: string) -> string {
+  return completion_gate_first_failure_diagnostic(harness, body).line
+}
+
+// `expected` is anchored to a comparison/mismatch idiom — a bare
+// `.contains("expected")` matched PASSING lines whose test NAME mentions
+// "expected" (e.g. `ok - returns the expected shape`), which then became the
+// failure identity and polluted the escalation/no-progress signature.
+/**
+ * Extract a stable identity for HOW a verification run failed: the first
+ * assertion-bearing line of a failed `run` result, normalized so that
+ * timestamps / durations / temp paths inside it do not perturb the identity.
+ * Returns nil when the message is not a failed run. The kind distinguishes an
+ * assertion from the fallback without reserving a prefix in user output.
+ *
+ * Reuses the same `run`-classification + header-stripping primitives the
+ * deterministic completion gate uses, so the tool-outcome sink and the gate
+ * agree on what counts as a failed verification. The detector pairs this
+ * with diff-novelty to decide whether repeated same-way failures are
+ * no-progress; this function only owns the run-output parsing.
+ */
+pub fn burin_failed_run_identity(harness: Harness, message: dict) -> FailedRunIdentity? {
+  const rules = VerificationRules {
+    declared_command: "",
+    project_command: "",
+    host_run_verification: false,
+    max_change_credit: 0,
+  }
+  const fact = observation(harness, message, rules, "callback", 0)
+  guard ["failed", "could_not_start"].contains(fact?.command?.result ?? "") else {
+    return nil
+  }
+  const body = completion_gate_message_text(message).trim()
+  const diagnostic = completion_gate_first_failure_diagnostic(harness, body)
+  if diagnostic.kind == "assertion" {
+    const squashed = diagnostic.line
+      |> regex_replace(r"\b\d{4}-\d{2}-\d{2}[T ][0-9:\.]+(?:Z|[+-]\d{2}:?\d{2})?\b", "<ts>", _)
+      |> regex_replace(r"\b\d+(?:\.\d+)?(?:ns|us|ms|s|sec|secs|seconds|m|h)\b", "<dur>", _)
+      |> regex_replace(r"\b(?:/private)?/tmp/[A-Za-z0-9._/-]+\b", "/tmp/<temp>", _)
+      |> regex_replace(r"\b/var/folders/[A-Za-z0-9/_\.-]+\b", "/var/folders/<temp>", _)
+      |> regex_replace(r"\s+", " ", _)
+    const trimmed = squashed.trim()
+    if len(trimmed) > 160 {
+      return {kind: "assertion", text: trimmed.substring(0, 160)}
+    }
+    return {kind: "assertion", text: trimmed}
+  }
+  // No assertion-bearing line (e.g. a bare `FAIL` banner). Fall back to a
+  // compact digest of the whole failing body so identical-but-noisy failures
+  // still share one identity while a materially different failure differs.
+  const head = if len(body) > 160 {
+    body.substring(0, 160)
+  } else {
+    body
+  }
+  return {kind: "fallback", text: head}
+}

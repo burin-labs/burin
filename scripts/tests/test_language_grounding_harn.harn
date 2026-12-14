@@ -1,0 +1,59 @@
+import { with_temp_dir } from "std/testing"
+import {
+  dispatch_ids_from_fs_scan,
+  ranked_dispatch_ids_for_grounding,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/grounding/lang-authoring"
+
+fn write_text(fs: HarnessFs, path: string, body: string) -> nil {
+  fs.write_text(path, body)
+  return nil
+}
+
+fn write_laravel_vite_fixture(fs: HarnessFs, root: string) -> nil {
+  fs.mkdir(path_join(root, "app", "Models"), true)
+  fs.mkdir(path_join(root, "app", "Services"), true)
+  fs.mkdir(path_join(root, "tests", "Unit", "Services"), true)
+  fs.mkdir(path_join(root, "resources", "js"), true)
+  fs.mkdir(path_join(root, "vendor", "ignored"), true)
+  write_text(fs, path_join(root, "README.md"), "# Fixture\n")
+  write_text(fs, path_join(root, "composer.json"), "{\"require\":{}}\n")
+  write_text(fs, path_join(root, "package.json"), "{\"scripts\":{\"build\":\"vite build\"}}\n")
+  write_text(fs, path_join(root, "app", "Models", "Entry.php"), "<?php\nclass Entry {}\n")
+  write_text(
+    fs,
+    path_join(root, "app", "Services", "EntryService.php"),
+    "<?php\nclass EntryService {}\n",
+  )
+  write_text(
+    fs,
+    path_join(root, "tests", "Unit", "Services", "EntryExtraTest.php"),
+    "<?php\nit('works', function () { expect(true)->toBeTrue(); });\n",
+  )
+  write_text(fs, path_join(root, "resources", "js", "app.js"), "console.log('vite helper')\n")
+  write_text(fs, path_join(root, "vendor", "ignored", "Vendored.php"), "<?php\nclass Vendored {}\n")
+  return nil
+}
+
+pipeline test_source_dominance_beats_manifest_helper_languages(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      write_laravel_vite_fixture(harness.fs, root)
+      const scanned = dispatch_ids_from_fs_scan(harness, root)
+      assert(scanned[0] == "php", "recursive source scan ranks PHP first: " + to_string(scanned))
+      assert(!scanned.contains("typescript"), "manifest-only TypeScript is not source evidence")
+      assert(!scanned.contains("json"), "manifest JSON is not authoring source evidence")
+      assert(!scanned.contains("markdown"), "README docs are not authoring source evidence")
+      const ranked = ranked_dispatch_ids_for_grounding(
+        harness,
+        root,
+        {primary_language: "mixed", languages: ["typescript", "python", "php"]},
+      )
+      assert(
+        ranked[0] == "php",
+        "source dominance outranks fingerprint helper languages: " + to_string(ranked),
+      )
+      assert(ranked.contains("typescript"), "secondary fingerprint languages are preserved")
+    },
+  )
+}

@@ -1,0 +1,2 @@
+The task asked for ALL of these — confirm each is addressed before finishing. The verification you ran went green, but it does not exercise the following requirement(s): the entrypoint/symbol each names was never touched by any of your edits or commands. Address each one (wire it in, then exercise it), then finish:
+{{ lines }}

@@ -1,0 +1,267 @@
+// Final-state source-range accounting for same-file edit batches.
+// Operations apply against evolving coordinates, so earlier receipt ranges
+// must move whenever a later line edit shifts them — and, symmetrically, a
+// not-yet-applied op's own line coordinates must move for every earlier edit
+// above it (see `compensate_batch_op_range`).
+import { inserted_line_count } from "../index/edit"
+
+let _last_applied_line_edit: dict? = nil
+
+pub fn reset_last_batch_line_edit() -> nil {
+  _last_applied_line_edit = nil
+  return nil
+}
+
+pub fn last_batch_line_edit() -> dict? {
+  return _last_applied_line_edit
+}
+
+/** Return the established display range and record its batch transform. */
+pub fn line_edit_display_range(
+  action: string,
+  range_start: unknown,
+  range_end: unknown,
+  content: string,
+  anchor_line: int,
+  batch_mode: bool,
+) -> dict? {
+  const start = to_int(range_start) ?? 0
+  guard start > 0 else {
+    return nil
+  }
+  const replaced_end = to_int(range_end) ?? start
+  const inserted = inserted_line_count(content)
+  const cut_start = if action == "insert_after" {
+    start + 1
+  } else {
+    start
+  }
+  const old_end = if action == "insert_after" || action == "insert_before" {
+    cut_start - 1
+  } else {
+    replaced_end
+  }
+  const new_count = if action == "delete_range" || (action == "replace_range" && content == "") {
+    0
+  } else {
+    inserted
+  }
+  const applied_end = if new_count == 0 {
+    cut_start
+  } else {
+    cut_start + new_count - 1
+  }
+  const display_end = if action == "delete_range" {
+    start
+  } else if action == "insert_after" {
+    start + inserted
+  } else if action == "replace_range" || action == "insert_before" {
+    max(start, start + inserted - 1)
+  } else {
+    max(start, replaced_end)
+  }
+  const deleted = action == "delete_range" || (action == "replace_range" && content.trim() == "")
+  if batch_mode {
+    const old_count = max(0, old_end - cut_start + 1)
+    _last_applied_line_edit = {
+      line: cut_start,
+      end_line: applied_end,
+      anchor_line: anchor_line,
+      deleted: deleted,
+      cut_start: cut_start,
+      old_end: old_end,
+      line_delta: new_count - old_count,
+    }
+  }
+  return {line: start, end_line: display_end, anchor_line: anchor_line, deleted: deleted}
+}
+
+/**
+ * The line at/below which a later same-batch op's coordinates are UNAFFECTED
+ * by this applied edit: an op line strictly greater than the threshold shifts by
+ * the edit's line delta, one at/below it does not.
+ *
+ * `replace_range`/`delete_range` change lines through `range_end`, so anything
+ * beyond it moves. `insert_after L` adds lines below `L`, so `L` itself stays
+ * put but `L+1…` move. `insert_before L` adds lines above `L`, so `L` itself
+ * moves — its threshold is `L-1`. All coordinates are in the batch's original
+ * snapshot, the single frame every op was authored against.
+ */
+pub fn batch_edit_shift_threshold(action: string, orig_start: int, orig_end: int) -> int {
+  return if action == "insert_before" {
+    orig_start - 1
+  } else if action == "insert_after" {
+    orig_start
+  } else {
+    max(orig_start, orig_end)
+  }
+}
+
+/**
+ * Shift a not-yet-applied batch op's ORIGINAL line coordinates for the line
+ * deltas of edits already applied ABOVE it in the same batch. Batch ops are all
+ * authored against the one snapshot the model read, so an earlier op that grows
+ * or shrinks the file leaves every later op's `range_start`/`range_end` pointing
+ * at stale lines — the sequential-offset corruption that fails ops 2..N and
+ * rolls the whole batch back.
+ *
+ * `applied` entries are `{threshold, delta}` (see `batch_edit_shift_threshold`).
+ * Only edits strictly above `range_start` shift the op, and the whole
+ * `[start, end]` range moves RIGIDLY by their summed delta — an op that straddles
+ * or targets an earlier edit's lines is left untouched for the apply/anchor
+ * guards to reject with per-op feedback, never silently relocated into changed
+ * text. Ops without a numeric `range_start` (symbol/exact_patch/anchor-only) are
+ * returned unchanged; they self-locate against the current file.
+ */
+pub fn compensate_batch_op_range(range_start: unknown, range_end: unknown, applied: list) -> dict {
+  const passthrough = {range_start: range_start, range_end: range_end}
+  const start = to_int(range_start) ?? 0
+  guard start > 0 else {
+    return passthrough
+  }
+  let shift = 0
+  for edit in applied {
+    if start > (to_int(edit?.threshold) ?? 0) {
+      shift = shift + (to_int(edit?.delta) ?? 0)
+    }
+  }
+  guard shift != 0 else {
+    return passthrough
+  }
+  const end = to_int(range_end) ?? start
+  return {range_start: start + shift, range_end: end + shift}
+}
+
+/**
+ * The coordinates to APPLY a batch op at, plus the ORIGINAL coordinates to
+ * record its own shift under. `range_start`/`range_end` are compensated for
+ * earlier ops when `valid`; `orig_start`/`orig_end` are always the op's authored
+ * coordinates — the single frame every shift is measured in.
+ */
+pub fn batch_op_effective_range(op_entry: dict, applied: list, valid: bool) -> dict {
+  const orig_start = to_int(op_entry?.range_start) ?? 0
+  const orig_end = to_int(op_entry?.range_end) ?? orig_start
+  const range = if valid {
+    compensate_batch_op_range(op_entry?.range_start, op_entry?.range_end, applied)
+  } else {
+    {range_start: op_entry?.range_start, range_end: op_entry?.range_end}
+  }
+  return {
+    range_start: range.range_start,
+    range_end: range.range_end,
+    orig_start: orig_start,
+    orig_end: orig_end,
+  }
+}
+
+/**
+ * Typed rejection facts for a positional batch op. `current_text` is captured
+ * immediately before the op runs, after earlier batch ops have updated the
+ * evolving file, so the reported target is the exact adjusted span the failed
+ * op attempted rather than its stale original coordinates.
+ */
+pub fn batch_op_rejection_facts(op_index: int, range: dict, current_text: string) -> dict {
+  const orig_start = to_int(range?.orig_start) ?? 0
+  const orig_end = to_int(range?.orig_end) ?? orig_start
+  const adjusted_start = to_int(range?.range_start) ?? 0
+  const adjusted_end = to_int(range?.range_end) ?? adjusted_start
+  const lines = current_text.split("\n")
+  const target_end = min(len(lines), max(adjusted_start, adjusted_end))
+  const target_content = if adjusted_start > 0 && adjusted_start <= target_end {
+    join(lines[adjusted_start - 1:target_end], "\n")
+  } else {
+    ""
+  }
+  return {
+    op_index: op_index,
+    original_range_start: if orig_start > 0 {
+      orig_start
+    } else {
+      nil
+    },
+    original_range_end: if orig_end > 0 {
+      orig_end
+    } else {
+      nil
+    },
+    adjusted_range_start: if adjusted_start > 0 {
+      adjusted_start
+    } else {
+      nil
+    },
+    adjusted_range_end: if adjusted_end > 0 {
+      adjusted_end
+    } else {
+      nil
+    },
+    current_target_content: target_content,
+  }
+}
+
+/**
+ * Advance the batch shift accumulator after one op applied. `applied_line_edit`
+ * is the op's resolved line transform (`nil` when it moved lines untrackably).
+ * A numeric-range op contributes its `{threshold, delta}`; once any op moves
+ * lines without a numeric original coordinate — an anchor/position-only or an
+ * untracked symbol/exact_patch edit — compensation is disabled for the rest of
+ * the batch (its place in the original snapshot is unknown, so later ops fall
+ * back to raw coordinates). Returns `{shifts, valid}`.
+ */
+pub fn record_batch_op_shift(
+  shifts: list,
+  valid: bool,
+  action: string,
+  orig_start: int,
+  orig_end: int,
+  applied_line_edit: dict?,
+) -> dict {
+  guard valid && applied_line_edit != nil && orig_start > 0 else {
+    return {shifts: shifts, valid: false}
+  }
+  const next = shifts
+    + [
+      {
+        threshold: batch_edit_shift_threshold(action, orig_start, orig_end),
+        delta: to_int(applied_line_edit?.line_delta) ?? 0,
+      },
+    ]
+  return {shifts: next, valid: true}
+}
+
+/** Transform prior applied ranges through one later edit and merge overlaps. */
+pub fn rebase_batch_edited_ranges(ranges: list, applied: dict) -> list {
+  const cut_start = to_int(applied?.cut_start) ?? 0
+  const old_end = to_int(applied?.old_end) ?? cut_start - 1
+  const new_end = to_int(applied?.end_line) ?? cut_start
+  const delta = to_int(applied?.line_delta) ?? 0
+  let current = {
+    line: cut_start,
+    end_line: new_end,
+    anchor_line: applied?.anchor_line ?? 0,
+    deleted: applied?.deleted ?? false,
+  }
+  let rebased = []
+  for range in ranges {
+    const start = to_int(range?.line) ?? 0
+    const end = to_int(range?.end_line) ?? start
+    if end + 1 < cut_start {
+      rebased = rebased + [range]
+    } else if start > old_end + 1 {
+      rebased = rebased + [range + {line: start + delta, end_line: end + delta}]
+    } else {
+      const surviving_end = if end > old_end {
+        end + delta
+      } else {
+        new_end
+      }
+      current = current
+        + {
+          line: min(start, to_int(current.line) ?? cut_start),
+          end_line: max(surviving_end, to_int(current.end_line) ?? new_end),
+          anchor_line: 0,
+          deleted: false,
+        }
+    }
+  }
+  return rebased + [current]
+}

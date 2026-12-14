@@ -1,0 +1,6 @@
+const READ_ONLY_BATCH_NUDGE_CONSECUTIVE_TURNS: int = 3
+
+/** True once repeated single read-only turns should receive a batching nudge. */
+pub fn workflow_should_nudge_read_only_batch(consecutive_single_tool_turns: int) -> bool {
+  return consecutive_single_tool_turns >= READ_ONLY_BATCH_NUDGE_CONSECUTIVE_TURNS
+}

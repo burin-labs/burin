@@ -1,0 +1,21 @@
+{
+  "description": "Démarrez ou joignez des sessions de codage Burin/Harn depuis des éditeurs compatibles VS Code.",
+  "burin.startOrAttach.title": "Burin : démarrer ou joindre une session",
+  "burin.newSession.title": "Burin : nouvelle session",
+  "burin.attachSession.title": "Burin : joindre une session",
+  "burin.sendSelectedContext.title": "Burin : envoyer le contexte sélectionné",
+  "burin.approveRequest.title": "Burin : approuver la demande en attente",
+  "burin.denyRequest.title": "Burin : refuser la demande en attente",
+  "burin.copySessionLink.title": "Burin : copier le lien de la session",
+  "burin.shareSession.title": "Burin : partager l’identifiant de la session",
+  "burin.exportSession.title": "Burin : exporter le JSON de la session",
+  "burin.showWorkflowTriggerRuns.title": "Burin : afficher les déclenchements du workflow",
+  "burin.openNative.title": "Burin : ouvrir dans l’application native",
+  "burin.refreshStatus.title": "Burin : actualiser l’état",
+  "burin.serverUrl.description": "URL de base de l’API locale des agents Harn/Burin.",
+  "burin.serverToken.description": "Jeton Bearer pour l’API locale des agents. Laissez vide pour les serveurs localhost sans authentification.",
+  "burin.command.description": "Commande utilisée en secours avec le terminal intégré.",
+  "burin.nativeUriScheme.description": "Schéma d’URI utilisé par l’application native Burin Code.",
+  "burin.statusPollIntervalSeconds.description": "Secondes entre les actualisations de la barre d’état. Définissez à 0 pour désactiver le sondage.",
+  "burin.includeOpenTabPaths.description": "Inclure les chemins des onglets d’éditeur actuellement visibles lors de l’envoi du contexte. Le contenu des fichiers n’est pas inclus sauf s’il est sélectionné."
+}

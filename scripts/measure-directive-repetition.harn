@@ -1,0 +1,142 @@
+// Inspect task-statement repetition in a retained historical transcript.
+// Retired emitters have no current projection; absence is not a measured zero.
+const REANCHOR_LEAD: string = "Re-anchor to the original active goal before continuing."
+
+const GOAL_PIN_LEAD: string = "## Session goal"
+
+/** First non-empty line of a directive body, truncated for grouping. */
+fn lead_line(body: string) -> string {
+  for line in to_string(body ?? "").split("\n") {
+    const trimmed = line.trim()
+    if trimmed != "" {
+      return trimmed[0:min(len(trimmed), 60)]
+    }
+  }
+  return ""
+}
+
+/** Flatten a transcript message content field to text. */
+fn message_text(content: any) -> string {
+  if type_of(content) == "string" {
+    return to_string(content)
+  }
+  if type_of(content) == "list" {
+    let parts: list = []
+    for part in content {
+      parts = parts + [to_string(part?.text ?? "")]
+    }
+    return join(parts, "")
+  }
+  return ""
+}
+
+/** Every `<directive ...>...</directive>` body in one message. */
+fn directive_bodies(text: string) -> list<string> {
+  let bodies: list<string> = []
+  let rest = to_string(text ?? "")
+  while true {
+    const open_at = rest.index_of("<directive")
+    if open_at < 0 {
+      break
+    }
+    const after_open = rest[open_at:]
+    const head_end = after_open.index_of(">")
+    if head_end < 0 {
+      break
+    }
+    const tail = after_open[head_end + 1:]
+    const close_at = tail.index_of("</directive>")
+    if close_at < 0 {
+      break
+    }
+    bodies = bodies + [tail[0:close_at]]
+    rest = tail[close_at:]
+  }
+  return bodies
+}
+
+/** Parse the transcript into user-message and directive byte totals. */
+fn read_transcript(fs: HarnessFs, path: string) -> dict {
+  let user_messages = 0
+  let user_bytes = 0
+  let envelopes = 0
+  let envelope_bytes = 0
+  let counts: dict = {}
+  let bytes: dict = {}
+  let task_statement = ""
+  for line in fs.read_text(path).split("\n") {
+    if line.trim() == "" {
+      continue
+    }
+    const record = json_parse(line)
+    if to_string(record?.type ?? "") != "message" || to_string(record?.role ?? "") != "user" {
+      continue
+    }
+    const text = message_text(record?.content)
+    user_messages = user_messages + 1
+    user_bytes = user_bytes + len(text)
+    if text.trim().starts_with("<context-directives>") {
+      envelopes = envelopes + 1
+      envelope_bytes = envelope_bytes + len(text)
+    } else if task_statement == "" {
+      task_statement = text
+    }
+    for body in directive_bodies(text) {
+      const key = lead_line(body)
+      counts = counts + {[key]: (counts[key] ?? 0) + 1}
+      bytes = bytes + {[key]: (bytes[key] ?? 0) + len(body)}
+    }
+  }
+  return {
+    user_messages: user_messages,
+    user_bytes: user_bytes,
+    envelopes: envelopes,
+    envelope_bytes: envelope_bytes,
+    counts: counts,
+    bytes: bytes,
+    task_statement: task_statement,
+  }
+}
+
+fn row(label: string, fires: int, bytes: int) -> string {
+  return "${label} | ${fires} | ${bytes}"
+}
+
+fn main(harness: Harness) {
+  const out = harness.stdio
+  const args = argv
+  guard len(args) > 0 else {
+    throw "usage: harn run scripts/measure-directive-repetition.harn -- <actor-transcript.jsonl>"
+  }
+  const observed = read_transcript(harness.fs, to_string(args[0]))
+  guard observed.task_statement != "" else {
+    throw "transcript carries no non-envelope user task message"
+  }
+  const reanchor_fires = observed.counts[REANCHOR_LEAD] ?? 0
+  const pin_fires = observed.counts[GOAL_PIN_LEAD] ?? 0
+  const reanchor_before = observed.bytes[REANCHOR_LEAD] ?? 0
+  const pin_before = observed.bytes[GOAL_PIN_LEAD] ?? 0
+  out.println("task statement bytes: ${to_string(len(observed.task_statement))}")
+  out.println("user messages: ${to_string(observed.user_messages)}")
+  out.println("user message bytes: ${to_string(observed.user_bytes)}")
+  out.println(
+    "context-directive envelopes: ${to_string(observed.envelopes)} "
+      + "(${to_string(observed.envelope_bytes)} B)",
+  )
+  out.println("")
+  out.println("directive | observed fires | observed B")
+  out.println(row(REANCHOR_LEAD, reanchor_fires, reanchor_before))
+  out.println(row(GOAL_PIN_LEAD, pin_fires, pin_before))
+  out.println(
+    row("goal directives total", reanchor_fires + pin_fires, reanchor_before + pin_before),
+  )
+  out.println("")
+  out.println("Current goal reminder and system-pin emitters are retired; no after measurement.")
+  out.println("")
+  out.println("all observed directives by lead line (before):")
+  for key in observed.bytes.keys() {
+    out.println(
+      "  ${to_string(observed.counts[key] ?? 0)} x ${to_string(observed.bytes[key] ?? 0)} B  ${key}",
+    )
+  }
+}

@@ -1,0 +1,129 @@
+import {
+  clear_host_verification_result_for_session,
+  host_verification_result_for_session,
+  host_verify_failed_clause_from_body,
+} from "../../pipelines/lib/runtime/completion-judge"
+import { host_verification_read_for_session } from "../../pipelines/lib/types/host-verification"
+
+pipeline test_host_verification_store_rejects_partial_or_crossed_authority(harness: Harness) {
+  const sid = "typed-host-verification-" + harness.random.uuid_v7()
+  const key = "burin.host_verification.${sid}.result"
+  harness.runtime.store_set(key, {ok: true, command: "pytest -q"})
+  assert(
+    host_verification_result_for_session(harness.runtime, sid) == nil,
+    "a partial store record must not become completion authority",
+  )
+  harness.runtime.store_set(
+    key,
+    {
+      ok: true,
+      command: "pytest -q",
+      body: "",
+      output: "",
+      exit_code: 0,
+      consecutive_failed_after_write: 1,
+      source_write_count: 1,
+      last_source_write_index: 0,
+      message_count: 1,
+    },
+  )
+  assert(
+    host_verification_result_for_session(harness.runtime, sid) == nil,
+    "a green bit crossed with a red streak must fail closed",
+  )
+  harness.runtime.store_set(
+    key,
+    {
+      ok: false,
+      command: "pytest -q",
+      body: "VERIFY CLAUSE FAILED [1]: pytest -q",
+      output: "1 failed",
+      exit_code: 1,
+      consecutive_failed_after_write: 1,
+      source_write_count: 1,
+      last_source_write_index: 0,
+      message_count: 1,
+    },
+  )
+  const fact = host_verification_result_for_session(harness.runtime, sid)
+  guard fact else {
+    throw "a complete coherent red fact must survive the store boundary"
+  }
+  assert(!fact.ok && fact.exit_code == 1, "the typed store fact preserves red authority")
+  const failed_clause = host_verify_failed_clause_from_body(fact.body)
+  guard failed_clause else {
+    throw "the failed verifier clause must be parsed into its typed owner"
+  }
+  assert(failed_clause.clause == "pytest -q", "the failed clause remains exact")
+  clear_host_verification_result_for_session(harness.runtime, sid)
+}
+
+/**
+ * A rejected record and an absent one must not answer the same question the
+ * same way.
+ *
+ * Both correctly answer "was verification ESTABLISHED" with no. Only one of
+ * them answers "was verification ATTEMPTED" with no. Collapsing the pair is
+ * what let three completion-gate fixtures go quiet for four days (bc#6724):
+ * a record the decoder refused read back as a session that never verified,
+ * so the gate fell through to its pass path with nothing behind it.
+ */
+pipeline test_host_verification_read_separates_absent_from_rejected(harness: Harness) {
+  const sid = "typed-host-verification-read-" + harness.random.uuid_v7()
+  const key = "burin.host_verification.${sid}.result"
+  clear_host_verification_result_for_session(harness.runtime, sid)
+  const absent = host_verification_read_for_session(harness.runtime, sid)
+  assert(absent.status == "absent", "an empty store reads absent, got ${absent.status}")
+  assert(absent.reason == "", "absent carries no refusal reason, got ${absent.reason}")
+  assert(absent.result == nil, "absent establishes nothing")
+  // The exact shape bc#6724's fixtures wrote: every field the gate reads, minus
+  // the two the typed contract later added.
+  harness.runtime.store_set(
+    key,
+    {
+      ok: false,
+      command: "pytest -q",
+      body: "VERIFY CLAUSE FAILED [1]: pytest -q",
+      source_write_count: 1,
+      last_source_write_index: 0,
+      message_count: 1,
+      consecutive_failed_after_write: 1,
+    },
+  )
+  const rejected = host_verification_read_for_session(harness.runtime, sid)
+  assert(
+    rejected.status == "rejected",
+    "a record missing contract fields reads rejected, not absent, got ${rejected.status}",
+  )
+  assert(rejected.reason != "", "a rejected record names why it was refused")
+  assert(rejected.result == nil, "a rejected record establishes nothing")
+  assert(
+    rejected.status != absent.status,
+    "absent and rejected must be distinguishable states, not one nil",
+  )
+  // The narrow accessor keeps answering the establishment question for both,
+  // which is what every existing consumer of it relies on.
+  assert(
+    host_verification_result_for_session(harness.runtime, sid) == nil,
+    "the established-fact accessor still refuses a rejected record",
+  )
+  harness.runtime.store_set(
+    key,
+    {
+      ok: false,
+      command: "pytest -q",
+      body: "VERIFY CLAUSE FAILED [1]: pytest -q",
+      output: "1 failed",
+      exit_code: 1,
+      consecutive_failed_after_write: 1,
+      source_write_count: 1,
+      last_source_write_index: 0,
+      message_count: 1,
+    },
+  )
+  const established = host_verification_read_for_session(harness.runtime, sid)
+  assert(established.status == "established", "a complete coherent record establishes authority")
+  assert(established.reason == "", "an established read carries no refusal reason")
+  assert(established.result?.exit_code == 1, "the established read carries the typed fact")
+  clear_host_verification_result_for_session(harness.runtime, sid)
+}

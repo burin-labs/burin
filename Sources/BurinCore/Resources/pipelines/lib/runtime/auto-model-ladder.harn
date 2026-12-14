@@ -1,0 +1,179 @@
+import { local_fallback_model } from "./model-selection"
+
+/** One resolved rung of Burin's shared lightweight-call model ladder. */
+pub struct AutoModelRoute {
+  provider: string?
+  model: string?
+  is_local?: bool
+}
+
+/** Providers considered for credentialed, low-cost cloud fallback. */
+const CLOUD_PREFERENCES = ["openrouter", "together", "anthropic", "openai"]
+
+fn healthcheck_ok(result: any) -> bool {
+  return result?.valid ?? false
+}
+
+/** Trust a local route only when Harn observed the model on that server. */
+pub fn served_ollama_model(preferred: string, explicit: bool, health: dict) -> string? {
+  if healthcheck_ok(health) {
+    return preferred
+  }
+  const served = health?.available_models ?? []
+  if !explicit && health?.status == "model_missing" && len(served) == 1 {
+    return to_string(served[0]).trim()
+  }
+  return nil
+}
+
+fn probe_local(harness: {env: HarnessEnv, llm: HarnessLlm}) -> dict {
+  const base_url = to_string(harness.env.get("LOCAL_LLM_BASE_URL") ?? "").trim()
+  if base_url {
+    const health = try {
+      harness.llm.healthcheck("local")
+    } catch {
+      {}
+    }
+    if healthcheck_ok(health) {
+      const model = harness.env.get("LOCAL_LLM_MODEL") ?? harness.llm.qc_default_model("local")
+        ?? local_fallback_model()
+      return {healthy: true, provider: "local", model: model}
+    }
+  }
+  // Ollama has its own catalog endpoint and model inventory. A reachable
+  // daemon is not enough: the catalog's default may not be installed here.
+  const selected = to_string(harness.env.get("LOCAL_LLM_MODEL") ?? "").trim()
+  const preferred = if selected {
+    selected
+  } else {
+    to_string(harness.llm.qc_default_model("ollama") ?? "").trim()
+  }
+  if !preferred {
+    return {healthy: false, model: nil}
+  }
+  const ollama = try {
+    harness.llm.healthcheck("ollama", {model: preferred})
+  } catch {
+    {}
+  }
+  const model = served_ollama_model(preferred, selected != "", ollama)
+  if model {
+    return {healthy: true, provider: "ollama", model: model}
+  }
+  return {healthy: false, model: nil}
+}
+
+fn available_cloud_providers(llm: HarnessLlm) -> dict {
+  let available = {}
+  for entry in llm.providers() ?? [] {
+    if entry?.available ?? false {
+      available = available + {[to_string(entry?.name ?? "")]: true}
+    }
+  }
+  return available
+}
+
+fn cheap_cloud_routes(llm: HarnessLlm) -> list {
+  const available = available_cloud_providers(llm)
+  let routes = []
+  for provider in CLOUD_PREFERENCES {
+    if available[provider] ?? false {
+      const model = try {
+        llm.qc_default_model(provider)
+      } catch {
+        nil
+      }
+      routes = routes + [{provider: provider, model: model}]
+    }
+  }
+  return routes
+}
+
+/**
+ * The calling session's own provider and model, with whether that provider is
+ * credentialed here. It is the one route known to work for this person.
+ */
+fn session_route_fact(llm: HarnessLlm, session: AutoModelRoute?) -> dict {
+  const provider = to_string(session?.provider ?? "").trim()
+  const model = to_string(session?.model ?? "").trim()
+  guard provider && model else {
+    return {available: false}
+  }
+  const available = available_cloud_providers(llm)[provider] ?? false
+  return {provider: provider, model: model, available: available}
+}
+
+/** Collect the live reachability and credential facts used by the ladder. */
+pub fn collect_auto_model_facts(
+  harness: {env: HarnessEnv, llm: HarnessLlm},
+  session: AutoModelRoute? = nil,
+) -> dict {
+  return {
+    session: session_route_fact(harness.llm, session),
+    local: probe_local(harness),
+    cloud: cheap_cloud_routes(harness.llm),
+  }
+}
+
+/**
+ * Resolve the shared lightweight-call ladder from injectable facts.
+ *
+ * Concrete alias -> reachable on-device local -> the calling session's own
+ * credentialed route -> first credentialed low-cost cloud QC default -> nil.
+ * Callers degrade without dispatch when nil is returned.
+ *
+ * The session route comes first because the fixed cloud list cannot name every
+ * provider a person may be keyed for: a person keyed only for the session's
+ * provider otherwise got no route at all (bc#9419).
+ */
+pub fn resolve_auto_model_route(requested_model: string?, facts: dict) -> AutoModelRoute? {
+  const requested = to_string(requested_model ?? "").trim()
+  if requested && requested.lower() != "auto" {
+    return AutoModelRoute {provider: nil, model: requested}
+  }
+  // A healthy on-device model stays first so title and summary text does not
+  // leave the machine when it need not. The session's own keyed route comes
+  // next, ahead of the fixed cloud list, so a provider that list never names
+  // still gets a route.
+  const local = facts?.local ?? {}
+  if local?.healthy ?? false {
+    return AutoModelRoute {
+      provider: local?.provider ?? "local",
+      model: local?.model,
+      is_local: true,
+    }
+  }
+  const session = facts?.session ?? {}
+  if session?.available ?? false {
+    return AutoModelRoute {provider: session?.provider, model: session?.model}
+  }
+  for route in facts?.cloud ?? [] {
+    if route?.provider {
+      return AutoModelRoute {provider: route?.provider, model: route?.model}
+    }
+  }
+  return nil
+}
+
+/** Resolve the ladder, avoiding live probes when a concrete alias was supplied. */
+pub fn resolve_auto_model_route_live(
+  harness: {env: HarnessEnv, llm: HarnessLlm},
+  requested_model: string?,
+  session: AutoModelRoute? = nil,
+) -> AutoModelRoute? {
+  const requested = to_string(requested_model ?? "").trim()
+  if requested && requested.lower() != "auto" {
+    return AutoModelRoute {provider: nil, model: requested}
+  }
+  return resolve_auto_model_route(requested, collect_auto_model_facts(harness, session))
+}
+
+/** The session route a host passed as `session_provider` and `session_model`. */
+pub fn session_route_from_input(input: dict) -> AutoModelRoute? {
+  const provider = to_string(input?.session_provider ?? "").trim()
+  const model = to_string(input?.session_model ?? "").trim()
+  guard provider && model else {
+    return nil
+  }
+  return AutoModelRoute {provider: provider, model: model}
+}

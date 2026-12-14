@@ -1,0 +1,226 @@
+import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { burin_post_turn_callback } from "../../pipelines/lib/runtime/workflow/stage-policies"
+
+/**
+ * tests/test_verify_handle_poll_loop.harn
+ *
+ * The post-write verify nudge must not order a verify that is already running.
+ *
+ * `verify` inherits the generalized auto-background policy: once a command
+ * outlives `AUTO_BACKGROUND_AFTER_MS` (host/tools.harn) it converts to a
+ * background handle and the call returns the "Command running in background"
+ * banner instead of an exit status. The real outcome arrives later, on the
+ * `wait_command` / `poll_command` that resolves the handle.
+ *
+ * The nudge did not model that lifecycle. It saw a landed write with no
+ * verification fact and re-issued the same steer, PREFILLED as
+ * `<tool_call>\nverify({})`. A prefill is not advice: it commits the next
+ * call. So every turn spawned another verifier, each one backgrounded at the
+ * same threshold, and none was ever awaited — 20 verify calls, ~10.1s apiece,
+ * 19 identical handle banners in context, and the loop only ended when the run
+ * ran out of turns.
+ *
+ * This is the same blindness #7142 fixed one layer up, where the completion
+ * gate scored the handle banner itself rather than following it to its result.
+ * That fix built the outstanding-handle vocabulary in
+ * `runtime/evidence`; the nudge reads that shared state,
+ * so an in-flight verify is steered to `wait_command` and the loop closes.
+ */
+fn nudge_mocks(project_root: string) -> list<CapabilityFixture> {
+  return [
+    {capability: "workspace", method: "project_root", result: project_root},
+    {
+      capability: "runtime",
+      method: "pipeline_input",
+      result: {
+        selected_provider: "anthropic",
+        selected_model: "claude-sonnet-4-20250514",
+        selected_tool_format: "text",
+        verify_command: "npm test",
+        required_output_paths: ["src/health.test.ts"],
+      },
+    },
+  ]
+}
+
+/** A landed write whose turn carries no verification fact at all. */
+fn clean_write_info() -> dict {
+  return {
+    iteration: 2,
+    tool_names: ["edit"],
+    successful_tool_names: ["edit"],
+    session_successful_tools: ["edit"],
+    session_has_edit: true,
+    tool_results: [
+      {
+        tool_name: "edit",
+        status: "ok",
+        mutation_status: "applied",
+        result: "Created src/health.test.ts",
+      },
+    ],
+    consecutive_single_tool_turns: 0,
+    last_assistant_text: "",
+  }
+}
+
+/**
+ * The observed banner, verbatim in shape: `verify` came back holding a handle
+ * rather than an exit status. This is the producer text the eval transcript
+ * carried on all twenty calls.
+ */
+fn background_verify_result(handle_id: string) -> dict {
+  return {
+    tool_name: "verify",
+    status: "ok",
+    result:
+      "[result of verify]\nCommand running in background. Handle: ${handle_id} (poll with poll_command, wait with wait_command, cancel with kill_command). Read live output with read_command_output({ handle_id: \"${handle_id}\" }). Output artifact: /tmp/repo/.burin/headless-cache/tmp/combined.txt\n[end of verify result]\n",
+  }
+}
+
+/** The same landed write, but this turn's verify backgrounded into a handle. */
+fn verify_in_flight_info(handle_id: string) -> dict {
+  const base = clean_write_info()
+  return base
+    + {
+      tool_names: ["edit", "verify"],
+      successful_tool_names: ["edit", "verify"],
+      session_successful_tools: ["edit", "verify"],
+      tool_results: (base?.tool_results ?? []) + [background_verify_result(handle_id)],
+    }
+}
+
+fn with_written_output(harness: {fs: HarnessFs, testing: HarnessTesting}, body: any) -> nil {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_capability_fixtures(
+        harness.testing,
+        nudge_mocks(dir),
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "src"))
+          harness.fs.write_text(path_join(dir, "src/health.test.ts"), "// test\n")
+          body(dir)
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+  return nil
+}
+
+/**
+ * POSITIVE CONTROL. With no verify in flight the nudge must still order one.
+ * Without this, the discrimination below could be satisfied by a nudge that
+ * had simply stopped firing, which would be a regression wearing a green tick.
+ */
+pipeline test_write_with_no_verify_in_flight_still_steers_to_verify(harness: Harness, task: any) {
+  with_written_output(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      const result = burin_post_turn_callback(harness, clean_write_info())
+      assert(
+        result?.kind == "verify_after_required_outputs",
+        "a landed write with no verification in flight must steer to verify; got ${json_stringify(result)}",
+      )
+      assert(
+        to_string(result?.prefill ?? "").contains("verify({})"),
+        "the no-handle steer must still prefill the verify call; got ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+/**
+ * FALSIFIER. A verify that backgrounded into a handle is running RIGHT NOW.
+ * Re-prefilling `verify({})` spawns a second verifier and abandons the first,
+ * which is the poll loop. The steer must resolve the outstanding handle.
+ */
+pipeline test_verify_in_flight_is_not_re_ordered(harness: Harness, task: any) {
+  with_written_output(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      const result = burin_post_turn_callback(harness, verify_in_flight_info("hto-2e72-1"))
+      const prefill = to_string(result?.prefill ?? "")
+      const message = to_string(result?.message ?? "")
+      assert(
+        !prefill.contains("verify({})"),
+        "a verify already running must not be re-ordered by prefill; got ${json_stringify(result)}",
+      )
+      assert(
+        prefill.contains("wait_command") && prefill.contains("hto-2e72-1"),
+        "the steer must await the outstanding handle by id; got ${json_stringify(result)}",
+      )
+      assert(
+        !message.contains("Do not read or edit again"),
+        "the do-not-edit directive is futile while the model has no result to act on; got ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+/**
+ * The handle is carried by id, not by a single-handle assumption. Two verifies
+ * in flight must steer to the most recent one rather than guessing.
+ */
+pipeline test_latest_outstanding_verify_handle_wins(harness: Harness, task: any) {
+  with_written_output(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      const base = clean_write_info()
+      const info = base
+        + {
+          tool_names: ["edit", "verify", "verify"],
+          successful_tool_names: ["edit", "verify", "verify"],
+          session_successful_tools: ["edit", "verify", "verify"],
+          tool_results: (base?.tool_results ?? [])
+            + [background_verify_result("hto-2e72-1"), background_verify_result("hto-2e72-2")],
+        }
+      const result = burin_post_turn_callback(harness, info)
+      const prefill = to_string(result?.prefill ?? "")
+      assert(
+        prefill.contains("hto-2e72-2"),
+        "the steer must await the most recent outstanding handle; got ${json_stringify(result)}",
+      )
+    },
+  )
+}
+
+/**
+ * A verify that finished inline is NOT in flight. Its result is a real exit
+ * status the model can act on, so the ordinary seams must run untouched — this
+ * keeps the new branch narrow to the running case.
+ */
+pipeline test_completed_verify_does_not_look_like_an_outstanding_handle(
+  harness: Harness,
+  task: any,
+) {
+  with_written_output(
+    pick(harness, ["fs", "testing"]),
+    { _ ->
+      const base = clean_write_info()
+      const info = base
+        + {
+          tool_names: ["edit", "verify"],
+          successful_tool_names: ["edit", "verify"],
+          session_successful_tools: ["edit", "verify"],
+          tool_results: (base?.tool_results ?? [])
+            + [
+              {
+                tool_name: "verify",
+                status: "ok",
+                result:
+                  "[result of verify]\nCommand succeeded (exit 0): npm test\nTest result: 1 passed, 0 failed\n[end of verify result]\n",
+              },
+            ],
+        }
+      const result = burin_post_turn_callback(harness, info)
+      assert(
+        !to_string(result?.prefill ?? "").contains("wait_command"),
+        "a completed verify has nothing to await; got ${json_stringify(result)}",
+      )
+    },
+  )
+}

@@ -1,0 +1,42 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+
+/** A real project with an isolated user memory store. */
+pub fn with_project(
+  harness: {fs: HarnessFs, testing: HarnessTesting},
+  files: list,
+  body: fn(string) -> nil,
+) -> nil {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      for file in files {
+        const path = path_join(root, file.name)
+        harness.fs.mkdir(dirname(path))
+        harness.fs.write_text(path, file.body)
+      }
+      with_temp_dir(
+        harness.fs,
+        { user_root ->
+          with_capability_fixtures(
+            harness.testing,
+            [
+              {
+                capability: "runtime",
+                method: "pipeline_input",
+                result: {user_state_root: user_root},
+              },
+            ],
+            { _ -> body(root) },
+          )
+          return nil
+        },
+      )
+      return nil
+    },
+  )
+  return nil
+}
+
+pub fn check_row_of(result: dict, intent: string) -> dict {
+  return result.payload.checks.filter({ row -> row.intent == intent }).to_list()[0]
+}

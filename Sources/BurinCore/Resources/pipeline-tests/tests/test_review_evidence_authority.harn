@@ -1,0 +1,188 @@
+/**
+ * bc#8060 — a claim nobody was allowed to check is not a claim nobody checked.
+ *
+ * Review mode marks a finding verified only when the runtime judged its
+ * `evidence_command` able to withhold (bc#10059). Under the confined product default the OS mechanism
+ * confines every child the reviewer spawns, the project's own test and build
+ * tools reach outside that confinement, and every finding therefore landed
+ * `verified: false`. The receipt stayed structurally intact and semantically
+ * empty: a reader skimming verified counts would conclude the models found
+ * nothing checkable, rather than that the harness never let them check.
+ *
+ * The profile half of the fix lives in `spec/sandbox-profile-mapping.toml` and
+ * is covered by the Rust resolver tests. This file covers the receipt half: the
+ * third verification state, and the guarantee that it can never be read as
+ * either of the other two.
+ */
+import {
+  REVIEW_VERIFICATIONS,
+  normalize_review_finding,
+  normalize_review_findings,
+  review_finding_counts,
+  review_finding_with_evidence,
+  review_verification_reason,
+} from "../../pipelines/lib/runtime/review-receipt"
+
+/** A model-supplied finding, before the receipt normalizes it. */
+fn raw_finding(extra: dict) -> dict {
+  return {
+    file: "src/a.rs",
+    line: 4,
+    rule: "counter-never-advances",
+    quote: "let total = 0;",
+    claim: "the counter never advances",
+    severity: "issue",
+    blocking: true,
+  }
+    + extra
+}
+
+pipeline test_the_three_states_are_the_whole_vocabulary() {
+  assert(
+    len(REVIEW_VERIFICATIONS) == 3
+      && REVIEW_VERIFICATIONS.contains("verified")
+      && REVIEW_VERIFICATIONS.contains("unverified")
+      && REVIEW_VERIFICATIONS.contains("refused"),
+    "the vocabulary is closed at verified/unverified/refused, got "
+      + to_string(REVIEW_VERIFICATIONS),
+  )
+}
+
+/** THE FALSIFIER. A refused command is recorded as refused, with the reason. */
+pipeline test_a_refused_evidence_command_is_named_on_the_finding() {
+  const finding = normalize_review_finding(
+    raw_finding(
+      {
+        evidence_command: "cargo test counter",
+        verified: false,
+        evidence_refused: true,
+        evidence_refusal_reason: "operation not permitted under the active sandbox profile",
+      },
+    ),
+  )
+  assert(finding != nil, "the finding carries a claim, so it must survive normalization")
+  assert(
+    finding.verification == "refused",
+    "a refused command must not collapse into the unverified bucket, got "
+      + "${to_string(finding.verification)}",
+  )
+  assert(
+    finding.verification_reason.contains("refused")
+      && finding.verification_reason.contains("not permitted"),
+    "the receipt must carry the refusal reason the reviewer was given, got "
+      + "${finding.verification_reason}",
+  )
+  assert(!finding.verified, "a refused command produced no output, so nothing was verified")
+}
+
+/**
+ * NEGATIVE CONTROL. An ordinary unchecked claim reads differently from a
+ * refused one, which is the whole distinction this exists to make.
+ */
+pipeline test_an_unchecked_claim_is_not_reported_as_refused() {
+  const named = normalize_review_finding(
+    raw_finding({evidence_command: "cargo test counter", verified: false}),
+  )
+  assert(named.verification == "unverified", "a command nobody ran is unverified, not refused")
+  assert(
+    named.verification_reason.contains("not reported as run"),
+    "the reason must say what actually happened, got ${named.verification_reason}",
+  )
+  const bare = normalize_review_finding(raw_finding({verified: false}))
+  assert(
+    bare.verification_reason.contains("named no evidence command"),
+    "a finding with no command at all says so, got ${bare.verification_reason}",
+  )
+  // bc#10059: the model's own flag decides nothing. Only the evidence kind the
+  // runtime recorded on the row can make a finding verified.
+  const claimed = normalize_review_finding(
+    raw_finding({evidence_command: "cargo test counter", verified: true}),
+  )
+  assert_eq(claimed.verification, "unverified")
+  // A row that names its own evidence kind is not believed either: a staged
+  // row is a workspace file a review command could rewrite (#10145 review).
+  const forged = normalize_review_finding(
+    raw_finding(
+      {evidence_command: "./scripts/check.sh", evidence_kind: "project_check", evidence_exit: 101},
+    ),
+  )
+  assert_eq(forged?.verification, "unverified")
+  if forged == nil {
+    throw "the forged row carries a claim, so it must normalize"
+  }
+  // Only this turn's dispatch record decides: the same tracked check, recorded
+  // as completed with a failing exit, verifies.
+  const checked = review_finding_with_evidence(
+    forged,
+    {
+      completed: ["./scripts/check.sh"],
+      refused: [],
+      exits: {"./scripts/check.sh": 101},
+      side_channel_denials: {},
+    },
+    ["scripts/check.sh"],
+    [],
+  )
+  assert(checked.verification == "verified", "a failed project check is verified")
+  assert(checked.verification_reason == "", "a verified finding needs no excuse")
+}
+
+/**
+ * A model that reports both a refusal and a verification is reporting a
+ * contradiction. The refusal wins, because a command that was refused cannot
+ * have produced output showing the defect.
+ */
+pipeline test_a_refusal_outranks_a_claimed_verification() {
+  const finding = normalize_review_finding(
+    raw_finding({evidence_command: "cargo test counter", verified: true, evidence_refused: true}),
+  )
+  assert(finding.verification == "refused", "the refusal is the load-bearing fact")
+  assert(!finding.verified, "a contradiction about evidence resolves to no evidence")
+  assert(
+    finding.verification_reason.contains("not permitted to run it"),
+    "a refusal with no reason still says it was refused, got ${finding.verification_reason}",
+  )
+}
+
+pipeline test_the_counts_split_three_ways() {
+  const evidence = {
+    completed: ["./scripts/a.sh"],
+    refused: [],
+    exits: {"./scripts/a.sh": 0},
+    side_channel_denials: {},
+  }
+  const findings = normalize_review_findings(
+    [
+      raw_finding({evidence_command: "./scripts/a.sh"}),
+      raw_finding({evidence_command: "cargo test b", verified: false}),
+      raw_finding({evidence_command: "cargo test c", verified: false, evidence_refused: true}),
+    ],
+  )
+    .map(
+      { finding ->
+        review_finding_with_evidence(finding, evidence, ["scripts/a.sh"], ["scripts/a.sh"])
+      },
+    )
+  const counts = review_finding_counts(findings)
+  assert(counts.total == 3, "three findings in, three counted")
+  assert(counts.verified == 1, "one command ran, got ${to_string(counts.verified)}")
+  assert(counts.refused == 1, "one command was refused, got ${to_string(counts.refused)}")
+  // Refused findings stay inside `unverified` rather than beside it: nothing
+  // about them was checked, and a consumer summing verified and unverified must
+  // still get the total.
+  assert(
+    counts.verified + counts.unverified == counts.total,
+    "the two-way split still adds up, got ${to_string(counts.verified)} + "
+      + "${to_string(counts.unverified)} vs ${to_string(counts.total)}",
+  )
+}
+
+pipeline test_the_reason_writer_is_the_single_owner() {
+  assert(review_verification_reason("verified", "cargo test", "") == "", "verified needs no reason")
+  assert(
+    review_verification_reason("refused", "cargo test", "landlock denied exec").contains(
+      "landlock denied exec",
+    ),
+    "a named refusal is quoted, not paraphrased away",
+  )
+}

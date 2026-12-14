@@ -1,0 +1,20 @@
+// FIXTURE (not live wiring). Models the correct, fail-CLOSED shape #5247 landed:
+// on a judge error, return a typed NOT-met / indeterminate disposition with an
+// attributable reason, so the caller re-loops rather than fabricating
+// convergence. A positive disposition is emitted ONLY on the verified success
+// path and carries no failure marker. The gate MUST be GREEN against this file
+// (D1 = 0 fail-open literals, D2 = 0 positive-with-failure).
+
+fn fixture_goal_judge_run(goal: dict, session_id: string) -> dict {
+  const envelope = cached_structured_call(fixture_prompt(goal), fixture_schema(), {
+    session_id: session_id,
+  })
+  if envelope?.ok ?? false {
+    // Positive disposition on the verified path only; no failure marker beside it.
+    return {met: envelope?.value?.verdict == "met", next_step: ""}
+  }
+  // FAIL CLOSED: not-met plus a reason receipt. `met: false` is not a positive
+  // disposition, so co-locating `judge_unavailable: true` here is correct, not a
+  // fabricated pass.
+  return {met: false, judge_unavailable: true, error: "goal_judge_unavailable"}
+}

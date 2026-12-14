@@ -1,0 +1,532 @@
+import {
+  catalog_enrichment_manifest_names,
+  catalog_entry_point_names,
+  catalog_source_extensions_with_dots,
+} from "../lang/catalog"
+// lib/host/enrichment-strategy.harn
+//
+// Harn-owned enrichment target detection, entry point discovery, and metadata
+// lifecycle state machine. Replaces Swift-side policy in ProjectContext,
+// ProjectEnrichment, and ProjectLifecycle.
+import { as_int, parse_json_or_nil } from "../types/coerce"
+import { ScanResult, scan_result_from_value } from "../types/host-adapter"
+import {
+  host_context_digest_manifest,
+  host_context_digests_are_usable,
+  host_metadata_get,
+} from "./metadata"
+import { host_file_exists, host_list_entries, host_read_text } from "./workspace"
+
+// ── Enrichment targets ──────────────────────────────────────────────
+/** One bounded file excerpt used to ground enrichment. */
+pub struct EnrichmentFileExcerpt {
+  path: string
+  content: string
+}
+
+/** One directory and the selected files that ground its enrichment. */
+pub struct EnrichmentDirectoryTarget {
+  dir: string
+  files: list<string>
+  samples: list<EnrichmentFileExcerpt>
+  helpers: list<EnrichmentFileExcerpt>
+}
+
+/** One parsed project manifest used during enrichment. */
+pub struct EnrichmentManifestScript {
+  name: string
+  command: string
+}
+
+/** One parsed project manifest used during enrichment. */
+pub struct EnrichmentManifestTarget {
+  path: string
+  dir: string
+  fileName: string
+  content: string
+  entrypoints: list<string>
+  // Package scripts have user-defined names, but each item has the same shape.
+  // Keep the public contract typed and reconstruct a name->command map only for
+  // the legacy dynamic prompt consumer below.
+  scripts: list<EnrichmentManifestScript>
+}
+
+/** Complete, typed target plan for a single enrichment pass. */
+pub struct EnrichmentTargets {
+  test_dirs: list<EnrichmentDirectoryTarget>
+  source_dirs: list<EnrichmentDirectoryTarget>
+  manifests: list<EnrichmentManifestTarget>
+}
+
+/** Detect enrichment targets (test dirs, source dirs, manifests) from the scan result. */
+pub fn enrichment_targets(harness: Harness) -> EnrichmentTargets {
+  const scan = load_scan_result_for_enrichment(harness)
+  guard scan else {
+    return EnrichmentTargets {test_dirs: [], source_dirs: [], manifests: []}
+  }
+  const files = scan.files
+  const ignored_prefixes = [
+    ".burin",
+    ".pytest_cache",
+    "__pycache__",
+    "node_modules",
+    ".git",
+    ".venv",
+    "venv",
+    ".tox",
+    ".mypy_cache",
+    ".ruff_cache",
+  ]
+  // The root directory is represented as "." (from dirname("pyproject.toml")); do not
+  // include plain "." in ignored_prefixes or every root-level manifest gets filtered out.
+  // was: per-framework branch, moved to lib/lang/catalog.harn
+  const manifest_names = catalog_enrichment_manifest_names(harness)
+  const test_patterns = [
+    "test_",
+    "_test.",
+    ".test.",
+    "spec_",
+    "_spec.",
+    ".spec.",
+    "tests/",
+    "test/",
+    "spec/",
+    "__tests__/",
+  ]
+  let test_dir_files: dict<string, list<string>> = {}
+  let source_dir_files: dict<string, list<string>> = {}
+  let manifests: list<string> = []
+  for file in files {
+    const path = file.relative_path
+    const dir = dirname(path) ?? "."
+    // Skip ignored directories
+    const parts = split(dir, "/")
+    let skip: bool = false
+    for part in parts {
+      for prefix in ignored_prefixes {
+        if part.starts_with(prefix) {
+          skip = true
+        }
+      }
+    }
+    if skip {
+      continue
+    }
+    // Classify test vs source
+    const lower_path = lowercase(path)
+    let is_test: bool = false
+    for pattern in test_patterns {
+      if lower_path.contains(pattern) {
+        is_test = true
+      }
+    }
+    if is_test {
+      const existing = test_dir_files[dir] ?? []
+      test_dir_files[dir] = existing + [path]
+    } else {
+      const existing = source_dir_files[dir] ?? []
+      source_dir_files[dir] = existing + [path]
+    }
+    // Detect manifests
+    const file_name = basename(path)
+    if manifest_names.contains(file_name) {
+      manifests = manifests + [path]
+    }
+  }
+  // Build dir entries with samples
+  const test_entries = build_dir_entries(harness, test_dir_files, "test")
+  const source_entries = build_dir_entries(harness, source_dir_files, "source")
+  const manifest_entries = build_manifest_entries(harness, manifests)
+  return EnrichmentTargets {
+    test_dirs: test_entries,
+    source_dirs: source_entries,
+    manifests: manifest_entries,
+  }
+}
+
+/** Build typed directory targets with sample file contents. */
+pub fn build_dir_entries(
+  harness: Harness,
+  dir_files: dict<string, list<string>>,
+  kind: string = "generic",
+) -> list<EnrichmentDirectoryTarget> {
+  // This is the enrichment planner's path-keyed directory->files working map.
+  // Directory names are data, not fields; the value type remains closed.
+  let entries: list<EnrichmentDirectoryTarget> = []
+  for dir in keys(dir_files) {
+    const files = dir_files[dir] ?? []
+    const test_meta = host_metadata_get(harness.project, dir, "test") ?? {}
+    const helper_paths = unique((test_meta?.setupFiles ?? []).filter({ p -> !!p }))
+    const sample_paths = sampled_dir_files(harness, files, kind)
+    const max_chars = if kind == "source" {
+      1200
+    } else {
+      2000
+    }
+    let samples: list<EnrichmentFileExcerpt> = []
+    let count: int = 0
+    for path in sample_paths {
+      if count >= 3 {
+        break
+      }
+      // Route through the project-root-anchored read. Raw `harness.fs.read_text`
+      // resolves a relative sample path against the VM/OS cwd, which is NOT the
+      // project root on the headless eval surface — so enrichment would sample
+      // the WRONG tree (or read empty) and ground the agent on phantom content.
+      const text = host_read_text(harness, path)
+      if text {
+        samples = samples + [EnrichmentFileExcerpt {path: path, content: text[:max_chars]}]
+        count = count + 1
+      }
+    }
+    let helpers: list<EnrichmentFileExcerpt> = []
+    for helper_path in helper_paths {
+      // Project-root-anchored read (see the sample read above): raw
+      // `harness.fs.read_text` would resolve the helper path against the VM cwd
+      // and read the wrong tree on the headless eval surface.
+      const helper_text = host_read_text(harness, helper_path)
+      if helper_text {
+        helpers = helpers + [EnrichmentFileExcerpt {path: helper_path, content: helper_text[:2000]}]
+      }
+    }
+    entries = entries
+      + [EnrichmentDirectoryTarget {dir: dir, files: files, samples: samples, helpers: helpers}]
+  }
+  return entries
+}
+
+fn sampled_dir_files(harness: Harness, files: list<string>, kind: string) -> list<string> {
+  if kind != "source" {
+    return files
+  }
+  let manifest_names: list = []
+  for path in catalog_enrichment_manifest_names(harness) {
+    manifest_names = manifest_names + [lowercase(path ?? "")]
+  }
+  // Source extensions come from the language catalog so adding a new language
+  // (or extension) automatically widens enrichment sampling instead of
+  // requiring a hand-edit here. Docs / config / lockfiles are filtered
+  // explicitly so an unknown extension still falls through as a "secondary"
+  // sample without polluting source samples with READMEs or YAML.
+  const code_exts = catalog_source_extensions_with_dots(harness)
+  const doc_exts = [".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc", ".org"]
+  const config_exts = [
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".json",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".lock",
+    ".env",
+    ".plist",
+  ]
+  let preferred: list<string> = []
+  let secondary: list<string> = []
+  for path in files {
+    const name = lowercase(basename(path))
+    const extension = lowercase(extname(path))
+    if manifest_names.contains(name) || name.ends_with(".lock") {
+      continue
+    }
+    if code_exts.contains(extension) {
+      preferred = preferred + [path]
+      continue
+    }
+    if doc_exts.contains(extension) || config_exts.contains(extension) || name.starts_with(".") {
+      continue
+    }
+    secondary = secondary + [path]
+  }
+  if len(preferred) > 0 {
+    return preferred + secondary
+  }
+  return secondary
+}
+
+/** Build typed manifest targets with parsed content and optional scripts. */
+pub fn build_manifest_entries(
+  harness: Harness,
+  manifests: list<string>,
+) -> list<EnrichmentManifestTarget> {
+  let entries: list<EnrichmentManifestTarget> = []
+  for path in manifests {
+    // Project-root-anchored read: raw `harness.fs.read_text` resolves a relative
+    // manifest path against the VM cwd, which is NOT the project root on the
+    // headless eval surface, so the manifest would read empty / from the wrong
+    // tree and silently drop enrichment grounding.
+    const text = host_read_text(harness, path)
+    guard text else {
+      continue
+    }
+    const file_name = basename(path)
+    const dir = dirname(path) ?? "."
+    const entrypoints: list<string> = manifest_declared_entrypoints(file_name, text)
+    let scripts: list<EnrichmentManifestScript> = []
+    if file_name == "package.json" {
+      const parsed = parse_json_or_nil(text)
+      const raw_scripts = parsed?.scripts
+      if type_of(raw_scripts) == "dict" {
+        for name in keys(raw_scripts) {
+          const normalized_name = to_string(name).trim()
+          const command = to_string(raw_scripts[name] ?? "").trim()
+          if normalized_name && command {
+            scripts = scripts + [EnrichmentManifestScript {name: normalized_name, command: command}]
+          }
+        }
+      }
+    }
+    entries = entries
+      + [
+        EnrichmentManifestTarget {
+          path: path,
+          dir: dir,
+          fileName: file_name,
+          content: text[:6000],
+          entrypoints: entrypoints,
+          scripts: scripts,
+        },
+      ]
+  }
+  return entries
+}
+
+@complexity(allow)
+/**
+ * Extract entrypoint paths the manifest itself declares. Currently
+ * understands the conventions that surface as plain strings inside a
+ * manifest: package.json (`main`, `module`, `bin`), composer.json
+ * (`bin`, `autoload.files`), pubspec.yaml (`executables`). The point
+ * isn't to be exhaustive — it's to opportunistically pick up authored
+ * intent before falling back to filename guesses in
+ * `detect_entry_points`.
+ */
+pub fn manifest_declared_entrypoints(file_name: string, text: string) -> list<string> {
+  const lower_name = (file_name ?? "").lower()
+  if lower_name == "package.json" || lower_name == "composer.json" {
+    const parsed = parse_json_or_nil(text ?? "") ?? {}
+    let paths: list<string> = []
+    const main_path = parsed?.main ?? ""
+    if main_path && type_of(main_path) == "string" {
+      paths = paths + [main_path]
+    }
+    const module_path = parsed?.module ?? ""
+    if module_path && type_of(module_path) == "string" && !paths.contains(module_path) {
+      paths = paths + [module_path]
+    }
+    const bin = parsed?.bin
+    if type_of(bin) == "string" && bin && !paths.contains(bin) {
+      paths = paths + [bin]
+    }
+    if type_of(bin) == "dict" {
+      for key in keys(bin ?? {}) {
+        const value = bin[key] ?? ""
+        if type_of(value) == "string" && value && !paths.contains(value) {
+          paths = paths + [value]
+        }
+      }
+    }
+    const autoload_files = parsed?.autoload?.files ?? []
+    if type_of(autoload_files) == "list" {
+      for value in autoload_files {
+        if type_of(value) == "string" && value && !paths.contains(value) {
+          paths = paths + [value]
+        }
+      }
+    }
+    return paths
+  }
+  if lower_name == "pubspec.yaml" {
+    let paths: list<string> = []
+    let in_executables: bool = false
+    for line in (text ?? "").split("\n") {
+      const raw = line ?? ""
+      const trimmed = raw.trim()
+      if !trimmed || trimmed.starts_with("#") {
+        continue
+      }
+      const starts_at_root = len(raw) == len(trimmed)
+      if starts_at_root {
+        in_executables = trimmed.starts_with("executables:")
+        continue
+      }
+      if !in_executables {
+        continue
+      }
+      // `name:` (defaults to bin/name.dart) or `name: bin/path.dart`.
+      // YAML allows either; the executable identifier (the key) is the
+      // entry point name either way, and a non-empty value adds a path.
+      const parts = trimmed.split(":")
+      if len(parts) == 0 {
+        continue
+      }
+      const key = (parts[0] ?? "").trim()
+      if key && !paths.contains(key) {
+        paths = paths + [key]
+      }
+      if len(parts) > 1 {
+        const value = (parts[len(parts) - 1] ?? "").trim()
+        if value && value != key && !paths.contains(value) {
+          paths = paths + [value]
+        }
+      }
+    }
+    return paths
+  }
+  return []
+}
+
+/** Strip a single leading "./" segment from a relative path. */
+fn strip_dot_slash(value: string) -> string {
+  const trimmed = (value ?? "").trim()
+  if trimmed.starts_with("./") {
+    return trimmed[2:]
+  }
+  return trimmed
+}
+
+// ── Entry point detection ───────────────────────────────────────────
+/**
+ * Detect entry-point files in a directory. Combines two signals:
+ *  * catalog-declared entrypoint filenames (e.g. `main.py`, `index.ts`,
+ *    `Application.java`, `Program.cs`) — the same list every language
+ *    profile owns in `data/language-catalog.json`.
+ *  * paths that nearby manifests explicitly declare as entrypoints
+ *    (`package.json` `main`/`bin`, `composer.json` `bin`,
+ *    `pubspec.yaml` `executables:`), restricted to files that actually
+ *    live under the requested directory.
+ */
+pub fn detect_entry_points(harness: Harness, dir: string) -> list<string> {
+  const lookup_dir = if dir {
+    dir
+  } else {
+    "."
+  }
+  const entries = host_list_entries(harness, lookup_dir)
+  const entry_names = catalog_entry_point_names(harness)
+  let found: list<string> = []
+  for entry in entries {
+    const name = entry.name
+    if entry_names.contains(name) {
+      const path = if lookup_dir != "." {
+        "${lookup_dir}/${name}"
+      } else {
+        name
+      }
+      if !found.contains(path) {
+        found = found + [path]
+      }
+    }
+  }
+  for declared in manifest_declared_entrypoints_for_dir(harness, lookup_dir) {
+    if declared && !found.contains(declared) {
+      found = found + [declared]
+    }
+  }
+  return found
+}
+
+/**
+ * Walk known manifests next to `dir` and return any entrypoints they
+ * declare, normalized to project-relative paths. Only paths that resolve
+ * inside `dir` are returned — declarations pointing elsewhere are left
+ * for that directory's own enrichment pass to pick up.
+ */
+pub fn manifest_declared_entrypoints_for_dir(harness: Harness, dir: string) -> list<string> {
+  const lookup_dir = if dir {
+    dir
+  } else {
+    "."
+  }
+  const entries = host_list_entries(harness, lookup_dir)
+  const manifest_names = catalog_enrichment_manifest_names(harness)
+  let collected: list<string> = []
+  for entry in entries {
+    const name = entry.name
+    if !manifest_names.contains(name) {
+      continue
+    }
+    const manifest_path = if lookup_dir != "." {
+      "${lookup_dir}/${name}"
+    } else {
+      name
+    }
+    const text = host_read_text(harness, manifest_path)
+    if !text {
+      continue
+    }
+    for declared in manifest_declared_entrypoints(name, text) {
+      const normalized = strip_dot_slash(declared ?? "")
+      if !normalized {
+        continue
+      }
+      const full_path = if lookup_dir != "." {
+        "${lookup_dir}/${normalized}"
+      } else {
+        normalized
+      }
+      if !collected.contains(full_path) {
+        collected = collected + [full_path]
+      }
+    }
+  }
+  return collected
+}
+
+// ── Metadata lifecycle state machine ────────────────────────────────
+/** Determine the metadata readiness state from the classification namespace. */
+pub fn metadata_ready_state(store: dict) -> string {
+  // Check for classification/readyState in the root entry
+  const classification = store?.classification ?? {}
+  return classification?.readyState ?? ""
+}
+
+/**
+ * Ensure context-digest files exist, regenerating when missing.
+ * The legacy per-directory digests live under `.burin/context-digests/`;
+ * the `project.generate_skills` RPC op keeps its historical name but
+ * writes into the new path via `ContextDigestGenerator`.
+ */
+pub fn ensure_skills_exist(harness: Harness) -> int {
+  if !host_context_digests_are_usable() {
+    return as_int(harness.project.generate_skills({}))
+  }
+  // Project-root-anchored existence check: raw `harness.fs.exists` resolves the
+  // relative `.burin/...` path against the VM cwd, which is NOT the project root
+  // on the headless eval surface, so the digest manifest would read "missing"
+  // and trigger a needless regeneration against the wrong tree.
+  if !host_file_exists(harness, ".burin/context-digests/manifest.json") {
+    return as_int(harness.project.generate_skills({}))
+  }
+  const manifest = host_context_digest_manifest(harness)
+  if len(manifest?.artifacts ?? []) == 0 {
+    return as_int(harness.project.generate_skills({}))
+  }
+  const entries = host_list_entries(harness, ".burin/context-digests")
+  let skill_count: int = 0
+  for entry in entries {
+    const name = entry.name
+    if name.ends_with(".md") {
+      skill_count = skill_count + 1
+    }
+  }
+  if skill_count == 0 {
+    harness.project.generate_skills({})
+  }
+  const artifact_count = len(manifest?.artifacts ?? [])
+  if skill_count != artifact_count {
+    return as_int(harness.project.generate_skills({}))
+  }
+  return skill_count
+}
+
+// ── Helpers ─────────────────────────────────────────────────────────
+/** Load and normalize the persisted scanner artifact at its owning boundary. */
+pub fn load_scan_result_for_enrichment(harness: Harness) -> ScanResult? {
+  const text = host_read_text(harness, ".burin/index/scan-result.json")
+  guard text else {
+    return nil
+  }
+  return scan_result_from_value(parse_json_or_nil(text))
+}

@@ -1,0 +1,512 @@
+import { find_files, read_json, read_yaml, relative_path } from "std/fs"
+import { require_evidence } from "./gate-evidence"
+
+/**
+ * Count hand-set duration limits, per file.
+ *
+ * This is the no-side-by-side mechanism for the budget-engine cutover: every
+ * duration limit in this repo must end up either DERIVED from measured receipts
+ * or declared as a hang backstop with a sizing rule. Until a surface cuts over,
+ * its literals are counted and may never increase.
+ *
+ * Counting is done by PARSING, never by matching text. A regex over YAML would
+ * count `timeout-minutes` inside a comment, a string, or a heredoc, and would
+ * miss one written with different spacing — a census that miscounts is worse
+ * than no census, because it launders a wrong number into a trusted baseline.
+ */
+/**
+ * A limit whose value is an expression rather than a literal is still hand-set,
+ * but it is not a NUMBER this cutover can derive — it defers to whatever the
+ * expression reads. Counting it would make the ratchet un-closable, since no
+ * wave can turn `${{ inputs.x }}` into a derived row. Recorded separately so the
+ * distinction stays visible rather than silently dropped.
+ */
+pub type SurfaceCount = {literals: int, expressions: int}
+
+pub type DurationLimit = {file: string, surface: string, location: string}
+
+pub type BackstopDeclaration = {file: string, surface: string, location: string, sizingRule: string}
+
+pub type DurationCensus = {counts: dict, declared: int}
+
+type LocatedCount = {locations: list<string>, expressions: int}
+
+fn is_number(value: any) -> bool {
+  const kind = type_of(value)
+  return kind == "int" || kind == "float"
+}
+
+/**
+ * Walk a parsed document and count every occurrence of `key` whose value is a
+ * numeric literal. Structure-aware by construction: only real mapping keys are
+ * visited, so a comment or a string body cannot contribute.
+ */
+fn child_location(parent: string, child: string) -> string {
+  if parent == "" {
+    return child
+  }
+  return parent + "." + child
+}
+
+/**
+ * The location of one list item, addressed by its `id` when it declares one.
+ *
+ * A workflow step's position is not its identity: inserting a cache-restore or
+ * a diff-materialization step ahead of it renumbers every declaration below,
+ * and a declaration that names `steps[9]` then matches a different step or
+ * none, failing the census on a change that touched no limit. A step that
+ * carries an `id` is therefore addressed as `steps[id=<id>]`, which survives
+ * reordering; a step without one keeps its index, so an unlabeled list is
+ * still addressable.
+ */
+fn item_location(parent: string, index: int, item: any) -> string {
+  if type_of(item) == "dict" {
+    const id = item["id"]
+    if type_of(id) == "string" && trim(to_string(id)) != "" {
+      return parent + "[id=" + to_string(id) + "]"
+    }
+  }
+  return parent + "[" + to_string(index) + "]"
+}
+
+fn find_yaml_key(node: any, key: string, location: string = "") -> LocatedCount {
+  let locations: list<string> = []
+  let expressions = 0
+  const kind = type_of(node)
+  if kind == "dict" {
+    for k in keys(node) {
+      const value = node[k]
+      const here = child_location(location, k)
+      if k == key {
+        if is_number(value) {
+          locations = locations + [here]
+        } else {
+          expressions = expressions + 1
+        }
+      }
+      const nested = find_yaml_key(value, key, here)
+      locations = locations + nested.locations
+      expressions = expressions + nested.expressions
+    }
+  }
+  if kind == "list" {
+    let index = 0
+    while index < len(node) {
+      const nested = find_yaml_key(node[index], key, item_location(location, index, node[index]))
+      locations = locations + nested.locations
+      expressions = expressions + nested.expressions
+      index = index + 1
+    }
+  }
+  return {locations: locations, expressions: expressions}
+}
+
+/**
+ * Count `<flag> <number>` pairs in a command line.
+ *
+ * Tokenizes on whitespace rather than pattern-matching the flag, so `--timeout`
+ * inside a word (`--timeout-ms`, `--no-timeout`) does not count, and a flag
+ * whose value is a shell variable is recorded as an expression rather than a
+ * literal we could derive.
+ */
+fn find_argv_flag(command: string, flag: string, location: string = "") -> LocatedCount {
+  let locations: list<string> = []
+  let expressions = 0
+  let literal_occurrence = 0
+  const tokens = split(command, " ").filter({ t -> t != "" }).to_list()
+  let index = 0
+  while index < len(tokens) {
+    const token = tokens[index] ?? ""
+    if token == flag {
+      const next = tokens[index + 1] ?? ""
+      if to_int(next) != nil {
+        locations = locations
+          + [location + "::" + flag + "[" + to_string(literal_occurrence) + "]"]
+        literal_occurrence = literal_occurrence + 1
+      } else {
+        expressions = expressions + 1
+      }
+      index = index + 2
+      continue
+    }
+    if starts_with(token, flag + "=") {
+      const value = substring(token, len(flag) + 1, len(token))
+      if to_int(value) != nil {
+        locations = locations
+          + [location + "::" + flag + "[" + to_string(literal_occurrence) + "]"]
+        literal_occurrence = literal_occurrence + 1
+      } else {
+        expressions = expressions + 1
+      }
+    }
+    index = index + 1
+  }
+  return {locations: locations, expressions: expressions}
+}
+
+pub fn count_argv_flag(command: string, flag: string) -> SurfaceCount {
+  const found = find_argv_flag(command, flag)
+  return {literals: len(found.locations), expressions: found.expressions}
+}
+
+/**
+ * Walk a parsed document and count `<flag> <number>` pairs inside the string
+ * value of every `key` node — the command lines a workflow runs.
+ *
+ * A workflow's `run:` body is shell text, so this tokenizes an argv rather than
+ * reading a mapping key. That is a weaker instrument than `count_yaml_key` and
+ * the weakness is bounded and stated: it counts a flag in a comment inside a
+ * `run:` block, and it cannot see a limit assembled from a variable. It is
+ * still structure-aware where it counts — only real `run:` values are visited,
+ * never a stray line elsewhere in the file.
+ */
+fn find_yaml_argv(node: any, key: string, flag: string, location: string = "") -> LocatedCount {
+  let locations: list<string> = []
+  let expressions = 0
+  const kind = type_of(node)
+  if kind == "dict" {
+    for k in keys(node) {
+      const value = node[k]
+      const here = child_location(location, k)
+      if k == key && type_of(value) == "string" {
+        const found = find_argv_flag(to_string(value), flag, here)
+        locations = locations + found.locations
+        expressions = expressions + found.expressions
+      }
+      const nested = find_yaml_argv(value, key, flag, here)
+      locations = locations + nested.locations
+      expressions = expressions + nested.expressions
+    }
+  }
+  if kind == "list" {
+    let index = 0
+    while index < len(node) {
+      const nested = find_yaml_argv(
+        node[index],
+        key,
+        flag,
+        item_location(location, index, node[index]),
+      )
+      locations = locations + nested.locations
+      expressions = expressions + nested.expressions
+      index = index + 1
+    }
+  }
+  return {locations: locations, expressions: expressions}
+}
+
+pub fn count_yaml_argv(node: any, key: string, flag: string) -> SurfaceCount {
+  const found = find_yaml_argv(node, key, flag)
+  return {literals: len(found.locations), expressions: found.expressions}
+}
+
+/**
+ * Count mapping keys whose NAME ends in `suffix` and whose value is a duration
+ * literal — a limit that moved one hop into an `env:` block.
+ *
+ * Without this the ratchet is gameable by indirection: rewriting
+ * `--timeout 120` as `--timeout "$X"` plus `env: X: "120"` drops the count while
+ * nothing improves. The number is still hand-set; it is only harder to see. A
+ * ratchet you can satisfy by moving a value sideways is not a ratchet.
+ *
+ * Values are matched as ints whether written bare or quoted, because YAML's
+ * `X: "1200"` and `X: 1200` are the same hand-set limit to every reader except
+ * a parser.
+ */
+fn find_yaml_key_suffix(node: any, suffix: string, location: string = "") -> LocatedCount {
+  let locations: list<string> = []
+  let expressions = 0
+  const kind = type_of(node)
+  if kind == "dict" {
+    for k in keys(node) {
+      const value = node[k]
+      const here = child_location(location, k)
+      if ends_with(k, suffix) {
+        if is_number(value) || (type_of(value) == "string" && to_int(to_string(value)) != nil) {
+          locations = locations + [here]
+        } else {
+          expressions = expressions + 1
+        }
+      }
+      const nested = find_yaml_key_suffix(value, suffix, here)
+      locations = locations + nested.locations
+      expressions = expressions + nested.expressions
+    }
+  }
+  if kind == "list" {
+    let index = 0
+    while index < len(node) {
+      const nested = find_yaml_key_suffix(
+        node[index],
+        suffix,
+        item_location(location, index, node[index]),
+      )
+      locations = locations + nested.locations
+      expressions = expressions + nested.expressions
+      index = index + 1
+    }
+  }
+  return {locations: locations, expressions: expressions}
+}
+
+pub fn count_yaml_key_suffix(node: any, suffix: string) -> SurfaceCount {
+  const found = find_yaml_key_suffix(node, suffix)
+  return {literals: len(found.locations), expressions: found.expressions}
+}
+
+fn limits_for_locations(
+  root: string,
+  file: string,
+  surface: string,
+  locations: list<string>,
+) -> list<DurationLimit> {
+  return locations.map(
+    { location -> return {file: relative_path(root, file), surface: surface, location: location} },
+  )
+    .to_list()
+}
+
+fn find_yaml_key_suffix_surface(
+  fs: HarnessFs,
+  root: string,
+  surface: dict,
+  files: list<string>,
+) -> list<DurationLimit> {
+  let limits: list<DurationLimit> = []
+  const suffix = to_string(surface?.suffix ?? "")
+  const surface_id = to_string(surface?.id ?? "yaml-key-suffix")
+  for file in files {
+    const parsed = read_yaml(fs, file, nil)
+    if parsed == nil {
+      throw "census cannot parse " + file
+        + "; a surface it cannot read is a surface it cannot police"
+    }
+    const found = find_yaml_key_suffix(parsed, suffix)
+    limits = limits + limits_for_locations(root, file, surface_id, found.locations)
+  }
+  return limits
+}
+
+fn find_yaml_argv_surface(
+  fs: HarnessFs,
+  root: string,
+  surface: dict,
+  files: list<string>,
+) -> list<DurationLimit> {
+  let limits: list<DurationLimit> = []
+  const key = to_string(surface?.key ?? "run")
+  const flag = to_string(surface?.flag ?? "--timeout")
+  const surface_id = to_string(surface?.id ?? "yaml-argv")
+  for file in files {
+    const parsed = read_yaml(fs, file, nil)
+    if parsed == nil {
+      throw "census cannot parse " + file
+        + "; a surface it cannot read is a surface it cannot police"
+    }
+    const found = find_yaml_argv(parsed, key, flag)
+    limits = limits + limits_for_locations(root, file, surface_id, found.locations)
+  }
+  return limits
+}
+
+fn find_yaml_surface(
+  fs: HarnessFs,
+  root: string,
+  surface: dict,
+  files: list<string>,
+) -> list<DurationLimit> {
+  let limits: list<DurationLimit> = []
+  const key = to_string(surface?.key ?? "")
+  const surface_id = to_string(surface?.id ?? "yaml-key")
+  for file in files {
+    const parsed = read_yaml(fs, file, nil)
+    if parsed == nil {
+      throw "census cannot parse " + file
+        + "; a surface it cannot read is a surface it cannot police"
+    }
+    const found = find_yaml_key(parsed, key)
+    limits = limits + limits_for_locations(root, file, surface_id, found.locations)
+  }
+  return limits
+}
+
+fn find_json_argv_surface(
+  fs: HarnessFs,
+  root: string,
+  surface: dict,
+  files: list<string>,
+) -> list<DurationLimit> {
+  let limits: list<DurationLimit> = []
+  const field = to_string(surface?.field ?? "scripts")
+  const flag = to_string(surface?.flag ?? "--timeout")
+  const surface_id = to_string(surface?.id ?? "json-argv")
+  for file in files {
+    const parsed = read_json(fs, file)
+    if type_of(parsed) != "dict" {
+      throw "census cannot parse " + file
+    }
+    const scripts = parsed[field]
+    if type_of(scripts) != "dict" {
+      continue
+    }
+    for name in keys(scripts) {
+      const location = child_location(field, name)
+      const found = find_argv_flag(to_string(scripts[name] ?? ""), flag, location)
+      limits = limits + limits_for_locations(root, file, surface_id, found.locations)
+    }
+  }
+  return limits
+}
+
+/**
+ * Find every configured literal with an exact structural location.
+ *
+ * File + surface + location is the identity a backstop declaration must match.
+ * The path comes from the parsed document, so comments and display text cannot
+ * create a declaration target.
+ */
+pub fn census_limits(fs: HarnessFs, root: string, config: dict) -> list<DurationLimit> {
+  let limits: list<DurationLimit> = []
+  for surface in config?.surfaces ?? [] {
+    const kind = to_string(surface?.kind ?? "")
+    const surface_root = to_string(surface?.root ?? ".")
+    const pattern = to_string(
+      surface?.pattern
+        ?? if kind == "json-argv" {
+          "package.json"
+        } else {
+          "**/*"
+        },
+    )
+    const files = find_files(fs, path_join(root, surface_root), pattern)
+    const surface_id = to_string(surface?.id ?? kind)
+    require_evidence(
+      len(files),
+      "duration-limit census",
+      "input files for configured surface " + surface_id + " (" + surface_root + "/" + pattern
+        + ")",
+    )
+    const found = if kind == "yaml-key" {
+      find_yaml_surface(fs, root, surface, files)
+    } else if kind == "yaml-argv" {
+      find_yaml_argv_surface(fs, root, surface, files)
+    } else if kind == "yaml-key-suffix" {
+      find_yaml_key_suffix_surface(fs, root, surface, files)
+    } else if kind == "json-argv" {
+      find_json_argv_surface(fs, root, surface, files)
+    } else {
+      throw "unknown census surface kind: " + kind
+    }
+    limits = limits + found
+  }
+  return limits
+}
+
+/** Project exact discoveries into the generic path -> count ratchet shape. */
+pub fn census_counts(fs: HarnessFs, root: string, config: dict) -> dict {
+  let counts = {}
+  for limit in census_limits(fs, root, config) {
+    counts[limit.file] = (counts[limit.file] ?? 0) + 1
+  }
+  return counts
+}
+
+fn declaration_identity(declaration: BackstopDeclaration) -> string {
+  return declaration.file + " | " + declaration.surface + " | " + declaration.location
+}
+
+fn declaration_matches(limit: DurationLimit, declaration: BackstopDeclaration) -> bool {
+  return limit.file == declaration.file && limit.surface == declaration.surface
+    && limit.location == declaration.location
+}
+
+/**
+ * Read the typed exception category owned by this census.
+ *
+ * A declaration names one parsed limit and explains how its ceiling was sized.
+ * Exact keys keep comments or unrelated metadata from becoming policy.
+ */
+pub fn read_backstop_declarations(fs: HarnessFs, path: string) -> list<BackstopDeclaration> {
+  const parsed = read_json(fs, path)
+  const raw = match type_of(parsed) {
+    "dict" -> { parsed }
+    _ -> {
+      throw path + " must contain a JSON object"
+    }
+  }
+  if keys(raw).sorted() != ["backstops", "schemaVersion"] {
+    throw path + " must contain exactly schemaVersion and backstops"
+  }
+  if to_int(raw.schemaVersion) != 1 {
+    throw path + ".schemaVersion must be 1"
+  }
+  if type_of(raw.backstops) != "list" {
+    throw path + ".backstops must be a list"
+  }
+  let declarations: list<BackstopDeclaration> = []
+  for raw_declaration in raw.backstops {
+    if type_of(raw_declaration) != "dict" {
+      throw path + ".backstops entries must be objects"
+    }
+    if keys(raw_declaration).sorted() != ["file", "location", "sizingRule", "surface"] {
+      throw path + ".backstops entries must contain exactly file, surface, location, and sizingRule"
+    }
+    if type_of(raw_declaration.file) != "string"
+      || type_of(raw_declaration.surface) != "string"
+      || type_of(raw_declaration.location) != "string"
+      || type_of(raw_declaration.sizingRule) != "string" {
+      throw path + ".backstops fields must be strings"
+    }
+    const declaration: BackstopDeclaration = {
+      file: to_string(raw_declaration.file),
+      surface: to_string(raw_declaration.surface),
+      location: to_string(raw_declaration.location),
+      sizingRule: to_string(raw_declaration.sizingRule),
+    }
+    if trim(declaration.file) == "" || trim(declaration.surface) == ""
+      || trim(declaration.location) == ""
+      || trim(declaration.sizingRule) == "" {
+      throw path + ".backstops fields must be non-empty strings"
+    }
+    const identity = declaration_identity(declaration)
+    if declarations.any({ existing -> declaration_identity(existing) == identity }) {
+      throw path + " repeats backstop declaration " + identity
+    }
+    declarations = declarations + [declaration]
+  }
+  return declarations
+}
+
+/**
+ * Remove declared hang backstops from the legacy count projection.
+ *
+ * Every declaration must resolve to exactly one current parsed limit. This
+ * makes stale or invented declarations fail instead of silently weakening the
+ * cap, while an undeclared limit remains ordinary ratchet debt.
+ */
+pub fn apply_backstop_declarations(
+  limits: list<DurationLimit>,
+  declarations: list<BackstopDeclaration>,
+) -> DurationCensus {
+  for declaration in declarations {
+    const matched = limits.filter({ limit -> declaration_matches(limit, declaration) }).to_list()
+    if len(matched) != 1 {
+      throw "backstop declaration must match exactly one parsed duration limit: "
+        + declaration_identity(declaration)
+        + " (matched "
+        + to_string(len(matched))
+        + ")"
+    }
+  }
+  let counts = {}
+  let declared = 0
+  for limit in limits {
+    const matched = declarations.any({ declaration -> declaration_matches(limit, declaration) })
+    if matched {
+      declared = declared + 1
+    } else {
+      counts[limit.file] = (counts[limit.file] ?? 0) + 1
+    }
+  }
+  return {counts: counts, declared: declared}
+}

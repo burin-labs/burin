@@ -1,0 +1,121 @@
+# The TUI links Harn in-process. Keep these pins in sync with `.harn-version`
+# and the optional prerelease `.harn-revision` override.
+[package]
+name = "burin-tui-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+burin-tui-durable-file = { path = "../durable-file" }
+burin-tui-host = { path = "../host" }
+harn-stdlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+burin-monitor = { path = "../monitor" }
+# Deterministic tools + sqlite scripting. Postgres/sqlx stays off (#4067).
+# Requires the Harn lean-embed cutover (harn#6416 / #6417).
+harn-serve = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", features = [
+    "hostlib",
+    "vm-sqlite",
+] }
+# Rules/lint builtins. Upstream keeps this lean (ast + grammar-harn only).
+harn-rules-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+# Lean VM: sqlite only — no postgres/sqlx, AWS, or content/compression families.
+harn-vm = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", default-features = false, features = [
+    "native-keyring",
+    "sqlite",
+] }
+# Guard catalog/store support; neural inference stays behind `guard-neural`.
+harn-guard = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+# Pure ACP wire types shared with the host responder.
+burin-tui-protocol = { path = "../protocol" }
+# Burin owns policy persistence; this model-only dependency is projected into
+# Harn's canonical evaluator below.
+burin-tui-permissions = { path = "../permissions" }
+# Resolves bundled pipeline roots for ACP sandbox setup.
+burin-tui-util = { path = "../util" }
+time = { version = "0.3", features = ["formatting", "parsing"] }
+zeroize = { workspace = true }
+tokio = { workspace = true }
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.30", default-features = false, features = [
+    "connect",
+    "rustls-tls-webpki-roots",
+] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_ignored = "0.1"
+anyhow = { workspace = true }
+dunce = "1"
+# Cargo configuration is TOML, and a compiler wrapper is commonly set there
+# rather than in the environment.
+toml = "1.1"
+async-trait = "0.1"
+tracing = { workspace = true }
+url = "2"
+
+# The compiler-wrapper preflight builds a throwaway package outside the
+# project so it can ask Cargo to resolve the wrapper without writing anything
+# the person owns. Hand-rolling a unique temporary directory is the kind of
+# clever that leaks one.
+tempfile = "3"
+
+[features]
+default = []
+# Pull in the `harn-guard` ONNX inference runtime (candle/ort + tokenizers) so a
+# downloaded model supersedes the built-in heuristic injection classifier. Off
+# by default to keep the standard Burin binary lean (no model runtime linked);
+# build with `--features guard-neural` to enable on-device neural detection.
+guard-neural = ["harn-guard/neural"]
+# Test helpers for dependent crates' tests. Never enabled in a shipped build.
+test-support = []
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The native local backend pulls platform desktop SDK crates. Keep it target-gated
+# so Linux/headless CI still links the light computer host surface and its
+# helper/remote/null transports without requiring Wayland/PipeWire headers.
+# Computer-use, PTY, and the supported grammar families. Enterprise grammars
+# remain outside the native engine's linked parser set.
+harn-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", default-features = false, features = [
+    "computer-local",
+    "terminal-session",
+    "ast",
+    "grammar-harn",
+    "grammar-web",
+    "grammar-systems",
+    "grammar-scripting",
+    "grammar-jvm",
+    "grammar-data",
+] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+harn-hostlib = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204", default-features = false, features = [
+    "computer",
+    "terminal-session",
+    "ast",
+    "grammar-harn",
+    "grammar-web",
+    "grammar-systems",
+    "grammar-scripting",
+    "grammar-jvm",
+    "grammar-data",
+] }
+
+[target.'cfg(windows)'.dependencies]
+# Contain the raw compiler-resolution probe before it can start descendants.
+# Its Harn command deliberately does not apply the tool seam's wrapper policy.
+process-wrap = { version = "11.0.0", default-features = false, features = ["std", "job-object"] }
+
+[dev-dependencies]
+harn-parser = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+harn-session-store = { git = "https://github.com/burin-labs/harn", tag = "v0.10.204" }
+# `test-support` exposes `test_env::EnvGuard`: the ONE environment lock every
+# env-mutating test in this binary must share. A per-crate copy cannot
+# serialize against the other crates' tests here.
+burin-tui-util = { path = "../util", features = ["test-support"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[[example]]
+name = "spike"
+path = "examples/spike.rs"

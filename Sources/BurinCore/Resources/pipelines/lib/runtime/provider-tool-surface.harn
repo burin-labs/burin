@@ -1,0 +1,120 @@
+import { agent_loop_options } from "std/agent/options"
+import { agent_progress_apply_options } from "std/agent/progress"
+import { agent_skills_preview } from "std/agent/skills"
+import { agent_tool_search_inject_if_needed } from "std/agent/tool_search"
+import { agent_lifecycle_tools } from "std/agent/workers"
+import { ToolRegistry } from "std/tools"
+import { apply_selected_model } from "./model-selection"
+
+/** The prompt's honest posture for the statically resolved provider surface. */
+pub type ProviderToolPromptProjection = {names: list<string>, may_append_mcp_tools: bool}
+
+/**
+ * The provider-bound tool registry and every product projection derived from it.
+ * Resolution includes Burin selection plus Harn progress, lifecycle, skill, and
+ * context-profile augmentation. Prompt projection and live loop share this one
+ * resolved contract/options record. `options.tools` is intentionally the pre-Harn
+ * executable seed, not the literal final registry: Harn installs live handlers
+ * in-session, and configured MCP tools remain late-bound at bootstrap.
+ */
+pub type ProviderToolSurface = {
+  prompt_projection: ProviderToolPromptProjection,
+  options: dict,
+  selected_names: list<string>,
+  policy_names: list<string>,
+  skill_selection: dict,
+  tool_contract_options: dict,
+  mcp_server_specs: list,
+}
+
+pub fn provider_tool_entry_name(entry: dict) -> string {
+  const raw = entry?.function?.name ?? entry?.name
+  if type_of(raw) != "string" || raw.trim() == "" {
+    throw "provider tool registry entries require a non-empty name"
+  }
+  return raw.trim()
+}
+
+pub fn append_unique_tool_names(names: list, extra: list) -> list {
+  let out = names
+  for name in extra {
+    if name && !out.contains(name) {
+      out = out + [name]
+    }
+  }
+  return out
+}
+
+fn tool_registry_names(registry: ToolRegistry) -> list<string> {
+  let names: list<string> = []
+  for entry in registry.tools {
+    const name = provider_tool_entry_name(entry)
+    if !names.contains(name) {
+      names = names + [name]
+    }
+  }
+  return names
+}
+
+/**
+ * Read the enabled MCP specs once without booting a server. Harn owns the
+ * later bootstrap and appends its dynamic tools immediately before the first
+ * provider call, so their names cannot be projected exhaustively here.
+ */
+fn enabled_mcp_server_specs() -> list {
+  const specs = try {
+    host_call("project.mcp_config", {}) ?? []
+  } catch {
+    []
+  }
+  if type_of(specs) != "list" {
+    return []
+  }
+  return specs.filter(
+    { spec -> type_of(spec) == "dict" && to_string(spec?.name ?? "").trim() != "" },
+  )
+    .to_list()
+}
+
+/**
+ * Project Harn's deterministic additions for prompt/schema parity, while
+ * preserving the pre-Harn executable seed for the live loop. The descriptive
+ * skill preview must never be executed: the open-session matcher installs the
+ * callable load_skill handler on the real path.
+ */
+pub fn project_harn_provider_tool_surface(
+  harness: Harness,
+  projection_options: dict,
+  input: dict? = nil,
+) -> dict {
+  let projection = agent_loop_options(
+    harness,
+    agent_progress_apply_options(
+      harness.agent,
+      apply_selected_model(harness, projection_options, input),
+    ),
+  )
+  projection = projection
+    + {tools: agent_lifecycle_tools(harness.agent, projection?.tools, projection)}
+  const final_projection = agent_skills_preview(harness.agent, projection)
+  const final_tools: ToolRegistry = final_projection.tools
+  const served_projection = agent_tool_search_inject_if_needed(harness.llm, final_projection)
+  const served_names = tool_registry_names(served_projection.tools)
+  const mcp_server_specs = enabled_mcp_server_specs()
+  return {
+    prompt_projection: {names: served_names, may_append_mcp_tools: len(mcp_server_specs) > 0},
+    // Deferred definitions are absent from the first client request, but their
+    // handlers still need authority after discovery. Harn supplies the search
+    // tool's name; the product never maintains a parallel synthetic-tool list.
+    policy_names: unique(tool_registry_names(final_tools) + served_names),
+    mcp_server_specs: mcp_server_specs,
+  }
+}
+
+/** Forward already-resolved specs to Harn without a second host read. */
+pub fn with_resolved_mcp_tools(model_policy: dict, specs: list) -> dict {
+  if len(specs) == 0 {
+    return model_policy
+  }
+  return model_policy + {mcp_servers: specs}
+}

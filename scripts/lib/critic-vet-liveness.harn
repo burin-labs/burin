@@ -1,0 +1,68 @@
+import {
+  critic_vet_mechanism_key,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/runtime/critic-vet"
+
+/** Read the trial-level projection emitted by the critic-vet artifact owner. */
+fn critic_vet_activity(facts: dict) -> dict {
+  const runtime = type_of(facts?.runtime) == "dict" ? facts.runtime : {}
+  const activity = facts?.critic_vet_activity ?? runtime?.critic_vet_activity ?? {}
+  return type_of(activity) == "dict" ? activity : {}
+}
+
+fn critic_vet_activity_count(facts: dict, field: string) -> int {
+  return to_int(critic_vet_activity(facts)[field]) ?? 0
+}
+
+fn critic_vet_opportunity_count(facts: dict) -> int {
+  return critic_vet_activity_count(facts, "opportunity_count")
+}
+
+fn critic_vet_review_dispatched_count(facts: dict) -> int {
+  return critic_vet_activity_count(facts, "review_dispatched_count")
+}
+
+fn critic_vet_budget_suppressed_count(facts: dict) -> int {
+  return critic_vet_activity_count(facts, "budget_suppressed_count")
+}
+
+fn critic_vet_route_unavailable_count(facts: dict) -> int {
+  return critic_vet_activity_count(facts, "route_unavailable_count")
+}
+
+fn critic_vet_steer_delivered_count(facts: dict) -> int {
+  return critic_vet_activity_count(facts, "steer_delivered_count")
+}
+
+fn critic_vet_handled_count(facts: dict) -> int {
+  const reviews = critic_vet_review_dispatched_count(facts)
+  const budget_suppressions = critic_vet_budget_suppressed_count(facts)
+  return reviews + budget_suppressions
+}
+
+/**
+ * Liveness for the critic-vet escalation. The independent opportunity
+ * makes a lost trigger INERT, bounded suppression is handled, and a missing
+ * review route is DEGRADED rather than silently green.
+ */
+pub fn critic_vet_liveness_row() -> dict {
+  return {
+    flag_key: "agent.critic_vet_escalation",
+    label: critic_vet_mechanism_key(),
+    family: "edit_repair",
+    severity: "medium",
+    precondition: { facts -> critic_vet_opportunity_count(facts) > 0 },
+    fired: { facts -> critic_vet_handled_count(facts) >= critic_vet_opportunity_count(facts) },
+    degraded_signal: { facts -> critic_vet_route_unavailable_count(facts) > 0 },
+    describe: { facts ->
+      "critic review opportunities=" + to_string(critic_vet_opportunity_count(facts))
+        + ", reviews dispatched="
+        + to_string(critic_vet_review_dispatched_count(facts))
+        + ", budget suppressions="
+        + to_string(critic_vet_budget_suppressed_count(facts))
+        + ", routes unavailable="
+        + to_string(critic_vet_route_unavailable_count(facts))
+        + ", steers delivered="
+        + to_string(critic_vet_steer_delivered_count(facts))
+    },
+  }
+}

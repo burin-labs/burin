@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Harn hostlib scanner scan_project response contract",
+  "description": "Stable subset of harn-hostlib scanner.scan_project consumed by BurinCore's Swift adapter.",
+  "type": "object",
+  "required": ["truncated", "project", "folders", "files", "symbols", "dependencies", "repo_map", "codebase_fingerprint"],
+  "additionalProperties": true,
+  "properties": {
+    "truncated": {
+      "type": "boolean",
+      "description": "True when the file budget omitted discovered files; absence is not proof of no files."
+    },
+    "codebase_fingerprint": {
+      "type": "string",
+      "description": "Deterministic Markdown context synthesized by harn-hostlib from scanner facts."
+    },
+    "project": {
+      "type": "object",
+      "required": ["name", "root_path", "languages", "test_commands", "code_patterns", "total_files", "total_lines", "last_scanned_at"],
+      "additionalProperties": true,
+      "properties": {
+        "name": { "type": "string" },
+        "root_path": { "type": "string" },
+        "languages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "file_count", "line_count", "percentage"],
+            "additionalProperties": true,
+            "properties": {
+              "name": { "type": "string" },
+              "file_count": { "type": "integer" },
+              "line_count": { "type": "integer" },
+              "percentage": { "type": "number" }
+            }
+          }
+        },
+        "test_commands": { "type": "object" },
+        "detected_test_filter_template": { "type": "string" },
+        "code_patterns": { "type": "array", "items": { "type": "string" } },
+        "total_files": { "type": "integer" },
+        "total_lines": { "type": "integer" },
+        "last_scanned_at": { "type": "string" }
+      }
+    },
+    "folders": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "relative_path", "file_count", "line_count", "dominant_language", "key_symbol_names"],
+        "additionalProperties": true,
+        "properties": {
+          "id": { "type": "string" },
+          "relative_path": { "type": "string" },
+          "file_count": { "type": "integer" },
+          "line_count": { "type": "integer" },
+          "dominant_language": { "type": "string" },
+          "key_symbol_names": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "relative_path", "file_name", "language", "line_count", "size_bytes", "last_modified_unix_ms", "imports", "churn_score"],
+        "additionalProperties": true,
+        "properties": {
+          "id": { "type": "string" },
+          "relative_path": { "type": "string" },
+          "file_name": { "type": "string" },
+          "language": { "type": "string" },
+          "line_count": { "type": "integer" },
+          "size_bytes": { "type": "integer" },
+          "last_modified_unix_ms": { "type": "integer" },
+          "imports": { "type": "array", "items": { "type": "string" } },
+          "churn_score": { "type": "number" }
+        }
+      }
+    },
+    "symbols": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "kind", "file_path", "line", "signature", "reference_count", "importance_score"],
+        "additionalProperties": true,
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "kind": { "type": "string" },
+          "file_path": { "type": "string" },
+          "line": { "type": "integer" },
+          "signature": { "type": "string" },
+          "reference_count": { "type": "integer" },
+          "importance_score": { "type": "number" }
+        }
+      }
+    },
+    "dependencies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["from_file", "to_module"],
+        "additionalProperties": true,
+        "properties": {
+          "from_file": { "type": "string" },
+          "to_module": { "type": "string" }
+        }
+      }
+    },
+    "repo_map": { "type": "string" }
+  }
+}

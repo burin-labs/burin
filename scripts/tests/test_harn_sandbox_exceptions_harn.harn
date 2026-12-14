@@ -1,0 +1,211 @@
+import { eval_repo_root } from "../lib/repo-root"
+import {
+  check_sandbox_exceptions,
+  check_swift_sandbox_exceptions,
+  swift_sandbox_exceptions,
+} from "../lib/sandbox-exceptions/check"
+import {
+  sandbox_exceptions,
+  swift_sandbox_exceptions_registry,
+} from "../lib/sandbox-exceptions/registry"
+import { render_swift_sandbox_registry } from "../lib/sandbox-exceptions/swift-runtime"
+
+fn commands_for_registry(exclude: string? = nil) -> dict {
+  let scripts = {}
+  for row in sandbox_exceptions() {
+    if row.script != exclude {
+      scripts[row.script] = "./scripts/harnw run --no-sandbox " + row.entrypoint + " --"
+    }
+  }
+  return scripts
+}
+
+pipeline test_registry_matches_the_reviewed_package_surface(harness: Harness) {
+  const package = json_parse(
+    harness.fs.read_text(path_join(eval_repo_root(harness.fs), "package.json")) ?? "{}",
+  )
+  const report = check_sandbox_exceptions(package?.scripts ?? {}, sandbox_exceptions())
+  assert(report.ok, "live package surface is fully reviewed: " + json_stringify(report.violations))
+  assert(report.packageExceptionCount <= 7, "the exception census cannot regress above seven")
+}
+
+pipeline test_checker_rejects_an_unreviewed_exception() {
+  const scripts = commands_for_registry()
+    + {"unsafe:new": "./scripts/harnw run --timeout 10 --no-sandbox scripts/unsafe-new.harn --"}
+  const report = check_sandbox_exceptions(scripts, sandbox_exceptions())
+  assert(!report.ok, "an unreviewed broad grant must fail")
+  assert(
+    report.violations.any(
+      { row -> row.code == "unreviewed_exception" && row.script == "unsafe:new" },
+    ),
+    "the failure names the new package script",
+  )
+}
+
+pipeline test_checker_rejects_stale_and_duplicate_rows() {
+  const scripts = commands_for_registry("meter:stick")
+  const registry = sandbox_exceptions()
+  const duplicate_registry = registry + [registry[0]]
+  const report = check_sandbox_exceptions(scripts, duplicate_registry)
+  assert(!report.ok, "stale and duplicate rows must fail")
+  assert(report.violations.any({ row -> row.code == "stale_registry_row" }), "stale row detected")
+  assert(
+    report.violations.any({ row -> row.code == "duplicate_registry_row" }),
+    "duplicate row detected",
+  )
+}
+
+fn swift_sources_for_registry(exclude: string? = nil) -> dict {
+  let sources = {}
+  for row in swift_sandbox_exceptions_registry() {
+    if row.site != exclude {
+      sources[row.site] = "let arguments = [\"run\", \"--no-sandbox\"]\n" + row.owner + " {}\n"
+    }
+  }
+  return sources
+}
+
+pipeline test_swift_registry_matches_the_shipped_call_sites(harness: Harness) {
+  const root = eval_repo_root(harness.fs)
+  let sources = {}
+  for row in swift_sandbox_exceptions_registry() {
+    const contents = harness.fs.read_text(path_join(root, row.site))
+    assert(contents != nil, "reviewed site is readable: " + row.site)
+    sources[row.site] = contents
+  }
+  const violations = check_swift_sandbox_exceptions(sources, swift_sandbox_exceptions_registry())
+  assert(
+    len(violations) == 0,
+    "every reviewed Swift site still matches its row: " + json_stringify(violations),
+  )
+}
+
+pipeline test_swift_checker_rejects_an_unreviewed_call_site() {
+  const sources = swift_sources_for_registry()
+    + {"Sources/BurinCore/New/Unreviewed.swift": "let arguments = [\"run\", \"--no-sandbox\"]"}
+  const violations = check_swift_sandbox_exceptions(sources, swift_sandbox_exceptions_registry())
+  assert(len(violations) > 0, "an unreviewed Swift call site must fail")
+  assert(
+    violations.any(
+      { row ->
+        row.code == "unreviewed_swift_exception"
+          && row.script == "Sources/BurinCore/New/Unreviewed.swift"
+      },
+    ),
+    "the failure names the new Swift source",
+  )
+}
+
+pipeline test_swift_checker_rejects_a_second_bypass_in_a_reviewed_file() {
+  const registry = swift_sandbox_exceptions_registry()
+  const first = registry[0]
+  assert(first != nil, "the Swift registry must contain a reviewed decision")
+  const site = first.site
+  let sources = swift_sources_for_registry()
+  sources[site] = sources[site] + "let second = [\"run\", \"--no-sandbox\"]\n"
+  const violations = check_swift_sandbox_exceptions(sources, registry)
+  assert(violations.any({ row -> row.code == "multiple_swift_exceptions" && row.script == site }))
+}
+
+pipeline test_runtime_registry_binds_each_launch_to_one_source_location() {
+  const registry = swift_sandbox_exceptions_registry()
+  let sources = {}
+  for row in registry {
+    for launch in row.launches {
+      sources[launch.site] = launch.anchor + "\n"
+    }
+  }
+  const projected = render_swift_sandbox_registry(sources, registry)
+  assert(projected.contains("default: return false"))
+  const decision = registry[0]
+  assert(decision != nil, "the Swift registry must contain a reviewed decision")
+  const first = decision.launches[0]
+  assert(first != nil, "the decision must contain a reviewed launch")
+  assert(projected.contains(json_stringify(first.site) + ", 1)"))
+  sources[first.site] = first.anchor + "\n" + first.anchor + "\n"
+  const ambiguous = try {
+    render_swift_sandbox_registry(sources, registry)
+  }
+  assert(!is_ok(ambiguous), "two launches cannot share one reviewed anchor")
+  sources[first.site] = "// no launch\n"
+  const missing = try {
+    render_swift_sandbox_registry(sources, registry)
+  }
+  assert(!is_ok(missing), "a missing launch cannot preserve permission")
+}
+
+/**
+ * The negative control for one reviewed site: drop its row and the same tree
+ * must fail. Without this, a check that reported no violations could be doing
+ * so because it looks at nothing.
+ */
+pipeline test_swift_checker_rejects_a_site_whose_row_was_removed() {
+  const registry = swift_sandbox_exceptions_registry()
+  const first = registry[0]
+  assert(first != nil, "the Swift registry must not be empty, or this control proves nothing")
+  const dropped = first.site
+  const sources = swift_sources_for_registry()
+  const violations = check_swift_sandbox_exceptions(
+    sources,
+    registry.filter({ row -> row.site != dropped }).to_list(),
+  )
+  assert(
+    violations.any({ row -> row.code == "unreviewed_swift_exception" && row.script == dropped }),
+    "removing a row makes its own site unreviewed: " + json_stringify(violations),
+  )
+}
+
+pipeline test_swift_checker_rejects_a_stale_row_and_a_moved_owner() {
+  const registry = swift_sandbox_exceptions_registry()
+  const first = registry[0]
+  assert(first != nil, "the Swift registry must not be empty, or this control proves nothing")
+  const stale = check_swift_sandbox_exceptions(swift_sources_for_registry(first.site), registry)
+  assert(
+    stale.any({ row -> row.code == "stale_swift_row" && row.script == first.site }),
+    "a row whose source no longer disables the sandbox is stale",
+  )
+  let moved = {}
+  for row in registry {
+    moved[row.site] = "let arguments = [\"run\", \"--no-sandbox\"]\n"
+  }
+  const owners = check_swift_sandbox_exceptions(moved, registry)
+  assert(
+    owners.any({ row -> row.code == "owner_mismatch" }),
+    "a row whose declaration is gone from the file is reported",
+  )
+}
+
+/**
+ * Prose about the flag is not a call site. A gate that fired on the sentence
+ * would teach people to delete the sentence, which is the opposite of what a
+ * reviewed exception registry is for.
+ */
+pipeline test_swift_census_ignores_prose_and_counts_only_the_literal() {
+  const found = swift_sandbox_exceptions(
+    {
+      "Sources/Prose.swift": "// `--no-sandbox` because the bundle lives outside the workspace.",
+      "Sources/CallSite.swift": "let arguments = [\"run\", \"--no-sandbox\", path]",
+    },
+  )
+  assert(found["Sources/Prose.swift"] == nil, "a comment mentioning the flag is not a call site")
+  assert(found["Sources/CallSite.swift"] != nil, "a quoted argument is a call site")
+}
+
+/**
+ * The census decides by absence, so reading nothing has to be distinguishable
+ * from finding nothing. The report carries the count that lets the gate tell
+ * them apart.
+ */
+pipeline test_report_separates_reading_nothing_from_finding_nothing() {
+  const read_nothing = check_sandbox_exceptions({}, [], {}, [])
+  assert(read_nothing.swiftSourcesRead == 0, "an empty census reports that it read nothing")
+  const found_nothing = check_sandbox_exceptions(
+    {},
+    [],
+    {"Sources/Clean.swift": "let arguments = [\"run\", path]"},
+    [],
+  )
+  assert(found_nothing.swiftSourcesRead == 1, "a real census reports what it read")
+  assert(found_nothing.swiftExceptionCount == 0, "a clean tree finds no call site")
+  assert(found_nothing.ok, "a clean tree passes")
+}

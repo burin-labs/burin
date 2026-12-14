@@ -1,0 +1,5 @@
+/** The recorded sample succeeds only after the requested title actually changes. */
+pipeline test_recorded_demo_title(harness: Harness) {
+  const readme = harness.fs.read_text("README.md")
+  assert_eq(readme.split("\n")[0], "# My first Burin project")
+}

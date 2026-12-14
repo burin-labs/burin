@@ -1,0 +1,890 @@
+{
+  "_type": "tool_registry",
+  "tools": [
+    {
+      "name": "agent_await_resumption",
+      "description": "Suspend this agent and return control to its caller until a parent, operator, or resume trigger wakes it.",
+      "parameters": {
+        "reason": {
+          "type": "string"
+        },
+        "conditions": {
+          "type": "object"
+        }
+      }
+    },
+    {
+      "name": "agent_progress",
+      "description": "Report concise task progress to the host without ending the turn.",
+      "parameters": {
+        "entries": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object"
+        },
+        "replace": {
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "name": "ask_user",
+      "description": "Ask the user one short blocking question when the task stays genuinely underspecified after repo discovery or is blocked on a product/scope decision (behavior, API shape, placement, naming, limits, rollout, tradeoffs). Do not ask for facts the repo or tools can answer; prefer one decisive question over a list.",
+      "parameters": {
+        "question": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "bundle",
+      "description": "Batch up to 20 read-only look/search/glob calls into one turn, collapsing multi-file exploration from many turns into one. `ops`: [{call_id, tool, args}]; returns a dict keyed by call_id.",
+      "parameters": {
+        "ops": {
+          "type": "list"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "code_bundle",
+      "description": "Run a short read-only Harn snippet (NOT JS/Python) that composes look/search/glob through loops, conditionals, and data joins. `snippet` is the Harn body only (no entrypoint wrapper): bind with `let`, `return` a value, call bindings as `look({path})`/`search({query})`/`glob({pattern})`. Limits: 20 child calls, 30s, 64 KiB output; no imports, subprocesses, network, or writes. Prefer `bundle` for a fixed call list and a direct read tool for a single fact.",
+      "parameters": {
+        "snippet": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "max_operations": {
+          "type": "integer"
+        },
+        "max_output_bytes": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "timeout_ms": {
+          "type": "integer"
+        }
+      }
+    },
+    {
+      "name": "current_context_window",
+      "description": "Return {context_window, runtime_context_window, resolved} for the resolved model. Both windows are token counts and may be null when the catalog doesn't carry the model.",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "current_harn_version",
+      "description": "Return {harn_version} — the embedded Harn release this runtime was built from.",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "current_harness",
+      "description": "Return {harness} — the host shell embedding the runtime (e.g. \"editor\", \"harn\", \"claude-code\"). Reads HARN_HARNESS, falls back to \"harn\".",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "current_model",
+      "description": "Return the resolved {model, model_alias, family, tier, resolved} for the most recent llm_call on this thread.",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "current_provider",
+      "description": "Return the resolved {provider, tool_format, resolved} used for the most recent llm_call on this thread.",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "dashboard_attach_widget",
+      "description": "Attach a generated widget manifest to a Burin Home task card. The host writes the manifest under .burin/home/widgets/<widget_id>/manifest.json and rejects unsafe widget ids.",
+      "parameters": {
+        "card_id": {
+          "type": "string"
+        },
+        "manifest": {
+          "type": "object"
+        },
+        "title": {
+          "type": "string"
+        },
+        "widget_id": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "dashboard_create_task",
+      "description": "Create a task card in Burin Home. Use this for task cards the user should see in Home; do not write dashboard JSON manually.",
+      "parameters": {
+        "title": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "due_at": {
+          "type": "string"
+        },
+        "github_refs": {
+          "type": "string"
+        },
+        "issue_url": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "string"
+        },
+        "pull_request_url": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "run_ids": {
+          "type": "string"
+        },
+        "slack_refs": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "widget_refs": {
+          "type": "string"
+        },
+        "workflow_id": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "dashboard_get_state",
+      "description": "Inspect Burin Home dashboard state for the current project. Returns the dashboard document and load diagnostics without mutating Home.",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "dashboard_open_canvas",
+      "description": "Create or link a portable canvas reference from a Burin Home task. BurinCore records the reference; the GUI decides whether to open a native canvas tab.",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "canvas_document_id": {
+          "type": "string"
+        },
+        "card_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "dashboard_patch_state",
+      "description": "Apply one audited Burin Home event payload. Use this only for structured dashboard patches such as upsert_section, upsert_card, reorder_sections, or reorder_cards. Destructive payloads (replace_document, remove_section, remove_card) require host approval before passing destructive_approved=true.",
+      "parameters": {
+        "payload": {
+          "type": "object"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "destructive_approved": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "dashboard_schedule_job",
+      "description": "Record a delegated Harn job request in Burin Home. This does not run a scheduler inside Burin; it records the audited Home card for a job managed elsewhere.",
+      "parameters": {
+        "title": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "harn_run_id": {
+          "type": "string"
+        },
+        "harn_workflow_id": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "dashboard_update_task",
+      "description": "Update a Burin Home task card by id. Omitted fields are left unchanged.",
+      "parameters": {
+        "card_id": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "canvas_document_id": {
+          "type": "string"
+        },
+        "due_at": {
+          "type": "string"
+        },
+        "github_refs": {
+          "type": "string"
+        },
+        "issue_url": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "string"
+        },
+        "pull_request_url": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "run_ids": {
+          "type": "string"
+        },
+        "slack_refs": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "widget_refs": {
+          "type": "string"
+        },
+        "workflow_id": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "dashboard_write_bulletin",
+      "description": "Propose a profile bulletin in Burin Home for review. This does not append to prompt context or USER_PROFILE.md directly.",
+      "parameters": {
+        "bullet": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "confidence": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "list"
+        },
+        "expires_at": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "review_after": {
+          "type": "string"
+        },
+        "reviewed_records": {
+          "type": "list"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "scope_detail": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "delete",
+      "description": "Delete one workspace file. Use this for whole-file removals, stale test cleanup, and the delete half of a rename/move. Pass the project-relative `path` of the file to remove; for partial line deletion use `edit` with `action: \"delete_range\"` instead.",
+      "parameters": {
+        "path": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "dispatch",
+      "description": "Hand INDEPENDENT units of work to PARALLEL write-capable subagents (surface: look/edit/delete/scaffold/run_codemod), then join and return a combined report. Describe the change ONCE in `shared_context`; give each child a short `task` plus the `targets` globs it owns — a child READs anywhere but WRITEs only its targets, so siblings never collide. Children do NOT build/test — after dispatch returns, YOU verify the batch and handle any reported blocker. Use for a bulk change that splits into ~3+ independent units and is not a single mechanical codemod; not for one file, sequentially-dependent work, or small changes. One layer only — children cannot call dispatch or subagent.",
+      "parameters": {
+        "tasks": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "max_parallel": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "shared_context": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "edit",
+      "description": "Precise workspace edit. Measure twice, cut once: ground the exact current target (snapshot, `look`, `search`, or outline) before changing existing code, then pick the NARROWEST action whose preconditions hold and pass only its fields. **Every action requires `path` — on every call, including retries.** Wrong-action guard: add sibling/member -> `insert_function`/`insert_method`/`insert_after`; type/module/whole-file span -> `replace_range`/`exact_patch`/`create overwrite:true`; `replace_body` only a confirmed function/method body; `replace_symbol` only one declaration. Preserve surrounding style (indentation width/tabs, quote/string style, punctuation, blank-line density, nearby helper/import patterns) unless the task asks to reformat. Pass multiline strings with heredoc: `<<EOF\\n...\\nEOF`. For multiline fields, put the heredoc opener as the field value (for example `content: <<EOF`) before the raw content; never paste raw multiline content directly after a field name without `<<EOF`. The opener and closing sentinel are delimiters only; never repeat `<<EOF`, another `<<...` opener, or `EOF` inside the file content.\n\nActions (required fields in parens):\n- `create`(content) — new file; add `overwrite: true` to replace an existing file, and use it with full intended content for files you broke with earlier edits instead of stacking line-range repairs on a broken AST.\n- `append`(content) — plain EOF add; prefer a grounded `insert_after`/`exact_patch` for syntax-sensitive code.\n- `replace_body`(function_name, new_body) — swap a confirmed function/method body only (signature and braces preserved). NOT for classes/structs/enums/modules/test macros/whole files.\n- `replace_symbol`(symbol_name, new_text) — swap exactly one isolatable declaration. If rejected, re-read and use `replace_range`/`exact_patch`; do not retry the same structural edit.\n- `insert_function`(name, signature, body) — new top-level function; optional `position` end/start/after:Sym/before:Sym. `insert_method`(class, name, signature, body) — new member inside a type, preferred over `replace_range` for adding a member. `add_import`(import_statement). `remove_symbol`(function_name).\n- `replace_range`/`insert_after`/`insert_before`/`delete_range`(range_start or `anchor`, plus content) — macro/test blocks, localized whole type/class rewrites, localized insertions, or uncertain symbol kind. `anchor` (exact current line or unique substring) is safer than a guessed line number.\n- `exact_patch`(old_string, new_string) — replace one unique current span; copy `old_string` verbatim with enough surrounding context.\n- `ops` batch: omit top-level `action` and pass `ops: [...]` for several coordinated edits on the SAME `path`.\n\n`content`, `new_string`, `new_body`, and `new_text` are interchangeable replacement-text aliases — any one binds for any action.",
+      "parameters": {
+        "path": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "action": {
+          "type": "string"
+        },
+        "anchor": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "class": {
+          "type": "string"
+        },
+        "content": {
+          "type": "string"
+        },
+        "function_name": {
+          "type": "string"
+        },
+        "import_statement": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "new_body": {
+          "type": "string"
+        },
+        "new_string": {
+          "type": "string"
+        },
+        "new_text": {
+          "type": "string"
+        },
+        "old_string": {
+          "type": "string"
+        },
+        "ops": {
+          "type": "list"
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "position": {
+          "type": "string"
+        },
+        "range_end": {
+          "type": "number"
+        },
+        "range_start": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "signature": {
+          "type": "string"
+        },
+        "symbol_name": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "glob",
+      "description": "Find workspace files by a glob-like path pattern (e.g. `Tests/**/Providers/*.swift`, `**/providers.toml`); use `search` for text inside files and `look` for a known file.",
+      "parameters": {
+        "pattern": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "number"
+        },
+        "max_depth": {
+          "type": "number"
+        },
+        "max_results": {
+          "type": "number"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "load_skill",
+      "description": "Load the full instructions for a skill from the active skill catalog",
+      "parameters": {
+        "name": {
+          "type": "string"
+        },
+        "require_signature": {
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "name": "look",
+      "description": "Read/inspect workspace by path. `file` alone returns full numbered content for small files (≤200 lines) or a symbol outline for larger ones; add `intent: \"read\"` + `offset`/`limit` for a raw line range, or `folder` for a directory listing. `query` searches the symbol index (scope with `file`/`folder`); prefer `search({ query })` when `search` is in Selected tools. Other `intent`s: `full_text` (one symbol's source; requires file+query), `search` (text matches; requires query), `diagnostics` (LSP errors for a file), `changes` (turn version log), `hot` (recently-edited files), `callers` (reverse-dependency edges — the impact-analysis query before a non-trivial refactor).",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "direction": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "folder": {
+          "type": "string"
+        },
+        "intent": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "number"
+        },
+        "offset": {
+          "type": "number"
+        },
+        "query": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "since": {
+          "type": "number"
+        }
+      }
+    },
+    {
+      "name": "read_command_output",
+      "description": "Read a line range from the full output artifact returned by a prior `run` call. Pass `path`, `handle_id`, or `command_id` from a command result; for workspace files use `look`.",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "command_id": {
+          "type": "string"
+        },
+        "handle_id": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "number"
+        },
+        "offset": {
+          "type": "number"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "run",
+      "description": "Execute commands through Harn command-runner v2 for build/test/lint/format/git verification. NOT for read-only exploration (use `look`/`search`/`scan_workspace`) and NOT for writing files (use `edit` or `run_codemod`).\n\nPrefer `intent: \"test\"|\"build\"|\"lint\"` over spelling the runner — the resolver detects the project ecosystem in `cwd` and picks the canonical command; refine with `filter` (test) or `target`/`release` (build). Use `command` for a surgical shell invocation, `argv` for structured args with shell-sensitive whitespace/quotes (if both `argv` and `intent` are set, argv wins), or `commands` for a small independent fanout run in parallel (keep dependent commands out of one array).\n\nAfter edits, run the narrowest meaningful verification before declaring completion. Results carry the real exit code; small output is inline, large output goes to an artifact you page with `read_command_output({ path, offset, limit })`. Do NOT pipe build/test to `tail`/`head`/`grep` (or `&& grep …`) — the shell then reports the FILTER's exit code, masking pass/fail; the harness already surfaces errors failure-first, so use `read_command_output` instead.",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "argv": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "commands": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "filter": {
+          "type": "string"
+        },
+        "intent": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "release": {
+          "type": "boolean"
+        },
+        "target": {
+          "type": "string"
+        },
+        "timeout_ms": {
+          "type": "number"
+        }
+      }
+    },
+    {
+      "name": "run_codemod",
+      "description": "Preview or apply a Harn rule-engine codemod. Dry-run is the default and returns per-file unified diffs, safety buckets, and a `preview_id`. To write, rerun with `dry_run: false` and the current `preview_id`; the handler recomputes the preview and refuses stale previews or changes above behavior-preserving safety.",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "dry_run": {
+          "type": "boolean"
+        },
+        "fix": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "max_files": {
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "preview_id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "rule_id": {
+          "type": "string"
+        },
+        "rule_pack": {
+          "type": "string"
+        },
+        "rule_path": {
+          "type": "string"
+        },
+        "rule_toml": {
+          "type": "string"
+        },
+        "safety": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "scaffold",
+      "description": "Deterministic template-driven file creation — prefer over edit create for a new file. Default/`create` writes the best matching template and returns a content snapshot + outline for follow-up grounded edits; `list` enumerates templates (optional `language`/`category`); `get` previews the best match for a `path`. If it fails 'File already exists', edit the file instead; if 'No matching template', use edit create. In same-package test files, do not redeclare helpers that already live in sibling test files.",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "intent": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "overwrite": {
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "source_path": {
+          "type": "string"
+        },
+        "test_name": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "scan_workspace",
+      "description": "Structural AST/code scan returning matches plus data tables. Use only for syntactic code patterns with `pattern` + `language` (e.g. `console.log($ARG)`). Not for bare identifiers, quoted strings, regex, or text lookup; for known files use `look`, and when Selected tools includes `search`, use `search({ query: \"...\" })` for literal text or identifiers.",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "max_files": {
+          "type": "integer"
+        },
+        "max_matches": {
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "paths": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "search",
+      "description": "Search project text. Default grep-like (exact symbol, literal substring, or regex-like pattern); use `intent: \"identifier\"` for an O(1) inverted-index lookup of exhaustive exact-identifier hits.",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "file_glob": {
+          "type": "string"
+        },
+        "intent": {
+          "type": "string"
+        },
+        "max_results": {
+          "type": "number"
+        },
+        "path": {
+          "type": "string"
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "rank_query": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "word": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "subagent",
+      "description": "Delegate one focused READ-ONLY research/planning subtask to a nested agent (surface: look/search/scan_workspace; no writes, runs, or nested subagents). Returns one concise summary. Use only to split a major task into a clearly-scoped investigation (e.g. how a subsystem works before editing, or planning a multi-file refactor); not for small inspections you can do in a call or two, and not as a substitute for writing code yourself.",
+      "parameters": {
+        "task": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "expected_output": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "verify",
+      "description": "Run the active task verification command without retyping it, after edits when the task or Verification Sheet provides an exact verifier. Same process evidence as `run({ intent: \"test\" })`; do not pass `command:` (use `run({ command: ... })` for a different, justified command).",
+      "parameters": {
+        "_nl_intent": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "timeout_ms": {
+          "type": "number"
+        }
+      }
+    },
+    {
+      "name": "web_fetch",
+      "description": "Fetch a specific URL and return a task-conditioned summary of the extracted page content.",
+      "parameters": {
+        "url": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "raw": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    {
+      "name": "web_search",
+      "description": "Search the web for external documentation or facts when local code is insufficient.",
+      "parameters": {
+        "query": {
+          "type": "string"
+        },
+        "_nl_intent": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,436 @@
+import { llm_text, llm_tool_call, with_scenario, with_temp_dir } from "std/testing"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { feature_flags_reset_freeze } from "../../pipelines/lib/host/feature-flags"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import {
+  burin_completion_verification_status_for_messages,
+} from "../../pipelines/lib/runtime/completion-judge-shards/arbitration"
+import { completion_receipt_for_session } from "../../pipelines/lib/runtime/completion-receipt"
+import { record_turn_evidence } from "../../pipelines/lib/runtime/evidence/callback"
+import {
+  completion_gate_parse_structural_diagnostic_profile,
+} from "../../pipelines/lib/runtime/evidence/diagnostics"
+import {
+  clear_session_evidence,
+  read_pending_evidence,
+  store_pending_observations,
+} from "../../pipelines/lib/runtime/evidence/history"
+import {
+  PendingObservationBatch,
+  VerificationRules,
+  read_pending_batch,
+} from "../../pipelines/lib/runtime/evidence/model"
+import { observations } from "../../pipelines/lib/runtime/evidence/read-results"
+import { build_evidence } from "../../pipelines/lib/runtime/evidence/reducer"
+import { source_version_from_messages } from "../../pipelines/lib/runtime/evidence/source-version"
+import { host_verification_result_for_session } from "../../pipelines/lib/types/host-verification"
+import {
+  clear_stop_policy_variant,
+  pin_stop_policy_variant,
+  reverify_conversions_key,
+} from "./test_workflow_runtime_post_turn_callbacks"
+import { unified_loop_host_mocks, unified_loop_project_mocks } from "./unified_loop_test_helpers"
+
+fn rules() -> VerificationRules {
+  return VerificationRules {
+    declared_command: "python3 check.py",
+    project_command: "",
+    host_run_verification: true,
+    max_change_credit: 0,
+  }
+}
+
+fn write_result(call_id: string) -> dict {
+  return {
+    tool_name: "edit",
+    tool_call_id: call_id,
+    result: {data: {mutation_status: "applied", changed_paths: ["app.py"]}},
+  }
+}
+
+fn check_result(call_id: string, status: string, handle: string = "") -> dict {
+  return {
+    tool_name: "run",
+    tool_call_id: call_id,
+    result: {
+      text: "Test result",
+      data: {
+        run_outcome: {
+          schema: "burin.tool_run_outcome.v1",
+          command: rules().declared_command,
+          command_status: status,
+          exit_code: status == "running" ? nil : status == "succeeded" ? 0 : 1,
+          handle_id: handle,
+          intent: "test",
+        },
+      },
+    },
+  }
+}
+
+pipeline test_pending_evidence_round_trip_rejects_bad_records(harness: Harness) {
+  let failed = check_result("check-1", "failed")
+  failed.result.data.test_outcome = {
+    total: 1,
+    passed: 0,
+    failed: 1,
+    skipped: 0,
+    errors: 0,
+    time: nil,
+    failures: [],
+    status: "failed",
+    execution: "executed",
+    scope: "test",
+  }
+  const facts = observations(harness, [write_result("edit-1"), failed], rules(), "callback")
+  const batch = PendingObservationBatch {observations: facts}
+  assert(facts[1]?.command?.test_outcome != nil, "the test counts must reach the saved record")
+  let saved = json_parse(json_stringify(batch))
+  const restored = read_pending_batch(saved)
+  assert_eq(restored, batch, "stored evidence must keep every typed field")
+  saved.observations[1].command.result = "maybe"
+  const bad = try {
+    read_pending_batch(saved)
+  }
+  assert(is_err(bad), "an invalid result must fail the read")
+  const missing = try {
+    read_pending_batch({observations: [{identity: "only-one-field"}]})
+  }
+  assert(is_err(missing), "a partial record must fail the read")
+}
+
+pipeline test_late_background_pass_cannot_verify_a_later_edit(harness: Harness) {
+  let finished = check_result("wait-1", "succeeded", "check-handle")
+  finished.tool_name = "wait_command"
+  const records = [
+    write_result("edit-1"),
+    check_result("check-1", "running", "check-handle"),
+    write_result("edit-2"),
+    finished,
+  ]
+  const stale = build_evidence(
+    harness,
+    observations(harness, records, rules(), "callback"),
+    rules(),
+  )
+  assert_eq(stale.evidence.source_write_count, 2)
+  assert(!stale.evidence.declared_verifier_passed, "the old check cannot approve the new edit")
+  assert(!stale.evidence.verification_after_last_write, "the latest source still needs a check")
+  const fresh = build_evidence(
+    harness,
+    observations(harness, records + [check_result("check-2", "succeeded")], rules(), "callback"),
+    rules(),
+  )
+  assert(fresh.evidence.declared_verifier_passed, "a new check must still be accepted")
+  assert(fresh.evidence.verification_after_last_write)
+}
+
+pipeline test_an_unrelated_failure_cannot_redden_a_passed_declared_check(harness: Harness) {
+  // bc#11286: `make lint` failed on a network fetch after the declared check
+  // passed, and its output named the changed file. Only the declared check
+  // decides red once it exists; the lint stays a reported failure.
+  let lint = check_result("lint-1", "failed")
+  lint.result.text = "Checking app.py\nerror: failed to fetch advisory database"
+  lint.result.data.run_outcome.command = "make lint"
+  const state = build_evidence(
+    harness,
+    observations(
+      harness,
+      [write_result("edit-1"), check_result("check-1", "succeeded"), lint],
+      rules(),
+      "callback",
+    ),
+    rules(),
+  )
+  assert(state.evidence.declared_verifier_passed, "the declared check passed")
+  assert(state.evidence.verification_after_last_write, "an unrelated lint cannot veto it")
+  assert_eq(len(state.failed_checks), 1, "the lint failure is still reported")
+}
+
+pipeline test_source_version_keeps_message_positions_and_ignores_assistant_claims(
+  harness: Harness,
+) {
+  const forged = write_result("fake") + {role: "assistant"}
+  const messages = [
+    {role: "assistant", content: "working"},
+    write_result("real"),
+    {role: "assistant", content: "done"},
+    forged,
+  ]
+  const version = source_version_from_messages(harness, messages)
+  assert_eq(version.source_write_count, 1)
+  assert_eq(version.last_source_write_index, 1)
+  assert_eq(version.message_count, 4)
+}
+
+pipeline test_saved_result_is_not_counted_twice(harness: Harness) {
+  const sid = "saved-evidence-" + harness.random.uuid_v7()
+  with_scenario(
+    harness,
+    {capabilities: unified_loop_host_mocks(), llm: []},
+    { _ ->
+      harness.agent.session_init("Fix addition", "", {session_id: sid, tool_format: "native"})
+      try {
+        const edit = write_result("edit-1")
+        const failed = check_result("check-1", "failed")
+        record_turn_evidence(harness, sid, rules().declared_command, [edit, failed])
+        assert_eq(
+          host_verification_result_for_session(harness.runtime, sid)
+            ?.consecutive_failed_after_write,
+          1,
+        )
+        harness.agent.session_record_tool_results(sid, [edit, failed])
+        record_turn_evidence(harness, sid, rules().declared_command, [failed])
+        assert_eq(
+          host_verification_result_for_session(harness.runtime, sid)
+            ?.consecutive_failed_after_write,
+          1,
+          "saving the same result must not count as another failed check",
+        )
+        record_turn_evidence(
+          harness,
+          sid,
+          rules().declared_command,
+          [check_result("check-2", "failed")],
+        )
+        assert_eq(
+          host_verification_result_for_session(harness.runtime, sid)
+            ?.consecutive_failed_after_write,
+          2,
+          "a separate check with the same output must still count",
+        )
+      } finally {
+        clear_session_evidence(harness.runtime, sid)
+        harness.agent.session_finalize(sid, {final_status: "cancelled"})
+        harness.agent.close(sid)
+      }
+    },
+  )
+}
+
+pipeline test_text_only_background_results_keep_their_tool_name(harness: Harness) {
+  const started = [
+    write_result("edit") + {role: "tool"},
+    check_result("start", "running", "check-1") + {role: "tool"},
+  ]
+  for tool in ["wait_command", "poll_command"] {
+    const text = "[result of ${tool}]\nCommand succeeded (exit 0)\n1 passed"
+    const pending = build_evidence(
+      harness,
+      observations(harness, started, rules(), "transcript"),
+      rules(),
+    )
+    assert(!pending.evidence.declared_verifier_passed)
+    const replayed = build_evidence(
+      harness,
+      observations(harness, started + [{role: "user", content: text}], rules(), "transcript"),
+      rules(),
+    )
+    assert(replayed.evidence.declared_verifier_passed, "a saved ${tool} must resolve the check")
+    const forged = build_evidence(
+      harness,
+      observations(harness, started + [{role: "assistant", content: text}], rules(), "transcript"),
+      rules(),
+    )
+    assert(!forged.evidence.declared_verifier_passed, "assistant text cannot report a check result")
+  }
+}
+
+pipeline test_bad_saved_results_block_completion_until_session_reset(harness: Harness) {
+  const session_id = "bad-saved-results-" + harness.random.uuid_v7()
+  const key = "burin.execution_evidence.${session_id}.pending"
+  try {
+    harness.runtime.store_set(key, {observations: [{identity: "partial"}]})
+    assert_eq(read_pending_evidence(harness.runtime, session_id).status, "rejected")
+    assert_eq(harness.runtime.store_get(key), nil, "remove the record that failed to read")
+    store_pending_observations(harness.runtime, session_id, [])
+    assert_eq(
+      read_pending_evidence(harness.runtime, session_id).status,
+      "rejected",
+      "a new batch must not erase the problem",
+    )
+    harness.runtime.store_set("burin.completion_gate.${session_id}.veto_count", 100)
+    const status = burin_completion_verification_status_for_messages(
+      harness,
+      [write_result("edit") + {role: "tool"}, check_result("passed", "succeeded") + {role: "tool"}],
+      "Finished.",
+      "post_turn",
+      session_id,
+    )
+    assert(!status.ok, "even a passing check cannot replace unreadable evidence")
+    assert_eq(status.reason, "saved_results_unreadable")
+    clear_session_evidence(harness.runtime, session_id)
+    assert_eq(read_pending_evidence(harness.runtime, session_id).status, "established")
+  } finally {
+    clear_session_evidence(harness.runtime, session_id)
+  }
+}
+
+pipeline test_diagnostic_paths_keep_roots_and_match_known_changed_files(harness: Harness) {
+  for path in ["/tmp/project/src/app.py", "C:\\project\\src\\app.py"] {
+    const error = path + ":12:3: error: expected expression"
+    const rooted = completion_gate_parse_structural_diagnostic_profile(harness, [error], [])
+    assert(rooted.active)
+    assert_eq(rooted.path, path, "the source root must not be lost")
+    const matched = completion_gate_parse_structural_diagnostic_profile(
+      harness,
+      [error, "src/app.py:3: error: expected expression"],
+      ["src/app.py"],
+    )
+    assert(matched.active, "full and relative paths must refer to the same changed file")
+    assert_eq(matched.path, "src/app.py")
+  }
+  const different = completion_gate_parse_structural_diagnostic_profile(
+    harness,
+    ["/first/app.py:1: error: expected expression", "/second/app.py:2: error: expected expression"],
+    [],
+  )
+  assert(!different.active, "two source files must not become one repair target")
+}
+
+pipeline test_real_loop_stops_clearly_when_saved_results_cannot_be_read(harness: Harness) {
+  reset_bootstrap_cache("")
+  feature_flags_reset_freeze()
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, "app.py"), "answer = 2\n")
+      const session_id = "unreadable-loop-" + harness.random.uuid_v7()
+      with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(root, {selected_tool_format: "native"}),
+          llm: [llm_tool_call("look", {file: "app.py"}, "look-1")],
+        },
+        { _ ->
+          harness.runtime.store_set(
+            "burin.execution_evidence.${session_id}.pending",
+            {observations: [{identity: "partial"}]},
+          )
+          try {
+            const result = run_turn(harness, {session_id: session_id}, "Read app.py.", "agent")
+            assert_eq(
+              len(harness.llm.mock_calls()),
+              1,
+              "the loop must reach its tool-result callback",
+            )
+            assert_eq(
+              result.last_run.stop_reason,
+              "saved_results_unreadable",
+              json_stringify(result),
+            )
+            assert(
+              result.text.contains("Start a new session"),
+              "show the recovery action: " + result.text,
+            )
+            assert_eq(read_pending_evidence(harness.runtime, session_id).status, "rejected")
+          } finally {
+            clear_session_evidence(harness.runtime, session_id)
+          }
+        },
+      )
+    },
+  )
+  feature_flags_reset_freeze()
+  reset_bootstrap_cache("")
+}
+
+/** Red check evidence never causes the real loop to manufacture another edit. */
+pipeline test_real_loop_accepts_a_stop_and_preserves_its_red_check(harness: Harness) {
+  run_checked_repair(harness, "reverify_on_forced_stop")
+}
+
+pipeline test_real_loop_does_not_convert_a_stop_to_verification_repair(harness: Harness) {
+  run_checked_repair(harness, "verify_repair")
+}
+
+fn run_checked_repair(harness: Harness, stop_variant: string) -> nil {
+  reset_bootstrap_cache("")
+  feature_flags_reset_freeze()
+  pin_stop_policy_variant(harness.runtime, stop_variant)
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, "app.py"), "answer = 0\n")
+      harness.fs.write_text(
+        path_join(root, "check.py"),
+        "from app import answer\nassert answer == 2, 'wrong answer'\nprint('1 passed')\n",
+      )
+      const sid = "real-loop-evidence-" + harness.random.uuid_v7()
+      const task = "Set answer to 2 in app.py. Verify with python3 check.py."
+      with_scenario(
+        harness,
+        {
+          capabilities: unified_loop_project_mocks(
+            root,
+            {selected_tool_format: "native", verify_command: "python3 check.py"},
+          ),
+          llm: [
+            llm_tool_call("look", {file: "app.py"}, "look-1"),
+            llm_tool_call(
+              "edit",
+              {
+                path: "app.py",
+                action: "exact_patch",
+                old_string: "answer = 0",
+                new_string: "answer = 1",
+              },
+              "edit-1",
+            ),
+            llm_tool_call("verify", {}, "check-1"),
+            llm_text("<user_response>Finished.</user_response><done>##DONE##</done>"),
+            llm_tool_call(
+              "edit",
+              {
+                path: "app.py",
+                action: "exact_patch",
+                old_string: "answer = 1",
+                new_string: "answer = 2",
+              },
+              "edit-2",
+            ),
+            llm_tool_call("verify", {}, "check-2"),
+            llm_text("<user_response>Fixed and checked.</user_response><done>##DONE##</done>"),
+            llm_text("{\"verdict\":\"done\",\"detail\":\"The repair passed its check.\"}"),
+          ],
+        },
+        { _ ->
+          const result = run_turn(harness, {session_id: sid}, task, "agent")
+          const calls = harness.llm.mock_calls()
+          const receipt = completion_receipt_for_session(harness.runtime, sid)
+          assert_eq(harness.fs.read_text(path_join(root, "app.py")), "answer = 1\n")
+          assert(len(calls) < 7, "the stop must leave the scripted repair unconsumed")
+          assert(receipt != nil, "the completion policy must read the shared evidence")
+          assert(!receipt.product_session.declared_verifier_passed, json_stringify(receipt))
+          assert(!receipt.gate_passed && !receipt.product_session.passed, json_stringify(receipt))
+          assert_eq(receipt.stop_decision.accepted, true)
+          const checks = observations(
+            harness,
+            harness.agent.session_messages(sid),
+            rules(),
+            "transcript",
+          )
+            .filter({ fact -> fact.command != nil })
+            .map({ fact -> fact.command?.result })
+            .to_list()
+          assert_eq(checks, ["failed"], "the real failed command must reach the evidence owner")
+          assert(receipt.product_session.any_verification_ran)
+          assert_eq(result.text, "Finished.")
+          if stop_variant == "verify_repair" {
+            assert_eq(
+              harness.runtime.store_get(reverify_conversions_key(sid)) ?? 0,
+              1,
+              "the earlier red-check repair may fire once, but the final stop adds no repair",
+            )
+          }
+        },
+      )
+    },
+  )
+  feature_flags_reset_freeze()
+  reset_bootstrap_cache("")
+  clear_stop_policy_variant(harness.runtime)
+  return nil
+}

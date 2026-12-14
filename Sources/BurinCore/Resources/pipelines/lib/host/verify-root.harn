@@ -1,0 +1,125 @@
+// lib/host/verify-root.harn
+//
+// WHERE THE ACTIVE VERIFIER RUNS. A person starts Burin in their main checkout
+// and the agent does the work in a linked git worktree it admitted for the task:
+// `run` takes that worktree as its `cwd` and edits name files there by absolute
+// path. `verify` used to run the active verifier at the session's project root
+// regardless, so it tested the main checkout rather than the change: slow (a cold
+// `cargo test --workspace` of main) and vacuous, because nothing it compiled was
+// what the agent wrote (a dogfood GPT-6 Sol session, 2026-09-27).
+//
+// The verifier now runs where the session's latest write landed, when that is a
+// different linked worktree of the SAME repository. Same repository is checked
+// by Harn's read-only repository identity capability, which a tool's consent
+// preparation may call. A write into an unrelated checkout, a scratch directory,
+// or a file outside any repository leaves the verifier at the project root.
+import { agent_session_messages } from "std/agent/state"
+import { active_session_goal_id } from "../agent/session_goal"
+import { changed_paths, write_was_applied } from "../runtime/evidence/writes"
+import { declared_write } from "../runtime/tool-mutation-receipts"
+import { host_project_root } from "./workspace"
+
+/**
+ * The absolute path of the most recent successful write in `messages`, or "".
+ * An edit receipt names its path relative to the project root, which is how a
+ * worktree nested under the main checkout shows up, so a relative token is
+ * resolved against that root rather than dropped. `path_is_absolute` is Harn's
+ * cross-platform check: it accepts `C:\\…`, `C:/…` and UNC paths on every host,
+ * so a Windows absolute path never takes the relative branch.
+ */
+pub fn latest_written_path(harness: Harness, messages: list) -> string {
+  let latest = ""
+  for message in messages ?? [] {
+    if !write_was_applied(harness, message) {
+      continue
+    }
+    for path in changed_paths(message) {
+      const trimmed = to_string(path ?? "").trim()
+      if !trimmed {
+        continue
+      }
+      latest = if path_is_absolute(trimmed) {
+        trimmed
+      } else {
+        path_join(host_project_root(harness), trimmed)
+      }
+    }
+  }
+  return latest
+}
+
+/**
+ * The directory the active verifier should run in, or "" for the project root.
+ * Non-empty only when the session's latest write landed in a different linked
+ * worktree of the project's own repository.
+ */
+pub fn session_verify_root(harness: Harness, session_id: string = "") -> string {
+  const sid = session_id ? session_id : active_session_goal_id(pick(harness, ["env", "agent"]))
+  guard sid else {
+    return ""
+  }
+  guard harness.agent.exists(sid) else {
+    return ""
+  }
+  const messages = agent_session_messages(harness.agent, sid)
+  return verify_root_for_messages(harness, messages ?? [])
+}
+
+/** Prove that every current write belongs to the project's own worktree. */
+pub fn writes_are_in_project_worktree(harness: Harness, results: list) -> bool {
+  const root = host_project_root(harness)
+  const project = repository_identity(harness.tools, root)
+  if !project?.worktree_root || !project?.common_directory {
+    return false
+  }
+  let saw_write = false
+  for result in results {
+    if !write_was_applied(harness, result) {
+      continue
+    }
+    saw_write = true
+    const typed = [result, result?.result, result?.raw_output].any(
+      { source -> type_of(source) == "dict" && declared_write(source) == true },
+    )
+    const paths = changed_paths(result)
+    if !typed || len(paths) == 0 {
+      return false
+    }
+    for path in paths {
+      const text = path.trim().replace("\\", "/")
+      if !text || path_is_absolute(text) || text.split("/").contains("..") {
+        return false
+      }
+      const identity = repository_identity(harness.tools, dirname(path_join(root, text)))
+      if !identity?.worktree_root || !identity?.common_directory
+        || identity.worktree_root != project.worktree_root
+        || identity.common_directory != project.common_directory {
+        return false
+      }
+    }
+  }
+  return saw_write
+}
+
+/** `session_verify_root` over an explicit transcript. */
+pub fn verify_root_for_messages(harness: Harness, messages: list) -> string {
+  const written = latest_written_path(harness, messages)
+  guard written else {
+    return ""
+  }
+  const project_root = host_project_root(harness)
+  const project = repository_identity(harness.tools, project_root)
+  const write = repository_identity(harness.tools, dirname(written))
+  guard project?.common_directory && write?.common_directory == project.common_directory else {
+    return ""
+  }
+  return write.worktree_root == project.worktree_root ? "" : write.worktree_root
+}
+
+/** Harn's read-only repository identity for `directory`, or nil outside a repository. */
+fn repository_identity(tools: HarnessTools, directory: string) -> dict? {
+  const identity = try {
+    tools.git_repository_identity({repo: directory})
+  }
+  return is_err(identity) ? nil : unwrap(identity)
+}

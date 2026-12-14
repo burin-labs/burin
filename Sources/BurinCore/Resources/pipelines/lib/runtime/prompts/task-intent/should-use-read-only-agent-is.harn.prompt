@@ -1,0 +1,1 @@
+- should_use_read_only_agent is true when the agent should answer with read/search/inspect tools only and must not expose write or shell execution tools. It is false when the person also asks to work on, fix, or implement something, now or together with you ("pick a ticket and let's tackle it"), even when exploring comes first.

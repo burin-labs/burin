@@ -1,0 +1,630 @@
+import { shell_quote_arg } from "../lang/shell"
+// lib/host/env-diagnose.harn — read-only project environment diagnosis.
+//
+// Single implementation of the diagnosis that used to exist twice natively
+// (Swift ProjectEnvironmentDiagnosisMaterializer and Rust
+// crates/burin-tui/host/src/env_diagnosis.rs). Probes are strictly
+// READ-ONLY: `command -v` binary resolution, `--version` reads of already
+// resolved interpreters, and marker-file checks. Recommendations are MINED,
+// never invented — every string is a verbatim setup verb found in the target
+// repo's own Makefile, CI workflows, or scripts.
+//
+// The output shape matches the persisted `.burin/env-diagnosis.json`
+// contract consumed by `lib/grounding/env-diagnosis.harn` and the eval
+// preflight (`scripts/lib/diagnose-env.harn` remains the eval-side
+// implementation because it also owns eval-only install/abort gating).
+import { resolve_logical_executable } from "./command-resolver"
+import { ProcessProbeResult, host_process_probe } from "./process-probe"
+
+/** One missing or available capability reported by environment diagnosis. */
+pub struct EnvironmentDiagnosisProbe {
+  role: string
+  displayName: string
+  found: bool?
+  checkBinary: string?
+  triedPaths: list<string>?
+  scope: string?
+  served: bool?
+  reason: string?
+}
+
+/** The finite installed-vs-declared runtime comparison vocabulary. */
+pub type EnvironmentDiagnosisVersionStatus = "match" | "mismatch" | "tool-missing"
+
+/**
+ * Runtime-version fact map. `tool` is a Harn reserved keyword and cannot be a
+ * struct field, while the persisted cross-host document already owns that key;
+ * all five values are normalized strings here rather than exposing a freeform
+ * payload.
+ */
+pub type EnvironmentDiagnosisVersionFact = dict<string, string>
+
+/** One ecosystem whose declared dependencies have not been materialized. */
+pub struct EnvironmentDiagnosisDependencyFact {
+  ecosystem: string
+  lockfile: string
+  missingMarker: string
+}
+
+/** Verify-command probe result, split into observations and actionable gaps. */
+pub struct EnvironmentDiagnosisVerifyProbe {
+  probes: list<EnvironmentDiagnosisProbe>
+  missing_tools: list<EnvironmentDiagnosisProbe>
+}
+
+/** The complete persisted read-only environment diagnosis fact. */
+pub struct EnvironmentDiagnosis {
+  ready: bool
+  project: string
+  language: string?
+  languageName: string?
+  languageConfidence: float?
+  missing_tools: list<EnvironmentDiagnosisProbe>
+  missing_lsp: list<EnvironmentDiagnosisProbe>
+  declared_vs_installed_versions: list<EnvironmentDiagnosisVersionFact>
+  uninstalled_deps: list<EnvironmentDiagnosisDependencyFact>
+  recommendations: list<string>
+  probes: list<EnvironmentDiagnosisProbe>
+  evaluatedAt: string
+}
+
+/** Probe commands run with a neutral English message locale (LC_MESSAGES=C). */
+const ENV_DIAGNOSE_LOCALE_ENV = {LC_MESSAGES: "C", DOTNET_CLI_UI_LANGUAGE: "en"}
+
+const ENV_DIAGNOSE_VERSION_SPECS = [
+  {
+    tool: "ruby",
+    declared_from: ".ruby-version",
+    command: "ruby --version",
+    pattern: "ruby\\s+(\\d+\\.\\d+\\.\\d+)",
+  },
+  {
+    tool: "node",
+    declared_from: ".nvmrc",
+    command: "node --version",
+    pattern: "v?(\\d+\\.\\d+\\.\\d+)",
+  },
+  {
+    tool: "python",
+    declared_from: ".python-version",
+    command: "",
+    pattern: "Python\\s+(\\d+\\.\\d+\\.\\d+)",
+  },
+]
+
+fn env_diagnose_version_command(harness: Harness, spec: dict) -> string {
+  if spec?.tool == "python" {
+    return resolve_logical_executable(harness, "python") + " --version"
+  }
+  return to_string(spec?.command ?? "")
+}
+
+const ENV_DIAGNOSE_DEPENDENCY_MARKERS = [
+  {ecosystem: "node", lockfile: "package.json", missing_marker: "node_modules"},
+  {ecosystem: "ruby", lockfile: "Gemfile.lock", missing_marker: "vendor/bundle"},
+  {ecosystem: "python", lockfile: "poetry.lock", missing_marker: ".venv"},
+  {ecosystem: "rust", lockfile: "Cargo.lock", missing_marker: "target"},
+  {ecosystem: "php", lockfile: "composer.lock", missing_marker: "vendor"},
+  {ecosystem: "elixir", lockfile: "mix.lock", missing_marker: "deps"},
+]
+
+const ENV_DIAGNOSE_SETUP_VERBS = [
+  "bundle install",
+  "npm ci",
+  "npm install",
+  "yarn install",
+  "pnpm install",
+  "pip install",
+  "poetry install",
+  "uv sync",
+  "uv pip install",
+  "gem install",
+  "cargo build",
+  "cargo fetch",
+  "composer install",
+  "go mod download",
+  "go mod tidy",
+  "mvn dependency:resolve",
+  "mvn test",
+  "gradle build",
+  "./gradlew build",
+  "mix deps.get",
+  "dotnet restore",
+  "rustup component",
+  "rustup toolchain",
+  "brew install",
+  "apt-get install",
+]
+
+const ENV_DIAGNOSE_ECOSYSTEM_COMMAND_ALIASES = [
+  {ecosystem: "node", aliases: ["npm", "yarn", "pnpm", "node"]},
+  {ecosystem: "ruby", aliases: ["bundle", "gem", "ruby"]},
+  {ecosystem: "python", aliases: ["pip", "poetry", "uv", "python", "python3"]},
+  {ecosystem: "rust", aliases: ["cargo", "rustup", "rustc"]},
+  {ecosystem: "go", aliases: ["go"]},
+  {ecosystem: "php", aliases: ["composer", "php"]},
+  {ecosystem: "java", aliases: ["mvn", "gradle", "./gradlew", "java"]},
+  {ecosystem: "elixir", aliases: ["mix", "elixir"]},
+  {ecosystem: "dotnet", aliases: ["dotnet"]},
+  {ecosystem: "csharp", aliases: ["dotnet"]},
+]
+
+/** Default fact-file path the diagnosis is materialized to. */
+pub fn env_diagnose_fact_path(root: string) -> string {
+  return path_join(root, ".burin", "env-diagnosis.json")
+}
+
+fn env_diagnose_exists(fs: HarnessFs, path: string) -> bool {
+  return try {
+    fs.exists(path)
+  } catch {
+    false
+  }
+}
+
+fn env_diagnose_read_text(fs: HarnessFs, path: string) -> string {
+  return try {
+    fs.read_text(path)
+  } catch {
+    ""
+  }
+}
+
+fn env_diagnose_first_line(fs: HarnessFs, path: string) -> string {
+  const raw = env_diagnose_read_text(fs, path)
+  if !raw {
+    return ""
+  }
+  return (raw.split("\n")[0] ?? "").trim()
+}
+
+fn env_diagnose_run_shell(
+  tools: HarnessTools,
+  root: string,
+  command: string,
+  timeout_ms: int,
+) -> ProcessProbeResult {
+  return host_process_probe(
+    tools,
+    root,
+    {
+      mode: "shell",
+      command: command,
+      timeout_ms: timeout_ms,
+      env: ENV_DIAGNOSE_LOCALE_ENV,
+      env_mode: "patch",
+    },
+  )
+}
+
+// --- Verify-tool probe -----------------------------------------------------------
+/** Split a command into shell words (quotes + backslash escapes honored). */
+pub fn env_diagnose_shell_words(command: string) -> list<string> {
+  let words: list<string> = []
+  let current = ""
+  let quote = ""
+  let escaping = false
+  for ch in chars(command) {
+    if escaping {
+      current = current + ch
+      escaping = false
+      continue
+    }
+    if ch == "\\" {
+      escaping = true
+      continue
+    }
+    if quote {
+      if ch == quote {
+        quote = ""
+      } else {
+        current = current + ch
+      }
+      continue
+    }
+    if ch == "'" || ch == "\"" {
+      quote = ch
+      continue
+    }
+    if ch.trim() == "" {
+      if current {
+        words = words + [current]
+        current = ""
+      }
+      continue
+    }
+    current = current + ch
+  }
+  if current {
+    words = words + [current]
+  }
+  return words
+}
+
+fn env_diagnose_is_env_assignment(token: string) -> bool {
+  if !token.contains("=") {
+    return false
+  }
+  const name = token.split("=")[0] ?? ""
+  if !name {
+    return false
+  }
+  return regex_match("^[A-Za-z0-9_]+$", name) != nil
+}
+
+/** First real executable token of a verify command (skips env/flags/guards). */
+pub fn env_diagnose_first_executable_token(command: string) -> string? {
+  for token in env_diagnose_shell_words(command) {
+    if token == "env"
+      || starts_with(token, "-")
+      || env_diagnose_is_env_assignment(token)
+      || ["cd", "test", "[", "[[", "if", "then"].contains(token) {
+      continue
+    }
+    return token
+  }
+  return nil
+}
+
+fn env_diagnose_executable_exists(harness: Harness, root: string, executable: string) -> bool {
+  if executable.contains("/") || executable.contains("\\") {
+    const path = if starts_with(executable, "/") {
+      executable
+    } else {
+      path_join(root, executable)
+    }
+    return env_diagnose_exists(harness.fs, path)
+  }
+  const result = env_diagnose_run_shell(
+    harness.tools,
+    root,
+    "command -v ${shell_quote_arg(harness.system, executable)}",
+    3000,
+  )
+  return result.exit_code == 0 && result.stdout.trim() != ""
+}
+
+fn env_diagnose_verify_probe(
+  harness: Harness,
+  root: string,
+  verify_command: string,
+) -> EnvironmentDiagnosisVerifyProbe {
+  const executable = env_diagnose_first_executable_token(verify_command)
+  if executable == nil {
+    return EnvironmentDiagnosisVerifyProbe {probes: [], missing_tools: []}
+  }
+  const name = to_string(executable)
+  const found = env_diagnose_executable_exists(harness, root, name)
+  const probe = EnvironmentDiagnosisProbe {
+    role: "verify-tool",
+    displayName: name,
+    found: found,
+    checkBinary: nil,
+    triedPaths: nil,
+    scope: nil,
+    served: nil,
+    reason: nil,
+  }
+  if found {
+    return EnvironmentDiagnosisVerifyProbe {probes: [probe], missing_tools: []}
+  }
+  return EnvironmentDiagnosisVerifyProbe {
+    probes: [probe],
+    missing_tools: [
+      EnvironmentDiagnosisProbe {
+        role: "verify-tool",
+        displayName: name,
+        found: false,
+        checkBinary: name,
+        triedPaths: [name],
+        scope: nil,
+        served: nil,
+        reason: nil,
+      },
+    ],
+  }
+}
+
+// --- Declared vs installed runtime versions ---------------------------------------
+/** Declared-vs-installed runtime facts for .ruby-version / .nvmrc / .python-version. */
+fn env_diagnose_version_facts(
+  harness: Harness,
+  root: string,
+) -> list<EnvironmentDiagnosisVersionFact> {
+  let facts: list<EnvironmentDiagnosisVersionFact> = []
+  for spec in ENV_DIAGNOSE_VERSION_SPECS {
+    const declared = env_diagnose_first_line(harness.fs, path_join(root, spec.declared_from))
+    if !declared {
+      continue
+    }
+    const probe = env_diagnose_run_shell(
+      harness.tools,
+      root,
+      env_diagnose_version_command(harness, spec),
+      5000,
+    )
+    const output = probe.stdout
+    let installed = ""
+    if probe.exit_code == 0 {
+      const captures = regex_captures(to_string(spec.pattern), output)
+      installed = to_string((captures[0]?.groups ?? [])[0] ?? "")
+    }
+    const status: EnvironmentDiagnosisVersionStatus = if !installed {
+      "tool-missing"
+    } else if installed == declared
+      || starts_with(installed, "${declared}.") {
+      "match"
+    } else {
+      "mismatch"
+    }
+    facts = facts
+      + [
+        {
+          tool: spec.tool,
+          declaredFrom: spec.declared_from,
+          declared: declared,
+          installed: if installed {
+            installed
+          } else {
+            "missing"
+          },
+          status: status,
+        },
+      ]
+  }
+  return facts
+}
+
+// --- Uninstalled declared dependencies ---------------------------------------------
+/** Lockfile-declared ecosystems whose install marker is missing. */
+fn env_diagnose_dependency_facts(
+  fs: HarnessFs,
+  root: string,
+) -> list<EnvironmentDiagnosisDependencyFact> {
+  let deps: list<EnvironmentDiagnosisDependencyFact> = []
+  for spec in ENV_DIAGNOSE_DEPENDENCY_MARKERS {
+    if env_diagnose_exists(fs, path_join(root, to_string(spec.lockfile)))
+      && !env_diagnose_exists(fs, path_join(root, to_string(spec.missing_marker))) {
+      deps = deps
+        + [
+          EnvironmentDiagnosisDependencyFact {
+            ecosystem: spec.ecosystem,
+            lockfile: spec.lockfile,
+            missingMarker: spec.missing_marker,
+          },
+        ]
+    }
+  }
+  return deps
+}
+
+// --- Mined setup recommendations ---------------------------------------------------
+/** Setup verbs found verbatim in one file. */
+fn env_diagnose_commands_from_file(fs: HarnessFs, path: string) -> list<string> {
+  const text = env_diagnose_read_text(fs, path)
+  if !text {
+    return []
+  }
+  let found: list<string> = []
+  for verb in ENV_DIAGNOSE_SETUP_VERBS {
+    if text.contains(verb) {
+      found = found + [verb]
+    }
+  }
+  return found
+}
+
+fn env_diagnose_dir_files(fs: HarnessFs, dir: string, suffixes: list<string>) -> list<string> {
+  const entries = try {
+    fs.list_dir(dir)
+  } catch {
+    []
+  }
+  let out: list<string> = []
+  for name in entries {
+    for suffix in suffixes {
+      if ends_with(name, suffix) {
+        out = out + [path_join(dir, name)]
+        break
+      }
+    }
+  }
+  return out
+}
+
+fn env_diagnose_mined_setup_commands(fs: HarnessFs, root: string) -> list<string> {
+  let commands: list<string> = []
+  for file in ["Makefile", "GNUmakefile", "makefile"] {
+    commands = commands + env_diagnose_commands_from_file(fs, path_join(root, file))
+  }
+  for path in env_diagnose_dir_files(fs, path_join(root, ".github", "workflows"), [".yml", ".yaml"]) {
+    commands = commands + env_diagnose_commands_from_file(fs, path)
+  }
+  for path in env_diagnose_dir_files(fs, path_join(root, "scripts"), [".sh"]) {
+    commands = commands + env_diagnose_commands_from_file(fs, path)
+  }
+  return commands
+}
+
+/** True when a command's first executable token matches an ecosystem/tool alias. */
+pub fn env_diagnose_command_matches_alias(command: string, alias: string) -> bool {
+  const expected = to_string(alias ?? "").lower().trim()
+  guard expected else {
+    return false
+  }
+  const executable = to_string(env_diagnose_first_executable_token(command) ?? "").lower()
+  guard executable else {
+    return false
+  }
+  if executable == expected {
+    return true
+  }
+  if !expected.contains("/") && executable.ends_with("/${expected}") {
+    return true
+  }
+  return false
+}
+
+fn env_diagnose_recommendation_applies(
+  command: string,
+  broken_ecosystems: list<string>,
+  missing_tool_names: list<string>,
+  broken_runtime_tools: list<string>,
+) -> bool {
+  const lower = command.lower()
+  for spec in ENV_DIAGNOSE_ECOSYSTEM_COMMAND_ALIASES {
+    if broken_ecosystems.contains(spec.ecosystem ?? "") {
+      for alias in spec.aliases ?? [] {
+        if env_diagnose_command_matches_alias(command, to_string(alias ?? "")) {
+          return true
+        }
+      }
+    }
+  }
+  if lower.contains("brew install") || lower.contains("apt-get install")
+    || lower.contains("gem install") {
+    return len(missing_tool_names) > 0 || len(broken_runtime_tools) > 0
+  }
+  for tool_name in missing_tool_names {
+    if env_diagnose_command_matches_alias(command, to_string(tool_name)) {
+      return true
+    }
+  }
+  return false
+}
+
+fn env_diagnose_recommendations(
+  fs: HarnessFs,
+  root: string,
+  missing_tools: list<EnvironmentDiagnosisProbe>,
+  versions: list<EnvironmentDiagnosisVersionFact>,
+  deps: list<EnvironmentDiagnosisDependencyFact>,
+) -> list<string> {
+  let broken_ecosystems: list<string> = []
+  for dep in deps {
+    const ecosystem = dep.ecosystem
+    if ecosystem && !broken_ecosystems.contains(ecosystem) {
+      broken_ecosystems = broken_ecosystems + [ecosystem]
+    }
+  }
+  let missing_tool_names: list<string> = []
+  for missing in missing_tools {
+    const name = missing.displayName
+    if name && !missing_tool_names.contains(name) {
+      missing_tool_names = missing_tool_names + [name]
+    }
+  }
+  let broken_runtime_tools: list<string> = []
+  for fact in versions {
+    if fact["status"] != "match" {
+      const tool_name = fact["tool"]
+      if tool_name && !broken_runtime_tools.contains(tool_name) {
+        broken_runtime_tools = broken_runtime_tools + [tool_name]
+      }
+    }
+  }
+  let seen: list<string> = []
+  let out: list<string> = []
+  for command in env_diagnose_mined_setup_commands(fs, root) {
+    if seen.contains(command) {
+      continue
+    }
+    seen = seen + [command]
+    if env_diagnose_recommendation_applies(
+      command,
+      broken_ecosystems,
+      missing_tool_names,
+      broken_runtime_tools,
+    ) {
+      out = out + [command]
+    }
+  }
+  return out
+}
+
+// --- Host semantic-diagnostics fact (D4) --------------------------------------------
+/**
+ * Honest `missing_lsp` facts. When the attached host does NOT serve
+ * `lsp.diagnostics`, the post-edit ladder degrades to syntax-only checks and
+ * a clean result does NOT prove type-correctness — surface that capability
+ * gap so the agent prefers running the build/tests. The entry carries
+ * `served: false` so the advisory renderer distinguishes it from
+ * registered-but-uninstalled per-language servers.
+ */
+fn env_diagnose_missing_lsp(
+  runtime: HarnessRuntime,
+  serves_lsp: bool?,
+) -> list<EnvironmentDiagnosisProbe> {
+  const serves = if serves_lsp != nil {
+    serves_lsp ? true : false
+  } else {
+    try {
+      runtime.host_has("lsp", "diagnostics")
+    } catch {
+      false
+    }
+  }
+  if serves {
+    return []
+  }
+  return [
+    EnvironmentDiagnosisProbe {
+      role: "lsp",
+      scope: "host",
+      served: false,
+      displayName: "semantic diagnostics",
+      found: nil,
+      checkBinary: nil,
+      triedPaths: nil,
+      reason:
+        "this host does not serve semantic (LSP/type) diagnostics; post-edit checks are syntax-only",
+    },
+  ]
+}
+
+// --- Entry points ---------------------------------------------------------------------
+/**
+ * Run the full read-only diagnosis for `root`. `serves_lsp` overrides the
+ * host semantic-diagnostics fact when the invoking surface knows it (the IDE
+ * serves `lsp.diagnostics` but materializes through a one-shot VM that has
+ * no lsp host callbacks); nil probes `host_has("lsp", "diagnostics")`.
+ */
+pub fn env_diagnose(
+  harness: Harness,
+  root: string,
+  verify_command: string = "",
+  serves_lsp: bool? = nil,
+) -> EnvironmentDiagnosis {
+  const verify = env_diagnose_verify_probe(harness, root, verify_command)
+  const missing_tools = verify.missing_tools
+  const versions = env_diagnose_version_facts(harness, root)
+  const deps = env_diagnose_dependency_facts(harness.fs, root)
+  const recommendations = env_diagnose_recommendations(
+    harness.fs,
+    root,
+    missing_tools,
+    versions,
+    deps,
+  )
+  let version_blockers = false
+  for fact in versions {
+    if ["mismatch", "tool-missing"].contains(fact["status"]) {
+      version_blockers = true
+    }
+  }
+  const ready = len(missing_tools) == 0 && !version_blockers && len(deps) == 0
+  return EnvironmentDiagnosis {
+    ready: ready,
+    project: root,
+    language: nil,
+    languageName: nil,
+    languageConfidence: nil,
+    missing_tools: missing_tools,
+    missing_lsp: env_diagnose_missing_lsp(harness.runtime, serves_lsp),
+    declared_vs_installed_versions: versions,
+    uninstalled_deps: deps,
+    recommendations: recommendations,
+    probes: verify.probes,
+    evaluatedAt: date_format(harness.clock.now().timestamp, "%Y-%m-%dT%H:%M:%SZ"),
+  }
+}

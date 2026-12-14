@@ -1,0 +1,20 @@
+import { llm_text, with_llm_mocks } from "std/testing"
+
+fn main(harness: Harness) -> int {
+  const token = "ghp_${"abcdefghijklmnopqrstuvwxyz0123456789ABCD"}"
+  let padding = ""
+  for i in range(0, 240) {
+    padding = "${padding}safe fixture context. "
+  }
+  const replies = with_llm_mocks(
+    harness.llm,
+    [llm_text("inline ${token}"), llm_text("${padding}${token}")],
+    { ->
+      const first = harness.llm.call("inline request", nil, {provider: "mock", model: "mock"})
+      const second = harness.llm.call("CAS request", nil, {provider: "mock", model: "mock"})
+      return [first, second]
+    },
+  )
+  harness.stdio.println(len(replies) == 2)
+  return 0
+}

@@ -1,0 +1,6 @@
+fn reviewer_spec() -> dict {
+  return {
+    name: "reviewer",
+    description: "You review the diff for correctness bugs. Report each finding with its file and line, and never edit the workspace yourself.",
+  }
+}

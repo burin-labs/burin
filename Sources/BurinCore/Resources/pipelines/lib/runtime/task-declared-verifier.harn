@@ -1,0 +1,123 @@
+import {
+  completion_gate_strip_fenced_blocks,
+} from "./completion-judge-shards/verify-feedback-and-diagnostic-set"
+import { completion_gate_command_has_test_runner } from "./evidence/messages"
+import { read_only_command } from "./evidence/read-results"
+
+/** Bare words that end an unquoted command and begin the sentence around it. */
+const TASK_COMMAND_PROSE_WORDS = [
+  "in",
+  "inside",
+  "within",
+  "from",
+  "at",
+  "on",
+  "to",
+  "for",
+  "so",
+  "with",
+  "against",
+  "until",
+  "before",
+  "after",
+  "when",
+  "once",
+  "again",
+  "and",
+  "then",
+]
+
+/** Shell operators that make unquoted task text more than one command. */
+const TASK_COMMAND_SHELL_OPERATORS = [";", "&", "|", ">", "<", "$(", "`", "\n", "\r"]
+
+pub fn single_task_verifier(harness: Harness, command: string, approved: bool = false) -> string {
+  for operator in TASK_COMMAND_SHELL_OPERATORS {
+    if command.contains(operator) {
+      return ""
+    }
+  }
+  if completion_gate_command_has_test_runner(harness, command) {
+    return command
+  }
+  // A person can approve a direct assertion such as grep, whose exit status
+  // is meaningful even though it is not a test runner.
+  return approved && read_only_command(command, "") ? command : ""
+}
+
+/** Keep the leading command tokens of unquoted task text, up to the first prose word. */
+fn task_command_without_trailing_prose(candidate: string) -> string {
+  let kept = []
+  for token in candidate.split(" ") {
+    if TASK_COMMAND_PROSE_WORDS.contains(token.lower()) {
+      break
+    }
+    kept = kept + [token]
+  }
+  return kept.join(" ").trim()
+}
+
+/** A single imperative test command in the person's task is a declaration. */
+pub fn task_declared_verify_command(harness: Harness, task: string) -> string {
+  const source = completion_gate_strip_fenced_blocks(to_string(task ?? ""))
+  if regex_match(
+    r"(?i)\b(?:do not|don't|dont|never|avoid)\s+(?:run\b|(?:verify|use)\s+[^`\n.!?;]*command:\s*`)",
+    source,
+  ) {
+    return ""
+  }
+  // A verifier field or a verify imperative supplies one quoted value.
+  // Generic command labels and bare code examples are not declarations.
+  const labelled = regex_captures(
+    r"(?i)(?:\bverification command:|\bverifier command:|\bverify\s+[^`\n.!?;]*\bcommand:)\s*`([^`\n]+)`",
+    source,
+  )
+    ?? []
+  if len(labelled) > 0 {
+    return len(labelled) == 1 ? single_task_verifier(
+      harness,
+      to_string(labelled[0]?.groups[0] ?? "").trim(),
+    ) : ""
+  }
+  const matches = regex_captures(r"(?i)\brun\s+([^\n]+)", source) ?? []
+  if len(matches) == 0 {
+    // A stated acceptance check is a declaration even when phrased as an
+    // outcome rather than an imperative ("`cargo test` must pass"). Require
+    // one quoted command so other code snippets cannot be mistaken for it.
+    const required = regex_captures(r"(?i)`([^`\n]+)`\s+must\s+pass\b", source) ?? []
+    if len(required) != 1 {
+      return ""
+    }
+    const command = to_string(required[0]?.groups[0] ?? "").trim()
+    return single_task_verifier(harness, command)
+  }
+  if len(matches) != 1 {
+    return ""
+  }
+  let candidate = to_string(matches[0]?.groups[0] ?? "").trim()
+  const remainder = candidate.lower()
+  if remainder.contains(" and run ") || remainder.contains(" then run ")
+    || remainder.contains(". run ") {
+    return ""
+  }
+  if candidate.starts_with("`") {
+    const close = candidate.substring(1).index_of("`")
+    if close < 0 {
+      return ""
+    }
+    candidate = candidate.substring(1, close + 1)
+  } else {
+    candidate = ((candidate.split(", ")[0] ?? "").split(". ")[0] ?? "").trim()
+    if candidate.ends_with(".") {
+      candidate = candidate[0:len(candidate) - 1]
+    }
+    // Unquoted text holds exactly one command: a shell operator means the
+    // person asked for several, which only an explicit host verifier may say.
+    for operator in TASK_COMMAND_SHELL_OPERATORS {
+      if candidate.contains(operator) {
+        return ""
+      }
+    }
+    candidate = task_command_without_trailing_prose(candidate)
+  }
+  return single_task_verifier(harness, candidate)
+}

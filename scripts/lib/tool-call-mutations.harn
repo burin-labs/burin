@@ -1,0 +1,245 @@
+type Seed = {name: string, tool: string, form: "json" | "expression", text: string}
+
+type Mutation = {name: string, kind: "label", token: string} \
+  | {name: string, kind: "opener", open: string, close: string} \
+  | {name: string, kind: "fence", spelling: string} \
+  | {name: string, kind: "truncate", percent: int} \
+  | {name: string, kind: "compose", broken: "truncated" | "unclosed", first: bool} \
+  | {name: string, kind: "unclosed" | "inline" | "prose" | "switch" | "empty"}
+
+pub type MutationCase = {
+  id: string,
+  digest: string,
+  grammar: "mutation",
+  shape: string,
+  captureToolFormat: "generated",
+  source: "mutation",
+  provenance: {runId: string, callId: string, iteration: int, file: "generated"},
+  observedParsedCalls: int,
+  observedNativeCalls: int,
+  bodyComplete: bool,
+  callIntended: bool,
+  intentSource: "mutation_seed" | "prose_control",
+  expectedToolName: string?,
+  argsExpectedNonempty: bool,
+  boundaryLoss: nil,
+  chars: int,
+  text: string,
+}
+
+const COMPOSITION = [
+  "truncated_then_good",
+  "good_then_truncated",
+  "unclosed_then_good",
+  "good_then_unclosed",
+]
+
+fn seeds() -> list<Seed> {
+  const content = "def go(x):\n    \"\"\"doc {brace}\"\"\"\n    return \"a\\tb\"\n"
+  const body =
+    "{\"name\":\"edit\",\"arguments\":{\"action\":\"create\",\"path\":\"src/go.py\",\"content\":${json_stringify(content)}}}"
+  return [
+    {
+      name: "fenced_json",
+      form: "json",
+      tool: "look",
+      text: "```tool\n{\"name\": \"look\", \"arguments\": {\"file\": \"src/a.py\"}}\n```",
+    },
+    {
+      name: "tagged_json",
+      form: "json",
+      tool: "look",
+      text:
+        "<tool_call>\n{\"name\": \"look\", \"arguments\": {\"file\": \"src/a.py\"}}\n</tool_call>",
+    },
+    {
+      name: "tagged_paren",
+      form: "expression",
+      tool: "look",
+      text: "<tool_call>look({\"file\": \"src/a.py\"})</tool_call>",
+    },
+    {name: "fenced_hard_body", form: "json", tool: "edit", text: "```tool\n${body}\n```"},
+    {
+      name: "tagged_hard_body",
+      form: "json",
+      tool: "edit",
+      text: "<tool_call>\n${body}\n</tool_call>",
+    },
+  ]
+}
+
+fn label_token(text: string, token: string) -> string? {
+  for opener in ["<tool_call>", "```tool"] {
+    const at = text.index_of(opener)
+    if at >= 0 {
+      const cut = at + len(opener)
+      return "${text[:cut]}${token}\n${regex_replace("^\n", "", text[cut:])}"
+    }
+  }
+  return nil
+}
+
+fn swap_opener(text: string, open: string, close: string) -> string? {
+  if text.contains("<tool_call>") {
+    return text.replace("<tool_call>", open).replace("</tool_call>", close)
+  }
+  if regex_match(r"(?:^|\n)```tool", text) != nil {
+    return regex_replace("```$", close, text.replace("```tool", open))
+  }
+  return nil
+}
+
+fn unclosed(text: string) -> string? {
+  if text.contains("</tool_call>") {
+    return text.replace("</tool_call>", "")
+  }
+  return text.ends_with("```") ? text[:len(text) - 3] : nil
+}
+
+fn prefix(text: string, percent: int) -> string {
+  return text[:len(text) * percent / 100]
+}
+
+fn operators() -> list<Mutation> {
+  return [
+    {name: "label_token_tool", kind: "label", token: "tool"},
+    {name: "label_token_json", kind: "label", token: "json"},
+    {name: "opener_angle_tool", kind: "opener", open: "<tool>", close: "</tool>"},
+    {name: "opener_tool_use", kind: "opener", open: "<tool_use>", close: "</tool_use>"},
+    {name: "opener_brackets", kind: "opener", open: "[[tool]]", close: "[[/tool]]"},
+    {
+      name: "opener_function_call",
+      kind: "opener",
+      open: "<function_call>",
+      close: "</function_call>",
+    },
+    {name: "fence_spelling_tool_code", kind: "fence", spelling: "tool_code"},
+    {name: "fence_spelling_json", kind: "fence", spelling: "json"},
+    {name: "fence_spelling_tool_call", kind: "fence", spelling: "tool_call"},
+    {name: "missing_closer", kind: "unclosed"},
+    {name: "inline_backticks", kind: "inline"},
+    {name: "prose_wrapping", kind: "prose"},
+    {name: "mid_span_switch", kind: "switch"},
+    {name: "empty_args", kind: "empty"},
+    {name: "truncate_at_50", kind: "truncate", percent: 50},
+    {name: "truncate_at_85", kind: "truncate", percent: 85},
+    {name: "truncated_then_good", kind: "compose", broken: "truncated", first: true},
+    {name: "good_then_truncated", kind: "compose", broken: "truncated", first: false},
+    {name: "unclosed_then_good", kind: "compose", broken: "unclosed", first: true},
+    {name: "good_then_unclosed", kind: "compose", broken: "unclosed", first: false},
+  ]
+}
+
+fn apply_mutation(text: string, mutation: Mutation) -> string? {
+  match mutation.kind {
+    "label" -> { return label_token(text, mutation.token) }
+    "opener" -> { return swap_opener(text, mutation.open, mutation.close) }
+    "fence" -> { return text.contains("```tool") ? text.replace(
+      "```tool",
+      "```${mutation.spelling}",
+    ) : nil }
+    "truncate" -> { return prefix(text, mutation.percent) }
+    "unclosed" -> { return unclosed(text) }
+    "inline" -> { return "Calling the tool now: `${text.replace("\n", " ")}`" }
+    "prose" -> { return "I need to read the file before editing it, so that I do not overwrite anything.\n\n${text}\n\nOnce I have seen it I will write the test." }
+    "switch" -> {
+      const other = swap_opener(text, "<tool>", "</tool>")
+      return other == nil ? nil : "${text}\n${other}"
+    }
+    "empty" -> { return regex_replace(
+      r"\(\s*\{(?s:.*?)\}\s*\)",
+      "({})",
+      regex_replace(r#""arguments"\s*:\s*\{(?s:.*?)\}\s*\}"#, r#""arguments": {}}"#, text),
+    ) }
+    "compose" -> {
+      const broken = mutation.broken == "truncated" ? prefix(text, 60) : unclosed(text)
+      if broken == nil {
+        return nil
+      }
+      return mutation.first ? "${broken}\n${text}" : "${text}\n${broken}"
+    }
+  }
+}
+
+/** Judge the first argument object independently of the tool parser being tested. */
+fn body_complete(text: string) -> bool {
+  const start = text.index_of("{")
+  if start < 0 {
+    return false
+  }
+  let depth = 0
+  let quoted = false
+  let escaped = false
+  for character in text[start:].chars() {
+    if quoted {
+      if escaped {
+        escaped = false
+      } else if character == "\\" {
+        escaped = true
+      } else if character == "\"" {
+        quoted = false
+      }
+    } else if character == "\"" {
+      quoted = true
+    } else if character == "{" {
+      depth += 1
+    } else if character == "}" {
+      depth -= 1
+      if depth == 0 {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+pub fn mutation_corpus() -> {seeds: int, operators: int, controls: int, rows: list<MutationCase>} {
+  const inputs = seeds()
+  const mutations = operators()
+  let rows: list<MutationCase> = []
+  let controls = 0
+  for seed in inputs {
+    for mutation in mutations {
+      const text = apply_mutation(seed.text, mutation)
+      if text == nil || text == seed.text {
+        continue
+      }
+      const complete = body_complete(text)
+      const reference = mutation.name == "inline_backticks" && seed.form == "expression"
+      const intended = !reference
+        && (!mutation.name.starts_with("truncate_")
+          || regex_match(
+            r"```tool|<tool_call>|<tool>|<tool_use>|<function_call>|\[\[[A-Za-z_][A-Za-z0-9_]*\]\]",
+            text,
+          )
+            != nil)
+      if !intended {
+        controls += 1
+      }
+      rows.push(
+        {
+          id: "${seed.name}.${mutation.name}",
+          digest: sha256(text)[:16],
+          grammar: "mutation",
+          shape: "mutation.${mutation.name}",
+          captureToolFormat: "generated",
+          source: "mutation",
+          provenance: {runId: seed.name, callId: mutation.name, iteration: 0, file: "generated"},
+          observedParsedCalls: -1,
+          observedNativeCalls: 0,
+          bodyComplete: complete,
+          callIntended: intended,
+          intentSource: intended ? "mutation_seed" : "prose_control",
+          expectedToolName: intended ? seed.tool : nil,
+          argsExpectedNonempty: intended && mutation.name != "empty_args"
+            && (complete || COMPOSITION.contains(mutation.name)),
+          boundaryLoss: nil,
+          chars: len(text),
+          text: text,
+        },
+      )
+    }
+  }
+  require len(rows) > 0 && controls > 0, "mutation corpus must measure calls and negative controls"
+  return {seeds: len(inputs), operators: len(mutations), controls: controls, rows: rows}
+}

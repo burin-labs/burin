@@ -1,0 +1,27 @@
+/**
+ * Env-passthrough fixture for the burin-tui-app env-var parity test (#1424).
+ *
+ * Bucket-2 vars (`BURIN_COMPACTION_*`, `BURIN_CTX_MODE`, `BURIN_OTEL_*`, ...)
+ * are NOT wired per-var in the Rust TUI: they "just work" because the
+ * in-process harn engine thread (`ChannelTransport::spawn`) shares the client
+ * process's environment, exactly like the Node TUI's subprocess inherits its
+ * parent env. This pipeline proves that path end to end without an LLM: it
+ * reads an arbitrary env var via `harness.env.get(...)` (the same accessor
+ * the runtime pipelines use) and emits the value
+ * back as the turn's response. The test sets the var on the parent process
+ * before spawning the engine and asserts the value round-trips into the UI's
+ * message store.
+ *
+ * Must be a `pipeline` (not a `pub fn`) so harn picks it as the turn entry —
+ * see `echo_turn.harn` for the same constraint.
+ *
+ * ACP shadows `emit_response` with a session-local builtin that streams an
+ * `agent_message_chunk` into the TUI timeline. Its typed contract accepts the
+ * `{text}` envelope; `harness.runtime.emit_response` instead routes through
+ * host/call and does not reach this fixture's LocalHostResponder timeline.
+ */
+pipeline default(harness: Harness) {
+  const value: string = harness.env.get("BURIN_ENV_PASSTHROUGH_PROBE") ?? "<unset>"
+  harness.runtime.emit_response({text: value})
+  return value
+}

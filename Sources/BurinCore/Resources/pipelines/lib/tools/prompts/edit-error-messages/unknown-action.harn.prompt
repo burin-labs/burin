@@ -1,0 +1,1 @@
+Error: Unknown file-update action '{{ action }}'. Valid actions: create, append, replace_body, replace_symbol, insert_function, insert_method, add_import, remove_symbol, replace_range, insert_after, insert_before, delete_range, exact_patch. To edit an existing file, use replace_body, replace_symbol, replace_range, or exact_patch.

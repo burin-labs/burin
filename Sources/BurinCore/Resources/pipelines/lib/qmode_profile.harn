@@ -1,0 +1,130 @@
+// lib/qmode_profile.harn
+//
+// Three-layer USER_PROFILE.md loader/writer for the question-at-a-time
+// planner. Scopes:
+//
+//   user    — `<home_dir>/.harn/USER_PROFILE.md`        (every project)
+//   project — `<project_root>/.harn/USER_PROFILE.md`    (this checkout, shared in git)
+//   cwd     — `<cwd>/.harn/USER_PROFILE.md`             (this directory)
+//
+// Harn owns deterministic profile reads. Preference proposals route through
+// dashboard.write_bulletin so the host keeps the product-specific review UI
+// and pending memory projection, without an extra agent wrapper capability.
+import { host_pipeline_input } from "host/runtime"
+import { host_project_root, host_read_text } from "host/workspace"
+
+/** Best-effort path preview for tests/debug output. Host writes are authoritative. */
+pub fn qmode_profile_path_for_scope(harness: Harness, scope: string) -> string {
+  const normalized = (scope ?? "").trim().lower()
+  if normalized == "user" {
+    return path_join(harness.fs.home_dir(), ".harn", "USER_PROFILE.md")
+  }
+  if normalized == "cwd" {
+    const input = host_pipeline_input(harness.env)
+    const cwd = input?.execution?.cwd
+      ?? host_project_root(harness)
+    return path_join(cwd, ".harn", "USER_PROFILE.md")
+  }
+  return path_join(host_project_root(harness), ".harn", "USER_PROFILE.md")
+}
+
+fn qmode_profile_host_args(harness: Harness) -> dict {
+  const workspace_root = host_project_root(harness)
+  const input = host_pipeline_input(harness.env)
+  const cwd = input?.execution?.cwd ?? workspace_root
+  return {workspace_root: workspace_root, cwd: cwd}
+}
+
+fn render_profile_layer(harness: Harness, layer: dict) -> string {
+  const body = (layer?.body ?? "").trim()
+  if !body {
+    return ""
+  }
+  const scope = layer?.scope ?? "project"
+  const path = layer?.path ?? qmode_profile_path_for_scope(harness, scope)
+  return "<profile scope=\"${scope}\" path=\"${path}\">\n${body}\n</profile>"
+}
+
+fn qmode_profile_layer(harness: Harness, scope: string) -> dict? {
+  const path = qmode_profile_path_for_scope(harness, scope)
+  const body = (host_read_text(harness, path) ?? "").trim()
+  if !body {
+    return nil
+  }
+  return {scope: scope, path: path, body: body}
+}
+
+/**
+ * Concatenate the three profile layers (most-specific last). Empty when no
+ * profile exists anywhere.
+ */
+pub fn qmode_load_profile_layers(harness: Harness) -> string {
+  let blocks: list = []
+  let seen_paths: list = []
+  for scope in ["user", "project", "cwd"] {
+    const layer = qmode_profile_layer(harness, scope)
+    if !layer {
+      continue
+    }
+    if seen_paths.contains(layer.path) {
+      continue
+    }
+    seen_paths = seen_paths + [layer.path]
+    const block = render_profile_layer(harness, layer)
+    if block {
+      blocks = blocks + [block]
+    }
+  }
+  return join(blocks, "\n\n")
+}
+
+/**
+ * Propose a single preference bulletin for review. Accepted bulletins
+ * enter future prompt context through the host memory layer; pending
+ * proposals stay out of the prompt.
+ */
+pub fn qmode_append_user_pref(harness: Harness, scope: string, bullet: string) -> string {
+  const trimmed_bullet = (bullet ?? "").trim()
+  if !trimmed_bullet {
+    return "Error: bullet was empty."
+  }
+  const normalized = (scope ?? "").trim().lower()
+  if normalized != "user" && normalized != "project" && normalized != "cwd" {
+    return "Error: scope must be one of 'user', 'project', 'cwd'. Got '${scope ?? ""}'."
+  }
+  let params = qmode_profile_host_args(harness)
+    + {
+      scope: normalized == "user" ? "user" : "project",
+      bullet: trimmed_bullet,
+      title: "Profile preference proposal",
+      provenance_summary: "Proposed by save_user_pref",
+    }
+  if normalized == "cwd" {
+    const cwd = params?.cwd ?? host_project_root(harness)
+    params = params
+      + {
+        scope_detail: cwd,
+        evidence: [{id: "cwd:${cwd}", kind: "file", label: "Requested for cwd ${cwd}"}],
+      }
+  }
+  const response_result = try {
+    host_call("dashboard.write_bulletin", params)
+  }
+  if !is_ok(response_result) {
+    return "Error: failed to save preference."
+  }
+  const response = unwrap(response_result) ?? {}
+  if response?.is_error {
+    return "Error: ${response?.error ?? "failed to save preference."}"
+  }
+  if response?.deduplicated ?? false {
+    return "Already saved (no-op)."
+  }
+  if response?.review_state == "pending_review" {
+    return "Proposed in Profile Bulletins for review."
+  }
+  if !(response?.written ?? false) {
+    return "Preference proposal was not written."
+  }
+  return "Proposed in Profile Bulletins for review."
+}

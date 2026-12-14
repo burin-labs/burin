@@ -1,0 +1,297 @@
+// tests/test_read_only_run_is_not_verification.harn
+//
+// With no declared verifier, a `run` that only read the workspace is not the
+// verification after a write. Falsifier (a dogfood GPT-6 Sol session,
+// 2026-09-27): turn one wrote a test, turn two ran `git status && rg` and exited
+// 0, and every successful `run` then counted as a pass. The gate passed, the
+// turn read `verified_after_write` (which suppresses the terminal judge as
+// already proven), and the TUI said "Verified" under a reply that said the fix,
+// the test, and the PR were all still missing.
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import { shell_command_from_cmd_list } from "../../pipelines/lib/tools/run-command-normalize"
+import { reset_session_goal } from "./goal_session_fixture"
+import {
+  with_empty_project,
+  workflow_command_result_fixture,
+  workflow_completion_gate_payload,
+} from "./workflow_runtime_test_helpers"
+
+const UNMET: string =
+  "I have not fixed it, rerun the test successfully, committed, pushed, or opened the PR."
+
+fn after_write_run(
+  sid: string,
+  run: dict,
+  written_path: string = "scripts/tests/test_eval_label_polarity_harn.harn",
+) -> dict {
+  return workflow_completion_gate_payload(
+    [
+      {role: "tool", name: "edit", content: "Updated ${written_path}"},
+      run,
+      {role: "assistant", content: "${UNMET}\n<done>${done_sentinel()}</done>"},
+    ],
+  )
+    + {session_id: sid}
+}
+
+pipeline test_a_read_only_run_after_a_write_is_not_verification(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "read-only-run-not-verification"
+      reset_session_goal(harness.agent, sid)
+      const status = burin_completion_verification_status(
+        harness,
+        after_write_run(
+          sid,
+          // The dogfood command also paged a file with `sed -n '1,105p'`; Harn reads
+          // that stage as a read from harn#8975, and this case adds it at the repin.
+          {
+            role: "tool",
+            name: "run",
+            content:
+              "Command succeeded (exit 0): git status --short && rg -n 'raw_tool_calls|tool_calls' scripts/lib/eval-*.harn | head -90\nM scripts/tests/test_eval_label_polarity_harn.harn\nscripts/lib/eval-outcome.harn:12: tool_calls",
+          },
+        ),
+      )
+      assert(
+        status.reason != "verified_after_write",
+        "a read-only run must not verify the write: ${json_stringify(status)}",
+      )
+      assert(!status.ok, "the gate must not pass on a read: ${json_stringify(status)}")
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}
+
+/** Control: a test run keeps verifying, with no declared verifier and no intent. */
+pipeline test_a_test_run_after_a_write_still_verifies(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const sid = "test-run-still-verifies"
+      reset_session_goal(harness.agent, sid)
+      const status = burin_completion_verification_status(
+        harness,
+        after_write_run(
+          sid,
+          workflow_command_result_fixture(
+            harness,
+            "pytest -q tests/test_calc.py",
+            "5 passed in 0.03s",
+            0,
+            "",
+          ),
+          "tests/test_calc.py",
+        ),
+      )
+      assert(
+        status.ok && status.reason == "verified_after_write",
+        "a passing test run still verifies: ${json_stringify(status)}",
+      )
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+}
+
+/** The offline TUI has no declared verifier; its concrete sample check must count. */
+pipeline test_offline_sample_verifier_uses_undeclared_product_gate(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      let case_index = 0
+      for executable in [
+        "/Applications/Burin.app/Contents/Resources/harn",
+        "C:\\Program Files\\Burin\\harn.exe",
+        "/tmp/Burin's demo/harn",
+      ] {
+        const command = shell_command_from_cmd_list([executable, "test", "verify-README.harn"])
+        for passed in [true, false] {
+          case_index = case_index + 1
+          const sid = "offline-sample-verifier-${case_index}"
+          reset_session_goal(harness.agent, sid)
+          const outcome = if passed {
+            "succeeded (exit 0)"
+          } else {
+            "failed (exit 1)"
+          }
+          const report = if passed {
+            "1 passed, 0 failed, 0 skipped, 1 total"
+          } else {
+            "0 passed, 1 failed, 0 skipped, 1 total"
+          }
+          const result = workflow_command_result_fixture(
+            harness,
+            command,
+            "Command ${outcome}: ${command}\n${report}",
+            passed ? 0 : 1,
+            "",
+          )
+          const run = result
+            + {
+              role: "tool_result",
+              _harn: {kind: "tool_result", outcome: "ok", tool_name: "run", data: result.data},
+            }
+          const payload = workflow_completion_gate_payload(
+            [
+              {role: "tool", name: "edit", content: "Updated README.md"},
+              run,
+              {role: "assistant", content: "<done>${done_sentinel()}</done>"},
+            ],
+          )
+            + {session_id: sid}
+          const status = burin_completion_verification_status(harness, payload)
+          assert_eq(
+            status.ok,
+            passed,
+            "undeclared sample check ${command}: ${json_stringify(status)}",
+          )
+          assert_eq(
+            status.reason,
+            if passed {
+              "verified_after_write"
+            } else {
+              "failed_verification"
+            },
+          )
+          reset_session_goal(harness.agent, sid)
+        }
+      }
+    },
+  )
+}
+
+/** Retaining docs targets must not credit unrelated checks or change source epochs. */
+pipeline test_docs_verification_preserves_existing_write_epoch_rules(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const edit = {role: "tool", name: "edit", content: "Updated README.md"}
+      const check = workflow_command_result_fixture(
+        harness,
+        "verify README.md",
+        "Command succeeded (exit 0): verify README.md\nTitle checked",
+        0,
+        "",
+        "",
+        nil,
+      )
+      const done = {role: "assistant", content: "<done>${done_sentinel()}</done>"}
+      const cases = [
+        {
+          // No project verifier resolves here, so the README edit completes on its
+          // own write; the unrelated check still verifies nothing.
+          name: "unrelated-check",
+          passed: true,
+          reason: "document_write_without_project_verifier",
+          messages: [
+            edit,
+            {
+              role: "tool",
+              name: "run",
+              content: "Command succeeded (exit 0): verify other.md\nOther title checked",
+            },
+            done,
+          ],
+        },
+        {
+          // With no diff to read, the same command may have written source.
+          name: "unrelated-check-uncertain-diff",
+          passed: false,
+          reason: "missing_verification",
+          uncertain_diff: true,
+          messages: [
+            edit,
+            {
+              role: "tool",
+              name: "run",
+              content: "Command succeeded (exit 0): verify other.md\nOther title checked",
+            },
+            done,
+          ],
+        },
+        {
+          name: "final-docs-write",
+          passed: true,
+          messages: [
+            edit,
+            check,
+            {role: "tool", name: "edit", content: "Updated docs/notes.md"},
+            done,
+          ],
+        },
+        {
+          name: "final-no-op",
+          passed: true,
+          messages: [
+            edit,
+            check,
+            {
+              role: "tool",
+              name: "edit",
+              mutation_status: "not_applied",
+              changed_paths: [],
+              content: "No changes applied",
+            },
+            done,
+          ],
+        },
+        {
+          name: "later-source-write",
+          passed: false,
+          messages: [
+            edit,
+            check,
+            {role: "tool", name: "edit", content: "Updated src/calc.py"},
+            done,
+          ],
+        },
+      ]
+      for item in cases {
+        const sid = "docs-verification-${item.name}"
+        reset_session_goal(harness.agent, sid)
+        // A git project's clean session baseline: the workspace diff can say the
+        // unrelated check changed nothing. Without one it cannot, so it is refused.
+        const certain = item?.uncertain_diff != true
+        harness.runtime.store_set(
+          "burin.workspace_baseline.${sid}",
+          if certain {
+            {available: true, fingerprints: {}}
+          } else {
+            nil
+          },
+        )
+        harness.runtime.store_set(
+          "burin.tamper_guard.${sid}.net_changed_override",
+          if certain {
+            []
+          } else {
+            nil
+          },
+        )
+        const status = burin_completion_verification_status(
+          harness,
+          workflow_completion_gate_payload(item.messages) + {session_id: sid},
+        )
+        harness.runtime.store_set("burin.workspace_baseline.${sid}", nil)
+        harness.runtime.store_set("burin.tamper_guard.${sid}.net_changed_override", nil)
+        assert_eq(status.ok, item.passed, "${item.name}: ${json_stringify(status)}")
+        assert_eq(
+          status.reason,
+          item?.reason
+            ?? if item.passed {
+              "verified_after_write"
+            } else {
+              "missing_verification"
+            },
+        )
+        reset_session_goal(harness.agent, sid)
+      }
+    },
+  )
+}

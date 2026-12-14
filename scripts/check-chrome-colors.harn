@@ -1,0 +1,533 @@
+import { parse_args } from "std/cli"
+import { find_files } from "std/fs"
+import { rules_search } from "std/rules"
+import { require_evidence } from "./lib/gate-evidence"
+
+// Product chrome must read its color from the generated theme authority
+// (`spec/theme-packs.json` -> `BurinThemePack.colors(for:)` -> `BurinColors`),
+// so switching between Cornflower Garden and Heritage Violet recolors the whole
+// workbench. This gate is structural, not a substring snapshot: it flags only
+// the two shapes that cannot follow a theme, and it exempts whole files whose
+// owner is authored content rather than chrome.
+//
+// Flagged shape 1 - theme-owned system hues. `.blue`, `.purple`, and `.indigo`
+// are exactly the hues the packs own through `accent`, `info`, and `reasoning`.
+// A literal one stays blue while the rest of the window turns violet.
+// `.red`/`.green`/`.orange`/`.yellow` are deliberately not flagged: they map to
+// `danger`/`success`/`warning`, which stay hue-stable in both packs, and they
+// track the reader's system accessibility settings.
+//
+// Flagged shape 2 - numeric color literals. `Color(red: 0.2, green: 0.7, ...)`
+// and `Color(hex: "#RRGGBB")` pin a pixel value at the call site. The same
+// initializers reading variables (`Color(red: r, green: g, blue: b)`) are
+// adapters that project data into a color and are structurally allowed.
+const SCAN_ROOTS = ["Sources/BurinApp"]
+
+const SETTINGS_TOKEN_ROOT = "Sources/BurinApp/Views/Settings/"
+
+const SKIP_SEGMENTS = ["/.build/", "/DerivedData/"]
+
+// Whole files whose color literals are authored content, not chrome. Content
+// colors describe something in the user's data or an intentionally
+// non-thematic illustration; they must not be recolored by the theme pack.
+const CONTENT_ALLOWLIST = [
+  {
+    path: "Sources/BurinApp/Services/Canvas/CanvasViewModel.swift",
+    category: "content-data",
+    reason: "Canvas ink colors are picked by the user and stored in the document; "
+      + "the theme pack must not repaint the user's drawing.",
+  },
+  {
+    path: "Sources/BurinApp/Models/Language/LanguageRegistry+PrimaryLanguages.swift",
+    category: "content-branding",
+    reason: "Language icon colors are third-party branding (Swift orange, TypeScript blue) "
+      + "and identify the language, not Burin chrome.",
+  },
+  {
+    path: "Sources/BurinApp/Models/Language/LanguageRegistry+AdditionalLanguages.swift",
+    category: "content-branding",
+    reason:
+      "Language icon colors are third-party branding and identify the language, not Burin chrome.",
+  },
+  {
+    path: "Sources/BurinApp/Views/Conversation/CodeBlockView.swift",
+    category: "content-syntax",
+    reason: "The fenced-code token palette is a syntax theme over the user's source; "
+      + "it is owned by the editor theme system, not by workbench chrome roles.",
+  },
+  {
+    path: "Sources/BurinApp/Views/Dashboard/ConnectorBrandColors.swift",
+    category: "content-branding",
+    reason: "Third-party connector brand hues identify GitHub, Linear, and Slack; "
+      + "this file is their single owner and Burin's own surfaces stay on BurinColors.",
+  },
+  {
+    path: "Sources/BurinApp/Views/Canvas/CanvasBezelFrame.swift",
+    category: "authored-illustration",
+    reason: "The canvas bezel is a deliberate chalkboard-and-wood illustration; "
+      + "it is artwork with fixed materials, not themed chrome.",
+  },
+  {
+    path: "Sources/BurinApp/Views/Canvas/CanvasNSView+Drawing.swift",
+    category: "authored-illustration",
+    reason:
+      "The canvas drawing surface renders the same chalkboard-and-paper illustration as its bezel.",
+  },
+  {
+    path: "Sources/BurinApp/Views/Canvas/CanvasNSView+TextEditing.swift",
+    category: "authored-illustration",
+    reason: "The inline canvas text field sits on the paper illustration and matches its material.",
+  },
+]
+
+// What a green result does NOT establish. Reported alongside the scanned-file
+// census on every run so a reader gets the boundary with the number, and
+// "the gate is green" is never read as "the chrome looks right" (bc#5734).
+const BLIND_SPOTS = [
+  "Appearance. This gate proves a call site reads a theme role; it cannot see "
+    + "contrast at that call site, or a correct role applied at a meaning-wrong opacity. "
+    + "Recolored surfaces still want a human visual pass in both packs.",
+  "Multi-line and indirect literals. Matching is per line, so a color literal "
+    + "split across lines, or built at run time from a constant defined elsewhere, is invisible.",
+  "Warm system hues. `.red`/`.green`/`.orange`/`.yellow`/`.gray` are deliberately "
+    + "not flagged: they map to hue-stable status roles and track the reader's system "
+    + "accessibility settings. They are unratcheted surface, not verified surface.",
+  "Whether an allowlisted file's colors are still content. The gate checks that an "
+    + "exemption is used, never that its written reason is still true.",
+]
+
+const HUE_PATTERN = "\\.(blue|purple|indigo)([^A-Za-z0-9_:]|$)"
+
+const NUMERIC_COLOR_PATTERN =
+  "(NS)?Color\\(\\s*(\\.[A-Za-z0-9]+\\s*,\\s*)?(srgbRed|calibratedRed|displayP3Red|red)\\s*:\\s*[0-9.]"
+
+const HEX_LITERAL_PATTERN = "Color\\(\\s*hex\\s*:\\s*\""
+
+const NUMERIC_ARGUMENT_RULE = """
+id = "numeric-ui-arguments"
+language = "swift"
+[rule]
+query = '(call_expression (_) @CALLEE (call_suffix (value_arguments (value_argument name: (value_argument_label)? @LABEL value: (_) @VALUE) @ARG))) @__match'
+"""
+
+const NUMERIC_VALUE_RULE = """
+id = "numeric-ui-value"
+language = "swift"
+[rule]
+query = '[(integer_literal) (real_literal)] @__match'
+"""
+
+fn named_metric_rule(label: string) -> string {
+  return """
+id = "named-ui-metric"
+language = "swift"
+[rule]
+query = '((call_expression (_) @CALLEE (call_suffix (value_arguments (value_argument name: (value_argument_label) @LABEL value: (_) @VALUE) @ARG))) @__match (#eq? @LABEL "${label}"))'
+"""
+}
+
+type NumericArgument = {
+  start_row: int,
+  start_col: int,
+  text: string,
+  captures: {CALLEE: string, LABEL?: string, VALUE: string, ARG: string},
+}
+
+type ArgumentScan = {ok: bool, match_count: int, matches: list<NumericArgument>}
+
+type ValueScan = {ok: bool, match_count: int, matches: list<{text: string}>}
+
+fn metric_kind(argument: NumericArgument) -> string {
+  const callee = trim(argument.captures.CALLEE)
+  const label = argument.captures.LABEL ?? ""
+  if label == "cornerRadius"
+    || (label == ""
+      && (callee.ends_with(".cornerRadius") || callee.ends_with(".continuousCornerRadius"))) {
+    return "radius literal"
+  }
+  if (label == "size" && (callee.ends_with(".system") || callee.ends_with(".custom")))
+    || (label == "" && callee.ends_with(".burin"))
+    || ((callee == "AgentTypography.font" || callee == "AgentTypography.size")
+      && (label == "" || label == "minimum")) {
+    return "font size literal"
+  }
+  if label == "ofSize" {
+    for method in [
+      "systemFont",
+      "monospacedSystemFont",
+      "boldSystemFont",
+      "labelFont",
+      "messageFont",
+    ] {
+      if callee.ends_with(".${method}") {
+        return "font size literal"
+      }
+    }
+  }
+  return ""
+}
+
+pub fn design_token_findings(rules: HarnessRules, source: string, path: string) -> list {
+  const scan = schema_expect(
+    rules_search(rules, {rule: NUMERIC_ARGUMENT_RULE, source: source, language: "swift"}),
+    schema_of(ArgumentScan),
+  )
+  if !scan.ok || scan.match_count != len(scan.matches) {
+    throw "Design token argument scan was incomplete: ${path}"
+  }
+  let arguments = scan.matches
+  // A rule returns one match per call, so also inspect later named arguments.
+  for label in ["size", "ofSize", "cornerRadius", "minimum"] {
+    if !source.contains(label) {
+      continue
+    }
+    const named = schema_expect(
+      rules_search(rules, {rule: named_metric_rule(label), source: source, language: "swift"}),
+      schema_of(ArgumentScan),
+    )
+    if !named.ok || named.match_count != len(named.matches) {
+      throw "Design token ${label} scan was incomplete: ${path}"
+    }
+    for argument in named.matches {
+      if metric_kind(argument) == "" {
+        continue
+      }
+      let duplicate = false
+      for existing in arguments {
+        if existing.start_row == argument.start_row && existing.start_col == argument.start_col
+          && existing.captures.ARG == argument.captures.ARG {
+          duplicate = true
+          break
+        }
+      }
+      if !duplicate {
+        arguments.push(argument)
+      }
+    }
+  }
+  let findings = []
+  for argument in arguments {
+    const kind = metric_kind(argument)
+    if kind != "" {
+      const values = schema_expect(
+        rules_search(
+          rules,
+          {rule: NUMERIC_VALUE_RULE, source: argument.captures.VALUE, language: "swift"},
+        ),
+        schema_of(ValueScan),
+      )
+      if !values.ok || values.match_count != len(values.matches) {
+        throw "Design token value scan was incomplete: ${path}"
+      }
+      if values.match_count == 0 {
+        continue
+      }
+      findings.push(
+        {
+          path: path,
+          line: argument.start_row + 1,
+          column: argument.start_col + 1,
+          kind: kind,
+          source: argument.captures.ARG,
+          value: argument.captures.VALUE,
+        },
+      )
+    }
+  }
+  return findings
+}
+
+fn repo_root(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), ".."))
+}
+
+fn rel_path(path: string, root: string) -> string {
+  const normalized = replace(path_normalize(path), "\\", "/")
+  const normalized_root = replace(path_normalize(root), "\\", "/")
+  const prefix = normalized_root + "/"
+  if normalized.starts_with(prefix) {
+    return normalized[len(prefix):]
+  }
+  return normalized
+}
+
+fn is_skipped(path: string) -> bool {
+  const wrapped = "/" + path
+  for segment in SKIP_SEGMENTS {
+    if wrapped.contains(segment) {
+      return true
+    }
+  }
+  return path.ends_with(".generated.swift")
+}
+
+/**
+ * Drop `//` comments so prose that names a color never trips the gate. A `//`
+ * is treated as code (not a comment) when an odd number of double quotes
+ * precedes it, which keeps `"https://..."` and other string literals intact.
+ */
+pub fn strip_comment(line: string) -> string {
+  let quotes = 0
+  let index = 0
+  while index < len(line) {
+    const char = line[index:index + 1]
+    if char == "\"" {
+      quotes = quotes + 1
+    } else if char == "/" && line[index:index + 2] == "//" && quotes % 2 == 0 {
+      return line[0:index]
+    }
+    index = index + 1
+  }
+  return line
+}
+
+/** Classify one already-comment-stripped source line. */
+pub fn chrome_color_finding(line: string) -> string {
+  if regex_match(NUMERIC_COLOR_PATTERN, line) != nil {
+    return "numeric color literal"
+  }
+  if regex_match(HEX_LITERAL_PATTERN, line) != nil {
+    return "hex color literal"
+  }
+  if regex_match(HUE_PATTERN, line) != nil {
+    return "theme-owned system hue"
+  }
+  return ""
+}
+
+pub fn content_rule_for(path: string) -> dict {
+  for rule in CONTENT_ALLOWLIST {
+    if rule.path == path {
+      return rule + {allowed: true}
+    }
+  }
+  return {allowed: false}
+}
+
+fn scan_file(
+  fs: HarnessFs,
+  rules: HarnessRules,
+  root: string,
+  rel: string,
+  token_rules: HarnessRules? = nil,
+) -> list {
+  let findings = []
+  const source = fs.read_text(path_join(root, rel))
+  const lines = split(source, "\n")
+  for index in range(0, len(lines)) {
+    const kind = chrome_color_finding(strip_comment(to_string(lines[index])))
+    if kind != "" && (token_rules == nil || !(content_rule_for(rel).allowed ?? false)) {
+      findings = findings
+        + [{path: rel, line: index + 1, kind: kind, source: trim(to_string(lines[index]))}]
+    }
+  }
+  if token_rules != nil {
+    findings = findings + design_token_findings(token_rules, source, rel)
+  }
+  return findings
+}
+
+pub fn check_chrome_colors(
+  fs: HarnessFs,
+  rules: HarnessRules,
+  root: string = "",
+  tokens: bool = false,
+) -> dict {
+  const resolved_root = if root == "" {
+    repo_root(fs)
+  } else {
+    path_normalize(root)
+  }
+  let scanned = 0
+  let settings_token_files = 0
+  let violations = []
+  let allowed = []
+  let allowlisted_paths = {}
+  for scan_root in SCAN_ROOTS {
+    for path in find_files(fs, path_join(resolved_root, scan_root), "**/*.swift") {
+      const rel = rel_path(path, resolved_root)
+      if is_skipped(rel) {
+        continue
+      }
+      scanned = scanned + 1
+      const settings_tokens = rel.starts_with(SETTINGS_TOKEN_ROOT)
+      if settings_tokens {
+        settings_token_files = settings_token_files + 1
+      }
+      const findings = scan_file(
+        fs,
+        rules,
+        resolved_root,
+        rel,
+        if tokens || settings_tokens {
+          rules
+        } else {
+          nil
+        },
+      )
+      if len(findings) == 0 {
+        continue
+      }
+      const rule = content_rule_for(rel)
+      if !tokens && !settings_tokens && (rule.allowed ?? false) {
+        allowlisted_paths = allowlisted_paths + {[rel]: true}
+        allowed = allowed
+          + [{path: rel, category: rule.category, reason: rule.reason, count: len(findings)}]
+      } else {
+        violations = violations + findings
+      }
+    }
+  }
+  require_evidence(scanned, "chrome color gate", "Swift files under " + join(SCAN_ROOTS, ", "))
+  if !tokens {
+    require_evidence(
+      settings_token_files,
+      "Settings design tokens",
+      "authored Swift files under ${SETTINGS_TOKEN_ROOT}",
+    )
+  }
+  let unused = []
+  if !tokens {
+    for rule in CONTENT_ALLOWLIST {
+      if !(allowlisted_paths[rule.path] ?? false) {
+        unused = unused + [to_string(rule.path)]
+      }
+    }
+  }
+  return {
+    root: resolved_root,
+    mode: if tokens {
+      "design-tokens"
+    } else {
+      "chrome-colors"
+    },
+    scanned_files: scanned,
+    settings_token_files: settings_token_files,
+    violations: violations,
+    violation_count: len(violations),
+    allowed: allowed,
+    allowed_count: len(allowed),
+    unused_allowlist_entries: unused,
+    blind_spots: BLIND_SPOTS
+      + if tokens || settings_token_files > 0 {
+        [
+          "Font and radius calls are matched with the Swift syntax tree, including multi-line calls. "
+            + "The audit cannot resolve indirect constants, other custom font factories, spacing, or Rust terminal styles. "
+            + "Authored content exemptions apply only to colors, not to typography or radii. Color limitations above still apply.",
+        ]
+      } else {
+        []
+      },
+  }
+}
+
+fn render_blind_spots(spots: list<string>) -> list<string> {
+  let lines = ["", "What a green result here does NOT establish:"]
+  for spot in spots {
+    lines = lines + ["- " + to_string(spot)]
+  }
+  return lines
+}
+
+fn render_report(report: dict) -> string {
+  if report.mode == "design-tokens" {
+    let lines = [
+      "Design token audit: ${report.scanned_files} Swift files scanned; ${report.violation_count} findings.",
+    ]
+    for finding in report.violations {
+      lines.push("${finding.path}:${finding.line} [${finding.kind}] ${finding.source}")
+    }
+    for spot in report.blind_spots {
+      lines.push("Blind spot: ${spot}")
+    }
+    return join(lines, "\n")
+  }
+  if report.violation_count == 0 && len(report.unused_allowlist_entries) == 0 {
+    return join(
+      [
+        "chrome color gate passed: "
+          + to_string(report.scanned_files)
+          + " Swift file(s) scanned; "
+          + to_string(report.allowed_count)
+          + " content-color file(s) exempted; no hard-coded chrome colors. "
+          + "Settings metrics: ${report.settings_token_files} authored files checked.",
+      ]
+        + render_blind_spots(report.blind_spots),
+      "\n",
+    )
+  }
+  let lines = []
+  if report.violation_count > 0 {
+    lines = lines
+      + [
+        "chrome color gate failed: " + to_string(report.violation_count)
+          + " hard-coded chrome value(s)",
+        "",
+        "Route product chrome through BurinColors (generated from spec/theme-packs.json).",
+        "Settings font sizes and radii must use BurinFontSize and BurinCornerRadius.",
+        "If a color describes authored content rather than chrome, add a justified",
+        "CONTENT_ALLOWLIST entry in scripts/check-chrome-colors.harn.",
+        "",
+      ]
+    for violation in report.violations {
+      lines = lines
+        + [
+          "- " + to_string(violation.path) + ":" + to_string(violation.line) + " ["
+            + to_string(violation.kind)
+            + "] "
+            + to_string(violation.source),
+        ]
+    }
+  }
+  if len(report.unused_allowlist_entries) > 0 {
+    lines = lines
+      + ["", "stale content allowlist entries (no color literals remain; delete them):"]
+    for path in report.unused_allowlist_entries {
+      lines = lines + ["- " + to_string(path)]
+    }
+  }
+  return join(lines, "\n")
+}
+
+fn arg_spec() -> list {
+  return [
+    {kind: "option", name: "root", flags: ["--root"], parse: "string", default: ""},
+    {kind: "flag", name: "json", flags: ["--json"], default: false},
+    {kind: "flag", name: "check", flags: ["--check"], default: false},
+    {kind: "flag", name: "tokens", flags: ["--tokens"], default: false},
+  ]
+}
+
+fn main(harness: Harness) {
+  const parsed = parse_args(argv, arg_spec())
+  if parsed?._help ?? false {
+    harness.stdio.println(
+      "usage: harn run scripts/check-chrome-colors.harn -- [--check] [--tokens] [--json] [--root PATH]",
+    )
+    return nil
+  }
+  if len(parsed?._errors ?? []) > 0 || len(parsed?._extras ?? []) > 0 {
+    harness.stdio.eprintln(join((parsed?._errors ?? []) + (parsed?._extras ?? []), "\n"))
+    harness.runtime.exit(2)
+  }
+  const report = check_chrome_colors(
+    harness.fs,
+    harness.rules,
+    to_string(parsed?.root ?? ""),
+    parsed?.tokens ?? false,
+  )
+  if parsed?.json ?? false {
+    harness.stdio.println(json_stringify_pretty(report))
+  } else {
+    const out = render_report(report)
+    if report.violation_count == 0 && len(report.unused_allowlist_entries) == 0 {
+      harness.stdio.println(out)
+    } else {
+      harness.stdio.eprintln(out)
+    }
+  }
+  if report.violation_count > 0 || len(report.unused_allowlist_entries) > 0 {
+    harness.runtime.exit(1)
+  }
+  return nil
+}

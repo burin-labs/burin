@@ -1,0 +1,105 @@
+# cargo-deny policy for the Burin TUI Rust workspace.
+#
+# Guards the supply chain of `crates/burin-tui/*` and the sibling
+# `crates/burin-tui/burin-feature-flags-rs`: security advisories, license posture,
+# and dependency sourcing. Run it with `cargo xtask deny` (or `cargo deny
+# check` from this directory); CI enforces it on the fast lane.
+#
+# Scope note: cargo-deny reads `Cargo.lock`, so it audits the *entire*
+# resolved graph — including the harn-linked crates (engine/app/headless)
+# that the fast lane does not build. That is intentional: license and
+# advisory exposure is about what ships, not about what any one lane compiles.
+#
+# Schema: cargo-deny 0.19.x. See
+# https://embarkstudios.github.io/cargo-deny/checks/cfg.html
+
+[graph]
+# Audit the *maximal* graph: every target we ship on (Linux, macOS, Windows —
+# left implicit) and every crate any feature can pull in. `cargo xtask deny`
+# and CI both run with `--all-features` to match this, so a dependency reachable
+# only behind a feature flag is still license/advisory-checked.
+all-features = true
+
+[advisories]
+# Vulnerabilities and yanked crates always fail. Unmaintained/unsound advisories
+# are surfaced too. Add an entry here only with a concrete reason and, ideally,
+# an upstream tracking link — every ignore is a standing exception we accept.
+# Each reason must say `Review by YYYY-MM-DD`; the shared advisories workflow
+# fails an undated or expired ignore, and one that matches nothing in Cargo.lock.
+yanked = "deny"
+ignore = [
+    # All entries below are "unmaintained" advisories with NO known vulnerability,
+    # reached only transitively (via syntect / the ratatui + harn graph). None
+    # has a safe drop-in upgrade today. A real vulnerability or yanked crate is
+    # never ignored here — it fails the gate unconditionally.
+    { id = "RUSTSEC-2024-0320", reason = "yaml-rust 0.4.5 unmaintained; transitive build-time dep of syntect (highlighting). No vuln, no safe upgrade. Revisit if syntect moves to yaml-rust2. Review by 2027-01-24. https://rustsec.org/advisories/RUSTSEC-2024-0320" },
+    { id = "RUSTSEC-2024-0436", reason = "paste 1.x unmaintained (proc-macro, no longer maintained). Pulled transitively; no vuln, widely used, no drop-in replacement. Review by 2027-01-24. https://rustsec.org/advisories/RUSTSEC-2024-0436" },
+    { id = "RUSTSEC-2025-0141", reason = "bincode 1.x unmaintained; transitive dep. No vuln. bincode 2.x is a breaking rewrite not yet adopted upstream in our graph. Review by 2027-01-24. https://rustsec.org/advisories/RUSTSEC-2025-0141" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; no vulnerability, no safe upgrade. Reached only through Harn crates; Harn's move to jiff is burin-labs/harn#11459. Review by 2027-02-17. https://github.com/chronotope/chrono/issues/1768" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained alongside chrono; no vulnerability, no safe upgrade. Reached only through Harn crates; leaves with burin-labs/harn#11459. Review by 2027-02-17. https://rustsec.org/advisories/RUSTSEC-2026-0555" },
+    { id = "RUSTSEC-2026-0441", reason = "pin-utils 0.1 unmaintained after upstream archived it; no vulnerability, no safe upgrade. Transitive through aws-smithy-http. Review by 2027-02-05. https://rustsec.org/advisories/RUSTSEC-2026-0441" },
+    # zbus 6.0 (2026-10-16) absorbed these crates. The latest secret-service 5.2,
+    # zbus-secret-service-keyring-store 1.0.1, notify-rust 4.18.2 and xcap 0.9.8
+    # all still require zbus ^5, so bumping our own zbus would not drop them.
+    { id = "RUSTSEC-2026-0370", reason = "zvariant merged into zbus 6; no vulnerability. Linux keyring, notification and capture deps still require zbus ^5. Review by 2027-01-17. https://github.com/z-galaxy/zbus/issues/2043" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names merged into zbus 6; no vulnerability. Linux keyring, notification and capture deps still require zbus ^5. Review by 2027-01-17. https://github.com/z-galaxy/zbus/issues/2043" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive merged into zbus 6; no vulnerability. Linux keyring, notification and capture deps still require zbus ^5. Review by 2027-01-17. https://github.com/z-galaxy/zbus/issues/2043" },
+    { id = "RUSTSEC-2026-0374", reason = "basic-toml unmaintained; no vulnerability. Reached only through uniffi (askama_derive, uniffi_bindgen) for burin-host-core-ffi and -bindgen, with no maintained replacement and no safe upgrade. Review by 2027-01-24 or when uniffi drops it. https://rustsec.org/advisories/RUSTSEC-2026-0374" },
+]
+
+[licenses]
+# Permissive licenses we accept across the workspace. The graph currently
+# carries only permissive and file-level-weak-copyleft (MPL-2.0) licenses —
+# no GPL/AGPL strong copyleft. Adding a dependency under a license not listed
+# here fails the gate, forcing a deliberate policy decision.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "MIT-0",
+    "BSD-1-Clause",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "NCSA",
+    "Unicode-3.0",
+    "Unlicense",
+    # MPL-2.0 is file-level weak copyleft (no obligation on files that merely
+    # link it). Present only via Servo's CSS crates (cssparser, selectors) and
+    # imbl, both pulled transitively through the harn runtime.
+    "MPL-2.0",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# Our own workspace crates (burin-tui-*, burin-feature-flags) are never
+# published, so their own license is not a dependency-policy question.
+ignore = true
+
+[bans]
+# Duplicate versions are common and mostly benign in a large transitive graph,
+# so warn rather than fail — the signal is useful without being a merge blocker.
+multiple-versions = "warn"
+# A `*` version requirement is a real hygiene smell in our own manifests; surface it.
+wildcards = "warn"
+workspace-default-features = "allow"
+
+[sources]
+# Only crates.io and our own git sources are allowed; anything else is an
+# unreviewed supply-chain surface.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = [
+    "https://github.com/rust-x-bindings/rust-xcb",
+]
+# Harn and the vt100 compatibility backport are pinned Burin Labs sources.
+# The exact third-party repository above is a reviewed emergency patch pinned
+# by immutable commit in Cargo.toml. Deny every other git source.
+[sources.allow-org]
+github = ["burin-labs"]

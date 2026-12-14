@@ -1,0 +1,448 @@
+// Contract for the INFERENCE terminal wrap-up — now the
+// `agent.terminalWrapup.enabled` user product setting (default ON), resolved
+// HOST-SIDE from `~/.burin/config.json` and injected as the
+// `terminal_wrapup_enabled` field of `runtime.pipeline_input` (the harn runtime
+// cannot read `~/.burin`), NOT a feature flag. This is the Burin host side that
+// arms harn's in-loop wrap-up and covers the backstop terminals harn does not
+// reach. Proves:
+//   (a) the SETTING gate: an absent injected field defaults ON, an explicit
+//       injected `false` (the user's opt-out) turns it off;
+//   (b) OFF is byte-identical: no loop opt, no backstop call, seam stays silent;
+//   (c) ON + a mocked LLM appends the narration and the rendered instruction
+//       carries the structured terminal facts (mock actually fires);
+//   (d) an LLM failure degrades silently to "" (the hardcoded floor still runs);
+//   (e) a natural (clean) termination makes NO extra call;
+//   plus the capability guard, the write-ledger extraction, and the terminal
+//   classification, unit-tested directly.
+//
+// Gate control in tests: the gate reads `host_pipeline_input()` (one
+// `runtime.pipeline_input` host call). Tests that must drive it OFF wrap the body
+// in `with_host_mocks` injecting `terminal_wrapup_enabled: false`; the ON tests
+// run bare, where an unmocked `runtime.pipeline_input` yields `{}` and the gate
+// defaults ON — exactly production's default.
+import { llm_text, with_capability_fixtures, with_llm_mocks, with_llm_script } from "std/testing"
+import {
+  control_plane_violations,
+  control_plane_vocabulary,
+} from "../../../../../scripts/lib/user-facing-prose"
+import { ensure_non_empty_turn_text } from "../../pipelines/lib/runtime/agent-loop"
+import { install_llm_mock_fixture_text } from "../../pipelines/lib/runtime/llm-mock-fixtures"
+import { completion_refusal_stop_reasons } from "../../pipelines/lib/runtime/stop-reasons"
+import {
+  harn_version_supports_wrapup,
+  terminal_wrapup_backstop_message,
+  terminal_wrapup_classification,
+  terminal_wrapup_enabled,
+  terminal_wrapup_files_touched,
+  terminal_wrapup_loop_options,
+  terminal_wrapup_model_context,
+  terminal_wrapup_stop_summary,
+  wrapup_parse_version,
+} from "../../pipelines/lib/runtime/terminal-wrapup"
+
+/** Walk up to the repository root; a test's cwd is its own directory. */
+fn wrapup_repo_root(fs: HarnessFs) -> string {
+  let dir = fs.cwd()
+  let depth = 0
+  while depth < 10 {
+    if fs.exists(path_join(dir, "scripts", "harnw")) {
+      return dir
+    }
+    const parent = dirname(dir) ?? dir
+    if parent == dir {
+      break
+    }
+    dir = parent
+    depth = depth + 1
+  }
+  throw "repo root not found from ${fs.cwd()}"
+}
+
+const ABNORMAL_RUN: dict = {
+  status: "failed",
+  tools: {
+    calls: [
+      {
+        name: "edit",
+        arguments: {path: "src/app.rs", new_string: "let a = 1\nlet b = 2\nlet c = 3"},
+      },
+      {name: "write", arguments: {path: "src/lib.rs", content: "mod app"}},
+      {name: "edit", arguments: {path: "src/app.rs", new_string: "let d = 4"}},
+      {name: "look", arguments: {path: "src/app.rs"}},
+    ],
+  },
+}
+
+/**
+ * Repeated `runtime.pipeline_input` host mocks carrying `input`, so a gate-OFF
+ * path (which reads `host_pipeline_input()` once per gate check) has enough to
+ * consume.
+ */
+fn wrapup_input_mocks(input: dict, count: int = 16) -> list {
+  let mocks: list = []
+  for _i in range(count) {
+    mocks = mocks + [{capability: "runtime", method: "pipeline_input", result: input}]
+  }
+  return mocks
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// Capability guard (pure) — the version gate that keeps the setting ON on an
+// older linked harn byte-identical to today.
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_wrapup_capability_guard_version_floor(task: any) {
+  assert(wrapup_parse_version("v0.10.25") == [0, 10, 25], "leading v and dots parse to a triple")
+  assert(
+    wrapup_parse_version("0.10.25-pre+build") == [0, 10, 25],
+    "pre/build suffixes are tolerated",
+  )
+  assert(
+    wrapup_parse_version("garbage") == [0, 0, 0],
+    "an unparseable version reads as the lowest triple",
+  )
+  // Below the floor: harn does not yet honor the opt.
+  assert(!harn_version_supports_wrapup("0.10.24"), "0.10.24 is below the wrapup-directive floor")
+  assert(!harn_version_supports_wrapup("0.9.99"), "0.9.x is below the floor")
+  assert(!harn_version_supports_wrapup(""), "an empty version fails closed")
+  assert(!harn_version_supports_wrapup("garbage"), "a malformed version fails closed")
+  // At/above the floor: the opt is honored.
+  assert(harn_version_supports_wrapup("0.10.25"), "0.10.25 is exactly the floor")
+  assert(harn_version_supports_wrapup("0.10.26"), "a later patch clears the floor")
+  assert(harn_version_supports_wrapup("0.11.0"), "a later minor clears the floor")
+  assert(harn_version_supports_wrapup("1.0.0"), "a later major clears the floor")
+}
+
+// -------------------------------------------------------------------------------------------------
+// Write-ledger extraction + classification (pure).
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_wrapup_files_touched_from_run(task: any) {
+  const files = terminal_wrapup_files_touched(ABNORMAL_RUN)
+  // Two distinct written paths; the read-only `look` is ignored.
+  assert(len(files) == 2, "only write/edit tool calls count; got ${len(files)}")
+  assert(files[0]?.path == "src/app.rs", "first written path preserved in call order")
+  // app.rs written twice (3 lines + 1 line) — repeat writes collapse and sum.
+  assert(
+    files[0]?.lines == 4,
+    "repeat writes to one path sum their line counts; got ${files[0]?.lines}",
+  )
+  assert(files[1]?.path == "src/lib.rs", "second written path preserved")
+  assert(files[1]?.lines == 1, "single-line write counts as one line")
+}
+
+pipeline test_wrapup_classification(task: any) {
+  assert(
+    terminal_wrapup_classification("max_iterations", {status: "budget_exhausted"})
+      == "resource_limit",
+    "budget/turn exhaustion is a resource limit",
+  )
+  assert(
+    terminal_wrapup_classification("no_progress_loop", {}) == "model_actionable",
+    "a no-progress loop is model-actionable",
+  )
+  assert(
+    terminal_wrapup_classification("stuck", {}) == "model_actionable",
+    "a stuck terminal is model-actionable",
+  )
+  assert(
+    terminal_wrapup_classification("something_else", {}) == "unknown",
+    "an unrecognized terminal is unknown",
+  )
+  // Census: a stop the product emits itself is never "unknown" (bc#11286).
+  for reason in completion_refusal_stop_reasons() {
+    assert(
+      terminal_wrapup_classification(reason, {}) != "unknown",
+      "completion refusal ${reason} must classify",
+    )
+  }
+}
+
+// -------------------------------------------------------------------------------------------------
+// (a) The SETTING gate: absent injected field defaults ON; explicit false is off.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_wrapup_setting_gate_reads_injected_field(harness: Harness, task: any) {
+  with_capability_fixtures(
+    harness.testing,
+    wrapup_input_mocks({}),
+    { _ ->
+      assert(
+        terminal_wrapup_enabled(harness.env),
+        "an absent injected field defaults the wrap-up ON",
+      )
+    },
+  )
+  with_capability_fixtures(
+    harness.testing,
+    wrapup_input_mocks({terminal_wrapup_enabled: true}),
+    { _ -> assert(terminal_wrapup_enabled(harness.env), "an injected true keeps the wrap-up on") },
+  )
+  with_capability_fixtures(
+    harness.testing,
+    wrapup_input_mocks({terminal_wrapup_enabled: false}),
+    { _ ->
+      assert(
+        !terminal_wrapup_enabled(harness.env),
+        "an injected false (the user opt-out) turns the wrap-up off",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// (b) OFF is byte-identical.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_wrapup_off_is_byte_identical(harness: Harness, task: any) {
+  // Inject the user opt-out; a gate-OFF path only ever reads pipeline_input.
+  with_capability_fixtures(
+    harness.testing,
+    wrapup_input_mocks({terminal_wrapup_enabled: false}),
+    { _ ->
+      // No loop opt is armed (harn's own default wrap-up is left untouched).
+      assert(len(keys(terminal_wrapup_loop_options(harness))) == 0, "OFF arms no loop opt")
+      // The backstop is a no-op: it must not even attempt a call. A scripted
+      // response left unconsumed proves no LLM call happened.
+      with_llm_mocks(
+        harness.llm,
+        [],
+        { _ ->
+          install_llm_mock_fixture_text(
+            pick(harness, ["obs", "llm"]),
+            "{\"text\":\"SHOULD_NOT_BE_USED\"}\n",
+          )
+          const text = terminal_wrapup_backstop_message(
+            harness,
+            ABNORMAL_RUN,
+            "no_progress_loop",
+            "wrapup-off",
+            "",
+          )
+          assert(text == "", "OFF backstop returns empty")
+          assert(len(harness.llm.mock_calls()) == 0, "OFF makes no LLM call")
+        },
+      )
+      // The live seam stays silent (with the hardcoded floor also OFF).
+      const seam = ensure_non_empty_turn_text(
+        harness,
+        "",
+        {status: "failed"},
+        "no_progress_loop",
+        "wrapup-off",
+        "",
+      )
+      assert(seam == "", "OFF seam is byte-identical: empty")
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// (c) ON + mocked LLM: narration appended, structured facts in the prompt,
+//     mock actually fires. Runs bare: an unmocked pipeline_input defaults ON.
+
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_wrapup_on_appends_narration_with_structured_inputs(harness: Harness, task: any) {
+  with_llm_mocks(
+    harness.llm,
+    [],
+    { _ ->
+      install_llm_mock_fixture_text(
+        pick(harness, ["obs", "llm"]),
+        "{\"text\":\"I stopped at the budget; src/app.rs is half-migrated and untested. Re-run to continue.\"}\n",
+      )
+      const text = terminal_wrapup_backstop_message(
+        harness,
+        ABNORMAL_RUN,
+        "no_progress_loop",
+        "wrapup-on",
+        "SYSTEM_PROMPT_BODY",
+      )
+      assert(text.contains("half-migrated"), "the mocked narration is returned as the wrap-up text")
+      // The mock MUST have fired (a wrong capability match would be a silent noop).
+      const calls = harness.llm.mock_calls()
+      assert(len(calls) == 1, "exactly one wrap-up LLM call fired; got ${len(calls)}")
+      // The instruction rides the LAST message (prefix reuse), and carries the
+      // directive plus the structured terminal facts.
+      const msgs = calls[0]?.messages ?? []
+      assert(len(msgs) >= 1, "the wrap-up call carries a message array")
+      const last = to_string(msgs[len(msgs) - 1]?.content ?? "")
+      assert(
+        last.contains("final message"),
+        "the shared directive asset is rendered into the instruction",
+      )
+      assert(
+        last.contains("Terminal context (authoritative facts)"),
+        "the structured context block is present",
+      )
+      assert(last.contains("src/app.rs"), "files-touched from the write ledger are in the context")
+      // Both directions. A projection that dropped the wire values without
+      // supplying the replacement would leave the model with no reason to
+      // report; one that added the sentence while still passing the terms fixes
+      // nothing, because the terms are what it relays.
+      assert(
+        last.contains("stopped making progress"),
+        "the plain-language stop summary is in the model's context",
+      )
+      assert(
+        !last.contains("no_progress_loop"),
+        "the raw stop reason is NOT handed to the model; it belongs to the receipt",
+      )
+      assert(
+        !last.contains("model_actionable"),
+        "the classification enum is NOT handed to the model",
+      )
+      // Run the SHIPPED gate's own generated vocabulary over the real production
+      // instruction. Checking the input the model is given cannot pass by luck
+      // the way one sample of model output can.
+      const vocabulary = control_plane_vocabulary(harness.fs, wrapup_repo_root(harness.fs))
+      const leaks = control_plane_violations(last, vocabulary)
+      assert(
+        len(leaks) == 0,
+        "the wrap-up instruction hands the model no control-plane vocabulary; got "
+          + json_stringify(leaks),
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// (c2) The model's view of the context drops vocabulary and keeps facts.
+// -------------------------------------------------------------------------------------------------
+
+/**
+ * The projection is what stops the model relaying a wire value to a person.
+ *
+ * A founder's screen once read "The run stopped because the done-judge cap was
+ * reached", which was the model doing what the asset told it with the only
+ * vocabulary it had. These pin both directions, and pin that the ORIGINAL
+ * context still carries the terms so the receipt an auditor reads is unchanged.
+ */
+pipeline test_model_context_drops_vocabulary_and_keeps_facts(task: any) {
+  const context = {
+    terminal_kind: "turn_end_judge_cap_reached",
+    classification: "resource_limit",
+    files_touched: ["src/app.rs"],
+    files_touched_count: 1,
+    last_failure: "the focused test never finished",
+  }
+  const projected = terminal_wrapup_model_context(context)
+  assert(projected?.terminal_kind == nil, "the raw stop reason is absent from the model's view")
+  assert(projected?.classification == nil, "the classification enum is absent")
+  assert(
+    to_string(projected?.why_it_stopped ?? "").contains("reached a limit"),
+    "the plain-language replacement is present; got ${json_stringify(projected)}",
+  )
+  assert((projected?.files_touched ?? []) == ["src/app.rs"], "product facts survive")
+  assert(
+    to_string(projected?.last_failure ?? "") == "the focused test never finished",
+    "the observed failure survives the projection",
+  )
+  assert(
+    to_string(context.terminal_kind ?? "") == "turn_end_judge_cap_reached",
+    "projecting must not mutate the record the receipt reads",
+  )
+  assert(to_string(context.classification ?? "") == "resource_limit", "same for classification")
+}
+
+/** Every classification a backstop can reach yields an actionable sentence. */
+pipeline test_stop_summary_covers_every_reachable_classification(task: any) {
+  assert(
+    terminal_wrapup_stop_summary("resource_limit").contains("re-running"),
+    "a resource limit tells the reader to re-run or allow more room",
+  )
+  assert(
+    terminal_wrapup_stop_summary("model_actionable").contains("narrowed"),
+    "a non-converging run tells the reader the approach must change",
+  )
+  assert(
+    terminal_wrapup_stop_summary("judge_unavailable").contains("not judged at all"),
+    "an unavailable completion authority says the work was not judged, not that it failed",
+  )
+  // `unknown` never reaches the model today (the backstop returns early), but a
+  // summary returning "" on an unhandled value would hand the model an empty
+  // fact and no way to know it was empty.
+  assert(
+    trim(terminal_wrapup_stop_summary("unknown")) != "",
+    "an unrecognized classification still yields a sentence",
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// (d) LLM failure degrades silently; the run outcome is unchanged.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_wrapup_llm_failure_degrades_silently(harness: Harness, task: any) {
+  // A scripted EMPTY completion stands in for any failure (provider error /
+  // timeout / empty generation): the backstop must return "" and the seam must
+  // fall through to today's floor (also OFF here) rather than surface anything.
+  with_llm_script(
+    harness.llm,
+    [llm_text("")],
+    { _ ->
+      const text = terminal_wrapup_backstop_message(
+        harness,
+        ABNORMAL_RUN,
+        "no_progress_loop",
+        "wrapup-fail",
+        "",
+      )
+      assert(text == "", "an empty/failed wrap-up degrades to empty")
+    },
+  )
+  with_llm_script(
+    harness.llm,
+    [llm_text("")],
+    { _ ->
+      const seam = ensure_non_empty_turn_text(
+        harness,
+        "",
+        {status: "failed"},
+        "no_progress_loop",
+        "wrapup-fail",
+        "",
+      )
+      assert(
+        seam == "",
+        "a degraded wrap-up leaves the seam silent (floor OFF), run outcome unchanged",
+      )
+    },
+  )
+}
+
+// -------------------------------------------------------------------------------------------------
+// (e) Natural (clean) termination makes NO extra call.
+// -------------------------------------------------------------------------------------------------
+
+pipeline test_wrapup_natural_termination_no_call(harness: Harness, task: any) {
+  with_llm_mocks(
+    harness.llm,
+    [],
+    { _ ->
+      install_llm_mock_fixture_text(
+        pick(harness, ["obs", "llm"]),
+        "{\"text\":\"SHOULD_NOT_BE_USED\"}\n",
+      )
+      // A clean turn with empty text takes the clean-turn fallback, never the
+      // abnormal-terminal backstop — so no inference call is made.
+      const text = ensure_non_empty_turn_text(
+        harness,
+        "",
+        {status: "ok"},
+        "end_turn",
+        "wrapup-natural",
+        "",
+      )
+      assert(text != "", "a clean empty turn still yields the trivial-empty fallback")
+      assert(
+        !text.contains("SHOULD_NOT_BE_USED"),
+        "the clean path does not consult the wrap-up model",
+      )
+      assert(len(harness.llm.mock_calls()) == 0, "a natural termination makes no wrap-up call")
+    },
+  )
+}

@@ -1,0 +1,53 @@
+import { with_llm_script } from "std/testing"
+import {
+  serve_probe_attempt,
+  serve_response_is_usable,
+  serve_response_output_tokens,
+} from "../smart-serve-probe"
+
+pipeline test_generation_probe_requires_completion_and_preserves_timeout(harness: Harness) {
+  with_llm_script(
+    harness.llm,
+    [{error: {category: "timeout", message: "private endpoint"}}],
+    { ->
+      const result = serve_probe_attempt(pick(harness, ["llm", "clock"]), {provider: "mock"})
+      assert(!result.ok, "a timeout is not a live provider")
+      assert(result.outcome == "timeout", "retain the structured timeout diagnosis")
+      assert(result.wall_ms >= 0, "every outcome carries measured wall time")
+    },
+  )
+  with_llm_script(
+    harness.llm,
+    [{text: "PONG"}],
+    { ->
+      const result = serve_probe_attempt(pick(harness, ["llm", "clock"]), {provider: "mock"})
+      assert(result.ok && result.outcome == "completion", "a returned completion proves liveness")
+    },
+  )
+}
+
+pipeline test_openai_compatible_completion_tokens_are_normalized() {
+  const response = {text: "PONG", usage: {completion_tokens: 3}}
+  assert(serve_response_output_tokens(response) == 3, "llama.cpp reports completion_tokens")
+  assert(serve_response_is_usable(response), "a committed llama.cpp answer proves the route serves")
+}
+
+pipeline test_billed_but_empty_response_stays_unusable() {
+  const response = {text: "", usage: {completion_tokens: 8}}
+  assert(serve_response_output_tokens(response) == 8, "the billed token count remains visible")
+  assert(!serve_response_is_usable(response), "reported tokens cannot excuse missing content")
+}
+
+pipeline test_canonical_output_token_shape_stays_usable() {
+  assert(
+    serve_response_is_usable({text: "PONG", output_tokens: 1}),
+    "the canonical Harn response shape remains accepted",
+  )
+}
+
+pipeline test_committed_text_without_usage_is_usable() {
+  assert(
+    serve_response_is_usable({text: "PONG"}),
+    "llama.cpp may omit usage from the normalized result after committing text",
+  )
+}

@@ -1,0 +1,8 @@
+{
+  "GitHub access used your gh login": "GitHub へのアクセスに gh のログインを使用しました",
+  "Let the agent use your GitHub login?": "エージェントに GitHub ログインの使用を許可しますか?",
+  "Read-only gh commands, like listing issues, would use your gh login and can see your private repositories. Burin keeps it in memory and gives it to gh alone. Commands that change anything never get it.": "Issue の一覧表示など読み取り専用の gh コマンドが gh ログインを使用し、プライベートリポジトリを参照できるようになります。Burin はログインをメモリ内に保持し、gh にのみ渡します。変更を行うコマンドには渡しません。",
+  "Not now": "今はしない",
+  "GitHub login": "GitHub ログイン",
+  "Could not save your answer. The agent will not use your GitHub login.": "回答を保存できませんでした。エージェントは GitHub ログインを使用しません。"
+}

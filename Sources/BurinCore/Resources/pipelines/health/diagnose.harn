@@ -1,0 +1,86 @@
+// health/diagnose.harn
+//
+// Ports `burin headless diagnose` to a pipeline. Swift hands through the
+// process env + parsed .env, plus the model+provider resolution and
+// workspace-service snapshot it gathered (those touch BurinCore APIs
+// that aren't worth re-exposing as host capabilities for one read
+// path). The pipeline runs the provider key classifications + MCP
+// file probes and owns the text/JSON output shape — keeping the
+// stable contract `health/diagnose.json.schema` documents.
+import { mcp_diagnostics, provider_diagnostics } from "../lib/health/diagnose"
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+fn render_text(payload: dict) -> string {
+  let lines: list = []
+  lines = lines + ["[burin headless] diagnostics"]
+  lines = lines + [""]
+  lines = lines + ["  model: ${payload?.selected_model ?? ""}"]
+  lines = lines + ["  inferred provider: ${payload?.inferred_provider ?? "unknown"}"]
+  const resolved = payload?.resolved_provider ?? ""
+  if resolved {
+    lines = lines + ["  resolved provider: ${resolved}"]
+  } else {
+    lines = lines + ["  resolved provider: missing credentials"]
+  }
+  const workspace = payload?.workspace_service ?? {}
+  const reachable = workspace?.reachable ?? false
+  lines = lines
+    + [
+      "  workspace service: ${if reachable { "ready" } else { "degraded" }} (${workspace?.reason ?? "not reachable"})",
+    ]
+  lines = lines + [""]
+  lines = lines + ["Providers:"]
+  for diagnostic in payload?.providers ?? [] {
+    const icon = if diagnostic?.configured ?? false {
+      "✓"
+    } else {
+      "!"
+    }
+    lines = lines + ["  ${icon} ${diagnostic?.provider}: ${diagnostic?.source}"]
+    lines = lines + ["    ${diagnostic?.message}"]
+  }
+  lines = lines + [""]
+  lines = lines + ["MCP:"]
+  for diagnostic in payload?.mcp ?? [] {
+    const state = if diagnostic?.exists ?? false {
+      "${diagnostic?.server_count ?? 0} server(s)"
+    } else {
+      "not configured"
+    }
+    lines = lines + ["  ${diagnostic?.path}: ${state}"]
+    for warning in diagnostic?.warnings ?? [] {
+      lines = lines + ["    ${warning}"]
+    }
+  }
+  return join(lines, "\n")
+}
+
+/** Pipeline entry point. */
+pipeline health_diagnose(harness: Harness, task: any) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const {env = {}, dotenv = {}, mcp_paths = [], selected_model = "", inferred_provider = "unknown", resolved_provider = "", workspace_service = {}, project_root: project = "", dotenv_path = ""} =
+    input
+    ?? {}
+  const output_format = (input?.output_format ?? "text").lower()
+  const providers = provider_diagnostics(harness, env, dotenv, dotenv_path)
+  const mcp = mcp_diagnostics(harness.fs, mcp_paths)
+  const payload = {
+    action: "diagnose",
+    ok: true,
+    exit_code: 0,
+    success: true,
+    selected_model: selected_model,
+    inferred_provider: inferred_provider,
+    resolved_provider: resolved_provider,
+    project: project,
+    workspace_service: workspace_service,
+    providers: providers,
+    mcp: mcp,
+  }
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(harness, json_stringify(payload))
+    return
+  }
+  host_set_result(harness, render_text(payload))
+}

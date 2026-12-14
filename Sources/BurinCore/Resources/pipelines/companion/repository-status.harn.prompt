@@ -1,0 +1,14 @@
+query NotebookRepository($owner: String!, $name: String!, $branch: String!, $head: GitObjectID!) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    pullRequests(first: 20, headRefName: $branch, states: [OPEN, CLOSED, MERGED]) {
+      nodes { number url title state headRefOid isDraft }
+      pageInfo { hasNextPage }
+    }
+    object(oid: $head) {
+      ... on Commit {
+        oid
+      }
+    }
+  }
+}

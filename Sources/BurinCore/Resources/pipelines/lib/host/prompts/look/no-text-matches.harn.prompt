@@ -1,0 +1,1 @@
+No text matches found for "{{ query }}"{{ scope }}. If you meant a symbol lookup, call look({ query: "{{ query }}" }); if you meant raw file text, call look({ file: "{{ file }}", intent: "read" }).

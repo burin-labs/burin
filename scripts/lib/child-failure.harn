@@ -1,0 +1,72 @@
+/**
+ * One owner for describing a child process that failed.
+ *
+ * A failed child used to be reported as its captured output alone:
+ *
+ *     trim(to_string(child?.combined ?? child?.stderr ?? child?.stdout ?? ""))
+ *
+ * Those three fields are all empty exactly when the child never got to write,
+ * so a probe killed by a signal, stopped by the timeout, or refused by the
+ * sandbox reported an empty reason. The operator was told something failed and
+ * given no fact about why, and a signal, a timeout and a silent non-zero exit
+ * each have a different remedy (bc#8974).
+ *
+ * The facts come first and the child's own words after, never instead.
+ *
+ * Measured against `harness.process.run`, not assumed. A child killed by a
+ * signal returns `exit_code` -1 with `signal` null and `status` "completed";
+ * a child stopped by the timeout returns `exit_code` -1 with `timed_out` true
+ * and `status` "timed_out". So `status` and `timed_out`, not `signal`, are what
+ * separate those two cases, and `signal` is rendered only when the runtime
+ * actually supplies it.
+ */
+/** The captured output of a child, in the order the runtime fills it. */
+pub fn child_output(child: any) -> string {
+  return trim(to_string(child?.combined ?? child?.stderr ?? child?.stdout ?? ""))
+}
+
+fn child_failure_facts(child: any) -> list<string> {
+  let facts = []
+  if child?.timed_out ?? false {
+    facts = facts + ["timed out after " + to_string(child?.duration_ms ?? 0) + "ms"]
+  }
+  const status = trim(to_string(child?.status ?? ""))
+  if status != "" && status != "completed" && !(child?.timed_out ?? false) {
+    facts = facts + ["status " + status]
+  }
+  const signal = trim(to_string(child?.signal ?? ""))
+  if signal != "" {
+    facts = facts + ["killed by " + signal]
+  }
+  const denial = trim(to_string(child?.denial ?? ""))
+  if denial != "" {
+    facts = facts + ["sandbox denied: " + denial]
+  }
+  const code = child?.exit_code
+  if code != nil {
+    facts = facts + ["exit status " + to_string(code)]
+  }
+  return facts
+}
+
+/**
+ * Why a child failed: its terminal facts, then its captured output.
+ *
+ * Never empty for a child that failed. When the runtime gives nothing at all,
+ * which would itself be a defect, it says so rather than returning "".
+ */
+pub fn child_failure_reason(child: any) -> string {
+  const facts = child_failure_facts(child)
+  const output = child_output(child)
+  if len(facts) == 0 {
+    if output != "" {
+      return output
+    }
+    return "failed without an exit status, signal, or output"
+  }
+  const head = join(facts, ", ")
+  if output == "" {
+    return head + " (no output)"
+  }
+  return head + ": " + output
+}

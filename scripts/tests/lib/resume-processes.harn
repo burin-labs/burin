@@ -1,0 +1,195 @@
+import { command_cancel, command_run, command_wait } from "std/command"
+
+type ProcessRow = {pid: int, parent: int, group: int}
+
+type ResumeProcessScope = {parentGroups: list<int>, ownedGroups: list<int>}
+
+type OwnedProcesses = {rows: dict<string, ProcessRow>, pids: list<int>, groups: list<int>}
+
+fn process_table(tools: HarnessTools) -> dict<string, ProcessRow> {
+  const result = command_run(
+    tools,
+    {argv: ["ps", "-axo", "pid=,ppid=,pgid="], capture: {max_inline_bytes: 1000000}},
+  )
+  require result.success && !(result?.stdout_truncated ?? true),
+    "resume process census is incomplete"
+  let rows: dict<string, ProcessRow> = {}
+  for line in split(trim(to_string(result.stdout)), "\n") {
+    const fields = split(regex_replace("\\s+", " ", trim(line)), " ")
+    require len(fields) == 3, "resume process census has a malformed row"
+    const row = {
+      pid: to_int(fields[0]) ?? 0,
+      parent: to_int(fields[1]) ?? -1,
+      group: to_int(fields[2]) ?? -1,
+    }
+    require row.pid > 0 && row.parent >= 0 && row.group >= 0, "resume process identity is invalid"
+    require !contains(keys(rows), to_string(row.pid)), "resume process census repeated a PID"
+    rows[to_string(row.pid)] = row
+  }
+  return rows
+}
+
+fn owned_processes(tools: HarnessTools, process: CommandResult) -> OwnedProcesses {
+  const root = to_int(process?.pid) ?? 0
+  const root_group = to_int(process?.process_group_id) ?? 0
+  require root > 0 && root_group > 0, "resume interruption requires a launched wrapper"
+  const rows = process_table(tools)
+  require rows[to_string(root)]?.group == root_group && root == root_group,
+    "resume wrapper must own an isolated process group"
+  let owned = [root]
+  let changed = true
+  while changed {
+    changed = false
+    for row in values(rows) {
+      if contains(owned, row.parent) && !contains(owned, row.pid) {
+        owned = owned + [row.pid]
+        changed = true
+      }
+    }
+  }
+  let groups = []
+  for pid in owned {
+    const row = rows[to_string(pid)]
+    require row != nil, "owned resume process is absent from its census"
+    const group = row.group
+    require group > 0 && contains(owned, group), "resume process group escapes its owned tree"
+    if !contains(groups, group) {
+      groups = groups + [group]
+    }
+  }
+  for row in values(rows) {
+    require !contains(groups, row.group) || contains(owned, row.pid),
+      "resume process group includes a process outside its owned tree"
+  }
+  return {rows: rows, pids: owned, groups: groups}
+}
+
+fn interruption_scope(
+  harness: {fs: HarnessFs, tools: HarnessTools},
+  process: CommandResult,
+  eval_root: string,
+  blocked_group_path: string,
+) -> ResumeProcessScope {
+  const scope = owned_processes(harness.tools, process)
+  const evaluator = to_int(
+    trim(harness.fs.read_text(path_join(eval_root, ".run-eval.lock/evaluator_pid"))),
+  )
+    ?? 0
+  const blocked = to_int(trim(harness.fs.read_text(blocked_group_path))) ?? 0
+  require evaluator > 0 && blocked > 0 && contains(scope.pids, evaluator)
+    && contains(scope.pids, blocked),
+    "published evaluator and blocked worker must descend from this wrapper"
+  let ancestors = []
+  let parents = []
+  let cursor = blocked
+  while true {
+    require !contains(ancestors, cursor) && contains(scope.pids, cursor),
+      "resume ancestry is disconnected"
+    ancestors = ancestors + [cursor]
+    const row = scope.rows[to_string(cursor)]
+    if !contains(parents, row.group) {
+      parents = parents + [row.group]
+    }
+    if cursor == process.pid {
+      break
+    }
+    cursor = row.parent
+  }
+  require contains(ancestors, evaluator), "blocked worker must pass through the published evaluator"
+  return {parentGroups: parents, ownedGroups: scope.groups}
+}
+
+fn group_alive(tools: HarnessTools, group: int) -> bool {
+  return command_run(tools, ["kill", "-0", "--", "-" + to_string(group)]).success
+}
+
+/** Stop the receipt consumer, run an independent worker, then crash the owned tree. */
+pub fn crash_resume_fixture<T>(
+  harness: Harness,
+  process: CommandResult,
+  eval_root: string,
+  blocked_group_path: string,
+  body: fn() -> T,
+) -> T {
+  let captured_groups: list<int> = []
+  let outcome: {value: T}? = nil
+  try {
+    const scope = interruption_scope(
+      pick(harness, ["fs", "tools"]),
+      process,
+      eval_root,
+      blocked_group_path,
+    )
+    captured_groups = scope.ownedGroups
+    require group_alive(harness.tools, process.process_group_id),
+      "resume group liveness probe failed its positive control"
+    for group in scope.parentGroups {
+      require command_run(harness.tools, ["kill", "-STOP", "--", "-" + to_string(group)]).success,
+        "could not suspend the resume evaluator ancestry"
+      const expires_at_ms = harness.clock.monotonic_ms() + 10000
+      while true {
+        const status = command_run(harness.tools, ["ps", "-o", "stat=", "-p", to_string(group)])
+        if status.success && trim(to_string(status.stdout)).starts_with("T") {
+          break
+        }
+        require harness.clock.monotonic_ms() < expires_at_ms, "resume process group did not stop"
+        harness.clock.sleep_ms(10)
+      }
+    }
+    outcome = {value: body()}
+  } finally {
+    // A released worker can create new groups. Observe them before killing
+    // their parents, while the evaluator ancestry is still stopped.
+    const refreshed = try {
+      owned_processes(harness.tools, process)
+    }
+    let cancellation = nil
+    try {
+      if is_ok(refreshed) {
+        const current = unwrap(refreshed).groups
+        captured_groups = (captured_groups + current).unique()
+        for group in current.reversed() {
+          const _ = command_run(harness.tools, ["kill", "-KILL", "--", "-" + to_string(group)])
+        }
+      }
+    } finally {
+      // The command owner retains native containment and cleanup-token
+      // evidence even when a census or anchor cannot be trusted.
+      cancellation = command_cancel(harness.tools, process, {wait_result_ms: 10000})
+    }
+    const result = command_wait(harness.tools, process, {timeout_ms: 30000})
+    const diagnostics = {
+      handle_id: process.handle_id,
+      pid: process.pid,
+      process_group_id: process.process_group_id,
+      cancelled: cancellation?.cancelled,
+      cancel_result_status: cancellation?.result?.status,
+      cancel_result_exit_code: cancellation?.result?.exit_code,
+      cancel_result_success: cancellation?.result?.success,
+      wait_status: result?.status,
+      wait_exit_code: result?.exit_code,
+      wait_success: result?.success,
+    }
+    harness.stdio.println("resume cleanup: " + json_stringify(diagnostics))
+    require to_string(result?.status ?? "running") != "running",
+      "crashed resume wrapper did not settle: "
+      + json_stringify(diagnostics)
+    const expires_at_ms = harness.clock.monotonic_ms() + 10000
+    let pending = captured_groups
+    while len(pending) > 0 && harness.clock.monotonic_ms() < expires_at_ms {
+      pending = pending.filter({ group -> group_alive(harness.tools, group) }).to_list()
+      if len(pending) > 0 {
+        harness.clock.sleep_ms(50)
+      }
+    }
+    require len(pending) == 0,
+      "resume SIGKILL left " + to_string(len(pending)) + " owned groups: "
+      + json_stringify(pending)
+    require is_ok(refreshed),
+      "resume cleanup census failed: " + to_string(unwrap_err(refreshed))
+      + "; native cancellation: "
+      + json_stringify(cancellation)
+  }
+  require outcome != nil, "resume fixture body did not return"
+  return outcome.value
+}

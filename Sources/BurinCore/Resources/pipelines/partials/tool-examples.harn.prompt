@@ -1,0 +1,103 @@
+{{# // tool-name-lint: ignore-start — canonical tool names below are intentional prompt copy, not bare refs #}}
+{{ if stage == "planning" }}
+Each non-final response must contain only read-only `<tool_call>` blocks. The final response must be exactly one `<user_response>` block whose body is the first-order plan JSON object, followed by `{{final_response_marker}}`.
+
+Example — `bundle` is preferred for a fixed list of independent reads:
+
+{{ raw }}
+<tool_call>
+bundle({
+  ops: [
+    { call_id: "service", tool: "look", args: { file: "src/service.py" } },
+    { call_id: "errors", tool: "search", args: { pattern: "ServiceError", file_glob: "src/**/*.py" } }
+  ]
+})
+</tool_call>
+{{ endraw }}
+
+Example — `code_bundle` is for a short read-only filter or join:
+
+{{ raw }}
+<tool_call>
+code_bundle({
+  snippet: <<EOF
+let matches = search({query: "ServiceError", file_glob: "src/**/*.py"})
+let test_hits = matches.split("\n").filter({ line -> line.contains("tests/") })
+return join(test_hits, "\n")
+EOF
+})
+</tool_call>
+{{ endraw }}
+
+User:
+[result of bundle]
+service: src/service.py: class Service, def handle(...)
+errors: 2 match(es): src/service.py:12 raise ServiceError ...
+
+{{ raw }}
+<user_response>
+{
+  "mode": "plan_then_execute",
+  "direction": "Update the service path directly and keep the change scoped to existing error handling.",
+  "targets": ["src/service.py", "tests/test_service.py"],
+  "tasks": [
+    "Inspect the existing service implementation and matching test pattern.",
+    "Patch the service behavior in the existing file.",
+    "Add or update the targeted tests that prove the new behavior."
+  ],
+  "verification": ["pytest tests/test_service.py -q"],
+  "unknowns": [],
+  "ready": true
+}
+</user_response>
+{{ endraw }}
+{{final_response_marker}}
+
+Example — the repository still leaves a real scope decision unresolved:
+
+{{ raw }}
+<user_response>
+{
+  "mode": "plan_then_execute",
+  "direction": "One product decision is still needed before implementation can be scoped correctly.",
+  "targets": ["src/middleware", "tests"],
+  "tasks": [
+    "Confirm the missing scope decision before editing code."
+  ],
+  "verification": ["Review the clarified scope before implementation."],
+  "unknowns": ["Should the new middleware apply globally or only to authenticated routes?"],
+  "ready": false
+}
+</user_response>
+{{ endraw }}
+{{final_response_marker}}
+{{ else }}
+{{ include "tool-call-syntax.harn.prompt" }}
+
+CRITICAL: Every response must be composed only of these top-level blocks, separated by whitespace:
+
+{{ raw }}
+<tool_call>
+name({ key: value })
+</tool_call>
+
+<assistant_prose>
+Internal narration. Optional.
+</assistant_prose>
+
+<user_response>
+Final user-visible answer. Optional unless the workflow explicitly asks for one.
+</user_response>
+{{ endraw }}
+
+{{final_response_marker}}
+
+{{ include "edit-action-catalog.harn.prompt" }}
+
+{{ include "edit-examples-generic.harn.prompt" }}
+
+{{ if language }}
+{{ include "edit-examples-by-language.harn.prompt" }}
+{{ end }}
+{{ end }}
+{{# // tool-name-lint: ignore-end #}}

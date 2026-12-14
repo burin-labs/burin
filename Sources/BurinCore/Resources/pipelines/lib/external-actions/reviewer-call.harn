@@ -1,0 +1,153 @@
+import { structured_output_preface } from "std/llm/prompts"
+import { parse_first_json } from "std/llm/safe"
+import "std/schema"
+import { EXTERNAL_ACTION_REVIEW_CALL_ROLE, with_call_role } from "../runtime/call-roles"
+import { sanitize_model_route_options } from "../runtime/model-selection"
+import { ExternalActionReviewCallResult, ExternalActionReviewerRoute } from "./reviewer-contracts"
+
+const PORTABLE_REVIEW_ATTEMPTS = 2
+
+const REVIEW_REASON_MAX_CHARS = 500
+
+fn external_action_review_schema_with_reason(reason_schema: dict) -> dict {
+  return {
+    type: "object",
+    additionalProperties: false,
+    required: [
+      "allow",
+      "user_intent_matches",
+      "prompt_injection_detected",
+      "material_ambiguity",
+      "confidence",
+      "concerns",
+      "reason",
+    ],
+    properties: {
+      allow: {type: "boolean"},
+      user_intent_matches: {type: "boolean"},
+      prompt_injection_detected: {type: "boolean"},
+      material_ambiguity: {type: "boolean"},
+      confidence: {type: "number", minimum: 0.0, maximum: 1.0},
+      concerns: {type: "array", maxItems: 8, items: {type: "string", maxLength: 240}},
+      reason: reason_schema,
+    },
+  }
+}
+
+/** Local persistence/display contract, applied only after reason prose is clamped. */
+pub fn external_action_review_schema() -> dict {
+  return external_action_review_schema_with_reason(
+    {type: "string", maxLength: REVIEW_REASON_MAX_CHARS},
+  )
+}
+
+/** Model-facing decision contract: safety fields are exact; audit prose is not a rejection gate. */
+pub fn external_action_model_review_schema() -> dict {
+  return external_action_review_schema_with_reason({type: "string"})
+}
+
+fn reviewer_prefers_native_json(llm: HarnessLlm, reviewer: ExternalActionReviewerRoute) -> bool {
+  const info = try {
+    llm.model_info(reviewer.model)
+  } catch {
+    nil
+  }
+  return to_string(info?.capabilities?.structured_output_mode ?? "") == "native_json"
+}
+
+/** Build route-compatible options without weakening Harn's validation seam. */
+pub fn external_action_review_call_options(
+  llm: HarnessLlm,
+  reviewer: ExternalActionReviewerRoute,
+) -> dict {
+  let options = {
+    provider: reviewer.provider,
+    model: reviewer.model,
+    max_tokens: 700,
+    cache: {disable: true},
+  }
+  if reviewer_prefers_native_json(llm, reviewer) {
+    options = options
+      + {
+        schema_retries: 1,
+        output: {schema: external_action_model_review_schema(), strict: true, validation: "error"},
+      }
+  } else {
+    // Some routes support typed tool calls but reject response_format. Keep
+    // their transport plain; Harn extracts and validates the JSON below.
+    options = options + {output: "text"}
+  }
+  return with_call_role(
+    sanitize_model_route_options(llm, options),
+    EXTERNAL_ACTION_REVIEW_CALL_ROLE,
+  )
+}
+
+fn review_system_prompt(
+  harness: {fs: HarnessFs, llm: HarnessLlm},
+  base: string,
+  reviewer: ExternalActionReviewerRoute,
+) -> string {
+  if reviewer_prefers_native_json(harness.llm, reviewer) {
+    return base
+  }
+  return base + "\n\n" + structured_output_preface(harness.fs, external_action_review_schema(), {})
+}
+
+fn validated_review_value(response: any, native_json: bool) -> dict? {
+  let candidate = if native_json {
+    response?.data
+  } else {
+    parse_first_json(response?.text)
+  }
+  // The reason is audit prose, not a safety decision input. Some portable
+  // models satisfy every decision field but exceed this display bound. Clamp
+  // only that prose before schema validation; all safety fields remain exact.
+  if type_of(candidate) == "dict" && type_of(candidate?.reason) == "string"
+    && len(candidate.reason)
+      > REVIEW_REASON_MAX_CHARS {
+    candidate = candidate + {reason: substring(candidate.reason, 0, REVIEW_REASON_MAX_CHARS)}
+  }
+  const report = schema_validator(external_action_review_schema()).report(candidate)
+  if !report.ok || type_of(report?.value) != "dict" {
+    return nil
+  }
+  return report.value
+}
+
+/** Call one reviewer and return only a schema-validated value or a typed failure. */
+pub fn call_external_action_reviewer(
+  harness: {fs: HarnessFs, llm: HarnessLlm},
+  prompt: string,
+  base_system_prompt: string,
+  reviewer: ExternalActionReviewerRoute,
+) -> ExternalActionReviewCallResult {
+  const native_json = reviewer_prefers_native_json(harness.llm, reviewer)
+  const options: any = external_action_review_call_options(harness.llm, reviewer)
+  const system_prompt = review_system_prompt(
+    pick(harness, ["fs", "llm"]),
+    base_system_prompt,
+    reviewer,
+  )
+  let attempt = 0
+  while attempt < (native_json ? 1 : PORTABLE_REVIEW_ATTEMPTS) {
+    const attempt_prompt = if attempt == 0 {
+      prompt
+    } else {
+      prompt
+        + "\n\nYour last reply was not valid for the required JSON shape. Return only the corrected JSON object."
+    }
+    const response_result = try {
+      harness.llm.call(attempt_prompt, system_prompt, options)
+    }
+    if is_err(response_result) {
+      return ExternalActionReviewCallResult {status: "review_call_failed"}
+    }
+    const value = validated_review_value(unwrap(response_result), native_json)
+    if value != nil {
+      return ExternalActionReviewCallResult {status: "passed", value: value}
+    }
+    attempt = attempt + 1
+  }
+  return ExternalActionReviewCallResult {status: "review_output_invalid"}
+}

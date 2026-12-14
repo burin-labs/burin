@@ -1,0 +1,10 @@
+pipeline default(harness: Harness) {
+  harness.stdio.println("mobile-remote-proof-started")
+  // The test owns completion; scheduling delay must not finish the task before
+  // its takeover, steering and cancellation requests reach the live server.
+  const release = "__MOBILE_REMOTE_PROOF_RELEASE_PATH__"
+  while !harness.fs.exists(release) {
+    harness.clock.sleep_ms(10ms)
+  }
+  return "mobile-remote-proof-complete"
+}

@@ -1,0 +1,10 @@
+"NSMicrophoneUsageDescription" = "Burin utilise le microphone uniquement pour transcrire votre voix dans la zone de rédaction du chat sur ce Mac.";
+"NSSpeechRecognitionUsageDescription" = "Burin utilise la reconnaissance vocale sur l’appareil pour convertir votre voix en texte dans la zone de rédaction.";
+"Source Code" = "Code source";
+"Swift Source" = "Code source Swift";
+"Plain Text" = "Texte brut";
+"Markdown" = "Markdown";
+"TypeScript Source" = "Code source TypeScript";
+"CSS" = "CSS";
+"HTML" = "HTML";
+"Folder" = "Dossier";

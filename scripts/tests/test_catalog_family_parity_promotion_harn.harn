@@ -1,0 +1,183 @@
+import { assert_error_contains } from "std/testing"
+import {
+  check_committed_promotions,
+  find_promotions,
+} from "../check-catalog-family-parity-promotion"
+
+/**
+ * Unit tests for the quant-above-family parity gate
+ * (check-catalog-family-parity-promotion.harn).
+ *
+ * The gate's job: flag a model VARIANT that advertises a stronger native tool
+ * parity than its family base — the `qwen3.6-35b-a3b-ud-q4-k-xl` split-brain
+ * (quant `native`, family `text_only`) — and pass only when the family already
+ * asserts native, when the variant is cautious, or when a receipted override
+ * records a real re-measurement. These tests lock both directions, the
+ * empty-corpus guard, and assert the committed catalog is clean.
+ * A two-model catalog: a family base and one variant that points at it via
+ * equivalence_group. `group` lets a test detach the variant from its base.
+ */
+fn catalog(base: dict, variant: dict) -> dict {
+  return {
+    models: [
+      {id: base.id, tool_support: {parity: base?.parity}},
+      {
+        id: variant.id,
+        equivalence_group: variant?.group ?? base.id,
+        tool_support: {parity: variant?.parity},
+      },
+    ],
+  }
+}
+
+/**
+ * A benign, measurable variant+base pair so `evaluated > 0` and the gate's
+ * empty-corpus guard does not fire while a structural edge case is isolated.
+ */
+fn benign_pair() -> list {
+  return [
+    {id: "benign-base", tool_support: {parity: "text_only"}},
+    {id: "benign-variant", equivalence_group: "benign-base", tool_support: {parity: "text_only"}},
+  ]
+}
+
+/** --- the qwen3.6 Q4 split-brain class ------------------------------------ */
+pipeline test_flags_native_quant_over_text_only_family() {
+  const p = find_promotions(
+    catalog(
+      {id: "qwen3.6-35b-a3b", parity: "text_only"},
+      {id: "qwen3.6-35b-a3b-ud-q4-k-xl", parity: "native"},
+    ),
+    {},
+  )
+  assert(len(p) == 1, "one promotion expected")
+  assert(p[0].variant == "qwen3.6-35b-a3b-ud-q4-k-xl", "variant id carried through")
+  assert(p[0].variant_parity == "native", "variant parity is native")
+  assert(p[0].family_base == "qwen3.6-35b-a3b", "family base id carried through")
+  assert(p[0].family_parity == "text_only", "family parity is text_only")
+}
+
+pipeline test_flags_native_only_and_interchangeable_over_text_only() {
+  for parity in ["native_only", "interchangeable"] {
+    const p = find_promotions(
+      catalog({id: "b", parity: "text_only"}, {id: "v", parity: parity}),
+      {},
+    )
+    assert(len(p) == 1, "variant parity=" + parity + " was not flagged")
+  }
+}
+
+pipeline test_flags_native_variant_over_native_unreliable_or_unknown() {
+  for family_parity in ["native_unreliable", "unknown"] {
+    const p = find_promotions(
+      catalog({id: "b", parity: family_parity}, {id: "v", parity: "native"}),
+      {},
+    )
+    assert(len(p) == 1, "family parity=" + family_parity + " did not block a native variant")
+  }
+}
+
+/** --- the receipted override escape hatch --------------------------------- */
+pipeline test_receipted_override_suppresses_the_split_brain() {
+  const overrides = {
+    "qwen3.6-35b-a3b-ud-q4-k-xl": {
+      receipt: "forced-format sweep 2026-08-01 N=5: native 5/5, streaming 5/5 on llama.cpp b9900",
+      probedAt: "2026-08-01",
+    },
+  }
+  const p = find_promotions(
+    catalog(
+      {id: "qwen3.6-35b-a3b", parity: "text_only"},
+      {id: "qwen3.6-35b-a3b-ud-q4-k-xl", parity: "native"},
+    ),
+    overrides,
+  )
+  assert(len(p) == 0, "a receipted override suppresses")
+}
+
+pipeline test_naked_override_does_not_suppress() {
+  const overrides = {"qwen3.6-35b-a3b-ud-q4-k-xl": {receipt: "   "}}
+  const p = find_promotions(
+    catalog(
+      {id: "qwen3.6-35b-a3b", parity: "text_only"},
+      {id: "qwen3.6-35b-a3b-ud-q4-k-xl", parity: "native"},
+    ),
+    overrides,
+  )
+  assert(len(p) == 1, "an empty-receipt override does not suppress")
+}
+
+/** --- non-promotions are not flagged -------------------------------------- */
+pipeline test_does_not_flag_cautious_quant_of_text_only_family() {
+  const p = find_promotions(
+    catalog({id: "b", parity: "text_only"}, {id: "v", parity: "text_only"}),
+    {},
+  )
+  assert(len(p) == 0, "a cautious quant is not a promotion")
+}
+
+pipeline test_does_not_flag_native_quant_when_family_asserts_native() {
+  for family_parity in ["native", "native_only", "interchangeable"] {
+    const p = find_promotions(
+      catalog({id: "b", parity: family_parity}, {id: "v", parity: "native"}),
+      {},
+    )
+    assert(len(p) == 0, "native variant flagged under native family parity=" + family_parity)
+  }
+}
+
+pipeline test_does_not_flag_unknown_variant_of_text_only_family() {
+  const p = find_promotions(
+    catalog({id: "b", parity: "text_only"}, {id: "v", parity: "unknown"}),
+    {},
+  )
+  assert(len(p) == 0, "caution never over-claims")
+}
+
+/** --- structural edge cases ------------------------------------------------ */
+pipeline test_ignores_variant_whose_family_base_is_absent() {
+  const p = find_promotions(
+    {
+      models: [{id: "v", equivalence_group: "gone", tool_support: {parity: "native"}}]
+        + benign_pair(),
+    },
+    {},
+  )
+  assert(len(p) == 0, "a variant whose base is absent is ignored")
+}
+
+pipeline test_falls_back_to_logical_model() {
+  const p = find_promotions(
+    {
+      models: [
+        {id: "b", tool_support: {parity: "text_only"}},
+        {id: "v", logical_model: "b", tool_support: {parity: "native"}},
+      ],
+    },
+    {},
+  )
+  assert(len(p) == 1, "logical_model is used when equivalence_group is absent")
+  assert(p[0].variant == "v", "variant id carried through")
+}
+
+pipeline test_model_that_is_its_own_base_is_not_a_variant() {
+  const p = find_promotions(
+    {models: [{id: "b", equivalence_group: "b", tool_support: {parity: "native"}}] + benign_pair()},
+    {},
+  )
+  assert(len(p) == 0, "a self-referential group is not a variant")
+}
+
+/** --- evidence guard: a corpus that measures no variants is a gate defect --- */
+pipeline test_throws_when_there_are_no_variants_to_measure() {
+  assert_error_contains(
+    { -> find_promotions({models: [{id: "b", tool_support: {parity: "native"}}]}, {}) },
+    "discovered no model variants with a family base",
+  )
+}
+
+/** --- regression lock: the committed catalog is promotion-free ------------- */
+pipeline test_committed_catalog_has_zero_promotions(harness: Harness) {
+  const p = check_committed_promotions(harness.fs)
+  assert(len(p) == 0, "committed catalog has promotions")
+}

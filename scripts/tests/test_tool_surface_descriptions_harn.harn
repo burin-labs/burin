@@ -1,0 +1,99 @@
+import { with_capability_fixtures } from "std/testing"
+import {
+  tool_annotations_registry,
+} from "../../Sources/BurinCore/Resources/pipelines/lib/tools/annotations"
+import { tool_contracts } from "../../Sources/BurinCore/Resources/pipelines/lib/tools/surface"
+import { tool_surface_violations } from "../check-tool-surface-consistency"
+import { tool_reference_catalog } from "../generate-tool-side-effects"
+
+pipeline test_advertised_tools_require_annotations_and_live_alias_targets(harness: Harness) {
+  const catalog = tool_reference_catalog(harness.fs)
+  const annotations = tool_annotations_registry()
+  assert(len(catalog.canonical_surface) > 0 && len(keys(annotations)) > 0)
+  assert(len(tool_surface_violations(catalog.canonical_surface, annotations, catalog.aliases)) == 0)
+  const missing = tool_surface_violations(
+    catalog.canonical_surface,
+    annotations + {look: nil},
+    catalog.aliases,
+  )
+  assert(len(missing) == 1 && contains(missing[0] ?? "", "look"))
+  const dangling = tool_surface_violations(
+    catalog.canonical_surface,
+    annotations,
+    catalog.aliases + {invented_alias: "invented_target"},
+  )
+  assert(len(dangling) == 1 && contains(dangling[0] ?? "", "invented_target"))
+  assert(len(tool_surface_violations([], annotations, catalog.aliases)) > 0)
+  assert(len(tool_surface_violations(catalog.canonical_surface, {}, catalog.aliases)) > 0)
+}
+
+fn tool_named(harness: Harness, name: string) -> dict {
+  const contracts = with_capability_fixtures(
+    harness.testing,
+    [{capability: "runtime", method: "pipeline_input", repeat: true, result: {}}],
+    { -> tool_contracts(harness) },
+  )
+  for entry in contracts.tools {
+    if entry?.name == name {
+      return entry
+    }
+  }
+  throw "missing tool contract: " + name
+}
+
+fn assert_contains_text(text: string, needle: string, label: string) -> nil {
+  if !text.contains(needle) {
+    throw label + " missing `" + needle + "` in: " + text
+  }
+  return nil
+}
+
+pipeline test_verify_contract_steers_early_post_edit_use(harness: Harness) {
+  const description = to_string(tool_named(harness, "verify")?.description ?? "")
+  assert_contains_text(description, "After any code edit", "verify description")
+  assert_contains_text(description, "before the next change", "verify description")
+  assert_contains_text(
+    description,
+    "known verifier/build/test command exists",
+    "verify description",
+  )
+}
+
+pipeline test_read_command_output_contract_starts_with_precondition(harness: Harness) {
+  const entry = tool_named(harness, "read_command_output")
+  const description = to_string(entry?.description ?? "")
+  assert_contains_text(
+    description,
+    "Only read output from a prior `run` call",
+    "read_command_output description",
+  )
+  assert_contains_text(description, "use `look`, not this", "read_command_output description")
+  assert_contains_text(
+    to_string(entry?.parameters?.path?.description ?? ""),
+    "not a workspace source-file path",
+    "read_command_output path parameter",
+  )
+}
+
+pipeline test_replace_body_contract_teaches_real_fallback(harness: Harness) {
+  const entry = tool_named(harness, "edit")
+  const edit_description = to_string(entry?.description ?? "")
+  assert_contains_text(
+    edit_description,
+    "`replace_body` only a confirmed function/method body",
+    "edit replace_body description",
+  )
+  assert_contains_text(
+    edit_description,
+    "if the body cannot be isolated, re-read and use `replace_range` or `exact_patch`",
+    "edit replace_body description",
+  )
+  const params = entry.parameters
+  const new_body_description = to_string(params?.new_body?.description ?? "")
+  assert_contains_text(new_body_description, "If the body cannot be isolated", "new_body parameter")
+  assert_contains_text(
+    new_body_description,
+    "instead of retrying replace_body",
+    "new_body parameter",
+  )
+}

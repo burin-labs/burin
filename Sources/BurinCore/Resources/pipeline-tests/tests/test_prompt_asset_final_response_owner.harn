@@ -1,0 +1,58 @@
+const OWNED_MARKER: string = "<done>OWNER</done>"
+
+const COPIED_SENTINEL: string = "COPY"
+
+fn assert_uses_owned_marker(rendered: string, label: string) {
+  assert(rendered.contains(OWNED_MARKER), "${label} did not render the owned final-response marker")
+  assert(
+    !rendered.contains(COPIED_SENTINEL),
+    "${label} rebuilt the boundary from a copied sentinel instead of the owned marker",
+  )
+}
+
+fn boundary_bindings(extra: dict = {}) -> dict {
+  return {final_response_marker: OWNED_MARKER, done_sentinel: COPIED_SENTINEL}
+    + extra
+}
+
+pipeline test_tool_examples_project_the_owned_marker(harness: Harness) {
+  const path = "../../pipelines/partials/tool-examples.harn.prompt"
+  assert_uses_owned_marker(
+    harness.fs.render_prompt(path, boundary_bindings({stage: "planning"})),
+    "planning tool examples",
+  )
+  assert_uses_owned_marker(
+    harness.fs.render_prompt(path, boundary_bindings({stage: "execute"})),
+    "execution tool examples",
+  )
+}
+
+pipeline test_planner_schema_projects_the_owned_marker(harness: Harness) {
+  assert_uses_owned_marker(
+    harness.fs.render_prompt(
+      "../../pipelines/partials/planner.harn.prompt",
+      boundary_bindings({stage: "plan_first"}),
+    ),
+    "planner schema",
+  )
+}
+
+pipeline test_fix_system_projects_the_owned_marker(harness: Harness) {
+  assert_uses_owned_marker(
+    harness.fs.render_prompt(
+      "../../pipelines/partials/fix-system.harn.prompt",
+      boundary_bindings({language: "rust", variant: "fix"}),
+    ),
+    "fix system",
+  )
+}
+
+pipeline test_action_overrides_project_the_owned_marker(harness: Harness) {
+  assert_uses_owned_marker(
+    harness.fs.render_prompt(
+      "../../pipelines/lib/runtime/workflow-owned-action-override.harn.prompt",
+      boundary_bindings({allow_done_sentinel: true}),
+    ),
+    "workflow-owned action override",
+  )
+}

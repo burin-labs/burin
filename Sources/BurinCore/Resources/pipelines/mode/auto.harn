@@ -1,0 +1,315 @@
+import { session_goal_verify_command_source } from "../lib/agent/session_goal"
+import { project_learning_after_turn } from "../lib/context/project-learning"
+import "../lib/host/adapter"
+import { resolved_overlay_flag_map } from "../lib/host/feature-flags"
+import {
+  host_emit_response,
+  host_pipeline_input,
+  host_runtime_dry_run,
+  host_set_abandonment,
+  host_set_completion_receipt,
+  host_set_feature_audit,
+  host_set_resolved_flags,
+  host_set_result,
+  host_task,
+} from "../lib/host/runtime"
+import { host_project_root, host_session_edit_mark } from "../lib/host/workspace"
+import { dry_run_turn_preview, run_turn } from "../lib/runtime/agent-loop"
+import {
+  completion_receipt_for_turn,
+  completion_receipt_marks,
+  completion_receipt_with_run_terminal,
+  record_settled_completion_receipt,
+} from "../lib/runtime/completion-receipt"
+import { build_run_feature_audit_source } from "../lib/runtime/feature-audit"
+import { maybe_install_llm_mock_fixture } from "../lib/runtime/llm-mock-fixtures"
+import {
+  coordination_requires_relocation,
+  run_peer_coordination_gate,
+} from "../lib/runtime/peer-coordination"
+import { plan_handoff_task } from "../lib/runtime/plan-handoff"
+import { maybe_write_run_reflection_for_turn } from "../lib/runtime/reflection"
+import { known_session_id } from "../lib/runtime/run-session"
+import { measured_turn_reply_present } from "../lib/runtime/turn-terminal-text"
+import { ToolRegistryExtension } from "../lib/tools/surface"
+
+fn selected_unified_mode(input: dict) -> string {
+  if input?.plan_only ?? false {
+    return "plan"
+  }
+  const selected = (input?.selected_mode ?? input?.chat_mode ?? "").trim().lower()
+  if selected == "plan" {
+    return "plan"
+  }
+  if selected == "ask" || selected == "research" {
+    return "ask"
+  }
+  if selected == "architect" {
+    return "architect"
+  }
+  if selected == "review" {
+    return "review"
+  }
+  return "agent"
+}
+
+fn tui_anchor_result(harness: Harness, text: string) -> string {
+  host_set_result(harness, text)
+  return text
+}
+
+fn tui_anchor_payload(env: HarnessEnv) -> dict {
+  const raw = host_task(env).trim()
+  if !raw {
+    return {}
+  }
+  const parsed = try {
+    json_parse(raw)
+  }
+  if !is_ok(parsed) {
+    return {error: "Invalid anchor command payload."}
+  }
+  const value = unwrap(parsed)
+  if type_of(value) != "dict" {
+    return {error: "Invalid anchor command payload."}
+  }
+  return value
+}
+
+fn tui_active_session_id(agent: HarnessAgent) -> string {
+  const session_id = agent.current_id()
+  if session_id == nil || !to_string(session_id).trim() {
+    throw "No active agent session."
+  }
+  return to_string(session_id)
+}
+
+fn tui_ensure_workspace_anchor(harness: Harness, session_id: string) -> dict {
+  const anchor = harness.agent.workspace_anchor(session_id)
+  if anchor != nil {
+    return anchor
+  }
+  const project_root = host_project_root(harness)
+  const _ = harness.agent.set_workspace_anchor(session_id, {primary: project_root})
+  return harness.agent.workspace_anchor(session_id) ?? {primary: project_root, additional_roots: []}
+}
+
+@command(name: "roots", description: "Show the active session's workspace roots", hint: "")
+pipeline tui_roots(harness: Harness) {
+  const session_id = tui_active_session_id(harness.agent)
+  const _ = tui_ensure_workspace_anchor(harness, session_id)
+  const roots = harness.agent.list_roots(session_id)
+  let lines = ["primary: ${roots.primary}"]
+  for root in roots.additional {
+    lines = lines + ["${root.mount_mode}: ${root.path}"]
+  }
+  return tui_anchor_result(harness, join(lines, "\n"))
+}
+
+@command(name: "add-root", description: "Add another workspace root to the active session", hint: "{\"path\":\"/path\",\"mode\":\"read_only|extend|sandboxed|null\"}")
+pipeline tui_add_root(harness: Harness) {
+  const payload = tui_anchor_payload(harness.env)
+  if payload?.error {
+    return tui_anchor_result(harness, "Error: ${payload.error}")
+  }
+  const path = to_string(payload?.path ?? "").trim()
+  if !path {
+    return tui_anchor_result(harness, "Error: /add-root requires a path.")
+  }
+  const mode = to_string(payload?.mode ?? "").trim()
+  const session_id = tui_active_session_id(harness.agent)
+  const _ = tui_ensure_workspace_anchor(harness, session_id)
+  const opts = if mode {
+    {reason: "tui /add-root", mount_mode: mode}
+  } else {
+    {reason: "tui /add-root"}
+  }
+  const result = harness.agent.add_root(session_id, path, opts)
+  if !result.ok {
+    return tui_anchor_result(harness, "Error: ${result.error ?? "agent_session_add_root failed"}")
+  }
+  const access = if mode {
+    mode
+  } else {
+    "the session default"
+  }
+  return tui_anchor_result(harness, "Added ${path} with ${access} access.")
+}
+
+@command(name: "reanchor", description: "Move the active session's primary workspace anchor", hint: "{\"path\":\"/path\",\"compact\":false,\"policy_mode\":null}")
+pipeline tui_reanchor(harness: Harness) {
+  const payload = tui_anchor_payload(harness.env)
+  if payload?.error {
+    return tui_anchor_result(harness, "Error: ${payload.error}")
+  }
+  const path = to_string(payload?.path ?? "").trim()
+  if !path {
+    return tui_anchor_result(harness, "Error: /reanchor requires a path.")
+  }
+  const compact = payload?.compact ?? false
+  const policy_mode = to_string(payload?.policy_mode ?? "").trim()
+  const session_id = tui_active_session_id(harness.agent)
+  const previous = tui_ensure_workspace_anchor(harness, session_id)
+  const previous_primary = to_string(previous?.primary ?? "")
+  if compact {
+    const _ = harness.agent.compact(session_id, {keep_last: 0})
+  }
+  harness.agent.set_workspace_anchor(session_id, {primary: path})
+  if policy_mode {
+    harness.agent.set_workspace_policy(session_id, {default_mount_mode: policy_mode})
+  }
+  const compact_suffix = if compact {
+    " (compacted before switching)"
+  } else {
+    ""
+  }
+  return tui_anchor_result(
+    harness,
+    "Re-anchored primary workspace from ${previous_primary} to ${path}${compact_suffix}.",
+  )
+}
+
+/**
+ * Universal entry pipeline.
+ *
+ * Auto mode is the unified agent loop: no prompt pre-routing, no task router,
+ * and no lane-specific context composer. The turn receives the transcript,
+ * always-on bootstrap context, and the mode-specific tool surface, then the
+ * model drives the work directly.
+ */
+pub fn run_auto_mode(harness: Harness, extend_tools: ToolRegistryExtension? = nil) -> string {
+  const _ = maybe_install_llm_mock_fixture(harness)
+  // Report the RESOLVED feature-flag map this pipeline actually applied (every
+  // pinned-overlay flag resolved through the SAME path the gates read) to the
+  // host BEFORE the turn runs, so the headless `--print-json` envelope carries
+  // `resolved_flags` even when the turn later times out. The eval harness asserts
+  // requested-armed-flags ⊆ this map and infra-skips a stale-pipeline run that
+  // silently dropped an armed flag — it can never be mis-scored as a model FAIL.
+  const _ = host_set_resolved_flags(harness.runtime, resolved_overlay_flag_map(harness))
+  // RUN FEATURE AUDIT TRAIL (default-OFF flag `agent.feature_audit_trail`). When
+  // ARMED, report the per-run flag-evaluation records (including the conditional-
+  // default escalation-shape flags the flat resolved-flags witness cannot see) plus
+  // the caller's expected-active manifest, so a post-run audit can catch a feature
+  // that was expected active but resolved OFF, or resolved ON but never FIRED when
+  // its trigger conditions were met — the class the inert escalation ladder walked
+  // through. With the flag OFF `build_run_feature_audit_source` returns nil and this
+  // is a no-op, so the run is byte-identical.
+  const _ = host_set_feature_audit(harness.runtime, build_run_feature_audit_source(harness))
+  const input: dict = host_pipeline_input(harness.env) ?? {}
+  const task: string = plan_handoff_task(input, host_task(harness.env))
+  const mode = selected_unified_mode(input)
+  const transcript: dict = input?.transcript ?? {}
+  if host_runtime_dry_run(harness.env) {
+    const preview = dry_run_turn_preview(harness, transcript, task, mode, extend_tools)
+    const text: string = preview?.text ?? ""
+    host_emit_response(pick(harness, ["stdio", "runtime"]), text)
+    host_set_result(harness, text)
+    return text
+  }
+  // CONCURRENT-AGENT START-GATE (default-OFF tracked flag
+  // `agent.peer_coordination`). Detect another live agent in THIS checkout and,
+  // on hot-path overlap, auto-pivot to an isolated worktree so two agents never
+  // clobber each other. Best-effort: a `proceed` verdict (the default, and the
+  // only path a single-agent run takes) costs one cheap host call and leaves the
+  // turn unchanged. With the flag OFF this is a no-op.
+  const coordination = run_peer_coordination_gate(harness, task, input)
+  // A pivot ENDS THIS TURN, here, before the first model call.
+  //
+  // The gate can pick a different working root but it cannot move this run into
+  // one: by the time any pipeline code executes, the headless runner has already
+  // canonicalized the project root, bound the ACP session to it, and handed it to
+  // the host responder that `edit` resolves paths against. Proceeding after a
+  // `take_worktree` verdict is what produced the measured defect — the lease moved
+  // into the worktree and the agent kept editing the shared checkout (bc#6497).
+  //
+  // So we stop instead, with no model call and nothing written anywhere, and hand
+  // the runner the destination. It re-enters with that root, where the same gate
+  // sees no overlapping peer and proceeds normally. Returning early is what makes
+  // the relocation safe: the shared checkout is untouched because this turn never
+  // reached a tool.
+  if coordination_requires_relocation(coordination) {
+    const worktree = to_string(coordination?.worktree_path ?? "")
+    const notice = "Another agent is already working on these files in this checkout. "
+      + "Moving to an isolated worktree so neither of us overwrites the other: "
+      + worktree
+    host_emit_response(pick(harness, ["stdio", "runtime"]), notice)
+    host_set_result(harness, notice)
+    return notice
+  }
+  harness.obs.log_info("AUTO: unified loop active mode=${mode}")
+  // Only a receipt this turn's gate writes may speak for this turn. A session
+  // the turn mints, or a delegated child's, has no receipt yet and no mark.
+  const receipt_marks = completion_receipt_marks(
+    harness.runtime,
+    [known_session_id(harness.agent, transcript)],
+  )
+  // Project learning grades this turn on the edits made after this mark.
+  const edit_mark = host_session_edit_mark()
+  const result: dict = run_turn(harness, transcript, task, mode, extend_tools)
+  // WRITE half of the cross-run learning loop. Default-OFF: this is a pure
+  // no-op unless the Swift app's `enable_reflection` product opt-in or the
+  // `agent.reflection_write` meter flag is set (see
+  // reflection.harn::reflection_write_for_turn_enabled). When enabled it
+  // persists the structured reflection + curated lessons.md / build_gotchas the
+  // NEXT run reads back. Best-effort: never let a learning-write failure abort
+  // the turn the user already got an answer for.
+  const _ = try {
+    maybe_write_run_reflection_for_turn(harness, task, result, 0.0, input)
+  } catch {
+    nil
+  }
+  // Project learning: grade the rules this turn was given and learn the ones it
+  // taught. Deterministic and local; best-effort inside the callee.
+  const _ = project_learning_after_turn(
+    harness,
+    host_project_root(harness),
+    to_string(harness.agent.current_id() ?? known_session_id(harness.agent, transcript)),
+    edit_mark,
+  )
+  // Carry Harn's abandonment record (harn#7915) across the seam. It rides on
+  // the agent result the turn just produced, and `terminal` — the
+  // only other thing the host sees — names the terminal KIND and nothing about
+  // why, so without this a run whose every tool call failed and a run blocked
+  // by a denied approval reach a reader as the same sentence. Nil for every run
+  // the terminal policy did not convict, which is nearly all of them.
+  const _ = host_set_abandonment(harness.runtime, result?.last_run?.abandonment)
+  // Forward the product-written completion receipt. The gate wrote it at its
+  // decision; this is the seam that puts it in front of a reader. Harn's typed
+  // terminal is merged in HERE rather than inside the gate, because the gate
+  // decides before the terminal exists and a receipt that carried a stale one
+  // would be worse than a receipt that carried none.
+  const gate_receipt = completion_receipt_for_turn(
+    harness.runtime,
+    [result?.child_session_id ?? "", result?.session_id ?? ""],
+    receipt_marks,
+  )
+  const receipt = completion_receipt_with_run_terminal(
+    gate_receipt,
+    result?.stop_reason,
+    result?.last_run?.terminal,
+    session_goal_verify_command_source(harness.agent, result?.session_id ?? ""),
+    measured_turn_reply_present(result?.last_run, to_string(result?.stop_reason ?? "")),
+    result?.last_run,
+  )
+  if receipt != nil && gate_receipt != nil {
+    const recorded = record_settled_completion_receipt(
+      pick(harness, ["agent", "runtime"]),
+      gate_receipt,
+      receipt,
+    )
+    const _ = host_set_completion_receipt(harness.runtime, recorded)
+  }
+  const text: string = result?.text ?? ""
+  host_set_result(harness, text)
+  return text
+}
+
+/**
+ * Named `default` so Harn's `compile_source` picks it as the entry point
+ * for non-slash prompts. Otherwise the file's first pipeline wins — and
+ * with `@command`-tagged TUI anchor pipelines (`tui_roots`, etc.) declared
+ * above this one, that would route plain user messages to `/roots`.
+ */
+pub pipeline default(harness: Harness) {
+  return run_auto_mode(harness)
+}

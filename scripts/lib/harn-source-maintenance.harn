@@ -1,0 +1,127 @@
+import { source_files } from "./repository-scripts"
+
+const SOURCE_ROOTS = ["Sources", "scripts"]
+
+type Sources = {roots: list<string>, files: int}
+
+type Migration = {
+  schemaVersion: int,
+  dryRun: bool,
+  applied: list<{path: string, diagnostic_code: "HARN-NAM-013", repair_id: string}>,
+  skipped: list<unknown>,
+  skippedFiles: list<unknown>,
+  post_apply_diagnostics_count: int,
+}
+
+type Plan = {
+  schemaVersion: int,
+  diagnostics: list<unknown>,
+  repairs: list<unknown>,
+  skippedFiles: list<unknown>,
+}
+
+type Host = {fs: HarnessFs, process: HarnessProcess, stdio: HarnessStdio}
+
+fn sources(fs: HarnessFs, root: string) -> Sources {
+  let roots: list<string> = []
+  let files = 0
+  for relative in SOURCE_ROOTS {
+    const path = path_join(root, relative)
+    files += len(source_files(fs, path, [".harn"]))
+    roots.push(path)
+  }
+  return {roots: roots, files: files}
+}
+
+/** A successful process must also report complete, measured method repairs. */
+pub fn migration_count(stdout: string) -> int {
+  const receipt = schema_expect(json_parse(stdout), schema_of(Migration))
+  require receipt.schemaVersion >= 2 && !receipt.dryRun
+    && receipt.post_apply_diagnostics_count >= 0,
+    "incomplete Harn method migration receipt"
+  require receipt.applied.all({ row -> row.path != "" && row.repair_id != "" }),
+    "unmeasured Harn method repair"
+  require len(receipt.skipped) == 0 && len(receipt.skippedFiles) == 0,
+    "Harn method migration needs manual repair: ${len(receipt.skipped)} unresolved, ${len(receipt.skippedFiles)} unprocessed files"
+  return len(receipt.applied)
+}
+
+fn format_sources(
+  host: {stdio: HarnessStdio, process: HarnessProcess},
+  root: string,
+  binary: string,
+  found: Sources,
+  check: bool,
+) -> bool {
+  host.stdio.println(
+    "Harn sources: roots=${len(found.roots)} files=${found.files} mode=${check ? "check" : "write"}",
+  )
+  const result = host.process.run(
+    {program: binary, args: ["fmt"] + (check ? ["--check"] : []) + found.roots, cwd: root},
+  )
+  if result.stdout != "" {
+    host.stdio.println(result.stdout.trim())
+  }
+  if result.stderr != "" {
+    host.stdio.eprintln(result.stderr.trim())
+  }
+  return result.success
+}
+
+/** Verify every configured root is populated, then let Harn format the complete set. */
+pub fn format_harn_sources(host: Harness, root: string, binary: string, check: bool) -> bool {
+  return format_sources(
+    pick(host, ["stdio", "process"]),
+    root,
+    binary,
+    sources(host.fs, root),
+    check,
+  )
+}
+
+fn method_fix(
+  process: HarnessProcess,
+  root: string,
+  binary: string,
+  found: Sources,
+  mode: string,
+) -> string {
+  const result = process.run(
+    {
+      program: binary,
+      args: ["fix", mode, "--safety", "behavior-preserving", "--code", "HARN-NAM-013", "--json"]
+        + found.roots,
+      cwd: root,
+    },
+  )
+  require result.success, "Harn method repair failed: ${result.stderr}${result.stdout}"
+  return result.stdout
+}
+
+/**
+ * A plan with no method diagnostics, repairs or unprocessed files proves the
+ * apply would write nothing. Apply also recounts every diagnostic in the tree,
+ * which is most of its cost, so a clean plan skips it.
+ */
+pub fn plan_is_clean(stdout: string) -> bool {
+  const plan = schema_expect(json_parse(stdout), schema_of(Plan))
+  require plan.schemaVersion >= 2, "unsupported Harn method repair plan"
+  return len(plan.diagnostics) == 0 && len(plan.repairs) == 0 && len(plan.skippedFiles) == 0
+}
+
+/** Apply the runtime's safe method repairs before its formatter reads the sources. */
+pub fn prepare_harn_sources(
+  host: Harness,
+  root: string,
+  binary: string,
+) -> {files: int, applied: int} {
+  const found = sources(host.fs, root)
+  let applied = 0
+  if !plan_is_clean(method_fix(host.process, root, binary, found, "--plan")) {
+    applied = migration_count(method_fix(host.process, root, binary, found, "--apply"))
+  }
+  host.stdio.println("Harn method repairs: applied=${applied} unresolved=0 unprocessed=0")
+  require format_sources(pick(host, ["stdio", "process"]), root, binary, found, false),
+    "Harn source formatting failed"
+  return {files: found.files, applied: applied}
+}

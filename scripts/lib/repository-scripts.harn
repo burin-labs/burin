@@ -1,0 +1,65 @@
+import { require_evidence } from "./gate-evidence"
+import { is_apple_double_sidecar } from "./source-scan"
+
+pub type GeneratedFile = {path: string, content: string}
+
+/** Discover regular source files as portable paths, without following links or build output. */
+pub fn source_files(
+  fs: HarnessFs,
+  root: string,
+  suffixes: list<string>,
+  ignore_policy: "builtin" | "none" = "builtin",
+) -> list<string> {
+  let files: list<string> = []
+  // Repository ignore rules must not hide a source file from an ownership guard.
+  for entry in fs.walk(root, {follow_symlinks: false, ignore_policy: ignore_policy}) {
+    if entry.is_file && !is_apple_double_sidecar(entry.path)
+      && suffixes.any({ suffix -> entry.path.ends_with(suffix) }) {
+      files = files + [path_to_posix(entry.path)]
+    }
+  }
+  require_evidence(len(files), "repository source scan", root)
+  return files.sorted()
+}
+
+/** Check every projection before deciding whether generation succeeded. */
+pub fn sync_artifacts(
+  harness: {fs: HarnessFs, stdio: HarnessStdio},
+  artifacts: list<GeneratedFile>,
+  check: bool,
+  root: string = ".",
+) -> bool {
+  require_evidence(len(artifacts), "code generation", "artifacts")
+  let stale: list<string> = []
+  for artifact in artifacts {
+    const destination = path_join(root, artifact.path)
+    if harness.fs.exists(destination) && harness.fs.read_text(destination) == artifact.content {
+      continue
+    }
+    if check {
+      stale = stale + [artifact.path]
+    } else {
+      harness.fs.mkdir(dirname(destination) ?? root)
+      harness.fs.write_text(destination, artifact.content)
+      harness.stdio.println("wrote " + artifact.path)
+    }
+  }
+  for path in stale {
+    harness.stdio.eprintln("stale generated artifact: " + path)
+  }
+  harness.stdio.println(
+    "artifacts=" + to_string(len(artifacts)) + " stale=" + to_string(len(stale)),
+  )
+  return len(stale) == 0
+}
+
+/** Reject misspelled flags instead of silently choosing write mode. */
+pub fn check_mode(args: list<string>) -> bool {
+  if args == [] {
+    return false
+  }
+  if args == ["--check"] {
+    return true
+  }
+  throw "usage: generator.harn [--check]"
+}

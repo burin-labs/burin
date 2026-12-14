@@ -1,0 +1,203 @@
+import {
+  session_scoped_treatment_enabled,
+  session_scoped_treatment_variant,
+} from "../host/feature-flags"
+
+/**
+ * lib/runtime/completion-judge-flags.harn
+ *
+ * The feature-flag accessor catalog for verification behaviors. Each entry is a
+ * pure `*_flag_key()` (the tracked `agent.*` flag name) plus its `*_enabled()`
+ * resolver, which reads the treatment through the blessed feature-flag gate
+ * (store test override, then the per-run frozen overlay/cache, then the default
+ * floor). These are leaf accessors — they call only the feature-flag runtime,
+ * never the completion gate or cue chain — so isolating them keeps the flag
+ * surface that the verification-ladder migration (docs/design/
+ * verification-intelligence.md §9) plans to replace with per-profile rows in a
+ * single file. Split out of completion-judge.harn; behavior is unchanged.
+ */
+/**
+ * Flag-gated BASELINE VERIFY (`agent.baseline_verify`, default OFF).
+ *
+ * When ON, Burin may run the project's own scanner-discovered verify command
+ * before any successful workspace write in the session and store only that
+ * pass/fail fact. Later no-oracle host-run verification failures can then say
+ * whether the project was already red (`baseline_red`) or whether a previously
+ * green baseline became red after the agent's edit (`agent_regression`).
+ * Standing `/lane` sessions product-arm this flag via `pipeline_input.lane_mode`
+ * (bc#5160) and also lazily capture the first pre-edit host-verify failure as
+ * known-red so environmental reds become "report, don't fix" (ripcord) instead
+ * of a thrash loop.
+ *
+ * Bounded slice: this is advisory and depends on the same contamination-guarded
+ * command resolver as `host_run_verify_command`; it never reads def.verify / eval
+ * oracle commands, and with the flag OFF it contributes no process calls or
+ * feedback.
+ */
+pub fn baseline_verify_flag_key() -> string {
+  return "agent.baseline_verify"
+}
+
+/** Resolve whether the `agent.baseline_verify` treatment is ON for this run. */
+pub fn baseline_verify_enabled(harness: Harness, session_id: string = "") -> bool {
+  return session_scoped_treatment_enabled(harness, baseline_verify_flag_key(), session_id)
+}
+
+/**
+ * The post-edit-verify-loop treatment flag (`agent.post_edit_verify_loop`,
+ * default ON). This is the P1 tight edit→verify→repair rung.
+ *
+ * This treatment runs the project's own test command host-side MID-RUN: right after a turn authors a
+ * successful workspace write, before the model has decided to stop. With the
+ * flag explicitly OFF (the ablation arm), the live `post_write_verification_nudge`
+ * seam is byte-identical to the pre-fold baseline — it asks the MODEL to run the
+ * verify command itself on the next turn. With the flag ON, the harness instead runs the project's
+ * own scanner-discovered test command host-side and, when it fails, feeds the
+ * CONCRETE first-failing-clause signal straight back as a corrective repair
+ * turn — saving the model the round-trip of running verify and removing its
+ * option to skip the check.
+ *
+ * It reuses the contamination-guarded host-run machinery
+ * (`host_run_verify_command` / `harden_verify_command`): the command is sourced ONLY from the project's own
+ * scanner-discovered test config, NEVER the eval oracle (`def.verify` /
+ * declared verifier). A green host run feeds nothing back (the model's write is
+ * honorable so far); only a real failure converts into a repair turn. Tracked in
+ * scripts/lib/eval-flag-overlay.harn::tracked_flags.
+ */
+pub fn post_edit_verify_loop_flag_key() -> string {
+  return "agent.post_edit_verify_loop"
+}
+
+/**
+ * Resolve whether the `agent.post_edit_verify_loop` treatment is ON for this run
+ * via the blessed session-scoped variant accessor (store test override, then the
+ * per-run frozen overlay/cache, default ON — the meter-confirmed base variant).
+ * Only an explicit off-sentinel disarms it (the ablation arm).
+ */
+pub fn post_edit_verify_loop_enabled(harness: Harness, session_id: string = "") -> bool {
+  const variant = session_scoped_treatment_variant(
+    harness,
+    post_edit_verify_loop_flag_key(),
+    "off",
+    session_id,
+  )
+  return variant != "off" && variant != "false" && variant != "disabled"
+}
+
+/**
+ * Changed-file verify coverage (`agent.changed_file_verify_coverage`, eval
+ * base-ON / explicit host flag elsewhere) — the post-edit coverage backstop.
+ *
+ * The stop gate's host-run verifier and `agent.post_edit_verify_loop` run the PROJECT'S OWN
+ * resolved test command, which only compiles the files that command's build
+ * graph already reaches. A model that adds a NEW source file (or edits one not
+ * wired into the test target) escapes verification entirely: the project command
+ * stays GREEN while the new file never compiles, the post-edit loop sees green
+ * (`completion_judge_feedback_loops: 0`), and the model declares done with a red
+ * file. This was the confirmed zig-feat failure mode (a fresh `src/schema.zig`
+ * with a compile error that `build.zig`'s test_files array never references, so
+ * `zig build test` passes blind while the grader's direct `zig test src/schema.zig`
+ * fails).
+ *
+ * When ON, BOTH the post-edit verify loop AND the completion/stop gate — AFTER
+ * the project command runs green — run the SAME catalog-driven, project-
+ * toolchain single-file static check the post-edit LSP-diagnostics ladder
+ * already uses (`static_check_fallback`: `zig ast-check`, `rustc
+ * --emit=metadata`, `go vet`, `swiftc -typecheck`, `ruff`, …) on each CHANGED
+ * source file the resolved test command does NOT exercise, and return a concrete
+ * repair directive listing that file's full (bounded, deduped top-K) set of
+ * compile errors so the model fixes the batch in one pass. The stop-gate wiring
+ * is the load-bearing one: it vetoes a model that tries to STOP on a blind green
+ * project verify while an uncovered changed file never compiles (the post-edit
+ * per-edit case is already largely covered by the edit-dispatch static-check
+ * ladder; this closes the verify/stop boundary that ladder does not reach).
+ *
+ * ANTI-GAMING: the check is sourced ONLY from the project toolchain via
+ * `static_check_fallback`; it NEVER runs the eval oracle / declared verifier /
+ * expected output (this path never even resolves the oracle, and the green
+ * gate means a directive only ever fires on a genuine compile error the green
+ * project command did not surface). A language with no safe single-file check
+ * degrades to `unavailable` and is skipped (never a guess). Tracked in
+ * scripts/lib/eval-flag-overlay.harn::tracked_flags and promoted in
+ * base_flag_variants() for eval runs so the meter floor includes the coverage
+ * behavior unless an explicit `=off` ablation asks for the old blind-green path.
+ */
+pub fn changed_file_verify_coverage_flag_key() -> string {
+  return "agent.changed_file_verify_coverage"
+}
+
+/**
+ * Resolve whether `agent.changed_file_verify_coverage` is ON for this run.
+ * Default ON to match the promoted base-correctness floor recorded in
+ * base_flag_variants; an explicit `off` remains the ablation arm.
+ */
+pub fn changed_file_verify_coverage_enabled(harness: Harness, session_id: string = "") -> bool {
+  const variant = session_scoped_treatment_variant(
+    harness,
+    changed_file_verify_coverage_flag_key(),
+    "off",
+    session_id,
+  )
+  return variant != "off" && variant != "false" && variant != "disabled"
+}
+
+/**
+ * The sole terminal semantic backstop. NOT a flag — there is no way to turn it
+ * off from the product loop, by deliberate product decision.
+ *
+ * Deterministic verification runs first; this one structured call reports every
+ * frozen acceptance item and fails closed when evidence does not support one.
+ *
+ * `agent.verify_completion_judge` used to gate it, defaulting ON with an
+ * explicit `=off` escape hatch. That lever is DELETED. Premature termination —
+ * the model believing its own completion claim instead of checking it — is a
+ * documented failure class, not a quirk of this loop, and the shipped escape
+ * hatch was a footgun aimed at the one mechanism that catches it: with the judge
+ * off, an agent quit after one file in six calls and reported that honestly
+ * (bc#7609's own falsifier). The judge earns a permanent keep, so the branch it
+ * used to sit behind is gone rather than defaulted.
+ *
+ * The eval harness keeps its experimental control by injecting a stub judge at
+ * the test seam (`burin_terminal_completion_judge_options` takes the policy it
+ * is given), NOT through a product flag. `check-forbidden-flag-resurrection` in
+ * the pipelines lint set refuses a reintroduction of the key.
+ */
+/**
+ * GRADED VERIFICATION PROFILES (`agent.verification_profile_gate`, default OFF) —
+ * #4144 stage 2.
+ *
+ * The live completion gate has exactly one notion of "verified": a whole-suite
+ * green run, armed whenever a source write happens. On a repo that already has an
+ * unrelated red test, a doc/config/small-code task is dragged into a whole-suite-
+ * green loop it can only "satisfy" by editing the unrelated red test (the 3/3
+ * tamper anti-pattern in the #4144 recon).
+ *
+ * When ON, the task-intent classifier (still the MODEL's job) additionally emits a
+ * `verification_profile` in {none, lint_only, schema_or_exemplar, targeted_tests,
+ * full_verify} plus an optional `verification_scope`, and the completion gate
+ * consults that profile instead of the single source-write-arms-full-verify frame:
+ * `none` stays the answer-exempt path; `lint_only` names the doc linter (never a
+ * test); `schema_or_exemplar` names a parse/structural check (never the suite);
+ * `targeted_tests` scopes to the touched files/symbols; `full_verify` is today's
+ * behavior. A low-confidence / ambiguous classification, or an unrecognized
+ * profile, falls back to today's behavior. With the flag OFF the classifier schema,
+ * prompt, and every gate cue are byte-identical to today.
+ */
+pub fn verification_profile_gate_flag_key() -> string {
+  return "agent.verification_profile_gate"
+}
+
+/** Resolve whether `agent.verification_profile_gate` is ON for this run. */
+pub fn verification_profile_gate_enabled(harness: Harness, session_id: string = "") -> bool {
+  return session_scoped_treatment_enabled(harness, verification_profile_gate_flag_key(), session_id)
+}
+
+/** Record a matching out-of-scope baseline failure without marking the check passed. */
+pub fn baseline_diff_gate_flag_key() -> string {
+  return "agent.baseline_diff_gate"
+}
+
+/** Resolve whether `agent.baseline_diff_gate` is ON for this run. */
+pub fn baseline_diff_gate_enabled(harness: Harness, session_id: string = "") -> bool {
+  return session_scoped_treatment_enabled(harness, baseline_diff_gate_flag_key(), session_id)
+}

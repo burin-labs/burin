@@ -1,0 +1,187 @@
+import { CompletionVerificationStop } from "std/agent/judge"
+
+/** The authoritative outcome of a declared verifier observation. */
+pub type VerifierObservation = "passed" | "failed" | "not_run"
+
+/**
+ * One normalized verifier fact shared by runtime completion and eval telemetry.
+ *
+ * `oracle_expected` says whether a declared command exists. `observed` never
+ * promotes absence to success: only a terminal successful command may produce
+ * `passed`.
+ */
+pub type VerifierEvidence = {oracle_expected: bool, command: string, observed: VerifierObservation}
+
+/**
+ * Construct the closed verifier fact from the command and what that command did.
+ *
+ * The observation is not a free parameter beside the command; it is a reading OF
+ * the command, so the two are taken together and cannot be handed in disagreeing.
+ * `verifier_not_run` is the only other way in, and it admits no pass at all, so
+ * between the two there is no call that can state a green with nothing behind
+ * it. That is what makes the type's invariant structural rather than a sentence
+ * in a doc comment.
+ *
+ * The invariant: `observed` never promotes absence to success. It was written on
+ * this type from the start and nothing enforced it, because a caller holding a
+ * green reading with no declared command could build a fact saying nothing was
+ * expected, nothing ran, and it passed. The completion arbitration downstream
+ * reads `observed == "passed"` as a positive reading and overrules a model
+ * judge's refusal on it, so such a fact is a gate that never looked outranking a
+ * judge that did.
+ */
+pub fn verifier_ran(command: string, passed: bool) -> VerifierEvidence {
+  const declared = to_string(command ?? "").trim()
+  guard declared != "" else {
+    // A reading with no command behind it. The pass cannot survive, because
+    // there is nothing that passed; a failure does, because a failure nobody
+    // declared a command for is still a failure, and dropping it would promote
+    // absence to success from the other side.
+    return {oracle_expected: false, command: "", observed: passed ? "not_run" : "failed"}
+  }
+  return {oracle_expected: true, command: declared, observed: passed ? "passed" : "failed"}
+}
+
+/** A declared verifier that has not run yet. Absent a command, this is the whole fact. */
+pub fn verifier_not_run(command: string) -> VerifierEvidence {
+  const declared = to_string(command ?? "").trim()
+  return {oracle_expected: declared != "", command: declared, observed: "not_run"}
+}
+
+fn completion_gate_verifier_evidence(status: dict) -> VerifierEvidence {
+  const command = to_string(
+    status?.last_successful_verify_command ?? status?.declared_verify_command ?? "",
+  )
+    .trim()
+  if status?.failed_after_last_write ?? false {
+    return verifier_ran(command, false)
+  }
+  if status?.verification_after_last_write ?? false {
+    return verifier_ran(command, true)
+  }
+  return verifier_not_run(command)
+}
+
+/** End a spent repair budget without certifying failed or absent verification. */
+pub fn completion_gate_terminal_refusal(
+  status: dict,
+  reason: string,
+) -> CompletionVerificationStop {
+  return {
+    confirm: false,
+    action: "stop_unverified",
+    reason: reason,
+    verification: completion_gate_verifier_evidence(status),
+  }
+}
+
+/**
+ * Project deterministic approval only for Harn's typed completion boundary.
+ * Direct policy probes retain their historical nil-as-no-veto contract.
+ * A failed or unmeasured required check never confirms: the record carries
+ * `confirm: false` and the block reason instead.
+ */
+pub fn completion_gate_confirmation(
+  payload: dict,
+  status: dict,
+  required_checks: list<RequiredCheckEvidence> = [],
+) -> dict? {
+  if to_string(payload?.schema ?? "") != "harn.completion_evidence_snapshot.v1" {
+    return nil
+  }
+  const blocked = required_checks_block_reason(required_checks)
+  return {
+    confirm: blocked == nil,
+    reason: blocked ?? to_string(status?.reason ?? ""),
+    trigger: "verify_completion",
+    verification: completion_gate_verifier_evidence(status),
+    required_checks: required_checks,
+    required_checks_verified: required_checks_verified(required_checks),
+  }
+}
+
+/**
+ * What a host-supplied required check observed.
+ *
+ * `unmeasured` means the check could not run to a verdict (timed out, a tool it
+ * needs was missing, the sandbox refused it). It is never a pass. `disabled`
+ * means the person switched the check off; `not_applicable` means there was
+ * nothing for it to check, such as a repository without a pre-commit hook, or a
+ * check that repeats the declared verifier, which is never run and shown.
+ */
+pub type RequiredCheckObservation = "passed" \
+  | "failed" \
+  | "unmeasured" \
+  | "not_applicable" \
+  | "disabled"
+
+/** One required check's typed result, carried in the completion receipt by name. */
+pub type RequiredCheckEvidence = {
+  name: string,
+  observed: RequiredCheckObservation,
+  reason: string,
+  runner: string,
+  candidate_tree: string,
+  exit_code: int?,
+  duration_ms: int,
+  timeout_ms: int,
+  output: string,
+  changed_by_check: list<string>,
+}
+
+/**
+ * Why the required checks forbid calling the run passed, or nil when they do not.
+ *
+ * A failed check and an unmeasured one both forbid it: an unmeasured check is
+ * a check nobody read, and a receipt reading passed over it is absence read as
+ * success. A check the person switched off, or one with nothing to check, does
+ * not: that is a decision about the check, not a missing verdict.
+ */
+pub fn required_checks_block_reason(checks: list<RequiredCheckEvidence>) -> string? {
+  let unmeasured = false
+  for check in checks ?? [] {
+    if check.observed == "failed" {
+      return "required_checks_failed"
+    }
+    if check.observed == "unmeasured" {
+      unmeasured = true
+    }
+  }
+  return if unmeasured {
+    "required_checks_unmeasured"
+  } else {
+    nil
+  }
+}
+
+/**
+ * The verdict over every required check, tri-state like the receipt rows.
+ *
+ * `false` when any check failed, `nil` when none failed but one was unmeasured
+ * or none ran at all, `true` only when at least one check passed and every
+ * other one passed or had nothing to check. An empty list, or one where nothing
+ * had anything to check, is `nil`: no check reporting is not a pass.
+ */
+pub fn required_checks_verified(checks: list<RequiredCheckEvidence>) -> bool? {
+  if len(checks ?? []) == 0 {
+    return nil
+  }
+  let unmeasured = false
+  let passed = false
+  for check in checks {
+    if check.observed == "failed" {
+      return false
+    }
+    if check.observed == "unmeasured" || check.observed == "disabled" {
+      unmeasured = true
+    }
+    if check.observed == "passed" {
+      passed = true
+    }
+  }
+  return if unmeasured || !passed {
+    nil
+  } else {
+    true
+  }
+}

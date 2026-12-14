@@ -1,0 +1,231 @@
+// How a command's workspace census reaches the grade a turn gives each
+// remembered rule.
+import { agent_memories_prompt_records } from "../../pipelines/lib/context/learned-context"
+import {
+  project_learning_after_turn,
+  project_learning_record_turn,
+} from "../../pipelines/lib/context/project-learning"
+import {
+  host_record_session_edit,
+  host_session_edit_mark,
+  host_session_edited_paths_reset_for_tests,
+} from "../../pipelines/lib/host/workspace"
+import {
+  NOW,
+  keep_steers,
+  ran,
+  result_of,
+  rule_id,
+  user_row,
+  with_roots,
+} from "./project-learning-fixtures"
+
+/** A `run` row whose census declared the files the command changed. */
+fn ran_with_census(
+  command: string,
+  intent: string,
+  tests: list?,
+  changed: list<string>,
+  unobserved: list<string> = [],
+) -> dict {
+  const row = ran(command, intent, 0, tests)
+  const census = {
+    mutation_status: len(changed) > 0 ? "applied" : "not_applied",
+    changed_paths: changed,
+    unobserved: unobserved,
+  }
+  return row + {_harn: row._harn + {data: row._harn.data + {workspace_mutation: census}}}
+}
+
+pipeline test_a_command_that_declared_its_changes_keeps_absence_meaningful(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const frozen = "Never add to tests/frozen.py, it's frozen."
+      const changelog = "In this project every change needs a line in CHANGELOG.md."
+      project_learning_record_turn(
+        harness,
+        root,
+        "session-one",
+        [user_row],
+        [],
+        NOW,
+        ["${frozen} ${changelog}"],
+      )
+      keep_steers(harness, root, ["${frozen} ${changelog}"])
+      const clean = ran_with_census("python3 -m pytest", "test", [4, 0], [])
+      const tested = project_learning_record_turn(
+        harness,
+        root,
+        "session-tested",
+        [user_row, result_of("edit"), clean],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [],
+        [],
+        ["${root}/src/main.py"],
+      )
+      assert_eq(tested.followed, [rule_id(harness, root, frozen)])
+      assert_eq(tested.violated, [rule_id(harness, root, changelog)])
+      // A snapshot update that rewrote the protected file is caught with no
+      // agent edit of it, and the changelog line it wrote counts.
+      const snapshot = ran_with_census(
+        "pytest --snapshot-update",
+        "test",
+        [4, 0],
+        ["tests/frozen.py", "CHANGELOG.md"],
+      )
+      const rewritten = project_learning_record_turn(
+        harness,
+        root,
+        "session-snapshot",
+        [user_row, snapshot],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [],
+        [],
+        ["${root}/src/main.py"],
+      )
+      assert_eq(rewritten.violated, [rule_id(harness, root, frozen)])
+      assert_eq(rewritten.followed, [rule_id(harness, root, changelog)])
+      // A result the harness wrote for a call it never dispatched changed
+      // nothing.
+      const never_ran = result_of("run", "error", "harness_repair")
+      const held = project_learning_record_turn(
+        harness,
+        root,
+        "session-never-ran",
+        [user_row, result_of("edit"), never_ran, clean],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [],
+        [],
+        ["${root}/src/main.py"],
+      )
+      assert_eq(held.followed, [rule_id(harness, root, frozen)])
+      // A dispatched result with no data proves nothing: a hand-off whose
+      // handler threw after its workers wrote leaves exactly this. Nor does an
+      // unknown tool's bare result.
+      for blind in [result_of("dispatch", "error"), result_of("mcp_shell")] {
+        const unproven = project_learning_record_turn(
+          harness,
+          root,
+          "session-${blind._harn.tool_name}",
+          [user_row, result_of("edit"), blind, clean],
+          agent_memories_prompt_records(harness, root),
+          NOW,
+          [],
+          [],
+          ["${root}/src/main.py"],
+        )
+        assert_eq(unproven.followed + unproven.violated, [], blind._harn.tool_name)
+      }
+      // A census that named only some of its changes cannot show a path was
+      // left alone.
+      const capped = ran_with_census("python3 tools/gen.py", "", nil, ["src/a.py"])
+      const more = capped
+        + {
+          _harn: capped._harn
+            + {
+              data: capped._harn.data
+                + {workspace_mutation: capped._harn.data.workspace_mutation + {more: 3}},
+            },
+        }
+      const partial = project_learning_record_turn(
+        harness,
+        root,
+        "session-capped",
+        [user_row, result_of("edit"), more],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [],
+        [],
+        ["${root}/src/main.py"],
+      )
+      assert_eq(partial.followed + partial.violated, [])
+      return nil
+    },
+  )
+}
+
+pipeline test_a_census_grades_a_turn_on_its_own_edits_not_earlier_turns(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      host_session_edited_paths_reset_for_tests()
+      const frozen = "Never add to tests/frozen.py, it's frozen."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [frozen])
+      keep_steers(harness, root, [frozen])
+      const id = rule_id(harness, root, frozen)
+      const sid = harness.agent.open(nil)
+      try {
+        // Turn one edits the protected file through the write funnel.
+        harness.agent.inject(sid, user_row)
+        harness.agent.inject(sid, result_of("edit"))
+        const first_mark = host_session_edit_mark()
+        host_record_session_edit(harness.agent, "${root}/tests/frozen.py")
+        assert_eq(project_learning_after_turn(harness, root, sid, first_mark).violated, [id])
+        // Turn two edits only source and runs a command whose census saw no
+        // change. The protected edit belongs to turn one.
+        harness.agent.inject(sid, {role: "user", content: "Now fix the parser."})
+        harness.agent.inject(sid, result_of("edit"))
+        harness.agent.inject(sid, ran_with_census("python3 -m pytest", "test", [4, 0], []))
+        const second_mark = host_session_edit_mark()
+        host_record_session_edit(harness.agent, "${root}/src/main.py")
+        const second = project_learning_after_turn(harness, root, sid, second_mark)
+        assert_eq(second.violated, [])
+        assert_eq(second.followed, [id])
+      } finally {
+        harness.agent.close(sid)
+        host_session_edited_paths_reset_for_tests()
+      }
+      return nil
+    },
+  )
+}
+
+pipeline test_a_path_the_census_could_not_see_stays_unobserved(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const frozen = "Never add to tests/frozen.py, it's frozen."
+      const schema = "Never edit generated/schema.py by hand."
+      project_learning_record_turn(
+        harness,
+        root,
+        "session-one",
+        [user_row],
+        [],
+        NOW,
+        [frozen, schema],
+      )
+      keep_steers(harness, root, [frozen, schema])
+      const grade = { session, unobserved ->
+        project_learning_record_turn(
+          harness,
+          root,
+          session,
+          [
+            user_row,
+            result_of("edit"),
+            ran_with_census("python3 tools/codegen.py", "", nil, [], unobserved),
+          ],
+          agent_memories_prompt_records(harness, root),
+          NOW,
+          [],
+          [],
+          ["${root}/src/main.py"],
+        )
+      }
+      // git ignores the generated folder, so the census hashed nothing in it:
+      // the codegen run may have rewritten the schema unseen.
+      const ignored = grade("session-ignored", ["generated/"])
+      assert_eq(ignored.followed, [rule_id(harness, root, frozen)])
+      assert_eq(ignored.violated, [])
+      // The same turn with a census that saw everything follows both.
+      const seen = grade("session-seen", [])
+      assert_eq(len(seen.followed), 2)
+      return nil
+    },
+  )
+}

@@ -1,0 +1,77 @@
+import {
+  HostVerificationResult,
+  HostVerifyFailedClause,
+  host_verification_result_for_session,
+  host_verify_failed_clauses_from_body,
+} from "../../types/host-verification"
+
+pub fn verifier_clause_progress_key(session_id: string) -> string {
+  return "burin.verifier_clause.${session_id}.progress"
+}
+
+fn measured_first_clause(fact: HostVerificationResult) -> HostVerifyFailedClause? {
+  const native = fact.native_verification
+  if native != nil
+    && (native.status != "complete" || native.checked <= 0
+      || len(native.unmeasured) > 0) {
+    return nil
+  }
+  const clauses = fact.failed_clauses ?? host_verify_failed_clauses_from_body(fact.body)
+  if len(clauses) == 0 {
+    return nil
+  }
+  let first = clauses[0]
+  for clause in clauses {
+    if clause.index < 1 || clause.index > clause.total || clause.total != first.total {
+      return nil
+    }
+    if clause.index < first.index {
+      first = clause
+    }
+  }
+  if native == nil
+    && !fact.command.contains("VERIFY CLAUSE FAILED [${first.index}/${first.total}]:") {
+    return nil
+  }
+  return first
+}
+
+/** One shared progress decision for a current, declared verification result. */
+pub fn verifier_clause_advanced(runtime: HarnessRuntime, session_id: string, info: dict) -> bool {
+  const fact = host_verification_result_for_session(runtime, session_id)
+  if fact == nil || fact.ok || fact.verifier_unavailable || !(fact.observation_id ?? "") {
+    return false
+  }
+  const observation_id = to_string(fact.observation_id ?? "")
+  let current = false
+  for result in info?.tool_results ?? [] {
+    const call_id = to_string(result?.tool_call_id ?? result?._harn?.tool_call_id ?? "")
+    if call_id && observation_id.starts_with(call_id + "/") {
+      current = true
+    }
+  }
+  const first = measured_first_clause(fact)
+  if !current || first == nil {
+    return false
+  }
+  const prior = runtime.store_get(verifier_clause_progress_key(session_id))
+  if prior?.observation_id == fact.observation_id {
+    return prior?.advanced == true
+  }
+  const same_verifier = prior?.command == fact.command && prior?.total == first.total
+  const advances = same_verifier && first.index > (to_int(prior?.index) ?? 0)
+    && fact.source_write_count > (to_int(prior?.source_write_count) ?? 0)
+  const new_best = !same_verifier || advances
+  runtime.store_set(
+    verifier_clause_progress_key(session_id),
+    {
+      command: fact.command,
+      total: first.total,
+      index: new_best ? first.index : prior.index,
+      source_write_count: new_best ? fact.source_write_count : prior.source_write_count,
+      observation_id: fact.observation_id,
+      advanced: advances,
+    },
+  )
+  return advances
+}

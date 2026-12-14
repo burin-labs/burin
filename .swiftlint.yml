@@ -1,0 +1,151 @@
+# SwiftLint Configuration for Burin
+
+# Paths to include/exclude
+included:
+  - Sources
+  # Tests/ is linted too. The pre-commit hook always lints staged test files by
+  # explicit path (which bypasses `included`), so CI must lint the same surface
+  # in directory mode or the two disagree. Test code is held to the same
+  # --strict bar as Sources.
+  - Tests
+excluded:
+  - .build
+  - Packages
+  # Demo fixture opened by scripts/run-ui-smoke.sh to exercise the editor. It
+  # is illustrative Swift, not product code: it uses print() by design and
+  # defines a deliberately naive String extension. Linting it served no
+  # purpose and made it a trap — staging it triggered `empty_count`'s autofix,
+  # which rewrote `self.count == 0` to `self.isEmpty` INSIDE a member named
+  # `isEmpty`, producing infinite recursion. Reproduced against this config.
+  - Examples
+  - Sources/**/*.burin_template_check_generated*
+  - Sources/BurinCore/ACP/HarnProtocol.generated.swift
+  - Sources/BurinCore/Harn/HarnRunSessionView.generated.swift
+  - Sources/BurinCore/Security/CredentialSecretCatalog.generated.swift
+  - Sources/BurinCore/Harn/CrystallizationBundleManifest.generated.swift
+  - Sources/BurinApp/Services/Workspace/RunTapeFormat.generated.swift
+  - Sources/BurinCore/Commands/CommandCatalog.generated.swift
+  - Sources/BurinApp/Config/Localization/CommandLabel.generated.swift
+  - Sources/BurinCore/Bridge/BurinBridgeProtocol.generated.swift
+  - Sources/BurinCore/Providers/HarnProviderCatalog.generated.swift
+
+# Disabled rules
+disabled_rules:
+  - trailing_whitespace
+  - line_length  # Can be restrictive for documentation
+
+# Opt-in rules
+opt_in_rules:
+  - empty_count
+  - closure_spacing
+  - explicit_init
+  - first_where
+  - sorted_first_last
+
+# Rule configurations
+identifier_name:
+  min_length: 1  # Allow single-letter variables
+  excluded:
+    - id
+    - i
+    - j
+    - x
+    - y
+
+type_name:
+  min_length: 3
+  max_length: 50
+
+function_body_length:
+  warning: 80
+  error: 150
+
+file_length:
+  warning: 1000
+  error: 1500
+
+type_body_length:
+  warning: 500
+  error: 800
+
+cyclomatic_complexity:
+  warning: 15
+  error: 25
+
+# Custom rules
+custom_rules:
+  test_defaults_suite:
+    name: "Test defaults suites go through TestUserDefaults"
+    included: "Tests/.*\\.swift"
+    excluded: "Tests/AcceptanceSupport/TestUserDefaults\\.swift"
+    regex: '\bUserDefaults\s*\(\s*suiteName\s*:'
+    message: "Use TestUserDefaults.suite(_:): a real suite's plist survives deletion and is left behind (bc#10785)."
+    severity: error
+  core_process_launch:
+    name: "Native code launches processes through ChildProcessLaunch"
+    included: "Sources/(BurinApp|BurinCore|LSPClient)/.*\\.swift"
+    excluded: "Sources/LSPClient/ChildProcessLaunch\\.swift"
+    regex: '\.(run|launch)\(\s*\)|\bProcess\s*\.\s*(run|launchedProcess)\('
+    excluded_match_kinds:
+      - comment
+      - doccomment
+      - string
+    message: "Use ChildProcessLaunch.launch(_:lifetime:): it records the child so host exit stops it, and on Linux it clears the Dispatch signal mask that blocks SIGTERM."
+    severity: error
+  no_print:
+    name: "No print statements"
+    regex: '\bprint\('
+    # Only flag real print() calls. Without match_kinds the regex also matched
+    # `print(` inside string-literal fixtures (JSON samples, embedded code) and
+    # comments, which are not print statements.
+    match_kinds:
+      - identifier
+    message: "Use proper logging instead of print()"
+    severity: warning
+  merge_captain_thin_host:
+    name: "Merge Captain thin-host boundary"
+    included: "Sources/.*\\.swift"
+    regex: '(?i)(merge[_-]?captain|Merge Captain).*(GitHubService|GitService|gh pr|git (merge|checkout|rebase|push|pull|worktree))|(GitHubService|GitService|gh pr|git (merge|checkout|rebase|push|pull|worktree)).*(merge[_-]?captain|Merge Captain)'
+    message: "Merge Captain GitHub/Git orchestration belongs in Harn; Swift may only host UI, credentials, process launching, and artifact display."
+    severity: error
+  no_system_bordered_button_style:
+    name: "Action buttons use Burin button styles"
+    included: "Sources/BurinApp/.*\\.swift"
+    excluded: "Sources/BurinApp/Config/DesignSystem/.*\\.swift"
+    regex: '\.buttonStyle\(\s*\.(?:bordered|borderedProminent)\s*\)'
+    message: "Use .buttonStyle(.burinStandard / .burinPrimary / .burinDestructive) or .burinControl(_:); the system bordered styles are owned by the design system."
+    severity: error
+  no_system_rounded_text_field_style:
+    name: "Text fields use the Burin text field style"
+    included: "Sources/BurinApp/.*\\.swift"
+    excluded: "Sources/BurinApp/Config/DesignSystem/.*\\.swift"
+    regex: '\.textFieldStyle\(\s*\.roundedBorder\s*\)'
+    message: "Use .textFieldStyle(.burin); the system rounded-border style is owned by the design system."
+    severity: error
+  no_system_toggle_style:
+    name: "Toggles use Burin toggle styles"
+    included: "Sources/BurinApp/.*\\.swift"
+    excluded: "Sources/BurinApp/Config/DesignSystem/.*\\.swift"
+    regex: '\.toggleStyle\(\s*(?:\.(?:switch|checkbox|button)|(?:Switch|Checkbox|Button)ToggleStyle\(.*\))\s*\)'
+    message: "Use .toggleStyle(.burinSwitch / .burinCheckbox / .burinChip); the system toggle styles are owned by the design system."
+    severity: error
+  no_raw_color_literal:
+    name: "No raw Color literals in shared UI modifiers"
+    included: "Sources/BurinApp/(Config/DesignSystem|Views/Support/Modifiers)/.*\\.swift"
+    excluded: "Sources/BurinApp/Config/DesignSystem/.*\\.swift"
+    regex: '\bColor\s*(?:\.|\()'
+    message: "Use BurinColors design tokens in shared UI modifiers."
+    severity: error
+  no_raw_corner_radius:
+    name: "No raw corner radius literals in shared UI modifiers"
+    included: "Sources/BurinApp/(Config/DesignSystem|Views/Support/Modifiers)/.*\\.swift"
+    excluded: "Sources/BurinApp/Config/DesignSystem/.*\\.swift"
+    regex: '(?:cornerRadius:\s*[0-9]+(?:\.[0-9]+)?|\.cornerRadius\(\s*[0-9]+(?:\.[0-9]+)?)'
+    message: "Use BurinCornerRadius design tokens in shared UI modifiers."
+    severity: error
+  no_isolated_deinit:
+    name: "No isolated deinit"
+    included: "(Sources|Tests)/.*\\.swift"
+    regex: '\bisolated\s+deinit\b'
+    message: "An isolated deinit aborts on pre-macOS-26 Swift runtimes when the last release happens in a synchronous context (swiftlang/swift#85663). Use a plain deinit with thread-safe cleanup and nonisolated(unsafe) handles."
+    severity: error

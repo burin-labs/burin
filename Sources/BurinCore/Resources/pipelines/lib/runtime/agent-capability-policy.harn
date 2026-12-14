@@ -1,0 +1,9 @@
+import { capability_policy_for_tools } from "../capabilities/roles"
+
+/** Narrow the tool roster while retaining the host's child-process policy. */
+pub fn agent_capability_policy_for_tools(runtime: HarnessRuntime, tool_names: list) -> dict {
+  const active = runtime.current_policy()
+  const profile = active?.sandbox_profile ?? "worktree"
+  return capability_policy_for_tools(tool_names, profile)
+    + {process_sandbox: active?.process_sandbox ?? {}}
+}

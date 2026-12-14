@@ -1,0 +1,220 @@
+pub type DogfoodVerdict = {
+  case_id: int,
+  name: string,
+  verdict: string,
+  reached: bool,
+  assertions: list,
+  evidence: dict,
+  cost_usd: float?,
+}
+
+pub const DOGFOOD_CASES = [
+  {
+    id: 1,
+    name: "Unmet objective cannot complete",
+    provider: "openai",
+    model: "gpt-6-sol",
+    budget: 0.45,
+  },
+  {
+    id: 2,
+    name: "Requested reasoning reaches Sol",
+    provider: "openai",
+    model: "gpt-6-sol",
+    budget: 0.45,
+  },
+  {
+    id: 3,
+    name: "Next turn survives Esc during tool",
+    provider: "anthropic",
+    model: "claude-haiku-4-5-20251001",
+    budget: 0.3,
+  },
+  {
+    id: 4,
+    name: "Cancelled task stays cancelled",
+    provider: "anthropic",
+    model: "claude-haiku-4-5-20251001",
+    budget: 0.3,
+  },
+  {
+    id: 5,
+    name: "Failed edit stays failed on resume",
+    provider: "anthropic",
+    model: "claude-haiku-4-5-20251001",
+    budget: 0.3,
+  },
+  {
+    id: 6,
+    name: "Spend survives resume",
+    provider: "anthropic",
+    model: "claude-haiku-4-5-20251001",
+    budget: 0.3,
+  },
+  {
+    id: 7,
+    name: "Quit reaps children within two seconds",
+    provider: "anthropic",
+    model: "claude-haiku-4-5-20251001",
+    budget: 0.3,
+  },
+  {
+    id: 8,
+    name: "Verify uses admitted worktree",
+    provider: "anthropic",
+    model: "claude-haiku-4-5-20251001",
+    budget: 0.3,
+  },
+]
+
+/** Bind the product verdict to the settled cumulative budget owner. */
+pub fn dogfood_with_budget_evidence(row: dict, budget: dict) -> DogfoodVerdict {
+  const assertions = row.assertions
+    + [
+      {
+        name: "Provider cost stays within the case reservation",
+        passed: if type_of(budget?.receipt?.breach) == "bool" {
+          !budget.receipt.breach
+        } else {
+          nil
+        },
+      },
+      {
+        name: "Cumulative provider budget stays within the $3 ceiling",
+        passed: if type_of(budget?.over_ceiling) == "bool" && budget?.ceiling_usd == 3.0 {
+          !budget.over_ceiling
+        } else {
+          nil
+        },
+      },
+    ]
+  return dogfood_verdict(
+    row.case_id,
+    row.reached,
+    assertions,
+    row.evidence + {budget: budget},
+    row.cost_usd,
+  )
+}
+
+/** No assertion inventory and no trigger evidence are both unmeasured. */
+pub fn dogfood_verdict(
+  case_id: int,
+  reached: bool,
+  assertions: list,
+  evidence: dict,
+  cost_usd: float? = nil,
+) -> DogfoodVerdict {
+  const matching = DOGFOOD_CASES.filter({ row -> row.id == case_id })
+  if len(matching) != 1 {
+    throw "unknown dogfood case: " + to_string(case_id)
+  }
+  const failed = assertions.filter({ row -> row?.passed == false })
+  const measured_cost = cost_usd != nil && !is_nan(cost_usd) && !is_infinite(cost_usd)
+    && cost_usd >= 0.0
+  const cost_assertion_name = "Full-session provider cost is measured"
+  const reported_assertions = if assertions.any({ row -> row?.name == cost_assertion_name }) {
+    assertions
+  } else {
+    assertions + [{name: cost_assertion_name, passed: measured_cost ? true : nil}]
+  }
+  const pending = assertions.filter({ row -> type_of(row?.passed) != "bool" })
+  const verdict = if !reached || len(assertions) == 0 {
+    "unmeasured"
+  } else if len(failed) > 0 {
+    "fail"
+  } else if len(pending) > 0 || !measured_cost {
+    "unmeasured"
+  } else {
+    "pass"
+  }
+  return {
+    case_id: case_id,
+    name: to_string(matching[0]?.name),
+    verdict: verdict,
+    reached: reached,
+    assertions: reported_assertions,
+    evidence: evidence,
+    cost_usd: cost_usd,
+  }
+}
+
+/** Add route evidence while preserving the completed case row's facts. */
+pub fn dogfood_with_provider_route_evidence(
+  initial: DogfoodVerdict,
+  route_evidence: dict,
+) -> DogfoodVerdict {
+  return dogfood_verdict(
+    initial.case_id,
+    initial.reached,
+    initial.assertions
+      + [
+        {
+          name: "Every provider request uses the selected case route",
+          passed: route_evidence.assertion_passed,
+        },
+      ],
+    initial.evidence + {all_role_route_evidence: route_evidence},
+    initial.cost_usd,
+  )
+}
+
+pub fn dogfood_summary(rows: list, selected_case_ids: list) -> dict {
+  const failed = rows.filter({ row -> row.verdict == "fail" })
+  const pending = rows.filter({ row -> row.verdict == "unmeasured" })
+  const passed = rows.filter({ row -> row.verdict == "pass" })
+  const selected_ids = selected_case_ids.filter({ id -> type_of(id) == "int" }).to_list()
+  const row_ids = rows.filter({ row -> type_of(row?.case_id) == "int" }).map({ row -> row.case_id })
+    .to_list()
+  let duplicate_selected_ids = []
+  let seen_selected_ids = []
+  for id in selected_ids {
+    if seen_selected_ids.contains(id) {
+      if !duplicate_selected_ids.contains(id) {
+        duplicate_selected_ids = duplicate_selected_ids + [id]
+      }
+    } else {
+      seen_selected_ids = seen_selected_ids + [id]
+    }
+  }
+  let duplicate_row_ids = []
+  let seen_row_ids = []
+  for id in row_ids {
+    if seen_row_ids.contains(id) {
+      if !duplicate_row_ids.contains(id) {
+        duplicate_row_ids = duplicate_row_ids + [id]
+      }
+    } else {
+      seen_row_ids = seen_row_ids + [id]
+    }
+  }
+  const missing_ids = selected_ids.filter({ id -> !row_ids.contains(id) }).to_list()
+  const missing_names = DOGFOOD_CASES.filter({ item -> missing_ids.contains(item.id) }).map(
+    { item -> item.name },
+  )
+    .to_list()
+  const unexpected_ids = row_ids.filter({ id -> !selected_ids.contains(id) }).to_list()
+  const census_complete = len(selected_ids) > 0
+    && len(selected_ids) == len(selected_case_ids)
+    && len(row_ids) == len(rows)
+    && len(rows) == len(selected_ids)
+    && len(duplicate_selected_ids) == 0
+    && len(duplicate_row_ids) == 0
+    && len(missing_ids) == 0
+    && len(unexpected_ids) == 0
+  return {
+    measured: len(passed) + len(failed),
+    passed: len(passed),
+    failed: len(failed),
+    pending: len(pending) + len(missing_ids),
+    failing_names: failed.map({ row -> row.name }).to_list(),
+    pending_names: pending.map({ row -> row.name }).to_list() + missing_names,
+    selected_case_ids: selected_ids,
+    duplicate_selected_case_ids: duplicate_selected_ids,
+    duplicate_row_case_ids: duplicate_row_ids,
+    missing_case_ids: missing_ids,
+    unexpected_case_ids: unexpected_ids,
+    census_complete: census_complete,
+    all_passed: census_complete && len(passed) == len(selected_ids),
+  }
+}

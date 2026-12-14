@@ -1,0 +1,71 @@
+// subagents/list.harn
+//
+// Lightweight host-callable pipeline that returns the current
+// `__host_worker_list()` snapshot as a JSON envelope. The Swift /
+// TypeScript bridges call this via `LightweightPipelineRunner` to
+// drive the `/subagents` TUI modal and `burin subagents list` CLI
+// (issue #944).
+//
+// Output envelope:
+// ```
+// {
+//   "workers": [
+//     {
+//       "id": "wkr_a1f3",
+//       "name": "investigate-callers",
+//       "task": "find callers of foo",
+//       "status": "running" | "suspended" | "completed" | "failed" | …,
+//       "created_at": "2026-05-21T11:00:00Z",
+//       "started_at": "…",
+//       "finished_at": "…" | null,
+//       …
+//     }
+//   ]
+// }
+// ```
+//
+// All fields beyond `id`/`name`/`task`/`status` are passed through
+// verbatim — the host renderer picks whatever it needs without
+// requiring this pipeline to evolve in lockstep.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+pipeline default(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const status = input?.status ?? "all"
+  const session_id = input?.session_id ?? input?.session ?? ""
+  const workers = __host_worker_list()
+  let filtered = []
+  for worker in workers {
+    const {status: worker_status = "", metadata = {}, audit = {}, provenance = {}} = worker ?? {}
+    const status_match = status == "all"
+      || (status == "suspended" && worker_status == "suspended")
+      || (status == "running"
+        && (worker_status
+          == "running"
+          || worker_status == "progressed"
+          || worker_status == "awaiting_input"
+          || worker_status == "working"
+          || worker_status == "submitted"))
+    const worker_session_id = worker?.session_id
+      ?? metadata?.session_id
+      ?? audit?.session_id
+      ?? provenance?.session_id
+      ?? ""
+    const parent_session_id = worker?.parent_session_id
+      ?? metadata?.parent_session_id
+      ?? audit?.parent_session_id
+      ?? provenance?.parent_session_id
+      ?? ""
+    const session_match = session_id == "" || worker_session_id == session_id
+      || parent_session_id
+        == session_id
+    if status_match && session_match {
+      filtered = filtered + [worker]
+    }
+  }
+  host_set_result(
+    harness,
+    json_stringify({workers: filtered, status: status, session_id: session_id}),
+  )
+}

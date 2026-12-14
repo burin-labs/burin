@@ -1,0 +1,4 @@
+pipeline test(task: any) {
+  const x = 1
+  x = 2
+}

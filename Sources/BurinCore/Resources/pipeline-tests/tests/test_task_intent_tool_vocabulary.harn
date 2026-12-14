@@ -1,0 +1,216 @@
+import { progress_tool_names_for_mode } from "../../pipelines/lib/runtime/agent-loop"
+import { AGENT_TOOL_NAMES } from "../../pipelines/lib/runtime/agent-tool-vocabulary"
+import {
+  task_intent_prompt,
+  task_intent_tool_catalog_lines,
+} from "../../pipelines/lib/runtime/task-intent"
+// The task-intent classifier must be told what the tool identifiers ARE.
+//
+// `required_tool_directives` asks the model to name tools and the consuming
+// boundary keeps only names in `tool_annotations_registry`. The prompt used to
+// supply no tool list at all, while supplying a full catalog for `skill_ids` in
+// the same breath, so every plausible-but-wrong name the model chose was
+// silently discarded and the result was an empty list indistinguishable from a
+// task that instructed nothing.
+//
+// Measured on the live path against two models before this vocabulary existed,
+// with four prose phrasings and one control that names a tool outright:
+//
+//   "run the tests after editing"     -> `run_tests` / `shell`
+//   "make sure it builds"             -> `build_or_compile` / nothing at all
+//   "open a pull request"             -> `gh`
+//   "use the `verify` tool"           -> `verify`   (the only reliable one)
+//
+// Every one of those readings is correct English and every one but the last was
+// thrown away at the boundary. The models understood the instruction; they were
+// never told which words to answer with.
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
+
+const PROSE_TASK: string =
+  "Fix the off-by-one in cmd/oxctl/status.go so it prints the exit code. Run the tests after editing."
+
+// A declared verifier, so the `verify` gate is satisfied and the catalog is
+// measured on a surface that has one. Without it `verify` is legitimately absent
+// and a test naming it would be asserting against a surface no run has.
+const VERIFIER_INPUT: dict = {verify_command: "go test ./..."}
+
+/**
+ * The ids in a catalog rendering.
+ *
+ * Tests compare ids, never whole lines: `lines.contains("- git")` is an exact
+ * list-element match, so it answers false for every kind suffix and would pass
+ * whether or not the tool was catalogued.
+ */
+fn catalog_ids(lines: list<string>) -> list<string> {
+  return lines.map({ line -> line.replace("- ", "").split(" ")[0] ?? "" }).to_list()
+}
+
+fn prompt_for(harness: Harness) -> string {
+  return task_intent_prompt(harness, PROSE_TASK, {}, false, [], VERIFIER_INPUT)
+}
+
+pipeline test_the_catalog_includes_runtime_injected_tools(harness: Harness) {
+  const ids = catalog_ids(task_intent_tool_catalog_lines(harness, VERIFIER_INPUT))
+  assert(ids.contains("load_skill"), "the loop always serves the runtime skill loader")
+  for name in progress_tool_names_for_mode(harness, "agent", VERIFIER_INPUT) {
+    assert(ids.contains(name), "the enabled runtime progress tool must be catalogued")
+  }
+  const disabled = VERIFIER_INPUT + {progress_narration_enabled: false}
+  const without_progress = catalog_ids(task_intent_tool_catalog_lines(harness, disabled))
+  assert(without_progress.contains("load_skill"), "disabling progress must retain skill loading")
+  assert(!without_progress.contains("agent_progress"), "disabled progress must not be offered")
+}
+
+/**
+ * FALSIFIER. Drop the tool catalog from `task_intent_prompt` and this goes red
+ * on the first tool it cannot find.
+ *
+ * A census over the whole registry rather than a spot check on one name. A
+ * sample would still pass if the catalog were hand-written prose that had
+ * drifted from the registry, which is the same class of defect one level along:
+ * the boundary would keep dropping whatever the list forgot to mention.
+ */
+pipeline test_the_classifier_prompt_names_every_tool_the_boundary_accepts(harness: Harness) {
+  const prompt = prompt_for(harness)
+  for id in task_intent_tool_catalog_lines(harness, VERIFIER_INPUT).map(
+    { line -> line.replace("- ", "").split(" ")[0] },
+  ) {
+    assert(
+      prompt.contains(id),
+      "the classifier may only name tools the boundary accepts, so the prompt must list `${id}`",
+    )
+  }
+  // Anchored against the lane list rather than the catalog, so this cannot pass
+  // by both sides agreeing on an empty answer.
+  for id in ["run", "edit", "look", "search"] {
+    assert(
+      AGENT_TOOL_NAMES.contains(id) && prompt.contains("- ${id} "),
+      "`${id}` is on the agent lane and must appear in the catalog",
+    )
+  }
+}
+
+/**
+ * FALSIFIER for the reviewer's finding on this branch. `git` is annotated and
+ * contract-defined, and the unified agent loop never offers it: the name reaches
+ * no lane list and no gate adds it, so tool selection filters it out.
+ *
+ * Cataloguing it is worse than the silence this branch set out to fix. The
+ * classifier would emit a `git` directive for a task that says to commit the fix
+ * and open a pull request, and the completion gate added in #8454 holds a run
+ * open until each instructed step is attempted — a step with no tool behind it
+ * can never be attempted.
+ *
+ * Restore the registry as the catalog's source and this goes red.
+ */
+pipeline test_the_catalog_omits_tools_the_agent_loop_never_offers(harness: Harness) {
+  const registry = tool_annotations_registry()
+  const lines = task_intent_tool_catalog_lines(harness, VERIFIER_INPUT)
+  for absent in ["git", "computer", "find_flights", "check_calendar"] {
+    assert(
+      keys(registry).contains(absent),
+      "this control is only meaningful while `${absent}` is still in the registry",
+    )
+    assert(
+      !AGENT_TOOL_NAMES.contains(absent),
+      "this control is only meaningful while `${absent}` is off the agent lane",
+    )
+    assert(
+      !catalog_ids(lines).contains(absent),
+      "the catalog must not offer `${absent}`, which the agent has no way to call; got ${json_stringify(lines)}",
+    )
+  }
+}
+
+/**
+ * NEGATIVE CONTROL for the census above. `run_tests` is the exact identifier a
+ * model invented for "run the tests after editing" when it had no list, and it
+ * is not a tool. A prompt that named it would be teaching the model a word the
+ * boundary throws away.
+ */
+pipeline test_the_prompt_does_not_offer_a_tool_that_does_not_exist(harness: Harness) {
+  const prompt = prompt_for(harness)
+  const registry = tool_annotations_registry()
+  for invented in ["run_tests", "build_or_compile", "shell", "gh"] {
+    assert(
+      !keys(registry).contains(invented),
+      "this control is only meaningful while `${invented}` is not a real tool",
+    )
+    assert(
+      !prompt.contains("- ${invented}"),
+      "the catalog must come from the registry, never from hand-written prose that can offer `${invented}`",
+    )
+  }
+}
+
+/**
+ * The catalog carries each tool's kind, which is what lets a model choose
+ * between siblings rather than guessing. Without it "run the tests" and "look at
+ * the file" compete over the same undifferentiated list of names.
+ */
+pipeline test_the_catalog_carries_each_tools_kind(harness: Harness) {
+  const lines = task_intent_tool_catalog_lines(harness, VERIFIER_INPUT)
+  assert(
+    len(lines) > 0,
+    "a measured zero here would make every other assertion in this file vacuous",
+  )
+  assert(
+    lines.contains("- verify (execute)") && lines.contains("- edit (edit)"),
+    "each line must carry the tool's kind from the registry; got ${json_stringify(lines)}",
+  )
+}
+
+/**
+ * The instruction must accept an OUTCOME-phrased step, which is what the gate-8
+ * task used throughout. The old wording asked only for tools the task "requires
+ * the agent to call" and excluded "suggestions", which reads a sentence like
+ * "make sure it builds" out of scope entirely.
+ */
+pipeline test_the_directive_instruction_accepts_an_outcome_phrased_step(harness: Harness) {
+  const prompt = prompt_for(harness)
+  assert(
+    prompt.contains("make sure it builds"),
+    "the definition must tell the model an outcome-phrased instruction still names a required tool",
+  )
+  assert(
+    prompt.contains("must not be translated or invented"),
+    "the definition must bind the answer to the catalog, since an invented name is silently dropped",
+  )
+}
+
+/**
+ * FALSIFIER for the repo-agent narrowing. A repository can declare the tools its
+ * agent may use, and that declaration can only PRUNE the lane surface. Before
+ * `repo_agent_narrowed_tool_names` moved out of the loop, the loop applied it
+ * and the classifier did not, so a run under such a declaration could be offered
+ * a directive naming a tool the configuration had taken away — and the
+ * completion gate, bounded by the same wider set, would hold the run open for a
+ * step with no tool behind it.
+ *
+ * Drop the narrowing from `agent_callable_tool_names` and this goes red.
+ */
+pipeline test_a_repo_agent_declaration_prunes_the_catalog(harness: Harness) {
+  const declared = VERIFIER_INPUT + {repo_agent: {tools: ["look", "search", "edit"]}}
+  const ids = catalog_ids(task_intent_tool_catalog_lines(harness, declared))
+  assert(len(ids) > 0, "a measured zero would make the pruning assertion below vacuous")
+  for id in ["look", "search", "edit"] {
+    assert(
+      ids.contains(id),
+      "a declared tool must survive the narrowing; got ${json_stringify(ids)}",
+    )
+  }
+  // The undeclared control. These are on the full agent lane and ARE catalogued
+  // with no declaration, so their absence above measures the narrowing rather
+  // than a tool that was never on offer.
+  const undeclared = catalog_ids(task_intent_tool_catalog_lines(harness, VERIFIER_INPUT))
+  for pruned in ["subagent", "web_search", "scan_workspace"] {
+    assert(
+      AGENT_TOOL_NAMES.contains(pruned) && undeclared.contains(pruned),
+      "this control is only meaningful while `${pruned}` is catalogued without a declaration",
+    )
+    assert(
+      !ids.contains(pruned),
+      "a tool the repository did not declare must not be catalogued; got ${json_stringify(ids)}",
+    )
+  }
+}

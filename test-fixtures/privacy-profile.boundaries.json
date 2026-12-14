@@ -1,0 +1,8 @@
+[
+  {"profile":{"inferenceReach":"localOnly","allowTrainingDiscounts":false},"boundary":{"reach":"local_only","allow_training_discounts":false}},
+  {"profile":{"inferenceReach":"localOnly","allowTrainingDiscounts":true},"boundary":{"reach":"local_only","allow_training_discounts":true}},
+  {"profile":{"inferenceReach":"hostedOpenWeight","allowTrainingDiscounts":false},"boundary":{"reach":"hosted_open_weight","allow_training_discounts":false}},
+  {"profile":{"inferenceReach":"hostedOpenWeight","allowTrainingDiscounts":true},"boundary":{"reach":"hosted_open_weight","allow_training_discounts":true}},
+  {"profile":{"inferenceReach":"anyHosted","allowTrainingDiscounts":false},"boundary":{"reach":"any_hosted","allow_training_discounts":false}},
+  {"profile":{"inferenceReach":"anyHosted","allowTrainingDiscounts":true},"boundary":{"reach":"any_hosted","allow_training_discounts":true}}
+]

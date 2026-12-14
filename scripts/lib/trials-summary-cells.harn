@@ -1,0 +1,43 @@
+/**
+ * What a trials-summary cell has to BE, answered in one place.
+ *
+ * Its own module rather than a helper inside either consumer, because both the
+ * admission validator and the ingest path need it and each already imports the
+ * other's neighbourhood; putting it in either would make the pair a cycle the
+ * checker accepts and the runtime refuses.
+ *
+ * The shape question comes before every semantic one. A cell that is not a
+ * dictionary used to be SKIPPED, so a guard's silence meant "nothing wrong with
+ * it", and the value then reached helpers that all read it as a dictionary. One
+ * bad cell aborted a whole ingest with a type error naming neither the cell nor
+ * the file it came from.
+ */
+/**
+ * The cells, or a refusal naming the index and what the value actually is.
+ *
+ * Returns them rather than answering yes or no, so the caller validates and
+ * normalizes in the same step at the boundary that owns the shape, and cannot
+ * read the unchecked value by accident afterwards.
+ */
+pub fn checked_summary_cells(entries: any) -> list {
+  // The OUTER shape first. A dictionary iterates without complaint, so a
+  // trials_summary that is an object walks its fields as though they were
+  // cells; the ingest path then writes one empty ledger row per field. A
+  // container that is not a list of cells is refused here, by what it is.
+  if entries != nil && type_of(entries) != "list" {
+    throw "refusing to ingest a trials summary that is not a list of cells: it is a "
+      + type_of(entries)
+  }
+  let index = -1
+  for row in entries ?? [] {
+    index = index + 1
+    if type_of(row) != "dict" {
+      throw "refusing to ingest a trials summary whose cells are not cells: cell "
+        + to_string(index)
+        + " is a "
+        + type_of(row)
+        + ", not a cell"
+    }
+  }
+  return entries ?? []
+}

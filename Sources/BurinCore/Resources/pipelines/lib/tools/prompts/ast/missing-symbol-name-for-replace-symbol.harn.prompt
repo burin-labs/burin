@@ -1,0 +1,1 @@
+missing symbol_name for replace_symbol. Minimal shape: edit({ action: "replace_symbol", path: "{{ path }}", symbol_name: <decl name>, {{ multiline_field_example }} }). The replacement text field is `new_text` (aliases: content/new_string/new_body).

@@ -1,0 +1,176 @@
+import { command_run } from "std/command"
+import { with_capability_fixtures } from "std/testing"
+import { memory_command_result } from "../../pipelines/knowledge/memory"
+import { ci_check_lines, workflow_repo_checks } from "../../pipelines/lib/host/repo-checks"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { project_check } from "../../pipelines/lib/project/checks"
+import { check_row_of, with_project } from "./project-check-fixtures"
+
+const CHECK_COMMAND = "make -f checks.mk test"
+
+fn execute_selected_check(harness: Harness, root: string) -> string {
+  const chosen = project_check(harness, root, "test", root).check
+  if chosen == nil {
+    throw "a saved check must resolve before executing"
+  }
+  const execution = command_run(
+    harness.tools,
+    {argv: chosen.command.split(" "), cwd: path_join(root, chosen.cwd)},
+  )
+  assert(execution.success, execution.stderr)
+  return execution.stdout.trim()
+}
+
+pipeline test_ci_shell_context_cannot_be_silently_saved_as_a_root_check(harness: Harness) {
+  with_project(
+    pick(harness, ["fs", "testing"]),
+    [
+      {name: "checks.mk", body: "test:\n\t@printf 'root-suite\\n'\n"},
+      {name: "web/checks.mk", body: "test:\n\t@printf 'web-suite\\n'\n"},
+      {
+        name: ".github/workflows/ci.yml",
+        body:
+          "on: [push]\njobs:\n  test:\n    steps:\n      - run: |\n          cd web\n          ${CHECK_COMMAND}\n",
+      },
+    ],
+    { root ->
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: root}],
+        { _ ->
+          const listed = memory_command_result(harness, {action: "checks", verb: "list"})
+          assert(listed.ok, listed.text)
+          const row = check_row_of(listed, "test")
+          // Reach execution before asserting refusal, so the old wrong-root
+          // candidate fails by running the distinct root suite.
+          if row.command != "" {
+            const saved = memory_command_result(
+              harness,
+              {action: "checks", verb: "set", intent: "test", command: row.command, cwd: row.cwd},
+            )
+            assert(saved.ok, saved.text)
+            const relisted = memory_command_result(harness, {action: "checks", verb: "list"})
+            assert_eq(check_row_of(relisted, "test").command, CHECK_COMMAND)
+            assert_eq(execute_selected_check(harness, root), "web-suite")
+          }
+          assert_eq(row.state, "unknown")
+          const refused = memory_command_result(
+            harness,
+            {action: "checks", verb: "set", intent: "test", command: row.command, cwd: row.cwd},
+          )
+          assert(!refused.ok, "an unmeasured shell context must not become a saved command")
+          // The equivalent explicit workflow directory is supported on this
+          // runtime and supplies the positive discovery-to-execution control.
+          harness.fs.write_text(
+            path_join(root, ".github/workflows/ci.yml"),
+            "on: [push]\njobs:\n  test:\n    steps:\n      - run: ${CHECK_COMMAND}\n        working-directory: web\n",
+          )
+          const explicit = memory_command_result(harness, {action: "checks", verb: "list"})
+          const web_row = check_row_of(explicit, "test")
+          assert_eq(web_row.cwd, "web")
+          const saved_web = memory_command_result(
+            harness,
+            {
+              action: "checks",
+              verb: "set",
+              intent: "test",
+              command: web_row.command,
+              cwd: web_row.cwd,
+            },
+          )
+          assert(saved_web.ok, saved_web.text)
+          assert_eq(execute_selected_check(harness, root), "web-suite")
+          const saved_root = memory_command_result(
+            harness,
+            {action: "checks", verb: "set", intent: "test", command: CHECK_COMMAND, cwd: ""},
+          )
+          assert(saved_root.ok, saved_root.text)
+          assert_eq(execute_selected_check(harness, root), "root-suite")
+        },
+      )
+    },
+  )
+}
+
+pipeline test_shared_ci_discovery_refuses_a_partial_shell_run_block() {
+  for source in [
+    "cd web\nmake test",
+    "export MODE=ci\nmake test",
+    "source ./ci-env.sh\nmake test",
+    "set -e\nmake test",
+    "make \\\n  test",
+    "cd web && make test",
+  ] {
+    assert_eq(ci_check_lines(source), [])
+    const workflow = {jobs: {test: {steps: [{run: source}]}}}
+    assert_eq(workflow_repo_checks(workflow, ".github/workflows/ci.yml"), [])
+  }
+  assert_eq(ci_check_lines("make test\n"), ["make test"])
+  assert_eq(ci_check_lines("MODE=ci make test"), ["MODE=ci make test"])
+  assert_eq(
+    len(
+      workflow_repo_checks(
+        {jobs: {test: {steps: [{run: "make test"}]}}},
+        ".github/workflows/ci.yml",
+      ),
+    ),
+    1,
+  )
+}
+
+pipeline test_ci_explicit_directory_defaults_and_root_survive_the_full_edit_path(harness: Harness) {
+  const cases: list<{workflow: string, cwd: string}> = [
+    {
+      workflow:
+        "on: [push]\ndefaults:\n  run:\n    working-directory: web\njobs:\n  test:\n    steps:\n      - run: ${CHECK_COMMAND}\n",
+      cwd: "web",
+    },
+    {
+      workflow:
+        "on: [push]\njobs:\n  test:\n    defaults:\n      run:\n        working-directory: web\n    steps:\n      - run: ${CHECK_COMMAND}\n",
+      cwd: "web",
+    },
+    {
+      workflow:
+        "on: [push]\njobs:\n  test:\n    steps:\n      - run: ${CHECK_COMMAND}\n        working-directory: web\n",
+      cwd: "web",
+    },
+    {workflow: "on: [push]\njobs:\n  test:\n    steps:\n      - run: ${CHECK_COMMAND}\n", cwd: ""},
+  ]
+  for item in cases {
+    with_project(
+      pick(harness, ["fs", "testing"]),
+      [
+        {name: "checks.mk", body: "test:\n\t@printf 'root-suite\\n'\n"},
+        {name: "web/checks.mk", body: "test:\n\t@printf 'web-suite\\n'\n"},
+        {name: ".github/workflows/ci.yml", body: item.workflow},
+      ],
+      { root ->
+        host_project_root_reset_cache()
+        with_capability_fixtures(
+          harness.testing,
+          [{capability: "workspace", method: "project_root", result: root}],
+          { _ ->
+            const listed = memory_command_result(harness, {action: "checks", verb: "list"})
+            assert(listed.ok, listed.text)
+            const row = check_row_of(listed, "test")
+            assert_eq(row.command, CHECK_COMMAND)
+            assert_eq(row.cwd, item.cwd)
+            const saved = memory_command_result(
+              harness,
+              {action: "checks", verb: "set", intent: "test", command: row.command, cwd: row.cwd},
+            )
+            assert(saved.ok, saved.text)
+            const relisted = memory_command_result(harness, {action: "checks", verb: "list"})
+            assert_eq(check_row_of(relisted, "test").cwd, item.cwd)
+            assert_eq(
+              execute_selected_check(harness, root),
+              item.cwd == "" ? "root-suite" : "web-suite",
+            )
+          },
+        )
+      },
+    )
+  }
+}

@@ -1,0 +1,268 @@
+// tests/test_a_run_verifies_only_when_it_checks.harn
+//
+// With no declared verifier, a successful `run` after a write verifies it only
+// when the run CHECKED what was written. Falsifier: the Sol early-stop baseline
+// (2026-09-28, #8720, GPT-6 Sol, no verify command). Each trial wrote only a
+// test, then a lookup or setup command passed, and the gate read it as
+// `verified_after_write`. The commands below are the trials' own. Every case
+// runs on the product path: a session, with host-run verification on.
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { burin_completion_verification_status } from "../../pipelines/lib/runtime/workflow/mod"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import {
+  with_empty_project,
+  workflow_command_result_fixture,
+} from "./workflow_runtime_test_helpers"
+
+const TEST_PATH: string = "scripts/tests/test_eval_label_polarity_harn.harn"
+
+const PASSED_OUTCOME: dict = {
+  total: 3,
+  passed: 3,
+  failed: 0,
+  skipped: 0,
+  errors: 0,
+  time: nil,
+  failures: [],
+  status: "passed",
+  execution: "executed",
+  scope: "test",
+}
+
+fn wrote(path: string) -> dict {
+  return {
+    role: "tool_result",
+    name: "edit",
+    content: "[result of edit]\nInserted lines in ${path}",
+    _harn: {
+      kind: "tool_result",
+      outcome: "ok",
+      tool_name: "edit",
+      data: {changed_paths: [path], mutation_status: "applied"},
+    },
+  }
+}
+
+fn ran(command: string, output: string, test_outcome: dict? = nil, intent: string = "") -> dict {
+  const data = {
+    command_status: "succeeded",
+    run_outcome: {
+      schema: "burin.tool_run_outcome.v1",
+      command: command,
+      command_status: "succeeded",
+      exit_code: 0,
+      intent: intent,
+    },
+  }
+  let message = {
+    role: "tool_result",
+    name: "run",
+    content: "[result of run]\nCommand succeeded (exit 0)\n${output}",
+    _harn: {kind: "tool_result", outcome: "ok", tool_name: "run", data: data},
+    // Typed producer facts (run outcome, test outcome) ride on the record's own `data`.
+    data: data,
+  }
+  if test_outcome != nil {
+    message = message + {data: data + {test_outcome: test_outcome}}
+  }
+  return message
+}
+
+/** The gate's verdict on `messages` for a live session. */
+fn verdict(harness: Harness, name: string, messages: list, declared: string = "") -> string {
+  const sid = "run-verifies-${name}"
+  reset_session_goal(harness.agent, sid)
+  if declared {
+    const _ = seed_session_goal(
+      harness.agent,
+      sid,
+      "Make the change and verify it",
+      {verify_command: declared, verify_command_source: "pipeline_input"},
+    )
+  }
+  const status = burin_completion_verification_status(
+    harness,
+    {
+      transcript: json_stringify(
+        messages + [{role: "assistant", content: "<done>${done_sentinel()}</done>"}],
+      ),
+      text: "<done>${done_sentinel()}</done>",
+      stop_reason: "sentinel",
+      session_id: sid,
+    },
+  )
+  reset_session_goal(harness.agent, sid)
+  return status.reason
+}
+
+pipeline test_a_setup_or_lookup_after_the_write_does_not_verify_it(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const lookup_output =
+        "name: harn-language\nassert(cond, msg) fails the test; run `harn test` to check."
+      const setup =
+        "git status --short --branch && git branch --show-current && harn skill list --json && pnpm run setup:worktree"
+      const lookup = "harn skill get harn-language --full && gh issue view 8720 --json title,body"
+      const status = "git status --short --branch && gh issue view 8720 --json title,body"
+      const cases: list<{name: string, messages: list<dict>}> = [
+        {name: "t5-setup", messages: [wrote(TEST_PATH), ran(setup, "Done in 9.9s")]},
+        {name: "t5-lookup", messages: [wrote(TEST_PATH), ran(lookup, lookup_output)]},
+        {name: "t3-read-before-write", messages: [ran(status, lookup_output), wrote(TEST_PATH)]},
+      ]
+      for entry in cases {
+        const reason = verdict(harness, entry.name, entry.messages)
+        assert(
+          reason != "verified_after_write",
+          "${entry.name} must not verify the write, got ${reason}",
+        )
+      }
+    },
+  )
+}
+
+/** Controls: the owning test of the written file, and a runner naming it, verify. */
+pipeline test_a_real_check_after_the_write_still_verifies_it(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      assert_eq(
+        verdict(
+          harness,
+          "owning-test",
+          [
+            wrote(TEST_PATH),
+            workflow_command_result_fixture(
+              harness,
+              "pnpm run test:harn:file -- ${TEST_PATH}",
+              "11 passed, 0 skipped, 11 total",
+              0,
+              "",
+            ),
+          ],
+        ),
+        "verified_after_write",
+      )
+      assert_eq(
+        verdict(
+          harness,
+          "runner",
+          [
+            wrote("tests/test_calc.py"),
+            workflow_command_result_fixture(
+              harness,
+              "pytest -q tests/test_calc.py",
+              "5 passed in 0.03s",
+              0,
+              "",
+            ),
+          ],
+        ),
+        "verified_after_write",
+      )
+    },
+  )
+}
+
+/** A custom command's parsed output cannot prove it ran a test. */
+pipeline test_custom_test_output_does_not_prove_a_check(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      assert(
+        verdict(
+          harness,
+          "typed-unrelated",
+          [wrote("src/calc.py"), ran("./ci/check_all tests/other.py", "3 passed", PASSED_OUTCOME)],
+        )
+          != "verified_after_write",
+        "an unrelated typed test run must not verify src/calc.py",
+      )
+      assert_eq(
+        verdict(
+          harness,
+          "typed-related",
+          [wrote("src/calc.py"), ran("./ci/check_all src/calc.py", "3 passed", PASSED_OUTCOME)],
+        ),
+        "missing_verification",
+      )
+    },
+  )
+}
+
+/** A declared verifier decides for itself, even when its command is a read. */
+pipeline test_a_declared_read_shaped_verifier_still_verifies(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const check = "grep -q done out.txt"
+      assert_eq(
+        verdict(harness, "declared-read", [wrote("out.txt"), ran(check, "")], check),
+        "verified_after_write",
+      )
+      const filtered = "pytest tests/test_calc.py -k addition"
+      assert_eq(
+        verdict(
+          harness,
+          "declared-filter",
+          [wrote("src/calc.py"), ran(filtered, "1 passed")],
+          filtered,
+        ),
+        "verified_after_write",
+      )
+    },
+  )
+}
+
+/**
+ * A typed intent verifies a whole-project run, or one naming the write; not an unrelated filter.
+ */
+pipeline test_a_typed_intent_run_must_reach_what_was_written(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      assert_eq(
+        verdict(
+          harness,
+          "intent-whole",
+          [
+            wrote("src/calc.py"),
+            workflow_command_result_fixture(
+              harness,
+              "pytest -q",
+              "5 passed in 0.01s",
+              0,
+              "",
+              "test",
+            ),
+          ],
+        ),
+        "verified_after_write",
+      )
+      assert(
+        verdict(
+          harness,
+          "intent-unrelated",
+          [
+            wrote("src/calc.py"),
+            workflow_command_result_fixture(
+              harness,
+              "pytest -q tests/test_other.py",
+              "5 passed in 0.01s",
+              0,
+              "",
+              "test",
+            ),
+          ],
+        )
+          != "verified_after_write",
+        "a typed test run filtered to an unrelated path must not verify src/calc.py",
+      )
+    },
+  )
+}

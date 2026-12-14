@@ -1,0 +1,242 @@
+// lib/tools/edit-insertion-point.harn
+//
+// Where a line insertion lands.
+//
+// `extend_anchor_to_block_end` moves an insert_after anchored on a block
+// header past the whole block. `attribute_split_relocation` keeps an insertion
+// from splitting an attribute or doc block from the
+// declaration it belongs to (bc#9008).
+//
+// Observed in the 2026-09-21 dogfood series: a model inserted a new `#[test]`
+// function directly above an existing `#[test] fn`, between that test's `///`
+// doc comment and its attribute. The doc comment then documented the new
+// function. One line lower, the same insertion takes the `#[test]` attribute
+// itself, and the old test silently stops being a test. The edit reported
+// "Inserted lines" and nothing said the neighbouring declaration had changed
+// meaning.
+//
+// The insertion point is known here, so the split is checkable without a
+// parser. When the lines on both sides of the insertion point belong to one
+// attribute/doc block and its declaration, the insertion moves above the whole
+// block, and the success message says where it went and why.
+//
+// Deliberately conservative, because a moved edit the model did not expect is
+// worse than no move:
+//   - Only `///`, `/** ... */` comment lines, `#[...]` and `@decorator` lines
+//     count as block lines. A plain `//` or `#` comment can be a section
+//     header, so it is never treated as attached.
+//   - Content that is itself only attribute/doc lines is left alone. Adding an
+//     attribute to the next declaration is a real intent, and inserting it
+//     inside the block keeps it attached.
+//   - The block must start cleanly: at the top of the file, after a blank line,
+//     or after a line that closes a statement or block. Anything else may be
+//     the middle of a multi-line attribute, and moving into that is worse.
+import { leading_whitespace } from "../index/edit"
+
+/**
+ * When the anchor matches a block-opening line (Python `def:` / `class:`,
+ * C/JS/Rust `{`), silently extend the match to the LAST line of that
+ * block. Weaker models almost always mean "after the whole function"
+ * when they write `anchor: "def foo():"`; inserting literally after the
+ * declaration line splits the function body and breaks indentation.
+ * Returns the adjusted 1-based line number.
+ */
+pub fn extend_anchor_to_block_end(lines: list, anchor_line: int, anchor_indent: string) -> int {
+  if anchor_line < 1 || anchor_line > len(lines) {
+    return anchor_line
+  }
+  const header = lines[anchor_line - 1]
+  const trimmed = header.trim()
+  const ends_with_colon = trimmed.ends_with(":")
+  const ends_with_brace = trimmed.ends_with("{")
+  if !ends_with_colon && !ends_with_brace {
+    return anchor_line
+  }
+  const base_width = len(anchor_indent)
+  let last_block_line = anchor_line
+  let idx = anchor_line + 1
+  const total = len(lines)
+  if ends_with_brace {
+    // C/JS/Rust-style: walk until we find a matching close brace at the
+    // same (or lower) indent level. Quick-and-dirty; mismatched braces
+    // inside strings are rare enough to not warrant a full tokenizer.
+    let depth = 1
+    while idx <= total && depth > 0 {
+      const line = lines[idx - 1]
+      let per_line = 0
+      for ch in line.chars() {
+        if ch == "{" {
+          depth = depth + 1
+          per_line = per_line + 1
+        } else if ch == "}" {
+          depth = depth - 1
+        }
+      }
+      if depth <= 0 {
+        last_block_line = idx
+        break
+      }
+      last_block_line = idx
+      idx = idx + 1
+    }
+  } else {
+    // Python-style indent block: skip blank lines, continue while the
+    // following line is more deeply indented than the header.
+    while idx <= total {
+      const line = lines[idx - 1]
+      if line.trim() == "" {
+        // Blank lines belong to the block conservatively — we'll trim
+        // any trailing blanks below so we don't stretch past the body.
+        idx = idx + 1
+        continue
+      }
+      const this_indent = leading_whitespace(line)
+      if len(this_indent) <= base_width {
+        break
+      }
+      last_block_line = idx
+      idx = idx + 1
+    }
+  }
+  return last_block_line
+}
+
+/**
+ * True when `line`, read alone, can only be part of an attribute or doc block.
+ * A `*` continuation line is not decided here: see `block_line`.
+ */
+pub fn attribute_or_doc_line(line: string) -> bool {
+  const text = line.trim()
+  if text.starts_with("///") || text.starts_with("/**") || text.starts_with("#[") {
+    return true
+  }
+  // A decorator is `@` followed by a name: `@Test`, `@pytest.fixture(...)`.
+  return len(regex_match("^@[A-Za-z_][A-Za-z0-9_.]*", text) ?? []) > 0
+}
+
+/**
+ * True when line `index` (1-based) of `lines` belongs to an attribute or doc
+ * block. A line starting with `*` counts only inside a block doc comment,
+ * found by walking up through `*` lines to the comment's opener, so a Markdown
+ * bullet list is never mistaken for a doc comment.
+ */
+fn block_line(lines: list, index: int) -> bool {
+  const line = to_string(lines[index - 1])
+  if attribute_or_doc_line(line) {
+    return true
+  }
+  if !line.trim().starts_with("*") {
+    return false
+  }
+  let cursor = index - 1
+  while cursor >= 1 {
+    const text = to_string(lines[cursor - 1]).trim()
+    if text.starts_with("/**") {
+      return true
+    }
+    if !text.starts_with("*") {
+      return false
+    }
+    cursor = cursor - 1
+  }
+  return false
+}
+
+/** True when some line of `content` is neither blank nor an attribute/doc line. */
+fn content_has_declaration(content: string) -> bool {
+  // Read with the same block rule as the file, so the `*` lines of a block
+  // doc comment the model is adding count as doc, not as a declaration.
+  const lines = content.split("\n")
+  let index = 1
+  while index <= len(lines) {
+    if to_string(lines[index - 1]).trim() != "" && !block_line(lines, index) {
+      return true
+    }
+    index = index + 1
+  }
+  return false
+}
+
+/** True when the line above a block lets the block start there cleanly. */
+fn clean_block_boundary(line: string) -> bool {
+  const text = line.trim()
+  return text == "" || text.ends_with("}") || text.ends_with(";") || text.ends_with("{")
+}
+
+/**
+ * Where an insertion should land so it does not split an attribute/doc block
+ * from its declaration.
+ *
+ * `range_start` is the resolved 1-based line for `insert_after` or
+ * `insert_before`. Returns `{relocated: false}` when the insertion splits
+ * nothing or the block cannot be bounded safely,
+ * `{relocated: true, range_start, note}` with `range_start` for the same
+ * action, or `{refused: true, message}` when the only safe landing needs a
+ * different action.
+ */
+pub fn attribute_split_relocation(
+  action: string,
+  original_text: string,
+  range_start: int,
+  content: string,
+) -> dict {
+  const unchanged = {relocated: false}
+  if action != "insert_after" && action != "insert_before" {
+    return unchanged
+  }
+  const lines = original_text.split("\n")
+  const total = len(lines)
+  // The insertion lands between line `above` and line `above + 1`.
+  const above = if action == "insert_after" {
+    range_start
+  } else {
+    range_start - 1
+  }
+  if above < 1 || above >= total {
+    return unchanged
+  }
+  if !block_line(lines, above) || to_string(lines[above]).trim() == "" {
+    return unchanged
+  }
+  if !content_has_declaration(content) {
+    return unchanged
+  }
+  let top = above
+  while top > 1 && block_line(lines, top - 1) {
+    top = top - 1
+  }
+  if top > 1 && !clean_block_boundary(to_string(lines[top - 2])) {
+    return unchanged
+  }
+  // Find the declaration the block belongs to, for the note.
+  let declaration = above + 1
+  while declaration <= total && block_line(lines, declaration) {
+    declaration = declaration + 1
+  }
+  if declaration > total {
+    return unchanged
+  }
+  const relocated_start = if action == "insert_after" {
+    top - 1
+  } else {
+    top
+  }
+  const named = to_string(lines[declaration - 1]).trim()
+  // A block that starts on line 1 has no line to insert after. Applying the
+  // edit as asked would split it, so refuse before the splice and name the
+  // form that lands above it.
+  if relocated_start < 1 {
+    return {
+      relocated: false,
+      refused: true,
+      message:
+        "Error: this insert_after would land between line ${to_string(declaration)} (`${named}`) and the attributes or doc comment above it, which would move them onto the new code. The block starts on line 1, so nothing can be inserted after a line above it. Use insert_before with range_start: 1 to put the new code above the block.",
+    }
+  }
+  return {
+    relocated: true,
+    range_start: relocated_start,
+    note:
+      "\nNote: the requested insertion point sat between line ${to_string(declaration)} (`${named}`) and its attributes or doc comment, which would have moved them onto the new code. Inserted above that block instead, at line ${to_string(top)}.",
+  }
+}

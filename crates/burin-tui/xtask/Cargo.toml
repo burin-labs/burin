@@ -1,0 +1,28 @@
+# burin-tui-xtask — the developer toolbox for the Rust/ratatui TUI workspace.
+#
+# One discoverable entry point for the inner dev loop that the velocity plan for
+# the TUI calls for: environment setup (fast linker +
+# tool bootstrap), a local mirror of the fast-lane CI checks, an insta snapshot
+# review wrapper, and a scene gallery that renders the accepted `.snap` buffers
+# straight to the terminal so a dev can eyeball any TUI layout without launching
+# the interactive app.
+#
+# DEPENDENCY STRATEGY: this is a LIGHT crate — no harn dependency, no other
+# `burin-tui-*` crate — so it stays in the fast-lane default member set and
+# rebuilds quickly. The gallery reads the `.snap` files as text, so it needs no
+# render/state dependency and never drags the toolbox onto the heavy build path.
+[package]
+name = "burin-tui-xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "xtask"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }

@@ -1,0 +1,28 @@
+import { host_process_exec } from "../../pipelines/lib/host/process"
+import { authoritative_check_fallback } from "../../pipelines/lib/tools/static-check-fallback"
+import { with_repository } from "../tests/repository_commit_checks_test_helpers"
+
+pipeline test_checker_uses_project_path(harness: Harness) {
+  const project = harness.env.get("BURIN_QUALITY_CHECKER_PROJECT") ?? ""
+  assert(project != "", "the parent must provide the project directory")
+  with_repository(
+    harness.testing,
+    project,
+    {},
+    { ->
+      const old = host_process_exec(
+        harness,
+        {mode: "shell", command: "swiftc -parse /tmp/F.swift", timeout_ms: 3000},
+      )
+      assert_eq(old.status, "completed", json_stringify(old))
+      assert_eq(old.exit_code, 1, json_stringify(old))
+      assert(old.inline_output.contains("fallback checker reached"), json_stringify(old))
+      const result = authoritative_check_fallback(harness, "/tmp/F.swift", "swift")
+      assert(result.available && result.error_count == 1, json_stringify(result))
+      assert(
+        to_string(result.diagnostics[0]?.message).contains("fallback checker reached"),
+        json_stringify(result),
+      )
+    },
+  )
+}

@@ -1,0 +1,1237 @@
+import { with_scenario, with_temp_dir } from "std/testing"
+import {
+  agent_recursive_listing,
+  recursive_listing_was_truncated,
+} from "../../pipelines/lib/host/tools"
+import { host_project_root_reset_cache, host_write_file } from "../../pipelines/lib/host/workspace"
+import { gate_allows_tool } from "../../pipelines/lib/runtime/workflow/mod"
+import {
+  burin_tool_name_aliases,
+  burin_tool_presentation_aliases,
+} from "../../pipelines/lib/tool-contracts/names"
+import {
+  burin_tool_caller,
+  canonical_burin_tool_call,
+  shell_listing_folder,
+} from "../../pipelines/lib/tools/middleware"
+import {
+  canonical_burin_tool_name,
+  edit_action_tool_name_aliases,
+} from "../../pipelines/lib/tools/tool-names"
+import { runtime_input_mocks } from "./test_fixtures"
+
+const EDIT_ACTION_ALIASES: list = edit_action_tool_name_aliases()
+
+pipeline test_edit_action_tool_names_normalize_to_edit_calls(harness: Harness, task: any) {
+  for alias in EDIT_ACTION_ALIASES {
+    const normalized = canonical_burin_tool_call(
+      harness,
+      {
+        tool_name: alias,
+        tool_args: {path: "src/lib.rs", range_start: 4, range_end: 4, content: "replacement"},
+      },
+    )
+    assert(
+      normalized?.tool_name == "edit",
+      "edit action alias '${alias}' must dispatch through the canonical edit tool",
+    )
+    assert(normalized?.name == "edit", "edit action alias '${alias}' must rewrite name too")
+    assert(
+      normalized?.tool_args?.action == alias,
+      "edit action alias '${alias}' must become the edit action",
+    )
+    assert(
+      normalized?.arguments?.action == alias,
+      "edit action alias '${alias}' must mirror normalized arguments",
+    )
+  }
+}
+
+/**
+ * Lowercase provider namespaces, `repo_browser.*` verbs, and shell aliases are
+ * folded by Harn's parse-boundary compat before the pipeline sees them (owned
+ * by Harn's corpus_conformance suite). This pins the residual Burin fold:
+ * mixed-case aliases, bare read/list aliases, sub_agent, and Burin-only edit
+ * actions.
+ */
+pipeline test_residual_tool_names_normalize_to_canonical_surface(task: any) {
+  assert(canonical_burin_tool_name("Tool.Exec") == "run", "mixed-case tool.exec aliases to run")
+  assert(canonical_burin_tool_name("sub_agent") == "subagent", "sub_agent aliases to subagent")
+  assert(
+    canonical_burin_tool_name("Container.Exec") == "run",
+    "mixed-case container.exec aliases to run",
+  )
+  assert(canonical_burin_tool_name("Read_File") == "look", "mixed-case read_file aliases to look")
+  assert(canonical_burin_tool_name("ls") == "look", "bare ls aliases to look")
+  assert(canonical_burin_tool_name("tree") == "look", "bare tree aliases to look")
+  assert(
+    canonical_burin_tool_name("Tool.Replace_Range") == "edit",
+    "mixed-case edit actions alias to edit",
+  )
+  assert(
+    canonical_burin_tool_name("insert_method") == "edit",
+    "Burin-only edit actions Harn leaves unmapped must still alias to edit",
+  )
+  assert(
+    canonical_burin_tool_name("replace_symbol") == "edit",
+    "replace_symbol is an edit action in Burin's shared edit schema, not a standalone tool",
+  )
+}
+
+pipeline test_presentation_spellings_do_not_expand_runtime_dispatch() {
+  const display = burin_tool_presentation_aliases()
+  for (name, canonical) in iter(burin_tool_name_aliases()) {
+    assert_eq(
+      canonical_burin_tool_name(name),
+      canonical,
+      "generated aliases must match the runtime owner",
+    )
+  }
+  for name in ["run_test", "edit_file", "git_push", "ask_user_question"] {
+    assert(display[name] != nil, "historical display spelling remains known")
+    assert_eq(
+      canonical_burin_tool_name(name),
+      name,
+      "display aliases cannot grant a new runtime invocation",
+    )
+  }
+  assert_eq(canonical_burin_tool_name("Tool.Exec"), "run")
+  assert_eq(canonical_burin_tool_name("some_unknown_writer"), "some_unknown_writer")
+}
+
+pipeline test_provider_namespace_exec_call_lifts_cmd_array_to_run_command(
+  harness: Harness,
+  task: any,
+) {
+  const normalized = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "tool.exec",
+      tool_args: {cmd: ["bash", "-lc", "sed -n '1,80p' src/server/command_parser.cpp"]},
+    },
+  )
+  assert(normalized?.tool_name == "run", "tool.exec must dispatch through run")
+  assert(normalized?.name == "run", "tool.exec must rewrite name too")
+  assert(
+    normalized?.tool_args?.command == "sed -n '1,80p' src/server/command_parser.cpp",
+    "bash -lc cmd array must lift to run.command",
+  )
+  const namespaced_run = canonical_burin_tool_call(
+    harness,
+    {tool_name: "tool.run", tool_args: {cmd: "swift test"}},
+  )
+  assert(namespaced_run?.tool_name == "run", "tool.run must dispatch through run")
+  assert(
+    namespaced_run?.tool_args?.command == "swift test",
+    "tool.run cmd string must lift to run.command",
+  )
+  const container_exec = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "container.exec",
+      tool_args: {cmd: ["bash", "-lc", "swift test --filter BatteryProviderTests"]},
+    },
+  )
+  assert(container_exec?.tool_name == "run", "container.exec must dispatch through run")
+  assert(
+    container_exec?.tool_args?.command == "swift test --filter BatteryProviderTests",
+    "container.exec bash -lc array must lift to run.command",
+  )
+  const quoted_argv = canonical_burin_tool_call(
+    harness,
+    {tool_name: "run", tool_args: {command: ["python", "-c", "print('a b')"]}},
+  )
+  assert(quoted_argv?.tool_name == "run", "canonical run argv must stay on run")
+  assert(
+    quoted_argv?.tool_args?.argv == ["python", "-c", "print('a b')"],
+    "non-shell argv fallback must preserve structured argv for execution",
+  )
+  assert(
+    quoted_argv?.tool_args?.command == nil,
+    "non-shell argv fallback must not retain a duplicate run.command",
+  )
+  const provider_argv = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "tool.exec",
+      tool_args: {cmd: ["python3", "-c", "import sys; print(sys.argv[1])", "argv world"]},
+    },
+  )
+  assert(
+    provider_argv?.tool_name == "run",
+    "provider non-shell cmd array must dispatch through run",
+  )
+  assert(
+    provider_argv?.tool_args?.argv
+      == ["python3", "-c", "import sys; print(sys.argv[1])", "argv world"],
+    "provider non-shell cmd array must become canonical run.argv",
+  )
+  assert(
+    provider_argv?.tool_args?.command == nil,
+    "provider non-shell cmd array must not add run.command",
+  )
+  assert(
+    provider_argv?.tool_args?.cmd == nil,
+    "provider non-shell cmd array must strip provider cmd",
+  )
+  const provider_cmd_with_intent = canonical_burin_tool_call(
+    harness,
+    {tool_name: "tool.exec", tool_args: {cmd: "pytest -q", intent: "verify tests"}},
+  )
+  assert(
+    provider_cmd_with_intent?.tool_name == "run",
+    "provider cmd with descriptive intent metadata must still dispatch through run",
+  )
+  assert(
+    provider_cmd_with_intent?.tool_args?.command == "pytest -q",
+    "provider cmd must normalize to run.command even when intent is present",
+  )
+  assert(
+    provider_cmd_with_intent?.tool_args?.cmd == nil,
+    "provider cmd must not leak to agent_run, which rejects provider cmd before dispatch",
+  )
+  const mixed_case_exec = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "Container.Exec",
+      tool_args: {cmd: ["bash", "-lc", "swift test --filter BatteryProviderTests"]},
+    },
+  )
+  assert(mixed_case_exec?.tool_name == "run", "mixed-case container exec must dispatch through run")
+  assert(
+    mixed_case_exec?.tool_args?.command == "swift test --filter BatteryProviderTests",
+    "mixed-case container exec bash -lc array must lift to run.command",
+  )
+}
+
+/** Only bare ls uses the shallow shortcut. Tree keeps its bounded walk. */
+pipeline test_shell_listing_folder_parses_recursion_and_depth() {
+  const ls_bare = shell_listing_folder("ls")
+  assert(ls_bare?.recursive == false, "bare ls is shallow")
+  assert(ls_bare?.folder == ".", "bare ls lists the project root")
+  for command in [
+    "ls -la",
+    "ls -R",
+    "ls -lahR src",
+    "ls --recursive --color=auto .",
+    "ls --all",
+    "ls -la -- ./Sources",
+    "ls src",
+  ] {
+    assert(shell_listing_folder(command) == nil, "explicit ls arguments must execute: ${command}")
+  }
+  // tree is inherently recursive, honoring an optional -L depth bound.
+  const tree_bare = shell_listing_folder("tree")
+  assert(tree_bare?.recursive, "bare tree is recursive")
+  assert(tree_bare?.folder == ".", "bare tree walks the project root")
+  const tree_bounded = shell_listing_folder("tree -L 2 src")
+  assert(tree_bounded?.recursive, "tree -L 2 is recursive")
+  assert(tree_bounded?.folder == "src", "tree -L 2 src scopes to src")
+  assert(tree_bounded?.max_depth == 1, "tree -L 2 becomes a one-level descent bound")
+  const tree_inert = shell_listing_folder("tree --dirsfirst -a -L2 ./Sources")
+  assert(tree_inert?.max_depth == 1, "compact -L2 with inert flags still bounds depth to one level")
+  assert(tree_inert?.folder == "./Sources", "tree inert flags preserve the explicit folder token")
+  // Result-set and traversal filters must execute as real commands. Serving
+  // them through the unfiltered structured walker would answer a different
+  // question under the original run call's identity.
+  assert(shell_listing_folder("ls -dR src") == nil, "recursive ls -d stays on the real run path")
+  assert(
+    shell_listing_folder("ls --directory --recursive src") == nil,
+    "long-form recursive ls --directory stays on the real run path",
+  )
+  assert(
+    shell_listing_folder("tree -d src") == nil,
+    "tree directories-only stays on the real run path",
+  )
+  assert(shell_listing_folder("tree -x src") == nil, "tree filesystem-bound traversal stays on run")
+  assert(shell_listing_folder("tree -I vendor src") == nil, "tree exclude filters stay on run")
+  assert(shell_listing_folder("tree -P source src") == nil, "tree include filters stay on run")
+  assert(shell_listing_folder("tree --prune src") == nil, "tree prune traversal stays on run")
+  // Non-listings and unsafe/composed forms are never folded.
+  assert(shell_listing_folder("ls -R | head") == nil, "composed listings are not folded")
+  assert(shell_listing_folder("tree -L src") == nil, "malformed tree depth options are not folded")
+  assert(shell_listing_folder("ls -R ..") == nil, "parent-directory ls listings are not folded")
+  assert(
+    shell_listing_folder("tree ../fixtures") == nil,
+    "parent-directory tree listings are not folded",
+  )
+  assert(
+    shell_listing_folder("sed -n '1,80p' src/x.cpp") == nil,
+    "non-listing commands are not folded",
+  )
+}
+
+pipeline test_simple_shell_listing_runs_route_to_structured_reads(harness: Harness, task: any) {
+  // Listings stay on `run` (they are served inline as the run's own stdout by
+  // `with_shell_listing_intent`), NOT rewritten to `glob` or `look` — a renamed
+  // result relabels the reply for a tool the model never called, so cheap
+  // models repeat the command until the loop guard fires (#3890/#3943), and the
+  // rename also erases the terminal action from completion evidence. Provider
+  // exec shells still lift their command onto `run.command` on the way through.
+  const root_listing = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "tool.exec",
+      tool_args: {cmd: ["bash", "-lc", "ls -R"], reason: "inspect project tree"},
+    },
+  )
+  assert(
+    root_listing?.tool_name == "run",
+    "recursive ls -R must stay on run so it is served as run stdout, not relabeled glob",
+  )
+  assert(root_listing?.name == "run", "recursive listing name must stay run too")
+  assert(root_listing?.tool_args?.command == "ls -R", "provider cmd should lift onto run.command")
+  assert(root_listing?.tool_args?.cmd == nil, "run args must not retain the provider cmd")
+  assert(
+    root_listing?.tool_args?.reason == "inspect project tree",
+    "synthetic reason metadata should survive",
+  )
+  assert(
+    shell_listing_folder(to_string(root_listing?.tool_args?.command)) == nil,
+    "the lifted explicit command must reach terminal dispatch",
+  )
+  const container_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "container.exec", tool_args: {cmd: ["bash", "-lc", "ls -R"]}},
+  )
+  assert(container_listing?.tool_name == "run", "container.exec ls -R must stay on run")
+  assert(
+    container_listing?.tool_args?.command == "ls -R",
+    "container.exec cmd should lift onto run.command",
+  )
+  // SHALLOW listings stay on `run` too. Folding them to `look` renamed the
+  // executed tool in Harn's completion-evidence packet, which made an
+  // acceptance item worded "using the terminal" unprovable and vetoed the run
+  // to `done_judge_cap_reached` while the agent had actually run the command.
+  const shallow_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "run", tool_args: {command: "ls -la src"}},
+  )
+  assert(
+    shallow_listing?.tool_name == "run",
+    "shallow shell listings must stay on run so the terminal action survives into evidence",
+  )
+  // A canonical `run` shallow listing needs no normalization at all, so the
+  // call comes back untouched and never grows a `name` field.
+  assert(
+    (shallow_listing?.name ?? "run") == "run",
+    "shallow listing name must stay run when it is set at all",
+  )
+  assert(
+    shallow_listing?.tool_args?.command == "ls -la src",
+    "shallow listing must keep its command for the serve layer",
+  )
+  assert(shallow_listing?.tool_args?.folder == nil, "shallow listings must not become look folders")
+  assert(shallow_listing?.tool_args?.pattern == nil, "shallow listings must not become globs")
+  // A provider-prefixed shallow listing DOES get rewritten (exec -> run), so it
+  // exercises the name field the canonical shape leaves alone.
+  const provider_shallow_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "tool.exec", tool_args: {cmd: ["bash", "-lc", "ls -la src"]}},
+  )
+  assert(
+    provider_shallow_listing?.tool_name == "run",
+    "provider-prefixed shallow listings must land on run, not look",
+  )
+  assert(
+    provider_shallow_listing?.name == "run",
+    "provider-prefixed shallow listing name must be run",
+  )
+  assert(
+    provider_shallow_listing?.tool_args?.command == "ls -la src",
+    "provider-prefixed shallow listing cmd should lift onto run.command",
+  )
+  const native_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "List_Files", tool_args: {path: "Sources"}},
+  )
+  assert(
+    native_listing?.tool_name == "look",
+    "native top-level list_files should dispatch through look",
+  )
+  assert(
+    native_listing?.tool_args?.folder == "Sources",
+    "native list_files path should become look folder",
+  )
+  // Recursive variants across argv/cmd/namespace shapes all stay on run.
+  const scoped_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "run", tool_args: {command: "ls -laR src"}},
+  )
+  assert(scoped_listing?.tool_name == "run", "scoped recursive shell listings stay on run")
+  const long_flag_recursive_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "run", tool_args: {command: "ls --recursive --color=auto ."}},
+  )
+  assert(long_flag_recursive_listing?.tool_name == "run", "long-form recursive ls stays on run")
+  const direct_argv_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "run", tool_args: {command: ["ls", "-R"], reason: "inspect project tree"}},
+  )
+  assert(direct_argv_listing?.tool_name == "run", "recursive direct argv listings stay on run")
+  assert(
+    direct_argv_listing?.tool_args?.argv == ["ls", "-R"],
+    "recursive argv stays as run.argv for the serve layer to render",
+  )
+  const canonical_argv_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "run", tool_args: {argv: ["ls", "-laR", "src"], reason: "inspect src"}},
+  )
+  assert(
+    canonical_argv_listing?.tool_name == "run",
+    "recursive canonical argv listings stay on run",
+  )
+  assert(
+    canonical_argv_listing?.tool_args?.reason == "inspect src",
+    "canonical argv listing should preserve reason metadata",
+  )
+  const namespaced_argv_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "tool.run", tool_args: {command: ["bash", "-lc", "ls -laR src"]}},
+  )
+  assert(
+    namespaced_argv_listing?.tool_name == "run",
+    "namespaced canonical recursive argv listings stay on run",
+  )
+  const tree_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "tool.exec", tool_args: {cmd: "tree"}},
+  )
+  assert(tree_listing?.tool_name == "run", "tree commands stay on run")
+  assert(tree_listing?.tool_args?.command == "tree", "bare tree lifts onto run.command")
+  const bounded_tree_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "run", tool_args: {command: "tree -L 2 src"}},
+  )
+  assert(bounded_tree_listing?.tool_name == "run", "depth-bounded tree stays on run")
+  // Malformed and parent-directory listings stay on run (unchanged).
+  const malformed_tree_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "run", tool_args: {command: "tree -L src"}},
+  )
+  assert(
+    malformed_tree_listing?.tool_name == "run",
+    "malformed tree depth options must stay on run instead of guessing a folder",
+  )
+  const parent_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "run", tool_args: {command: "ls -R .."}},
+  )
+  assert(
+    parent_listing?.tool_name == "run",
+    "parent-directory ls listings must stay on run so read policy is not changed",
+  )
+  const nested_parent_listing = canonical_burin_tool_call(
+    harness,
+    {tool_name: "run", tool_args: {command: "tree ../fixtures"}},
+  )
+  assert(
+    nested_parent_listing?.tool_name == "run",
+    "parent-directory tree listings must stay on run so read policy is not changed",
+  )
+}
+
+pipeline test_composed_shell_listing_runs_stay_on_run(harness: Harness, task: any) {
+  const piped = canonical_burin_tool_call(
+    harness,
+    {tool_name: "tool.exec", tool_args: {cmd: ["bash", "-lc", "ls -R | head"]}},
+  )
+  assert(piped?.tool_name == "run", "composed shell listings must stay on run")
+  assert(
+    piped?.tool_args?.command == "ls -R | head",
+    "composed shell command should still be lifted",
+  )
+  const canonical_piped = canonical_burin_tool_call(
+    harness,
+    {tool_name: "run", tool_args: {command: ["bash", "lc", "ls -R | head"]}},
+  )
+  assert(
+    canonical_piped?.tool_name == "run",
+    "composed canonical command argv listings must stay on run",
+  )
+  assert(
+    canonical_piped?.tool_args?.command == "ls -R | head",
+    "canonical command argv should be lifted",
+  )
+  const real_command = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "tool.exec",
+      tool_args: {cmd: ["bash", "-lc", "sed -n '1,80p' src/server/command_parser.cpp"]},
+    },
+  )
+  assert(real_command?.tool_name == "run", "non-listing commands must stay on run")
+}
+
+pipeline test_run_command_argv_shapes_normalize_for_execution(harness: Harness, task: any) {
+  const canonical = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "run",
+      tool_args: {command: ["bash", "-c", "swift test --filter BatteryProviderTests"]},
+    },
+  )
+  assert(canonical?.tool_name == "run", "canonical run command argv must stay on run")
+  assert(
+    canonical?.tool_args?.command == "swift test --filter BatteryProviderTests",
+    "canonical run command argv must lift to run.command",
+  )
+  const batch = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "run",
+      tool_args: {
+        commands: [
+          {label: "swift", command: ["bash", "-lc", "swift test --filter BatteryProviderTests"]},
+          ["bash", "lc", "cargo test -p burin-tui-headless"],
+        ],
+      },
+    },
+  )
+  assert(batch?.tool_name == "run", "batch command argv normalization must stay on run")
+  assert(
+    batch?.tool_args?.commands[0]?.command == "swift test --filter BatteryProviderTests",
+    "batch dict command argv must lift to a command string",
+  )
+  assert(
+    batch?.tool_args?.commands[1] == "cargo test -p burin-tui-headless",
+    "batch bare command argv must lift to a command string",
+  )
+  const structured = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "run",
+      tool_args: {
+        commands: [
+          {label: "python", command: ["python3", "-c", "print('a b')"]},
+          ["python3", "-c", "import sys; print(sys.argv[1])", "argv world"],
+        ],
+      },
+    },
+  )
+  assert(structured?.tool_name == "run", "structured argv batch normalization must stay on run")
+  assert(
+    structured?.tool_args?.commands[0]?.command == nil,
+    "batch dict non-shell argv must not retain a duplicate command string",
+  )
+  assert(
+    structured?.tool_args?.commands[0]?.argv == ["python3", "-c", "print('a b')"],
+    "batch dict non-shell argv must preserve structured argv",
+  )
+  assert(
+    structured?.tool_args?.commands[1]?.command == nil,
+    "batch bare non-shell argv must not retain a duplicate command string",
+  )
+  assert(
+    structured?.tool_args?.commands[1]?.argv
+      == ["python3", "-c", "import sys; print(sys.argv[1])", "argv world"],
+    "batch bare non-shell argv must preserve structured argv",
+  )
+}
+
+fn served_has_audit_layer(result: dict, name: string) -> bool {
+  for layer in result?.audit?.layers ?? [] {
+    if type_of(layer) == "dict" && to_string(layer?.name ?? "") == name {
+      return true
+    }
+  }
+  return false
+}
+
+/** A supported tree listing keeps the structured recursive walk and run identity. */
+pipeline test_recursive_shell_listing_served_as_run_stdout(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {
+          capabilities: runtime_input_mocks({})
+            + [
+              {capability: "workspace", method: "project_root", result: dir},
+              {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+            ],
+        },
+        { _ ->
+          harness.fs.mkdir(path_join(dir, "src"))
+          harness.fs.mkdir(path_join(dir, "src/inner"))
+          harness.fs.write_text(path_join(dir, "Cargo.toml"), "[package]\n")
+          harness.fs.write_text(path_join(dir, "src/main.rs"), "fn main() {}\n")
+          harness.fs.write_text(path_join(dir, "src/inner/util.rs"), "pub fn util() {}\n")
+          const caller = burin_tool_caller(
+            harness,
+            {
+              audit_sink: nil,
+              telemetry_sink: nil,
+              redactor: nil,
+              required_reason: nil,
+              summary_renderer: nil,
+            },
+          )
+          fn shell_next(call: any) {
+            return {
+              ok: true,
+              status: "ok",
+              tool_name: call.tool_name,
+              tool_call_id: call.call_id,
+              arguments: call.tool_args,
+              result: "SHELL EXECUTED",
+              rendered_result: "SHELL EXECUTED",
+              observation: "[result of ${call.tool_name}]\n",
+            }
+          }
+          const before_event = event_log.latest("burin.tool.rewrite")
+          const result = caller(
+            {
+              tool_name: "run",
+              tool_args: {command: "tree", reason: "inspect the tree"},
+              call_id: "call-lsr",
+              turn: {iteration: 0, session_id: "session-lsr"},
+            },
+            shell_next,
+          )
+          const body = to_string(result?.rendered_result ?? "")
+          assert(
+            result?.tool_name == "run",
+            "the served listing is attributed to the original run call",
+          )
+          assert(
+            !body.contains("SHELL EXECUTED"),
+            "a recursive listing must be served inline from structured facts, not by the shell",
+          )
+          assert(body.contains(".:"), "the root directory renders an ls -R header line")
+          assert(body.contains("Cargo.toml"), "root files appear under the root header")
+          assert(body.contains("src/"), "subdirectories appear as entries with a trailing slash")
+          assert(body.contains("src:"), "each subdirectory renders its own ls -R header block")
+          assert(body.contains("main.rs"), "src files appear under the src header")
+          assert(body.contains("src/inner:"), "nested subdirectories render their own header block")
+          assert(body.contains("util.rs"), "deep files are reached by the recursive walk")
+          assert(
+            to_string(result?.observation ?? "").contains("[result of run]"),
+            "the observation labels the reply as the result of the run call",
+          )
+          assert(
+            served_has_audit_layer(result, "shell_listing_intent"),
+            "the served listing carries a shell_listing_intent audit layer",
+          )
+          const fresh_events = event_log.read("burin.tool.rewrite", before_event)
+          assert(len(fresh_events) >= 1, "serving a recursive listing emits a rewrite event")
+          const event = fresh_events[len(fresh_events) - 1]
+          assert(event?.kind == "served", "rewrite event kind records the served action")
+          assert(
+            event?.payload?.served_tool == "recursive_listing",
+            "rewrite event records the structured listing backend",
+          )
+          assert(
+            event?.payload?.served_scope == ".",
+            "rewrite event records the requested listing scope",
+          )
+          assert(
+            event?.payload?.result_truncated == false,
+            "uncapped rewrite event is not marked truncated",
+          )
+          const argv_result = caller(
+            {
+              tool_name: "run",
+              tool_args: {argv: ["tree"], reason: "inspect the tree"},
+              call_id: "call-lsr-argv",
+              turn: {iteration: 1, session_id: "session-lsr"},
+            },
+            shell_next,
+          )
+          const argv_body = to_string(argv_result?.rendered_result ?? "")
+          assert(
+            argv_result?.tool_name == "run",
+            "the argv-shape listing is attributed to the run call",
+          )
+          assert(
+            !argv_body.contains("SHELL EXECUTED"),
+            "the argv-shape listing is served inline, not by the shell",
+          )
+          assert(
+            argv_body.contains("src/inner:"),
+            "the argv-shape listing renders the same recursive ls -R tree",
+          )
+          const filtered_tree = caller(
+            {
+              tool_name: "run",
+              tool_args: {command: "tree -d src", reason: "inspect directories only"},
+              call_id: "call-tree-filtered",
+              turn: {iteration: 2, session_id: "session-tree-filtered"},
+            },
+            shell_next,
+          )
+          assert(
+            filtered_tree?.rendered_result == "SHELL EXECUTED",
+            "unsupported tree filters must dispatch to the real run backend",
+          )
+          assert(
+            filtered_tree?.tool_name == "run" && filtered_tree?.arguments?.command == "tree -d src",
+            "filtered tree fallback preserves the original run identity and command",
+          )
+          assert(
+            !served_has_audit_layer(filtered_tree, "shell_listing_intent"),
+            "a real filtered-tree dispatch must not claim a structured listing serve",
+          )
+          const filtered_ls = caller(
+            {
+              tool_name: "run",
+              tool_args: {command: "ls -dR src", reason: "inspect the directory entry"},
+              call_id: "call-ls-filtered",
+              turn: {iteration: 3, session_id: "session-ls-filtered"},
+            },
+            shell_next,
+          )
+          assert(
+            filtered_ls?.rendered_result == "SHELL EXECUTED",
+            "unsupported ls filters must dispatch to the real run backend",
+          )
+          assert(
+            filtered_ls?.tool_name == "run" && filtered_ls?.arguments?.command == "ls -dR src",
+            "filtered ls fallback preserves the original run identity and command",
+          )
+          assert(
+            !served_has_audit_layer(filtered_ls, "shell_listing_intent"),
+            "a real filtered-ls dispatch must not claim a structured listing serve",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+/**
+ * The listing is capped by TOTAL LINES (never a mid-line cut); at the cap a
+ * whole final marker line names the dropped entries and how to narrow.
+ */
+pipeline test_recursive_shell_listing_truncates_at_line_cap(harness: Harness) {
+  host_project_root_reset_cache()
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      with_scenario(
+        harness,
+        {capabilities: [{capability: "workspace", method: "project_root", result: dir}]},
+        { _ ->
+          let idx = 0
+          while idx < 12 {
+            harness.fs.write_text(path_join(dir, "file_${to_string(idx)}.txt"), "x\n")
+            idx = idx + 1
+          }
+          const out = agent_recursive_listing(harness, {folder: dir, line_cap: 8})
+          const lines = split(out, "\n")
+          assert(
+            len(lines) <= 8,
+            "the listing never exceeds the total line cap; got ${to_string(len(lines))} lines",
+          )
+          assert(
+            out.contains("[listing truncated at 8 lines"),
+            "truncation emits an explicit marker line",
+          )
+          assert(out.contains("more entries"), "the marker names how many entries were dropped")
+          assert(
+            to_string(lines[len(lines) - 1] ?? "").starts_with("[listing truncated"),
+            "the marker is the final whole line, never a mid-line cut",
+          )
+          assert(
+            recursive_listing_was_truncated(out),
+            "the truncated render reports result_truncated=true",
+          )
+          const full = agent_recursive_listing(harness, {folder: dir, line_cap: 400})
+          assert(
+            !recursive_listing_was_truncated(full),
+            "a listing that fits under the cap reports result_truncated=false",
+          )
+          return nil
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+}
+
+pipeline test_run_command_outer_escaped_quotes_are_unwrapped(harness: Harness, task: any) {
+  const normalized = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "run",
+      tool_args: {
+        command:
+          "test -f tests/unit/page_cache_extra_test.cpp && [ \\\"$(build/bin/page_cache_extra_test --gtest_list_tests | grep -cE '^  ')\\\" -ge 1 ]",
+      },
+    },
+  )
+  assert(normalized?.tool_name == "run", "quote normalization must stay on run")
+  assert(
+    normalized?.tool_args?.command
+      == "test -f tests/unit/page_cache_extra_test.cpp && [ \"$(build/bin/page_cache_extra_test --gtest_list_tests | grep -cE '^  ')\" -ge 1 ]",
+    "JSON/tool over-escaped shell quotes should become real shell quotes",
+  )
+  const batch = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "run",
+      tool_args: {commands: [{command: "printf \\\"ok\\\""}, "test \\\"$(printf 2)\\\" -ge 1"]},
+    },
+  )
+  assert(batch?.tool_args?.commands[0]?.command == "printf \"ok\"", "batch command dicts normalize")
+  assert(
+    batch?.tool_args?.commands[1] == "test \"$(printf 2)\" -ge 1",
+    "batch command strings normalize",
+  )
+}
+
+pipeline test_run_command_quotes_inside_real_shell_quotes_are_preserved(
+  harness: Harness,
+  task: any,
+) {
+  const command = "python -c \"print(\\\"hi\\\")\""
+  const normalized = canonical_burin_tool_call(
+    harness,
+    {tool_name: "run", tool_args: {command: command}},
+  )
+  assert(
+    normalized?.tool_args?.command == command,
+    "escaped quotes inside an existing shell double-quoted region must be preserved",
+  )
+}
+
+pipeline test_bare_listing_and_read_aliases_route_to_look(harness: Harness, task: any) {
+  const listing = canonical_burin_tool_call(harness, {tool_name: "ls", tool_args: {path: ""}})
+  assert(listing?.tool_name == "look", "bare ls must dispatch through look")
+  assert(listing?.name == "look", "bare ls must rewrite name too")
+  assert(
+    listing?.tool_args?.folder == ".",
+    "empty listing paths should list the project root through look({folder:\".\"})",
+  )
+  assert(listing?.arguments?.folder == ".", "normalized arguments must mirror tool_args")
+  const scoped = canonical_burin_tool_call(
+    harness,
+    {tool_name: "list_tree", arguments: {path: "src", depth: 1}},
+  )
+  assert(scoped?.tool_name == "look", "bare list_tree must dispatch through look")
+  assert(scoped?.tool_args?.folder == "src", "path should become the look folder scope")
+  const file_read = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "read_file",
+      tool_args: {path: "src/storage/page_cache.h", line_start: 1, line_end: 400},
+    },
+  )
+  assert(file_read?.tool_name == "look", "bare read_file must dispatch through look")
+  assert(
+    file_read?.tool_args?.file == "src/storage/page_cache.h",
+    "path should become the look file",
+  )
+  assert(file_read?.tool_args?.intent == "read", "read_file should request raw file text")
+  assert(file_read?.tool_args?.offset == 1, "line_start should become look offset")
+  assert(file_read?.tool_args?.limit == 400, "line_start/line_end should become look limit")
+  const mixed_case = canonical_burin_tool_call(
+    harness,
+    {tool_name: "Open_File", arguments: {file_path: "src/main.rs", start_line: 10}},
+  )
+  assert(mixed_case?.tool_name == "look", "mixed-case open_file must dispatch through look")
+  assert(mixed_case?.tool_args?.file == "src/main.rs", "file_path should become the look file")
+  assert(mixed_case?.tool_args?.offset == 10, "start_line should become look offset")
+}
+
+pipeline test_edit_action_alias_overrides_conflicting_inner_action(harness: Harness, task: any) {
+  const normalized = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "replace_range",
+      tool_args: {
+        action: "exact_patch",
+        path: "src/lib.rs",
+        range_start: 4,
+        content: "replacement",
+      },
+    },
+  )
+  assert(normalized?.tool_name == "edit", "replace_range must still route through edit")
+  assert(
+    normalized?.tool_args?.action == "replace_range",
+    "the explicit top-level edit-action tool name is the dispatch authority",
+  )
+}
+
+pipeline test_same_tool_wrapper_args_unwrap_before_schema_validation(harness: Harness, task: any) {
+  const normalized = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "edit",
+      tool_args: {
+        name: "edit",
+        args: {
+          path: "tests/unit/page_cache_extra_test.cpp",
+          old_string: "EXPECT_EQ(*reread1, ptr1);",
+          new_string: "EXPECT_EQ((*reread1)->GetBody()[0], patterns[1]);",
+        },
+      },
+    },
+  )
+  assert(normalized?.tool_name == "edit", "same-tool wrapper must keep canonical edit tool")
+  assert(
+    normalized?.tool_args?.path == "tests/unit/page_cache_extra_test.cpp",
+    "path must be lifted",
+  )
+  assert(normalized?.tool_args?.old_string != nil, "old_string must be lifted")
+  assert(
+    normalized?.tool_args?.args == nil,
+    "nested args wrapper must not reach edit schema validation",
+  )
+}
+
+pipeline test_generic_code_wrapper_routes_known_inner_tool_before_policy(
+  harness: Harness,
+  task: any,
+) {
+  const normalized = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "code",
+      tool_args: {
+        name: "search",
+        args: {path: "src/registry.ts", query: "evalDefinitions", reason: "Find definition line"},
+      },
+    },
+  )
+  assert(
+    normalized?.tool_name == "search",
+    "generic code wrapper must dispatch to the known inner tool",
+  )
+  assert(normalized?.name == "search", "generic code wrapper must rewrite name too")
+  assert(normalized?.tool_args?.query == "evalDefinitions", "nested search query must be lifted")
+  assert(normalized?.tool_args?.path == "src/registry.ts", "nested search path must be lifted")
+  assert(normalized?.tool_args?.reason == "Find definition line", "nested reason must be preserved")
+  assert(normalized?.tool_args?.args == nil, "wrapper args must not reach search schema validation")
+  assert(
+    normalized?.arguments?.query == "evalDefinitions",
+    "normalized arguments must mirror tool_args",
+  )
+}
+
+pipeline test_generic_tool_wrapper_accepts_tool_key_and_arguments_payload(
+  harness: Harness,
+  task: any,
+) {
+  const normalized = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "tool",
+      tool_args: {
+        tool: "web_search",
+        arguments: {query: "Harn ACP tool surface", reason: "Check current protocol docs"},
+      },
+    },
+  )
+  assert(
+    normalized?.tool_name == "web_search",
+    "generic tool wrapper must accept `tool` as the inner name",
+  )
+  assert(
+    normalized?.tool_args?.query == "Harn ACP tool surface",
+    "nested arguments payload must be lifted",
+  )
+  assert(
+    normalized?.tool_args?.arguments == nil,
+    "wrapper arguments must not reach web_search schema validation",
+  )
+}
+
+pipeline test_generic_wrapper_routes_live_surface_tools(harness: Harness, task: any) {
+  const codemod = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "code",
+      tool_args: {
+        name: "run_codemod",
+        args: {pattern: "TODO", replacement: "DONE", path: "src", dry_run: true},
+      },
+    },
+  )
+  assert(codemod?.tool_name == "run_codemod", "generic wrapper must route live run_codemod tool")
+  assert(codemod?.tool_args?.path == "src", "run_codemod args must be lifted")
+  const subagent = canonical_burin_tool_call(
+    harness,
+    {tool_name: "code", tool_args: {name: "subagent", args: {task: "Inspect parser failures"}}},
+  )
+  assert(subagent?.tool_name == "subagent", "generic wrapper must route live subagent tool")
+  assert(subagent?.tool_args?.task == "Inspect parser failures", "subagent args must be lifted")
+  const subagent_alias = canonical_burin_tool_call(
+    harness,
+    {tool_name: "code", tool_args: {name: "sub_agent", args: {task: "Inspect parser failures"}}},
+  )
+  assert(
+    subagent_alias?.tool_name == "subagent",
+    "generic wrapper must canonicalize sub_agent alias",
+  )
+}
+
+pipeline test_generic_code_wrapper_routes_edit_action_alias(harness: Harness, task: any) {
+  const normalized = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "code",
+      tool_args: {
+        name: "replace_range",
+        args: {path: "src/lib.rs", range_start: 4, range_end: 8, content: "replacement"},
+      },
+    },
+  )
+  assert(normalized?.tool_name == "edit", "generic wrapper edit action must dispatch through edit")
+  assert(normalized?.tool_args?.path == "src/lib.rs", "nested edit path must be lifted")
+  assert(
+    normalized?.tool_args?.action == "replace_range",
+    "nested edit action name must be preserved",
+  )
+  assert(
+    normalized?.arguments?.action == "replace_range",
+    "normalized arguments must mirror edit action",
+  )
+}
+
+pipeline test_generic_code_wrapper_keeps_unknown_inner_tool_denied(harness: Harness, task: any) {
+  const normalized = canonical_burin_tool_call(
+    harness,
+    {tool_name: "code", tool_args: {name: "not_a_burin_tool", args: {query: "evalDefinitions"}}},
+  )
+  assert(normalized?.tool_name == "code", "unknown generic wrapper payload must not bypass policy")
+  assert(
+    normalized?.tool_args?.name == "not_a_burin_tool",
+    "unknown inner tool name should remain visible for the eventual denial",
+  )
+}
+
+pipeline test_nested_edit_action_wrapper_sets_action(harness: Harness, task: any) {
+  const normalized = canonical_burin_tool_call(
+    harness,
+    {
+      tool_name: "edit",
+      arguments: {
+        name: "replace_range",
+        args: {path: "src/lib.rs", range_start: 4, range_end: 8, content: "replacement"},
+      },
+    },
+  )
+  assert(normalized?.tool_name == "edit", "nested edit action alias must dispatch through edit")
+  assert(normalized?.tool_args?.path == "src/lib.rs", "nested alias args must be lifted")
+  assert(normalized?.tool_args?.action == "replace_range", "nested alias name becomes edit action")
+  assert(normalized?.arguments?.action == "replace_range", "normalized arguments mirror tool_args")
+}
+
+pipeline test_missing_edit_path_infers_unique_edited_file_from_anchor(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const target = path_join(dir, "Sources/SysMonCore/Providers/BatteryProvider.swift")
+      const other = path_join(dir, "Sources/SysMonCore/Providers/OtherProvider.swift")
+      const _ = host_write_file(
+        harness,
+        target,
+        "let cycleCount = (dict[kIOPSBatteryCycleCountKey as String] as? NSNumber)?.intValue\nlet charge = true\n",
+        true,
+      )
+      const _ = host_write_file(harness, other, "let health = \"unknown\"\n", true)
+      const normalized = canonical_burin_tool_call(
+        harness,
+        {
+          tool_name: "edit",
+          tool_args: {
+            action: "delete_range",
+            anchor: "let cycleCount = (dict[kIOPSBatteryCycleCountKey",
+            range_end: 1,
+          },
+        },
+      )
+      assert(normalized?.tool_name == "edit", "missing-path edit must stay on edit")
+      assert(
+        normalized?.tool_args?.path == target,
+        "a missing edit path should be recovered from the single edited file containing the copied anchor",
+      )
+      assert(
+        normalized?.arguments?.path == target,
+        "normalized arguments must mirror inferred path",
+      )
+    },
+  )
+}
+
+pipeline test_missing_edit_path_infers_unique_edited_file_from_symbol_name(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const target = path_join(dir, "Sources/SysMonCore/Providers/BatteryProvider.swift")
+      const other = path_join(dir, "Sources/SysMonCore/Providers/OtherProvider.swift")
+      const _ = host_write_file(
+        harness,
+        target,
+        "public final class BatteryProvider {\n    public func sample() {}\n}\n",
+        true,
+      )
+      const _ = host_write_file(harness, other, "public final class OtherProvider {}\n", true)
+      const normalized = canonical_burin_tool_call(
+        harness,
+        {
+          tool_name: "edit",
+          tool_args: {
+            action: "replace_symbol",
+            symbol_name: "BatteryProvider",
+            new_text:
+              "public final class BatteryProvider {\n    public func sample() throws {}\n}\n",
+          },
+        },
+      )
+      assert(normalized?.tool_name == "edit", "missing-path symbol edit must stay on edit")
+      assert(
+        normalized?.tool_args?.path == target,
+        "a missing edit path should be recovered from the single edited file whose outline contains the target symbol",
+      )
+      assert(
+        normalized?.arguments?.path == target,
+        "normalized arguments must mirror inferred symbol path",
+      )
+    },
+  )
+}
+
+pipeline test_missing_edit_path_infers_unique_edited_file_from_function_name(
+  harness: Harness,
+  task: any,
+) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const target = path_join(dir, "Sources/SysMonCore/Providers/BatteryProvider.swift")
+      const other = path_join(dir, "Sources/SysMonCore/Providers/OtherProvider.swift")
+      const _ = host_write_file(
+        harness,
+        target,
+        "public final class BatteryProvider {\n    public func sample() -> Int { 1 }\n}\n",
+        true,
+      )
+      const _ = host_write_file(
+        harness,
+        other,
+        "public final class OtherProvider {\n    public func inspect() {}\n}\n",
+        true,
+      )
+      const normalized = canonical_burin_tool_call(
+        harness,
+        {
+          tool_name: "edit",
+          tool_args: {action: "replace_body", function_name: "sample", new_body: "return 2"},
+        },
+      )
+      assert(normalized?.tool_name == "edit", "missing-path function edit must stay on edit")
+      assert(
+        normalized?.tool_args?.path == target,
+        "a missing edit path should be recovered from the single edited file whose outline contains the target function",
+      )
+      assert(
+        normalized?.arguments?.path == target,
+        "normalized arguments must mirror inferred function path",
+      )
+    },
+  )
+}
+
+pipeline test_missing_edit_path_is_not_inferred_without_grounding(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const target = path_join(dir, "a.txt")
+      const _ = host_write_file(harness, target, "alpha\nbeta\n", true)
+      const ungrounded = canonical_burin_tool_call(
+        harness,
+        {tool_name: "edit", tool_args: {action: "delete_range", range_start: 1, range_end: 1}},
+      )
+      assert(
+        ungrounded?.tool_args?.path == nil,
+        "range-only missing-path edits must still fail schema validation instead of guessing",
+      )
+      const ambiguous_a = path_join(dir, "ambiguous-a.txt")
+      const ambiguous_b = path_join(dir, "ambiguous-b.txt")
+      const _ = host_write_file(harness, ambiguous_a, "repeat\n", true)
+      const _ = host_write_file(harness, ambiguous_b, "repeat\n", true)
+      const ambiguous = canonical_burin_tool_call(
+        harness,
+        {tool_name: "edit", tool_args: {action: "delete_range", anchor: "repeat", range_end: 1}},
+      )
+      assert(
+        ambiguous?.tool_args?.path == nil,
+        "ambiguous anchors across edited files must not infer a path",
+      )
+      const symbol_a = path_join(dir, "symbol-a.swift")
+      const symbol_b = path_join(dir, "symbol-b.swift")
+      const _ = host_write_file(harness, symbol_a, "public final class Duplicate {}\n", true)
+      const _ = host_write_file(harness, symbol_b, "public final class Duplicate {}\n", true)
+      const ambiguous_symbol = canonical_burin_tool_call(
+        harness,
+        {
+          tool_name: "edit",
+          tool_args: {
+            action: "replace_symbol",
+            symbol_name: "Duplicate",
+            new_text: "public final class Duplicate {}",
+          },
+        },
+      )
+      assert(
+        ambiguous_symbol?.tool_args?.path == nil,
+        "ambiguous symbols across edited files must not infer a path",
+      )
+    },
+  )
+}
+
+pipeline test_edit_action_aliases_share_edit_gate_classification(task: any) {
+  const write_gate = {allowed_kinds: ["edit", "execute"], allowed_tools: []}
+  const read_gate = {allowed_kinds: ["search"], allowed_tools: ["code_bundle", "ask_user"]}
+  for alias in EDIT_ACTION_ALIASES {
+    assert(
+      gate_allows_tool(write_gate, alias),
+      "write-capable gates must allow edit action alias '${alias}' as an edit tool",
+    )
+    assert(
+      !gate_allows_tool(read_gate, alias),
+      "read-only gates must still deny edit action alias '${alias}'",
+    )
+  }
+  // Harn's parse-boundary compat folds `repo_browser.*` spellings to their
+  // canonical tools before any gate sees them, so gates are only exercised
+  // with the residual Burin-folded shapes: namespaces, bare read aliases,
+  // shell aliases, and mixed case.
+  const repair_gate = {allowed_kinds: [], allowed_tools: ["edit", "delete", "look"]}
+  assert(
+    gate_allows_tool(repair_gate, "tool.look"),
+    "namespaced look should pass explicit allowed-tools gate",
+  )
+  assert(
+    gate_allows_tool(repair_gate, "functions.read_file"),
+    "read_file alias should pass as look",
+  )
+  assert(
+    gate_allows_tool(write_gate, "tool.exec"),
+    "exec alias should pass execute-kind gate as run",
+  )
+  assert(
+    gate_allows_tool(write_gate, "container.exec"),
+    "container.exec should pass execute-kind gate as run",
+  )
+  assert(
+    gate_allows_tool(write_gate, "Container.Exec"),
+    "mixed-case container.exec should pass execute-kind gate as run",
+  )
+  assert(gate_allows_tool(repair_gate, "List_Files"), "mixed-case list_files should pass as look")
+  assert(
+    !gate_allows_tool(repair_gate, "tool.search"),
+    "namespace stripping must not smuggle unavailable search into the repair gate",
+  )
+}

@@ -1,0 +1,20 @@
+import { section } from "std/context"
+import "../lib/runtime/one-shot"
+
+/** Conversation compression via structured workflow. */
+pipeline summarize(harness: Harness) {
+  const _ = prepare_one_shot(harness)
+  const ctx = pipeline_input(harness.env)
+  guard ctx else {
+    pipeline_result(harness, "")
+    return
+  }
+  const result: unknown = run_one_shot(
+    harness,
+    "summarize",
+    "Summarize the conversation",
+    harness.fs.render_prompt("summarizer-system.harn.prompt", {}),
+    [section("transcript", "Summarize this coding conversation:\n\n${ctx?.transcript}")],
+  )
+  pipeline_result(harness, one_shot_text(result))
+}

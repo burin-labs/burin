@@ -1,0 +1,69 @@
+// scripts/smart-route-preflight.harn
+//
+// PREFLIGHT GUARD for the smart/escalation ROUTE (provider dimension).
+//
+// The serve-probe (scripts/smart-serve-probe.harn) proves a route SERVES, but
+// it dispatches the route that `provider-key-preflight.mjs` resolves — and that
+// Node resolver INFERS a provider for a selector missing from the catalog
+// (e.g. `gpt-5.5` -> `openai:gpt-5.5`). The eval pipeline's escalation resolver
+// (lib/runtime/smart-escalation.harn) is CATALOG-ONLY: a selector missing from
+// the catalog with no pinned provider silently inherits the CHEAP PRIMARY's
+// provider (`fireworks:gpt-5.5`), which that provider does not host — a 404 /
+// dead frontier arm. The two resolvers then DISAGREE: the serve-probe validates
+// `openai:gpt-5.5` (serves) while the gate dispatches `fireworks:gpt-5.5`
+// (serves nothing), and the armed gate reads as a FALSE low pass@1.
+//
+// This probe closes that gap by validating the EXACT route the pipeline will
+// dispatch, through the SAME resolver the pipeline uses
+// (`smart_escalation_route_diagnostic`). It fails loud when the configured
+// `BURIN_EVAL_SMART_MODEL` is not a catalog alias/model AND no
+// `BURIN_EVAL_SMART_PROVIDER` is pinned — the case where the escalation target
+// silently mis-routes to the cheap primary's provider. Skip when no escalation
+// target is configured (the in-pipeline ranking derives its own target).
+//
+// @effects: [io]
+// @errors: []
+// @api_stability: experimental
+import {
+  smart_escalation_route_diagnostic,
+} from "../Sources/BurinCore/Resources/pipelines/lib/runtime/smart-escalation"
+
+pub fn main(harness: Harness) -> int {
+  const selector = to_string(harness.env.get("BURIN_EVAL_SMART_MODEL") ?? "").trim()
+  const explicit_provider = to_string(harness.env.get("BURIN_EVAL_SMART_PROVIDER") ?? "").trim()
+  // The cheap primary's provider — only used to name what would be borrowed in
+  // the failure message; the verdict does not depend on it.
+  const primary_provider = to_string(harness.env.get("BURIN_EVAL_PRIMARY_PROVIDER") ?? "").trim()
+  if selector == "" {
+    harness.stdio.print(
+      "[smart-route-preflight] SKIP no BURIN_EVAL_SMART_MODEL pinned (in-pipeline ranking derives the target)",
+    )
+    return 0
+  }
+  const diag = smart_escalation_route_diagnostic(
+    pick(harness, ["fs", "env"]),
+    primary_provider,
+    {model: selector, provider: explicit_provider},
+  )
+  const route = "${diag?.provider ?? "?"}:${diag?.model ?? selector}"
+  if diag?.borrowed_primary_provider ?? false {
+    const borrowed = if primary_provider != "" {
+      primary_provider
+    } else {
+      "the cheap primary's provider"
+    }
+    harness.stdio.print(
+      "[smart-route-preflight] ROUTE_MISMATCH selector='${selector}' is not a provider-catalog alias/model and no BURIN_EVAL_SMART_PROVIDER is pinned -> the escalation ladder would dispatch to ${borrowed}:${selector}, a route that provider does not host (dead frontier arm). Pin BURIN_EVAL_SMART_PROVIDER=<provider> or use a catalog alias.",
+    )
+    return 1
+  }
+  const source = if diag?.explicit_provider ?? false {
+    "pinned-provider"
+  } else {
+    "catalog"
+  }
+  harness.stdio.print(
+    "[smart-route-preflight] ROUTE_OK selector='${selector}' -> ${route} (${source}; catalog_known=${diag?.catalog_known ?? false ? "yes" : "no"})",
+  )
+  return 0
+}

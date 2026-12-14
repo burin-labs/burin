@@ -1,0 +1,172 @@
+// A worker's passing run of its required check counts at its stop only by
+// identity: the same command, started and finished on exactly the source
+// content the stop is on. The pass-5 workers ran `make check` and then the
+// gate ran it again on the same committed tree, 136 to 340 seconds each. Each
+// case runs the check through the real `run` tool handler in a real Git
+// repository, then stops through the real completion gate. The check appends
+// a line to a log outside the repository, so the line count is who ran it.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { completion_receipt_for_session } from "../../pipelines/lib/runtime/completion-receipt"
+import { reset_required_check_runs } from "../../pipelines/lib/runtime/required-check-runs"
+import { burin_completion_verification_gate } from "../../pipelines/lib/runtime/workflow/mod"
+import { handler_run } from "../../pipelines/lib/tools/surface-run-result"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { fixture_repo, sh } from "./repository_commit_checks_test_helpers"
+
+const LOG = "../check-runs.log"
+
+/** Passes while DELIVERED.txt exists. */
+const CHECK = "echo ran >> ${LOG} && test -f DELIVERED.txt"
+
+/** Passes, and writes a source file as it runs. */
+const WRITING_CHECK = "echo ran >> ${LOG} && echo ran >> stamp.txt"
+
+/**
+ * One step between the setup and the stop: `pass` and `fail` run `check`
+ * through the `run` tool with DELIVERED.txt present or absent, `edit` changes
+ * a source file, and `commit` commits everything.
+ */
+fn apply(harness: Harness, repo: string, check: string, step: string) {
+  if step == "edit" {
+    harness.fs.write_text(path_join(repo, "src/app.py"), "print('edited')\n")
+    return
+  }
+  if step == "commit" {
+    sh(harness, repo, "git add -A && git commit -q -m work")
+    return
+  }
+  if step == "pass" {
+    harness.fs.write_text(path_join(repo, "DELIVERED.txt"), "yes\n")
+  } else {
+    harness.fs.delete(path_join(repo, "DELIVERED.txt"))
+  }
+  const ran = handler_run(harness, {command: check})
+  assert(
+    json_stringify(ran).contains(step == "pass" ? "\"succeeded\"" : "\"failed\""),
+    json_stringify(ran),
+  )
+  harness.fs.write_text(path_join(repo, "DELIVERED.txt"), "yes\n")
+}
+
+/** Run `steps` in a fresh project, stop once, and read the gate's record of `check`. */
+fn steps_then_stop(
+  harness: Harness,
+  sid: string,
+  steps: list<string>,
+  check: string = CHECK,
+  git: bool = true,
+) -> dict {
+  let result = {}
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const repo = if git {
+        fixture_repo(harness, root, "")
+      } else {
+        harness.fs.mkdir(path_join(root, "repo"), true)
+        path_join(root, "repo")
+      }
+      seed_session_goal(harness.agent, sid, "Fix the module", {verify_command: "true"})
+      host_project_root_reset_cache()
+      reset_required_check_runs(harness.runtime)
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {required_checks: [check]},
+            repeat: true,
+          },
+          {
+            capability: "project",
+            method: "skills",
+            unregistered_ok: true,
+            result: [],
+            repeat: true,
+          },
+          {capability: "workspace", method: "project_root", result: repo, repeat: true},
+          {
+            capability: "permission",
+            method: "request",
+            unregistered_ok: true,
+            result: {approved: true},
+            repeat: true,
+          },
+        ],
+        { _ ->
+          for step in steps {
+            apply(harness, repo, check, step)
+          }
+          burin_completion_verification_gate(
+            harness,
+            {
+              transcript: json_stringify(
+                [{role: "assistant", content: "Done. <done>${done_sentinel()}</done>"}],
+              ),
+              text: "<done>${done_sentinel()}</done>",
+              stop_reason: "sentinel",
+              session_id: sid,
+            },
+          )
+          const receipt = completion_receipt_for_session(harness.runtime, sid)
+          result = {
+            check: receipt.required_checks[0],
+            runs: len(harness.fs.read_text(path_join(repo, LOG)).trim().split("\n")),
+          }
+        },
+      )
+      host_project_root_reset_cache()
+      reset_session_goal(harness.agent, sid)
+    },
+  )
+  reset_required_check_runs(harness.runtime)
+  return result
+}
+
+pipeline test_a_passing_run_on_the_stopped_content_is_counted_not_rerun(harness: Harness) {
+  const reused = steps_then_stop(harness, "reuse-same", ["pass"])
+  assert_eq(reused.check.observed, "passed")
+  assert_eq(reused.check.reason, "reused_passing_run")
+  assert_eq(reused.check.runner, "agent_run")
+  assert_eq(len(reused.check.candidate_tree), 64, "the receipt names the content it counted on")
+  assert_eq(reused.runs, 1, "the gate did not run the check again")
+}
+
+/** Negative control: an edit after the passing run changes the content, so the gate runs it. */
+pipeline test_an_edit_after_the_passing_run_makes_the_gate_run_it(harness: Harness) {
+  const edited = steps_then_stop(harness, "reuse-edited", ["pass", "edit"])
+  assert_eq(edited.check.observed, "passed")
+  assert_eq(edited.check.runner, "host_project_verifier")
+  assert_eq(len(edited.check.candidate_tree), 64)
+  assert_eq(edited.runs, 2, "the gate ran the check on the edited content")
+}
+
+/** Committing after the check moves no content, so the passing run still counts. */
+pipeline test_a_commit_after_the_passing_run_keeps_it_counted(harness: Harness) {
+  const committed = steps_then_stop(harness, "reuse-committed", ["pass", "commit"])
+  assert_eq(committed.check.reason, "reused_passing_run")
+  assert_eq(committed.runs, 1)
+}
+
+pipeline test_a_check_that_changes_source_as_it_runs_is_not_counted(harness: Harness) {
+  const moved = steps_then_stop(harness, "reuse-moved", ["pass"], WRITING_CHECK)
+  assert_eq(moved.check.runner, "host_project_verifier")
+  assert_eq(moved.runs, 2)
+}
+
+pipeline test_a_later_failing_run_on_the_same_content_is_the_one_that_counts(harness: Harness) {
+  const flaky = steps_then_stop(harness, "reuse-later-failure", ["pass", "fail"])
+  assert_eq(flaky.check.runner, "host_project_verifier")
+  assert_eq(flaky.runs, 3)
+}
+
+/** A project outside Git has no content identity, so every stop runs the check. */
+pipeline test_without_a_content_identity_the_gate_always_runs_the_check(harness: Harness) {
+  const unnamed = steps_then_stop(harness, "reuse-no-git", ["pass"], CHECK, false)
+  assert_eq(unnamed.check.runner, "host_project_verifier")
+  assert_eq(unnamed.check.candidate_tree, "")
+  assert_eq(unnamed.runs, 2)
+}

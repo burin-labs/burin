@@ -1,0 +1,147 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  agent_memories_project_records,
+  agent_memories_set_status,
+} from "../../pipelines/lib/context/learned-context"
+import { correction_clauses } from "../../pipelines/lib/context/project-learning"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+
+pub const NOW: string = "2026-11-01T00:00:00.000Z"
+
+pub const user_row = {role: "user", content: "Fix the rounding bug."}
+
+/** A dispatched `run` row. `tests` is nil when no test ran, else `[passed, failed]`. */
+pub fn ran(command: string, intent: string, exit_code: int, tests: list?) -> dict {
+  let data = {
+    run_outcome: {
+      schema: "burin.tool_run_outcome.v1",
+      command: command,
+      command_status: exit_code == 0 ? "succeeded" : "failed",
+      exit_code: exit_code,
+      intent: intent,
+    },
+  }
+  if tests == nil && exit_code != 0 {
+    data = data
+      + {
+        test_outcome: {
+          total: 0,
+          passed: 0,
+          failed: 0,
+          skipped: 0,
+          errors: 0,
+          time: nil,
+          failures: [],
+          status: "did_not_run",
+          execution: "zero",
+          scope: "test",
+        },
+      }
+  } else if tests != nil {
+    const passed: int = tests[0]
+    const failed: int = tests[1]
+    data = data
+      + {
+        test_outcome: {
+          total: passed + failed,
+          passed: passed,
+          failed: failed,
+          skipped: 0,
+          errors: 0,
+          time: nil,
+          failures: [],
+          status: failed == 0 ? "passed" : "failed",
+          execution: "executed",
+          scope: "test",
+        },
+      }
+  }
+  return {
+    role: "tool_result",
+    content: "[result of run]",
+    _harn: {kind: "tool_result", tool_name: "run", outcome: "ok", origin: "dispatch", data: data},
+  }
+}
+
+/** A dispatched result of `tool` with no run record, as an edit or a hand-off writes. */
+pub fn result_of(tool: string, outcome: string = "ok", origin: string = "dispatch") -> dict {
+  return {
+    role: "tool_result",
+    content: "[result of ${tool}]",
+    _harn: {kind: "tool_result", tool_name: tool, outcome: outcome, origin: origin, data: {}},
+  }
+}
+
+/** The id of the project rule whose text is `text`. */
+pub fn rule_id(harness: Harness, root: string, text: string) -> string {
+  return agent_memories_project_records(harness, root).filter({ record -> record.text == text })
+    .to_list()[0].id
+}
+
+/**
+ * Keep each correction `steers` stored, as "Keep for this project" in the
+ * learning view and `/memory accept` do. A steer given once is only held, so a
+ * test about what a kept rule does keeps it first.
+ */
+pub fn keep_steers(harness: Harness, root: string, steers: list<string>) -> nil {
+  for steer in steers {
+    for text in correction_clauses(steer) {
+      const kept = agent_memories_set_status(
+        harness,
+        rule_id(harness, root, text),
+        "project",
+        "accepted",
+        root,
+      )
+      assert(kept?.updated, "kept ${text}: ${kept}")
+    }
+  }
+  return nil
+}
+
+/**
+ * A project root, which is also the workspace's project root, and an empty
+ * user root, so no real user memory reaches a prompt read.
+ */
+pub fn with_roots(
+  harness: {fs: HarnessFs, testing: HarnessTesting},
+  body: fn(string) -> nil,
+) -> nil {
+  // Match clock.date_iso() precision: equal instants must compare equal when a
+  // failed command marks its correction due for review at NOW.
+  harness.testing.clock_set(1793491200000)
+  try {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        with_temp_dir(
+          harness.fs,
+          { user_root ->
+            host_project_root_reset_cache()
+            with_capability_fixtures(
+              harness.testing,
+              [
+                {capability: "workspace", method: "project_root", result: root},
+                {
+                  capability: "runtime",
+                  method: "pipeline_input",
+                  result: {user_state_root: user_root},
+                },
+              ],
+              { _ ->
+                body(root)
+                return nil
+              },
+            )
+            return nil
+          },
+        )
+        return nil
+      },
+    )
+    return nil
+  } finally {
+    host_project_root_reset_cache()
+    harness.testing.clock_reset()
+  }
+}

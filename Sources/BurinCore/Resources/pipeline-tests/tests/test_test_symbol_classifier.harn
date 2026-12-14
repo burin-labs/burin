@@ -1,0 +1,70 @@
+import { test_symbol_is_test } from "../../pipelines/lib/lang/test-symbols"
+import {
+  lane_target_paths_from_options,
+  lane_target_symbols_from_options,
+} from "../../pipelines/lib/runtime/lane-targets"
+
+pipeline test_shared_test_symbol_classifier_handles_inline_and_attribute_tests(harness: Harness) {
+  assert(
+    test_symbol_is_test(
+      harness,
+      {name: "round trip", signature: "test \"round trip\"", start_row: 0},
+      ["test \"round trip\" {"],
+    ),
+    "Zig inline test signatures must classify as tests",
+  )
+  assert(
+    test_symbol_is_test(
+      harness,
+      {name: "existing_case", signature: "fn existing_case()", start_row: 1},
+      ["#[test]", "fn existing_case() {}"],
+    ),
+    "attribute-marked Rust functions must classify as tests",
+  )
+  assert(
+    test_symbol_is_test(
+      harness,
+      {name: "database", signature: "def database()", start_row: 1},
+      ["@pytest.fixture(scope=\"module\")", "def database():"],
+    ),
+    "pytest fixture decorators must classify test setup as tests",
+  )
+  assert(
+    test_symbol_is_test(
+      harness,
+      {name: "acceptsValues", signature: "void acceptsValues()", start_row: 0},
+      ["@ParameterizedTest", "void acceptsValues() {}"],
+    ),
+    "JUnit parameterized decorators must classify test cases as tests",
+  )
+  assert(
+    !test_symbol_is_test(
+      harness,
+      {name: "factory", signature: "def factory()", start_row: 0},
+      ["@pytest.fixture_factory", "def factory():"],
+    ),
+    "similarly named decorators must not turn production symbols into tests",
+  )
+  assert(
+    !test_symbol_is_test(
+      harness,
+      {name: "calculate", signature: "pub fn calculate(value: i32) -> i32", start_row: 0},
+      ["pub fn calculate(value: i32) -> i32 { value + 1 }"],
+    ),
+    "ordinary production declarations must not classify as tests",
+  )
+}
+
+pipeline test_lane_target_projection_keeps_evaluator_outputs_and_scanner_symbols() {
+  const input = {
+    expected_output_paths: ["hidden/oracle.rs"],
+    target_paths: ["src/lib.rs"],
+    localization: {targets: {files: ["tests/lib_test.rs"], symbols: ["calculate"]}},
+  }
+  assert_eq(
+    lane_target_paths_from_options(input),
+    ["hidden/oracle.rs", "src/lib.rs", "tests/lib_test.rs"],
+    "generic lane routing retains evaluator outputs for consumers that own them",
+  )
+  assert_eq(lane_target_symbols_from_options(input), ["calculate"])
+}

@@ -1,0 +1,324 @@
+// Verification cadence is advisory: coherent repairs can require several writes.
+// Completion policy owns whether the resulting workspace is verified.
+import { agent_emit_event } from "std/agent/state"
+import { active_session_verify_command } from "../../agent/session_goal"
+
+const CADENCE_KEY_PREFIX = "burin.workflow.verify_cadence"
+
+const REMINDER_AFTER_EDITS = 3
+
+/**
+ * What one completed verification observation established about the workspace.
+ *
+ * Pending results establish nothing. Missing preconditions mean the suite
+ * never ran; neither observation clears a previously observed failure.
+ */
+pub type VerifyObservation = "green" | "red" | "precondition_missing" | "pending"
+
+pub type VerifyCadenceSnapshot = {edits_total: int, uncertain_runs: int, verify_starts: int}
+
+pub struct VerifyCadenceGateDecision {
+  edits_since_verify: int
+  reminder_after_edits: int
+  due: bool
+}
+
+fn cadence_key(session_id: string, name: string) -> string {
+  return "${CADENCE_KEY_PREFIX}.${session_id}.${name}"
+}
+
+fn red_verify_open(runtime: HarnessRuntime, session_id: string) -> bool {
+  return to_string(runtime.store_get(cadence_key(session_id, "red_verify_open")) ?? "") == "1"
+}
+
+fn read_counter(runtime: HarnessRuntime, session_id: string, name: string) -> int {
+  return to_int(runtime.store_get(cadence_key(session_id, name))) ?? 0
+}
+
+fn bump(runtime: HarnessRuntime, session_id: string, name: string) -> nil {
+  runtime.store_set(cadence_key(session_id, name), read_counter(runtime, session_id, name) + 1)
+  return nil
+}
+
+/** Record one successful workspace write: it now owes a verification. */
+pub fn verify_cadence_record_edit(runtime: HarnessRuntime, session_id: string) -> nil {
+  bump(runtime, session_id, "edits_total")
+  bump(runtime, session_id, "edits_since_verify")
+  bump(runtime, session_id, "edits_since_check")
+  if red_verify_open(runtime, session_id) {
+    bump(runtime, session_id, "edits_since_red_verify")
+  }
+  return nil
+}
+
+/**
+ * Record that the agent looked at reality.
+ *
+ * The two debts are kept SEPARATE on purpose. `verify` is the bound verifier,
+ * the only thing that can tell an agent its work is correct; a bare `run` is any
+ * look. js-test t3 probed with `run` at 16 seconds and never verified, so one
+ * merged counter would report it as "checked" and hide the gap worth measuring.
+ */
+pub fn verify_cadence_record_check(
+  runtime: HarnessRuntime,
+  session_id: string,
+  is_verification: bool,
+) -> nil {
+  runtime.store_set(cadence_key(session_id, "edits_since_check"), 0)
+  bump(runtime, session_id, "check_runs")
+  if is_verification {
+    runtime.store_set(cadence_key(session_id, "edits_since_verify"), 0)
+    bump(runtime, session_id, "verify_runs")
+  }
+  return nil
+}
+
+/**
+ * The session's cadence counters. One store hit per field, no flag resolution.
+ *
+ * - `editsSinceVerify` / `verifyRuns`: reset and counted by the bound verifier.
+ * - `editsSinceCheck` / `checkRuns`: also reset by a bare `run`, so an agent
+ *   that probes reality without verifying stays distinguishable from one that
+ *   does neither.
+ * - `editsTotal`: successful workspace writes this session.
+ */
+pub fn verify_cadence_of(runtime: HarnessRuntime, session_id: string) -> dict {
+  return {
+    editsTotal: read_counter(runtime, session_id, "edits_total"),
+    editsSinceVerify: read_counter(runtime, session_id, "edits_since_verify"),
+    editsSinceCheck: read_counter(runtime, session_id, "edits_since_check"),
+    verifyRuns: read_counter(runtime, session_id, "verify_runs"),
+    checkRuns: read_counter(runtime, session_id, "check_runs"),
+    redVerifyOpen: red_verify_open(runtime, session_id),
+    editsSinceRedVerify: read_counter(runtime, session_id, "edits_since_red_verify"),
+  }
+}
+
+fn verify_cadence_gate_decision_for_count(edits_since_verify: int) -> VerifyCadenceGateDecision {
+  return VerifyCadenceGateDecision {
+    edits_since_verify: edits_since_verify,
+    reminder_after_edits: REMINDER_AFTER_EDITS,
+    due: edits_since_verify >= REMINDER_AFTER_EDITS,
+  }
+}
+
+/** Gate decision after the event router has recorded the current edit. */
+pub fn verify_cadence_gate_decision(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> VerifyCadenceGateDecision {
+  return verify_cadence_gate_decision_for_count(
+    read_counter(runtime, session_id, "edits_since_verify"),
+  )
+}
+
+/**
+ * Gate decision as rendered inside the current edit result.
+ *
+ * The edit producer renders before its terminal event reaches the loop
+ * detector, so this projection deliberately includes the just-applied edit.
+ * The event router remains the sole owner of persisted counters.
+ */
+pub fn verify_cadence_gate_after_applied_edit(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> VerifyCadenceGateDecision {
+  return verify_cadence_gate_decision_for_count(
+    read_counter(runtime, session_id, "edits_since_verify") + 1,
+  )
+}
+
+/** Actionable model-facing projection for a due checkpoint. */
+pub fn verify_cadence_gate_feedback(
+  harness: {runtime: HarnessRuntime, fs: HarnessFs},
+  session_id: string,
+) -> string {
+  const decision = verify_cadence_gate_after_applied_edit(harness.runtime, session_id)
+  if !decision.due {
+    return ""
+  }
+  const feedback = harness.fs.render_prompt(
+    "verify-cadence.harn.prompt",
+    {
+      verification_failed: red_verify_open(harness.runtime, session_id),
+      edits_since_verify: decision.edits_since_verify,
+    },
+  )
+  return "\n\n${feedback.trim()}"
+}
+
+/**
+ * Emit one typed liveness receipt per verification epoch when the gate becomes
+ * due. Model-facing feedback continues on every later edit until verification;
+ * the event stays de-duplicated for compact transcripts.
+ */
+pub fn emit_verify_cadence_gate_receipt(
+  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
+  session_id: string,
+  verifier_active: bool,
+) -> nil {
+  if !verifier_active {
+    return nil
+  }
+  const decision = verify_cadence_gate_decision(harness.runtime, session_id)
+  if !decision.due {
+    return nil
+  }
+  const verify_runs = read_counter(harness.runtime, session_id, "verify_runs")
+  const epoch = to_string(verify_runs)
+  const emitted_key = cadence_key(session_id, "gate_emitted_epoch")
+  if to_string(harness.runtime.store_get(emitted_key) ?? "") == epoch {
+    return nil
+  }
+  const _ = try {
+    agent_emit_event(
+      harness.agent,
+      session_id,
+      "typed_checkpoint",
+      {
+        schema: "burin.verify_cadence_gate.v1",
+        receipt_kind: "verify_cadence_gate_due",
+        status: "fired",
+        edits_since_verify: decision.edits_since_verify,
+        reminder_after_edits: decision.reminder_after_edits,
+        session_id: session_id,
+      },
+    )
+  }
+  harness.runtime.store_set(emitted_key, epoch)
+  return nil
+}
+
+/** Record a committed workflow write and emit its due receipt through one owner. */
+pub fn observe_successful_write_verify_cadence(harness: Harness, session_id: string) -> nil {
+  verify_cadence_record_edit(harness.runtime, session_id)
+  return emit_verify_cadence_gate_receipt(
+    pick(harness, ["agent", "runtime"]),
+    session_id,
+    active_session_verify_command(pick(harness, ["env", "agent"]), session_id) != "",
+  )
+}
+
+/** Capture the workspace generation when a verification call starts. */
+pub fn verify_cadence_snapshot(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> VerifyCadenceSnapshot {
+  return {
+    edits_total: read_counter(runtime, session_id, "edits_total"),
+    uncertain_runs: read_counter(runtime, session_id, "uncertain_runs"),
+    verify_starts: read_counter(runtime, session_id, "verify_starts"),
+  }
+}
+
+/** Narrow a stored start generation; absent or malformed evidence is unknown. */
+pub fn verify_cadence_snapshot_from_value(value: unknown) -> VerifyCadenceSnapshot? {
+  const parsed = schema_parse(value, schema_of(VerifyCadenceSnapshot))
+  return is_ok(parsed) ? unwrap(parsed) : nil
+}
+
+pub fn verify_cadence_snapshot_is_current(
+  runtime: HarnessRuntime,
+  session_id: string,
+  snapshot: VerifyCadenceSnapshot?,
+) -> bool {
+  return snapshot != nil && snapshot.edits_total == read_counter(runtime, session_id, "edits_total")
+    && snapshot.uncertain_runs == read_counter(runtime, session_id, "uncertain_runs")
+    && snapshot.verify_starts == read_counter(runtime, session_id, "verify_starts")
+}
+
+/** A later verification supersedes an earlier in-flight result. */
+pub fn verify_cadence_note_verify_start(runtime: HarnessRuntime, session_id: string) -> nil {
+  return bump(runtime, session_id, "verify_starts")
+}
+
+/** Count commands that changed the workspace or could not be measured. */
+pub fn verify_cadence_note_uncertain_run(runtime: HarnessRuntime, session_id: string) -> nil {
+  return bump(runtime, session_id, "uncertain_runs")
+}
+
+pub fn verify_cadence_set_pending_verify_handle(
+  runtime: HarnessRuntime,
+  session_id: string,
+  handle_id: string,
+  snapshot: VerifyCadenceSnapshot?,
+) -> nil {
+  const handle = to_string(handle_id ?? "").trim()
+  if handle {
+    runtime.store_set(cadence_key(session_id, "pending_verify_handle"), handle)
+    runtime.store_set(cadence_key(session_id, "pending_verify_snapshot"), snapshot)
+  }
+  return nil
+}
+
+/** A pending result is current only while its captured workspace is unchanged. */
+pub fn verify_cadence_pending_verify_is_current(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> bool {
+  const parsed = schema_parse(
+    runtime.store_get(cadence_key(session_id, "pending_verify_snapshot")),
+    schema_of(VerifyCadenceSnapshot),
+  )
+  return is_ok(parsed) && verify_cadence_snapshot_is_current(runtime, session_id, unwrap(parsed))
+}
+
+/** The outstanding backgrounded verification handle, or "" when there is none. */
+pub fn verify_cadence_pending_verify_handle(runtime: HarnessRuntime, session_id: string) -> string {
+  return to_string(runtime.store_get(cadence_key(session_id, "pending_verify_handle")) ?? "").trim()
+}
+
+/** Forget the outstanding verification handle once it has been resolved. */
+pub fn verify_cadence_clear_pending_verify_handle(
+  runtime: HarnessRuntime,
+  session_id: string,
+) -> nil {
+  runtime.store_delete(cadence_key(session_id, "pending_verify_handle"))
+  runtime.store_delete(cadence_key(session_id, "pending_verify_snapshot"))
+  return nil
+}
+
+/**
+ * Record what one completed verification established, and open or close the
+ * red epoch accordingly.
+ *
+ * A failed verification starts a new repair observation; a successful one
+ * clears it. Inconclusive observations leave the previous evidence intact.
+ */
+pub fn verify_cadence_observe_verification(
+  runtime: HarnessRuntime,
+  session_id: string,
+  observation: VerifyObservation,
+) -> nil {
+  if observation == "pending" || observation == "precondition_missing" {
+    return nil
+  }
+  runtime.store_set(cadence_key(session_id, "edits_since_red_verify"), 0)
+  if observation == "red" {
+    runtime.store_set(cadence_key(session_id, "red_verify_open"), "1")
+    return nil
+  }
+  runtime.store_delete(cadence_key(session_id, "red_verify_open"))
+  return nil
+}
+
+/** Drop the session's cadence debt. Called from the tool-outcome sink's reset. */
+pub fn reset_verify_cadence(runtime: HarnessRuntime, session_id: string) -> nil {
+  for name in [
+    "edits_total",
+    "edits_since_verify",
+    "edits_since_check",
+    "verify_runs",
+    "check_runs",
+    "gate_emitted_epoch",
+    "edits_since_red_verify",
+    "red_verify_open",
+    "pending_verify_handle",
+    "pending_verify_snapshot",
+    "uncertain_runs",
+    "verify_starts",
+  ] {
+    runtime.store_delete(cadence_key(session_id, name))
+  }
+  return nil
+}

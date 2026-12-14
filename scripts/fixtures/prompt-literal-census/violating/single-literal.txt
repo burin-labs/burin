@@ -1,0 +1,3 @@
+fn nudge() -> string {
+  return "Run the declared verification command before you report completion, and quote its exit status in the final answer to the user."
+}

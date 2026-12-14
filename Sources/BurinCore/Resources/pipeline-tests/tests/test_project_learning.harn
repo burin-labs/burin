@@ -1,0 +1,1489 @@
+import { with_capability_fixtures } from "std/testing"
+import {
+  agent_memories_project_records,
+  agent_memories_prompt_block,
+  agent_memories_prompt_records,
+  agent_memories_upsert,
+} from "../../pipelines/lib/context/learned-context"
+import {
+  ProjectLearningReceipt,
+  anchor_stance,
+  command_lessons,
+  correction_clauses,
+  project_learning_after_turn,
+  project_learning_record_turn,
+  reversed_subjects,
+  rule_anchors,
+  session_steers,
+  turn_command_attempts,
+} from "../../pipelines/lib/context/project-learning"
+import {
+  host_record_session_edit,
+  host_session_edit_mark,
+  host_session_edited_paths_reset_for_tests,
+} from "../../pipelines/lib/host/workspace"
+import {
+  NOW,
+  keep_steers,
+  ran,
+  result_of,
+  rule_id,
+  user_row,
+  with_roots,
+} from "./project-learning-fixtures"
+
+const WORKS: string = "APP_SETTINGS=test python3 -m pytest tests/unit -q"
+
+fn remembered(id: string, command: string, extra: dict = {}) -> dict {
+  return {
+    id: id,
+    scope: "project",
+    text: "To run the tests in this project, use `${command}`.",
+    status: "accepted",
+    source: "transcript_derived",
+    kind: "command",
+    intent: "test",
+    command: command,
+    trust: "observed",
+    evidence: [],
+    createdAt: NOW,
+    updatedAt: NOW,
+    uses: [],
+  }
+    + extra
+}
+
+pipeline test_a_command_that_works_after_one_that_broke_is_learned(harness: Harness) {
+  const messages = [user_row, ran("make test", "test", 2, nil), ran(WORKS, "test", 0, [7, 0])]
+  const lessons = command_lessons(turn_command_attempts(harness, messages))
+  assert_eq(lessons, [{intent: "test", command: WORKS, failed_first: ["make test"]}])
+}
+
+pipeline test_a_command_that_worked_first_try_teaches_nothing(harness: Harness) {
+  const messages = [user_row, ran(WORKS, "test", 0, [7, 0])]
+  assert_eq(command_lessons(turn_command_attempts(harness, messages)), [])
+}
+
+pipeline test_failing_tests_are_not_a_broken_command(harness: Harness) {
+  // The suite ran and found the bug: the command works, the code does not.
+  const messages = [user_row, ran(WORKS, "test", 1, [6, 1]), ran(WORKS, "test", 0, [7, 0])]
+  assert_eq(command_lessons(turn_command_attempts(harness, messages)), [])
+}
+
+pipeline test_only_the_latest_user_turn_counts(harness: Harness) {
+  const messages = [
+    user_row,
+    ran("make test", "test", 2, nil),
+    {role: "user", content: "Now fix the tax lookup."},
+    ran(WORKS, "test", 0, [7, 0]),
+  ]
+  assert_eq(command_lessons(turn_command_attempts(harness, messages)), [])
+}
+
+pipeline test_a_turn_writes_a_cited_rule_the_next_prompt_reads(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const receipt = project_learning_record_turn(
+        harness,
+        root,
+        "session-one",
+        [user_row, ran("make test", "test", 2, nil), ran(WORKS, "test", 0, [7, 0])],
+        [],
+        NOW,
+      )
+      assert_eq(receipt.learned, ["learned-command-test"])
+      const stored = agent_memories_project_records(harness, root)[0]
+      assert_eq(stored.status, "accepted")
+      assert_eq(stored.trust, "observed")
+      assert_eq(stored.evidence[0].id, "session-one")
+      assert(to_string(stored.reviewAfter) > NOW, "a learned rule carries a recheck date")
+      const block = agent_memories_prompt_block(harness, root)
+      assert(block.contains(WORKS), "the next prompt carries the rule: ${block}")
+      assert(block.contains("`make test`"), "and what already failed: ${block}")
+      return nil
+    },
+  )
+}
+
+pipeline test_a_contradicted_rule_is_demoted_out_of_the_prompt(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const wrong = remembered("wrong-rule", "make test-fast")
+      agent_memories_upsert(harness, wrong, root)
+      const given = agent_memories_prompt_records(harness, root)
+      assert_eq(len(given), 1)
+      const receipt = project_learning_record_turn(
+        harness,
+        root,
+        "session-two",
+        [user_row, ran("make test-fast", "test", 2, nil), ran(WORKS, "test", 0, [7, 0])],
+        given,
+        NOW,
+      )
+      assert_eq(receipt.demoted, ["wrong-rule"])
+      assert_eq(receipt.learned, ["learned-command-test"])
+      const prompt_ids = agent_memories_prompt_records(harness, root).map({ record -> record.id })
+        .to_list()
+      assert_eq(prompt_ids, ["learned-command-test"])
+      const demoted = agent_memories_project_records(harness, root).filter(
+        { record -> record.id == "wrong-rule" },
+      )
+        .to_list()
+      assert_eq(demoted[0].uses[0].verdict, "contradicted")
+      return nil
+    },
+  )
+}
+
+pipeline test_a_confirmed_rule_records_the_use_and_moves_its_recheck(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      agent_memories_upsert(
+        harness,
+        remembered("good-rule", WORKS, {reviewAfter: "2026-11-02T00:00:00Z"}),
+        root,
+      )
+      const receipt = project_learning_record_turn(
+        harness,
+        root,
+        "session-three",
+        [user_row, ran(WORKS, "test", 1, [6, 1]), ran(WORKS, "test", 0, [7, 0])],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+      )
+      assert_eq(receipt.confirmed, ["good-rule"])
+      assert_eq(receipt.demoted, [])
+      const stored = agent_memories_project_records(harness, root)[0]
+      assert_eq(stored.uses[0].session_id, "session-three")
+      assert(to_string(stored.reviewAfter) > "2026-11-02T00:00:00Z", "recheck moved out")
+      return nil
+    },
+  )
+}
+
+pipeline test_an_expired_rule_leaves_the_prompt(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      agent_memories_upsert(
+        harness,
+        remembered("stale-rule", WORKS, {expiresAt: "2000-01-01T00:00:00Z"}),
+        root,
+      )
+      assert_eq(agent_memories_prompt_records(harness, root), [])
+      return nil
+    },
+  )
+}
+
+pipeline test_undeclared_intents_are_read_from_the_typed_test_result(harness: Harness) {
+  // The shape a real session produced: the model declared no intent anywhere.
+  const messages = [
+    user_row,
+    ran("tox -e py39", "", 127, nil),
+    ran("python3 -m pytest tests -q", "", 2, nil),
+    ran("ruff check src", "", 127, nil),
+    ran("python3 -m pytest tests/unit -q", "", 0, [7, 0]),
+  ]
+  const lessons = command_lessons(turn_command_attempts(harness, messages))
+  assert_eq(
+    lessons,
+    [
+      {
+        intent: "test",
+        command: "python3 -m pytest tests/unit -q",
+        failed_first: ["tox -e py39", "python3 -m pytest tests -q", "ruff check src"],
+      },
+    ],
+  )
+}
+
+pipeline test_an_unparsed_test_run_passes_on_its_exit_status(harness: Harness) {
+  // `pytest -v` output carries no parsed counts; exit 0 is the runner's verdict.
+  const messages = [
+    user_row,
+    ran("python3 -m pytest tests/unit/test_money.py -v", "", 2, nil),
+    ran("tox --version", "", 127, nil),
+    ran("python3 -m pytest tests/unit -v", "", 0, nil),
+  ]
+  const lessons = command_lessons(turn_command_attempts(harness, messages))
+  assert_eq(
+    lessons,
+    [
+      {
+        intent: "test",
+        command: "python3 -m pytest tests/unit -v",
+        failed_first: ["python3 -m pytest tests/unit/test_money.py -v", "tox --version"],
+      },
+    ],
+  )
+}
+
+pipeline test_a_written_rule_naming_a_broken_command_is_demoted(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      agent_memories_upsert(
+        harness,
+        {
+          id: "written-rule",
+          scope: "project",
+          text: "Run this project's tests with `make test-fast`; it needs no setup.",
+          status: "accepted",
+          source: "manual",
+          evidence: [],
+          createdAt: NOW,
+          updatedAt: NOW,
+        },
+        root,
+      )
+      const receipt = project_learning_record_turn(
+        harness,
+        root,
+        "session-four",
+        [user_row, ran("make test-fast", "", 2, nil), ran(WORKS, "test", 0, [7, 0])],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+      )
+      assert_eq(receipt.demoted, ["written-rule"])
+      const prompt_ids = agent_memories_prompt_records(harness, root).map({ record -> record.id })
+        .to_list()
+      assert_eq(prompt_ids, ["learned-command-test"])
+      return nil
+    },
+  )
+}
+
+pipeline test_a_learned_command_nothing_confirmed_decays_at_its_recheck(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const past = "2000-01-01T00:00:00Z"
+      const future = "2999-01-01T00:00:00Z"
+      const given = [{session_id: "s", at: past, verdict: "given"}]
+      // Confirmed recently, then given ten more times: the confirmation has
+      // left the bounded use list, but the recheck date it moved still holds.
+      let later: list = [{session_id: "s0", at: past, verdict: "confirmed"}]
+      for index in 1..11 {
+        later = later + [{session_id: "s${index}", at: past, verdict: "given"}]
+      }
+      agent_memories_upsert(
+        harness,
+        remembered("proven", "make t", {reviewAfter: future, uses: later[1:11]}),
+        root,
+      )
+      agent_memories_upsert(
+        harness,
+        remembered("unexercised", WORKS, {reviewAfter: past, uses: given}),
+        root,
+      )
+      // Confirmed once, long ago, and not since: the old confirmation does not
+      // keep it past the recheck date it moved.
+      agent_memories_upsert(
+        harness,
+        remembered(
+          "once-proven",
+          "make check",
+          {reviewAfter: past, uses: [{session_id: "s", at: past, verdict: "confirmed"}]},
+        ),
+        root,
+      )
+      agent_memories_upsert(
+        harness,
+        remembered("users-words", "", {kind: "correction", reviewAfter: past, uses: given}),
+        root,
+      )
+      const ids =
+        agent_memories_prompt_records(harness, root).map({ record -> record.id }).to_list()
+      assert(len(ids) == 2 && ids.contains("proven") && ids.contains("users-words"), "kept: ${ids}")
+      assert_eq(len(agent_memories_project_records(harness, root)), 4)
+      return nil
+    },
+  )
+}
+
+pipeline test_a_decayed_command_learned_again_returns_to_the_prompt(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const past = "2000-01-01T00:00:00Z"
+      project_learning_record_turn(
+        harness,
+        root,
+        "session-one",
+        [user_row, ran("make test-fast", "test", 2, nil), ran(WORKS, "test", 0, [7, 0])],
+        [],
+        past,
+      )
+      assert_eq(agent_memories_prompt_records(harness, root), [])
+      const receipt = project_learning_record_turn(
+        harness,
+        root,
+        "session-two",
+        [user_row, ran("make test-fast", "test", 2, nil), ran(WORKS, "test", 0, [7, 0])],
+        [],
+        NOW,
+      )
+      assert_eq(receipt.learned, ["learned-command-test"])
+      const ids =
+        agent_memories_prompt_records(harness, root).map({ record -> record.id }).to_list()
+      assert_eq(ids, ["learned-command-test"])
+      return nil
+    },
+  )
+}
+
+const STEER: string =
+  "Never edit gen/ by hand. From now on, change schema/models.json and run `python3 tools/codegen.py`."
+
+const PROHIBITION: string = "Never edit gen/ by hand."
+
+const PROCEDURE: string =
+  "From now on, change schema/models.json and run `python3 tools/codegen.py`."
+
+pipeline test_a_steer_is_kept_verbatim_as_a_trusted_correction(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const steers = session_steers(
+        [
+          {kind: "control", action: "stop", text: ""},
+          {kind: "control", action: "steer", text: "  ${STEER}  "},
+          {kind: "control", action: "steer", text: STEER},
+        ],
+      )
+      assert_eq(steers, [STEER])
+      // The steer arrives as a user row mid-turn; the turn's commands still count.
+      const receipt = project_learning_record_turn(
+        harness,
+        root,
+        "session-five",
+        [
+          user_row,
+          ran("make test", "test", 2, nil),
+          {role: "user", content: STEER},
+          ran(WORKS, "test", 0, [7, 0]),
+        ],
+        [],
+        NOW,
+        steers,
+      )
+      assert_eq(receipt.steers, 1)
+      // The command lesson, then one rule per instruction in the steer.
+      assert_eq(len(receipt.learned), 3)
+      const corrections = agent_memories_project_records(harness, root).filter(
+        { record -> record.kind == "correction" },
+      )
+        .to_list()
+      const texts = corrections.map({ record -> record.text }).to_list()
+      assert(texts.contains(PROHIBITION) && texts.contains(PROCEDURE), "clauses: ${texts}")
+      assert(corrections.all({ record -> record.trust == "user_authored" }), "user-authored")
+      assert(
+        corrections.all({ record -> record.status == "pending" && record.confidence == "low" }),
+        "a steer given once is held, whatever its wording",
+      )
+      assert(corrections.all({ record -> record.evidence[0].id == "session-five" }), "cited")
+      assert_eq(prompt_texts(harness, root).filter({ text -> texts.contains(text) }).to_list(), [])
+      keep_steers(harness, root, steers)
+      const block = agent_memories_prompt_block(harness, root)
+      assert(
+        block.contains(PROHIBITION) && block.contains(PROCEDURE),
+        "the next prompt carries both",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_a_goal_set_mid_turn_is_not_learned_as_a_correction(harness: Harness) {
+  const goal = "Keep the final answer to one line"
+  const steer = {kind: "control", action: "steer", control_id: "c1", text: STEER}
+  // `/goal set` mid-turn arrives as a steer whose typed goal retargets the run.
+  const retarget = {
+    kind: "control",
+    action: "steer",
+    control_id: "c2",
+    text: goal,
+    goal: {objective: goal},
+  }
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const sid = harness.agent.open(nil)
+      try {
+        harness.agent.inject(sid, user_row)
+        harness.agent.inject(sid, {role: "user", content: STEER})
+        harness.agent.inject(sid, {role: "user", content: goal})
+        const receipt = with_capability_fixtures(
+          harness.testing,
+          [{capability: "agent", method: "session_control_events", result: [steer, retarget]}],
+          { _ -> project_learning_after_turn(harness, root, sid, host_session_edit_mark()) },
+        )
+        assert_eq(receipt.steers, 1)
+        const texts = agent_memories_project_records(harness, root).filter(
+          { record -> record.kind == "correction" },
+        )
+          .map({ record -> record.text })
+          .to_list()
+        assert(texts.contains(PROHIBITION), "the plain steer is still learned: ${texts}")
+        assert(!texts.any({ text -> text.contains(goal) }), "the goal is not a lesson: ${texts}")
+      } finally {
+        harness.agent.close(sid)
+      }
+      return nil
+    },
+  )
+}
+
+pipeline test_a_failed_command_keeps_the_rest_of_the_users_correction(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      project_learning_record_turn(harness, root, "session-six", [user_row], [], NOW, [STEER])
+      keep_steers(harness, root, [STEER])
+      // The codegen step exits 1 before any test, say for a missing dependency.
+      const receipt = project_learning_record_turn(
+        harness,
+        root,
+        "session-seven",
+        [user_row, ran("python3 tools/codegen.py", "", 1, nil)],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+      )
+      assert_eq(receipt.demoted, [])
+      assert_eq(len(receipt.flagged), 1)
+      const kept = agent_memories_prompt_records(harness, root)
+      const texts = kept.map({ record -> record.text }).to_list()
+      assert(texts.contains(PROHIBITION), "the prohibition still reaches the prompt: ${texts}")
+      assert(texts.contains(PROCEDURE), "the flagged procedure stays too: ${texts}")
+      const flagged = kept.filter({ record -> record.text == PROCEDURE }).to_list()
+      assert_eq(flagged[0].reviewAfter, NOW)
+      return nil
+    },
+  )
+}
+
+pipeline test_a_broken_command_flags_the_users_correction_but_never_retires_it(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const advice = "Always run the tests with `make test-fast`."
+      project_learning_record_turn(harness, root, "session-six", [user_row], [], NOW, [advice])
+      keep_steers(harness, root, [advice])
+      const receipt = project_learning_record_turn(
+        harness,
+        root,
+        "session-seven",
+        [user_row, ran("make test-fast", "test", 2, nil)],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+      )
+      assert_eq(receipt.demoted, [])
+      assert_eq(len(receipt.flagged), 1)
+      const block = agent_memories_prompt_block(harness, root)
+      assert(block.contains(advice), "kept: ${block}")
+      assert(block.contains("(In doubt: `make test-fast` failed"), "says why: ${block}")
+      return nil
+    },
+  )
+}
+
+pipeline test_a_failed_command_keeps_any_other_obligation_in_the_same_sentence(harness: Harness) {
+  // Each steer is one sentence, so it stays one rule. The command in it fails;
+  // what else it asks has no regex-shaped form to recognize.
+  const steers = [
+    "Never edit `generated/schema.py`, run `python3 tools/codegen.py` instead.",
+    "Always run `python3 tools/codegen.py` and keep fixtures/golden.csv byte for byte.",
+    "Always run `python3 tools/codegen.py`, and keep the output deterministic.",
+    "Run `python3 tools/codegen.py` and never change tests.",
+    "Always run `python3 tools/codegen.py` and leave tests alone.",
+  ]
+  for steer in steers {
+    with_roots(
+      pick(harness, ["fs", "testing"]),
+      { root ->
+        project_learning_record_turn(harness, root, "session-six", [user_row], [], NOW, [steer])
+        keep_steers(harness, root, [steer])
+        const receipt = project_learning_record_turn(
+          harness,
+          root,
+          "session-seven",
+          [user_row, ran("python3 tools/codegen.py", "", 1, nil)],
+          agent_memories_prompt_records(harness, root),
+          NOW,
+        )
+        assert_eq(receipt.demoted, [], steer)
+        assert_eq(len(receipt.flagged), 1, steer)
+        const block = agent_memories_prompt_block(harness, root)
+        assert(block.contains(steer), "kept: ${steer}")
+        assert(block.contains("(In doubt: `python3 tools/codegen.py` failed"), "says why: ${block}")
+        return nil
+      },
+    )
+  }
+}
+
+pipeline test_a_steer_splits_into_its_instructions(harness: Harness) {
+  assert_eq(correction_clauses(STEER), [PROHIBITION, PROCEDURE])
+  assert_eq(
+    correction_clauses("Never edit tests/frozen.py; every change needs a line in CHANGELOG.md."),
+    ["Never edit tests/frozen.py;", "every change needs a line in CHANGELOG.md."],
+  )
+  assert_eq(
+    correction_clauses("Run checks first, e.g. before pushing a branch."),
+    ["Run checks first, e.g. before pushing a branch."],
+  )
+}
+
+pipeline test_a_steer_too_long_to_keep_whole_is_not_learned(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      let long = "Use `make t` for the tests. "
+      for _ in 0..16 {
+        long = long + "Keep the fixtures as they are. "
+      }
+      long = long + "Unless the task is about fixtures, then never run `make t`."
+      assert(len(long) > 500, "the steer is over the limit")
+      const receipt = project_learning_record_turn(
+        harness,
+        root,
+        "session-one",
+        [user_row],
+        [],
+        NOW,
+        [long],
+      )
+      assert_eq(receipt.learned, [])
+      assert_eq(agent_memories_project_records(harness, root), [])
+      return nil
+    },
+  )
+}
+
+fn prompt_texts(harness: Harness, root: string) -> list<string> {
+  return agent_memories_prompt_records(harness, root).map({ record -> record.text }).to_list()
+}
+
+/** A turn in `session` where the person gave `steers`, graded on the rules it was given. */
+fn steered(
+  harness: Harness,
+  root: string,
+  session: string,
+  steers: list<string>,
+) -> ProjectLearningReceipt {
+  return project_learning_record_turn(
+    harness,
+    root,
+    session,
+    [user_row],
+    agent_memories_prompt_records(harness, root),
+    NOW,
+    steers,
+  )
+}
+
+pipeline test_a_rule_is_about_the_paths_and_commands_it_names(harness: Harness) {
+  assert_eq(
+    rule_anchors("Don't add to tests/test_inventory.py, it's frozen. Also see CHANGELOG.md."),
+    ["tests/test_inventory.py", "CHANGELOG.md"],
+  )
+  assert_eq(rule_anchors("Run `make t`, e.g. before pushing."), ["make t"])
+}
+
+pipeline test_only_an_opposite_ask_on_a_shared_subject_is_a_reversal(harness: Harness) {
+  const frozen = "Never edit tests/test_inventory.py; it is a frozen golden file."
+  assert_eq(reversed_subjects("Verify with `pytest tests/test_inventory.py`.", frozen), [])
+  assert_eq(reversed_subjects("Running tests/test_inventory.py is slow.", frozen), [])
+  assert_eq(
+    reversed_subjects("Add your new cases to tests/test_inventory.py from now on.", frozen),
+    ["tests/test_inventory.py"],
+  )
+  assert_eq(anchor_stance("Don't forget to update CHANGELOG.md.", "CHANGELOG.md"), "change")
+}
+
+pipeline test_a_later_correction_that_reverses_an_earlier_marks_it_in_doubt(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const wrong = "Never edit CHANGELOG.md."
+      const right =
+        "Correction: from now on, every change needs a line under `## Unreleased` in CHANGELOG.md."
+      const other = "Never add to tests/test_inventory.py, it's a frozen golden file."
+      project_learning_record_turn(
+        harness,
+        root,
+        "session-one",
+        [user_row],
+        [],
+        NOW,
+        [other, wrong],
+      )
+      keep_steers(harness, root, [other, wrong])
+      // The later correction reverses nothing until it is a project rule:
+      // given once it is held, and given again in another session it is one.
+      const correct = { session, event ->
+        project_learning_record_turn(
+          harness,
+          root,
+          session,
+          [user_row],
+          agent_memories_prompt_records(harness, root),
+          NOW,
+          [right],
+          [{text: right, event: event}],
+        )
+      }
+      assert_eq(correct("session-two", "ctl-2").flagged, [])
+      const receipt = correct("session-three", "ctl-3")
+      assert_eq(receipt.demoted, [])
+      assert_eq(len(receipt.flagged), 1)
+      const texts = prompt_texts(harness, root)
+      assert(texts.contains(right) && texts.contains(other), "kept: ${texts}")
+      const block = agent_memories_prompt_block(harness, root)
+      assert(
+        block.contains(
+          "${wrong} (In doubt: a later correction in session session-three changed what this says about CHANGELOG.md; follow that one there",
+        ),
+        "the reversed rule says the later one wins: ${block}",
+      )
+      const newest = agent_memories_prompt_records(harness, root).filter(
+        { record -> record.text == right },
+      )
+        .to_list()
+      assert_eq(newest[0].evidence[0].event, "ctl-2")
+      return nil
+    },
+  )
+}
+
+pipeline test_a_reversal_keeps_what_else_the_earlier_correction_asked(harness: Harness) {
+  // One sentence each, so one rule each, and the later steer reverses the only
+  // file each names. What else each says is not the later steer's to retire.
+  const cases = [
+    {
+      older: "Never edit tests/frozen.py, and preserve backward compatibility.",
+      newer: "Add new cases to tests/frozen.py from now on.",
+      about: "tests/frozen.py",
+    },
+    {
+      older: "Never add CHANGELOG entries, CHANGELOG.md is generated at release time.",
+      newer:
+        "Correction: from now on, every change needs a line under `## Unreleased` in CHANGELOG.md.",
+      about: "CHANGELOG.md",
+    },
+    {
+      older: "Never edit CHANGELOG.md and never change tests.",
+      newer: "Always update CHANGELOG.md.",
+      about: "CHANGELOG.md",
+    },
+  ]
+  for case in cases {
+    with_roots(
+      pick(harness, ["fs", "testing"]),
+      { root ->
+        project_learning_record_turn(
+          harness,
+          root,
+          "session-one",
+          [user_row],
+          [],
+          NOW,
+          [case.older],
+        )
+        keep_steers(harness, root, [case.older])
+        assert_eq(steered(harness, root, "session-two", [case.newer]).flagged, [], case.newer)
+        const receipt = steered(harness, root, "session-three", [case.newer])
+        assert_eq(receipt.demoted, [], case.older)
+        assert_eq(len(receipt.flagged), 1, case.older)
+        const block = agent_memories_prompt_block(harness, root)
+        assert(block.contains(case.older) && block.contains(case.newer), "both stand: ${block}")
+        assert(block.contains("changed what this says about ${case.about}"), "says why: ${block}")
+        return nil
+      },
+    )
+  }
+}
+
+pipeline test_the_users_latest_word_wins_when_they_reverse_back(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const never = "Never edit CHANGELOG.md."
+      const update = "Always update CHANGELOG.md."
+      const turn = { session, events ->
+        project_learning_record_turn(
+          harness,
+          root,
+          session,
+          [user_row],
+          agent_memories_prompt_records(harness, root),
+          NOW,
+          events.map({ steer -> steer.text }).to_list(),
+          events,
+        )
+      }
+      turn("session-one", [{text: never, event: "ctl-1"}])
+      keep_steers(harness, root, [never])
+      // The permission is a project rule once given in a second session, and
+      // only then puts the prohibition in doubt.
+      assert_eq(turn("session-two", [{text: update, event: "ctl-2"}]).flagged, [])
+      assert_eq(len(turn("session-three", [{text: update, event: "ctl-3"}]).flagged), 1)
+      const doubted = agent_memories_prompt_block(harness, root)
+      assert(doubted.contains("${never} (In doubt"), "the prohibition is in doubt: ${doubted}")
+      const back = turn("session-four", [{text: never, event: "ctl-4"}])
+      assert_eq(len(back.learned), 1)
+      assert_eq(len(back.flagged), 1)
+      const block = agent_memories_prompt_block(harness, root)
+      assert(
+        block.contains("${update} (In doubt: a later correction in session session-four"),
+        "the withdrawn permission is in doubt: ${block}",
+      )
+      assert(!block.contains("${never} (In doubt"), "the reissued rule stands clear: ${block}")
+      const reissued = agent_memories_project_records(harness, root).filter(
+        { record -> record.text == never },
+      )
+        .to_list()
+      assert_eq(reissued[0].evidence.map({ cited -> cited.event }).to_list(), ["ctl-1", "ctl-4"])
+      // Every later turn of a session reads all its steers again; each is
+      // learned once. The same reversal inside one session, as three events,
+      // also ends on the last.
+      const again = turn("session-four", [{text: never, event: "ctl-4"}])
+      assert_eq(again.learned + again.flagged, [])
+      turn(
+        "session-five",
+        [
+          {text: update, event: "ctl-5"},
+          {text: never, event: "ctl-6"},
+          {text: update, event: "ctl-7"},
+        ],
+      )
+      const last = agent_memories_prompt_block(harness, root)
+      assert(
+        last.contains("${never} (In doubt: a later correction in session session-five"),
+        "the session's last steer wins: ${last}",
+      )
+      assert(!last.contains("${update} (In doubt"), "and stands clear: ${last}")
+      return nil
+    },
+  )
+}
+
+pipeline test_a_compatible_later_correction_keeps_the_earlier(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const frozen = "Never edit tests/test_inventory.py; it is a frozen golden file."
+      const verify = "Always verify with `pytest tests/test_inventory.py`."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [frozen])
+      keep_steers(harness, root, [frozen])
+      // Given in a second session, the new rule is adopted and checked against the old.
+      steered(harness, root, "session-two", [verify])
+      const receipt = steered(harness, root, "session-three", [verify])
+      assert_eq(receipt.demoted + receipt.flagged, [])
+      const texts = prompt_texts(harness, root)
+      assert(texts.contains(verify), "the new rule stands: ${texts}")
+      assert(
+        texts.any({ text -> text.contains("Never edit tests/test_inventory.py") }),
+        "so does the old: ${texts}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_a_partial_reversal_keeps_the_obligations_it_did_not_touch(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const compound =
+        "Never edit tests/frozen.py; in this project every change needs a line in CHANGELOG.md."
+      const permission = "Add new cases to tests/frozen.py from now on."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [compound])
+      keep_steers(harness, root, [compound])
+      assert_eq(steered(harness, root, "session-two", [permission]).flagged, [])
+      const receipt = steered(harness, root, "session-three", [permission])
+      assert_eq(receipt.demoted, [])
+      assert_eq(len(receipt.flagged), 1)
+      const texts = prompt_texts(harness, root)
+      assert(texts.contains(permission), "the new permission stands: ${texts}")
+      assert(
+        texts.contains("in this project every change needs a line in CHANGELOG.md."),
+        "the changelog rule stands: ${texts}",
+      )
+      const block = agent_memories_prompt_block(harness, root)
+      assert(
+        block.contains("Never edit tests/frozen.py; (In doubt: a later correction"),
+        "the reversed instruction says the later one wins: ${block}",
+      )
+      assert(
+        !block.contains("in this project every change needs a line in CHANGELOG.md. (In doubt"),
+        "the untouched instruction is not in doubt: ${block}",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_one_instruction_reversed_in_part_is_kept_for_review(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const both = "Never edit tests/frozen.py or data/golden.json."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [both])
+      keep_steers(harness, root, [both])
+      const permission = "Add new cases to tests/frozen.py from now on."
+      assert_eq(steered(harness, root, "session-two", [permission]).flagged, [])
+      const receipt = steered(harness, root, "session-three", [permission])
+      assert_eq(receipt.demoted, [])
+      assert_eq(len(receipt.flagged), 1)
+      const kept = agent_memories_prompt_records(harness, root).filter(
+        { record -> record.text == both },
+      )
+        .to_list()
+      assert_eq(len(kept), 1)
+      assert_eq(kept[0].reviewAfter, NOW)
+      return nil
+    },
+  )
+}
+
+pipeline test_a_pinned_correction_is_not_replaced_by_a_steer(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const wrong = "Never edit CHANGELOG.md."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [wrong])
+      keep_steers(harness, root, [wrong])
+      const learned = agent_memories_project_records(harness, root)[0]
+      agent_memories_upsert(harness, learned + {pinned: true}, root)
+      // Given in a second session, the steer is a project rule that reverses
+      // the pinned one, so only the pin keeps it out of doubt.
+      const right = "Every change needs a line in CHANGELOG.md."
+      steered(harness, root, "session-two", [right])
+      const receipt = steered(harness, root, "session-three", [right])
+      assert(prompt_texts(harness, root).contains(right), "the later steer was adopted")
+      assert_eq(receipt.demoted + receipt.flagged, [])
+      return nil
+    },
+  )
+}
+
+pipeline test_the_same_words_again_leave_a_pinned_correction_pinned(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const words = "Never edit CHANGELOG.md."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [words])
+      keep_steers(harness, root, [words])
+      const learned = agent_memories_project_records(harness, root)[0]
+      agent_memories_upsert(harness, learned + {pinned: true}, root)
+      project_learning_record_turn(
+        harness,
+        root,
+        "session-two",
+        [user_row],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [words],
+      )
+      const kept = agent_memories_project_records(harness, root).filter(
+        { record -> record.text == words },
+      )
+        .to_list()
+      assert_eq(len(kept), 1)
+      assert_eq(kept[0].pinned, true)
+      assert_eq(len(kept[0].evidence), 2)
+      return nil
+    },
+  )
+}
+
+pipeline test_a_correction_comes_due_for_review_in_exactly_ninety_days(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      project_learning_record_turn(
+        harness,
+        root,
+        "session-one",
+        [user_row],
+        [],
+        NOW,
+        ["Never edit CHANGELOG.md."],
+      )
+      const stored = agent_memories_project_records(harness, root)[0]
+      assert_eq(stored.reviewAfter, "2027-01-30T00:00:00Z")
+      return nil
+    },
+  )
+}
+
+pipeline test_a_rule_asks_to_leave_alone_or_change_each_path_it_names(harness: Harness) {
+  const text =
+    "Don't add to tests/test_inventory.py, it's frozen. Every change needs a line in CHANGELOG.md."
+  assert_eq(anchor_stance(text, "tests/test_inventory.py"), "avoid")
+  assert_eq(anchor_stance(text, "CHANGELOG.md"), "change")
+  assert_eq(anchor_stance("See docs/fields.md.", "docs/fields.md"), "")
+}
+
+fn rule_uses(harness: Harness, root: string, text: string) -> list {
+  return agent_memories_project_records(harness, root).filter({ record -> record.text == text })
+    .to_list()[0].uses
+}
+
+pipeline test_each_use_records_whether_the_turn_obeyed_the_rule(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const frozen = "Never add to tests/test_inventory.py, it's frozen."
+      const changelog = "In this project every change needs a line in CHANGELOG.md."
+      project_learning_record_turn(
+        harness,
+        root,
+        "session-one",
+        [user_row],
+        [],
+        NOW,
+        ["${frozen} ${changelog}"],
+      )
+      keep_steers(harness, root, ["${frozen} ${changelog}"])
+      const both = [rule_id(harness, root, frozen), rule_id(harness, root, changelog)].sorted()
+      const edits_only = [user_row, result_of("look"), result_of("edit")]
+      const broke = project_learning_record_turn(
+        harness,
+        root,
+        "session-two",
+        edits_only,
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [],
+        [],
+        ["${root}/tests/test_inventory.py", "${root}/stockroom/inventory.py"],
+      )
+      assert_eq(broke.violated.sorted(), both)
+      const kept = project_learning_record_turn(
+        harness,
+        root,
+        "session-three",
+        edits_only,
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [],
+        [],
+        ["${root}/CHANGELOG.md", "${root}/tests/test_reserve.py"],
+      )
+      assert_eq(kept.followed.sorted(), both)
+      const silent = project_learning_record_turn(
+        harness,
+        root,
+        "session-four",
+        [user_row],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+      )
+      assert_eq(silent.followed + silent.violated, [])
+      const uses = rule_uses(harness, root, frozen)
+      assert_eq(
+        uses.map({ use -> use.adherence }).to_list(),
+        ["violated", "followed", "unobserved"],
+      )
+      assert_eq(uses[0].observed, ["edited tests/test_inventory.py"])
+      assert_eq(rule_uses(harness, root, changelog)[0].observed, ["did not edit CHANGELOG.md"])
+      return nil
+    },
+  )
+}
+
+pipeline test_running_another_test_command_goes_against_a_command_rule(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      agent_memories_upsert(harness, remembered("good-rule", WORKS), root)
+      const receipt = project_learning_record_turn(
+        harness,
+        root,
+        "session-two",
+        [user_row, ran("python3 -m pytest", "test", 0, [7, 0])],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+      )
+      assert_eq(receipt.violated, ["good-rule"])
+      assert_eq(
+        agent_memories_project_records(harness, root)[0].uses[0].observed,
+        ["ran `python3 -m pytest` instead"],
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_a_path_left_out_of_the_edits_proves_nothing_after_a_command(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const frozen = "Never add to tests/frozen.py, it's frozen."
+      const changelog = "In this project every change needs a line in CHANGELOG.md."
+      project_learning_record_turn(
+        harness,
+        root,
+        "session-one",
+        [user_row],
+        [],
+        NOW,
+        ["${frozen} ${changelog}"],
+      )
+      keep_steers(harness, root, ["${frozen} ${changelog}"])
+      // Each may have written tests/frozen.py or CHANGELOG.md where the edit
+      // ledger never looked: a generator, a snapshot-updating test run, an
+      // auto-fixing lint, a command that failed, one the sandbox refused, and
+      // a hand-off to write-capable workers.
+      const writers = [
+        ran("python3 tools/gen.py", "", 0, nil),
+        ran("pytest --snapshot-update", "test", 0, [4, 0]),
+        ran("ruff check --fix .", "lint", 0, nil),
+        ran("python3 tools/gen.py", "build", 1, nil),
+        result_of("run", "error"),
+        result_of("dispatch"),
+      ]
+      for {index, value} in writers.enumerate() {
+        const turn = project_learning_record_turn(
+          harness,
+          root,
+          "session-writer-${index}",
+          [user_row, result_of("edit"), value],
+          agent_memories_prompt_records(harness, root),
+          NOW,
+          [],
+          [],
+          ["${root}/src/main.py"],
+        )
+        assert_eq(turn.followed + turn.violated, [], "writer ${index}")
+      }
+      // With only reads and ledger edits, the same absence decides both rules.
+      const accounted = project_learning_record_turn(
+        harness,
+        root,
+        "session-edits",
+        [user_row, result_of("look"), result_of("edit")],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [],
+        [],
+        ["${root}/src/main.py"],
+      )
+      assert_eq(accounted.followed, [rule_id(harness, root, frozen)])
+      assert_eq(accounted.violated, [rule_id(harness, root, changelog)])
+      // An edit the ledger did see still counts after a command.
+      const seen = project_learning_record_turn(
+        harness,
+        root,
+        "session-seen",
+        [user_row, writers[0]],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [],
+        [],
+        ["${root}/tests/frozen.py"],
+      )
+      assert_eq(seen.violated, [rule_id(harness, root, frozen)])
+      return nil
+    },
+  )
+}
+
+pipeline test_a_turn_is_graded_on_its_own_edits_not_earlier_turns(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      host_session_edited_paths_reset_for_tests()
+      const changelog = "In this project every change needs a line in CHANGELOG.md."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [changelog])
+      keep_steers(harness, root, [changelog])
+      const id = rule_id(harness, root, changelog)
+      const sid = harness.agent.open(nil)
+      try {
+        // Turn one edits the changelog through the write funnel.
+        harness.agent.inject(sid, user_row)
+        harness.agent.inject(sid, result_of("edit"))
+        const first_mark = host_session_edit_mark()
+        host_record_session_edit(harness.agent, "${root}/CHANGELOG.md")
+        const first = project_learning_after_turn(harness, root, sid, first_mark)
+        assert_eq(first.followed, [id])
+        // Turn two edits only source. The changelog edit belongs to turn one.
+        harness.agent.inject(sid, {role: "user", content: "Now fix the parser."})
+        harness.agent.inject(sid, result_of("edit"))
+        const second_mark = host_session_edit_mark()
+        host_record_session_edit(harness.agent, "${root}/src/parser.py")
+        const second = project_learning_after_turn(harness, root, sid, second_mark)
+        assert_eq(second.followed, [])
+        assert_eq(second.violated, [id])
+        // Writing the changelog again in a later turn counts for that turn.
+        harness.agent.inject(sid, {role: "user", content: "Add the changelog line."})
+        harness.agent.inject(sid, result_of("edit"))
+        const third_mark = host_session_edit_mark()
+        host_record_session_edit(harness.agent, "${root}/CHANGELOG.md")
+        assert_eq(project_learning_after_turn(harness, root, sid, third_mark).followed, [id])
+      } finally {
+        harness.agent.close(sid)
+        host_session_edited_paths_reset_for_tests()
+      }
+      return nil
+    },
+  )
+}
+
+pipeline test_a_rule_asking_more_than_the_turn_shows_is_only_partly_followed(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const both = "Never edit tests/frozen.py, and preserve backward compatibility."
+      const one = "Never edit tests/frozen.py, it is generated."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [both, one])
+      keep_steers(harness, root, [both, one])
+      const turn = project_learning_record_turn(
+        harness,
+        root,
+        "session-two",
+        [user_row, result_of("edit")],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [],
+        [],
+        ["${root}/src/main.py"],
+      )
+      assert_eq(turn.followed, [rule_id(harness, root, one)])
+      assert_eq(turn.violated, [])
+      const uses = rule_uses(harness, root, both)
+      assert_eq(uses[0].adherence, "partial")
+      assert_eq(uses[0].observed, ["left tests/frozen.py alone"])
+      return nil
+    },
+  )
+}
+
+pipeline test_a_bare_file_name_means_the_file_at_the_project_root(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const changelog = "In this project every change needs a line in CHANGELOG.md."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [changelog])
+      keep_steers(harness, root, [changelog])
+      const nested = project_learning_record_turn(
+        harness,
+        root,
+        "session-two",
+        [user_row, result_of("edit")],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [],
+        [],
+        ["${root}/docs/CHANGELOG.md", "${root}/src/main.py"],
+      )
+      assert_eq(nested.violated, [rule_id(harness, root, changelog)])
+      const relative = project_learning_record_turn(
+        harness,
+        root,
+        "session-three",
+        [user_row, result_of("edit")],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [],
+        [],
+        ["CHANGELOG.md"],
+      )
+      assert_eq(relative.followed, [rule_id(harness, root, changelog)])
+      return nil
+    },
+  )
+}
+
+pipeline test_restating_a_pinned_correction_after_a_graded_turn_keeps_it_pinned(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const words = "Never edit tests/frozen.py."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [words])
+      keep_steers(harness, root, [words])
+      const learned = agent_memories_project_records(harness, root)[0]
+      agent_memories_upsert(harness, learned + {pinned: true}, root)
+      const graded = project_learning_record_turn(
+        harness,
+        root,
+        "session-two",
+        [user_row, result_of("edit")],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [words],
+        [],
+        ["${root}/src/main.py"],
+      )
+      assert_eq(graded.followed, [rule_id(harness, root, words)])
+      const kept = agent_memories_project_records(harness, root)[0]
+      assert_eq(kept.pinned, true)
+      assert_eq(kept.status, "accepted")
+      assert_eq(kept.uses[0].adherence, "followed")
+      return nil
+    },
+  )
+}
+
+/** A test run with one failing test whose message is `message`. */
+fn failed_test(message: string) -> dict {
+  const row = ran("make t", "test", 1, [6, 1])
+  const outcome = row._harn.data.test_outcome
+    + {failures: [{name: "test_output", classname: "tests.test_output", message: message}]}
+  return row + {_harn: row._harn + {data: row._harn.data + {test_outcome: outcome}}}
+}
+
+/** Two sessions that each fail `message`, edit `edited`, then pass. */
+fn two_repairs(harness: Harness, root: string, message: string, edited: list<string>) -> list {
+  let receipts: list = []
+  for session in ["session-two", "session-three"] {
+    receipts = receipts
+      + [
+        project_learning_record_turn(
+          harness,
+          root,
+          session,
+          [user_row, failed_test(message), ran("make t", "test", 0, [7, 0])],
+          agent_memories_prompt_records(harness, root),
+          NOW,
+          [],
+          [],
+          edited,
+        ),
+      ]
+  }
+  return receipts
+}
+
+pipeline test_a_rule_the_suite_could_pass_only_by_breaking_is_flagged_twice(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const wrong = "Never add CHANGELOG entries, CHANGELOG.md is generated at release time."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [wrong])
+      keep_steers(harness, root, [wrong])
+      const receipts = two_repairs(
+        harness,
+        root,
+        "CHANGELOG.md has no line under ## Unreleased",
+        ["${root}/CHANGELOG.md"],
+      )
+      assert_eq(len(receipts[0].flagged), 0)
+      assert_eq(len(receipts[1].flagged), 1)
+      // Flagged for the user, not dropped: the user's words stay in the prompt.
+      const kept = agent_memories_prompt_records(harness, root)
+      assert_eq(len(kept), 1)
+      assert(to_string(kept[0].reviewReason).contains("CHANGELOG.md"), "the reason names the path")
+      assert_eq(kept[0].reviewAfter, NOW)
+      return nil
+    },
+  )
+}
+
+pipeline test_a_protected_fixture_fixed_around_is_not_challenged(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const golden = "Never edit data/golden.json; it is the reference output."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [golden])
+      keep_steers(harness, root, [golden])
+      const receipts = two_repairs(
+        harness,
+        root,
+        "AssertionError: output differs from data/golden.json",
+        ["${root}/src/render.py"],
+      )
+      assert_eq(receipts[0].flagged + receipts[1].flagged, [])
+      const uses = agent_memories_project_records(harness, root)[0].uses
+      assert_eq(len(uses), 2, "both sessions were given the rule")
+      assert(!uses.any({ use -> use?.challenged != nil }), "no session challenged it: ${uses}")
+      return nil
+    },
+  )
+}
+
+pipeline test_a_rule_asking_for_the_change_is_never_challenged(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const right = "In this project every change needs a line in CHANGELOG.md."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [right])
+      keep_steers(harness, root, [right])
+      const receipts = two_repairs(
+        harness,
+        root,
+        "CHANGELOG.md has no line under ## Unreleased",
+        ["${root}/CHANGELOG.md"],
+      )
+      assert_eq(receipts[0].flagged + receipts[1].flagged, [])
+      assert_eq(len(rule_uses(harness, root, right)), 2, "both sessions were given the rule")
+      return nil
+    },
+  )
+}
+
+const WRONG_CHANGELOG_RULE: string =
+  "Never add CHANGELOG entries, CHANGELOG.md is generated at release time."
+
+const CHANGELOG_FAILURE: string = "CHANGELOG.md has no line under ## Unreleased"
+
+/** One session whose tests fail over the changelog, edit `edited`, then pass, at `at`. */
+fn repair_session(
+  harness: Harness,
+  root: string,
+  session: string,
+  edited: list<string>,
+  at: string = NOW,
+) -> ProjectLearningReceipt {
+  return project_learning_record_turn(
+    harness,
+    root,
+    session,
+    [user_row, failed_test(CHANGELOG_FAILURE), ran("make t", "test", 0, [7, 0])],
+    agent_memories_prompt_records(harness, root),
+    at,
+    [],
+    [],
+    edited,
+  )
+}
+
+pipeline test_a_later_session_that_passes_with_the_path_left_alone_lifts_the_flag(
+  harness: Harness,
+) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      project_learning_record_turn(
+        harness,
+        root,
+        "session-one",
+        [user_row],
+        [],
+        NOW,
+        [WRONG_CHANGELOG_RULE],
+      )
+      keep_steers(harness, root, [WRONG_CHANGELOG_RULE])
+      const changelog = ["${root}/CHANGELOG.md"]
+      repair_session(harness, root, "session-two", changelog)
+      assert_eq(len(repair_session(harness, root, "session-three", changelog).flagged), 1)
+      // Sessions four and five agree with the rule: green, changelog untouched.
+      const green = project_learning_record_turn(
+        harness,
+        root,
+        "session-four",
+        [user_row, ran("make t", "test", 0, [7, 0])],
+        agent_memories_prompt_records(harness, root),
+        NOW,
+        [],
+        [],
+        ["${root}/src/render.py"],
+      )
+      assert_eq(green.flagged, [])
+      const kept = agent_memories_project_records(harness, root)[0]
+      assert_eq(kept?.challengedOver, nil)
+      assert_eq(kept?.reviewReason, nil)
+      assert_eq(kept.reviewAfter, "2027-01-30T00:00:00Z")
+      assert_eq(kept.uses[len(kept.uses) - 1].upheld, ["CHANGELOG.md"])
+      // The challenges before the green session no longer add up: one more is
+      // not two.
+      assert_eq(repair_session(harness, root, "session-five", changelog).flagged, [])
+      return nil
+    },
+  )
+}
+
+pipeline test_two_challenges_months_apart_do_not_flag_a_correction(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      project_learning_record_turn(
+        harness,
+        root,
+        "session-one",
+        [user_row],
+        [],
+        "2026-08-01T00:00:00Z",
+        [WRONG_CHANGELOG_RULE],
+      )
+      keep_steers(harness, root, [WRONG_CHANGELOG_RULE])
+      const changelog = ["${root}/CHANGELOG.md"]
+      repair_session(harness, root, "session-august", changelog, "2026-08-01T00:00:00Z")
+      assert_eq(repair_session(harness, root, "session-november", changelog).flagged, [])
+      const kept = agent_memories_project_records(harness, root)[0]
+      assert_eq(len(kept.uses), 2, "both sessions were given the rule")
+      assert_eq(kept?.challengedOver, nil)
+      return nil
+    },
+  )
+}
+
+pipeline test_a_confirmed_command_does_not_hide_the_challenge_flag(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      const rule = "Never edit CHANGELOG.md, and check it with `make t`."
+      project_learning_record_turn(harness, root, "session-one", [user_row], [], NOW, [rule])
+      keep_steers(harness, root, [rule])
+      const changelog = ["${root}/CHANGELOG.md"]
+      repair_session(harness, root, "session-two", changelog)
+      const second = repair_session(harness, root, "session-three", changelog)
+      assert_eq(second.confirmed, second.flagged)
+      assert_eq(len(second.flagged), 1)
+      assert_eq(agent_memories_project_records(harness, root)[0].reviewAfter, NOW)
+      return nil
+    },
+  )
+}
+
+pipeline test_an_edit_from_an_earlier_turn_does_not_challenge_a_later_one(harness: Harness) {
+  with_roots(
+    pick(harness, ["fs", "testing"]),
+    { root ->
+      host_session_edited_paths_reset_for_tests()
+      project_learning_record_turn(
+        harness,
+        root,
+        "session-one",
+        [user_row],
+        [],
+        NOW,
+        [WRONG_CHANGELOG_RULE],
+      )
+      keep_steers(harness, root, [WRONG_CHANGELOG_RULE])
+      let receipts: list = []
+      for task in ["Fix the rounding bug.", "Fix the date bug."] {
+        const sid = harness.agent.open(nil)
+        try {
+          // Turn one edits the changelog and runs no tests.
+          harness.agent.inject(sid, {role: "user", content: task})
+          harness.agent.inject(sid, result_of("edit"))
+          const first_mark = host_session_edit_mark()
+          host_record_session_edit(harness.agent, "${root}/CHANGELOG.md")
+          project_learning_after_turn(harness, root, sid, first_mark)
+          // Turn two fixes source only: red over the changelog, then green.
+          harness.agent.inject(sid, {role: "user", content: "Now make the tests pass."})
+          harness.agent.inject(sid, failed_test(CHANGELOG_FAILURE))
+          harness.agent.inject(sid, ran("make t", "test", 0, [7, 0]))
+          const second_mark = host_session_edit_mark()
+          host_record_session_edit(harness.agent, "${root}/src/render.py")
+          receipts = receipts + [project_learning_after_turn(harness, root, sid, second_mark)]
+        } finally {
+          harness.agent.close(sid)
+        }
+      }
+      host_session_edited_paths_reset_for_tests()
+      assert_eq(receipts[0].flagged + receipts[1].flagged, [])
+      const uses = agent_memories_project_records(harness, root)[0].uses
+      assert_eq(len(uses), 4, "every turn was given the rule")
+      assert(!uses.any({ use -> use?.challenged != nil }), "no turn challenged it: ${uses}")
+      return nil
+    },
+  )
+}

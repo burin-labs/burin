@@ -1,0 +1,145 @@
+import { with_scenario, with_temp_dir } from "std/testing"
+import { render_workspace_outline_block } from "../../pipelines/lib/context/provenance"
+import { git_inventory } from "../../pipelines/lib/context/workspace-inventory"
+import {
+  build_workspace_outline_result,
+  outline_entry_line,
+} from "../../pipelines/lib/context/workspace-outline"
+import { host_process_run } from "../../pipelines/lib/host/process"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+
+pipeline test_git_inventory_preserves_filename_bytes(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const windows = harness.system.platform().os == "windows"
+      const tracked = ["catalogue café.py", "internal space.py"]
+        + if windows {
+          []
+        } else {
+          [
+            " leading and trailing .py ",
+            "tab\tname.py",
+            "new\nline.py",
+            "quote\"name.py",
+            "back\\slash.py",
+          ]
+        }
+      for path in tracked {
+        harness.fs.write_text("${root}/${path}", "def existing_source():\n    return 1\n")
+      }
+      assert_eq(host_process_run(harness, ["git", "init", "-q"], root).exit_code, 0)
+      assert_eq(host_process_run(harness, ["git", "add", "--all"], root).exit_code, 0)
+      const untracked = if windows {
+        "untracked café file.py"
+      } else {
+        "untracked café\tfile.py"
+      }
+      harness.fs.write_text(path_join(root, untracked), "def new_source():\n    return 2\n")
+      harness.fs.mkdir(path_join(root, ".harn"))
+      harness.fs.write_text(path_join(root, ".harn/session-store.sqlite"), "private runtime state")
+      assert_eq(
+        host_process_run(harness, ["git", "add", "-f", "--", ".harn/session-store.sqlite"], root)
+          .exit_code,
+        0,
+      )
+      const inventory = git_inventory(harness, root)
+      assert(inventory.complete && inventory.source == "git")
+      assert_eq(len(inventory.paths), len(tracked) + 1)
+      for path in tracked + [untracked] {
+        assert(
+          inventory.paths.contains(path),
+          "the exact filename must survive Git capture: ${json_stringify(path)} in ${json_stringify(inventory.paths)}",
+        )
+      }
+      assert(!inventory.paths.contains(".harn/session-store.sqlite"))
+      return nil
+    },
+  )
+}
+
+pipeline test_unicode_git_source_reaches_the_outline_with_its_summary(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = "catalogue café.py"
+      harness.fs.write_text(path_join(root, path), "def unique_codes(codes):\n    return codes\n")
+      assert_eq(host_process_run(harness, ["git", "init", "-q"], root).exit_code, 0)
+      assert_eq(host_process_run(harness, ["git", "add", "--all"], root).exit_code, 0)
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      const outline = with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "workspace", method: "project_root", result: root},
+            {capability: "runtime", method: "pipeline_input", result: {}},
+            {capability: "project", method: "skills", unregistered_ok: true, result: []},
+            {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+          ],
+          llm: [],
+        },
+        { _ -> build_workspace_outline_result(harness, [], 2500) },
+      )
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      assert_eq(len(outline.entries), 1)
+      assert_eq(outline.entries[0].path, path)
+      assert(outline.entries[0].line_count > 0)
+      assert(outline.entries[0].summary.contains("def unique_codes(codes):"))
+      return nil
+    },
+  )
+}
+
+pipeline test_outline_keeps_delimiters_inside_one_filename() {
+  assert_eq(outline_entry_line({path: "café.py", line_count: 9}), "  café.py (9L)")
+  assert_eq(
+    outline_entry_line({path: "new\nline\tname.py", line_count: 3}),
+    "  \"new\\nline\\tname.py\" (3L)",
+  )
+}
+
+pipeline test_outline_preserves_filename_whitespace_after_context_rendering() {
+  const entry = outline_entry_line({path: " leading and trailing .py ", line_count: 3})
+  const rendered = render_workspace_outline_block([entry])
+  assert_eq(split(rendered, "\n")[1], "\" leading and trailing .py \" (3L)")
+  assert_eq(outline_entry_line({path: "trailing.py ", line_count: 3}), "  \"trailing.py \" (3L)")
+}
+
+pipeline test_complete_unicode_capture_needs_no_artifact(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
+      const records = "café.py\0"
+      const inventory = with_scenario(
+        harness,
+        {
+          capabilities: [
+            {
+              capability: "process",
+              method: "exec",
+              repeat: true,
+              result: {
+                exit_code: 0,
+                stdout: records,
+                byte_count: bytes_len(bytes_from_string(records)),
+                stdout_path: "",
+              },
+            },
+          ],
+          llm: [],
+        },
+        { _ -> git_inventory(harness, root) },
+      )
+      assert(inventory.complete && len(inventory.dropped) == 0)
+      assert_eq(inventory.paths, ["café.py"])
+      return nil
+    },
+  )
+}

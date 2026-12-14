@@ -1,0 +1,105 @@
+// tests/test_languages_present.harn
+//
+// Routing, skill activation and grounding read the languages actually present,
+// never a project-wide primary language. The fixture is the polyglot shape that
+// misrouted before: the fingerprint and the topology both call the repository
+// Swift, the task touches only Python, and one directory mixes Python and Go.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import { detect_active_skill_report } from "../../pipelines/lib/context/skill-activation"
+import { ranked_dispatch_ids_for_grounding } from "../../pipelines/lib/grounding/lang-authoring"
+import { host_metadata_set } from "../../pipelines/lib/host/metadata"
+import { languages_present_under } from "../../pipelines/lib/host/project-facts"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import { profile_for_test_path } from "../../pipelines/lib/runtime/test-command"
+
+/** What a polyglot repository's fingerprint reports: Swift primary, Python present. */
+const SWIFT_PRIMARY_FINGERPRINT: dict = {
+  primary_language: "swift",
+  languages: ["python"],
+  package_managers: [],
+  has_ci: false,
+}
+
+const SCAN_RESULT: string = """{
+  "project": {"totalFiles": 4, "totalLines": 40, "languages": [{"name": "Swift", "fileCount": 9, "lineCount": 900}]},
+  "files": [
+    {"relativePath": "tools/report.py", "language": "python", "churnScore": 0},
+    {"relativePath": "tools/fetch.go", "language": "go", "churnScore": 0},
+    {"relativePath": "scripts/lint.py", "language": "python", "churnScore": 0},
+    {"relativePath": "scripts/README.md", "language": "markdown", "churnScore": 0}
+  ]
+}"""
+
+fn with_polyglot_workspace(harness: Harness, body: fn(string) -> nil) -> nil {
+  return with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".burin"))
+      harness.fs.mkdir(path_join(root, ".burin", "index"))
+      harness.fs.write_text(path_join(root, ".burin", "index", "scan-result.json"), SCAN_RESULT)
+      harness.fs.mkdir(path_join(root, "scripts"))
+      harness.fs.write_text(path_join(root, "scripts", "lint.py"), "print('ok')\n")
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {capability: "workspace", method: "project_root", result: root, repeat: true},
+          {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
+        ],
+        { _ ->
+          host_project_root_reset_cache()
+          host_fs_cache_invalidate_all()
+          // `primary_language` is what the root entry used to carry; the
+          // reader must ignore it. `ios` holds no scanned file, so its marker
+          // is the only evidence for it.
+          host_metadata_set(
+            harness.project,
+            "",
+            "topology",
+            {
+              projects: [
+                {path: ".", primary_language: "swift", project_marker: "workspace"},
+                {path: "ios", marker_language: "swift", project_marker: "Package.swift"},
+              ],
+            },
+          )
+          body(root)
+          host_metadata_set(harness.project, "", "topology", {projects: []})
+          host_project_root_reset_cache()
+          host_fs_cache_invalidate_all()
+        },
+      )
+    },
+  )
+}
+
+pipeline test_languages_present_replace_the_project_primary_language(harness: Harness) {
+  with_polyglot_workspace(
+    harness,
+    { root ->
+      // A directory holding two languages names neither.
+      assert_eq(languages_present_under(harness, "tools"), ["go", "python"])
+      assert_eq(
+        profile_for_test_path(harness, "tools")?.id,
+        nil,
+        "a two-language directory must not resolve the project primary's test profile",
+      )
+      // A test profile comes only from the file's own extension.
+      assert_eq(profile_for_test_path(harness, "scripts")?.id, nil)
+      assert_eq(profile_for_test_path(harness, "scripts/lint.py")?.id, "python")
+      // Skill cards and grounding follow the present set, not the primary.
+      const names = detect_active_skill_report(harness, root, SWIFT_PRIMARY_FINGERPRINT, [])?.names
+        ?? []
+      assert(names.contains("python-scripting"), "the present language keeps its card: ${names}")
+      assert(!names.contains("swift-scripting"), "the fingerprint primary adds no card: ${names}")
+      const grounded = ranked_dispatch_ids_for_grounding(
+        harness,
+        path_join(root, "scripts"),
+        SWIFT_PRIMARY_FINGERPRINT,
+      )
+      assert_eq(grounded, ["python"], "grounding ranks only languages present")
+    },
+  )
+}

@@ -1,0 +1,59 @@
+import { ToolRegistry } from "std/tools"
+import { emit_review_with_shape_check } from "../runtime/review-comment-shape"
+import { REVIEW_SEVERITIES, review_context } from "../runtime/review-receipt"
+import { TOOL_HANDLER_OUTPUT_SCHEMA, tool_handler_envelope } from "../types/tool-handler-result"
+import { define_review_diff_tool } from "./review-diff-tool"
+
+/** Bind the review's validated context to its terminal receipt writer. */
+pub fn define_review_tool(tools: ToolRegistry, harness: Harness) -> ToolRegistry {
+  const review_ctx = unwrap(review_context(harness))
+  const with_emit = tool_define(
+    tools,
+    "emit_review",
+    harness.fs.render_prompt(
+      "@prompts/mode/review-tool.harn.prompt",
+      {severities: join(REVIEW_SEVERITIES, " | ")},
+    ),
+    {
+      // The nested finding contract must reach the first submission, before any refusal.
+      compact: false,
+      namespace: "interaction",
+      executor: "harn",
+      handler: { args ->
+        tool_handler_envelope(emit_review_with_shape_check(harness, review_ctx, args))
+      },
+      parameters: {
+        findings: {
+          type: "array",
+          description: "One entry per defect mechanism; empty when clean.",
+          required: true,
+        },
+        resolutions: {
+          type: "array",
+          description:
+            "One exact-head verdict per prior fingerprint. Follow the row contract in <prior_review_findings>.",
+          required: true,
+        },
+        corrections: {
+          type: "array",
+          description:
+            "Explicit replacements: {candidate_id, replacement_rule}, using the pending identity returned by a refused emit and one substantive finding with that rule.",
+          required: false,
+        },
+        summary: {
+          type: "string",
+          description: "One short paragraph on the verdict and material coverage limits.",
+          required: false,
+        },
+        approach: {
+          type: "string",
+          description:
+            "Three to five lines judging the approach against the pull request's goal and the existing owners.",
+          required: false,
+        },
+      },
+      returns: TOOL_HANDLER_OUTPUT_SCHEMA,
+    },
+  )
+  return define_review_diff_tool(with_emit, review_ctx.diff_input)
+}

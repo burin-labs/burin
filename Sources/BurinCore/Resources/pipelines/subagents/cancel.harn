@@ -1,0 +1,49 @@
+// subagents/cancel.harn
+//
+// Cancel a specific subagent by handle. Wraps the
+// `__host_worker_close(worker)` primitive so the host can drive a
+// cancel from the `/subagents` TUI modal + `burin subagents cancel
+// <handle>` CLI (#944).
+//
+// `__host_worker_close` is the canonical teardown primitive: it sets
+// the cooperative cancel token, aborts the task handle, marks the
+// worker `cancelled`, persists a final state snapshot when carry
+// policy requires, and unregisters any auto-resume timer.
+//
+// Input envelope (passed in via `BURIN_PIPELINE_INPUT_JSON`):
+//
+//     {
+//       "handle": "wkr_a1f3",
+//       "reason": "operator-cancelled via CLI"   // optional, advisory
+//     }
+//
+// Output (host_set_result):
+//
+//     {
+//       "ok": true,
+//       "handle": "wkr_a1f3",
+//       "cancelled_at": "2026-05-21T11:00:00Z"
+//     }
+//
+// On any error (unknown handle, etc.) the pipeline returns
+// `{ok: false, error: "..."}` so callers don't need to disambiguate
+// Harn errors from pipeline-side errors.
+import { host_set_result } from "../lib/host/runtime"
+import "../lib/runtime/one-shot"
+
+pipeline default(harness: Harness) {
+  const input: dict = pipeline_input(harness.env) ?? {}
+  const handle = input?.handle ?? ""
+  if handle == "" {
+    host_set_result(
+      harness,
+      json_stringify({ok: false, error: "subagents cancel: missing `handle`"}),
+    )
+    return
+  }
+  const result = __host_worker_close(handle)
+  host_set_result(
+    harness,
+    json_stringify({ok: true, handle: handle, cancelled_at: result?.finished_at ?? ""}),
+  )
+}

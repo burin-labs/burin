@@ -1,0 +1,131 @@
+/**
+ * The round budget ends #10100's loop: from round three a new blocking
+ * finding posts as a comment unless it proves a regression against an
+ * earlier reviewed head or sits on a protected path.
+ */
+import { ReviewCommandEvidence } from "../../pipelines/lib/runtime/review-command-evidence"
+import {
+  ReviewFinding,
+  review_finding_with_round_budget,
+} from "../../pipelines/lib/runtime/review-finding"
+import { normalize_review_finding } from "../../pipelines/lib/runtime/review-receipt"
+
+const HEAD: string = "1dde79c6dd97076c36815e7b5fb0fd8edbeb1463"
+
+const EARLIER: string = "11766de17114d1528f2ec5cd3a22e620140a7dfa"
+
+const MIDDLE: string = "78a6fa9e0000000000000000000000000000beef"
+
+const CHECK: string = "regression-11766de17114.harn"
+
+const PROOF: string = "git archive " + EARLIER
+  + " --output .harn-tmp/earlier.tar && mkdir .harn-tmp/earlier-tree"
+  + " && tar -xf .harn-tmp/earlier.tar -C .harn-tmp/earlier-tree"
+  + " && cd .harn-tmp/earlier-tree && Sources/BurinCore/Resources/bin/harn test "
+  + CHECK
+
+fn sibling(file: string, rule: string, regression: dict) -> ReviewFinding {
+  const raw = {
+    file: file,
+    line: 12,
+    rule: rule,
+    quote: "const clauses = lines.join(\" \")",
+    claim: "A wrapped prohibition loses its object, so `Do not push` reads as a bare command.",
+    severity: "issue",
+    blocking: true,
+    attribution: {
+      cause: "change_caused",
+      reason: "the change joins wrapped lines",
+      evidence: "the probe at this head",
+      change: {file: file, removed_line: "", added_line: "const clauses = lines.join(\" \")"},
+    },
+    regression: regression,
+  }
+  const finding = normalize_review_finding(raw)
+  if finding == nil {
+    throw "the fixture finding normalizes"
+  }
+  return finding
+}
+
+fn evidence(exit: int) -> ReviewCommandEvidence {
+  return {completed: [PROOF], exits: {[PROOF]: exit}, refused: [], side_channel_denials: {}}
+}
+
+fn decided(finding: ReviewFinding, heads: list<string>, carried: list<string>, exit: int) {
+  return review_finding_with_round_budget(
+    finding,
+    heads,
+    HEAD,
+    evidence(exit),
+    carried,
+    [CHECK],
+    [],
+  )
+}
+
+pipeline test_round_three_sibling_posts_as_a_comment(harness: Harness) {
+  const finding = sibling("src/task-clauses.ts", "wrapped-object", {})
+  const round_two = decided(finding, [EARLIER], [], 0)
+  assert_eq(round_two.refusal, "")
+  assert(round_two.finding.blocking, "round two still withholds under the ordinary rules")
+  const round_three = decided(finding, [EARLIER, MIDDLE], [], 0)
+  assert_eq(round_three.refusal, "")
+  assert(!round_three.finding.blocking, "a new round-three sibling posts as a comment (#10100)")
+  const carried = decided(finding, [EARLIER, MIDDLE], ["wrapped-object"], 0)
+  assert(carried.finding.blocking, "a carried rule is re-decided on its thread, not capped")
+}
+
+pipeline test_round_three_regression_still_withholds(harness: Harness) {
+  const finding = sibling("src/task-clauses.ts", "wrapped-object", {head: EARLIER, command: PROOF})
+  const proven = decided(finding, [EARLIER, MIDDLE], [], 0)
+  assert_eq(proven.refusal, "")
+  assert(proven.finding.blocking, "a proven regression against an earlier reviewed head withholds")
+  const failed = decided(finding, [EARLIER, MIDDLE], [], 1)
+  assert(failed.refusal.contains("regression.command"), "a failing check proves nothing")
+  const named_only = "Sources/BurinCore/Resources/bin/harn test " + CHECK
+  const fake = sibling(
+    "src/task-clauses.ts",
+    "wrapped-object",
+    {head: EARLIER, command: named_only},
+  )
+  const named_evidence: ReviewCommandEvidence = {
+    completed: [named_only],
+    exits: {[named_only]: 0},
+    refused: [],
+    side_channel_denials: {},
+  }
+  assert(
+    review_finding_with_round_budget(
+      fake,
+      [EARLIER, MIDDLE],
+      HEAD,
+      named_evidence,
+      [],
+      [CHECK],
+      [],
+    ).refusal
+      .contains("regression.command"),
+    "a hash in a passing test filename does not prove historical behavior",
+  )
+  const stranger = sibling(
+    "src/task-clauses.ts",
+    "wrapped-object",
+    {head: "0123456789abcdef0123456789abcdef01234567", command: PROOF},
+  )
+  assert(
+    decided(stranger, [EARLIER, MIDDLE], [], 0).refusal.contains("regression.head"),
+    "only a head this reviewer reviewed counts",
+  )
+}
+
+pipeline test_round_three_protected_path_still_withholds(harness: Harness) {
+  const finding = sibling(
+    "Sources/BurinCore/Resources/pipelines/lib/tools/run.harn",
+    "wrapped-object",
+    {},
+  )
+  const late = decided(finding, [EARLIER, MIDDLE], [], 0)
+  assert_eq(late.refusal, "")
+  assert(late.finding.blocking, "a protected path is never capped")
+}

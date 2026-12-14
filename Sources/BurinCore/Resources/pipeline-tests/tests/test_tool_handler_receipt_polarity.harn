@@ -1,0 +1,381 @@
+import { agent_capture_events } from "std/agent/events"
+import { agent_tool_result_is_ok, agent_tool_result_outcome } from "std/agent/tool_lifecycle"
+import { ScenarioConfig, with_capability_fixtures, with_scenario, with_temp_dir } from "std/testing"
+import { host_codeindex_ensure_initialised } from "../../pipelines/lib/host/codeindex"
+import { computer_tool_envelope } from "../../pipelines/lib/host/computer"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { define_connected_service_tools } from "../../pipelines/lib/integrations/assistant-tools"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { tool_contracts } from "../../pipelines/lib/tools/surface"
+import { tool_handler_object_envelope } from "../../pipelines/lib/types/tool-handler-result"
+import { unified_loop_host_mocks } from "./unified_loop_test_helpers"
+
+fn tool_by_name(contracts: dict, name: string) -> dict? {
+  for entry in contracts?.tools ?? [] {
+    if entry?.name == name {
+      return entry
+    }
+  }
+  return nil
+}
+
+pipeline test_registered_service_refusals_reach_the_lifecycle_classifier(harness: Harness) {
+  const contracts = define_connected_service_tools(harness, tool_registry())
+  for name in [
+    "find_flights",
+    "book_test_flight",
+    "check_calendar",
+    "change_calendar",
+    "read_email",
+    "change_email",
+    "read_connected_service",
+  ] {
+    const registered = tool_by_name(contracts, name)
+    assert(registered != nil, "the service tool must be registered: ${name}")
+    const result = registered.handler({})
+    assert_eq(result.schema, "harn.agent_tool_handler_result.v2")
+    assert_eq(result.data.ok, false)
+    assert_eq(result.text, json_stringify(result.data), "retain the original model observation")
+    assert_eq(agent_tool_result_is_ok(agent_tool_result_outcome(result)), false, name)
+  }
+  const data = {ok: true, provider: "fixture", data: {items: ["nonempty"]}}
+  const accepted = tool_handler_object_envelope(data)
+  assert_eq(accepted.data, data)
+  assert_eq(accepted.text, json_stringify(data))
+  assert_eq(agent_tool_result_is_ok(agent_tool_result_outcome(accepted)), true)
+  const unmeasured = try {
+    tool_handler_object_envelope({data: []})
+  }
+  assert(!is_ok(unmeasured), "an absent producer disposition cannot read as success")
+}
+
+pipeline test_registered_computer_refusal_retains_its_screenshot_channel(harness: Harness) {
+  const computer = tool_by_name(tool_contracts(harness), "computer")
+  assert(computer != nil)
+  const refused = computer.handler({action: "unknown"})
+  assert_eq(agent_tool_result_is_ok(agent_tool_result_outcome(refused)), false)
+  assert(refused.text.contains("Unknown computer action"))
+  assert_eq(refused.screenshot, nil)
+  const image = {
+    base64: "fixture-image",
+    media_type: "image/png",
+    width: 2,
+    height: 3,
+    scale_factor: 1.0,
+  }
+  const accepted = computer_tool_envelope(
+    {ok: true, text: "Captured screenshot 2x3.", screenshot: image},
+  )
+  assert_eq(agent_tool_result_is_ok(agent_tool_result_outcome(accepted)), true)
+  assert_eq(accepted.screenshot, image)
+  assert_eq(accepted.data.screenshot, image)
+  assert_eq(accepted.text, "Captured screenshot 2x3.")
+}
+
+fn with_isolated_project_root(harness: Harness, body: any) {
+  host_project_root_reset_cache()
+  const attempted = try {
+    with_temp_dir(
+      harness.fs,
+      { root ->
+        with_scenario(
+          harness,
+          {capabilities: [{capability: "workspace", method: "project_root", result: root}]},
+          { _ -> body(root) },
+        )
+      },
+    )
+  }
+  host_project_root_reset_cache()
+  if !is_ok(attempted) {
+    throw unwrap_err(attempted)
+  }
+  return unwrap(attempted)
+}
+
+pipeline test_registered_structural_handlers_retain_typed_rejections(harness: Harness) {
+  with_isolated_project_root(
+    harness,
+    { _root ->
+      const contracts = tool_contracts(harness)
+      for name in ["find_references", "scan_workspace", "run_codemod"] {
+        const registered = tool_by_name(contracts, name)
+        assert(registered != nil, "the structural tool must be registered: ${name}")
+        const result = registered.handler({})
+        assert_eq(result?.data?.dispatch_status, "rejected")
+        assert(result.text != "", "the refusal must retain actionable guidance: ${name}")
+        const outcome = agent_tool_result_outcome(result)
+        assert(!agent_tool_result_is_ok(outcome), "a refused tool is not a completed operation")
+        assert(
+          schema_is(result.data, schema_from_json_schema(registered.outputSchema)),
+          "the registered machine contract must accept the real producer receipt: ${name}",
+        )
+      }
+    },
+  )
+}
+
+@serial(group: "codeindex")
+pipeline test_registered_reference_receipts_distinguish_unavailable_from_measured_zero(
+  harness: Harness,
+) {
+  with_isolated_project_root(
+    harness,
+    { root ->
+      host_codeindex_ensure_initialised(pick(harness, ["env", "code_index"]), root)
+      const references = tool_by_name(tool_contracts(harness), "find_references")
+      assert(references != nil, "the reference tool must be registered")
+      const args = {symbol: "unused", path: "src/source.vendor", line: 1, col: 1}
+      const payload_schema = {
+        type: "dict",
+        required: ["status", "call_site_count"],
+        properties: {status: {type: "string"}, call_site_count: {type: "int"}},
+      }
+      for observation in [
+        {
+          success: true,
+          locations: [{path: "src/use.vendor", line: 2, col: 3}],
+          status: "found",
+          dispatch: "completed",
+          ok: true,
+          count: 1,
+        },
+        {
+          success: true,
+          locations: [],
+          status: "no_references",
+          dispatch: "completed",
+          ok: true,
+          count: 0,
+        },
+        {
+          success: false,
+          locations: [],
+          status: "unverified",
+          dispatch: "rejected",
+          ok: false,
+          count: 0,
+        },
+      ] {
+        with_capability_fixtures(
+          harness.testing,
+          [
+            {
+              capability: "tools",
+              method: "invoke",
+              unregistered_ok: true,
+              result: pick(observation, ["success", "locations"]),
+            },
+          ],
+          { _ ->
+            const calls_before = len(harness.testing.calls())
+            const result = references.handler(args)
+            const payload = unwrap(schema_check(json_parse(result.text), payload_schema))
+            assert_eq(payload.status, observation.status)
+            assert_eq(payload.call_site_count, observation.count)
+            assert_eq(result.data.dispatch_status, observation.dispatch)
+            assert_eq(agent_tool_result_is_ok(agent_tool_result_outcome(result)), observation.ok)
+            assert(schema_is(result.data, schema_from_json_schema(references.outputSchema)))
+            assert_eq(
+              len(harness.testing.calls()) - calls_before,
+              1,
+              "the registered handler must reach the language server",
+            )
+          },
+        )
+      }
+      const indexed = references.handler({symbol: "unused"})
+      const indexed_payload = unwrap(schema_check(json_parse(indexed.text), payload_schema))
+      assert_eq(indexed_payload.status, "not_found")
+      assert_eq(indexed.data.dispatch_status, "completed")
+      assert(agent_tool_result_is_ok(agent_tool_result_outcome(indexed)))
+    },
+  )
+}
+
+pipeline test_registered_rules_preserve_scan_preview_and_applied_bytes(harness: Harness) {
+  with_isolated_project_root(
+    harness,
+    { root ->
+      const path = root + "/app.js"
+      harness.fs.write_text(path, "console.log(1)\n")
+      const contracts = tool_contracts(harness)
+      const scan = tool_by_name(contracts, "scan_workspace")
+      const scanned = scan.handler(
+        {pattern: "console.log($ARG)", language: "javascript", path: root},
+      )
+      assert_eq(scanned.data.dispatch_status, "completed")
+      const scan_payload = unwrap(
+        schema_check(
+          json_parse(scanned.text),
+          {
+            type: "dict",
+            required: ["summary"],
+            properties: {
+              summary: {type: "dict", required: ["matches"], properties: {matches: {type: "int"}}},
+            },
+          },
+        ),
+      )
+      assert_eq(scan_payload.summary.matches, 1)
+      const codemod = tool_by_name(contracts, "run_codemod")
+      const args = {
+        pattern: "console.log($ARG)",
+        fix: "debug($ARG)",
+        language: "javascript",
+        safety: "behavior-preserving",
+        path: root,
+      }
+      const preview = codemod.handler(args)
+      assert_eq(preview.data.dispatch_status, "completed")
+      assert_eq(preview.data.mutation_status, "not_applied")
+      assert_eq(harness.fs.read_text(path), "console.log(1)\n")
+      const preview_payload = unwrap(
+        schema_check(
+          json_parse(preview.text),
+          {type: "dict", required: ["preview_id"], properties: {preview_id: {type: "string"}}},
+        ),
+      )
+      const applied = codemod.handler(
+        args + {dry_run: false, preview_id: preview_payload.preview_id},
+      )
+      assert_eq(applied.data.dispatch_status, "completed")
+      assert_eq(applied.data.mutation_status, "applied")
+      assert_eq(applied.data.changed_paths, ["app.js"])
+      assert_eq(harness.fs.read_text(path), "debug(1)\n")
+    },
+  )
+}
+
+pipeline test_registered_glob_receipts_distinguish_rejection_from_empty_success(harness: Harness) {
+  with_isolated_project_root(
+    harness,
+    { _root ->
+      const glob = tool_by_name(tool_contracts(harness), "glob")
+      assert(glob != nil, "glob contract must exist")
+      const rejected = glob.handler({})
+      const rejected_outcome = agent_tool_result_outcome(rejected)
+      assert(
+        agent_tool_result_is_ok(rejected_outcome) == false,
+        "a real registered-handler refusal must be receipted not-ok",
+      )
+      assert(
+        rejected_outcome.error_category == "schema_validation",
+        "missing required input must retain its typed lifecycle category",
+      )
+      assert(
+        rejected?.data?.dispatch_status == "rejected",
+        "the producer rejection fact must survive the Harn handler envelope",
+      )
+      const empty = glob.handler({pattern: "**/definitely-absent-6259-fixture"})
+      const empty_outcome = agent_tool_result_outcome(empty)
+      assert(
+        agent_tool_result_is_ok(empty_outcome) == true,
+        "a glob that ran and found no files is a successful negative observation",
+      )
+      assert(
+        empty?.data?.dispatch_status == "completed",
+        "the producer completion fact must distinguish no-match from refusal",
+      )
+      return nil
+    },
+  )
+}
+
+pipeline test_registered_look_validates_machine_data_and_preserves_nonempty_text(harness: Harness) {
+  with_isolated_project_root(
+    harness,
+    { root ->
+      const marker = "known nonempty inspection result"
+      harness.fs.write_text(root + "/inspection.txt", marker + "\n")
+      const look = tool_by_name(tool_contracts(harness), "look")
+      assert(look != nil, "look contract must exist")
+      const envelope = look.handler({file: "inspection.txt", intent: "read"})
+      assert_eq(envelope?.data?.dispatch_status, "completed")
+      assert(envelope.text.contains(marker), "the registered handler must read the actual file")
+      assert(type_of(look.outputSchema) == "dict", "the output contract must be present")
+      const output_schema = schema_from_json_schema(look.outputSchema)
+      assert(
+        schema_is(envelope.data, output_schema),
+        "Harn validates the machine payload rather than the presentation text",
+      )
+      assert(!schema_is({}, output_schema), "missing dispatch facts must not validate")
+      assert(
+        !schema_is({dispatch_status: "invented"}, output_schema),
+        "an invalid producer status must not validate",
+      )
+      assert(!schema_is(envelope.text, output_schema), "text is not a machine payload")
+    },
+  )
+}
+
+pipeline test_registered_git_receipts_a_real_nonzero_command_as_completed(harness: Harness) {
+  const git = tool_by_name(tool_contracts(harness), "git")
+  assert(git != nil, "git contract must exist")
+  const envelope = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "process",
+        method: "exec",
+        result: {
+          status: "failed",
+          success: false,
+          exit_code: 1,
+          stdout: "",
+          stderr: "working tree has a real negative result",
+        },
+      },
+    ],
+    { _ -> git.handler({operation: "status"}) },
+  )
+  const outcome = agent_tool_result_outcome(envelope)
+  assert(
+    agent_tool_result_is_ok(outcome) == true,
+    "a git process that ran and exited nonzero must remain a successful tool observation",
+  )
+  assert(
+    envelope?.data?.dispatch_status == "completed",
+    "the producer must distinguish a command result from a dispatch rejection",
+  )
+}
+
+fn live_glob_rejection_scenario() -> ScenarioConfig {
+  return {
+    capabilities: unified_loop_host_mocks({selected_tool_format: "native"}),
+    llm: [
+      {tool_calls: [{id: "glob-missing-pattern", name: "glob", arguments: {}}]},
+      {text: "<done>##DONE##</done>"},
+    ],
+  }
+}
+
+pipeline test_live_agent_turn_records_registered_handler_rejection_as_error(harness: Harness) {
+  with_scenario(
+    harness,
+    live_glob_rejection_scenario(),
+    { _ ->
+      const session = "tool-handler-rejection-" + harness.random.uuid()
+      const captured = agent_capture_events(
+        harness.agent,
+        session,
+        fn() { return run_turn(harness, {session_id: session}, "Find project files.", "agent") },
+      )
+      let result: dict? = nil
+      for event in captured?.events ?? [] {
+        if event?.type == "tool_call_update" && event?.tool_name == "glob"
+          && type_of(event?.raw_output)
+            == "dict" {
+          result = event.raw_output
+        }
+      }
+      assert(result != nil, "the live turn must publish the glob tool result")
+      const outcome = agent_tool_result_outcome(result)
+      assert(
+        agent_tool_result_is_ok(outcome) == false,
+        "the canonical agent loop must record the handler rejection as an error",
+      )
+      assert_eq(outcome.error_category, "schema_validation")
+    },
+  )
+}

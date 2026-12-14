@@ -1,0 +1,290 @@
+/**
+ * The shape a review comment must have before it is posted.
+ *
+ * Most of a review receipt is machinery nobody reads. Two fields are not:
+ * `summary` and each finding's `claim` are posted to a pull request and read by
+ * a person, so their length and their voice are product behaviour rather than
+ * style.
+ *
+ * The reference failure is a 2400-character comment that opened with
+ * "Reviewed at head <sha>" and spent four paragraphs on how the review had been
+ * conducted before reaching the ask. Everything it said about the code was
+ * true. Almost nobody would have read far enough to find out.
+ *
+ * Two defect classes, both mechanical, both cheap to check:
+ *
+ * - TOO LONG, counted in words, because a word count is what the prompt asks
+ *   for and what a person can check by hand.
+ * - PROCESS NARRATION, matched against a closed list of phrases that only
+ *   appear when a review is describing itself. The list is closed on purpose.
+ *   An open heuristic here would refuse honest findings, and a refused finding
+ *   costs a reader more than a wordy one.
+ *
+ * Backticked spans are stripped before matching, because a finding may quote a
+ * line of code containing one of these phrases, and a check that fires on the
+ * quote punishes the finding for saying what the code says.
+ *
+ * The module owns the contract end to end: what counts as a defect, what the
+ * model is told, how many times it may be handed back, and the call through to
+ * the receipt writer once the text is in contract. The tool surface calls one
+ * function and knows none of it.
+ */
+import {
+  ToolHandlerDispatchResult,
+  tool_handler_completed,
+  tool_handler_rejected,
+} from "../types/tool-handler-result"
+import { review_candidate_correction_feedback } from "./review-candidates"
+import {
+  ReviewContext,
+  emit_review_handler,
+  prepare_review_candidates,
+  review_staging_identity,
+} from "./review-receipt"
+
+/** A finding's claim, in words. Prompt asks for eighty; this is the veto line. */
+pub const MAX_CLAIM_WORDS: int = 100
+
+/** The summary is a paragraph, so it gets more room than one finding. */
+pub const MAX_SUMMARY_WORDS: int = 140
+
+/**
+ * Phrases that only appear when a review narrates itself.
+ *
+ * Matched as substrings of the lowercased text with code spans removed. Keep
+ * this list short and specific: a phrase with an innocent reading in ordinary
+ * English does not belong here, because the cost of a false refusal is a lost
+ * finding.
+ */
+const NARRATION_PHRASES: list<string> = [
+  "reviewed at head",
+  "reviewed at commit",
+  "reviewed the diff",
+  "three-dot",
+  "three dot diff",
+  "i ran the",
+  "i ran a",
+  "i checked",
+  "i inspected",
+  "i read the",
+  "in this review",
+  "this review covers",
+  "this review was",
+  "my review",
+  "the review did not",
+  "i did not have time",
+  "files reviewed",
+  "reviewing at",
+]
+
+pub struct ReviewCommentDefect {
+  field: string
+  kind: string
+  detail: string
+}
+
+/**
+ * Blank out backticked spans so a quoted line cannot trip a phrase rule.
+ *
+ * Replaced with spaces rather than deleted, so two words either side of a code
+ * span do not fuse into a third word the word count never saw.
+ */
+pub fn without_code_spans(text: string) -> string {
+  let out = ""
+  let in_span = false
+  for ch in split(to_string(text ?? ""), "") {
+    if ch == "`" {
+      in_span = !in_span
+      out = out + " "
+    } else {
+      out = if in_span {
+        out + " "
+      } else {
+        out + ch
+      }
+    }
+  }
+  return out
+}
+
+/** Words, counted the way a person would count them. */
+pub fn word_count(text: string) -> int {
+  let count = 0
+  for word in split(to_string(text ?? "").trim(), " ") {
+    if word.trim() {
+      count = count + 1
+    }
+  }
+  return count
+}
+
+fn narration_phrase_in(text: string) -> string {
+  const prose = without_code_spans(text).lower()
+  for phrase in NARRATION_PHRASES {
+    if prose.contains(phrase) {
+      return phrase
+    }
+  }
+  return ""
+}
+
+/**
+ * A forty-character hexadecimal run is a commit hash and nothing else.
+ *
+ * Checked separately from the phrase list because the offending shape is the
+ * hash itself: "at `7c691a51...`" carries no phrase, and it is still the review
+ * telling a reader which revision it happened to run on.
+ */
+fn contains_commit_hash(text: string) -> bool {
+  const prose = without_code_spans(text).lower()
+  let run = 0
+  for ch in split(prose, "") {
+    if ch && "0123456789abcdef".contains(ch) {
+      run = run + 1
+      if run >= 40 {
+        return true
+      }
+    } else {
+      run = 0
+    }
+  }
+  return false
+}
+
+fn defects_in_field(field: string, text: string, max_words: int) -> list<ReviewCommentDefect> {
+  let out: list<ReviewCommentDefect> = []
+  const words = word_count(text)
+  if words > max_words {
+    out = out
+      + [
+        ReviewCommentDefect {
+          field: field,
+          kind: "too_long",
+          detail: "${to_string(words)} words, and the limit is ${to_string(max_words)}. "
+            + "Cut it to three to five short sentences that name what breaks, where, and the fix.",
+        },
+      ]
+  }
+  const phrase = narration_phrase_in(text)
+  if phrase {
+    out = out
+      + [
+        ReviewCommentDefect {
+          field: field,
+          kind: "narrates_the_review",
+          detail: "it says \"${phrase}\". A comment describes the code, never the review. "
+            + "How the review ran is already in the receipt and the workflow log.",
+        },
+      ]
+  }
+  if contains_commit_hash(text) {
+    out = out
+      + [
+        ReviewCommentDefect {
+          field: field,
+          kind: "names_a_commit",
+          detail: "it carries a commit hash. The reader is already looking at the change; "
+            + "the revision belongs in the receipt.",
+        },
+      ]
+  }
+  return out
+}
+
+/**
+ * Every shape defect in the two fields a person reads.
+ *
+ * An empty list is a comment that may be posted. The caller decides what to do
+ * with a non-empty one; nothing here refuses anything.
+ */
+pub fn review_comment_defects(summary: string, findings: list) -> list<ReviewCommentDefect> {
+  let out = defects_in_field("summary", to_string(summary ?? ""), MAX_SUMMARY_WORDS)
+  let index = 0
+  for finding in findings {
+    index = index + 1
+    const claim = to_string(finding?.claim ?? "")
+    out = out + defects_in_field("finding ${to_string(index)} claim", claim, MAX_CLAIM_WORDS)
+  }
+  return out
+}
+
+/**
+ * The refusal handed back to the model, or an empty string when there is none.
+ *
+ * One message naming every defect at once. Handing them back one at a time
+ * costs a round trip per defect and teaches the model to fix the last thing it
+ * was told rather than the shape.
+ */
+pub fn review_comment_refusal(defects: list<ReviewCommentDefect>) -> string {
+  guard len(defects) > 0 else {
+    return ""
+  }
+  let lines: list<string> = [
+    "This review was not posted. The text a person reads is out of contract:",
+    "",
+  ]
+  for defect in defects {
+    lines = lines + ["- ${defect.field}: ${defect.detail}"]
+  }
+  return join(
+    lines
+      + [
+        "",
+        "Call `emit_review` again with the same findings and shorter text. Keep every finding; "
+          + "this is about how they are written, not about which ones are true.",
+      ],
+    "\n",
+  )
+}
+
+/**
+ * How many times a review may be handed back to be shortened.
+ *
+ * Two, then it posts whatever it has. Fail OPEN, deliberately: a wordy review
+ * is worth more to a reader than no review, and the alternative is a shape
+ * rule that can burn a whole turn budget and leave the pull request with
+ * nothing on it.
+ */
+const REVIEW_SHAPE_RETRY_BUDGET: int = 2
+
+fn review_shape_retry_key(receipt_path: string) -> string {
+  return "burin.review_shape_refusals.${receipt_path}"
+}
+
+/**
+ * `emit_review`, with the comment's shape checked before it is written.
+ *
+ * The check sits here rather than inside the receipt writer because it is
+ * about the two fields that reach a person, not about the receipt: a refusal
+ * must leave the turn alive so the model can rewrite, and a receipt writer that
+ * refuses would end the turn with nothing on disk. So the refusal is a
+ * completed call, not a rejected one: the text asks for a rewrite and the
+ * turn goes on.
+ */
+pub fn emit_review_with_shape_check(
+  harness: Harness,
+  review_ctx: ReviewContext,
+  args: dict,
+) -> ToolHandlerDispatchResult {
+  const summary = to_string(args?.summary ?? "")
+  const prepared = prepare_review_candidates(harness.fs, review_ctx, args)
+  if is_err(prepared) {
+    const error = unwrap_err(prepared)
+    const message = "The review was not recorded. " + error.message
+    return error.kind == "write_failed" ? tool_handler_rejected(message) : tool_handler_completed(
+      message,
+    )
+  }
+  const findings = unwrap(prepared)
+  const defects: list<ReviewCommentDefect> = review_comment_defects(summary, findings)
+  const key = review_shape_retry_key(review_ctx.receipt_path)
+  const refused = to_int(harness.runtime.store_get(key)) ?? 0
+  if len(defects) > 0 && refused < REVIEW_SHAPE_RETRY_BUDGET {
+    harness.runtime.store_set(key, refused + 1)
+    return tool_handler_completed(
+      review_comment_refusal(defects)
+        + review_candidate_correction_feedback(review_staging_identity(review_ctx), findings),
+    )
+  }
+  return emit_review_handler(harness, review_ctx, args)
+}

@@ -1,0 +1,169 @@
+//
+//  DAPAdapterLaunchTests.swift
+//  BurinAppTests
+//
+//  Covers language selection and adapter failures through DebugManager,
+//  including a deterministic subprocess that rejects launch/configuration.
+//
+
+import XCTest
+import LSPClient
+@testable import BurinApp
+@testable import BurinCore
+
+@MainActor
+final class DAPAdapterLaunchTests: XCTestCase {
+
+    func testInvalidSavedPrivacyRefusesBeforeReplacingTheActiveDebugSession() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("debug-privacy-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let script = root.appendingPathComponent("debug.harn")
+        try "fn main() {}".write(to: script, atomically: true, encoding: .utf8)
+        let settings = root.appendingPathComponent("config.json")
+        try #"{"privacy":{"inferenceReach":"unrecognized","allowTrainingDiscounts":false}}"#
+            .write(to: settings, atomically: true, encoding: .utf8)
+
+        let manager = DebugManager.shared
+        let activeID = UUID()
+        let originalID = manager.activeDebugSessionId
+        let originalDebugging = manager.isDebugging
+        manager.activeDebugSessionId = activeID
+        manager.isDebugging = true
+        defer {
+            manager.activeDebugSessionId = originalID
+            manager.isDebugging = originalDebugging
+        }
+
+        let result = await manager.startHarn(
+            filePath: script.path,
+            projectRoot: root.path,
+            privacyProfilePath: settings.path
+        )
+
+        guard case .privacyConfigurationInvalid = result else {
+            return XCTFail("Expected saved privacy refusal before adapter or provider resolution, got \(result)")
+        }
+        XCTAssertEqual(manager.activeDebugSessionId, activeID)
+        XCTAssertTrue(manager.isDebugging)
+    }
+
+    func testRejectedLaunchAndConfigurationKeepTheirFailureAfterCleanup() async throws {
+        let adapter = #"""
+        import json, sys
+        seq = 0
+        def send(message):
+            global seq
+            seq += 1
+            message['seq'] = seq
+            payload = json.dumps(message).encode()
+            sys.stdout.buffer.write(('Content-Length: %d\r\n\r\n' % len(payload)).encode() + payload)
+            sys.stdout.buffer.flush()
+        while True:
+            headers = {}
+            while True:
+                line = sys.stdin.buffer.readline()
+                if not line: sys.exit(0)
+                if line == b'\r\n': break
+                key, value = line.decode().split(':', 1)
+                headers[key.lower()] = value.strip()
+            request = json.loads(sys.stdin.buffer.read(int(headers['content-length'])))
+            command = request['command']
+            rejected = command == sys.argv[1]
+            send({'type': 'response', 'request_seq': request['seq'], 'command': command,
+                  'success': not rejected, 'message': 'fixture rejected ' + command, 'body': {}})
+            if command == 'initialize': send({'type': 'event', 'event': 'initialized'})
+            if command == 'disconnect': break
+        """#
+        for rejectedCommand in ["launch", "configurationDone"] {
+            let manager = DebugManager.shared
+            let entry = HarnSessionEntry(kind: .debugLaunch, label: "rejected launch", projectRoot: "/tmp")
+            HarnSessionRegistry.shared.register(entry)
+            manager.activeDebugSessionId = entry.id
+            defer { HarnSessionRegistry.shared.remove(id: entry.id) }
+            await manager.startSession(
+                config: DebugAdapterConfig(adapterPath: "/usr/bin/python3", adapterArgs: ["-u", "-c", adapter, rejectedCommand], type: "test"),
+                projectRoot: "/tmp",
+                launchArgs: DebugLaunchConfig(program: "test", args: [], cwd: "/tmp", env: [:], stopOnEntry: false, type: "test")
+            )
+            let terminal = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                HarnSessionRegistry.shared.entry(id: entry.id)?.state == .failed
+            }, object: nil)
+            await fulfillment(of: [terminal], timeout: 5)
+            let failed = try XCTUnwrap(HarnSessionRegistry.shared.entry(id: entry.id))
+            XCTAssertEqual(failed.state, .failed, rejectedCommand)
+            let reason = failed.failureReason ?? ""
+            XCTAssertFalse(reason.isEmpty)
+            XCTAssertTrue(reason.contains("fixture rejected \(rejectedCommand)"), reason)
+            XCTAssertTrue(manager.outputLog.contains { $0.text == reason })
+            XCTAssertNil(manager.activeDebugSessionId)
+            XCTAssertFalse(manager.isDebugging)
+            await manager.stopSession()
+        }
+    }
+
+    func testFailedAdapterStartKeepsItsFailureAfterCleanup() async throws {
+        let manager = DebugManager.shared
+        let entry = HarnSessionEntry(kind: .debugLaunch, label: "missing adapter", projectRoot: "/tmp")
+        HarnSessionRegistry.shared.register(entry)
+        manager.activeDebugSessionId = entry.id
+        defer { HarnSessionRegistry.shared.remove(id: entry.id) }
+
+        let missing = "/tmp/missing-debug-adapter-\(UUID().uuidString)"
+        await manager.startSession(
+            config: DebugAdapterConfig(adapterPath: missing, adapterArgs: [], type: "test"),
+            projectRoot: "/tmp",
+            launchArgs: DebugLaunchConfig(program: "test", args: [], cwd: "/tmp", env: [:], stopOnEntry: false, type: "test")
+        )
+
+        let failed = try XCTUnwrap(HarnSessionRegistry.shared.entry(id: entry.id))
+        XCTAssertEqual(failed.state, .failed)
+        let reason = try XCTUnwrap(failed.failureReason)
+        XCTAssertTrue(reason.hasPrefix("Failed to start debug session:"))
+        XCTAssertTrue(manager.outputLog.contains { $0.text == reason })
+        XCTAssertNil(manager.activeDebugSessionId)
+        XCTAssertFalse(manager.isDebugging)
+    }
+
+    func testUnreadableFileReturnsFileUnreadable() async {
+        let manager = DebugManager.shared
+        let result = await manager.startForLanguage(
+            filePath: "/tmp/__definitely-does-not-exist__.py",
+            projectRoot: "/tmp"
+        )
+        if case .fileUnreadable = result {
+            // ok
+        } else {
+            XCTFail("Expected .fileUnreadable, got \(result)")
+        }
+    }
+
+    func testUnknownExtensionReturnsUnsupportedLanguage() async throws {
+        let projectRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dap-adapter-launch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: projectRoot) }
+
+        let tmp = projectRoot.appendingPathComponent("placeholder.xyznobody")
+        try "placeholder".write(to: tmp, atomically: true, encoding: .utf8)
+
+        let result = await DebugManager.shared.startForLanguage(
+            filePath: tmp.path,
+            projectRoot: projectRoot.path
+        )
+        if case .unsupportedLanguage(let ext) = result {
+            XCTAssertEqual(ext, "xyznobody")
+        } else {
+            XCTFail("Expected .unsupportedLanguage, got \(result)")
+        }
+    }
+
+    func testIsDebuggableGating() {
+        XCTAssertTrue(DebugManager.isDebuggable(fileExtension: "harn"))
+        XCTAssertTrue(DebugManager.isDebuggable(fileExtension: "py"))
+        XCTAssertTrue(DebugManager.isDebuggable(fileExtension: "go"))
+        XCTAssertTrue(DebugManager.isDebuggable(fileExtension: "rs"))
+        XCTAssertFalse(DebugManager.isDebuggable(fileExtension: "unheardof"))
+    }
+}

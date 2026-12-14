@@ -1,0 +1,1 @@
+this pull request rewrote the contract text you cite in {{ file }}. A change that edits the contract it implements is judged against its own updated text: cite the head's line, or drop the finding if the head's contract allows the behavior

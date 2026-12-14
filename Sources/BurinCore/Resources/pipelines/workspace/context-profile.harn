@@ -1,0 +1,41 @@
+// workspace/context-profile.harn — the `/context-profile` provenance
+// surface (issue #1512). Answers "which project context profiles are
+// active, and why" for both the Rust TUI and the macOS IDE without
+// re-implementing the resolver in either host.
+//
+// Resolution reuses the same editorial wiring the agent loop uses
+// (`lib/context/context-profile.harn`): it scans the workspace once,
+// honors the enable/disable toggle and per-profile overrides carried on
+// `pipeline_input.context_profile`, and reports the redacted provenance +
+// token delta the native resolver emits.
+//
+// Output streams:
+//   * `output_format: "json"` -> the curated `context_profile_summary`
+//     dict (consumed by the IDE inspector and headless assertions).
+//   * otherwise -> the human-readable provenance report.
+import {
+  context_profile_root,
+  context_profile_summary,
+  render_context_profile_report,
+  resolve_context_profile,
+} from "../lib/context/context-profile"
+import { host_pipeline_input, host_set_result } from "../lib/host/runtime"
+
+pipeline context_profile(harness: Harness, task: any) {
+  const input: dict = host_pipeline_input(harness.env) ?? {}
+  const output_format = to_string(input?.output_format ?? "text").lower()
+  const root = context_profile_root(harness)
+  // Reuse the fingerprint Burin already knows how to compute so the
+  // surface scans the tree the same single time the agent loop does.
+  const fingerprint = try {
+    harness.project.fingerprint(root)
+  } catch {
+    {}
+  }
+  const profile = resolve_context_profile(harness.project, root, fingerprint, input) ?? {}
+  if output_format == "json" || output_format == "jsonl" {
+    host_set_result(harness, json_stringify(context_profile_summary(profile, input)))
+    return
+  }
+  host_set_result(harness, render_context_profile_report(profile, input))
+}

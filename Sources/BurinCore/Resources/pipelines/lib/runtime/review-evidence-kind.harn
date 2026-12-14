@@ -1,0 +1,489 @@
+//! Deterministic review evidence classification, without host tool registration.
+import { command_policy_shell_parts, command_policy_shell_segments } from "../tools/shell-segments"
+import { review_command_words } from "./review-command-prefixes"
+
+/** Cargo subcommands that compile the crate graph. `fmt` and `metadata` do not. */
+const CARGO_COMPILE_SUBCOMMANDS: list<string> = [
+  "b",
+  "bench",
+  "build",
+  "c",
+  "check",
+  "ci",
+  "clippy",
+  "doc",
+  "install",
+  "lint",
+  "llvm-cov",
+  "miri",
+  "nextest",
+  "r",
+  "run",
+  "rustc",
+  "t",
+  "test",
+]
+
+/** SwiftPM subcommands that compile the package. */
+const SWIFT_COMPILE_SUBCOMMANDS: list<string> = ["build", "run", "test"]
+
+/** Programs that compile whatever they are handed. */
+const COMPILER_PROGRAMS: list<string> = ["rustc", "swiftc", "xcodebuild"]
+
+/** Flags that make a compiler program only report on itself or the project. */
+const COMPILER_QUERY_FLAGS: list<string> = [
+  "--help",
+  "--print",
+  "--version",
+  "-V",
+  "-help",
+  "-list",
+  "-print",
+  "-showBuildSettings",
+  "-showsdks",
+  "-version",
+]
+
+/**
+ * Make targets that compile, when the workspace has a Rust or Swift manifest at
+ * its root. Without one, `make test` is some other language's suite and is not
+ * this rule's business.
+ */
+const MAKE_COMPILE_TARGETS: list<string> = [
+  "bench",
+  "build",
+  "check",
+  "headless-reference",
+  "lint",
+  "rust-ci",
+  "swift-build",
+  "swift-test",
+  "test",
+  "test-app",
+  "test-one",
+]
+
+/** Shells whose `-c` argument is a command string to classify in turn. */
+const SHELL_PROGRAMS: list<string> = ["bash", "dash", "ksh", "sh", "zsh"]
+
+/** Wrapper scripts whose first argument is a cargo subcommand. */
+const CARGO_WRAPPERS: list<string> = ["cargo_with_worktree_build_dir.sh", "tui-cargo.sh"]
+
+/**
+ * Options placed before a cargo or swift subcommand whose value is the next
+ * word, such as `cargo --color never test` or `swift --package-path X test`.
+ * Without them the value would be read as the subcommand.
+ */
+const TOOL_OPTIONS_WITH_VALUE: list<string> = [
+  "--chdir",
+  "--color",
+  "--config",
+  "--configuration",
+  "--manifest-path",
+  "--package",
+  "--package-path",
+  "--scratch-path",
+  "--target-dir",
+  "-C",
+  "-Z",
+  "-c",
+  "-p",
+]
+
+/** The first word after `start` that is not a flag, a flag's value, or a `+toolchain` selector. */
+fn review_first_operand(words: list<string>, start: int) -> string {
+  let i = start
+  while i < len(words) {
+    const word = words[i]
+    if !word.starts_with("-") && !word.starts_with("+") {
+      return word
+    }
+    i = i + (TOOL_OPTIONS_WITH_VALUE.contains(word) ? 2 : 1)
+  }
+  return ""
+}
+
+/** Whether a `make` invocation names a compiling target. */
+fn review_make_compiles(words: list<string>) -> bool {
+  let i = 1
+  while i < len(words) {
+    const word = words[i]
+    if word == "-C" || word == "-f" {
+      i = i + 2
+      continue
+    }
+    if !word.starts_with("-") && !word.contains("=") && MAKE_COMPILE_TARGETS.contains(word) {
+      return true
+    }
+    i = i + 1
+  }
+  return false
+}
+
+/**
+ * The command string a shell runs with `-c` (also `-lc`, `-ec`, `-o pipefail -c`),
+ * or `nil` when the shell runs a script file or reads stdin instead.
+ */
+fn review_shell_script(words: list<string>) -> string? {
+  let i = 1
+  while i < len(words) {
+    const word = words[i]
+    if word == "-o" || word == "+o" {
+      i = i + 2
+      continue
+    }
+    if !word.starts_with("-") || word == "--" {
+      return nil
+    }
+    if !word.starts_with("--") && word.contains("c") {
+      return i + 1 < len(words) ? words[i + 1] : nil
+    }
+    i = i + 1
+  }
+  return nil
+}
+
+/** Whether one command's words compile Rust or Swift. */
+fn review_words_compile(words: list<string>, compiled_workspace: bool) -> bool {
+  if len(words) == 0 {
+    return false
+  }
+  const program = basename(words[0])
+  if COMPILER_PROGRAMS.contains(program) {
+    return !words.any({ word -> COMPILER_QUERY_FLAGS.contains(word.split("=")[0]) })
+  }
+  if program == "cargo" || CARGO_WRAPPERS.contains(program) {
+    return CARGO_COMPILE_SUBCOMMANDS.contains(review_first_operand(words, 1))
+  }
+  if program == "swift" {
+    return SWIFT_COMPILE_SUBCOMMANDS.contains(review_first_operand(words, 1))
+  }
+  if program == "make" || program == "gmake" {
+    return compiled_workspace && review_make_compiles(words)
+  }
+  if SHELL_PROGRAMS.contains(program) {
+    const script = review_shell_script(words)
+    return script != nil && review_compile_segment(script, compiled_workspace) != nil
+  }
+  // A build-slot or similar wrapper hands the real command over after `--`.
+  let i = 1
+  while i < len(words) {
+    if words[i] == "--" {
+      return review_words_compile(words[i + 1:], compiled_workspace)
+    }
+    i = i + 1
+  }
+  return false
+}
+
+/**
+ * The shell segment of `command` that compiles Rust or Swift, or `nil`.
+ *
+ * `compiled_workspace` says whether the workspace root carries a `Cargo.toml`
+ * or `Package.swift`; only then is a bare `make test` read as a compile.
+ */
+pub fn review_compile_segment(command: string, compiled_workspace: bool) -> string? {
+  for line in to_string(command ?? "").split("\n") {
+    for segment in command_policy_shell_segments(line) {
+      if review_words_compile(review_command_words(segment), compiled_workspace) {
+        return segment
+      }
+    }
+  }
+  return nil
+}
+
+/** The refusal for a compile, pointing at CI without assuming it covers this command. */
+// What kind of evidence a completed command is.
+//
+// bc#10059. Whether a blocking finding withholds approval used to rest on one
+// bit the model set itself, `verified`, and the runtime checked only that a
+// command with that text completed. A grep, or an inline script restating the
+// reviewer's belief, then counted as proof: in 108 verified blockers at least
+// 69 rested on reading source, and the false blockers on #10034, #10077 and
+// #9988 were all this shape. The runtime now names the kind from the argv:
+//
+// - `reproduction`: a file the change touches, run from the reviewed tree.
+// - `project_check`: any other tracked file, or a project script (`pnpm run`,
+//   `make`), run from the reviewed tree.
+// - `inspection`: everything else. Reading or searching source, and any
+//   interpreter handed inline code (`-e`, `-c`, a heredoc, stdin), whatever
+//   it imports, because inline code runs the reviewer's model of the change.
+//
+// `ci_failure`, a failed CI check at this head, is read by the host that
+// posts the review, which is the one place GitHub is reachable.
+
+// -------------------------------------------------------------------------------------------------
+
+/** A run of a file the reviewed change touches, from the reviewed tree. */
+pub const REVIEW_EVIDENCE_REPRODUCTION: string = "reproduction"
+
+/** A run of an unchanged tracked file or project script. */
+pub const REVIEW_EVIDENCE_PROJECT_CHECK: string = "project_check"
+
+/** Reading, searching, or inline code. Never withholds approval. */
+pub const REVIEW_EVIDENCE_INSPECTION: string = "inspection"
+
+/** A CI check the host read as failed at this exact head. */
+pub const REVIEW_EVIDENCE_CI_FAILURE: string = "ci_failure"
+
+/** No completed command backs the finding. */
+pub const REVIEW_EVIDENCE_NONE: string = "none"
+
+/** The closed vocabulary of `ReviewFinding.evidence_kind`. */
+pub const REVIEW_EVIDENCE_KINDS: list<string> = [
+  REVIEW_EVIDENCE_REPRODUCTION,
+  REVIEW_EVIDENCE_PROJECT_CHECK,
+  REVIEW_EVIDENCE_INSPECTION,
+  REVIEW_EVIDENCE_CI_FAILURE,
+  REVIEW_EVIDENCE_NONE,
+]
+
+/** Interpreters, and the flags that hand them a program on the command line. */
+const INLINE_CODE_FLAGS: dict<string, list<string>> = {
+  node: ["-e", "--eval", "-p", "--print"],
+  deno: ["eval"],
+  bun: ["-e", "--eval"],
+  python: ["-c"],
+  python3: ["-c"],
+  ruby: ["-e"],
+  perl: ["-e", "-E"],
+  php: ["-r"],
+  osascript: ["-e"],
+  swift: ["-e"],
+}
+
+/** Programs that only set up the shell or the scratch space; they decide nothing. */
+const SETUP_PROGRAMS: list<string> = [
+  "cd",
+  "chmod",
+  "export",
+  "mkdir",
+  "mktemp",
+  "pushd",
+  "popd",
+  "rm",
+  "set",
+  "trap",
+  "true",
+  "unset",
+]
+
+/** Runners whose operand is a project script or make target, all tracked config. */
+const PROJECT_RUNNERS: list<string> = ["gmake", "make", "npm", "pnpm", "yarn"]
+
+/** Wrappers whose operand is the tracked file they run. */
+const FILE_RUNNERS: list<string> = ["harn", "harnw", "ts-node", "tsx"]
+
+/** One evidence command with heredoc bodies removed, and whether a heredoc fed an interpreter. */
+type ReviewEvidenceSource = {lines: list<string>, heredoc_fed_interpreter: bool}
+
+fn review_heredoc_tag(line: string) -> string {
+  const found = regex_captures("<<-?\\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?", line) ?? []
+  return to_string((found[0]?.groups ?? [])[0] ?? "")
+}
+
+fn review_is_interpreter(program: string) -> bool {
+  return INLINE_CODE_FLAGS.get(program) != nil || SHELL_PROGRAMS.contains(program)
+}
+
+/** Drop heredoc bodies so they are never read as commands. */
+fn review_evidence_source(command: string) -> ReviewEvidenceSource {
+  let lines: list<string> = []
+  let fed = false
+  let tag = ""
+  for line in to_string(command ?? "").split("\n") {
+    if tag != "" {
+      if line.trim() == tag {
+        tag = ""
+      }
+      continue
+    }
+    lines = lines + [line]
+    const opened = review_heredoc_tag(line)
+    if opened != "" {
+      tag = opened
+      for segment in command_policy_shell_segments(line) {
+        if segment.contains("<<") {
+          const words = review_command_words(segment)
+          fed = fed || (len(words) > 0 && review_is_interpreter(basename(words[0])))
+        }
+      }
+    }
+  }
+  return {lines: lines, heredoc_fed_interpreter: fed}
+}
+
+/** The repository-relative spelling of a path operand, or "". */
+fn review_relative_path(word: string) -> string {
+  let path = word
+  while path.starts_with("./") {
+    path = path[2:]
+  }
+  return path.starts_with("/") || path.starts_with("~") ? "" : path
+}
+
+/** The first operand that names a tracked file, or "". */
+fn review_tracked_operand(words: list<string>, tracked: list<string>) -> string {
+  for word in words {
+    const path = review_relative_path(word)
+    if path != "" && tracked.contains(path) {
+      return path
+    }
+  }
+  return ""
+}
+
+/** Whether one command's interpreter is handed its program inline or on stdin. */
+fn review_words_inline(words: list<string>) -> bool {
+  const flags = INLINE_CODE_FLAGS.get(basename(words[0] ?? ""))
+  if flags == nil {
+    return false
+  }
+  const rest = words[1:]
+  // A flag that carries the program, or no operand at all, which reads stdin.
+  return rest.any({ word -> flags.contains(word.split("=")[0] ?? "") })
+    || !rest.any({ word -> !word.starts_with("-") })
+}
+
+/** Package runners that execute the command after them rather than a project script. */
+const EXEC_RUNNERS: list<string> = ["bunx", "npx"]
+
+/** The `pnpm`, `npm`, `yarn` and `bun` subcommands that execute the command after them. */
+const EXEC_SUBCOMMANDS: list<string> = ["dlx", "exec", "x"]
+
+/**
+ * The command a package runner executes, with the runner removed, so
+ * `pnpm exec node -e ...` is judged as the `node -e` it runs. Any other
+ * command comes back unchanged.
+ */
+fn review_unwrap_runner(words: list<string>) -> list<string> {
+  let rest = words
+  while len(rest) > 0 {
+    const program = basename(rest[0] ?? "")
+    let i = 1
+    if !EXEC_RUNNERS.contains(program) {
+      if !PROJECT_RUNNERS.contains(program) {
+        return rest
+      }
+      while i < len(rest) && (rest[i] ?? "").starts_with("-") {
+        i = i + 1
+      }
+      if !EXEC_SUBCOMMANDS.contains(rest[i] ?? "") {
+        return rest
+      }
+      i = i + 1
+    }
+    while i < len(rest) && (rest[i] ?? "").starts_with("-") {
+      i = i + 1
+    }
+    rest = rest[i:]
+  }
+  return rest
+}
+
+/** One segment's kind, or "" for setup that decides nothing. */
+fn review_segment_kind(
+  given: list<string>,
+  tracked: list<string>,
+  changed: list<string>,
+) -> string {
+  const words = review_unwrap_runner(given)
+  const head = words[0] ?? ""
+  const program = basename(head)
+  if head == "" || SETUP_PROGRAMS.contains(program) {
+    return ""
+  }
+  if SHELL_PROGRAMS.contains(program) {
+    const script = review_shell_script(words)
+    if script != nil {
+      return review_evidence_kind_of(script, tracked, changed)
+    }
+  }
+  if review_words_inline(words) {
+    return REVIEW_EVIDENCE_INSPECTION
+  }
+  if PROJECT_RUNNERS.contains(program) {
+    return REVIEW_EVIDENCE_PROJECT_CHECK
+  }
+  // An interpreter or runner runs its file operand; anything else runs itself.
+  const runs_operand = INLINE_CODE_FLAGS.get(program) != nil || SHELL_PROGRAMS.contains(program)
+    || FILE_RUNNERS.contains(program)
+  const file = runs_operand ? review_tracked_operand(words[1:], tracked) : review_tracked_operand(
+    [head],
+    tracked,
+  )
+  if file == "" {
+    return REVIEW_EVIDENCE_INSPECTION
+  }
+  return changed.contains(file) ? REVIEW_EVIDENCE_REPRODUCTION : REVIEW_EVIDENCE_PROJECT_CHECK
+}
+
+/**
+ * Without individual pipeline exit facts, only success-preserving conjunctions prove all steps passed.
+ */
+pub fn review_command_exit_proves_behavior(command: string) -> bool {
+  for part in command_policy_shell_parts(command) {
+    if part.separator != "" && part.separator != "&&" {
+      return false
+    }
+    const words = review_unwrap_runner(review_command_words(part.command))
+    if SHELL_PROGRAMS.contains(basename(words[0] ?? "")) {
+      const script = review_shell_script(words)
+      // An opaque script or stdin can mask a child failure. Only parsed command text has exit provenance here.
+      if script == nil || !review_command_exit_proves_behavior(script) {
+        return false
+      }
+    }
+  }
+  return true
+}
+
+/**
+ * The kind of evidence `command` is, judged from its argv against the files
+ * tracked at the reviewed head (`tracked`) and those the change touches
+ * (`changed`).
+ *
+ * Any segment handed inline code makes the whole command `inspection`: a
+ * reproduction beside a script that encodes the expected answer proves only
+ * the script. Otherwise the strongest segment decides, so a check piped into
+ * `tail` is still the check. Filters change the exit status, which the caller
+ * reads separately.
+ */
+pub fn review_evidence_kind_of(
+  command: string,
+  tracked: list<string>,
+  changed: list<string>,
+) -> string {
+  const source = review_evidence_source(command)
+  if source.heredoc_fed_interpreter {
+    return REVIEW_EVIDENCE_INSPECTION
+  }
+  let best = ""
+  for line in source.lines {
+    for segment in command_policy_shell_segments(line) {
+      const words = review_unwrap_runner(review_command_words(segment))
+      if review_words_inline(words) {
+        return REVIEW_EVIDENCE_INSPECTION
+      }
+      const kind = review_segment_kind(words, tracked, changed)
+      if kind == REVIEW_EVIDENCE_REPRODUCTION
+        || (kind == REVIEW_EVIDENCE_PROJECT_CHECK && best != REVIEW_EVIDENCE_REPRODUCTION) {
+        best = kind
+      }
+    }
+  }
+  return best != "" ? best : REVIEW_EVIDENCE_INSPECTION
+}
+
+/**
+ * Whether evidence of `kind` that exited with `exit_code` withholds approval.
+ * A project check withholds only when it failed: a passing check the reviewer
+ * reads as showing a defect is the reviewer's reading, not the check's.
+ */
+pub fn review_evidence_withholds(kind: string, exit_code: int?) -> bool {
+  if kind == REVIEW_EVIDENCE_REPRODUCTION || kind == REVIEW_EVIDENCE_CI_FAILURE {
+    return true
+  }
+  return kind == REVIEW_EVIDENCE_PROJECT_CHECK && exit_code != nil && exit_code != 0
+}

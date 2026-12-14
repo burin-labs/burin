@@ -1,0 +1,16 @@
+import { check_retention } from "./lib/artifact-retention"
+
+fn main(harness: Harness) {
+  require len(argv) == 0 || (len(argv) == 2 && argv[0] == "--dir"),
+    "usage: check-artifact-retention.harn [--dir <workflows>]"
+  const root = path_normalize(path_join(harness.fs.source_dir(), ".."))
+  const directory = argv[1] ?? path_join(root, ".github/workflows")
+  const result = check_retention(harness.fs, directory, 30)
+  harness.stdio.println(
+    "Artifact retention: uploads=${result.uploads} declared_days=${result.days} defects=${len(result.problems)}",
+  )
+  for problem in result.problems {
+    harness.stdio.eprintln("::error::${problem}")
+  }
+  harness.runtime.exit(len(result.problems) == 0 ? 0 : 1)
+}

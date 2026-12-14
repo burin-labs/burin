@@ -1,0 +1,591 @@
+/**
+ * Shared DELIBERATELY-DETERMINISTIC test-authoring intent predicate.
+ *
+ * Two runtime guards need the SAME "is this a test-writing-only task?" fact:
+ *   - the unconditional test-task regression advisory
+ *     (lib/runtime/completion-judge.harn; the retired
+ *     `agent.test_task_regression_guard` flag is no longer a gate), and
+ *   - the default-OFF edit-time scope guard `agent.test_task_scope_guard`
+ *     (lib/tools/edit-scope-guard.harn).
+ *
+ * The scope guard must be ZERO-COST and BYTE-IDENTICAL when its flag is OFF, so this
+ * predicate uses only local task/case metadata plus a small explicit phrase
+ * fallback over the user's OWN task text — it must NOT route through the LLM
+ * `task-intent` classifier (that seam is for the no-write veto and would add a
+ * model round-trip on every edit). Keeping the structured key handling and lists
+ * here is the single source of truth for both guards.
+ *
+ * Leaf module: depends only on host input, so importing it from either a
+ * `runtime/` or a `tools/` module introduces no import cycle.
+ */
+import { host_pipeline_input } from "../host/runtime"
+import { normalize_runtime_path } from "../lang/runtime"
+import { explicit_lane_targets_for_task_with_options } from "./lane-targets"
+
+/** The user's own task/prompt/message text, trimmed. Never def.verify / rubric. */
+pub fn test_authoring_task_text_from_input(input: dict) -> string {
+  return to_string(input?.task ?? input?.prompt ?? input?.message ?? "").trim()
+}
+
+/**
+ * Phrases that signal the user asked to ADD/WRITE tests. Lower-cased substring
+ * match against the user's own task text. Kept deliberately small and explicit;
+ * it pairs with `test_task_production_change_phrases` so a task that asks to BOTH
+ * change production AND add tests never trips a guard (the production edit is
+ * legitimate there).
+ */
+pub fn test_task_authoring_phrases() -> list<string> {
+  return [
+    "add tests",
+    "add a test",
+    "add unit test",
+    "write tests",
+    "write a test",
+    "write unit test",
+    "write test_",
+    "add test coverage",
+    "test coverage for",
+    "cover with tests",
+    "write coverage",
+  ]
+}
+
+/**
+ * Phrases that signal the task LEGITIMATELY requires a production change (fix the
+ * bug, implement, refactor, change behavior). If ANY appears, no test-authoring
+ * guard fires even on a green->red regression, because editing production is
+ * on-task.
+ */
+pub fn test_task_production_change_phrases() -> list<string> {
+  return [
+    "fix the bug",
+    "fix a bug",
+    "fix bug",
+    "fix the failing",
+    "implement ",
+    "refactor ",
+    "change the behavior",
+    "change behavior",
+    "make the code",
+    "modify the implementation",
+    "update the implementation",
+    "create src/",
+    "wire it into",
+    "wire into",
+    "wire the",
+    "add command",
+    "add a command",
+    "add cli",
+    "add validation",
+    "schema validation",
+    "rewrite ",
+    "add a feature",
+    "add the feature",
+    "and make it pass",
+  ]
+}
+
+fn bool_signal_state(value: any) -> string {
+  if type_of(value) == "bool" {
+    if value ?? false {
+      return "yes"
+    }
+    return "no"
+  }
+  return ""
+}
+
+fn signal_string(value: any) -> string {
+  return to_string(value ?? "").trim().lower()
+}
+
+fn text_has_any_phrase(text: string, phrases: list<string>) -> bool {
+  const lower = (text ?? "").lower()
+  if !lower {
+    return false
+  }
+  for phrase in phrases ?? [] {
+    if lower.contains(phrase) {
+      return true
+    }
+  }
+  return false
+}
+
+fn append_structured_source(sources: list, value: any) -> list {
+  if type_of(value) == "dict" {
+    return (sources ?? []) + [value ?? {}]
+  }
+  return sources ?? []
+}
+
+fn test_authoring_structural_sources(input: dict) -> list {
+  const data = input ?? {}
+  let sources: list = []
+  sources = append_structured_source(sources, data)
+  for value in [
+    data?.intake,
+    data?.execution,
+    data?.contract,
+    data?.task_contract,
+    data?.taskContract,
+    data?.classification,
+    data?.raw_class,
+    data?.rawClass,
+    data?.base_ctx,
+    data?.baseCtx,
+    // The resolved task-intent verdict, folded in by
+    // `test_authoring_only_intent_from_input`. Its `authors_tests` and
+    // `requires_production_change` booleans are already in the key lists both
+    // structured signals read, so no new matching logic is needed here.
+    data?.task_intent_verdict,
+  ] {
+    sources = append_structured_source(sources, value)
+  }
+  for base in [data?.base_ctx, data?.baseCtx] {
+    if type_of(base) != "dict" {
+      continue
+    }
+    for value in [
+      base?.intake,
+      base?.execution,
+      base?.contract,
+      base?.task_contract,
+      base?.taskContract,
+    ] {
+      sources = append_structured_source(sources, value)
+    }
+  }
+  return sources
+}
+
+fn structured_test_task_type(value: any) -> bool {
+  const lower = signal_string(value)
+  if !lower {
+    return false
+  }
+  if lower == "test" || lower == "tests" || lower == "unit_test" || lower == "unit-test"
+    || lower
+      == "writetests"
+    || lower == "write-tests" {
+    return true
+  }
+  return lower.ends_with("-test") || lower.contains("-test-") || lower.ends_with("_test")
+    || lower.contains("_test_")
+}
+
+fn structured_production_task_type(value: any) -> bool {
+  const lower = signal_string(value)
+  if !lower {
+    return false
+  }
+  if lower == "feature" || lower == "bugfix" || lower == "bug_fix" || lower == "bug-fix"
+    || lower
+      == "refactor"
+    || lower == "setup"
+    || lower == "implementation"
+    || lower == "generic-code-change" {
+    return true
+  }
+  for marker in ["feature-", "-feature", "bugfix", "bug-fix", "implementation", "refactor", "setup"] {
+    if lower.contains(marker) {
+      return true
+    }
+  }
+  return false
+}
+
+fn structured_additive_task_type(value: any) -> bool {
+  const lower = signal_string(value)
+  if !lower {
+    return false
+  }
+  if structured_test_task_type(lower) {
+    return true
+  }
+  return lower == "feature" || lower == "setup" || lower == "implementation"
+    || lower
+      == "generic-code-change"
+    || lower.contains("feature-")
+    || lower.contains("-feature")
+    || lower.contains("implementation")
+}
+
+fn structured_shrinking_task_type(value: any) -> bool {
+  const lower = signal_string(value)
+  if !lower {
+    return false
+  }
+  for marker in ["refactor", "cleanup", "clean-up", "remove", "delete", "dedup", "deduplicate"] {
+    if lower == marker || lower.contains(marker) {
+      return true
+    }
+  }
+  return false
+}
+
+fn structured_role_is_test(value: any) -> bool {
+  const role = signal_string(value)
+  return role == "test" || role == "tests"
+}
+
+fn structured_role_is_source_output(value: any) -> bool {
+  const role = signal_string(value)
+  return role == "source" || role == "production" || role == "mixed"
+}
+
+fn structured_test_authoring_signal(input: dict) -> dict {
+  let state = ""
+  let explicit_yes = false
+  for data in test_authoring_structural_sources(input) {
+    for key in [
+      "authors_tests",
+      "authorsTests",
+      "test_authoring",
+      "testAuthoring",
+      "requires_tests",
+      "requiresTests",
+      "test_output_requested",
+      "testOutputRequested",
+      "explicit_test_request",
+      "explicitTestRequest",
+    ] {
+      const bool_state = bool_signal_state(data[key])
+      if bool_state == "no" {
+        return {state: "no", explicit_yes: explicit_yes}
+      }
+      if bool_state == "yes" {
+        state = "yes"
+        explicit_yes = true
+      }
+    }
+    for key in ["output_role", "outputRole", "target_role", "targetRole"] {
+      if structured_role_is_test(data[key]) {
+        state = "yes"
+      }
+    }
+    for key in ["task_type", "taskType", "type", "rubric_task_type", "rubricTaskType"] {
+      if structured_test_task_type(data[key]) {
+        state = "yes"
+      }
+    }
+  }
+  return {state: state, explicit_yes: explicit_yes}
+}
+
+/**
+ * True only for the closed test-only mutation contract projected by intake.
+ * Unlike the broader intent predicate below, this never infers authority from
+ * task prose, task-type names, or grader metadata.
+ */
+pub fn typed_test_authoring_scope_contract_from_input(input: dict) -> bool {
+  if structured_production_change_signal(input ?? {}) {
+    return false
+  }
+  let authors_tests = ""
+  let output_role = ""
+  for data in test_authoring_structural_sources(input ?? {}) {
+    for key in ["authors_tests", "authorsTests"] {
+      const state = bool_signal_state(data[key])
+      if state == "no" {
+        return false
+      }
+      if state == "yes" {
+        authors_tests = "yes"
+      }
+    }
+    for key in ["output_role", "outputRole"] {
+      if structured_role_is_source_output(data[key]) {
+        return false
+      }
+      if structured_role_is_test(data[key]) {
+        output_role = "test"
+      }
+    }
+  }
+  return authors_tests == "yes" && output_role == "test"
+}
+
+/** Exact path authority colocated with the closed typed test-only contract. */
+pub fn typed_test_authoring_scope_target_paths_from_input(input: dict) -> list<string> {
+  const data = input ?? {}
+  let values = nil
+  for contract in [
+    data?.task_contract,
+    data?.taskContract,
+    data?.base_ctx?.task_contract,
+    data?.base_ctx?.taskContract,
+    data?.baseCtx?.task_contract,
+    data?.baseCtx?.taskContract,
+  ] {
+    if type_of(contract) != "dict" {
+      continue
+    }
+    const candidate = contract?.target_paths ?? contract?.targetPaths
+    if type_of(candidate) == "list" {
+      values = candidate
+      break
+    }
+  }
+  if type_of(values) != "list" {
+    return []
+  }
+  let targets: list<string> = []
+  for raw in values {
+    if type_of(raw) != "string" {
+      return []
+    }
+    const target = normalize_runtime_path(to_string(raw ?? "").trim())
+    if target == "" {
+      return []
+    }
+    if !targets.contains(target) {
+      targets = targets + [target]
+    }
+  }
+  return targets
+}
+
+/**
+ * Project the minimal immutable write-admission input captured when the agent
+ * tool registry is built. Tool handlers must not re-enter runtime.pipeline_input:
+ * that host call is unavailable while a tool callback is being served.
+ */
+pub fn typed_test_authoring_write_admission_input(input: dict) {
+  guard typed_test_authoring_scope_contract_from_input(input ?? {}) else {
+    return nil
+  }
+  return {
+    task_contract: {
+      authors_tests: true,
+      output_role: "test",
+      target_paths: typed_test_authoring_scope_target_paths_from_input(input ?? {}),
+    },
+  }
+}
+
+fn structured_production_change_signal(input: dict) -> bool {
+  for data in test_authoring_structural_sources(input) {
+    for key in [
+      "requires_production_change",
+      "requiresProductionChange",
+      "production_change",
+      "productionChange",
+      "edits_production",
+      "editsProduction",
+      "source_output_requested",
+      "sourceOutputRequested",
+    ] {
+      if bool_signal_state(data[key]) == "yes" {
+        return true
+      }
+    }
+    for key in ["output_role", "outputRole"] {
+      if structured_role_is_source_output(data[key]) {
+        return true
+      }
+    }
+    for key in ["task_type", "taskType", "type", "rubric_task_type", "rubricTaskType"] {
+      if structured_production_task_type(data[key]) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+fn structured_additive_signal(input: dict) -> bool {
+  const test_signal = structured_test_authoring_signal(input)
+  if test_signal?.state == "yes" {
+    return true
+  }
+  for data in test_authoring_structural_sources(input) {
+    for key in ["additive", "adds_code", "addsCode", "creates_files", "createsFiles"] {
+      if bool_signal_state(data[key]) == "yes" {
+        return true
+      }
+    }
+    for key in ["task_type", "taskType", "type", "rubric_task_type", "rubricTaskType"] {
+      if structured_additive_task_type(data[key]) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+fn structured_shrinking_signal(input: dict) -> bool {
+  for data in test_authoring_structural_sources(input) {
+    for key in ["shrinking", "shrinks_code", "shrinksCode", "removes_code", "removesCode"] {
+      if bool_signal_state(data[key]) == "yes" {
+        return true
+      }
+    }
+    for key in ["task_type", "taskType", "type", "rubric_task_type", "rubricTaskType"] {
+      if structured_shrinking_task_type(data[key]) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * True when local structured task/case metadata, or as fallback the user's OWN
+ * task text, identifies a test-AUTHORING request that does NOT also ask to
+ * change production behavior. Never reads def.verify or verifier output.
+ * Conservative: a task that pairs "add tests" with "fix the bug" / "implement
+ * X" returns false unless explicit structured test-authoring metadata says the
+ * output is tests only.
+ */
+pub fn test_authoring_only_intent_from_input(input: dict, resolved_intent: any = nil) -> bool {
+  // The task-intent classifier's TYPED verdict, when this run already has one.
+  // It answers the question directly (`authors_tests` /
+  // `requires_production_change`) where the phrase lists below only guess at it
+  // from the user's wording, so it is folded in as a structural source and the
+  // prose fallback applies only when no verdict exists. Callers resolve it from
+  // the memo (`resolved_active_task_intent`) and never by classifying, so this
+  // module stays a leaf and the guards stay zero-cost.
+  const with_intent = if type_of(resolved_intent) == "dict" {
+    (input ?? {}) + {task_intent_verdict: resolved_intent}
+  } else {
+    input ?? {}
+  }
+  const structural = structured_test_authoring_signal(with_intent)
+  if structural?.state == "no" {
+    return false
+  }
+  if structured_production_change_signal(with_intent) {
+    return false
+  }
+  if structural?.state == "yes" && (structural?.explicit_yes ?? false) {
+    return true
+  }
+  const task = test_authoring_task_text_from_input(input ?? {}).lower()
+  const text_production = text_has_any_phrase(task, test_task_production_change_phrases())
+  if text_production {
+    return false
+  }
+  if structural?.state == "yes" {
+    return true
+  }
+  return text_has_any_phrase(task, test_task_authoring_phrases())
+}
+
+/**
+ * Live host-input wrapper for the shared test-authoring-only predicate.
+ *
+ * `resolved_intent` is the run's ALREADY-RESOLVED task-intent verdict, or nil
+ * when none has been computed. Callers pass
+ * `resolved_active_task_intent(harness)`, which is a memo read; passing nil
+ * keeps the historical prose-only behavior.
+ */
+pub fn test_authoring_only_intent(env: HarnessEnv, resolved_intent: any = nil) -> bool {
+  return test_authoring_only_intent_from_input(host_pipeline_input(env) ?? {}, resolved_intent)
+}
+
+/**
+ * Phrases that signal the task is ADDITIVE — the user asked to ADD/IMPLEMENT/WRITE
+ * NEW code or tests. Deliberately SMALL and explicit, lower-cased
+ * substring match on the user's own task text. Test-authoring phrases are additive
+ * by construction and folded in via `test_task_authoring_phrases()`.
+ */
+pub fn additive_task_phrases() -> list<string> {
+  return [
+    "implement ",
+    "add ",
+    "add a feature",
+    "add the feature",
+    "add a command",
+    "add command",
+    "add cli",
+    "add validation",
+    "add support",
+    "add a function",
+    "add a method",
+    "add a new",
+    "write a function",
+    "write the function",
+    "create a new",
+    "and make it pass",
+  ]
+}
+
+/** Phrases that identify refactoring or removal rather than additive-only work. */
+pub fn shrinking_task_phrases() -> list<string> {
+  return [
+    "refactor",
+    "simplify",
+    "clean up",
+    "cleanup",
+    "remove ",
+    "delete ",
+    "deduplicate",
+    "de-duplicate",
+    "consolidate",
+    "shrink",
+    "trim ",
+    "reduce ",
+    "inline ",
+    "collapse ",
+    "prune ",
+    "shorten",
+    "condense",
+    "minimize",
+  ]
+}
+
+/**
+ * True when local structured task/case metadata, or as fallback the user's OWN
+ * task text, identifies an ADDITIVE request (add/implement/write new code or
+ * tests) AND does NOT also ask to refactor/shrink/remove. Never reads def.verify
+ * or verifier output.
+ * Conservative: a task that pairs "add X" with "refactor Y" / "remove Z"
+ * returns false so a legitimate shrink is never flagged.
+ */
+pub fn additive_only_intent_from_input(input: dict) -> bool {
+  const task = test_authoring_task_text_from_input(input ?? {}).lower()
+  if structured_shrinking_signal(input ?? {})
+    || text_has_any_phrase(task, shrinking_task_phrases()) {
+    return false
+  }
+  if structured_additive_signal(input ?? {}) {
+    return true
+  }
+  return text_has_any_phrase(task, test_task_authoring_phrases())
+    || text_has_any_phrase(task, additive_task_phrases())
+}
+
+/** Live host-input wrapper for the shared additive-only predicate. */
+pub fn additive_only_intent(env: HarnessEnv) -> bool {
+  return additive_only_intent_from_input(host_pipeline_input(env) ?? {})
+}
+
+/**
+ * Explicit target paths for additive feature/create tasks.
+ *
+ * This is the scope contract consumed by the edit-time feature guard. It is
+ * intentionally conservative:
+ *   - no explicit targets -> no contract -> no blocking;
+ *   - test-authoring-only tasks use the stronger test-task scope guard instead;
+ *   - bugfix/refactor/shrinking tasks are allowed to edit existing production.
+ */
+pub fn feature_create_only_scope_targets_from_input(harness: Harness, input: dict) -> list {
+  const data = input ?? {}
+  if test_authoring_only_intent_from_input(data) {
+    return []
+  }
+  if !additive_only_intent_from_input(data) {
+    return []
+  }
+  const task = test_authoring_task_text_from_input(data)
+  return explicit_lane_targets_for_task_with_options(harness, task, data)
+}
+
+/** Live host-input wrapper for the feature/create target contract. */
+pub fn feature_create_only_scope_targets(harness: Harness) -> list {
+  return feature_create_only_scope_targets_from_input(
+    harness,
+    host_pipeline_input(harness.env) ?? {},
+  )
+}

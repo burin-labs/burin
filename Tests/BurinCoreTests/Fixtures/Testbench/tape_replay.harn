@@ -1,0 +1,13 @@
+/**
+ * Smoke script for TestbenchHarnessTests.testRecordedTapeReplaysDeterministically.
+ * Combines a clock read, an LLM call, and an FS write so the emitted event tape
+ * covers the three record kinds Burin agent runs hit in production. The harness
+ * records the tape once, re-runs the script, and asserts both tapes match
+ * after stripping the harn_version pin.
+ */
+fn main(harness: Harness) {
+  const now = harness.clock.now_ms()
+  const answer = harness.llm.call("ping")
+  harness.fs.write_text("${argv[0]}/tape_replay_output.txt", "now=${now} answer=${answer.text}")
+  harness.stdio.println("now=${now} answer=${answer.text}")
+}

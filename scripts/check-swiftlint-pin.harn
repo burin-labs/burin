@@ -1,0 +1,57 @@
+type PinVerdict = {references: int, errors: list<string>}
+
+/** Compare executable image references with the declared release. */
+pub fn swiftlint_pin_verdict(declared: string, workflow: string) -> PinVerdict {
+  if regex_match(r"^\d+\.\d+\.\d+$", declared) == nil {
+    return {references: 0, errors: [".swiftlint-version must be one bare X.Y.Z release"]}
+  }
+  let errors: list<string> = []
+  let digests: list<string> = []
+  let count = 0
+  let line_no = 0
+  for line in workflow.split("\n") {
+    line_no = line_no + 1
+    const executable = line.split("#")[0] ?? ""
+    for reference in regex_captures(
+      "ghcr\\.io/realm/swiftlint:([^\\s\"'@]+)(?:@(sha256:[0-9a-f]{64}))?",
+      executable,
+    ) {
+      count = count + 1
+      const tag = reference.groups[0] ?? ""
+      const digest = reference.groups[1] ?? ""
+      const location = ".github/workflows/ci.yml:" + to_string(line_no)
+      if tag != declared {
+        errors = errors + [location + ": image tag " + tag + " != " + declared]
+      }
+      if digest == "" {
+        errors = errors + [location + ": SwiftLint must be pinned by digest"]
+      } else if !digests.contains(digest) {
+        digests = digests + [digest]
+      }
+    }
+  }
+  if count == 0 {
+    errors = errors + ["found NO executable ghcr.io/realm/swiftlint reference"]
+  }
+  if len(digests) > 1 {
+    errors = errors + ["SwiftLint references name different digests"]
+  }
+  return {references: count, errors: errors}
+}
+
+fn main(harness: Harness) {
+  const verdict = swiftlint_pin_verdict(
+    harness.fs.read_text(".swiftlint-version").trim(),
+    harness.fs.read_text(".github/workflows/ci.yml"),
+  )
+  harness.stdio.println(
+    "SwiftLint pins: references=" + to_string(verdict.references) + " problems="
+      + to_string(len(verdict.errors)),
+  )
+  for error in verdict.errors {
+    harness.stdio.eprintln(error)
+  }
+  if len(verdict.errors) > 0 {
+    harness.runtime.exit(1)
+  }
+}

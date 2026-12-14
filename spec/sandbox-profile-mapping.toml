@@ -1,0 +1,59 @@
+# Sandbox profile mapping: Burin product choice -> Harn profile that is enforced.
+#
+# This file is the single owner. Never edit the projections:
+#   crates/burin-tui/engine/src/sandbox_profile_mapping.generated.rs
+#   Sources/BurinCore/Resources/pipelines/lib/host/sandbox_profiles_generated.harn
+# Run `pnpm run codegen:sandbox-profile-mapping` after changing this registry.
+#
+# `product` is the operator-facing choice (`worktree` / `unrestricted`).
+# `harn` is the profile a prepared run actually mints on the verifier
+# authority. `run-trust.harn` admits only those minted names, so a retired
+# product spelling such as `worktree` is unminted and must not appear as `harn`.
+#
+# To add a choice: add the enum variant in `sandbox.rs`, add a row here, then
+# regenerate. A new variant without a row fails to compile (non-exhaustive
+# generated match). A row without a variant fails to compile (unknown variant).
+#
+# `mode_default` is optional. When present, an agent run in that `--mode` with
+# no `--sandbox-profile` and no `sandboxProfile` in config.json resolves to this
+# row instead of the product default. It is what makes a mode's confinement a
+# recorded decision rather than a branch inside a host: at most one row may
+# claim a given mode, and the generated resolver is the only reader.
+
+schema_version = 1
+
+[[choice]]
+product = "worktree"
+product_variant = "Worktree"
+harn = "os_hardened"
+harn_variant = "OsHardened"
+
+# Review mode's default (bc#8060). Review mode has no write tool — no `edit`,
+# no `run_codemod`, no `scaffold` — and a finding counts as verified only when
+# the model ran its `evidence_command`. Those commands are the project's own
+# test and build tools, so the reviewer needs a verifier's authority.
+#
+# That authority is `os_hardened`, the same as the confined default. It lets a
+# child write the workspace, the OS temp roots, and the developer toolchain
+# caches, read the toolchain presets and every declared read root, and write
+# nothing else. Every root the person granted stays read only for the child.
+#
+# This row used to name `workspace_paths`, which scopes Harn's own file
+# builtins and installs no OS mechanism on a child. A review has no write tool,
+# but its `run` tool spawns a shell, and an unconfined shell can write anywhere
+# the operator can, including a directory granted read only with
+# `permissions add-read-root` (bc#9380). A tool the reviewer's verifier cannot
+# run under the default is a defect in the default, fixed there for every mode,
+# not a reason to leave the reviewer unconfined.
+[[choice]]
+product = "review"
+product_variant = "Review"
+harn = "os_hardened"
+harn_variant = "OsHardened"
+mode_default = "review"
+
+[[choice]]
+product = "unrestricted"
+product_variant = "Unrestricted"
+harn = "unrestricted"
+harn_variant = "Unrestricted"

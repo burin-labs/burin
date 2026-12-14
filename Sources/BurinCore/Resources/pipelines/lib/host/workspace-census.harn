@@ -1,0 +1,342 @@
+// lib/host/workspace-census.harn
+//
+// The files one command changed in the project, read from git before and after
+// it runs. The edit ledger sees only writes made through the edit funnel, so a
+// command's own writes (a generator, a snapshot-updating test run, an
+// auto-fixing lint) are otherwise invisible. A census is content-exact for the
+// files git reports: a file already dirty that the command changes again shows,
+// and a file the command restored to its committed content shows too.
+//
+// A census that cannot be taken is nil, never an empty change set: no git, a
+// timeout, a refusal, a path git had to quote, or more dirty files than one
+// call can hash. Files git ignores are not hashed: the census names each one
+// (a folder git ignores whole is named once, ending in `/`) as unobserved, so
+// a reader never takes their absence from the change set as proof.
+//
+// A census says what changed in the project while the command ran, not who
+// changed it. Writes Burin's own edit tools made in that window are taken out,
+// since the edit ledger already owns them; a change the user or another process
+// made in the same window is counted as the command's.
+import { GIT_NO_HELPER_OPTIONS } from "../tools/run-policy-read-only"
+import { ToolHandlerMutation } from "../types/tool-handler-result"
+import { host_process_exec } from "./process"
+import {
+  host_project_root,
+  host_session_edit_mark,
+  host_session_edited_paths_since,
+} from "./workspace"
+
+/** Dirty paths one census will hash; past this the census is not taken. */
+const CENSUS_MAX_PATHS = 1000
+
+/** Changed paths one mutation lists; the rest are counted in `more`. */
+const CENSUS_CHANGED_PATHS_LISTED = 100
+
+/** Per git call; a slower census is not taken. */
+const CENSUS_TIMEOUT_MS = 10000
+
+/**
+ * Each dirty path in the project, relative to its root, to its content hash or
+ * `-` when deleted, and the ignored paths the census did not look into.
+ * `filters_off` is the option list that switched the repository's content
+ * filters off, kept so the census after a command reuses it, and `edit_mark`
+ * where the edit ledger stood when the census was taken.
+ */
+pub type WorkspaceCensus = {
+  root: string,
+  files: dict<string, string>,
+  ignored: list<string>,
+  filters_off: list<string>,
+  edit_mark: int,
+}
+
+/** `git status` parsed: each dirty path to whether it still exists, and each ignored path. */
+pub type CensusListing = {paths: dict<string, bool>, ignored: list<string>}
+
+/**
+ * Options that switch off every content filter the repository configures, so
+ * neither listing nor hashing runs one. An empty filter command means none.
+ */
+pub fn census_filter_off_options(config: string) -> list<string> {
+  let names: list<string> = []
+  for line in config.split("\n") {
+    const key = to_string(line ?? "").trim().split(" ")[0] ?? ""
+    const parts = key.split(".")
+    if len(parts) >= 3 && parts[0] == "filter" {
+      const name = join(parts[1:len(parts) - 1], ".")
+      if name != "" && !names.contains(name) {
+        names = names + [name]
+      }
+    }
+  }
+  let options: list<string> = []
+  for name in names {
+    options = options
+      + [
+        "-c",
+        "filter.${name}.clean=",
+        "-c",
+        "filter.${name}.process=",
+        "-c",
+        "filter.${name}.required=false",
+      ]
+  }
+  return options
+}
+
+fn census_git(harness: Harness, root: string, args: list<string>) -> string? {
+  const result = try {
+    host_process_exec(
+      harness,
+      {
+        mode: "argv",
+        argv: ["git"] + GIT_NO_HELPER_OPTIONS + ["-c", "core.quotePath=false"] + args,
+        cwd: root,
+        timeout_ms: CENSUS_TIMEOUT_MS,
+        capture: {stdout: true, stderr: false, max_inline_bytes: 1000000},
+      },
+    )
+  } catch {
+    nil
+  }
+  guard result != nil && result.status == "completed" && result.exit_code == 0 else {
+    return nil
+  }
+  return result.stdout
+}
+
+/**
+ * Parse `git status --porcelain --ignored=matching` into each listed path and
+ * whether it still exists, relative to the checkout's top, and the ignored
+ * paths apart. A rename lists both of its paths. Nil when git quoted a path,
+ * which this parser does not unescape.
+ */
+pub fn census_status_paths(text: string) -> CensusListing? {
+  let paths: dict<string, bool> = {}
+  let ignored: list<string> = []
+  for raw_line in text.split("\n") {
+    const line = to_string(raw_line ?? "")
+    if len(line) < 4 {
+      continue
+    }
+    const x = line[0:1]
+    const y = line[1:2]
+    if x == "!" {
+      if line[3:].starts_with("\"") {
+        return nil
+      }
+      ignored = ignored + [line[3:]]
+      continue
+    }
+    let names = [line[3:]]
+    const arrow = line[3:].index_of(" -> ")
+    if arrow != nil && arrow >= 0 {
+      names = [line[3:3 + arrow], line[3 + arrow + 4:]]
+    }
+    for {index, value} in names.enumerate() {
+      if value.starts_with("\"") {
+        return nil
+      }
+      // A rename's old path is gone; otherwise `D` in either column is a deletion.
+      const deleted = (len(names) == 2 && index == 0) || y == "D" || (x == "D" && y == " ")
+      paths[value] = !deleted
+    }
+  }
+  return {paths: paths, ignored: ignored}
+}
+
+/**
+ * Whether the project root is a git checkout's top: it holds `.git`, a folder
+ * in a checkout or a file in a worktree. Read from the file system so a project
+ * outside git costs no process. A project in a subfolder of a repository takes
+ * no census.
+ */
+fn is_git_checkout(fs: HarnessFs, root: string) -> bool {
+  return try {
+    fs.exists(path_join(root, ".git"))
+  } catch {
+    false
+  }
+}
+
+/**
+ * Take a census of the project at `harness`'s project root, or nil when one
+ * cannot be taken. The census after a command passes the one before it, so
+ * the two read the repository's filters once and compare like with like.
+ */
+pub fn workspace_census(harness: Harness, before: WorkspaceCensus? = nil) -> WorkspaceCensus? {
+  const edit_mark = host_session_edit_mark()
+  const root = try {
+    host_project_root(harness)
+  } catch {
+    ""
+  }
+  guard root != "" && is_git_checkout(harness.fs, root) else {
+    return nil
+  }
+  const filters_off = if before != nil && before.root == root {
+    before.filters_off
+  } else {
+    census_filter_off_options(
+      census_git(harness, root, ["config", "--get-regexp", "^filter\\."]) ?? "",
+    )
+  }
+  const status = census_git(
+    harness,
+    root,
+    filters_off
+      + ["status", "--porcelain", "--untracked-files=all", "--ignored=matching", "--", "."],
+  )
+  guard status != nil else {
+    return nil
+  }
+  const listing = census_status_paths(status)
+  guard listing != nil
+    && len(keys(listing.paths)) <= CENSUS_MAX_PATHS
+    && len(listing.ignored) <= CENSUS_MAX_PATHS else {
+    return nil
+  }
+  const listed = listing.paths
+  const present = keys(listed).filter({ path -> listed[path] }).sorted()
+  let files: dict<string, string> = {}
+  for path in keys(listed) {
+    files[path] = "-"
+  }
+  if len(present) > 0 {
+    const hashes = census_git(harness, root, ["hash-object", "--no-filters", "--"] + present)
+    guard hashes != nil else {
+      return nil
+    }
+    const lines = hashes.trim().split("\n")
+    guard len(lines) == len(present) else {
+      return nil
+    }
+    for {index, value} in present.enumerate() {
+      files[value] = to_string(lines[index] ?? "").trim()
+    }
+  }
+  return {
+    root: root,
+    files: files,
+    ignored: listing.ignored,
+    filters_off: filters_off,
+    edit_mark: edit_mark,
+  }
+}
+
+/**
+ * The paths whose content differs between two censuses of one project. A path
+ * listed in only one of them changed: it became dirty, or was restored.
+ */
+pub fn census_changed_paths(before: WorkspaceCensus, after: WorkspaceCensus) -> list<string> {
+  let changed: list<string> = []
+  for path in (keys(before.files) + keys(after.files)).sorted() {
+    if !changed.contains(path) && before.files[path] != after.files[path] {
+      changed = changed + [path]
+    }
+  }
+  return changed
+}
+
+/**
+ * What a command changed, as the typed mutation it declares, or nil when either
+ * census is missing. Nil is "cannot say", which readers keep apart from an
+ * authoritative `not_applied`. The ignored paths either census saw are
+ * declared unobserved: the command may have changed them unseen.
+ * `funnel_written` is the paths, relative to the project root, Burin's edit
+ * tools wrote between the two censuses; they are the edit tools' changes, not
+ * the command's. At most `CENSUS_CHANGED_PATHS_LISTED` paths are listed, and
+ * `more` counts the rest.
+ */
+pub fn census_mutation(
+  before: WorkspaceCensus?,
+  after: WorkspaceCensus?,
+  funnel_written: list<string> = [],
+) -> ToolHandlerMutation? {
+  guard before != nil && after != nil && before.root == after.root else {
+    return nil
+  }
+  const changed = census_changed_paths(before, after).filter(
+    { path -> !funnel_written.contains(path) },
+  )
+    .to_list()
+  let unobserved: list<string> = []
+  for path in (before.ignored + after.ignored).sorted() {
+    if !unobserved.contains(path) {
+      unobserved = unobserved + [path]
+    }
+  }
+  const listed = changed[0:min(len(changed), CENSUS_CHANGED_PATHS_LISTED)]
+  let mutation: ToolHandlerMutation = {
+    mutation_status: len(changed) > 0 ? "applied" : "not_applied",
+    changed_paths: listed,
+    unobserved: unobserved,
+  }
+  if len(changed) > len(listed) {
+    mutation = mutation + {more: len(changed) - len(listed)}
+  }
+  return mutation
+}
+
+/**
+ * What a command changed between two censuses of the project, without the
+ * writes Burin's own edit tools made meanwhile (see `census_mutation`).
+ */
+pub fn command_census_mutation(
+  before: WorkspaceCensus?,
+  after: WorkspaceCensus?,
+) -> ToolHandlerMutation? {
+  guard before != nil && after != nil else {
+    return nil
+  }
+  const root = before.root.ends_with("/") ? before.root : "${before.root}/"
+  const funnel_written = host_session_edited_paths_since(before.edit_mark).map(
+    { path -> path.starts_with(root) ? path[len(root):len(path)] : path },
+  )
+    .to_list()
+  return census_mutation(before, after, funnel_written)
+}
+
+/**
+ * The project's source content as one identity: every path the committed tree
+ * holds, with the census's dirty paths laid over it, hashed. The same files
+ * read the same whether they are committed or still in the working tree, so a
+ * commit changes nothing and any edit, new file or deletion changes it. Ignored
+ * files are not source and are not read. "" when no census was taken or the
+ * committed tree cannot be listed; an empty identity never matches another.
+ */
+pub fn census_content_identity(harness: Harness, census: WorkspaceCensus?) -> string {
+  guard census != nil else {
+    return ""
+  }
+  const listing = census_git(
+    harness,
+    census.root,
+    census.filters_off + ["ls-tree", "-r", "--full-tree", "HEAD"],
+  )
+  guard listing != nil else {
+    return ""
+  }
+  let content: dict<string, string> = {}
+  for raw_line in listing.split("\n") {
+    const line = to_string(raw_line ?? "")
+    const tab = line.index_of("\t")
+    if tab == nil || tab < 0 {
+      continue
+    }
+    const path = line[tab + 1:]
+    if path.starts_with("\"") {
+      return ""
+    }
+    const fields = line[0:tab].split(" ")
+    content[path] = to_string(fields[len(fields) - 1] ?? "")
+  }
+  for path in keys(census.files) {
+    content[path] = to_string(census.files[path] ?? "-")
+  }
+  const entries = keys(content).sorted().filter({ path -> content[path] != "-" }).map(
+    { path -> "${path}\t${content[path]}" },
+  )
+    .to_list()
+  return sha256(join(entries, "\n"))
+}

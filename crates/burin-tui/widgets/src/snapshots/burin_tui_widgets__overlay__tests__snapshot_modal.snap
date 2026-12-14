@@ -1,0 +1,14 @@
+---
+source: widgets/src/overlay.rs
+expression: terminal.backend()
+---
+"                                        "
+"                                        "
+"    ╭Confirm───────────────────────╮    "
+"    │Resume conversation?          │    "
+"    │                              │    "
+"    │[Enter] yes, [Esc] no         │    "
+"    │                              │    "
+"    │                              │    "
+"    ╰──────────────────────────────╯    "
+"                                        "

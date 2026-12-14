@@ -1,0 +1,27 @@
+# burin-tui-durable-file — the one owner of "replace a file's whole contents".
+#
+# DEPENDENCY STRATEGY: this is a LEAF with NO burin dependency at all, not even
+# `util`. That is deliberate. `burin-feature-flags` cannot depend on `util`
+# (`util` depends on IT), and `protected-profile` must not be dragged onto
+# `util`'s harn git dependencies. A dependency-free leaf is the only shape every
+# writer in the workspace can reach.
+[package]
+name = "burin-tui-durable-file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Security_Authorization", "Win32_System_SystemServices", "Wdk_Storage_FileSystem", "Wdk_Foundation", "Win32_System_IO"] }
+
+[dev-dependencies]
+tempfile = "3"

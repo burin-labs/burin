@@ -1,0 +1,1 @@
+You have not written the review yet, so this run has produced nothing. Call `emit_review` now with the findings you have gathered. Set `verified` true only for a finding whose `evidence_command` you actually ran. If the change is clean, call `emit_review` with an empty `findings` array and say why in `summary`.

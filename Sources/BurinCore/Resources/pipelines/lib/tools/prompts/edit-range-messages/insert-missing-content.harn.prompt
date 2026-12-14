@@ -1,0 +1,1 @@
+Error: missing content for {{ action }}. Minimal shape: edit({ action: "{{ action }}", path: "{{ path }}", range_start: <line>, {{ multiline_field_example }} }). The replacement text field is `content` (aliases: new_string/new_text/new_body).

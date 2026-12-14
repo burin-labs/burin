@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://burin.dev/schemas/checkpoints/02-agenda.schema.json",
+  "type": "object",
+  "required": ["run_id", "lane", "stage", "at", "schema_version", "item_count", "parse_ok"],
+  "properties": {
+    "run_id": { "type": "string", "minLength": 1 },
+    "lane": { "type": "string" },
+    "stage": { "const": "agenda" },
+    "at": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "workflow": { "type": "string" },
+    "run_record_path": { "type": "string" },
+    "agenda": { "type": "object" },
+    "item_count": { "type": "number" },
+    "blocking_count": { "type": "number" },
+    "answered_count": { "type": "number" },
+    "needs_user_count": { "type": "number" },
+    "artifact_path": { "type": "string" },
+    "parse_ok": { "type": "boolean" }
+  },
+  "additionalProperties": true
+}

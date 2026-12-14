@@ -1,0 +1,136 @@
+{
+  "schemaVersion": 6,
+  "defaultInteractiveMode": "auto-edit",
+  "defaultInteractiveRung": "auto-review",
+  "defaultHeadlessApproveFlag": "auto",
+  "defaultEvalApproveRung": "auto-review",
+  "approvalRungs": [
+    {
+      "name": "auto",
+      "spellings": ["auto"],
+      "mode": "auto",
+      "resolver": "host",
+      "authorizesRunEnvelope": true,
+      "summary": "Run every safe tool without asking. Catastrophic commands are still refused.",
+      "offerInteractively": true
+    },
+    {
+      "name": "auto-review",
+      "spellings": ["auto-review", "auto_review", "review"],
+      "mode": "auto-edit",
+      "resolver": "auto_review",
+      "authorizesRunEnvelope": true,
+      "summary": "The default. Read and edit this project freely. A reviewer model approves routine commands and asks you about anything it will not approve.",
+      "offerInteractively": true
+    },
+    {
+      "name": "auto-edit",
+      "spellings": ["auto-edit", "auto_edit", "autoedit", "edits"],
+      "mode": "auto-edit",
+      "resolver": "host",
+      "authorizesRunEnvelope": false,
+      "summary": "Read and edit this project freely. Ask before commands, network access, deletes, moves and desktop control.",
+      "offerInteractively": true
+    },
+    {
+      "name": "prompt",
+      "spellings": ["prompt", "ask", "on-request", "on_request"],
+      "mode": "prompt",
+      "resolver": "host",
+      "authorizesRunEnvelope": false,
+      "summary": "Ask you before each tool runs.",
+      "offerInteractively": true
+    },
+    {
+      "name": "prompt-writes",
+      "spellings": ["prompt-writes", "prompt_writes", "writes"],
+      "mode": "prompt-writes",
+      "resolver": "host",
+      "authorizesRunEnvelope": false,
+      "summary": "Read freely. Ask before writes, commands and network access.",
+      "offerInteractively": true
+    },
+    {
+      "name": "never",
+      "spellings": ["never", "yolo", "allow-all", "allow_all", "full-auto", "full_auto"],
+      "mode": "auto",
+      "resolver": "allow_all",
+      "authorizesRunEnvelope": true,
+      "summary": "Never ask. Every request is granted without review. Catastrophic commands are still refused.",
+      "offerInteractively": true
+    }
+  ],
+  "approvalModes": [
+    {
+      "id": "auto",
+      "swiftRawValue": "auto",
+      "headlessApproveFlag": "auto",
+      "headlessPermissionPolicy": "deny_all_without_ui",
+      "headlessApprovalAvailable": true,
+      "headlessCommandConsent": "authorized_workspace_envelope",
+      "modeRules": []
+    },
+    {
+      "id": "auto-edit",
+      "swiftRawValue": "auto-edit",
+      "headlessApproveFlag": "auto-edit",
+      "headlessPermissionPolicy": "deny_all_without_ui",
+      "headlessApprovalAvailable": false,
+      "headlessCommandConsent": "follow_permission_policy",
+      "modeRules": [
+        {
+          "id": "mode-auto-edit-workspace-edits",
+          "action": "allow",
+          "matchKeys": ["side_effect"]
+        },
+        {
+          "id": "mode-auto-edit-undeclared-side-effect",
+          "action": "ask",
+          "matchKeys": ["side_effect"]
+        },
+        { "id": "mode-auto-edit-side-effects", "action": "ask", "matchKeys": ["side_effect"] },
+        { "id": "mode-auto-edit-tools", "action": "ask", "matchKeys": ["tool"] }
+      ]
+    },
+    {
+      "id": "prompt",
+      "swiftRawValue": "prompt",
+      "headlessApproveFlag": "prompt",
+      "headlessPermissionPolicy": "deny_all_without_ui",
+      "headlessApprovalAvailable": false,
+      "headlessCommandConsent": "follow_permission_policy",
+      "modeRules": [
+        { "id": "mode-prompt-all", "action": "ask", "matchKeys": ["tool"] }
+      ]
+    },
+    {
+      "id": "prompt-writes",
+      "swiftRawValue": "prompt-writes",
+      "headlessApproveFlag": "prompt-writes",
+      "headlessPermissionPolicy": "deny_all_without_ui",
+      "headlessApprovalAvailable": false,
+      "headlessCommandConsent": "follow_permission_policy",
+      "modeRules": [
+        { "id": "mode-prompt-write-side-effects", "action": "ask", "matchKeys": ["side_effect"] },
+        { "id": "mode-prompt-write-tools", "action": "ask", "matchKeys": ["tool"] }
+      ]
+    }
+  ],
+  "policyActions": [
+    {
+      "id": "allow",
+      "swiftRawValue": "allow",
+      "decisionApproved": true
+    },
+    {
+      "id": "ask",
+      "swiftRawValue": "ask",
+      "decisionApproved": null
+    },
+    {
+      "id": "deny",
+      "swiftRawValue": "deny",
+      "decisionApproved": false
+    }
+  ]
+}

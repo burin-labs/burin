@@ -1,0 +1,61 @@
+{{# // tool-name-lint: ignore-start — canonical tool names below are intentional prompt copy, not bare refs #}}
+### Example — language-neutral
+
+Create a new file when the target does not exist yet:
+
+{{ raw }}
+<tool_call>
+edit({ action: "create", path: "{{ endraw }}{{target_path}}{{ raw }}", content: <<EOF
+// new file content goes here
+EOF
+})
+</tool_call>
+{{ endraw }}
+
+Replace an existing small file wholesale when that is the simplest grounded move:
+
+{{ raw }}
+<tool_call>
+edit({ action: "create", path: "{{ endraw }}{{target_path}}{{ raw }}", overwrite: true, content: <<EOF
+// rewritten file content goes here
+EOF
+})
+</tool_call>
+{{ endraw }}
+
+Patch one existing function body without rewriting the surrounding declaration:
+
+{{ raw }}
+<tool_call>
+edit({ action: "replace_body", path: "{{ endraw }}{{source_path}}{{ raw }}", function_name: "handle", new_body: <<EOF
+// new body statements
+EOF
+})
+</tool_call>
+{{ endraw }}
+
+Replace a known line range when the change spans several neighboring declarations:
+
+{{ raw }}
+<tool_call>
+edit({ action: "replace_range", path: "{{ endraw }}{{target_path}}{{ raw }}", range_start: 12, range_end: 28, content: <<EOF
+// new content for lines 12..28
+EOF
+})
+</tool_call>
+{{ endraw }}
+
+Patch an exact string when copying a grounded anchor from a prior `look` is the simplest move:
+
+{{ raw }}
+<tool_call>
+edit({ action: "exact_patch", path: "{{ endraw }}{{target_path}}{{ raw }}", old_string: <<EOF
+existing text verbatim
+EOF
+, new_string: <<EOF
+new text verbatim
+EOF
+})
+</tool_call>
+{{ endraw }}
+{{# // tool-name-lint: ignore-end #}}

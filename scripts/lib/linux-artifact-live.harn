@@ -1,0 +1,205 @@
+import { QualifiedArtifact, verified_binary } from "./linux-artifact-proof"
+import { ArtifactSource, require_same_attempt } from "./linux-artifact-reader"
+
+const API = "https://api.github.com"
+
+pub type MetadataResponse = {ok: bool, body: string, status: int?}
+
+pub type DownloadRequest = {
+  token: string,
+  repository: string,
+  archive_path: string,
+  binary_path: string,
+  max_archive_bytes: int,
+  max_binary_bytes: int,
+  /** Host directory of archives keyed by their authenticated digest; "" keeps none. */
+  cache_dir: string,
+}
+
+/**
+ * Two days, inside the artifact's three-day retention. Older archives are no
+ * longer the newest compatible binary, and the next miss re-downloads one.
+ */
+const CACHE_MAX_AGE_SECONDS = 172800
+
+fn cache_path(cache_dir: string, proof: QualifiedArtifact) -> string? {
+  if cache_dir == "" {
+    return nil
+  }
+  require regex_match("^sha256:[0-9a-f]{64}$", proof.archive_digest) != nil,
+    "artifact digest is not a sha256 digest"
+  return path_join(cache_dir, substring(proof.archive_digest, 7) + ".zip")
+}
+
+/** A cached archive counts only when its bytes still match the authenticated digest. */
+fn cached_archive(fs: HarnessFs, path: string?, proof: QualifiedArtifact) -> bytes? {
+  if path == nil || !fs.exists(path) {
+    return nil
+  }
+  const read = try {
+    fs.read_bytes(path)
+  }
+  if is_ok(read) {
+    const archive = unwrap(read)
+    if len(archive) == proof.archive_bytes && "sha256:" + sha256(archive) == proof.archive_digest {
+      return archive
+    }
+  }
+  const _ = try {
+    fs.delete(path)
+  }
+  return nil
+}
+
+/** Best effort: a review that cannot fill or prune the cache still has its binary. */
+fn store_archive(fs: HarnessFs, path: string, archive: bytes, now_ms: int) {
+  const dir = dirname(path)
+  // Concurrent writers of one digest write identical bytes, so a shared
+  // temporary name can only ever be renamed into place whole.
+  const temp = path + ".partial-" + to_string(now_ms)
+  const stored = try {
+    fs.mkdir(dir)
+    fs.write_bytes(temp, archive)
+    fs.rename(temp, path)
+  }
+  if !is_ok(stored) {
+    const _ = try {
+      fs.delete(temp)
+    }
+  }
+  const listed = try {
+    fs.list_dir(dir)
+  }
+  if !is_ok(listed) {
+    return
+  }
+  for name in unwrap(listed) ?? [] {
+    const entry = path_join(dir, to_string(name))
+    const stat = try {
+      fs.stat(entry)
+    }
+    const modified = is_ok(stat) ? to_float(unwrap(stat)?.modified) ?? 0.0 : 0.0
+    if modified > 0.0 && to_float(now_ms) / 1000.0 - modified > to_float(CACHE_MAX_AGE_SECONDS) {
+      const _ = try {
+        fs.delete(entry)
+      }
+    }
+  }
+}
+
+/**
+ * The archive for this proof, from the host cache when it holds those exact
+ * bytes and from GitHub otherwise. A 160 MB archive downloads at about
+ * 3 MB/s, which was 61 s of every review's start (bc#10958); every review on
+ * a host between two Rust changes on main reuses the same one.
+ */
+pub fn archive_for(
+  fs: HarnessFs,
+  cache_dir: string,
+  proof: QualifiedArtifact,
+  fetch: fn() -> bytes,
+  now: fn() -> int,
+) -> {archive: bytes, cached: bool} {
+  const path = cache_path(cache_dir, proof)
+  const cached = cached_archive(fs, path, proof)
+  if cached != nil {
+    return {archive: cached, cached: true}
+  }
+  const archive = fetch()
+  if path != nil && len(archive) == proof.archive_bytes
+    && "sha256:" + sha256(archive) == proof.archive_digest {
+    store_archive(fs, path, archive, now())
+  }
+  return {archive: archive, cached: false}
+}
+
+fn options(token: string, limit: int, timeout: int) -> dict {
+  require token != "", "artifact API credential is unavailable"
+  return {
+    headers: {
+      Authorization: "Bearer " + token,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2026-03-10",
+      "User-Agent": "burin-linux-artifact-proof",
+    },
+    timeout_ms: timeout,
+    retry: {max: 0},
+    follow_redirects: true,
+    max_redirects: 5,
+    max_response_bytes: limit,
+  }
+}
+
+/** A candidate gets at most 16 metadata reads in a 30-second admission window. */
+pub fn metadata_source(
+  fetch: fn(string, dict) -> MetadataResponse,
+  token: string,
+  now: fn() -> int,
+) -> ArtifactSource {
+  let reads = 0
+  const expires_at = now() + 30000
+  return {
+    json: fn(endpoint) {
+      require starts_with(endpoint, "/repos/") && !endpoint.contains(".."),
+        "invalid artifact API endpoint"
+      const remaining = expires_at - now()
+      require reads < 16 && remaining > 0, "artifact metadata admission budget exhausted"
+      reads = reads + 1
+      const response = fetch(API + endpoint, options(token, 8388608, remaining))
+      const status = response.status
+      const status_label = status != nil && status >= 100 && status <= 599 ? to_string(
+        status,
+      ) : "unknown"
+      require response.ok, "artifact API metadata read failed (HTTP " + status_label + ")"
+      const body = json_parse(response.body)
+      require now() < expires_at, "artifact metadata admission budget exhausted"
+      return body
+    },
+  }
+}
+
+pub fn live_source(net: HarnessNet, token: string, now: fn() -> int) -> ArtifactSource {
+  return metadata_source(fn(url, config) { return net.get(url, config) }, token, now)
+}
+
+/** Never expose executable bytes until their authenticated archive digest has matched. */
+pub fn download_verified_binary(
+  net: HarnessNet,
+  fs: HarnessFs,
+  request: DownloadRequest,
+  proof: QualifiedArtifact,
+  now: fn() -> int,
+) -> dict {
+  const {token, repository: repo, archive_path, binary_path} = request
+  require regex_match("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo) != nil,
+    "invalid artifact repository"
+  require proof.artifact_id > 0 && proof.archive_bytes > 0
+    && request.max_archive_bytes > 0
+    && request.max_binary_bytes > 0
+    && proof.archive_bytes <= request.max_archive_bytes,
+    "artifact download exceeds its byte bound"
+  const fetched = archive_for(
+    fs,
+    request.cache_dir,
+    proof,
+    fn() {
+      const downloaded = net.download(
+        API + "/repos/" + repo + "/actions/artifacts/"
+          + to_string(proof.artifact_id)
+          + "/zip",
+        archive_path,
+        options(token, proof.archive_bytes, 90000),
+      )
+      require downloaded.ok && downloaded.bytes_written == proof.archive_bytes,
+        "artifact archive download was incomplete"
+      return fs.read_bytes(archive_path)
+    },
+    now,
+  )
+  const binary = verified_binary(fetched.archive, proof, request.max_binary_bytes)
+  // Download has its own byte/time ceiling. Its final identity read must be
+  // fresh even when the earlier metadata admission window has elapsed.
+  require_same_attempt(live_source(net, token, now), repo, proof)
+  fs.write_bytes(binary_path, binary)
+  return {bytes: len(binary), sha256: sha256(binary), archive_cached: fetched.cached}
+}

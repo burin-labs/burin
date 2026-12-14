@@ -1,0 +1,128 @@
+// test_workspace_search_result_shape.harn
+//
+// Pins how a host's workspace-search reply is consumed (burin-code #6865).
+//
+// The native host used to answer with prose, and `host_search` recognized
+// only that shape: anything else fell through to the hostlib backend. So a
+// host returning structured data would have been silently ignored — its
+// answer replaced by a second, differently-scoped search — with nothing in
+// the output saying so.
+//
+// The structured reply is now the contract, and the prose is rendered from
+// it. What that buys is the distinction these cases exist to hold: a search
+// that examined files and found nothing is not a search that examined
+// nothing, and only the second one means the request selected the wrong
+// files. A backend that cannot report the count says nothing rather than
+// reporting zero, because zero is an answer and silence is not.
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+import { host_search } from "../../pipelines/lib/host/workspace-search-host"
+
+/** Run `host_search` against a mocked project root and a mocked host reply. */
+fn search_with_host_reply(harness: Harness, root: string, reply: unknown) -> string {
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  const out = to_string(
+    with_capability_fixtures(
+      harness.testing,
+      [
+        {capability: "workspace", method: "project_root", result: root},
+        {capability: "workspace", method: "search", result: reply},
+      ],
+      { _ -> host_search(harness, {query: "needle"}) },
+    ),
+  )
+  host_project_root_reset_cache()
+  host_fs_cache_invalidate_all()
+  return out
+}
+
+pipeline test_structured_host_result_is_consumed_not_discarded(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const rendered = search_with_host_reply(
+        harness,
+        dir,
+        {
+          matches: [{path: "${dir}/alpha.ts", line: 12, text: "needle here"}],
+          files_searched: 4,
+          backend: "ripgrep",
+        },
+      )
+      assert(
+        contains(rendered, "alpha.ts:12:needle here"),
+        "a structured host reply must be rendered, not discarded; got ${rendered}",
+      )
+      assert(
+        !contains(rendered, dir),
+        "match paths are reported relative to the project root; got ${rendered}",
+      )
+    },
+  )
+}
+
+pipeline test_zero_candidate_search_does_not_claim_the_text_is_absent(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const rendered = search_with_host_reply(
+        harness,
+        dir,
+        {matches: [], files_searched: 0, backend: "ripgrep"},
+      )
+      assert(
+        contains(rendered, "No files to search"),
+        "a search that examined no files must say so; got ${rendered}",
+      )
+      assert(
+        !contains(rendered, "No matches found"),
+        "examining nothing is not evidence the pattern is absent; got ${rendered}",
+      )
+    },
+  )
+}
+
+pipeline test_examined_files_without_a_match_reports_the_count(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const rendered = search_with_host_reply(
+        harness,
+        dir,
+        {matches: [], files_searched: 7, backend: "native"},
+      )
+      assert(
+        contains(rendered, "No matches found") && contains(rendered, "7"),
+        "a real content miss reports how much was examined; got ${rendered}",
+      )
+    },
+  )
+}
+
+/**
+ * The repin gate. A host or hostlib that predates the search-count change
+ * omits `files_searched`, and that absence must read as "not reported" rather
+ * than as a measured zero — otherwise every search on an older backend would
+ * claim it examined nothing, which is both false and exactly the alarm the
+ * zero case is supposed to raise.
+ */
+pipeline test_unreported_count_is_not_rendered_as_zero(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const rendered = search_with_host_reply(harness, dir, {matches: [], backend: "legacy"})
+      assert(
+        contains(rendered, "No matches found"),
+        "an unreported count still renders a plain miss; got ${rendered}",
+      )
+      assert(
+        !contains(rendered, "No files to search"),
+        "an unreported count must not be read as a measured zero; got ${rendered}",
+      )
+    },
+  )
+}

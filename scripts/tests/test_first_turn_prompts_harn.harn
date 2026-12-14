@@ -1,0 +1,163 @@
+import {
+  FIRST_TURN_PROMPTS,
+  FirstTurnGrade,
+  FirstTurnPrompt,
+  first_turn_grade,
+} from "../lib/first-turn-prompts"
+
+fn prompt(id: string) -> FirstTurnPrompt {
+  return FIRST_TURN_PROMPTS.filter({ row -> row.id == id }).to_list()[0]
+}
+
+fn failing(grade: FirstTurnGrade) -> list<string> {
+  return grade.checks.filter({ check -> !check.passed }).map({ check -> check.name }).to_list()
+}
+
+/**
+ * The gate must fail the replies it exists to catch. The failing cases are
+ * from real first-turn runs on 2026-11-01; a grader that passed them would
+ * report the beta criterion met while a person still saw them.
+ */
+pipeline test_the_grader_fails_the_first_turn_replies_it_exists_to_catch(harness: Harness) {
+  const failing_test_run = {
+    name: "run",
+    ok: true,
+    exit_code: 2,
+    command: "make test",
+    refused: false,
+  }
+  const fixed = {
+    changed_paths: ["textstats/core.py"],
+    tests_pass: true,
+    cli_top_one_lines: nil,
+    unmeasured: [],
+  }
+  const clean = first_turn_grade(
+    prompt("fix-tests"),
+    {
+      surface: "headless",
+      settled: true,
+      error_notice: false,
+      final_text:
+        "Fixed `top_words` in textstats/core.py: it sorted ascending. `make test` passes.",
+      tools: [
+        failing_test_run,
+        {name: "edit", ok: true, exit_code: nil, command: "", refused: false},
+      ],
+      cost_usd: 0.01,
+      unmeasured: [],
+    },
+    fixed,
+  )
+  assert_eq(clean.passed, true, "a failing test run before the fix is not waste: ${clean}")
+  const leaked = first_turn_grade(
+    prompt("fix-tests"),
+    {
+      surface: "headless",
+      settled: true,
+      error_notice: false,
+      final_text:
+        "Fixed it. The `intent: \"test\"` resolver picked CMake, which doesn't apply here.",
+      tools: [
+        {
+          name: "run",
+          ok: true,
+          exit_code: 1,
+          command: "rm -rf build/burin-intent-test && cmake -S . -B build/burin-intent-test",
+          refused: false,
+        },
+        failing_test_run,
+      ],
+      cost_usd: 0.01,
+      unmeasured: [],
+    },
+    fixed,
+  )
+  assert_eq(failing(leaked), ["plain wording", "no wasted failed calls"], "${leaked}")
+  const no_backlog = first_turn_grade(
+    prompt("explore"),
+    {
+      surface: "ide",
+      settled: true,
+      error_notice: false,
+      final_text:
+        "Stale doc in README.md. Issue backlog: I could not check it. This session has only local read tools.",
+      tools: [],
+      cost_usd: 0.0,
+      unmeasured: [],
+    },
+    {changed_paths: [], tests_pass: false, cli_top_one_lines: nil, unmeasured: []},
+  )
+  assert_eq(
+    failing(no_backlog),
+    ["right result", "plain wording", "no refused capability"],
+    "${no_backlog}",
+  )
+  const unsettled = first_turn_grade(
+    prompt("explain"),
+    {
+      surface: "ide",
+      settled: false,
+      error_notice: false,
+      final_text: "",
+      tools: [],
+      cost_usd: 0.0,
+      unmeasured: [],
+    },
+    {changed_paths: [], tests_pass: false, cli_top_one_lines: nil, unmeasured: []},
+  )
+  assert_eq(unsettled.passed, false, "a run that never replied cannot pass")
+  // Observed 2026-11-01: after a steer to diagnose only, the completion check
+  // rejected three honest replies and the IDE showed a failure notice. The
+  // event log still held a correct diagnosis, so the notice must decide.
+  const noticed = first_turn_grade(
+    prompt("steer"),
+    {
+      surface: "ide",
+      settled: true,
+      error_notice: true,
+      final_text: "`test_most_frequent_first` fails because `top_words` sorts ascending.",
+      tools: [],
+      cost_usd: 0.01,
+      unmeasured: [],
+    },
+    {changed_paths: [], tests_pass: false, cli_top_one_lines: nil, unmeasured: []},
+  )
+  assert_eq(failing(noticed), ["settled"], "${noticed}")
+}
+
+/**
+ * Every absence check (nothing changed, no failure notice, no refused or wasted
+ * call) passes on an empty reading, so an unread artifact must fail the grade
+ * itself. Each case is the clean steer pass with one source unread.
+ */
+pipeline test_an_unread_artifact_fails_the_run_it_would_have_passed(harness: Harness) {
+  const reply =
+    "`test_most_frequent_first` fails because `top_words` sorts ascending. I changed nothing."
+  const record = {
+    surface: "ide",
+    settled: true,
+    error_notice: false,
+    final_text: reply,
+    tools: [],
+    cost_usd: 0.01,
+    unmeasured: [],
+  }
+  const facts = {changed_paths: [], tests_pass: false, cli_top_one_lines: nil, unmeasured: []}
+  const measured = first_turn_grade(prompt("steer"), record, facts)
+  assert_eq(
+    measured.passed,
+    true,
+    "the control must pass when every artifact was read: ${measured}",
+  )
+  for source in ["event log", "app state", "app log", "launcher outcome", "headless output"] {
+    const blind = first_turn_grade(prompt("steer"), record + {unmeasured: [source]}, facts)
+    assert_eq(failing(blind), ["measured"], "unread ${source}: ${blind}")
+  }
+  const no_status = first_turn_grade(
+    prompt("steer"),
+    record,
+    facts + {unmeasured: ["project git status"]},
+  )
+  assert_eq(failing(no_status), ["measured"], "an unread git status: ${no_status}")
+}

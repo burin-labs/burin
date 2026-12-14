@@ -1,0 +1,66 @@
+import { with_capability_fixtures, with_scenario, with_temp_dir } from "std/testing"
+import {
+  dependency_roots_install_search_double,
+} from "../../pipelines/lib/grounding/dependency-roots"
+import { agent_search } from "../../pipelines/lib/host/tools"
+import {
+  host_fs_cache_invalidate_all,
+  host_project_root_reset_cache,
+} from "../../pipelines/lib/host/workspace"
+
+pipeline test_search_filename_query_prefers_real_file_paths_before_corpus_hits(harness: Harness) {
+  host_fs_cache_invalidate_all()
+  host_project_root_reset_cache()
+  defer {
+    dependency_roots_install_search_double(harness.runtime, nil)
+    host_fs_cache_invalidate_all()
+    host_project_root_reset_cache()
+  }
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.write_text(path_join(root, "Package.swift"), "// swift-tools-version:6.2\n")
+      harness.fs.mkdir(path_join(root, "lora-corpus"))
+      harness.fs.write_text(
+        path_join(root, "lora-corpus", "train.jsonl"),
+        "{\"content\":\"Project marker Package.swift for unrelated SysMonCore fixture\"}\n",
+      )
+      // The real fan-out probes this machine's toolchains and searches its SDKs.
+      dependency_roots_install_search_double(harness.runtime, {})
+      with_scenario(
+        harness,
+        {capabilities: [{capability: "workspace", method: "project_root", result: root}]},
+        { _ ->
+          with_capability_fixtures(
+            harness.testing,
+            [
+              {
+                capability: "workspace",
+                method: "search",
+                unregistered_ok: true,
+                result:
+                  "lora-corpus/train.jsonl:1:Project marker Package.swift for unrelated SysMonCore fixture",
+              },
+            ],
+            { _ ->
+              const result = agent_search(harness, {query: "Package.swift"})
+              const package_idx = result.index_of("Package.swift")
+              const corpus_idx = result.index_of("lora-corpus/train.jsonl")
+              assert(
+                package_idx >= 0,
+                "filename-like search must include the real Package.swift path: ${result}",
+              )
+              assert(corpus_idx >= 0, "test fixture must include the corpus text hit: ${result}")
+              assert(
+                package_idx < corpus_idx,
+                "real file path hits must precede corpus text hits for filename-like queries: ${result}",
+              )
+              return nil
+            },
+          )
+        },
+      )
+      return nil
+    },
+  )
+}

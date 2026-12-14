@@ -1,0 +1,1 @@
+Required output file(s) still missing: {{ missing }}. Your next tool call must create or update one of those missing path(s) with `edit` or `scaffold`. Do not run, search, glob, or read first; write the missing artifact now.

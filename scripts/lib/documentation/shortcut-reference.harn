@@ -1,0 +1,117 @@
+import { read_visibility } from "../../generate-launch-surface-visibility"
+import {
+  Bindings,
+  KeyCatalog,
+  format_tui_chord,
+  read_bindings,
+  read_key_catalog,
+} from "./keybindings"
+import { projection_errors, replace_region } from "./regions"
+
+pub const SHORTCUT_HELP_PAGE = "site/src/content/help/en/keyboard-shortcuts.mdx"
+
+const MARKERS = {
+  begin: "{/* BEGIN GENERATED SHORTCUT TABLES */}",
+  end: "{/* END GENERATED SHORTCUT TABLES */}",
+}
+
+/** Menu notifications a launch surface hides from the shipped app. */
+pub fn hidden_notifications(fs: HarnessFs, root: string) -> list<string> {
+  return read_visibility(fs, root).surfaces.flat_map({ surface -> surface.notifications }).to_list()
+}
+
+pub fn render_shortcuts(catalog: KeyCatalog, bindings: Bindings, hidden: list<string>) -> string {
+  let menu: dict<string, string> = {}
+  for row in bindings.menu {
+    menu[row.notification] = row.chord
+  }
+  let blocks: list<string> = []
+  let surface = ""
+  for section in catalog.sections {
+    const rows = catalog.commands.filter(
+      { command ->
+        command.section == section.id
+          && (command.menu == nil || !hidden.contains("burin.${command.menu}"))
+      },
+    )
+      .to_list()
+    if len(rows) == 0 {
+      continue
+    }
+    if section.surface != surface {
+      surface = section.surface
+      const title = {desktop: "The desktop app", terminal: "The terminal app"}[surface] ?? surface
+      blocks += ["## ${title}", ""]
+    }
+    blocks += [
+      "### ${section.title}",
+      "",
+      "| Shortcut | What it does | Remappable |",
+      "| --- | --- | --- |",
+    ]
+    for command in rows {
+      let chords: list<string> = []
+      if command.tui != nil {
+        require bindings.tui[command.tui] != nil, "missing terminal binding ${command.tui}"
+        chords = (bindings.tui[command.tui] ?? []).map({ key -> format_tui_chord(key) }).to_list()
+      } else {
+        chords = [bindings.editor[command.action ?? ""] ?? "", menu[command.menu ?? ""] ?? ""]
+          .filter({ chord -> chord != "" })
+          .unique()
+          .to_list()
+      }
+      const shortcut = len(chords) == 0 ? "Unassigned" : join(
+        chords.map({ chord -> chord.contains("`") ? "<code>${chord}</code>" : "`${chord}`" })
+          .to_list(),
+        " or ",
+      )
+      const remappable = command.action != nil || command.tui != nil ? "Yes" : "—"
+      blocks.push("| ${shortcut} | ${command.label} | ${remappable} |")
+    }
+    blocks.push("")
+  }
+  blocks += [
+    "## Optional single-hand profile",
+    "",
+    "Turn on **Settings > Accessibility > Single-hand input mode** in the desktop app. It enlarges review controls and applies these function-key bindings. Turning it off does not reset the saved bindings; use the shortcut settings to change them.",
+    "",
+    "| Key | Action |",
+    "| --- | --- |",
+  ]
+  for row in bindings.single_hand {
+    const command = catalog.commands.find({ command -> command.action == row.action })
+    require command != nil,
+      "singleHandProfile action ${row.action} is absent from the shortcut catalog"
+    blocks.push("| `${row.chord}` | ${command.label} |")
+  }
+  return join(blocks, "\n").trim()
+}
+
+pub fn shortcut_projection(fs: HarnessFs, root: string) -> {path: string, content: string} {
+  const body = render_shortcuts(
+    read_key_catalog(fs, root),
+    read_bindings(fs, root),
+    hidden_notifications(fs, root),
+  )
+  return {
+    path: path_join(root, SHORTCUT_HELP_PAGE),
+    content: replace_region(fs.read_text(path_join(root, SHORTCUT_HELP_PAGE)), MARKERS, body),
+  }
+}
+
+pub fn shortcut_errors(
+  fs: HarnessFs,
+  root: string,
+  catalog: KeyCatalog,
+  bindings: Bindings,
+) -> list<string> {
+  return projection_errors(
+    fs,
+    {
+      root: root,
+      path: SHORTCUT_HELP_PAGE,
+      markers: MARKERS,
+      expected: render_shortcuts(catalog, bindings, hidden_notifications(fs, root)),
+    },
+  )
+}

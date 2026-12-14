@@ -1,0 +1,101 @@
+// lib/tools/shell-segments.harn
+//
+// The one quote-aware splitter of a shell command line into its simple
+// commands, at `&&`, `||`, `;`, `|`, a newline and a backgrounding `&` outside
+// quotes, attached to words or not (`git status;git commit --amend`). Every command-policy reader uses it,
+// so no reader invents a second parser that sees fewer separators.
+/**
+ * The width of the command separator starting at `i` in `source` (outside
+ * quotes), or 0. A lone `&` backgrounds its command and starts the next one;
+ * in `2>&1`, `<&` and `&>file` it is part of a redirection.
+ */
+fn separator_width(source: string, i: int) -> int {
+  const ch = source[i:i + 1]
+  const next = if i + 1 < len(source) {
+    source[i + 1:i + 2]
+  } else {
+    ""
+  }
+  if (ch == "&" && next == "&") || (ch == "|" && next == "|") {
+    return 2
+  }
+  if ch == ";" || ch == "|" || ch == "\n" {
+    return 1
+  }
+  const prev = if i > 0 {
+    source[i - 1:i]
+  } else {
+    ""
+  }
+  if ch == "&" && prev != ">" && prev != "<" && next != ">" {
+    return 1
+  }
+  return 0
+}
+
+/** A simple command and the unquoted operator following it, or the end of the command. */
+pub type ShellCommandPart = {command: string, separator: string}
+
+/** Parse commands and separators once so policy readers can retain exit-status semantics. */
+pub fn command_policy_shell_parts(command: string) -> list<ShellCommandPart> {
+  const source = command ?? ""
+  let out: list<ShellCommandPart> = []
+  let quote = ""
+  let escaping = false
+  let start = 0
+  let i = 0
+  while i < len(source) {
+    const ch = source[i:i + 1]
+    if escaping {
+      escaping = false
+      i = i + 1
+      continue
+    }
+    if ch == "\\" && quote != "'" {
+      escaping = true
+      i = i + 1
+      continue
+    }
+    if ch == "'" && quote != "\"" {
+      quote = if quote == "'" {
+        ""
+      } else {
+        "'"
+      }
+      i = i + 1
+      continue
+    }
+    if ch == "\"" && quote != "'" {
+      quote = if quote == "\"" {
+        ""
+      } else {
+        "\""
+      }
+      i = i + 1
+      continue
+    }
+    if quote == "" {
+      const width = separator_width(source, i)
+      if width > 0 {
+        const segment = source[start:i].trim()
+        if segment != "" {
+          out = out + [{command: segment, separator: source[i:i + width]}]
+        }
+        i = i + width
+        start = i
+        continue
+      }
+    }
+    i = i + 1
+  }
+  const tail = source[start:len(source)].trim()
+  if tail != "" {
+    out = out + [{command: tail, separator: ""}]
+  }
+  return out
+}
+
+/** Existing policy readers need only the commands, projected from the same parse. */
+pub fn command_policy_shell_segments(command: string) -> list<string> {
+  return command_policy_shell_parts(command).map({ part -> part.command }).to_list()
+}

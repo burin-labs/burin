@@ -1,0 +1,34 @@
+import {
+  symbol_affinity_score_for_dir,
+  symbol_path_belongs_to_dir,
+} from "../../pipelines/lib/context/primitives/mod"
+import { RankedProjectSymbol } from "../../pipelines/lib/host/context"
+
+pipeline test_symbol_path_belongs_to_candidate_dir(task: any) {
+  assert(
+    symbol_path_belongs_to_dir("Sources/Billing", "Sources/Billing/PaymentValidator.swift"),
+    "symbol in a child file should belong to the candidate directory",
+  )
+  assert(
+    !symbol_path_belongs_to_dir("Sources/Search", "Sources/Billing/PaymentValidator.swift"),
+    "symbol in a different directory should not belong to the candidate directory",
+  )
+  assert(
+    !symbol_path_belongs_to_dir(".", "Sources/Billing/PaymentValidator.swift"),
+    "root candidate should not absorb all ranked symbol hits",
+  )
+}
+
+pipeline test_symbol_affinity_scores_ranked_symbols_for_candidate_dir(task: any) {
+  const ranked_symbols: list<RankedProjectSymbol> = [
+    RankedProjectSymbol {file_path: "Sources/Billing/PaymentValidator.swift", score: 4.2},
+    RankedProjectSymbol {file_path: "Sources/Billing/InvoiceService.swift", score: 2.1},
+    RankedProjectSymbol {file_path: "Sources/Search/SearchIndexer.swift", score: 3.5},
+  ]
+  const billing_score = symbol_affinity_score_for_dir(ranked_symbols, "Sources/Billing")
+  const search_score = symbol_affinity_score_for_dir(ranked_symbols, "Sources/Search")
+  assert(
+    billing_score > search_score,
+    "directory with stronger ranked symbol hits should score higher",
+  )
+}

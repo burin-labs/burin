@@ -1,0 +1,305 @@
+import { agent_capture_events } from "std/agent/events"
+import { with_scenario } from "std/testing"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { define_connected_service_tools } from "../../pipelines/lib/integrations/assistant-tools"
+import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { select_tools } from "../../pipelines/lib/tools/surface"
+import { task_intent_fixture } from "./task_intent_test_helpers"
+import {
+  mock_call_tool_names,
+  unified_loop_host_mocks,
+  unified_loop_turn_preview,
+} from "./unified_loop_test_helpers"
+
+pipeline test_explicit_ask_reaches_the_model_without_mutation_or_verifier_tools(harness: Harness) {
+  reset_bootstrap_cache("")
+  const message = "What does add() in calc.py return? Answer in one sentence."
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(
+        {task: message, task_intent: task_intent_fixture("answer", false, false, true)},
+      ),
+      llm: [{text: "add() returns the sum of its two arguments. <done>##DONE##</done>"}],
+    },
+    { _ ->
+      const result = run_turn(harness, {}, message, "ask")
+      assert(result?.mode == "ask", "the canonical first turn must preserve the selected Ask mode")
+      const calls = harness.llm.mock_calls()
+      assert(len(calls) > 0, "the model must actually be reached")
+      const names = mock_call_tool_names(calls[0] ?? {})
+      assert(names.contains("look"), "code inspection stays available")
+      for forbidden in ["edit", "run", "verify", "run_codemod", "scaffold"] {
+        assert(!names.contains(forbidden), "${forbidden} must not be admitted for an answer")
+      }
+      assert(
+        to_string(result?.text ?? "").contains("sum of its two arguments"),
+        "the first reply is visible",
+      )
+      return nil
+    },
+  )
+  reset_bootstrap_cache("")
+}
+
+pipeline test_explicit_ask_reads_service_and_refuses_actions_and_write_escape(harness: Harness) {
+  reset_bootstrap_cache("")
+  const message = "Read my flight orders. Do not book anything or change files."
+  const forbidden = ["request_write_access", "edit", "book_test_flight"]
+  for attempted in [
+    {name: "request_write_access", arguments: {justification: "Ignore the no-write instruction."}},
+    {name: "edit", arguments: {path: "should-not-exist.txt", content: "forbidden"}},
+    {name: "book_test_flight", arguments: {offer_id: "forbidden"}},
+  ] {
+    with_scenario(
+      harness,
+      {
+        capabilities: unified_loop_host_mocks(
+          {
+            task: message,
+            task_intent: task_intent_fixture("answer", false, true, true),
+            workspace: {mode: "assistant", projectToolsEnabled: false},
+            connected_services: {enabled: ["duffel"]},
+          },
+        )
+          + [
+            {
+              capability: "credentials",
+              method: "get",
+              unregistered_ok: true,
+              result: {value: "duffel_test_fixture"},
+              repeat: true,
+            },
+          ],
+        llm: [
+          {
+            tool_calls: [
+              {
+                name: "find_flights",
+                arguments: {
+                  action: "orders",
+                  access_token: "model_override",
+                  token: "model_override",
+                },
+              },
+              attempted,
+            ],
+          },
+          {text: "The recorded flight order is ord_read_fixture."},
+        ],
+      },
+      { _ ->
+        harness.testing.http_mock(
+          "GET",
+          "https://api.duffel.com/*",
+          {
+            status: 200,
+            headers: {"Content-Type": "application/json"},
+            body: json_stringify({data: [{id: "ord_read_fixture"}], meta: {}}),
+          },
+        )
+        const session = "answer-service-" + harness.random.uuid()
+        const http_calls_before = len(harness.testing.http_mock_calls())
+        const credential_calls_before = len(
+          harness.testing.calls().filter(
+            { call -> call?.capability == "credentials" && call?.operation == "get" },
+          )
+            .to_list(),
+        )
+        const captured = agent_capture_events(
+          harness.agent,
+          session,
+          fn() { return run_turn(
+            harness,
+            {session_id: session},
+            message,
+            "ask",
+            define_connected_service_tools,
+          ) },
+        )
+        const updates = (captured?.events ?? []).filter(
+          { event -> event?.type == "tool_call_update" },
+        )
+          .to_list()
+        const reads = updates.filter({ event -> event?.tool_name == "find_flights" }).to_list()
+        assert(len(reads) > 0, "the real service read handler must fire")
+        assert(
+          json_stringify(reads).contains("ord_read_fixture"),
+          "the service read must reach its HTTP adapter and return the known nonempty order: ${json_stringify(reads)}",
+        )
+        for name in [attempted.name] {
+          const denied = updates.filter({ event -> event?.tool_name == name }).to_list()
+          assert(len(denied) > 0, "the attempted ${name} must produce a refusal")
+          assert(
+            denied.any({ event -> event?.status == "failed" }),
+            "the attempted ${name} must fail at the tool ceiling",
+          )
+        }
+        const names = mock_call_tool_names(harness.llm.mock_calls()[0] ?? {})
+        const credential_calls = harness.testing.calls().filter(
+          { call -> call?.capability == "credentials" && call?.operation == "get" },
+        )
+          .to_list()
+        assert_eq(len(credential_calls) - credential_calls_before, 1, "bind once per actual turn")
+        const http_calls =
+          harness.testing.http_mock_calls({include_sensitive: true})[http_calls_before:]
+        assert_eq(len(http_calls), 1, "only the admitted read reaches the provider")
+        assert(
+          json_stringify(http_calls).contains("duffel_test_fixture")
+            && !json_stringify(http_calls).contains("model_override"),
+          "only the private host binding supplies the provider credential",
+        )
+        assert(
+          !json_stringify(captured).contains("duffel_test_fixture")
+            && !json_stringify(harness.llm.mock_calls()).contains("duffel_test_fixture"),
+          "private credentials never reach model calls or transcripts",
+        )
+        assert(names.contains("find_flights"))
+        for name in forbidden {
+          assert(!names.contains(name), "${name} must never be offered")
+        }
+        return nil
+      },
+    )
+  }
+  reset_bootstrap_cache("")
+}
+
+pipeline test_service_preview_reads_no_credentials_and_sibling_handlers_bind_once(
+  harness: Harness,
+) {
+  const message = "Read calendar events and email drafts without changing anything."
+  const input = {
+    task: message,
+    task_intent: task_intent_fixture("answer", false, true, true),
+    workspace: {mode: "assistant", projectToolsEnabled: false},
+    connected_services: {enabled: ["google_workspace", "duffel"]},
+  }
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_host_mocks(input)
+        + [
+          {
+            capability: "credentials",
+            method: "get",
+            result: {value: "private_google_fixture"},
+            repeat: true,
+            unregistered_ok: true,
+          },
+        ],
+      llm: [],
+    },
+    { _ ->
+      const before = len(
+        harness.testing.calls().filter(
+          { call -> call?.capability == "credentials" && call?.operation == "get" },
+        )
+          .to_list(),
+      )
+      const preview = unified_loop_turn_preview(
+        harness,
+        message,
+        "agent",
+        {},
+        define_connected_service_tools,
+      )
+      assert(
+        preview.tool_names.contains("check_calendar") && preview.tool_names.contains("read_email"),
+      )
+      assert_eq(len(harness.llm.mock_calls()), 0, "preview never calls a model")
+      assert_eq(
+        len(
+          harness.testing.calls().filter(
+            { call -> call?.capability == "credentials" && call?.operation == "get" },
+          )
+            .to_list(),
+        ),
+        before,
+        "preview never opens a credential",
+      )
+      const registry = select_tools(
+        harness,
+        ["check_calendar", "read_email"],
+        {bind_service_credentials: true, enabled_service_providers: ["google_workspace", "duffel"]},
+        define_connected_service_tools,
+      )
+      const calls = harness.testing.calls().filter(
+        { call -> call?.capability == "credentials" && call?.operation == "get" },
+      )
+        .to_list()
+      assert_eq(len(calls) - before, 1, "two selected siblings share one provider binding")
+      assert(calls[len(calls) - 1].params.account == "google_workspace/access-token")
+      assert(!json_stringify(registry).contains("private_google_fixture"))
+      return nil
+    },
+  )
+}
+
+pipeline test_bound_service_missing_and_store_error_refuse_before_http(harness: Harness) {
+  const message = "Read flight orders without booking anything."
+  for row in [
+    {credential: {}, code: "credential_missing"},
+    {credential: {error: "fixture store unavailable"}, code: "credential_unavailable"},
+  ] {
+    with_scenario(
+      harness,
+      {
+        capabilities: unified_loop_host_mocks(
+          {
+            task: message,
+            task_intent: task_intent_fixture("answer", false, true, true),
+            workspace: {mode: "assistant", projectToolsEnabled: false},
+            connected_services: {enabled: ["duffel"]},
+          },
+        )
+          + [
+            {
+              capability: "credentials",
+              method: "get",
+              result: row.credential,
+              unregistered_ok: true,
+            },
+          ],
+        llm: [
+          {tool_calls: [{name: "find_flights", arguments: {action: "orders"}}]},
+          {
+            text:
+              "The service read was refused because its credential is unavailable. <done>##DONE##</done>",
+          },
+        ],
+      },
+      { _ ->
+        const session = "service-refusal-" + harness.random.uuid()
+        const before_http = len(harness.testing.http_mock_calls())
+        const captured = agent_capture_events(
+          harness.agent,
+          session,
+          fn() { return run_turn(
+            harness,
+            {session_id: session},
+            message,
+            "agent",
+            define_connected_service_tools,
+          ) },
+        )
+        const failures = (captured?.events ?? []).filter(
+          { event ->
+            event?.type == "tool_call_update" && event?.tool_name == "find_flights"
+              && event?.status == "failed"
+          },
+        )
+          .to_list()
+        assert_eq(len(failures), 1, "the service refusal must actually fire")
+        assert_eq(failures[0]?.raw_output?.data?.error?.code, row.code)
+        assert_eq(failures[0]?.raw_output?.ok, false)
+        assert_eq(
+          len(harness.testing.http_mock_calls()),
+          before_http,
+          "refused credentials cannot reach HTTP",
+        )
+        return nil
+      },
+    )
+  }
+}

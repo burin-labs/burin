@@ -1,0 +1,268 @@
+// Fails when Burin's providers.toml overlay prices a cache-capable route's
+// input but not its cached reads — the "cache-tier pricing hole".
+//
+// WHY THIS GUARD EXISTS
+// `estimate_cost_usd` (std/eval/stats, reached through catalog_cost_usd in
+// scripts/lib/model-catalog.harn) prices a call from the catalog's pricing
+// table. When `cache_read_per_mtok` is absent it does NOT skip cached reads —
+// it bills them at the route's full `input_per_mtok`. On Anthropic's ladder the
+// cached-read tier is a tenth of input, so an absent tier overstates a
+// cache-heavy route by up to 10x:
+//
+//   pricing {in: 3.00, cache_read: nil} + 1M cached reads -> $3.00
+//   pricing {in: 3.00, cache_read: 0.30} + 1M cached reads -> $0.30
+//
+// That number is not cosmetic. The runtime stamps it onto every
+// `provider_call_response`, and `harn usage`, eval spend caps, cost-per-solved,
+// and cloud-equivalent comparisons all reuse the stamped value rather than
+// recomputing pricing. A route with a pricing hole therefore looks structurally
+// more expensive than an identically-priced sibling that declares its tiers,
+// which is exactly backwards when the hole is on the cache-heavy route. bc#3542
+// hit this: the eval judge/escalation alias `or-sonnet46` resolves to the
+// overlay-only `anthropic/claude-sonnet-4.6`, whose overlay pricing table had no
+// cache tiers, so its cached reads were booked at 10x while harn's canonical
+// `anthropic/claude-sonnet-4-6` (same provider, same model, same list price)
+// booked them correctly.
+//
+// SCOPE — OVERLAY ROWS ONLY
+// This guard covers the model ids Burin's own `[models]` overlay declares,
+// because those are the pricing tables this repository owns and can fix. Harn's
+// baseline carries the same hole on other routes; those are upstream pricing
+// gaps to report to harn, not something to paper over by copying harn's pricing
+// into Burin's overlay (that would hand Burin a second copy of a fact harn owns
+// — the very duplication scripts/check-provider-overlay-audit.ts exists to
+// prevent).
+//
+// THE RULE
+// For each id in the overlay's `[models]` table that declares
+// `pricing.input_per_mtok`, look up the generated catalog row. If that row
+// reports `prompt_cache = true` and its pricing has no `cache_read_per_mtok`,
+// fail. The fix is to add the route's real `cache_read_per_mtok` (and
+// `cache_write_per_mtok`) to its overlay entry and re-run
+// `pnpm run codegen:models`.
+//
+// A route whose true cached-read price is genuinely unknown belongs in
+// UNPRICED_CACHE_TIERS below with a reason, not in an invented number.
+import { require_evidence } from "./lib/gate-evidence"
+
+/**
+ * Resolve inputs relative to this script's own location, not the process cwd,
+ * so the CLI and `harn test` (which runs from scripts/tests) agree.
+ */
+fn repo_root(fs: HarnessFs) -> string {
+  return path_normalize(path_join(fs.source_dir(), ".."))
+}
+
+fn committed_catalog_path(fs: HarnessFs) -> string {
+  return path_join(
+    repo_root(fs),
+    "Sources",
+    "BurinCore",
+    "Resources",
+    "provider-catalog",
+    "provider-catalog.json",
+  )
+}
+
+fn overlay_path(fs: HarnessFs) -> string {
+  return path_join(repo_root(fs), "Sources", "BurinCore", "Resources", "providers.toml")
+}
+
+/**
+ * Overlay routes whose real cached-read price we do not hold, mapped to why.
+ *
+ * An entry here is a deliberate, reviewed gap: the route keeps its (correct)
+ * input/output pricing and its inferred cache support, and its cached reads
+ * stay over-booked until someone supplies the real tier. Do NOT add an entry to
+ * silence the gate with a guessed number — a wrong tier is worse than a known
+ * hole, because it looks authoritative. Removing an entry (with a sourced
+ * price) is always the preferred fix.
+ */
+pub const UNPRICED_CACHE_TIERS = {
+  "qwen/qwen3-coder-plus": "OpenRouter Qwen cached-read tiers are inconsistent across the "
+    + "catalog's own Qwen rows (qwen3.7-plus 0.20x input, qwen3-coder-next 0.64x), so no "
+    + "ratio can be inferred for this route. Needs a sourced OpenRouter price.",
+  "deepseek-ai/DeepSeek-V3-0324": "This row's Hugging Face pricing is Novita pass-through "
+    + "(see the overlay comment above the HF block), and neither HF nor Novita publishes a "
+    + "cached-read tier we hold. Needs a sourced price.",
+}
+
+fn read_catalog(fs: HarnessFs, path: string) -> dict {
+  const raw = fs.read_text(path)
+  if raw == nil {
+    throw "catalog at " + path + " is missing"
+  }
+  const parsed = json_parse(raw)
+  if type_of(parsed) != "dict" || type_of(parsed?.models) != "list" {
+    throw "catalog at " + path + " is missing a models array"
+  }
+  return parsed
+}
+
+fn read_overlay(fs: HarnessFs, path: string) -> dict {
+  const raw = fs.read_text(path)
+  if raw == nil {
+    throw "overlay at " + path + " is missing"
+  }
+  const parsed = toml_parse(raw)
+  if type_of(parsed) != "dict" || type_of(parsed?.models) != "dict" {
+    throw "overlay at " + path + " is missing a [models] table"
+  }
+  return parsed
+}
+
+/**
+ * Every overlay-declared route that prices input, is reported cache-capable by
+ * the generated catalog, and has no cached-read tier. Each entry carries the
+ * fields the CLI prints: model_id, provider, input_per_mtok.
+ */
+pub fn find_cache_tier_holes(catalog: dict, overlay: dict) -> list {
+  return scan_cache_tier_holes(catalog, overlay, true)
+}
+
+/**
+ * The same scan with the waiver ignored — every route that IS holed, whether or
+ * not UNPRICED_CACHE_TIERS excuses it. Used to expire stale waivers.
+ */
+pub fn find_cache_tier_holes_including_waived(catalog: dict, overlay: dict) -> list {
+  return scan_cache_tier_holes(catalog, overlay, false)
+}
+
+fn scan_cache_tier_holes(catalog: dict, overlay: dict, apply_waiver: bool) -> list {
+  let catalog_by_id = {}
+  for model in catalog?.models ?? [] {
+    catalog_by_id[to_string(model?.id ?? "")] = model
+  }
+  let holes = []
+  let evaluated = 0
+  const overlay_models = overlay?.models ?? {}
+  for model_id in keys(overlay_models) {
+    const declared = overlay_models[model_id]
+    // Only rows whose overlay entry actually owns a priced input table are in
+    // scope. An overlay row that leaves pricing to harn's baseline is harn's
+    // pricing to complete, and an unpriced (local/self-hosted) row has no input
+    // rate for cached reads to be mis-billed against.
+    if to_float(declared?.pricing?.input_per_mtok) == nil {
+      continue
+    }
+    const generated = catalog_by_id[model_id]
+    if generated == nil {
+      // Suppressed or renamed out of the generated catalog;
+      // generate-model-catalog's `--check` owns that divergence, not this gate.
+      continue
+    }
+    if !(generated?.prompt_cache ?? false) {
+      continue
+    }
+    evaluated = evaluated + 1
+    if to_float(generated?.pricing?.cache_read_per_mtok) != nil {
+      continue
+    }
+    if apply_waiver && UNPRICED_CACHE_TIERS[model_id] != nil {
+      continue
+    }
+    holes = holes
+      + [
+        {
+          model_id: model_id,
+          provider: to_string(generated?.provider ?? ""),
+          input_per_mtok: to_float(generated?.pricing?.input_per_mtok) ?? 0.0,
+        },
+      ]
+  }
+  // Rows are skipped above for several independent reasons (no overlay pricing,
+  // absent from the generated catalog, not cache-capable). If the overlay's
+  // shape drifts — a renamed `[models]` table, a pricing key rename — every row
+  // skips and an empty `holes` list would read as a clean catalog. Assert the
+  // corpus was non-empty so vacuity fails loudly instead of passing quietly.
+  require_evidence(
+    evaluated,
+    "check-catalog-overlay-cache-tier-pricing",
+    "overlay-priced routes the catalog reports as cache-capable",
+  )
+  return holes
+}
+
+/**
+ * Waivers that no longer describe a real hole — the route now prices its cached
+ * reads, or stopped being overlay-priced or cache-capable.
+ *
+ * Without this, UNPRICED_CACHE_TIERS is a one-way ratchet: the day someone
+ * sources a route's real tier, the waiver survives as dead config that would
+ * silently re-waive the route if the price were ever dropped again. A waiver is
+ * a live statement about a live gap, so it has to expire with the gap.
+ */
+pub fn find_stale_waivers(catalog: dict, overlay: dict) -> list {
+  let holed = {}
+  for hole in find_cache_tier_holes_including_waived(catalog, overlay) {
+    holed[hole.model_id] = true
+  }
+  let stale = []
+  for model_id in keys(UNPRICED_CACHE_TIERS) {
+    if holed[model_id] == nil {
+      stale = stale + [model_id]
+    }
+  }
+  return stale
+}
+
+/** Load the committed catalog and overlay, and return their cache-tier holes. */
+pub fn check_committed_cache_tier_holes(fs: HarnessFs) -> list {
+  return find_cache_tier_holes(
+    read_catalog(fs, committed_catalog_path(fs)),
+    read_overlay(fs, overlay_path(fs)),
+  )
+}
+
+/** Load the committed catalog and overlay, and return their stale waivers. */
+pub fn check_committed_stale_waivers(fs: HarnessFs) -> list {
+  return find_stale_waivers(
+    read_catalog(fs, committed_catalog_path(fs)),
+    read_overlay(fs, overlay_path(fs)),
+  )
+}
+
+fn main(harness: Harness) {
+  const stale = check_committed_stale_waivers(harness.fs)
+  if len(stale) > 0 {
+    harness.stdio.eprintln(
+      "check-catalog-overlay-cache-tier-pricing: STALE WAIVER — these routes are listed in\n"
+        + "  UNPRICED_CACHE_TIERS but no longer have a cache-tier hole. A waiver that outlives its\n"
+        + "  gap is dead config that would silently re-waive the route if its price were dropped\n"
+        + "  again. Delete each entry below from UNPRICED_CACHE_TIERS in this script.\n",
+    )
+    for model_id in stale {
+      harness.stdio.eprintln("    " + model_id)
+    }
+    harness.runtime.exit(1)
+  }
+  const holes = check_committed_cache_tier_holes(harness.fs)
+  if len(holes) == 0 {
+    harness.stdio.println(
+      "check-catalog-overlay-cache-tier-pricing: OK — every cache-capable route Burin's "
+        + "overlay prices also prices its cached reads, and no waiver has outlived its gap.",
+    )
+    return nil
+  }
+  harness.stdio.eprintln(
+    "check-catalog-overlay-cache-tier-pricing: CACHE-TIER PRICING HOLE — Burin's overlay\n"
+      + "  prices these routes' input but not their cached reads, while the generated catalog\n"
+      + "  reports them cache-capable. `estimate_cost_usd` bills cached reads at the full input\n"
+      + "  rate when the tier is absent, so every cached read on these routes is booked well\n"
+      + "  above its real price and the overstatement is stamped onto provider_call_response —\n"
+      + "  which `harn usage`, eval spend caps, and cost comparisons all reuse.\n\n"
+      + "  Add `cache_read_per_mtok` (and `cache_write_per_mtok`) to each entry in\n"
+      + "  Sources/BurinCore/Resources/providers.toml and re-run `pnpm run codegen:models`.\n"
+      + "  If the route's real tier is genuinely unknown, add it to UNPRICED_CACHE_TIERS in\n"
+      + "  this script with a reason — never a guessed number.\n",
+  )
+  for hole in holes {
+    harness.stdio.eprintln(
+      "    " + hole.model_id + " (" + hole.provider + "):\n"
+        + "      input_per_mtok="
+        + to_string(hole.input_per_mtok)
+        + ", cache_read_per_mtok absent -> cached reads billed at input rate.",
+    )
+  }
+  harness.runtime.exit(1)
+}

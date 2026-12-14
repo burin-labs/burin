@@ -1,0 +1,271 @@
+import { agent_capture_events } from "std/agent/events"
+import { agent_loop } from "std/agent/loop"
+import { AgentSpec } from "std/agent/options"
+import { with_llm_script } from "std/testing"
+import { ToolRegistry } from "std/tools"
+import { done_sentinel } from "../../pipelines/lib/agent/contract"
+import { explain_sandbox_refusal } from "../../pipelines/lib/host/sandbox-explanation"
+import { burin_completion_verification_gate } from "../../pipelines/lib/runtime/completion-judge"
+import { default_llm_caller } from "../../pipelines/lib/runtime/llm-caller"
+import { stall_diagnostics_config } from "../../pipelines/lib/runtime/stall-diagnostics"
+import {
+  burin_agent_post_turn_callback,
+  burin_terminal_post_turn_callback,
+  install_workflow_stage_sinks,
+} from "../../pipelines/lib/runtime/workflow/mod"
+import { run_dispatch_result } from "../../pipelines/lib/tools/run-dispatch-result"
+import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
+import { with_empty_project } from "./workflow_runtime_test_helpers"
+
+const VERIFY_COMMAND = "pytest -q"
+
+const REFUSED_COMMAND = "cat /etc/secret.env"
+
+fn refused_run(fs: HarnessFs) -> dict {
+  const refusal = {
+    schema: "harn.process.sandbox_refusal.v1",
+    gate: "process_sandbox",
+    capability: "process.run",
+    mechanism: "read",
+    reason: "read_outside_roots",
+    resource: "/etc/secret.env",
+    observability: "reported",
+    refused_paths: ["/etc/secret.env"],
+  }
+  return explain_sandbox_refusal(
+    fs,
+    run_dispatch_result(
+      "cat: /etc/secret.env: Operation not permitted\n",
+      {exit_code: 1, success: false, sandbox_denial: refusal},
+      REFUSED_COMMAND,
+      "run",
+    ),
+    refusal,
+  )
+}
+
+fn repeated_call_tools(fs: HarnessFs) -> ToolRegistry {
+  let tools = tool_registry()
+  tools = tool_define(
+    tools,
+    "run",
+    "Run a command.",
+    {
+      parameters: {path: {type: "string"}},
+      handler: { _args -> refused_run(fs) },
+      annotations: {kind: "execute", side_effect_level: "process_exec"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "look",
+    "Inspect a file.",
+    {
+      parameters: {path: {type: "string"}},
+      handler: { _args -> "def add(a, b):\n    return a - b" },
+      annotations: {kind: "read", side_effect_level: "read_only"},
+    },
+  )
+  tools = tool_define(
+    tools,
+    "edit",
+    "Edit the source file.",
+    {
+      parameters: {path: {type: "string"}},
+      handler: { _args -> "Updated src/calc.py" },
+      annotations: {kind: "edit", side_effect_level: "workspace_write"},
+    },
+  )
+  return tools
+}
+
+fn repeated_calls(tool_name: string, count: int) -> list {
+  let replies = []
+  for index in 0..count {
+    replies = replies
+      + [
+        {
+          text: "",
+          tool_calls: [
+            {id: "call-" + to_string(index), name: tool_name, arguments: {path: "src/calc.py"}},
+          ],
+        },
+      ]
+  }
+  return replies
+}
+
+fn run_repeating_model(
+  harness: Harness,
+  tool_name: string,
+  max_iterations: int,
+  verify_verdict: any,
+) -> dict {
+  const session_id = "ceilings-only-" + harness.random.uuid()
+  defer {
+    reset_session_goal(harness.agent, session_id)
+    harness.agent.close(session_id)
+  }
+  const _ = seed_session_goal(
+    harness.agent,
+    session_id,
+    "Fix the calculation and verify it",
+    {verify_command: VERIFY_COMMAND},
+  )
+  install_workflow_stage_sinks(harness, session_id, "agent")
+  return with_llm_script(
+    harness.llm,
+    repeated_calls(tool_name, max_iterations + 8),
+    { _ ->
+      const base_options: AgentSpec = {
+        provider: "mock",
+        session_id: session_id,
+        max_iterations: max_iterations,
+        loop_until_done: true,
+        done_sentinel: done_sentinel(),
+        tools: repeated_call_tools(harness.fs),
+        tool_format: "native",
+        llm_caller: default_llm_caller(harness),
+        post_turn_callback: { info -> burin_agent_post_turn_callback(harness, info) },
+      }
+      const options = base_options
+        + {
+          model: "mock-model",
+          stall_diagnostics: stall_diagnostics_config(),
+          terminal_callback: { info -> burin_terminal_post_turn_callback(harness, info) },
+          verify_completion: if verify_verdict == "gate" {
+            { payload -> burin_completion_verification_gate(harness, payload) }
+          } else {
+            { info ->
+              if info.stop_reason == "reserved_terminal_verify" {
+                verify_verdict
+              } else {
+                nil
+              }
+            }
+          },
+        }
+      return agent_capture_events(
+        harness.agent,
+        session_id,
+        fn() { return agent_loop(
+          harness,
+          "Fix the calculation and verify it",
+          "Use the tools.",
+          options,
+        ) },
+      )
+    },
+  )
+}
+
+fn events_of_type(events: list, type_name: string) -> list {
+  return events.filter({ event -> event?.type == type_name }).to_list()
+}
+
+fn reserved_phases(events: list) -> list {
+  return events_of_type(events, "reserved_terminal_verify").map({ event -> event?.payload?.phase })
+    .to_list()
+}
+
+/**
+ * Negative control for "no watcher can end a run": thirty identical reads with
+ * every production callback attached must spend the whole iteration ceiling.
+ * On the code that had the loop detector and Harn's thrash stop, the same script
+ * ends within a handful of calls with a watcher's stop reason.
+ */
+pipeline test_identical_calls_run_to_the_iteration_ceiling(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const ceiling = 30
+      const captured = run_repeating_model(harness, "look", ceiling, "gate")
+      const looks = events_of_type(captured.events, "tool_call").filter(
+        { event -> event?.tool_name == "look" },
+      )
+        .to_list()
+      assert_eq(
+        captured.result?.status,
+        "budget_exhausted",
+        "the ceiling must end the run: ${json_stringify(pick(captured.result, ["status", "stop_reason"]))}",
+      )
+      assert_eq(captured.result?.stop_reason, "max_iterations")
+      assert_eq(len(looks), ceiling, "every step up to the ceiling must run")
+      const exhausted = events_of_type(captured.events, "budget_exhausted")
+      assert_eq(len(exhausted), 1, "the ceiling must announce itself once")
+      assert_eq(exhausted[0]?.max_iterations, ceiling)
+    },
+  )
+}
+
+/**
+ * Reserved terminal verify rides the disabled stall object. A model that writes
+ * and then runs out of steps still gets its verifier run once, and the verdict
+ * is surfaced rather than a blind exhaust.
+ */
+pipeline test_reserved_verify_runs_at_the_iteration_ceiling_with_stall_disabled(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const config = stall_diagnostics_config()
+      assert_eq(config?.enabled, false, "the stall detectors stay off")
+      const captured = run_repeating_model(harness, "edit", 4, "build still red")
+      const phases = reserved_phases(captured.events)
+      assert(
+        phases.contains("verify_failed"),
+        "the reserve must run the verifier and surface red: ${json_stringify(phases)}",
+      )
+      assert(
+        captured.result?.status != "done",
+        "a red terminal verify must not read as done: ${captured.result?.status}",
+      )
+    },
+  )
+}
+
+pipeline test_reserved_verify_green_at_the_ceiling_finishes_the_run(harness: Harness) {
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const captured = run_repeating_model(harness, "edit", 4, nil)
+      const phases = reserved_phases(captured.events)
+      assert(
+        phases.contains("verify_passed"),
+        "the reserve must run the verifier: ${json_stringify(phases)}",
+      )
+      assert_eq(captured.result?.status, "done")
+    },
+  )
+}
+
+/**
+ * A refused call comes back as a tool result the model can read, which is what
+ * tells it to stop retrying. Repeating it no longer ends the run: the ceiling does.
+ */
+pipeline test_a_repeated_refused_call_reads_plainly_and_runs_to_the_ceiling(harness: Harness) {
+  const refused = refused_run(harness.fs)
+  assert_eq(refused.denial?.gate, "sandbox_denial")
+  assert_eq(refused.denial?.resource, "/etc/secret.env")
+  assert(refused.text.contains("`/etc/secret.env`"), refused.text)
+  assert(
+    refused.text.contains("Retrying the same command or editing your code will not grant access."),
+  )
+  with_empty_project(
+    pick(harness, ["fs", "testing"]),
+    [],
+    { _ ->
+      const ceiling = 12
+      const captured = run_repeating_model(harness, "run", ceiling, "gate")
+      assert_eq(captured.result?.status, "budget_exhausted")
+      assert_eq(captured.result?.stop_reason, "max_iterations")
+      const runs = events_of_type(captured.events, "tool_call").filter(
+        { event -> event?.tool_name == "run" },
+      )
+        .to_list()
+      assert_eq(len(runs), ceiling)
+    },
+  )
+}
